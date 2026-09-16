@@ -17,3 +17,6 @@ goldens/corpus/
 
 # build artifacts (A7 shim output)
 src/bindings/pyds_lite/_shim/
+
+# build artifacts (A7 shim output)
+src/bindings/pyds_lite/_shim/
