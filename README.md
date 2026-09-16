@@ -1,37 +1,28 @@
-# mainstream — DeepStream for mainstream hardware
+# mainstream
 
-A hardware-neutral, **DeepStream-compatible runtime**: the NVIDIA DeepStream 9.1
-API surface (nv* elements · NvDs metadata C API · NvBufSurface · nvinfer config
-format · NvMOT tracker ABI · pyds) running on **AMD ROCm** first, Intel next,
-with a TensorRT passthrough hook for NVIDIA hosts.
+**DeepStream for mainstream hardware.**
 
-Built by **fork-and-transplant**: this repo carries NVIDIA's Apache-2.0
-DeepStream sources (upstream history preserved) plus our portable backends —
-VA-API/DMABUF memory, HIP compute, MIGraphX/ONNX-Runtime inference.
+An experimental, hardware-neutral runtime implementing the NVIDIA DeepStream
+9.1 API surface — nv\* elements, NvDs metadata, NvBufSurface, nvinfer configs,
+NvMOT, pyds — on AMD ROCm first, Intel next.
 
-**Status:** pre-implementation complete — specification, EULA boundary audit,
-interop design, contracts, test/ABI/release policies, and 19 agent task packets
-are done. Execution begins with `docs/taskpackets/`.
+> ⚠️ **This is an experiment — nothing works yet.**
+> What exists today is groundwork: a specification, an EULA boundary audit of
+> NVIDIA's Apache-2.0 sources, interop designs, contracts, and 19 agent task
+> packets. No code has been written. Expect churn, breaking changes, and
+> course corrections.
 
-## Start here
-
-| Doc | What |
+| | |
 |---|---|
-| [`docs/SPEC.md`](docs/SPEC.md) | The specification (architecture, phases, hardware matrix, AI-assisted dev strategy) |
-| [`docs/audit/`](docs/audit/) | EULA boundary audit — what's forked vs clean-roomed |
-| [`docs/research/README.md`](docs/research/README.md) | Research index (interop design, contracts, policies) |
-| [`docs/taskpackets/README.md`](docs/taskpackets/README.md) | **Agent task packets — the work queue** |
-| [`docs/taskpackets/BUDGET.md`](docs/taskpackets/BUDGET.md) / [`SETUP.md`](docs/taskpackets/SETUP.md) | Model budget & fleet tooling |
-| [`docs/plans/`](docs/plans/) | Project plan & Phase-0 audit plan |
+| **Status** | pre-implementation (spec & audit complete) |
+| **Approach** | fork-and-transplant: NVIDIA's Apache-2.0 sources (upstream history preserved, `v9.1.0`) + portable backends — VA-API/DMABUF memory, HIP compute, MIGraphX/ORT inference |
+| **Queue** | [task packets](docs/taskpackets/README.md) · [issues](../../issues) |
 
-## Working on it (agents)
+**Start reading:** [Specification](docs/SPEC.md) → [Boundary audit](docs/audit/BOUNDARY.md) → [Research index](docs/research/README.md)
 
-One packet = one agent = one worktree: see `docs/taskpackets/SETUP.md`.
-CI is the referee: units → linker-oracle → boundary-guard → review.
-Never link or copy anything from `docs/audit/CLOSED-SET.md`.
+---
 
-## License & attribution
-
-Apache-2.0. Contains NVIDIA DeepStream sources (Apache-2.0, © NVIDIA),
-with NOTICE preserved. DeepStream is a trademark of NVIDIA — this project is
-not affiliated with or endorsed by NVIDIA.
+Apache-2.0 (see [NOTICE](NOTICE)). Contains NVIDIA DeepStream sources
+(Apache-2.0, © NVIDIA). **Not affiliated with or endorsed by NVIDIA** —
+"DeepStream" and "NVIDIA" are trademarks of NVIDIA Corporation; API
+compatibility is an engineering goal, not a relationship.
