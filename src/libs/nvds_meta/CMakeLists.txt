@@ -1,2 +1,7 @@
-# scaffold — packet A1
-add_library(nvds_meta STATIC stub.c)
+# packet A1 — libnvds_meta (clean-room, contract: includes/nvdsmeta.h)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0 gmodule-2.0)
+add_library(nvds_meta STATIC nvds_meta.c)
+target_include_directories(nvds_meta PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../../includes)
+target_link_libraries(nvds_meta PUBLIC PkgConfig::GLIB)
+target_compile_options(nvds_meta PRIVATE -Wall -Wextra -Werror)
