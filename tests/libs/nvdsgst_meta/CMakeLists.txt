@@ -1,0 +1,5 @@
+add_executable(test_nvdsgst_meta test_nvdsgst_meta.c)
+target_include_directories(test_nvdsgst_meta PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../includes)
+target_link_libraries(test_nvdsgst_meta PRIVATE nvdsgst_meta nvds_meta)
+target_compile_options(test_nvdsgst_meta PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsgst_meta COMMAND test_nvdsgst_meta)

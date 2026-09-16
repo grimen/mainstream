@@ -1,2 +1,7 @@
-# scaffold — packet A9
-add_library(nvdsgst_meta STATIC stub.c)
+# packet A9 — libnvdsgst_meta (depends on A1 nvds_meta)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET glib-2.0 gstreamer-1.0)
+add_library(nvdsgst_meta STATIC nvdsgst_meta.c)
+target_include_directories(nvdsgst_meta PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../../includes)
+target_link_libraries(nvdsgst_meta PUBLIC nvds_meta PkgConfig::DEPS)
+target_compile_options(nvdsgst_meta PRIVATE -Wall -Wextra -Werror)
