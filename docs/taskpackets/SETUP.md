@@ -88,3 +88,24 @@ agent_done = "packet-pr.sh"     # read agent name → map to packet dir → gh p
 - A8 pane is always-on in the main checkout (Claude lane) — it uses `herdr agent prompt/wait` to drive packets; it does not receive spawned prompts.
 - No two spawned packets share a lane session; worktree-per-packet keeps ownership physical.
 - If a visual backlog is wanted later: vibe-kanban can sit above Herdr (worktree-compatible); not required at this packet count.
+
+## 7. GitHub Issues flow (queue → PR → auto-close)
+
+```
+issue #N (packet)                ← created 2026-09-17, labeled lane/wave/blocked
+  │ spawn-packet A1  →  self-assign "@me" + "▶ started" comment + worktree packet/a1
+  ▼
+branch packet/a1  ──commits──►  PR → main(integration/v0.1)  [body: "Closes #N"]
+  │                                │
+  │                CI gates (units/linker-oracle/boundary) + cross-family review
+  ▼                                ▼
+merge (squash → integration/v0.1)  → issue #N AUTO-CLOSES
+                                     integration → main fast-forwarded by A8
+```
+
+Rules that make it work:
+1. **One issue per packet, one PR per issue** — `Closes #N` in the PR body is mandatory (template enforces); squash-merge keeps one atomic commit per packet = replayable history (PORTING-REBASE).
+2. **Status lives on GitHub, not in chat:** assigned = in-progress; linked-PR badge = in-review; A8's merge is the only "done". Optional: GitHub Projects board over `packet`+wave labels if you want columns.
+3. **Blockers spawn issues**, not comments-in-place: blocked packet agent opens a new issue labeled `a8` (contract questions) or referencing the blocking packet; unblock by commenting + removing `blocked` label.
+4. **Agents comment on their issue** at start/PR-up (spawn-packet does this automatically); humans/A8 skim the issue list as the daily digest.
+5. Packet→issue map is encoded in `tools/fleet/spawn-packet.sh` (A0=#1 … B6=#19).

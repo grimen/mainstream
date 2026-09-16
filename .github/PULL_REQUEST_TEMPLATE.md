@@ -3,6 +3,8 @@ PR template = review gate (spec §11.1 / §15.2). Reviewers: check every box or 
 Fast-pass reviewers: sections 1-3. Deep reviewers (Tier-1/interop): all sections.
 -->
 
+**Issue:** `Closes #<N>` *(required — packet issues auto-close on merge)*
+
 ## Ownership & contract
 - [ ] Files touched are within my packet's ownership tree (CODEOWNERS agrees)
 - [ ] No frozen/NVIDIA header modified (includes/ + the two seam headers)

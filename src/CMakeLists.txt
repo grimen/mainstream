@@ -1,0 +1,6 @@
+# mainstream Tier-1 scaffold (A0) — packet owners replace stubs; build system owned by A0/A8
+cmake_minimum_required(VERSION 3.16)
+project(mainstream_libs C CXX)
+enable_testing()
+add_subdirectory(libs)
+add_subdirectory(../../tests tests)  # allows in-tree build from src/
