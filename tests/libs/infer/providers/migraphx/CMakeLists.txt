@@ -1,0 +1,5 @@
+add_executable(test_provider test_provider.c)
+target_include_directories(test_provider PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../src/libs/infer/providers)
+target_link_libraries(test_provider PRIVATE provider_migraphx)
+target_compile_options(test_provider PRIVATE -Wall -Wextra -Werror)
+add_test(NAME provider_migraphx COMMAND test_provider)
