@@ -1,0 +1,14 @@
+streamds
+Copyright 2026 Jonas Grimfelt and contributors
+
+This product includes software developed as part of the NVIDIA DeepStream SDK
+(Apache License 2.0, © NVIDIA CORPORATION & AFFILIATES), obtained from
+https://github.com/NVIDIA/DeepStream at tag v9.1.0. NVIDIA's NOTICE and
+license headers are preserved in the imported source tree.
+
+"DeepStream" and "NVIDIA" are trademarks of NVIDIA Corporation. This project
+is not affiliated with, endorsed by, or sponsored by NVIDIA. Compatibility
+with the DeepStream API is a functional engineering goal only.
+
+Third-party components: see THIRD_PARTY_LICENSES.txt (upstream) and
+docs/research/RELEASE-POLICY.md §5.
