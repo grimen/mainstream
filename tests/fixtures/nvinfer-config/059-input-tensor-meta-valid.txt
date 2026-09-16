@@ -1,0 +1,2 @@
+[property]
+input-tensor-meta=1

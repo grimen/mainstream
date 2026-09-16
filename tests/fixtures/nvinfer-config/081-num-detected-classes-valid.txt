@@ -1,0 +1,2 @@
+[property]
+num-detected-classes=1

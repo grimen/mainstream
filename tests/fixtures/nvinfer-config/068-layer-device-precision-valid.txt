@@ -1,0 +1,2 @@
+[property]
+layer-device-precision=1

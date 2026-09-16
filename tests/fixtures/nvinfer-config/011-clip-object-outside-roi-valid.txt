@@ -1,0 +1,2 @@
+[property]
+clip-object-outside-roi=1

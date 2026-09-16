@@ -1,0 +1,2 @@
+[property]
+operate-on-class-ids=1

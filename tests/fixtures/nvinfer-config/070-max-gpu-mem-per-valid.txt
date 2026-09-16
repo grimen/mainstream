@@ -1,0 +1,2 @@
+[property]
+max-gpu-mem-per=1

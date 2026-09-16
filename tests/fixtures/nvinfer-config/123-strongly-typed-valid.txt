@@ -1,0 +1,2 @@
+[property]
+strongly-typed=1

@@ -1,0 +1,2 @@
+[property]
+dump-input-tensor=1

@@ -1,0 +1,2 @@
+[property]
+onnx-file=m.onnx

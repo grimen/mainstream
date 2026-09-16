@@ -1,0 +1,2 @@
+[property]
+custom-lib-path=x.so

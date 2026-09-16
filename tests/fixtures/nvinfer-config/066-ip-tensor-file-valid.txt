@@ -1,0 +1,2 @@
+[property]
+ip-tensor-file=1

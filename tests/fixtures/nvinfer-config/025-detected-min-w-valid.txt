@@ -1,0 +1,2 @@
+[property]
+detected-min-w=1

@@ -1,0 +1,2 @@
+[property]
+parse-segmentation-func-name=1

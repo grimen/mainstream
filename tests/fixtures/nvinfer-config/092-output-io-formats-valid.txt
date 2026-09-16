@@ -1,0 +1,2 @@
+[property]
+output-io-formats=1

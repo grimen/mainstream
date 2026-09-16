@@ -1,0 +1,2 @@
+[property]
+scaling-filter=1

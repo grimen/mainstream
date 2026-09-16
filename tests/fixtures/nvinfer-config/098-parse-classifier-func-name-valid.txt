@@ -1,0 +1,2 @@
+[property]
+parse-classifier-func-name=1

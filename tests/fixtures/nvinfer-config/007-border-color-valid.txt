@@ -1,0 +1,2 @@
+[property]
+border-color=1

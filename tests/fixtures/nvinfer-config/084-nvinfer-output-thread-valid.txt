@@ -1,0 +1,2 @@
+[property]
+nvinfer-output-thread=1

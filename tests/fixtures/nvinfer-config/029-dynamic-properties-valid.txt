@@ -1,0 +1,2 @@
+[property]
+dynamic-properties=1

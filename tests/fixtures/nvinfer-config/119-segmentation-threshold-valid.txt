@@ -1,0 +1,2 @@
+[property]
+segmentation-threshold=1

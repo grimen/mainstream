@@ -1,0 +1,2 @@
+[property]
+tensor-meta-pool-size=1

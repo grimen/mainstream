@@ -1,0 +1,2 @@
+[property]
+raw-output-file-write=1

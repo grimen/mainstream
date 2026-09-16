@@ -1,0 +1,2 @@
+[property]
+infer-on-class-ids=1

@@ -1,0 +1,2 @@
+[property]
+parse-bbox-instance-mask-func-name=1

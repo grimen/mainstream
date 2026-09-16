@@ -1,0 +1,2 @@
+[property]
+parse-bbox-func-name=f

@@ -1,0 +1,2 @@
+[property]
+input-object-min-height=1

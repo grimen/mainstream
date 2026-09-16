@@ -1,0 +1,2 @@
+[property]
+op-tensor-files=1

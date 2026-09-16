@@ -1,0 +1,2 @@
+[property]
+crop-objects-to-roi-boundary=1

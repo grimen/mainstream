@@ -1,0 +1,2 @@
+[property]
+model-color-format=1

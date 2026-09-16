@@ -1,0 +1,2 @@
+[property]
+nvinfer-input-queue-thread=1

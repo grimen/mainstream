@@ -1,0 +1,2 @@
+[property]
+infer-dims=abc

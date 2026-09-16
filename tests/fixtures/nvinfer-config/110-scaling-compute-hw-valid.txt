@@ -1,0 +1,2 @@
+[property]
+scaling-compute-hw=1

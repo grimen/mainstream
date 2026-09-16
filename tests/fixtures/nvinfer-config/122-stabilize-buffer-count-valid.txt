@@ -1,0 +1,2 @@
+[property]
+stabilize-buffer-count=1

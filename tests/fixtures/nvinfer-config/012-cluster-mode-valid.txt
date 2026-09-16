@@ -1,0 +1,2 @@
+[property]
+cluster-mode=4

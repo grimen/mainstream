@@ -1,0 +1,2 @@
+[property]
+use-dla-core=1
