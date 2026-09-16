@@ -1,2 +1,5 @@
-# scaffold — packet A2
-add_library(tracker_iou STATIC stub.c)
+# packet A2 — NvMOT IOU tracker (CPU-only; contract: includes/nvdstracker.h)
+add_library(nvmot_iou STATIC nvmot_iou.cpp)
+set_target_properties(nvmot_iou PROPERTIES CXX_STANDARD 17)
+target_include_directories(nvmot_iou PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../../../includes)
+target_compile_options(nvmot_iou PRIVATE -Wall -Wextra -Werror)

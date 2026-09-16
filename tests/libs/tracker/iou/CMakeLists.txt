@@ -1,0 +1,6 @@
+add_executable(test_iou test_iou.cpp)
+target_include_directories(test_iou PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes)
+target_link_libraries(test_iou PRIVATE nvmot_iou)
+set_target_properties(test_iou PROPERTIES CXX_STANDARD 17)
+target_compile_options(test_iou PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvmot_iou COMMAND test_iou)

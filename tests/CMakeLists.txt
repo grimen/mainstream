@@ -2,3 +2,4 @@
 add_test(NAME scaffold_smoke COMMAND ${CMAKE_COMMAND} -E echo "scaffold ok")
 add_subdirectory(libs/nvds_meta)
 add_subdirectory(libs/nvdsgst_meta)
+add_subdirectory(libs/tracker/iou)
