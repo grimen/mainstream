@@ -1,0 +1,32 @@
+# File ownership enforcement (spec §11.1 rule 2) — reviewers: reject PRs touching files outside ownership.
+# A0/A8 own build system + docs; packet owners own their trees. Frozen/NVIDIA headers: NO ONE edits.
+
+# Build system — single owner (A0, merges by A8)
+/*.mk            @a0-owner @a8-architect
+/Makefile*       @a0-owner @a8-architect
+/build/          @a0-owner
+/.github/        @a0-owner @a8-architect
+/tools/fleet/    @a0-owner
+
+# Frozen contracts — changes require A8 + abi-bump PR (TEST-ABI-SPEC §2)
+/includes/                   @a8-architect
+/src/libs/surface/nvbufsurface_va.h @a8-architect
+/src/libs/infer/providers/provider.h @a8-architect
+/abi/                        @a8-architect
+
+# Packet ownership trees
+/src/libs/nvds_meta/         @a1-owner
+/src/libs/nvdsgst_meta/      @a9-owner
+/src/libs/gst_helper/        @a10-owner
+/src/libs/bufferpool/        @a10-owner
+/src/libs/tracker/           @a2-owner
+/src/utils/nvll_osd_hip/     @a3-owner
+/src/libs/infer/             @a4-owner
+/tests/fixtures/nvinfer-config/ @a5-owner
+/tools/goldens/              @a6-owner
+/src/bindings/               @a7-owner
+/src/libs/surface/           @b1-owner
+/src/libs/gstelements/       @b2-owner @b3-owner @b5-owner @b6-owner
+
+# Evidence + closed set — immutable outside audit delta procedure (PORTING-REBASE §3)
+/docs/deliverables/CLOSED-SET.md @a8-architect

@@ -1,0 +1,23 @@
+# Parity report — T4 reference corpus ⇄ AMD corpus (spec: A6 harness, TEST-ABI T5)
+name: goldens-diff
+on:
+  workflow_dispatch:
+    inputs: {reference-tag: {description: "T4 corpus artifact tag", required: false}}
+jobs:
+  diff:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch corpora
+        run: |
+          gh run download --name corpus-amd -D amd/ $(echo "${{ inputs.reference-tag }}")
+          gh run download --name corpus-t4  -D t4/  $(echo "${{ inputs.reference-tag }}")
+        env: {GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
+      - name: normalize + diff
+        run: tools/goldens/diff.py t4/ amd/ --mode strict --float-tol 1e-4 --report parity.md || true
+      - name: verdict
+        run: |
+          grep -q "VERDICT: PASS" parity.md && echo "parity holds" || {
+            echo "PARITY REGRESSION — see parity.md"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with: {name: parity-report, path: parity.md}

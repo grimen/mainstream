@@ -1,0 +1,58 @@
+# NVIDIA reference CI: stock fork build + negative-build boundary test + golden corpus generation
+# Runs on GitHub-hosted GPU runners (T4, free for public repos). AMD jobs run self-hosted/rented (not in this file).
+name: nv-reference
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  reference-build:
+    # Full stock build of the fork (validates we didn't break NVIDIA-native compilation)
+    runs-on: ubuntu-24.04-gpu      # GitHub hosted GPU (T4) label — verify exact label for the org
+    container:
+      image: ubuntu:24.04
+    env:
+      CUDA_VER: "13.2"
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive, lfs: true }
+      - name: Install toolchain + CUDA/TensorRT stack
+        run: scripts/deepstream-host-provisioning/...   # or apt pinning; adapt at repo setup
+      - name: Stock build (WITH proprietary artifacts)
+        run: bash build/build.sh
+      - name: Upload reference metadata goldens
+        run: |
+          # run deepstream-test1/2/3 on sample streams with msgconv JSON sink;
+          # store per-frame payload corpus as workflow artifact (LFS)
+          :
+      - name: ldd evidence
+        run: |
+          find /opt/nvidia/deepstream -name '*.so' -exec sh -c 'ldd "$1" | grep -i nvidia && echo "  ^ in $1"' _ {} \; > ldd-reference.txt || true
+      - uses: actions/upload-artifact@v4
+        with: { name: reference-goldens, path: goldens/ }
+
+  negative-build:
+    # Boundary guard: build WITHOUT deepstream-binaries; assert failure set == CLOSED-SET.md
+    runs-on: ubuntu-24.04-gpu
+    container: { image: ubuntu:24.04 }
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - name: Build with artifacts stage stubbed out
+        run: |
+          # patch build.sh: skip artifacts stage, pretend closed libs absent
+          sed -i 's/begin_stage artifacts/false/' build/build.sh
+          bash build/build.sh 2> negative-build.log || true
+      - name: Diff failure set against CLOSED-SET.md
+        run: |
+          python3 tools/check-boundary.py negative-build.log docs/CLOSED-SET.md
+
+  boundary-guard:
+    # On our own (non-NVIDIA) build outputs: no link edges into closed-set libs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          # fails if any Makefile/meson link line references a closed-set lib name
+          python3 tools/check-link-edges.py src/ docs/CLOSED-SET.md

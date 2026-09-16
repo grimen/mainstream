@@ -1,0 +1,22 @@
+# AMD self-hosted jobs — hardware-in-the-loop (runs-on label set by SETUP.md machine)
+name: amd-ci
+on:
+  workflow_dispatch: {}
+  push: {branches: [main]}   # not per-PR: hardware is scarce
+jobs:
+  spikes:                     # packet S exit criteria (rerun on surface changes)
+    runs-on: [self-hosted, amd-gpu]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cmake -B build -S docs/taskpackets/spikes && cmake --build build
+          ./build/spike_roundtrip && ./build/spike_modifiers && \
+          ./build/spike_devmatch && ./build/spike_importcache
+        env: { ROCM_PATH: /opt/rocm }
+  goldens-amd:                # one leg of the parity pair; goldens-diff consumes
+    runs-on: [self-hosted, amd-gpu]
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/goldens/capture.sh --pipeline tests/goldens/ref-detector.yaml --out corpus-amd/
+      - uses: actions/upload-artifact@v4
+        with: {name: corpus-amd, path: corpus-amd/}

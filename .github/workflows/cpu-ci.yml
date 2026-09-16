@@ -1,0 +1,33 @@
+# CPU CI — the per-PR referee (runs on every PR; spec §11.1 rule 3)
+name: cpu-ci
+on: [pull_request, push: {branches: [main]}]
+jobs:
+  tier1-units:
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: deps (gstreamer/glib dev)
+        run: apt-get update -qq && apt-get install -y -qq
+             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libglib2.0-dev
+             libyaml-cpp-dev python3 python3-pip ninja-build
+      - name: build Tier-1 libs (ASAN)
+        run: cmake -B build -S src -DCMAKE_BUILD_TYPE=Debug -DSANITIZE=address,undefined && cmake --build build
+      - name: unit + conformance tests
+        run: ctest --test-dir build --output-on-failure
+      - name: ABI goldens
+        run: tools/check-abi.sh build/ abi/ || (echo "ABI BREAK — see TEST-ABI-SPEC §2"; exit 1)
+  boundary-guard:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/check-link-edges.py src/ docs/deliverables/CLOSED-SET.md
+  linker-oracle:
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: link forked consumers against our libs
+        run: tools/linker-oracle.sh src/ | tee oracle.log
+      - name: symbol diff vs goldens
+        run: diff <(grep -oE 'undefined.*nv[a-z_]+' oracle.log | sort -u) abi/undefined-allowed.txt
