@@ -34,8 +34,12 @@ def main():
     libs = closed_libs(md.read_text())
     if not libs:
         print("closed-set parse produced 0 libs — refusing to pass (config error)", file=sys.stderr); return 2
+    ours = []                       # our additive trees only (A0 scope)
+    for sub in ("libs",):
+        ours += (src / sub).rglob("Makefile")
+        ours += (src / sub).rglob("*.cmake")
     bad = []
-    for f in src.rglob("Makefile"):
+    for f in ours:
         for line in link_flags(f):
             for lib in libs:
                 name = lib[3:-3]  # strip lib prefix and .so suffix
@@ -45,7 +49,7 @@ def main():
         print("BOUNDARY VIOLATION — closed-set link edges found:")
         print("\n".join(sorted(set(bad))))
         return 1
-    print(f"boundary clean ({len(libs)} closed libs checked)")
+    print(f"boundary clean ({len(libs)} closed libs checked, {len(ours)} build files scanned)")
     return 0
 
 if __name__ == "__main__":
