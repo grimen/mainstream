@@ -350,7 +350,7 @@ The project's work is decomposed by the audit/research artifacts into task packe
 
 ## 16. Open Questions
 
-1. **Project name** — neutral, trademark-clearable; blocks repo/branding (Phase 0).
+1. **Project name** — **DECIDED 2026-09-17: `mainstream`** (repo: github.com/grimen/mainstream). Remaining: trademark counsel pass + domain/handle reservation.
 2. **EULA boundary extent** — how much of the inference backend / surface-transform / broker layer is closed? (Phase 0 audit; gates hybrid-strategy fallback.)
 3. **VA encode on Instinct** — vainfo matrix decides HW encode vs SW fallback (Phase 0).
 4. **MIGraphX batch policy** — compile-per-batch cache vs padding (Phase 2).

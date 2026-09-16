@@ -16,17 +16,19 @@
 - Deprecated officially in DS 9.x docs ("Python Sample Apps and Bindings Source Details (Deprecated)") — pinned by `deepstream_libraries` wheel now; our pyds-lite targets the classic pyds API regardless (that's what the installed base uses).
 - Hot-function census (from apps usage) recorded in contracts/README.md §A6.
 
-## 3. Project naming (checked 2026-09-16)
+## 3. Project naming — DECIDED 2026-09-17: `mainstream` (pending legal pass)
+
+Chosen from the checked set: free on PyPI + GitHub at decision time; tagline "DeepStream for mainstream hardware" — vendor-free by construction (spec §2 multi-vendor architecture). Historical survey below.
 
 Free on **both** PyPI and GitHub org (HTTP 404 on both):
 
-- `streamds` ← strongest short candidate
+- `streamds` ← strongest short candidate (used as interim repo name 2026-09-16→17)
 - `opendstream`
 - `openvideostream`
 - `gstopenanalytics`
 - `nvds-open`
 
-Taken: `opends`, `streamforge`, `dsopen` (GitHub). Final pick needs trademark counsel (esp. anything echoing "DeepStream"); `nvds-open` probably too close to NVIDIA marks. Recommend shortlisting `streamds` + one coined word (e.g., invented name) for legal review.
+Taken: `opends`, `streamforge`, `dsopen` (GitHub). Final pick needs trademark counsel (esp. anything echoing "DeepStream"); `nvds-open` probably too close to NVIDIA marks. **Superseded:** `mainstream` selected 2026-09-17; remaining action = counsel screening + domain/handle reservation (TIER3-NOTES §6).
 
 ## 4. CI topology (decided)
 

@@ -1,4 +1,4 @@
-# streamds *(working name — pending trademark review; not affiliated with NVIDIA)*
+# mainstream — DeepStream for mainstream hardware
 
 A hardware-neutral, **DeepStream-compatible runtime**: the NVIDIA DeepStream 9.1
 API surface (nv* elements · NvDs metadata C API · NvBufSurface · nvinfer config

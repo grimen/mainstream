@@ -14,7 +14,7 @@
 | 12-13 | Inference prep | MIGraphX C API (251 fns, header saved), compile-mode strategy, ORT-MGX-EP packaging, 4-model validation matrix + scripts | `inference/NOTES.md` |
 | 14 | Savant/pyds gap | DS 7.1 pin, `nvv4l2h26xenc` contract requirement, pyds-heavy usage confirmed | `ecosystem/NOTES.md` §1-2 |
 | 15 | CI topology + workflow | T4-hosted reference/negative-build/goldens workflow drafted; AMD = self-hosted + rented | `ecosystem/NOTES.md` §4, `ci/nv-reference.yml` |
-| 16 | Naming | 5 names free on PyPI+GitHub (`streamds`, `opendstream`, …) | `ecosystem/NOTES.md` §3 |
+| 16 | Naming | **decided: `mainstream`** (free on PyPI+GitHub; legal pass pending) | `ecosystem/NOTES.md` §3 |
 | 17 | Benchmarks | No public MIGraphX-vs-TRT detection head-to-head; ours will be primary; NVIDIA DS perf guide citable for reference side | `inference/NOTES.md`, `ecosystem/NOTES.md` §5 |
 
 **Reference repos cloned to `../refs/`:** deepstream_python_apps, Savant, gst-plugins-bad (va subset), rocm-systems (rocdecode subset).

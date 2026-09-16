@@ -29,4 +29,4 @@ Steps (corpus generated on T4 first): stock `deepstream-app` build against our l
 
 ## 6. Naming decision doc (input for legal)
 
-Criteria: trademark-clearable in US/EU (goods class 9/42), PyPI + GitHub org free (checked set in ecosystem/NOTES §3 — `streamds`, `opendstream`, `openvideostream` free at 2026-09-16), pronounceable, no `nv`/`cuda` echoes, .dev/.io domain available. Process: shortlist 5 → counsel screening → reserve handles same day. Decision owner: user + counsel (spec §16 open item 1).
+Criteria: trademark-clearable in US/EU (goods class 9/42), PyPI + GitHub org free (checked set in ecosystem/NOTES §3 — `streamds`, `opendstream`, `openvideostream` free at 2026-09-16), pronounceable, no `nv`/`cuda` echoes, .dev/.io domain available. Process: shortlist 5 → counsel screening → reserve handles same day. **Decision 2026-09-17: `mainstream`** (passes all criteria incl. free PyPI+GitHub; legal pass remains). Repo: github.com/grimen/mainstream.
