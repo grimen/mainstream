@@ -1,2 +1,6 @@
-# scaffold — packet A10
-add_library(gst_helper STATIC stub.c)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET glib-2.0 gstreamer-1.0)
+add_library(gst_helper STATIC nvdsgst_helper.c)
+target_include_directories(gst_helper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../../includes)
+target_link_libraries(gst_helper PUBLIC PkgConfig::DEPS)
+target_compile_options(gst_helper PRIVATE -Wall -Wextra -Werror)

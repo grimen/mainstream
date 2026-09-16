@@ -1,0 +1,7 @@
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET glib-2.0 gstreamer-1.0)
+add_executable(test_gst_helper test_gst_helper.c)
+target_include_directories(test_gst_helper PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../includes)
+target_link_libraries(test_gst_helper PRIVATE gst_helper PkgConfig::DEPS)
+target_compile_options(test_gst_helper PRIVATE -Wall -Wextra -Werror)
+add_test(NAME gst_helper COMMAND test_gst_helper)
