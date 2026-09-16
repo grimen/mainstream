@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
 """check-boundary.py — negative-build gate (PORTING-REBASE/referee).
 
 Parses a negative-build log (repo built WITHOUT deepstream-binaries) and asserts

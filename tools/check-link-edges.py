@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
 """check-link-edges.py — CI gate T4 (boundary guard).
 
 Fails if any link line in our build references a CLOSED-SET lib.

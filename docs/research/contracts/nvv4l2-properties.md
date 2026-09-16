@@ -1,4 +1,11 @@
-# nvvideo4linux2 element properties (extracted from NVIDIA DS 9.1 docs)
+# nvvideo4linux2 element properties
+
+> **Source & attribution:** tables extracted 2026-09-16 from NVIDIA's public
+> DeepStream 9.1 plugin guide
+> (https://docs.nvidia.com/metropolis/deepstream/dev-guide/text/DS_plugin_gst-nvvideo4linux2.html).
+> Property names/values are functional API facts; presentation © NVIDIA —
+> verify license terms (repo docs are CC-BY-4.0) before redistributing this
+> file outside this repository. Counsel question L3-Q4.
 
 Property | Meaning | Type and Range | Example/Notes
 capture-io-mode | Capture I/O mode (matches src pad)

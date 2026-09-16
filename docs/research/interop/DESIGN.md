@@ -67,6 +67,8 @@ Deferred (post-v1): fisheye/warp (dewarper), LUT, NVMM→surf-array specifics.
 
 ## 5. nvvideoconvert element contract (from NVIDIA DS 9.1 docs — recorded for reimplementation)
 
+> Extracted from https://docs.nvidia.com/metropolis/deepstream/dev-guide/text/DS_plugin_gst-nvvideoconvert.html (attribution as per contracts/nvv4l2-properties.md).
+
 Properties (13): `nvbuf-memory-type` (enum: default/cuda-pinned/cuda-device/cuda-unified — we map to VA-surface/DMABUF/host-pinned/HIP-unified), `src-crop`, `dest-crop` (`l:t:w:h` strings), `interpolation-method` (0-6), `compute-hw` (0 default/1 GPU/2 VIC→we accept, map GPU=HIP), `gpu-id`, `output-buffers`, `bl-output` (accepted, no-op on dGPU semantics), `flip-method` (0-7), `allow-odd-crop`, `contiguous-buffers`, `disable-passthrough`, `copy-hw`.
 Caps: passthrough of NvDsBatchMeta; dGPU format set NV12, I420, P010_10LE, BGRx, RGBA, GRAY8, RGB, BGR, Y444(+10/12LE), BGR10A2_LE, UYVP, I420_12LE, RGB10A2_LE, GRAY16_LE, BGRA64_LE. v1 subset: NV12, I420, RGBA, BGRx, RGB, BGR, GRAY8 (+P010_10LE if VCN path is free).
 `nvv4l2decoder`/`nvv4l2h264enc`/`h265enc`/`h26xenc` property tables: extract from `DS_plugin_gst-nvvideo4linux2.html` at implementation time (URL recorded in README).

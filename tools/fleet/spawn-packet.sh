@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
 # spawn-packet — Herdr fleet launcher (spec §15.3, SETUP.md §4)
 # Usage: spawn-packet A1 [prompt-file]
 set -e

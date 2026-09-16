@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
 """gen-elements.py — v1 element inventory generator (compat-surface truth).
 
 Extracts gst_element_register calls + GStreamer property definitions from the

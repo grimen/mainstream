@@ -6,6 +6,7 @@ Fast-pass reviewers: sections 1-3. Deep reviewers (Tier-1/interop): all sections
 ## Ownership & contract
 - [ ] Files touched are within my packet's ownership tree (CODEOWNERS agrees)
 - [ ] No frozen/NVIDIA header modified (includes/ + the two seam headers)
+- [ ] If any upstream file is modified (Class-B seam patch): prominent change-notice comment added in-file (Apache-2.0 §4.2) + patch added to patches/ series
 - [ ] No closed-set link edge introduced (`check-link-edges` green)
 - [ ] Tests were written from the contract BEFORE implementation (not mirrored from impl)
 
