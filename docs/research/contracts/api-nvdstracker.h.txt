@@ -1,0 +1,31 @@
+FUNCTIONS (9):
+NvDsCurrentTimestampNs
+NvMOTInit
+NvMOT_DeInit
+NvMOT_Init
+NvMOT_Process
+NvMOT_Query
+NvMOT_RemoveStreams
+NvMOT_RetrieveMiscData
+NvMOT_UpdateParams
+
+STRUCTS (19):
+NvMOTBatchMode
+NvMOTConfig
+NvMOTConfigResponse
+NvMOTConfigStatus
+NvMOTFrame
+NvMOTMask
+NvMOTMiscConfig
+NvMOTObjToTrack
+NvMOTObjToTrackList
+NvMOTPerTransformBatchConfig
+NvMOTProcessParams
+NvMOTQuery
+NvMOTRect
+NvMOTStatus
+NvMOTTimeMeta
+NvMOTTrackedObj
+NvMOTTrackedObjBatch
+NvMOTTrackedObjList
+NvMOTTrackerMiscData

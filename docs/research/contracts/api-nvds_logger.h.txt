@@ -1,0 +1,7 @@
+FUNCTIONS (3):
+nvds_log
+nvds_log_close
+nvds_log_open
+
+STRUCTS (0):
+

@@ -1,0 +1,10 @@
+FUNCTIONS (6):
+NvDsAudioFrameMeta
+NvDsFrameMeta
+nvds_copy_gst_meta_to_audio_frame_meta
+nvds_copy_gst_meta_to_frame_meta
+nvds_meta_api_get_type
+nvds_meta_get_info
+
+STRUCTS (1):
+NvDsMeta
