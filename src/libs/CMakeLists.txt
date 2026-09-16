@@ -10,4 +10,4 @@ add_subdirectory(gstelements/videoconvert)
 add_subdirectory(gstelements/mux)
 add_subdirectory(gstelements/v4l2enc)
 add_subdirectory(gstelements/osd)
-add_subdirectory(bindings/pyds_lite)
+
