@@ -20,6 +20,8 @@ NvMOT, pyds — on AMD ROCm first, Intel next.
 
 **Start reading:** [Specification](docs/SPEC.md) → [Boundary audit](docs/audit/BOUNDARY.md) → [Research index](docs/research/README.md)
 
+**Dev loop:** `just gates` (build + tests + ABI oracle + boundary-guard + bindings). See [Justfile](Justfile).
+
 ---
 
 Apache-2.0 (see [NOTICE](NOTICE)). Contains NVIDIA DeepStream sources

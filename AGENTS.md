@@ -5,7 +5,7 @@
 
 **What:** hardware-neutral DeepStream-compatible runtime (fork of NVIDIA's Apache-2.0
 DeepStream 9.1 sources + portable backends: VA-API/DMABUF, HIP, MIGraphX).
-**Status:** pre-implementation → Tier-1 clean-room libs are the active front.
+**Status:** Tier-0 complete (CI green). B-wave waits on AMD hardware. See `docs/STATUS.md`.
 
 ## Your session rules
 
@@ -25,9 +25,9 @@ DeepStream 9.1 sources + portable backends: VA-API/DMABUF, HIP, MIGraphX).
    `docs/audit/CLOSED-SET.md`; modify upstream files without an in-file change
    notice + `patches/` entry; read/derive anything from EULA binaries
    (clean-room inputs only: open headers, Apache call sites, public docs).
-7. **Native dev loop (macOS/Linux):** Tier-1 libs are platform-neutral — build/test
-   locally (`cmake -B build -S src && cmake --build build && ctest --test-dir build`).
-   Do NOT build the full fork or HIP locally; that's CI/hardware.
+7. **Native dev loop (macOS/Linux):** Tier-1 libs are platform-neutral — `just gates`
+   (or `cmake -B build -S src && cmake --build build && ctest --test-dir build`).
+   Do NOT build the full fork or HIP locally; that's CI/hardware. See `Justfile`.
 
 ## Fast pointers
 

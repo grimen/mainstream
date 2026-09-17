@@ -2,35 +2,31 @@
 docs/research/inference/models/
 *.onnx
 *.mxr
+
 # python
 .venv/
 __pycache__/
+*.pyc
+
 # build artifacts
 build/
-*.o
-# goldens corpora (CI artifacts, not git)
-corpus-*/
-goldens/corpus/
-# local
-.DS_Store
-.env
-
-# build artifacts (A7 shim output)
-src/bindings/pyds_lite/_shim/
-
-# build artifacts (A7 shim output)
-src/bindings/pyds_lite/_shim/
-# env
-.env
-.envrc
-
-# just (alternative to make)
-.justfile
-
-# build artifacts (broader)
+_deps/
 *.o
 *.a
 *.so
 *.dylib
-build/
-_deps/
+compile_commands.json
+.cache/
+
+# goldens corpora (CI artifacts, not git)
+corpus-*/
+goldens/corpus/
+
+# local
+.DS_Store
+.env
+.envrc
+.justfile
+
+# build artifacts (A7 shim output)
+src/bindings/pyds_lite/_shim/

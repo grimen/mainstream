@@ -30,6 +30,7 @@ tested, and merged. The project went from concept to 13 merged code PRs in one d
 | **`gst_helper`** | bufferpool + hidden symbols + latency family (ported, not clean-room — audit correction) | #28, #31 |
 | ABI goldens + linker-oracle | 81 symbols across 5 libs, CI-enforced | #32 |
 | cpu-ci green | all four gates pass on GitHub runners | #35 |
+| Dev environment | `.editorconfig`, `.clang-format`, `Justfile`, `.gitattributes`, `.env.example` | #37 |
 | Branch protection | `integration/v0.1`: no force-push, PR-required | — |
 
 ## What's next (and what blocks it)
