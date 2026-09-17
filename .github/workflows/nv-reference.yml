@@ -2,9 +2,7 @@
 # Runs on GitHub-hosted GPU runners (T4, free for public repos). AMD jobs run self-hosted/rented (not in this file).
 name: nv-reference
 on:
-  push: { branches: [main] }
-  pull_request:
-  workflow_dispatch:
+  workflow_dispatch:   # manual only until T4 runner label exists (GO-PUBLIC DR-001)
 
 jobs:
   reference-build:
@@ -46,7 +44,7 @@ jobs:
           bash build/build.sh 2> negative-build.log || true
       - name: Diff failure set against CLOSED-SET.md
         run: |
-          python3 tools/check-boundary.py negative-build.log docs/CLOSED-SET.md
+          python3 tools/check-boundary.py negative-build.log docs/audit/CLOSED-SET.md
 
   boundary-guard:
     # On our own (non-NVIDIA) build outputs: no link edges into closed-set libs
@@ -55,4 +53,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           # fails if any Makefile/meson link line references a closed-set lib name
-          python3 tools/check-link-edges.py src/ docs/CLOSED-SET.md
+          python3 tools/check-link-edges.py src/ docs/audit/CLOSED-SET.md
