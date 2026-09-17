@@ -7,6 +7,9 @@
 /build/          @a0-owner
 /.github/        @a0-owner @a8-architect
 /tools/fleet/    @a0-owner
+/tools/lint.sh   @a0-owner @a8-architect
+/ruff.toml       @a0-owner @a8-architect
+/.shellcheckrc   @a0-owner @a8-architect
 
 # Frozen contracts — changes require A8 + abi-bump PR (TEST-ABI-SPEC §2)
 /includes/                   @a8-architect

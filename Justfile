@@ -34,6 +34,14 @@ oracle: build
 boundary:
     python3 tools/check-link-edges.py src/ docs/audit/CLOSED-SET.md
 
+# format additive C/Python in place (never NVIDIA trees)
+fmt:
+    sh tools/lint.sh fmt
+
+# style check: clang-format --dry-run, ruff, shellcheck
+lint:
+    sh tools/lint.sh lint
+
 # all CI gates locally (what the referee checks)
 gates: test oracle boundary test-bindings
     @echo "=== ALL GATES GREEN ==="

@@ -27,6 +27,7 @@ DeepStream 9.1 sources + portable backends: VA-API/DMABUF, HIP, MIGraphX).
    (clean-room inputs only: open headers, Apache call sites, public docs).
 7. **Native dev loop (macOS/Linux):** Tier-1 libs are platform-neutral — `just gates`
    (or `cmake -B build -S src && cmake --build build && ctest --test-dir build`).
+   Style: `just fmt` / `just lint` (additive paths only — never NVIDIA trees).
    Do NOT build the full fork or HIP locally; that's CI/hardware. See `Justfile`.
 
 ## Fast pointers

@@ -1,0 +1,13 @@
+# Additive Python only. NVIDIA trees and vendored tools are out of scope.
+# Invoked with an explicit file list from tools/lint.sh — this file is policy.
+target-version = "py311"
+line-length = 100
+
+[lint]
+select = ["E", "F", "I", "W", "UP"]
+ignore = ["E501"]  # line length is the formatter's job
+
+[format]
+quote-style = "double"
+indent-style = "space"
+docstring-code-format = false

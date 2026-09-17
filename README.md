@@ -20,7 +20,7 @@ NvMOT, pyds — on AMD ROCm first, Intel next.
 
 **Start reading:** [Specification](docs/SPEC.md) → [Boundary audit](docs/audit/BOUNDARY.md) → [Research index](docs/research/README.md)
 
-**Dev loop:** `just gates` (build + tests + ABI oracle + boundary-guard + bindings). See [Justfile](Justfile).
+**Dev loop:** `just gates` (build + tests + ABI oracle + boundary-guard + bindings). Style: `just fmt` / `just lint` (additive paths only). See [Justfile](Justfile).
 
 ---
 

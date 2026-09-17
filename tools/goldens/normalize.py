@@ -5,10 +5,14 @@
 Rules: docs/research/GOLDENS-NORMALIZATION.md (field table, frozen).
 Strip: timestampNs, signature. Round: confidence/bbox/coordinates (1e-4 rel).
 Anything else MUST be bit-exact — normalization creep = integrity violation."""
-import json, math, sys
+
+import json
+import math
+import sys
 
 STRIP_FIELDS = {"timestampNs", "signature", "ntpTimestamp"}
 ROUND_FIELDS = {"confidence", "bbox", "coordinates", "region"}
+
 
 def _round(v, tol=1e-4):
     if isinstance(v, float):
@@ -19,6 +23,7 @@ def _round(v, tol=1e-4):
     if isinstance(v, list):
         return [_round(x, tol) for x in v]
     return v
+
 
 def normalize_record(rec):
     """Strip nondeterministic fields (frozen rules); canonical for reporting.
@@ -36,13 +41,14 @@ def normalize_record(rec):
         return [normalize_record(x) for x in rec]
     return rec
 
+
 def normalize_corpus_file(path):
     """Returns STRIPPED records (dicts, raw numerics) — comparison input."""
     with open(path, encoding="utf-8") as f:
-        return [normalize_record(json.loads(l)) for l in f if l.strip()]
+        return [normalize_record(json.loads(line)) for line in f if line.strip()]
+
 
 if __name__ == "__main__":
-    from diff import render   # display uses rounded view
     for p in sys.argv[1:]:
         for i, rec_ in enumerate(normalize_corpus_file(p)):
             print(f"{p}:{i}\t{json.dumps(rec_, sort_keys=True)}")

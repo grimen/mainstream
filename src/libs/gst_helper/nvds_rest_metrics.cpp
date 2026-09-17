@@ -31,8 +31,7 @@ NvDsCompLatencySharedData g_shared_comp_latency_data = {0};
 /**
  * Initialize the shared frame latency data structure
  */
-__attribute__((constructor))
-void nvds_init_shared_frame_latency_data(void)
+__attribute__((constructor)) void nvds_init_shared_frame_latency_data(void)
 {
     g_mutex_init(&g_shared_frame_latency_data.mutex);
     g_mutex_init(&g_shared_frame_latency_data.frame_metrics_mutex);
@@ -79,7 +78,7 @@ void nvds_cleanup_shared_frame_latency_data(void)
 /**
  * Update shared frame latency data from nvdslogger
  */
-void nvds_update_shared_frame_latency_data(NvDsMetricsFrameLatency* latency_data, guint count)
+void nvds_update_shared_frame_latency_data(NvDsMetricsFrameLatency *latency_data, guint count)
 {
     if (!latency_data || count == 0) {
         return;
@@ -95,14 +94,15 @@ void nvds_update_shared_frame_latency_data(NvDsMetricsFrameLatency* latency_data
 
     // Allocate new data
     g_shared_frame_latency_data.frame_latency_data =
-        (NvDsMetricsFrameLatency*)g_malloc0(sizeof(NvDsMetricsFrameLatency) * count);
+        (NvDsMetricsFrameLatency *)g_malloc0(sizeof(NvDsMetricsFrameLatency) * count);
 
     if (g_shared_frame_latency_data.frame_latency_data) {
         memcpy(g_shared_frame_latency_data.frame_latency_data, latency_data,
                sizeof(NvDsMetricsFrameLatency) * count);
         g_shared_frame_latency_data.frame_latency_count = count;
         g_shared_frame_latency_data.frame_latency_available = TRUE;
-    } else {
+    }
+    else {
         g_shared_frame_latency_data.frame_latency_count = 0;
         g_shared_frame_latency_data.frame_latency_available = FALSE;
     }
@@ -113,7 +113,7 @@ void nvds_update_shared_frame_latency_data(NvDsMetricsFrameLatency* latency_data
 /**
  * Get shared frame latency data
  */
-NvDsMetricsFrameLatency* nvds_get_shared_frame_latency_data(guint* count)
+NvDsMetricsFrameLatency *nvds_get_shared_frame_latency_data(guint *count)
 {
     if (!count) {
         return NULL;
@@ -126,7 +126,8 @@ NvDsMetricsFrameLatency* nvds_get_shared_frame_latency_data(guint* count)
         *count = g_shared_frame_latency_data.frame_latency_count;
         g_mutex_unlock(&g_shared_frame_latency_data.mutex);
         return g_shared_frame_latency_data.frame_latency_data;
-    } else {
+    }
+    else {
         *count = 0;
         g_mutex_unlock(&g_shared_frame_latency_data.mutex);
         return NULL;
@@ -140,8 +141,7 @@ NvDsMetricsFrameLatency* nvds_get_shared_frame_latency_data(guint* count)
 /**
  * Initialize the shared component latency data structure
  */
-__attribute__((constructor))
-void nvds_init_shared_comp_latency_data(void)
+__attribute__((constructor)) void nvds_init_shared_comp_latency_data(void)
 {
     g_mutex_init(&g_shared_comp_latency_data.mutex);
     g_mutex_init(&g_shared_comp_latency_data.comp_metrics_mutex);
@@ -176,7 +176,7 @@ void nvds_cleanup_shared_comp_latency_data(void)
 /**
  * Update shared component latency data
  */
-void nvds_update_shared_comp_latency_data(NvDsMetricsCompLatency* latency_data, guint count)
+void nvds_update_shared_comp_latency_data(NvDsMetricsCompLatency *latency_data, guint count)
 {
     if (!latency_data || count == 0) {
         return;
@@ -192,14 +192,15 @@ void nvds_update_shared_comp_latency_data(NvDsMetricsCompLatency* latency_data, 
 
     // Allocate new data
     g_shared_comp_latency_data.comp_latency_data =
-        (NvDsMetricsCompLatency*)g_malloc0(sizeof(NvDsMetricsCompLatency) * count);
+        (NvDsMetricsCompLatency *)g_malloc0(sizeof(NvDsMetricsCompLatency) * count);
 
     if (g_shared_comp_latency_data.comp_latency_data) {
         memcpy(g_shared_comp_latency_data.comp_latency_data, latency_data,
                sizeof(NvDsMetricsCompLatency) * count);
         g_shared_comp_latency_data.comp_latency_count = count;
         g_shared_comp_latency_data.comp_latency_available = TRUE;
-    } else {
+    }
+    else {
         g_shared_comp_latency_data.comp_latency_count = 0;
         g_shared_comp_latency_data.comp_latency_available = FALSE;
     }
@@ -210,7 +211,7 @@ void nvds_update_shared_comp_latency_data(NvDsMetricsCompLatency* latency_data, 
 /**
  * Get shared component latency data
  */
-NvDsMetricsCompLatency* nvds_get_shared_comp_latency_data(guint* count)
+NvDsMetricsCompLatency *nvds_get_shared_comp_latency_data(guint *count)
 {
     if (!count) {
         return NULL;
@@ -223,7 +224,8 @@ NvDsMetricsCompLatency* nvds_get_shared_comp_latency_data(guint* count)
         *count = g_shared_comp_latency_data.comp_latency_count;
         g_mutex_unlock(&g_shared_comp_latency_data.mutex);
         return g_shared_comp_latency_data.comp_latency_data;
-    } else {
+    }
+    else {
         *count = 0;
         g_mutex_unlock(&g_shared_comp_latency_data.mutex);
         return NULL;
@@ -237,7 +239,7 @@ NvDsMetricsCompLatency* nvds_get_shared_comp_latency_data(guint* count)
 /**
  * Update shared FPS data
  */
-void nvds_update_shared_fps_data(NvDsMetricsFpsData* data, guint count)
+void nvds_update_shared_fps_data(NvDsMetricsFpsData *data, guint count)
 {
     if (!data || count == 0) {
         return;
@@ -253,14 +255,14 @@ void nvds_update_shared_fps_data(NvDsMetricsFpsData* data, guint count)
 
     // Allocate new data
     g_shared_frame_latency_data.fps_data =
-        (NvDsMetricsFpsData*)g_malloc0(sizeof(NvDsMetricsFpsData) * count);
+        (NvDsMetricsFpsData *)g_malloc0(sizeof(NvDsMetricsFpsData) * count);
 
     if (g_shared_frame_latency_data.fps_data) {
-        memcpy(g_shared_frame_latency_data.fps_data, data,
-               sizeof(NvDsMetricsFpsData) * count);
+        memcpy(g_shared_frame_latency_data.fps_data, data, sizeof(NvDsMetricsFpsData) * count);
         g_shared_frame_latency_data.fps_count = count;
         g_shared_frame_latency_data.fps_data_available = TRUE;
-    } else {
+    }
+    else {
         g_shared_frame_latency_data.fps_count = 0;
         g_shared_frame_latency_data.fps_data_available = FALSE;
     }
@@ -271,7 +273,7 @@ void nvds_update_shared_fps_data(NvDsMetricsFpsData* data, guint count)
 /**
  * Get shared FPS data
  */
-NvDsMetricsFpsData* nvds_get_shared_fps_data(guint* count)
+NvDsMetricsFpsData *nvds_get_shared_fps_data(guint *count)
 {
     if (!count) {
         return NULL;
@@ -279,12 +281,12 @@ NvDsMetricsFpsData* nvds_get_shared_fps_data(guint* count)
 
     g_mutex_lock(&g_shared_frame_latency_data.mutex);
 
-    if (g_shared_frame_latency_data.fps_data_available &&
-        g_shared_frame_latency_data.fps_data) {
+    if (g_shared_frame_latency_data.fps_data_available && g_shared_frame_latency_data.fps_data) {
         *count = g_shared_frame_latency_data.fps_count;
         g_mutex_unlock(&g_shared_frame_latency_data.mutex);
         return g_shared_frame_latency_data.fps_data;
-    } else {
+    }
+    else {
         *count = 0;
         g_mutex_unlock(&g_shared_frame_latency_data.mutex);
         return NULL;

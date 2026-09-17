@@ -1,0 +1,2 @@
+# POSIX sh (our scripts are #!/bin/sh, not bash).
+shell=sh

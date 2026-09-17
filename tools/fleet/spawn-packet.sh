@@ -6,8 +6,8 @@
 set -e
 id="$1"; [ -n "$id" ] || { echo "usage: spawn-packet <A1|B1|S|...>" >&2; exit 2; }
 repo=${REPO:-$PWD}
-lower=$(echo "$id" | tr 'A-Z' 'a-z')
-packet=$(ls docs/taskpackets/${id}-*.md 2>/dev/null | head -1)
+lower=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')
+packet=$(find docs/taskpackets -maxdepth 1 -name "${id}-*.md" | head -n 1)
 [ -n "$packet" ] || { echo "no packet for $id in docs/taskpackets/" >&2; exit 2; }
 
 # lane map (spec §15.1) — edit as lanes change
