@@ -1,0 +1,19 @@
+# C/C++ style matching NVIDIA's DeepStream Apache-2.0 sources
+# (empirically derived from the imported tree)
+---
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 100
+UseTab: Never
+BreakBeforeBraces: Stroustrup
+AllowShortIfStatementsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: None
+AllowShortLoopsOnASingleLine: false
+IndentCaseLabels: true
+PointerAlignment: Right
+SortIncludes: false        # preserve NVIDIA include order (ABI-sensitive)
+IncludeBlocks: Preserve
+AlignAfterOpenBracket: Align
+SpacesBeforeTrailingComments: 2
+Cpp11BracedListStyle: true
+Standard: c++17

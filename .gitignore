@@ -20,3 +20,17 @@ src/bindings/pyds_lite/_shim/
 
 # build artifacts (A7 shim output)
 src/bindings/pyds_lite/_shim/
+# env
+.env
+.envrc
+
+# just (alternative to make)
+.justfile
+
+# build artifacts (broader)
+*.o
+*.a
+*.so
+*.dylib
+build/
+_deps/

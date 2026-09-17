@@ -1,1 +1,20 @@
+# LFS (upstream)
 src/apps/sample_apps/deepstream-3d-lidar-sensor-fusion/data/nuscene.tar.gz filter=lfs diff=lfs merge=lfs -text
+
+# Line endings (LF everywhere — CI is Linux, agents may be macOS)
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.mp4 binary
+*.onnx binary
+*.mxr binary
+*.dylib binary
+*.so binary
+*.a binary
+*.deb binary
+*.tar.gz binary
+
+# Linguist (repo language stats)
+*.cu linguist-language=C
+*.pyx linguist-language=Python
+docs/* linguist-documentation
