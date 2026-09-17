@@ -1,0 +1,4 @@
+gst_nvds_buffer_pool_get_type
+gst_nvds_buffer_pool_new
+nvds_bin_bus_handler
+nvds_get_current_utc_time

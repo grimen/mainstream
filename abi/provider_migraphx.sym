@@ -1,0 +1,9 @@
+provider_api_version
+provider_create
+provider_destroy
+provider_error_string
+provider_outputs_release
+provider_probe
+provider_program_get
+provider_run
+provider_status_string
