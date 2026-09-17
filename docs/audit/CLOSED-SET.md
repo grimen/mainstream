@@ -27,7 +27,7 @@
 | `libnvdsgst_bufferpool.so` | small | few | buffer pool base class |
 | `libnvdsgst_inferbase.so` | 452.8 KB | 3 | shared inference element base (nvinfer/nvinferserver/triton) |
 | `libnvds_inferutils.so` | 139.1 KB | ~6 | inference utilities |
-| `libnvds_utils.so` | 21.1 KB | ~9 | misc helpers (open `includes/nvds_utils.h`) |
+| `libnvds_utils.so` | 21.1 KB | ~9 | misc helpers (open `includes/nvds_utils.h`). **Correction 2026-09-18:** latency shared-mem family is open in fork's nvds_rest_server → ported, not clean-room |
 | `libnvds_logger.so` | 15.5 KB | ~12 | logging shim (open header) |
 | `libnvds_mem_allocator.so` | small | few | `INvDsAllocator` impl |
 | `libnvds_yml_parser.so` | 567.9 KB | apps | YAML app-config parser (deferrable) |
