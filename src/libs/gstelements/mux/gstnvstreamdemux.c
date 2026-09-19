@@ -53,11 +53,6 @@ static GstStaticPadTemplate src_tmpl = GST_STATIC_PAD_TEMPLATE(
                     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
                     "framerate=(fraction)[ 0/1, MAX ]"));
 
-static void nvbuf_gst_free(gpointer p)
-{
-    NvBufSurfaceDestroy((NvBufSurface *)p);
-}
-
 static GstPad *lookup_src(GstNvStreamDemux *demux, guint index)
 {
     return g_hash_table_lookup(demux->srcpads, GUINT_TO_POINTER(index));
@@ -117,8 +112,14 @@ static GstBuffer *split_frame(GstNvStreamDemux *demux, GstBuffer *in, NvBufSurfa
             NvBufSurfaceUnMap(src_surf, (int)index, -1);
         }
     }
-    GstBuffer *out = gst_buffer_new_wrapped_full(0, dst, sizeof(NvBufSurface), 0,
-                                                 sizeof(NvBufSurface), dst, nvbuf_gst_free);
+    GstVideoFormat fmt = GST_VIDEO_FORMAT_NV12;
+    if (demux->have_info && demux->sink_info.finfo)
+        fmt = demux->sink_info.finfo->format;
+    GstBuffer *out = gst_nv_wrap_surface_as_video(dst, fmt);
+    if (!out) {
+        NvBufSurfaceDestroy(dst);
+        return NULL;
+    }
     NvDsBatchMeta *batch = nvds_create_batch_meta(1);
     NvDsFrameMeta *fm = nvds_acquire_frame_meta_from_pool(batch);
     nvds_copy_frame_meta(src_fm, fm);
@@ -148,12 +149,7 @@ static GstFlowReturn gst_nvstreamdemux_chain(GstPad *pad, GstObject *parent, Gst
         gst_buffer_unref(buf);
         return GST_FLOW_ERROR;
     }
-    NvBufSurface *surf = NULL;
-    GstMapInfo map = GST_MAP_INFO_INIT;
-    if (gst_buffer_map(buf, &map, GST_MAP_READ)) {
-        if (map.size >= sizeof(NvBufSurface))
-            surf = (NvBufSurface *)map.data;
-    }
+    NvBufSurface *surf = gst_nv_buffer_peek_surface(buf);
     GstFlowReturn ret = GST_FLOW_OK;
     for (guint i = 0; i < batch->num_frames_in_batch; i++) {
         NvDsFrameMeta *fm = nvds_get_nth_frame_meta(batch->frame_meta_list, i);
@@ -177,8 +173,6 @@ static GstFlowReturn gst_nvstreamdemux_chain(GstPad *pad, GstObject *parent, Gst
             break;
         }
     }
-    if (map.memory)
-        gst_buffer_unmap(buf, &map);
     gst_buffer_unref(buf);
     return ret;
 }

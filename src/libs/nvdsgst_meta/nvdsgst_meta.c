@@ -14,8 +14,13 @@ GType nvds_meta_api_get_type(void)
 {
     static GType type = 0;
     static const gchar *tags[] = {NULL};
-    if (!type)
-        type = gst_meta_api_type_register("NvDsMetaApi", tags);
+    if (!type) {
+        /* MODULE plugins each link this static lib; reuse the process-wide
+         * registration so mux/osd share one GstMetaInfo. */
+        type = g_type_from_name("NvDsMetaApi");
+        if (!type)
+            type = gst_meta_api_type_register("NvDsMetaApi", tags);
+    }
     return type;
 }
 
@@ -73,9 +78,12 @@ static gboolean nvds_meta_transform(GstBuffer *dest, GstMeta *meta, GstBuffer *s
 const GstMetaInfo *nvds_meta_get_info(void)
 {
     static const GstMetaInfo *info = NULL;
-    if (!info)
-        info = gst_meta_register(nvds_meta_api_get_type(), "NvDsMeta", sizeof(NvDsMeta),
-                                 nvds_meta_init, nvds_meta_free, nvds_meta_transform);
+    if (!info) {
+        info = gst_meta_get_info("NvDsMeta");
+        if (!info)
+            info = gst_meta_register(nvds_meta_api_get_type(), "NvDsMeta", sizeof(NvDsMeta),
+                                     nvds_meta_init, nvds_meta_free, nvds_meta_transform);
+    }
     return info;
 }
 

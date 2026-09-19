@@ -47,6 +47,47 @@ int main(int argc, char **argv)
         if (e)
             gst_object_unref(e);
     }
+
+    GError *err = NULL;
+    GstElement *pipe =
+        gst_parse_launch("videotestsrc num-buffers=8 pattern=ball ! "
+                         "video/x-raw,format=NV12,width=320,height=240,framerate=30/1 ! "
+                         "nvvideoconvert ! nvstreammux name=mux batch-size=1 width=320 height=240 "
+                         "batched-push-timeout=40000 mux.sink_0 mux. ! nvdsosd ! nvvideoconvert ! "
+                         "fakesink sync=false",
+                         &err);
+    CHECK(pipe != NULL, "parse mux+osd pipeline");
+    if (!pipe) {
+        fprintf(stderr, "parse: %s\n", err ? err->message : "?");
+        g_clear_error(&err);
+    }
+    else {
+        GstBus *bus = gst_element_get_bus(pipe);
+        GstStateChangeReturn sr = gst_element_set_state(pipe, GST_STATE_PLAYING);
+        CHECK(sr != GST_STATE_CHANGE_FAILURE, "mux+osd PLAYING");
+        GstMessage *msg =
+            gst_bus_timed_pop_filtered(bus, 15 * GST_SECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+        CHECK(msg != NULL, "mux+osd got EOS or error");
+        if (msg) {
+            if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+                GError *e = NULL;
+                gchar *dbg = NULL;
+                gst_message_parse_error(msg, &e, &dbg);
+                fprintf(stderr, "mux+osd error: %s (%s)\n", e ? e->message : "?", dbg ? dbg : "");
+                g_clear_error(&e);
+                g_free(dbg);
+                CHECK(0, "mux+osd EOS");
+            }
+            else {
+                CHECK(GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "mux+osd EOS");
+            }
+            gst_message_unref(msg);
+        }
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        gst_object_unref(bus);
+        gst_object_unref(pipe);
+    }
+
     if (g_fail) {
         fprintf(stderr, "%d failed\n", g_fail);
         return 1;

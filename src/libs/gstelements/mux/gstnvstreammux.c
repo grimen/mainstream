@@ -119,11 +119,6 @@ static GstStaticPadTemplate src_tmpl = GST_STATIC_PAD_TEMPLATE(
                     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
                     "framerate=(fraction)[ 0/1, MAX ]"));
 
-static void nvbuf_gst_free(gpointer p)
-{
-    NvBufSurfaceDestroy((NvBufSurface *)p);
-}
-
 static void item_free(GstNvMuxItem *it)
 {
     if (!it)
@@ -202,6 +197,7 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items)
     NvDsBatchMeta *batch = nvds_create_batch_meta(n);
     guint bi = 0;
     GstClockTime pts = GST_CLOCK_TIME_NONE;
+    GstClockTime dur = GST_CLOCK_TIME_NONE;
     for (GList *l = items; l; l = l->next, bi++) {
         GstNvMuxItem *it = l->data;
         GstVideoFrame vf;
@@ -226,10 +222,16 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items)
         nvds_add_frame_meta_to_batch(batch, fm);
         if (!GST_CLOCK_TIME_IS_VALID(pts))
             pts = GST_BUFFER_PTS(it->buf);
+        if (GST_BUFFER_DURATION_IS_VALID(it->buf) && !GST_CLOCK_TIME_IS_VALID(dur))
+            dur = GST_BUFFER_DURATION(it->buf);
     }
 
-    GstBuffer *out = gst_buffer_new_wrapped_full(0, surf, sizeof(NvBufSurface), 0,
-                                                 sizeof(NvBufSurface), surf, nvbuf_gst_free);
+    GstBuffer *out = gst_nv_wrap_surface_as_video(surf, fmt);
+    if (!out) {
+        NvBufSurfaceDestroy(surf);
+        nvds_destroy_batch_meta(batch);
+        return NULL;
+    }
     NvDsMeta *meta = gst_buffer_add_nvds_meta(out, batch, NULL, nvds_batch_meta_copy_func,
                                               nvds_batch_meta_release_func);
     if (meta) {
@@ -240,6 +242,8 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items)
     }
     if (GST_CLOCK_TIME_IS_VALID(pts))
         GST_BUFFER_PTS(out) = pts;
+    if (GST_CLOCK_TIME_IS_VALID(dur))
+        GST_BUFFER_DURATION(out) = dur;
     return out;
 }
 
@@ -294,6 +298,7 @@ static gpointer mux_loop(gpointer data)
         GstFlowReturn flow = push_batch_list(mux, batch);
         g_mutex_lock(&mux->lock);
         mux->last_flow = flow;
+        g_cond_broadcast(&mux->cond);
         if (flow != GST_FLOW_OK && flow != GST_FLOW_FLUSHING && flow != GST_FLOW_NOT_LINKED)
             break;
     }
@@ -377,11 +382,14 @@ static gboolean gst_nvstreammux_sink_event(GstPad *pad, GstObject *parent, GstEv
                 }
                 gst_event_unref(event);
                 if (all && !mux->no_pipeline_eos && !mux->all_eos_sent) {
-                    mux->all_eos_sent = TRUE;
                     g_mutex_lock(&mux->lock);
-                    g_cond_signal(&mux->cond);
+                    g_cond_broadcast(&mux->cond);
+                    while (mux->pending && !g_queue_is_empty(mux->pending) && !mux->stop &&
+                           (mux->last_flow == GST_FLOW_OK || mux->last_flow == GST_FLOW_FLUSHING ||
+                            mux->last_flow == GST_FLOW_NOT_LINKED))
+                        g_cond_wait(&mux->cond, &mux->lock);
+                    mux->all_eos_sent = TRUE;
                     g_mutex_unlock(&mux->lock);
-                    /* remaining pending is flushed by timeout/full; then EOS */
                     return gst_pad_push_event(mux->srcpad, gst_event_new_eos());
                 }
             }
@@ -476,7 +484,20 @@ static GstStateChangeReturn gst_nvstreammux_change_state(GstElement *element, Gs
 {
     GstNvStreamMux *mux = GST_NVSTREAMMUX(element);
     GstStateChangeReturn ret;
-    if (trans == GST_STATE_CHANGE_PLAYING_TO_PAUSED) {
+    if (trans == GST_STATE_CHANGE_READY_TO_PAUSED) {
+        g_mutex_lock(&mux->lock);
+        mux->stop = FALSE;
+        mux->flushing = FALSE;
+        mux->all_eos_sent = FALSE;
+        mux->last_flow = GST_FLOW_OK;
+        g_mutex_unlock(&mux->lock);
+        if (!mux->loop_thread)
+            mux->loop_thread = g_thread_new("nvstreammux", mux_loop, mux);
+    }
+    ret = GST_ELEMENT_CLASS(gst_nvstreammux_parent_class)->change_state(element, trans);
+    if (ret == GST_STATE_CHANGE_FAILURE)
+        return ret;
+    if (trans == GST_STATE_CHANGE_PAUSED_TO_READY) {
         g_mutex_lock(&mux->lock);
         mux->stop = TRUE;
         g_cond_broadcast(&mux->cond);
@@ -485,20 +506,6 @@ static GstStateChangeReturn gst_nvstreammux_change_state(GstElement *element, Gs
             g_thread_join(mux->loop_thread);
             mux->loop_thread = NULL;
         }
-    }
-    ret = GST_ELEMENT_CLASS(gst_nvstreammux_parent_class)->change_state(element, trans);
-    if (ret == GST_STATE_CHANGE_FAILURE)
-        return ret;
-    if (trans == GST_STATE_CHANGE_PAUSED_TO_PLAYING) {
-        g_mutex_lock(&mux->lock);
-        mux->stop = FALSE;
-        mux->flushing = FALSE;
-        mux->all_eos_sent = FALSE;
-        mux->last_flow = GST_FLOW_OK;
-        g_mutex_unlock(&mux->lock);
-        mux->loop_thread = g_thread_new("nvstreammux", mux_loop, mux);
-    }
-    if (trans == GST_STATE_CHANGE_PAUSED_TO_READY) {
         g_mutex_lock(&mux->lock);
         pending_clear(mux);
         mux->sent_stream_start = FALSE;

@@ -188,3 +188,144 @@ gboolean gst_nv_mux_blit_frame(const GstVideoFrame *src, NvBufSurface *dst, guin
     NvBufSurfaceUnMap(dst, (int)index, -1);
     return ok;
 }
+
+typedef struct {
+    GstMeta meta;
+    NvBufSurface *surf;
+} GstNvMuxSurfaceMeta;
+
+static GType gst_nv_mux_surface_meta_api_get_type(void)
+{
+    static gsize id = 0;
+    if (g_once_init_enter(&id)) {
+        static const gchar *tags[] = {NULL};
+        GType t = g_type_from_name("GstNvMuxSurfaceMetaAPI");
+        if (!t)
+            t = gst_meta_api_type_register("GstNvMuxSurfaceMetaAPI", tags);
+        if (!t)
+            t = 1; /* g_once_init_leave treats 0 as unset */
+        g_once_init_leave(&id, t);
+    }
+    GType t = (GType)id;
+    return t == 1 ? 0 : t;
+}
+
+static gboolean surface_meta_init(GstMeta *meta, gpointer params, GstBuffer *buffer)
+{
+    GstNvMuxSurfaceMeta *m = (GstNvMuxSurfaceMeta *)meta;
+    (void)params;
+    (void)buffer;
+    m->surf = NULL;
+    return TRUE;
+}
+
+static void surface_meta_free(GstMeta *meta, GstBuffer *buffer)
+{
+    (void)meta;
+    (void)buffer;
+}
+
+static const GstMetaInfo *gst_nv_mux_surface_meta_get_info(void);
+
+static gboolean surface_meta_transform(GstBuffer *dest, GstMeta *meta, GstBuffer *src, GQuark type,
+                                       gpointer data)
+{
+    GstNvMuxSurfaceMeta *m = (GstNvMuxSurfaceMeta *)meta;
+    (void)src;
+    (void)data;
+    if (!GST_META_TRANSFORM_IS_COPY(type))
+        return TRUE;
+    GstNvMuxSurfaceMeta *nm =
+        (GstNvMuxSurfaceMeta *)gst_buffer_add_meta(dest, gst_nv_mux_surface_meta_get_info(), NULL);
+    if (!nm)
+        return FALSE;
+    nm->surf = m->surf;
+    return TRUE;
+}
+
+static const GstMetaInfo *gst_nv_mux_surface_meta_get_info(void)
+{
+    static const GstMetaInfo *info = NULL;
+    static gsize once = 0;
+    if (g_once_init_enter(&once)) {
+        const GstMetaInfo *i = gst_meta_get_info("GstNvMuxSurfaceMeta");
+        if (!i)
+            i = gst_meta_register(gst_nv_mux_surface_meta_api_get_type(), "GstNvMuxSurfaceMeta",
+                                  sizeof(GstNvMuxSurfaceMeta), surface_meta_init, surface_meta_free,
+                                  surface_meta_transform);
+        info = i;
+        g_once_init_leave(&once, 1);
+    }
+    return info;
+}
+
+static void nvbuf_gst_free(gpointer p)
+{
+    NvBufSurfaceDestroy((NvBufSurface *)p);
+}
+
+static void add_surface_meta(GstBuffer *buf, NvBufSurface *surf)
+{
+    GstNvMuxSurfaceMeta *m =
+        (GstNvMuxSurfaceMeta *)gst_buffer_add_meta(buf, gst_nv_mux_surface_meta_get_info(), NULL);
+    if (m)
+        m->surf = surf;
+}
+
+GstBuffer *gst_nv_wrap_surface_as_video(NvBufSurface *surf, GstVideoFormat fmt)
+{
+    if (!surf)
+        return NULL;
+    GstBuffer *out = NULL;
+    NvBufSurfaceParams *sp =
+        (surf->surfaceList && surf->numFilled > 0) ? &surf->surfaceList[0] : NULL;
+    if (sp && sp->dataPtr && sp->dataSize > 0) {
+        out = gst_buffer_new_wrapped_full(0, sp->dataPtr, sp->dataSize, 0, sp->dataSize, surf,
+                                          nvbuf_gst_free);
+        if (out && fmt != GST_VIDEO_FORMAT_UNKNOWN && sp->width > 0 && sp->height > 0) {
+            guint n = sp->planeParams.num_planes;
+            if (n == 0)
+                n = 1;
+            if (n > GST_VIDEO_MAX_PLANES)
+                n = GST_VIDEO_MAX_PLANES;
+            gsize offsets[GST_VIDEO_MAX_PLANES];
+            gint strides[GST_VIDEO_MAX_PLANES];
+            memset(offsets, 0, sizeof(offsets));
+            memset(strides, 0, sizeof(strides));
+            for (guint i = 0; i < n; i++) {
+                offsets[i] = sp->planeParams.offset[i];
+                strides[i] = (gint)sp->planeParams.pitch[i];
+            }
+            gst_buffer_add_video_meta_full(out, GST_VIDEO_FRAME_FLAG_NONE, fmt, sp->width,
+                                           sp->height, n, offsets, strides);
+        }
+    }
+    else {
+        out = gst_buffer_new_wrapped_full(0, surf, sizeof(NvBufSurface), 0, sizeof(NvBufSurface),
+                                          surf, nvbuf_gst_free);
+    }
+    if (!out)
+        return NULL;
+    add_surface_meta(out, surf);
+    return out;
+}
+
+NvBufSurface *gst_nv_buffer_peek_surface(GstBuffer *buf)
+{
+    if (!buf)
+        return NULL;
+    GstNvMuxSurfaceMeta *m =
+        (GstNvMuxSurfaceMeta *)gst_buffer_get_meta(buf, gst_nv_mux_surface_meta_api_get_type());
+    if (m && m->surf)
+        return m->surf;
+    if (gst_buffer_n_memory(buf) != 1)
+        return NULL;
+    GstMapInfo map = GST_MAP_INFO_INIT;
+    NvBufSurface *s = NULL;
+    if (gst_buffer_map(buf, &map, GST_MAP_READ)) {
+        if (map.size == sizeof(NvBufSurface))
+            s = (NvBufSurface *)map.data;
+        gst_buffer_unmap(buf, &map);
+    }
+    return s;
+}

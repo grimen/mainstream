@@ -284,6 +284,51 @@ static void test_batch_size_one_push_pull(void)
     teardown_pads(push, recv, mux);
 }
 
+static void test_mux_output_maps_as_video(void)
+{
+    GstElement *mux = make_mux();
+    if (!mux)
+        return;
+    g_object_set(mux, "batch-size", 1, "width", 16, "height", 16, "batched-push-timeout", 33000,
+                 NULL);
+    GstPad *sink = gst_element_request_pad_simple(mux, "sink_0");
+    GstPad *msrc = gst_element_get_static_pad(mux, "src");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *push = make_push_pad();
+    GstPad *recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link into mux sink_0");
+    CHECK(gst_pad_link(msrc, recv) == GST_PAD_LINK_OK, "link mux src");
+    CHECK(gst_element_set_state(mux, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    GstCaps *caps = nv12_caps(16, 16);
+    CHECK(push_preamble(push, caps), "preamble");
+    GstBuffer *in = make_nv12_buffer(16, 16, 77);
+    CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "push buffer");
+    GstBuffer *out = wait_buf(ctx.q, 2000);
+    CHECK(out != NULL, "pulled batched buffer");
+    if (out) {
+        GstVideoInfo info;
+        GstVideoFrame f;
+        gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, 16, 16);
+        if (gst_video_frame_map(&f, &info, out, GST_MAP_READ)) {
+            guint8 *y = GST_VIDEO_FRAME_PLANE_DATA(&f, 0);
+            CHECK(y != NULL && y[0] == 77, "Y plane preserved through mux blit");
+            gst_video_frame_unmap(&f);
+        }
+        else {
+            CHECK(0, "mux output maps as GstVideoFrame");
+        }
+        CHECK(gst_buffer_get_video_meta(out) != NULL, "GstVideoMeta on mux output");
+        gst_buffer_unref(out);
+    }
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    if (sink)
+        gst_object_unref(sink);
+    if (msrc)
+        gst_object_unref(msrc);
+    teardown_pads(push, recv, mux);
+}
+
 static void test_timeout_partial_batch(void)
 {
     GstElement *mux = make_mux();
@@ -407,6 +452,7 @@ int main(int argc, char **argv)
     test_property_defaults();
     test_request_pads();
     test_batch_size_one_push_pull();
+    test_mux_output_maps_as_video();
     test_timeout_partial_batch();
     test_demux_splits_batch();
     if (g_fail) {

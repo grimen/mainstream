@@ -117,7 +117,7 @@ NvVaStatus nv_va_backend_create(uint32_t gpu_id, const char *drm_device, NvVaBac
 {
     if (!out)
         return NV_VA_ERR_BAD_ARG;
-    char path[64];
+    char path[280];
     if (drm_device)
         snprintf(path, sizeof(path), "%s", drm_device);
     else if (open_render_for_gpu(gpu_id, path, sizeof(path)) != 0)

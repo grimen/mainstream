@@ -25,7 +25,10 @@ CUDA line-by-line port.
   first buffer of the current batch. `batch-size=0` does not form batches.
 - Output `video/x-raw` (and `video/x-raw(memory:NVMM)`) NV12 / RGBA / I420.
   Host blit/scale into `NvBufSurface` (`NVBUF_MEM_SYSTEM`). CUDA compose
-  kernel is **not** ported.
+  kernel is **not** ported. SYSTEM batches wrap **pixel memory** plus
+  `GstVideoMeta` so `GstVideoFilter` (nvdsosd) and VA encode can map the
+  buffer; the `NvBufSurface` pointer is kept as GstMeta for demux. The
+  worker loop starts at READY→PAUSED so preroll can drain before EOS.
 - `NvDsBatchMeta` via libnvds_meta + libnvdsgst_meta: `frame-num` (per-pad
   counter from 0), `source-id` / `pad_index` from `sink_%u`.
 - `nvstreamdemux` splits a batch by `pad_index` onto `src_%u`, copying one
