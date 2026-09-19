@@ -3,3 +3,4 @@ target_include_directories(test_provider PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../
 target_link_libraries(test_provider PRIVATE provider_migraphx)
 target_compile_options(test_provider PRIVATE -Wall -Wextra -Werror)
 add_test(NAME provider_migraphx COMMAND test_provider)
+add_subdirectory(functional)
