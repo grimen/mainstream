@@ -43,9 +43,10 @@ static void nvds_meta_free(GstMeta *meta, GstBuffer *buffer)
 {
     (void)buffer;
     NvDsMeta *m = (NvDsMeta *)meta;
-    if (m->gst_to_nvds_meta_release_func)
-        m->gst_to_nvds_meta_release_func(m->meta_data, m->user_data);
-    else if (m->freefunc)
+    /* GstBuffer finalize: payload destructor only. gst_to_nvds_* is the
+     * NvDsUserMeta converter pair (Apache: deepstream-gst-metadata-test,
+     * nvdewarper) and must not run here. */
+    if (m->freefunc)
         m->freefunc(m->meta_data, m->user_data);
 }
 
@@ -54,18 +55,16 @@ static gboolean nvds_meta_transform(GstBuffer *dest, GstMeta *meta, GstBuffer *s
 {
     if (!GST_META_TRANSFORM_IS_COPY(type))
         return TRUE; /* other transforms: metadata stays with source */
-    GstMetaTransformCopy *copy = data;
-    (void)copy;
+    (void)data;
     NvDsMeta *m = (NvDsMeta *)meta;
     gpointer new_data = m->meta_data;
-    NvDsMetaCopyFunc xf = m->gst_to_nvds_meta_transform_func;
-    if (xf)
-        new_data = xf(m->meta_data, m->user_data);
-    else if (m->copyfunc)
+    NvDsMetaReleaseFunc dest_free = m->freefunc;
+    if (m->copyfunc)
         new_data = m->copyfunc(m->meta_data, m->user_data);
-    /* else: shared pointer (NVIDIA behavior without copy funcs) */
-    NvDsMeta *nm = (NvDsMeta *)gst_buffer_add_nvds_meta(dest, new_data, m->user_data, m->copyfunc,
-                                                        m->freefunc);
+    else
+        dest_free = NULL; /* shared pointer: dest must not free */
+    NvDsMeta *nm =
+        (NvDsMeta *)gst_buffer_add_nvds_meta(dest, new_data, m->user_data, m->copyfunc, dest_free);
     if (!nm)
         return FALSE;
     nm->meta_type = m->meta_type;
@@ -123,6 +122,37 @@ NvDsBatchMeta *gst_buffer_get_nvds_batch_meta(GstBuffer *buffer)
 
 /* ---- upstream GstMeta -> frame user meta conversion --------------------- */
 
+/* A1 invokes release with NvDsUserMeta *. Payload-style Gst freefunc takes
+ * the payload; stash it in uContext. */
+static void payload_release_from_user(gpointer data, gpointer user_data)
+{
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    NvDsMetaReleaseFunc inner = (NvDsMetaReleaseFunc)user_data;
+    if (um && inner && um->user_meta_data)
+        inner(um->user_meta_data, NULL);
+    if (um)
+        um->user_meta_data = NULL;
+}
+
+static gpointer copy_wrapped_gst_buffer(gpointer data, gpointer user_data)
+{
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    (void)user_data;
+    if (!um || !um->user_meta_data)
+        return NULL;
+    return gst_buffer_ref((GstBuffer *)um->user_meta_data);
+}
+
+static void release_wrapped_gst_buffer(gpointer data, gpointer user_data)
+{
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    (void)user_data;
+    if (um && um->user_meta_data) {
+        gst_buffer_unref((GstBuffer *)um->user_meta_data);
+        um->user_meta_data = NULL;
+    }
+}
+
 static guint copy_gst_metas_to_frame(GstBuffer *src, NvDsBatchMeta *batch,
                                      NvDsUserMetaList **list_head,
                                      void (*add)(void *, NvDsUserMeta *), void *owner)
@@ -132,28 +162,55 @@ static guint copy_gst_metas_to_frame(GstBuffer *src, NvDsBatchMeta *batch,
     guint n = 0;
     gpointer state = NULL;
     GstMeta *gm;
+    GstBuffer *plain_wrap = NULL;
+    GQuark copy_q = g_quark_from_static_string("gst-copy");
+
     while ((gm = gst_buffer_iterate_meta(src, &state)) != NULL) {
-        if (gm->info != nvds_meta_get_info())
-            continue;
-        NvDsMeta *m = (NvDsMeta *)gm;
-        if (m->meta_type != NVDS_DECODER_GST_META &&
-            m->meta_type != NVDS_BUFFER_GST_AS_FRAME_USER_META)
-            continue;
-        NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(batch);
-        um->base_meta.meta_type = m->meta_type;
-        if (m->copyfunc) {
-            /* own copy: frame meta and buffer meta own independent data */
-            um->user_meta_data = m->copyfunc(m->meta_data, m->user_data);
-            um->base_meta.copy_func = m->copyfunc;
-            um->base_meta.release_func = m->freefunc;
-        }
-        else {
-            /* shared pointer: frame meta does NOT own -> no release func
-               (double-free found by conformance test under ASAN) */
+        if (gm->info == nvds_meta_get_info()) {
+            NvDsMeta *m = (NvDsMeta *)gm;
+            if (m->meta_type == NVDS_BATCH_GST_META)
+                continue;
+            NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(batch);
+            um->base_meta.meta_type = (NvDsMetaType)m->meta_type;
             um->user_meta_data = m->meta_data;
-            um->base_meta.copy_func = NULL;
-            um->base_meta.release_func = NULL;
+            if (m->gst_to_nvds_meta_transform_func) {
+                /* Apache: transform/release take NvDsUserMeta * */
+                um->user_meta_data = m->gst_to_nvds_meta_transform_func(um, m->user_data);
+                um->base_meta.copy_func = m->gst_to_nvds_meta_transform_func;
+                um->base_meta.release_func = m->gst_to_nvds_meta_release_func;
+                um->base_meta.uContext = m->user_data;
+            }
+            else if (m->copyfunc) {
+                um->user_meta_data = m->copyfunc(m->meta_data, m->user_data);
+                um->base_meta.copy_func = NULL;
+                um->base_meta.release_func = payload_release_from_user;
+                um->base_meta.uContext = (gpointer)m->freefunc;
+            }
+            else {
+                um->base_meta.copy_func = NULL;
+                um->base_meta.release_func = NULL;
+            }
+            *list_head = g_list_append(*list_head, um);
+            n++;
+            continue;
         }
+
+        /* Plain GstMeta → one wrapper buffer (demux looks for
+         * NVDS_BUFFER_GST_AS_FRAME_USER_META whose payload is a GstBuffer). */
+        if (!gm->info || !gm->info->transform_func)
+            continue;
+        if (!plain_wrap)
+            plain_wrap = gst_buffer_new();
+        GstMetaTransformCopy copy_data = {FALSE, 0, (gsize)-1};
+        gm->info->transform_func(plain_wrap, gm, src, copy_q, &copy_data);
+    }
+
+    if (plain_wrap) {
+        NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(batch);
+        um->base_meta.meta_type = (NvDsMetaType)NVDS_BUFFER_GST_AS_FRAME_USER_META;
+        um->user_meta_data = plain_wrap;
+        um->base_meta.copy_func = copy_wrapped_gst_buffer;
+        um->base_meta.release_func = release_wrapped_gst_buffer;
         *list_head = g_list_append(*list_head, um);
         n++;
     }
