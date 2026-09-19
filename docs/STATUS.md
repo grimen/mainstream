@@ -1,14 +1,15 @@
-# Project Status — 2026-09-17
+# Project Status — 2026-09-19
 
 **One-page state of the world.** Read this first if you're landing on the repo cold.
 Maintained by A8. Update on every milestone.
 
 ## Where we are
 
-**Phase: end of Tier-0 (no-GPU work) → awaiting AMD hardware for Phase 2 (B-wave).**
+**Phase: hardware week on the UM890 Pro — B-wave v1 elements landed on `integration/v0.1`.**
 
-All work that can be done without an NVIDIA or AMD GPU has been specced, implemented,
-tested, and merged. The project went from concept to 13 merged code PRs in one day.
+Dev box: Minisforum UM890 Pro (Ryzen 9 8945HS, Radeon 780M gfx1103) + **XFX RX 7900 XT**
+eGPU on OCuLink/GPP (PCIe 4.0 x4 @ 16 GT/s, gfx1100). ROCm 7.2.4, Mesa 26.2.2, libva 1.24,
+MIGraphX 7.2.3. Dual render nodes (`renderD128` / `renderD129`).
 
 ## What's done
 
@@ -33,17 +34,27 @@ tested, and merged. The project went from concept to 13 merged code PRs in one d
 | Dev environment | `.editorconfig`, `.clang-format`, `Justfile`, `.gitattributes`, `.env.example` | #37 |
 | Format/lint | clang-format + ruff + shellcheck on additive paths (`just fmt` / `just lint`) | |
 | Branch protection | `integration/v0.1`: no force-push, PR-required | — |
+| **S VA↔HIP spike** | zero-copy 1.497 ms/frame @1080p on 7900 XT; LINEAR policy; PCI guard; import-once cache | #41 |
+| **`libnvbufsurface`** | SYSTEM + VA/HIP device path (LINEAR, PCI match, import-once) | #42 |
+| **`nvvideoconvert`** | 13 DS 9.1 properties, v1 caps, host convert | #43 |
+| **SORT + ByteTrack** | NvMOT ABI, 0.013 ms/frame @64 tracks | #44 |
+| **`nvdsosd`** | CPU in-place bbox draw; GPU mode deferred (no A3 HIP tree) | #45 |
+| **MIGraphX functional** | tiny Add ONNX compile/cache/run on 7900 XT; cpu-ci SKIP if no lib | #46 |
+| **`nvstreammux`/`nvstreamdemux`** | property contract + host batch v1 | #47 |
+| **`nvv4l2h264/h265/h26xenc`** | property/caps + VA/x264/dummy fallback | #48 |
 
 ## What's next (and what blocks it)
 
 | Item | Blocked by | Issue |
 |---|---|---|
-| Claude-lane deep reviews (8 PRs) | a Claude session (deliberately parked) | #33 |
-| **S: VA↔HIP interop spike** | first AMD GPU box | #34 |
-| B1 `NvBufSurface`-over-VA | S results | #34 |
-| B2 `nvvideoconvert`, B3 muxer, B4 MIGraphX functional, B5 encode, B6 OSD | B1 | #34 |
-| T4 golden corpus capture | T4 runner label registration (2 min) | — |
-| go-public flip | counsel L2-2 + L2-3 (DR-001 gate) | docs/GO-PUBLIC.md |
+| Deep reviews (Tier-0 GLM PRs + hardware-week Grok PRs) | parked review lane | #33 |
+| VA VPP / HIP kernels inside `nvvideoconvert` (host path is ~56 ms @1080p) | rate path, not contract | — |
+| A3 HIP `nvll_osd` tree (issue closed, tree missing) | needed for OSD `process-mode=1` | #4 closed |
+| 4-model MIGraphX matrix (YOLOv8/ResNet/seg/OMZ) | weights not on box | B4-RESULTS.md |
+| A5 parser-execution harness / A6 T4 goldens job / A7 GPU-frame pyds | remaining part-2 | #6 #7 #8 |
+| Sample-app e2e on AMD (`deepstream-test1` shape) | mux+convert+osd+enc v1 are in; glue + models | — |
+| T4 golden corpus capture | T4 runner label | — |
+| go-public flip | counsel L2-2 + L2-3 (DR-001) | docs/GO-PUBLIC.md |
 
 ## Key decisions (full trail in spec + decision records)
 
@@ -65,17 +76,17 @@ If they matter for continuity, cut them into decision records (A8's call).
 
 ```
 main              = NVIDIA v9.1.0 (full history) + our commits (linear, replayable)
-integration/v0.1  = 13 squash-merged PRs (all Tier-0 work)
-abi/              = 5 symbol goldens (CI-enforced)
+integration/v0.1  = Tier-0 + hardware-week squash merges (S, B1–B6, A11)
+abi/              = 5 symbol goldens (CI-enforced; nvbufsurface golden still A8 abi-bump)
 docs/             = spec, audit, research, packets, legal, plans, decision records
-tools/            = boundary-guard, linker-oracle, goldens, spawn-packet, generators
+tools/            = boundary-guard, linker-oracle, goldens, spawn-packet, generators, spike/interop
 .github/          = cpu-ci (green), nv-reference (manual until T4), CODEOWNERS, PR template
 ```
 
 ## Scoreboard
 
-- **13 merged code PRs** (all test-first, ASAN-clean, contract-derived)
-- **81 exported ABI symbols** frozen and CI-gated
-- **Zero open PRs** · 2 tracking issues (#33 reviews, #34 hardware)
+- Hardware week v1 elements merged on `integration/v0.1` (S, B1–B6, A11)
+- **81 exported ABI symbols** frozen and CI-gated (pre-B1 goldens)
 - **CI green** on GitHub runners (cpu-ci: units + boundary + oracle + bindings)
-- **Zero known design questions without an artifact**
+- Zero-copy VA↔HIP holds on the 7900 XT (1.497 ms/frame @1080p)
+- Deep-review debt remains (#33) — no release branch until cleared

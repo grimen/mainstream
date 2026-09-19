@@ -6,15 +6,14 @@ An experimental, hardware-neutral runtime implementing the NVIDIA DeepStream
 9.1 API surface — nv\* elements, NvDs metadata, NvBufSurface, nvinfer configs,
 NvMOT, pyds — on AMD ROCm first, Intel next.
 
-> ⚠️ **This is an experiment — nothing runs on GPU yet.**
-> Tier-0 is complete: all no-GPU work (metadata engine, tracker, provider core,
-> bindings, CI gates) is implemented, tested, and merged. The B-wave (surfaces,
-> inference, muxer, encode, OSD) requires AMD hardware and has not started.
+> ⚠️ **This is an experiment.** Tier-0 (CPU) and hardware-week v1 (VA/HIP surfaces,
+> convert, mux, encode, OSD, MIGraphX smoke, SORT/ByteTrack) are on
+> `integration/v0.1`. Full DeepStream sample apps are not drop-in yet.
 > Expect churn, breaking changes, and course corrections.
 
 | | |
 |---|---|
-| **Status** | Tier-0 complete (13 merged code PRs, CI green) → [STATUS.md](docs/STATUS.md) |
+| **Status** | Hardware week v1 on `integration/v0.1` → [STATUS.md](docs/STATUS.md) |
 | **Approach** | fork-and-transplant: NVIDIA's Apache-2.0 sources (upstream history preserved, `v9.1.0`) + portable backends — VA-API/DMABUF memory, HIP compute, MIGraphX/ORT inference |
 | **Queue** | [task packets](docs/taskpackets/README.md) · [issues](../../issues) |
 
@@ -22,7 +21,7 @@ NvMOT, pyds — on AMD ROCm first, Intel next.
 
 ## Roadmap
 
-You are here: **Phase 0 done · Phase 1 CPU half done · GPU work blocked on AMD hardware.**
+You are here: **Phase 0 done · hardware-week v1 on the UM890 Pro + 7900 XT eGPU.**
 Wall-clock target: Phase-2 PoC in ~6–8 weeks once the box exists. Full plan: [SPEC §11](docs/SPEC.md#11-implementation-phases).
 
 | Phase | Status | Goal / exit |
