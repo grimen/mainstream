@@ -31,19 +31,31 @@ _Static_assert(MAX_ELEMENTS_IN_DISPLAY_META == 16, "display array size is ABI");
 _Static_assert(MAX_USER_FIELDS == 4 && MAX_RESERVED_FIELDS == 4, "field arrays are ABI");
 _Static_assert(offsetof(NvDsUserMeta, user_meta_data) > 0, "user data after base");
 
-/* user-meta copy/release func tracking for chain tests */
+/* Apache convention: copy/release receive NvDsUserMeta *; copy returns payload. */
 static int g_copy_calls = 0, g_release_calls = 0;
+static int g_copy_saw_user_meta = 0, g_release_saw_user_meta = 0;
 static gpointer track_copy(gpointer data, gpointer user_data)
 {
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
     (void)user_data;
     g_copy_calls++;
-    return g_strdup((const gchar *)data); /* caller-visible: a NEW allocation */
+    if (um && um->user_meta_data)
+        g_copy_saw_user_meta++;
+    if (!um || !um->user_meta_data)
+        return NULL;
+    return g_strdup((const gchar *)um->user_meta_data);
 }
 static void track_release(gpointer data, gpointer user_data)
 {
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
     (void)user_data;
     g_release_calls++;
-    g_free(data);
+    if (um)
+        g_release_saw_user_meta++;
+    if (!um)
+        return;
+    g_free(um->user_meta_data);
+    um->user_meta_data = NULL;
 }
 
 /* ---- T1 batch lifecycle ---- */
@@ -173,6 +185,7 @@ static void test_copy_frame_meta(void)
     CHECK(dum && g_strcmp0((gchar *)dum->user_meta_data, "payload") == 0,
           "user meta data copied via registered copy_func");
     CHECK(g_copy_calls == 1, "copy_func invoked exactly once");
+    CHECK(g_copy_saw_user_meta == 1, "copy_func received NvDsUserMeta * (Apache convention)");
     dum->base_meta.release_func = track_release; /* dst owns its copy now */
     nvds_destroy_batch_meta(dst);
     CHECK(g_release_calls == 1, "dst copy released via registered release_func");
@@ -256,8 +269,136 @@ static void test_user_release_on_remove(void)
     um->base_meta.release_func = track_release;
     nvds_add_user_meta_to_batch(b, um);
     g_release_calls = 0;
+    g_release_saw_user_meta = 0;
     nvds_remove_user_meta_from_batch(b, um);
     CHECK(g_release_calls == 1, "release_func called on remove");
+    CHECK(g_release_saw_user_meta == 1, "release_func received NvDsUserMeta *");
+    nvds_destroy_batch_meta(b);
+}
+
+/* ---- T12 nested heap freed on pool return (display_text / mask / pResult_label) ---- */
+static void test_nested_heap_on_retire(void)
+{
+    NvDsBatchMeta *b = nvds_create_batch_meta(1);
+    NvDsFrameMeta *f = nvds_acquire_frame_meta_from_pool(b);
+    nvds_add_frame_meta_to_batch(b, f);
+
+    NvDsObjectMeta *o = nvds_acquire_obj_meta_from_pool(b);
+    o->text_params.display_text = g_strdup("hello");
+    o->mask_params.size = 16;
+    o->mask_params.data = g_malloc0(16);
+    nvds_add_obj_meta_to_frame(f, o, NULL);
+
+    NvDsDisplayMeta *d = nvds_acquire_display_meta_from_pool(b);
+    d->text_params[0].display_text = g_strdup("osd");
+    nvds_add_display_meta_to_frame(f, d);
+
+    NvDsClassifierMeta *c = nvds_acquire_classifier_meta_from_pool(b);
+    nvds_add_classifier_meta_to_object(o, c);
+    NvDsLabelInfo *li = nvds_acquire_label_info_meta_from_pool(b);
+    li->pResult_label = g_strdup("heap-label");
+    nvds_add_label_info_meta_to_classifier(c, li);
+
+    nvds_remove_obj_meta_from_frame(f, o);
+    nvds_remove_display_meta_from_frame(f, d);
+    NvDsObjectMeta *o2 = nvds_acquire_obj_meta_from_pool(b);
+    CHECK(o2 == o, "obj reused from pool");
+    CHECK(o2->text_params.display_text == NULL, "display_text freed on retire");
+    CHECK(o2->mask_params.data == NULL, "mask data freed on retire");
+    NvDsDisplayMeta *d2 = nvds_acquire_display_meta_from_pool(b);
+    CHECK(d2 == d, "display reused");
+    CHECK(d2->text_params[0].display_text == NULL, "display text slot freed");
+    nvds_destroy_batch_meta(b);
+}
+
+/* ---- T13 list-level obj copy is deep (classifier/label/user/parent) ---- */
+static void test_copy_obj_meta_list_deep(void)
+{
+    NvDsBatchMeta *srcb = build_graph();
+    NvDsFrameMeta *sf = nvds_get_nth_frame_meta(srcb->frame_meta_list, 0);
+    NvDsObjectMeta *sparent = (NvDsObjectMeta *)sf->obj_meta_list->data;
+    NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(srcb);
+    um->user_meta_data = (void *)g_strdup("obj-payload");
+    um->base_meta.copy_func = track_copy;
+    um->base_meta.release_func = track_release;
+    nvds_add_user_meta_to_obj(sparent, um);
+
+    NvDsBatchMeta *dstb = nvds_create_batch_meta(2);
+    NvDsFrameMeta *df = nvds_acquire_frame_meta_from_pool(dstb);
+    nvds_add_frame_meta_to_batch(dstb, df);
+    g_copy_calls = 0;
+    g_copy_saw_user_meta = 0;
+    nvds_copy_obj_meta_list(sf->obj_meta_list, df);
+
+    CHECK(df->num_obj_meta == 2, "obj list copy count");
+    NvDsObjectMeta *dparent = (NvDsObjectMeta *)df->obj_meta_list->data;
+    NvDsObjectMeta *dchild = (NvDsObjectMeta *)df->obj_meta_list->next->data;
+    CHECK(dparent != sparent, "copied objects are new instances");
+    CHECK(dchild->parent == dparent, "list copy remaps parent");
+    CHECK(dparent->classifier_meta_list != NULL, "classifier chain copied");
+    NvDsClassifierMeta *dc = (NvDsClassifierMeta *)dparent->classifier_meta_list->data;
+    CHECK(dc->num_labels == 1 && dc->label_info_list != NULL, "labels copied with classifier");
+    NvDsLabelInfo *dli = (NvDsLabelInfo *)dc->label_info_list->data;
+    CHECK(g_strcmp0(dli->result_label, "person") == 0, "label content on list copy");
+    CHECK(g_copy_saw_user_meta == 1, "obj user-meta copy used NvDsUserMeta *");
+    NvDsUserMeta *dum = (NvDsUserMeta *)dparent->obj_user_meta_list->data;
+    CHECK(dum && g_strcmp0((gchar *)dum->user_meta_data, "obj-payload") == 0,
+          "obj user-meta payload copied");
+    nvds_destroy_batch_meta(dstb);
+    nvds_destroy_batch_meta(srcb);
+}
+
+/* ---- T14 classification list copy includes labels ---- */
+static void test_copy_classification_list(void)
+{
+    NvDsBatchMeta *b = nvds_create_batch_meta(1);
+    NvDsFrameMeta *f = nvds_acquire_frame_meta_from_pool(b);
+    nvds_add_frame_meta_to_batch(b, f);
+    NvDsObjectMeta *src = nvds_acquire_obj_meta_from_pool(b);
+    nvds_add_obj_meta_to_frame(f, src, NULL);
+    NvDsClassifierMeta *c = nvds_acquire_classifier_meta_from_pool(b);
+    c->unique_component_id = 9;
+    nvds_add_classifier_meta_to_object(src, c);
+    NvDsLabelInfo *li = nvds_acquire_label_info_meta_from_pool(b);
+    g_strlcpy(li->result_label, "car", MAX_LABEL_SIZE);
+    nvds_add_label_info_meta_to_classifier(c, li);
+
+    NvDsObjectMeta *dst = nvds_acquire_obj_meta_from_pool(b);
+    nvds_add_obj_meta_to_frame(f, dst, NULL);
+    nvds_copy_classification_list(src->classifier_meta_list, dst);
+    CHECK(dst->classifier_meta_list != NULL, "classifier list copied");
+    NvDsClassifierMeta *dc = (NvDsClassifierMeta *)dst->classifier_meta_list->data;
+    CHECK(dc != c && dc->unique_component_id == 9, "classifier new instance");
+    CHECK(dc->num_labels == 1 && dc->label_info_list != NULL, "labels not dropped");
+    NvDsLabelInfo *dli = (NvDsLabelInfo *)dc->label_info_list->data;
+    CHECK(dli != li && g_strcmp0(dli->result_label, "car") == 0, "label content");
+    nvds_destroy_batch_meta(b);
+}
+
+/* ---- T15 ROI remove returns to pool, never g_free ---- */
+static void test_roi_remove_uses_pool(void)
+{
+    NvDsBatchMeta *b = nvds_create_batch_meta(1);
+    NvDsRoiMeta roi;
+    memset(&roi, 0, sizeof(roi));
+    /* frame_meta NULL: old impl g_free'd the pool element */
+    NvDsClassifierMeta *c = nvds_acquire_classifier_meta_from_pool(b);
+    guint full = b->classifier_meta_pool->num_full_elements;
+    nvds_add_classifier_meta_to_roi(&roi, c);
+    nvds_remove_classifier_meta_from_roi(&roi, c);
+    CHECK(roi.classifier_meta_list == NULL, "roi classifier list empty");
+    CHECK(b->classifier_meta_pool->num_full_elements == full - 1, "classifier back in pool");
+    NvDsClassifierMeta *c2 = nvds_acquire_classifier_meta_from_pool(b);
+    CHECK(c2 == c, "same pool element reused (not g_free'd)");
+
+    NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(b);
+    um->user_meta_data = (void *)g_strdup("roi");
+    um->base_meta.release_func = track_release;
+    g_release_calls = 0;
+    g_release_saw_user_meta = 0;
+    nvds_add_user_meta_to_roi(&roi, um);
+    nvds_remove_user_meta_from_roi(&roi, um);
+    CHECK(g_release_calls == 1 && g_release_saw_user_meta == 1, "roi user-meta retired via pool");
     nvds_destroy_batch_meta(b);
 }
 
@@ -273,6 +414,10 @@ int main(void)
     test_clear_lists();
     test_locks();
     test_user_release_on_remove();
+    test_nested_heap_on_retire();
+    test_copy_obj_meta_list_deep();
+    test_copy_classification_list();
+    test_roi_remove_uses_pool();
     if (g_fail) {
         fprintf(stderr, "\n%d FAILURES\n", g_fail);
         return 1;

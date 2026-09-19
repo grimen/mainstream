@@ -15,16 +15,17 @@
  *    pool through it (e.g. nvds_remove_obj_meta_from_frame gets no batch arg).
  *  - Defaults on acquire: memset(0) + object_id=UNTRACKED_OBJECT_ID for object
  *    metas (header: "UNTRACKED_OBJECT_ID indicates not tracked").
- *  - User metas: registered release_func invoked when the meta leaves use
- *    (remove/clear/destroy); registered copy_func invoked on deep copies;
- *    without copy_func the data pointer is copied as-is (NVIDIA behavior,
- *    ownership shared — META-MODEL §2.3).
+ *  - User metas: copy_func/release_func are invoked with the NvDsUserMeta *
+ *    (Apache plugins: nvinfer, nvdsanalytics, nvtracker, metautils). copy_func
+ *    returns a new *payload* assigned to dst->user_meta_data. Without copy_func
+ *    the data pointer is copied as-is (NVIDIA behavior, ownership shared).
  *  - nvds_copy_frame_meta deep-copies object/classifier/label/display/user
  *    lists, acquiring from the DESTINATION batch pools, remapping obj->parent
  *    to the copied instances (META-MODEL §2.4).
- *  - ROI list APIs: pool return via roi->frame_meta's batch when linked;
- *    otherwise the element is g_free()d (documented divergence: single
- *    allocator, so both paths are safe).
+ *  - Nested heap on object/display/label (display_text, mask data,
+ *    pResult_label) is g_free'd on pool return. font_name is not (literals).
+ *  - ROI list APIs: always return the element to its batch pool via
+ *    base_meta.batch_meta. Never g_free a pool meta.
  */
 #include <string.h>
 #include "nvdsmeta.h"
@@ -88,13 +89,42 @@ static void pool_release(NvDsMetaPool *pool, gpointer el)
     pool->num_empty_elements++;
 }
 
-/* Release a user meta's payload and return the meta to its pool. */
+/* Apache plugins (nvdsanalytics, nvtracker, metautils) cast `data` to
+ * NvDsUserMeta * and return/free the payload via user_meta_data. */
 static void user_meta_retire(NvDsBatchMeta *b, NvDsUserMeta *um)
 {
+    if (!b)
+        return;
     if (um->base_meta.release_func)
-        um->base_meta.release_func(um->user_meta_data, um->base_meta.uContext);
+        um->base_meta.release_func(um, um->base_meta.uContext);
     um->user_meta_data = NULL;
     pool_release(b->user_meta_pool, um);
+}
+
+static void obj_meta_retire(NvDsBatchMeta *b, NvDsObjectMeta *o)
+{
+    g_free(o->text_params.display_text);
+    o->text_params.display_text = NULL;
+    g_free(o->mask_params.data);
+    o->mask_params.data = NULL;
+    o->mask_params.size = 0;
+    pool_release(b->obj_meta_pool, o);
+}
+
+static void display_meta_retire(NvDsBatchMeta *b, NvDsDisplayMeta *d)
+{
+    for (guint i = 0; i < MAX_ELEMENTS_IN_DISPLAY_META; i++) {
+        g_free(d->text_params[i].display_text);
+        d->text_params[i].display_text = NULL;
+    }
+    pool_release(b->display_meta_pool, d);
+}
+
+static void label_info_retire(NvDsBatchMeta *b, NvDsLabelInfo *li)
+{
+    g_free(li->pResult_label);
+    li->pResult_label = NULL;
+    pool_release(b->label_info_meta_pool, li);
 }
 
 /* ------------------------------------------------------- batch lifecycle -- */
@@ -237,7 +267,7 @@ void nvds_remove_obj_meta_from_frame(NvDsFrameMeta *frame_meta, NvDsObjectMeta *
     frame_meta->obj_meta_list = g_list_remove(frame_meta->obj_meta_list, obj_meta);
     if (frame_meta->num_obj_meta > 0)
         frame_meta->num_obj_meta--;
-    pool_release(b->obj_meta_pool, obj_meta);
+    obj_meta_retire(b, obj_meta);
 }
 
 void nvds_add_classifier_meta_to_object(NvDsObjectMeta *obj_meta,
@@ -267,13 +297,8 @@ void nvds_remove_classifier_meta_from_roi(NvDsRoiMeta *roi_meta,
     nvds_clear_label_info_meta_list(classifier_meta, classifier_meta->label_info_list);
     classifier_meta->label_info_list = NULL;
     roi_meta->classifier_meta_list = g_list_remove(roi_meta->classifier_meta_list, classifier_meta);
-    if (roi_meta->frame_meta) {
-        pool_release(roi_meta->frame_meta->base_meta.batch_meta->classifier_meta_pool,
-                     classifier_meta);
-    }
-    else {
-        g_free(classifier_meta); /* documented divergence: single allocator */
-    }
+    if (classifier_meta->base_meta.batch_meta)
+        pool_release(classifier_meta->base_meta.batch_meta->classifier_meta_pool, classifier_meta);
 }
 
 void nvds_add_display_meta_to_frame(NvDsFrameMeta *frame_meta, NvDsDisplayMeta *display_meta)
@@ -285,7 +310,7 @@ void nvds_remove_display_meta_from_frame(NvDsFrameMeta *frame_meta, NvDsDisplayM
 {
     NvDsBatchMeta *b = frame_meta->base_meta.batch_meta;
     frame_meta->display_meta_list = g_list_remove(frame_meta->display_meta_list, display_meta);
-    pool_release(b->display_meta_pool, display_meta);
+    display_meta_retire(b, display_meta);
 }
 
 void nvds_add_label_info_meta_to_classifier(NvDsClassifierMeta *classifier_meta,
@@ -304,7 +329,7 @@ void nvds_remove_label_info_meta_from_classifier(NvDsClassifierMeta *classifier_
         g_list_remove(classifier_meta->label_info_list, label_info_meta);
     if (classifier_meta->num_labels > 0)
         classifier_meta->num_labels--;
-    pool_release(b->label_info_meta_pool, label_info_meta);
+    label_info_retire(b, label_info_meta);
 }
 
 void nvds_add_user_meta_to_batch(NvDsBatchMeta *batch_meta, NvDsUserMeta *user_meta)
@@ -344,15 +369,7 @@ void nvds_add_user_meta_to_roi(NvDsRoiMeta *roi_meta, NvDsUserMeta *user_meta)
 void nvds_remove_user_meta_from_roi(NvDsRoiMeta *roi_meta, NvDsUserMeta *user_meta)
 {
     roi_meta->roi_user_meta_list = g_list_remove(roi_meta->roi_user_meta_list, user_meta);
-    if (roi_meta->frame_meta) {
-        user_meta_retire(roi_meta->frame_meta->base_meta.batch_meta, user_meta);
-    }
-    else {
-        if (user_meta->base_meta.release_func)
-            user_meta->base_meta.release_func(user_meta->user_meta_data,
-                                              user_meta->base_meta.uContext);
-        g_free(user_meta);
-    }
+    user_meta_retire(user_meta->base_meta.batch_meta, user_meta);
 }
 
 /* ------------------------------------------------------------ clear API -- */
@@ -402,7 +419,7 @@ void nvds_clear_obj_meta_list(NvDsFrameMeta *frame_meta, NvDsObjectMetaList *met
         o->classifier_meta_list = NULL;
         nvds_clear_obj_user_meta_list(o, o->obj_user_meta_list);
         o->obj_user_meta_list = NULL;
-        pool_release(b->obj_meta_pool, o);
+        obj_meta_retire(b, o);
         if (frame_meta->num_obj_meta > 0)
             frame_meta->num_obj_meta--;
     }
@@ -430,7 +447,7 @@ void nvds_clear_label_info_meta_list(NvDsClassifierMeta *classifier_meta,
         classifier_meta->label_info_list = NULL;
     NvDsBatchMeta *b = classifier_meta->base_meta.batch_meta;
     for (GList *l = meta_list; l; l = l->next)
-        pool_release(b->label_info_meta_pool, l->data);
+        label_info_retire(b, l->data);
     g_list_free(meta_list);
 }
 
@@ -440,7 +457,7 @@ void nvds_clear_display_meta_list(NvDsFrameMeta *frame_meta, NvDisplayMetaList *
         frame_meta->display_meta_list = NULL;
     NvDsBatchMeta *b = frame_meta->base_meta.batch_meta;
     for (GList *l = meta_list; l; l = l->next)
-        pool_release(b->display_meta_pool, l->data);
+        display_meta_retire(b, l->data);
     g_list_free(meta_list);
 }
 
@@ -499,7 +516,7 @@ static NvDsUserMeta *copy_user_meta(NvDsUserMeta *src, NvDsBatchMeta *dst_batch)
     d->base_meta.uContext = src->base_meta.uContext;
     d->base_meta.meta_type = src->base_meta.meta_type;
     if (src->base_meta.copy_func)
-        d->user_meta_data = src->base_meta.copy_func(src->user_meta_data, src->base_meta.uContext);
+        d->user_meta_data = src->base_meta.copy_func(src, src->base_meta.uContext);
     else
         d->user_meta_data = src->user_meta_data; /* NVIDIA behavior: shared pointer */
     return d;
@@ -648,31 +665,62 @@ void nvds_copy_frame_meta_list(NvDsFrameMetaList *src, NvDsBatchMeta *dst_batch)
 }
 void nvds_copy_obj_meta_list(NvDsObjectMetaList *src, NvDsFrameMeta *dst)
 {
+    NvDsBatchMeta *b = dst->base_meta.batch_meta;
+    GHashTable *map = g_hash_table_new(NULL, NULL);
+    GList *copied = NULL;
     for (GList *l = src; l; l = l->next) {
-        NvDsObjectMeta *o = nvds_acquire_obj_meta_from_pool(dst->base_meta.batch_meta);
-        nvds_copy_obj_meta(l->data, o);
-        dst->obj_meta_list = g_list_append(dst->obj_meta_list, o);
+        NvDsObjectMeta *so = l->data;
+        NvDsObjectMeta *do_ = nvds_acquire_obj_meta_from_pool(b);
+        nvds_copy_obj_meta(so, do_);
+        do_->obj_user_meta_list = NULL;
+        do_->classifier_meta_list = NULL;
+        dst->obj_meta_list = g_list_append(dst->obj_meta_list, do_);
         dst->num_obj_meta++;
+        g_hash_table_insert(map, so, do_);
+        copied = g_list_prepend(copied, do_);
+        for (GList *cl = so->classifier_meta_list; cl; cl = cl->next) {
+            NvDsClassifierMeta *sc = cl->data;
+            NvDsClassifierMeta *dc = nvds_acquire_classifier_meta_from_pool(b);
+            nvds_copy_classifier_meta(sc, dc);
+            dc->label_info_list = NULL;
+            do_->classifier_meta_list = g_list_append(do_->classifier_meta_list, dc);
+            nvds_copy_label_info_list(sc->label_info_list, dc);
+        }
+        for (GList *ul = so->obj_user_meta_list; ul; ul = ul->next)
+            do_->obj_user_meta_list =
+                g_list_append(do_->obj_user_meta_list, copy_user_meta(ul->data, b));
     }
+    for (GList *l = copied; l; l = l->next) {
+        NvDsObjectMeta *o = l->data;
+        if (o->parent)
+            o->parent = g_hash_table_lookup(map, o->parent);
+    }
+    g_list_free(copied);
+    g_hash_table_destroy(map);
 }
 void nvds_copy_classification_list(NvDsClassifierMetaList *src, NvDsObjectMeta *dst)
 {
     NvDsBatchMeta *b = dst->base_meta.batch_meta;
     for (GList *l = src; l; l = l->next) {
+        NvDsClassifierMeta *sc = l->data;
         NvDsClassifierMeta *c = nvds_acquire_classifier_meta_from_pool(b);
-        nvds_copy_classifier_meta(l->data, c);
+        nvds_copy_classifier_meta(sc, c);
         c->label_info_list = NULL;
         dst->classifier_meta_list = g_list_append(dst->classifier_meta_list, c);
+        nvds_copy_label_info_list(sc->label_info_list, c);
     }
 }
 void nvds_copy_label_info_list(NvDsLabelInfoList *src, NvDsClassifierMeta *dst)
 {
     NvDsBatchMeta *b = dst->base_meta.batch_meta;
+    guint n = 0;
     for (GList *l = src; l; l = l->next) {
         NvDsLabelInfo *li = nvds_acquire_label_info_meta_from_pool(b);
         nvds_copy_label_info_meta(l->data, li);
         dst->label_info_list = g_list_append(dst->label_info_list, li);
+        n++;
     }
+    dst->num_labels = n;
 }
 
 /* ------------------------------------------------- batch copy entry pts -- */
