@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
 // NvMOT IOU tracker (packet A2). Contract: includes/nvdstracker.h (frozen).
-// CPU-only, license-clean (implemented from the association algorithm; no
-// reference code — see docs/research/TRACKER-LICENSES.md).
-// Semantics: greedy IoU association with constant-position prediction,
-// per-class matching, shadow-tracking age before deletion, probation frames
-// before confirmation. Config keys accepted (customConfig INI):
-//   matchingThreshold (default 0.5), maxShadowTrackingAge (30),
-//   probationAge (1). Unknown keys ignored.
+// CPU-only, license-clean (see docs/research/TRACKER-LICENSES.md).
+// Association: greedy by IoU descending, per-class, >= matchingThreshold.
+// Plugin-facing: NvMOTBatchMode_Batch only, numTransforms 0, associatedObjectIn
+// is the matched NvMOTObjToTrack*, never memset client NvMOTTrackedObj.
 #include "nvdstracker.h"
-#include <cstring>
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -21,13 +19,13 @@ struct Track {
     NvMOTClassId classId = 0;
     NvMOTRect bbox{};
     float confidence = 0.f;
-    uint32_t age = 0;      // frames matched
-    uint32_t lostAge = 0;  // frames since last match
+    uint32_t age = 0;
+    uint32_t lostAge = 0;
+    int lastDet = -1;
 };
 struct StreamState {
     uint64_t nextId = 1;
     std::unordered_map<uint64_t, Track> tracks;
-    NvMOTFrameNum lastFrameNum = 0;
 };
 struct Ctx {
     float matchingThreshold = 0.5f;
@@ -46,6 +44,22 @@ inline float iou(const NvMOTRect &a, const NvMOTRect &b)
     float ua = a.width * a.height, ub = b.width * b.height;
     return inter / (ua + ub - inter);
 }
+void parseKV(Ctx *c, const char *key, float v)
+{
+    if (!strcmp(key, "matchingThreshold") || !strcmp(key, "minMatchingScore4Iou"))
+        c->matchingThreshold = v;
+    else if (!strcmp(key, "maxShadowTrackingAge"))
+        c->maxShadowTrackingAge = (uint32_t)v;
+    else if (!strcmp(key, "probationAge"))
+        c->probationAge = (uint32_t)v;
+}
+void parseLine(Ctx *c, const char *line)
+{
+    char key[128];
+    float v;
+    if (sscanf(line, " %127[^=: \t]%*[ \t:=]%f", key, &v) == 2)
+        parseKV(c, key, v);
+}
 void parseConfig(Ctx *c, const char *path)
 {
     if (!path)
@@ -54,18 +68,8 @@ void parseConfig(Ctx *c, const char *path)
     if (!f)
         return;
     char line[512];
-    while (fgets(line, sizeof line, f)) {
-        char key[128];
-        float v;
-        if (sscanf(line, " %127[^= \t] = %f", key, &v) != 2)
-            continue;
-        if (!strcmp(key, "matchingThreshold"))
-            c->matchingThreshold = v;
-        else if (!strcmp(key, "maxShadowTrackingAge"))
-            c->maxShadowTrackingAge = (uint32_t)v;
-        else if (!strcmp(key, "probationAge"))
-            c->probationAge = (uint32_t)v;
-    }
+    while (fgets(line, sizeof line, f))
+        parseLine(c, line);
     fclose(f);
 }
 }  // namespace
@@ -74,7 +78,7 @@ NvMOTStatus NvMOT_Init(NvMOTConfig *pConfigIn, NvMOTContextHandle *pContextHandl
                        NvMOTConfigResponse *pConfigResponse)
 {
     if (!pConfigIn || !pContextHandle)
-        return NvMOTStatus_Invalid_Path;
+        return NvMOTStatus_Error;
     Ctx *c = new Ctx();
     if (pConfigIn->customConfigFilePath)
         parseConfig(c, pConfigIn->customConfigFilePath);
@@ -83,7 +87,6 @@ NvMOTStatus NvMOT_Init(NvMOTConfig *pConfigIn, NvMOTContextHandle *pContextHandl
         NvMOTConfigResponse r{};
         r.summaryStatus = r.computeStatus = r.transformBatchStatus = r.miscConfigStatus =
             r.customConfigStatus = NvMOTConfigStatus_OK;
-        // CPU-only: reject GPU/PVA requests explicitly
         if (!(pConfigIn->computeConfig & NVMOTCOMP_CPU)) {
             r.computeStatus = NvMOTConfigStatus_Unsupported;
             r.summaryStatus = NvMOTConfigStatus_Unsupported;
@@ -109,45 +112,58 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle contextHandle, NvMOTProcessParams *
         StreamState &s = c->streams[frame->streamID];
         if (frame->reset) {
             s.tracks.clear();
-            s.lastFrameNum = frame->frameNum;
             auto &out0 = pTrackedObjectsBatch->list[f];
             out0.streamID = frame->streamID;
             out0.frameNum = frame->frameNum;
             out0.numFilled = 0;
             continue;
         }
-        /* 1) greedy IoU association (per class) */
-        std::vector<bool> detUsed(frame->objectsIn.numFilled, false);
-        for (auto it = s.tracks.begin(); it != s.tracks.end(); ++it) {
-            Track &t = it->second;
-            int best = -1;
-            float bestIou = c->matchingThreshold;
+        for (auto &kv : s.tracks)
+            kv.second.lastDet = -1;
+
+        struct Cand {
+            float score;
+            uint64_t tid;
+            uint32_t di;
+        };
+        std::vector<Cand> cands;
+        for (auto &kv : s.tracks) {
+            Track &t = kv.second;
             for (uint32_t d = 0; d < frame->objectsIn.numFilled; ++d) {
-                if (detUsed[d])
-                    continue;
                 const NvMOTObjToTrack &o = frame->objectsIn.list[d];
                 if (o.classId != t.classId || !o.doTracking)
                     continue;
                 float v = iou(t.bbox, o.bbox);
-                if (v > bestIou) {
-                    bestIou = v;
-                    best = (int)d;
-                }
-            }
-            if (best >= 0) {
-                const NvMOTObjToTrack &o = frame->objectsIn.list[best];
-                detUsed[best] = true;
-                t.bbox = o.bbox;
-                t.confidence = o.confidence;
-                t.age++;
-                t.lostAge = 0;
-                t.id = t.id; /* matched marker below via output pass */
-            }
-            else {
-                t.lostAge++;
+                if (v >= c->matchingThreshold)
+                    cands.push_back({v, t.id, d});
             }
         }
-        /* 2) new tracks for unmatched detections */
+        std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b) {
+            if (a.score != b.score)
+                return a.score > b.score;
+            if (a.tid != b.tid)
+                return a.tid < b.tid;
+            return a.di < b.di;
+        });
+        std::vector<bool> detUsed(frame->objectsIn.numFilled, false);
+        std::unordered_map<uint64_t, char> trackUsed;
+        for (const Cand &cd : cands) {
+            if (trackUsed.count(cd.tid) || detUsed[cd.di])
+                continue;
+            Track &t = s.tracks[cd.tid];
+            const NvMOTObjToTrack &o = frame->objectsIn.list[cd.di];
+            detUsed[cd.di] = true;
+            trackUsed[cd.tid] = 1;
+            t.bbox = o.bbox;
+            t.confidence = o.confidence;
+            t.age++;
+            t.lostAge = 0;
+            t.lastDet = (int)cd.di;
+        }
+        for (auto &kv : s.tracks) {
+            if (!trackUsed.count(kv.first))
+                kv.second.lostAge++;
+        }
         for (uint32_t d = 0; d < frame->objectsIn.numFilled; ++d) {
             if (detUsed[d])
                 continue;
@@ -161,33 +177,49 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle contextHandle, NvMOTProcessParams *
             t.confidence = o.confidence;
             t.age = 1;
             t.lostAge = 0;
+            t.lastDet = (int)d;
             s.tracks[t.id] = t;
         }
-        /* 3) expire + emit */
         auto &out = pTrackedObjectsBatch->list[f];
         out.streamID = frame->streamID;
         out.frameNum = frame->frameNum;
         uint32_t n = 0;
-        for (auto it = s.tracks.begin(); it != s.tracks.end();) {
-            Track &t = it->second;
+        std::vector<uint64_t> ids;
+        ids.reserve(s.tracks.size());
+        for (auto &kv : s.tracks)
+            ids.push_back(kv.first);
+        std::sort(ids.begin(), ids.end());
+        for (uint64_t id : ids) {
+            Track &t = s.tracks[id];
             if (t.lostAge > c->maxShadowTrackingAge) {
-                it = s.tracks.erase(it);
+                s.tracks.erase(id);
                 continue;
             }
+            if (t.age < c->probationAge && t.lostAge > 0) {
+                s.tracks.erase(id);
+                continue;
+            }
+            if (t.age < c->probationAge)
+                continue;
             if (n < out.numAllocated) {
                 NvMOTTrackedObj &o = out.list[n++];
-                memset(&o, 0, sizeof o);
+                NvMOTMask mask = o.mask;
+                NvDsObjReid reid = o.reid;
+                NvDsObjConvexHull hull = o.convexHull;
                 o.classId = t.classId;
                 o.trackingId = t.id;
                 o.bbox = t.bbox;
                 o.confidence = t.confidence;
                 o.age = t.age;
-                o.visibility = 1.f;  // deterministic; no occlusion model in IOU
+                o.associatedObjectIn =
+                    (t.lastDet >= 0) ? &frame->objectsIn.list[t.lastDet] : nullptr;
+                o.reid = reid;
+                o.visibility = 1.f;
+                o.convexHull = hull;
+                o.mask = mask;
             }
-            ++it;
         }
         out.numFilled = n;
-        s.lastFrameNum = frame->frameNum;
     }
     return NvMOTStatus_OK;
 }
@@ -197,7 +229,7 @@ NvMOTStatus NvMOT_RetrieveMiscData(NvMOTContextHandle, NvMOTProcessParams *,
 {
     if (!pTrackerMiscData)
         return NvMOTStatus_Error;
-    memset(pTrackerMiscData, 0, sizeof *pTrackerMiscData);  // past-frame data: unsupported
+    memset(pTrackerMiscData, 0, sizeof *pTrackerMiscData);
     return NvMOTStatus_OK;
 }
 
@@ -207,13 +239,11 @@ NvMOTStatus NvMOT_Query(uint16_t, char *, NvMOTQuery *pQuery)
         return NvMOTStatus_Error;
     memset(pQuery, 0, sizeof *pQuery);
     pQuery->computeConfig = NVMOTCOMP_CPU;
-    pQuery->numTransforms = 1;
-    pQuery->colorFormats[0] =
-        NVBUF_MEM_DEFAULT ? (NvBufSurfaceColorFormat)0 : (NvBufSurfaceColorFormat)0;
+    pQuery->numTransforms = 0;
     pQuery->memType = NVBUF_MEM_DEFAULT;
     pQuery->maxTargetsPerStream = 1024;
     pQuery->maxShadowTrackingAge = 30;
-    pQuery->batchMode = (NvMOTBatchMode)(NvMOTBatchMode_Batch | NvMOTBatchMode_NonBatch);
+    pQuery->batchMode = NvMOTBatchMode_Batch;
     pQuery->supportPastFrame = false;
     pQuery->outputTrajectory = false;
     return NvMOTStatus_OK;
@@ -225,7 +255,7 @@ NvMOTStatus NvMOT_RemoveStreams(NvMOTContextHandle contextHandle, NvMOTStreamId 
     if (!c)
         return NvMOTStatus_Error;
     for (auto it = c->streams.begin(); it != c->streams.end();) {
-        if (it->first & streamIdMask)
+        if ((it->first & streamIdMask) == streamIdMask)
             it = c->streams.erase(it);
         else
             ++it;
@@ -238,23 +268,13 @@ NvMOTStatus NvMOT_UpdateParams(NvMOTContextHandle contextHandle, const std::stri
     Ctx *c = reinterpret_cast<Ctx *>(contextHandle);
     if (!c)
         return NvMOTStatus_Error;
-    // same key=value syntax as the config file, newline separated
-    char key[128];
-    float v;
     size_t pos = 0;
     while (pos < configStr.size()) {
         size_t eol = configStr.find('\n', pos);
         std::string line =
             configStr.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
         pos = eol == std::string::npos ? configStr.size() : eol + 1;
-        if (sscanf(line.c_str(), " %127[^= \t] = %f", key, &v) == 2) {
-            if (!strcmp(key, "matchingThreshold"))
-                c->matchingThreshold = v;
-            else if (!strcmp(key, "maxShadowTrackingAge"))
-                c->maxShadowTrackingAge = (uint32_t)v;
-            else if (!strcmp(key, "probationAge"))
-                c->probationAge = (uint32_t)v;
-        }
+        parseLine(c, line.c_str());
     }
     return NvMOTStatus_OK;
 }

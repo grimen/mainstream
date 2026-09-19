@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
-// A2 conformance tests — deterministic synthetic sequences (no randomness).
+// A2 conformance — gst-nvtracker plugin contract (nvdstracker.h + nvtracker_proc.cpp).
 #include "nvdstracker.h"
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <tuple>
 #include <vector>
+#ifdef NVMOT_IOU_SO
+#include <dlfcn.h>
+#endif
+
 static int g_fail = 0;
 #define CHECK(c, m)                                                                                \
     do {                                                                                           \
@@ -14,7 +20,7 @@ static int g_fail = 0;
         }                                                                                          \
     } while (0)
 
-struct Batch {  // RAII helper: allocate a tracked-obj batch for n streams
+struct Batch {
     NvMOTTrackedObjBatch b{};
     std::vector<NvMOTTrackedObjList> lists;
     std::vector<NvMOTTrackedObj> objs;
@@ -31,42 +37,37 @@ struct Batch {  // RAII helper: allocate a tracked-obj batch for n streams
         b.numFilled = streams;
     }
 };
-static NvMOTFrame mkFrame(NvMOTStreamId sid, NvMOTFrameNum fn,
-                          std::initializer_list<std::tuple<NvMOTClassId, NvMOTRect, float>> dets)
-{
+
+/* Owns detection storage so two frames in one Process batch cannot alias. */
+struct DetFrame {
+    std::vector<NvMOTObjToTrack> dets;
     NvMOTFrame f{};
-    f.streamID = sid;
-    f.frameNum = fn;
-    f.doTracking = true;
-    static thread_local std::vector<NvMOTObjToTrack> buf;
-    buf.clear();
-    for (auto &[cl, r, cf] : dets) {
-        NvMOTObjToTrack o{};
-        o.classId = cl;
-        o.bbox = r;
-        o.confidence = cf;
-        o.doTracking = true;
-        buf.push_back(o);
+    void set(NvMOTStreamId sid, NvMOTFrameNum fn,
+             std::initializer_list<std::tuple<NvMOTClassId, NvMOTRect, float>> in)
+    {
+        dets.clear();
+        dets.reserve(in.size());
+        for (auto &[cl, r, cf] : in) {
+            NvMOTObjToTrack o{};
+            o.classId = cl;
+            o.bbox = r;
+            o.confidence = cf;
+            o.doTracking = true;
+            dets.push_back(o);
+        }
+        f = {};
+        f.streamID = sid;
+        f.frameNum = fn;
+        f.doTracking = true;
+        f.objectsIn.list = dets.data();
+        f.objectsIn.numFilled = (uint32_t)dets.size();
+        f.objectsIn.numAllocated = (uint32_t)dets.size();
+        f.objectsIn.detectionDone = true;
     }
-    static thread_local std::vector<NvMOTObjToTrack> keep;
-    keep = buf;  // stable storage
-    f.objectsIn.list = keep.data();
-    f.objectsIn.numFilled = (uint32_t)keep.size();
-    f.objectsIn.numAllocated = (uint32_t)keep.size();
-    f.objectsIn.detectionDone = true;
-    return f;
-}
+};
 
-int main()
+static NvMOTContextHandle cpu_init(void)
 {
-    /* T1 Query: CPU compute, both batch modes, no past-frame */
-    NvMOTQuery q;
-    CHECK(NvMOT_Query(0, nullptr, &q) == NvMOTStatus_OK, "query ok");
-    CHECK(q.computeConfig == NVMOTCOMP_CPU, "CPU only");
-    CHECK((q.batchMode & NvMOTBatchMode_Batch) && (q.batchMode & NvMOTBatchMode_NonBatch),
-          "batch modes");
-    CHECK(!q.supportPastFrame, "no past-frame");
-
     NvMOTConfig cfg{};
     cfg.computeConfig = NVMOTCOMP_CPU;
     cfg.maxStreams = 4;
@@ -75,87 +76,220 @@ int main()
     CHECK(NvMOT_Init(&cfg, &ctx, &resp) == NvMOTStatus_OK, "init");
     CHECK(resp.summaryStatus == NvMOTConfigStatus_OK, "cpu config accepted");
     CHECK(ctx != nullptr, "context");
+    return ctx;
+}
 
-    /* T2 static object -> stable ID, growing age */
+int main()
+{
+    /* T1 Query: plugin equality-checks Batch only; metadata-only => 0 transforms. */
+    NvMOTQuery q;
+    CHECK(NvMOT_Query(0, nullptr, &q) == NvMOTStatus_OK, "query ok");
+    CHECK(q.computeConfig == NVMOTCOMP_CPU, "CPU only");
+    CHECK(q.batchMode == NvMOTBatchMode_Batch, "plugin requires NvMOTBatchMode_Batch");
+    CHECK(q.numTransforms == 0, "metadata-only: numTransforms 0");
+    CHECK(!q.supportPastFrame, "no past-frame");
+
+    NvMOTConfig gpu{};
+    gpu.computeConfig = NVMOTCOMP_GPU;
+    gpu.maxStreams = 1;
+    NvMOTContextHandle gctx = nullptr;
+    NvMOTConfigResponse gresp{};
+    CHECK(NvMOT_Init(&gpu, &gctx, &gresp) == NvMOTStatus_OK, "gpu init returns OK with status");
+    CHECK(gresp.computeStatus == NvMOTConfigStatus_Unsupported, "GPU compute rejected");
+    CHECK(gresp.summaryStatus == NvMOTConfigStatus_Unsupported, "GPU summary rejected");
+    NvMOT_DeInit(gctx);
+
+    CHECK(NvMOT_Init(nullptr, &gctx, nullptr) == NvMOTStatus_Error, "null init is Error");
+
+    NvMOTContextHandle ctx = cpu_init();
+
+    /* T2 static object -> stable ID, growing age; associatedObjectIn = input slot. */
     Batch b;
     b.alloc(1);
-    NvMOTFrame f = mkFrame(1, 1, {{0, {100, 100, 50, 60}, 0.9f}});
-    NvMOTProcessParams p{1, &f};
-    NvMOT_Process(ctx, &p, &b.b);
+    DetFrame f1;
+    f1.set(1, 1, {{0, {100, 100, 50, 60}, 0.9f}});
+    NvMOTProcessParams p{1, &f1.f};
+    CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK, "process");
     uint64_t id0 = b.lists[0].numFilled == 1 ? b.lists[0].list[0].trackingId : 0;
     CHECK(b.lists[0].numFilled == 1, "one track");
     CHECK(id0 != 0, "id assigned");
+    CHECK(b.lists[0].list[0].associatedObjectIn == &f1.dets[0],
+          "matched associatedObjectIn points at input det");
     for (int fn = 2; fn <= 10; fn++) {
-        NvMOTFrame g = mkFrame(1, fn, {{0, {100, 100, 50, 60}, 0.9f}});
-        NvMOTProcessParams pp{1, &g};
+        DetFrame g;
+        g.set(1, (NvMOTFrameNum)fn, {{0, {100, 100, 50, 60}, 0.9f}});
+        NvMOTProcessParams pp{1, &g.f};
         NvMOT_Process(ctx, &pp, &b.b);
+        CHECK(b.lists[0].list[0].associatedObjectIn == &g.dets[0], "associatedObjectIn each frame");
     }
     CHECK(b.lists[0].numFilled == 1 && b.lists[0].list[0].trackingId == id0, "stable id");
     CHECK(b.lists[0].list[0].age >= 10, "age grows");
 
-    /* T3 disappearance -> shadow window -> expiry; new object later gets NEW id */
-    for (int fn = 11; fn <= 60; fn++) {  // no detections for 50 frames (> maxShadow 30)
-        NvMOTFrame g = mkFrame(1, fn, {});
-        NvMOTProcessParams pp{1, &g};
+    /* T3 disappearance -> shadow (NULL associatedObjectIn) -> expiry; new id later. */
+    for (int fn = 11; fn <= 60; fn++) {
+        DetFrame g;
+        g.set(1, (NvMOTFrameNum)fn, {});
+        NvMOTProcessParams pp{1, &g.f};
         NvMOT_Process(ctx, &pp, &b.b);
+        if (fn == 11 && b.lists[0].numFilled == 1)
+            CHECK(b.lists[0].list[0].associatedObjectIn == nullptr,
+                  "shadow has NULL associatedObjectIn");
     }
     CHECK(b.lists[0].numFilled == 0, "track expired after shadow age");
-    NvMOTFrame h = mkFrame(1, 61, {{0, {100, 100, 50, 60}, 0.9f}});
-    NvMOTProcessParams ph{1, &h};
+    DetFrame h;
+    h.set(1, 61, {{0, {100, 100, 50, 60}, 0.9f}});
+    NvMOTProcessParams ph{1, &h.f};
     NvMOT_Process(ctx, &ph, &b.b);
     CHECK(b.lists[0].list[0].trackingId != id0, "new id after expiry");
 
-    /* T4 per-class isolation: same bbox, different class -> separate tracks */
-    NvMOTFrame i = mkFrame(1, 70, {{0, {10, 10, 30, 30}, 0.8f}, {1, {10, 10, 30, 30}, 0.8f}});
-    NvMOTProcessParams pi{1, &i};
+    /* T4 per-class isolation */
+    DetFrame i;
+    i.set(1, 70, {{0, {10, 10, 30, 30}, 0.8f}, {1, {10, 10, 30, 30}, 0.8f}});
+    NvMOTProcessParams pi{1, &i.f};
     NvMOT_Process(ctx, &pi, &b.b);
-    CHECK(b.lists[0].numFilled >= 2, "new class-distinct tracks (shadow may persist)");
+    CHECK(b.lists[0].numFilled >= 2, "class-distinct tracks");
     bool sawC0 = false, sawC1 = false;
     uint64_t idC0 = 0, idC1 = 0;
-    for (uint32_t i = 0; i < b.lists[0].numFilled; i++) {
-        if (b.lists[0].list[i].classId == 0) {
+    for (uint32_t k = 0; k < b.lists[0].numFilled; k++) {
+        if (b.lists[0].list[k].classId == 0) {
             sawC0 = true;
-            idC0 = b.lists[0].list[i].trackingId;
+            idC0 = b.lists[0].list[k].trackingId;
         }
-        if (b.lists[0].list[i].classId == 1) {
+        if (b.lists[0].list[k].classId == 1) {
             sawC1 = true;
-            idC1 = b.lists[0].list[i].trackingId;
+            idC1 = b.lists[0].list[k].trackingId;
         }
     }
     CHECK(sawC0 && sawC1 && idC0 != idC1, "same-bbox different-class => distinct tracks");
 
-    /* T5 two streams, independent id spaces */
+    /* T5 two streams, independent storage + ids */
     Batch b2;
     b2.alloc(2);
-    NvMOTFrame s[2] = {mkFrame(7, 1, {{0, {5, 5, 10, 10}, 0.9f}}),
-                       mkFrame(9, 1, {{0, {5, 5, 10, 10}, 0.9f}})};
-    NvMOTProcessParams p2{2, s};
+    DetFrame s0, s1;
+    s0.set(7, 1, {{0, {5, 5, 10, 10}, 0.9f}});
+    s1.set(9, 1, {{0, {50, 50, 10, 10}, 0.9f}});
+    NvMOTFrame sframes[2] = {s0.f, s1.f};
+    NvMOTProcessParams p2{2, sframes};
     NvMOT_Process(ctx, &p2, &b2.b);
     CHECK(b2.lists[0].numFilled == 1 && b2.lists[1].numFilled == 1, "both streams track");
     CHECK(b2.lists[0].streamID == 7 && b2.lists[1].streamID == 9, "stream ids mapped");
+    CHECK(b2.lists[0].list[0].associatedObjectIn == &s0.dets[0], "stream 7 associatedObjectIn");
+    CHECK(b2.lists[1].list[0].associatedObjectIn == &s1.dets[0], "stream 9 associatedObjectIn");
+    CHECK(b2.lists[0].list[0].bbox.x == 5.f && b2.lists[1].list[0].bbox.x == 50.f,
+          "frames do not alias detection storage");
 
-    /* T6 motion: object moving below IoU threshold gets re-identified after gap */
-    NvMOTFrame j = mkFrame(1, 100, {{0, {1000, 1000, 50, 60}, 0.9f}});  // far away, no overlap
-    NvMOTProcessParams pj{1, &j};
+    /* T6 far bbox is a new id, not a reuse of a nearby track. */
+    uint64_t before_far = b.lists[0].list[0].trackingId;
+    DetFrame j;
+    j.set(1, 100, {{0, {1000, 1000, 50, 60}, 0.9f}});
+    NvMOTProcessParams pj{1, &j.f};
     NvMOT_Process(ctx, &pj, &b.b);
-    CHECK(b.lists[0].numFilled >= 1, "far object tracked as new/greedy");
+    bool saw_new = false;
+    for (uint32_t k = 0; k < b.lists[0].numFilled; k++)
+        if (b.lists[0].list[k].trackingId != before_far && b.lists[0].list[k].bbox.x > 500.f)
+            saw_new = true;
+    CHECK(saw_new, "far object gets a new id");
 
     /* T7 reset clears state */
-    NvMOTFrame r = mkFrame(1, 200, {});
-    r.reset = true;
-    NvMOTProcessParams pr{1, &r};
+    DetFrame r;
+    r.set(1, 200, {});
+    r.f.reset = true;
+    NvMOTProcessParams pr{1, &r.f};
     NvMOT_Process(ctx, &pr, &b.b);
     CHECK(b.lists[0].numFilled == 0, "reset empties output");
-    NvMOTFrame k = mkFrame(1, 201, {{0, {1, 1, 5, 5}, 0.5f}});
-    NvMOTProcessParams pk{1, &k};
+    DetFrame k;
+    k.set(1, 201, {{0, {1, 1, 5, 5}, 0.5f}});
+    NvMOTProcessParams pk{1, &k.f};
     NvMOT_Process(ctx, &pk, &b.b);
     CHECK(b.lists[0].numFilled == 1, "tracking resumes after reset");
 
-    /* T8 RemoveStreams + UpdateParams */
-    CHECK(NvMOT_RemoveStreams(ctx, 0x1) == NvMOTStatus_OK, "remove streams");
-    CHECK(NvMOT_UpdateParams(ctx, "matchingThreshold=0.9\n") == NvMOTStatus_OK, "update params");
-    NvMOT_RetrieveMiscData(ctx, &p, nullptr);  // invalid arg -> Error (not crash)
+    /* T8 RemoveStreams: header predicate (id & mask) == mask, not != 0. */
     NvMOT_DeInit(ctx);
+    ctx = cpu_init();
+    Batch br;
+    br.alloc(2);
+    DetFrame a, c;
+    a.set(1, 1, {{0, {0, 0, 10, 10}, 0.9f}});
+    c.set(3, 1, {{0, {0, 0, 10, 10}, 0.9f}});
+    NvMOTFrame ac[2] = {a.f, c.f};
+    NvMOTProcessParams pac{2, ac};
+    NvMOT_Process(ctx, &pac, &br.b);
+    CHECK(NvMOT_RemoveStreams(ctx, 3) == NvMOTStatus_OK, "remove mask 3");
+    a.set(1, 2, {{0, {0, 0, 10, 10}, 0.9f}});
+    c.set(3, 2, {{0, {0, 0, 10, 10}, 0.9f}});
+    ac[0] = a.f;
+    ac[1] = c.f;
+    NvMOT_Process(ctx, &pac, &br.b);
+    uint32_t age1 = 0, age3 = 0;
+    uint32_t filled1 = 0, filled3 = 0;
+    for (uint32_t si = 0; si < 2; si++) {
+        if (br.lists[si].streamID == 1) {
+            filled1 = br.lists[si].numFilled;
+            if (filled1)
+                age1 = br.lists[si].list[0].age;
+        }
+        if (br.lists[si].streamID == 3) {
+            filled3 = br.lists[si].numFilled;
+            if (filled3)
+                age3 = br.lists[si].list[0].age;
+        }
+    }
+    CHECK(filled1 == 1 && age1 >= 2, "stream 1 kept (1&3)!=3; age continues");
+    CHECK(filled3 == 1 && age3 == 1, "stream 3 removed and restarted at age 1");
+
+    /* T9 UpdateParams actually changes association. IoU( (0,0,100,100), (20,0,100,100) )=0.667 */
+    NvMOT_DeInit(ctx);
+    ctx = cpu_init();
+    Batch bu;
+    bu.alloc(1);
+    DetFrame u0;
+    u0.set(1, 1, {{0, {0, 0, 100, 100}, 0.9f}});
+    NvMOTProcessParams pu{1, &u0.f};
+    NvMOT_Process(ctx, &pu, &bu.b);
+    uint64_t uid = bu.lists[0].list[0].trackingId;
+    CHECK(NvMOT_UpdateParams(ctx, "matchingThreshold=0.9\n") == NvMOTStatus_OK, "update params");
+    DetFrame u1;
+    u1.set(1, 2, {{0, {20, 0, 100, 100}, 0.9f}});
+    pu.frameList = &u1.f;
+    NvMOT_Process(ctx, &pu, &bu.b);
+    bool det_kept_old_id = false;
+    for (uint32_t n = 0; n < bu.lists[0].numFilled; n++) {
+        if (bu.lists[0].list[n].associatedObjectIn == &u1.dets[0] &&
+            bu.lists[0].list[n].trackingId == uid)
+            det_kept_old_id = true;
+    }
+    CHECK(!det_kept_old_id, "threshold 0.9 rejects IoU 0.667 (shadow may remain)");
+
+    /* T10 caller-owned mask.data survives Process (plugin allocateMaskMemory). */
+    float mask_store[8] = {0.1f, 0.2f, 0.3f, 0.4f};
+    bu.lists[0].list[0].mask.data = mask_store;
+    bu.lists[0].list[0].mask.width = 2;
+    bu.lists[0].list[0].mask.height = 2;
+    bu.lists[0].list[0].mask.allocatedSize = 8;
+    DetFrame um;
+    um.set(1, 3, {{0, {20, 0, 100, 100}, 0.9f}});
+    pu.frameList = &um.f;
+    NvMOT_Process(ctx, &pu, &bu.b);
+    CHECK(bu.lists[0].list[0].mask.data == mask_store, "mask.data not clobbered");
+    CHECK(bu.lists[0].list[0].mask.width == 2 && bu.lists[0].list[0].mask.height == 2,
+          "mask dims not clobbered");
+
+    CHECK(NvMOT_RetrieveMiscData(ctx, &pu, nullptr) == NvMOTStatus_Error, "misc null -> Error");
+    NvMOT_DeInit(ctx);
+
+#ifdef NVMOT_IOU_SO
+    {
+        void *h = dlopen(NVMOT_IOU_SO, RTLD_NOW);
+        CHECK(h != nullptr, "dlopen libnvds_nvmot_iou.so");
+        if (h) {
+            CHECK(dlsym(h, "NvMOT_Init") && dlsym(h, "NvMOT_DeInit") && dlsym(h, "NvMOT_Process") &&
+                      dlsym(h, "NvMOT_Query") && dlsym(h, "NvMOT_RemoveStreams") &&
+                      dlsym(h, "NvMOT_RetrieveMiscData") && dlsym(h, "NvMOT_UpdateParams"),
+                  "dlsym all NvMOT_*");
+            dlclose(h);
+        }
+    }
+#endif
 
     if (g_fail) {
         fprintf(stderr, "\n%d FAILURES\n", g_fail);
