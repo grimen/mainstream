@@ -1,0 +1,5 @@
+add_executable(test_nvbufsurface test_nvbufsurface.c)
+target_include_directories(test_nvbufsurface PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../includes)
+target_link_libraries(test_nvbufsurface PRIVATE nvbufsurface)
+target_compile_options(test_nvbufsurface PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvbufsurface COMMAND test_nvbufsurface)

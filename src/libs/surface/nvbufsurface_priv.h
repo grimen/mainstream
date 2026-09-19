@@ -1,0 +1,48 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+#ifndef NVBUFSURFACE_PRIV_H
+#define NVBUFSURFACE_PRIV_H
+
+#include <stddef.h>
+#include "nvbufsurface.h"
+
+#ifdef MAINSTREAM_HAVE_VA
+#include "nvbufsurface_va.h"
+#endif
+
+typedef struct NvBufItem {
+    void *sys;
+    size_t sys_size;
+    int cpu_mapped;
+    int dev_mapped;
+#ifdef MAINSTREAM_HAVE_VA
+    NvVaSurface *va;
+#endif
+} NvBufItem;
+
+typedef struct NvBufBatch {
+    NvBufSurface pub; /* must be first — Destroy casts back */
+    uint32_t nitem;
+    NvBufItem *items;
+#ifdef MAINSTREAM_HAVE_VA
+    NvVaBackend *va_backend;
+#endif
+    struct NvBufBatch *next;
+} NvBufBatch;
+
+NvBufBatch *nvbuf_batch_from_pub(NvBufSurface *s);
+
+int nvbuf_format_planes(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h, uint32_t align,
+                        NvBufSurfacePlaneParams *pp);
+
+#ifdef MAINSTREAM_HAVE_VA
+int nvbuf_va_available(void);
+NvVaFormat nvbuf_to_va_format(NvBufSurfaceColorFormat fmt);
+#else
+static inline int nvbuf_va_available(void)
+{
+    return 0;
+}
+#endif
+
+#endif

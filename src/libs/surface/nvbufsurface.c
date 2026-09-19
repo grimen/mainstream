@@ -1,0 +1,777 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * libnvbufsurface — clean-room NvBufSurface API over host memory and
+ * (when built with VA+HIP) VA-API surfaces. Contract: includes/nvbufsurface.h.
+ * Device policy from packet S (DESIGN.md §6.2): LINEAR alloc, PCI BDF guard,
+ * import-once cache, no silent memcpy fallback.
+ */
+#include "nvbufsurface_priv.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static NvBufBatch *g_live;
+
+NvBufBatch *nvbuf_batch_from_pub(NvBufSurface *s)
+{
+    return s ? (NvBufBatch *)s : NULL;
+}
+
+static uint32_t align_up(uint32_t v, uint32_t a)
+{
+    if (a <= 1)
+        return v;
+    return (v + a - 1) & ~(a - 1);
+}
+
+int nvbuf_format_planes(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h, uint32_t align,
+                        NvBufSurfacePlaneParams *pp)
+{
+    memset(pp, 0, sizeof(*pp));
+    switch (fmt) {
+        case NVBUF_COLOR_FORMAT_GRAY8:
+            pp->num_planes = 1;
+            pp->width[0] = w;
+            pp->height[0] = h;
+            pp->bytesPerPix[0] = 1;
+            break;
+        case NVBUF_COLOR_FORMAT_NV12:
+        case NVBUF_COLOR_FORMAT_NV12_ER:
+        case NVBUF_COLOR_FORMAT_NV12_709:
+        case NVBUF_COLOR_FORMAT_NV12_709_ER:
+            pp->num_planes = 2;
+            pp->width[0] = w;
+            pp->height[0] = h;
+            pp->bytesPerPix[0] = 1;
+            pp->width[1] = w / 2;
+            pp->height[1] = h / 2;
+            pp->bytesPerPix[1] = 2;
+            break;
+        case NVBUF_COLOR_FORMAT_YUV420:
+        case NVBUF_COLOR_FORMAT_YUV420_ER:
+            pp->num_planes = 3;
+            pp->width[0] = w;
+            pp->height[0] = h;
+            pp->bytesPerPix[0] = 1;
+            pp->width[1] = w / 2;
+            pp->height[1] = h / 2;
+            pp->bytesPerPix[1] = 1;
+            pp->width[2] = w / 2;
+            pp->height[2] = h / 2;
+            pp->bytesPerPix[2] = 1;
+            break;
+        case NVBUF_COLOR_FORMAT_RGBA:
+        case NVBUF_COLOR_FORMAT_BGRA:
+        case NVBUF_COLOR_FORMAT_ARGB:
+        case NVBUF_COLOR_FORMAT_ABGR:
+        case NVBUF_COLOR_FORMAT_RGBx:
+        case NVBUF_COLOR_FORMAT_BGRx:
+            pp->num_planes = 1;
+            pp->width[0] = w;
+            pp->height[0] = h;
+            pp->bytesPerPix[0] = 4;
+            break;
+        case NVBUF_COLOR_FORMAT_RGB:
+        case NVBUF_COLOR_FORMAT_BGR:
+            pp->num_planes = 1;
+            pp->width[0] = w;
+            pp->height[0] = h;
+            pp->bytesPerPix[0] = 3;
+            break;
+        case NVBUF_COLOR_FORMAT_NV12_10LE:
+            pp->num_planes = 2;
+            pp->width[0] = w;
+            pp->height[0] = h;
+            pp->bytesPerPix[0] = 2;
+            pp->width[1] = w / 2;
+            pp->height[1] = h / 2;
+            pp->bytesPerPix[1] = 4;
+            break;
+        default:
+            return -1;
+    }
+    uint32_t off = 0;
+    for (uint32_t i = 0; i < pp->num_planes; i++) {
+        uint32_t row = pp->width[i] * pp->bytesPerPix[i];
+        pp->pitch[i] = align_up(row, align);
+        pp->offset[i] = off;
+        pp->psize[i] = pp->pitch[i] * pp->height[i];
+        off += pp->psize[i];
+    }
+    return 0;
+}
+
+#ifdef MAINSTREAM_HAVE_VA
+NvVaFormat nvbuf_to_va_format(NvBufSurfaceColorFormat fmt)
+{
+    switch (fmt) {
+        case NVBUF_COLOR_FORMAT_NV12:
+        case NVBUF_COLOR_FORMAT_NV12_ER:
+        case NVBUF_COLOR_FORMAT_NV12_709:
+        case NVBUF_COLOR_FORMAT_NV12_709_ER:
+            return NV_VA_FORMAT_NV12;
+        case NVBUF_COLOR_FORMAT_YUV420:
+        case NVBUF_COLOR_FORMAT_YUV420_ER:
+            return NV_VA_FORMAT_I420;
+        case NVBUF_COLOR_FORMAT_RGBA:
+            return NV_VA_FORMAT_RGBA;
+        case NVBUF_COLOR_FORMAT_BGRA:
+        case NVBUF_COLOR_FORMAT_BGRx:
+            return NV_VA_FORMAT_BGRA;
+        case NVBUF_COLOR_FORMAT_RGB:
+            return NV_VA_FORMAT_RGB;
+        case NVBUF_COLOR_FORMAT_BGR:
+            return NV_VA_FORMAT_BGR;
+        case NVBUF_COLOR_FORMAT_GRAY8:
+            return NV_VA_FORMAT_GRAY8;
+        case NVBUF_COLOR_FORMAT_NV12_10LE:
+            return NV_VA_FORMAT_P010;
+        default:
+            return (NvVaFormat)(-1);
+    }
+}
+#endif
+
+static void live_add(NvBufBatch *b)
+{
+    pthread_mutex_lock(&g_mu);
+    b->next = g_live;
+    g_live = b;
+    pthread_mutex_unlock(&g_mu);
+}
+
+static void live_del(NvBufBatch *b)
+{
+    pthread_mutex_lock(&g_mu);
+    NvBufBatch **pp = &g_live;
+    while (*pp) {
+        if (*pp == b) {
+            *pp = b->next;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
+static int memtype_supported(NvBufSurfaceMemType t)
+{
+    switch (t) {
+        case NVBUF_MEM_DEFAULT:
+        case NVBUF_MEM_CUDA_DEVICE:
+            return nvbuf_va_available();
+        case NVBUF_MEM_CUDA_PINNED:
+        case NVBUF_MEM_CUDA_UNIFIED:
+            return nvbuf_va_available(); /* HIP present with VA build */
+        case NVBUF_MEM_SYSTEM:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static NvBufSurfaceMemType resolve_memtype(NvBufSurfaceMemType t)
+{
+    if (t == NVBUF_MEM_DEFAULT)
+        return NVBUF_MEM_CUDA_DEVICE;
+    return t;
+}
+
+static int fill_params(NvBufSurfaceParams *sp, const NvBufSurfaceCreateParams *p,
+                       const NvBufSurfacePlaneParams *pp, void *data, uint32_t total, uint64_t fd)
+{
+    memset(sp, 0, sizeof(*sp));
+    sp->width = p->width;
+    sp->height = p->height;
+    sp->pitch = pp->pitch[0];
+    sp->colorFormat = p->colorFormat;
+    sp->layout = NVBUF_LAYOUT_PITCH;
+    sp->bufferDesc = fd;
+    sp->dataSize = total;
+    sp->dataPtr = data;
+    sp->planeParams = *pp;
+    return 0;
+}
+
+static int alloc_system_item(NvBufItem *it, NvBufSurfaceParams *sp, NvBufSurfaceCreateParams *p,
+                             uint32_t align)
+{
+    NvBufSurfacePlaneParams pp;
+    uint32_t total;
+    if (p->size) {
+        memset(&pp, 0, sizeof(pp));
+        pp.num_planes = 1;
+        pp.width[0] = p->size;
+        pp.height[0] = 1;
+        pp.bytesPerPix[0] = 1;
+        pp.pitch[0] = p->size;
+        pp.psize[0] = p->size;
+        total = p->size;
+        p->width = p->size;
+        p->height = 1;
+        p->colorFormat = NVBUF_COLOR_FORMAT_GRAY8;
+    }
+    else {
+        if (nvbuf_format_planes(p->colorFormat, p->width, p->height, align, &pp) != 0)
+            return -1;
+        total = 0;
+        for (uint32_t i = 0; i < pp.num_planes; i++)
+            total += pp.psize[i];
+    }
+    void *mem = NULL;
+    if (posix_memalign(&mem, 64, total != 0 ? total : 1) != 0)
+        return -1;
+    memset(mem, 0, total);
+    it->sys = mem;
+    it->sys_size = total;
+    fill_params(sp, p, &pp, mem, total, 0);
+    return 0;
+}
+
+#ifdef MAINSTREAM_HAVE_VA
+static int alloc_va_item(NvBufBatch *b, NvBufItem *it, NvBufSurfaceParams *sp,
+                         NvBufSurfaceCreateParams *p)
+{
+    if (!b->va_backend) {
+        if (nv_va_backend_create(p->gpuId, NULL, &b->va_backend) != NV_VA_OK)
+            return -1;
+    }
+    NvVaFormat vf = nvbuf_to_va_format(p->colorFormat);
+    if ((int)vf < 0)
+        return -1;
+    if (nv_va_surface_alloc(b->va_backend, p->width, p->height, vf, &it->va) != NV_VA_OK)
+        return -1;
+    NvVaSurfaceDesc d;
+    memset(&d, 0, sizeof(d));
+    if (nv_va_surface_desc(it->va, &d) != NV_VA_OK)
+        return -1;
+    NvBufSurfacePlaneParams pp;
+    memset(&pp, 0, sizeof(pp));
+    pp.num_planes = d.plane_count;
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < d.plane_count; i++) {
+        pp.width[i] = (i == 0) ? d.width : d.width / 2;
+        pp.height[i] = (i == 0) ? d.height : d.height / 2;
+        if (d.format == NV_VA_FORMAT_RGBA || d.format == NV_VA_FORMAT_BGRA) {
+            pp.width[i] = d.width;
+            pp.height[i] = d.height;
+        }
+        if (d.format == NV_VA_FORMAT_GRAY8) {
+            pp.width[i] = d.width;
+            pp.height[i] = d.height;
+        }
+        pp.pitch[i] = d.planes[i].pitch;
+        pp.offset[i] = d.planes[i].offset;
+        pp.psize[i] = (uint32_t)d.planes[i].size;
+        pp.bytesPerPix[i] = (i == 0) ? 1 : 2;
+        if (d.format == NV_VA_FORMAT_RGBA || d.format == NV_VA_FORMAT_BGRA)
+            pp.bytesPerPix[i] = 4;
+        if (d.format == NV_VA_FORMAT_RGB || d.format == NV_VA_FORMAT_BGR)
+            pp.bytesPerPix[i] = 3;
+        total += pp.psize[i];
+    }
+    fill_params(sp, p, &pp, NULL, total,
+                (uint64_t)(d.planes[0].dmabuf_fd >= 0 ? d.planes[0].dmabuf_fd : 0));
+    return 0;
+}
+#endif
+
+static int create_batch(NvBufSurface **out, uint32_t batchSize, NvBufSurfaceCreateParams *params)
+{
+    if (!out || !params || batchSize == 0)
+        return -1;
+    NvBufSurfaceMemType mt = resolve_memtype(params->memType);
+    if (!memtype_supported(params->memType))
+        return -1;
+    if (params->layout == NVBUF_LAYOUT_BLOCK_LINEAR)
+        return -1;
+
+    NvBufBatch *b = calloc(1, sizeof(*b));
+    if (!b)
+        return -1;
+    b->nitem = batchSize;
+    b->items = calloc(batchSize, sizeof(NvBufItem));
+    b->pub.surfaceList = calloc(batchSize, sizeof(NvBufSurfaceParams));
+    if (!b->items || !b->pub.surfaceList) {
+        free(b->items);
+        free(b->pub.surfaceList);
+        free(b);
+        return -1;
+    }
+    b->pub.gpuId = params->gpuId;
+    b->pub.batchSize = batchSize;
+    b->pub.numFilled = batchSize;
+    b->pub.isContiguous = params->isContiguous;
+    b->pub.memType = mt;
+    b->pub.isImportedBuf = false;
+
+    uint32_t align = 64;
+    if (params->isContiguous && mt != NVBUF_MEM_SYSTEM) {
+        /* v1: contiguous only for SYSTEM */
+        free(b->items);
+        free(b->pub.surfaceList);
+        free(b);
+        return -1;
+    }
+
+    for (uint32_t i = 0; i < batchSize; i++) {
+        int rc;
+        if (mt == NVBUF_MEM_SYSTEM || mt == NVBUF_MEM_CUDA_PINNED || mt == NVBUF_MEM_CUDA_UNIFIED) {
+            rc = alloc_system_item(&b->items[i], &b->pub.surfaceList[i], params, align);
+#ifdef MAINSTREAM_HAVE_VA
+        }
+        else if (mt == NVBUF_MEM_CUDA_DEVICE) {
+            rc = alloc_va_item(b, &b->items[i], &b->pub.surfaceList[i], params);
+#endif
+        }
+        else {
+            rc = -1;
+        }
+        if (rc != 0) {
+            NvBufSurfaceDestroy(&b->pub);
+            return -1;
+        }
+    }
+    live_add(b);
+    *out = &b->pub;
+    return 0;
+}
+
+int NvBufSurfaceCreate(NvBufSurface **surf, uint32_t batchSize, NvBufSurfaceCreateParams *params)
+{
+    return create_batch(surf, batchSize, params);
+}
+
+int NvBufSurfaceAllocate(NvBufSurface **surf, uint32_t batchSize,
+                         NvBufSurfaceAllocateParams *paramsext)
+{
+    if (!paramsext)
+        return -1;
+    NvBufSurfaceCreateParams p = paramsext->params;
+    (void)paramsext->disablePitchPadding;
+    return create_batch(surf, batchSize, &p);
+}
+
+int NvBufSurfaceDestroy(NvBufSurface *surf)
+{
+    if (!surf)
+        return -1;
+    NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    live_del(b);
+    for (uint32_t i = 0; i < b->nitem; i++) {
+        NvBufItem *it = &b->items[i];
+        if (it->cpu_mapped)
+            NvBufSurfaceUnMap(surf, (int)i, -1);
+#ifdef MAINSTREAM_HAVE_VA
+        if (it->va)
+            nv_va_surface_unref(it->va);
+#endif
+        free(it->sys);
+    }
+#ifdef MAINSTREAM_HAVE_VA
+    if (b->va_backend)
+        nv_va_backend_destroy(b->va_backend);
+#endif
+    free(b->pub.surfaceList);
+    free(b->items);
+    free(b);
+    return 0;
+}
+
+int NvBufferDestroy(NvBufSurface *surf)
+{
+    return NvBufSurfaceDestroy(surf);
+}
+
+static int valid_index(const NvBufSurface *s, int index)
+{
+    return s && (index == -1 || (index >= 0 && (uint32_t)index < s->batchSize));
+}
+
+int NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type)
+{
+    (void)type;
+    if (!valid_index(surf, index))
+        return -1;
+    NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
+    uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
+    for (uint32_t i = lo; i < hi; i++) {
+        NvBufSurfaceParams *sp = &surf->surfaceList[i];
+        NvBufItem *it = &b->items[i];
+        uint32_t plo = (plane == -1) ? 0 : (uint32_t)plane;
+        uint32_t phi = (plane == -1) ? sp->planeParams.num_planes : (uint32_t)plane + 1;
+        if (phi > sp->planeParams.num_planes)
+            return -1;
+#ifdef MAINSTREAM_HAVE_VA
+        if (it->va) {
+            for (uint32_t p = plo; p < phi; p++) {
+                void *addr = NULL;
+                if (nv_va_surface_map_cpu(it->va, &addr, p) != NV_VA_OK)
+                    return -1;
+                sp->mappedAddr.addr[p] = addr;
+            }
+            it->cpu_mapped++;
+            continue;
+        }
+#endif
+        if (!it->sys)
+            return -1;
+        for (uint32_t p = plo; p < phi; p++)
+            sp->mappedAddr.addr[p] = (uint8_t *)it->sys + sp->planeParams.offset[p];
+        it->cpu_mapped++;
+    }
+    return 0;
+}
+
+int NvBufSurfaceUnMap(NvBufSurface *surf, int index, int plane)
+{
+    if (!valid_index(surf, index))
+        return -1;
+    NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
+    uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
+    for (uint32_t i = lo; i < hi; i++) {
+        NvBufSurfaceParams *sp = &surf->surfaceList[i];
+        NvBufItem *it = &b->items[i];
+        uint32_t plo = (plane == -1) ? 0 : (uint32_t)plane;
+        uint32_t phi = (plane == -1) ? sp->planeParams.num_planes : (uint32_t)plane + 1;
+#ifdef MAINSTREAM_HAVE_VA
+        if (it->va) {
+            if (it->cpu_mapped > 0)
+                it->cpu_mapped--;
+            if (it->cpu_mapped == 0) {
+                for (uint32_t p = plo; p < phi; p++) {
+                    if (sp->mappedAddr.addr[p])
+                        nv_va_surface_unmap_cpu(it->va, sp->mappedAddr.addr[p]);
+                    sp->mappedAddr.addr[p] = NULL;
+                }
+            }
+            continue;
+        }
+#endif
+        if (it->cpu_mapped > 0)
+            it->cpu_mapped--;
+        if (it->cpu_mapped == 0) {
+            for (uint32_t p = plo; p < phi; p++)
+                sp->mappedAddr.addr[p] = NULL;
+            if (plane == -1) {
+                for (uint32_t p = 0; p < sp->planeParams.num_planes; p++)
+                    sp->mappedAddr.addr[p] = NULL;
+            }
+        }
+    }
+    return 0;
+}
+
+int NvBufSurfaceCopy(NvBufSurface *srcSurf, NvBufSurface *dstSurf)
+{
+    if (!srcSurf || !dstSurf || srcSurf->batchSize != dstSurf->batchSize)
+        return -1;
+    int src_mapped = 0, dst_mapped = 0;
+    if (NvBufSurfaceMap(srcSurf, -1, -1, NVBUF_MAP_READ) == 0)
+        src_mapped = 1;
+    if (NvBufSurfaceMap(dstSurf, -1, -1, NVBUF_MAP_WRITE) == 0)
+        dst_mapped = 1;
+    if (!src_mapped || !dst_mapped) {
+        if (src_mapped)
+            NvBufSurfaceUnMap(srcSurf, -1, -1);
+        if (dst_mapped)
+            NvBufSurfaceUnMap(dstSurf, -1, -1);
+        return -1;
+    }
+    for (uint32_t i = 0; i < srcSurf->batchSize; i++) {
+        NvBufSurfaceParams *a = &srcSurf->surfaceList[i];
+        NvBufSurfaceParams *b = &dstSurf->surfaceList[i];
+        uint32_t n = a->planeParams.num_planes < b->planeParams.num_planes
+                         ? a->planeParams.num_planes
+                         : b->planeParams.num_planes;
+        for (uint32_t p = 0; p < n; p++) {
+            uint32_t rows = a->planeParams.height[p] < b->planeParams.height[p]
+                                ? a->planeParams.height[p]
+                                : b->planeParams.height[p];
+            uint32_t bytes = a->planeParams.width[p] * a->planeParams.bytesPerPix[p];
+            if (bytes > b->planeParams.pitch[p])
+                bytes = b->planeParams.pitch[p];
+            for (uint32_t y = 0; y < rows; y++) {
+                memcpy((uint8_t *)b->mappedAddr.addr[p] + y * b->planeParams.pitch[p],
+                       (uint8_t *)a->mappedAddr.addr[p] + y * a->planeParams.pitch[p], bytes);
+            }
+        }
+    }
+    NvBufSurfaceUnMap(srcSurf, -1, -1);
+    NvBufSurfaceUnMap(dstSurf, -1, -1);
+    return 0;
+}
+
+int NvBufSurface2Raw(NvBufSurface *Surf, unsigned int index, unsigned int plane,
+                     unsigned int out_width, unsigned int out_height, unsigned char *ptr)
+{
+    if (!Surf || !ptr || index >= Surf->batchSize)
+        return -1;
+    NvBufSurfaceParams *sp = &Surf->surfaceList[index];
+    if (plane >= sp->planeParams.num_planes)
+        return -1;
+    int mapped = (sp->mappedAddr.addr[plane] != NULL);
+    if (!mapped && NvBufSurfaceMap(Surf, (int)index, (int)plane, NVBUF_MAP_READ) != 0)
+        return -1;
+    uint32_t bpp = sp->planeParams.bytesPerPix[plane];
+    uint32_t w =
+        out_width < sp->planeParams.width[plane] ? out_width : sp->planeParams.width[plane];
+    uint32_t h =
+        out_height < sp->planeParams.height[plane] ? out_height : sp->planeParams.height[plane];
+    uint8_t *src = (uint8_t *)sp->mappedAddr.addr[plane];
+    for (uint32_t y = 0; y < h; y++)
+        memcpy(ptr + y * out_width * bpp, src + y * sp->planeParams.pitch[plane], w * bpp);
+    if (!mapped)
+        NvBufSurfaceUnMap(Surf, (int)index, (int)plane);
+    return 0;
+}
+
+int Raw2NvBufSurface(unsigned char *ptr, unsigned int index, unsigned int plane,
+                     unsigned int in_width, unsigned int in_height, NvBufSurface *Surf)
+{
+    if (!Surf || !ptr || index >= Surf->batchSize)
+        return -1;
+    NvBufSurfaceParams *sp = &Surf->surfaceList[index];
+    if (plane >= sp->planeParams.num_planes)
+        return -1;
+    int mapped = (sp->mappedAddr.addr[plane] != NULL);
+    if (!mapped && NvBufSurfaceMap(Surf, (int)index, (int)plane, NVBUF_MAP_WRITE) != 0)
+        return -1;
+    uint32_t bpp = sp->planeParams.bytesPerPix[plane];
+    uint32_t w = in_width < sp->planeParams.width[plane] ? in_width : sp->planeParams.width[plane];
+    uint32_t h =
+        in_height < sp->planeParams.height[plane] ? in_height : sp->planeParams.height[plane];
+    uint8_t *dst = (uint8_t *)sp->mappedAddr.addr[plane];
+    for (uint32_t y = 0; y < h; y++)
+        memcpy(dst + y * sp->planeParams.pitch[plane], ptr + y * in_width * bpp, w * bpp);
+    if (!mapped)
+        NvBufSurfaceUnMap(Surf, (int)index, (int)plane);
+    return 0;
+}
+
+int NvBufSurfaceSyncForCpu(NvBufSurface *surf, int index, int plane)
+{
+    if (!valid_index(surf, index))
+        return -1;
+#ifdef MAINSTREAM_HAVE_VA
+    NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
+    uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
+    for (uint32_t i = lo; i < hi; i++) {
+        if (b->items[i].va)
+            nv_va_surface_sync_for_cpu(b->items[i].va);
+    }
+    (void)plane;
+#else
+    (void)plane;
+#endif
+    return 0;
+}
+
+int NvBufSurfaceSyncForDevice(NvBufSurface *surf, int index, int plane)
+{
+    if (!valid_index(surf, index))
+        return -1;
+#ifdef MAINSTREAM_HAVE_VA
+    NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
+    uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
+    for (uint32_t i = lo; i < hi; i++) {
+        if (b->items[i].va)
+            nv_va_surface_sync_for_device(b->items[i].va);
+    }
+    (void)plane;
+#else
+    (void)plane;
+#endif
+    return 0;
+}
+
+int NvBufSurfaceFromFd(int dmabuf_fd, void **buffer)
+{
+    if (dmabuf_fd < 0 || !buffer)
+        return -1;
+    pthread_mutex_lock(&g_mu);
+    for (NvBufBatch *b = g_live; b; b = b->next) {
+        for (uint32_t i = 0; i < b->nitem; i++) {
+            if ((int)b->pub.surfaceList[i].bufferDesc == dmabuf_fd) {
+                *buffer = &b->pub;
+                pthread_mutex_unlock(&g_mu);
+                return 0;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+    return -1;
+}
+
+int NvBufSurfaceMemSet(NvBufSurface *surf, int index, int plane, uint8_t value)
+{
+    if (!valid_index(surf, index))
+        return -1;
+    int mapped_here = 0;
+    if (NvBufSurfaceMap(surf, index, plane, NVBUF_MAP_WRITE) == 0)
+        mapped_here = 1;
+    uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
+    uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
+    for (uint32_t i = lo; i < hi; i++) {
+        NvBufSurfaceParams *sp = &surf->surfaceList[i];
+        uint32_t plo = (plane == -1) ? 0 : (uint32_t)plane;
+        uint32_t phi = (plane == -1) ? sp->planeParams.num_planes : (uint32_t)plane + 1;
+        for (uint32_t p = plo; p < phi; p++) {
+            if (!sp->mappedAddr.addr[p])
+                continue;
+            memset(sp->mappedAddr.addr[p], value, sp->planeParams.psize[p]);
+        }
+    }
+    if (mapped_here)
+        NvBufSurfaceUnMap(surf, index, plane);
+    return 0;
+}
+
+int NvBufSurfaceMapEglImage(NvBufSurface *surf, int index)
+{
+    (void)surf;
+    (void)index;
+    return -1;
+}
+int NvBufSurfaceUnMapEglImage(NvBufSurface *surf, int index)
+{
+    (void)surf;
+    (void)index;
+    return -1;
+}
+int NvBufSurfaceMapNvmmBuffer(NvBufSurface *surf, int index)
+{
+    (void)surf;
+    (void)index;
+    return -1;
+}
+int NvBufSurfaceUnMapNvmmBuffer(NvBufSurface *surf, int index)
+{
+    (void)surf;
+    (void)index;
+    return -1;
+}
+
+int NvBufSurfaceImport(NvBufSurface **out_nvbuf_surf, const NvBufSurfaceMapParams *in_params)
+{
+    if (!out_nvbuf_surf || !in_params || in_params->fd == 0)
+        return -1;
+#ifdef MAINSTREAM_HAVE_VA
+    NvBufSurfaceCreateParams p;
+    memset(&p, 0, sizeof(p));
+    p.gpuId = in_params->gpuId;
+    p.width = in_params->planes[0].width;
+    p.height = in_params->planes[0].height;
+    p.colorFormat = in_params->colorFormat;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *s = NULL;
+    /* allocate a VA-backed batch then replace with imported fd — v1: wrap FromFd if live, else fail
+     */
+    if (NvBufSurfaceFromFd((int)in_params->fd, (void **)&s) == 0) {
+        *out_nvbuf_surf = s;
+        return 0;
+    }
+    (void)p;
+    return -1;
+#else
+    return -1;
+#endif
+}
+
+int NvBufSurfaceGetMapParams(const NvBufSurface *surf, int index, NvBufSurfaceMapParams *params)
+{
+    if (!surf || !params || index < 0 || (uint32_t)index >= surf->batchSize)
+        return -1;
+    const NvBufSurfaceParams *sp = &surf->surfaceList[index];
+    memset(params, 0, sizeof(*params));
+    params->num_planes = sp->planeParams.num_planes;
+    params->gpuId = surf->gpuId;
+    params->fd = sp->bufferDesc;
+    params->totalSize = sp->dataSize;
+    params->memType = surf->memType;
+    params->layout = sp->layout;
+    params->colorFormat = sp->colorFormat;
+    for (uint32_t i = 0; i < sp->planeParams.num_planes; i++) {
+        params->planes[i].width = sp->planeParams.width[i];
+        params->planes[i].height = sp->planeParams.height[i];
+        params->planes[i].pitch = sp->planeParams.pitch[i];
+        params->planes[i].offset = sp->planeParams.offset[i];
+        params->planes[i].psize = sp->planeParams.psize[i];
+    }
+    return 0;
+}
+
+int NvBufSurfaceMapCudaBuffer(NvBufSurface *surf, int index)
+{
+    if (!valid_index(surf, index))
+        return -1;
+#ifdef MAINSTREAM_HAVE_VA
+    NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
+    uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
+    for (uint32_t i = lo; i < hi; i++) {
+        NvBufItem *it = &b->items[i];
+        if (!it->va)
+            return -1;
+        void *ptr = NULL;
+        if (nv_va_surface_hip_acquire(it->va, &ptr, 0) != NV_VA_OK)
+            return -1;
+        surf->surfaceList[i].mappedAddr.cudaPtr = ptr;
+        it->dev_mapped++;
+    }
+    return 0;
+#else
+    return -1;
+#endif
+}
+
+int NvBufSurfaceUnMapCudaBuffer(NvBufSurface *surf, int index)
+{
+    if (!valid_index(surf, index))
+        return -1;
+#ifdef MAINSTREAM_HAVE_VA
+    NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
+    uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
+    for (uint32_t i = lo; i < hi; i++) {
+        if (b->items[i].va)
+            nv_va_surface_hip_release(b->items[i].va);
+        surf->surfaceList[i].mappedAddr.cudaPtr = NULL;
+        if (b->items[i].dev_mapped > 0)
+            b->items[i].dev_mapped--;
+    }
+    return 0;
+#else
+    return -1;
+#endif
+}
+
+int NvBufSurfaceGetDeviceInfo(NvBufSurfaceDeviceInfo *info)
+{
+    if (!info)
+        return -1;
+    memset(info, 0, sizeof(*info));
+    info->driverType = NVBUF_DRIVER_TYPE_UNKNOWN;
+    info->isVicPresent = false;
+    info->isIntegratedGpu = false;
+    info->platformType = NVBUF_PLATFORM_TYPE_UNKNOWN;
+    return 0;
+}
+
+int NvBufSurfaceSyncGpuL2CacheForDevice(NvBufSurface *surf, int index,
+                                        NvBufSurfaceGPUL2SyncParams *params)
+{
+    if (!valid_index(surf, index) || !params)
+        return -1;
+    return 0; /* documented AMD divergence: L2 model differs, no-op OK */
+}
