@@ -34,6 +34,7 @@ typedef struct MgxRaw {
     int (*onnx_options_create)(void **);
     int (*onnx_options_destroy)(void *);
     int (*onnx_options_set_default_dim_value)(void *, size_t);
+    int (*onnx_options_set_input_parameter_shape)(void *, const char *, size_t *, size_t);
     int (*parse_onnx)(void **, const char *, void *);
     int (*quantize_fp16)(void *);
     int (*compile_options_create)(void **);
@@ -80,6 +81,7 @@ static const struct {
     SYM(onnx_options_create, "migraphx_onnx_options_create"),
     SYM(onnx_options_destroy, "migraphx_onnx_options_destroy"),
     SYM(onnx_options_set_default_dim_value, "migraphx_onnx_options_set_default_dim_value"),
+    SYM(onnx_options_set_input_parameter_shape, "migraphx_onnx_options_set_input_parameter_shape"),
     SYM(parse_onnx, "migraphx_parse_onnx"),
     SYM(quantize_fp16, "migraphx_quantize_fp16"),
     SYM(compile_options_create, "migraphx_compile_options_create"),
@@ -168,7 +170,8 @@ static int bind_raw(void)
         if (!*slot) {
             /* ROCm 7.2.4 libmigraphx_c has no compile_mode setter; develop
              * migraphx.h does. Optional: real_compile already NULL-checks. */
-            if (strcmp(k_symtab[i].name, "migraphx_compile_options_set_compile_mode") == 0)
+            if (strcmp(k_symtab[i].name, "migraphx_compile_options_set_compile_mode") == 0 ||
+                strcmp(k_symtab[i].name, "migraphx_onnx_options_set_input_parameter_shape") == 0)
                 continue;
             snprintf(g_raw_err, sizeof g_raw_err, "missing %s", k_symtab[i].name);
             memset(&g_raw, 0, sizeof g_raw);
@@ -181,8 +184,6 @@ static int bind_raw(void)
 static int real_parse_onnx(const char *path, int batch, const int64_t *shape, int32_t n_dim,
                            void **out_prog)
 {
-    (void)shape;
-    (void)n_dim;
     if (!g_raw.parse_onnx || !path || !out_prog)
         return -1;
     void *opts = NULL;
@@ -192,6 +193,17 @@ static int real_parse_onnx(const char *path, int batch, const int64_t *shape, in
     }
     if (batch > 0)
         g_raw.onnx_options_set_default_dim_value(opts, (size_t)batch);
+    /* Honor provider_program_get's input_shape (nvinfer infer-dims). Without
+     * this, default_dim_value=batch collapses YOLO dynamic H/W to 1. */
+    if (shape && n_dim > 0 && g_raw.onnx_options_set_input_parameter_shape) {
+        size_t dims[8];
+        int nd = n_dim > 8 ? 8 : (int)n_dim;
+        for (int i = 0; i < nd; i++)
+            dims[i] = shape[i] > 0 ? (size_t)shape[i] : 1;
+        static const char *names[] = {"images", "input", "data", "A", "B", NULL};
+        for (int i = 0; names[i]; i++)
+            (void)g_raw.onnx_options_set_input_parameter_shape(opts, names[i], dims, (size_t)nd);
+    }
     void *prog = NULL;
     int st = g_raw.parse_onnx(&prog, path, opts);
     g_raw.onnx_options_destroy(opts);
