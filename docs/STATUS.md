@@ -5,7 +5,7 @@ Maintained by A8. Update on every milestone.
 
 ## Where we are
 
-**Phase: hardware week on the UM890 Pro — B-wave v1 elements landed on `integration/v0.1`.**
+**Phase: hardware week v1 on the UM890 Pro is on `integration/v0.1`; A5 parser harness landed; NVIDIA goldens deferred to RTX 3090.**
 
 Dev box: Minisforum UM890 Pro (Ryzen 9 8945HS, Radeon 780M gfx1103) + **XFX RX 7900 XT**
 eGPU on OCuLink/GPP (PCIe 4.0 x4 @ 16 GT/s, gfx1100). ROCm 7.2.4, Mesa 26.2.2, libva 1.24,
@@ -24,7 +24,7 @@ MIGraphX 7.2.3. Dual render nodes (`renderD128` / `renderD129`).
 | Seam headers frozen | `nvbufsurface_va.h` + `provider.h` | #22 |
 | **`libnvdsgst_meta`** | GstMeta registration/transform/extract | #21 |
 | **Goldens harness** | normalizer + tolerant parity diff (core) | #23 |
-| **nvinfer config corpus** | 138 fixtures, 100% key coverage | #24 |
+| **nvinfer config corpus** | 142 fixtures + parser-execution harness (fork INI/YAML, CPU, parsers unmodified) | #24, #54 |
 | **NvMOT IOU tracker** | full ABI, 8 test groups | #25 |
 | **`pyds_lite` v0** | ctypes bindings over accessor shim | #26 |
 | **MIGraphX provider core** | cache/policy/lifecycle, mockable boundary | #27 |
@@ -38,7 +38,10 @@ MIGraphX 7.2.3. Dual render nodes (`renderD128` / `renderD129`).
 | **`libnvbufsurface`** | SYSTEM + VA/HIP device path (LINEAR, PCI match, import-once) | #42 |
 | **`nvvideoconvert`** | 13 DS 9.1 properties, v1 caps, host convert | #43 |
 | **SORT + ByteTrack** | NvMOT ABI, 0.013 ms/frame @64 tracks | #44 |
-| **`nvdsosd`** | CPU in-place bbox draw; GPU mode deferred (no A3 HIP tree) | #45 |
+| **`nvdsosd`** | CPU in-place bbox draw | #45 |
+| **A3 HIP `nvll_osd`** | hipify-perl tree; kernels gfx1100/gfx1103 | #51 |
+| **`pyds_lite` p2** | NvBufSurface map views + gst plugin `.so` | #50 |
+| **local mux+osd+VA encode** | GstVideoMeta SYSTEM frames; gst-launch pass on 7900 XT | #53 |
 | **MIGraphX functional** | tiny Add ONNX compile/cache/run on 7900 XT; cpu-ci SKIP if no lib | #46 |
 | **`nvstreammux`/`nvstreamdemux`** | property contract + host batch v1 | #47 |
 | **`nvv4l2h264/h265/h26xenc`** | property/caps + VA/x264/dummy fallback | #48 |
@@ -47,13 +50,11 @@ MIGraphX 7.2.3. Dual render nodes (`renderD128` / `renderD129`).
 
 | Item | Blocked by | Issue |
 |---|---|---|
-| Deep reviews (Tier-0 GLM PRs + hardware-week Grok PRs) | parked review lane | #33 |
+| Deep reviews (Tier-0 GLM PRs; in flight) | review lane | #33 |
+| A6 T4 NVIDIA golden corpus | deferred to RTX 3090 (do not block AMD work) | #7 |
 | VA VPP / HIP kernels inside `nvvideoconvert` (host path is ~56 ms @1080p) | rate path, not contract | — |
-| A3 HIP `nvll_osd` tree (issue closed, tree missing) | needed for OSD `process-mode=1` | #4 closed |
 | 4-model MIGraphX matrix (YOLOv8/ResNet/seg/OMZ) | weights not on box | B4-RESULTS.md |
-| A5 parser-execution harness / A6 T4 goldens job / A7 GPU-frame pyds | remaining part-2 | #6 #7 #8 |
 | Sample-app e2e on AMD (`deepstream-test1` shape) | mux+convert+osd+enc v1 are in; glue + models | — |
-| T4 golden corpus capture | T4 runner label | — |
 | go-public flip | counsel L2-2 + L2-3 (DR-001) | docs/GO-PUBLIC.md |
 
 ## Key decisions (full trail in spec + decision records)
@@ -76,7 +77,7 @@ If they matter for continuity, cut them into decision records (A8's call).
 
 ```
 main              = NVIDIA v9.1.0 (full history) + our commits (linear, replayable)
-integration/v0.1  = Tier-0 + hardware-week squash merges (S, B1–B6, A11)
+integration/v0.1  = Tier-0 + hardware-week + A5 parser harness (#54 @ ea60beb)
 abi/              = 5 symbol goldens (CI-enforced; nvbufsurface golden still A8 abi-bump)
 docs/             = spec, audit, research, packets, legal, plans, decision records
 tools/            = boundary-guard, linker-oracle, goldens, spawn-packet, generators, spike/interop
@@ -85,8 +86,9 @@ tools/            = boundary-guard, linker-oracle, goldens, spawn-packet, genera
 
 ## Scoreboard
 
-- Hardware week v1 elements merged on `integration/v0.1` (S, B1–B6, A11)
+- Hardware week v1 elements merged on `integration/v0.1` (S, B1–B6, A11, A3 HIP, A7 p2, local encode pass)
+- A5 parser-execution harness merged (#54); issue #6 closed
+- NVIDIA T4 goldens deferred to RTX 3090 (#7)
 - **81 exported ABI symbols** frozen and CI-gated (pre-B1 goldens)
-- **CI green** on GitHub runners (cpu-ci: units + boundary + oracle + bindings)
 - Zero-copy VA↔HIP holds on the 7900 XT (1.497 ms/frame @1080p)
-- Deep-review debt remains (#33) — no release branch until cleared
+- Deep-review debt (#33) in flight — no release branch until cleared
