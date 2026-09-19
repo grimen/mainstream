@@ -42,11 +42,12 @@ int main(int argc, char **argv)
     try_load("gstnvv4l2dec");
     try_load("gstnvinfer");
     try_load("gstnvtracker");
+    try_load("gstnveglglessink");
     static const char *names[] = {"nvvideoconvert", "nvstreammux",   "nvstreamdemux",
                                   "nvdsosd",        "nvv4l2h264enc", "nvv4l2h265enc",
                                   "nvv4l2h26xenc",  "nvv4l2decoder", "nvinfer",
-                                  "nvtracker"};
-    for (int i = 0; i < 10; i++) {
+                                  "nvtracker",      "nveglglessink"};
+    for (int i = 0; i < 11; i++) {
         GstElement *e = gst_element_factory_make(names[i], NULL);
         CHECK(e != NULL, names[i]);
         if (e)
