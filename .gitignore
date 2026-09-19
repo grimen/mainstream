@@ -22,6 +22,9 @@ compile_commands.json
 corpus-*/
 goldens/corpus/
 
+# hipify-perl backups
+*.prehip
+
 # local
 .DS_Store
 .env
