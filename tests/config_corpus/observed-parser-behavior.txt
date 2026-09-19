@@ -1,0 +1,15 @@
+# Observed fork-parser behavior vs the part-1 generator's "invalid" labels.
+# Parsers are unmodified; the corpus records what gstnvinfer_* actually do.
+
+# Negatives the INI parser accepts (unsigned wrap / no range check):
+038-gie-unique-id-neg.txt              gie-unique-id=-1 stored as unsigned; uniqueID<=0 is false
+043-gpu-id-neg.txt                     gpu-id range check is compiled out (`&& 0`)
+116-secondary-reinfer-interval-neg.txt no negative check (unlike interval)
+
+# Keys present in nvinfer-config-keys.txt that the [property] parser treats as
+# unknown/legacy (warn + continue). Class-attrs keys belong under [class-attrs-*]
+# (see 139-class-attrs-combo.txt). GObject-only keys are not config-file keys.
+# bg-color border-color clip-object-outside-roi config-file-path dbscan-min-score
+# detected-* eps group-threshold height infer-on-* input-tensor-meta model-updated
+# nms-iou-threshold nvinfer nvinfer-*-thread post/pre-cluster-threshold primary
+# raw-output-generated-* roi-*-offset secondary sink src topk unique-id w width

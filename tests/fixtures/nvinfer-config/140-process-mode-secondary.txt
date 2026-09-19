@@ -1,0 +1,7 @@
+[property]
+process-mode=2
+operate-on-gie-id=1
+operate-on-class-ids=0;2
+input-object-min-width=16
+input-object-min-height=16
+secondary-reinfer-interval=10

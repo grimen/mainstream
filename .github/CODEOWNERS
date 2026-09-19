@@ -26,6 +26,7 @@
 /src/utils/nvll_osd_hip/     @a3-owner
 /src/libs/infer/             @a4-owner
 /tests/fixtures/nvinfer-config/ @a5-owner
+/tests/config_corpus/           @a5-owner
 /tools/goldens/              @a6-owner
 /src/bindings/               @a7-owner
 /src/libs/surface/           @b1-owner

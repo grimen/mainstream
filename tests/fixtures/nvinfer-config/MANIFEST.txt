@@ -36,12 +36,12 @@
 035-gie-unique-id-valid.txt	valid
 036-gie-unique-id-b0.txt	boundary
 037-gie-unique-id-bmax.txt	boundary
-038-gie-unique-id-neg.txt	invalid
+038-gie-unique-id-neg.txt	boundary
 039-gie-unique-id-nan.txt	invalid
 040-gpu-id-valid.txt	valid
 041-gpu-id-b0.txt	boundary
 042-gpu-id-bmax.txt	boundary
-043-gpu-id-neg.txt	invalid
+043-gpu-id-neg.txt	boundary
 044-gpu-id-nan.txt	invalid
 045-group-threshold-valid.txt	valid
 046-height-valid.txt	valid
@@ -114,7 +114,7 @@
 113-secondary-reinfer-interval-valid.txt	valid
 114-secondary-reinfer-interval-b0.txt	boundary
 115-secondary-reinfer-interval-bmax.txt	boundary
-116-secondary-reinfer-interval-neg.txt	invalid
+116-secondary-reinfer-interval-neg.txt	boundary
 117-secondary-reinfer-interval-nan.txt	invalid
 118-segmentation-output-order-valid.txt	valid
 119-segmentation-threshold-valid.txt	valid
@@ -136,3 +136,8 @@
 135-warmup-engine-valid.txt	valid
 136-width-valid.txt	valid
 137-workspace-size-valid.txt	valid
+138-default-omitted.txt	valid
+139-class-attrs-combo.txt	valid
+140-process-mode-secondary.txt	valid
+141-tlt-alias-pair.txt	valid
+

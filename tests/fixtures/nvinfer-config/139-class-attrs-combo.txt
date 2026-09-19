@@ -1,0 +1,17 @@
+[property]
+gie-unique-id=1
+batch-size=1
+network-type=0
+num-detected-classes=2
+cluster-mode=4
+
+[class-attrs-all]
+pre-cluster-threshold=0.25
+detected-min-w=8
+detected-min-h=8
+border-color=1;0;0;1
+bg-color=0;1;0;0.5
+
+[class-attrs-0]
+pre-cluster-threshold=0.4
+topk=5

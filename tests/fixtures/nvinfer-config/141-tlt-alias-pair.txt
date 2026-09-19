@@ -1,0 +1,3 @@
+[property]
+tlt-encoded-model=model.etlt
+tlt-model-key=nvidia_tlt

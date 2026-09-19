@@ -1,0 +1,2 @@
+[class-attrs-all]
+pre-cluster-threshold=0.2

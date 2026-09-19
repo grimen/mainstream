@@ -1,0 +1,5 @@
+[property]
+batch-size=1
+batch-size=8
+gie-unique-id=1
+gie-unique-id=2
