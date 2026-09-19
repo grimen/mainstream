@@ -15,4 +15,5 @@ add_subdirectory(gstelements/v4l2dec)
 add_subdirectory(gstelements/osd)
 add_subdirectory(gstelements/nvinfer)
 add_subdirectory(inferutils)
+add_subdirectory(gstelements/nvtracker)
 
