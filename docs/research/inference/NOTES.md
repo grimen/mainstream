@@ -25,7 +25,14 @@
 | Segmentation | yolov8n-seg ONNX | ultralytics | Mask metadata path |
 | "PeopleNet-like" detector | open-model-zoo person-detection (Intel OMZ, Apache-2.0) | storage.openvinotoolkit.org | Non-YOLO detector + retail-class labels parity with DS samples |
 
-Compile scripts to run on first AMD host (`compile-models.sh` — prepared, run on hardware):
+Fetch gitignored weights (URLs + full sha256 in `docs/models-info/README.md`):
+
+```bash
+scripts/fetch-models.sh            # yolo11n, yolo11n-seg, resnet50-v2-7, OMZ person-detection
+scripts/fetch-models.sh --check    # missing files are OK (cpu-ci)
+```
+
+Compile scripts to run on first AMD host (`migraphx-driver` on hardware):
 
 ```bash
 migraphx-driver compile --onnx yolov8s.onnx --binary --enable-offload-copy \

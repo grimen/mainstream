@@ -30,7 +30,7 @@ tests/bindings/test_pyds_lite.py
 src/bindings/pyds_lite/__init__.py
 "
 
-SH_FILES="tools/linker-oracle.sh tools/fleet/spawn-packet.sh tools/lint.sh"
+SH_FILES="tools/linker-oracle.sh tools/fleet/spawn-packet.sh tools/lint.sh scripts/fetch-models.sh"
 
 need() {
     command -v "$1" >/dev/null 2>&1 || {

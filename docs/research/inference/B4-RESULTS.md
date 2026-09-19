@@ -15,10 +15,10 @@ Artifact: `tests/models/tiny_add.onnx` (157 bytes; generated from the same proto
 
 | Model | bs | prec | compile (ms) | .mxr load (ms) | seq median (ms) | stream median (ms) | .mxr bytes |
 |---|---:|---|---:|---:|---:|---|---:|
-| tiny_add | 1 | fp32 | 1009.140 | 1.562 | 0.084 | 0.086 | 8029 |
-| tiny_add | 8 | fp32 | 27.945 | 1.452 | 0.093 | 0.097 | 8030 |
-| tiny_add | 1 | fp16 | 33.817 | 1.477 | 0.093 | 0.106 | 8199 |
-| tiny_add | 8 | fp16 | 33.161 | 1.482 | 0.093 | 0.102 | 8202 |
+| tiny_add | 1 | fp32 | 1048.132 | 1.520 | 0.084 | 0.071 | 8029 |
+| tiny_add | 8 | fp32 | 27.456 | 1.431 | 0.074 | 0.072 | 8030 |
+| tiny_add | 1 | fp16 | 32.327 | 1.458 | 0.071 | 0.071 | 8199 |
+| tiny_add | 8 | fp16 | 32.331 | 1.420 | 0.072 | 0.071 | 8202 |
 
 Numeric check (fp32 Add(1,2)≈3): PASS
 
@@ -34,16 +34,23 @@ migraphx-driver perf --onnx yolov8s.onnx --fp16
 
 | Slot | Model | Status | Path |
 |---|---|---|---|
-| Primary detector | YOLOv8n/s ONNX (ultralytics) | NOT RUN (model absent) | — |
-| Secondary classifier | ResNet-50 ONNX (ONNX model zoo) | NOT RUN (model absent) | — |
-| Segmentation | yolov8n-seg ONNX (ultralytics) | NOT RUN (model absent) | — |
-| PeopleNet-like detector | OMZ person-detection (Apache-2.0) | NOT RUN (model absent) | — |
+| Primary detector | YOLOv8n/s ONNX (ultralytics) | PRESENT, compile/run failed | /home/jonas/Dev/mainstream-models/tests/models/yolo11n.onnx |
+| Secondary classifier | ResNet-50 ONNX (ONNX model zoo) | RAN (see timings) | /home/jonas/Dev/mainstream-models/tests/models/resnet50-v2-7.onnx |
+| Segmentation | yolov8n-seg ONNX (ultralytics) | RAN (see timings) | /home/jonas/Dev/mainstream-models/tests/models/yolo11n-seg.onnx |
+| PeopleNet-like detector | OMZ person-detection (Apache-2.0) | PRESENT, compile/run failed | /home/jonas/Dev/mainstream-models/tests/models/person-detection-retail-0013.onnx |
 
 ### Matrix timings (only rows that ran)
 
 | Model | bs | prec | compile (ms) | .mxr load (ms) | seq median (ms) | stream median (ms) | .mxr bytes |
 |---|---:|---|---:|---:|---:|---|---:|
-| — | — | — | NOT RUN | — | — | — | — |
+| Primary detector | 1 | fp16 | NOT RUN | — | — | — | — | parse status=4 |
+| Primary detector | 8 | fp16 | NOT RUN | — | — | — | — | parse status=4 |
+| Secondary classifier | 1 | fp16 | 68068.914 | 183.449 | 2.324 | 2.426 | 53454490 |
+| Secondary classifier | 8 | fp16 | 96127.394 | 206.095 | 4.827 | 3.916 | 64786441 |
+| Segmentation | 1 | fp16 | 84667.978 | 288.235 | 5.350 | 5.204 | 10509686 |
+| Segmentation | 8 | fp16 | 85687.948 | 289.573 | 5.215 | 4.864 | 10506324 |
+| PeopleNet-like detector | 1 | fp16 | NOT RUN | — | — | — | — | parse status=4 |
+| PeopleNet-like detector | 8 | fp16 | NOT RUN | — | — | — | — | parse status=4 |
 
 ## Provider API
 

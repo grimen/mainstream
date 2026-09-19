@@ -1,10 +1,36 @@
 # Validation model matrix (not committed — reproducible)
 
-| Model | Source URL | sha256 (prefix) | Slot |
-|---|---|---|---|
-| yolo11n.onnx | github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.onnx | 634279b40c07 | primary detector (dynamic dims! → compile-per-shape) |
-| yolo11n-seg.onnx | …/v8.3.0/yolo11n-seg.onnx | 0bc32bc92e98 | segmentation (static 1×3×640×640) |
-| resnet50-v2-7.onnx | github.com/onnx/models …/resnet/model/resnet50-v2-7.onnx | 79102261eb6e | secondary classifier (8 op types) |
+Weights live in `docs/research/inference/models/` and `tests/models/` (gitignored). Fetch:
 
-Op inventory: `models-op-inventory.txt` (max 22 op types across matrix).
-Download to docs/research/inference/models/ (gitignored).
+```bash
+scripts/fetch-models.sh            # download + sha256
+scripts/fetch-models.sh --check    # verify present files; missing is OK (cpu-ci)
+```
+
+B4 (`tests/libs/infer/providers/migraphx/functional/test_functional.c`) and nvinfer functional tests search `$MAINSTREAM_MODELS_DIR`, `tests/models/`, then `docs/research/inference/models/`. Do not `git add -f` `*.onnx` / `*.mxr`.
+
+| Model | Source URL | sha256 | Slot |
+|---|---|---|---|
+| yolo11n.onnx | https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.onnx | `634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b` | primary detector (dynamic dims! → compile-per-shape) |
+| yolo11n-seg.onnx | https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n-seg.onnx | `0bc32bc92e985b881141ef9bd2216e2a746f70519d0d24da9fc85decc4428cf4` | segmentation (static 1×3×640×640) |
+| resnet50-v2-7.onnx | https://media.githubusercontent.com/media/onnx/models/main/validated/vision/classification/resnet/model/resnet50-v2-7.onnx | `79102261eb6e5fd7af5d27f41316293e388c5cb691e5d25bfb035c4f64fefe31` | secondary classifier (8 op types) |
+| person-detection-retail-0013.onnx | OMZ IR (Apache-2.0) converted to ONNX — see below | `3b1221f67f0b26b682d91b34e15f073bb970d1717969c91f0b571d88dc47565f` | PeopleNet-like detector (static 1×3×320×544) |
+
+`yolov8n.onnx` / `yolov8s.onnx` / `yolov8n-seg.onnx` are accepted aliases in the functional tests; this matrix uses the yolo11n pair already inventoried here.
+
+## OMZ person-detection-retail-0013 (IR → ONNX)
+
+Intel Open Model Zoo ships this model as OpenVINO IR, not ONNX:
+
+| File | URL | sha256 |
+|---|---|---|
+| person-detection-retail-0013.xml | https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/person-detection-retail-0013/FP32/person-detection-retail-0013.xml | `33acc96a73898256a127a53af71b6bfb169df83bd514984b01beacbcf7b2cc04` |
+| person-detection-retail-0013.bin | https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/person-detection-retail-0013/FP32/person-detection-retail-0013.bin | `f3731a76de6a26ef7f380a08831bc13d74fc1e6ae774fd9ea30267a487084f2c` |
+
+`scripts/fetch-models.sh` converts the IR with pinned tools (`openvino==2026.4.0`, `openvino2onnx==1.1.0`, `onnx==1.23.0`, opset 13). The ONNX keeps OpenVINO `DetectionOutput` (not in the stock ONNX checker); B4 still locates the file.
+
+License: [Apache-2.0](https://raw.githubusercontent.com/openvinotoolkit/open_model_zoo/master/LICENSE). yolo11n weights are Ultralytics (see their release). ResNet-50 v2-7 is ONNX Model Zoo.
+
+Op inventory: `models-op-inventory.txt` (max 22 op types across the ultralytics+ResNet rows; yolo11n has dynamic dims → compile-per-shape).
+
+B4 on this box finds all four files. `yolo11n` parse needs explicit 640×640 (default-dim fills every dynamic axis); OMZ `DetectionOutput` is unknown to MIGraphX. `resnet50-v2-7` and `yolo11n-seg` compile/run. See `docs/research/inference/B4-RESULTS.md`.
