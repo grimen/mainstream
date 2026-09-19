@@ -1,0 +1,4 @@
+add_executable(test_nvvideoconvert test_nvvideoconvert.c)
+target_link_libraries(test_nvvideoconvert PRIVATE gstelements_videoconvert)
+target_compile_options(test_nvvideoconvert PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvvideoconvert COMMAND test_nvvideoconvert)

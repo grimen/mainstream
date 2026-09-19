@@ -1,0 +1,341 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * Host convert path for nvvideoconvert (v1 formats).
+ * Colorspace: BT.601 limited. Interpolation 0/6=nearest, else bilinear.
+ * Flip-method numbering from DS 9.1 gst-nvvideoconvert docs.
+ */
+#include "convert.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static gint clampi(gint v, gint lo, gint hi)
+{
+    if (v < lo)
+        return lo;
+    if (v > hi)
+        return hi;
+    return v;
+}
+
+static guint8 clampu8(gint v)
+{
+    if (v < 0)
+        return 0;
+    if (v > 255)
+        return 255;
+    return (guint8)v;
+}
+
+static void yuv_to_rgb(gint y, gint u, gint v, guint8 *r, guint8 *g, guint8 *b)
+{
+    gint c = y - 16;
+    gint d = u - 128;
+    gint e = v - 128;
+    *r = clampu8((298 * c + 409 * e + 128) >> 8);
+    *g = clampu8((298 * c - 100 * d - 208 * e + 128) >> 8);
+    *b = clampu8((298 * c + 516 * d + 128) >> 8);
+}
+
+static void rgb_to_yuv(guint8 r, guint8 g, guint8 b, guint8 *y, guint8 *u, guint8 *v)
+{
+    *y = clampu8(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
+    *u = clampu8(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
+    *v = clampu8(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+}
+
+static void sample_rgb(const GstVideoFrame *f, gint x, gint y, guint8 *r, guint8 *g, guint8 *b,
+                       guint8 *a)
+{
+    gint w = (gint)GST_VIDEO_FRAME_WIDTH(f);
+    gint h = (gint)GST_VIDEO_FRAME_HEIGHT(f);
+    x = clampi(x, 0, w - 1);
+    y = clampi(y, 0, h - 1);
+    GstVideoFormat fmt = GST_VIDEO_FRAME_FORMAT(f);
+    *a = 255;
+    if (fmt == GST_VIDEO_FORMAT_NV12) {
+        guint8 *yp = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+        guint8 *uv = GST_VIDEO_FRAME_PLANE_DATA(f, 1);
+        gint ypitch = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+        gint uvpitch = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 1);
+        gint Y = yp[y * ypitch + x];
+        gint uvx = (x & ~1);
+        gint uvy = y / 2;
+        gint U = uv[uvy * uvpitch + uvx];
+        gint V = uv[uvy * uvpitch + uvx + 1];
+        yuv_to_rgb(Y, U, V, r, g, b);
+        return;
+    }
+    if (fmt == GST_VIDEO_FORMAT_I420) {
+        guint8 *yp = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+        guint8 *up = GST_VIDEO_FRAME_PLANE_DATA(f, 1);
+        guint8 *vp = GST_VIDEO_FRAME_PLANE_DATA(f, 2);
+        gint ypitch = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+        gint uvpitch = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 1);
+        gint Y = yp[y * ypitch + x];
+        gint U = up[(y / 2) * uvpitch + (x / 2)];
+        gint V = vp[(y / 2) * (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 2) + (x / 2)];
+        yuv_to_rgb(Y, U, V, r, g, b);
+        return;
+    }
+    if (fmt == GST_VIDEO_FORMAT_GRAY8) {
+        guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+        guint8 Y = p[y * (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0) + x];
+        *r = *g = *b = Y;
+        return;
+    }
+    guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    gint bpp = (gint)GST_VIDEO_FRAME_COMP_PSTRIDE(f, 0);
+    guint8 *px = p + y * stride + x * bpp;
+    if (fmt == GST_VIDEO_FORMAT_RGBA) {
+        *r = px[0];
+        *g = px[1];
+        *b = px[2];
+        *a = px[3];
+    }
+    else if (fmt == GST_VIDEO_FORMAT_BGRx) {
+        *b = px[0];
+        *g = px[1];
+        *r = px[2];
+    }
+    else if (fmt == GST_VIDEO_FORMAT_RGB) {
+        *r = px[0];
+        *g = px[1];
+        *b = px[2];
+    }
+    else if (fmt == GST_VIDEO_FORMAT_BGR) {
+        *b = px[0];
+        *g = px[1];
+        *r = px[2];
+    }
+    else {
+        *r = *g = *b = 0;
+    }
+}
+
+static void store_rgb(GstVideoFrame *f, gint x, gint y, guint8 r, guint8 g, guint8 b, guint8 a)
+{
+    gint w = (gint)GST_VIDEO_FRAME_WIDTH(f);
+    gint h = (gint)GST_VIDEO_FRAME_HEIGHT(f);
+    if (x < 0 || y < 0 || x >= w || y >= h)
+        return;
+    GstVideoFormat fmt = GST_VIDEO_FRAME_FORMAT(f);
+    if (fmt == GST_VIDEO_FORMAT_NV12) {
+        guint8 Y, U, V;
+        rgb_to_yuv(r, g, b, &Y, &U, &V);
+        guint8 *yp = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+        guint8 *uv = GST_VIDEO_FRAME_PLANE_DATA(f, 1);
+        gint ypitch = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+        gint uvpitch = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 1);
+        yp[y * ypitch + x] = Y;
+        if (((x | y) & 1) == 0) {
+            uv[(y / 2) * uvpitch + x] = U;
+            uv[(y / 2) * uvpitch + x + 1] = V;
+        }
+        return;
+    }
+    if (fmt == GST_VIDEO_FORMAT_I420) {
+        guint8 Y, U, V;
+        rgb_to_yuv(r, g, b, &Y, &U, &V);
+        guint8 *yp = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+        guint8 *up = GST_VIDEO_FRAME_PLANE_DATA(f, 1);
+        guint8 *vp = GST_VIDEO_FRAME_PLANE_DATA(f, 2);
+        yp[y * (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0) + x] = Y;
+        if (((x | y) & 1) == 0) {
+            up[(y / 2) * (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 1) + (x / 2)] = U;
+            vp[(y / 2) * (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 2) + (x / 2)] = V;
+        }
+        return;
+    }
+    if (fmt == GST_VIDEO_FORMAT_GRAY8) {
+        ((guint8 *)GST_VIDEO_FRAME_PLANE_DATA(
+            f, 0))[y * (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0) + x] = r;
+        return;
+    }
+    guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    gint bpp = (gint)GST_VIDEO_FRAME_COMP_PSTRIDE(f, 0);
+    guint8 *px = p + y * stride + x * bpp;
+    if (fmt == GST_VIDEO_FORMAT_RGBA) {
+        px[0] = r;
+        px[1] = g;
+        px[2] = b;
+        px[3] = a;
+    }
+    else if (fmt == GST_VIDEO_FORMAT_BGRx) {
+        px[0] = b;
+        px[1] = g;
+        px[2] = r;
+        px[3] = 255;
+    }
+    else if (fmt == GST_VIDEO_FORMAT_RGB) {
+        px[0] = r;
+        px[1] = g;
+        px[2] = b;
+    }
+    else if (fmt == GST_VIDEO_FORMAT_BGR) {
+        px[0] = b;
+        px[1] = g;
+        px[2] = r;
+    }
+}
+
+/* Map dest (dx,dy) to source coordinates given flip-method (DS 9.1 table). */
+static void map_flip(gint dx, gint dy, gint dw, gint dh, gint flip, gint *sx, gint *sy)
+{
+    switch (flip) {
+        case 1: /* CCW 90: dest w=src h, h=src w */
+            *sx = dy;
+            *sy = dw - 1 - dx;
+            return;
+        case 2: /* 180 */
+            *sx = dw - 1 - dx;
+            *sy = dh - 1 - dy;
+            return;
+        case 3: /* CW 90 */
+            *sx = dh - 1 - dy;
+            *sy = dx;
+            return;
+        case 4: /* horizontal */
+            *sx = dw - 1 - dx;
+            *sy = dy;
+            return;
+        case 5: /* upper-right / lower-left diagonal */
+            *sx = dy;
+            *sy = dx;
+            return;
+        case 6: /* vertical */
+            *sx = dx;
+            *sy = dh - 1 - dy;
+            return;
+        case 7: /* upper-left / lower-right diagonal */
+            *sx = dh - 1 - dy;
+            *sy = dw - 1 - dx;
+            return;
+        default:
+            *sx = dx;
+            *sy = dy;
+            return;
+    }
+}
+
+static void clamp_crop(GstNvCrop *c, gint img_w, gint img_h, gboolean allow_odd)
+{
+    if (!c->set) {
+        c->left = 0;
+        c->top = 0;
+        c->width = img_w;
+        c->height = img_h;
+        return;
+    }
+    if (c->left < 0)
+        c->left = 0;
+    if (c->top < 0)
+        c->top = 0;
+    if (c->left >= img_w)
+        c->left = img_w - 1;
+    if (c->top >= img_h)
+        c->top = img_h - 1;
+    if (c->width < 1)
+        c->width = 1;
+    if (c->height < 1)
+        c->height = 1;
+    if (c->left + c->width > img_w)
+        c->width = img_w - c->left;
+    if (c->top + c->height > img_h)
+        c->height = img_h - c->top;
+    if (!allow_odd) {
+        c->left &= ~1;
+        c->top &= ~1;
+        c->width &= ~1;
+        c->height &= ~1;
+        if (c->width < 2)
+            c->width = 2;
+        if (c->height < 2)
+            c->height = 2;
+    }
+}
+
+gboolean gst_nv_convert_frame(const GstVideoFrame *in, GstVideoFrame *out,
+                              const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
+                              gint interpolation, gint flip, gboolean allow_odd)
+{
+    gint iw = (gint)GST_VIDEO_FRAME_WIDTH(in);
+    gint ih = (gint)GST_VIDEO_FRAME_HEIGHT(in);
+    gint ow = (gint)GST_VIDEO_FRAME_WIDTH(out);
+    gint oh = (gint)GST_VIDEO_FRAME_HEIGHT(out);
+    GstNvCrop sc = src_crop ? *src_crop : (GstNvCrop){0};
+    GstNvCrop dc = dst_crop ? *dst_crop : (GstNvCrop){0};
+    clamp_crop(&sc, iw, ih, allow_odd);
+    clamp_crop(&dc, ow, oh, allow_odd);
+
+    /* clear dest outside dest-crop */
+    if (dc.set) {
+        guint8 zr = 0, zg = 0, zb = 0, za = 255;
+        for (gint y = 0; y < oh; y++)
+            for (gint x = 0; x < ow; x++)
+                store_rgb(out, x, y, zr, zg, zb, za);
+    }
+
+    gint nearest = (interpolation == 0 || interpolation == 6);
+    for (gint oy = 0; oy < dc.height; oy++) {
+        for (gint ox = 0; ox < dc.width; ox++) {
+            gint dx = dc.left + ox;
+            gint dy = dc.top + oy;
+            gint mx, my;
+            map_flip(ox, oy, dc.width, dc.height, flip, &mx, &my);
+            /* map flipped dest-crop pixel into src-crop */
+            if (nearest) {
+                gint sx = sc.left + (mx * sc.width) / (dc.width > 0 ? dc.width : 1);
+                gint sy = sc.top + (my * sc.height) / (dc.height > 0 ? dc.height : 1);
+                guint8 r, g, b, a;
+                sample_rgb(in, sx, sy, &r, &g, &b, &a);
+                store_rgb(out, dx, dy, r, g, b, a);
+            }
+            else {
+                float fx = sc.left + ((float)mx + 0.5f) * sc.width / (float)dc.width - 0.5f;
+                float fy = sc.top + ((float)my + 0.5f) * sc.height / (float)dc.height - 0.5f;
+                gint x0 = (gint)fx;
+                gint y0 = (gint)fy;
+                float tx = fx - (float)x0;
+                float ty = fy - (float)y0;
+                guint8 r00, g00, b00, a00, r10, g10, b10, a10, r01, g01, b01, a01, r11, g11, b11,
+                    a11;
+                sample_rgb(in, x0, y0, &r00, &g00, &b00, &a00);
+                sample_rgb(in, x0 + 1, y0, &r10, &g10, &b10, &a10);
+                sample_rgb(in, x0, y0 + 1, &r01, &g01, &b01, &a01);
+                sample_rgb(in, x0 + 1, y0 + 1, &r11, &g11, &b11, &a11);
+                guint8 r = clampu8((gint)((1 - tx) * (1 - ty) * r00 + tx * (1 - ty) * r10 +
+                                          (1 - tx) * ty * r01 + tx * ty * r11));
+                guint8 g = clampu8((gint)((1 - tx) * (1 - ty) * g00 + tx * (1 - ty) * g10 +
+                                          (1 - tx) * ty * g01 + tx * ty * g11));
+                guint8 b = clampu8((gint)((1 - tx) * (1 - ty) * b00 + tx * (1 - ty) * b10 +
+                                          (1 - tx) * ty * b01 + tx * ty * b11));
+                store_rgb(out, dx, dy, r, g, b, 255);
+            }
+        }
+    }
+    return TRUE;
+}
+
+gboolean gst_nv_parse_crop(const gchar *s, GstNvCrop *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!s || s[0] == '\0')
+        return TRUE;
+    gint l, t, w, h;
+    if (sscanf(s, "%d:%d:%d:%d", &l, &t, &w, &h) != 4)
+        return FALSE;
+    if (l == 0 && t == 0 && w == 0 && h == 0)
+        return TRUE;
+    if (w < 0 || h < 0)
+        return FALSE;
+    out->left = l;
+    out->top = t;
+    out->width = w;
+    out->height = h;
+    out->set = TRUE;
+    return TRUE;
+}
