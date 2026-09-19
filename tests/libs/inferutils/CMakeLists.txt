@@ -1,0 +1,5 @@
+add_executable(test_inferutils test_inferutils.c)
+target_include_directories(test_inferutils PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../includes)
+target_link_libraries(test_inferutils PRIVATE nvds_inferutils)
+target_compile_options(test_inferutils PRIVATE -Wall -Wextra -Werror)
+add_test(NAME inferutils COMMAND test_inferutils)

@@ -1,0 +1,5 @@
+# packet inferutils — libnvds_inferutils (clean-room, contract: includes/nvdsinfer_dbscan.h)
+add_library(nvds_inferutils STATIC nvdsinfer_dbscan.c)
+set_target_properties(nvds_inferutils PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(nvds_inferutils PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../../includes)
+target_compile_options(nvds_inferutils PRIVATE -Wall -Wextra -Werror)
