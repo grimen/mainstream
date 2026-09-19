@@ -14,7 +14,7 @@ jobs:
           gh run download --name corpus-t4  -D t4/  $(echo "${{ inputs.reference-tag }}")
         env: {GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
       - name: normalize + diff
-        run: tools/goldens/diff.py t4/ amd/ --mode strict --float-tol 1e-4 --report parity.md || true
+        run: tools/goldens/diff.py t4/ amd/ --mode strict --float-tol 1e-4 --report parity.md
       - name: verdict
         run: |
           grep -q "VERDICT: PASS" parity.md && echo "parity holds" || {
