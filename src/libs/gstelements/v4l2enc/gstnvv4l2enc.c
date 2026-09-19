@@ -517,7 +517,8 @@ static void apply_encoder_props(GstNvV4l2Enc *self)
         return;
 
     const char *fname = factory_name(enc);
-    gboolean kbps = (g_strcmp0(fname, "x264enc") == 0 || g_strcmp0(fname, "x265enc") == 0);
+    gboolean va = fname && g_str_has_prefix(fname, "va");
+    gboolean kbps = va || g_strcmp0(fname, "x264enc") == 0 || g_strcmp0(fname, "x265enc") == 0;
 
     if (have_prop(enc, "bitrate")) {
         guint br = self->bitrate;
@@ -565,12 +566,18 @@ static void apply_encoder_props(GstNvV4l2Enc *self)
     }
 
     if (have_prop(enc, "rate-control")) {
-        /* vah264enc: typically 0=cbr, 1=vbr, 2=cqp — map NVIDIA control-rate. */
-        gint rc = 0;
-        if (self->control_rate == 0)
-            rc = 1;
-        else if (self->control_rate == 2)
-            rc = 2;
+        /* gst-plugin-va (1.28): CBR=2 VBR=4 CQP=16. NVIDIA control-rate: 0=VBR 1=CBR. */
+        gint rc = va ? 2 : 0;
+        if (va) {
+            if (self->control_rate == 0)
+                rc = 4;
+            else if (self->control_rate == 1)
+                rc = 2;
+            else
+                rc = 16;
+        } else {
+            rc = (self->control_rate == 0) ? 1 : 0;
+        }
         g_object_set(enc, "rate-control", rc, NULL);
     }
 

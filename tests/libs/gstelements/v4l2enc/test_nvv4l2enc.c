@@ -265,7 +265,7 @@ static void test_src_caps_byte_stream(void)
 static void run_dummy_pipeline(const char *factory, const char *label)
 {
     gchar *desc = g_strdup_printf(
-        "videotestsrc num-buffers=2 ! video/x-raw,format=I420,width=32,height=32,framerate=30/1 ! "
+        "videotestsrc num-buffers=2 ! video/x-raw,format=NV12,width=256,height=256,framerate=30/1 ! "
         "%s ! fakesink sync=false",
         factory);
     GError *err = NULL;
@@ -325,7 +325,7 @@ static void test_real_encode_or_skip(void)
             ? "nvv4l2h264enc"
             : "nvv4l2h265enc";
     gchar *desc = g_strdup_printf(
-        "videotestsrc num-buffers=3 ! video/x-raw,format=NV12,width=64,height=64,framerate=30/1 ! "
+        "videotestsrc num-buffers=3 ! video/x-raw,format=NV12,width=256,height=256,framerate=30/1 ! "
         "%s ! fakesink sync=false",
         enc);
     GError *err = NULL;

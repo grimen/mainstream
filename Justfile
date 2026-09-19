@@ -46,6 +46,12 @@ lint:
 gates: test oracle boundary test-bindings
     @echo "=== ALL GATES GREEN ==="
 
+# GST_PLUGIN_PATH for gst-inspect / gst-launch against the local build
+plugin-path:
+    @echo "{{justfile_directory()}}/build/gst-plugins"
+
+# example: GST_PLUGIN_PATH=$(just plugin-path) gst-inspect-1.0 nvvideoconvert
+
 # generate nvinfer config corpus
 fixtures:
     python3 tools/fleet/gen-nvinfer-fixtures.py

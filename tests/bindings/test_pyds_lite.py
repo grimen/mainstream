@@ -21,4 +21,16 @@ while node:
     node = node.next
 assert n == 1 and f.num_obj_meta == 1
 b.destroy()
+
+surf = pyds.alloc_nvds_buf_surface(8, 8)
+view = pyds.get_nvds_buf_surface(surf, 0)
+assert view.__array_interface__["typestr"] == "|u1"
+assert view.__array_interface__["shape"][0] == 8
+assert view.__array_interface__["data"][0]
+gpu = pyds.get_nvds_buf_surface_gpu(surf, 0)
+assert gpu.__cuda_array_interface__["typestr"] == "|u1"
+assert gpu.__cuda_array_interface__["shape"][0] == 8
+pyds.unmap_nvds_buf_surface(view)
+pyds.unmap_nvds_buf_surface(gpu)
+pyds.free_nvds_buf_surface(surf)
 print("pyds_lite v0 conformance passed")

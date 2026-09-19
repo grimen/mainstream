@@ -33,6 +33,15 @@ def _load():
         ("shim_frame_obj_list", ctypes.c_void_p),
         ("shim_frame_num_objs", ctypes.c_uint),
         ("shim_destroy_batch", ctypes.c_int),
+        ("shim_nvbuf_create", ctypes.c_void_p),
+        ("shim_nvbuf_destroy", ctypes.c_int),
+        ("shim_nvbuf_map", ctypes.c_int),
+        ("shim_nvbuf_unmap", ctypes.c_int),
+        ("shim_nvbuf_addr", ctypes.c_void_p),
+        ("shim_nvbuf_width", ctypes.c_uint),
+        ("shim_nvbuf_height", ctypes.c_uint),
+        ("shim_nvbuf_pitch", ctypes.c_uint),
+        ("shim_nvbuf_bpp", ctypes.c_uint),
     ):
         getattr(_lib, f).restype = res
     return _lib
@@ -135,3 +144,62 @@ class _MetaPtr:
 
     def view(self):
         return ObjectMeta(self._p)
+
+
+class NvDsBufSurface:
+    """Zero-copy view of an NvBufSurface plane. Exposes __array_interface__
+    and __cuda_array_interface__ (HIP device ptr uses the CUDA-shaped dict
+    pyds/CuPy expect)."""
+
+    def __init__(self, surf, batch_id=0, plane=0, gpu=False):
+        lib = _load()
+        self._surf = _vp(surf)
+        self._index = batch_id
+        self._plane = plane
+        if lib.shim_nvbuf_map(self._surf, batch_id) != 0:
+            raise RuntimeError("NvBufSurfaceMap failed")
+        addr = lib.shim_nvbuf_addr(self._surf, batch_id, plane)
+        w = lib.shim_nvbuf_width(self._surf, batch_id)
+        h = lib.shim_nvbuf_height(self._surf, batch_id)
+        pitch = lib.shim_nvbuf_pitch(self._surf, batch_id, plane)
+        bpp = lib.shim_nvbuf_bpp(self._surf, batch_id, plane) or 1
+        shape = (int(h), int(w), int(bpp)) if bpp > 1 else (int(h), int(w))
+        strides = (int(pitch), int(bpp), 1) if bpp > 1 else (int(pitch), 1)
+        iface = {
+            "data": (addr, False),
+            "shape": shape,
+            "strides": strides,
+            "typestr": "|u1",
+            "version": 3,
+        }
+        self.__array_interface__ = iface
+        if gpu:
+            self.__cuda_array_interface__ = dict(iface)
+
+    def unmap(self):
+        _load().shim_nvbuf_unmap(self._surf, self._index)
+
+
+def alloc_nvds_buf_surface(width, height):
+    p = _load().shim_nvbuf_create(width, height)
+    if not p:
+        raise RuntimeError("NvBufSurfaceCreate failed")
+    return p
+
+
+def free_nvds_buf_surface(surf):
+    return _load().shim_nvbuf_destroy(_vp(surf))
+
+
+def get_nvds_buf_surface(gst_buffer_or_surf, batch_id=0):
+    """Map plane 0 for CPU. Accepts an NvBufSurface pointer (int/c_void_p).
+    pyds passes hash(gst_buffer); pygobject GstBuffer mapping is follow-up."""
+    return NvDsBufSurface(gst_buffer_or_surf, batch_id, 0, gpu=False)
+
+
+def get_nvds_buf_surface_gpu(gst_buffer_or_surf, batch_id=0):
+    return NvDsBufSurface(gst_buffer_or_surf, batch_id, 0, gpu=True)
+
+
+def unmap_nvds_buf_surface(view):
+    view.unmap()

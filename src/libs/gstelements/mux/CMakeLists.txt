@@ -6,3 +6,8 @@ target_include_directories(gstelements_mux PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gstelements_mux PUBLIC PkgConfig::GST nvds_meta nvdsgst_meta nvbufsurface)
 target_compile_options(gstelements_mux PRIVATE -Wall -Wextra -Werror)
 set_target_properties(gstelements_mux PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_library(gstnvmultistream MODULE plugin.c)
+target_link_libraries(gstnvmultistream PRIVATE gstelements_mux)
+set_target_properties(gstnvmultistream PROPERTIES PREFIX ""
+                      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins)

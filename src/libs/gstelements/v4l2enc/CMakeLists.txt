@@ -6,3 +6,8 @@ target_include_directories(gstelements_v4l2enc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(gstelements_v4l2enc PUBLIC PkgConfig::GST)
 target_compile_options(gstelements_v4l2enc PRIVATE -Wall -Wextra -Werror)
 set_target_properties(gstelements_v4l2enc PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_library(gstnvv4l2enc MODULE plugin.c)
+target_link_libraries(gstnvv4l2enc PRIVATE gstelements_v4l2enc)
+set_target_properties(gstnvv4l2enc PROPERTIES PREFIX ""
+                      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins)
