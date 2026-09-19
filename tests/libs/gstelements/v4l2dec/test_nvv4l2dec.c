@@ -1,0 +1,405 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * Contract tests for nvv4l2decoder (decode packet, Refs #55).
+ *
+ * Derived from NVIDIA DS 9.1 gst-nvvideo4linux2 public decoder table
+ * (https://docs.nvidia.com/metropolis/deepstream/dev-guide/text/DS_plugin_gst-nvvideo4linux2.html)
+ * and docs/research/contracts/nvv4l2-properties.md BEFORE implementation.
+ *
+ * CPU CI has no vah264dec / avdec_h264 / x264enc: property surface + caps
+ * templates must pass without those plugins. A real-frame decode MAY skip.
+ * Dummy path: appsrc Annex-B AU → nvv4l2decoder → fakesink (no videotestsrc).
+ */
+#include <stdio.h>
+#include <string.h>
+#include <gst/gst.h>
+#include "gstnvv4l2dec.h"
+
+static int g_fail;
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, (msg));                        \
+            g_fail++;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+static gboolean have_factory(const char *name)
+{
+    GstElementFactory *f = gst_element_factory_find(name);
+    if (!f)
+        return FALSE;
+    gst_object_unref(f);
+    return TRUE;
+}
+
+static GstElement *make_dec(void)
+{
+    GstElement *e = gst_element_factory_make("nvv4l2decoder", NULL);
+    CHECK(e != NULL, "nvv4l2decoder");
+    return e;
+}
+
+/* Decoder rows from the DS 9.1 public table (NVIDIA names preserved). */
+static const char *k_md_decoder_props[] = {
+    "capture-io-mode",
+    "capture-buffer-dynamic-allocation",
+    "cudadec-memtype",
+    "disable-dpb",
+    "drop-frame-interval",
+    "extract-sei-type5-data",
+    "enable-error-check",
+    "enable-frame-type-reporting",
+    "enable-full-frame",
+    "enable-max-performance",
+    "gpu-id",
+    "low-latency-mode",
+    "mjpeg",
+    "num-extra-surfaces",
+    "output-io-mode",
+    "sei-uuid",
+    "skip-frames",
+};
+
+/* Packet extra, matching B5's hw-encode: select VA vs SW vs dummy. */
+static const char *k_extra_props[] = {
+    "hw-decode",
+};
+
+/*
+ * Contract fixture: NVIDIA property → VA / avdec mapping.
+ * Properties not listed are accepted + logged-once no-op on the chosen backend.
+ */
+static const struct {
+    const char *nv;
+    const char *va;
+    const char *sw;
+} k_backend_map[] = {
+    {"drop-frame-interval", "src-pad drop (every Nth frame)", "src-pad drop (every Nth frame)"},
+    {"skip-frames", "(no-op if absent)", "(no-op if absent)"},
+    {"low-latency-mode", "low-latency if present", "(no-op if absent)"},
+    {"gpu-id", "(no-op / device select)", "(no-op)"},
+    {"cudadec-memtype", "(no-op on VA/SW)", "(no-op)"},
+    {"num-extra-surfaces", "(no-op)", "(no-op)"},
+    {"hw-decode", "(selects backend)", "(selects VA vs avdec vs dummy)"},
+};
+
+/* Structural Annex-B AU for dummy-backend CPU CI (not a golden). */
+static const guint8 k_h264_au[] = {
+    0x00, 0x00, 0x00, 0x01, 0x09, 0xf0, 0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x0a, 0xda, 0x05,
+    0x82, 0x17, 0x84, 0x42, 0x00, 0x00, 0x03, 0x00, 0x02, 0x00, 0x00, 0x03, 0x00, 0x79, 0x08, 0x00,
+    0x00, 0x00, 0x01, 0x68, 0xce, 0x31, 0x12, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x80, 0x20, 0x00,
+};
+
+static void test_factory_name(void)
+{
+    GstElement *e = make_dec();
+    if (e)
+        gst_object_unref(e);
+}
+
+static void test_md_property_names_present(void)
+{
+    GstElement *e = make_dec();
+    if (!e)
+        return;
+    GObjectClass *klass = G_OBJECT_GET_CLASS(e);
+    for (size_t i = 0; i < G_N_ELEMENTS(k_md_decoder_props); i++) {
+        GParamSpec *ps = g_object_class_find_property(klass, k_md_decoder_props[i]);
+        CHECK(ps != NULL, k_md_decoder_props[i]);
+    }
+    for (size_t i = 0; i < G_N_ELEMENTS(k_extra_props); i++) {
+        GParamSpec *ps = g_object_class_find_property(klass, k_extra_props[i]);
+        CHECK(ps != NULL, k_extra_props[i]);
+    }
+    gst_object_unref(e);
+}
+
+static void test_mapping_fixture_names_exist(void)
+{
+    GstElement *e = make_dec();
+    if (!e)
+        return;
+    GObjectClass *klass = G_OBJECT_GET_CLASS(e);
+    for (size_t i = 0; i < G_N_ELEMENTS(k_backend_map); i++) {
+        GParamSpec *ps = g_object_class_find_property(klass, k_backend_map[i].nv);
+        CHECK(ps != NULL, k_backend_map[i].nv);
+    }
+    gst_object_unref(e);
+}
+
+static void test_property_defaults(void)
+{
+    GstElement *e = make_dec();
+    if (!e)
+        return;
+    gint capture_io = -1, output_io = -1, memtype = -1, drop = -1, gpu = 99, extra = -1;
+    gint skip = -1, dyn = -1;
+    gboolean dpb = TRUE, sei = TRUE, errc = TRUE, ftype = TRUE, full = TRUE, maxp = TRUE;
+    gboolean low = TRUE, mjpeg = TRUE, hw = FALSE;
+    gchar *uuid = (gchar *)"x";
+    g_object_get(
+        e, "capture-io-mode", &capture_io, "output-io-mode", &output_io, "cudadec-memtype",
+        &memtype, "disable-dpb", &dpb, "drop-frame-interval", &drop, "extract-sei-type5-data", &sei,
+        "enable-error-check", &errc, "enable-frame-type-reporting", &ftype, "enable-full-frame",
+        &full, "enable-max-performance", &maxp, "gpu-id", &gpu, "low-latency-mode", &low, "mjpeg",
+        &mjpeg, "num-extra-surfaces", &extra, "skip-frames", &skip,
+        "capture-buffer-dynamic-allocation", &dyn, "sei-uuid", &uuid, "hw-decode", &hw, NULL);
+    CHECK(capture_io == 0, "capture-io-mode default 0");
+    CHECK(output_io == 0, "output-io-mode default 0");
+    CHECK(memtype == 2, "cudadec-memtype default 2 (unified)");
+    CHECK(dpb == FALSE, "disable-dpb default false");
+    CHECK(drop == 0, "drop-frame-interval default 0");
+    CHECK(sei == FALSE, "extract-sei-type5-data default false");
+    CHECK(errc == FALSE, "enable-error-check default false");
+    CHECK(ftype == FALSE, "enable-frame-type-reporting default false");
+    CHECK(full == FALSE, "enable-full-frame default false");
+    CHECK(maxp == FALSE, "enable-max-performance default false");
+    CHECK(gpu == 0, "gpu-id default 0");
+    CHECK(low == FALSE, "low-latency-mode default false");
+    CHECK(mjpeg == FALSE, "mjpeg default false");
+    CHECK(extra == 0, "num-extra-surfaces default 0");
+    CHECK(skip == 0, "skip-frames default 0 (decode_all)");
+    CHECK(dyn == 0, "capture-buffer-dynamic-allocation default 0");
+    CHECK(uuid == NULL, "sei-uuid default null");
+    CHECK(hw == TRUE, "hw-decode default TRUE");
+    g_free(uuid);
+    gst_object_unref(e);
+}
+
+static void test_property_roundtrip(void)
+{
+    GstElement *e = make_dec();
+    if (!e)
+        return;
+    g_object_set(e, "drop-frame-interval", 5, "gpu-id", 1, "low-latency-mode", TRUE,
+                 "cudadec-memtype", 0, "num-extra-surfaces", 4, "skip-frames", 2, "hw-decode",
+                 FALSE, "sei-uuid", "0123456789abcdef", "enable-max-performance", TRUE, NULL);
+    gint drop = 0, gpu = 0, mem = -1, extra = 0, skip = -1;
+    gboolean low = FALSE, hw = TRUE, maxp = FALSE;
+    gchar *uuid = NULL;
+    g_object_get(e, "drop-frame-interval", &drop, "gpu-id", &gpu, "low-latency-mode", &low,
+                 "cudadec-memtype", &mem, "num-extra-surfaces", &extra, "skip-frames", &skip,
+                 "hw-decode", &hw, "sei-uuid", &uuid, "enable-max-performance", &maxp, NULL);
+    CHECK(drop == 5, "drop-frame-interval set 5");
+    CHECK(gpu == 1, "gpu-id set 1");
+    CHECK(low == TRUE, "low-latency-mode set true");
+    CHECK(mem == 0, "cudadec-memtype set 0 (device)");
+    CHECK(extra == 4, "num-extra-surfaces set 4");
+    CHECK(skip == 2, "skip-frames set 2 (decode_key)");
+    CHECK(hw == FALSE, "hw-decode set false");
+    CHECK(uuid && strcmp(uuid, "0123456789abcdef") == 0, "sei-uuid roundtrip");
+    CHECK(maxp == TRUE, "enable-max-performance set true");
+    g_free(uuid);
+    gst_object_unref(e);
+}
+
+static void test_sink_caps_templates(void)
+{
+    GstElement *e = make_dec();
+    if (!e)
+        return;
+    GstPad *sink = gst_element_get_static_pad(e, "sink");
+    CHECK(sink != NULL, "sink pad");
+    GstCaps *caps = gst_pad_get_pad_template_caps(sink);
+    CHECK(caps != NULL, "sink template caps");
+    static const char *encoded[] = {
+        "video/x-h264, stream-format=byte-stream, alignment=au, width=64, height=64",
+        "video/x-h265, stream-format=byte-stream, alignment=au, width=64, height=64",
+        "video/x-av1, width=64, height=64",
+        "image/jpeg, width=64, height=64",
+    };
+    for (int i = 0; i < 4; i++) {
+        GstCaps *one = gst_caps_from_string(encoded[i]);
+        CHECK(gst_caps_can_intersect(caps, one), encoded[i]);
+        gst_caps_unref(one);
+    }
+    GstCaps *raw = gst_caps_from_string("video/x-raw, format=NV12, width=64, height=64");
+    CHECK(!gst_caps_can_intersect(caps, raw), "sink not raw NV12");
+    gst_caps_unref(raw);
+    gst_caps_unref(caps);
+    gst_object_unref(sink);
+    gst_object_unref(e);
+}
+
+static void test_src_caps_nv12(void)
+{
+    GstElement *e = make_dec();
+    if (!e)
+        return;
+    GstPad *src = gst_element_get_static_pad(e, "src");
+    CHECK(src != NULL, "src pad");
+    GstCaps *caps = gst_pad_get_pad_template_caps(src);
+    GstCaps *nv12 = gst_caps_from_string("video/x-raw, format=NV12, width=64, height=64");
+    GstCaps *h264 = gst_caps_from_string("video/x-h264, stream-format=byte-stream");
+    CHECK(gst_caps_can_intersect(caps, nv12), "src NV12");
+    CHECK(!gst_caps_can_intersect(caps, h264), "src not coded");
+    gst_caps_unref(nv12);
+    gst_caps_unref(h264);
+    gst_caps_unref(caps);
+    gst_object_unref(src);
+    gst_object_unref(e);
+}
+
+static void wait_eos(GstElement *pipe, const char *label, GstClockTime timeout)
+{
+    GstBus *bus = gst_element_get_bus(pipe);
+    GstStateChangeReturn sr = gst_element_set_state(pipe, GST_STATE_PLAYING);
+    CHECK(sr != GST_STATE_CHANGE_FAILURE, "set PLAYING");
+    GstMessage *msg = gst_bus_timed_pop_filtered(bus, timeout, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    CHECK(msg != NULL, "bus message");
+    if (msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+        GError *e = NULL;
+        gchar *dbg = NULL;
+        gst_message_parse_error(msg, &e, &dbg);
+        fprintf(stderr, "FAIL pipeline %s: %s (%s)\n", label, e ? e->message : "?", dbg ? dbg : "");
+        g_clear_error(&e);
+        g_free(dbg);
+        g_fail++;
+    }
+    else {
+        CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "EOS");
+    }
+    if (msg)
+        gst_message_unref(msg);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+}
+
+static void push_dummy_aus(GstElement *src, guint n)
+{
+    for (guint i = 0; i < n; i++) {
+        GstBuffer *buf = gst_buffer_new_memdup(k_h264_au, sizeof(k_h264_au));
+        GST_BUFFER_PTS(buf) = i * (GST_SECOND / 30);
+        GST_BUFFER_DURATION(buf) = GST_SECOND / 30;
+        GstFlowReturn ret = GST_FLOW_OK;
+        g_signal_emit_by_name(src, "push-buffer", buf, &ret);
+        gst_buffer_unref(buf);
+        CHECK(ret == GST_FLOW_OK, "push-buffer");
+    }
+    GstFlowReturn eret = GST_FLOW_OK;
+    g_signal_emit_by_name(src, "end-of-stream", &eret);
+    CHECK(eret == GST_FLOW_OK, "appsrc EOS");
+}
+
+static guint factory_rank(const char *name)
+{
+    GstElementFactory *f = gst_element_factory_find(name);
+    if (!f)
+        return GST_RANK_NONE;
+    guint rank = gst_plugin_feature_get_rank(GST_PLUGIN_FEATURE(f));
+    gst_object_unref(f);
+    return rank;
+}
+
+static void set_factory_rank(const char *name, guint rank)
+{
+    GstElementFactory *f = gst_element_factory_find(name);
+    if (!f)
+        return;
+    gst_plugin_feature_set_rank(GST_PLUGIN_FEATURE(f), rank);
+    gst_object_unref(f);
+}
+
+static void test_dummy_nv12_negotiates(void)
+{
+    /*
+     * Dummy AU is not a valid bitstream. Demote real H.264 decoders so this
+     * path exercises the dummy backend (CPU CI has none; this box has VA).
+     */
+    guint r_va = factory_rank("vah264dec");
+    guint r_av = factory_rank("avdec_h264");
+    guint r_oh = factory_rank("openh264dec");
+    set_factory_rank("vah264dec", GST_RANK_NONE);
+    set_factory_rank("avdec_h264", GST_RANK_NONE);
+    set_factory_rank("openh264dec", GST_RANK_NONE);
+    GError *err = NULL;
+    GstElement *pipe = gst_parse_launch(
+        "appsrc name=src format=time is-live=false "
+        "caps=video/x-h264,stream-format=byte-stream,alignment=au,width=32,height=32,framerate=30/"
+        "1 "
+        "! nvv4l2decoder ! fakesink sync=false",
+        &err);
+    CHECK(pipe != NULL, "dummy parse");
+    if (!pipe) {
+        if (err) {
+            fprintf(stderr, "parse dummy: %s\n", err->message);
+            g_error_free(err);
+        }
+        goto restore_ranks;
+    }
+    GstElement *src = gst_bin_get_by_name(GST_BIN(pipe), "src");
+    CHECK(src != NULL, "appsrc");
+    GstStateChangeReturn sr = gst_element_set_state(pipe, GST_STATE_PLAYING);
+    CHECK(sr != GST_STATE_CHANGE_FAILURE, "dummy PLAYING");
+    if (src)
+        push_dummy_aus(src, 2);
+    GstBus *bus = gst_element_get_bus(pipe);
+    GstMessage *msg =
+        gst_bus_timed_pop_filtered(bus, 8 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    CHECK(msg != NULL && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "dummy EOS");
+    if (msg)
+        gst_message_unref(msg);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    if (src)
+        gst_object_unref(src);
+    gst_object_unref(pipe);
+restore_ranks:
+    set_factory_rank("vah264dec", r_va);
+    set_factory_rank("avdec_h264", r_av);
+    set_factory_rank("openh264dec", r_oh);
+}
+
+static void test_real_decode_or_skip(void)
+{
+    gboolean have_dec =
+        have_factory("vah264dec") || have_factory("avdec_h264") || have_factory("openh264dec");
+    if (!have_factory("x264enc") || !have_dec) {
+        printf("SKIP decode of a real frame: need x264enc and vah264dec/avdec_h264\n");
+        return;
+    }
+    const char *parse = have_factory("h264parse") ? "h264parse ! " : "";
+    gchar *desc = g_strdup_printf(
+        "videotestsrc num-buffers=5 ! "
+        "video/x-raw,format=I420,width=64,height=64,framerate=30/1 ! "
+        "x264enc tune=zerolatency speed-preset=ultrafast byte-stream=true bframes=0 "
+        "key-int-max=15 ! video/x-h264,stream-format=byte-stream ! %s"
+        "nvv4l2decoder ! fakesink sync=false",
+        parse);
+    GError *err = NULL;
+    GstElement *pipe = gst_parse_launch(desc, &err);
+    g_free(desc);
+    CHECK(pipe != NULL, "real decode parse");
+    if (!pipe) {
+        if (err) {
+            fprintf(stderr, "parse real: %s\n", err->message);
+            g_error_free(err);
+        }
+        return;
+    }
+    wait_eos(pipe, "real decode", 15 * GST_SECOND);
+    gst_object_unref(pipe);
+}
+
+int main(int argc, char **argv)
+{
+    gst_init(&argc, &argv);
+    CHECK(gst_nv_v4l2_dec_register(NULL), "register");
+    test_factory_name();
+    test_md_property_names_present();
+    test_mapping_fixture_names_exist();
+    test_property_defaults();
+    test_property_roundtrip();
+    test_sink_caps_templates();
+    test_src_caps_nv12();
+    test_dummy_nv12_negotiates();
+    test_real_decode_or_skip();
+    if (g_fail) {
+        fprintf(stderr, "%d checks failed\n", g_fail);
+        return 1;
+    }
+    printf("nvv4l2dec: all checks passed\n");
+    return 0;
+}

@@ -1,0 +1,797 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * nvv4l2decoder — clean-room GstBin matching the DS 9.1 gst-nvvideo4linux2
+ * decoder contract.
+ *
+ * Backends: vah264dec/vah265dec/vaav1dec/vajpegdec (hw-decode=true), else
+ * avdec_h264 (and codec siblings), else dummy NV12 that still negotiates
+ * raw caps. NVIDIA property names are accepted; unmapped ones are no-ops.
+ */
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
+#include "gstnvv4l2dec.h"
+
+#include <gst/video/video.h>
+#include <string.h>
+
+#define ENC_CAPS                                                                                   \
+    "video/x-h264, stream-format=(string){ byte-stream, avc, avc3 }, "                             \
+    "alignment=(string){ au, nal }, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "               \
+    "video/x-h265, stream-format=(string){ byte-stream, hvc1, hev1 }, "                            \
+    "alignment=(string){ au, nal }, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "               \
+    "video/x-av1, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "                                 \
+    "image/jpeg, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "                                  \
+    "video/x-mjpeg, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]"
+
+#define RAW_CAPS                                                                                   \
+    "video/x-raw, format=(string){ NV12, I420, Y444 }, "                                           \
+    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
+    "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
+    "video/x-raw(memory:DMABuf), format=(string){ NV12, I420, Y444 }, "                            \
+    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
+    "framerate=(fraction)[ 0/1, MAX ]"
+
+static GstStaticPadTemplate sink_template =
+    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS(ENC_CAPS));
+
+static GstStaticPadTemplate src_template =
+    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS(RAW_CAPS));
+
+/* ---- dummy NV12 decoder (internal; no factory) ---- */
+
+typedef struct _GstNvV4l2DummyDec {
+    GstElement parent;
+    GstPad *sinkpad;
+    GstPad *srcpad;
+    GstVideoInfo info;
+} GstNvV4l2DummyDec;
+
+typedef struct _GstNvV4l2DummyDecClass {
+    GstElementClass parent_class;
+} GstNvV4l2DummyDecClass;
+
+#define GST_TYPE_NV_V4L2_DUMMY_DEC (gst_nv_v4l2_dummy_dec_get_type())
+#define GST_NV_V4L2_DUMMY_DEC(obj)                                                                 \
+    (G_TYPE_CHECK_INSTANCE_CAST((obj), GST_TYPE_NV_V4L2_DUMMY_DEC, GstNvV4l2DummyDec))
+
+G_DEFINE_TYPE(GstNvV4l2DummyDec, gst_nv_v4l2_dummy_dec, GST_TYPE_ELEMENT);
+
+static GstCaps *dummy_raw_caps(GstNvV4l2DummyDec *self)
+{
+    gint w = GST_VIDEO_INFO_WIDTH(&self->info);
+    gint h = GST_VIDEO_INFO_HEIGHT(&self->info);
+    gint fps_n = GST_VIDEO_INFO_FPS_N(&self->info);
+    gint fps_d = GST_VIDEO_INFO_FPS_D(&self->info);
+    if (w <= 0)
+        w = 64;
+    if (h <= 0)
+        h = 64;
+    if (fps_n <= 0 || fps_d <= 0) {
+        fps_n = 30;
+        fps_d = 1;
+    }
+    return gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12", "width", G_TYPE_INT,
+                               w, "height", G_TYPE_INT, h, "framerate", GST_TYPE_FRACTION, fps_n,
+                               fps_d, NULL);
+}
+
+static void dummy_info_from_caps(GstNvV4l2DummyDec *self, GstCaps *caps)
+{
+    gint w = 64, h = 64, fps_n = 30, fps_d = 1;
+    if (caps && gst_caps_get_size(caps) > 0) {
+        GstStructure *s = gst_caps_get_structure(caps, 0);
+        gst_structure_get_int(s, "width", &w);
+        gst_structure_get_int(s, "height", &h);
+        gst_structure_get_fraction(s, "framerate", &fps_n, &fps_d);
+    }
+    if (w <= 0)
+        w = 64;
+    if (h <= 0)
+        h = 64;
+    if (fps_n <= 0 || fps_d <= 0) {
+        fps_n = 30;
+        fps_d = 1;
+    }
+    gst_video_info_set_format(&self->info, GST_VIDEO_FORMAT_NV12, w, h);
+    self->info.fps_n = fps_n;
+    self->info.fps_d = fps_d;
+}
+
+static gboolean dummy_sink_event(GstPad *pad, GstObject *parent, GstEvent *event)
+{
+    GstNvV4l2DummyDec *self = GST_NV_V4L2_DUMMY_DEC(parent);
+    if (GST_EVENT_TYPE(event) == GST_EVENT_CAPS) {
+        GstCaps *caps = NULL;
+        gst_event_parse_caps(event, &caps);
+        dummy_info_from_caps(self, caps);
+        GstCaps *out = dummy_raw_caps(self);
+        gboolean ok = gst_pad_set_caps(self->srcpad, out);
+        gst_caps_unref(out);
+        gst_event_unref(event);
+        return ok;
+    }
+    return gst_pad_event_default(pad, parent, event);
+}
+
+static GstFlowReturn dummy_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
+{
+    GstNvV4l2DummyDec *self = GST_NV_V4L2_DUMMY_DEC(parent);
+    (void)pad;
+    if (GST_VIDEO_INFO_WIDTH(&self->info) <= 0)
+        gst_video_info_set_format(&self->info, GST_VIDEO_FORMAT_NV12, 64, 64);
+    if (!gst_pad_has_current_caps(self->srcpad)) {
+        GstCaps *out = dummy_raw_caps(self);
+        gst_pad_set_caps(self->srcpad, out);
+        gst_caps_unref(out);
+    }
+    gsize size = GST_VIDEO_INFO_SIZE(&self->info);
+    GstBuffer *out = gst_buffer_new_allocate(NULL, size, NULL);
+    gst_buffer_memset(out, 0, 0x10, size);
+    gst_buffer_add_video_meta(out, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_NV12,
+                              GST_VIDEO_INFO_WIDTH(&self->info),
+                              GST_VIDEO_INFO_HEIGHT(&self->info));
+    GST_BUFFER_PTS(out) = GST_BUFFER_PTS(buf);
+    GST_BUFFER_DTS(out) = GST_BUFFER_DTS(buf);
+    GST_BUFFER_DURATION(out) = GST_BUFFER_DURATION(buf);
+    gst_buffer_unref(buf);
+    return gst_pad_push(self->srcpad, out);
+}
+
+static void gst_nv_v4l2_dummy_dec_class_init(GstNvV4l2DummyDecClass *klass)
+{
+    GstElementClass *element_class = GST_ELEMENT_CLASS(klass);
+    gst_element_class_set_static_metadata(element_class, "nvv4l2 dummy decoder",
+                                          "Codec/Decoder/Video", "Internal dummy NV12 decoder",
+                                          "mainstream contributors");
+    gst_element_class_add_static_pad_template(element_class, &sink_template);
+    gst_element_class_add_static_pad_template(element_class, &src_template);
+}
+
+static void gst_nv_v4l2_dummy_dec_init(GstNvV4l2DummyDec *self)
+{
+    gst_video_info_init(&self->info);
+    self->sinkpad = gst_pad_new_from_static_template(&sink_template, "sink");
+    gst_pad_set_chain_function(self->sinkpad, GST_DEBUG_FUNCPTR(dummy_chain));
+    gst_pad_set_event_function(self->sinkpad, GST_DEBUG_FUNCPTR(dummy_sink_event));
+    GST_PAD_SET_PROXY_ALLOCATION(self->sinkpad);
+    gst_element_add_pad(GST_ELEMENT(self), self->sinkpad);
+    self->srcpad = gst_pad_new_from_static_template(&src_template, "src");
+    gst_element_add_pad(GST_ELEMENT(self), self->srcpad);
+}
+
+/* ---- public decoder bin ---- */
+
+typedef struct _GstNvV4l2Dec GstNvV4l2Dec;
+typedef struct _GstNvV4l2DecClass GstNvV4l2DecClass;
+
+struct _GstNvV4l2DecClass {
+    GstBinClass parent_class;
+};
+
+struct _GstNvV4l2Dec {
+    GstBin parent;
+    GstPad *ghost_sink;
+    GstPad *ghost_src;
+    GstElement *decoder;
+    GstElement *vc;
+    GstElement *outcaps;
+    gboolean built;
+    gboolean dummy;
+    guint frame_count;
+
+    gint capture_io_mode;
+    gint capture_buf_dyn;
+    gint cudadec_memtype;
+    gboolean disable_dpb;
+    gint drop_frame_interval;
+    gboolean extract_sei_type5_data;
+    gboolean enable_error_check;
+    gboolean enable_frame_type_reporting;
+    gboolean enable_full_frame;
+    gboolean enable_max_performance;
+    gint gpu_id;
+    gboolean low_latency_mode;
+    gboolean mjpeg;
+    gint num_extra_surfaces;
+    gint output_io_mode;
+    gchar *sei_uuid;
+    gint skip_frames;
+    gboolean hw_decode;
+    guint noop_logged;
+};
+
+#define GST_TYPE_NV_V4L2_DEC (gst_nv_v4l2_dec_get_type())
+#define GST_NV_V4L2_DEC(obj) (G_TYPE_CHECK_INSTANCE_CAST((obj), GST_TYPE_NV_V4L2_DEC, GstNvV4l2Dec))
+
+G_DEFINE_TYPE(GstNvV4l2Dec, gst_nv_v4l2_dec, GST_TYPE_BIN);
+
+#define GST_CAT_DEFAULT gst_nv_v4l2_dec_debug
+GST_DEBUG_CATEGORY_STATIC(gst_nv_v4l2_dec_debug);
+
+enum {
+    PROP_0,
+    PROP_CAPTURE_IO_MODE,
+    PROP_CAPTURE_BUF_DYN,
+    PROP_CUDADEC_MEMTYPE,
+    PROP_DISABLE_DPB,
+    PROP_DROP_FRAME_INTERVAL,
+    PROP_EXTRACT_SEI_TYPE5,
+    PROP_ENABLE_ERROR_CHECK,
+    PROP_ENABLE_FRAME_TYPE_REPORTING,
+    PROP_ENABLE_FULL_FRAME,
+    PROP_ENABLE_MAX_PERFORMANCE,
+    PROP_GPU_ID,
+    PROP_LOW_LATENCY_MODE,
+    PROP_MJPEG,
+    PROP_NUM_EXTRA_SURFACES,
+    PROP_OUTPUT_IO_MODE,
+    PROP_SEI_UUID,
+    PROP_SKIP_FRAMES,
+    PROP_HW_DECODE
+};
+
+static GType capture_io_mode_get_type(void)
+{
+    static gsize id = 0;
+    static const GEnumValue values[] = {{0, "auto", "auto"}, {2, "mmap", "mmap"}, {0, NULL, NULL}};
+    if (g_once_init_enter(&id)) {
+        GType t = g_enum_register_static("GstNvV4l2DecCaptureIOMode", values);
+        g_once_init_leave(&id, t);
+    }
+    return (GType)id;
+}
+
+static GType output_io_mode_get_type(void)
+{
+    static gsize id = 0;
+    static const GEnumValue values[] = {{0, "auto", "auto"},
+                                        {2, "mmap", "mmap"},
+                                        {5, "dmabuf-import", "dmabuf-import"},
+                                        {0, NULL, NULL}};
+    if (g_once_init_enter(&id)) {
+        GType t = g_enum_register_static("GstNvV4l2DecOutputIOMode", values);
+        g_once_init_leave(&id, t);
+    }
+    return (GType)id;
+}
+
+static GType cudadec_memtype_get_type(void)
+{
+    static gsize id = 0;
+    static const GEnumValue values[] = {{0, "memtype_device", "memtype_device"},
+                                        {1, "memtype_pinned", "memtype_pinned"},
+                                        {2, "memtype_unified", "memtype_unified"},
+                                        {0, NULL, NULL}};
+    if (g_once_init_enter(&id)) {
+        GType t = g_enum_register_static("GstNvV4l2CudaDecMemType", values);
+        g_once_init_leave(&id, t);
+    }
+    return (GType)id;
+}
+
+static GType skip_frames_get_type(void)
+{
+    static gsize id = 0;
+    static const GEnumValue values[] = {{0, "decode_all", "decode_all"},
+                                        {1, "decode_non_ref", "decode_non_ref"},
+                                        {2, "decode_key", "decode_key"},
+                                        {0, NULL, NULL}};
+    if (g_once_init_enter(&id)) {
+        GType t = g_enum_register_static("GstNvV4l2DecSkipFrame", values);
+        g_once_init_leave(&id, t);
+    }
+    return (GType)id;
+}
+
+static GType capture_buf_dyn_get_type(void)
+{
+    static gsize id = 0;
+    static const GEnumValue values[] = {
+        {0, "cap_buf_dyn_alloc_disabled", "cap_buf_dyn_alloc_disabled"},
+        {1, "fw_cap_buf_dyn_alloc_enabled", "fw_cap_buf_dyn_alloc_enabled"},
+        {2, "rw_cap_buf_dyn_alloc_enabled", "rw_cap_buf_dyn_alloc_enabled"},
+        {3, "fw_rw_cap_buf_dyn_alloc_enabled", "fw_rw_cap_buf_dyn_alloc_enabled"},
+        {0, NULL, NULL}};
+    if (g_once_init_enter(&id)) {
+        GType t = g_enum_register_static("CaptureBufferDynamicAllocationModes", values);
+        g_once_init_leave(&id, t);
+    }
+    return (GType)id;
+}
+
+static gboolean have_factory(const char *name)
+{
+    GstElementFactory *f = gst_element_factory_find(name);
+    if (!f)
+        return FALSE;
+    guint rank = gst_plugin_feature_get_rank(GST_PLUGIN_FEATURE(f));
+    gst_object_unref(f);
+    return rank > GST_RANK_NONE;
+}
+
+static gboolean have_prop(GstElement *e, const char *name)
+{
+    return g_object_class_find_property(G_OBJECT_GET_CLASS(e), name) != NULL;
+}
+
+static void log_noop_once(GstNvV4l2Dec *self, guint bit, const char *name)
+{
+    if (self->noop_logged & (1u << bit))
+        return;
+    self->noop_logged |= (1u << bit);
+    GST_INFO_OBJECT(self, "%s accepted (no-op on this decode backend)", name);
+}
+
+static const char *pick_decoder_factory(const char *media, gboolean hw)
+{
+    if (!media)
+        return NULL;
+    if (g_strcmp0(media, "video/x-h264") == 0) {
+        if (hw && have_factory("vah264dec"))
+            return "vah264dec";
+        if (have_factory("avdec_h264"))
+            return "avdec_h264";
+        if (have_factory("openh264dec"))
+            return "openh264dec";
+        return NULL;
+    }
+    if (g_strcmp0(media, "video/x-h265") == 0) {
+        if (hw && have_factory("vah265dec"))
+            return "vah265dec";
+        if (have_factory("avdec_h265"))
+            return "avdec_h265";
+        return NULL;
+    }
+    if (g_strcmp0(media, "video/x-av1") == 0) {
+        if (hw && have_factory("vaav1dec"))
+            return "vaav1dec";
+        if (have_factory("avdec_av1"))
+            return "avdec_av1";
+        return NULL;
+    }
+    if (g_strcmp0(media, "image/jpeg") == 0 || g_strcmp0(media, "video/x-mjpeg") == 0) {
+        if (hw && have_factory("vajpegdec"))
+            return "vajpegdec";
+        if (have_factory("jpegdec"))
+            return "jpegdec";
+        if (have_factory("avdec_mjpeg"))
+            return "avdec_mjpeg";
+        return NULL;
+    }
+    return NULL;
+}
+
+static void apply_decoder_props(GstNvV4l2Dec *self)
+{
+    GstElement *dec = self->decoder;
+    if (!dec || self->dummy)
+        return;
+    if (have_prop(dec, "low-latency"))
+        g_object_set(dec, "low-latency", self->low_latency_mode, NULL);
+    else if (have_prop(dec, "low-latency-mode"))
+        g_object_set(dec, "low-latency-mode", self->low_latency_mode, NULL);
+    if (have_prop(dec, "discard-corrupted-frames") && self->enable_error_check)
+        g_object_set(dec, "discard-corrupted-frames", TRUE, NULL);
+    log_noop_once(self, 0, "unmapped-nvidia-props");
+}
+
+static void drop_child(GstNvV4l2Dec *self, GstElement **slot)
+{
+    GstElement *e = *slot;
+    if (!e)
+        return;
+    if (GST_OBJECT_PARENT(e) == GST_OBJECT(self))
+        gst_bin_remove(GST_BIN(self), e);
+    else {
+        gst_object_ref_sink(e);
+        gst_object_unref(e);
+    }
+    *slot = NULL;
+}
+
+static void gst_nv_v4l2_dec_teardown_inner(GstNvV4l2Dec *self)
+{
+    if (self->ghost_sink)
+        gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_sink), NULL);
+    if (self->ghost_src)
+        gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_src), NULL);
+    drop_child(self, &self->decoder);
+    drop_child(self, &self->vc);
+    drop_child(self, &self->outcaps);
+    self->built = FALSE;
+    self->dummy = FALSE;
+}
+
+static gboolean ghost_to(GstNvV4l2Dec *self, GstElement *first, GstElement *last)
+{
+    GstPad *s = gst_element_get_static_pad(first, "sink");
+    GstPad *r = gst_element_get_static_pad(last, "src");
+    gboolean ok = s && r && gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_sink), s) &&
+                  gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_src), r);
+    if (s)
+        gst_object_unref(s);
+    if (r)
+        gst_object_unref(r);
+    return ok;
+}
+
+static gboolean add_and_link(GstNvV4l2Dec *self, GstElement **elems, guint n)
+{
+    for (guint i = 0; i < n; i++) {
+        if (!gst_bin_add(GST_BIN(self), elems[i]))
+            return FALSE;
+    }
+    for (guint i = 0; i + 1 < n; i++) {
+        if (!gst_element_link(elems[i], elems[i + 1]))
+            return FALSE;
+    }
+    if (!ghost_to(self, elems[0], elems[n - 1]))
+        return FALSE;
+    for (guint i = 0; i < n; i++)
+        gst_element_sync_state_with_parent(elems[i]);
+    return TRUE;
+}
+
+static gboolean gst_nv_v4l2_dec_build_dummy(GstNvV4l2Dec *self)
+{
+    self->decoder = g_object_new(GST_TYPE_NV_V4L2_DUMMY_DEC, NULL);
+    if (!self->decoder)
+        return FALSE;
+    GstElement *chain[1] = {self->decoder};
+    if (!add_and_link(self, chain, 1))
+        return FALSE;
+    self->dummy = TRUE;
+    self->built = TRUE;
+    return TRUE;
+}
+
+static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *factory,
+                                            gboolean convert)
+{
+    guint n = 0;
+    GstElement *chain[4];
+    gboolean va = g_str_has_prefix(factory, "va");
+
+    self->decoder = gst_element_factory_make(factory, "dec");
+    if (!self->decoder)
+        return FALSE;
+    apply_decoder_props(self);
+    chain[n++] = self->decoder;
+    if (convert && !va && have_factory("videoconvert")) {
+        self->vc = gst_element_factory_make("videoconvert", "vc");
+        if (self->vc)
+            chain[n++] = self->vc;
+    }
+    if (convert) {
+        self->outcaps = gst_element_factory_make("capsfilter", "outcaps");
+        if (self->outcaps) {
+            GstCaps *c = gst_caps_from_string("video/x-raw, format=(string)NV12");
+            g_object_set(self->outcaps, "caps", c, NULL);
+            gst_caps_unref(c);
+            chain[n++] = self->outcaps;
+        }
+    }
+    if (!add_and_link(self, chain, n))
+        return FALSE;
+    self->dummy = FALSE;
+    self->built = TRUE;
+    return TRUE;
+}
+
+static gboolean gst_nv_v4l2_dec_build_inner(GstNvV4l2Dec *self, GstCaps *caps)
+{
+    if (self->built)
+        return TRUE;
+    const char *media = NULL;
+    if (caps && gst_caps_get_size(caps) > 0)
+        media = gst_structure_get_name(gst_caps_get_structure(caps, 0));
+    const char *factory = pick_decoder_factory(media, self->hw_decode);
+    if (factory) {
+        if (gst_nv_v4l2_dec_try_backend(self, factory, TRUE))
+            return TRUE;
+        GST_WARNING_OBJECT(self, "backend %s+convert failed, retry without filter", factory);
+        gst_nv_v4l2_dec_teardown_inner(self);
+        if (gst_nv_v4l2_dec_try_backend(self, factory, FALSE))
+            return TRUE;
+        GST_WARNING_OBJECT(self, "backend %s failed, falling back to dummy", factory);
+        gst_nv_v4l2_dec_teardown_inner(self);
+    }
+    return gst_nv_v4l2_dec_build_dummy(self);
+}
+
+static GstPadProbeReturn sink_event_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GstNvV4l2Dec *self = user;
+    GstEvent *event = GST_PAD_PROBE_INFO_EVENT(info);
+    (void)pad;
+    if (!event)
+        return GST_PAD_PROBE_OK;
+    if (GST_EVENT_TYPE(event) == GST_EVENT_FLUSH_STOP)
+        self->frame_count = 0;
+    if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
+        return GST_PAD_PROBE_OK;
+    if (self->built)
+        return GST_PAD_PROBE_OK;
+    GstCaps *caps = NULL;
+    gst_event_parse_caps(event, &caps);
+    if (!gst_nv_v4l2_dec_build_inner(self, caps)) {
+        GST_ELEMENT_ERROR(self, STREAM, FAILED, ("failed to build nvv4l2decoder backend"), (NULL));
+        return GST_PAD_PROBE_DROP;
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+static GstPadProbeReturn drop_src_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GstNvV4l2Dec *self = user;
+    (void)pad;
+    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
+        return GST_PAD_PROBE_OK;
+    if (self->drop_frame_interval <= 0)
+        return GST_PAD_PROBE_OK;
+    self->frame_count++;
+    if ((self->frame_count % (guint)self->drop_frame_interval) != 0)
+        return GST_PAD_PROBE_DROP;
+    return GST_PAD_PROBE_OK;
+}
+
+static GstStateChangeReturn gst_nv_v4l2_dec_change_state(GstElement *element,
+                                                         GstStateChange transition)
+{
+    GstNvV4l2Dec *self = GST_NV_V4L2_DEC(element);
+    GstStateChangeReturn ret =
+        GST_ELEMENT_CLASS(gst_nv_v4l2_dec_parent_class)->change_state(element, transition);
+    if (transition == GST_STATE_CHANGE_READY_TO_NULL)
+        gst_nv_v4l2_dec_teardown_inner(self);
+    return ret;
+}
+
+static void gst_nv_v4l2_dec_set_property(GObject *obj, guint prop_id, const GValue *value,
+                                         GParamSpec *pspec)
+{
+    GstNvV4l2Dec *self = GST_NV_V4L2_DEC(obj);
+    switch (prop_id) {
+        case PROP_CAPTURE_IO_MODE:
+            self->capture_io_mode = g_value_get_enum(value);
+            break;
+        case PROP_CAPTURE_BUF_DYN:
+            self->capture_buf_dyn = g_value_get_enum(value);
+            break;
+        case PROP_CUDADEC_MEMTYPE:
+            self->cudadec_memtype = g_value_get_enum(value);
+            break;
+        case PROP_DISABLE_DPB:
+            self->disable_dpb = g_value_get_boolean(value);
+            break;
+        case PROP_DROP_FRAME_INTERVAL:
+            self->drop_frame_interval = g_value_get_int(value);
+            break;
+        case PROP_EXTRACT_SEI_TYPE5:
+            self->extract_sei_type5_data = g_value_get_boolean(value);
+            break;
+        case PROP_ENABLE_ERROR_CHECK:
+            self->enable_error_check = g_value_get_boolean(value);
+            break;
+        case PROP_ENABLE_FRAME_TYPE_REPORTING:
+            self->enable_frame_type_reporting = g_value_get_boolean(value);
+            break;
+        case PROP_ENABLE_FULL_FRAME:
+            self->enable_full_frame = g_value_get_boolean(value);
+            break;
+        case PROP_ENABLE_MAX_PERFORMANCE:
+            self->enable_max_performance = g_value_get_boolean(value);
+            break;
+        case PROP_GPU_ID:
+            self->gpu_id = g_value_get_int(value);
+            break;
+        case PROP_LOW_LATENCY_MODE:
+            self->low_latency_mode = g_value_get_boolean(value);
+            if (self->built)
+                apply_decoder_props(self);
+            break;
+        case PROP_MJPEG:
+            self->mjpeg = g_value_get_boolean(value);
+            break;
+        case PROP_NUM_EXTRA_SURFACES:
+            self->num_extra_surfaces = g_value_get_int(value);
+            break;
+        case PROP_OUTPUT_IO_MODE:
+            self->output_io_mode = g_value_get_enum(value);
+            break;
+        case PROP_SEI_UUID:
+            g_free(self->sei_uuid);
+            self->sei_uuid = g_value_dup_string(value);
+            break;
+        case PROP_SKIP_FRAMES:
+            self->skip_frames = g_value_get_enum(value);
+            break;
+        case PROP_HW_DECODE:
+            self->hw_decode = g_value_get_boolean(value);
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
+    }
+}
+
+static void gst_nv_v4l2_dec_get_property(GObject *obj, guint prop_id, GValue *value,
+                                         GParamSpec *pspec)
+{
+    GstNvV4l2Dec *self = GST_NV_V4L2_DEC(obj);
+    switch (prop_id) {
+        case PROP_CAPTURE_IO_MODE:
+            g_value_set_enum(value, self->capture_io_mode);
+            break;
+        case PROP_CAPTURE_BUF_DYN:
+            g_value_set_enum(value, self->capture_buf_dyn);
+            break;
+        case PROP_CUDADEC_MEMTYPE:
+            g_value_set_enum(value, self->cudadec_memtype);
+            break;
+        case PROP_DISABLE_DPB:
+            g_value_set_boolean(value, self->disable_dpb);
+            break;
+        case PROP_DROP_FRAME_INTERVAL:
+            g_value_set_int(value, self->drop_frame_interval);
+            break;
+        case PROP_EXTRACT_SEI_TYPE5:
+            g_value_set_boolean(value, self->extract_sei_type5_data);
+            break;
+        case PROP_ENABLE_ERROR_CHECK:
+            g_value_set_boolean(value, self->enable_error_check);
+            break;
+        case PROP_ENABLE_FRAME_TYPE_REPORTING:
+            g_value_set_boolean(value, self->enable_frame_type_reporting);
+            break;
+        case PROP_ENABLE_FULL_FRAME:
+            g_value_set_boolean(value, self->enable_full_frame);
+            break;
+        case PROP_ENABLE_MAX_PERFORMANCE:
+            g_value_set_boolean(value, self->enable_max_performance);
+            break;
+        case PROP_GPU_ID:
+            g_value_set_int(value, self->gpu_id);
+            break;
+        case PROP_LOW_LATENCY_MODE:
+            g_value_set_boolean(value, self->low_latency_mode);
+            break;
+        case PROP_MJPEG:
+            g_value_set_boolean(value, self->mjpeg);
+            break;
+        case PROP_NUM_EXTRA_SURFACES:
+            g_value_set_int(value, self->num_extra_surfaces);
+            break;
+        case PROP_OUTPUT_IO_MODE:
+            g_value_set_enum(value, self->output_io_mode);
+            break;
+        case PROP_SEI_UUID:
+            g_value_set_string(value, self->sei_uuid);
+            break;
+        case PROP_SKIP_FRAMES:
+            g_value_set_enum(value, self->skip_frames);
+            break;
+        case PROP_HW_DECODE:
+            g_value_set_boolean(value, self->hw_decode);
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
+    }
+}
+
+static void gst_nv_v4l2_dec_finalize(GObject *obj)
+{
+    GstNvV4l2Dec *self = GST_NV_V4L2_DEC(obj);
+    g_free(self->sei_uuid);
+    G_OBJECT_CLASS(gst_nv_v4l2_dec_parent_class)->finalize(obj);
+}
+
+static void install_bool(GObjectClass *c, guint id, const char *name, const char *blurb,
+                         gboolean def)
+{
+    g_object_class_install_property(
+        c, id,
+        g_param_spec_boolean(name, name, blurb, def, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+}
+
+static void gst_nv_v4l2_dec_class_init(GstNvV4l2DecClass *klass)
+{
+    GObjectClass *gobject_class = G_OBJECT_CLASS(klass);
+    GstElementClass *element_class = GST_ELEMENT_CLASS(klass);
+
+    GST_DEBUG_CATEGORY_INIT(gst_nv_v4l2_dec_debug, "nvv4l2decoder", 0, "nvv4l2 decoder");
+
+    gobject_class->set_property = gst_nv_v4l2_dec_set_property;
+    gobject_class->get_property = gst_nv_v4l2_dec_get_property;
+    gobject_class->finalize = gst_nv_v4l2_dec_finalize;
+    element_class->change_state = GST_DEBUG_FUNCPTR(gst_nv_v4l2_dec_change_state);
+
+    gst_element_class_set_static_metadata(
+        element_class, "NvV4l2 Video Decoder", "Codec/Decoder/Video",
+        "DeepStream-compatible decoder (VA/SW/dummy)", "mainstream contributors");
+    gst_element_class_add_static_pad_template(element_class, &sink_template);
+    gst_element_class_add_static_pad_template(element_class, &src_template);
+
+    g_object_class_install_property(gobject_class, PROP_CAPTURE_IO_MODE,
+                                    g_param_spec_enum("capture-io-mode", "capture-io-mode",
+                                                      "Capture I/O mode (src pad)",
+                                                      capture_io_mode_get_type(), 0,
+                                                      G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_CAPTURE_BUF_DYN,
+        g_param_spec_enum("capture-buffer-dynamic-allocation", "capture-buffer-dynamic-allocation",
+                          "Capture buffer dynamic allocation", capture_buf_dyn_get_type(), 0,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(gobject_class, PROP_CUDADEC_MEMTYPE,
+                                    g_param_spec_enum("cudadec-memtype", "cudadec-memtype",
+                                                      "CUDA decoder memory type",
+                                                      cudadec_memtype_get_type(), 2,
+                                                      G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    install_bool(gobject_class, PROP_DISABLE_DPB, "disable-dpb", "Disable DPB for low latency",
+                 FALSE);
+    g_object_class_install_property(gobject_class, PROP_DROP_FRAME_INTERVAL,
+                                    g_param_spec_int("drop-frame-interval", "drop-frame-interval",
+                                                     "Output every Nth frame (0 = all)", 0, 30, 0,
+                                                     G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    install_bool(gobject_class, PROP_EXTRACT_SEI_TYPE5, "extract-sei-type5-data",
+                 "Extract SEI type5 unregistered data", FALSE);
+    install_bool(gobject_class, PROP_ENABLE_ERROR_CHECK, "enable-error-check", "Enable error check",
+                 FALSE);
+    install_bool(gobject_class, PROP_ENABLE_FRAME_TYPE_REPORTING, "enable-frame-type-reporting",
+                 "Enable frame type reporting", FALSE);
+    install_bool(gobject_class, PROP_ENABLE_FULL_FRAME, "enable-full-frame", "Data is full framed",
+                 FALSE);
+    install_bool(gobject_class, PROP_ENABLE_MAX_PERFORMANCE, "enable-max-performance",
+                 "Max performance mode", FALSE);
+    g_object_class_install_property(gobject_class, PROP_GPU_ID,
+                                    g_param_spec_int("gpu-id", "gpu-id", "GPU device id", 0,
+                                                     G_MAXINT, 0,
+                                                     G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    install_bool(gobject_class, PROP_LOW_LATENCY_MODE, "low-latency-mode",
+                 "Low latency for I/IPPP streams", FALSE);
+    install_bool(gobject_class, PROP_MJPEG, "mjpeg", "Open MJPEG block", FALSE);
+    g_object_class_install_property(gobject_class, PROP_NUM_EXTRA_SURFACES,
+                                    g_param_spec_int("num-extra-surfaces", "num-extra-surfaces",
+                                                     "Extra decode surfaces", 0, 24, 0,
+                                                     G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(gobject_class, PROP_OUTPUT_IO_MODE,
+                                    g_param_spec_enum("output-io-mode", "output-io-mode",
+                                                      "Output I/O mode (sink pad)",
+                                                      output_io_mode_get_type(), 0,
+                                                      G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_SEI_UUID,
+        g_param_spec_string("sei-uuid", "sei-uuid", "16-byte UUID for SEI parsing", NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_SKIP_FRAMES,
+        g_param_spec_enum("skip-frames", "skip-frames", "Type of frames to skip",
+                          skip_frames_get_type(), 0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    install_bool(gobject_class, PROP_HW_DECODE, "hw-decode", "Prefer VA-API decode when available",
+                 TRUE);
+}
+
+static void gst_nv_v4l2_dec_init(GstNvV4l2Dec *self)
+{
+    GstPadTemplate *sink_tmpl = gst_static_pad_template_get(&sink_template);
+    GstPadTemplate *src_tmpl = gst_static_pad_template_get(&src_template);
+    self->ghost_sink = gst_ghost_pad_new_no_target_from_template("sink", sink_tmpl);
+    self->ghost_src = gst_ghost_pad_new_no_target_from_template("src", src_tmpl);
+    gst_object_unref(sink_tmpl);
+    gst_object_unref(src_tmpl);
+    gst_pad_add_probe(self->ghost_sink, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, sink_event_probe, self,
+                      NULL);
+    gst_pad_add_probe(self->ghost_src, GST_PAD_PROBE_TYPE_BUFFER, drop_src_probe, self, NULL);
+    gst_element_add_pad(GST_ELEMENT(self), self->ghost_sink);
+    gst_element_add_pad(GST_ELEMENT(self), self->ghost_src);
+    self->cudadec_memtype = 2;
+    self->hw_decode = TRUE;
+}
+
+gboolean gst_nv_v4l2_dec_register(GstPlugin *plugin)
+{
+    (void)gst_nv_v4l2_dummy_dec_get_type();
+    return gst_element_register(plugin, "nvv4l2decoder", GST_RANK_PRIMARY + 2,
+                                gst_nv_v4l2_dec_get_type());
+}
