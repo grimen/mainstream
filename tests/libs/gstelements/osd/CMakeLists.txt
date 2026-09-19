@@ -1,0 +1,6 @@
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GSTCHECK REQUIRED IMPORTED_TARGET gstreamer-check-1.0)
+add_executable(test_nvdsosd test_nvdsosd.c)
+target_link_libraries(test_nvdsosd PRIVATE gstelements_osd PkgConfig::GSTCHECK)
+target_compile_options(test_nvdsosd PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsosd COMMAND test_nvdsosd)
