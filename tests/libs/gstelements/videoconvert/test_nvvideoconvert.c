@@ -224,6 +224,33 @@ static void test_identity_rgba(void)
     gst_buffer_unref(outb);
 }
 
+static void test_vpp_nv12_to_rgba(void)
+{
+    if (!gst_nv_vpp_available()) {
+        printf("SKIP: VA VPP not available (cpu-ci / no render node)\n");
+        return;
+    }
+    GstVideoInfo in_i, out_i;
+    gst_video_info_set_format(&in_i, GST_VIDEO_FORMAT_NV12, 64, 64);
+    gst_video_info_set_format(&out_i, GST_VIDEO_FORMAT_RGBA, 64, 64);
+    GstBuffer *inb = gst_buffer_new_allocate(NULL, in_i.size, NULL);
+    GstBuffer *outb = gst_buffer_new_allocate(NULL, out_i.size, NULL);
+    GstVideoFrame in_f, out_f;
+    CHECK(gst_video_frame_map(&in_f, &in_i, inb, GST_MAP_WRITE), "vpp map in");
+    fill_nv12_y(&in_f, 16);
+    gst_video_frame_unmap(&in_f);
+    CHECK(gst_video_frame_map(&in_f, &in_i, inb, GST_MAP_READ), "vpp map in r");
+    CHECK(gst_video_frame_map(&out_f, &out_i, outb, GST_MAP_WRITE), "vpp map out");
+    GstNvCrop z = {0};
+    CHECK(gst_nv_convert_frame_vpp(&in_f, &out_f, &z, &z, 6, 0, TRUE), "vpp convert");
+    guint8 *px = GST_VIDEO_FRAME_PLANE_DATA(&out_f, 0);
+    CHECK(px[0] < 32 && px[1] < 32 && px[2] < 32, "vpp black -> RGB near 0");
+    gst_video_frame_unmap(&in_f);
+    gst_video_frame_unmap(&out_f);
+    gst_buffer_unref(inb);
+    gst_buffer_unref(outb);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -236,6 +263,7 @@ int main(int argc, char **argv)
     test_caps_v1_formats();
     test_nv12_to_rgba_black();
     test_identity_rgba();
+    test_vpp_nv12_to_rgba();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

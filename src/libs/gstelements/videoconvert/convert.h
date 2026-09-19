@@ -11,4 +11,10 @@ gboolean gst_nv_convert_frame(const GstVideoFrame *in, GstVideoFrame *out,
                               const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
                               gint interpolation, gint flip, gboolean allow_odd);
 
+/* VA VPP path (optional). FALSE = not available / unsupported op → host fallback. */
+gboolean gst_nv_vpp_available(void);
+gboolean gst_nv_convert_frame_vpp(const GstVideoFrame *in, GstVideoFrame *out,
+                                  const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
+                                  gint interpolation, gint flip, gboolean allow_odd);
+
 #endif
