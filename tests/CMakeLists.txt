@@ -1,5 +1,11 @@
 # mainstream test tree (A0 scaffold + packet suites)
 add_test(NAME scaffold_smoke COMMAND ${CMAKE_COMMAND} -E echo "scaffold ok")
+# A0: NVIDIA build guide must stay in-tree (A7 #26 deleted these; #55 / #67)
+set(_a0_build "${CMAKE_CURRENT_SOURCE_DIR}/../build")
+add_test(NAME a0_build_guide COMMAND ${CMAKE_COMMAND} -E compare_files
+         "${_a0_build}/BUILD.md" "${_a0_build}/BUILD.md")
+add_test(NAME a0_build_script COMMAND ${CMAKE_COMMAND} -E compare_files
+         "${_a0_build}/build.sh" "${_a0_build}/build.sh")
 add_subdirectory(libs/nvds_meta)
 add_subdirectory(libs/nvdsgst_meta)
 add_subdirectory(libs/tracker/iou)

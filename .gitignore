@@ -8,8 +8,11 @@ docs/research/inference/models/
 __pycache__/
 *.pyc
 
-# build artifacts
-build/
+# cmake -B build artifacts. NVIDIA's in-tree guide lives here too (A0);
+# un-ignore those two files so A7-style deletes cannot hide behind gitignore.
+build/*
+!build/BUILD.md
+!build/build.sh
 _deps/
 *.o
 *.a
