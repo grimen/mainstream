@@ -276,37 +276,71 @@ GstBuffer *gst_nv_wrap_surface_as_video(NvBufSurface *surf, GstVideoFormat fmt)
 {
     if (!surf)
         return NULL;
-    GstBuffer *out = NULL;
     NvBufSurfaceParams *sp =
         (surf->surfaceList && surf->numFilled > 0) ? &surf->surfaceList[0] : NULL;
-    if (sp && sp->dataPtr && sp->dataSize > 0) {
-        out = gst_buffer_new_wrapped_full(0, sp->dataPtr, sp->dataSize, 0, sp->dataSize, surf,
-                                          nvbuf_gst_free);
-        if (out && fmt != GST_VIDEO_FORMAT_UNKNOWN && sp->width > 0 && sp->height > 0) {
-            guint n = sp->planeParams.num_planes;
-            if (n == 0)
-                n = 1;
-            if (n > GST_VIDEO_MAX_PLANES)
-                n = GST_VIDEO_MAX_PLANES;
-            gsize offsets[GST_VIDEO_MAX_PLANES];
-            gint strides[GST_VIDEO_MAX_PLANES];
-            memset(offsets, 0, sizeof(offsets));
-            memset(strides, 0, sizeof(strides));
-            for (guint i = 0; i < n; i++) {
-                offsets[i] = sp->planeParams.offset[i];
-                strides[i] = (gint)sp->planeParams.pitch[i];
-            }
-            gst_buffer_add_video_meta_full(out, GST_VIDEO_FRAME_FLAG_NONE, fmt, sp->width,
-                                           sp->height, n, offsets, strides);
-        }
+    if (!sp || fmt == GST_VIDEO_FORMAT_UNKNOWN || sp->width == 0 || sp->height == 0) {
+        GstBuffer *out = gst_buffer_new_wrapped_full(0, surf, sizeof(NvBufSurface), 0,
+                                                     sizeof(NvBufSurface), surf, nvbuf_gst_free);
+        if (out)
+            add_surface_meta(out, surf);
+        return out;
     }
-    else {
-        out = gst_buffer_new_wrapped_full(0, surf, sizeof(NvBufSurface), 0, sizeof(NvBufSurface),
-                                          surf, nvbuf_gst_free);
-    }
-    if (!out)
+
+    /* Tight-pack to GstVideoInfo.size so GstBaseTransform unit-size (convert,
+     * videoconvert, x264enc) accepts the buffer. NvBufSurface SYSTEM pitch is
+     * 64-byte aligned and is larger than the caps-derived size. */
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, fmt, (gint)sp->width, (gint)sp->height);
+    GstBuffer *out = gst_buffer_new_allocate(NULL, info.size, NULL);
+    if (!out) {
+        NvBufSurfaceDestroy(surf);
         return NULL;
+    }
+    if (NvBufSurfaceMap(surf, 0, -1, NVBUF_MAP_READ) != 0) {
+        gst_buffer_unref(out);
+        NvBufSurfaceDestroy(surf);
+        return NULL;
+    }
+    GstVideoFrame dst;
+    if (!gst_video_frame_map(&dst, &info, out, GST_MAP_WRITE)) {
+        NvBufSurfaceUnMap(surf, 0, -1);
+        gst_buffer_unref(out);
+        NvBufSurfaceDestroy(surf);
+        return NULL;
+    }
+    guint n = sp->planeParams.num_planes;
+    if (n > GST_VIDEO_FRAME_N_PLANES(&dst))
+        n = GST_VIDEO_FRAME_N_PLANES(&dst);
+    for (guint i = 0; i < n; i++) {
+        guint8 *s = (guint8 *)sp->mappedAddr.addr[i];
+        if (!s && sp->dataPtr)
+            s = (guint8 *)sp->dataPtr + sp->planeParams.offset[i];
+        guint8 *d = GST_VIDEO_FRAME_PLANE_DATA(&dst, i);
+        if (!s || !d) {
+            gst_video_frame_unmap(&dst);
+            NvBufSurfaceUnMap(surf, 0, -1);
+            gst_buffer_unref(out);
+            NvBufSurfaceDestroy(surf);
+            return NULL;
+        }
+        gint ss = (gint)sp->planeParams.pitch[i];
+        gint ds = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(&dst, i);
+        guint rows = sp->planeParams.height[i];
+        guint bytes = sp->planeParams.width[i] * sp->planeParams.bytesPerPix[i];
+        if (bytes > (guint)ss)
+            bytes = (guint)ss;
+        if (bytes > (guint)ds)
+            bytes = (guint)ds;
+        for (guint y = 0; y < rows; y++)
+            memcpy(d + y * (guint)ds, s + y * (guint)ss, bytes);
+    }
+    gst_video_frame_unmap(&dst);
+    NvBufSurfaceUnMap(surf, 0, -1);
+
+    gst_buffer_add_video_meta(out, GST_VIDEO_FRAME_FLAG_NONE, fmt, sp->width, sp->height);
     add_surface_meta(out, surf);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(out),
+                              g_quark_from_static_string("nvbufsurface"), surf, nvbuf_gst_free);
     return out;
 }
 

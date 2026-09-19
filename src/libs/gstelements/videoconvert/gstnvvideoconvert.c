@@ -226,6 +226,19 @@ static gboolean gst_nvvideoconvert_set_caps(GstBaseTransform *base, GstCaps *inc
     gboolean same = gst_caps_is_equal(incaps, outcaps) && !self->src_crop_parsed.set &&
                     !self->dest_crop_parsed.set && self->flip_method == 0;
     gst_base_transform_set_passthrough(base, !self->disable_passthrough && same);
+    /* Default in-place is TRUE; without get_unit_size, NV12→RGBA reuses the
+     * mux buffer (34560) and gst_video_frame_map fails as RGBA (76800). */
+    gst_base_transform_set_in_place(base, same);
+    return TRUE;
+}
+
+static gboolean gst_nvvideoconvert_get_unit_size(GstBaseTransform *base, GstCaps *caps, gsize *size)
+{
+    GstVideoInfo info;
+    (void)base;
+    if (!caps || !size || !gst_video_info_from_caps(&info, caps))
+        return FALSE;
+    *size = GST_VIDEO_INFO_SIZE(&info);
     return TRUE;
 }
 
@@ -456,6 +469,7 @@ static void gst_nvvideoconvert_class_init(GstNvVideoConvertClass *klass)
     trans->set_caps = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_set_caps);
     trans->transform_caps = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_transform_caps);
     trans->transform = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_transform);
+    trans->get_unit_size = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_get_unit_size);
     trans->passthrough_on_same_caps = TRUE;
 }
 

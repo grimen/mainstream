@@ -581,28 +581,20 @@ static void apply_encoder_props(GstNvV4l2Enc *self)
         g_object_set(enc, "rate-control", rc, NULL);
     }
 
-    if (kbps && have_prop(enc, "option-string")) {
-        GString *opt = g_string_new(NULL);
-        if (self->effective != GST_NV_V4L2_ENC_CODEC_H265) {
-            const char *prof = NULL;
-            if (self->profile == 0)
-                prof = "baseline";
-            else if (self->profile == 2)
-                prof = "main";
-            else if (self->profile == 4)
-                prof = "high";
-            if (prof)
-                g_string_append_printf(opt, "profile=%s", prof);
-        }
-        if (self->insert_sps_pps) {
-            if (opt->len)
-                g_string_append_c(opt, ':');
-            g_string_append(opt, "repeat-headers=1");
-        }
-        if (opt->len)
-            g_object_set(enc, "option-string", opt->str, NULL);
-        g_string_free(opt, TRUE);
+    /* x264enc rejects option-string "profile=baseline"; use the property. */
+    if (self->effective != GST_NV_V4L2_ENC_CODEC_H265 && have_prop(enc, "profile")) {
+        const char *prof = NULL;
+        if (self->profile == 0)
+            prof = "baseline";
+        else if (self->profile == 2)
+            prof = "main";
+        else if (self->profile == 4)
+            prof = "high";
+        if (prof)
+            g_object_set(enc, "profile", prof, NULL);
     }
+    if (kbps && have_prop(enc, "option-string") && self->insert_sps_pps)
+        g_object_set(enc, "option-string", "repeat-headers=1", NULL);
 
     if (self->control_rate == 2 && have_prop(enc, "quantizer") && self->constqp &&
         self->constqp[0]) {
