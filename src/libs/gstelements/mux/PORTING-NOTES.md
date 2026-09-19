@@ -1,0 +1,47 @@
+# Packet B3 — nvstreammux / nvstreamdemux porting notes
+
+Fork originals (`src/gst-plugins/gst-nvmultistream2/**`, `src/utils/nvstreammux/**`)
+are read-only. This tree is a contract-faithful v1 reimplementation, not a
+CUDA line-by-line port.
+
+## Reimplemented (v1)
+
+- Element names `nvstreammux` / `nvstreamdemux`.
+- Property **names and defaults** copied from
+  `gstnvstreammux.cpp` `g_object_class_install_property` / `g_param_spec_*`:
+  `batch-size` (0), `batched-push-timeout` (33000 µs), `num-surfaces-per-frame` (1),
+  `config-file-path` (NULL), `attach-sys-ts` (TRUE), `max-latency` (0),
+  `sync-inputs` (FALSE), `frame-num-reset-on-eos` (FALSE),
+  `frame-num-reset-on-stream-reset` (FALSE), `frame-duration` (CLOCK_TIME_NONE),
+  `drop-pipeline-eos` (FALSE).
+- Classic-era `width` / `height` (defaults 1280 / 720 from the same file's
+  `DEFAULT_WIDTH` / `DEFAULT_HEIGHT` fields). Not installed as GObject
+  properties on nvmultistream2; Savant and `deepstream_streammux.c` still set
+  them. Installed here so CPU pipelines can scale at the mux surface.
+- Request sink pads `sink_%u`, always-present `src`. Demux: always `sink`,
+  request `src_%u`.
+- Batching policy (v1 subset of the fork push loop): emit when `batch-size`
+  buffers have arrived **or** `batched-push-timeout` microseconds after the
+  first buffer of the current batch. `batch-size=0` does not form batches.
+- Output `video/x-raw` (and `video/x-raw(memory:NVMM)`) NV12 / RGBA / I420.
+  Host blit/scale into `NvBufSurface` (`NVBUF_MEM_SYSTEM`). CUDA compose
+  kernel is **not** ported.
+- `NvDsBatchMeta` via libnvds_meta + libnvdsgst_meta: `frame-num` (per-pad
+  counter from 0), `source-id` / `pad_index` from `sink_%u`.
+- `nvstreamdemux` splits a batch by `pad_index` onto `src_%u`, copying one
+  surface + frame meta per output.
+
+## Deferred
+
+- CUDA / HIP batch-compose kernel (`USE_CUDA_BATCH`, NvBufSurfTransform
+  composite). This is the largest remaining parity gap vs T4 goldens.
+- Round-robin + `max-same-source-frames` + `adaptive-batching` /
+  `algorithm-type` from `src/utils/nvstreammux` (config-file driven).
+- `MuxConfigParser` / `config-file-path` contents (property is stored only).
+- Audio mux/demux (`gstnvstreammux_audio`, `NvBufAudio`).
+- `sync-inputs` NTP / peer-latency pacing (`gstnvtimesynch`, `gstnvstreammux_ntp`).
+- `live-source` GObject property (classic-era; not in nvmultistream2 specs).
+- `num-surfaces-per-frame` > 1 field-weaved compose.
+- `dropped` signal.
+- Shared-memory wrap of batched NVMM surfaces (demux currently copies).
+- Goldens / T4 statistical multi-source soak (A6).

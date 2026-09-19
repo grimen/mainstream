@@ -1,0 +1,418 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * Contract tests for nvstreammux / nvstreamdemux (packet B3).
+ * Derived from gstnvstreammux.cpp g_param_spec_* installs, MUX-CONTRACT.md,
+ * and B3 v1 subset (batch-size, batched-push-timeout, width/height, NvDsBatchMeta)
+ * BEFORE implementation.
+ */
+#include <stdio.h>
+#include <string.h>
+#include <gst/gst.h>
+#include <gst/video/video.h>
+#include "gstnvstreammux.h"
+#include "gstnvstreamdemux.h"
+#include "gstnvdsmeta.h"
+#include "nvbufsurface.h"
+
+static int g_fail;
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, (msg));                        \
+            g_fail++;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+static GstElement *make_mux(void)
+{
+    GstElement *e = gst_element_factory_make("nvstreammux", NULL);
+    CHECK(e != NULL, "factory nvstreammux");
+    return e;
+}
+
+static GstElement *make_demux(void)
+{
+    GstElement *e = gst_element_factory_make("nvstreamdemux", NULL);
+    CHECK(e != NULL, "factory nvstreamdemux");
+    return e;
+}
+
+static void test_factory(void)
+{
+    GstElement *mux = make_mux();
+    GstElement *demux = make_demux();
+    if (mux) {
+        CHECK(g_strcmp0(G_OBJECT_TYPE_NAME(mux), "GstNvStreamMux") == 0, "mux GType");
+        gst_object_unref(mux);
+    }
+    if (demux) {
+        CHECK(g_strcmp0(G_OBJECT_TYPE_NAME(demux), "GstNvStreamDemux") == 0, "demux GType");
+        gst_object_unref(demux);
+    }
+}
+
+static void test_properties_exist(void)
+{
+    GstElement *e = make_mux();
+    if (!e)
+        return;
+    static const char *names[] = {"batch-size",
+                                  "batched-push-timeout",
+                                  "num-surfaces-per-frame",
+                                  "config-file-path",
+                                  "attach-sys-ts",
+                                  "max-latency",
+                                  "sync-inputs",
+                                  "frame-num-reset-on-eos",
+                                  "frame-num-reset-on-stream-reset",
+                                  "frame-duration",
+                                  "drop-pipeline-eos",
+                                  "width",
+                                  "height"};
+    for (int i = 0; i < (int)G_N_ELEMENTS(names); i++) {
+        GParamSpec *ps = g_object_class_find_property(G_OBJECT_GET_CLASS(e), names[i]);
+        CHECK(ps != NULL, names[i]);
+    }
+    gst_object_unref(e);
+}
+
+static void test_property_defaults(void)
+{
+    GstElement *e = make_mux();
+    if (!e)
+        return;
+    guint batch = 99, nsurf = 99, width = 0, height = 0;
+    gint timeout = 0;
+    gboolean attach = FALSE, sync = TRUE, reset_eos = TRUE, reset_stream = TRUE, drop_eos = TRUE;
+    guint64 max_lat = 1, frame_dur = 0;
+    gchar *cfg = (gchar *)"unset";
+    g_object_get(e, "batch-size", &batch, "batched-push-timeout", &timeout,
+                 "num-surfaces-per-frame", &nsurf, "config-file-path", &cfg, "attach-sys-ts",
+                 &attach, "max-latency", &max_lat, "sync-inputs", &sync, "frame-num-reset-on-eos",
+                 &reset_eos, "frame-num-reset-on-stream-reset", &reset_stream, "frame-duration",
+                 &frame_dur, "drop-pipeline-eos", &drop_eos, "width", &width, "height", &height,
+                 NULL);
+    CHECK(batch == 0, "batch-size default 0");
+    CHECK(timeout == 33000, "batched-push-timeout default 33000");
+    CHECK(nsurf == 1, "num-surfaces-per-frame default 1");
+    CHECK(cfg == NULL, "config-file-path default NULL");
+    CHECK(attach == TRUE, "attach-sys-ts default TRUE");
+    CHECK(max_lat == 0, "max-latency default 0");
+    CHECK(sync == FALSE, "sync-inputs default FALSE");
+    CHECK(reset_eos == FALSE, "frame-num-reset-on-eos default FALSE");
+    CHECK(reset_stream == FALSE, "frame-num-reset-on-stream-reset default FALSE");
+    CHECK(frame_dur == GST_CLOCK_TIME_NONE, "frame-duration default CLOCK_TIME_NONE");
+    CHECK(drop_eos == FALSE, "drop-pipeline-eos default FALSE");
+    CHECK(width == 1280, "width default 1280");
+    CHECK(height == 720, "height default 720");
+    g_free(cfg);
+    gst_object_unref(e);
+}
+
+static void test_request_pads(void)
+{
+    GstElement *mux = make_mux();
+    GstElement *demux = make_demux();
+    if (!mux || !demux)
+        return;
+    GstPad *src = gst_element_get_static_pad(mux, "src");
+    CHECK(src != NULL, "mux src pad");
+    GstPad *sink0 = gst_element_request_pad_simple(mux, "sink_0");
+    CHECK(sink0 != NULL, "mux sink_0");
+    CHECK(g_strcmp0(GST_PAD_NAME(sink0), "sink_0") == 0, "mux sink_0 name");
+    GstPad *dsink = gst_element_get_static_pad(demux, "sink");
+    CHECK(dsink != NULL, "demux sink");
+    GstPad *dsrc = gst_element_request_pad_simple(demux, "src_0");
+    CHECK(dsrc != NULL, "demux src_0");
+    if (src)
+        gst_object_unref(src);
+    if (sink0)
+        gst_object_unref(sink0);
+    if (dsink)
+        gst_object_unref(dsink);
+    if (dsrc)
+        gst_object_unref(dsrc);
+    gst_object_unref(mux);
+    gst_object_unref(demux);
+}
+
+typedef struct {
+    GAsyncQueue *q;
+} RecvCtx;
+
+static GstFlowReturn recv_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
+{
+    RecvCtx *ctx = gst_pad_get_element_private(pad);
+    (void)parent;
+    g_async_queue_push(ctx->q, buf);
+    return GST_FLOW_OK;
+}
+
+static gboolean recv_event(GstPad *pad, GstObject *parent, GstEvent *event)
+{
+    (void)pad;
+    (void)parent;
+    gst_event_unref(event);
+    return TRUE;
+}
+
+static GstPad *make_recv_pad(RecvCtx *ctx)
+{
+    GstPad *pad = gst_pad_new("sink", GST_PAD_SINK);
+    gst_pad_set_element_private(pad, ctx);
+    gst_pad_set_chain_function(pad, recv_chain);
+    gst_pad_set_event_function(pad, recv_event);
+    gst_pad_set_active(pad, TRUE);
+    return pad;
+}
+
+static GstPad *make_push_pad(void)
+{
+    GstPad *pad = gst_pad_new("src", GST_PAD_SRC);
+    gst_pad_set_active(pad, TRUE);
+    return pad;
+}
+
+static GstCaps *nv12_caps(gint w, gint h)
+{
+    return gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12", "width", G_TYPE_INT,
+                               w, "height", G_TYPE_INT, h, "framerate", GST_TYPE_FRACTION, 30, 1,
+                               NULL);
+}
+
+static GstBuffer *make_nv12_buffer(gint w, gint h, guint8 yval)
+{
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, w, h);
+    GstBuffer *buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    GstVideoFrame f;
+    if (gst_video_frame_map(&f, &info, buf, GST_MAP_WRITE)) {
+        guint8 *y = GST_VIDEO_FRAME_PLANE_DATA(&f, 0);
+        gint ys = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(&f, 0);
+        for (gint row = 0; row < h; row++)
+            memset(y + row * ys, yval, (size_t)w);
+        guint8 *uv = GST_VIDEO_FRAME_PLANE_DATA(&f, 1);
+        gint uvs = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(&f, 1);
+        for (gint row = 0; row < h / 2; row++)
+            memset(uv + row * uvs, 128, (size_t)w);
+        gst_video_frame_unmap(&f);
+    }
+    GST_BUFFER_PTS(buf) = 0;
+    GST_BUFFER_DTS(buf) = 0;
+    GST_BUFFER_DURATION(buf) = GST_SECOND / 30;
+    return buf;
+}
+
+static gboolean push_preamble(GstPad *src, GstCaps *caps)
+{
+    GstSegment seg;
+    gst_segment_init(&seg, GST_FORMAT_TIME);
+    if (!gst_pad_push_event(src, gst_event_new_stream_start("b3-mux")))
+        return FALSE;
+    if (!gst_pad_push_event(src, gst_event_new_caps(gst_caps_ref(caps))))
+        return FALSE;
+    if (!gst_pad_push_event(src, gst_event_new_segment(&seg)))
+        return FALSE;
+    return TRUE;
+}
+
+static GstBuffer *wait_buf(GAsyncQueue *q, guint timeout_ms)
+{
+    return g_async_queue_timeout_pop(q, (guint64)timeout_ms * 1000);
+}
+
+static void teardown_pads(GstPad *push, GstPad *recv, GstElement *elem)
+{
+    if (elem)
+        gst_element_set_state(elem, GST_STATE_NULL);
+    if (push) {
+        gst_pad_set_active(push, FALSE);
+        gst_object_unref(push);
+    }
+    if (recv) {
+        gst_pad_set_active(recv, FALSE);
+        gst_object_unref(recv);
+    }
+    if (elem)
+        gst_object_unref(elem);
+}
+
+static void test_batch_size_one_push_pull(void)
+{
+    GstElement *mux = make_mux();
+    if (!mux)
+        return;
+    g_object_set(mux, "batch-size", 1, "width", 16, "height", 16, "batched-push-timeout", 33000,
+                 NULL);
+    GstPad *sink = gst_element_request_pad_simple(mux, "sink_0");
+    CHECK(sink != NULL, "request sink_0");
+    GstPad *msrc = gst_element_get_static_pad(mux, "src");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *push = make_push_pad();
+    GstPad *recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link into mux sink_0");
+    CHECK(gst_pad_link(msrc, recv) == GST_PAD_LINK_OK, "link mux src");
+    CHECK(gst_element_set_state(mux, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    GstCaps *caps = nv12_caps(16, 16);
+    CHECK(push_preamble(push, caps), "preamble");
+    GstBuffer *in = make_nv12_buffer(16, 16, 16);
+    CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "push buffer");
+    GstBuffer *out = wait_buf(ctx.q, 2000);
+    CHECK(out != NULL, "pulled batched buffer");
+    if (out) {
+        NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(out);
+        CHECK(bm != NULL, "NvDsBatchMeta attached");
+        if (bm) {
+            CHECK(bm->num_frames_in_batch == 1, "num_frames_in_batch == 1");
+            NvDsFrameMeta *fm = nvds_get_nth_frame_meta(bm->frame_meta_list, 0);
+            CHECK(fm != NULL, "frame meta");
+            if (fm) {
+                CHECK(fm->source_id == 0, "source-id from sink_0");
+                CHECK(fm->pad_index == 0, "pad_index from sink_0");
+                CHECK(fm->frame_num == 0, "frame-num starts at 0");
+            }
+        }
+        gst_buffer_unref(out);
+    }
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    if (sink)
+        gst_object_unref(sink);
+    if (msrc)
+        gst_object_unref(msrc);
+    teardown_pads(push, recv, mux);
+}
+
+static void test_timeout_partial_batch(void)
+{
+    GstElement *mux = make_mux();
+    if (!mux)
+        return;
+    /* batch-size=2, one buffer, timeout must flush the partial batch */
+    g_object_set(mux, "batch-size", 2, "width", 16, "height", 16, "batched-push-timeout", 5000,
+                 NULL);
+    GstPad *sink = gst_element_request_pad_simple(mux, "sink_0");
+    GstPad *msrc = gst_element_get_static_pad(mux, "src");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *push = make_push_pad();
+    GstPad *recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link sink_0");
+    CHECK(gst_pad_link(msrc, recv) == GST_PAD_LINK_OK, "link src");
+    CHECK(gst_element_set_state(mux, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    GstCaps *caps = nv12_caps(16, 16);
+    CHECK(push_preamble(push, caps), "preamble");
+    GstBuffer *in = make_nv12_buffer(16, 16, 80);
+    CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "push first of two");
+    GstBuffer *out = wait_buf(ctx.q, 2000);
+    CHECK(out != NULL, "timeout emitted partial batch");
+    if (out) {
+        NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(out);
+        CHECK(bm != NULL, "batch meta on timeout path");
+        if (bm)
+            CHECK(bm->num_frames_in_batch == 1, "partial batch has 1 frame");
+        gst_buffer_unref(out);
+    }
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    if (sink)
+        gst_object_unref(sink);
+    if (msrc)
+        gst_object_unref(msrc);
+    teardown_pads(push, recv, mux);
+}
+
+static void nvbuf_destroy_notify(gpointer p)
+{
+    NvBufSurfaceDestroy((NvBufSurface *)p);
+}
+
+static GstBuffer *make_nvds_batch_buffer(guint pad_index, guint source_id, gint frame_num)
+{
+    NvBufSurfaceCreateParams p;
+    memset(&p, 0, sizeof(p));
+    p.width = 16;
+    p.height = 16;
+    p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_SYSTEM;
+    NvBufSurface *surf = NULL;
+    if (NvBufSurfaceCreate(&surf, 1, &p) != 0)
+        return NULL;
+    surf->numFilled = 1;
+    GstBuffer *buf = gst_buffer_new_wrapped_full(0, surf, sizeof(NvBufSurface), 0,
+                                                 sizeof(NvBufSurface), surf, nvbuf_destroy_notify);
+    NvDsBatchMeta *bm = nvds_create_batch_meta(1);
+    NvDsFrameMeta *fm = nvds_acquire_frame_meta_from_pool(bm);
+    fm->pad_index = pad_index;
+    fm->source_id = source_id;
+    fm->frame_num = frame_num;
+    fm->batch_id = 0;
+    nvds_add_frame_meta_to_batch(bm, fm);
+    NvDsMeta *m = gst_buffer_add_nvds_meta(buf, bm, NULL, nvds_batch_meta_copy_func,
+                                           nvds_batch_meta_release_func);
+    if (m)
+        m->meta_type = NVDS_BATCH_GST_META;
+    GST_BUFFER_PTS(buf) = 0;
+    return buf;
+}
+
+static void test_demux_splits_batch(void)
+{
+    GstElement *demux = make_demux();
+    if (!demux)
+        return;
+    GstPad *dsink = gst_element_get_static_pad(demux, "sink");
+    GstPad *dsrc = gst_element_request_pad_simple(demux, "src_0");
+    CHECK(dsrc != NULL, "demux src_0");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *push = make_push_pad();
+    GstPad *recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, dsink) == GST_PAD_LINK_OK, "link demux sink");
+    CHECK(gst_pad_link(dsrc, recv) == GST_PAD_LINK_OK, "link demux src_0");
+    CHECK(gst_element_set_state(demux, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    GstCaps *caps = nv12_caps(16, 16);
+    CHECK(push_preamble(push, caps), "demux preamble");
+    GstBuffer *in = make_nvds_batch_buffer(0, 0, 7);
+    CHECK(in != NULL, "synthetic batch");
+    CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "push batch into demux");
+    GstBuffer *out = wait_buf(ctx.q, 2000);
+    CHECK(out != NULL, "demux emitted src_0");
+    if (out) {
+        NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(out);
+        CHECK(bm != NULL, "demux output has batch meta");
+        if (bm) {
+            CHECK(bm->num_frames_in_batch == 1, "demux single-frame batch");
+            NvDsFrameMeta *fm = nvds_get_nth_frame_meta(bm->frame_meta_list, 0);
+            CHECK(fm && fm->source_id == 0, "demux preserved source-id");
+            CHECK(fm && fm->frame_num == 7, "demux preserved frame-num");
+        }
+        gst_buffer_unref(out);
+    }
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    if (dsink)
+        gst_object_unref(dsink);
+    if (dsrc)
+        gst_object_unref(dsrc);
+    teardown_pads(push, recv, demux);
+}
+
+int main(int argc, char **argv)
+{
+    gst_init(&argc, &argv);
+    CHECK(gst_nvmultistream_register(NULL), "register nvstreammux+nvstreamdemux");
+    test_factory();
+    test_properties_exist();
+    test_property_defaults();
+    test_request_pads();
+    test_batch_size_one_push_pull();
+    test_timeout_partial_batch();
+    test_demux_splits_batch();
+    if (g_fail) {
+        fprintf(stderr, "%d checks failed\n", g_fail);
+        return 1;
+    }
+    printf("nvstreammux: all checks passed\n");
+    return 0;
+}

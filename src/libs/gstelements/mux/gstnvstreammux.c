@@ -1,0 +1,771 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * nvstreammux — contract-faithful v1 (CPU). Property names/defaults copied from
+ * gst-nvmultistream2/gstnvstreammux.cpp g_param_spec_* installs. Batching:
+ * emit when batch-size buffers have arrived OR batched-push-timeout µs after
+ * the first buffer of a batch. CUDA compose kernel is deferred (host blit).
+ */
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
+#include "gstnvstreammux.h"
+#include "gstnvstreamdemux.h"
+#include "mux_blit.h"
+
+#include "gstnvdsmeta.h"
+#include "nvbufsurface.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define MAX_NVBUFFERS 1024
+#define MAX_SURFACES 8
+#define DEFAULT_NUM_SURFACES 1
+#define DEFAULT_ATTACH_SYS_TIME_STAMP TRUE
+#define DEFAULT_NO_PIPELINE_EOS FALSE
+#define DEFAULT_FRAME_DURATION GST_CLOCK_TIME_NONE
+#define DEFAULT_BATCH_SIZE 0
+#define DEFAULT_BATCHED_PUSH_TIMEOUT 33000
+#define DEFAULT_WIDTH 1280
+#define DEFAULT_HEIGHT 720
+
+#define FORMATS "NV12, RGBA, I420"
+
+GST_DEBUG_CATEGORY_STATIC(gst_nvstreammux_debug);
+#define GST_CAT_DEFAULT gst_nvstreammux_debug
+
+enum {
+    PROP_0,
+    PROP_BATCH_SIZE,
+    PROP_BATCHED_PUSH_TIMEOUT,
+    PROP_NUM_SURFACES_PER_FRAME,
+    PROP_CONFIG_FILE_PATH,
+    PROP_ATTACH_SYS_TIME_STAMP,
+    PROP_MAX_LATENCY,
+    PROP_SYNC_INPUTS,
+    PROP_FRAME_NUM_RESET_ON_EOS,
+    PROP_FRAME_NUM_RESET_ON_STREAM_RESET,
+    PROP_FRAME_DURATION,
+    PROP_NO_PIPELINE_EOS,
+    PROP_WIDTH,
+    PROP_HEIGHT
+};
+
+typedef struct {
+    GstPad *pad;
+    guint index;
+    GstVideoInfo info;
+    gboolean have_info;
+    gint frame_num;
+    gboolean eos;
+} GstNvMuxPad;
+
+typedef struct {
+    GstBuffer *buf;
+    GstNvMuxPad *mpad;
+} GstNvMuxItem;
+
+struct _GstNvStreamMux {
+    GstElement parent;
+    GstPad *srcpad;
+    GMutex lock;
+    GCond cond;
+    GThread *loop_thread;
+    GQueue *pending;
+    GList *sinks;
+    gboolean stop;
+    gboolean flushing;
+    gboolean sent_stream_start;
+    gboolean sent_caps;
+    gboolean sent_segment;
+    gboolean all_eos_sent;
+    guint batch_size;
+    gint timeout_usec;
+    guint num_surfaces_per_frame;
+    gchar *config_file_path;
+    gboolean attach_sys_ts;
+    guint64 max_latency;
+    gboolean sync_inputs;
+    gboolean frame_num_reset_on_eos;
+    gboolean frame_num_reset_on_stream_reset;
+    GstClockTime frame_duration;
+    gboolean no_pipeline_eos;
+    guint width;
+    guint height;
+    GstVideoInfo out_info;
+    gint64 first_us;
+    GstFlowReturn last_flow;
+};
+
+G_DEFINE_TYPE(GstNvStreamMux, gst_nvstreammux, GST_TYPE_ELEMENT);
+
+static GstStaticPadTemplate sink_tmpl = GST_STATIC_PAD_TEMPLATE(
+    "sink_%u", GST_PAD_SINK, GST_PAD_REQUEST,
+    GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]; "
+                    "video/x-raw(memory:NVMM), format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]"));
+
+static GstStaticPadTemplate src_tmpl = GST_STATIC_PAD_TEMPLATE(
+    "src", GST_PAD_SRC, GST_PAD_ALWAYS,
+    GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]; "
+                    "video/x-raw(memory:NVMM), format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]"));
+
+static void nvbuf_gst_free(gpointer p)
+{
+    NvBufSurfaceDestroy((NvBufSurface *)p);
+}
+
+static void item_free(GstNvMuxItem *it)
+{
+    if (!it)
+        return;
+    if (it->buf)
+        gst_buffer_unref(it->buf);
+    g_free(it);
+}
+
+static void pending_clear(GstNvStreamMux *mux)
+{
+    while (mux->pending && !g_queue_is_empty(mux->pending))
+        item_free(g_queue_pop_head(mux->pending));
+}
+
+static GstNvMuxPad *pad_from_gst(GstPad *pad)
+{
+    return gst_pad_get_element_private(pad);
+}
+
+static guint64 now_ntp_ns(void)
+{
+    gint64 us = g_get_real_time();
+    if (us < 0)
+        return 0;
+    return (guint64)us * 1000;
+}
+
+static GstCaps *make_src_caps(GstNvStreamMux *mux, const GstVideoInfo *in)
+{
+    GstVideoFormat fmt = in->finfo ? in->finfo->format : GST_VIDEO_FORMAT_NV12;
+    gint w = mux->width ? (gint)mux->width : (gint)in->width;
+    gint h = mux->height ? (gint)mux->height : (gint)in->height;
+    gint fps_n = in->fps_n ? in->fps_n : 30;
+    gint fps_d = in->fps_d ? in->fps_d : 1;
+    const gchar *fs = gst_video_format_to_string(fmt);
+    if (!fs)
+        fs = "NV12";
+    GstCaps *caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, fs, "width",
+                                        G_TYPE_INT, w, "height", G_TYPE_INT, h, "framerate",
+                                        GST_TYPE_FRACTION, fps_n, fps_d, NULL);
+    gst_video_info_from_caps(&mux->out_info, caps);
+    return caps;
+}
+
+static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items)
+{
+    guint n = g_list_length(items);
+    if (n == 0)
+        return NULL;
+    GstNvMuxItem *first = items->data;
+    GstVideoFormat fmt = GST_VIDEO_FORMAT_NV12;
+    if (first->mpad->have_info && first->mpad->info.finfo)
+        fmt = first->mpad->info.finfo->format;
+    NvBufSurfaceColorFormat cfmt;
+    if (!gst_nv_mux_format_to_nvbuf(fmt, &cfmt))
+        cfmt = NVBUF_COLOR_FORMAT_NV12;
+    guint w = mux->width ? mux->width : (guint)first->mpad->info.width;
+    guint h = mux->height ? mux->height : (guint)first->mpad->info.height;
+    if (w == 0)
+        w = 16;
+    if (h == 0)
+        h = 16;
+    NvBufSurfaceCreateParams p;
+    memset(&p, 0, sizeof(p));
+    p.width = w;
+    p.height = h;
+    p.colorFormat = cfmt;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_SYSTEM;
+    NvBufSurface *surf = NULL;
+    if (NvBufSurfaceCreate(&surf, n, &p) != 0)
+        return NULL;
+    surf->numFilled = n;
+
+    NvDsBatchMeta *batch = nvds_create_batch_meta(n);
+    guint bi = 0;
+    GstClockTime pts = GST_CLOCK_TIME_NONE;
+    for (GList *l = items; l; l = l->next, bi++) {
+        GstNvMuxItem *it = l->data;
+        GstVideoFrame vf;
+        GstVideoInfo *vi = it->mpad->have_info ? &it->mpad->info : &mux->out_info;
+        if (gst_video_frame_map(&vf, vi, it->buf, GST_MAP_READ)) {
+            gst_nv_mux_blit_frame(&vf, surf, bi);
+            gst_video_frame_unmap(&vf);
+        }
+        NvDsFrameMeta *fm = nvds_acquire_frame_meta_from_pool(batch);
+        fm->pad_index = it->mpad->index;
+        fm->source_id = it->mpad->index;
+        fm->batch_id = bi;
+        fm->frame_num = it->mpad->frame_num++;
+        fm->buf_pts = GST_BUFFER_PTS(it->buf);
+        fm->ntp_timestamp = mux->attach_sys_ts ? now_ntp_ns() : 0;
+        fm->num_surfaces_per_frame = (gint)mux->num_surfaces_per_frame;
+        fm->source_frame_width = vi->width;
+        fm->source_frame_height = vi->height;
+        fm->pipeline_width = w;
+        fm->pipeline_height = h;
+        nvds_copy_gst_meta_to_frame_meta(it->buf, batch, fm);
+        nvds_add_frame_meta_to_batch(batch, fm);
+        if (!GST_CLOCK_TIME_IS_VALID(pts))
+            pts = GST_BUFFER_PTS(it->buf);
+    }
+
+    GstBuffer *out = gst_buffer_new_wrapped_full(0, surf, sizeof(NvBufSurface), 0,
+                                                 sizeof(NvBufSurface), surf, nvbuf_gst_free);
+    NvDsMeta *meta = gst_buffer_add_nvds_meta(out, batch, NULL, nvds_batch_meta_copy_func,
+                                              nvds_batch_meta_release_func);
+    if (meta) {
+        meta->meta_type = NVDS_BATCH_GST_META;
+        batch->base_meta.batch_meta = batch;
+        batch->base_meta.copy_func = nvds_batch_meta_copy_func;
+        batch->base_meta.release_func = nvds_batch_meta_release_func;
+    }
+    if (GST_CLOCK_TIME_IS_VALID(pts))
+        GST_BUFFER_PTS(out) = pts;
+    return out;
+}
+
+static GstFlowReturn push_batch_list(GstNvStreamMux *mux, GList *items)
+{
+    GstBuffer *out = form_batch(mux, items);
+    for (GList *l = items; l; l = l->next)
+        item_free(l->data);
+    g_list_free(items);
+    if (!out)
+        return GST_FLOW_ERROR;
+    return gst_pad_push(mux->srcpad, out);
+}
+
+static gpointer mux_loop(gpointer data)
+{
+    GstNvStreamMux *mux = data;
+    g_mutex_lock(&mux->lock);
+    while (!mux->stop) {
+        while (!mux->stop && !mux->flushing && g_queue_is_empty(mux->pending))
+            g_cond_wait(&mux->cond, &mux->lock);
+        if (mux->stop)
+            break;
+        if (mux->flushing) {
+            pending_clear(mux);
+            g_cond_wait(&mux->cond, &mux->lock);
+            continue;
+        }
+        if (mux->batch_size == 0) {
+            g_cond_wait(&mux->cond, &mux->lock);
+            continue;
+        }
+        while (!mux->stop && !mux->flushing && mux->pending->length > 0 &&
+               mux->pending->length < mux->batch_size) {
+            gint64 deadline = mux->first_us + (gint64)mux->timeout_usec;
+            if (!g_cond_wait_until(&mux->cond, &mux->lock, deadline))
+                break;
+        }
+        if (mux->stop)
+            break;
+        if (mux->flushing || g_queue_is_empty(mux->pending))
+            continue;
+        guint take = mux->pending->length;
+        if (mux->batch_size && take > mux->batch_size)
+            take = mux->batch_size;
+        GList *batch = NULL;
+        for (guint i = 0; i < take; i++)
+            batch = g_list_append(batch, g_queue_pop_head(mux->pending));
+        if (!g_queue_is_empty(mux->pending))
+            mux->first_us = g_get_monotonic_time();
+        g_mutex_unlock(&mux->lock);
+        GstFlowReturn flow = push_batch_list(mux, batch);
+        g_mutex_lock(&mux->lock);
+        mux->last_flow = flow;
+        if (flow != GST_FLOW_OK && flow != GST_FLOW_FLUSHING && flow != GST_FLOW_NOT_LINKED)
+            break;
+    }
+    g_mutex_unlock(&mux->lock);
+    return NULL;
+}
+
+static GstFlowReturn gst_nvstreammux_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
+{
+    GstNvStreamMux *mux = GST_NVSTREAMMUX(parent);
+    GstNvMuxPad *mpad = pad_from_gst(pad);
+    if (!mpad) {
+        gst_buffer_unref(buf);
+        return GST_FLOW_ERROR;
+    }
+    g_mutex_lock(&mux->lock);
+    if (mux->flushing || mux->stop) {
+        g_mutex_unlock(&mux->lock);
+        gst_buffer_unref(buf);
+        return GST_FLOW_FLUSHING;
+    }
+    GstNvMuxItem *it = g_new0(GstNvMuxItem, 1);
+    it->buf = buf;
+    it->mpad = mpad;
+    if (g_queue_is_empty(mux->pending))
+        mux->first_us = g_get_monotonic_time();
+    g_queue_push_tail(mux->pending, it);
+    g_cond_signal(&mux->cond);
+    g_mutex_unlock(&mux->lock);
+    return GST_FLOW_OK;
+}
+
+static gboolean gst_nvstreammux_sink_event(GstPad *pad, GstObject *parent, GstEvent *event)
+{
+    GstNvStreamMux *mux = GST_NVSTREAMMUX(parent);
+    GstNvMuxPad *mpad = pad_from_gst(pad);
+    switch (GST_EVENT_TYPE(event)) {
+        case GST_EVENT_STREAM_START:
+            if (!mux->sent_stream_start) {
+                mux->sent_stream_start = TRUE;
+                return gst_pad_push_event(mux->srcpad, event);
+            }
+            gst_event_unref(event);
+            return TRUE;
+        case GST_EVENT_CAPS: {
+            GstCaps *caps = NULL;
+            gst_event_parse_caps(event, &caps);
+            if (mpad && gst_video_info_from_caps(&mpad->info, caps))
+                mpad->have_info = TRUE;
+            if (mpad && mpad->have_info && !mux->sent_caps) {
+                GstCaps *out = make_src_caps(mux, &mpad->info);
+                gst_pad_set_caps(mux->srcpad, out);
+                gboolean ok = gst_pad_push_event(mux->srcpad, gst_event_new_caps(out));
+                gst_caps_unref(out);
+                mux->sent_caps = TRUE;
+                gst_event_unref(event);
+                return ok;
+            }
+            gst_event_unref(event);
+            return TRUE;
+        }
+        case GST_EVENT_SEGMENT:
+            if (!mux->sent_segment) {
+                mux->sent_segment = TRUE;
+                return gst_pad_push_event(mux->srcpad, event);
+            }
+            gst_event_unref(event);
+            return TRUE;
+        case GST_EVENT_EOS:
+            if (mpad) {
+                mpad->eos = TRUE;
+                if (mux->frame_num_reset_on_eos)
+                    mpad->frame_num = 0;
+            }
+            {
+                gboolean all = mux->sinks != NULL;
+                for (GList *l = mux->sinks; l; l = l->next) {
+                    GstNvMuxPad *p = l->data;
+                    if (!p->eos)
+                        all = FALSE;
+                }
+                gst_event_unref(event);
+                if (all && !mux->no_pipeline_eos && !mux->all_eos_sent) {
+                    mux->all_eos_sent = TRUE;
+                    g_mutex_lock(&mux->lock);
+                    g_cond_signal(&mux->cond);
+                    g_mutex_unlock(&mux->lock);
+                    /* remaining pending is flushed by timeout/full; then EOS */
+                    return gst_pad_push_event(mux->srcpad, gst_event_new_eos());
+                }
+            }
+            return TRUE;
+        case GST_EVENT_FLUSH_START:
+            g_mutex_lock(&mux->lock);
+            mux->flushing = TRUE;
+            g_cond_broadcast(&mux->cond);
+            g_mutex_unlock(&mux->lock);
+            return gst_pad_push_event(mux->srcpad, event);
+        case GST_EVENT_FLUSH_STOP:
+            g_mutex_lock(&mux->lock);
+            pending_clear(mux);
+            mux->flushing = FALSE;
+            mux->sent_segment = FALSE;
+            g_cond_broadcast(&mux->cond);
+            g_mutex_unlock(&mux->lock);
+            return gst_pad_push_event(mux->srcpad, event);
+        default:
+            return gst_pad_event_default(pad, parent, event);
+    }
+}
+
+static GstPad *gst_nvstreammux_request_new_pad(GstElement *element, GstPadTemplate *templ,
+                                               const gchar *name, const GstCaps *caps)
+{
+    GstNvStreamMux *mux = GST_NVSTREAMMUX(element);
+    guint index = 0;
+    (void)caps;
+    if (name) {
+        if (sscanf(name, "sink_%u", &index) != 1) {
+            GST_ERROR_OBJECT(element, "Pad should be named 'sink_%%u'");
+            return NULL;
+        }
+    }
+    else {
+        for (GList *l = mux->sinks; l; l = l->next) {
+            GstNvMuxPad *p = l->data;
+            if (p->index >= index)
+                index = p->index + 1;
+        }
+    }
+    for (GList *l = mux->sinks; l; l = l->next) {
+        GstNvMuxPad *p = l->data;
+        if (p->index == index) {
+            GST_ERROR_OBJECT(element, "sink_%u already requested", index);
+            return NULL;
+        }
+    }
+    gchar *pname = g_strdup_printf("sink_%u", index);
+    GstPad *pad = gst_pad_new_from_template(templ, pname);
+    g_free(pname);
+    GstNvMuxPad *mpad = g_new0(GstNvMuxPad, 1);
+    mpad->pad = pad;
+    mpad->index = index;
+    gst_video_info_init(&mpad->info);
+    gst_pad_set_element_private(pad, mpad);
+    gst_pad_set_chain_function(pad, GST_DEBUG_FUNCPTR(gst_nvstreammux_chain));
+    gst_pad_set_event_function(pad, GST_DEBUG_FUNCPTR(gst_nvstreammux_sink_event));
+    gst_pad_set_active(pad, TRUE);
+    mux->sinks = g_list_append(mux->sinks, mpad);
+    gst_element_add_pad(element, pad);
+    return pad;
+}
+
+static void gst_nvstreammux_release_pad(GstElement *element, GstPad *pad)
+{
+    GstNvStreamMux *mux = GST_NVSTREAMMUX(element);
+    GstNvMuxPad *mpad = pad_from_gst(pad);
+    g_mutex_lock(&mux->lock);
+    if (mpad) {
+        GList *keep = NULL;
+        while (!g_queue_is_empty(mux->pending)) {
+            GstNvMuxItem *it = g_queue_pop_head(mux->pending);
+            if (it->mpad == mpad)
+                item_free(it);
+            else
+                keep = g_list_append(keep, it);
+        }
+        for (GList *l = keep; l; l = l->next)
+            g_queue_push_tail(mux->pending, l->data);
+        g_list_free(keep);
+        mux->sinks = g_list_remove(mux->sinks, mpad);
+        g_free(mpad);
+    }
+    g_mutex_unlock(&mux->lock);
+    gst_pad_set_active(pad, FALSE);
+    gst_element_remove_pad(element, pad);
+}
+
+static GstStateChangeReturn gst_nvstreammux_change_state(GstElement *element, GstStateChange trans)
+{
+    GstNvStreamMux *mux = GST_NVSTREAMMUX(element);
+    GstStateChangeReturn ret;
+    if (trans == GST_STATE_CHANGE_PLAYING_TO_PAUSED) {
+        g_mutex_lock(&mux->lock);
+        mux->stop = TRUE;
+        g_cond_broadcast(&mux->cond);
+        g_mutex_unlock(&mux->lock);
+        if (mux->loop_thread) {
+            g_thread_join(mux->loop_thread);
+            mux->loop_thread = NULL;
+        }
+    }
+    ret = GST_ELEMENT_CLASS(gst_nvstreammux_parent_class)->change_state(element, trans);
+    if (ret == GST_STATE_CHANGE_FAILURE)
+        return ret;
+    if (trans == GST_STATE_CHANGE_PAUSED_TO_PLAYING) {
+        g_mutex_lock(&mux->lock);
+        mux->stop = FALSE;
+        mux->flushing = FALSE;
+        mux->all_eos_sent = FALSE;
+        mux->last_flow = GST_FLOW_OK;
+        g_mutex_unlock(&mux->lock);
+        mux->loop_thread = g_thread_new("nvstreammux", mux_loop, mux);
+    }
+    if (trans == GST_STATE_CHANGE_PAUSED_TO_READY) {
+        g_mutex_lock(&mux->lock);
+        pending_clear(mux);
+        mux->sent_stream_start = FALSE;
+        mux->sent_caps = FALSE;
+        mux->sent_segment = FALSE;
+        g_mutex_unlock(&mux->lock);
+    }
+    return ret;
+}
+
+static void gst_nvstreammux_set_property(GObject *obj, guint prop_id, const GValue *value,
+                                         GParamSpec *pspec)
+{
+    GstNvStreamMux *mux = GST_NVSTREAMMUX(obj);
+    switch (prop_id) {
+        case PROP_BATCH_SIZE:
+            mux->batch_size = g_value_get_uint(value);
+            break;
+        case PROP_BATCHED_PUSH_TIMEOUT:
+            mux->timeout_usec = g_value_get_int(value);
+            break;
+        case PROP_NUM_SURFACES_PER_FRAME:
+            mux->num_surfaces_per_frame = g_value_get_uint(value);
+            break;
+        case PROP_CONFIG_FILE_PATH:
+            g_free(mux->config_file_path);
+            mux->config_file_path = g_value_dup_string(value);
+            break;
+        case PROP_ATTACH_SYS_TIME_STAMP:
+            mux->attach_sys_ts = g_value_get_boolean(value);
+            break;
+        case PROP_MAX_LATENCY:
+            mux->max_latency = g_value_get_uint64(value);
+            break;
+        case PROP_SYNC_INPUTS:
+            mux->sync_inputs = g_value_get_boolean(value);
+            break;
+        case PROP_FRAME_NUM_RESET_ON_EOS:
+            mux->frame_num_reset_on_eos = g_value_get_boolean(value);
+            break;
+        case PROP_FRAME_NUM_RESET_ON_STREAM_RESET:
+            mux->frame_num_reset_on_stream_reset = g_value_get_boolean(value);
+            break;
+        case PROP_FRAME_DURATION: {
+            guint64 ms = g_value_get_uint64(value);
+            mux->frame_duration =
+                (ms == GST_CLOCK_TIME_NONE) ? GST_CLOCK_TIME_NONE : (GstClockTime)ms * GST_MSECOND;
+            break;
+        }
+        case PROP_NO_PIPELINE_EOS:
+            mux->no_pipeline_eos = g_value_get_boolean(value);
+            break;
+        case PROP_WIDTH:
+            mux->width = g_value_get_uint(value);
+            break;
+        case PROP_HEIGHT:
+            mux->height = g_value_get_uint(value);
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
+    }
+}
+
+static void gst_nvstreammux_get_property(GObject *obj, guint prop_id, GValue *value,
+                                         GParamSpec *pspec)
+{
+    GstNvStreamMux *mux = GST_NVSTREAMMUX(obj);
+    switch (prop_id) {
+        case PROP_BATCH_SIZE:
+            g_value_set_uint(value, mux->batch_size);
+            break;
+        case PROP_BATCHED_PUSH_TIMEOUT:
+            g_value_set_int(value, mux->timeout_usec);
+            break;
+        case PROP_NUM_SURFACES_PER_FRAME:
+            g_value_set_uint(value, mux->num_surfaces_per_frame);
+            break;
+        case PROP_CONFIG_FILE_PATH:
+            g_value_set_string(value, mux->config_file_path);
+            break;
+        case PROP_ATTACH_SYS_TIME_STAMP:
+            g_value_set_boolean(value, mux->attach_sys_ts);
+            break;
+        case PROP_MAX_LATENCY:
+            g_value_set_uint64(value, mux->max_latency);
+            break;
+        case PROP_SYNC_INPUTS:
+            g_value_set_boolean(value, mux->sync_inputs);
+            break;
+        case PROP_FRAME_NUM_RESET_ON_EOS:
+            g_value_set_boolean(value, mux->frame_num_reset_on_eos);
+            break;
+        case PROP_FRAME_NUM_RESET_ON_STREAM_RESET:
+            g_value_set_boolean(value, mux->frame_num_reset_on_stream_reset);
+            break;
+        case PROP_FRAME_DURATION:
+            if (mux->frame_duration == GST_CLOCK_TIME_NONE)
+                g_value_set_uint64(value, GST_CLOCK_TIME_NONE);
+            else
+                g_value_set_uint64(value, mux->frame_duration / GST_MSECOND);
+            break;
+        case PROP_NO_PIPELINE_EOS:
+            g_value_set_boolean(value, mux->no_pipeline_eos);
+            break;
+        case PROP_WIDTH:
+            g_value_set_uint(value, mux->width);
+            break;
+        case PROP_HEIGHT:
+            g_value_set_uint(value, mux->height);
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
+    }
+}
+
+static void gst_nvstreammux_finalize(GObject *obj)
+{
+    GstNvStreamMux *mux = GST_NVSTREAMMUX(obj);
+    if (mux->loop_thread) {
+        g_mutex_lock(&mux->lock);
+        mux->stop = TRUE;
+        g_cond_broadcast(&mux->cond);
+        g_mutex_unlock(&mux->lock);
+        g_thread_join(mux->loop_thread);
+        mux->loop_thread = NULL;
+    }
+    pending_clear(mux);
+    if (mux->pending)
+        g_queue_free(mux->pending);
+    for (GList *l = mux->sinks; l; l = l->next)
+        g_free(l->data);
+    g_list_free(mux->sinks);
+    g_free(mux->config_file_path);
+    g_mutex_clear(&mux->lock);
+    g_cond_clear(&mux->cond);
+    G_OBJECT_CLASS(gst_nvstreammux_parent_class)->finalize(obj);
+}
+
+static void gst_nvstreammux_class_init(GstNvStreamMuxClass *klass)
+{
+    GObjectClass *gobject_class = G_OBJECT_CLASS(klass);
+    GstElementClass *element_class = GST_ELEMENT_CLASS(klass);
+
+    GST_DEBUG_CATEGORY_INIT(gst_nvstreammux_debug, "nvstreammux", 0, "nvstreammux");
+
+    gobject_class->set_property = gst_nvstreammux_set_property;
+    gobject_class->get_property = gst_nvstreammux_get_property;
+    gobject_class->finalize = gst_nvstreammux_finalize;
+
+    g_object_class_install_property(gobject_class, PROP_BATCH_SIZE,
+                                    g_param_spec_uint("batch-size", "Batch Size",
+                                                      "Maximum number of buffers in a batch", 0,
+                                                      MAX_NVBUFFERS, DEFAULT_BATCH_SIZE,
+                                                      G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_BATCHED_PUSH_TIMEOUT,
+        g_param_spec_int("batched-push-timeout", "Batched Push Timeout",
+                         "Timeout in microseconds to wait for batch formation i.e minimum FPS\n"
+                         "\t\t\tto push the batch even if the complete batch is not formed.\n"
+                         "\t\t\tSet to 33ms (33fps) by default",
+                         1, G_MAXINT, DEFAULT_BATCHED_PUSH_TIMEOUT,
+                         G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_NUM_SURFACES_PER_FRAME,
+        g_param_spec_uint("num-surfaces-per-frame", "Num Surfaces Per Frame",
+                          "Number of Surfaces in a frame", 0, MAX_SURFACES, DEFAULT_NUM_SURFACES,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_CONFIG_FILE_PATH,
+        g_param_spec_string("config-file-path", "Config File Path",
+                            "Path to the configuration file for this instance of nvmultistream",
+                            "NULL",
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | GST_PARAM_MUTABLE_READY));
+    g_object_class_install_property(
+        gobject_class, PROP_ATTACH_SYS_TIME_STAMP,
+        g_param_spec_boolean(
+            "attach-sys-ts", "Set system timestamp as ntp timestamp",
+            "If set to TRUE, system timestamp will be attached as ntp timestamp.\n"
+            "\t\t\tIf set to FALSE, ntp timestamp from rtspsrc, if available, will be attached.",
+            DEFAULT_ATTACH_SYS_TIME_STAMP, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_MAX_LATENCY,
+        g_param_spec_uint64("max-latency", "maximum lantency",
+                            "Additional latency in live mode to allow upstream to take longer to "
+                            "produce buffers for the current position (in nanoseconds)",
+                            0, G_MAXUINT64, 0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_SYNC_INPUTS,
+        g_param_spec_boolean("sync-inputs", "Synchronize Inputs",
+                             "Boolean property to force sychronization of input frames.", FALSE,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_FRAME_NUM_RESET_ON_EOS,
+        g_param_spec_boolean("frame-num-reset-on-eos", "Frame Number Reset on EOS",
+                             "Reset frame numbers to 0 for a source from which EOS is received. "
+                             "(For debugging purpose only)",
+                             FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_FRAME_NUM_RESET_ON_STREAM_RESET,
+        g_param_spec_boolean(
+            "frame-num-reset-on-stream-reset", "Frame Number Reset on stream reset",
+            "Reset frame numbers to 0 for a source which needs to be reset. (For debugging "
+            "purpose only)\n"
+            "Needs to be paired with tracking-id-reset-mode=1 in the tracker config.",
+            FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_FRAME_DURATION,
+        g_param_spec_uint64(
+            "frame-duration", "Frame duration",
+            "Duration of input frames in milliseconds for use in NTP timestamp correction based "
+            "on frame rate.\n"
+            "\t\t\tIf set to 0, frame duration is inferred automatically from PTS values.\n"
+            "\t\t\tIf set to -1, disables frame rate based NTP timestamp correction (default).",
+            0, G_MAXUINT64, DEFAULT_FRAME_DURATION, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_NO_PIPELINE_EOS,
+        g_param_spec_boolean("drop-pipeline-eos", "No Pipeline EOS",
+                             "Boolean property so that EOS is not propagated downstream when all "
+                             "sink pads are at EOS. (Experimental)",
+                             DEFAULT_NO_PIPELINE_EOS, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    /* Classic-era / Savant width+height: fields exist on the fork muxer with
+     * these defaults but are not installed as GObject props in nvmultistream2. */
+    g_object_class_install_property(
+        gobject_class, PROP_WIDTH,
+        g_param_spec_uint("width", "Width", "Width of batched output frames", 0, G_MAXUINT,
+                          DEFAULT_WIDTH, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_HEIGHT,
+        g_param_spec_uint("height", "Height", "Height of batched output frames", 0, G_MAXUINT,
+                          DEFAULT_HEIGHT, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+
+    gst_element_class_set_static_metadata(element_class, "Stream multiplexer", "Generic",
+                                          "N-to-1 pipe stream multiplexing",
+                                          "mainstream contributors");
+    gst_element_class_add_static_pad_template(element_class, &sink_tmpl);
+    gst_element_class_add_static_pad_template(element_class, &src_tmpl);
+    element_class->request_new_pad = GST_DEBUG_FUNCPTR(gst_nvstreammux_request_new_pad);
+    element_class->release_pad = GST_DEBUG_FUNCPTR(gst_nvstreammux_release_pad);
+    element_class->change_state = GST_DEBUG_FUNCPTR(gst_nvstreammux_change_state);
+}
+
+static void gst_nvstreammux_init(GstNvStreamMux *mux)
+{
+    g_mutex_init(&mux->lock);
+    g_cond_init(&mux->cond);
+    mux->pending = g_queue_new();
+    mux->batch_size = DEFAULT_BATCH_SIZE;
+    mux->timeout_usec = DEFAULT_BATCHED_PUSH_TIMEOUT;
+    mux->num_surfaces_per_frame = DEFAULT_NUM_SURFACES;
+    mux->attach_sys_ts = DEFAULT_ATTACH_SYS_TIME_STAMP;
+    mux->frame_duration = DEFAULT_FRAME_DURATION;
+    mux->no_pipeline_eos = DEFAULT_NO_PIPELINE_EOS;
+    mux->width = DEFAULT_WIDTH;
+    mux->height = DEFAULT_HEIGHT;
+    mux->last_flow = GST_FLOW_OK;
+    gst_video_info_init(&mux->out_info);
+    mux->srcpad = gst_pad_new_from_static_template(&src_tmpl, "src");
+    gst_pad_use_fixed_caps(mux->srcpad);
+    gst_element_add_pad(GST_ELEMENT(mux), mux->srcpad);
+}
+
+gboolean gst_nvstreammux_register(GstPlugin *plugin)
+{
+    return gst_element_register(plugin, "nvstreammux", GST_RANK_PRIMARY, GST_TYPE_NVSTREAMMUX);
+}
+
+gboolean gst_nvmultistream_register(GstPlugin *plugin)
+{
+    return gst_nvstreammux_register(plugin) && gst_nvstreamdemux_register(plugin);
+}
