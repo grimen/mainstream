@@ -1,0 +1,6 @@
+add_executable(test_bytetrack test_bytetrack.cpp)
+target_include_directories(test_bytetrack PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes)
+target_link_libraries(test_bytetrack PRIVATE nvmot_bytetrack)
+set_target_properties(test_bytetrack PROPERTIES CXX_STANDARD 17)
+target_compile_options(test_bytetrack PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvmot_bytetrack COMMAND test_bytetrack)

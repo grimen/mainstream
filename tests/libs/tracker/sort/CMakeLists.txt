@@ -1,0 +1,6 @@
+add_executable(test_sort test_sort.cpp)
+target_include_directories(test_sort PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes)
+target_link_libraries(test_sort PRIVATE nvmot_sort)
+set_target_properties(test_sort PROPERTIES CXX_STANDARD 17)
+target_compile_options(test_sort PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvmot_sort COMMAND test_sort)

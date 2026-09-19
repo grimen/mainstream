@@ -20,3 +20,12 @@
 4. **DeepSORT/BoT-SORT (Phase 4+):** papers only; ReID features via our own provider path.
 
 Provenance file required in each tracker packet: every algorithmic element → source (paper §, equation) or (MIT repo file). No GPL/AGPL file may appear in `git log --follow` of tracker sources — CI grep guard mirrors `check-link-edges` pattern (add `check-license-edges.py` when A11 starts).
+
+## A11 implementation provenance (2026-09-19)
+
+| Element | Source | Notes |
+|---|---|---|
+| Kalman 8-state `[cx,cy,w,h,vx,vy,vw,vh]` | SORT paper §3 (constant-velocity); width/height tracked directly instead of scale/aspect | documented divergence |
+| Hungarian on IOU cost `1-iou` | textbook Kuhn–Munkres; SORT paper assignment | no GPL SORT repo |
+| ByteTrack two-stage high/low thresh | ByteTrack paper §3.1; MIT-clean conceptually | no YOLOX/ByteTrack source copied |
+| ReID | not implemented | reserved no-op |
