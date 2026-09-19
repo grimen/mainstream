@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+#ifndef NVINFER_CFG_H
+#define NVINFER_CFG_H
+
+#include <glib.h>
+
+G_BEGIN_DECLS
+
+#define NVINFER_CFG_PATH_MAX 4096
+#define NVINFER_CFG_MAX_LABELS 1024
+#define NVINFER_CFG_MAX_OFFSETS 4
+
+typedef struct NvInferCfg {
+    gchar onnx_file[NVINFER_CFG_PATH_MAX];
+    gchar engine_file[NVINFER_CFG_PATH_MAX];
+    gchar label_path[NVINFER_CFG_PATH_MAX];
+    guint batch_size;
+    guint unique_id;
+    guint gpu_id;
+    guint interval;
+    guint network_mode; /* 0 FP32, 1 INT8, 2 FP16 */
+    guint network_type; /* 0 Detector … 100 Other */
+    guint num_classes;
+    guint cluster_mode; /* 2 NMS, 4 none */
+    guint process_mode; /* 1 primary, 2 secondary */
+    gfloat net_scale;
+    gfloat offsets[NVINFER_CFG_MAX_OFFSETS];
+    guint n_offsets;
+    guint color_format; /* 0 RGB, 1 BGR, 2 GRAY */
+    gint infer_c;
+    gint infer_h;
+    gint infer_w;
+    guint network_input_order; /* 0 NCHW, 1 NHWC */
+    gboolean maintain_aspect;
+    gboolean symmetric_padding;
+    gboolean output_tensor_meta;
+    gboolean output_instance_mask;
+    gfloat precluster;
+    gfloat nms_iou;
+    gint topk;
+    gchar **labels;
+    guint n_labels;
+} NvInferCfg;
+
+void nvinfer_cfg_init(NvInferCfg *cfg);
+void nvinfer_cfg_clear(NvInferCfg *cfg);
+/* Parse a DS nvinfer INI. Unknown keys warn and continue (fork behavior).
+ * Only keys from nvinfer-config-keys.txt are accepted; none are invented. */
+gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err);
+
+G_END_DECLS
+#endif

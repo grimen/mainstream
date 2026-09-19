@@ -1,0 +1,294 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * Contract tests for nvinfer (packet nvinfer, Refs #55).
+ *
+ * Derived from the DS 9.1 gst-nvinfer GObject table (open gstnvinfer.cpp)
+ * and nvinfer-config-keys.txt BEFORE implementation.
+ *
+ * CPU CI has no libmigraphx_c: property/caps/dummy passthrough must pass.
+ * MGX compile/run lives in test_nvinfer_functional (SKIP when library missing).
+ */
+#include <gst/gst.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "gstnvinfer.h"
+
+static int g_fail;
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, (msg));                        \
+            g_fail++;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+static GstElement *make_inf(void)
+{
+    GstElement *e = gst_element_factory_make("nvinfer", NULL);
+    CHECK(e != NULL, "nvinfer");
+    return e;
+}
+
+/* DS 9.1 GObject properties (open gstnvinfer.cpp). */
+static const char *k_md_props[] = {
+    "unique-id",
+    "process-mode",
+    "config-file-path",
+    "infer-on-gie-id",
+    "infer-on-class-ids",
+    "filter-out-class-ids",
+    "model-engine-file",
+    "batch-size",
+    "interval",
+    "gpu-id",
+    "raw-output-file-write",
+    "raw-output-generated-callback",
+    "raw-output-generated-userdata",
+    "output-tensor-meta",
+    "output-instance-mask",
+    "input-tensor-meta",
+    "clip-object-outside-roi",
+    "crop-objects-to-roi-boundary",
+    "strongly-typed",
+    "dynamic-properties",
+};
+
+static void test_factory_name(void)
+{
+    GstElement *e = make_inf();
+    if (e)
+        gst_object_unref(e);
+}
+
+static void test_md_property_names_present(void)
+{
+    GstElement *e = make_inf();
+    if (!e)
+        return;
+    GObjectClass *klass = G_OBJECT_GET_CLASS(e);
+    for (size_t i = 0; i < G_N_ELEMENTS(k_md_props); i++) {
+        GParamSpec *ps = g_object_class_find_property(klass, k_md_props[i]);
+        CHECK(ps != NULL, k_md_props[i]);
+    }
+    CHECK(g_object_class_find_property(klass, "onnx-backend") == NULL, "no invented GObject key");
+    gst_object_unref(e);
+}
+
+static void test_property_defaults(void)
+{
+    GstElement *e = make_inf();
+    if (!e)
+        return;
+    guint uid = 0, batch = 0, interval = 99, gpu = 99;
+    gint gie = 0;
+    gboolean clip = FALSE, crop = TRUE, otm = TRUE, oim = TRUE, itm = TRUE, raw = TRUE, st = TRUE;
+    gint pmode = 0;
+    gchar *cfg = (gchar *)"x", *eng = (gchar *)"x", *dyn = (gchar *)"x";
+    g_object_get(e, "unique-id", &uid, "batch-size", &batch, "interval", &interval, "gpu-id", &gpu,
+                 "infer-on-gie-id", &gie, "process-mode", &pmode, "clip-object-outside-roi", &clip,
+                 "crop-objects-to-roi-boundary", &crop, "output-tensor-meta", &otm,
+                 "output-instance-mask", &oim, "input-tensor-meta", &itm, "raw-output-file-write",
+                 &raw, "strongly-typed", &st, "config-file-path", &cfg, "model-engine-file", &eng,
+                 "dynamic-properties", &dyn, NULL);
+    CHECK(uid == 15, "unique-id default 15");
+    CHECK(batch == 1, "batch-size default 1");
+    CHECK(interval == 0, "interval default 0");
+    CHECK(gpu == 0, "gpu-id default 0");
+    CHECK(gie == -1, "infer-on-gie-id default -1");
+    CHECK(pmode == 1, "process-mode default primary");
+    CHECK(clip == TRUE, "clip-object-outside-roi default true");
+    CHECK(crop == FALSE, "crop-objects-to-roi-boundary default false");
+    CHECK(otm == FALSE, "output-tensor-meta default false");
+    CHECK(oim == FALSE, "output-instance-mask default false");
+    CHECK(itm == FALSE, "input-tensor-meta default false");
+    CHECK(raw == FALSE, "raw-output-file-write default false");
+    CHECK(st == FALSE, "strongly-typed default false");
+    CHECK(cfg && cfg[0] == 0, "config-file-path default empty");
+    g_free(cfg);
+    g_free(eng);
+    g_free(dyn);
+    gst_object_unref(e);
+}
+
+static void test_property_roundtrip(void)
+{
+    GstElement *e = make_inf();
+    if (!e)
+        return;
+    guint uid = 0, batch = 0, gpu = 0, interval = 0;
+    gint pmode = 0, gie = 0;
+    gboolean otm = FALSE;
+    gchar *ids = NULL;
+    g_object_set(e, "unique-id", 7, "batch-size", 4, "gpu-id", 1, "interval", 2, "process-mode", 2,
+                 "infer-on-gie-id", 3, "output-tensor-meta", TRUE, "infer-on-class-ids", "0:2:3",
+                 NULL);
+    g_object_get(e, "unique-id", &uid, "batch-size", &batch, "gpu-id", &gpu, "interval", &interval,
+                 "process-mode", &pmode, "infer-on-gie-id", &gie, "output-tensor-meta", &otm,
+                 "infer-on-class-ids", &ids, NULL);
+    CHECK(uid == 7, "unique-id roundtrip");
+    CHECK(batch == 4, "batch-size roundtrip");
+    CHECK(gpu == 1, "gpu-id roundtrip");
+    CHECK(interval == 2, "interval roundtrip");
+    CHECK(pmode == 2, "process-mode secondary");
+    CHECK(gie == 3, "infer-on-gie-id roundtrip");
+    CHECK(otm == TRUE, "output-tensor-meta roundtrip");
+    CHECK(ids && strcmp(ids, "0:2:3") == 0, "infer-on-class-ids roundtrip");
+    g_free(ids);
+    gst_object_unref(e);
+}
+
+static void test_caps_templates(void)
+{
+    GstElement *e = make_inf();
+    if (!e)
+        return;
+    GstPad *sink = gst_element_get_static_pad(e, "sink");
+    GstPad *src = gst_element_get_static_pad(e, "src");
+    CHECK(sink && src, "pads");
+    GstCaps *sc = gst_pad_query_caps(sink, NULL);
+    gchar *s = gst_caps_to_string(sc);
+    CHECK(s && strstr(s, "NV12"), "sink NV12");
+    CHECK(s && strstr(s, "RGBA"), "sink RGBA");
+    g_free(s);
+    gst_caps_unref(sc);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_object_unref(e);
+}
+
+static void test_config_known_keys(void)
+{
+    char dir[] = "/tmp/nvinfer-cfg-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp");
+    char path[256];
+    snprintf(path, sizeof path, "%s/pgie.txt", dir);
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL, "write cfg");
+    if (!f)
+        return;
+    fprintf(f,
+            "[property]\n"
+            "gpu-id=0\n"
+            "onnx-file=missing.onnx\n"
+            "batch-size=4\n"
+            "network-mode=2\n"
+            "num-detected-classes=80\n"
+            "interval=1\n"
+            "gie-unique-id=1\n"
+            "network-type=0\n"
+            "cluster-mode=2\n"
+            "net-scale-factor=0.00392156862745098\n"
+            "infer-dims=3;640;640\n"
+            "this-key-is-not-in-the-list=1\n"
+            "\n"
+            "[class-attrs-all]\n"
+            "pre-cluster-threshold=0.25\n"
+            "topk=20\n"
+            "nms-iou-threshold=0.45\n");
+    fclose(f);
+
+    GstElement *e = make_inf();
+    if (!e)
+        return;
+    g_object_set(e, "config-file-path", path, NULL);
+    guint uid = 0, batch = 0, interval = 0;
+    gchar *got = NULL;
+    g_object_get(e, "unique-id", &uid, "batch-size", &batch, "interval", &interval,
+                 "config-file-path", &got, NULL);
+    CHECK(uid == 1, "gie-unique-id from config");
+    CHECK(batch == 4, "batch-size from config");
+    CHECK(interval == 1, "interval from config");
+    CHECK(got && strstr(got, "pgie.txt"), "config-file-path stored");
+    g_free(got);
+    gst_object_unref(e);
+}
+
+static void wait_eos(GstElement *pipe, const char *tag, GstClockTime to)
+{
+    GstBus *bus = gst_element_get_bus(pipe);
+    GstStateChangeReturn sr = gst_element_set_state(pipe, GST_STATE_PLAYING);
+    CHECK(sr != GST_STATE_CHANGE_FAILURE, tag);
+    GstMessage *msg =
+        gst_bus_timed_pop_filtered(bus, to, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+    CHECK(msg != NULL, tag);
+    if (msg) {
+        if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+            GError *e = NULL;
+            gchar *dbg = NULL;
+            gst_message_parse_error(msg, &e, &dbg);
+            fprintf(stderr, "%s error: %s (%s)\n", tag, e ? e->message : "?", dbg ? dbg : "");
+            g_clear_error(&e);
+            g_free(dbg);
+            CHECK(0, tag);
+        } else {
+            CHECK(GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, tag);
+        }
+        gst_message_unref(msg);
+    }
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+}
+
+static void test_dummy_passthrough(void)
+{
+    GError *err = NULL;
+    GstElement *pipe = gst_parse_launch(
+        "videotestsrc num-buffers=4 pattern=ball ! "
+        "video/x-raw,format=NV12,width=160,height=120,framerate=30/1 ! "
+        "nvinfer name=pgie ! fakesink sync=false",
+        &err);
+    CHECK(pipe != NULL, "parse dummy nvinfer");
+    if (!pipe) {
+        fprintf(stderr, "parse: %s\n", err ? err->message : "?");
+        g_clear_error(&err);
+        return;
+    }
+    wait_eos(pipe, "dummy nvinfer EOS", 15 * GST_SECOND);
+    gst_object_unref(pipe);
+}
+
+static int needed_has(const char *ldd, const char *lib)
+{
+    return ldd && strstr(ldd, lib) != NULL;
+}
+
+static void test_no_closed_link_edges(const char *self)
+{
+    char cmd[512];
+    snprintf(cmd, sizeof cmd, "ldd %s 2>/dev/null", self);
+    FILE *p = popen(cmd, "r");
+    CHECK(p != NULL, "ldd");
+    if (!p)
+        return;
+    char buf[8192];
+    size_t n = fread(buf, 1, sizeof buf - 1, p);
+    buf[n] = 0;
+    pclose(p);
+    CHECK(!needed_has(buf, "libnvinfer.so"), "no libnvinfer");
+    CHECK(!needed_has(buf, "libnvinfer_plugin"), "no libnvinfer_plugin");
+    CHECK(!needed_has(buf, "libnvdsgst_inferbase"), "no libnvdsgst_inferbase");
+    CHECK(!needed_has(buf, "libmigraphx_c"), "no linked libmigraphx_c (dlopen only)");
+}
+
+int main(int argc, char **argv)
+{
+    gst_init(&argc, &argv);
+    CHECK(gst_nvinfer_register(NULL), "register");
+    test_factory_name();
+    test_md_property_names_present();
+    test_property_defaults();
+    test_property_roundtrip();
+    test_caps_templates();
+    test_config_known_keys();
+    test_dummy_passthrough();
+    test_no_closed_link_edges(argv[0]);
+    if (g_fail) {
+        fprintf(stderr, "%d checks failed\n", g_fail);
+        return 1;
+    }
+    printf("nvinfer: all checks passed\n");
+    return 0;
+}

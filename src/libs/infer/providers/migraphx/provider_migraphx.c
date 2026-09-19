@@ -166,6 +166,10 @@ static int bind_raw(void)
         void **slot = (void **)((char *)&g_raw + k_symtab[i].off);
         *slot = dlsym(h, k_symtab[i].name);
         if (!*slot) {
+            /* ROCm 7.2.4 libmigraphx_c has no compile_mode setter; develop
+             * migraphx.h does. Optional: real_compile already NULL-checks. */
+            if (strcmp(k_symtab[i].name, "migraphx_compile_options_set_compile_mode") == 0)
+                continue;
             snprintf(g_raw_err, sizeof g_raw_err, "missing %s", k_symtab[i].name);
             memset(&g_raw, 0, sizeof g_raw);
             return -1;

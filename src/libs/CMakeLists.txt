@@ -13,4 +13,5 @@ add_subdirectory(gstelements/mux)
 add_subdirectory(gstelements/v4l2enc)
 add_subdirectory(gstelements/v4l2dec)
 add_subdirectory(gstelements/osd)
+add_subdirectory(gstelements/nvinfer)
 

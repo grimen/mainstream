@@ -40,10 +40,11 @@ int main(int argc, char **argv)
     try_load("gstnvdsosd");
     try_load("gstnvv4l2enc");
     try_load("gstnvv4l2dec");
+    try_load("gstnvinfer");
     static const char *names[] = {"nvvideoconvert", "nvstreammux",   "nvstreamdemux",
                                   "nvdsosd",        "nvv4l2h264enc", "nvv4l2h265enc",
-                                  "nvv4l2h26xenc",  "nvv4l2decoder"};
-    for (int i = 0; i < 8; i++) {
+                                  "nvv4l2h26xenc",  "nvv4l2decoder", "nvinfer"};
+    for (int i = 0; i < 9; i++) {
         GstElement *e = gst_element_factory_make(names[i], NULL);
         CHECK(e != NULL, names[i]);
         if (e)
@@ -55,8 +56,8 @@ int main(int argc, char **argv)
         gst_parse_launch("videotestsrc num-buffers=8 pattern=ball ! "
                          "video/x-raw,format=NV12,width=320,height=240,framerate=30/1 ! "
                          "nvvideoconvert ! nvstreammux name=mux batch-size=1 width=320 height=240 "
-                         "batched-push-timeout=40000 mux.sink_0 mux. ! nvdsosd ! nvvideoconvert ! "
-                         "fakesink sync=false",
+                         "batched-push-timeout=40000 mux.sink_0 mux. ! nvinfer ! nvdsosd ! "
+                         "nvvideoconvert ! fakesink sync=false",
                          &err);
     CHECK(pipe != NULL, "parse mux+osd pipeline");
     if (!pipe) {
