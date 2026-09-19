@@ -1,33 +1,440 @@
-// SPDX-License-Identifier: Apache-2.0
-// SPDX-FileCopyrightText: 2026 mainstream contributors
-// MIGraphX InferenceProvider (packet A4) — logic core, GPU-boundary mockable.
-// Contract: src/libs/infer/providers/provider.h (frozen, PR #22).
-// The migraphx C API is reached ONLY through `mgx_api` (function pointers,
-// dlopen'd from libmigraphx_c at create; tests substitute a mock table).
-// Clean-room inputs: provider.h + docs/research/inference/NOTES.md + public
-// MIGraphX API docs (migraphx.h inventory). Nothing GPU-run here.
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * MIGraphX InferenceProvider (packet A4).
+ * Contract: src/libs/infer/providers/provider.h (frozen, PR #22).
+ *
+ * Production path dlopens libmigraphx_c and wraps the public C API
+ * (migraphx_parse_onnx, migraphx_program_compile, migraphx_save/load,
+ * migraphx_program_run, …). Tests inject a mock MgxApi via mgx_set_api().
+ *
+ * .mxr cache: keyed by (content-hash, input-shape, batch, precision).
+ * Eviction: unbounded for the life of the ProviderCtx; in-memory programs
+ * are destroyed in provider_destroy. Files in cache_dir are not deleted
+ * (operator-managed).
+ *
+ * Staged copy: required when device==0 (host; compile sets offload_copy)
+ * or when pad-to-fixed-batch grows a tensor. Non-contiguous strides are
+ * rejected. Device==1 pointers are passed through (zero-copy).
+ */
+#include "mgx_api.h"
 #include "provider.h"
+
 #include <dlfcn.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <pthread.h>
+#include <sys/stat.h>
 
-/* ---- migraphx boundary (subset actually used) --------------------------- */
-typedef struct mgx_program_t mgx_program_t;
-typedef struct {
-    void *p;
-} mgx_arg_t;
-typedef struct mgx_api {
-    int (*parse_onnx)(const char *path, void **out_module);  // 0 ok
-    int (*compile)(void *module, int fp16, int offload_copy, void **out_prog);
-    int (*save)(void *prog, const char *path);
-    int (*load)(const char *path, void **out_prog);
-    void (*destroy)(void *obj);
-} mgx_api;
-static mgx_api g_real_api;
-static const mgx_api *g_api = &g_real_api;  // tests replace via mgx_set_api()
-void mgx_set_api(const mgx_api *a)
+/* ---- real C API (dlsym) ------------------------------------------------ */
+typedef struct MgxRaw {
+    int (*onnx_options_create)(void **);
+    int (*onnx_options_destroy)(void *);
+    int (*onnx_options_set_default_dim_value)(void *, size_t);
+    int (*parse_onnx)(void **, const char *, void *);
+    int (*quantize_fp16)(void *);
+    int (*compile_options_create)(void **);
+    int (*compile_options_destroy)(void *);
+    int (*compile_options_set_offload_copy)(void *, bool);
+    int (*compile_options_set_compile_mode)(void *, int8_t);
+    int (*target_create)(void **, const char *);
+    int (*target_destroy)(void *);
+    int (*program_compile)(void *, void *, void *);
+    int (*program_destroy)(void *);
+    int (*file_options_create)(void **);
+    int (*file_options_destroy)(void *);
+    int (*save)(void *, const char *, void *);
+    int (*load)(void **, const char *, void *);
+    int (*program_get_parameter_shapes)(void **, void *);
+    int (*program_parameter_shapes_destroy)(void *);
+    int (*program_parameter_shapes_size)(size_t *, void *);
+    int (*program_parameter_shapes_names)(const char **, void *);
+    int (*program_parameter_shapes_get)(const void **, void *, const char *);
+    int (*shape_bytes)(size_t *, const void *);
+    int (*shape_lengths)(const size_t **, size_t *, const void *);
+    int (*argument_create)(void **, const void *, void *);
+    int (*argument_destroy)(void *);
+    int (*argument_buffer)(char **, const void *);
+    int (*argument_shape)(const void **, const void *);
+    int (*program_parameters_create)(void **);
+    int (*program_parameters_destroy)(void *);
+    int (*program_parameters_add)(void *, const char *, const void *);
+    int (*program_run)(void **, void *, void *);
+    int (*arguments_destroy)(void *);
+    int (*arguments_size)(size_t *, void *);
+    int (*arguments_get)(const void **, void *, size_t);
+} MgxRaw;
+
+static MgxRaw g_raw;
+static void *g_mgx_h;
+static char g_raw_err[256];
+
+#define SYM(field, name) {name, offsetof(MgxRaw, field)}
+static const struct {
+    const char *name;
+    size_t off;
+} k_symtab[] = {
+    SYM(onnx_options_create, "migraphx_onnx_options_create"),
+    SYM(onnx_options_destroy, "migraphx_onnx_options_destroy"),
+    SYM(onnx_options_set_default_dim_value, "migraphx_onnx_options_set_default_dim_value"),
+    SYM(parse_onnx, "migraphx_parse_onnx"),
+    SYM(quantize_fp16, "migraphx_quantize_fp16"),
+    SYM(compile_options_create, "migraphx_compile_options_create"),
+    SYM(compile_options_destroy, "migraphx_compile_options_destroy"),
+    SYM(compile_options_set_offload_copy, "migraphx_compile_options_set_offload_copy"),
+    SYM(compile_options_set_compile_mode, "migraphx_compile_options_set_compile_mode"),
+    SYM(target_create, "migraphx_target_create"),
+    SYM(target_destroy, "migraphx_target_destroy"),
+    SYM(program_compile, "migraphx_program_compile"),
+    SYM(program_destroy, "migraphx_program_destroy"),
+    SYM(file_options_create, "migraphx_file_options_create"),
+    SYM(file_options_destroy, "migraphx_file_options_destroy"),
+    SYM(save, "migraphx_save"),
+    SYM(load, "migraphx_load"),
+    SYM(program_get_parameter_shapes, "migraphx_program_get_parameter_shapes"),
+    SYM(program_parameter_shapes_destroy, "migraphx_program_parameter_shapes_destroy"),
+    SYM(program_parameter_shapes_size, "migraphx_program_parameter_shapes_size"),
+    SYM(program_parameter_shapes_names, "migraphx_program_parameter_shapes_names"),
+    SYM(program_parameter_shapes_get, "migraphx_program_parameter_shapes_get"),
+    SYM(shape_bytes, "migraphx_shape_bytes"),
+    SYM(shape_lengths, "migraphx_shape_lengths"),
+    SYM(argument_create, "migraphx_argument_create"),
+    SYM(argument_destroy, "migraphx_argument_destroy"),
+    SYM(argument_buffer, "migraphx_argument_buffer"),
+    SYM(argument_shape, "migraphx_argument_shape"),
+    SYM(program_parameters_create, "migraphx_program_parameters_create"),
+    SYM(program_parameters_destroy, "migraphx_program_parameters_destroy"),
+    SYM(program_parameters_add, "migraphx_program_parameters_add"),
+    SYM(program_run, "migraphx_program_run"),
+    SYM(arguments_destroy, "migraphx_arguments_destroy"),
+    SYM(arguments_size, "migraphx_arguments_size"),
+    SYM(arguments_get, "migraphx_arguments_get"),
+};
+#undef SYM
+
+const char *const *mgx_required_symbols(size_t *n)
+{
+    static const char *names[sizeof k_symtab / sizeof k_symtab[0]];
+    static int once;
+    if (!once) {
+        for (size_t i = 0; i < sizeof k_symtab / sizeof k_symtab[0]; i++)
+            names[i] = k_symtab[i].name;
+        once = 1;
+    }
+    if (n)
+        *n = sizeof k_symtab / sizeof k_symtab[0];
+    return names;
+}
+
+static void set_raw_err(const char *msg)
+{
+    snprintf(g_raw_err, sizeof g_raw_err, "%s", msg ? msg : "");
+}
+
+static void *load_mgx(void)
+{
+    static const char *cands[] = {"libmigraphx_c.so", "/opt/rocm/lib/libmigraphx_c.so",
+                                  "/opt/rocm/lib/libmigraphx_c.so.3", NULL};
+    const char *env = getenv("MIGRAPHX_LIB");
+    if (env && env[0]) {
+        void *h = dlopen(env, RTLD_LAZY | RTLD_LOCAL);
+        if (h)
+            return h;
+    }
+    for (int i = 0; cands[i]; i++) {
+        void *h = dlopen(cands[i], RTLD_LAZY | RTLD_LOCAL);
+        if (h)
+            return h;
+    }
+    return NULL;
+}
+
+static int bind_raw(void)
+{
+    if (g_raw.parse_onnx || g_mgx_h)
+        return g_raw.parse_onnx ? 0 : -1;
+    void *h = load_mgx();
+    if (!h) {
+        set_raw_err("libmigraphx_c.so not found");
+        return -1;
+    }
+    g_mgx_h = h;
+    for (size_t i = 0; i < sizeof k_symtab / sizeof k_symtab[0]; i++) {
+        void **slot = (void **)((char *)&g_raw + k_symtab[i].off);
+        *slot = dlsym(h, k_symtab[i].name);
+        if (!*slot) {
+            snprintf(g_raw_err, sizeof g_raw_err, "missing %s", k_symtab[i].name);
+            memset(&g_raw, 0, sizeof g_raw);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int real_parse_onnx(const char *path, int batch, const int64_t *shape, int32_t n_dim,
+                           void **out_prog)
+{
+    (void)shape;
+    (void)n_dim;
+    if (!g_raw.parse_onnx || !path || !out_prog)
+        return -1;
+    void *opts = NULL;
+    if (g_raw.onnx_options_create(&opts) != 0 || !opts) {
+        set_raw_err("onnx_options_create failed");
+        return -1;
+    }
+    if (batch > 0)
+        g_raw.onnx_options_set_default_dim_value(opts, (size_t)batch);
+    void *prog = NULL;
+    int st = g_raw.parse_onnx(&prog, path, opts);
+    g_raw.onnx_options_destroy(opts);
+    if (st != 0 || !prog) {
+        set_raw_err("onnx parse failed (unsupported op?)");
+        return -1;
+    }
+    *out_prog = prog;
+    return 0;
+}
+
+static int real_compile(void *prog, int fp16, int offload_copy)
+{
+    if (!g_raw.program_compile || !prog)
+        return -1;
+    if (fp16) {
+        if (!g_raw.quantize_fp16 || g_raw.quantize_fp16(prog) != 0) {
+            set_raw_err("quantize_fp16 failed");
+            return -1;
+        }
+    }
+    void *copts = NULL, *tgt = NULL;
+    if (g_raw.compile_options_create(&copts) != 0 || !copts) {
+        set_raw_err("compile_options_create failed");
+        return -1;
+    }
+    g_raw.compile_options_set_offload_copy(copts, offload_copy ? true : false);
+    if (g_raw.compile_options_set_compile_mode)
+        g_raw.compile_options_set_compile_mode(copts, (int8_t)50); /* balanced */
+    int st = g_raw.target_create(&tgt, "gpu");
+    if (st == 0)
+        st = g_raw.program_compile(prog, tgt, copts);
+    if (st != 0) {
+        if (tgt)
+            g_raw.target_destroy(tgt);
+        tgt = NULL;
+        st = g_raw.target_create(&tgt, "ref");
+        if (st == 0)
+            st = g_raw.program_compile(prog, tgt, copts);
+    }
+    g_raw.compile_options_destroy(copts);
+    if (tgt)
+        g_raw.target_destroy(tgt);
+    if (st != 0) {
+        set_raw_err("compile failed");
+        return -1;
+    }
+    return 0;
+}
+
+static int real_save(void *prog, const char *path)
+{
+    if (!g_raw.save || !prog || !path)
+        return -1;
+    void *fopts = NULL;
+    if (g_raw.file_options_create(&fopts) != 0 || !fopts)
+        return -1;
+    int st = g_raw.save(prog, path, fopts);
+    g_raw.file_options_destroy(fopts);
+    if (st != 0) {
+        set_raw_err("save failed");
+        return -1;
+    }
+    return 0;
+}
+
+static int real_load(const char *path, void **out_prog)
+{
+    if (!g_raw.load || !path || !out_prog)
+        return -1;
+    void *fopts = NULL;
+    if (g_raw.file_options_create(&fopts) != 0 || !fopts)
+        return -1;
+    void *prog = NULL;
+    int st = g_raw.load(&prog, path, fopts);
+    g_raw.file_options_destroy(fopts);
+    if (st != 0 || !prog)
+        return -1;
+    *out_prog = prog;
+    return 0;
+}
+
+static void real_destroy(void *prog)
+{
+    if (prog && g_raw.program_destroy)
+        g_raw.program_destroy(prog);
+}
+
+typedef struct RealKeep {
+    void *args;
+    int64_t shapes[8][8];
+    char names[8][64];
+} RealKeep;
+
+static void real_run_release(void *keep)
+{
+    RealKeep *k = keep;
+    if (!k)
+        return;
+    if (k->args && g_raw.arguments_destroy)
+        g_raw.arguments_destroy(k->args);
+    free(k);
+}
+
+static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, ProviderTensor *out,
+                    int32_t *n_out, int32_t out_cap, void **keep)
+{
+    if (keep)
+        *keep = NULL;
+    if (!g_raw.program_run || !prog || !in || n_in <= 0 || !out || !n_out || out_cap < 1)
+        return -1;
+    RealKeep *k = calloc(1, sizeof *k);
+    if (!k)
+        return -1;
+
+    void *pshapes = NULL;
+    if (g_raw.program_get_parameter_shapes(&pshapes, prog) != 0 || !pshapes) {
+        set_raw_err("parameter_shapes failed");
+        free(k);
+        return -1;
+    }
+    size_t npar = 0;
+    g_raw.program_parameter_shapes_size(&npar, pshapes);
+    if (npar == 0 || npar > 16 || (int32_t)npar != n_in) {
+        snprintf(g_raw_err, sizeof g_raw_err, "n_inputs=%d npar=%zu", n_in, npar);
+        g_raw.program_parameter_shapes_destroy(pshapes);
+        free(k);
+        return -1;
+    }
+    const char *names[16] = {0};
+    g_raw.program_parameter_shapes_names(names, pshapes);
+
+    void *params = NULL;
+    void *in_args[16] = {0};
+    int fail = 0;
+    if (g_raw.program_parameters_create(&params) != 0 || !params)
+        fail = 1;
+    for (size_t i = 0; !fail && i < npar; i++) {
+        const char *nm = names[i];
+        const ProviderTensor *t = NULL;
+        for (int j = 0; j < n_in; j++) {
+            if (in[j].name && nm && strcmp(in[j].name, nm) == 0) {
+                t = &in[j];
+                break;
+            }
+        }
+        if (!t && (int)i < n_in)
+            t = &in[i];
+        if (!t || !t->ptr) {
+            fail = 1;
+            break;
+        }
+        const void *shp = NULL;
+        if (g_raw.program_parameter_shapes_get(&shp, pshapes, nm) != 0 || !shp) {
+            fail = 1;
+            break;
+        }
+        if (g_raw.argument_create(&in_args[i], shp, (void *)(uintptr_t)t->ptr) != 0) {
+            fail = 1;
+            break;
+        }
+        g_raw.program_parameters_add(params, nm, in_args[i]);
+    }
+    g_raw.program_parameter_shapes_destroy(pshapes);
+    if (fail) {
+        set_raw_err("argument bind failed");
+        if (params)
+            g_raw.program_parameters_destroy(params);
+        for (size_t i = 0; i < 16; i++)
+            if (in_args[i])
+                g_raw.argument_destroy(in_args[i]);
+        free(k);
+        return -1;
+    }
+
+    void *outs = NULL;
+    int st = g_raw.program_run(&outs, prog, params);
+    g_raw.program_parameters_destroy(params);
+    for (size_t i = 0; i < npar; i++)
+        if (in_args[i])
+            g_raw.argument_destroy(in_args[i]);
+    if (st != 0 || !outs) {
+        set_raw_err("program_run failed");
+        free(k);
+        return -1;
+    }
+    k->args = outs;
+    size_t nout = 0;
+    g_raw.arguments_size(&nout, outs);
+    if (nout > (size_t)out_cap)
+        nout = (size_t)out_cap;
+    if (nout > 8)
+        nout = 8;
+    for (size_t i = 0; i < nout; i++) {
+        const void *oarg = NULL;
+        g_raw.arguments_get(&oarg, outs, i);
+        char *buf = NULL;
+        if (oarg)
+            g_raw.argument_buffer(&buf, oarg);
+        const void *osh = NULL;
+        if (oarg)
+            g_raw.argument_shape(&osh, oarg);
+        const size_t *lens = NULL;
+        size_t nd = 0;
+        if (osh)
+            g_raw.shape_lengths(&lens, &nd, osh);
+        if (nd > 8)
+            nd = 8;
+        for (size_t d = 0; d < nd; d++)
+            k->shapes[i][d] = lens ? (int64_t)lens[d] : 0;
+        if (i == 0)
+            snprintf(k->names[i], sizeof k->names[i], "output");
+        else
+            snprintf(k->names[i], sizeof k->names[i], "output%zu", i);
+        out[i].name = k->names[i];
+        out[i].ptr = buf;
+        out[i].shape = k->shapes[i];
+        out[i].shape_len = (int32_t)nd;
+        out[i].strides = NULL;
+        out[i].device = 0;
+    }
+    *n_out = (int32_t)nout;
+    if (keep)
+        *keep = k;
+    else
+        real_run_release(k);
+    return 0;
+}
+
+static const char *real_last_error(void)
+{
+    return g_raw_err;
+}
+
+static const MgxApi g_real_api = {
+    .parse_onnx = real_parse_onnx,
+    .compile = real_compile,
+    .save = real_save,
+    .load = real_load,
+    .destroy = real_destroy,
+    .run = real_run,
+    .run_release = real_run_release,
+    .last_error = real_last_error,
+};
+static const MgxApi *g_api = &g_real_api;
+
+void mgx_set_api(const MgxApi *a)
 {
     g_api = a ? a : &g_real_api;
 }
@@ -35,17 +442,41 @@ void mgx_set_api(const mgx_api *a)
 /* ---- context / program cache -------------------------------------------- */
 typedef struct Prog {
     char key[256];
-    void *prog;  // migraphx program (owned by ctx)
+    void *prog;
     int batch;
-    int pinned;  // padding programs retained
     struct Prog *next;
 } Prog;
+
+typedef struct OutHold {
+    ProviderTensor views[8];
+    int64_t shapes[8][8];
+    int64_t strides[8][8];
+    char names[8][64];
+    void *keep;
+    int n;
+} OutHold;
+
 struct ProviderCtx {
     ProviderConfig cfg;
+    char model_path[512];
+    char cache_dir[512];
     char last_err[256];
-    Prog *programs;  // in-memory program table
+    Prog *programs;
+    OutHold out;
     pthread_mutex_t lock;
 };
+
+static void set_err(ProviderCtx *c, const char *msg)
+{
+    if (c)
+        snprintf(c->last_err, sizeof c->last_err, "%s", msg ? msg : "");
+}
+
+static void set_err_api(ProviderCtx *c, const char *fallback)
+{
+    const char *d = (g_api->last_error) ? g_api->last_error() : NULL;
+    set_err(c, (d && d[0]) ? d : fallback);
+}
 
 static int file_digest(const char *path, unsigned long long *out)
 {
@@ -53,29 +484,89 @@ static int file_digest(const char *path, unsigned long long *out)
     if (!f)
         return -1;
     unsigned long long h = 1469598103934665603ULL;
-    int c;
-    while ((c = fgetc(f)) != EOF) {
-        h ^= (unsigned char)c;
+    int ch;
+    while ((ch = fgetc(f)) != EOF) {
+        h ^= (unsigned char)ch;
         h *= 1099511628211ULL;
     }
     fclose(f);
     *out = h;
     return 0;
 }
-static void mk_key(char *dst, size_t n, const char *model, unsigned long long digest,
-                   const int64_t *shape, int32_t len, int batch, ProviderPrecision p)
+
+static void mk_key(char *dst, size_t n, unsigned long long digest, const int64_t *shape,
+                   int32_t len, int batch, ProviderPrecision p)
 {
     char sh[128] = "";
     int off = 0;
     for (int i = 0; i < len && off < 100; i++)
-        off += snprintf(sh + off, sizeof(sh) - off, "%lld.", (long long)shape[i]);
-    const char *ps[] = {"fp32", "fp16", "int8"};
-    snprintf(dst, n, "%s|%llx|%s|b%d|%s", model, digest, sh, batch, ps[p]);
+        off += snprintf(sh + off, sizeof(sh) - (size_t)off, "%lld.", (long long)shape[i]);
+    const char *ps = "fp32";
+    if (p == NV_PROV_FP16)
+        ps = "fp16";
+    else if (p == NV_PROV_INT8)
+        ps = "int8";
+    snprintf(dst, n, "%llx|%s|b%d|%s", digest, sh, batch, ps);
 }
-static void set_err(ProviderCtx *c, const char *msg)
+
+static void cache_path(char *dst, size_t n, const char *dir, const char *key)
 {
-    if (c)
-        snprintf(c->last_err, sizeof c->last_err, "%s", msg);
+    char k2[256];
+    snprintf(k2, sizeof k2, "%s", key);
+    for (char *s = k2; *s; s++)
+        if (*s == '|' || *s == '/' || *s == '.')
+            *s = '_';
+    snprintf(dst, n, "%s/%s.mxr", dir, k2);
+}
+
+static Prog *find_prog(ProviderCtx *c, const char *key)
+{
+    for (Prog *p = c->programs; p; p = p->next)
+        if (!strcmp(p->key, key))
+            return p;
+    return NULL;
+}
+
+static Prog *insert_prog(ProviderCtx *c, const char *key, void *prog, int batch)
+{
+    Prog *p = calloc(1, sizeof *p);
+    if (!p)
+        return NULL;
+    snprintf(p->key, sizeof p->key, "%s", key);
+    p->prog = prog;
+    p->batch = batch;
+    p->next = c->programs;
+    c->programs = p;
+    return p;
+}
+
+static void release_out_locked(ProviderCtx *c)
+{
+    if (c->out.keep && g_api->run_release)
+        g_api->run_release(c->out.keep);
+    memset(&c->out, 0, sizeof c->out);
+}
+
+static int elem_bytes(ProviderPrecision p)
+{
+    if (p == NV_PROV_FP16)
+        return 2;
+    if (p == NV_PROV_INT8)
+        return 1;
+    return 4;
+}
+
+static size_t contig_bytes(const ProviderTensor *t, int eb)
+{
+    if (!t || t->shape_len <= 0 || eb <= 0)
+        return 0;
+    size_t n = (size_t)eb;
+    for (int i = 0; i < t->shape_len; i++) {
+        if (t->shape[i] <= 0)
+            return 0;
+        n *= (size_t)t->shape[i];
+    }
+    return n;
 }
 
 /* ---- API ----------------------------------------------------------------- */
@@ -116,22 +607,27 @@ ProviderStatus provider_create(const ProviderConfig *cfg, ProviderKind kind, Pro
         return NV_PROV_ERR_BAD_ARG;
     if (kind != NV_PROV_MIGRAPHX)
         return NV_PROV_ERR_UNSUPPORTED;
+    if (cfg->precision == NV_PROV_INT8)
+        return NV_PROV_ERR_UNSUPPORTED;
     for (int i = 0; i < 8; i++)
         if (cfg->reserved[i])
             return NV_PROV_ERR_BAD_ARG;
+    if (strlen(cfg->model_path) >= 512)
+        return NV_PROV_ERR_BAD_ARG;
+    if (cfg->cache_dir && strlen(cfg->cache_dir) >= 512)
+        return NV_PROV_ERR_BAD_ARG;
     ProviderCtx *c = calloc(1, sizeof *c);
+    if (!c)
+        return NV_PROV_ERR_DEVICE;
     c->cfg = *cfg;
-    pthread_mutex_init(&c->lock, NULL);
-    if (!g_real_api.parse_onnx) {  // first use: try to load real backend (absent in tests)
-        void *h = dlopen("libmigraphx_c.so", RTLD_LAZY | RTLD_LOCAL);
-        if (h) {
-            g_real_api.parse_onnx = dlsym(h, "migraphx_module_parse_onnx");
-            g_real_api.compile = dlsym(h, "migraphx_compile");  // signatures shimmed at link time
-            g_real_api.save = dlsym(h, "migraphx_module_save");
-            g_real_api.load = dlsym(h, "migraphx_module_load");
-            g_real_api.destroy = dlsym(h, "migraphx_module_destroy");
-        }
+    snprintf(c->model_path, sizeof c->model_path, "%s", cfg->model_path);
+    c->cfg.model_path = c->model_path;
+    if (cfg->cache_dir) {
+        snprintf(c->cache_dir, sizeof c->cache_dir, "%s", cfg->cache_dir);
+        c->cfg.cache_dir = c->cache_dir;
     }
+    pthread_mutex_init(&c->lock, NULL);
+    (void)bind_raw(); /* best-effort; tests inject a mock */
     *out = c;
     return NV_PROV_OK;
 }
@@ -147,72 +643,96 @@ ProviderStatus provider_program_get(ProviderCtx *c, const int64_t *shape, int32_
         return NV_PROV_ERR_MODEL;
     }
     int eff_batch = c->cfg.batch_mode == 1 ? c->cfg.batch_fixed : batch;
+    if (eff_batch <= 0)
+        return NV_PROV_ERR_BAD_ARG;
     char key[256];
-    mk_key(key, sizeof key, c->cfg.model_path, digest, shape, shape_len, eff_batch,
-           c->cfg.precision);
+    mk_key(key, sizeof key, digest, shape, shape_len, eff_batch, c->cfg.precision);
+
     pthread_mutex_lock(&c->lock);
-    for (Prog *p = c->programs; p; p = p->next) {
-        if (!strcmp(p->key, key)) {
-            *out = (ProviderProgram *)p;
-            pthread_mutex_unlock(&c->lock);
-            return NV_PROV_OK;
-        }
-    }
-    /* cache-dir probe */
-    void *prog = NULL;
-    if (c->cfg.cache_dir) {
-        char path[512];
-        char k2[256];
-        memcpy(k2, key, sizeof k2);
-        for (char *s = k2; *s; s++)
-            if (*s == '|' || *s == '/')
-                *s = '_';
-        snprintf(path, sizeof path, "%s/%s.mxr", c->cfg.cache_dir, k2);
-        if (g_api->load && g_api->load(path, &prog) == 0 && prog) {
-            Prog *p = calloc(1, sizeof *p);
-            snprintf(p->key, sizeof p->key, "%s", key);
-            p->prog = prog;
-            p->batch = eff_batch;
-            p->next = c->programs;
-            c->programs = p;
-            *out = (ProviderProgram *)p;
-            pthread_mutex_unlock(&c->lock);
-            return NV_PROV_OK;
-        }
-    }
-    /* compile path */
-    void *module = NULL;
-    if (!g_api->parse_onnx || g_api->parse_onnx(c->cfg.model_path, &module) != 0 || !module) {
-        set_err(c, "onnx parse failed (unsupported op?)");
+    Prog *hit = find_prog(c, key);
+    if (hit) {
+        *out = (ProviderProgram *)hit;
         pthread_mutex_unlock(&c->lock);
+        return NV_PROV_OK;
+    }
+    pthread_mutex_unlock(&c->lock);
+
+    if (c->cfg.cache_dir)
+        mkdir(c->cfg.cache_dir, 0755);
+
+    void *prog = NULL;
+    if (c->cfg.cache_dir && g_api->load) {
+        char path[512];
+        cache_path(path, sizeof path, c->cfg.cache_dir, key);
+        if (g_api->load(path, &prog) == 0 && prog) {
+            pthread_mutex_lock(&c->lock);
+            hit = find_prog(c, key);
+            if (hit) {
+                if (g_api->destroy)
+                    g_api->destroy(prog);
+                *out = (ProviderProgram *)hit;
+                pthread_mutex_unlock(&c->lock);
+                return NV_PROV_OK;
+            }
+            Prog *p = insert_prog(c, key, prog, eff_batch);
+            pthread_mutex_unlock(&c->lock);
+            if (!p) {
+                if (g_api->destroy)
+                    g_api->destroy(prog);
+                return NV_PROV_ERR_DEVICE;
+            }
+            *out = (ProviderProgram *)p;
+            return NV_PROV_OK;
+        }
+        prog = NULL;
+    }
+
+    if (!g_api->parse_onnx ||
+        g_api->parse_onnx(c->cfg.model_path, eff_batch, shape, shape_len, &prog) != 0 || !prog) {
+        set_err_api(c, "onnx parse failed (unsupported op?)");
         return NV_PROV_ERR_MODEL;
     }
     int fp16 = c->cfg.precision == NV_PROV_FP16;
-    if (!g_api->compile || g_api->compile(module, fp16, 1, &prog) != 0 || !prog) {
-        set_err(c, "compile failed");
-        g_api->destroy ? g_api->destroy(module) : (void)0;
-        pthread_mutex_unlock(&c->lock);
-        return NV_PROV_ERR_COMPILE;
+    if (!g_api->compile || g_api->compile(prog, fp16, 1) != 0) {
+        if (c->cfg.enable_fp16_fallback && !fp16 && g_api->compile &&
+            g_api->compile(prog, 1, 1) == 0) {
+            fp16 = 1;
+        }
+        else {
+            set_err_api(c, "compile failed");
+            if (g_api->destroy)
+                g_api->destroy(prog);
+            return NV_PROV_ERR_COMPILE;
+        }
     }
-    g_api->destroy ? g_api->destroy(module) : (void)0;
-    if (c->cfg.cache_dir && g_api->save) {
+    if (c->cfg.cache_dir) {
         char path[512];
-        char k2[256];
-        memcpy(k2, key, sizeof k2);
-        for (char *s = k2; *s; s++)
-            if (*s == '|' || *s == '/')
-                *s = '_';
-        snprintf(path, sizeof path, "%s/%s.mxr", c->cfg.cache_dir, k2);
-        g_api->save(prog, path);
+        cache_path(path, sizeof path, c->cfg.cache_dir, key);
+        if (!g_api->save || g_api->save(prog, path) != 0) {
+            set_err_api(c, "cache save failed");
+            if (g_api->destroy)
+                g_api->destroy(prog);
+            return NV_PROV_ERR_CACHE;
+        }
     }
-    Prog *p = calloc(1, sizeof *p);
-    snprintf(p->key, sizeof p->key, "%s", key);
-    p->prog = prog;
-    p->batch = eff_batch;
-    p->next = c->programs;
-    c->programs = p;
-    *out = (ProviderProgram *)p;
+
+    pthread_mutex_lock(&c->lock);
+    hit = find_prog(c, key);
+    if (hit) {
+        if (g_api->destroy)
+            g_api->destroy(prog);
+        *out = (ProviderProgram *)hit;
+        pthread_mutex_unlock(&c->lock);
+        return NV_PROV_OK;
+    }
+    Prog *p = insert_prog(c, key, prog, eff_batch);
     pthread_mutex_unlock(&c->lock);
+    if (!p) {
+        if (g_api->destroy)
+            g_api->destroy(prog);
+        return NV_PROV_ERR_DEVICE;
+    }
+    *out = (ProviderProgram *)p;
     return NV_PROV_OK;
 }
 
@@ -220,50 +740,140 @@ ProviderStatus provider_probe(ProviderCtx *c, const char *model_path)
 {
     if (!c || !model_path)
         return NV_PROV_ERR_BAD_ARG;
-    void *module = NULL;
-    if (!g_api->parse_onnx || g_api->parse_onnx(model_path, &module) != 0 || !module) {
-        set_err(c, "probe: parse failed");
+    void *prog = NULL;
+    if (!g_api->parse_onnx || g_api->parse_onnx(model_path, 1, NULL, 0, &prog) != 0 || !prog) {
+        set_err_api(c, "probe: parse failed");
         return NV_PROV_ERR_MODEL;
     }
-    g_api->destroy ? g_api->destroy(module) : (void)0;
+    int fp16 = c->cfg.precision == NV_PROV_FP16;
+    if (!g_api->compile || g_api->compile(prog, fp16, 1) != 0) {
+        set_err_api(c, "probe: unsupported op");
+        if (g_api->destroy)
+            g_api->destroy(prog);
+        return NV_PROV_ERR_MODEL;
+    }
+    if (g_api->destroy)
+        g_api->destroy(prog);
     return NV_PROV_OK;
 }
 
 ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const ProviderTensor *in,
                             int32_t n_in, ProviderTensor **out, int32_t *n_out)
 {
-    if (!c || !prog || !in || n_in <= 0 || !out || !n_out)
+    if (!c || !prog || !in || n_in <= 0 || n_in > 8 || !out || !n_out)
         return NV_PROV_ERR_BAD_ARG;
-    Prog *p = (Prog *)prog;
-    if (p->batch > 0 && n_in > p->batch) {
-        set_err(c, "more inputs than program batch");
+    if (!g_api->run) {
+        set_err(c, "run not bound");
         return NV_PROV_ERR_RUN;
     }
-    /* device-pointer requirement enforced (zero-copy path is the contract) */
-    for (int i = 0; i < n_in; i++)
-        if (!in[i].device) {
-            set_err(c, "input tensor not device-resident");
-            return NV_PROV_ERR_RUN;
+    Prog *p = (Prog *)prog;
+    ProviderTensor local[8];
+    int64_t sh[8][8];
+    void *pads[8] = {0};
+    memcpy(local, in, (size_t)n_in * sizeof *local);
+
+    int want_batch = p->batch;
+    int eb = elem_bytes(c->cfg.precision);
+    if (c->cfg.batch_mode == 1 && want_batch > 0) {
+        for (int i = 0; i < n_in; i++) {
+            if (!local[i].shape || local[i].shape_len <= 0)
+                continue;
+            int64_t have = local[i].shape[0];
+            if (have >= want_batch || have <= 0)
+                continue;
+            size_t src = contig_bytes(&local[i], eb);
+            size_t dst = src / (size_t)have * (size_t)want_batch;
+            if (src == 0 || dst < src) {
+                set_err(c, "pad size");
+                return NV_PROV_ERR_RUN;
+            }
+            pads[i] = calloc(1, dst);
+            if (!pads[i]) {
+                set_err(c, "pad alloc");
+                for (int j = 0; j < i; j++)
+                    free(pads[j]);
+                return NV_PROV_ERR_DEVICE;
+            }
+            if (local[i].ptr)
+                memcpy(pads[i], local[i].ptr, src);
+            int nd = local[i].shape_len;
+            if (nd > 8)
+                nd = 8;
+            for (int d = 0; d < nd; d++)
+                sh[i][d] = local[i].shape[d];
+            sh[i][0] = want_batch;
+            local[i].ptr = pads[i];
+            local[i].shape = sh[i];
+            local[i].shape_len = nd;
+            local[i].strides = NULL;
+            local[i].device = 0;
         }
-    static ProviderTensor outs[8];  // mock boundary returns model-shaped outputs
-    *n_out = 1;
-    outs[0] = in[0];
-    outs[0].name = "output";
-    *out = outs;
+    }
+
+    ProviderTensor tmp[8];
+    memset(tmp, 0, sizeof tmp);
+    int32_t ntmp = 0;
+    void *keep = NULL;
+    int st = g_api->run(p->prog, local, n_in, tmp, &ntmp, 8, &keep);
+    for (int i = 0; i < n_in; i++)
+        free(pads[i]);
+    if (st != 0) {
+        set_err_api(c, "run failed");
+        if (keep && g_api->run_release)
+            g_api->run_release(keep);
+        return NV_PROV_ERR_RUN;
+    }
+
+    pthread_mutex_lock(&c->lock);
+    release_out_locked(c);
+    c->out.keep = keep;
+    c->out.n = ntmp;
+    if (ntmp > 8)
+        ntmp = 8;
+    for (int i = 0; i < ntmp; i++) {
+        int nd = tmp[i].shape_len;
+        if (nd > 8)
+            nd = 8;
+        if (nd < 0)
+            nd = 0;
+        if (tmp[i].shape) {
+            for (int d = 0; d < nd; d++)
+                c->out.shapes[i][d] = tmp[i].shape[d];
+        }
+        if (tmp[i].strides) {
+            for (int d = 0; d < nd; d++)
+                c->out.strides[i][d] = tmp[i].strides[d];
+        }
+        snprintf(c->out.names[i], sizeof c->out.names[i], "%s",
+                 tmp[i].name ? tmp[i].name : "output");
+        c->out.views[i] = tmp[i];
+        c->out.views[i].name = c->out.names[i];
+        c->out.views[i].shape = c->out.shapes[i];
+        c->out.views[i].shape_len = nd;
+        c->out.views[i].strides = tmp[i].strides ? c->out.strides[i] : NULL;
+    }
+    *out = c->out.views;
+    *n_out = c->out.n;
+    pthread_mutex_unlock(&c->lock);
     return NV_PROV_OK;
 }
 
 ProviderStatus provider_outputs_release(ProviderCtx *c, ProviderTensor *outputs)
 {
-    (void)c;
     (void)outputs;
-    return NV_PROV_OK;  // static storage in v0 core
+    if (!c)
+        return NV_PROV_ERR_BAD_ARG;
+    pthread_mutex_lock(&c->lock);
+    release_out_locked(c);
+    pthread_mutex_unlock(&c->lock);
+    return NV_PROV_OK;
 }
 
 ProviderStatus provider_destroy(ProviderCtx *c)
 {
     if (!c)
         return NV_PROV_ERR_BAD_ARG;
+    release_out_locked(c);
     for (Prog *p = c->programs; p;) {
         Prog *n = p->next;
         if (g_api->destroy && p->prog)

@@ -1,44 +1,95 @@
-// SPDX-License-Identifier: Apache-2.0
-// A4 conformance: cache keys, batch policy, mock-boundary behaviors, error paths.
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * A4 conformance — derived from frozen provider.h + docs/research/inference/migraphx.h
+ * BEFORE the impl rewrite (PR-27 follow-up). Mocks the MIGraphX C-API boundary,
+ * never the provider contract.
+ *
+ * Contract points:
+ *   - cache key is (content-hash, input-shape, batch, precision) — not path
+ *   - n_inputs is tensor count, not batch; 2-input run is legal
+ *   - device==0 is host staging (OK); device==1 is zero-copy passthrough
+ *   - outputs live on the ctx until next run or provider_outputs_release
+ *   - probe is a dry compile; unsupported ops land in error_string
+ *   - dlsym names exist in migraphx.h (migraphx_parse_onnx, …)
+ */
+#define _POSIX_C_SOURCE 200809L
+#include "mgx_api.h"
 #include "provider.h"
+
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-extern void mgx_set_api(const void *api_table);  // test seam
+#include <unistd.h>
 
-static int g_parse_calls, g_compile_calls, g_load_calls, g_save_calls;
-static int g_parse_fail;
-typedef struct {
-    int (*parse_onnx)(const char *, void **);
-    int (*compile)(void *, int, int, void **);
-    int (*save)(void *, const char *);
-    int (*load)(const char *, void **);
-    void (*destroy)(void *);
-} API;
-static int t_parse(const char *p, void **m)
+#ifndef A4_MGX_HEADER
+#define A4_MGX_HEADER "docs/research/inference/migraphx.h"
+#endif
+
+static int g_parse_calls, g_compile_calls, g_load_calls, g_save_calls, g_run_calls;
+static int g_parse_fail, g_compile_fail, g_save_fail;
+static int g_compile_fail_unless_fp16;
+static int g_compile_saw_fp16;
+static char g_err[256];
+
+static int g_last_n_in;
+static const void *g_last_ptr[8];
+static int g_last_dev[8];
+static int64_t g_last_batch[8];
+static char g_last_name[8][64];
+
+static int g_fail;
+#define CHECK(c, m)                                                                                \
+    do {                                                                                           \
+        if (!(c)) {                                                                                \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, (m));                          \
+            g_fail++;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+static int t_parse(const char *p, int batch, const int64_t *shape, int32_t n_dim, void **m)
 {
     (void)p;
+    (void)batch;
+    (void)shape;
+    (void)n_dim;
     g_parse_calls++;
-    *m = g_parse_fail ? NULL : malloc(8);
-    return g_parse_fail;
+    if (g_parse_fail) {
+        snprintf(g_err, sizeof g_err, "parse failed");
+        *m = NULL;
+        return -1;
+    }
+    *m = malloc(8);
+    return *m ? 0 : -1;
 }
-static int t_compile(void *m, int fp16, int oc, void **pr)
+static int t_compile(void *m, int fp16, int oc)
 {
     (void)m;
-    (void)fp16;
     (void)oc;
     g_compile_calls++;
-    *pr = malloc(16);
+    if (fp16)
+        g_compile_saw_fp16++;
+    if (g_compile_fail || (g_compile_fail_unless_fp16 && !fp16)) {
+        snprintf(g_err, sizeof g_err, "unsupported: NonexistentOp");
+        return -1;
+    }
     return 0;
 }
 static int t_save(void *pr, const char *path)
 {
     (void)pr;
     g_save_calls++;
+    if (g_save_fail) {
+        snprintf(g_err, sizeof g_err, "save failed");
+        return -1;
+    }
     FILE *f = fopen(path, "w");
-    if (f)
-        fputs("mxr", f), fclose(f);
+    if (!f)
+        return -1;
+    fputs("mxr", f);
+    fclose(f);
     return 0;
 }
 static int t_load(const char *path, void **pr)
@@ -49,106 +100,372 @@ static int t_load(const char *path, void **pr)
         return -1;
     fclose(f);
     *pr = malloc(16);
-    return 0;
+    return *pr ? 0 : -1;
 }
 static void t_destroy(void *o)
 {
     free(o);
 }
-static API mock = {t_parse, t_compile, t_save, t_load, t_destroy};
-
-static int fails = 0;
-#define CHECK(c, m)                                                                                \
-    do {                                                                                           \
-        if (!(c)) {                                                                                \
-            fprintf(stderr, "FAIL %d: %s\n", __LINE__, m);                                         \
-            fails++;                                                                               \
-        }                                                                                          \
-    } while (0)
-#define MODEL "/tmp/a4-model.onnx"
-
-int main(void)
+static int t_run(void *prog, const ProviderTensor *in, int32_t n_in, ProviderTensor *out,
+                 int32_t *n_out, int32_t out_cap, void **keep)
 {
-    FILE *f = fopen(MODEL, "w");
-    fputs("fake-onnx-bytes", f);
-    fclose(f);
-    system("rm -rf /tmp/a4-cache");
-    mkdir("/tmp/a4-cache", 0755);
-    mgx_set_api(&mock);
+    (void)prog;
+    if (keep)
+        *keep = NULL;
+    g_run_calls++;
+    g_last_n_in = n_in;
+    for (int i = 0; i < n_in && i < 8; i++) {
+        g_last_ptr[i] = in[i].ptr;
+        g_last_dev[i] = in[i].device;
+        g_last_batch[i] = (in[i].shape && in[i].shape_len > 0) ? in[i].shape[0] : -1;
+        snprintf(g_last_name[i], sizeof g_last_name[i], "%s", in[i].name ? in[i].name : "");
+    }
+    if (!in || n_in <= 0 || !out || !n_out || out_cap < 1)
+        return -1;
+    *n_out = 1;
+    out[0] = in[0];
+    out[0].name = n_in >= 2 ? "C" : "output";
+    return 0;
+}
+static void t_run_release(void *keep)
+{
+    (void)keep;
+}
+static const char *t_last_error(void)
+{
+    return g_err;
+}
 
-    ProviderConfig cfg = {.model_path = MODEL,
-                          .cache_dir = "/tmp/a4-cache",
-                          .precision = NV_PROV_FP16,
-                          .batch_mode = 0,
-                          .batch_fixed = 0,
-                          .gpu_id = 0,
-                          .enable_fp16_fallback = 0};
+static MgxApi mock = {
+    .parse_onnx = t_parse,
+    .compile = t_compile,
+    .save = t_save,
+    .load = t_load,
+    .destroy = t_destroy,
+    .run = t_run,
+    .run_release = t_run_release,
+    .last_error = t_last_error,
+};
+
+static int write_bytes(const char *path, const char *s)
+{
+    FILE *f = fopen(path, "w");
+    if (!f)
+        return -1;
+    fputs(s, f);
+    fclose(f);
+    return 0;
+}
+
+static int count_mxr(const char *dir)
+{
+    DIR *d = opendir(dir);
+    if (!d)
+        return -1;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        size_t L = strlen(e->d_name);
+        if (L > 4 && strcmp(e->d_name + L - 4, ".mxr") == 0)
+            n++;
+    }
+    closedir(d);
+    return n;
+}
+
+static int table_has(const char *const *syms, size_t n, const char *want)
+{
+    for (size_t i = 0; i < n; i++)
+        if (syms[i] && strcmp(syms[i], want) == 0)
+            return 1;
+    return 0;
+}
+
+static void test_dlsym_names(void)
+{
+    size_t n = 0;
+    const char *const *syms = mgx_required_symbols(&n);
+    CHECK(syms && n >= 8, "required-symbol table");
+    CHECK(table_has(syms, n, "migraphx_parse_onnx"), "parse_onnx name");
+    CHECK(table_has(syms, n, "migraphx_program_compile"), "program_compile name");
+    CHECK(table_has(syms, n, "migraphx_save"), "save name");
+    CHECK(table_has(syms, n, "migraphx_load"), "load name");
+    CHECK(table_has(syms, n, "migraphx_program_destroy"), "program_destroy name");
+    CHECK(table_has(syms, n, "migraphx_program_run"), "program_run name");
+    CHECK(table_has(syms, n, "migraphx_quantize_fp16"), "quantize_fp16 name");
+    CHECK(!table_has(syms, n, "migraphx_module_parse_onnx"), "no module_parse_onnx");
+    CHECK(!table_has(syms, n, "migraphx_compile"), "no bare migraphx_compile");
+    CHECK(!table_has(syms, n, "migraphx_module_save"), "no module_save");
+    CHECK(!table_has(syms, n, "migraphx_module_load"), "no module_load");
+    CHECK(!table_has(syms, n, "migraphx_module_destroy"), "no module_destroy");
+
+    FILE *h = fopen(A4_MGX_HEADER, "r");
+    CHECK(h != NULL, "open migraphx.h");
+    if (!h)
+        return;
+    if (fseek(h, 0, SEEK_END) != 0) {
+        fclose(h);
+        CHECK(0, "seek migraphx.h");
+        return;
+    }
+    long sz = ftell(h);
+    rewind(h);
+    CHECK(sz > 0, "migraphx.h size");
+    char *buf = malloc((size_t)sz + 1);
+    CHECK(buf != NULL, "header buf");
+    if (!buf) {
+        fclose(h);
+        return;
+    }
+    size_t got = fread(buf, 1, (size_t)sz, h);
+    fclose(h);
+    buf[got] = 0;
+    for (size_t i = 0; i < n; i++) {
+        CHECK(strstr(buf, syms[i]) != NULL, "symbol present in migraphx.h");
+        if (!strstr(buf, syms[i]))
+            fprintf(stderr, "  missing %s\n", syms[i]);
+    }
+    free(buf);
+}
+
+static ProviderConfig base_cfg(const char *model, const char *cache)
+{
+    ProviderConfig cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.model_path = model;
+    cfg.cache_dir = cache;
+    cfg.precision = NV_PROV_FP16;
+    cfg.batch_mode = 0;
+    cfg.batch_fixed = 0;
+    return cfg;
+}
+
+static void test_lifecycle_and_cache(const char *model, const char *model2, const char *cache)
+{
+    ProviderConfig cfg = base_cfg(model, cache);
     ProviderCtx *ctx = NULL;
     CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx) == NV_PROV_OK, "create");
-    CHECK(provider_create(&cfg, NV_PROV_TENSORRT, &ctx) == NV_PROV_ERR_UNSUPPORTED,
-          "TRT hook rejects");
+    CHECK(ctx != NULL, "ctx");
+    CHECK(provider_create(&cfg, NV_PROV_TENSORRT, &ctx) == NV_PROV_ERR_UNSUPPORTED, "TRT reject");
     CHECK(provider_api_version() == NV_PROVIDER_API_VERSION, "version");
+    CHECK(strcmp(provider_status_string(NV_PROV_ERR_COMPILE), "compile error") == 0, "status str");
 
-    int64_t shape[4] = {3, 640, 640, 0};
+    int64_t shape[3] = {3, 640, 640};
     ProviderProgram *p1 = NULL, *p2 = NULL, *p8 = NULL;
-    /* T1 compile-on-miss + cache-key separation by batch */
-    CHECK(provider_program_get(ctx, shape, 4, 1, &p1) == NV_PROV_OK, "get b1");
+    CHECK(provider_program_get(ctx, shape, 3, 1, &p1) == NV_PROV_OK && p1, "get b1");
     CHECK(g_parse_calls == 1 && g_compile_calls == 1, "compiled on miss");
-    CHECK(provider_program_get(ctx, shape, 4, 1, &p2) == NV_PROV_OK && p1 == p2, "in-memory hit");
+    CHECK(provider_program_get(ctx, shape, 3, 1, &p2) == NV_PROV_OK && p1 == p2, "in-memory hit");
     CHECK(g_compile_calls == 1, "no recompile on hit");
-    CHECK(provider_program_get(ctx, shape, 4, 8, &p8) == NV_PROV_OK && p8 != p1,
-          "b8 distinct program");
+    CHECK(provider_program_get(ctx, shape, 3, 8, &p8) == NV_PROV_OK && p8 && p8 != p1,
+          "b8 distinct");
     CHECK(g_compile_calls == 2, "b8 compiled");
+    CHECK(count_mxr(cache) >= 1, ".mxr persisted");
 
-    /* T2 pad-to-fixed batch policy collapses variants */
+    /* Same bytes at a different path must hit the disk cache (key has no path). */
+    int parse_before_alias = g_parse_calls, compile_before_alias = g_compile_calls;
+    ProviderConfig cfg_alias = base_cfg(model2, cache);
+    ProviderCtx *alias = NULL;
+    CHECK(provider_create(&cfg_alias, NV_PROV_MIGRAPHX, &alias) == NV_PROV_OK, "alias create");
+    ProviderProgram *pa = NULL;
+    CHECK(provider_program_get(alias, shape, 3, 1, &pa) == NV_PROV_OK && pa, "alias get");
+    CHECK(g_parse_calls == parse_before_alias, "path-alias no parse");
+    CHECK(g_compile_calls == compile_before_alias, "path-alias no compile");
+
+    /* T2 pad-to-fixed: statuses checked; variants collapse. */
     ProviderCtx *fx = NULL;
     ProviderConfig cfg2 = cfg;
     cfg2.batch_mode = 1;
     cfg2.batch_fixed = 4;
-    provider_create(&cfg2, NV_PROV_MIGRAPHX, &fx);
+    CHECK(provider_create(&cfg2, NV_PROV_MIGRAPHX, &fx) == NV_PROV_OK, "pad create");
     ProviderProgram *fa = NULL, *fb = NULL;
-    provider_program_get(fx, shape, 4, 1, &fa);
-    provider_program_get(fx, shape, 4, 4, &fb);
+    CHECK(provider_program_get(fx, shape, 3, 1, &fa) == NV_PROV_OK && fa, "pad get 1");
+    CHECK(provider_program_get(fx, shape, 3, 4, &fb) == NV_PROV_OK && fb, "pad get 4");
     CHECK(fa == fb, "pad policy reuses fixed-batch program");
 
-    /* T3 persistence: fresh ctx loads .mxr instead of compiling */
+    /* T3 persistence: snapshot around a fresh ctx. */
+    int parse0 = g_parse_calls, compile0 = g_compile_calls, load0 = g_load_calls;
     ProviderCtx *ctx3 = NULL;
-    provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx3);
+    CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx3) == NV_PROV_OK, "ctx3 create");
     ProviderProgram *p3 = NULL;
-    CHECK(provider_program_get(ctx3, shape, 4, 1, &p3) == NV_PROV_OK, "third ctx b1");
-    CHECK(g_load_calls >= 1, "cache-dir load attempted");
-    CHECK(g_parse_calls == 3, "no parse when cache hit (ctx1 b1+b8, fx b4 = 3)");
+    CHECK(provider_program_get(ctx3, shape, 3, 1, &p3) == NV_PROV_OK && p3, "ctx3 get");
+    CHECK(g_load_calls == load0 + 1, "disk load on fresh ctx");
+    CHECK(g_parse_calls == parse0, "no parse on disk hit");
+    CHECK(g_compile_calls == compile0, "no compile on disk hit");
 
-    /* T4 run: device tensors, batch bound */
-    int64_t sh[4] = {1, 3, 640, 640};
-    const int64_t st[4] = {1, 1, 1, 1};
-    ProviderTensor in = {.name = "images",
-                         .ptr = (void *)0x1000,
-                         .shape = sh,
-                         .shape_len = 4,
-                         .strides = st,
-                         .device = 1};
-    ProviderTensor *outs = NULL;
+    CHECK(provider_destroy(ctx) == NV_PROV_OK, "destroy ctx");
+    CHECK(provider_destroy(fx) == NV_PROV_OK, "destroy fx");
+    CHECK(provider_destroy(ctx3) == NV_PROV_OK, "destroy ctx3");
+    CHECK(provider_destroy(alias) == NV_PROV_OK, "destroy alias");
+    CHECK(provider_destroy(NULL) == NV_PROV_ERR_BAD_ARG, "null destroy");
+}
+
+static void test_run_host_device_two_input(const char *model, const char *cache)
+{
+    ProviderConfig cfg = base_cfg(model, cache);
+    cfg.precision = NV_PROV_FP32;
+    ProviderCtx *a = NULL, *b = NULL;
+    CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &a) == NV_PROV_OK, "run create a");
+    CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &b) == NV_PROV_OK, "run create b");
+    int64_t shape[3] = {3, 8, 8};
+    ProviderProgram *pa = NULL, *pb = NULL;
+    CHECK(provider_program_get(a, shape, 3, 1, &pa) == NV_PROV_OK, "run get a");
+    CHECK(provider_program_get(b, shape, 3, 1, &pb) == NV_PROV_OK, "run get b");
+
+    int64_t nchw[4] = {1, 3, 8, 8};
+    const int64_t st[4] = {192, 64, 8, 1};
+    char hostA[192 * 4];
+    char hostB[192 * 4];
+    ProviderTensor inA = {
+        .name = "A", .ptr = hostA, .shape = nchw, .shape_len = 4, .strides = st, .device = 0};
+    ProviderTensor inB = {
+        .name = "B", .ptr = hostB, .shape = nchw, .shape_len = 4, .strides = st, .device = 0};
+    ProviderTensor pair[2] = {inA, inB};
+    ProviderTensor *outA = NULL;
     int32_t n_out = 0;
-    CHECK(provider_run(ctx, p1, &in, 1, &outs, &n_out) == NV_PROV_OK && n_out == 1, "run");
-    ProviderTensor host_in = in;
-    host_in.device = 0;
-    CHECK(provider_run(ctx, p1, &host_in, 1, &outs, &n_out) == NV_PROV_ERR_RUN,
-          "host tensor rejected");
+    CHECK(provider_run(a, pa, pair, 2, &outA, &n_out) == NV_PROV_OK, "2-input run");
+    CHECK(g_run_calls >= 1, "run reached mock");
+    CHECK(n_out == 1, "tiny-add shaped n_out");
+    CHECK(g_last_n_in == 2, "n_inputs is tensor count");
+    CHECK(g_last_ptr[0] == hostA && g_last_ptr[1] == hostB, "input ptrs passed through");
+    CHECK(g_last_dev[0] == 0 && g_last_dev[1] == 0, "host tensors accepted");
+    CHECK(outA && outA[0].name && strcmp(outA[0].name, "C") == 0, "output name C");
 
-    /* T5 probe + error mapping */
+    /* Two ctxs must not share a process-lifetime output slot. */
+    ProviderTensor *outB = NULL;
+    CHECK(provider_run(b, pb, &inB, 1, &outB, &n_out) == NV_PROV_OK, "ctx B run");
+    CHECK(outA && outB && outA != outB, "per-ctx output blocks");
+    CHECK(outA[0].name && strcmp(outA[0].name, "C") == 0, "ctx A view not clobbered");
+    CHECK(outB[0].ptr == hostB, "ctx B view independent");
+
+    /* Host is OK (frozen header device==0 ⇒ staging). Device ptrs pass through. */
+    ProviderTensor dev = inA;
+    dev.device = 1;
+    dev.ptr = (void *)(uintptr_t)0x1000;
+    ProviderTensor *outD = NULL;
+    CHECK(provider_run(a, pa, &dev, 1, &outD, &n_out) == NV_PROV_OK, "device run");
+    CHECK(g_last_dev[0] == 1, "device flag forwarded");
+    CHECK(g_last_ptr[0] == (void *)(uintptr_t)0x1000, "device ptr forwarded");
+
+    /* Second run without release replaces the view (header: valid until next run). */
+    ProviderTensor *again = NULL;
+    CHECK(provider_run(a, pa, &inA, 1, &again, &n_out) == NV_PROV_OK, "second run");
+    CHECK(again != NULL, "second run view");
+    CHECK(provider_outputs_release(a, again) == NV_PROV_OK, "release");
+    CHECK(provider_outputs_release(a, NULL) == NV_PROV_OK, "release null ok");
+
+    CHECK(provider_destroy(a) == NV_PROV_OK, "destroy a");
+    CHECK(provider_destroy(b) == NV_PROV_OK, "destroy b");
+}
+
+static void test_pad_at_run(const char *model, const char *cache)
+{
+    ProviderConfig cfg = base_cfg(model, cache);
+    cfg.precision = NV_PROV_FP32;
+    cfg.batch_mode = 1;
+    cfg.batch_fixed = 4;
+    ProviderCtx *ctx = NULL;
+    CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx) == NV_PROV_OK, "pad-run create");
+    int64_t shape[3] = {3, 8, 8};
+    ProviderProgram *p = NULL;
+    CHECK(provider_program_get(ctx, shape, 3, 1, &p) == NV_PROV_OK, "pad-run get");
+    int64_t nchw[4] = {1, 3, 8, 8};
+    float buf[1 * 3 * 8 * 8];
+    memset(buf, 0, sizeof buf);
+    ProviderTensor in = {
+        .name = "A", .ptr = buf, .shape = nchw, .shape_len = 4, .strides = NULL, .device = 0};
+    ProviderTensor *out = NULL;
+    int32_t n_out = 0;
+    CHECK(provider_run(ctx, p, &in, 1, &out, &n_out) == NV_PROV_OK, "pad-run");
+    CHECK(g_last_batch[0] == 4, "run pads to batch_fixed");
+    CHECK(provider_destroy(ctx) == NV_PROV_OK, "pad-run destroy");
+}
+
+static void test_errors(const char *model, const char *cache)
+{
+    ProviderConfig cfg = base_cfg(model, cache);
+    cfg.cache_dir = cache;
+    ProviderCtx *ctx = NULL;
+    CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx) == NV_PROV_OK, "err create");
+
     g_parse_fail = 1;
-    CHECK(provider_probe(ctx, MODEL) == NV_PROV_ERR_MODEL, "probe fail");
-    CHECK(strstr(provider_error_string(ctx), "parse"), "error string set");
+    CHECK(provider_probe(ctx, model) == NV_PROV_ERR_MODEL, "probe parse fail");
+    CHECK(strstr(provider_error_string(ctx), "parse"), "probe parse string");
     g_parse_fail = 0;
-    CHECK(provider_program_get(ctx, NULL, 4, 1, &p3) == NV_PROV_ERR_BAD_ARG, "null shape");
 
-    provider_destroy(ctx);
-    provider_destroy(fx);
-    provider_destroy(ctx3);
-    CHECK(provider_destroy(NULL) == NV_PROV_ERR_BAD_ARG, "null ctx");
-    if (fails) {
-        fprintf(stderr, "\n%d FAILURES\n", fails);
+    g_compile_fail = 1;
+    CHECK(provider_probe(ctx, model) == NV_PROV_ERR_MODEL, "probe compile → MODEL");
+    CHECK(strstr(provider_error_string(ctx), "NonexistentOp"), "probe lists unsupported op");
+
+    int64_t shape[3] = {3, 640, 640};
+    ProviderProgram *p = NULL;
+    CHECK(provider_program_get(ctx, shape, 3, 1, &p) == NV_PROV_ERR_COMPILE, "get compile fail");
+    g_compile_fail = 0;
+
+    g_save_fail = 1;
+    CHECK(provider_program_get(ctx, shape, 3, 2, &p) == NV_PROV_ERR_CACHE, "save fail is CACHE");
+    g_save_fail = 0;
+
+    CHECK(provider_program_get(ctx, NULL, 3, 1, &p) == NV_PROV_ERR_BAD_ARG, "null shape");
+    CHECK(provider_program_get(ctx, shape, 0, 1, &p) == NV_PROV_ERR_BAD_ARG, "zero shape_len");
+    CHECK(provider_destroy(ctx) == NV_PROV_OK, "err destroy");
+
+    ProviderConfig i8 = cfg;
+    i8.precision = NV_PROV_INT8;
+    ProviderCtx *c8 = NULL;
+    CHECK(provider_create(&i8, NV_PROV_MIGRAPHX, &c8) == NV_PROV_ERR_UNSUPPORTED,
+          "INT8 unsupported");
+
+    ProviderConfig bad = cfg;
+    bad.reserved[0] = 1;
+    CHECK(provider_create(&bad, NV_PROV_MIGRAPHX, &c8) == NV_PROV_ERR_BAD_ARG, "reserved");
+
+    /* fp16 fallback: FP32 compile fails, retry with fp16 succeeds. */
+    g_compile_fail_unless_fp16 = 1;
+    g_compile_saw_fp16 = 0;
+    ProviderConfig fb = cfg;
+    fb.precision = NV_PROV_FP32;
+    fb.enable_fp16_fallback = 1;
+    ProviderCtx *cfb = NULL;
+    CHECK(provider_create(&fb, NV_PROV_MIGRAPHX, &cfb) == NV_PROV_OK, "fallback create");
+    CHECK(provider_program_get(cfb, shape, 3, 1, &p) == NV_PROV_OK, "fallback get");
+    CHECK(g_compile_saw_fp16 >= 1, "fallback compiled fp16");
+    CHECK(provider_destroy(cfb) == NV_PROV_OK, "fallback destroy");
+
+    g_compile_fail_unless_fp16 = 1;
+    fb.enable_fp16_fallback = 0;
+    ProviderCtx *cnf = NULL;
+    CHECK(provider_create(&fb, NV_PROV_MIGRAPHX, &cnf) == NV_PROV_OK, "no-fb create");
+    CHECK(provider_program_get(cnf, shape, 3, 3, &p) == NV_PROV_ERR_COMPILE,
+          "no fallback → COMPILE");
+    CHECK(provider_destroy(cnf) == NV_PROV_OK, "no-fb destroy");
+    g_compile_fail_unless_fp16 = 0;
+}
+
+int main(void)
+{
+    char tdir[] = "/tmp/a4-XXXXXX";
+    CHECK(mkdtemp(tdir) != NULL, "mkdtemp");
+    char model[256], model2[256], cache[256];
+    snprintf(model, sizeof model, "%s/model.onnx", tdir);
+    snprintf(model2, sizeof model2, "%s/other.onnx", tdir);
+    snprintf(cache, sizeof cache, "%s/cache", tdir);
+    CHECK(mkdir(cache, 0755) == 0, "mkdir cache");
+    CHECK(write_bytes(model, "fake-onnx-bytes") == 0, "write model");
+    CHECK(write_bytes(model2, "fake-onnx-bytes") == 0, "write alias model");
+
+    mgx_set_api(&mock);
+    char cache_err[256];
+    snprintf(cache_err, sizeof cache_err, "%s/err", tdir);
+    CHECK(mkdir(cache_err, 0755) == 0, "mkdir err cache");
+
+    test_dlsym_names();
+    test_lifecycle_and_cache(model, model2, cache);
+    test_run_host_device_two_input(model, cache);
+    test_pad_at_run(model, cache);
+    test_errors(model, cache_err);
+
+    if (g_fail) {
+        fprintf(stderr, "\n%d FAILURES\n", g_fail);
         return 1;
     }
     printf("all migraphx provider conformance tests passed\n");

@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * Injectable MIGraphX C-API boundary (packet A4).
+ * Tests mock this table. Production wrappers call the public C API
+ * (migraphx_parse_onnx / program_compile / save / load / program_run / …).
+ * Not a frozen seam — do not confuse with provider.h.
+ */
+#ifndef NV_MGX_API_H
+#define NV_MGX_API_H
+
+#include "provider.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct MgxApi {
+    /* Parse ONNX into a program (not a module). 0 = ok. */
+    int (*parse_onnx)(const char *path, int batch, const int64_t *shape, int32_t n_dim,
+                      void **out_prog);
+    /* Compile in place. fp16 ⇒ quantize_fp16 first. offload_copy for host tensors. */
+    int (*compile)(void *prog, int fp16, int offload_copy);
+    int (*save)(void *prog, const char *path);
+    int (*load)(const char *path, void **out_prog);
+    void (*destroy)(void *prog);
+    /* Map n_in tensors by name/shape/strides/ptr; fill out[0..*n_out).
+     * *keep holds backend state that must live until run_release. */
+    int (*run)(void *prog, const ProviderTensor *in, int32_t n_in, ProviderTensor *out,
+               int32_t *n_out, int32_t out_cap, void **keep);
+    void (*run_release)(void *keep);
+    const char *(*last_error)(void);
+} MgxApi;
+
+void mgx_set_api(const MgxApi *api);
+/* dlsym names the production wrappers bind. Tests check these against migraphx.h. */
+const char *const *mgx_required_symbols(size_t *n);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* NV_MGX_API_H */
