@@ -1,0 +1,107 @@
+---
+name: deepstream-parity
+description: >
+  Dump NVIDIA DeepStream public docs and this repo’s contracts, then create or
+  update docs/PARITY.md. Use when the user says “update parity”, “DeepStream
+  changelog”, “feature checklist”, “what’s missing vs DeepStream”, “dump
+  DeepStream docs”, or runs /deepstream-parity. Re-fetch versioned NVIDIA docs,
+  diff against the last dump, restamp date/version tags, and rescore mainstream
+  from integration/v0.1 plus packet issues. Never vendor NVIDIA HTML into git;
+  never dump EULA binaries.
+---
+
+# DeepStream parity dump and rescore
+
+Living checklist: `docs/PARITY.md`. Catalog: `docs/parity/SOURCES.md`. Events: `docs/parity/CHANGELOG.md`. Cache (not git): `~/.cache/mainstream/deepstream-docs/<ver>/`.
+
+Work in a worktree from `origin/integration/v0.1`. Do not edit `includes/` or the two seam headers. Do not implement missing features in the same turn unless the user asked.
+
+## Status vocabulary
+
+Every leaf row uses two axes plus a feasibility flag:
+
+| Field | Values |
+|---|---|
+| Lifecycle | `planned` · `progress` · `done` |
+| Completeness | `none` · `partial` · `full` |
+| Feasibility | `ok` · `near-impossible` |
+
+Compact cell: `progress · partial`. If infeasible: `planned · near-impossible` and the Notes column **must** say why.
+
+- `done · partial` is allowed (shipped a subset and stopped).
+- OUT-v1 is a product-scope choice (tiler, DS3D, audio). It is **not** the same as near-impossible (NVIDIA silicon, EULA-closed code, no portable equivalent).
+- Evidence is a path, test, or issue. Empty evidence is not `done`.
+- Score from `integration/v0.1` + open packet issues, not from stale `docs/STATUS.md`.
+
+## Dump (never commit the cache)
+
+1. Resolve NVIDIA version: user argument, else the baseline in `docs/parity/SOURCES.md` header, else `9.1`.
+2. Run from repo root:
+
+```bash
+.grok/skills/deepstream-parity/scripts/dump-deepstream-docs.sh --version <ver> --tag v<ver>.0
+```
+
+Cache lands at `~/.cache/mainstream/deepstream-docs/<ver>/` with `MANIFEST.tsv` and `META.txt`.
+
+Forbidden fetches: `deepstream-binaries-*.deb`, full SDK debs, NGC containers, closed `.so` files, anything under `docs/audit/CLOSED-SET.md` as a binary.
+
+License: GitHub `NVIDIA/DeepStream` docs are CC-BY-4.0; source is Apache-2.0. `docs.nvidia.com` website terms are unverified (`docs/legal/COMPLIANCE-AUDIT.md` Q-L3) — cache locally, quote short facts with URL, do not vendor HTML into git.
+
+3. Refresh `docs/parity/SOURCES.md` from `MANIFEST.tsv`: URL, license, NVIDIA version, fetch date, HTTP status, cache path. Keep the repo-local contract list (SPEC, BOUNDARY, CLOSED-SET, ELEMENTS, PORTING-MATRIX) as path references, not copies.
+
+## Diff NVIDIA progress
+
+Compare this dump to the previous cache directory (or git history of SOURCES.md):
+
+1. `nvidia-text/DS_Release_notes.html` — new bullets under the latest DS version heading.
+2. `nvidia-text/DS_plugin_Intro.html` — new `DS_plugin_gst-*` pages.
+3. `github/gst-plugins-dirs.txt` vs last dump — new plugin directories.
+4. `github/release.json` tag/date.
+
+For each new or changed NVIDIA feature: add or edit a `docs/PARITY.md` row. Tag the row with the **new** DS version. Do not silently restamp old rows’ NVIDIA version.
+
+When NVIDIA ships 9.2 / 10.0: dump a **new** cache directory. Do not overwrite 9.1.
+
+## Rescore mainstream
+
+Walk, in order:
+
+1. `src/libs/` and `src/libs/gstelements/` on `origin/integration/v0.1`.
+2. `tests/` (unit + `tests/apps/*` live EOS).
+3. Open GitHub issues labeled `packet` (holes such as #154–#158).
+4. `docs/audit/BOUNDARY.md` GREEN/YELLOW/RED/OUT and `docs/audit/CLOSED-SET.md`.
+
+Update lifecycle/completeness/evidence. Refresh the PARITY.md header stamps:
+
+```
+NVIDIA baseline: DeepStream <ver>  (git tag, date)
+Docs dump:       YYYY-MM-DD  cache ~/.cache/mainstream/deepstream-docs/<ver>
+Mainstream tree: integration/v0.1 @ <short-sha>
+Last scored:     YYYY-MM-DD
+```
+
+Recount the §0 scoreboard. Append one event to `docs/parity/CHANGELOG.md`.
+
+## Tree (do not flatten)
+
+Keep `docs/PARITY.md` headings:
+
+0. Scoreboard
+1. Memory and surfaces
+2. Metadata
+3. Inference
+4. Stream graph
+5. Convert / OSD / analytics
+6. Codecs
+7. Tracking
+8. Messaging
+9. Apps and bindings
+10. REST / IoT / observability
+11. Python / Service Maker
+12. OUT-v1
+13. NVIDIA-only / near-impossible index
+
+## Stop
+
+Do not rewrite `docs/STATUS.md` except a one-line pointer at the top. Do not start implementation packets from a dump/rescore turn.

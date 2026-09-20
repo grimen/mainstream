@@ -77,6 +77,8 @@ This is **not** a Savant port. Existing DeepStream applications, ISV tools, and 
 
 **Conformance suite:** unmodified `src/apps/` sample apps and `deepstream_python_apps` from the fork, golden-diffed (metadata equality) against native DeepStream on a CUDA reference host. `deepstream-app` full-config compatibility is a Phase 4 exit criterion.
 
+Living feature-parity checklist (status vs this tree): [`docs/PARITY.md`](PARITY.md).
+
 ---
 
 ## 3. Memory Management — `NvBufSurface` over VA-API/DMABUF

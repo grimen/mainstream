@@ -3,6 +3,8 @@
 **One-page state of the world.** Read this first if you're landing on the repo cold.
 Maintained by A8. Update on every milestone.
 
+**Living DeepStream feature-parity checklist:** [`docs/PARITY.md`](PARITY.md) (dump/update via `/deepstream-parity`).
+
 ## Where we are
 
 **Phase: hardware week on this RX 7900 XT.** `integration/v0.1` is the merge bar
