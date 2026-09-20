@@ -1,5 +1,12 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — out-v1 audit: wrap if a non-NVIDIA backend exists
+
+- Moved wrappable gst APIs off out-v1: tiler, blender, frameselector, modelmux, segvisual, DS3D elements, nvof, nv3dsink, udp, unixfd, xfer/ucx, metamux, videotemplate/dsexample, audio mux, NMOS, MapNvmmBuffer, OF/dewarp meta, multi-input composite.
+- DLA folded into nvinfer (keys no-op, GPU runs the net). VPI folded into videotemplate (OpenCV/HIP).
+- Dropped duplicate NVIDIA-EGL and Triton-ensemble rows.
+- **Still out-v1 (6):** Graph Composer, Sparse4D/V2X/BEVFusion apps, ASR/TTS (API removed → RIVA), `deepstream_libraries` bundle, Inference Builder/Cosmos app, TAO zoo as a product.
+
 ## 2026-09-21 — `nvarguscamerasrc` is a wrappable source API
 
 - Moved off out-v1. Factory name + yaml `nvds_parse_nvarguscamerasrc` map to `v4l2src`/libcamera like `nvv4l2decoder` maps to VA. libargus/CSI/ISP is the backend we do not clone.

@@ -35,7 +35,7 @@ Compact cell: `progress · partial`. If infeasible: `planned · near-impossible`
 Jetson-only or non-GPU platform stacks are `out-v1`. Never write “use X instead” on a near-impossible row — that means the row is the wrong bucket. §13 may be empty.
 
 - `done · partial` is allowed (shipped a subset and stopped).
-- OUT-v1 is a product-scope choice (tiler, DS3D, audio, NVMM, DLA-as-a-chip). `nvarguscamerasrc` is an element name to wrap (`v4l2src`/libcamera), not out-v1.
+- OUT-v1 is only NVIDIA products/tools/removed APIs we are not wrapping (TAO the product, Graph Composer, RIVA ASR, CVCUDA bundle, sample-app zoos). Gst element names with a portable backend (tiler→HIP compositor, nvof→HIP flow, udp→udpsrc, unixfd→dmabuf, argus→v4l2src) are `planned`, not out-v1.
 - Evidence is a path, test, or issue. Empty evidence is not `done`.
 - Score from `integration/v0.1` + open packet issues, not from stale `docs/STATUS.md`.
 
@@ -105,7 +105,7 @@ Keep `docs/PARITY.md` headings:
 9. Apps and bindings
 10. REST / IoT / observability
 11. Python / Service Maker
-12. OUT-v1
+12. OUT-v1 (products/removed APIs only)
 13. Near-impossible (may be empty)
 
 ## Stop

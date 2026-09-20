@@ -22,10 +22,10 @@ Update with `/deepstream-parity`. Sources: [`docs/parity/SOURCES.md`](parity/SOU
 
 Compact cell: `progress · partial`. Infeasible rows: `planned · near-impossible` and Notes **must** say why.
 
-**`near-impossible` means there is no GPU-accelerated ~1:1 implementation** of that feature (no HIP/VA/MIGraphX path that does the same work on the GPU). A different backend that *is* GPU ~1:1 is `planned`/`progress`/`done`, not near-impossible. NVIDIA-only *chips/memory types* (NVMM, DLA as a chip) that are not GPU algorithms go in **OUT-v1**. GStreamer element *names* used by apps (`nvarguscamerasrc`, `nvv4l2decoder`) stay in-scope even when the NVIDIA backend is missing — wrap a portable source/decoder.
+**`near-impossible` means there is no GPU-accelerated ~1:1 implementation** of that feature (no HIP/VA/MIGraphX path that does the same work on the GPU). A different backend that *is* GPU ~1:1 is `planned`/`progress`/`done`, not near-impossible. GStreamer element *names* stay in-scope when a portable backend exists (`nvv4l2decoder`→VA, `nvarguscamerasrc`→v4l2src, `nvmultistreamtiler`→HIP compositor).
 
 - `done · partial` = shipped a subset and stopped or still missing behavior.
-- **OUT-v1** (section 12) is a product-scope choice (tiler, DS3D, audio, Jetson-only stacks).
+- **OUT-v1** (section 12) is only NVIDIA *products/tools/removed APIs* we are not wrapping (TAO the product, Graph Composer, RIVA ASR, CVCUDA bundle, sample apps). Not “closed .so so skip the element.”
 - Empty Evidence is not `done`.
 - Do not write “use X instead” on a near-impossible row. If X is GPU ~1:1, the row is not near-impossible.
 
@@ -38,10 +38,10 @@ Counted from leaf rows below (excluding the section-13 index duplicates).
 | `done · full` | 12 |
 | `done · partial` | 37 |
 | `progress · *` | 15 |
-| `planned · none` (in-scope) | 50 |
+| `planned · none` (in-scope) | 69 |
 | `planned · near-impossible` | 0 |
-| `out-v1` | 27 |
-| **Leaf rows (sections 1–12)** | **141** |
+| `out-v1` | 6 |
+| **Leaf rows (sections 1–12)** | **139** |
 
 Next in-scope holes (already filed): [#154](https://github.com/grimen/mainstream/issues/154) device-resident HIP · [#155](https://github.com/grimen/mainstream/issues/155) MIGraphX device tensors · [#156](https://github.com/grimen/mainstream/issues/156) VA/DMABUF gst path · [#157](https://github.com/grimen/mainstream/issues/157) VA decode/encode · [#158](https://github.com/grimen/mainstream/issues/158) kafka/redis live roundtrip.
 
@@ -58,7 +58,7 @@ PARITY
 ├── 9. Apps and bindings
 ├── 10. REST / IoT / observability
 ├── 11. Python / Service Maker
-├── 12. OUT-v1
+├── 12. OUT-v1 (NVIDIA products / removed APIs / sample-app zoos only)
 └── 13. Near-impossible (none under the GPU ~1:1 bar)
 ```
 
@@ -80,15 +80,16 @@ Contract: frozen `includes/nvbufsurface.h`, `includes/nvbufsurftransform.h`. Sea
 | `NvBufSurfaceSyncForCpu` / `ForDevice` | 9.1 | `done · partial` | `src/libs/surface/` | hipDeviceSynchronize / flush. |
 | `NvBufSurfaceSyncGpuL2CacheForDevice` | 9.1 | `done · partial` | PORTING-MATRIX | Documented no-op (AMD L2 differs). |
 | `NvBufSurfaceMapEglImage` | 9.1 | `planned · none` | PORTING-MATRIX | Today NS-v1 `UNSUPPORTED`. GPU GL interop is GBM/EGL + dmabuf import, not NVIDIA NvMM. |
-| `NvBufSurfaceMapNvmmBuffer` | 9.1 | `out-v1` | PORTING-MATRIX | Jetson NVMM type. GPU surfaces are `MapCudaBuffer` / VA. |
+| `NvBufSurfaceMapNvmmBuffer` | 9.1 | `planned · none` | PORTING-MATRIX | Frozen API. Map to the same HIP/VA pointer as `MapCudaBuffer` (NVMM name, portable surface). |
 | `NvBufSurfTransform` (scale/convert) | 9.1 | `done · partial` | `src/libs/surftransform/` #94 | Host always; HIP when GPU/Default. VIC/NORMALIZE return Unsupported. |
 | `NvBufSurfTransformAsync` + syncobj wait | 9.1 | `done · partial` | `abi/nvbufsurftransform.sym` | Typo alias `NvBufSurfTransfromSyncObjWait` kept. |
 | `NvBufSurfTransformComposite` | 9.1 | `planned · none` | mux PORTING-NOTES | Mux still host blit; CUDA/HIP compose not wired. |
 | `NvBufSurfTransformCompositeBlend` | 9.1 | `planned · none` | PORTING-MATRIX | v1.1 if time-boxed. |
-| Multi-input composite blend | 9.1 | `out-v1` | PORTING-MATRIX | Tiler territory. |
+| Multi-input composite blend | 9.1 | `planned · none` | PORTING-MATRIX | HIP multi-src blit; same family as tiler. |
 | `NvBufSurfTransformSyncObjFromFile` | 9.1 | `planned · none` | PORTING-MATRIX | Debug aid; NS-v1. |
 | Gst bufferpool (`gst_nvds_buffer_pool_*`) | 9.1 | `done · partial` | `src/libs/gst_helper/` `abi/gst_helper.sym` | Type lives in gst_helper (ABI freeze). `src/libs/bufferpool/stub.c` is a pointer. |
 | `NvDsMemoryAllocator` | 9.1 | `done · partial` | `src/libs/mem_allocator/` #96 | HIP/host. |
+| `nvdsxfer` / `nvdsucx` | 9.1 | `planned · none` | DS xfer/ucx plugins | HIP peer copy / dmabuf / UCX (OSS). Not NVLINK. |
 
 ---
 
@@ -103,8 +104,9 @@ Contract: frozen `includes/nvbufsurface.h`, `includes/nvbufsurftransform.h`. Sea
 | Analytics metadata (`NvDsAnalyticsFrameMeta`) | 9.1 | `progress · partial` | `src/libs/analytics/` #104 | CPU geometry; gst element is slim. |
 | Tracker metadata (`NvDsObjectMeta.object_id`) | 9.1 | `done · partial` | `src/libs/gstelements/nvtracker/` | NvMOT path; not NvDCF extras. |
 | `NVDS_PAYLOAD_META` | 9.1 | `done · partial` | `src/libs/gstelements/msgconv/` #128 | nvmsgconv attaches payload; broker publishes when `dummy=false`. |
-| Dewarper metadata | 9.1 | `out-v1` | BOUNDARY | |
-| Optical-flow metadata | 9.1 | `out-v1` | BOUNDARY | NVIDIA OF SDK. |
+| `nvdsmetamux` / metainsert / metaextract | 9.1 | `planned · none` | GREEN `gst-nvdsmetamux/` `gst-nvdsmetautils/` | Fork the open plugins; SEI serialize is CPU. |
+| Dewarper metadata | 9.1 | `planned · none` | `includes/` dewarp meta | Follows HIP/VA `nvdewarper`. |
+| Optical-flow metadata | 9.1 | `planned · none` | `includes/` OF meta | Follows HIP `nvof`, not NvOF hardware. |
 
 ---
 
@@ -114,7 +116,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 
 | Feature | DS | Status | Evidence | Notes |
 |---|---|---|---|---|
-| `nvinfer` factory + INI/YAML config | 9.1 | `progress · partial` | `src/libs/gstelements/nvinfer/` #72 #87 | Fork parser reused; 142 config fixtures. |
+| `nvinfer` factory + INI/YAML config | 9.1 | `progress · partial` | `src/libs/gstelements/nvinfer/` #72 #87 | Fork parser reused; 142 config fixtures. DLA device keys no-op — GPU MIGraphX runs the net. |
 | Dummy engine (no model) | 9.1 | `done · full` | `tests/apps/nvinfer_e2e` | PLAYING→EOS. |
 | ONNX via MIGraphX (host tensors) | 9.1 | `progress · partial` | `src/libs/infer/providers/migraphx/` #46 #152 | GPU ~1:1 of `nvinfer`+TensorRT. We load ONNX, not `.engine`. `libmigraphx_c`. Host floats after HIP preproc. [#155](https://github.com/grimen/mainstream/issues/155) |
 | ONNX via MIGraphX (device tensors) | 9.1 | `planned · none` | #155 | |
@@ -128,7 +130,6 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | cluster-mode 4 none | 9.1 | `done · full` | `nvinfer_cluster.c` | |
 | Custom bbox parsers (YOLO etc.) | 9.1 | `planned · none` | BOUNDARY GREEN `NvDsInferParseCustomFunc` | `parse-bbox-func-name` + `custom-lib-name`. Not IPlugin. YOLO test1 uses built-in parse. |
 | IPlugin / PluginFactory (`NvDsInferPluginFactoryRuntimeGet`) | 9.1 | `planned · none` | frozen `includes/nvdsinfer_custom_impl.h` | Developer custom-lib, same `custom-lib-name` load. Map `nvinfer1::IPlugin` enqueue/serialize/dims onto HIP kernels + MIGraphX custom ops. Assuming GPU infer works; not “run CUDA plugin .so as-is”. |
-| DLA | 9.1 | `out-v1` | DS 9.1 notes | Jetson/NVIDIA NPU. GPU infer is `nvinfer`/MIGraphX, not a DLA device. |
 | INT8 auto-calibration | 9.1 | `planned · none` | SPEC §4 | MIGraphX quantization is manual; TRT calibrator not portable. |
 | `nvinferserver` (Triton) | 9.1 | `planned · none` | ELEMENTS.md | Optional later; Triton+TRT GPU backends are NVIDIA-shaped. |
 | `nvdspreprocess` | 9.1 | `planned · none` | DS plugin doc | GREEN in NVIDIA tree; not in `src/libs/gstelements/`. |
@@ -145,7 +146,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | New mux `config-file-path` contents | 9.1 | `planned · none` | mux PORTING-NOTES | Property stored; MuxConfigParser deferred. |
 | Mux HIP/CUDA batch-compose | 9.1 | `planned · none` | mux PORTING-NOTES | Largest mux gap vs T4 goldens. |
 | Adaptive batching / sync-inputs NTP | 9.1 | `planned · none` | mux PORTING-NOTES | |
-| Audio mux | 9.1 | `out-v1` | BOUNDARY | |
+| Audio mux | 9.1 | `planned · none` | fork `gstnvstreammux_audio.cpp` | GStreamer audio pads; not NVIDIA-only. |
 | `nvstreamdemux` | 9.1 | `progress · partial` | `gstnvstreamdemux.c` | Splits by `pad_index`; copies. Dynamic pads (DS 9.0) not claimed. |
 | `nvurisrcbin` | 9.1 | `planned · none` | ELEMENTS.md | GREEN NVIDIA source; not in our gstelements. |
 | `nvmultiurisrcbin` + REST | 9.1 | `planned · none` | DS plugin doc | Depends on REST server. |
@@ -153,6 +154,10 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | `nvvideotestsrc` (NVMM patterns) | 9.0 | `planned · none` | DS plugin doc | Pipelines use stock `videotestsrc` today. |
 | `nvreplay` | 9.1 | `planned · none` | ELEMENTS.md | |
 | Smart record (`gst-nvdssr`) | 9.0 | `planned · none` | BOUNDARY GREEN | Open in NVIDIA 9.0. |
+| `nvdsframeselector` | 9.1 | `planned · none` | CLOSED-SET name | Interval/gate frames; CPU identity + policy. |
+| `nvdsmodelmux` | 9.1 | `planned · none` | CLOSED-SET name | Merge inference branches; metadata join, not NVIDIA HW. |
+| `nvunixfdsrc` / `nvunixfdsink` | 9.1 | `planned · none` | DS unixfd plugin | memfd / dmabuf / stock unixfd. Jetson IPC test uses this; portable. |
+| `nvdsudpsrc` / `nvdsudpsink` | 9.0 | `planned · none` | GREEN `gst-nvdsudp/` | Wrap `udpsrc`/`udpsink`. Rivermax GPUDirect is NVIDIA NIC — no-op that path. |
 
 ---
 
@@ -174,6 +179,13 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | `nvdsanalytics` line-crossing / direction | 9.1 | `progress · partial` | `nvds_analytics.cpp` | Present in lib; not fully live-tested as a product claim. |
 | `nvdewarper` element | 9.1 | `planned · none` | BOUNDARY | Element open; **core** `libnvds_dewarper.so` closed. |
 | `nvdewarper` core | 9.1 | `planned · none` | CLOSED-SET | NVIDIA core is closed CUDA. GPU ~1:1 is a HIP/VA dewarp kernel (not written). |
+| `nvmultistreamtiler` | 9.1 | `planned · none` | apps use this name | HIP/VA grid composite (or `compositor`). Closed NVIDIA tiler not required. |
+| `nvblender` | 9.1 | `planned · none` | CLOSED-SET name | HIP blend / `compositor`. |
+| `nvsegvisual` | 9.1 | `planned · none` | DS plugin doc | Mask overlay; same family as `nvdsosd` display-mask. |
+| `nvof` / `nvofvisual` | 9.1 | `planned · none` | videotemplate OF note | HIP optical flow (DIS/Farneback/RAFT), not NVIDIA OF SDK hardware. |
+| `nv3dsink` | 9.0 | `planned · none` | apps pick vs eglsink | Same host bin as `nveglglessink` (wayland/glimagesink/fakesink). |
+| `nvdsvideotemplate` / `dsexample` | 9.1 | `planned · none` | GREEN in-tree | Custom-lib templates. VPI matching is OpenCV/HIP inside the template, not VPI. |
+| DS3D `nvds3dfilter` / bridge / mixer | 9.1 | `planned · none` | open yaml plugins | HIP/CPU point-cloud filters; not NVIDIA-only silicon. |
 
 ---
 
@@ -255,7 +267,7 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 | OpenTelemetry exporters | 9.0 | `planned · none` | DS 9.0 notes | Third-party OSS, not NVIDIA-closed. |
 | Prometheus exporters | 9.0 | `planned · none` | DS 9.0 notes | Same. |
 | Kafka bidirectional / SASL / TLS | 9.1 | `planned · none` | DS_IoT.html | |
-| NMOS | 9.1 | `out-v1` | BOUNDARY | |
+| NMOS (`NvDsNmos`) | 9.1 | `planned · none` | NVIDIA tree libs/nvdsnmos | AMWA IS-04/05 is open; implement with OSS NMOS stacks. |
 
 ---
 
@@ -267,35 +279,21 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 | `pyds_lite` live probe | 9.1 | `done · partial` | `tests/apps/pyds_lite_live` #106 | mux → nvinfer → osd; NvDsBatchMeta on src. |
 | Official `pyds` | 9.1 | `planned · none` | DS 9.1 notes | Deprecated; NVIDIA points at pyservicemaker. |
 | pyservicemaker C++/Python | 9.0 | `planned · none` | BOUNDARY deferred | DS 9.0 apps (action recognition, smart record, test5 Flow API). |
-| Graph Composer / GFX | 8.0 | `out-v1` | DS 9.1 notes | Deprecated since DS 8.0. |
 
 ---
 
-## 12. OUT-v1 (no compatibility claim)
+## 12. OUT-v1 (not wrapping)
 
-Product-scope exclusions from `docs/audit/BOUNDARY.md` and CLOSED-SET. Not GPU-impossible; we are not claiming them.
+Only NVIDIA products, removed APIs, or sample-app zoos — not gst element names that have a portable backend. Element wraps live in sections 1–11.
 
-| Feature | DS | Status | Notes |
+| Feature | DS | Status | Why not a wrap |
 |---|---|---|---|
-| `nvmultistreamtiler` | 9.1 | `out-v1` | Closed tiler. |
-| `nvblender` / frameselector / modelmux | 9.1 | `out-v1` | |
-| `nvsegvisual` | 9.1 | `out-v1` | |
-| DS3D (`nvds3dfilter` / bridge / mixer) | 9.1 | `out-v1` | LiDAR / depth / BEV. |
-| Sparse4D / V2X / BEVFusion apps | 9.0 | `out-v1` | |
-| Optical flow `nvof` / `nvofvisual` | 9.1 | `out-v1` | NVIDIA Optical Flow SDK. |
-| VPI template matching | 9.1 | `out-v1` | |
-| Audio / ASR / TTS | 8.0 | `out-v1` | Removed; NVIDIA points at RIVA. |
-| UCX `nvdsucx` / `nvdsxfer` | 9.1 | `out-v1` | Multi-dGPU NVLINK. |
-| `nvdsudpsrc` / `nvdsudpsink` | 9.0 | `out-v1` | Element source open; **Rivermax** is required and not in DeepStream. |
-| `nvunixfdsrc` / `nvunixfdsink` | 9.1 | `out-v1` | |
-| `nvdsmetamux` / metainsert / metaextract | 9.1 | `out-v1` | Open; deferred. |
-| `nvdsvideotemplate` / `dsexample` | 9.1 | `out-v1` | Templates; not v1 runtime. |
-| `nveglglessink` NVIDIA EGL | 9.1 | `out-v1` | NVIDIA plugin deprecated; our factory is a GstBin over waylandsink/autovideosink/fakesink (`src/libs/gstelements/eglsink/`). |
-| `nv3dsink` | 9.0 | `out-v1` | Jetson/x86 NVIDIA 3D sink. |
-| `deepstream_libraries` (CVCUDA / NvImageCodec) | 9.1 | `out-v1` | Own licenses; not in Apache monorepo v1. |
-| Triton ensemble / gRPC inferserver | 9.1 | `out-v1` | Until nvinferserver is in-scope. |
-| Inference Builder / vLLM Cosmos plugin | 9.0 | `out-v1` | |
-| TAO 6.0 sample zoo as a product | 9.0 | `out-v1` | ONNX export is the entry; we do not ship TAO. |
+| Graph Composer / GFX | 8.0 | `out-v1` | Deprecated NVIDIA GUI since DS 8.0. Not a runtime element. (Also listed in §11.) |
+| Sparse4D / V2X / BEVFusion **apps** | 9.0 | `out-v1` | Sample apps. DS3D *elements* are planned in §5. |
+| Audio ASR / TTS plugins | 8.0 | `out-v1` | NVIDIA **removed** the DeepStream API; they point at RIVA. No gst name to wrap. |
+| `deepstream_libraries` (CVCUDA / NvImageCodec / PyNvVideoCodec) | 9.1 | `out-v1` | Separate NVIDIA Python/CV bundle, own licenses. JPEG/video is VA/`nvimage` in §6. |
+| Inference Builder / vLLM Cosmos **plugin app** | 9.0 | `out-v1` | NVIDIA reference microservice. vLLM itself is OSS if we want it later; not a DS gst contract. |
+| TAO 6.0 sample zoo as a product | 9.0 | `out-v1` | We do not ship TAO. Models enter as ONNX on `nvinfer`. |
 
 ---
 
