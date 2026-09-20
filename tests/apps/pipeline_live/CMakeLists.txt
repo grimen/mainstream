@@ -12,7 +12,7 @@ target_compile_definitions(test_pipeline_live PRIVATE
 add_dependencies(test_pipeline_live gstnvvideoconvert gstnvmultistream gstnvinfer gstnvdsosd
                  gstnvmsgconv gstnvmsgbroker)
 add_test(NAME pipeline_live_dummy COMMAND test_pipeline_live dummy)
-set_tests_properties(pipeline_live_dummy PROPERTIES TIMEOUT 60 ENVIRONMENT
+set_tests_properties(pipeline_live_dummy PROPERTIES TIMEOUT 120 ENVIRONMENT
                      "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 add_test(NAME pipeline_live_resnet COMMAND test_pipeline_live resnet)
 set_tests_properties(

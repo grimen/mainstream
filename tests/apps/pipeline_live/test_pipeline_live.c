@@ -8,7 +8,9 @@
  *   videotestsrc RGBA → nvvideoconvert NV12 → mux → nvvideoconvert RGBA
  *     → nvinfer process-mode=2 → nvdsosd → nvmsgconv → nvmsgbroker
  *   Probe injects one bbox (dummy PGIE does not). PLAYING → EOS.
- *   file: adapter writes dummy broker payload.
+ *   dummy=true: file: adapter writes the broker stub token.
+ *   dummy=false: <dir>/live contains JSON from nvmsgconv dummy-payload
+ *     (objectId / dummy from msg2p), not only the six-byte stub.
  *
  * Dummy: no ONNX. Resnet: SKIP without resnet50-v2-7.onnx / libmigraphx_c.
  */
@@ -173,21 +175,65 @@ static GstPadProbeReturn inject_bbox(GstPad *pad, GstPadProbeInfo *info, gpointe
     return GST_PAD_PROBE_OK;
 }
 
-static int file_has_dummy(const char *dir)
+/* True if file is only the broker stub token (optional NULs/newlines). */
+static int is_stub_dummy_only(const char *buf, size_t n)
+{
+    size_t i = 0;
+    int saw = 0;
+    while (i < n) {
+        if (buf[i] == '\n' || buf[i] == '\0') {
+            i++;
+            continue;
+        }
+        if (i + 5 <= n && memcmp(buf + i, "dummy", 5) == 0) {
+            saw = 1;
+            i += 5;
+            continue;
+        }
+        return 0;
+    }
+    return saw;
+}
+
+static int read_live(const char *dir, char *buf, size_t cap, size_t *out_n)
 {
     char path[768];
     snprintf(path, sizeof path, "%s/live", dir);
     FILE *f = fopen(path, "rb");
     if (!f)
         return 0;
-    char buf[256];
-    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    size_t n = fread(buf, 1, cap - 1, f);
     fclose(f);
     buf[n] = 0;
-    return strstr(buf, "dummy") != NULL;
+    if (out_n)
+        *out_n = n;
+    return 1;
 }
 
-static void run_pipe(const char *cfg, const char *outdir)
+static int file_has_stub_dummy(const char *dir)
+{
+    char buf[256];
+    size_t n = 0;
+    if (!read_live(dir, buf, sizeof buf, &n))
+        return 0;
+    return is_stub_dummy_only(buf, n);
+}
+
+static int file_has_msg2p_json(const char *dir)
+{
+    char buf[4096];
+    size_t n = 0;
+    if (!read_live(dir, buf, sizeof buf, &n))
+        return 0;
+    if (n <= 6)
+        return 0;
+    if (is_stub_dummy_only(buf, n))
+        return 0;
+    /* nvmsgconv dummy-payload JSON carries objectId (value "dummy" from msg2p). */
+    return strstr(buf, "objectId") != NULL;
+}
+
+static void run_pipe(const char *cfg, const char *outdir, int broker_dummy)
 {
     char *desc = g_strdup_printf(
         "videotestsrc num-buffers=4 pattern=ball ! "
@@ -198,8 +244,8 @@ static void run_pipe(const char *cfg, const char *outdir)
         "nvinfer name=sgie process-mode=2 config-file-path=%s ! "
         "nvdsosd ! "
         "nvmsgconv dummy-payload=true ! "
-        "nvmsgbroker dummy=true conn-str=file:%s topic=live",
-        FRAME_W, FRAME_H, FRAME_W, FRAME_H, cfg, outdir);
+        "nvmsgbroker dummy=%s conn-str=file:%s topic=live",
+        FRAME_W, FRAME_H, FRAME_W, FRAME_H, cfg, broker_dummy ? "true" : "false", outdir);
     GError *err = NULL;
     GstElement *pipe = gst_parse_launch(desc, &err);
     g_free(desc);
@@ -244,7 +290,10 @@ static void run_pipe(const char *cfg, const char *outdir)
     }
     gst_element_set_state(pipe, GST_STATE_NULL);
     gst_object_unref(pipe);
-    CHECK(file_has_dummy(outdir), "file adapter wrote dummy payload");
+    if (broker_dummy)
+        CHECK(file_has_stub_dummy(outdir), "file adapter wrote dummy stub");
+    else
+        CHECK(file_has_msg2p_json(outdir), "file adapter wrote msg2p JSON (not stub dummy)");
 }
 
 int main(int argc, char **argv)
@@ -274,7 +323,7 @@ int main(int argc, char **argv)
         }
         write_resnet_cfg(cfg, onnx);
         printf("pipeline_live resnet: %s\n", onnx);
-        run_pipe(cfg, dir);
+        run_pipe(cfg, dir, 0);
         if (g_fail) {
             fprintf(stderr, "%d FAIL\n", g_fail);
             return 1;
@@ -284,7 +333,15 @@ int main(int argc, char **argv)
     }
 
     write_dummy_cfg(cfg);
-    run_pipe(cfg, dir);
+    char stubdir[768];
+    char jsondir[768];
+    snprintf(stubdir, sizeof stubdir, "%s/stub", dir);
+    snprintf(jsondir, sizeof jsondir, "%s/json", dir);
+    CHECK(mkdir(stubdir, 0700) == 0, "mkdir stub outdir");
+    CHECK(mkdir(jsondir, 0700) == 0, "mkdir json outdir");
+    /* Keep dummy=true working, then dummy=false must publish conv JSON. */
+    run_pipe(cfg, stubdir, 1);
+    run_pipe(cfg, jsondir, 0);
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;
