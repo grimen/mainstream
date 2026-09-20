@@ -4,7 +4,12 @@
 #include "nvds_msgapi.h"
 
 #include <gst/base/gstbasesink.h>
+#include <stddef.h>
 #include <string.h>
+
+#include "gstnvdsmeta.h"
+#include "nvdsmeta.h"
+#include "nvdsmeta_schema.h"
 
 typedef struct {
     GstBaseSink parent;
@@ -81,16 +86,63 @@ static gboolean gst_nvmsgbroker_stop(GstBaseSink *sink)
     return TRUE;
 }
 
+static GstFlowReturn gst_nvmsgbroker_send_payload(GstNvMsgBroker *self, NvDsPayload *p)
+{
+    if (!p || !p->payload || p->payloadSize == 0)
+        return GST_FLOW_OK;
+    NvDsMsgApiErrorType err =
+        nvds_msgapi_send(self->h, self->topic, (const uint8_t *)p->payload, p->payloadSize);
+    nvds_msgapi_do_work(self->h);
+    return err == NVDS_MSGAPI_OK ? GST_FLOW_OK : GST_FLOW_ERROR;
+}
+
+static GstFlowReturn gst_nvmsgbroker_send_user_list(GstNvMsgBroker *self, NvDsMetaList *list)
+{
+    for (NvDsMetaList *l = list; l; l = l->next) {
+        NvDsUserMeta *um = (NvDsUserMeta *)l->data;
+        if (!um || um->base_meta.meta_type != NVDS_PAYLOAD_META)
+            continue;
+        if (gst_nvmsgbroker_send_payload(self, (NvDsPayload *)um->user_meta_data) != GST_FLOW_OK)
+            return GST_FLOW_ERROR;
+    }
+    return GST_FLOW_OK;
+}
+
 static GstFlowReturn gst_nvmsgbroker_render(GstBaseSink *sink, GstBuffer *buf)
 {
     GstNvMsgBroker *self = (GstNvMsgBroker *)sink;
-    (void)buf;
     if (!self->h)
         return GST_FLOW_ERROR;
     if (self->dummy) {
         const char *msg = "dummy";
         nvds_msgapi_send(self->h, self->topic, (const uint8_t *)msg, 6);
         nvds_msgapi_do_work(self->h);
+        return GST_FLOW_OK;
+    }
+
+    gpointer state = NULL;
+    GstMeta *gm;
+    while ((gm = gst_buffer_iterate_meta(buf, &state))) {
+        if (gm->info != nvds_meta_get_info())
+            continue;
+        NvDsMeta *m = (NvDsMeta *)gm;
+        if (m->meta_type != NVDS_PAYLOAD_META)
+            continue;
+        if (gst_nvmsgbroker_send_payload(self, (NvDsPayload *)m->meta_data) != GST_FLOW_OK)
+            return GST_FLOW_ERROR;
+    }
+
+    NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(buf);
+    if (batch) {
+        if (gst_nvmsgbroker_send_user_list(self, batch->batch_user_meta_list) != GST_FLOW_OK)
+            return GST_FLOW_ERROR;
+        for (NvDsMetaList *f = batch->frame_meta_list; f; f = f->next) {
+            NvDsFrameMeta *fm = (NvDsFrameMeta *)f->data;
+            if (!fm)
+                continue;
+            if (gst_nvmsgbroker_send_user_list(self, fm->frame_user_meta_list) != GST_FLOW_OK)
+                return GST_FLOW_ERROR;
+        }
     }
     return GST_FLOW_OK;
 }

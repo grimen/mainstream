@@ -8,6 +8,7 @@
 
 #include "gstnvdsmeta.h"
 #include "nvdsmeta.h"
+#include "nvdsmeta_schema.h"
 
 typedef struct {
     GstBaseTransform parent;
@@ -28,6 +29,86 @@ static GstStaticPadTemplate sink_tmpl =
     GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS("ANY"));
 static GstStaticPadTemplate src_tmpl =
     GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS("ANY"));
+
+static gpointer gst_nvmsgconv_copy_payload(gpointer data, gpointer user_data)
+{
+    NvDsPayload *src = (NvDsPayload *)data;
+    (void)user_data;
+    if (!src)
+        return NULL;
+    NvDsPayload *dst = g_new0(NvDsPayload, 1);
+    dst->payloadSize = src->payloadSize;
+    dst->componentId = src->componentId;
+    if (src->payload && src->payloadSize) {
+        dst->payload = g_malloc(src->payloadSize);
+        memcpy(dst->payload, src->payload, src->payloadSize);
+    }
+    return dst;
+}
+
+static void gst_nvmsgconv_free_payload(gpointer data, gpointer user_data)
+{
+    GstNvMsgConv *self = (GstNvMsgConv *)user_data;
+    NvDsPayload *p = (NvDsPayload *)data;
+    if (!p)
+        return;
+    if (self && self->ctx)
+        nvds_msg2p_release(self->ctx, p);
+    else {
+        g_free(p->payload);
+        g_free(p);
+    }
+}
+
+/* NvDsUserMeta copy/release: data is NvDsUserMeta * (A1 / Apache plugins). */
+static gpointer gst_nvmsgconv_copy_user_payload(gpointer data, gpointer user_data)
+{
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    (void)user_data;
+    return gst_nvmsgconv_copy_payload(um ? um->user_meta_data : NULL, NULL);
+}
+
+static void gst_nvmsgconv_free_user_payload(gpointer data, gpointer user_data)
+{
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    GstNvMsgConv *self = NULL;
+    NvDsPayload *p = NULL;
+    if (um) {
+        self = (GstNvMsgConv *)um->base_meta.uContext;
+        p = (NvDsPayload *)um->user_meta_data;
+        um->user_meta_data = NULL;
+    }
+    if (!self)
+        self = (GstNvMsgConv *)user_data;
+    gst_nvmsgconv_free_payload(p, self);
+}
+
+static void gst_nvmsgconv_attach_payload(GstNvMsgConv *self, GstBuffer *buf, NvDsBatchMeta *batch,
+                                         NvDsFrameMeta *frame, NvDsPayload *p)
+{
+    if (!p)
+        return;
+    p->componentId = self->unique_id;
+    if (batch) {
+        NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(batch);
+        um->user_meta_data = p;
+        um->base_meta.meta_type = NVDS_PAYLOAD_META;
+        um->base_meta.copy_func = gst_nvmsgconv_copy_user_payload;
+        um->base_meta.release_func = gst_nvmsgconv_free_user_payload;
+        um->base_meta.uContext = self;
+        if (frame)
+            nvds_add_user_meta_to_frame(frame, um);
+        else
+            nvds_add_user_meta_to_batch(batch, um);
+        return;
+    }
+    NvDsMeta *m = gst_buffer_add_nvds_meta(buf, p, self, gst_nvmsgconv_copy_payload,
+                                           gst_nvmsgconv_free_payload);
+    if (m)
+        m->meta_type = NVDS_PAYLOAD_META;
+    else
+        gst_nvmsgconv_free_payload(p, self);
+}
 
 static void gst_nvmsgconv_finalize(GObject *object)
 {
@@ -82,8 +163,10 @@ static GstFlowReturn gst_nvmsgconv_transform_ip(GstBaseTransform *trans, GstBuff
         m.objectId = (gchar *)"dummy";
         NvDsEvent ev = {.eventType = 0, .metadata = &m};
         NvDsPayload *p = nvds_msg2p_generate(self->ctx, &ev, 1);
-        if (p)
-            nvds_msg2p_release(self->ctx, p);
+        NvDsFrameMeta *frame = NULL;
+        if (batch && batch->frame_meta_list && batch->frame_meta_list->data)
+            frame = (NvDsFrameMeta *)batch->frame_meta_list->data;
+        gst_nvmsgconv_attach_payload(self, buf, batch, frame, p);
         return GST_FLOW_OK;
     }
     if (!batch)
@@ -97,8 +180,7 @@ static GstFlowReturn gst_nvmsgconv_transform_ip(GstBaseTransform *trans, GstBuff
             NvDsMsg2pMetaInfo info = {
                 .objMeta = obj, .frameMeta = fm, .mediaType = (gchar *)"video"};
             NvDsPayload *p = nvds_msg2p_generate_new(self->ctx, &info);
-            if (p)
-                nvds_msg2p_release(self->ctx, p);
+            gst_nvmsgconv_attach_payload(self, buf, batch, fm, p);
         }
     }
     return GST_FLOW_OK;
@@ -125,7 +207,9 @@ static void gst_nvmsgconv_class_init(GstNvMsgConvClass *klass)
     gst_element_class_add_static_pad_template(element_class, &sink_tmpl);
     gst_element_class_add_static_pad_template(element_class, &src_tmpl);
     bt->transform_ip = GST_DEBUG_FUNCPTR(gst_nvmsgconv_transform_ip);
-    bt->passthrough_on_same_caps = TRUE;
+    /* Writable buffer required to attach NVDS_PAYLOAD_META GstMeta when there
+     * is no NvDsBatchMeta (videotestsrc → nvmsgconv dummy-payload). */
+    bt->passthrough_on_same_caps = FALSE;
 }
 
 static void gst_nvmsgconv_init(GstNvMsgConv *self)
@@ -133,6 +217,8 @@ static void gst_nvmsgconv_init(GstNvMsgConv *self)
     self->unique_id = 0;
     self->dummy_payload = FALSE;
     self->ctx = nvds_msg2p_ctx_create(NULL, NVDS_PAYLOAD_DEEPSTREAM_MINIMAL);
+    gst_base_transform_set_in_place(GST_BASE_TRANSFORM(self), TRUE);
+    gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), FALSE);
 }
 
 gboolean gst_nvmsgconv_register(GstPlugin *plugin)

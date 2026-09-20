@@ -9,3 +9,13 @@ add_dependencies(test_gst_nvmsgbroker gstnvmsgbroker)
 add_test(NAME gst_nvmsgbroker COMMAND test_gst_nvmsgbroker)
 set_tests_properties(gst_nvmsgbroker PROPERTIES ENVIRONMENT
                      "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+add_executable(test_gst_nvmsgbroker_payload test_gst_nvmsgbroker_payload.c)
+target_link_libraries(test_gst_nvmsgbroker_payload PRIVATE PkgConfig::GST nvdsgst_meta)
+target_include_directories(test_gst_nvmsgbroker_payload PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
+target_compile_definitions(test_gst_nvmsgbroker_payload PRIVATE
+                           GST_PLUGIN_DIR="${CMAKE_BINARY_DIR}/gst-plugins")
+target_compile_options(test_gst_nvmsgbroker_payload PRIVATE -Wall -Wextra -Werror)
+add_dependencies(test_gst_nvmsgbroker_payload gstnvmsgbroker)
+add_test(NAME gst_nvmsgbroker_payload COMMAND test_gst_nvmsgbroker_payload)
+set_tests_properties(gst_nvmsgbroker_payload PROPERTIES ENVIRONMENT
+                     "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
