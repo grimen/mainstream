@@ -952,6 +952,62 @@ static void test_hip_yuv_inverses(void)
     }
 }
 
+/* Consecutive same-size frames must not hipMalloc every call (packet contract).
+ * Counter is actual hipMalloc, not a scratch-slot layout mirror. */
+static void test_hip_scratch_reuse(void)
+{
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+    GstVideoInfo in_info, out_info;
+    gst_video_info_set_format(&in_info, GST_VIDEO_FORMAT_RGBA, 1920, 1080);
+    gst_video_info_set_format(&out_info, GST_VIDEO_FORMAT_RGBA, 1920, 1080);
+    GstBuffer *inb = make_rgba(1920, 1080, 200, 16, 32);
+    GstBuffer *outb = gst_buffer_new_allocate(NULL, out_info.size, NULL);
+    GstVideoFrame in_f, out_f;
+    CHECK(gst_video_frame_map(&in_f, &in_info, inb, GST_MAP_READ), "scratch map in");
+    CHECK(gst_video_frame_map(&out_f, &out_info, outb, GST_MAP_WRITE), "scratch map out");
+
+    GstNvHipScratch *scratch = gst_nv_hip_scratch_new();
+    CHECK(scratch != NULL, "hip scratch new");
+
+    guint64 c0 = gst_nv_hip_malloc_count();
+    CHECK(gst_nv_convert_frame_hip_scratch(scratch, &in_f, &out_f, &unset, &unset, 1, 0, TRUE) ==
+              TRUE,
+          "first 1080p scratch convert");
+    guint64 c1 = gst_nv_hip_malloc_count();
+    CHECK(c1 > c0, "first 1080p hipMalloc");
+    guint8 *d = GST_VIDEO_FRAME_PLANE_DATA(&out_f, 0);
+    CHECK(d[0] > 150 && d[1] < 50, "scratch convert red-ish");
+
+    CHECK(gst_nv_convert_frame_hip_scratch(scratch, &in_f, &out_f, &unset, &unset, 1, 0, TRUE) ==
+              TRUE,
+          "second 1080p scratch convert");
+    guint64 c2 = gst_nv_hip_malloc_count();
+    CHECK(c2 == c1, "second same-size 1080p reuses (no hipMalloc)");
+    d = GST_VIDEO_FRAME_PLANE_DATA(&out_f, 0);
+    CHECK(d[0] > 150 && d[1] < 50, "second 1080p still red-ish");
+    printf("hip scratch reuse: first 1080p mallocs=%llu second delta=0\n",
+           (unsigned long long)(c1 - c0));
+
+    /* Public convert uses a reusable scratch context too. */
+    guint64 p0 = gst_nv_hip_malloc_count();
+    CHECK(gst_nv_convert_frame_hip(&in_f, &out_f, &unset, &unset, 1, 0, TRUE) == TRUE,
+          "public first 1080p");
+    guint64 p1 = gst_nv_hip_malloc_count();
+    CHECK(p1 > p0, "public first 1080p hipMalloc");
+    CHECK(gst_nv_convert_frame_hip(&in_f, &out_f, &unset, &unset, 1, 0, TRUE) == TRUE,
+          "public second 1080p");
+    guint64 p2 = gst_nv_hip_malloc_count();
+    CHECK(p2 == p1, "public convert second 1080p reuses");
+    printf("hip public convert reuse: first mallocs=%llu second delta=0\n",
+           (unsigned long long)(p1 - p0));
+
+    gst_nv_hip_scratch_free(scratch);
+    gst_video_frame_unmap(&in_f);
+    gst_video_frame_unmap(&out_f);
+    gst_buffer_unref(inb);
+    gst_buffer_unref(outb);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -960,6 +1016,7 @@ int main(int argc, char **argv)
         return 0;
     }
     CHECK(gst_nv_hip_available() == TRUE, "hip available");
+    test_hip_scratch_reuse();
 
     GstVideoInfo in_info, out_info;
     gst_video_info_set_format(&in_info, GST_VIDEO_FORMAT_RGBA, 1920, 1080);

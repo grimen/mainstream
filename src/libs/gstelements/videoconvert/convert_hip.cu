@@ -3,6 +3,7 @@
 #include "convert.h"
 
 #include <hip/hip_runtime.h>
+#include <stdlib.h>
 #include <string.h>
 
 static __device__ inline uint8_t clampu8(int v)
@@ -121,6 +122,78 @@ gboolean gst_nv_hip_available(void)
     if (hipGetDeviceCount(&n) != hipSuccess)
         return FALSE;
     return n > 0;
+}
+
+/* Grow-only size-keyed device scratch. Consecutive same-size converts reuse. */
+#define GST_NV_HIP_SCRATCH_SLOTS 8
+
+struct GstNvHipScratch {
+    void *ptr[GST_NV_HIP_SCRATCH_SLOTS];
+    size_t cap[GST_NV_HIP_SCRATCH_SLOTS];
+    int next;
+};
+
+static guint64 g_hip_malloc_count;
+
+GstNvHipScratch *gst_nv_hip_scratch_new(void)
+{
+    return (GstNvHipScratch *)calloc(1, sizeof(GstNvHipScratch));
+}
+
+void gst_nv_hip_scratch_free(GstNvHipScratch *scratch)
+{
+    if (!scratch)
+        return;
+    for (int i = 0; i < GST_NV_HIP_SCRATCH_SLOTS; i++) {
+        if (scratch->ptr[i])
+            (void)hipFree(scratch->ptr[i]);
+    }
+    free(scratch);
+}
+
+guint64 gst_nv_hip_malloc_count(void)
+{
+    return g_hip_malloc_count;
+}
+
+static gboolean scratch_buf(GstNvHipScratch *s, size_t bytes, void **out)
+{
+    if (!s || !out)
+        return FALSE;
+    if (bytes == 0)
+        bytes = 1;
+    if (s->next >= GST_NV_HIP_SCRATCH_SLOTS)
+        return FALSE;
+    int i = s->next++;
+    if (s->ptr[i] && s->cap[i] >= bytes) {
+        *out = s->ptr[i];
+        return TRUE;
+    }
+    if (s->ptr[i]) {
+        (void)hipFree(s->ptr[i]);
+        s->ptr[i] = NULL;
+        s->cap[i] = 0;
+    }
+    if (hipMalloc(&s->ptr[i], bytes) != hipSuccess) {
+        s->ptr[i] = NULL;
+        s->cap[i] = 0;
+        return FALSE;
+    }
+    g_hip_malloc_count++;
+    s->cap[i] = bytes;
+    *out = s->ptr[i];
+    return TRUE;
+}
+
+static GstNvHipScratch *default_hip_scratch(void)
+{
+    static GstNvHipScratch *s;
+    static gsize once = 0;
+    if (g_once_init_enter(&once)) {
+        s = gst_nv_hip_scratch_new();
+        g_once_init_leave(&once, 1);
+    }
+    return s;
 }
 
 __device__ void sample_nv12(const uint8_t *ypl, const uint8_t *uvpl, int ypitch, int uvpitch,
@@ -652,9 +725,19 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
                                   const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
                                   gint interpolation, gint flip, gboolean allow_odd)
 {
+    return gst_nv_convert_frame_hip_scratch(default_hip_scratch(), in, out, src_crop, dst_crop,
+                                            interpolation, flip, allow_odd);
+}
+
+gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVideoFrame *in,
+                                          GstVideoFrame *out, const GstNvCrop *src_crop,
+                                          const GstNvCrop *dst_crop, gint interpolation,
+                                          gint flip, gboolean allow_odd)
+{
     (void)allow_odd;
-    if (!in || !out)
+    if (!scratch || !in || !out)
         return FALSE;
+    scratch->next = 0;
     GstVideoFormat inf = GST_VIDEO_FRAME_FORMAT(in);
     GstVideoFormat outf = GST_VIDEO_FRAME_FORMAT(out);
     int rgba_rgba = (inf == GST_VIDEO_FORMAT_RGBA && outf == GST_VIDEO_FORMAT_RGBA);
@@ -708,30 +791,20 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
         size_t src_bytes = (size_t)src_pitch * (size_t)src_h;
         size_t dst_bytes = (size_t)dst_pitch * (size_t)dst_h;
         void *ds = NULL, *dd = NULL;
-        if (hipMalloc(&ds, src_bytes) != hipSuccess)
+        if (!scratch_buf(scratch, src_bytes, &ds) || !scratch_buf(scratch, dst_bytes, &dd))
             return FALSE;
-        if (hipMalloc(&dd, dst_bytes) != hipSuccess) {
-            (void)hipFree(ds);
-            return FALSE;
-        }
         const uint8_t *hs = (const uint8_t *)GST_VIDEO_FRAME_PLANE_DATA(in, 0);
         uint8_t *hd = (uint8_t *)GST_VIDEO_FRAME_PLANE_DATA(out, 0);
         if (hipMemcpy(ds, hs, src_bytes, hipMemcpyHostToDevice) != hipSuccess)
-            goto fail_rgba;
+            return FALSE;
         hipLaunchKernelGGL(conv_rgba_kernel, grid, block, 0, 0, (const uint8_t *)ds, src_pitch,
                            src_w, src_h, crop_l, crop_t, crop_w, crop_h, (uint8_t *)dd, dst_pitch,
                            dst_w, dst_h, dst_l, dst_t, dst_cw, dst_ch, nearest, flip);
         if (hipDeviceSynchronize() != hipSuccess)
-            goto fail_rgba;
+            return FALSE;
         if (hipMemcpy(hd, dd, dst_bytes, hipMemcpyDeviceToHost) != hipSuccess)
-            goto fail_rgba;
-        (void)hipFree(ds);
-        (void)hipFree(dd);
+            return FALSE;
         return TRUE;
-    fail_rgba:
-        (void)hipFree(ds);
-        (void)hipFree(dd);
-        return FALSE;
     }
 
     if (packed) {
@@ -746,31 +819,21 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
         size_t src_bytes = (size_t)src_pitch * (size_t)src_h;
         size_t dst_bytes = (size_t)dst_pitch * (size_t)dst_h;
         void *ds = NULL, *dd = NULL;
-        if (hipMalloc(&ds, src_bytes) != hipSuccess)
+        if (!scratch_buf(scratch, src_bytes, &ds) || !scratch_buf(scratch, dst_bytes, &dd))
             return FALSE;
-        if (hipMalloc(&dd, dst_bytes) != hipSuccess) {
-            (void)hipFree(ds);
-            return FALSE;
-        }
         if (hipMemcpy(ds, GST_VIDEO_FRAME_PLANE_DATA(in, 0), src_bytes, hipMemcpyHostToDevice) !=
             hipSuccess)
-            goto fail_packed;
+            return FALSE;
         hipLaunchKernelGGL(conv_packed_kernel, grid, block, 0, 0, (const uint8_t *)ds, src_pitch,
                            src_bpp, in_pk, src_w, src_h, crop_l, crop_t, crop_w, crop_h,
                            (uint8_t *)dd, dst_pitch, dst_bpp, out_pk, dst_l, dst_t, dst_cw, dst_ch,
                            nearest, flip);
         if (hipDeviceSynchronize() != hipSuccess)
-            goto fail_packed;
+            return FALSE;
         if (hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 0), dd, dst_bytes, hipMemcpyDeviceToHost) !=
             hipSuccess)
-            goto fail_packed;
-        (void)hipFree(ds);
-        (void)hipFree(dd);
+            return FALSE;
         return TRUE;
-    fail_packed:
-        (void)hipFree(ds);
-        (void)hipFree(dd);
-        return FALSE;
     }
 
     if (rgba_nv12) {
@@ -781,40 +844,23 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
         size_t dyb = (size_t)dyp * (size_t)dst_h;
         size_t duvb = (size_t)duvp * (size_t)(dst_h / 2);
         void *ds = NULL, *dy = NULL, *duv = NULL;
-        if (hipMalloc(&ds, src_bytes) != hipSuccess)
+        if (!scratch_buf(scratch, src_bytes, &ds) || !scratch_buf(scratch, dyb, &dy) ||
+            !scratch_buf(scratch, duvb, &duv))
             return FALSE;
-        if (hipMalloc(&dy, dyb) != hipSuccess) {
-            (void)hipFree(ds);
-            return FALSE;
-        }
-        if (hipMalloc(&duv, duvb ? duvb : 1) != hipSuccess) {
-            (void)hipFree(ds);
-            (void)hipFree(dy);
-            return FALSE;
-        }
         if (hipMemcpy(ds, GST_VIDEO_FRAME_PLANE_DATA(in, 0), src_bytes, hipMemcpyHostToDevice) !=
             hipSuccess)
-            goto fail_rgba_nv12;
+            return FALSE;
         hipLaunchKernelGGL(conv_rgba_to_nv12_kernel, grid, block, 0, 0, (const uint8_t *)ds,
                            src_pitch, src_w, src_h, crop_l, crop_t, crop_w, crop_h, (uint8_t *)dy,
                            (uint8_t *)duv, dyp, duvp, dst_l, dst_t, dst_cw, dst_ch, nearest, flip);
         if (hipDeviceSynchronize() != hipSuccess)
-            goto fail_rgba_nv12;
+            return FALSE;
         if (hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 0), dy, dyb, hipMemcpyDeviceToHost) !=
-            hipSuccess)
-            goto fail_rgba_nv12;
-        if (hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 1), duv, duvb, hipMemcpyDeviceToHost) !=
-            hipSuccess)
-            goto fail_rgba_nv12;
-        (void)hipFree(ds);
-        (void)hipFree(dy);
-        (void)hipFree(duv);
+                hipSuccess ||
+            hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 1), duv, duvb, hipMemcpyDeviceToHost) !=
+                hipSuccess)
+            return FALSE;
         return TRUE;
-    fail_rgba_nv12:
-        (void)hipFree(ds);
-        (void)hipFree(dy);
-        (void)hipFree(duv);
-        return FALSE;
     }
 
     if (rgba_i420) {
@@ -827,50 +873,26 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
         size_t dub = (size_t)dupitch * (size_t)(dst_h / 2);
         size_t dvb = (size_t)dvpitch * (size_t)(dst_h / 2);
         void *ds = NULL, *dy = NULL, *du = NULL, *dv = NULL;
-        if (hipMalloc(&ds, src_bytes) != hipSuccess)
+        if (!scratch_buf(scratch, src_bytes, &ds) || !scratch_buf(scratch, dyb, &dy) ||
+            !scratch_buf(scratch, dub, &du) || !scratch_buf(scratch, dvb, &dv))
             return FALSE;
-        if (hipMalloc(&dy, dyb) != hipSuccess) {
-            (void)hipFree(ds);
-            return FALSE;
-        }
-        if (hipMalloc(&du, dub ? dub : 1) != hipSuccess) {
-            (void)hipFree(ds);
-            (void)hipFree(dy);
-            return FALSE;
-        }
-        if (hipMalloc(&dv, dvb ? dvb : 1) != hipSuccess) {
-            (void)hipFree(ds);
-            (void)hipFree(dy);
-            (void)hipFree(du);
-            return FALSE;
-        }
         if (hipMemcpy(ds, GST_VIDEO_FRAME_PLANE_DATA(in, 0), src_bytes, hipMemcpyHostToDevice) !=
             hipSuccess)
-            goto fail_rgba_i420;
+            return FALSE;
         hipLaunchKernelGGL(conv_rgba_to_i420_kernel, grid, block, 0, 0, (const uint8_t *)ds,
                            src_pitch, src_w, src_h, crop_l, crop_t, crop_w, crop_h, (uint8_t *)dy,
                            (uint8_t *)du, (uint8_t *)dv, dyp, dupitch, dvpitch, dst_l, dst_t,
                            dst_cw, dst_ch, nearest, flip);
         if (hipDeviceSynchronize() != hipSuccess)
-            goto fail_rgba_i420;
+            return FALSE;
         if (hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 0), dy, dyb, hipMemcpyDeviceToHost) !=
                 hipSuccess ||
             hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 1), du, dub, hipMemcpyDeviceToHost) !=
                 hipSuccess ||
             hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 2), dv, dvb, hipMemcpyDeviceToHost) !=
                 hipSuccess)
-            goto fail_rgba_i420;
-        (void)hipFree(ds);
-        (void)hipFree(dy);
-        (void)hipFree(du);
-        (void)hipFree(dv);
+            return FALSE;
         return TRUE;
-    fail_rgba_i420:
-        (void)hipFree(ds);
-        (void)hipFree(dy);
-        (void)hipFree(du);
-        (void)hipFree(dv);
-        return FALSE;
     }
 
     if (i420_rgba) {
@@ -883,50 +905,26 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
         size_t svb = (size_t)svp * (size_t)(src_h / 2);
         size_t dst_bytes = (size_t)dst_pitch * (size_t)dst_h;
         void *sy = NULL, *su = NULL, *sv = NULL, *dd = NULL;
-        if (hipMalloc(&sy, syb) != hipSuccess)
+        if (!scratch_buf(scratch, syb, &sy) || !scratch_buf(scratch, sub, &su) ||
+            !scratch_buf(scratch, svb, &sv) || !scratch_buf(scratch, dst_bytes, &dd))
             return FALSE;
-        if (hipMalloc(&su, sub ? sub : 1) != hipSuccess) {
-            (void)hipFree(sy);
-            return FALSE;
-        }
-        if (hipMalloc(&sv, svb ? svb : 1) != hipSuccess) {
-            (void)hipFree(sy);
-            (void)hipFree(su);
-            return FALSE;
-        }
-        if (hipMalloc(&dd, dst_bytes) != hipSuccess) {
-            (void)hipFree(sy);
-            (void)hipFree(su);
-            (void)hipFree(sv);
-            return FALSE;
-        }
         if (hipMemcpy(sy, GST_VIDEO_FRAME_PLANE_DATA(in, 0), syb, hipMemcpyHostToDevice) !=
                 hipSuccess ||
             hipMemcpy(su, GST_VIDEO_FRAME_PLANE_DATA(in, 1), sub, hipMemcpyHostToDevice) !=
                 hipSuccess ||
             hipMemcpy(sv, GST_VIDEO_FRAME_PLANE_DATA(in, 2), svb, hipMemcpyHostToDevice) !=
                 hipSuccess)
-            goto fail_i420;
+            return FALSE;
         hipLaunchKernelGGL(conv_i420_to_rgba_kernel, grid, block, 0, 0, (const uint8_t *)sy,
                            (const uint8_t *)su, (const uint8_t *)sv, syp, sup, svp, src_w, src_h,
                            crop_l, crop_t, crop_w, crop_h, (uint8_t *)dd, dst_pitch, dst_l, dst_t,
                            dst_cw, dst_ch, nearest, flip);
         if (hipDeviceSynchronize() != hipSuccess)
-            goto fail_i420;
+            return FALSE;
         if (hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 0), dd, dst_bytes, hipMemcpyDeviceToHost) !=
             hipSuccess)
-            goto fail_i420;
-        (void)hipFree(sy);
-        (void)hipFree(su);
-        (void)hipFree(sv);
-        (void)hipFree(dd);
+            return FALSE;
         return TRUE;
-    fail_i420:
-        (void)hipFree(sy);
-        (void)hipFree(su);
-        (void)hipFree(sv);
-        (void)hipFree(dd);
-        return FALSE;
     }
 
     if (i420_nv12) {
@@ -941,61 +939,29 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
         size_t dyb = (size_t)dyp * (size_t)dst_h;
         size_t duvb = (size_t)duvp * (size_t)(dst_h / 2);
         void *sy = NULL, *su = NULL, *sv = NULL, *dy = NULL, *duv = NULL;
-        if (hipMalloc(&sy, syb) != hipSuccess)
+        if (!scratch_buf(scratch, syb, &sy) || !scratch_buf(scratch, sub, &su) ||
+            !scratch_buf(scratch, svb, &sv) || !scratch_buf(scratch, dyb, &dy) ||
+            !scratch_buf(scratch, duvb, &duv))
             return FALSE;
-        if (hipMalloc(&su, sub ? sub : 1) != hipSuccess) {
-            (void)hipFree(sy);
-            return FALSE;
-        }
-        if (hipMalloc(&sv, svb ? svb : 1) != hipSuccess) {
-            (void)hipFree(sy);
-            (void)hipFree(su);
-            return FALSE;
-        }
-        if (hipMalloc(&dy, dyb) != hipSuccess) {
-            (void)hipFree(sy);
-            (void)hipFree(su);
-            (void)hipFree(sv);
-            return FALSE;
-        }
-        if (hipMalloc(&duv, duvb ? duvb : 1) != hipSuccess) {
-            (void)hipFree(sy);
-            (void)hipFree(su);
-            (void)hipFree(sv);
-            (void)hipFree(dy);
-            return FALSE;
-        }
         if (hipMemcpy(sy, GST_VIDEO_FRAME_PLANE_DATA(in, 0), syb, hipMemcpyHostToDevice) !=
                 hipSuccess ||
             hipMemcpy(su, GST_VIDEO_FRAME_PLANE_DATA(in, 1), sub, hipMemcpyHostToDevice) !=
                 hipSuccess ||
             hipMemcpy(sv, GST_VIDEO_FRAME_PLANE_DATA(in, 2), svb, hipMemcpyHostToDevice) !=
                 hipSuccess)
-            goto fail_i420_nv12;
+            return FALSE;
         hipLaunchKernelGGL(conv_i420_to_nv12_kernel, grid, block, 0, 0, (const uint8_t *)sy,
                            (const uint8_t *)su, (const uint8_t *)sv, syp, supitch, svpitch, src_w,
                            src_h, crop_l, crop_t, crop_w, crop_h, (uint8_t *)dy, (uint8_t *)duv, dyp,
                            duvp, dst_l, dst_t, dst_cw, dst_ch, nearest, flip);
         if (hipDeviceSynchronize() != hipSuccess)
-            goto fail_i420_nv12;
+            return FALSE;
         if (hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 0), dy, dyb, hipMemcpyDeviceToHost) !=
                 hipSuccess ||
             hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 1), duv, duvb, hipMemcpyDeviceToHost) !=
                 hipSuccess)
-            goto fail_i420_nv12;
-        (void)hipFree(sy);
-        (void)hipFree(su);
-        (void)hipFree(sv);
-        (void)hipFree(dy);
-        (void)hipFree(duv);
+            return FALSE;
         return TRUE;
-    fail_i420_nv12:
-        (void)hipFree(sy);
-        (void)hipFree(su);
-        (void)hipFree(sv);
-        (void)hipFree(dy);
-        (void)hipFree(duv);
-        return FALSE;
     }
 
     if (i420_i420) {
@@ -1012,74 +978,32 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
         size_t dub = (size_t)dupitch * (size_t)(dst_h / 2);
         size_t dvb = (size_t)dvpitch * (size_t)(dst_h / 2);
         void *sy = NULL, *su = NULL, *sv = NULL, *dy = NULL, *du = NULL, *dv = NULL;
-        if (hipMalloc(&sy, syb) != hipSuccess)
+        if (!scratch_buf(scratch, syb, &sy) || !scratch_buf(scratch, sub, &su) ||
+            !scratch_buf(scratch, svb, &sv) || !scratch_buf(scratch, dyb, &dy) ||
+            !scratch_buf(scratch, dub, &du) || !scratch_buf(scratch, dvb, &dv))
             return FALSE;
-        if (hipMalloc(&su, sub ? sub : 1) != hipSuccess) {
-            (void)hipFree(sy);
-            return FALSE;
-        }
-        if (hipMalloc(&sv, svb ? svb : 1) != hipSuccess) {
-            (void)hipFree(sy);
-            (void)hipFree(su);
-            return FALSE;
-        }
-        if (hipMalloc(&dy, dyb) != hipSuccess) {
-            (void)hipFree(sy);
-            (void)hipFree(su);
-            (void)hipFree(sv);
-            return FALSE;
-        }
-        if (hipMalloc(&du, dub ? dub : 1) != hipSuccess) {
-            (void)hipFree(sy);
-            (void)hipFree(su);
-            (void)hipFree(sv);
-            (void)hipFree(dy);
-            return FALSE;
-        }
-        if (hipMalloc(&dv, dvb ? dvb : 1) != hipSuccess) {
-            (void)hipFree(sy);
-            (void)hipFree(su);
-            (void)hipFree(sv);
-            (void)hipFree(dy);
-            (void)hipFree(du);
-            return FALSE;
-        }
         if (hipMemcpy(sy, GST_VIDEO_FRAME_PLANE_DATA(in, 0), syb, hipMemcpyHostToDevice) !=
                 hipSuccess ||
             hipMemcpy(su, GST_VIDEO_FRAME_PLANE_DATA(in, 1), sub, hipMemcpyHostToDevice) !=
                 hipSuccess ||
             hipMemcpy(sv, GST_VIDEO_FRAME_PLANE_DATA(in, 2), svb, hipMemcpyHostToDevice) !=
                 hipSuccess)
-            goto fail_i420_i420;
+            return FALSE;
         hipLaunchKernelGGL(conv_i420_scale_kernel, grid, block, 0, 0, (const uint8_t *)sy,
                            (const uint8_t *)su, (const uint8_t *)sv, syp, supitch, svpitch, src_w,
                            src_h, crop_l, crop_t, crop_w, crop_h, (uint8_t *)dy, (uint8_t *)du,
                            (uint8_t *)dv, dyp, dupitch, dvpitch, dst_l, dst_t, dst_cw, dst_ch,
                            nearest, flip);
         if (hipDeviceSynchronize() != hipSuccess)
-            goto fail_i420_i420;
+            return FALSE;
         if (hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 0), dy, dyb, hipMemcpyDeviceToHost) !=
                 hipSuccess ||
             hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 1), du, dub, hipMemcpyDeviceToHost) !=
                 hipSuccess ||
             hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 2), dv, dvb, hipMemcpyDeviceToHost) !=
                 hipSuccess)
-            goto fail_i420_i420;
-        (void)hipFree(sy);
-        (void)hipFree(su);
-        (void)hipFree(sv);
-        (void)hipFree(dy);
-        (void)hipFree(du);
-        (void)hipFree(dv);
+            return FALSE;
         return TRUE;
-    fail_i420_i420:
-        (void)hipFree(sy);
-        (void)hipFree(su);
-        (void)hipFree(sv);
-        (void)hipFree(dy);
-        (void)hipFree(du);
-        (void)hipFree(dv);
-        return FALSE;
     }
 
     if (nv12_i420) {
@@ -1094,61 +1018,29 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
         size_t dub = (size_t)dupitch * (size_t)(dst_h / 2);
         size_t dvb = (size_t)dvpitch * (size_t)(dst_h / 2);
         void *sy = NULL, *suv = NULL, *dy = NULL, *du = NULL, *dv = NULL;
-        if (hipMalloc(&sy, syb) != hipSuccess)
+        if (!scratch_buf(scratch, syb, &sy) || !scratch_buf(scratch, suvb, &suv) ||
+            !scratch_buf(scratch, dyb, &dy) || !scratch_buf(scratch, dub, &du) ||
+            !scratch_buf(scratch, dvb, &dv))
             return FALSE;
-        if (hipMalloc(&suv, suvb ? suvb : 1) != hipSuccess) {
-            (void)hipFree(sy);
-            return FALSE;
-        }
-        if (hipMalloc(&dy, dyb) != hipSuccess) {
-            (void)hipFree(sy);
-            (void)hipFree(suv);
-            return FALSE;
-        }
-        if (hipMalloc(&du, dub ? dub : 1) != hipSuccess) {
-            (void)hipFree(sy);
-            (void)hipFree(suv);
-            (void)hipFree(dy);
-            return FALSE;
-        }
-        if (hipMalloc(&dv, dvb ? dvb : 1) != hipSuccess) {
-            (void)hipFree(sy);
-            (void)hipFree(suv);
-            (void)hipFree(dy);
-            (void)hipFree(du);
-            return FALSE;
-        }
         if (hipMemcpy(sy, GST_VIDEO_FRAME_PLANE_DATA(in, 0), syb, hipMemcpyHostToDevice) !=
                 hipSuccess ||
             hipMemcpy(suv, GST_VIDEO_FRAME_PLANE_DATA(in, 1), suvb, hipMemcpyHostToDevice) !=
                 hipSuccess)
-            goto fail_nv12_i420;
+            return FALSE;
         hipLaunchKernelGGL(conv_nv12_to_i420_kernel, grid, block, 0, 0, (const uint8_t *)sy,
                            (const uint8_t *)suv, syp, suvp, src_w, src_h, crop_l, crop_t, crop_w,
                            crop_h, (uint8_t *)dy, (uint8_t *)du, (uint8_t *)dv, dyp, dupitch,
                            dvpitch, dst_l, dst_t, dst_cw, dst_ch, nearest, flip);
         if (hipDeviceSynchronize() != hipSuccess)
-            goto fail_nv12_i420;
+            return FALSE;
         if (hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 0), dy, dyb, hipMemcpyDeviceToHost) !=
                 hipSuccess ||
             hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 1), du, dub, hipMemcpyDeviceToHost) !=
                 hipSuccess ||
             hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 2), dv, dvb, hipMemcpyDeviceToHost) !=
                 hipSuccess)
-            goto fail_nv12_i420;
-        (void)hipFree(sy);
-        (void)hipFree(suv);
-        (void)hipFree(dy);
-        (void)hipFree(du);
-        (void)hipFree(dv);
+            return FALSE;
         return TRUE;
-    fail_nv12_i420:
-        (void)hipFree(sy);
-        (void)hipFree(suv);
-        (void)hipFree(dy);
-        (void)hipFree(du);
-        (void)hipFree(dv);
-        return FALSE;
     }
 
     int syp = (int)GST_VIDEO_FRAME_PLANE_STRIDE(in, 0);
@@ -1156,35 +1048,28 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
     size_t syb = (size_t)syp * (size_t)src_h;
     size_t suvb = (size_t)suvp * (size_t)(src_h / 2);
     void *dy = NULL, *duv = NULL, *sy = NULL, *suv = NULL;
-    if (hipMalloc(&sy, syb) != hipSuccess)
+    if (!scratch_buf(scratch, syb, &sy) || !scratch_buf(scratch, suvb, &suv))
         return FALSE;
-    if (hipMalloc(&suv, suvb ? suvb : 1) != hipSuccess) {
-        (void)hipFree(sy);
-        return FALSE;
-    }
     if (hipMemcpy(sy, GST_VIDEO_FRAME_PLANE_DATA(in, 0), syb, hipMemcpyHostToDevice) != hipSuccess)
-        goto fail_nv;
+        return FALSE;
     if (hipMemcpy(suv, GST_VIDEO_FRAME_PLANE_DATA(in, 1), suvb, hipMemcpyHostToDevice) !=
         hipSuccess)
-        goto fail_nv;
+        return FALSE;
 
     if (nv12_rgba) {
         int dst_pitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 0);
         size_t dst_bytes = (size_t)dst_pitch * (size_t)dst_h;
-        if (hipMalloc(&dy, dst_bytes) != hipSuccess)
-            goto fail_nv;
+        if (!scratch_buf(scratch, dst_bytes, &dy))
+            return FALSE;
         hipLaunchKernelGGL(conv_nv12_to_rgba_kernel, grid, block, 0, 0, (const uint8_t *)sy,
                            (const uint8_t *)suv, syp, suvp, src_w, src_h, crop_l, crop_t, crop_w,
                            crop_h, (uint8_t *)dy, dst_pitch, dst_l, dst_t, dst_cw, dst_ch, nearest,
                            flip);
         if (hipDeviceSynchronize() != hipSuccess)
-            goto fail_nv;
+            return FALSE;
         if (hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 0), dy, dst_bytes, hipMemcpyDeviceToHost) !=
             hipSuccess)
-            goto fail_nv;
-        (void)hipFree(sy);
-        (void)hipFree(suv);
-        (void)hipFree(dy);
+            return FALSE;
         return TRUE;
     }
 
@@ -1194,32 +1079,19 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
         int duvp = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 1);
         size_t dyb = (size_t)dyp * (size_t)dst_h;
         size_t duvb = (size_t)duvp * (size_t)(dst_h / 2);
-        if (hipMalloc(&dy, dyb) != hipSuccess)
-            goto fail_nv;
-        if (hipMalloc(&duv, duvb ? duvb : 1) != hipSuccess)
-            goto fail_nv;
+        if (!scratch_buf(scratch, dyb, &dy) || !scratch_buf(scratch, duvb, &duv))
+            return FALSE;
         hipLaunchKernelGGL(conv_nv12_scale_kernel, grid, block, 0, 0, (const uint8_t *)sy,
                            (const uint8_t *)suv, syp, suvp, src_w, src_h, crop_l, crop_t, crop_w,
                            crop_h, (uint8_t *)dy, (uint8_t *)duv, dyp, duvp, dst_cw, dst_ch,
                            nearest, flip);
         if (hipDeviceSynchronize() != hipSuccess)
-            goto fail_nv;
+            return FALSE;
         if (hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 0), dy, dyb, hipMemcpyDeviceToHost) !=
-            hipSuccess)
-            goto fail_nv;
-        if (hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 1), duv, duvb, hipMemcpyDeviceToHost) !=
-            hipSuccess)
-            goto fail_nv;
-        (void)hipFree(sy);
-        (void)hipFree(suv);
-        (void)hipFree(dy);
-        (void)hipFree(duv);
+                hipSuccess ||
+            hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 1), duv, duvb, hipMemcpyDeviceToHost) !=
+                hipSuccess)
+            return FALSE;
         return TRUE;
     }
-fail_nv:
-    (void)hipFree(sy);
-    (void)hipFree(suv);
-    (void)hipFree(dy);
-    (void)hipFree(duv);
-    return FALSE;
 }

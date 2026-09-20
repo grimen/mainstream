@@ -34,6 +34,7 @@ struct _GstNvVideoConvert {
     gint copy_hw;
     GstVideoInfo in_info;
     GstVideoInfo out_info;
+    GstNvHipScratch *hip_scratch;
 };
 
 enum {
@@ -212,6 +213,8 @@ static void gst_nvvideoconvert_finalize(GObject *obj)
     GstNvVideoConvert *self = GST_NVVIDEOCONVERT(obj);
     g_free(self->src_crop);
     g_free(self->dest_crop);
+    gst_nv_hip_scratch_free(self->hip_scratch);
+    self->hip_scratch = NULL;
     G_OBJECT_CLASS(gst_nvvideoconvert_parent_class)->finalize(obj);
 }
 
@@ -292,9 +295,16 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
         gst_video_frame_unmap(&in_f);
         return GST_FLOW_ERROR;
     }
-    gboolean ok = gst_nv_convert_frame_hip(&in_f, &out_f, &self->src_crop_parsed,
-                                           &self->dest_crop_parsed, self->interpolation_method,
-                                           self->flip_method, self->allow_odd_crop);
+    gboolean ok = FALSE;
+    if (self->hip_scratch)
+        ok = gst_nv_convert_frame_hip_scratch(self->hip_scratch, &in_f, &out_f,
+                                              &self->src_crop_parsed, &self->dest_crop_parsed,
+                                              self->interpolation_method, self->flip_method,
+                                              self->allow_odd_crop);
+    else
+        ok = gst_nv_convert_frame_hip(&in_f, &out_f, &self->src_crop_parsed,
+                                      &self->dest_crop_parsed, self->interpolation_method,
+                                      self->flip_method, self->allow_odd_crop);
     if (!ok)
         ok = gst_nv_convert_frame_vpp(&in_f, &out_f, &self->src_crop_parsed,
                                       &self->dest_crop_parsed, self->interpolation_method,
@@ -494,6 +504,7 @@ static void gst_nvvideoconvert_init(GstNvVideoConvert *self)
     self->copy_hw = DEFAULT_COPY_HW;
     gst_video_info_init(&self->in_info);
     gst_video_info_init(&self->out_info);
+    self->hip_scratch = gst_nv_hip_scratch_new();
 }
 
 gboolean gst_nvvideoconvert_register(GstPlugin *plugin)

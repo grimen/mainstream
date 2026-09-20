@@ -263,10 +263,37 @@ gboolean gst_nv_hip_available(void)
 {
     return FALSE;
 }
+GstNvHipScratch *gst_nv_hip_scratch_new(void)
+{
+    return NULL;
+}
+void gst_nv_hip_scratch_free(GstNvHipScratch *scratch)
+{
+    (void)scratch;
+}
+guint64 gst_nv_hip_malloc_count(void)
+{
+    return 0;
+}
 gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
                                   const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
                                   gint interpolation, gint flip, gboolean allow_odd)
 {
+    (void)in;
+    (void)out;
+    (void)src_crop;
+    (void)dst_crop;
+    (void)interpolation;
+    (void)flip;
+    (void)allow_odd;
+    return FALSE;
+}
+gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVideoFrame *in,
+                                          GstVideoFrame *out, const GstNvCrop *src_crop,
+                                          const GstNvCrop *dst_crop, gint interpolation,
+                                          gint flip, gboolean allow_odd)
+{
+    (void)scratch;
     (void)in;
     (void)out;
     (void)src_crop;
