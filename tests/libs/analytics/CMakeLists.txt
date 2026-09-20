@@ -1,0 +1,5 @@
+add_executable(test_nvds_analytics test_nvds_analytics.cpp)
+target_link_libraries(test_nvds_analytics PRIVATE nvds_analytics)
+target_compile_options(test_nvds_analytics PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_nvds_analytics PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME nvds_analytics COMMAND test_nvds_analytics)
