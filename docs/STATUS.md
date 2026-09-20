@@ -1,61 +1,70 @@
-# Project Status — 2026-09-19
+# Project Status — 2026-09-20
 
 **One-page state of the world.** Read this first if you're landing on the repo cold.
 Maintained by A8. Update on every milestone.
 
 ## Where we are
 
-**Phase: hardware week v1 on the UM890 Pro is on `integration/v0.1`; A5 parser harness landed; NVIDIA goldens deferred to RTX 3090.**
+**Phase: hardware week on this RX 7900 XT.** `integration/v0.1` is the merge bar
+(tip `a6d4222`). Local `cmake` / `ctest` on this AMD box is the pre-1.0 referee —
+GitHub `cpu-ci` is not.
 
 Dev box: Minisforum UM890 Pro (Ryzen 9 8945HS, Radeon 780M gfx1103) + **XFX RX 7900 XT**
-eGPU on OCuLink/GPP (PCIe 4.0 x4 @ 16 GT/s, gfx1100). ROCm 7.2.4, Mesa 26.2.2, libva 1.24,
+eGPU on OCuLink/GPP (gfx1100). ROCm 7.2.4, HIP 7.2, Mesa 26.2.2, libva 1.24,
 MIGraphX 7.2.3. Dual render nodes (`renderD128` / `renderD129`).
 
 ## What's done
 
-| Layer | State | PRs |
+| Layer | State | PRs (SHA) |
 |---|---|---|
 | Specification | v0.2 — architecture, phases, hardware matrix, AI-assisted strategy (§1–16) | docs/SPEC.md |
-| EULA boundary audit | Executed: fork-and-transplant confirmed, closed set bounded (14 libs + 3 element families) | docs/audit/ |
-| Research corpus | ~30 artifacts: interop design, contracts, porting matrix, meta model, ROI design, policies | docs/research/ |
-| Task packets | 19 (A0–A11, S, B1–B6) — self-contained, with budget + fleet setup | docs/taskpackets/ |
-| Legal workup | Apache-2.0 compliance verified; trademark pre-screen; EULA boundary review; counsel brief | docs/legal/ |
-| **`libnvds_meta`** | 63 functions, 57-symbol ABI, 11 test groups green | #20 |
-| Seam headers frozen | `nvbufsurface_va.h` + `provider.h` | #22 |
-| **`libnvdsgst_meta`** | GstMeta registration/transform/extract | #21 |
-| **Goldens harness** | normalizer + tolerant parity diff (core) | #23 |
-| **nvinfer config corpus** | 142 fixtures + parser-execution harness (fork INI/YAML, CPU, parsers unmodified) | #24, #54 |
-| **NvMOT IOU tracker** | full ABI, 8 test groups | #25 |
-| **`pyds_lite` v0** | ctypes bindings over accessor shim | #26 |
-| **MIGraphX provider core** | cache/policy/lifecycle, mockable boundary | #27 |
-| **`gst_helper`** | bufferpool + hidden symbols + latency family (ported, not clean-room — audit correction) | #28, #31 |
-| ABI goldens + linker-oracle | 81 symbols across 5 libs, CI-enforced | #32 |
-| cpu-ci green | all four gates pass on GitHub runners | #35 |
-| Dev environment | `.editorconfig`, `.clang-format`, `Justfile`, `.gitattributes`, `.env.example` | #37 |
-| Format/lint | clang-format + ruff + shellcheck on additive paths (`just fmt` / `just lint`) | |
-| Branch protection | `integration/v0.1`: no force-push, PR-required | — |
-| **S VA↔HIP spike** | zero-copy 1.497 ms/frame @1080p on 7900 XT; LINEAR policy; PCI guard; import-once cache | #41 |
-| **`libnvbufsurface`** | SYSTEM + VA/HIP device path (LINEAR, PCI match, import-once) | #42 |
-| **`nvvideoconvert`** | 13 DS 9.1 properties, v1 caps, host convert | #43 |
-| **SORT + ByteTrack** | NvMOT ABI, 0.013 ms/frame @64 tracks | #44 |
-| **`nvdsosd`** | CPU in-place bbox draw | #45 |
-| **A3 HIP `nvll_osd`** | hipify-perl tree; kernels gfx1100/gfx1103 | #51 |
+| EULA boundary audit | Executed: fork-and-transplant confirmed, closed set bounded | docs/audit/ |
+| Research / packets / legal | contracts, porting matrix, 19 packets (A0–A11, S, B1–B6), Apache-2.0 workup | docs/ |
+| Seam headers frozen | `nvbufsurface_va.h` + `provider.h` (do not edit; `includes/` frozen) | #22 |
+| **Tier-0 CPU core** | `libnvds_meta`, `libnvdsgst_meta`, goldens core, NvMOT IOU, `pyds_lite`, MIGraphX provider, `gst_helper`, ABI oracle, cpu-ci, dotfiles | #20–#32, #35–#40 |
+| **nvinfer config corpus** | 142 fixtures + parser-execution harness (fork parsers unmodified) | #24, #54 |
+| Tier-0 follow-ups | A1/A9/A2/A4/A6/A7/A10 contract fixes | #57–#63 |
+| **S VA↔HIP spike** | zero-copy 1.497 ms/frame @1080p on 7900 XT; LINEAR; PCI guard; import-once | #41 |
+| **`libnvbufsurface`** | SYSTEM + VA/HIP device path | #42 |
+| **`nvvideoconvert`** | DS 9.1 properties + host convert + VA VPP + **HIP RGBA↔NV12/scale** (NV12→RGBA ≈5 ms, RGBA→NV12 ≈6 ms @1080p→720p on this 7900 XT) | #43, #64, **#108 `73841fd`** |
+| **SORT + ByteTrack** | NvMOT ABI | #44 |
+| **`nvdsosd`** | CPU in-place + **HIP bbox draw** `process-mode=1` + `HIP_ARCHITECTURES` hotfix | #45, #51, **#90 `f858504`**, **#120 `25d1685`** |
 | **`pyds_lite` p2** | NvBufSurface map views + gst plugin `.so` | #50 |
-| **local mux+osd+VA encode** | GstVideoMeta SYSTEM frames; gst-launch pass on 7900 XT | #53 |
-| **MIGraphX functional** | tiny Add ONNX compile/cache/run on 7900 XT; cpu-ci SKIP if no lib | #46 |
-| **`nvstreammux`/`nvstreamdemux`** | property contract + host batch v1 | #47 |
-| **`nvv4l2h264/h265/h26xenc`** | property/caps + VA/x264/dummy fallback | #48 |
+| **mux + VA encode** | GstVideoMeta SYSTEM frames; `nvstreammux`/`demux`; `nvv4l2h264/h265enc` | #47, #48, #53 |
+| **MIGraphX functional** | tiny Add ONNX compile/cache/run on 7900 XT | #46 |
+| **`nvv4l2decoder`** | VA / avdec / dummy fallback | #70 |
+| **nvinfer** | MIGraphX dummy fallback; e2e mux/nvinfer/osd/enc; **secondary ROI**; **HIP `nvds_roi_gather` RGBA**; **DBScan cluster-mode 1/3** (mode 0/2 = NMS) | #72, #82, **#87 `34247b1`**, **#112 `26f3459`**, **#124 `7a3f285`** |
+| **inferutils** | `NvDsInfer` DBScan clustering | #77 |
+| **nvtracker element** | NvMOT IOU/SORT/ByteTrack (DS 9.1 names) | #78 |
+| **models fetch** | script + hashes for the 4-model matrix | #80 |
+| **roi-gather** | fused HIP crop/resize for secondary ROI | **#100 `67a2046`** |
+| **yml-parser** | `NvDsYamlParser` from frozen header | **#92 `ff73335`** |
+| **test1-yml** | deepstream-test1 shape via yaml parser (dummy EOS; YOLO SKIP without onnx/MGX) | **#122 `5031433`** |
+| **surftransform** | HIP/host `NvBufSurfTransform` (VIC/blend/normalize Unsupported) | **#94 `6aa6b9a`** |
+| **mem-allocator** | `NvDsMemoryAllocator` HIP/host | **#96 `5e4aba0`** |
+| **logger** | `nvds_log` syslog API | **#98 `2789587`** |
+| **fdmap** | DMABUF fd → `NvBufSurface` (VA/HIP) | **#110 `b36a393`** |
+| **nvdsanalytics** | GREEN CPU ROI/overcrowd + gst element | **#104 `066ed1b`** |
+| **nvmsgconv / broker** | minimal JSON + mem/file (optional kafka/redis); dummy-payload live EOS | **#114 `ce6576b`**, **#116 `e2edd56`**, #118 |
+| **nvmsg payload meta** | nvmsgconv attaches `NvDsPayload` as `NVDS_PAYLOAD_META`; broker `dummy=false` publishes those bytes; `dummy=true` still sends the stub `"dummy"` token | **#128 `a6d4222`** |
+| **pyds-lite live** | mux → nvinfer → osd probe on this 7900 XT | **#106 `d360946`** |
+| **test2-e2e** | nvinfer + nvtracker + osd | **#86 `e15a98d`** |
+| **pipeline-live** | HIP convert + secondary ROI + msgconv/broker (test-only dir) | **#126 `44cfd5e`** |
+| **Nix / direnv** | CPU flake + `install-cpu-deps`; HIP/ROCm stay on host `/opt/rocm` | **#102 `eb40360`** |
+| sample-app host compile | test1-shape e2e through mux/convert/osd/enc; CUDA stub + nveglglessink host fallback | #66, #79 |
+| ABI goldens + linker-oracle | 9 `abi/*.sym` goldens, 128 symbols | #32 + later packets |
 
 ## What's next (and what blocks it)
 
 | Item | Blocked by | Issue |
 |---|---|---|
-| Deep reviews (Tier-0 GLM PRs; in flight) | review lane | #33 |
-| A6 T4 NVIDIA golden corpus | deferred to RTX 3090 (do not block AMD work) | #7 |
-| VA VPP / HIP kernels inside `nvvideoconvert` (host path is ~56 ms @1080p) | rate path, not contract | — |
-| 4-model MIGraphX matrix (YOLOv8/ResNet/seg/OMZ) | weights not on box | B4-RESULTS.md |
-| Sample-app e2e on AMD (`deepstream-test1` shape) | mux+convert+osd+enc v1 are in; glue + models | — |
-| go-public flip | counsel L2-2 + L2-3 (DR-001) | docs/GO-PUBLIC.md |
+| Unmodified `deepstream-test1` host EOS | skip until dummy EOS actually holds locally | PR **#88** / **#85** |
+| Claude-lane deep reviews (Tier-0 GLM PRs) | review lane; follow-ups tracked separately | **#33**, **#55** |
+| A6 T4 NVIDIA golden corpus | not this GPU; do not block AMD work | **#7** |
+| A8 architect / reviewer | continuous role | **#9** |
+| go-public flip | counsel L2-2 + L2-3 (DR-001) — **not claimed** | docs/GO-PUBLIC.md |
+
+Do not edit `includes/`, `nvbufsurface_va.h`, or `provider.h`. Do not close #9 or #55.
 
 ## Key decisions (full trail in spec + decision records)
 
@@ -64,31 +73,35 @@ MIGraphX 7.2.3. Dual render nodes (`renderD128` / `renderD129`).
 | Fork-and-transplant (not clean-room, not translation layers) | SPEC §1 |
 | DS 9.1 API baseline | SPEC §2 |
 | ROCm-first, Intel-ready (VA-API core + provider interfaces) | SPEC §2 |
+| `integration/v0.1` is the merge bar on this 7900 XT | AGENTS.md |
+| Local cmake/ctest is the pre-1.0 referee (not GitHub cpu-ci) | AGENTS.md session rules 5, 7 |
+| Frozen: `includes/`, `nvbufsurface_va.h`, `provider.h` | CODEOWNERS + #22 |
 | Project name: `mainstream` (pending legal) | SPEC §16 / ecosystem NOTES §3 |
 | Private until DR-001 gate | docs/GO-PUBLIC.md |
 | BMAD assessed — not adopted (story-template borrowings noted) | conversation (not committed — see note) |
 | Herdr + GitHub fleet (§15.3) | SPEC + SETUP.md |
 | Cloud thinks, M5 verifies (no local inference) | conversation (not committed — see note) |
 
-**Note:** the last two decisions are in the conversation trail but not in a committed doc.
+**Note:** the last conversation-trail decisions are not in a committed doc.
 If they matter for continuity, cut them into decision records (A8's call).
 
 ## Repository state
 
 ```
 main              = NVIDIA v9.1.0 (full history) + our commits (linear, replayable)
-integration/v0.1  = Tier-0 + hardware-week + A5 parser harness (#54 @ ea60beb)
-abi/              = 5 symbol goldens (CI-enforced; nvbufsurface golden still A8 abi-bump)
+integration/v0.1  = merge bar; 72 squash-merged PRs; tip a6d4222 (#128)
+abi/              = 9 symbol goldens (128 symbols; linker-oracle). No nvbufsurface.sym yet.
 docs/             = spec, audit, research, packets, legal, plans, decision records
 tools/            = boundary-guard, linker-oracle, goldens, spawn-packet, generators, spike/interop
-.github/          = cpu-ci (green), nv-reference (manual until T4), CODEOWNERS, PR template
+.github/          = cpu-ci (not the pre-1.0 merge bar), nv-reference (manual until T4), CODEOWNERS
 ```
 
 ## Scoreboard
 
-- Hardware week v1 elements merged on `integration/v0.1` (S, B1–B6, A11, A3 HIP, A7 p2, local encode pass)
-- A5 parser-execution harness merged (#54); issue #6 closed
-- NVIDIA T4 goldens deferred to RTX 3090 (#7)
-- **81 exported ABI symbols** frozen and CI-gated (pre-B1 goldens)
-- Zero-copy VA↔HIP holds on the 7900 XT (1.497 ms/frame @1080p)
-- Deep-review debt (#33) in flight — no release branch until cleared
+- **72 PRs** squash-merged onto `integration/v0.1` (hardware week on this **RX 7900 XT**)
+- **1 open PR:** #88 test1-run (unmodified deepstream-test1 EOS) — parked until dummy EOS holds
+- Open tracking: #85 (test1-run), #33 + #55 (Claude-lane reviews), #7 (T4 goldens), #9 (A8 continuous)
+- Local cmake/ctest on this box is the pre-1.0 referee; do not wait on GitHub `cpu-ci`
+- HIP convert (RGBA+NV12), HIP OSD, roi-gather, nvinfer ROI+HIP gather+DBScan, yaml parser, nvmsgconv/broker/payload, pipeline-live, fdmap, logger, mem-allocator, surftransform, nvdsanalytics, pyds-lite live, test2-e2e, Nix/direnv — **landed**
+- Frozen: `includes/`, `nvbufsurface_va.h`, `provider.h`
+- **T4 goldens not captured. Go-public not flipped.**
