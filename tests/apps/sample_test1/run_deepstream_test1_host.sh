@@ -5,8 +5,9 @@
 # Drive unmodified deepstream_test1_host (deepstream_test1_app.c) to EOS.
 # Usage: run_deepstream_test1_host.sh dummy|yolo BINARY PLUGIN_DIR SRC_DIR REPO_ROOT [STUB_DIR]
 #
-# dummy: missing onnx → nvinfer dummy passthrough; expect "End of stream".
+# dummy: missing onnx → nvinfer dummy passthrough; expect EOS, objects=0 OK.
 # yolo:  yolo11n.onnx + infer-dims=3;640;640; SKIP without libmigraphx_c / weights.
+#        Require a printed frame with Number of objects > 0 (never parse-and-lie).
 set -eu
 
 usage() {
@@ -80,27 +81,124 @@ open(sys.argv[1], "wb").write(au * 8)
 PY
 }
 
+# Unmodified test1 only increments Number of objects for class_id 0 and 2
+# (COCO person/car). Geometric NV12 paint is classified as frisbee/airplane;
+# person_clip.jpg is a synthetic photoreal still that yolo11n labels person.
+PERSON_W=1920
+PERSON_H=1080
+PERSON_FRAMES=12
+PERSON_JPG=$SRC_DIR/person_clip.jpg
+
+gst_x264() {
+    # $1=raw $2=format $3=w $4=h $5=out $6=log
+    gst-launch-1.0 -q filesrc location="$1" ! \
+        rawvideoparse width=$3 height=$4 format=$2 framerate=30/1 ! \
+        videoconvert ! \
+        x264enc tune=zerolatency speed-preset=ultrafast byte-stream=true bframes=0 \
+        key-int-max=15 bitrate=4000 ! \
+        "video/x-h264,stream-format=byte-stream" ! \
+        filesink location="$5" >>"$6" 2>&1
+}
+
+repeat_raw() {
+    python3 - "$1" "$2" "$3" <<'PY'
+import sys
+src, dst, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+data = open(src, "rb").read()
+open(dst, "wb").write(data * n)
+PY
+}
+
+jpeg_to_h264() {
+    jpg=$1
+    out=$2
+    log=$3
+    workdir=$(dirname "$out")
+    if command -v ffmpeg >/dev/null 2>&1; then
+        if ffmpeg -y -hide_banner -loglevel error -loop 1 -i "$jpg" \
+            -frames:v "$PERSON_FRAMES" -an -c:v libx264 -preset ultrafast \
+            -tune zerolatency -bf 0 -x264-params keyint=15:min-keyint=15 \
+            -pix_fmt yuv420p -bsf:v h264_mp4toannexb -f h264 "$out" >>"$log" 2>&1; then
+            [ -s "$out" ] && return 0
+        fi
+    fi
+    rgb=$workdir/person.rgb
+    rgb_n=$workdir/person.n.rgb
+    w= h=
+    if command -v magick >/dev/null 2>&1; then
+        w=$(magick identify -format '%w' "$jpg" 2>>"$log") || return 1
+        h=$(magick identify -format '%h' "$jpg" 2>>"$log") || return 1
+        magick "$jpg" -depth 8 "rgb:$rgb" >>"$log" 2>&1 || return 1
+    elif command -v convert >/dev/null 2>&1; then
+        w=$(identify -format '%w' "$jpg" 2>>"$log") || return 1
+        h=$(identify -format '%h' "$jpg" 2>>"$log") || return 1
+        convert "$jpg" -depth 8 "rgb:$rgb" >>"$log" 2>&1 || return 1
+    else
+        echo "jpeg_to_h264: need ffmpeg or ImageMagick" >>"$log"
+        return 1
+    fi
+    repeat_raw "$rgb" "$rgb_n" "$PERSON_FRAMES" || return 1
+    gst_x264 "$rgb_n" rgb "$w" "$h" "$out" "$log" && [ -s "$out" ]
+}
+
+paint_to_h264() {
+    out=$1
+    log=$2
+    raw=$(dirname "$out")/person.nv12
+    python3 "$SRC_DIR/gen_person_nv12.py" "$raw" "$PERSON_W" "$PERSON_H" \
+        "$PERSON_FRAMES" >>"$log" 2>&1 || return 1
+    if gst_x264 "$raw" nv12 "$PERSON_W" "$PERSON_H" "$out" "$log" && [ -s "$out" ]; then
+        return 0
+    fi
+    if GST_PLUGIN_PATH=$PLUGIN_DIR GST_PLUGIN_DIR=$PLUGIN_DIR gst-launch-1.0 -q \
+        filesrc location="$raw" ! \
+        rawvideoparse width=$PERSON_W height=$PERSON_H format=nv12 framerate=30/1 ! \
+        nvv4l2h264enc hw-encode=false ! \
+        filesink location="$out" >>"$log" 2>&1; then
+        [ -s "$out" ] && return 0
+    fi
+    return 1
+}
+
+gen_person_h264() {
+    out=$1
+    log=$2
+    if ! command -v gst-launch-1.0 >/dev/null 2>&1 && ! command -v ffmpeg >/dev/null 2>&1; then
+        echo "gen_person_h264: gst-launch-1.0/ffmpeg missing" >>"$log"
+        return 1
+    fi
+    if [ -f "$PERSON_JPG" ]; then
+        if jpeg_to_h264 "$PERSON_JPG" "$out" "$log"; then
+            echo "gen_h264: person_clip.jpg x${PERSON_FRAMES}" >>"$log"
+            return 0
+        fi
+        echo "gen_person_h264: jpeg encode failed, trying NV12 paint" >>"$log"
+    fi
+    paint_to_h264 "$out" "$log"
+}
+
+max_printed_objects() {
+    awk '
+        /Number of objects = / {
+            for (i = 1; i <= NF; i++)
+                if ($i == "objects" && $(i + 1) == "=") {
+                    v = $(i + 2) + 0
+                    if (v > m) m = v
+                }
+        }
+        END { print m + 0 }
+    ' "$1"
+}
+
 gen_h264() {
     out=$1
     log=$2
-    if command -v gst-launch-1.0 >/dev/null 2>&1; then
-        # Prefer a real encoder. Unmodified h264parse rejects nvv4l2 dummy AU
-        # ("Internal data stream error"). x264enc needs gst-plugins-ugly.
-        if gst-launch-1.0 -q videotestsrc num-buffers=8 pattern=ball ! \
-            "video/x-raw,format=I420,width=160,height=120,framerate=30/1" ! \
-            x264enc tune=zerolatency speed-preset=ultrafast byte-stream=true bframes=0 \
-            key-int-max=15 ! \
-            "video/x-h264,stream-format=byte-stream" ! \
-            filesink location="$out" >"$log" 2>&1; then
-            [ -s "$out" ] && return 0
-        fi
-        if GST_PLUGIN_PATH=$PLUGIN_DIR GST_PLUGIN_DIR=$PLUGIN_DIR gst-launch-1.0 -q \
-            videotestsrc num-buffers=8 pattern=ball ! \
-            "video/x-raw,format=NV12,width=160,height=120,framerate=30/1" ! \
-            nvv4l2h264enc hw-encode=false ! \
-            filesink location="$out" >>"$log" 2>&1; then
-            [ -s "$out" ] && return 0
-        fi
+    if gen_person_h264 "$out" "$log"; then
+        return 0
+    fi
+    if [ "$MODE" = "yolo" ]; then
+        echo "gen_h264: person-like encode failed (yolo needs a real clip)" >>"$log"
+        return 1
     fi
     echo "gen_h264: falling back to dummy Annex-B AU" >>"$log"
     write_dummy_au "$out"
@@ -212,5 +310,19 @@ if [ "$MODE" = "yolo" ] && grep -q "dummy passthrough" "$runlog"; then
     echo "FAIL: yolo path dummy-passthrough'd (engine did not compile/run)" >&2
     exit 1
 fi
-echo "PASS: unmodified deepstream_test1_host reached EOS ($MODE)"
+
+max_obj=$(max_printed_objects "$runlog")
+echo "test1-host: max Number of objects = $max_obj ($MODE)"
+
+if [ "$MODE" = "yolo" ]; then
+    # Unmodified test1 only increments N for class_id 0 and 2 (COCO person/car).
+    # Do not parse-and-lie: 0 after a real engine run is FAIL, not SKIP.
+    if [ "$max_obj" -le 0 ]; then
+        echo "FAIL: yolo engine ran but every frame printed Number of objects = 0" >&2
+        echo "quoted:" >&2
+        grep -E 'Number of objects|dummy passthrough|End of stream' "$runlog" >&2 || true
+        exit 1
+    fi
+fi
+echo "PASS: unmodified deepstream_test1_host reached EOS ($MODE) max_objects=$max_obj"
 exit 0
