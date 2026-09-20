@@ -2,8 +2,9 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * HIP nvvideoconvert. SKIP when no HIP device.
- * Contract: RGBA↔RGBA, NV12→RGBA, RGBA→NV12, NV12↔NV12, I420→RGBA;
- * flip-method 1–7 vs host gst_nv_convert_frame (not a kernel mirror).
+ * Contract: RGBA↔RGBA, NV12→RGBA, RGBA→NV12, NV12↔NV12, I420→RGBA,
+ * BGRx/RGB/BGR/GRAY8 packed vs host gst_nv_convert_frame (not a kernel mirror).
+ * GRAY8→RGBA replicates Y to R=G=B (convert.c sample_rgb), not BT.601 YUV.
  */
 #include <stdio.h>
 #include <string.h>
@@ -235,6 +236,127 @@ static GstBuffer *alloc_fmt(GstVideoFormat fmt, int w, int h, GstVideoInfo *info
     return gst_buffer_new_allocate(NULL, info->size, NULL);
 }
 
+/* Host convert.c store_rgb layouts (contract), not HIP channel order. */
+static void store_contract_rgb(GstVideoFrame *f, int x, int y, guint8 r, guint8 g, guint8 b,
+                               guint8 a)
+{
+    GstVideoFormat fmt = GST_VIDEO_FRAME_FORMAT(f);
+    guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    if (fmt == GST_VIDEO_FORMAT_GRAY8) {
+        p[y * stride + x] = r;
+        return;
+    }
+    gint bpp = (gint)GST_VIDEO_FRAME_COMP_PSTRIDE(f, 0);
+    guint8 *px = p + y * stride + x * bpp;
+    if (fmt == GST_VIDEO_FORMAT_RGBA) {
+        px[0] = r;
+        px[1] = g;
+        px[2] = b;
+        px[3] = a;
+    }
+    else if (fmt == GST_VIDEO_FORMAT_BGRx) {
+        px[0] = b;
+        px[1] = g;
+        px[2] = r;
+        px[3] = 255;
+    }
+    else if (fmt == GST_VIDEO_FORMAT_RGB) {
+        px[0] = r;
+        px[1] = g;
+        px[2] = b;
+    }
+    else if (fmt == GST_VIDEO_FORMAT_BGR) {
+        px[0] = b;
+        px[1] = g;
+        px[2] = r;
+    }
+}
+
+static GstBuffer *make_packed_solid(GstVideoFormat fmt, int w, int h, guint8 r, guint8 g, guint8 b)
+{
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, fmt, w, h);
+    GstBuffer *buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    GstVideoFrame f;
+    if (gst_video_frame_map(&f, &info, buf, GST_MAP_WRITE)) {
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                store_contract_rgb(&f, x, y, r, g, b, 255);
+        gst_video_frame_unmap(&f);
+    }
+    return buf;
+}
+
+static GstBuffer *make_packed_xy(GstVideoFormat fmt, int w, int h)
+{
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, fmt, w, h);
+    GstBuffer *buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    GstVideoFrame f;
+    if (gst_video_frame_map(&f, &info, buf, GST_MAP_WRITE)) {
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                store_contract_rgb(&f, x, y, (guint8)(x * 7 + 3), (guint8)(y * 5 + 2), 40, 255);
+        gst_video_frame_unmap(&f);
+    }
+    return buf;
+}
+
+static int packed_planes_eq(const GstVideoFrame *a, const GstVideoFrame *b, const char *tag)
+{
+    int w = (int)GST_VIDEO_FRAME_WIDTH(a);
+    int h = (int)GST_VIDEO_FRAME_HEIGHT(a);
+    if (w != (int)GST_VIDEO_FRAME_WIDTH(b) || h != (int)GST_VIDEO_FRAME_HEIGHT(b) ||
+        GST_VIDEO_FRAME_FORMAT(a) != GST_VIDEO_FRAME_FORMAT(b)) {
+        fprintf(stderr, "FAIL %s: size/format mismatch\n", tag);
+        return 0;
+    }
+    const guint8 *pa = GST_VIDEO_FRAME_PLANE_DATA(a, 0);
+    const guint8 *pb = GST_VIDEO_FRAME_PLANE_DATA(b, 0);
+    gint sa = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(a, 0);
+    gint sb = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(b, 0);
+    gint bpp = (gint)GST_VIDEO_FRAME_COMP_PSTRIDE(a, 0);
+    if (bpp < 1)
+        bpp = 1;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const guint8 *ca = pa + y * sa + x * bpp;
+            const guint8 *cb = pb + y * sb + x * bpp;
+            for (int c = 0; c < bpp; c++) {
+                if (ca[c] != cb[c]) {
+                    fprintf(stderr, "FAIL %s: (%d,%d) c=%d HIP %u host %u\n", tag, x, y, c, ca[c],
+                            cb[c]);
+                    return 0;
+                }
+            }
+        }
+    }
+    return 1;
+}
+
+static void check_hip_matches_host(const GstVideoFrame *in, GstVideoFormat out_fmt, int dw, int dh,
+                                   const GstNvCrop *sc, const GstNvCrop *dc, int interp, int flip,
+                                   const char *tag)
+{
+    GstVideoInfo oinfo, hinfo;
+    GstBuffer *ob = alloc_fmt(out_fmt, dw, dh, &oinfo);
+    GstBuffer *hb = alloc_fmt(out_fmt, dw, dh, &hinfo);
+    GstVideoFrame of, hf;
+    char hip_tag[96], match_tag[96];
+    CHECK(gst_video_frame_map(&of, &oinfo, ob, GST_MAP_WRITE), "map hip packed out");
+    CHECK(gst_video_frame_map(&hf, &hinfo, hb, GST_MAP_WRITE), "map host packed out");
+    snprintf(hip_tag, sizeof(hip_tag), "%s hip", tag);
+    CHECK(gst_nv_convert_frame_hip(in, &of, sc, dc, interp, flip, TRUE) == TRUE, hip_tag);
+    CHECK(gst_nv_convert_frame(in, &hf, sc, dc, interp, flip, TRUE) == TRUE, "packed host");
+    snprintf(match_tag, sizeof(match_tag), "%s match", tag);
+    CHECK(packed_planes_eq(&of, &hf, match_tag), match_tag);
+    gst_video_frame_unmap(&of);
+    gst_video_frame_unmap(&hf);
+    gst_buffer_unref(ob);
+    gst_buffer_unref(hb);
+}
+
 /* Flip 1–7 vs host map_flip. 90°/diagonal dest size swaps. Nearest (interp 0). */
 static void test_hip_flip_pairs(void)
 {
@@ -400,6 +522,186 @@ static void test_hip_i420_to_rgba(void)
     gst_buffer_unref(inb);
 }
 
+/* Packed v1 formats: HIP TRUE and pixel-match host gst_nv_convert_frame. */
+static void test_hip_packed_rgb(void)
+{
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+    const int sw = 16, sh = 16, dw = 8, dh = 8;
+
+    /* GRAY8 Y replicated to RGB, not BT.601 (Y=81 U=128 V=128 → ~76). */
+    {
+        GstVideoInfo in_i, out_i, host_i;
+        gst_video_info_set_format(&in_i, GST_VIDEO_FORMAT_GRAY8, 8, 8);
+        gst_video_info_set_format(&out_i, GST_VIDEO_FORMAT_RGBA, 8, 8);
+        gst_video_info_set_format(&host_i, GST_VIDEO_FORMAT_RGBA, 8, 8);
+        GstBuffer *inb = make_packed_solid(GST_VIDEO_FORMAT_GRAY8, 8, 8, 81, 0, 0);
+        GstBuffer *outb = gst_buffer_new_allocate(NULL, out_i.size, NULL);
+        GstBuffer *hostb = gst_buffer_new_allocate(NULL, host_i.size, NULL);
+        GstVideoFrame inf, outf, hostf;
+        CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_READ), "map gray8");
+        CHECK(gst_video_frame_map(&outf, &out_i, outb, GST_MAP_WRITE), "map gray8 rgba hip");
+        CHECK(gst_video_frame_map(&hostf, &host_i, hostb, GST_MAP_WRITE), "map gray8 rgba host");
+        CHECK(gst_nv_convert_frame_hip(&inf, &outf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "GRAY8→RGBA hip");
+        CHECK(gst_nv_convert_frame(&inf, &hostf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "GRAY8→RGBA host");
+        guint8 *rd = GST_VIDEO_FRAME_PLANE_DATA(&outf, 0);
+        CHECK(rd[0] == 81 && rd[1] == 81 && rd[2] == 81 && rd[3] == 255,
+              "GRAY8 Y replicated (not BT.601)");
+        CHECK(packed_planes_eq(&outf, &hostf, "GRAY8→RGBA solid match"), "gray8 match");
+        gst_video_frame_unmap(&inf);
+        gst_video_frame_unmap(&outf);
+        gst_video_frame_unmap(&hostf);
+        gst_buffer_unref(inb);
+        gst_buffer_unref(outb);
+        gst_buffer_unref(hostb);
+    }
+
+    /* BGRx red (B,G,R,x = 0,0,255,255) → RGBA R=255. */
+    {
+        GstVideoInfo in_i, out_i;
+        gst_video_info_set_format(&in_i, GST_VIDEO_FORMAT_BGRx, 8, 8);
+        gst_video_info_set_format(&out_i, GST_VIDEO_FORMAT_RGBA, 8, 8);
+        GstBuffer *inb = make_packed_solid(GST_VIDEO_FORMAT_BGRx, 8, 8, 255, 0, 0);
+        GstBuffer *outb = gst_buffer_new_allocate(NULL, out_i.size, NULL);
+        GstVideoFrame inf, outf;
+        CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_READ), "map bgrx red");
+        CHECK(gst_video_frame_map(&outf, &out_i, outb, GST_MAP_WRITE), "map bgrx rgba");
+        CHECK(gst_nv_convert_frame_hip(&inf, &outf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "BGRx→RGBA hip");
+        guint8 *rd = GST_VIDEO_FRAME_PLANE_DATA(&outf, 0);
+        CHECK(rd[0] == 255 && rd[1] == 0 && rd[2] == 0 && rd[3] == 255, "BGRx red → RGBA");
+        check_hip_matches_host(&inf, GST_VIDEO_FORMAT_RGBA, 8, 8, &unset, &unset, 0, 0,
+                               "BGRx→RGBA solid");
+        gst_video_frame_unmap(&inf);
+        gst_video_frame_unmap(&outf);
+        gst_buffer_unref(inb);
+        gst_buffer_unref(outb);
+    }
+
+    /* RGBA red → BGRx (B,G,R,x). */
+    {
+        GstVideoInfo in_i, out_i;
+        gst_video_info_set_format(&in_i, GST_VIDEO_FORMAT_RGBA, 8, 8);
+        gst_video_info_set_format(&out_i, GST_VIDEO_FORMAT_BGRx, 8, 8);
+        GstBuffer *inb = make_packed_solid(GST_VIDEO_FORMAT_RGBA, 8, 8, 255, 0, 0);
+        GstBuffer *outb = gst_buffer_new_allocate(NULL, out_i.size, NULL);
+        GstVideoFrame inf, outf;
+        CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_READ), "map rgba red");
+        CHECK(gst_video_frame_map(&outf, &out_i, outb, GST_MAP_WRITE), "map rgba bgrx");
+        CHECK(gst_nv_convert_frame_hip(&inf, &outf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "RGBA→BGRx hip");
+        guint8 *rd = GST_VIDEO_FRAME_PLANE_DATA(&outf, 0);
+        CHECK(rd[0] == 0 && rd[1] == 0 && rd[2] == 255 && rd[3] == 255, "RGBA red → BGRx");
+        check_hip_matches_host(&inf, GST_VIDEO_FORMAT_BGRx, 8, 8, &unset, &unset, 0, 0,
+                               "RGBA→BGRx solid");
+        gst_video_frame_unmap(&inf);
+        gst_video_frame_unmap(&outf);
+        gst_buffer_unref(inb);
+        gst_buffer_unref(outb);
+    }
+
+    /* RGB / BGR packed 24-bit red → RGBA. */
+    {
+        GstVideoInfo rgb_i, bgr_i;
+        gst_video_info_set_format(&rgb_i, GST_VIDEO_FORMAT_RGB, 8, 8);
+        gst_video_info_set_format(&bgr_i, GST_VIDEO_FORMAT_BGR, 8, 8);
+        GstBuffer *rgbb = make_packed_solid(GST_VIDEO_FORMAT_RGB, 8, 8, 255, 0, 0);
+        GstBuffer *bgrb = make_packed_solid(GST_VIDEO_FORMAT_BGR, 8, 8, 255, 0, 0);
+        GstVideoFrame rgbf, bgrf;
+        CHECK(gst_video_frame_map(&rgbf, &rgb_i, rgbb, GST_MAP_READ), "map rgb red");
+        CHECK(gst_video_frame_map(&bgrf, &bgr_i, bgrb, GST_MAP_READ), "map bgr red");
+        GstVideoInfo out_i;
+        GstBuffer *outb = alloc_fmt(GST_VIDEO_FORMAT_RGBA, 8, 8, &out_i);
+        GstVideoFrame outf;
+        CHECK(gst_video_frame_map(&outf, &out_i, outb, GST_MAP_WRITE), "map rgb rgba");
+        CHECK(gst_nv_convert_frame_hip(&rgbf, &outf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "RGB→RGBA hip");
+        guint8 *rd = GST_VIDEO_FRAME_PLANE_DATA(&outf, 0);
+        CHECK(rd[0] == 255 && rd[1] == 0 && rd[2] == 0, "RGB red → RGBA");
+        gst_video_frame_unmap(&outf);
+        gst_buffer_unref(outb);
+        outb = alloc_fmt(GST_VIDEO_FORMAT_RGBA, 8, 8, &out_i);
+        CHECK(gst_video_frame_map(&outf, &out_i, outb, GST_MAP_WRITE), "map bgr rgba");
+        CHECK(gst_nv_convert_frame_hip(&bgrf, &outf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "BGR→RGBA hip");
+        rd = GST_VIDEO_FRAME_PLANE_DATA(&outf, 0);
+        CHECK(rd[0] == 255 && rd[1] == 0 && rd[2] == 0, "BGR red → RGBA");
+        gst_video_frame_unmap(&outf);
+        gst_buffer_unref(outb);
+        check_hip_matches_host(&rgbf, GST_VIDEO_FORMAT_RGBA, 8, 8, &unset, &unset, 0, 0,
+                               "RGB→RGBA solid");
+        check_hip_matches_host(&bgrf, GST_VIDEO_FORMAT_RGBA, 8, 8, &unset, &unset, 0, 0,
+                               "BGR→RGBA solid");
+        gst_video_frame_unmap(&rgbf);
+        gst_video_frame_unmap(&bgrf);
+        gst_buffer_unref(rgbb);
+        gst_buffer_unref(bgrb);
+    }
+
+    /* Spatial nearest scale vs host (not a kernel coordinate mirror). */
+    {
+        GstVideoInfo bgrx_i, rgb_i, bgr_i, gray_i;
+        gst_video_info_set_format(&bgrx_i, GST_VIDEO_FORMAT_BGRx, sw, sh);
+        gst_video_info_set_format(&rgb_i, GST_VIDEO_FORMAT_RGB, sw, sh);
+        gst_video_info_set_format(&bgr_i, GST_VIDEO_FORMAT_BGR, sw, sh);
+        gst_video_info_set_format(&gray_i, GST_VIDEO_FORMAT_GRAY8, sw, sh);
+        GstBuffer *bgrxb = make_packed_xy(GST_VIDEO_FORMAT_BGRx, sw, sh);
+        GstBuffer *rgbb = make_packed_xy(GST_VIDEO_FORMAT_RGB, sw, sh);
+        GstBuffer *bgrb = make_packed_xy(GST_VIDEO_FORMAT_BGR, sw, sh);
+        GstBuffer *grayb = make_packed_xy(GST_VIDEO_FORMAT_GRAY8, sw, sh);
+        GstVideoFrame bgrxf, rgbf, bgrf, grayf;
+        CHECK(gst_video_frame_map(&bgrxf, &bgrx_i, bgrxb, GST_MAP_READ), "map bgrx xy");
+        CHECK(gst_video_frame_map(&rgbf, &rgb_i, rgbb, GST_MAP_READ), "map rgb xy");
+        CHECK(gst_video_frame_map(&bgrf, &bgr_i, bgrb, GST_MAP_READ), "map bgr xy");
+        CHECK(gst_video_frame_map(&grayf, &gray_i, grayb, GST_MAP_READ), "map gray xy");
+        check_hip_matches_host(&bgrxf, GST_VIDEO_FORMAT_RGBA, dw, dh, &unset, &unset, 0, 0,
+                               "BGRx→RGBA scale");
+        check_hip_matches_host(&bgrxf, GST_VIDEO_FORMAT_BGRx, dw, dh, &unset, &unset, 0, 0,
+                               "BGRx→BGRx scale");
+        check_hip_matches_host(&rgbf, GST_VIDEO_FORMAT_RGBA, dw, dh, &unset, &unset, 0, 0,
+                               "RGB→RGBA scale");
+        check_hip_matches_host(&rgbf, GST_VIDEO_FORMAT_RGB, dw, dh, &unset, &unset, 0, 0,
+                               "RGB→RGB scale");
+        check_hip_matches_host(&bgrf, GST_VIDEO_FORMAT_RGBA, dw, dh, &unset, &unset, 0, 0,
+                               "BGR→RGBA scale");
+        check_hip_matches_host(&grayf, GST_VIDEO_FORMAT_RGBA, dw, dh, &unset, &unset, 0, 0,
+                               "GRAY8→RGBA scale");
+        check_hip_matches_host(&grayf, GST_VIDEO_FORMAT_GRAY8, dw, dh, &unset, &unset, 0, 0,
+                               "GRAY8→GRAY8 scale");
+        /* Bilinear packed → RGBA still matches host lerp, not a kernel copy. */
+        check_hip_matches_host(&rgbf, GST_VIDEO_FORMAT_RGBA, dw, dh, &unset, &unset, 1, 0,
+                               "RGB→RGBA bilinear");
+        check_hip_matches_host(&bgrxf, GST_VIDEO_FORMAT_RGBA, dw, dh, &unset, &unset, 1, 0,
+                               "BGRx→RGBA bilinear");
+        /* Flip 180 uses existing dest-coord map_flip. */
+        check_hip_matches_host(&bgrxf, GST_VIDEO_FORMAT_RGBA, sw, sh, &unset, &unset, 0, 2,
+                               "BGRx→RGBA flip=2");
+        gst_video_frame_unmap(&bgrxf);
+        gst_video_frame_unmap(&rgbf);
+        gst_video_frame_unmap(&bgrf);
+        gst_video_frame_unmap(&grayf);
+        gst_buffer_unref(bgrxb);
+        gst_buffer_unref(rgbb);
+        gst_buffer_unref(bgrb);
+        gst_buffer_unref(grayb);
+    }
+
+    /* GRAY8 crop/scale nearest vs host. */
+    {
+        GstVideoInfo s32;
+        gst_video_info_set_format(&s32, GST_VIDEO_FORMAT_GRAY8, 32, 32);
+        GstBuffer *s32b = make_packed_xy(GST_VIDEO_FORMAT_GRAY8, 32, 32);
+        GstVideoFrame s32f;
+        CHECK(gst_video_frame_map(&s32f, &s32, s32b, GST_MAP_READ), "map gray crop");
+        GstNvCrop crop = {8, 8, 16, 16, TRUE};
+        check_hip_matches_host(&s32f, GST_VIDEO_FORMAT_RGBA, 16, 16, &crop, &unset, 0, 0,
+                               "GRAY8 crop/scale");
+        gst_video_frame_unmap(&s32f);
+        gst_buffer_unref(s32b);
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -520,6 +822,7 @@ int main(int argc, char **argv)
 
     test_hip_flip_pairs();
     test_hip_i420_to_rgba();
+    test_hip_packed_rgb();
 
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);

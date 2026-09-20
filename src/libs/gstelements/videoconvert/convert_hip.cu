@@ -358,6 +358,152 @@ __global__ void conv_rgba_to_nv12_kernel(const uint8_t *src, int src_pitch, int 
     }
 }
 
+/* Host convert.c packed layouts: RGBA, BGRx (B,G,R,x=255), RGB, BGR, GRAY8 (Y replicated). */
+#define HIP_PK_RGBA 0
+#define HIP_PK_BGRX 1
+#define HIP_PK_RGB 2
+#define HIP_PK_BGR 3
+#define HIP_PK_GRAY 4
+
+static int hip_pack_kind(GstVideoFormat f)
+{
+    switch (f) {
+        case GST_VIDEO_FORMAT_RGBA:
+            return HIP_PK_RGBA;
+        case GST_VIDEO_FORMAT_BGRx:
+            return HIP_PK_BGRX;
+        case GST_VIDEO_FORMAT_RGB:
+            return HIP_PK_RGB;
+        case GST_VIDEO_FORMAT_BGR:
+            return HIP_PK_BGR;
+        case GST_VIDEO_FORMAT_GRAY8:
+            return HIP_PK_GRAY;
+        default:
+            return -1;
+    }
+}
+
+static __device__ void sample_packed(const uint8_t *src, int src_pitch, int src_bpp, int kind,
+                                     int src_w, int src_h, int sx, int sy, uint8_t *r, uint8_t *g,
+                                     uint8_t *b, uint8_t *a)
+{
+    if (sx < 0)
+        sx = 0;
+    if (sy < 0)
+        sy = 0;
+    if (sx >= src_w)
+        sx = src_w - 1;
+    if (sy >= src_h)
+        sy = src_h - 1;
+    const uint8_t *px = src + sy * src_pitch + sx * src_bpp;
+    *a = 255;
+    if (kind == HIP_PK_GRAY) {
+        *r = *g = *b = px[0];
+        return;
+    }
+    if (kind == HIP_PK_RGBA) {
+        *r = px[0];
+        *g = px[1];
+        *b = px[2];
+        *a = px[3];
+        return;
+    }
+    if (kind == HIP_PK_BGRX) {
+        *b = px[0];
+        *g = px[1];
+        *r = px[2];
+        return;
+    }
+    if (kind == HIP_PK_RGB) {
+        *r = px[0];
+        *g = px[1];
+        *b = px[2];
+        return;
+    }
+    /* BGR */
+    *b = px[0];
+    *g = px[1];
+    *r = px[2];
+}
+
+static __device__ void store_packed(uint8_t *dst, int dst_pitch, int dst_bpp, int kind, int x,
+                                    int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    uint8_t *px = dst + y * dst_pitch + x * dst_bpp;
+    if (kind == HIP_PK_GRAY) {
+        px[0] = r;
+        return;
+    }
+    if (kind == HIP_PK_RGBA) {
+        px[0] = r;
+        px[1] = g;
+        px[2] = b;
+        px[3] = a;
+        return;
+    }
+    if (kind == HIP_PK_BGRX) {
+        px[0] = b;
+        px[1] = g;
+        px[2] = r;
+        px[3] = 255;
+        return;
+    }
+    if (kind == HIP_PK_RGB) {
+        px[0] = r;
+        px[1] = g;
+        px[2] = b;
+        return;
+    }
+    px[0] = b;
+    px[1] = g;
+    px[2] = r;
+}
+
+__global__ void conv_packed_kernel(const uint8_t *src, int src_pitch, int src_bpp, int src_kind,
+                                   int src_w, int src_h, int crop_l, int crop_t, int crop_w,
+                                   int crop_h, uint8_t *dst, int dst_pitch, int dst_bpp,
+                                   int dst_kind, int dst_l, int dst_t, int dst_cw, int dst_ch,
+                                   int nearest, int flip)
+{
+    int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
+    if (x >= dst_cw || y >= dst_ch)
+        return;
+    int mx, my;
+    map_flip(x, y, dst_cw, dst_ch, flip, &mx, &my);
+    uint8_t r, g, b, a;
+    if (nearest) {
+        int sx = crop_l + (mx * crop_w) / (dst_cw > 0 ? dst_cw : 1);
+        int sy = crop_t + (my * crop_h) / (dst_ch > 0 ? dst_ch : 1);
+        sample_packed(src, src_pitch, src_bpp, src_kind, src_w, src_h, sx, sy, &r, &g, &b, &a);
+    }
+    else {
+        float fx = (float)crop_l +
+                   ((float)mx + 0.5f) * (float)crop_w / (float)(dst_cw > 0 ? dst_cw : 1) - 0.5f;
+        float fy = (float)crop_t +
+                   ((float)my + 0.5f) * (float)crop_h / (float)(dst_ch > 0 ? dst_ch : 1) - 0.5f;
+        int x0 = (int)fx, y0 = (int)fy;
+        float tx = fx - (float)x0, ty = fy - (float)y0;
+        uint8_t r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11, ign;
+        sample_packed(src, src_pitch, src_bpp, src_kind, src_w, src_h, x0, y0, &r00, &g00, &b00,
+                      &ign);
+        sample_packed(src, src_pitch, src_bpp, src_kind, src_w, src_h, x0 + 1, y0, &r10, &g10, &b10,
+                      &ign);
+        sample_packed(src, src_pitch, src_bpp, src_kind, src_w, src_h, x0, y0 + 1, &r01, &g01, &b01,
+                      &ign);
+        sample_packed(src, src_pitch, src_bpp, src_kind, src_w, src_h, x0 + 1, y0 + 1, &r11, &g11,
+                      &b11, &ign);
+        r = clampu8((int)((1 - tx) * (1 - ty) * r00 + tx * (1 - ty) * r10 + (1 - tx) * ty * r01 +
+                          tx * ty * r11));
+        g = clampu8((int)((1 - tx) * (1 - ty) * g00 + tx * (1 - ty) * g10 + (1 - tx) * ty * g01 +
+                          tx * ty * g11));
+        b = clampu8((int)((1 - tx) * (1 - ty) * b00 + tx * (1 - ty) * b10 + (1 - tx) * ty * b01 +
+                          tx * ty * b11));
+        a = 255;
+    }
+    store_packed(dst, dst_pitch, dst_bpp, dst_kind, dst_l + x, dst_t + y, r, g, b, a);
+}
+
 gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
                                   const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
                                   gint interpolation, gint flip, gboolean allow_odd)
@@ -372,7 +518,10 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
     int nv12_rgba = (inf == GST_VIDEO_FORMAT_NV12 && outf == GST_VIDEO_FORMAT_RGBA);
     int nv12_nv12 = (inf == GST_VIDEO_FORMAT_NV12 && outf == GST_VIDEO_FORMAT_NV12);
     int i420_rgba = (inf == GST_VIDEO_FORMAT_I420 && outf == GST_VIDEO_FORMAT_RGBA);
-    if (!rgba_rgba && !rgba_nv12 && !nv12_rgba && !nv12_nv12 && !i420_rgba)
+    int in_pk = hip_pack_kind(inf);
+    int out_pk = hip_pack_kind(outf);
+    int packed = (in_pk >= 0 && out_pk >= 0);
+    if (!rgba_rgba && !rgba_nv12 && !nv12_rgba && !nv12_nv12 && !i420_rgba && !packed)
         return FALSE;
     if (!gst_nv_hip_available())
         return FALSE;
@@ -431,6 +580,45 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
         (void)hipFree(dd);
         return TRUE;
     fail_rgba:
+        (void)hipFree(ds);
+        (void)hipFree(dd);
+        return FALSE;
+    }
+
+    if (packed) {
+        int src_pitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(in, 0);
+        int dst_pitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 0);
+        int src_bpp = (int)GST_VIDEO_FRAME_COMP_PSTRIDE(in, 0);
+        int dst_bpp = (int)GST_VIDEO_FRAME_COMP_PSTRIDE(out, 0);
+        if (src_bpp < 1)
+            src_bpp = 1;
+        if (dst_bpp < 1)
+            dst_bpp = 1;
+        size_t src_bytes = (size_t)src_pitch * (size_t)src_h;
+        size_t dst_bytes = (size_t)dst_pitch * (size_t)dst_h;
+        void *ds = NULL, *dd = NULL;
+        if (hipMalloc(&ds, src_bytes) != hipSuccess)
+            return FALSE;
+        if (hipMalloc(&dd, dst_bytes) != hipSuccess) {
+            (void)hipFree(ds);
+            return FALSE;
+        }
+        if (hipMemcpy(ds, GST_VIDEO_FRAME_PLANE_DATA(in, 0), src_bytes, hipMemcpyHostToDevice) !=
+            hipSuccess)
+            goto fail_packed;
+        hipLaunchKernelGGL(conv_packed_kernel, grid, block, 0, 0, (const uint8_t *)ds, src_pitch,
+                           src_bpp, in_pk, src_w, src_h, crop_l, crop_t, crop_w, crop_h,
+                           (uint8_t *)dd, dst_pitch, dst_bpp, out_pk, dst_l, dst_t, dst_cw, dst_ch,
+                           nearest, flip);
+        if (hipDeviceSynchronize() != hipSuccess)
+            goto fail_packed;
+        if (hipMemcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 0), dd, dst_bytes, hipMemcpyDeviceToHost) !=
+            hipSuccess)
+            goto fail_packed;
+        (void)hipFree(ds);
+        (void)hipFree(dd);
+        return TRUE;
+    fail_packed:
         (void)hipFree(ds);
         (void)hipFree(dd);
         return FALSE;
