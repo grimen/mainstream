@@ -3,8 +3,11 @@
 /*
  * HIP nvvideoconvert. SKIP when no HIP device.
  * Contract: RGBA↔RGBA, NV12→RGBA, RGBA→NV12, NV12↔NV12, I420→RGBA,
- * BGRx/RGB/BGR/GRAY8 packed vs host gst_nv_convert_frame (not a kernel mirror).
+ * BGRx/RGB/BGR/GRAY8 packed, RGBA→I420, I420↔NV12, I420→I420
+ * vs host gst_nv_convert_frame (not a kernel mirror).
  * GRAY8→RGBA replicates Y to R=G=B (convert.c sample_rgb), not BT.601 YUV.
+ * RGBA→I420 uses host rgb_to_yuv BT.601 limited integers.
+ * I420↔NV12 is planar Y copy + UV pack/unpack (host match on UV=128 gray).
  */
 #include <stdio.h>
 #include <string.h>
@@ -230,6 +233,49 @@ static int nv12_planes_eq(const GstVideoFrame *a, const GstVideoFrame *b, const 
     return 1;
 }
 
+static int i420_planes_eq(const GstVideoFrame *a, const GstVideoFrame *b, const char *tag)
+{
+    int w = (int)GST_VIDEO_FRAME_WIDTH(a);
+    int h = (int)GST_VIDEO_FRAME_HEIGHT(a);
+    if (w != (int)GST_VIDEO_FRAME_WIDTH(b) || h != (int)GST_VIDEO_FRAME_HEIGHT(b)) {
+        fprintf(stderr, "FAIL %s: size mismatch\n", tag);
+        return 0;
+    }
+    const guint8 *ya = GST_VIDEO_FRAME_PLANE_DATA(a, 0);
+    const guint8 *yb = GST_VIDEO_FRAME_PLANE_DATA(b, 0);
+    const guint8 *ua = GST_VIDEO_FRAME_PLANE_DATA(a, 1);
+    const guint8 *ub = GST_VIDEO_FRAME_PLANE_DATA(b, 1);
+    const guint8 *va = GST_VIDEO_FRAME_PLANE_DATA(a, 2);
+    const guint8 *vb = GST_VIDEO_FRAME_PLANE_DATA(b, 2);
+    gint ypa = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(a, 0);
+    gint ypb = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(b, 0);
+    gint upa = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(a, 1);
+    gint upb = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(b, 1);
+    gint vpa = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(a, 2);
+    gint vpb = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(b, 2);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            if (ya[y * ypa + x] != yb[y * ypb + x]) {
+                fprintf(stderr, "FAIL %s: Y(%d,%d) HIP %u host %u\n", tag, x, y, ya[y * ypa + x],
+                        yb[y * ypb + x]);
+                return 0;
+            }
+    for (int y = 0; y < h / 2; y++)
+        for (int x = 0; x < w / 2; x++) {
+            if (ua[y * upa + x] != ub[y * upb + x]) {
+                fprintf(stderr, "FAIL %s: U(%d,%d) HIP %u host %u\n", tag, x, y, ua[y * upa + x],
+                        ub[y * upb + x]);
+                return 0;
+            }
+            if (va[y * vpa + x] != vb[y * vpb + x]) {
+                fprintf(stderr, "FAIL %s: V(%d,%d) HIP %u host %u\n", tag, x, y, va[y * vpa + x],
+                        vb[y * vpb + x]);
+                return 0;
+            }
+        }
+    return 1;
+}
+
 static GstBuffer *alloc_fmt(GstVideoFormat fmt, int w, int h, GstVideoInfo *info)
 {
     gst_video_info_set_format(info, fmt, w, h);
@@ -351,6 +397,31 @@ static void check_hip_matches_host(const GstVideoFrame *in, GstVideoFormat out_f
     CHECK(gst_nv_convert_frame(in, &hf, sc, dc, interp, flip, TRUE) == TRUE, "packed host");
     snprintf(match_tag, sizeof(match_tag), "%s match", tag);
     CHECK(packed_planes_eq(&of, &hf, match_tag), match_tag);
+    gst_video_frame_unmap(&of);
+    gst_video_frame_unmap(&hf);
+    gst_buffer_unref(ob);
+    gst_buffer_unref(hb);
+}
+
+static void check_hip_matches_host_yuv(const GstVideoFrame *in, GstVideoFormat out_fmt, int dw,
+                                       int dh, const GstNvCrop *sc, const GstNvCrop *dc, int interp,
+                                       int flip, const char *tag)
+{
+    GstVideoInfo oinfo, hinfo;
+    GstBuffer *ob = alloc_fmt(out_fmt, dw, dh, &oinfo);
+    GstBuffer *hb = alloc_fmt(out_fmt, dw, dh, &hinfo);
+    GstVideoFrame of, hf;
+    char hip_tag[96], match_tag[96];
+    CHECK(gst_video_frame_map(&of, &oinfo, ob, GST_MAP_WRITE), "map hip yuv out");
+    CHECK(gst_video_frame_map(&hf, &hinfo, hb, GST_MAP_WRITE), "map host yuv out");
+    snprintf(hip_tag, sizeof(hip_tag), "%s hip", tag);
+    CHECK(gst_nv_convert_frame_hip(in, &of, sc, dc, interp, flip, TRUE) == TRUE, hip_tag);
+    CHECK(gst_nv_convert_frame(in, &hf, sc, dc, interp, flip, TRUE) == TRUE, "yuv host");
+    snprintf(match_tag, sizeof(match_tag), "%s match", tag);
+    if (out_fmt == GST_VIDEO_FORMAT_NV12)
+        CHECK(nv12_planes_eq(&of, &hf, match_tag), match_tag);
+    else
+        CHECK(i420_planes_eq(&of, &hf, match_tag), match_tag);
     gst_video_frame_unmap(&of);
     gst_video_frame_unmap(&hf);
     gst_buffer_unref(ob);
@@ -702,6 +773,185 @@ static void test_hip_packed_rgb(void)
     }
 }
 
+/* RGBA→I420 (host rgb_to_yuv), I420↔NV12 planar pack, I420→I420 NV12-analog scale. */
+static void test_hip_yuv_inverses(void)
+{
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+
+    /* Encoder path: RGBA red → I420 BT.601 limited (same integers as RGBA→NV12). */
+    {
+        GstVideoInfo rgba64, i420i;
+        gst_video_info_set_format(&rgba64, GST_VIDEO_FORMAT_RGBA, 64, 64);
+        gst_video_info_set_format(&i420i, GST_VIDEO_FORMAT_I420, 64, 64);
+        GstBuffer *r64 = make_rgba(64, 64, 255, 0, 0);
+        GstBuffer *i64 = gst_buffer_new_allocate(NULL, i420i.size, NULL);
+        GstBuffer *i64h = gst_buffer_new_allocate(NULL, i420i.size, NULL);
+        GstVideoFrame r64f, i64f, i64hf;
+        CHECK(gst_video_frame_map(&r64f, &rgba64, r64, GST_MAP_READ), "map rgba64 i420");
+        CHECK(gst_video_frame_map(&i64f, &i420i, i64, GST_MAP_WRITE), "map i420 hip");
+        CHECK(gst_nv_convert_frame_hip(&r64f, &i64f, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "rgba→i420 hip");
+        guint8 y0 = ((guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&i64f, 0))[0];
+        guint8 u0 = ((guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&i64f, 1))[0];
+        guint8 v0 = ((guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&i64f, 2))[0];
+        CHECK(y0 == 82, "I420 Y BT.601 limited red");
+        CHECK(u0 == 90, "I420 U BT.601 limited red");
+        CHECK(v0 == 240, "I420 V BT.601 limited red");
+        CHECK(gst_video_frame_map(&i64hf, &i420i, i64h, GST_MAP_WRITE), "map i420 host");
+        CHECK(gst_nv_convert_frame(&r64f, &i64hf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "rgba→i420 host");
+        CHECK(i420_planes_eq(&i64f, &i64hf, "rgba→i420 solid match"), "rgba i420 match");
+        gst_video_frame_unmap(&r64f);
+        gst_video_frame_unmap(&i64f);
+        gst_video_frame_unmap(&i64hf);
+        gst_buffer_unref(r64);
+        gst_buffer_unref(i64);
+        gst_buffer_unref(i64h);
+    }
+
+    /* Spatial RGBA crop/scale/flip vs host (not a kernel coordinate mirror). */
+    {
+        const int sw = 16, sh = 16;
+        GstVideoInfo rgba_in;
+        gst_video_info_set_format(&rgba_in, GST_VIDEO_FORMAT_RGBA, sw, sh);
+        GstBuffer *rgba_b = make_rgba_xy(sw, sh);
+        GstVideoFrame rgba_f;
+        CHECK(gst_video_frame_map(&rgba_f, &rgba_in, rgba_b, GST_MAP_READ), "map rgba xy i420");
+        check_hip_matches_host_yuv(&rgba_f, GST_VIDEO_FORMAT_I420, sw, sh, &unset, &unset, 0, 0,
+                                   "RGBA→I420 identity");
+        check_hip_matches_host_yuv(&rgba_f, GST_VIDEO_FORMAT_I420, 8, 8, &unset, &unset, 0, 0,
+                                   "RGBA→I420 scale");
+        GstNvCrop crop = {4, 4, 8, 8, TRUE};
+        check_hip_matches_host_yuv(&rgba_f, GST_VIDEO_FORMAT_I420, 8, 8, &crop, &unset, 0, 0,
+                                   "RGBA→I420 crop/scale");
+        check_hip_matches_host_yuv(&rgba_f, GST_VIDEO_FORMAT_I420, 8, 8, &unset, &unset, 1, 0,
+                                   "RGBA→I420 bilinear");
+        check_hip_matches_host_yuv(&rgba_f, GST_VIDEO_FORMAT_I420, sw, sh, &unset, &unset, 0, 2,
+                                   "RGBA→I420 flip=2");
+        gst_video_frame_unmap(&rgba_f);
+        gst_buffer_unref(rgba_b);
+    }
+
+    /* I420↔NV12 planar Y + UV pack/unpack; UV=128 so host RGB roundtrip matches copy. */
+    {
+        const int sw = 16, sh = 16;
+        GstVideoInfo i420_in, nv_in;
+        gst_video_info_set_format(&i420_in, GST_VIDEO_FORMAT_I420, sw, sh);
+        gst_video_info_set_format(&nv_in, GST_VIDEO_FORMAT_NV12, sw, sh);
+        GstBuffer *i420_b = make_i420_xy(sw, sh);
+        GstBuffer *nv_b = make_nv12_xy(sw, sh);
+        GstVideoFrame i420_f, nv_f;
+        CHECK(gst_video_frame_map(&i420_f, &i420_in, i420_b, GST_MAP_READ), "map i420 xy pack");
+        CHECK(gst_video_frame_map(&nv_f, &nv_in, nv_b, GST_MAP_READ), "map nv12 xy unpack");
+        check_hip_matches_host_yuv(&i420_f, GST_VIDEO_FORMAT_NV12, sw, sh, &unset, &unset, 0, 0,
+                                   "I420→NV12 identity");
+        check_hip_matches_host_yuv(&nv_f, GST_VIDEO_FORMAT_I420, sw, sh, &unset, &unset, 0, 0,
+                                   "NV12→I420 identity");
+        check_hip_matches_host_yuv(&i420_f, GST_VIDEO_FORMAT_NV12, 8, 8, &unset, &unset, 0, 0,
+                                   "I420→NV12 scale");
+        check_hip_matches_host_yuv(&nv_f, GST_VIDEO_FORMAT_I420, 8, 8, &unset, &unset, 0, 0,
+                                   "NV12→I420 scale");
+        GstNvCrop crop = {4, 4, 8, 8, TRUE};
+        check_hip_matches_host_yuv(&i420_f, GST_VIDEO_FORMAT_NV12, 8, 8, &crop, &unset, 0, 0,
+                                   "I420→NV12 crop/scale");
+        check_hip_matches_host_yuv(&nv_f, GST_VIDEO_FORMAT_I420, 8, 8, &crop, &unset, 0, 0,
+                                   "NV12→I420 crop/scale");
+        check_hip_matches_host_yuv(&i420_f, GST_VIDEO_FORMAT_NV12, sw, sh, &unset, &unset, 0, 2,
+                                   "I420→NV12 flip=2");
+        check_hip_matches_host_yuv(&nv_f, GST_VIDEO_FORMAT_I420, sw, sh, &unset, &unset, 0, 2,
+                                   "NV12→I420 flip=2");
+        gst_video_frame_unmap(&i420_f);
+        gst_video_frame_unmap(&nv_f);
+        gst_buffer_unref(i420_b);
+        gst_buffer_unref(nv_b);
+    }
+
+    /* I420 UV pack layout: planar U/V → NV12 interleaved U,V (format contract). */
+    {
+        GstVideoInfo in_i, out_i;
+        gst_video_info_set_format(&in_i, GST_VIDEO_FORMAT_I420, 16, 16);
+        gst_video_info_set_format(&out_i, GST_VIDEO_FORMAT_NV12, 16, 16);
+        GstBuffer *inb = make_i420_solid(16, 16, 81, 90, 240);
+        GstBuffer *outb = gst_buffer_new_allocate(NULL, out_i.size, NULL);
+        GstVideoFrame inf, outf;
+        CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_READ), "map i420 pack solid");
+        CHECK(gst_video_frame_map(&outf, &out_i, outb, GST_MAP_WRITE), "map nv12 pack out");
+        CHECK(gst_nv_convert_frame_hip(&inf, &outf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "i420→nv12 pack hip");
+        guint8 *Y = GST_VIDEO_FRAME_PLANE_DATA(&outf, 0);
+        guint8 *UV = GST_VIDEO_FRAME_PLANE_DATA(&outf, 1);
+        CHECK(Y[0] == 81, "I420→NV12 planar Y copy");
+        CHECK(UV[0] == 90 && UV[1] == 240, "I420→NV12 UV pack U,V");
+        gst_video_frame_unmap(&inf);
+        gst_video_frame_unmap(&outf);
+        gst_buffer_unref(inb);
+        gst_buffer_unref(outb);
+    }
+
+    /* NV12 UV unpack layout: interleaved U,V → I420 planar U and V. */
+    {
+        GstVideoInfo in_i, out_i;
+        gst_video_info_set_format(&in_i, GST_VIDEO_FORMAT_NV12, 16, 16);
+        gst_video_info_set_format(&out_i, GST_VIDEO_FORMAT_I420, 16, 16);
+        GstBuffer *inb = gst_buffer_new_allocate(NULL, in_i.size, NULL);
+        GstBuffer *outb = gst_buffer_new_allocate(NULL, out_i.size, NULL);
+        GstVideoFrame inf, outf;
+        CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_WRITE), "map nv12 unpack solid");
+        {
+            guint8 *Y = GST_VIDEO_FRAME_PLANE_DATA(&inf, 0);
+            guint8 *UV = GST_VIDEO_FRAME_PLANE_DATA(&inf, 1);
+            gint yp = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(&inf, 0);
+            gint uvp = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(&inf, 1);
+            for (int y = 0; y < 16; y++)
+                memset(Y + y * yp, 81, 16);
+            for (int y = 0; y < 8; y++)
+                for (int x = 0; x < 16; x += 2) {
+                    UV[y * uvp + x] = 90;
+                    UV[y * uvp + x + 1] = 240;
+                }
+        }
+        gst_video_frame_unmap(&inf);
+        CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_READ), "map nv12 unpack r");
+        CHECK(gst_video_frame_map(&outf, &out_i, outb, GST_MAP_WRITE), "map i420 unpack out");
+        CHECK(gst_nv_convert_frame_hip(&inf, &outf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "nv12→i420 unpack hip");
+        guint8 y0 = ((guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&outf, 0))[0];
+        guint8 u0 = ((guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&outf, 1))[0];
+        guint8 v0 = ((guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&outf, 2))[0];
+        CHECK(y0 == 81, "NV12→I420 planar Y copy");
+        CHECK(u0 == 90 && v0 == 240, "NV12→I420 UV unpack");
+        gst_video_frame_unmap(&inf);
+        gst_video_frame_unmap(&outf);
+        gst_buffer_unref(inb);
+        gst_buffer_unref(outb);
+    }
+
+    /* I420→I420 scale analog of HIP NV12→NV12; UV=128 vs host. */
+    {
+        GstVideoInfo s32, s16;
+        gst_video_info_set_format(&s32, GST_VIDEO_FORMAT_I420, 32, 32);
+        gst_video_info_set_format(&s16, GST_VIDEO_FORMAT_I420, 16, 16);
+        GstBuffer *s32b = make_i420_xy(32, 32);
+        GstBuffer *s16b = make_i420_xy(16, 16);
+        GstVideoFrame s32f, s16f;
+        CHECK(gst_video_frame_map(&s32f, &s32, s32b, GST_MAP_READ), "map i420 xy scale");
+        CHECK(gst_video_frame_map(&s16f, &s16, s16b, GST_MAP_READ), "map i420 xy ident");
+        check_hip_matches_host_yuv(&s16f, GST_VIDEO_FORMAT_I420, 16, 16, &unset, &unset, 0, 0,
+                                   "I420→I420 identity");
+        check_hip_matches_host_yuv(&s32f, GST_VIDEO_FORMAT_I420, 16, 16, &unset, &unset, 0, 0,
+                                   "I420→I420 scale");
+        GstNvCrop crop = {8, 8, 16, 16, TRUE};
+        check_hip_matches_host_yuv(&s32f, GST_VIDEO_FORMAT_I420, 16, 16, &crop, &unset, 0, 0,
+                                   "I420→I420 crop/scale");
+        check_hip_matches_host_yuv(&s16f, GST_VIDEO_FORMAT_I420, 16, 16, &unset, &unset, 0, 2,
+                                   "I420→I420 flip=2");
+        gst_video_frame_unmap(&s32f);
+        gst_video_frame_unmap(&s16f);
+        gst_buffer_unref(s32b);
+        gst_buffer_unref(s16b);
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -823,6 +1073,7 @@ int main(int argc, char **argv)
     test_hip_flip_pairs();
     test_hip_i420_to_rgba();
     test_hip_packed_rgb();
+    test_hip_yuv_inverses();
 
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);

@@ -22,8 +22,9 @@ gboolean gst_nv_convert_frame_vpp(const GstVideoFrame *in, GstVideoFrame *out,
                                   gint interpolation, gint flip, gboolean allow_odd);
 
 /* HIP path (optional). FALSE → VPP then host.
- * RGBA↔RGBA, RGBA→NV12, NV12→RGBA, NV12↔NV12, I420→RGBA,
- * BGRx/RGB/BGR/GRAY8 packed (host convert.c layouts); flip-method 0–7. */
+ * RGBA↔RGBA, RGBA→NV12, NV12→RGBA, NV12↔NV12, I420→RGBA, RGBA→I420,
+ * I420↔NV12, I420→I420, BGRx/RGB/BGR/GRAY8 packed (host convert.c layouts);
+ * flip-method 0–7. */
 gboolean gst_nv_hip_available(void);
 gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
                                   const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
