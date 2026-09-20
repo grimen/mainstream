@@ -10,6 +10,7 @@ G_BEGIN_DECLS
 #define NVINFER_CFG_PATH_MAX 4096
 #define NVINFER_CFG_MAX_LABELS 1024
 #define NVINFER_CFG_MAX_OFFSETS 4
+#define NVINFER_CFG_MAX_CLASS_IDS 256
 
 typedef struct NvInferCfg {
     gchar onnx_file[NVINFER_CFG_PATH_MAX];
@@ -22,8 +23,16 @@ typedef struct NvInferCfg {
     guint network_mode; /* 0 FP32, 1 INT8, 2 FP16 */
     guint network_type; /* 0 Detector … 100 Other */
     guint num_classes;
-    guint cluster_mode; /* 2 NMS, 4 none */
-    guint process_mode; /* 1 primary, 2 secondary */
+    guint cluster_mode;     /* 2 NMS, 4 none */
+    guint process_mode;     /* 1 primary, 2 secondary */
+    gint operate_on_gie_id; /* -1 = all GIEs */
+    gint operate_on_class_ids[NVINFER_CFG_MAX_CLASS_IDS];
+    guint n_operate_on_class_ids; /* 0 = all classes */
+    gfloat classifier_threshold;
+    guint min_input_object_width;
+    guint min_input_object_height;
+    guint max_input_object_width; /* 0 = no max */
+    guint max_input_object_height;
     gfloat net_scale;
     gfloat offsets[NVINFER_CFG_MAX_OFFSETS];
     guint n_offsets;
@@ -48,6 +57,10 @@ void nvinfer_cfg_clear(NvInferCfg *cfg);
 /* Parse a DS nvinfer INI. Unknown keys warn and continue (fork behavior).
  * Only keys from nvinfer-config-keys.txt are accepted; none are invented. */
 gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err);
+void nvinfer_cfg_parse_class_ids(NvInferCfg *cfg, const gchar *val);
+/* Secondary ROI gates: operate-on-gie-id / operate-on-class-ids / min-max size. */
+gboolean nvinfer_cfg_select_object(const NvInferCfg *cfg, gint unique_component_id, gint class_id,
+                                   gfloat width, gfloat height);
 
 G_END_DECLS
 #endif

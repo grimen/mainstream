@@ -169,25 +169,24 @@ static void test_config_known_keys(void)
     CHECK(f != NULL, "write cfg");
     if (!f)
         return;
-    fprintf(f,
-            "[property]\n"
-            "gpu-id=0\n"
-            "onnx-file=missing.onnx\n"
-            "batch-size=4\n"
-            "network-mode=2\n"
-            "num-detected-classes=80\n"
-            "interval=1\n"
-            "gie-unique-id=1\n"
-            "network-type=0\n"
-            "cluster-mode=2\n"
-            "net-scale-factor=0.00392156862745098\n"
-            "infer-dims=3;640;640\n"
-            "this-key-is-not-in-the-list=1\n"
-            "\n"
-            "[class-attrs-all]\n"
-            "pre-cluster-threshold=0.25\n"
-            "topk=20\n"
-            "nms-iou-threshold=0.45\n");
+    fprintf(f, "[property]\n"
+               "gpu-id=0\n"
+               "onnx-file=missing.onnx\n"
+               "batch-size=4\n"
+               "network-mode=2\n"
+               "num-detected-classes=80\n"
+               "interval=1\n"
+               "gie-unique-id=1\n"
+               "network-type=0\n"
+               "cluster-mode=2\n"
+               "net-scale-factor=0.00392156862745098\n"
+               "infer-dims=3;640;640\n"
+               "this-key-is-not-in-the-list=1\n"
+               "\n"
+               "[class-attrs-all]\n"
+               "pre-cluster-threshold=0.25\n"
+               "topk=20\n"
+               "nms-iou-threshold=0.45\n");
     fclose(f);
 
     GstElement *e = make_inf();
@@ -211,8 +210,7 @@ static void wait_eos(GstElement *pipe, const char *tag, GstClockTime to)
     GstBus *bus = gst_element_get_bus(pipe);
     GstStateChangeReturn sr = gst_element_set_state(pipe, GST_STATE_PLAYING);
     CHECK(sr != GST_STATE_CHANGE_FAILURE, tag);
-    GstMessage *msg =
-        gst_bus_timed_pop_filtered(bus, to, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+    GstMessage *msg = gst_bus_timed_pop_filtered(bus, to, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
     CHECK(msg != NULL, tag);
     if (msg) {
         if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
@@ -223,7 +221,8 @@ static void wait_eos(GstElement *pipe, const char *tag, GstClockTime to)
             g_clear_error(&e);
             g_free(dbg);
             CHECK(0, tag);
-        } else {
+        }
+        else {
             CHECK(GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, tag);
         }
         gst_message_unref(msg);
@@ -235,11 +234,11 @@ static void wait_eos(GstElement *pipe, const char *tag, GstClockTime to)
 static void test_dummy_passthrough(void)
 {
     GError *err = NULL;
-    GstElement *pipe = gst_parse_launch(
-        "videotestsrc num-buffers=4 pattern=ball ! "
-        "video/x-raw,format=NV12,width=160,height=120,framerate=30/1 ! "
-        "nvinfer name=pgie ! fakesink sync=false",
-        &err);
+    GstElement *pipe =
+        gst_parse_launch("videotestsrc num-buffers=4 pattern=ball ! "
+                         "video/x-raw,format=NV12,width=160,height=120,framerate=30/1 ! "
+                         "nvinfer name=pgie ! fakesink sync=false",
+                         &err);
     CHECK(pipe != NULL, "parse dummy nvinfer");
     if (!pipe) {
         fprintf(stderr, "parse: %s\n", err ? err->message : "?");
@@ -248,6 +247,69 @@ static void test_dummy_passthrough(void)
     }
     wait_eos(pipe, "dummy nvinfer EOS", 15 * GST_SECOND);
     gst_object_unref(pipe);
+}
+
+/* process-mode=2 without a model must still PLAYING → EOS (cpu-ci dummy). */
+static void test_dummy_secondary_eos(void)
+{
+    GError *err = NULL;
+    GstElement *pipe =
+        gst_parse_launch("videotestsrc num-buffers=4 pattern=ball ! "
+                         "video/x-raw,format=NV12,width=160,height=120,framerate=30/1 ! "
+                         "nvinfer name=sgie process-mode=2 unique-id=2 infer-on-gie-id=1 ! "
+                         "fakesink sync=false",
+                         &err);
+    CHECK(pipe != NULL, "parse dummy secondary nvinfer");
+    if (!pipe) {
+        fprintf(stderr, "parse: %s\n", err ? err->message : "?");
+        g_clear_error(&err);
+        return;
+    }
+    wait_eos(pipe, "dummy secondary nvinfer EOS", 15 * GST_SECOND);
+    gst_object_unref(pipe);
+}
+
+/* Config keys from nvinfer-config-keys.txt for the secondary/ROI path. */
+static void test_secondary_config_keys(void)
+{
+    char dir[] = "/tmp/nvinfer-sgie-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp sgie");
+    char path[256];
+    snprintf(path, sizeof path, "%s/sgie.txt", dir);
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL, "write sgie cfg");
+    if (!f)
+        return;
+    fprintf(f, "[property]\n"
+               "process-mode=2\n"
+               "network-type=1\n"
+               "operate-on-gie-id=1\n"
+               "operate-on-class-ids=0;2\n"
+               "input-object-min-width=16\n"
+               "input-object-min-height=16\n"
+               "input-object-max-width=640\n"
+               "input-object-max-height=640\n"
+               "classifier-threshold=0.51\n"
+               "infer-dims=3;224;224\n"
+               "gie-unique-id=2\n"
+               "batch-size=1\n");
+    fclose(f);
+
+    GstElement *e = make_inf();
+    if (!e)
+        return;
+    g_object_set(e, "config-file-path", path, NULL);
+    gint pmode = 0, gie = 0;
+    guint uid = 0;
+    gchar *ids = NULL;
+    g_object_get(e, "process-mode", &pmode, "infer-on-gie-id", &gie, "unique-id", &uid,
+                 "infer-on-class-ids", &ids, NULL);
+    CHECK(pmode == 2, "config process-mode=2 (secondary)");
+    CHECK(gie == 1, "config operate-on-gie-id → infer-on-gie-id");
+    CHECK(uid == 2, "config gie-unique-id");
+    CHECK(ids && strstr(ids, "0") && strstr(ids, "2"), "config operate-on-class-ids");
+    g_free(ids);
+    gst_object_unref(e);
 }
 
 static int needed_has(const char *ldd, const char *lib)
@@ -283,7 +345,9 @@ int main(int argc, char **argv)
     test_property_roundtrip();
     test_caps_templates();
     test_config_known_keys();
+    test_secondary_config_keys();
     test_dummy_passthrough();
+    test_dummy_secondary_eos();
     test_no_closed_link_edges(argv[0]);
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

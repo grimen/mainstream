@@ -138,7 +138,8 @@ static int key_known(const char *k)
         if (n && pat[n - 1] == '-') {
             if (g_str_has_prefix(k, pat))
                 return 1;
-        } else if (strcmp(k, pat) == 0) {
+        }
+        else if (strcmp(k, pat) == 0) {
             return 1;
         }
     }
@@ -237,6 +238,13 @@ void nvinfer_cfg_init(NvInferCfg *cfg)
     cfg->num_classes = 0;
     cfg->cluster_mode = 2;
     cfg->process_mode = 1;
+    cfg->operate_on_gie_id = -1;
+    cfg->n_operate_on_class_ids = 0;
+    cfg->classifier_threshold = 0.f;
+    cfg->min_input_object_width = 0;
+    cfg->min_input_object_height = 0;
+    cfg->max_input_object_width = 0;
+    cfg->max_input_object_height = 0;
     cfg->net_scale = 1.f;
     cfg->color_format = 0;
     cfg->infer_c = 0;
@@ -256,6 +264,54 @@ void nvinfer_cfg_clear(NvInferCfg *cfg)
     g_free(cfg->labels);
     cfg->labels = NULL;
     cfg->n_labels = 0;
+}
+
+void nvinfer_cfg_parse_class_ids(NvInferCfg *cfg, const gchar *val)
+{
+    gchar **parts;
+    if (!cfg)
+        return;
+    cfg->n_operate_on_class_ids = 0;
+    if (!val || !val[0])
+        return;
+    parts = g_strsplit_set(val, ";,: \t", -1);
+    for (gchar **p = parts; *p && cfg->n_operate_on_class_ids < NVINFER_CFG_MAX_CLASS_IDS; p++) {
+        gint id;
+        if (!(*p)[0])
+            continue;
+        if (parse_int(*p, &id))
+            cfg->operate_on_class_ids[cfg->n_operate_on_class_ids++] = id;
+    }
+    g_strfreev(parts);
+}
+
+gboolean nvinfer_cfg_select_object(const NvInferCfg *cfg, gint unique_component_id, gint class_id,
+                                   gfloat width, gfloat height)
+{
+    if (!cfg)
+        return FALSE;
+    if (width < 1.f || height < 1.f)
+        return FALSE;
+    if (cfg->operate_on_gie_id > -1 && unique_component_id != cfg->operate_on_gie_id)
+        return FALSE;
+    if (width < (gfloat)cfg->min_input_object_width)
+        return FALSE;
+    if (height < (gfloat)cfg->min_input_object_height)
+        return FALSE;
+    if (cfg->max_input_object_width > 0 && width > (gfloat)cfg->max_input_object_width)
+        return FALSE;
+    if (cfg->max_input_object_height > 0 && height > (gfloat)cfg->max_input_object_height)
+        return FALSE;
+    if (cfg->n_operate_on_class_ids > 0) {
+        guint i;
+        for (i = 0; i < cfg->n_operate_on_class_ids; i++) {
+            if (cfg->operate_on_class_ids[i] == class_id)
+                break;
+        }
+        if (i == cfg->n_operate_on_class_ids)
+            return FALSE;
+    }
+    return TRUE;
 }
 
 static void apply_key(NvInferCfg *cfg, const char *dir, const char *key, const char *val)
@@ -290,6 +346,20 @@ static void apply_key(NvInferCfg *cfg, const char *dir, const char *key, const c
         parse_uint(val, &cfg->cluster_mode);
     else if (strcmp(key, "process-mode") == 0)
         parse_uint(val, &cfg->process_mode);
+    else if (strcmp(key, "operate-on-gie-id") == 0 || strcmp(key, "infer-on-gie-id") == 0)
+        parse_int(val, &cfg->operate_on_gie_id);
+    else if (strcmp(key, "operate-on-class-ids") == 0 || strcmp(key, "infer-on-class-ids") == 0)
+        nvinfer_cfg_parse_class_ids(cfg, val);
+    else if (strcmp(key, "classifier-threshold") == 0)
+        parse_float(val, &cfg->classifier_threshold);
+    else if (strcmp(key, "input-object-min-width") == 0)
+        parse_uint(val, &cfg->min_input_object_width);
+    else if (strcmp(key, "input-object-min-height") == 0)
+        parse_uint(val, &cfg->min_input_object_height);
+    else if (strcmp(key, "input-object-max-width") == 0)
+        parse_uint(val, &cfg->max_input_object_width);
+    else if (strcmp(key, "input-object-max-height") == 0)
+        parse_uint(val, &cfg->max_input_object_height);
     else if (strcmp(key, "net-scale-factor") == 0)
         parse_float(val, &cfg->net_scale);
     else if (strcmp(key, "model-color-format") == 0)
@@ -319,7 +389,8 @@ static void apply_key(NvInferCfg *cfg, const char *dir, const char *key, const c
                 cfg->offsets[cfg->n_offsets++] = f;
         }
         g_strfreev(parts);
-    } else if (strcmp(key, "infer-dims") == 0) {
+    }
+    else if (strcmp(key, "infer-dims") == 0) {
         gchar **parts = g_strsplit_set(val, ";xX,", -1);
         gint nums[3] = {0, 0, 0};
         int n = 0;

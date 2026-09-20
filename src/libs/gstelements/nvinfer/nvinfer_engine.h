@@ -24,5 +24,12 @@ const char *nvinfer_engine_backend(const NvInferEngine *e);
 gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
                                     NvDsBatchMeta *batch);
 
+/* Secondary: crop obj->rect_params, resize to infer-dims, run, attach
+ * NvDsClassifierMeta + NvDsLabelInfo on the object. */
+gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
+                                     NvDsBatchMeta *batch, NvDsObjectMeta *obj);
+gboolean nvinfer_engine_infer_objects(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
+                                      NvDsBatchMeta *batch);
+
 G_END_DECLS
 #endif

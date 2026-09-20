@@ -4,9 +4,10 @@
  * nvinfer — clean-room GstBaseTransform matching the DS 9.1 gst-nvinfer
  * element/property names so deepstream-test1 can instantiate it.
  *
- * Backend: A4 MIGraphX provider (host tensors). Dummy passthrough when
- * libmigraphx_c or the ONNX is absent (CPU CI). No TensorRT, no
- * libnvdsgst_inferbase, no invented config keys.
+ * Backend: A4 MIGraphX provider (host tensors). Dummy in-place when
+ * libmigraphx_c or the ONNX is absent (CPU CI). process-mode=2 crops
+ * NvDsObjectMeta ROIs on CPU and attaches NvDsClassifierMeta. No TensorRT,
+ * no libnvdsgst_inferbase, no invented config keys.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -128,8 +129,8 @@ static void reopen_engine(GstNvInfer *self)
         return;
     self->engine = nvinfer_engine_open(&self->cfg);
     if (!self->engine && !self->dummy_warned) {
-        GST_WARNING_OBJECT(self,
-                           "MIGraphX backend not ready (no libmigraphx_c / onnx); dummy passthrough");
+        GST_WARNING_OBJECT(
+            self, "MIGraphX backend not ready (no libmigraphx_c / onnx); dummy passthrough");
         self->dummy_warned = TRUE;
     }
 }
@@ -139,93 +140,106 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
 {
     GstNvInfer *self = GST_NVINFER(obj);
     switch (prop_id) {
-    case PROP_UNIQUE_ID:
-        self->cfg.unique_id = g_value_get_uint(value);
-        break;
-    case PROP_PROCESS_MODE:
-        self->cfg.process_mode = (guint)g_value_get_enum(value);
-        break;
-    case PROP_CONFIG_FILE_PATH: {
-        const gchar *p = g_value_get_string(value);
-        g_free(self->config_path);
-        self->config_path = g_strdup(p ? p : "");
-        if (self->config_path && self->config_path[0]) {
-            GError *err = NULL;
-            if (!nvinfer_cfg_parse_ini(&self->cfg, self->config_path, &err)) {
-                GST_WARNING_OBJECT(self, "config parse failed: %s",
-                                   err ? err->message : "unknown");
-                g_clear_error(&err);
+        case PROP_UNIQUE_ID:
+            self->cfg.unique_id = g_value_get_uint(value);
+            break;
+        case PROP_PROCESS_MODE:
+            self->cfg.process_mode = (guint)g_value_get_enum(value);
+            break;
+        case PROP_CONFIG_FILE_PATH: {
+            const gchar *p = g_value_get_string(value);
+            g_free(self->config_path);
+            self->config_path = g_strdup(p ? p : "");
+            if (self->config_path && self->config_path[0]) {
+                GError *err = NULL;
+                if (!nvinfer_cfg_parse_ini(&self->cfg, self->config_path, &err)) {
+                    GST_WARNING_OBJECT(self, "config parse failed: %s",
+                                       err ? err->message : "unknown");
+                    g_clear_error(&err);
+                }
+                else {
+                    GString *ids = g_string_new(NULL);
+                    self->operate_on_gie_id = self->cfg.operate_on_gie_id;
+                    for (guint i = 0; i < self->cfg.n_operate_on_class_ids; i++) {
+                        if (i)
+                            g_string_append_c(ids, ':');
+                        g_string_append_printf(ids, "%d", self->cfg.operate_on_class_ids[i]);
+                    }
+                    g_free(self->operate_on_class_ids);
+                    self->operate_on_class_ids = g_string_free(ids, FALSE);
+                }
+                reopen_engine(self);
             }
-            reopen_engine(self);
+            break;
         }
-        break;
-    }
-    case PROP_OPERATE_ON_GIE_ID:
-        self->operate_on_gie_id = g_value_get_int(value);
-        break;
-    case PROP_OPERATE_ON_CLASS_IDS:
-        g_free(self->operate_on_class_ids);
-        self->operate_on_class_ids = g_value_dup_string(value);
-        break;
-    case PROP_FILTER_OUT_CLASS_IDS:
-        g_free(self->filter_out_class_ids);
-        self->filter_out_class_ids = g_value_dup_string(value);
-        break;
-    case PROP_MODEL_ENGINEFILE: {
-        const gchar *p = g_value_get_string(value);
-        g_free(self->model_engine);
-        self->model_engine = g_strdup(p ? p : "");
-        if (self->model_engine && self->model_engine[0] && !self->cfg.onnx_file[0]) {
-            size_t n = strlen(self->model_engine);
-            if ((n > 5 && strcmp(self->model_engine + n - 5, ".onnx") == 0) ||
-                (n > 4 && strcmp(self->model_engine + n - 4, ".mxr") == 0))
-                g_strlcpy(self->cfg.onnx_file, self->model_engine, sizeof self->cfg.onnx_file);
+        case PROP_OPERATE_ON_GIE_ID:
+            self->operate_on_gie_id = g_value_get_int(value);
+            self->cfg.operate_on_gie_id = self->operate_on_gie_id;
+            break;
+        case PROP_OPERATE_ON_CLASS_IDS:
+            g_free(self->operate_on_class_ids);
+            self->operate_on_class_ids = g_value_dup_string(value);
+            nvinfer_cfg_parse_class_ids(&self->cfg, self->operate_on_class_ids);
+            break;
+        case PROP_FILTER_OUT_CLASS_IDS:
+            g_free(self->filter_out_class_ids);
+            self->filter_out_class_ids = g_value_dup_string(value);
+            break;
+        case PROP_MODEL_ENGINEFILE: {
+            const gchar *p = g_value_get_string(value);
+            g_free(self->model_engine);
+            self->model_engine = g_strdup(p ? p : "");
+            if (self->model_engine && self->model_engine[0] && !self->cfg.onnx_file[0]) {
+                size_t n = strlen(self->model_engine);
+                if ((n > 5 && strcmp(self->model_engine + n - 5, ".onnx") == 0) ||
+                    (n > 4 && strcmp(self->model_engine + n - 4, ".mxr") == 0))
+                    g_strlcpy(self->cfg.onnx_file, self->model_engine, sizeof self->cfg.onnx_file);
+            }
+            break;
         }
-        break;
-    }
-    case PROP_BATCH_SIZE:
-        self->cfg.batch_size = g_value_get_uint(value);
-        break;
-    case PROP_INTERVAL:
-        self->cfg.interval = g_value_get_uint(value);
-        break;
-    case PROP_GPU_DEVICE_ID:
-        self->cfg.gpu_id = g_value_get_uint(value);
-        break;
-    case PROP_OUTPUT_WRITE_TO_FILE:
-        self->raw_output_file_write = g_value_get_boolean(value);
-        break;
-    case PROP_OUTPUT_CALLBACK:
-        self->raw_cb = g_value_get_pointer(value);
-        break;
-    case PROP_OUTPUT_CALLBACK_USERDATA:
-        self->raw_cb_ud = g_value_get_pointer(value);
-        break;
-    case PROP_OUTPUT_TENSOR_META:
-        self->cfg.output_tensor_meta = g_value_get_boolean(value);
-        break;
-    case PROP_OUTPUT_INSTANCE_MASK:
-        self->cfg.output_instance_mask = g_value_get_boolean(value);
-        break;
-    case PROP_INPUT_TENSOR_META:
-        self->input_tensor_meta = g_value_get_boolean(value);
-        break;
-    case PROP_CLIP_OBJECT_OUTSIDE_ROI:
-        self->clip_outside_roi = g_value_get_boolean(value);
-        break;
-    case PROP_CROP_OBJECTS_TO_ROI_BOUNDARY:
-        self->crop_to_roi = g_value_get_boolean(value);
-        break;
-    case PROP_STRONGLY_TYPED:
-        self->strongly_typed = g_value_get_boolean(value);
-        break;
-    case PROP_DYNAMIC_PROPERTIES:
-        g_free(self->dynamic_properties);
-        self->dynamic_properties = g_value_dup_string(value);
-        break;
-    default:
-        G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
-        break;
+        case PROP_BATCH_SIZE:
+            self->cfg.batch_size = g_value_get_uint(value);
+            break;
+        case PROP_INTERVAL:
+            self->cfg.interval = g_value_get_uint(value);
+            break;
+        case PROP_GPU_DEVICE_ID:
+            self->cfg.gpu_id = g_value_get_uint(value);
+            break;
+        case PROP_OUTPUT_WRITE_TO_FILE:
+            self->raw_output_file_write = g_value_get_boolean(value);
+            break;
+        case PROP_OUTPUT_CALLBACK:
+            self->raw_cb = g_value_get_pointer(value);
+            break;
+        case PROP_OUTPUT_CALLBACK_USERDATA:
+            self->raw_cb_ud = g_value_get_pointer(value);
+            break;
+        case PROP_OUTPUT_TENSOR_META:
+            self->cfg.output_tensor_meta = g_value_get_boolean(value);
+            break;
+        case PROP_OUTPUT_INSTANCE_MASK:
+            self->cfg.output_instance_mask = g_value_get_boolean(value);
+            break;
+        case PROP_INPUT_TENSOR_META:
+            self->input_tensor_meta = g_value_get_boolean(value);
+            break;
+        case PROP_CLIP_OBJECT_OUTSIDE_ROI:
+            self->clip_outside_roi = g_value_get_boolean(value);
+            break;
+        case PROP_CROP_OBJECTS_TO_ROI_BOUNDARY:
+            self->crop_to_roi = g_value_get_boolean(value);
+            break;
+        case PROP_STRONGLY_TYPED:
+            self->strongly_typed = g_value_get_boolean(value);
+            break;
+        case PROP_DYNAMIC_PROPERTIES:
+            g_free(self->dynamic_properties);
+            self->dynamic_properties = g_value_dup_string(value);
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
+            break;
     }
 }
 
@@ -233,69 +247,69 @@ static void gst_nvinfer_get_property(GObject *obj, guint prop_id, GValue *value,
 {
     GstNvInfer *self = GST_NVINFER(obj);
     switch (prop_id) {
-    case PROP_UNIQUE_ID:
-        g_value_set_uint(value, self->cfg.unique_id);
-        break;
-    case PROP_PROCESS_MODE:
-        g_value_set_enum(value, (gint)self->cfg.process_mode);
-        break;
-    case PROP_CONFIG_FILE_PATH:
-        g_value_set_string(value, self->config_path ? self->config_path : "");
-        break;
-    case PROP_OPERATE_ON_GIE_ID:
-        g_value_set_int(value, self->operate_on_gie_id);
-        break;
-    case PROP_OPERATE_ON_CLASS_IDS:
-        g_value_set_string(value, self->operate_on_class_ids ? self->operate_on_class_ids : "");
-        break;
-    case PROP_FILTER_OUT_CLASS_IDS:
-        g_value_set_string(value, self->filter_out_class_ids ? self->filter_out_class_ids : "");
-        break;
-    case PROP_MODEL_ENGINEFILE:
-        g_value_set_string(value, self->model_engine ? self->model_engine : "");
-        break;
-    case PROP_BATCH_SIZE:
-        g_value_set_uint(value, self->cfg.batch_size);
-        break;
-    case PROP_INTERVAL:
-        g_value_set_uint(value, self->cfg.interval);
-        break;
-    case PROP_GPU_DEVICE_ID:
-        g_value_set_uint(value, self->cfg.gpu_id);
-        break;
-    case PROP_OUTPUT_WRITE_TO_FILE:
-        g_value_set_boolean(value, self->raw_output_file_write);
-        break;
-    case PROP_OUTPUT_CALLBACK:
-        g_value_set_pointer(value, self->raw_cb);
-        break;
-    case PROP_OUTPUT_CALLBACK_USERDATA:
-        g_value_set_pointer(value, self->raw_cb_ud);
-        break;
-    case PROP_OUTPUT_TENSOR_META:
-        g_value_set_boolean(value, self->cfg.output_tensor_meta);
-        break;
-    case PROP_OUTPUT_INSTANCE_MASK:
-        g_value_set_boolean(value, self->cfg.output_instance_mask);
-        break;
-    case PROP_INPUT_TENSOR_META:
-        g_value_set_boolean(value, self->input_tensor_meta);
-        break;
-    case PROP_CLIP_OBJECT_OUTSIDE_ROI:
-        g_value_set_boolean(value, self->clip_outside_roi);
-        break;
-    case PROP_CROP_OBJECTS_TO_ROI_BOUNDARY:
-        g_value_set_boolean(value, self->crop_to_roi);
-        break;
-    case PROP_STRONGLY_TYPED:
-        g_value_set_boolean(value, self->strongly_typed);
-        break;
-    case PROP_DYNAMIC_PROPERTIES:
-        g_value_set_string(value, self->dynamic_properties ? self->dynamic_properties : "");
-        break;
-    default:
-        G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
-        break;
+        case PROP_UNIQUE_ID:
+            g_value_set_uint(value, self->cfg.unique_id);
+            break;
+        case PROP_PROCESS_MODE:
+            g_value_set_enum(value, (gint)self->cfg.process_mode);
+            break;
+        case PROP_CONFIG_FILE_PATH:
+            g_value_set_string(value, self->config_path ? self->config_path : "");
+            break;
+        case PROP_OPERATE_ON_GIE_ID:
+            g_value_set_int(value, self->operate_on_gie_id);
+            break;
+        case PROP_OPERATE_ON_CLASS_IDS:
+            g_value_set_string(value, self->operate_on_class_ids ? self->operate_on_class_ids : "");
+            break;
+        case PROP_FILTER_OUT_CLASS_IDS:
+            g_value_set_string(value, self->filter_out_class_ids ? self->filter_out_class_ids : "");
+            break;
+        case PROP_MODEL_ENGINEFILE:
+            g_value_set_string(value, self->model_engine ? self->model_engine : "");
+            break;
+        case PROP_BATCH_SIZE:
+            g_value_set_uint(value, self->cfg.batch_size);
+            break;
+        case PROP_INTERVAL:
+            g_value_set_uint(value, self->cfg.interval);
+            break;
+        case PROP_GPU_DEVICE_ID:
+            g_value_set_uint(value, self->cfg.gpu_id);
+            break;
+        case PROP_OUTPUT_WRITE_TO_FILE:
+            g_value_set_boolean(value, self->raw_output_file_write);
+            break;
+        case PROP_OUTPUT_CALLBACK:
+            g_value_set_pointer(value, self->raw_cb);
+            break;
+        case PROP_OUTPUT_CALLBACK_USERDATA:
+            g_value_set_pointer(value, self->raw_cb_ud);
+            break;
+        case PROP_OUTPUT_TENSOR_META:
+            g_value_set_boolean(value, self->cfg.output_tensor_meta);
+            break;
+        case PROP_OUTPUT_INSTANCE_MASK:
+            g_value_set_boolean(value, self->cfg.output_instance_mask);
+            break;
+        case PROP_INPUT_TENSOR_META:
+            g_value_set_boolean(value, self->input_tensor_meta);
+            break;
+        case PROP_CLIP_OBJECT_OUTSIDE_ROI:
+            g_value_set_boolean(value, self->clip_outside_roi);
+            break;
+        case PROP_CROP_OBJECTS_TO_ROI_BOUNDARY:
+            g_value_set_boolean(value, self->crop_to_roi);
+            break;
+        case PROP_STRONGLY_TYPED:
+            g_value_set_boolean(value, self->strongly_typed);
+            break;
+        case PROP_DYNAMIC_PROPERTIES:
+            g_value_set_string(value, self->dynamic_properties ? self->dynamic_properties : "");
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
+            break;
     }
 }
 
@@ -373,23 +387,32 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
         self->skip_left = self->cfg.interval;
     }
 
-    /* Secondary ROI path is Phase 3; accept the property and pass through. */
-    if (self->cfg.process_mode == PROCESS_MODEL_OBJECTS)
-        return GST_FLOW_OK;
-
     if (!nvinfer_engine_ready(self->engine))
         return GST_FLOW_OK;
 
-    if (self->have_vinfo &&
-        gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READ))
+    if (self->have_vinfo && gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READ))
         mapped = TRUE;
     if (!mapped)
         return GST_FLOW_OK;
 
     for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
         NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
-        if (fm)
+        if (!fm)
+            continue;
+        if (self->cfg.process_mode == PROCESS_MODEL_OBJECTS) {
+            for (NvDsMetaList *ol = fm->obj_meta_list; ol; ol = ol->next) {
+                NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+                if (!obj)
+                    continue;
+                if (!nvinfer_cfg_select_object(&self->cfg, obj->unique_component_id, obj->class_id,
+                                               obj->rect_params.width, obj->rect_params.height))
+                    continue;
+                nvinfer_engine_infer_object(self->engine, &vf, fm, batch, obj);
+            }
+        }
+        else {
             nvinfer_engine_infer_frame(self->engine, &vf, fm, batch);
+        }
     }
     gst_video_frame_unmap(&vf);
     return GST_FLOW_OK;
@@ -435,11 +458,11 @@ static void gst_nvinfer_class_init(GstNvInferClass *klass)
         g_param_spec_string("config-file-path", "Config File Path",
                             "Path to the configuration file for this instance of nvinfer", "",
                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
-    g_object_class_install_property(
-        gobject_class, PROP_BATCH_SIZE,
-        g_param_spec_uint("batch-size", "Batch Size", "Maximum batch size for inference", 1,
-                          NVDSINFER_MAX_BATCH_SIZE, DEFAULT_BATCH_SIZE,
-                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(gobject_class, PROP_BATCH_SIZE,
+                                    g_param_spec_uint("batch-size", "Batch Size",
+                                                      "Maximum batch size for inference", 1,
+                                                      NVDSINFER_MAX_BATCH_SIZE, DEFAULT_BATCH_SIZE,
+                                                      G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     g_object_class_install_property(
         gobject_class, PROP_INTERVAL,
         g_param_spec_uint("interval", "Interval",
@@ -535,7 +558,7 @@ static void gst_nvinfer_class_init(GstNvInferClass *klass)
 static void gst_nvinfer_init(GstNvInfer *self)
 {
     gst_base_transform_set_in_place(GST_BASE_TRANSFORM(self), TRUE);
-    gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), TRUE);
+    gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), FALSE);
     nvinfer_cfg_init(&self->cfg);
     self->config_path = g_strdup("");
     self->operate_on_class_ids = g_strdup("");

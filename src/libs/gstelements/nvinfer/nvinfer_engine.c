@@ -24,6 +24,8 @@ struct NvInferEngine {
     int64_t shape[4];
     int32_t shape_len;
     int npar;
+    int n_in; /* 0 unknown; 1 or 2 after first successful run */
+    gchar in_name[64];
     gchar backend[32];
 };
 
@@ -83,7 +85,8 @@ static void sample_rgb(const GstVideoFrame *f, int x, int y, guint8 *r, guint8 *
             *b = px[0];
             *g = px[1];
             *r = px[2];
-        } else {
+        }
+        else {
             *r = px[0];
             *g = px[1];
             *b = px[2];
@@ -93,14 +96,48 @@ static void sample_rgb(const GstVideoFrame *f, int x, int y, guint8 *r, guint8 *
     *r = *g = *b = 0;
 }
 
-static float *preproc(const NvInferEngine *e, const GstVideoFrame *f, int *out_c, int *out_h,
-                      int *out_w)
+static float *preproc_roi(const NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
+                          int roi_w, int roi_h, int *out_c, int *out_h, int *out_w)
 {
-    int src_w = (int)GST_VIDEO_FRAME_WIDTH(f);
-    int src_h = (int)GST_VIDEO_FRAME_HEIGHT(f);
-    int C = e->cfg.infer_c > 0 ? e->cfg.infer_c : 3;
-    int H = e->cfg.infer_h > 0 ? e->cfg.infer_h : src_h;
-    int W = e->cfg.infer_w > 0 ? e->cfg.infer_w : src_w;
+    int frame_w = (int)GST_VIDEO_FRAME_WIDTH(f);
+    int frame_h = (int)GST_VIDEO_FRAME_HEIGHT(f);
+    int src_w, src_h;
+    int C, H, W;
+    if (frame_w < 1)
+        frame_w = 1;
+    if (frame_h < 1)
+        frame_h = 1;
+    if (roi_w <= 0 || roi_h <= 0) {
+        roi_x = 0;
+        roi_y = 0;
+        roi_w = frame_w;
+        roi_h = frame_h;
+    }
+    if (roi_x < 0) {
+        roi_w += roi_x;
+        roi_x = 0;
+    }
+    if (roi_y < 0) {
+        roi_h += roi_y;
+        roi_y = 0;
+    }
+    if (roi_x >= frame_w)
+        roi_x = frame_w - 1;
+    if (roi_y >= frame_h)
+        roi_y = frame_h - 1;
+    if (roi_x + roi_w > frame_w)
+        roi_w = frame_w - roi_x;
+    if (roi_y + roi_h > frame_h)
+        roi_h = frame_h - roi_y;
+    if (roi_w < 1)
+        roi_w = 1;
+    if (roi_h < 1)
+        roi_h = 1;
+    src_w = roi_w;
+    src_h = roi_h;
+    C = e->cfg.infer_c > 0 ? e->cfg.infer_c : 3;
+    H = e->cfg.infer_h > 0 ? e->cfg.infer_h : src_h;
+    W = e->cfg.infer_w > 0 ? e->cfg.infer_w : src_w;
     if (C <= 0)
         C = 3;
     if (H <= 0)
@@ -129,7 +166,8 @@ static float *preproc(const NvInferEngine *e, const GstVideoFrame *f, int *out_c
         if (e->cfg.symmetric_padding) {
             pad_x = ((float)W - nw) * 0.5f;
             pad_y = ((float)H - nh) * 0.5f;
-        } else {
+        }
+        else {
             pad_x = 0.f;
             pad_y = 0.f;
         }
@@ -149,29 +187,33 @@ static float *preproc(const NvInferEngine *e, const GstVideoFrame *f, int *out_c
                 }
                 sx = (int)fx;
                 sy = (int)fy;
-            } else {
+            }
+            else {
                 sx = src_w > 0 ? x * src_w / W : 0;
                 sy = src_h > 0 ? y * src_h / H : 0;
             }
             guint8 r, g, b;
-            sample_rgb(f, sx, sy, &r, &g, &b);
+            sample_rgb(f, roi_x + sx, roi_y + sy, &r, &g, &b);
             float ch[3];
             if (bgr) {
                 ch[0] = (float)b;
                 ch[1] = (float)g;
                 ch[2] = (float)r;
-            } else {
+            }
+            else {
                 ch[0] = (float)r;
                 ch[1] = (float)g;
                 ch[2] = (float)b;
             }
             if (C == 1) {
                 dst[y * W + x] = ((ch[0] + ch[1] + ch[2]) / 3.f) * scale - off[0];
-            } else if (e->cfg.network_input_order == 1) {
+            }
+            else if (e->cfg.network_input_order == 1) {
                 /* NHWC */
                 for (int c = 0; c < C && c < 3; c++)
                     dst[(y * W + x) * C + c] = ch[c] * scale - off[c];
-            } else {
+            }
+            else {
                 for (int c = 0; c < C && c < 3; c++)
                     dst[(c * H + y) * W + x] = ch[c] * scale - off[c];
             }
@@ -181,6 +223,13 @@ static float *preproc(const NvInferEngine *e, const GstVideoFrame *f, int *out_c
     *out_h = H;
     *out_w = W;
     return dst;
+}
+
+static float *preproc(const NvInferEngine *e, const GstVideoFrame *f, int *out_c, int *out_h,
+                      int *out_w)
+{
+    return preproc_roi(e, f, 0, 0, (int)GST_VIDEO_FRAME_WIDTH(f), (int)GST_VIDEO_FRAME_HEIGHT(f),
+                       out_c, out_h, out_w);
 }
 
 typedef struct Det {
@@ -226,7 +275,8 @@ static void attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBatchMeta *ba
     if ((guint)d->cls < e->cfg.n_labels && e->cfg.labels[d->cls]) {
         g_strlcpy(obj->obj_label, e->cfg.labels[d->cls], MAX_LABEL_SIZE);
         obj->text_params.display_text = g_strdup(e->cfg.labels[d->cls]);
-    } else {
+    }
+    else {
         gchar buf[32];
         g_snprintf(buf, sizeof buf, "%d", d->cls);
         g_strlcpy(obj->obj_label, buf, MAX_LABEL_SIZE);
@@ -257,23 +307,27 @@ static void parse_yolo(NvInferEngine *e, const float *out, const int64_t *osh, i
         layout_cn = 1;
         C = (int)d1;
         N = (int)d2;
-    } else if (d2 == 4 + nc || d2 == 5 + nc) {
+    }
+    else if (d2 == 4 + nc || d2 == 5 + nc) {
         C = (int)d2;
         N = (int)d1;
-    } else if (d1 > 4 && d2 > 4 && d1 < d2) {
+    }
+    else if (d1 > 4 && d2 > 4 && d1 < d2) {
         layout_cn = 1;
         C = (int)d1;
         N = (int)d2;
         nc = C - 4;
         if (nc < 1)
             return;
-    } else if (d2 > 4) {
+    }
+    else if (d2 > 4) {
         C = (int)d2;
         N = (int)d1;
         nc = C - 4;
         if (nc < 1)
             return;
-    } else {
+    }
+    else {
         return;
     }
     int has_obj = (C == 5 + nc);
@@ -291,7 +345,8 @@ static void parse_yolo(NvInferEngine *e, const float *out, const int64_t *osh, i
             bh = out[(box0 + 3) * N + i];
             if (has_obj)
                 obj = out[(box0 + 4) * N + i];
-        } else {
+        }
+        else {
             const float *row = out + i * C;
             cx = row[0];
             cy = row[1];
@@ -374,6 +429,104 @@ static void parse_classifier(NvInferEngine *e, const float *out, size_t n, NvDsF
     attach_det(e, frame, batch, &d);
 }
 
+static void attach_classifier_to_obj(NvInferEngine *e, NvDsObjectMeta *obj, NvDsBatchMeta *batch,
+                                     const float *out, size_t n)
+{
+    int best = 0;
+    float bests = -1e30f;
+    NvDsClassifierMeta *cm;
+    NvDsLabelInfo *li;
+    if (!e || !obj || !batch || !out || n == 0)
+        return;
+    for (size_t i = 0; i < n; i++) {
+        if (out[i] > bests) {
+            bests = out[i];
+            best = (int)i;
+        }
+    }
+    if (e->cfg.classifier_threshold > 0.f && bests < e->cfg.classifier_threshold)
+        return;
+    cm = nvds_acquire_classifier_meta_from_pool(batch);
+    if (!cm)
+        return;
+    cm->unique_component_id = (gint)e->cfg.unique_id;
+    li = nvds_acquire_label_info_meta_from_pool(batch);
+    if (!li)
+        return;
+    li->num_classes = (guint)n;
+    li->result_class_id = (guint)best;
+    li->result_prob = bests;
+    li->label_id = 0;
+    if ((guint)best < e->cfg.n_labels && e->cfg.labels[best])
+        g_strlcpy(li->result_label, e->cfg.labels[best], MAX_LABEL_SIZE);
+    else
+        g_snprintf(li->result_label, MAX_LABEL_SIZE, "%d", best);
+    nvds_add_label_info_meta_to_classifier(cm, li);
+    nvds_add_classifier_meta_to_object(obj, cm);
+}
+
+static gboolean run_preprocessed(NvInferEngine *e, float *inbuf, int C, int H, int W,
+                                 ProviderTensor **outs, int32_t *n_out)
+{
+    ProviderTensor ins[2];
+    int64_t sh[4];
+    static const char *names[] = {"images", "data", "input", "input.1", "A", NULL};
+
+    if (e->cfg.network_input_order == 1) {
+        sh[0] = 1;
+        sh[1] = H;
+        sh[2] = W;
+        sh[3] = C;
+    }
+    else {
+        sh[0] = 1;
+        sh[1] = C;
+        sh[2] = H;
+        sh[3] = W;
+    }
+    memset(ins, 0, sizeof ins);
+    ins[0].ptr = inbuf;
+    ins[0].shape = sh;
+    ins[0].shape_len = 4;
+    ins[0].device = 0;
+    ins[1] = ins[0];
+    *outs = NULL;
+    *n_out = 0;
+
+    if (e->n_in == 2) {
+        ins[0].name = e->in_name[0] ? e->in_name : "A";
+        ins[1].name = "B";
+        if (provider_run(e->ctx, e->prog, ins, 2, outs, n_out) == NV_PROV_OK)
+            return TRUE;
+        GST_WARNING("nvinfer: provider_run failed: %s", provider_error_string(e->ctx));
+        return FALSE;
+    }
+    if (e->n_in == 1 && e->in_name[0]) {
+        ins[0].name = e->in_name;
+        if (provider_run(e->ctx, e->prog, ins, 1, outs, n_out) == NV_PROV_OK)
+            return TRUE;
+        GST_WARNING("nvinfer: provider_run failed: %s", provider_error_string(e->ctx));
+        return FALSE;
+    }
+    for (int i = 0; names[i]; i++) {
+        ins[0].name = names[i];
+        if (provider_run(e->ctx, e->prog, ins, 1, outs, n_out) == NV_PROV_OK) {
+            g_strlcpy(e->in_name, names[i], sizeof e->in_name);
+            e->n_in = 1;
+            return TRUE;
+        }
+    }
+    ins[0].name = "A";
+    ins[1].name = "B";
+    if (provider_run(e->ctx, e->prog, ins, 2, outs, n_out) == NV_PROV_OK) {
+        g_strlcpy(e->in_name, "A", sizeof e->in_name);
+        e->n_in = 2;
+        return TRUE;
+    }
+    GST_WARNING("nvinfer: provider_run failed: %s", provider_error_string(e->ctx));
+    return FALSE;
+}
+
 static int try_ort_migraphx(const char *onnx)
 {
     /* Fallback only: dlopen ORT, require MIGraphX EP symbol. No link. */
@@ -416,7 +569,7 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     memset(&pc, 0, sizeof pc);
     pc.model_path = e->cfg.onnx_file;
     pc.cache_dir = getenv("MAINSTREAM_MXR_CACHE");
-    pc.precision = e->cfg.network_mode == 2 ? NV_PROV_FP16
+    pc.precision = e->cfg.network_mode == 2   ? NV_PROV_FP16
                    : e->cfg.network_mode == 1 ? NV_PROV_INT8
                                               : NV_PROV_FP32;
     pc.batch_mode = 0;
@@ -436,7 +589,8 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
         e->shape[2] = W;
         e->shape[3] = C;
         e->shape_len = 4;
-    } else {
+    }
+    else {
         e->shape[0] = B;
         e->shape[1] = C;
         e->shape[2] = H;
@@ -491,8 +645,6 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
 {
     int C = 0, H = 0, W = 0;
     float *inbuf;
-    ProviderTensor ins[2];
-    int64_t sh[4];
     ProviderTensor *outs = NULL;
     int32_t n_out = 0;
     int fw, fh;
@@ -504,34 +656,9 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
         return FALSE;
     fw = (int)GST_VIDEO_FRAME_WIDTH(vf);
     fh = (int)GST_VIDEO_FRAME_HEIGHT(vf);
-    if (e->cfg.network_input_order == 1) {
-        sh[0] = 1;
-        sh[1] = H;
-        sh[2] = W;
-        sh[3] = C;
-    } else {
-        sh[0] = 1;
-        sh[1] = C;
-        sh[2] = H;
-        sh[3] = W;
-    }
-    memset(ins, 0, sizeof ins);
-    ins[0].name = "images";
-    ins[0].ptr = inbuf;
-    ins[0].shape = sh;
-    ins[0].shape_len = 4;
-    ins[0].device = 0;
-    ins[1] = ins[0];
-    ins[1].name = "B";
-
-    if (provider_run(e->ctx, e->prog, ins, 1, &outs, &n_out) != NV_PROV_OK) {
-        /* tiny_add and similar 2-input graphs */
-        ins[0].name = "A";
-        if (provider_run(e->ctx, e->prog, ins, 2, &outs, &n_out) != NV_PROV_OK) {
-            GST_WARNING("nvinfer: provider_run failed: %s", provider_error_string(e->ctx));
-            g_free(inbuf);
-            return FALSE;
-        }
+    if (!run_preprocessed(e, inbuf, C, H, W, &outs, &n_out)) {
+        g_free(inbuf);
+        return FALSE;
     }
     if (outs && n_out > 0 && outs[0].ptr) {
         size_t nelem = 1;
@@ -546,5 +673,57 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
     }
     provider_outputs_release(e->ctx, outs);
     g_free(inbuf);
+    return TRUE;
+}
+
+gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
+                                     NvDsBatchMeta *batch, NvDsObjectMeta *obj)
+{
+    int C = 0, H = 0, W = 0;
+    int rx, ry, rw, rh;
+    float *inbuf;
+    ProviderTensor *outs = NULL;
+    int32_t n_out = 0;
+
+    if (!nvinfer_engine_ready(e) || !vf || !frame || !batch || !obj)
+        return FALSE;
+    (void)frame;
+    rx = (int)obj->rect_params.left;
+    ry = (int)obj->rect_params.top;
+    rw = (int)obj->rect_params.width;
+    rh = (int)obj->rect_params.height;
+    inbuf = preproc_roi(e, vf, rx, ry, rw, rh, &C, &H, &W);
+    if (!inbuf)
+        return FALSE;
+    if (!run_preprocessed(e, inbuf, C, H, W, &outs, &n_out)) {
+        g_free(inbuf);
+        return FALSE;
+    }
+    if (outs && n_out > 0 && outs[0].ptr) {
+        size_t nelem = 1;
+        for (int i = 0; i < outs[0].shape_len; i++)
+            nelem *= outs[0].shape[i] > 0 ? (size_t)outs[0].shape[i] : 1;
+        attach_classifier_to_obj(e, obj, batch, (const float *)outs[0].ptr, nelem);
+    }
+    provider_outputs_release(e->ctx, outs);
+    g_free(inbuf);
+    return TRUE;
+}
+
+gboolean nvinfer_engine_infer_objects(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
+                                      NvDsBatchMeta *batch)
+{
+    if (!nvinfer_engine_ready(e) || !vf || !frame || !batch)
+        return FALSE;
+    for (NvDsMetaList *ol = frame->obj_meta_list; ol; ol = ol->next) {
+        NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+        if (!obj)
+            continue;
+        if (!nvinfer_cfg_select_object(&e->cfg, obj->unique_component_id, obj->class_id,
+                                       obj->rect_params.width, obj->rect_params.height))
+            continue;
+        if (!nvinfer_engine_infer_object(e, vf, frame, batch, obj))
+            return FALSE;
+    }
     return TRUE;
 }
