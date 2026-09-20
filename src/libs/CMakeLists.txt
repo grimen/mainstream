@@ -25,4 +25,6 @@ add_subdirectory(gstelements/eglsink)
 add_subdirectory(yml_parser)
 add_subdirectory(analytics)
 add_subdirectory(gstelements/analytics)
+add_subdirectory(nvmsgconv)
+add_subdirectory(gstelements/msgconv)
 
