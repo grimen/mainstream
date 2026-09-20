@@ -1,5 +1,10 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — fold TensorRT `.engine` into nvinfer
+
+- Dropped the last near-impossible leaf. `.engine` / CUDA IPlugin is NVIDIA packaging of GPU infer; ONNX+MIGraphX is the same `nvinfer` job (section 3).
+- §13 is empty. Scoreboard `planned · near-impossible` = 0.
+
 ## 2026-09-21 — `near-impossible` = no GPU ~1:1
 
 - Retagged the first-pass “9 near-impossible” rows. A HIP/VA/VCN/MIGraphX stand-in is not near-impossible.

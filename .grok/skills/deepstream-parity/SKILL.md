@@ -28,7 +28,7 @@ Every leaf row uses two axes plus a feasibility flag:
 
 Compact cell: `progress · partial`. If infeasible: `planned · near-impossible` and the Notes column **must** say why.
 
-**`near-impossible` = no GPU-accelerated ~1:1 implementation** (no HIP / VA VPP / VCN / MIGraphX path that does the same work on the GPU). A GPU stand-in is `planned`/`progress`/`done`. Jetson-only or non-GPU platform stacks are `out-v1`, not near-impossible. Never write “use X instead” on a near-impossible row — that means the row is the wrong bucket.
+**`near-impossible` = no GPU-accelerated ~1:1 implementation** (no HIP / VA VPP / VCN / MIGraphX path that does the same work on the GPU). A GPU stand-in is `planned`/`progress`/`done` **on the existing feature row**, not a second row. NVIDIA packaging of the same job (TensorRT `.engine` vs ONNX, NVDEC vs VA) is a note, not a new leaf. Jetson-only or non-GPU platform stacks are `out-v1`. Never write “use X instead” on a near-impossible row — that means the row is the wrong bucket. §13 may be empty.
 
 - `done · partial` is allowed (shipped a subset and stopped).
 - OUT-v1 is a product-scope choice (tiler, DS3D, audio, Argus, NVMM, DLA-as-a-chip).
@@ -102,7 +102,7 @@ Keep `docs/PARITY.md` headings:
 10. REST / IoT / observability
 11. Python / Service Maker
 12. OUT-v1
-13. NVIDIA-only / near-impossible index
+13. Near-impossible (may be empty)
 
 ## Stop
 

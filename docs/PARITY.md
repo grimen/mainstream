@@ -39,9 +39,9 @@ Counted from leaf rows below (excluding the section-13 index duplicates).
 | `done · partial` | 37 |
 | `progress · *` | 15 |
 | `planned · none` (in-scope) | 48 |
-| `planned · near-impossible` | 1 |
+| `planned · near-impossible` | 0 |
 | `out-v1` | 28 |
-| **Leaf rows (sections 1–12)** | **141** |
+| **Leaf rows (sections 1–12)** | **140** |
 
 Next in-scope holes (already filed): [#154](https://github.com/grimen/mainstream/issues/154) device-resident HIP · [#155](https://github.com/grimen/mainstream/issues/155) MIGraphX device tensors · [#156](https://github.com/grimen/mainstream/issues/156) VA/DMABUF gst path · [#157](https://github.com/grimen/mainstream/issues/157) VA decode/encode · [#158](https://github.com/grimen/mainstream/issues/158) kafka/redis live roundtrip.
 
@@ -59,7 +59,7 @@ PARITY
 ├── 10. REST / IoT / observability
 ├── 11. Python / Service Maker
 ├── 12. OUT-v1
-└── 13. NVIDIA-only / near-impossible index
+└── 13. Near-impossible (none under the GPU ~1:1 bar)
 ```
 
 ---
@@ -110,13 +110,13 @@ Contract: frozen `includes/nvbufsurface.h`, `includes/nvbufsurftransform.h`. Sea
 
 ## 3. Inference
 
-NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. We slot MIGraphX behind the same element names.
+NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 is the same element (`nvinfer`) on MIGraphX. `.engine` files are TensorRT's serialization of that job, not a separate feature.
 
 | Feature | DS | Status | Evidence | Notes |
 |---|---|---|---|---|
 | `nvinfer` factory + INI/YAML config | 9.1 | `progress · partial` | `src/libs/gstelements/nvinfer/` #72 #87 | Fork parser reused; 142 config fixtures. |
 | Dummy engine (no model) | 9.1 | `done · full` | `tests/apps/nvinfer_e2e` | PLAYING→EOS. |
-| ONNX via MIGraphX (host tensors) | 9.1 | `progress · partial` | `src/libs/infer/providers/migraphx/` #46 #152 | `libmigraphx_c`. Float buffer copied back after HIP preproc. [#155](https://github.com/grimen/mainstream/issues/155) |
+| ONNX via MIGraphX (host tensors) | 9.1 | `progress · partial` | `src/libs/infer/providers/migraphx/` #46 #152 | GPU ~1:1 of `nvinfer`+TensorRT. We load ONNX, not `.engine`. `libmigraphx_c`. Host floats after HIP preproc. [#155](https://github.com/grimen/mainstream/issues/155) |
 | ONNX via MIGraphX (device tensors) | 9.1 | `planned · none` | #155 | |
 | NV12 HIP letterbox/scale preproc | 9.1 | `done · partial` | `nvinfer_preproc_hip.cu` #151 | CPU `sample_rgb` fallback. |
 | Secondary GIE (`process-mode=2`) | 9.1 | `progress · partial` | #112 | Crops `NvDsObjectMeta` rects. |
@@ -126,8 +126,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. We slot MIGraphX beh
 | cluster-mode 2 NMS | 9.1 | `done · full` | `nvinfer_cluster.c` | |
 | cluster-mode 3 ClusterHybrid+NMS | 9.1 | `done · partial` | #124 | |
 | cluster-mode 4 none | 9.1 | `done · full` | `nvinfer_cluster.c` | |
-| Custom bbox parsers (YOLO etc.) | 9.1 | `planned · none` | BOUNDARY GREEN | Open in NVIDIA tree; not wired as first-class here. YOLO test1 uses built-in parse. |
-| TensorRT `.engine` / `IPlugin` CUDA ABI | 9.1 | `planned · near-impossible` | SPEC §4 | Cannot execute serialized TRT engines or CUDA IPlugin v2 on HIP. Same nets via ONNX+MIGraphX are the rows above — that is a different artifact. |
+| Custom bbox parsers (YOLO etc.) | 9.1 | `planned · none` | BOUNDARY GREEN | Open in NVIDIA tree; not wired as first-class here. YOLO test1 uses built-in parse. Custom TRT IPlugin layers are the same class: HIP/MIGraphX ops for that model, not a separate SDK feature. |
 | DLA | 9.1 | `out-v1` | DS 9.1 notes | Jetson/NVIDIA NPU. GPU infer is `nvinfer`/MIGraphX, not a DLA device. |
 | INT8 auto-calibration | 9.1 | `planned · none` | SPEC §4 | MIGraphX quantization is manual; TRT calibrator not portable. |
 | `nvinferserver` (Triton) | 9.1 | `planned · none` | ELEMENTS.md | Optional later; Triton+TRT GPU backends are NVIDIA-shaped. |
@@ -301,11 +300,7 @@ Product-scope exclusions from `docs/audit/BOUNDARY.md` and CLOSED-SET. Not GPU-i
 
 ## 13. Near-impossible (no GPU ~1:1)
 
-Only features for which **no GPU-accelerated ~1:1 implementation exists**. If HIP, VA VPP, VCN, or MIGraphX can do the same work, the row lives in sections 1–12 as planned/progress/done — not here.
-
-| Feature | Why there is no GPU ~1:1 |
-|---|---|
-| TensorRT serialized `.engine` + CUDA `IPlugin` v2 ABI | Those binaries and the CUDA plugin ABI cannot run on HIP. Same networks via ONNX+MIGraphX are a different artifact (section 3). Closed IPlugin objects without source cannot be HIP-translated. |
+Empty. NVIDIA file formats and closed blobs of a feature that already has a GPU ~1:1 (ONNX+MIGraphX for infer, VCN for decode, HIP for trackers) are notes on that feature, not their own row.
 
 ---
 
