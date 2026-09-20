@@ -2,8 +2,10 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * nvinfer clustering. Contract: includes/nvdsinfer_dbscan.h + DS cluster-mode
- * table (0/2 NMS, 1 DBSCAN mean, 3 hybrid then NMS, 4 none). Written before
- * nvinfer_cluster.c.
+ * table (0 groupRectangles, 1 DBSCAN mean, 2 NMS, 3 hybrid then NMS, 4 none)
+ * + OpenCV groupRectangles / Gst-nvinfer class-attrs (group-threshold=0
+ * disables; size > groupThreshold survives; SimilarRects via eps). Written
+ * from those docs + nvinfer-config-keys.txt, not from nvinfer_cluster.c.
  */
 #include <stdio.h>
 #include <string.h>
@@ -50,16 +52,18 @@ int main(void)
     FILE *f = fopen(path, "w");
     CHECK(f != NULL, "ini");
     fputs("[property]\ncluster-mode=1\n[class-attrs-all]\neps=0.4\ndbscan-min-score=0.25\n"
-          "nms-iou-threshold=0.5\ntopk=20\n",
+          "nms-iou-threshold=0.5\ntopk=20\ngroup-threshold=1\n",
           f);
     fclose(f);
 
     NvInferCfg cfg;
     nvinfer_cfg_init(&cfg);
+    CHECK(cfg.group_threshold == 0, "group-threshold default 0");
     CHECK(nvinfer_cfg_parse_ini(&cfg, path, NULL), "parse");
     CHECK(cfg.cluster_mode == 1, "cluster-mode=1");
     CHECK(cfg.eps > 0.39f && cfg.eps < 0.41f, "eps");
     CHECK(cfg.dbscan_min_score > 0.24f && cfg.dbscan_min_score < 0.26f, "dbscan-min-score");
+    CHECK(cfg.group_threshold == 1, "group-threshold=1");
 
     NvDsInferObjectDetectionInfo o[4];
     two_overlap(&o[0], &o[1]);
@@ -88,6 +92,50 @@ int main(void)
     two_overlap(&o[0], &o[1]);
     cfg.cluster_mode = 3;
     CHECK(nvinfer_cluster_objects(&cfg, o, 2) == 1, "mode 3 hybrid+NMS");
+
+    /* cluster-mode=0: OpenCV groupRectangles. groupThreshold is min extra
+     * neighbors (group of size > T survives). DS: group-threshold=0 disables.
+     * Mean box, not NMS winner. */
+    two_overlap(&o[0], &o[1]);
+    cfg.cluster_mode = 0;
+    cfg.group_threshold = 1;
+    cfg.eps = 0.2f;
+    CHECK(nvinfer_cluster_objects(&cfg, o, 2) == 1, "mode 0 merges overlap");
+    CHECK(o[0].left > 0.4f && o[0].left < 0.6f, "mode 0 mean left (not NMS 0)");
+    CHECK(o[0].top > 0.4f && o[0].top < 0.6f, "mode 0 mean top (not NMS 0)");
+    CHECK(o[0].width > 9.5f && o[0].width < 10.5f, "mode 0 mean width");
+    CHECK(o[0].classId == 0, "mode 0 keeps classId");
+
+    o[0] = box(0, 0.f, 0.f, 10.f, 10.f, 0.9f);
+    o[1] = box(0, 1.f, 1.f, 10.f, 10.f, 0.8f);
+    o[2] = box(1, 0.f, 0.f, 10.f, 10.f, 0.7f);
+    o[3] = box(1, 1.f, 1.f, 10.f, 10.f, 0.6f);
+    CHECK(nvinfer_cluster_objects(&cfg, o, 4) == 2, "mode 0 different classId never merge");
+    {
+        int saw0 = 0, saw1 = 0, k;
+        for (k = 0; k < 2; k++) {
+            if (o[k].classId == 0)
+                saw0 = 1;
+            if (o[k].classId == 1)
+                saw1 = 1;
+        }
+        CHECK(saw0 && saw1, "mode 0 both classes survive");
+    }
+
+    two_overlap(&o[0], &o[1]);
+    cfg.group_threshold = 0;
+    CHECK(nvinfer_cluster_objects(&cfg, o, 2) == 2, "mode 0 group-threshold=0 disables");
+
+    o[0] = box(0, 0.f, 0.f, 10.f, 10.f, 0.9f);
+    o[1] = box(0, 50.f, 50.f, 10.f, 10.f, 0.8f);
+    cfg.group_threshold = 1;
+    CHECK(nvinfer_cluster_objects(&cfg, o, 2) == 0, "mode 0 drops singleton groups");
+
+    two_overlap(&o[0], &o[1]);
+    cfg.cluster_mode = 2;
+    CHECK(nvinfer_cluster_objects(&cfg, o, 2) == 1, "mode 2 still NMS");
+    CHECK(o[0].left < 0.01f && o[0].top < 0.01f, "mode 2 keeps winner coords");
+    CHECK(o[0].detectionConfidence > 0.85f, "mode 2 keeps higher conf");
 
     nvinfer_cfg_clear(&cfg);
     if (g_fail) {

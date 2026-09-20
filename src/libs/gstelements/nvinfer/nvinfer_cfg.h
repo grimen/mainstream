@@ -23,8 +23,9 @@ typedef struct NvInferCfg {
     guint network_mode; /* 0 FP32, 1 INT8, 2 FP16 */
     guint network_type; /* 0 Detector … 100 Other */
     guint num_classes;
-    guint cluster_mode;     /* 0/2 NMS, 1 DBSCAN, 3 hybrid, 4 none */
-    gfloat eps;             /* DBSCAN neighborhood (1-IoU) */
+    guint cluster_mode;     /* 0 groupRect, 1 DBSCAN, 2 NMS, 3 hybrid, 4 none */
+    gint group_threshold;   /* OpenCV groupRect; 0 disables (DS) */
+    gfloat eps;             /* DBSCAN neighborhood (1-IoU) / groupRect SimilarRects */
     gfloat dbscan_min_score;
     guint process_mode;     /* 1 primary, 2 secondary */
     gint operate_on_gie_id; /* -1 = all GIEs */

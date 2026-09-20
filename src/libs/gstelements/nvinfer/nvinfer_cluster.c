@@ -2,13 +2,14 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * nvinfer cluster-mode dispatch. DBSCAN via libnvds_inferutils
- * (includes/nvdsinfer_dbscan.h). cluster-mode=0 has no OpenCV groupRectangles
- * here; it uses NMS like mode 2.
+ * (includes/nvdsinfer_dbscan.h). cluster-mode=0 is GREEN groupRectangles
+ * (OpenCV SimilarRects + partition; no OpenCV link).
  */
 #include "nvinfer_cluster.h"
 
 #include "nvdsinfer_dbscan.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -34,6 +35,167 @@ static int conf_cmp(const void *x, const void *y)
     float d = ((const NvDsInferObjectDetectionInfo *)y)->detectionConfidence -
               ((const NvDsInferObjectDetectionInfo *)x)->detectionConfidence;
     return d < 0 ? -1 : d > 0 ? 1 : 0;
+}
+
+static int uf_find(int *p, int x)
+{
+    while (p[x] != x) {
+        p[x] = p[p[x]];
+        x = p[x];
+    }
+    return x;
+}
+
+static void uf_union(int *p, int *rank, int a, int b)
+{
+    a = uf_find(p, a);
+    b = uf_find(p, b);
+    if (a == b)
+        return;
+    if (rank[a] < rank[b])
+        p[a] = b;
+    else if (rank[a] > rank[b])
+        p[b] = a;
+    else {
+        p[b] = a;
+        rank[a]++;
+    }
+}
+
+/* OpenCV SimilarRects: relative side difference vs eps. */
+static int similar_rects(const NvDsInferObjectDetectionInfo *a, const NvDsInferObjectDetectionInfo *b,
+                         float eps)
+{
+    float minw = a->width < b->width ? a->width : b->width;
+    float minh = a->height < b->height ? a->height : b->height;
+    float delta = eps * (minw + minh) * 0.5f;
+    float ar = a->left + a->width;
+    float br = b->left + b->width;
+    float ab = a->top + a->height;
+    float bb = b->top + b->height;
+    return fabsf(a->left - b->left) <= delta && fabsf(a->top - b->top) <= delta &&
+           fabsf(ar - br) <= delta && fabsf(ab - bb) <= delta;
+}
+
+/* OpenCV groupRectangles: partition → mean box; keep groups with size > T.
+ * group-threshold <= 0 disables (DS / OpenCV). */
+static int group_rect(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo *objs, int n)
+{
+    int *parent, *rank, *cnt, *cand_n;
+    float *sl, *st, *sw, *sh, *sc;
+    NvDsInferObjectDetectionInfo *cand;
+    int i, j, ngrp, keep, thresh;
+    float eps;
+
+    thresh = cfg->group_threshold;
+    if (thresh <= 0)
+        return n;
+
+    parent = (int *)malloc((size_t)n * sizeof(int));
+    rank = (int *)calloc((size_t)n, sizeof(int));
+    cnt = (int *)calloc((size_t)n, sizeof(int));
+    sl = (float *)calloc((size_t)n, sizeof(float));
+    st = (float *)calloc((size_t)n, sizeof(float));
+    sw = (float *)calloc((size_t)n, sizeof(float));
+    sh = (float *)calloc((size_t)n, sizeof(float));
+    sc = (float *)calloc((size_t)n, sizeof(float));
+    cand = (NvDsInferObjectDetectionInfo *)calloc((size_t)n, sizeof *cand);
+    cand_n = (int *)calloc((size_t)n, sizeof(int));
+    if (!parent || !rank || !cnt || !sl || !st || !sw || !sh || !sc || !cand || !cand_n) {
+        free(parent);
+        free(rank);
+        free(cnt);
+        free(sl);
+        free(st);
+        free(sw);
+        free(sh);
+        free(sc);
+        free(cand);
+        free(cand_n);
+        return n;
+    }
+
+    for (i = 0; i < n; i++)
+        parent[i] = i;
+
+    eps = cfg->eps;
+    for (i = 0; i < n; i++) {
+        for (j = i + 1; j < n; j++) {
+            if (objs[i].classId != objs[j].classId)
+                continue;
+            if (similar_rects(&objs[i], &objs[j], eps))
+                uf_union(parent, rank, i, j);
+        }
+    }
+
+    for (i = 0; i < n; i++) {
+        int r = uf_find(parent, i);
+        sl[r] += objs[i].left;
+        st[r] += objs[i].top;
+        sw[r] += objs[i].width;
+        sh[r] += objs[i].height;
+        sc[r] += objs[i].detectionConfidence;
+        cnt[r]++;
+    }
+
+    ngrp = 0;
+    for (i = 0; i < n; i++) {
+        float s;
+        if (uf_find(parent, i) != i)
+            continue;
+        if (cnt[i] <= thresh)
+            continue;
+        s = 1.f / (float)cnt[i];
+        cand[ngrp] = objs[i];
+        cand[ngrp].left = sl[i] * s;
+        cand[ngrp].top = st[i] * s;
+        cand[ngrp].width = sw[i] * s;
+        cand[ngrp].height = sh[i] * s;
+        cand[ngrp].detectionConfidence = sc[i] * s;
+        cand_n[ngrp] = cnt[i];
+        ngrp++;
+    }
+
+    keep = 0;
+    for (i = 0; i < ngrp; i++) {
+        NvDsInferObjectDetectionInfo r1 = cand[i];
+        int n1 = cand_n[i];
+        int eaten = 0;
+        for (j = 0; j < ngrp; j++) {
+            NvDsInferObjectDetectionInfo r2;
+            int n2, mx;
+            float dx, dy;
+            if (i == j)
+                continue;
+            n2 = cand_n[j];
+            r2 = cand[j];
+            if (r1.classId != r2.classId)
+                continue;
+            dx = r2.width * eps;
+            dy = r2.height * eps;
+            mx = n1 > 3 ? n1 : 3;
+            if (r1.left >= r2.left - dx && r1.top >= r2.top - dy &&
+                r1.left + r1.width <= r2.left + r2.width + dx &&
+                r1.top + r1.height <= r2.top + r2.height + dy && (n2 > mx || n1 < 3)) {
+                eaten = 1;
+                break;
+            }
+        }
+        if (!eaten)
+            objs[keep++] = cand[i];
+    }
+
+    free(parent);
+    free(rank);
+    free(cnt);
+    free(sl);
+    free(st);
+    free(sw);
+    free(sh);
+    free(sc);
+    free(cand);
+    free(cand_n);
+    return keep;
 }
 
 static int nms_keep(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo *objs, int n)
@@ -98,8 +260,14 @@ int nvinfer_cluster_objects(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo 
     if (!cfg || !objs || n <= 0)
         return n < 0 ? 0 : n;
     switch (cfg->cluster_mode) {
+        case 0:
+            out = group_rect(cfg, objs, n);
+            break;
         case 1:
             out = dbscan_run(cfg, objs, n, 0);
+            break;
+        case 2:
+            out = nms_keep(cfg, objs, n);
             break;
         case 3:
             out = dbscan_run(cfg, objs, n, 1);
