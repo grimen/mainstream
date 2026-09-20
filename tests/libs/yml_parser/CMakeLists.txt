@@ -1,0 +1,6 @@
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
+add_executable(test_yml_parser test_yml_parser.c)
+target_link_libraries(test_yml_parser PRIVATE nvds_yml_parser PkgConfig::GST)
+target_compile_options(test_yml_parser PRIVATE -Wall -Wextra -Werror)
+add_test(NAME yml_parser COMMAND test_yml_parser)

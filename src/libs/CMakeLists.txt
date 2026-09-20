@@ -18,4 +18,5 @@ add_subdirectory(gstelements/nvinfer)
 add_subdirectory(inferutils)
 add_subdirectory(gstelements/nvtracker)
 add_subdirectory(gstelements/eglsink)
+add_subdirectory(yml_parser)
 
