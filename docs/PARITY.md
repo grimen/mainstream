@@ -22,7 +22,7 @@ Update with `/deepstream-parity`. Sources: [`docs/parity/SOURCES.md`](parity/SOU
 
 Compact cell: `progress · partial`. Infeasible rows: `planned · near-impossible` and Notes **must** say why.
 
-**`near-impossible` means there is no GPU-accelerated ~1:1 implementation** of that feature (no HIP/VA/MIGraphX path that does the same work on the GPU). A different backend that *is* GPU ~1:1 is `planned`/`progress`/`done`, not near-impossible. NVIDIA-only *platforms* (Jetson Argus, NVMM, DLA as a chip) that are not GPU algorithms go in **OUT-v1**, not here.
+**`near-impossible` means there is no GPU-accelerated ~1:1 implementation** of that feature (no HIP/VA/MIGraphX path that does the same work on the GPU). A different backend that *is* GPU ~1:1 is `planned`/`progress`/`done`, not near-impossible. NVIDIA-only *chips/memory types* (NVMM, DLA as a chip) that are not GPU algorithms go in **OUT-v1**. GStreamer element *names* used by apps (`nvarguscamerasrc`, `nvv4l2decoder`) stay in-scope even when the NVIDIA backend is missing — wrap a portable source/decoder.
 
 - `done · partial` = shipped a subset and stopped or still missing behavior.
 - **OUT-v1** (section 12) is a product-scope choice (tiler, DS3D, audio, Jetson-only stacks).
@@ -38,9 +38,9 @@ Counted from leaf rows below (excluding the section-13 index duplicates).
 | `done · full` | 12 |
 | `done · partial` | 37 |
 | `progress · *` | 15 |
-| `planned · none` (in-scope) | 49 |
+| `planned · none` (in-scope) | 50 |
 | `planned · near-impossible` | 0 |
-| `out-v1` | 28 |
+| `out-v1` | 27 |
 | **Leaf rows (sections 1–12)** | **141** |
 
 Next in-scope holes (already filed): [#154](https://github.com/grimen/mainstream/issues/154) device-resident HIP · [#155](https://github.com/grimen/mainstream/issues/155) MIGraphX device tensors · [#156](https://github.com/grimen/mainstream/issues/156) VA/DMABUF gst path · [#157](https://github.com/grimen/mainstream/issues/157) VA decode/encode · [#158](https://github.com/grimen/mainstream/issues/158) kafka/redis live roundtrip.
@@ -188,7 +188,7 @@ NVIDIA path is NVDEC/NVENC behind `nvv4l2*`. We keep the names; backends are VA 
 | `nvv4l2h264enc` / `h265enc` / `h26xenc` | 9.1 | `progress · partial` | `src/libs/gstelements/v4l2enc/` #48 #53 | vah264enc → x264/x265 → dummy Annex-B. Savant needs `nvv4l2h26xenc`. VCN encode is the GPU ~1:1 of NVENC. |
 | `nvjpegdec` / `nvjpegenc` | 9.1 | `planned · none` | DS plugin doc | Closed NVIDIA JPEG. GPU JPEG is VA `vajpegdec` / host jpeg; not this name yet. |
 | `nvimagedec` / `nvimageenc` | 9.0 | `planned · none` | BOUNDARY GREEN | Open-sourced in DS 9.0; not in our gstelements. |
-| `nvarguscamerasrc` | 9.1 | `out-v1` | DS plugin doc | Jetson CSI / Argus ISP. Not a GPU kernel. |
+| `nvarguscamerasrc` | 9.1 | `planned · none` | frozen `nvds_parse_nvarguscamerasrc` | Same pattern as `nvv4l2decoder`: keep factory name + `sensor-id` / `sensor-mode` / WB/exposure. Backend is `v4l2src` or libcamera (`/dev/videoN`), not libargus. Unmapped ISP props are no-ops. Output into mux as raw/VA, not Jetson NVMM. |
 
 ---
 

@@ -1,5 +1,9 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — `nvarguscamerasrc` is a wrappable source API
+
+- Moved off out-v1. Factory name + yaml `nvds_parse_nvarguscamerasrc` map to `v4l2src`/libcamera like `nvv4l2decoder` maps to VA. libargus/CSI/ISP is the backend we do not clone.
+
 ## 2026-09-21 — IPlugin is a developer interface
 
 - Added section 3 leaf: `NvDsInferPluginFactoryRuntimeGet` / `nvinfer1::IPlugin`. GPU ~1:1 is HIP enqueue + MIGraphX custom ops behind the same `custom-lib-name` load. Not collapsed into ONNX infer or bbox parsers.
