@@ -1,5 +1,9 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — Box flag: cpu / gpu / n
+
+- `cpu` or `gpu` = this PC (CPU + AMD only). `n` = T4 goldens or out-v1 products. Local Kafka/Redis still `cpu`.
+
 ## 2026-09-21 — Effort t-shirt + AMD stand-in on every leaf
 
 - Columns: Status, Effort (S/M/L/XL/—, remaining complexity, no calendar time), AMD (HIP / VA-VCN / MIGraphX / GStreamer / OSS).
