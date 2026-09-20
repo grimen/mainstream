@@ -1,0 +1,221 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+#
+# Source of truth for cpu-ci and local host packages (no ROCm / no NVIDIA).
+# cpu-ci.yml must call this script — do not duplicate the package list there.
+#
+# Usage:
+#   sudo scripts/install-cpu-deps.sh          # install (apt or pacman)
+#   scripts/install-cpu-deps.sh --print       # print packages for this distro
+#   scripts/install-cpu-deps.sh --check       # fail if build/runtime pieces missing
+#
+# Why these packages exist (edit here when a packet needs a new host dep):
+#   cmake pkg-config python3 binutils
+#       configure, .pc files, pyds tests, linker-oracle (nm)
+#   gcc/g++ / build-essential / base-devel
+#       Tier-1 C/C++ libs
+#   glib2 + GStreamer -dev
+#       every gst element
+#   gstreamer plugins-base/good/bad/ugly + tools
+#       filesrc, videotestsrc, h264parse (gst-plugins-bad),
+#       x264enc (gst-plugins-ugly) for a real Annex-B clip,
+#       gst-launch-1.0
+#   yaml-cpp
+#       NvDsYamlParser (yml-parser packet)
+#   librdkafka / hiredis
+#       nvmsgbroker Kafka + Redis protocol adapters
+#
+# Not installed by this script (optional, large / hardware-specific):
+#   ROCm HIP MIGraphX libva mesa-VCN  — AMD GPU path; install from distro/ROCm
+#   onnxruntime (MIGraphX EP)         — ORT fallback; not required for cpu-ci
+#   gst-libav / gstreamer1.0-libav    — avdec_h264 software decode
+set -eu
+
+usage() {
+    echo "usage: $0 [--print|--check|--help]" >&2
+    exit 2
+}
+
+MODE=install
+case "${1:-}" in
+    "") ;;
+    --print) MODE=print ;;
+    --check) MODE=check ;;
+    -h | --help)
+        sed -n '2,28p' "$0"
+        exit 0
+        ;;
+    *) usage ;;
+esac
+
+id=unknown
+id_like=
+if [ -f /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    id=$ID
+    id_like=${ID_LIKE:-}
+fi
+
+# Debian/Ubuntu names (cpu-ci container: ubuntu:24.04)
+DEB_PKGS="
+build-essential
+cmake
+pkg-config
+libglib2.0-dev
+libgstreamer1.0-dev
+libgstreamer-plugins-base1.0-dev
+gstreamer1.0-plugins-base
+gstreamer1.0-plugins-good
+gstreamer1.0-plugins-bad
+gstreamer1.0-plugins-ugly
+gstreamer1.0-tools
+libyaml-cpp-dev
+librdkafka-dev
+libhiredis-dev
+python3
+binutils
+"
+
+# Arch / Omarchy names
+ARCH_PKGS="
+base-devel
+cmake
+pkgconf
+glib2
+gstreamer
+gst-plugins-base
+gst-plugins-good
+gst-plugins-bad
+gst-plugins-ugly
+yaml-cpp
+librdkafka
+hiredis
+python
+binutils
+"
+
+pkgs_for_distro() {
+    case "$id" in
+        ubuntu | debian | linuxmint | pop) echo "$DEB_PKGS"; return ;;
+        arch | manjaro | endeavouros | omarchy) echo "$ARCH_PKGS"; return ;;
+    esac
+    case " $id_like " in
+        *" debian "* | *" ubuntu "*) echo "$DEB_PKGS"; return ;;
+        *" arch "*) echo "$ARCH_PKGS"; return ;;
+    esac
+    echo "unsupported distro: $id (ID_LIKE=$id_like; expected debian/ubuntu or arch)" >&2
+    exit 1
+}
+
+flatten() {
+    echo "$1" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//'
+}
+
+need_cmd() {
+    command -v "$1" >/dev/null 2>&1 || {
+        echo "missing command: $1" >&2
+        return 1
+    }
+}
+
+do_print() {
+    flatten "$(pkgs_for_distro)"
+    echo
+}
+
+do_install() {
+    pkgs=$(flatten "$(pkgs_for_distro)")
+    case "$id" in
+        ubuntu | debian | linuxmint | pop)
+            export DEBIAN_FRONTEND=noninteractive
+            apt_cmd="apt-get"
+            if [ "$(id -u)" -ne 0 ]; then
+                apt_cmd="sudo apt-get"
+            fi
+            $apt_cmd update -qq
+            # shellcheck disable=SC2086
+            $apt_cmd install -y -qq $pkgs
+            ;;
+        arch | manjaro | endeavouros | omarchy)
+            pac_cmd="pacman"
+            if [ "$(id -u)" -ne 0 ]; then
+                pac_cmd="sudo pacman"
+            fi
+            # shellcheck disable=SC2086
+            $pac_cmd -S --needed --noconfirm $pkgs
+            ;;
+        *)
+            # ID_LIKE-only distros (e.g. some debian derivatives)
+            case " $id_like " in
+                *" debian "* | *" ubuntu "*)
+                    export DEBIAN_FRONTEND=noninteractive
+                    apt_cmd="apt-get"
+                    [ "$(id -u)" -eq 0 ] || apt_cmd="sudo apt-get"
+                    $apt_cmd update -qq
+                    # shellcheck disable=SC2086
+                    $apt_cmd install -y -qq $pkgs
+                    ;;
+                *" arch "*)
+                    pac_cmd="pacman"
+                    [ "$(id -u)" -eq 0 ] || pac_cmd="sudo pacman"
+                    # shellcheck disable=SC2086
+                    $pac_cmd -S --needed --noconfirm $pkgs
+                    ;;
+            esac
+            ;;
+    esac
+}
+
+do_check() {
+    fail=0
+    need_cmd cmake || fail=1
+    need_cmd pkg-config || fail=1
+    need_cmd python3 || fail=1
+    need_cmd nm || fail=1
+    if ! pkg-config --exists gstreamer-1.0; then
+        echo "missing pkg-config: gstreamer-1.0" >&2
+        fail=1
+    fi
+    if ! pkg-config --exists yaml-cpp; then
+        echo "missing pkg-config: yaml-cpp" >&2
+        fail=1
+    fi
+    if ! pkg-config --exists rdkafka; then
+        echo "missing pkg-config: rdkafka (librdkafka-dev / librdkafka)" >&2
+        fail=1
+    fi
+    if ! pkg-config --exists hiredis; then
+        echo "missing pkg-config: hiredis" >&2
+        fail=1
+    fi
+    if ! command -v gst-inspect-1.0 >/dev/null 2>&1; then
+        echo "missing command: gst-inspect-1.0 (gstreamer1.0-tools / gstreamer)" >&2
+        fail=1
+    else
+        if ! gst-inspect-1.0 h264parse >/dev/null 2>&1; then
+            echo "missing GStreamer element: h264parse (gst-plugins-bad)" >&2
+            fail=1
+        fi
+        if ! gst-inspect-1.0 x264enc >/dev/null 2>&1; then
+            echo "missing GStreamer element: x264enc (gst-plugins-ugly)" >&2
+            fail=1
+        fi
+        if ! gst-inspect-1.0 filesrc >/dev/null 2>&1; then
+            echo "missing GStreamer element: filesrc" >&2
+            fail=1
+        fi
+    fi
+    if [ "$fail" -ne 0 ]; then
+        echo "install-cpu-deps --check failed. Run: sudo $0" >&2
+        exit 1
+    fi
+    echo "install-cpu-deps --check: ok"
+}
+
+case "$MODE" in
+    print) do_print ;;
+    check) do_check ;;
+    install) do_install ;;
+esac

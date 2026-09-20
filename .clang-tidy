@@ -1,0 +1,5 @@
+# Additive C/C++ only. Run with compile_commands.json when present.
+Checks: '-*,clang-diagnostic-*,bugprone-use-after-move,bugprone-argument-comment,misc-misplaced-const'
+WarningsAsErrors: ''
+HeaderFilterRegex: 'src/libs/.*|tests/.*'
+FormatStyle: file

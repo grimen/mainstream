@@ -5,6 +5,29 @@
 default:
     @just --list
 
+# Nix CPU shell (GStreamer/yaml-cpp/cmake, rdkafka, hiredis). HIP/ROCm stay on host /opt/rocm.
+dev:
+    nix develop
+
+# System-wide packages (apt/pacman): GStreamer, yaml-cpp, librdkafka, hiredis, …
+deps:
+    sh scripts/install-cpu-deps.sh
+
+deps-check:
+    sh scripts/install-cpu-deps.sh --check
+
+# Optional ORT + MIGraphX EP (Nix ROCm). First `nix build` is hours; not default.
+dev-ort:
+    nix develop .#ort-mgx
+
+# Assert flake CPU deps (+ host hipcc when /dev/kfd exists).
+dev-check:
+    nix develop --command sh scripts/check-devshell.sh
+
+# Pure Nix evaluation of CPU packages (no GPU). Same as `nix flake check`.
+dev-eval:
+    nix flake check
+
 # build all Tier-1 libs + tests (native macOS/Linux, no GPU)
 build:
     cmake -B build -S src -DCMAKE_BUILD_TYPE=Debug
@@ -38,12 +61,12 @@ boundary:
 fmt:
     sh tools/lint.sh fmt
 
-# style check: clang-format --dry-run, ruff, shellcheck
+# style check: clang-format (incl. .cu/.hip), ruff, shellcheck, nixfmt, statix
 lint:
     sh tools/lint.sh lint
 
-# all CI gates locally (what the referee checks)
-gates: test oracle boundary test-bindings
+# all local gates (lint first — cheap). GitHub cpu-ci is not the bar.
+gates: lint test oracle boundary test-bindings
     @echo "=== ALL GATES GREEN ==="
 
 # GST_PLUGIN_PATH for gst-inspect / gst-launch against the local build

@@ -1,8 +1,8 @@
 #!/bin/sh
-# Format / lint additive code only. Never touch NVIDIA trees.
+# Format / lint additive code only. Never touch NVIDIA trees
+# (src/gst-plugins, src/apps, src/utils except nvll_osd_hip is still NVIDIA-derived:
+#  HIP kernels we own live under src/libs).
 # Usage: tools/lint.sh [fmt|lint]
-#   fmt  — rewrite in place (clang-format, ruff format)
-#   lint — check only (clang-format --dry-run, ruff, shellcheck)
 set -e
 ROOT=$(cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -11,33 +11,55 @@ cd "$ROOT"
 SEAM='nvbufsurface_va.h
 provider.h'
 
-C_FILES=$(find src/libs tests docs/taskpackets/spikes \
-    \( -name '*.c' -o -name '*.h' -o -name '*.cpp' -o -name '*.hpp' \) \
-    -print | sort | while IFS= read -r f; do
+list_c() {
+    find src/libs tests docs/taskpackets/spikes \
+        \( -name '*.c' -o -name '*.h' -o -name '*.cpp' -o -name '*.hpp' \
+        -o -name '*.cu' -o -name '*.hip' \) \
+        -print 2>/dev/null | sort | while IFS= read -r f; do
         base=$(basename "$f")
         echo "$SEAM" | grep -qx "$base" && continue
         printf '%s\n' "$f"
-    done)
+    done
+}
 
-PY_FILES="
-tools/check-boundary.py
-tools/check-link-edges.py
-tools/gen-elements.py
-tools/goldens/normalize.py
-tools/goldens/diff.py
-tools/fleet/gen-nvinfer-fixtures.py
-tests/bindings/test_pyds_lite.py
-src/bindings/pyds_lite/__init__.py
-"
+list_py() {
+    printf '%s\n' \
+        tools/check-boundary.py \
+        tools/check-link-edges.py \
+        tools/gen-elements.py \
+        tools/goldens/normalize.py \
+        tools/goldens/diff.py \
+        tools/fleet/gen-nvinfer-fixtures.py \
+        tests/bindings/test_pyds_lite.py \
+        src/bindings/pyds_lite/__init__.py
+}
 
-SH_FILES="tools/linker-oracle.sh tools/fleet/spawn-packet.sh tools/lint.sh scripts/fetch-models.sh"
+# Additive shell only — not NVIDIA scripts/install.sh etc.
+list_sh() {
+    find tools -maxdepth 1 -name '*.sh' -print
+    find tools/fleet tools/goldens -name '*.sh' -print 2>/dev/null || true
+    find scripts -maxdepth 1 \( -name 'fetch-models.sh' -o -name 'install-cpu-deps.sh' \
+        -o -name 'check-devshell.sh' \) -print 2>/dev/null || true
+    find tests -name '*.sh' -print 2>/dev/null || true
+}
+
+list_cmake() {
+    find src/libs tests -name 'CMakeLists.txt' -print 2>/dev/null | sort
+}
 
 need() {
     command -v "$1" >/dev/null 2>&1 || {
-        echo "missing: $1 (brew install $1)" >&2
+        echo "missing: $1 (nix develop, or install $1)" >&2
         exit 2
     }
 }
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+C_FILES=$(list_c)
+PY_FILES=$(list_py)
+SH_FILES=$(list_sh | sort -u)
+CMAKE_FILES=$(list_cmake)
 
 mode=${1:-lint}
 
@@ -45,25 +67,56 @@ case "$mode" in
 fmt)
     need clang-format
     need ruff
-    # shellcheck disable=SC2086
-    echo "$C_FILES" | xargs clang-format -i
+    if [ -n "$C_FILES" ]; then
+        echo "$C_FILES" | xargs -r clang-format -i
+    fi
     # shellcheck disable=SC2086
     ruff format $PY_FILES
+    if have nixfmt && [ -f flake.nix ]; then
+        nixfmt flake.nix
+    fi
+    if have cmake-format && [ -n "$CMAKE_FILES" ]; then
+        echo "$CMAKE_FILES" | xargs -r cmake-format -i
+    fi
     echo "formatted"
     ;;
 lint)
     need clang-format
     need ruff
     need shellcheck
-    # shellcheck disable=SC2086
-    echo "$C_FILES" | xargs clang-format --dry-run -Werror
+    if [ -n "$C_FILES" ]; then
+        echo "$C_FILES" | xargs -r clang-format --dry-run -Werror
+    fi
     # shellcheck disable=SC2086
     ruff format --check $PY_FILES
     # shellcheck disable=SC2086
     ruff check $PY_FILES
-    # shellcheck disable=SC2086
-    # Fail on warning+error; info/style nits are not a gate.
-    shellcheck -S warning $SH_FILES
+    if [ -n "$SH_FILES" ]; then
+        # Fail on warning+error; info/style nits are not a gate.
+        # shellcheck disable=SC2086
+        shellcheck -S warning $SH_FILES
+    fi
+    if have nixfmt && [ -f flake.nix ]; then
+        nixfmt --check flake.nix
+    else
+        echo "SKIP nixfmt (not installed)"
+    fi
+    if have statix && [ -f flake.nix ]; then
+        statix check flake.nix
+    else
+        echo "SKIP statix (not installed)"
+    fi
+    if [ "${CMAKE_FORMAT:-0}" = 1 ] && have cmake-format && [ -n "$CMAKE_FILES" ]; then
+        echo "$CMAKE_FILES" | xargs -r cmake-format --check
+    else
+        echo "SKIP cmake-format (set CMAKE_FORMAT=1 to gate; not default — would churn every packet CMakeLists)"
+    fi
+    if have clang-tidy && [ -f build/compile_commands.json ]; then
+        echo "$C_FILES" | grep -E '\.(c|cpp)$' | xargs -r clang-tidy -p build --quiet || true
+        echo "clang-tidy: ran (non-gating)"
+    else
+        echo "SKIP clang-tidy (need clang-tidy + build/compile_commands.json)"
+    fi
     echo "lint clean"
     ;;
 *)
