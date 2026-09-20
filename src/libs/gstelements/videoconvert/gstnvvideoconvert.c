@@ -292,9 +292,13 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
         gst_video_frame_unmap(&in_f);
         return GST_FLOW_ERROR;
     }
-    gboolean ok = gst_nv_convert_frame_vpp(&in_f, &out_f, &self->src_crop_parsed,
+    gboolean ok = gst_nv_convert_frame_hip(&in_f, &out_f, &self->src_crop_parsed,
                                            &self->dest_crop_parsed, self->interpolation_method,
                                            self->flip_method, self->allow_odd_crop);
+    if (!ok)
+        ok = gst_nv_convert_frame_vpp(&in_f, &out_f, &self->src_crop_parsed,
+                                      &self->dest_crop_parsed, self->interpolation_method,
+                                      self->flip_method, self->allow_odd_crop);
     if (!ok)
         ok = gst_nv_convert_frame(&in_f, &out_f, &self->src_crop_parsed, &self->dest_crop_parsed,
                                   self->interpolation_method, self->flip_method,

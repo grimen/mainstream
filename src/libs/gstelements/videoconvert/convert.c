@@ -258,6 +258,26 @@ static void clamp_crop(GstNvCrop *c, gint img_w, gint img_h, gboolean allow_odd)
     }
 }
 
+#ifndef MAINSTREAM_HAVE_HIP
+gboolean gst_nv_hip_available(void)
+{
+    return FALSE;
+}
+gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
+                                  const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
+                                  gint interpolation, gint flip, gboolean allow_odd)
+{
+    (void)in;
+    (void)out;
+    (void)src_crop;
+    (void)dst_crop;
+    (void)interpolation;
+    (void)flip;
+    (void)allow_odd;
+    return FALSE;
+}
+#endif
+
 #ifndef MAINSTREAM_HAVE_VA
 gboolean gst_nv_vpp_available(void)
 {
