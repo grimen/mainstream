@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Adapted from src/apps/sample_apps/deepstream-test1/dstest1_pgie_config.txt
+# (NVIDIA Apache-2.0) for local yolo11n. onnx-file / labelfile-path are relative
+# to this config's directory. infer-dims=3;640;640 is a DS 9.1 key (not invented).
+# Wrapper copies this file to cwd as dstest1_pgie_config.txt (app hardcodes that
+# name) and places yolo11n.onnx + labels.txt beside it.
+
+[property]
+gpu-id=0
+net-scale-factor=0.00392156862745098
+onnx-file=yolo11n.onnx
+labelfile-path=labels.txt
+batch-size=1
+network-mode=0
+num-detected-classes=80
+interval=0
+gie-unique-id=1
+infer-dims=3;640;640
+cluster-mode=2
+
+[class-attrs-all]
+pre-cluster-threshold=0.2
+topk=20
+nms-iou-threshold=0.5

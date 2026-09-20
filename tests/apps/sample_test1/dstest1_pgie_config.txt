@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Adapted from src/apps/sample_apps/deepstream-test1/dstest1_pgie_config.txt
+# (NVIDIA Apache-2.0). Host dummy: onnx is intentionally missing so nvinfer
+# instantiates and dummy-passthroughs to EOS on cpu-ci. Keys are the DS 9.1
+# nvinfer set only — no invented names. Paths are relative to this file.
+
+[property]
+gpu-id=0
+net-scale-factor=0.00392156862745098
+onnx-file=missing.onnx
+labelfile-path=labels.txt
+batch-size=1
+network-mode=2
+num-detected-classes=4
+interval=0
+gie-unique-id=1
+cluster-mode=2
+
+[class-attrs-all]
+pre-cluster-threshold=0.2
+topk=20
+nms-iou-threshold=0.5
