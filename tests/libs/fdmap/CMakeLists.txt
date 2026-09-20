@@ -1,0 +1,16 @@
+add_executable(test_nvbuf_fdmap test_nvbuf_fdmap.c)
+target_link_libraries(test_nvbuf_fdmap PRIVATE nvbuf_fdmap)
+target_compile_options(test_nvbuf_fdmap PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvbuf_fdmap COMMAND test_nvbuf_fdmap)
+set_tests_properties(nvbuf_fdmap PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP")
+# GPU path is the same binary (HIP acquire when VA+HIP).
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(_FD_VA QUIET libva libva-drm)
+endif()
+find_path(_FD_HIP hip/hip_runtime_api.h HINTS /opt/rocm/include)
+if(_FD_VA_FOUND AND _FD_HIP)
+    target_compile_definitions(test_nvbuf_fdmap PRIVATE MAINSTREAM_HAVE_VA=1)
+    target_include_directories(test_nvbuf_fdmap PRIVATE
+                               ${CMAKE_SOURCE_DIR}/libs/surface)
+endif()
