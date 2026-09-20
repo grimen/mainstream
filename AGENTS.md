@@ -19,16 +19,20 @@ DeepStream 9.1 sources + portable backends: VA-API/DMABUF, HIP, MIGraphX).
    worktree — never work in the main checkout.
 4. **Tests before implementation**, derived from the contract (header/docs/matrix
    row) — never mirrored from your code. Reviewers reject mirror-tests.
-5. **CI is the referee:** units → linker-oracle → boundary-guard → review.
-   Green CI does not merge you; cross-family review does (generator ≠ reviewer).
+5. **Local tests are the referee (pre-1.0).** Run units / linker-oracle /
+   boundary-guard on this machine (`just gates`, or cmake/ctest below). Do **not**
+   watch, wait on, or require GitHub Actions (`cpu-ci` is not a merge bar before
+   1.0). If it passes locally, ship the PR. Cross-family review still applies
+   (generator ≠ reviewer). Style: `just fmt` / `just lint` (additive paths only —
+   never NVIDIA trees). See `Justfile`.
 6. **Never:** edit files in `includes/` or the two seam headers; link anything from
    `docs/audit/CLOSED-SET.md`; modify upstream files without an in-file change
    notice + `patches/` entry; read/derive anything from EULA binaries
    (clean-room inputs only: open headers, Apache call sites, public docs).
-7. **Native dev loop (macOS/Linux):** Tier-1 libs are platform-neutral — `just gates`
-   (or `cmake -B build -S src && cmake --build build && ctest --test-dir build`).
-   Style: `just fmt` / `just lint` (additive paths only — never NVIDIA trees).
-   Do NOT build the full fork or HIP locally; that's CI/hardware. See `Justfile`.
+7. **Native dev loop:** `cmake -B build -S src && cmake --build build &&
+   ctest --test-dir build`. Build HIP/VA/MIGraphX locally when the packet has a
+   GPU path (this AMD box is the hardware lab). Do not treat GitHub runners as
+   the test gate.
 
 ## Fast pointers
 
