@@ -25,23 +25,23 @@ Compact cell: `progress · partial`. Infeasible rows: `planned · near-impossibl
 **`near-impossible` means there is no GPU-accelerated ~1:1 implementation** of that feature (no HIP/VA/MIGraphX path that does the same work on the GPU). A different backend that *is* GPU ~1:1 is `planned`/`progress`/`done`, not near-impossible. GStreamer element *names* stay in-scope when a portable backend exists (`nvv4l2decoder`→VA, `nvarguscamerasrc`→v4l2src, `nvmultistreamtiler`→HIP compositor).
 
 - `done · partial` = shipped a subset and stopped or still missing behavior.
-- **OUT-v1** (section 12) is only NVIDIA *products/tools/removed APIs* we are not wrapping (TAO the product, Graph Composer, RIVA ASR, CVCUDA bundle, sample apps). Not “closed .so so skip the element.”
+- **OUT-v1** (section 13) is only NVIDIA *products/tools/removed APIs* we are not wrapping (TAO the product, Graph Composer, RIVA ASR, sample apps). Not “closed .so so skip the element.” DeepStream Libraries Python CV APIs are section 12.
 - Empty Evidence is not `done`.
 - Do not write “use X instead” on a near-impossible row. If X is GPU ~1:1, the row is not near-impossible.
 
 ## 0. Scoreboard
 
-Counted from leaf rows below (excluding the section-13 index duplicates).
+Counted from leaf rows below (excluding empty §14).
 
 | Bucket | Count |
 |---|---:|
 | `done · full` | 12 |
 | `done · partial` | 37 |
 | `progress · *` | 15 |
-| `planned · none` (in-scope) | 69 |
+| `planned · none` (in-scope) | 73 |
 | `planned · near-impossible` | 0 |
-| `out-v1` | 6 |
-| **Leaf rows (sections 1–12)** | **139** |
+| `out-v1` | 5 |
+| **Leaf rows (sections 1–13)** | **142** |
 
 Next in-scope holes (already filed): [#154](https://github.com/grimen/mainstream/issues/154) device-resident HIP · [#155](https://github.com/grimen/mainstream/issues/155) MIGraphX device tensors · [#156](https://github.com/grimen/mainstream/issues/156) VA/DMABUF gst path · [#157](https://github.com/grimen/mainstream/issues/157) VA decode/encode · [#158](https://github.com/grimen/mainstream/issues/158) kafka/redis live roundtrip.
 
@@ -58,8 +58,9 @@ PARITY
 ├── 9. Apps and bindings
 ├── 10. REST / IoT / observability
 ├── 11. Python / Service Maker
-├── 12. OUT-v1 (NVIDIA products / removed APIs / sample-app zoos only)
-└── 13. Near-impossible (none under the GPU ~1:1 bar)
+├── 12. DeepStream Libraries (CV-CUDA, nvImageCodec, PyNvVideoCodec)
+├── 13. OUT-v1 (NVIDIA products / removed APIs / sample-app zoos only)
+└── 14. Near-impossible (none under the GPU ~1:1 bar)
 ```
 
 ---
@@ -282,22 +283,42 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 
 ---
 
-## 12. OUT-v1 (not wrapping)
+## 12. DeepStream Libraries (Python CV)
+
+NVIDIA’s **DeepStream Libraries** (DS 9.1 → wheel `deepstream_libraries-1.4`) is a **pip meta-installer**, not a GStreamer plugin. It pins three standalone Python/C++ modules to one CUDA/driver/TensorRT combo. We do **not** ship that wheel (CUDA 13.2 / driver 595 / TRT 10.16). We map each **module API** the same way as gst names.
+
+Pinned by NVIDIA for DS 9.1: [CV-CUDA v0.16.0](https://github.com/CVCUDA/CV-CUDA/releases/tag/v0.16.0) · [nvImageCodec v0.8.0](https://github.com/NVIDIA/nvImageCodec/releases/tag/v0.8.0) · [PyNvVideoCodec 2.1](https://pypi.org/project/PyNvVideoCodec/2.1/) · docs [DS_Libraries](https://docs.nvidia.com/metropolis/deepstream/dev-guide/text/DS_Libraries.html) · samples [NVIDIA-AI-IOT/deepstream_libraries](https://github.com/NVIDIA-AI-IOT/deepstream_libraries).
+
+Do not `git submodule update` `deepstream_libraries/` into the runtime (`docs/legal/COMPLIANCE-AUDIT.md`). Source of truth for licenses is each module’s GitHub `LICENSE`, not the CUDA wheel.
+
+| Module | What it is | License (source) | NVIDIA GPU path | Mainstream GPU ~1:1 | Status |
+|---|---|---|---|---|---|
+| Meta-wheel `deepstream_libraries-1.4` | Single pip that installs the three modules against CUDA 13.2 | Accepts the three licenses below | CUDA/TRT pin | Do not install. Provide our own Python packages with the same import names when ready. | `planned · none` |
+| **CV-CUDA** (`import cvcuda`) | Batch GPU CV: tensor/`as_tensor`, resize, cvtColor, warp affine/perspective, normalize, crop/pad, composite, blur/morphology, flip/rotate, reformat. C/C++ + Python. | **Apache-2.0** ([CVCUDA/CV-CUDA](https://github.com/CVCUDA/CV-CUDA)) | CUDA kernels | HIP kernels (or HIP-port of the Apache tree) behind the same `cvcuda.*` names. Legacy `nvcv` alias maps to `cvcuda`. | `planned · none` |
+| **nvImageCodec** (`from nvidia import nvimgcodec`) | Unified image decode/encode + batch; plugin extensions | **Apache-2.0** ([NVIDIA/nvImageCodec](https://github.com/NVIDIA/nvImageCodec) `LICENSE.txt`) | nvJPEG / nvJPEG2k / nvTIFF CUDA extensions | Framework + CPU plugins (libjpeg-turbo, libtiff, OpenCV — already in that repo) **or** VA/HIP JPEG. CUDA nvJPEG*.so is not required. | `planned · none` |
+| **PyNvVideoCodec** | Python encode/decode/transcode | **MIT** (PyPI / NGC wrapper) | Calls proprietary **Video Codec SDK** (NVDEC/NVENC) | Same job as §6 `nvv4l2*`: VCN/VA or PyAV. Keep Python names; do not link Video Codec SDK. | `planned · none` |
+
+nvJPEG / nvJPEG2000 / nvTIFF **libraries** (optional extras of nvImageCodec) are CUDA GPU codecs, not the Apache framework. Treat like NVDEC: wrap the *job* (JPEG/TIFF in/out on GPU or CPU), do not load those extras on AMD.
+
+Sample apps in the GitHub repo (classification, detection, segmentation, resize-image, decode/encode/transcode-video) are tutorials, not gst contracts — not OUT-v1; they fall out of `cvcuda` + `nvimgcodec` + PyNvVideoCodec once those shims exist.
+
+---
+
+## 13. OUT-v1 (not wrapping)
 
 Only NVIDIA products, removed APIs, or sample-app zoos — not gst element names that have a portable backend. Element wraps live in sections 1–11.
 
 | Feature | DS | Status | Why not a wrap |
 |---|---|---|---|
-| Graph Composer / GFX | 8.0 | `out-v1` | Deprecated NVIDIA GUI since DS 8.0. Not a runtime element. (Also listed in §11.) |
+| Graph Composer / GFX | 8.0 | `out-v1` | Deprecated NVIDIA GUI since DS 8.0. Not a runtime element. |
 | Sparse4D / V2X / BEVFusion **apps** | 9.0 | `out-v1` | Sample apps. DS3D *elements* are planned in §5. |
 | Audio ASR / TTS plugins | 8.0 | `out-v1` | NVIDIA **removed** the DeepStream API; they point at RIVA. No gst name to wrap. |
-| `deepstream_libraries` (CVCUDA / NvImageCodec / PyNvVideoCodec) | 9.1 | `out-v1` | Separate NVIDIA Python/CV bundle, own licenses. JPEG/video is VA/`nvimage` in §6. |
 | Inference Builder / vLLM Cosmos **plugin app** | 9.0 | `out-v1` | NVIDIA reference microservice. vLLM itself is OSS if we want it later; not a DS gst contract. |
 | TAO 6.0 sample zoo as a product | 9.0 | `out-v1` | We do not ship TAO. Models enter as ONNX on `nvinfer`. |
 
 ---
 
-## 13. Near-impossible (no GPU ~1:1)
+## 14. Near-impossible (no GPU ~1:1)
 
 Empty. NVIDIA file formats and closed blobs of a feature that already has a GPU ~1:1 (ONNX+MIGraphX for infer, VCN for decode, HIP for trackers) are notes on that feature, not their own row.
 

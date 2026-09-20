@@ -35,7 +35,8 @@ Compact cell: `progress · partial`. If infeasible: `planned · near-impossible`
 Jetson-only or non-GPU platform stacks are `out-v1`. Never write “use X instead” on a near-impossible row — that means the row is the wrong bucket. §13 may be empty.
 
 - `done · partial` is allowed (shipped a subset and stopped).
-- OUT-v1 is only NVIDIA products/tools/removed APIs we are not wrapping (TAO the product, Graph Composer, RIVA ASR, CVCUDA bundle, sample-app zoos). Gst element names with a portable backend (tiler→HIP compositor, nvof→HIP flow, udp→udpsrc, unixfd→dmabuf, argus→v4l2src) are `planned`, not out-v1.
+- OUT-v1 is only NVIDIA products/tools/removed APIs we are not wrapping (TAO the product, Graph Composer, RIVA ASR, sample-app zoos). Gst element names with a portable backend are `planned`.
+- **DeepStream Libraries** (section 12): the `deepstream_libraries-*.whl` CUDA meta-installer is not shipped. Map each module API: CV-CUDA (Apache-2.0) → HIP `cvcuda.*`; nvImageCodec (Apache-2.0) → turbojpeg/libtiff/OpenCV/VA (not CUDA nvJPEG extras); PyNvVideoCodec (MIT wrapper, Video Codec SDK underneath) → VCN/VA / `nvv4l2*` Python. Do not treat the bundle as a single out-v1 blob.
 - Evidence is a path, test, or issue. Empty evidence is not `done`.
 - Score from `integration/v0.1` + open packet issues, not from stale `docs/STATUS.md`.
 
@@ -105,8 +106,9 @@ Keep `docs/PARITY.md` headings:
 9. Apps and bindings
 10. REST / IoT / observability
 11. Python / Service Maker
-12. OUT-v1 (products/removed APIs only)
-13. Near-impossible (may be empty)
+12. DeepStream Libraries (CV-CUDA, nvImageCodec, PyNvVideoCodec)
+13. OUT-v1 (products/removed APIs only)
+14. Near-impossible (may be empty)
 
 ## Stop
 

@@ -87,6 +87,10 @@ When NVIDIA ships a new version, dump a **new** cache directory (`~/.cache/mains
 | `docs/research/contracts/META-MODEL.md` | metadata semantics |
 | `src/libs/` on `integration/v0.1` | what actually exists |
 | GitHub issues labeled `packet` | holes (#154–#158 and parked #7/#9/#33/#55) |
+| https://github.com/NVIDIA-AI-IOT/deepstream_libraries | DS 9.1 Python CV meta-repo (samples + wheel pin); licenses are the three modules |
+| https://github.com/CVCUDA/CV-CUDA | CV-CUDA Apache-2.0 |
+| https://github.com/NVIDIA/nvImageCodec | nvImageCodec Apache-2.0 (`LICENSE.txt`) |
+| https://pypi.org/project/PyNvVideoCodec/ | PyNvVideoCodec MIT wrapper; Video Codec SDK underneath |
 
 ## Not dumped (by policy)
 

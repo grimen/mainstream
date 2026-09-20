@@ -1,5 +1,9 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — DeepStream Libraries (Python CV) as own section
+
+- Promoted off out-v1. Meta-wheel is CUDA-pinned installer (not shipped). Three modules: CV-CUDA Apache-2.0 → HIP `cvcuda`; nvImageCodec Apache-2.0 → CPU/VA codecs (not nvJPEG CUDA extras); PyNvVideoCodec MIT over Video Codec SDK → VCN/VA / nvv4l2 Python.
+
 ## 2026-09-21 — out-v1 audit: wrap if a non-NVIDIA backend exists
 
 - Moved wrappable gst APIs off out-v1: tiler, blender, frameselector, modelmux, segvisual, DS3D elements, nvof, nv3dsink, udp, unixfd, xfer/ucx, metamux, videotemplate/dsexample, audio mux, NMOS, MapNvmmBuffer, OF/dewarp meta, multi-input composite.
