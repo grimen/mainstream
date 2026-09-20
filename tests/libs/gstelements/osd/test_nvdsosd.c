@@ -7,7 +7,8 @@
  *
  * v1: in-place GstVideoFilter, video/x-raw RGBA/NV12/BGRx, CPU rectangles
  * from NvDsBatchMeta object/display meta. process-mode default 0 (CPU).
- * GPU (process-mode=1) falls back to CPU. Batch meta is not mutated.
+ * GPU (process-mode=1) uses HIP when A3 kernels are linked, else CPU.
+ * Batch meta is not mutated.
  */
 #include <stdio.h>
 #include <string.h>

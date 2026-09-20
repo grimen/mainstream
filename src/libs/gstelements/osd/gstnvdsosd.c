@@ -4,8 +4,8 @@
  * nvdsosd — clean-room GstVideoFilter matching the DS 9.1 gst-nvdsosd
  * property names. v1 draws CPU rectangles in-place on video/x-raw
  * RGBA/NV12/BGRx from NvDsBatchMeta object/display meta.
- * process-mode default is CPU (0); GPU (1) warns and falls back (A3 HIP
- * tree is not present). Batch meta is not mutated.
+ * process-mode default is CPU (0); GPU (1) uses A3 HIP bbox kernels when
+ * nvll_osd_hip_kernels is linked, else CPU fallback. Batch meta is not mutated.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -14,6 +14,9 @@
 #include "gstnvdsosd.h"
 
 #include "gstnvdsmeta.h"
+#ifdef HAVE_NVLL_OSD_HIP
+#include "osd_gpu.h"
+#endif
 
 struct _GstNvDsOsd {
     GstVideoFilter parent;
@@ -220,6 +223,180 @@ static void draw_rect(GstVideoFrame *f, const NvOSD_RectParams *rect)
     }
 }
 
+#ifdef HAVE_NVLL_OSD_HIP
+static guint8 clampu8_local(gint v)
+{
+    if (v < 0)
+        return 0;
+    if (v > 255)
+        return 255;
+    return (guint8)v;
+}
+
+static void nv12_to_rgba(const GstVideoFrame *f, guint8 *rgba)
+{
+    int w = (int)GST_VIDEO_FRAME_WIDTH(f);
+    int h = (int)GST_VIDEO_FRAME_HEIGHT(f);
+    guint8 *yp = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    guint8 *uv = GST_VIDEO_FRAME_PLANE_DATA(f, 1);
+    int ys = (int)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    int us = (int)GST_VIDEO_FRAME_PLANE_STRIDE(f, 1);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int Y = yp[y * ys + x];
+            int U = uv[(y / 2) * us + (x & ~1)] - 128;
+            int V = uv[(y / 2) * us + (x & ~1) + 1] - 128;
+            int C = Y - 16;
+            guint8 *p = rgba + (y * w + x) * 4;
+            p[0] = clampu8_local((298 * C + 409 * V + 128) >> 8);
+            p[1] = clampu8_local((298 * C - 100 * U - 208 * V + 128) >> 8);
+            p[2] = clampu8_local((298 * C + 516 * U + 128) >> 8);
+            p[3] = 255;
+        }
+    }
+}
+
+static void rgba_to_nv12(GstVideoFrame *f, const guint8 *rgba)
+{
+    int w = (int)GST_VIDEO_FRAME_WIDTH(f);
+    int h = (int)GST_VIDEO_FRAME_HEIGHT(f);
+    guint8 *yp = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    guint8 *uv = GST_VIDEO_FRAME_PLANE_DATA(f, 1);
+    int ys = (int)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    int us = (int)GST_VIDEO_FRAME_PLANE_STRIDE(f, 1);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const guint8 *p = rgba + (y * w + x) * 4;
+            int r = p[0], g = p[1], b = p[2];
+            yp[y * ys + x] = clampu8_local((299 * r + 587 * g + 114 * b) / 1000);
+            if ((y & 1) == 0 && (x & 1) == 0) {
+                uv[(y / 2) * us + x] = clampu8_local((-169 * r - 331 * g + 500 * b) / 1000 + 128);
+                uv[(y / 2) * us + x + 1] = clampu8_local((500 * r - 419 * g - 81 * b) / 1000 + 128);
+            }
+        }
+    }
+}
+
+static int collect_rects(GstNvDsOsd *self, NvDsBatchMeta *batch, OsdGpuRect *out, int cap)
+{
+    int n = 0;
+    if (!self->display_bbox || !batch)
+        return 0;
+    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl && n < cap; fl = fl->next) {
+        NvDsFrameMeta *frame = (NvDsFrameMeta *)fl->data;
+        if (!frame)
+            continue;
+        for (NvDsObjectMetaList *ol = frame->obj_meta_list; ol && n < cap; ol = ol->next) {
+            NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+            if (!obj)
+                continue;
+            NvOSD_RectParams *rp = &obj->rect_params;
+            OsdGpuRect *r = &out[n++];
+            r->x0 = (int)rp->left;
+            r->y0 = (int)rp->top;
+            r->x1 = (int)(rp->left + rp->width);
+            r->y1 = (int)(rp->top + rp->height);
+            r->border_width = rp->border_width;
+            r->r = clampu8_local((gint)(rp->border_color.red * 255.0 + 0.5));
+            r->g = clampu8_local((gint)(rp->border_color.green * 255.0 + 0.5));
+            r->b = clampu8_local((gint)(rp->border_color.blue * 255.0 + 0.5));
+            r->a = (float)rp->border_color.alpha;
+            r->has_fill = rp->has_bg_color ? 1 : 0;
+            r->fr = clampu8_local((gint)(rp->bg_color.red * 255.0 + 0.5));
+            r->fg = clampu8_local((gint)(rp->bg_color.green * 255.0 + 0.5));
+            r->fb = clampu8_local((gint)(rp->bg_color.blue * 255.0 + 0.5));
+            r->fa = (float)rp->bg_color.alpha;
+        }
+        for (NvDisplayMetaList *dl = frame->display_meta_list; dl && n < cap; dl = dl->next) {
+            NvDsDisplayMeta *dm = (NvDsDisplayMeta *)dl->data;
+            if (!dm)
+                continue;
+            guint nrect = dm->num_rects;
+            if (nrect > MAX_ELEMENTS_IN_DISPLAY_META)
+                nrect = MAX_ELEMENTS_IN_DISPLAY_META;
+            for (guint i = 0; i < nrect && n < cap; i++) {
+                NvOSD_RectParams *rp = &dm->rect_params[i];
+                OsdGpuRect *r = &out[n++];
+                r->x0 = (int)rp->left;
+                r->y0 = (int)rp->top;
+                r->x1 = (int)(rp->left + rp->width);
+                r->y1 = (int)(rp->top + rp->height);
+                r->border_width = rp->border_width;
+                r->r = clampu8_local((gint)(rp->border_color.red * 255.0 + 0.5));
+                r->g = clampu8_local((gint)(rp->border_color.green * 255.0 + 0.5));
+                r->b = clampu8_local((gint)(rp->border_color.blue * 255.0 + 0.5));
+                r->a = (float)rp->border_color.alpha;
+                r->has_fill = rp->has_bg_color ? 1 : 0;
+                r->fr = clampu8_local((gint)(rp->bg_color.red * 255.0 + 0.5));
+                r->fg = clampu8_local((gint)(rp->bg_color.green * 255.0 + 0.5));
+                r->fb = clampu8_local((gint)(rp->bg_color.blue * 255.0 + 0.5));
+                r->fa = (float)rp->bg_color.alpha;
+            }
+        }
+    }
+    return n;
+}
+
+static int draw_from_batch_gpu(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *batch)
+{
+    OsdGpuRect rects[256];
+    int n = collect_rects(self, batch, rects, 256);
+    int w = (int)GST_VIDEO_FRAME_WIDTH(f);
+    int h = (int)GST_VIDEO_FRAME_HEIGHT(f);
+    GstVideoFormat fmt = GST_VIDEO_FRAME_FORMAT(f);
+    if (n == 0)
+        return 0;
+    if (fmt == GST_VIDEO_FORMAT_RGBA) {
+        guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+        int stride = (int)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+        return osd_gpu_draw_rgba(p, w, h, stride, (int)self->gpu_id, rects, n);
+    }
+    if (fmt == GST_VIDEO_FORMAT_BGRx) {
+        guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+        int stride = (int)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+        guint8 *tmp = (guint8 *)g_malloc((gsize)w * (gsize)h * 4);
+        if (!tmp)
+            return -1;
+        for (int y = 0; y < h; y++) {
+            guint8 *row = p + y * stride;
+            guint8 *d = tmp + y * w * 4;
+            for (int x = 0; x < w; x++) {
+                d[x * 4 + 0] = row[x * 4 + 2];
+                d[x * 4 + 1] = row[x * 4 + 1];
+                d[x * 4 + 2] = row[x * 4 + 0];
+                d[x * 4 + 3] = 255;
+            }
+        }
+        int rc = osd_gpu_draw_rgba(tmp, w, h, w * 4, (int)self->gpu_id, rects, n);
+        if (rc == 0) {
+            for (int y = 0; y < h; y++) {
+                guint8 *row = p + y * stride;
+                guint8 *s = tmp + y * w * 4;
+                for (int x = 0; x < w; x++) {
+                    row[x * 4 + 0] = s[x * 4 + 2];
+                    row[x * 4 + 1] = s[x * 4 + 1];
+                    row[x * 4 + 2] = s[x * 4 + 0];
+                }
+            }
+        }
+        g_free(tmp);
+        return rc;
+    }
+    if (fmt == GST_VIDEO_FORMAT_NV12) {
+        guint8 *tmp = (guint8 *)g_malloc((gsize)w * (gsize)h * 4);
+        if (!tmp)
+            return -1;
+        nv12_to_rgba(f, tmp);
+        int rc = osd_gpu_draw_rgba(tmp, w, h, w * 4, (int)self->gpu_id, rects, n);
+        if (rc == 0)
+            rgba_to_nv12(f, tmp);
+        g_free(tmp);
+        return rc;
+    }
+    return -1;
+}
+#endif
+
 static void draw_from_batch(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *batch)
 {
     if (!self->display_bbox || !batch)
@@ -249,6 +426,25 @@ static void draw_from_batch(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *b
 static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, GstVideoFrame *frame)
 {
     GstNvDsOsd *self = GST_NVDSOSD(filter);
+    GstBuffer *buf = frame->buffer;
+    NvDsBatchMeta *batch = buf ? gst_buffer_get_nvds_batch_meta(buf) : NULL;
+    if (!batch)
+        return GST_FLOW_OK;
+
+#ifdef HAVE_NVLL_OSD_HIP
+    if (self->process_mode == MODE_GPU && osd_gpu_available()) {
+        if (draw_from_batch_gpu(self, frame, batch) == 0)
+            return GST_FLOW_OK;
+        if (!self->gpu_fallback_warned) {
+            GST_WARNING_OBJECT(self, "HIP OSD draw failed; falling back to CPU");
+            self->gpu_fallback_warned = TRUE;
+        }
+    } else if (self->process_mode != MODE_CPU && !self->gpu_fallback_warned) {
+        GST_WARNING_OBJECT(self, "process-mode=%d: no HIP device; CPU fallback",
+                           (int)self->process_mode);
+        self->gpu_fallback_warned = TRUE;
+    }
+#else
     if (self->process_mode != MODE_CPU && !self->gpu_fallback_warned) {
         GST_WARNING_OBJECT(self,
                            "process-mode=%d requested but HIP OSD (packet A3) is not available; "
@@ -256,11 +452,7 @@ static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, Gst
                            (int)self->process_mode);
         self->gpu_fallback_warned = TRUE;
     }
-
-    GstBuffer *buf = frame->buffer;
-    NvDsBatchMeta *batch = buf ? gst_buffer_get_nvds_batch_meta(buf) : NULL;
-    if (!batch)
-        return GST_FLOW_OK;
+#endif
 
     draw_from_batch(self, frame, batch);
     return GST_FLOW_OK;
@@ -328,11 +520,13 @@ static void gst_nvds_osd_set_property(GObject *obj, guint prop_id, const GValue 
             break;
         case PROP_PROCESS_MODE:
             self->process_mode = (NvOSD_Mode)g_value_get_enum(value);
+#ifndef HAVE_NVLL_OSD_HIP
             if (self->process_mode != MODE_CPU) {
                 GST_WARNING_OBJECT(self, "process-mode=%d: HIP OSD unavailable, CPU fallback",
                                    (int)self->process_mode);
                 self->gpu_fallback_warned = TRUE;
             }
+#endif
             break;
         case PROP_GPU_DEVICE_ID:
             self->gpu_id = g_value_get_uint(value);
@@ -459,7 +653,7 @@ static void gst_nvds_osd_class_init(GstNvDsOsdClass *klass)
     g_object_class_install_property(
         gobject_class, PROP_PROCESS_MODE,
         g_param_spec_enum("process-mode", "Process Mode",
-                          "Rect and text draw process mode (v1: CPU; GPU falls back to CPU)",
+                          "Rect and text draw process mode (0=CPU, 1=GPU/HIP when available)",
                           gst_nvds_osd_process_mode_get_type(), DEFAULT_PROCESS_MODE,
                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | GST_PARAM_MUTABLE_READY));
     g_object_class_install_property(
