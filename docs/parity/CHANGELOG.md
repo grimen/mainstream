@@ -1,5 +1,13 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — `near-impossible` = no GPU ~1:1
+
+- Retagged the first-pass “9 near-impossible” rows. A HIP/VA/VCN/MIGraphX stand-in is not near-impossible.
+- **Still near-impossible (1):** TensorRT `.engine` + CUDA IPlugin v2 ABI.
+- Moved to planned (GPU path exists, not written): `MapEglImage`, nvdewarper core, NvDCF, MaskTracker.
+- Moved to out-v1 (not a GPU algorithm / Jetson platform): `MapNvmmBuffer`, DLA, `nvarguscamerasrc`.
+- Dropped the NVDEC/NVENC silicon row (duplicate of VA decode/encode #157).
+
 ## 2026-09-21 — first dump and score
 
 - **NVIDIA:** DeepStream 9.1.0 (`v9.1.0`, published 2026-07-14)

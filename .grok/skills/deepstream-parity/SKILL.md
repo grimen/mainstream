@@ -28,8 +28,10 @@ Every leaf row uses two axes plus a feasibility flag:
 
 Compact cell: `progress · partial`. If infeasible: `planned · near-impossible` and the Notes column **must** say why.
 
+**`near-impossible` = no GPU-accelerated ~1:1 implementation** (no HIP / VA VPP / VCN / MIGraphX path that does the same work on the GPU). A GPU stand-in is `planned`/`progress`/`done`. Jetson-only or non-GPU platform stacks are `out-v1`, not near-impossible. Never write “use X instead” on a near-impossible row — that means the row is the wrong bucket.
+
 - `done · partial` is allowed (shipped a subset and stopped).
-- OUT-v1 is a product-scope choice (tiler, DS3D, audio). It is **not** the same as near-impossible (NVIDIA silicon, EULA-closed code, no portable equivalent).
+- OUT-v1 is a product-scope choice (tiler, DS3D, audio, Argus, NVMM, DLA-as-a-chip).
 - Evidence is a path, test, or issue. Empty evidence is not `done`.
 - Score from `integration/v0.1` + open packet issues, not from stale `docs/STATUS.md`.
 

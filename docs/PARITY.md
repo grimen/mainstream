@@ -22,9 +22,12 @@ Update with `/deepstream-parity`. Sources: [`docs/parity/SOURCES.md`](parity/SOU
 
 Compact cell: `progress · partial`. Infeasible rows: `planned · near-impossible` and Notes **must** say why.
 
+**`near-impossible` means there is no GPU-accelerated ~1:1 implementation** of that feature (no HIP/VA/MIGraphX path that does the same work on the GPU). A different backend that *is* GPU ~1:1 is `planned`/`progress`/`done`, not near-impossible. NVIDIA-only *platforms* (Jetson Argus, NVMM, DLA as a chip) that are not GPU algorithms go in **OUT-v1**, not here.
+
 - `done · partial` = shipped a subset and stopped or still missing behavior.
-- **OUT-v1** (section 12) is a product-scope choice. It is not the same as **near-impossible** (section 13): NVIDIA silicon, EULA-closed code, or no portable equivalent.
+- **OUT-v1** (section 12) is a product-scope choice (tiler, DS3D, audio, Jetson-only stacks).
 - Empty Evidence is not `done`.
+- Do not write “use X instead” on a near-impossible row. If X is GPU ~1:1, the row is not near-impossible.
 
 ## 0. Scoreboard
 
@@ -35,10 +38,10 @@ Counted from leaf rows below (excluding the section-13 index duplicates).
 | `done · full` | 12 |
 | `done · partial` | 37 |
 | `progress · *` | 15 |
-| `planned · none` (in-scope) | 44 |
-| `planned · near-impossible` | 9 |
-| `out-v1` | 25 |
-| **Leaf rows (sections 1–12)** | **142** |
+| `planned · none` (in-scope) | 48 |
+| `planned · near-impossible` | 1 |
+| `out-v1` | 28 |
+| **Leaf rows (sections 1–12)** | **141** |
 
 Next in-scope holes (already filed): [#154](https://github.com/grimen/mainstream/issues/154) device-resident HIP · [#155](https://github.com/grimen/mainstream/issues/155) MIGraphX device tensors · [#156](https://github.com/grimen/mainstream/issues/156) VA/DMABUF gst path · [#157](https://github.com/grimen/mainstream/issues/157) VA decode/encode · [#158](https://github.com/grimen/mainstream/issues/158) kafka/redis live roundtrip.
 
@@ -76,8 +79,8 @@ Contract: frozen `includes/nvbufsurface.h`, `includes/nvbufsurftransform.h`. Sea
 | `NvBufSurfaceMapCudaBuffer` (HIP ptr) | 9.1 | `done · partial` | `src/libs/surface/` | CUDA name, HIP device pointer. |
 | `NvBufSurfaceSyncForCpu` / `ForDevice` | 9.1 | `done · partial` | `src/libs/surface/` | hipDeviceSynchronize / flush. |
 | `NvBufSurfaceSyncGpuL2CacheForDevice` | 9.1 | `done · partial` | PORTING-MATRIX | Documented no-op (AMD L2 differs). |
-| `NvBufSurfaceMapEglImage` | 9.1 | `planned · near-impossible` | PORTING-MATRIX | NS-v1 `UNSUPPORTED`. Needs NVIDIA EGL/NvMM. |
-| `NvBufSurfaceMapNvmmBuffer` | 9.1 | `planned · near-impossible` | PORTING-MATRIX | Jetson NVMM. |
+| `NvBufSurfaceMapEglImage` | 9.1 | `planned · none` | PORTING-MATRIX | Today NS-v1 `UNSUPPORTED`. GPU GL interop is GBM/EGL + dmabuf import, not NVIDIA NvMM. |
+| `NvBufSurfaceMapNvmmBuffer` | 9.1 | `out-v1` | PORTING-MATRIX | Jetson NVMM type. GPU surfaces are `MapCudaBuffer` / VA. |
 | `NvBufSurfTransform` (scale/convert) | 9.1 | `done · partial` | `src/libs/surftransform/` #94 | Host always; HIP when GPU/Default. VIC/NORMALIZE return Unsupported. |
 | `NvBufSurfTransformAsync` + syncobj wait | 9.1 | `done · partial` | `abi/nvbufsurftransform.sym` | Typo alias `NvBufSurfTransfromSyncObjWait` kept. |
 | `NvBufSurfTransformComposite` | 9.1 | `planned · none` | mux PORTING-NOTES | Mux still host blit; CUDA/HIP compose not wired. |
@@ -124,8 +127,8 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. We slot MIGraphX beh
 | cluster-mode 3 ClusterHybrid+NMS | 9.1 | `done · partial` | #124 | |
 | cluster-mode 4 none | 9.1 | `done · full` | `nvinfer_cluster.c` | |
 | Custom bbox parsers (YOLO etc.) | 9.1 | `planned · none` | BOUNDARY GREEN | Open in NVIDIA tree; not wired as first-class here. YOLO test1 uses built-in parse. |
-| TensorRT `.engine` / `IPlugin` | 9.1 | `planned · near-impossible` | SPEC §4 | Proprietary CUDA runtime. ONNX is the interchange. |
-| DLA | 9.1 | `planned · near-impossible` | DS 9.1 notes: DLA not on Thor either | NVIDIA accelerator. |
+| TensorRT `.engine` / `IPlugin` CUDA ABI | 9.1 | `planned · near-impossible` | SPEC §4 | Cannot execute serialized TRT engines or CUDA IPlugin v2 on HIP. Same nets via ONNX+MIGraphX are the rows above — that is a different artifact. |
+| DLA | 9.1 | `out-v1` | DS 9.1 notes | Jetson/NVIDIA NPU. GPU infer is `nvinfer`/MIGraphX, not a DLA device. |
 | INT8 auto-calibration | 9.1 | `planned · none` | SPEC §4 | MIGraphX quantization is manual; TRT calibrator not portable. |
 | `nvinferserver` (Triton) | 9.1 | `planned · none` | ELEMENTS.md | Optional later; Triton+TRT GPU backends are NVIDIA-shaped. |
 | `nvdspreprocess` | 9.1 | `planned · none` | DS plugin doc | GREEN in NVIDIA tree; not in `src/libs/gstelements/`. |
@@ -170,7 +173,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. We slot MIGraphX beh
 | `nvdsanalytics` ROI / overcrowding | 9.1 | `progress · partial` | `src/libs/analytics/` #104 #135 | GREEN CPU port; live EOS. Gst element exposes unique-id/enable. |
 | `nvdsanalytics` line-crossing / direction | 9.1 | `progress · partial` | `nvds_analytics.cpp` | Present in lib; not fully live-tested as a product claim. |
 | `nvdewarper` element | 9.1 | `planned · none` | BOUNDARY | Element open; **core** `libnvds_dewarper.so` closed. |
-| `nvdewarper` core | 9.1 | `planned · near-impossible` | CLOSED-SET | Closed CUDA dewarp. |
+| `nvdewarper` core | 9.1 | `planned · none` | CLOSED-SET | NVIDIA core is closed CUDA. GPU ~1:1 is a HIP/VA dewarp kernel (not written). |
 
 ---
 
@@ -181,12 +184,11 @@ NVIDIA path is NVDEC/NVENC behind `nvv4l2*`. We keep the names; backends are VA 
 | Feature | DS | Status | Evidence | Notes |
 |---|---|---|---|---|
 | `nvv4l2decoder` factory + DS props | 9.1 | `progress · partial` | `src/libs/gstelements/v4l2dec/` #70 | vah264/h265/av1/jpeg → avdec → dummy NV12. Unmapped NVIDIA props are no-ops. |
-| VA decode as default gst path | 9.1 | `planned · none` | #157 | Exists as a backend, not zero-copy NVMM-equivalent through the pipeline. |
-| `nvv4l2h264enc` / `h265enc` / `h26xenc` | 9.1 | `progress · partial` | `src/libs/gstelements/v4l2enc/` #48 #53 | vah264enc → x264/x265 → dummy Annex-B. Savant needs `nvv4l2h26xenc`. |
-| NVDEC / NVENC silicon | 9.1 | `planned · near-impossible` | SPEC §6–7 | NVIDIA decoder/encoder hardware. Portable equivalent is VA/rocDecode/x264. |
-| `nvjpegdec` / `nvjpegenc` | 9.1 | `planned · none` | DS plugin doc | Closed JPEG stack in CLOSED-SET. Software jpegdec is a fallback, not this name. |
+| VA decode as default gst path | 9.1 | `planned · none` | #157 | VCN/VA is the GPU/media-engine ~1:1 of NVDEC. Not yet the gst zero-copy path. |
+| `nvv4l2h264enc` / `h265enc` / `h26xenc` | 9.1 | `progress · partial` | `src/libs/gstelements/v4l2enc/` #48 #53 | vah264enc → x264/x265 → dummy Annex-B. Savant needs `nvv4l2h26xenc`. VCN encode is the GPU ~1:1 of NVENC. |
+| `nvjpegdec` / `nvjpegenc` | 9.1 | `planned · none` | DS plugin doc | Closed NVIDIA JPEG. GPU JPEG is VA `vajpegdec` / host jpeg; not this name yet. |
 | `nvimagedec` / `nvimageenc` | 9.0 | `planned · none` | BOUNDARY GREEN | Open-sourced in DS 9.0; not in our gstelements. |
-| `nvarguscamerasrc` | 9.1 | `planned · near-impossible` | DS plugin doc | Jetson CSI / Argus. Use `v4l2src` on this box. |
+| `nvarguscamerasrc` | 9.1 | `out-v1` | DS plugin doc | Jetson CSI / Argus ISP. Not a GPU kernel. |
 
 ---
 
@@ -201,9 +203,9 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 | IOU tracker | 9.1 | `done · full` | `src/libs/tracker/iou/` `abi/nvmot_iou.sym` | |
 | SORT | 9.1 | `done · full` | `src/libs/tracker/sort/` #44 | Open algorithm; not NVIDIA NvSORT binary. |
 | ByteTrack | 9.1 | `done · full` | `src/libs/tracker/bytetrack/` #44 | MIT path; boxmot GPL avoided (`TRACKER-LICENSES.md`). |
-| NvDCF | 9.1 | `planned · near-impossible` | SPEC §5 CLOSED-SET | NVIDIA-closed visual tracker. |
-| NvDeepSORT ReID | 9.1 | `planned · none` | DS tracker doc | ReID can use `InferenceProvider`; not shipped. |
-| MaskTracker | 9.0 | `planned · near-impossible` | DS 9.0 notes | Developer preview on NVIDIA closed stack. |
+| NvDCF | 9.1 | `planned · none` | SPEC §5 CLOSED-SET | NVIDIA blob is closed. GPU ~1:1 is a HIP visual tracker (correlation / ReID) behind NvMOT — not written. |
+| NvDeepSORT ReID | 9.1 | `planned · none` | DS tracker doc | ReID via `InferenceProvider` on GPU; not shipped. |
+| MaskTracker | 9.0 | `planned · none` | DS 9.0 notes | GPU seg+track is implementable; NVIDIA preview stack is closed. |
 | Sub-batching / REST config reload | 9.1 | `planned · none` | DS tracker doc | |
 
 ---
@@ -271,7 +273,7 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 
 ## 12. OUT-v1 (no compatibility claim)
 
-Product-scope exclusions from `docs/audit/BOUNDARY.md` and CLOSED-SET. Not near-impossible unless also listed in §13.
+Product-scope exclusions from `docs/audit/BOUNDARY.md` and CLOSED-SET. Not GPU-impossible; we are not claiming them.
 
 | Feature | DS | Status | Notes |
 |---|---|---|---|
@@ -297,26 +299,13 @@ Product-scope exclusions from `docs/audit/BOUNDARY.md` and CLOSED-SET. Not near-
 
 ---
 
-## 13. NVIDIA-only / near-impossible index
+## 13. Near-impossible (no GPU ~1:1)
 
-Collected so a reader can see the wall in one place. Named API rows also appear in sections 1–12; VIC / Rivermax / Optical Flow / CUDA-only sinks are hardware walls without a separate in-scope leaf.
+Only features for which **no GPU-accelerated ~1:1 implementation exists**. If HIP, VA VPP, VCN, or MIGraphX can do the same work, the row lives in sections 1–12 as planned/progress/done — not here.
 
-| Feature | Why near-impossible | Portable stand-in |
-|---|---|---|
-| TensorRT `.engine` / `IPlugin` CUDA | Proprietary compiler + GPU runtime | ONNX → MIGraphX |
-| NVDEC | NVIDIA decoder silicon | VA-API / rocDecode / avdec |
-| NVENC | NVIDIA encoder silicon | VA-API encode / x264 / x265 |
-| VIC | NVIDIA vision compositor | VA VPP / HIP |
-| DLA | NVIDIA infer accelerator | GPU MIGraphX |
-| NvDCF tracker | EULA-closed `libnvds_nvmultiobjecttracker.so` | NvMOT IOU / SORT / ByteTrack |
-| MaskTracker | Closed NVIDIA preview stack | none claimed |
-| `NvBufSurfaceMapEglImage` | NVIDIA EGL/NvMM | VA/DMABUF + HIP import |
-| `NvBufSurfaceMapNvmmBuffer` | Jetson NVMM | SYSTEM / VA |
-| `nvarguscamerasrc` | Jetson Argus CSI | `v4l2src` |
-| `nvdewarper` core lib | Closed CUDA dewarp | none claimed (element is open, unused) |
-| Rivermax UDP (`nvdsudp`) | Rivermax SDK not in DeepStream | stock udpsrc/udpsink |
-| Optical Flow SDK (`nvof`) | NVIDIA OF hardware/API | none claimed |
-| CUDA Unified/NVMM-only sinks | NVIDIA memory model | VA/DMABUF or host |
+| Feature | Why there is no GPU ~1:1 |
+|---|---|
+| TensorRT serialized `.engine` + CUDA `IPlugin` v2 ABI | Those binaries and the CUDA plugin ABI cannot run on HIP. Same networks via ONNX+MIGraphX are a different artifact (section 3). Closed IPlugin objects without source cannot be HIP-translated. |
 
 ---
 
