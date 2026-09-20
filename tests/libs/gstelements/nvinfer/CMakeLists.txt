@@ -26,3 +26,20 @@ add_test(NAME nvinfer_roi_resnet COMMAND test_nvinfer_roi resnet)
 set_tests_properties(nvinfer_roi_resnet PROPERTIES
     TIMEOUT 600
     SKIP_REGULAR_EXPRESSION "^SKIP")
+
+add_executable(test_nvinfer_roi_hip test_nvinfer_roi_hip.c)
+target_link_libraries(test_nvinfer_roi_hip PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
+target_compile_options(test_nvinfer_roi_hip PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvinfer_roi_hip PRIVATE
+    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
+add_test(NAME nvinfer_roi_hip COMMAND test_nvinfer_roi_hip)
+set_tests_properties(nvinfer_roi_hip PROPERTIES
+    TIMEOUT 600
+    SKIP_REGULAR_EXPRESSION "^SKIP")
+if(TARGET nvds_roi_gather_hip)
+    if(NOT CMAKE_HIP_ARCHITECTURES)
+        set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
+    endif()
+    set_target_properties(gstelements_nvinfer gstnvinfer test_nvinfer_roi_hip PROPERTIES
+                          LINKER_LANGUAGE CXX HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+endif()

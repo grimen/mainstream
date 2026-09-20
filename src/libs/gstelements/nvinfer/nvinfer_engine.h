@@ -31,5 +31,8 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
 gboolean nvinfer_engine_infer_objects(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
                                       NvDsBatchMeta *batch);
 
+/* How many secondary crops used nvds_roi_gather (HIP when a device exists). */
+int nvinfer_engine_roi_hip_hits(void);
+
 G_END_DECLS
 #endif

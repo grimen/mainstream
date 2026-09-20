@@ -7,6 +7,8 @@
  */
 #include "nvinfer_engine.h"
 
+#include "nvbufsurface.h"
+#include "nvds_roi_gather.h"
 #include "provider.h"
 
 #include <dlfcn.h>
@@ -28,6 +30,13 @@ struct NvInferEngine {
     gchar in_name[64];
     gchar backend[32];
 };
+
+static int g_roi_hip_hits;
+
+int nvinfer_engine_roi_hip_hits(void)
+{
+    return g_roi_hip_hits;
+}
 
 static int clampi(int v, int lo, int hi)
 {
@@ -96,6 +105,110 @@ static void sample_rgb(const GstVideoFrame *f, int x, int y, guint8 *r, guint8 *
     *r = *g = *b = 0;
 }
 
+static float *floats_from_rgba_surface(const NvInferEngine *e, NvBufSurface *s, uint32_t idx, int C,
+                                       int H, int W)
+{
+    if (NvBufSurfaceMap(s, (int)idx, 0, NVBUF_MAP_READ) != 0)
+        return NULL;
+    uint8_t *p = (uint8_t *)s->surfaceList[idx].mappedAddr.addr[0];
+    uint32_t pitch = s->surfaceList[idx].planeParams.pitch[0];
+    float *dst = g_malloc(sizeof(float) * (size_t)C * (size_t)H * (size_t)W);
+    if (!dst) {
+        NvBufSurfaceUnMap(s, (int)idx, 0);
+        return NULL;
+    }
+    float scale = e->cfg.net_scale != 0.f ? e->cfg.net_scale : 1.f;
+    float off[3] = {0, 0, 0};
+    if (e->cfg.n_offsets > 0)
+        off[0] = e->cfg.offsets[0];
+    if (e->cfg.n_offsets > 1)
+        off[1] = e->cfg.offsets[1];
+    if (e->cfg.n_offsets > 2)
+        off[2] = e->cfg.offsets[2];
+    int bgr = e->cfg.color_format == 1;
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            uint8_t *px = p + y * pitch + x * 4;
+            float ch[3];
+            if (bgr) {
+                ch[0] = (float)px[2];
+                ch[1] = (float)px[1];
+                ch[2] = (float)px[0];
+            }
+            else {
+                ch[0] = (float)px[0];
+                ch[1] = (float)px[1];
+                ch[2] = (float)px[2];
+            }
+            if (C == 1)
+                dst[y * W + x] = ((ch[0] + ch[1] + ch[2]) / 3.f) * scale - off[0];
+            else if (e->cfg.network_input_order == 1) {
+                for (int c = 0; c < C && c < 3; c++)
+                    dst[(y * W + x) * C + c] = ch[c] * scale - off[c];
+            }
+            else {
+                for (int c = 0; c < C && c < 3; c++)
+                    dst[(c * H + y) * W + x] = ch[c] * scale - off[c];
+            }
+        }
+    }
+    NvBufSurfaceUnMap(s, (int)idx, 0);
+    return dst;
+}
+
+static float *try_roi_gather(const NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
+                             int roi_w, int roi_h, int C, int H, int W)
+{
+    if (GST_VIDEO_FRAME_FORMAT(f) != GST_VIDEO_FORMAT_RGBA)
+        return NULL;
+    int fw = (int)GST_VIDEO_FRAME_WIDTH(f);
+    int fh = (int)GST_VIDEO_FRAME_HEIGHT(f);
+    NvBufSurface *src = NULL, *dst = NULL;
+    NvBufSurfaceCreateParams cp;
+    memset(&cp, 0, sizeof(cp));
+    cp.width = (uint32_t)fw;
+    cp.height = (uint32_t)fh;
+    cp.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    cp.layout = NVBUF_LAYOUT_PITCH;
+    cp.memType = NVBUF_MEM_SYSTEM;
+    if (NvBufSurfaceCreate(&src, 1, &cp) != 0)
+        return NULL;
+    cp.width = (uint32_t)W;
+    cp.height = (uint32_t)H;
+    if (NvBufSurfaceCreate(&dst, 1, &cp) != 0) {
+        NvBufSurfaceDestroy(src);
+        return NULL;
+    }
+    if (NvBufSurfaceMap(src, 0, 0, NVBUF_MAP_WRITE) != 0) {
+        NvBufSurfaceDestroy(src);
+        NvBufSurfaceDestroy(dst);
+        return NULL;
+    }
+    uint8_t *sp = (uint8_t *)src->surfaceList[0].mappedAddr.addr[0];
+    uint32_t spitch = src->surfaceList[0].planeParams.pitch[0];
+    uint8_t *gp = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    gint gpitch = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    for (int y = 0; y < fh; y++)
+        memcpy(sp + y * spitch, gp + y * gpitch, (size_t)fw * 4);
+    NvBufSurfaceUnMap(src, 0, 0);
+    NvDsRoiBox box;
+    memset(&box, 0, sizeof box);
+    box.left = (uint32_t)roi_x;
+    box.top = (uint32_t)roi_y;
+    box.width = (uint32_t)roi_w;
+    box.height = (uint32_t)roi_h;
+    if (nvds_roi_gather(src, 0, &box, 1, dst, 1) != 0) {
+        NvBufSurfaceDestroy(src);
+        NvBufSurfaceDestroy(dst);
+        return NULL;
+    }
+    g_roi_hip_hits++;
+    float *out = floats_from_rgba_surface(e, dst, 0, C, H, W);
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
+    return out;
+}
+
 static float *preproc_roi(const NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
                           int roi_w, int roi_h, int *out_c, int *out_h, int *out_w)
 {
@@ -146,6 +259,15 @@ static float *preproc_roi(const NvInferEngine *e, const GstVideoFrame *f, int ro
         W = 1;
     if (e->cfg.color_format == 2)
         C = 1;
+    {
+        float *hip = try_roi_gather(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W);
+        if (hip) {
+            *out_c = C;
+            *out_h = H;
+            *out_w = W;
+            return hip;
+        }
+    }
     float *dst = g_malloc(sizeof(float) * (size_t)C * (size_t)H * (size_t)W);
     if (!dst)
         return NULL;
