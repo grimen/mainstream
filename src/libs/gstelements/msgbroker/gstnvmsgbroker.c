@@ -1,0 +1,146 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+#include "gstnvmsgbroker.h"
+#include "nvds_msgapi.h"
+
+#include <gst/base/gstbasesink.h>
+#include <string.h>
+
+typedef struct {
+    GstBaseSink parent;
+    gchar *conn_str;
+    gchar *topic;
+    gboolean dummy;
+    NvDsMsgApiHandle h;
+} GstNvMsgBroker;
+
+typedef struct {
+    GstBaseSinkClass parent_class;
+} GstNvMsgBrokerClass;
+
+enum { PROP_0, PROP_CONN_STR, PROP_TOPIC, PROP_DUMMY };
+
+G_DEFINE_TYPE(GstNvMsgBroker, gst_nvmsgbroker, GST_TYPE_BASE_SINK)
+
+static GstStaticPadTemplate sink_tmpl =
+    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS("ANY"));
+
+static void gst_nvmsgbroker_set_property(GObject *object, guint prop_id, const GValue *value,
+                                         GParamSpec *pspec)
+{
+    GstNvMsgBroker *self = (GstNvMsgBroker *)object;
+    switch (prop_id) {
+        case PROP_CONN_STR:
+            g_free(self->conn_str);
+            self->conn_str = g_value_dup_string(value);
+            break;
+        case PROP_TOPIC:
+            g_free(self->topic);
+            self->topic = g_value_dup_string(value);
+            break;
+        case PROP_DUMMY:
+            self->dummy = g_value_get_boolean(value);
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+    }
+}
+
+static void gst_nvmsgbroker_get_property(GObject *object, guint prop_id, GValue *value,
+                                         GParamSpec *pspec)
+{
+    GstNvMsgBroker *self = (GstNvMsgBroker *)object;
+    switch (prop_id) {
+        case PROP_CONN_STR:
+            g_value_set_string(value, self->conn_str);
+            break;
+        case PROP_TOPIC:
+            g_value_set_string(value, self->topic);
+            break;
+        case PROP_DUMMY:
+            g_value_set_boolean(value, self->dummy);
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+    }
+}
+
+static gboolean gst_nvmsgbroker_start(GstBaseSink *sink)
+{
+    GstNvMsgBroker *self = (GstNvMsgBroker *)sink;
+    self->h = nvds_msgapi_connect(self->conn_str, NULL, NULL);
+    return self->h != NULL;
+}
+
+static gboolean gst_nvmsgbroker_stop(GstBaseSink *sink)
+{
+    GstNvMsgBroker *self = (GstNvMsgBroker *)sink;
+    if (self->h)
+        nvds_msgapi_disconnect(self->h);
+    self->h = NULL;
+    return TRUE;
+}
+
+static GstFlowReturn gst_nvmsgbroker_render(GstBaseSink *sink, GstBuffer *buf)
+{
+    GstNvMsgBroker *self = (GstNvMsgBroker *)sink;
+    (void)buf;
+    if (!self->h)
+        return GST_FLOW_ERROR;
+    if (self->dummy) {
+        const char *msg = "dummy";
+        nvds_msgapi_send(self->h, self->topic, (const uint8_t *)msg, 6);
+        nvds_msgapi_do_work(self->h);
+    }
+    return GST_FLOW_OK;
+}
+
+static void gst_nvmsgbroker_finalize(GObject *object)
+{
+    GstNvMsgBroker *self = (GstNvMsgBroker *)object;
+    g_free(self->conn_str);
+    g_free(self->topic);
+    G_OBJECT_CLASS(gst_nvmsgbroker_parent_class)->finalize(object);
+}
+
+static void gst_nvmsgbroker_class_init(GstNvMsgBrokerClass *klass)
+{
+    GObjectClass *go = G_OBJECT_CLASS(klass);
+    GstElementClass *el = GST_ELEMENT_CLASS(klass);
+    GstBaseSinkClass *sink = GST_BASE_SINK_CLASS(klass);
+    go->set_property = gst_nvmsgbroker_set_property;
+    go->get_property = gst_nvmsgbroker_get_property;
+    go->finalize = gst_nvmsgbroker_finalize;
+    g_object_class_install_property(
+        go, PROP_CONN_STR,
+        g_param_spec_string("conn-str", "Connection string", "file:/path or mem:", "mem:",
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        go, PROP_TOPIC,
+        g_param_spec_string("topic", "Topic", "Publish topic", "test",
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        go, PROP_DUMMY,
+        g_param_spec_boolean("dummy", "Dummy", "Send a dummy payload per buffer", TRUE,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    gst_element_class_set_static_metadata(el, "NvMsgBroker", "Sink/Network",
+                                          "In-process/file message broker sink", "mainstream");
+    gst_element_class_add_static_pad_template(el, &sink_tmpl);
+    sink->start = GST_DEBUG_FUNCPTR(gst_nvmsgbroker_start);
+    sink->stop = GST_DEBUG_FUNCPTR(gst_nvmsgbroker_stop);
+    sink->render = GST_DEBUG_FUNCPTR(gst_nvmsgbroker_render);
+}
+
+static void gst_nvmsgbroker_init(GstNvMsgBroker *self)
+{
+    self->conn_str = g_strdup("mem:");
+    self->topic = g_strdup("test");
+    self->dummy = TRUE;
+    self->h = NULL;
+}
+
+gboolean gst_nvmsgbroker_register(GstPlugin *plugin)
+{
+    return gst_element_register(plugin, "nvmsgbroker", GST_RANK_PRIMARY,
+                                gst_nvmsgbroker_get_type());
+}

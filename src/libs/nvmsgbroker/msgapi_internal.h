@@ -1,0 +1,28 @@
+#ifndef MSGAPI_INTERNAL_H
+#define MSGAPI_INTERNAL_H
+#include <stddef.h>
+#include "nvds_msgapi.h"
+
+#define MSGAPI_KIND_MEM 1
+#define MSGAPI_KIND_KAFKA 2
+#define MSGAPI_KIND_REDIS 3
+
+#ifdef MAINSTREAM_HAVE_RDKAFKA
+NvDsMsgApiHandle msgapi_kafka_connect(char *connection_str, nvds_msgapi_connect_cb_t connect_cb);
+NvDsMsgApiErrorType msgapi_kafka_send(NvDsMsgApiHandle h, char *topic, const uint8_t *payload,
+                                      size_t nbuf);
+NvDsMsgApiErrorType msgapi_kafka_subscribe(NvDsMsgApiHandle h, char **topics, int num_topics,
+                                           nvds_msgapi_subscribe_request_cb_t cb, void *user);
+void msgapi_kafka_do_work(NvDsMsgApiHandle h);
+NvDsMsgApiErrorType msgapi_kafka_disconnect(NvDsMsgApiHandle h);
+#endif
+#ifdef MAINSTREAM_HAVE_HIREDIS
+NvDsMsgApiHandle msgapi_redis_connect(char *connection_str, nvds_msgapi_connect_cb_t connect_cb);
+NvDsMsgApiErrorType msgapi_redis_send(NvDsMsgApiHandle h, char *topic, const uint8_t *payload,
+                                      size_t nbuf);
+NvDsMsgApiErrorType msgapi_redis_subscribe(NvDsMsgApiHandle h, char **topics, int num_topics,
+                                           nvds_msgapi_subscribe_request_cb_t cb, void *user);
+void msgapi_redis_do_work(NvDsMsgApiHandle h);
+NvDsMsgApiErrorType msgapi_redis_disconnect(NvDsMsgApiHandle h);
+#endif
+#endif
