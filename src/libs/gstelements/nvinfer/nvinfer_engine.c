@@ -11,6 +11,7 @@
 #include "nvds_roi_gather.h"
 #include "nvdsinfer.h"
 #include "nvinfer_cluster.h"
+#include "nvinfer_preproc_hip.h"
 #include "provider.h"
 
 #include <dlfcn.h>
@@ -34,11 +35,39 @@ struct NvInferEngine {
 };
 
 static int g_roi_hip_hits;
+static int g_preproc_hip_hits;
 
 int nvinfer_engine_roi_hip_hits(void)
 {
     return g_roi_hip_hits;
 }
+
+int nvinfer_engine_preproc_hip_hits(void)
+{
+    return g_preproc_hip_hits;
+}
+
+int nvinfer_engine_hip_available(void)
+{
+#ifdef MAINSTREAM_HAVE_HIP
+    return nvinfer_preproc_hip_available();
+#else
+    return 0;
+#endif
+}
+
+#ifndef MAINSTREAM_HAVE_HIP
+int nvinfer_preproc_hip_available(void)
+{
+    return 0;
+}
+
+int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job)
+{
+    (void)job;
+    return -1;
+}
+#endif
 
 static int clampi(int v, int lo, int hi)
 {
@@ -211,6 +240,54 @@ static float *try_roi_gather(const NvInferEngine *e, const GstVideoFrame *f, int
     return out;
 }
 
+static float *try_nv12_hip(const NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
+                           int roi_w, int roi_h, int C, int H, int W)
+{
+    NvInferPreprocHipJob job;
+    float *dst;
+    if (GST_VIDEO_FRAME_FORMAT(f) != GST_VIDEO_FORMAT_NV12)
+        return NULL;
+    if (!nvinfer_preproc_hip_available())
+        return NULL;
+    dst = g_malloc(sizeof(float) * (size_t)C * (size_t)H * (size_t)W);
+    if (!dst)
+        return NULL;
+    memset(&job, 0, sizeof job);
+    job.y = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    job.y_pitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    job.uv = GST_VIDEO_FRAME_PLANE_DATA(f, 1);
+    job.uv_pitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(f, 1);
+    job.uv_h = (int)GST_VIDEO_FRAME_COMP_HEIGHT(f, 1);
+    job.src_w = (int)GST_VIDEO_FRAME_WIDTH(f);
+    job.src_h = (int)GST_VIDEO_FRAME_HEIGHT(f);
+    job.roi_x = roi_x;
+    job.roi_y = roi_y;
+    job.roi_w = roi_w;
+    job.roi_h = roi_h;
+    job.dst = dst;
+    job.C = C;
+    job.H = H;
+    job.W = W;
+    job.maintain_aspect = e->cfg.maintain_aspect ? 1 : 0;
+    job.symmetric_padding = e->cfg.symmetric_padding ? 1 : 0;
+    job.scale = e->cfg.net_scale != 0.f ? e->cfg.net_scale : 1.f;
+    if (e->cfg.n_offsets > 0)
+        job.off[0] = e->cfg.offsets[0];
+    if (e->cfg.n_offsets > 1)
+        job.off[1] = e->cfg.offsets[1];
+    if (e->cfg.n_offsets > 2)
+        job.off[2] = e->cfg.offsets[2];
+    job.bgr = e->cfg.color_format == 1;
+    job.gray = C == 1;
+    job.nhwc = e->cfg.network_input_order == 1;
+    if (nvinfer_preproc_nv12_hip(&job) != 0) {
+        g_free(dst);
+        return NULL;
+    }
+    g_preproc_hip_hits++;
+    return dst;
+}
+
 static float *preproc_roi(const NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
                           int roi_w, int roi_h, int *out_c, int *out_h, int *out_w)
 {
@@ -263,6 +340,13 @@ static float *preproc_roi(const NvInferEngine *e, const GstVideoFrame *f, int ro
         C = 1;
     {
         float *hip = try_roi_gather(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W);
+        if (hip) {
+            *out_c = C;
+            *out_h = H;
+            *out_w = W;
+            return hip;
+        }
+        hip = try_nv12_hip(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W);
         if (hip) {
             *out_c = C;
             *out_h = H;

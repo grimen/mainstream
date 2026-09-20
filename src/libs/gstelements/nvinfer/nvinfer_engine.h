@@ -34,5 +34,11 @@ gboolean nvinfer_engine_infer_objects(NvInferEngine *e, GstVideoFrame *vf, NvDsF
 /* How many secondary crops used nvds_roi_gather (HIP when a device exists). */
 int nvinfer_engine_roi_hip_hits(void);
 
+/* How many NV12 preproc_roi calls used HIP (not CPU sample_rgb). */
+int nvinfer_engine_preproc_hip_hits(void);
+
+/* 1 if HIP preprocess was compiled in and a device is present. */
+int nvinfer_engine_hip_available(void);
+
 G_END_DECLS
 #endif
