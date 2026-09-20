@@ -1,0 +1,5 @@
+# packet logger — nvds_log (frozen includes/nvds_logger.h)
+add_library(nvds_logger STATIC nvds_logger.c)
+target_include_directories(nvds_logger PUBLIC ${CMAKE_SOURCE_DIR}/../includes)
+target_compile_options(nvds_logger PRIVATE -Wall -Wextra -Werror)
+set_target_properties(nvds_logger PROPERTIES POSITION_INDEPENDENT_CODE ON)

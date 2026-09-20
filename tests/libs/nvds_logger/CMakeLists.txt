@@ -1,0 +1,5 @@
+add_executable(test_nvds_logger test_nvds_logger.c)
+target_include_directories(test_nvds_logger PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
+target_link_libraries(test_nvds_logger PRIVATE nvds_logger)
+target_compile_options(test_nvds_logger PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvds_logger COMMAND test_nvds_logger)
