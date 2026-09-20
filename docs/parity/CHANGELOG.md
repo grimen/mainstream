@@ -1,5 +1,9 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — IPlugin is a developer interface
+
+- Added section 3 leaf: `NvDsInferPluginFactoryRuntimeGet` / `nvinfer1::IPlugin`. GPU ~1:1 is HIP enqueue + MIGraphX custom ops behind the same `custom-lib-name` load. Not collapsed into ONNX infer or bbox parsers.
+
 ## 2026-09-21 — fold TensorRT `.engine` into nvinfer
 
 - Dropped the last near-impossible leaf. `.engine` / CUDA IPlugin is NVIDIA packaging of GPU infer; ONNX+MIGraphX is the same `nvinfer` job (section 3).

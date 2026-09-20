@@ -28,7 +28,11 @@ Every leaf row uses two axes plus a feasibility flag:
 
 Compact cell: `progress · partial`. If infeasible: `planned · near-impossible` and the Notes column **must** say why.
 
-**`near-impossible` = no GPU-accelerated ~1:1 implementation** (no HIP / VA VPP / VCN / MIGraphX path that does the same work on the GPU). A GPU stand-in is `planned`/`progress`/`done` **on the existing feature row**, not a second row. NVIDIA packaging of the same job (TensorRT `.engine` vs ONNX, NVDEC vs VA) is a note, not a new leaf. Jetson-only or non-GPU platform stacks are `out-v1`. Never write “use X instead” on a near-impossible row — that means the row is the wrong bucket. §13 may be empty.
+**`near-impossible` = no GPU-accelerated ~1:1 implementation** (no HIP / VA VPP / VCN / MIGraphX path that does the same work on the GPU). A GPU stand-in is `planned`/`progress`/`done` **on the existing feature row**, not a second row. NVIDIA packaging of the same job (TensorRT `.engine` vs ONNX, NVDEC vs VA) is a note, not a new leaf.
+
+**IPlugin is not packaging.** Frozen `includes/nvdsinfer_custom_impl.h` (`NvDsInferPluginFactoryRuntimeGet`, `nvinfer1::IPlugin`) is a developer interface. Keep it as its own leaf: map enqueue/serialize/dims onto HIP + MIGraphX custom ops, same `custom-lib-name` load, assuming GPU infer works. Do not collapse it into ONNX infer or into bbox parsers (`NvDsInferParseCustomFunc` is a different symbol).
+
+Jetson-only or non-GPU platform stacks are `out-v1`. Never write “use X instead” on a near-impossible row — that means the row is the wrong bucket. §13 may be empty.
 
 - `done · partial` is allowed (shipped a subset and stopped).
 - OUT-v1 is a product-scope choice (tiler, DS3D, audio, Argus, NVMM, DLA-as-a-chip).

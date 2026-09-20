@@ -38,10 +38,10 @@ Counted from leaf rows below (excluding the section-13 index duplicates).
 | `done · full` | 12 |
 | `done · partial` | 37 |
 | `progress · *` | 15 |
-| `planned · none` (in-scope) | 48 |
+| `planned · none` (in-scope) | 49 |
 | `planned · near-impossible` | 0 |
 | `out-v1` | 28 |
-| **Leaf rows (sections 1–12)** | **140** |
+| **Leaf rows (sections 1–12)** | **141** |
 
 Next in-scope holes (already filed): [#154](https://github.com/grimen/mainstream/issues/154) device-resident HIP · [#155](https://github.com/grimen/mainstream/issues/155) MIGraphX device tensors · [#156](https://github.com/grimen/mainstream/issues/156) VA/DMABUF gst path · [#157](https://github.com/grimen/mainstream/issues/157) VA decode/encode · [#158](https://github.com/grimen/mainstream/issues/158) kafka/redis live roundtrip.
 
@@ -110,7 +110,7 @@ Contract: frozen `includes/nvbufsurface.h`, `includes/nvbufsurftransform.h`. Sea
 
 ## 3. Inference
 
-NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 is the same element (`nvinfer`) on MIGraphX. `.engine` files are TensorRT's serialization of that job, not a separate feature.
+NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infer job is `nvinfer` on MIGraphX (ONNX, not `.engine`). Custom layers are a separate developer interface (`IPlugin` / PluginFactory in frozen `includes/nvdsinfer_custom_impl.h`) that maps onto HIP/MIGraphX ops once that infer path works.
 
 | Feature | DS | Status | Evidence | Notes |
 |---|---|---|---|---|
@@ -126,7 +126,8 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 is the same
 | cluster-mode 2 NMS | 9.1 | `done · full` | `nvinfer_cluster.c` | |
 | cluster-mode 3 ClusterHybrid+NMS | 9.1 | `done · partial` | #124 | |
 | cluster-mode 4 none | 9.1 | `done · full` | `nvinfer_cluster.c` | |
-| Custom bbox parsers (YOLO etc.) | 9.1 | `planned · none` | BOUNDARY GREEN | Open in NVIDIA tree; not wired as first-class here. YOLO test1 uses built-in parse. Custom TRT IPlugin layers are the same class: HIP/MIGraphX ops for that model, not a separate SDK feature. |
+| Custom bbox parsers (YOLO etc.) | 9.1 | `planned · none` | BOUNDARY GREEN `NvDsInferParseCustomFunc` | `parse-bbox-func-name` + `custom-lib-name`. Not IPlugin. YOLO test1 uses built-in parse. |
+| IPlugin / PluginFactory (`NvDsInferPluginFactoryRuntimeGet`) | 9.1 | `planned · none` | frozen `includes/nvdsinfer_custom_impl.h` | Developer custom-lib, same `custom-lib-name` load. Map `nvinfer1::IPlugin` enqueue/serialize/dims onto HIP kernels + MIGraphX custom ops. Assuming GPU infer works; not “run CUDA plugin .so as-is”. |
 | DLA | 9.1 | `out-v1` | DS 9.1 notes | Jetson/NVIDIA NPU. GPU infer is `nvinfer`/MIGraphX, not a DLA device. |
 | INT8 auto-calibration | 9.1 | `planned · none` | SPEC §4 | MIGraphX quantization is manual; TRT calibrator not portable. |
 | `nvinferserver` (Triton) | 9.1 | `planned · none` | ELEMENTS.md | Optional later; Triton+TRT GPU backends are NVIDIA-shaped. |
