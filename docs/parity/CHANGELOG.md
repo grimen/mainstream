@@ -1,5 +1,9 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — Effort t-shirt + AMD stand-in on every leaf
+
+- Columns: Status, Effort (S/M/L/XL/—, remaining complexity, no calendar time), AMD (HIP / VA-VCN / MIGraphX / GStreamer / OSS).
+
 ## 2026-09-21 — DeepStream Libraries (Python CV) as own section
 
 - Promoted off out-v1. Meta-wheel is CUDA-pinned installer (not shipped). Three modules: CV-CUDA Apache-2.0 → HIP `cvcuda`; nvImageCodec Apache-2.0 → CPU/VA codecs (not nvJPEG CUDA extras); PyNvVideoCodec MIT over Video Codec SDK → VCN/VA / nvv4l2 Python.

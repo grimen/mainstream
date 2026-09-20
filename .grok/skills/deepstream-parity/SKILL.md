@@ -18,13 +18,15 @@ Work in a worktree from `origin/integration/v0.1`. Do not edit `includes/` or th
 
 ## Status vocabulary
 
-Every leaf row uses two axes plus a feasibility flag:
+Every leaf row uses lifecycle × completeness, plus **Effort** (t-shirt, remaining work, no calendar time) and **AMD** (portable stand-in).
 
 | Field | Values |
 |---|---|
 | Lifecycle | `planned` · `progress` · `done` |
 | Completeness | `none` · `partial` · `full` |
 | Feasibility | `ok` · `near-impossible` |
+| Effort | `S` localized wrap · `M` one packet · `L` crosses elements · `XL` new stack · `—` nothing left / not wrapping |
+| AMD | HIP / VA-VCN / MIGraphX / GStreamer / OSS — keep the DeepStream name |
 
 Compact cell: `progress · partial`. If infeasible: `planned · near-impossible` and the Notes column **must** say why.
 
@@ -32,7 +34,7 @@ Compact cell: `progress · partial`. If infeasible: `planned · near-impossible`
 
 **IPlugin is not packaging.** Frozen `includes/nvdsinfer_custom_impl.h` (`NvDsInferPluginFactoryRuntimeGet`, `nvinfer1::IPlugin`) is a developer interface. Keep it as its own leaf: map enqueue/serialize/dims onto HIP + MIGraphX custom ops, same `custom-lib-name` load, assuming GPU infer works. Do not collapse it into ONNX infer or into bbox parsers (`NvDsInferParseCustomFunc` is a different symbol).
 
-Jetson-only or non-GPU platform stacks are `out-v1`. Never write “use X instead” on a near-impossible row — that means the row is the wrong bucket. §13 may be empty.
+Never write “use X instead” on a near-impossible row — that means the row is the wrong bucket. §14 may be empty. Every new or edited leaf must have Effort (S/M/L/XL/—) and AMD. Do not put hours, days, or weeks in Effort.
 
 - `done · partial` is allowed (shipped a subset and stopped).
 - OUT-v1 is only NVIDIA products/tools/removed APIs we are not wrapping (TAO the product, Graph Composer, RIVA ASR, sample-app zoos). Gst element names with a portable backend are `planned`.
