@@ -1,10 +1,12 @@
 # nvinfer — MIGraphX backend (DS 9.1 names). dlopen libmigraphx_c via A4; do not link it.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
-add_library(gstelements_nvinfer STATIC gstnvinfer.c nvinfer_cfg.c nvinfer_engine.c)
+add_library(gstelements_nvinfer STATIC gstnvinfer.c nvinfer_cfg.c nvinfer_engine.c
+            nvinfer_cluster.c)
 target_include_directories(gstelements_nvinfer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gstelements_nvinfer PUBLIC PkgConfig::GST nvdsgst_meta nvds_meta
-                                                 provider_migraphx nvds_roi_gather nvbufsurface m)
+                                                 provider_migraphx nvds_roi_gather nvbufsurface
+                                                 nvds_inferutils m)
 target_compile_options(gstelements_nvinfer PRIVATE -Wall -Wextra -Werror)
 set_target_properties(gstelements_nvinfer PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

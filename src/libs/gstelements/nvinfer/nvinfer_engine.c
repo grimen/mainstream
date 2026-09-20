@@ -9,6 +9,8 @@
 
 #include "nvbufsurface.h"
 #include "nvds_roi_gather.h"
+#include "nvdsinfer.h"
+#include "nvinfer_cluster.h"
 #include "provider.h"
 
 #include <dlfcn.h>
@@ -360,25 +362,6 @@ typedef struct Det {
     float left, top, width, height;
 } Det;
 
-static float iou_of(const Det *a, const Det *b)
-{
-    float x1 = fmaxf(a->left, b->left);
-    float y1 = fmaxf(a->top, b->top);
-    float x2 = fminf(a->left + a->width, b->left + b->width);
-    float y2 = fminf(a->top + a->height, b->top + b->height);
-    float iw = fmaxf(0.f, x2 - x1);
-    float ih = fmaxf(0.f, y2 - y1);
-    float inter = iw * ih;
-    float ua = a->width * a->height + b->width * b->height - inter;
-    return ua > 0.f ? inter / ua : 0.f;
-}
-
-static int det_cmp(const void *x, const void *y)
-{
-    float d = ((const Det *)y)->conf - ((const Det *)x)->conf;
-    return d < 0 ? -1 : d > 0 ? 1 : 0;
-}
-
 static void attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBatchMeta *batch, const Det *d)
 {
     NvDsObjectMeta *obj = nvds_acquire_obj_meta_from_pool(batch);
@@ -507,25 +490,26 @@ static void parse_yolo(NvInferEngine *e, const float *out, const int64_t *osh, i
         dets[ndet].height = bh * sy;
         ndet++;
     }
-    qsort(dets, (size_t)ndet, sizeof *dets, det_cmp);
-    int keep_n = 0;
-    char *killed = g_malloc0((gsize)ndet);
-    int topk = e->cfg.topk > 0 ? e->cfg.topk : ndet;
-    for (int i = 0; i < ndet && keep_n < topk; i++) {
-        if (killed[i])
-            continue;
-        if (e->cfg.cluster_mode != 4) {
-            for (int j = i + 1; j < ndet; j++) {
-                if (killed[j] || dets[j].cls != dets[i].cls)
-                    continue;
-                if (iou_of(&dets[i], &dets[j]) > e->cfg.nms_iou)
-                    killed[j] = 1;
-            }
-        }
-        attach_det(e, frame, batch, &dets[i]);
-        keep_n++;
+    NvDsInferObjectDetectionInfo *objs = g_new0(NvDsInferObjectDetectionInfo, (guint)ndet);
+    for (int i = 0; i < ndet; i++) {
+        objs[i].classId = (unsigned int)dets[i].cls;
+        objs[i].left = dets[i].left;
+        objs[i].top = dets[i].top;
+        objs[i].width = dets[i].width;
+        objs[i].height = dets[i].height;
+        objs[i].detectionConfidence = dets[i].conf;
     }
-    g_free(killed);
+    int keep_n = nvinfer_cluster_objects(&e->cfg, objs, ndet);
+    for (int i = 0; i < keep_n; i++) {
+        Det d = {.cls = (int)objs[i].classId,
+                 .conf = objs[i].detectionConfidence,
+                 .left = objs[i].left,
+                 .top = objs[i].top,
+                 .width = objs[i].width,
+                 .height = objs[i].height};
+        attach_det(e, frame, batch, &d);
+    }
+    g_free(objs);
     g_free(dets);
 }
 

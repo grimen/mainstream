@@ -237,6 +237,8 @@ void nvinfer_cfg_init(NvInferCfg *cfg)
     cfg->network_type = 0;
     cfg->num_classes = 0;
     cfg->cluster_mode = 2;
+    cfg->eps = 0.7f;
+    cfg->dbscan_min_score = 0.f;
     cfg->process_mode = 1;
     cfg->operate_on_gie_id = -1;
     cfg->n_operate_on_class_ids = 0;
@@ -344,6 +346,10 @@ static void apply_key(NvInferCfg *cfg, const char *dir, const char *key, const c
         parse_uint(val, &cfg->num_classes);
     else if (strcmp(key, "cluster-mode") == 0)
         parse_uint(val, &cfg->cluster_mode);
+    else if (strcmp(key, "eps") == 0)
+        parse_float(val, &cfg->eps);
+    else if (strcmp(key, "dbscan-min-score") == 0)
+        parse_float(val, &cfg->dbscan_min_score);
     else if (strcmp(key, "process-mode") == 0)
         parse_uint(val, &cfg->process_mode);
     else if (strcmp(key, "operate-on-gie-id") == 0 || strcmp(key, "infer-on-gie-id") == 0)
