@@ -1,0 +1,811 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * Smart record (gst-nvdssr) — cache encoded AUs, NvDsSRStart/Stop writes
+ * an MP4/MKV clip. Contract: frozen includes/gst-nvdssr.h. GREEN
+ * src/gst-utils/gst-nvdssr is Apache/CPU and is left read-only.
+ */
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
+#include "gst-nvdssr.h"
+#include "sr_mux.h"
+
+#include <gst/pbutils/pbutils.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+GST_DEBUG_CATEGORY_STATIC(gst_nvdssr_debug);
+#define GST_CAT_DEFAULT gst_nvdssr_debug
+
+#define NVDSSR_MAX_RECORD_DURATION 300
+#define NVDSSR_DEFAULT_RECORD_DURATION 10
+#define NVDSSR_DEFAULT_CACHE_DURATION 30
+
+typedef struct {
+    GstBin parent;
+    NvDsSRContext *ctx;
+} GstNvDsSRBin;
+
+typedef struct {
+    GstBinClass parent_class;
+} GstNvDsSRBinClass;
+
+#define GST_TYPE_NVDS_SR_BIN (gst_nvds_sr_bin_get_type())
+#define GST_NVDS_SR_BIN(obj) (G_TYPE_CHECK_INSTANCE_CAST((obj), GST_TYPE_NVDS_SR_BIN, GstNvDsSRBin))
+
+static GType gst_nvds_sr_bin_get_type(void);
+
+typedef struct {
+    GstClockTime pts;
+    GstBuffer *buf;
+} SrCached;
+
+typedef struct {
+    guint timeout_src_id;
+    GThread *user_callback_thread;
+    GCond reset_cond;
+    GstElement *muxer;
+    GstElement *enc_que;
+    GstElement *enc_audio_que;
+    GstElement *record_audio_que;
+    gboolean have_video;
+    gboolean have_audio;
+    GstClockTime last_pts;
+    GstClockTime last_pts_audio;
+    gboolean have_invalid_pts;
+    gulong video_probe_id;
+    gulong audio_probe_id;
+    gint session_id;
+    gboolean completing;
+    GQueue video_cache;
+    GQueue audio_cache;
+} NvDsSRContextPriv;
+
+static void gst_nvds_sr_bin_init(GstNvDsSRBin *self)
+{
+    self->ctx = NULL;
+}
+
+static void on_encode_complete(NvDsSRContext *ctx);
+
+static void gst_nvds_sr_bin_handle_message(GstBin *bin, GstMessage *message)
+{
+    GstNvDsSRBin *self = GST_NVDS_SR_BIN(bin);
+    NvDsSRContext *ctx = self->ctx;
+    GstBinClass *parent_class = GST_BIN_CLASS(g_type_class_peek_parent(GST_BIN_GET_CLASS(bin)));
+
+    if (ctx && ctx->encodebin && GST_MESSAGE_SRC(message) == GST_OBJECT(ctx->encodebin)) {
+        if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS) {
+            on_encode_complete(ctx);
+            gst_message_unref(message);
+            return;
+        }
+        if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ELEMENT) {
+            const GstStructure *structure = gst_message_get_structure(message);
+            if (structure && gst_structure_has_name(structure, "GstBinForwarded") &&
+                gst_structure_has_field(structure, "message")) {
+                const GValue *val = gst_structure_get_value(structure, "message");
+                if (val && G_VALUE_TYPE(val) == GST_TYPE_MESSAGE) {
+                    GstMessage *child = g_value_get_boxed(val);
+                    if (child && GST_MESSAGE_TYPE(child) == GST_MESSAGE_EOS) {
+                        on_encode_complete(ctx);
+                        gst_message_unref(message);
+                        return;
+                    }
+                }
+            }
+        }
+        if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_STATE_CHANGED) {
+            GstState old_s = GST_STATE_NULL, new_s = GST_STATE_NULL;
+            gst_message_parse_state_changed(message, &old_s, &new_s, NULL);
+            g_mutex_lock(&ctx->flowLock);
+            ctx->isPlaying = (new_s == GST_STATE_PLAYING);
+            g_mutex_unlock(&ctx->flowLock);
+        }
+    }
+
+    if (parent_class && parent_class->handle_message)
+        parent_class->handle_message(bin, message);
+    else
+        gst_message_unref(message);
+}
+
+static void gst_nvds_sr_bin_class_init(GstNvDsSRBinClass *klass)
+{
+    GST_BIN_CLASS(klass)->handle_message = gst_nvds_sr_bin_handle_message;
+}
+
+G_DEFINE_TYPE(GstNvDsSRBin, gst_nvds_sr_bin, GST_TYPE_BIN);
+
+static void cached_free(gpointer p)
+{
+    SrCached *c = p;
+    if (!c)
+        return;
+    if (c->buf)
+        gst_buffer_unref(c->buf);
+    g_free(c);
+}
+
+static void cache_clear(GQueue *q)
+{
+    g_queue_clear_full(q, cached_free);
+}
+
+static void cache_add(GQueue *q, GstBuffer *buf, GstClockTime window)
+{
+    SrCached *c = g_new0(SrCached, 1);
+    c->buf = gst_buffer_ref(buf);
+    c->pts = GST_BUFFER_PTS(buf);
+    g_queue_push_tail(q, c);
+    if (window == 0 || c->pts == GST_CLOCK_TIME_NONE)
+        return;
+    while (!g_queue_is_empty(q)) {
+        SrCached *head = g_queue_peek_head(q);
+        if (head->pts == GST_CLOCK_TIME_NONE || c->pts < head->pts)
+            break;
+        if (c->pts - head->pts <= window)
+            break;
+        g_queue_pop_head(q);
+        cached_free(head);
+    }
+}
+
+static void cache_trim_window(GQueue *q, GstClockTime window)
+{
+    SrCached *last;
+    GstClockTime end;
+    if (g_queue_is_empty(q) || window == 0)
+        return;
+    last = g_queue_peek_tail(q);
+    end = last->pts;
+    while (!g_queue_is_empty(q)) {
+        SrCached *head = g_queue_peek_head(q);
+        if (head->pts == GST_CLOCK_TIME_NONE || end == GST_CLOCK_TIME_NONE)
+            break;
+        if (end >= head->pts && end - head->pts <= window)
+            break;
+        g_queue_pop_head(q);
+        cached_free(head);
+    }
+}
+
+static void ensure_debug(void)
+{
+    static gsize once = 0;
+    if (g_once_init_enter(&once)) {
+        GST_DEBUG_CATEGORY_INIT(gst_nvdssr_debug, "nvdssr", 0, "smart record");
+        g_once_init_leave(&once, 1);
+    }
+}
+
+static void set_new_file_name(NvDsSRContext *ctx)
+{
+    gchar *filename = NULL;
+    char time_data[16];
+    const gchar *ext = "mp4";
+    time_t rawtime;
+    struct tm tm_log;
+    static int counter = 0;
+
+    g_return_if_fail(ctx);
+    if (ctx->initParams.containerType == NVDSSR_CONTAINER_MKV)
+        ext = "mkv";
+    time(&rawtime);
+    gmtime_r(&rawtime, &tm_log);
+    strftime(time_data, sizeof(time_data), "%Y%m%d-%H%M%S", &tm_log);
+    if (ctx->initParams.dirpath) {
+        filename = g_strdup_printf("%s/%s_%05d_%s_%ld.%s", ctx->initParams.dirpath,
+                                   ctx->initParams.fileNamePrefix, counter++, time_data,
+                                   (long)getpid(), ext);
+    }
+    else {
+        filename = g_strdup_printf("%s_%05d_%s_%ld.%s", ctx->initParams.fileNamePrefix, counter++,
+                                   time_data, (long)getpid(), ext);
+    }
+    gst_element_set_state(ctx->filesink, GST_STATE_NULL);
+    g_object_set(G_OBJECT(ctx->filesink), "location", filename, "sync", FALSE, "async", FALSE,
+                 NULL);
+    gst_element_set_locked_state(ctx->filesink, FALSE);
+    if (GST_STATE(ctx->recordbin) >= GST_STATE_PAUSED)
+        gst_element_set_state(ctx->filesink, GST_STATE_PLAYING);
+    else
+        gst_element_sync_state_with_parent(ctx->filesink);
+    g_free(filename);
+}
+
+static gpointer reset_encode_bin(gpointer data)
+{
+    NvDsSRContext *ctx = data;
+    NvDsSRContextPriv *priv;
+
+    g_return_val_if_fail(ctx, NULL);
+    priv = ctx->privData;
+    g_usleep(10000);
+    if (gst_element_set_state(ctx->encodebin, GST_STATE_READY) == GST_STATE_CHANGE_FAILURE)
+        GST_ERROR_OBJECT(ctx->encodebin, "Failed in resetting encodebin");
+    gst_element_set_state(ctx->filesink, GST_STATE_NULL);
+    g_object_set(G_OBJECT(ctx->filesink), "location", "/dev/null", NULL);
+    if (!gst_element_sync_state_with_parent(ctx->encodebin))
+        GST_ERROR_OBJECT(ctx->encodebin, "Couldn't sync encodebin with parent");
+    g_mutex_lock(&ctx->flowLock);
+    ctx->resetDone = TRUE;
+    priv->completing = FALSE;
+    g_cond_signal(&priv->reset_cond);
+    g_mutex_unlock(&ctx->flowLock);
+    return NULL;
+}
+
+static gpointer run_user_callback(gpointer data)
+{
+    NvDsSRRecordingInfo *info = data;
+    NvDsSRContext *ctx;
+    NvDsSRContextPriv *priv;
+    gchar *file;
+    gchar *rpath = NULL;
+    gchar *uri;
+    GstDiscoverer *discoverer;
+    GstDiscovererInfo *dis_info;
+    GError *err = NULL;
+
+    g_return_val_if_fail(info, NULL);
+    ctx = info->ctx;
+    priv = ctx->privData;
+    file = info->filename;
+    if (!file || !g_strcmp0(file, "/dev/null")) {
+        g_free(file);
+        g_free(info);
+        return NULL;
+    }
+    {
+        gchar *slash = g_strrstr(file, "/");
+        if (slash) {
+            info->filename = g_strdup(slash + 1);
+            g_free(file);
+        }
+    }
+    if (ctx->initParams.dirpath)
+        rpath = realpath(ctx->initParams.dirpath, NULL);
+    else
+        rpath = realpath("./", NULL);
+    uri = g_strconcat("file://", rpath ? rpath : "", "/", info->filename, NULL);
+    g_free(rpath);
+
+    info->containerType = ctx->initParams.containerType;
+    info->dirpath = ctx->initParams.dirpath;
+    info->sessionId = (NvDsSRSessionId)priv->session_id;
+    info->containsVideo = priv->have_video;
+    info->containsAudio = priv->have_audio;
+    info->width = ctx->initParams.width;
+    info->height = ctx->initParams.height;
+
+    discoverer = gst_discoverer_new(GST_SECOND, &err);
+    if (discoverer) {
+        dis_info = gst_discoverer_discover_uri(discoverer, uri, &err);
+        if (dis_info) {
+            GList *vlist = gst_discoverer_info_get_video_streams(dis_info);
+            GList *alist = gst_discoverer_info_get_audio_streams(dis_info);
+            info->duration = gst_discoverer_info_get_duration(dis_info) / 1000000;
+            if (vlist) {
+                GstDiscovererVideoInfo *vinfo = vlist->data;
+                info->width = gst_discoverer_video_info_get_width(vinfo);
+                info->height = gst_discoverer_video_info_get_height(vinfo);
+                info->containsVideo = TRUE;
+                gst_discoverer_stream_info_list_free(vlist);
+            }
+            if (alist) {
+                GstDiscovererAudioInfo *ainfo = alist->data;
+                info->channels = gst_discoverer_audio_info_get_channels(ainfo);
+                info->samplingRate = gst_discoverer_audio_info_get_sample_rate(ainfo);
+                info->containsAudio = TRUE;
+                gst_discoverer_stream_info_list_free(alist);
+            }
+            gst_object_unref(dis_info);
+        }
+        g_clear_error(&err);
+        gst_object_unref(discoverer);
+    }
+    g_clear_error(&err);
+    g_free(uri);
+
+    if (ctx->initParams.callback)
+        ctx->initParams.callback(info, ctx->uData);
+
+    g_free(info->filename);
+    g_free(info);
+    return NULL;
+}
+
+static void on_encode_complete(NvDsSRContext *ctx)
+{
+    NvDsSRContextPriv *priv = ctx->privData;
+    gchar *file = NULL;
+    NvDsSRRecordingInfo *info;
+
+    g_mutex_lock(&ctx->flowLock);
+    if (ctx->resetDone || priv->completing) {
+        g_mutex_unlock(&ctx->flowLock);
+        return;
+    }
+    priv->completing = TRUE;
+    g_mutex_unlock(&ctx->flowLock);
+
+    g_object_get(G_OBJECT(ctx->filesink), "location", &file, NULL);
+    info = g_new0(NvDsSRRecordingInfo, 1);
+    info->ctx = ctx;
+    info->filename = file;
+    if (priv->user_callback_thread)
+        g_thread_unref(priv->user_callback_thread);
+    priv->user_callback_thread = g_thread_new("nvdssr-cb", run_user_callback, info);
+    if (ctx->resetThread)
+        g_thread_unref(ctx->resetThread);
+    ctx->resetThread = g_thread_new("nvdssr-reset", reset_encode_bin, ctx);
+}
+
+static GstPadProbeReturn queue_src_probe(GstPad *pad, GstPadProbeInfo *info, gpointer u_data)
+{
+    NvDsSRContext *ctx = u_data;
+    NvDsSRContextPriv *priv = ctx->privData;
+    GstBuffer *buf;
+    (void)pad;
+
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+        GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
+        if (ev && GST_EVENT_TYPE(ev) == GST_EVENT_EOS && !ctx->recordOn)
+            return GST_PAD_PROBE_DROP;
+        return GST_PAD_PROBE_OK;
+    }
+    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
+        return GST_PAD_PROBE_OK;
+    buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    g_mutex_lock(&ctx->flowLock);
+    if (GST_BUFFER_PTS(buf) == GST_CLOCK_TIME_NONE) {
+        GST_BUFFER_PTS(buf) = priv->last_pts + GST_USECOND;
+        priv->have_invalid_pts = TRUE;
+    }
+    priv->last_pts = GST_BUFFER_PTS(buf);
+    cache_add(&priv->video_cache, buf, ctx->initParams.cacheSize * GST_SECOND);
+    if (ctx->recordOn && !GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT))
+        ctx->gotKeyFrame = TRUE;
+    if (ctx->recordOn) {
+        g_mutex_unlock(&ctx->flowLock);
+        return GST_PAD_PROBE_OK;
+    }
+    g_mutex_unlock(&ctx->flowLock);
+    return GST_PAD_PROBE_DROP;
+}
+
+static GstPadProbeReturn audio_queue_src_probe(GstPad *pad, GstPadProbeInfo *info, gpointer u_data)
+{
+    NvDsSRContext *ctx = u_data;
+    NvDsSRContextPriv *priv = ctx->privData;
+    GstBuffer *buf;
+    (void)pad;
+
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+        GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
+        if (ev && GST_EVENT_TYPE(ev) == GST_EVENT_EOS && !ctx->recordOn)
+            return GST_PAD_PROBE_DROP;
+        return GST_PAD_PROBE_OK;
+    }
+    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
+        return GST_PAD_PROBE_OK;
+    buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    if (GST_BUFFER_PTS(buf) == GST_CLOCK_TIME_NONE) {
+        GST_BUFFER_PTS(buf) = priv->last_pts_audio + GST_USECOND;
+        priv->have_invalid_pts = TRUE;
+    }
+    priv->last_pts_audio = GST_BUFFER_PTS(buf);
+    cache_add(&priv->audio_cache, buf, ctx->initParams.cacheSize * GST_SECOND);
+    return ctx->recordOn ? GST_PAD_PROBE_OK : GST_PAD_PROBE_DROP;
+}
+
+static gboolean create_encode_bin(NvDsSRContext *ctx)
+{
+    static int instance_id = 0;
+    gchar elem_name[64];
+    GstPad *sink_pad;
+    GstElement *muxer, *enc_que, *enc_audio_que, *filesink, *encodebin;
+    NvDsSRContextPriv *priv = ctx->privData;
+
+    g_snprintf(elem_name, sizeof(elem_name), "mux_elem%d", instance_id);
+    muxer = gst_nvdssr_make_muxer(ctx->initParams.containerType, elem_name);
+    if (!muxer)
+        return FALSE;
+
+    g_snprintf(elem_name, sizeof(elem_name), "enc_que%d", instance_id);
+    enc_que = gst_element_factory_make("queue", elem_name);
+    g_snprintf(elem_name, sizeof(elem_name), "enc_audio_que%d", instance_id);
+    enc_audio_que = gst_element_factory_make("queue", elem_name);
+    g_snprintf(elem_name, sizeof(elem_name), "src_filesink%d", instance_id);
+    filesink = gst_element_factory_make("filesink", elem_name);
+    g_snprintf(elem_name, sizeof(elem_name), "enc_bin%d", instance_id);
+    encodebin = gst_bin_new(elem_name);
+    if (!enc_que || !enc_audio_que || !filesink || !encodebin)
+        return FALSE;
+
+    g_object_set(G_OBJECT(enc_que), "max-size-bytes", 0, "max-size-time", 0, "max-size-buffers", 0,
+                 NULL);
+    g_object_set(G_OBJECT(enc_audio_que), "max-size-bytes", 0, "max-size-time", 0,
+                 "max-size-buffers", 0, NULL);
+    g_object_set(G_OBJECT(filesink), "location", "/dev/null", "async", FALSE, "sync", FALSE, NULL);
+
+    gst_bin_add_many(GST_BIN(encodebin), enc_que, enc_audio_que, muxer, filesink, NULL);
+
+    sink_pad = gst_element_get_static_pad(enc_que, "sink");
+    gst_element_add_pad(encodebin, gst_ghost_pad_new("sink", sink_pad));
+    gst_object_unref(sink_pad);
+    sink_pad = gst_element_get_static_pad(enc_audio_que, "sink");
+    gst_element_add_pad(encodebin, gst_ghost_pad_new("asink", sink_pad));
+    gst_object_unref(sink_pad);
+
+    if (!gst_element_link(muxer, filesink)) {
+        GST_ERROR("failed to link muxer and filesink");
+        return FALSE;
+    }
+
+    g_object_set(encodebin, "message-forward", TRUE, NULL);
+    ctx->encodebin = encodebin;
+    ctx->filesink = filesink;
+    priv->enc_que = enc_que;
+    priv->enc_audio_que = enc_audio_que;
+    priv->muxer = muxer;
+    instance_id++;
+    return TRUE;
+}
+
+static GstPadLinkReturn ghost_pad_linked(GstPad *pad, GstObject *parent, GstPad *peer)
+{
+    NvDsSRContext *ctx = g_object_get_data(G_OBJECT(pad), "nvdssr-context");
+    NvDsSRContextPriv *priv;
+    GstPad *sink_pad, *src_pad;
+    gboolean is_audio;
+    (void)parent;
+    (void)peer;
+
+    if (!ctx)
+        return GST_PAD_LINK_REFUSED;
+    priv = ctx->privData;
+    is_audio = !g_strcmp0(GST_PAD_NAME(pad), "asink");
+    if (is_audio) {
+        priv->have_audio = TRUE;
+        sink_pad = gst_element_request_pad_simple(priv->muxer, "audio_%u");
+        src_pad = gst_element_get_static_pad(priv->enc_audio_que, "src");
+    }
+    else {
+        priv->have_video = TRUE;
+        sink_pad = gst_element_request_pad_simple(priv->muxer, "video_%u");
+        src_pad = gst_element_get_static_pad(priv->enc_que, "src");
+    }
+    GST_INFO_OBJECT(ctx->recordbin, "ghost %s linked audio=%d muxer=%s", GST_PAD_NAME(pad),
+                    is_audio, GST_ELEMENT_NAME(priv->muxer));
+    if (!sink_pad || !src_pad || gst_pad_link(src_pad, sink_pad) != GST_PAD_LINK_OK) {
+        if (sink_pad)
+            gst_object_unref(sink_pad);
+        if (src_pad)
+            gst_object_unref(src_pad);
+        return GST_PAD_LINK_REFUSED;
+    }
+    gst_object_unref(sink_pad);
+    gst_object_unref(src_pad);
+    return GST_PAD_LINK_OK;
+}
+
+static GstElement *create_cache_queue(NvDsSRContext *ctx, int instance_id, gboolean is_audio)
+{
+    GstElement *queue;
+    gchar elem_name[64];
+    GstPad *src_pad, *sink_pad, *ghost;
+    NvDsSRContextPriv *priv = ctx->privData;
+    guint64 cache_ns = ctx->initParams.cacheSize * GST_SECOND;
+
+    g_snprintf(elem_name, sizeof(elem_name), is_audio ? "audio_cache_que%d" : "cache_que%d",
+               instance_id);
+    queue = gst_element_factory_make("queue", elem_name);
+    if (!queue)
+        return NULL;
+    /* min-threshold-time deadlocks CAPS/ALLOCATION on GStreamer queue (see
+     * GNOME#762875). Cache lives in a GQueue; this queue only bounds latency. */
+    g_object_set(G_OBJECT(queue), "max-size-buffers", 0, "max-size-bytes", 0, "min-threshold-time",
+                 (guint64)0, "max-size-time", cache_ns + 5 * GST_SECOND, "leaky", 2, "silent", TRUE,
+                 NULL);
+    src_pad = gst_element_get_static_pad(queue, "src");
+    if (is_audio)
+        priv->audio_probe_id = gst_pad_add_probe(
+            src_pad, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+            audio_queue_src_probe, ctx, NULL);
+    else
+        priv->video_probe_id = gst_pad_add_probe(
+            src_pad, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+            queue_src_probe, ctx, NULL);
+    gst_object_unref(src_pad);
+
+    gst_bin_add(GST_BIN(ctx->recordbin), queue);
+    sink_pad = gst_element_get_static_pad(queue, "sink");
+    ghost = gst_ghost_pad_new(is_audio ? "asink" : "sink", sink_pad);
+    g_object_set_data(G_OBJECT(ghost), "nvdssr-context", ctx);
+    gst_pad_set_link_function(ghost, ghost_pad_linked);
+    gst_element_add_pad(ctx->recordbin, ghost);
+    gst_object_unref(sink_pad);
+    return queue;
+}
+
+static gboolean default_stop_cb(gpointer u_data)
+{
+    NvDsSRContext *ctx = u_data;
+    NvDsSRContextPriv *priv;
+    gboolean record_on;
+
+    g_return_val_if_fail(ctx, FALSE);
+    priv = ctx->privData;
+    g_mutex_lock(&ctx->flowLock);
+    record_on = ctx->recordOn;
+    priv->timeout_src_id = 0;
+    g_mutex_unlock(&ctx->flowLock);
+    if (record_on)
+        NvDsSRStop(ctx, 0);
+    return FALSE;
+}
+
+static void free_ctx(NvDsSRContext *ctx)
+{
+    if (!ctx)
+        return;
+    g_free(ctx->initParams.fileNamePrefix);
+    g_free(ctx->initParams.dirpath);
+    g_free(ctx->privData);
+    g_free(ctx);
+}
+
+NvDsSRStatus NvDsSRCreate(NvDsSRContext **pctx, NvDsSRInitParams *params)
+{
+    static int instance_id = 0;
+    static GMutex pb_lock;
+    NvDsSRContext *ctx;
+    NvDsSRContextPriv *priv;
+    GstElement *tee;
+    GstPad *src_pad, *sink_pad;
+    gchar elem_name[64];
+
+    g_return_val_if_fail(pctx != NULL, NVDSSR_STATUS_INVALID_VAL);
+    g_return_val_if_fail(params != NULL, NVDSSR_STATUS_INVALID_VAL);
+    ensure_debug();
+
+    g_mutex_lock(&pb_lock);
+    gst_pb_utils_init();
+    g_mutex_unlock(&pb_lock);
+
+    ctx = g_new0(NvDsSRContext, 1);
+    priv = g_new0(NvDsSRContextPriv, 1);
+    ctx->privData = priv;
+    ctx->resetDone = TRUE;
+    ctx->initParams = *params;
+    ctx->initParams.fileNamePrefix =
+        g_strdup(params->fileNamePrefix ? params->fileNamePrefix : "Smart_Record");
+    ctx->initParams.dirpath = params->dirpath ? g_strdup(params->dirpath) : NULL;
+    if (!params->defaultDuration)
+        ctx->initParams.defaultDuration = NVDSSR_DEFAULT_RECORD_DURATION;
+    if (!params->cacheSize)
+        ctx->initParams.cacheSize = NVDSSR_DEFAULT_CACHE_DURATION;
+
+    g_snprintf(elem_name, sizeof(elem_name), "record_bin%d", instance_id);
+    ctx->recordbin = g_object_new(GST_TYPE_NVDS_SR_BIN, "name", elem_name, NULL);
+    if (!ctx->recordbin) {
+        free_ctx(ctx);
+        return NVDSSR_STATUS_ERROR;
+    }
+    GST_NVDS_SR_BIN(ctx->recordbin)->ctx = ctx;
+    gst_object_ref_sink(ctx->recordbin);
+
+    ctx->recordQue = create_cache_queue(ctx, instance_id, FALSE);
+    if (!ctx->recordQue)
+        goto error;
+
+    g_snprintf(elem_name, sizeof(elem_name), "recordbin_tee%d", instance_id);
+    tee = gst_element_factory_make("tee", elem_name);
+    if (!tee)
+        goto error;
+    gst_bin_add(GST_BIN(ctx->recordbin), tee);
+    if (!gst_element_link(ctx->recordQue, tee))
+        goto error;
+    if (!create_encode_bin(ctx))
+        goto error;
+    gst_bin_add(GST_BIN(ctx->recordbin), ctx->encodebin);
+
+    src_pad = gst_element_request_pad_simple(tee, "src_%u");
+    sink_pad = gst_element_get_static_pad(ctx->encodebin, "sink");
+    if (!src_pad || !sink_pad || gst_pad_link(src_pad, sink_pad) != GST_PAD_LINK_OK) {
+        if (src_pad)
+            gst_object_unref(src_pad);
+        if (sink_pad)
+            gst_object_unref(sink_pad);
+        goto error;
+    }
+    gst_object_unref(src_pad);
+    gst_object_unref(sink_pad);
+
+    priv->record_audio_que = create_cache_queue(ctx, instance_id, TRUE);
+    if (!priv->record_audio_que)
+        goto error;
+    g_snprintf(elem_name, sizeof(elem_name), "recordbin_audio_tee%d", instance_id);
+    tee = gst_element_factory_make("tee", elem_name);
+    if (!tee)
+        goto error;
+    gst_bin_add(GST_BIN(ctx->recordbin), tee);
+    if (!gst_element_link(priv->record_audio_que, tee))
+        goto error;
+    src_pad = gst_element_request_pad_simple(tee, "src_%u");
+    sink_pad = gst_element_get_static_pad(ctx->encodebin, "asink");
+    if (!src_pad || !sink_pad || gst_pad_link(src_pad, sink_pad) != GST_PAD_LINK_OK) {
+        if (src_pad)
+            gst_object_unref(src_pad);
+        if (sink_pad)
+            gst_object_unref(sink_pad);
+        goto error;
+    }
+    gst_object_unref(src_pad);
+    gst_object_unref(sink_pad);
+
+    g_mutex_init(&ctx->flowLock);
+    g_cond_init(&priv->reset_cond);
+    g_queue_init(&priv->video_cache);
+    g_queue_init(&priv->audio_cache);
+    *pctx = ctx;
+    instance_id++;
+    return NVDSSR_STATUS_OK;
+
+error:
+    if (ctx->recordbin)
+        gst_object_unref(ctx->recordbin);
+    free_ctx(ctx);
+    return NVDSSR_STATUS_ERROR;
+}
+
+NvDsSRStatus NvDsSRStart(NvDsSRContext *ctx, NvDsSRSessionId *sessionId, guint startTime,
+                         guint duration, gpointer userData)
+{
+    NvDsSRContextPriv *priv;
+    guint timeout;
+
+    g_return_val_if_fail(ctx != NULL, NVDSSR_STATUS_INVALID_VAL);
+    g_return_val_if_fail(sessionId != NULL, NVDSSR_STATUS_INVALID_VAL);
+    priv = ctx->privData;
+
+    g_mutex_lock(&ctx->flowLock);
+    if (ctx->recordOn || !ctx->resetDone) {
+        g_mutex_unlock(&ctx->flowLock);
+        return NVDSSR_STATUS_INVALID_OP;
+    }
+    priv->have_invalid_pts = FALSE;
+    ctx->resetDone = FALSE;
+    ctx->gotKeyFrame = FALSE;
+    ctx->uData = userData;
+    if (!startTime)
+        startTime = 1;
+    cache_trim_window(&priv->video_cache, startTime * GST_SECOND);
+    ctx->gotKeyFrame = FALSE;
+    g_mutex_unlock(&ctx->flowLock);
+    set_new_file_name(ctx);
+    g_mutex_lock(&ctx->flowLock);
+    ctx->recordOn = TRUE;
+    if (duration && duration < NVDSSR_MAX_RECORD_DURATION)
+        timeout = duration * 1000;
+    else
+        timeout = ctx->initParams.defaultDuration * 1000;
+    priv->timeout_src_id = g_timeout_add(timeout, default_stop_cb, ctx);
+    *sessionId = 0;
+    priv->session_id = 0;
+    g_mutex_unlock(&ctx->flowLock);
+    return NVDSSR_STATUS_OK;
+}
+
+NvDsSRStatus NvDsSRStop(NvDsSRContext *ctx, NvDsSRSessionId sessionId)
+{
+    NvDsSRContextPriv *priv;
+    GstPad *pad;
+    (void)sessionId;
+
+    g_return_val_if_fail(ctx != NULL, NVDSSR_STATUS_INVALID_VAL);
+    priv = ctx->privData;
+
+    g_mutex_lock(&ctx->flowLock);
+    if (!ctx->recordOn) {
+        g_mutex_unlock(&ctx->flowLock);
+        return NVDSSR_STATUS_INVALID_OP;
+    }
+    g_object_set(G_OBJECT(ctx->recordQue), "max-size-time",
+                 (ctx->initParams.cacheSize + 5) * GST_SECOND, NULL);
+    g_object_set(G_OBJECT(priv->record_audio_que), "max-size-time",
+                 (ctx->initParams.cacheSize + 5) * GST_SECOND, NULL);
+    ctx->gotKeyFrame = FALSE;
+    ctx->recordOn = FALSE;
+    if (priv->timeout_src_id) {
+        g_source_remove(priv->timeout_src_id);
+        priv->timeout_src_id = 0;
+    }
+    g_mutex_unlock(&ctx->flowLock);
+
+    if (priv->have_video) {
+        pad = gst_element_get_static_pad(ctx->encodebin, "sink");
+        if (pad) {
+            gst_pad_send_event(pad, gst_event_new_eos());
+            gst_object_unref(pad);
+        }
+    }
+    if (priv->have_audio) {
+        pad = gst_element_get_static_pad(ctx->encodebin, "asink");
+        if (pad) {
+            gst_pad_send_event(pad, gst_event_new_eos());
+            gst_object_unref(pad);
+        }
+    }
+    return NVDSSR_STATUS_OK;
+}
+
+NvDsSRStatus NvDsSRDestroy(NvDsSRContext *ctx)
+{
+    NvDsSRContextPriv *priv;
+    gboolean record_on, is_playing;
+    GstPad *vsrc = NULL, *asrc = NULL;
+
+    g_return_val_if_fail(ctx != NULL, NVDSSR_STATUS_INVALID_VAL);
+    priv = ctx->privData;
+
+    g_mutex_lock(&ctx->flowLock);
+    record_on = ctx->recordOn;
+    is_playing = ctx->isPlaying;
+    g_mutex_unlock(&ctx->flowLock);
+
+    if (ctx->recordQue) {
+        vsrc = gst_element_get_static_pad(ctx->recordQue, "src");
+        if (vsrc && priv->video_probe_id) {
+            gst_pad_remove_probe(vsrc, priv->video_probe_id);
+            priv->video_probe_id = 0;
+        }
+    }
+    if (priv->record_audio_que) {
+        asrc = gst_element_get_static_pad(priv->record_audio_que, "src");
+        if (asrc && priv->audio_probe_id) {
+            gst_pad_remove_probe(asrc, priv->audio_probe_id);
+            priv->audio_probe_id = 0;
+        }
+    }
+    if (vsrc)
+        gst_object_unref(vsrc);
+    if (asrc)
+        gst_object_unref(asrc);
+
+    if (record_on && is_playing) {
+        NvDsSRStop(ctx, 0);
+        g_mutex_lock(&ctx->flowLock);
+        while (!ctx->resetDone)
+            g_cond_wait(&priv->reset_cond, &ctx->flowLock);
+        g_mutex_unlock(&ctx->flowLock);
+    }
+    if (priv->timeout_src_id) {
+        g_source_remove(priv->timeout_src_id);
+        priv->timeout_src_id = 0;
+    }
+    if (ctx->resetThread) {
+        g_thread_join(ctx->resetThread);
+        ctx->resetThread = NULL;
+    }
+    if (priv->user_callback_thread) {
+        g_thread_join(priv->user_callback_thread);
+        priv->user_callback_thread = NULL;
+    }
+
+    cache_clear(&priv->video_cache);
+    cache_clear(&priv->audio_cache);
+    GST_NVDS_SR_BIN(ctx->recordbin)->ctx = NULL;
+    gst_element_set_state(ctx->recordbin, GST_STATE_NULL);
+    gst_object_unref(ctx->recordbin);
+    g_mutex_clear(&ctx->flowLock);
+    g_cond_clear(&priv->reset_cond);
+    free_ctx(ctx);
+    return NVDSSR_STATUS_OK;
+}
