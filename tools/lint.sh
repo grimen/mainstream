@@ -31,7 +31,13 @@ list_py() {
         tools/goldens/diff.py \
         tools/fleet/gen-nvinfer-fixtures.py \
         tests/bindings/test_pyds_lite.py \
-        src/bindings/pyds_lite/__init__.py
+        tests/bindings/test_pynvvideocodec.py \
+        src/bindings/pyds_lite/__init__.py \
+        src/bindings/PyNvVideoCodec.py \
+        src/bindings/pynvvideocodec/__init__.py \
+        src/bindings/pynvvideocodec/_gst.py \
+        src/bindings/pynvvideocodec/decoder.py \
+        src/bindings/pynvvideocodec/encoder.py
 }
 
 # Additive shell only — not NVIDIA scripts/install.sh etc.

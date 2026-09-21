@@ -29,6 +29,9 @@
 /tests/config_corpus/           @a5-owner
 /tools/goldens/              @a6-owner
 /src/bindings/               @a7-owner
+/src/bindings/pynvvideocodec/ @packet-pynvvideocodec
+/src/bindings/PyNvVideoCodec.py @packet-pynvvideocodec
+/tests/bindings/test_pynvvideocodec.py @packet-pynvvideocodec
 /src/libs/surface/           @b1-owner
 /src/libs/gstelements/       @b2-owner @b3-owner @b5-owner @b6-owner
 
