@@ -1,0 +1,21 @@
+# YAML subset of the same DS preprocess keys.
+property:
+  enable: 1
+  target-unique-ids: 1
+  network-input-order: 0
+  process-on-frame: 1
+  unique-id: 7
+  gpu-id: 0
+  processing-width: 32
+  processing-height: 32
+  network-input-shape: 1;3;32;32
+  network-color-format: 0
+  tensor-data-type: 0
+  tensor-name: input_yaml
+  this-key-is-not-in-the-list: 1
+user-configs:
+  pixel-normalization-factor: 0.003921568
+group-0:
+  src-ids: 0
+  process-on-roi: 1
+  roi-params-src-0: 8;8;48;48

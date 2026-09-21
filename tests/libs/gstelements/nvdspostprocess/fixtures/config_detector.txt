@@ -1,0 +1,12 @@
+[property]
+gpu-id=0
+process-mode=1
+num-detected-classes=4
+gie-unique-id=2
+cluster-mode=4
+output-blob-names=output
+network-type=0
+this-key-is-not-in-the-list=1
+
+[class-attrs-all]
+pre-cluster-threshold=0.25

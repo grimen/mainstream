@@ -1,0 +1,11 @@
+# DS nvdspostprocess detector YAML subset (config_detector.yml keys).
+property:
+  gpu-id: 0
+  process-mode: 1
+  num-detected-classes: 4
+  gie-unique-id: 1
+  cluster-mode: 4
+  output-blob-names: output
+  network-type: 0
+class-attrs-all:
+  pre-cluster-threshold: 0.2
