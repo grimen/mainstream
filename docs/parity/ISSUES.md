@@ -5,6 +5,8 @@ Map of `docs/PARITY.md` to epics/stories on `grimen/mainstream`. Grouped stories
 
 Labels: `epic`, `story`, `parity`, plus **P0–P3**. Implementation worktrees still use `packet`.
 
+Board: [users/grimen/projects/4](https://github.com/users/grimen/projects/4). Closed stories are **Done**. Open remainder + process gates are the left column.
+
 ## Priority (not RICE)
 
 Pipeline-unblock class on GitHub issues only — not a score on PARITY leaves. Effort stays S/M/L/XL. Box=n stays parked. Dependencies are a sequence inside a class.
@@ -18,90 +20,60 @@ Pipeline-unblock class on GitHub issues only — not a score on PARITY leaves. E
 
 Within a class: hard blockers first, then smaller Effort. Epics are not labeled; they inherit the highest open child. #9 (A8) is a role. #33/#55 are a pre-release gate, not P0–P3.
 
-P0 sequence on this box: **#154 → #156 → #155 → #157**. #156 can start mux attaching NvBufSurface before #154 is fully done. CPU in parallel (no convert/mux/nvinfer collision): **#158** or **#192**.
+P0 spine (#154 → #156 → #155 → #157) is **closed**. Remaining feature work is P2 leftovers plus parked P3 / Box=n.
 
 ## Epics
 
 | Epic | PARITY | Highest | Open stories |
 |---:|---|---|---|
-| [#169](https://github.com/grimen/mainstream/issues/169) | §1 Memory | P0 | #154 #156 #181 #213 #214 |
-| [#170](https://github.com/grimen/mainstream/issues/170) | §2 Metadata | P2 | #212 |
-| [#171](https://github.com/grimen/mainstream/issues/171) | §3 Inference | P0 | #155 #190–#194 |
-| [#172](https://github.com/grimen/mainstream/issues/172) | §4 Stream graph | P1 | #181 #182 #183 #202 |
-| [#173](https://github.com/grimen/mainstream/issues/173) | §5 Convert/OSD/analytics | P0 | #154 #184–#189 |
-| [#174](https://github.com/grimen/mainstream/issues/174) | §6 Codecs | P0 | #157 #198 #199 |
-| [#175](https://github.com/grimen/mainstream/issues/175) | §7 Tracking | P2 | #195 #196 #197 |
-| [#176](https://github.com/grimen/mainstream/issues/176) | §8 Messaging | P1 | #158 #200 #201 |
-| [#177](https://github.com/grimen/mainstream/issues/177) | §9 Apps | P3 | #7 (parked) #208 |
-| [#178](https://github.com/grimen/mainstream/issues/178) | §10 REST/IoT | P2 | #203 #204 #205 |
-| [#179](https://github.com/grimen/mainstream/issues/179) | §11 Python | P1 | #206 #207 |
-| [#180](https://github.com/grimen/mainstream/issues/180) | §12 DeepStream Libraries | P2 | #209 #210 #211 |
+| [#169](https://github.com/grimen/mainstream/issues/169) | §1 Memory | P2 | #279 MapNvmmBuffer alias |
+| [#170](https://github.com/grimen/mainstream/issues/170) | §2 Metadata | — | (closed; all children shipped) |
+| [#171](https://github.com/grimen/mainstream/issues/171) | §3 Inference | — | (closed; all children shipped) |
+| [#172](https://github.com/grimen/mainstream/issues/172) | §4 Stream graph | P2 | #281 mux NTP / adaptive-batching |
+| [#173](https://github.com/grimen/mainstream/issues/173) | §5 Convert/OSD/analytics | P2 | #280 UYVY HIP convert |
+| [#174](https://github.com/grimen/mainstream/issues/174) | §6 Codecs | — | (closed; all children shipped) |
+| [#175](https://github.com/grimen/mainstream/issues/175) | §7 Tracking | — | (closed; all children shipped) |
+| [#176](https://github.com/grimen/mainstream/issues/176) | §8 Messaging | — | (closed; all children shipped) |
+| [#177](https://github.com/grimen/mainstream/issues/177) | §9 Apps | P2 | #282 test3 · #7 T4 goldens (P3, Box=n) |
+| [#178](https://github.com/grimen/mainstream/issues/178) | §10 REST/IoT | — | (closed; all children shipped) |
+| [#179](https://github.com/grimen/mainstream/issues/179) | §11 Python | P3 | #283 official pyds (later) |
+| [#180](https://github.com/grimen/mainstream/issues/180) | §12 DeepStream Libraries | — | (closed; all children shipped) |
 
 ## Open holes (reuse)
 
 | Pri | Issue | Effort | Box | AMD |
 |---|---:|---|---|---|
-| P0 | [#154](https://github.com/grimen/mainstream/issues/154) device-resident HIP | L | gpu | HIP no H2D/D2H |
-| P0 | [#156](https://github.com/grimen/mainstream/issues/156) VA/DMABUF gst path | L | gpu | VA+HIP through mux/convert/nvinfer |
-| P0 | [#155](https://github.com/grimen/mainstream/issues/155) MIGraphX device tensors | L | gpu | libmigraphx_c device |
-| P0 | [#157](https://github.com/grimen/mainstream/issues/157) VA decode/encode gst path | L | gpu | VCN/VA |
-| P1 | [#158](https://github.com/grimen/mainstream/issues/158) kafka/redis live | M | cpu | local brokers |
 | P3 | [#7](https://github.com/grimen/mainstream/issues/7) T4 goldens | XL | **n** | not this PC |
 
-## Open stories (new)
+Process (not PARITY leaves): [#9](https://github.com/grimen/mainstream/issues/9) A8 continuous · [#33](https://github.com/grimen/mainstream/issues/33) / [#55](https://github.com/grimen/mainstream/issues/55) Claude-lane deep review gate.
 
-Sorted by Priority, then issue number.
+## Open stories (remainders after 2026-09-21 rescore)
+
+Do not reopen closed packets. Remainder of `done · partial` stays on the leaf; only still-`planned` / the mux NTP `progress` row got new stories.
 
 | Pri | Issue | Parent | Effort | Box | Title |
 |---|---:|---:|---|---|---|
-| P1 | #181 | #169/#172 | L | gpu | Mux HIP batch-compose + config-file parser |
-| P1 | #182 | #172 | L | gpu | nvurisrcbin wrap |
-| P1 | #183 | #172 | XL | gpu | nvmultiurisrcbin + REST |
-| P1 | #190 | #171 | XL | gpu | IPlugin → HIP + MIGraphX |
-| P1 | #191 | #171 | L | gpu | nvdspreprocess + nvdspostprocess |
-| P1 | #192 | #171 | M | cpu | Custom bbox parsers |
-| P1 | #206 | #179 | L | cpu | pyds_lite completeness |
-| P2 | #184 | #173 | L | gpu | HIP/VA nvdewarper |
-| P2 | #185 | #173 | L | gpu | nvmultistreamtiler HIP compositor |
-| P2 | #186 | #173 | M | gpu | nvblender + nvsegvisual |
-| P2 | #187 | #173 | L | gpu | GPU OSD text / glyph atlas |
-| P2 | #193 | #171 | L | gpu | INT8 MIGraphX quant |
-| P2 | #195 | #175 | XL | gpu | NvDCF-class HIP tracker |
-| P2 | #196 | #175 | L | gpu | NvDeepSORT ReID |
-| P2 | #198 | #174 | M | cpu | nvarguscamerasrc → v4l2src |
-| P2 | #199 | #174 | M | gpu | jpeg/image elements |
-| P2 | #200 | #176 | M | cpu | AMQP/MQTT/Azure adapters |
-| P2 | #201 | #176 | M | cpu | msgconv protobuf schemas |
-| P2 | #202 | #172 | M | cpu | unixfd + udp wraps |
-| P2 | #203 | #178 | L | cpu | nvds_rest_server |
-| P2 | #204 | #178 | M | cpu | OTel + Prometheus |
-| P2 | #210 | #180 | L | gpu | nvImageCodec turbojpeg/VA |
-| P2 | #211 | #180 | L | gpu | PyNvVideoCodec VCN/VA |
-| P2 | #212 | #170 | M | cpu | metamux / metainsert / metaextract |
-| P2 | #213 | #169 | L | gpu | nvdsxfer / nvdsucx |
-| P2 | #214 | #169 | M | gpu | MapEglImage GBM/EGL |
-| P3 | #188 | #173 | XL | gpu | nvof HIP optical flow (later) |
-| P3 | #189 | #173 | XL | gpu | DS3D (later) |
-| P3 | #194 | #171 | XL | gpu | nvinferserver (later) |
-| P3 | #197 | #175 | XL | gpu | MaskTracker (later) |
-| P3 | #205 | #178 | L | cpu | NMOS (later) |
-| P3 | #207 | #179 | XL | cpu | pyservicemaker (later) |
-| P3 | #208 | #177 | XL | cpu | deepstream-app / test5 |
-| P3 | #209 | #180 | XL | gpu | CV-CUDA HIP cvcuda.* |
+| P2 | #279 | #169 | S | gpu | NvBufSurfaceMapNvmmBuffer alias of MapCudaBuffer |
+| P2 | #280 | #173 | S | gpu | UYVY HIP convert (8-bit 4:2:2) |
+| P2 | #281 | #172 | M | cpu | mux adaptive-batching + sync-inputs NTP pacing |
+| P2 | #282 | #177 | M | cpu | deepstream-test3 multi-URI |
+| P3 | #283 | #179 | M | cpu | official pyds (later) |
 
-## Shipped (closed packets — issues already existed)
+Docs packet for this map: [#278](https://github.com/grimen/mainstream/issues/278).
 
-Do not reopen. Close comments point at PARITY + parent epic.
+## Shipped (closed packets — do not reopen)
+
+Close comments point at PARITY + parent epic. Remainder of `done · partial` is not a reopen.
 
 | PARITY (shipped subset) | Closed issue | Notes |
 |---|---:|---|
 | libnvds_meta done · full | #20 | |
 | libnvdsgst_meta done · full | #21 | |
 | NvMOT IOU done · full | #25 | |
-| NvBufSurface VA/HIP | #42 | remainder #154 #156 |
+| NvBufSurface VA/HIP | #42 | remainder MapNvmm #279 |
 | SORT + ByteTrack done · full | #44 | |
-| nvdsosd CPU | #45 | remainder #187 |
-| mux/demux host | #47 | remainder #181 |
+| nvdsosd CPU | #45 | remainder GPU text shipped #187 |
+| mux/demux host | #47 | remainder HIP #181; NTP #281 |
 | nvv4l2enc | #48 | remainder #157 |
 | nvv4l2decoder | #70 | remainder #157 |
 | nvinfer MIGraphX + dummy + NMS/none | #72 | remainder #155 |
@@ -109,13 +81,13 @@ Do not reopen. Close comments point at PARITY + parent epic.
 | test2 e2e | #86 | |
 | OSD HIP bbox | #90 | |
 | NvDsYamlParser | #92 | |
-| NvBufSurfTransform | #94 | remainder #181 #185 |
+| NvBufSurfTransform | #94 | remainder #181 #185 #272 |
 | NvDsMemoryAllocator | #96 | |
 | nvds_log done · full | #98 | |
 | HIP roi_gather | #100 | |
 | nvdsanalytics | #104 | |
 | pyds_lite live | #106 | remainder #206 |
-| HIP convert formats | #108 #137 #139 #147 | remainder #154 |
+| HIP convert formats | #108 #137 #139 #147 | remainder UYVY #280 |
 | fdmap | #110 #148 | remainder #156 |
 | nvmsgconv JSON | #114 | remainder #201 |
 | nvmsgbroker mem/file done · full | #116 | remainder #158 |
@@ -128,6 +100,55 @@ Do not reopen. Close comments point at PARITY + parent epic.
 | NV12 HIP preproc | #151 | |
 | test1 YOLO objects | #152 | |
 | HIP scratch reuse | #153 | remainder #154 |
+| device-resident HIP | #154 | |
+| MIGraphX device tensors | #155 | |
+| VA/DMABUF gst path | #156 | |
+| VA decode/encode | #157 | |
+| kafka/redis live | #158 | |
+| Mux HIP batch-compose + config-file | #181 | remainder NTP #281 |
+| nvurisrcbin | #182 | |
+| nvmultiurisrcbin + REST | #183 | |
+| nvdewarper | #184 | |
+| nvmultistreamtiler | #185 | |
+| nvblender + nvsegvisual | #186 | |
+| GPU OSD text | #187 | |
+| nvof | #188 | |
+| DS3D | #189 | |
+| IPlugin HIP | #190 | |
+| nvdspreprocess + nvdspostprocess | #191 | |
+| custom bbox parsers | #192 | |
+| INT8 MIGraphX | #193 | |
+| nvinferserver | #194 | |
+| NvDCF | #195 | |
+| NvDeepSORT | #196 | |
+| MaskTracker | #197 | |
+| nvarguscamerasrc | #198 | |
+| jpeg/image elements | #199 | |
+| AMQP/MQTT/Azure | #200 | |
+| msgconv protobuf | #201 | |
+| unixfd + udp | #202 | |
+| nvds_rest_server | #203 | |
+| OTel + Prometheus | #204 | |
+| NMOS | #205 | |
+| pyds_lite completeness | #206 | remainder official pyds #283 |
+| pyservicemaker | #207 | |
+| deepstream-app / test5 | #208 | remainder test3 #282 |
+| CV-CUDA | #209 | |
+| nvImageCodec | #210 | |
+| PyNvVideoCodec | #211 | |
+| metamux / metainsert / metaextract | #212 | |
+| nvdsxfer / nvdsucx | #213 | |
+| MapEglImage | #214 | |
+| nvdynamicsrcbin | #258 | |
+| nvvideotestsrc | #259 | |
+| nvreplay | #260 | |
+| smart record gst-nvdssr | #261 | |
+| nvdsframeselector + nvdsmodelmux | #262 | |
+| mux audio pads | #268 | |
+| nvdsvideotemplate / dsexample | #269 | |
+| nv3dsink alias | #270 | |
+| Kafka SASL/TLS + consume | #271 | |
+| NvBufSurfTransformCompositeBlend | #272 | |
 
 cluster-mode 2 NMS and cluster-mode 4 none are covered by #72 (no extra issue).
 

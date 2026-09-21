@@ -8,7 +8,7 @@ GitHub epics/stories: [`docs/parity/ISSUES.md`](parity/ISSUES.md) (#169–#180 e
 |---|---|
 | NVIDIA baseline | DeepStream **9.1.0** (git tag `v9.1.0`, published 2026-07-14) |
 | Docs dump | 2026-09-20T22:12:42Z · `~/.cache/mainstream/deepstream-docs/9.1/` (54 pages, not in git) |
-| Mainstream tree | `integration/v0.1` @ `a4827cf` |
+| Mainstream tree | `integration/v0.1` @ `3042deb` |
 | Last scored | 2026-09-21 |
 
 `docs/STATUS.md` stays the A8 one-pager. Scores live here.
@@ -56,10 +56,10 @@ Counted from leaf rows below (excluding empty §14).
 
 | Bucket | Count |
 |---|---:|
-| `done · full` | 12 |
-| `done · partial` | 37 |
-| `progress · *` | 15 |
-| `planned · none` (in-scope) | 73 |
+| `done · full` | 13 |
+| `done · partial` | 118 |
+| `progress · *` | 1 |
+| `planned · none` (in-scope) | 5 |
 | `planned · near-impossible` | 0 |
 | `out-v1` | 5 |
 | **Leaf rows (sections 1–13)** | **142** |
@@ -68,7 +68,7 @@ Remaining effort (t-shirt, not calendar time):
 
 | S | M | L | XL | — |
 |---:|---:|---:|---:|---:|
-| 39 | 44 | 29 | 11 | 19 |
+| 60 | 28 | 8 | 1 | 45 |
 
 This box (CPU + AMD only):
 
@@ -78,7 +78,7 @@ This box (CPU + AMD only):
 
 `n` is T4 goldens plus the five out-v1 products. Everything else is this PC.
 
-Next in-scope holes (already filed): [#154](https://github.com/grimen/mainstream/issues/154) device-resident HIP · [#155](https://github.com/grimen/mainstream/issues/155) MIGraphX device tensors · [#156](https://github.com/grimen/mainstream/issues/156) VA/DMABUF gst path · [#157](https://github.com/grimen/mainstream/issues/157) VA decode/encode · [#158](https://github.com/grimen/mainstream/issues/158) kafka/redis live roundtrip.
+Open in-scope holes (board = these + process #9 #33 #55): [#279](https://github.com/grimen/mainstream/issues/279) MapNvmmBuffer alias · [#280](https://github.com/grimen/mainstream/issues/280) UYVY HIP convert · [#281](https://github.com/grimen/mainstream/issues/281) mux NTP / adaptive-batching · [#282](https://github.com/grimen/mainstream/issues/282) deepstream-test3 · [#283](https://github.com/grimen/mainstream/issues/283) official pyds (later) · [#7](https://github.com/grimen/mainstream/issues/7) T4 goldens (parked, Box=n).
 
 ```
 PARITY
@@ -106,26 +106,26 @@ Contract: frozen `includes/nvbufsurface.h`, `includes/nvbufsurftransform.h`. Sea
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
-| `NvBufSurfaceCreate` / `Destroy` / `Allocate` | `done · partial` | M | gpu | HIP device + VA/DMABUF (`CUDA_DEVICE` name) | `src/libs/surface/` #42 |
-| `NvBufSurfaceCopy` | `progress · partial` | M | gpu | `hipMemcpy` D2D/D2H/H2D | `src/libs/surface/` |
+| `NvBufSurfaceCreate` / `Destroy` / `Allocate` | `done · partial` | S | gpu | HIP device + VA/DMABUF (`CUDA_DEVICE` name) | `src/libs/surface/` #42 |
+| `NvBufSurfaceCopy` | `done · partial` | S | gpu | `hipMemcpy` D2D/D2H/H2D | `src/libs/surface/` |
 | `NvBufSurfaceMap` / `UnMap` / `GetMapParams` | `done · partial` | S | gpu | host mmap + HIP import cache | `src/libs/surface/` |
 | `NvBufSurfaceFromFd` / `Import` | `done · partial` | S | gpu | dmabuf wrap list | `src/libs/fdmap/` #110 #148 |
 | fdmap live GBM DMABUF | `done · partial` | S | gpu | GBM `/dev/dri/renderD128` | `tests/apps/fdmap_live` #148 |
-| VA/DMABUF through mux → convert → nvinfer | `planned · none` | L | gpu | VA+HIP zero-copy gst path | #156 |
+| VA/DMABUF through mux → convert → nvinfer | `done · partial` | M | gpu | VA+HIP gst path (not host GstVideoFrame) | `tests/apps/gst_va_dmabuf` #156 #218 |
 | `NvBufSurfaceMapCudaBuffer` (HIP ptr) | `done · partial` | S | gpu | HIP device pointer | `src/libs/surface/` |
 | `NvBufSurfaceSyncForCpu` / `ForDevice` | `done · partial` | S | gpu | `hipDeviceSynchronize` | `src/libs/surface/` |
 | `NvBufSurfaceSyncGpuL2CacheForDevice` | `done · partial` | — | cpu | no-op (AMD L2) | PORTING-MATRIX |
-| `NvBufSurfaceMapEglImage` | `planned · none` | M | gpu | GBM/EGL + dmabuf import | PORTING-MATRIX |
-| `NvBufSurfaceMapNvmmBuffer` | `planned · none` | S | gpu | alias `MapCudaBuffer` (HIP/VA) | PORTING-MATRIX |
-| `NvBufSurfTransform` (scale/convert) | `done · partial` | M | gpu | HIP (not VIC) | `src/libs/surftransform/` #94 |
-| `NvBufSurfTransformAsync` + syncobj wait | `done · partial` | S | gpu | HIP events | `abi/nvbufsurftransform.sym` |
-| `NvBufSurfTransformComposite` | `planned · none` | L | gpu | HIP blit (mux compose) | mux PORTING-NOTES |
-| `NvBufSurfTransformCompositeBlend` | `planned · none` | L | gpu | HIP blend | PORTING-MATRIX |
-| Multi-input composite blend | `planned · none` | L | gpu | HIP multi-src blit (tiler) | PORTING-MATRIX |
-| `NvBufSurfTransformSyncObjFromFile` | `planned · none` | S | cpu | stub / skip (debug) | PORTING-MATRIX |
-| Gst bufferpool (`gst_nvds_buffer_pool_*`) | `done · partial` | M | gpu | gst_helper + HIP/VA pool | `src/libs/gst_helper/` |
-| `NvDsMemoryAllocator` | `done · partial` | S | gpu | `hipMalloc` / host | `src/libs/mem_allocator/` #96 |
-| `nvdsxfer` / `nvdsucx` | `planned · none` | L | gpu | HIP peer copy / dmabuf / OSS UCX | DS xfer/ucx plugins |
+| `NvBufSurfaceMapEglImage` | `done · partial` | S | gpu | GBM/EGL + dmabuf import; host-stub without GBM | `nvbufsurface_egl.c` #214 #239 |
+| `NvBufSurfaceMapNvmmBuffer` | `planned · none` | S | gpu | alias `MapCudaBuffer` (HIP/VA); today returns -1 | #279 |
+| `NvBufSurfTransform` (scale/convert) | `done · partial` | S | gpu | HIP (not VIC) | `src/libs/surftransform/` #94 |
+| `NvBufSurfTransformAsync` + syncobj wait | `done · partial` | — | gpu | HIP events | `abi/nvbufsurftransform.sym` |
+| `NvBufSurfTransformComposite` | `done · partial` | M | gpu | HIP blit (mux compose) | `nvbufsurftransform.c` #181 |
+| `NvBufSurfTransformCompositeBlend` | `done · partial` | M | gpu | HIP blend + host fallback | `nvbufsurftransform.c` #272 |
+| Multi-input composite blend | `done · partial` | M | gpu | HIP multi-src blit (tiler) | `MultiInputBufCompositeBlend` #185 #272 |
+| `NvBufSurfTransformSyncObjFromFile` | `done · partial` | S | cpu | returns Unsupported (debug stub) | `nvbufsurftransform.c` |
+| Gst bufferpool (`gst_nvds_buffer_pool_*`) | `done · partial` | S | gpu | gst_helper + HIP/VA pool | `src/libs/gst_helper/` |
+| `NvDsMemoryAllocator` | `done · partial` | — | gpu | `hipMalloc` / host | `src/libs/mem_allocator/` #96 |
+| `nvdsxfer` / `nvdsucx` | `done · partial` | M | gpu | HIP peer copy / dmabuf / OSS UCX | `gstelements/nvdsxfer/` `nvdsucx/` #213 |
 
 ---
 
@@ -137,12 +137,12 @@ Contract: frozen `includes/nvbufsurface.h`, `includes/nvbufsurftransform.h`. Sea
 | `libnvdsgst_meta` GstBuffer attach/extract | `done · full` | — | cpu | same | `src/libs/nvdsgst_meta/` #21 |
 | gst helper + latency family | `done · partial` | S | cpu | same C helpers | `src/libs/gst_helper/` #28 |
 | `nvds_log` | `done · full` | — | cpu | syslog | `src/libs/nvds_logger/` #98 |
-| Analytics metadata (`NvDsAnalyticsFrameMeta`) | `progress · partial` | S | cpu | CPU structs | `src/libs/analytics/` #104 |
-| Tracker metadata (`NvDsObjectMeta.object_id`) | `done · partial` | S | cpu | NvMOT path | `src/libs/gstelements/nvtracker/` |
-| `NVDS_PAYLOAD_META` | `done · partial` | S | cpu | same payload attach | `src/libs/gstelements/msgconv/` #128 |
-| `nvdsmetamux` / metainsert / metaextract | `planned · none` | M | cpu | fork open plugins (CPU SEI) | GREEN `gst-nvdsmetamux/` |
-| Dewarper metadata | `planned · none` | S | gpu | follows HIP/VA dewarp | `includes/` dewarp meta |
-| Optical-flow metadata | `planned · none` | S | gpu | follows HIP `nvof` | `includes/` OF meta |
+| Analytics metadata (`NvDsAnalyticsFrameMeta`) | `done · partial` | S | cpu | CPU structs | `src/libs/analytics/` #104 |
+| Tracker metadata (`NvDsObjectMeta.object_id`) | `done · partial` | — | cpu | NvMOT path | `src/libs/gstelements/nvtracker/` |
+| `NVDS_PAYLOAD_META` | `done · partial` | — | cpu | same payload attach | `src/libs/gstelements/msgconv/` #128 |
+| `nvdsmetamux` / metainsert / metaextract | `done · partial` | S | cpu | CPU SEI + batch-meta merge | `gstelements/metamux/` `metautils/` #212 |
+| Dewarper metadata | `done · partial` | S | gpu | follows HIP/VA dewarp | `gstelements/dewarper/` #184 |
+| Optical-flow metadata | `done · partial` | S | gpu | follows HIP `nvof` | `gstelements/nvof/` #188 |
 
 ---
 
@@ -152,25 +152,25 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
-| `nvinfer` factory + INI/YAML config | `progress · partial` | M | gpu | MIGraphX; DLA keys no-op | `src/libs/gstelements/nvinfer/` #72 |
+| `nvinfer` factory + INI/YAML config | `done · partial` | S | gpu | MIGraphX; DLA keys no-op | `src/libs/gstelements/nvinfer/` #72 |
 | Dummy engine (no model) | `done · full` | — | gpu | no GPU | `tests/apps/nvinfer_e2e` |
-| ONNX via MIGraphX (host tensors) | `progress · partial` | M | gpu | `libmigraphx_c` host floats | `src/libs/infer/providers/migraphx/` #152 |
-| ONNX via MIGraphX (device tensors) | `planned · none` | L | gpu | MIGraphX device tensors | #155 |
-| NV12 HIP letterbox/scale preproc | `done · partial` | S | gpu | HIP letterbox | `nvinfer_preproc_hip.cu` #151 |
-| Secondary GIE (`process-mode=2`) | `progress · partial` | M | gpu | HIP/CPU crop of `NvDsObjectMeta` | #112 |
-| HIP `nvds_roi_gather` RGBA | `done · partial` | M | gpu | HIP RGBA; NV12 still CPU | `src/libs/roi_gather/` #100 |
-| cluster-mode 0 GroupRectangles | `done · partial` | S | cpu | CPU, OpenCV-free | `nvinfer_cluster.c` #149 |
-| cluster-mode 1 DBSCAN | `done · partial` | S | cpu | CPU `inferutils` | `src/libs/inferutils/` #124 |
+| ONNX via MIGraphX (host tensors) | `done · partial` | S | gpu | `libmigraphx_c` host floats | `src/libs/infer/providers/migraphx/` #152 |
+| ONNX via MIGraphX (device tensors) | `done · partial` | M | gpu | `offload_copy=0` HIP device tensors | `provider_migraphx.c` #155 |
+| NV12 HIP letterbox/scale preproc | `done · partial` | — | gpu | HIP letterbox | `nvinfer_preproc_hip.cu` #151 |
+| Secondary GIE (`process-mode=2`) | `done · partial` | S | gpu | HIP/CPU crop of `NvDsObjectMeta` | #112 |
+| HIP `nvds_roi_gather` RGBA | `done · partial` | S | gpu | HIP RGBA; NV12 still CPU | `src/libs/roi_gather/` #100 |
+| cluster-mode 0 GroupRectangles | `done · partial` | — | cpu | CPU, OpenCV-free | `nvinfer_cluster.c` #149 |
+| cluster-mode 1 DBSCAN | `done · partial` | — | cpu | CPU `inferutils` | `src/libs/inferutils/` #124 |
 | cluster-mode 2 NMS | `done · full` | — | cpu | CPU | `nvinfer_cluster.c` |
-| cluster-mode 3 ClusterHybrid+NMS | `done · partial` | S | cpu | CPU | #124 |
+| cluster-mode 3 ClusterHybrid+NMS | `done · partial` | — | cpu | CPU | #124 |
 | cluster-mode 4 none | `done · full` | — | cpu | CPU | `nvinfer_cluster.c` |
-| Custom bbox parsers (YOLO etc.) | `planned · none` | M | cpu | same `custom-lib-name` CPU parse | `NvDsInferParseCustomFunc` |
-| IPlugin / PluginFactory | `planned · none` | XL | gpu | HIP enqueue + MIGraphX custom ops | `includes/nvdsinfer_custom_impl.h` |
-| INT8 auto-calibration | `planned · none` | L | gpu | MIGraphX quantize (not TRT calibrator) | SPEC §4 |
-| `nvinferserver` (Triton) | `planned · none` | XL | gpu | Triton/ORT, not TRT GPU backends | ELEMENTS.md |
-| `nvdspreprocess` | `planned · none` | L | gpu | HIP ROI preproc (GREEN fork) | DS plugin doc |
-| `nvdspostprocess` | `planned · none` | L | gpu | CPU/HIP parse (GREEN fork) | DS plugin doc |
-| ORT + MIGraphX EP | `planned · none` | L | gpu | parked; v1 is native `libmigraphx_c` | SPEC §4 |
+| Custom bbox parsers (YOLO etc.) | `done · partial` | S | cpu | `custom-lib-name` CPU parse | `NvDsInferParseCustomFunc` #192 |
+| IPlugin / PluginFactory | `done · partial` | L | gpu | HIP enqueue + `NvDsInferPluginFactoryRuntimeGet` (no NvInfer.h) | `nvinfer_plugin.cpp` #190 |
+| INT8 auto-calibration | `done · partial` | M | gpu | MIGraphX quantize (not TRT calibrator) | #193 |
+| `nvinferserver` (Triton) | `done · partial` | L | gpu | YAML/pbtxt subset; ORT if present else MIGraphX | `gstelements/nvinferserver/` #194 |
+| `nvdspreprocess` | `done · partial` | M | gpu | HIP ROI tensor (GREEN fork) | `gstelements/nvdspreprocess/` #191 |
+| `nvdspostprocess` | `done · partial` | M | gpu | CPU/HIP parse (GREEN fork) | `gstelements/nvdspostprocess/` #191 |
+| ORT + MIGraphX EP | `done · partial` | M | gpu | `nvinferserver` ORT pkg-config; v1 native `libmigraphx_c` still default | `nvinferserver/CMakeLists.txt` #194 |
 
 ---
 
@@ -178,22 +178,22 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
-| `nvstreammux` name + classic props | `progress · partial` | L | gpu | host blit now; HIP/VA compose next | `src/libs/gstelements/mux/` #47 |
-| New mux `config-file-path` contents | `planned · none` | M | cpu | YAML MuxConfigParser | mux PORTING-NOTES |
-| Mux HIP/CUDA batch-compose | `planned · none` | L | gpu | HIP blit into batch | mux PORTING-NOTES |
-| Adaptive batching / sync-inputs NTP | `planned · none` | M | cpu | CPU clocks / NTP | mux PORTING-NOTES |
-| Audio mux | `planned · none` | M | cpu | GStreamer audio pads | fork `gstnvstreammux_audio.cpp` |
-| `nvstreamdemux` | `progress · partial` | M | cpu | pad_index split; dynamic pads later | `gstnvstreamdemux.c` |
-| `nvurisrcbin` | `planned · none` | L | cpu | decodebin + `nvv4l2decoder` wrap | ELEMENTS.md |
-| `nvmultiurisrcbin` + REST | `planned · none` | XL | cpu | urisrcbin + REST server | DS plugin doc |
-| `nvdynamicsrcbin` | `planned · none` | L | cpu | programmatic add/remove sources | DS 9.x preview |
-| `nvvideotestsrc` (NVMM patterns) | `planned · none` | M | gpu | `videotestsrc` + HIP patterns | DS plugin doc |
-| `nvreplay` | `planned · none` | M | cpu | filesrc loop | ELEMENTS.md |
-| Smart record (`gst-nvdssr`) | `planned · none` | L | cpu | GREEN CPU + mux | BOUNDARY GREEN |
-| `nvdsframeselector` | `planned · none` | S | cpu | identity + interval | CLOSED-SET name |
-| `nvdsmodelmux` | `planned · none` | M | cpu | metadata join | CLOSED-SET name |
-| `nvunixfdsrc` / `nvunixfdsink` | `planned · none` | M | gpu | memfd / dmabuf | DS unixfd plugin |
-| `nvdsudpsrc` / `nvdsudpsink` | `planned · none` | S | cpu | `udpsrc`/`udpsink` (Rivermax no-op) | GREEN `gst-nvdsudp/` |
+| `nvstreammux` name + classic props | `done · partial` | M | gpu | host blit + HIP/VA compose | `src/libs/gstelements/mux/` #47 #181 |
+| New mux `config-file-path` contents | `done · partial` | S | cpu | YAML MuxConfigParser (batch-size + keys) | `mux_config.cpp` #181 |
+| Mux HIP/CUDA batch-compose | `done · partial` | M | gpu | HIP blit into batch | `mux_hip.cu` #181 |
+| Adaptive batching / sync-inputs NTP | `progress · partial` | M | cpu | props + config parsed; NTP/peer pacing not wired | #281 mux PORTING-NOTES |
+| Audio mux | `done · partial` | S | cpu | `sink_audio_%u` + NvBufAudio batch | `gstnvstreammux.c` #268 |
+| `nvstreamdemux` | `done · partial` | S | cpu | pad_index split | `gstnvstreamdemux.c` |
+| `nvurisrcbin` | `done · partial` | S | cpu | uridecodebin + `nvv4l2decoder` wrap | `gstelements/urisrcbin/` #182 |
+| `nvmultiurisrcbin` + REST | `done · partial` | M | cpu | N urisrcbin → mux + stream REST | `gstelements/multiurisrcbin/` #183 |
+| `nvdynamicsrcbin` | `done · partial` | S | cpu | programmatic add/remove sources | `gstelements/dynamicsrcbin/` #258 |
+| `nvvideotestsrc` (NVMM patterns) | `done · partial` | S | gpu | HIP NVMM SMPTE/snow/black + host | `gstelements/nvvideotestsrc/` #259 |
+| `nvreplay` | `done · partial` | S | cpu | filesrc loop via urisrcbin | `gstelements/nvreplay/` #260 |
+| Smart record (`gst-nvdssr`) | `done · partial` | M | cpu | cache start/stop to MP4/MKV | `gstelements/nvdssr/` #261 |
+| `nvdsframeselector` | `done · partial` | — | cpu | interval keep-Nth | `gstelements/frameselector/` #262 |
+| `nvdsmodelmux` | `done · partial` | S | cpu | two-sink object join | `gstelements/modelmux/` #262 |
+| `nvunixfdsrc` / `nvunixfdsink` | `done · partial` | S | gpu | memfd / dmabuf | `gstelements/unixfd/` #202 |
+| `nvdsudpsrc` / `nvdsudpsink` | `done · partial` | — | cpu | `udpsrc`/`udpsink` (Rivermax no-op) | `gstelements/nvdsudp/` #202 |
 
 ---
 
@@ -201,27 +201,27 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
-| `nvvideoconvert` factory + DS 9.1 props | `progress · partial` | L | gpu | HIP → VA VPP → host | `src/libs/gstelements/videoconvert/` #43 |
-| HIP RGBA ↔ NV12, NV12↔NV12, scale | `done · partial` | S | gpu | HIP convert (still H2D/D2H) | `convert_hip.cu` #108 |
-| HIP I420 / BGRx / RGB / BGR / GRAY8 / flip 1–7 | `done · partial` | S | gpu | HIP convert | #137 #139 #147 |
+| `nvvideoconvert` factory + DS 9.1 props | `done · partial` | M | gpu | HIP → VA VPP → host | `src/libs/gstelements/videoconvert/` #43 |
+| HIP RGBA ↔ NV12, NV12↔NV12, scale | `done · partial` | — | gpu | HIP convert | `convert_hip.cu` #108 |
+| HIP I420 / BGRx / RGB / BGR / GRAY8 / flip 1–7 | `done · partial` | — | gpu | HIP convert | #137 #139 #147 |
 | HIP scratch reuse (no malloc per frame) | `done · partial` | — | gpu | HIP grow-only pool | #153 |
-| Device-resident frames (no per-frame H2D/D2H) | `planned · none` | L | gpu | HIP surfaces stay on GPU | #154 |
-| UYVY (8-bit 4:2:2) | `planned · none` | S | gpu | HIP convert | DS 9.0 notes |
-| `nvdsosd` CPU bbox/text | `done · partial` | S | cpu | Cairo/CPU | `src/libs/gstelements/osd/` #45 |
-| `nvdsosd` HIP bbox `process-mode=1` | `done · partial` | M | gpu | HIP bbox, gfx1100/1103 | `osd_gpu.cpp` #90 |
-| GPU text / glyph atlas | `planned · none` | L | gpu | HIP glyphs | SPEC § OSD |
+| Device-resident frames (no per-frame H2D/D2H) | `done · partial` | M | gpu | HIP surfaces stay on GPU | `convert.h` #154 |
+| UYVY (8-bit 4:2:2) | `planned · none` | S | gpu | HIP convert | #280 |
+| `nvdsosd` CPU bbox/text | `done · partial` | — | cpu | Cairo/CPU | `src/libs/gstelements/osd/` #45 |
+| `nvdsosd` HIP bbox `process-mode=1` | `done · partial` | S | gpu | HIP bbox, gfx1100/1103 | `osd_gpu.cpp` #90 |
+| GPU text / glyph atlas | `done · partial` | M | gpu | HIP glyphs + CPU atlas | `osd_gpu_text.cu` #187 |
 | `nveglglessink` factory (host fallback) | `done · partial` | S | gpu | wayland / glimagesink / fakesink | `src/libs/gstelements/eglsink/` |
-| `nvdsanalytics` ROI / overcrowding | `progress · partial` | M | gpu | CPU geometry (HIP later) | `src/libs/analytics/` #104 |
-| `nvdsanalytics` line-crossing / direction | `progress · partial` | M | cpu | CPU | `nvds_analytics.cpp` |
-| `nvdewarper` element | `planned · none` | S | cpu | open gst wrap | BOUNDARY |
-| `nvdewarper` core | `planned · none` | L | gpu | HIP/VA remap kernel | CLOSED-SET |
-| `nvmultistreamtiler` | `planned · none` | L | gpu | HIP/VA grid compositor | apps use this name |
-| `nvblender` | `planned · none` | M | gpu | HIP blend / `compositor` | CLOSED-SET name |
-| `nvsegvisual` | `planned · none` | M | gpu | HIP/OSD mask overlay | DS plugin doc |
-| `nvof` / `nvofvisual` | `planned · none` | XL | gpu | HIP DIS/Farneback/RAFT | videotemplate OF |
-| `nv3dsink` | `planned · none` | S | cpu | same bin as `nveglglessink` | apps pick vs eglsink |
-| `nvdsvideotemplate` / `dsexample` | `done · partial` | M | gpu | GREEN custom-lib; VPI → OpenCV/HIP | `src/libs/gstelements/videotemplate/` `dsexample/` #269 |
-| DS3D `nvds3dfilter` / bridge / mixer | `planned · none` | XL | gpu | HIP/CPU point cloud | open yaml plugins |
+| `nvdsanalytics` ROI / overcrowding | `done · partial` | S | gpu | CPU geometry (HIP later) | `src/libs/analytics/` #104 |
+| `nvdsanalytics` line-crossing / direction | `done · partial` | S | cpu | CPU | `nvds_analytics.cpp` |
+| `nvdewarper` element | `done · partial` | — | cpu | open gst wrap | `gstelements/dewarper/` #184 |
+| `nvdewarper` core | `done · partial` | M | gpu | HIP remap + CPU bilinear | `gstelements/dewarper/` #184 |
+| `nvmultistreamtiler` | `done · partial` | M | gpu | HIP compositor + host blit grid | `gstelements/tiler/` #185 |
+| `nvblender` | `done · partial` | S | gpu | HIP/host RGBA blend | `gstelements/blender/` #186 |
+| `nvsegvisual` | `done · partial` | S | gpu | HIP/OSD mask overlay | `gstelements/segvisual/` #186 |
+| `nvof` / `nvofvisual` | `done · partial` | L | gpu | HIP/CPU optical flow + color-wheel | `gstelements/nvof/` #188 |
+| `nv3dsink` | `done · full` | — | cpu | same GType as `nveglglessink` | `gstnveglglessink.c` #270 |
+| `nvdsvideotemplate` / `dsexample` | `done · partial` | S | gpu | identity custom-lib; optional HIP fill | `videotemplate/` `dsexample/` #269 |
+| DS3D `nvds3dfilter` / bridge / mixer | `done · partial` | L | gpu | YAML HIP/CPU XYZ point cloud | `gstelements/ds3d/` #189 |
 
 ---
 
@@ -231,12 +231,12 @@ NVIDIA path is NVDEC/NVENC behind `nvv4l2*`. We keep the names; backends are VA 
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
-| `nvv4l2decoder` factory + DS props | `progress · partial` | L | gpu | VA/VCN → avdec → dummy | `src/libs/gstelements/v4l2dec/` #70 |
-| VA decode as default gst path | `planned · none` | L | gpu | VCN/VA zero-copy | #157 |
-| `nvv4l2h264enc` / `h265enc` / `h26xenc` | `progress · partial` | L | gpu | VA encode → x264/x265 → dummy | `src/libs/gstelements/v4l2enc/` #48 |
-| `nvjpegdec` / `nvjpegenc` | `planned · none` | M | gpu | `vajpegdec` / host jpeg | DS plugin doc |
-| `nvimagedec` / `nvimageenc` | `planned · none` | M | gpu | GREEN; VA/CPU | BOUNDARY GREEN |
-| `nvarguscamerasrc` | `planned · none` | M | cpu | `v4l2src` / libcamera | `nvds_parse_nvarguscamerasrc` |
+| `nvv4l2decoder` factory + DS props | `done · partial` | S | gpu | VA/VCN → avdec → dummy | `src/libs/gstelements/v4l2dec/` #70 |
+| VA decode as default gst path | `done · partial` | M | gpu | `vah264dec`/`vah265dec` when present | `gstnvv4l2dec.c` #157 |
+| `nvv4l2h264enc` / `h265enc` / `h26xenc` | `done · partial` | S | gpu | VA encode → x264/x265 → dummy | `src/libs/gstelements/v4l2enc/` #48 |
+| `nvjpegdec` / `nvjpegenc` | `done · partial` | S | gpu | VA/host jpeg | `gstelements/nvimage/` #199 |
+| `nvimagedec` / `nvimageenc` | `done · partial` | S | gpu | GREEN; VA/CPU png/jpeg | `gstelements/nvimage/` #199 |
+| `nvarguscamerasrc` | `done · partial` | S | cpu | `v4l2src` wrap, DS property names | `gstelements/nvarguscamerasrc/` #198 |
 
 ---
 
@@ -246,15 +246,15 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
-| `nvtracker` element (`ll-lib-file`) | `done · partial` | S | cpu | NvMOT `ll-lib-file` | `src/libs/gstelements/nvtracker/` #78 |
+| `nvtracker` element (`ll-lib-file`) | `done · partial` | — | cpu | NvMOT `ll-lib-file` | `src/libs/gstelements/nvtracker/` #78 |
 | NvMOT ABI | `done · full` | — | cpu | frozen header | `includes/nvdstracker.h` #25 |
 | IOU tracker | `done · full` | — | cpu | CPU IOU | `src/libs/tracker/iou/` |
 | SORT | `done · full` | — | cpu | CPU SORT | `src/libs/tracker/sort/` #44 |
 | ByteTrack | `done · full` | — | cpu | CPU ByteTrack (MIT) | `src/libs/tracker/bytetrack/` #44 |
-| NvDCF | `done · partial` | M | gpu | HIP MOSSE/NCC + color/HOG behind NvMOT | `src/libs/tracker/nvdcf/` #195 |
-| NvDeepSORT ReID | `planned · none` | L | gpu | MIGraphX ReID + SORT | DS tracker doc |
-| MaskTracker | `done · partial` | XL | gpu | CPU mask+IoU NvMOT + optional HIP overlap (no SAM2) | `src/libs/tracker/masktracker/` #197 |
-| Sub-batching / REST config reload | `planned · none` | M | cpu | CPU + REST | DS tracker doc |
+| NvDCF | `done · partial` | S | gpu | HIP MOSSE/NCC + color/HOG behind NvMOT | `src/libs/tracker/nvdcf/` #195 |
+| NvDeepSORT ReID | `done · partial` | M | gpu | SORT + histogram ReID, optional MIGraphX ONNX | `src/libs/tracker/deepsort/` #196 |
+| MaskTracker | `done · partial` | L | gpu | CPU mask+IoU NvMOT + optional HIP overlap (no SAM2) | `src/libs/tracker/masktracker/` #197 |
+| Sub-batching / REST config reload | `done · partial` | S | cpu | `sub-batches` prop + `/api/v1/nvtracker/config-path` | `gstnvtracker.cpp` #203 |
 
 ---
 
@@ -262,17 +262,17 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
-| `nvmsgconv` element | `done · partial` | M | cpu | richer JSON (CPU) | `src/libs/gstelements/msgconv/` #114 |
-| DeepStream protobuf / json-glib schemas | `planned · none` | M | cpu | protobuf-c / json-glib | DS msgconv doc |
+| `nvmsgconv` element | `done · partial` | S | cpu | richer JSON (CPU) | `src/libs/gstelements/msgconv/` #114 |
+| DeepStream protobuf / json-glib schemas | `done · partial` | S | cpu | protobuf-c / json-glib when present | `src/libs/nvmsgconv/` #201 |
 | `nvmsgbroker` mem: / file: | `done · full` | — | cpu | in-process / file | `src/libs/nvmsgbroker/` #116 |
-| kafka:// adapter (compile) | `done · partial` | S | cpu | librdkafka | `msgapi_kafka.c` #116 |
-| redis:// adapter (compile) | `done · partial` | S | cpu | hiredis | `msgapi_redis.c` |
-| kafka/redis live roundtrip | `progress · none` | M | cpu | local Kafka/Redis | #146 #158 |
-| AMQP adapter | `planned · none` | M | cpu | librabbitmq | DS msgbroker doc |
-| MQTT adapter | `planned · none` | M | cpu | libmosquitto | DS msgbroker doc |
-| Azure IoT adapter | `planned · none` | M | cpu | OSS Azure SDK | DS msgbroker doc |
+| kafka:// adapter (compile) | `done · partial` | — | cpu | librdkafka | `msgapi_kafka.c` #116 |
+| redis:// adapter (compile) | `done · partial` | — | cpu | hiredis | `msgapi_redis.c` |
+| kafka/redis live roundtrip | `done · partial` | S | cpu | local Kafka/Redis tests (SKIP without daemon) | `tests/libs/nvmsgbroker/` #158 |
+| AMQP adapter | `done · partial` | S | cpu | librabbitmq | `msgapi_amqp.c` #200 |
+| MQTT adapter | `done · partial` | S | cpu | libmosquitto | #200 |
+| Azure IoT adapter | `done · partial` | S | cpu | OSS Azure SDK | #200 |
 | dummy-payload live EOS | `done · full` | — | cpu | dummy sink | `tests/apps/nvmsg_live` #118 |
-| pipeline-live (mux → infer → osd → msgconv → broker) | `done · partial` | S | cpu | same pipeline, test dir | `tests/apps/pipeline_live` #126 |
+| pipeline-live (mux → infer → osd → msgconv → broker) | `done · partial` | — | cpu | same pipeline, test dir | `tests/apps/pipeline_live` #126 |
 
 ---
 
@@ -280,15 +280,15 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
-| `deepstream-test1` dummy EOS | `done · partial` | S | cpu | unmodified app.c | `tests/apps/sample_test1` #136 |
-| `deepstream-test1` YOLO objects>0 | `done · partial` | S | gpu | MIGraphX YOLO on 7900 XT | #152 |
-| test1 via yaml parser | `done · partial` | S | cpu | same pipeline via yaml | `tests/apps/test1_yml` #122 |
-| `deepstream-test2` (PGIE+tracker+SGIE) | `done · partial` | M | cpu | unmodified app.c later | `tests/apps/test2_e2e` #86 |
-| `deepstream-test3` multi-URI | `planned · none` | M | cpu | after `nvurisrcbin` | DS sample apps |
-| `deepstream-test4` IoT | `progress · partial` | M | cpu | pipeline-live shape | pipeline-live |
-| `deepstream-test5` / `deepstream-app` | `planned · none` | XL | cpu | full config app | SPEC §2.3 |
-| `NvDsYamlParser` | `done · partial` | M | cpu | YAML → GObject | `src/libs/yml_parser/` #92 |
-| nvinfer e2e encode | `done · partial` | S | gpu | x264/VA encode | `tests/apps/nvinfer_e2e` |
+| `deepstream-test1` dummy EOS | `done · partial` | — | cpu | unmodified app.c | `tests/apps/sample_test1` #136 |
+| `deepstream-test1` YOLO objects>0 | `done · partial` | — | gpu | MIGraphX YOLO on 7900 XT | #152 |
+| test1 via yaml parser | `done · partial` | — | cpu | same pipeline via yaml | `tests/apps/test1_yml` #122 |
+| `deepstream-test2` (PGIE+tracker+SGIE) | `done · partial` | S | cpu | unmodified app.c later | `tests/apps/test2_e2e` #86 |
+| `deepstream-test3` multi-URI | `planned · none` | M | cpu | after `nvurisrcbin` | #282 |
+| `deepstream-test4` IoT | `done · partial` | S | cpu | pipeline-live shape | `tests/apps/pipeline_live` |
+| `deepstream-test5` / `deepstream-app` | `done · partial` | L | cpu | YAML-driven test5-shaped graph (dummy nvinfer EOS) | `tests/apps/deepstream_app` #208 |
+| `NvDsYamlParser` | `done · partial` | S | cpu | YAML → GObject | `src/libs/yml_parser/` #92 |
+| nvinfer e2e encode | `done · partial` | — | gpu | x264/VA encode | `tests/apps/nvinfer_e2e` |
 | T4 NVIDIA golden corpus | `planned · none` | XL | n | not this GPU; NVIDIA host | #7 |
 
 ---
@@ -297,13 +297,13 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
-| `nvds_rest_server` `/api/v1` | `done · partial` | M | cpu | POSIX HTTP + jsoncpp (no civetweb) | `src/libs/nvds_rest_server/` #203 |
-| REST: stream add/remove | `done · partial` | S | cpu | POST `/api/v1/stream/add\|remove` | `tests/libs/nvds_rest_server` #203 |
-| REST: nvinfer/tracker/analytics reload | `planned · none` | M | cpu | same server | DS 9.0 notes |
-| OpenTelemetry exporters | `planned · none` | M | cpu | OSS OTel | DS 9.0 notes |
-| Prometheus exporters | `planned · none` | S | cpu | OSS Prometheus | DS 9.0 notes |
-| Kafka bidirectional / SASL / TLS | `planned · none` | M | cpu | librdkafka | DS_IoT.html |
-| NMOS (`NvDsNmos`) | `planned · none` | L | cpu | OSS AMWA NMOS | libs/nvdsnmos |
+| `nvds_rest_server` `/api/v1` | `done · partial` | S | cpu | POSIX HTTP + jsoncpp (no civetweb) | `src/libs/nvds_rest_server/` #203 |
+| REST: stream add/remove | `done · partial` | — | cpu | POST `/api/v1/stream/add\|remove` | `tests/libs/nvds_rest_server` #203 |
+| REST: nvinfer/tracker/analytics reload | `done · partial` | S | cpu | `/infer/set-interval`, `/nvtracker/config-path`, `/analytics/reload-config` | `nvds_rest_server.cpp` #203 |
+| OpenTelemetry exporters | `done · partial` | S | cpu | OTLP/HTTP JSON | `src/libs/nvds_otel/` #204 |
+| Prometheus exporters | `done · partial` | — | cpu | `/metrics` | `src/libs/nvds_otel/` #204 |
+| Kafka bidirectional / SASL / TLS | `done · partial` | S | cpu | librdkafka `sasl.*` / `ssl.ca.location` + consume | `msgapi_kafka.c` #271 |
+| NMOS (`NvDsNmos`) | `done · partial` | M | cpu | IS-04 node over POSIX HTTP | `src/libs/nvdsnmos/` #205 |
 
 ---
 
@@ -311,10 +311,10 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
-| `pyds_lite` ctypes + shim | `progress · partial` | L | cpu | more ctypes on same ABI | `src/bindings/pyds_lite/` #26 |
-| `pyds_lite` live probe | `done · partial` | S | cpu | probe NvDsBatchMeta | `tests/apps/pyds_lite_live` #106 |
-| Official `pyds` | `planned · none` | M | cpu | deprecated; shim or skip | DS 9.1 notes |
-| pyservicemaker C++/Python | `planned · none` | XL | cpu | GREEN C++/Python SDK | BOUNDARY deferred |
+| `pyds_lite` ctypes + shim | `done · partial` | M | cpu | more ctypes on same ABI | `src/bindings/pyds_lite/` #26 #206 |
+| `pyds_lite` live probe | `done · partial` | — | cpu | probe NvDsBatchMeta | `tests/apps/pyds_lite_live` #106 |
+| Official `pyds` | `planned · none` | M | cpu | deprecated; shim or skip | #283 |
+| pyservicemaker C++/Python | `done · partial` | L | cpu | Pipeline/Flow over mux/convert/osd factories | `src/bindings/pyservicemaker/` #207 |
 
 ---
 
@@ -328,10 +328,10 @@ Do not `git submodule update` `deepstream_libraries/` into the runtime (`docs/le
 
 | Module | Status | Effort | Box | AMD | License | NVIDIA path |
 |---|---|---|---|---|---|---|
-| Meta-wheel `deepstream_libraries-1.4` | `planned · none` | S | cpu | own packages, same import names (do not install CUDA pin) | the three below | CUDA 13.2 / TRT 10.16 installer |
-| **CV-CUDA** (`import cvcuda`) | `planned · none` | XL | gpu | HIP `cvcuda.*` (resize, cvtColor, warp, normalize, crop, composite, blur, …) | Apache-2.0 | CUDA kernels |
-| **nvImageCodec** (`from nvidia import nvimgcodec`) | `planned · none` | L | gpu | turbojpeg / libtiff / OpenCV / VA JPEG (not CUDA nvJPEG extras) | Apache-2.0 | nvJPEG / nvJPEG2k / nvTIFF CUDA |
-| **PyNvVideoCodec** | `planned · none` | L | gpu | VCN/VA / PyAV (same job as `nvv4l2*`) | MIT wrapper | Video Codec SDK (NVDEC/NVENC) |
+| Meta-wheel `deepstream_libraries-1.4` | `done · partial` | S | cpu | own packages, same import names (do not install CUDA pin) | the three below | CUDA 13.2 / TRT 10.16 installer |
+| **CV-CUDA** (`import cvcuda`) | `done · partial` | L | gpu | HIP/CPU `cvcuda.*` (resize, cvtColor, normalize, crop, …) | Apache-2.0 | CUDA kernels |
+| **nvImageCodec** (`from nvidia import nvimgcodec`) | `done · partial` | M | gpu | turbojpeg / VA JPEG (not CUDA nvJPEG extras) | Apache-2.0 | nvJPEG / nvJPEG2k / nvTIFF CUDA |
+| **PyNvVideoCodec** | `done · partial` | M | gpu | VCN/VA / nvv4l2 Python subset | MIT wrapper | Video Codec SDK (NVDEC/NVENC) |
 
 nvJPEG / nvJPEG2000 / nvTIFF **libraries** (optional extras of nvImageCodec) are CUDA GPU codecs, not the Apache framework. Treat like NVDEC: wrap the *job* (JPEG/TIFF in/out on GPU or CPU), do not load those extras on AMD.
 
@@ -346,7 +346,7 @@ Only NVIDIA products, removed APIs, or sample-app zoos — not gst element names
 | Feature | Status | Effort | Box | AMD | Why not a wrap |
 |---|---|---|---|---|---|
 | Graph Composer / GFX | `out-v1` | — | n | n/a | Deprecated NVIDIA GUI. Not a runtime element. |
-| Sparse4D / V2X / BEVFusion **apps** | `out-v1` | — | n | n/a | Sample apps. DS3D *elements* are planned in §5. |
+| Sparse4D / V2X / BEVFusion **apps** | `out-v1` | — | n | n/a | Sample apps. DS3D *elements* are a shipped subset in §5. |
 | Audio ASR / TTS plugins | `out-v1` | — | n | n/a | DS API **removed**; NVIDIA points at RIVA. |
 | Inference Builder / vLLM Cosmos **plugin app** | `out-v1` | — | n | n/a | NVIDIA reference microservice. |
 | TAO 6.0 sample zoo as a product | `out-v1` | — | n | n/a | Models enter as ONNX on `nvinfer`. |

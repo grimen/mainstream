@@ -1,5 +1,12 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — rescore vs shipped integration/v0.1 (#278)
+
+- Tree stamp `a4827cf` → `3042deb`. Stories #154–#214 and leftover #258–#272 are closed; PARITY still said 73 `planned · none`.
+- Rescored leaves from `src/libs/` + tests + live issues. Scoreboard: `done · full` 13, `done · partial` 118, `progress` 1, `planned · none` 5, `out-v1` 5 (142 leaves).
+- Still planned: MapNvmmBuffer (#279), UYVY (#280), test3 (#282), official pyds (#283), T4 goldens (#7). Still progress: mux NTP / adaptive-batching (#281).
+- Reopened epics #169 #172 #173 #179 for those remainders. #177 stays open for #7+#282. Board `users/grimen/projects/4` tracks the same open set.
+
 ## 2026-09-21 — MaskTracker instance-mask NvMOT (#197)
 
 - §7 MaskTracker: `planned · none` → `done · partial`. Open mask+IoU associator behind NvMOT (`libnvds_masktracker.so`); HIP pairwise mask overlap when a device exists. Consumes `NvOSD_MaskParams` / `NvDsInferSegmentationMeta`; not a SAM2 port. Closed `libnvds_nvmultiobjecttracker.so` is replaced, not ported.
