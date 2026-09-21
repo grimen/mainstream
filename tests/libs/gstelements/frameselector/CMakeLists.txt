@@ -1,0 +1,7 @@
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0)
+add_executable(test_nvdsframeselector test_nvdsframeselector.c)
+target_link_libraries(test_nvdsframeselector PRIVATE gstelements_frameselector PkgConfig::GST)
+target_compile_options(test_nvdsframeselector PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsframeselector COMMAND test_nvdsframeselector)
+set_tests_properties(nvdsframeselector PROPERTIES TIMEOUT 30)

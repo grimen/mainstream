@@ -1,0 +1,7 @@
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0)
+add_executable(test_nvdsmodelmux test_nvdsmodelmux.c)
+target_link_libraries(test_nvdsmodelmux PRIVATE gstelements_modelmux PkgConfig::GST)
+target_compile_options(test_nvdsmodelmux PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsmodelmux COMMAND test_nvdsmodelmux)
+set_tests_properties(nvdsmodelmux PROPERTIES TIMEOUT 30)
