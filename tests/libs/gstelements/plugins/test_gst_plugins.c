@@ -41,14 +41,16 @@ int main(int argc, char **argv)
     try_load("gstnvv4l2enc");
     try_load("gstnvv4l2dec");
     try_load("gstnvinfer");
+    try_load("gstnvinferserver");
     try_load("gstnvtracker");
     try_load("gstnveglglessink");
     try_load("gstnvimage");
     static const char *names[] = {
-        "nvvideoconvert", "nvstreammux",   "nvstreamdemux", "nvdsosd",    "nvv4l2h264enc",
-        "nvv4l2h265enc",  "nvv4l2h26xenc", "nvv4l2decoder", "nvinfer",    "nvtracker",
-        "nveglglessink",  "nvjpegdec",     "nvjpegenc",     "nvimagedec", "nvimageenc"};
-    for (int i = 0; i < 15; i++) {
+        "nvvideoconvert", "nvstreammux",   "nvstreamdemux", "nvdsosd",
+        "nvv4l2h264enc",  "nvv4l2h265enc", "nvv4l2h26xenc", "nvv4l2decoder",
+        "nvinfer",        "nvinferserver", "nvtracker",     "nveglglessink",
+        "nvjpegdec",      "nvjpegenc",     "nvimagedec",    "nvimageenc"};
+    for (int i = 0; i < 16; i++) {
         GstElement *e = gst_element_factory_make(names[i], NULL);
         CHECK(e != NULL, names[i]);
         if (e)

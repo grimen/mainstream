@@ -1,0 +1,431 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * Contract tests for nvinferserver (packet nvinferserver, Refs #55 / #194).
+ *
+ * Derived BEFORE implementation from:
+ *   DS 9.1 Gst-nvinferserver GObject table (open gstnvinferserver.cpp /
+ *     gstnvinferserver.h) and public plugin docs
+ *     (DS_plugin_gst-nvinferserver.html):
+ *       unique-id, process-mode, config-file-path, batch-size,
+ *       infer-on-gie-id, infer-on-class-ids, interval, input-tensor-meta,
+ *       raw-output-generated-callback, raw-output-generated-userdata
+ *   Frozen includes/nvdsinferserver_plugin.proto PluginControl
+ *     (infer_config, input_control, output_control)
+ *   Frozen includes/nvdsinferserver_config.proto InferenceConfig
+ *     (unique_id, gpu_ids, max_batch_size, backend)
+ *   Packet subset: YAML/pbtxt infer_config / onnx / batch
+ *   Outputs: NvDsObjectMeta or NvDsInferTensorMeta (docs Outputs table)
+ *
+ * Dummy path (no ONNX / no MGX) must factory-make, PLAYING→EOS, and attach
+ * NvDsBatchMeta + NvDsObjectMeta. Live ONNX is test_nvinferserver_live.
+ */
+#include <gst/gst.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "gstnvdsmeta.h"
+#include "gstnvinferserver.h"
+#include "nvdsmeta.h"
+#include "nvinferserver_cfg.h"
+
+static int g_fail;
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, (msg));                        \
+            g_fail++;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+static GstElement *make_inf(void)
+{
+    GstElement *e = gst_element_factory_make("nvinferserver", NULL);
+    CHECK(e != NULL, "nvinferserver factory");
+    return e;
+}
+
+/* DS 9.1 GObject properties (open gstnvinferserver.cpp). */
+static const char *k_md_props[] = {
+    "unique-id",
+    "process-mode",
+    "config-file-path",
+    "batch-size",
+    "infer-on-gie-id",
+    "infer-on-class-ids",
+    "interval",
+    "input-tensor-meta",
+    "raw-output-generated-callback",
+    "raw-output-generated-userdata",
+};
+
+static void test_factory_name(void)
+{
+    GstElement *e = make_inf();
+    if (e)
+        gst_object_unref(e);
+}
+
+static void test_md_property_names_present(void)
+{
+    GstElement *e = make_inf();
+    if (!e)
+        return;
+    GObjectClass *klass = G_OBJECT_GET_CLASS(e);
+    for (size_t i = 0; i < G_N_ELEMENTS(k_md_props); i++) {
+        GParamSpec *ps = g_object_class_find_property(klass, k_md_props[i]);
+        CHECK(ps != NULL, k_md_props[i]);
+    }
+    /* nvinfer-only / invented keys must not appear. */
+    CHECK(g_object_class_find_property(klass, "onnx-backend") == NULL, "no invented GObject key");
+    CHECK(g_object_class_find_property(klass, "model-engine-file") == NULL,
+          "no nvinfer model-engine-file");
+    gst_object_unref(e);
+}
+
+static void test_property_defaults(void)
+{
+    GstElement *e = make_inf();
+    if (!e)
+        return;
+    guint uid = 99, batch = 99, interval = 99, pmode = 99;
+    gint gie = 0;
+    gboolean itm = TRUE;
+    gchar *cfg = (gchar *)"x", *ids = (gchar *)"x";
+    gpointer cb = (gpointer)1, ud = (gpointer)1;
+    g_object_get(e, "unique-id", &uid, "batch-size", &batch, "interval", &interval, "process-mode",
+                 &pmode, "infer-on-gie-id", &gie, "input-tensor-meta", &itm, "config-file-path",
+                 &cfg, "infer-on-class-ids", &ids, "raw-output-generated-callback", &cb,
+                 "raw-output-generated-userdata", &ud, NULL);
+    CHECK(uid == 0, "unique-id default 0");
+    CHECK(batch == 0, "batch-size default 0");
+    CHECK(interval == 0, "interval default 0");
+    CHECK(pmode == 0, "process-mode default none");
+    CHECK(gie == -1, "infer-on-gie-id default -1");
+    CHECK(itm == FALSE, "input-tensor-meta default false");
+    CHECK(cfg && cfg[0] == 0, "config-file-path default empty");
+    CHECK(ids && ids[0] == 0, "infer-on-class-ids default empty");
+    CHECK(cb == NULL, "raw-output-generated-callback default NULL");
+    CHECK(ud == NULL, "raw-output-generated-userdata default NULL");
+    g_free(cfg);
+    g_free(ids);
+    gst_object_unref(e);
+}
+
+static void test_property_roundtrip(void)
+{
+    GstElement *e = make_inf();
+    if (!e)
+        return;
+    guint uid = 0, batch = 0, interval = 0, pmode = 0;
+    gint gie = 0;
+    gboolean itm = FALSE;
+    gchar *ids = NULL;
+    gpointer cb = NULL, ud = NULL;
+    g_object_set(e, "unique-id", 7, "batch-size", 4, "interval", 2, "process-mode", 1,
+                 "infer-on-gie-id", 3, "input-tensor-meta", TRUE, "infer-on-class-ids", "0:2:3",
+                 "raw-output-generated-callback", (gpointer)0x11, "raw-output-generated-userdata",
+                 (gpointer)0x22, NULL);
+    g_object_get(e, "unique-id", &uid, "batch-size", &batch, "interval", &interval, "process-mode",
+                 &pmode, "infer-on-gie-id", &gie, "input-tensor-meta", &itm, "infer-on-class-ids",
+                 &ids, "raw-output-generated-callback", &cb, "raw-output-generated-userdata", &ud,
+                 NULL);
+    CHECK(uid == 7, "unique-id roundtrip");
+    CHECK(batch == 4, "batch-size roundtrip");
+    CHECK(interval == 2, "interval roundtrip");
+    CHECK(pmode == 1, "process-mode full-frame");
+    CHECK(gie == 3, "infer-on-gie-id roundtrip");
+    CHECK(itm == TRUE, "input-tensor-meta roundtrip");
+    CHECK(ids && strstr(ids, "0") && strstr(ids, "2") && strstr(ids, "3"),
+          "infer-on-class-ids roundtrip");
+    CHECK(cb == (gpointer)0x11, "callback roundtrip");
+    CHECK(ud == (gpointer)0x22, "userdata roundtrip");
+    g_free(ids);
+    gst_object_unref(e);
+}
+
+static void test_caps_templates(void)
+{
+    GstElement *e = make_inf();
+    if (!e)
+        return;
+    GstPad *sink = gst_element_get_static_pad(e, "sink");
+    GstPad *src = gst_element_get_static_pad(e, "src");
+    CHECK(sink && src, "pads");
+    GstCaps *sc = gst_pad_query_caps(sink, NULL);
+    gchar *s = gst_caps_to_string(sc);
+    CHECK(s && strstr(s, "NV12"), "sink NV12");
+    CHECK(s && strstr(s, "RGBA"), "sink RGBA");
+    g_free(s);
+    gst_caps_unref(sc);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_object_unref(e);
+}
+
+static void test_cfg_pbtxt_subset(void)
+{
+    char dir[] = "/tmp/nvinferserver-cfg-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp pbtxt");
+    char path[256];
+    snprintf(path, sizeof path, "%s/pgie.pbtxt", dir);
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL, "write pbtxt");
+    if (!f)
+        return;
+    fprintf(f, "infer_config {\n"
+               "  unique_id: 1\n"
+               "  gpu_ids: [0]\n"
+               "  max_batch_size: 4\n"
+               "  backend {\n"
+               "    onnx: \"tiny_add.onnx\"\n"
+               "  }\n"
+               "}\n"
+               "input_control {\n"
+               "  process_mode: PROCESS_MODE_FULL_FRAME\n"
+               "  operate_on_gie_id: -1\n"
+               "  interval: 1\n"
+               "}\n"
+               "this_key_is_not_in_the_subset: 1\n");
+    fclose(f);
+
+    NvInferServerCfg cfg;
+    nvinferserver_cfg_init(&cfg);
+    GError *err = NULL;
+    CHECK(nvinferserver_cfg_parse(&cfg, path, &err), "parse pbtxt");
+    if (err) {
+        fprintf(stderr, "pbtxt parse: %s\n", err->message);
+        g_clear_error(&err);
+    }
+    CHECK(cfg.unique_id == 1, "pbtxt unique_id");
+    CHECK(cfg.batch_size == 4, "pbtxt max_batch_size");
+    CHECK(cfg.gpu_id == 0, "pbtxt gpu_ids[0]");
+    CHECK(cfg.interval == 1, "pbtxt interval");
+    CHECK(cfg.process_mode == 1, "pbtxt PROCESS_MODE_FULL_FRAME");
+    CHECK(cfg.onnx_file[0] && strstr(cfg.onnx_file, "tiny_add.onnx"), "pbtxt onnx");
+    nvinferserver_cfg_clear(&cfg);
+
+    GstElement *e = make_inf();
+    if (!e)
+        return;
+    g_object_set(e, "config-file-path", path, NULL);
+    guint uid = 0, batch = 0, interval = 0, pmode = 0;
+    gchar *got = NULL;
+    g_object_get(e, "unique-id", &uid, "batch-size", &batch, "interval", &interval, "process-mode",
+                 &pmode, "config-file-path", &got, NULL);
+    CHECK(uid == 1, "unique-id from infer_config.unique_id");
+    CHECK(batch == 4, "batch-size from infer_config.max_batch_size");
+    CHECK(interval == 1, "interval from input_control");
+    CHECK(pmode == 1, "process-mode from input_control");
+    CHECK(got && strstr(got, "pgie.pbtxt"), "config-file-path stored");
+    g_free(got);
+    gst_object_unref(e);
+}
+
+static void test_cfg_yaml_subset(void)
+{
+    char dir[] = "/tmp/nvinferserver-yml-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp yaml");
+    char path[256];
+    snprintf(path, sizeof path, "%s/pgie.yaml", dir);
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL, "write yaml");
+    if (!f)
+        return;
+    fprintf(f, "infer_config:\n"
+               "  unique_id: 2\n"
+               "  gpu_ids: [1]\n"
+               "  max_batch_size: 8\n"
+               "  onnx: model.onnx\n"
+               "  batch: 8\n"
+               "input_control:\n"
+               "  process_mode: 2\n"
+               "  operate_on_gie_id: 1\n"
+               "  operate_on_class_ids: [0, 2]\n"
+               "output_control:\n"
+               "  output_tensor_meta: true\n");
+    fclose(f);
+
+    NvInferServerCfg cfg;
+    nvinferserver_cfg_init(&cfg);
+    CHECK(nvinferserver_cfg_parse(&cfg, path, NULL), "parse yaml");
+    CHECK(cfg.unique_id == 2, "yaml unique_id");
+    CHECK(cfg.batch_size == 8, "yaml batch / max_batch_size");
+    CHECK(cfg.gpu_id == 1, "yaml gpu_ids");
+    CHECK(cfg.process_mode == 2, "yaml process_mode clip objects");
+    CHECK(cfg.operate_on_gie_id == 1, "yaml operate_on_gie_id");
+    CHECK(cfg.output_tensor_meta == TRUE, "yaml output_tensor_meta");
+    CHECK(cfg.onnx_file[0] && strstr(cfg.onnx_file, "model.onnx"), "yaml onnx");
+    CHECK(cfg.n_operate_on_class_ids >= 2, "yaml operate_on_class_ids count");
+    nvinferserver_cfg_clear(&cfg);
+
+    GstElement *e = make_inf();
+    if (!e)
+        return;
+    g_object_set(e, "config-file-path", path, NULL);
+    guint uid = 0, batch = 0;
+    gint gie = 0;
+    gchar *ids = NULL;
+    g_object_get(e, "unique-id", &uid, "batch-size", &batch, "infer-on-gie-id", &gie,
+                 "infer-on-class-ids", &ids, NULL);
+    CHECK(uid == 2, "yaml unique-id on element");
+    CHECK(batch == 8, "yaml batch-size on element");
+    CHECK(gie == 1, "yaml infer-on-gie-id");
+    CHECK(ids && strstr(ids, "0") && strstr(ids, "2"), "yaml infer-on-class-ids");
+    g_free(ids);
+    gst_object_unref(e);
+}
+
+static void wait_eos(GstElement *pipe, const char *tag, GstClockTime to)
+{
+    GstBus *bus = gst_element_get_bus(pipe);
+    GstStateChangeReturn sr = gst_element_set_state(pipe, GST_STATE_PLAYING);
+    CHECK(sr != GST_STATE_CHANGE_FAILURE, tag);
+    GstMessage *msg = gst_bus_timed_pop_filtered(bus, to, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+    CHECK(msg != NULL, tag);
+    if (msg) {
+        if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+            GError *e = NULL;
+            gchar *dbg = NULL;
+            gst_message_parse_error(msg, &e, &dbg);
+            fprintf(stderr, "%s error: %s (%s)\n", tag, e ? e->message : "?", dbg ? dbg : "");
+            g_clear_error(&e);
+            g_free(dbg);
+            CHECK(0, tag);
+        }
+        else {
+            CHECK(GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, tag);
+        }
+        gst_message_unref(msg);
+    }
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+}
+
+typedef struct {
+    int batches;
+    int frames;
+    int objs;
+} MetaAcc;
+
+static GstPadProbeReturn count_meta(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    (void)pad;
+    MetaAcc *acc = (MetaAcc *)user;
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    if (!buf)
+        return GST_PAD_PROBE_OK;
+    NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(buf);
+    if (!batch)
+        return GST_PAD_PROBE_OK;
+    acc->batches++;
+    for (GList *f = batch->frame_meta_list; f; f = f->next) {
+        NvDsFrameMeta *fm = (NvDsFrameMeta *)f->data;
+        if (!fm)
+            continue;
+        acc->frames++;
+        for (GList *o = fm->obj_meta_list; o; o = o->next) {
+            NvDsObjectMeta *obj = (NvDsObjectMeta *)o->data;
+            if (obj)
+                acc->objs++;
+        }
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+static void test_dummy_passthrough_attaches_object_meta(void)
+{
+    GError *err = NULL;
+    GstElement *pipe =
+        gst_parse_launch("videotestsrc num-buffers=4 pattern=ball ! "
+                         "video/x-raw,format=NV12,width=160,height=120,framerate=30/1 ! "
+                         "nvinferserver name=pgie unique-id=1 process-mode=1 ! fakesink name=sink "
+                         "sync=false",
+                         &err);
+    CHECK(pipe != NULL, "parse dummy nvinferserver");
+    if (!pipe) {
+        fprintf(stderr, "parse: %s\n", err ? err->message : "?");
+        g_clear_error(&err);
+        return;
+    }
+    GstElement *sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
+    CHECK(sink != NULL, "dummy sink");
+    GstPad *sinkpad = sink ? gst_element_get_static_pad(sink, "sink") : NULL;
+    MetaAcc acc = {0, 0, 0};
+    if (sinkpad)
+        gst_pad_add_probe(sinkpad, GST_PAD_PROBE_TYPE_BUFFER, count_meta, &acc, NULL);
+    wait_eos(pipe, "dummy nvinferserver EOS", 15 * GST_SECOND);
+    CHECK(acc.batches > 0, "dummy attached NvDsBatchMeta");
+    CHECK(acc.objs > 0, "dummy attached NvDsObjectMeta");
+    if (sinkpad)
+        gst_object_unref(sinkpad);
+    if (sink)
+        gst_object_unref(sink);
+    gst_object_unref(pipe);
+}
+
+static void test_dummy_secondary_eos(void)
+{
+    GError *err = NULL;
+    GstElement *pipe =
+        gst_parse_launch("videotestsrc num-buffers=4 pattern=ball ! "
+                         "video/x-raw,format=NV12,width=160,height=120,framerate=30/1 ! "
+                         "nvinferserver name=sgie process-mode=2 unique-id=2 infer-on-gie-id=1 ! "
+                         "fakesink sync=false",
+                         &err);
+    CHECK(pipe != NULL, "parse dummy secondary nvinferserver");
+    if (!pipe) {
+        fprintf(stderr, "parse: %s\n", err ? err->message : "?");
+        g_clear_error(&err);
+        return;
+    }
+    wait_eos(pipe, "dummy secondary nvinferserver EOS", 15 * GST_SECOND);
+    gst_object_unref(pipe);
+}
+
+static int needed_has(const char *ldd, const char *lib)
+{
+    return ldd && strstr(ldd, lib) != NULL;
+}
+
+static void test_no_closed_link_edges(const char *self)
+{
+    char cmd[512];
+    snprintf(cmd, sizeof cmd, "ldd %s 2>/dev/null", self);
+    FILE *p = popen(cmd, "r");
+    CHECK(p != NULL, "ldd");
+    if (!p)
+        return;
+    char buf[8192];
+    size_t n = fread(buf, 1, sizeof buf - 1, p);
+    buf[n] = 0;
+    pclose(p);
+    CHECK(!needed_has(buf, "libnvinfer.so"), "no libnvinfer");
+    CHECK(!needed_has(buf, "libnvinfer_plugin"), "no libnvinfer_plugin");
+    CHECK(!needed_has(buf, "libnvdsgst_inferbase"), "no libnvdsgst_inferbase");
+    CHECK(!needed_has(buf, "libnvds_infer_server"), "no libnvds_infer_server");
+    CHECK(!needed_has(buf, "libmigraphx_c"), "no linked libmigraphx_c (dlopen only)");
+}
+
+int main(int argc, char **argv)
+{
+    gst_init(&argc, &argv);
+    CHECK(gst_nvinferserver_register(NULL), "register");
+    test_factory_name();
+    test_md_property_names_present();
+    test_property_defaults();
+    test_property_roundtrip();
+    test_caps_templates();
+    test_cfg_pbtxt_subset();
+    test_cfg_yaml_subset();
+    test_dummy_passthrough_attaches_object_meta();
+    test_dummy_secondary_eos();
+    test_no_closed_link_edges(argv[0]);
+    if (g_fail) {
+        fprintf(stderr, "%d checks failed\n", g_fail);
+        return 1;
+    }
+    printf("nvinferserver: all checks passed\n");
+    return 0;
+}
