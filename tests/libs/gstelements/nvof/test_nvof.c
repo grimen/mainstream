@@ -1,0 +1,564 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * Contract tests for nvof / nvofvisual (packet #188).
+ *
+ * Derived BEFORE implementation from:
+ *   DS 9.1 Gst-nvof docs (gpu-id, dump-of-meta, preset-level, pool-size,
+ *     grid-size; NV12 in; NvDsOpticalFlowMeta user meta; S10.5 /32)
+ *   DS 9.1 Gst-nvofvisual docs (gpu-id; HSV color-wheel from MV data)
+ *   includes/nvds_opticalflow_meta.h (NvOFFlowVector, NvDsOpticalFlowMeta)
+ *   includes/nvdsmeta.h (NVDS_OPTICAL_FLOW_META)
+ *   Packet gate: GstBaseTransform two-frame state; moving block on black
+ *     → non-zero flow in that region on CPU; OpenCV not required.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <gst/gst.h>
+#include <gst/video/video.h>
+
+#include "gstnvdsmeta.h"
+#include "gstnvof.h"
+#include "gstnvofvisual.h"
+#include "nvds_opticalflow_meta.h"
+#include "nvdsmeta.h"
+#include "of_meta.h"
+
+static int g_fail;
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, (msg));                        \
+            g_fail++;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+#define FRAME_W 64
+#define FRAME_H 48
+#define BLOCK 16
+#define SHIFT 8
+#define BLOCK1_X 8
+#define BLOCK1_Y 16
+#define BLOCK2_X (BLOCK1_X + SHIFT)
+#define BLOCK2_Y BLOCK1_Y
+
+typedef struct {
+    GAsyncQueue *q;
+} RecvCtx;
+
+static GstFlowReturn recv_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
+{
+    RecvCtx *ctx = gst_pad_get_element_private(pad);
+    (void)parent;
+    g_async_queue_push(ctx->q, buf);
+    return GST_FLOW_OK;
+}
+
+static gboolean recv_event(GstPad *pad, GstObject *parent, GstEvent *event)
+{
+    (void)pad;
+    (void)parent;
+    gst_event_unref(event);
+    return TRUE;
+}
+
+static GstPad *make_recv_pad(RecvCtx *ctx)
+{
+    GstPad *pad = gst_pad_new("sink", GST_PAD_SINK);
+    gst_pad_set_element_private(pad, ctx);
+    gst_pad_set_chain_function(pad, recv_chain);
+    gst_pad_set_event_function(pad, recv_event);
+    gst_pad_set_active(pad, TRUE);
+    return pad;
+}
+
+static GstPad *make_push_pad(void)
+{
+    GstPad *pad = gst_pad_new("src", GST_PAD_SRC);
+    gst_pad_set_active(pad, TRUE);
+    return pad;
+}
+
+static GstCaps *rgba_caps(gint w, gint h)
+{
+    return gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGBA", "width", G_TYPE_INT,
+                               w, "height", G_TYPE_INT, h, "framerate", GST_TYPE_FRACTION, 30, 1,
+                               NULL);
+}
+
+static gboolean push_preamble(GstPad *src, GstCaps *caps, const char *sid)
+{
+    GstSegment seg;
+    gst_segment_init(&seg, GST_FORMAT_TIME);
+    if (!gst_pad_push_event(src, gst_event_new_stream_start(sid)))
+        return FALSE;
+    if (!gst_pad_push_event(src, gst_event_new_caps(gst_caps_ref(caps))))
+        return FALSE;
+    if (!gst_pad_push_event(src, gst_event_new_segment(&seg)))
+        return FALSE;
+    return TRUE;
+}
+
+static void paint_block(guint8 *p, gint stride, gint w, gint h, gint bx, gint by)
+{
+    gint x, y;
+    (void)w;
+    memset(p, 0, (size_t)stride * (size_t)h);
+    for (y = by; y < by + BLOCK && y < h; y++) {
+        for (x = bx; x < bx + BLOCK && x < w; x++) {
+            guint8 *px = p + y * stride + x * 4;
+            px[0] = 220;
+            px[1] = 220;
+            px[2] = 220;
+            px[3] = 255;
+        }
+    }
+}
+
+static GstBuffer *make_rgba_block(gint w, gint h, gint bx, gint by, GstClockTime pts)
+{
+    GstVideoInfo info;
+    GstMapInfo map;
+    GstBuffer *buf;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, w, h);
+    buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    if (!buf)
+        return NULL;
+    if (!gst_buffer_map(buf, &map, GST_MAP_WRITE)) {
+        gst_buffer_unref(buf);
+        return NULL;
+    }
+    paint_block(map.data, (gint)info.stride[0], w, h, bx, by);
+    gst_buffer_unmap(buf, &map);
+    gst_buffer_add_video_meta(buf, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_RGBA, w, h);
+    GST_BUFFER_PTS(buf) = pts;
+    GST_BUFFER_DURATION(buf) = GST_SECOND / 30;
+    return buf;
+}
+
+static GstElement *make_of(void)
+{
+    GstElement *e = gst_element_factory_make("nvof", NULL);
+    CHECK(e != NULL, "factory nvof");
+    return e;
+}
+
+static GstElement *make_vis(void)
+{
+    GstElement *e = gst_element_factory_make("nvofvisual", NULL);
+    CHECK(e != NULL, "factory nvofvisual");
+    return e;
+}
+
+static void test_factory(void)
+{
+    GstElement *e = make_of();
+    GstElementFactory *f;
+    GstPad *p;
+    if (!e)
+        return;
+    CHECK(g_strcmp0(G_OBJECT_TYPE_NAME(e), "GstNvOf") == 0, "GType name GstNvOf");
+    f = gst_element_get_factory(e);
+    CHECK(f && gst_plugin_feature_get_rank(GST_PLUGIN_FEATURE(f)) == GST_RANK_PRIMARY,
+          "nvof rank PRIMARY");
+    p = gst_element_get_static_pad(e, "sink");
+    CHECK(p != NULL, "nvof sink");
+    if (p)
+        gst_object_unref(p);
+    p = gst_element_get_static_pad(e, "src");
+    CHECK(p != NULL, "nvof src");
+    if (p)
+        gst_object_unref(p);
+    gst_object_unref(e);
+}
+
+static void test_visual_factory(void)
+{
+    GstElement *e = make_vis();
+    GstPad *p;
+    if (!e)
+        return;
+    CHECK(g_strcmp0(G_OBJECT_TYPE_NAME(e), "GstNvOfVisual") == 0, "GType name GstNvOfVisual");
+    p = gst_element_get_static_pad(e, "sink");
+    CHECK(p != NULL, "nvofvisual sink");
+    if (p)
+        gst_object_unref(p);
+    gst_object_unref(e);
+}
+
+static void test_properties_exist(void)
+{
+    GstElement *e = make_of();
+    static const char *names[] = {"gpu-id", "dump-of-meta", "preset-level", "pool-size",
+                                  "grid-size"};
+    int i;
+    if (!e)
+        return;
+    for (i = 0; i < (int)G_N_ELEMENTS(names); i++) {
+        GParamSpec *ps = g_object_class_find_property(G_OBJECT_GET_CLASS(e), names[i]);
+        CHECK(ps != NULL, names[i]);
+    }
+    CHECK(g_object_class_find_property(G_OBJECT_GET_CLASS(e), "raft-model") == NULL,
+          "no invented GObject key");
+    gst_object_unref(e);
+}
+
+static void test_property_defaults(void)
+{
+    GstElement *e = make_of();
+    guint gpu = 99, pool = 0, grid = 99, preset = 99;
+    gboolean dump = TRUE;
+    if (!e)
+        return;
+    g_object_get(e, "gpu-id", &gpu, "dump-of-meta", &dump, "preset-level", &preset, "pool-size",
+                 &pool, "grid-size", &grid, NULL);
+    CHECK(gpu == 0, "gpu-id default 0");
+    CHECK(dump == FALSE, "dump-of-meta default false");
+    CHECK(preset == 0, "preset-level default 0 (FAST)");
+    CHECK(pool == 7, "pool-size default 7");
+    CHECK(grid == 0, "grid-size default 0 (4x4)");
+    g_object_set(e, "gpu-id", 2u, "dump-of-meta", TRUE, "preset-level", 2u, "pool-size", 3u,
+                 "grid-size", 0u, NULL);
+    gpu = 0;
+    dump = FALSE;
+    preset = 0;
+    pool = 0;
+    grid = 1;
+    g_object_get(e, "gpu-id", &gpu, "dump-of-meta", &dump, "preset-level", &preset, "pool-size",
+                 &pool, "grid-size", &grid, NULL);
+    CHECK(gpu == 2, "gpu-id roundtrip");
+    CHECK(dump == TRUE, "dump-of-meta roundtrip");
+    CHECK(preset == 2, "preset-level roundtrip");
+    CHECK(pool == 3, "pool-size roundtrip");
+    CHECK(grid == 0, "grid-size roundtrip");
+    gst_object_unref(e);
+}
+
+static void test_visual_properties(void)
+{
+    GstElement *e = make_vis();
+    guint gpu = 99;
+    if (!e)
+        return;
+    CHECK(g_object_class_find_property(G_OBJECT_GET_CLASS(e), "gpu-id") != NULL, "visual gpu-id");
+    g_object_get(e, "gpu-id", &gpu, NULL);
+    CHECK(gpu == 0, "visual gpu-id default 0");
+    g_object_set(e, "gpu-id", 1u, NULL);
+    g_object_get(e, "gpu-id", &gpu, NULL);
+    CHECK(gpu == 1, "visual gpu-id roundtrip");
+    gst_object_unref(e);
+}
+
+static void test_caps_nv12_rgba(void)
+{
+    GstElement *e = make_of();
+    GstPad *sink;
+    GstCaps *sc;
+    gchar *s;
+    if (!e)
+        return;
+    sink = gst_element_get_static_pad(e, "sink");
+    CHECK(sink != NULL, "sink pad");
+    sc = gst_pad_query_caps(sink, NULL);
+    s = gst_caps_to_string(sc);
+    CHECK(s && strstr(s, "NV12"), "sink NV12");
+    CHECK(s && strstr(s, "RGBA"), "sink RGBA");
+    g_free(s);
+    gst_caps_unref(sc);
+    gst_object_unref(sink);
+    gst_object_unref(e);
+}
+
+static NvDsOpticalFlowMeta *find_of(GstBuffer *buf)
+{
+    return of_meta_from_buffer(buf);
+}
+
+static void test_moving_block(void)
+{
+    GstElement *e = make_of();
+    GstPad *sink, *src, *push, *recv;
+    RecvCtx ctx;
+    GstCaps *caps;
+    GstBuffer *f1, *f2, *o1, *o2;
+    NvDsOpticalFlowMeta *of;
+    NvOFFlowVector *mv;
+    unsigned gx, gy, cols, rows, hits = 0, bg_big = 0;
+    if (!e)
+        return;
+    sink = gst_element_get_static_pad(e, "sink");
+    src = gst_element_get_static_pad(e, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link src");
+    CHECK(gst_element_set_state(e, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    caps = rgba_caps(FRAME_W, FRAME_H);
+    CHECK(push_preamble(push, caps, "nvof"), "preamble");
+    f1 = make_rgba_block(FRAME_W, FRAME_H, BLOCK1_X, BLOCK1_Y, 0);
+    f2 = make_rgba_block(FRAME_W, FRAME_H, BLOCK2_X, BLOCK2_Y, GST_SECOND / 30);
+    CHECK(f1 && f2, "host RGBA frames");
+    if (f1)
+        CHECK(gst_pad_push(push, f1) == GST_FLOW_OK, "push f1");
+    o1 = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(o1 != NULL, "first frame emitted");
+    if (f2)
+        CHECK(gst_pad_push(push, f2) == GST_FLOW_OK, "push f2");
+    o2 = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(o2 != NULL, "second frame emitted");
+    if (o2) {
+        of = find_of(o2);
+        CHECK(of != NULL, "NvDsOpticalFlowMeta on second frame");
+        if (of) {
+            CHECK(of->mv_size == sizeof(NvOFFlowVector), "mv_size");
+            CHECK(of->cols == (unsigned)(FRAME_W / 4), "cols = width/4");
+            CHECK(of->rows == (unsigned)(FRAME_H / 4), "rows = height/4");
+            CHECK(of->data != NULL, "flow data");
+            cols = of->cols;
+            rows = of->rows;
+            mv = (NvOFFlowVector *)of->data;
+            /* Union of block positions in 4×4 cells: x 8..31 → gx 2..7, y 16..31 → gy 4..7. */
+            for (gy = 4; gy < 8 && gy < rows; gy++) {
+                for (gx = 2; gx < 8 && gx < cols; gx++) {
+                    if (abs((int)mv[gy * cols + gx].flowx) > 16)
+                        hits++;
+                }
+            }
+            CHECK(hits >= 4, "non-zero flowx in moving-block region");
+            if (mv && rows && cols) {
+                if (abs((int)mv[0].flowx) > 32 || abs((int)mv[0].flowy) > 32)
+                    bg_big++;
+                CHECK(bg_big == 0, "corner background near-zero flow");
+            }
+        }
+        gst_buffer_unref(o2);
+    }
+    if (o1)
+        gst_buffer_unref(o1);
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(e);
+}
+
+static void test_batch_user_meta(void)
+{
+    GstElement *e = make_of();
+    GstPad *sink, *src, *push, *recv;
+    RecvCtx ctx;
+    GstCaps *caps;
+    GstBuffer *f1, *f2, *o1, *o2;
+    NvDsBatchMeta *batch;
+    NvDsFrameMeta *frame;
+    NvDsOpticalFlowMeta *of = NULL;
+    GList *l;
+    if (!e)
+        return;
+    sink = gst_element_get_static_pad(e, "sink");
+    src = gst_element_get_static_pad(e, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link src");
+    CHECK(gst_element_set_state(e, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    caps = rgba_caps(FRAME_W, FRAME_H);
+    CHECK(push_preamble(push, caps, "nvof-batch"), "preamble");
+    f1 = make_rgba_block(FRAME_W, FRAME_H, BLOCK1_X, BLOCK1_Y, 0);
+    f2 = make_rgba_block(FRAME_W, FRAME_H, BLOCK2_X, BLOCK2_Y, GST_SECOND / 30);
+    if (f1) {
+        batch = nvds_create_batch_meta(1);
+        frame = nvds_acquire_frame_meta_from_pool(batch);
+        nvds_add_frame_meta_to_batch(batch, frame);
+        {
+            NvDsMeta *m = gst_buffer_add_nvds_meta(f1, batch, NULL, nvds_batch_meta_copy_func,
+                                                   nvds_batch_meta_release_func);
+            CHECK(m != NULL, "attach batch f1");
+            if (m)
+                m->meta_type = NVDS_BATCH_GST_META;
+        }
+    }
+    if (f2) {
+        batch = nvds_create_batch_meta(1);
+        frame = nvds_acquire_frame_meta_from_pool(batch);
+        nvds_add_frame_meta_to_batch(batch, frame);
+        {
+            NvDsMeta *m = gst_buffer_add_nvds_meta(f2, batch, NULL, nvds_batch_meta_copy_func,
+                                                   nvds_batch_meta_release_func);
+            CHECK(m != NULL, "attach batch f2");
+            if (m)
+                m->meta_type = NVDS_BATCH_GST_META;
+        }
+    }
+    if (f1)
+        CHECK(gst_pad_push(push, f1) == GST_FLOW_OK, "push batched f1");
+    o1 = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    if (f2)
+        CHECK(gst_pad_push(push, f2) == GST_FLOW_OK, "push batched f2");
+    o2 = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(o2 != NULL, "batched second frame");
+    if (o2) {
+        batch = gst_buffer_get_nvds_batch_meta(o2);
+        CHECK(batch != NULL, "batch meta preserved");
+        if (batch && batch->frame_meta_list) {
+            frame = (NvDsFrameMeta *)batch->frame_meta_list->data;
+            for (l = frame->frame_user_meta_list; l; l = l->next) {
+                NvDsUserMeta *um = (NvDsUserMeta *)l->data;
+                if (um && um->base_meta.meta_type == NVDS_OPTICAL_FLOW_META)
+                    of = (NvDsOpticalFlowMeta *)um->user_meta_data;
+            }
+            CHECK(of != NULL, "NVDS_OPTICAL_FLOW_META on frame_user_meta_list");
+            if (of)
+                CHECK(of->data != NULL, "batched flow data");
+        }
+        gst_buffer_unref(o2);
+    }
+    if (o1)
+        gst_buffer_unref(o1);
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(e);
+}
+
+static GstBuffer *make_rgba_gray(gint w, gint h, guint8 v)
+{
+    GstVideoInfo info;
+    GstMapInfo map;
+    GstBuffer *buf;
+    gint x, y;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, w, h);
+    buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    if (!buf)
+        return NULL;
+    if (!gst_buffer_map(buf, &map, GST_MAP_WRITE)) {
+        gst_buffer_unref(buf);
+        return NULL;
+    }
+    for (y = 0; y < h; y++) {
+        guint8 *row = map.data + y * info.stride[0];
+        for (x = 0; x < w; x++) {
+            row[x * 4 + 0] = v;
+            row[x * 4 + 1] = v;
+            row[x * 4 + 2] = v;
+            row[x * 4 + 3] = 255;
+        }
+    }
+    gst_buffer_unmap(buf, &map);
+    gst_buffer_add_video_meta(buf, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_RGBA, w, h);
+    GST_BUFFER_PTS(buf) = 0;
+    return buf;
+}
+
+static int rgba_at(GstBuffer *buf, gint w, gint h, gint x, gint y, guint8 out[4])
+{
+    GstVideoInfo info;
+    GstVideoFrame f;
+    guint8 *p;
+    gint stride;
+    memset(out, 0, 4);
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, w, h);
+    if (!gst_video_frame_map(&f, &info, buf, GST_MAP_READ))
+        return 0;
+    p = GST_VIDEO_FRAME_PLANE_DATA(&f, 0);
+    stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(&f, 0);
+    memcpy(out, p + y * stride + x * 4, 4);
+    gst_video_frame_unmap(&f);
+    return 1;
+}
+
+static void test_visual_colorwheel(void)
+{
+    GstElement *e = make_vis();
+    GstPad *sink, *src, *push, *recv;
+    RecvCtx ctx;
+    GstCaps *caps;
+    GstBuffer *in, *out;
+    NvDsOpticalFlowMeta *of;
+    NvOFFlowVector *mv;
+    guint8 px[4];
+    unsigned i, n;
+    if (!e)
+        return;
+    sink = gst_element_get_static_pad(e, "sink");
+    src = gst_element_get_static_pad(e, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link visual sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link visual src");
+    CHECK(gst_element_set_state(e, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "visual playing");
+    caps = rgba_caps(32, 16);
+    CHECK(push_preamble(push, caps, "nvofvisual"), "visual preamble");
+    in = make_rgba_gray(32, 16, 40);
+    CHECK(in != NULL, "visual input");
+    of = of_meta_new(16 / 4, 32 / 4, 1);
+    CHECK(of && of->data, "synthetic OF meta");
+    if (of && of->data) {
+        mv = (NvOFFlowVector *)of->data;
+        n = of->rows * of->cols;
+        for (i = 0; i < n; i++) {
+            mv[i].flowx = (short)(8 * 32);
+            mv[i].flowy = 0;
+        }
+        of_meta_attach(in, of);
+    }
+    if (in)
+        CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "push visual");
+    out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(out != NULL, "visual emitted");
+    if (out) {
+        CHECK(rgba_at(out, 32, 16, 8, 4, px), "read visual pixel");
+        CHECK(!(px[0] == px[1] && px[1] == px[2]), "color-wheel not gray");
+        CHECK(px[0] > 0 || px[1] > 0 || px[2] > 0, "color-wheel non-black");
+        gst_buffer_unref(out);
+    }
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(e);
+}
+
+int main(int argc, char **argv)
+{
+    gst_init(&argc, &argv);
+    CHECK(gst_nvof_register(NULL), "register nvof");
+    CHECK(gst_nvofvisual_register(NULL), "register nvofvisual");
+    test_factory();
+    test_visual_factory();
+    test_properties_exist();
+    test_property_defaults();
+    test_visual_properties();
+    test_caps_nv12_rgba();
+    test_moving_block();
+    test_batch_user_meta();
+    test_visual_colorwheel();
+    if (g_fail) {
+        fprintf(stderr, "%d checks failed\n", g_fail);
+        return 1;
+    }
+    printf("nvof: all checks passed\n");
+    return 0;
+}
