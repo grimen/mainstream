@@ -1,0 +1,5 @@
+add_executable(test_nvds_otel test_nvds_otel.c)
+target_link_libraries(test_nvds_otel PRIVATE nvds_otel)
+target_compile_options(test_nvds_otel PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvds_otel COMMAND test_nvds_otel)
+set_tests_properties(nvds_otel PROPERTIES TIMEOUT 15)
