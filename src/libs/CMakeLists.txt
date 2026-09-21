@@ -42,4 +42,6 @@ add_subdirectory(nvds_rest_server)
 add_subdirectory(gstelements/tiler)
 add_subdirectory(gstelements/metamux)
 add_subdirectory(gstelements/metautils)
+add_subdirectory(gstelements/blender)
+add_subdirectory(gstelements/segvisual)
 
