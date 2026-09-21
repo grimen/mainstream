@@ -33,4 +33,5 @@ add_subdirectory(nvmsgbroker)
 add_subdirectory(gstelements/msgbroker)
 add_subdirectory(gstelements/nvdspreprocess)
 add_subdirectory(gstelements/nvdspostprocess)
+add_subdirectory(gstelements/nvarguscamerasrc)
 
