@@ -188,10 +188,14 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items)
     p.height = h;
     p.colorFormat = cfmt;
     p.layout = NVBUF_LAYOUT_PITCH;
-    p.memType = NVBUF_MEM_SYSTEM;
+    /* VA/DMABUF on this GPU; SYSTEM is the no-DRM / Create-fail fallback. */
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
     NvBufSurface *surf = NULL;
-    if (NvBufSurfaceCreate(&surf, n, &p) != 0)
-        return NULL;
+    if (NvBufSurfaceCreate(&surf, n, &p) != 0) {
+        p.memType = NVBUF_MEM_SYSTEM;
+        if (NvBufSurfaceCreate(&surf, n, &p) != 0)
+            return NULL;
+    }
     surf->numFilled = n;
 
     NvDsBatchMeta *batch = nvds_create_batch_meta(n);
@@ -225,6 +229,8 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items)
         if (GST_BUFFER_DURATION_IS_VALID(it->buf) && !GST_CLOCK_TIME_IS_VALID(dur))
             dur = GST_BUFFER_DURATION(it->buf);
     }
+    if (surf->memType == NVBUF_MEM_CUDA_DEVICE)
+        NvBufSurfaceSyncForDevice(surf, -1, -1);
 
     GstBuffer *out = gst_nv_wrap_surface_as_video(surf, fmt);
     if (!out) {

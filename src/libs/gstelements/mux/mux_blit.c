@@ -264,6 +264,11 @@ static void nvbuf_gst_free(gpointer p)
     NvBufSurfaceDestroy((NvBufSurface *)p);
 }
 
+static GQuark nvbuf_quark(void)
+{
+    return g_quark_from_static_string("nvbufsurface");
+}
+
 static void add_surface_meta(GstBuffer *buf, NvBufSurface *surf)
 {
     GstNvMuxSurfaceMeta *m =
@@ -281,8 +286,11 @@ GstBuffer *gst_nv_wrap_surface_as_video(NvBufSurface *surf, GstVideoFormat fmt)
     if (!sp || fmt == GST_VIDEO_FORMAT_UNKNOWN || sp->width == 0 || sp->height == 0) {
         GstBuffer *out = gst_buffer_new_wrapped_full(0, surf, sizeof(NvBufSurface), 0,
                                                      sizeof(NvBufSurface), surf, nvbuf_gst_free);
-        if (out)
+        if (out) {
             add_surface_meta(out, surf);
+            /* wrapped_full owns Destroy; qdata is a non-owning peek alias. */
+            gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(out), nvbuf_quark(), surf, NULL);
+        }
         return out;
     }
 
@@ -339,27 +347,32 @@ GstBuffer *gst_nv_wrap_surface_as_video(NvBufSurface *surf, GstVideoFormat fmt)
 
     gst_buffer_add_video_meta(out, GST_VIDEO_FRAME_FLAG_NONE, fmt, sp->width, sp->height);
     add_surface_meta(out, surf);
-    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(out),
-                              g_quark_from_static_string("nvbufsurface"), surf, nvbuf_gst_free);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(out), nvbuf_quark(), surf, nvbuf_gst_free);
     return out;
 }
 
 NvBufSurface *gst_nv_buffer_peek_surface(GstBuffer *buf)
 {
+    NvBufSurface *s;
+    GstNvMuxSurfaceMeta *m;
     if (!buf)
         return NULL;
-    GstNvMuxSurfaceMeta *m =
-        (GstNvMuxSurfaceMeta *)gst_buffer_get_meta(buf, gst_nv_mux_surface_meta_api_get_type());
+    s = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark());
+    if (s)
+        return s;
+    m = (GstNvMuxSurfaceMeta *)gst_buffer_get_meta(buf, gst_nv_mux_surface_meta_api_get_type());
     if (m && m->surf)
         return m->surf;
     if (gst_buffer_n_memory(buf) != 1)
         return NULL;
-    GstMapInfo map = GST_MAP_INFO_INIT;
-    NvBufSurface *s = NULL;
-    if (gst_buffer_map(buf, &map, GST_MAP_READ)) {
-        if (map.size == sizeof(NvBufSurface))
-            s = (NvBufSurface *)map.data;
-        gst_buffer_unmap(buf, &map);
+    {
+        GstMapInfo map = GST_MAP_INFO_INIT;
+        s = NULL;
+        if (gst_buffer_map(buf, &map, GST_MAP_READ)) {
+            if (map.size == sizeof(NvBufSurface))
+                s = (NvBufSurface *)map.data;
+            gst_buffer_unmap(buf, &map);
+        }
     }
     return s;
 }

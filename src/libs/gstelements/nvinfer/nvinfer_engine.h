@@ -6,6 +6,7 @@
 #include "nvinfer_cfg.h"
 
 #include <gst/video/video.h>
+#include "nvbufsurface.h"
 #include "nvdsmeta.h"
 
 G_BEGIN_DECLS
@@ -39,6 +40,11 @@ int nvinfer_engine_preproc_hip_hits(void);
 
 /* 1 if HIP preprocess was compiled in and a device is present. */
 int nvinfer_engine_hip_available(void);
+
+/* CUDA_DEVICE NvBufSurface HIP/Map reads (dummy nvinfer still counts). */
+int nvinfer_engine_device_surface_reads(void);
+int nvinfer_engine_note_device_surface(NvBufSurface *surf, guint idx);
+void nvinfer_engine_bind_surface(NvInferEngine *e, NvBufSurface *surf, guint idx);
 
 G_END_DECLS
 #endif

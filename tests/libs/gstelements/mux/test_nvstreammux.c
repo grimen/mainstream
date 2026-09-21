@@ -8,10 +8,12 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 #include <gst/gst.h>
 #include <gst/video/video.h>
 #include "gstnvstreammux.h"
 #include "gstnvstreamdemux.h"
+#include "mux_blit.h"
 #include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
 
@@ -318,6 +320,14 @@ static void test_mux_output_maps_as_video(void)
             CHECK(0, "mux output maps as GstVideoFrame");
         }
         CHECK(gst_buffer_get_video_meta(out) != NULL, "GstVideoMeta on mux output");
+        {
+            NvBufSurface *s = gst_nv_buffer_peek_surface(out);
+            CHECK(s != NULL, "mux output carries NvBufSurface (qdata/meta)");
+            if (s && access("/dev/dri/renderD128", F_OK) == 0) {
+                CHECK(s->memType == NVBUF_MEM_CUDA_DEVICE,
+                      "mux allocates CUDA_DEVICE/VA when DRM is present");
+            }
+        }
         gst_buffer_unref(out);
     }
     gst_caps_unref(caps);

@@ -32,10 +32,13 @@ struct NvInferEngine {
     int n_in; /* 0 unknown; 1 or 2 after first successful run */
     gchar in_name[64];
     gchar backend[32];
+    NvBufSurface *preproc_surf;
+    guint preproc_idx;
 };
 
 static int g_roi_hip_hits;
 static int g_preproc_hip_hits;
+static int g_device_surface_reads;
 
 int nvinfer_engine_roi_hip_hits(void)
 {
@@ -54,6 +57,39 @@ int nvinfer_engine_hip_available(void)
 #else
     return 0;
 #endif
+}
+
+int nvinfer_engine_device_surface_reads(void)
+{
+    return g_device_surface_reads;
+}
+
+int nvinfer_engine_note_device_surface(NvBufSurface *surf, guint idx)
+{
+    NvBufSurfaceParams *sp;
+    int ok = 0;
+    if (!surf || surf->memType != NVBUF_MEM_CUDA_DEVICE || !surf->surfaceList)
+        return 0;
+    if (idx >= surf->batchSize)
+        return 0;
+    sp = &surf->surfaceList[idx];
+    if (NvBufSurfaceMapCudaBuffer(surf, (int)idx) == 0 && sp->mappedAddr.cudaPtr)
+        ok = 1;
+    else if (NvBufSurfaceMap(surf, (int)idx, -1, NVBUF_MAP_READ) == 0) {
+        ok = sp->mappedAddr.addr[0] != NULL;
+        NvBufSurfaceUnMap(surf, (int)idx, -1);
+    }
+    if (ok)
+        g_device_surface_reads++;
+    return ok;
+}
+
+void nvinfer_engine_bind_surface(NvInferEngine *e, NvBufSurface *surf, guint idx)
+{
+    if (!e)
+        return;
+    e->preproc_surf = surf;
+    e->preproc_idx = idx;
 }
 
 #ifndef MAINSTREAM_HAVE_HIP
@@ -288,8 +324,70 @@ static float *try_nv12_hip(const NvInferEngine *e, const GstVideoFrame *f, int r
     return dst;
 }
 
+static GstVideoFormat nv_color_to_gst(NvBufSurfaceColorFormat fmt)
+{
+    switch (fmt) {
+        case NVBUF_COLOR_FORMAT_NV12:
+            return GST_VIDEO_FORMAT_NV12;
+        case NVBUF_COLOR_FORMAT_YUV420:
+            return GST_VIDEO_FORMAT_I420;
+        case NVBUF_COLOR_FORMAT_RGBA:
+            return GST_VIDEO_FORMAT_RGBA;
+        default:
+            return GST_VIDEO_FORMAT_UNKNOWN;
+    }
+}
+
+static int fill_vf_from_surface(GstVideoFrame *vf, NvBufSurface *s, guint idx)
+{
+    NvBufSurfaceParams *sp;
+    GstVideoFormat fmt;
+    guint i;
+    if (!vf || !s || !s->surfaceList || idx >= s->batchSize)
+        return 0;
+    if (NvBufSurfaceMap(s, (int)idx, -1, NVBUF_MAP_READ) != 0)
+        return 0;
+    sp = &s->surfaceList[idx];
+    fmt = nv_color_to_gst(sp->colorFormat);
+    if (fmt == GST_VIDEO_FORMAT_UNKNOWN) {
+        NvBufSurfaceUnMap(s, (int)idx, -1);
+        return 0;
+    }
+    memset(vf, 0, sizeof(*vf));
+    gst_video_info_set_format(&vf->info, fmt, (gint)sp->width, (gint)sp->height);
+    for (i = 0; i < sp->planeParams.num_planes && i < GST_VIDEO_MAX_PLANES; i++) {
+        vf->data[i] = sp->mappedAddr.addr[i];
+        vf->info.stride[i] = (gint)sp->planeParams.pitch[i];
+    }
+    if (!vf->data[0]) {
+        NvBufSurfaceUnMap(s, (int)idx, -1);
+        return 0;
+    }
+    return 1;
+}
+
+static float *preproc_roi_frame(const NvInferEngine *e, const GstVideoFrame *f, int roi_x,
+                                int roi_y, int roi_w, int roi_h, int *out_c, int *out_h,
+                                int *out_w);
+
 static float *preproc_roi(const NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
                           int roi_w, int roi_h, int *out_c, int *out_h, int *out_w)
+{
+    GstVideoFrame surf_vf;
+    if (e && e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE &&
+        fill_vf_from_surface(&surf_vf, e->preproc_surf, e->preproc_idx)) {
+        float *out =
+            preproc_roi_frame(e, &surf_vf, roi_x, roi_y, roi_w, roi_h, out_c, out_h, out_w);
+        NvBufSurfaceUnMap(e->preproc_surf, (int)e->preproc_idx, -1);
+        return out;
+    }
+    if (!f)
+        return NULL;
+    return preproc_roi_frame(e, f, roi_x, roi_y, roi_w, roi_h, out_c, out_h, out_w);
+}
+
+static float *preproc_roi_frame(const NvInferEngine *e, const GstVideoFrame *f, int roi_x,
+                                int roi_y, int roi_w, int roi_h, int *out_c, int *out_h, int *out_w)
 {
     int frame_w = (int)GST_VIDEO_FRAME_WIDTH(f);
     int frame_h = (int)GST_VIDEO_FRAME_HEIGHT(f);
@@ -436,8 +534,17 @@ static float *preproc_roi(const NvInferEngine *e, const GstVideoFrame *f, int ro
 static float *preproc(const NvInferEngine *e, const GstVideoFrame *f, int *out_c, int *out_h,
                       int *out_w)
 {
-    return preproc_roi(e, f, 0, 0, (int)GST_VIDEO_FRAME_WIDTH(f), (int)GST_VIDEO_FRAME_HEIGHT(f),
-                       out_c, out_h, out_w);
+    int fw = 0, fh = 0;
+    if (f) {
+        fw = (int)GST_VIDEO_FRAME_WIDTH(f);
+        fh = (int)GST_VIDEO_FRAME_HEIGHT(f);
+    }
+    else if (e && e->preproc_surf && e->preproc_surf->surfaceList &&
+             e->preproc_idx < e->preproc_surf->batchSize) {
+        fw = (int)e->preproc_surf->surfaceList[e->preproc_idx].width;
+        fh = (int)e->preproc_surf->surfaceList[e->preproc_idx].height;
+    }
+    return preproc_roi(e, f, 0, 0, fw, fh, out_c, out_h, out_w);
 }
 
 typedef struct Det {
@@ -839,13 +946,21 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
     int32_t n_out = 0;
     int fw, fh;
 
-    if (!nvinfer_engine_ready(e) || !vf || !frame || !batch)
+    if (!nvinfer_engine_ready(e) || !frame || !batch)
+        return FALSE;
+    if (!vf && !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE))
         return FALSE;
     inbuf = preproc(e, vf, &C, &H, &W);
     if (!inbuf)
         return FALSE;
-    fw = (int)GST_VIDEO_FRAME_WIDTH(vf);
-    fh = (int)GST_VIDEO_FRAME_HEIGHT(vf);
+    if (vf) {
+        fw = (int)GST_VIDEO_FRAME_WIDTH(vf);
+        fh = (int)GST_VIDEO_FRAME_HEIGHT(vf);
+    }
+    else {
+        fw = (int)e->preproc_surf->surfaceList[e->preproc_idx].width;
+        fh = (int)e->preproc_surf->surfaceList[e->preproc_idx].height;
+    }
     if (!run_preprocessed(e, inbuf, C, H, W, &outs, &n_out)) {
         g_free(inbuf);
         return FALSE;
@@ -875,7 +990,9 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
     ProviderTensor *outs = NULL;
     int32_t n_out = 0;
 
-    if (!nvinfer_engine_ready(e) || !vf || !frame || !batch || !obj)
+    if (!nvinfer_engine_ready(e) || !frame || !batch || !obj)
+        return FALSE;
+    if (!vf && !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE))
         return FALSE;
     (void)frame;
     rx = (int)obj->rect_params.left;

@@ -19,6 +19,7 @@
 #include "nvinfer_engine.h"
 
 #include "gstnvdsmeta.h"
+#include "nvbufsurface.h"
 #include "nvdsmeta.h"
 
 #include <gst/video/video.h>
@@ -363,13 +364,23 @@ static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h)
     return batch;
 }
 
+static NvBufSurface *gst_nvinfer_peek_surface(GstBuffer *buf)
+{
+    if (!buf)
+        return NULL;
+    return gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                     g_quark_from_static_string("nvbufsurface"));
+}
+
 static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
 {
     GstNvInfer *self = GST_NVINFER(trans);
     GstVideoFrame vf;
     NvDsBatchMeta *batch;
+    NvBufSurface *surf;
     int w = 0, h = 0;
     gboolean mapped = FALSE;
+    gboolean host_mapped = FALSE;
 
     if (self->have_vinfo) {
         w = GST_VIDEO_INFO_WIDTH(&self->vinfo);
@@ -387,16 +398,33 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
         self->skip_left = self->cfg.interval;
     }
 
-    if (!nvinfer_engine_ready(self->engine))
-        return GST_FLOW_OK;
+    /* Same qdata quark as mux wrap / convert peek. Dummy still reads device. */
+    surf = gst_nvinfer_peek_surface(buf);
+    if (surf && surf->memType == NVBUF_MEM_CUDA_DEVICE) {
+        if (nvinfer_engine_note_device_surface(surf, 0))
+            GST_WARNING_OBJECT(self, "nvinfer read CUDA_DEVICE NvBufSurface");
+        nvinfer_engine_bind_surface(self->engine, surf, 0);
+    }
 
-    if (self->have_vinfo && gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READ))
-        mapped = TRUE;
-    if (!mapped)
+    if (!nvinfer_engine_ready(self->engine)) {
+        nvinfer_engine_bind_surface(self->engine, NULL, 0);
         return GST_FLOW_OK;
+    }
+
+    if (self->have_vinfo && gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READ)) {
+        mapped = TRUE;
+        host_mapped = TRUE;
+    }
+    if (!mapped && surf && surf->memType == NVBUF_MEM_CUDA_DEVICE)
+        mapped = TRUE;
+    if (!mapped) {
+        nvinfer_engine_bind_surface(self->engine, NULL, 0);
+        return GST_FLOW_OK;
+    }
 
     for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
         NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
+        GstVideoFrame *vfptr = host_mapped ? &vf : NULL;
         if (!fm)
             continue;
         if (self->cfg.process_mode == PROCESS_MODEL_OBJECTS) {
@@ -407,14 +435,16 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
                 if (!nvinfer_cfg_select_object(&self->cfg, obj->unique_component_id, obj->class_id,
                                                obj->rect_params.width, obj->rect_params.height))
                     continue;
-                nvinfer_engine_infer_object(self->engine, &vf, fm, batch, obj);
+                nvinfer_engine_infer_object(self->engine, vfptr, fm, batch, obj);
             }
         }
         else {
-            nvinfer_engine_infer_frame(self->engine, &vf, fm, batch);
+            nvinfer_engine_infer_frame(self->engine, vfptr, fm, batch);
         }
     }
-    gst_video_frame_unmap(&vf);
+    if (host_mapped)
+        gst_video_frame_unmap(&vf);
+    nvinfer_engine_bind_surface(self->engine, NULL, 0);
     return GST_FLOW_OK;
 }
 
