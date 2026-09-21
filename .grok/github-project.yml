@@ -1,0 +1,6 @@
+# github-project-sync (skills/github-project-sync)
+owner: grimen
+project: 4
+include_labels: [epic, story, parity, P0, P1, P2, P3]
+include_issues: [7, 9, 33, 55]
+gate_issues: [33, 55]

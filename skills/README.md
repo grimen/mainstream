@@ -53,7 +53,8 @@ deepstream/                                 # repository root
 │   ├── amc-setup-calibration-stack/        # AutoMagicCalib MS + UI launch skill
 │   ├── amc-run-sample-calibration/         # AutoMagicCalib bundled-sample validation skill
 │   ├── amc-run-video-calibration/          # AutoMagicCalib user-video calibration skill
-│   └── amc-run-rtsp-calibration/           # AutoMagicCalib RTSP-stream calibration skill
+│   ├── amc-run-rtsp-calibration/           # AutoMagicCalib RTSP-stream calibration skill
+│   └── github-project-sync/                # Sync issues onto GitHub Projects V2 (Status/Priority/Size)
 └── example_prompts/                        # Pre-built prompts for code generation
 ```
 
@@ -88,6 +89,7 @@ This project ships **nine complementary skills**:
 | [`amc-run-sample-calibration`](amc-run-sample-calibration/) | Validation runbook + script | Verify a running AMC stack with the bundled synthetic sample dataset. |
 | [`amc-run-video-calibration`](amc-run-video-calibration/) | Calibration runbook + script | Calibrate a camera rig from user-provided pre-recorded MP4 files via the AMC REST API. |
 | [`amc-run-rtsp-calibration`](amc-run-rtsp-calibration/) | RTSP capture + calibration runbook | Calibrate a camera rig from live RTSP streams through VIOS capture and the AMC REST API. |
+| [`github-project-sync`](github-project-sync/) | Repo board sync | Add this repo's issues to [users/grimen/projects/4](https://github.com/users/grimen/projects/4) and set Status/Priority/Size. Loaded in-tree by Grok, Claude, Codex, and OpenCode (no user-level copy). |
 
 Skip ahead to [Skill: deepstream-import-vision-model](#skill-deepstream-import-vision-model) for the model-onboarding workflow, or [Skill: deepstream-run-mv3dt](#skill-deepstream-run-mv3dt) for the MV3DT reference-app workflow.
 
