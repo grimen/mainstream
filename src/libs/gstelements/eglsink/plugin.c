@@ -11,5 +11,5 @@ static gboolean plugin_init(GstPlugin *plugin)
 #define PACKAGE "mainstream"
 #endif
 GST_PLUGIN_DEFINE(GST_VERSION_MAJOR, GST_VERSION_MINOR, nveglglessink,
-                  "DeepStream-compatible nveglglessink", plugin_init, "0.1", "BSD", "mainstream",
-                  "https://github.com/grimen/mainstream")
+                  "DeepStream-compatible nveglglessink / nv3dsink", plugin_init, "0.1", "BSD",
+                  "mainstream", "https://github.com/grimen/mainstream")

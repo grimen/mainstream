@@ -352,6 +352,10 @@ static void gst_nv_eglglessink_init(GstNvEglGlesSink *self)
 
 gboolean gst_nv_eglglessink_register(GstPlugin *plugin)
 {
-    return gst_element_register(plugin, "nveglglessink", GST_RANK_PRIMARY,
+    /* nv3dsink is the Jetson factory name; same GType / rank as nveglglessink. */
+    if (!gst_element_register(plugin, "nveglglessink", GST_RANK_PRIMARY,
+                              gst_nv_eglglessink_get_type()))
+        return FALSE;
+    return gst_element_register(plugin, "nv3dsink", GST_RANK_PRIMARY,
                                 gst_nv_eglglessink_get_type());
 }

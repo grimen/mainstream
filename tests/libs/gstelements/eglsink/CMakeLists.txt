@@ -6,6 +6,19 @@ target_link_libraries(test_nveglglessink PRIVATE gstelements_eglsink)
 target_compile_options(test_nveglglessink PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nveglglessink COMMAND test_nveglglessink)
 
+add_executable(test_nv3dsink test_nv3dsink.c)
+target_link_libraries(test_nv3dsink PRIVATE gstelements_eglsink)
+target_compile_options(test_nv3dsink PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nv3dsink COMMAND test_nv3dsink)
+
+add_executable(test_nv3dsink_live test_nv3dsink_live.c)
+target_link_libraries(test_nv3dsink_live PRIVATE PkgConfig::GST)
+target_compile_options(test_nv3dsink_live PRIVATE -Wall -Wextra -Werror)
+add_dependencies(test_nv3dsink_live gstnveglglessink)
+add_test(NAME nv3dsink_live COMMAND test_nv3dsink_live)
+set_tests_properties(nv3dsink_live PROPERTIES TIMEOUT 30 SKIP_REGULAR_EXPRESSION "^SKIP"
+                     ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+
 get_filename_component(REPO_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
 set(TEST1_APP ${REPO_ROOT}/src/apps/sample_apps/deepstream-test1/deepstream_test1_app.c)
 set_source_files_properties(${TEST1_APP} PROPERTIES COMPILE_FLAGS "-w")
