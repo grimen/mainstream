@@ -1,0 +1,509 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * nvmultistreamtiler — clean-room GstBaseTransform matching the DS 9.1
+ * gst-nvmultistreamtiler property names. Batched NvDsBatchMeta + NvBufSurface
+ * input is composited into a rows×columns grid of width×height. HIP D2D
+ * when the input is CUDA_DEVICE; host blit otherwise.
+ */
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
+#include "gstnvmultistreamtiler.h"
+#include "tiler_blit.h"
+#include "tiler_hip.h"
+
+#include "gstnvdsmeta.h"
+#include "nvbufsurface.h"
+
+#include <string.h>
+
+#define DEFAULT_ROWS 1
+#define DEFAULT_COLUMNS 1
+#define DEFAULT_WIDTH 1280
+#define DEFAULT_HEIGHT 720
+#define DEFAULT_GPU_ID 0
+#define DEFAULT_SHOW_SOURCE (-1)
+#define DEFAULT_NVBUF_MEMORY_TYPE 0
+
+#define FORMATS "NV12, RGBA"
+
+struct _GstNvMultiStreamTiler {
+    GstBaseTransform parent;
+    guint rows;
+    guint columns;
+    guint width;
+    guint height;
+    guint gpu_id;
+    gint show_source;
+    gint nvbuf_memory_type;
+    GstVideoInfo in_info;
+    GstVideoInfo out_info;
+};
+
+enum {
+    PROP_0,
+    PROP_ROWS,
+    PROP_COLUMNS,
+    PROP_WIDTH,
+    PROP_HEIGHT,
+    PROP_GPU_ID,
+    PROP_SHOW_SOURCE,
+    PROP_NVBUF_MEMORY_TYPE
+};
+
+static GstStaticPadTemplate sink_tmpl =
+    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS,
+                            GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
+                                            "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                                            "framerate=(fraction)[ 0/1, MAX ]"));
+
+static GstStaticPadTemplate src_tmpl =
+    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS,
+                            GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
+                                            "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                                            "framerate=(fraction)[ 0/1, MAX ]"));
+
+G_DEFINE_TYPE(GstNvMultiStreamTiler, gst_nvmultistreamtiler, GST_TYPE_BASE_TRANSFORM);
+
+#define GST_CAT_DEFAULT gst_nvmultistreamtiler_debug
+GST_DEBUG_CATEGORY_STATIC(gst_nvmultistreamtiler_debug);
+
+static GType nvbuf_memory_type_get_type(void)
+{
+    static gsize id = 0;
+    static const GEnumValue values[] = {
+        {0, "Default memory (cuda-device on dGPU)", "nvbuf-mem-default"},
+        {1, "Pinned/Host CUDA memory", "nvbuf-mem-cuda-pinned"},
+        {2, "Device CUDA memory", "nvbuf-mem-cuda-device"},
+        {3, "Unified CUDA memory", "nvbuf-mem-cuda-unified"},
+        {4, "Surface array memory (Jetson)", "nvbuf-mem-surface-array"},
+        {0, NULL, NULL}};
+    if (g_once_init_enter(&id)) {
+        GType t = g_enum_register_static("GstNvTilerBufMemoryType", values);
+        g_once_init_leave(&id, t);
+    }
+    return (GType)id;
+}
+
+static void tile_geom(GstNvMultiStreamTiler *self, guint tile_index, gint *ox, gint *oy, gint *tw,
+                      gint *th)
+{
+    guint cols = self->columns ? self->columns : 1;
+    guint rows = self->rows ? self->rows : 1;
+    guint col, row;
+    *tw = (gint)(self->width / cols);
+    *th = (gint)(self->height / rows);
+    if (*tw < 1)
+        *tw = 1;
+    if (*th < 1)
+        *th = 1;
+    if (self->show_source >= 0) {
+        *ox = 0;
+        *oy = 0;
+        *tw = (gint)self->width;
+        *th = (gint)self->height;
+        return;
+    }
+    col = tile_index % cols;
+    row = tile_index / cols;
+    *ox = (gint)(col * (guint)*tw);
+    *oy = (gint)(row * (guint)*th);
+}
+
+static guint tile_id_for_slot(NvDsBatchMeta *bm, guint slot)
+{
+    if (!bm)
+        return slot;
+    for (NvDsFrameMetaList *fl = bm->frame_meta_list; fl; fl = fl->next) {
+        NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
+        if (fm && fm->batch_id == slot)
+            return fm->source_id;
+    }
+    return slot;
+}
+
+static void scale_rect(NvOSD_RectParams *r, gfloat sx, gfloat sy, gfloat ox, gfloat oy)
+{
+    if (!r)
+        return;
+    r->left = r->left * sx + ox;
+    r->top = r->top * sy + oy;
+    r->width *= sx;
+    r->height *= sy;
+}
+
+static void transform_batch_meta(GstNvMultiStreamTiler *self, NvDsBatchMeta *batch)
+{
+    guint cols, rows, tiles;
+    if (!batch)
+        return;
+    cols = self->columns ? self->columns : 1;
+    rows = self->rows ? self->rows : 1;
+    tiles = rows * cols;
+    nvds_acquire_meta_lock(batch);
+    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
+        NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
+        gint ox, oy, tw, th;
+        gfloat sx, sy;
+        guint pw, ph;
+        if (!fm)
+            continue;
+        if (self->show_source >= 0 && (gint)fm->source_id != self->show_source)
+            continue;
+        if (self->show_source < 0 && fm->source_id >= tiles)
+            continue;
+        tile_geom(self, fm->source_id, &ox, &oy, &tw, &th);
+        pw = fm->pipeline_width ? fm->pipeline_width : 1;
+        ph = fm->pipeline_height ? fm->pipeline_height : 1;
+        sx = (gfloat)tw / (gfloat)pw;
+        sy = (gfloat)th / (gfloat)ph;
+        for (NvDsObjectMetaList *ol = fm->obj_meta_list; ol; ol = ol->next) {
+            NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+            if (!obj)
+                continue;
+            scale_rect(&obj->rect_params, sx, sy, (gfloat)ox, (gfloat)oy);
+            obj->text_params.x_offset = (guint)(obj->text_params.x_offset * sx + (gfloat)ox);
+            obj->text_params.y_offset = (guint)(obj->text_params.y_offset * sy + (gfloat)oy);
+        }
+        fm->pipeline_width = self->width;
+        fm->pipeline_height = self->height;
+    }
+    nvds_release_meta_lock(batch);
+}
+
+static NvBufSurface *create_dest_surface(GstNvMultiStreamTiler *self, GstVideoFormat fmt,
+                                         NvBufSurfaceMemType mem)
+{
+    NvBufSurfaceCreateParams p;
+    NvBufSurfaceColorFormat cfmt;
+    NvBufSurface *s = NULL;
+    if (!gst_nv_tiler_format_to_nvbuf(fmt, &cfmt))
+        return NULL;
+    memset(&p, 0, sizeof(p));
+    p.gpuId = self->gpu_id;
+    p.width = self->width;
+    p.height = self->height;
+    p.colorFormat = cfmt;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = mem;
+    if (NvBufSurfaceCreate(&s, 1, &p) != 0)
+        return NULL;
+    s->numFilled = 1;
+    return s;
+}
+
+static gboolean hip_compose(GstNvMultiStreamTiler *self, NvBufSurface *in_s, NvDsBatchMeta *bm,
+                            GstVideoFrame *out_f, GstBuffer *outbuf)
+{
+    NvBufSurface *dst;
+    guint n, tiles;
+    GstVideoFormat fmt = GST_VIDEO_INFO_FORMAT(&self->out_info);
+    if (!in_s || in_s->memType != NVBUF_MEM_CUDA_DEVICE || !gst_nv_tiler_hip_available())
+        return FALSE;
+    dst = create_dest_surface(self, fmt, NVBUF_MEM_CUDA_DEVICE);
+    if (!dst || dst->memType != NVBUF_MEM_CUDA_DEVICE) {
+        if (dst)
+            NvBufSurfaceDestroy(dst);
+        return FALSE;
+    }
+    if (!gst_nv_tiler_hip_clear(dst, 0)) {
+        NvBufSurfaceDestroy(dst);
+        return FALSE;
+    }
+    n = in_s->numFilled ? in_s->numFilled : in_s->batchSize;
+    if (n > in_s->batchSize)
+        n = in_s->batchSize;
+    tiles = (self->rows ? self->rows : 1) * (self->columns ? self->columns : 1);
+    for (guint i = 0; i < n; i++) {
+        guint tid = tile_id_for_slot(bm, i);
+        gint ox, oy, tw, th;
+        if (self->show_source >= 0 && (gint)tid != self->show_source)
+            continue;
+        if (self->show_source < 0 && tid >= tiles)
+            continue;
+        tile_geom(self, tid, &ox, &oy, &tw, &th);
+        if (!gst_nv_tiler_hip_tile(in_s, i, dst, 0, ox, oy, tw, th)) {
+            NvBufSurfaceDestroy(dst);
+            return FALSE;
+        }
+    }
+    if (!gst_nv_tiler_copy_surface_to_frame(dst, 0, out_f)) {
+        NvBufSurfaceDestroy(dst);
+        return FALSE;
+    }
+    gst_nv_tiler_attach_surface(outbuf, dst);
+    return TRUE;
+}
+
+static gboolean host_compose(GstNvMultiStreamTiler *self, GstBuffer *inbuf, NvBufSurface *in_s,
+                             NvDsBatchMeta *bm, GstVideoFrame *out_f)
+{
+    guint tiles = (self->rows ? self->rows : 1) * (self->columns ? self->columns : 1);
+    gst_nv_tiler_clear_frame(out_f);
+    if (in_s) {
+        guint n = in_s->numFilled ? in_s->numFilled : in_s->batchSize;
+        if (n > in_s->batchSize)
+            n = in_s->batchSize;
+        for (guint i = 0; i < n; i++) {
+            guint tid = tile_id_for_slot(bm, i);
+            gint ox, oy, tw, th;
+            if (self->show_source >= 0 && (gint)tid != self->show_source)
+                continue;
+            if (self->show_source < 0 && tid >= tiles)
+                continue;
+            tile_geom(self, tid, &ox, &oy, &tw, &th);
+            if (!gst_nv_tiler_blit_surface_tile(in_s, i, out_f, ox, oy, tw, th))
+                return FALSE;
+        }
+        return TRUE;
+    }
+    {
+        GstVideoFrame in_f;
+        gint ox, oy, tw, th;
+        if (!gst_video_frame_map(&in_f, &self->in_info, inbuf, GST_MAP_READ))
+            return FALSE;
+        tile_geom(self, 0, &ox, &oy, &tw, &th);
+        if (self->show_source >= 0 && self->show_source != 0) {
+            gst_video_frame_unmap(&in_f);
+            return TRUE;
+        }
+        gboolean ok = gst_nv_tiler_blit_frame_tile(&in_f, out_f, ox, oy, tw, th);
+        gst_video_frame_unmap(&in_f);
+        return ok;
+    }
+}
+
+static void gst_nvmultistreamtiler_set_property(GObject *obj, guint prop_id, const GValue *value,
+                                                GParamSpec *pspec)
+{
+    GstNvMultiStreamTiler *self = GST_NVMULTISTREAMTILER(obj);
+    switch (prop_id) {
+        case PROP_ROWS:
+            self->rows = g_value_get_uint(value);
+            if (self->rows < 1)
+                self->rows = 1;
+            break;
+        case PROP_COLUMNS:
+            self->columns = g_value_get_uint(value);
+            if (self->columns < 1)
+                self->columns = 1;
+            break;
+        case PROP_WIDTH:
+            self->width = g_value_get_uint(value);
+            if (self->width < 1)
+                self->width = 1;
+            break;
+        case PROP_HEIGHT:
+            self->height = g_value_get_uint(value);
+            if (self->height < 1)
+                self->height = 1;
+            break;
+        case PROP_GPU_ID:
+            self->gpu_id = g_value_get_uint(value);
+            break;
+        case PROP_SHOW_SOURCE:
+            self->show_source = g_value_get_int(value);
+            break;
+        case PROP_NVBUF_MEMORY_TYPE:
+            self->nvbuf_memory_type = g_value_get_enum(value);
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
+    }
+    if (GST_IS_BASE_TRANSFORM(obj) && GST_STATE(obj) >= GST_STATE_PAUSED)
+        gst_base_transform_reconfigure_src(GST_BASE_TRANSFORM(obj));
+}
+
+static void gst_nvmultistreamtiler_get_property(GObject *obj, guint prop_id, GValue *value,
+                                                GParamSpec *pspec)
+{
+    GstNvMultiStreamTiler *self = GST_NVMULTISTREAMTILER(obj);
+    switch (prop_id) {
+        case PROP_ROWS:
+            g_value_set_uint(value, self->rows);
+            break;
+        case PROP_COLUMNS:
+            g_value_set_uint(value, self->columns);
+            break;
+        case PROP_WIDTH:
+            g_value_set_uint(value, self->width);
+            break;
+        case PROP_HEIGHT:
+            g_value_set_uint(value, self->height);
+            break;
+        case PROP_GPU_ID:
+            g_value_set_uint(value, self->gpu_id);
+            break;
+        case PROP_SHOW_SOURCE:
+            g_value_set_int(value, self->show_source);
+            break;
+        case PROP_NVBUF_MEMORY_TYPE:
+            g_value_set_enum(value, self->nvbuf_memory_type);
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
+    }
+}
+
+static gboolean gst_nvmultistreamtiler_set_caps(GstBaseTransform *base, GstCaps *incaps,
+                                                GstCaps *outcaps)
+{
+    GstNvMultiStreamTiler *self = GST_NVMULTISTREAMTILER(base);
+    if (!gst_video_info_from_caps(&self->in_info, incaps))
+        return FALSE;
+    if (!gst_video_info_from_caps(&self->out_info, outcaps))
+        return FALSE;
+    gst_base_transform_set_in_place(base, FALSE);
+    gst_base_transform_set_passthrough(base, FALSE);
+    return TRUE;
+}
+
+static gboolean gst_nvmultistreamtiler_get_unit_size(GstBaseTransform *base, GstCaps *caps,
+                                                     gsize *size)
+{
+    GstVideoInfo info;
+    (void)base;
+    if (!caps || !size || !gst_video_info_from_caps(&info, caps))
+        return FALSE;
+    *size = GST_VIDEO_INFO_SIZE(&info);
+    return TRUE;
+}
+
+static GstCaps *gst_nvmultistreamtiler_transform_caps(GstBaseTransform *base,
+                                                      GstPadDirection direction, GstCaps *caps,
+                                                      GstCaps *filter)
+{
+    GstNvMultiStreamTiler *self = GST_NVMULTISTREAMTILER(base);
+    GstCaps *ret;
+    guint i, n;
+    if (!caps)
+        return NULL;
+    ret = gst_caps_copy(caps);
+    n = gst_caps_get_size(ret);
+    for (i = 0; i < n; i++) {
+        GstStructure *s = gst_caps_get_structure(ret, i);
+        gst_structure_set_name(s, "video/x-raw");
+        if (direction == GST_PAD_SINK) {
+            gst_structure_set(s, "width", G_TYPE_INT, (gint)self->width, "height", G_TYPE_INT,
+                              (gint)self->height, NULL);
+        }
+        else {
+            gst_structure_set(s, "width", GST_TYPE_INT_RANGE, 1, G_MAXINT, "height",
+                              GST_TYPE_INT_RANGE, 1, G_MAXINT, NULL);
+        }
+    }
+    if (filter) {
+        GstCaps *f = gst_caps_intersect(ret, filter);
+        gst_caps_unref(ret);
+        ret = f;
+    }
+    return ret;
+}
+
+static GstFlowReturn gst_nvmultistreamtiler_transform(GstBaseTransform *base, GstBuffer *inbuf,
+                                                      GstBuffer *outbuf)
+{
+    GstNvMultiStreamTiler *self = GST_NVMULTISTREAMTILER(base);
+    GstVideoFrame out_f;
+    NvBufSurface *in_s;
+    NvDsBatchMeta *bm;
+    gboolean ok;
+    if (!gst_video_frame_map(&out_f, &self->out_info, outbuf, GST_MAP_WRITE))
+        return GST_FLOW_ERROR;
+    in_s = gst_nv_tiler_peek_surface(inbuf);
+    bm = gst_buffer_get_nvds_batch_meta(inbuf);
+    ok = FALSE;
+    if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE)
+        ok = hip_compose(self, in_s, bm, &out_f, outbuf);
+    if (!ok)
+        ok = host_compose(self, inbuf, in_s, bm, &out_f);
+    gst_video_frame_unmap(&out_f);
+    if (!ok)
+        return GST_FLOW_ERROR;
+    {
+        NvDsBatchMeta *out_bm = gst_buffer_get_nvds_batch_meta(outbuf);
+        if (out_bm)
+            transform_batch_meta(self, out_bm);
+    }
+    return GST_FLOW_OK;
+}
+
+static void gst_nvmultistreamtiler_class_init(GstNvMultiStreamTilerClass *klass)
+{
+    GObjectClass *gobject_class = G_OBJECT_CLASS(klass);
+    GstElementClass *element_class = GST_ELEMENT_CLASS(klass);
+    GstBaseTransformClass *trans = GST_BASE_TRANSFORM_CLASS(klass);
+
+    GST_DEBUG_CATEGORY_INIT(gst_nvmultistreamtiler_debug, "nvmultistreamtiler", 0,
+                            "nvmultistreamtiler");
+
+    gobject_class->set_property = gst_nvmultistreamtiler_set_property;
+    gobject_class->get_property = gst_nvmultistreamtiler_get_property;
+
+    g_object_class_install_property(
+        gobject_class, PROP_ROWS,
+        g_param_spec_uint("rows", "rows", "Number of rows in 2D tiled output", 1, G_MAXUINT,
+                          DEFAULT_ROWS, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_COLUMNS,
+        g_param_spec_uint("columns", "columns", "Number of columns in 2D tiled output", 1,
+                          G_MAXUINT, DEFAULT_COLUMNS, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_WIDTH,
+        g_param_spec_uint("width", "width", "Width of 2D tiled output in pixels", 1, G_MAXUINT,
+                          DEFAULT_WIDTH, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_HEIGHT,
+        g_param_spec_uint("height", "height", "Height of 2D tiled output in pixels", 1, G_MAXUINT,
+                          DEFAULT_HEIGHT, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(gobject_class, PROP_GPU_ID,
+                                    g_param_spec_uint("gpu-id", "gpu-id", "GPU device ID", 0,
+                                                      G_MAXUINT, DEFAULT_GPU_ID,
+                                                      G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_SHOW_SOURCE,
+        g_param_spec_int("show-source", "show-source",
+                         "Scale and show frames from a single source. -1: composite all", -1,
+                         G_MAXINT, DEFAULT_SHOW_SOURCE,
+                         G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_NVBUF_MEMORY_TYPE,
+        g_param_spec_enum("nvbuf-memory-type", "nvbuf-memory-type",
+                          "Type of NvBufSurface allocated", nvbuf_memory_type_get_type(),
+                          DEFAULT_NVBUF_MEMORY_TYPE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+
+    gst_element_class_set_static_metadata(element_class, "NvMultiStreamTiler", "Filter/Video",
+                                          "DeepStream-compatible 2D tile compositor",
+                                          "mainstream contributors");
+    gst_element_class_add_static_pad_template(element_class, &sink_tmpl);
+    gst_element_class_add_static_pad_template(element_class, &src_tmpl);
+
+    trans->set_caps = GST_DEBUG_FUNCPTR(gst_nvmultistreamtiler_set_caps);
+    trans->transform_caps = GST_DEBUG_FUNCPTR(gst_nvmultistreamtiler_transform_caps);
+    trans->transform = GST_DEBUG_FUNCPTR(gst_nvmultistreamtiler_transform);
+    trans->get_unit_size = GST_DEBUG_FUNCPTR(gst_nvmultistreamtiler_get_unit_size);
+    trans->passthrough_on_same_caps = FALSE;
+}
+
+static void gst_nvmultistreamtiler_init(GstNvMultiStreamTiler *self)
+{
+    self->rows = DEFAULT_ROWS;
+    self->columns = DEFAULT_COLUMNS;
+    self->width = DEFAULT_WIDTH;
+    self->height = DEFAULT_HEIGHT;
+    self->gpu_id = DEFAULT_GPU_ID;
+    self->show_source = DEFAULT_SHOW_SOURCE;
+    self->nvbuf_memory_type = DEFAULT_NVBUF_MEMORY_TYPE;
+    gst_video_info_init(&self->in_info);
+    gst_video_info_init(&self->out_info);
+    gst_base_transform_set_in_place(GST_BASE_TRANSFORM(self), FALSE);
+    gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), FALSE);
+}
+
+gboolean gst_nvmultistreamtiler_register(GstPlugin *plugin)
+{
+    return gst_element_register(plugin, "nvmultistreamtiler", GST_RANK_PRIMARY,
+                                GST_TYPE_NVMULTISTREAMTILER);
+}
