@@ -60,4 +60,5 @@ add_subdirectory(gstelements/ds3d)
 add_subdirectory(cvcuda)
 add_subdirectory(gstelements/frameselector)
 add_subdirectory(gstelements/modelmux)
+add_subdirectory(gstelements/nvreplay)
 
