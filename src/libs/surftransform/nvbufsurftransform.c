@@ -3,7 +3,7 @@
 /*
  * libnvbufsurftransform — clean-room NvBufSurfTransform (frozen header).
  * Host path always. HIP when compute_mode is GPU/Default and a device exists.
- * VIC, NORMALIZE, and blend/Jetson APIs return Unsupported.
+ * VIC, NORMALIZE, and Jetson multi-input blend APIs return Unsupported.
  */
 #include "nvbufsurftransform.h"
 
@@ -36,6 +36,24 @@ int nvbst_hip_run_from_host(const NvbstHipJob *job, size_t src0_bytes, size_t sr
     (void)src1_bytes;
     (void)dst0_bytes;
     (void)dst1_bytes;
+    return -1;
+}
+int nvbst_hip_run_blend(const NvbstHipBlendJob *job)
+{
+    (void)job;
+    return -1;
+}
+int nvbst_hip_run_blend_from_host(const NvbstHipBlendJob *job, size_t s00, size_t s01, size_t s10,
+                                  size_t s11, size_t a0, size_t d0, size_t d1)
+{
+    (void)job;
+    (void)s00;
+    (void)s01;
+    (void)s10;
+    (void)s11;
+    (void)a0;
+    (void)d0;
+    (void)d1;
     return -1;
 }
 #endif
@@ -671,17 +689,271 @@ NvBufSurfTransformCompositeAsync(NvBufSurface *src, NvBufSurface *dst,
     return NvBufSurfTransformError_Success;
 }
 
+static uint8_t color_u8(double v)
+{
+    if (v <= 0.0)
+        return 0;
+    if (v >= 1.0)
+        return 255;
+    return (uint8_t)(v * 255.0 + 0.5);
+}
+
+static uint8_t sample_alpha_host(const NvBufSurfaceParams *sp, int x, int y)
+{
+    uint8_t r, g, b, a;
+    if (fmt_code(sp->colorFormat) == NVBST_FMT_GRAY8) {
+        int w = (int)sp->width;
+        int h = (int)sp->height;
+        const uint8_t *s0 = (const uint8_t *)sp->mappedAddr.addr[0];
+        x = clampi(x, 0, w - 1);
+        y = clampi(y, 0, h - 1);
+        return s0[y * (int)sp->planeParams.pitch[0] + x];
+    }
+    sample_rgba(sp, x, y, &r, &g, &b, &a);
+    return a;
+}
+
+static void blend_one_host(const NvBufSurfaceParams *s0, const NvBufSurfaceParams *s1,
+                           const NvBufSurfaceParams *al, NvBufSurfaceParams *d, int has_bg,
+                           uint8_t br, uint8_t bgc, uint8_t bb, uint8_t ba)
+{
+    int w = (int)d->width;
+    int h = (int)d->height;
+    int y, x;
+    for (y = 0; y < h; y++) {
+        for (x = 0; x < w; x++) {
+            uint8_t r0, g0, b0, a0, r1, g1, b1, a1, a, ia;
+            sample_rgba(s0, x, y, &r0, &g0, &b0, &a0);
+            if (has_bg) {
+                r1 = br;
+                g1 = bgc;
+                b1 = bb;
+                a1 = ba;
+            }
+            else {
+                sample_rgba(s1, x, y, &r1, &g1, &b1, &a1);
+            }
+            a = sample_alpha_host(al, x, y);
+            ia = (uint8_t)(255 - a);
+            store_rgba(d, x, y, (uint8_t)(((unsigned)r0 * a + (unsigned)r1 * ia) / 255u),
+                       (uint8_t)(((unsigned)g0 * a + (unsigned)g1 * ia) / 255u),
+                       (uint8_t)(((unsigned)b0 * a + (unsigned)b1 * ia) / 255u),
+                       (uint8_t)(((unsigned)a0 * a + (unsigned)a1 * ia) / 255u));
+        }
+    }
+}
+
+#ifdef MAINSTREAM_HAVE_HIP
+static size_t plane_bytes(const NvBufSurfaceParams *sp, int plane)
+{
+    if (plane == 0)
+        return sp->planeParams.psize[0];
+    if (sp->planeParams.num_planes > 1)
+        return sp->planeParams.psize[1];
+    return 0;
+}
+
+static void fill_blend_job(NvbstHipBlendJob *job, const NvBufSurfaceParams *s0,
+                           const NvBufSurfaceParams *s1, const NvBufSurfaceParams *al,
+                           NvBufSurfaceParams *d, int has_bg, uint8_t br, uint8_t bgc, uint8_t bb,
+                           uint8_t ba, const NvBufSurfTransformConfigParams *ses)
+{
+    memset(job, 0, sizeof(*job));
+    job->src0_0 = (const uint8_t *)s0->mappedAddr.addr[0];
+    job->src0_1 = (const uint8_t *)s0->mappedAddr.addr[1];
+    job->src0_pitch0 = (int)s0->planeParams.pitch[0];
+    job->src0_pitch1 = (int)s0->planeParams.pitch[1];
+    job->src0_w = (int)s0->width;
+    job->src0_h = (int)s0->height;
+    job->src0_fmt = fmt_code(s0->colorFormat);
+    if (s1) {
+        job->src1_0 = (const uint8_t *)s1->mappedAddr.addr[0];
+        job->src1_1 = (const uint8_t *)s1->mappedAddr.addr[1];
+        job->src1_pitch0 = (int)s1->planeParams.pitch[0];
+        job->src1_pitch1 = (int)s1->planeParams.pitch[1];
+        job->src1_w = (int)s1->width;
+        job->src1_h = (int)s1->height;
+        job->src1_fmt = fmt_code(s1->colorFormat);
+    }
+    job->alpha0 = (const uint8_t *)al->mappedAddr.addr[0];
+    job->alpha_pitch0 = (int)al->planeParams.pitch[0];
+    job->alpha_w = (int)al->width;
+    job->alpha_h = (int)al->height;
+    job->alpha_fmt = fmt_code(al->colorFormat);
+    job->dst0 = (uint8_t *)d->mappedAddr.addr[0];
+    job->dst1 = (uint8_t *)d->mappedAddr.addr[1];
+    job->dst_pitch0 = (int)d->planeParams.pitch[0];
+    job->dst_pitch1 = (int)d->planeParams.pitch[1];
+    job->dst_w = (int)d->width;
+    job->dst_h = (int)d->height;
+    job->dst_fmt = fmt_code(d->colorFormat);
+    job->w = (int)d->width;
+    job->h = (int)d->height;
+    job->has_bg = has_bg;
+    job->bg_r = br;
+    job->bg_g = bgc;
+    job->bg_b = bb;
+    job->bg_a = ba;
+    job->gpu_id = ses->gpu_id;
+    job->stream = ses->cuda_stream;
+}
+
+static int blend_one_hip(NvBufSurface *src0, NvBufSurface *src1, NvBufSurface *alpha,
+                         NvBufSurface *dst, uint32_t idx, int has_bg, uint8_t br, uint8_t bgc,
+                         uint8_t bb, uint8_t ba, const NvBufSurfTransformConfigParams *ses)
+{
+    NvBufSurfaceParams *s0 = &src0->surfaceList[idx];
+    NvBufSurfaceParams *s1 = src1 ? &src1->surfaceList[idx] : NULL;
+    NvBufSurfaceParams *al = &alpha->surfaceList[idx];
+    NvBufSurfaceParams *d = &dst->surfaceList[idx];
+    NvbstHipBlendJob job;
+    fill_blend_job(&job, s0, s1, al, d, has_bg, br, bgc, bb, ba, ses);
+#ifdef MAINSTREAM_HAVE_VA
+    {
+        void *v00 = NULL, *v01 = NULL, *v10 = NULL, *v11 = NULL, *va0 = NULL, *va1 = NULL,
+             *vd0 = NULL, *vd1 = NULL;
+        int s0d = hip_ptrs_from_va(src0, idx, &v00, &v01) == 0 && v00;
+        int ald = hip_ptrs_from_va(alpha, idx, &va0, &va1) == 0 && va0;
+        int dstd = hip_ptrs_from_va(dst, idx, &vd0, &vd1) == 0 && vd0;
+        int s1d = has_bg ? 1 : (hip_ptrs_from_va(src1, idx, &v10, &v11) == 0 && v10);
+        if (s0d && s1d && ald && dstd) {
+            job.src0_0 = (const uint8_t *)v00;
+            job.src0_1 = (const uint8_t *)v01;
+            if (!has_bg) {
+                job.src1_0 = (const uint8_t *)v10;
+                job.src1_1 = (const uint8_t *)v11;
+            }
+            job.alpha0 = (const uint8_t *)va0;
+            job.dst0 = (uint8_t *)vd0;
+            job.dst1 = (uint8_t *)vd1;
+            NvBufSurfaceSyncForDevice(src0, (int)idx, -1);
+            if (!has_bg)
+                NvBufSurfaceSyncForDevice(src1, (int)idx, -1);
+            NvBufSurfaceSyncForDevice(alpha, (int)idx, -1);
+            if (nvbst_hip_run_blend(&job) != 0)
+                return -1;
+            NvBufSurfaceSyncForCpu(dst, (int)idx, -1);
+            return 0;
+        }
+    }
+#endif
+    return nvbst_hip_run_blend_from_host(&job, plane_bytes(s0, 0), plane_bytes(s0, 1),
+                                         s1 ? plane_bytes(s1, 0) : 0, s1 ? plane_bytes(s1, 1) : 0,
+                                         plane_bytes(al, 0), plane_bytes(d, 0), plane_bytes(d, 1));
+}
+#endif /* MAINSTREAM_HAVE_HIP */
+
+static void unmap_blend(NvBufSurface *src0, NvBufSurface *src1, NvBufSurface *alpha,
+                        NvBufSurface *dst)
+{
+    NvBufSurfaceUnMap(src0, -1, -1);
+    if (src1)
+        NvBufSurfaceUnMap(src1, -1, -1);
+    NvBufSurfaceUnMap(alpha, -1, -1);
+    NvBufSurfaceUnMap(dst, -1, -1);
+}
+
 NvBufSurfTransform_Error
 NvBufSurfTransformCompositeBlend(NvBufSurface *src0, NvBufSurface *src1, NvBufSurface *alpha,
                                  NvBufSurface *dst,
                                  NvBufSurfTransformCompositeBlendParams *blend_params)
 {
-    (void)src0;
-    (void)src1;
-    (void)alpha;
-    (void)dst;
-    (void)blend_params;
-    return NvBufSurfTransformError_Unsupported;
+    NvBufSurfTransformConfigParams ses;
+    uint32_t n, i;
+    int has_bg;
+#ifdef MAINSTREAM_HAVE_HIP
+    int want_hip;
+#endif
+    if (!src0 || !alpha || !dst || !blend_params || !src0->surfaceList || !alpha->surfaceList ||
+        !dst->surfaceList)
+        return NvBufSurfTransformError_Invalid_Params;
+    has_bg = (src1 == NULL && blend_params->color_bg != NULL);
+    if (!src1 && !has_bg)
+        return NvBufSurfTransformError_Invalid_Params;
+    if (src1 && !src1->surfaceList)
+        return NvBufSurfTransformError_Invalid_Params;
+
+    pthread_mutex_lock(&g_mu);
+    ses = g_session;
+    pthread_mutex_unlock(&g_mu);
+    if (ses.compute_mode == NvBufSurfTransformCompute_VIC)
+        return NvBufSurfTransformError_Unsupported;
+
+    n = src0->numFilled ? src0->numFilled : src0->batchSize;
+    if (n == 0 || n > dst->batchSize || n > alpha->batchSize)
+        return NvBufSurfTransformError_Invalid_Params;
+    if (src1 && n > src1->batchSize)
+        return NvBufSurfTransformError_Invalid_Params;
+    if (blend_params->input_buf_count > 0 && blend_params->input_buf_count < n)
+        n = blend_params->input_buf_count;
+    if (n == 0)
+        return NvBufSurfTransformError_Invalid_Params;
+
+#ifdef MAINSTREAM_HAVE_HIP
+    want_hip = (ses.compute_mode == NvBufSurfTransformCompute_GPU ||
+                ses.compute_mode == NvBufSurfTransformCompute_Default) &&
+               nvbst_hip_available();
+#endif
+
+    if (NvBufSurfaceMap(src0, -1, -1, NVBUF_MAP_READ) != 0)
+        return NvBufSurfTransformError_Execution_Error;
+    if (src1 && NvBufSurfaceMap(src1, -1, -1, NVBUF_MAP_READ) != 0) {
+        NvBufSurfaceUnMap(src0, -1, -1);
+        return NvBufSurfTransformError_Execution_Error;
+    }
+    if (NvBufSurfaceMap(alpha, -1, -1, NVBUF_MAP_READ) != 0) {
+        NvBufSurfaceUnMap(src0, -1, -1);
+        if (src1)
+            NvBufSurfaceUnMap(src1, -1, -1);
+        return NvBufSurfTransformError_Execution_Error;
+    }
+    if (NvBufSurfaceMap(dst, -1, -1, NVBUF_MAP_READ_WRITE) != 0) {
+        NvBufSurfaceUnMap(src0, -1, -1);
+        if (src1)
+            NvBufSurfaceUnMap(src1, -1, -1);
+        NvBufSurfaceUnMap(alpha, -1, -1);
+        return NvBufSurfTransformError_Execution_Error;
+    }
+
+    for (i = 0; i < n; i++) {
+        NvBufSurfaceParams *s0 = &src0->surfaceList[i];
+        NvBufSurfaceParams *s1 = src1 ? &src1->surfaceList[i] : NULL;
+        NvBufSurfaceParams *al = &alpha->surfaceList[i];
+        NvBufSurfaceParams *d = &dst->surfaceList[i];
+        uint8_t br = 0, bgc = 0, bb = 0, ba = 255;
+        int skip = blend_params->perform_blending && blend_params->perform_blending[i] == 0;
+        if (!fmt_supported(s0->colorFormat) || !fmt_supported(al->colorFormat) ||
+            !fmt_supported(d->colorFormat) || (s1 && !fmt_supported(s1->colorFormat))) {
+            unmap_blend(src0, src1, alpha, dst);
+            return NvBufSurfTransformError_Unsupported;
+        }
+        if (s0->width != d->width || s0->height != d->height || al->width != d->width ||
+            al->height != d->height || (s1 && (s1->width != d->width || s1->height != d->height))) {
+            unmap_blend(src0, src1, alpha, dst);
+            return NvBufSurfTransformError_Invalid_Params;
+        }
+        if (skip) {
+            NvBufSurfTransformRect sr = full_rect(s0->width, s0->height);
+            NvBufSurfTransformRect dr = full_rect(d->width, d->height);
+            transform_one_host(s0, d, sr, dr, NvBufSurfTransformInter_Nearest,
+                               NvBufSurfTransform_None);
+            continue;
+        }
+        if (has_bg) {
+            br = color_u8(blend_params->color_bg[i].red);
+            bgc = color_u8(blend_params->color_bg[i].green);
+            bb = color_u8(blend_params->color_bg[i].blue);
+            ba = color_u8(blend_params->color_bg[i].alpha);
+        }
+#ifdef MAINSTREAM_HAVE_HIP
+        if (want_hip &&
+            blend_one_hip(src0, src1, alpha, dst, i, has_bg, br, bgc, bb, ba, &ses) == 0)
+            continue;
+#endif
+        blend_one_host(s0, s1, al, d, has_bg, br, bgc, bb, ba);
+    }
+    unmap_blend(src0, src1, alpha, dst);
+    return NvBufSurfTransformError_Success;
 }
 
 NvBufSurfTransform_Error NvBufSurfTransformMultiInputBufCompositeBlend(

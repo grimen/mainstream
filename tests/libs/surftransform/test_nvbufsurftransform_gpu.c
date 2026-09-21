@@ -3,6 +3,7 @@
 /*
  * GPU path for NvBufSurfTransform. SKIP when no HIP device (cpu-ci).
  * Contract: compute_mode=GPU runs HIP; result matches host solid-fill/scale.
+ * CompositeBlend: two RGBA CUDA_DEVICE + GRAY8 alpha → blended dest.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -58,6 +59,111 @@ static double now_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+}
+
+static uint8_t blend_u8(uint8_t src0, uint8_t src1, uint8_t alpha)
+{
+    return (uint8_t)(((unsigned)src0 * alpha + (unsigned)src1 * (255u - alpha)) / 255u);
+}
+
+static int fill_rgba_mapped(NvBufSurface *s, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    uint8_t *p;
+    uint32_t pitch, x, y;
+    if (NvBufSurfaceMap(s, -1, -1, NVBUF_MAP_READ_WRITE) != 0)
+        return -1;
+    p = (uint8_t *)s->surfaceList[0].mappedAddr.addr[0];
+    pitch = s->surfaceList[0].planeParams.pitch[0];
+    if (!p) {
+        NvBufSurfaceUnMap(s, -1, -1);
+        return -1;
+    }
+    for (y = 0; y < s->surfaceList[0].height; y++) {
+        for (x = 0; x < s->surfaceList[0].width; x++) {
+            uint8_t *px = p + y * pitch + x * 4;
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+            px[3] = a;
+        }
+    }
+    NvBufSurfaceUnMap(s, -1, -1);
+    if (s->memType == NVBUF_MEM_CUDA_DEVICE)
+        return NvBufSurfaceSyncForDevice(s, 0, -1);
+    return 0;
+}
+
+static int fill_gray8_mapped(NvBufSurface *s, uint8_t v)
+{
+    uint8_t *p;
+    uint32_t pitch, y;
+    if (NvBufSurfaceMap(s, -1, -1, NVBUF_MAP_READ_WRITE) != 0)
+        return -1;
+    p = (uint8_t *)s->surfaceList[0].mappedAddr.addr[0];
+    pitch = s->surfaceList[0].planeParams.pitch[0];
+    if (!p) {
+        NvBufSurfaceUnMap(s, -1, -1);
+        return -1;
+    }
+    for (y = 0; y < s->surfaceList[0].height; y++)
+        memset(p + y * pitch, v, s->surfaceList[0].width);
+    NvBufSurfaceUnMap(s, -1, -1);
+    if (s->memType == NVBUF_MEM_CUDA_DEVICE)
+        return NvBufSurfaceSyncForDevice(s, 0, -1);
+    return 0;
+}
+
+static void destroy4(NvBufSurface *a, NvBufSurface *b, NvBufSurface *c, NvBufSurface *d)
+{
+    if (a)
+        NvBufSurfaceDestroy(a);
+    if (b)
+        NvBufSurfaceDestroy(b);
+    if (c)
+        NvBufSurfaceDestroy(c);
+    if (d)
+        NvBufSurfaceDestroy(d);
+}
+
+static void test_composite_blend_cuda_device(void)
+{
+    NvBufSurface *src0 = make(32, 16, NVBUF_COLOR_FORMAT_RGBA, NVBUF_MEM_CUDA_DEVICE);
+    NvBufSurface *src1 = make(32, 16, NVBUF_COLOR_FORMAT_RGBA, NVBUF_MEM_CUDA_DEVICE);
+    NvBufSurface *alpha = make(32, 16, NVBUF_COLOR_FORMAT_GRAY8, NVBUF_MEM_CUDA_DEVICE);
+    NvBufSurface *dst = make(32, 16, NVBUF_COLOR_FORMAT_RGBA, NVBUF_MEM_CUDA_DEVICE);
+    NvBufSurfTransformCompositeBlendParams bp;
+    uint8_t *p;
+    uint32_t pitch;
+    const uint8_t a = 128;
+
+    if (!src0 || !src1 || !alpha || !dst || src0->memType != NVBUF_MEM_CUDA_DEVICE ||
+        src1->memType != NVBUF_MEM_CUDA_DEVICE || dst->memType != NVBUF_MEM_CUDA_DEVICE) {
+        printf("SKIP CUDA_DEVICE alloc (no VA/HIP surface)\n");
+        destroy4(src0, src1, alpha, dst);
+        return;
+    }
+    CHECK(fill_rgba_mapped(src0, 255, 0, 0, 255) == 0, "fill src0 red");
+    CHECK(fill_rgba_mapped(src1, 0, 0, 255, 255) == 0, "fill src1 blue");
+    CHECK(fill_gray8_mapped(alpha, a) == 0, "fill alpha 128");
+    memset(&bp, 0, sizeof(bp));
+    bp.composite_blend_flag = NVBUFSURF_TRANSFORM_BLEND;
+    bp.input_buf_count = 2;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "device blend");
+    CHECK(NvBufSurfaceSyncForCpu(dst, 0, -1) == 0, "sync dst");
+    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map dst blend");
+    p = (uint8_t *)dst->surfaceList[0].mappedAddr.addr[0];
+    pitch = dst->surfaceList[0].planeParams.pitch[0];
+    CHECK(p && p[0] == blend_u8(255, 0, a) && p[1] == 0 && p[2] == blend_u8(0, 255, a) &&
+              p[3] == 255,
+          "device px0 mixed");
+    CHECK(p[pitch + 8] == blend_u8(255, 0, a) && p[pitch + 10] == blend_u8(0, 255, a),
+          "device interior mixed");
+    NvBufSurfaceDestroy(src0);
+    NvBufSurfaceDestroy(src1);
+    NvBufSurfaceDestroy(alpha);
+    NvBufSurfaceDestroy(dst);
 }
 
 int main(void)
@@ -148,6 +254,8 @@ int main(void)
         NvBufSurfaceDestroy(bigs);
         NvBufSurfaceDestroy(bigd);
     }
+
+    test_composite_blend_cuda_device();
 
     NvBufSurfTransformSetDefaultSession();
     if (g_fail) {

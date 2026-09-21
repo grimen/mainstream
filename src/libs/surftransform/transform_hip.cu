@@ -300,3 +300,144 @@ fail:
     (void)hipFree(dd1);
     return -1;
 }
+
+static __device__ uint8_t sample_alpha(const uint8_t *s0, const uint8_t *s1, int pitch0, int pitch1,
+                                       int w, int h, int fmt, int x, int y)
+{
+    uint8_t r, g, b, a;
+    if (fmt == NVBST_FMT_GRAY8) {
+        x = clampi(x, 0, w - 1);
+        y = clampi(y, 0, h - 1);
+        return s0[y * pitch0 + x];
+    }
+    sample_rgba(s0, s1, pitch0, pitch1, w, h, fmt, x, y, &r, &g, &b, &a);
+    return a;
+}
+
+__global__ void nvbst_blend_kernel(NvbstHipBlendJob j)
+{
+    int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
+    uint8_t r0, g0, b0, a0, r1, g1, b1, a1, a, ia;
+    if (x >= j.w || y >= j.h)
+        return;
+    sample_rgba(j.src0_0, j.src0_1, j.src0_pitch0, j.src0_pitch1, j.src0_w, j.src0_h, j.src0_fmt, x,
+                y, &r0, &g0, &b0, &a0);
+    if (j.has_bg) {
+        r1 = j.bg_r;
+        g1 = j.bg_g;
+        b1 = j.bg_b;
+        a1 = j.bg_a;
+    }
+    else {
+        sample_rgba(j.src1_0, j.src1_1, j.src1_pitch0, j.src1_pitch1, j.src1_w, j.src1_h,
+                    j.src1_fmt, x, y, &r1, &g1, &b1, &a1);
+    }
+    a = sample_alpha(j.alpha0, NULL, j.alpha_pitch0, 0, j.alpha_w, j.alpha_h, j.alpha_fmt, x, y);
+    ia = (uint8_t)(255 - a);
+    store_rgba(j.dst0, j.dst1, j.dst_pitch0, j.dst_pitch1, j.dst_w, j.dst_h, j.dst_fmt, x, y,
+               (uint8_t)(((unsigned)r0 * a + (unsigned)r1 * ia) / 255u),
+               (uint8_t)(((unsigned)g0 * a + (unsigned)g1 * ia) / 255u),
+               (uint8_t)(((unsigned)b0 * a + (unsigned)b1 * ia) / 255u),
+               (uint8_t)(((unsigned)a0 * a + (unsigned)a1 * ia) / 255u));
+}
+
+int nvbst_hip_run_blend(const NvbstHipBlendJob *job)
+{
+    hipStream_t st;
+    dim3 block(16, 16);
+    dim3 grid;
+    if (!job || !job->src0_0 || !job->dst0 || !job->alpha0)
+        return -1;
+    if (!job->has_bg && !job->src1_0)
+        return -1;
+    if (hipSetDevice(job->gpu_id) != hipSuccess)
+        return -1;
+    st = (hipStream_t)job->stream;
+    grid.x = (unsigned)((job->w + 15) / 16);
+    grid.y = (unsigned)((job->h + 15) / 16);
+    if (grid.x == 0)
+        grid.x = 1;
+    if (grid.y == 0)
+        grid.y = 1;
+    hipLaunchKernelGGL(nvbst_blend_kernel, grid, block, 0, st, *job);
+    if (hipGetLastError() != hipSuccess)
+        return -1;
+    if (!st) {
+        if (hipDeviceSynchronize() != hipSuccess)
+            return -1;
+    }
+    return 0;
+}
+
+static int hip_alloc_copy(void **dev, const void *host, size_t n, int h2d)
+{
+    *dev = NULL;
+    if (!n)
+        return 0;
+    if (hipMalloc(dev, n) != hipSuccess)
+        return -1;
+    if (h2d && host && hipMemcpy(*dev, host, n, hipMemcpyHostToDevice) != hipSuccess)
+        return -1;
+    return 0;
+}
+
+int nvbst_hip_run_blend_from_host(const NvbstHipBlendJob *job, size_t s00, size_t s01, size_t s10,
+                                  size_t s11, size_t a0, size_t d0, size_t d1)
+{
+    NvbstHipBlendJob d;
+    void *p00 = NULL, *p01 = NULL, *p10 = NULL, *p11 = NULL, *pa = NULL, *pd0 = NULL, *pd1 = NULL;
+    if (!job || !job->src0_0 || !job->dst0 || !job->alpha0)
+        return -1;
+    if (!job->has_bg && !job->src1_0)
+        return -1;
+    if (hipSetDevice(job->gpu_id) != hipSuccess)
+        return -1;
+    d = *job;
+    if (hip_alloc_copy(&p00, job->src0_0, s00 ? s00 : 1, 1) != 0)
+        goto fail;
+    if (s01 && hip_alloc_copy(&p01, job->src0_1, s01, 1) != 0)
+        goto fail;
+    if (!job->has_bg) {
+        if (hip_alloc_copy(&p10, job->src1_0, s10 ? s10 : 1, 1) != 0)
+            goto fail;
+        if (s11 && hip_alloc_copy(&p11, job->src1_1, s11, 1) != 0)
+            goto fail;
+    }
+    if (hip_alloc_copy(&pa, job->alpha0, a0 ? a0 : 1, 1) != 0)
+        goto fail;
+    if (hip_alloc_copy(&pd0, job->dst0, d0 ? d0 : 1, 1) != 0)
+        goto fail;
+    if (d1 && hip_alloc_copy(&pd1, job->dst1, d1, 1) != 0)
+        goto fail;
+    d.src0_0 = (const uint8_t *)p00;
+    d.src0_1 = (const uint8_t *)p01;
+    d.src1_0 = (const uint8_t *)p10;
+    d.src1_1 = (const uint8_t *)p11;
+    d.alpha0 = (const uint8_t *)pa;
+    d.dst0 = (uint8_t *)pd0;
+    d.dst1 = (uint8_t *)pd1;
+    if (nvbst_hip_run_blend(&d) != 0)
+        goto fail;
+    if (hipMemcpy(job->dst0, pd0, d0, hipMemcpyDeviceToHost) != hipSuccess)
+        goto fail;
+    if (d1 && job->dst1 && hipMemcpy(job->dst1, pd1, d1, hipMemcpyDeviceToHost) != hipSuccess)
+        goto fail;
+    (void)hipFree(p00);
+    (void)hipFree(p01);
+    (void)hipFree(p10);
+    (void)hipFree(p11);
+    (void)hipFree(pa);
+    (void)hipFree(pd0);
+    (void)hipFree(pd1);
+    return 0;
+fail:
+    (void)hipFree(p00);
+    (void)hipFree(p01);
+    (void)hipFree(p10);
+    (void)hipFree(p11);
+    (void)hipFree(pa);
+    (void)hipFree(pd0);
+    (void)hipFree(pd1);
+    return -1;
+}

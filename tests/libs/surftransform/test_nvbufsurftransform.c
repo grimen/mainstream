@@ -3,7 +3,8 @@
 /*
  * Contract tests for libnvbufsurftransform.
  * Derived from includes/nvbufsurftransform.h BEFORE implementation.
- * Host path always; VIC / blend / Jetson-only APIs → Unsupported.
+ * Host path always; VIC / Jetson-only multi-input blend → Unsupported.
+ * NvBufSurfTransformCompositeBlend: dst = (src0*alpha + src1*(255-alpha))/255.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -78,6 +79,21 @@ static void fill_rgba(NvBufSurface *s, uint32_t idx, uint8_t r, uint8_t g, uint8
             px[3] = a;
         }
     }
+}
+
+static void fill_gray8(NvBufSurface *s, uint32_t idx, uint8_t v)
+{
+    NvBufSurfaceParams *sp = &s->surfaceList[idx];
+    uint8_t *p = (uint8_t *)sp->mappedAddr.addr[0];
+    uint32_t pitch = sp->planeParams.pitch[0];
+    for (uint32_t y = 0; y < sp->height; y++)
+        memset(p + y * pitch, v, sp->width);
+}
+
+/* Header: dst = (src0 * alpha + src1 * (255.0 - alpha)) / 255.0 */
+static uint8_t blend_u8(uint8_t src0, uint8_t src1, uint8_t alpha)
+{
+    return (uint8_t)(((unsigned)src0 * alpha + (unsigned)src1 * (255u - alpha)) / 255u);
 }
 
 static void test_null_and_session(void)
@@ -289,14 +305,131 @@ static void test_rgba_to_rgb_and_batch(void)
     NvBufSurfaceDestroy(dst);
 }
 
+static void test_composite_blend_host(void)
+{
+    NvBufSurface *src0 = make_sys(8, 4, NVBUF_COLOR_FORMAT_RGBA, 1);
+    NvBufSurface *src1 = make_sys(8, 4, NVBUF_COLOR_FORMAT_RGBA, 1);
+    NvBufSurface *alpha = make_sys(8, 4, NVBUF_COLOR_FORMAT_GRAY8, 1);
+    NvBufSurface *dst = make_sys(8, 4, NVBUF_COLOR_FORMAT_RGBA, 1);
+    NvBufSurfTransformCompositeBlendParams bp;
+    uint32_t skip = 0;
+    NvBufSurfTransform_ColorParams bg;
+    uint8_t *p;
+    uint32_t pitch;
+    CHECK(src0 && src1 && alpha && dst, "blend alloc");
+
+    memset(&bp, 0, sizeof(bp));
+    CHECK(NvBufSurfTransformCompositeBlend(NULL, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Invalid_Params,
+          "blend NULL src0");
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, NULL) ==
+              NvBufSurfTransformError_Invalid_Params,
+          "blend NULL params");
+
+    CHECK(NvBufSurfaceMap(src0, -1, -1, NVBUF_MAP_READ_WRITE) == 0, "map src0");
+    CHECK(NvBufSurfaceMap(src1, -1, -1, NVBUF_MAP_READ_WRITE) == 0, "map src1");
+    CHECK(NvBufSurfaceMap(alpha, -1, -1, NVBUF_MAP_READ_WRITE) == 0, "map alpha");
+    fill_rgba(src0, 0, 255, 0, 0, 255);
+    fill_rgba(src1, 0, 0, 0, 255, 255);
+    fill_gray8(alpha, 0, 128);
+    NvBufSurfaceUnMap(src0, -1, -1);
+    NvBufSurfaceUnMap(src1, -1, -1);
+    NvBufSurfaceUnMap(alpha, -1, -1);
+
+    memset(&bp, 0, sizeof(bp));
+    bp.composite_blend_flag = NVBUFSURF_TRANSFORM_BLEND;
+    bp.input_buf_count = 2;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "blend 128");
+    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map blend dst");
+    p = plane0(dst, 0);
+    pitch = dst->surfaceList[0].planeParams.pitch[0];
+    CHECK(p[0] == blend_u8(255, 0, 128) && p[1] == 0 && p[2] == blend_u8(0, 255, 128) &&
+              p[3] == 255,
+          "px0 mixed red/blue @128");
+    CHECK(p[pitch + 4] == blend_u8(255, 0, 128) && p[pitch + 6] == blend_u8(0, 255, 128),
+          "interior mixed");
+    NvBufSurfaceUnMap(dst, -1, -1);
+
+    CHECK(NvBufSurfaceMap(alpha, -1, -1, NVBUF_MAP_READ_WRITE) == 0, "remap alpha 255");
+    fill_gray8(alpha, 0, 255);
+    NvBufSurfaceUnMap(alpha, -1, -1);
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "blend 255");
+    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map dst 255");
+    p = plane0(dst, 0);
+    CHECK(p[0] == 255 && p[1] == 0 && p[2] == 0 && p[3] == 255, "alpha 255 → src0");
+    NvBufSurfaceUnMap(dst, -1, -1);
+
+    CHECK(NvBufSurfaceMap(alpha, -1, -1, NVBUF_MAP_READ_WRITE) == 0, "remap alpha 0");
+    fill_gray8(alpha, 0, 0);
+    NvBufSurfaceUnMap(alpha, -1, -1);
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "blend 0");
+    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map dst 0");
+    p = plane0(dst, 0);
+    CHECK(p[0] == 0 && p[1] == 0 && p[2] == 255, "alpha 0 → src1");
+    NvBufSurfaceUnMap(dst, -1, -1);
+
+    skip = 0;
+    bp.perform_blending = &skip;
+    CHECK(NvBufSurfaceMap(alpha, -1, -1, NVBUF_MAP_READ_WRITE) == 0, "remap alpha skip");
+    fill_gray8(alpha, 0, 0);
+    NvBufSurfaceUnMap(alpha, -1, -1);
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "skip blend");
+    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map skip dst");
+    p = plane0(dst, 0);
+    CHECK(p[0] == 255 && p[1] == 0 && p[2] == 0, "perform_blending 0 copies src0");
+    NvBufSurfaceUnMap(dst, -1, -1);
+    bp.perform_blending = NULL;
+
+    memset(&bg, 0, sizeof(bg));
+    bg.blue = 1.0;
+    bg.alpha = 1.0;
+    bp.color_bg = &bg;
+    CHECK(NvBufSurfaceMap(alpha, -1, -1, NVBUF_MAP_READ_WRITE) == 0, "remap alpha bg");
+    fill_gray8(alpha, 0, 0);
+    NvBufSurfaceUnMap(alpha, -1, -1);
+    CHECK(NvBufSurfTransformCompositeBlend(src0, NULL, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "color_bg");
+    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map bg dst");
+    p = plane0(dst, 0);
+    CHECK(p[0] == 0 && p[2] == 255, "alpha 0 + color_bg blue");
+    NvBufSurfaceUnMap(dst, -1, -1);
+
+    {
+        NvBufSurfTransformConfigParams cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.compute_mode = NvBufSurfTransformCompute_VIC;
+        CHECK(NvBufSurfTransformSetSessionParams(&cfg) == NvBufSurfTransformError_Success,
+              "set VIC");
+        CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+                  NvBufSurfTransformError_Unsupported,
+              "VIC blend");
+        CHECK(NvBufSurfTransformSetDefaultSession() == NvBufSurfTransformError_Success,
+              "reset after VIC");
+    }
+
+    NvBufSurfaceDestroy(src0);
+    NvBufSurfaceDestroy(src1);
+    NvBufSurfaceDestroy(alpha);
+    NvBufSurfaceDestroy(dst);
+}
+
 static void test_unsupported_and_async(void)
 {
     NvBufSurface *src = make_sys(4, 4, NVBUF_COLOR_FORMAT_RGBA, 2);
     NvBufSurface *dst = make_sys(8, 4, NVBUF_COLOR_FORMAT_RGBA, 1);
     CHECK(src && dst, "alloc");
     CHECK(NvBufSurfTransformCompositeBlend(src, src, src, dst, NULL) ==
-              NvBufSurfTransformError_Unsupported,
-          "blend");
+              NvBufSurfTransformError_Invalid_Params,
+          "blend NULL params");
     CHECK(NvBufSurfTransformMultiInputBufCompositeBlend(NULL, dst, NULL) ==
               NvBufSurfTransformError_Unsupported,
           "multi blend");
@@ -374,6 +507,7 @@ int main(void)
     test_roi_error_and_flip();
     test_nv12_to_rgba();
     test_rgba_to_rgb_and_batch();
+    test_composite_blend_host();
     test_unsupported_and_async();
     test_normalize_unsupported();
     if (g_fail) {
