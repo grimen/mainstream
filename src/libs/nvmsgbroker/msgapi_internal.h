@@ -6,6 +6,8 @@
 #define MSGAPI_KIND_MEM 1
 #define MSGAPI_KIND_KAFKA 2
 #define MSGAPI_KIND_REDIS 3
+#define MSGAPI_KIND_AMQP 4
+#define MSGAPI_KIND_MQTT 5
 
 #ifdef MAINSTREAM_HAVE_RDKAFKA
 NvDsMsgApiHandle msgapi_kafka_connect(char *connection_str, nvds_msgapi_connect_cb_t connect_cb);
@@ -24,5 +26,23 @@ NvDsMsgApiErrorType msgapi_redis_subscribe(NvDsMsgApiHandle h, char **topics, in
                                            nvds_msgapi_subscribe_request_cb_t cb, void *user);
 void msgapi_redis_do_work(NvDsMsgApiHandle h);
 NvDsMsgApiErrorType msgapi_redis_disconnect(NvDsMsgApiHandle h);
+#endif
+#ifdef MAINSTREAM_HAVE_RABBITMQ
+NvDsMsgApiHandle msgapi_amqp_connect(char *connection_str, nvds_msgapi_connect_cb_t connect_cb);
+NvDsMsgApiErrorType msgapi_amqp_send(NvDsMsgApiHandle h, char *topic, const uint8_t *payload,
+                                     size_t nbuf);
+NvDsMsgApiErrorType msgapi_amqp_subscribe(NvDsMsgApiHandle h, char **topics, int num_topics,
+                                          nvds_msgapi_subscribe_request_cb_t cb, void *user);
+void msgapi_amqp_do_work(NvDsMsgApiHandle h);
+NvDsMsgApiErrorType msgapi_amqp_disconnect(NvDsMsgApiHandle h);
+#endif
+#ifdef MAINSTREAM_HAVE_MOSQUITTO
+NvDsMsgApiHandle msgapi_mqtt_connect(char *connection_str, nvds_msgapi_connect_cb_t connect_cb);
+NvDsMsgApiErrorType msgapi_mqtt_send(NvDsMsgApiHandle h, char *topic, const uint8_t *payload,
+                                     size_t nbuf);
+NvDsMsgApiErrorType msgapi_mqtt_subscribe(NvDsMsgApiHandle h, char **topics, int num_topics,
+                                          nvds_msgapi_subscribe_request_cb_t cb, void *user);
+void msgapi_mqtt_do_work(NvDsMsgApiHandle h);
+NvDsMsgApiErrorType msgapi_mqtt_disconnect(NvDsMsgApiHandle h);
 #endif
 #endif

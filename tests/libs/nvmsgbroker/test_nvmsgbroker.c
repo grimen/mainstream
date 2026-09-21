@@ -88,6 +88,70 @@ int main(void)
     printf("SKIP redis adapter (hiredis not in this build; flake/install-cpu-deps)\n");
 #endif
 
+#ifdef MAINSTREAM_HAVE_RABBITMQ
+    {
+        int before = g_got;
+        NvDsMsgApiHandle ah = nvds_msgapi_connect((char *)"amqp://127.0.0.1:1", NULL, NULL);
+        /* no broker: dial may fail; must not crash or mem-loopback */
+        if (ah) {
+            char *t[] = {(char *)"events"};
+            nvds_msgapi_subscribe(ah, t, 1, on_msg, NULL);
+            nvds_msgapi_send(ah, (char *)"events", (const uint8_t *)"hello", 5);
+            nvds_msgapi_do_work(ah);
+            CHECK(g_got == before, "amqp:// is not mem loopback");
+            nvds_msgapi_disconnect(ah);
+        }
+        printf("amqp adapter: linked (librabbitmq)\n");
+    }
+#else
+    {
+        NvDsMsgApiHandle ah = nvds_msgapi_connect((char *)"amqp://127.0.0.1:5672", NULL, NULL);
+        CHECK(ah == NULL, "amqp:// without librabbitmq does not fake mem loopback");
+        printf("SKIP amqp adapter (librabbitmq not in this build; flake pkgs.rabbitmq-c)\n");
+    }
+#endif
+
+#ifdef MAINSTREAM_HAVE_MOSQUITTO
+    {
+        int before = g_got;
+        NvDsMsgApiHandle mh = nvds_msgapi_connect((char *)"mqtt://127.0.0.1:1", NULL, NULL);
+        if (mh) {
+            char *t[] = {(char *)"events"};
+            nvds_msgapi_subscribe(mh, t, 1, on_msg, NULL);
+            nvds_msgapi_send(mh, (char *)"events", (const uint8_t *)"hello", 5);
+            nvds_msgapi_do_work(mh);
+            CHECK(g_got == before, "mqtt:// is not mem loopback");
+            nvds_msgapi_disconnect(mh);
+        }
+        printf("mqtt adapter: linked (libmosquitto)\n");
+    }
+#else
+    {
+        NvDsMsgApiHandle mh = nvds_msgapi_connect((char *)"mqtt://127.0.0.1:1883", NULL, NULL);
+        CHECK(mh == NULL, "mqtt:// without libmosquitto does not fake mem loopback");
+        printf("SKIP mqtt adapter (libmosquitto not in this build; flake pkgs.mosquitto)\n");
+    }
+#endif
+
+#ifdef MAINSTREAM_HAVE_AZURE
+    {
+        NvDsMsgApiHandle zh =
+            nvds_msgapi_connect((char *)"azure://HostName=example.azure-devices.net", NULL, NULL);
+        if (zh)
+            nvds_msgapi_disconnect(zh);
+        printf("azure adapter: linked (iothub_client)\n");
+    }
+#else
+    {
+        NvDsMsgApiHandle zh = nvds_msgapi_connect((char *)"azure://127.0.0.1", NULL, NULL);
+        CHECK(zh == NULL, "azure:// without SDK does not fake mem loopback");
+        zh = nvds_msgapi_connect(
+            (char *)"HostName=example.azure-devices.net;DeviceId=d;SharedAccessKey=k", NULL, NULL);
+        CHECK(zh == NULL, "Azure IoT conn str without SDK does not fake success");
+        printf("SKIP azure adapter (azure-iot-sdk-c not in this build; not downloading)\n");
+    }
+#endif
+
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

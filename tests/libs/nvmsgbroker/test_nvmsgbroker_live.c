@@ -15,6 +15,15 @@
  * Kafka: if 127.0.0.1:9092 accepts TCP, roundtrip must PASS. Do not download
  * or start Kafka. SKIP when nothing listens and no broker binary is found.
  *
+ * AMQP (#200): amqp://127.0.0.1:5672 roundtrip if a broker is listening.
+ * Do not start RabbitMQ. SKIP without listener or librabbitmq.
+ *
+ * MQTT (#200): start user-space mosquitto on 127.0.0.1/ephemeral when the
+ * binary is found; else use 1883 if up; else SKIP. Must PASS when started.
+ *
+ * Azure: SKIP unless azure-iot-sdk-c is already on the box (never download,
+ * never fake success).
+ *
  * CTest SKIP_REGULAR_EXPRESSION is ^SKIP; print SKIP ... and exit 0.
  */
 #define _GNU_SOURCE
@@ -58,7 +67,12 @@ static void flush_looked(void)
         fputs(g_looked, stdout);
 }
 
-#if defined(MAINSTREAM_HAVE_RDKAFKA) || defined(MAINSTREAM_HAVE_HIREDIS)
+#if defined(MAINSTREAM_HAVE_RDKAFKA) || defined(MAINSTREAM_HAVE_HIREDIS) ||                        \
+    defined(MAINSTREAM_HAVE_RABBITMQ) || defined(MAINSTREAM_HAVE_MOSQUITTO)
+#define NVMSG_HAVE_LIVE_PROTO 1
+#endif
+
+#ifdef NVMSG_HAVE_LIVE_PROTO
 static const uint8_t k_payload[] = {'n', 'v', 'm', 's', 'g', 0x00, 'r', 't', 0xff, 'x'};
 static const size_t k_payload_n = sizeof k_payload;
 
@@ -127,7 +141,7 @@ static int tcp_reachable(const char *host, int port, int timeout_ms)
     return ok;
 }
 
-#if defined(MAINSTREAM_HAVE_RDKAFKA) || defined(MAINSTREAM_HAVE_HIREDIS)
+#ifdef NVMSG_HAVE_LIVE_PROTO
 /* Single-handle send + subscribe/poll. Returns 0 on byte match. */
 static int live_roundtrip(const char *conn, const char *topic)
 {
@@ -165,7 +179,7 @@ static int live_roundtrip(const char *conn, const char *topic)
     nvds_msgapi_disconnect(h);
     return rc;
 }
-#endif
+#endif /* NVMSG_HAVE_LIVE_PROTO */
 
 static int exists_exe(const char *p)
 {
@@ -247,7 +261,64 @@ static char *find_kafka_broker(void)
     return NULL;
 }
 
-#ifdef MAINSTREAM_HAVE_HIREDIS
+static char *find_mosquitto(void)
+{
+    const char *env = getenv("MOSQUITTO");
+    note("looked: MOSQUITTO=%s\n", env && env[0] ? env : "(unset)");
+    if (env && env[0]) {
+        if (exists_exe(env))
+            return strdup(env);
+        note("looked: MOSQUITTO not executable\n");
+    }
+    char *from_path = which_on_path("mosquitto");
+    note("looked: command -v mosquitto -> %s\n", from_path ? from_path : "(none)");
+    if (from_path)
+        return from_path;
+    static const char *k_common[] = {"/usr/sbin/mosquitto", "/usr/bin/mosquitto",
+                                     "/usr/local/sbin/mosquitto", "/usr/local/bin/mosquitto", NULL};
+    for (int i = 0; k_common[i]; i++) {
+        note("looked: %s -> %s\n", k_common[i], exists_exe(k_common[i]) ? "ok" : "no");
+        if (exists_exe(k_common[i]))
+            return strdup(k_common[i]);
+    }
+    return NULL;
+}
+
+static char *find_rabbitmq_server(void)
+{
+    static const char *k_names[] = {"rabbitmq-server", "rabbitmq-server.bat", NULL};
+    for (int i = 0; k_names[i]; i++) {
+        char *p = which_on_path(k_names[i]);
+        note("looked: command -v %s -> %s\n", k_names[i], p ? p : "(none)");
+        if (p)
+            return p;
+    }
+    static const char *k_common[] = {"/usr/sbin/rabbitmq-server",
+                                     "/usr/lib/rabbitmq/bin/rabbitmq-server", NULL};
+    for (int i = 0; k_common[i]; i++) {
+        note("looked: %s -> %s\n", k_common[i], exists_exe(k_common[i]) ? "ok" : "no");
+        char *p = dup_if_exe(k_common[i]);
+        if (p)
+            return p;
+    }
+    return NULL;
+}
+
+#if defined(MAINSTREAM_HAVE_HIREDIS) || defined(MAINSTREAM_HAVE_MOSQUITTO)
+static void stop_child(pid_t pid)
+{
+    if (pid <= 0)
+        return;
+    kill(pid, SIGTERM);
+    for (int i = 0; i < 20; i++) {
+        if (waitpid(pid, NULL, WNOHANG) == pid)
+            return;
+        usleep(50 * 1000);
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+}
+
 static int ephemeral_port(void)
 {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -274,6 +345,18 @@ static int ephemeral_port(void)
     return port;
 }
 
+static int wait_tcp(const char *host, int port, int tries)
+{
+    for (int i = 0; i < tries; i++) {
+        if (tcp_reachable(host, port, 100))
+            return 1;
+        usleep(50 * 1000);
+    }
+    return 0;
+}
+#endif /* HIREDIS || MOSQUITTO */
+
+#ifdef MAINSTREAM_HAVE_HIREDIS
 static pid_t start_redis(const char *bin, int port, const char *dir)
 {
     pid_t pid = fork();
@@ -304,16 +387,7 @@ static pid_t start_redis(const char *bin, int port, const char *dir)
 
 static void stop_redis(pid_t pid)
 {
-    if (pid <= 0)
-        return;
-    kill(pid, SIGTERM);
-    for (int i = 0; i < 20; i++) {
-        if (waitpid(pid, NULL, WNOHANG) == pid)
-            return;
-        usleep(50 * 1000);
-    }
-    kill(pid, SIGKILL);
-    waitpid(pid, NULL, 0);
+    stop_child(pid);
 }
 
 static void rm_tree(const char *dir)
@@ -328,19 +402,9 @@ static void rm_tree(const char *dir)
     rmdir(dir);
 }
 
-static int wait_tcp(const char *host, int port, int tries)
-{
-    for (int i = 0; i < tries; i++) {
-        if (tcp_reachable(host, port, 100))
-            return 1;
-        usleep(50 * 1000);
-    }
-    return 0;
-}
-
 #endif /* MAINSTREAM_HAVE_HIREDIS */
 
-#if defined(MAINSTREAM_HAVE_RDKAFKA) || defined(MAINSTREAM_HAVE_HIREDIS)
+#ifdef NVMSG_HAVE_LIVE_PROTO
 static void print_roundtrip_fail(const char *label, int rc)
 {
     const char *why = "unknown";
@@ -467,6 +531,189 @@ static int run_redis(void)
 #endif
 }
 
+static int run_amqp(void)
+{
+    int listening = tcp_reachable("127.0.0.1", 5672, 400);
+    note("looked: tcp 127.0.0.1:5672 -> %s\n", listening ? "up" : "down");
+    char *rbin = find_rabbitmq_server();
+#ifndef MAINSTREAM_HAVE_RABBITMQ
+    printf("SKIP amqp://127.0.0.1:5672 (librabbitmq not in this build; broker=%s listener=%s)\n",
+           rbin ? rbin : "not found", listening ? "up" : "down");
+    flush_looked();
+    free(rbin);
+    return 0;
+#else
+    if (!listening) {
+        printf(
+            "SKIP amqp://127.0.0.1:5672 (no listener; broker binary %s; not starting RabbitMQ)\n",
+            rbin ? rbin : "not found");
+        flush_looked();
+        free(rbin);
+        return 0;
+    }
+    free(rbin);
+    char topic[64];
+    snprintf(topic, sizeof topic, "mainstream-rt-%ld", (long)getpid());
+    int rc = live_roundtrip("amqp://127.0.0.1:5672", topic);
+    if (rc != 0) {
+        flush_looked();
+        print_roundtrip_fail("amqp://127.0.0.1:5672", rc);
+        return 1;
+    }
+    flush_looked();
+    printf("amqp://127.0.0.1:5672 roundtrip: ok\n");
+    return 0;
+#endif
+}
+
+#ifdef MAINSTREAM_HAVE_MOSQUITTO
+static pid_t start_mosquitto(const char *bin, int port, const char *dir)
+{
+    char cfg[512];
+    snprintf(cfg, sizeof cfg, "%s/mosquitto.conf", dir);
+    FILE *f = fopen(cfg, "w");
+    if (!f)
+        return -1;
+    fprintf(f,
+            "listener %d 127.0.0.1\n"
+            "allow_anonymous true\n"
+            "persistence false\n"
+            "log_dest file %s/mosquitto.log\n",
+            port, dir);
+    fclose(f);
+
+    pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() == 1)
+            _exit(127);
+        char logpath[512];
+        snprintf(logpath, sizeof logpath, "%s/mosquitto.out", dir);
+        int logfd = open(logpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (logfd >= 0) {
+            dup2(logfd, STDOUT_FILENO);
+            dup2(logfd, STDERR_FILENO);
+            if (logfd > STDERR_FILENO)
+                close(logfd);
+        }
+        execl(bin, bin, "-c", cfg, "-v", (char *)NULL);
+        _exit(127);
+    }
+    return pid;
+}
+
+static void rm_mosq_tree(const char *dir)
+{
+    if (!dir || !dir[0])
+        return;
+    char path[512];
+    snprintf(path, sizeof path, "%s/mosquitto.conf", dir);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/mosquitto.log", dir);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/mosquitto.out", dir);
+    unlink(path);
+    rmdir(dir);
+}
+#endif
+
+static int run_mqtt(void)
+{
+    int listening = tcp_reachable("127.0.0.1", 1883, 400);
+    note("looked: tcp 127.0.0.1:1883 -> %s\n", listening ? "up" : "down");
+    char *bin = find_mosquitto();
+#ifndef MAINSTREAM_HAVE_MOSQUITTO
+    printf("SKIP mqtt:// (libmosquitto not in this build; mosquitto=%s listener=%s)\n",
+           bin ? bin : "not found", listening ? "up" : "down");
+    flush_looked();
+    free(bin);
+    return 0;
+#else
+    char topic[64];
+    snprintf(topic, sizeof topic, "mainstream-rt-%ld", (long)getpid());
+
+    if (bin) {
+        char dir[] = "/tmp/nvmsg-mqtt-XXXXXX";
+        if (!mkdtemp(dir)) {
+            fprintf(stderr, "FAIL mqtt mkdtemp: %s\n", strerror(errno));
+            free(bin);
+            return 1;
+        }
+        int port = ephemeral_port();
+        if (port <= 0) {
+            fprintf(stderr, "FAIL mqtt ephemeral port\n");
+            rm_mosq_tree(dir);
+            free(bin);
+            return 1;
+        }
+        pid_t pid = start_mosquitto(bin, port, dir);
+        free(bin);
+        if (pid <= 0) {
+            printf("SKIP mqtt:// (mosquitto fork/exec failed)\n");
+            flush_looked();
+            rm_mosq_tree(dir);
+            return 0;
+        }
+        if (!wait_tcp("127.0.0.1", port, 80)) {
+            int st = 0;
+            pid_t w = waitpid(pid, &st, WNOHANG);
+            printf("SKIP mqtt:// (mosquitto did not listen on 127.0.0.1:%d; waitpid=%d "
+                   "status=%d; see %s/mosquitto.out)\n",
+                   port, (int)w, st, dir);
+            flush_looked();
+            stop_child(pid);
+            rm_mosq_tree(dir);
+            return 0;
+        }
+        char conn[64];
+        snprintf(conn, sizeof conn, "mqtt://127.0.0.1:%d", port);
+        int rc = live_roundtrip(conn, topic);
+        stop_child(pid);
+        rm_mosq_tree(dir);
+        if (rc != 0) {
+            flush_looked();
+            print_roundtrip_fail(conn, rc);
+            return 1;
+        }
+        flush_looked();
+        printf("%s roundtrip: ok\n", conn);
+        return 0;
+    }
+
+    if (!listening) {
+        printf("SKIP mqtt://127.0.0.1:1883 (no listener; mosquitto binary not found; "
+               "not downloading a broker)\n");
+        flush_looked();
+        return 0;
+    }
+    int rc = live_roundtrip("mqtt://127.0.0.1:1883", topic);
+    if (rc != 0) {
+        flush_looked();
+        print_roundtrip_fail("mqtt://127.0.0.1:1883", rc);
+        return 1;
+    }
+    flush_looked();
+    printf("mqtt://127.0.0.1:1883 roundtrip: ok\n");
+    return 0;
+#endif
+}
+
+static int run_azure(void)
+{
+#ifndef MAINSTREAM_HAVE_AZURE
+    printf("SKIP azure (azure-iot-sdk-c / iothub_client not in this build; not downloading; "
+           "no IoT hub)\n");
+    flush_looked();
+    return 0;
+#else
+    printf("SKIP azure (OSS SDK linked but no IoT hub / connection string; not faking success)\n");
+    flush_looked();
+    return 0;
+#endif
+}
+
 int main(int argc, char **argv)
 {
     const char *what = argc > 1 ? argv[1] : "";
@@ -474,6 +721,12 @@ int main(int argc, char **argv)
         return run_kafka();
     if (strcmp(what, "redis") == 0)
         return run_redis();
-    fprintf(stderr, "usage: %s kafka|redis\n", argv[0]);
+    if (strcmp(what, "amqp") == 0)
+        return run_amqp();
+    if (strcmp(what, "mqtt") == 0)
+        return run_mqtt();
+    if (strcmp(what, "azure") == 0)
+        return run_azure();
+    fprintf(stderr, "usage: %s kafka|redis|amqp|mqtt|azure\n", argv[0]);
     return 2;
 }

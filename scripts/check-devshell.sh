@@ -51,6 +51,8 @@ need_pc glib-2.0
 need_pc yaml-cpp
 need_pc rdkafka
 need_pc hiredis
+need_pc librabbitmq
+need_pc libmosquitto
 need_pc libva
 need_pc libva-drm
 need_pc libdrm

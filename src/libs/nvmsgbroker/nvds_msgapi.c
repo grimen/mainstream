@@ -42,20 +42,67 @@ static int topic_wanted(Conn *c, const char *topic)
     return 0;
 }
 
+static int has_scheme(const char *s, const char *name)
+{
+    size_t n;
+    if (!s || !name)
+        return 0;
+    n = strlen(name);
+    return g_str_has_prefix(s, name) && s[n] == ':';
+}
+
+static int is_azure_conn(const char *s)
+{
+    if (!s)
+        return 0;
+    if (has_scheme(s, "azure"))
+        return 1;
+    return strstr(s, "HostName=") && strstr(s, "azure-devices.net");
+}
+
+static NvDsMsgApiHandle down(nvds_msgapi_connect_cb_t connect_cb)
+{
+    if (connect_cb)
+        connect_cb(NULL, NVDS_MSGAPI_EVT_SERVICE_DOWN);
+    return NULL;
+}
+
 NvDsMsgApiHandle nvds_msgapi_connect(char *connection_str, nvds_msgapi_connect_cb_t connect_cb,
                                      char *config_path)
 {
     (void)config_path;
+    if (has_scheme(connection_str, "kafka")) {
 #ifdef MAINSTREAM_HAVE_RDKAFKA
-    if (connection_str && (g_str_has_prefix(connection_str, "kafka:") ||
-                           g_str_has_prefix(connection_str, "kafka://")))
         return msgapi_kafka_connect(connection_str, connect_cb);
+#else
+        return down(connect_cb);
 #endif
+    }
+    if (has_scheme(connection_str, "redis")) {
 #ifdef MAINSTREAM_HAVE_HIREDIS
-    if (connection_str && (g_str_has_prefix(connection_str, "redis:") ||
-                           g_str_has_prefix(connection_str, "redis://")))
         return msgapi_redis_connect(connection_str, connect_cb);
+#else
+        return down(connect_cb);
 #endif
+    }
+    if (has_scheme(connection_str, "amqp")) {
+#ifdef MAINSTREAM_HAVE_RABBITMQ
+        return msgapi_amqp_connect(connection_str, connect_cb);
+#else
+        return down(connect_cb);
+#endif
+    }
+    if (has_scheme(connection_str, "mqtt")) {
+#ifdef MAINSTREAM_HAVE_MOSQUITTO
+        return msgapi_mqtt_connect(connection_str, connect_cb);
+#else
+        return down(connect_cb);
+#endif
+    }
+    if (is_azure_conn(connection_str)) {
+        /* Azure: compile only if iothub_client is already on the box; never fake success. */
+        return down(connect_cb);
+    }
     Conn *c = g_new0(Conn, 1);
     c->kind = MSGAPI_KIND_MEM;
     c->conn_str = g_strdup(connection_str ? connection_str : "mem:");
@@ -114,6 +161,14 @@ NvDsMsgApiErrorType nvds_msgapi_send(NvDsMsgApiHandle h_ptr, char *topic, const 
     if (kind == MSGAPI_KIND_REDIS)
         return msgapi_redis_send(h_ptr, topic, payload, nbuf);
 #endif
+#ifdef MAINSTREAM_HAVE_RABBITMQ
+    if (kind == MSGAPI_KIND_AMQP)
+        return msgapi_amqp_send(h_ptr, topic, payload, nbuf);
+#endif
+#ifdef MAINSTREAM_HAVE_MOSQUITTO
+    if (kind == MSGAPI_KIND_MQTT)
+        return msgapi_mqtt_send(h_ptr, topic, payload, nbuf);
+#endif
     (void)kind;
     return enqueue((Conn *)h_ptr, topic, payload, nbuf);
 }
@@ -122,7 +177,7 @@ NvDsMsgApiErrorType nvds_msgapi_send_async(NvDsMsgApiHandle h_ptr, char *topic,
                                            const uint8_t *payload, size_t nbuf,
                                            nvds_msgapi_send_cb_t send_callback, void *user_ptr)
 {
-    NvDsMsgApiErrorType e = enqueue((Conn *)h_ptr, topic, payload, nbuf);
+    NvDsMsgApiErrorType e = nvds_msgapi_send(h_ptr, topic, payload, nbuf);
     if (send_callback)
         send_callback(user_ptr, e);
     return e;
@@ -138,6 +193,14 @@ NvDsMsgApiErrorType nvds_msgapi_subscribe(NvDsMsgApiHandle h_ptr, char **topics,
 #ifdef MAINSTREAM_HAVE_HIREDIS
     if (handle_kind(h_ptr) == MSGAPI_KIND_REDIS)
         return msgapi_redis_subscribe(h_ptr, topics, num_topics, cb, user_ctx);
+#endif
+#ifdef MAINSTREAM_HAVE_RABBITMQ
+    if (handle_kind(h_ptr) == MSGAPI_KIND_AMQP)
+        return msgapi_amqp_subscribe(h_ptr, topics, num_topics, cb, user_ctx);
+#endif
+#ifdef MAINSTREAM_HAVE_MOSQUITTO
+    if (handle_kind(h_ptr) == MSGAPI_KIND_MQTT)
+        return msgapi_mqtt_subscribe(h_ptr, topics, num_topics, cb, user_ctx);
 #endif
     Conn *c = (Conn *)h_ptr;
     if (!c || !cb)
@@ -168,6 +231,18 @@ void nvds_msgapi_do_work(NvDsMsgApiHandle h_ptr)
         return;
     }
 #endif
+#ifdef MAINSTREAM_HAVE_RABBITMQ
+    if (handle_kind(h_ptr) == MSGAPI_KIND_AMQP) {
+        msgapi_amqp_do_work(h_ptr);
+        return;
+    }
+#endif
+#ifdef MAINSTREAM_HAVE_MOSQUITTO
+    if (handle_kind(h_ptr) == MSGAPI_KIND_MQTT) {
+        msgapi_mqtt_do_work(h_ptr);
+        return;
+    }
+#endif
     Conn *c = (Conn *)h_ptr;
     if (!c)
         return;
@@ -190,6 +265,14 @@ NvDsMsgApiErrorType nvds_msgapi_disconnect(NvDsMsgApiHandle h_ptr)
 #ifdef MAINSTREAM_HAVE_HIREDIS
     if (handle_kind(h_ptr) == MSGAPI_KIND_REDIS)
         return msgapi_redis_disconnect(h_ptr);
+#endif
+#ifdef MAINSTREAM_HAVE_RABBITMQ
+    if (handle_kind(h_ptr) == MSGAPI_KIND_AMQP)
+        return msgapi_amqp_disconnect(h_ptr);
+#endif
+#ifdef MAINSTREAM_HAVE_MOSQUITTO
+    if (handle_kind(h_ptr) == MSGAPI_KIND_MQTT)
+        return msgapi_mqtt_disconnect(h_ptr);
 #endif
     Conn *c = (Conn *)h_ptr;
     if (!c)
