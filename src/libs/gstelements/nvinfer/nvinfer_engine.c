@@ -10,6 +10,9 @@
  * Custom bbox: custom-lib-path + parse-bbox-func-name dlopen NvDsInferParseCustomFunc
  * (CPU parse of host output tensors; D2H of outputs is OK). When those keys are
  * set, built-in YOLO decode is not used. Missing lib/symbol → GST_ERROR, skip.
+ *
+ * IPlugin stand-in: same custom-lib-path, optional NvDsInferPluginFactoryRuntimeGet
+ * (HIP vtable, not TensorRT) / NvDsInferHipPluginEnqueue / InitializeInputLayers.
  */
 #include "nvinfer_engine.h"
 
@@ -18,6 +21,7 @@
 #include "nvdsinfer.h"
 #include "nvinfer_cluster.h"
 #include "nvinfer_custom_parser.h"
+#include "nvinfer_plugin.h"
 #include "nvinfer_preproc_hip.h"
 #include "provider.h"
 
@@ -50,6 +54,7 @@ struct NvInferEngine {
     void *custom_lib;
     void *parse_bbox_func;
     int custom_parse_wanted; /* both custom-lib-path and parse-bbox-func-name */
+    NvInferPlugin *plugin;
 };
 
 static int g_roi_hip_hits;
@@ -1018,6 +1023,12 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     }
 
     e->custom_parse_wanted = cfg->custom_lib_path[0] && cfg->parse_bbox_func_name[0];
+    if (cfg->custom_lib_path[0]) {
+        /* PluginFactory / HipPluginEnqueue / InitializeInputLayers are optional. */
+        if (!nvinfer_plugin_open(cfg->custom_lib_path, &e->plugin))
+            GST_ERROR("nvinfer: custom-lib-path=%s dlopen failed (plugin symbols optional)",
+                      cfg->custom_lib_path);
+    }
     if (e->custom_parse_wanted) {
         if (!nvinfer_custom_parser_open(cfg->custom_lib_path, cfg->parse_bbox_func_name,
                                         &e->custom_lib, &e->parse_bbox_func)) {
@@ -1089,9 +1100,9 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
             e->prog = NULL;
         }
     }
-    /* Dummy engine is valid when a custom bbox parser loaded (CPU parse of
-     * empty/host tensors). Missing lib/symbol does not crash. */
-    if (e->parse_bbox_func) {
+    /* Dummy engine is valid when a custom bbox parser or HIP plugin loaded.
+     * Missing plugin symbols are OK; missing lib does not crash. */
+    if (e->parse_bbox_func || nvinfer_plugin_loaded(e->plugin)) {
         if (!e->backend[0])
             g_strlcpy(e->backend, "dummy", sizeof e->backend);
         return e;
@@ -1110,6 +1121,8 @@ void nvinfer_engine_close(NvInferEngine *e)
     if (e->hip_in)
         (void)hipFree(e->hip_in);
 #endif
+    nvinfer_plugin_close(e->plugin);
+    e->plugin = NULL;
     nvinfer_custom_parser_close(e->custom_lib);
     e->custom_lib = NULL;
     e->parse_bbox_func = NULL;
@@ -1125,6 +1138,8 @@ gboolean nvinfer_engine_ready(const NvInferEngine *e)
         return TRUE;
     /* Dummy + loaded custom parser: CPU parse with empty/host layers. */
     if (e->parse_bbox_func)
+        return TRUE;
+    if (nvinfer_plugin_loaded(e->plugin))
         return TRUE;
     return FALSE;
 }
@@ -1148,7 +1163,7 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
     if (!e || !frame || !batch)
         return FALSE;
     have_prog = e->ctx && e->prog;
-    if (!have_prog && !e->custom_parse_wanted)
+    if (!have_prog && !e->custom_parse_wanted && !nvinfer_plugin_loaded(e->plugin))
         return FALSE;
 
     if (vf) {
@@ -1171,6 +1186,19 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
             release_inbuf(inbuf, in_dev);
             return FALSE;
         }
+    }
+
+    if (nvinfer_plugin_loaded(e->plugin)) {
+        unsigned net_w =
+            e->cfg.infer_w > 0 ? (unsigned)e->cfg.infer_w : (unsigned)(fw > 0 ? fw : 0);
+        unsigned net_h =
+            e->cfg.infer_h > 0 ? (unsigned)e->cfg.infer_h : (unsigned)(fh > 0 ? fh : 0);
+        unsigned net_c = e->cfg.infer_c > 0 ? (unsigned)e->cfg.infer_c : 3u;
+        (void)nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
+                                         net_w, net_h, net_c);
+        /* Scratch enqueue — does not mutate model input (YOLO path unchanged). */
+        if (!nvinfer_plugin_enqueue(e->plugin, nvinfer_engine_hip_available()))
+            GST_WARNING("nvinfer: plugin enqueue failed");
     }
 
     if (e->custom_parse_wanted) {

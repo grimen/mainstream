@@ -2,13 +2,13 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
 add_library(gstelements_nvinfer STATIC gstnvinfer.c nvinfer_cfg.c nvinfer_engine.c
-            nvinfer_cluster.c nvinfer_custom_parser.cpp)
+            nvinfer_cluster.c nvinfer_custom_parser.cpp nvinfer_plugin.cpp)
 target_include_directories(gstelements_nvinfer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gstelements_nvinfer PUBLIC PkgConfig::GST nvdsgst_meta nvds_meta
                                                  provider_migraphx nvds_roi_gather nvbufsurface
                                                  nvds_inferutils m ${CMAKE_DL_LIBS} stdc++)
 target_compile_options(gstelements_nvinfer PRIVATE -Wall -Wextra -Werror)
-set_source_files_properties(nvinfer_custom_parser.cpp PROPERTIES COMPILE_OPTIONS
+set_source_files_properties(nvinfer_custom_parser.cpp nvinfer_plugin.cpp PROPERTIES COMPILE_OPTIONS
                             "-Wno-missing-field-initializers;-Wno-non-c-typedef-for-linkage")
 set_target_properties(gstelements_nvinfer PROPERTIES POSITION_INDEPENDENT_CODE ON
                       LINKER_LANGUAGE CXX CXX_STANDARD 17)

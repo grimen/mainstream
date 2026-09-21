@@ -88,9 +88,64 @@ add_dependencies(test_nvinfer_custom_parser nvinfer_test_parse_custom)
 add_test(NAME nvinfer_custom_parser COMMAND test_nvinfer_custom_parser)
 set_tests_properties(nvinfer_custom_parser PROPERTIES TIMEOUT 60)
 
+# Fixture NvDsInferPluginFactoryRuntimeGet .so — HIP vtable, not TensorRT.
+add_library(nvinfer_test_plugin SHARED nvinfer_test_plugin.cpp)
+target_include_directories(nvinfer_test_plugin PRIVATE
+                           "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
+                           "${CMAKE_SOURCE_DIR}/../includes")
+target_compile_options(nvinfer_test_plugin PRIVATE -Wall -Wextra -Werror
+                           -Wno-missing-field-initializers -Wno-non-c-typedef-for-linkage)
+set_target_properties(nvinfer_test_plugin PROPERTIES CXX_STANDARD 17
+                      POSITION_INDEPENDENT_CODE ON
+                      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+if(TARGET gstelements_nvinfer_hip)
+    if(NOT CMAKE_HIP_COMPILER AND EXISTS /opt/rocm/lib/llvm/bin/clang++)
+        set(CMAKE_HIP_COMPILER /opt/rocm/lib/llvm/bin/clang++)
+    endif()
+    if(NOT CMAKE_HIP_ARCHITECTURES)
+        set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
+    endif()
+    enable_language(HIP)
+    list(APPEND CMAKE_PREFIX_PATH "/opt/rocm")
+    find_package(hip REQUIRED)
+    set_source_files_properties(nvinfer_test_plugin_hip.cu PROPERTIES LANGUAGE HIP)
+    add_library(nvinfer_test_plugin_hip OBJECT nvinfer_test_plugin_hip.cu)
+    target_link_libraries(nvinfer_test_plugin_hip PRIVATE hip::device)
+    target_compile_options(nvinfer_test_plugin_hip PRIVATE -Wno-deprecated-declarations)
+    set_target_properties(nvinfer_test_plugin_hip PROPERTIES POSITION_INDEPENDENT_CODE ON
+                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    target_sources(nvinfer_test_plugin PRIVATE $<TARGET_OBJECTS:nvinfer_test_plugin_hip>)
+    target_compile_definitions(nvinfer_test_plugin PRIVATE MAINSTREAM_HAVE_HIP=1)
+    target_link_libraries(nvinfer_test_plugin PRIVATE hip::host)
+    set_target_properties(nvinfer_test_plugin PROPERTIES LINKER_LANGUAGE CXX
+                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+
+add_executable(test_nvinfer_plugin test_nvinfer_plugin.c)
+target_link_libraries(test_nvinfer_plugin PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
+target_compile_options(test_nvinfer_plugin PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvinfer_plugin PRIVATE
+    "NVINFER_TEST_PLUGIN_LIB=\"$<TARGET_FILE:nvinfer_test_plugin>\""
+    "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\"")
+add_dependencies(test_nvinfer_plugin nvinfer_test_plugin nvinfer_test_parse_custom)
+add_test(NAME nvinfer_plugin COMMAND test_nvinfer_plugin)
+set_tests_properties(nvinfer_plugin PROPERTIES TIMEOUT 60)
+
+add_executable(test_nvinfer_plugin_hip test_nvinfer_plugin_hip.c)
+target_link_libraries(test_nvinfer_plugin_hip PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
+target_compile_options(test_nvinfer_plugin_hip PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvinfer_plugin_hip PRIVATE
+    "NVINFER_TEST_PLUGIN_LIB=\"$<TARGET_FILE:nvinfer_test_plugin>\"")
+add_dependencies(test_nvinfer_plugin_hip nvinfer_test_plugin)
+add_test(NAME nvinfer_plugin_hip COMMAND test_nvinfer_plugin_hip)
+set_tests_properties(nvinfer_plugin_hip PROPERTIES
+    TIMEOUT 120
+    SKIP_REGULAR_EXPRESSION "^SKIP")
+
 set_target_properties(test_nvinfer test_nvinfer_cluster test_nvinfer_functional test_nvinfer_roi
                       test_nvinfer_roi_hip test_nvinfer_preproc_hip test_nvinfer_device_surface
-                      test_nvinfer_migraphx_device test_nvinfer_custom_parser PROPERTIES
+                      test_nvinfer_migraphx_device test_nvinfer_custom_parser test_nvinfer_plugin
+                      test_nvinfer_plugin_hip PROPERTIES
                       LINKER_LANGUAGE CXX)
 
 if(TARGET gstelements_nvinfer_hip OR TARGET nvds_roi_gather_hip)
@@ -100,6 +155,7 @@ if(TARGET gstelements_nvinfer_hip OR TARGET nvds_roi_gather_hip)
     set_target_properties(gstelements_nvinfer gstnvinfer test_nvinfer test_nvinfer_cluster
                           test_nvinfer_functional test_nvinfer_roi test_nvinfer_roi_hip
                           test_nvinfer_preproc_hip test_nvinfer_device_surface
-                          test_nvinfer_migraphx_device test_nvinfer_custom_parser PROPERTIES
+                          test_nvinfer_migraphx_device test_nvinfer_custom_parser
+                          test_nvinfer_plugin test_nvinfer_plugin_hip PROPERTIES
                           LINKER_LANGUAGE CXX HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()

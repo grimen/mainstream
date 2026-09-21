@@ -1,0 +1,32 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+#ifndef NVINFER_PLUGIN_H
+#define NVINFER_PLUGIN_H
+
+#include <glib.h>
+
+G_BEGIN_DECLS
+
+typedef struct NvInferPlugin NvInferPlugin;
+
+/* dlopen custom-lib-path and look up PluginFactory / HipPluginEnqueue /
+ * NvDsInferInitializeInputLayers. Missing plugin symbols are OK.
+ * Missing lib: GST_ERROR, return FALSE. */
+gboolean nvinfer_plugin_open(const char *lib_path, NvInferPlugin **out);
+void nvinfer_plugin_close(NvInferPlugin *p);
+
+/* 1 if Get or NvDsInferHipPluginEnqueue resolved. */
+int nvinfer_plugin_loaded(const NvInferPlugin *p);
+
+/* Call NvDsInferInitializeInputLayers once. Missing symbol: no-op, TRUE. */
+gboolean nvinfer_plugin_init_inputs(NvInferPlugin *p, unsigned max_batch, unsigned net_w,
+                                    unsigned net_h, unsigned net_c);
+
+/* Run HIP/CPU enqueue on plugin-owned scratch, then the 1-op MIGraphX program
+ * if the custom-lib registered nvinfer_iplugin. prefer_device=1 uses HIP
+ * scratch when a device exists. */
+gboolean nvinfer_plugin_enqueue(NvInferPlugin *p, int prefer_device);
+
+G_END_DECLS
+
+#endif
