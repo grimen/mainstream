@@ -5,7 +5,7 @@ add_test(NAME nvvideoconvert COMMAND test_nvvideoconvert)
 
 if(TARGET gstelements_videoconvert_hip)
     add_executable(test_nvvideoconvert_gpu test_nvvideoconvert_gpu.c)
-    target_link_libraries(test_nvvideoconvert_gpu PRIVATE gstelements_videoconvert)
+    target_link_libraries(test_nvvideoconvert_gpu PRIVATE gstelements_videoconvert nvbufsurface)
     target_compile_options(test_nvvideoconvert_gpu PRIVATE -Wall -Wextra -Werror)
     target_compile_definitions(test_nvvideoconvert_gpu PRIVATE __HIP_PLATFORM_AMD__=1)
     find_path(HIP_INCLUDE_DIR hip/hip_runtime_api.h HINTS /opt/rocm/include)

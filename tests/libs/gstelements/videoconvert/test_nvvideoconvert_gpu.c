@@ -17,6 +17,7 @@
 #include <gst/video/video.h>
 
 #include "convert.h"
+#include "nvbufsurface.h"
 
 #ifdef __HIP_PLATFORM_AMD__
 #include <hip/hip_runtime_api.h>
@@ -1008,6 +1009,354 @@ static void test_hip_scratch_reuse(void)
     gst_buffer_unref(outb);
 }
 
+static NvBufSurface *make_dev_surf(NvBufSurfaceColorFormat fmt, int w, int h)
+{
+    NvBufSurfaceCreateParams p;
+    memset(&p, 0, sizeof(p));
+    p.width = (uint32_t)w;
+    p.height = (uint32_t)h;
+    p.colorFormat = fmt;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *s = NULL;
+    if (NvBufSurfaceCreate(&s, 1, &p) != 0)
+        return NULL;
+    return s;
+}
+
+static int fill_dev_rgba(NvBufSurface *s, guint8 r, guint8 g, guint8 b)
+{
+    if (!s || NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_WRITE) != 0)
+        return 0;
+    NvBufSurfaceParams *sp = &s->surfaceList[0];
+    guint8 *p = (guint8 *)sp->mappedAddr.addr[0];
+    uint32_t pitch = sp->planeParams.pitch[0];
+    int w = (int)sp->width, h = (int)sp->height;
+    if (!p) {
+        NvBufSurfaceUnMap(s, 0, -1);
+        return 0;
+    }
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            guint8 *px = p + (size_t)y * pitch + (size_t)x * 4;
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+            px[3] = 255;
+        }
+    }
+    NvBufSurfaceUnMap(s, 0, -1);
+    return NvBufSurfaceSyncForDevice(s, 0, -1) == 0;
+}
+
+static int fill_dev_rgba_xy(NvBufSurface *s)
+{
+    if (!s || NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_WRITE) != 0)
+        return 0;
+    NvBufSurfaceParams *sp = &s->surfaceList[0];
+    guint8 *p = (guint8 *)sp->mappedAddr.addr[0];
+    uint32_t pitch = sp->planeParams.pitch[0];
+    int w = (int)sp->width, h = (int)sp->height;
+    if (!p) {
+        NvBufSurfaceUnMap(s, 0, -1);
+        return 0;
+    }
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            guint8 *px = p + (size_t)y * pitch + (size_t)x * 4;
+            px[0] = (guint8)(x * 16 + 8);
+            px[1] = (guint8)(y * 8 + 4);
+            px[2] = 40;
+            px[3] = 255;
+        }
+    }
+    NvBufSurfaceUnMap(s, 0, -1);
+    return NvBufSurfaceSyncForDevice(s, 0, -1) == 0;
+}
+
+static int read_dev_rgba_px(NvBufSurface *s, int x, int y, guint8 *r, guint8 *g, guint8 *b,
+                            guint8 *a)
+{
+    if (!s || NvBufSurfaceSyncForCpu(s, 0, -1) != 0)
+        return 0;
+    if (NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_READ) != 0)
+        return 0;
+    NvBufSurfaceParams *sp = &s->surfaceList[0];
+    guint8 *p = (guint8 *)sp->mappedAddr.addr[0];
+    uint32_t pitch = sp->planeParams.pitch[0];
+    if (!p || x < 0 || y < 0 || x >= (int)sp->width || y >= (int)sp->height) {
+        NvBufSurfaceUnMap(s, 0, -1);
+        return 0;
+    }
+    guint8 *px = p + (size_t)y * pitch + (size_t)x * 4;
+    *r = px[0];
+    *g = px[1];
+    *b = px[2];
+    *a = px[3];
+    NvBufSurfaceUnMap(s, 0, -1);
+    return 1;
+}
+
+/* Host-mapped GstVideoFrame still H2D/D2H and still matches host convert. */
+static void test_hip_host_fallback_memcpy_and_match(void)
+{
+    printf("test host-mapped fallback\n");
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+    GstVideoInfo in_info, out_info, host_info;
+    gst_video_info_set_format(&in_info, GST_VIDEO_FORMAT_RGBA, 64, 64);
+    gst_video_info_set_format(&out_info, GST_VIDEO_FORMAT_RGBA, 64, 64);
+    gst_video_info_set_format(&host_info, GST_VIDEO_FORMAT_RGBA, 64, 64);
+    GstBuffer *inb = make_rgba(64, 64, 200, 16, 32);
+    GstBuffer *outb = gst_buffer_new_allocate(NULL, out_info.size, NULL);
+    GstBuffer *hostb = gst_buffer_new_allocate(NULL, host_info.size, NULL);
+    GstVideoFrame in_f, out_f, host_f;
+    CHECK(gst_video_frame_map(&in_f, &in_info, inb, GST_MAP_READ), "host-fallback map in");
+    CHECK(gst_video_frame_map(&out_f, &out_info, outb, GST_MAP_WRITE), "host-fallback map hip");
+    CHECK(gst_video_frame_map(&host_f, &host_info, hostb, GST_MAP_WRITE), "host-fallback map host");
+
+    guint64 h0 = gst_nv_hip_h2d_count();
+    guint64 d0 = gst_nv_hip_d2h_count();
+    CHECK(gst_nv_convert_frame_hip(&in_f, &out_f, &unset, &unset, 0, 0, TRUE) == TRUE,
+          "host-mapped hip convert");
+    CHECK(gst_nv_convert_frame(&in_f, &host_f, &unset, &unset, 0, 0, TRUE) == TRUE,
+          "host-mapped host convert");
+    guint64 h1 = gst_nv_hip_h2d_count();
+    guint64 d1 = gst_nv_hip_d2h_count();
+    CHECK(h1 > h0, "host-mapped GstVideoFrame still H2D");
+    CHECK(d1 > d0, "host-mapped GstVideoFrame still D2H");
+    CHECK(rgba_planes_eq(&out_f, &host_f, "host-mapped hip vs host"), "host fallback match");
+    printf("host-mapped fallback: H2D delta=%llu D2H delta=%llu (still copies)\n",
+           (unsigned long long)(h1 - h0), (unsigned long long)(d1 - d0));
+
+    gst_video_frame_unmap(&in_f);
+    gst_video_frame_unmap(&out_f);
+    gst_video_frame_unmap(&host_f);
+    gst_buffer_unref(inb);
+    gst_buffer_unref(outb);
+    gst_buffer_unref(hostb);
+}
+
+/* Consecutive 1080p converts on CUDA_DEVICE surfaces: no H2D/D2H after setup. */
+static void test_hip_device_resident_1080p(void)
+{
+    printf("test device-resident 1080p\n");
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+    NvBufSurface *src = make_dev_surf(NVBUF_COLOR_FORMAT_RGBA, 1920, 1080);
+    NvBufSurface *dst = make_dev_surf(NVBUF_COLOR_FORMAT_RGBA, 1920, 1080);
+    CHECK(src != NULL && dst != NULL, "CUDA_DEVICE 1080p RGBA alloc");
+    if (!src || !dst) {
+        if (src)
+            NvBufSurfaceDestroy(src);
+        if (dst)
+            NvBufSurfaceDestroy(dst);
+        return;
+    }
+    CHECK(src->memType == NVBUF_MEM_CUDA_DEVICE, "src CUDA_DEVICE");
+    CHECK(dst->memType == NVBUF_MEM_CUDA_DEVICE, "dst CUDA_DEVICE");
+    CHECK(fill_dev_rgba(src, 200, 16, 32), "fill device 1080p");
+
+    GstNvHipScratch *scratch = gst_nv_hip_scratch_new();
+    CHECK(scratch != NULL, "scratch for device convert");
+
+    guint64 h0 = gst_nv_hip_h2d_count();
+    guint64 d0 = gst_nv_hip_d2h_count();
+    CHECK(gst_nv_convert_surface_hip_scratch(scratch, src, 0, dst, 0, &unset, &unset, 0, 0, TRUE) ==
+              TRUE,
+          "first 1080p device convert");
+    guint64 h1 = gst_nv_hip_h2d_count();
+    guint64 d1 = gst_nv_hip_d2h_count();
+    CHECK(h1 == h0 && d1 == d0, "first device convert: no H2D/D2H");
+
+    CHECK(gst_nv_convert_surface_hip_scratch(scratch, src, 0, dst, 0, &unset, &unset, 0, 0, TRUE) ==
+              TRUE,
+          "second 1080p device convert");
+    CHECK(gst_nv_convert_surface_hip(src, 0, dst, 0, &unset, &unset, 0, 0, TRUE) == TRUE,
+          "third 1080p device convert (public)");
+    guint64 h2 = gst_nv_hip_h2d_count();
+    guint64 d2 = gst_nv_hip_d2h_count();
+    CHECK(h2 == h0 && d2 == d0, "consecutive 1080p device: H2D+D2H delta 0");
+
+    guint8 r = 0, g = 0, b = 0, a = 0;
+    CHECK(read_dev_rgba_px(dst, 0, 0, &r, &g, &b, &a), "read device dst");
+    CHECK(r > 150 && g < 50 && b < 50 && a == 255, "device 1080p still red-ish");
+    printf("device-resident 1080p: H2D delta=%llu D2H delta=%llu R=%u G=%u B=%u\n",
+           (unsigned long long)(h2 - h0), (unsigned long long)(d2 - d0), r, g, b);
+
+    gst_nv_hip_scratch_free(scratch);
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
+}
+
+/* Device-backed spatial convert matches host gst_nv_convert_frame (not a kernel mirror). */
+static void test_hip_device_matches_host(void)
+{
+    printf("test device vs host\n");
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+    const int w = 16, h = 16;
+    NvBufSurface *src = make_dev_surf(NVBUF_COLOR_FORMAT_RGBA, w, h);
+    NvBufSurface *dst = make_dev_surf(NVBUF_COLOR_FORMAT_RGBA, 8, 8);
+    CHECK(src != NULL && dst != NULL, "device match alloc");
+    if (!src || !dst) {
+        if (src)
+            NvBufSurfaceDestroy(src);
+        if (dst)
+            NvBufSurfaceDestroy(dst);
+        return;
+    }
+    CHECK(fill_dev_rgba_xy(src), "fill device xy");
+
+    GstVideoInfo in_i, host_i;
+    gst_video_info_set_format(&in_i, GST_VIDEO_FORMAT_RGBA, w, h);
+    gst_video_info_set_format(&host_i, GST_VIDEO_FORMAT_RGBA, 8, 8);
+    GstBuffer *inb = make_rgba_xy(w, h);
+    GstBuffer *hostb = gst_buffer_new_allocate(NULL, host_i.size, NULL);
+    GstVideoFrame inf, hostf;
+    CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_READ), "map host xy in");
+    CHECK(gst_video_frame_map(&hostf, &host_i, hostb, GST_MAP_WRITE), "map host xy out");
+    CHECK(gst_nv_convert_frame(&inf, &hostf, &unset, &unset, 0, 0, TRUE) == TRUE, "host scale");
+
+    CHECK(gst_nv_convert_surface_hip(src, 0, dst, 0, &unset, &unset, 0, 0, TRUE) == TRUE,
+          "device scale");
+    CHECK(NvBufSurfaceSyncForCpu(dst, 0, -1) == 0, "sync dst cpu");
+    CHECK(NvBufSurfaceMap(dst, 0, -1, NVBUF_MAP_READ) == 0, "map dst");
+    NvBufSurfaceParams *sp = &dst->surfaceList[0];
+    const guint8 *dev = (const guint8 *)sp->mappedAddr.addr[0];
+    const guint8 *host = GST_VIDEO_FRAME_PLANE_DATA(&hostf, 0);
+    gint hs = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(&hostf, 0);
+    uint32_t dpitch = sp->planeParams.pitch[0];
+    int mismatch = 0;
+    for (int y = 0; y < 8 && !mismatch; y++) {
+        for (int x = 0; x < 8; x++) {
+            const guint8 *a = dev + (size_t)y * dpitch + (size_t)x * 4;
+            const guint8 *c = host + y * hs + x * 4;
+            if (a[0] != c[0] || a[1] != c[1] || a[2] != c[2] || a[3] != c[3]) {
+                fprintf(stderr, "FAIL device vs host (%d,%d) HIP %u %u %u %u host %u %u %u %u\n", x,
+                        y, a[0], a[1], a[2], a[3], c[0], c[1], c[2], c[3]);
+                mismatch = 1;
+                break;
+            }
+        }
+    }
+    CHECK(!mismatch, "device scale matches host convert");
+    NvBufSurfaceUnMap(dst, 0, -1);
+
+    gst_video_frame_unmap(&inf);
+    gst_video_frame_unmap(&hostf);
+    gst_buffer_unref(inb);
+    gst_buffer_unref(hostb);
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
+}
+
+/* gst_nv_convert_frame_hip with NvBufSurface on the GstBuffer: no host map upload. */
+static void test_hip_frame_device_qdata_no_host_map(void)
+{
+    printf("test frame qdata device\n");
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+    NvBufSurface *src = make_dev_surf(NVBUF_COLOR_FORMAT_RGBA, 32, 32);
+    NvBufSurface *dst = make_dev_surf(NVBUF_COLOR_FORMAT_RGBA, 32, 32);
+    CHECK(src != NULL && dst != NULL, "qdata surface alloc");
+    if (!src || !dst) {
+        if (src)
+            NvBufSurfaceDestroy(src);
+        if (dst)
+            NvBufSurfaceDestroy(dst);
+        return;
+    }
+    CHECK(fill_dev_rgba(src, 255, 0, 0), "fill qdata src");
+
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, 32, 32);
+    /* Dummy host memory — must not be used for upload (left unset). */
+    GstBuffer *inb = gst_buffer_new_allocate(NULL, info.size, NULL);
+    GstBuffer *outb = gst_buffer_new_allocate(NULL, info.size, NULL);
+    gst_nv_convert_attach_surface(inb, src);
+    gst_nv_convert_attach_surface(outb, dst);
+    CHECK(gst_nv_convert_peek_surface(inb) == src, "peek src surface");
+    CHECK(gst_nv_convert_peek_surface(outb) == dst, "peek dst surface");
+
+    GstVideoFrame inf, outf;
+    memset(&inf, 0, sizeof(inf));
+    memset(&outf, 0, sizeof(outf));
+    inf.info = info;
+    outf.info = info;
+    inf.buffer = inb;
+    outf.buffer = outb;
+
+    guint64 h0 = gst_nv_hip_h2d_count();
+    guint64 d0 = gst_nv_hip_d2h_count();
+    CHECK(gst_nv_convert_frame_hip(&inf, &outf, &unset, &unset, 0, 0, TRUE) == TRUE,
+          "frame hip via device qdata");
+    guint64 h1 = gst_nv_hip_h2d_count();
+    guint64 d1 = gst_nv_hip_d2h_count();
+    CHECK(h1 == h0 && d1 == d0, "qdata device frame: no H2D/D2H");
+
+    guint8 r = 0, g = 0, b = 0, a = 0;
+    CHECK(read_dev_rgba_px(dst, 0, 0, &r, &g, &b, &a), "read qdata dst");
+    CHECK(r == 255 && g == 0 && b == 0 && a == 255, "qdata device red");
+
+    gst_buffer_unref(inb);
+    gst_buffer_unref(outb);
+}
+
+/* Element transform must not gst_buffer_map host just to upload device surfaces. */
+static void test_element_device_no_host_upload(void)
+{
+    printf("test element device path\n");
+    CHECK(gst_nvvideoconvert_register(NULL) == TRUE, "register nvvideoconvert");
+    GstElement *conv = gst_element_factory_make("nvvideoconvert", NULL);
+    CHECK(conv != NULL, "factory nvvideoconvert");
+    if (!conv)
+        return;
+    g_object_set(conv, "disable-passthrough", TRUE, "interpolation-method", 0, NULL);
+
+    GstCaps *caps =
+        gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGBA", "width", G_TYPE_INT, 64,
+                            "height", G_TYPE_INT, 64, "framerate", GST_TYPE_FRACTION, 30, 1, NULL);
+    GstBaseTransformClass *klass = GST_BASE_TRANSFORM_GET_CLASS(conv);
+    CHECK(klass && klass->set_caps && klass->transform, "basetransform vfuncs");
+    CHECK(klass->set_caps(GST_BASE_TRANSFORM(conv), caps, caps) == TRUE, "set_caps");
+
+    NvBufSurface *ss = make_dev_surf(NVBUF_COLOR_FORMAT_RGBA, 64, 64);
+    CHECK(ss != NULL, "element src surface");
+    if (!ss) {
+        gst_caps_unref(caps);
+        gst_object_unref(conv);
+        return;
+    }
+    CHECK(fill_dev_rgba(ss, 200, 16, 32), "element fill src");
+
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, 64, 64);
+    GstBuffer *inb = gst_buffer_new_allocate(NULL, info.size, NULL);
+    GstBuffer *outb = gst_buffer_new_allocate(NULL, info.size, NULL);
+    gst_nv_convert_attach_surface(inb, ss);
+
+    guint64 h0 = gst_nv_hip_h2d_count();
+    guint64 d0 = gst_nv_hip_d2h_count();
+    GstFlowReturn fr = klass->transform(GST_BASE_TRANSFORM(conv), inb, outb);
+    CHECK(fr == GST_FLOW_OK, "element transform device");
+    guint64 h1 = gst_nv_hip_h2d_count();
+    guint64 d1 = gst_nv_hip_d2h_count();
+    CHECK(h1 == h0 && d1 == d0, "element device path: no H2D/D2H");
+
+    NvBufSurface *ds = gst_nv_convert_peek_surface(outb);
+    CHECK(ds != NULL, "output carries NvBufSurface");
+    CHECK(ds != ss, "output is a distinct device surface");
+    if (ds) {
+        guint8 r = 0, g = 0, b = 0, a = 0;
+        CHECK(ds->memType == NVBUF_MEM_CUDA_DEVICE, "element dst CUDA_DEVICE");
+        CHECK(read_dev_rgba_px(ds, 0, 0, &r, &g, &b, &a), "read element dst");
+        printf("element device px R=%u G=%u B=%u A=%u\n", r, g, b, a);
+        CHECK(r > 150 && g < 50 && a == 255, "element device red-ish");
+    }
+
+    gst_buffer_unref(inb);
+    gst_buffer_unref(outb);
+    gst_object_unref(conv);
+    gst_caps_unref(caps);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -1017,6 +1366,11 @@ int main(int argc, char **argv)
     }
     CHECK(gst_nv_hip_available() == TRUE, "hip available");
     test_hip_scratch_reuse();
+    test_hip_host_fallback_memcpy_and_match();
+    test_hip_device_resident_1080p();
+    test_hip_device_matches_host();
+    test_hip_frame_device_qdata_no_host_map();
+    test_element_device_no_host_upload();
 
     GstVideoInfo in_info, out_info;
     gst_video_info_set_format(&in_info, GST_VIDEO_FORMAT_RGBA, 1920, 1080);

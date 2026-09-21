@@ -10,6 +10,49 @@
 #include <stdio.h>
 #include <string.h>
 
+static GQuark nvbuf_quark(void)
+{
+    return g_quark_from_static_string("nvbufsurface");
+}
+
+static void nvbuf_qdata_free(gpointer p)
+{
+    if (p)
+        NvBufSurfaceDestroy((NvBufSurface *)p);
+}
+
+NvBufSurface *gst_nv_convert_peek_surface(GstBuffer *buf)
+{
+    NvBufSurface *s;
+    if (!buf)
+        return NULL;
+    s = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark());
+    if (s)
+        return s;
+    if (gst_buffer_n_memory(buf) != 1)
+        return NULL;
+    {
+        GstMemory *mem = gst_buffer_peek_memory(buf, 0);
+        gsize sz = mem ? gst_memory_get_sizes(mem, NULL, NULL) : 0;
+        GstMapInfo map = GST_MAP_INFO_INIT;
+        if (sz != sizeof(NvBufSurface))
+            return NULL;
+        if (!gst_buffer_map(buf, &map, GST_MAP_READ))
+            return NULL;
+        s = (map.size == sizeof(NvBufSurface)) ? (NvBufSurface *)map.data : NULL;
+        gst_buffer_unmap(buf, &map);
+    }
+    return s;
+}
+
+void gst_nv_convert_attach_surface(GstBuffer *buf, NvBufSurface *surf)
+{
+    if (!buf)
+        return;
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark(), surf,
+                              surf ? nvbuf_qdata_free : NULL);
+}
+
 static gint clampi(gint v, gint lo, gint hi)
 {
     if (v < lo)
@@ -275,6 +318,14 @@ guint64 gst_nv_hip_malloc_count(void)
 {
     return 0;
 }
+guint64 gst_nv_hip_h2d_count(void)
+{
+    return 0;
+}
+guint64 gst_nv_hip_d2h_count(void)
+{
+    return 0;
+}
 gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
                                   const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
                                   gint interpolation, gint flip, gboolean allow_odd)
@@ -290,12 +341,45 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
 }
 gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVideoFrame *in,
                                           GstVideoFrame *out, const GstNvCrop *src_crop,
-                                          const GstNvCrop *dst_crop, gint interpolation,
-                                          gint flip, gboolean allow_odd)
+                                          const GstNvCrop *dst_crop, gint interpolation, gint flip,
+                                          gboolean allow_odd)
 {
     (void)scratch;
     (void)in;
     (void)out;
+    (void)src_crop;
+    (void)dst_crop;
+    (void)interpolation;
+    (void)flip;
+    (void)allow_odd;
+    return FALSE;
+}
+gboolean gst_nv_convert_surface_hip(NvBufSurface *in, guint in_idx, NvBufSurface *out,
+                                    guint out_idx, const GstNvCrop *src_crop,
+                                    const GstNvCrop *dst_crop, gint interpolation, gint flip,
+                                    gboolean allow_odd)
+{
+    (void)in;
+    (void)in_idx;
+    (void)out;
+    (void)out_idx;
+    (void)src_crop;
+    (void)dst_crop;
+    (void)interpolation;
+    (void)flip;
+    (void)allow_odd;
+    return FALSE;
+}
+gboolean gst_nv_convert_surface_hip_scratch(GstNvHipScratch *scratch, NvBufSurface *in,
+                                            guint in_idx, NvBufSurface *out, guint out_idx,
+                                            const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
+                                            gint interpolation, gint flip, gboolean allow_odd)
+{
+    (void)scratch;
+    (void)in;
+    (void)in_idx;
+    (void)out;
+    (void)out_idx;
     (void)src_crop;
     (void)dst_crop;
     (void)interpolation;
