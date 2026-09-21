@@ -1,0 +1,19 @@
+# Unknown keys and groups must warn+continue (GREEN parser contract).
+[property]
+output-width=32
+output-height=16
+num-batch-buffers=2
+dewarp-dump-frames=0
+cuda-memory-type=0
+not-a-real-key=1
+
+[surface0]
+projection-type=3
+surface-index=7
+width=32
+height=16
+focal-length=16
+also-unknown=yes
+
+[not-a-group]
+foo=1

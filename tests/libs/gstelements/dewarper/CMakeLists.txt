@@ -1,0 +1,29 @@
+get_filename_component(DEWARPER_FIXTURE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/fixtures" ABSOLUTE)
+
+add_executable(test_nvdewarper test_nvdewarper.c)
+target_link_libraries(test_nvdewarper PRIVATE gstelements_dewarper)
+target_compile_options(test_nvdewarper PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvdewarper
+                           PRIVATE "DEWARPER_FIXTURE_DIR=\"${DEWARPER_FIXTURE_DIR}\"")
+set_target_properties(test_nvdewarper PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME nvdewarper COMMAND test_nvdewarper)
+set_tests_properties(nvdewarper PROPERTIES TIMEOUT 60)
+
+if(TARGET gstelements_dewarper_hip)
+    add_executable(test_nvdewarper_gpu test_nvdewarper_gpu.c)
+    target_link_libraries(test_nvdewarper_gpu PRIVATE gstelements_dewarper nvbufsurface)
+    target_compile_options(test_nvdewarper_gpu PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(test_nvdewarper_gpu PRIVATE __HIP_PLATFORM_AMD__=1
+                               "DEWARPER_FIXTURE_DIR=\"${DEWARPER_FIXTURE_DIR}\"")
+    find_path(HIP_INCLUDE_DIR hip/hip_runtime_api.h HINTS /opt/rocm/include)
+    if(HIP_INCLUDE_DIR)
+        target_include_directories(test_nvdewarper_gpu PRIVATE ${HIP_INCLUDE_DIR})
+    endif()
+    add_test(NAME nvdewarper_gpu COMMAND test_nvdewarper_gpu)
+    set_tests_properties(nvdewarper_gpu PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP")
+    if(NOT CMAKE_HIP_ARCHITECTURES)
+        set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
+    endif()
+    set_target_properties(test_nvdewarper test_nvdewarper_gpu PROPERTIES LINKER_LANGUAGE CXX
+                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+endif()

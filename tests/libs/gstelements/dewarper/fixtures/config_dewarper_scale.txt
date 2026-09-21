@@ -1,0 +1,17 @@
+# Contract fixture: identity perspective dewarp at 32x16 then bilinear
+# scale to 64x32 (GREEN: dewarp at surface WxH, NPP-scale to output-*).
+# Pixel-center scale: sx = (x+0.5)*sw/dw - 0.5
+# Documented sample: dst(16,8) → src(7.75, 3.75), inside 4x4 block (6,2)-(9,5).
+[property]
+output-width=64
+output-height=32
+num-batch-buffers=1
+
+[surface0]
+projection-type=3
+surface-index=0
+width=32
+height=16
+focal-length=16
+src-x0=15.5
+src-y0=7.5
