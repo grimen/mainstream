@@ -220,7 +220,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | `nvsegvisual` | `planned · none` | M | gpu | HIP/OSD mask overlay | DS plugin doc |
 | `nvof` / `nvofvisual` | `planned · none` | XL | gpu | HIP DIS/Farneback/RAFT | videotemplate OF |
 | `nv3dsink` | `planned · none` | S | cpu | same bin as `nveglglessink` | apps pick vs eglsink |
-| `nvdsvideotemplate` / `dsexample` | `planned · none` | M | gpu | GREEN custom-lib; VPI → OpenCV/HIP | GREEN in-tree |
+| `nvdsvideotemplate` / `dsexample` | `done · partial` | M | gpu | GREEN custom-lib; VPI → OpenCV/HIP | `src/libs/gstelements/videotemplate/` `dsexample/` #269 |
 | DS3D `nvds3dfilter` / bridge / mixer | `planned · none` | XL | gpu | HIP/CPU point cloud | open yaml plugins |
 
 ---

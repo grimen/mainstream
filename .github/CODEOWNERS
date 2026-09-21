@@ -38,6 +38,10 @@
 /src/libs/gstelements/       @b2-owner @b3-owner @b5-owner @b6-owner
 /src/libs/gstelements/dynamicsrcbin/ @packet-nvdynamicsrcbin
 /tests/libs/gstelements/dynamicsrcbin/ @packet-nvdynamicsrcbin
+/src/libs/gstelements/videotemplate/ @packet-nvdsvideotemplate
+/tests/libs/gstelements/videotemplate/ @packet-nvdsvideotemplate
+/src/libs/gstelements/dsexample/ @packet-nvdsvideotemplate
+/tests/libs/gstelements/dsexample/ @packet-nvdsvideotemplate
 
 # Evidence + closed set — immutable outside audit delta procedure (PORTING-REBASE §3)
 /docs/audit/CLOSED-SET.md @a8-architect
