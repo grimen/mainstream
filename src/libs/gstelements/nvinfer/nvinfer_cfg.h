@@ -8,6 +8,7 @@
 G_BEGIN_DECLS
 
 #define NVINFER_CFG_PATH_MAX 4096
+#define NVINFER_CFG_FUNC_MAX 1024
 #define NVINFER_CFG_MAX_LABELS 1024
 #define NVINFER_CFG_MAX_OFFSETS 4
 #define NVINFER_CFG_MAX_CLASS_IDS 256
@@ -23,9 +24,9 @@ typedef struct NvInferCfg {
     guint network_mode; /* 0 FP32, 1 INT8, 2 FP16 */
     guint network_type; /* 0 Detector … 100 Other */
     guint num_classes;
-    guint cluster_mode;     /* 0 groupRect, 1 DBSCAN, 2 NMS, 3 hybrid, 4 none */
-    gint group_threshold;   /* OpenCV groupRect; 0 disables (DS) */
-    gfloat eps;             /* DBSCAN neighborhood (1-IoU) / groupRect SimilarRects */
+    guint cluster_mode;   /* 0 groupRect, 1 DBSCAN, 2 NMS, 3 hybrid, 4 none */
+    gint group_threshold; /* OpenCV groupRect; 0 disables (DS) */
+    gfloat eps;           /* DBSCAN neighborhood (1-IoU) / groupRect SimilarRects */
     gfloat dbscan_min_score;
     guint process_mode;     /* 1 primary, 2 secondary */
     gint operate_on_gie_id; /* -1 = all GIEs */
@@ -48,6 +49,9 @@ typedef struct NvInferCfg {
     gboolean symmetric_padding;
     gboolean output_tensor_meta;
     gboolean output_instance_mask;
+    gchar custom_lib_path[NVINFER_CFG_PATH_MAX];
+    gchar parse_bbox_func_name[NVINFER_CFG_FUNC_MAX];
+    gchar parse_bbox_instance_mask_func_name[NVINFER_CFG_FUNC_MAX];
     gfloat precluster;
     gfloat nms_iou;
     gint topk;

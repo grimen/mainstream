@@ -6,6 +6,10 @@
  * Host tensors remain the fallback when HIP is absent. ORT-MIGraphX EP is
  * dlopen-only fallback when native compile fails. Never links libmigraphx_c
  * or TensorRT.
+ *
+ * Custom bbox: custom-lib-path + parse-bbox-func-name dlopen NvDsInferParseCustomFunc
+ * (CPU parse of host output tensors; D2H of outputs is OK). When those keys are
+ * set, built-in YOLO decode is not used. Missing lib/symbol → GST_ERROR, skip.
  */
 #include "nvinfer_engine.h"
 
@@ -13,6 +17,7 @@
 #include "nvds_roi_gather.h"
 #include "nvdsinfer.h"
 #include "nvinfer_cluster.h"
+#include "nvinfer_custom_parser.h"
 #include "nvinfer_preproc_hip.h"
 #include "provider.h"
 
@@ -42,6 +47,9 @@ struct NvInferEngine {
     guint preproc_idx;
     void *hip_in;
     size_t hip_in_cap;
+    void *custom_lib;
+    void *parse_bbox_func;
+    int custom_parse_wanted; /* both custom-lib-path and parse-bbox-func-name */
 };
 
 static int g_roi_hip_hits;
@@ -603,6 +611,8 @@ typedef struct Det {
     float left, top, width, height;
 } Det;
 
+static const float *host_out_floats(const ProviderTensor *t, size_t *nelem, void **hold);
+
 static void attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBatchMeta *batch, const Det *d)
 {
     NvDsObjectMeta *obj = nvds_acquire_obj_meta_from_pool(batch);
@@ -752,6 +762,68 @@ static void parse_yolo(NvInferEngine *e, const float *out, const int64_t *osh, i
     }
     g_free(objs);
     g_free(dets);
+}
+
+/* Custom parser output → cluster → attach. When custom-lib is set this
+ * replaces built-in YOLO decode (never silent fallback). Missing symbol is
+ * GST_ERROR + skip attach. */
+static void parse_custom(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out, int frame_w,
+                         int frame_h, NvDsFrameMeta *frame, NvDsBatchMeta *batch)
+{
+    NvInferHostLayer *layers = NULL;
+    void **holds = NULL;
+    int n_layers = 0;
+    NvDsInferObjectDetectionInfo *objs = NULL;
+    int nobj = 0;
+    unsigned net_w, net_h, net_c;
+    int i;
+
+    if (!e->parse_bbox_func) {
+        GST_ERROR("nvinfer: custom-lib-path/parse-bbox-func-name set but parser not loaded; "
+                  "skip bbox decode (no built-in fallback)");
+        return;
+    }
+    if (outs && n_out > 0) {
+        layers = g_new0(NvInferHostLayer, (guint)n_out);
+        holds = g_new0(void *, (guint)n_out);
+        for (i = 0; i < n_out; i++) {
+            size_t nelem = 0;
+            const float *hp = host_out_floats(&outs[i], &nelem, &holds[i]);
+            if (!hp)
+                continue;
+            layers[n_layers].name = outs[i].name;
+            layers[n_layers].data = hp;
+            layers[n_layers].shape = outs[i].shape;
+            layers[n_layers].shape_len = outs[i].shape_len;
+            n_layers++;
+        }
+    }
+    net_w = e->cfg.infer_w > 0 ? (unsigned)e->cfg.infer_w : (unsigned)(frame_w > 0 ? frame_w : 0);
+    net_h = e->cfg.infer_h > 0 ? (unsigned)e->cfg.infer_h : (unsigned)(frame_h > 0 ? frame_h : 0);
+    net_c = e->cfg.infer_c > 0 ? (unsigned)e->cfg.infer_c : 3;
+    if (!nvinfer_custom_parse_bbox(e->parse_bbox_func, layers, n_layers, &e->cfg, net_w, net_h,
+                                   net_c, &objs, &nobj)) {
+        GST_ERROR("nvinfer: custom bbox parse failed; skip bbox decode (no built-in fallback)");
+    }
+    else {
+        int keep = nvinfer_cluster_objects(&e->cfg, objs, nobj);
+        for (i = 0; i < keep; i++) {
+            Det d = {.cls = (int)objs[i].classId,
+                     .conf = objs[i].detectionConfidence,
+                     .left = objs[i].left,
+                     .top = objs[i].top,
+                     .width = objs[i].width,
+                     .height = objs[i].height};
+            attach_det(e, frame, batch, &d);
+        }
+    }
+    g_free(objs);
+    if (holds) {
+        for (i = 0; i < n_out; i++)
+            g_free(holds[i]);
+    }
+    g_free(holds);
+    g_free(layers);
 }
 
 static void parse_classifier(NvInferEngine *e, const float *out, size_t n, NvDsFrameMeta *frame,
@@ -929,10 +1001,8 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
 {
     NvInferEngine *e;
     const char *model;
+    int C, H, W, B;
     if (!cfg)
-        return NULL;
-    model = cfg->onnx_file[0] ? cfg->onnx_file : NULL;
-    if (!model)
         return NULL;
 
     e = g_new0(NvInferEngine, 1);
@@ -947,24 +1017,25 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
             e->cfg.labels[i] = g_strdup(cfg->labels[i]);
     }
 
-    ProviderConfig pc;
-    memset(&pc, 0, sizeof pc);
-    pc.model_path = e->cfg.onnx_file;
-    pc.cache_dir = getenv("MAINSTREAM_MXR_CACHE");
-    pc.precision = e->cfg.network_mode == 2   ? NV_PROV_FP16
-                   : e->cfg.network_mode == 1 ? NV_PROV_INT8
-                                              : NV_PROV_FP32;
-    pc.batch_mode = 0;
-    pc.gpu_id = (int)e->cfg.gpu_id;
-    if (provider_create(&pc, NV_PROV_MIGRAPHX, &e->ctx) != NV_PROV_OK || !e->ctx) {
-        nvinfer_engine_close(e);
-        return NULL;
+    e->custom_parse_wanted = cfg->custom_lib_path[0] && cfg->parse_bbox_func_name[0];
+    if (e->custom_parse_wanted) {
+        if (!nvinfer_custom_parser_open(cfg->custom_lib_path, cfg->parse_bbox_func_name,
+                                        &e->custom_lib, &e->parse_bbox_func)) {
+            GST_ERROR("nvinfer: custom parser not loaded (%s / %s); skip custom bbox decode "
+                      "(no built-in fallback while those keys are set)",
+                      cfg->custom_lib_path, cfg->parse_bbox_func_name);
+        }
+    }
+    else if (cfg->parse_bbox_func_name[0] && !cfg->custom_lib_path[0]) {
+        GST_ERROR("nvinfer: parse-bbox-func-name=%s without custom-lib-path",
+                  cfg->parse_bbox_func_name);
     }
 
-    int C = e->cfg.infer_c > 0 ? e->cfg.infer_c : 3;
-    int H = e->cfg.infer_h > 0 ? e->cfg.infer_h : 640;
-    int W = e->cfg.infer_w > 0 ? e->cfg.infer_w : 640;
-    int B = e->cfg.batch_size > 0 ? (int)e->cfg.batch_size : 1;
+    model = cfg->onnx_file[0] ? cfg->onnx_file : NULL;
+    C = e->cfg.infer_c > 0 ? e->cfg.infer_c : 3;
+    H = e->cfg.infer_h > 0 ? e->cfg.infer_h : 640;
+    W = e->cfg.infer_w > 0 ? e->cfg.infer_w : 640;
+    B = e->cfg.batch_size > 0 ? (int)e->cfg.batch_size : 1;
     if (e->cfg.network_input_order == 1) {
         e->shape[0] = B;
         e->shape[1] = H;
@@ -986,20 +1057,47 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     if (e->cfg.infer_w <= 0)
         e->cfg.infer_w = W;
 
-    if (provider_program_get(e->ctx, e->shape, e->shape_len, B, &e->prog) != NV_PROV_OK) {
-        GST_WARNING("nvinfer: MIGraphX compile failed (%s); trying ORT-MIGraphX EP",
-                    provider_error_string(e->ctx));
-        if (try_ort_migraphx(e->cfg.onnx_file)) {
-            /* EP present but not wired as a second provider implementation
-             * (A4 only implements NV_PROV_MIGRAPHX). Stay dummy. */
-            g_strlcpy(e->backend, "ort-migraphx-ep-present", sizeof e->backend);
+    if (model) {
+        ProviderConfig pc;
+        memset(&pc, 0, sizeof pc);
+        pc.model_path = e->cfg.onnx_file;
+        pc.cache_dir = getenv("MAINSTREAM_MXR_CACHE");
+        pc.precision = e->cfg.network_mode == 2   ? NV_PROV_FP16
+                       : e->cfg.network_mode == 1 ? NV_PROV_INT8
+                                                  : NV_PROV_FP32;
+        pc.batch_mode = 0;
+        pc.gpu_id = (int)e->cfg.gpu_id;
+        if (provider_create(&pc, NV_PROV_MIGRAPHX, &e->ctx) == NV_PROV_OK && e->ctx) {
+            if (provider_program_get(e->ctx, e->shape, e->shape_len, B, &e->prog) == NV_PROV_OK) {
+                g_strlcpy(e->backend, "migraphx", sizeof e->backend);
+                e->npar = 1;
+                return e;
+            }
+            GST_WARNING("nvinfer: MIGraphX compile failed (%s); trying ORT-MIGraphX EP",
+                        provider_error_string(e->ctx));
+            if (try_ort_migraphx(e->cfg.onnx_file)) {
+                /* EP present but not wired as a second provider implementation
+                 * (A4 only implements NV_PROV_MIGRAPHX). Stay dummy. */
+                g_strlcpy(e->backend, "ort-migraphx-ep-present", sizeof e->backend);
+            }
+            provider_destroy(e->ctx);
+            e->ctx = NULL;
+            e->prog = NULL;
         }
-        nvinfer_engine_close(e);
-        return NULL;
+        else {
+            e->ctx = NULL;
+            e->prog = NULL;
+        }
     }
-    g_strlcpy(e->backend, "migraphx", sizeof e->backend);
-    e->npar = 1;
-    return e;
+    /* Dummy engine is valid when a custom bbox parser loaded (CPU parse of
+     * empty/host tensors). Missing lib/symbol does not crash. */
+    if (e->parse_bbox_func) {
+        if (!e->backend[0])
+            g_strlcpy(e->backend, "dummy", sizeof e->backend);
+        return e;
+    }
+    nvinfer_engine_close(e);
+    return NULL;
 }
 
 void nvinfer_engine_close(NvInferEngine *e)
@@ -1012,13 +1110,23 @@ void nvinfer_engine_close(NvInferEngine *e)
     if (e->hip_in)
         (void)hipFree(e->hip_in);
 #endif
+    nvinfer_custom_parser_close(e->custom_lib);
+    e->custom_lib = NULL;
+    e->parse_bbox_func = NULL;
     nvinfer_cfg_clear(&e->cfg);
     g_free(e);
 }
 
 gboolean nvinfer_engine_ready(const NvInferEngine *e)
 {
-    return e && e->ctx && e->prog;
+    if (!e)
+        return FALSE;
+    if (e->ctx && e->prog)
+        return TRUE;
+    /* Dummy + loaded custom parser: CPU parse with empty/host layers. */
+    if (e->parse_bbox_func)
+        return TRUE;
+    return FALSE;
 }
 
 const char *nvinfer_engine_backend(const NvInferEngine *e)
@@ -1031,31 +1139,46 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
 {
     int C = 0, H = 0, W = 0;
     int in_dev = 0;
-    float *inbuf;
+    float *inbuf = NULL;
     ProviderTensor *outs = NULL;
     int32_t n_out = 0;
-    int fw, fh;
+    int fw = 0, fh = 0;
+    int have_prog;
 
-    if (!nvinfer_engine_ready(e) || !frame || !batch)
+    if (!e || !frame || !batch)
         return FALSE;
-    if (!vf && !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE))
+    have_prog = e->ctx && e->prog;
+    if (!have_prog && !e->custom_parse_wanted)
         return FALSE;
-    inbuf = preproc(e, vf, &C, &H, &W, &in_dev);
-    if (!inbuf)
-        return FALSE;
+
     if (vf) {
         fw = (int)GST_VIDEO_FRAME_WIDTH(vf);
         fh = (int)GST_VIDEO_FRAME_HEIGHT(vf);
     }
-    else {
+    else if (e->preproc_surf && e->preproc_surf->surfaceList &&
+             e->preproc_idx < e->preproc_surf->batchSize) {
         fw = (int)e->preproc_surf->surfaceList[e->preproc_idx].width;
         fh = (int)e->preproc_surf->surfaceList[e->preproc_idx].height;
     }
-    if (!run_preprocessed(e, inbuf, in_dev, C, H, W, &outs, &n_out)) {
-        release_inbuf(inbuf, in_dev);
-        return FALSE;
+
+    if (have_prog) {
+        if (!vf && !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE))
+            return FALSE;
+        inbuf = preproc(e, vf, &C, &H, &W, &in_dev);
+        if (!inbuf)
+            return FALSE;
+        if (!run_preprocessed(e, inbuf, in_dev, C, H, W, &outs, &n_out)) {
+            release_inbuf(inbuf, in_dev);
+            return FALSE;
+        }
     }
-    if (outs && n_out > 0 && outs[0].ptr) {
+
+    if (e->custom_parse_wanted) {
+        /* Replace built-in bbox decode. Output tensors are D2H'd for CPU parse
+         * (not the #155 device-input hole). Dummy: empty layer list. */
+        parse_custom(e, outs, n_out, fw, fh, frame, batch);
+    }
+    else if (outs && n_out > 0 && outs[0].ptr) {
         void *hold = NULL;
         size_t nelem = 0;
         const float *hp = host_out_floats(&outs[0], &nelem, &hold);
@@ -1068,7 +1191,8 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
         g_free(hold);
         /* Other / seg: pixels unchanged; optional tensor-meta is a later packet. */
     }
-    provider_outputs_release(e->ctx, outs);
+    if (outs && e->ctx)
+        provider_outputs_release(e->ctx, outs);
     release_inbuf(inbuf, in_dev);
     return TRUE;
 }

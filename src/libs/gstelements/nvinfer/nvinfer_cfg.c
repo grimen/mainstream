@@ -417,7 +417,14 @@ static void apply_key(NvInferCfg *cfg, const char *dir, const char *key, const c
             cfg->infer_w = nums[2];
         }
     }
-    /* Remaining known keys: accepted no-op (TRT/DLA/uff/tlt/custom-lib, …). */
+    else if (strcmp(key, "custom-lib-path") == 0)
+        resolve_path(cfg->custom_lib_path, sizeof cfg->custom_lib_path, dir, val);
+    else if (strcmp(key, "parse-bbox-func-name") == 0)
+        g_strlcpy(cfg->parse_bbox_func_name, val, sizeof cfg->parse_bbox_func_name);
+    else if (strcmp(key, "parse-bbox-instance-mask-func-name") == 0)
+        g_strlcpy(cfg->parse_bbox_instance_mask_func_name, val,
+                  sizeof cfg->parse_bbox_instance_mask_func_name);
+    /* Remaining known keys: accepted no-op (TRT/DLA/uff/tlt, …). */
 }
 
 gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)

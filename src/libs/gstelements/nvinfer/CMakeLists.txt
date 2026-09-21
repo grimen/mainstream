@@ -2,13 +2,16 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
 add_library(gstelements_nvinfer STATIC gstnvinfer.c nvinfer_cfg.c nvinfer_engine.c
-            nvinfer_cluster.c)
+            nvinfer_cluster.c nvinfer_custom_parser.cpp)
 target_include_directories(gstelements_nvinfer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gstelements_nvinfer PUBLIC PkgConfig::GST nvdsgst_meta nvds_meta
                                                  provider_migraphx nvds_roi_gather nvbufsurface
-                                                 nvds_inferutils m)
+                                                 nvds_inferutils m ${CMAKE_DL_LIBS} stdc++)
 target_compile_options(gstelements_nvinfer PRIVATE -Wall -Wextra -Werror)
-set_target_properties(gstelements_nvinfer PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_source_files_properties(nvinfer_custom_parser.cpp PROPERTIES COMPILE_OPTIONS
+                            "-Wno-missing-field-initializers;-Wno-non-c-typedef-for-linkage")
+set_target_properties(gstelements_nvinfer PROPERTIES POSITION_INDEPENDENT_CODE ON
+                      LINKER_LANGUAGE CXX CXX_STANDARD 17)
 
 if(NOT CMAKE_HIP_COMPILER AND EXISTS /opt/rocm/lib/llvm/bin/clang++)
     set(CMAKE_HIP_COMPILER /opt/rocm/lib/llvm/bin/clang++)
@@ -38,7 +41,7 @@ endif()
 
 add_library(gstnvinfer MODULE plugin.c)
 target_link_libraries(gstnvinfer PRIVATE gstelements_nvinfer)
-set_target_properties(gstnvinfer PROPERTIES PREFIX ""
+set_target_properties(gstnvinfer PROPERTIES PREFIX "" LINKER_LANGUAGE CXX
                       LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins)
 if(TARGET gstelements_nvinfer_hip)
     set_target_properties(gstnvinfer PROPERTIES LINKER_LANGUAGE CXX

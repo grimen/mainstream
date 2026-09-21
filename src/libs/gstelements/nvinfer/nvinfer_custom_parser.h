@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+#ifndef NVINFER_CUSTOM_PARSER_H
+#define NVINFER_CUSTOM_PARSER_H
+
+#include "nvinfer_cfg.h"
+
+#include "nvdsinfer.h"
+
+#include <stdint.h>
+
+G_BEGIN_DECLS
+
+/* Host view of one output tensor for NvDsInferParseCustomFunc (CPU parse). */
+typedef struct NvInferHostLayer {
+    const char *name;
+    const void *data;
+    const int64_t *shape;
+    int32_t shape_len;
+} NvInferHostLayer;
+
+/* dlopen custom-lib-path and dlsym parse-bbox-func-name.
+ * Missing lib/symbol: GST_ERROR, return FALSE, do not crash. */
+gboolean nvinfer_custom_parser_open(const char *lib_path, const char *func_name, void **handle,
+                                    void **func);
+void nvinfer_custom_parser_close(void *handle);
+
+/* Call NvDsInferParseCustomFunc. TRUE if the parser returned true.
+ * *out_objs is g_new0 (caller g_free); may be NULL when n==0. */
+gboolean nvinfer_custom_parse_bbox(void *func, const NvInferHostLayer *layers, int n_layers,
+                                   const NvInferCfg *cfg, unsigned net_w, unsigned net_h,
+                                   unsigned net_c, NvDsInferObjectDetectionInfo **out_objs,
+                                   int *out_n);
+
+G_END_DECLS
+
+#endif

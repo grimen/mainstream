@@ -14,15 +14,17 @@ G_BEGIN_DECLS
 
 typedef struct NvInferEngine NvInferEngine;
 
-/* Open MIGraphX via A4 provider. NULL = dummy (no libmigraphx_c / no model).
- * ORT-MIGraphX EP is attempted only after native compile fails. */
+/* Open MIGraphX via A4 provider. NULL = dummy (no libmigraphx_c / no model)
+ * unless custom-lib-path + parse-bbox-func-name loaded. ORT-MIGraphX EP is
+ * attempted only after native compile fails. */
 NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg);
 void nvinfer_engine_close(NvInferEngine *e);
 gboolean nvinfer_engine_ready(const NvInferEngine *e);
 const char *nvinfer_engine_backend(const NvInferEngine *e);
 
 /* Preprocess + run + attach objects on one mapped frame. Returns TRUE if
- * inference ran (dummy callers skip). Never mutates pixels. */
+ * inference ran (dummy callers skip) or a custom bbox parser ran.
+ * Never mutates pixels. */
 gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
                                     NvDsBatchMeta *batch);
 
