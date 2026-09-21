@@ -2,7 +2,7 @@
 
 Living roadmap of NVIDIA DeepStream surfaces vs this runtime (mainstream).
 Update with `/deepstream-parity`. Sources: [`docs/parity/SOURCES.md`](parity/SOURCES.md). Events: [`docs/parity/CHANGELOG.md`](parity/CHANGELOG.md).
-GitHub epics/stories: [`docs/parity/ISSUES.md`](parity/ISSUES.md) (#169–#180 epics).
+GitHub epics/stories: [`docs/parity/ISSUES.md`](parity/ISSUES.md) (#169–#180 epics). Issue **Priority** is P0–P3 on that map (pipeline-unblock class, not RICE); not a leaf column here.
 
 | Stamp | Value |
 |---|---|

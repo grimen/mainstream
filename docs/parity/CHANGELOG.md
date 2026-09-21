@@ -1,5 +1,9 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — P0–P3 on roadmap issues
+
+- Pipeline-unblock class (not RICE) on GitHub stories + `docs/parity/ISSUES.md`. P0 = GPU spine (#154 → #156 → #155 → #157). Epics inherit highest open child. Leaves in `PARITY.md` unchanged.
+
 ## 2026-09-21 — GitHub epics/stories
 
 - 12 epics #169–#180. Grouped stories #181–#214. Reused #154–#158. Shipped packets mapped in `docs/parity/ISSUES.md` (not reopened).

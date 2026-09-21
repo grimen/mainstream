@@ -14,7 +14,7 @@ description: >
 
 Living checklist: `docs/PARITY.md`. Catalog: `docs/parity/SOURCES.md`. Events: `docs/parity/CHANGELOG.md`. Issues: `docs/parity/ISSUES.md` (epics #169–#180, grouped stories). Cache (not git): `~/.cache/mainstream/deepstream-docs/<ver>/`.
 
-New in-scope PARITY leaf → a **story** under the section epic (do not file one issue per tiny leaf; do not duplicate #154–#158). Every story: Effort, Box, AMD, Parent epic, Refs #55.
+New in-scope PARITY leaf → a **story** under the section epic (do not file one issue per tiny leaf; do not duplicate #154–#158). Every story: Effort, Box, AMD, **Priority (P0–P3)**, Parent epic, Refs #55. Priority is pipeline-unblock class on GitHub issues + `docs/parity/ISSUES.md`, not a RICE score and not a PARITY leaf column. Do not invent Reach/Impact numbers.
 
 Work in a worktree from `origin/integration/v0.1`. Do not edit `includes/` or the two seam headers. Do not implement missing features in the same turn unless the user asked.
 
@@ -30,6 +30,7 @@ Every leaf row uses lifecycle × completeness, plus **Effort** (t-shirt, remaini
 | Effort | `S` localized wrap · `M` one packet · `L` crosses elements · `XL` new stack · `—` nothing left / not wrapping |
 | Box | `cpu` host CPU · `gpu` AMD GPU (HIP/VA/MIGraphX) · `n` not this box (NVIDIA host or not wrapping) |
 | AMD | HIP / VA-VCN / MIGraphX / GStreamer / OSS — keep the DeepStream name |
+| Priority | `P0` GPU spine · `P1` app/developer contract · `P2` completeness · `P3` later/parked. Issues only, not PARITY leaves. |
 
 Compact cell: `progress · partial`. If infeasible: `planned · near-impossible` and the Notes column **must** say why.
 
@@ -37,7 +38,7 @@ Compact cell: `progress · partial`. If infeasible: `planned · near-impossible`
 
 **IPlugin is not packaging.** Frozen `includes/nvdsinfer_custom_impl.h` (`NvDsInferPluginFactoryRuntimeGet`, `nvinfer1::IPlugin`) is a developer interface. Keep it as its own leaf: map enqueue/serialize/dims onto HIP + MIGraphX custom ops, same `custom-lib-name` load, assuming GPU infer works. Do not collapse it into ONNX infer or into bbox parsers (`NvDsInferParseCustomFunc` is a different symbol).
 
-Never write “use X instead” on a near-impossible row — that means the row is the wrong bucket. §14 may be empty. Every new or edited leaf must have Effort (S/M/L/XL/—), Box (`cpu`/`gpu`/`n`), and AMD. Do not put hours, days, or weeks in Effort. `Box=n` only for NVIDIA-host goldens or out-v1 products. This PC (CPU + AMD GPU) is `cpu` or `gpu`.
+Never write “use X instead” on a near-impossible row — that means the row is the wrong bucket. §14 may be empty. Every new or edited leaf must have Effort (S/M/L/XL/—), Box (`cpu`/`gpu`/`n`), and AMD. Do not put hours, days, or weeks in Effort. `Box=n` only for NVIDIA-host goldens or out-v1 products. This PC (CPU + AMD GPU) is `cpu` or `gpu`. Every new or edited **story** must set **Priority** (P0–P3) on the GitHub issue and in `docs/parity/ISSUES.md`. P0 sequence: #154 → #156 → #155 → #157. Epics inherit the highest open child; do not label epics P0–P3. #9 is a role; #33/#55 are a pre-release gate (not P0–P3).
 
 - `done · partial` is allowed (shipped a subset and stopped).
 - OUT-v1 is only NVIDIA products/tools/removed APIs we are not wrapping (TAO the product, Graph Composer, RIVA ASR, sample-app zoos). Gst element names with a portable backend are `planned`.
