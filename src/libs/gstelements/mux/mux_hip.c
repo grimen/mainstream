@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+#include "mux_hip.h"
+#include "mux_blit.h"
+
+NvBufSurface *gst_nv_mux_buffer_device_surface(GstBuffer *buf)
+{
+    NvBufSurface *s = gst_nv_buffer_peek_surface(buf);
+    if (s && s->memType == NVBUF_MEM_CUDA_DEVICE)
+        return s;
+    return NULL;
+}
+
+#ifndef MAINSTREAM_HAVE_HIP
+gboolean gst_nv_mux_hip_available(void)
+{
+    return FALSE;
+}
+
+guint64 gst_nv_mux_hip_h2d_count(void)
+{
+    return 0;
+}
+
+guint64 gst_nv_mux_hip_d2h_count(void)
+{
+    return 0;
+}
+
+gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoInfo *in_info, NvBufSurface *dst,
+                                      guint index)
+{
+    (void)in;
+    (void)in_info;
+    (void)dst;
+    (void)index;
+    return FALSE;
+}
+#endif

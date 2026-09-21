@@ -1,0 +1,320 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * GPU compose contract for nvstreammux (packet mux-hip-compose / #181).
+ * Derived from MUX-CONTRACT.md §4 compose and the issue: HIP D2D into a
+ * CUDA_DEVICE batch; no dest Map-memcpy; device inputs do not H2D after
+ * setup. SKIP without HIP / without CUDA_DEVICE Create.
+ */
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <gst/gst.h>
+#include <gst/video/video.h>
+
+#include "gstnvstreammux.h"
+#include "mux_blit.h"
+#include "mux_hip.h"
+#include "gstnvdsmeta.h"
+#include "nvbufsurface.h"
+
+#ifdef __HIP_PLATFORM_AMD__
+#include <hip/hip_runtime_api.h>
+#endif
+
+static int g_fail;
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, (msg));                        \
+            g_fail++;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+static int hip_n(void)
+{
+#ifdef __HIP_PLATFORM_AMD__
+    int n = 0;
+    if (hipGetDeviceCount(&n) != hipSuccess)
+        return 0;
+    return n;
+#else
+    return gst_nv_mux_hip_available() ? 1 : 0;
+#endif
+}
+
+static NvBufSurface *make_dev_nv12(guint w, guint h)
+{
+    NvBufSurfaceCreateParams p;
+    memset(&p, 0, sizeof(p));
+    p.width = w;
+    p.height = h;
+    p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *s = NULL;
+    if (NvBufSurfaceCreate(&s, 1, &p) != 0)
+        return NULL;
+    if (s->memType != NVBUF_MEM_CUDA_DEVICE) {
+        NvBufSurfaceDestroy(s);
+        return NULL;
+    }
+    s->numFilled = 1;
+    return s;
+}
+
+static int fill_dev_nv12(NvBufSurface *s, guint8 yval)
+{
+    if (!s || NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_WRITE) != 0)
+        return 0;
+    NvBufSurfaceParams *sp = &s->surfaceList[0];
+    guint8 *y = (guint8 *)sp->mappedAddr.addr[0];
+    guint8 *uv = (guint8 *)sp->mappedAddr.addr[1];
+    if (!y || !uv) {
+        NvBufSurfaceUnMap(s, 0, -1);
+        return 0;
+    }
+    for (guint row = 0; row < sp->planeParams.height[0]; row++)
+        memset(y + row * sp->planeParams.pitch[0], yval, sp->planeParams.width[0]);
+    for (guint row = 0; row < sp->planeParams.height[1]; row++)
+        memset(uv + row * sp->planeParams.pitch[1], 128,
+               sp->planeParams.width[1] * sp->planeParams.bytesPerPix[1]);
+    NvBufSurfaceUnMap(s, 0, -1);
+    return NvBufSurfaceSyncForDevice(s, 0, -1) == 0;
+}
+
+static int read_dev_y(NvBufSurface *s, guint index, guint8 *out)
+{
+    if (!s || !out || index >= s->batchSize)
+        return 0;
+    if (NvBufSurfaceSyncForCpu(s, (int)index, -1) != 0)
+        return 0;
+    if (NvBufSurfaceMap(s, (int)index, -1, NVBUF_MAP_READ) != 0)
+        return 0;
+    NvBufSurfaceParams *sp = &s->surfaceList[index];
+    guint8 *y = (guint8 *)sp->mappedAddr.addr[0];
+    if (!y) {
+        NvBufSurfaceUnMap(s, (int)index, -1);
+        return 0;
+    }
+    *out = y[0];
+    NvBufSurfaceUnMap(s, (int)index, -1);
+    return 1;
+}
+
+static GQuark nvq(void)
+{
+    return g_quark_from_static_string("nvbufsurface");
+}
+
+static void surf_free(gpointer p)
+{
+    if (p)
+        NvBufSurfaceDestroy((NvBufSurface *)p);
+}
+
+/* Dummy host pixels (left 0) + CUDA_DEVICE qdata. Host blit of the dummy
+ * would yield Y=0; HIP D2D from the device surface yields yval. */
+static GstBuffer *make_device_nv12_buf(guint w, guint h, guint8 yval)
+{
+    NvBufSurface *s = make_dev_nv12(w, h);
+    if (!s)
+        return NULL;
+    if (!fill_dev_nv12(s, yval)) {
+        NvBufSurfaceDestroy(s);
+        return NULL;
+    }
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, (gint)w, (gint)h);
+    GstBuffer *buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    if (!buf) {
+        NvBufSurfaceDestroy(s);
+        return NULL;
+    }
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvq(), s, surf_free);
+    GST_BUFFER_PTS(buf) = 0;
+    GST_BUFFER_DURATION(buf) = GST_SECOND / 30;
+    return buf;
+}
+
+typedef struct {
+    GAsyncQueue *q;
+} RecvCtx;
+
+static GstFlowReturn recv_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
+{
+    RecvCtx *ctx = gst_pad_get_element_private(pad);
+    (void)parent;
+    g_async_queue_push(ctx->q, buf);
+    return GST_FLOW_OK;
+}
+
+static gboolean recv_event(GstPad *pad, GstObject *parent, GstEvent *event)
+{
+    (void)pad;
+    (void)parent;
+    gst_event_unref(event);
+    return TRUE;
+}
+
+static GstPad *make_recv_pad(RecvCtx *ctx)
+{
+    GstPad *pad = gst_pad_new("sink", GST_PAD_SINK);
+    gst_pad_set_element_private(pad, ctx);
+    gst_pad_set_chain_function(pad, recv_chain);
+    gst_pad_set_event_function(pad, recv_event);
+    gst_pad_set_active(pad, TRUE);
+    return pad;
+}
+
+static GstPad *make_push_pad(void)
+{
+    GstPad *pad = gst_pad_new("src", GST_PAD_SRC);
+    gst_pad_set_active(pad, TRUE);
+    return pad;
+}
+
+static GstCaps *nv12_caps(gint w, gint h)
+{
+    return gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12", "width", G_TYPE_INT,
+                               w, "height", G_TYPE_INT, h, "framerate", GST_TYPE_FRACTION, 30, 1,
+                               NULL);
+}
+
+static gboolean push_preamble(GstPad *src, GstCaps *caps)
+{
+    GstSegment seg;
+    gst_segment_init(&seg, GST_FORMAT_TIME);
+    if (!gst_pad_push_event(src, gst_event_new_stream_start("mux-hip")))
+        return FALSE;
+    if (!gst_pad_push_event(src, gst_event_new_caps(gst_caps_ref(caps))))
+        return FALSE;
+    if (!gst_pad_push_event(src, gst_event_new_segment(&seg)))
+        return FALSE;
+    return TRUE;
+}
+
+static GstBuffer *wait_buf(GAsyncQueue *q, guint timeout_ms)
+{
+    return g_async_queue_timeout_pop(q, (guint64)timeout_ms * 1000);
+}
+
+static void teardown(GstPad *push, GstPad *recv, GstElement *elem, GstPad *sink, GstPad *msrc,
+                     GstCaps *caps, GAsyncQueue *q)
+{
+    if (elem)
+        gst_element_set_state(elem, GST_STATE_NULL);
+    if (push) {
+        gst_pad_set_active(push, FALSE);
+        gst_object_unref(push);
+    }
+    if (recv) {
+        gst_pad_set_active(recv, FALSE);
+        gst_object_unref(recv);
+    }
+    if (sink)
+        gst_object_unref(sink);
+    if (msrc)
+        gst_object_unref(msrc);
+    if (caps)
+        gst_caps_unref(caps);
+    if (q)
+        g_async_queue_unref(q);
+    if (elem)
+        gst_object_unref(elem);
+}
+
+static void test_device_inputs_d2d_no_h2d(void)
+{
+    printf("test device-backed HIP compose\n");
+    GstElement *mux = gst_element_factory_make("nvstreammux", NULL);
+    CHECK(mux != NULL, "factory nvstreammux");
+    if (!mux)
+        return;
+    g_object_set(mux, "batch-size", 1, "width", 64, "height", 64, "batched-push-timeout", 33000,
+                 NULL);
+    GstPad *sink = gst_element_request_pad_simple(mux, "sink_0");
+    GstPad *msrc = gst_element_get_static_pad(mux, "src");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *push = make_push_pad();
+    GstPad *recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link sink_0");
+    CHECK(gst_pad_link(msrc, recv) == GST_PAD_LINK_OK, "link src");
+    CHECK(gst_element_set_state(mux, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    GstCaps *caps = nv12_caps(64, 64);
+    CHECK(push_preamble(push, caps), "preamble");
+
+    GstBuffer *in0 = make_device_nv12_buf(64, 64, 99);
+    GstBuffer *in1 = make_device_nv12_buf(64, 64, 77);
+    CHECK(in0 != NULL && in1 != NULL, "device-backed NV12 inputs");
+    if (!in0 || !in1) {
+        if (in0)
+            gst_buffer_unref(in0);
+        if (in1)
+            gst_buffer_unref(in1);
+        teardown(push, recv, mux, sink, msrc, caps, ctx.q);
+        return;
+    }
+
+    guint64 h0 = gst_nv_mux_hip_h2d_count();
+    guint64 d0 = gst_nv_mux_hip_d2h_count();
+    CHECK(gst_pad_push(push, in0) == GST_FLOW_OK, "push device frame 0");
+    GstBuffer *out0 = wait_buf(ctx.q, 2000);
+    CHECK(out0 != NULL, "batch 0");
+    CHECK(gst_pad_push(push, in1) == GST_FLOW_OK, "push device frame 1");
+    GstBuffer *out1 = wait_buf(ctx.q, 2000);
+    CHECK(out1 != NULL, "batch 1");
+    guint64 h1 = gst_nv_mux_hip_h2d_count();
+    guint64 d1 = gst_nv_mux_hip_d2h_count();
+    CHECK(h1 == h0, "device inputs: H2D of those frames is 0 after setup");
+    CHECK(d1 == d0, "device compose does not D2H the batch");
+
+    GstBuffer *outs[2] = {out0, out1};
+    guint8 expect[2] = {99, 77};
+    for (int i = 0; i < 2; i++) {
+        if (!outs[i])
+            continue;
+        NvBufSurface *s = gst_nv_buffer_peek_surface(outs[i]);
+        CHECK(s != NULL, "batched output carries NvBufSurface");
+        if (s) {
+            CHECK(s->memType == NVBUF_MEM_CUDA_DEVICE, "batched CUDA_DEVICE output");
+            CHECK(NvBufSurfaceMapCudaBuffer(s, 0) == 0, "HIP acquire dest succeeds");
+            CHECK(s->surfaceList[0].mappedAddr.cudaPtr != NULL, "cudaPtr after acquire");
+            NvBufSurfaceUnMapCudaBuffer(s, 0);
+            guint8 y = 0;
+            CHECK(read_dev_y(s, 0, &y), "read composed Y");
+            CHECK(y == expect[i], "slot 0 matches device fill (not dummy host zeros)");
+        }
+        gst_buffer_unref(outs[i]);
+    }
+
+    teardown(push, recv, mux, sink, msrc, caps, ctx.q);
+}
+
+int main(int argc, char **argv)
+{
+    gst_init(&argc, &argv);
+    if (hip_n() <= 0) {
+        printf("SKIP no HIP device\n");
+        return 0;
+    }
+    NvBufSurface *probe = make_dev_nv12(16, 16);
+    if (!probe) {
+        printf("SKIP without HIP / without CUDA_DEVICE Create\n");
+        return 0;
+    }
+    NvBufSurfaceDestroy(probe);
+    if (!gst_nv_mux_hip_available()) {
+        printf("SKIP mux HIP compose unavailable\n");
+        return 0;
+    }
+    CHECK(gst_nvmultistream_register(NULL), "register nvstreammux");
+    test_device_inputs_d2d_no_h2d();
+    if (g_fail) {
+        fprintf(stderr, "%d checks failed\n", g_fail);
+        return 1;
+    }
+    printf("nvstreammux_gpu: all checks passed\n");
+    return 0;
+}

@@ -24,23 +24,29 @@ CUDA line-by-line port.
   buffers have arrived **or** `batched-push-timeout` microseconds after the
   first buffer of the current batch. `batch-size=0` does not form batches.
 - Output `video/x-raw` (and `video/x-raw(memory:NVMM)`) NV12 / RGBA / I420.
-  Host blit/scale into `NvBufSurface` (`NVBUF_MEM_SYSTEM`). CUDA compose
-  kernel is **not** ported. SYSTEM batches wrap **pixel memory** plus
-  `GstVideoMeta` so `GstVideoFilter` (nvdsosd) and VA encode can map the
-  buffer; the `NvBufSurface` pointer is kept as GstMeta for demux. The
-  worker loop starts at READY→PAUSED so preroll can drain before EOS.
+  Batch surface is `NVBUF_MEM_CUDA_DEVICE` (SYSTEM fallback). When HIP is
+  present, compose is D2D into the dest slot (`mux_hip.cu`); host-mapped
+  inputs H2D. Dest is not `NvBufSurfaceMap`'d for a host memcpy. Host
+  `gst_nv_mux_blit_frame` remains the fallback. Device-backed batches wrap
+  qdata `"nvbufsurface"` without D2H; host-input batches still copy slot 0
+  for GstVideoFilter. The worker loop starts at READY→PAUSED so preroll can
+  drain before EOS.
 - `NvDsBatchMeta` via libnvds_meta + libnvdsgst_meta: `frame-num` (per-pad
   counter from 0), `source-id` / `pad_index` from `sink_%u`.
 - `nvstreamdemux` splits a batch by `pad_index` onto `src_%u`, copying one
   surface + frame meta per output.
 
+## Config file
+
+- `config-file-path` is parsed via the forked `MuxConfigParser` (YAML `.yml`/
+  `.yaml` or INI) behind `mux_config.cpp`. Applied keys: `batch-size` (fills
+  or overrides the GObject), plus stored `max-same-source-frames`,
+  `adaptive-batching`, `algorithm-type`, per-source `source-config-*`.
+
 ## Deferred
 
-- CUDA / HIP batch-compose kernel (`USE_CUDA_BATCH`, NvBufSurfTransform
-  composite). This is the largest remaining parity gap vs T4 goldens.
-- Round-robin + `max-same-source-frames` + `adaptive-batching` /
-  `algorithm-type` from `src/utils/nvstreammux` (config-file driven).
-- `MuxConfigParser` / `config-file-path` contents (property is stored only).
+- Round-robin scheduling using `max-same-source-frames` / `adaptive-batching`
+  / `algorithm-type` (values are parsed; FIFO batching is still v1).
 - Audio mux/demux (`gstnvstreammux_audio`, `NvBufAudio`).
 - `sync-inputs` NTP / peer-latency pacing (`gstnvtimesynch`, `gstnvstreammux_ntp`).
 - `live-source` GObject property (classic-era; not in nvmultistream2 specs).

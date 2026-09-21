@@ -1,0 +1,13 @@
+# MuxConfigParser YAML (MUX-CONTRACT.md). [property] group + source-config-N.
+property:
+  batch-size: 2
+  max-same-source-frames: 1
+  adaptive-batching: 1
+  algorithm-type: 1
+source-config-0:
+  max-fps-n: 30
+  max-fps-d: 1
+  min-fps-n: 15
+  min-fps-d: 1
+  priority: 3
+  max-num-frames-per-batch: 1

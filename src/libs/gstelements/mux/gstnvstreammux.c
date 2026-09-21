@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvstreammux — contract-faithful v1 (CPU). Property names/defaults copied from
+ * nvstreammux — contract-faithful v1. Property names/defaults copied from
  * gst-nvmultistream2/gstnvstreammux.cpp g_param_spec_* installs. Batching:
  * emit when batch-size buffers have arrived OR batched-push-timeout µs after
- * the first buffer of a batch. CUDA compose kernel is deferred (host blit).
+ * the first buffer of a batch. HIP compose into CUDA_DEVICE; host blit fallback.
+ * config-file-path is parsed (MuxConfigParser) and applies at least batch-size.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -13,6 +14,8 @@
 #include "gstnvstreammux.h"
 #include "gstnvstreamdemux.h"
 #include "mux_blit.h"
+#include "mux_config.h"
+#include "mux_hip.h"
 
 #include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
@@ -94,10 +97,28 @@ struct _GstNvStreamMux {
     gboolean no_pipeline_eos;
     guint width;
     guint height;
+    guint max_same_source_frames;
+    gboolean adaptive_batching;
+    guint algorithm_type;
     GstVideoInfo out_info;
     gint64 first_us;
     GstFlowReturn last_flow;
 };
+
+static gboolean apply_config_file(GstNvStreamMux *mux)
+{
+    GstNvMuxParsedConfig p;
+    if (!mux->config_file_path || !mux->config_file_path[0])
+        return FALSE;
+    memset(&p, 0, sizeof(p));
+    if (!gst_nv_mux_config_parse(mux->config_file_path, mux->batch_size, &p))
+        return FALSE;
+    mux->batch_size = p.batch_size;
+    mux->max_same_source_frames = p.max_same_source_frames;
+    mux->adaptive_batching = p.adaptive_batching;
+    mux->algorithm_type = p.algorithm_type;
+    return TRUE;
+}
 
 G_DEFINE_TYPE(GstNvStreamMux, gst_nvstreammux, GST_TYPE_ELEMENT);
 
@@ -202,13 +223,24 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items)
     guint bi = 0;
     GstClockTime pts = GST_CLOCK_TIME_NONE;
     GstClockTime dur = GST_CLOCK_TIME_NONE;
+    gboolean hip = gst_nv_mux_hip_available() && surf->memType == NVBUF_MEM_CUDA_DEVICE;
+    gboolean all_dev = TRUE;
+    gboolean all_hip = TRUE;
     for (GList *l = items; l; l = l->next, bi++) {
         GstNvMuxItem *it = l->data;
-        GstVideoFrame vf;
         GstVideoInfo *vi = it->mpad->have_info ? &it->mpad->info : &mux->out_info;
-        if (gst_video_frame_map(&vf, vi, it->buf, GST_MAP_READ)) {
-            gst_nv_mux_blit_frame(&vf, surf, bi);
-            gst_video_frame_unmap(&vf);
+        gboolean composed = FALSE;
+        if (!gst_nv_mux_buffer_device_surface(it->buf))
+            all_dev = FALSE;
+        if (hip)
+            composed = gst_nv_mux_hip_compose_frame(it->buf, vi, surf, bi);
+        if (!composed) {
+            GstVideoFrame vf;
+            all_hip = FALSE;
+            if (gst_video_frame_map(&vf, vi, it->buf, GST_MAP_READ)) {
+                gst_nv_mux_blit_frame(&vf, surf, bi);
+                gst_video_frame_unmap(&vf);
+            }
         }
         NvDsFrameMeta *fm = nvds_acquire_frame_meta_from_pool(batch);
         fm->pad_index = it->mpad->index;
@@ -229,10 +261,15 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items)
         if (GST_BUFFER_DURATION_IS_VALID(it->buf) && !GST_CLOCK_TIME_IS_VALID(dur))
             dur = GST_BUFFER_DURATION(it->buf);
     }
-    if (surf->memType == NVBUF_MEM_CUDA_DEVICE)
-        NvBufSurfaceSyncForDevice(surf, -1, -1);
+    gboolean copy_host = !(hip && all_hip && all_dev);
+    if (surf->memType == NVBUF_MEM_CUDA_DEVICE) {
+        if (copy_host)
+            NvBufSurfaceSyncForCpu(surf, -1, -1);
+        else
+            NvBufSurfaceSyncForDevice(surf, -1, -1);
+    }
 
-    GstBuffer *out = gst_nv_wrap_surface_as_video(surf, fmt);
+    GstBuffer *out = gst_nv_wrap_surface_as_video_copy(surf, fmt, copy_host);
     if (!out) {
         NvBufSurfaceDestroy(surf);
         nvds_destroy_batch_meta(batch);
@@ -539,6 +576,7 @@ static void gst_nvstreammux_set_property(GObject *obj, guint prop_id, const GVal
         case PROP_CONFIG_FILE_PATH:
             g_free(mux->config_file_path);
             mux->config_file_path = g_value_dup_string(value);
+            (void)apply_config_file(mux);
             break;
         case PROP_ATTACH_SYS_TIME_STAMP:
             mux->attach_sys_ts = g_value_get_boolean(value);

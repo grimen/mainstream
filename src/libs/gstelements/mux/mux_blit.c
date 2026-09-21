@@ -279,6 +279,12 @@ static void add_surface_meta(GstBuffer *buf, NvBufSurface *surf)
 
 GstBuffer *gst_nv_wrap_surface_as_video(NvBufSurface *surf, GstVideoFormat fmt)
 {
+    return gst_nv_wrap_surface_as_video_copy(surf, fmt, TRUE);
+}
+
+GstBuffer *gst_nv_wrap_surface_as_video_copy(NvBufSurface *surf, GstVideoFormat fmt,
+                                             gboolean copy_host)
+{
     if (!surf)
         return NULL;
     NvBufSurfaceParams *sp =
@@ -303,6 +309,12 @@ GstBuffer *gst_nv_wrap_surface_as_video(NvBufSurface *surf, GstVideoFormat fmt)
     if (!out) {
         NvBufSurfaceDestroy(surf);
         return NULL;
+    }
+    if (!copy_host) {
+        gst_buffer_add_video_meta(out, GST_VIDEO_FRAME_FLAG_NONE, fmt, sp->width, sp->height);
+        add_surface_meta(out, surf);
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(out), nvbuf_quark(), surf, nvbuf_gst_free);
+        return out;
     }
     if (NvBufSurfaceMap(surf, 0, -1, NVBUF_MAP_READ) != 0) {
         gst_buffer_unref(out);
