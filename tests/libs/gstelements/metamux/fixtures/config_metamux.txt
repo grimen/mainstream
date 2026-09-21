@@ -1,0 +1,14 @@
+# Contract fixture from GREEN gst-nvdsmetamux/config_metamux.txt keys
+# (property / group-N / src-ids-model-M). unknown-key must be accepted no-op.
+
+[property]
+enable=1
+active-pad=sink_0
+pts-tolerance=120000
+unknown-key=ignored
+
+[user-configs]
+
+[group-0]
+src-ids-model-1=0;1;2
+src-ids-model-2=0

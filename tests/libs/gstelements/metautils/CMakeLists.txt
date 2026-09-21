@@ -1,0 +1,7 @@
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0)
+add_executable(test_nvdsmetautils test_nvdsmetautils.c)
+target_link_libraries(test_nvdsmetautils PRIVATE gstelements_metautils PkgConfig::GST)
+target_compile_options(test_nvdsmetautils PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsmetautils COMMAND test_nvdsmetautils)
+set_tests_properties(nvdsmetautils PROPERTIES TIMEOUT 30)
