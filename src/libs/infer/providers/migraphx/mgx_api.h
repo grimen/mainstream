@@ -22,8 +22,9 @@ typedef struct MgxApi {
     /* Parse ONNX into a program (not a module). 0 = ok. */
     int (*parse_onnx)(const char *path, int batch, const int64_t *shape, int32_t n_dim,
                       void **out_prog);
-    /* Compile in place. fp16 ⇒ quantize_fp16 first. offload_copy for host tensors. */
-    int (*compile)(void *prog, int fp16, int offload_copy);
+    /* Compile in place. FP16 ⇒ quantize_fp16; INT8 ⇒ quantize_int8.
+     * offload_copy for host tensors. Do not silently compile FP32 as INT8. */
+    int (*compile)(void *prog, ProviderPrecision precision, int offload_copy);
     int (*save)(void *prog, const char *path);
     int (*load)(const char *path, void **out_prog);
     void (*destroy)(void *prog);

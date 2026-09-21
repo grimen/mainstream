@@ -1070,14 +1070,12 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
 
     if (model) {
         ProviderConfig pc;
-        memset(&pc, 0, sizeof pc);
-        pc.model_path = e->cfg.onnx_file;
+        nvinfer_cfg_to_provider(&e->cfg, &pc);
         pc.cache_dir = getenv("MAINSTREAM_MXR_CACHE");
-        pc.precision = e->cfg.network_mode == 2   ? NV_PROV_FP16
-                       : e->cfg.network_mode == 1 ? NV_PROV_INT8
-                                                  : NV_PROV_FP32;
-        pc.batch_mode = 0;
-        pc.gpu_id = (int)e->cfg.gpu_id;
+        if (e->cfg.int8_calib_file[0])
+            GST_WARNING("nvinfer: int8-calib-file=%s unused (manual MIGraphX INT8, "
+                        "not a TRT calibrator)",
+                        e->cfg.int8_calib_file);
         if (provider_create(&pc, NV_PROV_MIGRAPHX, &e->ctx) == NV_PROV_OK && e->ctx) {
             if (provider_program_get(e->ctx, e->shape, e->shape_len, B, &e->prog) == NV_PROV_OK) {
                 g_strlcpy(e->backend, "migraphx", sizeof e->backend);

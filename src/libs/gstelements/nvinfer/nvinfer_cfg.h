@@ -3,6 +3,8 @@
 #ifndef NVINFER_CFG_H
 #define NVINFER_CFG_H
 
+#include "provider.h"
+
 #include <glib.h>
 
 G_BEGIN_DECLS
@@ -52,6 +54,8 @@ typedef struct NvInferCfg {
     gchar custom_lib_path[NVINFER_CFG_PATH_MAX];
     gchar parse_bbox_func_name[NVINFER_CFG_FUNC_MAX];
     gchar parse_bbox_instance_mask_func_name[NVINFER_CFG_FUNC_MAX];
+    /* TRT calibrator path. Parsed, unused in v1 (manual MIGraphX quantize). */
+    gchar int8_calib_file[NVINFER_CFG_PATH_MAX];
     gfloat precluster;
     gfloat nms_iou;
     gint topk;
@@ -65,6 +69,10 @@ void nvinfer_cfg_clear(NvInferCfg *cfg);
  * Only keys from nvinfer-config-keys.txt are accepted; none are invented. */
 gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err);
 void nvinfer_cfg_parse_class_ids(NvInferCfg *cfg, const gchar *val);
+/* DS network-mode 0/1/2 → NV_PROV_FP32/INT8/FP16. Not a no-op store. */
+ProviderPrecision nvinfer_cfg_provider_precision(const NvInferCfg *cfg);
+/* model_path aliases cfg->onnx_file. cache_dir / fallback left unset. */
+void nvinfer_cfg_to_provider(const NvInferCfg *cfg, ProviderConfig *pc);
 /* Secondary ROI gates: operate-on-gie-id / operate-on-class-ids / min-max size. */
 gboolean nvinfer_cfg_select_object(const NvInferCfg *cfg, gint unique_component_id, gint class_id,
                                    gfloat width, gfloat height);

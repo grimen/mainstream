@@ -31,7 +31,10 @@
 static int g_parse_calls, g_compile_calls, g_load_calls, g_save_calls, g_run_calls;
 static int g_parse_fail, g_compile_fail, g_save_fail;
 static int g_compile_fail_unless_fp16;
+static int g_compile_fail_int8;
 static int g_compile_saw_fp16;
+static int g_compile_saw_int8;
+static ProviderPrecision g_last_precision = NV_PROV_FP32;
 static int g_last_offload_copy = -1;
 static char g_last_save_path[256];
 static char g_err[256];
@@ -66,15 +69,22 @@ static int t_parse(const char *p, int batch, const int64_t *shape, int32_t n_dim
     *m = malloc(8);
     return *m ? 0 : -1;
 }
-static int t_compile(void *m, int fp16, int oc)
+static int t_compile(void *m, ProviderPrecision precision, int oc)
 {
     (void)m;
     g_last_offload_copy = oc;
+    g_last_precision = precision;
     g_compile_calls++;
-    if (fp16)
+    if (precision == NV_PROV_FP16)
         g_compile_saw_fp16++;
-    if (g_compile_fail || (g_compile_fail_unless_fp16 && !fp16)) {
-        snprintf(g_err, sizeof g_err, "unsupported: NonexistentOp");
+    if (precision == NV_PROV_INT8)
+        g_compile_saw_int8++;
+    if (g_compile_fail || (g_compile_fail_unless_fp16 && precision != NV_PROV_FP16) ||
+        (g_compile_fail_int8 && precision == NV_PROV_INT8)) {
+        if (precision == NV_PROV_INT8)
+            snprintf(g_err, sizeof g_err, "quantize_int8 failed");
+        else
+            snprintf(g_err, sizeof g_err, "unsupported: NonexistentOp");
         return -1;
     }
     return 0;
@@ -196,6 +206,8 @@ static void test_dlsym_names(void)
     CHECK(table_has(syms, n, "migraphx_program_destroy"), "program_destroy name");
     CHECK(table_has(syms, n, "migraphx_program_run"), "program_run name");
     CHECK(table_has(syms, n, "migraphx_quantize_fp16"), "quantize_fp16 name");
+    CHECK(table_has(syms, n, "migraphx_quantize_int8"), "quantize_int8 name");
+    CHECK(table_has(syms, n, "migraphx_quantize_int8_options_create"), "int8 options create");
     CHECK(!table_has(syms, n, "migraphx_module_parse_onnx"), "no module_parse_onnx");
     CHECK(!table_has(syms, n, "migraphx_compile"), "no bare migraphx_compile");
     CHECK(!table_has(syms, n, "migraphx_module_save"), "no module_save");
@@ -425,8 +437,36 @@ static void test_errors(const char *model, const char *cache)
     ProviderConfig i8 = cfg;
     i8.precision = NV_PROV_INT8;
     ProviderCtx *c8 = NULL;
-    CHECK(provider_create(&i8, NV_PROV_MIGRAPHX, &c8) == NV_PROV_ERR_UNSUPPORTED,
-          "INT8 unsupported");
+    g_compile_saw_int8 = 0;
+    CHECK(provider_create(&i8, NV_PROV_MIGRAPHX, &c8) == NV_PROV_OK, "INT8 create");
+    CHECK(provider_program_get(c8, shape, 3, 1, &p) == NV_PROV_OK && p, "INT8 get");
+    CHECK(g_compile_saw_int8 >= 1, "INT8 compile requested");
+    CHECK(g_last_precision == NV_PROV_INT8, "compile precision INT8");
+    CHECK(strstr(g_last_save_path, "int8") != NULL, "INT8 cache key has int8");
+    CHECK(provider_destroy(c8) == NV_PROV_OK, "INT8 destroy");
+
+    g_compile_fail_int8 = 1;
+    g_compile_saw_int8 = 0;
+    ProviderCtx *c8f = NULL;
+    CHECK(provider_create(&i8, NV_PROV_MIGRAPHX, &c8f) == NV_PROV_OK, "INT8 fail create");
+    CHECK(provider_program_get(c8f, shape, 3, 5, &p) == NV_PROV_ERR_COMPILE,
+          "INT8 compile fail without fallback");
+    CHECK(strstr(provider_error_string(c8f), "int8") != NULL, "INT8 fail names int8");
+    CHECK(provider_destroy(c8f) == NV_PROV_OK, "INT8 fail destroy");
+
+    i8.enable_fp16_fallback = 1;
+    g_compile_saw_fp16 = 0;
+    g_compile_saw_int8 = 0;
+    ProviderCtx *c8b = NULL;
+    CHECK(provider_create(&i8, NV_PROV_MIGRAPHX, &c8b) == NV_PROV_OK, "INT8 fallback create");
+    CHECK(provider_program_get(c8b, shape, 3, 6, &p) == NV_PROV_OK, "INT8 fallback get");
+    CHECK(g_compile_saw_int8 >= 1, "fallback tried INT8 first");
+    CHECK(g_compile_saw_fp16 >= 1, "fallback compiled fp16");
+    CHECK(strstr(g_last_save_path, "int8") == NULL, "fallback must not claim INT8 cache key");
+    CHECK(strstr(g_last_save_path, "fp16") != NULL, "fallback cache key is fp16");
+    CHECK(provider_destroy(c8b) == NV_PROV_OK, "INT8 fallback destroy");
+    g_compile_fail_int8 = 0;
+    i8.enable_fp16_fallback = 0;
 
     ProviderConfig bad = cfg;
     bad.reserved[0] = 1;

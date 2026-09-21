@@ -424,6 +424,8 @@ static void apply_key(NvInferCfg *cfg, const char *dir, const char *key, const c
     else if (strcmp(key, "parse-bbox-instance-mask-func-name") == 0)
         g_strlcpy(cfg->parse_bbox_instance_mask_func_name, val,
                   sizeof cfg->parse_bbox_instance_mask_func_name);
+    else if (strcmp(key, "int8-calib-file") == 0)
+        resolve_path(cfg->int8_calib_file, sizeof cfg->int8_calib_file, dir, val);
     /* Remaining known keys: accepted no-op (TRT/DLA/uff/tlt, …). */
 }
 
@@ -477,5 +479,32 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
             g_strlcpy(cfg->onnx_file, e, sizeof cfg->onnx_file);
     }
     load_labels(cfg);
+    if (cfg->int8_calib_file[0])
+        g_warning("nvinfer: int8-calib-file is unused (v1 is manual MIGraphX quantize, "
+                  "not a TRT calibrator)");
     return TRUE;
+}
+
+ProviderPrecision nvinfer_cfg_provider_precision(const NvInferCfg *cfg)
+{
+    if (!cfg)
+        return NV_PROV_FP32;
+    if (cfg->network_mode == 1)
+        return NV_PROV_INT8;
+    if (cfg->network_mode == 2)
+        return NV_PROV_FP16;
+    return NV_PROV_FP32;
+}
+
+void nvinfer_cfg_to_provider(const NvInferCfg *cfg, ProviderConfig *pc)
+{
+    if (!pc)
+        return;
+    memset(pc, 0, sizeof *pc);
+    if (!cfg)
+        return;
+    pc->model_path = cfg->onnx_file[0] ? cfg->onnx_file : NULL;
+    pc->precision = nvinfer_cfg_provider_precision(cfg);
+    pc->batch_mode = 0;
+    pc->gpu_id = (int)cfg->gpu_id;
 }

@@ -8,6 +8,11 @@
  * (migraphx_parse_onnx, migraphx_program_compile, migraphx_save/load,
  * migraphx_program_run, …). Tests inject a mock MgxApi via mgx_set_api().
  *
+ * INT8: compile calls migraphx_quantize_int8 (dlsym, optional). Missing
+ * symbol or quantize failure is NV_PROV_ERR_COMPILE unless
+ * enable_fp16_fallback (then persist under the fp16 cache key — never
+ * claim INT8). nvinfer does not set that fallback.
+ *
  * .mxr cache: keyed by (content-hash, input-shape, batch, precision,
  * offload_copy). Host tensors compile with offload_copy=1; device tensors
  * compile a distinct offload_copy=0 program so the two cannot clobber.
@@ -40,6 +45,11 @@ typedef struct MgxRaw {
     int (*onnx_options_set_input_parameter_shape)(void *, const char *, size_t *, size_t);
     int (*parse_onnx)(void **, const char *, void *);
     int (*quantize_fp16)(void *);
+    int (*quantize_int8)(void *, void *, void *);
+    int (*quantize_int8_options_create)(void **);
+    int (*quantize_int8_options_destroy)(void *);
+    int (*quantize_int8_options_add_op_name)(void *, const char *);
+    int (*quantize_int8_options_add_calibration_data)(void *, void *);
     int (*compile_options_create)(void **);
     int (*compile_options_destroy)(void *);
     int (*compile_options_set_offload_copy)(void *, bool);
@@ -121,6 +131,12 @@ static const struct {
     SYM(onnx_options_set_input_parameter_shape, "migraphx_onnx_options_set_input_parameter_shape"),
     SYM(parse_onnx, "migraphx_parse_onnx"),
     SYM(quantize_fp16, "migraphx_quantize_fp16"),
+    SYM(quantize_int8, "migraphx_quantize_int8"),
+    SYM(quantize_int8_options_create, "migraphx_quantize_int8_options_create"),
+    SYM(quantize_int8_options_destroy, "migraphx_quantize_int8_options_destroy"),
+    SYM(quantize_int8_options_add_op_name, "migraphx_quantize_int8_options_add_op_name"),
+    SYM(quantize_int8_options_add_calibration_data,
+        "migraphx_quantize_int8_options_add_calibration_data"),
     SYM(compile_options_create, "migraphx_compile_options_create"),
     SYM(compile_options_destroy, "migraphx_compile_options_destroy"),
     SYM(compile_options_set_offload_copy, "migraphx_compile_options_set_offload_copy"),
@@ -208,7 +224,8 @@ static int bind_raw(void)
             /* ROCm 7.2.4 libmigraphx_c has no compile_mode setter; develop
              * migraphx.h does. Optional: real_compile already NULL-checks. */
             if (strcmp(k_symtab[i].name, "migraphx_compile_options_set_compile_mode") == 0 ||
-                strcmp(k_symtab[i].name, "migraphx_onnx_options_set_input_parameter_shape") == 0)
+                strcmp(k_symtab[i].name, "migraphx_onnx_options_set_input_parameter_shape") == 0 ||
+                strstr(k_symtab[i].name, "quantize_int8") != NULL)
                 continue;
             snprintf(g_raw_err, sizeof g_raw_err, "missing %s", k_symtab[i].name);
             memset(&g_raw, 0, sizeof g_raw);
@@ -252,11 +269,40 @@ static int real_parse_onnx(const char *path, int batch, const int64_t *shape, in
     return 0;
 }
 
-static int real_compile(void *prog, int fp16, int offload_copy)
+static int real_quantize_int8(void *prog, void *tgt)
+{
+    void *i8opts = NULL;
+    int st;
+    if (!g_raw.quantize_int8 || !g_raw.quantize_int8_options_create) {
+        set_raw_err("quantize_int8 not available");
+        return -1;
+    }
+    if (g_raw.quantize_int8_options_create(&i8opts) != 0 || !i8opts) {
+        set_raw_err("quantize_int8_options_create failed");
+        return -1;
+    }
+    /* v1 manual quant: no TRT calibrator. Empty calibration uses default
+     * scale 64. Naming conv/dot is the C-API default when op_names is empty;
+     * set them so INT8 is an explicit request. */
+    if (g_raw.quantize_int8_options_add_op_name) {
+        (void)g_raw.quantize_int8_options_add_op_name(i8opts, "convolution");
+        (void)g_raw.quantize_int8_options_add_op_name(i8opts, "dot");
+    }
+    st = g_raw.quantize_int8(prog, tgt, i8opts);
+    if (g_raw.quantize_int8_options_destroy)
+        g_raw.quantize_int8_options_destroy(i8opts);
+    if (st != 0) {
+        set_raw_err("quantize_int8 failed");
+        return -1;
+    }
+    return 0;
+}
+
+static int real_compile(void *prog, ProviderPrecision precision, int offload_copy)
 {
     if (!g_raw.program_compile || !prog)
         return -1;
-    if (fp16) {
+    if (precision == NV_PROV_FP16) {
         if (!g_raw.quantize_fp16 || g_raw.quantize_fp16(prog) != 0) {
             set_raw_err("quantize_fp16 failed");
             return -1;
@@ -271,21 +317,39 @@ static int real_compile(void *prog, int fp16, int offload_copy)
     if (g_raw.compile_options_set_compile_mode)
         g_raw.compile_options_set_compile_mode(copts, (int8_t)50); /* balanced */
     int st = g_raw.target_create(&tgt, "gpu");
-    if (st == 0)
-        st = g_raw.program_compile(prog, tgt, copts);
     if (st != 0) {
         if (tgt)
             g_raw.target_destroy(tgt);
         tgt = NULL;
         st = g_raw.target_create(&tgt, "ref");
-        if (st == 0)
+    }
+    if (st != 0 || !tgt) {
+        set_raw_err("target_create failed");
+        g_raw.compile_options_destroy(copts);
+        if (tgt)
+            g_raw.target_destroy(tgt);
+        return -1;
+    }
+    if (precision == NV_PROV_INT8 && real_quantize_int8(prog, tgt) != 0) {
+        g_raw.compile_options_destroy(copts);
+        g_raw.target_destroy(tgt);
+        return -1;
+    }
+    st = g_raw.program_compile(prog, tgt, copts);
+    if (st != 0) {
+        g_raw.target_destroy(tgt);
+        tgt = NULL;
+        st = g_raw.target_create(&tgt, "ref");
+        if (st == 0 && tgt) {
+            /* INT8 already applied on the gpu target if requested. */
             st = g_raw.program_compile(prog, tgt, copts);
+        }
     }
     g_raw.compile_options_destroy(copts);
     if (tgt)
         g_raw.target_destroy(tgt);
     if (st != 0) {
-        set_raw_err("compile failed");
+        set_raw_err(precision == NV_PROV_INT8 ? "INT8 compile failed" : "compile failed");
         return -1;
     }
     return 0;
@@ -671,8 +735,7 @@ static int elem_bytes(ProviderPrecision p)
 {
     if (p == NV_PROV_FP16)
         return 2;
-    if (p == NV_PROV_INT8)
-        return 1;
+    /* MGX quantize_int8 converts conv/dot; program I/O stays float. */
     return 4;
 }
 
@@ -726,8 +789,6 @@ ProviderStatus provider_create(const ProviderConfig *cfg, ProviderKind kind, Pro
     if (!cfg || !out || !cfg->model_path)
         return NV_PROV_ERR_BAD_ARG;
     if (kind != NV_PROV_MIGRAPHX)
-        return NV_PROV_ERR_UNSUPPORTED;
-    if (cfg->precision == NV_PROV_INT8)
         return NV_PROV_ERR_UNSUPPORTED;
     for (int i = 0; i < 8; i++)
         if (cfg->reserved[i])
@@ -813,18 +874,32 @@ static ProviderStatus program_get_oc(ProviderCtx *c, const int64_t *shape, int32
         set_err_api(c, "onnx parse failed (unsupported op?)");
         return NV_PROV_ERR_MODEL;
     }
-    int fp16 = c->cfg.precision == NV_PROV_FP16;
-    if (!g_api->compile || g_api->compile(prog, fp16, oc) != 0) {
-        if (c->cfg.enable_fp16_fallback && !fp16 && g_api->compile &&
-            g_api->compile(prog, 1, oc) == 0) {
-            fp16 = 1;
-        }
-        else {
+    ProviderPrecision want = c->cfg.precision;
+    if (!g_api->compile || g_api->compile(prog, want, oc) != 0) {
+        int can_fb = c->cfg.enable_fp16_fallback && want != NV_PROV_FP16;
+        if (!can_fb) {
             set_err_api(c, "compile failed");
             if (g_api->destroy)
                 g_api->destroy(prog);
             return NV_PROV_ERR_COMPILE;
         }
+        if (g_api->destroy)
+            g_api->destroy(prog);
+        prog = NULL;
+        if (!g_api->parse_onnx ||
+            g_api->parse_onnx(c->cfg.model_path, eff_batch, shape, shape_len, &prog) != 0 ||
+            !prog) {
+            set_err_api(c, "onnx parse failed after compile fallback");
+            return NV_PROV_ERR_COMPILE;
+        }
+        if (!g_api->compile || g_api->compile(prog, NV_PROV_FP16, oc) != 0) {
+            set_err_api(c, "compile failed");
+            if (g_api->destroy)
+                g_api->destroy(prog);
+            return NV_PROV_ERR_COMPILE;
+        }
+        want = NV_PROV_FP16;
+        mk_key(key, sizeof key, digest, shape, shape_len, eff_batch, want, oc);
     }
     if (c->cfg.cache_dir) {
         char path[512];
@@ -873,8 +948,7 @@ ProviderStatus provider_probe(ProviderCtx *c, const char *model_path)
         set_err_api(c, "probe: parse failed");
         return NV_PROV_ERR_MODEL;
     }
-    int fp16 = c->cfg.precision == NV_PROV_FP16;
-    if (!g_api->compile || g_api->compile(prog, fp16, 1) != 0) {
+    if (!g_api->compile || g_api->compile(prog, c->cfg.precision, 1) != 0) {
         set_err_api(c, "probe: unsupported op");
         if (g_api->destroy)
             g_api->destroy(prog);
