@@ -22,8 +22,10 @@ from pathlib import Path
 STATUS_ALIASES = {
     "Done": ("Done", "Complete", "Completed", "Closed"),
     "In progress": ("In progress", "In Progress", "Doing", "Started"),
+    "In review": ("In review", "In Review", "Review"),
     "Ready": ("Ready", "Todo", "To do", "To Do", "Open"),
     "Backlog": ("Backlog", "Icebox", "Later", "Parked"),
+    "Halted": ("Halted", "Blocked", "On Hold"),
 }
 PRIORITY_ALIASES = {
     "P0": ("P0", "Urgent", "Critical"),
@@ -301,12 +303,21 @@ def main() -> int:
     ap.add_argument("--project", help="owner/N or GitHub project URL")
     ap.add_argument("--all", action="store_true", help="include every issue, not just labeled")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--issue", type=int, help="update only this issue number")
+    ap.add_argument(
+        "--status",
+        help="force Status: Done, In progress, In review, Ready, Backlog, Halted",
+    )
     ap.add_argument(
         "--in-flight",
         default="",
         help="comma issue numbers currently being worked (In progress)",
     )
     args = ap.parse_args()
+    if args.status:
+        allowed = set(STATUS_ALIASES)
+        if args.status not in allowed:
+            raise SystemExit(f"--status must be one of {sorted(allowed)}")
 
     ensure_project_scope()
     repo = args.repo or discover_repo()
@@ -385,6 +396,28 @@ def main() -> int:
     for i in issues:
         if args.all or i["number"] in extra_issues or (i["labs"] & include_labels):
             wanted.append(i)
+    if args.issue:
+        if args.issue not in by_num:
+            one = gh_json(
+                [
+                    "gh",
+                    "issue",
+                    "view",
+                    str(args.issue),
+                    "--repo",
+                    repo,
+                    "--json",
+                    "number,title,state,labels,body,url,assignees",
+                ]
+            )
+            labs = {l["name"] for l in one.get("labels") or []}
+            one["labs"] = labs
+            one["pri"] = pri_from_labels(labs)
+            one["size"] = size_from_body(one.get("body") or "")
+            one["assignees"] = one.get("assignees") or []
+            one["in_flight"] = in_flight
+            by_num[one["number"]] = one
+        wanted = [by_num[args.issue]]
     wanted.sort(key=lambda x: x["number"])
 
     items = gh_json(
@@ -486,7 +519,11 @@ def main() -> int:
         i["in_flight"] = in_flight
         i["gate_issues"] = gate_issues
         pri, size = i.get("pri"), i.get("size")
-        if "epic" in i["labs"]:
+        if args.status:
+            st = args.status
+            if "epic" in i["labs"]:
+                pri, _ = epic_fields(i, by_num)
+        elif "epic" in i["labs"]:
             pri, st = epic_fields(i, by_num)
         else:
             st = story_status(i)

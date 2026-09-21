@@ -14,7 +14,17 @@ DeepStream 9.1 sources + portable backends: VA-API/DMABUF, HIP, MIGraphX).
    Do not read other packets. Do not touch files outside your ownership (CODEOWNERS).
 2. **The issue:** your packet has a GitHub issue — self-assign
    (`gh issue edit <N> --add-assignee "@me"`), post a comment when you start and
-   when your PR is up. Your PR body MUST contain `Closes #<N>`.
+   when your PR is up. Your PR body MUST contain `Closes #<N>`. On **every**
+   state change (start, PR open, merge, close, blocked), keep the GitHub issue,
+   the PR, and Projects V2 [users/grimen/projects/4](https://github.com/users/grimen/projects/4)
+   in sync. Use `skills/github-project-sync` (`/github-project-sync`). Default
+   branch is `main`, so `Closes` does not auto-close — PATCH the issue closed
+   after squash-merge onto `integration/v0.1`. On **every**
+   state change (start, PR open, merge, close, blocked), keep the GitHub issue,
+   the PR, and Projects V2 [users/grimen/projects/4](https://github.com/users/grimen/projects/4)
+   in sync. Use `skills/github-project-sync` (`/github-project-sync`). Default
+   branch is `main`, so `Closes` does not auto-close — PATCH the issue closed
+   after squash-merge onto `integration/v0.1`.
 3. **Branch/worktree:** `packet/<id>` from `integration/v0.1`. One packet per
    worktree — never work in the main checkout.
 4. **Tests before implementation**, derived from the contract (header/docs/matrix
@@ -40,3 +50,5 @@ Spec `docs/SPEC.md` · boundary `docs/audit/CLOSED-SET.md` · meta model
 `docs/research/contracts/META-MODEL.md` · ABI rules `docs/research/TEST-ABI-SPEC.md`
 · review checklist `docs/research/REVIEW-CHECKLISTS.md` · ask-the-architect: open an
 issue labeled `a8` — do not improvise contract questions.
+Board sync: `skills/github-project-sync` · project [users/grimen/projects/4](https://github.com/users/grimen/projects/4).
+Board sync: `skills/github-project-sync` · project [users/grimen/projects/4](https://github.com/users/grimen/projects/4).
