@@ -1,0 +1,7 @@
+NvMOT_DeInit
+NvMOT_Init
+NvMOT_Process
+NvMOT_Query
+NvMOT_RemoveStreams
+NvMOT_RetrieveMiscData
+NvMOT_UpdateParams

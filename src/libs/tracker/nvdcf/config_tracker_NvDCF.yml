@@ -1,0 +1,35 @@
+%YAML:1.0
+# NvDCF-class ll-config-file for libnvds_nvdcf.so
+#
+# Visual tracker: MOSSE correlation filter (Bolme CVPR 2010) on a 32x32 patch,
+# plus coarse RGB histogram and 9-bin HOG. HIP crop+NCC when a device exists;
+# CPU fallback otherwise. Not NVIDIA's closed libnvds_nvmultiobjecttracker.so.
+#
+# ll-lib-file=/path/to/libnvds_nvdcf.so
+
+BaseConfig:
+  minDetectorConfidence: 0.0
+
+TargetManagement:
+  maxTargetsPerStream: 150
+  probationAge: 1
+  maxShadowTrackingAge: 30
+  minIouDiff4NewTarget: 0.5
+
+DataAssociator:
+  minMatchingScore4Iou: 0.1
+  minMatchingScore4Visual: 0.35
+  minMatchingScore4Overall: 0.0
+  matchingScoreWeight4Iou: 0.35
+  matchingScoreWeight4Visual: 0.40
+  matchingScoreWeight4Dcf: 0.15
+  matchingScoreWeight4Hog: 0.10
+
+VisualTracker:
+  visualTrackerType: 1
+  useColorNames: 1
+  useHog: 1
+  featureImgSizeLevel: 3
+  filterLr: 0.075
+  gaussianSigma: 2.0
+  searchRegionPaddingScale: 1.0

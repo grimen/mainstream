@@ -251,7 +251,7 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 | IOU tracker | `done · full` | — | cpu | CPU IOU | `src/libs/tracker/iou/` |
 | SORT | `done · full` | — | cpu | CPU SORT | `src/libs/tracker/sort/` #44 |
 | ByteTrack | `done · full` | — | cpu | CPU ByteTrack (MIT) | `src/libs/tracker/bytetrack/` #44 |
-| NvDCF | `planned · none` | XL | gpu | HIP visual tracker behind NvMOT | SPEC §5 CLOSED-SET |
+| NvDCF | `done · partial` | M | gpu | HIP MOSSE/NCC + color/HOG behind NvMOT | `src/libs/tracker/nvdcf/` #195 |
 | NvDeepSORT ReID | `planned · none` | L | gpu | MIGraphX ReID + SORT | DS tracker doc |
 | MaskTracker | `planned · none` | XL | gpu | MIGraphX seg + HIP track | DS 9.0 notes |
 | Sub-batching / REST config reload | `planned · none` | M | cpu | CPU + REST | DS tracker doc |

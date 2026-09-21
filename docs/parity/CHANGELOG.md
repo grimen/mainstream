@@ -1,5 +1,9 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — NvDCF HIP visual tracker (#195)
+
+- §7 NvDCF: `planned · none` → `done · partial`. Open MOSSE/NCC + color/HOG behind NvMOT (`libnvds_nvdcf.so`); HIP crop+NCC when a device exists. Closed `libnvds_nvmultiobjecttracker.so` is replaced, not ported.
+
 ## 2026-09-21 — P0–P3 on roadmap issues
 
 - Pipeline-unblock class (not RICE) on GitHub stories + `docs/parity/ISSUES.md`. P0 = GPU spine (#154 → #156 → #155 → #157). Epics inherit highest open child. Leaves in `PARITY.md` unchanged.
