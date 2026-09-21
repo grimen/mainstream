@@ -14,9 +14,12 @@
 #include "gstnvdsosd.h"
 
 #include "gstnvdsmeta.h"
+#include "osd_text.h"
 #ifdef HAVE_NVLL_OSD_HIP
 #include "osd_gpu.h"
 #endif
+
+#include <string.h>
 
 struct _GstNvDsOsd {
     GstVideoFilter parent;
@@ -223,6 +226,115 @@ static void draw_rect(GstVideoFrame *f, const NvOSD_RectParams *rect)
     }
 }
 
+static unsigned char g_cpu_atlas[OSD_ATLAS_WIDTH * OSD_ATLAS_HEIGHT];
+static int g_cpu_atlas_ready;
+
+static void spec_from_text_params(OsdTextSpec *s, const NvOSD_TextParams *tp)
+{
+    guint8 r, g, b, a;
+    memset(s, 0, sizeof(*s));
+    if (!tp || !tp->display_text || tp->display_text[0] == '\0')
+        return;
+    s->x = (int)tp->x_offset;
+    s->y = (int)tp->y_offset;
+    s->text = tp->display_text;
+    s->font_size = tp->font_params.font_size;
+    color_u8(&tp->font_params.font_color, &r, &g, &b, &a);
+    s->r = r;
+    s->g = g;
+    s->b = b;
+    s->a = (float)tp->font_params.font_color.alpha;
+    if (tp->set_bg_clr) {
+        s->has_bg = 1;
+        color_u8(&tp->text_bg_clr, &r, &g, &b, &a);
+        s->br = r;
+        s->bg = g;
+        s->bb = b;
+        s->ba = (float)tp->text_bg_clr.alpha;
+    }
+}
+
+static void draw_text_spec(GstVideoFrame *f, const OsdTextSpec *spec)
+{
+    OsdTextBlit blits[256];
+    int n;
+    if (!spec || !spec->text || spec->text[0] == '\0')
+        return;
+    if (spec->has_bg) {
+        int x0, y0, x1, y1;
+        NvOSD_ColorParams bg;
+        bg.red = spec->br / 255.0;
+        bg.green = spec->bg / 255.0;
+        bg.blue = spec->bb / 255.0;
+        bg.alpha = spec->ba;
+        osd_text_bounds(spec, &x0, &y0, &x1, &y1);
+        for (int y = y0; y < y1; y++)
+            for (int x = x0; x < x1; x++)
+                put_pixel(f, x, y, &bg);
+    }
+    if (!g_cpu_atlas_ready) {
+        osd_text_atlas_a8(g_cpu_atlas, NULL, NULL);
+        g_cpu_atlas_ready = 1;
+    }
+    n = osd_text_layout(spec, blits, 256);
+    for (int i = 0; i < n; i++) {
+        const OsdTextBlit *b = &blits[i];
+        NvOSD_ColorParams c;
+        c.red = b->r / 255.0;
+        c.green = b->g / 255.0;
+        c.blue = b->b / 255.0;
+        c.alpha = b->a;
+        for (int y = 0; y < b->dst_h; y++) {
+            for (int x = 0; x < b->dst_w; x++) {
+                int sx = b->src_x;
+                int sy = b->src_y;
+                if (b->dst_w > 0)
+                    sx += x * b->src_w / b->dst_w;
+                if (b->dst_h > 0)
+                    sy += y * b->src_h / b->dst_h;
+                if (sx < 0 || sy < 0 || sx >= OSD_ATLAS_WIDTH || sy >= OSD_ATLAS_HEIGHT)
+                    continue;
+                if (g_cpu_atlas[sy * OSD_ATLAS_WIDTH + sx] == 0)
+                    continue;
+                put_pixel(f, b->dst_x + x, b->dst_y + y, &c);
+            }
+        }
+    }
+}
+
+static void draw_texts_from_batch(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *batch)
+{
+    if (!self->display_text || !batch)
+        return;
+    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl != NULL; fl = fl->next) {
+        NvDsFrameMeta *frame = (NvDsFrameMeta *)fl->data;
+        if (!frame)
+            continue;
+        for (NvDsObjectMetaList *ol = frame->obj_meta_list; ol != NULL; ol = ol->next) {
+            NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+            OsdTextSpec spec;
+            if (!obj)
+                continue;
+            spec_from_text_params(&spec, &obj->text_params);
+            draw_text_spec(f, &spec);
+        }
+        for (NvDisplayMetaList *dl = frame->display_meta_list; dl != NULL; dl = dl->next) {
+            NvDsDisplayMeta *dm = (NvDsDisplayMeta *)dl->data;
+            guint n;
+            if (!dm)
+                continue;
+            n = dm->num_labels;
+            if (n > MAX_ELEMENTS_IN_DISPLAY_META)
+                n = MAX_ELEMENTS_IN_DISPLAY_META;
+            for (guint i = 0; i < n; i++) {
+                OsdTextSpec spec;
+                spec_from_text_params(&spec, &dm->text_params[i]);
+                draw_text_spec(f, &spec);
+            }
+        }
+    }
+}
+
 #ifdef HAVE_NVLL_OSD_HIP
 static guint8 clampu8_local(gint v)
 {
@@ -337,19 +449,88 @@ static int collect_rects(GstNvDsOsd *self, NvDsBatchMeta *batch, OsdGpuRect *out
     return n;
 }
 
+static int collect_texts(GstNvDsOsd *self, NvDsBatchMeta *batch, OsdGpuText *out, int cap)
+{
+    int n = 0;
+    if (!self->display_text || !batch)
+        return 0;
+    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl && n < cap; fl = fl->next) {
+        NvDsFrameMeta *frame = (NvDsFrameMeta *)fl->data;
+        if (!frame)
+            continue;
+        for (NvDsObjectMetaList *ol = frame->obj_meta_list; ol && n < cap; ol = ol->next) {
+            NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+            OsdTextSpec spec;
+            OsdGpuText *t;
+            if (!obj)
+                continue;
+            spec_from_text_params(&spec, &obj->text_params);
+            if (!spec.text)
+                continue;
+            t = &out[n++];
+            t->x = spec.x;
+            t->y = spec.y;
+            t->text = spec.text;
+            t->font_size = spec.font_size;
+            t->r = spec.r;
+            t->g = spec.g;
+            t->b = spec.b;
+            t->a = spec.a;
+            t->has_bg = spec.has_bg;
+            t->br = spec.br;
+            t->bg = spec.bg;
+            t->bb = spec.bb;
+            t->ba = spec.ba;
+        }
+        for (NvDisplayMetaList *dl = frame->display_meta_list; dl && n < cap; dl = dl->next) {
+            NvDsDisplayMeta *dm = (NvDsDisplayMeta *)dl->data;
+            guint nlab;
+            if (!dm)
+                continue;
+            nlab = dm->num_labels;
+            if (nlab > MAX_ELEMENTS_IN_DISPLAY_META)
+                nlab = MAX_ELEMENTS_IN_DISPLAY_META;
+            for (guint i = 0; i < nlab && n < cap; i++) {
+                OsdTextSpec spec;
+                OsdGpuText *t;
+                spec_from_text_params(&spec, &dm->text_params[i]);
+                if (!spec.text)
+                    continue;
+                t = &out[n++];
+                t->x = spec.x;
+                t->y = spec.y;
+                t->text = spec.text;
+                t->font_size = spec.font_size;
+                t->r = spec.r;
+                t->g = spec.g;
+                t->b = spec.b;
+                t->a = spec.a;
+                t->has_bg = spec.has_bg;
+                t->br = spec.br;
+                t->bg = spec.bg;
+                t->bb = spec.bb;
+                t->ba = spec.ba;
+            }
+        }
+    }
+    return n;
+}
+
 static int draw_from_batch_gpu(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *batch)
 {
     OsdGpuRect rects[256];
+    OsdGpuText texts[256];
     int n = collect_rects(self, batch, rects, 256);
+    int nt = collect_texts(self, batch, texts, 256);
     int w = (int)GST_VIDEO_FRAME_WIDTH(f);
     int h = (int)GST_VIDEO_FRAME_HEIGHT(f);
     GstVideoFormat fmt = GST_VIDEO_FRAME_FORMAT(f);
-    if (n == 0)
+    if (n == 0 && nt == 0)
         return 0;
     if (fmt == GST_VIDEO_FORMAT_RGBA) {
         guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
         int stride = (int)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
-        return osd_gpu_draw_rgba(p, w, h, stride, (int)self->gpu_id, rects, n);
+        return osd_gpu_draw_rgba(p, w, h, stride, (int)self->gpu_id, rects, n, texts, nt);
     }
     if (fmt == GST_VIDEO_FORMAT_BGRx) {
         guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
@@ -367,7 +548,7 @@ static int draw_from_batch_gpu(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta
                 d[x * 4 + 3] = 255;
             }
         }
-        int rc = osd_gpu_draw_rgba(tmp, w, h, w * 4, (int)self->gpu_id, rects, n);
+        int rc = osd_gpu_draw_rgba(tmp, w, h, w * 4, (int)self->gpu_id, rects, n, texts, nt);
         if (rc == 0) {
             for (int y = 0; y < h; y++) {
                 guint8 *row = p + y * stride;
@@ -387,7 +568,7 @@ static int draw_from_batch_gpu(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta
         if (!tmp)
             return -1;
         nv12_to_rgba(f, tmp);
-        int rc = osd_gpu_draw_rgba(tmp, w, h, w * 4, (int)self->gpu_id, rects, n);
+        int rc = osd_gpu_draw_rgba(tmp, w, h, w * 4, (int)self->gpu_id, rects, n, texts, nt);
         if (rc == 0)
             rgba_to_nv12(f, tmp);
         g_free(tmp);
@@ -439,7 +620,8 @@ static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, Gst
             GST_WARNING_OBJECT(self, "HIP OSD draw failed; falling back to CPU");
             self->gpu_fallback_warned = TRUE;
         }
-    } else if (self->process_mode != MODE_CPU && !self->gpu_fallback_warned) {
+    }
+    else if (self->process_mode != MODE_CPU && !self->gpu_fallback_warned) {
         GST_WARNING_OBJECT(self, "process-mode=%d: no HIP device; CPU fallback",
                            (int)self->process_mode);
         self->gpu_fallback_warned = TRUE;
@@ -455,6 +637,7 @@ static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, Gst
 #endif
 
     draw_from_batch(self, frame, batch);
+    draw_texts_from_batch(self, frame, batch);
     return GST_FLOW_OK;
 }
 

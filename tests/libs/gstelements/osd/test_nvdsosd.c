@@ -83,6 +83,87 @@ static NvOSD_ColorParams red_opaque(void)
     return c;
 }
 
+static NvOSD_ColorParams white_opaque(void)
+{
+    NvOSD_ColorParams c = {1.0, 1.0, 1.0, 1.0};
+    return c;
+}
+
+/* Contract: NvOSD_TextParams origin is top-left of the frame; glyph box is
+ * [x_offset, y_offset] .. [x + nchars * font_size, y + font_size]. */
+static int count_nonzero_rgb(GstBuffer *buf, GstVideoFormat fmt, int w, int h, int x0, int y0,
+                             int x1, int y1)
+{
+    GstVideoInfo info;
+    GstVideoFrame f;
+    gst_video_info_set_format(&info, fmt, w, h);
+    if (!gst_video_frame_map(&f, &info, buf, GST_MAP_READ)) {
+        CHECK(0, "map nonzero");
+        return -1;
+    }
+    guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(&f, 0);
+    gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(&f, 0);
+    int n = 0;
+    if (x0 < 0)
+        x0 = 0;
+    if (y0 < 0)
+        y0 = 0;
+    if (x1 > w)
+        x1 = w;
+    if (y1 > h)
+        y1 = h;
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            guint8 *px = p + y * stride + x * 4;
+            if (px[0] || px[1] || px[2])
+                n++;
+        }
+    }
+    gst_video_frame_unmap(&f);
+    return n;
+}
+
+static NvDsObjectMeta *attach_obj_text(GstBuffer *buf, const char *text, unsigned x, unsigned y,
+                                       unsigned font_size, NvOSD_ColorParams color)
+{
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    nvds_add_frame_meta_to_batch(batch, frame);
+    NvDsObjectMeta *obj = nvds_acquire_obj_meta_from_pool(batch);
+    obj->text_params.display_text = g_strdup(text);
+    obj->text_params.x_offset = x;
+    obj->text_params.y_offset = y;
+    obj->text_params.font_params.font_name = (char *)"Serif";
+    obj->text_params.font_params.font_size = font_size;
+    obj->text_params.font_params.font_color = color;
+    nvds_add_obj_meta_to_frame(frame, obj, NULL);
+    NvDsMeta *m = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                           nvds_batch_meta_release_func);
+    CHECK(m != NULL, "attach object text meta");
+    return obj;
+}
+
+static NvDsDisplayMeta *attach_display_text(GstBuffer *buf, const char *text, unsigned x,
+                                            unsigned y, unsigned font_size, NvOSD_ColorParams color)
+{
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    nvds_add_frame_meta_to_batch(batch, frame);
+    NvDsDisplayMeta *d = nvds_acquire_display_meta_from_pool(batch);
+    d->num_labels = 1;
+    d->text_params[0].display_text = g_strdup(text);
+    d->text_params[0].x_offset = x;
+    d->text_params[0].y_offset = y;
+    d->text_params[0].font_params.font_name = (char *)"Serif";
+    d->text_params[0].font_params.font_size = font_size;
+    d->text_params[0].font_params.font_color = color;
+    nvds_add_display_meta_to_frame(frame, d);
+    NvDsMeta *m = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                           nvds_batch_meta_release_func);
+    CHECK(m != NULL, "attach display text meta");
+    return d;
+}
+
 /* Attach one object bbox. Caller keeps batch alive via buffer meta release. */
 static NvDsObjectMeta *attach_obj_bbox(GstBuffer *buf, float left, float top, float width,
                                        float height, unsigned border_width, NvOSD_ColorParams color)
@@ -382,6 +463,85 @@ static void test_bgrx_bbox(void)
     gst_object_unref(e);
 }
 
+static void test_cpu_object_text_draws(void)
+{
+    GstElement *e = make_osd();
+    if (!e)
+        return;
+    g_object_set(e, "process-mode", 0, "display-bbox", FALSE, "display-text", TRUE, NULL);
+    const int w = 64, h = 64;
+    const unsigned x = 8, y = 8, fs = 8;
+    const char *label = "TEST";
+    GstBuffer *in = alloc_frame(GST_VIDEO_FORMAT_RGBA, w, h, 0);
+    attach_obj_text(in, label, x, y, fs, white_opaque());
+    GstBuffer *out = push_frame(e, in, "RGBA", w, h);
+    if (out) {
+        int box_x1 = (int)(x + (unsigned)strlen(label) * fs);
+        int box_y1 = (int)(y + fs);
+        int inside =
+            count_nonzero_rgb(out, GST_VIDEO_FORMAT_RGBA, w, h, (int)x, (int)y, box_x1, box_y1);
+        int outside = count_nonzero_rgb(out, GST_VIDEO_FORMAT_RGBA, w, h, 0, 0, 6, 6);
+        CHECK(inside > 0, "CPU object text: glyph box has pixels");
+        CHECK(outside == 0, "CPU object text: origin corner blank");
+        CHECK(plane0_at(out, GST_VIDEO_FORMAT_RGBA, w, h, 0, 0, 0) == 0, "CPU text (0,0) R");
+        NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(out);
+        NvDsFrameMeta *frame =
+            batch && batch->frame_meta_list ? batch->frame_meta_list->data : NULL;
+        NvDsObjectMeta *o2 = frame && frame->obj_meta_list ? frame->obj_meta_list->data : NULL;
+        CHECK(o2 && o2->text_params.display_text &&
+                  strcmp(o2->text_params.display_text, label) == 0,
+              "CPU text_params.display_text unchanged");
+        gst_buffer_unref(out);
+    }
+    gst_object_unref(e);
+}
+
+static void test_cpu_display_text_false_is_identity(void)
+{
+    GstElement *e = make_osd();
+    if (!e)
+        return;
+    g_object_set(e, "process-mode", 0, "display-bbox", FALSE, "display-text", FALSE, NULL);
+    const int w = 64, h = 64;
+    GstBuffer *in = alloc_frame(GST_VIDEO_FORMAT_RGBA, w, h, 0);
+    attach_obj_text(in, "TEST", 8, 8, 8, white_opaque());
+    GstBuffer *out = push_frame(e, in, "RGBA", w, h);
+    if (out) {
+        int n = count_nonzero_rgb(out, GST_VIDEO_FORMAT_RGBA, w, h, 0, 0, w, h);
+        CHECK(n == 0, "display-text=false: no glyphs");
+        gst_buffer_unref(out);
+    }
+    gst_object_unref(e);
+}
+
+static void test_cpu_display_meta_label(void)
+{
+    GstElement *e = make_osd();
+    if (!e)
+        return;
+    g_object_set(e, "process-mode", 0, "display-bbox", FALSE, "display-text", TRUE, NULL);
+    const int w = 64, h = 64;
+    const unsigned x = 4, y = 4, fs = 8;
+    const char *label = "HI";
+    GstBuffer *in = alloc_frame(GST_VIDEO_FORMAT_RGBA, w, h, 0);
+    NvDsDisplayMeta *d = attach_display_text(in, label, x, y, fs, white_opaque());
+    guint nlab = d->num_labels;
+    GstBuffer *out = push_frame(e, in, "RGBA", w, h);
+    if (out) {
+        int inside = count_nonzero_rgb(out, GST_VIDEO_FORMAT_RGBA, w, h, (int)x, (int)y,
+                                       (int)(x + (unsigned)strlen(label) * fs), (int)(y + fs));
+        CHECK(inside > 0, "CPU display-meta label: glyph box has pixels");
+        NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(out);
+        NvDsFrameMeta *frame =
+            batch && batch->frame_meta_list ? batch->frame_meta_list->data : NULL;
+        NvDsDisplayMeta *d2 =
+            frame && frame->display_meta_list ? frame->display_meta_list->data : NULL;
+        CHECK(d2 && d2->num_labels == nlab, "display-meta num_labels unchanged");
+        gst_buffer_unref(out);
+    }
+    gst_object_unref(e);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -397,6 +557,9 @@ int main(int argc, char **argv)
     test_gpu_mode_still_draws_cpu();
     test_nv12_bbox_changes_y();
     test_bgrx_bbox();
+    test_cpu_object_text_draws();
+    test_cpu_display_text_false_is_identity();
+    test_cpu_display_meta_label();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

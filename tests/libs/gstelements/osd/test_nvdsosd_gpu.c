@@ -76,10 +76,78 @@ int main(int argc, char **argv)
     }
     gst_harness_teardown(h);
     gst_object_unref(e);
+
+    /* process-mode=1 + display-text: NvOSD_TextParams at a known origin. */
+    {
+        GstElement *t = gst_element_factory_make("nvdsosd", NULL);
+        CHECK(t != NULL, "nvdsosd text");
+        if (t) {
+            g_object_set(t, "process-mode", 1, "display-bbox", FALSE, "display-text", TRUE, NULL);
+            GstVideoInfo tinfo;
+            gst_video_info_set_format(&tinfo, GST_VIDEO_FORMAT_RGBA, 64, 64);
+            GstBuffer *tin = gst_buffer_new_allocate(NULL, tinfo.size, NULL);
+            gst_buffer_memset(tin, 0, 0, tinfo.size);
+            NvDsBatchMeta *tbatch = nvds_create_batch_meta(1);
+            NvDsFrameMeta *tframe = nvds_acquire_frame_meta_from_pool(tbatch);
+            nvds_add_frame_meta_to_batch(tbatch, tframe);
+            NvDsObjectMeta *tobj = nvds_acquire_obj_meta_from_pool(tbatch);
+            const char *label = "TEST";
+            const unsigned ox = 8, oy = 8, fs = 8;
+            tobj->text_params.display_text = g_strdup(label);
+            tobj->text_params.x_offset = ox;
+            tobj->text_params.y_offset = oy;
+            tobj->text_params.font_params.font_name = (char *)"Serif";
+            tobj->text_params.font_params.font_size = fs;
+            tobj->text_params.font_params.font_color.red = 1;
+            tobj->text_params.font_params.font_color.green = 1;
+            tobj->text_params.font_params.font_color.blue = 1;
+            tobj->text_params.font_params.font_color.alpha = 1;
+            nvds_add_obj_meta_to_frame(tframe, tobj, NULL);
+            gst_buffer_add_nvds_meta(tin, tbatch, NULL, nvds_batch_meta_copy_func,
+                                     nvds_batch_meta_release_func);
+            GstHarness *th = gst_harness_new_with_element(t, "sink", "src");
+            gst_harness_set_caps_str(th,
+                                     "video/x-raw,format=RGBA,width=64,height=64,framerate=30/1",
+                                     "video/x-raw,format=RGBA,width=64,height=64,framerate=30/1");
+            CHECK(gst_harness_push(th, tin) == GST_FLOW_OK, "text push");
+            GstBuffer *tout = gst_harness_try_pull(th);
+            CHECK(tout != NULL, "text pull");
+            if (tout) {
+                GstVideoFrame f;
+                CHECK(gst_video_frame_map(&f, &tinfo, tout, GST_MAP_READ), "text map");
+                guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(&f, 0);
+                int stride = (int)GST_VIDEO_FRAME_PLANE_STRIDE(&f, 0);
+                int inside = 0, corner = 0;
+                int x1 = (int)(ox + (unsigned)strlen(label) * fs);
+                int y1 = (int)(oy + fs);
+                for (int y = (int)oy; y < y1 && y < 64; y++) {
+                    for (int x = (int)ox; x < x1 && x < 64; x++) {
+                        guint8 *px = p + y * stride + x * 4;
+                        if (px[0] || px[1] || px[2])
+                            inside++;
+                    }
+                }
+                for (int y = 0; y < 6; y++) {
+                    for (int x = 0; x < 6; x++) {
+                        guint8 *px = p + y * stride + x * 4;
+                        if (px[0] || px[1] || px[2])
+                            corner++;
+                    }
+                }
+                CHECK(inside > 0, "GPU text: glyph box has pixels");
+                CHECK(corner == 0, "GPU text: corner blank");
+                gst_video_frame_unmap(&f);
+                gst_buffer_unref(tout);
+            }
+            gst_harness_teardown(th);
+            gst_object_unref(t);
+        }
+    }
+
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
     }
-    printf("nvdsosd_gpu: HIP bbox draw ok\n");
+    printf("nvdsosd_gpu: HIP bbox+text draw ok\n");
     return 0;
 }

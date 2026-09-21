@@ -17,10 +17,22 @@ typedef struct OsdGpuRect {
     float fa;
 } OsdGpuRect;
 
+typedef struct OsdGpuText {
+    int x, y;
+    const char *text;
+    unsigned font_size;
+    unsigned r, g, b;
+    float a;
+    int has_bg;
+    unsigned br, bg, bb;
+    float ba;
+} OsdGpuText;
+
 int osd_gpu_available(void);
-/* Packed or strided RGBA8888 host buffer. Returns 0 on success. */
+/* Packed or strided RGBA8888 host buffer. Returns 0 on success.
+ * rects/n may be empty when only texts are drawn. */
 int osd_gpu_draw_rgba(unsigned char *rgba, int w, int h, int stride, int gpu_id,
-                      const OsdGpuRect *rects, int n);
+                      const OsdGpuRect *rects, int n, const OsdGpuText *texts, int nt);
 
 #ifdef __cplusplus
 }
