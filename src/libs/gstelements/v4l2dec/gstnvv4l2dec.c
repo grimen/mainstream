@@ -4,7 +4,8 @@
  * nvv4l2decoder — clean-room GstBin matching the DS 9.1 gst-nvvideo4linux2
  * decoder contract.
  *
- * Backends: vah264dec/vah265dec/vaav1dec/vajpegdec (hw-decode=true), else
+ * Backends: vah264dec/vah265dec/vaav1dec/vajpegdec (hw-decode=true) with
+ * VAMemory/DMABuf src (not a forced host video/x-raw capsfilter), else
  * avdec_h264 (and codec siblings), else dummy NV12 that still negotiates
  * raw caps. NVIDIA property names are accepted; unmapped ones are no-ops.
  */
@@ -17,6 +18,11 @@
 #include <gst/video/video.h>
 #include <string.h>
 
+#ifdef MAINSTREAM_HAVE_GST_ALLOCATORS
+#include <gst/allocators/gstdmabuf.h>
+#include "nvbuf_fdmap.h"
+#endif
+
 #define ENC_CAPS                                                                                   \
     "video/x-h264, stream-format=(string){ byte-stream, avc, avc3 }, "                             \
     "alignment=(string){ au, nal }, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "               \
@@ -27,10 +33,13 @@
     "video/x-mjpeg, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]"
 
 #define RAW_CAPS                                                                                   \
-    "video/x-raw, format=(string){ NV12, I420, Y444 }, "                                           \
+    "video/x-raw(memory:VAMemory), format=(string){ NV12, I420, Y444 }, "                          \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
-    "video/x-raw(memory:DMABuf), format=(string){ NV12, I420, Y444 }, "                            \
+    "video/x-raw(memory:DMABuf), format=(string){ NV12, I420, Y444, DMA_DRM }, "                   \
+    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
+    "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
+    "video/x-raw, format=(string){ NV12, I420, Y444 }, "                                           \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]"
 
@@ -325,13 +334,27 @@ static void log_noop_once(GstNvV4l2Dec *self, guint bit, const char *name)
     GST_INFO_OBJECT(self, "%s accepted (no-op on this decode backend)", name);
 }
 
-static const char *pick_decoder_factory(const char *media, gboolean hw)
+static const char *pick_va_decoder_factory(const char *media)
+{
+    if (!media)
+        return NULL;
+    if (g_strcmp0(media, "video/x-h264") == 0 && have_factory("vah264dec"))
+        return "vah264dec";
+    if (g_strcmp0(media, "video/x-h265") == 0 && have_factory("vah265dec"))
+        return "vah265dec";
+    if (g_strcmp0(media, "video/x-av1") == 0 && have_factory("vaav1dec"))
+        return "vaav1dec";
+    if ((g_strcmp0(media, "image/jpeg") == 0 || g_strcmp0(media, "video/x-mjpeg") == 0) &&
+        have_factory("vajpegdec"))
+        return "vajpegdec";
+    return NULL;
+}
+
+static const char *pick_sw_decoder_factory(const char *media)
 {
     if (!media)
         return NULL;
     if (g_strcmp0(media, "video/x-h264") == 0) {
-        if (hw && have_factory("vah264dec"))
-            return "vah264dec";
         if (have_factory("avdec_h264"))
             return "avdec_h264";
         if (have_factory("openh264dec"))
@@ -339,22 +362,16 @@ static const char *pick_decoder_factory(const char *media, gboolean hw)
         return NULL;
     }
     if (g_strcmp0(media, "video/x-h265") == 0) {
-        if (hw && have_factory("vah265dec"))
-            return "vah265dec";
         if (have_factory("avdec_h265"))
             return "avdec_h265";
         return NULL;
     }
     if (g_strcmp0(media, "video/x-av1") == 0) {
-        if (hw && have_factory("vaav1dec"))
-            return "vaav1dec";
         if (have_factory("avdec_av1"))
             return "avdec_av1";
         return NULL;
     }
     if (g_strcmp0(media, "image/jpeg") == 0 || g_strcmp0(media, "video/x-mjpeg") == 0) {
-        if (hw && have_factory("vajpegdec"))
-            return "vajpegdec";
         if (have_factory("jpegdec"))
             return "jpegdec";
         if (have_factory("avdec_mjpeg"))
@@ -465,7 +482,8 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
         if (self->vc)
             chain[n++] = self->vc;
     }
-    if (convert) {
+    /* VA: do not force host video/x-raw — peer may take VAMemory/DMABuf. */
+    if (convert && !va) {
         self->outcaps = gst_element_factory_make("capsfilter", "outcaps");
         if (self->outcaps) {
             GstCaps *c = gst_caps_from_string("video/x-raw, format=(string)NV12");
@@ -481,25 +499,84 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
     return TRUE;
 }
 
+static gboolean gst_nv_v4l2_dec_try_factory(GstNvV4l2Dec *self, const char *factory,
+                                            gboolean convert)
+{
+    if (!factory)
+        return FALSE;
+    if (gst_nv_v4l2_dec_try_backend(self, factory, convert))
+        return TRUE;
+    gst_nv_v4l2_dec_teardown_inner(self);
+    return FALSE;
+}
+
 static gboolean gst_nv_v4l2_dec_build_inner(GstNvV4l2Dec *self, GstCaps *caps)
 {
+    const char *media = NULL;
+    const char *factory;
+
     if (self->built)
         return TRUE;
-    const char *media = NULL;
     if (caps && gst_caps_get_size(caps) > 0)
         media = gst_structure_get_name(gst_caps_get_structure(caps, 0));
-    const char *factory = pick_decoder_factory(media, self->hw_decode);
+    if (self->hw_decode) {
+        factory = pick_va_decoder_factory(media);
+        if (gst_nv_v4l2_dec_try_factory(self, factory, FALSE))
+            return TRUE;
+        if (factory)
+            GST_WARNING_OBJECT(self, "VA decoder %s failed, trying software", factory);
+    }
+    factory = pick_sw_decoder_factory(media);
     if (factory) {
-        if (gst_nv_v4l2_dec_try_backend(self, factory, TRUE))
+        if (gst_nv_v4l2_dec_try_factory(self, factory, TRUE))
             return TRUE;
         GST_WARNING_OBJECT(self, "backend %s+convert failed, retry without filter", factory);
-        gst_nv_v4l2_dec_teardown_inner(self);
-        if (gst_nv_v4l2_dec_try_backend(self, factory, FALSE))
+        if (gst_nv_v4l2_dec_try_factory(self, factory, FALSE))
             return TRUE;
         GST_WARNING_OBJECT(self, "backend %s failed, falling back to dummy", factory);
-        gst_nv_v4l2_dec_teardown_inner(self);
     }
     return gst_nv_v4l2_dec_build_dummy(self);
+}
+
+static GstCaps *gst_nv_v4l2_dec_prefer_va_caps(GstCaps *caps)
+{
+    GstCaps *out = gst_caps_new_empty();
+    guint pass, i, n;
+
+    if (!caps)
+        return out;
+    n = gst_caps_get_size(caps);
+    for (pass = 0; pass < 3; pass++) {
+        for (i = 0; i < n; i++) {
+            GstCapsFeatures *f = gst_caps_get_features(caps, i);
+            gboolean va = f && gst_caps_features_contains(f, "memory:VAMemory");
+            gboolean dma = f && gst_caps_features_contains(f, "memory:DMABuf");
+            gboolean want =
+                (pass == 0 && va) || (pass == 1 && dma && !va) || (pass == 2 && !va && !dma);
+            if (!want)
+                continue;
+            gst_caps_append_structure_full(out, gst_structure_copy(gst_caps_get_structure(caps, i)),
+                                           f ? gst_caps_features_copy(f) : NULL);
+        }
+    }
+    return out;
+}
+
+static gboolean gst_nv_v4l2_dec_src_query(GstPad *pad, GstObject *parent, GstQuery *query)
+{
+    gboolean ret = gst_pad_query_default(pad, parent, query);
+    if (!ret || GST_QUERY_TYPE(query) != GST_QUERY_CAPS)
+        return ret;
+    {
+        GstCaps *caps = NULL;
+        gst_query_parse_caps_result(query, &caps);
+        if (caps && !gst_caps_is_any(caps) && !gst_caps_is_empty(caps)) {
+            GstCaps *ordered = gst_nv_v4l2_dec_prefer_va_caps(caps);
+            gst_query_set_caps_result(query, ordered);
+            gst_caps_unref(ordered);
+        }
+    }
+    return ret;
 }
 
 static GstPadProbeReturn sink_event_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
@@ -524,12 +601,91 @@ static GstPadProbeReturn sink_event_probe(GstPad *pad, GstPadProbeInfo *info, gp
     return GST_PAD_PROBE_OK;
 }
 
+#ifdef MAINSTREAM_HAVE_GST_ALLOCATORS
+static GQuark nvbuf_quark(void)
+{
+    return g_quark_from_static_string("nvbufsurface");
+}
+
+static void nvbuf_qdata_free(gpointer p)
+{
+    if (p)
+        nvbuf_fdmap_destroy((NvBufSurface *)p);
+}
+
+static void attach_nvbuf_from_dmabuf(GstPad *pad, GstBuffer *buf)
+{
+    int fd = -1;
+    guint i, n;
+    GstVideoMeta *vm;
+    NvBufSurfaceMapParams hint;
+    NvBufSurface *surf = NULL;
+
+    if (!buf || gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark()))
+        return;
+    n = gst_buffer_n_memory(buf);
+    for (i = 0; i < n; i++) {
+        GstMemory *mem = gst_buffer_peek_memory(buf, i);
+        if (mem && gst_is_dmabuf_memory(mem)) {
+            fd = gst_dmabuf_memory_get_fd(mem);
+            if (fd >= 0)
+                break;
+        }
+    }
+    if (fd < 0)
+        return;
+    memset(&hint, 0, sizeof(hint));
+    hint.num_planes = 2;
+    hint.fd = (uint64_t)fd;
+    hint.memType = NVBUF_MEM_CUDA_DEVICE;
+    hint.layout = NVBUF_LAYOUT_PITCH;
+    hint.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    vm = gst_buffer_get_video_meta(buf);
+    if (vm && vm->width > 0 && vm->height > 0) {
+        hint.planes[0].width = (uint32_t)vm->width;
+        hint.planes[0].height = (uint32_t)vm->height;
+        hint.planes[0].pitch = (uint32_t)vm->stride[0];
+        hint.planes[0].offset = (uint32_t)vm->offset[0];
+        hint.planes[1].width = (uint32_t)(vm->width / 2);
+        hint.planes[1].height = (uint32_t)(vm->height / 2);
+        hint.planes[1].pitch = (uint32_t)vm->stride[1];
+        hint.planes[1].offset = (uint32_t)vm->offset[1];
+        if (vm->n_planes)
+            hint.num_planes = vm->n_planes;
+    }
+    else {
+        GstCaps *caps = gst_pad_get_current_caps(pad);
+        GstVideoInfo info;
+        if (!caps || !gst_video_info_from_caps(&info, caps)) {
+            if (caps)
+                gst_caps_unref(caps);
+            return;
+        }
+        hint.planes[0].width = (uint32_t)GST_VIDEO_INFO_WIDTH(&info);
+        hint.planes[0].height = (uint32_t)GST_VIDEO_INFO_HEIGHT(&info);
+        hint.planes[0].pitch = (uint32_t)GST_VIDEO_INFO_PLANE_STRIDE(&info, 0);
+        hint.planes[1].width = hint.planes[0].width / 2;
+        hint.planes[1].height = hint.planes[0].height / 2;
+        hint.planes[1].pitch = (uint32_t)GST_VIDEO_INFO_PLANE_STRIDE(&info, 1);
+        gst_caps_unref(caps);
+    }
+    if (hint.planes[0].width == 0)
+        return;
+    if (nvbuf_fdmap_import(fd, &hint, &surf) == 0 && surf)
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark(), surf, nvbuf_qdata_free);
+}
+#endif
+
 static GstPadProbeReturn drop_src_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
     GstNvV4l2Dec *self = user;
-    (void)pad;
     if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
         return GST_PAD_PROBE_OK;
+#ifdef MAINSTREAM_HAVE_GST_ALLOCATORS
+    attach_nvbuf_from_dmabuf(pad, GST_PAD_PROBE_INFO_BUFFER(info));
+#else
+    (void)pad;
+#endif
     if (self->drop_frame_interval <= 0)
         return GST_PAD_PROBE_OK;
     self->frame_count++;
@@ -780,6 +936,7 @@ static void gst_nv_v4l2_dec_init(GstNvV4l2Dec *self)
     self->ghost_src = gst_ghost_pad_new_no_target_from_template("src", src_tmpl);
     gst_object_unref(sink_tmpl);
     gst_object_unref(src_tmpl);
+    gst_pad_set_query_function(self->ghost_src, gst_nv_v4l2_dec_src_query);
     gst_pad_add_probe(self->ghost_sink, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, sink_event_probe, self,
                       NULL);
     gst_pad_add_probe(self->ghost_src, GST_PAD_PROBE_TYPE_BUFFER, drop_src_probe, self, NULL);

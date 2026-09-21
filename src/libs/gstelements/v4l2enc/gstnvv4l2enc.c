@@ -4,9 +4,10 @@
  * nvv4l2h264enc / nvv4l2h265enc / nvv4l2h26xenc — clean-room GstBin
  * matching the DS 9.1 gst-nvvideo4linux2 encoder contract.
  *
- * Backends: vah264enc/vah265enc (hw-encode=true), else
- * nvvideoconvert ! videoconvert ! x264enc/x265enc, else dummy
- * Annex-B bytestream that still negotiates coded caps.
+ * Backends: vapostproc ! vah264enc/vah265enc (hw-encode=true, VAMemory
+ * NV12 — not host videoconvert), else nvvideoconvert ! videoconvert !
+ * x264enc/x265enc, else dummy Annex-B bytestream that still negotiates
+ * coded caps.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -22,7 +23,10 @@
     "video/x-raw, format=(string){ NV12, I420, RGBA, BGRx }, "                                     \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
-    "video/x-raw(memory:DMABuf), format=(string){ NV12, I420, RGBA, BGRx }, "                      \
+    "video/x-raw(memory:DMABuf), format=(string){ NV12, I420, RGBA, BGRx, DMA_DRM }, "             \
+    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
+    "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
+    "video/x-raw(memory:VAMemory), format=(string){ NV12, I420, RGBA, BGRx }, "                    \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]"
 
@@ -188,6 +192,7 @@ struct _GstNvV4l2Enc {
     GstPad *ghost_src;
     GstElement *nvc;
     GstElement *vc;
+    GstElement *vapost;
     GstElement *encoder;
     GstElement *outcaps;
     gboolean built;
@@ -474,31 +479,32 @@ static GstNvV4l2EncCodec effective_codec(GstNvV4l2Enc *self)
     return GST_NV_V4L2_ENC_CODEC_H264;
 }
 
-static const char *pick_encoder_factory(GstNvV4l2EncCodec codec, gboolean hw)
+static const char *pick_va_encoder_factory(GstNvV4l2EncCodec codec)
 {
     gboolean hevc = (codec == GST_NV_V4L2_ENC_CODEC_H265);
-    if (hw) {
-        if (hevc) {
-            if (have_factory("vah265enc"))
-                return "vah265enc";
-            if (have_factory("vah265lpenc"))
-                return "vah265lpenc";
-        }
-        else {
-            if (have_factory("vah264enc"))
-                return "vah264enc";
-            if (have_factory("vah264lpenc"))
-                return "vah264lpenc";
-        }
-    }
     if (hevc) {
+        if (have_factory("vah265enc"))
+            return "vah265enc";
+        if (have_factory("vah265lpenc"))
+            return "vah265lpenc";
+        return NULL;
+    }
+    if (have_factory("vah264enc"))
+        return "vah264enc";
+    if (have_factory("vah264lpenc"))
+        return "vah264lpenc";
+    return NULL;
+}
+
+static const char *pick_sw_encoder_factory(GstNvV4l2EncCodec codec)
+{
+    if (codec == GST_NV_V4L2_ENC_CODEC_H265) {
         if (have_factory("x265enc"))
             return "x265enc";
+        return NULL;
     }
-    else {
-        if (have_factory("x264enc"))
-            return "x264enc";
-    }
+    if (have_factory("x264enc"))
+        return "x264enc";
     return NULL;
 }
 
@@ -575,7 +581,8 @@ static void apply_encoder_props(GstNvV4l2Enc *self)
                 rc = 2;
             else
                 rc = 16;
-        } else {
+        }
+        else {
             rc = (self->control_rate == 0) ? 1 : 0;
         }
         g_object_set(enc, "rate-control", rc, NULL);
@@ -641,6 +648,7 @@ static void gst_nv_v4l2_enc_teardown_inner(GstNvV4l2Enc *self)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_src), NULL);
     drop_child(self, &self->nvc);
     drop_child(self, &self->vc);
+    drop_child(self, &self->vapost);
     drop_child(self, &self->encoder);
     drop_child(self, &self->outcaps);
     self->built = FALSE;
@@ -697,7 +705,42 @@ static gboolean gst_nv_v4l2_enc_build_dummy(GstNvV4l2Enc *self)
     return TRUE;
 }
 
-static gboolean gst_nv_v4l2_enc_build_backend(GstNvV4l2Enc *self, const char *factory)
+static gboolean gst_nv_v4l2_enc_finish_chain(GstNvV4l2Enc *self, GstElement **chain, guint n)
+{
+    self->outcaps = gst_element_factory_make("capsfilter", "outcaps");
+    if (!self->outcaps)
+        return FALSE;
+    GstCaps *c = coded_caps(self->effective);
+    g_object_set(self->outcaps, "caps", c, NULL);
+    gst_caps_unref(c);
+    chain[n++] = self->outcaps;
+    apply_encoder_props(self);
+    if (!add_and_link(self, chain, n))
+        return FALSE;
+    self->dummy = FALSE;
+    self->built = TRUE;
+    return TRUE;
+}
+
+static gboolean gst_nv_v4l2_enc_build_va(GstNvV4l2Enc *self, const char *factory)
+{
+    guint n = 0;
+    GstElement *chain[4];
+
+    /* vapostproc uploads host NV12 → VAMemory; passthrough if already VA. */
+    if (have_factory("vapostproc")) {
+        self->vapost = gst_element_factory_make("vapostproc", "vapost");
+        if (self->vapost)
+            chain[n++] = self->vapost;
+    }
+    self->encoder = gst_element_factory_make(factory, "enc");
+    if (!self->encoder)
+        return FALSE;
+    chain[n++] = self->encoder;
+    return gst_nv_v4l2_enc_finish_chain(self, chain, n);
+}
+
+static gboolean gst_nv_v4l2_enc_build_sw(GstNvV4l2Enc *self, const char *factory)
 {
     guint n = 0;
     GstElement *chain[5];
@@ -716,33 +759,30 @@ static gboolean gst_nv_v4l2_enc_build_backend(GstNvV4l2Enc *self, const char *fa
     if (!self->encoder)
         return FALSE;
     chain[n++] = self->encoder;
-    self->outcaps = gst_element_factory_make("capsfilter", "outcaps");
-    if (!self->outcaps)
-        return FALSE;
-    GstCaps *c = coded_caps(self->effective);
-    g_object_set(self->outcaps, "caps", c, NULL);
-    gst_caps_unref(c);
-    chain[n++] = self->outcaps;
-    apply_encoder_props(self);
-    if (!add_and_link(self, chain, n))
-        return FALSE;
-    self->dummy = FALSE;
-    self->built = TRUE;
-    return TRUE;
+    return gst_nv_v4l2_enc_finish_chain(self, chain, n);
 }
 
 static gboolean gst_nv_v4l2_enc_build_inner(GstNvV4l2Enc *self)
 {
+    const char *factory;
+
     if (self->built)
         return TRUE;
     self->effective = effective_codec(self);
-    const char *factory = pick_encoder_factory(self->effective, self->hw_encode);
-    if (factory) {
-        if (gst_nv_v4l2_enc_build_backend(self, factory))
+    if (self->hw_encode) {
+        factory = pick_va_encoder_factory(self->effective);
+        if (factory && gst_nv_v4l2_enc_build_va(self, factory))
             return TRUE;
-        GST_WARNING_OBJECT(self, "backend %s failed, falling back to dummy", factory);
+        if (factory)
+            GST_WARNING_OBJECT(self, "VA encoder %s failed, trying software", factory);
         gst_nv_v4l2_enc_teardown_inner(self);
     }
+    factory = pick_sw_encoder_factory(self->effective);
+    if (factory && gst_nv_v4l2_enc_build_sw(self, factory))
+        return TRUE;
+    if (factory)
+        GST_WARNING_OBJECT(self, "backend %s failed, falling back to dummy", factory);
+    gst_nv_v4l2_enc_teardown_inner(self);
     return gst_nv_v4l2_enc_build_dummy(self);
 }
 
