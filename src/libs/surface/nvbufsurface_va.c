@@ -158,6 +158,11 @@ NvVaStatus nv_va_backend_create(uint32_t gpu_id, const char *drm_device, NvVaBac
     return NV_VA_OK;
 }
 
+int nvbuf_va_backend_drm_fd(const NvVaBackend *b)
+{
+    return b ? b->drm_fd : -1;
+}
+
 NvVaStatus nv_va_backend_destroy(NvVaBackend *b)
 {
     if (!b)

@@ -363,6 +363,9 @@ int NvBufSurfaceDestroy(NvBufSurface *surf)
         return -1;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
     live_del(b);
+#ifdef MAINSTREAM_HAVE_EGL
+    (void)NvBufSurfaceUnMapEglImage(surf, -1);
+#endif
     for (uint32_t i = 0; i < b->nitem; i++) {
         NvBufItem *it = &b->items[i];
         if (it->cpu_mapped)
@@ -638,15 +641,23 @@ int NvBufSurfaceMemSet(NvBufSurface *surf, int index, int plane, uint8_t value)
 
 int NvBufSurfaceMapEglImage(NvBufSurface *surf, int index)
 {
+#ifdef MAINSTREAM_HAVE_EGL
+    return nvbuf_egl_map(surf, index);
+#else
     (void)surf;
     (void)index;
     return -1;
+#endif
 }
 int NvBufSurfaceUnMapEglImage(NvBufSurface *surf, int index)
 {
+#ifdef MAINSTREAM_HAVE_EGL
+    return nvbuf_egl_unmap(surf, index);
+#else
     (void)surf;
     (void)index;
     return -1;
+#endif
 }
 int NvBufSurfaceMapNvmmBuffer(NvBufSurface *surf, int index)
 {

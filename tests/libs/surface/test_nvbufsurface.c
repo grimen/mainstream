@@ -1,18 +1,26 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Conformance tests for libnvbufsurface (packet B1).
- * Derived from includes/nvbufsurface.h + docs/research/contracts/PORTING-MATRIX.md
- * BEFORE implementation. CPU CI covers SYSTEM + NS-v1 rows; VA/HIP rows skip
- * when NvBufSurfaceCreate(CUDA_DEVICE) fails (no GPU in the ubuntu container).
+ * Conformance tests for libnvbufsurface (packet B1 + #214 MapEglImage).
+ * Derived from includes/nvbufsurface.h (not from the implementation).
+ * CPU CI covers SYSTEM + NS-v1 rows; VA/HIP/EGL rows skip when
+ * NvBufSurfaceCreate(CUDA_DEVICE) fails or GBM/EGL dma-buf is unavailable.
  */
+#include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "nvbufsurface.h"
+
+#if defined(HAVE_EGL) && defined(HAVE_GBM)
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <gbm.h>
+#endif
 
 static int g_fail;
 
@@ -168,8 +176,12 @@ static void test_ns_v1_and_deviceinfo(void)
     NvBufSurface *s = NULL;
     NvBufSurfaceCreateParams p = sys_nv12(32, 32);
     CHECK(NvBufSurfaceCreate(&s, 1, &p) == 0, "create");
-    CHECK(NvBufSurfaceMapEglImage(s, 0) == -1, "EGL NS-v1");
-    CHECK(NvBufSurfaceUnMapEglImage(s, 0) == -1, "EGL unmap NS-v1");
+    CHECK(NvBufSurfaceMapEglImage(s, 0) == -1, "SYSTEM MapEglImage unsupported");
+    CHECK(NvBufSurfaceUnMapEglImage(s, 0) == -1, "SYSTEM UnMapEglImage unsupported");
+    CHECK(s->surfaceList[0].mappedAddr.eglImage == NULL, "SYSTEM eglImage stays NULL");
+    CHECK(NvBufSurfaceMapEglImage(NULL, 0) == -1, "MapEglImage NULL surf");
+    CHECK(NvBufSurfaceUnMapEglImage(NULL, 0) == -1, "UnMapEglImage NULL surf");
+    CHECK(NvBufSurfaceMapEglImage(s, 9) == -1, "MapEglImage bad index");
     CHECK(NvBufSurfaceMapNvmmBuffer(s, 0) == -1, "NVMM NS-v1");
     CHECK(NvBufSurfaceUnMapNvmmBuffer(s, 0) == -1, "NVMM unmap NS-v1");
     NvBufSurfaceGPUL2SyncParams lp;
@@ -236,6 +248,148 @@ static void test_device_path_or_skip(void)
     CHECK(NvBufSurfaceDestroy(s) == 0, "destroy device");
 }
 
+static int have_drm_render(void)
+{
+    static const char *nodes[] = {"/dev/dri/renderD128", "/dev/dri/renderD129",
+                                  "/dev/dri/renderD130"};
+    for (unsigned i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++) {
+        if (access(nodes[i], R_OK | W_OK) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* Independent GBM+EGL init (no window). Contract: SKIP without DRM/EGL. */
+static int egl_gbm_probe(void)
+{
+#if defined(HAVE_EGL) && defined(HAVE_GBM)
+    static const char *nodes[] = {"/dev/dri/renderD128", "/dev/dri/renderD129"};
+    for (unsigned i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++) {
+        int fd = open(nodes[i], O_RDWR | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        struct gbm_device *gbm = gbm_create_device(fd);
+        if (!gbm) {
+            close(fd);
+            continue;
+        }
+        PFNEGLGETPLATFORMDISPLAYEXTPROC get =
+            (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
+        EGLDisplay dpy = EGL_NO_DISPLAY;
+        if (get)
+            dpy = get(EGL_PLATFORM_GBM_KHR, gbm, NULL);
+        else
+            dpy = eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, gbm, NULL);
+        EGLint maj = 0, min = 0;
+        int ok = (dpy != EGL_NO_DISPLAY && eglInitialize(dpy, &maj, &min));
+        if (ok) {
+            const char *ext = eglQueryString(dpy, EGL_EXTENSIONS);
+            ok = ext && strstr(ext, "EGL_EXT_image_dma_buf_import") != NULL;
+            eglTerminate(dpy);
+        }
+        gbm_device_destroy(gbm);
+        close(fd);
+        if (ok)
+            return 1;
+    }
+    return 0;
+#else
+    return 0;
+#endif
+}
+
+static NvBufSurface *make_device_surf(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h,
+                                      uint32_t batch)
+{
+    NvBufSurface *s = NULL;
+    NvBufSurfaceCreateParams p;
+    memset(&p, 0, sizeof(p));
+    p.width = w;
+    p.height = h;
+    p.colorFormat = fmt;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    if (NvBufSurfaceCreate(&s, batch, &p) != 0)
+        return NULL;
+    return s;
+}
+
+static void expect_egl_mapped(NvBufSurface *s, int index, const char *msg)
+{
+    uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
+    uint32_t hi = (index == -1) ? s->batchSize : (uint32_t)index + 1;
+    for (uint32_t i = lo; i < hi; i++) {
+        CHECK(s->surfaceList[i].mappedAddr.eglImage != NULL, msg);
+        /* Frozen field is void* holding EGLImageKHR; EGL_NO_IMAGE_KHR is NULL. */
+        CHECK(s->surfaceList[i].mappedAddr.eglImage != (void *)(intptr_t)-1,
+              "eglImage not sentinel");
+    }
+}
+
+static void expect_egl_cleared(NvBufSurface *s, int index, const char *msg)
+{
+    uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
+    uint32_t hi = (index == -1) ? s->batchSize : (uint32_t)index + 1;
+    for (uint32_t i = lo; i < hi; i++)
+        CHECK(s->surfaceList[i].mappedAddr.eglImage == NULL, msg);
+}
+
+/*
+ * Contract (includes/nvbufsurface.h):
+ *   NvBufSurfaceMapEglImage stores a real EGLImageKHR in mappedAddr.eglImage.
+ *   UnMapEglImage destroys it. Host SYSTEM stays -1 (tested above).
+ *   Device/VA (CUDA_DEVICE) maps on this box; SKIP without DRM/EGL.
+ */
+static void test_map_egl_device_or_skip(void)
+{
+    if (!have_drm_render()) {
+        printf("SKIP MapEglImage (no DRM render node)\n");
+        return;
+    }
+    if (!egl_gbm_probe()) {
+        printf("SKIP MapEglImage (no GBM/EGL dma-buf import)\n");
+        return;
+    }
+
+    NvBufSurface *s = make_device_surf(NVBUF_COLOR_FORMAT_NV12, 320, 240, 1);
+    if (!s) {
+        printf("SKIP MapEglImage (CUDA_DEVICE/VA create failed)\n");
+        return;
+    }
+
+    CHECK(s->memType == NVBUF_MEM_CUDA_DEVICE || s->memType == NVBUF_MEM_DEFAULT, "device memType");
+    CHECK(s->surfaceList[0].mappedAddr.eglImage == NULL, "eglImage NULL before map");
+    CHECK(NvBufSurfaceMapEglImage(s, 0) == 0, "MapEglImage NV12 device");
+    expect_egl_mapped(s, 0, "NV12 mappedAddr.eglImage is EGLImageKHR");
+    CHECK(NvBufSurfaceMapEglImage(s, 0) == 0, "MapEglImage idempotent");
+    CHECK(NvBufSurfaceUnMapEglImage(s, 0) == 0, "UnMapEglImage NV12");
+    expect_egl_cleared(s, 0, "eglImage NULL after unmap");
+    CHECK(NvBufSurfaceUnMapEglImage(s, 0) == -1, "UnMapEglImage of unmapped");
+    CHECK(NvBufSurfaceDestroy(s) == 0, "destroy NV12 after egl");
+
+    s = make_device_surf(NVBUF_COLOR_FORMAT_NV12, 64, 64, 2);
+    if (!s) {
+        printf("SKIP MapEglImage batch (CUDA_DEVICE create failed)\n");
+        return;
+    }
+    CHECK(NvBufSurfaceMapEglImage(s, -1) == 0, "MapEglImage index -1");
+    expect_egl_mapped(s, -1, "batch eglImage");
+    CHECK(NvBufSurfaceUnMapEglImage(s, -1) == 0, "UnMapEglImage index -1");
+    expect_egl_cleared(s, -1, "batch eglImage cleared");
+    CHECK(NvBufSurfaceDestroy(s) == 0, "destroy batch");
+
+    s = make_device_surf(NVBUF_COLOR_FORMAT_RGBA, 64, 64, 1);
+    if (!s) {
+        printf("SKIP MapEglImage RGBA (CUDA_DEVICE create failed)\n");
+        return;
+    }
+    CHECK(NvBufSurfaceMapEglImage(s, 0) == 0, "MapEglImage RGBA device");
+    expect_egl_mapped(s, 0, "RGBA mappedAddr.eglImage is EGLImageKHR");
+    CHECK(NvBufSurfaceUnMapEglImage(s, 0) == 0, "UnMapEglImage RGBA");
+    expect_egl_cleared(s, 0, "RGBA eglImage cleared");
+    CHECK(NvBufSurfaceDestroy(s) == 0, "destroy RGBA");
+}
+
 int main(void)
 {
     test_create_destroy_system();
@@ -247,6 +401,7 @@ int main(void)
     test_ns_v1_and_deviceinfo();
     test_rgba_and_gray();
     test_device_path_or_skip();
+    test_map_egl_device_or_skip();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

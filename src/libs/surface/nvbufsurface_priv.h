@@ -38,11 +38,17 @@ int nvbuf_format_planes(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h, uin
 #ifdef MAINSTREAM_HAVE_VA
 int nvbuf_va_available(void);
 NvVaFormat nvbuf_to_va_format(NvBufSurfaceColorFormat fmt);
+int nvbuf_va_backend_drm_fd(const NvVaBackend *b);
 #else
 static inline int nvbuf_va_available(void)
 {
     return 0;
 }
+#endif
+
+#ifdef MAINSTREAM_HAVE_EGL
+int nvbuf_egl_map(NvBufSurface *surf, int index);
+int nvbuf_egl_unmap(NvBufSurface *surf, int index);
 #endif
 
 #endif
