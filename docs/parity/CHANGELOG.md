@@ -1,5 +1,9 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — GitHub epics/stories
+
+- 12 epics #169–#180. Grouped stories #181–#214. Reused #154–#158. Shipped packets mapped in `docs/parity/ISSUES.md` (not reopened).
+
 ## 2026-09-21 — Box flag: cpu / gpu / n
 
 - `cpu` or `gpu` = this PC (CPU + AMD only). `n` = T4 goldens or out-v1 products. Local Kafka/Redis still `cpu`.

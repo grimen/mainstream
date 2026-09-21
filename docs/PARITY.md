@@ -2,6 +2,7 @@
 
 Living roadmap of NVIDIA DeepStream surfaces vs this runtime (mainstream).
 Update with `/deepstream-parity`. Sources: [`docs/parity/SOURCES.md`](parity/SOURCES.md). Events: [`docs/parity/CHANGELOG.md`](parity/CHANGELOG.md).
+GitHub epics/stories: [`docs/parity/ISSUES.md`](parity/ISSUES.md) (#169–#180 epics).
 
 | Stamp | Value |
 |---|---|

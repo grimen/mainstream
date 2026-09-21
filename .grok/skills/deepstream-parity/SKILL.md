@@ -12,7 +12,9 @@ description: >
 
 # DeepStream parity dump and rescore
 
-Living checklist: `docs/PARITY.md`. Catalog: `docs/parity/SOURCES.md`. Events: `docs/parity/CHANGELOG.md`. Cache (not git): `~/.cache/mainstream/deepstream-docs/<ver>/`.
+Living checklist: `docs/PARITY.md`. Catalog: `docs/parity/SOURCES.md`. Events: `docs/parity/CHANGELOG.md`. Issues: `docs/parity/ISSUES.md` (epics #169–#180, grouped stories). Cache (not git): `~/.cache/mainstream/deepstream-docs/<ver>/`.
+
+New in-scope PARITY leaf → a **story** under the section epic (do not file one issue per tiny leaf; do not duplicate #154–#158). Every story: Effort, Box, AMD, Parent epic, Refs #55.
 
 Work in a worktree from `origin/integration/v0.1`. Do not edit `includes/` or the two seam headers. Do not implement missing features in the same turn unless the user asked.
 
