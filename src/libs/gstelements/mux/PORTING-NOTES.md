@@ -20,6 +20,11 @@ CUDA line-by-line port.
   them. Installed here so CPU pipelines can scale at the mux surface.
 - Request sink pads `sink_%u`, always-present `src`. Demux: always `sink`,
   request `src_%u`.
+- Audio request pads `sink_audio_%u` (documented name; NVIDIA uses the same
+  `sink_%u` template for audio XOR video). Caps: `audio/x-raw` S16LE/F32LE
+  interleaved. Always-pad `src_audio` emits an `NvBufAudio` wrap (fork
+  `gstnvstreammux_audio.cpp`) so video `src` is not replaced. Same
+  batch-size / batched-push-timeout policy as video, independent queues.
 - Batching policy (v1 subset of the fork push loop): emit when `batch-size`
   buffers have arrived **or** `batched-push-timeout` microseconds after the
   first buffer of the current batch. `batch-size=0` does not form batches.
@@ -47,7 +52,8 @@ CUDA line-by-line port.
 
 - Round-robin scheduling using `max-same-source-frames` / `adaptive-batching`
   / `algorithm-type` (values are parsed; FIFO batching is still v1).
-- Audio mux/demux (`gstnvstreammux_audio`, `NvBufAudio`).
+- Audio demux (`nvstreamdemux` audio/x-raw split) and `NvDsAudioFrameMeta`
+  (`nvds_create_audio_batch_meta` lives in nvds_meta, not this packet).
 - `sync-inputs` NTP / peer-latency pacing (`gstnvtimesynch`, `gstnvstreammux_ntp`).
 - `live-source` GObject property (classic-era; not in nvmultistream2 specs).
 - `num-surfaces-per-frame` > 1 field-weaved compose.

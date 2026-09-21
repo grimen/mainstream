@@ -6,6 +6,19 @@ target_compile_definitions(test_nvstreammux PRIVATE
 set_target_properties(test_nvstreammux PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME nvstreammux COMMAND test_nvstreammux)
 
+add_executable(test_nvstreammux_audio test_nvstreammux_audio.c)
+target_link_libraries(test_nvstreammux_audio PRIVATE gstelements_mux)
+target_compile_options(test_nvstreammux_audio PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_nvstreammux_audio PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME nvstreammux_audio COMMAND test_nvstreammux_audio)
+
+add_executable(test_nvstreammux_audio_live test_nvstreammux_audio_live.c)
+target_link_libraries(test_nvstreammux_audio_live PRIVATE gstelements_mux)
+target_compile_options(test_nvstreammux_audio_live PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_nvstreammux_audio_live PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME nvstreammux_audio_live COMMAND test_nvstreammux_audio_live)
+set_tests_properties(nvstreammux_audio_live PROPERTIES TIMEOUT 30 SKIP_REGULAR_EXPRESSION "^SKIP")
+
 if(TARGET gstelements_mux_hip)
     add_executable(test_nvstreammux_gpu test_nvstreammux_gpu.c)
     target_link_libraries(test_nvstreammux_gpu PRIVATE gstelements_mux nvbufsurface)
@@ -20,6 +33,7 @@ if(TARGET gstelements_mux_hip)
     if(NOT CMAKE_HIP_ARCHITECTURES)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
-    set_target_properties(test_nvstreammux test_nvstreammux_gpu PROPERTIES LINKER_LANGUAGE CXX
+    set_target_properties(test_nvstreammux test_nvstreammux_gpu test_nvstreammux_audio
+                          test_nvstreammux_audio_live PROPERTIES LINKER_LANGUAGE CXX
                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()

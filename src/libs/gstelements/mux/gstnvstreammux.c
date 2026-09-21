@@ -6,6 +6,9 @@
  * emit when batch-size buffers have arrived OR batched-push-timeout µs after
  * the first buffer of a batch. HIP compose into CUDA_DEVICE; host blit fallback.
  * config-file-path is parsed (MuxConfigParser) and applies at least batch-size.
+ * Audio: request sink_audio_%u (audio/x-raw S16LE/F32LE interleaved) batches
+ * independently onto always-pad src_audio as NvBufAudio (fork
+ * gstnvstreammux_audio.cpp). Video sink_%u/src is unchanged.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -18,6 +21,7 @@
 #include "mux_hip.h"
 
 #include "gstnvdsmeta.h"
+#include "nvbufaudio.h"
 #include "nvbufsurface.h"
 
 #include <stdio.h>
@@ -35,6 +39,12 @@
 #define DEFAULT_HEIGHT 720
 
 #define FORMATS "NV12, RGBA, I420"
+
+#define AUDIO_CAPS                                                                                 \
+    "audio/x-raw, format = (string) { S16LE, F32LE }, "                                            \
+    "layout = (string) interleaved, rate = (int) [ 1, MAX ], channels = (int) [ 1, MAX ]; "        \
+    "audio/x-raw(memory:NVMM), format = (string) { S16LE, F32LE }, "                               \
+    "layout = (string) interleaved, rate = (int) [ 1, MAX ], channels = (int) [ 1, MAX ]"
 
 GST_DEBUG_CATEGORY_STATIC(gst_nvstreammux_debug);
 #define GST_CAT_DEFAULT gst_nvstreammux_debug
@@ -59,8 +69,15 @@ enum {
 typedef struct {
     GstPad *pad;
     guint index;
+    gboolean is_audio;
     GstVideoInfo info;
     gboolean have_info;
+    NvBufAudioFormat aformat;
+    NvBufAudioLayout alayout;
+    gint rate;
+    gint channels;
+    guint bpf;
+    gboolean have_ainfo;
     gint frame_num;
     gboolean eos;
 } GstNvMuxPad;
@@ -73,16 +90,21 @@ typedef struct {
 struct _GstNvStreamMux {
     GstElement parent;
     GstPad *srcpad;
+    GstPad *src_audio;
     GMutex lock;
     GCond cond;
     GThread *loop_thread;
     GQueue *pending;
+    GQueue *pending_audio;
     GList *sinks;
     gboolean stop;
     gboolean flushing;
     gboolean sent_stream_start;
     gboolean sent_caps;
     gboolean sent_segment;
+    gboolean sent_audio_stream_start;
+    gboolean sent_audio_caps;
+    gboolean sent_audio_segment;
     gboolean all_eos_sent;
     guint batch_size;
     gint timeout_usec;
@@ -102,6 +124,7 @@ struct _GstNvStreamMux {
     guint algorithm_type;
     GstVideoInfo out_info;
     gint64 first_us;
+    gint64 first_audio_us;
     GstFlowReturn last_flow;
 };
 
@@ -140,6 +163,12 @@ static GstStaticPadTemplate src_tmpl = GST_STATIC_PAD_TEMPLATE(
                     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
                     "framerate=(fraction)[ 0/1, MAX ]"));
 
+static GstStaticPadTemplate sink_audio_tmpl = GST_STATIC_PAD_TEMPLATE(
+    "sink_audio_%u", GST_PAD_SINK, GST_PAD_REQUEST, GST_STATIC_CAPS(AUDIO_CAPS));
+
+static GstStaticPadTemplate src_audio_tmpl =
+    GST_STATIC_PAD_TEMPLATE("src_audio", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS(AUDIO_CAPS));
+
 static void item_free(GstNvMuxItem *it)
 {
     if (!it)
@@ -153,6 +182,34 @@ static void pending_clear(GstNvStreamMux *mux)
 {
     while (mux->pending && !g_queue_is_empty(mux->pending))
         item_free(g_queue_pop_head(mux->pending));
+    while (mux->pending_audio && !g_queue_is_empty(mux->pending_audio))
+        item_free(g_queue_pop_head(mux->pending_audio));
+}
+
+static void drain_pad_queue(GQueue *q, GstNvMuxPad *mpad)
+{
+    GList *keep = NULL;
+    if (!q)
+        return;
+    while (!g_queue_is_empty(q)) {
+        GstNvMuxItem *it = g_queue_pop_head(q);
+        if (it->mpad == mpad)
+            item_free(it);
+        else
+            keep = g_list_append(keep, it);
+    }
+    for (GList *l = keep; l; l = l->next)
+        g_queue_push_tail(q, l->data);
+    g_list_free(keep);
+}
+
+static gboolean push_src_audio_event(GstNvStreamMux *mux, GstEvent *event)
+{
+    if (!mux->src_audio || !gst_pad_is_linked(mux->src_audio)) {
+        gst_event_unref(event);
+        return TRUE;
+    }
+    return gst_pad_push_event(mux->src_audio, event);
 }
 
 static GstNvMuxPad *pad_from_gst(GstPad *pad)
@@ -183,6 +240,64 @@ static GstCaps *make_src_caps(GstNvStreamMux *mux, const GstVideoInfo *in)
                                         GST_TYPE_FRACTION, fps_n, fps_d, NULL);
     gst_video_info_from_caps(&mux->out_info, caps);
     return caps;
+}
+
+static NvBufAudioFormat mux_audio_format(const gchar *fmt)
+{
+    if (!fmt)
+        return NVBUF_AUDIO_INVALID_FORMAT;
+    if (g_strcmp0(fmt, "S16LE") == 0)
+        return NVBUF_AUDIO_S16LE;
+    if (g_strcmp0(fmt, "F32LE") == 0)
+        return NVBUF_AUDIO_F32LE;
+    return NVBUF_AUDIO_INVALID_FORMAT;
+}
+
+static gboolean parse_audio_caps(GstNvMuxPad *mpad, GstCaps *caps)
+{
+    GstStructure *st;
+    const gchar *fmt, *layout;
+    gint rate = 0, channels = 0;
+    if (!caps || gst_caps_is_empty(caps) || gst_caps_get_size(caps) < 1)
+        return FALSE;
+    st = gst_caps_get_structure(caps, 0);
+    if (!st || !gst_structure_has_name(st, "audio/x-raw"))
+        return FALSE;
+    fmt = gst_structure_get_string(st, "format");
+    layout = gst_structure_get_string(st, "layout");
+    gst_structure_get_int(st, "rate", &rate);
+    gst_structure_get_int(st, "channels", &channels);
+    mpad->aformat = mux_audio_format(fmt);
+    if (mpad->aformat == NVBUF_AUDIO_INVALID_FORMAT || rate <= 0 || channels <= 0)
+        return FALSE;
+    mpad->alayout = (layout && g_strcmp0(layout, "non-interleaved") == 0)
+                        ? NVBUF_AUDIO_NON_INTERLEAVED
+                        : NVBUF_AUDIO_INTERLEAVED;
+    mpad->rate = rate;
+    mpad->channels = channels;
+    mpad->bpf = (guint)((mpad->aformat == NVBUF_AUDIO_F32LE ? 4 : 2) * channels);
+    mpad->have_ainfo = TRUE;
+    return TRUE;
+}
+
+static GstCaps *make_audio_src_caps(GstCaps *in)
+{
+    GstCaps *out = gst_caps_copy(in);
+    gst_caps_set_features(out, 0, gst_caps_features_from_string("memory:NVMM"));
+    return out;
+}
+
+static void audio_batch_free(gpointer data)
+{
+    NvBufAudio *b = data;
+    if (!b)
+        return;
+    if (b->audioBuffers) {
+        for (uint32_t i = 0; i < b->numFilled; i++)
+            g_free(b->audioBuffers[i].dataPtr);
+        g_free(b->audioBuffers);
+    }
+    g_free(b);
 }
 
 static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items)
@@ -290,6 +405,54 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items)
     return out;
 }
 
+static GstBuffer *form_audio_batch(GstNvStreamMux *mux, GList *items)
+{
+    guint n = g_list_length(items);
+    NvBufAudio *batch;
+    GstClockTime pts = GST_CLOCK_TIME_NONE;
+    GstClockTime dur = GST_CLOCK_TIME_NONE;
+    guint bi = 0;
+    GstBuffer *out;
+    if (n == 0)
+        return NULL;
+    batch = g_new0(NvBufAudio, 1);
+    batch->batchSize = n;
+    batch->audioBuffers = g_new0(NvBufAudioParams, n);
+    for (GList *l = items; l; l = l->next, bi++) {
+        GstNvMuxItem *it = l->data;
+        NvBufAudioParams *p = &batch->audioBuffers[bi];
+        GstMapInfo map = GST_MAP_INFO_INIT;
+        p->layout = it->mpad->have_ainfo ? it->mpad->alayout : NVBUF_AUDIO_INTERLEAVED;
+        p->format = it->mpad->have_ainfo ? it->mpad->aformat : NVBUF_AUDIO_S16LE;
+        p->bpf = it->mpad->have_ainfo ? it->mpad->bpf : 2;
+        p->channels = it->mpad->have_ainfo ? (uint32_t)it->mpad->channels : 1;
+        p->rate = it->mpad->have_ainfo ? (uint32_t)it->mpad->rate : 48000;
+        p->padId = it->mpad->index;
+        p->sourceId = it->mpad->index;
+        p->ntpTimestamp = mux->attach_sys_ts ? now_ntp_ns() : 0;
+        p->bufPts = GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(it->buf)) ? GST_BUFFER_PTS(it->buf) : 0;
+        p->duration = GST_BUFFER_DURATION_IS_VALID(it->buf) ? GST_BUFFER_DURATION(it->buf) : 0;
+        if (gst_buffer_map(it->buf, &map, GST_MAP_READ)) {
+            p->dataSize = (uint32_t)map.size;
+            p->dataPtr = g_malloc(map.size);
+            memcpy(p->dataPtr, map.data, map.size);
+            gst_buffer_unmap(it->buf, &map);
+        }
+        batch->numFilled++;
+        if (!GST_CLOCK_TIME_IS_VALID(pts))
+            pts = GST_BUFFER_PTS(it->buf);
+        if (GST_BUFFER_DURATION_IS_VALID(it->buf) && !GST_CLOCK_TIME_IS_VALID(dur))
+            dur = GST_BUFFER_DURATION(it->buf);
+    }
+    out = gst_buffer_new_wrapped_full(GST_MEMORY_FLAG_READONLY, batch, sizeof(NvBufAudio), 0,
+                                      sizeof(NvBufAudio), batch, audio_batch_free);
+    if (GST_CLOCK_TIME_IS_VALID(pts))
+        GST_BUFFER_PTS(out) = pts;
+    if (GST_CLOCK_TIME_IS_VALID(dur))
+        GST_BUFFER_DURATION(out) = dur;
+    return out;
+}
+
 static GstFlowReturn push_batch_list(GstNvStreamMux *mux, GList *items)
 {
     GstBuffer *out = form_batch(mux, items);
@@ -301,12 +464,54 @@ static GstFlowReturn push_batch_list(GstNvStreamMux *mux, GList *items)
     return gst_pad_push(mux->srcpad, out);
 }
 
+static GstFlowReturn push_audio_batch_list(GstNvStreamMux *mux, GList *items)
+{
+    GstBuffer *out = form_audio_batch(mux, items);
+    for (GList *l = items; l; l = l->next)
+        item_free(l->data);
+    g_list_free(items);
+    if (!out)
+        return GST_FLOW_ERROR;
+    if (!mux->src_audio || !gst_pad_is_linked(mux->src_audio)) {
+        gst_buffer_unref(out);
+        return GST_FLOW_NOT_LINKED;
+    }
+    return gst_pad_push(mux->src_audio, out);
+}
+
+static gboolean queue_ready(GQueue *q, gint64 first_us, guint batch_size, gint timeout_usec,
+                            gint64 now)
+{
+    if (!q || g_queue_is_empty(q) || batch_size == 0)
+        return FALSE;
+    if (q->length >= batch_size)
+        return TRUE;
+    return now >= first_us + (gint64)timeout_usec;
+}
+
+static GList *queue_take(GQueue *q, guint batch_size, gint64 *first_us)
+{
+    guint take;
+    GList *batch = NULL;
+    if (!q || g_queue_is_empty(q))
+        return NULL;
+    take = q->length;
+    if (batch_size && take > batch_size)
+        take = batch_size;
+    for (guint i = 0; i < take; i++)
+        batch = g_list_append(batch, g_queue_pop_head(q));
+    if (!g_queue_is_empty(q))
+        *first_us = g_get_monotonic_time();
+    return batch;
+}
+
 static gpointer mux_loop(gpointer data)
 {
     GstNvStreamMux *mux = data;
     g_mutex_lock(&mux->lock);
     while (!mux->stop) {
-        while (!mux->stop && !mux->flushing && g_queue_is_empty(mux->pending))
+        while (!mux->stop && !mux->flushing && g_queue_is_empty(mux->pending) &&
+               g_queue_is_empty(mux->pending_audio))
             g_cond_wait(&mux->cond, &mux->lock);
         if (mux->stop)
             break;
@@ -319,31 +524,57 @@ static gpointer mux_loop(gpointer data)
             g_cond_wait(&mux->cond, &mux->lock);
             continue;
         }
-        while (!mux->stop && !mux->flushing && mux->pending->length > 0 &&
-               mux->pending->length < mux->batch_size) {
-            gint64 deadline = mux->first_us + (gint64)mux->timeout_usec;
-            if (!g_cond_wait_until(&mux->cond, &mux->lock, deadline))
-                break;
+        {
+            gint64 now = g_get_monotonic_time();
+            gboolean v_ready =
+                queue_ready(mux->pending, mux->first_us, mux->batch_size, mux->timeout_usec, now);
+            gboolean a_ready = queue_ready(mux->pending_audio, mux->first_audio_us, mux->batch_size,
+                                           mux->timeout_usec, now);
+            if (!v_ready && !a_ready) {
+                gint64 dl = G_MAXINT64;
+                if (!g_queue_is_empty(mux->pending))
+                    dl = MIN(dl, mux->first_us + (gint64)mux->timeout_usec);
+                if (!g_queue_is_empty(mux->pending_audio))
+                    dl = MIN(dl, mux->first_audio_us + (gint64)mux->timeout_usec);
+                if (dl == G_MAXINT64)
+                    g_cond_wait(&mux->cond, &mux->lock);
+                else
+                    (void)g_cond_wait_until(&mux->cond, &mux->lock, dl);
+                continue;
+            }
         }
         if (mux->stop)
             break;
-        if (mux->flushing || g_queue_is_empty(mux->pending))
+        if (mux->flushing)
             continue;
-        guint take = mux->pending->length;
-        if (mux->batch_size && take > mux->batch_size)
-            take = mux->batch_size;
-        GList *batch = NULL;
-        for (guint i = 0; i < take; i++)
-            batch = g_list_append(batch, g_queue_pop_head(mux->pending));
-        if (!g_queue_is_empty(mux->pending))
-            mux->first_us = g_get_monotonic_time();
-        g_mutex_unlock(&mux->lock);
-        GstFlowReturn flow = push_batch_list(mux, batch);
-        g_mutex_lock(&mux->lock);
-        mux->last_flow = flow;
-        g_cond_broadcast(&mux->cond);
-        if (flow != GST_FLOW_OK && flow != GST_FLOW_FLUSHING && flow != GST_FLOW_NOT_LINKED)
-            break;
+        {
+            gint64 now = g_get_monotonic_time();
+            GList *vbatch = NULL;
+            GList *abatch = NULL;
+            GstFlowReturn vflow = GST_FLOW_OK;
+            GstFlowReturn aflow = GST_FLOW_OK;
+            gboolean had_video = FALSE;
+            if (queue_ready(mux->pending, mux->first_us, mux->batch_size, mux->timeout_usec, now)) {
+                vbatch = queue_take(mux->pending, mux->batch_size, &mux->first_us);
+                had_video = TRUE;
+            }
+            if (queue_ready(mux->pending_audio, mux->first_audio_us, mux->batch_size,
+                            mux->timeout_usec, now))
+                abatch = queue_take(mux->pending_audio, mux->batch_size, &mux->first_audio_us);
+            g_mutex_unlock(&mux->lock);
+            if (vbatch)
+                vflow = push_batch_list(mux, vbatch);
+            if (abatch)
+                aflow = push_audio_batch_list(mux, abatch);
+            g_mutex_lock(&mux->lock);
+            if (had_video)
+                mux->last_flow = vflow;
+            g_cond_broadcast(&mux->cond);
+            if (vflow != GST_FLOW_OK && vflow != GST_FLOW_FLUSHING && vflow != GST_FLOW_NOT_LINKED)
+                break;
+            if (aflow != GST_FLOW_OK && aflow != GST_FLOW_FLUSHING && aflow != GST_FLOW_NOT_LINKED)
+                break;
+        }
     }
     g_mutex_unlock(&mux->lock);
     return NULL;
@@ -364,11 +595,16 @@ static GstFlowReturn gst_nvstreammux_chain(GstPad *pad, GstObject *parent, GstBu
         return GST_FLOW_FLUSHING;
     }
     GstNvMuxItem *it = g_new0(GstNvMuxItem, 1);
+    GQueue *q = mpad->is_audio ? mux->pending_audio : mux->pending;
     it->buf = buf;
     it->mpad = mpad;
-    if (g_queue_is_empty(mux->pending))
-        mux->first_us = g_get_monotonic_time();
-    g_queue_push_tail(mux->pending, it);
+    if (g_queue_is_empty(q)) {
+        if (mpad->is_audio)
+            mux->first_audio_us = g_get_monotonic_time();
+        else
+            mux->first_us = g_get_monotonic_time();
+    }
+    g_queue_push_tail(q, it);
     g_cond_signal(&mux->cond);
     g_mutex_unlock(&mux->lock);
     return GST_FLOW_OK;
@@ -380,6 +616,14 @@ static gboolean gst_nvstreammux_sink_event(GstPad *pad, GstObject *parent, GstEv
     GstNvMuxPad *mpad = pad_from_gst(pad);
     switch (GST_EVENT_TYPE(event)) {
         case GST_EVENT_STREAM_START:
+            if (mpad && mpad->is_audio) {
+                if (!mux->sent_audio_stream_start) {
+                    mux->sent_audio_stream_start = TRUE;
+                    return push_src_audio_event(mux, event);
+                }
+                gst_event_unref(event);
+                return TRUE;
+            }
             if (!mux->sent_stream_start) {
                 mux->sent_stream_start = TRUE;
                 return gst_pad_push_event(mux->srcpad, event);
@@ -389,6 +633,20 @@ static gboolean gst_nvstreammux_sink_event(GstPad *pad, GstObject *parent, GstEv
         case GST_EVENT_CAPS: {
             GstCaps *caps = NULL;
             gst_event_parse_caps(event, &caps);
+            if (mpad && mpad->is_audio) {
+                (void)parse_audio_caps(mpad, caps);
+                if (mpad->have_ainfo && !mux->sent_audio_caps) {
+                    GstCaps *out = make_audio_src_caps(caps);
+                    gst_pad_set_caps(mux->src_audio, out);
+                    gboolean ok = push_src_audio_event(mux, gst_event_new_caps(gst_caps_ref(out)));
+                    gst_caps_unref(out);
+                    mux->sent_audio_caps = TRUE;
+                    gst_event_unref(event);
+                    return ok;
+                }
+                gst_event_unref(event);
+                return TRUE;
+            }
             if (mpad && gst_video_info_from_caps(&mpad->info, caps))
                 mpad->have_info = TRUE;
             if (mpad && mpad->have_info && !mux->sent_caps) {
@@ -404,6 +662,14 @@ static gboolean gst_nvstreammux_sink_event(GstPad *pad, GstObject *parent, GstEv
             return TRUE;
         }
         case GST_EVENT_SEGMENT:
+            if (mpad && mpad->is_audio) {
+                if (!mux->sent_audio_segment) {
+                    mux->sent_audio_segment = TRUE;
+                    return push_src_audio_event(mux, event);
+                }
+                gst_event_unref(event);
+                return TRUE;
+            }
             if (!mux->sent_segment) {
                 mux->sent_segment = TRUE;
                 return gst_pad_push_event(mux->srcpad, event);
@@ -427,12 +693,15 @@ static gboolean gst_nvstreammux_sink_event(GstPad *pad, GstObject *parent, GstEv
                 if (all && !mux->no_pipeline_eos && !mux->all_eos_sent) {
                     g_mutex_lock(&mux->lock);
                     g_cond_broadcast(&mux->cond);
-                    while (mux->pending && !g_queue_is_empty(mux->pending) && !mux->stop &&
+                    while (!mux->stop &&
                            (mux->last_flow == GST_FLOW_OK || mux->last_flow == GST_FLOW_FLUSHING ||
-                            mux->last_flow == GST_FLOW_NOT_LINKED))
+                            mux->last_flow == GST_FLOW_NOT_LINKED) &&
+                           ((mux->pending && !g_queue_is_empty(mux->pending)) ||
+                            (mux->pending_audio && !g_queue_is_empty(mux->pending_audio))))
                         g_cond_wait(&mux->cond, &mux->lock);
                     mux->all_eos_sent = TRUE;
                     g_mutex_unlock(&mux->lock);
+                    (void)push_src_audio_event(mux, gst_event_new_eos());
                     return gst_pad_push_event(mux->srcpad, gst_event_new_eos());
                 }
             }
@@ -442,14 +711,17 @@ static gboolean gst_nvstreammux_sink_event(GstPad *pad, GstObject *parent, GstEv
             mux->flushing = TRUE;
             g_cond_broadcast(&mux->cond);
             g_mutex_unlock(&mux->lock);
+            (void)push_src_audio_event(mux, gst_event_new_flush_start());
             return gst_pad_push_event(mux->srcpad, event);
         case GST_EVENT_FLUSH_STOP:
             g_mutex_lock(&mux->lock);
             pending_clear(mux);
             mux->flushing = FALSE;
             mux->sent_segment = FALSE;
+            mux->sent_audio_segment = FALSE;
             g_cond_broadcast(&mux->cond);
             g_mutex_unlock(&mux->lock);
+            (void)push_src_audio_event(mux, gst_event_new_flush_stop(TRUE));
             return gst_pad_push_event(mux->srcpad, event);
         default:
             return gst_pad_event_default(pad, parent, event);
@@ -461,33 +733,46 @@ static GstPad *gst_nvstreammux_request_new_pad(GstElement *element, GstPadTempla
 {
     GstNvStreamMux *mux = GST_NVSTREAMMUX(element);
     guint index = 0;
+    gboolean is_audio = FALSE;
     (void)caps;
+    if (templ && GST_PAD_TEMPLATE_NAME_TEMPLATE(templ) &&
+        g_str_has_prefix(GST_PAD_TEMPLATE_NAME_TEMPLATE(templ), "sink_audio_"))
+        is_audio = TRUE;
     if (name) {
-        if (sscanf(name, "sink_%u", &index) != 1) {
-            GST_ERROR_OBJECT(element, "Pad should be named 'sink_%%u'");
+        if (sscanf(name, "sink_audio_%u", &index) == 1)
+            is_audio = TRUE;
+        else if (sscanf(name, "sink_%u", &index) == 1)
+            is_audio = FALSE;
+        else {
+            GST_ERROR_OBJECT(element, "Pad should be named 'sink_%%u' or 'sink_audio_%%u'");
             return NULL;
         }
     }
     else {
         for (GList *l = mux->sinks; l; l = l->next) {
             GstNvMuxPad *p = l->data;
-            if (p->index >= index)
+            if (p->is_audio == is_audio && p->index >= index)
                 index = p->index + 1;
         }
     }
     for (GList *l = mux->sinks; l; l = l->next) {
         GstNvMuxPad *p = l->data;
-        if (p->index == index) {
-            GST_ERROR_OBJECT(element, "sink_%u already requested", index);
+        if (p->is_audio == is_audio && p->index == index) {
+            if (is_audio)
+                GST_ERROR_OBJECT(element, "sink_audio_%u already requested", index);
+            else
+                GST_ERROR_OBJECT(element, "sink_%u already requested", index);
             return NULL;
         }
     }
-    gchar *pname = g_strdup_printf("sink_%u", index);
+    gchar *pname =
+        is_audio ? g_strdup_printf("sink_audio_%u", index) : g_strdup_printf("sink_%u", index);
     GstPad *pad = gst_pad_new_from_template(templ, pname);
     g_free(pname);
     GstNvMuxPad *mpad = g_new0(GstNvMuxPad, 1);
     mpad->pad = pad;
     mpad->index = index;
+    mpad->is_audio = is_audio;
     gst_video_info_init(&mpad->info);
     gst_pad_set_element_private(pad, mpad);
     gst_pad_set_chain_function(pad, GST_DEBUG_FUNCPTR(gst_nvstreammux_chain));
@@ -504,17 +789,8 @@ static void gst_nvstreammux_release_pad(GstElement *element, GstPad *pad)
     GstNvMuxPad *mpad = pad_from_gst(pad);
     g_mutex_lock(&mux->lock);
     if (mpad) {
-        GList *keep = NULL;
-        while (!g_queue_is_empty(mux->pending)) {
-            GstNvMuxItem *it = g_queue_pop_head(mux->pending);
-            if (it->mpad == mpad)
-                item_free(it);
-            else
-                keep = g_list_append(keep, it);
-        }
-        for (GList *l = keep; l; l = l->next)
-            g_queue_push_tail(mux->pending, l->data);
-        g_list_free(keep);
+        drain_pad_queue(mux->pending, mpad);
+        drain_pad_queue(mux->pending_audio, mpad);
         mux->sinks = g_list_remove(mux->sinks, mpad);
         g_free(mpad);
     }
@@ -554,6 +830,9 @@ static GstStateChangeReturn gst_nvstreammux_change_state(GstElement *element, Gs
         mux->sent_stream_start = FALSE;
         mux->sent_caps = FALSE;
         mux->sent_segment = FALSE;
+        mux->sent_audio_stream_start = FALSE;
+        mux->sent_audio_caps = FALSE;
+        mux->sent_audio_segment = FALSE;
         g_mutex_unlock(&mux->lock);
     }
     return ret;
@@ -679,6 +958,8 @@ static void gst_nvstreammux_finalize(GObject *obj)
     pending_clear(mux);
     if (mux->pending)
         g_queue_free(mux->pending);
+    if (mux->pending_audio)
+        g_queue_free(mux->pending_audio);
     for (GList *l = mux->sinks; l; l = l->next)
         g_free(l->data);
     g_list_free(mux->sinks);
@@ -786,6 +1067,8 @@ static void gst_nvstreammux_class_init(GstNvStreamMuxClass *klass)
                                           "mainstream contributors");
     gst_element_class_add_static_pad_template(element_class, &sink_tmpl);
     gst_element_class_add_static_pad_template(element_class, &src_tmpl);
+    gst_element_class_add_static_pad_template(element_class, &sink_audio_tmpl);
+    gst_element_class_add_static_pad_template(element_class, &src_audio_tmpl);
     element_class->request_new_pad = GST_DEBUG_FUNCPTR(gst_nvstreammux_request_new_pad);
     element_class->release_pad = GST_DEBUG_FUNCPTR(gst_nvstreammux_release_pad);
     element_class->change_state = GST_DEBUG_FUNCPTR(gst_nvstreammux_change_state);
@@ -796,6 +1079,7 @@ static void gst_nvstreammux_init(GstNvStreamMux *mux)
     g_mutex_init(&mux->lock);
     g_cond_init(&mux->cond);
     mux->pending = g_queue_new();
+    mux->pending_audio = g_queue_new();
     mux->batch_size = DEFAULT_BATCH_SIZE;
     mux->timeout_usec = DEFAULT_BATCHED_PUSH_TIMEOUT;
     mux->num_surfaces_per_frame = DEFAULT_NUM_SURFACES;
@@ -809,6 +1093,9 @@ static void gst_nvstreammux_init(GstNvStreamMux *mux)
     mux->srcpad = gst_pad_new_from_static_template(&src_tmpl, "src");
     gst_pad_use_fixed_caps(mux->srcpad);
     gst_element_add_pad(GST_ELEMENT(mux), mux->srcpad);
+    mux->src_audio = gst_pad_new_from_static_template(&src_audio_tmpl, "src_audio");
+    gst_pad_use_fixed_caps(mux->src_audio);
+    gst_element_add_pad(GST_ELEMENT(mux), mux->src_audio);
 }
 
 gboolean gst_nvstreammux_register(GstPlugin *plugin)
