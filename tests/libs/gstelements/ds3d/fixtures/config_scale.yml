@@ -1,0 +1,7 @@
+name: dummy_pc_scale
+type: ds3d::datafilter
+in_caps: ds3d/datamap
+out_caps: ds3d/datamap
+config_body:
+  transform: scale
+  scale: 2.0

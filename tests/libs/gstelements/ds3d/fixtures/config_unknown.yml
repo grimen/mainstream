@@ -1,0 +1,11 @@
+name: dummy_pc_unknown
+type: ds3d::datafilter
+in_caps: ds3d/datamap
+out_caps: ds3d/datamap
+custom_lib_path: libnvds_3d_does_not_exist.so
+custom_create_function: createDoesNotExist
+config_body:
+  transform: scale
+  scale: 2.0
+  lidar_element_size: 4
+  not_a_real_key: 1

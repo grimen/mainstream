@@ -51,4 +51,5 @@ add_subdirectory(gstelements/nvdsxfer)
 add_subdirectory(gstelements/nvdsucx)
 add_subdirectory(gstelements/nvof)
 add_subdirectory(nvimgcodec)
+add_subdirectory(gstelements/ds3d)
 
