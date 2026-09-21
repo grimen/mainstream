@@ -297,8 +297,8 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
-| `nvds_rest_server` `/api/v1` | `planned · none` | L | cpu | fork civetweb server | DS_RestServer.html |
-| REST: stream add/remove | `planned · none` | M | cpu | same server | DS_RestServer.html |
+| `nvds_rest_server` `/api/v1` | `done · partial` | M | cpu | POSIX HTTP + jsoncpp (no civetweb) | `src/libs/nvds_rest_server/` #203 |
+| REST: stream add/remove | `done · partial` | S | cpu | POST `/api/v1/stream/add\|remove` | `tests/libs/nvds_rest_server` #203 |
 | REST: nvinfer/tracker/analytics reload | `planned · none` | M | cpu | same server | DS 9.0 notes |
 | OpenTelemetry exporters | `planned · none` | M | cpu | OSS OTel | DS 9.0 notes |
 | Prometheus exporters | `planned · none` | S | cpu | OSS Prometheus | DS 9.0 notes |
