@@ -32,6 +32,8 @@
 /src/bindings/pynvvideocodec/ @packet-pynvvideocodec
 /src/bindings/PyNvVideoCodec.py @packet-pynvvideocodec
 /tests/bindings/test_pynvvideocodec.py @packet-pynvvideocodec
+/src/bindings/pyservicemaker/ @packet-pyservicemaker
+/tests/bindings/test_pyservicemaker.py @packet-pyservicemaker
 /src/libs/surface/           @b1-owner
 /src/libs/gstelements/       @b2-owner @b3-owner @b5-owner @b6-owner
 

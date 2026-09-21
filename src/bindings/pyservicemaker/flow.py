@@ -1,0 +1,394 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+"""Flow API: batch_capture / inject / infer / render from DS 9.1 docs."""
+
+from __future__ import annotations
+
+from enum import IntEnum
+from pathlib import Path
+from urllib.parse import urlparse
+
+from . import _gst
+from .buffer import BufferRetriever, Feeder, Receiver
+from .pipeline import Pipeline
+from .probe import Probe
+
+
+class RenderMode(IntEnum):
+    DISPLAY = 0
+    DISCARD = 1
+    STREAM = 2
+
+
+class MediaType(IntEnum):
+    VIDEO = 0
+    AUDIO = 1
+
+
+class Flow:
+    def __init__(self, pipeline: Pipeline):
+        self.pipeline = pipeline
+        self._sources: list[str] = []
+        self._tail: str | None = None
+        self._mux: str | None = None
+        self._ended = False
+        self._infer_n = 0
+        self._unique = 0
+        self._hint_w = 1920
+        self._hint_h = 1080
+
+    def _uname(self, prefix: str) -> str:
+        self._unique += 1
+        return f"{prefix}_{self._unique}"
+
+    def capture(self, inputs=None, source_manager=None, media_types=None, **kwargs):
+        _ = (source_manager, media_types)
+        uris = _as_uri_list(inputs)
+        for uri in uris:
+            self._add_uri_source(uri, kwargs)
+        if self._sources:
+            self._tail = self._sources[-1]
+        return self
+
+    def batch_capture(self, inputs=None, smart_record_config=None, media_types=None, **kwargs):
+        _ = (smart_record_config, media_types)
+        uris = _as_uri_list(inputs)
+        width = int(kwargs.pop("width", 1920))
+        height = int(kwargs.pop("height", 1080))
+        batch_size = int(kwargs.pop("batch_size", max(len(uris), 1)))
+        timeout = int(kwargs.pop("batched_push_timeout", 33000))
+        mux_props = {
+            "batch-size": batch_size,
+            "width": width,
+            "height": height,
+            "batched-push-timeout": timeout,
+        }
+        for key in (
+            "gpu_id",
+            "buffer_pool_size",
+            "drop_pipeline_eos",
+            "live_source",
+            "file_loop",
+            "no_pipeline_eos",
+        ):
+            if key in kwargs:
+                mux_props[key] = kwargs.pop(key)
+        self.capture(uris, **kwargs)
+        mux = "mux" if self.pipeline.find("mux") is None else self._uname("mux")
+        self.pipeline.add("nvstreammux", mux, mux_props)
+        self._mux = mux
+        for src in self._sources:
+            self.pipeline.link((src, mux), ("", "sink_%u"))
+        self._tail = mux
+        return self
+
+    def inject(self, providers):
+        Gst = _gst.ensure_gst()
+        for provider in providers:
+            name = self._uname("inject")
+            fmt = getattr(provider, "format", "RGB") or "RGB"
+            width = int(getattr(provider, "width", 320) or 320)
+            height = int(getattr(provider, "height", 240) or 240)
+            fps = int(getattr(provider, "framerate", 30) or 30)
+            caps = f"video/x-raw,format={fmt},width={width},height={height},framerate={fps}/1"
+            props = {
+                "caps": caps,
+                "format": Gst.Format.TIME,
+                "is-live": False,
+                "do-timestamp": False,
+                "block": True,
+                "max-bytes": max(width * height * 4 * 8, 1),
+            }
+            self.pipeline.add("appsrc", name, props)
+            self.pipeline.attach(name, Feeder(name + "_feeder", provider))
+            self._sources.append(name)
+            self._tail = name
+            self._hint_w = width
+            self._hint_h = height
+        return self
+
+    def batch(self, **kwargs):
+        if self._mux:
+            return self
+        width = int(kwargs.pop("width", self._hint_w))
+        height = int(kwargs.pop("height", self._hint_h))
+        batch_size = int(kwargs.pop("batch_size", max(len(self._sources), 1)))
+        mux = "mux" if self.pipeline.find("mux") is None else self._uname("mux")
+        self.pipeline.add(
+            "nvstreammux",
+            mux,
+            {
+                "batch-size": batch_size,
+                "width": width,
+                "height": height,
+                "batched-push-timeout": int(kwargs.pop("batched_push_timeout", 33000)),
+                **kwargs,
+            },
+        )
+        self._mux = mux
+        for src in self._sources:
+            self._link_source_to_mux(src, mux)
+        self._tail = mux
+        return self
+
+    def infer(self, config=None, with_triton=False, **kwargs):
+        if config is None:
+            config = kwargs.pop("config_file_path", None)
+        factory = "nvinferserver" if with_triton else "nvinfer"
+        name = "infer" if self.pipeline.find("infer") is None else self._uname("infer")
+        props = dict(kwargs)
+        if config:
+            props["config-file-path"] = config
+        if not self._mux and self._sources:
+            self.batch()
+        self.pipeline.add(factory, name, props)
+        if self._tail:
+            self.pipeline.link(self._tail, name)
+        self._tail = name
+        self._infer_n += 1
+        return self
+
+    def track(self, **kwargs):
+        name = self._uname("track")
+        self.pipeline.add("nvtracker", name, kwargs)
+        if self._tail:
+            self.pipeline.link(self._tail, name)
+        self._tail = name
+        return self
+
+    def analyze(self, config_file_path, **kwargs):
+        name = self._uname("analytics")
+        props = dict(kwargs)
+        props["config-file-path"] = config_file_path
+        self.pipeline.add("nvdsanalytics", name, props)
+        if self._tail:
+            self.pipeline.link(self._tail, name)
+        self._tail = name
+        return self
+
+    def attach(self, what=None, name="", tips="", properties=None, **kwargs):
+        if what is None:
+            what = kwargs.get("what")
+        target = self._tail
+        if target is None:
+            return self
+        if isinstance(what, Probe):
+            self.pipeline.attach(target, what, name=name, tips=tips or "src")
+            return self
+        if isinstance(what, str):
+            self.pipeline.attach(target, what, name=name, tips=tips, properties=properties)
+            return self
+        return self
+
+    def retrieve(self, retriever: BufferRetriever, **kwargs):
+        _ = kwargs
+        name = "sink" if self.pipeline.find("sink") is None else self._uname("sink")
+        self.pipeline.add("appsink", name, {"emit-signals": True, "sync": False})
+        if self._tail:
+            self.pipeline.link(self._tail, name)
+        self.pipeline.attach(name, Receiver(name + "_rx", retriever))
+        self._tail = name
+        self._ended = True
+        return self
+
+    def render(self, mode=None, enable_osd=True, **kwargs):
+        if mode is None:
+            mode = kwargs.pop("mode", RenderMode.DISPLAY)
+        if not self._mux and self._sources:
+            self.batch(
+                width=kwargs.pop("width", self._hint_w),
+                height=kwargs.pop("height", self._hint_h),
+            )
+        self._link_source_converts()
+        if self._tail and _gst.have_factory("nvvideoconvert"):
+            conv = self._uname("conv")
+            self.pipeline.add("nvvideoconvert", conv)
+            self.pipeline.link(self._tail, conv)
+            self._tail = conv
+        if enable_osd and _gst.have_factory("nvdsosd"):
+            osd = "osd" if self.pipeline.find("osd") is None else self._uname("osd")
+            osd_props = {"process-mode": 0}
+            self.pipeline.add("nvdsosd", osd, osd_props)
+            if self._tail:
+                self.pipeline.link(self._tail, osd)
+            self._tail = osd
+        sink_name = "sink" if self.pipeline.find("sink") is None else self._uname("sink")
+        sink_props = dict(kwargs)
+        if mode == RenderMode.DISCARD or not _display_sink_available():
+            factory = "fakesink"
+            sink_props.setdefault("sync", False)
+        elif _gst.have_factory("nveglglessink"):
+            factory = "nveglglessink"
+        elif _gst.have_factory("autovideosink"):
+            factory = "autovideosink"
+        else:
+            factory = "fakesink"
+            sink_props.setdefault("sync", False)
+        self.pipeline.add(factory, sink_name, sink_props)
+        if self._tail:
+            self.pipeline.link(self._tail, sink_name)
+        self._tail = sink_name
+        self._ended = True
+        return self
+
+    def encode(self, dest, **kwargs):
+        _ = kwargs
+        name = self._uname("enc")
+        self.pipeline.add("filesink", name, {"location": dest, "sync": False})
+        if self._tail:
+            self.pipeline.link(self._tail, name)
+        self._tail = name
+        self._ended = True
+        return self
+
+    def fork(self):
+        return Flow(self.pipeline)
+
+    def select(self, media_type=None, originator=None):
+        _ = (media_type, originator)
+        return self
+
+    def decode(self):
+        if self._tail and _gst.have_factory("nvv4l2decoder"):
+            name = self._uname("dec")
+            self.pipeline.add("nvv4l2decoder", name)
+            self.pipeline.link(self._tail, name)
+            self._tail = name
+        return self
+
+    def publish(self, **kwargs):
+        name = self._uname("msg")
+        self.pipeline.add("nvmsgbroker", name, kwargs)
+        if self._tail:
+            self.pipeline.link(self._tail, name)
+        self._tail = name
+        self._ended = True
+        return self
+
+    def preprocess(self, config_file, **kwargs):
+        name = self._uname("pre")
+        props = dict(kwargs)
+        props["config-file"] = config_file
+        self.pipeline.add("nvdspreprocess", name, props)
+        if self._tail:
+            self.pipeline.link(self._tail, name)
+        self._tail = name
+        return self
+
+    def __call__(self, timeout_s: float = 120.0):
+        if not self._ended:
+            self.render(mode=RenderMode.DISCARD, sync=False)
+        self.pipeline.start().wait(timeout_s=timeout_s)
+        return self
+
+    def _add_uri_source(self, uri: str, kwargs: dict):
+        name = self._uname("src")
+        gst_uri = _as_gst_uri(uri)
+        if _gst.have_factory("nvurisrcbin"):
+            props = {"uri": gst_uri}
+            if "gpu_id" in kwargs:
+                props["gpu-id"] = kwargs["gpu_id"]
+            if "file_loop" in kwargs:
+                props["file-loop"] = kwargs["file_loop"]
+            self.pipeline.add("nvurisrcbin", name, props)
+            self._sources.append(name)
+            self._tail = name
+            return
+        path = _uri_to_path(gst_uri)
+        self.pipeline.add("filesrc", name, {"location": path})
+        last = name
+        if path.endswith((".h264", ".264", ".h265", ".hevc")) and _gst.have_factory("h264parse"):
+            parser = self._uname("parser")
+            self.pipeline.add("h264parse", parser)
+            self.pipeline.link(last, parser)
+            last = parser
+        if _gst.have_factory("nvv4l2decoder"):
+            dec = self._uname("dec")
+            self.pipeline.add("nvv4l2decoder", dec)
+            self.pipeline.link(last, dec)
+            last = dec
+        elif _gst.have_factory("decodebin"):
+            dec = self._uname("decodebin")
+            self.pipeline.add("decodebin", dec)
+            self.pipeline.link(last, dec)
+            last = dec
+        self._sources.append(last)
+        self._tail = last
+
+    def _link_source_to_mux(self, src: str, mux: str):
+        """RGB/I420 appsrc needs nvvideoconvert before mux (mux is NV12/RGBA/I420)."""
+        el = self.pipeline.find(src)
+        fmt = ""
+        if el is not None:
+            try:
+                caps = el.get("caps")
+                if caps is not None:
+                    fmt = caps.to_string() if hasattr(caps, "to_string") else str(caps)
+            except Exception:  # noqa: BLE001
+                fmt = ""
+        if "format=RGB" in fmt or "format=(string)RGB" in fmt:
+            conv = self._uname("preconv")
+            self.pipeline.add("nvvideoconvert", conv)
+            self.pipeline.link(src, conv)
+            self.pipeline.link((conv, mux), ("", "sink_%u"))
+            return
+        self.pipeline.link((src, mux), ("", "sink_%u"))
+
+    def _link_source_converts(self):
+        if self._mux or not self._sources:
+            return
+        if self._sources and self._tail in self._sources:
+            src = self._tail
+            if _gst.have_factory("nvvideoconvert"):
+                conv = self._uname("preconv")
+                self.pipeline.add("nvvideoconvert", conv)
+                self.pipeline.link(src, conv)
+                self._tail = conv
+
+
+def _display_sink_available() -> bool:
+    return _gst.have_factory("nveglglessink") or _gst.have_factory("autovideosink")
+
+
+def _as_uri_list(inputs):
+    if inputs is None:
+        return []
+    if isinstance(inputs, (list, tuple)):
+        out = []
+        for item in inputs:
+            out.extend(_as_uri_list(item))
+        return out
+    text = str(inputs)
+    if text.endswith((".yml", ".yaml")) and Path(text).is_file():
+        return _uris_from_yaml(text)
+    return [text]
+
+
+def _uris_from_yaml(path: str) -> list[str]:
+    try:
+        import yaml
+    except ImportError:
+        return [path]
+    data = yaml.safe_load(Path(path).read_text()) or {}
+    uris = []
+    for item in data.get("source-list") or []:
+        if isinstance(item, dict) and item.get("uri"):
+            uris.append(str(item["uri"]))
+        elif isinstance(item, str):
+            uris.append(item)
+    return uris or [path]
+
+
+def _as_gst_uri(uri: str) -> str:
+    if "://" in uri:
+        return uri
+    return Path(uri).resolve().as_uri()
+
+
+def _uri_to_path(uri: str) -> str:
+    if "://" not in uri:
+        return uri
+    parsed = urlparse(uri)
+    if parsed.scheme == "file":
+        return parsed.path
+    return uri

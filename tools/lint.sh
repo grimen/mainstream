@@ -32,12 +32,20 @@ list_py() {
         tools/fleet/gen-nvinfer-fixtures.py \
         tests/bindings/test_pyds_lite.py \
         tests/bindings/test_pynvvideocodec.py \
+        tests/bindings/test_pyservicemaker.py \
         src/bindings/pyds_lite/__init__.py \
         src/bindings/PyNvVideoCodec.py \
         src/bindings/pynvvideocodec/__init__.py \
         src/bindings/pynvvideocodec/_gst.py \
         src/bindings/pynvvideocodec/decoder.py \
-        src/bindings/pynvvideocodec/encoder.py
+        src/bindings/pynvvideocodec/encoder.py \
+        src/bindings/pyservicemaker/__init__.py \
+        src/bindings/pyservicemaker/_gst.py \
+        src/bindings/pyservicemaker/buffer.py \
+        src/bindings/pyservicemaker/flow.py \
+        src/bindings/pyservicemaker/osd.py \
+        src/bindings/pyservicemaker/pipeline.py \
+        src/bindings/pyservicemaker/probe.py
 }
 
 # Additive shell only — not NVIDIA scripts/install.sh etc.

@@ -1,0 +1,459 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+"""Pipeline.add/link/start/wait matching pipeline.hpp + DS 9.1 Python docs."""
+
+from __future__ import annotations
+
+from enum import IntEnum
+from pathlib import Path
+
+from . import _gst
+from .buffer import Feeder, Receiver
+from .probe import Probe
+
+
+class PipelineState(IntEnum):
+    INVALID = 0
+    EMPTY = 1
+    NULL = 1
+    READY = 2
+    PAUSED = 3
+    PLAYING = 4
+
+
+class Message:
+    def __init__(self, type_=0):
+        self._type = type_
+
+    def type(self):
+        return self._type
+
+
+class EOSMessage(Message):
+    def __init__(self, data=None):
+        super().__init__(1)
+        self._data = data
+
+
+class DynamicSourceMessage(Message):
+    def __init__(self, data=None, source_id=0, source_added=False):
+        super().__init__(2)
+        self._data = data
+        self._source_id = source_id
+        self._source_added = source_added
+        self.sensor_id = ""
+        self.sensor_name = ""
+        self.uri = ""
+
+    def isSourceAdded(self):
+        return self._source_added
+
+    def getSourceId(self):
+        return self._source_id
+
+    def getSensorId(self):
+        return self.sensor_id
+
+    def getSensorName(self):
+        return self.sensor_name
+
+    def getUri(self):
+        return self.uri
+
+
+class StateTransitionMessage(Message):
+    def __init__(
+        self, data=None, name="", old_state=PipelineState.NULL, new_state=PipelineState.NULL
+    ):
+        super().__init__(3)
+        self._data = data
+        self._name = name
+        self.old_state = old_state
+        self.new_state = new_state
+        self.origin = name
+
+    def getName(self):
+        return self._name
+
+    def getState(self):
+        return self.old_state, self.new_state
+
+
+def _gst_state(state: PipelineState):
+    Gst = _gst.ensure_gst()
+    return {
+        PipelineState.INVALID: Gst.State.NULL,
+        PipelineState.EMPTY: Gst.State.NULL,
+        PipelineState.READY: Gst.State.READY,
+        PipelineState.PAUSED: Gst.State.PAUSED,
+        PipelineState.PLAYING: Gst.State.PLAYING,
+    }.get(state, Gst.State.NULL)
+
+
+class Element:
+    def __init__(self, gst_element, name: str, factory: str):
+        self._gst = gst_element
+        self._name = name
+        self._factory = factory
+
+    @property
+    def gst(self):
+        return self._gst
+
+    @property
+    def name(self):
+        return self._name
+
+    @property
+    def factory_name(self):
+        return self._factory
+
+    def set(self, properties=None, **kwargs):
+        props = {}
+        if isinstance(properties, dict):
+            props.update(properties)
+        elif properties is not None:
+            raise TypeError("Element.set expects a dict of properties")
+        props.update(kwargs)
+        for key, value in props.items():
+            _set_property(self._gst, key, value)
+        return self
+
+    def get(self, key):
+        name = _gst.hyphen(key)
+        try:
+            return self._gst.get_property(name)
+        except Exception:  # noqa: BLE001
+            alt = key.replace("-", "_")
+            return self._gst.get_property(alt)
+
+
+class Pipeline:
+    def __init__(self, name, config_file=None):
+        Gst = _gst.ensure_gst()
+        self._name = name
+        self._bin = Gst.Pipeline.new(name)
+        if self._bin is None:
+            raise RuntimeError(f"failed to create pipeline {name!r}")
+        self._elements: dict[str, Element] = {}
+        self._mux_sink_index = 0
+        self._listener = None
+        self._running = False
+        self._error = None
+        if config_file:
+            self._load_yaml(config_file)
+
+    @property
+    def gst(self):
+        return self._bin
+
+    def add(self, element_type, name, properties=None, *args, **kwargs):
+        Gst = _gst.ensure_gst()
+        props = _collect_props(properties, args, kwargs)
+        factory = _gst.resolve_factory(element_type)
+        el = Gst.ElementFactory.make(factory, name)
+        if el is None:
+            raise RuntimeError(
+                f"factory {element_type!r} ({factory}) missing — "
+                "build gst plugins and set GST_PLUGIN_PATH"
+            )
+        wrapped = Element(el, name, factory)
+        if props:
+            wrapped.set(props)
+        if not self._bin.add(el):
+            raise RuntimeError(f"failed to add {name!r} to pipeline")
+        self._elements[name] = wrapped
+        return self
+
+    def find(self, name):
+        return self._elements.get(name)
+
+    def __getitem__(self, name):
+        el = self.find(name)
+        if el is None:
+            raise RuntimeError(name + " Not found")
+        return el
+
+    def link(self, *args):
+        if len(args) == 2 and isinstance(args[0], tuple) and isinstance(args[1], tuple):
+            (src, dst), (spad, dpad) = args
+            self._link_pair(src, dst, spad or "", dpad or "")
+            return self
+        names = [str(a) for a in args]
+        for a, b in zip(names, names[1:]):
+            self._link_pair(a, b, "", "")
+        return self
+
+    def _link_pair(self, src_name, dst_name, src_pad="", dst_pad=""):
+        src = self[src_name]
+        dst = self[dst_name]
+        if not dst_pad and _has_request_sink(dst.gst):
+            dst_pad = "sink_%u"
+        if dst_pad and "%" in dst_pad:
+            self._link_request(src, dst, src_pad, dst_pad)
+            return
+        if src_pad or dst_pad:
+            if not src.gst.link_pads(src_pad or "src", dst.gst, dst_pad or "sink"):
+                raise RuntimeError(
+                    f"link {src_name}:{src_pad or 'src'} → {dst_name}:{dst_pad or 'sink'} failed"
+                )
+            return
+        srcpad = src.gst.get_static_pad("src")
+        if srcpad is None:
+            _defer_pad_added(src.gst, dst.gst, lambda d: _request_sink(d, "sink_%u"))
+            return
+        if not src.gst.link(dst.gst):
+            raise RuntimeError(f"link {src_name} → {dst_name} failed")
+
+    def _link_request(self, src: Element, dst: Element, src_pad: str, dst_tmpl: str):
+        sink = _request_sink(dst.gst, dst_tmpl)
+        srcpad = src.gst.get_static_pad(src_pad or "src")
+        if srcpad is None:
+            _defer_pad_added(src.gst, dst.gst, lambda _d, pad=sink: pad)
+            return
+        ret = srcpad.link(sink)
+        Gst = _gst.ensure_gst()
+        if ret != Gst.PadLinkReturn.OK:
+            raise RuntimeError(
+                f"link {src.name}:{src_pad or 'src'} → {dst.name}:{sink.get_name()} failed ({ret})"
+            )
+
+    def attach(self, element_name, what, name="", tips="", properties=None):
+        el = self[element_name]
+        if isinstance(what, Probe):
+            pad_name = tips if tips in ("src", "sink") else "src"
+            what.attach(el, pad_name=pad_name)
+            return self
+        if isinstance(what, Feeder):
+            _attach_feeder(el, what)
+            return self
+        if isinstance(what, Receiver):
+            _attach_receiver(el, what)
+            return self
+        if isinstance(what, str):
+            # GREEN NVIDIA modules (measure_fps_probe, …) are not compiled here.
+            _ = (name, properties)
+            return self
+        if hasattr(what, "attach"):
+            what.attach(el.gst)
+        return self
+
+    def prepare(self, listener=None):
+        if listener is not None:
+            self._listener = listener
+        return 0
+
+    def activate(self):
+        return self.start()
+
+    def start(self, listener=None):
+        Gst = _gst.ensure_gst()
+        if listener is not None:
+            self._listener = listener
+        ret = self._bin.set_state(Gst.State.PLAYING)
+        if ret == Gst.StateChangeReturn.FAILURE:
+            raise RuntimeError("GStreamer PLAYING failed")
+        self._running = True
+        self._error = None
+        return self
+
+    def wait(self, timeout_s: float = 120.0):
+        Gst = _gst.ensure_gst()
+        bus = self._bin.get_bus()
+        deadline = int(timeout_s * Gst.SECOND)
+        mask = Gst.MessageType.EOS | Gst.MessageType.ERROR
+        if self._listener:
+            mask |= Gst.MessageType.STATE_CHANGED
+        while True:
+            msg = bus.timed_pop_filtered(deadline, mask)
+            if msg is None:
+                self.stop()
+                raise TimeoutError(f"pipeline {self._name!r} wait timed out")
+            if msg.type == Gst.MessageType.ERROR:
+                err, dbg = msg.parse_error()
+                self.stop()
+                raise RuntimeError(f"{err.message} ({dbg})")
+            if msg.type == Gst.MessageType.EOS:
+                if self._listener:
+                    self._listener(self, EOSMessage())
+                break
+            if msg.type == Gst.MessageType.STATE_CHANGED and self._listener:
+                if msg.src == self._bin:
+                    old, new, _pending = msg.parse_state_changed()
+                    self._listener(
+                        self,
+                        StateTransitionMessage(
+                            name=self._name,
+                            old_state=_from_gst_state(old),
+                            new_state=_from_gst_state(new),
+                        ),
+                    )
+        self.stop()
+        return self
+
+    def stop(self):
+        Gst = _gst.ensure_gst()
+        self._bin.set_state(Gst.State.NULL)
+        self._running = False
+        return self
+
+    def pause(self):
+        Gst = _gst.ensure_gst()
+        self._bin.set_state(Gst.State.PAUSED)
+        return self
+
+    def resume(self):
+        Gst = _gst.ensure_gst()
+        self._bin.set_state(Gst.State.PLAYING)
+        return self
+
+    def isRunning(self) -> bool:
+        Gst = _gst.ensure_gst()
+        _ok, state, _pending = self._bin.get_state(0)
+        return state == Gst.State.PLAYING
+
+    def _load_yaml(self, path):
+        try:
+            import yaml
+        except ImportError as exc:
+            raise ImportError("Pipeline YAML constructor needs pyyaml") from exc
+        data = yaml.safe_load(Path(path).read_text()) or {}
+        ds = data.get("deepstream") or data.get("pipeline") or data
+        nodes = ds.get("nodes") or ds.get("elements") or []
+        for node in nodes:
+            ntype = node.get("type") or node.get("factory")
+            nname = node.get("name")
+            if not ntype or not nname:
+                continue
+            if "." in ntype and not _gst.have_factory(ntype):
+                continue
+            props = node.get("properties") or {}
+            self.add(ntype, nname, props)
+        edges = ds.get("edges") or {}
+        if isinstance(edges, dict):
+            for src, dst in edges.items():
+                if isinstance(dst, list):
+                    prev = src
+                    for item in dst:
+                        self._link_pair(prev, str(item), "", "")
+                        prev = str(item)
+                else:
+                    self._link_pair(str(src), str(dst), "", "")
+        elif isinstance(edges, list):
+            for edge in edges:
+                if isinstance(edge, (list, tuple)) and len(edge) >= 2:
+                    self.link(*[str(x) for x in edge])
+
+
+def _collect_props(properties, args, kwargs):
+    props = {}
+    if isinstance(properties, dict):
+        props.update(properties)
+    elif properties is not None:
+        pairs = (properties,) + tuple(args)
+        if len(pairs) % 2 != 0:
+            raise TypeError("C++-style add() properties must be key, value pairs")
+        for i in range(0, len(pairs), 2):
+            props[str(pairs[i])] = pairs[i + 1]
+        args = ()
+    if args:
+        raise TypeError("unexpected extra positional args to Pipeline.add")
+    props.update(kwargs)
+    return props
+
+
+def _set_property(gst_el, key, value):
+    Gst = _gst.ensure_gst()
+    name = _gst.hyphen(key)
+    if isinstance(value, str) and name == "caps":
+        value = Gst.Caps.from_string(value)
+    elif isinstance(value, str):
+        pspec = gst_el.find_property(name)
+        if pspec is not None and "Caps" in pspec.value_type.name:
+            value = Gst.Caps.from_string(value)
+    try:
+        gst_el.set_property(name, value)
+    except Exception:
+        gst_el.set_property(key, value)
+
+
+def _has_request_sink(gst_el) -> bool:
+    tmpl = gst_el.get_pad_template("sink_%u")
+    return tmpl is not None
+
+
+def _request_sink(gst_el, tmpl_name="sink_%u"):
+    if hasattr(gst_el, "request_pad_simple"):
+        pad = gst_el.request_pad_simple(tmpl_name)
+        if pad is not None:
+            return pad
+    tmpl = gst_el.get_pad_template(tmpl_name)
+    if tmpl is None:
+        raise RuntimeError(f"{gst_el.get_name()} has no pad template {tmpl_name}")
+    pad = gst_el.request_pad(tmpl, None, None)
+    if pad is None:
+        raise RuntimeError(f"request pad {tmpl_name} on {gst_el.get_name()} failed")
+    return pad
+
+
+def _defer_pad_added(src, dst, make_sink):
+    def on_pad_added(_el, pad, dest):
+        if pad.get_direction() != _gst.ensure_gst().PadDirection.SRC:
+            return
+        if pad.is_linked():
+            return
+        sink = make_sink(dest) if callable(make_sink) else make_sink
+        if sink is None:
+            sink = dest.get_static_pad("sink") or _request_sink(dest, "sink_%u")
+        pad.link(sink)
+
+    src.connect("pad-added", on_pad_added, dst)
+
+
+def _from_gst_state(st):
+    Gst = _gst.ensure_gst()
+    return {
+        Gst.State.NULL: PipelineState.NULL,
+        Gst.State.READY: PipelineState.READY,
+        Gst.State.PAUSED: PipelineState.PAUSED,
+        Gst.State.PLAYING: PipelineState.PLAYING,
+    }.get(st, PipelineState.INVALID)
+
+
+def _attach_feeder(element: Element, feeder: Feeder):
+    provider = feeder.provider
+    count = {"n": 0}
+
+    def on_need_data(appsrc, length):
+        buf = provider.generate(length)
+        Gst = _gst.ensure_gst()
+        if not buf:
+            appsrc.emit("end-of-stream")
+            return
+        gstbuf = Gst.Buffer.new_allocate(None, len(buf.data), None)
+        gstbuf.fill(0, buf.data)
+        fps = int(getattr(provider, "framerate", 30) or 30)
+        gstbuf.pts = count["n"] * Gst.SECOND // fps
+        gstbuf.duration = Gst.SECOND // fps
+        count["n"] += 1
+        appsrc.emit("push-buffer", gstbuf)
+
+    element.gst.connect("need-data", on_need_data)
+
+
+def _attach_receiver(element: Element, receiver: Receiver):
+    def on_new_sample(sink):
+        sample = sink.emit("pull-sample")
+        if sample is None:
+            return _gst.ensure_gst().FlowReturn.OK
+        buf = sample.get_buffer()
+        receiver.retriever.consume(_GstBuf(buf))
+        return _gst.ensure_gst().FlowReturn.OK
+
+    element.gst.connect("new-sample", on_new_sample)
+
+
+class _GstBuf:
+    def __init__(self, buf):
+        self._buf = buf
+        self.timestamp = int(buf.pts) if buf is not None else 0

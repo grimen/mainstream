@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+"""pyservicemaker — Pipeline/Flow over mainstream gst factories (#207).
+
+NVIDIA: ``from pyservicemaker import Pipeline, Flow``
+GREEN ``src/service-maker/**`` is the read-only contract. This package does not
+compile NVIDIA CUDA service-maker apps or lidar modules.
+
+v1: Pipeline.add/link/start/wait and Flow.batch_capture/inject/infer/render
+using nvstreammux, nvvideoconvert, nvinfer, nvdsosd, nvv4l2decoder.
+"""
+
+# osd is a module (samples: `from pyservicemaker import osd` then osd.Text).
+from . import osd as osd  # noqa: F401
+from .buffer import (
+    Buffer,
+    BufferProvider,
+    BufferRetriever,
+    ColorFormat,
+    Feeder,
+    Receiver,
+    as_tensor,
+)
+from .flow import Flow, MediaType, RenderMode
+from .osd import Color, Font, FontFamily, Text
+from .pipeline import (
+    DynamicSourceMessage,
+    Element,
+    EOSMessage,
+    Message,
+    Pipeline,
+    PipelineState,
+    StateTransitionMessage,
+)
+from .probe import BatchMetadataOperator, BufferOperator, Probe
+
+
+class postprocessing:
+    class ObjectDetectorOutputConverter:
+        def __call__(self, output_layers):
+            _ = output_layers
+            return []
+
+
+class CommonFactory:
+    @staticmethod
+    def create(plugin_name, object_name):
+        _ = (plugin_name, object_name)
+        return None
+
+
+class SensorInfo:
+    def __init__(self, sensor_id="", sensor_name="", uri=""):
+        self.sensor_id = sensor_id
+        self.sensor_name = sensor_name
+        self.uri = uri
+
+
+class SourceConfig:
+    def __init__(self):
+        self.sensor_list = []
+
+    def load(self, path):
+        _ = path
+        return self
+
+
+class RecordConfig:
+    def __init__(self, recording_type="local", **kwargs):
+        self.recording_type = recording_type
+        for key, value in kwargs.items():
+            setattr(self, key, value)
+
+
+class utils:  # noqa: N801 — NVIDIA import is `from pyservicemaker import utils`
+    class PerfMonitor:
+        def __init__(self, *args, **kwargs):
+            _ = (args, kwargs)
+
+        def apply(self, *args, **kwargs):
+            _ = (args, kwargs)
+
+        def add_stream(self, *args, **kwargs):
+            _ = (args, kwargs)
+
+        def remove_stream(self, *args, **kwargs):
+            _ = (args, kwargs)
+
+
+class signal:  # noqa: N801
+    class Emitter:
+        def attach(self, *args, **kwargs):
+            _ = (args, kwargs)
+
+        def set(self, properties=None):
+            _ = properties
+
+
+__all__ = [
+    "BatchMetadataOperator",
+    "Buffer",
+    "BufferOperator",
+    "BufferProvider",
+    "BufferRetriever",
+    "Color",
+    "ColorFormat",
+    "CommonFactory",
+    "DynamicSourceMessage",
+    "EOSMessage",
+    "Element",
+    "Feeder",
+    "Flow",
+    "Font",
+    "FontFamily",
+    "MediaType",
+    "Message",
+    "Pipeline",
+    "PipelineState",
+    "Probe",
+    "Receiver",
+    "RecordConfig",
+    "RenderMode",
+    "SensorInfo",
+    "SourceConfig",
+    "StateTransitionMessage",
+    "Text",
+    "as_tensor",
+    "osd",
+    "postprocessing",
+    "signal",
+    "utils",
+]
