@@ -20,24 +20,24 @@ Pipeline-unblock class on GitHub issues only — not a score on PARITY leaves. E
 
 Within a class: hard blockers first, then smaller Effort. Epics are not labeled; they inherit the highest open child. #9 (A8) is a role. #33/#55 are a pre-release gate, not P0–P3.
 
-P0 spine (#154 → #156 → #155 → #157) is **closed**. Target is `done · full` on this box. Closed packets stay closed; remainder of `done · partial` is a **new** story per epic (#286–#297).
+P0 spine (#154 → #156 → #155 → #157) is **closed**. Target is `done · full` on this box. Closed packets stay closed. **One open story per `done · partial` leaf (#300–#390 = 91).** Grouped remainders #286–#297 are closed (superseded).
 
 ## Epics
 
-| Epic | PARITY | Highest | Open stories |
+| Epic | PARITY | Highest | Open remainder leaves |
 |---:|---|---|---|
-| [#169](https://github.com/grimen/mainstream/issues/169) | §1 Memory | P1 | #286 remainder-to-full · #279 MapNvmmBuffer |
-| [#170](https://github.com/grimen/mainstream/issues/170) | §2 Metadata | P2 | #287 remainder-to-full |
-| [#171](https://github.com/grimen/mainstream/issues/171) | §3 Inference | P1 | #288 remainder-to-full |
-| [#172](https://github.com/grimen/mainstream/issues/172) | §4 Stream graph | P1 | #289 remainder-to-full · #281 mux NTP |
-| [#173](https://github.com/grimen/mainstream/issues/173) | §5 Convert/OSD/analytics | P1 | #290 remainder-to-full · #280 UYVY |
-| [#174](https://github.com/grimen/mainstream/issues/174) | §6 Codecs | P1 | #291 remainder-to-full |
-| [#175](https://github.com/grimen/mainstream/issues/175) | §7 Tracking | P2 | #292 remainder-to-full |
-| [#176](https://github.com/grimen/mainstream/issues/176) | §8 Messaging | P2 | #293 remainder-to-full |
-| [#177](https://github.com/grimen/mainstream/issues/177) | §9 Apps | P2 | #294 remainder-to-full · #282 test3 · #7 T4 (P3, Box=n) |
-| [#178](https://github.com/grimen/mainstream/issues/178) | §10 REST/IoT | P2 | #295 remainder-to-full |
-| [#179](https://github.com/grimen/mainstream/issues/179) | §11 Python | P2 | #296 remainder-to-full · #283 official pyds (P3) |
-| [#180](https://github.com/grimen/mainstream/issues/180) | §12 DeepStream Libraries | P2 | #297 remainder-to-full |
+| [#169](https://github.com/grimen/mainstream/issues/169) | §1 Memory | P1 | #300–#315 (16) · #279 MapNvmm |
+| [#170](https://github.com/grimen/mainstream/issues/170) | §2 Metadata | P2 | #316–#320 (5) |
+| [#171](https://github.com/grimen/mainstream/issues/171) | §3 Inference | P1 | #321–#332 (12) |
+| [#172](https://github.com/grimen/mainstream/issues/172) | §4 Stream graph | P1 | #333–#345 (13) · #281 mux NTP |
+| [#173](https://github.com/grimen/mainstream/issues/173) | §5 Convert/OSD/analytics | P1 | #346–#359 (14) · #280 UYVY |
+| [#174](https://github.com/grimen/mainstream/issues/174) | §6 Codecs | P1 | #360–#365 (6) |
+| [#175](https://github.com/grimen/mainstream/issues/175) | §7 Tracking | P2 | #366–#369 (4) |
+| [#176](https://github.com/grimen/mainstream/issues/176) | §8 Messaging | P2 | #370–#375 (6) |
+| [#177](https://github.com/grimen/mainstream/issues/177) | §9 Apps | P2 | #376–#379 (4) · #282 test3 · #7 T4 |
+| [#178](https://github.com/grimen/mainstream/issues/178) | §10 REST/IoT | P2 | #380–#384 (5) |
+| [#179](https://github.com/grimen/mainstream/issues/179) | §11 Python | P2 | #385–#386 (2) · #283 official pyds |
+| [#180](https://github.com/grimen/mainstream/issues/180) | §12 DeepStream Libraries | P2 | #387–#390 (4) |
 
 ## Open holes (reuse)
 
@@ -59,28 +59,107 @@ Process (not PARITY leaves): [#9](https://github.com/grimen/mainstream/issues/9)
 
 ## Open stories — remainder `done · partial` → `done · full`
 
-Do not reopen closed packets. One grouped remainder story per epic.
+Do not reopen closed packets. **91 stories = 91 `done · partial` leaves** (#300–#390). #286–#297 closed as superseded.
 
 | Pri | Issue | Parent | Effort | Box | Title |
 |---|---:|---:|---|---|---|
-| P1 | #286 | #169 | L | gpu | remainder to done · full — §1 memory/surfaces |
-| P2 | #287 | #170 | M | cpu | remainder to done · full — §2 metadata |
-| P1 | #288 | #171 | L | gpu | remainder to done · full — §3 inference |
-| P1 | #289 | #172 | L | gpu | remainder to done · full — §4 stream graph |
-| P1 | #290 | #173 | L | gpu | remainder to done · full — §5 convert/OSD/analytics |
-| P1 | #291 | #174 | M | gpu | remainder to done · full — §6 codecs |
-| P2 | #292 | #175 | L | gpu | remainder to done · full — §7 tracking |
-| P2 | #293 | #176 | M | cpu | remainder to done · full — §8 messaging |
-| P2 | #294 | #177 | L | cpu | remainder to done · full — §9 apps |
-| P2 | #295 | #178 | M | cpu | remainder to done · full — §10 REST/IoT |
-| P2 | #296 | #179 | L | cpu | remainder to done · full — §11 Python |
-| P2 | #297 | #180 | L | gpu | remainder to done · full — §12 DeepStream Libraries |
+| P1 | #300 | #169 | S | gpu | NvBufSurfaceCreate / Destroy / Allocate |
+| P1 | #301 | #169 | S | gpu | NvBufSurfaceCopy |
+| P1 | #302 | #169 | S | gpu | NvBufSurfaceMap / UnMap / GetMapParams |
+| P1 | #303 | #169 | S | gpu | NvBufSurfaceFromFd / Import |
+| P1 | #304 | #169 | S | gpu | fdmap live GBM DMABUF |
+| P1 | #305 | #169 | M | gpu | VA/DMABUF through mux → convert → nvinfer |
+| P1 | #306 | #169 | S | gpu | NvBufSurfaceMapCudaBuffer (HIP ptr) |
+| P1 | #307 | #169 | S | gpu | NvBufSurfaceSyncForCpu / ForDevice |
+| P1 | #308 | #169 | S | gpu | NvBufSurfaceMapEglImage |
+| P1 | #309 | #169 | S | gpu | NvBufSurfTransform (scale/convert) |
+| P1 | #310 | #169 | M | gpu | NvBufSurfTransformComposite |
+| P1 | #311 | #169 | M | gpu | NvBufSurfTransformCompositeBlend |
+| P1 | #312 | #169 | M | gpu | Multi-input composite blend |
+| P1 | #313 | #169 | S | cpu | NvBufSurfTransformSyncObjFromFile |
+| P1 | #314 | #169 | S | gpu | Gst bufferpool |
+| P1 | #315 | #169 | M | gpu | nvdsxfer / nvdsucx |
+| P2 | #316 | #170 | S | cpu | gst helper + latency family |
+| P2 | #317 | #170 | S | cpu | Analytics metadata |
+| P2 | #318 | #170 | S | cpu | nvdsmetamux / metainsert / metaextract |
+| P2 | #319 | #170 | S | gpu | Dewarper metadata |
+| P2 | #320 | #170 | S | gpu | Optical-flow metadata |
+| P1 | #321 | #171 | S | gpu | nvinfer factory + INI/YAML |
+| P1 | #322 | #171 | S | gpu | ONNX MIGraphX host tensors |
+| P1 | #323 | #171 | M | gpu | ONNX MIGraphX device tensors |
+| P1 | #324 | #171 | S | gpu | Secondary GIE |
+| P1 | #325 | #171 | S | gpu | HIP nvds_roi_gather RGBA |
+| P1 | #326 | #171 | S | cpu | Custom bbox parsers |
+| P1 | #327 | #171 | L | gpu | IPlugin / PluginFactory |
+| P1 | #328 | #171 | M | gpu | INT8 auto-calibration |
+| P1 | #329 | #171 | L | gpu | nvinferserver |
+| P1 | #330 | #171 | M | gpu | nvdspreprocess |
+| P1 | #331 | #171 | M | gpu | nvdspostprocess |
+| P1 | #332 | #171 | M | gpu | ORT + MIGraphX EP |
+| P1 | #333 | #172 | M | gpu | nvstreammux classic props |
+| P1 | #334 | #172 | S | cpu | mux config-file-path |
+| P1 | #335 | #172 | M | gpu | Mux HIP batch-compose |
+| P1 | #336 | #172 | S | cpu | Audio mux |
+| P1 | #337 | #172 | S | cpu | nvstreamdemux |
+| P1 | #338 | #172 | S | cpu | nvurisrcbin |
+| P1 | #339 | #172 | M | cpu | nvmultiurisrcbin + REST |
+| P1 | #340 | #172 | S | cpu | nvdynamicsrcbin |
+| P1 | #341 | #172 | S | gpu | nvvideotestsrc |
+| P1 | #342 | #172 | S | cpu | nvreplay |
+| P1 | #343 | #172 | M | cpu | smart record gst-nvdssr |
+| P1 | #344 | #172 | S | cpu | nvdsmodelmux |
+| P1 | #345 | #172 | S | gpu | nvunixfdsrc/sink |
+| P1 | #346 | #173 | M | gpu | nvvideoconvert factory |
+| P1 | #347 | #173 | M | gpu | Device-resident frames |
+| P1 | #348 | #173 | S | gpu | nvdsosd HIP bbox |
+| P1 | #349 | #173 | M | gpu | GPU text / glyph atlas |
+| P1 | #350 | #173 | S | gpu | nveglglessink |
+| P1 | #351 | #173 | S | gpu | nvdsanalytics ROI |
+| P1 | #352 | #173 | S | cpu | nvdsanalytics line-crossing |
+| P1 | #353 | #173 | M | gpu | nvdewarper core |
+| P1 | #354 | #173 | M | gpu | nvmultistreamtiler |
+| P1 | #355 | #173 | S | gpu | nvblender |
+| P1 | #356 | #173 | S | gpu | nvsegvisual |
+| P1 | #357 | #173 | L | gpu | nvof / nvofvisual |
+| P1 | #358 | #173 | S | gpu | nvdsvideotemplate / dsexample |
+| P1 | #359 | #173 | L | gpu | DS3D |
+| P1 | #360 | #174 | S | gpu | nvv4l2decoder |
+| P1 | #361 | #174 | M | gpu | VA decode default |
+| P1 | #362 | #174 | S | gpu | nvv4l2enc |
+| P1 | #363 | #174 | S | gpu | nvjpegdec/enc |
+| P1 | #364 | #174 | S | gpu | nvimagedec/enc |
+| P1 | #365 | #174 | S | cpu | nvarguscamerasrc |
+| P2 | #366 | #175 | S | gpu | NvDCF |
+| P2 | #367 | #175 | M | gpu | NvDeepSORT ReID |
+| P2 | #368 | #175 | L | gpu | MaskTracker |
+| P2 | #369 | #175 | S | cpu | tracker sub-batch / REST reload |
+| P2 | #370 | #176 | S | cpu | nvmsgconv |
+| P2 | #371 | #176 | S | cpu | protobuf / json-glib schemas |
+| P2 | #372 | #176 | S | cpu | kafka/redis live |
+| P2 | #373 | #176 | S | cpu | AMQP adapter |
+| P2 | #374 | #176 | S | cpu | MQTT adapter |
+| P2 | #375 | #176 | S | cpu | Azure IoT adapter |
+| P2 | #376 | #177 | S | cpu | deepstream-test2 |
+| P2 | #377 | #177 | S | cpu | deepstream-test4 |
+| P2 | #378 | #177 | L | cpu | deepstream-test5 / deepstream-app |
+| P2 | #379 | #177 | S | cpu | NvDsYamlParser |
+| P2 | #380 | #178 | S | cpu | nvds_rest_server /api/v1 |
+| P2 | #381 | #178 | S | cpu | REST nvinfer/tracker/analytics reload |
+| P2 | #382 | #178 | S | cpu | OpenTelemetry exporters |
+| P2 | #383 | #178 | S | cpu | Kafka SASL/TLS leftover |
+| P2 | #384 | #178 | M | cpu | NMOS |
+| P2 | #385 | #179 | M | cpu | pyds_lite ctypes |
+| P2 | #386 | #179 | L | cpu | pyservicemaker |
+| P2 | #387 | #180 | S | cpu | meta-wheel import names |
+| P2 | #388 | #180 | L | gpu | CV-CUDA |
+| P2 | #389 | #180 | M | gpu | nvImageCodec |
+| P2 | #390 | #180 | M | gpu | PyNvVideoCodec |
 
-Docs packets: [#278](https://github.com/grimen/mainstream/issues/278) rescore · [#285](https://github.com/grimen/mainstream/issues/285) remainder-to-full map.
+Docs packets: [#278](https://github.com/grimen/mainstream/issues/278) rescore · [#285](https://github.com/grimen/mainstream/issues/285) grouped remainders (superseded) · [#299](https://github.com/grimen/mainstream/issues/299) per-leaf split.
 
 ## Shipped (closed packets — do not reopen)
 
-Close comments point at PARITY + parent epic. Remainder of `done · partial` is #286–#297 (not a reopen).
+Close comments point at PARITY + parent epic. Remainder of `done · partial` is #300–#390 (not a reopen). #286–#297 closed as superseded.
 
 | PARITY (shipped subset) | Closed issue | Notes |
 |---|---:|---|

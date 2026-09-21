@@ -1,5 +1,11 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — one story per done · partial leaf (#299)
+
+- Board Ready (~30) did not match 91 `done · partial` leaves because remainders were 12 epic-grouped stories (#286–#297).
+- Split to **#300–#390** (91 stories). Each PARITY `done · partial` row Evidence cites its leaf issue. #286–#297 closed as superseded.
+- Count check: Status `done · partial` = 91 = open remainder stories. `planned`/`progress` still #279–#283 and #7.
+
 ## 2026-09-21 — remainder to done · full (#285)
 
 - Target is `done · full` wherever a portable wrap exists. Promoted 27 leaves whose wrap was already complete (`done · partial` + Effort —) → `done · full`.
