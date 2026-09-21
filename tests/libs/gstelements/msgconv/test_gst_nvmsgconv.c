@@ -2,6 +2,8 @@
 #include <gst/gst.h>
 #include <stdio.h>
 
+#include "nvdsmeta_schema.h"
+
 #ifndef GST_PLUGIN_DIR
 #define GST_PLUGIN_DIR "."
 #endif
@@ -31,9 +33,14 @@ int main(int argc, char **argv)
     GstElement *e = gst_element_factory_make("nvmsgconv", "m");
     CHECK(e != NULL, "factory");
     gboolean dummy = FALSE;
+    gint payload_type = -1;
     g_object_set(e, "dummy-payload", TRUE, "unique-id", 9, NULL);
-    g_object_get(e, "dummy-payload", &dummy, NULL);
+    g_object_get(e, "dummy-payload", &dummy, "payload-type", &payload_type, NULL);
     CHECK(dummy == TRUE, "dummy-payload");
+    CHECK(payload_type == NVDS_PAYLOAD_DEEPSTREAM_MINIMAL, "default payload-type MINIMAL");
+    g_object_set(e, "payload-type", NVDS_PAYLOAD_DEEPSTREAM_PROTOBUF, NULL);
+    g_object_get(e, "payload-type", &payload_type, NULL);
+    CHECK(payload_type == NVDS_PAYLOAD_DEEPSTREAM_PROTOBUF, "payload-type protobuf");
     gst_object_unref(e);
 
     err = NULL;

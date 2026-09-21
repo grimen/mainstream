@@ -1,8 +1,19 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * Contract: nvds_msg2p_ctx_create(type) + nvds_msg2p_generate() from a filled
+ * NvDsEventMsgMeta (includes/nvdsmeta_schema.h, src/libs/nvmsgconv/nvmsgconv.h).
+ *
+ * MINIMAL JSON keeps objectId / classId / frameId / bbox.{left,top,width,height}.
+ * DEEPSTREAM JSON uses frozen NvDsEventMsgMeta field names (not invented keys).
+ * PROTOBUF is proto3 of src/libs/nvmsgconv/nvds_event_msg.proto; parse back
+ * objClassId, bbox, objectId from wire tags (not from the encoder).
+ */
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "nvdsmeta.h"
 #include "nvdsmeta_schema.h"
 #include "nvmsgconv.h"
 
@@ -15,11 +26,191 @@ static int g_fail;
         }                                                                                          \
     } while (0)
 
-int main(void)
+/* nvds_event_msg.proto field numbers (frozen schema names). */
+#define PB_BBOX 3
+#define PB_BBOX_TOP 1
+#define PB_BBOX_LEFT 2
+#define PB_BBOX_WIDTH 3
+#define PB_BBOX_HEIGHT 4
+#define PB_OBJ_CLASS_ID 6
+#define PB_OBJECT_ID 15
+
+static int json_has(const char *s, const char *needle)
+{
+    return s && needle && strstr(s, needle) != NULL;
+}
+
+static void fill_event(NvDsEventMsgMeta *m)
+{
+    memset(m, 0, sizeof *m);
+    m->type = NVDS_EVENT_MOVING;
+    m->objType = NVDS_OBJECT_TYPE_PERSON;
+    m->objectId = (gchar *)"trk-7";
+    m->objClassId = 7;
+    m->frameId = 12;
+    m->bbox.left = 10.5f;
+    m->bbox.top = 20.f;
+    m->bbox.width = 30.f;
+    m->bbox.height = 40.f;
+    m->sensorId = 3;
+    m->moduleId = 4;
+    m->placeId = 5;
+    m->componentId = 6;
+    m->trackingId = 99;
+    m->confidence = 0.9;
+    m->ts = (gchar *)"2018-04-11T04:59:59.828Z";
+    m->sensorStr = (gchar *)"cam-0";
+    m->otherAttrs = (gchar *)"color=red";
+    m->videoPath = (gchar *)"/tmp/v.mp4";
+    m->location.lat = 37.5;
+    m->location.lon = -121.5;
+    m->location.alt = 10.0;
+    m->coordinate.x = 1.0;
+    m->coordinate.y = 2.0;
+    m->coordinate.z = 3.0;
+    m->visibility = 0.8f;
+}
+
+static int read_varint(const uint8_t **p, const uint8_t *end, uint64_t *out)
+{
+    uint64_t v = 0;
+    int shift = 0;
+    while (*p < end) {
+        uint8_t b = *(*p)++;
+        v |= (uint64_t)(b & 0x7f) << shift;
+        if ((b & 0x80) == 0) {
+            *out = v;
+            return 1;
+        }
+        shift += 7;
+        if (shift > 63)
+            return 0;
+    }
+    return 0;
+}
+
+static int skip_wt(const uint8_t **p, const uint8_t *end, int wt)
+{
+    uint64_t n;
+    switch (wt) {
+        case 0:
+            return read_varint(p, end, &n);
+        case 1:
+            if (*p + 8 > end)
+                return 0;
+            *p += 8;
+            return 1;
+        case 2:
+            if (!read_varint(p, end, &n) || *p + (size_t)n > end)
+                return 0;
+            *p += (size_t)n;
+            return 1;
+        case 5:
+            if (*p + 4 > end)
+                return 0;
+            *p += 4;
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static int read_f32(const uint8_t **p, const uint8_t *end, float *out)
+{
+    uint32_t u;
+    if (*p + 4 > end)
+        return 0;
+    u = (uint32_t)(*p)[0] | ((uint32_t)(*p)[1] << 8) | ((uint32_t)(*p)[2] << 16) |
+        ((uint32_t)(*p)[3] << 24);
+    memcpy(out, &u, 4);
+    *p += 4;
+    return 1;
+}
+
+static int parse_bbox(const uint8_t *b, size_t n, float *top, float *left, float *width,
+                      float *height)
+{
+    const uint8_t *p = b, *end = b + n;
+    *top = *left = *width = *height = 0.f;
+    while (p < end) {
+        uint64_t key;
+        uint32_t fn, wt;
+        if (!read_varint(&p, end, &key))
+            return 0;
+        fn = (uint32_t)(key >> 3);
+        wt = (uint32_t)(key & 7);
+        if (wt == 5 && fn >= PB_BBOX_TOP && fn <= PB_BBOX_HEIGHT) {
+            float f;
+            if (!read_f32(&p, end, &f))
+                return 0;
+            if (fn == PB_BBOX_TOP)
+                *top = f;
+            else if (fn == PB_BBOX_LEFT)
+                *left = f;
+            else if (fn == PB_BBOX_WIDTH)
+                *width = f;
+            else
+                *height = f;
+        }
+        else if (!skip_wt(&p, end, (int)wt)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int parse_event_pb(const uint8_t *b, size_t n, int32_t *class_id, float *top, float *left,
+                          float *width, float *height, char *oid, size_t oid_sz)
+{
+    const uint8_t *p = b, *end = b + n;
+    *class_id = 0;
+    *top = *left = *width = *height = 0.f;
+    if (oid_sz)
+        oid[0] = 0;
+    while (p < end) {
+        uint64_t key, len, vint;
+        uint32_t fn, wt;
+        if (!read_varint(&p, end, &key))
+            return 0;
+        fn = (uint32_t)(key >> 3);
+        wt = (uint32_t)(key & 7);
+        if (fn == PB_OBJ_CLASS_ID && wt == 0) {
+            if (!read_varint(&p, end, &vint))
+                return 0;
+            *class_id = (int32_t)vint;
+        }
+        else if (fn == PB_OBJECT_ID && wt == 2) {
+            if (!read_varint(&p, end, &len) || p + (size_t)len > end)
+                return 0;
+            if (oid_sz) {
+                size_t cpy = (size_t)len < oid_sz - 1 ? (size_t)len : oid_sz - 1;
+                memcpy(oid, p, cpy);
+                oid[cpy] = 0;
+            }
+            p += (size_t)len;
+        }
+        else if (fn == PB_BBOX && wt == 2) {
+            if (!read_varint(&p, end, &len) || p + (size_t)len > end)
+                return 0;
+            if (!parse_bbox(p, (size_t)len, top, left, width, height))
+                return 0;
+            p += (size_t)len;
+        }
+        else if (!skip_wt(&p, end, (int)wt)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void test_minimal_compat(void)
 {
     NvDsMsg2pCtx *ctx = nvds_msg2p_ctx_create(NULL, NVDS_PAYLOAD_DEEPSTREAM_MINIMAL);
-    CHECK(ctx != NULL, "create");
     NvDsEventMsgMeta m;
+    NvDsEvent ev;
+    NvDsPayload *p;
+
+    CHECK(ctx != NULL, "minimal create");
     memset(&m, 0, sizeof m);
     m.objectId = (gchar *)"trk-7";
     m.objClassId = 0;
@@ -28,15 +219,159 @@ int main(void)
     m.bbox.top = 20.f;
     m.bbox.width = 30.f;
     m.bbox.height = 40.f;
-    NvDsEvent ev = {.eventType = 0, .metadata = &m};
-    NvDsPayload *p = nvds_msg2p_generate(ctx, &ev, 1);
-    CHECK(p != NULL && p->payload != NULL, "generate");
-    CHECK(p->payloadSize == strlen((char *)p->payload), "size");
-    CHECK(strstr((char *)p->payload, "trk-7") != NULL, "objectId");
-    CHECK(strstr((char *)p->payload, "\"left\":10.5") != NULL, "bbox left");
-    CHECK(strstr((char *)p->payload, "\"frameId\":12") != NULL, "frameId");
+    ev.eventType = 0;
+    ev.metadata = &m;
+    p = nvds_msg2p_generate(ctx, &ev, 1);
+    CHECK(p != NULL && p->payload != NULL, "minimal generate");
+    CHECK(p->payloadSize == strlen((char *)p->payload), "minimal size");
+    CHECK(json_has((char *)p->payload, "trk-7"), "objectId");
+    CHECK(json_has((char *)p->payload, "\"left\":10.5"), "bbox left");
+    CHECK(json_has((char *)p->payload, "\"frameId\":12"), "frameId");
+    CHECK(json_has((char *)p->payload, "\"classId\":"), "classId key");
     nvds_msg2p_release(ctx, p);
     nvds_msg2p_ctx_destroy(ctx);
+}
+
+static void test_ctx_types(void)
+{
+    static const NvDsPayloadType types[] = {
+        NVDS_PAYLOAD_DEEPSTREAM, NVDS_PAYLOAD_DEEPSTREAM_MINIMAL, NVDS_PAYLOAD_DEEPSTREAM_PROTOBUF};
+    NvDsEventMsgMeta m;
+    NvDsEvent ev;
+    guint i;
+
+    fill_event(&m);
+    ev.eventType = m.type;
+    ev.metadata = &m;
+
+    for (i = 0; i < G_N_ELEMENTS(types); i++) {
+        NvDsMsg2pCtx *ctx = nvds_msg2p_ctx_create(NULL, types[i]);
+        NvDsPayload *p;
+        CHECK(ctx != NULL, "ctx create");
+        CHECK(ctx && ctx->payloadType == types[i], "payloadType stored");
+        p = nvds_msg2p_generate(ctx, &ev, 1);
+        CHECK(p != NULL && p->payload != NULL && p->payloadSize > 0, "generate filled meta");
+        if (types[i] == NVDS_PAYLOAD_DEEPSTREAM_PROTOBUF) {
+            int32_t cls = -1;
+            float top = 0, left = 0, width = 0, height = 0;
+            char oid[32];
+            CHECK(((const char *)p->payload)[0] != '{', "protobuf is not JSON");
+            CHECK(parse_event_pb((const uint8_t *)p->payload, p->payloadSize, &cls, &top, &left,
+                                 &width, &height, oid, sizeof oid),
+                  "protobuf parse");
+            CHECK(cls == 7, "protobuf objClassId");
+            CHECK(left == 10.5f, "protobuf bbox left");
+            CHECK(top == 20.f, "protobuf bbox top");
+            CHECK(width == 30.f, "protobuf bbox width");
+            CHECK(height == 40.f, "protobuf bbox height");
+            CHECK(strcmp(oid, "trk-7") == 0, "protobuf objectId");
+        }
+        else {
+            const char *js = (const char *)p->payload;
+            CHECK(js[0] == '{', "JSON object");
+            CHECK(json_has(js, "\"objectId\":\"trk-7\""), "JSON objectId");
+            CHECK(json_has(js, "\"bbox\""), "JSON bbox");
+            CHECK(json_has(js, "\"left\":10.5"), "JSON bbox left");
+            CHECK(json_has(js, "\"top\":"), "JSON bbox top");
+            CHECK(json_has(js, "\"width\":"), "JSON bbox width");
+            CHECK(json_has(js, "\"height\":"), "JSON bbox height");
+            CHECK(json_has(js, "\"frameId\":12"), "JSON frameId");
+            if (types[i] == NVDS_PAYLOAD_DEEPSTREAM) {
+                CHECK(json_has(js, "\"objClassId\":7"), "DEEPSTREAM objClassId");
+                CHECK(json_has(js, "\"sensorId\":3"), "DEEPSTREAM sensorId");
+                CHECK(json_has(js, "\"moduleId\":4"), "DEEPSTREAM moduleId");
+                CHECK(json_has(js, "\"placeId\":5"), "DEEPSTREAM placeId");
+                CHECK(json_has(js, "\"componentId\":6"), "DEEPSTREAM componentId");
+                CHECK(json_has(js, "\"trackingId\":99"), "DEEPSTREAM trackingId");
+                CHECK(json_has(js, "\"ts\":\"2018-04-11T04:59:59.828Z\""), "DEEPSTREAM ts");
+                CHECK(json_has(js, "\"sensorStr\":\"cam-0\""), "DEEPSTREAM sensorStr");
+                CHECK(json_has(js, "\"videoPath\":\"/tmp/v.mp4\""), "DEEPSTREAM videoPath");
+                CHECK(json_has(js, "\"location\""), "DEEPSTREAM location");
+                CHECK(json_has(js, "\"lat\":"), "DEEPSTREAM location.lat");
+                CHECK(json_has(js, "\"lon\":"), "DEEPSTREAM location.lon");
+                CHECK(json_has(js, "\"alt\":"), "DEEPSTREAM location.alt");
+                CHECK(json_has(js, "\"coordinate\""), "DEEPSTREAM coordinate");
+                CHECK(json_has(js, "\"confidence\":"), "DEEPSTREAM confidence");
+                CHECK(json_has(js, "\"visibility\":"), "DEEPSTREAM visibility");
+                CHECK(!json_has(js, "\"classId\":"), "DEEPSTREAM does not invent classId");
+            }
+            else {
+                CHECK(json_has(js, "\"classId\":7"), "MINIMAL classId");
+            }
+        }
+        nvds_msg2p_release(ctx, p);
+        nvds_msg2p_ctx_destroy(ctx);
+    }
+}
+
+static void test_generate_multiple(void)
+{
+    NvDsMsg2pCtx *ctx = nvds_msg2p_ctx_create(NULL, NVDS_PAYLOAD_DEEPSTREAM);
+    NvDsEventMsgMeta m[2];
+    NvDsEvent ev[2];
+    guint n = 0;
+    NvDsPayload **arr;
+
+    fill_event(&m[0]);
+    fill_event(&m[1]);
+    m[1].objectId = (gchar *)"trk-8";
+    m[1].objClassId = 8;
+    ev[0].eventType = m[0].type;
+    ev[0].metadata = &m[0];
+    ev[1].eventType = m[1].type;
+    ev[1].metadata = &m[1];
+    arr = nvds_msg2p_generate_multiple(ctx, ev, 2, &n);
+    CHECK(arr != NULL && n == 2, "generate_multiple count");
+    if (arr && n == 2) {
+        CHECK(arr[0] && json_has((char *)arr[0]->payload, "trk-7"), "multiple[0]");
+        CHECK(arr[1] && json_has((char *)arr[1]->payload, "trk-8"), "multiple[1]");
+        nvds_msg2p_release(ctx, arr[0]);
+        nvds_msg2p_release(ctx, arr[1]);
+        g_free(arr);
+    }
+    nvds_msg2p_ctx_destroy(ctx);
+}
+
+static void test_generate_new(void)
+{
+    NvDsMsg2pCtx *ctx = nvds_msg2p_ctx_create(NULL, NVDS_PAYLOAD_DEEPSTREAM_MINIMAL);
+    NvDsObjectMeta obj;
+    NvDsFrameMeta frame;
+    NvDsMsg2pMetaInfo info;
+    NvDsPayload *p;
+
+    memset(&obj, 0, sizeof obj);
+    memset(&frame, 0, sizeof frame);
+    obj.class_id = 7;
+    obj.obj_label[0] = 'c';
+    obj.obj_label[1] = 'a';
+    obj.obj_label[2] = 'r';
+    obj.obj_label[3] = 0;
+    obj.rect_params.left = 10.5f;
+    obj.rect_params.top = 20.f;
+    obj.rect_params.width = 30.f;
+    obj.rect_params.height = 40.f;
+    frame.frame_num = 12;
+    memset(&info, 0, sizeof info);
+    info.objMeta = &obj;
+    info.frameMeta = &frame;
+    info.mediaType = (gchar *)"video";
+    p = nvds_msg2p_generate_new(ctx, &info);
+    CHECK(p != NULL && p->payload != NULL, "generate_new");
+    CHECK(json_has((char *)p->payload, "car"), "generate_new objectId from obj_label");
+    CHECK(json_has((char *)p->payload, "\"classId\":7"), "generate_new classId");
+    CHECK(json_has((char *)p->payload, "\"frameId\":12"), "generate_new frameId");
+    CHECK(json_has((char *)p->payload, "\"left\":10.5"), "generate_new bbox");
+    nvds_msg2p_release(ctx, p);
+    nvds_msg2p_ctx_destroy(ctx);
+}
+
+int main(void)
+{
+    test_minimal_compat();
+    test_ctx_types();
+    test_generate_multiple();
+    test_generate_new();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

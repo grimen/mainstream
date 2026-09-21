@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package nvds;
+
+// Proto3 encoding of frozen includes/nvdsmeta_schema.h field names
+// (NvDsRect / NvDsGeoLocation / NvDsCoordinate / NvDsEventMsgMeta).
+// Checked-in protobuf-c codec: nvds_event_msg.pb-c.c (no protoc at test time).
+
+message NvDsRect {
+  float top = 1;
+  float left = 2;
+  float width = 3;
+  float height = 4;
+}
+
+message NvDsGeoLocation {
+  double lat = 1;
+  double lon = 2;
+  double alt = 3;
+}
+
+message NvDsCoordinate {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+}
+
+message NvDsEventMsg {
+  int32 type = 1;
+  int32 objType = 2;
+  NvDsRect bbox = 3;
+  NvDsGeoLocation location = 4;
+  NvDsCoordinate coordinate = 5;
+  int32 objClassId = 6;
+  int32 sensorId = 7;
+  int32 moduleId = 8;
+  int32 placeId = 9;
+  int32 componentId = 10;
+  int32 frameId = 11;
+  double confidence = 12;
+  uint64 trackingId = 13;
+  string ts = 14;
+  string objectId = 15;
+  string sensorStr = 16;
+  string otherAttrs = 17;
+  string videoPath = 18;
+  float visibility = 19;
+}

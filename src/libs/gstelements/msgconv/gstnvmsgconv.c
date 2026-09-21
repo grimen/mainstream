@@ -14,6 +14,7 @@ typedef struct {
     GstBaseTransform parent;
     guint unique_id;
     gboolean dummy_payload;
+    NvDsPayloadType payload_type;
     NvDsMsg2pCtx *ctx;
 } GstNvMsgConv;
 
@@ -21,7 +22,32 @@ typedef struct {
     GstBaseTransformClass parent_class;
 } GstNvMsgConvClass;
 
-enum { PROP_0, PROP_UNIQUE_ID, PROP_DUMMY_PAYLOAD };
+enum { PROP_0, PROP_UNIQUE_ID, PROP_DUMMY_PAYLOAD, PROP_PAYLOAD_TYPE };
+
+static GType gst_nvmsgconv_payload_get_type(void)
+{
+    static gsize id = 0;
+    static const GEnumValue values[] = {
+        {NVDS_PAYLOAD_DEEPSTREAM, "Deepstream schema payload", "PAYLOAD_DEEPSTREAM"},
+        {NVDS_PAYLOAD_DEEPSTREAM_MINIMAL, "Deepstream schema payload minimal",
+         "PAYLOAD_DEEPSTREAM_MINIMAL"},
+        {NVDS_PAYLOAD_DEEPSTREAM_PROTOBUF, "Deepstream schema payload in protobuf",
+         "PAYLOAD_DEEPSTREAM_PROTOBUF"},
+        {NVDS_PAYLOAD_CUSTOM, "Custom schema payload", "PAYLOAD_CUSTOM"},
+        {0, NULL, NULL}};
+    if (g_once_init_enter(&id)) {
+        GType t = g_enum_register_static("GstNvMsgConvPayloadType", values);
+        g_once_init_leave(&id, t);
+    }
+    return (GType)id;
+}
+
+static void gst_nvmsgconv_recreate_ctx(GstNvMsgConv *self)
+{
+    if (self->ctx)
+        nvds_msg2p_ctx_destroy(self->ctx);
+    self->ctx = nvds_msg2p_ctx_create(NULL, self->payload_type);
+}
 
 G_DEFINE_TYPE(GstNvMsgConv, gst_nvmsgconv, GST_TYPE_BASE_TRANSFORM)
 
@@ -130,6 +156,10 @@ static void gst_nvmsgconv_set_property(GObject *object, guint prop_id, const GVa
         case PROP_DUMMY_PAYLOAD:
             self->dummy_payload = g_value_get_boolean(value);
             break;
+        case PROP_PAYLOAD_TYPE:
+            self->payload_type = g_value_get_enum(value);
+            gst_nvmsgconv_recreate_ctx(self);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
     }
@@ -145,6 +175,9 @@ static void gst_nvmsgconv_get_property(GObject *object, guint prop_id, GValue *v
             break;
         case PROP_DUMMY_PAYLOAD:
             g_value_set_boolean(value, self->dummy_payload);
+            break;
+        case PROP_PAYLOAD_TYPE:
+            g_value_set_enum(value, (gint)self->payload_type);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -202,8 +235,13 @@ static void gst_nvmsgconv_class_init(GstNvMsgConvClass *klass)
         gobject_class, PROP_DUMMY_PAYLOAD,
         g_param_spec_boolean("dummy-payload", "Dummy payload", "Generate a dummy JSON payload",
                              FALSE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_PAYLOAD_TYPE,
+        g_param_spec_enum("payload-type", "Payload type", "NvDsPayloadType schema for msg2p",
+                          gst_nvmsgconv_payload_get_type(), NVDS_PAYLOAD_DEEPSTREAM_MINIMAL,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     gst_element_class_set_static_metadata(element_class, "NvMsgConv", "Filter/Metadata",
-                                          "Minimal JSON message converter", "mainstream");
+                                          "JSON / protobuf message converter", "mainstream");
     gst_element_class_add_static_pad_template(element_class, &sink_tmpl);
     gst_element_class_add_static_pad_template(element_class, &src_tmpl);
     bt->transform_ip = GST_DEBUG_FUNCPTR(gst_nvmsgconv_transform_ip);
@@ -216,7 +254,8 @@ static void gst_nvmsgconv_init(GstNvMsgConv *self)
 {
     self->unique_id = 0;
     self->dummy_payload = FALSE;
-    self->ctx = nvds_msg2p_ctx_create(NULL, NVDS_PAYLOAD_DEEPSTREAM_MINIMAL);
+    self->payload_type = NVDS_PAYLOAD_DEEPSTREAM_MINIMAL;
+    self->ctx = nvds_msg2p_ctx_create(NULL, self->payload_type);
     gst_base_transform_set_in_place(GST_BASE_TRANSFORM(self), TRUE);
     gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), FALSE);
 }
