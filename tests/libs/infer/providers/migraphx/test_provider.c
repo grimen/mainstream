@@ -32,6 +32,8 @@ static int g_parse_calls, g_compile_calls, g_load_calls, g_save_calls, g_run_cal
 static int g_parse_fail, g_compile_fail, g_save_fail;
 static int g_compile_fail_unless_fp16;
 static int g_compile_saw_fp16;
+static int g_last_offload_copy = -1;
+static char g_last_save_path[256];
 static char g_err[256];
 
 static int g_last_n_in;
@@ -67,7 +69,7 @@ static int t_parse(const char *p, int batch, const int64_t *shape, int32_t n_dim
 static int t_compile(void *m, int fp16, int oc)
 {
     (void)m;
-    (void)oc;
+    g_last_offload_copy = oc;
     g_compile_calls++;
     if (fp16)
         g_compile_saw_fp16++;
@@ -81,6 +83,7 @@ static int t_save(void *pr, const char *path)
 {
     (void)pr;
     g_save_calls++;
+    snprintf(g_last_save_path, sizeof g_last_save_path, "%s", path ? path : "");
     if (g_save_fail) {
         snprintf(g_err, sizeof g_err, "save failed");
         return -1;
@@ -254,6 +257,7 @@ static void test_lifecycle_and_cache(const char *model, const char *model2, cons
     ProviderProgram *p1 = NULL, *p2 = NULL, *p8 = NULL;
     CHECK(provider_program_get(ctx, shape, 3, 1, &p1) == NV_PROV_OK && p1, "get b1");
     CHECK(g_parse_calls == 1 && g_compile_calls == 1, "compiled on miss");
+    CHECK(g_last_offload_copy == 1, "host program_get offload_copy=1");
     CHECK(provider_program_get(ctx, shape, 3, 1, &p2) == NV_PROV_OK && p1 == p2, "in-memory hit");
     CHECK(g_compile_calls == 1, "no recompile on hit");
     CHECK(provider_program_get(ctx, shape, 3, 8, &p8) == NV_PROV_OK && p8 && p8 != p1,
@@ -337,7 +341,11 @@ static void test_run_host_device_two_input(const char *model, const char *cache)
     CHECK(outA[0].name && strcmp(outA[0].name, "C") == 0, "ctx A view not clobbered");
     CHECK(outB[0].ptr == hostB, "ctx B view independent");
 
-    /* Host is OK (frozen header device==0 ⇒ staging). Device ptrs pass through. */
+    /* Host is OK (frozen header device==0 ⇒ staging). Device ptrs pass through.
+     * Device inputs compile a distinct offload_copy=0 program so host/device
+     * cache entries cannot clobber. */
+    int compile_host = g_compile_calls;
+    CHECK(g_last_offload_copy == 1, "host compile used offload_copy=1");
     ProviderTensor dev = inA;
     dev.device = 1;
     dev.ptr = (void *)(uintptr_t)0x1000;
@@ -345,6 +353,11 @@ static void test_run_host_device_two_input(const char *model, const char *cache)
     CHECK(provider_run(a, pa, &dev, 1, &outD, &n_out) == NV_PROV_OK, "device run");
     CHECK(g_last_dev[0] == 1, "device flag forwarded");
     CHECK(g_last_ptr[0] == (void *)(uintptr_t)0x1000, "device ptr forwarded");
+    CHECK(g_compile_calls == compile_host + 1, "device compile on miss");
+    CHECK(g_last_offload_copy == 0, "device compile offload_copy=0");
+    CHECK(provider_run(a, pa, &dev, 1, &outD, &n_out) == NV_PROV_OK, "device run hit");
+    CHECK(g_compile_calls == compile_host + 1, "device in-memory hit");
+    CHECK(strstr(g_last_save_path, "oc0") != NULL, "device cache key includes oc0");
 
     /* Second run without release replaces the view (header: valid until next run). */
     ProviderTensor *again = NULL;

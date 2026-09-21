@@ -4,6 +4,7 @@
 
 #include <hip/hip_runtime.h>
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 static __device__ inline int clampi(int v, int lo, int hi)
@@ -118,6 +119,13 @@ __global__ void nv12_preproc_kernel(const uint8_t *ypl, const uint8_t *uvpl, int
              ch2 * scale - off2);
 }
 
+static uint64_t g_tensor_d2h_count;
+
+extern "C" uint64_t nvinfer_preproc_hip_tensor_d2h_count(void)
+{
+    return g_tensor_d2h_count;
+}
+
 extern "C" int nvinfer_preproc_hip_available(void)
 {
     int n = 0;
@@ -186,21 +194,36 @@ extern "C" int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job)
     size_t uv_bytes = (size_t)job->uv_pitch * (size_t)uv_h;
     size_t dst_bytes = sizeof(float) * (size_t)job->C * (size_t)job->H * (size_t)job->W;
     void *dy = NULL, *duv = NULL, *dd = NULL;
-    if (hipMalloc(&dy, y_bytes) != hipSuccess)
-        return -1;
-    if (hipMalloc(&duv, uv_bytes) != hipSuccess) {
-        (void)hipFree(dy);
-        return -1;
+    int own_src = 0, own_dst = 0;
+
+    if (job->src_device) {
+        dy = (void *)(uintptr_t)job->y;
+        duv = (void *)(uintptr_t)job->uv;
     }
-    if (hipMalloc(&dd, dst_bytes) != hipSuccess) {
-        (void)hipFree(dy);
-        (void)hipFree(duv);
-        return -1;
+    else {
+        if (hipMalloc(&dy, y_bytes) != hipSuccess)
+            return -1;
+        if (hipMalloc(&duv, uv_bytes) != hipSuccess) {
+            (void)hipFree(dy);
+            return -1;
+        }
+        own_src = 1;
+        if (hipMemcpy(dy, job->y, y_bytes, hipMemcpyHostToDevice) != hipSuccess)
+            goto fail;
+        if (hipMemcpy(duv, job->uv, uv_bytes, hipMemcpyHostToDevice) != hipSuccess)
+            goto fail;
     }
-    if (hipMemcpy(dy, job->y, y_bytes, hipMemcpyHostToDevice) != hipSuccess)
-        goto fail;
-    if (hipMemcpy(duv, job->uv, uv_bytes, hipMemcpyHostToDevice) != hipSuccess)
-        goto fail;
+
+    if (job->dst_device) {
+        dd = job->dst;
+        if (!dd)
+            goto fail;
+    }
+    else {
+        if (hipMalloc(&dd, dst_bytes) != hipSuccess)
+            goto fail;
+        own_dst = 1;
+    }
 
     {
         dim3 block(16, 16);
@@ -217,15 +240,26 @@ extern "C" int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job)
     }
     if (hipDeviceSynchronize() != hipSuccess)
         goto fail;
-    if (hipMemcpy(job->dst, dd, dst_bytes, hipMemcpyDeviceToHost) != hipSuccess)
-        goto fail;
-    (void)hipFree(dy);
-    (void)hipFree(duv);
-    (void)hipFree(dd);
+    if (!job->dst_device) {
+        if (hipMemcpy(job->dst, dd, dst_bytes, hipMemcpyDeviceToHost) != hipSuccess)
+            goto fail;
+        g_tensor_d2h_count++;
+    }
+    if (own_src) {
+        (void)hipFree(dy);
+        (void)hipFree(duv);
+    }
+    if (own_dst)
+        (void)hipFree(dd);
     return 0;
 fail:
-    (void)hipFree(dy);
-    (void)hipFree(duv);
-    (void)hipFree(dd);
+    if (own_src) {
+        if (dy)
+            (void)hipFree(dy);
+        if (duv)
+            (void)hipFree(duv);
+    }
+    if (own_dst && dd)
+        (void)hipFree(dd);
     return -1;
 }

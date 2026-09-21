@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvinfer backend: A4 MIGraphX provider (host tensors). ORT-MIGraphX EP is
+ * nvinfer backend: A4 MIGraphX provider. HIP NV12 preprocess keeps the
+ * CxHxW float tensor on device (ProviderTensor.device==1, offload_copy=0).
+ * Host tensors remain the fallback when HIP is absent. ORT-MIGraphX EP is
  * dlopen-only fallback when native compile fails. Never links libmigraphx_c
  * or TensorRT.
  */
@@ -22,6 +24,10 @@
 
 #include <gst/gst.h>
 
+#ifdef MAINSTREAM_HAVE_HIP
+#include <hip/hip_runtime_api.h>
+#endif
+
 struct NvInferEngine {
     NvInferCfg cfg;
     ProviderCtx *ctx;
@@ -34,11 +40,14 @@ struct NvInferEngine {
     gchar backend[32];
     NvBufSurface *preproc_surf;
     guint preproc_idx;
+    void *hip_in;
+    size_t hip_in_cap;
 };
 
 static int g_roi_hip_hits;
 static int g_preproc_hip_hits;
 static int g_device_surface_reads;
+static int g_last_input_device;
 
 int nvinfer_engine_roi_hip_hits(void)
 {
@@ -62,6 +71,20 @@ int nvinfer_engine_hip_available(void)
 int nvinfer_engine_device_surface_reads(void)
 {
     return g_device_surface_reads;
+}
+
+int nvinfer_engine_last_input_device(void)
+{
+    return g_last_input_device;
+}
+
+uint64_t nvinfer_engine_input_tensor_d2h_count(void)
+{
+#ifdef MAINSTREAM_HAVE_HIP
+    return nvinfer_preproc_hip_tensor_d2h_count();
+#else
+    return 0;
+#endif
 }
 
 int nvinfer_engine_note_device_surface(NvBufSurface *surf, guint idx)
@@ -102,6 +125,11 @@ int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job)
 {
     (void)job;
     return -1;
+}
+
+uint64_t nvinfer_preproc_hip_tensor_d2h_count(void)
+{
+    return 0;
 }
 #endif
 
@@ -276,18 +304,34 @@ static float *try_roi_gather(const NvInferEngine *e, const GstVideoFrame *f, int
     return out;
 }
 
-static float *try_nv12_hip(const NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
-                           int roi_w, int roi_h, int C, int H, int W)
+static float *try_nv12_hip(NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
+                           int roi_w, int roi_h, int C, int H, int W, int *out_device)
 {
     NvInferPreprocHipJob job;
     float *dst;
-    if (GST_VIDEO_FRAME_FORMAT(f) != GST_VIDEO_FORMAT_NV12)
+    size_t bytes;
+    if (out_device)
+        *out_device = 0;
+    if (!e || GST_VIDEO_FRAME_FORMAT(f) != GST_VIDEO_FORMAT_NV12)
         return NULL;
     if (!nvinfer_preproc_hip_available())
         return NULL;
-    dst = g_malloc(sizeof(float) * (size_t)C * (size_t)H * (size_t)W);
-    if (!dst)
-        return NULL;
+    bytes = sizeof(float) * (size_t)C * (size_t)H * (size_t)W;
+#ifdef MAINSTREAM_HAVE_HIP
+    if (bytes > e->hip_in_cap) {
+        if (e->hip_in)
+            (void)hipFree(e->hip_in);
+        e->hip_in = NULL;
+        e->hip_in_cap = 0;
+        if (hipMalloc(&e->hip_in, bytes) != hipSuccess)
+            return NULL;
+        e->hip_in_cap = bytes;
+    }
+    dst = (float *)e->hip_in;
+#else
+    (void)bytes;
+    return NULL;
+#endif
     memset(&job, 0, sizeof job);
     job.y = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
     job.y_pitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
@@ -301,6 +345,7 @@ static float *try_nv12_hip(const NvInferEngine *e, const GstVideoFrame *f, int r
     job.roi_w = roi_w;
     job.roi_h = roi_h;
     job.dst = dst;
+    job.dst_device = 1;
     job.C = C;
     job.H = H;
     job.W = W;
@@ -316,11 +361,11 @@ static float *try_nv12_hip(const NvInferEngine *e, const GstVideoFrame *f, int r
     job.bgr = e->cfg.color_format == 1;
     job.gray = C == 1;
     job.nhwc = e->cfg.network_input_order == 1;
-    if (nvinfer_preproc_nv12_hip(&job) != 0) {
-        g_free(dst);
+    if (nvinfer_preproc_nv12_hip(&job) != 0)
         return NULL;
-    }
     g_preproc_hip_hits++;
+    if (out_device)
+        *out_device = 1;
     return dst;
 }
 
@@ -366,28 +411,31 @@ static int fill_vf_from_surface(GstVideoFrame *vf, NvBufSurface *s, guint idx)
     return 1;
 }
 
-static float *preproc_roi_frame(const NvInferEngine *e, const GstVideoFrame *f, int roi_x,
-                                int roi_y, int roi_w, int roi_h, int *out_c, int *out_h,
-                                int *out_w);
+static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
+                                int roi_w, int roi_h, int *out_c, int *out_h, int *out_w,
+                                int *out_device);
 
-static float *preproc_roi(const NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
-                          int roi_w, int roi_h, int *out_c, int *out_h, int *out_w)
+static float *preproc_roi(NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y, int roi_w,
+                          int roi_h, int *out_c, int *out_h, int *out_w, int *out_device)
 {
     GstVideoFrame surf_vf;
+    if (out_device)
+        *out_device = 0;
     if (e && e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE &&
         fill_vf_from_surface(&surf_vf, e->preproc_surf, e->preproc_idx)) {
-        float *out =
-            preproc_roi_frame(e, &surf_vf, roi_x, roi_y, roi_w, roi_h, out_c, out_h, out_w);
+        float *out = preproc_roi_frame(e, &surf_vf, roi_x, roi_y, roi_w, roi_h, out_c, out_h, out_w,
+                                       out_device);
         NvBufSurfaceUnMap(e->preproc_surf, (int)e->preproc_idx, -1);
         return out;
     }
     if (!f)
         return NULL;
-    return preproc_roi_frame(e, f, roi_x, roi_y, roi_w, roi_h, out_c, out_h, out_w);
+    return preproc_roi_frame(e, f, roi_x, roi_y, roi_w, roi_h, out_c, out_h, out_w, out_device);
 }
 
-static float *preproc_roi_frame(const NvInferEngine *e, const GstVideoFrame *f, int roi_x,
-                                int roi_y, int roi_w, int roi_h, int *out_c, int *out_h, int *out_w)
+static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
+                                int roi_w, int roi_h, int *out_c, int *out_h, int *out_w,
+                                int *out_device)
 {
     int frame_w = (int)GST_VIDEO_FRAME_WIDTH(f);
     int frame_h = (int)GST_VIDEO_FRAME_HEIGHT(f);
@@ -436,6 +484,8 @@ static float *preproc_roi_frame(const NvInferEngine *e, const GstVideoFrame *f, 
         W = 1;
     if (e->cfg.color_format == 2)
         C = 1;
+    if (out_device)
+        *out_device = 0;
     {
         float *hip = try_roi_gather(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W);
         if (hip) {
@@ -444,7 +494,7 @@ static float *preproc_roi_frame(const NvInferEngine *e, const GstVideoFrame *f, 
             *out_w = W;
             return hip;
         }
-        hip = try_nv12_hip(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W);
+        hip = try_nv12_hip(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W, out_device);
         if (hip) {
             *out_c = C;
             *out_h = H;
@@ -531,8 +581,8 @@ static float *preproc_roi_frame(const NvInferEngine *e, const GstVideoFrame *f, 
     return dst;
 }
 
-static float *preproc(const NvInferEngine *e, const GstVideoFrame *f, int *out_c, int *out_h,
-                      int *out_w)
+static float *preproc(NvInferEngine *e, const GstVideoFrame *f, int *out_c, int *out_h, int *out_w,
+                      int *out_device)
 {
     int fw = 0, fh = 0;
     if (f) {
@@ -544,7 +594,7 @@ static float *preproc(const NvInferEngine *e, const GstVideoFrame *f, int *out_c
         fw = (int)e->preproc_surf->surfaceList[e->preproc_idx].width;
         fh = (int)e->preproc_surf->surfaceList[e->preproc_idx].height;
     }
-    return preproc_roi(e, f, 0, 0, fw, fh, out_c, out_h, out_w);
+    return preproc_roi(e, f, 0, 0, fw, fh, out_c, out_h, out_w, out_device);
 }
 
 typedef struct Det {
@@ -726,6 +776,40 @@ static void parse_classifier(NvInferEngine *e, const float *out, size_t n, NvDsF
     attach_det(e, frame, batch, &d);
 }
 
+static const float *host_out_floats(const ProviderTensor *t, size_t *nelem, void **hold)
+{
+    size_t n = 1;
+    *hold = NULL;
+    *nelem = 0;
+    if (!t || !t->ptr)
+        return NULL;
+    for (int i = 0; i < t->shape_len; i++)
+        n *= t->shape[i] > 0 ? (size_t)t->shape[i] : 1;
+    *nelem = n;
+    if (!t->device)
+        return (const float *)t->ptr;
+#ifdef MAINSTREAM_HAVE_HIP
+    *hold = g_malloc(n * sizeof(float));
+    if (!*hold)
+        return NULL;
+    if (hipMemcpy(*hold, t->ptr, n * sizeof(float), hipMemcpyDeviceToHost) != hipSuccess) {
+        g_free(*hold);
+        *hold = NULL;
+        return NULL;
+    }
+    return (const float *)*hold;
+#else
+    return NULL;
+#endif
+}
+
+static void release_inbuf(float *inbuf, int in_device)
+{
+    if (!inbuf || in_device)
+        return;
+    g_free(inbuf);
+}
+
 static void attach_classifier_to_obj(NvInferEngine *e, NvDsObjectMeta *obj, NvDsBatchMeta *batch,
                                      const float *out, size_t n)
 {
@@ -762,7 +846,7 @@ static void attach_classifier_to_obj(NvInferEngine *e, NvDsObjectMeta *obj, NvDs
     nvds_add_classifier_meta_to_object(obj, cm);
 }
 
-static gboolean run_preprocessed(NvInferEngine *e, float *inbuf, int C, int H, int W,
+static gboolean run_preprocessed(NvInferEngine *e, float *inbuf, int in_device, int C, int H, int W,
                                  ProviderTensor **outs, int32_t *n_out)
 {
     ProviderTensor ins[2];
@@ -785,8 +869,9 @@ static gboolean run_preprocessed(NvInferEngine *e, float *inbuf, int C, int H, i
     ins[0].ptr = inbuf;
     ins[0].shape = sh;
     ins[0].shape_len = 4;
-    ins[0].device = 0;
+    ins[0].device = in_device ? 1 : 0;
     ins[1] = ins[0];
+    g_last_input_device = ins[0].device;
     *outs = NULL;
     *n_out = 0;
 
@@ -923,6 +1008,10 @@ void nvinfer_engine_close(NvInferEngine *e)
         return;
     if (e->ctx)
         provider_destroy(e->ctx);
+#ifdef MAINSTREAM_HAVE_HIP
+    if (e->hip_in)
+        (void)hipFree(e->hip_in);
+#endif
     nvinfer_cfg_clear(&e->cfg);
     g_free(e);
 }
@@ -941,6 +1030,7 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
                                     NvDsBatchMeta *batch)
 {
     int C = 0, H = 0, W = 0;
+    int in_dev = 0;
     float *inbuf;
     ProviderTensor *outs = NULL;
     int32_t n_out = 0;
@@ -950,7 +1040,7 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
         return FALSE;
     if (!vf && !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE))
         return FALSE;
-    inbuf = preproc(e, vf, &C, &H, &W);
+    inbuf = preproc(e, vf, &C, &H, &W, &in_dev);
     if (!inbuf)
         return FALSE;
     if (vf) {
@@ -961,23 +1051,25 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
         fw = (int)e->preproc_surf->surfaceList[e->preproc_idx].width;
         fh = (int)e->preproc_surf->surfaceList[e->preproc_idx].height;
     }
-    if (!run_preprocessed(e, inbuf, C, H, W, &outs, &n_out)) {
-        g_free(inbuf);
+    if (!run_preprocessed(e, inbuf, in_dev, C, H, W, &outs, &n_out)) {
+        release_inbuf(inbuf, in_dev);
         return FALSE;
     }
     if (outs && n_out > 0 && outs[0].ptr) {
-        size_t nelem = 1;
-        for (int i = 0; i < outs[0].shape_len; i++)
-            nelem *= outs[0].shape[i] > 0 ? (size_t)outs[0].shape[i] : 1;
-        if (e->cfg.network_type == 1)
-            parse_classifier(e, (const float *)outs[0].ptr, nelem, frame, batch, fw, fh);
-        else if (e->cfg.network_type == 0)
-            parse_yolo(e, (const float *)outs[0].ptr, outs[0].shape, outs[0].shape_len, fw, fh,
-                       frame, batch);
+        void *hold = NULL;
+        size_t nelem = 0;
+        const float *hp = host_out_floats(&outs[0], &nelem, &hold);
+        if (hp) {
+            if (e->cfg.network_type == 1)
+                parse_classifier(e, hp, nelem, frame, batch, fw, fh);
+            else if (e->cfg.network_type == 0)
+                parse_yolo(e, hp, outs[0].shape, outs[0].shape_len, fw, fh, frame, batch);
+        }
+        g_free(hold);
         /* Other / seg: pixels unchanged; optional tensor-meta is a later packet. */
     }
     provider_outputs_release(e->ctx, outs);
-    g_free(inbuf);
+    release_inbuf(inbuf, in_dev);
     return TRUE;
 }
 
@@ -985,6 +1077,7 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
                                      NvDsBatchMeta *batch, NvDsObjectMeta *obj)
 {
     int C = 0, H = 0, W = 0;
+    int in_dev = 0;
     int rx, ry, rw, rh;
     float *inbuf;
     ProviderTensor *outs = NULL;
@@ -999,21 +1092,23 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
     ry = (int)obj->rect_params.top;
     rw = (int)obj->rect_params.width;
     rh = (int)obj->rect_params.height;
-    inbuf = preproc_roi(e, vf, rx, ry, rw, rh, &C, &H, &W);
+    inbuf = preproc_roi(e, vf, rx, ry, rw, rh, &C, &H, &W, &in_dev);
     if (!inbuf)
         return FALSE;
-    if (!run_preprocessed(e, inbuf, C, H, W, &outs, &n_out)) {
-        g_free(inbuf);
+    if (!run_preprocessed(e, inbuf, in_dev, C, H, W, &outs, &n_out)) {
+        release_inbuf(inbuf, in_dev);
         return FALSE;
     }
     if (outs && n_out > 0 && outs[0].ptr) {
-        size_t nelem = 1;
-        for (int i = 0; i < outs[0].shape_len; i++)
-            nelem *= outs[0].shape[i] > 0 ? (size_t)outs[0].shape[i] : 1;
-        attach_classifier_to_obj(e, obj, batch, (const float *)outs[0].ptr, nelem);
+        void *hold = NULL;
+        size_t nelem = 0;
+        const float *hp = host_out_floats(&outs[0], &nelem, &hold);
+        if (hp)
+            attach_classifier_to_obj(e, obj, batch, hp, nelem);
+        g_free(hold);
     }
     provider_outputs_release(e->ctx, outs);
-    g_free(inbuf);
+    release_inbuf(inbuf, in_dev);
     return TRUE;
 }
 

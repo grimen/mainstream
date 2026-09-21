@@ -32,6 +32,11 @@ typedef struct NvInferPreprocHipJob {
     int bgr;
     int gray;
     int nhwc;
+    /* 1: dst is HIP device memory — kernel writes in place, no D2H of the
+     * CxHxW float tensor. 0: dst is host (legacy unit path; counts a D2H). */
+    int dst_device;
+    /* 1: y/uv are HIP device pointers (skip H2D of the frame). */
+    int src_device;
 } NvInferPreprocHipJob;
 
 /* 1 if HIP was compiled in and hipGetDeviceCount > 0. */
@@ -40,6 +45,10 @@ int nvinfer_preproc_hip_available(void);
 /* NV12 ROI → CxHxW float on GPU. Letterbox uses maintain-aspect-ratio /
  * symmetric-padding (pad = 0.f). BT.601 limited YUV→RGB. 0 = ok, -1 = fail. */
 int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job);
+
+/* D2H copies of the input float tensor (host-dst path only). Engine device
+ * path must not increment this. */
+uint64_t nvinfer_preproc_hip_tensor_d2h_count(void);
 
 #ifdef __cplusplus
 }

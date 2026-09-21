@@ -6,6 +6,7 @@
 #include "nvinfer_cfg.h"
 
 #include <gst/video/video.h>
+#include <stdint.h>
 #include "nvbufsurface.h"
 #include "nvdsmeta.h"
 
@@ -40,6 +41,12 @@ int nvinfer_engine_preproc_hip_hits(void);
 
 /* 1 if HIP preprocess was compiled in and a device is present. */
 int nvinfer_engine_hip_available(void);
+
+/* Last provider_run input: 1 = HIP device pointer (zero-copy), 0 = host. */
+int nvinfer_engine_last_input_device(void);
+
+/* D2H copies of the input CxHxW float tensor. Device path must stay 0. */
+uint64_t nvinfer_engine_input_tensor_d2h_count(void);
 
 /* CUDA_DEVICE NvBufSurface HIP/Map reads (dummy nvinfer still counts). */
 int nvinfer_engine_device_surface_reads(void);

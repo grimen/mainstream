@@ -4,7 +4,7 @@
  * nvinfer — clean-room GstBaseTransform matching the DS 9.1 gst-nvinfer
  * element/property names so deepstream-test1 can instantiate it.
  *
- * Backend: A4 MIGraphX provider (host tensors). Dummy in-place when
+ * Backend: A4 MIGraphX provider (HIP device tensors when preproc ran). Dummy in-place when
  * libmigraphx_c or the ONNX is absent (CPU CI). process-mode=2 crops
  * NvDsObjectMeta ROIs on CPU and attaches NvDsClassifierMeta. No TensorRT,
  * no libnvdsgst_inferbase, no invented config keys.

@@ -57,12 +57,24 @@ target_link_libraries(test_nvinfer_device_surface PRIVATE gstelements_nvinfer nv
 target_compile_options(test_nvinfer_device_surface PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvinfer_device_surface COMMAND test_nvinfer_device_surface)
 set_tests_properties(nvinfer_device_surface PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP")
+
+add_executable(test_nvinfer_migraphx_device test_nvinfer_migraphx_device.c)
+target_link_libraries(test_nvinfer_migraphx_device PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
+target_compile_options(test_nvinfer_migraphx_device PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvinfer_migraphx_device PRIVATE
+    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
+add_test(NAME nvinfer_migraphx_device COMMAND test_nvinfer_migraphx_device)
+set_tests_properties(nvinfer_migraphx_device PROPERTIES
+    TIMEOUT 600
+    SKIP_REGULAR_EXPRESSION "^SKIP")
+
 if(TARGET gstelements_nvinfer_hip OR TARGET nvds_roi_gather_hip)
     if(NOT CMAKE_HIP_ARCHITECTURES)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
     set_target_properties(gstelements_nvinfer gstnvinfer test_nvinfer test_nvinfer_cluster
                           test_nvinfer_functional test_nvinfer_roi test_nvinfer_roi_hip
-                          test_nvinfer_preproc_hip test_nvinfer_device_surface PROPERTIES
+                          test_nvinfer_preproc_hip test_nvinfer_device_surface
+                          test_nvinfer_migraphx_device PROPERTIES
                           LINKER_LANGUAGE CXX HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()
