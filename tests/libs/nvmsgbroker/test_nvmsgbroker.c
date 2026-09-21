@@ -2,7 +2,9 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "nvds_msgapi.h"
 #include "nvmsgbroker.h"
@@ -39,6 +41,120 @@ static void on_broker(NvMsgBrokerErrorType st, void *msg, int msglen, char *topi
     g_got++;
 }
 
+#ifdef MAINSTREAM_HAVE_RDKAFKA
+/* Count-only consume cb: kafka must not fake mem: loopback without a broker. */
+static int g_kafka_got;
+
+static void on_kafka_msg(NvDsMsgApiErrorType flag, void *msg, int msg_len, char *topic, void *user)
+{
+    (void)flag;
+    (void)msg;
+    (void)msg_len;
+    (void)topic;
+    (void)user;
+    g_kafka_got++;
+}
+
+static char *write_tmp_cfg(const char *body)
+{
+    char tmpl[] = "/tmp/nvmsg-kafka-XXXXXX";
+    int fd = mkstemp(tmpl);
+    if (fd < 0)
+        return NULL;
+    size_t n = strlen(body);
+    if (write(fd, body, n) != (ssize_t)n) {
+        close(fd);
+        unlink(tmpl);
+        return NULL;
+    }
+    close(fd);
+    return strdup(tmpl);
+}
+
+static void expect_kafka_connect_fail(const char *body, const char *why)
+{
+    char *path = write_tmp_cfg(body);
+    CHECK(path != NULL, "tmp cfg");
+    if (!path)
+        return;
+    NvDsMsgApiHandle kh = nvds_msgapi_connect((char *)"kafka://127.0.0.1:1", NULL, path);
+    CHECK(kh == NULL, why);
+    if (kh)
+        nvds_msgapi_disconnect(kh);
+    unlink(path);
+    free(path);
+}
+
+/*
+ * Contract (#271 / Security_Setup.md / cfg_kafka.txt):
+ * nvds_msgapi_connect(..., config_path) reads [message-broker] proto-cfg and
+ * applies security.protocol, sasl.*, ssl.ca.location via rd_kafka_conf_set.
+ * Invalid values must fail connect (config_path is not ignored).
+ * Consume/subscribe is bidirectional with produce; without a broker it must
+ * not fake mem: delivery. Live consume SKIP is test_nvmsgbroker_live kafka.
+ */
+static void test_kafka_sasl(void)
+{
+    CHECK(nvds_msgapi_connect((char *)"kafka://127.0.0.1:1", NULL,
+                              (char *)"/no/such/nvmsg-kafka.cfg") == NULL,
+          "missing config_path fails (cfg is not ignored)");
+
+    expect_kafka_connect_fail("[message-broker]\n"
+                              "proto-cfg = \"security.protocol=not-a-protocol\"\n",
+                              "invalid security.protocol is applied");
+    expect_kafka_connect_fail("[message-broker]\n"
+                              "proto-cfg = \"security.protocol=sasl_plaintext;"
+                              "sasl.mechanism=NOT_A_MECH\"\n",
+                              "invalid sasl.mechanism is applied");
+    expect_kafka_connect_fail("[message-broker]\n"
+                              "proto-cfg = \"ssl.ca.location=/no/such/ca.pem;"
+                              "sasl.username=alice;sasl.password=secret;"
+                              "security.protocol=not-a-protocol\"\n",
+                              "ssl.ca.location + sasl.* + security.protocol multi-key");
+    expect_kafka_connect_fail("[message-broker]\n"
+                              "producer-proto-cfg = \"this.kafka.key.does.not.exist=1\"\n",
+                              "invalid producer-proto-cfg is applied");
+
+    char *cons_bad = write_tmp_cfg("[message-broker]\n"
+                                   "consumer-proto-cfg = \"this.kafka.key.does.not.exist=1\"\n");
+    CHECK(cons_bad != NULL, "consumer-proto-cfg tmp");
+    if (cons_bad) {
+        NvDsMsgApiHandle kh = nvds_msgapi_connect((char *)"kafka://127.0.0.1:1", NULL, cons_bad);
+        CHECK(kh != NULL, "producer still constructs with consumer-only proto-cfg");
+        if (kh) {
+            char *t[] = {(char *)"events"};
+            CHECK(nvds_msgapi_subscribe(kh, t, 1, on_kafka_msg, NULL) == NVDS_MSGAPI_ERR,
+                  "invalid consumer-proto-cfg is applied at subscribe");
+            nvds_msgapi_disconnect(kh);
+        }
+        unlink(cons_bad);
+        free(cons_bad);
+    }
+
+    char *ok = write_tmp_cfg(
+        "[message-broker]\n"
+        "consumer-group-id = mainstream-sasl-test\n"
+        "proto-cfg = \"security.protocol=sasl_plaintext;sasl.mechanism=PLAIN;"
+        "sasl.username=alice;sasl.password=secret;ssl.ca.location=/tmp/nvmsg-kafka-ca\"\n");
+    CHECK(ok != NULL, "sasl cfg tmp");
+    if (ok) {
+        g_kafka_got = 0;
+        NvDsMsgApiHandle kh = nvds_msgapi_connect((char *)"kafka://127.0.0.1:1", NULL, ok);
+        CHECK(kh != NULL, "SASL/TLS proto-cfg keys are accepted by rdkafka");
+        if (kh) {
+            char *t[] = {(char *)"events"};
+            CHECK(nvds_msgapi_subscribe(kh, t, 1, on_kafka_msg, NULL) == NVDS_MSGAPI_OK,
+                  "kafka consume/subscribe with SASL proto-cfg");
+            nvds_msgapi_do_work(kh);
+            CHECK(g_kafka_got == 0, "SASL consume without broker is not mem loopback");
+            nvds_msgapi_disconnect(kh);
+        }
+        unlink(ok);
+        free(ok);
+    }
+}
+#endif
+
 int main(void)
 {
     CHECK(strcmp(nvds_msgapi_getversion(), "1.0") == 0, "version");
@@ -67,11 +183,19 @@ int main(void)
 
 #ifdef MAINSTREAM_HAVE_RDKAFKA
     {
+        g_kafka_got = 0;
         NvDsMsgApiHandle kh = nvds_msgapi_connect((char *)"kafka://127.0.0.1:1", NULL, NULL);
         CHECK(kh != NULL, "kafka adapter constructs a producer");
-        if (kh)
+        if (kh) {
+            char *t[] = {(char *)"events"};
+            CHECK(nvds_msgapi_subscribe(kh, t, 1, on_kafka_msg, NULL) == NVDS_MSGAPI_OK,
+                  "kafka subscribe without broker");
+            nvds_msgapi_do_work(kh);
+            CHECK(g_kafka_got == 0, "kafka consume without broker is not mem loopback");
             nvds_msgapi_disconnect(kh);
-        printf("kafka adapter: linked (rdkafka)\n");
+        }
+        test_kafka_sasl();
+        printf("kafka adapter: linked (rdkafka); SASL/TLS proto-cfg + consume\n");
     }
 #else
     printf("SKIP kafka adapter (librdkafka not in this build; flake/install-cpu-deps)\n");

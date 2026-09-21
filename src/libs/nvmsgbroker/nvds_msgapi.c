@@ -73,7 +73,7 @@ NvDsMsgApiHandle nvds_msgapi_connect(char *connection_str, nvds_msgapi_connect_c
     (void)config_path;
     if (has_scheme(connection_str, "kafka")) {
 #ifdef MAINSTREAM_HAVE_RDKAFKA
-        return msgapi_kafka_connect(connection_str, connect_cb);
+        return msgapi_kafka_connect(connection_str, connect_cb, config_path);
 #else
         return down(connect_cb);
 #endif
