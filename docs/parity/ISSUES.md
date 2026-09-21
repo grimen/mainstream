@@ -20,24 +20,24 @@ Pipeline-unblock class on GitHub issues only — not a score on PARITY leaves. E
 
 Within a class: hard blockers first, then smaller Effort. Epics are not labeled; they inherit the highest open child. #9 (A8) is a role. #33/#55 are a pre-release gate, not P0–P3.
 
-P0 spine (#154 → #156 → #155 → #157) is **closed**. Remaining feature work is P2 leftovers plus parked P3 / Box=n.
+P0 spine (#154 → #156 → #155 → #157) is **closed**. Target is `done · full` on this box. Closed packets stay closed; remainder of `done · partial` is a **new** story per epic (#286–#297).
 
 ## Epics
 
 | Epic | PARITY | Highest | Open stories |
 |---:|---|---|---|
-| [#169](https://github.com/grimen/mainstream/issues/169) | §1 Memory | P2 | #279 MapNvmmBuffer alias |
-| [#170](https://github.com/grimen/mainstream/issues/170) | §2 Metadata | — | (closed; all children shipped) |
-| [#171](https://github.com/grimen/mainstream/issues/171) | §3 Inference | — | (closed; all children shipped) |
-| [#172](https://github.com/grimen/mainstream/issues/172) | §4 Stream graph | P2 | #281 mux NTP / adaptive-batching |
-| [#173](https://github.com/grimen/mainstream/issues/173) | §5 Convert/OSD/analytics | P2 | #280 UYVY HIP convert |
-| [#174](https://github.com/grimen/mainstream/issues/174) | §6 Codecs | — | (closed; all children shipped) |
-| [#175](https://github.com/grimen/mainstream/issues/175) | §7 Tracking | — | (closed; all children shipped) |
-| [#176](https://github.com/grimen/mainstream/issues/176) | §8 Messaging | — | (closed; all children shipped) |
-| [#177](https://github.com/grimen/mainstream/issues/177) | §9 Apps | P2 | #282 test3 · #7 T4 goldens (P3, Box=n) |
-| [#178](https://github.com/grimen/mainstream/issues/178) | §10 REST/IoT | — | (closed; all children shipped) |
-| [#179](https://github.com/grimen/mainstream/issues/179) | §11 Python | P3 | #283 official pyds (later) |
-| [#180](https://github.com/grimen/mainstream/issues/180) | §12 DeepStream Libraries | — | (closed; all children shipped) |
+| [#169](https://github.com/grimen/mainstream/issues/169) | §1 Memory | P1 | #286 remainder-to-full · #279 MapNvmmBuffer |
+| [#170](https://github.com/grimen/mainstream/issues/170) | §2 Metadata | P2 | #287 remainder-to-full |
+| [#171](https://github.com/grimen/mainstream/issues/171) | §3 Inference | P1 | #288 remainder-to-full |
+| [#172](https://github.com/grimen/mainstream/issues/172) | §4 Stream graph | P1 | #289 remainder-to-full · #281 mux NTP |
+| [#173](https://github.com/grimen/mainstream/issues/173) | §5 Convert/OSD/analytics | P1 | #290 remainder-to-full · #280 UYVY |
+| [#174](https://github.com/grimen/mainstream/issues/174) | §6 Codecs | P1 | #291 remainder-to-full |
+| [#175](https://github.com/grimen/mainstream/issues/175) | §7 Tracking | P2 | #292 remainder-to-full |
+| [#176](https://github.com/grimen/mainstream/issues/176) | §8 Messaging | P2 | #293 remainder-to-full |
+| [#177](https://github.com/grimen/mainstream/issues/177) | §9 Apps | P2 | #294 remainder-to-full · #282 test3 · #7 T4 (P3, Box=n) |
+| [#178](https://github.com/grimen/mainstream/issues/178) | §10 REST/IoT | P2 | #295 remainder-to-full |
+| [#179](https://github.com/grimen/mainstream/issues/179) | §11 Python | P2 | #296 remainder-to-full · #283 official pyds (P3) |
+| [#180](https://github.com/grimen/mainstream/issues/180) | §12 DeepStream Libraries | P2 | #297 remainder-to-full |
 
 ## Open holes (reuse)
 
@@ -47,9 +47,7 @@ P0 spine (#154 → #156 → #155 → #157) is **closed**. Remaining feature work
 
 Process (not PARITY leaves): [#9](https://github.com/grimen/mainstream/issues/9) A8 continuous · [#33](https://github.com/grimen/mainstream/issues/33) / [#55](https://github.com/grimen/mainstream/issues/55) Claude-lane deep review gate.
 
-## Open stories (remainders after 2026-09-21 rescore)
-
-Do not reopen closed packets. Remainder of `done · partial` stays on the leaf; only still-`planned` / the mux NTP `progress` row got new stories.
+## Open stories — still `planned` / `progress`
 
 | Pri | Issue | Parent | Effort | Box | Title |
 |---|---:|---:|---|---|---|
@@ -59,11 +57,30 @@ Do not reopen closed packets. Remainder of `done · partial` stays on the leaf; 
 | P2 | #282 | #177 | M | cpu | deepstream-test3 multi-URI |
 | P3 | #283 | #179 | M | cpu | official pyds (later) |
 
-Docs packet for this map: [#278](https://github.com/grimen/mainstream/issues/278).
+## Open stories — remainder `done · partial` → `done · full`
+
+Do not reopen closed packets. One grouped remainder story per epic.
+
+| Pri | Issue | Parent | Effort | Box | Title |
+|---|---:|---:|---|---|---|
+| P1 | #286 | #169 | L | gpu | remainder to done · full — §1 memory/surfaces |
+| P2 | #287 | #170 | M | cpu | remainder to done · full — §2 metadata |
+| P1 | #288 | #171 | L | gpu | remainder to done · full — §3 inference |
+| P1 | #289 | #172 | L | gpu | remainder to done · full — §4 stream graph |
+| P1 | #290 | #173 | L | gpu | remainder to done · full — §5 convert/OSD/analytics |
+| P1 | #291 | #174 | M | gpu | remainder to done · full — §6 codecs |
+| P2 | #292 | #175 | L | gpu | remainder to done · full — §7 tracking |
+| P2 | #293 | #176 | M | cpu | remainder to done · full — §8 messaging |
+| P2 | #294 | #177 | L | cpu | remainder to done · full — §9 apps |
+| P2 | #295 | #178 | M | cpu | remainder to done · full — §10 REST/IoT |
+| P2 | #296 | #179 | L | cpu | remainder to done · full — §11 Python |
+| P2 | #297 | #180 | L | gpu | remainder to done · full — §12 DeepStream Libraries |
+
+Docs packets: [#278](https://github.com/grimen/mainstream/issues/278) rescore · [#285](https://github.com/grimen/mainstream/issues/285) remainder-to-full map.
 
 ## Shipped (closed packets — do not reopen)
 
-Close comments point at PARITY + parent epic. Remainder of `done · partial` is not a reopen.
+Close comments point at PARITY + parent epic. Remainder of `done · partial` is #286–#297 (not a reopen).
 
 | PARITY (shipped subset) | Closed issue | Notes |
 |---|---:|---|

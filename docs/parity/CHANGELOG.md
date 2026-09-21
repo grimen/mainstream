@@ -1,5 +1,11 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — remainder to done · full (#285)
+
+- Target is `done · full` wherever a portable wrap exists. Promoted 27 leaves whose wrap was already complete (`done · partial` + Effort —) → `done · full`.
+- Scoreboard: `done · full` 13 → 40, `done · partial` 118 → 91, `progress` 1, `planned · none` 5, `out-v1` 5.
+- Filed grouped remainder stories #286–#297 (one per epic #169–#180). Do not reopen closed packets. Board tracks remaining Effort on every `done · partial` leaf.
+
 ## 2026-09-21 — rescore vs shipped integration/v0.1 (#278)
 
 - Tree stamp `a4827cf` → `3042deb`. Stories #154–#214 and leftover #258–#272 are closed; PARITY still said 73 `planned · none`.
