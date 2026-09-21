@@ -1,0 +1,29 @@
+%YAML:1.0
+# MaskTracker-class ll-config-file for libnvds_masktracker.so
+#
+# Associates using instance masks already on the detection
+# (NvOSD_MaskParams / NvDsInferSegmentationMeta / MaskTrackerMask) plus bbox
+# IoU. HIP pairwise mask IoU when a device exists; CPU fallback otherwise.
+# Not NVIDIA's closed libnvds_nvmultiobjecttracker.so and not a SAM2 port.
+#
+# ll-lib-file=/path/to/libnvds_masktracker.so
+
+BaseConfig:
+  minDetectorConfidence: 0.0
+
+TargetManagement:
+  maxTargetsPerStream: 150
+  probationAge: 1
+  maxShadowTrackingAge: 30
+  minIouDiff4NewTarget: 0.5
+
+DataAssociator:
+  checkClassMatch: 1
+  minMatchingScore4Iou: 0.0
+  minMatchingScore4Mask: 0.25
+  minMatchingScore4Overall: 0.0
+  matchingScoreWeight4Iou: 0.3
+  matchingScoreWeight4Mask: 0.7
+
+Segmenter:
+  segmenterType: 0    # 0 = consume upstream masks (no SAM2)

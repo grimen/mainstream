@@ -1,5 +1,9 @@
 # Parity dump / score changelog
 
+## 2026-09-21 — MaskTracker instance-mask NvMOT (#197)
+
+- §7 MaskTracker: `planned · none` → `done · partial`. Open mask+IoU associator behind NvMOT (`libnvds_masktracker.so`); HIP pairwise mask overlap when a device exists. Consumes `NvOSD_MaskParams` / `NvDsInferSegmentationMeta`; not a SAM2 port. Closed `libnvds_nvmultiobjecttracker.so` is replaced, not ported.
+
 ## 2026-09-21 — NvDCF HIP visual tracker (#195)
 
 - §7 NvDCF: `planned · none` → `done · partial`. Open MOSSE/NCC + color/HOG behind NvMOT (`libnvds_nvdcf.so`); HIP crop+NCC when a device exists. Closed `libnvds_nvmultiobjecttracker.so` is replaced, not ported.

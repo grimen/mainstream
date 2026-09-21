@@ -37,7 +37,7 @@ MIGraphX 7.2.3. Dual render nodes (`renderD128` / `renderD129`).
 | **`nvv4l2decoder`** | VA / avdec / dummy fallback | #70 |
 | **nvinfer** | MIGraphX dummy fallback; e2e mux/nvinfer/osd/enc; **secondary ROI**; **HIP `nvds_roi_gather` RGBA**; **DBScan cluster-mode 1/3** (mode 0/2 = NMS) | #72, #82, **#87 `34247b1`**, **#112 `26f3459`**, **#124 `7a3f285`** |
 | **inferutils** | `NvDsInfer` DBScan clustering | #77 |
-| **nvtracker element** | NvMOT IOU/SORT/ByteTrack + NvDCF (`libnvds_nvdcf.so`) | #78 #195 |
+| **nvtracker element** | NvMOT IOU/SORT/ByteTrack + NvDCF + MaskTracker (`libnvds_masktracker.so`) | #78 #195 #197 |
 | **models fetch** | script + hashes for the 4-model matrix | #80 |
 | **roi-gather** | fused HIP crop/resize for secondary ROI | **#100 `67a2046`** |
 | **yml-parser** | `NvDsYamlParser` from frozen header | **#92 `ff73335`** |
