@@ -45,4 +45,6 @@ add_subdirectory(gstelements/metautils)
 add_subdirectory(gstelements/blender)
 add_subdirectory(gstelements/segvisual)
 add_subdirectory(gstelements/dewarper)
+add_subdirectory(gstelements/nvdsxfer)
+add_subdirectory(gstelements/nvdsucx)
 

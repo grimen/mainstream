@@ -1,0 +1,349 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * GPU contract for nvdsxfer (#213).
+ * Fill Y=99 on gpu0 CUDA_DEVICE, xfer, HIP acquire dest, Y=99.
+ * Same-device D2D always (when HIP + CUDA_DEVICE Create work).
+ * Peer (gpu0 → gpu1 via hipMemcpyPeer) only if hipGetDeviceCount >= 2;
+ * otherwise print a non-SKIP note so D2D still PASSes the ctest.
+ * CTest SKIP_REGULAR_EXPRESSION ^SKIP is for no-HIP / no-Create only.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include <gst/gst.h>
+#include <gst/video/video.h>
+
+#include "gstnvdsxfer.h"
+#include "nvbufsurface.h"
+
+#ifdef __HIP_PLATFORM_AMD__
+#include <hip/hip_runtime_api.h>
+#endif
+
+static int g_fail;
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, (msg));                        \
+            g_fail++;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+static GQuark nvq(void)
+{
+    return g_quark_from_static_string("nvbufsurface");
+}
+
+static void surf_free(gpointer p)
+{
+    if (p)
+        NvBufSurfaceDestroy((NvBufSurface *)p);
+}
+
+static int hip_n(void)
+{
+#ifdef __HIP_PLATFORM_AMD__
+    int n = 0;
+    if (hipGetDeviceCount(&n) != hipSuccess)
+        return 0;
+    return n;
+#else
+    return 0;
+#endif
+}
+
+static int fill_slot_nv12(NvBufSurface *s, guint idx, guint8 yval)
+{
+    NvBufSurfaceParams *sp;
+    guint8 *y, *uv;
+    guint row;
+    if (!s || idx >= s->batchSize)
+        return 0;
+    if (NvBufSurfaceMap(s, (int)idx, -1, NVBUF_MAP_WRITE) != 0)
+        return 0;
+    sp = &s->surfaceList[idx];
+    y = (guint8 *)sp->mappedAddr.addr[0];
+    uv = (guint8 *)sp->mappedAddr.addr[1];
+    if (!y || !uv) {
+        NvBufSurfaceUnMap(s, (int)idx, -1);
+        return 0;
+    }
+    for (row = 0; row < sp->planeParams.height[0]; row++)
+        memset(y + row * sp->planeParams.pitch[0], yval, sp->planeParams.width[0]);
+    for (row = 0; row < sp->planeParams.height[1]; row++)
+        memset(uv + row * sp->planeParams.pitch[1], 128,
+               sp->planeParams.width[1] * sp->planeParams.bytesPerPix[1]);
+    NvBufSurfaceUnMap(s, (int)idx, -1);
+    return NvBufSurfaceSyncForDevice(s, (int)idx, -1) == 0;
+}
+
+static GstBuffer *make_device_nv12(guint gpu, guint w, guint h, guint8 yval)
+{
+    NvBufSurfaceCreateParams p;
+    NvBufSurface *s = NULL;
+    GstVideoInfo info;
+    GstBuffer *buf;
+    memset(&p, 0, sizeof(p));
+    p.gpuId = gpu;
+    p.width = w;
+    p.height = h;
+    p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    if (NvBufSurfaceCreate(&s, 1, &p) != 0)
+        return NULL;
+    if (s->memType != NVBUF_MEM_CUDA_DEVICE) {
+        NvBufSurfaceDestroy(s);
+        return NULL;
+    }
+    s->numFilled = 1;
+    if (!fill_slot_nv12(s, 0, yval)) {
+        NvBufSurfaceDestroy(s);
+        return NULL;
+    }
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, (gint)w, (gint)h);
+    buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    if (!buf) {
+        NvBufSurfaceDestroy(s);
+        return NULL;
+    }
+    gst_buffer_memset(buf, 0, 0, info.size);
+    gst_buffer_add_video_meta(buf, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_NV12, w, h);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvq(), s, surf_free);
+    GST_BUFFER_PTS(buf) = 0;
+    GST_BUFFER_DURATION(buf) = GST_SECOND / 30;
+    return buf;
+}
+
+static int dest_y_ok(NvBufSurface *s, guint8 expect)
+{
+    NvBufSurfaceParams *sp;
+    guint8 y00 = 0, y11 = 0;
+#ifdef __HIP_PLATFORM_AMD__
+    guint8 *base;
+#endif
+    if (!s)
+        return 0;
+#ifdef __HIP_PLATFORM_AMD__
+    if (hipSetDevice((int)s->gpuId) != hipSuccess)
+        return 0;
+#endif
+    if (NvBufSurfaceMapCudaBuffer(s, 0) != 0)
+        return 0;
+    sp = &s->surfaceList[0];
+    CHECK(sp->mappedAddr.cudaPtr != NULL, "HIP acquire dest cudaPtr");
+#ifdef __HIP_PLATFORM_AMD__
+    base = (guint8 *)sp->mappedAddr.cudaPtr;
+    if (hipMemcpy(&y00, base, 1, hipMemcpyDeviceToHost) != hipSuccess)
+        y00 = 0;
+    if (hipMemcpy(&y11, base + (size_t)sp->planeParams.pitch[0] + 1, 1, hipMemcpyDeviceToHost) !=
+        hipSuccess)
+        y11 = 0;
+#else
+    (void)expect;
+#endif
+    if (y00 != expect || y11 != expect) {
+        fprintf(stderr, "dest gpu=%u Y[0,0]=%u Y[1,1]=%u want %u pitch=%u ptr=%p\n", s->gpuId, y00,
+                y11, expect, sp->planeParams.pitch[0], sp->mappedAddr.cudaPtr);
+        return 0;
+    }
+    return 1;
+}
+
+typedef struct {
+    GAsyncQueue *q;
+} RecvCtx;
+
+static GstFlowReturn recv_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
+{
+    RecvCtx *ctx = gst_pad_get_element_private(pad);
+    (void)parent;
+    g_async_queue_push(ctx->q, buf);
+    return GST_FLOW_OK;
+}
+
+static gboolean recv_event(GstPad *pad, GstObject *parent, GstEvent *event)
+{
+    (void)pad;
+    (void)parent;
+    gst_event_unref(event);
+    return TRUE;
+}
+
+static GstPad *make_recv_pad(RecvCtx *ctx)
+{
+    GstPad *pad = gst_pad_new("sink", GST_PAD_SINK);
+    gst_pad_set_element_private(pad, ctx);
+    gst_pad_set_chain_function(pad, recv_chain);
+    gst_pad_set_event_function(pad, recv_event);
+    gst_pad_set_active(pad, TRUE);
+    return pad;
+}
+
+static GstPad *make_push_pad(void)
+{
+    GstPad *pad = gst_pad_new("src", GST_PAD_SRC);
+    gst_pad_set_active(pad, TRUE);
+    return pad;
+}
+
+static GstCaps *nv12_caps(gint w, gint h)
+{
+    return gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12", "width", G_TYPE_INT,
+                               w, "height", G_TYPE_INT, h, "framerate", GST_TYPE_FRACTION, 30, 1,
+                               NULL);
+}
+
+static gboolean push_preamble(GstPad *src, GstCaps *caps)
+{
+    GstSegment seg;
+    gst_segment_init(&seg, GST_FORMAT_TIME);
+    if (!gst_pad_push_event(src, gst_event_new_stream_start("nvdsxfer-gpu")))
+        return FALSE;
+    if (!gst_pad_push_event(src, gst_event_new_caps(gst_caps_ref(caps))))
+        return FALSE;
+    if (!gst_pad_push_event(src, gst_event_new_segment(&seg)))
+        return FALSE;
+    return TRUE;
+}
+
+static GstBuffer *run_xfer(guint dst_gpu, gint p2p, GstBuffer *in)
+{
+    GstElement *xfer;
+    GstPad *sink, *src, *push, *recv;
+    RecvCtx ctx;
+    GstCaps *caps;
+    GstBuffer *out;
+
+    xfer = gst_element_factory_make("nvdsxfer", NULL);
+    CHECK(xfer != NULL, "factory nvdsxfer");
+    if (!xfer) {
+        gst_buffer_unref(in);
+        return NULL;
+    }
+    g_object_set(xfer, "gpu-id", dst_gpu, "p2p-gpu-id", p2p, "nvbuf-memory-type", 2, NULL);
+    sink = gst_element_get_static_pad(xfer, "sink");
+    src = gst_element_get_static_pad(xfer, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link src");
+    CHECK(gst_element_set_state(xfer, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    caps = nv12_caps(32, 32);
+    CHECK(push_preamble(push, caps), "preamble");
+    CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "push device");
+    out = g_async_queue_timeout_pop(ctx.q, (guint64)4000 * 1000);
+    CHECK(out != NULL, "xfer emitted");
+    gst_element_set_state(xfer, GST_STATE_NULL);
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(xfer);
+    return out;
+}
+
+static void check_dest(GstBuffer *out, guint expect_gpu, guint8 expect_y, const char *tag)
+{
+    NvBufSurface *ds;
+    char msg[128];
+    if (!out)
+        return;
+    ds = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(out), nvq());
+    CHECK(ds != NULL, "dest NvBufSurface");
+    if (!ds)
+        return;
+    CHECK(ds->memType == NVBUF_MEM_CUDA_DEVICE, "dest CUDA_DEVICE");
+    snprintf(msg, sizeof msg, "%s dest gpuId", tag);
+    CHECK(ds->gpuId == expect_gpu, msg);
+    snprintf(msg, sizeof msg, "%s HIP acquire dest Y", tag);
+    CHECK(dest_y_ok(ds, expect_y), msg);
+}
+
+static void test_same_gpu_d2d(void)
+{
+    GstBuffer *in, *out;
+    guint64 d2d0;
+    printf("test same-gpu D2D Y=99\n");
+    in = make_device_nv12(0, 32, 32, 99);
+    CHECK(in != NULL, "gpu0 CUDA_DEVICE Y=99");
+    if (!in)
+        return;
+    d2d0 = gst_nv_xfer_d2d_count();
+    out = run_xfer(0, -1, in);
+    check_dest(out, 0, 99, "d2d");
+    CHECK(gst_nv_xfer_d2d_count() > d2d0, "same-gpu used hipMemcpy D2D");
+    if (out)
+        gst_buffer_unref(out);
+}
+
+static void test_peer(void)
+{
+    GstBuffer *in, *out, *probe;
+    guint64 peer0;
+    NvBufSurfaceCreateParams p;
+    NvBufSurface *s = NULL;
+
+    printf("test peer gpu0 -> gpu1 Y=99\n");
+    memset(&p, 0, sizeof(p));
+    p.gpuId = 1;
+    p.width = 32;
+    p.height = 32;
+    p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    if (NvBufSurfaceCreate(&s, 1, &p) != 0 || !s || s->memType != NVBUF_MEM_CUDA_DEVICE) {
+        if (s)
+            NvBufSurfaceDestroy(s);
+        printf("peer: dest gpu1 CUDA_DEVICE Create failed (not a ctest SKIP)\n");
+        return;
+    }
+    NvBufSurfaceDestroy(s);
+
+    in = make_device_nv12(0, 32, 32, 99);
+    CHECK(in != NULL, "gpu0 CUDA_DEVICE Y=99 for peer");
+    if (!in)
+        return;
+    peer0 = gst_nv_xfer_peer_count();
+    out = run_xfer(1, 0, in);
+    check_dest(out, 1, 99, "peer");
+    CHECK(gst_nv_xfer_peer_count() > peer0, "peer used hipMemcpyPeer");
+    if (out) {
+        probe = out;
+        gst_buffer_unref(probe);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    GstBuffer *probe;
+    gst_init(&argc, &argv);
+    if (!gst_nv_xfer_hip_available() || hip_n() < 1) {
+        printf("SKIP no HIP device\n");
+        return 0;
+    }
+    CHECK(gst_nvdsxfer_register(NULL), "register");
+    probe = make_device_nv12(0, 32, 32, 1);
+    if (!probe) {
+        printf("SKIP CUDA_DEVICE NvBufSurfaceCreate failed\n");
+        return 0;
+    }
+    gst_buffer_unref(probe);
+    test_same_gpu_d2d();
+    if (hip_n() < 2)
+        printf("peer: only one HIP device (D2D still required)\n");
+    else
+        test_peer();
+    if (g_fail) {
+        fprintf(stderr, "%d checks failed\n", g_fail);
+        return 1;
+    }
+    printf("nvdsxfer_gpu: all checks passed\n");
+    return 0;
+}
