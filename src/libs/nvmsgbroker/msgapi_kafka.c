@@ -5,6 +5,7 @@
 
 #include <librdkafka/rdkafka.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <glib.h>
 
@@ -72,8 +73,13 @@ NvDsMsgApiErrorType msgapi_kafka_send(NvDsMsgApiHandle h, char *topic, const uin
     rd_kafka_resp_err_t e = rd_kafka_producev(
         k->prod, RD_KAFKA_V_TOPIC(topic ? topic : "test"), RD_KAFKA_V_VALUE((void *)payload, nbuf),
         RD_KAFKA_V_MSGFLAGS(RD_KAFKA_MSG_F_COPY), RD_KAFKA_V_END);
+    if (e != RD_KAFKA_RESP_ERR_NO_ERROR)
+        return NVDS_MSGAPI_ERR;
     rd_kafka_poll(k->prod, 0);
-    return e == RD_KAFKA_RESP_ERR_NO_ERROR ? NVDS_MSGAPI_OK : NVDS_MSGAPI_ERR;
+    /* nvds_msgapi_send is synchronous: wait until the broker has the bytes. */
+    if (rd_kafka_flush(k->prod, 2000) != RD_KAFKA_RESP_ERR_NO_ERROR)
+        return NVDS_MSGAPI_ERR;
+    return NVDS_MSGAPI_OK;
 }
 
 NvDsMsgApiErrorType msgapi_kafka_subscribe(NvDsMsgApiHandle h, char **topics, int num_topics,
@@ -83,18 +89,33 @@ NvDsMsgApiErrorType msgapi_kafka_subscribe(NvDsMsgApiHandle h, char **topics, in
     if (!k || !k->prod || !cb || num_topics <= 0)
         return NVDS_MSGAPI_ERR;
     char errstr[512];
+    if (k->cons) {
+        rd_kafka_consumer_close(k->cons);
+        rd_kafka_destroy(k->cons);
+        k->cons = NULL;
+    }
     rd_kafka_conf_t *conf = rd_kafka_conf_new();
     rd_kafka_conf_set(conf, "bootstrap.servers", k->bootstrap, errstr, sizeof errstr);
-    rd_kafka_conf_set(conf, "group.id", "mainstream-nvmsgbroker", errstr, sizeof errstr);
+    /* Unique group so a leftover consumer does not steal this roundtrip. */
+    char gid[96];
+    g_snprintf(gid, sizeof gid, "mainstream-nvmsgbroker-%ld-%p", (long)getpid(), (void *)k);
+    rd_kafka_conf_set(conf, "group.id", gid, errstr, sizeof errstr);
     rd_kafka_conf_set(conf, "enable.auto.commit", "true", errstr, sizeof errstr);
+    rd_kafka_conf_set(conf, "auto.offset.reset", "earliest", errstr, sizeof errstr);
+    rd_kafka_conf_set(conf, "allow.auto.create.topics", "true", errstr, sizeof errstr);
     k->cons = rd_kafka_new(RD_KAFKA_CONSUMER, conf, errstr, sizeof errstr);
-    if (!k->cons)
+    if (!k->cons) {
+        rd_kafka_conf_destroy(conf);
         return NVDS_MSGAPI_ERR;
+    }
     rd_kafka_topic_partition_list_t *list = rd_kafka_topic_partition_list_new(num_topics);
     for (int i = 0; i < num_topics; i++)
         rd_kafka_topic_partition_list_add(list, topics[i], RD_KAFKA_PARTITION_UA);
     if (rd_kafka_subscribe(k->cons, list) != RD_KAFKA_RESP_ERR_NO_ERROR) {
         rd_kafka_topic_partition_list_destroy(list);
+        rd_kafka_consumer_close(k->cons);
+        rd_kafka_destroy(k->cons);
+        k->cons = NULL;
         return NVDS_MSGAPI_ERR;
     }
     rd_kafka_topic_partition_list_destroy(list);
@@ -111,8 +132,10 @@ void msgapi_kafka_do_work(NvDsMsgApiHandle h)
     if (k->prod)
         rd_kafka_poll(k->prod, 0);
     if (k->cons) {
-        rd_kafka_message_t *m = rd_kafka_consumer_poll(k->cons, 0);
-        if (m) {
+        for (int i = 0; i < 8; i++) {
+            rd_kafka_message_t *m = rd_kafka_consumer_poll(k->cons, 0);
+            if (!m)
+                break;
             if (!m->err && k->sub_cb) {
                 const char *tn = m->rkt ? rd_kafka_topic_name(m->rkt) : "";
                 k->sub_cb(NVDS_MSGAPI_OK, (void *)m->payload, (int)m->len, (char *)tn, k->sub_user);

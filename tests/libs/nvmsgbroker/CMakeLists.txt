@@ -23,5 +23,5 @@ if(HIREDIS_FOUND)
 endif()
 add_test(NAME nvmsgbroker_kafka_live COMMAND test_nvmsgbroker_live kafka)
 add_test(NAME nvmsgbroker_redis_live COMMAND test_nvmsgbroker_live redis)
-set_tests_properties(nvmsgbroker_kafka_live nvmsgbroker_redis_live PROPERTIES
-                     SKIP_REGULAR_EXPRESSION "^SKIP" TIMEOUT 30)
+set_tests_properties(nvmsgbroker_kafka_live nvmsgbroker_redis_live
+                     PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP" TIMEOUT 45)

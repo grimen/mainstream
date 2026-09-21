@@ -1,6 +1,6 @@
 {
   description = ''
-    mainstream CPU userspace: cmake, GStreamer (incl. h264parse/x264enc), yaml-cpp, libva, rdkafka, hiredis.
+    mainstream CPU userspace: cmake, GStreamer (incl. h264parse/x264enc), yaml-cpp, libva, rdkafka, hiredis, redis-server.
     System-wide (no Nix): sudo scripts/install-cpu-deps.sh
     HIP/host MIGraphX stay on /opt/rocm. Optional Nix ORT+MIGraphX EP:
       nix develop .#ort-mgx
@@ -9,19 +9,29 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-  outputs = { self, nixpkgs }:
+  outputs =
+    { self, nixpkgs }:
     let
       inherit (nixpkgs) lib;
-      systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "x86_64-darwin"
+        "aarch64-darwin"
+      ];
       forAllSystems = lib.genAttrs systems;
-      pkgsFor = system:
+      pkgsFor =
+        system:
         import nixpkgs {
           inherit system;
           config.allowUnfree = true;
         };
-      cpuPkgs = pkgs:
-        let gst = pkgs.gst_all_1;
-        in [
+      cpuPkgs =
+        pkgs:
+        let
+          gst = pkgs.gst_all_1;
+        in
+        [
           pkgs.cmake
           pkgs.ninja
           pkgs.pkg-config
@@ -43,6 +53,7 @@
           pkgs.libdrm
           pkgs.rdkafka
           pkgs.hiredis
+          pkgs.redis
           gst.gstreamer
           gst.gst-plugins-base
           gst.gst-plugins-good
@@ -63,26 +74,35 @@
       '';
       # nixpkgs onnxruntime with rocmSupport → cmake onnxruntime_USE_MIGRAPHX.
       # Nix ROCm userspace, not host /opt/rocm. First build is hours.
-      onnxruntimeMigraphx = pkgs:
-        pkgs.onnxruntime.override { rocmSupport = true; };
-    in {
-      packages = forAllSystems (system:
-        let pkgs = pkgsFor system;
-        in {
+      onnxruntimeMigraphx = pkgs: pkgs.onnxruntime.override { rocmSupport = true; };
+    in
+    {
+      packages = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+        in
+        {
           onnxruntime-cpu = pkgs.onnxruntime;
-        } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           onnxruntime-migraphx = onnxruntimeMigraphx pkgs;
-        });
+        }
+      );
 
-      devShells = forAllSystems (system:
-        let pkgs = pkgsFor system;
-        in {
+      devShells = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+        in
+        {
           default = pkgs.mkShell {
             name = "mainstream";
             packages = cpuPkgs pkgs;
             shellHook = hostGpuHook;
           };
-        } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           ort-mgx = pkgs.mkShell {
             name = "mainstream-ort-mgx";
             packages = cpuPkgs pkgs ++ [ (onnxruntimeMigraphx pkgs) ];
@@ -90,35 +110,44 @@
               echo "ORT+MIGraphX from Nix (not host /opt/rocm). First realize is a long compile."
             '';
           };
-        });
+        }
+      );
 
       # Pure CPU evaluation: pkg-config + gst-inspect. No /dev/kfd (HIP stays host).
-      checks = forAllSystems (system:
-        let pkgs = pkgsFor system;
-        in {
-          cpu-deps = pkgs.runCommand "mainstream-cpu-deps" {
-            nativeBuildInputs = cpuPkgs pkgs;
-          } ''
-            export HOME="$TMPDIR"
-            pkg-config --exists gstreamer-1.0 \
-              gstreamer-base-1.0 gstreamer-video-1.0 \
-              gstreamer-app-1.0 gstreamer-check-1.0 \
-              glib-2.0 yaml-cpp libva libva-drm libdrm
-            command -v clang-format >/dev/null
-            command -v ruff >/dev/null
-            command -v shellcheck >/dev/null
-            command -v nixfmt >/dev/null
-            command -v statix >/dev/null
-            command -v cmake-format >/dev/null
-            command -v clang-tidy >/dev/null
-            pkg-config --exists rdkafka hiredis
-            gst-inspect-1.0 h264parse >/dev/null
-            gst-inspect-1.0 x264enc >/dev/null
-            gst-inspect-1.0 filesrc >/dev/null
-            gst-inspect-1.0 videotestsrc >/dev/null
-            gst-inspect-1.0 avdec_h264 >/dev/null
-            echo cpu-deps ok > "$out"
-          '';
-        });
+      checks = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+        in
+        {
+          cpu-deps =
+            pkgs.runCommand "mainstream-cpu-deps"
+              {
+                nativeBuildInputs = cpuPkgs pkgs;
+              }
+              ''
+                export HOME="$TMPDIR"
+                pkg-config --exists gstreamer-1.0 \
+                  gstreamer-base-1.0 gstreamer-video-1.0 \
+                  gstreamer-app-1.0 gstreamer-check-1.0 \
+                  glib-2.0 yaml-cpp libva libva-drm libdrm
+                command -v clang-format >/dev/null
+                command -v ruff >/dev/null
+                command -v shellcheck >/dev/null
+                command -v nixfmt >/dev/null
+                command -v statix >/dev/null
+                command -v cmake-format >/dev/null
+                command -v clang-tidy >/dev/null
+                pkg-config --exists rdkafka hiredis
+                command -v redis-server >/dev/null
+                gst-inspect-1.0 h264parse >/dev/null
+                gst-inspect-1.0 x264enc >/dev/null
+                gst-inspect-1.0 filesrc >/dev/null
+                gst-inspect-1.0 videotestsrc >/dev/null
+                gst-inspect-1.0 avdec_h264 >/dev/null
+                echo cpu-deps ok > "$out"
+              '';
+        }
+      );
     };
 }
