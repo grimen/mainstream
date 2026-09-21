@@ -1,0 +1,5 @@
+add_executable(test_nvdsnmos test_nvdsnmos.c)
+target_link_libraries(test_nvdsnmos PRIVATE nvdsnmos)
+target_compile_options(test_nvdsnmos PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsnmos COMMAND test_nvdsnmos)
+set_tests_properties(nvdsnmos PROPERTIES TIMEOUT 30)
