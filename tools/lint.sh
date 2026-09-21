@@ -12,7 +12,7 @@ SEAM='nvbufsurface_va.h
 provider.h'
 
 list_c() {
-    find src/libs tests docs/taskpackets/spikes \
+    find src/libs src/apps/mainstream-app tests docs/taskpackets/spikes \
         \( -name '*.c' -o -name '*.h' -o -name '*.cpp' -o -name '*.hpp' \
         -o -name '*.cu' -o -name '*.hip' \) \
         -print 2>/dev/null | sort | while IFS= read -r f; do
@@ -50,7 +50,7 @@ list_sh() {
 }
 
 list_cmake() {
-    find src/libs tests -name 'CMakeLists.txt' -print 2>/dev/null | sort
+    find src/libs src/apps/mainstream-app tests -name 'CMakeLists.txt' -print 2>/dev/null | sort
 }
 
 need() {
