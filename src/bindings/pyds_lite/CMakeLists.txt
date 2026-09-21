@@ -10,3 +10,12 @@ target_include_directories(pyds_shim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../.
 target_link_libraries(pyds_shim PRIVATE nvds_meta nvdsgst_meta nvbufsurface
                       PkgConfig::GLIB PkgConfig::GST)
 target_compile_options(pyds_shim PRIVATE -Wall -Wextra -Werror)
+
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_EXECUTABLE)
+    get_filename_component(_pyds_repo "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
+    add_test(NAME pyds_lite COMMAND ${Python3_EXECUTABLE}
+             ${_pyds_repo}/tests/bindings/test_pyds_lite.py)
+    set_tests_properties(pyds_lite PROPERTIES
+                         ENVIRONMENT "PYTHONPATH=${_pyds_repo}/src/bindings")
+endif()
