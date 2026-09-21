@@ -36,4 +36,5 @@ add_subdirectory(gstelements/nvdspostprocess)
 add_subdirectory(gstelements/nvarguscamerasrc)
 add_subdirectory(gstelements/unixfd)
 add_subdirectory(gstelements/nvdsudp)
+add_subdirectory(gstelements/nvimage)
 

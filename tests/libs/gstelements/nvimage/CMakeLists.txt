@@ -1,0 +1,15 @@
+add_executable(test_nvjpeg test_nvjpeg.c)
+target_link_libraries(test_nvjpeg PRIVATE gstelements_nvimage)
+target_compile_options(test_nvjpeg PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvjpeg COMMAND test_nvjpeg)
+
+add_executable(test_nvimage test_nvimage.c)
+target_link_libraries(test_nvimage PRIVATE gstelements_nvimage)
+target_compile_options(test_nvimage PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvimage COMMAND test_nvimage)
+
+add_executable(test_nvjpeg_va test_nvjpeg_va.c)
+target_link_libraries(test_nvjpeg_va PRIVATE gstelements_nvimage)
+target_compile_options(test_nvjpeg_va PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvjpeg_va COMMAND test_nvjpeg_va)
+set_tests_properties(nvjpeg_va PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP")
