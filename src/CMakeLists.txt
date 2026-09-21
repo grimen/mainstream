@@ -6,4 +6,5 @@ add_subdirectory(utils/nvll_osd_hip)
 add_subdirectory(libs)
 add_subdirectory(bindings/pyds_lite)
 add_subdirectory(bindings/pynvvideocodec)
+add_subdirectory(bindings/nvimgcodec)
 add_subdirectory(../tests tests)  # tests/ at repo root
