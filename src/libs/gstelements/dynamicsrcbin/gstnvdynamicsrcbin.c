@@ -385,6 +385,13 @@ static void stop_source(GstNvDynamicSrcBin *self, GstNvDynSource *src)
         gst_pad_remove_probe(spad, src->probe_id);
         src->probe_id = 0;
     }
+    /* Stop the child's streaming thread before unlinking: a push into an
+     * unlinked pad posts a not-linked ERROR on the pipeline. */
+    if (src->elem) {
+        /* Lock first so a concurrent bin state change can't bring it back up. */
+        gst_element_set_locked_state(src->elem, TRUE);
+        gst_element_set_state(src->elem, GST_STATE_NULL);
+    }
     qsink = self->queue ? gst_element_get_static_pad(self->queue, "sink") : NULL;
     if (qsink) {
         peer = gst_pad_get_peer(qsink);
@@ -397,7 +404,6 @@ static void stop_source(GstNvDynamicSrcBin *self, GstNvDynSource *src)
     if (spad)
         gst_object_unref(spad);
     if (src->elem) {
-        gst_element_set_state(src->elem, GST_STATE_NULL);
         gst_bin_remove(GST_BIN(self), src->elem);
         src->elem = NULL;
     }
@@ -451,6 +457,12 @@ static void gst_nv_dynamic_src_bin_remove_source(GstNvDynamicSrcBin *self, gint 
         g_mutex_unlock(&self->lock);
         return;
     }
+    /* remove-source and the child-EOS path can race on the same id. */
+    if (src->removing) {
+        g_mutex_unlock(&self->lock);
+        return;
+    }
+    src->removing = TRUE;
     was_active = (self->active == src);
     if (!was_active && !g_queue_is_empty(self->order) &&
         GPOINTER_TO_INT(g_queue_peek_head(self->order)) == source_id)

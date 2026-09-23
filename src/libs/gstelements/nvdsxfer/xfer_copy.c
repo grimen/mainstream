@@ -103,7 +103,8 @@ void gst_nv_xfer_attach_surface(GstBuffer *buf, NvBufSurface *surf)
                               surf ? nvbuf_qdata_free : NULL);
 }
 
-static int copy_planes_host(NvBufSurface *src, NvBufSurface *dst, uint32_t idx, uint32_t plane0)
+G_GNUC_UNUSED static int copy_planes_host(NvBufSurface *src, NvBufSurface *dst, uint32_t idx,
+                                          uint32_t plane0)
 {
     NvBufSurfaceParams *a, *b;
     uint32_t p, y, n, rows, bytes;
@@ -365,6 +366,7 @@ static int copy_one_hip(NvBufSurface *src, NvBufSurface *dst, uint32_t idx, gint
 gboolean gst_nv_xfer_copy_surface(NvBufSurface *src, NvBufSurface *dst, gint p2p_gpu_id)
 {
     uint32_t n, i;
+    (void)i;
     if (!src || !dst)
         return FALSE;
     n = src->numFilled ? src->numFilled : src->batchSize;

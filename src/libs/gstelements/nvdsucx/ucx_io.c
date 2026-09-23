@@ -65,7 +65,7 @@ static NvDsUcxIO *io_new(gboolean server, const char *addr, guint port)
     return io;
 }
 
-static void io_fail(NvDsUcxIO *io, GError **err, const char *msg)
+G_GNUC_UNUSED static void io_fail(NvDsUcxIO *io, GError **err, const char *msg)
 {
     if (err && !*err)
         g_set_error(err, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", msg);

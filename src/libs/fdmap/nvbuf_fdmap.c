@@ -12,8 +12,8 @@
 
 #include "../surface/nvbufsurface_priv.h"
 
-static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
-static NvBufBatch *g_wraps;
+static pthread_mutex_t g_mu __attribute__((unused)) = PTHREAD_MUTEX_INITIALIZER;
+static NvBufBatch *g_wraps __attribute__((unused));
 
 #ifndef MAINSTREAM_HAVE_VA
 int nvbuf_fdmap_import(int dmabuf_fd, const NvBufSurfaceMapParams *hint, NvBufSurface **out)

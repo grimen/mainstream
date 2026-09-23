@@ -19,7 +19,9 @@
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#ifdef __clang__
 #pragma GCC diagnostic ignored "-Wnon-c-typedef-for-linkage"
+#endif
 #include "gstnvdsinfer.h"
 #pragma GCC diagnostic pop
 #include "gstnvdsmeta.h"
