@@ -313,7 +313,7 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 |---|---|---|---|---|---|
 | `pyds_lite` ctypes + shim | `done · partial` | M | cpu | more ctypes on same ABI | `src/bindings/pyds_lite/` #26 #206 #385 |
 | `pyds_lite` live probe | `done · full` | — | cpu | probe NvDsBatchMeta | `tests/apps/pyds_lite_live` #106 |
-| Official `pyds` | `planned · none` | M | cpu | deprecated; shim or skip | #283 |
+| `pyds` import compatibility | `progress · partial` | M | cpu | installable `pyds` wheel over shared `pyds_lite` core; test1/2 generated-clip EOS, test3 tiler/NVMM and test4 broker gaps | `packaging/pyds/` #428 #283 |
 | pyservicemaker C++/Python | `done · partial` | L | cpu | Pipeline/Flow over mux/convert/osd factories | `src/bindings/pyservicemaker/` #207 #386 |
 
 ---

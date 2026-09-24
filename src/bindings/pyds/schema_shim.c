@@ -1,0 +1,181 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/* #428: event-message fields used by the Apache-2.0 deepstream-test4 app.
+ * Layouts come from includes/nvdsmeta_schema.h; this is original glue, not
+ * a copy of the upstream pybind11 bindings. */
+#include <stdbool.h>
+#include "nvdsmeta.h"
+#include "nvdsmeta_schema.h"
+
+#include <stddef.h>
+#include <string.h>
+
+typedef struct {
+    const char *structure;
+    const char *field;
+    size_t offset;
+} SchemaField;
+
+#define FIELD(T, F) {#T, #F, offsetof(T, F)}
+static const SchemaField schema_fields[] = {
+    FIELD(NvDsEventMsgMeta, type), FIELD(NvDsEventMsgMeta, objType),
+    FIELD(NvDsEventMsgMeta, bbox), FIELD(NvDsEventMsgMeta, objClassId),
+    FIELD(NvDsEventMsgMeta, sensorId), FIELD(NvDsEventMsgMeta, moduleId),
+    FIELD(NvDsEventMsgMeta, placeId), FIELD(NvDsEventMsgMeta, componentId),
+    FIELD(NvDsEventMsgMeta, frameId), FIELD(NvDsEventMsgMeta, confidence),
+    FIELD(NvDsEventMsgMeta, trackingId), FIELD(NvDsEventMsgMeta, ts),
+    FIELD(NvDsEventMsgMeta, objectId), FIELD(NvDsEventMsgMeta, sensorStr),
+    FIELD(NvDsEventMsgMeta, otherAttrs), FIELD(NvDsEventMsgMeta, videoPath),
+    FIELD(NvDsEventMsgMeta, extMsg), FIELD(NvDsEventMsgMeta, extMsgSize),
+    FIELD(NvDsVehicleObject, type), FIELD(NvDsVehicleObject, make),
+    FIELD(NvDsVehicleObject, model), FIELD(NvDsVehicleObject, color),
+    FIELD(NvDsVehicleObject, region), FIELD(NvDsVehicleObject, license),
+    FIELD(NvDsPersonObject, gender), FIELD(NvDsPersonObject, hair),
+    FIELD(NvDsPersonObject, cap), FIELD(NvDsPersonObject, apparel),
+    FIELD(NvDsPersonObject, age),
+};
+
+long schema_field_offset(const char *structure, const char *field)
+{
+    if (!structure || !field)
+        return -1;
+    for (size_t i = 0; i < G_N_ELEMENTS(schema_fields); i++)
+        if (!strcmp(schema_fields[i].structure, structure) &&
+            !strcmp(schema_fields[i].field, field))
+            return (long)schema_fields[i].offset;
+    return -1;
+}
+
+long schema_struct_size(const char *structure)
+{
+    if (!structure)
+        return -1;
+    if (!strcmp(structure, "NvDsRect")) return sizeof(NvDsRect);
+    if (!strcmp(structure, "NvDsEventMsgMeta")) return sizeof(NvDsEventMsgMeta);
+    if (!strcmp(structure, "NvDsVehicleObject")) return sizeof(NvDsVehicleObject);
+    if (!strcmp(structure, "NvDsPersonObject")) return sizeof(NvDsPersonObject);
+    return -1;
+}
+
+void schema_replace_string(char **slot, const char *value)
+{
+    if (!slot)
+        return;
+    g_free(*slot);
+    *slot = value ? g_strdup(value) : NULL;
+}
+
+static NvDsVehicleObject *copy_vehicle(const NvDsVehicleObject *src)
+{
+    if (!src) return NULL;
+    NvDsVehicleObject *dst = g_new0(NvDsVehicleObject, 1);
+    dst->type = g_strdup(src->type);
+    dst->make = g_strdup(src->make);
+    dst->model = g_strdup(src->model);
+    dst->color = g_strdup(src->color);
+    dst->region = g_strdup(src->region);
+    dst->license = g_strdup(src->license);
+    return dst;
+}
+
+static NvDsPersonObject *copy_person(const NvDsPersonObject *src)
+{
+    if (!src) return NULL;
+    NvDsPersonObject *dst = g_new0(NvDsPersonObject, 1);
+    dst->gender = g_strdup(src->gender);
+    dst->hair = g_strdup(src->hair);
+    dst->cap = g_strdup(src->cap);
+    dst->apparel = g_strdup(src->apparel);
+    dst->age = src->age;
+    return dst;
+}
+
+static void free_vehicle(NvDsVehicleObject *obj)
+{
+    if (!obj) return;
+    g_free(obj->type); g_free(obj->make); g_free(obj->model);
+    g_free(obj->color); g_free(obj->region); g_free(obj->license);
+    g_free(obj);
+}
+
+static void free_person(NvDsPersonObject *obj)
+{
+    if (!obj) return;
+    g_free(obj->gender); g_free(obj->hair);
+    g_free(obj->cap); g_free(obj->apparel);
+    g_free(obj);
+}
+
+static gpointer schema_event_copy(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *user = data;
+    const NvDsEventMsgMeta *src = user ? user->user_meta_data : NULL;
+    if (!src) return NULL;
+    NvDsEventMsgMeta *dst = g_new0(NvDsEventMsgMeta, 1);
+    dst->type = src->type; dst->objType = src->objType;
+    dst->bbox = src->bbox; dst->location = src->location;
+    dst->coordinate = src->coordinate;
+    dst->objClassId = src->objClassId; dst->sensorId = src->sensorId;
+    dst->moduleId = src->moduleId; dst->placeId = src->placeId;
+    dst->componentId = src->componentId; dst->frameId = src->frameId;
+    dst->confidence = src->confidence; dst->trackingId = src->trackingId;
+    dst->ts = g_strdup(src->ts); dst->objectId = g_strdup(src->objectId);
+    dst->sensorStr = g_strdup(src->sensorStr);
+    dst->otherAttrs = g_strdup(src->otherAttrs);
+    dst->videoPath = g_strdup(src->videoPath);
+    if (src->extMsg && src->objType == NVDS_OBJECT_TYPE_VEHICLE) {
+        dst->extMsg = copy_vehicle(src->extMsg);
+        dst->extMsgSize = sizeof(NvDsVehicleObject);
+    } else if (src->extMsg && src->objType == NVDS_OBJECT_TYPE_PERSON) {
+        dst->extMsg = copy_person(src->extMsg);
+        dst->extMsgSize = sizeof(NvDsPersonObject);
+    }
+    return dst;
+}
+
+static void schema_event_release(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *user = data;
+    NvDsEventMsgMeta *msg = user ? user->user_meta_data : NULL;
+    if (!msg) return;
+    g_free(msg->ts); g_free(msg->objectId); g_free(msg->sensorStr);
+    g_free(msg->otherAttrs); g_free(msg->videoPath);
+    if (msg->objType == NVDS_OBJECT_TYPE_VEHICLE)
+        free_vehicle(msg->extMsg);
+    else if (msg->objType == NVDS_OBJECT_TYPE_PERSON)
+        free_person(msg->extMsg);
+    g_free(msg);
+    user->user_meta_data = NULL;
+}
+
+NvDsEventMsgMeta *schema_alloc_event_msg_meta(NvDsUserMeta *user)
+{
+    if (!user || user->user_meta_data) return NULL;
+    NvDsEventMsgMeta *msg = g_new0(NvDsEventMsgMeta, 1);
+    user->user_meta_data = msg;
+    user->base_meta.copy_func = schema_event_copy;
+    user->base_meta.release_func = schema_event_release;
+    return msg;
+}
+
+NvDsVehicleObject *schema_alloc_vehicle_object(void)
+{
+    return g_new0(NvDsVehicleObject, 1);
+}
+
+NvDsPersonObject *schema_alloc_person_object(void)
+{
+    return g_new0(NvDsPersonObject, 1);
+}
+
+void schema_generate_ts_rfc3339(char *buffer, int size)
+{
+    if (!buffer || size <= 0) return;
+    GDateTime *now = g_date_time_new_now_utc();
+    char *stamp = g_date_time_format(now, "%Y-%m-%dT%H:%M:%SZ");
+    g_strlcpy(buffer, stamp, (size_t)size);
+    g_free(stamp);
+    g_date_time_unref(now);
+}

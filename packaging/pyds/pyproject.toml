@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+#
+# Build the native shim first: cmake -B build -S src && cmake --build build
+# Then: python3 -m pip install --no-deps --no-build-isolation packaging/pyds
+# The wheel installs both `pyds` and its shared `pyds_lite` implementation.
+
+[build-system]
+requires = []
+build-backend = "_pyds_backend"
+backend-path = ["."]
+
+[project]
+name = "pyds"
+version = "0.1+mainstream"
+description = "Portable DeepStream pyds import backed by mainstream metadata bindings"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+[tool.pyds]
+bindings = "../../src/bindings"
+packages = ["pyds", "pyds_lite"]
+license-files = ["../../LICENSE", "../../NOTICE"]
+
+[tool.pyds.shims]
+pyds_lite = "libpyds_shim"
