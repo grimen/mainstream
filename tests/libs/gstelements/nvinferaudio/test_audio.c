@@ -17,7 +17,16 @@ static void test_props(void) {
     g_object_set(e,"audio-transform",s,"audio-framesize",8000u,"audio-hopsize",2000u,NULL);
     GstStructure *out=NULL;g_object_get(e,"audio-transform",&out,NULL);
     g_assert_nonnull(out);g_assert_cmpstr(gst_structure_get_name(out),==,"melsdb");
-    gst_structure_free(out);gst_structure_free(s);gst_object_unref(e);
+    gst_structure_free(out);gst_structure_free(s);
+    GstPadTemplate *sink=gst_element_class_get_pad_template(GST_ELEMENT_GET_CLASS(e),"sink");
+    GstPadTemplate *src=gst_element_class_get_pad_template(GST_ELEMENT_GET_CLASS(e),"src");
+    GstCaps *raw=gst_caps_from_string("audio/x-raw,format=S16LE,rate=8000,channels=1");
+    GstCaps *batched=gst_caps_from_string("audio/x-raw(memory:NVMM),format=S16LE,rate=8000,channels=1");
+    g_assert_false(gst_caps_can_intersect(gst_pad_template_get_caps(sink),raw));
+    g_assert_false(gst_caps_can_intersect(gst_pad_template_get_caps(src),raw));
+    g_assert_true(gst_caps_can_intersect(gst_pad_template_get_caps(sink),batched));
+    g_assert_true(gst_caps_can_intersect(gst_pad_template_get_caps(src),batched));
+    gst_caps_unref(raw);gst_caps_unref(batched);gst_object_unref(e);
 }
 static void test_mel(void) {
     AudioMelConfig c;audio_mel_config_init(&c);
@@ -35,6 +44,16 @@ static void test_mel(void) {
     g_assert_cmpfloat(fabsf(mel[0]-mel[1]),<,0.001f);
     g_free(mel);
     a.rate=44100;g_assert_null(audio_mel_transform(&a,&c,&frames));
+    gfloat f32[8]={0,0.25f,0.5f,0.25f,0,-0.25f,-0.5f,-0.25f};
+    a=(NvBufAudioParams){.layout=NVBUF_AUDIO_INTERLEAVED,.format=NVBUF_AUDIO_F32LE,
+        .channels=0x40000000u,.rate=8000,.bpf=4,.dataSize=sizeof f32,.dataPtr=f32};
+    /* Multiplying channels by four in guint wraps to zero. The old validator
+     * accepted this stack buffer and read well past it. */
+    g_assert_null(audio_mel_transform(&a,&c,&frames));
+    g_assert_cmpuint(frames,==,0);
+    a.channels=1;
+    mel=audio_mel_transform(&a,&c,&frames);
+    g_assert_nonnull(mel);g_assert_cmpuint(frames,==,1);g_free(mel);
 }
 static void test_meta(void) {
     NvDsBatchMeta *batch=nvds_create_batch_meta(1);

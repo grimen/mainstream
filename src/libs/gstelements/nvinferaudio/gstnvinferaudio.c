@@ -31,9 +31,9 @@ G_DEFINE_TYPE(GstNvInferAudio,gst_nvinferaudio,GST_TYPE_BASE_TRANSFORM)
 enum { PROP_0, PROP_CONFIG, PROP_UNIQUE_ID, PROP_BATCH_SIZE, PROP_AUDIO_TRANSFORM,
        PROP_AUDIO_FRAMESIZE, PROP_AUDIO_HOPSIZE };
 static GstStaticPadTemplate sink_tmpl=GST_STATIC_PAD_TEMPLATE("sink",GST_PAD_SINK,GST_PAD_ALWAYS,
-    GST_STATIC_CAPS("audio/x-raw(memory:NVMM); audio/x-raw"));
+    GST_STATIC_CAPS("audio/x-raw(memory:NVMM)"));
 static GstStaticPadTemplate src_tmpl=GST_STATIC_PAD_TEMPLATE("src",GST_PAD_SRC,GST_PAD_ALWAYS,
-    GST_STATIC_CAPS("audio/x-raw(memory:NVMM); audio/x-raw"));
+    GST_STATIC_CAPS("audio/x-raw(memory:NVMM)"));
 static void set_property(GObject *o,guint id,const GValue *v,GParamSpec *p) {
     GstNvInferAudio *s=GST_NVINFERAUDIO(o);
     switch(id) {

@@ -84,12 +84,15 @@ gboolean audio_mel_config_parse(AudioMelConfig *c, const GstStructure *s) {
 static double hz_mel(double hz) { return 2595.0 * log10(1.0 + hz / 700.0); }
 static double mel_hz(double mel) { return 700.0 * (pow(10.0, mel / 2595.0) - 1.0); }
 static gboolean read_sample(const NvBufAudioParams *a, gsize pos, double *v) {
+    gsize bytes = a->format == NVBUF_AUDIO_S16LE ? 2u : 4u;
+    if (a->dataSize < bytes || pos > ((gsize)a->dataSize - bytes) / bytes)
+        return FALSE;
     if (a->format == NVBUF_AUDIO_S16LE) {
-        const guint8 *p = (const guint8 *)a->dataPtr + pos * 2;
+        const guint8 *p = (const guint8 *)a->dataPtr + pos * bytes;
         *v = (gint16)((guint16)p[0] | ((guint16)p[1] << 8)) / 32768.0; return TRUE;
     }
     if (a->format == NVBUF_AUDIO_F32LE) {
-        guint32 bits; memcpy(&bits,(const guint8 *)a->dataPtr + pos * 4,4);
+        guint32 bits; memcpy(&bits,(const guint8 *)a->dataPtr + pos * bytes,4);
         gfloat f; memcpy(&f,&bits,4); *v=f; return isfinite(f);
     }
     return FALSE;
@@ -99,7 +102,7 @@ gfloat *audio_mel_transform(const NvBufAudioParams *a, const AudioMelConfig *c, 
     if (!a || !c || !frames_out || !a->dataPtr || !a->channels || !a->bpf ||
         a->rate != c->sample_rate || c->fft_length < 2 || !c->hop_size || !c->num_mels ||
         (a->format != NVBUF_AUDIO_S16LE && a->format != NVBUF_AUDIO_F32LE) ||
-        a->bpf < a->channels * (a->format == NVBUF_AUDIO_S16LE ? 2u : 4u) ||
+        a->channels > a->bpf / (a->format == NVBUF_AUDIO_S16LE ? 2u : 4u) ||
         a->dataSize % a->bpf ||
         (a->layout != NVBUF_AUDIO_INTERLEAVED && a->layout != NVBUF_AUDIO_NON_INTERLEAVED)) return NULL;
     guint samples=a->dataSize/a->bpf;
@@ -114,7 +117,9 @@ gfloat *audio_mel_transform(const NvBufAudioParams *a, const AudioMelConfig *c, 
         for (guint n=0; n<c->fft_length; ++n) {
             double v=0;
             for (guint ch=0; ch<a->channels; ++ch) {
-                gsize pos = a->layout==NVBUF_AUDIO_INTERLEAVED ? (f*c->hop_size+n)*a->channels+ch : ch*samples+f*c->hop_size+n;
+                gsize sample_index = (gsize)f * c->hop_size + n;
+                gsize pos = a->layout==NVBUF_AUDIO_INTERLEAVED
+                    ? sample_index * a->channels + ch : (gsize)ch * samples + sample_index;
                 double sample;
                 if (!read_sample(a,pos,&sample)) goto fail;
                 v += sample;
