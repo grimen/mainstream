@@ -6,6 +6,12 @@
  * g_param_spec table). Inner graph: uridecodebin + nvv4l2decoder (when
  * that factory exists). Smart-record / IPC / RTSP-reconnect are accepted
  * no-ops. disable-audio defaults TRUE (video-only graphs).
+ *
+ * file-loop follows DS restart_stream_buf_prob: EOS is dropped, the source is
+ * flush-seeked to 0, and PTS is rebased per pass so it stays monotonic. The
+ * probe sits on the bin's own queue so it works with any decoder, not only
+ * nvv4l2decoder. Decoded formats nvvideoconvert cannot take (e.g. Y444 from a
+ * software decoder) go through a host videoconvert first.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -105,8 +111,15 @@ struct _GstNvUriSrcBin {
     GstElement *nvvidconv;
     GstElement *audio_convert;
     GstElement *audio_resample;
+    GstElement *videoconvert;
     gboolean video_populated;
     gboolean audio_populated;
+
+    /* file-loop state; touched from the queue streaming thread + seek task. */
+    gboolean loop_started;
+    gboolean loop_give_up;
+    GstClockTime loop_offset;
+    GstClockTime loop_max_end;
 
     gchar *uri;
     guint num_extra_surfaces;
@@ -500,15 +513,125 @@ static void on_source_setup(GstElement *dbin, GstElement *src, gpointer user)
     set_int_prop(G_OBJECT(src), "buffer-mode", self->buffer_mode);
 }
 
-static void on_about_to_finish(GstElement *dbin, gpointer user)
+static gboolean loop_enabled(GstNvUriSrcBin *self)
+{
+    return self->file_loop && self->uri && g_str_has_prefix(self->uri, "file:");
+}
+
+static void loop_seek_to_start(GstElement *element, gpointer user)
+{
+    GstNvUriSrcBin *self = GST_NV_URI_SRC_BIN(element);
+    GstPad *sink = NULL;
+    GstEvent *seek;
+
+    (void)user;
+    GST_OBJECT_LOCK(self);
+    if (self->queue)
+        sink = gst_element_get_static_pad(self->queue, "sink");
+    GST_OBJECT_UNLOCK(self);
+    if (!sink)
+        return;
+    seek = gst_event_new_seek(1.0, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT,
+                              GST_SEEK_TYPE_SET, 0, GST_SEEK_TYPE_NONE, GST_CLOCK_TIME_NONE);
+    /* Pushing on a sink pad sends the seek upstream into uridecodebin. */
+    if (!gst_pad_push_event(sink, seek)) {
+        GST_WARNING_OBJECT(self, "file-loop seek failed; ending stream");
+        g_atomic_int_set(&self->loop_give_up, TRUE);
+        gst_pad_send_event(sink, gst_event_new_eos());
+    }
+    gst_object_unref(sink);
+}
+
+static GstPadProbeReturn loop_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
     GstNvUriSrcBin *self = user;
 
-    if (!self->file_loop || !self->uri)
-        return;
-    if (!g_str_has_prefix(self->uri, "file:"))
-        return;
-    g_object_set(dbin, "uri", self->uri, NULL);
+    (void)pad;
+    if (info->type & GST_PAD_PROBE_TYPE_BUFFER) {
+        GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+        GstClockTime end;
+
+        if (self->loop_offset > 0) {
+            buf = gst_buffer_make_writable(buf);
+            if (GST_BUFFER_PTS_IS_VALID(buf))
+                GST_BUFFER_PTS(buf) += self->loop_offset;
+            if (GST_BUFFER_DTS_IS_VALID(buf))
+                GST_BUFFER_DTS(buf) += self->loop_offset;
+            GST_PAD_PROBE_INFO_DATA(info) = buf;
+        }
+        if (GST_BUFFER_PTS_IS_VALID(buf)) {
+            end = GST_BUFFER_PTS(buf) +
+                  (GST_BUFFER_DURATION_IS_VALID(buf) ? GST_BUFFER_DURATION(buf) : 0);
+            if (!GST_CLOCK_TIME_IS_VALID(self->loop_max_end) || end > self->loop_max_end)
+                self->loop_max_end = end;
+        }
+        return GST_PAD_PROBE_OK;
+    }
+    if (info->type & (GST_PAD_PROBE_TYPE_EVENT_BOTH | GST_PAD_PROBE_TYPE_EVENT_FLUSH)) {
+        GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
+
+        switch (GST_EVENT_TYPE(ev)) {
+            case GST_EVENT_EOS:
+                if (g_atomic_int_get(&self->loop_give_up))
+                    return GST_PAD_PROBE_OK;
+                if (GST_CLOCK_TIME_IS_VALID(self->loop_max_end))
+                    self->loop_offset = self->loop_max_end;
+                self->loop_started = TRUE;
+                gst_element_call_async(GST_ELEMENT(self), loop_seek_to_start, NULL, NULL);
+                return GST_PAD_PROBE_DROP;
+            case GST_EVENT_SEGMENT:
+                /* The sink pad drops its sticky segment on flush before probes
+                 * run, so every pass needs one. Keep it open-ended so rebased
+                 * PTS is never clipped against the clip duration. */
+                {
+                    const GstSegment *in;
+                    GstSegment seg;
+
+                    gst_event_parse_segment(ev, &in);
+                    if (in->format != GST_FORMAT_TIME || !GST_CLOCK_TIME_IS_VALID(in->stop))
+                        return GST_PAD_PROBE_OK;
+                    gst_segment_copy_into(in, &seg);
+                    seg.stop = GST_CLOCK_TIME_NONE;
+                    seg.duration = GST_CLOCK_TIME_NONE;
+                    gst_event_unref(ev);
+                    GST_PAD_PROBE_INFO_DATA(info) = gst_event_new_segment(&seg);
+                    return GST_PAD_PROBE_OK;
+                }
+            case GST_EVENT_FLUSH_START:
+            case GST_EVENT_FLUSH_STOP:
+                return self->loop_started ? GST_PAD_PROBE_DROP : GST_PAD_PROBE_OK;
+            case GST_EVENT_QOS:
+                /* Timestamps restart each pass; downstream QOS would drop frames. */
+                return GST_PAD_PROBE_DROP;
+            default:
+                break;
+        }
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+static void loop_reset(GstNvUriSrcBin *self)
+{
+    self->loop_started = FALSE;
+    self->loop_give_up = FALSE;
+    self->loop_offset = 0;
+    self->loop_max_end = GST_CLOCK_TIME_NONE;
+}
+
+static gboolean nvvidconv_accepts(GstElement *nvvidconv, GstCaps *caps)
+{
+    GstPad *sink = gst_element_get_static_pad(nvvidconv, "sink");
+    GstCaps *accepted;
+    gboolean ok;
+
+    if (!sink)
+        return FALSE;
+    accepted = gst_pad_query_caps(sink, NULL);
+    ok = accepted && caps && gst_caps_can_intersect(caps, accepted);
+    if (accepted)
+        gst_caps_unref(accepted);
+    gst_object_unref(sink);
+    return ok;
 }
 
 static gboolean ghost_src(GstNvUriSrcBin *self, GstElement *tail, const char *pad_name,
@@ -544,6 +667,15 @@ static gboolean populate_video(GstNvUriSrcBin *self, GstPad *pad, GstCaps *caps)
         return FALSE;
     g_object_set(self->queue, "leaky", self->leaky, "max-size-buffers", self->max_size_buffers,
                  NULL);
+    if (loop_enabled(self)) {
+        GstPad *qsink = gst_element_get_static_pad(self->queue, "sink");
+        loop_reset(self);
+        gst_pad_add_probe(qsink,
+                          GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_BOTH |
+                              GST_PAD_PROBE_TYPE_EVENT_FLUSH,
+                          loop_probe, self, NULL);
+        gst_object_unref(qsink);
+    }
     gst_bin_add(GST_BIN(self), self->queue);
     gst_element_sync_state_with_parent(self->queue);
     tail = self->queue;
@@ -557,7 +689,23 @@ static gboolean populate_video(GstNvUriSrcBin *self, GstPad *pad, GstCaps *caps)
             set_uint_prop(G_OBJECT(self->nvvidconv), "gpu-id", self->gpu_id);
             gst_bin_add(GST_BIN(self), self->nvvidconv);
             gst_element_sync_state_with_parent(self->nvvidconv);
-            if (gst_element_link(self->queue, self->nvvidconv))
+            /* Software decoders can emit formats nvvideoconvert does not take. */
+            if (!nvvidconv_accepts(self->nvvidconv, caps) && factory_exists("videoconvert")) {
+                self->videoconvert =
+                    gst_element_factory_make("videoconvert", "nvurisrc_bin_videoconvert");
+            }
+            if (self->videoconvert) {
+                gst_bin_add(GST_BIN(self), self->videoconvert);
+                gst_element_sync_state_with_parent(self->videoconvert);
+                if (gst_element_link(self->queue, self->videoconvert))
+                    tail = self->videoconvert;
+                else {
+                    gst_element_set_state(self->videoconvert, GST_STATE_NULL);
+                    gst_bin_remove(GST_BIN(self), self->videoconvert);
+                    self->videoconvert = NULL;
+                }
+            }
+            if (gst_element_link(tail, self->nvvidconv))
                 tail = self->nvvidconv;
             else {
                 gst_element_set_state(self->nvvidconv, GST_STATE_NULL);
@@ -659,10 +807,6 @@ static gboolean populate_uri_bin(GstNvUriSrcBin *self)
     if (g_signal_lookup("autoplug-select", G_OBJECT_TYPE(self->src_elem)))
         g_signal_connect(self->src_elem, "autoplug-select", G_CALLBACK(on_autoplug_select), self);
     g_signal_connect(self->src_elem, "source-setup", G_CALLBACK(on_source_setup), self);
-    if (g_signal_lookup("about-to-finish", G_OBJECT_TYPE(self->src_elem)))
-        g_signal_connect(self->src_elem, "about-to-finish", G_CALLBACK(on_about_to_finish), self);
-    else if (g_signal_lookup("drained", G_OBJECT_TYPE(self->src_elem)))
-        g_signal_connect(self->src_elem, "drained", G_CALLBACK(on_about_to_finish), self);
     g_signal_connect_swapped(self->src_elem, "no-more-pads", G_CALLBACK(gst_element_no_more_pads),
                              self);
     gst_bin_add(GST_BIN(self), self->src_elem);
@@ -698,6 +842,11 @@ static void teardown_bin(GstNvUriSrcBin *self)
     GstIterator *it;
     GList *pads, *elems, *l;
 
+    /* A pending file-loop seek looks the queue up under this lock. */
+    GST_OBJECT_LOCK(self);
+    self->queue = NULL;
+    GST_OBJECT_UNLOCK(self);
+
     it = gst_element_iterate_src_pads(GST_ELEMENT(self));
     pads = collect_iterator_objects(it);
     gst_iterator_free(it);
@@ -722,7 +871,7 @@ static void teardown_bin(GstNvUriSrcBin *self)
     g_list_free(elems);
 
     self->src_elem = NULL;
-    self->queue = NULL;
+    self->videoconvert = NULL;
     self->nvvidconv = NULL;
     self->audio_convert = NULL;
     self->audio_resample = NULL;
@@ -1287,6 +1436,7 @@ static void gst_nv_uri_src_bin_init(GstNvUriSrcBin *self)
     self->ipc_connection_attempts = DEFAULT_IPC_CONNECTION_ATTEMPTS;
     self->ipc_connection_interval = DEFAULT_IPC_CONNECTION_INTERVAL;
     self->simulate_fps_interval_ms = DEFAULT_SIMULATE_FPS_INTERVAL_MS;
+    loop_reset(self);
 }
 
 gboolean gst_nv_uri_src_bin_register(GstPlugin *plugin)

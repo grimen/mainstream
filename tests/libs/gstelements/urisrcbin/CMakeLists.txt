@@ -13,3 +13,12 @@ add_dependencies(test_nvurisrcbin_live gstnvurisrcbin gstnvv4l2dec gstnvvideocon
 add_test(NAME nvurisrcbin_live COMMAND test_nvurisrcbin_live)
 set_tests_properties(nvurisrcbin_live PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP"
                      ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+
+pkg_check_modules(GSTVIDEO REQUIRED IMPORTED_TARGET gstreamer-video-1.0)
+add_executable(test_nvurisrcbin_loop test_nvurisrcbin_loop.c)
+target_link_libraries(test_nvurisrcbin_loop PRIVATE PkgConfig::GST PkgConfig::GSTVIDEO)
+target_compile_options(test_nvurisrcbin_loop PRIVATE -Wall -Wextra -Werror)
+add_dependencies(test_nvurisrcbin_loop gstnvurisrcbin gstnvv4l2dec gstnvvideoconvert)
+add_test(NAME nvurisrcbin_loop COMMAND test_nvurisrcbin_loop)
+set_tests_properties(nvurisrcbin_loop PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP"
+                     ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
