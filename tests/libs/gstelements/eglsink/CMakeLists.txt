@@ -6,6 +6,11 @@ target_link_libraries(test_nveglglessink PRIVATE gstelements_eglsink)
 target_compile_options(test_nveglglessink PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nveglglessink COMMAND test_nveglglessink)
 
+add_executable(test_nveglglessink_fallback test_nveglglessink_fallback.c)
+target_link_libraries(test_nveglglessink_fallback PRIVATE gstelements_eglsink)
+target_compile_options(test_nveglglessink_fallback PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nveglglessink_fallback COMMAND test_nveglglessink_fallback)
+
 add_executable(test_nv3dsink test_nv3dsink.c)
 target_link_libraries(test_nv3dsink PRIVATE gstelements_eglsink)
 target_compile_options(test_nv3dsink PRIVATE -Wall -Wextra -Werror)
