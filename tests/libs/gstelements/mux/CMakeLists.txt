@@ -56,6 +56,19 @@ set_target_properties(test_nvstreammux_batching PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME nvstreammux_batching COMMAND test_nvstreammux_batching)
 set_tests_properties(nvstreammux_batching PROPERTIES TIMEOUT 60)
 
+# #337: nvstreamdemux DS 9.1 parity (audio split, per-pad stream-start/caps, update-caps,
+# num-surfaces-per-frame, GstMeta + latency meta, flow per stream).
+add_executable(test_nvstreamdemux test_nvstreamdemux.c)
+target_link_libraries(test_nvstreamdemux PRIVATE gstelements_mux)
+target_compile_options(test_nvstreamdemux PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_nvstreamdemux PROPERTIES LINKER_LANGUAGE CXX)
+if(TARGET gstelements_mux_hip)
+    set_target_properties(test_nvstreamdemux PROPERTIES
+                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_test(NAME nvstreamdemux COMMAND test_nvstreamdemux)
+set_tests_properties(nvstreamdemux PROPERTIES TIMEOUT 60)
+
 # #336: DS 9.1 audio mux contract (sink_%u audio -> src, audio batch meta, NVMM re-batch).
 add_executable(test_nvstreammux_audio_ds test_nvstreammux_audio_ds.c)
 target_link_libraries(test_nvstreammux_audio_ds PRIVATE gstelements_mux)

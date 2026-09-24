@@ -59,7 +59,7 @@ CUDA line-by-line port.
 - `NvDsBatchMeta` via libnvds_meta + libnvdsgst_meta: `frame-num` (per-pad
   counter from 0), `source-id` / `pad_index` from `sink_%u`.
 - `nvstreamdemux` splits a batch by `pad_index` onto `src_%u`, copying one
-  surface + frame meta per output.
+  surface + frame meta per output. See "nvstreamdemux (#337)" below.
 
 ## Config file
 
@@ -86,7 +86,9 @@ CUDA line-by-line port.
   applied; partial-batch deadline is still `batched-push-timeout`).
 - DS applies parser defaults (`max-same-source-frames=1`) even without a config
   file; here file-less batching stays FIFO.
-- Audio demux (`nvstreamdemux` audio/x-raw split; #337).
+- `NvDsAudioFrameMeta` on demux audio outputs. The mux attaches a mux-private
+  audio batch meta (#336), but `nvds_create_audio_batch_meta` lives in
+  nvds_meta, not this packet. The audio split itself is done (#337).
 - Zero-copy audio batching: the fork points `dataPtr` into the input buffer
   and keeps that buffer alive. Here the PCM is copied into the batch.
 - Component latency meta on audio batches (`add_component_latency_metadata`).
@@ -95,5 +97,70 @@ CUDA line-by-line port.
 - `live-source` GObject property (classic-era; not in nvmultistream2 specs).
 - `num-surfaces-per-frame` > 1 field-weaved compose.
 - `dropped` signal.
-- Shared-memory wrap of batched NVMM surfaces (demux currently copies).
+- Shared-memory wrap of batched NVMM surfaces (demux currently copies; see
+  #337 notes).
 - Goldens / T4 statistical multi-source soak (A6).
+
+## nvstreamdemux (#337)
+
+The contract is the Apache `gst-nvmultistream2/gstnvstreamdemux.cpp`. Tests are in
+`tests/libs/gstelements/mux/test_nvstreamdemux.c`.
+
+Matches the fork:
+
+- Metadata "Stream demultiplexer 2" / "Generic" / "1-to-N pipes stream
+  demultiplexing". The sink takes video (NVMM, and system memory for our CPU
+  mux) and `audio/x-raw(memory:NVMM)` S16LE/F32LE interleaved. `src_%u` offers
+  video and `audio/x-raw`.
+- Audio: each `NvBufAudio` entry goes to `src_<sourceId>` as a zero-copy wrap
+  of `dataPtr`, which holds a ref on the batch buffer. PTS is `bufPts` and
+  DURATION is `duration`. Src caps are the sink caps without `memory:NVMM`.
+  Every entry is split before any push, and pushing stops only on
+  `GST_FLOW_ERROR`.
+- Each src pad gets one STREAM_START before its caps: `unique-stream-id-<idx>`,
+  or `stream-id-str` from update-caps. The upstream STREAM_START and TAG events
+  are dropped.
+- Sink CAPS goes to every pad and replaces per-stream update-caps.
+  `num-surfaces-per-frame` (a caps field) groups N consecutive surfaces and
+  their frame metas (`batch_id` 0..N-1) into one output.
+- `GST_NVEVENT_UPDATE_CAPS` fields are `stream-id`, `width-val`, `height-val`
+  and `stream-id-str`. The fork reads them as uint; int is also accepted,
+  because the videotemplate call site builds int. The event sets that pad's
+  width/height and sets `batch-size=1` when the field exists.
+  `GST_NVEVENT_PAD_ADDED` / `PAD_DELETED` are consumed.
+- Output PTS is `frame_meta->buf_pts`. Every stream in a batch is pushed, and
+  the chain returns the last push's flow (NOT_LINKED counts as OK).
+- `NVDS_BUFFER_GST_AS_FRAME_USER_META`: the payload buffer's GstMetas are
+  copied onto the output and the user meta is removed. A carried GstVideoMeta
+  is skipped because the host wrap already has one.
+- Batch `NVDS_LATENCY_MEASUREMENT_META` whose `(source_id, frame_num)` matches
+  the stream is copied via `copy_func(user_meta, NULL)`.
+- Releasing a pad before EOS logs the fork's error. Nothing else happens.
+
+Mainstream choices (our nvstreammux emits no per-stream nvevents):
+
+- A plain SEGMENT and a plain EOS go to every src pad. The fork ignores both
+  and waits for `GST_NVEVENT_STREAM_SEGMENT` / `STREAM_EOS`.
+- A pad that has no caps yet gets stream-start, caps and segment right before
+  its first buffer or EOS. This covers pads requested mid-stream, as in
+  `deepstream-demuxer-dynamic`; the fork would skip such a pad until
+  update-caps arrived. A released and re-requested pad gets a fresh
+  stream-start. The fork keeps the old "sent" flag.
+- Update-caps received before the pad exists are kept for that index.
+- Audio batches do not need `NvDsBatchMeta`; the fork errors without it. Our
+  mux does not attach one yet.
+
+Deferred:
+
+- Per-stream `GST_NVEVENT_STREAM_EOS` / `STREAM_SEGMENT` / `STREAM_START` /
+  `STREAM_RESET`, the stream-eos `GST_EVENT_SINK_MESSAGE`, and the
+  `batch-size` / `num-surfaces-per-buffer` queries. Their parsers
+  (`gst_nvevent_parse_*`, `gst_nvmessage_*`, `gst_nvquery_*`) exist only in
+  the closed `libnvdsgst_helper`. They need clean-room implementations in
+  `gst_helper` (A8 abi-bump) and emission from nvstreammux. Until then these
+  events are forwarded unchanged.
+- Zero-copy video: the fork's output is a shallow `NvBufSurface` pointing at
+  `surfaceList + index`. Our surface lib keeps per-batch private state behind
+  the public struct, so a view is not safe to pass to `NvBufSurface*` APIs. We
+  copy each slot into its own surface instead.
+- `NvDsAudioFrameMeta` on audio outputs (see above).
