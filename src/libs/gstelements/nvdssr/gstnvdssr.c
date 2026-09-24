@@ -4,6 +4,14 @@
  * Smart record (gst-nvdssr) — cache encoded AUs, NvDsSRStart/Stop writes
  * an MP4/MKV clip. Contract: frozen includes/gst-nvdssr.h. GREEN
  * src/gst-utils/gst-nvdssr is Apache/CPU and is left read-only.
+ *
+ * History (startTime): upstream holds the last cacheSize seconds in the cache
+ * queue via min-threshold-time and shrinks max-size-time to startTime on
+ * Start. min-threshold-time deadlocks serialized queries (GNOME#762875), so
+ * here the cache is a GQueue of buffer refs filled by the queue src probes.
+ * Start snapshots the cache from the first key frame at or after
+ * t1 - startTime (and the audio from that point); the next buffer on each
+ * pad pushes the snapshot downstream ahead of itself.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -40,7 +48,7 @@ typedef struct {
 static GType gst_nvds_sr_bin_get_type(void);
 
 typedef struct {
-    GstClockTime pts;
+    GstClockTime rt; /* running time: puts audio and video on one timeline */
     GstBuffer *buf;
 } SrCached;
 
@@ -63,6 +71,14 @@ typedef struct {
     gboolean completing;
     GQueue video_cache;
     GQueue audio_cache;
+    /* Snapshot of the cache taken by Start, pushed by the next buffer. */
+    GQueue video_replay;
+    GQueue audio_replay;
+    /* Set only by the pad's own streaming thread while it replays. */
+    gboolean video_replaying;
+    gboolean audio_replaying;
+    GstSegment video_segment;
+    GstSegment audio_segment;
 } NvDsSRContextPriv;
 
 static void gst_nvds_sr_bin_init(GstNvDsSRBin *self)
@@ -136,42 +152,92 @@ static void cache_clear(GQueue *q)
     g_queue_clear_full(q, cached_free);
 }
 
-static void cache_add(GQueue *q, GstBuffer *buf, GstClockTime window)
+/* Running time of buf in seg; PTS when the segment can't map it. */
+static GstClockTime buffer_rt(const GstSegment *seg, GstBuffer *buf)
+{
+    GstClockTime rt = GST_CLOCK_TIME_NONE;
+    if (seg->format == GST_FORMAT_TIME)
+        rt = gst_segment_to_running_time(seg, GST_FORMAT_TIME, GST_BUFFER_PTS(buf));
+    return GST_CLOCK_TIME_IS_VALID(rt) ? rt : GST_BUFFER_PTS(buf);
+}
+
+static void cache_add(GQueue *q, GstBuffer *buf, const GstSegment *seg, GstClockTime window)
 {
     SrCached *c = g_new0(SrCached, 1);
     c->buf = gst_buffer_ref(buf);
-    c->pts = GST_BUFFER_PTS(buf);
+    c->rt = buffer_rt(seg, buf);
     g_queue_push_tail(q, c);
-    if (window == 0 || c->pts == GST_CLOCK_TIME_NONE)
+    if (window == 0 || c->rt == GST_CLOCK_TIME_NONE)
         return;
     while (!g_queue_is_empty(q)) {
         SrCached *head = g_queue_peek_head(q);
-        if (head->pts == GST_CLOCK_TIME_NONE || c->pts < head->pts)
+        if (head->rt == GST_CLOCK_TIME_NONE || c->rt < head->rt)
             break;
-        if (c->pts - head->pts <= window)
+        if (c->rt - head->rt <= window)
             break;
         g_queue_pop_head(q);
         cached_free(head);
     }
 }
 
-static void cache_trim_window(GQueue *q, GstClockTime window)
+static void replay_clear(GQueue *q)
 {
-    SrCached *last;
-    GstClockTime end;
-    if (g_queue_is_empty(q) || window == 0)
-        return;
-    last = g_queue_peek_tail(q);
-    end = last->pts;
-    while (!g_queue_is_empty(q)) {
-        SrCached *head = g_queue_peek_head(q);
-        if (head->pts == GST_CLOCK_TIME_NONE || end == GST_CLOCK_TIME_NONE)
-            break;
-        if (end >= head->pts && end - head->pts <= window)
-            break;
-        g_queue_pop_head(q);
-        cached_free(head);
+    g_queue_clear_full(q, (GDestroyNotify)gst_buffer_unref);
+}
+
+/* Running time of the newest cached buffer minus window, clamped at 0. */
+static GstClockTime cache_window_start(GQueue *q, GstClockTime window)
+{
+    SrCached *last = g_queue_peek_tail(q);
+    if (!last || !GST_CLOCK_TIME_IS_VALID(last->rt))
+        return GST_CLOCK_TIME_NONE;
+    return last->rt > window ? last->rt - window : 0;
+}
+
+/*
+ * Ref cached buffers with running time >= from into out, starting at the
+ * first key frame when need_key. The cache itself is left intact for later
+ * Starts. Returns the running time of the first buffer taken, or
+ * GST_CLOCK_TIME_NONE.
+ */
+static GstClockTime cache_snapshot(GQueue *cache, GQueue *out, GstClockTime from, gboolean need_key)
+{
+    GstClockTime first = GST_CLOCK_TIME_NONE;
+    GList *l;
+
+    if (!GST_CLOCK_TIME_IS_VALID(from))
+        return first;
+    for (l = cache->head; l; l = l->next) {
+        SrCached *c = l->data;
+        if (!GST_CLOCK_TIME_IS_VALID(first)) {
+            if (!GST_CLOCK_TIME_IS_VALID(c->rt) || c->rt < from)
+                continue;
+            if (need_key && GST_BUFFER_FLAG_IS_SET(c->buf, GST_BUFFER_FLAG_DELTA_UNIT))
+                continue;
+            first = c->rt;
+        }
+        g_queue_push_tail(out, gst_buffer_ref(c->buf));
     }
+    return first;
+}
+
+/*
+ * Push a Start snapshot downstream from the pad's streaming thread, ahead of
+ * the buffer being probed. The probe lets these through via *replaying.
+ */
+static void replay_push(GstPad *pad, GQueue *q, gboolean *replaying)
+{
+    GstBuffer *buf;
+    GstFlowReturn ret = GST_FLOW_OK;
+
+    *replaying = TRUE;
+    while ((buf = g_queue_pop_head(q))) {
+        if (ret == GST_FLOW_OK)
+            ret = gst_pad_push(pad, buf);
+        else
+            gst_buffer_unref(buf);
+    }
+    *replaying = FALSE;
 }
 
 static void ensure_debug(void)
@@ -351,15 +417,21 @@ static GstPadProbeReturn queue_src_probe(GstPad *pad, GstPadProbeInfo *info, gpo
     NvDsSRContext *ctx = u_data;
     NvDsSRContextPriv *priv = ctx->privData;
     GstBuffer *buf;
-    (void)pad;
 
     if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
         GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
+        if (ev && GST_EVENT_TYPE(ev) == GST_EVENT_SEGMENT) {
+            g_mutex_lock(&ctx->flowLock);
+            gst_event_copy_segment(ev, &priv->video_segment);
+            g_mutex_unlock(&ctx->flowLock);
+        }
         if (ev && GST_EVENT_TYPE(ev) == GST_EVENT_EOS && !ctx->recordOn)
             return GST_PAD_PROBE_DROP;
         return GST_PAD_PROBE_OK;
     }
     if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
+        return GST_PAD_PROBE_OK;
+    if (priv->video_replaying)
         return GST_PAD_PROBE_OK;
     buf = GST_PAD_PROBE_INFO_BUFFER(info);
     g_mutex_lock(&ctx->flowLock);
@@ -368,10 +440,20 @@ static GstPadProbeReturn queue_src_probe(GstPad *pad, GstPadProbeInfo *info, gpo
         priv->have_invalid_pts = TRUE;
     }
     priv->last_pts = GST_BUFFER_PTS(buf);
-    cache_add(&priv->video_cache, buf, ctx->initParams.cacheSize * GST_SECOND);
-    if (ctx->recordOn && !GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT))
+    if (ctx->recordOn && !g_queue_is_empty(&priv->video_replay)) {
+        GQueue replay = priv->video_replay;
+        g_queue_init(&priv->video_replay);
+        g_mutex_unlock(&ctx->flowLock);
+        replay_push(pad, &replay, &priv->video_replaying);
+        g_mutex_lock(&ctx->flowLock);
+    }
+    cache_add(&priv->video_cache, buf, &priv->video_segment,
+              ctx->initParams.cacheSize * GST_SECOND);
+    /* Drop until recording is on and it has reached a key frame. */
+    if (ctx->recordOn && !ctx->gotKeyFrame &&
+        !GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT))
         ctx->gotKeyFrame = TRUE;
-    if (ctx->recordOn) {
+    if (ctx->recordOn && ctx->gotKeyFrame) {
         g_mutex_unlock(&ctx->flowLock);
         return GST_PAD_PROBE_OK;
     }
@@ -384,24 +466,43 @@ static GstPadProbeReturn audio_queue_src_probe(GstPad *pad, GstPadProbeInfo *inf
     NvDsSRContext *ctx = u_data;
     NvDsSRContextPriv *priv = ctx->privData;
     GstBuffer *buf;
-    (void)pad;
+    gboolean pass;
 
     if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
         GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
+        if (ev && GST_EVENT_TYPE(ev) == GST_EVENT_SEGMENT) {
+            g_mutex_lock(&ctx->flowLock);
+            gst_event_copy_segment(ev, &priv->audio_segment);
+            g_mutex_unlock(&ctx->flowLock);
+        }
         if (ev && GST_EVENT_TYPE(ev) == GST_EVENT_EOS && !ctx->recordOn)
             return GST_PAD_PROBE_DROP;
         return GST_PAD_PROBE_OK;
     }
     if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
         return GST_PAD_PROBE_OK;
+    if (priv->audio_replaying)
+        return GST_PAD_PROBE_OK;
     buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    g_mutex_lock(&ctx->flowLock);
     if (GST_BUFFER_PTS(buf) == GST_CLOCK_TIME_NONE) {
         GST_BUFFER_PTS(buf) = priv->last_pts_audio + GST_USECOND;
         priv->have_invalid_pts = TRUE;
     }
     priv->last_pts_audio = GST_BUFFER_PTS(buf);
-    cache_add(&priv->audio_cache, buf, ctx->initParams.cacheSize * GST_SECOND);
-    return ctx->recordOn ? GST_PAD_PROBE_OK : GST_PAD_PROBE_DROP;
+    if (ctx->recordOn && !g_queue_is_empty(&priv->audio_replay)) {
+        GQueue replay = priv->audio_replay;
+        g_queue_init(&priv->audio_replay);
+        g_mutex_unlock(&ctx->flowLock);
+        replay_push(pad, &replay, &priv->audio_replaying);
+        g_mutex_lock(&ctx->flowLock);
+    }
+    cache_add(&priv->audio_cache, buf, &priv->audio_segment,
+              ctx->initParams.cacheSize * GST_SECOND);
+    /* With video, audio starts with the clip's first video key frame. */
+    pass = ctx->recordOn && (!priv->have_video || ctx->gotKeyFrame);
+    g_mutex_unlock(&ctx->flowLock);
+    return pass ? GST_PAD_PROBE_OK : GST_PAD_PROBE_DROP;
 }
 
 static gboolean create_encode_bin(NvDsSRContext *ctx)
@@ -654,6 +755,10 @@ NvDsSRStatus NvDsSRCreate(NvDsSRContext **pctx, NvDsSRInitParams *params)
     g_cond_init(&priv->reset_cond);
     g_queue_init(&priv->video_cache);
     g_queue_init(&priv->audio_cache);
+    g_queue_init(&priv->video_replay);
+    g_queue_init(&priv->audio_replay);
+    gst_segment_init(&priv->video_segment, GST_FORMAT_TIME);
+    gst_segment_init(&priv->audio_segment, GST_FORMAT_TIME);
     *pctx = ctx;
     instance_id++;
     return NVDSSR_STATUS_OK;
@@ -670,6 +775,7 @@ NvDsSRStatus NvDsSRStart(NvDsSRContext *ctx, NvDsSRSessionId *sessionId, guint s
 {
     NvDsSRContextPriv *priv;
     guint timeout;
+    GstClockTime window, video_from;
 
     g_return_val_if_fail(ctx != NULL, NVDSSR_STATUS_INVALID_VAL);
     g_return_val_if_fail(sessionId != NULL, NVDSSR_STATUS_INVALID_VAL);
@@ -682,15 +788,29 @@ NvDsSRStatus NvDsSRStart(NvDsSRContext *ctx, NvDsSRSessionId *sessionId, guint s
     }
     priv->have_invalid_pts = FALSE;
     ctx->resetDone = FALSE;
-    ctx->gotKeyFrame = FALSE;
     ctx->uData = userData;
+    /* Upstream: 0 still drops the cache down to 1 s ("non-zero to trigger"). */
     if (!startTime)
         startTime = 1;
-    cache_trim_window(&priv->video_cache, startTime * GST_SECOND);
-    ctx->gotKeyFrame = FALSE;
     g_mutex_unlock(&ctx->flowLock);
     set_new_file_name(ctx);
     g_mutex_lock(&ctx->flowLock);
+    /*
+     * Snapshot and recordOn under one lock, so no buffer falls between the
+     * history and the live stream. History is whatever the cache holds: at
+     * most cacheSize seconds.
+     */
+    window = (GstClockTime)MIN(startTime, ctx->initParams.cacheSize) * GST_SECOND;
+    replay_clear(&priv->video_replay);
+    replay_clear(&priv->audio_replay);
+    video_from = cache_snapshot(&priv->video_cache, &priv->video_replay,
+                                cache_window_start(&priv->video_cache, window), TRUE);
+    ctx->gotKeyFrame = GST_CLOCK_TIME_IS_VALID(video_from);
+    if (ctx->gotKeyFrame)
+        cache_snapshot(&priv->audio_cache, &priv->audio_replay, video_from, FALSE);
+    else if (!priv->have_video)
+        cache_snapshot(&priv->audio_cache, &priv->audio_replay,
+                       cache_window_start(&priv->audio_cache, window), FALSE);
     ctx->recordOn = TRUE;
     if (duration && duration < NVDSSR_MAX_RECORD_DURATION)
         timeout = duration * 1000;
@@ -723,6 +843,8 @@ NvDsSRStatus NvDsSRStop(NvDsSRContext *ctx, NvDsSRSessionId sessionId)
                  (ctx->initParams.cacheSize + 5) * GST_SECOND, NULL);
     ctx->gotKeyFrame = FALSE;
     ctx->recordOn = FALSE;
+    replay_clear(&priv->video_replay);
+    replay_clear(&priv->audio_replay);
     if (priv->timeout_src_id) {
         g_source_remove(priv->timeout_src_id);
         priv->timeout_src_id = 0;
@@ -801,6 +923,8 @@ NvDsSRStatus NvDsSRDestroy(NvDsSRContext *ctx)
 
     cache_clear(&priv->video_cache);
     cache_clear(&priv->audio_cache);
+    replay_clear(&priv->video_replay);
+    replay_clear(&priv->audio_replay);
     GST_NVDS_SR_BIN(ctx->recordbin)->ctx = NULL;
     gst_element_set_state(ctx->recordbin, GST_STATE_NULL);
     gst_object_unref(ctx->recordbin);
