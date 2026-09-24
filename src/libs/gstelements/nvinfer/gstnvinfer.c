@@ -150,27 +150,29 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
             break;
         case PROP_CONFIG_FILE_PATH: {
             const gchar *p = g_value_get_string(value);
-            g_free(self->config_path);
-            self->config_path = g_strdup(p ? p : "");
-            if (self->config_path && self->config_path[0]) {
+            if (p && p[0]) {
                 GError *err = NULL;
-                if (!nvinfer_cfg_parse_ini(&self->cfg, self->config_path, &err)) {
+                if (!nvinfer_cfg_parse_ini(&self->cfg, p, &err)) {
                     GST_WARNING_OBJECT(self, "config parse failed: %s",
                                        err ? err->message : "unknown");
                     g_clear_error(&err);
+                    break;
                 }
-                else {
-                    GString *ids = g_string_new(NULL);
-                    self->operate_on_gie_id = self->cfg.operate_on_gie_id;
-                    for (guint i = 0; i < self->cfg.n_operate_on_class_ids; i++) {
-                        if (i)
-                            g_string_append_c(ids, ':');
-                        g_string_append_printf(ids, "%d", self->cfg.operate_on_class_ids[i]);
-                    }
-                    g_free(self->operate_on_class_ids);
-                    self->operate_on_class_ids = g_string_free(ids, FALSE);
+                GString *ids = g_string_new(NULL);
+                self->operate_on_gie_id = self->cfg.operate_on_gie_id;
+                for (guint i = 0; i < self->cfg.n_operate_on_class_ids; i++) {
+                    if (i)
+                        g_string_append_c(ids, ':');
+                    g_string_append_printf(ids, "%d", self->cfg.operate_on_class_ids[i]);
                 }
+                g_free(self->operate_on_class_ids);
+                self->operate_on_class_ids = g_string_free(ids, FALSE);
+                g_free(self->config_path);
+                self->config_path = g_strdup(p);
                 reopen_engine(self);
+            } else {
+                g_free(self->config_path);
+                self->config_path = g_strdup("");
             }
             break;
         }
