@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Conformance tests for libnvbufsurface (packet B1 + #214 MapEglImage).
+ * Conformance tests for libnvbufsurface (packet B1 + #214 MapEglImage + #279 NVMM alias).
  * Derived from includes/nvbufsurface.h (not from the implementation).
  * CPU CI covers SYSTEM + NS-v1 rows; VA/HIP/EGL rows skip when
  * NvBufSurfaceCreate(CUDA_DEVICE) fails or GBM/EGL dma-buf is unavailable.
@@ -184,6 +184,10 @@ static void test_ns_v1_and_deviceinfo(void)
     CHECK(NvBufSurfaceMapEglImage(s, 9) == -1, "MapEglImage bad index");
     CHECK(NvBufSurfaceMapNvmmBuffer(s, 0) == -1, "NVMM NS-v1");
     CHECK(NvBufSurfaceUnMapNvmmBuffer(s, 0) == -1, "NVMM unmap NS-v1");
+    CHECK(NvBufSurfaceMapNvmmBuffer(NULL, 0) == -1, "NVMM map rejects NULL surf");
+    CHECK(NvBufSurfaceUnMapNvmmBuffer(NULL, 0) == -1, "NVMM unmap rejects NULL surf");
+    CHECK(NvBufSurfaceMapNvmmBuffer(s, 9) == -1, "NVMM map rejects bad index");
+    CHECK(NvBufSurfaceUnMapNvmmBuffer(s, 9) == -1, "NVMM unmap rejects bad index");
     NvBufSurfaceGPUL2SyncParams lp;
     memset(&lp, 0, sizeof(lp));
     lp.type = NVBUF_GPU_L2_CACHE_FLUSH_INVALIDATE;
@@ -244,6 +248,11 @@ static void test_device_path_or_skip(void)
     CHECK(NvBufSurfaceMapCudaBuffer(s, 0) == 0, "HIP acquire");
     CHECK(s->surfaceList[0].mappedAddr.cudaPtr != NULL, "cudaPtr");
     CHECK(NvBufSurfaceUnMapCudaBuffer(s, 0) == 0, "HIP release");
+    CHECK(s->surfaceList[0].mappedAddr.cudaPtr == NULL, "cudaPtr cleared by CUDA release");
+    CHECK(NvBufSurfaceMapNvmmBuffer(s, 0) == 0, "NVMM alias HIP acquire");
+    CHECK(s->surfaceList[0].mappedAddr.cudaPtr != NULL, "NVMM alias exposes HIP pointer");
+    CHECK(NvBufSurfaceUnMapNvmmBuffer(s, 0) == 0, "NVMM alias HIP release");
+    CHECK(s->surfaceList[0].mappedAddr.cudaPtr == NULL, "cudaPtr cleared by NVMM release");
     CHECK(NvBufSurfaceUnMap(s, 0, -1) == 0, "unmap");
     CHECK(NvBufSurfaceDestroy(s) == 0, "destroy device");
 }

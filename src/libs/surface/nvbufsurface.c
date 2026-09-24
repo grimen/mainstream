@@ -661,15 +661,11 @@ int NvBufSurfaceUnMapEglImage(NvBufSurface *surf, int index)
 }
 int NvBufSurfaceMapNvmmBuffer(NvBufSurface *surf, int index)
 {
-    (void)surf;
-    (void)index;
-    return -1;
+    return NvBufSurfaceMapCudaBuffer(surf, index);
 }
 int NvBufSurfaceUnMapNvmmBuffer(NvBufSurface *surf, int index)
 {
-    (void)surf;
-    (void)index;
-    return -1;
+    return NvBufSurfaceUnMapCudaBuffer(surf, index);
 }
 
 int NvBufSurfaceImport(NvBufSurface **out_nvbuf_surf, const NvBufSurfaceMapParams *in_params)
