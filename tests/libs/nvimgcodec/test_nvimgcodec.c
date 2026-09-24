@@ -7,7 +7,7 @@
  *   JPEG in/out via turbojpeg and/or VA vajpegdec (not CUDA nvJPEG extras)
  *
  * Fixture rgb_32x24.jpg is a baseline JPEG whose SOF is 32x24 (ITU-T T.81).
- * Live decode/encode SKIP if no turbojpeg and no vajpegdec (packet gate).
+ * Live decode/encode SKIP only if no portable JPEG decoder is available.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,15 +90,6 @@ static void test_bad_inputs(void)
           "enc zero width");
 }
 
-static int live_ok(void)
-{
-    const char *b = nvimgcodec_backend();
-    if (nvimgcodec_has_turbojpeg() || nvimgcodec_has_vajpegdec())
-        return 1;
-    (void)b;
-    return 0;
-}
-
 static void test_decode_fixture(const unsigned char *jpeg, size_t len)
 {
     NvImgCodecImage img;
@@ -166,8 +157,8 @@ int main(void)
     test_jpeg_sof_info(jpeg, len);
     test_bad_inputs();
 
-    if (!nvimgcodec_available() || !live_ok()) {
-        printf("SKIP no turbojpeg and no vajpegdec\n");
+    if (!nvimgcodec_available()) {
+        printf("SKIP no portable JPEG decoder\n");
         free(jpeg);
         return g_fail ? 1 : 0;
     }
