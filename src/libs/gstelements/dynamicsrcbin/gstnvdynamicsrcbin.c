@@ -6,6 +6,12 @@
  * active child (videotestsrc, nvurisrcbin, or uridecodebin) ghosted through
  * an internal queue. add-source / remove-source / terminate are ACTION
  * signals. Do not rewrite nvurisrcbin — factory_make only.
+ *
+ * Per source N the src pad carries exactly
+ *   custom-stream-start-event(N)  buffers(N)  custom-eos-event(N)  GAP
+ * and every buffer carries an NvDsMeta of user type
+ * "NVIDIA.DECODER.GST_SOURCE" (chunk_id = N, frame_id = 0,1,2,...), as in
+ * the Apache gstnvdsdynamicsrcbin.c call sites and the DS 9.1 plugin page.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -14,6 +20,9 @@
 #include "gstnvdynamicsrcbin.h"
 
 #include <string.h>
+
+#include "gstnvdsmeta.h"
+#include "nvdsmeta.h"
 
 #define GST_CAT_DEFAULT gst_nv_dynamic_src_bin_debug
 GST_DEBUG_CATEGORY_STATIC(gst_nv_dynamic_src_bin_debug);
@@ -35,9 +44,25 @@ struct _GstNvDynSource {
     GstElement *elem;
     gulong pad_added_id;
     gulong probe_id;
+    GstPad *probe_pad; /* ref; the child pad the probe sits on */
     gboolean linked;
     gboolean removing;
+    /* Streaming-thread state (child src pad probe). */
+    gboolean start_sent;
+    gint frame_id;
+    gint eos_sent; /* atomic: custom-eos-event already pushed */
 };
+
+/* Source meta payload. chunk_id first: the Apache NvDsSourceMeta layout,
+ * so consumers that only read chunk_id keep working. frame_id is the DS
+ * docs' per-source frame counter. */
+typedef struct {
+    gint chunk_id;
+    gint frame_id;
+} NvDsSourceMeta;
+
+#define SOURCE_META_DESCRIPTOR "NVIDIA.DECODER.GST_SOURCE"
+static NvDsMetaType source_meta_type;
 
 struct _GstNvDynamicSrcBinClass {
     GstBinClass parent_class;
@@ -49,6 +74,9 @@ struct _GstNvDynamicSrcBinClass {
 struct _GstNvDynamicSrcBin {
     GstBin parent;
     GMutex lock;
+    /* Serializes add/remove/start/stop so only one caller claims the next
+     * source (never taken from a streaming thread). */
+    GRecMutex ops_lock;
     GstElement *queue;
     GstPad *srcpad;
     GHashTable *source_map;
@@ -168,6 +196,103 @@ static void post_file_change_message(GstNvDynamicSrcBin *self, gint source_id)
     }
 }
 
+static gpointer source_meta_copy(gpointer data, gpointer user_data)
+{
+    NvDsSourceMeta *copy;
+
+    (void)user_data;
+    if (!data)
+        return NULL;
+    copy = g_new(NvDsSourceMeta, 1);
+    memcpy(copy, data, sizeof(*copy));
+    return copy;
+}
+
+static void source_meta_free(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    g_free(data);
+}
+
+/* gst -> nvds: data is the NvDsUserMeta being filled (Apache contract). */
+static gpointer source_meta_to_user_meta(gpointer data, gpointer user_data)
+{
+    NvDsUserMeta *um = data;
+    return um ? source_meta_copy(um->user_meta_data, user_data) : NULL;
+}
+
+static void source_user_meta_release(gpointer data, gpointer user_data)
+{
+    NvDsUserMeta *um = data;
+    if (um) {
+        source_meta_free(um->user_meta_data, user_data);
+        um->user_meta_data = NULL;
+    }
+}
+
+static void attach_source_meta(GstBuffer *buf, GstNvDynSource *src)
+{
+    NvDsSourceMeta *payload = g_new0(NvDsSourceMeta, 1);
+    NvDsMeta *meta;
+
+    payload->chunk_id = src->id;
+    payload->frame_id = src->frame_id++;
+    meta = gst_buffer_add_nvds_meta(buf, payload, NULL, source_meta_copy, source_meta_free);
+    if (!meta) {
+        g_free(payload);
+        return;
+    }
+    meta->meta_type = (GstNvDsMetaType)source_meta_type;
+    meta->gst_to_nvds_meta_transform_func = source_meta_to_user_meta;
+    meta->gst_to_nvds_meta_release_func = source_user_meta_release;
+}
+
+static gboolean tag_list_buffer(GstBuffer **buf, guint idx, gpointer user)
+{
+    (void)idx;
+    *buf = gst_buffer_make_writable(*buf);
+    attach_source_meta(*buf, user);
+    return TRUE;
+}
+
+static GstEvent *custom_source_event(const gchar *name, gint source_id)
+{
+    return gst_event_new_custom(GST_EVENT_CUSTOM_DOWNSTREAM,
+                                gst_structure_new(name, "source-id", G_TYPE_INT, source_id, NULL));
+}
+
+/* Stream-start side, once per source: before its first buffer. */
+static void push_stream_start_once(GstPad *pad, GstNvDynSource *src)
+{
+    if (src->start_sent)
+        return;
+    src->start_sent = TRUE;
+    src->frame_id = 0;
+    gst_pad_push_event(pad, custom_source_event("custom-stream-start-event", src->id));
+}
+
+/* custom-eos-event + GAP(0, 1), as the Apache EOS probe does. Exactly once
+ * per source; send_into_sink selects gst_pad_send_event (queue sink pad,
+ * child already stopped) over gst_pad_push_event (child src pad). */
+static void emit_source_eos(GstPad *pad, GstNvDynSource *src, gboolean send_into_sink)
+{
+    GstEvent *custom;
+    GstEvent *gap;
+
+    if (!g_atomic_int_compare_and_exchange(&src->eos_sent, 0, 1))
+        return;
+    custom = custom_source_event("custom-eos-event", src->id);
+    gap = gst_event_new_gap(0, 1);
+    if (send_into_sink) {
+        gst_pad_send_event(pad, custom);
+        gst_pad_send_event(pad, gap);
+    }
+    else {
+        gst_pad_push_event(pad, custom);
+        gst_pad_push_event(pad, gap);
+    }
+}
+
 typedef struct {
     GstNvDynamicSrcBin *self;
     gint id;
@@ -189,32 +314,45 @@ static void idle_remove_run(GstElement *elem, gpointer user)
         gst_nv_dynamic_src_bin_remove_source(ir->self, ir->id);
 }
 
-static GstPadProbeReturn child_event_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+static GstPadProbeReturn child_src_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
     GstNvDynSource *src = user;
     GstEvent *event;
     GstNvDynamicSrcBin *self;
 
-    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM))
-        return GST_PAD_PROBE_OK;
-    event = GST_PAD_PROBE_INFO_EVENT(info);
-    if (!event || !src)
+    if (!src)
         return GST_PAD_PROBE_OK;
     self = src->parent;
 
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+        GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+        push_stream_start_once(pad, src);
+        buf = gst_buffer_make_writable(buf);
+        attach_source_meta(buf, src);
+        GST_PAD_PROBE_INFO_DATA(info) = buf;
+        return GST_PAD_PROBE_OK;
+    }
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER_LIST) {
+        GstBufferList *list = GST_PAD_PROBE_INFO_BUFFER_LIST(info);
+        push_stream_start_once(pad, src);
+        list = gst_buffer_list_make_writable(list);
+        gst_buffer_list_foreach(list, tag_list_buffer, src);
+        GST_PAD_PROBE_INFO_DATA(info) = list;
+        return GST_PAD_PROBE_OK;
+    }
+    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM))
+        return GST_PAD_PROBE_OK;
+    event = GST_PAD_PROBE_INFO_EVENT(info);
+    if (!event)
+        return GST_PAD_PROBE_OK;
+
     if (GST_EVENT_TYPE(event) == GST_EVENT_STREAM_START) {
-        GstEvent *custom = gst_event_new_custom(
-            GST_EVENT_CUSTOM_DOWNSTREAM,
-            gst_structure_new("custom-stream-start-event", "source-id", G_TYPE_INT, src->id, NULL));
-        gst_pad_push_event(pad, custom);
+        push_stream_start_once(pad, src);
         return GST_PAD_PROBE_OK;
     }
     if (GST_EVENT_TYPE(event) == GST_EVENT_EOS) {
         IdleRemove *ir;
-        GstEvent *custom = gst_event_new_custom(
-            GST_EVENT_CUSTOM_DOWNSTREAM,
-            gst_structure_new("custom-eos-event", "source-id", G_TYPE_INT, src->id, NULL));
-        gst_pad_push_event(pad, custom);
+        emit_source_eos(pad, src, FALSE);
         ir = g_new0(IdleRemove, 1);
         ir->self = GST_NV_DYNAMIC_SRC_BIN(gst_object_ref(self));
         ir->id = src->id;
@@ -238,14 +376,21 @@ static void attach_src_pad(GstNvDynSource *src, GstPad *pad)
         gst_object_unref(qsink);
         return;
     }
+    /* Probe before link: no buffer may reach the queue untagged. */
+    src->probe_id =
+        gst_pad_add_probe(pad,
+                          GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_BUFFER |
+                              GST_PAD_PROBE_TYPE_BUFFER_LIST,
+                          child_src_probe, src, NULL);
     lr = gst_pad_link(pad, qsink);
     if (lr == GST_PAD_LINK_OK) {
         src->linked = TRUE;
-        src->probe_id = gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
-                                          child_event_probe, src, NULL);
+        src->probe_pad = gst_object_ref(pad);
     }
     else {
         GST_ERROR_OBJECT(src->parent, "link child src to queue failed (%d)", lr);
+        gst_pad_remove_probe(pad, src->probe_id);
+        src->probe_id = 0;
     }
     gst_object_unref(qsink);
 }
@@ -343,22 +488,8 @@ static gboolean start_source(GstNvDynamicSrcBin *self, GstNvDynSource *src)
     }
     gst_element_sync_state_with_parent(src->elem);
     self->active = src;
-    if (src->linked) {
-        GstEvent *custom;
-        pad = gst_element_get_static_pad(src->elem, "src");
-        if (!pad)
-            pad = gst_element_get_static_pad(src->elem, "vsrc_0");
-        custom = gst_event_new_custom(
-            GST_EVENT_CUSTOM_DOWNSTREAM,
-            gst_structure_new("custom-stream-start-event", "source-id", G_TYPE_INT, src->id, NULL));
-        if (pad) {
-            gst_pad_push_event(pad, custom);
-            gst_object_unref(pad);
-        }
-        else {
-            gst_event_unref(custom);
-        }
-    }
+    /* custom-stream-start-event comes from the child src pad probe, once,
+     * ahead of the source's first buffer. */
     return TRUE;
 }
 
@@ -366,7 +497,6 @@ static void stop_source(GstNvDynamicSrcBin *self, GstNvDynSource *src)
 {
     GstPad *qsink;
     GstPad *peer;
-    GstPad *spad;
 
     if (!self || !src)
         return;
@@ -375,16 +505,6 @@ static void stop_source(GstNvDynamicSrcBin *self, GstNvDynSource *src)
         g_signal_handler_disconnect(src->elem, src->pad_added_id);
         src->pad_added_id = 0;
     }
-    spad = NULL;
-    if (src->elem) {
-        spad = gst_element_get_static_pad(src->elem, "src");
-        if (!spad)
-            spad = gst_element_get_static_pad(src->elem, "vsrc_0");
-    }
-    if (spad && src->probe_id) {
-        gst_pad_remove_probe(spad, src->probe_id);
-        src->probe_id = 0;
-    }
     /* Stop the child's streaming thread before unlinking: a push into an
      * unlinked pad posts a not-linked ERROR on the pipeline. */
     if (src->elem) {
@@ -392,6 +512,15 @@ static void stop_source(GstNvDynamicSrcBin *self, GstNvDynSource *src)
         gst_element_set_locked_state(src->elem, TRUE);
         gst_element_set_state(src->elem, GST_STATE_NULL);
     }
+    /* Probe off only once the child is stopped: until then every buffer it
+     * pushes must still be tagged. */
+    if (src->probe_pad) {
+        if (src->probe_id)
+            gst_pad_remove_probe(src->probe_pad, src->probe_id);
+        gst_object_unref(src->probe_pad);
+        src->probe_pad = NULL;
+    }
+    src->probe_id = 0;
     qsink = self->queue ? gst_element_get_static_pad(self->queue, "sink") : NULL;
     if (qsink) {
         peer = gst_pad_get_peer(qsink);
@@ -399,10 +528,13 @@ static void stop_source(GstNvDynamicSrcBin *self, GstNvDynSource *src)
             gst_pad_unlink(peer, qsink);
             gst_object_unref(peer);
         }
+        /* remove-source on a source that is streaming: DS ends it through
+         * the EOS path, so downstream still sees custom-eos-event + GAP.
+         * The child is stopped, so nothing else feeds qsink now. */
+        if (src->start_sent)
+            emit_source_eos(qsink, src, TRUE);
         gst_object_unref(qsink);
     }
-    if (spad)
-        gst_object_unref(spad);
     if (src->elem) {
         gst_bin_remove(GST_BIN(self), src->elem);
         src->elem = NULL;
@@ -424,10 +556,12 @@ static void gst_nv_dynamic_src_bin_add_source(GstNvDynamicSrcBin *self, const gc
         return;
     }
 
+    g_rec_mutex_lock(&self->ops_lock);
     g_mutex_lock(&self->lock);
     if (g_hash_table_lookup(self->source_map, GINT_TO_POINTER(source_id))) {
         GST_WARNING_OBJECT(self, "Source ID %d already exists", source_id);
         g_mutex_unlock(&self->lock);
+        g_rec_mutex_unlock(&self->ops_lock);
         return;
     }
     src = g_new0(GstNvDynSource, 1);
@@ -441,6 +575,7 @@ static void gst_nv_dynamic_src_bin_add_source(GstNvDynamicSrcBin *self, const gc
 
     if (need_start)
         start_source(self, src);
+    g_rec_mutex_unlock(&self->ops_lock);
 }
 
 static void gst_nv_dynamic_src_bin_remove_source(GstNvDynamicSrcBin *self, gint source_id)
@@ -450,16 +585,21 @@ static void gst_nv_dynamic_src_bin_remove_source(GstNvDynamicSrcBin *self, gint 
     gboolean was_active;
 
     GST_INFO_OBJECT(self, "remove-source id=%d", source_id);
+    /* Held until the next source is started: a concurrent add-source or
+     * remove-source cannot start or free the source this call hands on. */
+    g_rec_mutex_lock(&self->ops_lock);
     g_mutex_lock(&self->lock);
     src = g_hash_table_lookup(self->source_map, GINT_TO_POINTER(source_id));
     if (!src) {
         GST_WARNING_OBJECT(self, "Source ID %d not found", source_id);
         g_mutex_unlock(&self->lock);
+        g_rec_mutex_unlock(&self->ops_lock);
         return;
     }
     /* remove-source and the child-EOS path can race on the same id. */
     if (src->removing) {
         g_mutex_unlock(&self->lock);
+        g_rec_mutex_unlock(&self->ops_lock);
         return;
     }
     src->removing = TRUE;
@@ -486,6 +626,7 @@ static void gst_nv_dynamic_src_bin_remove_source(GstNvDynamicSrcBin *self, gint 
         post_file_change_message(self, source_id);
     if (was_active && next && !next->removing)
         start_source(self, next);
+    g_rec_mutex_unlock(&self->ops_lock);
 }
 
 static void gst_nv_dynamic_src_bin_terminate(GstNvDynamicSrcBin *self)
@@ -580,6 +721,7 @@ static void gst_nv_dynamic_src_bin_finalize(GObject *object)
         self->order = NULL;
     }
     g_mutex_clear(&self->lock);
+    g_rec_mutex_clear(&self->ops_lock);
     G_OBJECT_CLASS(gst_nv_dynamic_src_bin_parent_class)->finalize(object);
 }
 
@@ -595,6 +737,7 @@ static void gst_nv_dynamic_src_bin_class_init(GstNvDynamicSrcBinClass *klass)
     gobject_class->get_property = gst_nv_dynamic_src_bin_get_property;
     gobject_class->dispose = gst_nv_dynamic_src_bin_dispose;
     gobject_class->finalize = gst_nv_dynamic_src_bin_finalize;
+    source_meta_type = nvds_get_user_meta_type((gchar *)SOURCE_META_DESCRIPTOR);
     klass->add_source = gst_nv_dynamic_src_bin_add_source;
     klass->remove_source = gst_nv_dynamic_src_bin_remove_source;
     klass->terminate = gst_nv_dynamic_src_bin_terminate;
@@ -637,6 +780,7 @@ static void gst_nv_dynamic_src_bin_init(GstNvDynamicSrcBin *self)
     GstPad *qsrc;
 
     g_mutex_init(&self->lock);
+    g_rec_mutex_init(&self->ops_lock);
     self->source_map = g_hash_table_new(g_direct_hash, g_direct_equal);
     self->order = g_queue_new();
     self->gpu_id = 0;
