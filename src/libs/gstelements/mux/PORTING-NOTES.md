@@ -48,6 +48,23 @@ CUDA line-by-line port.
 - Batching policy (v1 subset of the fork push loop): emit when `batch-size`
   buffers have arrived **or** `batched-push-timeout` microseconds after the
   first buffer of the current batch. `batch-size=0` does not form batches.
+- EOS (#425, fork `NvStreamMux::push_loop` / `push_events`): once every sink
+  pad is at EOS, the batching thread sends the queued frames out at once as
+  final batches (the last one may be partial, with no wait for
+  `batched-push-timeout`). It then pushes EOS on `src` / `src_audio` itself,
+  so EOS can never overtake a batch that is still being composed or pushed.
+  The sink-pad EOS handler waits for that, as before. If the thread has
+  stopped on a flow error, the handler sends EOS itself.
+- Video batch PTS (#425, fork `GstBatchBufferWrapper::push`,
+  `NvStreamMux::push_batch`): the mux's own timeline,
+  `pts_offset + cur_frame_pts`. `cur_frame_pts` steps by the src caps frame
+  duration (30/1 when the caps have none). `pts_offset` is 0 for the run's
+  first buffer. When another pad gets its first buffer, the offset moves to
+  the current running time, as in the fork chain. The fork bumps a repeated
+  PTS by `GST_MSECOND / 4`. Here any PTS that is not past the previous one
+  gets that bump, so batch PTS never goes back. Per-frame PTS stays in
+  `frame_meta->buf_pts`, which nvstreamdemux restores. Audio batches keep the
+  first entry's PTS.
 - Output `video/x-raw` (and `video/x-raw(memory:NVMM)`) NV12 / RGBA / I420.
   Batch surface is `NVBUF_MEM_CUDA_DEVICE` (SYSTEM fallback). When HIP is
   present, compose is D2D into the dest slot (`mux_hip.cu`); host-mapped
@@ -76,11 +93,40 @@ CUDA line-by-line port.
   the public docs say `min(max-same-source-frames, max-num-frames-per-batch)`);
   sources in ascending `priority` value, round-robin within a priority for
   `algorithm-type=1`. Partial batches still flush on `batched-push-timeout`.
-- Without a config file, v1 FIFO batching is unchanged.
+- `adaptive-batching` (#281, `BatchPolicy::get_batch_size` /
+  `get_config_batch_size`; the parser default is on): a batch holds as many
+  frames as there are `sink_%u` pads still producing. A pad at EOS stops
+  counting once its queued frames are batched. The `batch-size` property
+  and `max_frames_in_batch` read `max(batch-size, sink pads)`. Every input
+  buffer is one batch entry, so `num-surfaces-per-frame` is not multiplied in.
+- Without a config file, v1 FIFO batching is unchanged (no adaptive batching).
+
+## sync-inputs (#281)
+
+Fork `BatchPolicy::synchronize_buffers_in_pad`, `NvTimeSync::get_synch_info`
+(`gstnvtimesynch.cpp`), and `gst_nvstreammux_get_latency_unlocked`:
+
+- Each frame's running time comes from its pad's TIME segment (the PTS
+  itself before a segment arrives). "Now" is the element clock minus base
+  time. `min_fps_dur` is `batched-push-timeout`.
+- Early: `rt > now − min_fps_dur`. The frame is held, and so is every later
+  frame from the same pad. The mux wakes when the first held frame becomes
+  due.
+- Late: `rt + upstream latency < now − min_fps_dur`. The frame is dropped
+  and never gets a `frame_num`. Upstream latency is `max-latency`, plus the
+  live peer's min latency + `min_fps_dur`. The peer latency comes from an
+  upstream LATENCY query, made once per run.
+- No clock, or a running time below `min_fps_dur`: everything is on time.
+  A frame whose PTS falls outside its segment (no running time) counts as on
+  time, so it is never held forever.
+- Batch PTS is the max running time of the batch's frames. The same bump as
+  above keeps it from going back.
+- `ntp_timestamp` (attach-sys-ts) is the system time when the frame reached
+  the chain function (`GST_NVDS_NTP_CALC_MODE_SYSTEM_TIME`), not batch time.
+  This goes for raw audio entries too.
 
 ## Deferred
 
-- `adaptive-batching` (batch = sources × surfaces; parsed, not applied — #281).
 - `overall-min-fps` / `overall-max-fps` / `max-fps-control` pacing and
   `enable-source-rate-control` + per-source `max-fps`/`min-fps` (parsed, not
   applied; partial-batch deadline is still `batched-push-timeout`).
@@ -93,7 +139,17 @@ CUDA line-by-line port.
   and keeps that buffer alive. Here the PCM is copied into the batch.
 - Component latency meta on audio batches (`add_component_latency_metadata`).
 - Audio in config-file batching counts buffers, not NVMM entries.
-- `sync-inputs` NTP / peer-latency pacing (`gstnvtimesynch`, `gstnvstreammux_ntp`).
+- RTCP-SR NTP mode (`attach-sys-ts=0`, `gstnvstreammux_ntp.cpp` RTCP path and
+  `frame-duration` correction): needs `gst_nvquery_ntp_sync_*` from the closed
+  `libnvdsgst_helper`, so `ntp_timestamp` stays 0 there.
+- Pipeline LATENCY event (`SetPipelineLatency`): the fork stores it but never
+  uses it to decide early or late.
+- Adaptive / sync-inputs without a config file: DS runs the parser defaults
+  (adaptive on, `max-same-source-frames=1`) even with no file. Here file-less
+  batching stays FIFO on `batch-size`.
+- `frame-num-reset-on-eos` resets the counter when EOS arrives. Frames of that
+  pad still queued then get the reset numbers (the fork resets after the
+  queue drains).
 - `live-source` GObject property (classic-era; not in nvmultistream2 specs).
 - `num-surfaces-per-frame` > 1 field-weaved compose.
 - `dropped` signal.

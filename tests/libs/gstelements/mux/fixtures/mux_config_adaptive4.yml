@@ -1,0 +1,7 @@
+# adaptive-batching on: batch = number of non-EOS sources (batch-size 4 is the
+# config value, not the effective batch size).
+property:
+  batch-size: 4
+  adaptive-batching: 1
+  algorithm-type: 1
+  max-same-source-frames: 1

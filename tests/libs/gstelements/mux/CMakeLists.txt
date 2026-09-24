@@ -76,3 +76,30 @@ target_compile_options(test_nvstreammux_audio_ds PRIVATE -Wall -Wextra -Werror)
 set_target_properties(test_nvstreammux_audio_ds PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME nvstreammux_audio_ds COMMAND test_nvstreammux_audio_ds)
 set_tests_properties(nvstreammux_audio_ds PROPERTIES TIMEOUT 60)
+
+# #425: multi-source EOS flush + monotonic batch PTS (mux and through demux).
+add_executable(test_nvstreammux_multisource test_nvstreammux_multisource.c)
+target_link_libraries(test_nvstreammux_multisource PRIVATE gstelements_mux)
+target_compile_options(test_nvstreammux_multisource PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_nvstreammux_multisource PROPERTIES LINKER_LANGUAGE CXX)
+if(TARGET gstelements_mux_hip)
+    set_target_properties(test_nvstreammux_multisource PROPERTIES
+                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_test(NAME nvstreammux_multisource COMMAND test_nvstreammux_multisource)
+set_tests_properties(nvstreammux_multisource PROPERTIES TIMEOUT 120)
+
+# #281: adaptive-batching + sync-inputs pacing (early/late, upstream latency, batch PTS)
+# + NTP stamped on arrival.
+add_executable(test_nvstreammux_adaptive_sync test_nvstreammux_adaptive_sync.c)
+target_link_libraries(test_nvstreammux_adaptive_sync PRIVATE gstelements_mux)
+target_compile_options(test_nvstreammux_adaptive_sync PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvstreammux_adaptive_sync PRIVATE
+                           "MUX_TEST_FIXTURE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+set_target_properties(test_nvstreammux_adaptive_sync PROPERTIES LINKER_LANGUAGE CXX)
+if(TARGET gstelements_mux_hip)
+    set_target_properties(test_nvstreammux_adaptive_sync PROPERTIES
+                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_test(NAME nvstreammux_adaptive_sync COMMAND test_nvstreammux_adaptive_sync)
+set_tests_properties(nvstreammux_adaptive_sync PROPERTIES TIMEOUT 120)
