@@ -75,19 +75,38 @@ G_DEFINE_TYPE(GstNvImageDec, gst_nv_image_dec, GST_TYPE_BIN);
 
 enum { PROP_IDEC_0, PROP_IDEC_GPU_ID, PROP_IDEC_NEEDS_POOL, PROP_IDEC_HW_DECODE };
 
-static void gst_nv_image_dec_teardown(GstNvImageDec *self)
+static gboolean gst_nv_image_dec_stop_child(GstNvImageDec *self, GstElement *child)
 {
-    /* A caps switch can replace JPEG with PNG while the bin is PLAYING. */
-    if (self->parser)
-        gst_element_set_state(self->parser, GST_STATE_NULL);
-    if (self->codec)
-        gst_element_set_state(self->codec, GST_STATE_NULL);
-    if (self->vpp)
-        gst_element_set_state(self->vpp, GST_STATE_NULL);
-    if (self->convert)
-        gst_element_set_state(self->convert, GST_STATE_NULL);
-    if (self->outcaps)
-        gst_element_set_state(self->outcaps, GST_STATE_NULL);
+    GstState current = GST_STATE_VOID_PENDING;
+    GstState pending = GST_STATE_VOID_PENDING;
+    GstStateChangeReturn ret;
+
+    if (!child)
+        return TRUE;
+    ret = gst_element_set_state(child, GST_STATE_NULL);
+    if (ret == GST_STATE_CHANGE_FAILURE)
+        return FALSE;
+    ret = gst_element_get_state(child, &current, &pending, GST_CLOCK_TIME_NONE);
+    if (ret == GST_STATE_CHANGE_FAILURE || current != GST_STATE_NULL ||
+        pending != GST_STATE_VOID_PENDING) {
+        GST_WARNING_OBJECT(self,
+                           "could not stop child %s before removing it (state %s, pending %s)",
+                           GST_ELEMENT_NAME(child), gst_element_state_get_name(current),
+                           gst_element_state_get_name(pending));
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean gst_nv_image_dec_teardown(GstNvImageDec *self)
+{
+    /* Stop downstream first, and wait for asynchronous transitions before removal. */
+    if (!gst_nv_image_dec_stop_child(self, self->outcaps) ||
+        !gst_nv_image_dec_stop_child(self, self->convert) ||
+        !gst_nv_image_dec_stop_child(self, self->vpp) ||
+        !gst_nv_image_dec_stop_child(self, self->codec) ||
+        !gst_nv_image_dec_stop_child(self, self->parser))
+        return FALSE;
     if (self->ghost_sink)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_sink), NULL);
     if (self->ghost_src)
@@ -98,6 +117,7 @@ static void gst_nv_image_dec_teardown(GstNvImageDec *self)
     gst_nv_image_drop_child(GST_BIN(self), &self->convert);
     gst_nv_image_drop_child(GST_BIN(self), &self->outcaps);
     self->built = FALSE;
+    return TRUE;
 }
 
 static gboolean gst_nv_image_dec_build(GstNvImageDec *self, GstNvStillCodec kind)
@@ -110,8 +130,8 @@ static gboolean gst_nv_image_dec_build(GstNvImageDec *self, GstNvStillCodec kind
 
     if (self->built && self->kind == kind)
         return TRUE;
-    if (self->built)
-        gst_nv_image_dec_teardown(self);
+    if (self->built && !gst_nv_image_dec_teardown(self))
+        return FALSE;
 
     if (kind == GST_NV_STILL_PNG) {
         factory = gst_nv_image_pick_png_decoder();
@@ -216,8 +236,8 @@ static GstStateChangeReturn gst_nv_image_dec_change_state(GstElement *element,
     GstNvImageDec *self = GST_NV_IMAGE_DEC(element);
     GstStateChangeReturn ret =
         GST_ELEMENT_CLASS(gst_nv_image_dec_parent_class)->change_state(element, transition);
-    if (transition == GST_STATE_CHANGE_READY_TO_NULL)
-        gst_nv_image_dec_teardown(self);
+    if (transition == GST_STATE_CHANGE_READY_TO_NULL && !gst_nv_image_dec_teardown(self))
+        GST_WARNING_OBJECT(self, "decoder children were not fully stopped during teardown");
     return ret;
 }
 
