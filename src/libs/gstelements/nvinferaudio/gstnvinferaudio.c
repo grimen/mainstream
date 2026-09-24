@@ -20,14 +20,15 @@ struct _GstNvInferAudio {
     gchar *config_path;
     GstStructure *audio_transform;
     AudioMelConfig mel;
-    guint audio_framesize, audio_hopsize, unique_id;
+    guint audio_framesize, audio_hopsize, unique_id, batch_size;
+    gboolean batch_size_set, unique_id_set;
     GHashTable *windows;
     NvInferServerOrt *ort;
     ProviderCtx *provider;
     ProviderProgram *program;
 };
 G_DEFINE_TYPE(GstNvInferAudio,gst_nvinferaudio,GST_TYPE_BASE_TRANSFORM)
-enum { PROP_0, PROP_CONFIG, PROP_UNIQUE_ID, PROP_AUDIO_TRANSFORM,
+enum { PROP_0, PROP_CONFIG, PROP_UNIQUE_ID, PROP_BATCH_SIZE, PROP_AUDIO_TRANSFORM,
        PROP_AUDIO_FRAMESIZE, PROP_AUDIO_HOPSIZE };
 static GstStaticPadTemplate sink_tmpl=GST_STATIC_PAD_TEMPLATE("sink",GST_PAD_SINK,GST_PAD_ALWAYS,
     GST_STATIC_CAPS("audio/x-raw(memory:NVMM); audio/x-raw"));
@@ -37,7 +38,8 @@ static void set_property(GObject *o,guint id,const GValue *v,GParamSpec *p) {
     GstNvInferAudio *s=GST_NVINFERAUDIO(o);
     switch(id) {
     case PROP_CONFIG: g_free(s->config_path);s->config_path=g_value_dup_string(v);break;
-    case PROP_UNIQUE_ID:s->unique_id=g_value_get_uint(v);break;
+    case PROP_UNIQUE_ID:s->unique_id=g_value_get_uint(v);s->unique_id_set=TRUE;break;
+    case PROP_BATCH_SIZE:s->batch_size=g_value_get_uint(v);s->batch_size_set=TRUE;break;
     case PROP_AUDIO_TRANSFORM:
         if(s->audio_transform) gst_structure_free(s->audio_transform);
         s->audio_transform=g_value_dup_boxed(v);break;
@@ -51,6 +53,7 @@ static void get_property(GObject *o,guint id,GValue *v,GParamSpec *p) {
     switch(id) {
     case PROP_CONFIG:g_value_set_string(v,s->config_path);break;
     case PROP_UNIQUE_ID:g_value_set_uint(v,s->unique_id);break;
+    case PROP_BATCH_SIZE:g_value_set_uint(v,s->batch_size);break;
     case PROP_AUDIO_TRANSFORM:g_value_set_boxed(v,s->audio_transform);break;
     case PROP_AUDIO_FRAMESIZE:g_value_set_uint(v,s->audio_framesize);break;
     case PROP_AUDIO_HOPSIZE:g_value_set_uint(v,s->audio_hopsize);break;
@@ -79,7 +82,8 @@ static gboolean start(GstBaseTransform *t) {
         GST_ELEMENT_ERROR(s,RESOURCE,SETTINGS,("invalid audio-transform"),("melsdb settings invalid"));
         return FALSE;
     }
-    if(s->cfg.unique_id && s->unique_id==1) s->unique_id=s->cfg.unique_id;
+    if(!s->unique_id_set && s->cfg.unique_id) s->unique_id=s->cfg.unique_id;
+    if(!s->batch_size_set) s->batch_size=s->cfg.batch_size;
     if(!s->cfg.onnx_file[0] || !g_file_test(s->cfg.onnx_file,G_FILE_TEST_IS_REGULAR)) {
         GST_ELEMENT_ERROR(s,RESOURCE,NOT_FOUND,("ONNX audio model unavailable"),
                           ("onnx-file=%s",s->cfg.onnx_file));return FALSE;
@@ -151,7 +155,8 @@ static GstFlowReturn transform_ip(GstBaseTransform *t,GstBuffer *buf) {
        !gst_buffer_map(buf,&map,GST_MAP_READ)) return GST_FLOW_ERROR;
     if(map.size<sizeof(NvBufAudio)) {gst_buffer_unmap(buf,&map);return GST_FLOW_ERROR;}
     const NvBufAudio *audio=(const NvBufAudio *)map.data;
-    if(audio->numFilled>audio->batchSize || !audio->audioBuffers ||
+    if(audio->numFilled>audio->batchSize || audio->numFilled>s->batch_size ||
+       !audio->audioBuffers ||
        g_list_length(batch->frame_meta_list)<audio->numFilled) {
         gst_buffer_unmap(buf,&map);return GST_FLOW_ERROR;
     }
@@ -199,6 +204,7 @@ static void gst_nvinferaudio_class_init(GstNvInferAudioClass *k) {
     g->set_property=set_property;g->get_property=get_property;g->finalize=finalize;
     g_object_class_install_property(g,PROP_CONFIG,g_param_spec_string("config-file-path","Config file","DeepStream inference INI",NULL,G_PARAM_READWRITE));
     g_object_class_install_property(g,PROP_UNIQUE_ID,g_param_spec_uint("unique-id","Unique ID","Classifier component ID",0,G_MAXUINT,1,G_PARAM_READWRITE));
+    g_object_class_install_property(g,PROP_BATCH_SIZE,g_param_spec_uint("batch-size","Batch size","Maximum audio batch entries",1,G_MAXUINT,1,G_PARAM_READWRITE));
     g_object_class_install_property(g,PROP_AUDIO_TRANSFORM,g_param_spec_boxed("audio-transform","Audio transform","melsdb transform",GST_TYPE_STRUCTURE,G_PARAM_READWRITE));
     g_object_class_install_property(g,PROP_AUDIO_FRAMESIZE,g_param_spec_uint("audio-framesize","Audio frame size","Audio samples per inference frame",0,G_MAXUINT,0,G_PARAM_READWRITE));
     g_object_class_install_property(g,PROP_AUDIO_HOPSIZE,g_param_spec_uint("audio-hopsize","Audio hop size","Audio samples between inference frames",0,G_MAXUINT,0,G_PARAM_READWRITE));
@@ -208,7 +214,7 @@ static void gst_nvinferaudio_class_init(GstNvInferAudioClass *k) {
     b->start=start;b->stop=stop;b->transform_ip=transform_ip;
 }
 static void gst_nvinferaudio_init(GstNvInferAudio *s) {
-    nvinfer_cfg_init(&s->cfg);audio_mel_config_init(&s->mel);s->unique_id=1;
+    nvinfer_cfg_init(&s->cfg);audio_mel_config_init(&s->mel);s->unique_id=1;s->batch_size=1;
     gst_base_transform_set_in_place(GST_BASE_TRANSFORM(s),TRUE);
 }
 gboolean gst_nvinferaudio_register(GstPlugin *plugin) {

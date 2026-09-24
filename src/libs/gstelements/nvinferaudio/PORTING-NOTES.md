@@ -5,13 +5,16 @@ This is a clean-room host audio classifier built from the open `nvbufaudio.h` an
 GStreamer documentation. No closed inference binary was used.
 
 The `nvinferaudio` factory accepts the sample's `config-file-path`, `unique-id`,
-boxed `audio-transform`, `audio-framesize`, and `audio-hopsize` properties. It
+boxed `audio-transform`, `audio-framesize`, `audio-hopsize`, and `batch-size` properties. It
 reads `NvBufAudio` batches from `nvstreammux`, accumulates per-source audio
 windows, computes a host log-mel spectrogram with a mixed-radix FFT and a
 triangular mel bank, runs an ONNX model through the existing optional CPU ONNX
 Runtime wrapper or MIGraphX provider, and attaches `NvDsClassifierMeta` and
 `NvDsLabelInfo` to `NvDsAudioFrameMeta`. It forwards the original audio batch.
-The SONYC `[class-attrs-all] threshold` is honored.
+The SONYC `[class-attrs-all] threshold` is honored. The unchanged Flow and
+Pipeline API samples now construct audio graphs and reach this element with a
+generated WAV; both fail at startup because their configured SONYC ONNX file is
+absent.
 
 Limits: only S16LE and F32LE host audio are transformed; sample rate must match
 `audio-transform`. A single best-scoring label is attached per frame. The model

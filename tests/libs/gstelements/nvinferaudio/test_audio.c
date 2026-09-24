@@ -11,7 +11,7 @@ static void test_props(void) {
     g_assert_nonnull(e);
     GParamSpec *p=g_object_class_find_property(G_OBJECT_GET_CLASS(e),"audio-transform");
     g_assert_nonnull(p);g_assert_cmpuint(G_PARAM_SPEC_VALUE_TYPE(p),==,GST_TYPE_STRUCTURE);
-    const char *keys[]={"config-file-path","unique-id","audio-framesize","audio-hopsize",NULL};
+    const char *keys[]={"config-file-path","unique-id","batch-size","audio-framesize","audio-hopsize",NULL};
     for(guint i=0;keys[i];++i) g_assert_nonnull(g_object_class_find_property(G_OBJECT_GET_CLASS(e),keys[i]));
     GstStructure *s=gst_structure_from_string("melsdb,fft_length=(int)8,hop_size=(int)4,num_mels=(int)3,sample_rate=(int)8000,dsp_window=(string)hann",NULL);
     g_object_set(e,"audio-transform",s,"audio-framesize",8000u,"audio-hopsize",2000u,NULL);
