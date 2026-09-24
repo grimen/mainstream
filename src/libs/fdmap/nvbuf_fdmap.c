@@ -75,11 +75,10 @@ static NvBufSurface *wrap_find(int fd)
     return surf;
 }
 
-#ifndef MAINSTREAM_HAVE_VA
-int nvbuf_fdmap_import(int dmabuf_fd, const NvBufSurfaceMapParams *hint, NvBufSurface **out)
+static int import_host(int dmabuf_fd, const NvBufSurfaceMapParams *hint, NvBufSurface **out)
 {
     NvBufSurfaceMapParams params;
-    if (dmabuf_fd < 0 || !hint || !out)
+    if (dmabuf_fd < 0 || !hint || !out || hint->memType != NVBUF_MEM_SYSTEM)
         return -1;
     params = *hint;
     params.fd = (uint64_t)dmabuf_fd;
@@ -91,6 +90,12 @@ int nvbuf_fdmap_import(int dmabuf_fd, const NvBufSurfaceMapParams *hint, NvBufSu
         return -1;
     }
     return 0;
+}
+
+#ifndef MAINSTREAM_HAVE_VA
+int nvbuf_fdmap_import(int dmabuf_fd, const NvBufSurfaceMapParams *hint, NvBufSurface **out)
+{
+    return import_host(dmabuf_fd, hint, out);
 }
 int nvbuf_fdmap_from_fd(int dmabuf_fd, NvBufSurface **out)
 {
@@ -112,6 +117,8 @@ int nvbuf_fdmap_import(int dmabuf_fd, const NvBufSurfaceMapParams *hint, NvBufSu
         hint->num_planes > NVBUF_MAX_PLANES || hint->planes[0].width == 0 ||
         hint->planes[0].height == 0 || hint->layout != NVBUF_LAYOUT_PITCH)
         return -1;
+    if (hint->memType == NVBUF_MEM_SYSTEM)
+        return import_host(dmabuf_fd, hint, out);
     NvVaBackend *be = NULL;
     if (nv_va_backend_create(hint->gpuId, NULL, &be) != NV_VA_OK)
         return -1;

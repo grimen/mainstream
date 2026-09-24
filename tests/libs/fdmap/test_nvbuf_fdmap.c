@@ -86,6 +86,10 @@ static void test_external_memfd_import(void)
         bad.layout = NVBUF_LAYOUT_BLOCK_LINEAR;
         CHECK(NvBufSurfaceImport(&imported, &bad) != 0 && imported == NULL,
               "reject non-linear external layout");
+        bad = mp;
+        bad.memType = NVBUF_MEM_CUDA_DEVICE;
+        CHECK(NvBufSurfaceImport(&imported, &bad) != 0 && imported == NULL,
+              "device import must not silently return host memory");
     }
     CHECK(NvBufSurfaceImport(&imported, &mp) == 0, "import external memfd");
     CHECK(imported != NULL && imported->isImportedBuf, "independent imported surface");
@@ -132,6 +136,16 @@ static void test_external_memfd_import(void)
         mp.planes[1].pitch = 16;
         mp.planes[1].offset = 128;
         mp.planes[1].psize = 64;
+        {
+            NvBufSurface *device_import = NULL;
+            mp.memType = NVBUF_MEM_CUDA_DEVICE;
+            int rc = nvbuf_fdmap_import(fd, &mp, &device_import);
+            CHECK(rc != 0 || (device_import && device_import->memType == NVBUF_MEM_CUDA_DEVICE),
+                  "fdmap device request cannot fall back to host memory");
+            if (device_import)
+                nvbuf_fdmap_destroy(device_import);
+            mp.memType = NVBUF_MEM_SYSTEM;
+        }
         CHECK(nvbuf_fdmap_import(fd, &mp, &wrapped) == 0, "fdmap import NV12 memfd");
         if (wrapped) {
             uint8_t sample = 0;

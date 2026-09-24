@@ -18,6 +18,10 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
+#endif
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static NvBufBatch *g_live;
@@ -401,6 +405,21 @@ int NvBufferDestroy(NvBufSurface *surf)
     return NvBufSurfaceDestroy(surf);
 }
 
+static int imported_sync(int fd, int start)
+{
+#ifdef __linux__
+    struct dma_buf_sync sync = {
+        .flags = (start ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END) | DMA_BUF_SYNC_RW,
+    };
+    if (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) != 0 && errno != ENOTTY)
+        return -1;
+#else
+    (void)fd;
+    (void)start;
+#endif
+    return 0;
+}
+
 static int valid_index(const NvBufSurface *s, int index)
 {
     return s && (index == -1 || (index >= 0 && (uint32_t)index < s->batchSize));
@@ -435,6 +454,9 @@ int NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMap
 #endif
         if (!it->sys)
             return -1;
+        if (it->imported_mmap && it->cpu_mapped == 0 &&
+            imported_sync(it->imported_fd, 1) != 0)
+            return -1;
         for (uint32_t p = plo; p < phi; p++)
             sp->mappedAddr.addr[p] = (uint8_t *)it->sys + sp->planeParams.offset[p];
         it->cpu_mapped++;
@@ -446,6 +468,7 @@ int NvBufSurfaceUnMap(NvBufSurface *surf, int index, int plane)
 {
     if (!valid_index(surf, index))
         return -1;
+    int result = 0;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
@@ -468,9 +491,12 @@ int NvBufSurfaceUnMap(NvBufSurface *surf, int index, int plane)
             continue;
         }
 #endif
+        int end_sync = it->imported_mmap && it->cpu_mapped == 1;
         if (it->cpu_mapped > 0)
             it->cpu_mapped--;
         if (it->cpu_mapped == 0) {
+            if (end_sync && imported_sync(it->imported_fd, 0) != 0)
+                result = -1;
             for (uint32_t p = plo; p < phi; p++)
                 sp->mappedAddr.addr[p] = NULL;
             if (plane == -1) {
@@ -479,7 +505,7 @@ int NvBufSurfaceUnMap(NvBufSurface *surf, int index, int plane)
             }
         }
     }
-    return 0;
+    return result;
 }
 
 int NvBufSurfaceCopy(NvBufSurface *srcSurf, NvBufSurface *dstSurf)
@@ -691,6 +717,9 @@ int NvBufSurfaceImport(NvBufSurface **out_nvbuf_surf, const NvBufSurfaceMapParam
     if (!out_nvbuf_surf || !in_params)
         return -1;
     *out_nvbuf_surf = NULL;
+    /* This host mmap importer cannot satisfy a device-memory request. */
+    if (in_params->memType != NVBUF_MEM_SYSTEM)
+        return -1;
     if (in_params->fd > INT_MAX || in_params->num_planes == 0 ||
         in_params->num_planes > NVBUF_MAX_PLANES ||
         in_params->layout != NVBUF_LAYOUT_PITCH ||
