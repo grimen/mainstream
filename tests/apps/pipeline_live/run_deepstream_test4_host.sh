@@ -39,7 +39,9 @@ PLUGIN_DIR=$2
 PARSER_LIB=$3
 STUB_DIR=${4:-}
 
-# Box the fixed parser reports, in network (= muxer, no infer-dims) pixels.
+# Box the fixed parser reports, in network pixels. nvinfer maps parser boxes
+# network -> frame (DS: parser output is network-input pixels); infer-dims below
+# pins the network to the muxer size so that mapping is 1:1.
 BOX_LEFT=64
 BOX_TOP=48
 BOX_W=128
@@ -147,6 +149,7 @@ cat >"$work/dstest4_pgie_config.txt" <<EOF
 [property]
 gpu-id=0
 net-scale-factor=0.00392156862745098
+infer-dims=3;$MUX_H;$MUX_W
 labelfile-path=labels.txt
 batch-size=1
 network-mode=2
