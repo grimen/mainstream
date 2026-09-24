@@ -1,0 +1,10 @@
+# Test-only dummy inference: the sample's metadata probe is after nvinfer.
+[property]
+gpu-id=0
+onnx-file=missing.onnx
+batch-size=1
+network-mode=2
+num-detected-classes=1
+interval=0
+gie-unique-id=1
+cluster-mode=2
