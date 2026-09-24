@@ -5,13 +5,27 @@
  * NvDsEventMsgMeta (includes/nvdsmeta_schema.h, src/libs/nvmsgconv/nvmsgconv.h).
  *
  * MINIMAL JSON keeps objectId / classId / frameId / bbox.{left,top,width,height}.
- * DEEPSTREAM JSON uses frozen NvDsEventMsgMeta field names (not invented keys).
+ * DEEPSTREAM JSON is the DeepStream full schema (mdsversion 1.0); its keys are
+ * checked in depth by test_nvmsgconv_schema.py -- here only that it is that
+ * schema and not a flat NvDsEventMsgMeta dump.
  * PROTOBUF is proto3 of src/libs/nvmsgconv/nvds_event_msg.proto; parse back
  * objClassId, bbox, objectId from wire tags (not from the encoder).
+ *
+ * Context contract (upstream src/utils/nvmsgconv/nvmsgconv.cpp +
+ * deepstream_schema.cpp nvds_msg2p_parse_key_value):
+ *   - a key-value msgconv config ([sensorN]/[placeN]/[analyticsN]) is parsed
+ *     at ctx_create; unreadable file, bad group id or a location / coordinate
+ *     list that is not exactly 3 values -> NULL context;
+ *   - NVDS_PAYLOAD_CUSTOM payload is the "CUSTOM Schema" string, size incl. NUL.
+ *   - mainstream: file == NULL is accepted for every type (the element creates
+ *     its context before any config is known); sensor/place/analytics are null.
  */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
+
+#include <glib/gstdio.h>
 
 #include "nvdsmeta.h"
 #include "nvdsmeta_schema.h"
@@ -266,6 +280,15 @@ static void test_ctx_types(void)
             CHECK(height == 40.f, "protobuf bbox height");
             CHECK(strcmp(oid, "trk-7") == 0, "protobuf objectId");
         }
+        else if (types[i] == NVDS_PAYLOAD_DEEPSTREAM) {
+            const char *js = (const char *)p->payload;
+            CHECK(js[0] == '{', "JSON object");
+            CHECK(json_has(js, "mdsversion"), "DEEPSTREAM is the DS full schema");
+            CHECK(json_has(js, "messageid"), "DEEPSTREAM messageid");
+            CHECK(json_has(js, "2018-04-11T04:59:59.828Z"), "DEEPSTREAM @timestamp value");
+            CHECK(!json_has(js, "\"objClassId\""), "DEEPSTREAM is not a flat meta dump");
+            CHECK(!json_has(js, "\"sensorStr\""), "DEEPSTREAM is not a flat meta dump");
+        }
         else {
             const char *js = (const char *)p->payload;
             CHECK(js[0] == '{', "JSON object");
@@ -276,28 +299,7 @@ static void test_ctx_types(void)
             CHECK(json_has(js, "\"width\":"), "JSON bbox width");
             CHECK(json_has(js, "\"height\":"), "JSON bbox height");
             CHECK(json_has(js, "\"frameId\":12"), "JSON frameId");
-            if (types[i] == NVDS_PAYLOAD_DEEPSTREAM) {
-                CHECK(json_has(js, "\"objClassId\":7"), "DEEPSTREAM objClassId");
-                CHECK(json_has(js, "\"sensorId\":3"), "DEEPSTREAM sensorId");
-                CHECK(json_has(js, "\"moduleId\":4"), "DEEPSTREAM moduleId");
-                CHECK(json_has(js, "\"placeId\":5"), "DEEPSTREAM placeId");
-                CHECK(json_has(js, "\"componentId\":6"), "DEEPSTREAM componentId");
-                CHECK(json_has(js, "\"trackingId\":99"), "DEEPSTREAM trackingId");
-                CHECK(json_has(js, "\"ts\":\"2018-04-11T04:59:59.828Z\""), "DEEPSTREAM ts");
-                CHECK(json_has(js, "\"sensorStr\":\"cam-0\""), "DEEPSTREAM sensorStr");
-                CHECK(json_has(js, "\"videoPath\":\"/tmp/v.mp4\""), "DEEPSTREAM videoPath");
-                CHECK(json_has(js, "\"location\""), "DEEPSTREAM location");
-                CHECK(json_has(js, "\"lat\":"), "DEEPSTREAM location.lat");
-                CHECK(json_has(js, "\"lon\":"), "DEEPSTREAM location.lon");
-                CHECK(json_has(js, "\"alt\":"), "DEEPSTREAM location.alt");
-                CHECK(json_has(js, "\"coordinate\""), "DEEPSTREAM coordinate");
-                CHECK(json_has(js, "\"confidence\":"), "DEEPSTREAM confidence");
-                CHECK(json_has(js, "\"visibility\":"), "DEEPSTREAM visibility");
-                CHECK(!json_has(js, "\"classId\":"), "DEEPSTREAM does not invent classId");
-            }
-            else {
-                CHECK(json_has(js, "\"classId\":7"), "MINIMAL classId");
-            }
+            CHECK(json_has(js, "\"classId\":7"), "MINIMAL classId");
         }
         nvds_msg2p_release(ctx, p);
         nvds_msg2p_ctx_destroy(ctx);
@@ -314,6 +316,9 @@ static void test_generate_multiple(void)
 
     fill_event(&m[0]);
     fill_event(&m[1]);
+    /* UNKNOWN object type: DS full schema names the object sub-object by objectId. */
+    m[0].objType = NVDS_OBJECT_TYPE_UNKNOWN;
+    m[1].objType = NVDS_OBJECT_TYPE_UNKNOWN;
     m[1].objectId = (gchar *)"trk-8";
     m[1].objClassId = 8;
     ev[0].eventType = m[0].type;
@@ -366,12 +371,103 @@ static void test_generate_new(void)
     nvds_msg2p_ctx_destroy(ctx);
 }
 
-int main(void)
+static char *write_tmp_config(const char *body)
+{
+    gchar *path = NULL;
+    GError *err = NULL;
+    gint fd = g_file_open_tmp("nvmsgconv-XXXXXX.txt", &path, &err);
+    if (fd < 0) {
+        g_clear_error(&err);
+        return NULL;
+    }
+    close(fd);
+    if (!g_file_set_contents(path, body, -1, NULL)) {
+        g_free(path);
+        return NULL;
+    }
+    return path;
+}
+
+static void expect_ctx_null(const char *body, const char *what)
+{
+    char *path = write_tmp_config(body);
+    NvDsMsg2pCtx *ctx;
+    CHECK(path != NULL, "tmp config");
+    if (!path)
+        return;
+    ctx = nvds_msg2p_ctx_create(path, NVDS_PAYLOAD_DEEPSTREAM);
+    CHECK(ctx == NULL, what);
+    if (ctx)
+        nvds_msg2p_ctx_destroy(ctx);
+    g_unlink(path);
+    g_free(path);
+}
+
+static void test_config_file(const char *fixture)
+{
+    NvDsMsg2pCtx *ctx;
+
+    ctx = nvds_msg2p_ctx_create(fixture, NVDS_PAYLOAD_DEEPSTREAM);
+    CHECK(ctx != NULL, "DEEPSTREAM ctx with key-value config");
+    if (ctx)
+        nvds_msg2p_ctx_destroy(ctx);
+    ctx = nvds_msg2p_ctx_create(fixture, NVDS_PAYLOAD_DEEPSTREAM_MINIMAL);
+    CHECK(ctx != NULL, "MINIMAL ctx with key-value config");
+    if (ctx)
+        nvds_msg2p_ctx_destroy(ctx);
+    ctx = nvds_msg2p_ctx_create(NULL, NVDS_PAYLOAD_DEEPSTREAM);
+    CHECK(ctx != NULL, "DEEPSTREAM ctx without config (element default)");
+    if (ctx)
+        nvds_msg2p_ctx_destroy(ctx);
+
+    ctx = nvds_msg2p_ctx_create("/nonexistent/msgconv_config.txt", NVDS_PAYLOAD_DEEPSTREAM);
+    CHECK(ctx == NULL, "unreadable config -> NULL ctx");
+    if (ctx)
+        nvds_msg2p_ctx_destroy(ctx);
+
+    expect_ctx_null("[sensor0]\nenable=1\nid=A\nlocation=1.0;2.0\n",
+                    "sensor location with 2 values -> NULL ctx");
+    expect_ctx_null("[place0]\nenable=1\nid=P\ncoordinate=1;2;3;4\n",
+                    "place coordinate with 4 values -> NULL ctx");
+    expect_ctx_null("[sensorX]\nenable=1\nid=A\n", "sensor group without numeric id -> NULL ctx");
+    expect_ctx_null("[analytics]\nenable=1\nid=A\n",
+                    "analytics group without numeric id -> NULL ctx");
+    expect_ctx_null("not a key file\n", "malformed key file -> NULL ctx");
+}
+
+static void test_custom_payload(void)
+{
+    NvDsMsg2pCtx *ctx = nvds_msg2p_ctx_create(NULL, NVDS_PAYLOAD_CUSTOM);
+    NvDsEventMsgMeta m;
+    NvDsEvent ev;
+    NvDsPayload *p;
+
+    fill_event(&m);
+    ev.eventType = m.type;
+    ev.metadata = &m;
+    CHECK(ctx != NULL, "CUSTOM ctx");
+    if (!ctx)
+        return;
+    p = nvds_msg2p_generate(ctx, &ev, 1);
+    CHECK(p && p->payload && strcmp((char *)p->payload, "CUSTOM Schema") == 0,
+          "CUSTOM payload string");
+    CHECK(p && p->payloadSize == strlen("CUSTOM Schema") + 1, "CUSTOM payload size incl NUL");
+    if (p)
+        nvds_msg2p_release(ctx, p);
+    nvds_msg2p_ctx_destroy(ctx);
+}
+
+int main(int argc, char **argv)
 {
     test_minimal_compat();
     test_ctx_types();
     test_generate_multiple();
     test_generate_new();
+    test_custom_payload();
+    if (argc > 1)
+        test_config_file(argv[1]);
+    else
+        CHECK(0, "usage: test_nvmsgconv <msgconv_schema_config.txt>");
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

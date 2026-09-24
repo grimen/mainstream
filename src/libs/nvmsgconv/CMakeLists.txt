@@ -7,7 +7,8 @@ if(NOT PROTOBUFC_FOUND)
 endif()
 pkg_check_modules(PROTOBUF QUIET protobuf)
 
-add_library(nvds_msgconv STATIC nvmsgconv.c nvds_event_msg.pb-c.c)
+add_library(nvds_msgconv STATIC nvmsgconv.c msgconv_config.c msgconv_json.c msgconv_schema_full.c
+                               nvds_event_msg.pb-c.c)
 target_include_directories(nvds_msgconv PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
                            ${CMAKE_SOURCE_DIR}/../includes)
 target_link_libraries(nvds_msgconv PUBLIC PkgConfig::GLIB nvds_meta)

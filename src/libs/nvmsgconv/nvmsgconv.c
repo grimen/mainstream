@@ -2,11 +2,14 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * nvds_msg2p JSON / protobuf generator (GREEN API nvmsgconv.h).
- * JSON keys are frozen NvDsEventMsgMeta / NvDsRect field names
- * (includes/nvdsmeta_schema.h). MINIMAL keeps classId plus those fields.
- * PROTOBUF is proto3 per nvds_event_msg.proto (nvds_event_msg.pb-c.c).
+ * DEEPSTREAM is the DeepStream full schema (mdsversion 1.0) built from the
+ * msgconv config + metadata (msgconv_schema_full.c). MINIMAL JSON keys are
+ * frozen NvDsEventMsgMeta / NvDsRect field names (includes/nvdsmeta_schema.h)
+ * plus classId. PROTOBUF is proto3 per nvds_event_msg.proto
+ * (nvds_event_msg.pb-c.c). CUSTOM is the "CUSTOM Schema" string.
  */
 #include "nvmsgconv.h"
+#include "msgconv_priv.h"
 #include "nvds_event_msg.pb-c.h"
 #include "nvdsmeta.h"
 
@@ -18,11 +21,33 @@
 #include <json-glib/json-glib.h>
 #endif
 
+/*
+ * The msgconv config (static sensor / place / analytics properties) is parsed
+ * here for every payload type, as upstream does for key-value files. A NULL
+ * file is accepted for every type (upstream requires one for DEEPSTREAM): the
+ * element creates its context before a config is known, and the full schema
+ * then carries null sensor / place / analyticsModule.
+ */
 NvDsMsg2pCtx *nvds_msg2p_ctx_create(const gchar *file, NvDsPayloadType type)
 {
-    NvDsMsg2pCtx *ctx = g_new0(NvDsMsg2pCtx, 1);
+    NvDsMsg2pCtx *ctx;
+    MsgconvCfg *cfg = msgconv_cfg_new();
+
+    if (file) {
+        if (g_str_has_suffix(file, ".yml") || g_str_has_suffix(file, ".yaml") ||
+            g_str_has_suffix(file, ".csv")) {
+            g_message("nvmsgconv: %s: only key-value msgconv configs are supported", file);
+            msgconv_cfg_free(cfg);
+            return NULL;
+        }
+        if (!msgconv_cfg_load_key_value(cfg, file)) {
+            msgconv_cfg_free(cfg);
+            return NULL;
+        }
+    }
+    ctx = g_new0(NvDsMsg2pCtx, 1);
     ctx->payloadType = type;
-    ctx->privData = file ? g_strdup(file) : NULL;
+    ctx->privData = cfg;
     return ctx;
 }
 
@@ -30,8 +55,27 @@ void nvds_msg2p_ctx_destroy(NvDsMsg2pCtx *ctx)
 {
     if (!ctx)
         return;
-    g_free(ctx->privData);
+    msgconv_cfg_free((MsgconvCfg *)ctx->privData);
     g_free(ctx);
+}
+
+static NvDsPayload *payload_take_json(gchar *json)
+{
+    NvDsPayload *p;
+    if (!json)
+        return NULL;
+    p = g_new0(NvDsPayload, 1);
+    p->payload = json;
+    p->payloadSize = (guint)strlen(json);
+    return p;
+}
+
+static NvDsPayload *payload_custom(void)
+{
+    NvDsPayload *p = g_new0(NvDsPayload, 1);
+    p->payload = g_strdup("CUSTOM Schema");
+    p->payloadSize = (guint)strlen((char *)p->payload) + 1;
+    return p;
 }
 
 static const NvDsEventMsgMeta *meta_or_zero(const NvDsEventMsgMeta *m, NvDsEventMsgMeta *z)
@@ -53,7 +97,7 @@ static void json_set_bbox(JsonObject *parent, const NvDsEventMsgMeta *m)
     json_object_set_object_member(parent, "bbox", bbox);
 }
 
-static gchar *json_from_meta(const NvDsEventMsgMeta *m, int full)
+static gchar *json_from_meta(const NvDsEventMsgMeta *m)
 {
     NvDsEventMsgMeta z;
     JsonObject *root = json_object_new();
@@ -65,49 +109,14 @@ static gchar *json_from_meta(const NvDsEventMsgMeta *m, int full)
     m = meta_or_zero(m, &z);
     oid = m->objectId ? m->objectId : "";
 
-    if (!full) {
-        json_object_set_string_member(root, "objectId", oid);
-        json_object_set_int_member(root, "classId", m->objClassId);
-        json_object_set_int_member(root, "frameId", m->frameId);
-        json_set_bbox(root, m);
-        json_object_set_int_member(root, "objClassId", m->objClassId);
-        json_object_set_int_member(root, "sensorId", m->sensorId);
-        json_object_set_int_member(root, "trackingId", (gint64)m->trackingId);
-        json_object_set_double_member(root, "confidence", m->confidence);
-    }
-    else {
-        json_object_set_int_member(root, "type", (gint64)m->type);
-        json_object_set_int_member(root, "objType", (gint64)m->objType);
-        json_set_bbox(root, m);
-        {
-            JsonObject *loc = json_object_new();
-            json_object_set_double_member(loc, "lat", m->location.lat);
-            json_object_set_double_member(loc, "lon", m->location.lon);
-            json_object_set_double_member(loc, "alt", m->location.alt);
-            json_object_set_object_member(root, "location", loc);
-        }
-        {
-            JsonObject *coord = json_object_new();
-            json_object_set_double_member(coord, "x", m->coordinate.x);
-            json_object_set_double_member(coord, "y", m->coordinate.y);
-            json_object_set_double_member(coord, "z", m->coordinate.z);
-            json_object_set_object_member(root, "coordinate", coord);
-        }
-        json_object_set_int_member(root, "objClassId", m->objClassId);
-        json_object_set_int_member(root, "sensorId", m->sensorId);
-        json_object_set_int_member(root, "moduleId", m->moduleId);
-        json_object_set_int_member(root, "placeId", m->placeId);
-        json_object_set_int_member(root, "componentId", m->componentId);
-        json_object_set_int_member(root, "frameId", m->frameId);
-        json_object_set_double_member(root, "confidence", m->confidence);
-        json_object_set_int_member(root, "trackingId", (gint64)m->trackingId);
-        json_object_set_string_member(root, "ts", m->ts ? m->ts : "");
-        json_object_set_string_member(root, "objectId", oid);
-        json_object_set_string_member(root, "sensorStr", m->sensorStr ? m->sensorStr : "");
-        json_object_set_string_member(root, "otherAttrs", m->otherAttrs ? m->otherAttrs : "");
-        json_object_set_string_member(root, "videoPath", m->videoPath ? m->videoPath : "");
-        json_object_set_double_member(root, "visibility", m->visibility);
-    }
+    json_object_set_string_member(root, "objectId", oid);
+    json_object_set_int_member(root, "classId", m->objClassId);
+    json_object_set_int_member(root, "frameId", m->frameId);
+    json_set_bbox(root, m);
+    json_object_set_int_member(root, "objClassId", m->objClassId);
+    json_object_set_int_member(root, "sensorId", m->sensorId);
+    json_object_set_int_member(root, "trackingId", (gint64)m->trackingId);
+    json_object_set_double_member(root, "confidence", m->confidence);
 
     node = json_node_new(JSON_NODE_OBJECT);
     json_node_take_object(node, root);
@@ -123,15 +132,11 @@ static gchar *json_from_meta(const NvDsEventMsgMeta *m, int full)
 static void gs_esc(GString *gs, const gchar *s)
 {
     g_string_append_c(gs, '"');
-    for (; s && *s; s++) {
-        if (*s == '"' || *s == '\\')
-            g_string_append_c(gs, '\\');
-        g_string_append_c(gs, *s);
-    }
+    msgconv_json_escape(gs, s);
     g_string_append_c(gs, '"');
 }
 
-static gchar *json_from_meta(const NvDsEventMsgMeta *m, int full)
+static gchar *json_from_meta(const NvDsEventMsgMeta *m)
 {
     NvDsEventMsgMeta z;
     GString *gs = g_string_sized_new(256);
@@ -141,48 +146,17 @@ static gchar *json_from_meta(const NvDsEventMsgMeta *m, int full)
     oid = m->objectId ? m->objectId : "";
 
     g_string_append_c(gs, '{');
-    if (!full) {
-        g_string_append(gs, "\"objectId\":");
-        gs_esc(gs, oid);
-        g_string_append_printf(
-            gs,
-            ",\"classId\":%d,\"frameId\":%d,"
-            "\"bbox\":{\"left\":%.1f,\"top\":%.1f,\"width\":%.1f,\"height\":%.1f}",
-            m->objClassId, m->frameId, m->bbox.left, m->bbox.top, m->bbox.width, m->bbox.height);
-        g_string_append_printf(
-            gs,
-            ",\"objClassId\":%d,\"sensorId\":%d,\"trackingId\":%" G_GUINT64_FORMAT
-            ",\"confidence\":%.1f",
-            m->objClassId, m->sensorId, m->trackingId, m->confidence);
-    }
-    else {
-        g_string_append_printf(gs, "\"type\":%d,\"objType\":%d,", (int)m->type, (int)m->objType);
-        g_string_append_printf(
-            gs, "\"bbox\":{\"left\":%.1f,\"top\":%.1f,\"width\":%.1f,\"height\":%.1f},",
-            m->bbox.left, m->bbox.top, m->bbox.width, m->bbox.height);
-        g_string_append_printf(gs,
-                               "\"location\":{\"lat\":%.1f,\"lon\":%.1f,\"alt\":%.1f},"
-                               "\"coordinate\":{\"x\":%.1f,\"y\":%.1f,\"z\":%.1f},",
-                               m->location.lat, m->location.lon, m->location.alt, m->coordinate.x,
-                               m->coordinate.y, m->coordinate.z);
-        g_string_append_printf(gs,
-                               "\"objClassId\":%d,\"sensorId\":%d,\"moduleId\":%d,\"placeId\":%d,"
-                               "\"componentId\":%d,\"frameId\":%d,\"confidence\":%.1f,"
-                               "\"trackingId\":%" G_GUINT64_FORMAT ",",
-                               m->objClassId, m->sensorId, m->moduleId, m->placeId, m->componentId,
-                               m->frameId, m->confidence, m->trackingId);
-        g_string_append(gs, "\"ts\":");
-        gs_esc(gs, m->ts ? m->ts : "");
-        g_string_append(gs, ",\"objectId\":");
-        gs_esc(gs, oid);
-        g_string_append(gs, ",\"sensorStr\":");
-        gs_esc(gs, m->sensorStr ? m->sensorStr : "");
-        g_string_append(gs, ",\"otherAttrs\":");
-        gs_esc(gs, m->otherAttrs ? m->otherAttrs : "");
-        g_string_append(gs, ",\"videoPath\":");
-        gs_esc(gs, m->videoPath ? m->videoPath : "");
-        g_string_append_printf(gs, ",\"visibility\":%.1f", m->visibility);
-    }
+    g_string_append(gs, "\"objectId\":");
+    gs_esc(gs, oid);
+    g_string_append_printf(gs,
+                           ",\"classId\":%d,\"frameId\":%d,"
+                           "\"bbox\":{\"left\":%.1f,\"top\":%.1f,\"width\":%.1f,\"height\":%.1f}",
+                           m->objClassId, m->frameId, m->bbox.left, m->bbox.top, m->bbox.width,
+                           m->bbox.height);
+    g_string_append_printf(gs,
+                           ",\"objClassId\":%d,\"sensorId\":%d,\"trackingId\":%" G_GUINT64_FORMAT
+                           ",\"confidence\":%.1f",
+                           m->objClassId, m->sensorId, m->trackingId, m->confidence);
     g_string_append_c(gs, '}');
     return g_string_free(gs, FALSE);
 }
@@ -191,18 +165,30 @@ static gchar *json_from_meta(const NvDsEventMsgMeta *m, int full)
 static NvDsPayload *payload_from_meta(NvDsMsg2pCtx *ctx, const NvDsEventMsgMeta *m,
                                       guint componentId)
 {
-    NvDsPayload *p = g_new0(NvDsPayload, 1);
-    NvDsPayloadType type = ctx ? ctx->payloadType : NVDS_PAYLOAD_DEEPSTREAM_MINIMAL;
+    NvDsPayload *p;
 
-    if (type == NVDS_PAYLOAD_DEEPSTREAM_PROTOBUF) {
-        p->payload = nvds_event_msg_pb_pack(m, &p->payloadSize);
+    switch (ctx->payloadType) {
+        case NVDS_PAYLOAD_DEEPSTREAM: {
+            NvDsEventMsgMeta z;
+            p = payload_take_json(
+                msgconv_full_from_event((const MsgconvCfg *)ctx->privData, meta_or_zero(m, &z)));
+            break;
+        }
+        case NVDS_PAYLOAD_DEEPSTREAM_MINIMAL:
+            p = payload_take_json(json_from_meta(m));
+            break;
+        case NVDS_PAYLOAD_DEEPSTREAM_PROTOBUF:
+            p = g_new0(NvDsPayload, 1);
+            p->payload = nvds_event_msg_pb_pack(m, &p->payloadSize);
+            break;
+        case NVDS_PAYLOAD_CUSTOM:
+            p = payload_custom();
+            break;
+        default:
+            return NULL;
     }
-    else {
-        int full = (type != NVDS_PAYLOAD_DEEPSTREAM_MINIMAL);
-        p->payload = json_from_meta(m, full);
-        p->payloadSize = p->payload ? (guint)strlen((char *)p->payload) : 0;
-    }
-    p->componentId = componentId;
+    if (p)
+        p->componentId = componentId;
     return p;
 }
 
@@ -222,9 +208,17 @@ NvDsPayload **nvds_msg2p_generate_multiple(NvDsMsg2pCtx *ctx, NvDsEvent *events,
     if (!ctx || !events || size == 0)
         return NULL;
     NvDsPayload **arr = g_new0(NvDsPayload *, size);
-    for (guint i = 0; i < size; i++)
-        arr[i] = payload_from_meta(ctx, events[i].metadata, 0);
-    *payloadCount = size;
+    guint n = 0;
+    for (guint i = 0; i < size; i++) {
+        NvDsPayload *p = payload_from_meta(ctx, events[i].metadata, 0);
+        if (p)
+            arr[n++] = p;
+    }
+    if (n == 0) {
+        g_free(arr);
+        return NULL;
+    }
+    *payloadCount = n;
     return arr;
 }
 
@@ -243,6 +237,10 @@ NvDsPayload *nvds_msg2p_generate_new(NvDsMsg2pCtx *ctx, void *metadataInfo)
     NvDsEventMsgMeta m;
     if (!ctx || !info)
         return NULL;
+    if (ctx->payloadType == NVDS_PAYLOAD_DEEPSTREAM)
+        return payload_take_json(msgconv_full_from_dsmeta((const MsgconvCfg *)ctx->privData,
+                                                          (const NvDsFrameMeta *)info->frameMeta,
+                                                          (const NvDsObjectMeta *)info->objMeta));
     memset(&m, 0, sizeof m);
     NvDsObjectMeta *obj = (NvDsObjectMeta *)info->objMeta;
     if (obj) {
