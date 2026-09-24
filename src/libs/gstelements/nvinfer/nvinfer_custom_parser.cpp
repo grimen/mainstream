@@ -89,17 +89,26 @@ gboolean nvinfer_custom_parse_bbox(void *func, const NvInferHostLayer *host, int
         nd = host ? host[i].shape_len : 0;
         if (nd < 0)
             nd = 0;
-        if (nd > (int)NVDSINFER_MAX_DIMS)
-            nd = (int)NVDSINFER_MAX_DIMS;
-        info.inferDims.numDims = (unsigned)nd;
-        for (int d = 0; d < nd; d++) {
-            unsigned v = 1;
-            if (host && host[i].shape && host[i].shape[d] > 0)
-                v = (unsigned)host[i].shape[d];
-            info.inferDims.d[d] = v;
-            nelem *= v;
+        /* DS SplitFullDims: full shape [batch, ...] → per-sample inferDims.
+         * d[0] is the batch; a 1-D output becomes {1}. */
+        if (nd == 1) {
+            info.inferDims.numDims = 1;
+            info.inferDims.d[0] = 1;
         }
-        info.inferDims.numElements = nelem;
+        else if (nd > 1) {
+            int nsample = nd - 1;
+            if (nsample > (int)NVDSINFER_MAX_DIMS)
+                nsample = (int)NVDSINFER_MAX_DIMS;
+            info.inferDims.numDims = (unsigned)nsample;
+            for (int d = 0; d < nsample; d++) {
+                unsigned v = 1;
+                if (host[i].shape && host[i].shape[d + 1] > 0)
+                    v = (unsigned)host[i].shape[d + 1];
+                info.inferDims.d[d] = v;
+                nelem *= v;
+            }
+        }
+        info.inferDims.numElements = nd > 0 ? nelem : 0;
         info.bindingIndex = i;
         info.layerName = (host && host[i].name && host[i].name[0]) ? host[i].name : "output";
         info.buffer = host ? const_cast<void *>(host[i].data) : NULL;

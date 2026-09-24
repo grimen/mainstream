@@ -9,7 +9,9 @@
  *
  * Custom bbox: custom-lib-path + parse-bbox-func-name dlopen NvDsInferParseCustomFunc
  * (CPU parse of host output tensors; D2H of outputs is OK). When those keys are
- * set, built-in YOLO decode is not used. Missing lib/symbol → GST_ERROR, skip.
+ * set on a detector (network-type=0), built-in YOLO decode is not used.
+ * Missing lib/symbol → GST_ERROR, skip. Parser boxes are network-input pixels:
+ * pre-cluster filter, cluster, then map to frame pixels (DS attach path).
  *
  * IPlugin stand-in: same custom-lib-path, optional NvDsInferPluginFactoryRuntimeGet
  * (HIP vtable, not TensorRT) / NvDsInferHipPluginEnqueue / InitializeInputLayers.
@@ -614,37 +616,51 @@ typedef struct Det {
     int cls;
     float conf;
     float left, top, width, height;
+    float rot_rad; /* OBB angle, radians (NvDsInferObjectDetectionInfo) */
 } Det;
 
 static const float *host_out_floats(const ProviderTensor *t, size_t *nelem, void **hold);
 
-static void attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBatchMeta *batch, const Det *d)
+/* DS attach_metadata_detector: frame-space box, left/top clamped to 0,
+ * OBB angle radians → degrees, detector box kept in detector_bbox_info. */
+static void attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBatchMeta *batch, const Det *in)
 {
-    NvDsObjectMeta *obj = nvds_acquire_obj_meta_from_pool(batch);
+    Det d = *in;
+    NvDsObjectMeta *obj;
+    if (d.left < 0.f)
+        d.left = 0.f;
+    if (d.top < 0.f)
+        d.top = 0.f;
+    obj = nvds_acquire_obj_meta_from_pool(batch);
     obj->unique_component_id = (gint)e->cfg.unique_id;
-    obj->class_id = d->cls;
-    obj->confidence = d->conf;
-    obj->rect_params.left = d->left;
-    obj->rect_params.top = d->top;
-    obj->rect_params.width = d->width;
-    obj->rect_params.height = d->height;
+    obj->class_id = d.cls;
+    obj->confidence = d.conf;
+    obj->rect_params.left = d.left;
+    obj->rect_params.top = d.top;
+    obj->rect_params.width = d.width;
+    obj->rect_params.height = d.height;
+    obj->rect_params.rotation_angle = d.rot_rad * 57.2957795f;
+    obj->detector_bbox_info.org_bbox_coords.left = d.left;
+    obj->detector_bbox_info.org_bbox_coords.top = d.top;
+    obj->detector_bbox_info.org_bbox_coords.width = d.width;
+    obj->detector_bbox_info.org_bbox_coords.height = d.height;
     obj->rect_params.border_width = 2;
     obj->rect_params.border_color.red = 0;
     obj->rect_params.border_color.green = 1;
     obj->rect_params.border_color.blue = 0;
     obj->rect_params.border_color.alpha = 1;
-    if ((guint)d->cls < e->cfg.n_labels && e->cfg.labels[d->cls]) {
-        g_strlcpy(obj->obj_label, e->cfg.labels[d->cls], MAX_LABEL_SIZE);
-        obj->text_params.display_text = g_strdup(e->cfg.labels[d->cls]);
+    if ((guint)d.cls < e->cfg.n_labels && e->cfg.labels[d.cls]) {
+        g_strlcpy(obj->obj_label, e->cfg.labels[d.cls], MAX_LABEL_SIZE);
+        obj->text_params.display_text = g_strdup(e->cfg.labels[d.cls]);
     }
     else {
         gchar buf[32];
-        g_snprintf(buf, sizeof buf, "%d", d->cls);
+        g_snprintf(buf, sizeof buf, "%d", d.cls);
         g_strlcpy(obj->obj_label, buf, MAX_LABEL_SIZE);
         obj->text_params.display_text = g_strdup(buf);
     }
-    obj->text_params.x_offset = (guint)d->left;
-    obj->text_params.y_offset = (guint)(d->top > 12 ? d->top - 12 : 0);
+    obj->text_params.x_offset = (guint)d.left;
+    obj->text_params.y_offset = (guint)(d.top > 12 ? d.top - 12 : 0);
     obj->text_params.font_params.font_name = (char *)"Serif";
     obj->text_params.font_params.font_size = 10;
     obj->text_params.font_params.font_color.red = 1;
@@ -769,9 +785,55 @@ static void parse_yolo(NvInferEngine *e, const float *out, const int64_t *osh, i
     g_free(dets);
 }
 
-/* Custom parser output → cluster → attach. When custom-lib is set this
- * replaces built-in YOLO decode (never silent fallback). Missing symbol is
- * GST_ERROR + skip attach. */
+/* DS preClusteringThreshold, run on the raw parser output: drop objects
+ * with classId >= num-detected-classes or below pre-cluster-threshold. */
+static int preclustering_threshold(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo *objs, int n)
+{
+    int keep = 0;
+    for (int i = 0; i < n; i++) {
+        if (objs[i].classId >= cfg->num_classes)
+            continue;
+        if (objs[i].detectionConfidence < cfg->precluster)
+            continue;
+        if (keep != i)
+            objs[keep] = objs[i];
+        keep++;
+    }
+    return keep;
+}
+
+/* Inverse of the preprocess geometry (preproc_roi_frame): network-input
+ * pixels → frame pixels, DS (x - offset) / scale_ratio. Unknown frame size
+ * leaves boxes in network pixels. */
+static void net_to_frame(const NvInferEngine *e, int frame_w, int frame_h, float *sx, float *sy,
+                         float *ox, float *oy)
+{
+    float W = (float)e->cfg.infer_w;
+    float H = (float)e->cfg.infer_h;
+    *sx = 1.f;
+    *sy = 1.f;
+    *ox = 0.f;
+    *oy = 0.f;
+    if (frame_w <= 0 || frame_h <= 0 || W <= 0.f || H <= 0.f)
+        return;
+    if (e->cfg.maintain_aspect) {
+        float letter = fminf(W / (float)frame_w, H / (float)frame_h);
+        *sx = letter;
+        *sy = letter;
+        if (e->cfg.symmetric_padding) {
+            *ox = (W - (float)frame_w * letter) * 0.5f;
+            *oy = (H - (float)frame_h * letter) * 0.5f;
+        }
+    }
+    else {
+        *sx = W / (float)frame_w;
+        *sy = H / (float)frame_h;
+    }
+}
+
+/* Custom parser output → pre-cluster filter → cluster (network pixels) →
+ * frame pixels → attach. When custom-lib is set this replaces built-in YOLO
+ * decode (never silent fallback). Missing symbol is GST_ERROR + skip attach. */
 static void parse_custom(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out, int frame_w,
                          int frame_h, NvDsFrameMeta *frame, NvDsBatchMeta *batch)
 {
@@ -811,14 +873,18 @@ static void parse_custom(NvInferEngine *e, const ProviderTensor *outs, int32_t n
         GST_ERROR("nvinfer: custom bbox parse failed; skip bbox decode (no built-in fallback)");
     }
     else {
-        int keep = nvinfer_cluster_objects(&e->cfg, objs, nobj);
+        float sx, sy, ox, oy;
+        int keep = preclustering_threshold(&e->cfg, objs, nobj);
+        keep = nvinfer_cluster_objects(&e->cfg, objs, keep);
+        net_to_frame(e, frame_w, frame_h, &sx, &sy, &ox, &oy);
         for (i = 0; i < keep; i++) {
             Det d = {.cls = (int)objs[i].classId,
                      .conf = objs[i].detectionConfidence,
-                     .left = objs[i].left,
-                     .top = objs[i].top,
-                     .width = objs[i].width,
-                     .height = objs[i].height};
+                     .left = (objs[i].left - ox) / sx,
+                     .top = (objs[i].top - oy) / sy,
+                     .width = objs[i].width / sx,
+                     .height = objs[i].height / sy,
+                     .rot_rad = objs[i].rotation_angle};
             attach_det(e, frame, batch, &d);
         }
     }
@@ -1022,7 +1088,12 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
             e->cfg.labels[i] = g_strdup(cfg->labels[i]);
     }
 
-    e->custom_parse_wanted = cfg->custom_lib_path[0] && cfg->parse_bbox_func_name[0];
+    /* DS resolves parse-bbox-func-name only in the detector postprocessor. */
+    e->custom_parse_wanted =
+        cfg->network_type == 0 && cfg->custom_lib_path[0] && cfg->parse_bbox_func_name[0];
+    if (cfg->network_type != 0 && cfg->custom_lib_path[0] && cfg->parse_bbox_func_name[0])
+        GST_INFO("nvinfer: parse-bbox-func-name=%s ignored for network-type=%u (detector only)",
+                 cfg->parse_bbox_func_name, cfg->network_type);
     if (cfg->custom_lib_path[0]) {
         /* PluginFactory / HipPluginEnqueue / InitializeInputLayers are optional. */
         if (!nvinfer_plugin_open(cfg->custom_lib_path, &e->plugin))

@@ -11,7 +11,9 @@
 
 G_BEGIN_DECLS
 
-/* Host view of one output tensor for NvDsInferParseCustomFunc (CPU parse). */
+/* Host view of one output tensor for NvDsInferParseCustomFunc (CPU parse).
+ * shape is the full tensor shape, batch first; the parser gets the
+ * per-sample inferDims (batch dim dropped, DS SplitFullDims). */
 typedef struct NvInferHostLayer {
     const char *name;
     const void *data;

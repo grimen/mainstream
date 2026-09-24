@@ -55,6 +55,8 @@ static void write_ini(const char *path, const char *lib, const char *func, int c
             "network-type=0\n"
             "num-detected-classes=80\n"
             "gie-unique-id=1\n"
+            /* network == 160x120 test frame: parser boxes are network pixels (#326) */
+            "infer-dims=3;120;160\n"
             "cluster-mode=%d\n"
             "custom-lib-path=%s\n"
             "parse-bbox-func-name=%s\n"
