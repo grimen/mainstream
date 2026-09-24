@@ -305,7 +305,18 @@ NvVaStatus nv_va_surface_from_dmabuf(NvVaBackend *b, int fd, const NvVaSurfaceDe
     s->ref = 1;
     s->id = 0;
     s->desc = *desc;
-    s->desc.planes[0].dmabuf_fd = dup(fd);
+    if (desc->plane_count == 0 || desc->plane_count > 4) {
+        free(s);
+        return NV_VA_ERR_BAD_ARG;
+    }
+    int owned_fd = dup(fd);
+    if (owned_fd < 0) {
+        free(s);
+        return NV_VA_ERR_IO;
+    }
+    /* Every plane of this single-object import uses the same owned DMABUF. */
+    for (uint32_t i = 0; i < desc->plane_count; i++)
+        s->desc.planes[i].dmabuf_fd = owned_fd;
     s->desc.external = true;
     *out = s;
     return NV_VA_OK;

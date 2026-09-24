@@ -9,10 +9,15 @@
 #include "nvbufsurface_priv.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static NvBufBatch *g_live;
@@ -374,7 +379,12 @@ int NvBufSurfaceDestroy(NvBufSurface *surf)
         if (it->va)
             nv_va_surface_unref(it->va);
 #endif
-        free(it->sys);
+        if (it->imported_mmap) {
+            munmap(it->sys, it->sys_size);
+            close(it->imported_fd);
+        }
+        else
+            free(it->sys);
     }
 #ifdef MAINSTREAM_HAVE_VA
     if (b->va_backend)
@@ -670,29 +680,99 @@ int NvBufSurfaceUnMapNvmmBuffer(NvBufSurface *surf, int index)
 
 int NvBufSurfaceImport(NvBufSurface **out_nvbuf_surf, const NvBufSurfaceMapParams *in_params)
 {
-    if (!out_nvbuf_surf || !in_params || in_params->fd == 0)
+    NvBufSurfacePlaneParams expected;
+    NvBufBatch *b;
+    NvBufSurfaceParams *sp;
+    struct stat st;
+    uint64_t size = 0;
+    int fd;
+    void *mem;
+
+    if (!out_nvbuf_surf || !in_params)
         return -1;
-#ifdef MAINSTREAM_HAVE_VA
-    NvBufSurfaceCreateParams p;
-    memset(&p, 0, sizeof(p));
-    p.gpuId = in_params->gpuId;
-    p.width = in_params->planes[0].width;
-    p.height = in_params->planes[0].height;
-    p.colorFormat = in_params->colorFormat;
-    p.layout = NVBUF_LAYOUT_PITCH;
-    p.memType = NVBUF_MEM_CUDA_DEVICE;
-    NvBufSurface *s = NULL;
-    /* allocate a VA-backed batch then replace with imported fd — v1: wrap FromFd if live, else fail
-     */
-    if (NvBufSurfaceFromFd((int)in_params->fd, (void **)&s) == 0) {
-        *out_nvbuf_surf = s;
-        return 0;
+    *out_nvbuf_surf = NULL;
+    if (in_params->fd > INT_MAX || in_params->num_planes == 0 ||
+        in_params->num_planes > NVBUF_MAX_PLANES ||
+        in_params->layout != NVBUF_LAYOUT_PITCH ||
+        in_params->planes[0].width == 0 || in_params->planes[0].height == 0 ||
+        nvbuf_format_planes(in_params->colorFormat, in_params->planes[0].width,
+                            in_params->planes[0].height, 1, &expected) != 0 ||
+        expected.num_planes != in_params->num_planes)
+        return -1;
+    for (uint32_t i = 0; i < in_params->num_planes; i++) {
+        const NvBufSurfaceMapPlaneParams *p = &in_params->planes[i];
+        uint64_t row = (uint64_t)p->width * expected.bytesPerPix[i];
+        uint64_t needed = (uint64_t)p->pitch * p->height;
+        uint64_t plane_size = p->psize ? p->psize : needed;
+        uint64_t end = (uint64_t)p->offset + plane_size;
+        if (p->width != expected.width[i] || p->height != expected.height[i] ||
+            p->pitch < row || plane_size < needed || end > UINT32_MAX)
+            return -1;
+        if (end > size)
+            size = end;
     }
-    (void)p;
-    return -1;
-#else
-    return -1;
-#endif
+    if (in_params->totalSize && size > in_params->totalSize)
+        return -1;
+    if (in_params->totalSize)
+        size = in_params->totalSize;
+    if (size == 0 || fstat((int)in_params->fd, &st) != 0 || st.st_size < (off_t)size)
+        return -1;
+    fd = fcntl((int)in_params->fd, F_DUPFD_CLOEXEC, 0);
+    if (fd < 0)
+        return -1;
+    mem = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (mem == MAP_FAILED) {
+        close(fd);
+        return -1;
+    }
+    b = calloc(1, sizeof(*b));
+    if (!b) {
+        munmap(mem, (size_t)size);
+        close(fd);
+        return -1;
+    }
+    b->items = calloc(1, sizeof(NvBufItem));
+    b->pub.surfaceList = calloc(1, sizeof(NvBufSurfaceParams));
+    if (!b->items || !b->pub.surfaceList) {
+        free(b->items);
+        free(b->pub.surfaceList);
+        free(b);
+        munmap(mem, (size_t)size);
+        close(fd);
+        return -1;
+    }
+    b->nitem = 1;
+    b->items[0].sys = mem;
+    b->items[0].sys_size = (size_t)size;
+    b->items[0].imported_mmap = true;
+    b->items[0].imported_fd = fd;
+    b->pub.gpuId = in_params->gpuId;
+    b->pub.batchSize = 1;
+    b->pub.numFilled = 1;
+    b->pub.memType = NVBUF_MEM_SYSTEM;
+    b->pub.isImportedBuf = true;
+    sp = &b->pub.surfaceList[0];
+    sp->width = in_params->planes[0].width;
+    sp->height = in_params->planes[0].height;
+    sp->pitch = in_params->planes[0].pitch;
+    sp->colorFormat = in_params->colorFormat;
+    sp->layout = NVBUF_LAYOUT_PITCH;
+    sp->bufferDesc = (uint64_t)fd;
+    sp->dataSize = (uint32_t)size;
+    sp->dataPtr = mem;
+    sp->planeParams.num_planes = in_params->num_planes;
+    for (uint32_t i = 0; i < in_params->num_planes; i++) {
+        const NvBufSurfaceMapPlaneParams *p = &in_params->planes[i];
+        sp->planeParams.width[i] = p->width;
+        sp->planeParams.height[i] = p->height;
+        sp->planeParams.pitch[i] = p->pitch;
+        sp->planeParams.offset[i] = p->offset;
+        sp->planeParams.psize[i] = p->psize ? p->psize : p->pitch * p->height;
+        sp->planeParams.bytesPerPix[i] = expected.bytesPerPix[i];
+    }
+    live_add(b);
+    *out_nvbuf_surf = &b->pub;
+    return 0;
 }
 
 int NvBufSurfaceGetMapParams(const NvBufSurface *surf, int index, NvBufSurfaceMapParams *params)

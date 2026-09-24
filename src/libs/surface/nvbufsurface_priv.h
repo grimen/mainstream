@@ -13,6 +13,8 @@
 typedef struct NvBufItem {
     void *sys;
     size_t sys_size;
+    bool imported_mmap;
+    int imported_fd;
     int cpu_mapped;
     int dev_mapped;
 #ifdef MAINSTREAM_HAVE_VA
