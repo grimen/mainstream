@@ -15,6 +15,8 @@ NvDsMsgApiHandle msgapi_kafka_connect(char *connection_str, nvds_msgapi_connect_
                                       char *config_path);
 NvDsMsgApiErrorType msgapi_kafka_send(NvDsMsgApiHandle h, char *topic, const uint8_t *payload,
                                       size_t nbuf);
+NvDsMsgApiErrorType msgapi_kafka_send_async(NvDsMsgApiHandle h, char *topic, const uint8_t *payload,
+                                            size_t nbuf, nvds_msgapi_send_cb_t cb, void *user);
 NvDsMsgApiErrorType msgapi_kafka_subscribe(NvDsMsgApiHandle h, char **topics, int num_topics,
                                            nvds_msgapi_subscribe_request_cb_t cb, void *user);
 void msgapi_kafka_do_work(NvDsMsgApiHandle h);

@@ -6,6 +6,12 @@
 #include <string.h>
 #include <unistd.h>
 
+#ifdef MAINSTREAM_HAVE_RDKAFKA
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
+
 #include "nvds_msgapi.h"
 #include "nvmsgbroker.h"
 
@@ -47,12 +53,36 @@ static int g_kafka_got;
 
 static void on_kafka_msg(NvDsMsgApiErrorType flag, void *msg, int msg_len, char *topic, void *user)
 {
-    (void)flag;
     (void)msg;
     (void)msg_len;
     (void)topic;
     (void)user;
-    g_kafka_got++;
+    if (flag == NVDS_MSGAPI_OK)
+        g_kafka_got++;
+}
+
+/* connect checks the endpoint (DS nvds_kafka_proto), so config tests need a
+ * reachable one: a loopback listener that is not a Kafka broker. */
+static int g_kafka_lfd = -1;
+static char g_kafka_conn[64];
+
+static void kafka_listener_open(void)
+{
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t sl = sizeof sa;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&sa, sizeof sa) != 0 || listen(fd, 16) != 0 ||
+        getsockname(fd, (struct sockaddr *)&sa, &sl) != 0) {
+        if (fd >= 0)
+            close(fd);
+        snprintf(g_kafka_conn, sizeof g_kafka_conn, "kafka://127.0.0.1:1");
+        return;
+    }
+    g_kafka_lfd = fd;
+    snprintf(g_kafka_conn, sizeof g_kafka_conn, "kafka://127.0.0.1:%d", ntohs(sa.sin_port));
 }
 
 static char *write_tmp_cfg(const char *body)
@@ -77,7 +107,7 @@ static void expect_kafka_connect_fail(const char *body, const char *why)
     CHECK(path != NULL, "tmp cfg");
     if (!path)
         return;
-    NvDsMsgApiHandle kh = nvds_msgapi_connect((char *)"kafka://127.0.0.1:1", NULL, path);
+    NvDsMsgApiHandle kh = nvds_msgapi_connect(g_kafka_conn, NULL, path);
     CHECK(kh == NULL, why);
     if (kh)
         nvds_msgapi_disconnect(kh);
@@ -95,8 +125,7 @@ static void expect_kafka_connect_fail(const char *body, const char *why)
  */
 static void test_kafka_sasl(void)
 {
-    CHECK(nvds_msgapi_connect((char *)"kafka://127.0.0.1:1", NULL,
-                              (char *)"/no/such/nvmsg-kafka.cfg") == NULL,
+    CHECK(nvds_msgapi_connect(g_kafka_conn, NULL, (char *)"/no/such/nvmsg-kafka.cfg") == NULL,
           "missing config_path fails (cfg is not ignored)");
 
     expect_kafka_connect_fail("[message-broker]\n"
@@ -119,7 +148,7 @@ static void test_kafka_sasl(void)
                                    "consumer-proto-cfg = \"this.kafka.key.does.not.exist=1\"\n");
     CHECK(cons_bad != NULL, "consumer-proto-cfg tmp");
     if (cons_bad) {
-        NvDsMsgApiHandle kh = nvds_msgapi_connect((char *)"kafka://127.0.0.1:1", NULL, cons_bad);
+        NvDsMsgApiHandle kh = nvds_msgapi_connect(g_kafka_conn, NULL, cons_bad);
         CHECK(kh != NULL, "producer still constructs with consumer-only proto-cfg");
         if (kh) {
             char *t[] = {(char *)"events"};
@@ -139,7 +168,7 @@ static void test_kafka_sasl(void)
     CHECK(ok != NULL, "sasl cfg tmp");
     if (ok) {
         g_kafka_got = 0;
-        NvDsMsgApiHandle kh = nvds_msgapi_connect((char *)"kafka://127.0.0.1:1", NULL, ok);
+        NvDsMsgApiHandle kh = nvds_msgapi_connect(g_kafka_conn, NULL, ok);
         CHECK(kh != NULL, "SASL/TLS proto-cfg keys are accepted by rdkafka");
         if (kh) {
             char *t[] = {(char *)"events"};
@@ -183,8 +212,11 @@ int main(void)
 
 #ifdef MAINSTREAM_HAVE_RDKAFKA
     {
+        CHECK(nvds_msgapi_connect((char *)"kafka://127.0.0.1:1", NULL, NULL) == NULL,
+              "kafka connect to a down endpoint fails");
+        kafka_listener_open();
         g_kafka_got = 0;
-        NvDsMsgApiHandle kh = nvds_msgapi_connect((char *)"kafka://127.0.0.1:1", NULL, NULL);
+        NvDsMsgApiHandle kh = nvds_msgapi_connect(g_kafka_conn, NULL, NULL);
         CHECK(kh != NULL, "kafka adapter constructs a producer");
         if (kh) {
             char *t[] = {(char *)"events"};
@@ -195,6 +227,8 @@ int main(void)
             nvds_msgapi_disconnect(kh);
         }
         test_kafka_sasl();
+        if (g_kafka_lfd >= 0)
+            close(g_kafka_lfd);
         printf("kafka adapter: linked (rdkafka); SASL/TLS proto-cfg + consume\n");
     }
 #else

@@ -93,3 +93,16 @@ if(GIO_FOUND)
 endif()
 add_test(NAME nvmsgbroker_azure COMMAND test_nvmsgbroker_azure)
 set_tests_properties(nvmsgbroker_azure PROPERTIES TIMEOUT 120)
+
+# Kafka adapter contract (#383): config / proto-cfg / partition key / signature need no
+# broker; the transport part uses the in-process librdkafka mock cluster.
+add_executable(test_nvmsgbroker_kafka test_nvmsgbroker_kafka.c)
+target_include_directories(test_nvmsgbroker_kafka PRIVATE ${CMAKE_SOURCE_DIR}/libs/nvmsgbroker)
+target_link_libraries(test_nvmsgbroker_kafka PRIVATE nvds_msgbroker)
+target_compile_options(test_nvmsgbroker_kafka PRIVATE -Wall -Wextra -Werror)
+if(RDKAFKA_FOUND)
+    target_compile_definitions(test_nvmsgbroker_kafka PRIVATE MAINSTREAM_HAVE_RDKAFKA=1)
+    target_include_directories(test_nvmsgbroker_kafka PRIVATE ${RDKAFKA_INCLUDE_DIRS})
+endif()
+add_test(NAME nvmsgbroker_kafka COMMAND test_nvmsgbroker_kafka)
+set_tests_properties(nvmsgbroker_kafka PROPERTIES TIMEOUT 120)
