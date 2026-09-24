@@ -44,6 +44,9 @@ static const void *g_last_ptr[8];
 static int g_last_dev[8];
 static int64_t g_last_batch[8];
 static char g_last_name[8][64];
+static const float *g_expected_host_prefix;
+static size_t g_expected_host_count;
+static int g_host_prefix_matches;
 
 static int g_fail;
 #define CHECK(c, m)                                                                                \
@@ -127,6 +130,13 @@ static int t_run(void *prog, const ProviderTensor *in, int32_t n_in, ProviderTen
         *keep = NULL;
     g_run_calls++;
     g_last_n_in = n_in;
+    if (g_expected_host_prefix && in && n_in > 0 && in[0].ptr) {
+        const float *actual = in[0].ptr;
+        g_host_prefix_matches = 1;
+        for (size_t i = 0; i < g_expected_host_count; i++)
+            if (actual[i] != g_expected_host_prefix[i])
+                g_host_prefix_matches = 0;
+    }
     for (int i = 0; i < n_in && i < 8; i++) {
         g_last_ptr[i] = in[i].ptr;
         g_last_dev[i] = in[i].device;
@@ -405,6 +415,56 @@ static void test_pad_at_run(const char *model, const char *cache)
     CHECK(provider_destroy(ctx) == NV_PROV_OK, "pad-run destroy");
 }
 
+/* ProviderTensor has no dtype field; nvinfer supplies host float32 tensors
+ * even when the compiled model uses FP16 internally. Fixed-batch padding
+ * must copy the entire host payload. Non-contiguous strides are unsupported
+ * by the current MIGraphX argument builder and must fail before execution. */
+static void test_fp16_host_padding_and_strides(const char *model, const char *cache)
+{
+    ProviderConfig cfg = base_cfg(model, cache);
+    cfg.precision = NV_PROV_FP16;
+    cfg.batch_mode = 1;
+    cfg.batch_fixed = 2;
+    ProviderCtx *ctx = NULL;
+    CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx) == NV_PROV_OK, "FP16 host create");
+    int64_t shape[3] = {3, 2, 2};
+    ProviderProgram *p = NULL;
+    CHECK(provider_program_get(ctx, shape, 3, 1, &p) == NV_PROV_OK && p,
+          "FP16 host fixed-batch program");
+    int64_t dims[4] = {1, 3, 2, 2};
+    float pixels[12];
+    for (int i = 0; i < 12; i++)
+        pixels[i] = (float)(i + 1);
+    ProviderTensor in = {
+        .name = "A", .ptr = pixels, .shape = dims, .shape_len = 4, .device = 0};
+    g_expected_host_prefix = pixels;
+    g_expected_host_count = 12;
+    g_host_prefix_matches = 0;
+    ProviderTensor *out = NULL;
+    int32_t n_out = 0;
+    CHECK(provider_run(ctx, p, &in, 1, &out, &n_out) == NV_PROV_OK,
+          "FP16 host padded run");
+    CHECK(g_last_batch[0] == 2 && g_host_prefix_matches,
+          "all float32 input values survive FP16 fixed-batch padding");
+    g_expected_host_prefix = NULL;
+    g_expected_host_count = 0;
+
+    int before = g_run_calls;
+    int64_t noncontig[4] = {24, 8, 4, 1};
+    in.strides = noncontig;
+    CHECK(provider_run(ctx, p, &in, 1, &out, &n_out) == NV_PROV_ERR_BAD_ARG,
+          "non-contiguous host tensor rejected");
+    CHECK(g_run_calls == before, "non-contiguous input never reaches MIGraphX");
+    in.strides = NULL;
+    int64_t overflow_shape[2] = {INT64_MAX, INT64_MAX};
+    in.shape = overflow_shape;
+    in.shape_len = 2;
+    CHECK(provider_run(ctx, p, &in, 1, &out, &n_out) == NV_PROV_ERR_BAD_ARG,
+          "overflowing host tensor extent rejected before allocation");
+    CHECK(g_run_calls == before, "overflowing input never reaches MIGraphX");
+    CHECK(provider_destroy(ctx) == NV_PROV_OK, "FP16 host destroy");
+}
+
 static void test_errors(const char *model, const char *cache)
 {
     ProviderConfig cfg = base_cfg(model, cache);
@@ -515,6 +575,7 @@ int main(void)
     test_lifecycle_and_cache(model, model2, cache);
     test_run_host_device_two_input(model, cache);
     test_pad_at_run(model, cache);
+    test_fp16_host_padding_and_strides(model, cache);
     test_errors(model, cache_err);
 
     if (g_fail) {
