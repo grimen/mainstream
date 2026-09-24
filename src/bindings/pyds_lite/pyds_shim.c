@@ -8,6 +8,7 @@
 #include "gstnvdsinfer.h"
 
 #include <gst/gst.h>
+#include <stddef.h>
 #include <string.h>
 
 __attribute__((constructor)) static void pyds_shim_gst_init(void)
@@ -582,4 +583,230 @@ void *shim_test_gst_buffer_with_surface(unsigned w, unsigned h)
         return NULL;
     }
     return buf;
+}
+
+/* ---- #385: header field table ------------------------------------------
+ * Offsets and sizes come from the compiler over the frozen headers, so the
+ * Python side never hardcodes an offset. kind: i=int32 I=uint32 q=int64
+ * Q=uint64 f=float d=double p=pointer s=nested struct. size is the whole
+ * member (arrays: n * element). */
+
+typedef struct {
+    const char *st;
+    const char *field;
+    size_t offset;
+    size_t size;
+    char kind;
+} ShimField;
+
+#define SHIM_F(S, fld, k)                                                                          \
+    {                                                                                              \
+        #S, #fld, offsetof(S, fld), sizeof(((S *)0)->fld), k                                       \
+    }
+
+static const ShimField shim_fields[] = {
+    SHIM_F(NvDsBaseMeta, batch_meta, 'p'),
+    SHIM_F(NvDsBaseMeta, meta_type, 'i'),
+    SHIM_F(NvDsBaseMeta, uContext, 'p'),
+    SHIM_F(NvDsBaseMeta, copy_func, 'p'),
+    SHIM_F(NvDsBaseMeta, release_func, 'p'),
+
+    SHIM_F(NvDsBatchMeta, base_meta, 's'),
+    SHIM_F(NvDsBatchMeta, max_frames_in_batch, 'I'),
+    SHIM_F(NvDsBatchMeta, num_frames_in_batch, 'I'),
+    SHIM_F(NvDsBatchMeta, misc_batch_info, 'q'),
+
+    SHIM_F(NvDsFrameMeta, base_meta, 's'),
+    SHIM_F(NvDsFrameMeta, pad_index, 'I'),
+    SHIM_F(NvDsFrameMeta, batch_id, 'I'),
+    SHIM_F(NvDsFrameMeta, frame_num, 'i'),
+    SHIM_F(NvDsFrameMeta, buf_pts, 'Q'),
+    SHIM_F(NvDsFrameMeta, ntp_timestamp, 'Q'),
+    SHIM_F(NvDsFrameMeta, source_id, 'I'),
+    SHIM_F(NvDsFrameMeta, num_surfaces_per_frame, 'i'),
+    SHIM_F(NvDsFrameMeta, source_frame_width, 'I'),
+    SHIM_F(NvDsFrameMeta, source_frame_height, 'I'),
+    SHIM_F(NvDsFrameMeta, surface_type, 'I'),
+    SHIM_F(NvDsFrameMeta, surface_index, 'I'),
+    SHIM_F(NvDsFrameMeta, num_obj_meta, 'I'),
+    SHIM_F(NvDsFrameMeta, bInferDone, 'i'),
+    SHIM_F(NvDsFrameMeta, misc_frame_info, 'q'),
+    SHIM_F(NvDsFrameMeta, pipeline_width, 'I'),
+    SHIM_F(NvDsFrameMeta, pipeline_height, 'I'),
+
+    SHIM_F(NvDsObjectMeta, base_meta, 's'),
+    SHIM_F(NvDsObjectMeta, parent, 'p'),
+    SHIM_F(NvDsObjectMeta, unique_component_id, 'i'),
+    SHIM_F(NvDsObjectMeta, class_id, 'i'),
+    SHIM_F(NvDsObjectMeta, object_id, 'Q'),
+    SHIM_F(NvDsObjectMeta, detector_bbox_info, 's'),
+    SHIM_F(NvDsObjectMeta, tracker_bbox_info, 's'),
+    SHIM_F(NvDsObjectMeta, confidence, 'f'),
+    SHIM_F(NvDsObjectMeta, tracker_confidence, 'f'),
+    SHIM_F(NvDsObjectMeta, rect_params, 's'),
+    SHIM_F(NvDsObjectMeta, mask_params, 's'),
+    SHIM_F(NvDsObjectMeta, text_params, 's'),
+    SHIM_F(NvDsObjectMeta, misc_obj_info, 'q'),
+
+    SHIM_F(NvDsComp_BboxInfo, org_bbox_coords, 's'),
+
+    SHIM_F(NvBbox_Coords, left, 'f'),
+    SHIM_F(NvBbox_Coords, top, 'f'),
+    SHIM_F(NvBbox_Coords, width, 'f'),
+    SHIM_F(NvBbox_Coords, height, 'f'),
+
+    SHIM_F(NvOSD_ColorParams, red, 'd'),
+    SHIM_F(NvOSD_ColorParams, green, 'd'),
+    SHIM_F(NvOSD_ColorParams, blue, 'd'),
+    SHIM_F(NvOSD_ColorParams, alpha, 'd'),
+
+    SHIM_F(NvOSD_FontParams, font_name, 'p'),
+    SHIM_F(NvOSD_FontParams, font_size, 'I'),
+    SHIM_F(NvOSD_FontParams, font_color, 's'),
+
+    SHIM_F(NvOSD_TextParams, display_text, 'p'),
+    SHIM_F(NvOSD_TextParams, x_offset, 'I'),
+    SHIM_F(NvOSD_TextParams, y_offset, 'I'),
+    SHIM_F(NvOSD_TextParams, font_params, 's'),
+    SHIM_F(NvOSD_TextParams, set_bg_clr, 'i'),
+    SHIM_F(NvOSD_TextParams, text_bg_clr, 's'),
+
+    SHIM_F(NvOSD_RectParams, left, 'f'),
+    SHIM_F(NvOSD_RectParams, top, 'f'),
+    SHIM_F(NvOSD_RectParams, width, 'f'),
+    SHIM_F(NvOSD_RectParams, height, 'f'),
+    SHIM_F(NvOSD_RectParams, border_width, 'I'),
+    SHIM_F(NvOSD_RectParams, border_color, 's'),
+    SHIM_F(NvOSD_RectParams, has_bg_color, 'I'),
+    SHIM_F(NvOSD_RectParams, reserved, 'I'),
+    SHIM_F(NvOSD_RectParams, bg_color, 's'),
+    SHIM_F(NvOSD_RectParams, has_color_info, 'i'),
+    SHIM_F(NvOSD_RectParams, color_id, 'i'),
+    SHIM_F(NvOSD_RectParams, rotation_angle, 'f'),
+
+    SHIM_F(NvOSD_MaskParams, data, 'p'),
+    SHIM_F(NvOSD_MaskParams, size, 'I'),
+    SHIM_F(NvOSD_MaskParams, threshold, 'f'),
+    SHIM_F(NvOSD_MaskParams, width, 'I'),
+    SHIM_F(NvOSD_MaskParams, height, 'I'),
+
+    SHIM_F(NvOSD_LineParams, x1, 'I'),
+    SHIM_F(NvOSD_LineParams, y1, 'I'),
+    SHIM_F(NvOSD_LineParams, x2, 'I'),
+    SHIM_F(NvOSD_LineParams, y2, 'I'),
+    SHIM_F(NvOSD_LineParams, line_width, 'I'),
+    SHIM_F(NvOSD_LineParams, line_color, 's'),
+
+    SHIM_F(NvOSD_ArrowParams, x1, 'I'),
+    SHIM_F(NvOSD_ArrowParams, y1, 'I'),
+    SHIM_F(NvOSD_ArrowParams, x2, 'I'),
+    SHIM_F(NvOSD_ArrowParams, y2, 'I'),
+    SHIM_F(NvOSD_ArrowParams, arrow_width, 'I'),
+    SHIM_F(NvOSD_ArrowParams, arrow_head, 'i'),
+    SHIM_F(NvOSD_ArrowParams, arrow_color, 's'),
+    SHIM_F(NvOSD_ArrowParams, reserved, 'I'),
+
+    SHIM_F(NvOSD_CircleParams, xc, 'I'),
+    SHIM_F(NvOSD_CircleParams, yc, 'I'),
+    SHIM_F(NvOSD_CircleParams, radius, 'I'),
+    SHIM_F(NvOSD_CircleParams, circle_color, 's'),
+    SHIM_F(NvOSD_CircleParams, has_bg_color, 'I'),
+    SHIM_F(NvOSD_CircleParams, bg_color, 's'),
+    SHIM_F(NvOSD_CircleParams, circle_width, 'I'),
+    SHIM_F(NvOSD_CircleParams, reserved, 'I'),
+};
+
+#define SHIM_S(S)                                                                                  \
+    {                                                                                              \
+        #S, sizeof(S)                                                                              \
+    }
+static const struct {
+    const char *st;
+    size_t size;
+} shim_sizes[] = {
+    SHIM_S(NvDsBaseMeta),      SHIM_S(NvDsBatchMeta),      SHIM_S(NvDsFrameMeta),
+    SHIM_S(NvDsObjectMeta),    SHIM_S(NvDsComp_BboxInfo),  SHIM_S(NvBbox_Coords),
+    SHIM_S(NvOSD_ColorParams), SHIM_S(NvOSD_FontParams),   SHIM_S(NvOSD_TextParams),
+    SHIM_S(NvOSD_RectParams),  SHIM_S(NvOSD_MaskParams),   SHIM_S(NvOSD_LineParams),
+    SHIM_S(NvOSD_ArrowParams), SHIM_S(NvOSD_CircleParams),
+};
+
+static const ShimField *shim_field_find(const char *st, const char *field)
+{
+    if (!st || !field)
+        return NULL;
+    for (size_t i = 0; i < G_N_ELEMENTS(shim_fields); i++)
+        if (!strcmp(shim_fields[i].st, st) && !strcmp(shim_fields[i].field, field))
+            return &shim_fields[i];
+    return NULL;
+}
+long shim_field_offset(const char *st, const char *field)
+{
+    const ShimField *f = shim_field_find(st, field);
+    return f ? (long)f->offset : -1;
+}
+long shim_field_size(const char *st, const char *field)
+{
+    const ShimField *f = shim_field_find(st, field);
+    return f ? (long)f->size : -1;
+}
+int shim_field_kind(const char *st, const char *field)
+{
+    const ShimField *f = shim_field_find(st, field);
+    return f ? f->kind : 0;
+}
+long shim_struct_size(const char *st)
+{
+    if (!st)
+        return -1;
+    for (size_t i = 0; i < G_N_ELEMENTS(shim_sizes); i++)
+        if (!strcmp(shim_sizes[i].st, st))
+            return (long)shim_sizes[i].size;
+    return -1;
+}
+
+/* ---- #385: strings, buffers, module functions --------------------------- */
+
+/* NvOSD_TextParams.display_text is g_free'd by the meta engine on pool
+ * return (display and object metas), so it is g_strdup'd here. */
+const char *shim_text_params_get(NvOSD_TextParams *t)
+{
+    return t ? t->display_text : NULL;
+}
+void shim_text_params_set(NvOSD_TextParams *t, const char *s)
+{
+    if (!t)
+        return;
+    g_free(t->display_text);
+    t->display_text = s ? g_strdup(s) : NULL;
+}
+/* font_name is never freed by the meta engine (string literals in C
+ * plugins); interned strings live for the process and are safe to copy. */
+const char *shim_intern_string(const char *s)
+{
+    return s ? g_intern_string(s) : NULL;
+}
+
+void *shim_alloc_buffer(size_t size)
+{
+    return g_malloc0(size ? size : 1);
+}
+void shim_free_buffer(void *p)
+{
+    g_free(p);
+}
+
+void shim_remove_obj(NvDsFrameMeta *f, NvDsObjectMeta *o)
+{
+    if (f && o && f->base_meta.batch_meta)
+        nvds_remove_obj_meta_from_frame(f, o);
+}
+int shim_get_user_meta_type(const char *descriptor)
+{
+    return descriptor ? (int)nvds_get_user_meta_type((gchar *)descriptor) : (int)NVDS_INVALID_META;
+}
+
+void *shim_test_gst_buffer_copy(void *buf)
+{
+    return (buf && GST_IS_BUFFER(buf)) ? gst_buffer_copy(GST_BUFFER(buf)) : NULL;
 }

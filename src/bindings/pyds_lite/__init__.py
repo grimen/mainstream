@@ -3,7 +3,9 @@ Porting rule: `import pyds` → `import pyds_lite as pyds` for the census surfac
 """
 
 import ctypes
+import enum
 import pathlib
+import traceback
 
 UNTRACKED_OBJECT_ID = 0xFFFFFFFFFFFFFFFF
 MAX_LABEL_SIZE = 128  # includes/nvdsmeta.h
@@ -13,16 +15,55 @@ NVBUF_MEM_CUDA_PINNED = 1
 NVBUF_MEM_CUDA_DEVICE = 2
 NVBUF_MEM_CUDA_UNIFIED = 3
 NVBUF_MEM_SYSTEM = 6  # includes/nvbufsurface.h
-NVDS_INVALID_META = -1
-NVDS_BATCH_META = 1
-NVDS_FRAME_META = 2
-NVDS_OBJ_META = 3
-NVDS_DISPLAY_META = 4
-NVDS_CLASSIFIER_META = 5
-NVDS_LABEL_INFO_META = 6
-NVDS_USER_META = 7
-NVDSINFER_TENSOR_OUTPUT_META = 12
-NVDSINFER_SEGMENTATION_META = 13
+MAX_USER_FIELDS = 4  # includes/nvdsmeta.h
+
+
+class NvDsMetaType(enum.IntEnum):
+    """includes/nvdsmeta.h NvDsMetaType, same order and values.
+    Exported at module level too (pyds.NVDS_USER_META and
+    pyds.NvDsMetaType.NVDS_USER_META are both used by the samples)."""
+
+    NVDS_INVALID_META = -1
+    NVDS_BATCH_META = 1
+    NVDS_FRAME_META = 2
+    NVDS_OBJ_META = 3
+    NVDS_DISPLAY_META = 4
+    NVDS_CLASSIFIER_META = 5
+    NVDS_LABEL_INFO_META = 6
+    NVDS_USER_META = 7
+    NVDS_PAYLOAD_META = 8
+    NVDS_EVENT_MSG_META = 9
+    NVDS_OPTICAL_FLOW_META = 10
+    NVDS_LATENCY_MEASUREMENT_META = 11
+    NVDSINFER_TENSOR_OUTPUT_META = 12
+    NVDSINFER_SEGMENTATION_META = 13
+    NVDS_CROP_IMAGE_META = 14
+    NVDS_TRACKER_PAST_FRAME_META = 15
+    NVDS_TRACKER_BATCH_REID_META = 16
+    NVDS_TRACKER_OBJ_REID_META = 17
+    NVDS_TRACKER_TERMINATED_LIST_META = 18
+    NVDS_TRACKER_SHADOW_LIST_META = 19
+    NVDS_OBJ_VISIBILITY = 20
+    NVDS_OBJ_IMAGE_FOOT_LOCATION = 21
+    NVDS_OBJ_WORLD_FOOT_LOCATION = 22
+    NVDS_OBJ_IMAGE_CONVEX_HULL = 23
+    NVDS_OBJ_3D_META = 24
+    NVDS_AUDIO_BATCH_META = 25
+    NVDS_AUDIO_FRAME_META = 26
+    NVDS_PREPROCESS_FRAME_META = 27
+    NVDS_PREPROCESS_BATCH_META = 28
+    NVDS_CUSTOM_MSG_BLOB = 29
+    NVDS_ROI_META = 30
+    NVDS_CUSTOM_MSG_SPARSE4D = 31
+    NVDS_FRAME_META_NVDSANALYTICS = 32
+    NVDS_OBJ_META_NVDSANALYTICS = 33
+    NVDS_RESERVED_META = 4095
+    NVDS_GST_CUSTOM_META = 4096
+    NVDS_START_USER_META = 4096 + 4096 + 1
+    NVDS_FORCE32_META = 0x7FFFFFFF
+
+
+globals().update(NvDsMetaType.__members__)
 
 _lib = None
 
@@ -141,6 +182,18 @@ def _load():
         ("shim_nvbuf_memtype", ctypes.c_uint, [void_p]),
         ("shim_gst_buffer_to_nvbuf", void_p, [void_p]),
         ("shim_test_gst_buffer_with_surface", void_p, [ctypes.c_uint, ctypes.c_uint]),
+        ("shim_field_offset", ctypes.c_long, [ctypes.c_char_p, ctypes.c_char_p]),
+        ("shim_field_size", ctypes.c_long, [ctypes.c_char_p, ctypes.c_char_p]),
+        ("shim_field_kind", ctypes.c_int, [ctypes.c_char_p, ctypes.c_char_p]),
+        ("shim_struct_size", ctypes.c_long, [ctypes.c_char_p]),
+        ("shim_text_params_get", ctypes.c_char_p, [void_p]),
+        ("shim_text_params_set", None, [void_p, ctypes.c_char_p]),
+        ("shim_intern_string", void_p, [ctypes.c_char_p]),
+        ("shim_alloc_buffer", void_p, [ctypes.c_size_t]),
+        ("shim_free_buffer", None, [void_p]),
+        ("shim_remove_obj", None, [void_p, void_p]),
+        ("shim_get_user_meta_type", ctypes.c_int, [ctypes.c_char_p]),
+        ("shim_test_gst_buffer_copy", void_p, [void_p]),
     )
     for name, res, args in binds:
         fn = getattr(_lib, name)
@@ -169,7 +222,123 @@ def _alive(p):
     return bool(p) and bool(getattr(p, "value", p))
 
 
-class NvOSD_ColorParams(ctypes.Structure):
+def _addr(p):
+    """Integer address of a c_void_p / int, 0 for NULL."""
+    if p is None:
+        return 0
+    return int(getattr(p, "value", p) or 0)
+
+
+def _cstr(s):
+    if s is None:
+        return None
+    if isinstance(s, bytes):
+        return s
+    return str(s).encode()
+
+
+_KIND = {
+    "i": ctypes.c_int32,
+    "I": ctypes.c_uint32,
+    "q": ctypes.c_int64,
+    "Q": ctypes.c_uint64,
+    "f": ctypes.c_float,
+    "d": ctypes.c_double,
+    "p": ctypes.c_void_p,
+}
+
+
+def _is_struct(cls):
+    return isinstance(cls, type) and issubclass(cls, ctypes.Structure)
+
+
+class _Field:
+    """A header field of a meta view, at the offset the compiler gives the shim
+    (shim_field_offset/size/kind over includes/nvdsmeta.h). Python keeps no
+    offsets. `wrap` turns a nested struct address, or a non-NULL pointer
+    value, into its view; arrays (e.g. misc_obj_info) come back as ctypes
+    arrays over C memory, so [i] reads/writes and bounds-checks in place."""
+
+    def __init__(self, struct, wrap=None):
+        self._struct = struct
+        self._wrap = wrap
+        self._info = None
+        self.name = None
+
+    def __set_name__(self, owner, name):
+        self.name = name
+
+    def _resolve(self):
+        if self._info is None:
+            lib = _load()
+            st, fld = self._struct.encode(), self.name.encode()
+            off = lib.shim_field_offset(st, fld)
+            if off < 0:
+                raise AttributeError(f"{self._struct}.{self.name} not in shim field table")
+            kind = chr(lib.shim_field_kind(st, fld))
+            size = lib.shim_field_size(st, fld)
+            ctype = _KIND.get(kind)
+            if ctype is not None and size != ctypes.sizeof(ctype):
+                if size % ctypes.sizeof(ctype):
+                    raise TypeError(f"{self._struct}.{self.name}: size {size} vs {kind}")
+                ctype = ctype * (size // ctypes.sizeof(ctype))
+                kind = "a"
+            if kind == "s" and _is_struct(self._wrap) and ctypes.sizeof(self._wrap) != size:
+                raise TypeError(f"{self._struct}.{self.name}: struct size drift")
+            self._info = (off, kind, ctype)
+        return self._info
+
+    def __get__(self, obj, owner=None):
+        if obj is None:
+            return self
+        off, kind, ctype = self._resolve()
+        base = _addr(obj._p)
+        if not base:
+            return None if kind in ("s", "a") or self._wrap else 0
+        addr = base + off
+        if kind == "s":
+            if _is_struct(self._wrap):
+                return self._wrap.from_address(addr)
+            return self._wrap(addr)
+        if kind == "a":
+            return ctype.from_address(addr)
+        val = ctype.from_address(addr).value
+        if kind == "p":
+            if self._wrap is not None:
+                return self._wrap(val) if val else None
+            return val or 0
+        return val
+
+    def __set__(self, obj, value):
+        off, kind, ctype = self._resolve()
+        if kind in ("s", "a"):
+            raise AttributeError(f"{self.name} is not assignable; set its fields")
+        base = _addr(obj._p)
+        if not base:
+            return
+        if kind == "p":
+            value = get_ptr(value) or None
+        elif kind in ("f", "d"):
+            value = float(value)
+        else:
+            value = int(value)
+        ctype.from_address(base + off).value = value
+
+
+class _OSDStruct(ctypes.Structure):
+    """Base for NvOSD mirrors: no Python-side attributes, so a typo raises
+    AttributeError (pybind11 behaviour) instead of silently doing nothing."""
+
+    __slots__ = ()
+
+    @classmethod
+    def cast(cls, data):
+        p = get_ptr(data)
+        return cls.from_address(p) if p else None
+
+
+class NvOSD_ColorParams(_OSDStruct):
+    __slots__ = ()
     _fields_ = [
         ("red", ctypes.c_double),
         ("green", ctypes.c_double),
@@ -177,8 +346,33 @@ class NvOSD_ColorParams(ctypes.Structure):
         ("alpha", ctypes.c_double),
     ]
 
+    def set(self, red, green, blue, alpha):
+        """pyds: color.set(r, g, b, a) — deepstream_test_1 border/font colors."""
+        self.red, self.green, self.blue, self.alpha = (
+            float(red),
+            float(green),
+            float(blue),
+            float(alpha),
+        )
 
-class NvOSD_RectParams(ctypes.Structure):
+
+class NvBbox_Coords(_OSDStruct):
+    __slots__ = ()
+    _fields_ = [
+        ("left", ctypes.c_float),
+        ("top", ctypes.c_float),
+        ("width", ctypes.c_float),
+        ("height", ctypes.c_float),
+    ]
+
+
+class NvDsComp_BboxInfo(_OSDStruct):
+    __slots__ = ()
+    _fields_ = [("org_bbox_coords", NvBbox_Coords)]
+
+
+class NvOSD_RectParams(_OSDStruct):
+    __slots__ = ()
     _fields_ = [
         ("left", ctypes.c_float),
         ("top", ctypes.c_float),
@@ -195,17 +389,29 @@ class NvOSD_RectParams(ctypes.Structure):
     ]
 
 
-class NvOSD_FontParams(ctypes.Structure):
+class NvOSD_FontParams(_OSDStruct):
+    __slots__ = ()
     _fields_ = [
-        ("font_name", ctypes.c_char_p),
+        ("_font_name", ctypes.c_void_p),
         ("font_size", ctypes.c_uint),
         ("font_color", NvOSD_ColorParams),
     ]
 
+    @property
+    def font_name(self):
+        return get_string(self._font_name) if self._font_name else ""
 
-class NvOSD_TextParams(ctypes.Structure):
+    @font_name.setter
+    def font_name(self, name):
+        # The meta engine never frees font_name (C plugins store literals),
+        # so store a process-lifetime interned copy, never Python memory.
+        self._font_name = _load().shim_intern_string(_cstr(name)) if name else None
+
+
+class NvOSD_TextParams(_OSDStruct):
+    __slots__ = ()
     _fields_ = [
-        ("display_text", ctypes.c_char_p),
+        ("_display_text", ctypes.c_void_p),
         ("x_offset", ctypes.c_uint),
         ("y_offset", ctypes.c_uint),
         ("font_params", NvOSD_FontParams),
@@ -213,8 +419,30 @@ class NvOSD_TextParams(ctypes.Structure):
         ("text_bg_clr", NvOSD_ColorParams),
     ]
 
+    @property
+    def display_text(self):
+        raw = _load().shim_text_params_get(ctypes.addressof(self))
+        return raw.decode() if raw else ""
 
-class NvOSD_LineParams(ctypes.Structure):
+    @display_text.setter
+    def display_text(self, s):
+        # g_strdup'd: the meta engine g_frees display_text on pool return.
+        _load().shim_text_params_set(ctypes.addressof(self), _cstr(s) if s is not None else None)
+
+
+class NvOSD_MaskParams(_OSDStruct):
+    __slots__ = ()
+    _fields_ = [
+        ("data", ctypes.c_void_p),
+        ("size", ctypes.c_uint),
+        ("threshold", ctypes.c_float),
+        ("width", ctypes.c_uint),
+        ("height", ctypes.c_uint),
+    ]
+
+
+class NvOSD_LineParams(_OSDStruct):
+    __slots__ = ()
     _fields_ = [
         ("x1", ctypes.c_uint),
         ("y1", ctypes.c_uint),
@@ -225,8 +453,44 @@ class NvOSD_LineParams(ctypes.Structure):
     ]
 
 
+class NvOSD_ArrowParams(_OSDStruct):
+    __slots__ = ()
+    _fields_ = [
+        ("x1", ctypes.c_uint),
+        ("y1", ctypes.c_uint),
+        ("x2", ctypes.c_uint),
+        ("y2", ctypes.c_uint),
+        ("arrow_width", ctypes.c_uint),
+        ("arrow_head", ctypes.c_int),  # NvOSD_Arrow_Head_Direction
+        ("arrow_color", NvOSD_ColorParams),
+        ("reserved", ctypes.c_uint),
+    ]
+
+
+class NvOSD_CircleParams(_OSDStruct):
+    __slots__ = ()
+    _fields_ = [
+        ("xc", ctypes.c_uint),
+        ("yc", ctypes.c_uint),
+        ("radius", ctypes.c_uint),
+        ("circle_color", NvOSD_ColorParams),
+        ("has_bg_color", ctypes.c_uint),
+        ("bg_color", NvOSD_ColorParams),
+        ("circle_width", ctypes.c_uint),
+        ("reserved", ctypes.c_uint),
+    ]
+
+
+# NvOSD_Arrow_Head_Direction (includes/nvll_osd_struct.h)
+START_HEAD = 0
+END_HEAD = 1
+BOTH_HEAD = 2
+
+
 class GList:
     """pyds-style list node: .data is the raw pointer for NvDs*.cast()."""
+
+    __slots__ = ("_n",)
 
     def __init__(self, node):
         self._n = node
@@ -249,10 +513,12 @@ class GList:
 
 
 class _SlotArray:
-    def __init__(self, owner, at_fn, wrap, nmax=MAX_ELEMENTS_IN_DISPLAY_META):
+    __slots__ = ("_owner", "_at", "_cls", "_nmax")
+
+    def __init__(self, owner, at_fn, cls, nmax=MAX_ELEMENTS_IN_DISPLAY_META):
         self._owner = owner
         self._at = at_fn
-        self._wrap = wrap
+        self._cls = cls
         self._nmax = nmax
 
     def __getitem__(self, i):
@@ -262,74 +528,61 @@ class _SlotArray:
         addr = self._at(self._owner._p, i)
         if not addr:
             raise IndexError(i)
-        return self._wrap(self._owner, i, addr)
+        return self._cls.from_address(int(addr))
+
+    def __len__(self):
+        return self._nmax
 
 
-class _TextParamsView:
-    def __init__(self, display, idx, addr):
-        self._d = display
-        self._i = idx
-        self._raw = NvOSD_TextParams.from_address(int(addr))
+class _MetaView:
+    """Zero-copy view over one C meta struct. Only header fields can be set."""
 
-    @property
-    def display_text(self):
-        raw = _load().shim_display_text(self._d._p, self._i)
-        return raw.decode() if raw else ""
+    __slots__ = ("_p",)
 
-    @display_text.setter
-    def display_text(self, s):
-        _load().shim_display_set_text(self._d._p, self._i, (s or "").encode())
-
-    @property
-    def x_offset(self):
-        return self._raw.x_offset
-
-    @x_offset.setter
-    def x_offset(self, v):
-        self._raw.x_offset = int(v)
-
-    @property
-    def y_offset(self):
-        return self._raw.y_offset
-
-    @y_offset.setter
-    def y_offset(self, v):
-        self._raw.y_offset = int(v)
-
-    @property
-    def font_params(self):
-        return self._raw.font_params
-
-
-class NvDsBaseMeta:
     def __init__(self, ptr):
         self._p = _vp(ptr)
 
     @classmethod
     def cast(cls, data):
-        return cls(data)
+        return cls(get_ptr(data) if hasattr(data, "_p") else data)
+
+
+class NvDsBaseMeta(_MetaView):
+    __slots__ = ()
 
     @property
     def meta_type(self):
-        return _load().shim_base_meta_type(self._p) if _alive(self._p) else NVDS_INVALID_META
+        return (
+            _load().shim_base_meta_type(self._p)
+            if _alive(self._p)
+            else NvDsMetaType.NVDS_INVALID_META
+        )
 
     @meta_type.setter
     def meta_type(self, v):
         if _alive(self._p):
             _load().shim_base_set_meta_type(self._p, int(v))
 
+    batch_meta = _Field("NvDsBaseMeta", wrap=lambda p: NvDsBatchMeta.cast(p))
+    uContext = _Field("NvDsBaseMeta")
+    copy_func = _Field("NvDsBaseMeta")
+    release_func = _Field("NvDsBaseMeta")
 
-class NvDsObjectMeta:
-    def __init__(self, ptr):
-        self._p = _vp(ptr)
 
-    @classmethod
-    def cast(cls, data):
-        return cls(data)
+class NvDsObjectMeta(_MetaView):
+    __slots__ = ()
 
-    @property
-    def object_id(self):
-        return _load().shim_obj_object_id(self._p) if _alive(self._p) else 0
+    base_meta = _Field("NvDsObjectMeta", wrap=NvDsBaseMeta)
+    parent = _Field("NvDsObjectMeta", wrap=lambda p: NvDsObjectMeta(p))
+    unique_component_id = _Field("NvDsObjectMeta")
+    object_id = _Field("NvDsObjectMeta")
+    confidence = _Field("NvDsObjectMeta")
+    tracker_confidence = _Field("NvDsObjectMeta")
+    detector_bbox_info = _Field("NvDsObjectMeta", wrap=NvDsComp_BboxInfo)
+    tracker_bbox_info = _Field("NvDsObjectMeta", wrap=NvDsComp_BboxInfo)
+    mask_params = _Field("NvDsObjectMeta", wrap=NvOSD_MaskParams)
+    text_params = _Field("NvDsObjectMeta", wrap=NvOSD_TextParams)
+    misc_obj_info = _Field("NvDsObjectMeta")
 
     @property
     def class_id(self):
@@ -339,10 +592,6 @@ class NvDsObjectMeta:
     def class_id(self, v):
         if _alive(self._p):
             _load().shim_obj_set_class_id(self._p, int(v))
-
-    @property
-    def confidence(self):
-        return _load().shim_obj_confidence(self._p) if _alive(self._p) else 0.0
 
     @property
     def obj_label(self):
@@ -391,13 +640,8 @@ class NvDsObjectMeta:
         return self
 
 
-class NvDsClassifierMeta:
-    def __init__(self, ptr):
-        self._p = _vp(ptr)
-
-    @classmethod
-    def cast(cls, data):
-        return cls(data)
+class NvDsClassifierMeta(_MetaView):
+    __slots__ = ()
 
     @property
     def unique_component_id(self):
@@ -426,13 +670,8 @@ class NvDsClassifierMeta:
         return raw.decode() if raw else ""
 
 
-class NvDsLabelInfo:
-    def __init__(self, ptr):
-        self._p = _vp(ptr)
-
-    @classmethod
-    def cast(cls, data):
-        return cls(data)
+class NvDsLabelInfo(_MetaView):
+    __slots__ = ()
 
     @property
     def result_label(self):
@@ -478,13 +717,8 @@ class NvDsLabelInfo:
         return _load().shim_label_num_classes(self._p) if _alive(self._p) else 0
 
 
-class NvDsDisplayMeta:
-    def __init__(self, ptr):
-        self._p = _vp(ptr)
-
-    @classmethod
-    def cast(cls, data):
-        return cls(data)
+class NvDsDisplayMeta(_MetaView):
+    __slots__ = ()
 
     def _count(self, get):
         return get(self._p) if _alive(self._p) else 0
@@ -492,6 +726,10 @@ class NvDsDisplayMeta:
     def _set_count(self, setf, v):
         if _alive(self._p):
             setf(self._p, int(v))
+
+    @property
+    def base_meta(self):
+        return NvDsBaseMeta(self._p)  # base_meta is the first member
 
     @property
     def num_rects(self):
@@ -535,32 +773,27 @@ class NvDsDisplayMeta:
 
     @property
     def rect_params(self):
-        return _SlotArray(
-            self,
-            _load().shim_display_rect_at,
-            lambda _o, _i, addr: NvOSD_RectParams.from_address(int(addr)),
-        )
+        return _SlotArray(self, _load().shim_display_rect_at, NvOSD_RectParams)
 
     @property
     def text_params(self):
-        return _SlotArray(self, _load().shim_display_text_at, _TextParamsView)
+        return _SlotArray(self, _load().shim_display_text_at, NvOSD_TextParams)
 
     @property
     def line_params(self):
-        return _SlotArray(
-            self,
-            _load().shim_display_line_at,
-            lambda _o, _i, addr: NvOSD_LineParams.from_address(int(addr)),
-        )
+        return _SlotArray(self, _load().shim_display_line_at, NvOSD_LineParams)
+
+    @property
+    def arrow_params(self):
+        return _SlotArray(self, _load().shim_display_arrow_at, NvOSD_ArrowParams)
+
+    @property
+    def circle_params(self):
+        return _SlotArray(self, _load().shim_display_circle_at, NvOSD_CircleParams)
 
 
-class NvDsUserMeta:
-    def __init__(self, ptr):
-        self._p = _vp(ptr)
-
-    @classmethod
-    def cast(cls, data):
-        return cls(data)
+class NvDsUserMeta(_MetaView):
+    __slots__ = ()
 
     @property
     def user_meta_data(self):
@@ -571,7 +804,8 @@ class NvDsUserMeta:
     @user_meta_data.setter
     def user_meta_data(self, v):
         if _alive(self._p):
-            _load().shim_user_set_data(self._p, _vp(v) if v else ctypes.c_void_p(None))
+            p = get_ptr(v) if v else 0
+            _load().shim_user_set_data(self._p, _vp(p) if p else ctypes.c_void_p(None))
 
     @property
     def base_meta(self):
@@ -580,17 +814,26 @@ class NvDsUserMeta:
         return NvDsBaseMeta(_load().shim_user_base(self._p))
 
 
-class NvDsFrameMeta:
-    def __init__(self, ptr):
-        self._p = _vp(ptr)
+class NvDsFrameMeta(_MetaView):
+    __slots__ = ()
 
-    @classmethod
-    def cast(cls, data):
-        return cls(data)
-
-    @property
-    def num_obj_meta(self):
-        return _load().shim_frame_num_objs(self._p) if _alive(self._p) else 0
+    base_meta = _Field("NvDsFrameMeta", wrap=NvDsBaseMeta)
+    pad_index = _Field("NvDsFrameMeta")
+    batch_id = _Field("NvDsFrameMeta")
+    frame_num = _Field("NvDsFrameMeta")
+    buf_pts = _Field("NvDsFrameMeta")
+    ntp_timestamp = _Field("NvDsFrameMeta")
+    source_id = _Field("NvDsFrameMeta")
+    num_surfaces_per_frame = _Field("NvDsFrameMeta")
+    source_frame_width = _Field("NvDsFrameMeta")
+    source_frame_height = _Field("NvDsFrameMeta")
+    surface_type = _Field("NvDsFrameMeta")
+    surface_index = _Field("NvDsFrameMeta")
+    num_obj_meta = _Field("NvDsFrameMeta")
+    bInferDone = _Field("NvDsFrameMeta")
+    misc_frame_info = _Field("NvDsFrameMeta")
+    pipeline_width = _Field("NvDsFrameMeta")
+    pipeline_height = _Field("NvDsFrameMeta")
 
     @property
     def obj_meta_list(self):
@@ -610,26 +853,6 @@ class NvDsFrameMeta:
             return GList(None)
         return GList(_load().shim_frame_user_list(self._p))
 
-    @property
-    def batch_id(self):
-        return _load().shim_frame_batch_id(self._p) if _alive(self._p) else 0
-
-    @property
-    def frame_num(self):
-        return _load().shim_frame_num(self._p) if _alive(self._p) else 0
-
-    @property
-    def source_id(self):
-        return _load().shim_frame_source_id(self._p) if _alive(self._p) else 0
-
-    @property
-    def pad_index(self):
-        return _load().shim_frame_pad_index(self._p) if _alive(self._p) else 0
-
-    @property
-    def buf_pts(self):
-        return _load().shim_frame_buf_pts(self._p) if _alive(self._p) else 0
-
     def add_user_meta(self, meta):
         nvds_add_user_meta_to_frame(self, meta)
 
@@ -640,7 +863,9 @@ class NvDsFrameMeta:
         return self.frame_user_meta_list
 
 
-class NvDsBatchMeta:
+class NvDsBatchMeta(_MetaView):
+    __slots__ = ()
+
     def __init__(self, max_frames=1, ptr=None):
         if ptr is not None:
             self._p = _vp(ptr)
@@ -649,7 +874,12 @@ class NvDsBatchMeta:
 
     @classmethod
     def cast(cls, data):
-        return cls(ptr=data)
+        return cls(ptr=get_ptr(data) if hasattr(data, "_p") else data)
+
+    base_meta = _Field("NvDsBatchMeta", wrap=NvDsBaseMeta)
+    max_frames_in_batch = _Field("NvDsBatchMeta")
+    num_frames_in_batch = _Field("NvDsBatchMeta")
+    misc_batch_info = _Field("NvDsBatchMeta")
 
     def acquire_frame_meta(self):
         return NvDsFrameMeta(_load().shim_acquire_frame(self._p))
@@ -788,6 +1018,122 @@ def nvds_add_user_meta_to_batch(batch_meta, user_meta):
     _load().shim_add_user_batch(_ptr(batch_meta), _ptr(user_meta))
 
 
+def nvds_acquire_frame_meta_from_pool(batch_meta):
+    p = _load().shim_acquire_frame(_ptr(batch_meta))
+    return NvDsFrameMeta.cast(p) if p else None
+
+
+def nvds_add_frame_meta_to_batch(batch_meta, frame_meta):
+    _load().shim_add_frame(_ptr(batch_meta), _ptr(frame_meta))
+
+
+def nvds_acquire_obj_meta_from_pool(batch_meta):
+    p = _load().shim_acquire_obj(_ptr(batch_meta))
+    return NvDsObjectMeta.cast(p) if p else None
+
+
+def nvds_add_obj_meta_to_frame(frame_meta, obj_meta, obj_parent=None):
+    _load().shim_add_obj(_ptr(frame_meta), _ptr(obj_meta), _ptr(obj_parent))
+
+
+def nvds_remove_obj_meta_from_frame(frame_meta, obj_meta):
+    _load().shim_remove_obj(_ptr(frame_meta), _ptr(obj_meta))
+
+
+def nvds_get_user_meta_type(meta_descriptor):
+    """Registry type for a "COMPANY.COMPONENT.META" descriptor (>= NVDS_START_USER_META)."""
+    return _load().shim_get_user_meta_type(_cstr(meta_descriptor))
+
+
+# ---- user meta copy/release callbacks (pyds user_copyfunc/user_releasefunc) --
+# The meta engine calls both with the NvDsUserMeta * and base_meta.uContext
+# (nvdsmeta.h NvDsMetaCopyFunc/NvDsMetaReleaseFunc). Each Python function gets
+# one C thunk. Thunks are never freed (metas copied in C keep pointing at
+# them); unset_callback_funcs() disconnects them from Python instead.
+
+_COPY_FUNC_T = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+_RELEASE_FUNC_T = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+_cb_generation = 0
+_cb_thunks = {}  # (kind, func) -> (func, thunk) for the current generation
+_cb_retired = []  # thunks from earlier generations: kept alive, disconnected
+
+
+def _cb_thunk(kind, func):
+    try:
+        key = (kind, func)  # equal bound methods share one thunk
+        hit = _cb_thunks.get(key)
+    except TypeError:  # unhashable callable
+        key = (kind, id(func))
+        hit = _cb_thunks.get(key)
+    if hit is not None:
+        return hit[1]
+    gen = _cb_generation
+
+    if kind == "copy":
+
+        def tramp(data, user_data):
+            if gen != _cb_generation:
+                return None
+            try:
+                return get_ptr(func(data, user_data)) or None
+            except Exception:  # noqa: BLE001 - must not unwind into C
+                traceback.print_exc()
+                return None
+
+        thunk = _COPY_FUNC_T(tramp)
+    else:
+
+        def tramp(data, user_data):
+            if gen != _cb_generation:
+                return
+            try:
+                func(data, user_data)
+            except Exception:  # noqa: BLE001 - must not unwind into C
+                traceback.print_exc()
+
+        thunk = _RELEASE_FUNC_T(tramp)
+    _cb_thunks[key] = (func, thunk)
+    return thunk
+
+
+def _fn_addr(thunk):
+    return ctypes.cast(thunk, ctypes.c_void_p).value
+
+
+def user_copyfunc(user_meta, func):
+    """pyds: set func(data, user_data) -> payload as the user meta copy_func."""
+    base = NvDsUserMeta.cast(user_meta).base_meta
+    base.copy_func = _fn_addr(_cb_thunk("copy", func)) if func else 0
+
+
+def user_releasefunc(user_meta, func):
+    """pyds: set func(data, user_data) as the user meta release_func."""
+    base = NvDsUserMeta.cast(user_meta).base_meta
+    base.release_func = _fn_addr(_cb_thunk("release", func)) if func else 0
+
+
+def unset_callback_funcs():
+    """pyds: call before exit, after the pipeline is set to NULL. Metas that
+    still hold our thunks then no-op (copy returns NULL) instead of running
+    the Python functions. The thunks stay allocated for the process."""
+    global _cb_generation
+    _cb_generation += 1
+    _cb_retired.extend(t for _f, t in _cb_thunks.values())
+    _cb_thunks.clear()
+
+
+def alloc_buffer(size):
+    """pyds: zeroed C buffer (g_malloc0) of `size` bytes; returns its address."""
+    return _load().shim_alloc_buffer(int(size)) or 0
+
+
+def free_buffer(buffer):
+    """pyds: free a buffer from alloc_buffer (g_free); NULL is a no-op."""
+    p = get_ptr(buffer)
+    if p:
+        _load().shim_free_buffer(_vp(p))
+
+
 def glist_get_nvds_frame_meta(item):
     data = item.data if isinstance(item, GList) else item
     return NvDsFrameMeta.cast(data)
@@ -821,6 +1167,8 @@ def get_ptr(data):
         return int(getattr(data._p, "value", 0) or 0)
     if isinstance(data, ctypes.c_void_p):
         return int(data.value or 0)
+    if isinstance(data, ctypes.Structure):
+        return ctypes.addressof(data)
     return int(data)
 
 
@@ -835,6 +1183,21 @@ def _test_gst_buffer_with_batch(n=1):
 
 def _test_gst_buffer_unref(buf):
     _load().shim_gst_buffer_unref(_vp(buf))
+
+
+def _test_gst_buffer_copy(buf):
+    """gst_buffer_copy(): runs the NvDsMeta copy path (deep batch copy)."""
+    return _load().shim_test_gst_buffer_copy(_vp(buf))
+
+
+def _c_sizeof(struct_name):
+    """sizeof() of a header struct as compiled into the shim (-1 if unknown)."""
+    return _load().shim_struct_size(_cstr(struct_name))
+
+
+def _c_offsetof(struct_name, field):
+    """offsetof() of a header field as compiled into the shim (-1 if unknown)."""
+    return _load().shim_field_offset(_cstr(struct_name), _cstr(field))
 
 
 def _test_gst_buffer_with_surface(width, height):

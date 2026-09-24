@@ -18,4 +18,8 @@ if(Python3_EXECUTABLE)
              ${_pyds_repo}/tests/bindings/test_pyds_lite.py)
     set_tests_properties(pyds_lite PROPERTIES
                          ENVIRONMENT "PYTHONPATH=${_pyds_repo}/src/bindings")
+    add_test(NAME pyds_lite_samples COMMAND ${Python3_EXECUTABLE}
+             ${_pyds_repo}/tests/bindings/test_pyds_lite_samples.py)
+    set_tests_properties(pyds_lite_samples PROPERTIES
+                         ENVIRONMENT "PYTHONPATH=${_pyds_repo}/src/bindings")
 endif()
