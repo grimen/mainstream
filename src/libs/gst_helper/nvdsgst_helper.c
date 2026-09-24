@@ -7,6 +7,8 @@
  *
  * Latency shared-memory family is NOT here: it lives in
  * src/utils/nvds_rest_server/nvds_rest_metrics.* (see HIDDEN-API.md).
+ * The per-buffer latency meta API (nvds_latency_meta.h) is in
+ * nvds_latency_meta.c.
  */
 #include "gstnvdsbufferpool.h"
 #include "gstnvdsmeta.h"

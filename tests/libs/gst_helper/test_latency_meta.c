@@ -1,0 +1,378 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/*
+ * Latency family contract (#316): includes/nvds_latency_meta.h +
+ * includes/nvds_latency_meta_internal.h, plus the Apache call sites that pin
+ * the parts the headers leave open:
+ *  - gstnvstreammux_pads.cpp add_component_latency_metadata: the NvDsUserMeta
+ *    returned by nvds_set_input_system_timestamp is dereferenced whenever
+ *    `nvds_enable_latency_measurement || nvds_latency_measurement_silent`;
+ *    copy/release are installed as NvDsMetaCopyFunc/ReleaseFunc on user meta;
+ *    the decoder reference meta is a GstReferenceTimestampMeta whose reference
+ *    caps carry component_name (string), frame_num (int), in_timestamp and
+ *    out_timestamp (double).
+ *  - deepstream_app.c latency_measurement_buf_prob: NvDsFrameLatencyInfo array
+ *    sized for the batch; return value = number of filled entries.
+ * NvDsFrameLatencyInfo.latency is milliseconds (header), so system timestamps
+ * are milliseconds too.
+ *
+ * Usage: test_latency_meta off|on|silent|component
+ * The mode picks the environment before the first API call, so the checks
+ * hold whether the library reads the variables once or on every call.
+ * With every switch off, the headers do not say whether stamps are attached,
+ * so "off" checks only the getters, timestamps and the copy/release pair.
+ */
+#include "gstnvdsmeta.h"
+#include "nvds_latency_meta.h"
+#include "nvds_latency_meta_internal.h"
+#include "nvdsmeta.h"
+
+#include <gst/gst.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static int fails = 0;
+#define CHECK(c, m)                                                                                \
+    do {                                                                                           \
+        if (!(c)) {                                                                                \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, (m));                          \
+            fails++;                                                                               \
+        }                                                                                          \
+    } while (0)
+
+#define ENV_ENABLE "NVDS_ENABLE_LATENCY_MEASUREMENT"
+#define ENV_SILENT "NVDS_LATENCY_MEASUREMENT_SILENT"
+#define ENV_COMP "NVDS_ENABLE_COMPONENT_LATENCY_MEASUREMENT"
+
+/* Generous upper slack for loaded CI runners (ms). */
+#define SLACK_MS 2000.0
+
+static GstBuffer *new_batch_buffer(guint max_frames, NvDsBatchMeta **out)
+{
+    GstBuffer *buf = gst_buffer_new();
+    NvDsBatchMeta *b = nvds_create_batch_meta(max_frames);
+    NvDsMeta *m = gst_buffer_add_nvds_meta(buf, b, NULL, nvds_batch_meta_copy_func,
+                                           nvds_batch_meta_release_func);
+    m->meta_type = NVDS_BATCH_GST_META;
+    b->base_meta.batch_meta = b;
+    if (out)
+        *out = b;
+    return buf;
+}
+
+static NvDsFrameMeta *add_frame(NvDsBatchMeta *b, guint source_id, gint frame_num, guint pad)
+{
+    NvDsFrameMeta *f = nvds_acquire_frame_meta_from_pool(b);
+    f->source_id = source_id;
+    f->pad_index = pad;
+    f->frame_num = frame_num;
+    f->batch_id = b->num_frames_in_batch;
+    nvds_add_frame_meta_to_batch(b, f);
+    return f;
+}
+
+static gboolean in_batch_user_list(NvDsBatchMeta *b, NvDsUserMeta *um)
+{
+    for (NvDsUserMetaList *l = b->batch_user_meta_list; l; l = l->next)
+        if (l->data == um)
+            return TRUE;
+    return FALSE;
+}
+
+static void check_env_getters(const char *mode)
+{
+    gboolean en = nvds_get_enable_latency_measurement();
+    gboolean si = nvds_get_latency_measurement_silent();
+    gboolean co = nvds_get_enable_per_component_latency_measurement();
+    CHECK(en == nvds_enable_latency_measurement, "macro == getter (enable)");
+    CHECK(si == nvds_latency_measurement_silent, "macro == getter (silent)");
+    CHECK(co == nvds_enable_component_latency_measurement, "macro == getter (component)");
+    if (!strcmp(mode, "off")) {
+        CHECK(!en, "enable FALSE when " ENV_ENABLE " not exported");
+        CHECK(!si, "silent FALSE when " ENV_SILENT " not exported");
+        CHECK(!co, "component FALSE when " ENV_COMP " not exported");
+    }
+    else if (!strcmp(mode, "on")) {
+        CHECK(en, "enable TRUE when " ENV_ENABLE " exported");
+        CHECK(!si, "silent FALSE when " ENV_SILENT " not exported");
+    }
+    else if (!strcmp(mode, "silent")) {
+        CHECK(si, "silent TRUE when " ENV_SILENT " exported");
+        CHECK(!en, "enable FALSE when " ENV_ENABLE " not exported");
+    }
+    else if (!strcmp(mode, "component")) {
+        CHECK(co, "component TRUE when " ENV_COMP " exported");
+        CHECK(!si, "silent FALSE when " ENV_SILENT " not exported");
+    }
+}
+
+static void test_system_timestamp(void)
+{
+    gdouble t1 = nvds_get_current_system_timestamp();
+    g_usleep(50 * 1000);
+    gdouble t2 = nvds_get_current_system_timestamp();
+    CHECK(t1 > 0.0, "system timestamp positive");
+    CHECK(t2 - t1 >= 45.0, "system timestamp in ms: 50 ms sleep >= 45 units");
+    CHECK(t2 - t1 <= 50.0 + SLACK_MS, "system timestamp in ms: 50 ms sleep not seconds/us scale");
+}
+
+static void test_metadata_ptr_copy_release(void)
+{
+    NvDsMetaCompLatency *p = (NvDsMetaCompLatency *)nvds_set_latency_metadata_ptr();
+    CHECK(p != NULL, "nvds_set_latency_metadata_ptr allocates");
+    if (!p)
+        return;
+    NvDsMetaCompLatency zero;
+    memset(&zero, 0, sizeof zero);
+    CHECK(memcmp(p, &zero, sizeof zero) == 0, "fresh latency payload zeroed");
+
+    g_strlcpy(p->component_name, "comp-x", MAX_COMPONENT_LEN);
+    p->in_system_timestamp = 11.5;
+    p->out_system_timestamp = 12.5;
+    p->source_id = 3;
+    p->frame_num = 9;
+    p->pad_index = 2;
+    p->num_sub_comps = 1;
+    g_strlcpy(p->sub_comp_latencies[0].sub_comp_name, "sub", MAX_COMPONENT_LEN);
+
+    /* NvDsMetaCopyFunc on user meta receives the NvDsUserMeta (demux
+     * copy_user_meta: copy_func(src_user_meta, NULL)). */
+    NvDsUserMeta um;
+    memset(&um, 0, sizeof um);
+    um.base_meta.meta_type = NVDS_LATENCY_MEASUREMENT_META;
+    um.user_meta_data = p;
+    NvDsMetaCompLatency *c = (NvDsMetaCompLatency *)nvds_copy_latency_meta(&um, NULL);
+    CHECK(c != NULL && c != p, "copy returns a new payload");
+    if (c)
+        CHECK(memcmp(c, p, sizeof *p) == 0, "copy is field-for-field equal");
+
+    NvDsUserMeta um2 = um;
+    um2.user_meta_data = c;
+    nvds_release_latency_meta(&um2, NULL); /* frees the copy (ASan/valgrind) */
+    nvds_release_latency_meta(&um, NULL);  /* frees the original */
+}
+
+static void test_input_output_timestamp(void)
+{
+    NvDsBatchMeta *b = NULL;
+    GstBuffer *buf = new_batch_buffer(2, &b);
+
+    gdouble before = nvds_get_current_system_timestamp();
+    gchar name[] = "dsexample0";
+    NvDsUserMeta *um = nvds_set_input_system_timestamp(buf, name);
+    gdouble after = nvds_get_current_system_timestamp();
+    CHECK(um != NULL, "set_input returns NvDsUserMeta when measurement enabled");
+    if (um) {
+        CHECK(um->base_meta.meta_type == NVDS_LATENCY_MEASUREMENT_META, "meta type");
+        CHECK(um->base_meta.copy_func != NULL && um->base_meta.release_func != NULL,
+              "copy/release installed so batch copies carry latency");
+        CHECK(in_batch_user_list(b, um), "attached to batch_user_meta_list");
+        NvDsMetaCompLatency *l = (NvDsMetaCompLatency *)um->user_meta_data;
+        CHECK(l != NULL, "user_meta_data is NvDsMetaCompLatency");
+        if (l) {
+            CHECK(!strcmp(l->component_name, "dsexample0"), "component_name");
+            CHECK(l->in_system_timestamp >= before && l->in_system_timestamp <= after,
+                  "in_system_timestamp = now");
+            CHECK(l->out_system_timestamp == 0.0, "out not set yet");
+
+            g_usleep(5 * 1000);
+            gdouble b2 = nvds_get_current_system_timestamp();
+            CHECK(nvds_set_output_system_timestamp(buf, name), "set_output TRUE");
+            gdouble a2 = nvds_get_current_system_timestamp();
+            CHECK(l->out_system_timestamp >= b2 && l->out_system_timestamp <= a2,
+                  "out_system_timestamp = now");
+            CHECK(l->out_system_timestamp >= l->in_system_timestamp, "out >= in");
+        }
+    }
+
+    gchar other[] = "not-an-attached-component";
+    CHECK(!nvds_set_output_system_timestamp(buf, other), "set_output FALSE for unknown component");
+
+    /* Names longer than MAX_COMPONENT_LEN are truncated and terminated. */
+    gchar longname[MAX_COMPONENT_LEN * 2];
+    memset(longname, 'a', sizeof longname - 1);
+    longname[sizeof longname - 1] = '\0';
+    NvDsUserMeta *uml = nvds_set_input_system_timestamp(buf, longname);
+    CHECK(uml != NULL, "set_input with long name");
+    if (uml) {
+        NvDsMetaCompLatency *l = (NvDsMetaCompLatency *)uml->user_meta_data;
+        CHECK(strlen(l->component_name) == MAX_COMPONENT_LEN - 1, "long name truncated + NUL");
+        CHECK(!strncmp(l->component_name, longname, MAX_COMPONENT_LEN - 1), "long name prefix");
+    }
+
+    /* Buffers without NvDsBatchMeta: nothing to attach to. */
+    GstBuffer *plain = gst_buffer_new();
+    CHECK(nvds_set_input_system_timestamp(plain, name) == NULL, "set_input NULL w/o batch meta");
+    CHECK(!nvds_set_output_system_timestamp(plain, name), "set_output FALSE w/o batch meta");
+    NvDsFrameLatencyInfo li[2];
+    CHECK(nvds_measure_buffer_latency(plain, li) == 0, "measure 0 w/o batch meta");
+    gst_buffer_unref(plain);
+
+    gst_buffer_unref(buf);
+}
+
+/* Per-frame latency meta the way nvstreammux attaches it. */
+static NvDsMetaCompLatency *add_frame_latency(GstBuffer *buf, const char *comp, guint source_id,
+                                              guint frame_num, guint pad, gdouble in, gdouble out)
+{
+    gchar name[MAX_COMPONENT_LEN];
+    g_strlcpy(name, comp, sizeof name);
+    NvDsUserMeta *um = nvds_set_input_system_timestamp(buf, name);
+    if (!um)
+        return NULL;
+    NvDsMetaCompLatency *l = (NvDsMetaCompLatency *)um->user_meta_data;
+    l->in_system_timestamp = in;
+    l->out_system_timestamp = out;
+    l->source_id = source_id;
+    l->frame_num = frame_num;
+    l->pad_index = pad;
+    return l;
+}
+
+static const NvDsFrameLatencyInfo *find_src(const NvDsFrameLatencyInfo *li, guint n, guint src)
+{
+    for (guint i = 0; i < n; i++)
+        if (li[i].source_id == src)
+            return &li[i];
+    return NULL;
+}
+
+static void test_measure_buffer_latency(void)
+{
+    NvDsBatchMeta *b = NULL;
+    GstBuffer *buf = new_batch_buffer(4, &b);
+    add_frame(b, 0, 5, 0);
+    add_frame(b, 1, 7, 1);
+
+    gdouble t0 = nvds_get_current_system_timestamp();
+    /* source 0: decoder stamp (first component) + muxer stamp */
+    CHECK(add_frame_latency(buf, "nvv4l2decoder0", 0, 5, 0, t0 - 50.0, t0 - 40.0) != NULL,
+          "decoder latency meta");
+    CHECK(add_frame_latency(buf, "nvstreammux-mux", 0, 5, 0, t0 - 20.0, t0 - 10.0) != NULL,
+          "mux latency meta src0");
+    /* source 1: muxer stamp only */
+    CHECK(add_frame_latency(buf, "nvstreammux-mux", 1, 7, 1, t0 - 30.0, t0 - 10.0) != NULL,
+          "mux latency meta src1");
+    /* stamp for a frame that is not in this batch (e.g. demuxed away) */
+    CHECK(add_frame_latency(buf, "nvstreammux-mux", 2, 9, 2, t0 - 500.0, t0 - 400.0) != NULL,
+          "latency meta for absent frame");
+    /* batch-level component stamp (plugin transform) */
+    gchar pgie[] = "primary_gie";
+    CHECK(nvds_set_input_system_timestamp(buf, pgie) != NULL, "component stamp");
+    CHECK(nvds_set_output_system_timestamp(buf, pgie), "component out stamp");
+
+    NvDsFrameLatencyInfo li[4];
+    memset(li, 0xab, sizeof li);
+    gdouble before = nvds_get_current_system_timestamp();
+    guint n = nvds_measure_buffer_latency(buf, li);
+    gdouble after = nvds_get_current_system_timestamp();
+    CHECK(n == 2, "one entry per frame present in the batch");
+
+    const NvDsFrameLatencyInfo *s0 = find_src(li, n, 0);
+    const NvDsFrameLatencyInfo *s1 = find_src(li, n, 1);
+    CHECK(s0 != NULL && s1 != NULL, "entries for both sources");
+    CHECK(find_src(li, n, 2) == NULL, "no entry for frame absent from batch");
+    if (s0) {
+        CHECK(s0->frame_num == 5, "src0 frame_num");
+        CHECK(fabs(s0->comp_in_timestamp - (t0 - 50.0)) < 1e-6,
+              "src0 comp_in_timestamp = decoder input");
+        CHECK(s0->latency >= before - (t0 - 50.0) && s0->latency <= after - (t0 - 50.0),
+              "src0 latency = now - decoder input (ms)");
+    }
+    if (s1) {
+        CHECK(s1->frame_num == 7, "src1 frame_num");
+        CHECK(fabs(s1->comp_in_timestamp - (t0 - 30.0)) < 1e-6,
+              "src1 comp_in_timestamp = first component input");
+        CHECK(s1->latency >= before - (t0 - 30.0) && s1->latency <= after - (t0 - 30.0),
+              "src1 latency = now - first input (ms)");
+    }
+
+    /* A batch without any latency metadata reports nothing. */
+    NvDsBatchMeta *b2 = NULL;
+    GstBuffer *buf2 = new_batch_buffer(2, &b2);
+    add_frame(b2, 0, 1, 0);
+    CHECK(nvds_measure_buffer_latency(buf2, li) == 0, "no latency meta -> 0 entries");
+    gst_buffer_unref(buf2);
+
+    /* The latency user meta survives a GstBuffer copy (NvDsBatchMeta deep copy
+     * runs copy_func) and the copy is independent. */
+    GstBuffer *cp = gst_buffer_copy(buf);
+    NvDsBatchMeta *cb = gst_buffer_get_nvds_batch_meta(cp);
+    CHECK(cb != NULL && cb != b, "copied buffer has its own batch meta");
+    if (cb) {
+        guint nlat = 0;
+        for (NvDsUserMetaList *l = cb->batch_user_meta_list; l; l = l->next) {
+            NvDsUserMeta *um = (NvDsUserMeta *)l->data;
+            if (um->base_meta.meta_type == NVDS_LATENCY_MEASUREMENT_META)
+                nlat++;
+        }
+        CHECK(nlat == 5, "all latency metas copied");
+        CHECK(nvds_measure_buffer_latency(cp, li) == 2, "measure on copy");
+    }
+    gst_buffer_unref(cp);
+    gst_buffer_unref(buf);
+}
+
+static void test_reference_timestamp_meta(void)
+{
+    GstBuffer *buf = gst_buffer_new();
+    gchar dec[] = "nvv4l2decoder";
+    gdouble before = nvds_get_current_system_timestamp();
+    nvds_add_reference_timestamp_meta(buf, dec, 42);
+    gdouble after = nvds_get_current_system_timestamp();
+
+    GstReferenceTimestampMeta *m = gst_buffer_get_reference_timestamp_meta(buf, NULL);
+    CHECK(m != NULL, "GstReferenceTimestampMeta attached");
+    if (m && m->reference) {
+        const GstStructure *s = gst_caps_get_structure(m->reference, 0);
+        const gchar *cn = gst_structure_get_string(s, "component_name");
+        gint fn = -1;
+        gdouble in = -1, out = -1;
+        CHECK(cn && !strcmp(cn, "nvv4l2decoder"), "component_name field");
+        CHECK(gst_structure_get_int(s, "frame_num", &fn) && fn == 42, "frame_num field (int)");
+        CHECK(gst_structure_get_double(s, "in_timestamp", &in), "in_timestamp field (double)");
+        CHECK(gst_structure_get_double(s, "out_timestamp", &out), "out_timestamp field (double)");
+        CHECK(in >= before && in <= after, "in_timestamp is a system timestamp");
+        CHECK(out >= in && out <= after, "out_timestamp >= in_timestamp");
+    }
+    else {
+        CHECK(0, "reference caps present");
+    }
+    gst_buffer_unref(buf);
+}
+
+int main(int argc, char **argv)
+{
+    const char *mode = argc > 1 ? argv[1] : "on";
+    g_unsetenv(ENV_ENABLE);
+    g_unsetenv(ENV_SILENT);
+    g_unsetenv(ENV_COMP);
+    if (!strcmp(mode, "on"))
+        g_setenv(ENV_ENABLE, "1", TRUE);
+    else if (!strcmp(mode, "silent"))
+        g_setenv(ENV_SILENT, "1", TRUE);
+    else if (!strcmp(mode, "component"))
+        g_setenv(ENV_COMP, "1", TRUE);
+    else if (strcmp(mode, "off") != 0) {
+        fprintf(stderr, "usage: %s off|on|silent|component\n", argv[0]);
+        return 2;
+    }
+    gst_init(&argc, &argv);
+
+    check_env_getters(mode);
+    test_system_timestamp();
+    test_metadata_ptr_copy_release();
+    if (strcmp(mode, "off") != 0) {
+        test_reference_timestamp_meta();
+        test_input_output_timestamp();
+        test_measure_buffer_latency();
+    }
+
+    if (fails) {
+        fprintf(stderr, "\n%d FAILURES (mode %s)\n", fails, mode);
+        return 1;
+    }
+    printf("latency meta conformance tests passed (mode %s)\n", mode);
+    return 0;
+}
