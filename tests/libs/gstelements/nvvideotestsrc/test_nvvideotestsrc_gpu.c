@@ -185,12 +185,16 @@ static void test_nvmm_snow(void)
         NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_READ) == 0) {
         NvBufSurfaceParams *sp = &s->surfaceList[0];
         guint8 *yp = (guint8 *)sp->mappedAddr.addr[0];
+        guint8 *uv = (guint8 *)sp->mappedAddr.addr[1];
         CHECK(yp != NULL, "snow Y plane");
+        CHECK(uv != NULL, "snow UV plane");
         if (yp) {
             r0 = yp[0];
             r1 = yp[sp->planeParams.pitch[0] + 8];
             CHECK(r0 != r1 || yp[3] != yp[17], "device snow Y variance");
         }
+        if (uv)
+            CHECK(uv[0] == 128 && uv[1] == 128, "grayscale snow has neutral device chroma");
         NvBufSurfaceUnMap(s, 0, -1);
         (void)g0;
         (void)b0;
