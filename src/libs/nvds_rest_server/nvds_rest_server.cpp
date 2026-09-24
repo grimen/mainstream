@@ -3,6 +3,10 @@
 /*
  * POSIX HTTP/1.1 + jsoncpp implementation of frozen includes/nvds_rest_server.h.
  * No civetweb, CUDA, or OTel/Prometheus (#204).
+ *
+ * Property routes (#380) follow the DS 9.1 /api/v1 request shape
+ * {"<key>": {"stream_id": "<id>", "<property>": <value>}} and value ranges;
+ * the HTTP status line always equals the JSON "status" field.
  */
 #include "nvds_rest_server.h"
 
@@ -17,15 +21,18 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
 
 #define REST_BUFSZ 65536
+#define REST_VERSION "DeepStream-SDK 9.1 - REST API Version v1"
 
 class NvDsRestServer {
   public:
@@ -80,15 +87,20 @@ static std::pair<int, const char *> http_from_code(NvDsServerStatusCode code)
     }
 }
 
+static RestReply reply_http(int code, const char *phrase, const std::string &reason)
+{
+    RestReply r;
+    r.code = code;
+    r.phrase = phrase;
+    r.body["status"] = std::string("HTTP/1.1 ") + std::to_string(code) + " " + phrase;
+    r.body["reason"] = reason;
+    return r;
+}
+
 static RestReply reply_code(NvDsServerStatusCode code, const std::string &reason)
 {
     auto hp = http_from_code(code);
-    RestReply r;
-    r.code = hp.first;
-    r.phrase = hp.second;
-    r.body["status"] = std::string("HTTP/1.1 ") + std::to_string(hp.first) + " " + hp.second;
-    r.body["reason"] = reason;
-    return r;
+    return reply_http(hp.first, hp.second, reason);
 }
 
 static std::string json_dump(const Json::Value &v)
@@ -158,7 +170,7 @@ static char *find_hdr_end(char *buf, size_t n)
     return NULL;
 }
 
-static int parse_content_length(const char *hdr)
+static long long parse_content_length(const char *hdr)
 {
     const char *p = hdr;
 
@@ -167,7 +179,7 @@ static int parse_content_length(const char *hdr)
             p += 15;
             while (*p == ' ' || *p == '\t')
                 p++;
-            return atoi(p);
+            return strtoll(p, NULL, 10);
         }
         p = strchr(p, '\n');
         if (!p)
@@ -189,6 +201,23 @@ static void http_write(int fd, const RestReply &r)
        << body;
     std::string out = os.str();
     (void)send(fd, out.data(), out.size(), 0);
+}
+
+/* Run an application callback on the server thread. A throwing callback
+ * (e.g. std::stoi on a non-numeric stream_id) must not terminate the process. */
+template <typename Fn> static bool call_guarded(Fn fn, std::string *what)
+{
+    try {
+        fn();
+        return true;
+    }
+    catch (const std::exception &e) {
+        *what = e.what();
+    }
+    catch (...) {
+        *what = "unknown exception";
+    }
+    return false;
 }
 
 static bool parse_stream(const Json::Value &in, const std::string &uri, bool is_add,
@@ -259,8 +288,13 @@ static RestReply handle_stream(NvDsRestServer *srv, const std::string &path, con
 
     if (!parse_stream(in, path, is_add, &info))
         return reply_code(info.err_info.code, info.stream_log);
-    if (srv->cbs.stream_cb)
-        srv->cbs.stream_cb(&info, srv->ctx);
+    if (srv->cbs.stream_cb) {
+        std::string what;
+        if (!call_guarded([&] { srv->cbs.stream_cb(&info, srv->ctx); }, &what))
+            return reply_code(StatusInternalServerError,
+                              std::string(is_add ? "STREAM_ADD_FAIL" : "STREAM_REMOVE_FAIL") +
+                                  ", error: " + what);
+    }
     if (info.stream_log.empty()) {
         if (info.status == STREAM_ADD_FAIL)
             info.stream_log = "STREAM_ADD_FAIL";
@@ -344,7 +378,9 @@ static RestReply handle_get(NvDsRestServer *srv, const std::string &path)
         info.stream_info = Json::Value(Json::objectValue);
         info.get_request_log.clear();
         info.err_info.code = StatusOk;
-        srv->cbs.get_request_cb(&info, srv->ctx);
+        std::string what;
+        if (!call_guarded([&] { srv->cbs.get_request_cb(&info, srv->ctx); }, &what))
+            return reply_code(StatusInternalServerError, "GET request failed, error: " + what);
         if (info.get_request_log.empty()) {
             switch (info.get_request_flag) {
                 case GET_LIVE_STREAM_INFO:
@@ -374,7 +410,365 @@ static RestReply handle_get(NvDsRestServer *srv, const std::string &path)
     return r;
 }
 
+/* ---- /api/v1 property routes (roi, dec, enc, conv, mux, osd, inferserver, app) ---- */
+
+/* DS iterates the top-level members and the last one wins; its value must be
+ * an object holding stream_id and the property. */
+static bool prop_root(const Json::Value &in, std::string *root_key, Json::Value *sub)
+{
+    if (!in.isObject() || in.empty())
+        return false;
+    *root_key = in.getMemberNames().back();
+    *sub = in[*root_key];
+    return sub->isObject();
+}
+
+/* Empty string when stream_id is present; DS callers std::stoi() it. */
+static std::string need_stream_id(const Json::Value &sub, std::string *stream_id)
+{
+    *stream_id = sub.get("stream_id", EMPTY_STRING).asString();
+    return stream_id->empty() ? "stream_id value not parsed correctly" : "";
+}
+
+/*
+ * Shared flow: parse the body with `parse` (returns "" or a reason; jsoncpp
+ * type errors throw and are reported), answer 400 on failure without calling
+ * back, 501 without a callback, otherwise call `cb` with custom_ctx and answer
+ * with its err_info.code and log.
+ */
+template <typename Info, typename Cb, typename Parse>
+static RestReply run_prop(NvDsRestServer *srv, const Cb &cb, Info *info, std::string *log,
+                          const std::string &body, const std::string &fail,
+                          const std::string &success, Parse parse)
+{
+    Json::Value in;
+    Json::Value sub;
+    std::string err;
+    std::string why;
+
+    if (body.empty() || !json_parse(body, &in, &err))
+        why = "invalid JSON";
+    else if (!prop_root(in, &info->root_key, &sub))
+        why = "expected {\"<key>\": {\"stream_id\": ..., <property>}}";
+    else {
+        try {
+            why = parse(sub);
+        }
+        catch (const std::exception &e) {
+            why = std::string("error: ") + e.what();
+        }
+    }
+    if (!why.empty()) {
+        info->err_info.code = StatusBadRequest;
+        *log = fail + ", " + why;
+        return reply_code(StatusBadRequest, *log);
+    }
+    if (!cb)
+        return reply_code(StatusNotImplemented, fail + ", no handler registered");
+    info->err_info.code = StatusOk;
+    if (!call_guarded([&] { cb(info, srv->ctx); }, &err))
+        return reply_code(StatusInternalServerError, fail + ", error: " + err);
+    if (log->empty())
+        *log = info->err_info.code == StatusOk ? success : fail;
+    return reply_code(info->err_info.code, *log);
+}
+
+static bool ends_with(const std::string &s, const char *suffix)
+{
+    size_t n = strlen(suffix);
+    return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
+}
+
+static RestReply handle_roi(NvDsRestServer *srv, const std::string &path, const std::string &body)
+{
+    NvDsServerRoiInfo info{};
+
+    info.uri = path;
+    info.roi_flag = ROI_UPDATE;
+    return run_prop(srv, srv->cbs.roi_cb, &info, &info.roi_log, body, "ROI_UPDATE_FAIL",
+                    "ROI_UPDATE_SUCCESS", [&](const Json::Value &s) -> std::string {
+                        std::string why = need_stream_id(s, &info.stream_id);
+                        if (!why.empty())
+                            return why;
+                        info.roi_count = s.get("roi_count", 0).asUInt();
+                        if (info.roi_count == 0)
+                            return "roi id is 0";
+                        const Json::Value &arr = s["roi"];
+                        if (!arr.isArray() || arr.empty())
+                            return "roi is empty";
+                        for (const Json::Value &r : arr) {
+                            RoiDimension d{};
+                            if (!r.isObject())
+                                return "roi entry is not an object";
+                            g_strlcpy(d.roi_id, r.get("roi_id", EMPTY_STRING).asString().c_str(),
+                                      sizeof(d.roi_id));
+                            d.left = r.get("left", 0).asUInt();
+                            d.top = r.get("top", 0).asUInt();
+                            d.width = r.get("width", 0).asUInt();
+                            d.height = r.get("height", 0).asUInt();
+                            info.vect.push_back(d);
+                        }
+                        return "";
+                    });
+}
+
+static RestReply handle_dec(NvDsRestServer *srv, const std::string &path, const std::string &body)
+{
+    NvDsServerDecInfo info{};
+    const char *name;
+
+    info.uri = path;
+    if (ends_with(path, "/drop-frame-interval")) {
+        info.dec_flag = DROP_FRAME_INTERVAL;
+        name = "DROP_FRAME_INTERVAL_UPDATE";
+    }
+    else if (ends_with(path, "/skip-frames")) {
+        info.dec_flag = SKIP_FRAMES;
+        name = "SKIP_FRAMES_UPDATE";
+    }
+    else {
+        info.dec_flag = LOW_LATENCY_MODE;
+        name = "LOW_LATENCY_MODE_UPDATE";
+    }
+    return run_prop(srv, srv->cbs.dec_cb, &info, &info.dec_log, body, std::string(name) + "_FAIL",
+                    std::string(name) + "_SUCCESS", [&](const Json::Value &s) -> std::string {
+                        std::string why = need_stream_id(s, &info.stream_id);
+                        if (!why.empty())
+                            return why;
+                        switch (info.dec_flag) {
+                            case DROP_FRAME_INTERVAL:
+                                info.drop_frame_interval = s.get("drop_frame_interval", 0).asUInt();
+                                if (info.drop_frame_interval > 30)
+                                    return "drop_frame_interval value not parsed correctly, "
+                                           "Range: 0 - 30";
+                                break;
+                            case SKIP_FRAMES:
+                                info.skip_frames = s.get("skip_frames", 0).asUInt();
+                                if (info.skip_frames > 2)
+                                    return "skip_frames value not parsed correctly, Range: 0-2";
+                                break;
+                            default:
+                                info.low_latency_mode = s.get("low_latency_mode", false).asBool();
+                                break;
+                        }
+                        return "";
+                    });
+}
+
+static RestReply handle_enc(NvDsRestServer *srv, const std::string &path, const std::string &body)
+{
+    NvDsServerEncInfo info{};
+    const char *name;
+
+    info.uri = path;
+    if (ends_with(path, "/bitrate")) {
+        info.enc_flag = BITRATE;
+        name = "BITRATE_UPDATE";
+    }
+    else if (ends_with(path, "/force-idr")) {
+        info.enc_flag = FORCE_IDR;
+        name = "FORCE_IDR_UPDATE";
+    }
+    else if (ends_with(path, "/force-intra")) {
+        info.enc_flag = FORCE_INTRA;
+        name = "FORCE_INTRA_UPDATE";
+    }
+    else {
+        info.enc_flag = IFRAME_INTERVAL;
+        name = "IFRAME_INTERVAL_UPDATE";
+    }
+    return run_prop(srv, srv->cbs.enc_cb, &info, &info.enc_log, body, std::string(name) + "_FAIL",
+                    std::string(name) + "_SUCCESS", [&](const Json::Value &s) -> std::string {
+                        std::string why = need_stream_id(s, &info.stream_id);
+                        if (!why.empty())
+                            return why;
+                        switch (info.enc_flag) {
+                            case BITRATE:
+                                info.bitrate = s.get("bitrate", 0).asUInt();
+                                break;
+                            case FORCE_IDR:
+                                info.force_idr = s.get("force_idr", false).asBool();
+                                break;
+                            case FORCE_INTRA:
+                                info.force_intra = s.get("force_intra", false).asBool();
+                                break;
+                            default:
+                                info.iframeinterval = s.get("iframeinterval", 0).asUInt();
+                                if (info.iframeinterval > 256)
+                                    return "iframeinterval value not parsed correctly, "
+                                           "Range: 0 - 256";
+                                break;
+                        }
+                        return "";
+                    });
+}
+
+static RestReply handle_conv(NvDsRestServer *srv, const std::string &path, const std::string &body)
+{
+    NvDsServerConvInfo info{};
+    const char *name;
+
+    info.uri = path;
+    if (ends_with(path, "/srccrop")) {
+        info.conv_flag = SRC_CROP;
+        name = "SRC_CROP_UPDATE";
+    }
+    else if (ends_with(path, "/destcrop")) {
+        info.conv_flag = DEST_CROP;
+        name = "DEST_CROP_UPDATE";
+    }
+    else if (ends_with(path, "/flip-method")) {
+        info.conv_flag = FLIP_METHOD;
+        name = "FLIP_METHOD_UPDATE";
+    }
+    else {
+        info.conv_flag = INTERPOLATION_METHOD;
+        name = "INTERPOLATION_METHOD_UPDATE";
+    }
+    return run_prop(
+        srv, srv->cbs.conv_cb, &info, &info.conv_log, body, std::string(name) + "_FAIL",
+        std::string(name) + "_SUCCESS", [&](const Json::Value &s) -> std::string {
+            std::string why = need_stream_id(s, &info.stream_id);
+            if (!why.empty())
+                return why;
+            switch (info.conv_flag) {
+                case SRC_CROP:
+                    info.src_crop = s.get("src_crop", EMPTY_STRING).asString();
+                    if (info.src_crop.empty())
+                        return "src_crop value not parsed correctly, e.g. 20:20:40:50";
+                    break;
+                case DEST_CROP:
+                    info.dest_crop = s.get("dest_crop", EMPTY_STRING).asString();
+                    if (info.dest_crop.empty())
+                        return "dest_crop value not parsed correctly, e.g. 20:20:40:50";
+                    break;
+                case FLIP_METHOD:
+                    info.flip_method = s.get("flip_method", 0).asUInt();
+                    if (info.flip_method > 7)
+                        return "flip_method value not parsed correctly, Enum value range 0-7";
+                    break;
+                default:
+                    info.interpolation_method = s.get("interpolation_method", 0).asUInt();
+                    if (info.interpolation_method > 6)
+                        return "interpolation_method value not parsed correctly, "
+                               "Enum value range 0-6";
+                    break;
+            }
+            return "";
+        });
+}
+
+static RestReply handle_mux(NvDsRestServer *srv, const std::string &path, const std::string &body)
+{
+    NvDsServerMuxInfo info{};
+    const char *name;
+
+    info.uri = path;
+    if (ends_with(path, "/batched-push-timeout")) {
+        info.mux_flag = BATCHED_PUSH_TIMEOUT;
+        name = "BATCHED_PUSH_TIMEOUT_UPDATE";
+    }
+    else {
+        info.mux_flag = MAX_LATENCY;
+        name = "MAX_LATENCY_UPDATE";
+    }
+    return run_prop(srv, srv->cbs.mux_cb, &info, &info.mux_log, body, std::string(name) + "_FAIL",
+                    std::string(name) + "_SUCCESS", [&](const Json::Value &s) -> std::string {
+                        if (info.mux_flag == BATCHED_PUSH_TIMEOUT) {
+                            info.batched_push_timeout = s.get("batched_push_timeout", -1).asInt();
+                            if (info.batched_push_timeout < -1)
+                                return "batched_push_timeout value not parsed correctly, "
+                                       "Range: -1 - 2147483647";
+                        }
+                        else {
+                            info.max_latency = s.get("max_latency", 0).asUInt();
+                        }
+                        return "";
+                    });
+}
+
+static RestReply handle_osd(NvDsRestServer *srv, const std::string &path, const std::string &body)
+{
+    NvDsServerOsdInfo info{};
+
+    info.uri = path;
+    info.osd_flag = PROCESS_MODE;
+    return run_prop(srv, srv->cbs.osd_cb, &info, &info.osd_log, body, "PROCESS_MODE_UPDATE_FAIL",
+                    "PROCESS_MODE_UPDATE_SUCCESS", [&](const Json::Value &s) -> std::string {
+                        std::string why = need_stream_id(s, &info.stream_id);
+                        if (!why.empty())
+                            return why;
+                        info.process_mode = s.get("process_mode", 0).asUInt();
+                        return "";
+                    });
+}
+
+static RestReply handle_inferserver(NvDsRestServer *srv, const std::string &path,
+                                    const std::string &body)
+{
+    NvDsServerInferServerInfo info{};
+
+    info.uri = path;
+    info.inferserver_flag = INFERSERVER_INTERVAL;
+    return run_prop(srv, srv->cbs.inferserver_cb, &info, &info.inferserver_log, body,
+                    "INFERSERVER_INTERVAL_UPDATE_FAIL", "INFERSERVER_INTERVAL_UPDATE_SUCCESS",
+                    [&](const Json::Value &s) -> std::string {
+                        std::string why = need_stream_id(s, &info.stream_id);
+                        if (!why.empty())
+                            return why;
+                        info.interval = s.get("interval", 0).asUInt();
+                        if (info.interval > INT_MAX)
+                            return "interval value not parsed correctly, Range: 0 - 2147483647";
+                        return "";
+                    });
+}
+
+static RestReply handle_app(NvDsRestServer *srv, const std::string &path, const std::string &body)
+{
+    NvDsServerAppInstanceInfo info{};
+
+    info.uri = path;
+    info.appinstance_flag = QUIT_APP;
+    /* DS answers "NA" when the callback leaves app_log empty. */
+    return run_prop(srv, srv->cbs.appinstance_cb, &info, &info.app_log, body, "QUIT_FAIL", "NA",
+                    [&](const Json::Value &s) -> std::string {
+                        info.app_quit = s.get("app_quit", false).asBool();
+                        return "";
+                    });
+}
+
+typedef RestReply (*PropHandler)(NvDsRestServer *, const std::string &, const std::string &);
+
+static const struct {
+    const char *path;
+    PropHandler handler; /* NULL: route known, not implemented here yet (501) */
+} k_post_routes[] = {
+    {"/api/v1/roi/update", handle_roi},
+    {"/api/v1/dec/drop-frame-interval", handle_dec},
+    {"/api/v1/dec/skip-frames", handle_dec},
+    {"/api/v1/dec/low-latency-mode", handle_dec},
+    {"/api/v1/enc/bitrate", handle_enc},
+    {"/api/v1/enc/force-idr", handle_enc},
+    {"/api/v1/enc/force-intra", handle_enc},
+    {"/api/v1/enc/iframe-interval", handle_enc},
+    {"/api/v1/conv/srccrop", handle_conv},
+    {"/api/v1/conv/destcrop", handle_conv},
+    {"/api/v1/conv/interpolation-method", handle_conv},
+    {"/api/v1/conv/flip-method", handle_conv},
+    {"/api/v1/mux/batched-push-timeout", handle_mux},
+    {"/api/v1/mux/max-latency", handle_mux},
+    {"/api/v1/osd/process-mode", handle_osd},
+    {"/api/v1/inferserver/set-interval", handle_inferserver},
+    {"/api/v1/app/quit", handle_app},
+    {"/api/v1/infer/set-interval", NULL},        /* #381 */
+    {"/api/v1/nvtracker/config-path", NULL},     /* #381 */
+    {"/api/v1/analytics/reload-config", NULL},   /* #381 */
+    {"/api/v1/generate_text_embeddings", NULL},  /* no embedding element */
+    {"/api/v1/generate_image_embeddings", NULL}, /* no embedding element */
+};
+
 static RestReply dispatch(NvDsRestServer *srv, const std::string &method, const std::string &path,
+                          const std::string &query, const std::string &remote_addr,
                           const std::string &body)
 {
     auto custom = srv->cbs.custom_cb_endpt.find(path);
@@ -385,14 +779,28 @@ static RestReply dispatch(NvDsRestServer *srv, const std::string &method, const 
         std::string err;
         req["url"] = path;
         req["method"] = method;
+        req["query"] = query;
+        req["remote_addr"] = remote_addr;
+        req["remote_user"] = EMPTY_STRING;
         if (!body.empty() && !json_parse(body, &in, &err))
             return reply_code(StatusBadRequest, "invalid JSON");
-        NvDsServerStatusCode sc = custom->second(req, in, out, nullptr, srv->ctx);
+        NvDsServerStatusCode sc = StatusOk;
+        if (!call_guarded([&] { sc = custom->second(req, in, out, nullptr, srv->ctx); }, &err))
+            return reply_code(StatusInternalServerError, "custom endpoint failed, error: " + err);
         RestReply r = reply_code(sc, out.get("reason", "").asString());
         if (out.isObject()) {
             for (const auto &k : out.getMemberNames())
                 r.body[k] = out[k];
         }
+        return r;
+    }
+
+    if (path == "/version") {
+        if (!iequals(method, "GET"))
+            return reply_code(StatusMethodNotAllowed, "GET required");
+        RestReply r = reply_code(StatusOk, EMPTY_STRING);
+        r.body = Json::Value(Json::objectValue);
+        r.body["version"] = REST_VERSION;
         return r;
     }
 
@@ -415,46 +823,25 @@ static RestReply dispatch(NvDsRestServer *srv, const std::string &method, const 
         return handle_get(srv, path);
     }
 
-    static const char *k_other_post[] = {
-        "/api/v1/roi/update",
-        "/api/v1/dec/drop-frame-interval",
-        "/api/v1/dec/skip-frames",
-        "/api/v1/dec/low-latency-mode",
-        "/api/v1/enc/bitrate",
-        "/api/v1/enc/force-idr",
-        "/api/v1/enc/force-intra",
-        "/api/v1/enc/iframe-interval",
-        "/api/v1/infer/set-interval",
-        "/api/v1/inferserver/set-interval",
-        "/api/v1/nvtracker/config-path",
-        "/api/v1/conv/srccrop",
-        "/api/v1/conv/destcrop",
-        "/api/v1/conv/interpolation-method",
-        "/api/v1/conv/flip-method",
-        "/api/v1/mux/batched-push-timeout",
-        "/api/v1/mux/max-latency",
-        "/api/v1/osd/process-mode",
-        "/api/v1/app/quit",
-        "/api/v1/analytics/reload-config",
-        "/api/v1/generate_text_embeddings",
-        "/api/v1/generate_image_embeddings",
-    };
-    for (const char *p : k_other_post) {
-        if (path == p) {
+    for (const auto &route : k_post_routes) {
+        if (path == route.path) {
             if (!iequals(method, "POST"))
                 return reply_code(StatusMethodNotAllowed, "POST required");
-            return reply_code(StatusNotImplemented, "not implemented");
+            if (!route.handler)
+                return reply_code(StatusNotImplemented, "not implemented");
+            return route.handler(srv, path, body);
         }
     }
-    return reply_code(StatusBadRequest, "unsupported REST path");
+    return reply_http(404, "Not Found", "unsupported REST path");
 }
 
-static void handle_conn(NvDsRestServer *srv, int fd)
+static void handle_conn(NvDsRestServer *srv, int fd, const std::string &remote_addr)
 {
     char buf[REST_BUFSZ];
     ssize_t n, have = 0;
     char *hdr_end, *body, *method, *path, *sp, *line_end;
-    int clen, need;
+    long long clen, need;
+    std::string query;
     RestReply reply;
 
     memset(buf, 0, sizeof(buf));
@@ -473,7 +860,12 @@ static void handle_conn(NvDsRestServer *srv, int fd)
     }
     body = hdr_end + 4;
     clen = parse_content_length(buf);
-    need = (int)(body - buf) + (clen > 0 ? clen : 0);
+    need = (long long)(body - buf) + (clen > 0 ? clen : 0);
+    if (need > REST_BUFSZ - 1) {
+        /* Never parse a silently truncated body. */
+        http_write(fd, reply_code(StatusPayloadTooLarge, "request body too large"));
+        return;
+    }
     while (clen > 0 && have < need && have < REST_BUFSZ - 1) {
         n = recv(fd, buf + have, (size_t)(REST_BUFSZ - 1 - have), 0);
         if (n <= 0)
@@ -499,8 +891,10 @@ static void handle_conn(NvDsRestServer *srv, int fd)
     if (sp)
         *sp = '\0';
     sp = strchr(path, '?');
-    if (sp)
+    if (sp) {
         *sp = '\0';
+        query = sp + 1;
+    }
 
     std::string body_str;
     if (clen > 0) {
@@ -510,7 +904,7 @@ static void handle_conn(NvDsRestServer *srv, int fd)
             blen = have_body;
         body_str.assign(body, blen);
     }
-    reply = dispatch(srv, method, path, body_str);
+    reply = dispatch(srv, method, path, query, remote_addr, body_str);
     http_write(fd, reply);
 }
 
@@ -534,10 +928,15 @@ static void rest_thread(NvDsRestServer *srv)
         }
         if (pr == 0 || !(pfd.revents & POLLIN))
             continue;
-        cfd = accept(srv->listen_fd, NULL, NULL);
+        struct sockaddr_in peer;
+        socklen_t plen = sizeof(peer);
+        char peer_ip[INET_ADDRSTRLEN] = "";
+        cfd = accept(srv->listen_fd, (struct sockaddr *)&peer, &plen);
         if (cfd < 0)
             continue;
-        handle_conn(srv, cfd);
+        if (peer.sin_family == AF_INET)
+            inet_ntop(AF_INET, &peer.sin_addr, peer_ip, sizeof(peer_ip));
+        handle_conn(srv, cfd, peer_ip);
         close(cfd);
     }
 }

@@ -20,7 +20,10 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <stdexcept>
 #include <string>
 
 #include "nvds_rest_server.h"
@@ -353,6 +356,535 @@ static void test_live_ready_without_get_cb(void)
     nvds_rest_server_stop(srv);
 }
 
+/*
+ * Property routes (issue #380). Contract: includes/nvds_rest_server.h callback
+ * structs + the DS 9.1 /api/v1 request shapes documented for DS_RestServer:
+ *   {"stream": {"stream_id": "0", "<property>": <value>}}
+ * Each route fills its Info struct (uri, <x>_flag, stream_id, value) and
+ * calls the matching callback with custom_ctx; the callback's err_info.code
+ * and <x>_log become the response status/reason. Bad values → 400
+ * "<FLAG>_UPDATE_FAIL, ..." without calling the callback.
+ */
+static int http_code(const std::string &resp)
+{
+    if (resp.compare(0, 9, "HTTP/1.1 ") != 0 || resp.size() < 12)
+        return -1;
+    return atoi(resp.c_str() + 9);
+}
+
+static Json::Value http_json(const std::string &resp)
+{
+    Json::Value v;
+    Json::CharReaderBuilder b;
+    std::string err;
+    size_t pos = resp.find("\r\n\r\n");
+    if (pos == std::string::npos)
+        return v;
+    std::unique_ptr<Json::CharReader> r(b.newCharReader());
+    std::string body = resp.substr(pos + 4);
+    if (!r->parse(body.data(), body.data() + body.size(), &v, &err))
+        return Json::Value();
+    return v;
+}
+
+static bool http_raw(unsigned port, const std::string &req, std::string *resp)
+{
+    int fd;
+    struct sockaddr_in addr;
+    struct timeval tv;
+    char buf[8192];
+    ssize_t n;
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return false;
+    tv.tv_sec = 3;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+        send(fd, req.data(), req.size(), 0) < 0) {
+        close(fd);
+        return false;
+    }
+    resp->clear();
+    while ((n = recv(fd, buf, sizeof(buf), 0)) > 0)
+        resp->append(buf, (size_t)n);
+    close(fd);
+    return !resp->empty();
+}
+
+struct PropHits {
+    int roi, dec, enc, conv, mux, osd, inferserver, app;
+    void *ctx;
+    NvDsServerRoiInfo roi_info;
+    NvDsServerDecInfo dec_info;
+    NvDsServerEncInfo enc_info;
+    NvDsServerConvInfo conv_info;
+    NvDsServerMuxInfo mux_info;
+    NvDsServerOsdInfo osd_info;
+    NvDsServerInferServerInfo inferserver_info;
+    NvDsServerAppInstanceInfo app_info;
+    /* When set, every callback reports this failure instead of success. */
+    bool fail;
+};
+
+static int prop_total(const PropHits &h)
+{
+    return h.roi + h.dec + h.enc + h.conv + h.mux + h.osd + h.inferserver + h.app;
+}
+
+static void prop_callbacks(NvDsServerCallbacks *cb, PropHits *h)
+{
+    cb->roi_cb = [h](NvDsServerRoiInfo *info, void *ctx) {
+        h->roi++;
+        h->ctx = ctx;
+        h->roi_info = *info;
+        info->err_info.code = h->fail ? StatusInternalServerError : StatusOk;
+        info->roi_log = h->fail ? "ROI_UPDATE_FAIL, cb" : "ROI_UPDATE_SUCCESS";
+    };
+    cb->dec_cb = [h](NvDsServerDecInfo *info, void *ctx) {
+        h->dec++;
+        h->ctx = ctx;
+        h->dec_info = *info;
+        info->err_info.code = h->fail ? StatusInternalServerError : StatusOk;
+        info->dec_log = h->fail ? "DEC_FAIL, cb" : "DEC_OK_FROM_CB";
+    };
+    cb->enc_cb = [h](NvDsServerEncInfo *info, void *ctx) {
+        h->enc++;
+        h->ctx = ctx;
+        h->enc_info = *info;
+        info->err_info.code = h->fail ? StatusInternalServerError : StatusOk;
+        info->enc_log = h->fail ? "ENC_FAIL, cb" : "ENC_OK_FROM_CB";
+    };
+    cb->conv_cb = [h](NvDsServerConvInfo *info, void *ctx) {
+        h->conv++;
+        h->ctx = ctx;
+        h->conv_info = *info;
+        info->err_info.code = h->fail ? StatusInternalServerError : StatusOk;
+        info->conv_log = h->fail ? "CONV_FAIL, cb" : "CONV_OK_FROM_CB";
+    };
+    cb->mux_cb = [h](NvDsServerMuxInfo *info, void *ctx) {
+        h->mux++;
+        h->ctx = ctx;
+        h->mux_info = *info;
+        info->err_info.code = h->fail ? StatusInternalServerError : StatusOk;
+        info->mux_log = h->fail ? "MUX_FAIL, cb" : "MUX_OK_FROM_CB";
+    };
+    cb->osd_cb = [h](NvDsServerOsdInfo *info, void *ctx) {
+        h->osd++;
+        h->ctx = ctx;
+        h->osd_info = *info;
+        info->err_info.code = h->fail ? StatusInternalServerError : StatusOk;
+        info->osd_log = h->fail ? "OSD_FAIL, cb" : "OSD_OK_FROM_CB";
+    };
+    cb->inferserver_cb = [h](NvDsServerInferServerInfo *info, void *ctx) {
+        h->inferserver++;
+        h->ctx = ctx;
+        h->inferserver_info = *info;
+        info->err_info.code = h->fail ? StatusInternalServerError : StatusOk;
+        info->inferserver_log = h->fail ? "INFERSERVER_FAIL, cb" : "INFERSERVER_OK_FROM_CB";
+    };
+    cb->appinstance_cb = [h](NvDsServerAppInstanceInfo *info, void *ctx) {
+        h->app++;
+        h->ctx = ctx;
+        h->app_info = *info;
+        info->err_info.code = h->fail ? StatusInternalServerError : StatusOk;
+        info->app_log = h->fail ? "QUIT_FAIL, cb" : "QUIT_SUCCESS";
+    };
+}
+
+/* POST path+body; expect HTTP `code`, body.status "HTTP/1.1 <code> ..." and
+ * exactly `calls` new callback invocations. Returns the parsed body. */
+static Json::Value post_expect(unsigned port, PropHits *h, const char *path, const char *body,
+                               int code, int calls)
+{
+    std::string resp;
+    char msg[512];
+    int before = prop_total(*h);
+
+    snprintf(msg, sizeof(msg), "POST %s connects", path);
+    CHECK(http_exchange("POST", "127.0.0.1", port, path, body, &resp), msg);
+    snprintf(msg, sizeof(msg), "POST %s %s → HTTP %d (got %d)", path, body, code, http_code(resp));
+    CHECK(http_code(resp) == code, msg);
+    Json::Value j = http_json(resp);
+    snprintf(msg, sizeof(msg), "POST %s → body.status HTTP/1.1 %d", path, code);
+    CHECK(j.isObject() &&
+              j.get("status", "").asString().find("HTTP/1.1 " + std::to_string(code)) == 0,
+          msg);
+    snprintf(msg, sizeof(msg), "POST %s → %d callback call(s) (got %d)", path, calls,
+             prop_total(*h) - before);
+    CHECK(prop_total(*h) - before == calls, msg);
+    return j;
+}
+
+static void test_prop_routes_invoke_callbacks(void)
+{
+    static PropHits h;
+    int ctx_token = 0x380;
+    NvDsServerCallbacks cb = {};
+    NvDsRestServer *srv;
+    unsigned port = 0;
+    Json::Value j;
+
+    h = PropHits();
+    prop_callbacks(&cb, &h);
+    srv = start_loopback(&cb, &ctx_token, &port);
+    CHECK(srv != NULL, "start with property callbacks");
+    if (!srv)
+        return;
+
+    j = post_expect(port, &h, "/api/v1/dec/drop-frame-interval",
+                    "{\"stream\":{\"stream_id\":\"0\",\"drop_frame_interval\":2}}", 200, 1);
+    CHECK(h.dec == 1, "dec_cb called for drop-frame-interval");
+    CHECK(h.ctx == &ctx_token, "dec_cb receives custom_ctx");
+    CHECK(h.dec_info.dec_flag == DROP_FRAME_INTERVAL, "dec_flag DROP_FRAME_INTERVAL");
+    CHECK(h.dec_info.stream_id == "0", "dec stream_id");
+    CHECK(h.dec_info.root_key == "stream", "dec root_key");
+    CHECK(h.dec_info.drop_frame_interval == 2, "drop_frame_interval parsed");
+    CHECK(h.dec_info.uri.find("/api/v1/dec/drop-frame-interval") != std::string::npos, "dec uri");
+    CHECK(j.get("reason", "").asString() == "DEC_OK_FROM_CB", "reason is dec_log");
+
+    post_expect(port, &h, "/api/v1/dec/skip-frames",
+                "{\"stream\":{\"stream_id\":\"1\",\"skip_frames\":2}}", 200, 1);
+    CHECK(h.dec_info.dec_flag == SKIP_FRAMES, "dec_flag SKIP_FRAMES");
+    CHECK(h.dec_info.stream_id == "1", "skip-frames stream_id");
+    CHECK(h.dec_info.skip_frames == 2, "skip_frames parsed");
+
+    post_expect(port, &h, "/api/v1/dec/low-latency-mode",
+                "{\"stream\":{\"stream_id\":\"0\",\"low_latency_mode\":true}}", 200, 1);
+    CHECK(h.dec_info.dec_flag == LOW_LATENCY_MODE, "dec_flag LOW_LATENCY_MODE");
+    CHECK(h.dec_info.low_latency_mode, "low_latency_mode parsed");
+
+    post_expect(port, &h, "/api/v1/enc/bitrate",
+                "{\"stream\":{\"stream_id\":\"0\",\"bitrate\":2000000}}", 200, 1);
+    CHECK(h.enc == 1, "enc_cb called for bitrate");
+    CHECK(h.enc_info.enc_flag == BITRATE, "enc_flag BITRATE");
+    CHECK(h.enc_info.bitrate == 2000000, "bitrate parsed");
+    CHECK(h.enc_info.stream_id == "0", "enc stream_id");
+
+    post_expect(port, &h, "/api/v1/enc/force-idr",
+                "{\"stream\":{\"stream_id\":\"0\",\"force_idr\":1}}", 200, 1);
+    CHECK(h.enc_info.enc_flag == FORCE_IDR, "enc_flag FORCE_IDR");
+    CHECK(h.enc_info.force_idr, "force_idr parsed");
+
+    post_expect(port, &h, "/api/v1/enc/force-intra",
+                "{\"stream\":{\"stream_id\":\"0\",\"force_intra\":1}}", 200, 1);
+    CHECK(h.enc_info.enc_flag == FORCE_INTRA, "enc_flag FORCE_INTRA");
+    CHECK(h.enc_info.force_intra, "force_intra parsed");
+
+    post_expect(port, &h, "/api/v1/enc/iframe-interval",
+                "{\"stream\":{\"stream_id\":\"0\",\"iframeinterval\":50}}", 200, 1);
+    CHECK(h.enc_info.enc_flag == IFRAME_INTERVAL, "enc_flag IFRAME_INTERVAL");
+    CHECK(h.enc_info.iframeinterval == 50, "iframeinterval parsed");
+
+    j = post_expect(port, &h, "/api/v1/roi/update",
+                    "{\"stream\":{\"stream_id\":\"0\",\"roi_count\":2,\"roi\":["
+                    "{\"roi_id\":\"0\",\"left\":100,\"top\":300,\"width\":400,\"height\":400},"
+                    "{\"roi_id\":\"1\",\"left\":550,\"top\":300,\"width\":500,\"height\":500}]}}",
+                    200, 1);
+    CHECK(h.roi == 1, "roi_cb called");
+    CHECK(h.roi_info.roi_flag == ROI_UPDATE, "roi_flag ROI_UPDATE");
+    CHECK(h.roi_info.stream_id == "0", "roi stream_id");
+    CHECK(h.roi_info.roi_count == 2, "roi_count parsed");
+    CHECK(h.roi_info.vect.size() == 2, "two RoiDimension entries");
+    if (h.roi_info.vect.size() == 2) {
+        CHECK(strcmp(h.roi_info.vect[1].roi_id, "1") == 0, "roi[1].roi_id");
+        CHECK(h.roi_info.vect[1].left == 550 && h.roi_info.vect[1].top == 300 &&
+                  h.roi_info.vect[1].width == 500 && h.roi_info.vect[1].height == 500,
+              "roi[1] dimensions");
+        CHECK(h.roi_info.vect[0].left == 100 && h.roi_info.vect[0].width == 400,
+              "roi[0] dimensions");
+    }
+    CHECK(j.get("reason", "").asString() == "ROI_UPDATE_SUCCESS", "roi reason");
+
+    post_expect(port, &h, "/api/v1/conv/srccrop",
+                "{\"stream\":{\"stream_id\":\"0\",\"src_crop\":\"200:200:400:500\"}}", 200, 1);
+    CHECK(h.conv == 1, "conv_cb called for srccrop");
+    CHECK(h.conv_info.conv_flag == SRC_CROP, "conv_flag SRC_CROP");
+    CHECK(h.conv_info.src_crop == "200:200:400:500", "src_crop parsed");
+
+    post_expect(port, &h, "/api/v1/conv/destcrop",
+                "{\"stream\":{\"stream_id\":\"0\",\"dest_crop\":\"0:0:640:480\"}}", 200, 1);
+    CHECK(h.conv_info.conv_flag == DEST_CROP, "conv_flag DEST_CROP");
+    CHECK(h.conv_info.dest_crop == "0:0:640:480", "dest_crop parsed");
+
+    post_expect(port, &h, "/api/v1/conv/flip-method",
+                "{\"stream\":{\"stream_id\":\"0\",\"flip_method\":2}}", 200, 1);
+    CHECK(h.conv_info.conv_flag == FLIP_METHOD, "conv_flag FLIP_METHOD");
+    CHECK(h.conv_info.flip_method == 2, "flip_method parsed");
+
+    post_expect(port, &h, "/api/v1/conv/interpolation-method",
+                "{\"stream\":{\"stream_id\":\"0\",\"interpolation_method\":1}}", 200, 1);
+    CHECK(h.conv_info.conv_flag == INTERPOLATION_METHOD, "conv_flag INTERPOLATION_METHOD");
+    CHECK(h.conv_info.interpolation_method == 1, "interpolation_method parsed");
+
+    post_expect(port, &h, "/api/v1/mux/batched-push-timeout",
+                "{\"stream\":{\"batched_push_timeout\":100000}}", 200, 1);
+    CHECK(h.mux == 1, "mux_cb called for batched-push-timeout (no stream_id needed)");
+    CHECK(h.mux_info.mux_flag == BATCHED_PUSH_TIMEOUT, "mux_flag BATCHED_PUSH_TIMEOUT");
+    CHECK(h.mux_info.batched_push_timeout == 100000, "batched_push_timeout parsed");
+
+    post_expect(port, &h, "/api/v1/mux/batched-push-timeout",
+                "{\"stream\":{\"batched_push_timeout\":-1}}", 200, 1);
+    CHECK(h.mux_info.batched_push_timeout == -1, "batched_push_timeout -1 accepted");
+
+    post_expect(port, &h, "/api/v1/mux/max-latency", "{\"stream\":{\"max_latency\":100000}}", 200,
+                1);
+    CHECK(h.mux_info.mux_flag == MAX_LATENCY, "mux_flag MAX_LATENCY");
+    CHECK(h.mux_info.max_latency == 100000, "max_latency parsed");
+
+    post_expect(port, &h, "/api/v1/osd/process-mode",
+                "{\"stream\":{\"stream_id\":\"0\",\"process_mode\":1}}", 200, 1);
+    CHECK(h.osd == 1, "osd_cb called");
+    CHECK(h.osd_info.osd_flag == PROCESS_MODE, "osd_flag PROCESS_MODE");
+    CHECK(h.osd_info.process_mode == 1, "process_mode parsed");
+    CHECK(h.osd_info.stream_id == "0", "osd stream_id");
+
+    post_expect(port, &h, "/api/v1/inferserver/set-interval",
+                "{\"stream\":{\"stream_id\":\"0\",\"interval\":2}}", 200, 1);
+    CHECK(h.inferserver == 1, "inferserver_cb called");
+    CHECK(h.inferserver_info.inferserver_flag == INFERSERVER_INTERVAL,
+          "inferserver_flag INFERSERVER_INTERVAL");
+    CHECK(h.inferserver_info.interval == 2, "inferserver interval parsed");
+
+    j = post_expect(port, &h, "/api/v1/app/quit", "{\"stream\":{\"app_quit\":1}}", 200, 1);
+    CHECK(h.app == 1, "appinstance_cb called");
+    CHECK(h.app_info.appinstance_flag == QUIT_APP, "appinstance_flag QUIT_APP");
+    CHECK(h.app_info.app_quit, "app_quit parsed");
+    CHECK(j.get("reason", "").asString() == "QUIT_SUCCESS", "app quit reason");
+
+    /* Callback-reported failure propagates as status + reason. */
+    h.fail = true;
+    j = post_expect(port, &h, "/api/v1/dec/skip-frames",
+                    "{\"stream\":{\"stream_id\":\"0\",\"skip_frames\":1}}", 500, 1);
+    CHECK(j.get("reason", "").asString() == "DEC_FAIL, cb", "callback failure reason");
+    j = post_expect(port, &h, "/api/v1/enc/bitrate",
+                    "{\"stream\":{\"stream_id\":\"0\",\"bitrate\":1}}", 500, 1);
+    CHECK(j.get("reason", "").asString() == "ENC_FAIL, cb", "enc failure reason");
+    h.fail = false;
+
+    nvds_rest_server_stop(srv);
+}
+
+static void test_prop_validation(void)
+{
+    static PropHits h;
+    NvDsServerCallbacks cb = {};
+    NvDsRestServer *srv;
+    unsigned port = 0;
+    std::string resp;
+    Json::Value j;
+
+    h = PropHits();
+    prop_callbacks(&cb, &h);
+    srv = start_loopback(&cb, NULL, &port);
+    CHECK(srv != NULL, "start for property validation");
+    if (!srv)
+        return;
+
+    /* DS ranges: drop-frame-interval 0-30, skip-frames 0-2, flip 0-7,
+     * interpolation 0-6, batched-push-timeout >= -1. */
+    j = post_expect(port, &h, "/api/v1/dec/drop-frame-interval",
+                    "{\"stream\":{\"stream_id\":\"0\",\"drop_frame_interval\":31}}", 400, 0);
+    CHECK(j.get("reason", "").asString().find("DROP_FRAME_INTERVAL_UPDATE_FAIL") == 0,
+          "drop 31 → DROP_FRAME_INTERVAL_UPDATE_FAIL");
+    post_expect(port, &h, "/api/v1/dec/drop-frame-interval",
+                "{\"stream\":{\"stream_id\":\"0\",\"drop_frame_interval\":30}}", 200, 1);
+    j = post_expect(port, &h, "/api/v1/dec/skip-frames",
+                    "{\"stream\":{\"stream_id\":\"0\",\"skip_frames\":3}}", 400, 0);
+    CHECK(j.get("reason", "").asString().find("SKIP_FRAMES_UPDATE_FAIL") == 0,
+          "skip 3 → SKIP_FRAMES_UPDATE_FAIL");
+    j = post_expect(port, &h, "/api/v1/conv/flip-method",
+                    "{\"stream\":{\"stream_id\":\"0\",\"flip_method\":8}}", 400, 0);
+    CHECK(j.get("reason", "").asString().find("FLIP_METHOD_UPDATE_FAIL") != std::string::npos ||
+              j.get("reason", "").asString().find("flip_method") != std::string::npos,
+          "flip 8 reason names flip_method");
+    post_expect(port, &h, "/api/v1/conv/interpolation-method",
+                "{\"stream\":{\"stream_id\":\"0\",\"interpolation_method\":7}}", 400, 0);
+    j = post_expect(port, &h, "/api/v1/mux/batched-push-timeout",
+                    "{\"stream\":{\"batched_push_timeout\":-2}}", 400, 0);
+    CHECK(j.get("reason", "").asString().find("BATCHED_PUSH_TIMEOUT_UPDATE_FAIL") == 0,
+          "bpt -2 → BATCHED_PUSH_TIMEOUT_UPDATE_FAIL");
+
+    /* Wrong JSON types → 400, never a crash or a callback. */
+    j = post_expect(port, &h, "/api/v1/dec/drop-frame-interval",
+                    "{\"stream\":{\"stream_id\":\"0\",\"drop_frame_interval\":\"abc\"}}", 400, 0);
+    CHECK(j.get("reason", "").asString().find("DROP_FRAME_INTERVAL_UPDATE_FAIL") == 0,
+          "string drop → DROP_FRAME_INTERVAL_UPDATE_FAIL");
+    post_expect(port, &h, "/api/v1/dec/drop-frame-interval",
+                "{\"stream\":{\"stream_id\":\"0\",\"drop_frame_interval\":-1}}", 400, 0);
+    post_expect(port, &h, "/api/v1/enc/bitrate",
+                "{\"stream\":{\"stream_id\":\"0\",\"bitrate\":-5}}", 400, 0);
+    post_expect(port, &h, "/api/v1/mux/max-latency", "{\"stream\":{\"max_latency\":-1}}", 400, 0);
+    post_expect(port, &h, "/api/v1/enc/force-idr",
+                "{\"stream\":{\"stream_id\":\"0\",\"force_idr\":\"yes\"}}", 400, 0);
+    post_expect(port, &h, "/api/v1/app/quit", "{\"stream\":{\"app_quit\":[1]}}", 400, 0);
+
+    /* conv/roi require stream_id (DS); so do the other per-stream routes. */
+    j = post_expect(port, &h, "/api/v1/conv/srccrop", "{\"stream\":{\"src_crop\":\"1:1:2:2\"}}",
+                    400, 0);
+    CHECK(j.get("reason", "").asString().find("SRC_CROP_UPDATE_FAIL") == 0,
+          "srccrop without stream_id → SRC_CROP_UPDATE_FAIL");
+    post_expect(port, &h, "/api/v1/conv/srccrop",
+                "{\"stream\":{\"stream_id\":\"0\",\"src_crop\":\"\"}}", 400, 0);
+    post_expect(port, &h, "/api/v1/dec/skip-frames", "{\"stream\":{\"skip_frames\":1}}", 400, 0);
+    post_expect(port, &h, "/api/v1/enc/bitrate", "{\"stream\":{\"bitrate\":1000}}", 400, 0);
+    post_expect(port, &h, "/api/v1/osd/process-mode", "{\"stream\":{\"process_mode\":1}}", 400, 0);
+    post_expect(port, &h, "/api/v1/inferserver/set-interval", "{\"stream\":{\"interval\":1}}", 400,
+                0);
+
+    j = post_expect(port, &h, "/api/v1/roi/update",
+                    "{\"stream\":{\"stream_id\":\"0\",\"roi_count\":0,\"roi\":[]}}", 400, 0);
+    CHECK(j.get("reason", "").asString().find("ROI_UPDATE_FAIL") == 0, "roi_count 0 → FAIL");
+    post_expect(port, &h, "/api/v1/roi/update",
+                "{\"stream\":{\"stream_id\":\"0\",\"roi_count\":1}}", 400, 0);
+    post_expect(port, &h, "/api/v1/roi/update",
+                "{\"stream\":{\"roi_count\":1,\"roi\":[{\"roi_id\":\"0\",\"left\":1,\"top\":1,"
+                "\"width\":1,\"height\":1}]}}",
+                400, 0);
+
+    /* Malformed / wrongly shaped bodies. */
+    post_expect(port, &h, "/api/v1/dec/skip-frames", "{not json", 400, 0);
+    post_expect(port, &h, "/api/v1/dec/skip-frames", "[1,2]", 400, 0);
+    post_expect(port, &h, "/api/v1/dec/skip-frames", "{\"stream\":5}", 400, 0);
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/osd/process-mode", NULL, &resp),
+          "POST without body connects");
+    CHECK(http_code(resp) == 400, "POST property route without body → 400");
+
+    /* Method check: property routes are POST-only. */
+    CHECK(http_exchange("GET", "127.0.0.1", port, "/api/v1/dec/skip-frames", NULL, &resp),
+          "GET on dec route connects");
+    CHECK(http_code(resp) == 405, "GET dec/skip-frames → 405");
+    CHECK(prop_total(h) == 1, "only the in-range drop-frame-interval reached a callback");
+
+    nvds_rest_server_stop(srv);
+}
+
+static void test_prop_without_callback(void)
+{
+    NvDsServerCallbacks cb = {};
+    NvDsRestServer *srv;
+    unsigned port = 0;
+    std::string resp;
+
+    srv = start_loopback(&cb, NULL, &port);
+    CHECK(srv != NULL, "start without property callbacks");
+    if (!srv)
+        return;
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/enc/bitrate",
+                        "{\"stream\":{\"stream_id\":\"0\",\"bitrate\":1000}}", &resp),
+          "POST enc/bitrate no cb");
+    CHECK(http_code(resp) == 501, "valid request, no enc_cb → 501");
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/enc/bitrate",
+                        "{\"stream\":{\"stream_id\":\"0\",\"bitrate\":-1}}", &resp),
+          "POST invalid enc/bitrate no cb");
+    CHECK(http_code(resp) == 400, "invalid request is 400 even without enc_cb");
+    nvds_rest_server_stop(srv);
+}
+
+static void test_version_404_query_413(void)
+{
+    NvDsServerCallbacks cb = {};
+    NvDsRestServer *srv;
+    unsigned port = 0;
+    std::string resp;
+    Json::Value seen_req;
+    Json::Value j;
+
+    cb.custom_cb_endpt["/api/v1/custom"] = [&](const Json::Value &req, const Json::Value &in,
+                                               Json::Value &out, struct mg_connection *conn,
+                                               void *ctx) {
+        (void)in;
+        (void)conn;
+        (void)ctx;
+        seen_req = req;
+        out["echo"] = "ok";
+        return StatusOk;
+    };
+    srv = start_loopback(&cb, NULL, &port);
+    CHECK(srv != NULL, "start for version/404/query/413");
+    if (!srv)
+        return;
+
+    /* GET /version → {"version": "... REST API Version v1"} (DS VersionInfo). */
+    CHECK(wait_http("GET", "127.0.0.1", port, "/version", NULL, &resp), "GET /version");
+    CHECK(http_code(resp) == 200, "GET /version → 200");
+    j = http_json(resp);
+    CHECK(j.get("version", "").asString().find("REST API Version v1") != std::string::npos,
+          "/version names REST API Version v1");
+
+    /* Unregistered path → 404 Not Found (not 400). */
+    CHECK(http_exchange("GET", "127.0.0.1", port, "/api/v1/no-such-route", NULL, &resp),
+          "GET unknown path");
+    CHECK(http_code(resp) == 404, "unknown path → 404");
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v2/stream/add", "{}", &resp),
+          "POST unknown version");
+    CHECK(http_code(resp) == 404, "unknown API version path → 404");
+
+    /* Custom endpoints see url (no query), method and query string. */
+    CHECK(http_exchange("GET", "127.0.0.1", port, "/api/v1/custom?a=1&b=2", NULL, &resp),
+          "GET custom with query");
+    CHECK(http_code(resp) == 200, "custom → 200");
+    CHECK(seen_req.get("url", "").asString() == "/api/v1/custom", "custom req url");
+    CHECK(seen_req.get("method", "").asString() == "GET", "custom req method");
+    CHECK(seen_req.get("query", "<absent>").asString() == "a=1&b=2", "custom req query");
+    CHECK(seen_req.get("remote_addr", "").asString() == "127.0.0.1", "custom req remote_addr");
+    CHECK(http_json(resp).get("echo", "").asString() == "ok", "custom out body");
+
+    /* Declared body beyond what the server accepts → 413, not a truncated parse. */
+    CHECK(http_raw(port,
+                   "POST /api/v1/stream/add HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                   "Content-Type: application/json\r\nContent-Length: 1048576\r\n"
+                   "Connection: close\r\n\r\n",
+                   &resp),
+          "oversized POST connects");
+    CHECK(http_code(resp) == 413, "Content-Length 1 MiB → 413");
+
+    CHECK(http_exchange("GET", "127.0.0.1", port, "/live", NULL, &resp), "server alive after 413");
+    CHECK(http_code(resp) == 200, "/live 200 after 413");
+    nvds_rest_server_stop(srv);
+}
+
+/* Last: on the base implementation a throwing callback terminates the process. */
+static void test_callback_exception(void)
+{
+    NvDsServerCallbacks cb = {};
+    NvDsRestServer *srv;
+    unsigned port = 0;
+    std::string resp;
+
+    /* nvmultiurisrcbin's s_dec_api_impl does std::stoi(stream_id). */
+    cb.dec_cb = [](NvDsServerDecInfo *info, void *ctx) {
+        (void)ctx;
+        (void)std::stoi(info->stream_id);
+    };
+    cb.stream_cb = [](NvDsServerStreamInfo *info, void *ctx) {
+        (void)info;
+        (void)ctx;
+        throw std::runtime_error("stream boom");
+    };
+    srv = start_loopback(&cb, NULL, &port);
+    CHECK(srv != NULL, "start for callback exception");
+    if (!srv)
+        return;
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/dec/skip-frames",
+                        "{\"stream\":{\"stream_id\":\"cam-a\",\"skip_frames\":1}}", &resp),
+          "POST dec with throwing callback");
+    CHECK(http_code(resp) == 500, "throwing dec_cb → 500");
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/stream/add", k_add_json, &resp),
+          "POST add with throwing callback");
+    CHECK(http_code(resp) == 500, "throwing stream_cb → 500");
+    CHECK(http_exchange("GET", "127.0.0.1", port, "/live", NULL, &resp),
+          "server alive after callback exceptions");
+    CHECK(http_code(resp) == 200, "/live 200 after callback exceptions");
+    nvds_rest_server_stop(srv);
+}
+
 int main(void)
 {
     test_header_enums();
@@ -361,6 +893,11 @@ int main(void)
     test_stream_add_remove_and_health();
     test_add_validation();
     test_live_ready_without_get_cb();
+    test_prop_routes_invoke_callbacks();
+    test_prop_validation();
+    test_prop_without_callback();
+    test_version_404_query_413();
+    test_callback_exception();
     if (g_fail) {
         fprintf(stderr, "%d failure(s)\n", g_fail);
         return 1;
