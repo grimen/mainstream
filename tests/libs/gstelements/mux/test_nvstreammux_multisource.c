@@ -21,6 +21,13 @@
  *    EOS-vs-last-batch race is exercised. No wall-clock thresholds.
  *  - the frames left over when the last pad goes EOS are sent as a final,
  *    possibly partial batch at once, without waiting for batched-push-timeout.
+ *  - per-pad backpressure (fork NvStreamMux::add_buffer -> SinkPad::wait_if_queue_full,
+ *    max_buffer_count = batch size): while downstream holds the mux, a source can
+ *    queue only about a batch of frames before its chain blocks (#282 finding: a
+ *    looping file source queued ~6000 frames).
+ *  - releasing the sink pad of a source that reached EOS first lets its queued frames
+ *    be batched (fork NvStreamMux::remove_pad waits, bounded, for the pad queue to
+ *    drain) instead of dropping them - nvmultiurisrcbin removes a source on EOS.
  */
 #include <stdio.h>
 #include <string.h>
@@ -53,7 +60,9 @@ typedef struct {
     GCond cond;
     GQueue bufs; /* GstBuffer*, in arrival order */
     gboolean eos;
-    guint after_eos; /* buffers the chain saw after EOS (must stay 0) */
+    guint after_eos;      /* buffers the chain saw after EOS (must stay 0) */
+    gboolean gate_closed; /* hold the mux thread inside gst_pad_push */
+    gboolean in_push;
 } Recv;
 
 static GstFlowReturn recv_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
@@ -61,6 +70,11 @@ static GstFlowReturn recv_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
     Recv *r = gst_pad_get_element_private(pad);
     (void)parent;
     g_mutex_lock(&r->lock);
+    r->in_push = TRUE;
+    g_cond_broadcast(&r->cond);
+    while (r->gate_closed)
+        g_cond_wait(&r->cond, &r->lock);
+    r->in_push = FALSE;
     if (r->eos)
         r->after_eos++;
     g_queue_push_tail(&r->bufs, buf);
@@ -462,6 +476,124 @@ static void test_eos_flushes_partial_batch_immediately(void)
     fixture_stop(&f);
 }
 
+static void gate_set(Recv *r, gboolean closed)
+{
+    g_mutex_lock(&r->lock);
+    r->gate_closed = closed;
+    g_cond_broadcast(&r->cond);
+    g_mutex_unlock(&r->lock);
+}
+
+static gboolean gate_wait_blocked(Recv *r, guint timeout_ms)
+{
+    gint64 end = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
+    gboolean ok;
+    g_mutex_lock(&r->lock);
+    while (!r->in_push && g_cond_wait_until(&r->cond, &r->lock, end))
+        ;
+    ok = r->in_push;
+    g_mutex_unlock(&r->lock);
+    return ok;
+}
+
+typedef struct {
+    Source *src;
+    guint n;
+    gint returned; /* atomic: pushes that came back */
+    gboolean ok;
+} Flood;
+
+static gpointer flood_thread(gpointer data)
+{
+    Flood *fl = data;
+    fl->ok = TRUE;
+    for (guint i = 0; i < fl->n; i++) {
+        fl->ok &= gst_pad_push(fl->src->pad, make_frame(fl->src->index, i, 0)) == GST_FLOW_OK;
+        g_atomic_int_inc(&fl->returned);
+    }
+    return NULL;
+}
+
+/* batch-size 2, downstream parked on the first batch: a source pushing 40
+ * frames must be blocked after about one batch worth of queued frames (the
+ * fork lets a pad hold max_buffer_count + 1 = 3). The bound is on a count, not
+ * on time: waiting longer can only let it grow if backpressure is missing.
+ * After the gate opens every frame is delivered, in order. */
+static void test_backpressure_bounds_pad_queue(void)
+{
+    const guint n = 40;
+    Fixture f;
+    Flood fl;
+    GThread *t;
+    gint returned;
+    if (!fixture_start(&f, FALSE, 4000000)) {
+        CHECK(0, "fixture start");
+        fixture_stop(&f);
+        return;
+    }
+    CHECK(source_preamble(&f.src[0]), "preamble sink_0");
+    CHECK(source_preamble(&f.src[1]), "preamble sink_1");
+    gate_set(&f.recv[0], TRUE);
+    fl.src = &f.src[0];
+    fl.n = n;
+    fl.returned = 0;
+    t = g_thread_new("mux-flood", flood_thread, &fl);
+    CHECK(gate_wait_blocked(&f.recv[0], 5000), "first batch parked downstream");
+    g_usleep(300 * 1000);
+    returned = g_atomic_int_get(&fl.returned);
+    if (returned > 6)
+        fprintf(stderr, "  %d of %u pushes returned while downstream was blocked\n", returned, n);
+    CHECK(returned <= 6, "sink pad blocks once about a batch of frames is queued");
+    gate_set(&f.recv[0], FALSE);
+    g_thread_join(t);
+    CHECK(fl.ok, "all pushes accepted once downstream drains");
+    CHECK(gst_pad_push_event(f.src[1].pad, gst_event_new_eos()), "EOS sink_1");
+    CHECK(gst_pad_push_event(f.src[0].pad, gst_event_new_eos()), "EOS sink_0");
+    CHECK(recv_wait_eos(&f.recv[0], 20000), "EOS reaches downstream");
+    {
+        const guint expect[N_SRC] = {n, 0};
+        check_mux_output(&f.recv[0], expect);
+    }
+    fixture_stop(&f);
+}
+
+/* sink_1 queues one frame (batch-size 2 not reached, 1 s timeout pending),
+ * goes EOS and is released at once, as nvmultiurisrcbin does on a source's
+ * EOS. The frame must still leave the mux; then sink_0 carries on. */
+static void test_release_after_eos_keeps_queued_frames(void)
+{
+    Fixture f;
+    guint got[N_SRC] = {0};
+    if (!fixture_start(&f, FALSE, 1000000)) {
+        CHECK(0, "fixture start");
+        fixture_stop(&f);
+        return;
+    }
+    CHECK(source_preamble(&f.src[0]), "preamble sink_0");
+    CHECK(source_preamble(&f.src[1]), "preamble sink_1");
+    CHECK(gst_pad_push(f.src[1].pad, make_frame(1, 0, 0)) == GST_FLOW_OK, "push sink_1");
+    CHECK(gst_pad_push_event(f.src[1].pad, gst_event_new_eos()), "EOS sink_1");
+    gst_pad_unlink(f.src[1].pad, f.mux_sinks[1]);
+    gst_element_release_request_pad(f.mux, f.mux_sinks[1]);
+    gst_object_unref(f.mux_sinks[1]);
+    f.mux_sinks[1] = NULL;
+    f.src[0].n_frames = 2;
+    CHECK(source_frames(&f.src[0]), "frames sink_0");
+    CHECK(gst_pad_push_event(f.src[0].pad, gst_event_new_eos()), "EOS sink_0");
+    CHECK(recv_wait_eos(&f.recv[0], 20000), "EOS reaches downstream");
+    for (GList *l = f.recv[0].bufs.head; l; l = l->next) {
+        NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(l->data);
+        for (NvDsMetaList *fl = bm ? bm->frame_meta_list : NULL; fl; fl = fl->next) {
+            NvDsFrameMeta *fm = fl->data;
+            if (fm->source_id < N_SRC)
+                got[fm->source_id]++;
+        }
+    }
+    CHECK(got[1] == 1, "the released source's queued frame is batched, not dropped");
+    CHECK(got[0] == 2, "the remaining source's frames are batched");
+    fixture_stop(&f);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -470,6 +602,8 @@ int main(int argc, char **argv)
     test_eos_flushes_partial_batch_immediately();
     test_threaded_sources_all_frames_monotonic_pts();
     test_threaded_sources_through_demux();
+    test_backpressure_bounds_pad_queue();
+    test_release_after_eos_keeps_queued_frames();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

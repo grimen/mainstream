@@ -65,6 +65,15 @@ CUDA line-by-line port.
   gets that bump, so batch PTS never goes back. Per-frame PTS stays in
   `frame_meta->buf_pts`, which nvstreamdemux restores. Audio batches keep the
   first entry's PTS.
+- Backpressure (fork `NvStreamMux::add_buffer` → `SinkPad::wait_if_queue_full`):
+  each sink pad's limit grows to the current batch size, and the chain blocks
+  while the pad holds more frames than that. Flushing, stopping or releasing
+  the pad ends the wait with `GST_FLOW_FLUSHING`.
+- Pad release (fork `NvStreamMux::remove_pad`): the pad's queued frames are
+  batched first, with a 5 s cap as in the fork. A batch still holding them
+  finishes its push before the pad is removed. nvmultiurisrcbin releases a
+  source's pad on that source's EOS. Pads are ref-counted, so a queued or
+  in-flight frame never points at a freed pad.
 - Output `video/x-raw` (and `video/x-raw(memory:NVMM)`) NV12 / RGBA / I420.
   Batch surface is `NVBUF_MEM_CUDA_DEVICE` (SYSTEM fallback). When HIP is
   present, compose is D2D into the dest slot (`mux_hip.cu`); host-mapped

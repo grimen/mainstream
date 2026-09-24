@@ -100,6 +100,10 @@ typedef struct {
     gboolean had_buffer; /* fork SinkPad left SOURCE_STATE_IDLE */
     GstSegment segment;  /* for sync-inputs running time (NvTimeSync::SetSegment) */
     gboolean have_segment;
+    guint max_queued;  /* SinkPad max_buffer_count: grows to the batch size */
+    gboolean released; /* release_pad in progress: a blocked chain must leave */
+    guint inflight;    /* frames of this pad in a batch being composed/pushed */
+    gint ref;          /* the pad plus each queued item and in-flight batch */
 } GstNvMuxPad;
 
 typedef struct {
@@ -399,13 +403,48 @@ static GstStaticPadTemplate sink_audio_tmpl = GST_STATIC_PAD_TEMPLATE(
 static GstStaticPadTemplate src_audio_tmpl =
     GST_STATIC_PAD_TEMPLATE("src_audio", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS(AUDIO_CAPS));
 
+static GstNvMuxPad *pad_ref(GstNvMuxPad *mpad)
+{
+    g_atomic_int_inc(&mpad->ref);
+    return mpad;
+}
+
+static void pad_unref(GstNvMuxPad *mpad)
+{
+    if (mpad && g_atomic_int_dec_and_test(&mpad->ref))
+        g_free(mpad);
+}
+
 static void item_free(GstNvMuxItem *it)
 {
     if (!it)
         return;
     if (it->buf)
         gst_buffer_unref(it->buf);
+    pad_unref(it->mpad);
     g_free(it);
+}
+
+/* Marks a taken batch's pads in flight until mux_loop has pushed it; returns
+ * the pads (each with a ref) for inflight_done(). mux->lock held. */
+static GList *inflight_begin(GList *items, GList *pads)
+{
+    for (GList *l = items; l; l = l->next) {
+        GstNvMuxPad *p = ((GstNvMuxItem *)l->data)->mpad;
+        p->inflight++;
+        pads = g_list_prepend(pads, pad_ref(p));
+    }
+    return pads;
+}
+
+static void inflight_done(GList *pads)
+{
+    for (GList *l = pads; l; l = l->next) {
+        GstNvMuxPad *p = l->data;
+        p->inflight--;
+        pad_unref(p);
+    }
+    g_list_free(pads);
 }
 
 static void pending_clear(GstNvStreamMux *mux)
@@ -589,6 +628,7 @@ static void sync_prune(GstNvStreamMux *mux)
                 it->mpad->index, GST_TIME_ARGS(it->rt), GST_TIME_ARGS(now));
             g_queue_delete_link(mux->pending, l);
             item_free(it);
+            g_cond_broadcast(&mux->cond);
         }
         l = next;
     }
@@ -1103,6 +1143,7 @@ static gpointer mux_loop(gpointer data)
             GstFlowReturn vflow = GST_FLOW_OK;
             GstFlowReturn aflow = GST_FLOW_OK;
             GstClockTime vpts = GST_CLOCK_TIME_NONE;
+            GList *inflight = NULL;
             gboolean main_audio = mux->main_audio;
             if (video_ready(mux, now)) {
                 vbatch = video_take(mux);
@@ -1112,6 +1153,8 @@ static gpointer mux_loop(gpointer data)
             }
             if (audio_ready(mux, now))
                 abatch = queue_take(mux->pending_audio, mux->batch_size, &mux->first_audio_us);
+            inflight = inflight_begin(abatch, inflight_begin(vbatch, NULL));
+            g_cond_broadcast(&mux->cond); /* room for blocked chains */
             g_mutex_unlock(&mux->lock);
             if (vbatch)
                 vflow = main_audio ? push_audio_batch_list(mux, vbatch, mux->srcpad)
@@ -1119,6 +1162,7 @@ static gpointer mux_loop(gpointer data)
             if (abatch)
                 aflow = push_audio_batch_list(mux, abatch, mux->src_audio);
             g_mutex_lock(&mux->lock);
+            inflight_done(inflight);
             g_cond_broadcast(&mux->cond);
             if (vflow != GST_FLOW_OK && vflow != GST_FLOW_FLUSHING && vflow != GST_FLOW_NOT_LINKED)
                 break;
@@ -1167,6 +1211,33 @@ static gboolean caps_are_audio(GstCaps *caps)
     return st && gst_structure_has_name(st, "audio/x-raw");
 }
 
+/* Frames of mpad still waiting in its queue. Called with mux->lock held. */
+static guint pad_queued(GstNvStreamMux *mux, GstNvMuxPad *mpad)
+{
+    GQueue *q = mpad->aux ? mux->pending_audio : mux->pending;
+    guint n = 0;
+    for (GList *l = q->head; l; l = l->next)
+        if (((GstNvMuxItem *)l->data)->mpad == mpad)
+            n++;
+    return n;
+}
+
+/* NvStreamMux::add_buffer + SinkPad::wait_if_queue_full: the pad's limit
+ * grows to the current batch size, and the chain blocks while the pad holds
+ * more than that, so a fast source cannot queue without bound. Returns FALSE
+ * when the wait was cut short (flushing, stopping, pad released). Called with
+ * mux->lock held. */
+static gboolean wait_pad_room(GstNvStreamMux *mux, GstNvMuxPad *mpad)
+{
+    guint bs = mpad->aux ? mux->batch_size : video_batch_size(mux);
+    if (bs > mpad->max_queued)
+        mpad->max_queued = bs;
+    while (!mux->flushing && !mux->stop && !mpad->released && mpad->max_queued &&
+           pad_queued(mux, mpad) > mpad->max_queued)
+        g_cond_wait(&mux->cond, &mux->lock);
+    return !mux->flushing && !mux->stop && !mpad->released;
+}
+
 static GstFlowReturn gst_nvstreammux_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
 {
     GstNvStreamMux *mux = GST_NVSTREAMMUX(parent);
@@ -1176,7 +1247,7 @@ static GstFlowReturn gst_nvstreammux_chain(GstPad *pad, GstObject *parent, GstBu
         return GST_FLOW_ERROR;
     }
     g_mutex_lock(&mux->lock);
-    if (mux->flushing || mux->stop) {
+    if (!wait_pad_room(mux, mpad)) {
         g_mutex_unlock(&mux->lock);
         gst_buffer_unref(buf);
         return GST_FLOW_FLUSHING;
@@ -1184,7 +1255,7 @@ static GstFlowReturn gst_nvstreammux_chain(GstPad *pad, GstObject *parent, GstBu
     GstNvMuxItem *it = g_new0(GstNvMuxItem, 1);
     GQueue *q = mpad->aux ? mux->pending_audio : mux->pending;
     it->buf = buf;
-    it->mpad = mpad;
+    it->mpad = pad_ref(mpad);
     it->slots = mpad->is_audio && mpad->anvmm ? nvmm_audio_entries(buf) : 1;
     /* gstnvstreammux.cpp chain: the NTP timestamp is taken on arrival
      * (GST_NVDS_NTP_CALC_MODE_SYSTEM_TIME). RTCP mode (attach-sys-ts=0)
@@ -1434,6 +1505,7 @@ static GstPad *gst_nvstreammux_request_new_pad(GstElement *element, GstPadTempla
     GstPad *pad = gst_pad_new_from_template(templ, pname);
     g_free(pname);
     GstNvMuxPad *mpad = g_new0(GstNvMuxPad, 1);
+    mpad->ref = 1;
     mpad->pad = pad;
     mpad->index = index;
     mpad->is_audio = is_audio;
@@ -1455,14 +1527,30 @@ static void gst_nvstreammux_release_pad(GstElement *element, GstPad *pad)
     GstNvMuxPad *mpad = pad_from_gst(pad);
     g_mutex_lock(&mux->lock);
     if (mpad) {
+        gint64 end = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+        mpad->released = TRUE; /* a chain blocked on a full queue leaves */
+        g_cond_broadcast(&mux->cond);
+        /* NvStreamMux::remove_pad: let the pad's queued frames be batched
+         * first (at most 5 s, as the fork), and let a batch that holds them
+         * finish its push, so a source released on its EOS (nvmultiurisrcbin)
+         * loses nothing and its frames leave before the app drops per-source
+         * state. Not from the batching thread itself. */
+        if (g_thread_self() != mux->loop_thread)
+            while (!mux->stop && !mux->flushing && mux->loop_alive && mux->batch_size &&
+                   (pad_queued(mux, mpad) > 0 || mpad->inflight > 0))
+                if (!g_cond_wait_until(&mux->cond, &mux->lock, end))
+                    break;
         drain_pad_queue(mux->pending, mpad);
         drain_pad_queue(mux->pending_audio, mpad);
         mux->sinks = g_list_remove(mux->sinks, mpad);
-        g_free(mpad);
         mux->main_audio = main_carries(mux, NULL, TRUE);
+        g_cond_broadcast(&mux->cond);
     }
     g_mutex_unlock(&mux->lock);
+    /* Deactivation waits for a running chain to return, so mpad is freed
+     * only once no chain can still use it. */
     gst_pad_set_active(pad, FALSE);
+    pad_unref(mpad);
     gst_element_remove_pad(element, pad);
 }
 
@@ -1490,6 +1578,7 @@ static GstStateChangeReturn gst_nvstreammux_change_state(GstElement *element, Gs
             GstNvMuxPad *p = l->data;
             p->eos = FALSE;
             p->had_buffer = FALSE;
+            p->max_queued = 0;
         }
         if (!mux->loop_thread)
             mux->loop_alive = TRUE;
@@ -1668,7 +1757,7 @@ static void gst_nvstreammux_finalize(GObject *obj)
     if (mux->pending_audio)
         g_queue_free(mux->pending_audio);
     for (GList *l = mux->sinks; l; l = l->next)
-        g_free(l->data);
+        pad_unref(l->data);
     g_list_free(mux->sinks);
     g_free(mux->config_file_path);
     gst_nv_mux_config_clear(&mux->cfg);
