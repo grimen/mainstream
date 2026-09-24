@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvdsmodelmux — join NvDsObjectMeta from two inference sinks onto the
- * primary pad's buffer. CLOSED-SET name; clean-room. Not nvdsmetamux
- * (no config-file / pts-tolerance / active-pad).
+ * nvdsmodelmux — join inference meta from parallel model branches onto the
+ * primary pad's (sink_0) buffer. For each source id, objects and frame-level
+ * meta of the same frame (running-time PTS within half a frame) on the other
+ * pads are copied in; older buffers there are dropped, newer ones wait for
+ * their frame. Output EOS follows sink_0. CLOSED-SET name; clean-room.
+ * Not nvdsmetamux (no config-file / pts-tolerance / active-pad).
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -76,22 +79,71 @@ static NvDsFrameMeta *frame_by_source(NvDsBatchMeta *batch, guint source_id)
     return NULL;
 }
 
-static void merge_objects(GstBuffer *dst_buf, GstBuffer *src_buf)
+/* Join the other branch's inference output for the same source into the
+ * primary frame: objects (with their classifier / user meta) and frame-level
+ * meta (frame user meta such as tensor or segmentation output, display meta). */
+static void merge_frames(GstBuffer *dst_buf, GstBuffer *src_buf)
 {
     NvDsBatchMeta *dst = gst_buffer_get_nvds_batch_meta(dst_buf);
     NvDsBatchMeta *src = gst_buffer_get_nvds_batch_meta(src_buf);
     NvDsMetaList *l;
 
-    if (!dst || !src)
+    if (!dst || !src || dst == src)
         return;
     nvds_acquire_meta_lock(dst);
     for (l = src->frame_meta_list; l; l = l->next) {
         NvDsFrameMeta *sf = (NvDsFrameMeta *)l->data;
         NvDsFrameMeta *df = frame_by_source(dst, sf->source_id);
-        if (df && sf->obj_meta_list)
+        if (!df)
+            continue;
+        if (sf->obj_meta_list)
             nvds_copy_obj_meta_list(sf->obj_meta_list, df);
+        if (sf->frame_user_meta_list)
+            nvds_copy_frame_user_meta_list(sf->frame_user_meta_list, df);
+        if (sf->display_meta_list)
+            nvds_copy_display_meta_list(sf->display_meta_list, df);
     }
     nvds_release_meta_lock(dst);
+}
+
+static GstClockTime buffer_running_time(GstAggregatorPad *p, GstBuffer *b)
+{
+    GstClockTime pts = GST_BUFFER_PTS(b);
+    GstClockTime rt;
+
+    if (!GST_CLOCK_TIME_IS_VALID(pts))
+        return GST_CLOCK_TIME_NONE;
+    GST_OBJECT_LOCK(p);
+    rt = gst_segment_to_running_time(&p->segment, GST_FORMAT_TIME, pts);
+    GST_OBJECT_UNLOCK(p);
+    return rt;
+}
+
+/* Where another pad's head buffer sits relative to the primary frame. */
+typedef enum { HEAD_NONE, HEAD_STALE, HEAD_SAME, HEAD_FUTURE } HeadPos;
+
+typedef struct {
+    GstAggregatorPad *primary;
+    GstClockTime primary_rt;
+    GstClockTime tolerance;
+    GstBuffer *out;
+} JoinCtx;
+
+static HeadPos head_position(const JoinCtx *ctx, GstAggregatorPad *p, GstBuffer *head)
+{
+    GstClockTime rt;
+
+    if (!head)
+        return HEAD_NONE;
+    rt = buffer_running_time(p, head);
+    /* No usable timestamps on either side: pair buffers in arrival order. */
+    if (!GST_CLOCK_TIME_IS_VALID(rt) || !GST_CLOCK_TIME_IS_VALID(ctx->primary_rt))
+        return HEAD_SAME;
+    if (rt + ctx->tolerance < ctx->primary_rt)
+        return HEAD_STALE;
+    if (rt > ctx->primary_rt + ctx->tolerance)
+        return HEAD_FUTURE;
+    return HEAD_SAME;
 }
 
 static GstFlowReturn foreach_sink_pad(GstNvDsModelMux *mux,
@@ -118,6 +170,7 @@ static GstFlowReturn foreach_sink_pad(GstNvDsModelMux *mux,
             }
             case GST_ITERATOR_RESYNC:
                 gst_iterator_resync(it);
+                ret = GST_FLOW_OK;
                 break;
             case GST_ITERATOR_ERROR:
             case GST_ITERATOR_DONE:
@@ -130,84 +183,92 @@ static GstFlowReturn foreach_sink_pad(GstNvDsModelMux *mux,
     return ret;
 }
 
-static GstFlowReturn check_ready(GstNvDsModelMux *mux, GstAggregatorPad *p, gpointer user)
+/* Drop buffers older than the primary frame; wait while a pad that is not
+ * EOS has nothing queued that could still match it. */
+static GstFlowReturn settle_other(GstNvDsModelMux *mux, GstAggregatorPad *p, gpointer user)
 {
-    gboolean *any_live = user;
-    (void)mux;
-    if (!gst_aggregator_pad_is_eos(p))
-        *any_live = TRUE;
-    if (!gst_aggregator_pad_is_eos(p) && !gst_aggregator_pad_has_buffer(p))
-        return GST_AGGREGATOR_FLOW_NEED_DATA;
-    return GST_FLOW_OK;
-}
-
-static GstFlowReturn drop_other(GstNvDsModelMux *mux, GstAggregatorPad *p, gpointer user)
-{
-    GstAggregatorPad *primary = user;
-    GstBuffer *drop;
-    (void)mux;
-    if (p == primary)
-        return GST_FLOW_OK;
-    drop = gst_aggregator_pad_pop_buffer(p);
-    if (drop)
-        gst_buffer_unref(drop);
-    return GST_FLOW_OK;
-}
-
-typedef struct {
-    GstAggregatorPad *primary;
-    GstBuffer *out;
-} MergeCtx;
-
-static GstFlowReturn merge_other(GstNvDsModelMux *mux, GstAggregatorPad *p, gpointer user)
-{
-    MergeCtx *ctx = user;
-    GstBuffer *other;
+    JoinCtx *ctx = user;
     (void)mux;
     if (p == ctx->primary)
         return GST_FLOW_OK;
-    other = gst_aggregator_pad_peek_buffer(p);
-    if (!other)
+    for (;;) {
+        GstBuffer *head = gst_aggregator_pad_peek_buffer(p);
+        HeadPos pos = head_position(ctx, p, head);
+        if (head)
+            gst_buffer_unref(head);
+        if (pos == HEAD_STALE) {
+            gst_aggregator_pad_drop_buffer(p);
+            continue;
+        }
+        if (pos == HEAD_NONE && !gst_aggregator_pad_is_eos(p))
+            return GST_AGGREGATOR_FLOW_NEED_DATA;
         return GST_FLOW_OK;
-    merge_objects(ctx->out, other);
-    gst_buffer_unref(other);
+    }
+}
+
+static GstFlowReturn join_other(GstNvDsModelMux *mux, GstAggregatorPad *p, gpointer user)
+{
+    JoinCtx *ctx = user;
+    GstBuffer *head;
+    (void)mux;
+    if (p == ctx->primary)
+        return GST_FLOW_OK;
+    head = gst_aggregator_pad_peek_buffer(p);
+    if (head_position(ctx, p, head) == HEAD_SAME) {
+        merge_frames(ctx->out, head);
+        gst_aggregator_pad_drop_buffer(p);
+    }
+    if (head)
+        gst_buffer_unref(head);
+    return GST_FLOW_OK;
+}
+
+static GstFlowReturn flush_other(GstNvDsModelMux *mux, GstAggregatorPad *p, gpointer user)
+{
+    (void)mux;
+    if (p != user)
+        while (gst_aggregator_pad_drop_buffer(p))
+            ;
     return GST_FLOW_OK;
 }
 
 static GstFlowReturn gst_nvdsmodelmux_aggregate(GstAggregator *agg, gboolean timeout)
 {
     GstNvDsModelMux *mux = GST_NVDSMODELMUX(agg);
-    GstAggregatorPad *primary;
-    GstBuffer *out;
-    gboolean any_live = FALSE;
-    GstFlowReturn ready;
-    MergeCtx ctx;
+    GstBuffer *head, *out;
+    GstFlowReturn ret;
+    JoinCtx ctx;
 
     (void)timeout;
-    primary = find_primary_pad(mux);
-    if (!primary)
+    ctx.primary = find_primary_pad(mux);
+    if (!ctx.primary)
         return GST_AGGREGATOR_FLOW_NEED_DATA;
 
-    ready = foreach_sink_pad(mux, check_ready, &any_live);
-    if (ready != GST_FLOW_OK)
-        return ready;
-
-    if (!gst_aggregator_pad_has_buffer(primary)) {
-        if (!any_live)
+    head = gst_aggregator_pad_peek_buffer(ctx.primary);
+    if (!head) {
+        /* Output follows the primary pad: nothing left to attach meta to. */
+        if (gst_aggregator_pad_is_eos(ctx.primary)) {
+            foreach_sink_pad(mux, flush_other, ctx.primary);
             return GST_FLOW_EOS;
+        }
         return GST_AGGREGATOR_FLOW_NEED_DATA;
     }
+    ctx.primary_rt = buffer_running_time(ctx.primary, head);
+    /* Same frame = within half a frame period; exact PTS when unknown. */
+    ctx.tolerance = GST_BUFFER_DURATION_IS_VALID(head) ? GST_BUFFER_DURATION(head) / 2 : 0;
+    gst_buffer_unref(head);
+    ctx.out = NULL;
 
-    out = gst_aggregator_pad_pop_buffer(primary);
+    ret = foreach_sink_pad(mux, settle_other, &ctx);
+    if (ret != GST_FLOW_OK)
+        return ret;
+
+    out = gst_aggregator_pad_pop_buffer(ctx.primary);
     if (!out)
         return GST_AGGREGATOR_FLOW_NEED_DATA;
-    out = gst_buffer_make_writable(out);
-
-    ctx.primary = primary;
-    ctx.out = out;
-    foreach_sink_pad(mux, merge_other, &ctx);
-    foreach_sink_pad(mux, drop_other, primary);
-    return gst_aggregator_finish_buffer(agg, out);
+    ctx.out = gst_buffer_make_writable(out);
+    foreach_sink_pad(mux, join_other, &ctx);
+    return gst_aggregator_finish_buffer(agg, ctx.out);
 }
 
 static GstClockTime gst_nvdsmodelmux_get_next_time(GstAggregator *agg)
