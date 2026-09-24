@@ -33,6 +33,9 @@
     "video/x-mjpeg, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]"
 
 #define RAW_CAPS                                                                                   \
+    "video/x-raw(memory:NVMM), format=(string){ NV12, I420, Y444 }, "                            \
+    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
+    "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
     "video/x-raw(memory:VAMemory), format=(string){ NV12, I420, Y444 }, "                          \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
@@ -82,9 +85,12 @@ static GstCaps *dummy_raw_caps(GstNvV4l2DummyDec *self)
         fps_n = 30;
         fps_d = 1;
     }
-    return gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12", "width", G_TYPE_INT,
-                               w, "height", G_TYPE_INT, h, "framerate", GST_TYPE_FRACTION, fps_n,
-                               fps_d, NULL);
+    GstCaps *caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12",
+                                        "width", G_TYPE_INT, w, "height", G_TYPE_INT, h,
+                                        "framerate", GST_TYPE_FRACTION, fps_n, fps_d, NULL);
+    if (g_strcmp0(g_getenv("MAINSTREAM_CPU_NVMM_ALIAS"), "1") == 0)
+        gst_caps_set_features(caps, 0, gst_caps_features_new("memory:NVMM", NULL));
+    return caps;
 }
 
 static void dummy_info_from_caps(GstNvV4l2DummyDec *self, GstCaps *caps)
@@ -475,14 +481,16 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
     guint n = 0;
     GstElement *chain[4];
     gboolean va = g_str_has_prefix(factory, "va");
+    gboolean alias = g_strcmp0(g_getenv("MAINSTREAM_CPU_NVMM_ALIAS"), "1") == 0 &&
+                     have_factory("nvvideoconvert");
 
     self->decoder = gst_element_factory_make(factory, "dec");
     if (!self->decoder)
         return FALSE;
     apply_decoder_props(self);
     chain[n++] = self->decoder;
-    if (convert && !va && have_factory("videoconvert")) {
-        self->vc = gst_element_factory_make("videoconvert", "vc");
+    if (convert && !va && (have_factory("videoconvert") || have_factory("nvvideoconvert"))) {
+        self->vc = gst_element_factory_make(alias ? "nvvideoconvert" : "videoconvert", "vc");
         if (self->vc)
             chain[n++] = self->vc;
     }
@@ -490,7 +498,9 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
     if (convert && !va) {
         self->outcaps = gst_element_factory_make("capsfilter", "outcaps");
         if (self->outcaps) {
-            GstCaps *c = gst_caps_from_string("video/x-raw, format=(string)NV12");
+            GstCaps *c = gst_caps_from_string(alias ?
+                "video/x-raw(memory:NVMM), format=(string)NV12" :
+                "video/x-raw, format=(string)NV12");
             g_object_set(self->outcaps, "caps", c, NULL);
             gst_caps_unref(c);
             chain[n++] = self->outcaps;
