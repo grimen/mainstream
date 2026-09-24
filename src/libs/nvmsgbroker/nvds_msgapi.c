@@ -11,6 +11,7 @@
 
 #include "msgapi_azure.h"
 #include "msgapi_internal.h"
+#include "msgapi_mqtt.h"
 #include "nvds_msgapi.h"
 
 #include <glib.h>
@@ -86,7 +87,7 @@ NvDsMsgApiHandle nvds_msgapi_connect(char *connection_str, nvds_msgapi_connect_c
     }
     if (has_scheme(connection_str, "mqtt")) {
 #ifdef MAINSTREAM_HAVE_MOSQUITTO
-        return msgapi_mqtt_connect(connection_str, connect_cb);
+        return msgapi_mqtt_connect_config(connection_str, connect_cb, config_path);
 #else
         return down(connect_cb);
 #endif
@@ -176,6 +177,10 @@ NvDsMsgApiErrorType nvds_msgapi_send_async(NvDsMsgApiHandle h_ptr, char *topic,
                                            const uint8_t *payload, size_t nbuf,
                                            nvds_msgapi_send_cb_t send_callback, void *user_ptr)
 {
+#ifdef MAINSTREAM_HAVE_MOSQUITTO
+    if (handle_kind(h_ptr) == MSGAPI_KIND_MQTT)
+        return msgapi_mqtt_send_async(h_ptr, topic, payload, nbuf, send_callback, user_ptr);
+#endif
 #ifdef MAINSTREAM_HAVE_GIO
     if (handle_kind(h_ptr) == MSGAPI_KIND_AZURE)
         return msgapi_azure_send_async(h_ptr, topic, payload, nbuf, send_callback, user_ptr);
@@ -318,6 +323,8 @@ char *nvds_msgapi_get_protocol_name(void)
 NvDsMsgApiErrorType nvds_msgapi_connection_signature(char *broker_str, char *cfg, char *output_str,
                                                      int max_len)
 {
+    if (has_scheme(broker_str, "mqtt"))
+        return msgapi_mqtt_connection_signature(broker_str, cfg, output_str, max_len);
     if (msgapi_azure_claims(broker_str, cfg))
         return msgapi_azure_connection_signature(broker_str, cfg, output_str, max_len);
     if (!output_str || max_len <= 0)

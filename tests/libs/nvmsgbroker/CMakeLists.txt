@@ -60,6 +60,26 @@ if(RABBITMQ_FOUND)
 endif()
 add_test(NAME nvmsgbroker_amqp COMMAND test_nvmsgbroker_amqp)
 
+# MQTT adapter config / connection-string / signature contract (#374); no broker needed.
+add_executable(test_nvmsgbroker_mqtt test_nvmsgbroker_mqtt.c)
+target_include_directories(test_nvmsgbroker_mqtt PRIVATE ${CMAKE_SOURCE_DIR}/libs/nvmsgbroker)
+target_link_libraries(test_nvmsgbroker_mqtt PRIVATE nvds_msgbroker)
+target_compile_options(test_nvmsgbroker_mqtt PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvmsgbroker_mqtt COMMAND test_nvmsgbroker_mqtt)
+
+# MQTT adapter behaviour through the public nvds_msgapi API (#374). The live run starts
+# user-space mosquitto brokers and SKIPs without libmosquitto or a mosquitto binary.
+add_executable(test_nvmsgbroker_mqtt_api test_nvmsgbroker_mqtt_api.c)
+target_link_libraries(test_nvmsgbroker_mqtt_api PRIVATE nvds_msgbroker)
+target_compile_options(test_nvmsgbroker_mqtt_api PRIVATE -Wall -Wextra -Werror)
+if(MOSQUITTO_FOUND)
+    target_compile_definitions(test_nvmsgbroker_mqtt_api PRIVATE MAINSTREAM_HAVE_MOSQUITTO=1)
+endif()
+add_test(NAME nvmsgbroker_mqtt_api COMMAND test_nvmsgbroker_mqtt_api offline)
+add_test(NAME nvmsgbroker_mqtt_api_live COMMAND test_nvmsgbroker_mqtt_api live)
+set_tests_properties(nvmsgbroker_mqtt_api_live PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP"
+                                                          TIMEOUT 120)
+
 # Azure IoT Hub adapter contract (#375): config, connection string, properties, signature,
 # SAS token; transport against an in-process fake IoT Hub MQTT endpoint. No hub needed.
 pkg_check_modules(GIO QUIET gio-2.0)
