@@ -42,7 +42,27 @@ typedef struct {
     guint buffers;
     guint batches;
     guint max_frames;
+    /* #339: frame_meta->sensorInfo_meta filled from the source table
+     * (creator s_nvmultiurisrcbincreator_probe_func_add_sensorInfo). */
+    const char *uri;
+    guint sensor_ok;
+    guint sensor_bad;
 } ProbeStats;
+
+static void check_sensor_info(ProbeStats *st, const NvDsFrameMeta *fm)
+{
+    gchar *want_id = g_strdup_printf("cam%u", fm->source_id);
+    gchar *want_name = g_strdup_printf("name%u", fm->source_id);
+    const NvDsSensorInfo_meta *si = &fm->sensorInfo_meta;
+
+    if (si->source_id == fm->source_id && g_strcmp0(si->sensor_id, want_id) == 0 &&
+        g_strcmp0(si->sensor_name, want_name) == 0 && g_strcmp0(si->uri, st->uri) == 0)
+        st->sensor_ok++;
+    else
+        st->sensor_bad++;
+    g_free(want_id);
+    g_free(want_name);
+}
 
 static gboolean have_factory(const char *name)
 {
@@ -69,6 +89,10 @@ static GstPadProbeReturn count_buffers(GstPad *pad, GstPadProbeInfo *info, gpoin
             st->batches++;
             if (bm->num_frames_in_batch > st->max_frames)
                 st->max_frames = bm->num_frames_in_batch;
+            if (st->uri) {
+                for (NvDsFrameMetaList *l = bm->frame_meta_list; l; l = l->next)
+                    check_sensor_info(st, l->data);
+            }
         }
     }
     return GST_PAD_PROBE_OK;
@@ -196,7 +220,8 @@ static void test_uri_list(const char *uri, int nsrc)
     GstPad *sinkpad;
     GstBus *bus;
     GstMessage *msg;
-    ProbeStats st = {0, 0, 0};
+    ProbeStats st = {0, 0, 0, uri, 0, 0};
+    guint nuri_ready = 0;
     gchar *desc, *list;
     int i;
 
@@ -207,10 +232,12 @@ static void test_uri_list(const char *uri, int nsrc)
         list = more;
     }
     desc = g_strdup_printf("nvmultiurisrcbin name=src uri-list=\"%s\" sensor-id-list=cam0%s "
+                           "sensor-name-list=name0%s "
                            "max-batch-size=%d width=%d height=%d disable-audio=true "
                            "file-loop=false batched-push-timeout=33000 port=0 ! "
                            "fakesink name=sink sync=false async=false",
-                           list, nsrc > 1 ? ",cam1" : "", nsrc, FRAME_W, FRAME_H);
+                           list, nsrc > 1 ? ",cam1" : "", nsrc > 1 ? ",name1" : "", nsrc, FRAME_W,
+                           FRAME_H);
     g_free(list);
     pipe = gst_parse_launch(desc, &err);
     g_free(desc);
@@ -233,6 +260,11 @@ static void test_uri_list(const char *uri, int nsrc)
         gst_pad_add_probe(sinkpad, GST_PAD_PROBE_TYPE_BUFFER, count_buffers, &st, NULL);
 
     bus = gst_element_get_bus(pipe);
+    /* DS 9.1 removes a source once it reaches EOS (#339), so the inner
+     * graph is counted when the uri-list sources exist (NULL->READY). */
+    CHECK(gst_element_set_state(pipe, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
+          "uri-list READY");
+    nuri_ready = src ? count_factory(GST_BIN(src), "nvurisrcbin") : 0;
     CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
           "uri-list PLAYING");
     msg = gst_bus_timed_pop_filtered(bus, 25 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
@@ -255,12 +287,14 @@ static void test_uri_list(const char *uri, int nsrc)
 
     CHECK(st.buffers >= 1, "≥1 muxed buffer");
     CHECK(st.batches >= 1, "mux NvDsBatchMeta on ≥1 buffer");
+    printf("uri-list n=%d sensorInfo ok=%u bad=%u\n", nsrc, st.sensor_ok, st.sensor_bad);
+    CHECK(st.sensor_ok >= 1, "frame sensorInfo_meta filled (id/name/uri/source_id)");
+    CHECK(st.sensor_bad == 0, "every frame sensorInfo_meta matches its source");
     if (src) {
-        guint nuri = count_factory(GST_BIN(src), "nvurisrcbin");
         guint nmux = count_factory(GST_BIN(src), "nvstreammux");
         printf("uri-list n=%d buffers=%u batches=%u max_frames=%u nvurisrcbin=%u mux=%u\n", nsrc,
-               st.buffers, st.batches, st.max_frames, nuri, nmux);
-        CHECK(nuri == (guint)nsrc, "inner nvurisrcbin count matches uri-list");
+               st.buffers, st.batches, st.max_frames, nuri_ready, nmux);
+        CHECK(nuri_ready == (guint)nsrc, "inner nvurisrcbin count matches uri-list");
         CHECK(nmux >= 1, "inner nvstreammux");
     }
 
@@ -334,10 +368,11 @@ static void test_rest_add(const char *uri)
     GstElement *pipe, *src, *sink;
     GstPad *sinkpad;
     GstBus *bus;
-    ProbeStats st = {0, 0, 0};
+    ProbeStats st = {0, 0, 0, NULL, 0, 0};
     gchar *desc, *body;
     char resp[2048];
     guint port = pick_rest_port();
+    guint nuri_added = 0;
     gint64 deadline;
     gboolean added = FALSE;
 
@@ -382,6 +417,8 @@ static void test_rest_add(const char *uri)
     printf("REST add response: %.200s\n", resp);
     CHECK(strstr(resp, "STREAM_ADD_SUCCESS") != NULL, "POST /api/v1/stream/add success");
     added = strstr(resp, "STREAM_ADD_SUCCESS") != NULL;
+    /* Counted now: the clip ends and DS removes the source at EOS (#339). */
+    nuri_added = src ? count_factory(GST_BIN(src), "nvurisrcbin") : 0;
 
     deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
     while (st.buffers < 1 && g_get_monotonic_time() < deadline) {
@@ -404,7 +441,7 @@ static void test_rest_add(const char *uri)
         }
     }
     if (added) {
-        guint nuri = src ? count_factory(GST_BIN(src), "nvurisrcbin") : 0;
+        guint nuri = nuri_added;
         printf("REST add buffers=%u batches=%u nvurisrcbin=%u\n", st.buffers, st.batches, nuri);
         CHECK(st.buffers >= 1, "REST-added file:// produced ≥1 buffer");
         CHECK(st.batches >= 1, "REST-added source has mux batch meta");
@@ -421,6 +458,74 @@ rest_done:
         gst_object_unref(sink);
     if (src)
         gst_object_unref(src);
+    gst_object_unref(pipe);
+}
+
+/* #339: a non-looping source that reaches EOS is removed from the bin and a
+ * "stream-remove" message is posted (creator EOS probe + removal thread).
+ * drop-pipeline-eos keeps the pipeline alive so only the removal is seen. */
+static void test_eos_removal(const char *uri)
+{
+    GError *err = NULL;
+    GstElement *pipe, *src;
+    GstBus *bus;
+    gchar *desc;
+    gboolean removed = FALSE;
+    gint64 deadline;
+
+    desc = g_strdup_printf("nvmultiurisrcbin name=src uri-list=\"%s\" sensor-id-list=camE "
+                           "max-batch-size=1 width=%d height=%d disable-audio=true "
+                           "file-loop=false batched-push-timeout=33000 port=0 "
+                           "drop-pipeline-eos=true live-source=true ! "
+                           "fakesink sync=false async=false",
+                           uri, FRAME_W, FRAME_H);
+    pipe = gst_parse_launch(desc, &err);
+    g_free(desc);
+    CHECK(pipe != NULL, "parse EOS-removal pipeline");
+    if (!pipe) {
+        g_clear_error(&err);
+        return;
+    }
+    src = gst_bin_get_by_name(GST_BIN(pipe), "src");
+    bus = gst_element_get_bus(pipe);
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "EOS-removal PLAYING");
+    deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+    while (!removed && g_get_monotonic_time() < deadline) {
+        GstMessage *msg = gst_bus_timed_pop_filtered(bus, 200 * GST_MSECOND,
+                                                     GST_MESSAGE_ELEMENT | GST_MESSAGE_ERROR);
+        if (!msg)
+            continue;
+        if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+            GError *e = NULL;
+            gst_message_parse_error(msg, &e, NULL);
+            fprintf(stderr, "FAIL EOS-removal: %s\n", e ? e->message : "?");
+            g_clear_error(&e);
+            g_fail++;
+            gst_message_unref(msg);
+            break;
+        }
+        {
+            const GstStructure *s = gst_message_get_structure(msg);
+            if (s && gst_structure_has_name(s, "stream-remove") &&
+                g_strcmp0(gst_structure_get_string(s, "sensor-id"), "camE") == 0)
+                removed = TRUE;
+        }
+        gst_message_unref(msg);
+    }
+    CHECK(removed, "stream-remove posted after source EOS");
+    if (src) {
+        guint nuri = 0;
+        deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
+        while ((nuri = count_factory(GST_BIN(src), "nvurisrcbin")) != 0 &&
+               g_get_monotonic_time() < deadline)
+            g_usleep(20 * 1000);
+        printf("EOS removal removed=%d nvurisrcbin=%u\n", removed, nuri);
+        CHECK(nuri == 0, "EOS source removed from the bin");
+        gst_object_unref(src);
+    }
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
     gst_object_unref(pipe);
 }
 
@@ -483,6 +588,7 @@ int main(int argc, char **argv)
     test_uri_list(uri, 1);
     test_uri_list(uri, 2);
     test_rest_add(uri);
+    test_eos_removal(uri);
 
     unlink(clip);
     rmdir(tmpdir);

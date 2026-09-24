@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Loopback REST subset for nvmultiurisrcbin: POST /api/v1/stream/add|remove.
- * POSIX HTTP/1.1 + a tiny JSON string extractor (no jsoncpp / civetweb).
+ * Fallback REST backend for nvmultiurisrcbin when jsoncpp (and therefore
+ * nvds_rest_server) is not available: POST /api/v1/stream/add|remove only.
+ * POSIX HTTP/1.1 + a tiny JSON string extractor. Request semantics live in
+ * gst_nv_multi_uri_src_bin_rest_stream(); see rest.h.
  */
 #include "rest.h"
 
@@ -22,10 +24,7 @@ struct GstNvMultiUriRest {
     GThread *thread;
     gint stop;
     guint port;
-    gchar *ip;
-    gpointer user;
-    GstNvMultiUriRestAddFunc add_cb;
-    GstNvMultiUriRestRemoveFunc remove_cb;
+    GstElement *bin;
 };
 
 static gchar *json_get_string(const char *json, const char *key)
@@ -64,6 +63,18 @@ static gchar *json_get_string(const char *json, const char *key)
         }
     }
     return g_string_free(out, FALSE);
+}
+
+static const char *http_phrase(guint code)
+{
+    switch (code) {
+        case 200:
+            return "OK";
+        case 400:
+            return "Bad Request";
+        default:
+            return "Internal Server Error";
+    }
 }
 
 static void http_reply(int fd, int code, const char *phrase, const char *reason)
@@ -107,7 +118,9 @@ static void handle_conn(GstNvMultiUriRest *rest, int fd)
     char *hdr_end, *body, *method, *path, *sp, *line_end;
     int clen, need;
     gchar *camera_id = NULL, *camera_url = NULL, *camera_name = NULL, *change = NULL;
-    gboolean is_add, is_remove, ok;
+    gboolean is_add, is_remove;
+    const gchar *log = NULL;
+    guint code;
 
     buf = g_malloc0(REST_BUFSZ);
     while (have < REST_BUFSZ - 1) {
@@ -176,13 +189,9 @@ static void handle_conn(GstNvMultiUriRest *rest, int fd)
     camera_url = json_get_string(body, "camera_url");
     camera_name = json_get_string(body, "camera_name");
     change = json_get_string(body, "change");
-    if (is_add && (!change || !strstr(change, "add"))) {
+    if (!change || !change[0]) {
         g_free(change);
-        change = g_strdup("camera_add");
-    }
-    if (is_remove && (!change || !strstr(change, "remove"))) {
-        g_free(change);
-        change = g_strdup("camera_remove");
+        change = g_strdup(is_add ? "camera_add" : "camera_remove");
     }
 
     if (!camera_url || !camera_url[0]) {
@@ -198,25 +207,9 @@ static void handle_conn(GstNvMultiUriRest *rest, int fd)
         goto out;
     }
 
-    if (change && strstr(change, "add")) {
-        ok = rest->add_cb ? rest->add_cb(rest->user, camera_url, camera_id, camera_name) : FALSE;
-        if (ok)
-            http_reply(fd, 200, "OK", "STREAM_ADD_SUCCESS");
-        else
-            http_reply(fd, 500, "Internal Server Error",
-                       "STREAM_ADD_FAIL, Failed to add source stream");
-    }
-    else if (change && strstr(change, "remove")) {
-        ok = rest->remove_cb ? rest->remove_cb(rest->user, camera_url, camera_id) : FALSE;
-        if (ok)
-            http_reply(fd, 200, "OK", "STREAM_REMOVE_SUCCESS");
-        else
-            http_reply(fd, 500, "Internal Server Error",
-                       "STREAM_REMOVE_FAIL, No record found. Failed to remove source stream");
-    }
-    else {
-        http_reply(fd, 400, "Bad Request", "Sensor API change string not supported");
-    }
+    code = gst_nv_multi_uri_src_bin_rest_stream(rest->bin, change, camera_url, camera_id,
+                                                camera_name, &log);
+    http_reply(fd, (int)code, http_phrase(code), log);
 
 out:
     g_free(camera_id);
@@ -264,16 +257,20 @@ static in_addr_t parse_ip(const gchar *ip)
     return htonl(INADDR_LOOPBACK);
 }
 
-GstNvMultiUriRest *gst_nv_multi_uri_rest_start(const gchar *ip, guint port, gpointer user,
-                                               GstNvMultiUriRestAddFunc add_cb,
-                                               GstNvMultiUriRestRemoveFunc remove_cb)
+GstNvMultiUriRest *gst_nv_multi_uri_rest_start(const gchar *ip, const gchar *port_str,
+                                               GstElement *bin)
 {
     GstNvMultiUriRest *rest;
     struct sockaddr_in addr;
     int on = 1;
     socklen_t alen;
+    gchar *end = NULL;
+    guint64 port;
 
-    if (port == 0)
+    if (!port_str || !port_str[0])
+        return NULL;
+    port = g_ascii_strtoull(port_str, &end, 10);
+    if (end == port_str || *end != '\0' || port == 0 || port > 65535)
         return NULL;
     rest = g_new0(GstNvMultiUriRest, 1);
     rest->listen_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -297,10 +294,7 @@ GstNvMultiUriRest *gst_nv_multi_uri_rest_start(const gchar *ip, guint port, gpoi
         rest->port = ntohs(addr.sin_port);
     else
         rest->port = port;
-    rest->ip = g_strdup(ip ? ip : "localhost");
-    rest->user = user;
-    rest->add_cb = add_cb;
-    rest->remove_cb = remove_cb;
+    rest->bin = bin;
     rest->thread = g_thread_new("nvmultiurisrcbin-rest", rest_thread, rest);
     return rest;
 }
@@ -317,7 +311,6 @@ void gst_nv_multi_uri_rest_stop(GstNvMultiUriRest *rest)
     }
     if (rest->thread)
         g_thread_join(rest->thread);
-    g_free(rest->ip);
     g_free(rest);
 }
 

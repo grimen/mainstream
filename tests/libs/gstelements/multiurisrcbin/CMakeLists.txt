@@ -14,3 +14,17 @@ add_dependencies(test_nvmultiurisrcbin_live gstnvmultiurisrcbin gstnvurisrcbin g
 add_test(NAME nvmultiurisrcbin_live COMMAND test_nvmultiurisrcbin_live)
 set_tests_properties(nvmultiurisrcbin_live PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP"
                      ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+
+# DS 9.1 parity (#339): bus messages, source ids, REST rules, error/EOS removal.
+add_executable(test_nvmultiurisrcbin_parity test_nvmultiurisrcbin_parity.c)
+target_link_libraries(test_nvmultiurisrcbin_parity PRIVATE PkgConfig::GST)
+target_compile_options(test_nvmultiurisrcbin_parity PRIVATE -Wall -Wextra -Werror)
+pkg_check_modules(MS339_JSONCPP QUIET jsoncpp)
+if(MS339_JSONCPP_FOUND)
+    # nvmultiurisrcbin serves REST through nvds_rest_server in this configuration.
+    target_compile_definitions(test_nvmultiurisrcbin_parity PRIVATE MS_TEST_NVDS_REST=1)
+endif()
+add_dependencies(test_nvmultiurisrcbin_parity gstnvmultiurisrcbin gstnvurisrcbin gstnvmultistream)
+add_test(NAME nvmultiurisrcbin_parity COMMAND test_nvmultiurisrcbin_parity)
+set_tests_properties(nvmultiurisrcbin_parity PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP"
+                     ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")

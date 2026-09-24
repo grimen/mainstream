@@ -275,6 +275,57 @@ static void test_pad_templates(void)
     gst_object_unref(e);
 }
 
+/* DS 9.1 gstdsnvmultiurisrcbin.cpp installs these as g_param_spec_enum with
+ * the GEnumValue tables of gst_nvdsurisrc_* / gst_video_cudadec_mem_type /
+ * gst_nvmultiurisrcbin_mode (issue #339). gst-launch nick strings must work. */
+typedef struct {
+    const char *prop;
+    const char *type_name;
+    const char *nick;
+    gint value;
+    gint dflt;
+} EnumProp;
+
+static const EnumProp k_enum_props[] = {
+    {"mode", "GstNvMultiUriSrcBinModeType2",
+     "Audio streams are muxed together; video streams are ignored", 1, 0},
+    {"cudadec-memtype", "GstNvUriSrcBinCudaDecMemType2", "memtype_unified", 2, 0},
+    {"dec-skip-frames", "SkipFrames2", "decode_key", 2, 0},
+    {"select-rtp-protocol", "RtpProtocol2", "rtp-tcp", 4, 7},
+    {"leaky", "Leaky2", "downstream-leak", 2, 0},
+    {"buffer-mode", "BufferMode2", "synced", 4, 3},
+    {"smart-record", "SmartRecordType2", "smart-rec-multi", 2, 0},
+    {"smart-rec-mode", "SmartRecordMode2", "smart-rec-mode-video", 1, 0},
+    {"smart-rec-container", "SmartRecordContainerType2", "smart-rec-mkv", 1, 0},
+};
+
+static void test_enum_properties(void)
+{
+    GstElement *e = make_bin();
+    size_t i;
+
+    if (!e)
+        return;
+    for (i = 0; i < G_N_ELEMENTS(k_enum_props); i++) {
+        const EnumProp *ep = &k_enum_props[i];
+        GParamSpec *ps = g_object_class_find_property(G_OBJECT_GET_CLASS(e), ep->prop);
+        gint v = -1;
+
+        CHECK(ps != NULL, ep->prop);
+        if (!ps)
+            continue;
+        CHECK(G_IS_PARAM_SPEC_ENUM(ps), ep->prop);
+        if (!G_IS_PARAM_SPEC_ENUM(ps))
+            continue;
+        CHECK(g_strcmp0(g_type_name(ps->value_type), ep->type_name) == 0, ep->type_name);
+        CHECK(G_PARAM_SPEC_ENUM(ps)->default_value == ep->dflt, ep->prop);
+        gst_util_set_object_arg(G_OBJECT(e), ep->prop, ep->nick);
+        g_object_get(e, ep->prop, &v, NULL);
+        CHECK(v == ep->value, ep->nick);
+    }
+    gst_object_unref(e);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -284,6 +335,7 @@ int main(int argc, char **argv)
     test_property_defaults();
     test_property_roundtrip();
     test_pad_templates();
+    test_enum_properties();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
