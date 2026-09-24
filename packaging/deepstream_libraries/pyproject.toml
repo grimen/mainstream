@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+#
+# deepstream_libraries meta-wheel (#387, docs/PARITY.md section 12).
+#
+# DS 9.1 ships deepstream_libraries-1.4 as a pip meta-installer that pins
+# CV-CUDA, nvImageCodec and PyNvVideoCodec to CUDA 13.2. This package installs
+# the portable modules from src/bindings under the same import names:
+#   import cvcuda / import nvcv / from nvidia import nvimgcodec / import PyNvVideoCodec
+# It declares no CUDA, NVIDIA or TensorRT dependency.
+#
+#   cmake -B build -S src && cmake --build build         # builds the ctypes shims
+#   pip install --no-deps --no-index packaging/deepstream_libraries
+#
+# The build backend is in-tree and uses only the stdlib, so the install works
+# offline without setuptools. It needs pip >= 21.3, which builds in-tree, because the
+# backend reads ../../src/bindings. config settings (pip --config-settings shims=...):
+#   auto     (default) bundle whatever <pkg>/_shim/lib*.so the cmake build produced;
+#            the wheel gets a platform tag when it contains any
+#   none     pure py3-none-any wheel; the shims then come from $CVCUDA_LIB / $NVIMGCODEC_LIB
+#   require  fail unless every shim listed in [tool.deepstream_libraries.shims] is built
+
+[build-system]
+requires = []
+build-backend = "_dslibs_backend"
+backend-path = ["."]
+
+[project]
+name = "deepstream_libraries"
+# Public version 1.4 matches the DS 9.1 pin, so `deepstream_libraries==1.4` resolves.
+# The local label marks it as the portable build and not NVIDIA's wheel.
+version = "1.4+mainstream"
+description = "Portable DeepStream Libraries: cvcuda, nvcv, nvidia.nvimgcodec and PyNvVideoCodec import names without CUDA (mainstream; not affiliated with NVIDIA)"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+# PyNvVideoCodec needs numpy at import time. Nothing CUDA-pinned belongs here.
+dependencies = ["numpy"]
+
+[tool.deepstream_libraries]
+bindings = "../../src/bindings"
+packages = ["cvcuda", "nvcv", "nvimgcodec", "pynvvideocodec"]
+# Ship nvidia/*.py but not nvidia/__init__.py, so nvidia/ stays a PEP 420
+# namespace that other nvidia-* wheels can share.
+namespace-packages = ["nvidia"]
+modules = ["PyNvVideoCodec"]
+license-files = ["../../LICENSE", "../../NOTICE"]
+
+[tool.deepstream_libraries.shims]
+cvcuda = "libcvcuda"
+nvimgcodec = "libnvimgcodec"
