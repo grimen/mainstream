@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from . import _gst
+from .metadata import BatchMetadata
 
 
 class BatchMetadataOperator:
@@ -85,96 +86,4 @@ def _batch_meta_from_gst(gst_buffer):
         return None
     if batch is None:
         return None
-    return _BatchMetaView(pyds, batch)
-
-
-class _BatchMetaView:
-    def __init__(self, pyds, batch):
-        self._pyds = pyds
-        self._batch = batch
-
-    @property
-    def frame_items(self):
-        node = getattr(self._batch, "frame_meta_list", None)
-        while node:
-            data = getattr(node, "data", None)
-            if data:
-                frame = self._pyds.NvDsFrameMeta.cast(data)
-                yield _FrameMetaView(self._pyds, self._batch, frame)
-            node = getattr(node, "next", None)
-
-    def acquire_display_meta(self):
-        fn = getattr(self._pyds, "nvds_acquire_display_meta_from_pool", None)
-        if fn is None:
-            return _DisplayMetaStub()
-        return _DisplayMetaView(self._pyds, fn(self._batch))
-
-    def acquire_object_meta(self):
-        fn = getattr(self._pyds, "nvds_acquire_obj_meta_from_pool", None)
-        if fn is None:
-            return None
-        return fn(self._batch)
-
-
-class _FrameMetaView:
-    def __init__(self, pyds, batch, frame):
-        self._pyds = pyds
-        self._batch = batch
-        self._frame = frame
-        self.pad_index = int(getattr(frame, "pad_index", 0) or 0)
-        self.frame_number = int(getattr(frame, "frame_num", 0) or 0)
-        self.source_id = int(getattr(frame, "source_id", 0) or 0)
-        self.batch_id = int(getattr(frame, "batch_id", 0) or 0)
-        self.buffer_pts = int(getattr(frame, "buf_pts", 0) or 0)
-        self.ntp_timestamp = int(getattr(frame, "ntp_timestamp", 0) or 0)
-
-    @property
-    def object_items(self):
-        node = getattr(self._frame, "obj_meta_list", None)
-        while node:
-            data = getattr(node, "data", None)
-            if data:
-                obj = self._pyds.NvDsObjectMeta.cast(data)
-                yield obj
-            node = getattr(node, "next", None)
-
-    @property
-    def tensor_items(self):
-        return iter(())
-
-    def append(self, meta):
-        if isinstance(meta, _DisplayMetaView):
-            add = getattr(self._pyds, "nvds_add_display_meta_to_frame", None)
-            if add:
-                add(self._frame, meta._meta)
-            return
-        add = getattr(self._pyds, "nvds_add_obj_meta_to_frame", None)
-        if add and meta is not None:
-            add(self._frame, meta, None)
-
-
-class _DisplayMetaView:
-    def __init__(self, pyds, meta):
-        self._pyds = pyds
-        self._meta = meta
-
-    def add_text(self, text):
-        if self._meta is None:
-            return
-        raw = text.display_text
-        if isinstance(raw, bytes):
-            raw = raw.decode("ascii", "replace")
-        n = int(getattr(self._meta, "num_labels", 0) or 0)
-        params = self._meta.text_params
-        params[n].display_text = raw
-        params[n].x_offset = int(text.x_offset)
-        params[n].y_offset = int(text.y_offset)
-        self._meta.num_labels = n + 1
-
-
-class _DisplayMetaStub:
-    def add_text(self, text):
-        _ = text
-
-    def add_rect(self, rect):
-        _ = rect
+    return BatchMetadata(pyds, batch)

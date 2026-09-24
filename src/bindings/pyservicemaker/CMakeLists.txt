@@ -20,3 +20,10 @@ endforeach()
 if(_psm_deps)
     add_custom_target(pyservicemaker_plugins ALL DEPENDS ${_psm_deps})
 endif()
+# Remainder surface (#386): Flow.fork, YAML edges, metadata write API.
+add_test(NAME pyservicemaker_api COMMAND ${Python3_EXECUTABLE}
+         ${_psm_repo}/tests/bindings/test_pyservicemaker_api.py)
+set_tests_properties(
+    pyservicemaker_api PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP"
+    ENVIRONMENT
+    "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;PYTHONPATH=${_psm_repo}/src/bindings")

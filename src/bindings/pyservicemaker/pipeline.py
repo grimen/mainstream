@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import warnings
 from enum import IntEnum
 from pathlib import Path
 
@@ -199,6 +200,11 @@ class Pipeline:
                 )
             return
         srcpad = src.gst.get_static_pad("src")
+        if srcpad is None and _has_request_template(src.gst, "src_%u"):
+            # Request source pads (tee): one new src_%u per downstream link.
+            if not src.gst.link(dst.gst):
+                raise RuntimeError(f"link {src_name}:src_%u → {dst_name} failed")
+            return
         if srcpad is None:
             _defer_pad_added(src.gst, dst.gst, lambda d: _request_sink(d, "sink_%u"))
             return
@@ -208,6 +214,9 @@ class Pipeline:
     def _link_request(self, src: Element, dst: Element, src_pad: str, dst_tmpl: str):
         sink = _request_sink(dst.gst, dst_tmpl)
         srcpad = src.gst.get_static_pad(src_pad or "src")
+        src_tmpl = src_pad if "%" in src_pad else "src_%u"
+        if srcpad is None and _has_request_template(src.gst, src_tmpl):
+            srcpad = _request_sink(src.gst, src_tmpl)  # tee → mux: request both ends
         if srcpad is None:
             _defer_pad_added(src.gst, dst.gst, lambda _d, pad=sink: pad)
             return
@@ -313,6 +322,13 @@ class Pipeline:
         return state == Gst.State.PLAYING
 
     def _load_yaml(self, path):
+        """DS Service Maker YAML: ``deepstream: {nodes: [...], edges: {...}}``.
+
+        ``edges`` maps a source to one target or a list of targets (fan-out, e.g.
+        ``tee: [queue, queue1]``). Either end may carry a pad (``pgie.src``). A
+        node typed ``module.object`` is a custom object (probe) from a
+        service-maker module library, not a gst element.
+        """
         try:
             import yaml
         except ImportError as exc:
@@ -320,29 +336,48 @@ class Pipeline:
         data = yaml.safe_load(Path(path).read_text()) or {}
         ds = data.get("deepstream") or data.get("pipeline") or data
         nodes = ds.get("nodes") or ds.get("elements") or []
+        custom: dict[str, str] = {}
         for node in nodes:
             ntype = node.get("type") or node.get("factory")
             nname = node.get("name")
             if not ntype or not nname:
                 continue
             if "." in ntype and not _gst.have_factory(ntype):
+                custom[str(nname)] = str(ntype)
                 continue
             props = node.get("properties") or {}
             self.add(ntype, nname, props)
         edges = ds.get("edges") or {}
+        pairs: list[tuple[str, str]] = []
         if isinstance(edges, dict):
             for src, dst in edges.items():
-                if isinstance(dst, list):
-                    prev = src
-                    for item in dst:
-                        self._link_pair(prev, str(item), "", "")
-                        prev = str(item)
-                else:
-                    self._link_pair(str(src), str(dst), "", "")
+                targets = dst if isinstance(dst, list) else [dst]
+                pairs.extend((str(src), str(t)) for t in targets if t is not None)
         elif isinstance(edges, list):
             for edge in edges:
                 if isinstance(edge, (list, tuple)) and len(edge) >= 2:
-                    self.link(*[str(x) for x in edge])
+                    chain = [str(x) for x in edge]
+                    pairs.extend(zip(chain, chain[1:]))
+        for src, dst in pairs:
+            src_name, src_pad = self._yaml_endpoint(src)
+            dst_name, dst_pad = self._yaml_endpoint(dst)
+            if src_name in custom or dst_name in custom:
+                probe = dst_name if dst_name in custom else src_name
+                warnings.warn(
+                    f"pyservicemaker: custom object {probe!r} ({custom[probe]}) is not "
+                    "loadable here; edge skipped",
+                    RuntimeWarning,
+                    stacklevel=3,
+                )
+                continue
+            self._link_pair(src_name, dst_name, src_pad, dst_pad)
+
+    def _yaml_endpoint(self, text: str) -> tuple[str, str]:
+        """``name`` or ``name.pad``; element names that contain a dot win."""
+        if text in self._elements or "." not in text:
+            return text, ""
+        name, pad = text.rsplit(".", 1)
+        return name, pad
 
 
 def _collect_props(properties, args, kwargs):
@@ -375,6 +410,12 @@ def _set_property(gst_el, key, value):
         gst_el.set_property(name, value)
     except Exception:
         gst_el.set_property(key, value)
+
+
+def _has_request_template(gst_el, name: str) -> bool:
+    """True only for GST_PAD_REQUEST templates (tee src_%u), not SOMETIMES (decodebin)."""
+    tmpl = gst_el.get_pad_template(name)
+    return tmpl is not None and tmpl.presence == _gst.ensure_gst().PadPresence.REQUEST
 
 
 def _has_request_sink(gst_el) -> bool:

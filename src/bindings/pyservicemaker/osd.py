@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""osd.Text / Color / Font names from DS 9.1 pyservicemaker samples."""
+"""osd.Text / Rect / Line / Color / Font names from DS 9.1 pyservicemaker samples + docs."""
 
 from __future__ import annotations
 
@@ -39,3 +39,29 @@ class Text:
         self.font = Font()
         self.set_bg_color = False
         self.bg_color = Color(0.0, 0.0, 0.0, 1.0)
+
+
+class Rect:
+    """DisplayMetadata.add_rect / ObjectMetadata.rect_params shape (NvOSD_RectParams)."""
+
+    def __init__(self):
+        self.left = 0.0
+        self.top = 0.0
+        self.width = 0.0
+        self.height = 0.0
+        self.border_width = 0
+        self.border_color = Color(1.0, 0.0, 0.0, 1.0)
+        self.has_bg_color = False
+        self.bg_color = Color(0.0, 0.0, 0.0, 0.0)
+
+
+class Line:
+    """DisplayMetadata.add_line shape (NvOSD_LineParams)."""
+
+    def __init__(self):
+        self.x1 = 0
+        self.y1 = 0
+        self.x2 = 0
+        self.y2 = 0
+        self.width = 1
+        self.color = Color(1.0, 1.0, 1.0, 1.0)

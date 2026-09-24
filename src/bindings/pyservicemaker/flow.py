@@ -36,10 +36,36 @@ class Flow:
         self._unique = 0
         self._hint_w = 1920
         self._hint_h = 1080
+        self._fork: str | None = None
 
     def _uname(self, prefix: str) -> str:
-        self._unique += 1
-        return f"{prefix}_{self._unique}"
+        # Unique per pipeline: forked Flows share one gst bin.
+        while True:
+            self._unique += 1
+            name = f"{prefix}_{self._unique}"
+            if self.pipeline.find(name) is None:
+                return name
+
+    def _at_fork(self) -> bool:
+        return self._fork is not None and self._tail == self._fork
+
+    def _link_tail(self, name: str):
+        """Link the current tail to ``name``; at a fork point, branch via tee → queue."""
+        if not self._tail:
+            return
+        if self._at_fork():
+            queue = self._uname("fork_queue")
+            self.pipeline.add("queue", queue)
+            self.pipeline.link(self._fork, queue)
+            self.pipeline.link(queue, name)
+            return
+        self.pipeline.link(self._tail, name)
+
+    def _end_branch(self, from_fork: bool):
+        """Terminal op done. On a forked flow, rewind to the tee for the next branch."""
+        self._ended = True
+        if from_fork:
+            self._tail = self._fork
 
     def capture(self, inputs=None, source_manager=None, media_types=None, **kwargs):
         _ = (source_manager, media_types)
@@ -142,8 +168,7 @@ class Flow:
         if not self._mux and self._sources:
             self.batch()
         self.pipeline.add(factory, name, props)
-        if self._tail:
-            self.pipeline.link(self._tail, name)
+        self._link_tail(name)
         self._tail = name
         self._infer_n += 1
         return self
@@ -151,8 +176,7 @@ class Flow:
     def track(self, **kwargs):
         name = self._uname("track")
         self.pipeline.add("nvtracker", name, kwargs)
-        if self._tail:
-            self.pipeline.link(self._tail, name)
+        self._link_tail(name)
         self._tail = name
         return self
 
@@ -161,8 +185,7 @@ class Flow:
         props = dict(kwargs)
         props["config-file-path"] = config_file_path
         self.pipeline.add("nvdsanalytics", name, props)
-        if self._tail:
-            self.pipeline.link(self._tail, name)
+        self._link_tail(name)
         self._tail = name
         return self
 
@@ -181,17 +204,18 @@ class Flow:
         return self
 
     def retrieve(self, retriever: BufferRetriever, **kwargs):
+        from_fork = self._at_fork()
         _ = kwargs
         name = "sink" if self.pipeline.find("sink") is None else self._uname("sink")
         self.pipeline.add("appsink", name, {"emit-signals": True, "sync": False})
-        if self._tail:
-            self.pipeline.link(self._tail, name)
+        self._link_tail(name)
         self.pipeline.attach(name, Receiver(name + "_rx", retriever))
         self._tail = name
-        self._ended = True
+        self._end_branch(from_fork)
         return self
 
     def render(self, mode=None, enable_osd=True, **kwargs):
+        from_fork = self._at_fork()
         if mode is None:
             mode = kwargs.pop("mode", RenderMode.DISPLAY)
         if not self._mux and self._sources:
@@ -203,14 +227,13 @@ class Flow:
         if self._tail and _gst.have_factory("nvvideoconvert"):
             conv = self._uname("conv")
             self.pipeline.add("nvvideoconvert", conv)
-            self.pipeline.link(self._tail, conv)
+            self._link_tail(conv)
             self._tail = conv
         if enable_osd and _gst.have_factory("nvdsosd"):
             osd = "osd" if self.pipeline.find("osd") is None else self._uname("osd")
             osd_props = {"process-mode": 0}
             self.pipeline.add("nvdsosd", osd, osd_props)
-            if self._tail:
-                self.pipeline.link(self._tail, osd)
+            self._link_tail(osd)
             self._tail = osd
         sink_name = "sink" if self.pipeline.find("sink") is None else self._uname("sink")
         sink_props = dict(kwargs)
@@ -225,24 +248,46 @@ class Flow:
             factory = "fakesink"
             sink_props.setdefault("sync", False)
         self.pipeline.add(factory, sink_name, sink_props)
-        if self._tail:
-            self.pipeline.link(self._tail, sink_name)
+        self._link_tail(sink_name)
         self._tail = sink_name
-        self._ended = True
+        self._end_branch(from_fork)
         return self
 
     def encode(self, dest, **kwargs):
+        from_fork = self._at_fork()
         _ = kwargs
         name = self._uname("enc")
         self.pipeline.add("filesink", name, {"location": dest, "sync": False})
-        if self._tail:
-            self.pipeline.link(self._tail, name)
+        self._link_tail(name)
         self._tail = name
-        self._ended = True
+        self._end_branch(from_fork)
         return self
 
     def fork(self):
-        return Flow(self.pipeline)
+        """Insert a tee after the current tail (DS: parallel render/encode/publish).
+
+        Each later op on the returned Flow branches off the tee through its own
+        queue. Terminal ops (render/encode/retrieve/publish) rewind to the tee,
+        so ``f = flow.fork(); f.render(...); f.encode(...)`` builds two branches.
+        """
+        if self._tail is None:
+            raise RuntimeError("Flow.fork: nothing upstream to fork")
+        if self._at_fork():
+            tee = self._fork
+        else:
+            tee = self._uname("tee")
+            self.pipeline.add("tee", tee)
+            self._link_tail(tee)
+        forked = Flow(self.pipeline)
+        forked._unique = self._unique
+        forked._mux = self._mux
+        forked._hint_w = self._hint_w
+        forked._hint_h = self._hint_h
+        forked._tail = tee
+        forked._fork = tee
+        # Sources are already wired into the tee; a branch must not re-batch them.
+        forked._sources = []
+        return forked
 
     def select(self, media_type=None, originator=None):
         _ = (media_type, originator)
@@ -252,17 +297,17 @@ class Flow:
         if self._tail and _gst.have_factory("nvv4l2decoder"):
             name = self._uname("dec")
             self.pipeline.add("nvv4l2decoder", name)
-            self.pipeline.link(self._tail, name)
+            self._link_tail(name)
             self._tail = name
         return self
 
     def publish(self, **kwargs):
+        from_fork = self._at_fork()
         name = self._uname("msg")
         self.pipeline.add("nvmsgbroker", name, kwargs)
-        if self._tail:
-            self.pipeline.link(self._tail, name)
+        self._link_tail(name)
         self._tail = name
-        self._ended = True
+        self._end_branch(from_fork)
         return self
 
     def preprocess(self, config_file, **kwargs):
@@ -270,8 +315,7 @@ class Flow:
         props = dict(kwargs)
         props["config-file"] = config_file
         self.pipeline.add("nvdspreprocess", name, props)
-        if self._tail:
-            self.pipeline.link(self._tail, name)
+        self._link_tail(name)
         self._tail = name
         return self
 

@@ -8,6 +8,8 @@ compile NVIDIA CUDA service-maker apps or lidar modules.
 
 v1: Pipeline.add/link/start/wait and Flow.batch_capture/inject/infer/render
 using nvstreammux, nvvideoconvert, nvinfer, nvdsosd, nvv4l2decoder.
+#386: Flow.fork (tee fan-out), YAML list/pad-qualified edges, and the
+BatchMetadataOperator write surface (acquire_object_meta, append, add_rect/…).
 """
 
 # osd is a module (samples: `from pyservicemaker import osd` then osd.Text).
@@ -22,7 +24,8 @@ from .buffer import (
     as_tensor,
 )
 from .flow import Flow, MediaType, RenderMode
-from .osd import Color, Font, FontFamily, Text
+from .metadata import BatchMetadata, DisplayMetadata, FrameMetadata, ObjectMetadata
+from .osd import Color, Font, FontFamily, Line, Rect, Text
 from .pipeline import (
     DynamicSourceMessage,
     Element,
@@ -97,6 +100,7 @@ class signal:  # noqa: N801
 
 
 __all__ = [
+    "BatchMetadata",
     "BatchMetadataOperator",
     "Buffer",
     "BufferOperator",
@@ -105,6 +109,7 @@ __all__ = [
     "Color",
     "ColorFormat",
     "CommonFactory",
+    "DisplayMetadata",
     "DynamicSourceMessage",
     "EOSMessage",
     "Element",
@@ -112,12 +117,16 @@ __all__ = [
     "Flow",
     "Font",
     "FontFamily",
+    "FrameMetadata",
+    "Line",
     "MediaType",
     "Message",
+    "ObjectMetadata",
     "Pipeline",
     "PipelineState",
     "Probe",
     "Receiver",
+    "Rect",
     "RecordConfig",
     "RenderMode",
     "SensorInfo",
