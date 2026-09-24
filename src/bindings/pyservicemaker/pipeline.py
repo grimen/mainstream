@@ -97,6 +97,7 @@ class Element:
         self._gst = gst_element
         self._name = name
         self._factory = factory
+        self._compat_props = {}
 
     @property
     def gst(self):
@@ -118,11 +119,20 @@ class Element:
             raise TypeError("Element.set expects a dict of properties")
         props.update(kwargs)
         for key, value in props.items():
+            name = _gst.hyphen(key)
+            if self._factory == "nvmsgbroker" and name in {"config", "proto-lib", "sync", "async"}:
+                # The portable file/memory adapter has no external protocol
+                # library or async transport; preserve the public DS values
+                # for YAML sample code that reads them back.
+                self._compat_props[name] = value
+                continue
             _set_property(self._gst, key, value)
         return self
 
     def get(self, key):
         name = _gst.hyphen(key)
+        if name in self._compat_props:
+            return self._compat_props[name]
         try:
             return self._gst.get_property(name)
         except Exception:  # noqa: BLE001
@@ -140,6 +150,10 @@ class Pipeline:
         self._elements: dict[str, Element] = {}
         self._mux_sink_index = 0
         self._listener = None
+        self._source_aliases: dict[str, str] = {}
+        self._record_sessions: dict[int, str] = {}
+        self._record_controllers = []
+        self._next_record_session = 1
         self._running = False
         self._error = None
         if config_file:
@@ -153,6 +167,14 @@ class Pipeline:
         Gst = _gst.ensure_gst()
         props = _collect_props(properties, args, kwargs)
         factory = _gst.resolve_factory(element_type)
+        if (
+            factory == "nvurisrcbin"
+            and props.get("smart-record") in (1, 2)
+            and str(props.get("uri", "")).startswith("file:")
+        ):
+            # The SR sample uses a finite file in place of live RTSP. Pace it
+            # so frame-30 record requests occur while encoded AUs still flow.
+            props.setdefault("simulate-fps-interval-ms", 33)
         el = Gst.ElementFactory.make(factory, name)
         if el is None:
             raise RuntimeError(
@@ -303,6 +325,9 @@ class Pipeline:
 
     def stop(self):
         Gst = _gst.ensure_gst()
+        for controller in self._record_controllers:
+            controller.close()
+        self._record_controllers.clear()
         self._bin.set_state(Gst.State.NULL)
         self._running = False
         return self
@@ -321,6 +346,51 @@ class Pipeline:
         Gst = _gst.ensure_gst()
         _ok, state, _pending = self._bin.get_state(0)
         return state == Gst.State.PLAYING
+
+    def start_recording(self, source_name, start_time, duration, callback=None):
+        """Start the source's portable gst-nvdssr recording branch."""
+        name = self._source_aliases.get(source_name, source_name)
+        source = self[name].gst
+        if callback is not None:
+            # The callback's C recording info is converted by a small ctypes
+            # view; it is valid only during this synchronous signal delivery.
+            def on_done(_source, info_ptr, _user_data):
+                import ctypes
+                from types import SimpleNamespace
+
+                class RecordingInfo(ctypes.Structure):
+                    _fields_ = [
+                        ("ctx", ctypes.c_void_p),
+                        ("session_id", ctypes.c_uint32),
+                        ("filename", ctypes.c_char_p),
+                        ("dirpath", ctypes.c_char_p),
+                        ("duration", ctypes.c_uint64),
+                    ]
+
+                if info_ptr:
+                    info = ctypes.cast(hash(info_ptr), ctypes.POINTER(RecordingInfo)).contents
+                    callback(
+                        SimpleNamespace(
+                            file_directory=(info.dirpath or b".").decode(),
+                            file_name=(info.filename or b"").decode(),
+                            duration=info.duration,
+                        )
+                    )
+
+            source.connect("sr-done", on_done)
+        source.emit("start-sr", None, int(start_time), int(duration), None)
+        session = self._next_record_session
+        self._record_sessions[session] = name
+        self._next_record_session += 1
+        return session
+
+    def stop_recording(self, source_name):
+        name = self._source_aliases.get(source_name, source_name)
+        self[name].gst.emit("stop-sr", 0)
+
+    def stop_recording_by_session_id(self, session_id):
+        name = self._record_sessions.pop(session_id)
+        self[name].gst.emit("stop-sr", 0)
 
     def _load_yaml(self, path):
         """DS Service Maker YAML: ``deepstream: {nodes: [...], edges: {...}}``.
@@ -497,14 +567,56 @@ def _attach_receiver(element: Element, receiver: Receiver):
         sample = sink.emit("pull-sample")
         if sample is None:
             return _gst.ensure_gst().FlowReturn.OK
-        buf = sample.get_buffer()
-        receiver.retriever.consume(_GstBuf(buf))
+        receiver.retriever.consume(_GstBuf(sample))
         return _gst.ensure_gst().FlowReturn.OK
 
     element.gst.connect("new-sample", on_new_sample)
 
 
 class _GstBuf:
-    def __init__(self, buf):
-        self._buf = buf
-        self.timestamp = int(buf.pts) if buf is not None else 0
+    def __init__(self, sample):
+        self._buf = sample.get_buffer()
+        self._caps = sample.get_caps()
+        self.timestamp = int(self._buf.pts) if self._buf is not None else 0
+
+    def extract(self, index):
+        """Copy one RGB frame from an appsink GstBuffer into a CPU torch tensor."""
+        if index != 0:
+            raise IndexError("portable appsink buffers contain one frame")
+        import numpy as np
+        import torch
+
+        caps = self._caps
+        if caps is None:
+            raise RuntimeError("appsink sample has no caps")
+        structure = caps.get_structure(0)
+        width = int(structure.get_value("width"))
+        height = int(structure.get_value("height"))
+        fmt = structure.get_string("format")
+        if fmt != "RGB":
+            raise ValueError(f"appsink requires RGB for tensor extraction, got {fmt!r}")
+        # Portable NVMM caps can carry host-backed raw frames. Check the
+        # actual GstBuffer size before treating it as a surface descriptor.
+        import gi
+
+        gi.require_version("GstVideo", "1.0")
+        from gi.repository import GstVideo
+
+        info = GstVideo.VideoInfo.new_from_caps(caps)
+        stride = int(info.stride[0])
+        if self._buf.get_size() >= height * stride:
+            data = self._buf.extract_dup(0, self._buf.get_size())
+            frame = np.frombuffer(data, dtype=np.uint8).reshape(height, stride)
+            return torch.from_numpy(frame[:, : width * 3].copy().reshape(height, width, 3))
+        if caps.get_features(0).contains("memory:NVMM"):
+            import pyds_lite
+
+            view = pyds_lite.get_nvds_buf_surface(hash(self._buf), 0)
+            try:
+                frame = np.asarray(view).copy()
+            finally:
+                view.unmap()
+            if frame.shape != (height, width, 3):
+                raise ValueError(f"unexpected NVMM RGB frame shape {frame.shape}")
+            return torch.from_numpy(frame)
+        raise ValueError("RGB GstBuffer contains too few bytes for its caps")

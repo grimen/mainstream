@@ -69,6 +69,7 @@ typedef struct {
     gulong audio_probe_id;
     gint session_id;
     gboolean completing;
+    gint stream_eos;
     GQueue video_cache;
     GQueue audio_cache;
     /* Snapshot of the cache taken by Start, pushed by the next buffer. */
@@ -412,6 +413,11 @@ static void on_encode_complete(NvDsSRContext *ctx)
     if (priv->user_callback_thread)
         g_thread_unref(priv->user_callback_thread);
     priv->user_callback_thread = g_thread_new("nvdssr-cb", run_user_callback, info);
+    /* A finite upstream stream may end while recording is active. The
+     * encode-bin EOS finalizes the file, but the parent pipeline still needs
+     * an EOS message from this recording sink to finish its own aggregation. */
+    if (g_atomic_int_get(&priv->stream_eos))
+        gst_element_post_message(ctx->recordbin, gst_message_new_eos(GST_OBJECT(ctx->recordbin)));
     if (ctx->resetThread)
         g_thread_unref(ctx->resetThread);
     ctx->resetThread = g_thread_new("nvdssr-reset", reset_encode_bin, ctx);
@@ -432,6 +438,8 @@ static GstPadProbeReturn queue_src_probe(GstPad *pad, GstPadProbeInfo *info, gpo
         }
         /* Forward stream EOS even when recording is off. Dropping it here
          * leaves the parent pipeline waiting forever for this sink bin. */
+        if (ev && GST_EVENT_TYPE(ev) == GST_EVENT_EOS)
+            g_atomic_int_set(&priv->stream_eos, TRUE);
         return GST_PAD_PROBE_OK;
     }
     if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))

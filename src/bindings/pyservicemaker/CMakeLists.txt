@@ -39,3 +39,13 @@ set_target_properties(analytics_meta_bridge PROPERTIES
 target_include_directories(analytics_meta_bridge PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
 target_link_libraries(analytics_meta_bridge PRIVATE PkgConfig::ANALYTICS_BRIDGE_GST)
 target_compile_options(analytics_meta_bridge PRIVATE -Wall -Wextra -Werror)
+
+# Upstream Python sample support contracts (#445).
+foreach(_case sample_config publish sr_action)
+    add_test(NAME pyservicemaker_${_case} COMMAND ${Python3_EXECUTABLE}
+             ${_psm_repo}/tests/bindings/test_pyservicemaker_${_case}.py)
+    set_tests_properties(pyservicemaker_${_case} PROPERTIES TIMEOUT 60
+        SKIP_REGULAR_EXPRESSION "^SKIP"
+        ENVIRONMENT
+        "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;PYTHONPATH=${_psm_repo}/src/bindings")
+endforeach()

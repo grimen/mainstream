@@ -65,3 +65,16 @@ class Line:
         self.y2 = 0
         self.width = 1
         self.color = Color(1.0, 1.0, 1.0, 1.0)
+
+
+class EventHandler:
+    """Headless-compatible OSD event handler used by the test5 sample."""
+
+    def __init__(self, osd, tiler, renderer):
+        self.osd = osd
+        self.tiler = tiler
+        self.renderer = renderer
+        self.started = False
+
+    def start(self):
+        self.started = True

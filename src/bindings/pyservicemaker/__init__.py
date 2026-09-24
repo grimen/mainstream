@@ -48,7 +48,11 @@ class postprocessing:
 class CommonFactory:
     @staticmethod
     def create(plugin_name, object_name):
-        _ = (plugin_name, object_name)
+        _ = object_name
+        if plugin_name == "smart_recording_action":
+            from ._smart_record import SmartRecordingAction
+
+            return SmartRecordingAction()
         return None
 
 
@@ -62,9 +66,29 @@ class SensorInfo:
 class SourceConfig:
     def __init__(self):
         self.sensor_list = []
+        self.camera_list = []
+        self.source_type = ""
+        self.source_properties = {}
 
     def load(self, path):
-        _ = path
+        from pathlib import Path
+
+        import yaml
+
+        config = yaml.safe_load(Path(path).read_text()) or {}
+        source = config.get("source-config") or {}
+        self.source_type = str(source.get("source-bin") or "")
+        self.source_properties = dict(source.get("properties") or {})
+        self.sensor_list = [
+            SensorInfo(
+                sensor_id=str(item.get("sensor-id") or ""),
+                sensor_name=str(item.get("sensor-name") or ""),
+                uri=str(item.get("uri") or ""),
+            )
+            for item in config.get("source-list") or []
+            if isinstance(item, dict)
+        ]
+        self.camera_list = list(config.get("camera-list") or [])
         return self
 
 
@@ -76,6 +100,15 @@ class RecordConfig:
 
 
 class utils:  # noqa: N801 — NVIDIA import is `from pyservicemaker import utils`
+    class EngineFileMonitor:
+        def __init__(self, element, engine_file):
+            self.element = element
+            self.engine_file = engine_file
+            self.started = False
+
+        def start(self):
+            self.started = True
+
     class PerfMonitor:
         def __init__(self, *args, **kwargs):
             _ = (args, kwargs)
