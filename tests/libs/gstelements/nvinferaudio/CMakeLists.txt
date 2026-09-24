@@ -1,0 +1,3 @@
+add_executable(test_nvinferaudio test_audio.c)
+target_link_libraries(test_nvinferaudio PRIVATE gstelements_nvinferaudio)
+add_test(NAME nvinferaudio_contract COMMAND test_nvinferaudio)

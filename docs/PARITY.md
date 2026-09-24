@@ -183,6 +183,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | Mux HIP/CUDA batch-compose | `done · partial` | M | gpu | HIP blit into batch | `mux_hip.cu` #181 #335 |
 | Adaptive batching / sync-inputs NTP | `progress · partial` | M | cpu | props + config parsed; NTP/peer pacing not wired | #281 mux PORTING-NOTES |
 | Audio mux | `done · partial` | S | cpu | `sink_audio_%u` + NvBufAudio batch | `gstnvstreammux.c` #268 #336 |
+| `nvinferaudio` | `progress · partial` | M | cpu | host mel, optional ORT/MIGraphX, audio classifier meta; SONYC model gate open | `gstelements/nvinferaudio/` #430 |
 | `nvstreamdemux` | `done · partial` | S | cpu | pad_index split | `gstnvstreamdemux.c` #337 |
 | `nvurisrcbin` | `done · partial` | S | cpu | uridecodebin + `nvv4l2decoder` wrap | `gstelements/urisrcbin/` #182 #338 |
 | `nvmultiurisrcbin` + REST | `done · partial` | M | cpu | N urisrcbin → mux + stream REST | `gstelements/multiurisrcbin/` #183 #339 |

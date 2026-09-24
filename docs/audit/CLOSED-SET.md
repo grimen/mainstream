@@ -49,7 +49,13 @@
 
 ### Closed, OUT of v1 scope (specialty stacks — excluded from compatibility claims)
 
-3D/LiDAR/v2x (`libnvds_3d_*`, `lidar*`, `sparse4d`, `aigshelper`, `tensor`), audio (`audio_allocator`, `audiotransform`, `msgconv_audio`, `nvdsgst_audio`, `inferaudio`), optical flow (`opticalflow_dgpu`, `of`, `ofvisual`), VPI (`nvvpi`), Triton filter (`tritoninferfilter`), `dewarper` core (`libnvds_dewarper.so`; the *element* `libnvdsgst_dewarper.so` is open), `nmos`, `ucx`, `xfer`, `nvblender`, `multistreamtiler`, `frameselector`, `modelmux`, `segvisual`, `deepstream_bins`, `infereval`, `visionencoder`, `jpeg`/`lljpeg`/`batch_jpegenc`, `cudaimage`, `stats`, `nvtxhelper`, `csvparser`, `vpicanmatch`, `eglglessink`, `nvvideosinks`, `libnvdsgst_multistream_legacy.a` (superseded by open multistream2).
+3D/LiDAR/v2x (`libnvds_3d_*`, `lidar*`, `sparse4d`, `aigshelper`, `tensor`), audio (`audio_allocator`, `audiotransform`, `msgconv_audio`, `nvdsgst_audio`), optical flow (`opticalflow_dgpu`, `of`, `ofvisual`), VPI (`nvvpi`), Triton filter (`tritoninferfilter`), `dewarper` core (`libnvds_dewarper.so`; the *element* `libnvdsgst_dewarper.so` is open), `nmos`, `ucx`, `xfer`, `nvblender`, `multistreamtiler`, `frameselector`, `modelmux`, `segvisual`, `deepstream_bins`, `infereval`, `visionencoder`, `jpeg`/`lljpeg`/`batch_jpegenc`, `cudaimage`, `stats`, `nvtxhelper`, `csvparser`, `vpicanmatch`, `eglglessink`, `nvvideosinks`, `libnvdsgst_multistream_legacy.a` (superseded by open multistream2).
+
+`inferaudio` remains NVIDIA-closed; `src/libs/gstelements/nvinferaudio/` is a
+partial clean-room replacement (#430). Host mel, optional ONNX provider wiring,
+and audio classification metadata are present. Exact SONYC model parity and
+end-to-end sample labels remain unverified because the referenced model is not
+shipped in this repository.
 
 ## Third-party open-source libs shipped as binaries (NOT NVIDIA-closed — build from upstream)
 
