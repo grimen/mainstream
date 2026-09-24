@@ -4,13 +4,25 @@
  * libnvbufsurftransform — clean-room NvBufSurfTransform (frozen header).
  * Host path always. HIP when compute_mode is GPU/Default and a device exists.
  * VIC, NORMALIZE, and Jetson multi-input blend APIs return Unsupported.
+ *
+ * Sync objects: the host and HIP paths finish before *Async returns, so their
+ * sync objects come back already complete. SyncObjFromFile wraps a pollable
+ * fence FD (Linux sync_file / dma-fence, as exported by DMABUF/VA drivers,
+ * where "signalled" means poll() reports POLLIN) in place of a Jetson
+ * sync-point FD.
  */
 #include "nvbufsurftransform.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "transform_hip.h"
 
@@ -59,8 +71,19 @@ int nvbst_hip_run_blend_from_host(const NvbstHipBlendJob *job, size_t s00, size_
 #endif
 
 struct NvBufSurfTransformSyncObj {
-    int done;
+    /* -1: work already complete (host/HIP async). >= 0: private dup of a fence FD. */
+    int fence_fd;
 };
+
+static NvBufSurfTransform_Error syncobj_new_complete(NvBufSurfTransformSyncObj_t *out)
+{
+    struct NvBufSurfTransformSyncObj *o = calloc(1, sizeof(*o));
+    if (!o)
+        return NvBufSurfTransformError_Execution_Error;
+    o->fence_fd = -1;
+    *out = o;
+    return NvBufSurfTransformError_Success;
+}
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static NvBufSurfTransformConfigParams g_session = {
@@ -608,12 +631,7 @@ NvBufSurfTransform_Error NvBufSurfTransformAsync(NvBufSurface *src, NvBufSurface
         return e;
     if (!sync_obj)
         return e;
-    struct NvBufSurfTransformSyncObj *o = calloc(1, sizeof(*o));
-    if (!o)
-        return NvBufSurfTransformError_Execution_Error;
-    o->done = 1;
-    *sync_obj = o;
-    return NvBufSurfTransformError_Success;
+    return syncobj_new_complete(sync_obj);
 }
 
 NvBufSurfTransform_Error
@@ -681,12 +699,7 @@ NvBufSurfTransformCompositeAsync(NvBufSurface *src, NvBufSurface *dst,
         return e;
     if (!sync_obj)
         return e;
-    struct NvBufSurfTransformSyncObj *o = calloc(1, sizeof(*o));
-    if (!o)
-        return NvBufSurfTransformError_Execution_Error;
-    o->done = 1;
-    *sync_obj = o;
-    return NvBufSurfTransformError_Success;
+    return syncobj_new_complete(sync_obj);
 }
 
 static uint8_t color_u8(double v)
@@ -978,30 +991,89 @@ NvBufSurfTransform_Error NvBufSurfTransformMultiInputBufCompositeBlendAsync(
     return NvBufSurfTransformError_Unsupported;
 }
 
+static double mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+/* time_out is in ms; (uint32_t)-1, the value DS call sites pass, waits forever. */
+static NvBufSurfTransform_Error wait_fence_fd(int fd, uint32_t time_out)
+{
+    const int forever = time_out == UINT32_MAX;
+    const double deadline = mono_ms() + (double)time_out;
+    for (;;) {
+        int ms = -1;
+        if (!forever) {
+            double left = deadline - mono_ms();
+            if (left < 0.0)
+                left = 0.0;
+            ms = left > (double)INT_MAX ? INT_MAX : (int)(left + 0.999);
+        }
+        struct pollfd pfd = {.fd = fd, .events = POLLIN, .revents = 0};
+        int r = poll(&pfd, 1, ms);
+        if (r < 0) {
+            if (errno == EINTR)
+                continue;
+            return NvBufSurfTransformError_Execution_Error;
+        }
+        if (r == 0) {
+            if (!forever && mono_ms() >= deadline)
+                return NvBufSurfTransformError_Execution_Error; /* timed out */
+            continue;
+        }
+        if (pfd.revents & POLLIN)
+            return NvBufSurfTransformError_Success;
+        /* POLLERR / POLLHUP / POLLNVAL: the fence can never signal. */
+        return NvBufSurfTransformError_Execution_Error;
+    }
+}
+
 NvBufSurfTransform_Error NvBufSurfTransformSyncObjWait(NvBufSurfTransformSyncObj_t sync_obj,
                                                        uint32_t time_out)
 {
-    (void)time_out;
     if (!sync_obj)
         return NvBufSurfTransformError_Invalid_Params;
-    return NvBufSurfTransformError_Success;
+    if (sync_obj->fence_fd < 0)
+        return NvBufSurfTransformError_Success;
+    return wait_fence_fd(sync_obj->fence_fd, time_out);
 }
 
 NvBufSurfTransform_Error NvBufSurfTransformSyncObjDestroy(NvBufSurfTransformSyncObj_t *sync_obj)
 {
     if (!sync_obj)
         return NvBufSurfTransformError_Invalid_Params;
+    if (*sync_obj && (*sync_obj)->fence_fd >= 0)
+        close((*sync_obj)->fence_fd);
     free(*sync_obj);
     *sync_obj = NULL;
     return NvBufSurfTransformError_Success;
 }
 
+/*
+ * One sync object per FD, as the header says. The FD is borrowed, not taken
+ * over: the object holds its own close-on-exec dup, which SyncObjDestroy
+ * closes. The caller still owns `file` and may close it at any time.
+ * Any pollable FD is accepted; it counts as signalled when readable.
+ */
 NvBufSurfTransform_Error NvBufSurfTransformSyncObjFromFile(int file,
                                                            NvBufSurfTransformSyncObj_t *sync_obj,
                                                            unsigned int *num_sync_objs)
 {
-    (void)file;
-    (void)sync_obj;
-    (void)num_sync_objs;
-    return NvBufSurfTransformError_Unsupported;
+    if (file < 0 || !sync_obj || !num_sync_objs)
+        return NvBufSurfTransformError_Invalid_Params;
+    int fd = fcntl(file, F_DUPFD_CLOEXEC, 0);
+    if (fd < 0)
+        return errno == EBADF ? NvBufSurfTransformError_Invalid_Params
+                              : NvBufSurfTransformError_Execution_Error;
+    struct NvBufSurfTransformSyncObj *o = calloc(1, sizeof(*o));
+    if (!o) {
+        close(fd);
+        return NvBufSurfTransformError_Execution_Error;
+    }
+    o->fence_fd = fd;
+    *sync_obj = o;
+    *num_sync_objs = 1;
+    return NvBufSurfTransformError_Success;
 }

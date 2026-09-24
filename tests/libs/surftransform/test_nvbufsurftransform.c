@@ -5,12 +5,20 @@
  * Derived from includes/nvbufsurftransform.h BEFORE implementation.
  * Host path always; VIC / Jetson-only multi-input blend → Unsupported.
  * NvBufSurfTransformCompositeBlend: dst = (src0*alpha + src1*(255-alpha))/255.
+ * NvBufSurfTransformSyncObjFromFile: one sync object per sync-point FD
+ * (portable reading: a pollable fence FD, signalled when readable).
  */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "nvbufsurface.h"
 #include "nvbufsurftransform.h"
@@ -433,8 +441,9 @@ static void test_unsupported_and_async(void)
     CHECK(NvBufSurfTransformMultiInputBufCompositeBlend(NULL, dst, NULL) ==
               NvBufSurfTransformError_Unsupported,
           "multi blend");
-    CHECK(NvBufSurfTransformSyncObjFromFile(-1, NULL, NULL) == NvBufSurfTransformError_Unsupported,
-          "from file");
+    CHECK(NvBufSurfTransformSyncObjFromFile(-1, NULL, NULL) ==
+              NvBufSurfTransformError_Invalid_Params,
+          "from file: bad fd + NULL outs");
 
     NvBufSurfTransformParams tp;
     memset(&tp, 0, sizeof(tp));
@@ -499,6 +508,214 @@ static void test_normalize_unsupported(void)
     NvBufSurfaceDestroy(dst);
 }
 
+static double now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+/* Lowest free descriptor number right now (POSIX: dup returns the lowest). */
+static int lowest_free_fd(int any_open_fd)
+{
+    int d = dup(any_open_fd);
+    if (d >= 0)
+        close(d);
+    return d;
+}
+
+/* PORTING-MATRIX row: NvBufSurfTransformSyncObjFromFile — argument contract. */
+static void test_syncobj_from_file_params(void)
+{
+    int p[2];
+    CHECK(pipe(p) == 0, "pipe");
+    NvBufSurfTransformSyncObj_t so = NULL;
+    unsigned int n = 77;
+
+    CHECK(NvBufSurfTransformSyncObjFromFile(-1, &so, &n) == NvBufSurfTransformError_Invalid_Params,
+          "from file: fd -1");
+    CHECK(so == NULL && n == 77, "from file: outs untouched on fd -1");
+    CHECK(NvBufSurfTransformSyncObjFromFile(p[0], NULL, &n) ==
+              NvBufSurfTransformError_Invalid_Params,
+          "from file: NULL sync_obj");
+    CHECK(NvBufSurfTransformSyncObjFromFile(p[0], &so, NULL) ==
+              NvBufSurfTransformError_Invalid_Params,
+          "from file: NULL num_sync_objs");
+    CHECK(so == NULL, "from file: sync_obj untouched on NULL num");
+
+    /* A descriptor number that is not open. */
+    int closed_fd = p[1];
+    close(p[1]);
+    CHECK(NvBufSurfTransformSyncObjFromFile(closed_fd, &so, &n) ==
+              NvBufSurfTransformError_Invalid_Params,
+          "from file: closed fd");
+    CHECK(so == NULL, "from file: sync_obj untouched on closed fd");
+    close(p[0]);
+}
+
+/* FromFile → Wait (timeout honoured, then signalled) → Destroy; caller keeps its FD. */
+static void test_syncobj_from_file_wait(void)
+{
+    int p[2];
+    CHECK(pipe(p) == 0, "pipe");
+    NvBufSurfTransformSyncObj_t so = NULL;
+    unsigned int n = 0;
+    CHECK(NvBufSurfTransformSyncObjFromFile(p[0], &so, &n) == NvBufSurfTransformError_Success,
+          "from file: pipe fd");
+    CHECK(so != NULL, "from file: object allocated");
+    CHECK(n == 1, "from file: one sync object per fd");
+    if (!so) {
+        close(p[0]);
+        close(p[1]);
+        return;
+    }
+
+    /* Not signalled yet: a bounded wait must not report success. */
+    CHECK(NvBufSurfTransformSyncObjWait(so, 0) != NvBufSurfTransformError_Success,
+          "wait 0 on unsignalled fence");
+    double t0 = now_ms();
+    NvBufSurfTransform_Error e = NvBufSurfTransformSyncObjWait(so, 40);
+    double dt = now_ms() - t0;
+    CHECK(e != NvBufSurfTransformError_Success, "wait 40ms on unsignalled fence");
+    CHECK(dt >= 30.0, "wait honours time_out (did not return early)");
+    CHECK(dt < 5000.0, "wait honours time_out (did not hang)");
+
+    /* Signal. */
+    CHECK(write(p[1], "x", 1) == 1, "signal");
+    CHECK(NvBufSurfTransformSyncObjWait(so, 0) == NvBufSurfTransformError_Success,
+          "wait 0 after signal");
+    CHECK(NvBufSurfTransformSyncObjWait(so, (uint32_t)-1) == NvBufSurfTransformError_Success,
+          "wait infinite after signal");
+    CHECK(NvBufSurfTransformSyncObjWait(so, (uint32_t)-1) == NvBufSurfTransformError_Success,
+          "wait is repeatable");
+
+    CHECK(NvBufSurfTransformSyncObjDestroy(&so) == NvBufSurfTransformError_Success, "destroy");
+    CHECK(so == NULL, "destroy clears handle");
+
+    /* The caller's descriptor is still theirs and still works. */
+    CHECK(fcntl(p[0], F_GETFD) != -1, "caller fd still open after destroy");
+    char c = 0;
+    CHECK(read(p[0], &c, 1) == 1 && c == 'x', "caller fd still readable");
+    close(p[0]);
+    close(p[1]);
+}
+
+struct signal_later {
+    int fd;
+    int delay_ms;
+};
+
+static void *signal_later_fn(void *arg)
+{
+    struct signal_later *s = arg;
+    struct timespec ts = {s->delay_ms / 1000, (long)(s->delay_ms % 1000) * 1000000L};
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+    }
+    if (write(s->fd, "y", 1) != 1)
+        return (void *)1;
+    return NULL;
+}
+
+/* An infinite wait (the (uint32_t)-1 DS call sites pass) blocks until the fence signals. */
+static void test_syncobj_from_file_blocking_wait(void)
+{
+    int p[2];
+    CHECK(pipe(p) == 0, "pipe");
+    NvBufSurfTransformSyncObj_t so = NULL;
+    unsigned int n = 0;
+    CHECK(NvBufSurfTransformSyncObjFromFile(p[0], &so, &n) == NvBufSurfTransformError_Success,
+          "from file");
+    struct signal_later s = {p[1], 60};
+    pthread_t th;
+    CHECK(pthread_create(&th, NULL, signal_later_fn, &s) == 0, "thread");
+    double t0 = now_ms();
+    CHECK(NvBufSurfTransformSyncObjWait(so, (uint32_t)-1) == NvBufSurfTransformError_Success,
+          "infinite wait returns success once signalled");
+    CHECK(now_ms() - t0 >= 40.0, "infinite wait actually blocked until the signal");
+    void *rv = NULL;
+    pthread_join(th, &rv);
+    CHECK(rv == NULL, "signaller wrote");
+    CHECK(NvBufSurfTransformSyncObjDestroy(&so) == NvBufSurfTransformError_Success, "destroy");
+    close(p[0]);
+    close(p[1]);
+}
+
+/* FromFile + Destroy must not leak descriptors (or anything else observable). */
+static void test_syncobj_from_file_no_fd_leak(void)
+{
+    int p[2];
+    CHECK(pipe(p) == 0, "pipe");
+    int before = lowest_free_fd(p[0]);
+    int bad = 0;
+    for (int i = 0; i < 64; i++) {
+        NvBufSurfTransformSyncObj_t so = NULL;
+        unsigned int n = 0;
+        if (NvBufSurfTransformSyncObjFromFile(p[0], &so, &n) != NvBufSurfTransformError_Success)
+            bad++;
+        if (NvBufSurfTransformSyncObjDestroy(&so) != NvBufSurfTransformError_Success)
+            bad++;
+    }
+    CHECK(bad == 0, "64x FromFile/Destroy succeed");
+    CHECK(lowest_free_fd(p[0]) == before, "no fd leaked across 64 FromFile/Destroy");
+    close(p[0]);
+    close(p[1]);
+}
+
+/* Neighbouring sync-object contract on the host path. */
+static void test_syncobj_host_async(void)
+{
+    CHECK(NvBufSurfTransformSyncObjWait(NULL, 0) == NvBufSurfTransformError_Invalid_Params,
+          "wait NULL");
+    CHECK(NvBufSurfTransformSyncObjDestroy(NULL) == NvBufSurfTransformError_Invalid_Params,
+          "destroy NULL");
+    NvBufSurfTransformSyncObj_t none = NULL;
+    CHECK(NvBufSurfTransformSyncObjDestroy(&none) == NvBufSurfTransformError_Success,
+          "destroy &NULL is a no-op");
+
+    NvBufSurface *src = make_sys(4, 4, NVBUF_COLOR_FORMAT_RGBA, 1);
+    NvBufSurface *dst = make_sys(4, 4, NVBUF_COLOR_FORMAT_RGBA, 1);
+    CHECK(src && dst, "alloc");
+    CHECK(NvBufSurfaceMap(src, -1, -1, NVBUF_MAP_READ_WRITE) == 0, "map");
+    fill_rgba(src, 0, 11, 22, 33, 255);
+    NvBufSurfaceUnMap(src, -1, -1);
+
+    NvBufSurfTransformParams tp;
+    memset(&tp, 0, sizeof(tp));
+    NvBufSurfTransformSyncObj_t so = NULL;
+    CHECK(NvBufSurfTransformAsync(src, dst, &tp, &so) == NvBufSurfTransformError_Success, "async");
+    CHECK(so != NULL, "async sync obj");
+    CHECK(NvBufSurfTransformSyncObjWait(so, (uint32_t)-1) == NvBufSurfTransformError_Success,
+          "async wait infinite");
+    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map dst");
+    uint8_t *d = plane0(dst, 0);
+    CHECK(d[0] == 11 && d[1] == 22 && d[2] == 33, "async result visible after wait");
+    NvBufSurfaceUnMap(dst, 0, 0);
+    CHECK(NvBufSurfTransformSyncObjDestroy(&so) == NvBufSurfTransformError_Success,
+          "async destroy");
+    CHECK(so == NULL, "async destroy clears");
+
+    NvBufSurfTransformRect sr;
+    NvBufSurfTransformRect dr;
+    memset(&sr, 0, sizeof(sr));
+    memset(&dr, 0, sizeof(dr));
+    sr.width = sr.height = dr.width = dr.height = 4;
+    NvBufSurfTransformCompositeParams cp;
+    memset(&cp, 0, sizeof(cp));
+    cp.composite_flag = NVBUFSURF_TRANSFORM_COMPOSITE;
+    cp.input_buf_count = 1;
+    cp.src_comp_rect = &sr;
+    cp.dst_comp_rect = &dr;
+    CHECK(NvBufSurfTransformCompositeAsync(src, dst, &cp, &so) == NvBufSurfTransformError_Success,
+          "composite async");
+    CHECK(so != NULL, "composite async sync obj");
+    CHECK(NvBufSurfTransformSyncObjWait(so, (uint32_t)-1) == NvBufSurfTransformError_Success,
+          "composite async wait");
+    CHECK(NvBufSurfTransformSyncObjDestroy(&so) == NvBufSurfTransformError_Success,
+          "composite async destroy");
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
+}
+
 int main(void)
 {
     test_null_and_session();
@@ -510,6 +727,11 @@ int main(void)
     test_composite_blend_host();
     test_unsupported_and_async();
     test_normalize_unsupported();
+    test_syncobj_from_file_params();
+    test_syncobj_from_file_wait();
+    test_syncobj_from_file_blocking_wait();
+    test_syncobj_from_file_no_fd_leak();
+    test_syncobj_host_async();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;
