@@ -14,6 +14,8 @@
  *     tnr/ee/ae, aelock, awblock, maxperf, GstBaseSrc num-buffers/do-timestamp/
  *     blocksize) with published defaults.
  *   - later public DS/Jetson usage: sensor-mode, bufapi-version.
+ *   - #365: public Jetson usage `nvarguscamerasrc sensor-id=<n>
+ *     sensor-mode=<m> aeregion="x1 y1 x2 y2 1.0"` (AE ROI + weight, string).
  *
  * CPU CI / this box may have no /dev/video* — do not PLAYING here.
  */
@@ -46,7 +48,7 @@ static const char *k_ds_props[] = {
     "aelock",         "awblock",
     "maxperf",        "num-buffers",
     "do-timestamp",   "blocksize",
-    "device",
+    "device",         "aeregion",
 };
 
 static GstElement *make_src(void)
@@ -290,6 +292,33 @@ static void test_inner_v4l2src_device(void)
     gst_object_unref(e);
 }
 
+static void test_aeregion(void)
+{
+    GstElement *e = make_src();
+    GParamSpec *ps;
+    gchar *roi = (gchar *)"x";
+
+    if (!e)
+        return;
+    ps = g_object_class_find_property(G_OBJECT_GET_CLASS(e), "aeregion");
+    CHECK(ps != NULL, "aeregion property");
+    if (!ps) {
+        gst_object_unref(e);
+        return;
+    }
+    CHECK(G_PARAM_SPEC_VALUE_TYPE(ps) == G_TYPE_STRING, "aeregion is a string");
+    CHECK((ps->flags & G_PARAM_READWRITE) == G_PARAM_READWRITE, "aeregion readable+writable");
+    g_object_get(e, "aeregion", &roi, NULL);
+    CHECK(roi == NULL, "aeregion default NULL");
+    g_free(roi);
+    g_object_set(e, "aeregion", "0 0 256 256 1.0", NULL);
+    roi = NULL;
+    g_object_get(e, "aeregion", &roi, NULL);
+    CHECK(roi && strcmp(roi, "0 0 256 256 1.0") == 0, "aeregion roundtrip");
+    g_free(roi);
+    gst_object_unref(e);
+}
+
 static void test_pad_templates(void)
 {
     GstElement *e = make_src();
@@ -343,6 +372,7 @@ int main(int argc, char **argv)
     test_property_roundtrip();
     test_device_maps_sensor_id();
     test_inner_v4l2src_device();
+    test_aeregion();
     test_pad_templates();
     test_noop_isp_without_camera();
     if (g_fail) {
