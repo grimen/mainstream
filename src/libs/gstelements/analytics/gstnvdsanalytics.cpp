@@ -1,8 +1,14 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Slim nvdsanalytics element: identity video transform + unique-id.
+ * Slim nvdsanalytics element: in-place video transform + unique-id.
  * Core ROI/line/overcrowd lives in libnvds_analytics (GREEN port).
+ *
+ * With config-file set (#352): one NvDsAnalyticCtx per pad_index. The
+ * results go into NVDS_USER_OBJ_META_NVDSANALYTICS / NVDS_USER_FRAME_META_NVDSANALYTICS
+ * user meta the way DS 9.1 attaches them. No display meta (osd-mode) yet.
+ * Without config-file, or on buffers without batch meta, buffers pass through
+ * unchanged.
  */
 #include "gstnvdsanalytics.h"
 
@@ -10,19 +16,50 @@
 #include <gst/video/video.h>
 #include <string.h>
 
+#include <memory>
+#include <string>
+#include <unordered_map>
+
+#include "gstnvdsmeta.h"
 #include "nvds_analytics.h"
+#include "nvds_analytics_config.h"
+#include "nvds_analytics_meta.h"
+#include "nvds_analytics_meta_fill.h"
+#include "nvdsmeta.h"
+
+GST_DEBUG_CATEGORY_STATIC(gst_nvdsanalytics_debug);
+#define GST_CAT_DEFAULT gst_nvdsanalytics_debug
+
+/* DS: obj-cnt-win-in-ms defaults to 50 when unset, ctx object timeout 300 ms. */
+#define NVDSANALYTICS_DEFAULT_WIN_MS 50u
+#define NVDSANALYTICS_OBJ_TIMEOUT_MS 300u
+
+struct NvDsAnalyticsState {
+    bool have_config = false;
+    bool config_ok = true;
+    std::string config_error;
+    NvDsAnalyticsConfig config;
+    /* per pad_index: the StreamInfo the ctx scaled to the frame size, and the ctx */
+    std::unordered_map<gint, StreamInfo> stream_info;
+    std::unordered_map<gint, NvDsAnalyticCtxUptr> ctx;
+};
 
 typedef struct _GstNvDsAnalytics {
     GstBaseTransform parent;
     guint unique_id;
     gboolean enable;
+    gchar *config_file;
+    gint width;
+    gint height;
+    GMutex lock;
+    NvDsAnalyticsState *state;
 } GstNvDsAnalytics;
 
 typedef struct _GstNvDsAnalyticsClass {
     GstBaseTransformClass parent_class;
 } GstNvDsAnalyticsClass;
 
-enum { PROP_0, PROP_UNIQUE_ID, PROP_ENABLE };
+enum { PROP_0, PROP_UNIQUE_ID, PROP_ENABLE, PROP_CONFIG_FILE };
 
 G_DEFINE_TYPE(GstNvDsAnalytics, gst_nvdsanalytics, GST_TYPE_BASE_TRANSFORM)
 
@@ -32,6 +69,25 @@ static GstStaticPadTemplate sink_template =
 static GstStaticPadTemplate src_template =
     GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS,
                             GST_STATIC_CAPS("video/x-raw, format=(string){ RGBA, NV12 }"));
+
+/* Called with self->lock held. */
+static void load_config(GstNvDsAnalytics *self)
+{
+    NvDsAnalyticsState *st = self->state;
+    st->ctx.clear();
+    st->stream_info.clear();
+    st->have_config = self->config_file && self->config_file[0];
+    st->config_ok = true;
+    st->config_error.clear();
+    if (!st->have_config)
+        return;
+    NvDsAnalyticsConfig cfg;
+    st->config_ok = nvds_analytics_parse_config_file(self->config_file, cfg, &st->config_error);
+    if (st->config_ok)
+        st->config = std::move(cfg);
+    else
+        GST_WARNING_OBJECT(self, "config-file %s: %s", self->config_file, st->config_error.c_str());
+}
 
 static void gst_nvdsanalytics_set_property(GObject *object, guint prop_id, const GValue *value,
                                            GParamSpec *pspec)
@@ -43,6 +99,13 @@ static void gst_nvdsanalytics_set_property(GObject *object, guint prop_id, const
             break;
         case PROP_ENABLE:
             self->enable = g_value_get_boolean(value);
+            break;
+        case PROP_CONFIG_FILE:
+            g_mutex_lock(&self->lock);
+            g_free(self->config_file);
+            self->config_file = g_value_dup_string(value);
+            load_config(self);
+            g_mutex_unlock(&self->lock);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -60,18 +123,200 @@ static void gst_nvdsanalytics_get_property(GObject *object, guint prop_id, GValu
         case PROP_ENABLE:
             g_value_set_boolean(value, self->enable);
             break;
+        case PROP_CONFIG_FILE:
+            g_mutex_lock(&self->lock);
+            g_value_set_string(value, self->config_file);
+            g_mutex_unlock(&self->lock);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
     }
 }
 
+static gboolean gst_nvdsanalytics_start(GstBaseTransform *trans)
+{
+    GstNvDsAnalytics *self = (GstNvDsAnalytics *)trans;
+    g_mutex_lock(&self->lock);
+    gboolean ok = self->state->config_ok;
+    std::string why = self->state->config_error;
+    gchar *path = g_strdup(self->config_file);
+    self->state->ctx.clear();
+    self->state->stream_info.clear();
+    g_mutex_unlock(&self->lock);
+    if (!ok)
+        GST_ELEMENT_ERROR(self, LIBRARY, SETTINGS, ("Failed to parse config file:%s", path),
+                          ("%s", why.c_str()));
+    g_free(path);
+    return ok;
+}
+
+static gboolean gst_nvdsanalytics_set_caps(GstBaseTransform *trans, GstCaps *incaps,
+                                           GstCaps *outcaps)
+{
+    GstNvDsAnalytics *self = (GstNvDsAnalytics *)trans;
+    (void)outcaps;
+    GstVideoInfo info;
+    if (gst_video_info_from_caps(&info, incaps)) {
+        g_mutex_lock(&self->lock);
+        self->width = GST_VIDEO_INFO_WIDTH(&info);
+        self->height = GST_VIDEO_INFO_HEIGHT(&info);
+        g_mutex_unlock(&self->lock);
+    }
+    return TRUE;
+}
+
+static gpointer copy_obj_meta(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    return new NvDsAnalyticsObjInfo(*(NvDsAnalyticsObjInfo *)um->user_meta_data);
+}
+
+static void release_obj_meta(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    delete (NvDsAnalyticsObjInfo *)um->user_meta_data;
+    um->user_meta_data = NULL;
+}
+
+static gpointer copy_frame_meta(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    return new NvDsAnalyticsFrameMeta(*(NvDsAnalyticsFrameMeta *)um->user_meta_data);
+}
+
+static void release_frame_meta(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    delete (NvDsAnalyticsFrameMeta *)um->user_meta_data;
+    um->user_meta_data = NULL;
+}
+
+static NvDsUserMeta *acquire_user_meta(NvDsBatchMeta *bm, void *data, NvDsMetaType type,
+                                       NvDsMetaCopyFunc copy, NvDsMetaReleaseFunc release)
+{
+    NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(bm);
+    if (!um)
+        return NULL;
+    um->user_meta_data = data;
+    um->base_meta.meta_type = type;
+    um->base_meta.copy_func = copy;
+    um->base_meta.release_func = release;
+    return um;
+}
+
+static guint32 clamp_px(float v)
+{
+    return v > 0.f ? (guint32)v : 0u;
+}
+
+/* Called with self->lock held. */
+static void process_frame(GstNvDsAnalytics *self, NvDsBatchMeta *bm, NvDsFrameMeta *fm)
+{
+    NvDsAnalyticsState *st = self->state;
+    gint pad = (gint)fm->pad_index;
+    auto it = st->ctx.find(pad);
+    if (it == st->ctx.end()) {
+        StreamInfo info{};
+        auto cfg_it = st->config.stream_info.find(pad);
+        if (cfg_it != st->config.stream_info.end()) {
+            info = cfg_it->second;
+        }
+        else {
+            info.config_width = (int)st->config.config_width;
+            info.config_height = (int)st->config.config_height;
+        }
+        gint w = fm->pipeline_width ? (gint)fm->pipeline_width : self->width;
+        gint h = fm->pipeline_height ? (gint)fm->pipeline_height : self->height;
+        if (w <= 0 || h <= 0) {
+            w = info.config_width;
+            h = info.config_height;
+        }
+        guint win = st->config.obj_cnt_win_in_ms ? st->config.obj_cnt_win_in_ms
+                                                 : NVDSANALYTICS_DEFAULT_WIN_MS;
+        StreamInfo &kept = st->stream_info[pad];
+        kept = info;
+        /* create() scales @kept into frame coordinates in place, like DS. */
+        it = st->ctx
+                 .emplace(pad, NvDsAnalyticCtx::create(kept, pad, w, h, win,
+                                                       NVDSANALYTICS_OBJ_TIMEOUT_MS, win))
+                 .first;
+    }
+
+    NvDsAnalyticProcessParams params;
+    params.frmPts = fm->buf_pts;
+    params.srcId = pad;
+    for (NvDsMetaList *l = fm->obj_meta_list; l; l = l->next) {
+        NvDsObjectMeta *om = (NvDsObjectMeta *)l->data;
+        ObjInf o{};
+        o.left = clamp_px(om->rect_params.left);
+        o.top = clamp_px(om->rect_params.top);
+        o.width = clamp_px(om->rect_params.width);
+        o.height = clamp_px(om->rect_params.height);
+        o.object_id = om->object_id;
+        o.class_id = om->class_id;
+        params.objList.push_back(o);
+    }
+    it->second->processSource(params);
+
+    size_t i = 0;
+    for (NvDsMetaList *l = fm->obj_meta_list; l && i < params.objList.size(); l = l->next, i++) {
+        const ObjInf &o = params.objList[i];
+        if (!nvds_analytics_obj_has_meta(o))
+            continue;
+        NvDsAnalyticsObjInfo *oi = new NvDsAnalyticsObjInfo();
+        nvds_analytics_fill_obj_info(o, self->unique_id, *oi);
+        NvDsUserMeta *um = acquire_user_meta(bm, oi, NVDS_USER_OBJ_META_NVDSANALYTICS,
+                                             (NvDsMetaCopyFunc)copy_obj_meta,
+                                             (NvDsMetaReleaseFunc)release_obj_meta);
+        if (um)
+            nvds_add_user_meta_to_obj((NvDsObjectMeta *)l->data, um);
+        else
+            delete oi;
+    }
+
+    NvDsAnalyticsFrameMeta *fmeta = new NvDsAnalyticsFrameMeta();
+    nvds_analytics_fill_frame_meta(st->stream_info[pad], params, self->unique_id, *fmeta);
+    NvDsUserMeta *um = acquire_user_meta(bm, fmeta, NVDS_USER_FRAME_META_NVDSANALYTICS,
+                                         (NvDsMetaCopyFunc)copy_frame_meta,
+                                         (NvDsMetaReleaseFunc)release_frame_meta);
+    if (um)
+        nvds_add_user_meta_to_frame(fm, um);
+    else
+        delete fmeta;
+}
+
 static GstFlowReturn gst_nvdsanalytics_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
 {
     GstNvDsAnalytics *self = (GstNvDsAnalytics *)trans;
-    (void)buf;
     if (!self->enable)
         return GST_FLOW_OK;
+    g_mutex_lock(&self->lock);
+    NvDsAnalyticsState *st = self->state;
+    if (st->have_config && st->config_ok && st->config.enable) {
+        NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(buf);
+        if (bm) {
+            nvds_acquire_meta_lock(bm);
+            for (NvDsMetaList *l = bm->frame_meta_list; l; l = l->next)
+                process_frame(self, bm, (NvDsFrameMeta *)l->data);
+            nvds_release_meta_lock(bm);
+        }
+    }
+    g_mutex_unlock(&self->lock);
     return GST_FLOW_OK;
+}
+
+static void gst_nvdsanalytics_finalize(GObject *object)
+{
+    GstNvDsAnalytics *self = (GstNvDsAnalytics *)object;
+    delete self->state;
+    self->state = NULL;
+    g_free(self->config_file);
+    g_mutex_clear(&self->lock);
+    G_OBJECT_CLASS(gst_nvdsanalytics_parent_class)->finalize(object);
 }
 
 static void gst_nvdsanalytics_class_init(GstNvDsAnalyticsClass *klass)
@@ -79,8 +324,10 @@ static void gst_nvdsanalytics_class_init(GstNvDsAnalyticsClass *klass)
     GObjectClass *gobject_class = G_OBJECT_CLASS(klass);
     GstElementClass *element_class = GST_ELEMENT_CLASS(klass);
     GstBaseTransformClass *trans_class = GST_BASE_TRANSFORM_CLASS(klass);
+    GST_DEBUG_CATEGORY_INIT(gst_nvdsanalytics_debug, "nvdsanalytics", 0, "nvdsanalytics");
     gobject_class->set_property = gst_nvdsanalytics_set_property;
     gobject_class->get_property = gst_nvdsanalytics_get_property;
+    gobject_class->finalize = gst_nvdsanalytics_finalize;
     g_object_class_install_property(
         gobject_class, PROP_UNIQUE_ID,
         g_param_spec_uint("unique-id", "Unique ID", "nvdsanalytics instance id", 0, G_MAXUINT, 17,
@@ -89,11 +336,19 @@ static void gst_nvdsanalytics_class_init(GstNvDsAnalyticsClass *klass)
         gobject_class, PROP_ENABLE,
         g_param_spec_boolean("enable", "Enable", "Enable analytics", TRUE,
                              (GParamFlags)(G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS)));
+    g_object_class_install_property(
+        gobject_class, PROP_CONFIG_FILE,
+        g_param_spec_string(
+            "config-file", "Config File", "nvdsanalytics configuration file (key-file format)",
+            NULL,
+            (GParamFlags)(G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | GST_PARAM_MUTABLE_PLAYING)));
     gst_element_class_set_static_metadata(element_class, "NvDsAnalytics", "Filter/Video",
                                           "ROI / line-crossing / overcrowding (CPU)", "mainstream");
     gst_element_class_add_static_pad_template(element_class, &sink_template);
     gst_element_class_add_static_pad_template(element_class, &src_template);
     trans_class->transform_ip = GST_DEBUG_FUNCPTR(gst_nvdsanalytics_transform_ip);
+    trans_class->start = GST_DEBUG_FUNCPTR(gst_nvdsanalytics_start);
+    trans_class->set_caps = GST_DEBUG_FUNCPTR(gst_nvdsanalytics_set_caps);
     trans_class->passthrough_on_same_caps = TRUE;
 }
 
@@ -101,6 +356,11 @@ static void gst_nvdsanalytics_init(GstNvDsAnalytics *self)
 {
     self->unique_id = 17;
     self->enable = TRUE;
+    self->config_file = NULL;
+    self->width = 0;
+    self->height = 0;
+    g_mutex_init(&self->lock);
+    self->state = new NvDsAnalyticsState();
 }
 
 gboolean gst_nvdsanalytics_register(GstPlugin *plugin)
