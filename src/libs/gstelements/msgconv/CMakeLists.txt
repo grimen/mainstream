@@ -1,7 +1,7 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0)
 add_library(gstelements_msgconv STATIC gstnvmsgconv.c)
-target_link_libraries(gstelements_msgconv PUBLIC PkgConfig::GST nvds_msgconv nvdsgst_meta)
+target_link_libraries(gstelements_msgconv PUBLIC PkgConfig::GST nvds_msgconv nvdsgst_meta ${CMAKE_DL_LIBS})
 target_compile_options(gstelements_msgconv PRIVATE -Wall -Wextra -Werror)
 set_target_properties(gstelements_msgconv PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(gstnvmsgconv MODULE plugin.c)

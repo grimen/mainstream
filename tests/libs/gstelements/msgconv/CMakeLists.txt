@@ -20,3 +20,24 @@ add_dependencies(test_gst_nvmsgconv_payload gstnvmsgconv)
 add_test(NAME gst_nvmsgconv_payload COMMAND test_gst_nvmsgconv_payload)
 set_tests_properties(gst_nvmsgconv_payload PROPERTIES ENVIRONMENT
                      "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+
+# DS 9.1 element behaviour (events, msg2p-newapi/frame-interval, msg2p-lib,
+# multiple-payloads, comp-id, debug-payload-dir) against a fixture converter.
+pkg_check_modules(GSTCHECK REQUIRED IMPORTED_TARGET gstreamer-check-1.0)
+add_library(custom_msg2p MODULE custom_msg2p.c)
+target_include_directories(custom_msg2p PRIVATE ${CMAKE_SOURCE_DIR}/../includes
+                           ${CMAKE_SOURCE_DIR}/libs/nvmsgconv)
+target_link_libraries(custom_msg2p PRIVATE PkgConfig::GST)
+target_compile_options(custom_msg2p PRIVATE -Wall -Wextra -Werror)
+set_target_properties(custom_msg2p PROPERTIES PREFIX "")
+add_executable(test_gst_nvmsgconv_meta test_gst_nvmsgconv_meta.c)
+target_link_libraries(test_gst_nvmsgconv_meta PRIVATE PkgConfig::GSTCHECK nvdsgst_meta)
+target_include_directories(test_gst_nvmsgconv_meta PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
+target_compile_definitions(test_gst_nvmsgconv_meta PRIVATE
+                           GST_PLUGIN_DIR="${CMAKE_BINARY_DIR}/gst-plugins"
+                           CUSTOM_MSG2P_LIB="$<TARGET_FILE:custom_msg2p>")
+target_compile_options(test_gst_nvmsgconv_meta PRIVATE -Wall -Wextra -Werror)
+add_dependencies(test_gst_nvmsgconv_meta gstnvmsgconv custom_msg2p)
+add_test(NAME gst_nvmsgconv_meta COMMAND test_gst_nvmsgconv_meta)
+set_tests_properties(gst_nvmsgconv_meta PROPERTIES ENVIRONMENT
+                     "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
