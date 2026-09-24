@@ -20,11 +20,31 @@ CUDA line-by-line port.
   them. Installed here so CPU pipelines can scale at the mux surface.
 - Request sink pads `sink_%u`, always-present `src`. Demux: always `sink`,
   request `src_%u`.
-- Audio request pads `sink_audio_%u` (documented name; NVIDIA uses the same
-  `sink_%u` template for audio XOR video). Caps: `audio/x-raw` S16LE/F32LE
-  interleaved. Always-pad `src_audio` emits an `NvBufAudio` wrap (fork
-  `gstnvstreammux_audio.cpp`) so video `src` is not replaced. Same
-  batch-size / batched-push-timeout policy as video, independent queues.
+- Audio, DS 9.1 shape (#336, fork `gstnvstreammux.cpp` +
+  `gstnvstreammux_audio.cpp`): the `sink_%u` template also takes
+  `audio/x-raw` S16LE/F32LE interleaved (raw or `memory:NVMM`), and `src` also
+  carries `audio/x-raw(memory:NVMM)`. The first audio caps on a `sink_%u` flip
+  the mux to audio. `sink_%u` pads carry audio or video, never both: caps of
+  the other kind are refused with an element warning. Each `src` buffer wraps
+  an `NvBufAudio` (`batchSize` = batch-size, `numFilled` = entries) and
+  carries an `NvDsBatchMeta` (`NVDS_BATCH_GST_META`, `max_frames_in_batch` =
+  batch-size) holding one `NvDsAudioFrameMeta` per entry. That meta has
+  pad/source ids, batch_id, a per-pad `frame_num`, buf_pts, ntp, and
+  `num_samples_per_frame` = bytes / (channels × bpf) as in the fork macro.
+  It also carries rate/channels/format/layout, and the input GstMeta as
+  frame user meta. The same batch-size / batched-push-timeout / config-file
+  batch selection as video applies.
+- NVMM audio input (a batch from another nvstreammux) is re-batched. Its
+  `audioBuffers[]` entries are appended with the PCM deep-copied, and they
+  count against batch-size. A buffer that does not fit waits for the next
+  batch, as `copy_buf` does. Its frame metas are copied with `batch_id`
+  rewritten, or synthesized from the entries when it has no batch meta.
+- The audio batch meta is built in `mux_audio_meta.c` from public
+  `nvdsmeta.h` calls. `libnvds_meta` does not export the `nvds_audio_meta.h`
+  API yet. Switch to `nvds_create_audio_batch_meta` & co. once it does.
+- Extension: request pads `sink_audio_%u` batch audio independently onto the
+  always-pad `src_audio`, with the same NvBufAudio + meta, so a single
+  element can carry video on `src` and audio on `src_audio`.
 - Batching policy (v1 subset of the fork push loop): emit when `batch-size`
   buffers have arrived **or** `batched-push-timeout` microseconds after the
   first buffer of the current batch. `batch-size=0` does not form batches.
@@ -66,8 +86,11 @@ CUDA line-by-line port.
   applied; partial-batch deadline is still `batched-push-timeout`).
 - DS applies parser defaults (`max-same-source-frames=1`) even without a config
   file; here file-less batching stays FIFO.
-- Audio demux (`nvstreamdemux` audio/x-raw split) and `NvDsAudioFrameMeta`
-  (`nvds_create_audio_batch_meta` lives in nvds_meta, not this packet).
+- Audio demux (`nvstreamdemux` audio/x-raw split; #337).
+- Zero-copy audio batching: the fork points `dataPtr` into the input buffer
+  and keeps that buffer alive. Here the PCM is copied into the batch.
+- Component latency meta on audio batches (`add_component_latency_metadata`).
+- Audio in config-file batching counts buffers, not NVMM entries.
 - `sync-inputs` NTP / peer-latency pacing (`gstnvtimesynch`, `gstnvstreammux_ntp`).
 - `live-source` GObject property (classic-era; not in nvmultistream2 specs).
 - `num-surfaces-per-frame` > 1 field-weaved compose.

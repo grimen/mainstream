@@ -2,7 +2,8 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
 pkg_check_modules(YAML REQUIRED IMPORTED_TARGET yaml-cpp)
-add_library(gstelements_mux STATIC gstnvstreammux.c gstnvstreamdemux.c mux_blit.c mux_hip.c)
+add_library(gstelements_mux STATIC gstnvstreammux.c gstnvstreamdemux.c mux_audio_meta.c mux_blit.c
+                                   mux_hip.c)
 target_include_directories(gstelements_mux PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gstelements_mux PUBLIC PkgConfig::GST PkgConfig::YAML nvds_meta nvdsgst_meta
                                              nvbufsurface)

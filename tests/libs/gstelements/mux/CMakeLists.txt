@@ -55,3 +55,11 @@ target_compile_definitions(test_nvstreammux_batching PRIVATE
 set_target_properties(test_nvstreammux_batching PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME nvstreammux_batching COMMAND test_nvstreammux_batching)
 set_tests_properties(nvstreammux_batching PROPERTIES TIMEOUT 60)
+
+# #336: DS 9.1 audio mux contract (sink_%u audio -> src, audio batch meta, NVMM re-batch).
+add_executable(test_nvstreammux_audio_ds test_nvstreammux_audio_ds.c)
+target_link_libraries(test_nvstreammux_audio_ds PRIVATE gstelements_mux)
+target_compile_options(test_nvstreammux_audio_ds PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_nvstreammux_audio_ds PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME nvstreammux_audio_ds COMMAND test_nvstreammux_audio_ds)
+set_tests_properties(nvstreammux_audio_ds PROPERTIES TIMEOUT 60)
