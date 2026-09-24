@@ -19,6 +19,7 @@
 #include <gio/gio.h>
 #include <gio/gunixsocketaddress.h>
 #include <gst/gst.h>
+#include <gst/allocators/gstfdmemory.h>
 
 #include "gstnvunixfd.h"
 
@@ -48,13 +49,36 @@ static const char *k_src_props[] = {
     "connection-interval",
 };
 
+typedef struct {
+    guint count;
+    gboolean fd_backed;
+    GstClockTime first_pts;
+} RoundtripCtx;
+
 static GstPadProbeReturn count_buffers(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
-    guint *n = user;
+    RoundtripCtx *ctx = user;
     (void)pad;
-    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER)
-        (*n)++;
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+        GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+        if (ctx->count == 0)
+            ctx->first_pts = GST_BUFFER_PTS(buffer);
+        ctx->count++;
+        for (guint i = 0; i < gst_buffer_n_memory(buffer); i++) {
+            if (gst_is_fd_memory(gst_buffer_peek_memory(buffer, i)))
+                ctx->fd_backed = TRUE;
+        }
+    }
     return GST_PAD_PROBE_OK;
+}
+
+static gboolean have_factory(const char *name)
+{
+    GstElementFactory *factory = gst_element_factory_find(name);
+    if (!factory)
+        return FALSE;
+    gst_object_unref(factory);
+    return TRUE;
 }
 
 static GstElement *make_named(const char *name)
@@ -223,7 +247,7 @@ static void test_unixfd_roundtrip(void)
     GstElement *sink_pipe, *src_pipe, *fakesink;
     GstPad *sinkpad;
     GstBus *sbus, *rbus;
-    guint nbuf = 0;
+    RoundtripCtx received = {0, FALSE, GST_CLOCK_TIME_NONE};
     GstMessage *msg;
     gboolean got = FALSE;
 
@@ -277,7 +301,7 @@ static void test_unixfd_roundtrip(void)
     if (fakesink) {
         sinkpad = gst_element_get_static_pad(fakesink, "sink");
         if (sinkpad) {
-            gst_pad_add_probe(sinkpad, GST_PAD_PROBE_TYPE_BUFFER, count_buffers, &nbuf, NULL);
+            gst_pad_add_probe(sinkpad, GST_PAD_PROBE_TYPE_BUFFER, count_buffers, &received, NULL);
             gst_object_unref(sinkpad);
         }
         gst_object_unref(fakesink);
@@ -322,12 +346,135 @@ static void test_unixfd_roundtrip(void)
         gst_message_unref(msg);
     }
     CHECK(got, "nvunixfdsink EOS");
-    CHECK(nbuf >= 1, "unixfd roundtrip ≥1 buffer");
+    CHECK(received.count >= 1, "unixfd roundtrip ≥1 buffer");
+    if (have_factory("unixfdsrc") && have_factory("unixfdsink")) {
+        CHECK(received.fd_backed, "native unixfd roundtrip retains FD-backed memory");
+        CHECK(GST_CLOCK_TIME_IS_VALID(received.first_pts), "native unixfd preserves timestamps");
+    }
 
     gst_element_set_state(src_pipe, GST_STATE_NULL);
     gst_element_set_state(sink_pipe, GST_STATE_NULL);
     gst_object_unref(sbus);
     gst_object_unref(rbus);
+    gst_object_unref(src_pipe);
+    gst_object_unref(sink_pipe);
+    unlink(path);
+}
+
+typedef struct {
+    GstElement *pipe;
+    GstStateChangeReturn result;
+    gint completed;
+} DelayedSource;
+
+static gpointer start_delayed_source(gpointer data)
+{
+    DelayedSource *start = data;
+    start->result = gst_element_set_state(start->pipe, GST_STATE_PLAYING);
+    g_atomic_int_set(&start->completed, 1);
+    return NULL;
+}
+
+/* Missing sockets must not hold the caller in READY -> PAUSED indefinitely. */
+static void test_unlimited_wait_can_be_cancelled(void)
+{
+    if (!have_factory("unixfdsrc")) {
+        printf("note: no native unixfdsrc for cancellation test\n");
+        return;
+    }
+    char path[128];
+    snprintf(path, sizeof(path), "/tmp/nvunixfd-cancel-%d", (int)getpid());
+    unlink(path);
+    GError *err = NULL;
+    GstElement *pipe = gst_parse_launch("nvunixfdsrc name=usrc ! fakesink sync=false", &err);
+    CHECK(pipe && !err, "cancellation pipeline parses");
+    if (!pipe) {
+        g_clear_error(&err);
+        return;
+    }
+    GstElement *src = gst_bin_get_by_name(GST_BIN(pipe), "usrc");
+    g_object_set(src, "socket-path", path, "connection-attempts", -1,
+                 "connection-interval", G_GUINT64_CONSTANT(1000), NULL);
+    gst_object_unref(src);
+    DelayedSource start = {pipe, GST_STATE_CHANGE_FAILURE, 0};
+    GThread *thread = g_thread_new("cancel-unixfdsrc", start_delayed_source, &start);
+    g_usleep(200000);
+    gboolean prompt = g_atomic_int_get(&start.completed) != 0;
+    if (!prompt)
+        g_file_set_contents(path, "", 0, NULL); /* release old blocking implementation */
+    g_thread_join(thread);
+    CHECK(prompt && start.result != GST_STATE_CHANGE_FAILURE,
+          "unlimited wait starts without blocking the state-change caller");
+    gint64 started = g_get_monotonic_time();
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    CHECK(g_get_monotonic_time() - started < 500000,
+          "NULL cancels a pending unlimited wait promptly");
+    gst_object_unref(pipe);
+    unlink(path);
+    g_clear_error(&err);
+}
+
+/* -1 means unlimited connection attempts; a late server must outlive 30 polls. */
+static void test_unlimited_connection_attempts(void)
+{
+    if (!have_factory("unixfdsrc") || !have_factory("unixfdsink")) {
+        printf("note: no native unixfd factories for delayed-server test\n");
+        return;
+    }
+    char path[128];
+    snprintf(path, sizeof(path), "/tmp/nvunixfd-delayed-%d", (int)getpid());
+    unlink(path);
+    GError *err = NULL;
+    GstElement *sink_pipe = gst_parse_launch("videotestsrc num-buffers=4 is-live=true ! "
+                                             "video/x-raw,format=NV12,width=64,height=64,framerate=10/1 ! "
+                                             "nvunixfdsink name=usink sync=false", &err);
+    GstElement *src_pipe = gst_parse_launch("nvunixfdsrc name=usrc ! fakesink name=fs sync=false", &err);
+    CHECK(sink_pipe && src_pipe, "delayed-server pipelines parse");
+    if (!sink_pipe || !src_pipe) {
+        if (sink_pipe)
+            gst_object_unref(sink_pipe);
+        if (src_pipe)
+            gst_object_unref(src_pipe);
+        g_clear_error(&err);
+        return;
+    }
+    GstElement *usink = gst_bin_get_by_name(GST_BIN(sink_pipe), "usink");
+    GstElement *usrc = gst_bin_get_by_name(GST_BIN(src_pipe), "usrc");
+    g_object_set(usink, "socket-path", path, NULL);
+    g_object_set(usrc, "socket-path", path, "connection-attempts", -1,
+                 "connection-interval", G_GUINT64_CONSTANT(1000), NULL);
+    gst_object_unref(usink);
+    gst_object_unref(usrc);
+    RoundtripCtx received = {0, FALSE, GST_CLOCK_TIME_NONE};
+    GstElement *fs = gst_bin_get_by_name(GST_BIN(src_pipe), "fs");
+    GstPad *sinkpad = gst_element_get_static_pad(fs, "sink");
+    gst_pad_add_probe(sinkpad, GST_PAD_PROBE_TYPE_BUFFER, count_buffers, &received, NULL);
+    gst_object_unref(sinkpad);
+    gst_object_unref(fs);
+    DelayedSource start = {src_pipe, GST_STATE_CHANGE_FAILURE, 0};
+    GThread *thread = g_thread_new("delayed-unixfdsrc", start_delayed_source, &start);
+    g_usleep(200000);
+    CHECK(gst_element_set_state(sink_pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "delayed server starts");
+    g_thread_join(thread);
+    CHECK(start.result != GST_STATE_CHANGE_FAILURE,
+          "connection-attempts=-1 survives more than 30 polls");
+    GstBus *bus = gst_element_get_bus(sink_pipe);
+    GstMessage *msg =
+        gst_bus_timed_pop_filtered(bus, 8 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "delayed server reaches EOS");
+    if (msg)
+        gst_message_unref(msg);
+    GstBus *src_bus = gst_element_get_bus(src_pipe);
+    msg = gst_bus_timed_pop_filtered(src_bus, 3 * GST_SECOND,
+                                     GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    CHECK(received.count >= 1, "delayed source receives frames after socket appears");
+    if (msg)
+        gst_message_unref(msg);
+    gst_object_unref(src_bus);
+    gst_element_set_state(src_pipe, GST_STATE_NULL);
+    gst_element_set_state(sink_pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
     gst_object_unref(src_pipe);
     gst_object_unref(sink_pipe);
     unlink(path);
@@ -341,6 +488,8 @@ int main(int argc, char **argv)
     test_ds_property_names();
     test_property_defaults_and_roundtrip();
     test_unixfd_roundtrip();
+    test_unlimited_wait_can_be_cancelled();
+    test_unlimited_connection_attempts();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
