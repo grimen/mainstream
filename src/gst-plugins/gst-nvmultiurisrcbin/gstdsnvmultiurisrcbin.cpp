@@ -15,6 +15,9 @@
  * limitations under the License.
  */
 
+// mainstream change (#501): release REST metrics snapshots after building JSON.
+// Rebase record: patches/issue-501-rest-metrics-snapshots.patch.
+
 #include <gst/audio/audio.h>
 #include "gstdsnvmultiurisrcbin.h"
 #include "nvdsgstutils.h"
@@ -3633,6 +3636,9 @@ s_get_request_api_impl (NvDsServerGetRequestInfo * get_request_info, void *ctx)
             get_request_info->get_request_log = "GET_METRICS_INFO_SUCCESS - No data available";
         }
 
+        // The getter arrays are independent snapshots owned by this request.
+        g_free(current_latency_data);
+        g_free(current_fps_data);
         if (stream_info_list) {
             g_list_free_full(stream_info_list, (GDestroyNotify)free_sensor_info);
             stream_info_list = NULL;

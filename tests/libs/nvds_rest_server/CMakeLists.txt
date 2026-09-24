@@ -1,5 +1,17 @@
 find_package(PkgConfig REQUIRED)
 
+# #501: this GLib-only contract runs even without the full REST server.
+pkg_check_modules(METRICS_GLIB REQUIRED IMPORTED_TARGET glib-2.0)
+add_executable(test_nvds_rest_metrics test_nvds_rest_metrics.cpp
+               ${CMAKE_SOURCE_DIR}/../src/utils/nvds_rest_server/nvds_rest_metrics.cpp)
+target_include_directories(test_nvds_rest_metrics PRIVATE
+                           ${CMAKE_SOURCE_DIR}/../src/utils/nvds_rest_server)
+target_link_libraries(test_nvds_rest_metrics PRIVATE PkgConfig::METRICS_GLIB)
+target_compile_options(test_nvds_rest_metrics PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_nvds_rest_metrics PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME nvds_rest_metrics COMMAND test_nvds_rest_metrics)
+set_tests_properties(nvds_rest_metrics PROPERTIES TIMEOUT 30)
+
 # #381 element-side reload events (nvinfer / nvtracker / nvdsanalytics). Does
 # not need jsoncpp; the nvmultiurisrcbin REST part is compiled in when
 # nvds_rest_server is built.

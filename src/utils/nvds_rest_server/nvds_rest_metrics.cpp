@@ -15,14 +15,29 @@
  * limitations under the License.
  */
 
+// mainstream change (#501): getters return owned snapshots, and cleanup retains
+// mutexes so concurrent readers/updaters can safely observe an empty store.
+// Rebase record: patches/issue-501-rest-metrics-snapshots.patch.
 #include "nvds_rest_metrics.h"
 #include <string.h>
 
 // ============================================================================
 // Global shared data instances
 // ============================================================================
-NvDsFrameLatencySharedData g_shared_frame_latency_data = {0};
-NvDsCompLatencySharedData g_shared_comp_latency_data = {0};
+NvDsFrameLatencySharedData g_shared_frame_latency_data = {};
+NvDsCompLatencySharedData g_shared_comp_latency_data = {};
+
+// Copy while the caller holds the corresponding shared-data mutex. Readers own
+// the returned allocation, so updates and cleanup can replace the stored array.
+template <typename T>
+static T* nvds_copy_metrics(const T* data, guint count)
+{
+    T* snapshot = static_cast<T*>(g_try_malloc_n(count, sizeof(T)));
+    if (snapshot) {
+        memcpy(snapshot, data, sizeof(T) * count);
+    }
+    return snapshot;
+}
 
 // ============================================================================
 // Frame Latency Functions
@@ -71,9 +86,8 @@ void nvds_cleanup_shared_frame_latency_data(void)
 
     g_mutex_unlock(&g_shared_frame_latency_data.mutex);
 
-    // Properly clear both mutexes
-    g_mutex_clear(&g_shared_frame_latency_data.mutex);
-    g_mutex_clear(&g_shared_frame_latency_data.frame_metrics_mutex);
+    // These process-lifetime mutexes may still be used by concurrent callbacks.
+    // Cleanup clears values, not synchronization primitives.
 }
 
 /**
@@ -121,16 +135,19 @@ NvDsMetricsFrameLatency* nvds_get_shared_frame_latency_data(guint* count)
 
     g_mutex_lock(&g_shared_frame_latency_data.mutex);
 
+    NvDsMetricsFrameLatency* snapshot = NULL;
+    *count = 0;
     if (g_shared_frame_latency_data.frame_latency_available &&
-        g_shared_frame_latency_data.frame_latency_data) {
-        *count = g_shared_frame_latency_data.frame_latency_count;
-        g_mutex_unlock(&g_shared_frame_latency_data.mutex);
-        return g_shared_frame_latency_data.frame_latency_data;
-    } else {
-        *count = 0;
-        g_mutex_unlock(&g_shared_frame_latency_data.mutex);
-        return NULL;
+        g_shared_frame_latency_data.frame_latency_data &&
+        g_shared_frame_latency_data.frame_latency_count) {
+        snapshot = nvds_copy_metrics(g_shared_frame_latency_data.frame_latency_data,
+                                     g_shared_frame_latency_data.frame_latency_count);
+        if (snapshot) {
+            *count = g_shared_frame_latency_data.frame_latency_count;
+        }
     }
+    g_mutex_unlock(&g_shared_frame_latency_data.mutex);
+    return snapshot;
 }
 
 // ============================================================================
@@ -168,9 +185,8 @@ void nvds_cleanup_shared_comp_latency_data(void)
 
     g_mutex_unlock(&g_shared_comp_latency_data.mutex);
 
-    // Properly clear both mutexes
-    g_mutex_clear(&g_shared_comp_latency_data.mutex);
-    g_mutex_clear(&g_shared_comp_latency_data.comp_metrics_mutex);
+    // These process-lifetime mutexes may still be used by concurrent callbacks.
+    // Cleanup clears values, not synchronization primitives.
 }
 
 /**
@@ -218,16 +234,19 @@ NvDsMetricsCompLatency* nvds_get_shared_comp_latency_data(guint* count)
 
     g_mutex_lock(&g_shared_comp_latency_data.mutex);
 
+    NvDsMetricsCompLatency* snapshot = NULL;
+    *count = 0;
     if (g_shared_comp_latency_data.comp_latency_available &&
-        g_shared_comp_latency_data.comp_latency_data) {
-        *count = g_shared_comp_latency_data.comp_latency_count;
-        g_mutex_unlock(&g_shared_comp_latency_data.mutex);
-        return g_shared_comp_latency_data.comp_latency_data;
-    } else {
-        *count = 0;
-        g_mutex_unlock(&g_shared_comp_latency_data.mutex);
-        return NULL;
+        g_shared_comp_latency_data.comp_latency_data &&
+        g_shared_comp_latency_data.comp_latency_count) {
+        snapshot = nvds_copy_metrics(g_shared_comp_latency_data.comp_latency_data,
+                                     g_shared_comp_latency_data.comp_latency_count);
+        if (snapshot) {
+            *count = g_shared_comp_latency_data.comp_latency_count;
+        }
     }
+    g_mutex_unlock(&g_shared_comp_latency_data.mutex);
+    return snapshot;
 }
 
 // ============================================================================
@@ -279,14 +298,17 @@ NvDsMetricsFpsData* nvds_get_shared_fps_data(guint* count)
 
     g_mutex_lock(&g_shared_frame_latency_data.mutex);
 
+    NvDsMetricsFpsData* snapshot = NULL;
+    *count = 0;
     if (g_shared_frame_latency_data.fps_data_available &&
-        g_shared_frame_latency_data.fps_data) {
-        *count = g_shared_frame_latency_data.fps_count;
-        g_mutex_unlock(&g_shared_frame_latency_data.mutex);
-        return g_shared_frame_latency_data.fps_data;
-    } else {
-        *count = 0;
-        g_mutex_unlock(&g_shared_frame_latency_data.mutex);
-        return NULL;
+        g_shared_frame_latency_data.fps_data &&
+        g_shared_frame_latency_data.fps_count) {
+        snapshot = nvds_copy_metrics(g_shared_frame_latency_data.fps_data,
+                                     g_shared_frame_latency_data.fps_count);
+        if (snapshot) {
+            *count = g_shared_frame_latency_data.fps_count;
+        }
     }
+    g_mutex_unlock(&g_shared_frame_latency_data.mutex);
+    return snapshot;
 }
