@@ -1,6 +1,7 @@
 # nvdsmetainsert / nvdsmetaextract — CPU SEI serialize of NvDs object meta
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
+pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0
+                  gstreamer-audio-1.0)
 add_library(gstelements_metautils STATIC gstnvdsseimeta.c meta_serialize.c gstnvdsmetainsert.c
             gstnvdsmetaextract.c)
 target_include_directories(gstelements_metautils PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

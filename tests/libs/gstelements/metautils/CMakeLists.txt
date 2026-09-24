@@ -1,7 +1,13 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0)
+add_library(test_metautils_custom_serlib MODULE custom_serlib.c)
+target_link_libraries(test_metautils_custom_serlib PRIVATE PkgConfig::GST)
+target_compile_options(test_metautils_custom_serlib PRIVATE -Wall -Wextra -Werror)
 add_executable(test_nvdsmetautils test_nvdsmetautils.c)
 target_link_libraries(test_nvdsmetautils PRIVATE gstelements_metautils PkgConfig::GST)
 target_compile_options(test_nvdsmetautils PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvdsmetautils PRIVATE
+                           "CUSTOM_SERLIB=\"$<TARGET_FILE:test_metautils_custom_serlib>\"")
+add_dependencies(test_nvdsmetautils test_metautils_custom_serlib)
 add_test(NAME nvdsmetautils COMMAND test_nvdsmetautils)
 set_tests_properties(nvdsmetautils PROPERTIES TIMEOUT 30)

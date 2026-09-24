@@ -1,0 +1,5 @@
+# Contract fixture: no [property] group -> config parse error (DS PARSE_ERROR
+# "Group 'property' not specified").
+
+[group-0]
+src-ids-model-1=0

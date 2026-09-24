@@ -1,0 +1,12 @@
+# Contract fixture: DS 9.1 README "[group] src-ids-model-<unique-id>" selects
+# which sources keep the output of the GIE with that unique id. Applies to
+# object meta (unique_component_id), classifier meta (unique_component_id)
+# and tensor output meta (NvDsInferTensorMeta.unique_id).
+
+[property]
+enable=1
+
+[group-0]
+src-ids-model-1=0
+src-ids-model-3=1
+src-ids-model-5=1

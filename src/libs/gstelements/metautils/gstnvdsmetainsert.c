@@ -12,6 +12,7 @@
 #include "meta_serialize.h"
 
 #include <dlfcn.h>
+#include <gst/audio/audio.h>
 #include <gst/base/gstbasetransform.h>
 #include <gst/video/video.h>
 #include <string.h>
@@ -19,9 +20,16 @@
 GST_DEBUG_CATEGORY_STATIC(gst_nvdsmetainsert_debug);
 #define GST_CAT_DEFAULT gst_nvdsmetainsert_debug
 
-#define VIDEO_CAPS                                                                                 \
-    "video/x-raw, format=(string){ RGBA, NV12, I420, RGB, BGR, BGRx }; "                           \
-    "video/x-raw(memory:NVMM), format=(string){ RGBA, NV12, I420 }"
+/* DS 9.1 pad templates: any video format (memory:NVMM) and any audio format
+ * (memory:NVMM, interleaved or not); system memory accepted as well. */
+#define AUDIO_FIELDS                                                                               \
+    "format=(string)" GST_AUDIO_FORMATS_ALL ", layout=(string){ interleaved, non-interleaved }, "  \
+    "channels=(int)[ 1, MAX ], rate=(int)[ 1, MAX ]"
+#define VIDEO_SYS_CAPS GST_VIDEO_CAPS_MAKE(GST_VIDEO_FORMATS_ALL)
+#define VIDEO_NVMM_CAPS GST_VIDEO_CAPS_MAKE_WITH_FEATURES("memory:NVMM", GST_VIDEO_FORMATS_ALL)
+#define META_CAPS                                                                                  \
+    VIDEO_SYS_CAPS "; " VIDEO_NVMM_CAPS "; audio/x-raw, " AUDIO_FIELDS                             \
+                   "; audio/x-raw(memory:NVMM), " AUDIO_FIELDS
 
 enum { PROP_0, PROP_SERIALIZE_LIB };
 
@@ -45,9 +53,9 @@ typedef struct _GstNvDsMetaInsertClass {
 G_DEFINE_TYPE(GstNvDsMetaInsert, gst_nvdsmetainsert, GST_TYPE_BASE_TRANSFORM)
 
 static GstStaticPadTemplate sink_template =
-    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS(VIDEO_CAPS));
+    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS(META_CAPS));
 static GstStaticPadTemplate src_template =
-    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS(VIDEO_CAPS));
+    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS(META_CAPS));
 
 static void gst_nvdsmetainsert_set_property(GObject *object, guint prop_id, const GValue *value,
                                             GParamSpec *pspec)

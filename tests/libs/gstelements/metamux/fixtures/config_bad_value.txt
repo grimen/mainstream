@@ -1,0 +1,5 @@
+# Contract fixture: enable is a boolean key; a non-boolean value is a parse
+# error in DS (GET_BOOLEAN / CHECK_ERROR).
+
+[property]
+enable=maybe

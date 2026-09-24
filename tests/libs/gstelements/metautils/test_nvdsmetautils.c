@@ -208,12 +208,159 @@ static void test_insert_extract_roundtrip(void)
     gst_object_unref(pipe);
 }
 
+/* ---- #318: remainder vs DS 9.1 gst-nvdsmetautils (Apache sources) ----
+ *
+ * Caps: DS pad templates are GST_VIDEO_CAPS_MAKE_WITH_FEATURES("memory:NVMM",
+ * GST_VIDEO_FORMATS_ALL) plus audio/x-raw(memory:NVMM) GST_AUDIO_FORMATS_ALL
+ * (interleaved / non-interleaved) so the audio serialization lib can run on
+ * audio buffers. Custom libs: start() dlopen()s the named library and
+ * resolves serialize_data / deserialize_data; both are called once per
+ * buffer, and a library that does not load fails start().
+ */
+
+static gboolean template_accepts(GstElement *e, const char *templ, const char *caps_str)
+{
+    GstPadTemplate *t = gst_element_class_get_pad_template(GST_ELEMENT_GET_CLASS(e), templ);
+    GstCaps *want = gst_caps_from_string(caps_str);
+    GstCaps *have = t ? gst_pad_template_get_caps(t) : NULL;
+    gboolean ok = have && gst_caps_can_intersect(have, want);
+    if (have)
+        gst_caps_unref(have);
+    gst_caps_unref(want);
+    return ok;
+}
+
+static void run_to_eos(const char *desc, const char *what)
+{
+    GError *err = NULL;
+    GstElement *pipe = gst_parse_launch(desc, &err);
+    CHECK(pipe != NULL && err == NULL, what);
+    if (err) {
+        fprintf(stderr, "parse: %s\n", err->message);
+        g_clear_error(&err);
+    }
+    if (pipe) {
+        GstBus *bus = gst_element_get_bus(pipe);
+        GstMessage *m;
+        gst_element_set_state(pipe, GST_STATE_PLAYING);
+        m = gst_bus_timed_pop_filtered(bus, 5 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+        CHECK(m && GST_MESSAGE_TYPE(m) == GST_MESSAGE_EOS, what);
+        if (m)
+            gst_message_unref(m);
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        gst_object_unref(bus);
+        gst_object_unref(pipe);
+    }
+}
+
+static void test_caps_audio_and_all_video_formats(void)
+{
+    static const char *const names[] = {"nvdsmetainsert", "nvdsmetaextract"};
+    static const char *const caps[] = {
+        "audio/x-raw(memory:NVMM), format=S16LE, layout=interleaved, channels=1, rate=16000",
+        "audio/x-raw(memory:NVMM), format=F32LE, layout=non-interleaved, channels=2, rate=48000",
+        "audio/x-raw, format=S16LE, layout=interleaved, channels=1, rate=16000",
+        "video/x-raw(memory:NVMM), format=BGRx, width=64, height=64",
+        "video/x-raw(memory:NVMM), format=GRAY8, width=64, height=64",
+        "video/x-raw, format=GRAY8, width=64, height=64",
+        "video/x-raw, format=BGRA, width=64, height=64",
+    };
+    guint i, j;
+    for (i = 0; i < G_N_ELEMENTS(names); i++) {
+        GstElement *e = make_named(names[i]);
+        if (!e)
+            continue;
+        for (j = 0; j < G_N_ELEMENTS(caps); j++) {
+            gchar *what = g_strdup_printf("%s sink+src accept %s", names[i], caps[j]);
+            CHECK(template_accepts(e, "sink", caps[j]) && template_accepts(e, "src", caps[j]),
+                  what);
+            g_free(what);
+        }
+        gst_object_unref(e);
+    }
+    run_to_eos("audiotestsrc num-buffers=3 ! nvdsmetainsert ! nvdsmetaextract ! fakesink",
+               "audio through nvdsmetainsert ! nvdsmetaextract reaches EOS");
+    run_to_eos("videotestsrc num-buffers=3 ! video/x-raw,format=GRAY8,width=64,height=64 ! "
+               "nvdsmetainsert ! nvdsmetaextract ! fakesink",
+               "GRAY8 video through nvdsmetainsert ! nvdsmetaextract reaches EOS");
+}
+
+static void test_custom_serialization_lib(void)
+{
+    GError *err = NULL;
+    gchar *desc = g_strdup_printf("appsrc name=src format=time is-live=false "
+                                  "caps=video/x-raw,format=RGBA,width=64,height=64,framerate=30/1 "
+                                  "! nvdsmetainsert serialize-lib=%s ! nvdsmetaextract "
+                                  "deserialize-lib=%s ! appsink name=out sync=false",
+                                  CUSTOM_SERLIB, CUSTOM_SERLIB);
+    GstElement *pipe = gst_parse_launch(desc, &err);
+    GstElement *src, *sink;
+    guint i;
+    gint seen[3] = {-1, -1, -1};
+    g_free(desc);
+    CHECK(pipe != NULL && err == NULL, "parse custom-lib pipeline");
+    g_clear_error(&err);
+    if (!pipe)
+        return;
+    src = gst_bin_get_by_name(GST_BIN(pipe), "src");
+    sink = gst_bin_get_by_name(GST_BIN(pipe), "out");
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "custom-lib pipeline PLAYING");
+    for (i = 0; i < 3; i++)
+        gst_app_src_push_buffer(GST_APP_SRC(src), make_rgba_buf(64, 64, i * GST_SECOND / 30));
+    gst_app_src_end_of_stream(GST_APP_SRC(src));
+    for (i = 0; i < 3; i++) {
+        GstSample *sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 5 * GST_SECOND);
+        GstBuffer *out = sample ? gst_sample_get_buffer(sample) : NULL;
+        GstCustomMeta *ser = out ? gst_buffer_get_custom_meta(out, "MsTestSerMeta") : NULL;
+        GstCustomMeta *de = out ? gst_buffer_get_custom_meta(out, "MsTestDeserMeta") : NULL;
+        gint a = -2, b = -3;
+        CHECK(ser != NULL, "serialize_data ran on buffer");
+        CHECK(de != NULL, "deserialize_data ran on buffer");
+        if (ser && de) {
+            gst_structure_get_int(gst_custom_meta_get_structure(ser), "seq", &a);
+            gst_structure_get_int(gst_custom_meta_get_structure(de), "seq", &b);
+            CHECK(a == b, "deserialize_data saw serialize_data payload");
+            seen[i] = a;
+        }
+        if (sample)
+            gst_sample_unref(sample);
+    }
+    CHECK(seen[1] == seen[0] + 1 && seen[2] == seen[1] + 1,
+          "serialize_data called once per buffer");
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(src);
+    gst_object_unref(sink);
+    gst_object_unref(pipe);
+
+    pipe = gst_parse_launch("videotestsrc num-buffers=1 ! video/x-raw,format=RGBA ! "
+                            "nvdsmetainsert serialize-lib=/nonexistent/libnope.so ! fakesink",
+                            &err);
+    g_clear_error(&err);
+    if (pipe) {
+        GstBus *bus = gst_element_get_bus(pipe);
+        GstMessage *m;
+        GstStateChangeReturn r = gst_element_set_state(pipe, GST_STATE_PLAYING);
+        m = gst_bus_timed_pop_filtered(bus, r == GST_STATE_CHANGE_FAILURE ? 0 : 5 * GST_SECOND,
+                                       GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+        CHECK(r == GST_STATE_CHANGE_FAILURE || (m && GST_MESSAGE_TYPE(m) == GST_MESSAGE_ERROR),
+              "unloadable serialize-lib fails start");
+        if (m)
+            gst_message_unref(m);
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        gst_object_unref(bus);
+        gst_object_unref(pipe);
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
     CHECK(gst_nvdsmetautils_register(NULL), "register nvdsmetainsert+nvdsmetaextract");
     test_factories_and_props();
     test_insert_extract_roundtrip();
+    test_caps_audio_and_all_video_formats();
+    test_custom_serialization_lib();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
