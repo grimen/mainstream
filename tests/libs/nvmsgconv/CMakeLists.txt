@@ -13,3 +13,11 @@ add_test(NAME nvmsgconv_schema
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_nvmsgconv_schema.py
                  $<TARGET_FILE:nvmsgconv_schema_dump>
                  ${CMAKE_CURRENT_SOURCE_DIR}/msgconv_schema_config.txt)
+
+# Same contract, YAML config (DS nvmsgconv accepts .yml / .yaml configs; the
+# deepstream-test4 YAML app mode passes dstest4_msgconv_config.yml).
+add_test(NAME nvmsgconv_yaml COMMAND test_nvmsgconv ${CMAKE_CURRENT_SOURCE_DIR}/msgconv_schema_config.yml)
+add_test(NAME nvmsgconv_schema_yaml
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_nvmsgconv_schema.py
+                 $<TARGET_FILE:nvmsgconv_schema_dump>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/msgconv_schema_config.yml)

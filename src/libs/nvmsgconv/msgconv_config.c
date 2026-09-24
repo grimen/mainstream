@@ -248,19 +248,11 @@ static gboolean parse_analytics(MsgconvCfg *cfg, GKeyFile *kf, const gchar *grou
     return TRUE;
 }
 
-gboolean msgconv_cfg_load_key_value(MsgconvCfg *cfg, const gchar *file)
+gboolean msgconv_cfg_load_keyfile(MsgconvCfg *cfg, GKeyFile *kf)
 {
-    GKeyFile *kf = g_key_file_new();
-    GError *err = NULL;
     gchar **groups;
     gboolean ok = TRUE;
 
-    if (!g_key_file_load_from_file(kf, file, G_KEY_FILE_NONE, &err)) {
-        g_message("nvmsgconv: failed to load %s: %s", file, err ? err->message : "?");
-        g_clear_error(&err);
-        g_key_file_free(kf);
-        return FALSE;
-    }
     groups = g_key_file_get_groups(kf, NULL);
     for (gchar **g = groups; ok && g && *g; g++) {
         const gchar *prefix = NULL;
@@ -303,6 +295,22 @@ gboolean msgconv_cfg_load_key_value(MsgconvCfg *cfg, const gchar *file)
             g_message("nvmsgconv: failed to parse group [%s]", *g);
     }
     g_strfreev(groups);
+    return ok;
+}
+
+gboolean msgconv_cfg_load_key_value(MsgconvCfg *cfg, const gchar *file)
+{
+    GKeyFile *kf = g_key_file_new();
+    GError *err = NULL;
+    gboolean ok;
+
+    if (!g_key_file_load_from_file(kf, file, G_KEY_FILE_NONE, &err)) {
+        g_message("nvmsgconv: failed to load %s: %s", file, err ? err->message : "?");
+        g_clear_error(&err);
+        g_key_file_free(kf);
+        return FALSE;
+    }
+    ok = msgconv_cfg_load_keyfile(cfg, kf);
     g_key_file_free(kf);
     return ok;
 }

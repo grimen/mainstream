@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+#
+# msgconv YAML config fixture (shape of deepstream-test4
+# dstest4_msgconv_config.yml): sensorN / placeN / analyticsN maps with the
+# same keys and values as msgconv_schema_config.txt, so both formats must
+# produce identical payloads. enable: 0 groups are ignored.
+
+sensor0:
+  enable: 1
+  type: Camera
+  id: CAM_ENTRY_0
+  location: 45.25;-75.5;48.125
+  description: "Entrance camera"
+  coordinate: 5.5;10.25;11.0
+
+sensor1:
+  enable: 0
+  type: Camera
+  id: CAM_DISABLED_1
+
+place0:
+  enable: 1
+  id: P0
+  type: garage
+  name: Endeavor
+  location: 30.5;-40.25;100.0
+  coordinate: 1.0;2.0;3.0
+  place-sub-field1: walsh
+  place-sub-field2: lane1
+  place-sub-field3: P2
+
+analytics0:
+  enable: 1
+  id: ALPR
+  description: "Vehicle Detection"
+  source: OpenALR
+  version: 2.1

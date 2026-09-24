@@ -50,6 +50,10 @@ MsgconvCfg *msgconv_cfg_new(void);
 void msgconv_cfg_free(MsgconvCfg *cfg);
 /* GKeyFile msgconv config (deepstream-test4 dstest4_msgconv_config.txt shape). */
 gboolean msgconv_cfg_load_key_value(MsgconvCfg *cfg, const gchar *file);
+/* Same groups/keys as the key-value format, already loaded into @kf. */
+gboolean msgconv_cfg_load_keyfile(MsgconvCfg *cfg, GKeyFile *kf);
+/* YAML twin of the key-value format (sensorN / placeN / analyticsN maps). */
+gboolean msgconv_cfg_load_yaml(MsgconvCfg *cfg, const gchar *file);
 const MsgconvSensor *msgconv_cfg_sensor(const MsgconvCfg *cfg, gint id);
 const MsgconvPlace *msgconv_cfg_place(const MsgconvCfg *cfg, gint id);
 const MsgconvAnalytics *msgconv_cfg_analytics(const MsgconvCfg *cfg, gint id);

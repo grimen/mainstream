@@ -23,7 +23,8 @@
 
 /*
  * The msgconv config (static sensor / place / analytics properties) is parsed
- * here for every payload type, as upstream does for key-value files. A NULL
+ * here for every payload type, as upstream does for key-value and YAML
+ * (.yml/.yaml) files. A NULL
  * file is accepted for every type (upstream requires one for DEEPSTREAM): the
  * element creates its context before a config is known, and the full schema
  * then carries null sensor / place / analyticsModule.
@@ -34,13 +35,18 @@ NvDsMsg2pCtx *nvds_msg2p_ctx_create(const gchar *file, NvDsPayloadType type)
     MsgconvCfg *cfg = msgconv_cfg_new();
 
     if (file) {
-        if (g_str_has_suffix(file, ".yml") || g_str_has_suffix(file, ".yaml") ||
-            g_str_has_suffix(file, ".csv")) {
-            g_message("nvmsgconv: %s: only key-value msgconv configs are supported", file);
+        gboolean ok;
+
+        if (g_str_has_suffix(file, ".csv")) {
+            g_message("nvmsgconv: %s: CSV msgconv configs are not supported", file);
             msgconv_cfg_free(cfg);
             return NULL;
         }
-        if (!msgconv_cfg_load_key_value(cfg, file)) {
+        if (g_str_has_suffix(file, ".yml") || g_str_has_suffix(file, ".yaml"))
+            ok = msgconv_cfg_load_yaml(cfg, file);
+        else
+            ok = msgconv_cfg_load_key_value(cfg, file);
+        if (!ok) {
             msgconv_cfg_free(cfg);
             return NULL;
         }

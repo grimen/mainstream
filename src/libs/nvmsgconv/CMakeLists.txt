@@ -6,12 +6,13 @@ if(NOT PROTOBUFC_FOUND)
     pkg_check_modules(PROTOBUFC QUIET protobuf-c)
 endif()
 pkg_check_modules(PROTOBUF QUIET protobuf)
+pkg_check_modules(YAML REQUIRED IMPORTED_TARGET yaml-cpp)
 
-add_library(nvds_msgconv STATIC nvmsgconv.c msgconv_config.c msgconv_json.c msgconv_schema_full.c
-                               nvds_event_msg.pb-c.c)
+add_library(nvds_msgconv STATIC nvmsgconv.c msgconv_config.c msgconv_config_yaml.cpp msgconv_json.c
+                               msgconv_schema_full.c nvds_event_msg.pb-c.c)
 target_include_directories(nvds_msgconv PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
                            ${CMAKE_SOURCE_DIR}/../includes)
-target_link_libraries(nvds_msgconv PUBLIC PkgConfig::GLIB nvds_meta)
+target_link_libraries(nvds_msgconv PUBLIC PkgConfig::GLIB nvds_meta PRIVATE PkgConfig::YAML)
 target_compile_options(nvds_msgconv PRIVATE -Wall -Wextra -Werror)
 set_target_properties(nvds_msgconv PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
