@@ -37,6 +37,7 @@ class Flow:
         self._hint_w = 1920
         self._hint_h = 1080
         self._fork: str | None = None
+        self._media_type = MediaType.VIDEO
 
     def _uname(self, prefix: str) -> str:
         # Unique per pipeline: forked Flows share one gst bin.
@@ -59,7 +60,10 @@ class Flow:
             self.pipeline.link(self._fork, queue)
             self.pipeline.link(queue, name)
             return
-        self.pipeline.link(self._tail, name)
+        if self._media_type == MediaType.AUDIO and self._tail in self._sources:
+            self.pipeline.link((self._tail, name), ("asrc_%u", ""))
+        else:
+            self.pipeline.link(self._tail, name)
 
     def _end_branch(self, from_fork: bool):
         """Terminal op done. On a forked flow, rewind to the tee for the next branch."""
@@ -68,7 +72,14 @@ class Flow:
             self._tail = self._fork
 
     def capture(self, inputs=None, source_manager=None, media_types=None, **kwargs):
-        _ = (source_manager, media_types)
+        _ = source_manager
+        if media_types is not None:
+            selected = media_types if isinstance(media_types, (list, tuple, set)) else (media_types,)
+            # A mixed source starts on video; select(MediaType.AUDIO) can choose
+            # its audio pad before a downstream branch is built.
+            self._media_type = (
+                MediaType.AUDIO if list(selected) == [MediaType.AUDIO] else MediaType.VIDEO
+            )
         uris = _as_uri_list(inputs)
         for uri in uris:
             self._add_uri_source(uri, kwargs)
@@ -77,7 +88,7 @@ class Flow:
         return self
 
     def batch_capture(self, inputs=None, smart_record_config=None, media_types=None, **kwargs):
-        _ = (smart_record_config, media_types)
+        _ = smart_record_config
         uris = _as_uri_list(inputs)
         width = int(kwargs.pop("width", 1920))
         height = int(kwargs.pop("height", 1080))
@@ -99,12 +110,12 @@ class Flow:
         ):
             if key in kwargs:
                 mux_props[key] = kwargs.pop(key)
-        self.capture(uris, **kwargs)
+        self.capture(uris, media_types=media_types, **kwargs)
         mux = "mux" if self.pipeline.find("mux") is None else self._uname("mux")
         self.pipeline.add("nvstreammux", mux, mux_props)
         self._mux = mux
         for src in self._sources:
-            self.pipeline.link((src, mux), ("", "sink_%u"))
+            self._link_source_to_mux(src, mux)
         self._tail = mux
         return self
 
@@ -160,13 +171,31 @@ class Flow:
     def infer(self, config=None, with_triton=False, **kwargs):
         if config is None:
             config = kwargs.pop("config_file_path", None)
-        factory = "nvinferserver" if with_triton else "nvinfer"
+        audio = self._media_type == MediaType.AUDIO
+        if audio and with_triton:
+            raise ValueError("audio inference uses nvinferaudio, not nvinferserver")
+        factory = "nvinferaudio" if audio else ("nvinferserver" if with_triton else "nvinfer")
         name = "infer" if self.pipeline.find("infer") is None else self._uname("infer")
-        props = dict(kwargs)
+        props = (
+            {key.replace("_", "-"): value for key, value in kwargs.items()}
+            if audio else dict(kwargs)
+        )
+        audio_caps = props.pop("audio-caps", None) if audio else None
         if config:
             props["config-file-path"] = config
         if not self._mux and self._sources:
             self.batch()
+        if audio_caps:
+            # Mux output is NvBufAudio in NVMM. The sample supplies ordinary
+            # audio/x-raw caps for its desired rate; preserve that constraint
+            # while advertising the mux output's memory feature.
+            caps = str(audio_caps)
+            if caps.startswith("audio/x-raw,"):
+                caps = caps.replace("audio/x-raw,", "audio/x-raw(memory:NVMM),", 1)
+            caps_name = self._uname("audio_caps")
+            self.pipeline.add("capsfilter", caps_name, {"caps": caps})
+            self._link_tail(caps_name)
+            self._tail = caps_name
         self.pipeline.add(factory, name, props)
         self._link_tail(name)
         self._tail = name
@@ -218,6 +247,20 @@ class Flow:
         from_fork = self._at_fork()
         if mode is None:
             mode = kwargs.pop("mode", RenderMode.DISPLAY)
+        if self._media_type == MediaType.AUDIO:
+            audio_sink = kwargs.pop("audio_sink", "autoaudiosink")
+            sink_name = "sink" if self.pipeline.find("sink") is None else self._uname("sink")
+            sink_props = dict(kwargs)
+            if mode == RenderMode.DISCARD or not _gst.have_factory(audio_sink):
+                factory = "fakesink"
+                sink_props.setdefault("sync", False)
+            else:
+                factory = audio_sink
+            self.pipeline.add(factory, sink_name, sink_props)
+            self._link_tail(sink_name)
+            self._tail = sink_name
+            self._end_branch(from_fork)
+            return self
         if not self._mux and self._sources:
             self.batch(
                 width=kwargs.pop("width", self._hint_w),
@@ -283,6 +326,7 @@ class Flow:
         forked._mux = self._mux
         forked._hint_w = self._hint_w
         forked._hint_h = self._hint_h
+        forked._media_type = self._media_type
         forked._tail = tee
         forked._fork = tee
         # Sources are already wired into the tee; a branch must not re-batch them.
@@ -290,7 +334,9 @@ class Flow:
         return forked
 
     def select(self, media_type=None, originator=None):
-        _ = (media_type, originator)
+        _ = originator
+        if media_type is not None:
+            self._media_type = MediaType(media_type)
         return self
 
     def decode(self):
@@ -330,6 +376,8 @@ class Flow:
         gst_uri = _as_gst_uri(uri)
         if _gst.have_factory("nvurisrcbin"):
             props = {"uri": gst_uri}
+            if self._media_type == MediaType.AUDIO:
+                props["disable-audio"] = False
             if "gpu_id" in kwargs:
                 props["gpu-id"] = kwargs["gpu_id"]
             if "file_loop" in kwargs:
@@ -360,8 +408,22 @@ class Flow:
         self._tail = last
 
     def _link_source_to_mux(self, src: str, mux: str):
-        """RGB/I420 appsrc needs nvvideoconvert before mux (mux is NV12/RGBA/I420)."""
+        """Normalize media on the selected source pad before the mux."""
         el = self.pipeline.find(src)
+        if self._media_type == MediaType.AUDIO:
+            queue = self._uname("audio_queue")
+            conv = self._uname("audio_convert")
+            resample = self._uname("audio_resample")
+            self.pipeline.add("queue", queue)
+            self.pipeline.add("audioconvert", conv)
+            self.pipeline.add("audioresample", resample)
+            if el is not None and el.factory_name == "nvurisrcbin":
+                self.pipeline.link((src, queue), ("asrc_%u", ""))
+            else:
+                self.pipeline.link(src, queue)
+            self.pipeline.link(queue, conv, resample)
+            self.pipeline.link((resample, mux), ("", "sink_%u"))
+            return
         fmt = ""
         if el is not None:
             try:
@@ -379,7 +441,7 @@ class Flow:
         self.pipeline.link((src, mux), ("", "sink_%u"))
 
     def _link_source_converts(self):
-        if self._mux or not self._sources:
+        if self._media_type == MediaType.AUDIO or self._mux or not self._sources:
             return
         if self._sources and self._tail in self._sources:
             src = self._tail
