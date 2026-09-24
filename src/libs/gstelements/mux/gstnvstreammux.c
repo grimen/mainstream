@@ -50,6 +50,10 @@
 #define DEFAULT_BATCHED_PUSH_TIMEOUT 33000
 #define DEFAULT_WIDTH 1280
 #define DEFAULT_HEIGHT 720
+#define DEFAULT_LIVE_SOURCE FALSE
+#define DEFAULT_ENABLE_PADDING FALSE
+#define DEFAULT_GPU_ID 0
+#define DEFAULT_NVBUF_MEMORY_TYPE 0
 
 #define FORMATS "NV12, RGBA, I420"
 
@@ -78,7 +82,11 @@ enum {
     PROP_FRAME_DURATION,
     PROP_NO_PIPELINE_EOS,
     PROP_WIDTH,
-    PROP_HEIGHT
+    PROP_HEIGHT,
+    PROP_LIVE_SOURCE,
+    PROP_ENABLE_PADDING,
+    PROP_GPU_ID,
+    PROP_NVBUF_MEMORY_TYPE
 };
 
 typedef struct {
@@ -150,6 +158,10 @@ struct _GstNvStreamMux {
     gboolean no_pipeline_eos;
     guint width;
     guint height;
+    gboolean live_source;
+    gboolean enable_padding;
+    guint gpu_id;
+    guint nvbuf_memory_type;
     guint prop_batch_size;
     gboolean config_pending;
     gboolean policy_active;
@@ -514,18 +526,23 @@ static GstClockTime out_frame_duration(GstNvStreamMux *mux)
     return gst_util_uint64_scale_int(GST_SECOND, d, n);
 }
 
-/* Next video batch PTS (called with mux->lock held). Fork
- * GstBatchBufferWrapper::push: with sync-inputs, the max running time of the
- * batch's frames; otherwise pts_offset + cur_frame_pts, cur_frame_pts
- * stepping by the frame duration, so the batch PTS is the mux's own timeline,
- * not the PTS of whichever source came first. The fork bumps a repeated PTS by
- * GST_MSECOND / 4; here any PTS that is not past the previous one is bumped,
- * so PTS never goes back (a pts_offset rebase to the running time, or a
- * sync-inputs batch of older frames, can land behind the previous batch). */
+/* Next video batch PTS (called with mux->lock held). Classic live-source
+ * uses the last copied input PTS. Otherwise, fork GstBatchBufferWrapper::push
+ * uses the max running time when sync-inputs is set, or the mux's own stepped
+ * timeline. For non-live batches, bump repeated/backward PTS by 0.25 ms to
+ * preserve the existing monotonic output contract. */
 static GstClockTime next_batch_pts(GstNvStreamMux *mux, GList *items)
 {
     GstClockTime pts = mux->pts_offset + mux->cur_frame_pts;
-    if (mux->sync_inputs) {
+    if (mux->live_source) {
+        /* Classic mux: output PTS is the last copied live input PTS. */
+        for (GList *l = items; l; l = l->next) {
+            GstNvMuxItem *it = l->data;
+            if (GST_BUFFER_PTS_IS_VALID(it->buf))
+                pts = GST_BUFFER_PTS(it->buf);
+        }
+    }
+    else if (mux->sync_inputs) {
         pts = 0;
         for (GList *l = items; l; l = l->next) {
             GstNvMuxItem *it = l->data;
@@ -534,7 +551,8 @@ static GstClockTime next_batch_pts(GstNvStreamMux *mux, GList *items)
         }
     }
     mux->cur_frame_pts += out_frame_duration(mux);
-    if (GST_CLOCK_TIME_IS_VALID(mux->prev_out_pts) && pts <= mux->prev_out_pts)
+    if (!mux->live_source && GST_CLOCK_TIME_IS_VALID(mux->prev_out_pts) &&
+        pts <= mux->prev_out_pts)
         pts = mux->prev_out_pts + (GST_MSECOND >> 2);
     mux->prev_out_pts = pts;
     return pts;
@@ -746,8 +764,12 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
     p.height = h;
     p.colorFormat = cfmt;
     p.layout = NVBUF_LAYOUT_PITCH;
-    /* VA/DMABUF on this GPU; SYSTEM is the no-DRM / Create-fail fallback. */
-    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    p.gpuId = mux->gpu_id;
+    /* Classic memory selector: default maps to the device/VA path here;
+     * pinned and unified are requested from NvBufSurface, with SYSTEM as
+     * the existing no-VA fallback. */
+    p.memType = mux->nvbuf_memory_type == NVBUF_MEM_DEFAULT ? NVBUF_MEM_CUDA_DEVICE :
+                (NvBufSurfaceMemType)mux->nvbuf_memory_type;
     NvBufSurface *surf = NULL;
     if (NvBufSurfaceCreate(&surf, n, &p) != 0) {
         p.memType = NVBUF_MEM_SYSTEM;
@@ -768,14 +790,21 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
         gboolean composed = FALSE;
         if (!gst_nv_mux_buffer_device_surface(it->buf))
             all_dev = FALSE;
-        if (hip)
+        if (hip && !mux->enable_padding)
             composed = gst_nv_mux_hip_compose_frame(it->buf, vi, surf, bi);
         if (!composed) {
             GstVideoFrame vf;
             all_hip = FALSE;
             if (gst_video_frame_map(&vf, vi, it->buf, GST_MAP_READ)) {
-                gst_nv_mux_blit_frame(&vf, surf, bi);
+                composed = gst_nv_mux_blit_frame(&vf, surf, bi, mux->enable_padding);
                 gst_video_frame_unmap(&vf);
+            }
+            if (!composed) {
+                /* A device-only input with padding may need a future HIP
+                 * path; never emit an uninitialized batch slot. */
+                NvBufSurfaceDestroy(surf);
+                nvds_destroy_batch_meta(batch);
+                return NULL;
             }
         }
         NvDsFrameMeta *fm = nvds_acquire_frame_meta_from_pool(batch);
@@ -1681,6 +1710,18 @@ static void gst_nvstreammux_set_property(GObject *obj, guint prop_id, const GVal
         case PROP_HEIGHT:
             mux->height = g_value_get_uint(value);
             break;
+        case PROP_LIVE_SOURCE:
+            mux->live_source = g_value_get_boolean(value);
+            break;
+        case PROP_ENABLE_PADDING:
+            mux->enable_padding = g_value_get_boolean(value);
+            break;
+        case PROP_GPU_ID:
+            mux->gpu_id = g_value_get_uint(value);
+            break;
+        case PROP_NVBUF_MEMORY_TYPE:
+            mux->nvbuf_memory_type = g_value_get_uint(value);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
     }
@@ -1734,6 +1775,18 @@ static void gst_nvstreammux_get_property(GObject *obj, guint prop_id, GValue *va
             break;
         case PROP_HEIGHT:
             g_value_set_uint(value, mux->height);
+            break;
+        case PROP_LIVE_SOURCE:
+            g_value_set_boolean(value, mux->live_source);
+            break;
+        case PROP_ENABLE_PADDING:
+            g_value_set_boolean(value, mux->enable_padding);
+            break;
+        case PROP_GPU_ID:
+            g_value_set_uint(value, mux->gpu_id);
+            break;
+        case PROP_NVBUF_MEMORY_TYPE:
+            g_value_set_uint(value, mux->nvbuf_memory_type);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
@@ -1858,6 +1911,26 @@ static void gst_nvstreammux_class_init(GstNvStreamMuxClass *klass)
         gobject_class, PROP_HEIGHT,
         g_param_spec_uint("height", "Height", "Height of batched output frames", 0, G_MAXUINT,
                           DEFAULT_HEIGHT, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_LIVE_SOURCE,
+        g_param_spec_boolean("live-source", "Live Source",
+                             "Use the last live input PTS for the output batch",
+                             DEFAULT_LIVE_SOURCE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_ENABLE_PADDING,
+        g_param_spec_boolean("enable-padding", "Enable Padding",
+                             "Preserve input aspect ratio with black borders",
+                             DEFAULT_ENABLE_PADDING, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_GPU_ID,
+        g_param_spec_uint("gpu-id", "GPU ID", "Device for output surface allocation", 0,
+                          G_MAXUINT, DEFAULT_GPU_ID,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | GST_PARAM_MUTABLE_READY));
+    g_object_class_install_property(
+        gobject_class, PROP_NVBUF_MEMORY_TYPE,
+        g_param_spec_uint("nvbuf-memory-type", "NvBuf Memory Type",
+                          "Output NvBufSurface memory type", 0, 4, DEFAULT_NVBUF_MEMORY_TYPE,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | GST_PARAM_MUTABLE_READY));
 
     gst_element_class_set_static_metadata(element_class, "Stream multiplexer", "Generic",
                                           "N-to-1 pipe stream multiplexing",
@@ -1886,6 +1959,10 @@ static void gst_nvstreammux_init(GstNvStreamMux *mux)
     mux->no_pipeline_eos = DEFAULT_NO_PIPELINE_EOS;
     mux->width = DEFAULT_WIDTH;
     mux->height = DEFAULT_HEIGHT;
+    mux->live_source = DEFAULT_LIVE_SOURCE;
+    mux->enable_padding = DEFAULT_ENABLE_PADDING;
+    mux->gpu_id = DEFAULT_GPU_ID;
+    mux->nvbuf_memory_type = DEFAULT_NVBUF_MEMORY_TYPE;
     mux->prev_out_pts = GST_CLOCK_TIME_NONE;
     mux->sync_wake_us = G_MAXINT64;
     gst_video_info_init(&mux->out_info);

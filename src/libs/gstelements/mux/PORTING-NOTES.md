@@ -18,6 +18,13 @@ CUDA line-by-line port.
   `DEFAULT_WIDTH` / `DEFAULT_HEIGHT` fields). Not installed as GObject
   properties on nvmultistream2; Savant and `deepstream_streammux.c` still set
   them. Installed here so CPU pipelines can scale at the mux surface.
+- Classic mux properties (#333): `live-source` takes the last batched input
+  PTS when true; `enable-padding` keeps the input aspect ratio and paints black
+  bands on the host blit path; `gpu-id` is passed to NvBufSurface allocation;
+  `nvbuf-memory-type` selects default/device/pinned/unified memory, with the
+  existing SYSTEM fallback when VA is unavailable. Defaults are false, false,
+  0, and 0. Padding currently uses host mapping even with a device output;
+  its HIP/VA path needs an AMD run before this story can be marked full.
 - Request sink pads `sink_%u`, always-present `src`. Demux: always `sink`,
   request `src_%u`.
 - Audio, DS 9.1 shape (#336, fork `gstnvstreammux.cpp` +
@@ -159,7 +166,9 @@ Fork `BatchPolicy::synchronize_buffers_in_pad`, `NvTimeSync::get_synch_info`
 - `frame-num-reset-on-eos` resets the counter when EOS arrives. Frames of that
   pad still queued then get the reset numbers (the fork resets after the
   queue drains).
-- `live-source` GObject property (classic-era; not in nvmultistream2 specs).
+- Classic `buffer-pool-size` output-surface reuse, `compute-hw`, and
+  `interpolation-method`; the current element allocates a fresh surface per
+  batch and uses nearest-neighbor host scaling.
 - `num-surfaces-per-frame` > 1 field-weaved compose.
 - `dropped` signal.
 - Shared-memory wrap of batched NVMM surfaces (demux currently copies; see

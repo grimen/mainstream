@@ -125,7 +125,8 @@ static gboolean copy_planes_same_size(const GstVideoFrame *src, NvBufSurfacePara
     return TRUE;
 }
 
-gboolean gst_nv_mux_blit_frame(const GstVideoFrame *src, NvBufSurface *dst, guint index)
+gboolean gst_nv_mux_blit_frame(const GstVideoFrame *src, NvBufSurface *dst, guint index,
+                               gboolean enable_padding)
 {
     if (!src || !dst || index >= dst->batchSize)
         return FALSE;
@@ -149,12 +150,23 @@ gboolean gst_nv_mux_blit_frame(const GstVideoFrame *src, NvBufSurface *dst, guin
             NvBufSurfaceUnMap(dst, (int)index, -1);
             return FALSE;
         }
+        guint fit_w = dw, fit_h = dh, left = 0, top = 0;
+        if (enable_padding) {
+            if ((guint64)dw * sh <= (guint64)dh * sw)
+                fit_h = MAX(1u, (guint)((guint64)dw * sh / sw));
+            else
+                fit_w = MAX(1u, (guint)((guint64)dh * sw / sh));
+            left = (dw - fit_w) / 2;
+            top = (dh - fit_h) / 2;
+        }
         for (guint y = 0; y < dh; y++) {
             for (guint x = 0; x < dw; x++) {
-                guint8 r, g, b, a;
-                gint sx = (gint)(x * sw / dw);
-                gint sy = (gint)(y * sh / dh);
-                sample_rgba(src, sx, sy, &r, &g, &b, &a);
+                guint8 r = 0, g = 0, b = 0, a = 255;
+                if (x >= left && x < left + fit_w && y >= top && y < top + fit_h) {
+                    gint sx = (gint)((guint64)(x - left) * sw / fit_w);
+                    gint sy = (gint)((guint64)(y - top) * sh / fit_h);
+                    sample_rgba(src, sx, sy, &r, &g, &b, &a);
+                }
                 if (sp->colorFormat == NVBUF_COLOR_FORMAT_RGBA) {
                     guint8 *px =
                         (guint8 *)sp->mappedAddr.addr[0] + y * sp->planeParams.pitch[0] + x * 4;

@@ -9,7 +9,8 @@
 G_BEGIN_DECLS
 
 gboolean gst_nv_mux_format_to_nvbuf(GstVideoFormat fmt, NvBufSurfaceColorFormat *out);
-gboolean gst_nv_mux_blit_frame(const GstVideoFrame *src, NvBufSurface *dst, guint index);
+gboolean gst_nv_mux_blit_frame(const GstVideoFrame *src, NvBufSurface *dst, guint index,
+                               gboolean enable_padding);
 
 /* Wrap an NvBufSurface as a GstVideoFilter-mappable buffer (host pixels +
  * GstVideoMeta). CUDA_DEVICE/VA surfaces stay on qdata key "nvbufsurface"
