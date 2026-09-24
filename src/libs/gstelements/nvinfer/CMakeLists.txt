@@ -6,7 +6,8 @@ add_library(gstelements_nvinfer STATIC gstnvinfer.c nvinfer_cfg.c nvinfer_engine
 target_include_directories(gstelements_nvinfer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gstelements_nvinfer PUBLIC PkgConfig::GST nvdsgst_meta nvds_meta
                                                  provider_migraphx nvds_roi_gather nvbufsurface
-                                                 nvds_inferutils m ${CMAKE_DL_LIBS} stdc++)
+                                                 nvds_inferutils nvdsgst_customevent m
+                                                 ${CMAKE_DL_LIBS} stdc++)
 target_compile_options(gstelements_nvinfer PRIVATE -Wall -Wextra -Werror)
 set_source_files_properties(nvinfer_custom_parser.cpp nvinfer_plugin.cpp PROPERTIES COMPILE_OPTIONS
                             "-Wno-missing-field-initializers;-Wno-non-c-typedef-for-linkage")

@@ -8,7 +8,7 @@ set_target_properties(nvmot_iou PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(gstelements_nvtracker STATIC gstnvtracker.cpp)
 target_include_directories(gstelements_nvtracker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gstelements_nvtracker PUBLIC PkgConfig::GST nvdsgst_meta nvmot_iou
-                      ${CMAKE_DL_LIBS})
+                      nvdsgst_customevent ${CMAKE_DL_LIBS})
 target_compile_options(gstelements_nvtracker PRIVATE -Wall -Wextra -Werror)
 set_target_properties(gstelements_nvtracker PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_STANDARD 17
                       CXX_STANDARD_REQUIRED ON)

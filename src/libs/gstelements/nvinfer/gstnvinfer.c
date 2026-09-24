@@ -18,6 +18,7 @@
 #include "nvinfer_cfg.h"
 #include "nvinfer_engine.h"
 
+#include "gst-nvdscustomevent.h"
 #include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
 #include "nvdsmeta.h"
@@ -448,6 +449,28 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
     return GST_FLOW_OK;
 }
 
+/* REST /api/v1/infer/set-interval (#381): DS gst_nvinfer_sink_event sets the
+ * element interval from GST_NVEVENT_INFER_INTERVAL_UPDATE, whatever stream
+ * sent it. Serialized, so this runs between buffers on the streaming thread. */
+static gboolean gst_nvinfer_sink_event(GstBaseTransform *trans, GstEvent *event)
+{
+    GstNvInfer *self = GST_NVINFER(trans);
+
+    if ((guint)GST_EVENT_TYPE(event) == (guint)GST_NVEVENT_INFER_INTERVAL_UPDATE) {
+        gchar *stream_id = NULL;
+        guint interval = self->cfg.interval;
+
+        gst_nvevent_parse_infer_interval_update(event, &stream_id, &interval);
+        GST_INFO_OBJECT(self, "infer-interval-update stream %s: interval %u -> %u",
+                        stream_id ? stream_id : "?", self->cfg.interval, interval);
+        self->cfg.interval = interval;
+        if (self->skip_left > interval)
+            self->skip_left = interval;
+        g_free(stream_id);
+    }
+    return GST_BASE_TRANSFORM_CLASS(gst_nvinfer_parent_class)->sink_event(trans, event);
+}
+
 static void gst_nvinfer_finalize(GObject *obj)
 {
     GstNvInfer *self = GST_NVINFER(obj);
@@ -583,6 +606,7 @@ static void gst_nvinfer_class_init(GstNvInferClass *klass)
     bt->stop = gst_nvinfer_stop;
     bt->set_caps = gst_nvinfer_set_caps;
     bt->transform_ip = gst_nvinfer_transform_ip;
+    bt->sink_event = gst_nvinfer_sink_event;
 }
 
 static void gst_nvinfer_init(GstNvInfer *self)

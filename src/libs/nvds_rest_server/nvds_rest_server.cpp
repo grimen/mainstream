@@ -4,7 +4,7 @@
  * POSIX HTTP/1.1 + jsoncpp implementation of frozen includes/nvds_rest_server.h.
  * No civetweb, CUDA, or OTel/Prometheus (#204).
  *
- * Property routes (#380) follow the DS 9.1 /api/v1 request shape
+ * Property routes (#380) and the reload routes (#381) follow the DS 9.1 /api/v1 request shape
  * {"<key>": {"stream_id": "<id>", "<property>": <value>}} and value ranges;
  * the HTTP status line always equals the JSON "status" field.
  */
@@ -410,7 +410,8 @@ static RestReply handle_get(NvDsRestServer *srv, const std::string &path)
     return r;
 }
 
-/* ---- /api/v1 property routes (roi, dec, enc, conv, mux, osd, inferserver, app) ---- */
+/* ---- /api/v1 property routes (roi, dec, enc, conv, mux, osd, inferserver, app,
+ *      infer / nvtracker / analytics reload) ---- */
 
 /* DS iterates the top-level members and the last one wins; its value must be
  * an object holding stream_id and the property. */
@@ -723,6 +724,72 @@ static RestReply handle_inferserver(NvDsRestServer *srv, const std::string &path
                     });
 }
 
+/* ---- reload routes (#381): nvds_{infer,nvtracker,analytics}_parse.cpp ---- */
+
+/* A non-empty JSON string member; anything else is a parse failure. */
+static std::string need_path(const Json::Value &sub, const char *key, std::string *out)
+{
+    const Json::Value &v = sub[key];
+
+    if (!v.isString() || v.asString().empty())
+        return std::string(key) + " value not parsed correctly, expected a file path";
+    *out = v.asString();
+    return "";
+}
+
+static RestReply handle_infer(NvDsRestServer *srv, const std::string &path, const std::string &body)
+{
+    NvDsServerInferInfo info{};
+
+    info.uri = path;
+    info.infer_flag = INFER_INTERVAL;
+    return run_prop(srv, srv->cbs.infer_cb, &info, &info.infer_log, body,
+                    "INFER_INTERVAL_UPDATE_FAIL", "INFER_INTERVAL_UPDATE_SUCCESS",
+                    [&](const Json::Value &s) -> std::string {
+                        std::string why = need_stream_id(s, &info.stream_id);
+                        if (!why.empty())
+                            return why;
+                        info.interval = s.get("interval", 0).asUInt();
+                        if (info.interval > 32)
+                            return "interval value not parsed correctly, Unsigned Integer. "
+                                   "Range: 0 - 32";
+                        return "";
+                    });
+}
+
+static RestReply handle_nvtracker(NvDsRestServer *srv, const std::string &path,
+                                  const std::string &body)
+{
+    NvDsServerNvTrackerInfo info{};
+
+    info.uri = path;
+    info.nvTracker_flag = NVTRACKER_CONFIG;
+    return run_prop(srv, srv->cbs.nvTracker_cb, &info, &info.nvTracker_log, body,
+                    "NVTRACKER_CONFIG_UPDATE_FAIL", "NVTRACKER_CONFIG_UPDATE_SUCCESS",
+                    [&](const Json::Value &s) -> std::string {
+                        std::string why = need_stream_id(s, &info.stream_id);
+                        if (!why.empty())
+                            return why;
+                        return need_path(s, "config_path", &info.config_path);
+                    });
+}
+
+/* Reload applies to the element, so no stream_id is needed (DS parser). */
+static RestReply handle_analytics(NvDsRestServer *srv, const std::string &path,
+                                  const std::string &body)
+{
+    NvDsServerAnalyticsInfo info{};
+
+    info.uri = path;
+    info.analytics_flag = RELOAD_CONFIG;
+    return run_prop(srv, srv->cbs.analytics_cb, &info, &info.analytics_log, body,
+                    "RELOAD_CONFIG_UPDATE_FAIL", "RELOAD_CONFIG_UPDATE_SUCCESS",
+                    [&](const Json::Value &s) -> std::string {
+                        info.stream_id = s.get("stream_id", EMPTY_STRING).asString();
+                        return need_path(s, "config_file_path", &info.config_file_path);
+                    });
+}
+
 static RestReply handle_app(NvDsRestServer *srv, const std::string &path, const std::string &body)
 {
     NvDsServerAppInstanceInfo info{};
@@ -760,9 +827,9 @@ static const struct {
     {"/api/v1/osd/process-mode", handle_osd},
     {"/api/v1/inferserver/set-interval", handle_inferserver},
     {"/api/v1/app/quit", handle_app},
-    {"/api/v1/infer/set-interval", NULL},        /* #381 */
-    {"/api/v1/nvtracker/config-path", NULL},     /* #381 */
-    {"/api/v1/analytics/reload-config", NULL},   /* #381 */
+    {"/api/v1/infer/set-interval", handle_infer},
+    {"/api/v1/nvtracker/config-path", handle_nvtracker},
+    {"/api/v1/analytics/reload-config", handle_analytics},
     {"/api/v1/generate_text_embeddings", NULL},  /* no embedding element */
     {"/api/v1/generate_image_embeddings", NULL}, /* no embedding element */
 };

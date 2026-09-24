@@ -11,6 +11,7 @@
 
 #include "gstnvtracker.h"
 
+#include "gst-nvdscustomevent.h"
 #include "gstnvdsmeta.h"
 #include "nvdstracker.h"
 
@@ -20,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <string>
 #include <vector>
 
 #define DEFAULT_TRACKER_WIDTH 960
@@ -77,6 +79,8 @@ struct MotApi {
     NvMOTStatus (*Process)(NvMOTContextHandle, NvMOTProcessParams *, NvMOTTrackedObjBatch *);
     NvMOTStatus (*Query)(uint16_t, char *, NvMOTQuery *);
     NvMOTStatus (*RemoveStreams)(NvMOTContextHandle, NvMOTStreamId);
+    /* Optional (DS: "Optional NvMOT_UpdateParams not implemented"). */
+    NvMOTStatus (*UpdateParams)(NvMOTContextHandle, const std::string &);
 };
 
 struct _GstNvTracker {
@@ -176,6 +180,7 @@ static void mot_api_builtin(MotApi *api)
     api->Process = NvMOT_Process;
     api->Query = NvMOT_Query;
     api->RemoveStreams = NvMOT_RemoveStreams;
+    api->UpdateParams = NvMOT_UpdateParams;
 }
 
 static void mot_close(GstNvTracker *self)
@@ -210,6 +215,8 @@ static gboolean mot_open(GstNvTracker *self)
         self->api.Query = (decltype(self->api.Query))dlsym(self->ll_handle, "NvMOT_Query");
         self->api.RemoveStreams =
             (decltype(self->api.RemoveStreams))dlsym(self->ll_handle, "NvMOT_RemoveStreams");
+        self->api.UpdateParams =
+            (decltype(self->api.UpdateParams))dlsym(self->ll_handle, "NvMOT_UpdateParams");
         if (!self->api.Init || !self->api.DeInit || !self->api.Process) {
             GST_WARNING_OBJECT(self, "ll-lib-file missing NvMOT_* symbols; dummy passthrough");
             mot_close(self);
@@ -386,6 +393,73 @@ static gboolean gst_nv_tracker_stop(GstBaseTransform *trans)
     mot_close(self);
     self->dummy = FALSE;
     return TRUE;
+}
+
+/*
+ * REST /api/v1/nvtracker/config-path (#381). DS gst_nv_tracker_sink_event reads
+ * the file named by GST_NVEVENT_NVTRACKER_CONFIG_UPDATE and hands its text to
+ * the optional NvMOT_UpdateParams (all streams; stream_id only picks a
+ * sub-batch). Serialized event: runs between batches, so the low-level
+ * library is quiesced as nvdstracker.h requires.
+ *
+ * FALSE (event not handled) when there is no NvMOT_UpdateParams or it fails,
+ * as in DS, and also when the file cannot be read or is empty. DS logs that
+ * case and still reports success; refusing lets the REST caller see it.
+ */
+static gboolean update_dynamic_config(GstNvTracker *self, const gchar *stream_id,
+                                      const gchar *config_path)
+{
+    gchar *text = NULL;
+    gsize len = 0;
+    GError *err = NULL;
+    NvMOTStatus st;
+
+    if (!config_path || !config_path[0] || !g_file_get_contents(config_path, &text, &len, &err) ||
+        len == 0) {
+        GST_ERROR_OBJECT(self, "tracker-config-update stream %s: cannot read '%s': %s",
+                         stream_id ? stream_id : "?", config_path ? config_path : "",
+                         err ? err->message : "empty file");
+        g_clear_error(&err);
+        g_free(text);
+        return FALSE;
+    }
+    if (self->dummy || !self->ctx || !self->api.UpdateParams) {
+        GST_WARNING_OBJECT(self, "no NvMOT_UpdateParams; cannot apply dynamic config %s",
+                           config_path);
+        g_free(text);
+        return FALSE;
+    }
+    std::string config(text, len);
+    g_free(text);
+    st = self->api.UpdateParams(self->ctx, config);
+    if (st != NvMOTStatus_OK) {
+        GST_ERROR_OBJECT(self, "NvMOT_UpdateParams(%s) failed: %d", config_path, (int)st);
+        return FALSE;
+    }
+    GST_INFO_OBJECT(self, "dynamic config %s applied (stream %s)", config_path,
+                    stream_id ? stream_id : "?");
+    return TRUE;
+}
+
+static gboolean gst_nv_tracker_sink_event(GstBaseTransform *trans, GstEvent *event)
+{
+    GstNvTracker *self = GST_NVTRACKER(trans);
+
+    if ((guint)GST_EVENT_TYPE(event) == (guint)GST_NVEVENT_NVTRACKER_CONFIG_UPDATE) {
+        gchar *stream_id = NULL;
+        gchar *config_path = NULL;
+        gboolean ok;
+
+        gst_nvevent_parse_nvtracker_config_update(event, &stream_id, &config_path);
+        ok = update_dynamic_config(self, stream_id, config_path);
+        g_free(stream_id);
+        g_free(config_path);
+        if (!ok) {
+            gst_event_unref(event);
+            return FALSE;
+        }
+    }
+    return GST_BASE_TRANSFORM_CLASS(gst_nv_tracker_parent_class)->sink_event(trans, event);
 }
 
 static gboolean gst_nv_tracker_set_caps(GstBaseTransform *trans, GstCaps *incaps, GstCaps *outcaps)
@@ -708,6 +782,7 @@ static void gst_nv_tracker_class_init(GstNvTrackerClass *klass)
     bt->stop = GST_DEBUG_FUNCPTR(gst_nv_tracker_stop);
     bt->set_caps = GST_DEBUG_FUNCPTR(gst_nv_tracker_set_caps);
     bt->transform_ip = GST_DEBUG_FUNCPTR(gst_nv_tracker_transform_ip);
+    bt->sink_event = GST_DEBUG_FUNCPTR(gst_nv_tracker_sink_event);
     bt->passthrough_on_same_caps = TRUE;
     bt->transform_ip_on_passthrough = TRUE;
 }

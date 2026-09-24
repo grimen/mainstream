@@ -17,7 +17,7 @@ add_library(gstelements_multiurisrcbin STATIC gstnvmultiurisrcbin.c ${MULTIURI_R
 target_include_directories(gstelements_multiurisrcbin PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gstelements_multiurisrcbin PUBLIC PkgConfig::GST nvdsgst_meta)
 if(MULTIURI_JSONCPP_FOUND)
-    target_link_libraries(gstelements_multiurisrcbin PUBLIC nvds_rest_server)
+    target_link_libraries(gstelements_multiurisrcbin PUBLIC nvds_rest_server nvdsgst_customevent)
     set_target_properties(gstelements_multiurisrcbin PROPERTIES CXX_STANDARD 17
                           CXX_STANDARD_REQUIRED ON)
 endif()

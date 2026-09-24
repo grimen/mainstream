@@ -22,6 +22,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "gst-nvdscustomevent.h"
 #include "gstnvdsmeta.h"
 #include "nvds_analytics.h"
 #include "nvds_analytics_config.h"
@@ -165,6 +166,72 @@ static gboolean gst_nvdsanalytics_set_caps(GstBaseTransform *trans, GstCaps *inc
         g_mutex_unlock(&self->lock);
     }
     return TRUE;
+}
+
+/*
+ * REST /api/v1/analytics/reload-config (#381): GST_NVEVENT_ANALYTICS_RELOAD_CONFIG_UPDATE.
+ * DS gst_nvdsanalytics_sink_event flags a reload of its config-file before the
+ * next batch and drops the per-stream contexts once the parse succeeds. Here
+ * the event's config_file_path is loaded (empty: the current config-file) and
+ * becomes config-file. A file that does not parse is refused (event not
+ * handled, bus WARNING) and the running config is kept; DS would stop the
+ * pipeline with a settings error at the next batch.
+ */
+static gboolean reload_config(GstNvDsAnalytics *self, const gchar *event_path)
+{
+    NvDsAnalyticsConfig cfg;
+    std::string why;
+    gchar *path;
+    gboolean ok;
+
+    g_mutex_lock(&self->lock);
+    path = g_strdup(event_path && event_path[0] ? event_path : self->config_file);
+    ok = path && path[0] && nvds_analytics_parse_config_file(path, cfg, &why);
+    if (ok) {
+        NvDsAnalyticsState *st = self->state;
+        g_free(self->config_file);
+        self->config_file = g_strdup(path);
+        st->config = std::move(cfg);
+        st->have_config = true;
+        st->config_ok = true;
+        st->config_error.clear();
+        st->ctx.clear();
+        st->stream_info.clear();
+    }
+    g_mutex_unlock(&self->lock);
+
+    if (ok) {
+        GST_INFO_OBJECT(self, "reloaded config-file %s", path);
+        g_object_notify(G_OBJECT(self), "config-file");
+    }
+    else {
+        if (why.empty())
+            why = "no config file";
+        GST_ELEMENT_WARNING(self, LIBRARY, SETTINGS,
+                            ("Failed to reload config file:%s", path ? path : ""),
+                            ("%s; keeping the running config", why.c_str()));
+    }
+    g_free(path);
+    return ok;
+}
+
+static gboolean gst_nvdsanalytics_sink_event(GstBaseTransform *trans, GstEvent *event)
+{
+    GstNvDsAnalytics *self = (GstNvDsAnalytics *)trans;
+
+    if ((guint)GST_EVENT_TYPE(event) == (guint)GST_NVEVENT_ANALYTICS_RELOAD_CONFIG_UPDATE) {
+        gchar *config_file_path = NULL;
+        gboolean ok;
+
+        gst_nvevent_parse_analytics_reload_config_update(event, &config_file_path);
+        ok = reload_config(self, config_file_path);
+        g_free(config_file_path);
+        if (!ok) {
+            gst_event_unref(event);
+            return FALSE;
+        }
+    }
+    return GST_BASE_TRANSFORM_CLASS(gst_nvdsanalytics_parent_class)->sink_event(trans, event);
 }
 
 static gpointer copy_obj_meta(gpointer data, gpointer user_data)
@@ -381,6 +448,7 @@ static void gst_nvdsanalytics_class_init(GstNvDsAnalyticsClass *klass)
     trans_class->transform_ip = GST_DEBUG_FUNCPTR(gst_nvdsanalytics_transform_ip);
     trans_class->start = GST_DEBUG_FUNCPTR(gst_nvdsanalytics_start);
     trans_class->set_caps = GST_DEBUG_FUNCPTR(gst_nvdsanalytics_set_caps);
+    trans_class->sink_event = GST_DEBUG_FUNCPTR(gst_nvdsanalytics_sink_event);
     trans_class->passthrough_on_same_caps = TRUE;
 }
 

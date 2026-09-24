@@ -1,8 +1,39 @@
+find_package(PkgConfig REQUIRED)
+
+# #381 element-side reload events (nvinfer / nvtracker / nvdsanalytics). Does
+# not need jsoncpp; the nvmultiurisrcbin REST part is compiled in when
+# nvds_rest_server is built.
+pkg_check_modules(RELOAD_GST QUIET IMPORTED_TARGET gstreamer-1.0 gstreamer-check-1.0)
+if(RELOAD_GST_FOUND AND TARGET gstnvinfer AND TARGET gstnvtracker AND TARGET gstnvdsanalytics)
+    add_library(test_mock_nvmot MODULE mock_nvmot.cpp)
+    target_include_directories(test_mock_nvmot PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
+    target_compile_options(test_mock_nvmot PRIVATE -Wall -Wextra -Werror)
+    set_target_properties(test_mock_nvmot PROPERTIES PREFIX "lib" CXX_STANDARD 17
+                          CXX_STANDARD_REQUIRED ON)
+
+    add_executable(test_nvds_reload_events test_nvds_reload_events.c)
+    target_include_directories(test_nvds_reload_events PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
+    target_link_libraries(test_nvds_reload_events PRIVATE PkgConfig::RELOAD_GST nvdsgst_meta
+                          nvds_meta ${CMAKE_DL_LIBS})
+    target_compile_options(test_nvds_reload_events PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(test_nvds_reload_events
+                               PRIVATE MOCK_NVMOT_SO="$<TARGET_FILE:test_mock_nvmot>")
+    add_dependencies(test_nvds_reload_events test_mock_nvmot gstnvinfer gstnvtracker
+                     gstnvdsanalytics)
+    if(TARGET nvds_rest_server AND TARGET gstnvmultiurisrcbin)
+        target_compile_definitions(test_nvds_reload_events PRIVATE MS_TEST_NVDS_REST=1)
+        add_dependencies(test_nvds_reload_events gstnvmultiurisrcbin gstnvurisrcbin
+                         gstnvmultistream)
+    endif()
+    add_test(NAME nvds_reload_events COMMAND test_nvds_reload_events)
+    set_tests_properties(nvds_reload_events PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP"
+                         ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+endif()
+
 if(NOT TARGET nvds_rest_server)
     message(STATUS "test_nvds_rest_server skipped (no nvds_rest_server / jsoncpp)")
     return()
 endif()
-find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 pkg_check_modules(JSONCPP REQUIRED IMPORTED_TARGET jsoncpp)
 

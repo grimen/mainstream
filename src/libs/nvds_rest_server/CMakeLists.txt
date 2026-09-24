@@ -2,6 +2,15 @@
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
+
+# REST reload events (#381, includes/gst-nvdscustomevent.h). GStreamer only,
+# so nvinfer / nvtracker / nvdsanalytics link it with or without jsoncpp.
+add_library(nvdsgst_customevent STATIC nvds_reload_events.c)
+target_include_directories(nvdsgst_customevent PUBLIC ${CMAKE_SOURCE_DIR}/../includes)
+target_link_libraries(nvdsgst_customevent PUBLIC PkgConfig::GST)
+target_compile_options(nvdsgst_customevent PRIVATE -Wall -Wextra -Werror)
+set_target_properties(nvdsgst_customevent PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 pkg_check_modules(JSONCPP QUIET IMPORTED_TARGET jsoncpp)
 if(NOT JSONCPP_FOUND)
     message(STATUS "nvds_rest_server skipped (jsoncpp not found; frozen header includes json/json.h)")

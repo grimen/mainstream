@@ -850,6 +850,301 @@ static void test_version_404_query_413(void)
     nvds_rest_server_stop(srv);
 }
 
+/*
+ * Reload routes (issue #381). Contract: includes/nvds_rest_server.h
+ * (NvDsServerInferInfo / NvDsServerNvTrackerInfo / NvDsServerAnalyticsInfo,
+ * infer_cb / nvTracker_cb / analytics_cb) and the DS 9.1 Apache parsers in
+ * src/utils/nvds_rest_server/nvds_{infer,nvtracker,analytics}_parse.cpp:
+ *   POST /api/v1/infer/set-interval
+ *        {"stream": {"stream_id": "0", "interval": <0-32>}}
+ *   POST /api/v1/nvtracker/config-path
+ *        {"stream": {"stream_id": "0", "config_path": "<file>"}}
+ *   POST /api/v1/analytics/reload-config
+ *        {"stream": {"config_file_path": "<file>"}}
+ * Same flow as the #380 property routes: 400 "<NAME>_FAIL, ..." without a
+ * callback call on a bad body, 501 when no callback is registered, else the
+ * callback's err_info.code and log.
+ */
+struct ReloadHits {
+    int infer, tracker, analytics;
+    void *ctx;
+    NvDsServerInferInfo infer_info;
+    NvDsServerNvTrackerInfo tracker_info;
+    NvDsServerAnalyticsInfo analytics_info;
+    bool fail;
+    bool quiet; /* leave the log empty: the server fills in the DS name */
+};
+
+static int reload_total(const ReloadHits &h)
+{
+    return h.infer + h.tracker + h.analytics;
+}
+
+static void reload_callbacks(NvDsServerCallbacks *cb, ReloadHits *h)
+{
+    cb->infer_cb = [h](NvDsServerInferInfo *info, void *ctx) {
+        h->infer++;
+        h->ctx = ctx;
+        h->infer_info = *info;
+        info->err_info.code = h->fail ? StatusInternalServerError : StatusOk;
+        if (!h->quiet)
+            info->infer_log = h->fail ? "INFER_INTERVAL_UPDATE_FAIL, cb" : "INFER_OK_FROM_CB";
+    };
+    cb->nvTracker_cb = [h](NvDsServerNvTrackerInfo *info, void *ctx) {
+        h->tracker++;
+        h->ctx = ctx;
+        h->tracker_info = *info;
+        info->err_info.code = h->fail ? StatusInternalServerError : StatusOk;
+        if (!h->quiet)
+            info->nvTracker_log =
+                h->fail ? "NVTRACKER_CONFIG_UPDATE_FAIL, cb" : "TRACKER_OK_FROM_CB";
+    };
+    cb->analytics_cb = [h](NvDsServerAnalyticsInfo *info, void *ctx) {
+        h->analytics++;
+        h->ctx = ctx;
+        h->analytics_info = *info;
+        info->err_info.code = h->fail ? StatusInternalServerError : StatusOk;
+        if (!h->quiet)
+            info->analytics_log =
+                h->fail ? "RELOAD_CONFIG_UPDATE_FAIL, cb" : "ANALYTICS_OK_FROM_CB";
+    };
+}
+
+static Json::Value reload_expect(unsigned port, ReloadHits *h, const char *path, const char *body,
+                                 int code, int calls)
+{
+    std::string resp;
+    char msg[512];
+    int before = reload_total(*h);
+
+    snprintf(msg, sizeof(msg), "POST %s connects", path);
+    CHECK(http_exchange("POST", "127.0.0.1", port, path, body, &resp), msg);
+    snprintf(msg, sizeof(msg), "POST %s %s → HTTP %d (got %d)", path, body ? body : "(none)", code,
+             http_code(resp));
+    CHECK(http_code(resp) == code, msg);
+    Json::Value j = http_json(resp);
+    snprintf(msg, sizeof(msg), "POST %s → body.status HTTP/1.1 %d", path, code);
+    CHECK(j.isObject() &&
+              j.get("status", "").asString().find("HTTP/1.1 " + std::to_string(code)) == 0,
+          msg);
+    snprintf(msg, sizeof(msg), "POST %s → %d callback call(s) (got %d)", path, calls,
+             reload_total(*h) - before);
+    CHECK(reload_total(*h) - before == calls, msg);
+    return j;
+}
+
+static bool reason_starts(const Json::Value &j, const char *prefix)
+{
+    return j.get("reason", "").asString().rfind(prefix, 0) == 0;
+}
+
+static void test_reload_routes_invoke_callbacks(void)
+{
+    static ReloadHits h;
+    int ctx_token = 0x381;
+    NvDsServerCallbacks cb = {};
+    NvDsRestServer *srv;
+    unsigned port = 0;
+    Json::Value j;
+
+    h = ReloadHits();
+    reload_callbacks(&cb, &h);
+    srv = start_loopback(&cb, &ctx_token, &port);
+    CHECK(srv != NULL, "start with reload callbacks");
+    if (!srv)
+        return;
+
+    j = reload_expect(port, &h, "/api/v1/infer/set-interval",
+                      "{\"stream\":{\"stream_id\":\"0\",\"interval\":2}}", 200, 1);
+    CHECK(h.infer == 1, "infer_cb called for set-interval");
+    CHECK(h.ctx == &ctx_token, "infer_cb receives custom_ctx");
+    CHECK(h.infer_info.infer_flag == INFER_INTERVAL, "infer_flag INFER_INTERVAL");
+    CHECK(h.infer_info.root_key == "stream", "infer root_key");
+    CHECK(h.infer_info.stream_id == "0", "infer stream_id");
+    CHECK(h.infer_info.interval == 2, "infer interval parsed");
+    CHECK(h.infer_info.uri.find("/api/v1/infer/set-interval") != std::string::npos, "infer uri");
+    CHECK(j.get("reason", "").asString() == "INFER_OK_FROM_CB", "infer reason is infer_log");
+
+    /* DS range: Unsigned Integer 0 - 32 (both ends valid). */
+    reload_expect(port, &h, "/api/v1/infer/set-interval",
+                  "{\"stream\":{\"stream_id\":\"3\",\"interval\":32}}", 200, 1);
+    CHECK(h.infer_info.interval == 32 && h.infer_info.stream_id == "3", "infer interval 32");
+    reload_expect(port, &h, "/api/v1/infer/set-interval",
+                  "{\"stream\":{\"stream_id\":\"0\",\"interval\":0}}", 200, 1);
+    CHECK(h.infer_info.interval == 0, "infer interval 0");
+
+    j = reload_expect(port, &h, "/api/v1/nvtracker/config-path",
+                      "{\"stream\":{\"stream_id\":\"1\","
+                      "\"config_path\":\"/opt/cfg/config_tracker_IOU.yml\"}}",
+                      200, 1);
+    CHECK(h.tracker == 1, "nvTracker_cb called for config-path");
+    CHECK(h.ctx == &ctx_token, "nvTracker_cb receives custom_ctx");
+    CHECK(h.tracker_info.nvTracker_flag == NVTRACKER_CONFIG, "nvTracker_flag NVTRACKER_CONFIG");
+    CHECK(h.tracker_info.root_key == "stream", "tracker root_key");
+    CHECK(h.tracker_info.stream_id == "1", "tracker stream_id");
+    CHECK(h.tracker_info.config_path == "/opt/cfg/config_tracker_IOU.yml",
+          "tracker config_path parsed");
+    CHECK(h.tracker_info.uri.find("/api/v1/nvtracker/config-path") != std::string::npos,
+          "tracker uri");
+    CHECK(j.get("reason", "").asString() == "TRACKER_OK_FROM_CB", "tracker reason");
+
+    j = reload_expect(port, &h, "/api/v1/analytics/reload-config",
+                      "{\"stream\":{\"config_file_path\":\"/opt/cfg/config_nvdsanalytics.txt\"}}",
+                      200, 1);
+    CHECK(h.analytics == 1, "analytics_cb called for reload-config");
+    CHECK(h.ctx == &ctx_token, "analytics_cb receives custom_ctx");
+    CHECK(h.analytics_info.analytics_flag == RELOAD_CONFIG, "analytics_flag RELOAD_CONFIG");
+    CHECK(h.analytics_info.root_key == "stream", "analytics root_key");
+    CHECK(h.analytics_info.config_file_path == "/opt/cfg/config_nvdsanalytics.txt",
+          "analytics config_file_path parsed");
+    CHECK(h.analytics_info.uri.find("/api/v1/analytics/reload-config") != std::string::npos,
+          "analytics uri");
+    CHECK(j.get("reason", "").asString() == "ANALYTICS_OK_FROM_CB", "analytics reason");
+    /* The analytics parser does not need a stream_id (reload applies to the
+     * element); one that is sent is passed through. */
+    reload_expect(port, &h, "/api/v1/analytics/reload-config",
+                  "{\"stream\":{\"stream_id\":\"2\",\"config_file_path\":\"/b.txt\"}}", 200, 1);
+    CHECK(h.analytics_info.stream_id == "2", "analytics stream_id passed through");
+
+    /* A callback that leaves the log empty gets the DS success name. */
+    h.quiet = true;
+    j = reload_expect(port, &h, "/api/v1/infer/set-interval",
+                      "{\"stream\":{\"stream_id\":\"0\",\"interval\":1}}", 200, 1);
+    CHECK(j.get("reason", "").asString() == "INFER_INTERVAL_UPDATE_SUCCESS",
+          "default infer reason");
+    j = reload_expect(port, &h, "/api/v1/nvtracker/config-path",
+                      "{\"stream\":{\"stream_id\":\"0\",\"config_path\":\"/t.yml\"}}", 200, 1);
+    CHECK(j.get("reason", "").asString() == "NVTRACKER_CONFIG_UPDATE_SUCCESS",
+          "default tracker reason");
+    j = reload_expect(port, &h, "/api/v1/analytics/reload-config",
+                      "{\"stream\":{\"config_file_path\":\"/a.txt\"}}", 200, 1);
+    CHECK(j.get("reason", "").asString() == "RELOAD_CONFIG_UPDATE_SUCCESS",
+          "default analytics reason");
+    h.quiet = false;
+
+    /* Callback-reported failure propagates as status + reason. */
+    h.fail = true;
+    j = reload_expect(port, &h, "/api/v1/infer/set-interval",
+                      "{\"stream\":{\"stream_id\":\"9\",\"interval\":1}}", 500, 1);
+    CHECK(j.get("reason", "").asString() == "INFER_INTERVAL_UPDATE_FAIL, cb", "infer cb failure");
+    j = reload_expect(port, &h, "/api/v1/nvtracker/config-path",
+                      "{\"stream\":{\"stream_id\":\"9\",\"config_path\":\"/t.yml\"}}", 500, 1);
+    CHECK(j.get("reason", "").asString() == "NVTRACKER_CONFIG_UPDATE_FAIL, cb",
+          "tracker cb failure");
+    j = reload_expect(port, &h, "/api/v1/analytics/reload-config",
+                      "{\"stream\":{\"config_file_path\":\"/a.txt\"}}", 500, 1);
+    CHECK(j.get("reason", "").asString() == "RELOAD_CONFIG_UPDATE_FAIL, cb",
+          "analytics cb failure");
+    h.fail = false;
+
+    nvds_rest_server_stop(srv);
+}
+
+static void test_reload_validation(void)
+{
+    static ReloadHits h;
+    NvDsServerCallbacks cb = {};
+    NvDsRestServer *srv;
+    unsigned port = 0;
+    std::string resp;
+    Json::Value j;
+
+    h = ReloadHits();
+    reload_callbacks(&cb, &h);
+    srv = start_loopback(&cb, NULL, &port);
+    CHECK(srv != NULL, "start for reload validation");
+    if (!srv)
+        return;
+
+    /* infer: interval > 32, negative, wrong type; stream_id required. */
+    j = reload_expect(port, &h, "/api/v1/infer/set-interval",
+                      "{\"stream\":{\"stream_id\":\"0\",\"interval\":33}}", 400, 0);
+    CHECK(reason_starts(j, "INFER_INTERVAL_UPDATE_FAIL"),
+          "interval 33 → INFER_INTERVAL_UPDATE_FAIL");
+    CHECK(j.get("reason", "").asString().find("0 - 32") != std::string::npos,
+          "interval 33 reason names the DS range 0 - 32");
+    j = reload_expect(port, &h, "/api/v1/infer/set-interval",
+                      "{\"stream\":{\"stream_id\":\"0\",\"interval\":-1}}", 400, 0);
+    CHECK(reason_starts(j, "INFER_INTERVAL_UPDATE_FAIL"), "interval -1 → FAIL");
+    j = reload_expect(port, &h, "/api/v1/infer/set-interval",
+                      "{\"stream\":{\"stream_id\":\"0\",\"interval\":\"two\"}}", 400, 0);
+    CHECK(reason_starts(j, "INFER_INTERVAL_UPDATE_FAIL"), "string interval → FAIL");
+    j = reload_expect(port, &h, "/api/v1/infer/set-interval", "{\"stream\":{\"interval\":1}}", 400,
+                      0);
+    CHECK(reason_starts(j, "INFER_INTERVAL_UPDATE_FAIL"), "infer without stream_id → FAIL");
+
+    /* nvtracker: config_path must be a non-empty string; stream_id required. */
+    j = reload_expect(port, &h, "/api/v1/nvtracker/config-path",
+                      "{\"stream\":{\"stream_id\":\"0\"}}", 400, 0);
+    CHECK(reason_starts(j, "NVTRACKER_CONFIG_UPDATE_FAIL"), "no config_path → FAIL");
+    reload_expect(port, &h, "/api/v1/nvtracker/config-path",
+                  "{\"stream\":{\"stream_id\":\"0\",\"config_path\":\"\"}}", 400, 0);
+    j = reload_expect(port, &h, "/api/v1/nvtracker/config-path",
+                      "{\"stream\":{\"stream_id\":\"0\",\"config_path\":[\"/a.yml\"]}}", 400, 0);
+    CHECK(reason_starts(j, "NVTRACKER_CONFIG_UPDATE_FAIL"), "array config_path → FAIL");
+    j = reload_expect(port, &h, "/api/v1/nvtracker/config-path",
+                      "{\"stream\":{\"config_path\":\"/a.yml\"}}", 400, 0);
+    CHECK(reason_starts(j, "NVTRACKER_CONFIG_UPDATE_FAIL"), "tracker without stream_id → FAIL");
+
+    /* analytics: config_file_path must be a non-empty string. */
+    j = reload_expect(port, &h, "/api/v1/analytics/reload-config", "{\"stream\":{}}", 400, 0);
+    CHECK(reason_starts(j, "RELOAD_CONFIG_UPDATE_FAIL"), "no config_file_path → FAIL");
+    reload_expect(port, &h, "/api/v1/analytics/reload-config",
+                  "{\"stream\":{\"config_file_path\":\"\"}}", 400, 0);
+    j = reload_expect(port, &h, "/api/v1/analytics/reload-config",
+                      "{\"stream\":{\"config_file_path\":{\"a\":1}}}", 400, 0);
+    CHECK(reason_starts(j, "RELOAD_CONFIG_UPDATE_FAIL"), "object config_file_path → FAIL");
+
+    /* Malformed / wrongly shaped bodies. */
+    reload_expect(port, &h, "/api/v1/infer/set-interval", "{nope", 400, 0);
+    reload_expect(port, &h, "/api/v1/nvtracker/config-path", "[1]", 400, 0);
+    reload_expect(port, &h, "/api/v1/analytics/reload-config", "{\"stream\":\"x\"}", 400, 0);
+    reload_expect(port, &h, "/api/v1/analytics/reload-config", NULL, 400, 0);
+
+    /* POST only. */
+    const char *paths[] = {"/api/v1/infer/set-interval", "/api/v1/nvtracker/config-path",
+                           "/api/v1/analytics/reload-config"};
+    for (const char *p : paths) {
+        CHECK(http_exchange("GET", "127.0.0.1", port, p, NULL, &resp), "GET reload route");
+        CHECK(http_code(resp) == 405, "GET reload route → 405");
+    }
+    CHECK(reload_total(h) == 0, "no invalid reload request reached a callback");
+    nvds_rest_server_stop(srv);
+}
+
+static void test_reload_without_callback(void)
+{
+    NvDsServerCallbacks cb = {};
+    NvDsRestServer *srv;
+    unsigned port = 0;
+    std::string resp;
+    Json::Value j;
+
+    srv = start_loopback(&cb, NULL, &port);
+    CHECK(srv != NULL, "start without reload callbacks");
+    if (!srv)
+        return;
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/infer/set-interval",
+                        "{\"stream\":{\"stream_id\":\"0\",\"interval\":1}}", &resp),
+          "POST infer no cb");
+    CHECK(http_code(resp) == 501, "valid infer request, no infer_cb → 501");
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/nvtracker/config-path",
+                        "{\"stream\":{\"stream_id\":\"0\",\"config_path\":\"/t.yml\"}}", &resp),
+          "POST tracker no cb");
+    CHECK(http_code(resp) == 501, "valid tracker request, no nvTracker_cb → 501");
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/analytics/reload-config",
+                        "{\"stream\":{\"config_file_path\":\"/a.txt\"}}", &resp),
+          "POST analytics no cb");
+    CHECK(http_code(resp) == 501, "valid analytics request, no analytics_cb → 501");
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/infer/set-interval",
+                        "{\"stream\":{\"stream_id\":\"0\",\"interval\":99}}", &resp),
+          "POST invalid infer no cb");
+    CHECK(http_code(resp) == 400, "invalid infer request is 400 even without infer_cb");
+    j = http_json(resp);
+    CHECK(reason_starts(j, "INFER_INTERVAL_UPDATE_FAIL"), "invalid infer reason without cb");
+    nvds_rest_server_stop(srv);
+}
+
 /* Last: on the base implementation a throwing callback terminates the process. */
 static void test_callback_exception(void)
 {
@@ -897,6 +1192,9 @@ int main(void)
     test_prop_validation();
     test_prop_without_callback();
     test_version_404_query_413();
+    test_reload_routes_invoke_callbacks();
+    test_reload_validation();
+    test_reload_without_callback();
     test_callback_exception();
     if (g_fail) {
         fprintf(stderr, "%d failure(s)\n", g_fail);

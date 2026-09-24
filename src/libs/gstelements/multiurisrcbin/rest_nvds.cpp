@@ -4,10 +4,12 @@
  * nvmultiurisrcbin REST backend on nvds_rest_server (includes/nvds_rest_server.h,
  * src/libs/nvds_rest_server). Mirrors the DS 9.1 rest_api_server_start()
  * callback set of gstdsnvmultiurisrcbin.cpp: stream, get_request, appinstance,
- * mux, dec, conv. The roi / infer / inferserver / nvtracker / enc / osd /
- * analytics / embedding callbacks need gst_nvevent_* from
- * libnvdsgst_customhelper and are not registered (the server answers 501).
+ * mux, dec, conv, and the infer / nvtracker / analytics reload routes (#381),
+ * which push the gst-nvdscustomevent.h events out of the bin src pad. The
+ * roi / inferserver / enc / osd / embedding callbacks are not registered
+ * (the server answers 501).
  */
+#include "gst-nvdscustomevent.h"
 #include "nvds_rest_server.h"
 
 #include <string>
@@ -268,6 +270,115 @@ static void conv_cb(GstElement *bin, NvDsServerConvInfo *info)
     info->err_info.code = ok ? StatusOk : StatusInternalServerError;
 }
 
+/* find_source: DS std::stoi()s stream_id; a non-number is just not found. */
+static bool has_source(GstElement *bin, const std::string &stream_id)
+{
+    guint64 id = 0;
+    bool found = false;
+    GList *list;
+
+    if (!g_ascii_string_to_unsigned(stream_id.c_str(), 10, 0, G_MAXUINT, &id, NULL))
+        return false;
+    list = gst_nv_multi_uri_src_bin_rest_sources(bin);
+    for (GList *l = list; l && !found; l = l->next)
+        found = ((const GstNvMultiUriSourceInfo *)l->data)->source_id == (guint)id;
+    g_list_free_full(list, gst_nv_multi_uri_source_info_free);
+    return found;
+}
+
+/* gst_pad_push_event (nvmultiurisrcbin->bin_src_pad, nvevent); takes `ev`. */
+static bool push_downstream(GstElement *bin, GstEvent *ev)
+{
+    GstPad *src = gst_element_get_static_pad(bin, "src");
+    bool ok;
+
+    if (!src) {
+        gst_event_unref(ev);
+        return false;
+    }
+    ok = gst_pad_push_event(src, ev);
+    gst_object_unref(src);
+    return ok;
+}
+
+/* Common tail of s_infer_api_impl / s_nvtracker_api_impl / s_analytics_api_impl:
+ * NULL event -> "creation failed", push refused -> "not pushed", else success.
+ * Returns true on success; *log gets the DS text. */
+static bool send_event(GstElement *bin, GstEvent *ev, const char *fail, const char *what,
+                       const char *success, std::string *log, NvDsServerErrorInfo *err)
+{
+    if (!ev) {
+        *log = std::string(fail) + ", " + what + " event creation failed";
+        err->code = StatusInternalServerError;
+        return false;
+    }
+    if (!push_downstream(bin, ev)) {
+        *log = std::string(fail) + ", " + what + " event not pushed";
+        err->code = StatusInternalServerError;
+        return false;
+    }
+    *log = success;
+    err->code = StatusOk;
+    return true;
+}
+
+/* s_infer_api_impl */
+static void infer_cb(GstElement *bin, NvDsServerInferInfo *info)
+{
+    bool ok;
+
+    if (info->uri.find("/api/v1/") == std::string::npos)
+        return;
+    if (!has_source(bin, info->stream_id)) {
+        info->status = INFER_INTERVAL_UPDATE_FAIL;
+        info->err_info.code = StatusInternalServerError;
+        info->infer_log = "INFER_INTERVAL_UPDATE_FAIL, Unable to find stream id for infer "
+                          "property updation";
+        return;
+    }
+    ok = send_event(
+        bin, gst_nvevent_infer_interval_update((gchar *)info->stream_id.c_str(), info->interval),
+        "INFER_INTERVAL_UPDATE_FAIL", "nv-infer-interval-update", "INFER_INTERVAL_UPDATE_SUCCESS",
+        &info->infer_log, &info->err_info);
+    info->status = ok ? INFER_INTERVAL_UPDATE_SUCCESS : INFER_INTERVAL_UPDATE_FAIL;
+}
+
+/* s_nvtracker_api_impl */
+static void nvtracker_cb(GstElement *bin, NvDsServerNvTrackerInfo *info)
+{
+    bool ok;
+
+    if (info->uri.find("/api/v1/") == std::string::npos)
+        return;
+    if (!has_source(bin, info->stream_id)) {
+        info->status = NVTRACKER_CONFIG_UPDATE_FAIL;
+        info->err_info.code = StatusInternalServerError;
+        info->nvTracker_log = "NVTRACKER_CONFIG_UPDATE_FAIL, Unable to find stream id for "
+                              "nvTracker property updation";
+        return;
+    }
+    ok = send_event(bin,
+                    gst_nvevent_nvtracker_config_update((gchar *)info->stream_id.c_str(),
+                                                        (gchar *)info->config_path.c_str()),
+                    "NVTRACKER_CONFIG_UPDATE_FAIL", "nv-tracker-config-update",
+                    "NVTRACKER_CONFIG_UPDATE_SUCCESS", &info->nvTracker_log, &info->err_info);
+    info->status = ok ? NVTRACKER_CONFIG_UPDATE_SUCCESS : NVTRACKER_CONFIG_UPDATE_FAIL;
+}
+
+/* s_analytics_api_impl: no stream lookup, the reload is element-wide. */
+static void analytics_cb(GstElement *bin, NvDsServerAnalyticsInfo *info)
+{
+    bool ok;
+
+    if (info->uri.find("/api/v1/") == std::string::npos)
+        return;
+    ok = send_event(
+        bin, gst_nvevent_analytics_reload_config_update((gchar *)info->config_file_path.c_str()),
+        "RELOAD_CONFIG_UPDATE_FAIL", "analytics-config-update", "RELOAD_CONFIG_UPDATE_SUCCESS",
+        &info->analytics_log, &info->err_info);
+    info->status = ok ? RELOAD_CONFIG_UPDATE_SUCCESS : RELOAD_CONFIG_UPDATE_FAIL;
+}
+
 extern "C" GstNvMultiUriRest *gst_nv_multi_uri_rest_start(const gchar *ip, const gchar *port,
                                                           GstElement *bin)
 {
@@ -284,6 +395,9 @@ extern "C" GstNvMultiUriRest *gst_nv_multi_uri_rest_start(const gchar *ip, const
     cbs.mux_cb = [bin](NvDsServerMuxInfo *i, void *) { mux_cb(bin, i); };
     cbs.dec_cb = [bin](NvDsServerDecInfo *i, void *) { dec_cb(bin, i); };
     cbs.conv_cb = [bin](NvDsServerConvInfo *i, void *) { conv_cb(bin, i); };
+    cbs.infer_cb = [bin](NvDsServerInferInfo *i, void *) { infer_cb(bin, i); };
+    cbs.nvTracker_cb = [bin](NvDsServerNvTrackerInfo *i, void *) { nvtracker_cb(bin, i); };
+    cbs.analytics_cb = [bin](NvDsServerAnalyticsInfo *i, void *) { analytics_cb(bin, i); };
     conf.ip = (ip && ip[0]) ? ip : "localhost";
     conf.port = port;
     srv = nvds_rest_server_start(&conf, &cbs, bin);
