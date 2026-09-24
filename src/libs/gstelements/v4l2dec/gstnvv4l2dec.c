@@ -23,9 +23,11 @@
 #include "nvbuf_fdmap.h"
 #endif
 
+/* RTP depayloaders may provide H.264 codec_data without width/height; the
+ * decoder learns dimensions from the bitstream. Keep those fields optional. */
 #define ENC_CAPS                                                                                   \
     "video/x-h264, stream-format=(string){ byte-stream, avc, avc3 }, "                             \
-    "alignment=(string){ au, nal }, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "               \
+    "alignment=(string){ au, nal }; "                                                              \
     "video/x-h265, stream-format=(string){ byte-stream, hvc1, hev1 }, "                            \
     "alignment=(string){ au, nal }, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "               \
     "video/x-av1, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "                                 \

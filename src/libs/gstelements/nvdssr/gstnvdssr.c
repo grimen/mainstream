@@ -96,9 +96,14 @@ static void gst_nvds_sr_bin_handle_message(GstBin *bin, GstMessage *message)
 
     if (ctx && ctx->encodebin && GST_MESSAGE_SRC(message) == GST_OBJECT(ctx->encodebin)) {
         if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS) {
-            on_encode_complete(ctx);
-            gst_message_unref(message);
-            return;
+            /* A recording-stop EOS is private to this bin. Once reset has
+             * completed, EOS came from the upstream stream and must reach the
+             * parent pipeline, including when no recording is active. */
+            if (!ctx->resetDone) {
+                on_encode_complete(ctx);
+                gst_message_unref(message);
+                return;
+            }
         }
         if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ELEMENT) {
             const GstStructure *structure = gst_message_get_structure(message);
@@ -425,8 +430,8 @@ static GstPadProbeReturn queue_src_probe(GstPad *pad, GstPadProbeInfo *info, gpo
             gst_event_copy_segment(ev, &priv->video_segment);
             g_mutex_unlock(&ctx->flowLock);
         }
-        if (ev && GST_EVENT_TYPE(ev) == GST_EVENT_EOS && !ctx->recordOn)
-            return GST_PAD_PROBE_DROP;
+        /* Forward stream EOS even when recording is off. Dropping it here
+         * leaves the parent pipeline waiting forever for this sink bin. */
         return GST_PAD_PROBE_OK;
     }
     if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
@@ -475,8 +480,8 @@ static GstPadProbeReturn audio_queue_src_probe(GstPad *pad, GstPadProbeInfo *inf
             gst_event_copy_segment(ev, &priv->audio_segment);
             g_mutex_unlock(&ctx->flowLock);
         }
-        if (ev && GST_EVENT_TYPE(ev) == GST_EVENT_EOS && !ctx->recordOn)
-            return GST_PAD_PROBE_DROP;
+        /* Forward stream EOS even when recording is off. Dropping it here
+         * leaves the parent pipeline waiting forever for this sink bin. */
         return GST_PAD_PROBE_OK;
     }
     if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
