@@ -18,3 +18,22 @@ if(TEST_EGL_FOUND AND TEST_GBM_FOUND)
 endif()
 
 add_test(NAME nvbufsurface COMMAND test_nvbufsurface)
+
+# This contract test fakes EGL image ownership and needs no render device.
+# It compiles the internal adapter directly because production only enables
+# the adapter when VA/HIP are available together.
+if(TEST_EGL_FOUND AND TEST_GBM_FOUND)
+    pkg_check_modules(TEST_DRM QUIET libdrm)
+    if(TEST_DRM_FOUND)
+        add_executable(test_map_egl_rollback test_map_egl_rollback.c)
+        target_include_directories(test_map_egl_rollback PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../../../includes
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/libs/surface
+                                   ${TEST_EGL_INCLUDE_DIRS} ${TEST_GBM_INCLUDE_DIRS}
+                                   ${TEST_DRM_INCLUDE_DIRS})
+        target_link_libraries(test_map_egl_rollback PRIVATE
+                              ${TEST_EGL_LIBRARIES} ${TEST_GBM_LIBRARIES})
+        target_compile_options(test_map_egl_rollback PRIVATE -Wall -Wextra -Werror)
+        add_test(NAME map_egl_rollback COMMAND test_map_egl_rollback)
+    endif()
+endif()
