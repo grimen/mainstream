@@ -34,6 +34,7 @@
 #include "mux_hip.h"
 
 #include "gstnvdsmeta.h"
+#include "gst-nvevent.h"
 #include "nvbufaudio.h"
 #include "nvbufsurface.h"
 
@@ -98,6 +99,7 @@ typedef struct {
     gint frame_num;
     gboolean eos;
     gboolean had_buffer; /* fork SinkPad left SOURCE_STATE_IDLE */
+    gboolean announced;  /* PAD_ADDED emitted before the first batched buffer */
     GstSegment segment;  /* for sync-inputs running time (NvTimeSync::SetSegment) */
     gboolean have_segment;
     guint max_queued;  /* SinkPad max_buffer_count: grows to the batch size */
@@ -952,8 +954,22 @@ static GstBuffer *form_audio_batch(GstNvStreamMux *mux, GList *items)
     return out;
 }
 
+/* Each source is announced once, after stream-start/caps/segment and before its
+ * first batch. The demuxer samples create their output branches on this event. */
+static void announce_sources(GList *items, GstPad *srcpad)
+{
+    for (GList *l = items; l; l = l->next) {
+        GstNvMuxPad *mpad = ((GstNvMuxItem *)l->data)->mpad;
+        if (!mpad->announced) {
+            mpad->announced = TRUE;
+            (void)gst_pad_push_event(srcpad, gst_nvevent_new_pad_added(mpad->index));
+        }
+    }
+}
+
 static GstFlowReturn push_batch_list(GstNvStreamMux *mux, GList *items, GstClockTime pts)
 {
+    announce_sources(items, mux->srcpad);
     GstBuffer *out = form_batch(mux, items, pts);
     for (GList *l = items; l; l = l->next)
         item_free(l->data);
@@ -965,6 +981,7 @@ static GstFlowReturn push_batch_list(GstNvStreamMux *mux, GList *items, GstClock
 
 static GstFlowReturn push_audio_batch_list(GstNvStreamMux *mux, GList *items, GstPad *srcpad)
 {
+    announce_sources(items, srcpad);
     GstBuffer *out = form_audio_batch(mux, items);
     for (GList *l = items; l; l = l->next)
         item_free(l->data);
