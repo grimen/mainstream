@@ -49,3 +49,13 @@ add_test(NAME nvmsgbroker_azure_live COMMAND test_nvmsgbroker_live azure)
 set_tests_properties(
     nvmsgbroker_kafka_live nvmsgbroker_redis_live nvmsgbroker_amqp_live nvmsgbroker_mqtt_live
     nvmsgbroker_azure_live PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP" TIMEOUT 45)
+
+# AMQP adapter config / connection-string / signature contract (#373); no broker needed.
+add_executable(test_nvmsgbroker_amqp test_nvmsgbroker_amqp.c)
+target_include_directories(test_nvmsgbroker_amqp PRIVATE ${CMAKE_SOURCE_DIR}/libs/nvmsgbroker)
+target_link_libraries(test_nvmsgbroker_amqp PRIVATE nvds_msgbroker)
+target_compile_options(test_nvmsgbroker_amqp PRIVATE -Wall -Wextra -Werror)
+if(RABBITMQ_FOUND)
+    target_compile_definitions(test_nvmsgbroker_amqp PRIVATE MAINSTREAM_HAVE_RABBITMQ=1)
+endif()
+add_test(NAME nvmsgbroker_amqp COMMAND test_nvmsgbroker_amqp)
