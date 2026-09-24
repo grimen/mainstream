@@ -22,8 +22,8 @@ python3 tests/bindings/run_pyds_upstream_samples.py /path/to/deepstream_python_a
 ```
 
 The runner uses the upstream Python files without editing them and generates
-its own video. `--all` also checks test3 and test4. The current runtime lacks
-the tiler's `compute-hw` property, a decoder pad with `memory:NVMM` for test3,
-and the broker's `proto-lib` property for test4. The upstream shared
-`platform_info.py` imports CUDA bindings even on a CPU machine; the runner
-supplies a test-only answer to that platform query.
+its own video. `--all` checks test1 through test4; `--sample N` runs one app
+for CTest. Set `DEEPSTREAM_PYTHON_APPS` to a checkout of the pinned upstream
+commit to enable those tests. The upstream shared `platform_info.py` imports
+CUDA bindings even on a CPU machine; the runner supplies a test-only answer
+to that platform query.

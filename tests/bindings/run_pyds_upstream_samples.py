@@ -86,17 +86,25 @@ def run_sample(number, apps, work, env, bootstrap, clip):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("upstream", type=pathlib.Path)
+    parser.add_argument("upstream", nargs="?", type=pathlib.Path,
+                        default=os.environ.get("DEEPSTREAM_PYTHON_APPS"))
+    parser.add_argument("--sample", type=int, choices=(1, 2, 3, 4),
+                        help="run one unmodified upstream app for CTest")
     parser.add_argument("--build", type=pathlib.Path, default=ROOT / "build")
     parser.add_argument("--all", action="store_true", help="also require test3/4 EOS")
     args = parser.parse_args()
-    upstream = args.upstream.resolve()
+    if args.upstream is None:
+        print("SKIP deepstream_python_apps checkout unavailable")
+        return
+    upstream = pathlib.Path(args.upstream).resolve()
     apps = upstream / "apps" if (upstream / "apps").is_dir() else upstream
     build = args.build.resolve()
     if not (build / "gst-plugins").is_dir():
         parser.error(f"GStreamer plugins missing in {build}; build mainstream first")
-    if not (apps / "deepstream-test1/deepstream_test_1.py").is_file():
-        parser.error(f"upstream test1 source missing under {apps}")
+    selected = [args.sample] if args.sample else ([1, 2, 3, 4] if args.all else [1, 2])
+    if not all((apps / f"deepstream-test{n}" / f"deepstream_test_{n}.py").is_file()
+               for n in selected):
+        parser.error(f"upstream sample source missing under {apps}")
 
     with tempfile.TemporaryDirectory(prefix="pyds-upstream-") as name:
         work = pathlib.Path(name)
@@ -115,13 +123,23 @@ def main():
         env["PYTHONPATH"] = os.pathsep.join((str(ROOT / "src/bindings"), str(apps)))
         env["GST_PLUGIN_PATH"] = str(build / "gst-plugins")
         env["GST_REGISTRY"] = str(work / "registry.bin")
-        h264 = generate_clip(work, env)
-        for n in (1, 2):
-            run_sample(n, apps, work, env, bootstrap, h264)
-        if args.all:
-            mp4 = generate_clip(work, env, mp4=True)
-            run_sample(3, apps, work, env, bootstrap, mp4)
-            run_sample(4, apps, work, env, bootstrap, h264)
+        probe = subprocess.run([sys.executable, "-c", "import gi, pyds"], cwd=work,
+                               env=env, text=True, capture_output=True, check=False)
+        if probe.returncode:
+            if "ModuleNotFoundError" in probe.stderr or "ImportError" in probe.stderr:
+                print("SKIP optional gi/pyds Python binding unavailable")
+                return
+            raise RuntimeError(f"pyds import failed:\n{probe.stderr}")
+        for factory in ("x264enc", "h264parse", "mp4mux", "avdec_h264"):
+            probe = subprocess.run(["gst-inspect-1.0", factory], cwd=work, env=env,
+                                   capture_output=True, check=False)
+            if probe.returncode:
+                print(f"SKIP optional GStreamer factory {factory} unavailable")
+                return
+        h264 = generate_clip(work, env) if any(n != 3 for n in selected) else None
+        mp4 = generate_clip(work, env, mp4=True) if 3 in selected else None
+        for n in selected:
+            run_sample(n, apps, work, env, bootstrap, mp4 if n == 3 else h264)
 
 
 if __name__ == "__main__":

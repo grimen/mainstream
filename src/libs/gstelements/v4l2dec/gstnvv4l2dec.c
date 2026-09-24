@@ -15,6 +15,7 @@
 
 #include "gstnvv4l2dec.h"
 
+#include <gst/base/gstbasetransform.h>
 #include <gst/video/video.h>
 #include <string.h>
 
@@ -33,6 +34,9 @@
     "video/x-mjpeg, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]"
 
 #define RAW_CAPS                                                                                   \
+    "video/x-raw(memory:NVMM), format=(string){ NV12, I420, Y444 }, "                            \
+    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
+    "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
     "video/x-raw(memory:VAMemory), format=(string){ NV12, I420, Y444 }, "                          \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
@@ -48,6 +52,76 @@ static GstStaticPadTemplate sink_template =
 
 static GstStaticPadTemplate src_template =
     GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS(RAW_CAPS));
+
+/* The software decoder produces mappable raw frames.  DeepStream Python
+ * decodebin probes require memory:NVMM caps before they link the pad, while
+ * the portable mux also accepts those host-backed frames.  This internal
+ * passthrough tags that supported representation without copying pixels. */
+typedef struct {
+    GstBaseTransform parent;
+} GstNvV4l2NvmmTag;
+typedef struct {
+    GstBaseTransformClass parent_class;
+} GstNvV4l2NvmmTagClass;
+G_DEFINE_TYPE(GstNvV4l2NvmmTag, gst_nv_v4l2_nvmm_tag, GST_TYPE_BASE_TRANSFORM);
+
+static GstStaticPadTemplate tag_sink_template =
+    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS,
+                            GST_STATIC_CAPS("video/x-raw, format=(string){ NV12, I420, Y444 }"));
+static GstStaticPadTemplate tag_src_template =
+    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS,
+                            GST_STATIC_CAPS("video/x-raw(memory:NVMM), "
+                                            "format=(string){ NV12, I420, Y444 }; "
+                                            "video/x-raw, format=(string){ NV12, I420, Y444 }"));
+
+static GstCaps *tag_caps_with_features(GstCaps *caps, gboolean nvmm)
+{
+    GstCaps *out = gst_caps_new_empty();
+    for (guint i = 0; i < gst_caps_get_size(caps); i++)
+        gst_caps_append_structure_full(out, gst_structure_copy(gst_caps_get_structure(caps, i)),
+                                       nvmm ? gst_caps_features_new_single("memory:NVMM")
+                                            : gst_caps_features_new_empty());
+    return out;
+}
+
+static GstCaps *gst_nv_v4l2_nvmm_tag_transform_caps(GstBaseTransform *base,
+                                                     GstPadDirection direction, GstCaps *caps,
+                                                     GstCaps *filter)
+{
+    GstCaps *out;
+    (void)base;
+    if (gst_caps_is_any(caps))
+        out = gst_caps_new_any();
+    else if (direction == GST_PAD_SINK) {
+        out = tag_caps_with_features(caps, TRUE);
+        gst_caps_append(out, tag_caps_with_features(caps, FALSE));
+    }
+    else
+        out = tag_caps_with_features(caps, FALSE);
+    if (filter) {
+        GstCaps *intersection = gst_caps_intersect_full(filter, out, GST_CAPS_INTERSECT_FIRST);
+        gst_caps_unref(out);
+        out = intersection;
+    }
+    return out;
+}
+
+static void gst_nv_v4l2_nvmm_tag_class_init(GstNvV4l2NvmmTagClass *klass)
+{
+    GstElementClass *element = GST_ELEMENT_CLASS(klass);
+    GstBaseTransformClass *transform = GST_BASE_TRANSFORM_CLASS(klass);
+    gst_element_class_set_static_metadata(element, "NvV4l2NvmmTag", "Filter/Video",
+                                          "Host-backed NVMM-compatible decoder caps",
+                                          "mainstream contributors");
+    gst_element_class_add_static_pad_template(element, &tag_sink_template);
+    gst_element_class_add_static_pad_template(element, &tag_src_template);
+    transform->transform_caps = GST_DEBUG_FUNCPTR(gst_nv_v4l2_nvmm_tag_transform_caps);
+}
+
+static void gst_nv_v4l2_nvmm_tag_init(GstNvV4l2NvmmTag *self)
+{
+    gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), TRUE);
+}
 
 /* ---- dummy NV12 decoder (internal; no factory) ---- */
 
@@ -187,6 +261,7 @@ struct _GstNvV4l2Dec {
     GstElement *decoder;
     GstElement *vc;
     GstElement *outcaps;
+    GstElement *nvmm_tag;
     gboolean built;
     gboolean dummy;
     guint frame_count;
@@ -418,6 +493,7 @@ static void gst_nv_v4l2_dec_teardown_inner(GstNvV4l2Dec *self)
     drop_child(self, &self->decoder);
     drop_child(self, &self->vc);
     drop_child(self, &self->outcaps);
+    drop_child(self, &self->nvmm_tag);
     self->built = FALSE;
     self->dummy = FALSE;
 }
@@ -457,8 +533,9 @@ static gboolean gst_nv_v4l2_dec_build_dummy(GstNvV4l2Dec *self)
     self->decoder = g_object_new(GST_TYPE_NV_V4L2_DUMMY_DEC, NULL);
     if (!self->decoder)
         return FALSE;
-    GstElement *chain[1] = {self->decoder};
-    if (!add_and_link(self, chain, 1))
+    self->nvmm_tag = g_object_new(gst_nv_v4l2_nvmm_tag_get_type(), NULL);
+    GstElement *chain[2] = {self->decoder, self->nvmm_tag};
+    if (!self->nvmm_tag || !add_and_link(self, chain, 2))
         return FALSE;
     self->dummy = TRUE;
     self->built = TRUE;
@@ -469,7 +546,7 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
                                             gboolean convert)
 {
     guint n = 0;
-    GstElement *chain[4];
+    GstElement *chain[5];
     gboolean va = g_str_has_prefix(factory, "va");
 
     self->decoder = gst_element_factory_make(factory, "dec");
@@ -491,6 +568,12 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
             gst_caps_unref(c);
             chain[n++] = self->outcaps;
         }
+    }
+    if (!va) {
+        self->nvmm_tag = g_object_new(gst_nv_v4l2_nvmm_tag_get_type(), NULL);
+        if (!self->nvmm_tag)
+            return FALSE;
+        chain[n++] = self->nvmm_tag;
     }
     if (!add_and_link(self, chain, n))
         return FALSE;
