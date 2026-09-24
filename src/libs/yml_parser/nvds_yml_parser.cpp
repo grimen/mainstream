@@ -3,7 +3,10 @@
 /*
  * Clean-room NvDsYamlParser: YAML groups → GObject properties on the
  * element. Keys that are not GObject properties are skipped (no invented
- * nvinfer keys). Frozen includes/nvds_yml_parser.h.
+ * nvinfer keys). Scalars are converted by the property's GType: booleans
+ * accept 0/1 as in the sample-app YAMLs, everything else goes through
+ * gst_value_deserialize (numbers, enum name/nick, flags, GstCaps).
+ * Frozen includes/nvds_yml_parser.h.
  */
 #include "nvds_yml_parser.h"
 
@@ -11,6 +14,7 @@
 
 #include <cstring>
 #include <string>
+#include <vector>
 
 static std::string dirname_of(const char *path)
 {
@@ -29,51 +33,130 @@ static std::string resolve_path(const char *cfg, const std::string &val)
     return dirname_of(cfg) + "/" + val;
 }
 
-static YAML::Node load_group(gchar *cfg, const char *group, NvDsYamlParserStatus *st)
+/* 0/1 (the form the sample YAMLs use), and the YAML/GStreamer words. */
+static bool parse_bool(const std::string &in, gboolean *out)
 {
-    *st = NVDS_YAML_PARSER_ERROR;
+    gchar *low = g_ascii_strdown(in.c_str(), -1);
+    std::string s = g_strstrip(low);
+    g_free(low);
+    if (s == "true" || s == "yes" || s == "on" || s == "y" || s == "t") {
+        *out = TRUE;
+        return true;
+    }
+    if (s == "false" || s == "no" || s == "off" || s == "n" || s == "f") {
+        *out = FALSE;
+        return true;
+    }
+    if (s.empty())
+        return false;
+    char *end = NULL;
+    long long v = g_ascii_strtoll(s.c_str(), &end, 10);
+    if (!end || *end != '\0')
+        return false;
+    *out = v != 0 ? TRUE : FALSE;
+    return true;
+}
+
+/* Group lookup without the enable check; not a map when absent. */
+static YAML::Node find_group(gchar *cfg, const char *group)
+{
     if (!cfg || !group)
         return YAML::Node();
     YAML::Node doc;
     try {
         doc = YAML::LoadFile(cfg);
-    } catch (...) {
+    }
+    catch (...) {
         return YAML::Node();
     }
-    if (!doc || !doc[group] || !doc[group].IsMap())
+    if (!doc || !doc.IsMap() || !doc[group] || !doc[group].IsMap())
         return YAML::Node();
-    YAML::Node g = doc[group];
-    if (g["enable"]) {
-        int on = 1;
-        try {
-            on = g["enable"].as<int>();
-        } catch (...) {
-            try {
-                on = g["enable"].as<bool>() ? 1 : 0;
-            } catch (...) {
-            }
-        }
-        if (on == 0) {
-            *st = NVDS_YAML_PARSER_DISABLED;
-            return YAML::Node();
-        }
+    return doc[group];
+}
+
+/* `enable` key of a group; absent means enabled. */
+static gboolean group_enabled(const YAML::Node &g)
+{
+    if (!g["enable"] || !g["enable"].IsScalar())
+        return TRUE;
+    gboolean on = TRUE;
+    if (!parse_bool(g["enable"].Scalar(), &on))
+        return TRUE;
+    return on;
+}
+
+static YAML::Node load_group(gchar *cfg, const char *group, NvDsYamlParserStatus *st)
+{
+    *st = NVDS_YAML_PARSER_ERROR;
+    YAML::Node g = find_group(cfg, group);
+    if (!g.IsMap())
+        return YAML::Node();
+    if (!group_enabled(g)) {
+        *st = NVDS_YAML_PARSER_DISABLED;
+        return YAML::Node();
     }
     *st = NVDS_YAML_PARSER_SUCCESS;
     return g;
 }
 
-static const char *alias_key(const std::string &k)
+/* The key names the property; `config-file` falls back to nvinfer's
+ * `config-file-path` only when the element has no `config-file`
+ * (nvdsanalytics / nvdspreprocess / nvdewarper do). */
+static GParamSpec *find_prop(GObjectClass *klass, const std::string &key)
 {
-    if (k == "config-file")
-        return "config-file-path";
-    return k.c_str();
+    GParamSpec *ps = g_object_class_find_property(klass, key.c_str());
+    if (!ps && key == "config-file")
+        ps = g_object_class_find_property(klass, "config-file-path");
+    return ps;
 }
 
 static gboolean is_path_key(const char *k)
 {
     return strcmp(k, "location") == 0 || strcmp(k, "config-file-path") == 0 ||
-           strcmp(k, "ll-config-file") == 0 || strcmp(k, "ll-lib-file") == 0 ||
-           strcmp(k, "model-engine-file") == 0;
+           strcmp(k, "config-file") == 0 || strcmp(k, "ll-config-file") == 0 ||
+           strcmp(k, "ll-lib-file") == 0 || strcmp(k, "model-engine-file") == 0;
+}
+
+/* Types with no string form (objects, pointers, ...) are not settable
+ * from YAML and are skipped like unknown keys. */
+static gboolean settable_from_string(GType t)
+{
+    GType f = G_TYPE_FUNDAMENTAL(t);
+    return f != G_TYPE_OBJECT && f != G_TYPE_INTERFACE && f != G_TYPE_POINTER &&
+           f != G_TYPE_PARAM && f != G_TYPE_VARIANT;
+}
+
+static NvDsYamlParserStatus set_prop(GstElement *element, gchar *cfg, GParamSpec *ps,
+                                     const std::string &val)
+{
+    const char *name = g_param_spec_get_name(ps);
+    GType t = G_PARAM_SPEC_VALUE_TYPE(ps);
+    GValue v = G_VALUE_INIT;
+    g_value_init(&v, t);
+    if (t == G_TYPE_STRING) {
+        g_value_set_string(&v, is_path_key(name) ? resolve_path(cfg, val).c_str() : val.c_str());
+    }
+    else if (t == G_TYPE_BOOLEAN) {
+        gboolean b = FALSE;
+        if (!parse_bool(val, &b)) {
+            g_value_unset(&v);
+            return NVDS_YAML_PARSER_ERROR;
+        }
+        g_value_set_boolean(&v, b);
+    }
+    else if (!gst_value_deserialize(&v, val.c_str())) {
+        /* numbers, enums (name/nick/value), flags, GstCaps, ... */
+        g_value_unset(&v);
+        return NVDS_YAML_PARSER_ERROR;
+    }
+    /* Out-of-range values are errors, not silently clamped. */
+    if (g_param_value_validate(ps, &v)) {
+        g_value_unset(&v);
+        return NVDS_YAML_PARSER_ERROR;
+    }
+    g_object_set_property(G_OBJECT(element), name, &v);
+    g_value_unset(&v);
+    return NVDS_YAML_PARSER_SUCCESS;
 }
 
 static NvDsYamlParserStatus apply_map(GstElement *element, gchar *cfg, const YAML::Node &g)
@@ -82,38 +165,19 @@ static NvDsYamlParserStatus apply_map(GstElement *element, gchar *cfg, const YAM
         return NVDS_YAML_PARSER_ERROR;
     GObjectClass *klass = G_OBJECT_GET_CLASS(element);
     for (auto it = g.begin(); it != g.end(); ++it) {
-        std::string raw = it->first.as<std::string>();
+        if (!it->first.IsScalar())
+            continue;
+        const std::string &raw = it->first.Scalar();
         if (raw == "enable" || raw == "plugin-type")
             continue;
-        const char *key = alias_key(raw);
-        GParamSpec *ps = g_object_class_find_property(klass, key);
-        if (!ps)
+        GParamSpec *ps = find_prop(klass, raw);
+        if (!ps || !(ps->flags & G_PARAM_WRITABLE) || (ps->flags & G_PARAM_CONSTRUCT_ONLY) ||
+            !settable_from_string(G_PARAM_SPEC_VALUE_TYPE(ps)))
             continue;
-        GType t = G_PARAM_SPEC_VALUE_TYPE(ps);
-        try {
-            if (t == G_TYPE_STRING) {
-                std::string s = it->second.as<std::string>();
-                if (is_path_key(key))
-                    s = resolve_path(cfg, s);
-                g_object_set(element, key, s.c_str(), NULL);
-            } else if (t == G_TYPE_BOOLEAN) {
-                g_object_set(element, key, (gboolean)it->second.as<bool>(), NULL);
-            } else if (t == G_TYPE_UINT) {
-                g_object_set(element, key, (guint)it->second.as<unsigned>(), NULL);
-            } else if (t == G_TYPE_INT) {
-                g_object_set(element, key, (gint)it->second.as<int>(), NULL);
-            } else if (t == G_TYPE_FLOAT) {
-                g_object_set(element, key, it->second.as<float>(), NULL);
-            } else if (t == G_TYPE_DOUBLE) {
-                g_object_set(element, key, it->second.as<double>(), NULL);
-            } else if (t == G_TYPE_UINT64) {
-                g_object_set(element, key, (guint64)it->second.as<uint64_t>(), NULL);
-            } else if (G_TYPE_IS_ENUM(t)) {
-                g_object_set(element, key, it->second.as<int>(), NULL);
-            }
-        } catch (...) {
+        if (!it->second.IsScalar())
+            continue;
+        if (set_prop(element, cfg, ps, it->second.Scalar()) != NVDS_YAML_PARSER_SUCCESS)
             return NVDS_YAML_PARSER_ERROR;
-        }
     }
     return NVDS_YAML_PARSER_SUCCESS;
 }
@@ -176,10 +240,35 @@ NvDsYamlParserStatus nvds_parse_source_list(GList **src_list, gchar *cfg_file_pa
     if (st != NVDS_YAML_PARSER_SUCCESS)
         return st;
     YAML::Node list = g["list"] ? g["list"] : (g["uri-list"] ? g["uri-list"] : YAML::Node());
-    if (!list || !list.IsSequence())
+    if (!list || list.IsNull())
         return NVDS_YAML_PARSER_SUCCESS;
-    for (auto it : list)
-        *src_list = g_list_append(*src_list, g_strdup(it.as<std::string>().c_str()));
+    /* Header: "list" holds semicolon separated uri(s); a trailing ';'
+     * (dstest3_config.yml) adds no entry. A YAML sequence is accepted too. */
+    std::vector<std::string> items;
+    if (list.IsScalar()) {
+        gchar **parts = g_strsplit(list.Scalar().c_str(), ";", -1);
+        for (gchar **p = parts; *p; ++p)
+            items.push_back(*p);
+        g_strfreev(parts);
+    }
+    else if (list.IsSequence()) {
+        for (const auto &it : list) {
+            if (!it.IsScalar())
+                return NVDS_YAML_PARSER_ERROR;
+            items.push_back(it.Scalar());
+        }
+    }
+    else {
+        return NVDS_YAML_PARSER_ERROR;
+    }
+    for (auto &uri : items) {
+        gchar *u = g_strstrip(g_strdup(uri.c_str()));
+        if (!u[0]) {
+            g_free(u);
+            continue;
+        }
+        *src_list = g_list_append(*src_list, u);
+    }
     return NVDS_YAML_PARSER_SUCCESS;
 }
 
@@ -227,7 +316,13 @@ NvDsYamlParserStatus nvds_parse_gie_type(NvDsGieType *gie_type, gchar *cfg_file_
     if (st != NVDS_YAML_PARSER_SUCCESS)
         return st;
     if (g["plugin-type"]) {
-        int v = g["plugin-type"].as<int>();
+        int v = 0;
+        try {
+            v = g["plugin-type"].as<int>();
+        }
+        catch (...) {
+            return NVDS_YAML_PARSER_ERROR;
+        }
         *gie_type = (v == 1) ? NVDS_GIE_PLUGIN_INFER_SERVER : NVDS_GIE_PLUGIN_INFER;
     }
     return NVDS_YAML_PARSER_SUCCESS;
@@ -259,19 +354,23 @@ NvDsYamlParserStatus nvds_parse_codec_status(gchar *cfg_file_path, const char *g
 {
     if (!codec_status)
         return NVDS_YAML_PARSER_ERROR;
-    memset(codec_status, 0, sizeof *codec_status);
-    codec_status->enable = TRUE;
+    /* No encoder group: nothing enabled. codec 1 = h264 (header). */
+    codec_status->enable = FALSE;
     codec_status->codec_type = 1;
-    NvDsYamlParserStatus st;
-    YAML::Node g = load_group(cfg_file_path, group, &st);
-    if (st != NVDS_YAML_PARSER_SUCCESS)
-        return st;
-    if (g["codec"])
-        codec_status->codec_type = g["codec"].as<guint>();
-    if (g["enc-type"])
-        codec_status->codec_type = g["enc-type"].as<guint>() == 0 ? 1 : g["enc-type"].as<guint>();
-    codec_status->enable = TRUE;
-    return NVDS_YAML_PARSER_SUCCESS;
+    YAML::Node g = find_group(cfg_file_path, group);
+    if (!g.IsMap())
+        return NVDS_YAML_PARSER_ERROR;
+    /* The codec is reported even when the group is disabled. `enc-type`
+     * (hw/sw in deepstream-app) is not the codec and is ignored here. */
+    if (g["codec"]) {
+        guint64 c = 0;
+        if (!g["codec"].IsScalar() ||
+            !g_ascii_string_to_unsigned(g["codec"].Scalar().c_str(), 10, 1, G_MAXUINT, &c, NULL))
+            return NVDS_YAML_PARSER_ERROR;
+        codec_status->codec_type = (guint)c;
+    }
+    codec_status->enable = group_enabled(g);
+    return codec_status->enable ? NVDS_YAML_PARSER_SUCCESS : NVDS_YAML_PARSER_DISABLED;
 }
 
 NvDsYamlParserStatus nvds_parse_nvv4l2h264enc(GstElement *element, gchar *cfg_file_path,
@@ -304,8 +403,14 @@ NvDsYamlParserStatus nvds_parse_nvxfer_position(gchar *cfg_file_path, const char
     YAML::Node g = load_group(cfg_file_path, group, &st);
     if (st != NVDS_YAML_PARSER_SUCCESS)
         return st;
-    if (g["position"])
-        *position = g["position"].as<guint>();
+    if (g["position"]) {
+        try {
+            *position = g["position"].as<guint>();
+        }
+        catch (...) {
+            return NVDS_YAML_PARSER_ERROR;
+        }
+    }
     return NVDS_YAML_PARSER_SUCCESS;
 }
 
