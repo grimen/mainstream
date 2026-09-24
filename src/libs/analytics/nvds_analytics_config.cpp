@@ -125,8 +125,31 @@ struct Parser {
                 return fail("[property] obj-cnt-win-in-ms must be >= 1");
             cfg.obj_cnt_win_in_ms = (uint32_t)v;
         }
-        /* osd-mode, display-font-size, display-obj-cnt: display meta is not
-         * produced yet, the keys are accepted and ignored. */
+        /* Display keys (#317). DS: osd-mode must be 0..2 (default 2), a
+         * display-font-size of 0 keeps 12. A negative font size is an error
+         * here (DS stores it into a guint). */
+        if (g_key_file_has_key(kf, kProperty, "osd-mode", nullptr)) {
+            GError *e = nullptr;
+            gint v = g_key_file_get_integer(kf, kProperty, "osd-mode", &e);
+            if (!take(e, kProperty, "osd-mode"))
+                return false;
+            if (v < 0 || v > 2)
+                return fail("[property] osd-mode must be 0, 1 or 2");
+            cfg.osd_mode = (uint32_t)v;
+        }
+        if (g_key_file_has_key(kf, kProperty, "display-font-size", nullptr)) {
+            GError *e = nullptr;
+            gint v = g_key_file_get_integer(kf, kProperty, "display-font-size", &e);
+            if (!take(e, kProperty, "display-font-size"))
+                return false;
+            if (v < 0)
+                return fail("[property] display-font-size must be >= 0");
+            if (v > 0)
+                cfg.font_size = (uint32_t)v;
+        }
+        if (g_key_file_has_key(kf, kProperty, "display-obj-cnt", nullptr) &&
+            !get_bool(kProperty, "display-obj-cnt", cfg.display_obj_cnt))
+            return false;
         return true;
     }
 

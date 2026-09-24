@@ -6,7 +6,9 @@
  *
  * With config-file set (#352): one NvDsAnalyticCtx per pad_index. The
  * results go into NVDS_USER_OBJ_META_NVDSANALYTICS / NVDS_USER_FRAME_META_NVDSANALYTICS
- * user meta the way DS 9.1 attaches them. No display meta (osd-mode) yet.
+ * user meta the way DS 9.1 attaches them. #317: osd-mode / display-obj-cnt /
+ * display-font-size add NvDsDisplayMeta labels and lines to the frame and, for
+ * osd-mode=2, the analytics status to the object text.
  * Without config-file, or on buffers without batch meta, buffers pass through
  * unchanged.
  */
@@ -213,6 +215,25 @@ static guint32 clamp_px(float v)
     return v > 0.f ? (guint32)v : 0u;
 }
 
+/* Copy the display items into as many NvDsDisplayMeta as they need. */
+static void attach_display(NvDsBatchMeta *bm, NvDsFrameMeta *fm, const NvDsAnalyticsOsd &items)
+{
+    size_t nl = 0, nx = 0;
+    while (nl < items.labels.size() || nx < items.lines.size()) {
+        NvDsDisplayMeta *dm = nvds_acquire_display_meta_from_pool(bm);
+        if (!dm)
+            return;
+        for (; nl < items.labels.size() && dm->num_labels < MAX_ELEMENTS_IN_DISPLAY_META; nl++) {
+            NvOSD_TextParams &t = dm->text_params[dm->num_labels++];
+            t = items.labels[nl].params;
+            t.display_text = g_strdup(items.labels[nl].text.c_str());
+        }
+        for (; nx < items.lines.size() && dm->num_lines < MAX_ELEMENTS_IN_DISPLAY_META; nx++)
+            dm->line_params[dm->num_lines++] = items.lines[nx];
+        nvds_add_display_meta_to_frame(fm, dm);
+    }
+}
+
 /* Called with self->lock held. */
 static void process_frame(GstNvDsAnalytics *self, NvDsBatchMeta *bm, NvDsFrameMeta *fm)
 {
@@ -246,6 +267,11 @@ static void process_frame(GstNvDsAnalytics *self, NvDsBatchMeta *bm, NvDsFrameMe
                  .first;
     }
 
+    NvDsAnalyticsOsdParams osd;
+    osd.osd_mode = st->config.osd_mode;
+    osd.font_size = st->config.font_size;
+    osd.display_obj_cnt = st->config.display_obj_cnt;
+
     NvDsAnalyticProcessParams params;
     params.frmPts = fm->buf_pts;
     params.srcId = pad;
@@ -276,6 +302,8 @@ static void process_frame(GstNvDsAnalytics *self, NvDsBatchMeta *bm, NvDsFrameMe
             nvds_add_user_meta_to_obj((NvDsObjectMeta *)l->data, um);
         else
             delete oi;
+        NvDsObjectMeta *om = (NvDsObjectMeta *)l->data;
+        nvds_analytics_fill_obj_osd(o, osd, om->text_params, om->rect_params);
     }
 
     NvDsAnalyticsFrameMeta *fmeta = new NvDsAnalyticsFrameMeta();
@@ -287,6 +315,10 @@ static void process_frame(GstNvDsAnalytics *self, NvDsBatchMeta *bm, NvDsFrameMe
         nvds_add_user_meta_to_frame(fm, um);
     else
         delete fmeta;
+
+    NvDsAnalyticsOsd items;
+    nvds_analytics_fill_frame_osd(st->stream_info[pad], params, osd, items);
+    attach_display(bm, fm, items);
 }
 
 static GstFlowReturn gst_nvdsanalytics_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
