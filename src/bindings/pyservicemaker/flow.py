@@ -183,7 +183,7 @@ class Flow:
     def analyze(self, config_file_path, **kwargs):
         name = self._uname("analytics")
         props = dict(kwargs)
-        props["config-file-path"] = config_file_path
+        props["config-file"] = config_file_path
         self.pipeline.add("nvdsanalytics", name, props)
         self._link_tail(name)
         self._tail = name

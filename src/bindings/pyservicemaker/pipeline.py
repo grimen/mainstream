@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 import warnings
 from enum import IntEnum
 from pathlib import Path
@@ -400,6 +401,15 @@ def _collect_props(properties, args, kwargs):
 def _set_property(gst_el, key, value):
     Gst = _gst.ensure_gst()
     name = _gst.hyphen(key)
+    # NVIDIA samples use installation-absolute paths. The generated-input
+    # harness maps only those sample paths through an explicit environment.
+    if isinstance(value, str) and value.startswith("/opt/nvidia/deepstream/deepstream/"):
+        config_dir = os.environ.get("MAINSTREAM_SAMPLE_CONFIG_DIR")
+        tracker_lib = os.environ.get("MAINSTREAM_TRACKER_LIB")
+        if name == "ll-lib-file" and tracker_lib:
+            value = "" if tracker_lib == "builtin" else tracker_lib
+        elif name in ("config-file", "config-file-path") and config_dir:
+            value = str(Path(config_dir) / Path(value).name)
     if isinstance(value, str) and name == "caps":
         value = Gst.Caps.from_string(value)
     elif isinstance(value, str):
