@@ -452,6 +452,26 @@ static GstCaps *coded_caps(GstNvV4l2EncCodec codec)
     return gst_caps_from_string(H264_CAPS);
 }
 
+static GstCaps *configured_coded_caps(GstNvV4l2Enc *self)
+{
+    GstCaps *caps = coded_caps(self->effective);
+    if (self->effective == GST_NV_V4L2_ENC_CODEC_H264 &&
+        g_strcmp0(factory_name(self->encoder), "x264enc") == 0) {
+        const char *profile = NULL;
+        if (self->profile == 0)
+            profile = "baseline";
+        else if (self->profile == 2)
+            profile = "main";
+        else if (self->profile == 4)
+            profile = "high";
+        /* x264enc selects its profile from downstream caps, not option-string. */
+        if (profile)
+            gst_structure_set(gst_caps_get_structure(caps, 0), "profile", G_TYPE_STRING, profile,
+                              NULL);
+    }
+    return caps;
+}
+
 static GstNvV4l2EncCodec effective_codec(GstNvV4l2Enc *self)
 {
     GstNvV4l2EncClass *klass = GST_NV_V4L2_ENC_GET_CLASS(self);
@@ -588,7 +608,7 @@ static void apply_encoder_props(GstNvV4l2Enc *self)
         g_object_set(enc, "rate-control", rc, NULL);
     }
 
-    /* x264enc rejects option-string "profile=baseline"; use the property. */
+    /* Encoders with a writable profile property use it; x264 selects via src caps. */
     if (self->effective != GST_NV_V4L2_ENC_CODEC_H265 && have_prop(enc, "profile")) {
         const char *prof = NULL;
         if (self->profile == 0)
@@ -710,7 +730,7 @@ static gboolean gst_nv_v4l2_enc_finish_chain(GstNvV4l2Enc *self, GstElement **ch
     self->outcaps = gst_element_factory_make("capsfilter", "outcaps");
     if (!self->outcaps)
         return FALSE;
-    GstCaps *c = coded_caps(self->effective);
+    GstCaps *c = configured_coded_caps(self);
     g_object_set(self->outcaps, "caps", c, NULL);
     gst_caps_unref(c);
     chain[n++] = self->outcaps;
@@ -940,8 +960,14 @@ static void gst_nv_v4l2_enc_set_property(GObject *obj, guint prop_id, const GVal
             break;
         case PROP_PROFILE:
             self->profile = g_value_get_enum(value);
-            if (self->built)
+            if (self->built) {
                 apply_encoder_props(self);
+                if (!self->dummy && self->outcaps) {
+                    GstCaps *caps = configured_coded_caps(self);
+                    g_object_set(self->outcaps, "caps", caps, NULL);
+                    gst_caps_unref(caps);
+                }
+            }
             break;
         case PROP_QP_RANGE:
             set_str(&self->qp_range, value);

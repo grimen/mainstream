@@ -78,7 +78,7 @@ static const struct {
     const char *x264;
     const char *va;
 } k_backend_map[] = {
-    {"bitrate", "bitrate := nv/1000 (kbit/s)", "bitrate (bits/s)"},
+    {"bitrate", "bitrate := nv/1000 (kbit/s)", "bitrate := nv/1000 (kbit/s)"},
     {"iframeinterval", "key-int-max", "key-int-max"},
     {"control-rate", "0/1 bitrate mode; 2 → quant", "rate-control cbr/vbr/cqp"},
     {"insert-aud", "aud", "aud"},
@@ -349,6 +349,69 @@ static void test_real_encode_or_skip(void)
     gst_object_unref(pipe);
 }
 
+/* NVIDIA Profile selects the actual H.264 bitstream profile, not just a property value. */
+static void test_software_h264_profiles(void)
+{
+    static const struct {
+        gint value;
+        const char *name;
+    } profiles[] = {{0, "baseline"}, {2, "main"}, {4, "high"}};
+
+    if (!have_factory("x264enc")) {
+        printf("note: no x264enc for live H.264 profile check\n");
+        return;
+    }
+    for (guint i = 0; i < G_N_ELEMENTS(profiles); i++) {
+        gchar *desc = g_strdup(
+            "videotestsrc num-buffers=4 ! "
+            "video/x-raw,format=NV12,width=256,height=256,framerate=30/1 ! "
+            "nvv4l2h264enc name=nvenc hw-encode=false Profile=0 ! "
+            "fakesink sync=false");
+        GError *err = NULL;
+        GstElement *pipe = gst_parse_launch(desc, &err);
+        g_free(desc);
+        CHECK(pipe != NULL, "profile pipeline parses");
+        if (!pipe) {
+            g_clear_error(&err);
+            continue;
+        }
+        GstElement *nvenc = gst_bin_get_by_name(GST_BIN(pipe), "nvenc");
+        GstBus *bus = gst_element_get_bus(pipe);
+        CHECK(gst_element_set_state(pipe, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
+              "profile pipeline reaches READY");
+        if (nvenc)
+            g_object_set(nvenc, "Profile", profiles[i].value, NULL);
+        GstStateChangeReturn sr = gst_element_set_state(pipe, GST_STATE_PLAYING);
+        CHECK(sr != GST_STATE_CHANGE_FAILURE, "profile pipeline starts");
+        GstMessage *msg =
+            gst_bus_timed_pop_filtered(bus, 15 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+        CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "profile pipeline reaches EOS");
+        if (msg)
+            gst_message_unref(msg);
+        if (nvenc) {
+            GstElement *inner = gst_bin_get_by_name(GST_BIN(nvenc), "enc");
+            GstElementFactory *factory = inner ? gst_element_get_factory(inner) : NULL;
+            const char *name = factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : "";
+            CHECK(g_strcmp0(name, "x264enc") == 0, "host path uses real x264enc");
+            if (inner)
+                gst_object_unref(inner);
+            GstPad *src = gst_element_get_static_pad(nvenc, "src");
+            GstCaps *caps = src ? gst_pad_get_current_caps(src) : NULL;
+            const GstStructure *st = caps ? gst_caps_get_structure(caps, 0) : NULL;
+            const char *profile = st ? gst_structure_get_string(st, "profile") : NULL;
+            CHECK(g_strcmp0(profile, profiles[i].name) == 0, "H.264 coded profile matches Profile");
+            if (caps)
+                gst_caps_unref(caps);
+            if (src)
+                gst_object_unref(src);
+            gst_object_unref(nvenc);
+        }
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        gst_object_unref(bus);
+        gst_object_unref(pipe);
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -362,6 +425,7 @@ int main(int argc, char **argv)
     test_src_caps_byte_stream();
     test_dummy_bytestream_negotiates();
     test_real_encode_or_skip();
+    test_software_h264_profiles();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
