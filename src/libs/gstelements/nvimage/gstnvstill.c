@@ -77,6 +77,17 @@ enum { PROP_IDEC_0, PROP_IDEC_GPU_ID, PROP_IDEC_NEEDS_POOL, PROP_IDEC_HW_DECODE 
 
 static void gst_nv_image_dec_teardown(GstNvImageDec *self)
 {
+    /* A caps switch can replace JPEG with PNG while the bin is PLAYING. */
+    if (self->parser)
+        gst_element_set_state(self->parser, GST_STATE_NULL);
+    if (self->codec)
+        gst_element_set_state(self->codec, GST_STATE_NULL);
+    if (self->vpp)
+        gst_element_set_state(self->vpp, GST_STATE_NULL);
+    if (self->convert)
+        gst_element_set_state(self->convert, GST_STATE_NULL);
+    if (self->outcaps)
+        gst_element_set_state(self->outcaps, GST_STATE_NULL);
     if (self->ghost_sink)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_sink), NULL);
     if (self->ghost_src)
@@ -535,6 +546,24 @@ static void gst_nv_image_enc_class_init(GstNvImageEncClass *klass)
                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 }
 
+static GstPadProbeReturn gst_nv_image_enc_size_probe(GstPad *pad, GstPadProbeInfo *info,
+                                                      gpointer user)
+{
+    GstNvImageEnc *self = user;
+    GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+    gsize size;
+    (void)pad;
+    if (!buffer)
+        return GST_PAD_PROBE_OK;
+    size = gst_buffer_get_size(buffer);
+    if (size <= self->encoded_size)
+        return GST_PAD_PROBE_OK;
+    GST_ELEMENT_ERROR(self, STREAM, FAILED,
+                      ("Encoded image exceeds encoded-size limit"),
+                      ("required=%" G_GSIZE_FORMAT ", limit=%u", size, self->encoded_size));
+    return GST_PAD_PROBE_DROP;
+}
+
 static void gst_nv_image_enc_init(GstNvImageEnc *self)
 {
     GstPadTemplate *sink_tmpl = gst_static_pad_template_get(&enc_sink_template);
@@ -544,6 +573,8 @@ static void gst_nv_image_enc_init(GstNvImageEnc *self)
     gst_object_unref(sink_tmpl);
     gst_object_unref(src_tmpl);
     gst_element_add_pad(GST_ELEMENT(self), self->ghost_sink);
+    gst_pad_add_probe(self->ghost_src, GST_PAD_PROBE_TYPE_BUFFER,
+                      gst_nv_image_enc_size_probe, self, NULL);
     gst_element_add_pad(GST_ELEMENT(self), self->ghost_src);
     self->quality = 90;
     self->encoded_size = DEFAULT_ENCODED_SIZE;

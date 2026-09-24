@@ -195,6 +195,133 @@ static void run_encode(const char *elem, const char *codec, const char *tag)
     gst_object_unref(pipe);
 }
 
+static void count_critical(const gchar *domain, GLogLevelFlags level, const gchar *message,
+                           gpointer user)
+{
+    guint *count = user;
+    (void)domain;
+    (void)level;
+    (*count)++;
+    fprintf(stderr, "GStreamer critical during image codec switch: %s\n", message);
+}
+
+/* An image sequence can renegotiate from JPEG to PNG without replacing the decoder. */
+static void run_mixed_image_stream(void)
+{
+    GError *err = NULL;
+    GstElement *pipe, *src, *sink;
+    GstPad *pad;
+    GstBus *bus;
+    GstMessage *msg;
+    GstCaps *caps;
+    GstBuffer *buf;
+    GstFlowReturn flow = GST_FLOW_ERROR;
+    guint nbuf = 0, critical_count = 0, log_handler;
+
+    if (!have_factory("appsrc") || !have_factory("jpegdec") || !have_factory("pngdec")) {
+        printf("SKIP mixed JPEG/PNG stream: need appsrc/jpegdec/pngdec\n");
+        return;
+    }
+    pipe = gst_parse_launch("appsrc name=src format=time is-live=false ! "
+                            "nvimagedec name=dec ! fakesink name=sink sync=false", &err);
+    CHECK(pipe != NULL && err == NULL, "mixed image parse");
+    if (!pipe) {
+        g_clear_error(&err);
+        return;
+    }
+    src = gst_bin_get_by_name(GST_BIN(pipe), "src");
+    sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
+    pad = gst_element_get_static_pad(sink, "sink");
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, count_buf, &nbuf, NULL);
+    log_handler = g_log_set_handler("GStreamer", G_LOG_LEVEL_CRITICAL,
+                                    count_critical, &critical_count);
+    caps = gst_caps_from_string("image/jpeg,width=64,height=64,framerate=1/1");
+    g_object_set(src, "caps", caps, NULL);
+    gst_caps_unref(caps);
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "mixed image PLAYING");
+    buf = gst_buffer_new_memdup(k_red_jpg, sizeof k_red_jpg);
+    GST_BUFFER_PTS(buf) = 0;
+    GST_BUFFER_DURATION(buf) = GST_SECOND;
+    g_signal_emit_by_name(src, "push-buffer", buf, &flow);
+    CHECK(flow == GST_FLOW_OK, "mixed image JPEG push");
+    gst_buffer_unref(buf);
+    caps = gst_caps_from_string("image/png,width=64,height=64,framerate=1/1");
+    g_object_set(src, "caps", caps, NULL);
+    gst_caps_unref(caps);
+    buf = gst_buffer_new_memdup(k_blue_png, sizeof k_blue_png);
+    GST_BUFFER_PTS(buf) = GST_SECOND;
+    GST_BUFFER_DURATION(buf) = GST_SECOND;
+    g_signal_emit_by_name(src, "push-buffer", buf, &flow);
+    CHECK(flow == GST_FLOW_OK, "mixed image PNG push");
+    gst_buffer_unref(buf);
+    g_signal_emit_by_name(src, "end-of-stream", &flow);
+    bus = gst_element_get_bus(pipe);
+    msg = gst_bus_timed_pop_filtered(bus, 15 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    if (msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+        GError *e = NULL;
+        gchar *dbg = NULL;
+        gst_message_parse_error(msg, &e, &dbg);
+        fprintf(stderr, "FAIL mixed image: %s (%s)\n", e ? e->message : "?", dbg ? dbg : "");
+        g_clear_error(&e);
+        g_free(dbg);
+        g_fail++;
+    } else {
+        CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "mixed image EOS");
+        CHECK(nbuf == 2, "mixed image two decoded frames");
+    }
+    if (msg)
+        gst_message_unref(msg);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    CHECK(critical_count == 0, "codec switch does not dispose live children");
+    g_log_remove_handler("GStreamer", log_handler);
+    gst_object_unref(bus);
+    gst_object_unref(pad);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_object_unref(pipe);
+    g_clear_error(&err);
+}
+
+/* The public encoded-size property is a hard output limit, not just stored state. */
+static void run_encoded_size_limit(const char *codec)
+{
+    GError *err = NULL;
+    GstElement *pipe;
+    gchar *desc;
+    GstBus *bus;
+    GstMessage *msg;
+
+    if (!have_factory("videotestsrc") ||
+        !have_factory(g_strcmp0(codec, "png") == 0 ? "pngenc" : "jpegenc")) {
+        printf("SKIP %s encoded-size limit: need videotestsrc/encoder\n", codec);
+        return;
+    }
+    desc = g_strdup_printf("videotestsrc num-buffers=1 ! "
+                           "video/x-raw,format=RGB,width=64,height=64 ! "
+                           "nvimageenc codec=%s hw-encode=false encoded-size=100 ! "
+                           "fakesink sync=false", codec);
+    pipe = gst_parse_launch(desc, &err);
+    g_free(desc);
+    CHECK(pipe != NULL && err == NULL, "encoded-size parse");
+    if (!pipe) {
+        g_clear_error(&err);
+        return;
+    }
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "encoded-size PLAYING");
+    bus = gst_element_get_bus(pipe);
+    msg = gst_bus_timed_pop_filtered(bus, 15 * GST_SECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+    CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR,
+          "encoded-size rejects oversized JPEG rather than publishing it");
+    if (msg)
+        gst_message_unref(msg);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    gst_object_unref(pipe);
+    g_clear_error(&err);
+}
+
 int main(int argc, char **argv)
 {
     GstElement *dec, *enc;
@@ -264,6 +391,10 @@ int main(int argc, char **argv)
         run_encode("nvimageenc", "png", "nvimageenc png");
     else
         printf("no pngenc for nvimageenc PNG test\n");
+
+    run_mixed_image_stream();
+    run_encoded_size_limit("jpeg");
+    run_encoded_size_limit("png");
 
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
