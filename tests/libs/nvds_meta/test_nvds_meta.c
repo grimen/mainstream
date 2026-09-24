@@ -204,6 +204,59 @@ static void test_batch_copy_func(void)
     nvds_destroy_batch_meta(src);
 }
 
+/* A user payload without copy_func is shared by copied batch metadata.  The
+ * release callback must run once, after the final reference has retired. */
+static gpointer g_shared_payload;
+static int g_shared_release_calls;
+static void release_shared_payload(gpointer data, gpointer user_data)
+{
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    (void)user_data;
+    CHECK(um->user_meta_data == g_shared_payload, "shared release receives original payload");
+    g_shared_release_calls++;
+    g_free(um->user_meta_data);
+    um->user_meta_data = NULL;
+}
+
+static void test_shared_user_payload_lifetime(void)
+{
+    NvDsBatchMeta *src = nvds_create_batch_meta(1);
+    NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(src);
+    g_shared_payload = g_strdup("shared-payload");
+    g_shared_release_calls = 0;
+    um->user_meta_data = g_shared_payload;
+    um->base_meta.copy_func = NULL;
+    um->base_meta.release_func = release_shared_payload;
+    nvds_add_user_meta_to_batch(src, um);
+
+    NvDsBatchMeta *copy1 = nvds_batch_meta_copy_func(src, NULL);
+    NvDsBatchMeta *copy2 = nvds_batch_meta_copy_func(copy1, NULL);
+    NvDsUserMeta *copy2_um = (NvDsUserMeta *)copy2->batch_user_meta_list->data;
+    CHECK(copy2_um->user_meta_data == g_shared_payload, "copies retain shallow payload pointer");
+
+    nvds_destroy_batch_meta(src);
+    CHECK(g_shared_release_calls == 0, "source retirement does not free shared payload");
+    CHECK(g_strcmp0(copy2_um->user_meta_data, "shared-payload") == 0,
+          "payload remains readable after source retirement");
+    nvds_destroy_batch_meta(copy1);
+    CHECK(g_shared_release_calls == 0, "middle copy retirement does not free shared payload");
+    nvds_destroy_batch_meta(copy2);
+    CHECK(g_shared_release_calls == 1, "last copy releases shared payload exactly once");
+
+    src = nvds_create_batch_meta(1);
+    um = nvds_acquire_user_meta_from_pool(src);
+    g_shared_payload = g_strdup("shared-payload");
+    g_shared_release_calls = 0;
+    um->user_meta_data = g_shared_payload;
+    um->base_meta.release_func = release_shared_payload;
+    nvds_add_user_meta_to_batch(src, um);
+    copy1 = nvds_batch_meta_copy_func(src, NULL);
+    nvds_destroy_batch_meta(copy1);
+    CHECK(g_shared_release_calls == 0, "copy-first retirement preserves source payload");
+    nvds_destroy_batch_meta(src);
+    CHECK(g_shared_release_calls == 1, "source releases payload after copy-first retirement");
+}
+
 /* ---- T8 user meta type registry ---- */
 static void test_user_meta_type(void)
 {
@@ -410,6 +463,7 @@ int main(void)
     test_graph();
     test_copy_frame_meta();
     test_batch_copy_func();
+    test_shared_user_payload_lifetime();
     test_user_meta_type();
     test_clear_lists();
     test_locks();
