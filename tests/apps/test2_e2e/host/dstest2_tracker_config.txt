@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Adapted from src/apps/sample_apps/deepstream-test2/dstest2_tracker_config.txt
+# (NVIDIA Apache-2.0). ll-lib-file / ll-config-file are omitted: the stock
+# values name /opt/nvidia/... NvDCF files that do not exist here, and an
+# empty ll-lib-file selects nvtracker's built-in IOU low-level tracker.
+# Only keys the unmodified app's set_tracker_properties() understands.
+
+[tracker]
+tracker-width=960
+tracker-height=544
+gpu-id=0

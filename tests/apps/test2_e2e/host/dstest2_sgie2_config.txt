@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Adapted from src/apps/sample_apps/deepstream-test2/dstest2_sgie2_config.txt
+# (NVIDIA Apache-2.0). Host dummy: onnx is intentionally missing so the
+# secondary nvinfer instantiates and dummy-passthroughs. gie-unique-id=3
+# matches sgie2_unique_id hardcoded in the unmodified app.
+# network-type=1 (classifier) stands in for the upstream's deprecated
+# is-classifier=1, which nvinfer here does not know yet (stock mode keeps it).
+
+[property]
+gpu-id=0
+net-scale-factor=1
+onnx-file=missing_sgie2.onnx
+labelfile-path=labels_sgie2.txt
+batch-size=16
+network-mode=2
+input-object-min-width=64
+input-object-min-height=64
+process-mode=2
+model-color-format=1
+gie-unique-id=3
+operate-on-gie-id=1
+operate-on-class-ids=0
+network-type=1
+classifier-async-mode=1
+classifier-threshold=0.51
