@@ -217,13 +217,16 @@ Mainstream choices (our nvstreammux emits no per-stream nvevents):
 
 Deferred:
 
-- Per-stream `GST_NVEVENT_STREAM_EOS` / `STREAM_SEGMENT` / `STREAM_START` /
-  `STREAM_RESET`, the stream-eos `GST_EVENT_SINK_MESSAGE`, and the
+- Per-stream `STREAM_SEGMENT` / `STREAM_START` / `STREAM_RESET`, the
+  stream-eos `GST_EVENT_SINK_MESSAGE`, and the
   `batch-size` / `num-surfaces-per-buffer` queries. Their parsers
   (`gst_nvevent_parse_*`, `gst_nvmessage_*`, `gst_nvquery_*`) exist only in
   the closed `libnvdsgst_helper`. They need clean-room implementations in
   `gst_helper` (A8 abi-bump) and emission from nvstreammux. Until then these
-  events are forwarded unchanged.
+  events are forwarded unchanged. The open `GST_NVEVENT_STREAM_EOS` and
+  `GST_NVEVENT_PAD_DELETED` types now carry the documented `source-id` from
+  the portable mux after a source's final queued buffer; nvtracker consumes
+  them for dynamic slot retirement without linking the closed helper.
 - Zero-copy video: the fork's output is a shallow `NvBufSurface` pointing at
   `surfaceList + index`. Our surface lib keeps per-batch private state behind
   the public struct, so a view is not safe to pass to `NvBufSurface*` APIs. We

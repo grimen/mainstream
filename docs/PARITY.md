@@ -254,7 +254,7 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 | NvDCF | `done · partial` | S | gpu | HIP MOSSE/NCC + color/HOG behind NvMOT | `src/libs/tracker/nvdcf/` #195 #366 |
 | NvDeepSORT ReID | `done · partial` | M | gpu | SORT + histogram ReID, optional MIGraphX ONNX | `src/libs/tracker/deepsort/` #196 #367 |
 | MaskTracker | `done · partial` | L | gpu | CPU mask+IoU NvMOT + optional HIP overlap (no SAM2) | `src/libs/tracker/masktracker/` #197 #368 |
-| Sub-batching / REST config reload | `done · partial` | S | cpu | `sub-batches` prop + `/api/v1/nvtracker/config-path` | `gstnvtracker.cpp` #203 #369 |
+| Sub-batching / REST config reload | `done · full` | S | cpu | Static/dynamic sub-batch contexts, per-stream slot lifecycle + targeted `/api/v1/nvtracker/config-path` reload | `gstnvtracker.cpp` #203 #369 |
 
 ---
 

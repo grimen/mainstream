@@ -12,16 +12,21 @@
 #include "gstnvtracker.h"
 
 #include "gst-nvdscustomevent.h"
+#include "gst-nvevent.h"
 #include "gstnvdsmeta.h"
 #include "nvdstracker.h"
 
 #include <gst/video/video.h>
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <limits.h>
+#include <map>
 #include <stdlib.h>
 #include <string.h>
 
 #include <string>
+#include <thread>
 #include <vector>
 
 #define DEFAULT_TRACKER_WIDTH 960
@@ -83,6 +88,13 @@ struct MotApi {
     NvMOTStatus (*UpdateParams)(NvMOTContextHandle, const std::string &);
 };
 
+struct SubBatch {
+    NvMOTContextHandle ctx = nullptr;
+    uint32_t max_targets = 256;
+    /* G_MAXUINT marks a free sequence slot in dynamically allocated groups. */
+    std::vector<guint> sources;
+};
+
 struct _GstNvTracker {
     GstBaseTransform parent;
     guint tracker_width;
@@ -110,6 +122,12 @@ struct _GstNvTracker {
     MotApi api;
     NvMOTContextHandle ctx;
     uint32_t max_targets;
+    std::vector<SubBatch> *batches;
+    /* Default-context slots also need tenure-stable sequence indices. */
+    std::vector<guint> *default_sources;
+    /* The mux event identifies a pad; NvMOT can identify its camera differently. */
+    std::map<guint, NvMOTStreamId> *stream_ids;
+    gboolean dynamic_sub_batches;
 };
 
 G_DEFINE_TYPE(GstNvTracker, gst_nv_tracker, GST_TYPE_BASE_TRANSFORM);
@@ -185,6 +203,15 @@ static void mot_api_builtin(MotApi *api)
 
 static void mot_close(GstNvTracker *self)
 {
+    if (self->batches) {
+        for (SubBatch &b : *self->batches) {
+            if (b.ctx && self->api.DeInit)
+                self->api.DeInit(b.ctx);
+        }
+        self->batches->clear();
+    }
+    self->default_sources->assign(32, G_MAXUINT);
+    self->stream_ids->clear();
     if (self->ctx && self->api.DeInit)
         self->api.DeInit(self->ctx);
     self->ctx = nullptr;
@@ -195,11 +222,115 @@ static void mot_close(GstNvTracker *self)
     memset(&self->api, 0, sizeof self->api);
 }
 
+static gboolean parse_source_number(const std::string &part, guint *value)
+{
+    if (part.empty())
+        return FALSE;
+    for (char c : part) {
+        if (c < '0' || c > '9')
+            return FALSE;
+    }
+    errno = 0;
+    unsigned long n = strtoul(part.c_str(), nullptr, 10);
+    if (errno || n > G_MAXUINT)
+        return FALSE;
+    *value = (guint)n;
+    return TRUE;
+}
+
+/* Open gstnvtracker.cpp documents static "0,1;2" and dynamic "2:1" forms.
+ * Keep every sequence slot, including holes after a source leaves, stable. */
+static gboolean parse_sub_batches(const gchar *spec, std::vector<SubBatch> *out, gboolean *dynamic)
+{
+    out->clear();
+    *dynamic = FALSE;
+    if (!spec || !spec[0])
+        return TRUE;
+    std::string str(spec);
+    const bool sizes = str.find(':') != std::string::npos;
+    if (sizes && (str.find(';') != std::string::npos || str.find(',') != std::string::npos))
+        return FALSE;
+    *dynamic = sizes;
+    const char group_sep = sizes ? ':' : ';';
+    size_t from = 0;
+    while (from <= str.size()) {
+        size_t to = str.find(group_sep, from);
+        std::string group = str.substr(from, to == std::string::npos ? to : to - from);
+        if (group.empty())
+            return FALSE;
+        SubBatch batch;
+        if (sizes) {
+            guint capacity = 0;
+            if (!parse_source_number(group, &capacity) || capacity == 0 || capacity > 1024)
+                return FALSE;
+            batch.sources.assign(capacity, G_MAXUINT);
+        }
+        else {
+            size_t first = 0;
+            while (first <= group.size()) {
+                size_t last = group.find(',', first);
+                guint id = 0;
+                if (!parse_source_number(
+                        group.substr(first, last == std::string::npos ? last : last - first), &id))
+                    return FALSE;
+                for (const SubBatch &prior : *out) {
+                    for (guint existing : prior.sources)
+                        if (existing == id)
+                            return FALSE;
+                }
+                for (guint existing : batch.sources)
+                    if (existing == id)
+                        return FALSE;
+                batch.sources.push_back(id);
+                if (last == std::string::npos)
+                    break;
+                first = last + 1;
+            }
+        }
+        out->push_back(std::move(batch));
+        if (out->size() > 1024)
+            return FALSE;
+        if (to == std::string::npos)
+            break;
+        from = to + 1;
+    }
+    return TRUE;
+}
+
+static gboolean mot_init_context(GstNvTracker *self, const gchar *path, guint max_streams,
+                                 NvMOTContextHandle *out, uint32_t *max_targets)
+{
+    char *cfg_path = const_cast<char *>(path);
+    size_t path_len = cfg_path && cfg_path[0] ? strlen(cfg_path) + 1 : 0;
+    if (path_len > UINT16_MAX)
+        return FALSE;
+    uint16_t cfg_len = (uint16_t)path_len;
+    *max_targets = 256;
+    if (self->api.Query) {
+        NvMOTQuery q{};
+        if (self->api.Query(cfg_len, cfg_path, &q) == NvMOTStatus_OK && q.maxTargetsPerStream)
+            *max_targets = q.maxTargetsPerStream;
+    }
+    NvMOTConfig cfg{};
+    cfg.computeConfig = NVMOTCOMP_ANY;
+    cfg.maxStreams = max_streams;
+    cfg.numTransforms = 0;
+    cfg.miscConfig.gpuId = self->gpu_id;
+    cfg.customConfigFilePathSize = cfg_len;
+    cfg.customConfigFilePath = cfg_path;
+    NvMOTConfigResponse resp{};
+    *out = nullptr;
+    return self->api.Init(&cfg, out, &resp) == NvMOTStatus_OK && *out;
+}
+
 static gboolean mot_open(GstNvTracker *self)
 {
     mot_close(self);
     self->dummy = FALSE;
-    self->max_targets = 256;
+    if (!parse_sub_batches(self->sub_batches, self->batches, &self->dynamic_sub_batches)) {
+        GST_WARNING_OBJECT(self, "invalid sub-batches; processing without sub-batches");
+        self->batches->clear();
+    }
 
     if (self->ll_lib_file && self->ll_lib_file[0]) {
         self->ll_handle = dlopen(self->ll_lib_file, RTLD_NOW | RTLD_LOCAL);
@@ -228,35 +359,109 @@ static gboolean mot_open(GstNvTracker *self)
         mot_api_builtin(&self->api);
     }
 
-    char *cfg_path = self->ll_config_file;
-    uint16_t cfg_len = 0;
-    if (cfg_path && cfg_path[0])
-        cfg_len = (uint16_t)(strlen(cfg_path) + 1);
-
-    if (self->api.Query) {
-        NvMOTQuery q{};
-        if (self->api.Query(cfg_len, cfg_path, &q) == NvMOTStatus_OK && q.maxTargetsPerStream)
-            self->max_targets = q.maxTargetsPerStream;
+    /* One config path applies to every sub-batch; a semicolon list selects
+     * individual paths, as documented by the open DS property setter. */
+    std::vector<std::string> paths;
+    if (self->ll_config_file && self->ll_config_file[0]) {
+        std::string spec(self->ll_config_file);
+        size_t from = 0;
+        while (from <= spec.size()) {
+            size_t to = spec.find(';', from);
+            paths.push_back(spec.substr(from, to == std::string::npos ? to : to - from));
+            if (to == std::string::npos)
+                break;
+            from = to + 1;
+        }
     }
-
-    NvMOTConfig cfg{};
-    cfg.computeConfig = NVMOTCOMP_ANY;
-    cfg.maxStreams = 32;
-    cfg.numTransforms = 0;
-    cfg.miscConfig.gpuId = self->gpu_id;
-    cfg.customConfigFilePathSize = cfg_len;
-    cfg.customConfigFilePath = cfg_path;
-
-    NvMOTConfigResponse resp{};
-    NvMOTContextHandle ctx = nullptr;
-    if (self->api.Init(&cfg, &ctx, &resp) != NvMOTStatus_OK || !ctx) {
-        GST_WARNING_OBJECT(self, "NvMOT_Init failed; dummy passthrough");
+    if (self->batches->empty()) {
+        const gchar *path = paths.empty() ? nullptr : paths[0].c_str();
+        if (!mot_init_context(self, path, 32, &self->ctx, &self->max_targets)) {
+            GST_WARNING_OBJECT(self, "NvMOT_Init failed; dummy passthrough");
+            mot_close(self);
+            self->dummy = TRUE;
+        }
+        return TRUE;
+    }
+    if (paths.size() > 1 && paths.size() != self->batches->size()) {
+        GST_WARNING_OBJECT(self, "ll-config-file count must match sub-batch count");
         mot_close(self);
         self->dummy = TRUE;
         return TRUE;
     }
-    self->ctx = ctx;
+    for (size_t i = 0; i < self->batches->size(); ++i) {
+        SubBatch &b = (*self->batches)[i];
+        const gchar *path = paths.empty()       ? nullptr
+                            : paths.size() == 1 ? paths[0].c_str()
+                                                : paths[i].c_str();
+        if (!mot_init_context(self, path, b.sources.size(), &b.ctx, &b.max_targets)) {
+            GST_WARNING_OBJECT(self, "NvMOT_Init failed for sub-batch %zu; dummy passthrough", i);
+            mot_close(self);
+            self->dummy = TRUE;
+            return TRUE;
+        }
+    }
     return TRUE;
+}
+
+static gboolean locate_source(GstNvTracker *self, guint id, guint *batch_index, guint *seq_index,
+                              gboolean allocate)
+{
+    for (guint b = 0; b < self->batches->size(); ++b) {
+        const SubBatch &group = (*self->batches)[b];
+        for (guint seq = 0; seq < group.sources.size(); ++seq) {
+            if (group.sources[seq] == id) {
+                *batch_index = b;
+                *seq_index = seq;
+                return TRUE;
+            }
+        }
+    }
+    if (!allocate || !self->dynamic_sub_batches)
+        return FALSE;
+    guint best = G_MAXUINT, least = G_MAXUINT;
+    for (guint b = 0; b < self->batches->size(); ++b) {
+        const SubBatch &group = (*self->batches)[b];
+        guint used = 0;
+        for (guint source : group.sources)
+            used += source != G_MAXUINT;
+        if (used < group.sources.size() && used < least) {
+            best = b;
+            least = used;
+        }
+    }
+    if (best == G_MAXUINT)
+        return FALSE;
+    SubBatch &group = (*self->batches)[best];
+    for (guint seq = 0; seq < group.sources.size(); ++seq) {
+        if (group.sources[seq] == G_MAXUINT) {
+            group.sources[seq] = id;
+            *batch_index = best;
+            *seq_index = seq;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static gboolean locate_default_source(GstNvTracker *self, guint id, guint *seq_index,
+                                      gboolean allocate)
+{
+    for (guint seq = 0; seq < self->default_sources->size(); ++seq) {
+        if ((*self->default_sources)[seq] == id) {
+            *seq_index = seq;
+            return TRUE;
+        }
+    }
+    if (!allocate)
+        return FALSE;
+    for (guint seq = 0; seq < self->default_sources->size(); ++seq) {
+        if ((*self->default_sources)[seq] == G_MAXUINT) {
+            (*self->default_sources)[seq] = id;
+            *seq_index = seq;
+            return TRUE;
+        }
+    }
+    return FALSE;
 }
 
 static void gst_nv_tracker_set_property(GObject *obj, guint prop_id, const GValue *value,
@@ -423,7 +628,21 @@ static gboolean update_dynamic_config(GstNvTracker *self, const gchar *stream_id
         g_free(text);
         return FALSE;
     }
-    if (self->dummy || !self->ctx || !self->api.UpdateParams) {
+    NvMOTContextHandle target = self->ctx;
+    if (!self->batches->empty()) {
+        gchar *end = NULL;
+        guint64 id = stream_id ? g_ascii_strtoull(stream_id, &end, 10) : G_MAXUINT64;
+        guint batch_index = 0, seq_index = 0;
+        if (!stream_id || !stream_id[0] || !end || *end || id > G_MAXUINT ||
+            !locate_source(self, (guint)id, &batch_index, &seq_index, FALSE)) {
+            GST_ERROR_OBJECT(self, "tracker-config-update: unknown stream %s",
+                             stream_id ? stream_id : "");
+            g_free(text);
+            return FALSE;
+        }
+        target = (*self->batches)[batch_index].ctx;
+    }
+    if (self->dummy || !target || !self->api.UpdateParams) {
         GST_WARNING_OBJECT(self, "no NvMOT_UpdateParams; cannot apply dynamic config %s",
                            config_path);
         g_free(text);
@@ -431,7 +650,7 @@ static gboolean update_dynamic_config(GstNvTracker *self, const gchar *stream_id
     }
     std::string config(text, len);
     g_free(text);
-    st = self->api.UpdateParams(self->ctx, config);
+    st = self->api.UpdateParams(target, config);
     if (st != NvMOTStatus_OK) {
         GST_ERROR_OBJECT(self, "NvMOT_UpdateParams(%s) failed: %d", config_path, (int)st);
         return FALSE;
@@ -441,10 +660,66 @@ static gboolean update_dynamic_config(GstNvTracker *self, const gchar *stream_id
     return TRUE;
 }
 
+static void reset_source_context(GstNvTracker *self, NvMOTContextHandle ctx, guint id, guint seq)
+{
+    if (!ctx || !self->api.Process)
+        return;
+    /* NvMOT_RemoveStreams takes a bit mask. Raw pad indices are not safe
+     * masks (zero matches every stream), so reset this exact stream instead. */
+    NvMOTFrame frame{};
+    frame.streamID = id;
+    frame.seq_index = seq;
+    frame.reset = true;
+    NvMOTProcessParams params{};
+    params.numFrames = 1;
+    params.frameList = &frame;
+    NvMOTTrackedObjList list{};
+    NvMOTTrackedObjBatch out{};
+    out.list = &list;
+    out.numAllocated = 1;
+    self->api.Process(ctx, &params, &out);
+}
+
+static void remember_stream_id(GstNvTracker *self, guint pad_id, guint seq,
+                               NvMOTContextHandle ctx, NvMOTStreamId stream_id)
+{
+    auto old = self->stream_ids->find(pad_id);
+    if (old != self->stream_ids->end() && old->second != stream_id)
+        reset_source_context(self, ctx, old->second, seq);
+    (*self->stream_ids)[pad_id] = stream_id;
+}
+
+static void release_source(GstNvTracker *self, guint id)
+{
+    guint group = 0, seq = 0;
+    gboolean default_context = self->batches->empty();
+    if (default_context ? !locate_default_source(self, id, &seq, FALSE)
+                        : !locate_source(self, id, &group, &seq, FALSE))
+        return;
+    auto known = self->stream_ids->find(id);
+    if (known != self->stream_ids->end()) {
+        NvMOTContextHandle ctx = default_context ? self->ctx : (*self->batches)[group].ctx;
+        reset_source_context(self, ctx, known->second, seq);
+        self->stream_ids->erase(known);
+    }
+    if (default_context)
+        (*self->default_sources)[seq] = G_MAXUINT;
+    else if (self->dynamic_sub_batches)
+        (*self->batches)[group].sources[seq] = G_MAXUINT;
+}
+
 static gboolean gst_nv_tracker_sink_event(GstBaseTransform *trans, GstEvent *event)
 {
     GstNvTracker *self = GST_NVTRACKER(trans);
 
+    if ((guint)GST_EVENT_TYPE(event) == (guint)GST_NVEVENT_STREAM_EOS ||
+        (guint)GST_EVENT_TYPE(event) == (guint)GST_NVEVENT_PAD_DELETED) {
+        const GstStructure *str = gst_event_get_structure(event);
+        guint source_id = 0;
+        if (str && (gst_structure_get_uint(str, "source-id", &source_id) ||
+                    gst_structure_get_uint(str, "source_id", &source_id)))
+            release_source(self, source_id);
+    }
     if ((guint)GST_EVENT_TYPE(event) == (guint)GST_NVEVENT_NVTRACKER_CONFIG_UPDATE) {
         gchar *stream_id = NULL;
         gchar *config_path = NULL;
@@ -510,22 +785,15 @@ static void apply_display_id(NvDsObjectMeta *om)
     g_free(old);
 }
 
-static void process_batch(GstNvTracker *self, NvDsBatchMeta *batch)
+static void process_group(GstNvTracker *self, const std::vector<NvDsFrameMeta *> &frames,
+                          const std::vector<guint> &seq_indices, NvMOTContextHandle ctx,
+                          uint32_t max_targets)
 {
-    if (!self->ctx || !self->api.Process)
-        return;
-
-    std::vector<NvDsFrameMeta *> frames;
-    for (NvDsFrameMetaList *l = batch->frame_meta_list; l; l = l->next) {
-        NvDsFrameMeta *fm = (NvDsFrameMeta *)l->data;
-        if (fm)
-            frames.push_back(fm);
-    }
-    if (frames.empty())
+    if (!ctx || !self->api.Process || frames.empty())
         return;
 
     const uint32_t nframes = (uint32_t)frames.size();
-    const uint32_t cap = self->max_targets ? self->max_targets : 256;
+    const uint32_t cap = max_targets ? max_targets : 256;
     std::vector<std::vector<NvMOTObjToTrack>> dets(nframes);
     std::vector<std::vector<NvMOTTrackedObj>> outs(nframes);
     std::vector<NvMOTFrame> mot_frames(nframes);
@@ -560,7 +828,8 @@ static void process_batch(GstNvTracker *self, NvDsBatchMeta *batch)
 
         outs[f].resize(cap);
         mot_frames[f] = {};
-        mot_frames[f].streamID = fm->source_id ? fm->source_id : fm->pad_index;
+        mot_frames[f].streamID = fm->source_id;
+        mot_frames[f].seq_index = seq_indices[f];
         mot_frames[f].frameNum = (NvMOTFrameNum)fm->frame_num;
         mot_frames[f].srcFrameWidth = fw;
         mot_frames[f].srcFrameHeight = fh;
@@ -595,7 +864,7 @@ static void process_batch(GstNvTracker *self, NvDsBatchMeta *batch)
     batch_out.numAllocated = nframes;
     batch_out.numFilled = nframes;
 
-    if (self->api.Process(self->ctx, &params, &batch_out) != NvMOTStatus_OK)
+    if (self->api.Process(ctx, &params, &batch_out) != NvMOTStatus_OK)
         return;
 
     uint32_t nout = batch_out.numFilled < nframes ? batch_out.numFilled : nframes;
@@ -635,6 +904,61 @@ static void process_batch(GstNvTracker *self, NvDsBatchMeta *batch)
     }
 }
 
+static void process_batch(GstNvTracker *self, NvDsBatchMeta *batch)
+{
+    if (self->batches->empty()) {
+        std::vector<NvDsFrameMeta *> frames;
+        std::vector<guint> seq;
+        for (NvDsFrameMetaList *l = batch->frame_meta_list; l; l = l->next) {
+            NvDsFrameMeta *fm = (NvDsFrameMeta *)l->data;
+            if (!fm)
+                continue;
+            guint slot = 0;
+            if (!locate_default_source(self, fm->pad_index, &slot, TRUE)) {
+                GST_WARNING_OBJECT(self, "source %u has no default tracker slot", fm->pad_index);
+                continue;
+            }
+            NvMOTStreamId stream_id = fm->source_id;
+            remember_stream_id(self, fm->pad_index, slot, self->ctx, stream_id);
+            frames.push_back(fm);
+            seq.push_back(slot);
+        }
+        process_group(self, frames, seq, self->ctx, self->max_targets);
+        return;
+    }
+    const size_t count = self->batches->size();
+    std::vector<std::vector<NvDsFrameMeta *>> groups(count);
+    std::vector<std::vector<guint>> seqs(count);
+    for (NvDsFrameMetaList *l = batch->frame_meta_list; l; l = l->next) {
+        NvDsFrameMeta *fm = (NvDsFrameMeta *)l->data;
+        if (!fm)
+            continue;
+        guint id = fm->pad_index;
+        guint group = 0, seq = 0;
+        if (!locate_source(self, id, &group, &seq, TRUE)) {
+            GST_WARNING_OBJECT(self, "source %u has no sub-batch slot", id);
+            continue;
+        }
+        NvMOTStreamId stream_id = fm->source_id;
+        remember_stream_id(self, id, seq, (*self->batches)[group].ctx, stream_id);
+        groups[group].push_back(fm);
+        seqs[group].push_back(seq);
+    }
+    /* Contexts and frame lists are disjoint. Preserve each group's sequence
+     * order, then join before exposing the buffer downstream. */
+    std::vector<std::thread> workers;
+    for (size_t i = 0; i < count; ++i) {
+        if (groups[i].empty())
+            continue;
+        workers.emplace_back([&, i]() {
+            SubBatch &b = (*self->batches)[i];
+            process_group(self, groups[i], seqs[i], b.ctx, b.max_targets);
+        });
+    }
+    for (std::thread &worker : workers)
+        worker.join();
+}
+
 static GstFlowReturn gst_nv_tracker_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
 {
     GstNvTracker *self = GST_NVTRACKER(trans);
@@ -659,6 +983,9 @@ static void gst_nv_tracker_finalize(GObject *obj)
     g_free(self->operate_on_class_ids);
     if (self->class_filter)
         g_array_unref(self->class_filter);
+    delete self->batches;
+    delete self->default_sources;
+    delete self->stream_ids;
     G_OBJECT_CLASS(gst_nv_tracker_parent_class)->finalize(obj);
 }
 
@@ -800,6 +1127,9 @@ static void gst_nv_tracker_init(GstNvTracker *self)
     self->operate_on_class_ids = g_strdup("");
     self->class_filter = g_array_new(FALSE, TRUE, sizeof(gboolean));
     self->max_targets = 256;
+    self->batches = new std::vector<SubBatch>();
+    self->default_sources = new std::vector<guint>(32, G_MAXUINT);
+    self->stream_ids = new std::map<guint, NvMOTStreamId>();
 }
 
 gboolean gst_nvtracker_register(GstPlugin *plugin)
