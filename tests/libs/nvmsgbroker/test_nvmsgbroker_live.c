@@ -21,8 +21,10 @@
  * MQTT (#200): start user-space mosquitto on 127.0.0.1/ephemeral when the
  * binary is found; else use 1883 if up; else SKIP. Must PASS when started.
  *
- * Azure: SKIP unless azure-iot-sdk-c is already on the box (never download,
- * never fake success).
+ * Azure (#375): a real IoT hub is only used when MAINSTREAM_AZURE_CONN_STR holds a
+ * device connection string (optional MAINSTREAM_AZURE_CFG = cfg_azure.txt path):
+ * connect, sync send, async send completed through do_work, disconnect must PASS.
+ * Otherwise SKIP (the fake-hub contract lives in test_nvmsgbroker_azure).
  *
  * CTest SKIP_REGULAR_EXPRESSION is ^SKIP; print SKIP ... and exit 0.
  */
@@ -700,17 +702,58 @@ static int run_mqtt(void)
 #endif
 }
 
+#ifdef MAINSTREAM_HAVE_AZURE
+static void azure_sent(void *user, NvDsMsgApiErrorType st)
+{
+    *(int *)user = st == NVDS_MSGAPI_OK ? 1 : -1;
+}
+#endif
+
 static int run_azure(void)
 {
 #ifndef MAINSTREAM_HAVE_AZURE
-    printf("SKIP azure (azure-iot-sdk-c / iothub_client not in this build; not downloading; "
-           "no IoT hub)\n");
+    printf("SKIP azure (Azure transport not in this build: gio-2.0 not found)\n");
     flush_looked();
     return 0;
 #else
-    printf("SKIP azure (OSS SDK linked but no IoT hub / connection string; not faking success)\n");
-    flush_looked();
-    return 0;
+    const char *conn = getenv("MAINSTREAM_AZURE_CONN_STR");
+    const char *cfg = getenv("MAINSTREAM_AZURE_CFG");
+    if (!conn || !conn[0]) {
+        printf("SKIP azure (no IoT hub: set MAINSTREAM_AZURE_CONN_STR to a device connection "
+               "string; not faking success)\n");
+        flush_looked();
+        return 0;
+    }
+    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)conn, NULL, (char *)cfg);
+    if (!h) {
+        fprintf(stderr, "FAIL azure: connect to IoT hub refused or unreachable\n");
+        return 1;
+    }
+    int rc = 0;
+    static const char msg[] = "{\"mainstream\":\"azure-live\"}";
+    if (nvds_msgapi_send(h, (char *)"events", (const uint8_t *)msg, sizeof msg - 1) !=
+        NVDS_MSGAPI_OK) {
+        fprintf(stderr, "FAIL azure: sync send not confirmed\n");
+        rc = 1;
+    }
+    int done = 0;
+    if (nvds_msgapi_send_async(h, (char *)"events", (const uint8_t *)msg, sizeof msg - 1,
+                               azure_sent, &done) != NVDS_MSGAPI_OK) {
+        fprintf(stderr, "FAIL azure: send_async refused\n");
+        rc = 1;
+    }
+    for (int i = 0; i < 1000 && !done; i++) {
+        nvds_msgapi_do_work(h);
+        usleep(10000);
+    }
+    if (done != 1) {
+        fprintf(stderr, "FAIL azure: async send not confirmed (%d)\n", done);
+        rc = 1;
+    }
+    nvds_msgapi_disconnect(h);
+    if (!rc)
+        printf("azure live: connect + sync/async D2C confirmed by IoT hub\n");
+    return rc;
 #endif
 }
 

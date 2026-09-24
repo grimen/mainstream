@@ -8,6 +8,7 @@
 #define MSGAPI_KIND_REDIS 3
 #define MSGAPI_KIND_AMQP 4
 #define MSGAPI_KIND_MQTT 5
+#define MSGAPI_KIND_AZURE 6
 
 #ifdef MAINSTREAM_HAVE_RDKAFKA
 NvDsMsgApiHandle msgapi_kafka_connect(char *connection_str, nvds_msgapi_connect_cb_t connect_cb,

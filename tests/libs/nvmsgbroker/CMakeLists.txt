@@ -59,3 +59,17 @@ if(RABBITMQ_FOUND)
     target_compile_definitions(test_nvmsgbroker_amqp PRIVATE MAINSTREAM_HAVE_RABBITMQ=1)
 endif()
 add_test(NAME nvmsgbroker_amqp COMMAND test_nvmsgbroker_amqp)
+
+# Azure IoT Hub adapter contract (#375): config, connection string, properties, signature,
+# SAS token; transport against an in-process fake IoT Hub MQTT endpoint. No hub needed.
+pkg_check_modules(GIO QUIET gio-2.0)
+add_executable(test_nvmsgbroker_azure test_nvmsgbroker_azure.c)
+target_include_directories(test_nvmsgbroker_azure PRIVATE ${CMAKE_SOURCE_DIR}/libs/nvmsgbroker)
+target_link_libraries(test_nvmsgbroker_azure PRIVATE nvds_msgbroker)
+target_compile_options(test_nvmsgbroker_azure PRIVATE -Wall -Wextra -Werror)
+if(GIO_FOUND)
+    target_compile_definitions(test_nvmsgbroker_azure PRIVATE MAINSTREAM_HAVE_GIO=1)
+    target_compile_definitions(test_nvmsgbroker_live PRIVATE MAINSTREAM_HAVE_AZURE=1)
+endif()
+add_test(NAME nvmsgbroker_azure COMMAND test_nvmsgbroker_azure)
+set_tests_properties(nvmsgbroker_azure PROPERTIES TIMEOUT 120)

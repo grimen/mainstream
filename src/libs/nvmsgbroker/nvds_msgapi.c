@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "msgapi_azure.h"
 #include "msgapi_internal.h"
 #include "nvds_msgapi.h"
 
@@ -51,15 +52,6 @@ static int has_scheme(const char *s, const char *name)
     return g_str_has_prefix(s, name) && s[n] == ':';
 }
 
-static int is_azure_conn(const char *s)
-{
-    if (!s)
-        return 0;
-    if (has_scheme(s, "azure"))
-        return 1;
-    return strstr(s, "HostName=") && strstr(s, "azure-devices.net");
-}
-
 static NvDsMsgApiHandle down(nvds_msgapi_connect_cb_t connect_cb)
 {
     if (connect_cb)
@@ -99,9 +91,12 @@ NvDsMsgApiHandle nvds_msgapi_connect(char *connection_str, nvds_msgapi_connect_c
         return down(connect_cb);
 #endif
     }
-    if (is_azure_conn(connection_str)) {
-        /* Azure: compile only if iothub_client is already on the box; never fake success. */
-        return down(connect_cb);
+    if (msgapi_azure_claims(connection_str, config_path)) {
+#ifdef MAINSTREAM_HAVE_GIO
+        return msgapi_azure_connect(connection_str, connect_cb, config_path);
+#else
+        return down(connect_cb); /* no transport in this build; never fake success */
+#endif
     }
     Conn *c = g_new0(Conn, 1);
     c->kind = MSGAPI_KIND_MEM;
@@ -169,6 +164,10 @@ NvDsMsgApiErrorType nvds_msgapi_send(NvDsMsgApiHandle h_ptr, char *topic, const 
     if (kind == MSGAPI_KIND_MQTT)
         return msgapi_mqtt_send(h_ptr, topic, payload, nbuf);
 #endif
+#ifdef MAINSTREAM_HAVE_GIO
+    if (kind == MSGAPI_KIND_AZURE)
+        return msgapi_azure_send(h_ptr, topic, payload, nbuf);
+#endif
     (void)kind;
     return enqueue((Conn *)h_ptr, topic, payload, nbuf);
 }
@@ -177,6 +176,10 @@ NvDsMsgApiErrorType nvds_msgapi_send_async(NvDsMsgApiHandle h_ptr, char *topic,
                                            const uint8_t *payload, size_t nbuf,
                                            nvds_msgapi_send_cb_t send_callback, void *user_ptr)
 {
+#ifdef MAINSTREAM_HAVE_GIO
+    if (handle_kind(h_ptr) == MSGAPI_KIND_AZURE)
+        return msgapi_azure_send_async(h_ptr, topic, payload, nbuf, send_callback, user_ptr);
+#endif
     NvDsMsgApiErrorType e = nvds_msgapi_send(h_ptr, topic, payload, nbuf);
     if (send_callback)
         send_callback(user_ptr, e);
@@ -201,6 +204,10 @@ NvDsMsgApiErrorType nvds_msgapi_subscribe(NvDsMsgApiHandle h_ptr, char **topics,
 #ifdef MAINSTREAM_HAVE_MOSQUITTO
     if (handle_kind(h_ptr) == MSGAPI_KIND_MQTT)
         return msgapi_mqtt_subscribe(h_ptr, topics, num_topics, cb, user_ctx);
+#endif
+#ifdef MAINSTREAM_HAVE_GIO
+    if (handle_kind(h_ptr) == MSGAPI_KIND_AZURE)
+        return msgapi_azure_subscribe(h_ptr, topics, num_topics, cb, user_ctx);
 #endif
     Conn *c = (Conn *)h_ptr;
     if (!c || !cb)
@@ -243,6 +250,12 @@ void nvds_msgapi_do_work(NvDsMsgApiHandle h_ptr)
         return;
     }
 #endif
+#ifdef MAINSTREAM_HAVE_GIO
+    if (handle_kind(h_ptr) == MSGAPI_KIND_AZURE) {
+        msgapi_azure_do_work(h_ptr);
+        return;
+    }
+#endif
     Conn *c = (Conn *)h_ptr;
     if (!c)
         return;
@@ -274,6 +287,10 @@ NvDsMsgApiErrorType nvds_msgapi_disconnect(NvDsMsgApiHandle h_ptr)
     if (handle_kind(h_ptr) == MSGAPI_KIND_MQTT)
         return msgapi_mqtt_disconnect(h_ptr);
 #endif
+#ifdef MAINSTREAM_HAVE_GIO
+    if (handle_kind(h_ptr) == MSGAPI_KIND_AZURE)
+        return msgapi_azure_disconnect(h_ptr);
+#endif
     Conn *c = (Conn *)h_ptr;
     if (!c)
         return NVDS_MSGAPI_ERR;
@@ -301,8 +318,8 @@ char *nvds_msgapi_get_protocol_name(void)
 NvDsMsgApiErrorType nvds_msgapi_connection_signature(char *broker_str, char *cfg, char *output_str,
                                                      int max_len)
 {
-    (void)broker_str;
-    (void)cfg;
+    if (msgapi_azure_claims(broker_str, cfg))
+        return msgapi_azure_connection_signature(broker_str, cfg, output_str, max_len);
     if (!output_str || max_len <= 0)
         return NVDS_MSGAPI_ERR;
     output_str[0] = '\0';
