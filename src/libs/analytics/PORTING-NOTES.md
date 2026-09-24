@@ -12,8 +12,19 @@ Additions (mainstream, #352):
   `extended` to 1, and a repeated label replaces the earlier one.
   Differences from that parser: a wrong number of values and
   `config-width/height <= 0` are errors (upstream reads past a short list or
-  divides by zero). `[roi-filtering-stream-N]` / `[overcrowding-stream-N]` are
-  not parsed yet (#351).
+  divides by zero).
+
+Additions (mainstream, #351):
+
+- `[roi-filtering-stream-N]` and `[overcrowding-stream-N]` now parse named
+  polygons, enable/class filters, inverse ROI, and the OC object/time thresholds.
+  Multiple named polygons in one group are retained. Invalid polygons (fewer
+  than three points, odd coordinates, or negative coordinates) fail parsing.
+- The existing CPU `NvDsAnalyticCtx` consumes these stream settings and fills
+  ROI counts and overcrowding status; the shipped sample config is exercised
+  by the parser and runtime contract test. The upstream CPU analytics core
+  currently leaves `time-threshold` as a FIXME, so it is parsed and retained
+  but does not delay overcrowding status.
 - `nvds_analytics_meta_fill.{h,cpp}`: `NvDsAnalyticCtx` results into the
   public `NvDsAnalyticsObjInfo` / `NvDsAnalyticsFrameMeta`, filled the way the
   DS element fills them. Every enabled line appears in `objLCCurrCnt` /
