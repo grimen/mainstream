@@ -1,0 +1,24 @@
+diff --git a/src/apps/sample_apps/deepstream-appsrc-test/deepstream_appsrc_test_app.c b/src/apps/sample_apps/deepstream-appsrc-test/deepstream_appsrc_test_app.c
+index beafd52..f2c4695 100644
+--- a/src/apps/sample_apps/deepstream-appsrc-test/deepstream_appsrc_test_app.c
++++ b/src/apps/sample_apps/deepstream-appsrc-test/deepstream_appsrc_test_app.c
+@@ -17,0 +18,3 @@
++/* mainstream patch #432: observe appsink's EOS signal separately from samples.
++ * Rebase record: patches/0002-appsrc-appsink-eos.patch. */
++
+@@ -74,4 +76,0 @@ new_sample (GstElement * sink, gpointer * data)
+-  if (gst_app_sink_is_eos (GST_APP_SINK (sink))) {
+-    g_print ("EOS received in Appsink********\n");
+-  }
+-
+@@ -111,0 +111,8 @@ new_sample (GstElement * sink, gpointer * data)
++static void
++appsink_eos (GstElement * sink, gpointer data)
++{
++  (void) data;
++  if (gst_app_sink_is_eos (GST_APP_SINK (sink)))
++    g_print ("EOS received in Appsink********\n");
++}
++
+@@ -515,0 +523 @@ main (int argc, char *argv[])
++  g_signal_connect (appsink, "eos", G_CALLBACK (appsink_eos), NULL);

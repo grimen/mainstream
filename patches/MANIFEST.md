@@ -1,0 +1,8 @@
+# Mainstream upstream patch inventory
+
+| Entry | Owner | Reason |
+| --- | --- | --- |
+| `0001-agent-guidance.md` | A8 | Replace upstream agent guidance with the mainstream workflow; the original is preserved as `AGENTS.nvidia.md`. |
+| `0002-appsrc-appsink-eos.patch` | #432 | The upstream app checked appsink EOS only during `new-sample`, so it never reported EOS. Subscribe to the `eos` signal while keeping the sample path unchanged. |
+
+The appsrc patch is a zero-context diff to keep the patch inventory whitespace-clean. Replay it with `git apply --unidiff-zero patches/0002-appsrc-appsink-eos.patch` after refreshing the upstream source tree.

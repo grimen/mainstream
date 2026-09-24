@@ -72,6 +72,9 @@ static GstStaticPadTemplate sink_tmpl = GST_STATIC_PAD_TEMPLATE(
     GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
                     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
                     "framerate=(fraction)[ 0/1, MAX ]; "
+                    "video/x-raw(memory:NVMM), format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]; "
                     "video/x-raw(memory:DMABuf), format=(string){ " FORMATS " }, "
                     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
                     "framerate=(fraction)[ 0/1, MAX ]"));
@@ -79,6 +82,9 @@ static GstStaticPadTemplate sink_tmpl = GST_STATIC_PAD_TEMPLATE(
 static GstStaticPadTemplate src_tmpl = GST_STATIC_PAD_TEMPLATE(
     "src", GST_PAD_SRC, GST_PAD_ALWAYS,
     GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]; "
+                    "video/x-raw(memory:NVMM), format=(string){ " FORMATS " }, "
                     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
                     "framerate=(fraction)[ 0/1, MAX ]; "
                     "video/x-raw(memory:DMABuf), format=(string){ " FORMATS " }, "
@@ -268,10 +274,18 @@ static GstCaps *gst_nvvideoconvert_transform_caps(GstBaseTransform *base, GstPad
                     gst_structure_set(s, "width", G_TYPE_INT, h, "height", G_TYPE_INT, w, NULL);
                 }
             }
-            GstCaps *one = gst_caps_new_full(s, NULL);
-            GstCaps *inter = gst_caps_intersect(one, ret);
-            gst_caps_unref(one);
-            gst_caps_append(out, inter);
+            /* Conversion may cross raw/DMABuf/NVMM caps.  Keeping only the
+             * input feature here made the upstream appsrc sample's explicit
+             * NVMM capsfilter impossible to link to this element. */
+            for (guint j = 0; j < gst_caps_get_size(ret); j++) {
+                GstCaps *one = gst_caps_new_full(gst_structure_copy(s), NULL);
+                gst_caps_set_features(one, 0,
+                    gst_caps_features_copy(gst_caps_get_features(ret, j)));
+                GstCaps *inter = gst_caps_intersect(one, ret);
+                gst_caps_unref(one);
+                gst_caps_append(out, inter);
+            }
+            gst_structure_free(s);
         }
         gst_caps_unref(ret);
         ret = out;
