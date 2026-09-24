@@ -11,5 +11,5 @@ static gboolean plugin_init(GstPlugin *plugin)
 #define PACKAGE "mainstream"
 #endif
 GST_PLUGIN_DEFINE(GST_VERSION_MAJOR, GST_VERSION_MINOR, nvreplay,
-                  "DeepStream-compatible nvreplay (file URI loop)", plugin_init, "0.1", "BSD",
-                  "mainstream", "https://github.com/grimen/mainstream")
+                  "DeepStream-compatible nvreplay (MOT label replay) + nvreplaysrc (file URI loop)",
+                  plugin_init, "0.1", "BSD", "mainstream", "https://github.com/grimen/mainstream")

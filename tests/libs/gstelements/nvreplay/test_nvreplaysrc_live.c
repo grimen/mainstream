@@ -1,17 +1,18 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Live file:// loop for nvreplay (issue #260), written from the packet
+ * Live file:// loop for nvreplaysrc (issue #260; the #260 loop source was
+ * renamed from nvreplay in #342), written from the packet
  * contract BEFORE implementation:
  *
- *   SKIP without nvreplay, without a decoder, or without a generated clip.
- *   Else: nvreplay uri=file://... file-loop=true ! fakesink PLAYING until
+ *   SKIP without nvreplaysrc, without a decoder, or without a generated clip.
+ *   Else: nvreplaysrc uri=file://... file-loop=true ! fakesink PLAYING until
  *   ≥2 loops (buffer count ≥ 2× one-shot) or seek-on-EOS (seek / extra
  *   SEGMENT after the one-shot length), without crash.
  *   file-loop=false must EOS after one playthrough.
  *
  * CPU CI has no VA / no media file — this binary must SKIP (^SKIP), not FAIL.
- * Property/caps tests stay in test_nvreplay.c.
+ * Property/caps tests stay in test_nvreplaysrc.c.
  */
 #include <stdio.h>
 #include <string.h>
@@ -214,7 +215,7 @@ static gboolean run_nvreplay(const char *uri, gboolean file_loop, guint want, Ru
     guint timeout_id;
 
     memset(out, 0, sizeof(*out));
-    desc = g_strdup_printf("nvreplay name=src uri=%s file-loop=%s ! "
+    desc = g_strdup_printf("nvreplaysrc name=src uri=%s file-loop=%s ! "
                            "fakesink name=sink sync=false",
                            uri, file_loop ? "true" : "false");
     pipe = gst_parse_launch(desc, &err);
@@ -244,7 +245,7 @@ static gboolean run_nvreplay(const char *uri, gboolean file_loop, guint want, Ru
     timeout_id = g_timeout_add(20 * 1000, on_timeout, out->loop);
 
     if (gst_element_set_state(pipe, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
-        fprintf(stderr, "nvreplay PLAYING failed (file-loop=%d)\n", file_loop);
+        fprintf(stderr, "nvreplaysrc PLAYING failed (file-loop=%d)\n", file_loop);
         g_source_remove(timeout_id);
         gst_bus_remove_watch(bus);
         gst_object_unref(bus);
@@ -311,8 +312,8 @@ int main(int argc, char **argv)
 
     gst_init(&argc, &argv);
 
-    if (!have_factory("nvreplay")) {
-        printf("SKIP nvreplay factory missing (GST_PLUGIN_PATH?)\n");
+    if (!have_factory("nvreplaysrc")) {
+        printf("SKIP nvreplaysrc factory missing (GST_PLUGIN_PATH?)\n");
         return 0;
     }
     if (!have_decoder()) {
@@ -320,7 +321,7 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    tmpdir = g_dir_make_tmp("nvreplayXXXXXX", &err);
+    tmpdir = g_dir_make_tmp("nvreplaysrcXXXXXX", &err);
     if (!tmpdir) {
         printf("SKIP cannot create temp dir: %s\n", err ? err->message : "?");
         g_clear_error(&err);
