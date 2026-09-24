@@ -1,0 +1,12 @@
+# algorithm-type 2: lower priority value is batched first (source-config-2).
+property:
+  batch-size: 2
+  adaptive-batching: 0
+  algorithm-type: 2
+  max-same-source-frames: 1
+source-config-0:
+  priority: 1
+source-config-1:
+  priority: 1
+source-config-2:
+  priority: 0

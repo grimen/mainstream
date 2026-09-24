@@ -1,0 +1,6 @@
+# batch-size 4, at most 2 frames of any one source per batch.
+property:
+  batch-size: 4
+  adaptive-batching: 0
+  algorithm-type: 1
+  max-same-source-frames: 2

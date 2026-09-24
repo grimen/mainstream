@@ -1,0 +1,4 @@
+# No [property] group: common keys must take MuxConfigParser.h defaults.
+[source-config-0]
+priority=2
+max-num-frames-per-batch=1

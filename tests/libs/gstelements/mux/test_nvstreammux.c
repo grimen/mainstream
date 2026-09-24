@@ -491,7 +491,8 @@ static void test_config_file_ini_sets_batch_size(void)
 }
 
 /* Default batch-size is 0 (no batches). File batch-size=2 must form a 2-frame
- * batch without a GObject batch-size set. */
+ * batch without a GObject batch-size set. The fixture also sets
+ * max-same-source-frames=1, so the two frames come from two sources. */
 static void test_config_file_forms_batch(void)
 {
     GstElement *mux = make_mux();
@@ -503,21 +504,25 @@ static void test_config_file_forms_batch(void)
                  2000000, NULL);
     g_free(path);
     GstPad *sink = gst_element_request_pad_simple(mux, "sink_0");
+    GstPad *sink1 = gst_element_request_pad_simple(mux, "sink_1");
     GstPad *msrc = gst_element_get_static_pad(mux, "src");
     RecvCtx ctx = {.q = g_async_queue_new()};
     GstPad *push = make_push_pad();
+    GstPad *push1 = make_push_pad();
     GstPad *recv = make_recv_pad(&ctx);
     CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link sink_0");
+    CHECK(gst_pad_link(push1, sink1) == GST_PAD_LINK_OK, "link sink_1");
     CHECK(gst_pad_link(msrc, recv) == GST_PAD_LINK_OK, "link src");
     CHECK(gst_element_set_state(mux, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
     GstCaps *caps = nv12_caps(16, 16);
     CHECK(push_preamble(push, caps), "preamble");
+    CHECK(push_preamble(push1, caps), "preamble sink_1");
     CHECK(gst_pad_push(push, make_nv12_buffer(16, 16, 16)) == GST_FLOW_OK, "push 0");
     GstBuffer *partial = wait_buf(ctx.q, 50);
     CHECK(partial == NULL, "batch-size=2 does not emit after one frame");
     if (partial)
         gst_buffer_unref(partial);
-    CHECK(gst_pad_push(push, make_nv12_buffer(16, 16, 32)) == GST_FLOW_OK, "push 1");
+    CHECK(gst_pad_push(push1, make_nv12_buffer(16, 16, 32)) == GST_FLOW_OK, "push 1");
     GstBuffer *out = wait_buf(ctx.q, 2000);
     CHECK(out != NULL, "config batch-size=2 emitted a batch");
     if (out) {
@@ -531,8 +536,12 @@ static void test_config_file_forms_batch(void)
     g_async_queue_unref(ctx.q);
     if (sink)
         gst_object_unref(sink);
+    if (sink1)
+        gst_object_unref(sink1);
     if (msrc)
         gst_object_unref(msrc);
+    gst_pad_set_active(push1, FALSE);
+    gst_object_unref(push1);
     teardown_pads(push, recv, mux);
 }
 

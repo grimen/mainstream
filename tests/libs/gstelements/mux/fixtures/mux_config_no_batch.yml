@@ -1,0 +1,4 @@
+# [property] without batch-size: the plugin batch-size property must win.
+property:
+  adaptive-batching: 0
+  max-same-source-frames: 1

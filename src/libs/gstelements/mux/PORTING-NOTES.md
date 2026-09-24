@@ -44,14 +44,28 @@ CUDA line-by-line port.
 ## Config file
 
 - `config-file-path` is parsed via the forked `MuxConfigParser` (YAML `.yml`/
-  `.yaml` or INI) behind `mux_config.cpp`. Applied keys: `batch-size` (fills
-  or overrides the GObject), plus stored `max-same-source-frames`,
-  `adaptive-batching`, `algorithm-type`, per-source `source-config-*`.
+  `.yaml` or INI) behind `mux_config.cpp`. The wrapper exposes every key
+  (`[property]` incl. `max-fps-control`, any `[source-config-N]`); common keys
+  missing from the file carry the `MuxConfigParser.h` defaults (#334).
+- `batch-size` in the file overrides the property regardless of set order: the
+  file is re-applied at READY→PAUSED like `configure_module`. Without the key
+  the property wins.
+- With a config file, each video batch is selected like
+  `BatchPolicy::form_batch`: at most `min(max-same-source-frames,
+  max(batch-size, max-num-frames-per-batch))` frames per source (Apache code;
+  the public docs say `min(max-same-source-frames, max-num-frames-per-batch)`);
+  sources in ascending `priority` value, round-robin within a priority for
+  `algorithm-type=1`. Partial batches still flush on `batched-push-timeout`.
+- Without a config file, v1 FIFO batching is unchanged.
 
 ## Deferred
 
-- Round-robin scheduling using `max-same-source-frames` / `adaptive-batching`
-  / `algorithm-type` (values are parsed; FIFO batching is still v1).
+- `adaptive-batching` (batch = sources × surfaces; parsed, not applied — #281).
+- `overall-min-fps` / `overall-max-fps` / `max-fps-control` pacing and
+  `enable-source-rate-control` + per-source `max-fps`/`min-fps` (parsed, not
+  applied; partial-batch deadline is still `batched-push-timeout`).
+- DS applies parser defaults (`max-same-source-frames=1`) even without a config
+  file; here file-less batching stays FIFO.
 - Audio demux (`nvstreamdemux` audio/x-raw split) and `NvDsAudioFrameMeta`
   (`nvds_create_audio_batch_meta` lives in nvds_meta, not this packet).
 - `sync-inputs` NTP / peer-latency pacing (`gstnvtimesynch`, `gstnvstreammux_ntp`).

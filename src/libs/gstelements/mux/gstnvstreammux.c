@@ -5,7 +5,11 @@
  * gst-nvmultistream2/gstnvstreammux.cpp g_param_spec_* installs. Batching:
  * emit when batch-size buffers have arrived OR batched-push-timeout µs after
  * the first buffer of a batch. HIP compose into CUDA_DEVICE; host blit fallback.
- * config-file-path is parsed (MuxConfigParser) and applies at least batch-size.
+ * config-file-path is parsed (MuxConfigParser). The file's batch-size wins over
+ * the property (re-applied at READY->PAUSED, as configure_module does), and
+ * its batching keys select each video batch: max-same-source-frames /
+ * max-num-frames-per-batch cap frames per source, algorithm-type + priority
+ * order the sources (BatchPolicy::form_batch). No file: v1 FIFO batching.
  * Audio: request sink_audio_%u (audio/x-raw S16LE/F32LE interleaved) batches
  * independently onto always-pad src_audio as NvBufAudio (fork
  * gstnvstreammux_audio.cpp). Video sink_%u/src is unchanged.
@@ -119,28 +123,157 @@ struct _GstNvStreamMux {
     gboolean no_pipeline_eos;
     guint width;
     guint height;
-    guint max_same_source_frames;
-    gboolean adaptive_batching;
-    guint algorithm_type;
+    guint prop_batch_size;
+    gboolean config_pending;
+    gboolean policy_active;
+    GstNvMuxParsedConfig cfg;
+    guint rr_last_source;
+    gboolean rr_have_last;
     GstVideoInfo out_info;
     gint64 first_us;
     gint64 first_audio_us;
     GstFlowReturn last_flow;
 };
 
+/* gstnvstreammux.cpp configure_module: parse with the plugin batch-size as
+ * preset (file batch-size wins, else the property). A missing or unparsable
+ * file drops back to v1 FIFO batching. */
 static gboolean apply_config_file(GstNvStreamMux *mux)
 {
     GstNvMuxParsedConfig p;
-    if (!mux->config_file_path || !mux->config_file_path[0])
-        return FALSE;
+    gboolean ok = FALSE;
     memset(&p, 0, sizeof(p));
-    if (!gst_nv_mux_config_parse(mux->config_file_path, mux->batch_size, &p))
-        return FALSE;
-    mux->batch_size = p.batch_size;
-    mux->max_same_source_frames = p.max_same_source_frames;
-    mux->adaptive_batching = p.adaptive_batching;
-    mux->algorithm_type = p.algorithm_type;
-    return TRUE;
+    if (mux->config_file_path && mux->config_file_path[0])
+        ok = gst_nv_mux_config_parse(mux->config_file_path, mux->prop_batch_size, &p);
+    if (!ok && mux->config_file_path && mux->config_file_path[0])
+        GST_WARNING_OBJECT(mux, "cannot parse config-file-path %s", mux->config_file_path);
+    g_mutex_lock(&mux->lock);
+    gst_nv_mux_config_clear(&mux->cfg);
+    mux->policy_active = ok;
+    mux->rr_have_last = FALSE;
+    if (ok) {
+        mux->cfg = p;
+        mux->batch_size = p.batch_size;
+    }
+    else {
+        mux->batch_size = mux->prop_batch_size;
+    }
+    g_cond_broadcast(&mux->cond);
+    g_mutex_unlock(&mux->lock);
+    return ok;
+}
+
+/* nvstreammux_batch.cpp update_with_source: allowed repeats of a source are
+ * min(max-same-source-frames, max(batch size, max-num-frames-per-batch)),
+ * the per-source key defaulting to 1 (MuxConfigParser.h). The public docs
+ * describe min(max-same-source-frames, max-num-frames-per-batch); the Apache
+ * code is followed. 0 is raised to 1 so a source cannot stall the mux. */
+static guint policy_source_cap(GstNvStreamMux *mux, guint source_id)
+{
+    const GstNvMuxSourceConfig *s = gst_nv_mux_config_get_source(&mux->cfg, source_id);
+    guint per = s ? s->max_num_frames_per_batch : 1;
+    guint cap = MIN(mux->cfg.max_same_source_frames, MAX(mux->batch_size, per));
+    return cap ? cap : 1;
+}
+
+static guint policy_source_priority(GstNvStreamMux *mux, guint source_id)
+{
+    const GstNvMuxSourceConfig *s = gst_nv_mux_config_get_source(&mux->cfg, source_id);
+    return s ? s->priority : 0;
+}
+
+typedef struct {
+    guint id;
+    guint priority;
+    guint avail;
+    guint quota;
+} GstNvMuxPolicySource;
+
+static gint policy_source_cmp(gconstpointer a, gconstpointer b)
+{
+    const GstNvMuxPolicySource *x = a, *y = b;
+    if (x->priority != y->priority)
+        return x->priority < y->priority ? -1 : 1;
+    return x->id < y->id ? -1 : (x->id > y->id ? 1 : 0);
+}
+
+/* BatchPolicy::form_batch over the queued video frames: sources in ascending
+ * priority value (the higher-priority streams are batched first); within a
+ * priority, algorithm-type 1 (round-robin) starts after the last source that
+ * went into the previous batch, other types start at the lowest source id.
+ * Each source is visited once and adds up to its cap. Returns the number of
+ * frames the batch would hold; with take, removes them from the queue (in
+ * arrival order) and returns them in *out. Called with mux->lock held. */
+static guint policy_select(GstNvStreamMux *mux, gboolean take, GList **out)
+{
+    GArray *srcs = g_array_new(FALSE, TRUE, sizeof(GstNvMuxPolicySource));
+    guint remaining = mux->batch_size;
+    guint total = 0;
+    gboolean have_last = FALSE;
+    guint last = 0;
+    for (GList *l = mux->pending->head; l; l = l->next) {
+        GstNvMuxItem *it = l->data;
+        guint i;
+        for (i = 0; i < srcs->len; i++)
+            if (g_array_index(srcs, GstNvMuxPolicySource, i).id == it->mpad->index)
+                break;
+        if (i == srcs->len) {
+            GstNvMuxPolicySource ns = {it->mpad->index, 0, 0, 0};
+            ns.priority = policy_source_priority(mux, ns.id);
+            g_array_append_val(srcs, ns);
+        }
+        g_array_index(srcs, GstNvMuxPolicySource, i).avail++;
+    }
+    g_array_sort(srcs, policy_source_cmp);
+    for (guint g = 0; g < srcs->len && remaining > 0;) {
+        guint end = g, start = 0, n;
+        while (end < srcs->len && g_array_index(srcs, GstNvMuxPolicySource, end).priority ==
+                                      g_array_index(srcs, GstNvMuxPolicySource, g).priority)
+            end++;
+        n = end - g;
+        if (mux->cfg.algorithm_type == 1 && mux->rr_have_last) {
+            for (start = 0; start < n; start++)
+                if (g_array_index(srcs, GstNvMuxPolicySource, g + start).id > mux->rr_last_source)
+                    break;
+            if (start == n)
+                start = 0;
+        }
+        for (guint k = 0; k < n && remaining > 0; k++) {
+            GstNvMuxPolicySource *ps =
+                &g_array_index(srcs, GstNvMuxPolicySource, g + (start + k) % n);
+            ps->quota = MIN(MIN(ps->avail, policy_source_cap(mux, ps->id)), remaining);
+            if (ps->quota) {
+                remaining -= ps->quota;
+                total += ps->quota;
+                last = ps->id;
+                have_last = TRUE;
+            }
+        }
+        g = end;
+    }
+    if (take && total) {
+        GList *l = mux->pending->head;
+        while (l) {
+            GList *next = l->next;
+            GstNvMuxItem *it = l->data;
+            for (guint i = 0; i < srcs->len; i++) {
+                GstNvMuxPolicySource *ps = &g_array_index(srcs, GstNvMuxPolicySource, i);
+                if (ps->id == it->mpad->index) {
+                    if (ps->quota) {
+                        ps->quota--;
+                        g_queue_delete_link(mux->pending, l);
+                        *out = g_list_append(*out, it);
+                    }
+                    break;
+                }
+            }
+            l = next;
+        }
+        mux->rr_last_source = last;
+        mux->rr_have_last = have_last;
+    }
+    g_array_free(srcs, TRUE);
+    return total;
 }
 
 G_DEFINE_TYPE(GstNvStreamMux, gst_nvstreammux, GST_TYPE_ELEMENT);
@@ -505,6 +638,28 @@ static GList *queue_take(GQueue *q, guint batch_size, gint64 *first_us)
     return batch;
 }
 
+static gboolean video_ready(GstNvStreamMux *mux, gint64 now)
+{
+    if (!mux->policy_active)
+        return queue_ready(mux->pending, mux->first_us, mux->batch_size, mux->timeout_usec, now);
+    if (g_queue_is_empty(mux->pending) || mux->batch_size == 0)
+        return FALSE;
+    if (policy_select(mux, FALSE, NULL) >= mux->batch_size)
+        return TRUE;
+    return now >= mux->first_us + (gint64)mux->timeout_usec;
+}
+
+static GList *video_take(GstNvStreamMux *mux)
+{
+    GList *batch = NULL;
+    if (!mux->policy_active)
+        return queue_take(mux->pending, mux->batch_size, &mux->first_us);
+    (void)policy_select(mux, TRUE, &batch);
+    if (!g_queue_is_empty(mux->pending))
+        mux->first_us = g_get_monotonic_time();
+    return batch;
+}
+
 static gpointer mux_loop(gpointer data)
 {
     GstNvStreamMux *mux = data;
@@ -526,8 +681,7 @@ static gpointer mux_loop(gpointer data)
         }
         {
             gint64 now = g_get_monotonic_time();
-            gboolean v_ready =
-                queue_ready(mux->pending, mux->first_us, mux->batch_size, mux->timeout_usec, now);
+            gboolean v_ready = video_ready(mux, now);
             gboolean a_ready = queue_ready(mux->pending_audio, mux->first_audio_us, mux->batch_size,
                                            mux->timeout_usec, now);
             if (!v_ready && !a_ready) {
@@ -554,8 +708,8 @@ static gpointer mux_loop(gpointer data)
             GstFlowReturn vflow = GST_FLOW_OK;
             GstFlowReturn aflow = GST_FLOW_OK;
             gboolean had_video = FALSE;
-            if (queue_ready(mux->pending, mux->first_us, mux->batch_size, mux->timeout_usec, now)) {
-                vbatch = queue_take(mux->pending, mux->batch_size, &mux->first_us);
+            if (video_ready(mux, now)) {
+                vbatch = video_take(mux);
                 had_video = TRUE;
             }
             if (queue_ready(mux->pending_audio, mux->first_audio_us, mux->batch_size,
@@ -804,7 +958,12 @@ static GstStateChangeReturn gst_nvstreammux_change_state(GstElement *element, Gs
     GstNvStreamMux *mux = GST_NVSTREAMMUX(element);
     GstStateChangeReturn ret;
     if (trans == GST_STATE_CHANGE_READY_TO_PAUSED) {
+        if (mux->config_pending) {
+            (void)apply_config_file(mux);
+            mux->config_pending = FALSE;
+        }
         g_mutex_lock(&mux->lock);
+        mux->rr_have_last = FALSE;
         mux->stop = FALSE;
         mux->flushing = FALSE;
         mux->all_eos_sent = FALSE;
@@ -844,7 +1003,11 @@ static void gst_nvstreammux_set_property(GObject *obj, guint prop_id, const GVal
     GstNvStreamMux *mux = GST_NVSTREAMMUX(obj);
     switch (prop_id) {
         case PROP_BATCH_SIZE:
-            mux->batch_size = g_value_get_uint(value);
+            g_mutex_lock(&mux->lock);
+            mux->prop_batch_size = g_value_get_uint(value);
+            mux->batch_size = mux->prop_batch_size;
+            g_cond_broadcast(&mux->cond);
+            g_mutex_unlock(&mux->lock);
             break;
         case PROP_BATCHED_PUSH_TIMEOUT:
             mux->timeout_usec = g_value_get_int(value);
@@ -856,6 +1019,9 @@ static void gst_nvstreammux_set_property(GObject *obj, guint prop_id, const GVal
             g_free(mux->config_file_path);
             mux->config_file_path = g_value_dup_string(value);
             (void)apply_config_file(mux);
+            /* configure_module runs again before the first batch, so a
+             * batch-size property set after this does not beat the file. */
+            mux->config_pending = TRUE;
             break;
         case PROP_ATTACH_SYS_TIME_STAMP:
             mux->attach_sys_ts = g_value_get_boolean(value);
@@ -964,6 +1130,7 @@ static void gst_nvstreammux_finalize(GObject *obj)
         g_free(l->data);
     g_list_free(mux->sinks);
     g_free(mux->config_file_path);
+    gst_nv_mux_config_clear(&mux->cfg);
     g_mutex_clear(&mux->lock);
     g_cond_clear(&mux->cond);
     G_OBJECT_CLASS(gst_nvstreammux_parent_class)->finalize(obj);
@@ -1081,6 +1248,7 @@ static void gst_nvstreammux_init(GstNvStreamMux *mux)
     mux->pending = g_queue_new();
     mux->pending_audio = g_queue_new();
     mux->batch_size = DEFAULT_BATCH_SIZE;
+    mux->prop_batch_size = DEFAULT_BATCH_SIZE;
     mux->timeout_usec = DEFAULT_BATCHED_PUSH_TIMEOUT;
     mux->num_surfaces_per_frame = DEFAULT_NUM_SURFACES;
     mux->attach_sys_ts = DEFAULT_ATTACH_SYS_TIME_STAMP;

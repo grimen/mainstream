@@ -37,3 +37,21 @@ if(TARGET gstelements_mux_hip)
                           test_nvstreammux_audio_live PROPERTIES LINKER_LANGUAGE CXX
                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()
+
+# #334: config-file-path wrapper (every MuxConfigParser key) + batching keys applied.
+add_executable(test_nvstreammux_config test_nvstreammux_config.c)
+target_link_libraries(test_nvstreammux_config PRIVATE gstelements_mux)
+target_compile_options(test_nvstreammux_config PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvstreammux_config PRIVATE
+                           "MUX_TEST_FIXTURE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+set_target_properties(test_nvstreammux_config PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME nvstreammux_config COMMAND test_nvstreammux_config)
+
+add_executable(test_nvstreammux_batching test_nvstreammux_batching.c)
+target_link_libraries(test_nvstreammux_batching PRIVATE gstelements_mux)
+target_compile_options(test_nvstreammux_batching PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvstreammux_batching PRIVATE
+                           "MUX_TEST_FIXTURE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+set_target_properties(test_nvstreammux_batching PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME nvstreammux_batching COMMAND test_nvstreammux_batching)
+set_tests_properties(nvstreammux_batching PROPERTIES TIMEOUT 60)
