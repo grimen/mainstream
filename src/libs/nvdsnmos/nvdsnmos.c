@@ -2,12 +2,28 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * Self-contained NvDsNmos (frozen includes/nvdsnmos.h). Sony nmos-cpp is not
- * packagable without sudo, so this is POSIX HTTP/1.1 + IS-04 Node API v1.3.
- * No mDNS / registry discovery (SKIP without a registry). No ST 2110 NIC.
+ * packagable without sudo, so this is POSIX HTTP/1.1 serving, on one port:
+ *
+ *   - AMWA IS-04 v1.3 Node API: self, devices, sources, flows, senders,
+ *     receivers (flow/source attributes derived from the SDP fmtp/rtpmap,
+ *     node clock from 'ts-refclk').
+ *   - AMWA IS-05 v1.1 Connection API: /single and /bulk, constraints, staged,
+ *     active, transportfile, transporttype; immediate and scheduled
+ *     activations call rtp_connection_activated with the SDP rewritten to the
+ *     activated transport parameters (media format untouched).
+ *
+ * Not implemented (no configuration surface in the frozen header / needs a
+ * multicast network): IS-04 Registration API client, DNS-SD discovery and
+ * advertisement, IS-09 System API, deprecated IS-04 receiver /target.
+ *
+ * Callbacks run without the internal lock held (they may call back into this
+ * library) and, for Connection API requests, on the server thread; a callback
+ * must not destroy the server that issued it.
  */
 #include "nvdsnmos.h"
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -32,11 +48,17 @@
 #define NMOS_MAX_HOSTS 8
 #define NMOS_MAX_FUNCS 8
 #define NMOS_MAX_LOGCATS 8
-#define NMOS_HTTP_BUFSZ 8192
-#define NMOS_JSON_BUFSZ 65536
+#define NMOS_MAX_LEGS 2
+#define NMOS_SDP_SZ 4096
+#define NMOS_REQ_HDR_MAX 16384
+#define NMOS_REQ_BODY_MAX (256 * 1024)
+#define NMOS_JSON_BUFSZ (128 * 1024)
 #define NMOS_DEFAULT_PORT 3212
+#define NMOS_DEFAULT_RTP_PORT 5004
+#define NMOS_POLL_MS 200
 
 enum { RES_SENDER = 1, RES_RECEIVER = 2 };
+enum { ACT_NONE = 0, ACT_IMMEDIATE, ACT_ABSOLUTE, ACT_RELATIVE };
 
 struct Buf {
     char *p;
@@ -45,17 +67,46 @@ struct Buf {
     int overflow;
 };
 
+/* One IS-05 RTP leg. Strings: "" is JSON null, "auto" is auto; ports: -1 is auto. */
+struct NmosLeg {
+    char source_ip[64];
+    char dest_ip[64];  /* sender destination_ip / receiver multicast_ip */
+    char iface_ip[64]; /* receiver interface_ip */
+    int source_port;
+    int dest_port;
+    int rtp_enabled;
+};
+
+/* An IS-05 /staged or /active endpoint. */
+struct NmosConn {
+    char peer_id[40]; /* sender: receiver_id, receiver: sender_id; "" is null */
+    int master_enable;
+    int mode;
+    char requested_time[32];
+    char activation_time[32];
+    struct NmosLeg legs[NMOS_MAX_LEGS];
+    int has_tf;
+    char tf_data[NMOS_SDP_SZ];
+};
+
 struct NmosResource {
     int used;
+    int kind;
     int is_video;
-    int active;
     char uuid[40];
     char nvds_id[80];
     char source_uuid[40];
     char flow_uuid[40];
     char group_hint[128];
-    char sdp[4096];
+    char sdp[NMOS_SDP_SZ];
     char version[48];
+    int num_legs;
+    char leg_iface[NMOS_MAX_LEGS][64]; /* what "auto" interface resolves to */
+    char leg_dest[NMOS_MAX_LEGS][64];  /* what sender "auto" destination resolves to */
+    struct NmosConn staged;
+    struct NmosConn active;
+    int sched_pending;
+    struct timespec sched_at;
 };
 
 struct NmosImpl {
@@ -90,6 +141,8 @@ struct NmosImpl {
     struct NmosResource receivers[NMOS_MAX_RECEIVERS];
 };
 
+/* ------------------------------------------------------------ utilities --- */
+
 static void copy_str(char *dst, size_t n, const char *src)
 {
     size_t len;
@@ -101,6 +154,16 @@ static void copy_str(char *dst, size_t n, const char *src)
         return;
     }
     len = strlen(src);
+    if (len >= n)
+        len = n - 1;
+    memmove(dst, src, len);
+    dst[len] = 0;
+}
+
+static void copy_n(char *dst, size_t n, const char *src, size_t len)
+{
+    if (n == 0)
+        return;
     if (len >= n)
         len = n - 1;
     memcpy(dst, src, len);
@@ -144,6 +207,30 @@ static void uuid_name(char out[40], const char *seed, const char *kind, const ch
     uuid_fmt(out, h, 5);
 }
 
+/* ^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ */
+static int is_uuid(const char *s)
+{
+    static const char *pat = "xxxxxxxx-xxxx-Vxxx-Yxxx-xxxxxxxxxxxx";
+    size_t i;
+
+    if (!s || strlen(s) != 36)
+        return 0;
+    for (i = 0; i < 36; i++) {
+        char c = s[i];
+        if (pat[i] == '-') {
+            if (c != '-')
+                return 0;
+        }
+        else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            return 0;
+        else if (pat[i] == 'V' && !(c >= '1' && c <= '5'))
+            return 0;
+        else if (pat[i] == 'Y' && !strchr("89ab", c))
+            return 0;
+    }
+    return 1;
+}
+
 static void random_seed(char *out, size_t n)
 {
     unsigned char b[16];
@@ -169,58 +256,58 @@ static void random_seed(char *out, size_t n)
         snprintf(out + i * 2, 3, "%02x", b[i]);
 }
 
+/* NMOS timestamps are TAI "<seconds>:<nanoseconds>". */
+static void tai_now(struct timespec *ts)
+{
+#ifdef CLOCK_TAI
+    if (clock_gettime(CLOCK_TAI, ts) == 0)
+        return;
+#endif
+    clock_gettime(CLOCK_REALTIME, ts);
+}
+
+static void tai_fmt(char *out, size_t n, const struct timespec *ts)
+{
+    snprintf(out, n, "%lld:%ld", (long long)ts->tv_sec, (long)ts->tv_nsec);
+}
+
+static int tai_parse(const char *s, struct timespec *ts)
+{
+    long long sec = 0, nsec = 0;
+    int digits = 0;
+
+    if (!s || !isdigit((unsigned char)*s))
+        return 0;
+    for (; isdigit((unsigned char)*s); s++) {
+        if (sec > 1000000000000LL)
+            return 0;
+        sec = sec * 10 + (*s - '0');
+    }
+    if (*s++ != ':' || !isdigit((unsigned char)*s))
+        return 0;
+    for (; isdigit((unsigned char)*s); s++, digits++) {
+        if (digits >= 9)
+            return 0;
+        nsec = nsec * 10 + (*s - '0');
+    }
+    if (*s)
+        return 0;
+    ts->tv_sec = (time_t)sec;
+    ts->tv_nsec = (long)nsec;
+    return 1;
+}
+
+static int ts_before(const struct timespec *a, const struct timespec *b)
+{
+    return a->tv_sec < b->tv_sec || (a->tv_sec == b->tv_sec && a->tv_nsec < b->tv_nsec);
+}
+
 static void nmos_version_now(char *out, size_t n)
 {
     struct timespec ts;
 
-    clock_gettime(CLOCK_REALTIME, &ts);
-    snprintf(out, n, "%ld:%ld", (long)ts.tv_sec, (long)ts.tv_nsec);
-}
-
-static int sdp_get(const char *sdp, const char *key, char *out, size_t n)
-{
-    char prefix[96];
-    const char *p;
-    size_t i, plen;
-
-    if (!sdp || !key || !out || n == 0)
-        return 0;
-    snprintf(prefix, sizeof prefix, "a=%s:", key);
-    plen = strlen(prefix);
-    p = sdp;
-    while (p && *p) {
-        if (strncmp(p, prefix, plen) == 0) {
-            p += plen;
-            i = 0;
-            while (*p && *p != '\r' && *p != '\n' && i + 1 < n)
-                out[i++] = *p++;
-            out[i] = 0;
-            return 1;
-        }
-        p = strchr(p, '\n');
-        if (p)
-            p++;
-    }
-    out[0] = 0;
-    return 0;
-}
-
-static int sdp_media_is(const char *sdp, const char *media)
-{
-    const char *p = sdp;
-    size_t n;
-
-    if (!sdp || !media)
-        return 0;
-    n = strlen(media);
-    while (p && *p) {
-        if (p[0] == 'm' && p[1] == '=' && strncmp(p + 2, media, n) == 0)
-            return 1;
-        p = strchr(p, '\n');
-        if (p)
-            p++;
-    }
-    return 0;
+    tai_now(&ts);
+    tai_fmt(out, n, &ts);
 }
 
 static in_addr_t parse_ip(const char *ip, int *ok)
@@ -238,6 +325,31 @@ static in_addr_t parse_ip(const char *ip, int *ok)
     return htonl(INADDR_LOOPBACK);
 }
 
+static int is_ip(const char *s)
+{
+    unsigned char tmp[16];
+
+    return s && (inet_pton(AF_INET, s, tmp) == 1 || inet_pton(AF_INET6, s, tmp) == 1);
+}
+
+static int is_multicast(const char *s)
+{
+    struct in_addr a4;
+
+    if (!s || !s[0])
+        return 0;
+    if (inet_pton(AF_INET, s, &a4) == 1)
+        return (ntohl(a4.s_addr) >> 28) == 0xe;
+    return strncasecmp(s, "ff", 2) == 0 && strchr(s, ':') != NULL;
+}
+
+static const char *ip_type(const char *addr)
+{
+    return strchr(addr, ':') ? "IP6" : "IP4";
+}
+
+/* ---------------------------------------------------------------- output --- */
+
 static void bputc(struct Buf *b, char c)
 {
     if (b->i + 1 < b->n) {
@@ -254,6 +366,12 @@ static void bputs(struct Buf *b, const char *s)
     if (!s)
         return;
     while (*s)
+        bputc(b, *s++);
+}
+
+static void bputn(struct Buf *b, const char *s, size_t n)
+{
+    while (n--)
         bputc(b, *s++);
 }
 
@@ -308,6 +426,321 @@ static void bjson_str(struct Buf *b, const char *s)
     bputc(b, '"');
 }
 
+static void bjson_str_or_null(struct Buf *b, const char *s)
+{
+    if (!s || !s[0])
+        bputs(b, "null");
+    else
+        bjson_str(b, s);
+}
+
+/* ------------------------------------------------------------------ SDP --- */
+
+static size_t line_len(const char *p)
+{
+    size_t n = 0;
+
+    while (p[n] && p[n] != '\r' && p[n] != '\n')
+        n++;
+    return n;
+}
+
+static const char *line_next(const char *p)
+{
+    const char *e = strchr(p, '\n');
+    return e ? e + 1 : NULL;
+}
+
+static int starts(const char *s, size_t len, const char *pfx)
+{
+    size_t n = strlen(pfx);
+    return len >= n && strncmp(s, pfx, n) == 0;
+}
+
+static int sdp_get(const char *sdp, const char *key, char *out, size_t n)
+{
+    char prefix[96];
+    const char *p;
+    size_t plen, len;
+
+    if (!sdp || !key || !out || n == 0)
+        return 0;
+    snprintf(prefix, sizeof prefix, "a=%s:", key);
+    plen = strlen(prefix);
+    for (p = sdp; p && *p; p = line_next(p)) {
+        len = line_len(p);
+        if (starts(p, len, prefix)) {
+            copy_n(out, n, p + plen, len - plen);
+            return 1;
+        }
+    }
+    out[0] = 0;
+    return 0;
+}
+
+static int sdp_media_is(const char *sdp, const char *media)
+{
+    const char *p;
+    size_t n;
+
+    if (!sdp || !media)
+        return 0;
+    n = strlen(media);
+    for (p = sdp; p && *p; p = line_next(p)) {
+        if (p[0] == 'm' && p[1] == '=' && strncmp(p + 2, media, n) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* The idx-th whitespace-separated token of line[0..len). */
+static int token(const char *line, size_t len, int idx, char *out, size_t n)
+{
+    size_t i = 0, s;
+    int t = 0;
+
+    while (i < len) {
+        while (i < len && (line[i] == ' ' || line[i] == '\t'))
+            i++;
+        if (i >= len)
+            break;
+        s = i;
+        while (i < len && line[i] != ' ' && line[i] != '\t')
+            i++;
+        if (t++ == idx) {
+            copy_n(out, n, line + s, i - s);
+            return 1;
+        }
+    }
+    if (n)
+        out[0] = 0;
+    return 0;
+}
+
+/* Transport description of one m= section. */
+struct SdpLeg {
+    int port;
+    int has_c;
+    int inactive;
+    int src_port;
+    char addr[64];
+    char sf_src[64];
+    char iface[64];
+};
+
+static void c_addr(const char *line, size_t len, char *out, size_t n)
+{
+    char *slash;
+
+    token(line + 2, len - 2, 2, out, n); /* c=IN IP4 <addr>[/ttl] */
+    slash = strchr(out, '/');
+    if (slash)
+        *slash = 0;
+}
+
+static int sdp_parse_legs(const char *sdp, struct SdpLeg legs[NMOS_MAX_LEGS])
+{
+    char sess_addr[64] = "", sess_iface[64] = "", tok[64];
+    const char *p;
+    int mi = -1, count = 0;
+
+    memset(legs, 0, sizeof(struct SdpLeg) * NMOS_MAX_LEGS);
+    for (p = sdp; p && *p; p = line_next(p)) {
+        size_t len = line_len(p);
+        struct SdpLeg *L = (mi >= 0 && mi < NMOS_MAX_LEGS) ? &legs[mi] : NULL;
+
+        if (starts(p, len, "m=")) {
+            mi++;
+            if (mi < NMOS_MAX_LEGS) {
+                L = &legs[mi];
+                count = mi + 1;
+                token(p + 2, len - 2, 1, tok, sizeof tok);
+                L->port = atoi(tok);
+                L->src_port = -1;
+                copy_str(L->addr, sizeof L->addr, sess_addr);
+                copy_str(L->iface, sizeof L->iface, sess_iface);
+            }
+        }
+        else if (starts(p, len, "c=")) {
+            if (mi < 0)
+                c_addr(p, len, sess_addr, sizeof sess_addr);
+            else if (L) {
+                c_addr(p, len, L->addr, sizeof L->addr);
+                L->has_c = 1;
+            }
+        }
+        else if (starts(p, len, "a=x-nvds-iface-ip:")) {
+            if (mi < 0)
+                copy_n(sess_iface, sizeof sess_iface, p + 18, len - 18);
+            else if (L)
+                copy_n(L->iface, sizeof L->iface, p + 18, len - 18);
+        }
+        else if (L && starts(p, len, "a=x-nvds-src-port:")) {
+            copy_n(tok, sizeof tok, p + 18, len - 18);
+            L->src_port = atoi(tok);
+        }
+        else if (L && starts(p, len, "a=source-filter:")) {
+            /* a=source-filter: incl IN IP4 <dest> <src> (RFC 4570) */
+            token(p + 16, len - 16, 0, tok, sizeof tok);
+            if (strcmp(tok, "incl") == 0)
+                token(p + 16, len - 16, 4, L->sf_src, sizeof L->sf_src);
+        }
+        else if (L && len == 10 && strncmp(p, "a=inactive", 10) == 0)
+            L->inactive = 1;
+    }
+    return count;
+}
+
+/* Media information of the first m= section (ST 2110-20 / -30 fmtp, rtpmap). */
+struct MediaInfo {
+    int width, height, depth;
+    long rate_num, rate_den;
+    int interlace, segmented;
+    char sampling[32];
+    char colorimetry[32];
+    char tcs[32];
+    char encoding[16];
+    long clock;
+    int channels;
+};
+
+static void fmtp_param(struct MediaInfo *mi, const char *kv, size_t len)
+{
+    char key[32], val[48];
+    const char *eq;
+
+    while (len && (*kv == ' ' || *kv == '\t')) {
+        kv++;
+        len--;
+    }
+    while (len && (kv[len - 1] == ' ' || kv[len - 1] == '\t'))
+        len--;
+    if (!len)
+        return;
+    eq = memchr(kv, '=', len);
+    if (!eq) {
+        copy_n(key, sizeof key, kv, len);
+        if (strcmp(key, "interlace") == 0)
+            mi->interlace = 1;
+        else if (strcmp(key, "segmented") == 0)
+            mi->segmented = 1;
+        return;
+    }
+    copy_n(key, sizeof key, kv, (size_t)(eq - kv));
+    copy_n(val, sizeof val, eq + 1, len - (size_t)(eq - kv) - 1);
+    if (strcmp(key, "width") == 0)
+        mi->width = atoi(val);
+    else if (strcmp(key, "height") == 0)
+        mi->height = atoi(val);
+    else if (strcmp(key, "depth") == 0)
+        mi->depth = atoi(val);
+    else if (strcmp(key, "sampling") == 0)
+        copy_str(mi->sampling, sizeof mi->sampling, val);
+    else if (strcmp(key, "colorimetry") == 0)
+        copy_str(mi->colorimetry, sizeof mi->colorimetry, val);
+    else if (strcmp(key, "TCS") == 0)
+        copy_str(mi->tcs, sizeof mi->tcs, val);
+    else if (strcmp(key, "exactframerate") == 0) {
+        char *slash = strchr(val, '/');
+        mi->rate_num = atol(val);
+        mi->rate_den = slash ? atol(slash + 1) : 1;
+        if (mi->rate_den <= 0)
+            mi->rate_den = 1;
+    }
+}
+
+static void sdp_media_info(const char *sdp, struct MediaInfo *mi)
+{
+    const char *p;
+    int media = 0;
+
+    memset(mi, 0, sizeof *mi);
+    for (p = sdp; p && *p; p = line_next(p)) {
+        size_t len = line_len(p);
+
+        if (starts(p, len, "m=")) {
+            if (media++)
+                break;
+        }
+        else if (media && starts(p, len, "a=rtpmap:") && !mi->encoding[0]) {
+            /* a=rtpmap:<pt> <encoding>/<clock>[/<channels>] */
+            char enc[64], *s1, *s2;
+            token(p + 9, len - 9, 1, enc, sizeof enc);
+            s1 = strchr(enc, '/');
+            if (s1) {
+                *s1++ = 0;
+                mi->clock = atol(s1);
+                s2 = strchr(s1, '/');
+                mi->channels = s2 ? atoi(s2 + 1) : 1;
+            }
+            copy_str(mi->encoding, sizeof mi->encoding, enc);
+        }
+        else if (media && starts(p, len, "a=fmtp:")) {
+            const char *q = memchr(p, ' ', len);
+            size_t rest;
+            if (!q)
+                continue;
+            q++;
+            rest = len - (size_t)(q - p);
+            while (rest) {
+                const char *semi = memchr(q, ';', rest);
+                size_t seg = semi ? (size_t)(semi - q) : rest;
+                fmtp_param(mi, q, seg);
+                if (!semi)
+                    break;
+                rest -= seg + 1;
+                q = semi + 1;
+            }
+        }
+    }
+    /* Where the fmtp is silent, the ST 2110-20 defaults of the sample configs. */
+    if (mi->width <= 0)
+        mi->width = 1920;
+    if (mi->height <= 0)
+        mi->height = 1080;
+    if (mi->depth <= 0)
+        mi->depth = 10;
+    if (!mi->sampling[0])
+        copy_str(mi->sampling, sizeof mi->sampling, "YCbCr-4:2:2");
+    if (!mi->colorimetry[0])
+        copy_str(mi->colorimetry, sizeof mi->colorimetry, "BT709");
+    if (!(mi->encoding[0] == 'L' && isdigit((unsigned char)mi->encoding[1])))
+        copy_str(mi->encoding, sizeof mi->encoding, "L24");
+    if (mi->clock <= 0)
+        mi->clock = 48000;
+    if (mi->channels <= 0)
+        mi->channels = 1;
+}
+
+/* gmid of 'a=ts-refclk:ptp=IEEE1588-2008:<gmid>[:<domain>]', lower-cased. */
+static int sdp_ptp_gmid(const char *sdp, char gmid[24])
+{
+    static const char pfx[] = "a=ts-refclk:ptp=IEEE1588-2008:";
+    const char *p;
+    int i;
+
+    for (p = sdp; p && *p; p = line_next(p)) {
+        size_t len = line_len(p);
+        const char *g = p + sizeof pfx - 1;
+
+        if (!starts(p, len, pfx) || len < sizeof pfx - 1 + 23)
+            continue;
+        for (i = 0; i < 23; i++) {
+            char c = (char)tolower((unsigned char)g[i]);
+            if (i % 3 == 2 ? c != '-' : !isxdigit((unsigned char)c))
+                break;
+            gmid[i] = c;
+        }
+        if (i == 23 && (len == sizeof pfx - 1 + 23 || g[23] == ':')) {
+            gmid[23] = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------ JSON output --- */
+
 static void json_asset_tags(struct Buf *b, const struct NmosImpl *im, const char *group_hint)
 {
     unsigned i;
@@ -343,14 +776,38 @@ static const char *fmt_urn(const struct NmosResource *r)
     return r->is_video ? "urn:x-nmos:format:video" : "urn:x-nmos:format:audio";
 }
 
-static const char *media_type(const struct NmosResource *r)
+static void media_type(const struct NmosResource *r, char *out, size_t n)
 {
-    return r->is_video ? "video/raw" : "audio/L24";
+    struct MediaInfo mi;
+
+    if (r->is_video) {
+        copy_str(out, n, "video/raw");
+        return;
+    }
+    sdp_media_info(r->sdp, &mi);
+    snprintf(out, n, "audio/%s", mi.encoding);
 }
 
 static const char *primary_host(const struct NmosImpl *im)
 {
     return im->num_host_addrs ? im->host_addrs[0] : "127.0.0.1";
+}
+
+static void json_clocks(struct Buf *b, const struct NmosImpl *im)
+{
+    char gmid[24];
+    int i;
+
+    for (i = 0; i < NMOS_MAX_SENDERS; i++) {
+        if (im->senders[i].used && sdp_ptp_gmid(im->senders[i].sdp, gmid)) {
+            bputs(b, "\"clocks\":[{\"name\":\"clk0\",\"ref_type\":\"ptp\",\"traceable\":false,"
+                     "\"version\":\"IEEE1588-2008\",\"gmid\":");
+            bjson_str(b, gmid);
+            bputs(b, ",\"locked\":true}]");
+            return;
+        }
+    }
+    bputs(b, "\"clocks\":[{\"name\":\"clk0\",\"ref_type\":\"internal\"}]");
 }
 
 static void json_self(struct Buf *b, const struct NmosImpl *im)
@@ -373,32 +830,26 @@ static void json_self(struct Buf *b, const struct NmosImpl *im)
     bputs(b, ",\"hostname\":");
     bjson_str(b, im->host_name);
     bputs(b, ",\"caps\":{},\"api\":{\"versions\":[\"v1.3\"],\"endpoints\":[");
-    if (im->num_host_addrs == 0) {
-        bputs(b, "{\"host\":\"127.0.0.1\",\"port\":");
-        bprintf(b, "%u,\"protocol\":\"http\"}", im->port);
-    }
-    else {
-        for (i = 0; i < im->num_host_addrs; i++) {
-            if (i)
-                bputc(b, ',');
-            bputs(b, "{\"host\":");
-            bjson_str(b, im->host_addrs[i]);
-            bprintf(b, ",\"port\":%u,\"protocol\":\"http\"}", im->port);
-        }
+    for (i = 0; i < im->num_host_addrs; i++) {
+        if (i)
+            bputc(b, ',');
+        bputs(b, "{\"host\":");
+        bjson_str(b, im->host_addrs[i]);
+        bprintf(b, ",\"port\":%u,\"protocol\":\"http\"}", im->port);
     }
     bputs(b, "]},\"services\":[{\"href\":\"http://");
     bputs(b, primary_host(im));
     bprintf(b, ":%u/x-nmos/connection/v1.1/\",", im->port);
     bputs(b, "\"type\":\"urn:x-nmos:service:connection/v1.1\"}],");
-    bputs(b, "\"clocks\":[{\"name\":\"clk0\",\"ref_type\":\"internal\"}],");
-    bputs(b, "\"interfaces\":[{\"name\":");
+    json_clocks(b, im);
+    bputs(b, ",\"interfaces\":[{\"name\":");
     bjson_str(b, im->iface_name);
     bputs(b, ",\"chassis_id\":null,\"port_id\":");
     bjson_str(b, im->port_id);
     bputs(b, "}]}");
 }
 
-static void json_uuids(struct Buf *b, const struct NmosResource *arr, int maxn)
+static void json_uuids(struct Buf *b, const struct NmosResource *arr, int maxn, int slash)
 {
     int i, first = 1;
 
@@ -409,7 +860,7 @@ static void json_uuids(struct Buf *b, const struct NmosResource *arr, int maxn)
         if (!first)
             bputc(b, ',');
         first = 0;
-        bjson_str(b, arr[i].uuid);
+        bprintf(b, "\"%s%s\"", arr[i].uuid, slash ? "/" : "");
     }
     bputc(b, ']');
 }
@@ -429,19 +880,20 @@ static void json_device(struct Buf *b, const struct NmosImpl *im)
     bputs(b, ",\"type\":\"urn:x-nmos:device:generic\",\"node_id\":");
     bjson_str(b, im->node_id);
     bputs(b, ",\"senders\":");
-    json_uuids(b, im->senders, NMOS_MAX_SENDERS);
+    json_uuids(b, im->senders, NMOS_MAX_SENDERS, 0);
     bputs(b, ",\"receivers\":");
-    json_uuids(b, im->receivers, NMOS_MAX_RECEIVERS);
+    json_uuids(b, im->receivers, NMOS_MAX_RECEIVERS, 0);
     bputs(b, ",\"controls\":[{\"href\":\"http://");
     bputs(b, primary_host(im));
     bprintf(b, ":%u/x-nmos/connection/v1.1/\",", im->port);
     bputs(b, "\"type\":\"urn:x-nmos:control:sr-ctrl/v1.1\"}]}");
 }
 
-static void json_sender(struct Buf *b, const struct NmosImpl *im, const struct NmosResource *r)
+static void json_resource_core(struct Buf *b, const struct NmosImpl *im,
+                               const struct NmosResource *r, const char *id)
 {
     bputs(b, "{\"id\":");
-    bjson_str(b, r->uuid);
+    bjson_str(b, id);
     bputs(b, ",\"version\":");
     bjson_str(b, r->version[0] ? r->version : im->version);
     bputs(b, ",\"label\":");
@@ -450,6 +902,11 @@ static void json_sender(struct Buf *b, const struct NmosImpl *im, const struct N
     bjson_str(b, r->nvds_id);
     bputc(b, ',');
     json_asset_tags(b, im, r->group_hint);
+}
+
+static void json_sender(struct Buf *b, const struct NmosImpl *im, const struct NmosResource *r)
+{
+    json_resource_core(b, im, r, r->uuid);
     bputs(b, ",\"caps\":{},\"flow_id\":");
     bjson_str(b, r->flow_uuid);
     bputs(b, ",\"transport\":\"urn:x-nmos:transport:rtp\",\"device_id\":");
@@ -460,67 +917,100 @@ static void json_sender(struct Buf *b, const struct NmosImpl *im, const struct N
     bputs(b, r->uuid);
     bputs(b, "/transportfile\",\"interface_bindings\":[");
     bjson_str(b, im->iface_name);
-    bputs(b, "],\"subscription\":{\"receiver_id\":null,\"active\":");
-    bputs(b, r->active ? "true" : "false");
+    bputs(b, "],\"subscription\":{\"receiver_id\":");
+    bjson_str_or_null(b, r->active.peer_id);
+    bputs(b, ",\"active\":");
+    bputs(b, r->active.master_enable ? "true" : "false");
     bputs(b, "}}");
 }
 
 static void json_receiver(struct Buf *b, const struct NmosImpl *im, const struct NmosResource *r)
 {
-    bputs(b, "{\"id\":");
-    bjson_str(b, r->uuid);
-    bputs(b, ",\"version\":");
-    bjson_str(b, r->version[0] ? r->version : im->version);
-    bputs(b, ",\"label\":");
-    bjson_str(b, r->nvds_id);
-    bputs(b, ",\"description\":");
-    bjson_str(b, r->nvds_id);
-    bputc(b, ',');
-    json_asset_tags(b, im, r->group_hint);
+    char mt[32];
+
+    media_type(r, mt, sizeof mt);
+    json_resource_core(b, im, r, r->uuid);
     bputs(b, ",\"device_id\":");
     bjson_str(b, im->device_id);
     bputs(b, ",\"transport\":\"urn:x-nmos:transport:rtp\",\"interface_bindings\":[");
     bjson_str(b, im->iface_name);
-    bputs(b, "],\"subscription\":{\"sender_id\":null,\"active\":");
-    bputs(b, r->active ? "true" : "false");
+    bputs(b, "],\"subscription\":{\"sender_id\":");
+    bjson_str_or_null(b, r->active.peer_id);
+    bputs(b, ",\"active\":");
+    bputs(b, r->active.master_enable ? "true" : "false");
     bputs(b, "},\"format\":");
     bjson_str(b, fmt_urn(r));
     bputs(b, ",\"caps\":{\"media_types\":[");
-    bjson_str(b, media_type(r));
+    bjson_str(b, mt);
     bputs(b, "]}}");
 }
 
 static void json_source(struct Buf *b, const struct NmosImpl *im, const struct NmosResource *r)
 {
-    bputs(b, "{\"id\":");
-    bjson_str(b, r->source_uuid);
-    bputs(b, ",\"version\":");
-    bjson_str(b, r->version[0] ? r->version : im->version);
-    bputs(b, ",\"label\":");
-    bjson_str(b, r->nvds_id);
-    bputs(b, ",\"description\":");
-    bjson_str(b, r->nvds_id);
-    bputc(b, ',');
-    json_asset_tags(b, im, r->group_hint);
+    struct MediaInfo mi;
+    int i;
+
+    json_resource_core(b, im, r, r->source_uuid);
     bputs(b, ",\"format\":");
     bjson_str(b, fmt_urn(r));
     bputs(b, ",\"caps\":{},\"parents\":[],\"device_id\":");
     bjson_str(b, im->device_id);
-    bputs(b, ",\"clock_name\":\"clk0\"}");
+    bputs(b, ",\"clock_name\":\"clk0\"");
+    if (!r->is_video) {
+        sdp_media_info(r->sdp, &mi);
+        bputs(b, ",\"channels\":[");
+        for (i = 0; i < mi.channels && i < 64; i++)
+            bprintf(b, "%s{\"label\":\"Channel %d\"}", i ? "," : "", i + 1);
+        bputc(b, ']');
+    }
+    bputc(b, '}');
+}
+
+/* IS-04 flow_video_raw components from the ST 2110-20 sampling. */
+static void json_components(struct Buf *b, const struct MediaInfo *mi)
+{
+    const char *names[3] = {"Y", "Cb", "Cr"};
+    int n = 3, cw = mi->width, ch = mi->height, i;
+    const char *s = mi->sampling;
+
+    if (strncmp(s, "CL", 2) == 0)
+        s += 2;
+    if (strncmp(s, "ICtCp", 5) == 0) {
+        names[0] = "I";
+        names[1] = "Ct";
+        names[2] = "Cp";
+    }
+    if (strcmp(s, "RGB") == 0) {
+        names[0] = "R";
+        names[1] = "G";
+        names[2] = "B";
+    }
+    else if (strcmp(s, "KEY") == 0) {
+        names[0] = "A";
+        n = 1;
+    }
+    else if (strstr(s, "4:2:2")) {
+        cw = mi->width / 2;
+    }
+    else if (strstr(s, "4:2:0")) {
+        cw = mi->width / 2;
+        ch = mi->height / 2;
+    }
+    bputs(b, "\"components\":[");
+    for (i = 0; i < n; i++)
+        bprintf(b, "%s{\"name\":\"%s\",\"width\":%d,\"height\":%d,\"bit_depth\":%d}", i ? "," : "",
+                names[i], i ? cw : mi->width, i ? ch : mi->height, mi->depth);
+    bputc(b, ']');
 }
 
 static void json_flow(struct Buf *b, const struct NmosImpl *im, const struct NmosResource *r)
 {
-    bputs(b, "{\"id\":");
-    bjson_str(b, r->flow_uuid);
-    bputs(b, ",\"version\":");
-    bjson_str(b, r->version[0] ? r->version : im->version);
-    bputs(b, ",\"label\":");
-    bjson_str(b, r->nvds_id);
-    bputs(b, ",\"description\":");
-    bjson_str(b, r->nvds_id);
-    bputc(b, ',');
-    json_asset_tags(b, im, r->group_hint);
+    struct MediaInfo mi;
+    char mt[32];
+
+    sdp_media_info(r->sdp, &mi);
+    media_type(r, mt, sizeof mt);
+    json_resource_core(b, im, r, r->flow_uuid);
     bputs(b, ",\"format\":");
     bjson_str(b, fmt_urn(r));
     bputs(b, ",\"parents\":[],\"source_id\":");
@@ -528,21 +1018,177 @@ static void json_flow(struct Buf *b, const struct NmosImpl *im, const struct Nmo
     bputs(b, ",\"device_id\":");
     bjson_str(b, im->device_id);
     bputs(b, ",\"media_type\":");
-    bjson_str(b, media_type(r));
+    bjson_str(b, mt);
+    if (r->is_video) {
+        if (mi.rate_num > 0)
+            bprintf(b, ",\"grain_rate\":{\"numerator\":%ld,\"denominator\":%ld}", mi.rate_num,
+                    mi.rate_den);
+        bprintf(b, ",\"frame_width\":%d,\"frame_height\":%d,\"interlace_mode\":\"%s\"", mi.width,
+                mi.height,
+                mi.segmented   ? "interlaced_psf"
+                : mi.interlace ? "interlaced_tff"
+                               : "progressive");
+        bputs(b, ",\"colorspace\":");
+        bjson_str(b, mi.colorimetry);
+        if (mi.tcs[0]) {
+            bputs(b, ",\"transfer_characteristic\":");
+            bjson_str(b, mi.tcs);
+        }
+        bputc(b, ',');
+        json_components(b, &mi);
+    }
+    else {
+        bprintf(b, ",\"sample_rate\":{\"numerator\":%ld,\"denominator\":1},\"bit_depth\":%d",
+                mi.clock, atoi(mi.encoding + 1));
+    }
     bputc(b, '}');
 }
 
-static struct NmosResource *slot_for(struct NmosResource *arr, int maxn, const char *nvds_id)
-{
-    int i, free_i = -1;
+/* IS-05 --------------------------------------------------------------------- */
 
-    for (i = 0; i < maxn; i++) {
-        if (arr[i].used && strcmp(arr[i].nvds_id, nvds_id) == 0)
-            return &arr[i];
-        if (!arr[i].used && free_i < 0)
-            free_i = i;
+static const char *mode_str(int mode)
+{
+    switch (mode) {
+        case ACT_IMMEDIATE:
+            return "activate_immediate";
+        case ACT_ABSOLUTE:
+            return "activate_scheduled_absolute";
+        case ACT_RELATIVE:
+            return "activate_scheduled_relative";
+        default:
+            return NULL;
     }
-    return free_i >= 0 ? &arr[free_i] : NULL;
+}
+
+static void json_port(struct Buf *b, int port)
+{
+    if (port < 0)
+        bputs(b, "\"auto\"");
+    else
+        bprintf(b, "%d", port);
+}
+
+static void json_leg(struct Buf *b, const struct NmosResource *r, const struct NmosLeg *L)
+{
+    if (r->kind == RES_SENDER) {
+        bputs(b, "{\"source_ip\":");
+        bjson_str(b, L->source_ip[0] ? L->source_ip : "auto");
+        bputs(b, ",\"destination_ip\":");
+        bjson_str(b, L->dest_ip[0] ? L->dest_ip : "auto");
+        bputs(b, ",\"source_port\":");
+        json_port(b, L->source_port);
+    }
+    else {
+        bputs(b, "{\"source_ip\":");
+        bjson_str_or_null(b, L->source_ip);
+        bputs(b, ",\"multicast_ip\":");
+        bjson_str_or_null(b, L->dest_ip);
+        bputs(b, ",\"interface_ip\":");
+        bjson_str(b, L->iface_ip[0] ? L->iface_ip : "auto");
+    }
+    bputs(b, ",\"destination_port\":");
+    json_port(b, L->dest_port);
+    bputs(b, ",\"rtp_enabled\":");
+    bputs(b, L->rtp_enabled ? "true" : "false");
+    bputc(b, '}');
+}
+
+static void json_conn(struct Buf *b, const struct NmosResource *r, const struct NmosConn *c,
+                      int mode, const char *requested, const char *activated)
+{
+    int i;
+
+    bputs(b, r->kind == RES_SENDER ? "{\"receiver_id\":" : "{\"sender_id\":");
+    bjson_str_or_null(b, c->peer_id);
+    bputs(b, ",\"master_enable\":");
+    bputs(b, c->master_enable ? "true" : "false");
+    bputs(b, ",\"activation\":{\"mode\":");
+    bjson_str_or_null(b, mode_str(mode));
+    bputs(b, ",\"requested_time\":");
+    bjson_str_or_null(b, requested);
+    bputs(b, ",\"activation_time\":");
+    bjson_str_or_null(b, activated);
+    bputc(b, '}');
+    if (r->kind == RES_RECEIVER) {
+        bputs(b, ",\"transport_file\":{\"data\":");
+        bjson_str_or_null(b, c->has_tf ? c->tf_data : NULL);
+        bputs(b, ",\"type\":");
+        bjson_str_or_null(b, c->has_tf ? "application/sdp" : NULL);
+        bputc(b, '}');
+    }
+    bputs(b, ",\"transport_params\":[");
+    for (i = 0; i < r->num_legs; i++) {
+        if (i)
+            bputc(b, ',');
+        json_leg(b, r, &c->legs[i]);
+    }
+    bputs(b, "]}");
+}
+
+static void json_conn_plain(struct Buf *b, const struct NmosResource *r, const struct NmosConn *c)
+{
+    json_conn(b, r, c, c->mode, c->requested_time, c->activation_time);
+}
+
+/* Interface addresses usable by a leg: its x-nvds-iface-ip plus the host addresses. */
+static int iface_allowed(const struct NmosImpl *im, const struct NmosResource *r, int leg,
+                         const char *ip)
+{
+    unsigned i;
+
+    if (strcmp(ip, "auto") == 0 || strcmp(ip, r->leg_iface[leg]) == 0)
+        return 1;
+    for (i = 0; i < im->num_host_addrs; i++)
+        if (strcmp(ip, im->host_addrs[i]) == 0)
+            return 1;
+    return 0;
+}
+
+static void json_iface_enum(struct Buf *b, const struct NmosImpl *im, const struct NmosResource *r,
+                            int leg)
+{
+    unsigned i;
+
+    bputs(b, "{\"enum\":[");
+    bjson_str(b, r->leg_iface[leg]);
+    for (i = 0; i < im->num_host_addrs; i++) {
+        if (strcmp(im->host_addrs[i], r->leg_iface[leg]) == 0)
+            continue;
+        bputc(b, ',');
+        bjson_str(b, im->host_addrs[i]);
+    }
+    bputs(b, "]}");
+}
+
+static void json_constraints(struct Buf *b, const struct NmosImpl *im, const struct NmosResource *r)
+{
+    int i;
+
+    bputc(b, '[');
+    for (i = 0; i < r->num_legs; i++) {
+        if (i)
+            bputc(b, ',');
+        if (r->kind == RES_SENDER) {
+            bputs(b, "{\"source_ip\":");
+            json_iface_enum(b, im, r, i);
+            bputs(b, ",\"destination_ip\":{},\"source_port\":{},");
+        }
+        else {
+            bputs(b, "{\"source_ip\":{},\"multicast_ip\":{},\"interface_ip\":");
+            json_iface_enum(b, im, r, i);
+            bputc(b, ',');
+        }
+        bputs(b, "\"destination_port\":{},\"rtp_enabled\":{}}");
+    }
+    bputc(b, ']');
+}
+
+/* ------------------------------------------------------- IS-05 resources --- */
+
+static struct NmosResource *res_array(struct NmosImpl *im, int kind, int *maxn)
+{
+    *maxn = kind == RES_SENDER ? NMOS_MAX_SENDERS : NMOS_MAX_RECEIVERS;
+    return kind == RES_SENDER ? im->senders : im->receivers;
 }
 
 static struct NmosResource *find_res(struct NmosResource *arr, int maxn, const char *id)
@@ -558,53 +1204,728 @@ static struct NmosResource *find_res(struct NmosResource *arr, int maxn, const c
     return NULL;
 }
 
-static int add_resource(struct NmosImpl *im, int kind, const char *sdp)
+static struct NmosResource *find_uuid(struct NmosImpl *im, int kind, const char *uuid)
 {
-    char nvds_id[80];
-    struct NmosResource *arr = kind == RES_SENDER ? im->senders : im->receivers;
-    int maxn = kind == RES_SENDER ? NMOS_MAX_SENDERS : NMOS_MAX_RECEIVERS;
-    struct NmosResource *r;
+    int maxn, i;
+    struct NmosResource *arr = res_array(im, kind, &maxn);
 
-    if (!sdp_get(sdp, "x-nvds-id", nvds_id, sizeof nvds_id) || !nvds_id[0])
-        return 0;
-    r = slot_for(arr, maxn, nvds_id);
-    if (!r)
-        return 0;
-    if (!r->used) {
-        uuid_name(r->uuid, im->seed, kind == RES_SENDER ? "sender" : "receiver", nvds_id);
-        uuid_name(r->source_uuid, im->seed, "source", nvds_id);
-        uuid_name(r->flow_uuid, im->seed, "flow", nvds_id);
-        r->used = 1;
-        r->active = 0;
+    for (i = 0; i < maxn; i++)
+        if (arr[i].used && strcmp(arr[i].uuid, uuid) == 0)
+            return &arr[i];
+    return NULL;
+}
+
+/* Transport parameters described by a resource's own SDP. */
+static void legs_from_own_sdp(const struct NmosImpl *im, struct NmosResource *r, struct NmosConn *c)
+{
+    struct SdpLeg sl[NMOS_MAX_LEGS];
+    int n = sdp_parse_legs(r->sdp, sl), i;
+
+    if (n < 1) {
+        n = 1;
+        sl[0].src_port = -1;
     }
-    copy_str(r->nvds_id, sizeof r->nvds_id, nvds_id);
-    copy_str(r->sdp, sizeof r->sdp, sdp);
-    r->is_video = !sdp_media_is(sdp, "audio");
-    sdp_get(sdp, "x-nvds-group-hint", r->group_hint, sizeof r->group_hint);
-    nmos_version_now(r->version, sizeof r->version);
-    nmos_version_now(im->version, sizeof im->version);
-    return 1;
+    r->num_legs = n;
+    for (i = 0; i < n; i++) {
+        struct NmosLeg *L = &c->legs[i];
+        const char *iface = sl[i].iface[0] ? sl[i].iface : primary_host(im);
+
+        memset(L, 0, sizeof *L);
+        copy_str(r->leg_iface[i], sizeof r->leg_iface[i], iface);
+        copy_str(r->leg_dest[i], sizeof r->leg_dest[i], sl[i].addr);
+        L->rtp_enabled = !sl[i].inactive;
+        L->dest_port = sl[i].port > 0 ? sl[i].port : NMOS_DEFAULT_RTP_PORT;
+        if (r->kind == RES_SENDER) {
+            copy_str(L->source_ip, sizeof L->source_ip, iface);
+            copy_str(L->dest_ip, sizeof L->dest_ip, sl[i].addr[0] ? sl[i].addr : "auto");
+            L->source_port = sl[i].src_port >= 0 ? sl[i].src_port : L->dest_port;
+        }
+        else {
+            copy_str(L->source_ip, sizeof L->source_ip, sl[i].sf_src);
+            if (is_multicast(sl[i].addr))
+                copy_str(L->dest_ip, sizeof L->dest_ip, sl[i].addr);
+            copy_str(L->iface_ip, sizeof L->iface_ip, iface);
+        }
+    }
 }
 
-static int remove_resource(struct NmosImpl *im, int kind, const char *id)
+static void resolve_auto(const struct NmosResource *r, struct NmosConn *c)
 {
-    struct NmosResource *arr = kind == RES_SENDER ? im->senders : im->receivers;
-    int maxn = kind == RES_SENDER ? NMOS_MAX_SENDERS : NMOS_MAX_RECEIVERS;
-    struct NmosResource *r = find_res(arr, maxn, id);
+    int i;
 
-    if (!r)
+    for (i = 0; i < r->num_legs; i++) {
+        struct NmosLeg *L = &c->legs[i];
+        if (r->kind == RES_SENDER) {
+            if (strcmp(L->source_ip, "auto") == 0 || !L->source_ip[0])
+                copy_str(L->source_ip, sizeof L->source_ip, r->leg_iface[i]);
+            if ((strcmp(L->dest_ip, "auto") == 0 || !L->dest_ip[0]) && r->leg_dest[i][0])
+                copy_str(L->dest_ip, sizeof L->dest_ip, r->leg_dest[i]);
+            if (L->source_port < 0)
+                L->source_port = NMOS_DEFAULT_RTP_PORT;
+        }
+        else if (strcmp(L->iface_ip, "auto") == 0 || !L->iface_ip[0])
+            copy_str(L->iface_ip, sizeof L->iface_ip, r->leg_iface[i]);
+        if (L->dest_port < 0)
+            L->dest_port = NMOS_DEFAULT_RTP_PORT;
+    }
+}
+
+static const char *leg_conn_addr(const struct NmosResource *r, const struct NmosLeg *L)
+{
+    if (r->kind == RES_SENDER)
+        return L->dest_ip;
+    return L->dest_ip[0] ? L->dest_ip : L->iface_ip;
+}
+
+static int usable_addr(const char *a)
+{
+    return a[0] && strcmp(a, "auto") != 0;
+}
+
+static void sdp_finish_media(struct Buf *b, const struct NmosResource *r, const struct NmosLeg *L,
+                             int saw_iface, int saw_sf, int saw_srcport, const char *eol)
+{
+    if (!L)
+        return;
+    if (r->kind == RES_RECEIVER) {
+        if (!saw_iface && L->iface_ip[0])
+            bprintf(b, "a=x-nvds-iface-ip:%s%s", L->iface_ip, eol);
+        if (!saw_sf && L->source_ip[0] && L->dest_ip[0])
+            bprintf(b, "a=source-filter: incl IN %s %s %s%s", ip_type(L->dest_ip), L->dest_ip,
+                    L->source_ip, eol);
+    }
+    else if (!saw_srcport)
+        bprintf(b, "a=x-nvds-src-port:%d%s", L->source_port, eol);
+    if (!L->rtp_enabled)
+        bprintf(b, "a=inactive%s", eol);
+}
+
+/*
+ * The resource's SDP with the transport lines of each leg (m= port, c=,
+ * source-filter, x-nvds-iface-ip, x-nvds-src-port, inactive) set from c.
+ * Every other line, i.e. the media format, is kept verbatim.
+ */
+static int sdp_rewrite(const struct NmosResource *r, const struct NmosConn *c, char *out,
+                       size_t outn)
+{
+    struct SdpLeg sl[NMOS_MAX_LEGS];
+    struct Buf b = {out, outn, 0, 0};
+    const char *eol = strstr(r->sdp, "\r\n") ? "\r\n" : "\n";
+    const char *p;
+    const struct NmosLeg *L = NULL;
+    int mi = -1, saw_iface = 0, saw_sf = 0, saw_srcport = 0;
+    char suffix[16], tok[64];
+
+    out[0] = 0;
+    sdp_parse_legs(r->sdp, sl);
+    for (p = r->sdp; p && *p; p = line_next(p)) {
+        size_t len = line_len(p);
+        const char *addr;
+
+        if (!len)
+            continue;
+        if (starts(p, len, "m=")) {
+            sdp_finish_media(&b, r, L, saw_iface, saw_sf, saw_srcport, eol);
+            mi++;
+            saw_iface = saw_sf = saw_srcport = 0;
+            L = mi < r->num_legs ? &c->legs[mi] : NULL;
+            if (L) {
+                /* m=<media> <port>[/<n>] <proto> <fmt...> */
+                const char *sp1 = memchr(p, ' ', len);
+                const char *sp2 = sp1 ? memchr(sp1 + 1, ' ', len - (size_t)(sp1 + 1 - p)) : NULL;
+                const char *tail;
+                if (sp1 && sp2) {
+                    tail = memchr(sp1 + 1, '/', (size_t)(sp2 - sp1 - 1));
+                    if (!tail)
+                        tail = sp2;
+                    bputn(&b, p, (size_t)(sp1 + 1 - p));
+                    bprintf(&b, "%d", L->dest_port);
+                    bputn(&b, tail, len - (size_t)(tail - p));
+                    bputs(&b, eol);
+                    addr = leg_conn_addr(r, L);
+                    if (!sl[mi].has_c && usable_addr(addr))
+                        bprintf(&b, "c=IN %s %s%s", ip_type(addr), addr, eol);
+                    continue;
+                }
+            }
+        }
+        else if (L && starts(p, len, "c=")) {
+            const char *slash = memchr(p, '/', len);
+            addr = leg_conn_addr(r, L);
+            if (usable_addr(addr)) {
+                copy_n(suffix, sizeof suffix, slash ? slash : "",
+                       slash ? len - (size_t)(slash - p) : 0);
+                bprintf(&b, "c=IN %s %s%s%s", ip_type(addr), addr, is_multicast(addr) ? suffix : "",
+                        eol);
+                continue;
+            }
+        }
+        else if (L && starts(p, len, "a=source-filter:")) {
+            saw_sf = 1;
+            if (r->kind == RES_RECEIVER && (!L->source_ip[0] || !L->dest_ip[0]))
+                continue;
+            token(p + 16, len - 16, 0, tok, sizeof tok);
+            if (strcmp(tok, "incl") == 0 && usable_addr(L->dest_ip)) {
+                bprintf(&b, "a=source-filter: incl IN %s %s %s%s", ip_type(L->dest_ip), L->dest_ip,
+                        L->source_ip, eol);
+                continue;
+            }
+        }
+        else if (L && starts(p, len, "a=x-nvds-iface-ip:")) {
+            saw_iface = 1;
+            bprintf(&b, "a=x-nvds-iface-ip:%s%s",
+                    r->kind == RES_SENDER ? L->source_ip : L->iface_ip, eol);
+            continue;
+        }
+        else if (L && r->kind == RES_SENDER && starts(p, len, "a=x-nvds-src-port:")) {
+            saw_srcport = 1;
+            bprintf(&b, "a=x-nvds-src-port:%d%s", L->source_port, eol);
+            continue;
+        }
+        else if (L && len == 10 && strncmp(p, "a=inactive", 10) == 0)
+            continue;
+        bputn(&b, p, len);
+        bputs(&b, eol);
+    }
+    sdp_finish_media(&b, r, L, saw_iface, saw_sf, saw_srcport, eol);
+    return !b.overflow;
+}
+
+/* ----------------------------------------------------------------- JSON in --- */
+
+enum { J_NULL = 1, J_FALSE, J_TRUE, J_NUM, J_STR, J_ARR, J_OBJ };
+
+struct JNode {
+    int type;
+    int is_int;
+    long long ival;
+    const char *s;
+    const char *key;
+    int child;
+    int next;
+};
+
+#define J_MAX_NODES 2048
+
+struct JDoc {
+    struct JNode n[J_MAX_NODES];
+    int count;
+    char *pool;
+    size_t pool_i, pool_n;
+    const char *p;
+};
+
+static void j_ws(struct JDoc *d)
+{
+    while (*d->p == ' ' || *d->p == '\t' || *d->p == '\n' || *d->p == '\r')
+        d->p++;
+}
+
+static int j_put(struct JDoc *d, unsigned c)
+{
+    if (d->pool_i + 1 >= d->pool_n)
         return 0;
-    memset(r, 0, sizeof *r);
-    nmos_version_now(im->version, sizeof im->version);
+    d->pool[d->pool_i++] = (char)c;
     return 1;
 }
 
-static void nmos_log(struct NmosImpl *im, int level, const char *msg)
+static int j_utf8(struct JDoc *d, unsigned cp)
+{
+    if (cp < 0x80)
+        return j_put(d, cp);
+    if (cp < 0x800)
+        return j_put(d, 0xc0 | (cp >> 6)) && j_put(d, 0x80 | (cp & 0x3f));
+    if (cp < 0x10000)
+        return j_put(d, 0xe0 | (cp >> 12)) && j_put(d, 0x80 | ((cp >> 6) & 0x3f)) &&
+               j_put(d, 0x80 | (cp & 0x3f));
+    return j_put(d, 0xf0 | (cp >> 18)) && j_put(d, 0x80 | ((cp >> 12) & 0x3f)) &&
+           j_put(d, 0x80 | ((cp >> 6) & 0x3f)) && j_put(d, 0x80 | (cp & 0x3f));
+}
+
+static int j_hex4(const char *p, unsigned *out)
+{
+    int i;
+
+    *out = 0;
+    for (i = 0; i < 4; i++) {
+        char c = p[i];
+        *out <<= 4;
+        if (c >= '0' && c <= '9')
+            *out |= (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            *out |= (unsigned)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F')
+            *out |= (unsigned)(c - 'A' + 10);
+        else
+            return 0;
+    }
+    return 1;
+}
+
+static const char *j_string(struct JDoc *d)
+{
+    const char *start;
+
+    if (*d->p != '"')
+        return NULL;
+    d->p++;
+    start = d->pool + d->pool_i;
+    while (*d->p != '"') {
+        unsigned char c = (unsigned char)*d->p;
+        if (c < 0x20)
+            return NULL;
+        if (c == '\\') {
+            unsigned cp, lo;
+            d->p++;
+            switch (*d->p) {
+                case '"':
+                case '\\':
+                case '/':
+                    cp = (unsigned char)*d->p;
+                    break;
+                case 'b':
+                    cp = '\b';
+                    break;
+                case 'f':
+                    cp = '\f';
+                    break;
+                case 'n':
+                    cp = '\n';
+                    break;
+                case 'r':
+                    cp = '\r';
+                    break;
+                case 't':
+                    cp = '\t';
+                    break;
+                case 'u':
+                    if (!j_hex4(d->p + 1, &cp))
+                        return NULL;
+                    d->p += 4;
+                    if (cp >= 0xd800 && cp < 0xdc00 && d->p[1] == '\\' && d->p[2] == 'u' &&
+                        j_hex4(d->p + 3, &lo) && lo >= 0xdc00 && lo < 0xe000) {
+                        cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+                        d->p += 6;
+                    }
+                    if (cp == 0)
+                        return NULL;
+                    break;
+                default:
+                    return NULL;
+            }
+            if (!j_utf8(d, cp))
+                return NULL;
+            d->p++;
+            continue;
+        }
+        if (!j_put(d, c))
+            return NULL;
+        d->p++;
+    }
+    d->p++;
+    if (!j_put(d, 0))
+        return NULL;
+    return start;
+}
+
+static int j_number(struct JDoc *d, struct JNode *nd)
+{
+    const char *s = d->p;
+    int frac = 0;
+
+    if (*d->p == '-')
+        d->p++;
+    if (*d->p == '0')
+        d->p++;
+    else if (isdigit((unsigned char)*d->p))
+        while (isdigit((unsigned char)*d->p))
+            d->p++;
+    else
+        return 0;
+    if (*d->p == '.') {
+        frac = 1;
+        d->p++;
+        if (!isdigit((unsigned char)*d->p))
+            return 0;
+        while (isdigit((unsigned char)*d->p))
+            d->p++;
+    }
+    if (*d->p == 'e' || *d->p == 'E') {
+        frac = 1;
+        d->p++;
+        if (*d->p == '+' || *d->p == '-')
+            d->p++;
+        if (!isdigit((unsigned char)*d->p))
+            return 0;
+        while (isdigit((unsigned char)*d->p))
+            d->p++;
+    }
+    nd->type = J_NUM;
+    if (!frac && d->p - s < 18) {
+        nd->is_int = 1;
+        nd->ival = strtoll(s, NULL, 10);
+    }
+    return 1;
+}
+
+static int j_value(struct JDoc *d, int depth)
+{
+    int idx, prev = -1, kid;
+    struct JNode *nd;
+
+    if (depth > 32 || d->count >= J_MAX_NODES)
+        return -1;
+    j_ws(d);
+    idx = d->count++;
+    nd = &d->n[idx];
+    memset(nd, 0, sizeof *nd);
+    nd->child = nd->next = -1;
+    if (*d->p == '{' || *d->p == '[') {
+        int obj = *d->p == '{';
+        nd->type = obj ? J_OBJ : J_ARR;
+        d->p++;
+        j_ws(d);
+        if (*d->p == (obj ? '}' : ']')) {
+            d->p++;
+            return idx;
+        }
+        for (;;) {
+            const char *key = NULL;
+            j_ws(d);
+            if (obj) {
+                key = j_string(d);
+                if (!key)
+                    return -1;
+                j_ws(d);
+                if (*d->p++ != ':')
+                    return -1;
+            }
+            kid = j_value(d, depth + 1);
+            if (kid < 0)
+                return -1;
+            d->n[kid].key = key;
+            if (prev < 0)
+                nd->child = kid;
+            else
+                d->n[prev].next = kid;
+            prev = kid;
+            j_ws(d);
+            if (*d->p == ',') {
+                d->p++;
+                continue;
+            }
+            if (*d->p++ != (obj ? '}' : ']'))
+                return -1;
+            return idx;
+        }
+    }
+    if (*d->p == '"') {
+        nd->type = J_STR;
+        nd->s = j_string(d);
+        return nd->s ? idx : -1;
+    }
+    if (strncmp(d->p, "true", 4) == 0) {
+        nd->type = J_TRUE;
+        d->p += 4;
+        return idx;
+    }
+    if (strncmp(d->p, "false", 5) == 0) {
+        nd->type = J_FALSE;
+        d->p += 5;
+        return idx;
+    }
+    if (strncmp(d->p, "null", 4) == 0) {
+        nd->type = J_NULL;
+        d->p += 4;
+        return idx;
+    }
+    return j_number(d, nd) ? idx : -1;
+}
+
+/* Parses NUL-terminated text; returns the root index or -1. */
+static int j_parse(struct JDoc *d, const char *text, size_t len)
+{
+    int root;
+
+    d->count = 0;
+    d->pool_n = len + 16;
+    d->pool_i = 0;
+    d->pool = malloc(d->pool_n);
+    if (!d->pool)
+        return -1;
+    d->p = text;
+    root = j_value(d, 0);
+    if (root < 0)
+        return -1;
+    j_ws(d);
+    return *d->p ? -1 : root;
+}
+
+static int j_get(const struct JDoc *d, int obj, const char *key)
+{
+    int c;
+
+    if (obj < 0 || d->n[obj].type != J_OBJ)
+        return -1;
+    for (c = d->n[obj].child; c >= 0; c = d->n[c].next)
+        if (strcmp(d->n[c].key, key) == 0)
+            return c;
+    return -1;
+}
+
+static int j_len(const struct JDoc *d, int arr)
+{
+    int c, n = 0;
+
+    for (c = d->n[arr].child; c >= 0; c = d->n[c].next)
+        n++;
+    return n;
+}
+
+static int j_only_keys(const struct JDoc *d, int obj, const char *const *keys)
+{
+    int c, i;
+
+    for (c = d->n[obj].child; c >= 0; c = d->n[c].next) {
+        for (i = 0; keys[i]; i++)
+            if (strcmp(d->n[c].key, keys[i]) == 0)
+                break;
+        if (!keys[i])
+            return 0;
+    }
+    return 1;
+}
+
+/* --------------------------------------------------------- IS-05 staging --- */
+
+struct Err {
+    char msg[192];
+};
+
+static int fail(struct Err *e, int code, const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(e->msg, sizeof e->msg, fmt, ap);
+    va_end(ap);
+    return code;
+}
+
+static int j_port(const struct JDoc *d, int v, int min, int *out)
+{
+    if (d->n[v].type == J_STR && strcmp(d->n[v].s, "auto") == 0) {
+        *out = -1;
+        return 1;
+    }
+    if (d->n[v].type != J_NUM || !d->n[v].is_int || d->n[v].ival < min || d->n[v].ival > 65535)
+        return 0;
+    *out = (int)d->n[v].ival;
+    return 1;
+}
+
+static int apply_leg(const struct NmosImpl *im, const struct NmosResource *r, int leg,
+                     const struct JDoc *d, int obj, struct NmosLeg *L, struct Err *e)
+{
+    static const char *const sender_keys[] = {"source_ip",        "destination_ip", "source_port",
+                                              "destination_port", "rtp_enabled",    NULL};
+    static const char *const receiver_keys[] = {"source_ip",        "multicast_ip", "interface_ip",
+                                                "destination_port", "rtp_enabled",  NULL};
+    int c;
+
+    if (d->n[obj].type != J_OBJ)
+        return fail(e, 400, "transport_params[%d] is not an object", leg);
+    if (!j_only_keys(d, obj, r->kind == RES_SENDER ? sender_keys : receiver_keys))
+        return fail(e, 400, "transport_params[%d] has an unsupported parameter", leg);
+    for (c = d->n[obj].child; c >= 0; c = d->n[c].next) {
+        const char *k = d->n[c].key;
+        const struct JNode *v = &d->n[c];
+        int port;
+
+        if (strcmp(k, "rtp_enabled") == 0) {
+            if (v->type != J_TRUE && v->type != J_FALSE)
+                return fail(e, 400, "rtp_enabled must be a boolean");
+            L->rtp_enabled = v->type == J_TRUE;
+        }
+        else if (strcmp(k, "destination_port") == 0 || strcmp(k, "source_port") == 0) {
+            int dst = k[0] == 'd';
+            if (!j_port(d, c, dst ? 1 : 0, &port))
+                return fail(e, 400, "%s must be a port number or \"auto\"", k);
+            if (dst)
+                L->dest_port = port;
+            else
+                L->source_port = port;
+        }
+        else if (r->kind == RES_RECEIVER &&
+                 (strcmp(k, "source_ip") == 0 || strcmp(k, "multicast_ip") == 0)) {
+            char *dst = k[0] == 's' ? L->source_ip : L->dest_ip;
+            if (v->type == J_NULL)
+                dst[0] = 0;
+            else if (v->type == J_STR && is_ip(v->s))
+                copy_str(dst, sizeof L->source_ip, v->s);
+            else
+                return fail(e, 400, "%s must be an IP address or null", k);
+        }
+        else {
+            /* sender source_ip / destination_ip, receiver interface_ip */
+            int is_dest = strcmp(k, "destination_ip") == 0;
+            char *dst = is_dest                          ? L->dest_ip
+                        : strcmp(k, "interface_ip") == 0 ? L->iface_ip
+                                                         : L->source_ip;
+            if (v->type != J_STR || !(strcmp(v->s, "auto") == 0 || is_ip(v->s)))
+                return fail(e, 400, "%s must be an IP address or \"auto\"", k);
+            if (!is_dest && !iface_allowed(im, r, leg, v->s))
+                return fail(e, 400, "%s %s violates the constraints", k, v->s);
+            copy_str(dst, sizeof L->source_ip, v->s);
+        }
+    }
+    return 200;
+}
+
+/* IS-05 "Interpretation of SDP Files" for a receiver's transport_file. */
+static void apply_transport_file(struct NmosResource *r, struct NmosConn *ns, const char *data)
+{
+    struct SdpLeg sl[NMOS_MAX_LEGS];
+    int n = sdp_parse_legs(data, sl), i;
+
+    for (i = 0; i < n && i < r->num_legs; i++) {
+        struct NmosLeg *L = &ns->legs[i];
+        if (is_multicast(sl[i].addr)) {
+            copy_str(L->dest_ip, sizeof L->dest_ip, sl[i].addr);
+            copy_str(L->iface_ip, sizeof L->iface_ip, "auto");
+        }
+        else {
+            L->dest_ip[0] = 0;
+            if (sl[i].addr[0])
+                copy_str(L->iface_ip, sizeof L->iface_ip, sl[i].addr);
+        }
+        copy_str(L->source_ip, sizeof L->source_ip, sl[i].sf_src);
+        if (sl[i].port > 0)
+            L->dest_port = sl[i].port;
+        L->rtp_enabled = !sl[i].inactive;
+    }
+    ns->has_tf = 1;
+    copy_str(ns->tf_data, sizeof ns->tf_data, data);
+}
+
+/*
+ * Validates a /staged PATCH document and applies it to *ns (a copy of the
+ * current staged endpoint). *act is the requested activation mode, or -1 when
+ * the request has no activation object. Returns an HTTP status.
+ */
+static int stage_patch(const struct NmosImpl *im, struct NmosResource *r, const struct JDoc *d,
+                       int root, struct NmosConn *ns, int *act, struct Err *e)
+{
+    static const char *const sender_keys[] = {"receiver_id", "master_enable", "activation",
+                                              "transport_params", NULL};
+    static const char *const receiver_keys[] = {"sender_id",      "master_enable",    "activation",
+                                                "transport_file", "transport_params", NULL};
+    static const char *const act_keys[] = {"mode", "requested_time", NULL};
+    static const char *const tf_keys[] = {"data", "type", NULL};
+    int v, c, i, code;
+
+    *act = -1;
+    *ns = r->staged;
+    if (root < 0 || d->n[root].type != J_OBJ)
+        return fail(e, 400, "request body must be a JSON object");
+    if (!j_only_keys(d, root, r->kind == RES_SENDER ? sender_keys : receiver_keys))
+        return fail(e, 400, "request has a property not allowed for this resource");
+
+    v = j_get(d, root, "activation");
+    if (v >= 0) {
+        int m;
+        if (d->n[v].type != J_OBJ || !j_only_keys(d, v, act_keys))
+            return fail(e, 400, "activation must be an object with mode and requested_time");
+        m = j_get(d, v, "mode");
+        if (m < 0 || d->n[m].type == J_NULL)
+            *act = ACT_NONE;
+        else if (d->n[m].type == J_STR && strcmp(d->n[m].s, "activate_immediate") == 0)
+            *act = ACT_IMMEDIATE;
+        else if (d->n[m].type == J_STR && strcmp(d->n[m].s, "activate_scheduled_absolute") == 0)
+            *act = ACT_ABSOLUTE;
+        else if (d->n[m].type == J_STR && strcmp(d->n[m].s, "activate_scheduled_relative") == 0)
+            *act = ACT_RELATIVE;
+        else
+            return fail(e, 400, "unknown activation mode");
+        c = j_get(d, v, "requested_time");
+        ns->requested_time[0] = 0;
+        if (c >= 0 && d->n[c].type != J_NULL) {
+            struct timespec ts;
+            if (d->n[c].type != J_STR || !tai_parse(d->n[c].s, &ts))
+                return fail(e, 400, "requested_time must be a TAI <seconds>:<nanoseconds>");
+            copy_str(ns->requested_time, sizeof ns->requested_time, d->n[c].s);
+        }
+        if ((*act == ACT_ABSOLUTE || *act == ACT_RELATIVE) && !ns->requested_time[0])
+            return fail(e, 400, "scheduled activation requires requested_time");
+    }
+    if (r->sched_pending && *act != ACT_NONE)
+        return fail(e, 423, "a scheduled activation is pending");
+
+    v = j_get(d, root, "transport_file");
+    if (v >= 0) {
+        int data, type;
+        if (d->n[v].type != J_OBJ || !j_only_keys(d, v, tf_keys))
+            return fail(e, 400, "transport_file must be an object with data and type");
+        data = j_get(d, v, "data");
+        type = j_get(d, v, "type");
+        if (data < 0 || type < 0)
+            return fail(e, 400, "transport_file needs data and type");
+        if (d->n[data].type == J_NULL && d->n[type].type == J_NULL)
+            ns->has_tf = 0;
+        else if (d->n[data].type == J_STR && d->n[type].type == J_STR) {
+            if (strcmp(d->n[type].s, "application/sdp") != 0)
+                return fail(e, 400, "unsupported transport_file type %s", d->n[type].s);
+            if (strlen(d->n[data].s) >= sizeof ns->tf_data)
+                return fail(e, 400, "transport_file too large");
+            apply_transport_file(r, ns, d->n[data].s);
+        }
+        else
+            return fail(e, 400, "transport_file data and type must both be strings or null");
+    }
+
+    v = j_get(d, root, "transport_params");
+    if (v >= 0) {
+        if (d->n[v].type != J_ARR)
+            return fail(e, 400, "transport_params must be an array");
+        if (j_len(d, v) > r->num_legs)
+            return fail(e, 400, "transport_params has more legs than the resource (%d)",
+                        r->num_legs);
+        for (c = d->n[v].child, i = 0; c >= 0; c = d->n[c].next, i++) {
+            code = apply_leg(im, r, i, d, c, &ns->legs[i], e);
+            if (code != 200)
+                return code;
+        }
+    }
+
+    v = j_get(d, root, r->kind == RES_SENDER ? "receiver_id" : "sender_id");
+    if (v >= 0) {
+        if (d->n[v].type == J_NULL)
+            ns->peer_id[0] = 0;
+        else if (d->n[v].type == J_STR && is_uuid(d->n[v].s))
+            copy_str(ns->peer_id, sizeof ns->peer_id, d->n[v].s);
+        else
+            return fail(e, 400, "%s must be a UUID or null", d->n[v].key);
+    }
+
+    v = j_get(d, root, "master_enable");
+    if (v >= 0) {
+        if (d->n[v].type != J_TRUE && d->n[v].type != J_FALSE)
+            return fail(e, 400, "master_enable must be a boolean");
+        ns->master_enable = d->n[v].type == J_TRUE;
+    }
+    return 200;
+}
+
+/* ------------------------------------------------------------- logging --- */
+
+static void nmos_log(struct NmosImpl *im, int level, const char *fmt, ...)
 {
     unsigned i;
     int ok;
+    char msg[512];
+    va_list ap;
 
-    if (!im || !im->log_cb || !msg)
+    if (!im || !im->log_cb || !fmt)
         return;
     if (level < im->log_level)
         return;
@@ -617,32 +1938,259 @@ static void nmos_log(struct NmosImpl *im, int level, const char *msg)
         if (!ok)
             return;
     }
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
     im->log_cb(im->owner, "nmos", level, msg);
 }
 
-static void http_reply(int fd, int code, const char *phrase, const char *ctype, const char *body)
+/* ---------------------------------------------------------- activation --- */
+
+/*
+ * Activates r->staged. Called with im->mu held; drops it around the user
+ * callback, so *rp is re-resolved afterwards (NULL if the resource was
+ * removed meanwhile). Returns an HTTP status; act_time receives the
+ * activation time on success.
+ */
+static int activate_locked(struct NmosImpl *im, struct NmosResource **rp, int mode, char *act_time,
+                           size_t act_n, struct Err *e)
 {
-    char hdr[320];
-    size_t blen = body ? strlen(body) : 0;
-    int n = snprintf(hdr, sizeof hdr,
-                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
-                     "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
-                     code, phrase, ctype ? ctype : "application/json", blen);
-    if (n > 0)
-        (void)send(fd, hdr, (size_t)n, MSG_NOSIGNAL);
-    if (body && blen)
-        (void)send(fd, body, blen, MSG_NOSIGNAL);
+    struct NmosResource *r = *rp;
+    struct NmosConn *next = malloc(sizeof *next);
+    char *sdp = malloc(NMOS_SDP_SZ);
+    char uuid[40], nvds_id[80], requested[32];
+    nmos_connection_rtp_activation_callback cb = im->rtp_cb;
+    int kind = r->kind, ok = 1, code = 200;
+    struct timespec now;
+
+    if (!next || !sdp) {
+        code = fail(e, 500, "out of memory");
+        goto reset;
+    }
+    *next = r->staged;
+    resolve_auto(r, next);
+    copy_str(uuid, sizeof uuid, r->uuid);
+    copy_str(nvds_id, sizeof nvds_id, r->nvds_id);
+    copy_str(requested, sizeof requested, r->staged.requested_time);
+    if (next->master_enable && !sdp_rewrite(r, next, sdp, NMOS_SDP_SZ)) {
+        code = fail(e, 500, "activated SDP does not fit");
+        goto reset;
+    }
+
+    /* Callback and log callback both run unlocked: either may re-enter the API. */
+    pthread_mutex_unlock(&im->mu);
+    if (cb)
+        ok = cb(im->owner, nvds_id, next->master_enable ? sdp : NULL);
+    if (!ok)
+        nmos_log(im, NVDSNMOS_LOG_ERROR, "activation of %s refused by the application", nvds_id);
+    else
+        nmos_log(im, NVDSNMOS_LOG_INFO, "%s %s %s", kind == RES_SENDER ? "sender" : "receiver",
+                 nvds_id, next->master_enable ? "activated" : "deactivated");
+    pthread_mutex_lock(&im->mu);
+
+    r = *rp = find_uuid(im, kind, uuid);
+    if (!r) {
+        code = fail(e, 404, "resource removed during activation");
+        goto out;
+    }
+    if (!ok) {
+        code = fail(e, 500, "activation refused by the application");
+        goto reset;
+    }
+    tai_now(&now);
+    tai_fmt(act_time, act_n, &now);
+    r->active = *next;
+    r->active.mode = mode;
+    copy_str(r->active.requested_time, sizeof r->active.requested_time,
+             mode == ACT_IMMEDIATE ? "" : requested);
+    copy_str(r->active.activation_time, sizeof r->active.activation_time, act_time);
+    if (next->master_enable)
+        copy_str(r->sdp, sizeof r->sdp, sdp);
+    nmos_version_now(r->version, sizeof r->version);
+reset:
+    r->staged.mode = ACT_NONE;
+    r->staged.requested_time[0] = 0;
+    r->staged.activation_time[0] = 0;
+    r->sched_pending = 0;
+out:
+    free(next);
+    free(sdp);
+    return code;
 }
 
-static void http_error(int fd, int code, const char *phrase)
+/* Runs due scheduled activations; returns milliseconds until the next one. */
+static int sched_run(struct NmosImpl *im)
 {
-    char body[160];
+    int wait_ms = NMOS_POLL_MS;
+    struct Err e;
+    char t[32];
 
-    snprintf(body, sizeof body, "{\"code\":%d,\"error\":%s,\"debug\":null}", code,
-             code == 404   ? "\"Not Found\""
-             : code == 405 ? "\"Method Not Allowed\""
-                           : "\"Error\"");
-    http_reply(fd, code, phrase, "application/json", body);
+    pthread_mutex_lock(&im->mu);
+    for (;;) {
+        struct NmosResource *due = NULL, *next = NULL;
+        struct timespec now;
+        int kind, i;
+
+        tai_now(&now);
+        for (kind = RES_SENDER; kind <= RES_RECEIVER && !due; kind++) {
+            int maxn;
+            struct NmosResource *arr = res_array(im, kind, &maxn);
+            for (i = 0; i < maxn; i++) {
+                struct NmosResource *r = &arr[i];
+                if (!r->used || !r->sched_pending)
+                    continue;
+                if (!ts_before(&now, &r->sched_at)) {
+                    due = r;
+                    break;
+                }
+                if (!next || ts_before(&r->sched_at, &next->sched_at))
+                    next = r;
+            }
+        }
+        if (due) {
+            activate_locked(im, &due, due->staged.mode, t, sizeof t, &e);
+            continue;
+        }
+        if (next) {
+            long long ms = (long long)(next->sched_at.tv_sec - now.tv_sec) * 1000 +
+                           (next->sched_at.tv_nsec - now.tv_nsec) / 1000000 + 1;
+            if (ms < wait_ms)
+                wait_ms = ms < 1 ? 1 : (int)ms;
+        }
+        break;
+    }
+    pthread_mutex_unlock(&im->mu);
+    return wait_ms;
+}
+
+/*
+ * PATCH /single/{senders|receivers}/{id}/staged, also used per bulk item.
+ * Called with im->mu held. Writes the response body into b; returns status.
+ */
+static int patch_staged(struct NmosImpl *im, int kind, const char *uuid, const struct JDoc *d,
+                        int root, struct Buf *b, struct Err *e)
+{
+    struct NmosResource *r = find_uuid(im, kind, uuid);
+    struct NmosConn *ns;
+    int act, code;
+    char t[32];
+
+    if (!r)
+        return fail(e, 404, "no such %s", kind == RES_SENDER ? "sender" : "receiver");
+    ns = malloc(sizeof *ns);
+    if (!ns)
+        return fail(e, 500, "out of memory");
+    code = stage_patch(im, r, d, root, ns, &act, e);
+    if (code != 200) {
+        free(ns);
+        return code;
+    }
+    if (act == ACT_NONE)
+        r->sched_pending = 0;
+    if (act >= 0) {
+        ns->mode = ACT_NONE;
+        ns->activation_time[0] = 0;
+        if (act != ACT_ABSOLUTE && act != ACT_RELATIVE)
+            ns->requested_time[0] = 0;
+    }
+    r->staged = *ns;
+    free(ns);
+
+    if (act == ACT_IMMEDIATE) {
+        code = activate_locked(im, &r, ACT_IMMEDIATE, t, sizeof t, e);
+        if (code == 200 && r)
+            json_conn(b, r, &r->staged, ACT_IMMEDIATE, NULL, t);
+        return code;
+    }
+    if (act == ACT_ABSOLUTE || act == ACT_RELATIVE) {
+        struct timespec at;
+        tai_parse(r->staged.requested_time, &at);
+        if (act == ACT_RELATIVE) {
+            struct timespec now;
+            tai_now(&now);
+            at.tv_sec += now.tv_sec;
+            at.tv_nsec += now.tv_nsec;
+            if (at.tv_nsec >= 1000000000L) {
+                at.tv_sec++;
+                at.tv_nsec -= 1000000000L;
+            }
+        }
+        r->staged.mode = act;
+        tai_fmt(r->staged.activation_time, sizeof r->staged.activation_time, &at);
+        r->sched_at = at;
+        r->sched_pending = 1;
+        json_conn_plain(b, r, &r->staged);
+        return 202;
+    }
+    json_conn_plain(b, r, &r->staged);
+    return 200;
+}
+
+/* ----------------------------------------------------------------- HTTP --- */
+
+static const char *http_phrase(int code)
+{
+    switch (code) {
+        case 200:
+            return "OK";
+        case 202:
+            return "Accepted";
+        case 400:
+            return "Bad Request";
+        case 404:
+            return "Not Found";
+        case 405:
+            return "Method Not Allowed";
+        case 413:
+            return "Payload Too Large";
+        case 423:
+            return "Locked";
+        default:
+            return code >= 500 ? "Internal Server Error" : "Error";
+    }
+}
+
+static void send_all(int fd, const char *p, size_t n)
+{
+    while (n) {
+        ssize_t w = send(fd, p, n, MSG_NOSIGNAL);
+        if (w <= 0) {
+            if (w < 0 && errno == EINTR)
+                continue;
+            return;
+        }
+        p += w;
+        n -= (size_t)w;
+    }
+}
+
+static void http_reply(int fd, int code, const char *ctype, const char *body, int head_only)
+{
+    char hdr[512];
+    size_t blen = body ? strlen(body) : 0;
+    int n =
+        snprintf(hdr, sizeof hdr,
+                 "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
+                 "Access-Control-Allow-Origin: *\r\n"
+                 "Access-Control-Allow-Methods: GET, PUT, POST, PATCH, HEAD, OPTIONS, DELETE\r\n"
+                 "Access-Control-Allow-Headers: Content-Type, Accept\r\n"
+                 "Access-Control-Max-Age: 3600\r\nConnection: close\r\n\r\n",
+                 code, http_phrase(code), ctype ? ctype : "application/json", blen);
+    if (n > 0 && (size_t)n < sizeof hdr)
+        send_all(fd, hdr, (size_t)n);
+    if (body && blen && !head_only)
+        send_all(fd, body, blen);
+}
+
+static void http_error(int fd, int code, const char *msg, int head_only)
+{
+    char body[512];
+    struct Buf b = {body, sizeof body, 0, 0};
+
+    bprintf(&b, "{\"code\":%d,\"error\":", code);
+    bjson_str(&b, msg && msg[0] ? msg : http_phrase(code));
+    bputs(&b, ",\"debug\":null}");
+    http_reply(fd, code, "application/json", body, head_only);
 }
 
 static void normalize_path(char *path)
@@ -709,165 +2257,402 @@ static void json_sources_flows(struct Buf *b, const struct NmosImpl *im, int flo
     bputc(b, ']');
 }
 
-static int handle_one_uuid(struct Buf *b, const struct NmosImpl *im, const char *id, int what)
+enum { ONE_DEVICE, ONE_SENDER, ONE_RECEIVER, ONE_SOURCE, ONE_FLOW };
+
+static int node_one(struct Buf *b, struct NmosImpl *im, const char *id, int what)
 {
     const struct NmosResource *r;
     int i;
 
-    if (!id || !id[0])
-        return 0;
-    if (what == 0) {
+    if (!id || !id[0] || strchr(id, '/'))
+        return 404;
+    if (what == ONE_DEVICE) {
         if (strcasecmp(id, im->device_id) != 0)
-            return 0;
+            return 404;
         json_device(b, im);
-        return 1;
+        return 200;
     }
-    if (what == 1 || what == 2) {
-        r = find_res((struct NmosResource *)im->senders, NMOS_MAX_SENDERS, id);
+    if (what == ONE_SENDER || what == ONE_RECEIVER) {
+        r = find_uuid(im, what == ONE_SENDER ? RES_SENDER : RES_RECEIVER, id);
         if (!r)
-            return 0;
-        if (what == 1)
+            return 404;
+        if (what == ONE_SENDER)
             json_sender(b, im, r);
         else
+            json_receiver(b, im, r);
+        return 200;
+    }
+    for (i = 0; i < NMOS_MAX_SENDERS; i++) {
+        r = &im->senders[i];
+        if (!r->used)
+            continue;
+        if (what == ONE_SOURCE && strcmp(r->source_uuid, id) == 0) {
+            json_source(b, im, r);
+            return 200;
+        }
+        if (what == ONE_FLOW && strcmp(r->flow_uuid, id) == 0) {
             json_flow(b, im, r);
-        return 1;
+            return 200;
+        }
     }
-    if (what == 3) {
-        r = find_res((struct NmosResource *)im->receivers, NMOS_MAX_RECEIVERS, id);
-        if (!r)
+    return 404;
+}
+
+/* /x-nmos/connection/v1.1/single/{senders|receivers}[/{id}[/{sub}]] */
+struct ConnPath {
+    int kind;
+    int has_id;
+    char id[40];
+    char sub[24];
+};
+
+static int parse_conn_path(const char *path, struct ConnPath *cp)
+{
+    static const char pfx[] = "/x-nmos/connection/v1.1/single/";
+    const char *rest, *slash;
+    size_t idlen;
+
+    memset(cp, 0, sizeof *cp);
+    if (strncmp(path, pfx, sizeof pfx - 1) != 0)
+        return 0;
+    rest = path + sizeof pfx - 1;
+    if (strncmp(rest, "senders", 7) == 0) {
+        cp->kind = RES_SENDER;
+        rest += 7;
+    }
+    else if (strncmp(rest, "receivers", 9) == 0) {
+        cp->kind = RES_RECEIVER;
+        rest += 9;
+    }
+    else
+        return 0;
+    if (!*rest)
+        return 1;
+    if (*rest++ != '/')
+        return 0;
+    slash = strchr(rest, '/');
+    idlen = slash ? (size_t)(slash - rest) : strlen(rest);
+    if (idlen >= sizeof cp->id)
+        return 0;
+    copy_n(cp->id, sizeof cp->id, rest, idlen);
+    cp->has_id = 1;
+    if (slash) {
+        if (strchr(slash + 1, '/') || strlen(slash + 1) >= sizeof cp->sub)
             return 0;
-        json_receiver(b, im, r);
-        return 1;
+        copy_str(cp->sub, sizeof cp->sub, slash + 1);
     }
-    if (what == 4) {
-        for (i = 0; i < NMOS_MAX_SENDERS; i++) {
-            if (im->senders[i].used && strcasecmp(im->senders[i].source_uuid, id) == 0) {
-                json_source(b, im, &im->senders[i]);
-                return 1;
-            }
+    return 1;
+}
+
+static int route_connection(struct NmosImpl *im, const struct ConnPath *cp, struct Buf *b,
+                            const char **ctype)
+{
+    struct NmosResource *r;
+    int maxn;
+
+    if (!cp->has_id) {
+        const struct NmosResource *arr = res_array(im, cp->kind, &maxn);
+        json_uuids(b, arr, maxn, 1);
+        return 200;
+    }
+    r = find_uuid(im, cp->kind, cp->id);
+    if (!r)
+        return 404;
+    if (!cp->sub[0])
+        bputs(b, cp->kind == RES_SENDER ? "[\"constraints/\",\"staged/\",\"active/\","
+                                          "\"transportfile/\",\"transporttype/\"]"
+                                        : "[\"constraints/\",\"staged/\",\"active/\","
+                                          "\"transporttype/\"]");
+    else if (strcmp(cp->sub, "constraints") == 0)
+        json_constraints(b, im, r);
+    else if (strcmp(cp->sub, "staged") == 0)
+        json_conn_plain(b, r, &r->staged);
+    else if (strcmp(cp->sub, "active") == 0)
+        json_conn_plain(b, r, &r->active);
+    else if (strcmp(cp->sub, "transporttype") == 0)
+        bputs(b, "\"urn:x-nmos:transport:rtp\"");
+    else if (strcmp(cp->sub, "transportfile") == 0 && cp->kind == RES_SENDER) {
+        *ctype = "application/sdp";
+        bputs(b, r->sdp);
+    }
+    else
+        return 404;
+    return 200;
+}
+
+/* GET routing (lock held). Returns the status; *ctype may be set to non-JSON. */
+static int route_get(struct NmosImpl *im, const char *path, struct Buf *b, const char **ctype)
+{
+    static const struct {
+        const char *prefix;
+        int what;
+    } ones[] = {{"/x-nmos/node/v1.3/devices/", ONE_DEVICE},
+                {"/x-nmos/node/v1.3/senders/", ONE_SENDER},
+                {"/x-nmos/node/v1.3/receivers/", ONE_RECEIVER},
+                {"/x-nmos/node/v1.3/sources/", ONE_SOURCE},
+                {"/x-nmos/node/v1.3/flows/", ONE_FLOW}};
+    const char *rest;
+    struct ConnPath cp;
+    size_t i;
+
+    *ctype = "application/json";
+    for (i = 0; i < sizeof ones / sizeof ones[0]; i++)
+        if ((rest = after_prefix(path, ones[i].prefix)))
+            return node_one(b, im, rest, ones[i].what);
+    if (parse_conn_path(path, &cp))
+        return route_connection(im, &cp, b, ctype);
+    if (strcmp(path, "/") == 0)
+        bputs(b, "[\"x-nmos/\"]");
+    else if (strcmp(path, "/x-nmos") == 0)
+        bputs(b, "[\"node/\",\"connection/\"]");
+    else if (strcmp(path, "/x-nmos/node") == 0)
+        bputs(b, "[\"v1.3/\"]");
+    else if (strcmp(path, "/x-nmos/node/v1.3") == 0)
+        bputs(b, "[\"self/\",\"sources/\",\"flows/\",\"devices/\",\"senders/\",\"receivers/\"]");
+    else if (strcmp(path, "/x-nmos/node/v1.3/self") == 0)
+        json_self(b, im);
+    else if (strcmp(path, "/x-nmos/node/v1.3/devices") == 0) {
+        bputc(b, '[');
+        json_device(b, im);
+        bputc(b, ']');
+    }
+    else if (strcmp(path, "/x-nmos/node/v1.3/senders") == 0)
+        json_array_of(b, im, RES_SENDER);
+    else if (strcmp(path, "/x-nmos/node/v1.3/receivers") == 0)
+        json_array_of(b, im, RES_RECEIVER);
+    else if (strcmp(path, "/x-nmos/node/v1.3/sources") == 0)
+        json_sources_flows(b, im, 0);
+    else if (strcmp(path, "/x-nmos/node/v1.3/flows") == 0)
+        json_sources_flows(b, im, 1);
+    else if (strcmp(path, "/x-nmos/connection") == 0)
+        bputs(b, "[\"v1.1/\"]");
+    else if (strcmp(path, "/x-nmos/connection/v1.1") == 0)
+        bputs(b, "[\"bulk/\",\"single/\"]");
+    else if (strcmp(path, "/x-nmos/connection/v1.1/single") == 0 ||
+             strcmp(path, "/x-nmos/connection/v1.1/bulk") == 0)
+        bputs(b, "[\"senders/\",\"receivers/\"]");
+    else if (strcmp(path, "/x-nmos/connection/v1.1/bulk/senders") == 0 ||
+             strcmp(path, "/x-nmos/connection/v1.1/bulk/receivers") == 0)
+        return 405; /* POST only */
+    else
+        return 404;
+    return 200;
+}
+
+/* Reads one request into buf (cap bytes). Returns 0, or an HTTP error status. */
+static int read_request(int fd, char *buf, size_t cap, char **method, char **path, char **body,
+                        size_t *body_len)
+{
+    size_t have = 0, hdr_len, need;
+    char *end = NULL, *p, *sp;
+    long long clen = 0;
+    ssize_t n;
+
+    while (have < NMOS_REQ_HDR_MAX) {
+        n = recv(fd, buf + have, NMOS_REQ_HDR_MAX - have, 0);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR)
+                continue;
+            break;
         }
-        return 0;
+        have += (size_t)n;
+        buf[have] = 0;
+        if ((end = strstr(buf, "\r\n\r\n")) != NULL)
+            break;
     }
-    if (what == 5) {
-        for (i = 0; i < NMOS_MAX_SENDERS; i++) {
-            if (im->senders[i].used && strcasecmp(im->senders[i].flow_uuid, id) == 0) {
-                json_flow(b, im, &im->senders[i]);
-                return 1;
-            }
+    buf[have] = 0;
+    if (!end)
+        return have >= NMOS_REQ_HDR_MAX ? 413 : 400;
+    *end = 0;
+    hdr_len = (size_t)(end - buf) + 4;
+    for (p = strstr(buf, "\r\n"); p; p = strstr(p + 2, "\r\n")) {
+        if (strncasecmp(p + 2, "Content-Length:", 15) == 0) {
+            clen = strtoll(p + 17, NULL, 10);
+            if (clen < 0)
+                return 400;
         }
-        return 0;
     }
+    if (clen > NMOS_REQ_BODY_MAX)
+        return 413;
+    need = hdr_len + (size_t)clen;
+    if (need >= cap)
+        return 413;
+    while (have < need) {
+        n = recv(fd, buf + have, need - have, 0);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR)
+                continue;
+            return 400;
+        }
+        have += (size_t)n;
+    }
+    *body = buf + hdr_len;
+    (*body)[clen] = 0;
+    *body_len = (size_t)clen;
+
+    p = strstr(buf, "\r\n");
+    if (p)
+        *p = 0;
+    *method = buf;
+    sp = strchr(buf, ' ');
+    if (!sp)
+        return 400;
+    *sp = 0;
+    *path = sp + 1;
+    sp = strchr(*path, ' ');
+    if (sp)
+        *sp = 0;
+    if ((*path)[0] != '/')
+        return 400;
+    normalize_path(*path);
     return 0;
+}
+
+static int bulk_kind(const char *path)
+{
+    if (strcmp(path, "/x-nmos/connection/v1.1/bulk/senders") == 0)
+        return RES_SENDER;
+    if (strcmp(path, "/x-nmos/connection/v1.1/bulk/receivers") == 0)
+        return RES_RECEIVER;
+    return 0;
+}
+
+static int handle_bulk(struct NmosImpl *im, int kind, const struct JDoc *d, int root, struct Buf *b,
+                       struct Err *e)
+{
+    static const char *const item_keys[] = {"id", "params", NULL};
+    char *scratch;
+    int c, first = 1;
+
+    if (root < 0 || d->n[root].type != J_ARR)
+        return fail(e, 400, "bulk request must be an array");
+    for (c = d->n[root].child; c >= 0; c = d->n[c].next) {
+        int id = j_get(d, c, "id"), params = j_get(d, c, "params");
+        if (d->n[c].type != J_OBJ || !j_only_keys(d, c, item_keys) || id < 0 || params < 0 ||
+            d->n[id].type != J_STR || !is_uuid(d->n[id].s))
+            return fail(e, 400, "bulk items need a UUID id and params");
+    }
+    scratch = malloc(NMOS_JSON_BUFSZ);
+    if (!scratch)
+        return fail(e, 500, "out of memory");
+    bputc(b, '[');
+    for (c = d->n[root].child; c >= 0; c = d->n[c].next) {
+        const char *id = d->n[j_get(d, c, "id")].s;
+        struct Buf sb = {scratch, NMOS_JSON_BUFSZ, 0, 0};
+        struct Err ie;
+        int code;
+
+        ie.msg[0] = 0;
+        code = patch_staged(im, kind, id, d, j_get(d, c, "params"), &sb, &ie);
+        if (!first)
+            bputc(b, ',');
+        first = 0;
+        bputs(b, "{\"id\":");
+        bjson_str(b, id);
+        bprintf(b, ",\"code\":%d", code);
+        if (code >= 400) {
+            bputs(b, ",\"error\":");
+            bjson_str(b, ie.msg);
+            bputs(b, ",\"debug\":null");
+        }
+        bputc(b, '}');
+    }
+    bputc(b, ']');
+    free(scratch);
+    return 200;
+}
+
+/* PATCH .../staged or POST .../bulk/{kind}: parse the JSON body, run under the lock. */
+static void handle_write(struct NmosImpl *im, int fd, const struct ConnPath *cp, int bulk,
+                         const char *body, size_t body_len, struct Buf *b)
+{
+    struct JDoc *doc = malloc(sizeof *doc);
+    struct Err e;
+    int root, code;
+
+    e.msg[0] = 0;
+    if (!doc) {
+        http_error(fd, 500, "out of memory", 0);
+        return;
+    }
+    root = j_parse(doc, body, body_len);
+    if (root < 0) {
+        http_error(fd, 400, "request body is not valid JSON", 0);
+        free(doc->pool);
+        free(doc);
+        return;
+    }
+    pthread_mutex_lock(&im->mu);
+    if (bulk)
+        code = handle_bulk(im, bulk, doc, root, b, &e);
+    else
+        code = patch_staged(im, cp->kind, cp->id, doc, root, b, &e);
+    pthread_mutex_unlock(&im->mu);
+    if (code >= 400)
+        http_error(fd, code, e.msg, 0);
+    else if (b->overflow)
+        http_error(fd, 500, "response too large", 0);
+    else
+        http_reply(fd, code, "application/json", b->p, 0);
+    free(doc->pool);
+    free(doc);
 }
 
 static void handle_conn(struct NmosImpl *im, int fd)
 {
-    char req[NMOS_HTTP_BUFSZ];
-    char json[NMOS_JSON_BUFSZ];
-    char *line_end, *method, *path, *sp;
-    const char *rest;
-    ssize_t n, have = 0;
-    struct Buf b;
-    int found = 0;
+    size_t cap = NMOS_REQ_HDR_MAX + NMOS_REQ_BODY_MAX + 1;
+    char *req = malloc(cap);
+    char *json = malloc(NMOS_JSON_BUFSZ);
+    char *method = NULL, *path = NULL, *body = NULL;
+    size_t body_len = 0;
+    struct Buf b = {json, NMOS_JSON_BUFSZ, 0, 0};
+    const char *ctype = "application/json";
     struct timeval tv;
+    struct ConnPath cp;
+    int code, head;
 
     tv.tv_sec = 2;
     tv.tv_usec = 0;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    memset(req, 0, sizeof req);
-    while (have < (ssize_t)sizeof req - 1) {
-        n = recv(fd, req + have, sizeof req - 1 - (size_t)have, 0);
-        if (n <= 0)
-            break;
-        have += n;
-        if (strstr(req, "\r\n"))
-            break;
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    if (!req || !json) {
+        http_error(fd, 500, "out of memory", 0);
+        goto done;
     }
-    line_end = strstr(req, "\r\n");
-    if (!line_end) {
-        http_error(fd, 400, "Bad Request");
-        return;
+    json[0] = 0;
+    code = read_request(fd, req, cap, &method, &path, &body, &body_len);
+    if (code) {
+        http_error(fd, code, NULL, 0);
+        goto done;
     }
-    *line_end = 0;
-    method = req;
-    sp = strchr(method, ' ');
-    if (!sp) {
-        http_error(fd, 400, "Bad Request");
-        return;
+    head = strcmp(method, "HEAD") == 0;
+    if (strcmp(method, "OPTIONS") == 0) {
+        http_reply(fd, 200, "text/plain", "", 0);
+        goto done;
     }
-    *sp = 0;
-    path = sp + 1;
-    sp = strchr(path, ' ');
-    if (sp)
-        *sp = 0;
-    normalize_path(path);
-    if (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0) {
-        http_error(fd, 405, "Method Not Allowed");
-        return;
+    if (strcmp(method, "PATCH") == 0 && parse_conn_path(path, &cp) && cp.has_id &&
+        strcmp(cp.sub, "staged") == 0) {
+        handle_write(im, fd, &cp, 0, body, body_len, &b);
+        goto done;
     }
-    memset(&b, 0, sizeof b);
-    b.p = json;
-    b.n = sizeof json;
+    if (strcmp(method, "POST") == 0 && bulk_kind(path)) {
+        handle_write(im, fd, NULL, bulk_kind(path), body, body_len, &b);
+        goto done;
+    }
     pthread_mutex_lock(&im->mu);
-    if (strcmp(path, "/x-nmos") == 0)
-        bputs(&b, "[\"node/\",\"connection/\"]");
-    else if (strcmp(path, "/x-nmos/node") == 0)
-        bputs(&b, "[\"v1.3/\"]");
-    else if (strcmp(path, "/x-nmos/node/v1.3") == 0)
-        bputs(&b, "[\"self/\",\"sources/\",\"flows/\",\"devices/\",\"senders/\",\"receivers/\"]");
-    else if (strcmp(path, "/x-nmos/node/v1.3/self") == 0)
-        json_self(&b, im);
-    else if (strcmp(path, "/x-nmos/node/v1.3/devices") == 0) {
-        bputc(&b, '[');
-        json_device(&b, im);
-        bputc(&b, ']');
-    }
-    else if (strcmp(path, "/x-nmos/node/v1.3/senders") == 0)
-        json_array_of(&b, im, RES_SENDER);
-    else if (strcmp(path, "/x-nmos/node/v1.3/receivers") == 0)
-        json_array_of(&b, im, RES_RECEIVER);
-    else if (strcmp(path, "/x-nmos/node/v1.3/sources") == 0)
-        json_sources_flows(&b, im, 0);
-    else if (strcmp(path, "/x-nmos/node/v1.3/flows") == 0)
-        json_sources_flows(&b, im, 1);
-    else if (strcmp(path, "/x-nmos/connection") == 0)
-        bputs(&b, "[\"v1.1/\"]");
-    else if (strcmp(path, "/x-nmos/connection/v1.1") == 0)
-        bputs(&b, "[\"single/\"]");
-    else if (strcmp(path, "/x-nmos/connection/v1.1/single") == 0)
-        bputs(&b, "[\"senders/\",\"receivers/\"]");
-    else if ((rest = after_prefix(path, "/x-nmos/node/v1.3/devices/")))
-        found = handle_one_uuid(&b, im, rest, 0);
-    else if ((rest = after_prefix(path, "/x-nmos/node/v1.3/senders/")))
-        found = handle_one_uuid(&b, im, rest, 1);
-    else if ((rest = after_prefix(path, "/x-nmos/node/v1.3/receivers/")))
-        found = handle_one_uuid(&b, im, rest, 3);
-    else if ((rest = after_prefix(path, "/x-nmos/node/v1.3/sources/")))
-        found = handle_one_uuid(&b, im, rest, 4);
-    else if ((rest = after_prefix(path, "/x-nmos/node/v1.3/flows/")))
-        found = handle_one_uuid(&b, im, rest, 5);
-    else {
-        pthread_mutex_unlock(&im->mu);
-        http_error(fd, 404, "Not Found");
-        return;
-    }
-    if (after_prefix(path, "/x-nmos/node/v1.3/devices/") ||
-        after_prefix(path, "/x-nmos/node/v1.3/senders/") ||
-        after_prefix(path, "/x-nmos/node/v1.3/receivers/") ||
-        after_prefix(path, "/x-nmos/node/v1.3/sources/") ||
-        after_prefix(path, "/x-nmos/node/v1.3/flows/")) {
-        if (!found) {
-            pthread_mutex_unlock(&im->mu);
-            http_error(fd, 404, "Not Found");
-            return;
-        }
-    }
+    code = route_get(im, path, &b, &ctype);
     pthread_mutex_unlock(&im->mu);
-    if (b.overflow || !b.p[0]) {
-        http_error(fd, 500, "Internal Server Error");
-        return;
-    }
-    http_reply(fd, 200, "OK", "application/json", strcmp(method, "HEAD") == 0 ? "" : b.p);
+    if (strcmp(method, "GET") != 0 && !head)
+        http_error(fd, code == 404 ? 404 : 405, NULL, 0); /* known resource, wrong method */
+    else if (code != 200)
+        http_error(fd, code, NULL, head);
+    else if (b.overflow || !json[0])
+        http_error(fd, 500, "response too large", head);
+    else
+        http_reply(fd, 200, ctype, json, head);
+done:
+    free(req);
+    free(json);
 }
 
 static void *serve_thread(void *arg)
@@ -876,7 +2661,7 @@ static void *serve_thread(void *arg)
 
     while (!im->stop) {
         struct pollfd pfd = {.fd = im->listen_fd, .events = POLLIN, .revents = 0};
-        int pr = poll(&pfd, 1, 200);
+        int pr = poll(&pfd, 1, sched_run(im));
         int cfd;
 
         if (pr < 0) {
@@ -893,6 +2678,72 @@ static void *serve_thread(void *arg)
         close(cfd);
     }
     return NULL;
+}
+
+/* ------------------------------------------------------------ resources --- */
+
+static struct NmosResource *slot_for(struct NmosResource *arr, int maxn, const char *nvds_id)
+{
+    int i, free_i = -1;
+
+    for (i = 0; i < maxn; i++) {
+        if (arr[i].used && strcmp(arr[i].nvds_id, nvds_id) == 0)
+            return &arr[i];
+        if (!arr[i].used && free_i < 0)
+            free_i = i;
+    }
+    return free_i >= 0 ? &arr[free_i] : NULL;
+}
+
+static int add_resource(struct NmosImpl *im, int kind, const char *sdp)
+{
+    char nvds_id[80];
+    int maxn;
+    struct NmosResource *arr = res_array(im, kind, &maxn);
+    struct NmosResource *r;
+
+    if (!sdp_get(sdp, "x-nvds-id", nvds_id, sizeof nvds_id) || !nvds_id[0])
+        return 0;
+    if (strlen(sdp) >= NMOS_SDP_SZ)
+        return 0;
+    r = slot_for(arr, maxn, nvds_id);
+    if (!r)
+        return 0;
+    if (!r->used) {
+        memset(r, 0, sizeof *r);
+        uuid_name(r->uuid, im->seed, kind == RES_SENDER ? "sender" : "receiver", nvds_id);
+        uuid_name(r->source_uuid, im->seed, "source", nvds_id);
+        uuid_name(r->flow_uuid, im->seed, "flow", nvds_id);
+        r->used = 1;
+        r->kind = kind;
+    }
+    copy_str(r->nvds_id, sizeof r->nvds_id, nvds_id);
+    copy_str(r->sdp, sizeof r->sdp, sdp);
+    r->is_video = !sdp_media_is(sdp, "audio");
+    sdp_get(sdp, "x-nvds-group-hint", r->group_hint, sizeof r->group_hint);
+    /* (Re)configuration resets the transport parameters, keeps the enable state. */
+    legs_from_own_sdp(im, r, &r->active);
+    memcpy(r->staged.legs, r->active.legs, sizeof r->staged.legs);
+    r->sched_pending = 0;
+    r->staged.mode = ACT_NONE;
+    r->staged.requested_time[0] = 0;
+    r->staged.activation_time[0] = 0;
+    nmos_version_now(r->version, sizeof r->version);
+    nmos_version_now(im->version, sizeof im->version);
+    return 1;
+}
+
+static int remove_resource(struct NmosImpl *im, int kind, const char *id)
+{
+    int maxn;
+    struct NmosResource *arr = res_array(im, kind, &maxn);
+    struct NmosResource *r = find_res(arr, maxn, id);
+
+    if (!r)
+        return 0;
+    memset(r, 0, sizeof *r);
+    nmos_version_now(im->version, sizeof im->version);
+    return 1;
 }
 
 static void impl_free(struct NmosImpl *im, int join_thread)
@@ -987,6 +2838,8 @@ static int copy_config(struct NmosImpl *im, const NvDsNmosNodeConfig *cfg)
     }
     return 1;
 }
+
+/* ------------------------------------------------------------ public API --- */
 
 bool create_nmos_node_server(const NvDsNmosNodeConfig *config, NvDsNmosNodeServer *server)
 {
@@ -1141,13 +2994,23 @@ bool remove_nmos_sender_from_node_server(NvDsNmosNodeServer *server, const char 
     return ok ? true : false;
 }
 
+/*
+ * Application-side activation: the callback is consulted, then the SDP's
+ * transport parameters become both /staged and /active (as for an IS-04
+ * /target connection, see IS-05 "Interoperability - IS-04").
+ */
 bool nmos_connection_rtp_activate(NvDsNmosNodeServer *server, const char *id, const char *sdp)
 {
     struct NmosImpl *im;
     struct NmosResource *r;
     nmos_connection_rtp_activation_callback cb;
+    char uuid[40], nvds_id[80];
+    int kind;
+    bool ok = true;
 
     if (!server || !server->impl || !id)
+        return false;
+    if (sdp && strlen(sdp) >= NMOS_SDP_SZ)
         return false;
     im = server->impl;
     pthread_mutex_lock(&im->mu);
@@ -1158,14 +3021,30 @@ bool nmos_connection_rtp_activate(NvDsNmosNodeServer *server, const char *id, co
         pthread_mutex_unlock(&im->mu);
         return false;
     }
-    if (sdp)
-        copy_str(r->sdp, sizeof r->sdp, sdp);
-    r->active = sdp != NULL;
-    nmos_version_now(r->version, sizeof r->version);
-    nmos_version_now(im->version, sizeof im->version);
+    kind = r->kind;
+    copy_str(uuid, sizeof uuid, r->uuid);
+    copy_str(nvds_id, sizeof nvds_id, r->nvds_id);
     cb = im->rtp_cb;
     pthread_mutex_unlock(&im->mu);
+
     if (cb)
-        return cb(server, id, sdp);
-    return true;
+        ok = cb(server, nvds_id, sdp);
+
+    pthread_mutex_lock(&im->mu);
+    r = find_uuid(im, kind, uuid);
+    if (ok && r) {
+        if (sdp) {
+            copy_str(r->sdp, sizeof r->sdp, sdp);
+            legs_from_own_sdp(im, r, &r->active);
+        }
+        r->active.master_enable = sdp != NULL;
+        r->active.mode = ACT_IMMEDIATE;
+        r->active.requested_time[0] = 0;
+        nmos_version_now(r->active.activation_time, sizeof r->active.activation_time);
+        memcpy(r->staged.legs, r->active.legs, sizeof r->staged.legs);
+        r->staged.master_enable = r->active.master_enable;
+        nmos_version_now(r->version, sizeof r->version);
+    }
+    pthread_mutex_unlock(&im->mu);
+    return ok && r;
 }
