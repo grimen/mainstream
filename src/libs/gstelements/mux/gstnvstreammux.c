@@ -1542,6 +1542,8 @@ static void gst_nvstreammux_release_pad(GstElement *element, GstPad *pad)
 {
     GstNvStreamMux *mux = GST_NVSTREAMMUX(element);
     GstNvMuxPad *mpad = pad_from_gst(pad);
+    gboolean send_deleted = FALSE;
+    guint source_id = 0;
     g_mutex_lock(&mux->lock);
     if (mpad) {
         gint64 end = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
@@ -1559,11 +1561,18 @@ static void gst_nvstreammux_release_pad(GstElement *element, GstPad *pad)
                     break;
         drain_pad_queue(mux->pending, mpad);
         drain_pad_queue(mux->pending_audio, mpad);
+        /* Retire an explicitly removed source downstream after its queued
+         * batches. A source at natural EOS keeps its branch for downstream
+         * EOS, as the static demuxer sample expects. */
+        send_deleted = mpad->announced && !mpad->aux && !mpad->eos;
+        source_id = mpad->index;
         mux->sinks = g_list_remove(mux->sinks, mpad);
         mux->main_audio = main_carries(mux, NULL, TRUE);
         g_cond_broadcast(&mux->cond);
     }
     g_mutex_unlock(&mux->lock);
+    if (send_deleted)
+        (void)gst_pad_push_event(mux->srcpad, gst_nvevent_new_pad_deleted(source_id));
     /* Deactivation waits for a running chain to return, so mpad is freed
      * only once no chain can still use it. */
     gst_pad_set_active(pad, FALSE);
