@@ -18,6 +18,9 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef MAINSTREAM_HAVE_VA
+#include <hip/hip_runtime_api.h>
+#endif
 #ifdef __linux__
 #include <linux/dma-buf.h>
 #include <sys/ioctl.h>
@@ -278,6 +281,10 @@ static int alloc_va_item(NvBufBatch *b, NvBufItem *it, NvBufSurfaceParams *sp,
         pp.offset[i] = d.planes[i].offset;
         pp.psize[i] = (uint32_t)d.planes[i].size;
         pp.bytesPerPix[i] = (i == 0) ? 1 : 2;
+        if (d.format == NV_VA_FORMAT_I420 || d.format == NV_VA_FORMAT_GRAY8)
+            pp.bytesPerPix[i] = 1;
+        if (d.format == NV_VA_FORMAT_P010)
+            pp.bytesPerPix[i] = (i == 0) ? 2 : 4;
         if (d.format == NV_VA_FORMAT_RGBA || d.format == NV_VA_FORMAT_BGRA)
             pp.bytesPerPix[i] = 4;
         if (d.format == NV_VA_FORMAT_RGB || d.format == NV_VA_FORMAT_BGR)
@@ -512,39 +519,100 @@ int NvBufSurfaceCopy(NvBufSurface *srcSurf, NvBufSurface *dstSurf)
 {
     if (!srcSurf || !dstSurf || srcSurf->batchSize != dstSurf->batchSize)
         return -1;
-    int src_mapped = 0, dst_mapped = 0;
-    if (NvBufSurfaceMap(srcSurf, -1, -1, NVBUF_MAP_READ) == 0)
-        src_mapped = 1;
-    if (NvBufSurfaceMap(dstSurf, -1, -1, NVBUF_MAP_WRITE) == 0)
-        dst_mapped = 1;
-    if (!src_mapped || !dst_mapped) {
-        if (src_mapped)
-            NvBufSurfaceUnMap(srcSurf, -1, -1);
-        if (dst_mapped)
-            NvBufSurfaceUnMap(dstSurf, -1, -1);
+    const int src_device = srcSurf->memType == NVBUF_MEM_CUDA_DEVICE;
+    const int dst_device = dstSurf->memType == NVBUF_MEM_CUDA_DEVICE;
+#ifndef MAINSTREAM_HAVE_VA
+    if (src_device || dst_device)
         return -1;
+#else
+    if (src_device && dst_device && srcSurf->gpuId != dstSurf->gpuId)
+        return -1;
+#endif
+
+    /* Validate the entire batch before changing any destination pixels. Pitch
+     * may differ between VA and host memory; the logical plane shape may not. */
+    for (uint32_t i = 0; i < srcSurf->batchSize; i++) {
+        const NvBufSurfaceParams *a = &srcSurf->surfaceList[i];
+        const NvBufSurfaceParams *b = &dstSurf->surfaceList[i];
+        const NvBufSurfacePlaneParams *ap = &a->planeParams;
+        const NvBufSurfacePlaneParams *bp = &b->planeParams;
+        if (a->width != b->width || a->height != b->height || a->colorFormat != b->colorFormat ||
+            a->layout != NVBUF_LAYOUT_PITCH || b->layout != NVBUF_LAYOUT_PITCH ||
+            ap->num_planes == 0 || ap->num_planes != bp->num_planes ||
+            ap->num_planes > NVBUF_MAX_PLANES)
+            return -1;
+        for (uint32_t p = 0; p < ap->num_planes; p++) {
+            uint64_t bytes = (uint64_t)ap->width[p] * ap->bytesPerPix[p];
+            if (ap->width[p] != bp->width[p] || ap->height[p] != bp->height[p] ||
+                ap->bytesPerPix[p] != bp->bytesPerPix[p] || bytes == 0 || bytes > ap->pitch[p] ||
+                bytes > bp->pitch[p])
+                return -1;
+        }
     }
+
     for (uint32_t i = 0; i < srcSurf->batchSize; i++) {
         NvBufSurfaceParams *a = &srcSurf->surfaceList[i];
         NvBufSurfaceParams *b = &dstSurf->surfaceList[i];
-        uint32_t n = a->planeParams.num_planes < b->planeParams.num_planes
-                         ? a->planeParams.num_planes
-                         : b->planeParams.num_planes;
-        for (uint32_t p = 0; p < n; p++) {
-            uint32_t rows = a->planeParams.height[p] < b->planeParams.height[p]
-                                ? a->planeParams.height[p]
-                                : b->planeParams.height[p];
-            uint32_t bytes = a->planeParams.width[p] * a->planeParams.bytesPerPix[p];
-            if (bytes > b->planeParams.pitch[p])
-                bytes = b->planeParams.pitch[p];
+        int src_mapped = 0, dst_mapped = 0;
+        int rc = -1;
+        if (!src_device) {
+            if (NvBufSurfaceMap(srcSurf, (int)i, -1, NVBUF_MAP_READ) != 0)
+                return -1;
+            src_mapped = 1;
+        }
+        if (!dst_device) {
+            if (NvBufSurfaceMap(dstSurf, (int)i, -1, NVBUF_MAP_WRITE) != 0)
+                goto copy_done;
+            dst_mapped = 1;
+        }
+#ifdef MAINSTREAM_HAVE_VA
+        if (src_device && hipSetDevice((int)srcSurf->gpuId) != hipSuccess)
+            goto copy_done;
+        if (dst_device && hipSetDevice((int)dstSurf->gpuId) != hipSuccess)
+            goto copy_done;
+#endif
+        for (uint32_t p = 0; p < a->planeParams.num_planes; p++) {
+            const uint32_t bytes = a->planeParams.width[p] * a->planeParams.bytesPerPix[p];
+            const uint32_t rows = a->planeParams.height[p];
+            void *src = a->mappedAddr.addr[p];
+            void *dst = b->mappedAddr.addr[p];
+#ifdef MAINSTREAM_HAVE_VA
+            NvBufBatch *sb = nvbuf_batch_from_pub(srcSurf);
+            NvBufBatch *db = nvbuf_batch_from_pub(dstSurf);
+            if (src_device && (!sb->items[i].va ||
+                               nv_va_surface_hip_acquire(sb->items[i].va, &src, p) != NV_VA_OK))
+                goto copy_done;
+            if (dst_device && (!db->items[i].va ||
+                               nv_va_surface_hip_acquire(db->items[i].va, &dst, p) != NV_VA_OK))
+                goto copy_done;
+#endif
+            if (!src || !dst)
+                goto copy_done;
             for (uint32_t y = 0; y < rows; y++) {
-                memcpy((uint8_t *)b->mappedAddr.addr[p] + y * b->planeParams.pitch[p],
-                       (uint8_t *)a->mappedAddr.addr[p] + y * a->planeParams.pitch[p], bytes);
+                uint8_t *drow = (uint8_t *)dst + (size_t)y * b->planeParams.pitch[p];
+                const uint8_t *srow = (const uint8_t *)src + (size_t)y * a->planeParams.pitch[p];
+#ifdef MAINSTREAM_HAVE_VA
+                if (src_device || dst_device) {
+                    hipMemcpyKind kind =
+                        src_device ? (dst_device ? hipMemcpyDeviceToDevice : hipMemcpyDeviceToHost)
+                                   : hipMemcpyHostToDevice;
+                    if (hipMemcpy(drow, srow, bytes, kind) != hipSuccess)
+                        goto copy_done;
+                    continue;
+                }
+#endif
+                memcpy(drow, srow, bytes);
             }
         }
+        rc = 0;
+    copy_done:
+        if (src_mapped && NvBufSurfaceUnMap(srcSurf, (int)i, -1) != 0)
+            rc = -1;
+        if (dst_mapped && NvBufSurfaceUnMap(dstSurf, (int)i, -1) != 0)
+            rc = -1;
+        if (rc != 0)
+            return -1;
     }
-    NvBufSurfaceUnMap(srcSurf, -1, -1);
-    NvBufSurfaceUnMap(dstSurf, -1, -1);
     return 0;
 }
 

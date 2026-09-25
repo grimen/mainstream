@@ -19,6 +19,22 @@ endif()
 
 add_test(NAME nvbufsurface COMMAND test_nvbufsurface)
 
+add_executable(test_nvbufsurface_copy test_nvbufsurface_copy.c)
+target_include_directories(test_nvbufsurface_copy PRIVATE
+                           ${CMAKE_CURRENT_SOURCE_DIR}/../../../../includes)
+target_link_libraries(test_nvbufsurface_copy PRIVATE nvbufsurface)
+target_compile_options(test_nvbufsurface_copy PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvbufsurface_copy COMMAND test_nvbufsurface_copy)
+
+# On an AMD hardware host, a skipped device path must fail the local gate.
+file(GLOB NVBUFSURFACE_RENDER_NODES "/dev/dri/renderD*")
+if(EXISTS "/dev/kfd" AND NVBUFSURFACE_RENDER_NODES)
+    add_test(NAME nvbufsurface_copy_amd COMMAND test_nvbufsurface_copy)
+    set_tests_properties(nvbufsurface_copy_amd PROPERTIES
+                         ENVIRONMENT "MAINSTREAM_REQUIRE_AMD_COPY=1;MAINSTREAM_COPY_GPU_ID=0"
+                         LABELS hardware)
+endif()
+
 # This contract test fakes EGL image ownership and needs no render device.
 # It compiles the internal adapter directly because production only enables
 # the adapter when VA/HIP are available together.
