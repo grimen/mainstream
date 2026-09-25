@@ -354,7 +354,7 @@ NvVaStatus nv_va_surface_unref(NvVaSurface *s)
             close(fd);
         s->desc.planes[i].dmabuf_fd = -1;
     }
-    if (s->id && s->b)
+    if (!s->desc.external && s->id != VA_INVALID_SURFACE && s->b)
         vaDestroySurfaces(s->b->dpy, &s->id, 1);
     free(s);
     return NV_VA_OK;
@@ -442,14 +442,15 @@ NvVaStatus nv_va_surface_hip_acquire(NvVaSurface *s, void **dev_ptr, uint32_t pl
             }
         }
         if (slot < 0) {
-            int dupfd = dup(fd);
+            /* ROCm ExternalMemory borrows the fd; the surface keeps it
+             * alive until mapped views and the external object are released. */
             hipExternalMemoryHandleDesc hd;
             memset(&hd, 0, sizeof(hd));
             hd.type = hipExternalMemoryHandleTypeOpaqueFd;
-            hd.handle.fd = dupfd;
+            hd.handle.fd = fd;
             hd.size = s->desc.planes[i].size;
             if (hipImportExternalMemory(&s->ext[s->n_ext], &hd) != hipSuccess) {
-                close(dupfd);
+                nv_va_surface_hip_release(s);
                 return NV_VA_ERR_IMPORT;
             }
             fd_ext[s->n_ext] = fd;
@@ -470,8 +471,10 @@ NvVaStatus nv_va_surface_hip_acquire(NvVaSurface *s, void **dev_ptr, uint32_t pl
         bd.offset = s->desc.planes[i].offset;
         bd.size = psz;
         void *ptr = NULL;
-        if (hipExternalMemoryGetMappedBuffer(&ptr, s->ext[slot], &bd) != hipSuccess)
+        if (hipExternalMemoryGetMappedBuffer(&ptr, s->ext[slot], &bd) != hipSuccess) {
+            nv_va_surface_hip_release(s);
             return NV_VA_ERR_IMPORT;
+        }
         s->desc.planes[i].hip_ptr = ptr;
     }
     *dev_ptr = s->desc.planes[plane].hip_ptr;
@@ -482,7 +485,14 @@ NvVaStatus nv_va_surface_hip_release(NvVaSurface *s)
 {
     if (!s)
         return NV_VA_ERR_BAD_ARG;
-    /* import-once: keep mapping for surface lifetime; Destroy/unref tears it down */
+    /* Mapped HIP buffer views own references to the external allocation.
+     * Free the views before releasing the external object (ROCm CLR's
+     * hipExternalMemoryGetMappedBuffer / hipDestroyExternalMemory contract). */
+    for (uint32_t p = 0; p < s->desc.plane_count; p++) {
+        if (s->desc.planes[p].hip_ptr)
+            (void)hipFree(s->desc.planes[p].hip_ptr);
+        s->desc.planes[p].hip_ptr = NULL;
+    }
     for (int i = 0; i < s->n_ext; i++) {
         if (s->ext[i])
             (void)hipDestroyExternalMemory(s->ext[i]);

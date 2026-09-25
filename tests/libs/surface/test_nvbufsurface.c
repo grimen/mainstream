@@ -183,7 +183,8 @@ static void test_ns_v1_and_deviceinfo(void)
     CHECK(NvBufSurfaceUnMapEglImage(NULL, 0) == -1, "UnMapEglImage NULL surf");
     CHECK(NvBufSurfaceMapEglImage(s, 9) == -1, "MapEglImage bad index");
     CHECK(NvBufSurfaceMapNvmmBuffer(s, 0) == -1, "NVMM NS-v1");
-    CHECK(NvBufSurfaceUnMapNvmmBuffer(s, 0) == -1, "NVMM unmap NS-v1");
+    CHECK(NvBufSurfaceUnMapNvmmBuffer(s, 0) == NvBufSurfaceUnMapCudaBuffer(s, 0),
+          "NVMM unmap aliases CUDA unmap");
     CHECK(NvBufSurfaceMapNvmmBuffer(NULL, 0) == -1, "NVMM map rejects NULL surf");
     CHECK(NvBufSurfaceUnMapNvmmBuffer(NULL, 0) == -1, "NVMM unmap rejects NULL surf");
     CHECK(NvBufSurfaceMapNvmmBuffer(s, 9) == -1, "NVMM map rejects bad index");
@@ -241,10 +242,16 @@ static void test_device_path_or_skip(void)
     }
     CHECK(s->memType == NVBUF_MEM_CUDA_DEVICE || s->memType == NVBUF_MEM_DEFAULT, "dGPU default");
     CHECK(s->surfaceList[0].layout == NVBUF_LAYOUT_PITCH, "PL (linear policy)");
+#ifdef HAVE_SURFACE_VA
     CHECK(NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_READ_WRITE) == 0, "cpu map device surf");
     CHECK(s->surfaceList[0].mappedAddr.addr[0] != NULL, "Y mmap");
     CHECK(NvBufSurfaceMemSet(s, 0, 0, 0x7E) == 0, "memset device");
     CHECK(((unsigned char *)s->surfaceList[0].mappedAddr.addr[0])[0] == 0x7E, "saw fill");
+#else
+    CHECK(NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_READ_WRITE) == -1,
+          "HIP-only device memory has no CPU map");
+    CHECK(s->surfaceList[0].mappedAddr.addr[0] == NULL, "no CPU pointer to device memory");
+#endif
     CHECK(NvBufSurfaceMapCudaBuffer(s, 0) == 0, "HIP acquire");
     CHECK(s->surfaceList[0].mappedAddr.cudaPtr != NULL, "cudaPtr");
     CHECK(NvBufSurfaceUnMapCudaBuffer(s, 0) == 0, "HIP release");
@@ -253,7 +260,9 @@ static void test_device_path_or_skip(void)
     CHECK(s->surfaceList[0].mappedAddr.cudaPtr != NULL, "NVMM alias exposes HIP pointer");
     CHECK(NvBufSurfaceUnMapNvmmBuffer(s, 0) == 0, "NVMM alias HIP release");
     CHECK(s->surfaceList[0].mappedAddr.cudaPtr == NULL, "cudaPtr cleared by NVMM release");
+#ifdef HAVE_SURFACE_VA
     CHECK(NvBufSurfaceUnMap(s, 0, -1) == 0, "unmap");
+#endif
     CHECK(NvBufSurfaceDestroy(s) == 0, "destroy device");
 }
 
@@ -351,6 +360,10 @@ static void expect_egl_cleared(NvBufSurface *s, int index, const char *msg)
  */
 static void test_map_egl_device_or_skip(void)
 {
+#ifndef HAVE_SURFACE_VA
+    printf("SKIP MapEglImage (surface VA backend disabled)\n");
+    return;
+#endif
     if (!have_drm_render()) {
         printf("SKIP MapEglImage (no DRM render node)\n");
         return;

@@ -127,8 +127,6 @@ static void test_copy_amd(void)
         p.gpuId = gpu_id;
         NvBufSurface *host_src = NULL, *host_dst = NULL;
         NvBufSurface *dev_src = NULL, *dev_dst = NULL;
-        CHECK(NvBufSurfaceCreate(&host_src, 2, &p) == 0, "AMD copy host source");
-        CHECK(NvBufSurfaceCreate(&host_dst, 2, &p) == 0, "AMD copy host destination");
         p.memType = NVBUF_MEM_CUDA_DEVICE;
         (void)NvBufSurfaceCreate(&dev_src, 2, &p);
         if (!dev_src) {
@@ -138,6 +136,10 @@ static void test_copy_amd(void)
                 printf("SKIP AMD copy gpu=%u format=%zu (device allocation failed)\n", gpu_id, f);
             goto done;
         }
+        p.memType = cases[f].host_type;
+        CHECK(NvBufSurfaceCreate(&host_src, 2, &p) == 0, "AMD copy host source");
+        CHECK(NvBufSurfaceCreate(&host_dst, 2, &p) == 0, "AMD copy host destination");
+        p.memType = NVBUF_MEM_CUDA_DEVICE;
         CHECK(NvBufSurfaceCreate(&dev_dst, 2, &p) == 0, "AMD copy second device batch");
         if (!host_src || !host_dst || !dev_dst)
             goto done;

@@ -13,6 +13,10 @@
 typedef struct NvBufItem {
     void *sys;
     size_t sys_size;
+    bool borrowed; /* contiguous batch slices do not own the allocation */
+    bool hip_allocated;
+    bool hip_registered;
+    bool device_only;
     bool imported_mmap;
     int imported_fd;
     int cpu_mapped;

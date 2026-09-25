@@ -59,3 +59,62 @@ if(TEST_EGL_FOUND AND TEST_GBM_FOUND)
         add_test(NAME map_egl_rollback COMMAND test_map_egl_rollback)
     endif()
 endif()
+
+add_executable(test_allocate_contract test_allocate_contract.c)
+target_link_libraries(test_allocate_contract PRIVATE nvbufsurface)
+target_compile_options(test_allocate_contract PRIVATE -Wall -Wextra -Werror)
+add_test(NAME surface_allocate_contract COMMAND test_allocate_contract)
+# Explicit hardware runs: test_allocate_contract <HIP gpuId>. Never skip failures.
+
+find_path(SURFACE_TEST_HIP_INCLUDE hip/hip_runtime_api.h HINTS /opt/rocm/include)
+find_library(SURFACE_TEST_HIP_LIBRARY amdhip64 HINTS /opt/rocm/lib)
+if(SURFACE_TEST_HIP_INCLUDE AND SURFACE_TEST_HIP_LIBRARY)
+    target_compile_definitions(test_allocate_contract PRIVATE HAVE_HIP=1 __HIP_PLATFORM_AMD__=1)
+    target_include_directories(test_allocate_contract PRIVATE ${SURFACE_TEST_HIP_INCLUDE})
+    target_link_libraries(test_allocate_contract PRIVATE ${SURFACE_TEST_HIP_LIBRARY})
+endif()
+
+if(PkgConfig_FOUND AND SURFACE_TEST_HIP_INCLUDE AND SURFACE_TEST_HIP_LIBRARY)
+    pkg_check_modules(SURFACE_TEST_VA QUIET libva libva-drm libdrm)
+    if(SURFACE_TEST_VA_FOUND)
+        add_executable(test_va_destroy test_va_destroy.c)
+        target_compile_definitions(test_va_destroy PRIVATE __HIP_PLATFORM_AMD__=1)
+        target_include_directories(test_va_destroy PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../../includes
+            ${SURFACE_TEST_HIP_INCLUDE} ${SURFACE_TEST_VA_INCLUDE_DIRS})
+        target_link_directories(test_va_destroy PRIVATE ${SURFACE_TEST_VA_LIBRARY_DIRS})
+        target_link_libraries(test_va_destroy PRIVATE
+            ${SURFACE_TEST_HIP_LIBRARY} ${SURFACE_TEST_VA_LIBRARIES})
+        target_compile_options(test_va_destroy PRIVATE -Wall -Wextra -Werror)
+        add_test(NAME surface_va_destroy COMMAND test_va_destroy)
+    endif()
+endif()
+
+# GNU/ELF link wrapping keeps allocation fault injection outside production.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND MAINSTREAM_SURFACE_ENABLE_HIP AND
+   SURFACE_TEST_HIP_INCLUDE AND SURFACE_TEST_HIP_LIBRARY)
+    add_executable(test_allocate_rollback test_allocate_rollback.c)
+    target_link_libraries(test_allocate_rollback PRIVATE nvbufsurface)
+    target_include_directories(test_allocate_rollback PRIVATE ${SURFACE_TEST_HIP_INCLUDE})
+    target_compile_definitions(test_allocate_rollback PRIVATE __HIP_PLATFORM_AMD__=1)
+    target_compile_options(test_allocate_rollback PRIVATE -Wall -Wextra -Werror)
+    foreach(symbol calloc free posix_memalign hipGetDevice hipSetDevice hipMalloc
+                   hipMallocManaged hipFree hipHostRegister hipHostUnregister)
+        target_link_options(test_allocate_rollback PRIVATE "-Wl,--wrap=${symbol}")
+    endforeach()
+    add_test(NAME surface_allocate_rollback COMMAND test_allocate_rollback)
+endif()
+
+get_target_property(SURFACE_DEFINITIONS nvbufsurface COMPILE_DEFINITIONS)
+if("MAINSTREAM_HAVE_VA=1" IN_LIST SURFACE_DEFINITIONS)
+    target_compile_definitions(test_allocate_contract PRIVATE HAVE_SURFACE_VA=1)
+    target_compile_definitions(test_nvbufsurface PRIVATE HAVE_SURFACE_VA=1)
+endif()
+
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND AND CMAKE_NM)
+    add_test(NAME surface_header_oracle COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_symbols.py
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../includes/nvbufsurface.h
+        $<TARGET_FILE:nvbufsurface> ${CMAKE_NM})
+endif()

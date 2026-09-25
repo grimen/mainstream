@@ -18,7 +18,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#ifdef MAINSTREAM_HAVE_VA
+#ifdef MAINSTREAM_HAVE_HIP
 #include <hip/hip_runtime_api.h>
 #endif
 #ifdef __linux__
@@ -44,6 +44,8 @@ static uint32_t align_up(uint32_t v, uint32_t a)
 int nvbuf_format_planes(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h, uint32_t align,
                         NvBufSurfacePlaneParams *pp)
 {
+    if (!w || !h)
+        return -1;
     memset(pp, 0, sizeof(*pp));
     switch (fmt) {
         case NVBUF_COLOR_FORMAT_GRAY8:
@@ -60,8 +62,8 @@ int nvbuf_format_planes(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h, uin
             pp->width[0] = w;
             pp->height[0] = h;
             pp->bytesPerPix[0] = 1;
-            pp->width[1] = w / 2;
-            pp->height[1] = h / 2;
+            pp->width[1] = w / 2 + w % 2;
+            pp->height[1] = h / 2 + h % 2;
             pp->bytesPerPix[1] = 2;
             break;
         case NVBUF_COLOR_FORMAT_YUV420:
@@ -70,11 +72,11 @@ int nvbuf_format_planes(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h, uin
             pp->width[0] = w;
             pp->height[0] = h;
             pp->bytesPerPix[0] = 1;
-            pp->width[1] = w / 2;
-            pp->height[1] = h / 2;
+            pp->width[1] = w / 2 + w % 2;
+            pp->height[1] = h / 2 + h % 2;
             pp->bytesPerPix[1] = 1;
-            pp->width[2] = w / 2;
-            pp->height[2] = h / 2;
+            pp->width[2] = w / 2 + w % 2;
+            pp->height[2] = h / 2 + h % 2;
             pp->bytesPerPix[2] = 1;
             break;
         case NVBUF_COLOR_FORMAT_RGBA:
@@ -100,8 +102,8 @@ int nvbuf_format_planes(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h, uin
             pp->width[0] = w;
             pp->height[0] = h;
             pp->bytesPerPix[0] = 2;
-            pp->width[1] = w / 2;
-            pp->height[1] = h / 2;
+            pp->width[1] = w / 2 + w % 2;
+            pp->height[1] = h / 2 + h % 2;
             pp->bytesPerPix[1] = 4;
             break;
         default:
@@ -109,8 +111,12 @@ int nvbuf_format_planes(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h, uin
     }
     uint32_t off = 0;
     for (uint32_t i = 0; i < pp->num_planes; i++) {
-        uint32_t row = pp->width[i] * pp->bytesPerPix[i];
-        pp->pitch[i] = align_up(row, align);
+        uint64_t row = (uint64_t)pp->width[i] * pp->bytesPerPix[i];
+        if (row > UINT32_MAX - (align > 1 ? align - 1 : 0))
+            return -1;
+        pp->pitch[i] = align_up((uint32_t)row, align);
+        if ((uint64_t)pp->pitch[i] * pp->height[i] > UINT32_MAX - off)
+            return -1;
         pp->offset[i] = off;
         pp->psize[i] = pp->pitch[i] * pp->height[i];
         off += pp->psize[i];
@@ -176,10 +182,18 @@ static int memtype_supported(NvBufSurfaceMemType t)
     switch (t) {
         case NVBUF_MEM_DEFAULT:
         case NVBUF_MEM_CUDA_DEVICE:
+#ifdef MAINSTREAM_HAVE_HIP
+            return 1;
+#else
             return nvbuf_va_available();
+#endif
         case NVBUF_MEM_CUDA_PINNED:
         case NVBUF_MEM_CUDA_UNIFIED:
-            return nvbuf_va_available(); /* HIP present with VA build */
+#ifdef MAINSTREAM_HAVE_HIP
+            return 1;
+#else
+            return 0;
+#endif
         case NVBUF_MEM_SYSTEM:
             return 1;
         default:
@@ -210,8 +224,8 @@ static int fill_params(NvBufSurfaceParams *sp, const NvBufSurfaceCreateParams *p
     return 0;
 }
 
-static int alloc_system_item(NvBufItem *it, NvBufSurfaceParams *sp, NvBufSurfaceCreateParams *p,
-                             uint32_t align)
+static int alloc_linear_item(NvBufItem *it, NvBufSurfaceParams *sp, NvBufSurfaceCreateParams *p,
+                             uint32_t align, uint32_t count)
 {
     NvBufSurfacePlaneParams pp;
     uint32_t total;
@@ -235,12 +249,44 @@ static int alloc_system_item(NvBufItem *it, NvBufSurfaceParams *sp, NvBufSurface
         for (uint32_t i = 0; i < pp.num_planes; i++)
             total += pp.psize[i];
     }
-    void *mem = NULL;
-    if (posix_memalign(&mem, 64, total != 0 ? total : 1) != 0)
+    if (!total || count > SIZE_MAX / total)
         return -1;
-    memset(mem, 0, total);
+    size_t bytes = (size_t)total * count;
+    void *mem = NULL;
+#ifdef MAINSTREAM_HAVE_HIP
+    int saved = 0;
+    if (p->memType != NVBUF_MEM_SYSTEM) {
+        if (hipGetDevice(&saved) != hipSuccess || hipSetDevice((int)p->gpuId) != hipSuccess)
+            return -1;
+        hipError_t rc;
+        if (p->memType == NVBUF_MEM_CUDA_UNIFIED)
+            rc = hipMallocManaged(&mem, bytes, hipMemAttachGlobal);
+        else if (p->memType == NVBUF_MEM_CUDA_DEVICE)
+            rc = hipMalloc(&mem, bytes);
+        else {
+            rc = posix_memalign(&mem, 64, bytes) == 0
+                     ? hipHostRegister(mem, bytes, hipHostRegisterDefault)
+                     : hipErrorOutOfMemory;
+            if (rc != hipSuccess) {
+                free(mem);
+                mem = NULL;
+            }
+        }
+        (void)hipSetDevice(saved);
+        if (rc != hipSuccess)
+            return -1;
+        it->hip_registered = p->memType == NVBUF_MEM_CUDA_PINNED;
+        it->hip_allocated = !it->hip_registered;
+        it->device_only = p->memType == NVBUF_MEM_CUDA_DEVICE;
+    }
+    else
+#endif
+        if (posix_memalign(&mem, 64, bytes) != 0)
+        return -1;
+    if (!it->device_only)
+        memset(mem, 0, bytes);
     it->sys = mem;
-    it->sys_size = total;
+    it->sys_size = bytes;
     fill_params(sp, p, &pp, mem, total, 0);
     return 0;
 }
@@ -263,49 +309,58 @@ static int alloc_va_item(NvBufBatch *b, NvBufItem *it, NvBufSurfaceParams *sp,
     if (nv_va_surface_desc(it->va, &d) != NV_VA_OK)
         return -1;
     NvBufSurfacePlaneParams pp;
-    memset(&pp, 0, sizeof(pp));
-    pp.num_planes = d.plane_count;
+    if (nvbuf_format_planes(p->colorFormat, d.width, d.height, 1, &pp) != 0 ||
+        d.plane_count != pp.num_planes)
+        return -1;
     uint32_t total = 0;
     for (uint32_t i = 0; i < d.plane_count; i++) {
-        pp.width[i] = (i == 0) ? d.width : d.width / 2;
-        pp.height[i] = (i == 0) ? d.height : d.height / 2;
-        if (d.format == NV_VA_FORMAT_RGBA || d.format == NV_VA_FORMAT_BGRA) {
-            pp.width[i] = d.width;
-            pp.height[i] = d.height;
-        }
-        if (d.format == NV_VA_FORMAT_GRAY8) {
-            pp.width[i] = d.width;
-            pp.height[i] = d.height;
-        }
+        /* The seam size is the DMABUF object extent, not this plane's size.
+         * Several planes can share an object; never count it once per plane. */
+        uint64_t size = (uint64_t)d.planes[i].pitch * pp.height[i];
+        if (d.planes[i].pitch < pp.pitch[i] || size > UINT32_MAX ||
+            (uint64_t)d.planes[i].offset + size > d.planes[i].size)
+            return -1;
         pp.pitch[i] = d.planes[i].pitch;
         pp.offset[i] = d.planes[i].offset;
-        pp.psize[i] = (uint32_t)d.planes[i].size;
-        pp.bytesPerPix[i] = (i == 0) ? 1 : 2;
-        if (d.format == NV_VA_FORMAT_I420 || d.format == NV_VA_FORMAT_GRAY8)
-            pp.bytesPerPix[i] = 1;
-        if (d.format == NV_VA_FORMAT_P010)
-            pp.bytesPerPix[i] = (i == 0) ? 2 : 4;
-        if (d.format == NV_VA_FORMAT_RGBA || d.format == NV_VA_FORMAT_BGRA)
-            pp.bytesPerPix[i] = 4;
-        if (d.format == NV_VA_FORMAT_RGB || d.format == NV_VA_FORMAT_BGR)
-            pp.bytesPerPix[i] = 3;
-        total += pp.psize[i];
+        pp.psize[i] = (uint32_t)size;
+        int shared = 0;
+        for (uint32_t j = 0; j < i; j++)
+            if (d.planes[j].dmabuf_fd == d.planes[i].dmabuf_fd)
+                shared = 1;
+        if (!shared) {
+            if (d.planes[i].size > UINT32_MAX - total)
+                return -1;
+            total += (uint32_t)d.planes[i].size;
+        }
     }
-    fill_params(sp, p, &pp, NULL, total,
+    void *device = NULL;
+    if (nv_va_surface_hip_acquire(it->va, &device, 0) != NV_VA_OK)
+        return -1;
+    fill_params(sp, p, &pp, device, total,
                 (uint64_t)(d.planes[0].dmabuf_fd >= 0 ? d.planes[0].dmabuf_fd : 0));
     return 0;
 }
 #endif
 
-static int create_batch(NvBufSurface **out, uint32_t batchSize, NvBufSurfaceCreateParams *params)
+static int create_batch(NvBufSurface **out, uint32_t batchSize,
+                        const NvBufSurfaceCreateParams *input, uint32_t align)
 {
-    if (!out || !params || batchSize == 0)
+    if (!out || !input || batchSize == 0)
         return -1;
+    NvBufSurfaceCreateParams local = *input;
+    NvBufSurfaceCreateParams *params = &local;
     NvBufSurfaceMemType mt = resolve_memtype(params->memType);
+    params->memType = mt;
     if (!memtype_supported(params->memType))
         return -1;
-    if (params->layout == NVBUF_LAYOUT_BLOCK_LINEAR)
+    if (!params->size && params->layout != NVBUF_LAYOUT_PITCH)
         return -1;
+    if (!params->size) {
+        NvBufSurfacePlaneParams checked;
+        if (nvbuf_format_planes(params->colorFormat, params->width, params->height, align,
+                                &checked) != 0)
+            return -1;
+    }
 
     NvBufBatch *b = calloc(1, sizeof(*b));
     if (!b)
@@ -326,27 +381,43 @@ static int create_batch(NvBufSurface **out, uint32_t batchSize, NvBufSurfaceCrea
     b->pub.memType = mt;
     b->pub.isImportedBuf = false;
 
-    uint32_t align = 64;
-    if (params->isContiguous && mt != NVBUF_MEM_SYSTEM) {
-        /* v1: contiguous only for SYSTEM */
-        free(b->items);
-        free(b->pub.surfaceList);
-        free(b);
-        return -1;
-    }
-
+    /* VA supplies shareable DMABUF images. Raw buffers and caller-mandated
+     * contiguous/unpadded storage need HIP's linear allocator instead. */
+    int linear = mt != NVBUF_MEM_CUDA_DEVICE || params->size || params->isContiguous || align == 2;
+#ifdef MAINSTREAM_HAVE_VA
+    /* VA RGBX/BGRX are four-byte formats, never packed RGB/BGR. Formats
+     * without an exact seam representation use native HIP storage. */
+    if (params->colorFormat == NVBUF_COLOR_FORMAT_RGB ||
+        params->colorFormat == NVBUF_COLOR_FORMAT_BGR ||
+        (int)nvbuf_to_va_format(params->colorFormat) < 0)
+        linear = 1;
+#else
+    linear = 1;
+#endif
     for (uint32_t i = 0; i < batchSize; i++) {
         int rc;
-        if (mt == NVBUF_MEM_SYSTEM || mt == NVBUF_MEM_CUDA_PINNED || mt == NVBUF_MEM_CUDA_UNIFIED) {
-            rc = alloc_system_item(&b->items[i], &b->pub.surfaceList[i], params, align);
+        if (linear && params->isContiguous && i > 0) {
+            b->pub.surfaceList[i] = b->pub.surfaceList[0];
+            b->items[i].sys =
+                (uint8_t *)b->items[0].sys + (size_t)i * b->pub.surfaceList[0].dataSize;
+            b->items[i].sys_size = b->pub.surfaceList[0].dataSize;
+            b->items[i].borrowed = true;
+            b->items[i].device_only = b->items[0].device_only;
+            b->pub.surfaceList[i].dataPtr = b->items[i].sys;
+            rc = 0;
+        }
+        else if (linear) {
+            rc = alloc_linear_item(&b->items[i], &b->pub.surfaceList[i], params, align,
+                                   params->isContiguous ? batchSize : 1);
 #ifdef MAINSTREAM_HAVE_VA
         }
-        else if (mt == NVBUF_MEM_CUDA_DEVICE) {
+        else {
             rc = alloc_va_item(b, &b->items[i], &b->pub.surfaceList[i], params);
-#endif
+#else
         }
         else {
             rc = -1;
+#endif
         }
         if (rc != 0) {
             NvBufSurfaceDestroy(&b->pub);
@@ -358,19 +429,56 @@ static int create_batch(NvBufSurface **out, uint32_t batchSize, NvBufSurfaceCrea
     return 0;
 }
 
+static int create_on_device(NvBufSurface **surf, uint32_t batchSize,
+                            const NvBufSurfaceCreateParams *params, uint32_t align)
+{
+#ifdef MAINSTREAM_HAVE_HIP
+    int saved = 0;
+    int select =
+        params && params->memType != NVBUF_MEM_SYSTEM && memtype_supported(params->memType);
+    if (select && (params->gpuId > INT_MAX || hipGetDevice(&saved) != hipSuccess ||
+                   hipSetDevice((int)params->gpuId) != hipSuccess))
+        return -1;
+#endif
+    int rc = create_batch(surf, batchSize, params, align);
+#ifdef MAINSTREAM_HAVE_HIP
+    if (select)
+        (void)hipSetDevice(saved);
+#endif
+    return rc;
+}
+
 int NvBufSurfaceCreate(NvBufSurface **surf, uint32_t batchSize, NvBufSurfaceCreateParams *params)
 {
-    return create_batch(surf, batchSize, params);
+    return create_on_device(surf, batchSize, params, 64);
 }
 
 int NvBufSurfaceAllocate(NvBufSurface **surf, uint32_t batchSize,
                          NvBufSurfaceAllocateParams *paramsext)
 {
-    if (!paramsext)
+    if (!surf || !paramsext ||
+        (paramsext->displayscanformat != NVBUF_DISPLAYSCANFORMAT_PROGRESSIVE &&
+         paramsext->displayscanformat != NVBUF_DISPLAYSCANFORMAT_INTERLACED))
         return -1;
-    NvBufSurfaceCreateParams p = paramsext->params;
-    (void)paramsext->disablePitchPadding;
-    return create_batch(surf, batchSize, &p);
+    NvBufSurface *allocated = NULL;
+    if (create_on_device(&allocated, batchSize, &paramsext->params,
+                         paramsext->disablePitchPadding ? 2 : 64) != 0)
+        return -1;
+    for (uint32_t i = 0; i < batchSize; i++) {
+        NvBufSurfaceParams *sp = &allocated->surfaceList[i];
+        sp->paramex = calloc(1, sizeof(*sp->paramex));
+        if (!sp->paramex) {
+            NvBufSurfaceDestroy(allocated);
+            return -1;
+        }
+        for (uint32_t p = 0; p < sp->planeParams.num_planes; p++) {
+            sp->paramex->planeParamsex.scanformat[p] = paramsext->displayscanformat;
+            if (paramsext->displayscanformat == NVBUF_DISPLAYSCANFORMAT_INTERLACED)
+                sp->paramex->planeParamsex.secondfieldoffset[p] = sp->planeParams.pitch[p];
+        }
+    }
+    *surf = allocated;
+    return 0;
 }
 
 int NvBufSurfaceDestroy(NvBufSurface *surf)
@@ -378,6 +486,12 @@ int NvBufSurfaceDestroy(NvBufSurface *surf)
     if (!surf)
         return -1;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
+#ifdef MAINSTREAM_HAVE_HIP
+    int original = 0;
+    int selected = surf->memType != NVBUF_MEM_SYSTEM && hipGetDevice(&original) == hipSuccess;
+    if (selected)
+        (void)hipSetDevice((int)surf->gpuId);
+#endif
     live_del(b);
 #ifdef MAINSTREAM_HAVE_EGL
     (void)NvBufSurfaceUnMapEglImage(surf, -1);
@@ -389,9 +503,24 @@ int NvBufSurfaceDestroy(NvBufSurface *surf)
             while (it->cpu_plane_refs[p])
                 (void)NvBufSurfaceUnMap(surf, (int)i, (int)p);
         }
+        free(b->pub.surfaceList[i].paramex);
 #ifdef MAINSTREAM_HAVE_VA
         if (it->va)
             nv_va_surface_unref(it->va);
+#endif
+        if (it->borrowed)
+            continue;
+#ifdef MAINSTREAM_HAVE_HIP
+        if (it->hip_registered)
+            (void)hipHostUnregister(it->sys);
+        if (it->hip_allocated) {
+            int saved = 0;
+            (void)hipGetDevice(&saved);
+            (void)hipSetDevice((int)surf->gpuId);
+            (void)hipFree(it->sys);
+            (void)hipSetDevice(saved);
+            continue;
+        }
 #endif
         if (it->imported_mmap) {
             munmap(it->sys, it->sys_size);
@@ -407,6 +536,10 @@ int NvBufSurfaceDestroy(NvBufSurface *surf)
     free(b->pub.surfaceList);
     free(b->items);
     free(b);
+#ifdef MAINSTREAM_HAVE_HIP
+    if (selected)
+        (void)hipSetDevice(original);
+#endif
     return 0;
 }
 
@@ -469,7 +602,7 @@ static int map_plane(NvBufItem *it, NvBufSurfaceParams *sp, uint32_t p)
     else
 #endif
     {
-        if (!it->sys || sp->planeParams.offset[p] >= it->sys_size)
+        if (!it->sys || it->device_only || sp->planeParams.offset[p] >= it->sys_size)
             return -1;
         if (it->imported_mmap && it->cpu_mapped == 0 && imported_sync(it->imported_fd, 1) != 0)
             return -1;
@@ -564,7 +697,7 @@ int NvBufSurfaceCopy(NvBufSurface *srcSurf, NvBufSurface *dstSurf)
         return -1;
     const int src_device = srcSurf->memType == NVBUF_MEM_CUDA_DEVICE;
     const int dst_device = dstSurf->memType == NVBUF_MEM_CUDA_DEVICE;
-#ifndef MAINSTREAM_HAVE_VA
+#ifndef MAINSTREAM_HAVE_HIP
     if (src_device || dst_device)
         return -1;
 #else
@@ -608,7 +741,7 @@ int NvBufSurfaceCopy(NvBufSurface *srcSurf, NvBufSurface *dstSurf)
                 goto copy_done;
             dst_mapped = 1;
         }
-#ifdef MAINSTREAM_HAVE_VA
+#ifdef MAINSTREAM_HAVE_HIP
         if (src_device && hipSetDevice((int)srcSurf->gpuId) != hipSuccess)
             goto copy_done;
         if (dst_device && hipSetDevice((int)dstSurf->gpuId) != hipSuccess)
@@ -619,22 +752,42 @@ int NvBufSurfaceCopy(NvBufSurface *srcSurf, NvBufSurface *dstSurf)
             const uint32_t rows = a->planeParams.height[p];
             void *src = a->mappedAddr.addr[p];
             void *dst = b->mappedAddr.addr[p];
+            if (src_device) {
 #ifdef MAINSTREAM_HAVE_VA
-            NvBufBatch *sb = nvbuf_batch_from_pub(srcSurf);
-            NvBufBatch *db = nvbuf_batch_from_pub(dstSurf);
-            if (src_device && (!sb->items[i].va ||
-                               nv_va_surface_hip_acquire(sb->items[i].va, &src, p) != NV_VA_OK))
-                goto copy_done;
-            if (dst_device && (!db->items[i].va ||
-                               nv_va_surface_hip_acquire(db->items[i].va, &dst, p) != NV_VA_OK))
-                goto copy_done;
+                NvBufBatch *sb = nvbuf_batch_from_pub(srcSurf);
+                if (sb->items[i].va) {
+                    if (nv_va_surface_hip_acquire(sb->items[i].va, &src, p) != NV_VA_OK)
+                        goto copy_done;
+                }
+                else
 #endif
+                {
+                    if (!a->dataPtr)
+                        goto copy_done;
+                    src = (uint8_t *)a->dataPtr + a->planeParams.offset[p];
+                }
+            }
+            if (dst_device) {
+#ifdef MAINSTREAM_HAVE_VA
+                NvBufBatch *db = nvbuf_batch_from_pub(dstSurf);
+                if (db->items[i].va) {
+                    if (nv_va_surface_hip_acquire(db->items[i].va, &dst, p) != NV_VA_OK)
+                        goto copy_done;
+                }
+                else
+#endif
+                {
+                    if (!b->dataPtr)
+                        goto copy_done;
+                    dst = (uint8_t *)b->dataPtr + b->planeParams.offset[p];
+                }
+            }
             if (!src || !dst)
                 goto copy_done;
             for (uint32_t y = 0; y < rows; y++) {
                 uint8_t *drow = (uint8_t *)dst + (size_t)y * b->planeParams.pitch[p];
                 const uint8_t *srow = (const uint8_t *)src + (size_t)y * a->planeParams.pitch[p];
-#ifdef MAINSTREAM_HAVE_VA
+#ifdef MAINSTREAM_HAVE_HIP
                 if (src_device || dst_device) {
                     hipMemcpyKind kind =
                         src_device ? (dst_device ? hipMemcpyDeviceToDevice : hipMemcpyDeviceToHost)
@@ -832,8 +985,7 @@ int NvBufSurfaceImport(NvBufSurface **out_nvbuf_surf, const NvBufSurfaceMapParam
     if (in_params->memType != NVBUF_MEM_SYSTEM)
         return -1;
     if (in_params->fd > INT_MAX || in_params->num_planes == 0 ||
-        in_params->num_planes > NVBUF_MAX_PLANES ||
-        in_params->layout != NVBUF_LAYOUT_PITCH ||
+        in_params->num_planes > NVBUF_MAX_PLANES || in_params->layout != NVBUF_LAYOUT_PITCH ||
         in_params->planes[0].width == 0 || in_params->planes[0].height == 0 ||
         nvbuf_format_planes(in_params->colorFormat, in_params->planes[0].width,
                             in_params->planes[0].height, 1, &expected) != 0 ||
@@ -845,8 +997,8 @@ int NvBufSurfaceImport(NvBufSurface **out_nvbuf_surf, const NvBufSurfaceMapParam
         uint64_t needed = (uint64_t)p->pitch * p->height;
         uint64_t plane_size = p->psize ? p->psize : needed;
         uint64_t end = (uint64_t)p->offset + plane_size;
-        if (p->width != expected.width[i] || p->height != expected.height[i] ||
-            p->pitch < row || plane_size < needed || end > UINT32_MAX)
+        if (p->width != expected.width[i] || p->height != expected.height[i] || p->pitch < row ||
+            plane_size < needed || end > UINT32_MAX)
             return -1;
         if (end > size)
             size = end;
@@ -953,19 +1105,29 @@ int NvBufSurfaceMapCudaBuffer(NvBufSurface *surf, int index)
 {
     if (!valid_index(surf, index))
         return -1;
-#ifdef MAINSTREAM_HAVE_VA
+#ifdef MAINSTREAM_HAVE_HIP
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
     for (uint32_t i = lo; i < hi; i++) {
         NvBufItem *it = &b->items[i];
-        if (!it->va)
-            return -1;
-        void *ptr = NULL;
-        if (nv_va_surface_hip_acquire(it->va, &ptr, 0) != NV_VA_OK)
-            return -1;
-        surf->surfaceList[i].mappedAddr.cudaPtr = ptr;
-        it->dev_mapped++;
+#ifdef MAINSTREAM_HAVE_VA
+        if (it->va) {
+            void *ptr = NULL;
+            if (nv_va_surface_hip_acquire(it->va, &ptr, 0) != NV_VA_OK)
+                return -1;
+            surf->surfaceList[i].mappedAddr.cudaPtr = ptr;
+            it->dev_mapped++;
+            continue;
+        }
+#endif
+        {
+            if (surf->memType == NVBUF_MEM_SYSTEM || !it->sys)
+                return -1;
+            surf->surfaceList[i].mappedAddr.cudaPtr = it->sys;
+            it->dev_mapped++;
+            continue;
+        }
     }
     return 0;
 #else
@@ -977,13 +1139,13 @@ int NvBufSurfaceUnMapCudaBuffer(NvBufSurface *surf, int index)
 {
     if (!valid_index(surf, index))
         return -1;
-#ifdef MAINSTREAM_HAVE_VA
+#ifdef MAINSTREAM_HAVE_HIP
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
     for (uint32_t i = lo; i < hi; i++) {
-        if (b->items[i].va)
-            nv_va_surface_hip_release(b->items[i].va);
+        /* Allocation owns the cached HIP import until Destroy. A public
+         * unmap must not invalidate the allocation's dataPtr. */
         surf->surfaceList[i].mappedAddr.cudaPtr = NULL;
         if (b->items[i].dev_mapped > 0)
             b->items[i].dev_mapped--;
