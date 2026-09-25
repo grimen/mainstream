@@ -16,6 +16,7 @@ typedef struct NvBufItem {
     bool imported_mmap;
     int imported_fd;
     int cpu_mapped;
+    uint32_t cpu_plane_refs[NVBUF_MAX_PLANES];
     int dev_mapped;
 #ifdef MAINSTREAM_HAVE_VA
     NvVaSurface *va;

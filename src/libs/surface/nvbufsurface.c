@@ -384,8 +384,11 @@ int NvBufSurfaceDestroy(NvBufSurface *surf)
 #endif
     for (uint32_t i = 0; i < b->nitem; i++) {
         NvBufItem *it = &b->items[i];
-        if (it->cpu_mapped)
-            NvBufSurfaceUnMap(surf, (int)i, -1);
+        for (uint32_t p = 0;
+             p < surf->surfaceList[i].planeParams.num_planes && p < NVBUF_MAX_PLANES; p++) {
+            while (it->cpu_plane_refs[p])
+                (void)NvBufSurfaceUnMap(surf, (int)i, (int)p);
+        }
 #ifdef MAINSTREAM_HAVE_VA
         if (it->va)
             nv_va_surface_unref(it->va);
@@ -429,13 +432,80 @@ static int imported_sync(int fd, int start)
 
 static int valid_index(const NvBufSurface *s, int index)
 {
-    return s && (index == -1 || (index >= 0 && (uint32_t)index < s->batchSize));
+    return s && s->surfaceList && s->batchSize > 0 &&
+           (index == -1 || (index >= 0 && (uint32_t)index < s->batchSize));
+}
+
+static int valid_map_range(const NvBufSurface *surf, int index, int plane)
+{
+    if (!valid_index(surf, index) || plane < -1)
+        return -1;
+    uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
+    uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
+    for (uint32_t i = lo; i < hi; i++) {
+        uint32_t n = surf->surfaceList[i].planeParams.num_planes;
+        if (n == 0 || n > NVBUF_MAX_PLANES || (plane >= 0 && (uint32_t)plane >= n))
+            return -1;
+    }
+    return 0;
+}
+
+static int map_plane(NvBufItem *it, NvBufSurfaceParams *sp, uint32_t p)
+{
+    if (it->cpu_mapped == INT_MAX || it->cpu_plane_refs[p] == UINT32_MAX)
+        return -1;
+    if (it->cpu_plane_refs[p]) {
+        it->cpu_plane_refs[p]++;
+        it->cpu_mapped++;
+        return 0;
+    }
+#ifdef MAINSTREAM_HAVE_VA
+    if (it->va) {
+        void *addr = NULL;
+        if (nv_va_surface_map_cpu(it->va, &addr, p) != NV_VA_OK)
+            return -1;
+        sp->mappedAddr.addr[p] = addr;
+    }
+    else
+#endif
+    {
+        if (!it->sys || sp->planeParams.offset[p] >= it->sys_size)
+            return -1;
+        if (it->imported_mmap && it->cpu_mapped == 0 && imported_sync(it->imported_fd, 1) != 0)
+            return -1;
+        sp->mappedAddr.addr[p] = (uint8_t *)it->sys + sp->planeParams.offset[p];
+    }
+    it->cpu_plane_refs[p] = 1;
+    it->cpu_mapped++;
+    return 0;
+}
+
+static int unmap_plane(NvBufItem *it, NvBufSurfaceParams *sp, uint32_t p)
+{
+    if (!it->cpu_plane_refs[p])
+        return -1;
+    it->cpu_plane_refs[p]--;
+    it->cpu_mapped--;
+    if (it->cpu_plane_refs[p])
+        return 0;
+#ifdef MAINSTREAM_HAVE_VA
+    if (it->va) {
+        int rc = nv_va_surface_unmap_cpu(it->va, sp->mappedAddr.addr[p]) == NV_VA_OK ? 0 : -1;
+        sp->mappedAddr.addr[p] = NULL;
+        return rc;
+    }
+#endif
+    int rc = 0;
+    if (it->imported_mmap && it->cpu_mapped == 0)
+        rc = imported_sync(it->imported_fd, 0);
+    sp->mappedAddr.addr[p] = NULL;
+    return rc;
 }
 
 int NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type)
 {
-    (void)type;
-    if (!valid_index(surf, index))
+    if (valid_map_range(surf, index, plane) != 0 ||
+        (type != NVBUF_MAP_READ && type != NVBUF_MAP_WRITE && type != NVBUF_MAP_READ_WRITE))
         return -1;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
@@ -445,74 +515,47 @@ int NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMap
         NvBufItem *it = &b->items[i];
         uint32_t plo = (plane == -1) ? 0 : (uint32_t)plane;
         uint32_t phi = (plane == -1) ? sp->planeParams.num_planes : (uint32_t)plane + 1;
-        if (phi > sp->planeParams.num_planes)
-            return -1;
-#ifdef MAINSTREAM_HAVE_VA
-        if (it->va) {
-            for (uint32_t p = plo; p < phi; p++) {
-                void *addr = NULL;
-                if (nv_va_surface_map_cpu(it->va, &addr, p) != NV_VA_OK)
-                    return -1;
-                sp->mappedAddr.addr[p] = addr;
+        for (uint32_t p = plo; p < phi; p++) {
+            if (map_plane(it, sp, p) != 0) {
+                for (uint32_t q = plo; q < p; q++)
+                    (void)unmap_plane(it, sp, q);
+                for (uint32_t j = lo; j < i; j++) {
+                    NvBufSurfaceParams *prev = &surf->surfaceList[j];
+                    uint32_t first = (plane == -1) ? 0 : (uint32_t)plane;
+                    uint32_t last = (plane == -1) ? prev->planeParams.num_planes : first + 1;
+                    for (uint32_t q = first; q < last; q++)
+                        (void)unmap_plane(&b->items[j], prev, q);
+                }
+                return -1;
             }
-            it->cpu_mapped++;
-            continue;
         }
-#endif
-        if (!it->sys)
-            return -1;
-        if (it->imported_mmap && it->cpu_mapped == 0 &&
-            imported_sync(it->imported_fd, 1) != 0)
-            return -1;
-        for (uint32_t p = plo; p < phi; p++)
-            sp->mappedAddr.addr[p] = (uint8_t *)it->sys + sp->planeParams.offset[p];
-        it->cpu_mapped++;
     }
     return 0;
 }
 
 int NvBufSurfaceUnMap(NvBufSurface *surf, int index, int plane)
 {
-    if (!valid_index(surf, index))
+    if (valid_map_range(surf, index, plane) != 0)
         return -1;
-    int result = 0;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
+    int any = 0;
+    int failed = 0;
     for (uint32_t i = lo; i < hi; i++) {
         NvBufSurfaceParams *sp = &surf->surfaceList[i];
         NvBufItem *it = &b->items[i];
         uint32_t plo = (plane == -1) ? 0 : (uint32_t)plane;
         uint32_t phi = (plane == -1) ? sp->planeParams.num_planes : (uint32_t)plane + 1;
-#ifdef MAINSTREAM_HAVE_VA
-        if (it->va) {
-            if (it->cpu_mapped > 0)
-                it->cpu_mapped--;
-            if (it->cpu_mapped == 0) {
-                for (uint32_t p = plo; p < phi; p++) {
-                    if (sp->mappedAddr.addr[p])
-                        nv_va_surface_unmap_cpu(it->va, sp->mappedAddr.addr[p]);
-                    sp->mappedAddr.addr[p] = NULL;
-                }
-            }
-            continue;
-        }
-#endif
-        int end_sync = it->imported_mmap && it->cpu_mapped == 1;
-        if (it->cpu_mapped > 0)
-            it->cpu_mapped--;
-        if (it->cpu_mapped == 0) {
-            if (end_sync && imported_sync(it->imported_fd, 0) != 0)
-                result = -1;
-            for (uint32_t p = plo; p < phi; p++)
-                sp->mappedAddr.addr[p] = NULL;
-            if (plane == -1) {
-                for (uint32_t p = 0; p < sp->planeParams.num_planes; p++)
-                    sp->mappedAddr.addr[p] = NULL;
+        for (uint32_t p = plo; p < phi; p++) {
+            if (it->cpu_plane_refs[p]) {
+                any = 1;
+                if (unmap_plane(it, sp, p) != 0)
+                    failed = 1;
             }
         }
     }
-    return result;
+    return any && !failed ? 0 : -1;
 }
 
 int NvBufSurfaceCopy(NvBufSurface *srcSurf, NvBufSurface *dstSurf)
@@ -874,9 +917,11 @@ int NvBufSurfaceImport(NvBufSurface **out_nvbuf_surf, const NvBufSurfaceMapParam
 
 int NvBufSurfaceGetMapParams(const NvBufSurface *surf, int index, NvBufSurfaceMapParams *params)
 {
-    if (!surf || !params || index < 0 || (uint32_t)index >= surf->batchSize)
+    if (!surf || !params || !surf->surfaceList || index < 0 || (uint32_t)index >= surf->batchSize)
         return -1;
     const NvBufSurfaceParams *sp = &surf->surfaceList[index];
+    if (sp->planeParams.num_planes == 0 || sp->planeParams.num_planes > NVBUF_MAX_PLANES)
+        return -1;
     memset(params, 0, sizeof(*params));
     params->num_planes = sp->planeParams.num_planes;
     params->gpuId = surf->gpuId;
@@ -885,12 +930,21 @@ int NvBufSurfaceGetMapParams(const NvBufSurface *surf, int index, NvBufSurfaceMa
     params->memType = surf->memType;
     params->layout = sp->layout;
     params->colorFormat = sp->colorFormat;
+    if (sp->paramex) {
+        params->scanformat = sp->paramex->planeParamsex.scanformat[0];
+        params->chromaSubsampling = sp->paramex->chromaSubsampling;
+    }
     for (uint32_t i = 0; i < sp->planeParams.num_planes; i++) {
         params->planes[i].width = sp->planeParams.width[i];
         params->planes[i].height = sp->planeParams.height[i];
         params->planes[i].pitch = sp->planeParams.pitch[i];
         params->planes[i].offset = sp->planeParams.offset[i];
         params->planes[i].psize = sp->planeParams.psize[i];
+        if (sp->paramex) {
+            params->planes[i].secondfieldoffset = sp->paramex->planeParamsex.secondfieldoffset[i];
+            params->planes[i].blockheightlog2 = sp->paramex->planeParamsex.blockheightlog2[i];
+            params->planes[i].flags = sp->paramex->planeParamsex.flags[i];
+        }
     }
     return 0;
 }

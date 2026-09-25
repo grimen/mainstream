@@ -376,38 +376,49 @@ NvVaStatus nv_va_surface_map_cpu(NvVaSurface *s, void **addr, uint32_t plane)
     uint32_t sz = (uint32_t)s->desc.planes[plane].size;
     if (fd < 0 || sz == 0)
         return NV_VA_ERR_IO;
-    if (!s->cpu_map[plane]) {
+    int new_map = !s->cpu_map[plane];
+    if (new_map) {
         void *m = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         if (m == MAP_FAILED)
             return NV_VA_ERR_IO;
         s->cpu_map[plane] = m;
         s->cpu_map_len[plane] = sz;
-        s->b->stats.maps++;
     }
 #ifdef DMA_BUF_IOCTL_SYNC
     struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW};
-    (void)ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+    if (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) != 0 && errno != ENOTTY) {
+        if (new_map) {
+            munmap(s->cpu_map[plane], s->cpu_map_len[plane]);
+            s->cpu_map[plane] = NULL;
+            s->cpu_map_len[plane] = 0;
+        }
+        return NV_VA_ERR_IO;
+    }
 #endif
+    if (new_map)
+        s->b->stats.maps++;
     *addr = (uint8_t *)s->cpu_map[plane] + s->desc.planes[plane].offset;
     return NV_VA_OK;
 }
 
 NvVaStatus nv_va_surface_unmap_cpu(NvVaSurface *s, void *addr)
 {
-    (void)addr;
-    if (!s)
+    if (!s || !addr)
         return NV_VA_ERR_BAD_ARG;
     for (uint32_t i = 0; i < s->desc.plane_count; i++) {
-        if (!s->cpu_map[i])
+        if (!s->cpu_map[i] || addr != (uint8_t *)s->cpu_map[i] + s->desc.planes[i].offset)
             continue;
 #ifdef DMA_BUF_IOCTL_SYNC
         struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW};
-        (void)ioctl(s->desc.planes[i].dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync);
+        if (ioctl(s->desc.planes[i].dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync) != 0 && errno != ENOTTY)
+            return NV_VA_ERR_IO;
 #endif
-        munmap(s->cpu_map[i], s->cpu_map_len[i]);
+        if (munmap(s->cpu_map[i], s->cpu_map_len[i]) != 0)
+            return NV_VA_ERR_IO;
         s->cpu_map[i] = NULL;
+        return NV_VA_OK;
     }
-    return NV_VA_OK;
+    return NV_VA_ERR_BAD_ARG;
 }
 
 NvVaStatus nv_va_surface_hip_acquire(NvVaSurface *s, void **dev_ptr, uint32_t plane)

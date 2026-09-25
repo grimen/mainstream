@@ -35,6 +35,12 @@ if(EXISTS "/dev/kfd" AND NVBUFSURFACE_RENDER_NODES)
                          LABELS hardware)
 endif()
 
+add_executable(test_map_contract test_map_contract.c)
+target_include_directories(test_map_contract PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../includes)
+target_link_libraries(test_map_contract PRIVATE nvbufsurface)
+target_compile_options(test_map_contract PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvbufsurface_map_contract COMMAND test_map_contract)
+
 # This contract test fakes EGL image ownership and needs no render device.
 # It compiles the internal adapter directly because production only enables
 # the adapter when VA/HIP are available together.
