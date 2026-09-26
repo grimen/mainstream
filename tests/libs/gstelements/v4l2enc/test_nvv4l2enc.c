@@ -264,10 +264,10 @@ static void test_src_caps_byte_stream(void)
 
 static void run_dummy_pipeline(const char *factory, const char *label)
 {
-    gchar *desc = g_strdup_printf(
-        "videotestsrc num-buffers=2 ! video/x-raw,format=NV12,width=256,height=256,framerate=30/1 ! "
-        "%s ! fakesink sync=false",
-        factory);
+    gchar *desc = g_strdup_printf("videotestsrc num-buffers=2 ! "
+                                  "video/x-raw,format=NV12,width=256,height=256,framerate=30/1 ! "
+                                  "%s ! fakesink sync=false",
+                                  factory);
     GError *err = NULL;
     GstElement *pipe = gst_parse_launch(desc, &err);
     g_free(desc);
@@ -324,10 +324,10 @@ static void test_real_encode_or_skip(void)
         have_factory("x264enc") || have_factory("vah264enc") || have_factory("vah264lpenc")
             ? "nvv4l2h264enc"
             : "nvv4l2h265enc";
-    gchar *desc = g_strdup_printf(
-        "videotestsrc num-buffers=3 ! video/x-raw,format=NV12,width=256,height=256,framerate=30/1 ! "
-        "%s ! fakesink sync=false",
-        enc);
+    gchar *desc = g_strdup_printf("videotestsrc num-buffers=3 ! "
+                                  "video/x-raw,format=NV12,width=256,height=256,framerate=30/1 ! "
+                                  "%s ! fakesink sync=false",
+                                  enc);
     GError *err = NULL;
     GstElement *pipe = gst_parse_launch(desc, &err);
     g_free(desc);
@@ -362,11 +362,10 @@ static void test_software_h264_profiles(void)
         return;
     }
     for (guint i = 0; i < G_N_ELEMENTS(profiles); i++) {
-        gchar *desc = g_strdup(
-            "videotestsrc num-buffers=4 ! "
-            "video/x-raw,format=NV12,width=256,height=256,framerate=30/1 ! "
-            "nvv4l2h264enc name=nvenc hw-encode=false Profile=0 ! "
-            "fakesink sync=false");
+        gchar *desc = g_strdup("videotestsrc num-buffers=4 ! "
+                               "video/x-raw,format=NV12,width=256,height=256,framerate=30/1 ! "
+                               "nvv4l2h264enc name=nvenc hw-encode=false Profile=0 ! "
+                               "fakesink sync=false");
         GError *err = NULL;
         GstElement *pipe = gst_parse_launch(desc, &err);
         g_free(desc);
@@ -391,7 +390,8 @@ static void test_software_h264_profiles(void)
         if (nvenc) {
             GstElement *inner = gst_bin_get_by_name(GST_BIN(nvenc), "enc");
             GstElementFactory *factory = inner ? gst_element_get_factory(inner) : NULL;
-            const char *name = factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : "";
+            const char *name =
+                factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : "";
             CHECK(g_strcmp0(name, "x264enc") == 0, "host path uses real x264enc");
             if (inner)
                 gst_object_unref(inner);

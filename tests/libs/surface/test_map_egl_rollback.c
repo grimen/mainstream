@@ -14,7 +14,7 @@ static int destroyed_existing;
 static int destroyed_new;
 
 static EGLImageKHR EGLAPIENTRY fake_create(EGLDisplay dpy, EGLContext ctx, EGLenum target,
-                                          EGLClientBuffer buffer, const EGLint *attribs)
+                                           EGLClientBuffer buffer, const EGLint *attribs)
 {
     (void)dpy;
     (void)ctx;

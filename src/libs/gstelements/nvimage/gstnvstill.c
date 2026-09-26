@@ -567,7 +567,7 @@ static void gst_nv_image_enc_class_init(GstNvImageEncClass *klass)
 }
 
 static GstPadProbeReturn gst_nv_image_enc_size_probe(GstPad *pad, GstPadProbeInfo *info,
-                                                      gpointer user)
+                                                     gpointer user)
 {
     GstNvImageEnc *self = user;
     GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
@@ -578,8 +578,7 @@ static GstPadProbeReturn gst_nv_image_enc_size_probe(GstPad *pad, GstPadProbeInf
     size = gst_buffer_get_size(buffer);
     if (size <= self->encoded_size)
         return GST_PAD_PROBE_OK;
-    GST_ELEMENT_ERROR(self, STREAM, FAILED,
-                      ("Encoded image exceeds encoded-size limit"),
+    GST_ELEMENT_ERROR(self, STREAM, FAILED, ("Encoded image exceeds encoded-size limit"),
                       ("required=%" G_GSIZE_FORMAT ", limit=%u", size, self->encoded_size));
     return GST_PAD_PROBE_DROP;
 }
@@ -593,8 +592,8 @@ static void gst_nv_image_enc_init(GstNvImageEnc *self)
     gst_object_unref(sink_tmpl);
     gst_object_unref(src_tmpl);
     gst_element_add_pad(GST_ELEMENT(self), self->ghost_sink);
-    gst_pad_add_probe(self->ghost_src, GST_PAD_PROBE_TYPE_BUFFER,
-                      gst_nv_image_enc_size_probe, self, NULL);
+    gst_pad_add_probe(self->ghost_src, GST_PAD_PROBE_TYPE_BUFFER, gst_nv_image_enc_size_probe, self,
+                      NULL);
     gst_element_add_pad(GST_ELEMENT(self), self->ghost_src);
     self->quality = 90;
     self->encoded_size = DEFAULT_ENCODED_SIZE;

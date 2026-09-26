@@ -154,7 +154,8 @@ static void test_roi_oc_groups(void)
                     "roi-Dense=120;0;220;0;220;100;120;100\n"
                     "object-threshold=4\n"
                     "time-threshold=50\n"
-                    "class-id=-1\n", cfg);
+                    "class-id=-1\n",
+                    cfg);
     CHECK(ok, "ROI and OC groups parse together");
     if (!ok)
         return;
@@ -169,8 +170,7 @@ static void test_roi_oc_groups(void)
               "group settings apply to each ROI even when listed after polygons");
     }
     if (s.overcrowding_info.size() == 2) {
-        CHECK(s.overcrowding_info[0].oc_label == "OC" &&
-                  s.overcrowding_info[1].oc_label == "Dense",
+        CHECK(s.overcrowding_info[0].oc_label == "OC" && s.overcrowding_info[1].oc_label == "Dense",
               "OC names preserved");
         CHECK(s.overcrowding_info[0].enable && s.overcrowding_info[0].object_threshold == 4 &&
                   s.overcrowding_info[0].time_threshold_in_ms == 50 &&
@@ -181,16 +181,15 @@ static void test_roi_oc_groups(void)
     NvDsAnalyticsConfig bad;
     CHECK(!parse("[roi-filtering-stream-0]\nenable=1\n", bad),
           "enabled ROI group requires polygon");
-    CHECK(!parse("[overcrowding-stream-0]\nenable=1\n", bad),
-          "enabled OC group requires polygon");
-    CHECK(!parse("[roi-filtering-stream-0]\nenable=1\nroi-X=\n", bad),
-          "empty polygon rejected");
+    CHECK(!parse("[overcrowding-stream-0]\nenable=1\n", bad), "enabled OC group requires polygon");
+    CHECK(!parse("[roi-filtering-stream-0]\nenable=1\nroi-X=\n", bad), "empty polygon rejected");
     CHECK(!parse("[roi-filtering-stream-0]\nenable=1\nroi-X=0;0;10;0;10\n", bad),
           "odd coordinate list rejected");
     CHECK(!parse("[overcrowding-stream-0]\nenable=1\nroi-X=0;0;10;0;10;-1\n", bad),
           "negative coordinate rejected");
     CHECK(!parse("[overcrowding-stream-0]\nenable=1\nroi-X=0;0;10;0;10;10\n"
-                 "object-threshold=0\n", bad),
+                 "object-threshold=0\n",
+                 bad),
           "zero object threshold rejected");
 }
 
@@ -232,8 +231,7 @@ static void test_parsed_sample_runtime(void)
     for (unsigned i = 0; i < 4; ++i)
         crowded.objList.push_back(sample_obj(i + 1, 230 + i * 80, 700));
     oc_ctx->processSource(crowded);
-    CHECK(crowded.ocStatus["OC"].overCrowdingCount == 4 &&
-              crowded.ocStatus["OC"].overCrowding,
+    CHECK(crowded.ocStatus["OC"].overCrowdingCount == 4 && crowded.ocStatus["OC"].overCrowding,
           "shipped OC polygon reaches threshold");
     NvDsAnalyticProcessParams clear;
     clear.srcId = 1;

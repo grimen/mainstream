@@ -22,11 +22,11 @@
 
 static int failures;
 #define CHECK(condition, message)                                                                  \
-    do {                                                                                            \
-        if (!(condition)) {                                                                         \
-            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, message);                    \
-            failures++;                                                                             \
-        }                                                                                           \
+    do {                                                                                           \
+        if (!(condition)) {                                                                        \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, message);                      \
+            failures++;                                                                            \
+        }                                                                                          \
     } while (0)
 
 typedef struct {
@@ -111,7 +111,7 @@ static gboolean wait_count(Receiver *r, guint index, guint wanted, guint which)
     gboolean ready = FALSE;
     g_mutex_lock(&r->lock);
     for (;;) {
-        guint count = which == 0 ? r->frames[index]
+        guint count = which == 0   ? r->frames[index]
                       : which == 1 ? r->stream_eos[index]
                                    : r->pad_deleted[index];
         if (count >= wanted) {
@@ -156,9 +156,9 @@ static void disconnect_input(GstElement *mux, Input *in)
 static gboolean send_frame(Input *in, guint index)
 {
     GstVideoInfo info;
-    GstCaps *caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGBA",
-                                        "width", G_TYPE_INT, WIDTH, "height", G_TYPE_INT,
-                                        HEIGHT, "framerate", GST_TYPE_FRACTION, 30, 1, NULL);
+    GstCaps *caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGBA", "width",
+                                        G_TYPE_INT, WIDTH, "height", G_TYPE_INT, HEIGHT,
+                                        "framerate", GST_TYPE_FRACTION, 30, 1, NULL);
     GstSegment segment;
     gchar *stream = g_strdup_printf("source-%u", index);
     gst_segment_init(&segment, GST_FORMAT_TIME);
@@ -232,8 +232,7 @@ int main(int argc, char **argv)
     CHECK(wait_count(&r, 1, 1, 2), "mux emits pad-deleted on release");
     input[3] = connect_input(mux, 3);
     CHECK(send_frame(&input[3], 3), "replacement source 3 frame");
-    CHECK(wait_count(&r, 3, 1, 0) && r.ids[3] == id1,
-          "pad deletion frees the second context slot");
+    CHECK(wait_count(&r, 3, 1, 0) && r.ids[3] == id1, "pad deletion frees the second context slot");
 
     gst_element_set_state(mux, GST_STATE_NULL);
     gst_element_set_state(tracker, GST_STATE_NULL);

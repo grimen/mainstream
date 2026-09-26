@@ -166,16 +166,16 @@ static void test_test1_shape_pipeline(void)
     memset(&ctx, 0, sizeof(ctx));
     GError *err = NULL;
     /* parse-launch auto-requests mux sink_0 when linking appsrc → nvstreammux. */
-    GstElement *pipe = gst_parse_launch(
-        "appsrc name=src format=time is-live=false block=true ! "
-        "video/x-raw,format=NV12,width=160,height=120,framerate=30/1 ! "
-        "nvstreammux name=mux batch-size=1 width=160 height=120 "
-        "batched-push-timeout=40000 ! "
-        "nvvideoconvert ! video/x-raw,format=RGBA ! "
-        "nvdsosd name=osd process-mode=0 ! "
-        "nvv4l2h264enc name=enc hw-encode=false ! "
-        "appsink name=sink sync=false max-buffers=16 drop=false",
-        &err);
+    GstElement *pipe =
+        gst_parse_launch("appsrc name=src format=time is-live=false block=true ! "
+                         "video/x-raw,format=NV12,width=160,height=120,framerate=30/1 ! "
+                         "nvstreammux name=mux batch-size=1 width=160 height=120 "
+                         "batched-push-timeout=40000 ! "
+                         "nvvideoconvert ! video/x-raw,format=RGBA ! "
+                         "nvdsosd name=osd process-mode=0 ! "
+                         "nvv4l2h264enc name=enc hw-encode=false ! "
+                         "appsink name=sink sync=false max-buffers=16 drop=false",
+                         &err);
     CHECK(pipe != NULL, "parse test1-shape pipeline");
     if (!pipe) {
         fprintf(stderr, "parse: %s\n", err ? err->message : "?");
@@ -210,8 +210,8 @@ static void test_test1_shape_pipeline(void)
     GstElement *src = gst_bin_get_by_name(GST_BIN(pipe), "src");
     GstElement *sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
     CHECK(src && sink, "appsrc/appsink");
-    GstCaps *caps = gst_caps_from_string(
-        "video/x-raw,format=NV12,width=160,height=120,framerate=30/1");
+    GstCaps *caps =
+        gst_caps_from_string("video/x-raw,format=NV12,width=160,height=120,framerate=30/1");
     gst_app_src_set_caps(GST_APP_SRC(src), caps);
     gst_caps_unref(caps);
 
@@ -227,8 +227,7 @@ static void test_test1_shape_pipeline(void)
     GstClockTime start = gst_util_get_timestamp();
     while (gst_util_get_timestamp() - start < 15 * GST_SECOND) {
         if (sink) {
-            GstSample *sample =
-                gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 50 * GST_MSECOND);
+            GstSample *sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 50 * GST_MSECOND);
             if (sample) {
                 GstBuffer *obuf = gst_sample_get_buffer(sample);
                 if (obuf && gst_buffer_get_size(obuf) > 0)
@@ -237,8 +236,8 @@ static void test_test1_shape_pipeline(void)
                 continue;
             }
         }
-        msg = gst_bus_timed_pop_filtered(bus, 50 * GST_MSECOND,
-                                         GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+        msg =
+            gst_bus_timed_pop_filtered(bus, 50 * GST_MSECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
         if (msg)
             break;
     }

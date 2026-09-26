@@ -18,7 +18,8 @@ static void snapshots_survive_update_and_cleanup()
     auto *old_component = nvds_get_shared_comp_latency_data(&b);
     auto *old_fps = nvds_get_shared_fps_data(&c);
     assert(old_frame && a == 1 && old_frame != g_shared_frame_latency_data.frame_latency_data);
-    assert(old_component && b == 1 && old_component != g_shared_comp_latency_data.comp_latency_data);
+    assert(old_component && b == 1 &&
+           old_component != g_shared_comp_latency_data.comp_latency_data);
     assert(old_fps && c == 1 && old_fps != g_shared_frame_latency_data.fps_data);
 
     frame[0].frame_num = component[0].frame_num = 22;
@@ -49,7 +50,8 @@ static void concurrent_update_read_cleanup()
     std::thread writer([&] {
         for (unsigned i = 1; i <= iterations; ++i) {
             NvDsMetricsFrameLatency frame[] = {{i, i, double(i), double(i)}};
-            NvDsMetricsCompLatency component[] = {{"decoder", double(i), double(i), i, i, 0, 0, double(i)}};
+            NvDsMetricsCompLatency component[] = {
+                {"decoder", double(i), double(i), i, i, 0, 0, double(i)}};
             NvDsMetricsFpsData fps[] = {{i, double(i), "camera"}};
             nvds_update_shared_frame_latency_data(frame, 1);
             nvds_update_shared_comp_latency_data(component, 1);
@@ -64,13 +66,16 @@ static void concurrent_update_read_cleanup()
         for (unsigned i = 0; i < iterations; ++i) {
             guint count = 0;
             auto *frame = nvds_get_shared_frame_latency_data(&count);
-            if (frame && (count != 1 || frame[0].frame_num != frame[0].source_id)) failed = true;
+            if (frame && (count != 1 || frame[0].frame_num != frame[0].source_id))
+                failed = true;
             g_free(frame);
             auto *component = nvds_get_shared_comp_latency_data(&count);
-            if (component && (count != 1 || component[0].frame_num != component[0].source_id)) failed = true;
+            if (component && (count != 1 || component[0].frame_num != component[0].source_id))
+                failed = true;
             g_free(component);
             auto *fps = nvds_get_shared_fps_data(&count);
-            if (fps && (count != 1 || fps[0].fps_val != double(fps[0].source_id))) failed = true;
+            if (fps && (count != 1 || fps[0].fps_val != double(fps[0].source_id)))
+                failed = true;
             g_free(fps);
         }
     };

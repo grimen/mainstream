@@ -53,8 +53,8 @@ void deserialize_data(GstBuffer *buf)
     NvDsBatchMeta *batch;
     if (g_getenv("MAINSTREAM_UCX_AUDIO_META")) {
         GstVideoSEIMeta *meta = gst_buffer_get_video_sei_meta(buf);
-        gboolean valid = meta && meta->sei_metadata_size == 4 &&
-                         meta->sei_metadata_ptr && memcmp(meta->sei_metadata_ptr, "A441", 4) == 0;
+        gboolean valid = meta && meta->sei_metadata_size == 4 && meta->sei_metadata_ptr &&
+                         memcmp(meta->sei_metadata_ptr, "A441", 4) == 0;
         record("audio-extract", 0, valid);
         return;
     }

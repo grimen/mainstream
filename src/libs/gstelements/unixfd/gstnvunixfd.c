@@ -518,8 +518,8 @@ static gpointer gst_nv_unixfdsrc_wait_socket(gpointer data)
         }
         guint64 interval = wait->interval_us ? wait->interval_us : DEFAULT_CONNECTION_INTERVAL;
         gint64 now = g_get_monotonic_time();
-        gint64 deadline = interval > (guint64)(G_MAXINT64 - now) ? G_MAXINT64 :
-                          now + (gint64)interval;
+        gint64 deadline =
+            interval > (guint64)(G_MAXINT64 - now) ? G_MAXINT64 : now + (gint64)interval;
         if (!g_cond_wait_until(&self->wait_cond, &self->wait_lock, deadline))
             attempted++;
     }
@@ -533,9 +533,9 @@ static gpointer gst_nv_unixfdsrc_wait_socket(gpointer data)
         /* The parent may already be PAUSED or PLAYING. A concurrent stop will
          * instead synchronize the child to its newer downward target. */
         gst_element_sync_state_with_parent(wait->child);
-    } else if (expired) {
-        GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND,
-                          ("socket-path %s not present", wait->path),
+    }
+    else if (expired) {
+        GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND, ("socket-path %s not present", wait->path),
                           ("connection-attempts=%d", wait->attempts));
     }
     gst_object_unref(wait->child);
@@ -577,8 +577,9 @@ static GstStateChangeReturn gst_nv_unixfdsrc_change_state(GstElement *element,
             gst_element_set_locked_state(self->inner, FALSE);
     }
     gboolean wait_for_socket = transition == GST_STATE_CHANGE_READY_TO_PAUSED &&
-        self->socket_type == G_UNIX_SOCKET_ADDRESS_PATH && self->socket_path &&
-        !g_file_test(self->socket_path, G_FILE_TEST_EXISTS);
+                               self->socket_type == G_UNIX_SOCKET_ADDRESS_PATH &&
+                               self->socket_path &&
+                               !g_file_test(self->socket_path, G_FILE_TEST_EXISTS);
     if (wait_for_socket)
         gst_element_set_locked_state(self->inner, TRUE);
     GstStateChangeReturn ret =
@@ -590,7 +591,8 @@ static GstStateChangeReturn gst_nv_unixfdsrc_change_state(GstElement *element,
              * pipeline can enter PLAYING before the socket appears. */
             if (ret == GST_STATE_CHANGE_SUCCESS)
                 ret = GST_STATE_CHANGE_NO_PREROLL;
-        } else
+        }
+        else
             gst_element_set_locked_state(self->inner, FALSE);
     }
     if (transition == GST_STATE_CHANGE_READY_TO_NULL)

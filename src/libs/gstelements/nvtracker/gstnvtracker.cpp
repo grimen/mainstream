@@ -680,8 +680,8 @@ static void reset_source_context(GstNvTracker *self, NvMOTContextHandle ctx, gui
     self->api.Process(ctx, &params, &out);
 }
 
-static void remember_stream_id(GstNvTracker *self, guint pad_id, guint seq,
-                               NvMOTContextHandle ctx, NvMOTStreamId stream_id)
+static void remember_stream_id(GstNvTracker *self, guint pad_id, guint seq, NvMOTContextHandle ctx,
+                               NvMOTStreamId stream_id)
 {
     auto old = self->stream_ids->find(pad_id);
     if (old != self->stream_ids->end() && old->second != stream_id)

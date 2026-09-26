@@ -63,8 +63,8 @@ static void uf_union(int *p, int *rank, int a, int b)
 }
 
 /* OpenCV SimilarRects: relative side difference vs eps. */
-static int similar_rects(const NvDsInferObjectDetectionInfo *a, const NvDsInferObjectDetectionInfo *b,
-                         float eps)
+static int similar_rects(const NvDsInferObjectDetectionInfo *a,
+                         const NvDsInferObjectDetectionInfo *b, float eps)
 {
     float minw = a->width < b->width ? a->width : b->width;
     float minh = a->height < b->height ? a->height : b->height;

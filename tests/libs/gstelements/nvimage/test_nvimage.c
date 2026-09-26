@@ -223,7 +223,8 @@ static void run_mixed_image_stream(void)
         return;
     }
     pipe = gst_parse_launch("appsrc name=src format=time is-live=false ! "
-                            "nvimagedec name=dec ! fakesink name=sink sync=false", &err);
+                            "nvimagedec name=dec ! fakesink name=sink sync=false",
+                            &err);
     CHECK(pipe != NULL && err == NULL, "mixed image parse");
     if (!pipe) {
         g_clear_error(&err);
@@ -233,8 +234,8 @@ static void run_mixed_image_stream(void)
     sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
     pad = gst_element_get_static_pad(sink, "sink");
     gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, count_buf, &nbuf, NULL);
-    log_handler = g_log_set_handler("GStreamer", G_LOG_LEVEL_CRITICAL,
-                                    count_critical, &critical_count);
+    log_handler =
+        g_log_set_handler("GStreamer", G_LOG_LEVEL_CRITICAL, count_critical, &critical_count);
     caps = gst_caps_from_string("image/jpeg,width=64,height=64,framerate=1/1");
     g_object_set(src, "caps", caps, NULL);
     gst_caps_unref(caps);
@@ -266,7 +267,8 @@ static void run_mixed_image_stream(void)
         g_clear_error(&e);
         g_free(dbg);
         g_fail++;
-    } else {
+    }
+    else {
         CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "mixed image EOS");
         CHECK(nbuf == 2, "mixed image two decoded frames");
     }
@@ -300,7 +302,8 @@ static void run_encoded_size_limit(const char *codec)
     desc = g_strdup_printf("videotestsrc num-buffers=1 ! "
                            "video/x-raw,format=RGB,width=64,height=64 ! "
                            "nvimageenc codec=%s hw-encode=false encoded-size=100 ! "
-                           "fakesink sync=false", codec);
+                           "fakesink sync=false",
+                           codec);
     pipe = gst_parse_launch(desc, &err);
     g_free(desc);
     CHECK(pipe != NULL && err == NULL, "encoded-size parse");

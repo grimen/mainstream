@@ -20,7 +20,7 @@ command -v gst-inspect-1.0 >/dev/null 2>&1 || skip "gst-inspect-1.0 missing"
 command -v gst-launch-1.0 >/dev/null 2>&1 || skip "gst-launch-1.0 missing"
 command -v python3 >/dev/null 2>&1 || skip "python3 missing"
 for f in videotestsrc x264enc h264parse mp4mux qtdemux uridecodebin; do
-    GST_PLUGIN_PATH= gst-inspect-1.0 "$f" >/dev/null 2>&1 ||
+    GST_PLUGIN_PATH='' gst-inspect-1.0 "$f" >/dev/null 2>&1 ||
         skip "optional system GStreamer factory $f missing"
 done
 for f in nvstreammux nvinfer nvtracker nvdsanalytics nvmultistreamtiler nvvideoconvert nvdsosd nveglglessink; do
@@ -36,7 +36,7 @@ export GST_REGISTRY=$work/registry.bin
 
 # Independent generated H.264 clips; picture content does not determine boxes.
 for i in 0 1; do
-    GST_PLUGIN_PATH= gst-launch-1.0 -q videotestsrc num-buffers=24 pattern=ball ! \
+    GST_PLUGIN_PATH='' gst-launch-1.0 -q videotestsrc num-buffers=24 pattern=ball ! \
         'video/x-raw,format=I420,width=640,height=360,framerate=30/1' ! \
         x264enc tune=zerolatency speed-preset=ultrafast bframes=0 key-int-max=12 ! \
         h264parse ! mp4mux ! filesink location="$work/stream$i.mp4" \

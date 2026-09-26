@@ -46,18 +46,12 @@ static gboolean surface_format_from_caps(const GstCaps *caps, NvBufSurfaceColorF
         const char *gst_format;
         NvBufSurfaceColorFormat surface_format;
     } formats[] = {
-        {"NV12", NVBUF_COLOR_FORMAT_NV12},
-        {"I420", NVBUF_COLOR_FORMAT_YUV420},
-        {"RGBA", NVBUF_COLOR_FORMAT_RGBA},
-        {"BGRA", NVBUF_COLOR_FORMAT_BGRA},
-        {"ARGB", NVBUF_COLOR_FORMAT_ARGB},
-        {"ABGR", NVBUF_COLOR_FORMAT_ABGR},
-        {"RGBx", NVBUF_COLOR_FORMAT_RGBx},
-        {"BGRx", NVBUF_COLOR_FORMAT_BGRx},
-        {"RGB", NVBUF_COLOR_FORMAT_RGB},
-        {"BGR", NVBUF_COLOR_FORMAT_BGR},
-        {"GRAY8", NVBUF_COLOR_FORMAT_GRAY8},
-        {"P010_10LE", NVBUF_COLOR_FORMAT_NV12_10LE},
+        {"NV12", NVBUF_COLOR_FORMAT_NV12},   {"I420", NVBUF_COLOR_FORMAT_YUV420},
+        {"RGBA", NVBUF_COLOR_FORMAT_RGBA},   {"BGRA", NVBUF_COLOR_FORMAT_BGRA},
+        {"ARGB", NVBUF_COLOR_FORMAT_ARGB},   {"ABGR", NVBUF_COLOR_FORMAT_ABGR},
+        {"RGBx", NVBUF_COLOR_FORMAT_RGBx},   {"BGRx", NVBUF_COLOR_FORMAT_BGRx},
+        {"RGB", NVBUF_COLOR_FORMAT_RGB},     {"BGR", NVBUF_COLOR_FORMAT_BGR},
+        {"GRAY8", NVBUF_COLOR_FORMAT_GRAY8}, {"P010_10LE", NVBUF_COLOR_FORMAT_NV12_10LE},
     };
     *out = NVBUF_COLOR_FORMAT_RGBA;
     if (!caps)
