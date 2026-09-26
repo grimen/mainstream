@@ -731,25 +731,27 @@ static void release_out_locked(ProviderCtx *c)
     memset(&c->out, 0, sizeof c->out);
 }
 
-static int elem_bytes(ProviderPrecision p)
+/* ProviderTensor has no dtype tag: the host ABI supplies float32 tensors.
+ * Model precision changes compiled operations, not the input view's bytes.
+ * The real argument builder does not consume strides, so reject layouts it
+ * would otherwise read incorrectly. */
+static size_t contig_bytes(const ProviderTensor *t)
 {
-    if (p == NV_PROV_FP16)
-        return 2;
-    /* MGX quantize_int8 converts conv/dot; program I/O stays float. */
-    return 4;
-}
-
-static size_t contig_bytes(const ProviderTensor *t, int eb)
-{
-    if (!t || t->shape_len <= 0 || eb <= 0)
+    if (!t || !t->ptr || !t->shape || t->shape_len <= 0 || t->shape_len > 8)
         return 0;
-    size_t n = (size_t)eb;
-    for (int i = 0; i < t->shape_len; i++) {
+    size_t elements = 1;
+    for (int i = t->shape_len - 1; i >= 0; i--) {
         if (t->shape[i] <= 0)
             return 0;
-        n *= (size_t)t->shape[i];
+        if (t->strides &&
+            (t->strides[i] < 0 ||
+             (t->shape[i] > 1 && (uint64_t)t->strides[i] != (uint64_t)elements)))
+            return 0;
+        if ((uint64_t)t->shape[i] > SIZE_MAX / elements)
+            return 0;
+        elements *= (size_t)t->shape[i];
     }
-    return n;
+    return elements <= SIZE_MAX / sizeof(float) ? elements * sizeof(float) : 0;
 }
 
 /* ---- API ----------------------------------------------------------------- */
@@ -975,6 +977,10 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
     int saw_host = 0, saw_dev = 0;
     memcpy(local, in, (size_t)n_in * sizeof *local);
     for (int i = 0; i < n_in; i++) {
+        if (contig_bytes(&local[i]) == 0) {
+            set_err(c, "invalid or non-contiguous input tensor");
+            return NV_PROV_ERR_BAD_ARG;
+        }
         if (local[i].device)
             saw_dev = 1;
         else
@@ -1002,7 +1008,6 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
     }
 
     int want_batch = p->batch;
-    int eb = elem_bytes(c->cfg.precision);
     if (c->cfg.batch_mode == 1 && want_batch > 0) {
         for (int i = 0; i < n_in; i++) {
             if (!local[i].shape || local[i].shape_len <= 0)
@@ -1014,12 +1019,15 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
                 set_err(c, "device pad unsupported");
                 return NV_PROV_ERR_UNSUPPORTED;
             }
-            size_t src = contig_bytes(&local[i], eb);
-            size_t dst = src / (size_t)have * (size_t)want_batch;
-            if (src == 0 || dst < src) {
+            size_t src = contig_bytes(&local[i]);
+            size_t per_batch = src / (size_t)have;
+            if (per_batch > SIZE_MAX / (size_t)want_batch) {
                 set_err(c, "pad size");
+                for (int j = 0; j < i; j++)
+                    free(pads[j]);
                 return NV_PROV_ERR_RUN;
             }
+            size_t dst = per_batch * (size_t)want_batch;
             pads[i] = calloc(1, dst);
             if (!pads[i]) {
                 set_err(c, "pad alloc");
@@ -1046,7 +1054,7 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
     void *stage[8] = {0};
     if (use_oc0 && !saw_dev) {
         for (int i = 0; i < n_in; i++) {
-            size_t n = contig_bytes(&local[i], eb);
+            size_t n = contig_bytes(&local[i]);
             if (n == 0 || !local[i].ptr || g_hipMalloc(&stage[i], n) != 0 || !stage[i] ||
                 g_hipMemcpy(stage[i], local[i].ptr, n, HIP_MEMCPY_HOST_TO_DEVICE) != 0) {
                 set_err(c, "host tensor H2D staging failed");
