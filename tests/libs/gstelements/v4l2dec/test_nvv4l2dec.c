@@ -232,10 +232,13 @@ static void test_src_caps_nv12(void)
     CHECK(src != NULL, "src pad");
     GstCaps *caps = gst_pad_get_pad_template_caps(src);
     GstCaps *nv12 = gst_caps_from_string("video/x-raw, format=NV12, width=64, height=64");
+    GstCaps *nvmm = gst_caps_from_string("video/x-raw(memory:NVMM), format=NV12, width=64, height=64");
     GstCaps *h264 = gst_caps_from_string("video/x-h264, stream-format=byte-stream");
     CHECK(gst_caps_can_intersect(caps, nv12), "src NV12");
+    CHECK(gst_caps_can_intersect(caps, nvmm), "src NVMM negotiation for DeepStream decodebin probes");
     CHECK(!gst_caps_can_intersect(caps, h264), "src not coded");
     gst_caps_unref(nv12);
+    gst_caps_unref(nvmm);
     gst_caps_unref(h264);
     gst_caps_unref(caps);
     gst_object_unref(src);

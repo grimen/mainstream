@@ -52,7 +52,7 @@ static void test_properties_exist(void)
     if (!e)
         return;
     static const char *names[] = {"rows",        "columns",          "width", "height", "gpu-id",
-                                  "show-source", "nvbuf-memory-type"};
+                                  "show-source", "nvbuf-memory-type", "compute-hw"};
     for (int i = 0; i < (int)G_N_ELEMENTS(names); i++) {
         GParamSpec *ps = g_object_class_find_property(G_OBJECT_GET_CLASS(e), names[i]);
         CHECK(ps != NULL, names[i]);
@@ -67,9 +67,10 @@ static void test_property_defaults(void)
         return;
     guint rows = 0, cols = 0, width = 0, height = 0, gpu = 99;
     gint show = 0;
-    gint mem = -1;
+    gint mem = -1, compute = -1;
     g_object_get(e, "rows", &rows, "columns", &cols, "width", &width, "height", &height, "gpu-id",
-                 &gpu, "show-source", &show, "nvbuf-memory-type", &mem, NULL);
+                 &gpu, "show-source", &show, "nvbuf-memory-type", &mem, "compute-hw", &compute,
+                 NULL);
     CHECK(rows == 1, "rows default 1");
     CHECK(cols == 1, "columns default 1");
     CHECK(width == 1280, "width default 1280");
@@ -77,6 +78,10 @@ static void test_property_defaults(void)
     CHECK(gpu == 0, "gpu-id default 0");
     CHECK(show == -1, "show-source default -1 (composite all)");
     CHECK(mem == 0, "nvbuf-memory-type default 0");
+    CHECK(compute == 0, "compute-hw default 0 (auto)");
+    g_object_set(e, "compute-hw", 2, NULL);
+    g_object_get(e, "compute-hw", &compute, NULL);
+    CHECK(compute == 2, "compute-hw roundtrip VIC selection");
     gst_object_unref(e);
 }
 

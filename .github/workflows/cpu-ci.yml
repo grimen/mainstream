@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: deps
         run: apt-get update -qq && apt-get install -y -qq
-             build-essential cmake pkg-config libglib2.0-dev
+             build-essential cmake git pkg-config libglib2.0-dev
              libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
              libyaml-cpp-dev libjsoncpp-dev librdkafka-dev python3 binutils
              gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
@@ -20,7 +20,13 @@ jobs:
              gstreamer1.0-tools python3-gi gir1.2-gstreamer-1.0
       - name: build Tier-1 libs
         run: cmake -B build -S src -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j$(nproc)
+      - name: fetch pinned upstream Python apps
+        run: |
+          git clone --quiet https://github.com/NVIDIA-AI-IOT/deepstream_python_apps.git /tmp/deepstream_python_apps
+          git -C /tmp/deepstream_python_apps checkout --quiet 8ad0349ed7a496fae35ebb21c350641727070b89
       - name: unit + conformance tests
+        env:
+          DEEPSTREAM_PYTHON_APPS: /tmp/deepstream_python_apps
         run: ctest --test-dir build --output-on-failure
       - name: ABI goldens (linker-oracle)
         run: sh tools/linker-oracle.sh build

@@ -87,3 +87,17 @@ add_subdirectory(libs/gstelements/nvreplay)
 add_subdirectory(libs/gstelements/videotemplate)
 add_subdirectory(libs/gstelements/dsexample)
 add_subdirectory(bindings)
+
+# #446: unchanged upstream Python apps, fetched at a pinned SHA by cpu-ci.
+# Local runs skip cleanly if DEEPSTREAM_PYTHON_APPS is absent.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    foreach(_sample RANGE 1 4)
+        add_test(NAME deepstream_python_test${_sample}
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/bindings/run_pyds_upstream_samples.py
+                         --build ${CMAKE_BINARY_DIR} --sample ${_sample})
+        set_tests_properties(deepstream_python_test${_sample} PROPERTIES
+            TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP")
+    endforeach()
+endif()

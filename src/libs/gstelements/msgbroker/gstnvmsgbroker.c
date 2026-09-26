@@ -15,6 +15,8 @@ typedef struct {
     GstBaseSink parent;
     gchar *conn_str;
     gchar *topic;
+    gchar *proto_lib;
+    gchar *config;
     gboolean dummy;
     NvDsMsgApiHandle h;
 } GstNvMsgBroker;
@@ -23,7 +25,7 @@ typedef struct {
     GstBaseSinkClass parent_class;
 } GstNvMsgBrokerClass;
 
-enum { PROP_0, PROP_CONN_STR, PROP_TOPIC, PROP_DUMMY };
+enum { PROP_0, PROP_CONN_STR, PROP_TOPIC, PROP_DUMMY, PROP_PROTO_LIB, PROP_CONFIG };
 
 G_DEFINE_TYPE(GstNvMsgBroker, gst_nvmsgbroker, GST_TYPE_BASE_SINK)
 
@@ -46,6 +48,14 @@ static void gst_nvmsgbroker_set_property(GObject *object, guint prop_id, const G
         case PROP_DUMMY:
             self->dummy = g_value_get_boolean(value);
             break;
+        case PROP_PROTO_LIB:
+            g_free(self->proto_lib);
+            self->proto_lib = g_value_dup_string(value);
+            break;
+        case PROP_CONFIG:
+            g_free(self->config);
+            self->config = g_value_dup_string(value);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
     }
@@ -65,6 +75,12 @@ static void gst_nvmsgbroker_get_property(GObject *object, guint prop_id, GValue 
         case PROP_DUMMY:
             g_value_set_boolean(value, self->dummy);
             break;
+        case PROP_PROTO_LIB:
+            g_value_set_string(value, self->proto_lib);
+            break;
+        case PROP_CONFIG:
+            g_value_set_string(value, self->config);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
     }
@@ -73,7 +89,10 @@ static void gst_nvmsgbroker_get_property(GObject *object, guint prop_id, GValue 
 static gboolean gst_nvmsgbroker_start(GstBaseSink *sink)
 {
     GstNvMsgBroker *self = (GstNvMsgBroker *)sink;
-    self->h = nvds_msgapi_connect(self->conn_str, NULL, NULL);
+    /* The in-tree nvds_msgapi dispatches by conn-str scheme.  Keep the
+     * DeepStream adapter path as a round-trippable compatibility property;
+     * an external adapter is not loaded by this built-in transport. */
+    self->h = nvds_msgapi_connect(self->conn_str, NULL, self->config);
     return self->h != NULL;
 }
 
@@ -152,6 +171,8 @@ static void gst_nvmsgbroker_finalize(GObject *object)
     GstNvMsgBroker *self = (GstNvMsgBroker *)object;
     g_free(self->conn_str);
     g_free(self->topic);
+    g_free(self->proto_lib);
+    g_free(self->config);
     G_OBJECT_CLASS(gst_nvmsgbroker_parent_class)->finalize(object);
 }
 
@@ -173,8 +194,17 @@ static void gst_nvmsgbroker_class_init(GstNvMsgBrokerClass *klass)
                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     g_object_class_install_property(
         go, PROP_DUMMY,
-        g_param_spec_boolean("dummy", "Dummy", "Send a dummy payload per buffer", TRUE,
+        g_param_spec_boolean("dummy", "Dummy", "Send a dummy payload per buffer", FALSE,
                              G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        go, PROP_PROTO_LIB,
+        g_param_spec_string("proto-lib", "Protocol library",
+                            "DeepStream adapter path (built-in transport selected by conn-str)",
+                            NULL, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        go, PROP_CONFIG,
+        g_param_spec_string("config", "Adapter config", "Transport configuration path", NULL,
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     gst_element_class_set_static_metadata(el, "NvMsgBroker", "Sink/Network",
                                           "In-process/file message broker sink", "mainstream");
     gst_element_class_add_static_pad_template(el, &sink_tmpl);
@@ -187,7 +217,7 @@ static void gst_nvmsgbroker_init(GstNvMsgBroker *self)
 {
     self->conn_str = g_strdup("mem:");
     self->topic = g_strdup("test");
-    self->dummy = TRUE;
+    self->dummy = FALSE;
     self->h = NULL;
 }
 
