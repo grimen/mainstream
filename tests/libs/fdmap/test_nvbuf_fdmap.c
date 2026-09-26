@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -38,6 +39,8 @@ static NvBufSurface *make_dev(uint32_t w, uint32_t h)
     p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
     p.layout = NVBUF_LAYOUT_PITCH;
     p.memType = NVBUF_MEM_CUDA_DEVICE;
+    const char *device = getenv("MAINSTREAM_GPU_ID");
+    p.gpuId = device ? (uint32_t)strtoul(device, NULL, 10) : 0;
     if (NvBufSurfaceCreate(&s, 1, &p) != 0)
         return NULL;
     return s;
@@ -96,8 +99,7 @@ static void test_external_memfd_import(void)
     if (imported) {
         CHECK(imported->memType == NVBUF_MEM_SYSTEM, "host import memory type");
         CHECK(imported->surfaceList[0].planeParams.pitch[0] == pitch, "import pitch preserved");
-        CHECK(NvBufSurfaceGetMapParams(imported, 0, &roundtrip) == 0,
-              "get imported map params");
+        CHECK(NvBufSurfaceGetMapParams(imported, 0, &roundtrip) == 0, "get imported map params");
         owned_fd = (int)roundtrip.fd;
         CHECK(owned_fd >= 0 && owned_fd != fd, "import owns a distinct fd");
         CHECK(NvBufSurfaceFromFd(owned_fd, (void **)&found) == 0 && found == imported,
@@ -117,8 +119,7 @@ static void test_external_memfd_import(void)
               "import survives caller fd close");
         CHECK(NvBufSurfaceUnMap(imported, 0, 0) == 0, "unmap after fd close");
         NvBufSurfaceDestroy(imported);
-        CHECK(fcntl(owned_fd, F_GETFD) == -1 && errno == EBADF,
-              "destroy closes owned fd");
+        CHECK(fcntl(owned_fd, F_GETFD) == -1 && errno == EBADF, "destroy closes owned fd");
     }
 
     /* fdmap helper must also create and find an external wrapper. */
@@ -140,8 +141,7 @@ static void test_external_memfd_import(void)
             NvBufSurface *device_import = NULL;
             mp.memType = NVBUF_MEM_CUDA_DEVICE;
             int rc = nvbuf_fdmap_import(fd, &mp, &device_import);
-            CHECK(rc != 0 || (device_import && device_import->memType == NVBUF_MEM_CUDA_DEVICE),
-                  "fdmap device request cannot fall back to host memory");
+            CHECK(rc != 0 && device_import == NULL, "fdmap device import rejects a regular memfd");
             if (device_import)
                 nvbuf_fdmap_destroy(device_import);
             mp.memType = NVBUF_MEM_SYSTEM;
@@ -223,6 +223,16 @@ int main(void)
     NvBufSurface *imp = NULL;
     CHECK(nvbuf_fdmap_import((int)mp.fd, &mp, &imp) == 0, "import");
     CHECK(imp != NULL && imp != orig, "wrap is new");
+    if (imp) {
+        NvBufSurfaceMapParams imported_params;
+        NvBufSurface *owned_found = NULL;
+        CHECK(NvBufSurfaceGetMapParams(imp, 0, &imported_params) == 0,
+              "export fdmap import parameters");
+        CHECK(imported_params.fd != mp.fd, "fdmap import owns a distinct descriptor");
+        CHECK(NvBufSurfaceFromFd((int)imported_params.fd, (void **)&owned_found) == 0 &&
+                  owned_found == imp,
+              "public FromFd resolves fdmap imported descriptor");
+    }
     NvBufSurface *found2 = NULL;
     CHECK(nvbuf_fdmap_from_fd((int)mp.fd, &found2) == 0, "fdmap from_fd");
     CHECK(found2 == imp, "registry prefers wrap");

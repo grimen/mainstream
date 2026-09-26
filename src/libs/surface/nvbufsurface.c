@@ -899,15 +899,27 @@ int NvBufSurfaceSyncForDevice(NvBufSurface *surf, int index, int plane)
 
 int NvBufSurfaceFromFd(int dmabuf_fd, void **buffer)
 {
+    struct stat wanted;
     if (dmabuf_fd < 0 || !buffer)
         return -1;
+    *buffer = NULL;
+    if (fstat(dmabuf_fd, &wanted) != 0)
+        return -1;
     pthread_mutex_lock(&g_mu);
-    for (NvBufBatch *b = g_live; b; b = b->next) {
-        for (uint32_t i = 0; i < b->nitem; i++) {
-            if ((int)b->pub.surfaceList[i].bufferDesc == dmabuf_fd) {
-                *buffer = &b->pub;
-                pthread_mutex_unlock(&g_mu);
-                return 0;
+    /* Prefer the exact owned descriptor when two wrappers share one object. */
+    for (int exact = 1; exact >= 0; exact--) {
+        for (NvBufBatch *b = g_live; b; b = b->next) {
+            for (uint32_t i = 0; i < b->nitem; i++) {
+                uint64_t desc = b->pub.surfaceList[i].bufferDesc;
+                struct stat owned;
+                if (desc == 0 || desc > INT_MAX || (exact && (int)desc != dmabuf_fd) ||
+                    (!exact && (int)desc == dmabuf_fd) || fstat((int)desc, &owned) != 0)
+                    continue;
+                if (owned.st_dev == wanted.st_dev && owned.st_ino == wanted.st_ino) {
+                    *buffer = &b->pub;
+                    pthread_mutex_unlock(&g_mu);
+                    return 0;
+                }
             }
         }
     }
@@ -968,6 +980,113 @@ int NvBufSurfaceUnMapNvmmBuffer(NvBufSurface *surf, int index)
     return NvBufSurfaceUnMapCudaBuffer(surf, index);
 }
 
+static int import_map_metadata(NvBufSurfaceParams *sp, const NvBufSurfaceMapParams *params)
+{
+    if (params->scanformat != NVBUF_DISPLAYSCANFORMAT_PROGRESSIVE &&
+        params->scanformat != NVBUF_DISPLAYSCANFORMAT_INTERLACED)
+        return -1;
+    sp->paramex = calloc(1, sizeof(*sp->paramex));
+    if (!sp->paramex)
+        return -1;
+    sp->paramex->chromaSubsampling = params->chromaSubsampling;
+    for (uint32_t i = 0; i < params->num_planes; i++) {
+        sp->paramex->planeParamsex.scanformat[i] = params->scanformat;
+        sp->paramex->planeParamsex.secondfieldoffset[i] = params->planes[i].secondfieldoffset;
+        sp->paramex->planeParamsex.blockheightlog2[i] = params->planes[i].blockheightlog2;
+        sp->paramex->planeParamsex.flags[i] = params->planes[i].flags;
+    }
+    return 0;
+}
+
+#ifdef MAINSTREAM_HAVE_VA
+static int import_device_dmabuf(NvBufSurface **out, const NvBufSurfaceMapParams *params,
+                                const NvBufSurfacePlaneParams *expected, uint32_t object_size)
+{
+    NvVaFormat format = nvbuf_to_va_format(params->colorFormat);
+    NvVaSurfaceDesc desc = {0};
+    NvBufBatch *b;
+    NvBufSurfaceParams *sp;
+
+    if ((int)format < 0)
+        return -1;
+    desc.width = params->planes[0].width;
+    desc.height = params->planes[0].height;
+    desc.format = format;
+    desc.plane_count = params->num_planes;
+    desc.external = true;
+    for (uint32_t i = 0; i < desc.plane_count; i++) {
+        desc.planes[i].dmabuf_fd = -1;
+        desc.planes[i].offset = params->planes[i].offset;
+        desc.planes[i].pitch = params->planes[i].pitch;
+        desc.planes[i].size = object_size;
+    }
+
+    b = calloc(1, sizeof(*b));
+    if (!b)
+        return -1;
+    b->items = calloc(1, sizeof(NvBufItem));
+    b->pub.surfaceList = calloc(1, sizeof(NvBufSurfaceParams));
+    if (!b->items || !b->pub.surfaceList)
+        goto fail;
+    if (nv_va_backend_create(params->gpuId, NULL, &b->va_backend) != NV_VA_OK)
+        goto fail;
+    if (nv_va_surface_from_dmabuf(b->va_backend, (int)params->fd, &desc, &b->items[0].va) !=
+        NV_VA_OK)
+        goto fail;
+
+    b->nitem = 1;
+    b->pub.gpuId = params->gpuId;
+    b->pub.batchSize = 1;
+    b->pub.numFilled = 1;
+    b->pub.memType = NVBUF_MEM_CUDA_DEVICE;
+    b->pub.isImportedBuf = true;
+    sp = &b->pub.surfaceList[0];
+    sp->width = desc.width;
+    sp->height = desc.height;
+    sp->pitch = params->planes[0].pitch;
+    sp->colorFormat = params->colorFormat;
+    sp->layout = NVBUF_LAYOUT_PITCH;
+    sp->dataSize = object_size;
+    sp->planeParams.num_planes = desc.plane_count;
+    {
+        NvVaSurfaceDesc owned;
+        if (nv_va_surface_desc(b->items[0].va, &owned) != NV_VA_OK)
+            goto fail;
+        sp->bufferDesc = (uint64_t)owned.planes[0].dmabuf_fd;
+    }
+    for (uint32_t i = 0; i < desc.plane_count; i++) {
+        const NvBufSurfaceMapPlaneParams *p = &params->planes[i];
+        sp->planeParams.width[i] = p->width;
+        sp->planeParams.height[i] = p->height;
+        sp->planeParams.pitch[i] = p->pitch;
+        sp->planeParams.offset[i] = p->offset;
+        sp->planeParams.psize[i] = p->psize ? p->psize : p->pitch * p->height;
+        sp->planeParams.bytesPerPix[i] = expected->bytesPerPix[i];
+    }
+    if (import_map_metadata(sp, params) != 0)
+        goto fail;
+    void *device = NULL;
+    if (nv_va_surface_hip_acquire(b->items[0].va, &device, 0) != NV_VA_OK)
+        goto fail;
+    sp->dataPtr = device;
+    live_add(b);
+    *out = &b->pub;
+    return 0;
+
+fail:
+    if (b->items && b->items[0].va)
+        nv_va_surface_unref(b->items[0].va);
+    if (b->va_backend)
+        nv_va_backend_destroy(b->va_backend);
+    if (b->pub.surfaceList)
+        free(b->pub.surfaceList[0].paramex);
+    free(b->pub.surfaceList);
+    free(b->items);
+    free(b);
+    return -1;
+}
+#endif
+
 int NvBufSurfaceImport(NvBufSurface **out_nvbuf_surf, const NvBufSurfaceMapParams *in_params)
 {
     NvBufSurfacePlaneParams expected;
@@ -981,8 +1100,8 @@ int NvBufSurfaceImport(NvBufSurface **out_nvbuf_surf, const NvBufSurfaceMapParam
     if (!out_nvbuf_surf || !in_params)
         return -1;
     *out_nvbuf_surf = NULL;
-    /* This host mmap importer cannot satisfy a device-memory request. */
-    if (in_params->memType != NVBUF_MEM_SYSTEM)
+    if (in_params->memType != NVBUF_MEM_SYSTEM && in_params->memType != NVBUF_MEM_CUDA_DEVICE &&
+        in_params->memType != NVBUF_MEM_DEFAULT)
         return -1;
     if (in_params->fd > INT_MAX || in_params->num_planes == 0 ||
         in_params->num_planes > NVBUF_MAX_PLANES || in_params->layout != NVBUF_LAYOUT_PITCH ||
@@ -1009,6 +1128,26 @@ int NvBufSurfaceImport(NvBufSurface **out_nvbuf_surf, const NvBufSurfaceMapParam
         size = in_params->totalSize;
     if (size == 0 || fstat((int)in_params->fd, &st) != 0 || st.st_size < (off_t)size)
         return -1;
+    if (in_params->memType != NVBUF_MEM_SYSTEM) {
+#ifdef MAINSTREAM_HAVE_VA
+#ifdef DMA_BUF_IOCTL_SYNC
+        /* A regular file can back the host importer, but not a device surface. */
+        struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+        if (ioctl((int)in_params->fd, DMA_BUF_IOCTL_SYNC, &sync) != 0)
+            return -1;
+        sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+        if (ioctl((int)in_params->fd, DMA_BUF_IOCTL_SYNC, &sync) != 0)
+            return -1;
+#else
+        return -1;
+#endif
+        if (st.st_size > UINT32_MAX)
+            return -1;
+        return import_device_dmabuf(out_nvbuf_surf, in_params, &expected, (uint32_t)st.st_size);
+#else
+        return -1;
+#endif
+    }
     fd = fcntl((int)in_params->fd, F_DUPFD_CLOEXEC, 0);
     if (fd < 0)
         return -1;
@@ -1061,6 +1200,10 @@ int NvBufSurfaceImport(NvBufSurface **out_nvbuf_surf, const NvBufSurfaceMapParam
         sp->planeParams.offset[i] = p->offset;
         sp->planeParams.psize[i] = p->psize ? p->psize : p->pitch * p->height;
         sp->planeParams.bytesPerPix[i] = expected.bytesPerPix[i];
+    }
+    if (import_map_metadata(sp, in_params) != 0) {
+        NvBufSurfaceDestroy(&b->pub);
+        return -1;
     }
     live_add(b);
     *out_nvbuf_surf = &b->pub;

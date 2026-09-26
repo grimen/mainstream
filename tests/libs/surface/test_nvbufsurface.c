@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "nvbufsurface.h"
@@ -317,7 +318,7 @@ static int egl_gbm_probe(void)
 }
 
 static NvBufSurface *make_device_surf(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h,
-                                      uint32_t batch)
+                                      uint32_t batch, uint32_t gpu_id)
 {
     NvBufSurface *s = NULL;
     NvBufSurfaceCreateParams p;
@@ -327,9 +328,128 @@ static NvBufSurface *make_device_surf(NvBufSurfaceColorFormat fmt, uint32_t w, u
     p.colorFormat = fmt;
     p.layout = NVBUF_LAYOUT_PITCH;
     p.memType = NVBUF_MEM_CUDA_DEVICE;
+    p.gpuId = gpu_id;
     if (NvBufSurfaceCreate(&s, batch, &p) != 0)
         return NULL;
     return s;
+}
+
+/*
+ * Public-header contract: GetMapParams exports a DMA buffer descriptor for
+ * Import in another owner; Import creates a separate surface, and FromFd
+ * resolves the imported surface's owned descriptor. Exercise both a packed
+ * format and the two-plane decoder format required by the porting matrix.
+ */
+static void test_device_dmabuf_import(void)
+{
+    const NvBufSurfaceColorFormat formats[] = {NVBUF_COLOR_FORMAT_RGBA, NVBUF_COLOR_FORMAT_NV12};
+    const int require_amd = getenv("MAINSTREAM_REQUIRE_AMD") != NULL;
+    const char *device = getenv("MAINSTREAM_GPU_ID");
+    const uint32_t gpu_id = device ? (uint32_t)strtoul(device, NULL, 10) : 0;
+    for (size_t f = 0; f < sizeof(formats) / sizeof(formats[0]); f++) {
+        NvBufSurface *source = make_device_surf(formats[f], 64, 64, 1, gpu_id);
+        NvBufSurface *imported = NULL;
+        NvBufSurface *found = NULL;
+        NvBufSurfaceMapParams exported;
+        NvBufSurfaceMapParams roundtrip;
+        if (!source) {
+            if (require_amd)
+                CHECK(0, "AMD device surface required for DMA buffer import gate");
+            else
+                printf("SKIP device DMA buffer import (VA/HIP surface unavailable)\n");
+            return;
+        }
+        CHECK(NvBufSurfaceGetMapParams(source, 0, &exported) == 0,
+              "export device DMA buffer parameters");
+        CHECK(exported.memType == NVBUF_MEM_CUDA_DEVICE && exported.fd > 0,
+              "device export has memory type and descriptor");
+        {
+            struct stat backing;
+            int stat_rc = fstat((int)exported.fd, &backing);
+            CHECK(stat_rc == 0, "exported DMA buffer descriptor is live");
+            if (stat_rc == 0) {
+                CHECK(exported.totalSize <= (uint64_t)backing.st_size,
+                      "exported total size fits DMA buffer");
+                for (uint32_t p = 0; p < exported.num_planes; p++)
+                    CHECK((uint64_t)exported.planes[p].offset + exported.planes[p].psize <=
+                              (uint64_t)backing.st_size,
+                          "exported plane fits DMA buffer");
+            }
+        }
+        {
+            int alias = dup((int)exported.fd);
+            CHECK(alias >= 0, "duplicate exported device descriptor");
+            if (alias >= 0) {
+                CHECK(NvBufSurfaceFromFd(alias, (void **)&found) == 0 && found == source,
+                      "FromFd accepts an alias of the same DMA buffer");
+                close(alias);
+            }
+            found = NULL;
+        }
+        exported.scanformat = NVBUF_DISPLAYSCANFORMAT_INTERLACED;
+        exported.chromaSubsampling.chromaLocHoriz = 1;
+        exported.chromaSubsampling.chromaLocVert = 2;
+        exported.planes[0].secondfieldoffset = 128;
+        exported.planes[0].flags = 0x12;
+        CHECK(NvBufSurfaceImport(&imported, &exported) == 0,
+              "import device DMA buffer through public API");
+        CHECK(imported != NULL && imported != source && imported->isImportedBuf,
+              "device import has independent ownership");
+        if (imported) {
+            CHECK(imported->memType == NVBUF_MEM_CUDA_DEVICE,
+                  "device import preserves memory type");
+            CHECK(imported->surfaceList[0].dataPtr != NULL,
+                  "device import publishes allocated device pointer");
+            CHECK(NvBufSurfaceGetMapParams(imported, 0, &roundtrip) == 0,
+                  "export imported device parameters");
+            CHECK(roundtrip.fd > 0 && roundtrip.fd != exported.fd,
+                  "device import owns a distinct descriptor");
+            CHECK(roundtrip.num_planes == exported.num_planes,
+                  "device import preserves plane count");
+            CHECK(roundtrip.scanformat == exported.scanformat &&
+                      roundtrip.chromaSubsampling.chromaLocHoriz ==
+                          exported.chromaSubsampling.chromaLocHoriz &&
+                      roundtrip.chromaSubsampling.chromaLocVert ==
+                          exported.chromaSubsampling.chromaLocVert &&
+                      roundtrip.planes[0].secondfieldoffset ==
+                          exported.planes[0].secondfieldoffset &&
+                      roundtrip.planes[0].flags == exported.planes[0].flags,
+                  "device import preserves extended map metadata");
+            CHECK(NvBufSurfaceFromFd((int)roundtrip.fd, (void **)&found) == 0 && found == imported,
+                  "FromFd resolves imported device descriptor");
+            CHECK(NvBufSurfaceMapCudaBuffer(imported, 0) == 0, "HIP maps imported DMA buffer");
+            CHECK(imported->surfaceList[0].mappedAddr.cudaPtr != NULL,
+                  "HIP import exposes device pointer");
+            CHECK(imported->surfaceList[0].mappedAddr.cudaPtr == imported->surfaceList[0].dataPtr,
+                  "device pointer agrees with HIP map");
+            CHECK(NvBufSurfaceUnMapCudaBuffer(imported, 0) == 0, "release imported HIP mapping");
+            CHECK(NvBufSurfaceMap(source, 0, -1, NVBUF_MAP_WRITE) == 0, "map source DMA buffer");
+            for (uint32_t p = 0; p < exported.num_planes; p++) {
+                unsigned char *pixels = source->surfaceList[0].mappedAddr.addr[p];
+                CHECK(pixels != NULL, "source plane is mapped");
+                if (pixels)
+                    pixels[0] = (unsigned char)(0x31 + p);
+            }
+            CHECK(NvBufSurfaceUnMap(source, 0, -1) == 0, "unmap source DMA buffer");
+            CHECK(NvBufSurfaceSyncForDevice(source, 0, -1) == 0, "sync source for device");
+            CHECK(NvBufSurfaceSyncForCpu(imported, 0, -1) == 0, "sync import for CPU");
+            CHECK(NvBufSurfaceMap(imported, 0, -1, NVBUF_MAP_READ) == 0, "map imported DMA buffer");
+            for (uint32_t p = 0; p < exported.num_planes; p++) {
+                unsigned char *pixels = imported->surfaceList[0].mappedAddr.addr[p];
+                CHECK(pixels != NULL && pixels[0] == (unsigned char)(0x31 + p),
+                      "import reads source plane bytes");
+            }
+            CHECK(NvBufSurfaceUnMap(imported, 0, -1) == 0, "unmap imported DMA buffer");
+            CHECK(NvBufSurfaceDestroy(source) == 0, "destroy source before import");
+            source = NULL;
+            CHECK(NvBufSurfaceMap(imported, 0, -1, NVBUF_MAP_READ) == 0,
+                  "import survives source destruction");
+            CHECK(NvBufSurfaceUnMap(imported, 0, -1) == 0, "unmap after source destruction");
+            CHECK(NvBufSurfaceDestroy(imported) == 0, "destroy imported device surface");
+        }
+        if (source)
+            NvBufSurfaceDestroy(source);
+    }
 }
 
 static void expect_egl_mapped(NvBufSurface *s, int index, const char *msg)
@@ -373,7 +493,7 @@ static void test_map_egl_device_or_skip(void)
         return;
     }
 
-    NvBufSurface *s = make_device_surf(NVBUF_COLOR_FORMAT_NV12, 320, 240, 1);
+    NvBufSurface *s = make_device_surf(NVBUF_COLOR_FORMAT_NV12, 320, 240, 1, 0);
     if (!s) {
         printf("SKIP MapEglImage (CUDA_DEVICE/VA create failed)\n");
         return;
@@ -389,7 +509,7 @@ static void test_map_egl_device_or_skip(void)
     CHECK(NvBufSurfaceUnMapEglImage(s, 0) == -1, "UnMapEglImage of unmapped");
     CHECK(NvBufSurfaceDestroy(s) == 0, "destroy NV12 after egl");
 
-    s = make_device_surf(NVBUF_COLOR_FORMAT_NV12, 64, 64, 2);
+    s = make_device_surf(NVBUF_COLOR_FORMAT_NV12, 64, 64, 2, 0);
     if (!s) {
         printf("SKIP MapEglImage batch (CUDA_DEVICE create failed)\n");
         return;
@@ -400,7 +520,7 @@ static void test_map_egl_device_or_skip(void)
     expect_egl_cleared(s, -1, "batch eglImage cleared");
     CHECK(NvBufSurfaceDestroy(s) == 0, "destroy batch");
 
-    s = make_device_surf(NVBUF_COLOR_FORMAT_RGBA, 64, 64, 1);
+    s = make_device_surf(NVBUF_COLOR_FORMAT_RGBA, 64, 64, 1, 0);
     if (!s) {
         printf("SKIP MapEglImage RGBA (CUDA_DEVICE create failed)\n");
         return;
@@ -414,6 +534,14 @@ static void test_map_egl_device_or_skip(void)
 
 int main(void)
 {
+    if (getenv("MAINSTREAM_REQUIRE_AMD")) {
+        test_device_dmabuf_import();
+        if (g_fail)
+            fprintf(stderr, "%d AMD import checks failed\n", g_fail);
+        else
+            printf("nvbufsurface: AMD DMA buffer import passed\n");
+        return g_fail ? 1 : 0;
+    }
     test_create_destroy_system();
     test_create_rejects();
     test_map_memset_unmap();
@@ -423,6 +551,7 @@ int main(void)
     test_ns_v1_and_deviceinfo();
     test_rgba_and_gray();
     test_device_path_or_skip();
+    test_device_dmabuf_import();
     test_map_egl_device_or_skip();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

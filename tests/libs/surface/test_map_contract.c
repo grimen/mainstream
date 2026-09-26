@@ -184,6 +184,12 @@ static void test_imported_fd(void)
     input.planes[1].pitch = 128;
     input.planes[1].offset = 128 * 64;
     input.planes[1].psize = 128 * 32;
+    input.scanformat = NVBUF_DISPLAYSCANFORMAT_INTERLACED;
+    input.chromaSubsampling.chromaLocHoriz = 1;
+    input.chromaSubsampling.chromaLocVert = 2;
+    input.planes[0].secondfieldoffset = 256;
+    input.planes[1].secondfieldoffset = 128;
+    input.planes[0].flags = 0x12;
     NvBufSurface *s = NULL;
     CHECK(NvBufSurfaceImport(&s, &input) == 0);
     close(fd); /* The imported surface must own its duplicate. */
@@ -192,6 +198,12 @@ static void test_imported_fd(void)
     NvBufSurfaceMapParams output = {0};
     CHECK(NvBufSurfaceGetMapParams(s, 0, &output) == 0);
     CHECK(output.fd != input.fd);
+    CHECK(output.scanformat == input.scanformat);
+    CHECK(output.chromaSubsampling.chromaLocHoriz == input.chromaSubsampling.chromaLocHoriz);
+    CHECK(output.chromaSubsampling.chromaLocVert == input.chromaSubsampling.chromaLocVert);
+    CHECK(output.planes[0].secondfieldoffset == input.planes[0].secondfieldoffset);
+    CHECK(output.planes[1].secondfieldoffset == input.planes[1].secondfieldoffset);
+    CHECK(output.planes[0].flags == input.planes[0].flags);
     CHECK(fcntl((int)output.fd, F_GETFD) >= 0);
     CHECK(NvBufSurfaceMap(s, 0, 0, NVBUF_MAP_WRITE) == 0);
     CHECK(s->surfaceList[0].mappedAddr.addr[1] == NULL);
