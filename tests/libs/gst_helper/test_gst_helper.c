@@ -178,14 +178,24 @@ static void check_pool_contract(void)
     gst_object_unref(pool);
 
     /* Device allocation is conditional on the backend, but a successful
-     * acquisition must preserve the requested memory type on every host. */
+     * acquisition must preserve the requested memory type on every host.
+     * The explicit AMD gate must never pass by skipping device allocation. */
+    const gboolean require_amd = g_getenv("MAINSTREAM_REQUIRE_AMD_POOL") != NULL;
+    const gchar *gpu_env = g_getenv("MAINSTREAM_GPU_ID");
+    const guint gpu_id = gpu_env ? (guint)g_ascii_strtoull(gpu_env, NULL, 10) : 0;
     pool = gst_nvds_buffer_pool_new();
     config = gst_buffer_pool_get_config(pool);
     caps = gst_caps_from_string("video/x-raw,width=16,height=8,format=RGBA");
     gst_buffer_pool_config_set_params(config, caps, sizeof(NvBufSurface), 1, 1);
-    gst_structure_set(config, "memtype", G_TYPE_UINT, (guint)NVBUF_MEM_CUDA_DEVICE, NULL);
-    if (gst_buffer_pool_set_config(pool, config)) {
+    gst_structure_set(config, "memtype", G_TYPE_UINT, (guint)NVBUF_MEM_CUDA_DEVICE, "gpu-id",
+                      G_TYPE_UINT, gpu_id, NULL);
+    gboolean configured = gst_buffer_pool_set_config(pool, config);
+    if (require_amd)
+        CHECK(configured, "AMD device pool must configure");
+    if (configured) {
         gboolean active = gst_buffer_pool_set_active(pool, TRUE);
+        if (require_amd)
+            CHECK(active, "AMD device pool must activate");
         if (active) {
             GstBuffer *device = NULL;
             CHECK(gst_buffer_pool_acquire_buffer(pool, &device, NULL) == GST_FLOW_OK && device,
@@ -196,6 +206,13 @@ static void check_pool_contract(void)
                     NvBufSurface *s = (NvBufSurface *)map.data;
                     CHECK(s->memType == NVBUF_MEM_CUDA_DEVICE,
                           "device request never falls back to SYSTEM memory");
+                    if (require_amd) {
+                        NvBufSurfaceMapParams exported;
+                        CHECK(s->gpuId == gpu_id && s->surfaceList[0].dataPtr != NULL,
+                              "AMD pool returns a pointer on the requested device");
+                        CHECK(NvBufSurfaceGetMapParams(s, 0, &exported) == 0 && exported.fd > 0,
+                              "AMD pool returns a live VA/DMABUF allocation");
+                    }
                     gst_buffer_unmap(device, &map);
                 }
                 else {
