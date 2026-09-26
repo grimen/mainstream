@@ -11,6 +11,14 @@ target_link_libraries(test_nveglglessink_fallback PRIVATE gstelements_eglsink)
 target_compile_options(test_nveglglessink_fallback PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nveglglessink_fallback COMMAND test_nveglglessink_fallback)
 
+add_executable(test_nveglglessink_live test_nveglglessink_live.c)
+target_link_libraries(test_nveglglessink_live PRIVATE PkgConfig::GST)
+target_compile_options(test_nveglglessink_live PRIVATE -Wall -Wextra -Werror)
+add_dependencies(test_nveglglessink_live gstnveglglessink)
+add_test(NAME nveglglessink_live COMMAND test_nveglglessink_live)
+set_tests_properties(nveglglessink_live PROPERTIES TIMEOUT 30 SKIP_REGULAR_EXPRESSION "^SKIP"
+                     ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+
 add_executable(test_nv3dsink test_nv3dsink.c)
 target_link_libraries(test_nv3dsink PRIVATE gstelements_eglsink)
 target_compile_options(test_nv3dsink PRIVATE -Wall -Wextra -Werror)
