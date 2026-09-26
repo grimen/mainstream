@@ -334,35 +334,39 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
     if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE &&
         !(host_copy && GST_VIDEO_INFO_FORMAT(&self->in_info) == GST_VIDEO_FORMAT_NV12 &&
           GST_VIDEO_INFO_FORMAT(&self->out_info) == GST_VIDEO_FORMAT_RGB)) {
-        NvBufSurface *out_s = gst_nv_convert_peek_surface(outbuf);
-        gboolean ok;
-        if (!out_s || out_s->memType != NVBUF_MEM_CUDA_DEVICE) {
-            NvBufSurfaceCreateParams p;
-            memset(&p, 0, sizeof(p));
-            p.gpuId = self->gpu_id;
-            p.width = (uint32_t)GST_VIDEO_INFO_WIDTH(&self->out_info);
-            p.height = (uint32_t)GST_VIDEO_INFO_HEIGHT(&self->out_info);
-            p.layout = NVBUF_LAYOUT_PITCH;
-            p.memType = NVBUF_MEM_CUDA_DEVICE;
-            p.colorFormat = nv_fmt_from_gst(GST_VIDEO_INFO_FORMAT(&self->out_info));
-            out_s = NULL;
-            if (p.colorFormat != NVBUF_COLOR_FORMAT_INVALID &&
-                NvBufSurfaceCreate(&out_s, 1, &p) == 0)
-                gst_nv_convert_attach_surface(outbuf, out_s);
-        }
-        if (!out_s)
+        NvBufSurface *out_s = NULL;
+        NvBufSurfaceCreateParams p = {0};
+        if (!in_s->surfaceList || !in_s->numFilled || in_s->numFilled > in_s->batchSize)
             return GST_FLOW_ERROR;
-        if (self->hip_scratch)
-            ok = gst_nv_convert_surface_hip_scratch(self->hip_scratch, in_s, 0, out_s, 0,
-                                                    &self->src_crop_parsed, &self->dest_crop_parsed,
-                                                    self->interpolation_method, self->flip_method,
-                                                    self->allow_odd_crop);
-        else
-            ok = gst_nv_convert_surface_hip(in_s, 0, out_s, 0, &self->src_crop_parsed,
-                                            &self->dest_crop_parsed, self->interpolation_method,
-                                            self->flip_method, self->allow_odd_crop);
-        return ok ? GST_FLOW_OK : GST_FLOW_ERROR;
+        p.gpuId = self->gpu_id;
+        p.width = (uint32_t)GST_VIDEO_INFO_WIDTH(&self->out_info);
+        p.height = (uint32_t)GST_VIDEO_INFO_HEIGHT(&self->out_info);
+        p.layout = NVBUF_LAYOUT_PITCH;
+        p.memType = NVBUF_MEM_CUDA_DEVICE;
+        p.colorFormat = nv_fmt_from_gst(GST_VIDEO_INFO_FORMAT(&self->out_info));
+        if (p.colorFormat == NVBUF_COLOR_FORMAT_INVALID ||
+            NvBufSurfaceCreate(&out_s, in_s->batchSize, &p) != 0)
+            return GST_FLOW_ERROR;
+        /* A distinct destination also makes flips safe when BaseTransform
+         * supplies the same GstBuffer for input and output. Attach only after
+         * the final read: replacing qdata releases the input surface. */
+        for (guint i = 0; i < in_s->numFilled; i++) {
+            gboolean ok = gst_nv_convert_surface_hip_scratch(
+                self->hip_scratch, in_s, i, out_s, i, &self->src_crop_parsed,
+                &self->dest_crop_parsed, self->interpolation_method, self->flip_method,
+                self->allow_odd_crop);
+            if (!ok) {
+                NvBufSurfaceDestroy(out_s);
+                return GST_FLOW_ERROR;
+            }
+            out_s->numFilled = i + 1;
+        }
+        gst_nv_convert_attach_surface(outbuf, out_s);
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(outbuf),
+                                  g_quark_from_static_string("nvbufsurface-host-copy"), NULL, NULL);
+        return GST_FLOW_OK;
     }
+
     if (!gst_video_frame_map(&in_f, &self->in_info, inbuf, GST_MAP_READ))
         return GST_FLOW_ERROR;
     if (!gst_video_frame_map(&out_f, &self->out_info, outbuf, GST_MAP_WRITE)) {

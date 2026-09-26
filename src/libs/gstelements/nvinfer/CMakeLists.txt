@@ -9,6 +9,12 @@ target_link_libraries(gstelements_nvinfer PUBLIC PkgConfig::GST nvdsgst_meta nvd
                                                  nvds_inferutils nvdsgst_customevent m
                                                  ${CMAKE_DL_LIBS} stdc++)
 target_compile_options(gstelements_nvinfer PRIVATE -Wall -Wextra -Werror)
+get_target_property(surface_definitions nvbufsurface COMPILE_DEFINITIONS)
+if("MAINSTREAM_HAVE_VA=1" IN_LIST surface_definitions)
+    target_compile_definitions(gstelements_nvinfer PRIVATE MAINSTREAM_HAVE_VA=1)
+    target_include_directories(gstelements_nvinfer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../surface)
+endif()
+
 set_source_files_properties(nvinfer_custom_parser.cpp nvinfer_plugin.cpp PROPERTIES COMPILE_OPTIONS
                             "-Wno-missing-field-initializers;-Wno-non-c-typedef-for-linkage")
 set_target_properties(gstelements_nvinfer PROPERTIES POSITION_INDEPENDENT_CODE ON
