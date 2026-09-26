@@ -1,5 +1,6 @@
 # mainstream — developer tasks
-# Usage: just <target>   (install: brew install just / cargo install just)
+# First-time setup: sh scripts/bootstrap-dev.sh (installs just and Nix if missing).
+# Optional shortcut after setup: just <target>.
 
 # default: show available targets
 default:
@@ -9,7 +10,7 @@ default:
 dev:
     nix develop
 
-# System-wide packages (apt/pacman): GStreamer, yaml-cpp, librdkafka, hiredis, …
+# Host packages (apt/pacman); inside Nix, verify without sudo.
 deps:
     sh scripts/install-cpu-deps.sh
 

@@ -6,9 +6,10 @@
 # cpu-ci.yml must call this script — do not duplicate the package list there.
 #
 # Usage:
-#   sudo scripts/install-cpu-deps.sh          # install (apt or pacman)
+#   sudo sh scripts/install-cpu-deps.sh       # install and verify (apt or pacman)
 #   scripts/install-cpu-deps.sh --print       # print packages for this distro
 #   scripts/install-cpu-deps.sh --check       # fail if build/runtime pieces missing
+#   nix develop --command sh scripts/install-cpu-deps.sh  # verify without sudo
 #
 # Why these packages exist (edit here when a packet needs a new host dep):
 #   cmake pkg-config python3 binutils
@@ -22,6 +23,8 @@
 #       x264enc (gst-plugins-ugly) for a real Annex-B clip,
 #       mp4mux and matroskamux (gst-plugins-good) for sample fixtures,
 #       gst-launch-1.0
+#   gst-libav / gstreamer1.0-libav
+#       avdec_h264 software decode and avenc_mpeg4 for app MP4 sink tests
 #   yaml-cpp
 #       NvDsYamlParser (yml-parser packet)
 #   librdkafka / hiredis
@@ -30,10 +33,10 @@
 # Not installed by this script (optional, large / hardware-specific):
 #   ROCm HIP MIGraphX libva mesa-VCN  — AMD GPU path; install from distro/ROCm
 #   onnxruntime (MIGraphX EP)         — ORT fallback; not required for cpu-ci
-#   gst-libav / gstreamer1.0-libav    — avdec_h264 software decode
 set -eu
 
 usage() {
+    [ "$#" -eq 0 ] || echo "unknown argument: $1" >&2
     echo "usage: $0 [--print|--check|--help]" >&2
     exit 2
 }
@@ -47,7 +50,7 @@ case "${1:-}" in
         sed -n '2,28p' "$0"
         exit 0
         ;;
-    *) usage ;;
+    *) usage "$1" ;;
 esac
 
 id=unknown
@@ -71,6 +74,7 @@ gstreamer1.0-plugins-base
 gstreamer1.0-plugins-good
 gstreamer1.0-plugins-bad
 gstreamer1.0-plugins-ugly
+gstreamer1.0-libav
 gstreamer1.0-tools
 libyaml-cpp-dev
 librdkafka-dev
@@ -90,6 +94,7 @@ gst-plugins-base
 gst-plugins-good
 gst-plugins-bad
 gst-plugins-ugly
+gst-libav
 yaml-cpp
 librdkafka
 hiredis
@@ -127,6 +132,10 @@ do_print() {
 }
 
 do_install() {
+    if [ -n "${IN_NIX_SHELL:-}" ]; then
+        echo "Nix dev shell active; verifying Nix-provided dependencies without system installation"
+        return
+    fi
     pkgs=$(flatten "$(pkgs_for_distro)")
     case "$id" in
         ubuntu | debian | linuxmint | pop)
@@ -211,13 +220,21 @@ do_check() {
             echo "missing GStreamer element: matroskamux (gst-plugins-good / gstreamer1.0-plugins-good)" >&2
             fail=1
         fi
+        if ! gst-inspect-1.0 avenc_mpeg4 >/dev/null 2>&1; then
+            echo "missing GStreamer element: avenc_mpeg4 (gst-libav / gstreamer1.0-libav)" >&2
+            fail=1
+        fi
         if ! gst-inspect-1.0 filesrc >/dev/null 2>&1; then
             echo "missing GStreamer element: filesrc" >&2
             fail=1
         fi
     fi
     if [ "$fail" -ne 0 ]; then
-        echo "install-cpu-deps --check failed. Run: sudo $0" >&2
+        if [ -n "${IN_NIX_SHELL:-}" ]; then
+            echo "Nix dev shell dependency check failed; review flake inputs and rerun nix develop" >&2
+        else
+            echo "install-cpu-deps --check failed. Install and verify with: sudo sh $0" >&2
+        fi
         exit 1
     fi
     echo "install-cpu-deps --check: ok"
