@@ -535,7 +535,9 @@ static gboolean gst_nv_v4l2_dec_build_inner(GstNvV4l2Dec *self, GstCaps *caps)
         return TRUE;
     if (caps && gst_caps_get_size(caps) > 0)
         media = gst_structure_get_name(gst_caps_get_structure(caps, 0));
-    if (self->hw_decode) {
+    /* The explicit CPU alias asks for memory:NVMM. VA decoders expose
+     * VAMemory/DMABuf, so select the software+converter chain instead. */
+    if (self->hw_decode && g_strcmp0(g_getenv("MAINSTREAM_CPU_NVMM_ALIAS"), "1") != 0) {
         factory = pick_va_decoder_factory(media);
         if (gst_nv_v4l2_dec_try_factory(self, factory, FALSE))
             return TRUE;
