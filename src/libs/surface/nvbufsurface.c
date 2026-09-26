@@ -1252,27 +1252,72 @@ int NvBufSurfaceMapCudaBuffer(NvBufSurface *surf, int index)
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
-    for (uint32_t i = lo; i < hi; i++) {
-        NvBufItem *it = &b->items[i];
+    int need_device = surf->memType == NVBUF_MEM_CUDA_PINNED;
 #ifdef MAINSTREAM_HAVE_VA
-        if (it->va) {
-            void *ptr = NULL;
-            if (nv_va_surface_hip_acquire(it->va, &ptr, 0) != NV_VA_OK)
-                return -1;
-            surf->surfaceList[i].mappedAddr.cudaPtr = ptr;
-            it->dev_mapped++;
-            continue;
-        }
-#endif
-        {
-            if (surf->memType == NVBUF_MEM_SYSTEM || !it->sys)
-                return -1;
-            surf->surfaceList[i].mappedAddr.cudaPtr = it->sys;
-            it->dev_mapped++;
-            continue;
+    for (uint32_t k = lo; k < hi; k++) {
+        if (b->items[k].va) {
+            need_device = 1;
+            break;
         }
     }
-    return 0;
+#endif
+    int caller_device = -1;
+    int switched = 0;
+    if (need_device) {
+        if (surf->gpuId > INT_MAX || hipGetDevice(&caller_device) != hipSuccess)
+            return -1;
+        if (caller_device != (int)surf->gpuId) {
+            if (hipSetDevice((int)surf->gpuId) != hipSuccess) {
+                (void)hipSetDevice(caller_device);
+                return -1;
+            }
+            switched = 1;
+        }
+    }
+    uint32_t i = lo;
+    for (; i < hi; i++) {
+        NvBufItem *it = &b->items[i];
+        void *ptr = NULL;
+        if (it->dev_mapped == INT_MAX)
+            break;
+#ifdef MAINSTREAM_HAVE_VA
+        if (it->va) {
+            if (nv_va_surface_hip_acquire(it->va, &ptr, 0) != NV_VA_OK)
+                break;
+        }
+        else {
+#else
+        {
+#endif
+            if (surf->memType == NVBUF_MEM_SYSTEM || !it->sys)
+                break;
+            if (surf->memType == NVBUF_MEM_CUDA_PINNED) {
+                NvBufItem *owner = it->borrowed ? &b->items[0] : it;
+                void *base = NULL;
+                if (hipHostGetDevicePointer(&base, owner->sys, 0) != hipSuccess)
+                    break;
+                ptr = (uint8_t *)base + ((uint8_t *)it->sys - (uint8_t *)owner->sys);
+            }
+            else
+                ptr = it->sys;
+        }
+        if (!ptr)
+            break;
+        surf->surfaceList[i].mappedAddr.cudaPtr = ptr;
+        it->dev_mapped++;
+    }
+    if (i == hi && (!switched || hipSetDevice(caller_device) == hipSuccess))
+        return 0;
+    /* A batch acquire is all or nothing for the mappings established by this
+     * call. Cached HIP imports remain owned by the surface until Destroy. */
+    for (uint32_t j = lo; j < i; j++) {
+        NvBufItem *it = &b->items[j];
+        if (--it->dev_mapped == 0)
+            surf->surfaceList[j].mappedAddr.cudaPtr = NULL;
+    }
+    if (switched)
+        (void)hipSetDevice(caller_device);
+    return -1;
 #else
     return -1;
 #endif
@@ -1289,9 +1334,10 @@ int NvBufSurfaceUnMapCudaBuffer(NvBufSurface *surf, int index)
     for (uint32_t i = lo; i < hi; i++) {
         /* Allocation owns the cached HIP import until Destroy. A public
          * unmap must not invalidate the allocation's dataPtr. */
-        surf->surfaceList[i].mappedAddr.cudaPtr = NULL;
         if (b->items[i].dev_mapped > 0)
             b->items[i].dev_mapped--;
+        if (b->items[i].dev_mapped == 0)
+            surf->surfaceList[i].mappedAddr.cudaPtr = NULL;
     }
     return 0;
 #else

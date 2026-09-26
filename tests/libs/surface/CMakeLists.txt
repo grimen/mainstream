@@ -106,9 +106,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND MAINSTREAM_SURFACE_ENABLE_HIP AND
 endif()
 
 get_target_property(SURFACE_DEFINITIONS nvbufsurface COMPILE_DEFINITIONS)
+if("MAINSTREAM_HAVE_HIP=1" IN_LIST SURFACE_DEFINITIONS)
+    # Explicit AMD hardware test. It requires two HIP devices and does not skip.
+    add_executable(test_map_cuda_contract test_map_cuda_contract.c)
+    target_include_directories(test_map_cuda_contract PRIVATE
+                               ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/libs/surface
+                               ${SURFACE_TEST_HIP_INCLUDE})
+    target_link_libraries(test_map_cuda_contract PRIVATE nvbufsurface ${SURFACE_TEST_HIP_LIBRARY})
+    target_compile_definitions(test_map_cuda_contract PRIVATE __HIP_PLATFORM_AMD__=1)
+    target_compile_options(test_map_cuda_contract PRIVATE -Wall -Wextra -Werror)
+endif()
 if("MAINSTREAM_HAVE_VA=1" IN_LIST SURFACE_DEFINITIONS)
     target_compile_definitions(test_allocate_contract PRIVATE HAVE_SURFACE_VA=1)
     target_compile_definitions(test_nvbufsurface PRIVATE HAVE_SURFACE_VA=1)
+    target_compile_definitions(test_map_cuda_contract PRIVATE MAINSTREAM_HAVE_VA=1)
 endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
