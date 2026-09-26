@@ -205,7 +205,8 @@ static void test_sink_caps_templates(void)
     GstCaps *caps = gst_pad_get_pad_template_caps(sink);
     CHECK(caps != NULL, "sink template caps");
     static const char *encoded[] = {
-        "video/x-h264, stream-format=byte-stream, alignment=au, width=64, height=64",
+        /* RTP depayloaders may not know dimensions until the decoder parses the bitstream. */
+        "video/x-h264, stream-format=byte-stream, alignment=au",
         "video/x-h265, stream-format=byte-stream, alignment=au, width=64, height=64",
         "video/x-av1, width=64, height=64",
         "image/jpeg, width=64, height=64",
