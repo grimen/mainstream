@@ -23,7 +23,7 @@ gboolean gst_nv_convert_frame_vpp(const GstVideoFrame *in, GstVideoFrame *out,
                                   gint interpolation, gint flip, gboolean allow_odd);
 
 /* HIP path (optional). FALSE → VPP then host.
- * RGBA↔RGBA, RGBA→NV12, NV12→RGBA, NV12↔NV12, I420→RGBA, RGBA→I420,
+ * RGBA↔RGBA, RGBA→NV12, NV12→RGBA/RGB, NV12↔NV12, I420→RGBA, RGBA→I420,
  * I420↔NV12, I420→I420, BGRx/RGB/BGR/GRAY8 packed (host convert.c layouts);
  * flip-method 0–7.
  * Device scratch is size-keyed / grow-only: consecutive same-size frames

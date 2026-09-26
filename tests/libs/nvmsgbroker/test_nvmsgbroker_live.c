@@ -12,8 +12,9 @@
  * absent or the daemon cannot be started. Prove PATH / REDIS_SERVER / common
  * paths were searched.
  *
- * Kafka: if 127.0.0.1:9092 accepts TCP, roundtrip must PASS. Do not download
- * or start Kafka. SKIP when nothing listens and no broker binary is found.
+ * Kafka: the local test uses librdkafka's protocol mock cluster and must
+ * roundtrip when mock support is built. The external test uses 127.0.0.1:9092
+ * and must pass if it accepts TCP; otherwise it skips.
  *
  * AMQP (#200): amqp://127.0.0.1:5672 roundtrip if a broker is listening.
  * Do not start RabbitMQ. SKIP without listener or librabbitmq.
@@ -36,6 +37,18 @@
 #include <string.h>
 
 #include "nvds_msgapi.h"
+
+#include <glib.h>
+
+#ifdef MAINSTREAM_HAVE_RDKAFKA
+#include <librdkafka/rdkafka.h>
+#if defined(__has_include)
+#if __has_include(<librdkafka/rdkafka_mock.h>)
+#include <librdkafka/rdkafka_mock.h>
+#define KAFKA_LIVE_HAVE_MOCK 1
+#endif
+#endif
+#endif
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -79,6 +92,7 @@ static const uint8_t k_payload[] = {'n', 'v', 'm', 's', 'g', 0x00, 'r', 't', 0xf
 static const size_t k_payload_n = sizeof k_payload;
 
 typedef struct Got {
+    GMutex lock;
     int n;
     uint8_t buf[64];
     int len;
@@ -89,6 +103,7 @@ typedef struct Got {
 static void on_msg(NvDsMsgApiErrorType flag, void *msg, int msg_len, char *topic, void *user)
 {
     Got *g = (Got *)user;
+    g_mutex_lock(&g->lock);
     g->flag = flag;
     g->n++;
     if (msg_len < 0)
@@ -100,6 +115,15 @@ static void on_msg(NvDsMsgApiErrorType flag, void *msg, int msg_len, char *topic
         snprintf(g->topic, sizeof g->topic, "%s", topic);
     else
         g->topic[0] = '\0';
+    g_mutex_unlock(&g->lock);
+}
+
+static int got_count(Got *g)
+{
+    g_mutex_lock(&g->lock);
+    int n = g->n;
+    g_mutex_unlock(&g->lock);
+    return n;
 }
 #endif
 
@@ -145,16 +169,18 @@ static int tcp_reachable(const char *host, int port, int timeout_ms)
 
 #ifdef NVMSG_HAVE_LIVE_PROTO
 /* Single-handle send + subscribe/poll. Returns 0 on byte match. */
-static int live_roundtrip(const char *conn, const char *topic)
+static int live_roundtrip(const char *conn, const char *topic, const char *cfg)
 {
-    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)conn, NULL, NULL);
+    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)conn, NULL, (char *)cfg);
     if (!h)
         return -1;
     Got g;
     memset(&g, 0, sizeof g);
+    g_mutex_init(&g.lock);
     char *topics[] = {(char *)topic};
     if (nvds_msgapi_subscribe(h, topics, 1, on_msg, &g) != NVDS_MSGAPI_OK) {
         nvds_msgapi_disconnect(h);
+        g_mutex_clear(&g.lock);
         return 2;
     }
     for (int i = 0; i < 25; i++) {
@@ -163,13 +189,15 @@ static int live_roundtrip(const char *conn, const char *topic)
     }
     if (nvds_msgapi_send(h, (char *)topic, k_payload, k_payload_n) != NVDS_MSGAPI_OK) {
         nvds_msgapi_disconnect(h);
+        g_mutex_clear(&g.lock);
         return 3;
     }
-    for (int i = 0; i < 250 && g.n == 0; i++) {
+    for (int i = 0; i < 250 && got_count(&g) == 0; i++) {
         nvds_msgapi_do_work(h);
         usleep(20 * 1000);
     }
     int rc = 0;
+    g_mutex_lock(&g.lock);
     if (g.n < 1)
         rc = 4;
     else if (g.flag != NVDS_MSGAPI_OK)
@@ -178,7 +206,9 @@ static int live_roundtrip(const char *conn, const char *topic)
         rc = 6;
     else if (strcmp(g.topic, topic) != 0)
         rc = 7;
+    g_mutex_unlock(&g.lock);
     nvds_msgapi_disconnect(h);
+    g_mutex_clear(&g.lock);
     return rc;
 }
 #endif /* NVMSG_HAVE_LIVE_PROTO */
@@ -450,7 +480,7 @@ static int run_kafka(void)
     free(kbin);
     char topic[64];
     snprintf(topic, sizeof topic, "mainstream-rt-%ld", (long)getpid());
-    int rc = live_roundtrip("kafka://127.0.0.1:9092", topic);
+    int rc = live_roundtrip("kafka://127.0.0.1:9092", topic, NULL);
     if (rc != 0) {
         flush_looked();
         print_roundtrip_fail("kafka://127.0.0.1:9092", rc);
@@ -458,6 +488,70 @@ static int run_kafka(void)
     }
     flush_looked();
     printf("kafka://127.0.0.1:9092 roundtrip: ok\n");
+    return 0;
+#endif
+}
+
+static int run_kafka_local(void)
+{
+#ifndef KAFKA_LIVE_HAVE_MOCK
+    printf("SKIP kafka local roundtrip (librdkafka mock cluster unavailable)\n");
+    return 0;
+#else
+    char err[512];
+    rd_kafka_t *host = rd_kafka_new(RD_KAFKA_PRODUCER, rd_kafka_conf_new(), err, sizeof err);
+    if (!host) {
+        fprintf(stderr, "FAIL kafka mock host: %s\n", err);
+        return 1;
+    }
+    rd_kafka_mock_cluster_t *cluster = rd_kafka_mock_cluster_new(host, 1);
+    if (!cluster) {
+        fprintf(stderr, "FAIL kafka mock cluster\n");
+        rd_kafka_destroy(host);
+        return 1;
+    }
+    char topic[64];
+    snprintf(topic, sizeof topic, "mainstream-rt-%ld", (long)getpid());
+    if (rd_kafka_mock_topic_create(cluster, topic, 1, 1) != RD_KAFKA_RESP_ERR_NO_ERROR) {
+        fprintf(stderr, "FAIL kafka mock topic\n");
+        rd_kafka_mock_cluster_destroy(cluster);
+        rd_kafka_destroy(host);
+        return 1;
+    }
+    const char *bootstrap = rd_kafka_mock_cluster_bootstraps(cluster);
+    char conn[256];
+    snprintf(conn, sizeof conn, "kafka://%s", bootstrap);
+
+    /* The consumer may receive its first assignment after the synchronous send.
+     * Earliest guarantees that this fresh topic is still read in that case. */
+    char cfg[] = "/tmp/nvmsg-kafka-live-XXXXXX";
+    int fd = mkstemp(cfg);
+    if (fd < 0) {
+        fprintf(stderr, "FAIL kafka config temp file: %s\n", strerror(errno));
+        rd_kafka_mock_cluster_destroy(cluster);
+        rd_kafka_destroy(host);
+        return 1;
+    }
+    static const char contents[] = "[message-broker]\n"
+                                   "consumer-proto-cfg = \"auto.offset.reset=earliest\"\n";
+    ssize_t written = write(fd, contents, sizeof contents - 1);
+    close(fd);
+    if (written != (ssize_t)(sizeof contents - 1)) {
+        fprintf(stderr, "FAIL kafka config write\n");
+        unlink(cfg);
+        rd_kafka_mock_cluster_destroy(cluster);
+        rd_kafka_destroy(host);
+        return 1;
+    }
+    int rc = live_roundtrip(conn, topic, cfg);
+    unlink(cfg);
+    rd_kafka_mock_cluster_destroy(cluster);
+    rd_kafka_destroy(host);
+    if (rc != 0) {
+        print_roundtrip_fail("kafka local mock", rc);
+        return 1;
+    }
+    printf("kafka local protocol roundtrip: ok\n");
     return 0;
 #endif
 }
@@ -519,7 +613,7 @@ static int run_redis(void)
     snprintf(conn, sizeof conn, "redis://127.0.0.1:%d", port);
     char topic[64];
     snprintf(topic, sizeof topic, "mainstream-rt-%ld", (long)getpid());
-    int rc = live_roundtrip(conn, topic);
+    int rc = live_roundtrip(conn, topic, NULL);
     stop_redis(pid);
     rm_tree(dir);
     if (rc != 0) {
@@ -556,7 +650,7 @@ static int run_amqp(void)
     free(rbin);
     char topic[64];
     snprintf(topic, sizeof topic, "mainstream-rt-%ld", (long)getpid());
-    int rc = live_roundtrip("amqp://127.0.0.1:5672", topic);
+    int rc = live_roundtrip("amqp://127.0.0.1:5672", topic, NULL);
     if (rc != 0) {
         flush_looked();
         print_roundtrip_fail("amqp://127.0.0.1:5672", rc);
@@ -671,7 +765,7 @@ static int run_mqtt(void)
         }
         char conn[64];
         snprintf(conn, sizeof conn, "mqtt://127.0.0.1:%d", port);
-        int rc = live_roundtrip(conn, topic);
+        int rc = live_roundtrip(conn, topic, NULL);
         stop_child(pid);
         rm_mosq_tree(dir);
         if (rc != 0) {
@@ -690,7 +784,7 @@ static int run_mqtt(void)
         flush_looked();
         return 0;
     }
-    int rc = live_roundtrip("mqtt://127.0.0.1:1883", topic);
+    int rc = live_roundtrip("mqtt://127.0.0.1:1883", topic, NULL);
     if (rc != 0) {
         flush_looked();
         print_roundtrip_fail("mqtt://127.0.0.1:1883", rc);
@@ -762,6 +856,8 @@ int main(int argc, char **argv)
     const char *what = argc > 1 ? argv[1] : "";
     if (strcmp(what, "kafka") == 0)
         return run_kafka();
+    if (strcmp(what, "kafka-local") == 0)
+        return run_kafka_local();
     if (strcmp(what, "redis") == 0)
         return run_redis();
     if (strcmp(what, "amqp") == 0)
@@ -770,6 +866,6 @@ int main(int argc, char **argv)
         return run_mqtt();
     if (strcmp(what, "azure") == 0)
         return run_azure();
-    fprintf(stderr, "usage: %s kafka|redis|amqp|mqtt|azure\n", argv[0]);
+    fprintf(stderr, "usage: %s kafka|kafka-local|redis|amqp|mqtt|azure\n", argv[0]);
     return 2;
 }

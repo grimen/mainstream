@@ -12,7 +12,7 @@ Anything else MUST be bit-exact — normalization creep = integrity violation.
 import json
 import sys
 
-STRIP_FIELDS = {"timestampNs", "signature", "ntpTimestamp"}
+STRIP_FIELDS = {"timestampNs", "signature"}
 ROUND_FIELDS = {"confidence", "bbox", "coordinates", "region"}
 
 

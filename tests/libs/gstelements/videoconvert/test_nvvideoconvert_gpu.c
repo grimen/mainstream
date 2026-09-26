@@ -1049,6 +1049,53 @@ static int fill_dev_rgba(NvBufSurface *s, guint8 r, guint8 g, guint8 b)
     return NvBufSurfaceSyncForDevice(s, 0, -1) == 0;
 }
 
+/* Decoder NV12 must convert directly to the RGB caps used by Pipeline appsink. */
+static void test_hip_device_nv12_to_rgb(void)
+{
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+    NvBufSurface *src = make_dev_surf(NVBUF_COLOR_FORMAT_NV12, 64, 64);
+    NvBufSurface *dst = make_dev_surf(NVBUF_COLOR_FORMAT_RGB, 64, 64);
+    CHECK(src != NULL && dst != NULL, "NV12/RGB device surfaces allocated");
+    if (!src || !dst) {
+        if (src)
+            NvBufSurfaceDestroy(src);
+        if (dst)
+            NvBufSurfaceDestroy(dst);
+        return;
+    }
+    CHECK(NvBufSurfaceMap(src, 0, -1, NVBUF_MAP_WRITE) == 0, "map device NV12");
+    NvBufSurfaceParams *sp = &src->surfaceList[0];
+    guint8 *y = (guint8 *)sp->mappedAddr.addr[0];
+    guint8 *uv = (guint8 *)sp->mappedAddr.addr[1];
+    CHECK(y != NULL && uv != NULL, "mapped NV12 planes");
+    if (y && uv) {
+        for (int row = 0; row < 64; row++)
+            memset(y + (size_t)row * sp->planeParams.pitch[0], 81, 64);
+        for (int row = 0; row < 32; row++)
+            for (int col = 0; col < 64; col += 2) {
+                uv[(size_t)row * sp->planeParams.pitch[1] + col] = 90;
+                uv[(size_t)row * sp->planeParams.pitch[1] + col + 1] = 240;
+            }
+    }
+    NvBufSurfaceUnMap(src, 0, -1);
+    CHECK(NvBufSurfaceSyncForDevice(src, 0, -1) == 0, "sync NV12 source to device");
+    guint64 h0 = gst_nv_hip_h2d_count(), d0 = gst_nv_hip_d2h_count();
+    CHECK(gst_nv_convert_surface_hip(src, 0, dst, 0, &unset, &unset, 0, 0, TRUE),
+          "device NV12 to RGB conversion");
+    CHECK(gst_nv_hip_h2d_count() == h0 && gst_nv_hip_d2h_count() == d0,
+          "NV12 to RGB conversion stays on device");
+    NvBufSurfaceParams *dp = &dst->surfaceList[0];
+    size_t rgb_bytes = (size_t)dp->planeParams.pitch[0] * 64;
+    guint8 *rgb = g_malloc(rgb_bytes);
+    CHECK(hipMemcpy(rgb, (const guint8 *)dp->dataPtr + dp->planeParams.offset[0], rgb_bytes,
+                    hipMemcpyDeviceToHost) == hipSuccess,
+          "read device-only RGB destination");
+    CHECK(rgb[0] > 200 && rgb[1] < 100 && rgb[2] < 100, "NV12 red fixture produces packed RGB red");
+    g_free(rgb);
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
+}
+
 static int fill_dev_rgba_xy(NvBufSurface *s)
 {
     if (!s || NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_WRITE) != 0)
@@ -1368,6 +1415,7 @@ int main(int argc, char **argv)
     test_hip_scratch_reuse();
     test_hip_host_fallback_memcpy_and_match();
     test_hip_device_resident_1080p();
+    test_hip_device_nv12_to_rgb();
     test_hip_device_matches_host();
     test_hip_frame_device_qdata_no_host_map();
     test_element_device_no_host_upload();

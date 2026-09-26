@@ -25,23 +25,22 @@ int main(int argc, char **argv)
     snprintf(path, sizeof path, "%s/app.yml", dir);
     FILE *f = fopen(path, "w");
     CHECK(f != NULL, "write yml");
-    fprintf(f,
-            "source:\n"
-            "  location: clip.h264\n"
-            "streammux:\n"
-            "  batch-size: 2\n"
-            "  batched-push-timeout: 40000\n"
-            "  width: 320\n"
-            "  height: 240\n"
-            "primary-gie:\n"
-            "  plugin-type: 0\n"
-            "  config-file-path: pgie.yml\n"
-            "  unique-id: 7\n"
-            "disabled-sink:\n"
-            "  enable: 0\n"
-            "  location: /tmp/out.mp4\n"
-            "encoder:\n"
-            "  codec: 2\n");
+    fprintf(f, "source:\n"
+               "  location: clip.h264\n"
+               "streammux:\n"
+               "  batch-size: 2\n"
+               "  batched-push-timeout: 40000\n"
+               "  width: 320\n"
+               "  height: 240\n"
+               "primary-gie:\n"
+               "  plugin-type: 0\n"
+               "  config-file-path: pgie.yml\n"
+               "  unique-id: 7\n"
+               "disabled-sink:\n"
+               "  enable: 0\n"
+               "  location: /tmp/out.mp4\n"
+               "encoder:\n"
+               "  codec: 2\n");
     fclose(f);
 
     GstElement *src = gst_element_factory_make("filesrc", NULL);

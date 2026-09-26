@@ -166,9 +166,14 @@ Fork `BatchPolicy::synchronize_buffers_in_pad`, `NvTimeSync::get_synch_info`
 - `frame-num-reset-on-eos` resets the counter when EOS arrives. Frames of that
   pad still queued then get the reset numbers (the fork resets after the
   queue drains).
-- Classic `buffer-pool-size` output-surface reuse, `compute-hw`, and
-  `interpolation-method`; the current element allocates a fresh surface per
-  batch and uses nearest-neighbor host scaling.
+- Classic `buffer-pool-size` output reuse, `compute-hw`, and
+  `interpolation-method` are implemented. Recycled output buffers retain their
+  attached surfaces until downstream releases them; HIP and host paths support
+  the documented nearest, bilinear, cubic, area, and Lanczos choices. VIC is
+  accepted and mapped to HIP when available or the host fallback otherwise.
+- HIP device-to-device and host-to-device composition include aspect-preserving
+  padding for device-backed output. The real AMD hardware gate is still required
+  before this PARITY leaf can move to `done · full`.
 - `num-surfaces-per-frame` > 1 field-weaved compose.
 - `dropped` signal.
 - Shared-memory wrap of batched NVMM surfaces (demux currently copies; see
@@ -226,13 +231,16 @@ Mainstream choices (our nvstreammux emits no per-stream nvevents):
 
 Deferred:
 
-- Per-stream `GST_NVEVENT_STREAM_EOS` / `STREAM_SEGMENT` / `STREAM_START` /
-  `STREAM_RESET`, the stream-eos `GST_EVENT_SINK_MESSAGE`, and the
+- Per-stream `STREAM_SEGMENT` / `STREAM_START` / `STREAM_RESET`, the
+  stream-eos `GST_EVENT_SINK_MESSAGE`, and the
   `batch-size` / `num-surfaces-per-buffer` queries. Their parsers
   (`gst_nvevent_parse_*`, `gst_nvmessage_*`, `gst_nvquery_*`) exist only in
   the closed `libnvdsgst_helper`. They need clean-room implementations in
   `gst_helper` (A8 abi-bump) and emission from nvstreammux. Until then these
-  events are forwarded unchanged.
+  events are forwarded unchanged. The open `GST_NVEVENT_STREAM_EOS` and
+  `GST_NVEVENT_PAD_DELETED` types now carry the documented `source-id` from
+  the portable mux after a source's final queued buffer; nvtracker consumes
+  them for dynamic slot retirement without linking the closed helper.
 - Zero-copy video: the fork's output is a shallow `NvBufSurface` pointing at
   `surfaceList + index`. Our surface lib keeps per-batch private state behind
   the public struct, so a view is not safe to pass to `NvBufSurface*` APIs. We

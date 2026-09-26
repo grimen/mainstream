@@ -65,8 +65,8 @@ fmt:
 lint:
     sh tools/lint.sh lint
 
-# all local gates (lint first — cheap). GitHub cpu-ci is not the bar.
-gates: lint test oracle boundary test-bindings
+# all local gates (dependency and lint checks before costly tests).
+gates: deps-check lint test oracle boundary test-bindings
     @echo "=== ALL GATES GREEN ==="
 
 # GST_PLUGIN_PATH for gst-inspect / gst-launch against the local build

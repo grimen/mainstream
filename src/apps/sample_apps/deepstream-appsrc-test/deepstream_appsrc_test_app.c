@@ -15,6 +15,9 @@
  * limitations under the License.
  */
 
+/* mainstream patch #432: observe appsink's EOS signal separately from samples.
+ * Rebase record: patches/0002-appsrc-appsink-eos.patch. */
+
 #include <gst/gst.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/app/gstappsink.h>
@@ -71,10 +74,6 @@ new_sample (GstElement * sink, gpointer * data)
   unsigned long int pts = 0;
 
   sample = gst_app_sink_pull_sample (GST_APP_SINK (sink));
-  if (gst_app_sink_is_eos (GST_APP_SINK (sink))) {
-    g_print ("EOS received in Appsink********\n");
-  }
-
   if (sample) {
     /* Obtain GstBuffer from sample and then extract metadata from it. */
     buf = gst_sample_get_buffer (sample);
@@ -107,6 +106,14 @@ new_sample (GstElement * sink, gpointer * data)
     return GST_FLOW_OK;
   }
   return GST_FLOW_ERROR;
+}
+
+static void
+appsink_eos (GstElement * sink, gpointer data)
+{
+  (void) data;
+  if (gst_app_sink_is_eos (GST_APP_SINK (sink)))
+    g_print ("EOS received in Appsink********\n");
 }
 
 static gboolean
@@ -513,6 +520,7 @@ main (int argc, char *argv[])
 
   /* Callback to access buffer and object info. */
   g_signal_connect (appsink, "new-sample", G_CALLBACK (new_sample), NULL);
+  g_signal_connect (appsink, "eos", G_CALLBACK (appsink_eos), NULL);
 
   /* Set the pipeline to "playing" state */
   g_print ("Now playing: %s\n", input_stream);

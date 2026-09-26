@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for the LC / DIR part of the nvdsanalytics config file.
+ * Contract tests for ROI / overcrowding / LC / DIR nvdsanalytics config.
  *
  * Sources, all Apache-2.0 or public:
  *  - src/apps/sample_apps/deepstream-nvdsanalytics-test/config_nvdsanalytics.txt
@@ -10,7 +10,8 @@
  *  - src/gst-plugins/gst-nvdsanalytics/nvdsanalytics_property_parser.cpp
  *    (defaults: group enable=0, LC mode loose, DIR mode balanced, extended=1;
  *    an unknown mode falls back to the default; a repeated label replaces the
- *    earlier one; negative coordinates are an error; [property] with enable,
+ *    earlier one; negative coordinates are an error; ROI and OC groups each
+ *    require at least one polygon; [property] with enable,
  *    config-width and config-height is required; a group with no
  *    line-crossing-* / direction-* key is an error)
  */
@@ -102,6 +103,33 @@ static void test_ds_sample_file(void)
         CHECK(north->x1y1 == std::make_pair(1106, 622), "North x1y1");
         CHECK(north->x2y2 == std::make_pair(1312, 701), "North x2y2");
     }
+    /* The shipped config also has an ROI on streams 0/2 and OC on stream 1. */
+    CHECK(s0.roi_info.size() == 1, "stream 0 has shipped ROI");
+    if (s0.roi_info.size() == 1) {
+        const ROIInfo &rf = s0.roi_info[0];
+        CHECK(rf.roi_label == "RF" && rf.enable && !rf.inverse_roi, "stream-0 RF enabled");
+        CHECK(rf.roi_pts == (Pts{{295, 643}, {579, 634}, {642, 913}, {56, 828}}),
+              "stream-0 RF polygon");
+        CHECK(rf.operate_on_class == std::vector<int>{-1}, "stream-0 RF all classes");
+    }
+    CHECK(cfg.stream_info.count(1) == 1, "OC-only stream 1 is present");
+    if (cfg.stream_info.count(1)) {
+        const StreamInfo &s1 = cfg.stream_info[1];
+        CHECK(s1.overcrowding_info.size() == 1, "stream 1 has shipped OC");
+        if (s1.overcrowding_info.size() == 1) {
+            const OverCrowdingInfo &oc = s1.overcrowding_info[0];
+            CHECK(oc.oc_label == "OC" && oc.enable, "stream-1 OC enabled");
+            CHECK(oc.object_threshold == 3 && oc.time_threshold_in_ms == 2000,
+                  "OC shipped threshold and default time");
+            CHECK(oc.operate_on_class == std::vector<int>{-1}, "stream-1 OC all classes");
+        }
+    }
+    CHECK(cfg.stream_info.count(2) == 1, "inverse-ROI-only stream 2 is present");
+    if (cfg.stream_info.count(2)) {
+        const auto &r = cfg.stream_info[2].roi_info;
+        CHECK(r.size() == 1 && r[0].inverse_roi && r[0].operate_on_class == std::vector<int>{0},
+              "stream-2 inverse ROI for class 0");
+    }
     /* stream-1 / stream-2 only have ROI / overcrowding groups: no LC/DIR there. */
     for (auto &kv : cfg.stream_info) {
         if (kv.first != 0) {
@@ -109,6 +137,107 @@ static void test_ds_sample_file(void)
             CHECK(kv.second.direction_info.empty(), "no DIR on other streams");
         }
     }
+}
+
+static void test_roi_oc_groups(void)
+{
+    NvDsAnalyticsConfig cfg;
+    bool ok = parse("[roi-filtering-stream-4]\n"
+                    "enable=1\n"
+                    "roi-A=0;0;100;0;100;100;0;100\n"
+                    "roi-B=120;0;220;0;220;100;120;100\n"
+                    "inverse-roi=1\n"
+                    "class-id=0;2\n"
+                    "[overcrowding-stream-4]\n"
+                    "enable=1\n"
+                    "roi-OC=0;0;100;0;100;100;0;100\n"
+                    "roi-Dense=120;0;220;0;220;100;120;100\n"
+                    "object-threshold=4\n"
+                    "time-threshold=50\n"
+                    "class-id=-1\n",
+                    cfg);
+    CHECK(ok, "ROI and OC groups parse together");
+    if (!ok)
+        return;
+    const StreamInfo &s = cfg.stream_info[4];
+    CHECK(s.roi_info.size() == 2, "two named ROIs retained");
+    CHECK(s.overcrowding_info.size() == 2, "two named overcrowding polygons retained");
+    if (s.roi_info.size() == 2) {
+        CHECK(s.roi_info[0].roi_label == "A" && s.roi_info[1].roi_label == "B",
+              "ROI names preserved");
+        CHECK(s.roi_info[0].enable && s.roi_info[0].inverse_roi &&
+                  s.roi_info[0].operate_on_class == std::vector<int>({0, 2}),
+              "group settings apply to each ROI even when listed after polygons");
+    }
+    if (s.overcrowding_info.size() == 2) {
+        CHECK(s.overcrowding_info[0].oc_label == "OC" && s.overcrowding_info[1].oc_label == "Dense",
+              "OC names preserved");
+        CHECK(s.overcrowding_info[0].enable && s.overcrowding_info[0].object_threshold == 4 &&
+                  s.overcrowding_info[0].time_threshold_in_ms == 50 &&
+                  s.overcrowding_info[0].operate_on_class == std::vector<int>{-1},
+              "OC settings apply to each polygon");
+    }
+
+    NvDsAnalyticsConfig bad;
+    CHECK(!parse("[roi-filtering-stream-0]\nenable=1\n", bad),
+          "enabled ROI group requires polygon");
+    CHECK(!parse("[overcrowding-stream-0]\nenable=1\n", bad), "enabled OC group requires polygon");
+    CHECK(!parse("[roi-filtering-stream-0]\nenable=1\nroi-X=\n", bad), "empty polygon rejected");
+    CHECK(!parse("[roi-filtering-stream-0]\nenable=1\nroi-X=0;0;10;0;10\n", bad),
+          "odd coordinate list rejected");
+    CHECK(!parse("[overcrowding-stream-0]\nenable=1\nroi-X=0;0;10;0;10;-1\n", bad),
+          "negative coordinate rejected");
+    CHECK(!parse("[overcrowding-stream-0]\nenable=1\nroi-X=0;0;10;0;10;10\n"
+                 "object-threshold=0\n",
+                 bad),
+          "zero object threshold rejected");
+}
+
+static ObjInf sample_obj(uint64_t id, uint32_t left, uint32_t top)
+{
+    ObjInf o{};
+    o.object_id = id;
+    o.class_id = 2;
+    o.left = left;
+    o.top = top;
+    o.width = 40;
+    o.height = 40;
+    return o;
+}
+
+static void test_parsed_sample_runtime(void)
+{
+    NvDsAnalyticsConfig cfg;
+    CHECK(nvds_analytics_parse_config_file(DS_SAMPLE_ANALYTICS_CFG, cfg),
+          "shipped config loads for runtime");
+    if (!cfg.stream_info.count(0) || !cfg.stream_info.count(1))
+        return;
+    StreamInfo roi_info = cfg.stream_info[0];
+    auto roi_ctx = NvDsAnalyticCtx::create(roi_info, 0, 1920, 1080, 50, 300, 50);
+    NvDsAnalyticProcessParams rf;
+    rf.srcId = 0;
+    rf.frmPts = 33333333;
+    rf.objList.push_back(sample_obj(1, 270, 700));
+    roi_ctx->processSource(rf);
+    CHECK(rf.objInROIcnt["RF"] == 1, "shipped RF counts in-polygon object");
+    CHECK(rf.objList[0].roiStatus == std::vector<std::string>{"RF"},
+          "shipped RF attaches object status");
+
+    StreamInfo oc_info = cfg.stream_info[1];
+    auto oc_ctx = NvDsAnalyticCtx::create(oc_info, 1, 1920, 1080, 50, 300, 50);
+    NvDsAnalyticProcessParams crowded;
+    crowded.srcId = 1;
+    crowded.frmPts = 33333333;
+    for (unsigned i = 0; i < 4; ++i)
+        crowded.objList.push_back(sample_obj(i + 1, 230 + i * 80, 700));
+    oc_ctx->processSource(crowded);
+    CHECK(crowded.ocStatus["OC"].overCrowdingCount == 4 && crowded.ocStatus["OC"].overCrowding,
+          "shipped OC polygon reaches threshold");
+    NvDsAnalyticProcessParams clear;
+    clear.srcId = 1;
+    clear.frmPts = 66666666;
+    oc_ctx->processSource(clear);
+    CHECK(!clear.ocStatus["OC"].overCrowding, "OC clears after objects depart");
 }
 
 static void test_lc_defaults_and_modes(void)
@@ -270,7 +399,7 @@ static void test_property_group(void)
                                            "roi-RF=0;0;10;0;10;10;0;10\n"
                                            "[some-other-group]\nfoo=1\n",
                                            c1),
-          "[property] with display keys + non-LC/DIR groups parses");
+          "[property] with display keys + ROI and unknown groups parses");
     CHECK(c1.enable == false, "[property] enable=0");
     CHECK(c1.config_width == 320 && c1.config_height == 240, "config size");
     CHECK(c1.obj_cnt_win_in_ms == 250, "obj-cnt-win-in-ms");
@@ -286,6 +415,8 @@ static void test_property_group(void)
 int main(void)
 {
     test_ds_sample_file();
+    test_roi_oc_groups();
+    test_parsed_sample_runtime();
     test_lc_defaults_and_modes();
     test_lc_group_keys();
     test_lc_disabled_and_errors();

@@ -42,12 +42,13 @@ if(MOSQUITTO_FOUND)
     target_compile_definitions(test_nvmsgbroker_live PRIVATE MAINSTREAM_HAVE_MOSQUITTO=1)
 endif()
 add_test(NAME nvmsgbroker_kafka_live COMMAND test_nvmsgbroker_live kafka)
+add_test(NAME nvmsgbroker_kafka_local COMMAND test_nvmsgbroker_live kafka-local)
 add_test(NAME nvmsgbroker_redis_live COMMAND test_nvmsgbroker_live redis)
 add_test(NAME nvmsgbroker_amqp_live COMMAND test_nvmsgbroker_live amqp)
 add_test(NAME nvmsgbroker_mqtt_live COMMAND test_nvmsgbroker_live mqtt)
 add_test(NAME nvmsgbroker_azure_live COMMAND test_nvmsgbroker_live azure)
 set_tests_properties(
-    nvmsgbroker_kafka_live nvmsgbroker_redis_live nvmsgbroker_amqp_live nvmsgbroker_mqtt_live
+    nvmsgbroker_kafka_live nvmsgbroker_kafka_local nvmsgbroker_redis_live nvmsgbroker_amqp_live nvmsgbroker_mqtt_live
     nvmsgbroker_azure_live PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP" TIMEOUT 45)
 
 # AMQP adapter config / connection-string / signature contract (#373); no broker needed.

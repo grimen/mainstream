@@ -69,7 +69,13 @@ enum {
 
 static GstStaticPadTemplate sink_tmpl = GST_STATIC_PAD_TEMPLATE(
     "sink", GST_PAD_SINK, GST_PAD_ALWAYS,
-    GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
+    GST_STATIC_CAPS("video/x-raw(memory:VAMemory), format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]; "
+                    "video/x-raw, format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]; "
+                    "video/x-raw(memory:NVMM), format=(string){ " FORMATS " }, "
                     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
                     "framerate=(fraction)[ 0/1, MAX ]; "
                     "video/x-raw(memory:DMABuf), format=(string){ " FORMATS " }, "
@@ -79,6 +85,9 @@ static GstStaticPadTemplate sink_tmpl = GST_STATIC_PAD_TEMPLATE(
 static GstStaticPadTemplate src_tmpl = GST_STATIC_PAD_TEMPLATE(
     "src", GST_PAD_SRC, GST_PAD_ALWAYS,
     GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]; "
+                    "video/x-raw(memory:NVMM), format=(string){ " FORMATS " }, "
                     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
                     "framerate=(fraction)[ 0/1, MAX ]; "
                     "video/x-raw(memory:DMABuf), format=(string){ " FORMATS " }, "
@@ -245,12 +254,28 @@ static gboolean gst_nvvideoconvert_get_unit_size(GstBaseTransform *base, GstCaps
     return TRUE;
 }
 
+/* A VA surface can have padded planes, but each input buffer is one frame. */
+static gboolean gst_nvvideoconvert_transform_size(GstBaseTransform *base, GstPadDirection direction,
+                                                  GstCaps *caps, gsize size, GstCaps *othercaps,
+                                                  gsize *othersize)
+{
+    GstVideoInfo info;
+    (void)base;
+    (void)direction;
+    (void)caps;
+    (void)size;
+    if (!othercaps || !othersize || !gst_video_info_from_caps(&info, othercaps))
+        return FALSE;
+    *othersize = GST_VIDEO_INFO_SIZE(&info);
+    return TRUE;
+}
+
 static GstCaps *gst_nvvideoconvert_transform_caps(GstBaseTransform *base, GstPadDirection direction,
                                                   GstCaps *caps, GstCaps *filter)
 {
-    (void)direction;
     GstNvVideoConvert *self = GST_NVVIDEOCONVERT(base);
-    GstCaps *tmpl = gst_static_pad_template_get_caps(&src_tmpl);
+    GstCaps *tmpl =
+        gst_static_pad_template_get_caps(direction == GST_PAD_SRC ? &sink_tmpl : &src_tmpl);
     GstCaps *ret = gst_caps_copy(tmpl);
     gst_caps_unref(tmpl);
     /* copy width/height/framerate from peer when present; swap on 90/270 */
@@ -268,10 +293,18 @@ static GstCaps *gst_nvvideoconvert_transform_caps(GstBaseTransform *base, GstPad
                     gst_structure_set(s, "width", G_TYPE_INT, h, "height", G_TYPE_INT, w, NULL);
                 }
             }
-            GstCaps *one = gst_caps_new_full(s, NULL);
-            GstCaps *inter = gst_caps_intersect(one, ret);
-            gst_caps_unref(one);
-            gst_caps_append(out, inter);
+            /* Conversion may cross raw/DMABuf/NVMM caps.  Keeping only the
+             * input feature here made the upstream appsrc sample's explicit
+             * NVMM capsfilter impossible to link to this element. */
+            for (guint j = 0; j < gst_caps_get_size(ret); j++) {
+                GstCaps *one = gst_caps_new_full(gst_structure_copy(s), NULL);
+                gst_caps_set_features(one, 0,
+                                      gst_caps_features_copy(gst_caps_get_features(ret, j)));
+                GstCaps *inter = gst_caps_intersect(one, ret);
+                gst_caps_unref(one);
+                gst_caps_append(out, inter);
+            }
+            gst_structure_free(s);
         }
         gst_caps_unref(ret);
         ret = out;
@@ -312,38 +345,47 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
     GstNvVideoConvert *self = GST_NVVIDEOCONVERT(base);
     GstVideoFrame in_f, out_f;
     NvBufSurface *in_s = gst_nv_convert_peek_surface(inbuf);
-    /* Device-backed input: convert D2D and carry HIP/VA memory on outbuf.
-     * Do not gst_buffer_map host pixels just to upload. */
-    if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE) {
-        NvBufSurface *out_s = gst_nv_convert_peek_surface(outbuf);
-        gboolean ok;
-        if (!out_s || out_s->memType != NVBUF_MEM_CUDA_DEVICE) {
-            NvBufSurfaceCreateParams p;
-            memset(&p, 0, sizeof(p));
-            p.gpuId = self->gpu_id;
-            p.width = (uint32_t)GST_VIDEO_INFO_WIDTH(&self->out_info);
-            p.height = (uint32_t)GST_VIDEO_INFO_HEIGHT(&self->out_info);
-            p.layout = NVBUF_LAYOUT_PITCH;
-            p.memType = NVBUF_MEM_CUDA_DEVICE;
-            p.colorFormat = nv_fmt_from_gst(GST_VIDEO_INFO_FORMAT(&self->out_info));
-            out_s = NULL;
-            if (p.colorFormat != NVBUF_COLOR_FORMAT_INVALID &&
-                NvBufSurfaceCreate(&out_s, 1, &p) == 0)
-                gst_nv_convert_attach_surface(outbuf, out_s);
-        }
-        if (!out_s)
+    /* Use the device path for supported surface conversions. NV12 to packed
+     * RGB has no surface HIP kernel; mux buffers may contain a host copy. */
+    gboolean host_copy =
+        gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(inbuf),
+                                  g_quark_from_static_string("nvbufsurface-host-copy")) != NULL;
+    if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE &&
+        !(host_copy && GST_VIDEO_INFO_FORMAT(&self->in_info) == GST_VIDEO_FORMAT_NV12 &&
+          GST_VIDEO_INFO_FORMAT(&self->out_info) == GST_VIDEO_FORMAT_RGB)) {
+        NvBufSurface *out_s = NULL;
+        NvBufSurfaceCreateParams p = {0};
+        if (!in_s->surfaceList || !in_s->numFilled || in_s->numFilled > in_s->batchSize)
             return GST_FLOW_ERROR;
-        if (self->hip_scratch)
-            ok = gst_nv_convert_surface_hip_scratch(self->hip_scratch, in_s, 0, out_s, 0,
-                                                    &self->src_crop_parsed, &self->dest_crop_parsed,
-                                                    self->interpolation_method, self->flip_method,
-                                                    self->allow_odd_crop);
-        else
-            ok = gst_nv_convert_surface_hip(in_s, 0, out_s, 0, &self->src_crop_parsed,
-                                            &self->dest_crop_parsed, self->interpolation_method,
-                                            self->flip_method, self->allow_odd_crop);
-        return ok ? GST_FLOW_OK : GST_FLOW_ERROR;
+        p.gpuId = self->gpu_id;
+        p.width = (uint32_t)GST_VIDEO_INFO_WIDTH(&self->out_info);
+        p.height = (uint32_t)GST_VIDEO_INFO_HEIGHT(&self->out_info);
+        p.layout = NVBUF_LAYOUT_PITCH;
+        p.memType = NVBUF_MEM_CUDA_DEVICE;
+        p.colorFormat = nv_fmt_from_gst(GST_VIDEO_INFO_FORMAT(&self->out_info));
+        if (p.colorFormat == NVBUF_COLOR_FORMAT_INVALID ||
+            NvBufSurfaceCreate(&out_s, in_s->batchSize, &p) != 0)
+            return GST_FLOW_ERROR;
+        /* A distinct destination also makes flips safe when BaseTransform
+         * supplies the same GstBuffer for input and output. Attach only after
+         * the final read: replacing qdata releases the input surface. */
+        for (guint i = 0; i < in_s->numFilled; i++) {
+            gboolean ok = gst_nv_convert_surface_hip_scratch(
+                self->hip_scratch, in_s, i, out_s, i, &self->src_crop_parsed,
+                &self->dest_crop_parsed, self->interpolation_method, self->flip_method,
+                self->allow_odd_crop);
+            if (!ok) {
+                NvBufSurfaceDestroy(out_s);
+                return GST_FLOW_ERROR;
+            }
+            out_s->numFilled = i + 1;
+        }
+        gst_nv_convert_attach_surface(outbuf, out_s);
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(outbuf),
+                                  g_quark_from_static_string("nvbufsurface-host-copy"), NULL, NULL);
+        return GST_FLOW_OK;
     }
+
     if (!gst_video_frame_map(&in_f, &self->in_info, inbuf, GST_MAP_READ))
         return GST_FLOW_ERROR;
     if (!gst_video_frame_map(&out_f, &self->out_info, outbuf, GST_MAP_WRITE)) {
@@ -538,6 +580,7 @@ static void gst_nvvideoconvert_class_init(GstNvVideoConvertClass *klass)
     trans->transform_caps = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_transform_caps);
     trans->transform = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_transform);
     trans->get_unit_size = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_get_unit_size);
+    trans->transform_size = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_transform_size);
     trans->passthrough_on_same_caps = TRUE;
 }
 

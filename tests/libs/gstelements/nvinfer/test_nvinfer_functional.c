@@ -92,7 +92,8 @@ static void wait_eos(GstElement *pipe, const char *tag)
             g_clear_error(&e);
             g_free(dbg);
             CHECK(0, tag);
-        } else {
+        }
+        else {
             CHECK(GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, tag);
         }
         gst_message_unref(msg);
@@ -245,7 +246,10 @@ int main(int argc, char **argv)
                 "pre-cluster-threshold=0.25\n"
                 "nms-iou-threshold=0.45\n"
                 "topk=20\n",
-                path, i == 1 ? 1 : i == 2 ? 2 : 0);
+                path,
+                i == 1   ? 1
+                : i == 2 ? 2
+                         : 0);
         fclose(f);
         char launch[1024];
         snprintf(launch, sizeof launch,

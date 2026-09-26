@@ -8,8 +8,8 @@ GitHub epics/stories: [`docs/parity/ISSUES.md`](parity/ISSUES.md) (#169–#180 e
 |---|---|
 | NVIDIA baseline | DeepStream **9.1.0** (git tag `v9.1.0`, published 2026-07-14) |
 | Docs dump | 2026-09-20T22:12:42Z · `~/.cache/mainstream/deepstream-docs/9.1/` (54 pages, not in git) |
-| Mainstream tree | `integration/v0.1` @ `3042deb` |
-| Last scored | 2026-09-21 |
+| Mainstream tree | `integration/v0.1` @ `37f6b16` |
+| Last scored | 2026-09-25 |
 
 `docs/STATUS.md` stays the A8 one-pager. Scores live here.
 
@@ -56,10 +56,10 @@ Counted from leaf rows below (excluding empty §14).
 
 | Bucket | Count |
 |---|---:|
-| `done · full` | 40 |
+| `done · full` | 43 |
 | `done · partial` | 91 |
 | `progress · *` | 1 |
-| `planned · none` (in-scope) | 5 |
+| `planned · none` (in-scope) | 2 |
 | `planned · near-impossible` | 0 |
 | `out-v1` | 5 |
 | **Leaf rows (sections 1–13)** | **142** |
@@ -68,7 +68,7 @@ Remaining effort (t-shirt, not calendar time):
 
 | S | M | L | XL | — |
 |---:|---:|---:|---:|---:|
-| 60 | 28 | 8 | 1 | 45 |
+| 58 | 28 | 8 | 1 | 47 |
 
 This box (CPU + AMD only):
 
@@ -78,7 +78,7 @@ This box (CPU + AMD only):
 
 `n` is T4 goldens plus the five out-v1 products. Everything else is this PC.
 
-Open feature tickets match the Status column: **91 `done · partial` leaves = #300–#390** (one story per leaf). Still `planned`/`progress`: [#279](https://github.com/grimen/mainstream/issues/279) MapNvmmBuffer · [#280](https://github.com/grimen/mainstream/issues/280) UYVY · [#281](https://github.com/grimen/mainstream/issues/281) mux NTP · [#282](https://github.com/grimen/mainstream/issues/282) test3 · [#283](https://github.com/grimen/mainstream/issues/283) official pyds (later) · [#7](https://github.com/grimen/mainstream/issues/7) T4 goldens (parked, Box=n). Process: #9 #33 #55. Grouped remainders #286–#297 are closed (superseded by the per-leaf stories).
+Remainder stories #300–#390 track work toward `done · full`; a closed ticket alone does not make a row full. The 2026-09-25 epic audit reopened [#382](https://github.com/grimen/mainstream/issues/382) and [#384](https://github.com/grimen/mainstream/issues/384) under REST/IoT epic #178, and [#385](https://github.com/grimen/mainstream/issues/385) and [#386](https://github.com/grimen/mainstream/issues/386) under Python/Service Maker epic #179: merged PRs left their `done · full` acceptance unfinished. Still `planned`/`progress`: [#280](https://github.com/grimen/mainstream/issues/280) UYVY · [#281](https://github.com/grimen/mainstream/issues/281) mux NTP · [#7](https://github.com/grimen/mainstream/issues/7) T4 goldens (parked, Box=n). [#279](https://github.com/grimen/mainstream/issues/279), [#282](https://github.com/grimen/mainstream/issues/282), and [#283](https://github.com/grimen/mainstream/issues/283) now have portable partial implementations; [#534](https://github.com/grimen/mainstream/issues/534) tracks the remaining unmodified test3 app path. Process: #9 #33 #55. Grouped remainders #286–#297 are closed (superseded by per-leaf stories).
 
 ```
 PARITY
@@ -116,7 +116,7 @@ Contract: frozen `includes/nvbufsurface.h`, `includes/nvbufsurftransform.h`. Sea
 | `NvBufSurfaceSyncForCpu` / `ForDevice` | `done · partial` | S | gpu | `hipDeviceSynchronize` | `src/libs/surface/` #307 |
 | `NvBufSurfaceSyncGpuL2CacheForDevice` | `done · full` | — | cpu | no-op is the AMD L2 wrap | PORTING-MATRIX |
 | `NvBufSurfaceMapEglImage` | `done · partial` | S | gpu | GBM/EGL + dmabuf import; host-stub without GBM | `nvbufsurface_egl.c` #214 #239 #308 |
-| `NvBufSurfaceMapNvmmBuffer` | `planned · none` | S | gpu | alias `MapCudaBuffer` (HIP/VA); today returns -1 | #279 |
+| `NvBufSurfaceMapNvmmBuffer` | `done · partial` | S | gpu | Delegates to `MapCudaBuffer`; host failure cases pass, HIP/VA success awaits AMD | `src/libs/surface/nvbufsurface.c` #279 #492 |
 | `NvBufSurfTransform` (scale/convert) | `done · partial` | S | gpu | HIP (not VIC) | `src/libs/surftransform/` #94 #309 |
 | `NvBufSurfTransformAsync` + syncobj wait | `done · full` | — | gpu | HIP events | `abi/nvbufsurftransform.sym` |
 | `NvBufSurfTransformComposite` | `done · partial` | M | gpu | HIP blit (mux compose) | `nvbufsurftransform.c` #181 #310 |
@@ -189,7 +189,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | `nvdynamicsrcbin` | `done · partial` | S | cpu | programmatic add/remove sources | `gstelements/dynamicsrcbin/` #258 #340 |
 | `nvvideotestsrc` (NVMM patterns) | `done · partial` | S | gpu | HIP NVMM SMPTE/snow/black + host | `gstelements/nvvideotestsrc/` #259 #341 |
 | `nvreplay` | `done · partial` | S | cpu | filesrc loop via urisrcbin | `gstelements/nvreplay/` #260 #342 |
-| Smart record (`gst-nvdssr`) | `done · partial` | M | cpu | cache start/stop to MP4/MKV | `gstelements/nvdssr/` #261 #343 |
+| Smart record (`gst-nvdssr`) | `done · partial` | M | cpu | cache start/stop to MP4/MKV; Service Maker sample path | `gstelements/nvdssr/` #261 #343 #514 |
 | `nvdsframeselector` | `done · full` | — | cpu | interval keep-Nth | `gstelements/frameselector/` #262 |
 | `nvdsmodelmux` | `done · partial` | S | cpu | two-sink object join | `gstelements/modelmux/` #262 #344 |
 | `nvunixfdsrc` / `nvunixfdsink` | `done · partial` | S | gpu | memfd / dmabuf | `gstelements/unixfd/` #202 #345 |
@@ -254,7 +254,7 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 | NvDCF | `done · partial` | S | gpu | HIP MOSSE/NCC + color/HOG behind NvMOT | `src/libs/tracker/nvdcf/` #195 #366 |
 | NvDeepSORT ReID | `done · partial` | M | gpu | SORT + histogram ReID, optional MIGraphX ONNX | `src/libs/tracker/deepsort/` #196 #367 |
 | MaskTracker | `done · partial` | L | gpu | CPU mask+IoU NvMOT + optional HIP overlap (no SAM2) | `src/libs/tracker/masktracker/` #197 #368 |
-| Sub-batching / REST config reload | `done · partial` | S | cpu | `sub-batches` prop + `/api/v1/nvtracker/config-path` | `gstnvtracker.cpp` #203 #369 |
+| Sub-batching / REST config reload | `done · full` | S | cpu | Static/dynamic sub-batch contexts, per-stream slot lifecycle + targeted `/api/v1/nvtracker/config-path` reload | `gstnvtracker.cpp` #203 #369 |
 
 ---
 
@@ -284,7 +284,7 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 | `deepstream-test1` YOLO objects>0 | `done · full` | — | gpu | MIGraphX YOLO on 7900 XT | #152 |
 | test1 via yaml parser | `done · full` | — | cpu | same pipeline via yaml | `tests/apps/test1_yml` #122 |
 | `deepstream-test2` (PGIE+tracker+SGIE) | `done · partial` | S | cpu | unmodified app.c later | `tests/apps/test2_e2e` #86 #376 |
-| `deepstream-test3` multi-URI | `planned · none` | M | cpu | after `nvurisrcbin` | #282 |
+| `deepstream-test3` multi-URI | `done · partial` | M | cpu | N-URI same-shape suite; unmodified app still SKIPs on NVMM caps | `tests/apps/test3_multiuri/` #282 #476 #534 |
 | `deepstream-test4` IoT | `done · partial` | S | cpu | pipeline-live shape | `tests/apps/pipeline_live` #377 |
 | `deepstream-test5` / `deepstream-app` | `done · partial` | L | cpu | YAML-driven test5-shaped graph (dummy nvinfer EOS) | `tests/apps/deepstream_app` #208 #378 |
 | `NvDsYamlParser` | `done · partial` | S | cpu | YAML → GObject | `src/libs/yml_parser/` #92 #379 |
@@ -299,10 +299,10 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 |---|---|---|---|---|---|
 | `nvds_rest_server` `/api/v1` | `done · partial` | S | cpu | POSIX HTTP + jsoncpp (no civetweb) | `src/libs/nvds_rest_server/` #203 #380 |
 | REST: stream add/remove | `done · full` | — | cpu | POST `/api/v1/stream/add\|remove` | `tests/libs/nvds_rest_server` #203 |
-| REST: nvinfer/tracker/analytics reload | `done · partial` | S | cpu | `/infer/set-interval`, `/nvtracker/config-path`, `/analytics/reload-config` | `nvds_rest_server.cpp` #203 #381 |
+| REST: nvinfer/tracker/analytics reload | `done · full` | — | cpu | routes, events, handlers, and multi-URI callbacks wired; documented failure-path deviations | `nvds_rest_server.cpp` #203 #381 #473 |
 | OpenTelemetry exporters | `done · partial` | S | cpu | OTLP/HTTP JSON | `src/libs/nvds_otel/` #204 #382 |
 | Prometheus exporters | `done · full` | — | cpu | `/metrics` | `src/libs/nvds_otel/` #204 |
-| Kafka bidirectional / SASL / TLS | `done · partial` | S | cpu | librdkafka `sasl.*` / `ssl.ca.location` + consume | `msgapi_kafka.c` #271 #383 |
+| Kafka bidirectional / SASL / TLS | `done · full` | — | cpu | librdkafka consume, async send, SASL/TLS; live protocol tests | `msgapi_kafka.c` #271 #383 #480 |
 | NMOS (`NvDsNmos`) | `done · partial` | M | cpu | IS-04 node over POSIX HTTP | `src/libs/nvdsnmos/` #205 #384 |
 
 ---
@@ -313,8 +313,8 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 |---|---|---|---|---|---|
 | `pyds_lite` ctypes + shim | `done · partial` | M | cpu | more ctypes on same ABI | `src/bindings/pyds_lite/` #26 #206 #385 |
 | `pyds_lite` live probe | `done · full` | — | cpu | probe NvDsBatchMeta | `tests/apps/pyds_lite_live` #106 |
-| Official `pyds` | `planned · none` | M | cpu | deprecated; shim or skip | #283 |
-| pyservicemaker C++/Python | `done · partial` | L | cpu | Pipeline/Flow over mux/convert/osd factories | `src/bindings/pyservicemaker/` #207 #386 |
+| Official `pyds` | `done · partial` | M | cpu | import-compatible pyds_lite shim; unsupported classes documented | `src/bindings/pyds/` #283 #527 |
+| pyservicemaker C++/Python | `done · partial` | L | cpu | Pipeline/Flow and 15 non-Kafka sample variants; T1/T2/C1/X1 remain | `src/bindings/pyservicemaker/` #207 #386 #445 #514 |
 
 ---
 

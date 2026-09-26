@@ -361,51 +361,120 @@ int main(void)
     NvBufSurfaceMapParams hint;
     fill_hint(&dma, &hint);
 
-    NvBufSurface *surf = NULL;
-    if (nvbuf_fdmap_import(dma.dmabuf_fd, &hint, &surf) != 0 || !surf) {
+    /* A packed RGBA DMABUF has one plane with enough bytes for every row. */
+    NvBufSurfaceMapParams bad = hint;
+    NvBufSurface *rejected = NULL;
+    bad.num_planes = 2;
+    CHECK(nvbuf_fdmap_import(dma.dmabuf_fd, &bad, &rejected) != 0 && rejected == NULL,
+          "reject plane count inconsistent with RGBA format");
+    if (rejected)
+        nvbuf_fdmap_destroy(rejected);
+    bad = hint;
+    rejected = NULL;
+    bad.planes[0].pitch = bad.planes[0].width * 4 - 1;
+    CHECK(nvbuf_fdmap_import(dma.dmabuf_fd, &bad, &rejected) != 0 && rejected == NULL,
+          "reject pitch shorter than packed RGBA row");
+    if (rejected)
+        nvbuf_fdmap_destroy(rejected);
+    bad = hint;
+    rejected = NULL;
+    bad.planes[0].psize = bad.planes[0].pitch * bad.planes[0].height - 1;
+    CHECK(nvbuf_fdmap_import(dma.dmabuf_fd, &bad, &rejected) != 0 && rejected == NULL,
+          "reject plane size shorter than pitched rows");
+    if (rejected)
+        nvbuf_fdmap_destroy(rejected);
+
+    int verify_fd = dup(dma.dmabuf_fd);
+    CHECK(verify_fd >= 0, "retain producer fd for verification");
+    if (verify_fd < 0) {
         live_release(&dma);
-        printf("SKIP nvbuf_fdmap_import (no VA/HIP backend or import rejected)\n");
-        return 0;
+        return 1;
     }
 
+    NvBufSurface *surf = NULL;
+    if (nvbuf_fdmap_import(dma.dmabuf_fd, &hint, &surf) != 0 || !surf) {
+        fprintf(stderr, "FAIL import of exported %s DMABUF\n", dma.how);
+        close(verify_fd);
+        live_release(&dma);
+        return 1;
+    }
+
+    CHECK(surf->isImportedBuf, "import owns its wrapper");
     CHECK(surf->surfaceList != NULL, "surfaceList");
     CHECK(surf->batchSize >= 1 && surf->numFilled >= 1, "batch filled");
     CHECK(surf->surfaceList[0].width == hint.planes[0].width, "width");
     CHECK(surf->surfaceList[0].height == hint.planes[0].height, "height");
     CHECK(surf->surfaceList[0].colorFormat == hint.colorFormat, "format");
-    CHECK(surf->surfaceList[0].pitch == hint.planes[0].pitch ||
-              surf->surfaceList[0].planeParams.pitch[0] == hint.planes[0].pitch,
-          "pitch");
+    CHECK(surf->surfaceList[0].pitch == hint.planes[0].pitch, "surface pitch");
+    const NvBufSurfacePlaneParams *planes = &surf->surfaceList[0].planeParams;
+    CHECK(planes->num_planes == hint.num_planes, "plane count");
+    CHECK(planes->width[0] == hint.planes[0].width, "plane width");
+    CHECK(planes->height[0] == hint.planes[0].height, "plane height");
+    CHECK(planes->pitch[0] == hint.planes[0].pitch, "plane pitch");
+    CHECK(planes->offset[0] == hint.planes[0].offset, "plane offset");
+    CHECK(planes->psize[0] == hint.planes[0].psize, "plane size");
+    CHECK(planes->bytesPerPix[0] == 4, "packed RGBA bytes per pixel");
+
+    NvBufSurfaceMapParams imported = {0};
+    int owned_fd = -1;
+    CHECK(NvBufSurfaceGetMapParams(surf, 0, &imported) == 0, "get imported map params");
+    owned_fd = (int)imported.fd;
+    CHECK(owned_fd >= 0 && owned_fd != dma.dmabuf_fd, "import duplicates producer fd");
+    CHECK(imported.num_planes == hint.num_planes, "map params plane count");
+    CHECK(imported.totalSize == hint.totalSize, "map params total size");
+    CHECK(imported.planes[0].width == hint.planes[0].width &&
+              imported.planes[0].height == hint.planes[0].height &&
+              imported.planes[0].pitch == hint.planes[0].pitch &&
+              imported.planes[0].offset == hint.planes[0].offset &&
+              imported.planes[0].psize == hint.planes[0].psize,
+          "map params preserve plane geometry");
+    const char *producer = dma.how;
+    char producer_path[PATH_MAX];
+    snprintf(producer_path, sizeof(producer_path), "%s", dma.path);
+    uint32_t buffer_size = dma.size;
+    live_release(&dma); /* The wrapper must own the DMABUF after GBM BO teardown. */
 
     NvBufSurface *found = NULL;
-    CHECK(nvbuf_fdmap_from_fd(dma.dmabuf_fd, &found) == 0, "from_fd");
-    CHECK(found == surf, "from_fd is imported wrap");
+    CHECK(nvbuf_fdmap_from_fd(verify_fd, &found) == 0 && found == surf,
+          "lookup survives producer BO destruction");
+    close(verify_fd);
 
-    int mapped = NvBufSurfaceMap(surf, 0, 0, NVBUF_MAP_READ) == 0;
+    int mapped = NvBufSurfaceMap(surf, 0, 0, NVBUF_MAP_READ_WRITE) == 0;
+    CHECK(mapped, "map imported live DMABUF");
     if (mapped) {
         uint8_t *q = (uint8_t *)surf->surfaceList[0].mappedAddr.addr[0];
         CHECK(q != NULL, "mapped addr");
-        if (q)
+        if (q) {
             CHECK(q[0] == 0x3C && q[1] == 0x11 && q[2] == 0x22 && q[3] == 0xFF,
                   "wrapped dmabuf pixels");
-        NvBufSurfaceUnMap(surf, 0, 0);
-    }
-    else {
-        fprintf(stderr, "note: NvBufSurfaceMap skipped; width/height/format matched\n");
+            q[0] = 0x7E;
+        }
+        CHECK(NvBufSurfaceUnMap(surf, 0, 0) == 0, "unmap imported live DMABUF");
+        void *check = mmap(NULL, buffer_size, PROT_READ, MAP_SHARED, owned_fd, 0);
+        CHECK(check != MAP_FAILED, "map imported DMABUF after producer teardown");
+        if (check != MAP_FAILED) {
+            CHECK(((uint8_t *)check)[0] == 0x7E, "write through imported DMABUF");
+            munmap(check, buffer_size);
+        }
     }
 
+    int post_destroy_fd = dup(owned_fd);
+    CHECK(post_destroy_fd >= 0, "retain DMABUF for post-destroy lookup");
     nvbuf_fdmap_destroy(surf);
-    NvBufSurface *gone = (NvBufSurface *)(uintptr_t)1;
-    CHECK(nvbuf_fdmap_from_fd(dma.dmabuf_fd, &gone) != 0, "from_fd after destroy");
+    CHECK(fcntl(owned_fd, F_GETFD) == -1 && errno == EBADF, "destroy closes owned fd");
+    if (post_destroy_fd >= 0) {
+        NvBufSurface *gone = (NvBufSurface *)(uintptr_t)1;
+        CHECK(nvbuf_fdmap_from_fd(post_destroy_fd, &gone) != 0 && gone == NULL,
+              "lookup removed after destroy");
+        close(post_destroy_fd);
+    }
 
     if (g_fail) {
-        fprintf(stderr, "%d FAIL (imported via %s %s fd=%d)\n", g_fail, dma.how, dma.path,
-                dma.dmabuf_fd);
-        live_release(&dma);
+        fprintf(stderr, "%d FAIL (imported via %s %s)\n", g_fail, producer, producer_path);
         return 1;
     }
-    printf("fdmap live: imported dmabuf fd=%d %ux%u format=%d via %s %s%s\n", dma.dmabuf_fd,
-           dma.width, dma.height, (int)dma.format, dma.how, dma.path, mapped ? " mapped" : "");
-    live_release(&dma);
+    printf("fdmap live: imported %ux%u format=%d via %s %s; mapped and wrote through\n",
+           hint.planes[0].width, hint.planes[0].height, (int)hint.colorFormat, producer,
+           producer_path);
     return 0;
 }

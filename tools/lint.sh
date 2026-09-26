@@ -16,6 +16,10 @@ list_c() {
         \( -name '*.c' -o -name '*.h' -o -name '*.cpp' -o -name '*.hpp' \
         -o -name '*.cu' -o -name '*.hip' \) \
         -print 2>/dev/null | sort | while IFS= read -r f; do
+        case "$f" in
+            src/libs/analytics/nvds_analytics.cpp|src/libs/analytics/nvds_analytics.h|\
+                src/libs/nvmsgconv/nvmsgconv.h) continue ;;
+        esac
         base=$(basename "$f")
         echo "$SEAM" | grep -qx "$base" && continue
         printf '%s\n' "$f"

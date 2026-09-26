@@ -24,6 +24,7 @@ __all__ = (
     "ImageBufferKind",
     "NvImageCodecException",
     "as_image",
+    "as_images",
     "available",
     "backend",
     "has_turbojpeg",
@@ -156,6 +157,11 @@ class Image:
         self._channels = int(channels)
         raw = bytes(data)
         self._stride = int(stride if stride is not None else self._width * self._channels)
+        packed = self._width * self._channels
+        if self._width <= 0 or self._height <= 0 or self._channels <= 0:
+            raise NvImageCodecException("Image: dimensions and channels must be positive")
+        if self._stride < packed or len(raw) < (self._height - 1) * self._stride + packed:
+            raise NvImageCodecException("Image: data does not cover the declared row layout")
         self._buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
 
     @property
@@ -196,7 +202,21 @@ class Image:
 
     @property
     def sample_format(self):
-        return "I_RGB"
+        return {1: "I_Y", 2: "I_YA", 3: "I_RGB", 4: "I_RGBA"}.get(
+            self._channels, "UNKNOWN"
+        )
+
+    @property
+    def capacity(self):
+        return len(self._buf)
+
+    @property
+    def device_id(self):
+        return None
+
+    @property
+    def cuda_stream(self):
+        return None
 
     def cpu(self):
         return self
@@ -213,22 +233,46 @@ class Image:
 
 
 def as_image(obj) -> Image:
+    """Copy a uint8 HWC host array, allowing padding between contiguous rows."""
     if isinstance(obj, Image):
         return obj
     iface = getattr(obj, "__array_interface__", None)
-    if iface:
-        shape = tuple(iface["shape"])
-        if len(shape) == 3:
-            h, w, c = shape
-        elif len(shape) == 2:
-            h, w, c = shape[0], shape[1], 1
-        else:
-            raise NvImageCodecException("as_image: expected HWC array")
-        addr, _ro = iface["data"]
-        n = int(h) * int(w) * int(c)
-        raw = ctypes.string_at(addr, n)
-        return Image(w, h, raw, channels=c)
-    raise NvImageCodecException("as_image: unsupported object")
+    if iface is None:
+        raise NvImageCodecException("as_image: unsupported object")
+    shape = tuple(iface.get("shape", ()))
+    if len(shape) == 3:
+        h, w, c = shape
+    elif len(shape) == 2:
+        h, w = shape
+        c = 1
+    else:
+        raise NvImageCodecException("as_image: expected HWC array")
+    h, w, c = int(h), int(w), int(c)
+    if min(h, w, c) <= 0:
+        raise NvImageCodecException("as_image: dimensions must be positive")
+    if iface.get("typestr") not in ("|u1", "<u1", ">u1", "=u1"):
+        raise NvImageCodecException("as_image: expected uint8 samples")
+    packed = w * c
+    strides = iface.get("strides")
+    if strides is None:
+        strides = (packed, c, 1) if len(shape) == 3 else (w, 1)
+    if len(strides) != len(shape) or any(int(v) <= 0 for v in strides):
+        raise NvImageCodecException("as_image: invalid strides")
+    row_stride = int(strides[0])
+    expected = (c, 1) if len(shape) == 3 else (1,)
+    if tuple(int(v) for v in strides[1:]) != expected or row_stride < packed:
+        raise NvImageCodecException("as_image: pixels must be contiguous within each row")
+    data = iface.get("data")
+    if not isinstance(data, tuple) or not data or not isinstance(data[0], int) or data[0] == 0:
+        raise NvImageCodecException("as_image: missing host data pointer")
+    addr = data[0]
+    raw = b"".join(ctypes.string_at(addr + y * row_stride, packed) for y in range(h))
+    return Image(w, h, raw, channels=c)
+
+
+def as_images(sources) -> list[Image]:
+    """Convert a sequence of host arrays to Images in the same order."""
+    return [as_image(source) for source in sources]
 
 
 def _image_from_c(cimg: _CImage) -> Image:
@@ -278,9 +322,17 @@ class Decoder:
         self.backends = backends
         _load()
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb):
+        return False
+
     def read(self, path):
         if isinstance(path, (list, tuple)):
             return [self.read(p) for p in path]
+        if isinstance(path, CodeStream):
+            return self.decode(path)
         p = os.fspath(path)
         cimg = _CImage()
         st = _load().nvimgcodec_decode_file(p.encode("utf-8"), ctypes.byref(cimg))
@@ -310,12 +362,22 @@ class Encoder:
         self.backends = backends
         _load()
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb):
+        return False
+
     def encode(self, image, codec="jpeg", quality=90):
+        if isinstance(image, (list, tuple)):
+            return [self.encode(item, codec=codec, quality=quality) for item in image]
         if isinstance(codec, str):
             codec = codec.lstrip(".").lower()
         if codec not in ("jpg", "jpeg", "image/jpeg"):
             raise NvImageCodecException(f"unsupported codec {codec!r} (JPEG only)")
         img = as_image(image)
+        if img.num_channels != 3:
+            raise NvImageCodecException("Encoder.encode: JPEG input must be uint8 RGB")
         out = ctypes.c_void_p()
         n = ctypes.c_size_t()
         st = _load().nvimgcodec_encode_rgb(
@@ -334,6 +396,13 @@ class Encoder:
         return blob
 
     def write(self, path, image, codec=None, quality=90):
+        if isinstance(path, (list, tuple)):
+            if not isinstance(image, (list, tuple)) or len(path) != len(image):
+                raise NvImageCodecException(
+                    "Encoder.write: paths and images must have equal length"
+                )
+            return [self.write(p, img, codec=codec, quality=quality)
+                    for p, img in zip(path, image)]
         p = os.fspath(path)
         if codec is None:
             ext = pathlib.Path(p).suffix.lstrip(".").lower() or "jpeg"

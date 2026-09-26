@@ -77,10 +77,16 @@ class Flow:
         return self
 
     def batch_capture(self, inputs=None, smart_record_config=None, media_types=None, **kwargs):
-        _ = (smart_record_config, media_types)
+        _ = media_types
+        record_config = kwargs.pop("record_config", smart_record_config)
+        source_config = None
+        if isinstance(inputs, str) and inputs.endswith((".yml", ".yaml")):
+            from . import SourceConfig
+
+            source_config = SourceConfig().load(inputs)
         uris = _as_uri_list(inputs)
-        width = int(kwargs.pop("width", 1920))
-        height = int(kwargs.pop("height", 1080))
+        width = int(kwargs.pop("width", 1280))
+        height = int(kwargs.pop("height", 720))
         batch_size = int(kwargs.pop("batch_size", max(len(uris), 1)))
         timeout = int(kwargs.pop("batched_push_timeout", 33000))
         mux_props = {
@@ -99,7 +105,37 @@ class Flow:
         ):
             if key in kwargs:
                 mux_props[key] = kwargs.pop(key)
-        self.capture(uris, **kwargs)
+        record_props = {}
+        if record_config is not None and record_config.recording_type in ("local", "cloud"):
+            record_props = {
+                "smart-record": 2 if record_config.recording_type == "local" else 1,
+                "smart-rec-cache": getattr(record_config, "rec_cache", 20),
+                "smart-rec-container": getattr(record_config, "rec_container", 0),
+                "smart-rec-dir-path": getattr(record_config, "rec_dir_path", "."),
+                "smart-rec-mode": getattr(record_config, "rec_mode", 0),
+            }
+        self.capture(uris, **kwargs, **record_props)
+        if record_config is not None and record_config.recording_type == "cloud":
+            from . import CommonFactory
+
+            controller = CommonFactory.create("smart_recording_action", "sr_controller")
+            controller.set(
+                {
+                    "proto-lib": getattr(record_config, "proto_lib", ""),
+                    "conn-str": getattr(record_config, "conn_str", "localhost;9092"),
+                    "msgconv-config-file": getattr(record_config, "msgconv_config_file", ""),
+                    "proto-config-file": getattr(record_config, "proto_config_file", ""),
+                    "topic-list": getattr(record_config, "topic_list", "sr-test"),
+                }
+            )
+            for src in self._sources:
+                controller.attach("start-sr", self.pipeline[src].gst)
+                controller.attach("stop-sr", self.pipeline[src].gst)
+            self.pipeline._record_controllers.append(controller)
+        if source_config is not None:
+            for sensor, src in zip(source_config.sensor_list, self._sources):
+                if sensor.sensor_id:
+                    self.pipeline._source_aliases[sensor.sensor_id] = src
         mux = "mux" if self.pipeline.find("mux") is None else self._uname("mux")
         self.pipeline.add("nvstreammux", mux, mux_props)
         self._mux = mux
@@ -183,7 +219,7 @@ class Flow:
     def analyze(self, config_file_path, **kwargs):
         name = self._uname("analytics")
         props = dict(kwargs)
-        props["config-file-path"] = config_file_path
+        props["config-file"] = config_file_path
         self.pipeline.add("nvdsanalytics", name, props)
         self._link_tail(name)
         self._tail = name
@@ -206,6 +242,25 @@ class Flow:
     def retrieve(self, retriever: BufferRetriever, **kwargs):
         from_fork = self._at_fork()
         _ = kwargs
+        # The device converter supports NV12 → RGBA and packed RGBA → RGB.
+        # Keep the public retriever buffer RGB while covering device-backed
+        # mux output on AMD as well as host-backed frames.
+        convert = self._uname("retrieve_convert")
+        self.pipeline.add("nvvideoconvert", convert)
+        self._link_tail(convert)
+        self._tail = convert
+        rgba_caps = self._uname("retrieve_rgba")
+        self.pipeline.add("capsfilter", rgba_caps, {"caps": "video/x-raw(memory:NVMM),format=RGBA"})
+        self._link_tail(rgba_caps)
+        self._tail = rgba_caps
+        rgb_convert = self._uname("retrieve_rgb_convert")
+        self.pipeline.add("nvvideoconvert", rgb_convert)
+        self._link_tail(rgb_convert)
+        self._tail = rgb_convert
+        rgb_caps = self._uname("retrieve_rgb")
+        self.pipeline.add("capsfilter", rgb_caps, {"caps": "video/x-raw(memory:NVMM),format=RGB"})
+        self._link_tail(rgb_caps)
+        self._tail = rgb_caps
         name = "sink" if self.pipeline.find("sink") is None else self._uname("sink")
         self.pipeline.add("appsink", name, {"emit-signals": True, "sync": False})
         self._link_tail(name)
@@ -218,10 +273,12 @@ class Flow:
         from_fork = self._at_fork()
         if mode is None:
             mode = kwargs.pop("mode", RenderMode.DISPLAY)
+        view_width = kwargs.pop("width", None)
+        view_height = kwargs.pop("height", None)
         if not self._mux and self._sources:
             self.batch(
-                width=kwargs.pop("width", self._hint_w),
-                height=kwargs.pop("height", self._hint_h),
+                width=view_width or self._hint_w,
+                height=view_height or self._hint_h,
             )
         self._link_source_converts()
         if self._tail and _gst.have_factory("nvvideoconvert"):
@@ -247,6 +304,11 @@ class Flow:
         else:
             factory = "fakesink"
             sink_props.setdefault("sync", False)
+        if factory in ("nveglglessink", "nv3dsink"):
+            if view_width is not None:
+                sink_props["window-width"] = int(view_width)
+            if view_height is not None:
+                sink_props["window-height"] = int(view_height)
         self.pipeline.add(factory, sink_name, sink_props)
         self._link_tail(sink_name)
         self._tail = sink_name
@@ -302,11 +364,30 @@ class Flow:
         return self
 
     def publish(self, **kwargs):
+        """Publish frame metadata through msgconv and the broker sink.
+
+        The public Flow sample calls this with Service Maker keyword names,
+        while the portable GStreamer elements expose the shorter DS property
+        names. The file/memory adapter does not load a protocol library.
+        """
         from_fork = self._at_fork()
-        name = self._uname("msg")
-        self.pipeline.add("nvmsgbroker", name, kwargs)
-        self._link_tail(name)
-        self._tail = name
+        conn_str = kwargs.get("msg_broker_conn_str", kwargs.get("conn_str", "mem:"))
+        topic = kwargs.get("topic", "test")
+        conv_props = {"msg2p-newapi": True, "frame-interval": 1}
+        config = kwargs.get("msg_conv_config")
+        if config:
+            conv_props["config"] = config
+        conv = self._uname("msgconv")
+        broker = self._uname("msgbroker")
+        self.pipeline.add("nvmsgconv", conv, conv_props)
+        self._link_tail(conv)
+        self.pipeline.add(
+            "nvmsgbroker",
+            broker,
+            {"conn-str": conn_str, "topic": topic, "dummy": False},
+        )
+        self.pipeline.link(conv, broker)
+        self._tail = broker
         self._end_branch(from_fork)
         return self
 
@@ -334,6 +415,15 @@ class Flow:
                 props["gpu-id"] = kwargs["gpu_id"]
             if "file_loop" in kwargs:
                 props["file-loop"] = kwargs["file_loop"]
+            for key in (
+                "smart-record",
+                "smart-rec-cache",
+                "smart-rec-container",
+                "smart-rec-dir-path",
+                "smart-rec-mode",
+            ):
+                if key in kwargs:
+                    props[key] = kwargs[key]
             self.pipeline.add("nvurisrcbin", name, props)
             self._sources.append(name)
             self._tail = name

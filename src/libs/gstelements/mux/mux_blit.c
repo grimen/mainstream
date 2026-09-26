@@ -4,6 +4,7 @@
  * Host blit/scale into NvBufSurface. CUDA compose kernel is deferred.
  */
 #include "mux_blit.h"
+#include "../../surftransform/composite_pixel.h"
 
 #include <string.h>
 
@@ -101,6 +102,58 @@ static void sample_rgba(const GstVideoFrame *f, gint x, gint y, guint8 *r, guint
     *a = px[3];
 }
 
+static void sample_rgba_method(const GstVideoFrame *f, float fx, float fy, float scale_x,
+                               float scale_y, guint method, guint8 *r, guint8 *g, guint8 *b,
+                               guint8 *a)
+{
+    if (method == NvBufSurfTransformInter_Nearest ||
+        method == NvBufSurfTransformInter_Algo4 ||
+        method == NvBufSurfTransformInter_Default) {
+        sample_rgba(f, (gint)floorf(fx + 0.5f), (gint)floorf(fy + 0.5f), r, g, b, a);
+        return;
+    }
+    float accum[4] = {0}, total = 0;
+    if (method == NvBufSurfTransformInter_Algo2) {
+        float left = fx + 0.5f - scale_x / 2, top = fy + 0.5f - scale_y / 2;
+        float right = left + scale_x, bottom = top + scale_y;
+        for (gint y = (gint)floorf(top); y < (gint)ceilf(bottom); ++y)
+            for (gint x = (gint)floorf(left); x < (gint)ceilf(right); ++x) {
+                float weight = (fminf(right, x + 1.0f) - fmaxf(left, (float)x)) *
+                               (fminf(bottom, y + 1.0f) - fmaxf(top, (float)y));
+                guint8 sample[4];
+                sample_rgba(f, x, y, &sample[0], &sample[1], &sample[2], &sample[3]);
+                for (guint c = 0; c < 4; c++)
+                    accum[c] += weight * sample[c];
+                total += weight;
+            }
+    }
+    else {
+        float cx = fx + 0.5f, cy = fy + 0.5f;
+        gint radius = method == NvBufSurfTransformInter_Algo1   ? 2
+                      : method == NvBufSurfTransformInter_Algo3 ? 3
+                                                                : 1;
+        gint ix = (gint)floorf(fx), iy = (gint)floorf(fy);
+        for (gint y = iy - radius + 1; y <= iy + radius; ++y)
+            for (gint x = ix - radius + 1; x <= ix + radius; ++x) {
+                float weight = cp_weight(cx - (x + 0.5f), method) *
+                               cp_weight(cy - (y + 0.5f), method);
+                guint8 sample[4];
+                sample_rgba(f, x, y, &sample[0], &sample[1], &sample[2], &sample[3]);
+                for (guint c = 0; c < 4; c++)
+                    accum[c] += weight * sample[c];
+                total += weight;
+            }
+    }
+    if (total == 0)
+        sample_rgba(f, (gint)floorf(fx + 0.5f), (gint)floorf(fy + 0.5f), r, g, b, a);
+    else {
+        *r = clampu8((gint)floorf(accum[0] / total + 0.5f));
+        *g = clampu8((gint)floorf(accum[1] / total + 0.5f));
+        *b = clampu8((gint)floorf(accum[2] / total + 0.5f));
+        *a = clampu8((gint)floorf(accum[3] / total + 0.5f));
+    }
+}
+
 static gboolean copy_planes_same_size(const GstVideoFrame *src, NvBufSurfaceParams *sp)
 {
     guint n = GST_VIDEO_FRAME_N_PLANES(src);
@@ -126,7 +179,7 @@ static gboolean copy_planes_same_size(const GstVideoFrame *src, NvBufSurfacePara
 }
 
 gboolean gst_nv_mux_blit_frame(const GstVideoFrame *src, NvBufSurface *dst, guint index,
-                               gboolean enable_padding)
+                               gboolean enable_padding, guint interpolation_method)
 {
     if (!src || !dst || index >= dst->batchSize)
         return FALSE;
@@ -163,9 +216,10 @@ gboolean gst_nv_mux_blit_frame(const GstVideoFrame *src, NvBufSurface *dst, guin
             for (guint x = 0; x < dw; x++) {
                 guint8 r = 0, g = 0, b = 0, a = 255;
                 if (x >= left && x < left + fit_w && y >= top && y < top + fit_h) {
-                    gint sx = (gint)((guint64)(x - left) * sw / fit_w);
-                    gint sy = (gint)((guint64)(y - top) * sh / fit_h);
-                    sample_rgba(src, sx, sy, &r, &g, &b, &a);
+                    float sx = ((float)(x - left) + 0.5f) * sw / fit_w - 0.5f;
+                    float sy = ((float)(y - top) + 0.5f) * sh / fit_h - 0.5f;
+                    sample_rgba_method(src, sx, sy, (float)sw / fit_w, (float)sh / fit_h,
+                                       interpolation_method, &r, &g, &b, &a);
                 }
                 if (sp->colorFormat == NVBUF_COLOR_FORMAT_RGBA) {
                     guint8 *px =
@@ -289,6 +343,77 @@ static void add_surface_meta(GstBuffer *buf, NvBufSurface *surf)
         m->surf = surf;
 }
 
+gboolean gst_nv_buffer_surface_matches(GstBuffer *buf, guint batch, guint width, guint height,
+                                       NvBufSurfaceColorFormat color, NvBufSurfaceMemType mem,
+                                       guint gpu_id)
+{
+    NvBufSurface *surf = gst_nv_buffer_peek_surface(buf);
+    return surf && surf->surfaceList && surf->batchSize >= batch && surf->gpuId == gpu_id &&
+           surf->memType == mem && surf->surfaceList[0].width == width &&
+           surf->surfaceList[0].height == height && surf->surfaceList[0].colorFormat == color;
+}
+
+gboolean gst_nv_buffer_attach_surface(GstBuffer *buf, NvBufSurface *surf, GstVideoFormat fmt,
+                                     gboolean copy_host)
+{
+    if (!buf || !surf || !surf->surfaceList || !surf->numFilled ||
+        fmt == GST_VIDEO_FORMAT_UNKNOWN)
+        return FALSE;
+    NvBufSurfaceParams *sp = &surf->surfaceList[0];
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, fmt, (gint)sp->width, (gint)sp->height);
+    gpointer attached = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark());
+    if (attached != surf)
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark(), surf, nvbuf_gst_free);
+    GstNvMuxSurfaceMeta *meta =
+        (GstNvMuxSurfaceMeta *)gst_buffer_get_meta(buf, gst_nv_mux_surface_meta_api_get_type());
+    if (!meta)
+        meta = (GstNvMuxSurfaceMeta *)gst_buffer_add_meta(buf, gst_nv_mux_surface_meta_get_info(),
+                                                          NULL);
+    if (!meta)
+        return FALSE;
+    meta->surf = surf;
+    GstVideoMeta *video_meta = gst_buffer_get_video_meta(buf);
+    if (!video_meta)
+        video_meta = gst_buffer_add_video_meta(buf, GST_VIDEO_FRAME_FLAG_NONE, fmt, sp->width,
+                                               sp->height);
+    else {
+        video_meta->format = fmt;
+        video_meta->width = sp->width;
+        video_meta->height = sp->height;
+    }
+    if (!video_meta)
+        return FALSE;
+    if (!copy_host)
+        return TRUE;
+    if (NvBufSurfaceMap(surf, 0, -1, NVBUF_MAP_READ) != 0)
+        return FALSE;
+    GstVideoFrame dst;
+    if (!gst_video_frame_map(&dst, &info, buf, GST_MAP_WRITE)) {
+        NvBufSurfaceUnMap(surf, 0, -1);
+        return FALSE;
+    }
+    guint planes = MIN((guint)sp->planeParams.num_planes, GST_VIDEO_FRAME_N_PLANES(&dst));
+    gboolean ok = TRUE;
+    for (guint i = 0; i < planes; i++) {
+        const guint8 *src = (const guint8 *)sp->mappedAddr.addr[i];
+        guint8 *out = GST_VIDEO_FRAME_PLANE_DATA(&dst, i);
+        guint src_pitch = sp->planeParams.pitch[i];
+        guint dst_pitch = GST_VIDEO_FRAME_PLANE_STRIDE(&dst, i);
+        guint rows = sp->planeParams.height[i];
+        guint bytes = sp->planeParams.width[i] * sp->planeParams.bytesPerPix[i];
+        if (!src || !out || bytes > src_pitch || bytes > dst_pitch) {
+            ok = FALSE;
+            break;
+        }
+        for (guint y = 0; y < rows; y++)
+            memcpy(out + y * dst_pitch, src + y * src_pitch, bytes);
+    }
+    gst_video_frame_unmap(&dst);
+    NvBufSurfaceUnMap(surf, 0, -1);
+    return ok;
+}
+
 GstBuffer *gst_nv_wrap_surface_as_video(NvBufSurface *surf, GstVideoFormat fmt)
 {
     return gst_nv_wrap_surface_as_video_copy(surf, fmt, TRUE);
@@ -372,6 +497,9 @@ GstBuffer *gst_nv_wrap_surface_as_video_copy(NvBufSurface *surf, GstVideoFormat 
     gst_buffer_add_video_meta(out, GST_VIDEO_FRAME_FLAG_NONE, fmt, sp->width, sp->height);
     add_surface_meta(out, surf);
     gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(out), nvbuf_quark(), surf, nvbuf_gst_free);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(out),
+                              g_quark_from_static_string("nvbufsurface-host-copy"),
+                              GINT_TO_POINTER(1), NULL);
     return out;
 }
 

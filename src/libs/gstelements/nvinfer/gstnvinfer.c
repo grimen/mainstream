@@ -150,27 +150,29 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
             break;
         case PROP_CONFIG_FILE_PATH: {
             const gchar *p = g_value_get_string(value);
-            g_free(self->config_path);
-            self->config_path = g_strdup(p ? p : "");
-            if (self->config_path && self->config_path[0]) {
+            if (p && p[0]) {
                 GError *err = NULL;
-                if (!nvinfer_cfg_parse_ini(&self->cfg, self->config_path, &err)) {
+                if (!nvinfer_cfg_parse_ini(&self->cfg, p, &err)) {
                     GST_WARNING_OBJECT(self, "config parse failed: %s",
                                        err ? err->message : "unknown");
                     g_clear_error(&err);
+                    break;
                 }
-                else {
-                    GString *ids = g_string_new(NULL);
-                    self->operate_on_gie_id = self->cfg.operate_on_gie_id;
-                    for (guint i = 0; i < self->cfg.n_operate_on_class_ids; i++) {
-                        if (i)
-                            g_string_append_c(ids, ':');
-                        g_string_append_printf(ids, "%d", self->cfg.operate_on_class_ids[i]);
-                    }
-                    g_free(self->operate_on_class_ids);
-                    self->operate_on_class_ids = g_string_free(ids, FALSE);
+                GString *ids = g_string_new(NULL);
+                self->operate_on_gie_id = self->cfg.operate_on_gie_id;
+                for (guint i = 0; i < self->cfg.n_operate_on_class_ids; i++) {
+                    if (i)
+                        g_string_append_c(ids, ':');
+                    g_string_append_printf(ids, "%d", self->cfg.operate_on_class_ids[i]);
                 }
+                g_free(self->operate_on_class_ids);
+                self->operate_on_class_ids = g_string_free(ids, FALSE);
+                g_free(self->config_path);
+                self->config_path = g_strdup(p);
                 reopen_engine(self);
+            } else {
+                g_free(self->config_path);
+                self->config_path = g_strdup("");
             }
             break;
         }
@@ -382,6 +384,7 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
     int w = 0, h = 0;
     gboolean mapped = FALSE;
     gboolean host_mapped = FALSE;
+    GstFlowReturn flow = GST_FLOW_OK;
 
     if (self->have_vinfo) {
         w = GST_VIDEO_INFO_WIDTH(&self->vinfo);
@@ -412,7 +415,8 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
         return GST_FLOW_OK;
     }
 
-    if (self->have_vinfo && gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READ)) {
+    if ((!surf || surf->memType != NVBUF_MEM_CUDA_DEVICE) && self->have_vinfo &&
+        gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READ)) {
         mapped = TRUE;
         host_mapped = TRUE;
     }
@@ -428,6 +432,14 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
         GstVideoFrame *vfptr = host_mapped ? &vf : NULL;
         if (!fm)
             continue;
+        if (surf && surf->memType == NVBUF_MEM_CUDA_DEVICE) {
+            if (!surf->surfaceList || fm->batch_id >= surf->numFilled ||
+                fm->batch_id >= surf->batchSize) {
+                flow = GST_FLOW_ERROR;
+                break;
+            }
+            nvinfer_engine_bind_surface(self->engine, surf, fm->batch_id);
+        }
         if (self->cfg.process_mode == PROCESS_MODEL_OBJECTS) {
             for (NvDsMetaList *ol = fm->obj_meta_list; ol; ol = ol->next) {
                 NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
@@ -436,17 +448,19 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
                 if (!nvinfer_cfg_select_object(&self->cfg, obj->unique_component_id, obj->class_id,
                                                obj->rect_params.width, obj->rect_params.height))
                     continue;
-                nvinfer_engine_infer_object(self->engine, vfptr, fm, batch, obj);
+                if (!nvinfer_engine_infer_object(self->engine, vfptr, fm, batch, obj))
+                    flow = GST_FLOW_ERROR;
             }
         }
         else {
-            nvinfer_engine_infer_frame(self->engine, vfptr, fm, batch);
+            if (!nvinfer_engine_infer_frame(self->engine, vfptr, fm, batch))
+                flow = GST_FLOW_ERROR;
         }
     }
     if (host_mapped)
         gst_video_frame_unmap(&vf);
     nvinfer_engine_bind_surface(self->engine, NULL, 0);
-    return GST_FLOW_OK;
+    return flow;
 }
 
 /* REST /api/v1/infer/set-interval (#381): DS gst_nvinfer_sink_event sets the

@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "gstnvinfer.h"
+#include "nvinfer_cfg.h"
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -205,6 +206,71 @@ static void test_config_known_keys(void)
     gst_object_unref(e);
 }
 
+/* The open A5 config corpus marks invalid numeric values as parse failures.
+ * A new config file must also replace, rather than inherit, prior values. */
+static void test_config_reload_and_invalid_numbers(void)
+{
+    char dir[] = "/tmp/nvinfer-reload-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp reload");
+    char path[256];
+    snprintf(path, sizeof path, "%s/config.txt", dir);
+    NvInferCfg cfg;
+    nvinfer_cfg_init(&cfg);
+    const char *configs[] = {
+        "[property]\nbatch-size=4\ninterval=3\n",
+        "[property]\nbatch-size=2\n",
+        "[property]\nbatch-size=-1\n",
+        "[property]\nbatch-size=abc\n",
+        "[property]\nbatch-size=2junk\n",
+        "[property]\nbatch-size=4294967296\n",
+        "[property]\ninfer-dims=3;-1;224\n",
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(configs); i++) {
+        CHECK(g_file_set_contents(path, configs[i], -1, NULL), "write config fixture");
+        GError *err = NULL;
+        gboolean ok = nvinfer_cfg_parse_ini(&cfg, path, &err);
+        if (i < 2) {
+            CHECK(ok && !err, "valid config accepted");
+            CHECK(cfg.batch_size == (i == 0 ? 4u : 2u), "new batch size applied");
+            CHECK(cfg.interval == (i == 0 ? 3u : 0u),
+                  "omitted interval returns to default on reload");
+        } else {
+            CHECK(!ok && err, "invalid numeric config rejected with error");
+            CHECK(cfg.batch_size == 2 && cfg.interval == 0,
+                  "failed parse preserves last valid configuration");
+        }
+        g_clear_error(&err);
+    }
+    nvinfer_cfg_clear(&cfg);
+
+    /* The factory property must expose the same last-good config as runtime
+     * state when an attempted reload fails. */
+    CHECK(g_file_set_contents(path, configs[0], -1, NULL), "write first factory config");
+    GstElement *e = make_inf();
+    if (e) {
+        g_object_set(e, "config-file-path", path, NULL);
+        CHECK(g_file_set_contents(path, configs[1], -1, NULL), "write replacement factory config");
+        g_object_set(e, "config-file-path", path, NULL);
+        guint batch = 0, interval = 99;
+        g_object_get(e, "batch-size", &batch, "interval", &interval, NULL);
+        CHECK(batch == 2 && interval == 0, "factory reload replaces omitted values");
+
+        char bad_path[256];
+        snprintf(bad_path, sizeof bad_path, "%s/bad.txt", dir);
+        CHECK(g_file_set_contents(bad_path, configs[2], -1, NULL), "write invalid factory config");
+        g_object_set(e, "config-file-path", bad_path, NULL);
+        gchar *stored_path = NULL;
+        g_object_get(e, "config-file-path", &stored_path, "batch-size", &batch, NULL);
+        CHECK(batch == 2 && stored_path && strcmp(stored_path, path) == 0,
+              "failed factory reload retains path and values of last good config");
+        g_free(stored_path);
+        gst_object_unref(e);
+        unlink(bad_path);
+    }
+    unlink(path);
+    rmdir(dir);
+}
+
 static void wait_eos(GstElement *pipe, const char *tag, GstClockTime to)
 {
     GstBus *bus = gst_element_get_bus(pipe);
@@ -345,6 +411,7 @@ int main(int argc, char **argv)
     test_property_roundtrip();
     test_caps_templates();
     test_config_known_keys();
+    test_config_reload_and_invalid_numbers();
     test_secondary_config_keys();
     test_dummy_passthrough();
     test_dummy_secondary_eos();

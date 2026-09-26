@@ -13,11 +13,20 @@
 #include <gst/check/gstharness.h>
 #include <gst/gst.h>
 #include <gst/video/video.h>
+#include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
+#include <glib/gstdio.h>
 
 #include "gstnvdsmeta.h"
+#include "gst-nvdscustomevent.h"
+#include "gst-nvevent.h"
 #include "gstnvtracker.h"
+
+#ifndef NVMOT_MOCK_SO
+#define NVMOT_MOCK_SO ""
+#endif
 
 #ifndef NVMOT_IOU_SO
 #define NVMOT_IOU_SO ""
@@ -386,6 +395,198 @@ static void test_ll_lib_file_dlopen_iou(void)
     gst_object_unref(e);
 }
 
+/* DS open tracker contract: static "0,2;1" keeps 0/2 in one context with
+ * stable sequence positions 0/1; dynamic "1:1" balances new sources. REST
+ * reload selects the context containing stream_id, leaving peers unchanged. */
+static void push_probe_batch_ids(GstHarness *h, const guint *pad_ids, const guint *source_ids,
+                                 guint count, guint64 *tracking_ids)
+{
+    GstBuffer *buf = alloc_frame(GST_VIDEO_FORMAT_RGBA, 64, 64, 0);
+    NvDsBatchMeta *batch = nvds_create_batch_meta(count);
+    for (guint i = 0; i < count; ++i) {
+        NvDsFrameMeta *f = nvds_acquire_frame_meta_from_pool(batch);
+        f->source_id = source_ids[i];
+        f->pad_index = pad_ids[i];
+        f->source_frame_width = f->source_frame_height = 64;
+        f->pipeline_width = f->pipeline_height = 64;
+        f->bInferDone = TRUE;
+        nvds_add_frame_meta_to_batch(batch, f);
+        NvDsObjectMeta *o = nvds_acquire_obj_meta_from_pool(batch);
+        o->class_id = 0;
+        o->rect_params.left = o->rect_params.top = 8.f;
+        o->rect_params.width = o->rect_params.height = 16.f;
+        nvds_add_obj_meta_to_frame(f, o, NULL);
+    }
+    CHECK(gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                   nvds_batch_meta_release_func) != NULL,
+          "probe batch meta");
+    CHECK(gst_harness_push(h, buf) == GST_FLOW_OK, "probe push");
+    GstBuffer *out = gst_harness_try_pull(h);
+    CHECK(out != NULL, "probe pull");
+    if (!out)
+        return;
+    NvDsBatchMeta *b = gst_buffer_get_nvds_batch_meta(out);
+    guint i = 0;
+    for (NvDsFrameMetaList *l = b ? b->frame_meta_list : NULL; l && i < count; l = l->next, ++i) {
+        NvDsFrameMeta *f = l->data;
+        NvDsObjectMeta *o = f && f->obj_meta_list ? f->obj_meta_list->data : NULL;
+        tracking_ids[i] = o ? o->object_id : UNTRACKED_OBJECT_ID;
+    }
+    CHECK(i == count, "probe frame count");
+    gst_buffer_unref(out);
+}
+
+static void push_probe_batch(GstHarness *h, const guint *ids, guint count, guint64 *tracking_ids)
+{
+    push_probe_batch_ids(h, ids, ids, count, tracking_ids);
+}
+
+/* NvMOTFrame.seq_index is a stream-tenure slot, not the position of a frame
+ * in the current batch. A missing peer must not change its identity. */
+static void test_default_sequence_stays_stable(void)
+{
+    if (!NVMOT_MOCK_SO[0])
+        return;
+    GstElement *e = make_tr();
+    if (!e)
+        return;
+    g_object_set(e, "ll-lib-file", NVMOT_MOCK_SO, "tracker-width", 64, "tracker-height", 64, NULL);
+    GstHarness *h = gst_harness_new_with_element(e, "sink", "src");
+    gst_harness_set_caps_str(h, "video/x-raw,format=RGBA,width=64,height=64,framerate=30/1",
+                             "video/x-raw,format=RGBA,width=64,height=64,framerate=30/1");
+    const guint both[] = {10, 11};
+    const guint one[] = {11};
+    const guint reversed[] = {11, 10};
+    guint64 first[2] = {0}, alone[1] = {0}, reordered[2] = {0};
+    push_probe_batch(h, both, 2, first);
+    push_probe_batch(h, one, 1, alone);
+    push_probe_batch(h, reversed, 2, reordered);
+    CHECK(first[0] != UNTRACKED_OBJECT_ID && first[1] != UNTRACKED_OBJECT_ID,
+          "default sources tracked");
+    CHECK(alone[0] == first[1] && reordered[0] == first[1] && reordered[1] == first[0],
+          "default sequence slot persists across missing and reordered frames");
+    gst_harness_teardown(h);
+    gst_object_unref(e);
+}
+
+static void test_subbatch_static_contract(void)
+{
+    if (!NVMOT_MOCK_SO[0])
+        return;
+    GstElement *e = make_tr();
+    if (!e)
+        return;
+    g_object_set(e, "ll-lib-file", NVMOT_MOCK_SO, "sub-batches", "0,2;1", "tracker-width", 64,
+                 "tracker-height", 64, NULL);
+    GstHarness *h = gst_harness_new_with_element(e, "sink", "src");
+    gst_harness_set_caps_str(h, "video/x-raw,format=RGBA,width=64,height=64,framerate=30/1",
+                             "video/x-raw,format=RGBA,width=64,height=64,framerate=30/1");
+    const guint ids[] = {0, 1, 2};
+    guint64 got[3] = {0};
+    push_probe_batch(h, ids, 3, got);
+    CHECK(got[0] != UNTRACKED_OBJECT_ID && got[1] != UNTRACKED_OBJECT_ID &&
+              got[2] != UNTRACKED_OBJECT_ID,
+          "all static sources tracked");
+    CHECK(got[2] == got[0] + 1, "static group has stable sequence indices");
+    CHECK(got[1] / 100 != got[0] / 100, "static groups use distinct contexts");
+    gst_harness_teardown(h);
+    gst_object_unref(e);
+}
+
+static void test_subbatch_dynamic_reload_contract(void)
+{
+    if (!NVMOT_MOCK_SO[0])
+        return;
+    GstElement *e = make_tr();
+    if (!e)
+        return;
+    g_object_set(e, "ll-lib-file", NVMOT_MOCK_SO, "sub-batches", "1:1", "tracker-width", 64,
+                 "tracker-height", 64, NULL);
+    GstHarness *h = gst_harness_new_with_element(e, "sink", "src");
+    gst_harness_set_caps_str(h, "video/x-raw,format=RGBA,width=64,height=64,framerate=30/1",
+                             "video/x-raw,format=RGBA,width=64,height=64,framerate=30/1");
+    const guint ids[] = {10, 11};
+    const guint source_ids[] = {100, 101};
+    guint64 before[2] = {0}, after[2] = {0};
+    push_probe_batch_ids(h, ids, source_ids, 2, before);
+    CHECK(before[0] != UNTRACKED_OBJECT_ID && before[1] != UNTRACKED_OBJECT_ID,
+          "dynamic sources tracked");
+    CHECK(before[0] / 100 != before[1] / 100, "dynamic sources balanced across contexts");
+    gchar *path = NULL;
+    gint fd = g_file_open_tmp("nvtracker-reload-XXXXXX", &path, NULL);
+    CHECK(fd >= 0, "reload temp file");
+    if (fd >= 0)
+        close(fd);
+    if (path) {
+        CHECK(g_file_set_contents(path, "probe=reload\n", -1, NULL), "reload file contents");
+        CHECK(gst_harness_push_event(h, gst_nvevent_nvtracker_config_update("11", path)),
+              "targeted reload succeeds");
+        push_probe_batch_ids(h, ids, source_ids, 2, after);
+        CHECK(after[0] == before[0], "reload leaves other sub-batch unchanged");
+        CHECK(after[1] == before[1] + 10000, "reload updates selected sub-batch");
+        CHECK(!gst_harness_push_event(h,
+                                      gst_nvevent_nvtracker_config_update("11", "/no/such/config")),
+              "unreadable reload rejected");
+        CHECK(!gst_harness_push_event(h, gst_nvevent_nvtracker_config_update("99", path)),
+              "reload rejects unknown stream");
+        GstEvent *eos = gst_event_new_custom(
+            (GstEventType)GST_NVEVENT_STREAM_EOS,
+            gst_structure_new("nv-stream-eos", "source-id", G_TYPE_UINT, 10, NULL));
+        CHECK(gst_harness_push_event(h, eos), "per-stream EOS forwarded");
+        const guint replacement_ids[] = {12, 11};
+        const guint replacement_source_ids[] = {102, 101};
+        guint64 replaced[2] = {0};
+        push_probe_batch_ids(h, replacement_ids, replacement_source_ids, 2, replaced);
+        CHECK(replaced[0] == before[0],
+              "EOS resets the NvMOT stream ID and frees the dynamic slot");
+        CHECK(replaced[1] == after[1], "peer remains in original context");
+        g_unlink(path);
+        g_free(path);
+    }
+    gst_harness_teardown(h);
+    gst_object_unref(e);
+}
+
+/* source_id=0 is a valid camera ID even when the mux pad index is nonzero. */
+static void test_zero_source_id(void)
+{
+    if (!NVMOT_MOCK_SO[0])
+        return;
+    void *lib = dlopen(NVMOT_MOCK_SO, RTLD_NOW | RTLD_LOCAL);
+    CHECK(lib != NULL, "open NvMOT contract mock");
+    if (!lib)
+        return;
+    guint64 (*last_stream_id)(void) = dlsym(lib, "NvMOT_TestLastStreamId");
+    CHECK(last_stream_id != NULL, "read observed NvMOT stream ID");
+    GstElement *e = make_tr();
+    if (!e) {
+        dlclose(lib);
+        return;
+    }
+    g_object_set(e, "ll-lib-file", NVMOT_MOCK_SO, "sub-batches", "1:1", "tracker-width", 64,
+                 "tracker-height", 64, NULL);
+    GstHarness *h = gst_harness_new_with_element(e, "sink", "src");
+    gst_harness_set_caps_str(h, "video/x-raw,format=RGBA,width=64,height=64,framerate=30/1",
+                             "video/x-raw,format=RGBA,width=64,height=64,framerate=30/1");
+    const guint pad[] = {10}, source[] = {0};
+    guint64 first[1] = {UNTRACKED_OBJECT_ID};
+    push_probe_batch_ids(h, pad, source, 1, first);
+    CHECK(first[0] != UNTRACKED_OBJECT_ID, "zero-ID source tracked");
+    if (last_stream_id)
+        CHECK(last_stream_id() == 0, "NvMOT receives valid source ID zero");
+    GstEvent *eos = gst_event_new_custom(
+        (GstEventType)GST_NVEVENT_STREAM_EOS,
+        gst_structure_new("nv-stream-eos", "source-id", G_TYPE_UINT, 10, NULL));
+    CHECK(gst_harness_push_event(h, eos), "zero-ID source EOS forwarded");
+    const guint replacement_pad[] = {11}, replacement_source[] = {11};
+    guint64 replacement[1] = {UNTRACKED_OBJECT_ID};
+    push_probe_batch_ids(h, replacement_pad, replacement_source, 1, replacement);
+    CHECK(replacement[0] == first[0], "zero-ID source releases its dynamic slot");
+    gst_harness_teardown(h);
+    gst_object_unref(e);
+    dlclose(lib);
+}
+
 static int needed_has(const char *ldd, const char *lib)
 {
     return ldd && strstr(ldd, lib) != NULL;
@@ -423,6 +624,10 @@ int main(int argc, char **argv)
     test_untracked_when_class_filtered();
     test_dummy_ll_lib_leaves_untracked();
     test_ll_lib_file_dlopen_iou();
+    test_subbatch_static_contract();
+    test_subbatch_dynamic_reload_contract();
+    test_default_sequence_stays_stable();
+    test_zero_source_id();
     test_no_closed_link_edges(argv[0]);
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

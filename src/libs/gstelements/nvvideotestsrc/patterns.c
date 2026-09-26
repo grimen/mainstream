@@ -32,21 +32,22 @@ static guint8 snow_u8(gint x, gint y, guint frame)
     return (guint8)(s >> 24);
 }
 
-static void smpte_rgb(gint x, gint w, gint shift, guint8 *r, guint8 *g, guint8 *b)
+static void smpte_rgb(gint x, gint w, guint frame, gint speed, guint8 *r, guint8 *g,
+                      guint8 *b)
 {
     static const guint8 bars[7][3] = {{192, 192, 192}, {192, 192, 0}, {0, 192, 192}, {0, 192, 0},
                                       {192, 0, 192},   {192, 0, 0},   {0, 0, 192}};
-    gint xx, bar;
+    gint64 xx;
+    gint bar;
 
     if (w <= 0) {
         *r = *g = *b = 0;
         return;
     }
-    xx = x + shift;
-    xx %= w;
+    xx = ((gint64)x + ((gint64)frame * speed) % w) % w;
     if (xx < 0)
         xx += w;
-    bar = xx * 7 / w;
+    bar = (gint)(xx * 7 / w);
     if (bar > 6)
         bar = 6;
     *r = bars[bar][0];
@@ -79,12 +80,11 @@ static void mandel_rgb(gint x, gint y, gint w, gint h, guint frame, guint8 *r, g
 static void pixel_rgb(gint pattern, gint x, gint y, gint w, gint h, guint frame, gint hspeed,
                       guint8 *r, guint8 *g, guint8 *b)
 {
-    gint shift = (gint)frame * hspeed;
     guint8 s;
 
     switch (pattern) {
         case GST_NV_VIDEO_TEST_SRC_SMPTE:
-            smpte_rgb(x, w, shift, r, g, b);
+            smpte_rgb(x, w, frame, hspeed, r, g, b);
             return;
         case GST_NV_VIDEO_TEST_SRC_SNOW:
             s = snow_u8(x, y, frame);

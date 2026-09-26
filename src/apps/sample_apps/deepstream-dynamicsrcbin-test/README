@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+# mainstream patch 0003: document positional clip paths; see patches/0003-dynamicsrcbin-sample.md.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -169,11 +170,13 @@ The application demonstrates dynamic source management with the following workfl
 
 **Running the Application**:
 ```bash
-$ ./deepstream-dynamicsrcbin-test
+$ ./deepstream-dynamicsrcbin-test clip-0.mp4 clip-1.mp4
 ```
 
+Pass two or more local clip paths to switch among them in order. With no
+arguments, the app retains the original two-source sample path. Source IDs
+start at zero and follow the argument order.
+
 **Configuration**:
-- Modify `N_CHUNKS` in the source code to change the number of sources
-- Update `VIDEO_FILE` path to use different video files
 - Adjust timing parameters in the signal thread for different test scenarios
 

@@ -184,7 +184,8 @@ static GstStateChangeReturn gst_nv_jpeg_dec_change_state(GstElement *element,
         }
     }
     ret = GST_ELEMENT_CLASS(gst_nv_jpeg_dec_parent_class)->change_state(element, transition);
-    if (transition == GST_STATE_CHANGE_READY_TO_NULL)
+    if (transition == GST_STATE_CHANGE_PAUSED_TO_READY ||
+        transition == GST_STATE_CHANGE_READY_TO_NULL)
         gst_nv_jpeg_dec_teardown(self);
     return ret;
 }
@@ -454,7 +455,8 @@ static GstStateChangeReturn gst_nv_jpeg_enc_change_state(GstElement *element,
         }
     }
     ret = GST_ELEMENT_CLASS(gst_nv_jpeg_enc_parent_class)->change_state(element, transition);
-    if (transition == GST_STATE_CHANGE_READY_TO_NULL)
+    if (transition == GST_STATE_CHANGE_PAUSED_TO_READY ||
+        transition == GST_STATE_CHANGE_READY_TO_NULL)
         gst_nv_jpeg_enc_teardown(self);
     return ret;
 }

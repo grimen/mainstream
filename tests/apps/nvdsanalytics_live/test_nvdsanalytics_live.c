@@ -162,7 +162,8 @@ int main(int argc, char **argv)
             g_clear_error(&e);
             g_free(dbg);
             CHECK(0, "pipeline ERROR");
-        } else {
+        }
+        else {
             CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "EOS");
         }
         if (msg)

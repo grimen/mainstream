@@ -124,7 +124,7 @@ jpeg_to_h264() {
     fi
     rgb=$workdir/person.rgb
     rgb_n=$workdir/person.n.rgb
-    w= h=
+    w='' h=''
     if command -v magick >/dev/null 2>&1; then
         w=$(magick identify -format '%w' "$jpg" 2>>"$log") || return 1
         h=$(magick identify -format '%h' "$jpg" 2>>"$log") || return 1
@@ -238,7 +238,7 @@ unset WAYLAND_DISPLAY || true
 # h264parse. Keep the stub in STUB_DIR and append it only when the
 # system factory is absent.
 GST_PLUGIN_PATH=$PLUGIN_DIR
-if ! GST_PLUGIN_PATH= gst-inspect-1.0 h264parse >/dev/null 2>&1; then
+if ! GST_PLUGIN_PATH='' gst-inspect-1.0 h264parse >/dev/null 2>&1; then
     if [ -n "$STUB_DIR" ] && [ -d "$STUB_DIR" ]; then
         GST_PLUGIN_PATH=$PLUGIN_DIR:$STUB_DIR
         echo "test1-host: system h264parse missing; using stub in $STUB_DIR"

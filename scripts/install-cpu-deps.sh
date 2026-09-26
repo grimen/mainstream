@@ -20,6 +20,7 @@
 #   gstreamer plugins-base/good/bad/ugly + tools
 #       filesrc, videotestsrc, h264parse (gst-plugins-bad),
 #       x264enc (gst-plugins-ugly) for a real Annex-B clip,
+#       mp4mux and matroskamux (gst-plugins-good) for sample fixtures,
 #       gst-launch-1.0
 #   yaml-cpp
 #       NvDsYamlParser (yml-parser packet)
@@ -202,6 +203,14 @@ do_check() {
             echo "missing GStreamer element: x264enc (gst-plugins-ugly)" >&2
             fail=1
         fi
+        if ! gst-inspect-1.0 mp4mux >/dev/null 2>&1; then
+            echo "missing GStreamer element: mp4mux (gst-plugins-good / gstreamer1.0-plugins-good)" >&2
+            fail=1
+        fi
+        if ! gst-inspect-1.0 matroskamux >/dev/null 2>&1; then
+            echo "missing GStreamer element: matroskamux (gst-plugins-good / gstreamer1.0-plugins-good)" >&2
+            fail=1
+        fi
         if ! gst-inspect-1.0 filesrc >/dev/null 2>&1; then
             echo "missing GStreamer element: filesrc" >&2
             fail=1
@@ -217,5 +226,5 @@ do_check() {
 case "$MODE" in
     print) do_print ;;
     check) do_check ;;
-    install) do_install ;;
+    install) do_install; do_check ;;
 esac

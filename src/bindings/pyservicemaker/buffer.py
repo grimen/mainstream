@@ -75,6 +75,22 @@ class Receiver:
         self.retriever = retriever
 
 
+class _HostTensor:
+    """Portable tensor wrapper for the Service Maker BufferProvider contract."""
+
+    def __init__(self, tensor):
+        self._tensor = tensor
+
+    def wrap(self, color_format):
+        if color_format != ColorFormat.RGB:
+            raise ValueError(f"host tensor wrap requires RGB, got {color_format!r}")
+        tensor = self._tensor.detach().cpu().contiguous()
+        if tensor.ndim != 3 or tensor.shape[2] != 3 or tensor.dtype != __import__("torch").uint8:
+            raise ValueError("RGB tensor must have HWC shape and uint8 dtype")
+        return Buffer(tensor.numpy().tobytes())
+
+
 def as_tensor(obj, layout="HWC"):
-    _ = layout
-    raise NotImplementedError("as_tensor (dlpack/CUDA) is out of pyservicemaker v1")
+    if layout != "HWC":
+        raise ValueError("only HWC tensors are supported by the host buffer adapter")
+    return _HostTensor(obj)

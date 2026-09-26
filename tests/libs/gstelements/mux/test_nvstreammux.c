@@ -75,7 +75,10 @@ static void test_properties_exist(void)
                                   "live-source",
                                   "enable-padding",
                                   "gpu-id",
-                                  "nvbuf-memory-type"};
+                                  "nvbuf-memory-type",
+                                  "buffer-pool-size",
+                                  "compute-hw",
+                                  "interpolation-method"};
     for (int i = 0; i < (int)G_N_ELEMENTS(names); i++) {
         GParamSpec *ps = g_object_class_find_property(G_OBJECT_GET_CLASS(e), names[i]);
         CHECK(ps != NULL, names[i]);
@@ -123,21 +126,30 @@ static void test_classic_property_defaults(void)
 {
     GstElement *mux = make_mux();
     gboolean live = TRUE, padding = TRUE;
-    guint gpu = 99, memory = 99;
+    guint gpu = 99, memory = 99, pool = 0, compute = 99, interpolation = 99;
     if (!mux)
         return;
     if (g_object_class_find_property(G_OBJECT_GET_CLASS(mux), "nvbuf-memory-type")) {
         g_object_get(mux, "live-source", &live, "enable-padding", &padding,
-                     "gpu-id", &gpu, "nvbuf-memory-type", &memory, NULL);
+                     "gpu-id", &gpu, "nvbuf-memory-type", &memory,
+                     "buffer-pool-size", &pool, "compute-hw", &compute,
+                     "interpolation-method", &interpolation, NULL);
         CHECK(!live, "classic live-source defaults false");
         CHECK(!padding, "classic enable-padding defaults false");
         CHECK(gpu == 0, "classic gpu-id defaults zero");
         CHECK(memory == 0, "classic nvbuf-memory-type defaults zero");
+        CHECK(pool == 4, "classic buffer-pool-size defaults four");
+        CHECK(compute == 0, "classic compute-hw defaults to automatic");
+        CHECK(interpolation == 6, "classic interpolation-method defaults to default");
         g_object_set(mux, "live-source", TRUE, "enable-padding", TRUE,
-                     "gpu-id", 0u, "nvbuf-memory-type", 1u, NULL);
+                     "gpu-id", 0u, "nvbuf-memory-type", 1u, "buffer-pool-size", 2u,
+                     "compute-hw", 2u, "interpolation-method", 1u, NULL);
         g_object_get(mux, "live-source", &live, "enable-padding", &padding,
-                     "gpu-id", &gpu, "nvbuf-memory-type", &memory, NULL);
-        CHECK(live && padding && gpu == 0 && memory == 1,
+                     "gpu-id", &gpu, "nvbuf-memory-type", &memory,
+                     "buffer-pool-size", &pool, "compute-hw", &compute,
+                     "interpolation-method", &interpolation, NULL);
+        CHECK(live && padding && gpu == 0 && memory == 1 && pool == 2 && compute == 2 &&
+                  interpolation == 1,
               "classic properties round-trip");
     }
     gst_object_unref(mux);
@@ -468,6 +480,98 @@ static void test_mux_output_maps_as_video(void)
     teardown_pads(push, recv, mux);
 }
 
+static void test_classic_output_surface_reuse(void)
+{
+    GstElement *mux = make_mux();
+    if (!mux)
+        return;
+    g_object_set(mux, "batch-size", 1u, "width", 16u, "height", 16u, "buffer-pool-size", 1u,
+                 NULL);
+    GstPad *sink = gst_element_request_pad_simple(mux, "sink_0");
+    GstPad *msrc = gst_element_get_static_pad(mux, "src");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *push = make_push_pad();
+    GstPad *recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "reuse input link");
+    CHECK(gst_pad_link(msrc, recv) == GST_PAD_LINK_OK, "reuse output link");
+    CHECK(gst_element_set_state(mux, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "reuse mux playing");
+    GstCaps *caps = nv12_caps(16, 16);
+    CHECK(push_preamble(push, caps), "reuse stream preamble");
+    NvBufSurface *first = NULL;
+    for (guint i = 0; i < 2; i++) {
+        GstBuffer *in = make_nv12_buffer(16, 16, (guint8)(70 + i));
+        GST_BUFFER_PTS(in) = i * GST_SECOND;
+        CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "reuse input frame pushed");
+        GstBuffer *out = wait_buf(ctx.q, 2000);
+        CHECK(out != NULL, "reuse output frame received");
+        if (out) {
+            NvBufSurface *surface = gst_nv_buffer_peek_surface(out);
+            CHECK(surface != NULL, "pooled output has NvBufSurface");
+            if (i == 0)
+                first = surface;
+            else
+                CHECK(surface == first, "buffer-pool-size reuses output surface after release");
+            gst_buffer_unref(out);
+        }
+    }
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    if (sink)
+        gst_object_unref(sink);
+    if (msrc)
+        gst_object_unref(msrc);
+    teardown_pads(push, recv, mux);
+}
+
+static guint8 scale_rgba_one_pixel(guint interpolation)
+{
+    GstVideoInfo info;
+    GstVideoFrame frame = {0};
+    GstBuffer *input;
+    NvBufSurfaceCreateParams params = {0};
+    NvBufSurface *output = NULL;
+    guint8 result = 0;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, 2, 2);
+    input = gst_buffer_new_allocate(NULL, info.size, NULL);
+    if (!gst_video_frame_map(&frame, &info, input, GST_MAP_WRITE)) {
+        gst_buffer_unref(input);
+        return 0;
+    }
+    guint8 *pixels = GST_VIDEO_FRAME_PLANE_DATA(&frame, 0);
+    gint stride = GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
+    pixels[0] = pixels[1] = pixels[2] = 0;
+    pixels[4] = pixels[5] = pixels[6] = 100;
+    pixels[stride] = pixels[stride + 1] = pixels[stride + 2] = 200;
+    pixels[stride + 4] = pixels[stride + 5] = pixels[stride + 6] = 255;
+    pixels[3] = pixels[7] = pixels[stride + 3] = pixels[stride + 7] = 255;
+    params.width = params.height = 1;
+    params.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_SYSTEM;
+    if (NvBufSurfaceCreate(&output, 1, &params) == 0) {
+        output->numFilled = 1;
+        if (gst_nv_mux_blit_frame(&frame, output, 0, FALSE, interpolation) &&
+            NvBufSurfaceMap(output, 0, -1, NVBUF_MAP_READ) == 0) {
+            result = ((guint8 *)output->surfaceList[0].mappedAddr.addr[0])[0];
+            NvBufSurfaceUnMap(output, 0, -1);
+        }
+        NvBufSurfaceDestroy(output);
+    }
+    gst_video_frame_unmap(&frame);
+    gst_buffer_unref(input);
+    return result;
+}
+
+static void test_classic_interpolation_method(void)
+{
+    guint8 nearest = scale_rgba_one_pixel(0);
+    guint8 bilinear = scale_rgba_one_pixel(1);
+    CHECK(nearest == 255, "nearest interpolation samples upper-right pixel");
+    CHECK(bilinear >= 138 && bilinear <= 140,
+          "bilinear interpolation blends the four source pixels");
+}
+
 static void test_timeout_partial_batch(void)
 {
     GstElement *mux = make_mux();
@@ -686,6 +790,8 @@ int main(int argc, char **argv)
     test_batch_size_one_push_pull();
     test_classic_live_source_pts();
     test_classic_padding_and_memory();
+    test_classic_output_surface_reuse();
+    test_classic_interpolation_method();
     test_mux_output_maps_as_video();
     test_timeout_partial_batch();
     test_demux_splits_batch();

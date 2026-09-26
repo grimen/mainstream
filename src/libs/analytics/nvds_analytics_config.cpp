@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvdsanalytics key-file parser: [property], [line-crossing-stream-N] and
+ * nvdsanalytics key-file parser: [property], [roi-filtering-stream-N],
+ * [overcrowding-stream-N], [line-crossing-stream-N] and
  * [direction-detection-stream-N]. Key names and defaults follow the Apache
- * DS 9.1 nvdsanalytics_property_parser.cpp, with two changes:
+ * DS 9.1 nvdsanalytics_property_parser.cpp, with stricter validation:
  *  - a line/direction with the wrong number of values is an error (upstream
  *    only checks the GError, then reads 8/4 values past a short list);
  *  - config-width / config-height must be > 0 (0 makes NvDsAnalyticCtx
- *    divide by zero when it scales the coordinates).
- * [roi-filtering-stream-N] / [overcrowding-stream-N] are left for #351.
+ *    divide by zero when it scales the coordinates);
+ *  - ROI / overcrowding polygons need at least three complete x;y pairs.
  */
 #include "nvds_analytics_config.h"
 
@@ -25,6 +26,9 @@ constexpr const char *kEnable = "enable";
 constexpr const char *kClassId = "class-id";
 constexpr const char *kMode = "mode";
 constexpr const char *kExtended = "extended";
+constexpr const char *kGroupROI = "roi-filtering-stream-";
+constexpr const char *kGroupOC = "overcrowding-stream-";
+constexpr const char *kKeyROI = "roi-";
 constexpr const char *kGroupLC = "line-crossing-stream-";
 constexpr const char *kKeyLC = "line-crossing-";
 constexpr const char *kGroupDir = "direction-detection-stream-";
@@ -163,6 +167,128 @@ struct Parser {
             it = cfg.stream_info.emplace(id, s).first;
         }
         return it->second;
+    }
+
+    bool polygon(const char *group, const char *key, std::vector<std::pair<int, int>> &points)
+    {
+        std::vector<int> values;
+        if (!get_ints(group, key, 0, true, values))
+            return false;
+        if (values.size() < 6 || values.size() % 2)
+            return fail(std::string("[") + group + "] " + key +
+                        ": polygon needs at least three x;y pairs");
+        for (size_t i = 0; i < values.size(); i += 2)
+            points.emplace_back(values[i], values[i + 1]);
+        return true;
+    }
+
+    bool roi_group(NvDsAnalyticsConfig &cfg, const char *group, int id)
+    {
+        bool enable = false, inverse = false;
+        std::vector<int> classes;
+        std::vector<ROIInfo> rois;
+        gchar **keys = g_key_file_get_keys(kf, group, nullptr, nullptr);
+        bool ok = true;
+        for (gchar **k = keys; ok && k && *k; k++) {
+            if (!strcmp(*k, kEnable))
+                ok = get_bool(group, *k, enable);
+            else if (!strcmp(*k, "inverse-roi"))
+                ok = get_bool(group, *k, inverse);
+            else if (!strcmp(*k, kClassId))
+                ok = get_ints(group, *k, 0, false, classes);
+            else if (!strncmp(*k, kKeyROI, strlen(kKeyROI))) {
+                ROIInfo roi{};
+                roi.roi_label = *k + strlen(kKeyROI);
+                roi.stream_id = id;
+                ok = !roi.roi_label.empty() && polygon(group, *k, roi.roi_pts);
+                if (ok) {
+                    bool replaced = false;
+                    for (auto &old : rois)
+                        if (old.roi_label == roi.roi_label) {
+                            old = roi;
+                            replaced = true;
+                        }
+                    if (!replaced)
+                        rois.push_back(roi);
+                }
+                else if (roi.roi_label.empty())
+                    fail(std::string("[") + group + "] empty ROI label");
+            }
+        }
+        g_strfreev(keys);
+        if (!ok)
+            return false;
+        if (rois.empty())
+            return fail(std::string("[") + group + "] no roi-<label> key");
+        StreamInfo &s = stream(cfg, id);
+        for (auto &roi : rois) {
+            roi.enable = enable;
+            roi.inverse_roi = inverse;
+            roi.operate_on_class = classes;
+            s.roi_info.push_back(roi);
+        }
+        return true;
+    }
+
+    bool oc_group(NvDsAnalyticsConfig &cfg, const char *group, int id)
+    {
+        bool enable = false;
+        int object_threshold = 1, time_threshold = 2000;
+        std::vector<int> classes;
+        std::vector<OverCrowdingInfo> areas;
+        gchar **keys = g_key_file_get_keys(kf, group, nullptr, nullptr);
+        bool ok = true;
+        for (gchar **k = keys; ok && k && *k; k++) {
+            if (!strcmp(*k, kEnable))
+                ok = get_bool(group, *k, enable);
+            else if (!strcmp(*k, kClassId))
+                ok = get_ints(group, *k, 0, false, classes);
+            else if (!strcmp(*k, "object-threshold") || !strcmp(*k, "time-threshold")) {
+                GError *e = nullptr;
+                int v = g_key_file_get_integer(kf, group, *k, &e);
+                ok = take(e, group, *k);
+                if (ok && v < (!strcmp(*k, "object-threshold") ? 1 : 0))
+                    ok = fail(std::string("[") + group + "] " + *k + " is out of range");
+                if (ok) {
+                    if (!strcmp(*k, "object-threshold"))
+                        object_threshold = v;
+                    else
+                        time_threshold = v;
+                }
+            }
+            else if (!strncmp(*k, kKeyROI, strlen(kKeyROI))) {
+                OverCrowdingInfo area{};
+                area.oc_label = *k + strlen(kKeyROI);
+                area.stream_id = id;
+                ok = !area.oc_label.empty() && polygon(group, *k, area.roi_pts);
+                if (ok) {
+                    bool replaced = false;
+                    for (auto &old : areas)
+                        if (old.oc_label == area.oc_label) {
+                            old = area;
+                            replaced = true;
+                        }
+                    if (!replaced)
+                        areas.push_back(area);
+                }
+                else if (area.oc_label.empty())
+                    fail(std::string("[") + group + "] empty OC label");
+            }
+        }
+        g_strfreev(keys);
+        if (!ok)
+            return false;
+        if (areas.empty())
+            return fail(std::string("[") + group + "] no roi-<label> key");
+        StreamInfo &s = stream(cfg, id);
+        for (auto &area : areas) {
+            area.enable = enable;
+            area.operate_on_class = classes;
+            area.object_threshold = object_threshold;
+            area.time_threshold_in_ms = time_threshold;
+            s.overcrowding_info.push_back(area);
+        }
+        return true;
     }
 
     bool lc_group(NvDsAnalyticsConfig &cfg, const char *group, int id)
@@ -304,7 +430,17 @@ struct Parser {
         bool ok = true;
         for (gchar **g = groups; ok && g && *g; g++) {
             int id = 0;
-            if (!strncmp(*g, kGroupLC, strlen(kGroupLC))) {
+            if (!strncmp(*g, kGroupROI, strlen(kGroupROI))) {
+                ok = stream_index(*g, kGroupROI, id)
+                         ? roi_group(cfg, *g, id)
+                         : fail(std::string("bad stream index in [") + *g + "]");
+            }
+            else if (!strncmp(*g, kGroupOC, strlen(kGroupOC))) {
+                ok = stream_index(*g, kGroupOC, id)
+                         ? oc_group(cfg, *g, id)
+                         : fail(std::string("bad stream index in [") + *g + "]");
+            }
+            else if (!strncmp(*g, kGroupLC, strlen(kGroupLC))) {
                 ok = stream_index(*g, kGroupLC, id)
                          ? lc_group(cfg, *g, id)
                          : fail(std::string("bad stream index in [") + *g + "]");
@@ -314,7 +450,7 @@ struct Parser {
                          ? dir_group(cfg, *g, id)
                          : fail(std::string("bad stream index in [") + *g + "]");
             }
-            /* [property] handled above; roi-filtering / overcrowding: #351 */
+            /* [property] handled above; other groups are ignored. */
         }
         g_strfreev(groups);
         if (!ok)

@@ -164,10 +164,12 @@ static void paint_pattern(GstVideoFrame *f)
                 if (in_ball) {
                     p[0] = 80;
                     p[1] = 180;
-                } else if (in_head) {
+                }
+                else if (in_head) {
                     p[0] = 108;
                     p[1] = 154;
-                } else {
+                }
+                else {
                     p[0] = 160;
                     p[1] = 90;
                 }
@@ -365,7 +367,8 @@ static void run_pipeline(GstElement *pipe, int w, int h, int nframes, GstClockTi
                 continue;
             }
         }
-        msg = gst_bus_timed_pop_filtered(bus, 50 * GST_MSECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+        msg =
+            gst_bus_timed_pop_filtered(bus, 50 * GST_MSECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
         if (msg)
             break;
     }
@@ -379,7 +382,8 @@ static void run_pipeline(GstElement *pipe, int w, int h, int nframes, GstClockTi
             g_clear_error(&e);
             g_free(dbg);
             CHECK(0, "pipeline EOS");
-        } else {
+        }
+        else {
             CHECK(GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "pipeline EOS");
         }
         gst_message_unref(msg);
@@ -431,8 +435,8 @@ static int test_dummy(void)
     CHECK(ctx.frames_with_batch >= 1, "NvDsBatchMeta after mux/nvinfer");
     CHECK(ctx.encoded >= 1, "nvv4l2h264enc emitted coded bytes");
     gst_object_unref(pipe);
-    printf("nvinfer_e2e dummy: batch=%u encoded=%u (dummy passthrough EOS)\n", ctx.frames_with_batch,
-           ctx.encoded);
+    printf("nvinfer_e2e dummy: batch=%u encoded=%u (dummy passthrough EOS)\n",
+           ctx.frames_with_batch, ctx.encoded);
     return g_fail;
 }
 

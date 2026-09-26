@@ -92,6 +92,16 @@ static gboolean caps_is_va_or_dmabuf(const GstCaps *caps)
            gst_caps_features_contains(feat, "memory:VAMemory");
 }
 
+static gboolean caps_is_nvmm(const GstCaps *caps)
+{
+    GstCapsFeatures *feat;
+
+    if (!caps || gst_caps_is_empty(caps) || gst_caps_get_size(caps) == 0)
+        return FALSE;
+    feat = gst_caps_get_features(caps, 0);
+    return feat && gst_caps_features_contains(feat, "memory:NVMM");
+}
+
 static const char *inner_factory_name(GstElement *bin, const char *child)
 {
     GstElement *e;
@@ -236,6 +246,60 @@ static void test_va_decode_eos(void)
     gst_object_unref(pipe);
 }
 
+/* The explicit CPU alias promises NVMM caps even on a VA-capable machine. */
+static void test_cpu_nvmm_alias(void)
+{
+    GError *err = NULL;
+    GstElement *pipe, *nvdec;
+    GstPad *src;
+    GstCaps *caps;
+    GstBus *bus;
+    GstMessage *msg;
+    const char *inner;
+
+    if (!have_factory("avdec_h264") || !have_factory("x264enc") ||
+        !have_factory("nvvideoconvert")) {
+        printf("SKIP CPU NVMM alias needs avdec_h264, x264enc, nvvideoconvert\n");
+        return;
+    }
+    g_setenv("MAINSTREAM_CPU_NVMM_ALIAS", "1", TRUE);
+    pipe = gst_parse_launch("videotestsrc num-buffers=4 ! "
+                            "video/x-raw,format=I420,width=256,height=256,framerate=30/1 ! "
+                            "x264enc tune=zerolatency ! h264parse ! "
+                            "nvv4l2decoder name=aliasdec ! fakesink sync=false",
+                            &err);
+    CHECK(pipe != NULL, "parse CPU NVMM alias pipeline");
+    if (!pipe) {
+        if (err)
+            g_error_free(err);
+        g_unsetenv("MAINSTREAM_CPU_NVMM_ALIAS");
+        return;
+    }
+    nvdec = gst_bin_get_by_name(GST_BIN(pipe), "aliasdec");
+    src = nvdec ? gst_element_get_static_pad(nvdec, "src") : NULL;
+    bus = gst_element_get_bus(pipe);
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "CPU NVMM alias PLAYING");
+    msg = gst_bus_timed_pop_filtered(bus, 15 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "CPU NVMM alias EOS");
+    if (msg)
+        gst_message_unref(msg);
+    caps = src ? gst_pad_get_current_caps(src) : NULL;
+    CHECK(caps_is_nvmm(caps), "CPU alias advertises memory:NVMM after decode");
+    if (caps)
+        gst_caps_unref(caps);
+    inner = nvdec ? inner_factory_name(nvdec, "dec") : "";
+    CHECK(g_str_has_prefix(inner, "avdec"), "CPU alias selects software decoder");
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    if (src)
+        gst_object_unref(src);
+    if (nvdec)
+        gst_object_unref(nvdec);
+    gst_object_unref(pipe);
+    g_unsetenv("MAINSTREAM_CPU_NVMM_ALIAS");
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -245,6 +309,7 @@ int main(int argc, char **argv)
     }
     CHECK(gst_nv_v4l2_dec_register(NULL), "register nvv4l2decoder");
     test_va_decode_eos();
+    test_cpu_nvmm_alias();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
