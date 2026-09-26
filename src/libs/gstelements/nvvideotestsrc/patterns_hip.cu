@@ -7,6 +7,7 @@
 #include "patterns_hip.h"
 
 #include <hip/hip_runtime.h>
+#include <limits.h>
 #include <string.h>
 
 #ifdef MAINSTREAM_HAVE_VA
@@ -226,19 +227,24 @@ extern "C" gboolean gst_nv_videotestsrc_hip_fill(NvBufSurface *surf, guint idx, 
     NvBufSurfaceParams *sp;
     void *p0 = NULL, *p1 = NULL;
     int w, h;
+    int previous;
+    gboolean filled = FALSE;
     dim3 block(16, 16);
     dim3 grid;
 
-    if (!surf || surf->memType != NVBUF_MEM_CUDA_DEVICE || idx >= surf->batchSize)
+    if (!surf || surf->memType != NVBUF_MEM_CUDA_DEVICE || idx >= surf->batchSize ||
+        surf->gpuId > INT_MAX || hipGetDevice(&previous) != hipSuccess)
+        return FALSE;
+    if (previous != (int)surf->gpuId && hipSetDevice((int)surf->gpuId) != hipSuccess)
         return FALSE;
     if (!hip_acquire_planes(surf, idx, &p0, &p1) || !p0)
-        return FALSE;
+        goto restore_device;
     sp = &surf->surfaceList[idx];
     w = (int)sp->planeParams.width[0];
     h = (int)sp->planeParams.height[0];
     if (w <= 0 || h <= 0 ||
         (sp->planeParams.num_planes > 1 && !p1))
-        return FALSE;
+        goto restore_device;
     grid = dim3((unsigned)((w + 15) / 16), (unsigned)((h + 15) / 16));
     if (grid.x == 0)
         grid.x = 1;
@@ -257,12 +263,17 @@ extern "C" gboolean gst_nv_videotestsrc_hip_fill(NvBufSurface *surf, guint idx, 
                            (int)sp->planeParams.pitch[1], w, h, pattern, frame, hspeed);
     }
     else {
-        return FALSE;
+        goto restore_device;
     }
     if (hipGetLastError() != hipSuccess)
-        return FALSE;
+        goto restore_device;
     if (hipDeviceSynchronize() != hipSuccess)
-        return FALSE;
+        goto restore_device;
     g_hits++;
-    return TRUE;
+    filled = TRUE;
+
+restore_device:
+    if (previous != (int)surf->gpuId && hipSetDevice(previous) != hipSuccess)
+        return FALSE;
+    return filled;
 }
