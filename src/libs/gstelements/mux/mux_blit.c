@@ -360,6 +360,9 @@ GstBuffer *gst_nv_wrap_surface_as_video_copy(NvBufSurface *surf, GstVideoFormat 
     gst_buffer_add_video_meta(out, GST_VIDEO_FRAME_FLAG_NONE, fmt, sp->width, sp->height);
     add_surface_meta(out, surf);
     gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(out), nvbuf_quark(), surf, nvbuf_gst_free);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(out),
+                              g_quark_from_static_string("nvbufsurface-host-copy"),
+                              GINT_TO_POINTER(1), NULL);
     return out;
 }
 

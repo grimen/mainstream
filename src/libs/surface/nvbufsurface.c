@@ -583,6 +583,21 @@ static int valid_map_range(const NvBufSurface *surf, int index, int plane)
     return 0;
 }
 
+#ifdef MAINSTREAM_HAVE_HIP
+static int sync_linear_hip(const NvBufSurface *surf)
+{
+    int previous;
+    if (surf->gpuId > INT_MAX || hipGetDevice(&previous) != hipSuccess)
+        return -1;
+    if (previous != (int)surf->gpuId && hipSetDevice((int)surf->gpuId) != hipSuccess)
+        return -1;
+    hipError_t status = hipDeviceSynchronize();
+    if (previous != (int)surf->gpuId && hipSetDevice(previous) != hipSuccess)
+        return -1;
+    return status == hipSuccess ? 0 : -1;
+}
+#endif
+
 static int map_plane(NvBufItem *it, NvBufSurfaceParams *sp, uint32_t p)
 {
     if (it->cpu_mapped == INT_MAX || it->cpu_plane_refs[p] == UINT32_MAX)
@@ -861,39 +876,63 @@ int Raw2NvBufSurface(unsigned char *ptr, unsigned int index, unsigned int plane,
 
 int NvBufSurfaceSyncForCpu(NvBufSurface *surf, int index, int plane)
 {
-    if (!valid_index(surf, index))
+    if (valid_map_range(surf, index, plane) != 0)
         return -1;
-#ifdef MAINSTREAM_HAVE_VA
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
-    for (uint32_t i = lo; i < hi; i++) {
-        if (b->items[i].va)
-            nv_va_surface_sync_for_cpu(b->items[i].va);
-    }
-    (void)plane;
+#ifdef MAINSTREAM_HAVE_HIP
+    if (surf->memType != NVBUF_MEM_SYSTEM) {
+#ifdef MAINSTREAM_HAVE_VA
+        if (!b->items[lo].va && sync_linear_hip(surf) != 0)
+            return -1;
 #else
-    (void)plane;
+        if (sync_linear_hip(surf) != 0)
+            return -1;
 #endif
+    }
+#endif
+    for (uint32_t i = lo; i < hi; i++) {
+#ifdef MAINSTREAM_HAVE_VA
+        if (b->items[i].va) {
+            if (nv_va_surface_sync_for_cpu(b->items[i].va) != NV_VA_OK)
+                return -1;
+        }
+#endif
+        if (b->items[i].imported_mmap && imported_sync(b->items[i].imported_fd, 1) != 0)
+            return -1;
+    }
     return 0;
 }
 
 int NvBufSurfaceSyncForDevice(NvBufSurface *surf, int index, int plane)
 {
-    if (!valid_index(surf, index))
+    if (valid_map_range(surf, index, plane) != 0)
         return -1;
-#ifdef MAINSTREAM_HAVE_VA
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
-    for (uint32_t i = lo; i < hi; i++) {
-        if (b->items[i].va)
-            nv_va_surface_sync_for_device(b->items[i].va);
-    }
-    (void)plane;
+#ifdef MAINSTREAM_HAVE_HIP
+    if (surf->memType != NVBUF_MEM_SYSTEM) {
+#ifdef MAINSTREAM_HAVE_VA
+        if (!b->items[lo].va && sync_linear_hip(surf) != 0)
+            return -1;
 #else
-    (void)plane;
+        if (sync_linear_hip(surf) != 0)
+            return -1;
 #endif
+    }
+#endif
+    for (uint32_t i = lo; i < hi; i++) {
+#ifdef MAINSTREAM_HAVE_VA
+        if (b->items[i].va) {
+            if (nv_va_surface_sync_for_device(b->items[i].va) != NV_VA_OK)
+                return -1;
+        }
+#endif
+        if (b->items[i].imported_mmap && imported_sync(b->items[i].imported_fd, 0) != 0)
+            return -1;
+    }
     return 0;
 }
 

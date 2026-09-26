@@ -38,7 +38,7 @@ def make_clip(tmp: Path, frames: int = 8) -> Path:
         "videotestsrc",
         f"num-buffers={frames}",
         "!",
-        "video/x-raw,width=160,height=120,framerate=30/1",
+        "video/x-raw,format=I420,width=160,height=120,framerate=30/1",
         "!",
         "x264enc",
         "tune=zerolatency",
@@ -69,7 +69,7 @@ def make_h264(tmp: Path, frames: int = 8) -> Path:
         "videotestsrc",
         f"num-buffers={frames}",
         "!",
-        "video/x-raw,width=160,height=120,framerate=30/1",
+        "video/x-raw,format=I420,width=160,height=120,framerate=30/1",
         "!",
         "x264enc",
         "tune=zerolatency",
@@ -467,6 +467,10 @@ def main() -> int:
     missing = [name for name in required if Gst.ElementFactory.find(name) is None]
     if missing:
         print("SKIP missing GStreamer factories: " + ", ".join(missing))
+        return 0
+    if sys.argv[1] in {"pipeline1", "flow_appsrc", "pipeline_appsrc"} and \
+            importlib_util.find_spec("torch") is None:
+        print("SKIP torch unavailable for this upstream sample")
         return 0
 
     with tempfile.TemporaryDirectory(prefix="psm-samples-") as directory:

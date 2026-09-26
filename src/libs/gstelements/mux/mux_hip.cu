@@ -200,8 +200,17 @@ static gboolean copy_or_scale_plane(const uint8_t *src, int spitch, int sw, int 
     if (sw == dw && sh == dh) {
         if ((size_t)spitch < row || (size_t)dpitch < row)
             return FALSE;
-        return counted_memcpy2d(dst, (size_t)dpitch, src, (size_t)spitch, row, (size_t)sh, kind) ==
-               hipSuccess;
+        if (counted_memcpy2d(dst, (size_t)dpitch, src, (size_t)spitch, row, (size_t)sh, kind) ==
+            hipSuccess)
+            return TRUE;
+        if (kind != hipMemcpyDeviceToDevice)
+            return FALSE;
+        for (int y = 0; y < sh; y++) {
+            if (hipMemcpy(dst + (size_t)y * dpitch, src + (size_t)y * spitch, row,
+                          hipMemcpyDeviceToDevice) != hipSuccess)
+                return FALSE;
+        }
+        return TRUE;
     }
     if (kind == hipMemcpyDeviceToDevice)
         return launch_nn(src, spitch, sw, sh, dst, dpitch, dw, dh, bpp);
@@ -320,7 +329,9 @@ extern "C" gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoIn
     if (!gst_nv_mux_hip_available())
         return FALSE;
     src = gst_nv_mux_buffer_device_surface(in);
-    if (src) {
+    /* Imported decoder DMA-BUFs faulted under file-loop reuse on AMD.
+     * Upload the mapped frame rather than importing an external-memory view. */
+    if (src && !src->isImportedBuf) {
         GstVideoFormat dfmt = gst_fmt_from_nv(dst->surfaceList[index].colorFormat);
         GstVideoFormat sfmt = gst_fmt_from_nv(src->surfaceList[0].colorFormat);
         if (dfmt == GST_VIDEO_FORMAT_UNKNOWN || sfmt != dfmt)

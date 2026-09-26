@@ -205,6 +205,30 @@ static void test_ns_v1_and_deviceinfo(void)
     NvBufSurfaceDestroy(s);
 }
 
+/* Header contract: -1 selects all buffers/planes; any other index must name
+ * an existing buffer and plane. Invalid requests must report failure. */
+static void test_sync_argument_contract(void)
+{
+    NvBufSurface *s = NULL;
+    NvBufSurfaceCreateParams p = sys_nv12(32, 32);
+    CHECK(NvBufSurfaceCreate(&s, 2, &p) == 0, "sync batch create");
+    if (!s)
+        return;
+    CHECK(NvBufSurfaceSyncForCpu(s, -1, -1) == 0, "CPU sync all");
+    CHECK(NvBufSurfaceSyncForDevice(s, -1, -1) == 0, "device sync all");
+    CHECK(NvBufSurfaceSyncForCpu(s, 1, 1) == 0, "CPU sync selected UV");
+    CHECK(NvBufSurfaceSyncForDevice(s, 1, 1) == 0, "device sync selected UV");
+    CHECK(NvBufSurfaceSyncForCpu(NULL, 0, 0) == -1, "CPU sync null");
+    CHECK(NvBufSurfaceSyncForDevice(NULL, 0, 0) == -1, "device sync null");
+    CHECK(NvBufSurfaceSyncForCpu(s, -2, 0) == -1, "CPU sync negative index");
+    CHECK(NvBufSurfaceSyncForDevice(s, 2, 0) == -1, "device sync past batch");
+    CHECK(NvBufSurfaceSyncForCpu(s, 0, -2) == -1, "CPU sync negative plane");
+    CHECK(NvBufSurfaceSyncForDevice(s, 0, 2) == -1, "device sync past planes");
+    CHECK(NvBufSurfaceSyncForCpu(s, -1, 2) == -1, "CPU sync invalid plane across batch");
+    CHECK(NvBufSurfaceSyncForDevice(s, -1, -2) == -1, "device sync invalid plane across batch");
+    CHECK(NvBufSurfaceDestroy(s) == 0, "sync batch destroy");
+}
+
 static void test_rgba_and_gray(void)
 {
     NvBufSurface *s = NULL;
@@ -549,6 +573,7 @@ int main(void)
     test_allocate_and_mapparams();
     test_size_only();
     test_ns_v1_and_deviceinfo();
+    test_sync_argument_contract();
     test_rgba_and_gray();
     test_device_path_or_skip();
     test_device_dmabuf_import();

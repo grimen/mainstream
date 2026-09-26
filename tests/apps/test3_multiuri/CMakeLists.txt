@@ -32,6 +32,11 @@ foreach(_mode urisrcbin uridecodebin yml multiurisrcbin fileloop)
         SKIP_REGULAR_EXPRESSION "(^|\n)SKIP: "
         ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 endforeach()
+# Keep VA decode on the second device when HIP uses GPU 0 on dual-AMD hosts.
+if(EXISTS "/dev/dri/renderD129")
+    set_property(TEST test3_multiuri_fileloop APPEND PROPERTY ENVIRONMENT
+                 "MAINSTREAM_VA_RENDER_DEVICE=129")
+endif()
 add_test(NAME test3_multiuri_urisrcbin_4 COMMAND test_test3_multiuri urisrcbin 4)
 set_tests_properties(test3_multiuri_urisrcbin_4 PROPERTIES
     TIMEOUT 120
