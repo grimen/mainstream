@@ -99,15 +99,15 @@ typedef struct {
     gint frame_num;
     gboolean eos;
     gboolean stream_eos_sent; /* per-pad event follows its last queued/in-flight frame */
-    gboolean had_buffer; /* fork SinkPad left SOURCE_STATE_IDLE */
-    gboolean announced;  /* PAD_ADDED emitted before the first batched buffer */
-    GstSegment segment;  /* for sync-inputs running time (NvTimeSync::SetSegment) */
+    gboolean had_buffer;      /* fork SinkPad left SOURCE_STATE_IDLE */
+    gboolean announced;       /* PAD_ADDED emitted before the first batched buffer */
+    GstSegment segment;       /* for sync-inputs running time (NvTimeSync::SetSegment) */
     gboolean have_segment;
-    guint max_queued;  /* SinkPad max_buffer_count: grows to the batch size */
-    gboolean released; /* release_pad in progress: a blocked chain must leave */
-    guint inflight;    /* frames of this pad in a batch being composed/pushed */
+    guint max_queued;            /* SinkPad max_buffer_count: grows to the batch size */
+    gboolean released;           /* release_pad in progress: a blocked chain must leave */
+    guint inflight;              /* frames of this pad in a batch being composed/pushed */
     GstEventType deferred_event; /* EOS or deletion after its final in-flight batch */
-    gint ref;          /* the pad plus each queued item and in-flight batch */
+    gint ref;                    /* the pad plus each queued item and in-flight batch */
 } GstNvMuxPad;
 
 typedef struct {
@@ -751,8 +751,19 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
     p.height = h;
     p.colorFormat = cfmt;
     p.layout = NVBUF_LAYOUT_PITCH;
-    /* VA/DMABUF on this GPU; SYSTEM is the no-DRM / Create-fail fallback. */
+    /* Native device input can stay device-only through the mux. Use linear HIP
+     * storage so its D2D result does not depend on a VA external-memory view. */
+    gboolean native_device_only = TRUE;
+    for (GList *l = items; l; l = l->next) {
+        GstNvMuxItem *it = l->data;
+        NvBufSurface *source = gst_nv_mux_buffer_device_surface(it->buf);
+        if (!source || source->isImportedBuf) {
+            native_device_only = FALSE;
+            break;
+        }
+    }
     p.memType = NVBUF_MEM_CUDA_DEVICE;
+    p.isContiguous = native_device_only;
     NvBufSurface *surf = NULL;
     if (NvBufSurfaceCreate(&surf, n, &p) != 0) {
         p.memType = NVBUF_MEM_SYSTEM;
@@ -775,6 +786,12 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
             all_dev = FALSE;
         if (hip)
             composed = gst_nv_mux_hip_compose_frame(it->buf, vi, surf, bi);
+        if (!composed && native_device_only) {
+            GST_ERROR_OBJECT(mux, "device-only frame composition failed");
+            NvBufSurfaceDestroy(surf);
+            nvds_destroy_batch_meta(batch);
+            return NULL;
+        }
         if (!composed) {
             GstVideoFrame vf;
             all_hip = FALSE;
@@ -810,7 +827,6 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
 
     GstBuffer *out = gst_nv_wrap_surface_as_video_copy(surf, fmt, copy_host);
     if (!out) {
-        NvBufSurfaceDestroy(surf);
         nvds_destroy_batch_meta(batch);
         return NULL;
     }
@@ -1100,9 +1116,8 @@ static guint pad_queued(GstNvStreamMux *mux, GstNvMuxPad *mpad);
  * small event locally; the closed gst_helper event constructors are not used. */
 static GstEvent *new_source_event(GstEventType type, guint id)
 {
-    return gst_event_new_custom(type,
-                                gst_structure_new("nv-source-event", "source-id", G_TYPE_UINT,
-                                                  id, NULL));
+    return gst_event_new_custom(
+        type, gst_structure_new("nv-source-event", "source-id", G_TYPE_UINT, id, NULL));
 }
 
 /* Called under mux->lock. Emit only after this source's queued and in-flight
