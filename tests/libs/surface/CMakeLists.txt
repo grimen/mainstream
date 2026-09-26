@@ -61,12 +61,22 @@ if(SYNC_HIP_INCLUDE_DIR AND SYNC_HIP_LIBRARY)
     endif()
 endif()
 
+add_executable(test_nvbufsurface_egl_hw test_nvbufsurface_egl_hw.c)
+target_include_directories(test_nvbufsurface_egl_hw PRIVATE
+                           ${CMAKE_CURRENT_SOURCE_DIR}/../../../includes)
+target_link_libraries(test_nvbufsurface_egl_hw PRIVATE nvbufsurface)
+target_compile_options(test_nvbufsurface_egl_hw PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvbufsurface_egl_host COMMAND test_nvbufsurface_egl_hw --host-only)
+
 # This contract test fakes EGL image ownership and needs no render device.
 # It compiles the internal adapter directly because production only enables
 # the adapter when VA/HIP are available together.
 if(TEST_EGL_FOUND AND TEST_GBM_FOUND)
     pkg_check_modules(TEST_DRM QUIET libdrm)
     if(TEST_DRM_FOUND)
+        add_test(NAME nvbufsurface_egl_hw COMMAND test_nvbufsurface_egl_hw)
+        set_tests_properties(nvbufsurface_egl_hw PROPERTIES SKIP_RETURN_CODE 77)
+
         add_executable(test_map_egl_rollback test_map_egl_rollback.c)
         target_include_directories(test_map_egl_rollback PRIVATE
                                    ${CMAKE_CURRENT_SOURCE_DIR}/../../../includes
