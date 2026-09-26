@@ -119,13 +119,15 @@ class Flow:
             from . import CommonFactory
 
             controller = CommonFactory.create("smart_recording_action", "sr_controller")
-            controller.set({
-                "proto-lib": getattr(record_config, "proto_lib", ""),
-                "conn-str": getattr(record_config, "conn_str", "localhost;9092"),
-                "msgconv-config-file": getattr(record_config, "msgconv_config_file", ""),
-                "proto-config-file": getattr(record_config, "proto_config_file", ""),
-                "topic-list": getattr(record_config, "topic_list", "sr-test"),
-            })
+            controller.set(
+                {
+                    "proto-lib": getattr(record_config, "proto_lib", ""),
+                    "conn-str": getattr(record_config, "conn_str", "localhost;9092"),
+                    "msgconv-config-file": getattr(record_config, "msgconv_config_file", ""),
+                    "proto-config-file": getattr(record_config, "proto_config_file", ""),
+                    "topic-list": getattr(record_config, "topic_list", "sr-test"),
+                }
+            )
             for src in self._sources:
                 controller.attach("start-sr", self.pipeline[src].gst)
                 controller.attach("stop-sr", self.pipeline[src].gst)
@@ -240,10 +242,21 @@ class Flow:
     def retrieve(self, retriever: BufferRetriever, **kwargs):
         from_fork = self._at_fork()
         _ = kwargs
+        # The device converter supports NV12 → RGBA and packed RGBA → RGB.
+        # Keep the public retriever buffer RGB while covering device-backed
+        # mux output on AMD as well as host-backed frames.
         convert = self._uname("retrieve_convert")
         self.pipeline.add("nvvideoconvert", convert)
         self._link_tail(convert)
         self._tail = convert
+        rgba_caps = self._uname("retrieve_rgba")
+        self.pipeline.add("capsfilter", rgba_caps, {"caps": "video/x-raw(memory:NVMM),format=RGBA"})
+        self._link_tail(rgba_caps)
+        self._tail = rgba_caps
+        rgb_convert = self._uname("retrieve_rgb_convert")
+        self.pipeline.add("nvvideoconvert", rgb_convert)
+        self._link_tail(rgb_convert)
+        self._tail = rgb_convert
         rgb_caps = self._uname("retrieve_rgb")
         self.pipeline.add("capsfilter", rgb_caps, {"caps": "video/x-raw(memory:NVMM),format=RGB"})
         self._link_tail(rgb_caps)
