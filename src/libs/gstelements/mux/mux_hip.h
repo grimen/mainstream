@@ -20,7 +20,8 @@ NvBufSurface *gst_nv_mux_buffer_device_surface(GstBuffer *buf);
  * CUDA_DEVICE surface; H2D only for host-mapped inputs. Does not
  * NvBufSurfaceMap dest. FALSE → host blit fallback. */
 gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoInfo *in_info, NvBufSurface *dst,
-                                      guint index);
+                                      guint index, gboolean enable_padding,
+                                      guint interpolation_method);
 
 G_END_DECLS
 
