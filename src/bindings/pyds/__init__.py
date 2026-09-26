@@ -1,12 +1,28 @@
-"""Import-compatible pyds name for the supported pyds_lite API subset.
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+"""Expose mainstream's shared pyds_lite binding under the official pyds name.
 
-The official pyds wheel is a separate pybind implementation. Here both names
-must resolve to one module so metadata classes, native pointer views, and the
-user-meta callback registry cannot diverge. APIs outside pyds_lite are not
-implemented; see docs/research/contracts/pyds_lite.pyi for the target surface.
+The event-message views live in this compatibility package until they can be
+folded into the common ctypes module. Attach those API names to the shared
+module so imports through either name keep one implementation and registry.
 """
 
 import sys as _sys
-import pyds_lite as _pyds_lite
 
-_sys.modules[__name__] = _pyds_lite
+import pyds_lite as _impl
+from . import _schema as _schema
+
+_exports = {
+    name for name in dir(_impl)
+    if not name.startswith("_") and not isinstance(getattr(_impl, name), type(_schema))
+}
+_exports.update(
+    name for name in dir(_schema)
+    if not name.startswith("_") and not isinstance(getattr(_schema, name), type(_schema))
+)
+_impl._schema = _schema
+for _name in _exports:
+    if hasattr(_schema, _name):
+        setattr(_impl, _name, getattr(_schema, _name))
+_impl.__all__ = sorted(_exports)
+_sys.modules[__name__] = _impl

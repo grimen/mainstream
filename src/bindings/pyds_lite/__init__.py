@@ -512,6 +512,11 @@ class GList:
         return bool(self._n)
 
 
+def _glist(node):
+    """pyds returns None for a NULL GList (sample loops use `is not None`)."""
+    return GList(node) if node else None
+
+
 class _SlotArray:
     __slots__ = ("_owner", "_at", "_cls", "_nmax")
 
@@ -617,14 +622,14 @@ class NvDsObjectMeta(_MetaView):
     @property
     def classifier_meta_list(self):
         if not _alive(self._p):
-            return GList(None)
-        return GList(_load().shim_obj_classifier_list(self._p))
+            return None
+        return _glist(_load().shim_obj_classifier_list(self._p))
 
     @property
     def obj_user_meta_list(self):
         if not _alive(self._p):
-            return GList(None)
-        return GList(_load().shim_obj_user_list(self._p))
+            return None
+        return _glist(_load().shim_obj_user_list(self._p))
 
     @property
     def user_meta_list(self):
@@ -659,8 +664,8 @@ class NvDsClassifierMeta(_MetaView):
     @property
     def label_info_list(self):
         if not _alive(self._p):
-            return GList(None)
-        return GList(_load().shim_classifier_label_list(self._p))
+            return None
+        return _glist(_load().shim_classifier_label_list(self._p))
 
     @property
     def classifier_type(self):
@@ -838,20 +843,20 @@ class NvDsFrameMeta(_MetaView):
     @property
     def obj_meta_list(self):
         if not _alive(self._p):
-            return GList(None)
-        return GList(_load().shim_frame_obj_list(self._p))
+            return None
+        return _glist(_load().shim_frame_obj_list(self._p))
 
     @property
     def display_meta_list(self):
         if not _alive(self._p):
-            return GList(None)
-        return GList(_load().shim_frame_display_list(self._p))
+            return None
+        return _glist(_load().shim_frame_display_list(self._p))
 
     @property
     def frame_user_meta_list(self):
         if not _alive(self._p):
-            return GList(None)
-        return GList(_load().shim_frame_user_list(self._p))
+            return None
+        return _glist(_load().shim_frame_user_list(self._p))
 
     def add_user_meta(self, meta):
         nvds_add_user_meta_to_frame(self, meta)
@@ -896,14 +901,14 @@ class NvDsBatchMeta(_MetaView):
     @property
     def frame_meta_list(self):
         if not _alive(self._p):
-            return GList(None)
-        return GList(_load().shim_batch_frame_list(self._p))
+            return None
+        return _glist(_load().shim_batch_frame_list(self._p))
 
     @property
     def batch_user_meta_list(self):
         if not _alive(self._p):
-            return GList(None)
-        return GList(_load().shim_batch_user_list(self._p))
+            return None
+        return _glist(_load().shim_batch_user_list(self._p))
 
     def destroy(self):
         if _alive(self._p):

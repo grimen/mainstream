@@ -14,3 +14,12 @@ set_tests_properties(deepstream_libraries_wheel PROPERTIES
                      ENVIRONMENT "DSLIBS_EXPECT_SHIMS=${_dsl_expect}"
                      TIMEOUT 120
                      SKIP_REGULAR_EXPRESSION "^SKIP")
+
+# #428: unmodified Python sample import, NULL GList, event copy, and wheel gates.
+foreach(_pyds_case import empty_lists event wheel)
+    add_test(NAME pyds_${_pyds_case} COMMAND ${Python3_EXECUTABLE}
+             ${_dsl_repo}/tests/bindings/test_pyds_${_pyds_case}.py)
+    set_tests_properties(pyds_${_pyds_case} PROPERTIES
+                         ENVIRONMENT "PYTHONPATH=${_dsl_repo}/src/bindings"
+                         TIMEOUT 60)
+endforeach()
