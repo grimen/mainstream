@@ -487,6 +487,48 @@ static GstElement *make(const char *factory, const char *name)
     return e;
 }
 
+/* Hardware acceptance must not silently fall back to a software decoder. */
+static guint count_va_h264_decoders(GstElement *pipeline, guint *vamemory_count)
+{
+    GstIterator *it = gst_bin_iterate_recurse(GST_BIN(pipeline));
+    guint count = 0;
+    GstIteratorResult result;
+
+    *vamemory_count = 0;
+
+    do {
+        GValue value = G_VALUE_INIT;
+        result = gst_iterator_next(it, &value);
+        if (result == GST_ITERATOR_OK) {
+            GstElement *element = g_value_get_object(&value);
+            GstElementFactory *factory = gst_element_get_factory(element);
+            const gchar *name =
+                factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : NULL;
+            if (name && g_str_has_prefix(name, "va") && g_str_has_suffix(name, "h264dec")) {
+                GstPad *src = gst_element_get_static_pad(element, "src");
+                GstCaps *caps = src ? gst_pad_get_current_caps(src) : NULL;
+                GstCapsFeatures *features =
+                    caps && gst_caps_get_size(caps) > 0 ? gst_caps_get_features(caps, 0) : NULL;
+                count++;
+                if (features && gst_caps_features_contains(features, "memory:VAMemory"))
+                    (*vamemory_count)++;
+                if (caps)
+                    gst_caps_unref(caps);
+                if (src)
+                    gst_object_unref(src);
+            }
+            g_value_unset(&value);
+        }
+        else if (result == GST_ITERATOR_RESYNC) {
+            gst_iterator_resync(it);
+            count = 0;
+            *vamemory_count = 0;
+        }
+    } while (result == GST_ITERATOR_OK || result == GST_ITERATOR_RESYNC);
+    gst_iterator_free(it);
+    return count;
+}
+
 static int run(Ctx *c, const char *dir)
 {
     gchar *pgie_cfg = g_build_filename(dir, "dstest3_pgie_config.txt", NULL);
@@ -671,6 +713,12 @@ static int run(Ctx *c, const char *dir)
     CHECK(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
           "set PLAYING");
     g_main_loop_run(c->loop);
+    if (g_strcmp0(g_getenv("TEST3_REQUIRE_VA"), "1") == 0) {
+        guint vamemory_count = 0;
+        guint va_decoders = count_va_h264_decoders(pipeline, &vamemory_count);
+        CHECK(va_decoders == c->n, "VA H.264 decoders %u/%u", va_decoders, c->n);
+        CHECK(vamemory_count == c->n, "VAMemory decoder outputs %u/%u", vamemory_count, c->n);
+    }
     if (!c->timed_out)
         g_source_remove(tmo);
     gst_element_set_state(pipeline, GST_STATE_NULL);

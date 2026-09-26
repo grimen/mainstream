@@ -217,6 +217,7 @@ struct _GstNvV4l2Dec {
     gchar *sei_uuid;
     gint skip_frames;
     gboolean hw_decode;
+    gboolean va_memory;
     guint noop_logged;
 };
 
@@ -247,7 +248,8 @@ enum {
     PROP_OUTPUT_IO_MODE,
     PROP_SEI_UUID,
     PROP_SKIP_FRAMES,
-    PROP_HW_DECODE
+    PROP_HW_DECODE,
+    PROP_VA_MEMORY
 };
 
 static GType capture_io_mode_get_type(void)
@@ -516,13 +518,14 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
         if (self->vc)
             chain[n++] = self->vc;
     }
-    /* VA: do not force host video/x-raw — peer may take VAMemory/DMABuf. */
-    if (convert && !va) {
+    /* URI source asks VA decoders to keep their surface until the converter. */
+    if ((va && self->va_memory) || (convert && !va)) {
         self->outcaps = gst_element_factory_make("capsfilter", "outcaps");
         if (self->outcaps) {
             GstCaps *c =
-                gst_caps_from_string(alias ? "video/x-raw(memory:NVMM), format=(string)NV12"
-                                           : "video/x-raw, format=(string)NV12");
+                gst_caps_from_string(va      ? "video/x-raw(memory:VAMemory)"
+                                     : alias ? "video/x-raw(memory:NVMM), format=(string)NV12"
+                                             : "video/x-raw, format=(string)NV12");
             g_object_set(self->outcaps, "caps", c, NULL);
             gst_caps_unref(c);
             chain[n++] = self->outcaps;
@@ -807,6 +810,9 @@ static void gst_nv_v4l2_dec_set_property(GObject *obj, guint prop_id, const GVal
         case PROP_HW_DECODE:
             self->hw_decode = g_value_get_boolean(value);
             break;
+        case PROP_VA_MEMORY:
+            self->va_memory = g_value_get_boolean(value);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
     }
@@ -870,6 +876,9 @@ static void gst_nv_v4l2_dec_get_property(GObject *obj, guint prop_id, GValue *va
             break;
         case PROP_HW_DECODE:
             g_value_set_boolean(value, self->hw_decode);
+            break;
+        case PROP_VA_MEMORY:
+            g_value_set_boolean(value, self->va_memory);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
@@ -966,6 +975,8 @@ static void gst_nv_v4l2_dec_class_init(GstNvV4l2DecClass *klass)
                           skip_frames_get_type(), 0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     install_bool(gobject_class, PROP_HW_DECODE, "hw-decode", "Prefer VA-API decode when available",
                  TRUE);
+    install_bool(gobject_class, PROP_VA_MEMORY, "va-memory", "Keep VA decoder output in VAMemory",
+                 FALSE);
 }
 
 static void gst_nv_v4l2_dec_init(GstNvV4l2Dec *self)

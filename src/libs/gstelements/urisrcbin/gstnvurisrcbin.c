@@ -388,16 +388,6 @@ static gboolean factory_exists(const char *name)
     return TRUE;
 }
 
-static gboolean caps_is_vamemory(const GstCaps *caps)
-{
-    GstCapsFeatures *feat;
-
-    if (!caps || gst_caps_is_empty(caps) || gst_caps_get_size(caps) == 0)
-        return FALSE;
-    feat = gst_caps_get_features(caps, 0);
-    return feat && gst_caps_features_contains(feat, "memory:VAMemory");
-}
-
 static gboolean nvv4l2_handles_caps(GstCaps *caps)
 {
     GstElementFactory *f;
@@ -470,6 +460,7 @@ static void configure_nvv4l2decoder(GstNvUriSrcBin *self, GObject *object)
     set_bool_prop(object, "extract-sei-type5-data", self->extract_sei_type5_data);
     set_str_prop(object, "sei-uuid", self->sei_uuid);
     set_uint_prop(object, "num-extra-surfaces", self->num_extra_surfaces);
+    set_bool_prop(object, "va-memory", TRUE);
     /* hw-decode is not a DS nvurisrcbin property; nvv4l2decoder default TRUE. */
     if (self->simulate_fps_interval_ms > 0 && GST_IS_ELEMENT(object)) {
         GstPad *sink = gst_element_get_static_pad(GST_ELEMENT(object), "sink");
@@ -762,38 +753,35 @@ static gboolean populate_video(GstNvUriSrcBin *self, GstPad *pad, GstCaps *caps)
     gst_element_sync_state_with_parent(self->queue);
     tail = self->queue;
 
-    /* nvvideoconvert sink is raw/DMABuf, not VAMemory — pass VA through. */
-    if (!caps_is_vamemory(caps)) {
-        self->nvvidconv = gst_element_factory_make("nvvideoconvert", "nvurisrc_bin_nvvidconv_elem");
-        if (self->nvvidconv) {
-            set_bool_prop(G_OBJECT(self->nvvidconv), "disable-passthrough",
-                          self->disable_passthrough);
-            set_uint_prop(G_OBJECT(self->nvvidconv), "gpu-id", self->gpu_id);
-            gst_bin_add(GST_BIN(self), self->nvvidconv);
-            gst_element_sync_state_with_parent(self->nvvidconv);
-            /* Software decoders can emit formats nvvideoconvert does not take. */
-            if (!nvvidconv_accepts(self->nvvidconv, caps) && factory_exists("videoconvert")) {
-                self->videoconvert =
-                    gst_element_factory_make("videoconvert", "nvurisrc_bin_videoconvert");
-            }
-            if (self->videoconvert) {
-                gst_bin_add(GST_BIN(self), self->videoconvert);
-                gst_element_sync_state_with_parent(self->videoconvert);
-                if (gst_element_link(self->queue, self->videoconvert))
-                    tail = self->videoconvert;
-                else {
-                    gst_element_set_state(self->videoconvert, GST_STATE_NULL);
-                    gst_bin_remove(GST_BIN(self), self->videoconvert);
-                    self->videoconvert = NULL;
-                }
-            }
-            if (gst_element_link(tail, self->nvvidconv))
-                tail = self->nvvidconv;
+    /* Keep VAMemory through decode, then convert for streammux's NVMM/raw sink. */
+    self->nvvidconv = gst_element_factory_make("nvvideoconvert", "nvurisrc_bin_nvvidconv_elem");
+    if (self->nvvidconv) {
+        set_bool_prop(G_OBJECT(self->nvvidconv), "disable-passthrough", self->disable_passthrough);
+        set_uint_prop(G_OBJECT(self->nvvidconv), "gpu-id", self->gpu_id);
+        gst_bin_add(GST_BIN(self), self->nvvidconv);
+        gst_element_sync_state_with_parent(self->nvvidconv);
+        /* Software decoders can emit formats nvvideoconvert does not take. */
+        if (!nvvidconv_accepts(self->nvvidconv, caps) && factory_exists("videoconvert")) {
+            self->videoconvert =
+                gst_element_factory_make("videoconvert", "nvurisrc_bin_videoconvert");
+        }
+        if (self->videoconvert) {
+            gst_bin_add(GST_BIN(self), self->videoconvert);
+            gst_element_sync_state_with_parent(self->videoconvert);
+            if (gst_element_link(self->queue, self->videoconvert))
+                tail = self->videoconvert;
             else {
-                gst_element_set_state(self->nvvidconv, GST_STATE_NULL);
-                gst_bin_remove(GST_BIN(self), self->nvvidconv);
-                self->nvvidconv = NULL;
+                gst_element_set_state(self->videoconvert, GST_STATE_NULL);
+                gst_bin_remove(GST_BIN(self), self->videoconvert);
+                self->videoconvert = NULL;
             }
+        }
+        if (gst_element_link(tail, self->nvvidconv))
+            tail = self->nvvidconv;
+        else {
+            gst_element_set_state(self->nvvidconv, GST_STATE_NULL);
+            gst_bin_remove(GST_BIN(self), self->nvvidconv);
+            self->nvvidconv = NULL;
         }
     }
 

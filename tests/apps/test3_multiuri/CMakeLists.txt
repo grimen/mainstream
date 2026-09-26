@@ -43,6 +43,18 @@ set_tests_properties(test3_multiuri_urisrcbin_4 PROPERTIES
     SKIP_REGULAR_EXPRESSION "(^|\n)SKIP: "
     ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 
+# Hardware gate: every source must keep VA decoder output in VAMemory.
+foreach(_render_device 128 129)
+    if(EXISTS "/dev/dri/renderD${_render_device}")
+        add_test(NAME test3_multiuri_urisrcbin_4_va_${_render_device}
+                 COMMAND test_test3_multiuri urisrcbin 4)
+        set_tests_properties(test3_multiuri_urisrcbin_4_va_${_render_device} PROPERTIES
+            TIMEOUT 120
+            SKIP_REGULAR_EXPRESSION "(^|\n)SKIP: "
+            ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;TEST3_REQUIRE_VA=1;MAINSTREAM_VA_RENDER_DEVICE=${_render_device}")
+    endif()
+endforeach()
+
 # Unmodified upstream deepstream_test3_app.c (compiled as-is, -w: its warnings
 # are NVIDIA's). Link-time stand-ins: the CPU CUDA runtime stub shared with
 # test1/test2, and gst_nvmessage_standin.c (runtime has no gst_nvmessage_*).
