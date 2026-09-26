@@ -280,7 +280,7 @@ static GstCaps *gst_nvvideoconvert_transform_caps(GstBaseTransform *base, GstPad
             for (guint j = 0; j < gst_caps_get_size(ret); j++) {
                 GstCaps *one = gst_caps_new_full(gst_structure_copy(s), NULL);
                 gst_caps_set_features(one, 0,
-                    gst_caps_features_copy(gst_caps_get_features(ret, j)));
+                                      gst_caps_features_copy(gst_caps_get_features(ret, j)));
                 GstCaps *inter = gst_caps_intersect(one, ret);
                 gst_caps_unref(one);
                 gst_caps_append(out, inter);
@@ -326,9 +326,14 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
     GstNvVideoConvert *self = GST_NVVIDEOCONVERT(base);
     GstVideoFrame in_f, out_f;
     NvBufSurface *in_s = gst_nv_convert_peek_surface(inbuf);
-    /* Device-backed input: convert D2D and carry HIP/VA memory on outbuf.
-     * Do not gst_buffer_map host pixels just to upload. */
-    if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE) {
+    /* Use the device path for supported surface conversions. NV12 to packed
+     * RGB has no surface HIP kernel; mux buffers may contain a host copy. */
+    gboolean host_copy =
+        gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(inbuf),
+                                  g_quark_from_static_string("nvbufsurface-host-copy")) != NULL;
+    if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE &&
+        !(host_copy && GST_VIDEO_INFO_FORMAT(&self->in_info) == GST_VIDEO_FORMAT_NV12 &&
+          GST_VIDEO_INFO_FORMAT(&self->out_info) == GST_VIDEO_FORMAT_RGB)) {
         NvBufSurface *out_s = gst_nv_convert_peek_surface(outbuf);
         gboolean ok;
         if (!out_s || out_s->memType != NVBUF_MEM_CUDA_DEVICE) {

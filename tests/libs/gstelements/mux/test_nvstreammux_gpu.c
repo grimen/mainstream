@@ -90,8 +90,19 @@ static int read_dev_y(NvBufSurface *s, guint index, guint8 *out)
         return 0;
     if (NvBufSurfaceSyncForCpu(s, (int)index, -1) != 0)
         return 0;
-    if (NvBufSurfaceMap(s, (int)index, -1, NVBUF_MAP_READ) != 0)
-        return 0;
+    if (NvBufSurfaceMap(s, (int)index, -1, NVBUF_MAP_READ) != 0) {
+        NvBufSurfaceParams *sp = &s->surfaceList[index];
+        int previous = 0;
+        if (s->memType != NVBUF_MEM_CUDA_DEVICE || hipGetDevice(&previous) != hipSuccess ||
+            hipSetDevice((int)s->gpuId) != hipSuccess ||
+            NvBufSurfaceMapCudaBuffer(s, (int)index) != 0 || !sp->mappedAddr.cudaPtr)
+            return 0;
+        hipError_t rc = hipMemcpy(out, (guint8 *)sp->mappedAddr.cudaPtr + sp->planeParams.offset[0],
+                                  1, hipMemcpyDeviceToHost);
+        NvBufSurfaceUnMapCudaBuffer(s, (int)index);
+        (void)hipSetDevice(previous);
+        return rc == hipSuccess;
+    }
     NvBufSurfaceParams *sp = &s->surfaceList[index];
     guint8 *y = (guint8 *)sp->mappedAddr.addr[0];
     if (!y) {
@@ -256,6 +267,15 @@ static void test_device_inputs_d2d_no_h2d(void)
         teardown(push, recv, mux, sink, msrc, caps, ctx.q);
         return;
     }
+    GstBuffer *ins[2] = {in0, in1};
+    guint8 input_expect[2] = {99, 77};
+    for (int i = 0; i < 2; i++) {
+        guint8 y = 0;
+        CHECK(read_dev_y(gst_nv_buffer_peek_surface(ins[i]), 0, &y), "read input Y");
+        if (y != input_expect[i])
+            fprintf(stderr, "input %d Y=%u expected=%u\n", i, y, input_expect[i]);
+        CHECK(y == input_expect[i], "input device fill visible before mux");
+    }
 
     guint64 h0 = gst_nv_mux_hip_h2d_count();
     guint64 d0 = gst_nv_mux_hip_d2h_count();
@@ -284,6 +304,8 @@ static void test_device_inputs_d2d_no_h2d(void)
             NvBufSurfaceUnMapCudaBuffer(s, 0);
             guint8 y = 0;
             CHECK(read_dev_y(s, 0, &y), "read composed Y");
+            if (y != expect[i])
+                fprintf(stderr, "slot %d Y=%u expected=%u\n", i, y, expect[i]);
             CHECK(y == expect[i], "slot 0 matches device fill (not dummy host zeros)");
         }
         gst_buffer_unref(outs[i]);

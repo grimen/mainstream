@@ -513,14 +513,30 @@ NvVaStatus nv_va_surface_export(NvVaSurface *s, int *fd, NvVaSurfaceDesc *desc)
     return NV_VA_OK;
 }
 
+static NvVaStatus sync_hip_device(NvVaSurface *s)
+{
+    int previous;
+    if (hipGetDevice(&previous) != hipSuccess)
+        return NV_VA_ERR_IO;
+    if (previous != s->b->hip_dev && hipSetDevice(s->b->hip_dev) != hipSuccess)
+        return NV_VA_ERR_IO;
+    hipError_t status = hipDeviceSynchronize();
+    if (previous != s->b->hip_dev && hipSetDevice(previous) != hipSuccess)
+        return NV_VA_ERR_IO;
+    return status == hipSuccess ? NV_VA_OK : NV_VA_ERR_IO;
+}
+
 NvVaStatus nv_va_surface_sync_for_device(NvVaSurface *s)
 {
     if (!s)
         return NV_VA_ERR_BAD_ARG;
+    if (sync_hip_device(s) != NV_VA_OK)
+        return NV_VA_ERR_IO;
 #ifdef DMA_BUF_IOCTL_SYNC
     for (uint32_t i = 0; i < s->desc.plane_count; i++) {
         struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW};
-        (void)ioctl(s->desc.planes[i].dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync);
+        if (ioctl(s->desc.planes[i].dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync) != 0 && errno != ENOTTY)
+            return NV_VA_ERR_IO;
     }
 #endif
     return NV_VA_OK;
@@ -530,11 +546,13 @@ NvVaStatus nv_va_surface_sync_for_cpu(NvVaSurface *s)
 {
     if (!s)
         return NV_VA_ERR_BAD_ARG;
-    (void)hipDeviceSynchronize();
+    if (sync_hip_device(s) != NV_VA_OK)
+        return NV_VA_ERR_IO;
 #ifdef DMA_BUF_IOCTL_SYNC
     for (uint32_t i = 0; i < s->desc.plane_count; i++) {
         struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW};
-        (void)ioctl(s->desc.planes[i].dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync);
+        if (ioctl(s->desc.planes[i].dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync) != 0 && errno != ENOTTY)
+            return NV_VA_ERR_IO;
     }
 #endif
     return NV_VA_OK;
