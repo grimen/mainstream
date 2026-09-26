@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * VA live encode for nvv4l2h264enc (issue #157), written from the packet
- * contract BEFORE the VA-surface implementation:
+ * VA live encode for the three nvv4l2h26*enc factories (packet B5).
  *
- *   SKIP without vah264enc/vah264lpenc or H.264 EncSlice on /dev/dri/renderD128.
- *   Else: NV12 → PLAYING → EOS, ≥1 coded H.264 buffer, inner factory vah264*
- *   (not x264-only, not dummy). Host videoconvert must not be the VA path.
+ *   Default: SKIP without VA encode support, for CPU-only CTest hosts.
+ *   MAINSTREAM_REQUIRE_AMD=1: require H.264/H.265 EncSlice, coded output from
+ *   all three wrappers, a VA inner encoder on MAINSTREAM_DRM_DEVICE (default
+ *   /dev/dri/renderD128), and no host videoconvert in the VA path.
  *
  * x264enc Profile=7 fallback stays in test_nvv4l2enc / nvinfer_e2e
  * (hw-encode=false). This binary must SKIP on CPU CI (CTest ^SKIP).
@@ -18,10 +18,6 @@
 #include <gst/gst.h>
 
 #include "gstnvv4l2enc.h"
-
-#define FRAME_W 256
-#define FRAME_H 256
-#define NUM_BUFFERS 12
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -46,24 +42,42 @@ static gboolean have_factory(const char *name)
     return TRUE;
 }
 
-static int vainfo_h264_entrypoint(const char *entrypoint)
+static const char *drm_device(void)
 {
-    FILE *f;
-    char line[512];
-    int found = 0;
-    int any = 0;
+    const char *path = g_getenv("MAINSTREAM_DRM_DEVICE");
+    return path && path[0] ? path : "/dev/dri/renderD128";
+}
 
-    f = popen("vainfo --display drm --device /dev/dri/renderD128 2>/dev/null", "r");
-    if (!f)
-        return -1;
-    while (fgets(line, sizeof(line), f)) {
-        any = 1;
-        if (strstr(line, "VAProfileH264") && strstr(line, entrypoint))
-            found = 1;
+static gboolean require_amd(void)
+{
+    return g_strcmp0(g_getenv("MAINSTREAM_REQUIRE_AMD"), "1") == 0;
+}
+
+static gboolean vainfo_encslice(const char *profile)
+{
+    gchar *out = NULL;
+    gchar *err = NULL;
+    gint status = 0;
+    const gchar *argv[] = {"vainfo", "--display", "drm", "--device", drm_device(), NULL};
+    gboolean found = FALSE;
+    if (!g_spawn_sync(NULL, (gchar **)argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, &out, &err,
+                      &status, NULL)) {
+        g_free(out);
+        g_free(err);
+        return FALSE;
     }
-    pclose(f);
-    if (!any)
-        return -1;
+    if (g_spawn_check_wait_status(status, NULL)) {
+        gchar **lines = g_strsplit(out, "\n", -1);
+        for (guint i = 0; lines[i]; i++) {
+            if (strstr(lines[i], profile) && strstr(lines[i], "VAEntrypointEncSlice")) {
+                found = TRUE;
+                break;
+            }
+        }
+        g_strfreev(lines);
+    }
+    g_free(out);
+    g_free(err);
     return found;
 }
 
@@ -115,19 +129,16 @@ static GstPadProbeReturn coded_probe(GstPad *pad, GstPadProbeInfo *info, gpointe
 
 static gboolean va_encode_available(void)
 {
-    int ep;
-
-    if (access("/dev/dri/renderD128", F_OK) != 0)
+    if (access(drm_device(), F_OK) != 0)
         return FALSE;
     if (!have_factory("vah264enc") && !have_factory("vah264lpenc"))
         return FALSE;
-    ep = vainfo_h264_entrypoint("VAEntrypointEncSlice");
-    if (ep == 0)
+    if (!have_factory("vah265enc") && !have_factory("vah265lpenc"))
         return FALSE;
-    return TRUE;
+    return vainfo_encslice("VAProfileH264") && vainfo_encslice("VAProfileHEVC");
 }
 
-static void test_va_encode_coded(void)
+static void test_va_encode_coded(const char *factory, const char *caps, const char *codec)
 {
     GError *err = NULL;
     GstElement *pipe, *nvenc, *inner;
@@ -140,9 +151,10 @@ static void test_va_encode_coded(void)
 
     desc = g_strdup_printf("videotestsrc num-buffers=%d ! "
                            "video/x-raw,format=NV12,width=%d,height=%d,framerate=30/1 ! "
-                           "nvv4l2h264enc name=nvenc hw-encode=true iframeinterval=8 ! "
-                           "fakesink name=sink sync=false",
-                           NUM_BUFFERS, FRAME_W, FRAME_H);
+                           "%s name=nvenc hw-encode=true iframeinterval=8 ! "
+                           "%s fakesink name=sink sync=false",
+                           require_amd() ? 90 : 12, require_amd() ? 1920 : 256,
+                           require_amd() ? 1080 : 256, factory, caps);
     pipe = gst_parse_launch(desc, &err);
     g_free(desc);
     CHECK(pipe != NULL, "parse VA encode pipeline");
@@ -182,13 +194,20 @@ static void test_va_encode_coded(void)
         gst_message_unref(msg);
 
     fname = nvenc ? inner_factory_name(nvenc, "enc") : "";
-    printf("nvv4l2h264enc inner factory: %s coded=%u\n", fname, ctx.coded);
-    CHECK(g_str_has_prefix(fname, "vah264"), "inner factory vah264enc/lpenc (not x264/dummy)");
-    CHECK(strcmp(fname, "x264enc") != 0, "not x264-only when VA encode exists");
+    printf("%s inner factory: %s coded=%u\n", factory, fname, ctx.coded);
+    CHECK(g_str_has_prefix(fname, "va") && strstr(fname, codec) && g_str_has_suffix(fname, "enc"),
+          "inner factory is the requested VA encoder");
     CHECK(nvenc && !bin_has_child(nvenc, "vc"), "no host videoconvert on VA encode path");
-    CHECK(ctx.coded >= 1, "≥1 coded H.264 buffer");
+    CHECK(ctx.coded >= 1, "at least one coded buffer");
 
     inner = nvenc ? gst_bin_get_by_name(GST_BIN(nvenc), "enc") : NULL;
+    if (inner) {
+        gchar *path = NULL;
+        g_object_get(inner, "device-path", &path, NULL);
+        printf("%s VA device: %s\n", factory, path ? path : "(none)");
+        CHECK(g_strcmp0(path, drm_device()) == 0, "VA encoder uses selected DRM device");
+        g_free(path);
+    }
     enc_sink = inner ? gst_element_get_static_pad(inner, "sink") : NULL;
     if (enc_sink) {
         GstCaps *c = gst_pad_get_current_caps(enc_sink);
@@ -219,11 +238,17 @@ int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
     if (!va_encode_available()) {
-        printf("SKIP no VA encode (vah264enc / H.264 EncSlice on /dev/dri/renderD128)\n");
-        return 0;
+        if (!require_amd()) {
+            printf("SKIP no H.264/H.265 VA encode on %s\n", drm_device());
+            return 0;
+        }
+        fprintf(stderr, "FAIL no H.264/H.265 VA encode on %s\n", drm_device());
+        return 1;
     }
-    CHECK(gst_nv_v4l2_enc_register(NULL), "register nvv4l2h264enc");
-    test_va_encode_coded();
+    CHECK(gst_nv_v4l2_enc_register(NULL), "register nvv4l2h26*enc");
+    test_va_encode_coded("nvv4l2h264enc", "", "h264");
+    test_va_encode_coded("nvv4l2h265enc", "", "h265");
+    test_va_encode_coded("nvv4l2h26xenc", "video/x-h265 !", "h265");
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
