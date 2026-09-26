@@ -475,6 +475,7 @@ static void drop_child(GstNvV4l2Dec *self, GstElement **slot)
     GstElement *e = *slot;
     if (!e)
         return;
+    gst_element_set_state(e, GST_STATE_NULL);
     if (GST_OBJECT_PARENT(e) == GST_OBJECT(self))
         gst_bin_remove(GST_BIN(self), e);
     else {
@@ -523,8 +524,10 @@ static gboolean add_and_link(GstNvV4l2Dec *self, GstElement **elems, guint n)
     }
     if (!ghost_to(self, elems[0], elems[n - 1]))
         return FALSE;
-    for (guint i = 0; i < n; i++)
-        gst_element_sync_state_with_parent(elems[i]);
+    for (guint i = 0; i < n; i++) {
+        if (!gst_element_sync_state_with_parent(elems[i]))
+            return FALSE;
+    }
     return TRUE;
 }
 
