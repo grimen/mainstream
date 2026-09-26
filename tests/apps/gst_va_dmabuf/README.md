@@ -56,13 +56,28 @@ show only open GStreamer/GLib, HIP, VA/DRM/EGL/GBM and system dependencies.
 Repository lint still reports pre-existing files covered by the separate #556
 cleanup; this patch does not restyle them.
 
-The full local CTest gate completed in two segments because the first process was
-interrupted after test 148. Across all 259 tests: **203 passed, 43 skipped, 13
-failed**. Every failure was in a Python Service Maker sample fixture, before its
-application pipeline, with `no element "mp4mux"`. All mux, converter, nvinfer and
-new resident-path CTests passed. The skips are unavailable external/model/sample
-gates and are not hardware acceptance evidence. The broad gate is not green.
+The final combined local CTest accounting is **215 passed, 44 skipped, zero
+failures** across all 259 tests. The original gate completed in two segments
+after an interruption and had 13 Service Maker fixture failures from missing
+`mp4mux`. Supplying the cached GStreamer 1.28.6 LGPL plugin at
+`/tmp/packet310-local/usr/lib/gstreamer-1.0/libgstisomp4.so` cleared those failures:
+12 passed and `pyservicemaker_sample_pipeline_kafka` skipped because
+`kafka-python` is unavailable. The three smart-recording cases produced playable
+MP4 files and reached EOS. This is the original full scan plus a targeted rerun
+of its 13 failures, not a new whole-suite run under the cache environment.
 
+The cache was verified with `gst-inspect-1.0 mp4mux`. CTest sets
+`GST_PLUGIN_PATH` for these tests, so the versioned environment variable supplies
+both the cache and this worktree's plugins:
+
+```sh
+GST_PLUGIN_PATH_1_0="/tmp/packet310-local/usr/lib/gstreamer-1.0:$PWD/build/gst-plugins" \
+GST_REGISTRY=/tmp/305-plugin-cache-registry.bin HIP_VISIBLE_DEVICES=0 \
+  ctest --test-dir build --rerun-failed --output-on-failure -j 1
+```
+
+All mux, converter, nvinfer and new resident-path CTests passed. Skipped external,
+model and sample dependencies are not hardware acceptance evidence.
 
 ## Remaining imported-buffer blocker
 
