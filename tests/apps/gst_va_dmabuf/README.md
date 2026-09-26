@@ -56,6 +56,14 @@ show only open GStreamer/GLib, HIP, VA/DRM/EGL/GBM and system dependencies.
 Repository lint still reports pre-existing files covered by the separate #556
 cleanup; this patch does not restyle them.
 
+The full local CTest gate completed in two segments because the first process was
+interrupted after test 148. Across all 259 tests: **203 passed, 43 skipped, 13
+failed**. Every failure was in a Python Service Maker sample fixture, before its
+application pipeline, with `no element "mp4mux"`. All mux, converter, nvinfer and
+new resident-path CTests passed. The skips are unavailable external/model/sample
+gates and are not hardware acceptance evidence. The broad gate is not green.
+
+
 ## Remaining imported-buffer blocker
 
 **#305 is not done/full.** Integration #542 deliberately maps imported decoder
