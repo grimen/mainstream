@@ -60,6 +60,8 @@ need_el filesrc
 need_el videotestsrc
 need_el h264parse
 need_el x264enc
+need_el mp4mux
+need_el matroskamux
 need_el avdec_h264
 
 if [ -e /dev/kfd ]; then
