@@ -199,6 +199,83 @@ static void test_external_memfd_import(void)
 #endif
 }
 
+static void test_device_nv12_planes(uint32_t gpu_id)
+{
+    NvBufSurfaceCreateParams create = {0};
+    create.width = 64;
+    create.height = 64;
+    create.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    create.layout = NVBUF_LAYOUT_PITCH;
+    create.memType = NVBUF_MEM_CUDA_DEVICE;
+    create.gpuId = gpu_id;
+    NvBufSurface *producer = NULL;
+    CHECK(NvBufSurfaceCreate(&producer, 1, &create) == 0 && producer != NULL,
+          "create two-plane device producer");
+    if (!producer)
+        return;
+
+    NvBufSurfaceMapParams source = {0}, roundtrip = {0};
+    CHECK(NvBufSurfaceGetMapParams(producer, 0, &source) == 0,
+          "export two-plane device map params");
+    CHECK(source.num_planes == 2, "NV12 exports two planes");
+    if (source.num_planes != 2) {
+        NvBufSurfaceDestroy(producer);
+        return;
+    }
+    int lookup_fd = dup((int)source.fd);
+    CHECK(lookup_fd >= 0, "retain NV12 lookup fd");
+    NvBufSurface *wrapped = NULL;
+    CHECK(nvbuf_fdmap_import((int)source.fd, &source, &wrapped) == 0 && wrapped != NULL,
+          "import two-plane device DMABUF");
+    if (!wrapped) {
+        if (lookup_fd >= 0)
+            close(lookup_fd);
+        NvBufSurfaceDestroy(producer);
+        return;
+    }
+    const NvBufSurfacePlaneParams *pp = &wrapped->surfaceList[0].planeParams;
+    CHECK(pp->num_planes == 2, "wrapped NV12 plane count");
+    CHECK(pp->bytesPerPix[0] == 1 && pp->bytesPerPix[1] == 2, "wrapped NV12 plane bytes per pixel");
+    for (uint32_t i = 0; i < 2; i++) {
+        CHECK(pp->width[i] == source.planes[i].width && pp->height[i] == source.planes[i].height &&
+                  pp->pitch[i] == source.planes[i].pitch &&
+                  pp->offset[i] == source.planes[i].offset &&
+                  pp->psize[i] == source.planes[i].psize,
+              "wrapped NV12 plane metadata matches export");
+    }
+    CHECK(NvBufSurfaceGetMapParams(wrapped, 0, &roundtrip) == 0, "roundtrip two-plane map params");
+    CHECK(roundtrip.num_planes == source.num_planes && roundtrip.totalSize == source.totalSize &&
+              roundtrip.planes[1].offset == source.planes[1].offset &&
+              roundtrip.planes[1].pitch == source.planes[1].pitch &&
+              roundtrip.planes[1].psize == source.planes[1].psize,
+          "roundtrip chroma plane metadata");
+    int owned_fd = (int)roundtrip.fd;
+    NvBufSurfaceDestroy(producer);
+    NvBufSurface *found = NULL;
+    CHECK(lookup_fd >= 0 && nvbuf_fdmap_from_fd(lookup_fd, &found) == 0 && found == wrapped,
+          "NV12 lookup survives producer destruction");
+    if (lookup_fd >= 0)
+        close(lookup_fd);
+    CHECK(NvBufSurfaceMap(wrapped, 0, 1, NVBUF_MAP_READ_WRITE) == 0,
+          "map NV12 chroma after producer destruction");
+    if (wrapped->surfaceList[0].mappedAddr.addr[1]) {
+        uint8_t *chroma = wrapped->surfaceList[0].mappedAddr.addr[1];
+        chroma[0] = 0x6b;
+        CHECK(NvBufSurfaceUnMap(wrapped, 0, 1) == 0, "unmap NV12 chroma");
+        uint8_t *check = mmap(NULL, source.totalSize, PROT_READ, MAP_SHARED, owned_fd, 0);
+        CHECK(check != MAP_FAILED, "map NV12 backing FD for chroma verification");
+        if (check != MAP_FAILED) {
+            CHECK(check[source.planes[1].offset] == 0x6b, "chroma mapping uses its plane offset");
+            munmap(check, source.totalSize);
+        }
+    }
+    else {
+        CHECK(0, "mapped NV12 chroma address");
+    }
+    nvbuf_fdmap_destroy(wrapped);
+    CHECK(fcntl(owned_fd, F_GETFD) == -1 && errno == EBADF, "destroy closes imported NV12 fd");
+}
+
 int main(void)
 {
     test_external_memfd_import();
@@ -211,6 +288,7 @@ int main(void)
         printf("nvbuf_fdmap: host import ok; VA/HIP surface unavailable\n");
         return 0;
     }
+    test_device_nv12_planes(orig->gpuId);
     NvBufSurfaceMapParams mp;
     memset(&mp, 0, sizeof(mp));
     CHECK(NvBufSurfaceGetMapParams(orig, 0, &mp) == 0, "GetMapParams");
