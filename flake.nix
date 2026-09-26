@@ -1,6 +1,6 @@
 {
   description = ''
-    mainstream CPU userspace: cmake, GStreamer (incl. h264parse/x264enc/mp4mux/matroskamux), yaml-cpp, libva, rdkafka, hiredis, redis-server, rabbitmq-c, mosquitto.
+    mainstream CPU userspace: cmake, GStreamer (incl. h264parse/x264enc/mp4mux/matroskamux), yaml-cpp, libva, rdkafka, hiredis, redis-server, rabbitmq-c, mosquitto, cJSON.
     System-wide (no Nix): sudo scripts/install-cpu-deps.sh
     HIP/host MIGraphX stay on /opt/rocm. Optional Nix ORT+MIGraphX EP:
       nix develop .#ort-mgx
@@ -26,11 +26,22 @@
           inherit system;
           config.allowUnfree = true;
         };
-      cpuPkgs =
+      gstPkgs =
         pkgs:
         let
           gst = pkgs.gst_all_1;
         in
+        [
+          gst.gstreamer
+          gst.gst-plugins-base
+          gst.gst-plugins-good
+          gst.gst-plugins-bad
+          gst.gst-plugins-ugly
+          gst.gst-libav
+        ];
+      gstPluginPath = pkgs: lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (gstPkgs pkgs);
+      cpuPkgs =
+        pkgs:
         [
           pkgs.cmake
           pkgs.ninja
@@ -56,14 +67,11 @@
           pkgs.redis
           pkgs.rabbitmq-c
           pkgs.mosquitto
-          gst.gstreamer
-          gst.gst-plugins-base
-          gst.gst-plugins-good
-          gst.gst-plugins-bad
-          gst.gst-plugins-ugly
-          gst.gst-libav
-        ];
-      hostGpuHook = ''
+          pkgs.cjson
+        ]
+        ++ gstPkgs pkgs;
+      hostGpuHook = pkgs: ''
+        export GST_PLUGIN_SYSTEM_PATH_1_0="${gstPluginPath pkgs}"
         if [ -d /opt/rocm ]; then
           export ROCM_PATH=/opt/rocm
           export HIP_PATH="''${HIP_PATH:-/opt/rocm}"
@@ -101,14 +109,14 @@
           default = pkgs.mkShell {
             name = "mainstream";
             packages = cpuPkgs pkgs;
-            shellHook = hostGpuHook;
+            shellHook = hostGpuHook pkgs;
           };
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           ort-mgx = pkgs.mkShell {
             name = "mainstream-ort-mgx";
             packages = cpuPkgs pkgs ++ [ (onnxruntimeMigraphx pkgs) ];
-            shellHook = hostGpuHook + ''
+            shellHook = (hostGpuHook pkgs) + ''
               echo "ORT+MIGraphX from Nix (not host /opt/rocm). First realize is a long compile."
             '';
           };
@@ -126,6 +134,7 @@
             pkgs.runCommand "mainstream-cpu-deps"
               {
                 nativeBuildInputs = cpuPkgs pkgs;
+                GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginPath pkgs;
               }
               ''
                 export HOME="$TMPDIR"
@@ -140,7 +149,8 @@
                 command -v statix >/dev/null
                 command -v cmake-format >/dev/null
                 command -v clang-tidy >/dev/null
-                pkg-config --exists rdkafka hiredis librabbitmq libmosquitto
+                pkg-config --exists rdkafka hiredis librabbitmq libmosquitto libcjson
+                printf '#include <mosquitto.h>\nint main(void) { return 0; }\n' | cc -x c -fsyntax-only -
                 command -v redis-server >/dev/null
                 gst-inspect-1.0 h264parse >/dev/null
                 gst-inspect-1.0 x264enc >/dev/null
@@ -149,6 +159,7 @@
                 gst-inspect-1.0 filesrc >/dev/null
                 gst-inspect-1.0 videotestsrc >/dev/null
                 gst-inspect-1.0 avdec_h264 >/dev/null
+                gst-inspect-1.0 avenc_mpeg4 >/dev/null
                 echo cpu-deps ok > "$out"
               '';
         }

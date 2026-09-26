@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Official deepstream-test1 probe contract through its unchanged `import pyds`.
-
-Source: NVIDIA-AI-IOT/deepstream_python_apps/apps/deepstream-test1/
-deepstream_test_1.py (Apache-2.0), read for call shapes only. The metadata
-and display fields must survive a C-side GstBuffer deep copy. This also
-checks both import names use one binding implementation and callback registry.
-"""
+"""Official test1–4 import contract plus shared pyds/pyds_lite behavior."""
 
 import pathlib
 import sys
@@ -21,6 +15,24 @@ from pyds import NvDsFrameMeta, NvDsObjectMeta, get_string  # noqa: E402
 assert pyds is pyds_lite, "pyds must use the existing binding module"
 assert NvDsFrameMeta is pyds_lite.NvDsFrameMeta
 assert get_string is pyds_lite.get_string
+
+required = (
+    "gst_buffer_get_nvds_batch_meta", "NvDsFrameMeta", "NvDsObjectMeta",
+    "NvDsUserMeta", "NvDsMetaType", "nvds_acquire_display_meta_from_pool",
+    "nvds_add_display_meta_to_frame", "nvds_acquire_user_meta_from_pool",
+    "nvds_add_user_meta_to_frame", "get_string", "NvDsEventMsgMeta",
+    "NvDsVehicleObject", "NvDsPersonObject", "NvDsEventType", "NvDsObjectType",
+    "alloc_nvds_event_msg_meta", "alloc_nvds_vehicle_object",
+    "alloc_nvds_person_object", "alloc_buffer", "generate_ts_rfc3339",
+)
+missing = [name for name in required if not hasattr(pyds, name)]
+exports = {}
+exec("from pyds import *", exports)
+assert not missing, f"official test1–4 probe API missing: {missing}"
+assert all(name in exports for name in required), "star import omitted sample API"
+for name in ("NvDsFrameMeta", "NvDsObjectMeta", "NvDsUserMeta",
+             "NvDsEventMsgMeta", "NvDsVehicleObject", "NvDsPersonObject"):
+    assert callable(getattr(pyds, name).cast), f"{name}.cast"
 
 hbuf = pyds._test_gst_buffer_with_batch(1)
 hcopy = None

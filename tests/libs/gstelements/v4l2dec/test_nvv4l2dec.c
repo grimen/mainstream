@@ -205,7 +205,8 @@ static void test_sink_caps_templates(void)
     GstCaps *caps = gst_pad_get_pad_template_caps(sink);
     CHECK(caps != NULL, "sink template caps");
     static const char *encoded[] = {
-        "video/x-h264, stream-format=byte-stream, alignment=au, width=64, height=64",
+        /* RTP depayloaders may not know dimensions until the decoder parses the bitstream. */
+        "video/x-h264, stream-format=byte-stream, alignment=au",
         "video/x-h265, stream-format=byte-stream, alignment=au, width=64, height=64",
         "video/x-av1, width=64, height=64",
         "image/jpeg, width=64, height=64",
@@ -232,10 +233,13 @@ static void test_src_caps_nv12(void)
     CHECK(src != NULL, "src pad");
     GstCaps *caps = gst_pad_get_pad_template_caps(src);
     GstCaps *nv12 = gst_caps_from_string("video/x-raw, format=NV12, width=64, height=64");
+    GstCaps *nvmm = gst_caps_from_string("video/x-raw(memory:NVMM), format=NV12, width=64, height=64");
     GstCaps *h264 = gst_caps_from_string("video/x-h264, stream-format=byte-stream");
     CHECK(gst_caps_can_intersect(caps, nv12), "src NV12");
+    CHECK(gst_caps_can_intersect(caps, nvmm), "src NVMM negotiation for DeepStream decodebin probes");
     CHECK(!gst_caps_can_intersect(caps, h264), "src not coded");
     gst_caps_unref(nv12);
+    gst_caps_unref(nvmm);
     gst_caps_unref(h264);
     gst_caps_unref(caps);
     gst_object_unref(src);

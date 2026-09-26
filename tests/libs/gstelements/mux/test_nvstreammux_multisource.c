@@ -262,8 +262,10 @@ static gboolean fixture_start(Fixture *f, gboolean with_demux, gint timeout_us)
     ok &= f->mux != NULL;
     if (!ok)
         return FALSE;
+    /* These tests intentionally retain all emitted buffers before draining the
+     * fake sink queue, so provision enough output slots for each finite case. */
     g_object_set(f->mux, "batch-size", 2, "batched-push-timeout", timeout_us, "width", IN_W,
-                 "height", IN_H, NULL);
+                 "height", IN_H, "buffer-pool-size", 32u, NULL);
     msrc = gst_element_get_static_pad(f->mux, "src");
     if (with_demux) {
         GstPad *dsink;

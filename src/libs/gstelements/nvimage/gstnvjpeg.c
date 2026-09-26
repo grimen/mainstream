@@ -354,7 +354,7 @@ typedef struct _GstNvJpegEnc {
     GstPad *ghost_sink;
     GstPad *ghost_src;
     GstElement *convert;
-    GstElement *graycaps;
+    GstElement *formatcaps;
     GstElement *codec;
     gboolean built;
     guint quality;
@@ -391,7 +391,7 @@ static void gst_nv_jpeg_enc_teardown(GstNvJpegEnc *self)
     if (self->ghost_src)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_src), NULL);
     gst_nv_image_drop_child(GST_BIN(self), &self->convert);
-    gst_nv_image_drop_child(GST_BIN(self), &self->graycaps);
+    gst_nv_image_drop_child(GST_BIN(self), &self->formatcaps);
     gst_nv_image_drop_child(GST_BIN(self), &self->codec);
     self->built = FALSE;
 }
@@ -416,20 +416,20 @@ static gboolean gst_nv_jpeg_enc_build(GstNvJpegEnc *self)
     factory = gst_nv_image_pick_jpeg_encoder(self->hw_encode);
     if (!factory)
         return FALSE;
-    if (gst_nv_image_have_factory("videoconvert")) {
-        self->convert = gst_element_factory_make("videoconvert", "convert");
-        if (self->convert)
-            chain[n++] = self->convert;
-    }
-    if (self->OutputGray) {
-        self->graycaps = gst_element_factory_make("capsfilter", "graycaps");
-        if (self->graycaps) {
-            GstCaps *c = gst_caps_from_string("video/x-raw, format=(string)GRAY8");
-            g_object_set(self->graycaps, "caps", c, NULL);
-            gst_caps_unref(c);
-            chain[n++] = self->graycaps;
-        }
-    }
+    self->convert = gst_element_factory_make("videoconvert", "convert");
+    if (!self->convert)
+        return FALSE;
+    chain[n++] = self->convert;
+    /* VA JPEG decoders can reject RGB-sampled JPEGs. Encode YUV by default
+     * so the hardware decoder can consume the default roundtrip. */
+    self->formatcaps = gst_element_factory_make("capsfilter", "formatcaps");
+    if (!self->formatcaps)
+        return FALSE;
+    GstCaps *c = gst_caps_from_string(self->OutputGray ? "video/x-raw, format=(string)GRAY8"
+                                                       : "video/x-raw, format=(string)I420");
+    g_object_set(self->formatcaps, "caps", c, NULL);
+    gst_caps_unref(c);
+    chain[n++] = self->formatcaps;
     self->codec = gst_element_factory_make(factory, "codec");
     if (!self->codec)
         return FALSE;

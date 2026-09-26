@@ -1,7 +1,7 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
-add_library(pyds_shim SHARED pyds_shim.c)
+add_library(pyds_shim SHARED pyds_shim.c ../pyds/schema_shim.c)
 set_target_properties(pyds_shim PROPERTIES
     OUTPUT_NAME pyds_shim
     LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/_shim

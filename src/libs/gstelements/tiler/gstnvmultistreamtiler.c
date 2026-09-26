@@ -38,6 +38,7 @@ struct _GstNvMultiStreamTiler {
     guint gpu_id;
     gint show_source;
     gint nvbuf_memory_type;
+    guint compute_hw;
     GstVideoInfo in_info;
     GstVideoInfo out_info;
 };
@@ -50,7 +51,8 @@ enum {
     PROP_HEIGHT,
     PROP_GPU_ID,
     PROP_SHOW_SOURCE,
-    PROP_NVBUF_MEMORY_TYPE
+    PROP_NVBUF_MEMORY_TYPE,
+    PROP_COMPUTE_HW
 };
 
 static GstStaticPadTemplate sink_tmpl =
@@ -309,6 +311,9 @@ static void gst_nvmultistreamtiler_set_property(GObject *obj, guint prop_id, con
         case PROP_NVBUF_MEMORY_TYPE:
             self->nvbuf_memory_type = g_value_get_enum(value);
             break;
+        case PROP_COMPUTE_HW:
+            self->compute_hw = g_value_get_uint(value);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
     }
@@ -341,6 +346,9 @@ static void gst_nvmultistreamtiler_get_property(GObject *obj, guint prop_id, GVa
             break;
         case PROP_NVBUF_MEMORY_TYPE:
             g_value_set_enum(value, self->nvbuf_memory_type);
+            break;
+        case PROP_COMPUTE_HW:
+            g_value_set_uint(value, self->compute_hw);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
@@ -474,6 +482,12 @@ static void gst_nvmultistreamtiler_class_init(GstNvMultiStreamTilerClass *klass)
                           "Type of NvBufSurface allocated", nvbuf_memory_type_get_type(),
                           DEFAULT_NVBUF_MEMORY_TYPE, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 
+    g_object_class_install_property(
+        gobject_class, PROP_COMPUTE_HW,
+        g_param_spec_uint("compute-hw", "compute-hw",
+                          "Compute preference: 0 auto, 1 GPU, 2 VIC (host fallback when unavailable)",
+                          0, 2, 0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+
     gst_element_class_set_static_metadata(element_class, "NvMultiStreamTiler", "Filter/Video",
                                           "DeepStream-compatible 2D tile compositor",
                                           "mainstream contributors");
@@ -496,6 +510,7 @@ static void gst_nvmultistreamtiler_init(GstNvMultiStreamTiler *self)
     self->gpu_id = DEFAULT_GPU_ID;
     self->show_source = DEFAULT_SHOW_SOURCE;
     self->nvbuf_memory_type = DEFAULT_NVBUF_MEMORY_TYPE;
+    self->compute_hw = 0;
     gst_video_info_init(&self->in_info);
     gst_video_info_init(&self->out_info);
     gst_base_transform_set_in_place(GST_BASE_TRANSFORM(self), FALSE);
