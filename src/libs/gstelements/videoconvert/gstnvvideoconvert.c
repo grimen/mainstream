@@ -69,7 +69,10 @@ enum {
 
 static GstStaticPadTemplate sink_tmpl = GST_STATIC_PAD_TEMPLATE(
     "sink", GST_PAD_SINK, GST_PAD_ALWAYS,
-    GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
+    GST_STATIC_CAPS("video/x-raw(memory:VAMemory), format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]; "
+                    "video/x-raw, format=(string){ " FORMATS " }, "
                     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
                     "framerate=(fraction)[ 0/1, MAX ]; "
                     "video/x-raw(memory:NVMM), format=(string){ " FORMATS " }, "
@@ -251,12 +254,28 @@ static gboolean gst_nvvideoconvert_get_unit_size(GstBaseTransform *base, GstCaps
     return TRUE;
 }
 
+/* A VA surface can have padded planes, but each input buffer is one frame. */
+static gboolean gst_nvvideoconvert_transform_size(GstBaseTransform *base, GstPadDirection direction,
+                                                  GstCaps *caps, gsize size, GstCaps *othercaps,
+                                                  gsize *othersize)
+{
+    GstVideoInfo info;
+    (void)base;
+    (void)direction;
+    (void)caps;
+    (void)size;
+    if (!othercaps || !othersize || !gst_video_info_from_caps(&info, othercaps))
+        return FALSE;
+    *othersize = GST_VIDEO_INFO_SIZE(&info);
+    return TRUE;
+}
+
 static GstCaps *gst_nvvideoconvert_transform_caps(GstBaseTransform *base, GstPadDirection direction,
                                                   GstCaps *caps, GstCaps *filter)
 {
-    (void)direction;
     GstNvVideoConvert *self = GST_NVVIDEOCONVERT(base);
-    GstCaps *tmpl = gst_static_pad_template_get_caps(&src_tmpl);
+    GstCaps *tmpl =
+        gst_static_pad_template_get_caps(direction == GST_PAD_SRC ? &sink_tmpl : &src_tmpl);
     GstCaps *ret = gst_caps_copy(tmpl);
     gst_caps_unref(tmpl);
     /* copy width/height/framerate from peer when present; swap on 90/270 */
@@ -557,6 +576,7 @@ static void gst_nvvideoconvert_class_init(GstNvVideoConvertClass *klass)
     trans->transform_caps = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_transform_caps);
     trans->transform = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_transform);
     trans->get_unit_size = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_get_unit_size);
+    trans->transform_size = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_transform_size);
     trans->passthrough_on_same_caps = TRUE;
 }
 
