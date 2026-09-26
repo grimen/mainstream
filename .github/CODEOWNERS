@@ -35,6 +35,8 @@
 /src/bindings/pyservicemaker/ @packet-pyservicemaker
 /tests/bindings/test_pyservicemaker.py @packet-pyservicemaker
 /src/libs/surface/           @b1-owner
+/src/libs/surftransform/     @packet-surftransform
+/tests/libs/surftransform/   @packet-surftransform
 /src/libs/gstelements/       @b2-owner @b3-owner @b5-owner @b6-owner
 /src/libs/gstelements/dynamicsrcbin/ @packet-nvdynamicsrcbin
 /tests/libs/gstelements/dynamicsrcbin/ @packet-nvdynamicsrcbin
