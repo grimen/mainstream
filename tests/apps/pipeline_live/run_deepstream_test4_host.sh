@@ -262,7 +262,8 @@ echo "test4-host: frames through OSD probe = $frames_seen, max Vehicle Count = $
 payload_file=$work/broker/$TOPIC
 [ -s "$payload_file" ] || fail "nothing published to $payload_file (topic $TOPIC)"
 
-# Each published line must be a JSON object (not the broker's "dummy" stub)
+# Each published message must be a JSON object (not the broker's "dummy" stub).
+# The schema serializer may pretty-print an object across several lines,
 # and at least one must carry the detector box the app copied into
 # NvDsEventMsgMeta.bbox. DS schema: object.bbox.{topleftx,toplefty,
 # bottomrightx,bottomrighty}; minimal/flat: bbox.{left,top,width,height}.
@@ -291,30 +292,37 @@ def boxes(node):
             yield from boxes(v)
 
 
-raw = open(path, "rb").read().split(b"\n")
-lines = [l.rstrip(b"\0") for l in raw if l.strip(b"\0 \r\t")]
+raw = open(path, "rb").read().decode("utf-8").replace("\0", "")
+decoder = json.JSONDecoder()
+objects = []
 bad = 0
 hit = 0
-for i, line in enumerate(lines):
+pos = 0
+while pos < len(raw):
+    while pos < len(raw) and raw[pos].isspace():
+        pos += 1
+    if pos == len(raw):
+        break
     try:
-        obj = json.loads(line.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as e:
-        print(f"payload[{i}] not JSON ({e}): {line[:80]!r}", file=sys.stderr)
+        obj, pos = decoder.raw_decode(raw, pos)
+    except ValueError as e:
+        print(f"payload[{len(objects)}] not JSON ({e}): {raw[pos:pos + 80]!r}", file=sys.stderr)
         bad += 1
-        continue
+        break
     if not isinstance(obj, dict):
-        print(f"payload[{i}] JSON but not an object", file=sys.stderr)
+        print(f"payload[{len(objects)}] JSON but not an object", file=sys.stderr)
         bad += 1
         continue
+    objects.append(obj)
     if any(all(abs(a - b) <= tol for a, b in zip(bx, want)) for bx in boxes(obj)):
         hit += 1
-print(f"test4-host: {len(lines)} payload(s) on topic, {hit} carry the detector box")
-if lines:
-    print("test4-host: first payload: " + lines[0].decode("utf-8", "replace")[:400])
-if not lines:
-    sys.exit("FAIL: no payload lines")
+print(f"test4-host: {len(objects)} payload(s) on topic, {hit} carry the detector box")
+if objects:
+    print("test4-host: first payload: " + json.dumps(objects[0])[:400])
+if not objects:
+    sys.exit("FAIL: no payload objects")
 if bad:
-    sys.exit(f"FAIL: {bad} published line(s) are not JSON objects")
+    sys.exit(f"FAIL: {bad} published message(s) are not JSON objects")
 if not hit:
     sys.exit(f"FAIL: no payload carries bbox {want} (±{tol})")
 PY

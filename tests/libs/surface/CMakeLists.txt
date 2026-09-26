@@ -41,6 +41,26 @@ target_link_libraries(test_map_contract PRIVATE nvbufsurface)
 target_compile_options(test_map_contract PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvbufsurface_map_contract COMMAND test_map_contract)
 
+find_path(SYNC_HIP_INCLUDE_DIR hip/hip_runtime_api.h HINTS /opt/rocm/include)
+find_library(SYNC_HIP_LIBRARY amdhip64 HINTS /opt/rocm/lib)
+if(SYNC_HIP_INCLUDE_DIR AND SYNC_HIP_LIBRARY)
+    add_executable(test_nvbufsurface_sync_amd test_nvbufsurface_sync_amd.c)
+    target_include_directories(test_nvbufsurface_sync_amd PRIVATE
+                               ${CMAKE_CURRENT_SOURCE_DIR}/../../../../includes
+                               ${SYNC_HIP_INCLUDE_DIR})
+    target_compile_definitions(test_nvbufsurface_sync_amd PRIVATE __HIP_PLATFORM_AMD__=1)
+    target_link_libraries(test_nvbufsurface_sync_amd PRIVATE nvbufsurface ${SYNC_HIP_LIBRARY})
+    target_compile_options(test_nvbufsurface_sync_amd PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME nvbufsurface_sync_amd COMMAND test_nvbufsurface_sync_amd)
+    set_tests_properties(nvbufsurface_sync_amd PROPERTIES SKIP_RETURN_CODE 77)
+    if(EXISTS "/dev/kfd" AND NVBUFSURFACE_RENDER_NODES)
+        add_test(NAME nvbufsurface_sync_amd_required COMMAND test_nvbufsurface_sync_amd)
+        set_tests_properties(nvbufsurface_sync_amd_required PROPERTIES
+                             ENVIRONMENT "MAINSTREAM_REQUIRE_AMD_SYNC=1;MAINSTREAM_SYNC_GPU_ID=0"
+                             LABELS hardware)
+    endif()
+endif()
+
 # This contract test fakes EGL image ownership and needs no render device.
 # It compiles the internal adapter directly because production only enables
 # the adapter when VA/HIP are available together.
