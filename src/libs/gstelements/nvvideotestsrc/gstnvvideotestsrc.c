@@ -177,14 +177,15 @@ static guint anim_frame(GstNvVideoTestSrc *self)
     return self->filled_frames;
 }
 
-static void fill_host_buffer(GstNvVideoTestSrc *self, GstBuffer *buf)
+static gboolean fill_host_buffer(GstNvVideoTestSrc *self, GstBuffer *buf)
 {
     GstVideoFrame f;
 
     if (!gst_video_frame_map(&f, &self->info, buf, GST_MAP_WRITE))
-        return;
+        return FALSE;
     gst_nv_videotestsrc_host_fill(&f, self->pattern, anim_frame(self), self->horizontal_speed);
     gst_video_frame_unmap(&f);
+    return TRUE;
 }
 
 static gboolean copy_host_to_surf(GstBuffer *buf, GstVideoInfo *info, NvBufSurface *s)
@@ -244,27 +245,33 @@ static GstFlowReturn gst_nv_video_test_src_create(GstPushSrc *psrc, GstBuffer **
                               GST_VIDEO_INFO_HEIGHT(&self->info));
 
     if (self->nvmm) {
+        gboolean filled = FALSE;
+
         surf = alloc_surface(self);
-        if (surf && surf->memType == NVBUF_MEM_CUDA_DEVICE && gst_nv_videotestsrc_hip_available() &&
-            gst_nv_videotestsrc_hip_fill(surf, 0, self->pattern, anim_frame(self),
-                                         self->horizontal_speed)) {
-            gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buffer), nvbuf_quark(), surf,
-                                      nvbuf_qdata_free);
-            surf = NULL;
+        if (surf && surf->memType == NVBUF_MEM_CUDA_DEVICE &&
+            gst_nv_videotestsrc_hip_available())
+            filled = gst_nv_videotestsrc_hip_fill(surf, 0, self->pattern, anim_frame(self),
+                                                  self->horizontal_speed);
+        if (surf && !filled && fill_host_buffer(self, buffer))
+            filled = copy_host_to_surf(buffer, &self->info, surf);
+        if (!filled) {
+            if (surf)
+                NvBufSurfaceDestroy(surf);
+            gst_buffer_unref(buffer);
+            GST_ELEMENT_ERROR(self, RESOURCE, FAILED,
+                              ("Could not fill the negotiated NVMM surface"),
+                              ("pattern=%d, format=%s, memtype=%d", self->pattern,
+                               gst_video_format_to_string(GST_VIDEO_INFO_FORMAT(&self->info)),
+                               self->memtype));
+            return GST_FLOW_ERROR;
         }
-        else {
-            fill_host_buffer(self, buffer);
-            if (surf && copy_host_to_surf(buffer, &self->info, surf)) {
-                gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buffer), nvbuf_quark(), surf,
-                                          nvbuf_qdata_free);
-                surf = NULL;
-            }
-        }
-        if (surf)
-            NvBufSurfaceDestroy(surf);
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buffer), nvbuf_quark(), surf,
+                                  nvbuf_qdata_free);
     }
-    else {
-        fill_host_buffer(self, buffer);
+    else if (!fill_host_buffer(self, buffer)) {
+        gst_buffer_unref(buffer);
+        GST_ELEMENT_ERROR(self, RESOURCE, FAILED, ("Could not fill host video buffer"), (NULL));
+        return GST_FLOW_ERROR;
     }
 
     GST_BUFFER_PTS(buffer) = self->running_time;

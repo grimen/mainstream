@@ -26,6 +26,8 @@
 #include <gst/video/video.h>
 
 #include "gstnvvideotestsrc.h"
+#include "patterns.h"
+#include "nvbufsurface.h"
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -390,6 +392,141 @@ static void test_playing_black_nv12(void)
         gst_buffer_unref(buf);
 }
 
+/* NVMM caps promise a surface payload. A missing VA/HIP allocation may stop
+ * the stream, but must never turn into a successful bare host GstBuffer. */
+typedef struct {
+    guint buffers;
+    guint bare_buffers;
+} NvmmProbe;
+
+static GstPadProbeReturn check_nvmm_payload(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    NvmmProbe *probe = user;
+    GstBuffer *buf;
+    NvBufSurface *surf;
+
+    (void)pad;
+    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
+        return GST_PAD_PROBE_OK;
+    buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    surf = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                     g_quark_from_static_string("nvbufsurface"));
+    probe->buffers++;
+    if (!surf || !surf->surfaceList || surf->numFilled != 1 ||
+        surf->surfaceList[0].colorFormat != NVBUF_COLOR_FORMAT_RGBA)
+        probe->bare_buffers++;
+    return GST_PAD_PROBE_OK;
+}
+
+static void test_nvmm_never_emits_bare_buffer(void)
+{
+    GError *err = NULL;
+    GstElement *pipe, *sink;
+    GstPad *pad;
+    GstBus *bus;
+    GstMessage *msg;
+    NvmmProbe probe = {0};
+
+    pipe = gst_parse_launch("nvvideotestsrc num-buffers=2 pattern=black ! "
+                            "video/x-raw(memory:NVMM),format=RGBA,width=70,height=40,"
+                            "framerate=30/1 ! fakesink name=sink sync=false", &err);
+    CHECK(pipe != NULL && err == NULL, "parse NVMM contract pipeline");
+    if (!pipe) {
+        g_clear_error(&err);
+        return;
+    }
+    sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
+    pad = sink ? gst_element_get_static_pad(sink, "sink") : NULL;
+    CHECK(pad != NULL, "NVMM sink pad");
+    if (pad)
+        gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, check_nvmm_payload, &probe, NULL);
+    bus = gst_element_get_bus(pipe);
+    gst_element_set_state(pipe, GST_STATE_PLAYING);
+    msg = gst_bus_timed_pop_filtered(bus, 8 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    CHECK(msg != NULL, "NVMM pipeline terminates");
+    CHECK(probe.bare_buffers == 0, "NVMM never emits buffer without NvBufSurface");
+    if (msg) {
+        if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS)
+            CHECK(probe.buffers >= 1, "NVMM EOS follows at least one valid surface");
+        gst_message_unref(msg);
+    }
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    if (pad)
+        gst_object_unref(pad);
+    if (sink)
+        gst_object_unref(sink);
+    gst_object_unref(pipe);
+    g_clear_error(&err);
+}
+
+
+static void test_remaining_host_patterns(void)
+{
+    guint n = 0;
+    GstBuffer *buf = play_one("gradient", "RGBA", &n);
+    GstVideoFrame f;
+
+    CHECK(n >= 1 && buf != NULL, "gradient RGBA emits host buffer");
+    if (buf && map_rgba(buf, &f)) {
+        CHECK(px(&f, 2, 8, 0) < px(&f, 65, 8, 0),
+              "gradient red channel rises left to right");
+        gst_video_frame_unmap(&f);
+    }
+    else {
+        CHECK(0, "map gradient RGBA");
+    }
+    if (buf)
+        gst_buffer_unref(buf);
+
+    buf = play_one("mandelbrot", "RGBA", &n);
+    CHECK(n >= 1 && buf != NULL, "mandelbrot RGBA emits host buffer");
+    if (buf && map_rgba(buf, &f)) {
+        CHECK(px(&f, 2, 2, 0) != px(&f, 35, 20, 0) ||
+              px(&f, 2, 2, 1) != px(&f, 35, 20, 1),
+              "mandelbrot image is not flat");
+        gst_video_frame_unmap(&f);
+    }
+    else {
+        CHECK(0, "map mandelbrot RGBA");
+    }
+    if (buf)
+        gst_buffer_unref(buf);
+}
+
+static void test_smpte_speed_wrap(void)
+{
+    GstVideoInfo info;
+    GstBuffer *buf;
+    GstVideoFrame f;
+    const guint frame = 2;
+    const gint speed = G_MAXINT;
+    const gint width = 70;
+    const gint shifted = (gint)(((gint64)frame * speed) % width);
+    const gint expected_bar = (2 + shifted) * 7 / width;
+    static const guint8 bars[7][3] = {{192, 192, 192}, {192, 192, 0}, {0, 192, 192},
+                                      {0, 192, 0},     {192, 0, 192}, {192, 0, 0},
+                                      {0, 0, 192}};
+
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, 70, 40);
+    buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    CHECK(buf != NULL, "allocate speed-wrap frame");
+    if (!buf)
+        return;
+    if (gst_video_frame_map(&f, &info, buf, GST_MAP_WRITE)) {
+        gst_nv_videotestsrc_host_fill(&f, GST_NV_VIDEO_TEST_SRC_SMPTE, frame, speed);
+        CHECK(px(&f, 2, 8, 0) == bars[expected_bar][0] &&
+              px(&f, 2, 8, 1) == bars[expected_bar][1] &&
+              px(&f, 2, 8, 2) == bars[expected_bar][2],
+              "SMPTE speed wraps using full frame count without integer overflow");
+        gst_video_frame_unmap(&f);
+    }
+    else {
+        CHECK(0, "map speed-wrap frame");
+    }
+    gst_buffer_unref(buf);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -403,6 +540,9 @@ int main(int argc, char **argv)
     test_playing_smpte_rgba();
     test_playing_snow_rgba();
     test_playing_black_nv12();
+    test_nvmm_never_emits_bare_buffer();
+    test_remaining_host_patterns();
+    test_smpte_speed_wrap();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
