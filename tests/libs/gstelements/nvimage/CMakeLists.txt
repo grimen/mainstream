@@ -2,6 +2,7 @@ add_executable(test_nvjpeg test_nvjpeg.c)
 target_link_libraries(test_nvjpeg PRIVATE gstelements_nvimage)
 target_compile_options(test_nvjpeg PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvjpeg COMMAND test_nvjpeg)
+set_tests_properties(nvjpeg PROPERTIES ENVIRONMENT "G_DEBUG=fatal-criticals")
 
 add_executable(test_nvimage test_nvimage.c)
 target_link_libraries(test_nvimage PRIVATE gstelements_nvimage)

@@ -83,9 +83,13 @@ void gst_nv_image_drop_child(GstBin *bin, GstElement **slot)
     e = *slot;
     if (!e)
         return;
-    if (GST_OBJECT_PARENT(e) == GST_OBJECT(bin))
+    if (GST_OBJECT_PARENT(e) == GST_OBJECT(bin)) {
+        /* A READY_TO_PAUSED rebuild can tear down children after the parent
+         * bin has already moved them to READY. Bring each child to NULL before
+         * unparenting it so GStreamer can dispose its resources cleanly. */
+        gst_element_set_state(e, GST_STATE_NULL);
         gst_bin_remove(bin, e);
-    else {
+    } else {
         gst_object_ref_sink(e);
         gst_object_unref(e);
     }
