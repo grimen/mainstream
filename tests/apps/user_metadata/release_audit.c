@@ -19,8 +19,8 @@ void __real_nvds_add_user_meta_to_frame(NvDsFrameMeta *frame_meta, NvDsUserMeta 
 
 static void report(void)
 {
-    printf("METADATA_RELEASE_AUDIT attached=%u released=%u freed=%u failures=%u\n",
-           attached_count, released_count, freed_count, failures);
+    printf("METADATA_RELEASE_AUDIT attached=%u released=%u freed=%u failures=%u\n", attached_count,
+           released_count, freed_count, failures);
     fflush(stdout);
 }
 
@@ -46,7 +46,8 @@ void __wrap_nvds_add_user_meta_to_frame(NvDsFrameMeta *frame_meta, NvDsUserMeta 
     attached_count++;
     if (!user_meta || !user_meta->base_meta.release_func) {
         failures++;
-    } else {
+    }
+    else {
         if (!sample_release)
             sample_release = user_meta->base_meta.release_func;
         else if (sample_release != user_meta->base_meta.release_func)

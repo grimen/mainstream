@@ -393,8 +393,8 @@ static void test_unlimited_wait_can_be_cancelled(void)
         return;
     }
     GstElement *src = gst_bin_get_by_name(GST_BIN(pipe), "usrc");
-    g_object_set(src, "socket-path", path, "connection-attempts", -1,
-                 "connection-interval", G_GUINT64_CONSTANT(1000), NULL);
+    g_object_set(src, "socket-path", path, "connection-attempts", -1, "connection-interval",
+                 G_GUINT64_CONSTANT(1000), NULL);
     gst_object_unref(src);
     DelayedSource start = {pipe, GST_STATE_CHANGE_FAILURE, 0};
     GThread *thread = g_thread_new("cancel-unixfdsrc", start_delayed_source, &start);
@@ -425,10 +425,13 @@ static void test_unlimited_connection_attempts(void)
     snprintf(path, sizeof(path), "/tmp/nvunixfd-delayed-%d", (int)getpid());
     unlink(path);
     GError *err = NULL;
-    GstElement *sink_pipe = gst_parse_launch("videotestsrc num-buffers=4 is-live=true ! "
-                                             "video/x-raw,format=NV12,width=64,height=64,framerate=10/1 ! "
-                                             "nvunixfdsink name=usink sync=false", &err);
-    GstElement *src_pipe = gst_parse_launch("nvunixfdsrc name=usrc ! fakesink name=fs sync=false", &err);
+    GstElement *sink_pipe =
+        gst_parse_launch("videotestsrc num-buffers=4 is-live=true ! "
+                         "video/x-raw,format=NV12,width=64,height=64,framerate=10/1 ! "
+                         "nvunixfdsink name=usink sync=false",
+                         &err);
+    GstElement *src_pipe =
+        gst_parse_launch("nvunixfdsrc name=usrc ! fakesink name=fs sync=false", &err);
     CHECK(sink_pipe && src_pipe, "delayed-server pipelines parse");
     if (!sink_pipe || !src_pipe) {
         if (sink_pipe)
@@ -441,8 +444,8 @@ static void test_unlimited_connection_attempts(void)
     GstElement *usink = gst_bin_get_by_name(GST_BIN(sink_pipe), "usink");
     GstElement *usrc = gst_bin_get_by_name(GST_BIN(src_pipe), "usrc");
     g_object_set(usink, "socket-path", path, NULL);
-    g_object_set(usrc, "socket-path", path, "connection-attempts", -1,
-                 "connection-interval", G_GUINT64_CONSTANT(1000), NULL);
+    g_object_set(usrc, "socket-path", path, "connection-attempts", -1, "connection-interval",
+                 G_GUINT64_CONSTANT(1000), NULL);
     gst_object_unref(usink);
     gst_object_unref(usrc);
     RoundtripCtx received = {0, FALSE, GST_CLOCK_TIME_NONE};
@@ -466,8 +469,7 @@ static void test_unlimited_connection_attempts(void)
     if (msg)
         gst_message_unref(msg);
     GstBus *src_bus = gst_element_get_bus(src_pipe);
-    msg = gst_bus_timed_pop_filtered(src_bus, 3 * GST_SECOND,
-                                     GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    msg = gst_bus_timed_pop_filtered(src_bus, 3 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
     CHECK(received.count >= 1, "delayed source receives frames after socket appears");
     if (msg)
         gst_message_unref(msg);

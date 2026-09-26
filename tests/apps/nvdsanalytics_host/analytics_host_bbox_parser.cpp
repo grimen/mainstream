@@ -10,11 +10,11 @@
 
 #include <atomic>
 
-extern "C" bool NvDsInferParseAnalyticsHostBoxes(
-    const std::vector<NvDsInferLayerInfo> &outputLayersInfo,
-    const NvDsInferNetworkInfo &networkInfo,
-    const NvDsInferParseDetectionParams &detectionParams,
-    std::vector<NvDsInferObjectDetectionInfo> &objectList)
+extern "C" bool
+NvDsInferParseAnalyticsHostBoxes(const std::vector<NvDsInferLayerInfo> &outputLayersInfo,
+                                 const NvDsInferNetworkInfo &networkInfo,
+                                 const NvDsInferParseDetectionParams &detectionParams,
+                                 std::vector<NvDsInferObjectDetectionInfo> &objectList)
 {
     (void)outputLayersInfo;
     (void)networkInfo;

@@ -91,8 +91,8 @@ static void check_pool_contract(void)
     GstCaps *caps = gst_caps_from_string("video/x-raw,width=32,height=16,format=NV12");
     GstStructure *config = gst_buffer_pool_get_config(pool);
     gst_buffer_pool_config_set_params(config, caps, sizeof(NvBufSurface), 2, 2);
-    gst_structure_set(config, "memtype", G_TYPE_UINT, (guint)NVBUF_MEM_SYSTEM,
-                      "batch-size", G_TYPE_UINT, 3, NULL);
+    gst_structure_set(config, "memtype", G_TYPE_UINT, (guint)NVBUF_MEM_SYSTEM, "batch-size",
+                      G_TYPE_UINT, 3, NULL);
     CHECK(gst_buffer_pool_set_config(pool, config), "NV12 pool configured");
     CHECK(gst_buffer_pool_set_active(pool, TRUE), "NV12 pool activated");
     GstBuffer *first = NULL, *second = NULL, *third = NULL;
@@ -115,7 +115,8 @@ static void check_pool_contract(void)
             CHECK(s->surfaceList[0].colorFormat == NVBUF_COLOR_FORMAT_NV12,
                   "NV12 caps allocate NV12 surface");
             gst_buffer_unmap(first, &map);
-        } else {
+        }
+        else {
             CHECK(FALSE, "surface descriptor maps");
         }
         CHECK(gst_buffer_get_nvds_batch_meta(first) == NULL,
@@ -135,8 +136,8 @@ static void check_pool_contract(void)
     caps = gst_caps_from_string("video/x-raw,width=24,height=12,format=GRAY8");
     config = gst_buffer_pool_get_config(pool);
     gst_buffer_pool_config_set_params(config, caps, sizeof(NvBufSurface), 1, 1);
-    gst_structure_set(config, "memtype", G_TYPE_UINT, (guint)NVBUF_MEM_SYSTEM,
-                      "batch-size", G_TYPE_UINT, 1, NULL);
+    gst_structure_set(config, "memtype", G_TYPE_UINT, (guint)NVBUF_MEM_SYSTEM, "batch-size",
+                      G_TYPE_UINT, 1, NULL);
     CHECK(gst_buffer_pool_set_config(pool, config), "pool reconfigured after stop");
     CHECK(gst_buffer_pool_set_active(pool, TRUE), "reconfigured pool activated");
     GstBuffer *gray = NULL;
@@ -151,7 +152,8 @@ static void check_pool_contract(void)
                       s->surfaceList[0].colorFormat == NVBUF_COLOR_FORMAT_GRAY8,
                   "new caps and batch replace old allocation");
             gst_buffer_unmap(gray, &map);
-        } else {
+        }
+        else {
             CHECK(FALSE, "reconfigured surface descriptor maps");
         }
         gst_buffer_unref(gray);
@@ -195,7 +197,8 @@ static void check_pool_contract(void)
                     CHECK(s->memType == NVBUF_MEM_CUDA_DEVICE,
                           "device request never falls back to SYSTEM memory");
                     gst_buffer_unmap(device, &map);
-                } else {
+                }
+                else {
                     CHECK(FALSE, "device surface descriptor maps");
                 }
                 gst_buffer_unref(device);

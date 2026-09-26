@@ -61,11 +61,11 @@ typedef struct {
     GCond cond;
     GQueue bufs; /* GstBuffer*, in arrival order */
     gboolean eos;
-    guint after_eos;      /* buffers the chain saw after EOS (must stay 0) */
-    guint deleted[N_SRC]; /* per-source PAD_DELETED events */
-    guint stream_eos[N_SRC]; /* per-source STREAM_EOS events */
+    guint after_eos;            /* buffers the chain saw after EOS (must stay 0) */
+    guint deleted[N_SRC];       /* per-source PAD_DELETED events */
+    guint stream_eos[N_SRC];    /* per-source STREAM_EOS events */
     guint after_deleted[N_SRC]; /* frames from a source after its deletion event */
-    gboolean gate_closed; /* hold the mux thread inside gst_pad_push */
+    gboolean gate_closed;       /* hold the mux thread inside gst_pad_push */
     gboolean in_push;
 } Recv;
 

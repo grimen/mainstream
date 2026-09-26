@@ -218,7 +218,7 @@ unset WAYLAND_DISPLAY || true
 # path (filesrc/tee/queue), prepend ours, add the h264parse stub only when
 # the system factory is absent.
 GST_PLUGIN_PATH=$PLUGIN_DIR
-if ! GST_PLUGIN_PATH= gst-inspect-1.0 h264parse >/dev/null 2>&1; then
+if ! GST_PLUGIN_PATH='' gst-inspect-1.0 h264parse >/dev/null 2>&1; then
     if [ -n "$STUB_DIR" ] && [ -d "$STUB_DIR" ]; then
         GST_PLUGIN_PATH=$PLUGIN_DIR:$STUB_DIR
         echo "test4-host: system h264parse missing; using stub in $STUB_DIR"

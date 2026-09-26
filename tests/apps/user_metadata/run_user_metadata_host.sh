@@ -30,7 +30,7 @@ trap 'rm -rf "$work"' EXIT HUP INT TERM
 # Keep system filesrc and parser paths. Add the parser stand-in only if the
 # system does not provide h264parse (as with sample_test1's host harness).
 GST_PLUGIN_PATH=$PLUGIN_DIR
-if ! GST_PLUGIN_PATH= gst-inspect-1.0 h264parse >/dev/null 2>&1; then
+if ! GST_PLUGIN_PATH='' gst-inspect-1.0 h264parse >/dev/null 2>&1; then
     [ -d "$STUB_DIR" ] || skip "h264parse and parser stand-in unavailable"
     GST_PLUGIN_PATH=$PLUGIN_DIR:$STUB_DIR
 fi

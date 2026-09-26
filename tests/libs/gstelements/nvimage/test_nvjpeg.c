@@ -318,7 +318,8 @@ static void test_host_output_options(void)
                             "video/x-raw,format=RGB,width=64,height=64,framerate=10/1 ! "
                             "nvjpegenc name=enc hw-encode=false OutputGray=true quality=72 ! "
                             "nvjpegdec name=dec hw-decode=false nv12output=true ! "
-                            "fakesink name=sink sync=false", &err);
+                            "fakesink name=sink sync=false",
+                            &err);
     CHECK(pipe != NULL && err == NULL, "host options parse");
     if (!pipe) {
         g_clear_error(&err);
@@ -343,7 +344,8 @@ static void test_host_output_options(void)
         g_clear_error(&e);
         g_free(dbg);
         g_fail++;
-    } else {
+    }
+    else {
         CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "host options EOS");
         CHECK(nbuf == 2, "host options two frames");
         CHECK(components == 1, "OutputGray encodes one JPEG component");
@@ -356,8 +358,9 @@ static void test_host_output_options(void)
         gst_caps_unref(caps);
     inner = gst_bin_get_by_name(GST_BIN(enc), "codec");
     factory = inner ? gst_element_get_factory(inner) : NULL;
-    CHECK(factory && g_strcmp0(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)),
-                               "jpegenc") == 0, "hw-encode=false selects host jpegenc");
+    CHECK(factory &&
+              g_strcmp0(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)), "jpegenc") == 0,
+          "hw-encode=false selects host jpegenc");
     if (inner) {
         g_object_get(inner, "quality", &quality, NULL);
         CHECK(quality == 72, "quality reaches host jpegenc");
@@ -365,8 +368,9 @@ static void test_host_output_options(void)
     }
     inner = gst_bin_get_by_name(GST_BIN(dec), "codec");
     factory = inner ? gst_element_get_factory(inner) : NULL;
-    CHECK(factory && g_strcmp0(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)),
-                               "jpegdec") == 0, "hw-decode=false selects host jpegdec");
+    CHECK(factory &&
+              g_strcmp0(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)), "jpegdec") == 0,
+          "hw-decode=false selects host jpegdec");
     if (inner)
         gst_object_unref(inner);
     if (msg)
@@ -392,7 +396,8 @@ static void test_host_output_options(void)
         g_clear_error(&e);
         g_free(dbg);
         g_fail++;
-    } else {
+    }
+    else {
         CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "host options restart EOS");
         CHECK(nbuf == 4, "host options restart two more frames");
         CHECK(components == 3, "READY OutputGray change encodes color JPEG");

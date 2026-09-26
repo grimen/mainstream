@@ -393,14 +393,11 @@ typedef struct {
 G_DEFINE_TYPE(GstFailingVaDec, gst_failing_va_dec, GST_TYPE_ELEMENT);
 
 static GstStaticPadTemplate failing_va_sink =
-    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS,
-                            GST_STATIC_CAPS("video/x-h264"));
+    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS("video/x-h264"));
 static GstStaticPadTemplate failing_va_src =
-    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS,
-                            GST_STATIC_CAPS("video/x-raw"));
+    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS("video/x-raw"));
 
-static GstStateChangeReturn failing_va_change_state(GstElement *element,
-                                                     GstStateChange transition)
+static GstStateChangeReturn failing_va_change_state(GstElement *element, GstStateChange transition)
 {
     if (transition == GST_STATE_CHANGE_READY_TO_PAUSED)
         return GST_STATE_CHANGE_FAILURE;
@@ -419,8 +416,10 @@ static void gst_failing_va_dec_class_init(GstFailingVaDecClass *klass)
 
 static void gst_failing_va_dec_init(GstFailingVaDec *self)
 {
-    gst_element_add_pad(GST_ELEMENT(self), gst_pad_new_from_static_template(&failing_va_sink, "sink"));
-    gst_element_add_pad(GST_ELEMENT(self), gst_pad_new_from_static_template(&failing_va_src, "src"));
+    gst_element_add_pad(GST_ELEMENT(self),
+                        gst_pad_new_from_static_template(&failing_va_sink, "sink"));
+    gst_element_add_pad(GST_ELEMENT(self),
+                        gst_pad_new_from_static_template(&failing_va_src, "src"));
 }
 
 static GstPadProbeReturn count_output(GstPad *pad, GstPadProbeInfo *info, gpointer user)
@@ -442,18 +441,21 @@ static void test_va_start_failure_falls_back_to_host(void)
     guint nbuf = 0;
     const char *name;
 
-    if (have_factory("vah264dec") || !have_factory("x264enc") ||
-        !have_factory("h264parse") || !have_factory("avdec_h264")) {
-        printf("SKIP VA startup fallback fixture: need x264enc/h264parse/avdec_h264 and no real vah264dec\n");
+    if (have_factory("vah264dec") || !have_factory("x264enc") || !have_factory("h264parse") ||
+        !have_factory("avdec_h264")) {
+        printf("SKIP VA startup fallback fixture: need x264enc/h264parse/avdec_h264 and no real "
+               "vah264dec\n");
         return;
     }
     CHECK(gst_element_register(NULL, "vah264dec", GST_RANK_PRIMARY + 10,
-                               gst_failing_va_dec_get_type()), "register failing VA decoder");
+                               gst_failing_va_dec_get_type()),
+          "register failing VA decoder");
     pipe = gst_parse_launch("videotestsrc num-buffers=3 ! "
                             "video/x-raw,format=I420,width=64,height=64,framerate=30/1 ! "
                             "x264enc tune=zerolatency speed-preset=ultrafast byte-stream=true "
                             "bframes=0 ! h264parse ! "
-                            "nvv4l2decoder name=dec ! fakesink name=sink sync=false", &err);
+                            "nvv4l2decoder name=dec ! fakesink name=sink sync=false",
+                            &err);
     CHECK(pipe != NULL && err == NULL, "VA startup fallback parse");
     if (!pipe) {
         g_clear_error(&err);
@@ -476,7 +478,8 @@ static void test_va_start_failure_falls_back_to_host(void)
         g_clear_error(&e);
         g_free(dbg);
         g_fail++;
-    } else {
+    }
+    else {
         CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "VA startup fallback EOS");
         CHECK(nbuf == 3, "VA startup fallback delivers decoded frames");
     }

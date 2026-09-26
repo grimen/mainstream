@@ -375,8 +375,7 @@ static GstBuffer *audio_from_wire(const guint8 *data, gsize len)
             !take_u32(&p, end, &a->rate) || !take_u32(&p, end, &a->dataSize) ||
             !take_u32(&p, end, &a->padId) || !take_u32(&p, end, &a->sourceId) ||
             !take_u64(&p, end, &a->ntpTimestamp) || !take_u64(&p, end, &a->bufPts) ||
-            !take_u64(&p, end, &a->duration) || !a->dataSize ||
-            (gsize)(end - p) < a->dataSize) {
+            !take_u64(&p, end, &a->duration) || !a->dataSize || (gsize)(end - p) < a->dataSize) {
             audio_batch_free(batch);
             return NULL;
         }
@@ -575,8 +574,8 @@ static gboolean sink_event(GstBaseSink *sink, GstEvent *event)
         if (!recv_u32(self->p.io, &ack) || ack != EOS_ACK)
             return FALSE;
     }
-    return GST_BASE_SINK_CLASS(g_type_class_peek_parent(G_OBJECT_GET_CLASS(sink)))->event(sink,
-                                                                                           event);
+    return GST_BASE_SINK_CLASS(g_type_class_peek_parent(G_OBJECT_GET_CLASS(sink)))
+        ->event(sink, event);
 }
 
 static void gst_nvdsucx_server_sink_class_init(GstNvDsUcxServerSinkClass *klass)
@@ -742,8 +741,7 @@ static GstFlowReturn src_create(GstPushSrc *src, GstBuffer **buf)
         /* The upstream mode-2 server requests NVMM even when the CPU client
          * mux sends accessible host video. Advertise the host-memory alias
          * only for this explicitly enabled compatibility path. */
-        if (self->is_server &&
-            g_strcmp0(g_getenv("MAINSTREAM_CPU_NVMM_ALIAS"), "1") == 0 &&
+        if (self->is_server && g_strcmp0(g_getenv("MAINSTREAM_CPU_NVMM_ALIAS"), "1") == 0 &&
             gst_caps_get_size(caps) == 1 &&
             gst_structure_has_name(gst_caps_get_structure(caps, 0), "video/x-raw")) {
             caps = gst_caps_make_writable(caps);

@@ -450,8 +450,7 @@ static void test_default_sequence_stays_stable(void)
     GstElement *e = make_tr();
     if (!e)
         return;
-    g_object_set(e, "ll-lib-file", NVMOT_MOCK_SO, "tracker-width", 64,
-                 "tracker-height", 64, NULL);
+    g_object_set(e, "ll-lib-file", NVMOT_MOCK_SO, "tracker-width", 64, "tracker-height", 64, NULL);
     GstHarness *h = gst_harness_new_with_element(e, "sink", "src");
     gst_harness_set_caps_str(h, "video/x-raw,format=RGBA,width=64,height=64,framerate=30/1",
                              "video/x-raw,format=RGBA,width=64,height=64,framerate=30/1");
@@ -464,8 +463,7 @@ static void test_default_sequence_stays_stable(void)
     push_probe_batch(h, reversed, 2, reordered);
     CHECK(first[0] != UNTRACKED_OBJECT_ID && first[1] != UNTRACKED_OBJECT_ID,
           "default sources tracked");
-    CHECK(alone[0] == first[1] && reordered[0] == first[1] &&
-              reordered[1] == first[0],
+    CHECK(alone[0] == first[1] && reordered[0] == first[1] && reordered[1] == first[0],
           "default sequence slot persists across missing and reordered frames");
     gst_harness_teardown(h);
     gst_object_unref(e);
