@@ -27,7 +27,6 @@ GST_DEBUG_CATEGORY_STATIC(gst_nv_unixfd_debug);
 #define DEFAULT_SOCKET_TYPE G_UNIX_SOCKET_ADDRESS_PATH
 #define DEFAULT_CONNECTION_ATTEMPTS -1
 #define DEFAULT_CONNECTION_INTERVAL G_GUINT64_CONSTANT(1000000)
-#define UNLIMITED_ATTEMPT_CAP 30
 
 static gboolean have_factory(const char *name)
 {
@@ -72,26 +71,6 @@ static gboolean ghost_to(GstGhostPad *ghost, GstElement *child, const char *pad_
     if (p)
         gst_object_unref(p);
     return ok;
-}
-
-static gboolean wait_socket_path(const char *path, gint attempts, guint64 interval_us)
-{
-    gint n = 0;
-    gint cap = attempts;
-    if (!path || path[0] == '\0')
-        return FALSE;
-    if (cap < 0)
-        cap = UNLIMITED_ATTEMPT_CAP;
-    if (interval_us == 0)
-        interval_us = DEFAULT_CONNECTION_INTERVAL;
-    for (;;) {
-        if (g_file_test(path, G_FILE_TEST_EXISTS))
-            return TRUE;
-        if (n >= cap)
-            return FALSE;
-        g_usleep(interval_us);
-        n++;
-    }
 }
 
 /* ---- nvunixfdsink ---- */
@@ -426,6 +405,9 @@ struct _GstNvUnixFdSrc {
     gchar *meta_deserialization_lib;
     gint connection_attempts;
     guint64 connection_interval;
+    GMutex wait_lock;
+    GCond wait_cond;
+    guint wait_generation;
     guint noop_logged;
 };
 
@@ -500,6 +482,84 @@ static gboolean gst_nv_unixfdsrc_build(GstNvUnixFdSrc *self)
     return FALSE;
 }
 
+typedef struct {
+    GstNvUnixFdSrc *self;
+    GstElement *child;
+    gchar *path;
+    gint attempts;
+    guint64 interval_us;
+    guint generation;
+} SocketWait;
+
+static void gst_nv_unixfdsrc_cancel_wait(GstNvUnixFdSrc *self)
+{
+    g_mutex_lock(&self->wait_lock);
+    self->wait_generation++;
+    g_cond_broadcast(&self->wait_cond);
+    g_mutex_unlock(&self->wait_lock);
+}
+
+static gpointer gst_nv_unixfdsrc_wait_socket(gpointer data)
+{
+    SocketWait *wait = data;
+    GstNvUnixFdSrc *self = wait->self;
+    gint attempted = 0;
+    gboolean found = FALSE, expired = FALSE;
+
+    g_mutex_lock(&self->wait_lock);
+    while (wait->generation == self->wait_generation) {
+        if (g_file_test(wait->path, G_FILE_TEST_EXISTS)) {
+            found = TRUE;
+            break;
+        }
+        if (wait->attempts >= 0 && attempted >= wait->attempts) {
+            expired = TRUE;
+            break;
+        }
+        guint64 interval = wait->interval_us ? wait->interval_us : DEFAULT_CONNECTION_INTERVAL;
+        gint64 now = g_get_monotonic_time();
+        gint64 deadline =
+            interval > (guint64)(G_MAXINT64 - now) ? G_MAXINT64 : now + (gint64)interval;
+        if (!g_cond_wait_until(&self->wait_cond, &self->wait_lock, deadline))
+            attempted++;
+    }
+    if (found && wait->generation == self->wait_generation)
+        gst_element_set_locked_state(wait->child, FALSE);
+    else
+        found = FALSE;
+    g_mutex_unlock(&self->wait_lock);
+
+    if (found) {
+        /* The parent may already be PAUSED or PLAYING. A concurrent stop will
+         * instead synchronize the child to its newer downward target. */
+        gst_element_sync_state_with_parent(wait->child);
+    }
+    else if (expired) {
+        GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND, ("socket-path %s not present", wait->path),
+                          ("connection-attempts=%d", wait->attempts));
+    }
+    gst_object_unref(wait->child);
+    gst_object_unref(self);
+    g_free(wait->path);
+    g_free(wait);
+    return NULL;
+}
+
+static void gst_nv_unixfdsrc_start_wait(GstNvUnixFdSrc *self)
+{
+    SocketWait *wait = g_new0(SocketWait, 1);
+    wait->self = gst_object_ref(self);
+    wait->child = gst_object_ref(self->inner);
+    wait->path = g_strdup(self->socket_path);
+    wait->attempts = self->connection_attempts;
+    wait->interval_us = self->connection_interval;
+    g_mutex_lock(&self->wait_lock);
+    wait->generation = ++self->wait_generation;
+    g_mutex_unlock(&self->wait_lock);
+    GThread *thread = g_thread_new("nvunixfd-socket", gst_nv_unixfdsrc_wait_socket, wait);
+    g_thread_unref(thread);
+}
+
 static GstStateChangeReturn gst_nv_unixfdsrc_change_state(GstElement *element,
                                                           GstStateChange transition)
 {
@@ -508,16 +568,33 @@ static GstStateChangeReturn gst_nv_unixfdsrc_change_state(GstElement *element,
         if (!gst_nv_unixfdsrc_build(self))
             return GST_STATE_CHANGE_FAILURE;
     }
-    if (transition == GST_STATE_CHANGE_READY_TO_PAUSED &&
-        self->socket_type == G_UNIX_SOCKET_ADDRESS_PATH && self->socket_path) {
-        if (!wait_socket_path(self->socket_path, self->connection_attempts,
-                              self->connection_interval)) {
-            GST_ERROR_OBJECT(self, "socket-path %s not present", self->socket_path);
-            return GST_STATE_CHANGE_FAILURE;
-        }
+    if (transition == GST_STATE_CHANGE_PAUSED_TO_READY ||
+        transition == GST_STATE_CHANGE_READY_TO_NULL) {
+        gst_nv_unixfdsrc_cancel_wait(self);
+        /* A waiting child was kept in READY; unlock it before the bin drives
+         * children downward, so teardown never disposes a live child. */
+        if (self->inner)
+            gst_element_set_locked_state(self->inner, FALSE);
     }
+    gboolean wait_for_socket = transition == GST_STATE_CHANGE_READY_TO_PAUSED &&
+                               self->socket_type == G_UNIX_SOCKET_ADDRESS_PATH &&
+                               self->socket_path &&
+                               !g_file_test(self->socket_path, G_FILE_TEST_EXISTS);
+    if (wait_for_socket)
+        gst_element_set_locked_state(self->inner, TRUE);
     GstStateChangeReturn ret =
         GST_ELEMENT_CLASS(gst_nv_unixfdsrc_parent_class)->change_state(element, transition);
+    if (wait_for_socket) {
+        if (ret != GST_STATE_CHANGE_FAILURE) {
+            gst_nv_unixfdsrc_start_wait(self);
+            /* The locked source is live. Report NO_PREROLL so the containing
+             * pipeline can enter PLAYING before the socket appears. */
+            if (ret == GST_STATE_CHANGE_SUCCESS)
+                ret = GST_STATE_CHANGE_NO_PREROLL;
+        }
+        else
+            gst_element_set_locked_state(self->inner, FALSE);
+    }
     if (transition == GST_STATE_CHANGE_READY_TO_NULL)
         gst_nv_unixfdsrc_teardown(self);
     return ret;
@@ -611,6 +688,9 @@ static void gst_nv_unixfdsrc_get_property(GObject *obj, guint prop_id, GValue *v
 static void gst_nv_unixfdsrc_finalize(GObject *obj)
 {
     GstNvUnixFdSrc *self = GST_NV_UNIXFDSRC(obj);
+    gst_nv_unixfdsrc_cancel_wait(self);
+    g_mutex_clear(&self->wait_lock);
+    g_cond_clear(&self->wait_cond);
     g_free(self->socket_path);
     g_free(self->meta_deserialization_lib);
     G_OBJECT_CLASS(gst_nv_unixfdsrc_parent_class)->finalize(obj);
@@ -689,6 +769,8 @@ static void gst_nv_unixfdsrc_init(GstNvUnixFdSrc *self)
     self->gpu_id = DEFAULT_GPU_ID;
     self->connection_attempts = DEFAULT_CONNECTION_ATTEMPTS;
     self->connection_interval = DEFAULT_CONNECTION_INTERVAL;
+    g_mutex_init(&self->wait_lock);
+    g_cond_init(&self->wait_cond);
 }
 
 gboolean gst_nv_unixfd_register(GstPlugin *plugin)

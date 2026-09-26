@@ -1,6 +1,6 @@
 {
   description = ''
-    mainstream CPU userspace: cmake, GStreamer (incl. h264parse/x264enc), yaml-cpp, libva, rdkafka, hiredis, redis-server, rabbitmq-c, mosquitto.
+    mainstream CPU userspace: cmake, GStreamer (incl. h264parse/x264enc/mp4mux/matroskamux), yaml-cpp, libva, rdkafka, hiredis, redis-server, rabbitmq-c, mosquitto.
     System-wide (no Nix): sudo scripts/install-cpu-deps.sh
     HIP/host MIGraphX stay on /opt/rocm. Optional Nix ORT+MIGraphX EP:
       nix develop .#ort-mgx
@@ -144,6 +144,8 @@
                 command -v redis-server >/dev/null
                 gst-inspect-1.0 h264parse >/dev/null
                 gst-inspect-1.0 x264enc >/dev/null
+                gst-inspect-1.0 mp4mux >/dev/null
+                gst-inspect-1.0 matroskamux >/dev/null
                 gst-inspect-1.0 filesrc >/dev/null
                 gst-inspect-1.0 videotestsrc >/dev/null
                 gst-inspect-1.0 avdec_h264 >/dev/null

@@ -15,8 +15,12 @@
  * limitations under the License.
  */
 
+/* mainstream patch #431: let SIGINT drain live RTSP through pipeline EOS.
+ * Rebase record: patches/0004-testsr-graceful-eos.patch. */
+
 #include <gst/gst.h>
 #include <glib.h>
+#include <glib-unix.h>
 #include <stdio.h>
 #include <string.h>
 #include <cuda_runtime_api.h>
@@ -122,6 +126,37 @@ GOptionEntry entries[] = {
 static GstElement *pipeline = NULL, *tee_pre_decode = NULL;
 static NvDsSRContext *nvdssrCtx = NULL;
 static GMainLoop *loop = NULL;
+
+static guint record_event_timer_id = 0;
+
+static gboolean
+send_source_eos (GstElement * element, GstPad * pad, gpointer data)
+{
+  gboolean *sent = (gboolean *) data;
+  (void) element;
+  if (gst_pad_is_linked (pad))
+    *sent |= gst_pad_push_event (pad, gst_event_new_eos ());
+  return TRUE;
+}
+
+static gboolean
+graceful_shutdown (gpointer data)
+{
+  GstElement *active_pipeline = GST_ELEMENT (data);
+  GstElement *source = gst_bin_get_by_name (GST_BIN (active_pipeline), "rtsp-source");
+  gboolean sent = FALSE;
+  if (record_event_timer_id != 0) {
+    g_source_remove (record_event_timer_id);
+    record_event_timer_id = 0;
+  }
+  if (source) {
+    gst_element_foreach_src_pad (source, send_source_eos, &sent);
+    gst_object_unref (source);
+  }
+  if (!sent)
+    g_printerr ("Unable to send EOS to RTSP source pad\n");
+  return G_SOURCE_REMOVE;
+}
 
 static gboolean
 bus_call (GstBus * bus, GstMessage * msg, gpointer data)
@@ -329,6 +364,7 @@ main (int argc, char *argv[])
   /* Create gstreamer elements */
   /* Create Pipeline element that will form a connection of other elements */
   pipeline = gst_pipeline_new ("dstest-sr-pipeline");
+  g_unix_signal_add (SIGINT, graceful_shutdown, pipeline);
 
   source = gst_element_factory_make ("rtspsrc", "rtsp-source");
   g_object_set (G_OBJECT (source), "location", argv[1], NULL);
@@ -571,8 +607,8 @@ main (int argc, char *argv[])
   }
 
   if (nvdssrCtx) {
-    g_timeout_add (SMART_REC_INTERVAL * 1000, smart_record_event_generator,
-        nvdssrCtx);
+    record_event_timer_id = g_timeout_add (SMART_REC_INTERVAL * 1000,
+        smart_record_event_generator, nvdssrCtx);
   }
 
   /* Set the pipeline to "playing" state */

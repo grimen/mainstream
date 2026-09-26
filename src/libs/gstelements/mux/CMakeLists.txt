@@ -5,7 +5,7 @@ pkg_check_modules(YAML REQUIRED IMPORTED_TARGET yaml-cpp)
 add_library(gstelements_mux STATIC gstnvstreammux.c gstnvstreamdemux.c mux_audio_meta.c mux_blit.c
                                    mux_hip.c)
 target_include_directories(gstelements_mux PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(gstelements_mux PUBLIC PkgConfig::GST PkgConfig::YAML nvds_meta nvdsgst_meta
+target_link_libraries(gstelements_mux PUBLIC PkgConfig::GST PkgConfig::YAML nvds_meta nvdsgst_meta gst_helper
                                              nvbufsurface)
 target_compile_options(gstelements_mux PRIVATE -Wall -Wextra -Werror)
 set_target_properties(gstelements_mux PROPERTIES POSITION_INDEPENDENT_CODE ON)

@@ -30,6 +30,8 @@ FACTORY_ALIASES = {
     "nvosdbin": "nvdsosd",
     "nvdsosdbin": "nvdsosd",
     "nvinferbin": "nvinfer",
+    # Logging has no effect on the frame path when the optional DS logger is absent.
+    "nvdslogger": "identity",
 }
 
 

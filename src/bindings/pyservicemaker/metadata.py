@@ -15,6 +15,7 @@ from __future__ import annotations
 import ctypes
 
 from . import osd as _osd
+from ._analytics import AnalyticsUserMetadata
 
 # nvdsmeta.h: `gfloat confidence; gfloat tracker_confidence;` come right before
 # `NvOSD_RectParams rect_params;`. NvOSD_RectParams starts with a float, so the
@@ -119,6 +120,13 @@ class FrameMetadata:
             if data:
                 yield ObjectMetadata(self._pyds, self._pyds.NvDsObjectMeta.cast(data))
             node = node.next
+
+    @property
+    def nvdsanalytics_frame_items(self):
+        yield from _analytics_items(
+            self._pyds, self._frame.frame_user_meta_list,
+            self._pyds.NvDsMetaType.NVDS_FRAME_META_NVDSANALYTICS, "frame"
+        )
 
     @property
     def tensor_items(self):
@@ -229,6 +237,13 @@ class ObjectMetadata:
         return _RectParams(self._rect_raw())
 
     @property
+    def nvdsanalytics_obj_items(self):
+        yield from _analytics_items(
+            self._pyds, self._obj.obj_user_meta_list,
+            self._pyds.NvDsMetaType.NVDS_OBJ_META_NVDSANALYTICS, "obj"
+        )
+
+    @property
     def parent(self):
         return self._parent
 
@@ -316,3 +331,13 @@ class _DisplayMetaStub:
     def add_line(self, line):
         _ = line
         return False
+
+
+def _analytics_items(pyds, head, expected_type, kind):
+    node = head
+    while node:
+        if node.data:
+            meta = pyds.NvDsUserMeta.cast(node.data)
+            if meta.base_meta.meta_type == expected_type and meta.user_meta_data:
+                yield AnalyticsUserMetadata(meta.user_meta_data, kind)
+        node = node.next

@@ -34,6 +34,7 @@
 #include "mux_hip.h"
 
 #include "gstnvdsmeta.h"
+#include "gst-nvevent.h"
 #include "nvbufaudio.h"
 #include "nvbufsurface.h"
 
@@ -97,13 +98,16 @@ typedef struct {
     gboolean have_ainfo;
     gint frame_num;
     gboolean eos;
-    gboolean had_buffer; /* fork SinkPad left SOURCE_STATE_IDLE */
-    GstSegment segment;  /* for sync-inputs running time (NvTimeSync::SetSegment) */
+    gboolean stream_eos_sent; /* per-pad event follows its last queued/in-flight frame */
+    gboolean had_buffer;      /* fork SinkPad left SOURCE_STATE_IDLE */
+    gboolean announced;       /* PAD_ADDED emitted before the first batched buffer */
+    GstSegment segment;       /* for sync-inputs running time (NvTimeSync::SetSegment) */
     gboolean have_segment;
-    guint max_queued;  /* SinkPad max_buffer_count: grows to the batch size */
-    gboolean released; /* release_pad in progress: a blocked chain must leave */
-    guint inflight;    /* frames of this pad in a batch being composed/pushed */
-    gint ref;          /* the pad plus each queued item and in-flight batch */
+    guint max_queued;            /* SinkPad max_buffer_count: grows to the batch size */
+    gboolean released;           /* release_pad in progress: a blocked chain must leave */
+    guint inflight;              /* frames of this pad in a batch being composed/pushed */
+    GstEventType deferred_event; /* EOS or deletion after its final in-flight batch */
+    gint ref;                    /* the pad plus each queued item and in-flight batch */
 } GstNvMuxPad;
 
 typedef struct {
@@ -124,6 +128,7 @@ struct _GstNvStreamMux {
     GThread *loop_thread;
     GQueue *pending;
     GQueue *pending_audio;
+    GList *deferred_events; /* release events serialized by mux_loop */
     GList *sinks;
     gboolean stop;
     gboolean flushing;
@@ -746,8 +751,19 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
     p.height = h;
     p.colorFormat = cfmt;
     p.layout = NVBUF_LAYOUT_PITCH;
-    /* VA/DMABUF on this GPU; SYSTEM is the no-DRM / Create-fail fallback. */
+    /* Native device input can stay device-only through the mux. Use linear HIP
+     * storage so its D2D result does not depend on a VA external-memory view. */
+    gboolean native_device_only = TRUE;
+    for (GList *l = items; l; l = l->next) {
+        GstNvMuxItem *it = l->data;
+        NvBufSurface *source = gst_nv_mux_buffer_device_surface(it->buf);
+        if (!source || source->isImportedBuf) {
+            native_device_only = FALSE;
+            break;
+        }
+    }
     p.memType = NVBUF_MEM_CUDA_DEVICE;
+    p.isContiguous = native_device_only;
     NvBufSurface *surf = NULL;
     if (NvBufSurfaceCreate(&surf, n, &p) != 0) {
         p.memType = NVBUF_MEM_SYSTEM;
@@ -770,6 +786,12 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
             all_dev = FALSE;
         if (hip)
             composed = gst_nv_mux_hip_compose_frame(it->buf, vi, surf, bi);
+        if (!composed && native_device_only) {
+            GST_ERROR_OBJECT(mux, "device-only frame composition failed");
+            NvBufSurfaceDestroy(surf);
+            nvds_destroy_batch_meta(batch);
+            return NULL;
+        }
         if (!composed) {
             GstVideoFrame vf;
             all_hip = FALSE;
@@ -805,7 +827,6 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
 
     GstBuffer *out = gst_nv_wrap_surface_as_video_copy(surf, fmt, copy_host);
     if (!out) {
-        NvBufSurfaceDestroy(surf);
         nvds_destroy_batch_meta(batch);
         return NULL;
     }
@@ -952,8 +973,22 @@ static GstBuffer *form_audio_batch(GstNvStreamMux *mux, GList *items)
     return out;
 }
 
+/* Each source is announced once, after stream-start/caps/segment and before its
+ * first batch. The demuxer samples create their output branches on this event. */
+static void announce_sources(GList *items, GstPad *srcpad)
+{
+    for (GList *l = items; l; l = l->next) {
+        GstNvMuxPad *mpad = ((GstNvMuxItem *)l->data)->mpad;
+        if (!mpad->announced) {
+            mpad->announced = TRUE;
+            (void)gst_pad_push_event(srcpad, gst_nvevent_new_pad_added(mpad->index));
+        }
+    }
+}
+
 static GstFlowReturn push_batch_list(GstNvStreamMux *mux, GList *items, GstClockTime pts)
 {
+    announce_sources(items, mux->srcpad);
     GstBuffer *out = form_batch(mux, items, pts);
     for (GList *l = items; l; l = l->next)
         item_free(l->data);
@@ -965,6 +1000,7 @@ static GstFlowReturn push_batch_list(GstNvStreamMux *mux, GList *items, GstClock
 
 static GstFlowReturn push_audio_batch_list(GstNvStreamMux *mux, GList *items, GstPad *srcpad)
 {
+    announce_sources(items, srcpad);
     GstBuffer *out = form_audio_batch(mux, items);
     for (GList *l = items; l; l = l->next)
         item_free(l->data);
@@ -1074,6 +1110,34 @@ static GList *video_take(GstNvStreamMux *mux)
     return batch;
 }
 
+static guint pad_queued(GstNvStreamMux *mux, GstNvMuxPad *mpad);
+
+/* The open event header fixes both the type and source-id field. Create the
+ * small event locally; the closed gst_helper event constructors are not used. */
+static GstEvent *new_source_event(GstEventType type, guint id)
+{
+    return gst_event_new_custom(
+        type, gst_structure_new("nv-source-event", "source-id", G_TYPE_UINT, id, NULL));
+}
+
+/* Called under mux->lock. Emit only after this source's queued and in-flight
+ * buffers have left the mux, even if other sources are still producing. */
+static gboolean next_stream_eos(GstNvStreamMux *mux, guint *id, gboolean *aux)
+{
+    for (GList *l = mux->sinks; l; l = l->next) {
+        GstNvMuxPad *p = l->data;
+        if (!p->eos || p->stream_eos_sent || pad_queued(mux, p) || p->inflight)
+            continue;
+        if (id && aux) {
+            p->stream_eos_sent = TRUE;
+            *id = p->index;
+            *aux = p->aux;
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+
 /* All sink pads are at EOS and every queued frame is out: EOS goes downstream
  * from this thread, so it can never overtake a batch still being composed or
  * pushed. Called with mux->lock held; returns with it held. */
@@ -1089,13 +1153,47 @@ static void push_eos_downstream(GstNvStreamMux *mux)
     g_cond_broadcast(&mux->cond);
 }
 
+/* Called with mux->lock held. The mux thread serializes source retirement
+ * after the released pad's final in-flight push, preserving both tracker slot
+ * reuse and the static demux branch on natural EOS. */
+static void push_deferred_events(GstNvStreamMux *mux)
+{
+    while (mux->deferred_events) {
+        GList *head = mux->deferred_events;
+        GstNvMuxPad *p = head->data;
+        GstEventType type = p->deferred_event;
+        guint id = p->index;
+        gboolean aux = p->aux;
+        mux->deferred_events = g_list_delete_link(mux->deferred_events, head);
+        pad_unref(p);
+        if (mux->stop || mux->flushing)
+            continue;
+        g_mutex_unlock(&mux->lock);
+        GstEvent *event = type == (GstEventType)GST_NVEVENT_PAD_DELETED
+                              ? gst_nvevent_new_pad_deleted(id)
+                              : new_source_event(type, id);
+        if (aux)
+            (void)push_src_audio_event(mux, event);
+        else
+            (void)gst_pad_push_event(mux->srcpad, event);
+        g_mutex_lock(&mux->lock);
+    }
+}
+
+static void deferred_events_clear(GstNvStreamMux *mux)
+{
+    g_list_free_full(mux->deferred_events, (GDestroyNotify)pad_unref);
+    mux->deferred_events = NULL;
+}
+
 static gpointer mux_loop(gpointer data)
 {
     GstNvStreamMux *mux = data;
     g_mutex_lock(&mux->lock);
     while (!mux->stop) {
         while (!mux->stop && !mux->flushing && g_queue_is_empty(mux->pending) &&
-               g_queue_is_empty(mux->pending_audio) && !eos_due(mux))
+               g_queue_is_empty(mux->pending_audio) && !mux->deferred_events && !eos_due(mux) &&
+               !next_stream_eos(mux, NULL, NULL))
             g_cond_wait(&mux->cond, &mux->lock);
         if (mux->stop)
             break;
@@ -1104,8 +1202,24 @@ static gpointer mux_loop(gpointer data)
             g_cond_wait(&mux->cond, &mux->lock);
             continue;
         }
-        if (eos_due(mux) && (mux->batch_size == 0 || (g_queue_is_empty(mux->pending) &&
-                                                      g_queue_is_empty(mux->pending_audio)))) {
+        if (eos_due(mux) && mux->batch_size == 0)
+            pending_clear(mux);
+        push_deferred_events(mux);
+        guint source_id = 0;
+        gboolean source_aux = FALSE;
+        if (next_stream_eos(mux, &source_id, &source_aux)) {
+            g_mutex_unlock(&mux->lock);
+            GstEvent *source_eos =
+                new_source_event((GstEventType)GST_NVEVENT_STREAM_EOS, source_id);
+            if (source_aux)
+                (void)push_src_audio_event(mux, source_eos);
+            else
+                (void)gst_pad_push_event(mux->srcpad, source_eos);
+            g_mutex_lock(&mux->lock);
+            continue;
+        }
+        if (eos_due(mux) && g_queue_is_empty(mux->pending) &&
+            g_queue_is_empty(mux->pending_audio)) {
             push_eos_downstream(mux);
             continue;
         }
@@ -1164,6 +1278,7 @@ static gpointer mux_loop(gpointer data)
             g_mutex_lock(&mux->lock);
             inflight_done(inflight);
             g_cond_broadcast(&mux->cond);
+            push_deferred_events(mux);
             if (vflow != GST_FLOW_OK && vflow != GST_FLOW_FLUSHING && vflow != GST_FLOW_NOT_LINKED)
                 break;
             if (aflow != GST_FLOW_OK && aflow != GST_FLOW_FLUSHING && aflow != GST_FLOW_NOT_LINKED)
@@ -1415,6 +1530,7 @@ static gboolean gst_nvstreammux_sink_event(GstPad *pad, GstObject *parent, GstEv
                 if (mux->frame_num_reset_on_eos)
                     mpad->frame_num = 0;
             }
+            g_cond_broadcast(&mux->cond); /* wake for this pad's stream EOS */
             all = mux->sinks != NULL;
             for (GList *l = mux->sinks; l; l = l->next)
                 if (!((GstNvMuxPad *)l->data)->eos)
@@ -1443,6 +1559,7 @@ static gboolean gst_nvstreammux_sink_event(GstPad *pad, GstObject *parent, GstEv
         case GST_EVENT_FLUSH_START:
             g_mutex_lock(&mux->lock);
             mux->flushing = TRUE;
+            deferred_events_clear(mux);
             g_cond_broadcast(&mux->cond);
             g_mutex_unlock(&mux->lock);
             (void)push_src_audio_event(mux, gst_event_new_flush_start());
@@ -1521,10 +1638,27 @@ static GstPad *gst_nvstreammux_request_new_pad(GstElement *element, GstPadTempla
     return pad;
 }
 
+/* Called under mux->lock. An app may allow pipeline EOS only after
+ * natural EOS, or the source bin may remove the last ended pad first. */
+static void request_eos_if_drained(GstNvStreamMux *mux)
+{
+    if (mux->stop || mux->flushing || mux->no_pipeline_eos || mux->all_eos_sent ||
+        (!mux->sinks && !mux->sent_stream_start && !mux->sent_audio_stream_start))
+        return;
+    for (GList *l = mux->sinks; l; l = l->next)
+        if (!((GstNvMuxPad *)l->data)->eos)
+            return;
+    mux->eos_requested = TRUE;
+    g_cond_broadcast(&mux->cond);
+}
+
 static void gst_nvstreammux_release_pad(GstElement *element, GstPad *pad)
 {
     GstNvStreamMux *mux = GST_NVSTREAMMUX(element);
     GstNvMuxPad *mpad = pad_from_gst(pad);
+    GstEventType source_event = GST_EVENT_UNKNOWN;
+    guint source_id = 0;
+    gboolean source_aux = FALSE;
     g_mutex_lock(&mux->lock);
     if (mpad) {
         gint64 end = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
@@ -1542,11 +1676,42 @@ static void gst_nvstreammux_release_pad(GstElement *element, GstPad *pad)
                     break;
         drain_pad_queue(mux->pending, mpad);
         drain_pad_queue(mux->pending_audio, mpad);
+        if (!mpad->stream_eos_sent && !mux->stop && !mux->flushing) {
+            /* Natural EOS keeps the static demux branch; explicit removal of
+             * an announced video source retires it. A selected in-flight
+             * batch may announce its source just after we drop the lock. */
+            if (mpad->eos)
+                source_event = (GstEventType)GST_NVEVENT_STREAM_EOS;
+            else if (!mpad->aux && (mpad->announced || mpad->inflight))
+                source_event = (GstEventType)GST_NVEVENT_PAD_DELETED;
+            if (source_event != GST_EVENT_UNKNOWN) {
+                mpad->stream_eos_sent = TRUE;
+                if (mux->loop_alive) {
+                    mpad->deferred_event = source_event;
+                    mux->deferred_events = g_list_append(mux->deferred_events, pad_ref(mpad));
+                    source_event = GST_EVENT_UNKNOWN;
+                }
+                else {
+                    source_id = mpad->index;
+                    source_aux = mpad->aux;
+                }
+            }
+        }
         mux->sinks = g_list_remove(mux->sinks, mpad);
         mux->main_audio = main_carries(mux, NULL, TRUE);
+        request_eos_if_drained(mux);
         g_cond_broadcast(&mux->cond);
     }
     g_mutex_unlock(&mux->lock);
+    if (source_event == (GstEventType)GST_NVEVENT_PAD_DELETED)
+        (void)gst_pad_push_event(mux->srcpad, gst_nvevent_new_pad_deleted(source_id));
+    else if (source_event == (GstEventType)GST_NVEVENT_STREAM_EOS) {
+        GstEvent *eos = new_source_event(source_event, source_id);
+        if (source_aux)
+            (void)push_src_audio_event(mux, eos);
+        else
+            (void)gst_pad_push_event(mux->srcpad, eos);
+    }
     /* Deactivation waits for a running chain to return, so mpad is freed
      * only once no chain can still use it. */
     gst_pad_set_active(pad, FALSE);
@@ -1577,6 +1742,7 @@ static GstStateChangeReturn gst_nvstreammux_change_state(GstElement *element, Gs
         for (GList *l = mux->sinks; l; l = l->next) {
             GstNvMuxPad *p = l->data;
             p->eos = FALSE;
+            p->stream_eos_sent = FALSE;
             p->had_buffer = FALSE;
             p->max_queued = 0;
         }
@@ -1608,6 +1774,7 @@ static GstStateChangeReturn gst_nvstreammux_change_state(GstElement *element, Gs
         }
         g_mutex_lock(&mux->lock);
         pending_clear(mux);
+        deferred_events_clear(mux);
         mux->sent_stream_start = FALSE;
         mux->sent_caps = FALSE;
         mux->sent_segment = FALSE;
@@ -1673,7 +1840,10 @@ static void gst_nvstreammux_set_property(GObject *obj, guint prop_id, const GVal
             break;
         }
         case PROP_NO_PIPELINE_EOS:
+            g_mutex_lock(&mux->lock);
             mux->no_pipeline_eos = g_value_get_boolean(value);
+            request_eos_if_drained(mux);
+            g_mutex_unlock(&mux->lock);
             break;
         case PROP_WIDTH:
             mux->width = g_value_get_uint(value);
@@ -1752,6 +1922,7 @@ static void gst_nvstreammux_finalize(GObject *obj)
         mux->loop_thread = NULL;
     }
     pending_clear(mux);
+    deferred_events_clear(mux);
     if (mux->pending)
         g_queue_free(mux->pending);
     if (mux->pending_audio)

@@ -16,6 +16,8 @@
  */
 
 #include "opentelemetry_client.h"
+// mainstream change (#501): release owned REST metrics snapshots after use.
+// Rebase record: patches/issue-501-rest-metrics-snapshots.patch.
 #include "nvds_rest_metrics.h"
 #include "gst-nvmultiurisrcbincreator.h"
 #include <iostream>
@@ -396,6 +398,9 @@ void OpenTelemetryClient::updateSourceMetrics()
         }
     }
 
+
+    g_free(latency_data);
+    g_free(fps_data);
 
     std::lock_guard<std::mutex> lock(m_source_metrics_mutex);
     m_source_metrics = std::move(merged_metrics);

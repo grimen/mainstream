@@ -12,7 +12,7 @@ extern "C" {
 /*
  * Wrap an external DMABUF fd as NvBufSurface (decoder / cross-process import).
  * hint supplies width/height/format/pitches from NvBufSurfaceGetMapParams.
- * Destroy the result with NvBufSurfaceDestroy.
+ * Destroy the result with nvbuf_fdmap_destroy so its lookup entry is removed.
  */
 int nvbuf_fdmap_import(int dmabuf_fd, const NvBufSurfaceMapParams *hint, NvBufSurface **out);
 

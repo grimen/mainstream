@@ -9,6 +9,7 @@
 | `version` | exact |
 | `placeId` / `sensorId` / `frameId` | exact |
 | `timestampNs` | **STRIP** (wallclock — nondeterministic across runs) |
+| `ntpTimestamp` (when present) | exact; no approved STRIP rule |
 | `objectId` | exact (deterministic pipelines; statistical mode: ID-stability metric instead) |
 | `objType` / `category` (+ extension fields: vehicle type/make/color, person age/gender…) | exact |
 | `confidence` | round to 1e-4 relative |

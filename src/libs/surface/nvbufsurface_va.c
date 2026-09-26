@@ -305,7 +305,18 @@ NvVaStatus nv_va_surface_from_dmabuf(NvVaBackend *b, int fd, const NvVaSurfaceDe
     s->ref = 1;
     s->id = 0;
     s->desc = *desc;
-    s->desc.planes[0].dmabuf_fd = dup(fd);
+    if (desc->plane_count == 0 || desc->plane_count > 4) {
+        free(s);
+        return NV_VA_ERR_BAD_ARG;
+    }
+    int owned_fd = dup(fd);
+    if (owned_fd < 0) {
+        free(s);
+        return NV_VA_ERR_IO;
+    }
+    /* Every plane of this single-object import uses the same owned DMABUF. */
+    for (uint32_t i = 0; i < desc->plane_count; i++)
+        s->desc.planes[i].dmabuf_fd = owned_fd;
     s->desc.external = true;
     *out = s;
     return NV_VA_OK;
@@ -343,7 +354,7 @@ NvVaStatus nv_va_surface_unref(NvVaSurface *s)
             close(fd);
         s->desc.planes[i].dmabuf_fd = -1;
     }
-    if (s->id && s->b)
+    if (!s->desc.external && s->id != VA_INVALID_SURFACE && s->b)
         vaDestroySurfaces(s->b->dpy, &s->id, 1);
     free(s);
     return NV_VA_OK;
@@ -365,38 +376,49 @@ NvVaStatus nv_va_surface_map_cpu(NvVaSurface *s, void **addr, uint32_t plane)
     uint32_t sz = (uint32_t)s->desc.planes[plane].size;
     if (fd < 0 || sz == 0)
         return NV_VA_ERR_IO;
-    if (!s->cpu_map[plane]) {
+    int new_map = !s->cpu_map[plane];
+    if (new_map) {
         void *m = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         if (m == MAP_FAILED)
             return NV_VA_ERR_IO;
         s->cpu_map[plane] = m;
         s->cpu_map_len[plane] = sz;
-        s->b->stats.maps++;
     }
 #ifdef DMA_BUF_IOCTL_SYNC
     struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW};
-    (void)ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+    if (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) != 0 && errno != ENOTTY) {
+        if (new_map) {
+            munmap(s->cpu_map[plane], s->cpu_map_len[plane]);
+            s->cpu_map[plane] = NULL;
+            s->cpu_map_len[plane] = 0;
+        }
+        return NV_VA_ERR_IO;
+    }
 #endif
+    if (new_map)
+        s->b->stats.maps++;
     *addr = (uint8_t *)s->cpu_map[plane] + s->desc.planes[plane].offset;
     return NV_VA_OK;
 }
 
 NvVaStatus nv_va_surface_unmap_cpu(NvVaSurface *s, void *addr)
 {
-    (void)addr;
-    if (!s)
+    if (!s || !addr)
         return NV_VA_ERR_BAD_ARG;
     for (uint32_t i = 0; i < s->desc.plane_count; i++) {
-        if (!s->cpu_map[i])
+        if (!s->cpu_map[i] || addr != (uint8_t *)s->cpu_map[i] + s->desc.planes[i].offset)
             continue;
 #ifdef DMA_BUF_IOCTL_SYNC
         struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW};
-        (void)ioctl(s->desc.planes[i].dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync);
+        if (ioctl(s->desc.planes[i].dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync) != 0 && errno != ENOTTY)
+            return NV_VA_ERR_IO;
 #endif
-        munmap(s->cpu_map[i], s->cpu_map_len[i]);
+        if (munmap(s->cpu_map[i], s->cpu_map_len[i]) != 0)
+            return NV_VA_ERR_IO;
         s->cpu_map[i] = NULL;
+        return NV_VA_OK;
     }
-    return NV_VA_OK;
+    return NV_VA_ERR_BAD_ARG;
 }
 
 NvVaStatus nv_va_surface_hip_acquire(NvVaSurface *s, void **dev_ptr, uint32_t plane)
@@ -420,14 +442,15 @@ NvVaStatus nv_va_surface_hip_acquire(NvVaSurface *s, void **dev_ptr, uint32_t pl
             }
         }
         if (slot < 0) {
-            int dupfd = dup(fd);
+            /* ROCm ExternalMemory borrows the fd; the surface keeps it
+             * alive until mapped views and the external object are released. */
             hipExternalMemoryHandleDesc hd;
             memset(&hd, 0, sizeof(hd));
             hd.type = hipExternalMemoryHandleTypeOpaqueFd;
-            hd.handle.fd = dupfd;
+            hd.handle.fd = fd;
             hd.size = s->desc.planes[i].size;
             if (hipImportExternalMemory(&s->ext[s->n_ext], &hd) != hipSuccess) {
-                close(dupfd);
+                nv_va_surface_hip_release(s);
                 return NV_VA_ERR_IMPORT;
             }
             fd_ext[s->n_ext] = fd;
@@ -448,8 +471,10 @@ NvVaStatus nv_va_surface_hip_acquire(NvVaSurface *s, void **dev_ptr, uint32_t pl
         bd.offset = s->desc.planes[i].offset;
         bd.size = psz;
         void *ptr = NULL;
-        if (hipExternalMemoryGetMappedBuffer(&ptr, s->ext[slot], &bd) != hipSuccess)
+        if (hipExternalMemoryGetMappedBuffer(&ptr, s->ext[slot], &bd) != hipSuccess) {
+            nv_va_surface_hip_release(s);
             return NV_VA_ERR_IMPORT;
+        }
         s->desc.planes[i].hip_ptr = ptr;
     }
     *dev_ptr = s->desc.planes[plane].hip_ptr;
@@ -460,7 +485,14 @@ NvVaStatus nv_va_surface_hip_release(NvVaSurface *s)
 {
     if (!s)
         return NV_VA_ERR_BAD_ARG;
-    /* import-once: keep mapping for surface lifetime; Destroy/unref tears it down */
+    /* Mapped HIP buffer views own references to the external allocation.
+     * Free the views before releasing the external object (ROCm CLR's
+     * hipExternalMemoryGetMappedBuffer / hipDestroyExternalMemory contract). */
+    for (uint32_t p = 0; p < s->desc.plane_count; p++) {
+        if (s->desc.planes[p].hip_ptr)
+            (void)hipFree(s->desc.planes[p].hip_ptr);
+        s->desc.planes[p].hip_ptr = NULL;
+    }
     for (int i = 0; i < s->n_ext; i++) {
         if (s->ext[i])
             (void)hipDestroyExternalMemory(s->ext[i]);
@@ -481,14 +513,30 @@ NvVaStatus nv_va_surface_export(NvVaSurface *s, int *fd, NvVaSurfaceDesc *desc)
     return NV_VA_OK;
 }
 
+static NvVaStatus sync_hip_device(NvVaSurface *s)
+{
+    int previous;
+    if (hipGetDevice(&previous) != hipSuccess)
+        return NV_VA_ERR_IO;
+    if (previous != s->b->hip_dev && hipSetDevice(s->b->hip_dev) != hipSuccess)
+        return NV_VA_ERR_IO;
+    hipError_t status = hipDeviceSynchronize();
+    if (previous != s->b->hip_dev && hipSetDevice(previous) != hipSuccess)
+        return NV_VA_ERR_IO;
+    return status == hipSuccess ? NV_VA_OK : NV_VA_ERR_IO;
+}
+
 NvVaStatus nv_va_surface_sync_for_device(NvVaSurface *s)
 {
     if (!s)
         return NV_VA_ERR_BAD_ARG;
+    if (sync_hip_device(s) != NV_VA_OK)
+        return NV_VA_ERR_IO;
 #ifdef DMA_BUF_IOCTL_SYNC
     for (uint32_t i = 0; i < s->desc.plane_count; i++) {
         struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW};
-        (void)ioctl(s->desc.planes[i].dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync);
+        if (ioctl(s->desc.planes[i].dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync) != 0 && errno != ENOTTY)
+            return NV_VA_ERR_IO;
     }
 #endif
     return NV_VA_OK;
@@ -498,11 +546,13 @@ NvVaStatus nv_va_surface_sync_for_cpu(NvVaSurface *s)
 {
     if (!s)
         return NV_VA_ERR_BAD_ARG;
-    (void)hipDeviceSynchronize();
+    if (sync_hip_device(s) != NV_VA_OK)
+        return NV_VA_ERR_IO;
 #ifdef DMA_BUF_IOCTL_SYNC
     for (uint32_t i = 0; i < s->desc.plane_count; i++) {
         struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW};
-        (void)ioctl(s->desc.planes[i].dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync);
+        if (ioctl(s->desc.planes[i].dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync) != 0 && errno != ENOTTY)
+            return NV_VA_ERR_IO;
     }
 #endif
     return NV_VA_OK;

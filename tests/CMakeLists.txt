@@ -101,3 +101,5 @@ if(Python3_Interpreter_FOUND)
             TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP")
     endforeach()
 endif()
+
+add_subdirectory(apps/deepstream_testsr)

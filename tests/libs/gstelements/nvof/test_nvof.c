@@ -541,6 +541,135 @@ static void test_visual_colorwheel(void)
     gst_object_unref(e);
 }
 
+
+/* Optical flow describes the current frame. Reattaching it must replace an
+ * older value, and a copied buffer must own its own vectors and costs. */
+static guint count_frame_of_meta(NvDsFrameMeta *frame)
+{
+    GList *l;
+    guint count = 0;
+
+    if (!frame)
+        return 0;
+    for (l = frame->frame_user_meta_list; l; l = l->next) {
+        NvDsUserMeta *um = (NvDsUserMeta *)l->data;
+        if (um && um->base_meta.meta_type == NVDS_OPTICAL_FLOW_META)
+            count++;
+    }
+    return count;
+}
+
+static guint count_buffer_of_meta(GstBuffer *buf)
+{
+    gpointer state = NULL;
+    GstMeta *gm;
+    guint count = 0;
+
+    while ((gm = gst_buffer_iterate_meta(buf, &state))) {
+        NvDsMeta *m;
+        if (!gm->info || gm->info->api != NVDS_META_API_TYPE)
+            continue;
+        m = (NvDsMeta *)gm;
+        if (m->meta_type == (gint)NVDS_OPTICAL_FLOW_META)
+            count++;
+    }
+    return count;
+}
+
+static void test_of_meta_replace_without_batch(void)
+{
+    GstBuffer *buf = gst_buffer_new();
+    NvDsOpticalFlowMeta *first = of_meta_new(1, 1, 3);
+    NvDsOpticalFlowMeta *second = of_meta_new(1, 1, 4);
+    NvDsOpticalFlowMeta *current;
+
+    CHECK(buf && first && second, "allocate unbatched OF metadata test");
+    if (!buf || !first || !second) {
+        if (buf)
+            gst_buffer_unref(buf);
+        of_meta_free(first);
+        of_meta_free(second);
+        return;
+    }
+    of_meta_attach(buf, first);
+    of_meta_attach(buf, second);
+    current = of_meta_from_buffer(buf);
+    CHECK(current && current->frame_num == 4, "latest unbatched OF metadata visible");
+    CHECK(count_buffer_of_meta(buf) == 1, "one OF GstMeta per buffer");
+    gst_buffer_unref(buf);
+}
+
+static void test_of_meta_replacement_copy(void)
+{
+    GstBuffer *buf = gst_buffer_new();
+    GstBuffer *copy;
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    NvDsMeta *gm;
+    NvDsOpticalFlowMeta *first, *second, *current, *copied;
+    NvDsBatchMeta *copied_batch;
+
+    CHECK(buf != NULL && batch != NULL && frame != NULL, "allocate OF metadata test");
+    if (!buf || !batch || !frame)
+        return;
+    nvds_add_frame_meta_to_batch(batch, frame);
+    gm = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                  nvds_batch_meta_release_func);
+    CHECK(gm != NULL, "attach batch metadata for OF replacement");
+    if (!gm) {
+        gst_buffer_unref(buf);
+        return;
+    }
+    gm->meta_type = NVDS_BATCH_GST_META;
+
+    first = of_meta_new(1, 1, 1);
+    second = of_meta_new(1, 1, 2);
+    CHECK(first != NULL && second != NULL, "allocate OF vectors");
+    if (!first || !second) {
+        of_meta_free(first);
+        of_meta_free(second);
+        gst_buffer_unref(buf);
+        return;
+    }
+    ((NvOFFlowVector *)first->data)[0].flowx = 32;
+    ((NvOFFlowVector *)second->data)[0].flowx = 64;
+    ((unsigned int *)second->cost)[0] = 19;
+    of_meta_attach(buf, first);
+    of_meta_attach(buf, second);
+
+    current = of_meta_from_buffer(buf);
+    CHECK(current != NULL && current->frame_num == 2, "current frame uses latest OF metadata");
+    CHECK(count_frame_of_meta(frame) == 1, "one OF user metadata entry per frame");
+    CHECK(count_buffer_of_meta(buf) == 1, "one OF GstMeta on batched buffer");
+    if (current) {
+        CHECK(((NvOFFlowVector *)current->data)[0].flowx == 64, "latest motion vector visible");
+        CHECK(((unsigned int *)current->cost)[0] == 19, "latest motion cost visible");
+    }
+
+    copy = gst_buffer_copy_deep(buf);
+    CHECK(copy != NULL, "copy OF buffer");
+    copied = copy ? of_meta_from_buffer(copy) : NULL;
+    CHECK(copied != NULL && copied != current, "copied buffer owns independent OF metadata");
+    if (copied) {
+        CHECK(copied->frame_num == 2, "copied OF frame number");
+        CHECK(((NvOFFlowVector *)copied->data)[0].flowx == 64, "copied motion vector");
+        CHECK(((unsigned int *)copied->cost)[0] == 19, "copied motion cost");
+    }
+    copied_batch = copy ? gst_buffer_get_nvds_batch_meta(copy) : NULL;
+    CHECK(copied_batch != NULL, "copied batch metadata");
+    if (copied_batch && copied_batch->frame_meta_list)
+        CHECK(count_frame_of_meta((NvDsFrameMeta *)copied_batch->frame_meta_list->data) == 1,
+              "copied frame has one OF user metadata entry");
+    if (current && copied) {
+        ((NvOFFlowVector *)current->data)[0].flowx = 0;
+        CHECK(((NvOFFlowVector *)copied->data)[0].flowx == 64,
+              "copied OF vectors do not alias source");
+    }
+    if (copy)
+        gst_buffer_unref(copy);
+    gst_buffer_unref(buf);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -554,6 +683,8 @@ int main(int argc, char **argv)
     test_caps_nv12_rgba();
     test_moving_block();
     test_batch_user_meta();
+    test_of_meta_replacement_copy();
+    test_of_meta_replace_without_batch();
     test_visual_colorwheel();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

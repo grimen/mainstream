@@ -15,7 +15,7 @@
 #   scripts/fetch-models.sh --dest DIR  # extra install directory
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 DOCS_DEST="$ROOT/docs/research/inference/models"
 TESTS_DEST="$ROOT/tests/models"
 EXTRA_DEST="${MAINSTREAM_MODELS_DIR:-}"

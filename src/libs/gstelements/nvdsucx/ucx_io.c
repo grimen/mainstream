@@ -301,15 +301,26 @@ static void ucx_close(NvDsUcxIO *io)
 {
     ucp_request_param_t p;
     ucs_status_ptr_t req;
-    g_atomic_int_set(&io->stop, TRUE);
+    /* A force-close can discard the EOS marker after the local send
+     * completes, leaving the peer's GstPushSrc blocked forever. Drain the
+     * stream before stopping the progress thread. */
     if (io->ep) {
         memset(&p, 0, sizeof(p));
-        p.op_attr_mask = UCP_OP_ATTR_FIELD_FLAGS;
-        p.flags = UCP_EP_CLOSE_FLAG_FORCE;
         req = ucp_ep_close_nbx(io->ep, &p);
-        (void)wait_req(io, req);
+        if (req && !UCS_PTR_IS_ERR(req)) {
+            gint64 deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
+            ucs_status_t status;
+            do {
+                ucp_worker_progress(io->worker);
+                status = ucp_request_check_status(req);
+            } while (status == UCS_INPROGRESS && g_get_monotonic_time() < deadline);
+            if (status == UCS_INPROGRESS)
+                ucp_request_cancel(io->worker, req);
+            ucp_request_free(req);
+        }
         io->ep = NULL;
     }
+    g_atomic_int_set(&io->stop, TRUE);
     if (io->listener) {
         ucp_listener_destroy(io->listener);
         io->listener = NULL;
@@ -438,9 +449,19 @@ NvDsUcxIO *nvds_ucx_io_listen(const char *addr, guint port, guint num_conns, GEr
 #ifdef MAINSTREAM_HAVE_UCX
     if (ucx_listen(io, err))
         return io;
+    if (g_strcmp0(g_getenv("MAINSTREAM_UCX_REQUIRE_UCX"), "1") == 0) {
+        nvds_ucx_io_close(io);
+        return NULL;
+    }
     g_clear_error(err);
     nvds_ucx_io_close(io);
     io = io_new(TRUE, addr, port);
+#else
+    if (g_strcmp0(g_getenv("MAINSTREAM_UCX_REQUIRE_UCX"), "1") == 0) {
+        io_fail(io, err, "UCX required but not built");
+        nvds_ucx_io_close(io);
+        return NULL;
+    }
 #endif
     if (!tcp_listen(io, err)) {
         nvds_ucx_io_close(io);
@@ -455,9 +476,19 @@ NvDsUcxIO *nvds_ucx_io_connect(const char *addr, guint port, GError **err)
 #ifdef MAINSTREAM_HAVE_UCX
     if (ucx_connect(io, err))
         return io;
+    if (g_strcmp0(g_getenv("MAINSTREAM_UCX_REQUIRE_UCX"), "1") == 0) {
+        nvds_ucx_io_close(io);
+        return NULL;
+    }
     g_clear_error(err);
     nvds_ucx_io_close(io);
     io = io_new(FALSE, addr, port);
+#else
+    if (g_strcmp0(g_getenv("MAINSTREAM_UCX_REQUIRE_UCX"), "1") == 0) {
+        io_fail(io, err, "UCX required but not built");
+        nvds_ucx_io_close(io);
+        return NULL;
+    }
 #endif
     if (!tcp_connect(io, err)) {
         nvds_ucx_io_close(io);

@@ -66,7 +66,12 @@ int main(int argc, char **argv)
         return 0;
     }
     CHECK(surf->memType == NVBUF_MEM_CUDA_DEVICE, "alloc CUDA_DEVICE");
-    CHECK(surf->surfaceList && surf->surfaceList[0].dataPtr == NULL, "VA not host malloc");
+    CHECK(surf->surfaceList && surf->surfaceList[0].dataPtr != NULL,
+          "CUDA_DEVICE exposes device pointer");
+    CHECK(NvBufSurfaceMapCudaBuffer(surf, 0) == 0, "HIP import");
+    CHECK(surf->surfaceList[0].mappedAddr.cudaPtr == surf->surfaceList[0].dataPtr,
+          "HIP import matches device pointer");
+    CHECK(NvBufSurfaceUnMapCudaBuffer(surf, 0) == 0, "HIP import release");
 
     CHECK(gst_nvinfer_register(NULL) == TRUE, "register nvinfer");
     inf = gst_element_factory_make("nvinfer", NULL);

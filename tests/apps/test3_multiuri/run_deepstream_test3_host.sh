@@ -75,7 +75,7 @@ export GST_REGISTRY=$work/registry.bin
 
 # Clips need system plugins only; generate before our plugins are on the path.
 for f in videotestsrc x264enc h264parse mp4mux qtdemux uridecodebin; do
-    GST_PLUGIN_PATH= gst-inspect-1.0 "$f" >/dev/null 2>&1 ||
+    GST_PLUGIN_PATH='' gst-inspect-1.0 "$f" >/dev/null 2>&1 ||
         skip "system GStreamer element $f missing (clip generation / demux)"
 done
 F0=10

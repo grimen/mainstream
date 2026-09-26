@@ -19,6 +19,9 @@
 #include "nvinfer_engine.h"
 
 #include "nvbufsurface.h"
+#ifdef MAINSTREAM_HAVE_VA
+#include "nvbufsurface_priv.h"
+#endif
 #include "nvds_roi_gather.h"
 #include "nvdsinfer.h"
 #include "nvinfer_cluster.h"
@@ -111,11 +114,9 @@ int nvinfer_engine_note_device_surface(NvBufSurface *surf, guint idx)
     if (idx >= surf->batchSize)
         return 0;
     sp = &surf->surfaceList[idx];
-    if (NvBufSurfaceMapCudaBuffer(surf, (int)idx) == 0 && sp->mappedAddr.cudaPtr)
-        ok = 1;
-    else if (NvBufSurfaceMap(surf, (int)idx, -1, NVBUF_MAP_READ) == 0) {
-        ok = sp->mappedAddr.addr[0] != NULL;
-        NvBufSurfaceUnMap(surf, (int)idx, -1);
+    if (NvBufSurfaceMapCudaBuffer(surf, (int)idx) == 0) {
+        ok = sp->mappedAddr.cudaPtr != NULL;
+        NvBufSurfaceUnMapCudaBuffer(surf, (int)idx);
     }
     if (ok)
         g_device_surface_reads++;
@@ -319,15 +320,19 @@ static float *try_roi_gather(const NvInferEngine *e, const GstVideoFrame *f, int
     return out;
 }
 
-static float *try_nv12_hip(NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
-                           int roi_w, int roi_h, int C, int H, int W, int *out_device)
+static float *try_frame_hip(NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
+                            int roi_w, int roi_h, int C, int H, int W, int *out_device,
+                            int src_device)
 {
     NvInferPreprocHipJob job;
     float *dst;
     size_t bytes;
     if (out_device)
         *out_device = 0;
-    if (!e || GST_VIDEO_FRAME_FORMAT(f) != GST_VIDEO_FORMAT_NV12)
+    if (!e || !f)
+        return NULL;
+    GstVideoFormat fmt = GST_VIDEO_FRAME_FORMAT(f);
+    if (fmt != GST_VIDEO_FORMAT_NV12 && !(src_device && fmt == GST_VIDEO_FORMAT_RGBA))
         return NULL;
     if (!nvinfer_preproc_hip_available())
         return NULL;
@@ -361,6 +366,8 @@ static float *try_nv12_hip(NvInferEngine *e, const GstVideoFrame *f, int roi_x, 
     job.roi_h = roi_h;
     job.dst = dst;
     job.dst_device = 1;
+    job.src_device = src_device;
+    job.src_format = fmt == GST_VIDEO_FORMAT_RGBA ? 1 : 0;
     job.C = C;
     job.H = H;
     job.W = W;
@@ -398,37 +405,48 @@ static GstVideoFormat nv_color_to_gst(NvBufSurfaceColorFormat fmt)
     }
 }
 
-static int fill_vf_from_surface(GstVideoFrame *vf, NvBufSurface *s, guint idx)
+/* A layout view of device pointers, never a mapped host GstVideoFrame. */
+static int fill_device_frame_view(GstVideoFrame *vf, NvBufSurface *s, guint idx)
 {
     NvBufSurfaceParams *sp;
     GstVideoFormat fmt;
     guint i;
     if (!vf || !s || !s->surfaceList || idx >= s->batchSize)
         return 0;
-    if (NvBufSurfaceMap(s, (int)idx, -1, NVBUF_MAP_READ) != 0)
-        return 0;
     sp = &s->surfaceList[idx];
     fmt = nv_color_to_gst(sp->colorFormat);
-    if (fmt == GST_VIDEO_FORMAT_UNKNOWN) {
-        NvBufSurfaceUnMap(s, (int)idx, -1);
+    if (fmt == GST_VIDEO_FORMAT_UNKNOWN || NvBufSurfaceMapCudaBuffer(s, (int)idx) != 0)
         return 0;
-    }
     memset(vf, 0, sizeof(*vf));
     gst_video_info_set_format(&vf->info, fmt, (gint)sp->width, (gint)sp->height);
     for (i = 0; i < sp->planeParams.num_planes && i < GST_VIDEO_MAX_PLANES; i++) {
-        vf->data[i] = sp->mappedAddr.addr[i];
+#ifdef MAINSTREAM_HAVE_VA
+        NvBufBatch *b = nvbuf_batch_from_pub(s);
+        if (b && idx < b->nitem && b->items[idx].va) {
+            if (nv_va_surface_hip_acquire(b->items[idx].va, &vf->data[i], i) != NV_VA_OK)
+                goto fail;
+        }
+        else
+#endif
+        {
+            if (!sp->mappedAddr.cudaPtr)
+                goto fail;
+            vf->data[i] = (char *)sp->mappedAddr.cudaPtr + sp->planeParams.offset[i];
+        }
         vf->info.stride[i] = (gint)sp->planeParams.pitch[i];
+        if (!vf->data[i])
+            goto fail;
     }
-    if (!vf->data[0]) {
-        NvBufSurfaceUnMap(s, (int)idx, -1);
-        return 0;
-    }
+
     return 1;
+fail:
+    NvBufSurfaceUnMapCudaBuffer(s, (int)idx);
+    return 0;
 }
 
 static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
                                 int roi_w, int roi_h, int *out_c, int *out_h, int *out_w,
-                                int *out_device);
+                                int *out_device, int src_device);
 
 static float *preproc_roi(NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y, int roi_w,
                           int roi_h, int *out_c, int *out_h, int *out_w, int *out_device)
@@ -436,21 +454,22 @@ static float *preproc_roi(NvInferEngine *e, const GstVideoFrame *f, int roi_x, i
     GstVideoFrame surf_vf;
     if (out_device)
         *out_device = 0;
-    if (e && e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE &&
-        fill_vf_from_surface(&surf_vf, e->preproc_surf, e->preproc_idx)) {
+    if (e && e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE) {
+        if (!fill_device_frame_view(&surf_vf, e->preproc_surf, e->preproc_idx))
+            return NULL;
         float *out = preproc_roi_frame(e, &surf_vf, roi_x, roi_y, roi_w, roi_h, out_c, out_h, out_w,
-                                       out_device);
-        NvBufSurfaceUnMap(e->preproc_surf, (int)e->preproc_idx, -1);
+                                       out_device, 1);
+        NvBufSurfaceUnMapCudaBuffer(e->preproc_surf, (int)e->preproc_idx);
         return out;
     }
     if (!f)
         return NULL;
-    return preproc_roi_frame(e, f, roi_x, roi_y, roi_w, roi_h, out_c, out_h, out_w, out_device);
+    return preproc_roi_frame(e, f, roi_x, roi_y, roi_w, roi_h, out_c, out_h, out_w, out_device, 0);
 }
 
 static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int roi_x, int roi_y,
                                 int roi_w, int roi_h, int *out_c, int *out_h, int *out_w,
-                                int *out_device)
+                                int *out_device, int src_device)
 {
     int frame_w = (int)GST_VIDEO_FRAME_WIDTH(f);
     int frame_h = (int)GST_VIDEO_FRAME_HEIGHT(f);
@@ -502,14 +521,14 @@ static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int ro
     if (out_device)
         *out_device = 0;
     {
-        float *hip = try_roi_gather(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W);
+        float *hip = src_device ? NULL : try_roi_gather(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W);
         if (hip) {
             *out_c = C;
             *out_h = H;
             *out_w = W;
             return hip;
         }
-        hip = try_nv12_hip(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W, out_device);
+        hip = try_frame_hip(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W, out_device, src_device);
         if (hip) {
             *out_c = C;
             *out_h = H;
@@ -517,6 +536,8 @@ static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int ro
             return hip;
         }
     }
+    if (src_device)
+        return NULL; /* Never dereference a device plane in the CPU fallback. */
     float *dst = g_malloc(sizeof(float) * (size_t)C * (size_t)H * (size_t)W);
     if (!dst)
         return NULL;

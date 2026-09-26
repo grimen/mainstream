@@ -7,9 +7,8 @@
  * (src/gst-plugins/gst-nvdsanalytics/nvdsanalytics_property_parser.cpp) and
  * the sample config_nvdsanalytics.txt. Only [property] (including the #317
  * display keys osd-mode / display-font-size / display-obj-cnt),
- * [line-crossing-stream-N] and [direction-detection-stream-N] are parsed here.
- * [roi-filtering-stream-N] and [overcrowding-stream-N] are skipped for now
- * (#351) and other groups are ignored.
+ * [roi-filtering-stream-N], [overcrowding-stream-N], [line-crossing-stream-N]
+ * and [direction-detection-stream-N] are parsed here. Other groups are ignored.
  */
 #ifndef MAINSTREAM_NVDS_ANALYTICS_CONFIG_H
 #define MAINSTREAM_NVDS_ANALYTICS_CONFIG_H

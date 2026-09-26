@@ -6,6 +6,13 @@ target_compile_options(test_nvdewarper PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(test_nvdewarper
                            PRIVATE "DEWARPER_FIXTURE_DIR=\"${DEWARPER_FIXTURE_DIR}\"")
 set_target_properties(test_nvdewarper PROPERTIES LINKER_LANGUAGE CXX)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Fault output allocation and a later slot map to verify metadata only
+    # advertises views that the portable element actually produced.
+    target_compile_definitions(test_nvdewarper PRIVATE DEWARPER_TEST_WRAP_SURFACE_FAILURES=1)
+    target_link_options(test_nvdewarper PRIVATE "-Wl,--wrap=NvBufSurfaceCreate"
+                        "-Wl,--wrap=NvBufSurfaceMap")
+endif()
 add_test(NAME nvdewarper COMMAND test_nvdewarper)
 set_tests_properties(nvdewarper PROPERTIES TIMEOUT 60)
 

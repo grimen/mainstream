@@ -12,6 +12,10 @@
 
 #include "gstnveglglessink.h"
 
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
 typedef struct _GstNvEglGlesSink GstNvEglGlesSink;
 typedef struct _GstNvEglGlesSinkClass GstNvEglGlesSinkClass;
 
@@ -64,12 +68,11 @@ static GstStaticPadTemplate sink_template =
 
 static gboolean have_factory(const char *name)
 {
-    GstElementFactory *f = gst_element_factory_find(name);
-    if (!f)
+    GstElementFactory *factory = gst_element_factory_find(name);
+    if (!factory)
         return FALSE;
-    guint rank = gst_plugin_feature_get_rank(GST_PLUGIN_FEATURE(f));
-    gst_object_unref(f);
-    return rank > GST_RANK_NONE;
+    gst_object_unref(factory);
+    return TRUE;
 }
 
 static gboolean have_prop(GstElement *e, const char *name)
@@ -77,9 +80,62 @@ static gboolean have_prop(GstElement *e, const char *name)
     return g_object_class_find_property(G_OBJECT_GET_CLASS(e), name) != NULL;
 }
 
-static gboolean have_display(void)
+static gboolean unix_socket_connectable(const gchar *path)
 {
-    return g_getenv("WAYLAND_DISPLAY") != NULL || g_getenv("DISPLAY") != NULL;
+    if (!path)
+        return FALSE;
+    struct sockaddr_un address = {0};
+    if (strlen(path) >= sizeof(address.sun_path))
+        return FALSE;
+    address.sun_family = AF_UNIX;
+    g_strlcpy(address.sun_path, path, sizeof(address.sun_path));
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+        return FALSE;
+    gboolean available = connect(fd, (struct sockaddr *)&address, sizeof(address)) == 0;
+    close(fd);
+    return available;
+}
+
+static gboolean have_wayland_display(void)
+{
+    const gchar *name = g_getenv("WAYLAND_DISPLAY");
+    if (!name || !*name)
+        return FALSE;
+    if (g_path_is_absolute(name))
+        return unix_socket_connectable(name);
+    const gchar *runtime = g_getenv("XDG_RUNTIME_DIR");
+    if (!runtime || !*runtime)
+        return FALSE;
+    gchar *path = g_build_filename(runtime, name, NULL);
+    gboolean available = unix_socket_connectable(path);
+    g_free(path);
+    return available;
+}
+
+static gboolean have_x_display(void)
+{
+    const gchar *display = g_getenv("DISPLAY");
+    if (!display || !*display)
+        return FALSE;
+
+    /* Local X11 names require a live Unix socket; remote DISPLAY values are
+     * left to the selected sink because they can use TCP or SSH forwarding. */
+    if (g_str_has_prefix(display, "unix:"))
+        display += 4;
+    else if (*display != ':')
+        return TRUE;
+    if (*display++ != ':' || !g_ascii_isdigit(*display))
+        return FALSE;
+    const gchar *end = display;
+    while (g_ascii_isdigit(*end))
+        end++;
+    if (*end && *end != '.')
+        return FALSE;
+    gchar *path = g_strdup_printf("/tmp/.X11-unix/X%.*s", (int)(end - display), display);
+    gboolean available = unix_socket_connectable(path);
+    g_free(path);
+    return available;
 }
 
 static void log_noop_once(GstNvEglGlesSink *self, guint bit, const char *name)
@@ -176,8 +232,16 @@ static gboolean gst_nv_eglglessink_build_inner(GstNvEglGlesSink *self)
 {
     if (self->built)
         return TRUE;
-    if (have_display()) {
-        static const char *graphical[] = {"waylandsink", "autovideosink", "glimagesink"};
+    gboolean wayland = have_wayland_display();
+    gboolean x11 = have_x_display();
+    if (wayland && have_factory("waylandsink")) {
+        if (gst_nv_eglglessink_try_backend(self, "waylandsink", TRUE))
+            return TRUE;
+        GST_WARNING_OBJECT(self, "backend waylandsink failed, trying next");
+        gst_nv_eglglessink_teardown_inner(self);
+    }
+    if (wayland || x11) {
+        static const char *graphical[] = {"glimagesink", "autovideosink"};
         for (guint i = 0; i < G_N_ELEMENTS(graphical); i++) {
             if (!have_factory(graphical[i]))
                 continue;

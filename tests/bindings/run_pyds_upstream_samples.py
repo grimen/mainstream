@@ -121,8 +121,12 @@ def main():
                         work / "dstest4_msgconv_config.txt")
         env = os.environ.copy()
         env["PYTHONPATH"] = os.pathsep.join((str(ROOT / "src/bindings"), str(apps)))
-        env["GST_PLUGIN_PATH"] = str(build / "gst-plugins")
+        plugin_dirs = [str(build / "gst-plugins")]
+        plugin_dirs.extend(filter(None, env.get("GST_PLUGIN_PATH", "").split(os.pathsep)))
+        env["GST_PLUGIN_PATH"] = os.pathsep.join(plugin_dirs)
         env["GST_REGISTRY"] = str(work / "registry.bin")
+        # CPU test3 uses the supported NVMM alias path for decodebin caps probes.
+        env["MAINSTREAM_CPU_NVMM_ALIAS"] = "1"
         probe = subprocess.run([sys.executable, "-c", "import gi, pyds"], cwd=work,
                                env=env, text=True, capture_output=True, check=False)
         if probe.returncode:
