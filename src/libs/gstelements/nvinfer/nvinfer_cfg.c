@@ -6,6 +6,9 @@
  */
 #include "nvinfer_cfg.h"
 
+#include <errno.h>
+#include <float.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -162,10 +165,11 @@ static int parse_uint(const char *s, guint *out)
 {
     char *end = NULL;
     unsigned long v;
-    if (!s || !out)
+    if (!s || !out || !s[0] || s[0] == '-')
         return 0;
+    errno = 0;
     v = strtoul(s, &end, 10);
-    if (end == s)
+    if (end == s || *end || errno == ERANGE || v > G_MAXUINT)
         return 0;
     *out = (guint)v;
     return 1;
@@ -175,10 +179,11 @@ static int parse_int(const char *s, gint *out)
 {
     char *end = NULL;
     long v;
-    if (!s || !out)
+    if (!s || !out || !s[0])
         return 0;
+    errno = 0;
     v = strtol(s, &end, 10);
-    if (end == s)
+    if (end == s || *end || errno == ERANGE || v < G_MININT || v > G_MAXINT)
         return 0;
     *out = (gint)v;
     return 1;
@@ -187,10 +192,70 @@ static int parse_int(const char *s, gint *out)
 static int parse_float(const char *s, gfloat *out)
 {
     char *end = NULL;
-    if (!s || !out)
+    double v;
+    if (!s || !out || !s[0])
         return 0;
-    *out = (gfloat)strtod(s, &end);
-    return end != s;
+    errno = 0;
+    v = strtod(s, &end);
+    if (end == s || *end || errno == ERANGE || !isfinite(v) || fabs(v) > FLT_MAX)
+        return 0;
+    *out = (gfloat)v;
+    return 1;
+}
+
+static gboolean key_in(const char *key, const char *const *keys, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        if (strcmp(key, keys[i]) == 0)
+            return TRUE;
+    return FALSE;
+}
+
+/* The open A5 corpus rejects malformed values for numeric config keys.
+ * Validate complete values before mutating a candidate config. */
+static gboolean valid_numeric_value(const char *key, const char *val)
+{
+    static const char *const uint_keys[] = {
+        "batch-size", "gie-unique-id", "unique-id", "gpu-id", "interval",
+        "network-mode", "network-type", "num-detected-classes", "cluster-mode",
+        "process-mode", "input-object-min-width", "input-object-min-height",
+        "input-object-max-width", "input-object-max-height", "model-color-format",
+        "network-input-order",
+    };
+    static const char *const int_keys[] = {
+        "group-threshold", "operate-on-gie-id", "infer-on-gie-id", "topk",
+    };
+    static const char *const float_keys[] = {
+        "eps", "dbscan-min-score", "classifier-threshold", "net-scale-factor",
+        "pre-cluster-threshold", "nms-iou-threshold",
+    };
+    guint u;
+    gint v;
+    gfloat f;
+    if (key_in(key, uint_keys, G_N_ELEMENTS(uint_keys)))
+        return parse_uint(val, &u) && (strcmp(key, "batch-size") != 0 || u > 0);
+    if (key_in(key, int_keys, G_N_ELEMENTS(int_keys)))
+        return parse_int(val, &v) && (strcmp(key, "group-threshold") != 0 || v >= 0);
+    if (key_in(key, float_keys, G_N_ELEMENTS(float_keys)))
+        return parse_float(val, &f);
+    if (strcmp(key, "infer-dims") == 0) {
+        gchar **parts = g_strsplit_set(val, ";xX,", -1);
+        gboolean valid = g_strv_length(parts) == 3;
+        for (guint i = 0; valid && i < 3; i++)
+            valid = parse_int(parts[i], &v) && v > 0;
+        g_strfreev(parts);
+        return valid;
+    }
+    if (strcmp(key, "offsets") == 0) {
+        gchar **parts = g_strsplit_set(val, ";,", -1);
+        guint n = g_strv_length(parts);
+        gboolean valid = n > 0 && n <= NVINFER_CFG_MAX_OFFSETS;
+        for (guint i = 0; valid && i < n; i++)
+            valid = parse_float(parts[i], &f);
+        g_strfreev(parts);
+        return valid;
+    }
+    return TRUE;
 }
 
 static void load_labels(NvInferCfg *cfg)
@@ -317,14 +382,16 @@ gboolean nvinfer_cfg_select_object(const NvInferCfg *cfg, gint unique_component_
     return TRUE;
 }
 
-static void apply_key(NvInferCfg *cfg, const char *dir, const char *key, const char *val)
+static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, const char *val)
 {
     if (!key_known(key)) {
         g_warning("nvinfer: unknown config key '%s' (not in nvinfer-config-keys.txt)", key);
-        return;
+        return TRUE;
     }
     if (!val)
-        return;
+        return TRUE;
+    if (!valid_numeric_value(key, val))
+        return FALSE;
     if (strcmp(key, "onnx-file") == 0)
         resolve_path(cfg->onnx_file, sizeof cfg->onnx_file, dir, val);
     else if (strcmp(key, "model-engine-file") == 0)
@@ -427,6 +494,7 @@ static void apply_key(NvInferCfg *cfg, const char *dir, const char *key, const c
     else if (strcmp(key, "int8-calib-file") == 0)
         resolve_path(cfg->int8_calib_file, sizeof cfg->int8_calib_file, dir, val);
     /* Remaining known keys: accepted no-op (TRT/DLA/uff/tlt, …). */
+    return TRUE;
 }
 
 gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
@@ -435,6 +503,8 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
     gchar *dir;
     gchar **groups;
     gsize ng = 0;
+    gboolean ok = TRUE;
+    NvInferCfg next;
 
     if (!cfg || !path)
         return FALSE;
@@ -443,6 +513,7 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
         g_key_file_free(kf);
         return FALSE;
     }
+    nvinfer_cfg_init(&next);
     dir = g_path_get_dirname(path);
     groups = g_key_file_get_groups(kf, &ng);
     for (gsize g = 0; g < ng; g++) {
@@ -460,28 +531,40 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
             gchar *val = g_key_file_get_value(kf, grp, keys[i], NULL);
             if (val) {
                 g_strstrip(val);
-                apply_key(cfg, dir, keys[i], val);
+                if (!apply_key(&next, dir, keys[i], val)) {
+                    g_set_error(err, g_quark_from_static_string("nvinfer-config-error"), 1,
+                                "Invalid value for [%s] %s: '%s'", grp, keys[i], val);
+                    ok = FALSE;
+                }
                 g_free(val);
             }
+            if (!ok)
+                break;
         }
         g_strfreev(keys);
+        if (!ok)
+            break;
     }
     g_strfreev(groups);
     g_free(dir);
     g_key_file_free(kf);
+    if (!ok) {
+        nvinfer_cfg_clear(&next);
+        return FALSE;
+    }
 
-    if (cfg->batch_size == 0)
-        cfg->batch_size = 1;
-    if (cfg->onnx_file[0] == 0 && cfg->engine_file[0]) {
-        const char *e = cfg->engine_file;
+    if (next.onnx_file[0] == 0 && next.engine_file[0]) {
+        const char *e = next.engine_file;
         size_t n = strlen(e);
         if ((n > 5 && strcmp(e + n - 5, ".onnx") == 0) || (n > 4 && strcmp(e + n - 4, ".mxr") == 0))
-            g_strlcpy(cfg->onnx_file, e, sizeof cfg->onnx_file);
+            g_strlcpy(next.onnx_file, e, sizeof next.onnx_file);
     }
-    load_labels(cfg);
-    if (cfg->int8_calib_file[0])
+    load_labels(&next);
+    if (next.int8_calib_file[0])
         g_warning("nvinfer: int8-calib-file is unused (v1 is manual MIGraphX quantize, "
                   "not a TRT calibrator)");
+    nvinfer_cfg_clear(cfg);
+    *cfg = next;
     return TRUE;
 }
 
