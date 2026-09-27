@@ -480,11 +480,16 @@ static gchar *pick_va_decoder_factory(const char *media, const GstCaps *caps)
     return fallback && va_factory_accepts_caps(fallback, caps) ? g_strdup(fallback) : NULL;
 }
 
-static const char *pick_sw_decoder_factory(const char *media)
+static const char *pick_sw_decoder_factory(const char *media, const GstCaps *caps)
 {
     if (!media)
         return NULL;
     if (g_strcmp0(media, "video/x-h264") == 0) {
+        const GstStructure *input =
+            caps && gst_caps_get_size(caps) > 0 ? gst_caps_get_structure(caps, 0) : NULL;
+        const char *stream_format = input ? gst_structure_get_string(input, "stream-format") : NULL;
+        if (g_strcmp0(stream_format, "byte-stream") == 0 && have_factory("openh264dec"))
+            return "openh264dec";
         if (have_factory("avdec_h264"))
             return "avdec_h264";
         if (have_factory("openh264dec"))
@@ -699,7 +704,7 @@ static gboolean gst_nv_v4l2_dec_build_inner(GstNvV4l2Dec *self, GstCaps *caps)
             GST_WARNING_OBJECT(self, "VA decoder %s failed, trying software", va_factory);
         g_free(va_factory);
     }
-    factory = pick_sw_decoder_factory(media);
+    factory = pick_sw_decoder_factory(media, caps);
     if (factory) {
         if (gst_nv_v4l2_dec_try_factory(self, factory, TRUE, caps))
             return TRUE;
