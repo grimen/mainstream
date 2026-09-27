@@ -412,7 +412,7 @@ static void log_noop_once(GstNvV4l2Dec *self, guint bit, const char *name)
     GST_INFO_OBJECT(self, "%s accepted (no-op on this decode backend)", name);
 }
 
-static gboolean va_factory_accepts_caps(const char *name, const GstCaps *caps)
+static gboolean factory_accepts_caps(const char *name, const GstCaps *caps)
 {
     GstElementFactory *factory = gst_element_factory_find(name);
     gboolean accepts = factory && caps &&
@@ -467,17 +467,37 @@ static gchar *pick_va_decoder_factory(const char *media, const GstCaps *caps)
         guint64 node = g_ascii_strtoull(device, &end, 10);
         if (end && *end == '\0' && node >= 128 && node <= 255) {
             gchar *named = g_strdup_printf("varenderD%" G_GUINT64_FORMAT "%s", node, suffix);
-            if (va_factory_accepts_caps(named, caps))
+            if (factory_accepts_caps(named, caps))
                 return named;
             g_free(named);
             gchar *path = g_strdup_printf("/dev/dri/renderD%" G_GUINT64_FORMAT, node);
-            gboolean fallback_matches = fallback && va_factory_accepts_caps(fallback, caps) &&
+            gboolean fallback_matches = fallback && factory_accepts_caps(fallback, caps) &&
                                         va_factory_uses_device(fallback, path);
             g_free(path);
             return fallback_matches ? g_strdup(fallback) : NULL;
         }
     }
-    return fallback && va_factory_accepts_caps(fallback, caps) ? g_strdup(fallback) : NULL;
+    return fallback && factory_accepts_caps(fallback, caps) ? g_strdup(fallback) : NULL;
+}
+
+static gboolean openh264_accepts_caps(const GstCaps *caps)
+{
+    GstCaps *parsed;
+    gboolean accepts;
+
+    if (factory_accepts_caps("openh264dec", caps))
+        return TRUE;
+    if (!caps || !have_factory("h264parse"))
+        return FALSE;
+    parsed = gst_caps_copy(caps);
+    for (guint i = 0; i < gst_caps_get_size(parsed); i++) {
+        GstStructure *structure = gst_caps_get_structure(parsed, i);
+        gst_structure_set(structure, "stream-format", G_TYPE_STRING, "byte-stream", "alignment",
+                          G_TYPE_STRING, "au", NULL);
+    }
+    accepts = factory_accepts_caps("openh264dec", parsed);
+    gst_caps_unref(parsed);
+    return accepts;
 }
 
 static const char *pick_sw_decoder_factory(const char *media, const GstCaps *caps)
@@ -488,11 +508,12 @@ static const char *pick_sw_decoder_factory(const char *media, const GstCaps *cap
         const GstStructure *input =
             caps && gst_caps_get_size(caps) > 0 ? gst_caps_get_structure(caps, 0) : NULL;
         const char *stream_format = input ? gst_structure_get_string(input, "stream-format") : NULL;
-        if (g_strcmp0(stream_format, "byte-stream") == 0 && have_factory("openh264dec"))
+        if (g_strcmp0(stream_format, "byte-stream") == 0 &&
+            factory_accepts_caps("openh264dec", caps))
             return "openh264dec";
         if (have_factory("avdec_h264"))
             return "avdec_h264";
-        if (have_factory("openh264dec"))
+        if (openh264_accepts_caps(caps))
             return "openh264dec";
         return NULL;
     }
@@ -623,16 +644,11 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
     guint n = 0;
     GstElement *chain[5];
     gboolean va = g_str_has_prefix(factory, "va");
-    gboolean alias = !va && g_strcmp0(g_getenv("MAINSTREAM_CPU_NVMM_ALIAS"), "1") == 0 &&
-                     have_factory("nvvideoconvert");
 
     self->decoder = gst_element_factory_make(factory, "dec");
     if (!self->decoder)
         return FALSE;
-    const GstStructure *input =
-        incaps && gst_caps_get_size(incaps) > 0 ? gst_caps_get_structure(incaps, 0) : NULL;
-    const char *stream_format = input ? gst_structure_get_string(input, "stream-format") : NULL;
-    if (g_strcmp0(factory, "openh264dec") == 0 && g_strcmp0(stream_format, "byte-stream") != 0) {
+    if (g_strcmp0(factory, "openh264dec") == 0 && !factory_accepts_caps("openh264dec", incaps)) {
         self->parser = gst_element_factory_make("h264parse", "parser");
         if (!self->parser)
             return FALSE;
@@ -640,8 +656,8 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
     }
     apply_decoder_props(self);
     chain[n++] = self->decoder;
-    if (convert && !va && (alias || have_factory("videoconvert"))) {
-        self->vc = gst_element_factory_make(alias ? "nvvideoconvert" : "videoconvert", "vc");
+    if (convert && !va && have_factory("videoconvert")) {
+        self->vc = gst_element_factory_make("videoconvert", "vc");
         if (self->vc)
             chain[n++] = self->vc;
     }
@@ -649,10 +665,8 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
     if ((va && self->va_memory) || (convert && !va)) {
         self->outcaps = gst_element_factory_make("capsfilter", "outcaps");
         if (self->outcaps) {
-            GstCaps *c =
-                gst_caps_from_string(va      ? "video/x-raw(memory:VAMemory)"
-                                     : alias ? "video/x-raw(memory:NVMM), format=(string)NV12"
-                                             : "video/x-raw, format=(string)NV12");
+            GstCaps *c = gst_caps_from_string(va ? "video/x-raw(memory:VAMemory)"
+                                                 : "video/x-raw, format=(string)NV12");
             g_object_set(self->outcaps, "caps", c, NULL);
             gst_caps_unref(c);
             chain[n++] = self->outcaps;
@@ -660,7 +674,7 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
         else if (va && self->va_memory)
             return FALSE;
     }
-    if (!va && !alias) {
+    if (!va) {
         self->nvmm_tag = g_object_new(gst_nv_v4l2_nvmm_tag_get_type(), NULL);
         if (!self->nvmm_tag)
             return FALSE;
