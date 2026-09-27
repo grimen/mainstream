@@ -105,6 +105,13 @@ static void test_crop_parse(void)
           "src-crop example");
     CHECK(!gst_nv_parse_crop("nope", &c), "reject garbage");
     CHECK(!gst_nv_parse_crop("1:2:3", &c), "reject short");
+    CHECK(!gst_nv_parse_crop("1:2:3:4junk", &c), "reject crop trailing text");
+    CHECK(!gst_nv_parse_crop("1:2:3:4:5", &c), "reject extra crop field");
+    CHECK(!gst_nv_parse_crop("-1:2:3:4", &c), "reject negative crop origin");
+    CHECK(!gst_nv_parse_crop("1:2:0:4", &c), "reject zero crop width");
+    CHECK(!gst_nv_parse_crop("2147483648:2:3:4", &c), "reject crop origin above gint");
+    CHECK(!gst_nv_parse_crop("1:2:999999999999999999999:4", &c), "reject crop width above gint");
+    CHECK(!gst_nv_parse_crop(" 1:2:3:4", &c), "reject crop leading whitespace");
     GstElement *e = make_conv();
     if (!e)
         return;
@@ -153,6 +160,107 @@ static void test_caps_v1_formats(void)
     }
     gst_caps_unref(caps);
     gst_object_unref(sink);
+    gst_object_unref(e);
+}
+
+static void test_memory_feature_scaling_caps(void)
+{
+    GstElement *e = make_conv();
+    if (!e)
+        return;
+    GstBaseTransformClass *klass = GST_BASE_TRANSFORM_GET_CLASS(e);
+    GstCaps *va_in = gst_caps_from_string(
+        "video/x-raw(memory:VAMemory),format=NV12,width=64,height=48,framerate=30/1");
+    GstCaps *raw_scaled =
+        gst_caps_from_string("video/x-raw,format=RGBA,width=32,height=24,framerate=30/1");
+    GstCaps *dma_scaled = gst_caps_from_string(
+        "video/x-raw(memory:DMABuf),format=RGBA,width=32,height=24,framerate=30/1");
+    GstCaps *nvmm_scaled = gst_caps_from_string(
+        "video/x-raw(memory:NVMM),format=RGBA,width=32,height=24,framerate=30/1");
+    GstCaps *offered = klass->transform_caps(GST_BASE_TRANSFORM(e), GST_PAD_SINK, va_in, NULL);
+    CHECK(offered && gst_caps_can_intersect(offered, raw_scaled), "VA input offers scaled raw");
+    CHECK(offered && gst_caps_can_intersect(offered, dma_scaled), "VA input offers scaled DMABuf");
+    CHECK(offered && gst_caps_can_intersect(offered, nvmm_scaled), "VA input offers scaled NVMM");
+    GstCaps *reverse = klass->transform_caps(GST_BASE_TRANSFORM(e), GST_PAD_SRC, raw_scaled, NULL);
+    CHECK(reverse && gst_caps_can_intersect(reverse, va_in),
+          "scaled raw output queries upstream VAMemory");
+    GstCaps *dma_drm =
+        gst_caps_from_string("video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12,"
+                             "width=64,height=48,framerate=30/1");
+    GstCaps *dma_offer =
+        klass->transform_caps(GST_BASE_TRANSFORM(e), GST_PAD_SINK, dma_drm, raw_scaled);
+    CHECK(dma_offer && gst_caps_can_intersect(dma_offer, raw_scaled),
+          "DMA_DRM input offers scaled raw output");
+    g_object_set(e, "flip-method", 5, NULL);
+    GstCaps *rotated = klass->transform_caps(GST_BASE_TRANSFORM(e), GST_PAD_SINK, va_in, NULL);
+    gint rotated_w = 0, rotated_h = 0;
+    if (rotated && gst_caps_get_size(rotated) > 0) {
+        const GstStructure *first = gst_caps_get_structure(rotated, 0);
+        gst_structure_get_int(first, "width", &rotated_w);
+        gst_structure_get_int(first, "height", &rotated_h);
+    }
+    CHECK(rotated_w == 48 && rotated_h == 64, "diagonal flip prefers transposed dimensions");
+    gst_caps_unref(va_in);
+    gst_caps_unref(raw_scaled);
+    gst_caps_unref(dma_scaled);
+    gst_caps_unref(nvmm_scaled);
+    gst_caps_unref(dma_drm);
+    if (offered)
+        gst_caps_unref(offered);
+    if (reverse)
+        gst_caps_unref(reverse);
+    if (dma_offer)
+        gst_caps_unref(dma_offer);
+    if (rotated)
+        gst_caps_unref(rotated);
+    gst_object_unref(e);
+}
+
+static void test_dma_drm_frame_size(void)
+{
+    GstElement *e = make_conv();
+    if (!e)
+        return;
+    GstBaseTransformClass *klass = GST_BASE_TRANSFORM_GET_CLASS(e);
+    GstCaps *dmabuf =
+        gst_caps_from_string("video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12,"
+                             "width=64,height=48,framerate=30/1");
+    GstCaps *rgba =
+        gst_caps_from_string("video/x-raw,format=RGBA,width=32,height=24,framerate=30/1");
+    gsize size = 0;
+    CHECK(klass->get_unit_size(GST_BASE_TRANSFORM(e), dmabuf, &size) && size == 64 * 48 * 3 / 2,
+          "DMA_DRM NV12 frame resolves to plane size");
+    CHECK(klass->set_caps(GST_BASE_TRANSFORM(e), dmabuf, rgba), "DMA_DRM NV12 sets converter caps");
+    gst_caps_unref(dmabuf);
+    gst_caps_unref(rgba);
+    gst_object_unref(e);
+}
+
+static void test_runtime_passthrough_properties(void)
+{
+    GstElement *e = make_conv();
+    if (!e)
+        return;
+    GstBaseTransform *base = GST_BASE_TRANSFORM(e);
+    GstBaseTransformClass *klass = GST_BASE_TRANSFORM_GET_CLASS(e);
+    GstCaps *large =
+        gst_caps_from_string("video/x-raw,format=RGBA,width=64,height=48,framerate=30/1");
+    GstCaps *small =
+        gst_caps_from_string("video/x-raw,format=RGBA,width=32,height=24,framerate=30/1");
+    CHECK(klass->set_caps(base, large, small), "set scaled caps");
+    g_object_set(e, "disable-passthrough", TRUE, NULL);
+    g_object_set(e, "disable-passthrough", FALSE, NULL);
+    CHECK(!gst_base_transform_is_passthrough(base), "property does not bypass scaling");
+    CHECK(klass->set_caps(base, large, large), "set matching caps");
+    CHECK(gst_base_transform_is_passthrough(base), "matching caps pass through");
+    g_object_set(e, "src-crop", "2:2:16:16", NULL);
+    CHECK(!gst_base_transform_is_passthrough(base), "runtime crop disables passthrough");
+    g_object_set(e, "src-crop", "", NULL);
+    CHECK(gst_base_transform_is_passthrough(base), "clearing crop restores passthrough");
+    g_object_set(e, "flip-method", 4, NULL);
+    CHECK(!gst_base_transform_is_passthrough(base), "runtime flip disables passthrough");
+    gst_caps_unref(large);
+    gst_caps_unref(small);
     gst_object_unref(e);
 }
 
@@ -218,6 +326,10 @@ static void test_identity_rgba(void)
     CHECK(gst_nv_convert_frame(&in_f, &out_f, &z, &z, 0, 0, TRUE), "rgba identity");
     guint8 *o = GST_VIDEO_FRAME_PLANE_DATA(&out_f, 0);
     CHECK(o[0] == 0 && o[4] == 30, "rgba copied");
+    GstNvCrop huge = {.left = 4, .top = 0, .width = G_MAXINT, .height = 8, .set = TRUE};
+    CHECK(gst_nv_convert_frame(&in_f, &out_f, &huge, &z, 0, 0, TRUE),
+          "oversized src-crop clamps to frame");
+    CHECK(o[0] == 120, "oversized crop starts at requested in-frame pixel");
     gst_video_frame_unmap(&in_f);
     gst_video_frame_unmap(&out_f);
     gst_buffer_unref(inb);
@@ -245,10 +357,104 @@ static void test_vpp_nv12_to_rgba(void)
     CHECK(gst_nv_convert_frame_vpp(&in_f, &out_f, &z, &z, 6, 0, TRUE), "vpp convert");
     guint8 *px = GST_VIDEO_FRAME_PLANE_DATA(&out_f, 0);
     CHECK(px[0] < 32 && px[1] < 32 && px[2] < 32, "vpp black -> RGB near 0");
+    GstNvCrop oversized = {.left = 4, .top = 0, .width = G_MAXINT, .height = 64, .set = TRUE};
+    CHECK(gst_nv_convert_frame_vpp(&in_f, &out_f, &oversized, &z, 6, 0, TRUE),
+          "vpp clamps oversized crop before VA region");
     gst_video_frame_unmap(&in_f);
     gst_video_frame_unmap(&out_f);
     gst_buffer_unref(inb);
     gst_buffer_unref(outb);
+}
+
+/* The converter advertises scale support, so downstream fixed-size caps
+ * must negotiate a different size from the upstream frame. */
+static void test_pipeline_scaling_negotiation(void)
+{
+    GError *err = NULL;
+    GstElement *pipe;
+    GstBus *bus;
+    GstMessage *msg;
+
+    pipe = gst_parse_launch("videotestsrc num-buffers=2 pattern=black ! "
+                            "video/x-raw,format=RGBA,width=64,height=48,framerate=30/1 ! "
+                            "nvvideoconvert ! "
+                            "video/x-raw,format=RGBA,width=32,height=24,framerate=30/1 ! "
+                            "fakesink sync=false",
+                            &err);
+    CHECK(pipe != NULL && err == NULL, "parse scaling pipeline");
+    if (!pipe) {
+        g_clear_error(&err);
+        return;
+    }
+    bus = gst_element_get_bus(pipe);
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "scaling pipeline enters PLAYING");
+    msg = gst_bus_timed_pop_filtered(bus, 5 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    CHECK(msg != NULL, "scaling pipeline terminates");
+    if (msg) {
+        if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+            GError *pipeline_error = NULL;
+            gchar *debug = NULL;
+            gst_message_parse_error(msg, &pipeline_error, &debug);
+            fprintf(stderr, "scaling pipeline: %s (%s)\n",
+                    pipeline_error ? pipeline_error->message : "unknown", debug ? debug : "");
+            g_clear_error(&pipeline_error);
+            g_free(debug);
+        }
+        CHECK(GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "scaling pipeline reaches EOS");
+        gst_message_unref(msg);
+    }
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    gst_object_unref(pipe);
+    g_clear_error(&err);
+}
+
+static void test_pipeline_unconstrained_size(void)
+{
+    GError *err = NULL;
+    GstElement *pipe, *sink;
+    GstPad *sinkpad;
+    GstBus *bus;
+    GstMessage *msg;
+    GstCaps *caps;
+    gint width = 0, height = 0;
+
+    pipe = gst_parse_launch("videotestsrc num-buffers=2 pattern=black ! "
+                            "video/x-raw,format=RGBA,width=64,height=48,framerate=30/1 ! "
+                            "nvvideoconvert ! fakesink name=sink sync=false",
+                            &err);
+    CHECK(pipe != NULL && err == NULL, "parse unconstrained converter pipeline");
+    if (!pipe) {
+        g_clear_error(&err);
+        return;
+    }
+    sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
+    sinkpad = sink ? gst_element_get_static_pad(sink, "sink") : NULL;
+    bus = gst_element_get_bus(pipe);
+    gst_element_set_state(pipe, GST_STATE_PLAYING);
+    msg = gst_bus_timed_pop_filtered(bus, 5 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    CHECK(msg != NULL && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS,
+          "unconstrained converter pipeline reaches EOS");
+    caps = sinkpad ? gst_pad_get_current_caps(sinkpad) : NULL;
+    if (caps && gst_caps_get_size(caps)) {
+        const GstStructure *st = gst_caps_get_structure(caps, 0);
+        gst_structure_get_int(st, "width", &width);
+        gst_structure_get_int(st, "height", &height);
+    }
+    CHECK(width == 64 && height == 48, "unconstrained converter keeps input dimensions");
+    if (caps)
+        gst_caps_unref(caps);
+    if (msg)
+        gst_message_unref(msg);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    if (sinkpad)
+        gst_object_unref(sinkpad);
+    if (sink)
+        gst_object_unref(sink);
+    gst_object_unref(pipe);
+    g_clear_error(&err);
 }
 
 int main(int argc, char **argv)
@@ -261,9 +467,14 @@ int main(int argc, char **argv)
     test_crop_parse();
     test_enum_ranges();
     test_caps_v1_formats();
+    test_memory_feature_scaling_caps();
+    test_dma_drm_frame_size();
+    test_runtime_passthrough_properties();
     test_nv12_to_rgba_black();
     test_identity_rgba();
     test_vpp_nv12_to_rgba();
+    test_pipeline_scaling_negotiation();
+    test_pipeline_unconstrained_size();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

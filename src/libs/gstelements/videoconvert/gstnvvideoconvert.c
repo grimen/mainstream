@@ -14,6 +14,11 @@
 #include "convert.h"
 
 #include <string.h>
+#include <unistd.h>
+#include <gst/allocators/gstdmabuf.h>
+#if GST_CHECK_VERSION(1, 24, 0)
+#include <gst/video/video-info-dma.h>
+#endif
 
 struct _GstNvVideoConvert {
     GstBaseTransform parent;
@@ -34,6 +39,9 @@ struct _GstNvVideoConvert {
     gint copy_hw;
     GstVideoInfo in_info;
     GstVideoInfo out_info;
+    gboolean caps_match;
+    gboolean out_device_caps;
+    gboolean out_dmabuf_caps;
     GstNvHipScratch *hip_scratch;
 };
 
@@ -80,6 +88,9 @@ static GstStaticPadTemplate sink_tmpl = GST_STATIC_PAD_TEMPLATE(
                     "framerate=(fraction)[ 0/1, MAX ]; "
                     "video/x-raw(memory:DMABuf), format=(string){ " FORMATS " }, "
                     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]; "
+                    "video/x-raw(memory:DMABuf), format=(string)DMA_DRM, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
                     "framerate=(fraction)[ 0/1, MAX ]"));
 
 static GstStaticPadTemplate src_tmpl = GST_STATIC_PAD_TEMPLATE(
@@ -98,6 +109,15 @@ G_DEFINE_TYPE(GstNvVideoConvert, gst_nvvideoconvert, GST_TYPE_BASE_TRANSFORM);
 
 #define GST_CAT_DEFAULT gst_nvvideoconvert_debug
 GST_DEBUG_CATEGORY_STATIC(gst_nvvideoconvert_debug);
+
+static void gst_nvvideoconvert_update_passthrough(GstNvVideoConvert *self)
+{
+    GstBaseTransform *base = GST_BASE_TRANSFORM(self);
+    gboolean identity = self->caps_match && !self->src_crop_parsed.set &&
+                        !self->dest_crop_parsed.set && self->flip_method == 0;
+    gst_base_transform_set_passthrough(base, !self->disable_passthrough && identity);
+    gst_base_transform_set_in_place(base, identity);
+}
 
 static void gst_nvvideoconvert_set_property(GObject *obj, guint prop_id, const GValue *value,
                                             GParamSpec *pspec)
@@ -157,8 +177,6 @@ static void gst_nvvideoconvert_set_property(GObject *obj, guint prop_id, const G
             break;
         case PROP_DISABLE_PASSTHROUGH:
             self->disable_passthrough = g_value_get_boolean(value);
-            gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self),
-                                               !self->disable_passthrough);
             break;
         case PROP_COPY_HW:
             self->copy_hw = g_value_get_enum(value);
@@ -166,6 +184,9 @@ static void gst_nvvideoconvert_set_property(GObject *obj, guint prop_id, const G
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
     }
+    if (prop_id == PROP_SRC_CROP || prop_id == PROP_DEST_CROP || prop_id == PROP_FLIP_METHOD ||
+        prop_id == PROP_DISABLE_PASSTHROUGH)
+        gst_nvvideoconvert_update_passthrough(self);
 }
 
 static void gst_nvvideoconvert_get_property(GObject *obj, guint prop_id, GValue *value,
@@ -227,20 +248,54 @@ static void gst_nvvideoconvert_finalize(GObject *obj)
     G_OBJECT_CLASS(gst_nvvideoconvert_parent_class)->finalize(obj);
 }
 
+static gboolean gst_nvvideoconvert_info_from_caps(GstVideoInfo *info, GstCaps *caps)
+{
+#if GST_CHECK_VERSION(1, 24, 0)
+    if (gst_video_is_dma_drm_caps(caps)) {
+        GstVideoInfoDmaDrm drm;
+        gst_video_info_dma_drm_init(&drm);
+        if (!gst_video_info_dma_drm_from_caps(&drm, caps))
+            return FALSE;
+        GstVideoFormat format = gst_video_dma_drm_fourcc_to_format(drm.drm_fourcc);
+        switch (format) {
+            case GST_VIDEO_FORMAT_NV12:
+            case GST_VIDEO_FORMAT_I420:
+            case GST_VIDEO_FORMAT_RGBA:
+            case GST_VIDEO_FORMAT_BGRx:
+            case GST_VIDEO_FORMAT_RGB:
+            case GST_VIDEO_FORMAT_BGR:
+            case GST_VIDEO_FORMAT_GRAY8:
+                break;
+            default:
+                return FALSE;
+        }
+        if (!gst_video_info_set_format(info, format, GST_VIDEO_INFO_WIDTH(&drm.vinfo),
+                                       GST_VIDEO_INFO_HEIGHT(&drm.vinfo)))
+            return FALSE;
+        info->fps_n = drm.vinfo.fps_n;
+        info->fps_d = drm.vinfo.fps_d;
+        return TRUE;
+    }
+#endif
+    return gst_video_info_from_caps(info, caps);
+}
+
 static gboolean gst_nvvideoconvert_set_caps(GstBaseTransform *base, GstCaps *incaps,
                                             GstCaps *outcaps)
 {
     GstNvVideoConvert *self = GST_NVVIDEOCONVERT(base);
-    if (!gst_video_info_from_caps(&self->in_info, incaps))
+    if (!gst_nvvideoconvert_info_from_caps(&self->in_info, incaps))
         return FALSE;
-    if (!gst_video_info_from_caps(&self->out_info, outcaps))
+    if (!gst_nvvideoconvert_info_from_caps(&self->out_info, outcaps))
         return FALSE;
-    gboolean same = gst_caps_is_equal(incaps, outcaps) && !self->src_crop_parsed.set &&
-                    !self->dest_crop_parsed.set && self->flip_method == 0;
-    gst_base_transform_set_passthrough(base, !self->disable_passthrough && same);
-    /* Default in-place is TRUE; without get_unit_size, NV12→RGBA reuses the
-     * mux buffer (34560) and gst_video_frame_map fails as RGBA (76800). */
-    gst_base_transform_set_in_place(base, same);
+    self->caps_match = gst_caps_is_equal(incaps, outcaps);
+    const GstCapsFeatures *features = gst_caps_get_features(outcaps, 0);
+    self->out_device_caps = features && (gst_caps_features_contains(features, "memory:NVMM") ||
+                                         gst_caps_features_contains(features, "memory:DMABuf"));
+    self->out_dmabuf_caps = features && gst_caps_features_contains(features, "memory:DMABuf");
+    /* Default in-place is TRUE; differing caps or active operations need a
+     * distinct output buffer with the negotiated size. */
+    gst_nvvideoconvert_update_passthrough(self);
     return TRUE;
 }
 
@@ -248,7 +303,7 @@ static gboolean gst_nvvideoconvert_get_unit_size(GstBaseTransform *base, GstCaps
 {
     GstVideoInfo info;
     (void)base;
-    if (!caps || !size || !gst_video_info_from_caps(&info, caps))
+    if (!caps || !size || !gst_nvvideoconvert_info_from_caps(&info, caps))
         return FALSE;
     *size = GST_VIDEO_INFO_SIZE(&info);
     return TRUE;
@@ -264,7 +319,7 @@ static gboolean gst_nvvideoconvert_transform_size(GstBaseTransform *base, GstPad
     (void)direction;
     (void)caps;
     (void)size;
-    if (!othercaps || !othersize || !gst_video_info_from_caps(&info, othercaps))
+    if (!othercaps || !othersize || !gst_nvvideoconvert_info_from_caps(&info, othercaps))
         return FALSE;
     *othersize = GST_VIDEO_INFO_SIZE(&info);
     return TRUE;
@@ -278,33 +333,42 @@ static GstCaps *gst_nvvideoconvert_transform_caps(GstBaseTransform *base, GstPad
         gst_static_pad_template_get_caps(direction == GST_PAD_SRC ? &sink_tmpl : &src_tmpl);
     GstCaps *ret = gst_caps_copy(tmpl);
     gst_caps_unref(tmpl);
-    /* copy width/height/framerate from peer when present; swap on 90/270 */
+    /* Prefer unchanged dimensions (swapped for quarter-turns), then offer
+     * the full size range so a downstream capsfilter can request scaling. */
     if (caps && !gst_caps_is_empty(caps) && !gst_caps_is_any(caps)) {
         GstCaps *out = gst_caps_new_empty();
         guint n = gst_caps_get_size(caps);
         for (guint i = 0; i < n; i++) {
-            GstStructure *s = gst_structure_copy(gst_caps_get_structure(caps, i));
-            gst_structure_set_name(s, "video/x-raw");
-            gst_structure_remove_field(s, "format");
-            if (self->flip_method == 1 || self->flip_method == 3) {
+            GstStructure *preferred = gst_structure_copy(gst_caps_get_structure(caps, i));
+            GstStructure *scalable;
+            gst_structure_set_name(preferred, "video/x-raw");
+            gst_structure_remove_field(preferred, "format");
+            gst_structure_remove_field(preferred, "drm-format");
+            if (self->flip_method == 1 || self->flip_method == 3 || self->flip_method == 5 ||
+                self->flip_method == 7) {
                 gint w = 0, h = 0;
-                if (gst_structure_get_int(s, "width", &w) &&
-                    gst_structure_get_int(s, "height", &h)) {
-                    gst_structure_set(s, "width", G_TYPE_INT, h, "height", G_TYPE_INT, w, NULL);
+                if (gst_structure_get_int(preferred, "width", &w) &&
+                    gst_structure_get_int(preferred, "height", &h))
+                    gst_structure_set(preferred, "width", G_TYPE_INT, h, "height", G_TYPE_INT, w,
+                                      NULL);
+            }
+            scalable = gst_structure_copy(preferred);
+            gst_structure_remove_fields(scalable, "width", "height", NULL);
+            /* Try the unchanged size across every output memory feature before
+             * offering scaling across those same features. */
+            for (guint pass = 0; pass < 2; pass++) {
+                GstStructure *candidate = pass == 0 ? preferred : scalable;
+                for (guint j = 0; j < gst_caps_get_size(ret); j++) {
+                    GstCaps *one = gst_caps_new_full(gst_structure_copy(candidate), NULL);
+                    gst_caps_set_features(one, 0,
+                                          gst_caps_features_copy(gst_caps_get_features(ret, j)));
+                    GstCaps *inter = gst_caps_intersect(one, ret);
+                    gst_caps_unref(one);
+                    gst_caps_append(out, inter);
                 }
             }
-            /* Conversion may cross raw/DMABuf/NVMM caps.  Keeping only the
-             * input feature here made the upstream appsrc sample's explicit
-             * NVMM capsfilter impossible to link to this element. */
-            for (guint j = 0; j < gst_caps_get_size(ret); j++) {
-                GstCaps *one = gst_caps_new_full(gst_structure_copy(s), NULL);
-                gst_caps_set_features(one, 0,
-                                      gst_caps_features_copy(gst_caps_get_features(ret, j)));
-                GstCaps *inter = gst_caps_intersect(one, ret);
-                gst_caps_unref(one);
-                gst_caps_append(out, inter);
-            }
-            gst_structure_free(s);
+            gst_structure_free(preferred);
+            gst_structure_free(scalable);
         }
         gst_caps_unref(ret);
         ret = out;
@@ -337,6 +401,151 @@ static NvBufSurfaceColorFormat nv_fmt_from_gst(GstVideoFormat f)
         default:
             return NVBUF_COLOR_FORMAT_INVALID;
     }
+}
+
+static gboolean gst_nvvideoconvert_copy_surface_to_raw(NvBufSurface *surface, GstBuffer *outbuf,
+                                                       const GstVideoInfo *out_info)
+{
+    if (!surface || surface->numFilled != 1 || NvBufSurfaceSyncForCpu(surface, 0, -1) != 0 ||
+        NvBufSurfaceMap(surface, 0, -1, NVBUF_MAP_READ) != 0)
+        return FALSE;
+    GstVideoFrame frame;
+    gboolean ok = gst_video_frame_map(&frame, out_info, outbuf, GST_MAP_WRITE);
+    if (ok) {
+        const NvBufSurfaceParams *sp = &surface->surfaceList[0];
+        guint planes = (guint)GST_VIDEO_FRAME_N_PLANES(&frame);
+        if (planes != sp->planeParams.num_planes)
+            ok = FALSE;
+        for (guint p = 0; ok && p < planes; p++) {
+            const guint8 *src = sp->mappedAddr.addr[p];
+            guint8 *dst = GST_VIDEO_FRAME_PLANE_DATA(&frame, p);
+            gsize bytes = (gsize)sp->planeParams.width[p] * sp->planeParams.bytesPerPix[p];
+            gint src_stride = (gint)sp->planeParams.pitch[p];
+            gint dst_stride = GST_VIDEO_FRAME_PLANE_STRIDE(&frame, p);
+            if (!src || !dst || src_stride < 0 || dst_stride < 0 || bytes > (gsize)src_stride ||
+                bytes > (gsize)dst_stride ||
+                sp->planeParams.height[p] > (guint)GST_VIDEO_FRAME_COMP_HEIGHT(&frame, p)) {
+                ok = FALSE;
+                break;
+            }
+            for (guint row = 0; row < sp->planeParams.height[p]; row++)
+                memcpy(dst + (gsize)row * dst_stride, src + (gsize)row * src_stride, bytes);
+        }
+        gst_video_frame_unmap(&frame);
+    }
+    NvBufSurfaceUnMap(surface, 0, -1);
+    return ok;
+}
+
+static gboolean gst_nvvideoconvert_copy_raw_to_surface(GstBuffer *outbuf,
+                                                       const GstVideoInfo *out_info,
+                                                       NvBufSurface *surface)
+{
+    GstVideoFrame frame;
+    if (!gst_video_frame_map(&frame, out_info, outbuf, GST_MAP_READ))
+        return FALSE;
+    gboolean ok = NvBufSurfaceMap(surface, 0, -1, NVBUF_MAP_WRITE) == 0;
+    if (ok) {
+        NvBufSurfaceParams *sp = &surface->surfaceList[0];
+        guint planes = (guint)GST_VIDEO_FRAME_N_PLANES(&frame);
+        if (planes != sp->planeParams.num_planes)
+            ok = FALSE;
+        for (guint p = 0; ok && p < planes; p++) {
+            const guint8 *src = GST_VIDEO_FRAME_PLANE_DATA(&frame, p);
+            guint8 *dst = sp->mappedAddr.addr[p];
+            gsize bytes = (gsize)sp->planeParams.width[p] * sp->planeParams.bytesPerPix[p];
+            gint src_stride = GST_VIDEO_FRAME_PLANE_STRIDE(&frame, p);
+            gint dst_stride = (gint)sp->planeParams.pitch[p];
+            if (!src || !dst || src_stride < 0 || dst_stride < 0 || bytes > (gsize)src_stride ||
+                bytes > (gsize)dst_stride ||
+                sp->planeParams.height[p] > (guint)GST_VIDEO_FRAME_COMP_HEIGHT(&frame, p)) {
+                ok = FALSE;
+                break;
+            }
+            for (guint row = 0; row < sp->planeParams.height[p]; row++)
+                memcpy(dst + (gsize)row * dst_stride, src + (gsize)row * src_stride, bytes);
+        }
+        if (NvBufSurfaceUnMap(surface, 0, -1) != 0)
+            ok = FALSE;
+        if (ok && NvBufSurfaceSyncForDevice(surface, 0, -1) != 0)
+            ok = FALSE;
+    }
+    gst_video_frame_unmap(&frame);
+    return ok;
+}
+
+static GstFlowReturn gst_nvvideoconvert_finish_device_output(GstNvVideoConvert *self,
+                                                             GstBuffer *outbuf, NvBufSurface *out_s)
+{
+    if (self->out_dmabuf_caps) {
+        NvBufSurfaceMapParams params;
+        if (out_s->numFilled != 1 || NvBufSurfaceGetMapParams(out_s, 0, &params) != 0 ||
+            params.fd > G_MAXINT || params.totalSize == 0 ||
+            params.num_planes > GST_VIDEO_MAX_PLANES) {
+            NvBufSurfaceDestroy(out_s);
+            return GST_FLOW_ERROR;
+        }
+        gsize offsets[GST_VIDEO_MAX_PLANES] = {0};
+        gint strides[GST_VIDEO_MAX_PLANES] = {0};
+        for (guint p = 0; p < params.num_planes; p++) {
+            if (params.planes[p].pitch > G_MAXINT) {
+                NvBufSurfaceDestroy(out_s);
+                return GST_FLOW_ERROR;
+            }
+            offsets[p] = params.planes[p].offset;
+            strides[p] = (gint)params.planes[p].pitch;
+        }
+        int fd = dup((int)params.fd);
+        if (fd < 0) {
+            NvBufSurfaceDestroy(out_s);
+            return GST_FLOW_ERROR;
+        }
+        GstAllocator *allocator = gst_dmabuf_allocator_new();
+        GstMemory *memory = gst_dmabuf_allocator_alloc(allocator, fd, params.totalSize);
+        gst_object_unref(allocator);
+        if (!memory) {
+            close(fd);
+            NvBufSurfaceDestroy(out_s);
+            return GST_FLOW_ERROR;
+        }
+        GstVideoMeta *old_meta = gst_buffer_get_video_meta(outbuf);
+        if (old_meta)
+            gst_buffer_remove_meta(outbuf, (GstMeta *)old_meta);
+        gst_buffer_remove_all_memory(outbuf);
+        gst_buffer_append_memory(outbuf, memory);
+        if (!gst_buffer_add_video_meta_full(
+                outbuf, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_INFO_FORMAT(&self->out_info),
+                GST_VIDEO_INFO_WIDTH(&self->out_info), GST_VIDEO_INFO_HEIGHT(&self->out_info),
+                params.num_planes, offsets, strides)) {
+            NvBufSurfaceDestroy(out_s);
+            return GST_FLOW_ERROR;
+        }
+    }
+    gst_nv_convert_attach_surface(outbuf, out_s);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(outbuf),
+                              g_quark_from_static_string("nvbufsurface-host-copy"), NULL, NULL);
+    return GST_FLOW_OK;
+}
+
+static GstFlowReturn gst_nvvideoconvert_upload_device_output(GstNvVideoConvert *self,
+                                                             GstBuffer *outbuf)
+{
+    NvBufSurface *out_s = NULL;
+    NvBufSurfaceCreateParams p = {0};
+    p.gpuId = self->gpu_id;
+    p.width = (uint32_t)GST_VIDEO_INFO_WIDTH(&self->out_info);
+    p.height = (uint32_t)GST_VIDEO_INFO_HEIGHT(&self->out_info);
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    p.colorFormat = nv_fmt_from_gst(GST_VIDEO_INFO_FORMAT(&self->out_info));
+    if (p.colorFormat == NVBUF_COLOR_FORMAT_INVALID || NvBufSurfaceCreate(&out_s, 1, &p) != 0)
+        return GST_FLOW_ERROR;
+    if (!gst_nvvideoconvert_copy_raw_to_surface(outbuf, &self->out_info, out_s)) {
+        NvBufSurfaceDestroy(out_s);
+        return GST_FLOW_ERROR;
+    }
+    out_s->numFilled = 1;
+    return gst_nvvideoconvert_finish_device_output(self, outbuf, out_s);
 }
 
 static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuffer *inbuf,
@@ -380,11 +589,20 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
             }
             out_s->numFilled = i + 1;
         }
-        gst_nv_convert_attach_surface(outbuf, out_s);
-        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(outbuf),
-                                  g_quark_from_static_string("nvbufsurface-host-copy"), NULL, NULL);
-        return GST_FLOW_OK;
+        if (!self->out_device_caps) {
+            gboolean ok = gst_nvvideoconvert_copy_surface_to_raw(out_s, outbuf, &self->out_info);
+            NvBufSurfaceDestroy(out_s);
+            return ok ? GST_FLOW_OK : GST_FLOW_ERROR;
+        }
+        return gst_nvvideoconvert_finish_device_output(self, outbuf, out_s);
     }
+
+    if (gst_nv_convert_va_buffer_vpp(inbuf, &self->in_info, outbuf, &self->out_info,
+                                     &self->src_crop_parsed, &self->dest_crop_parsed,
+                                     self->interpolation_method, self->flip_method,
+                                     self->allow_odd_crop))
+        return self->out_device_caps ? gst_nvvideoconvert_upload_device_output(self, outbuf)
+                                     : GST_FLOW_OK;
 
     if (!gst_video_frame_map(&in_f, &self->in_info, inbuf, GST_MAP_READ))
         return GST_FLOW_ERROR;
@@ -411,7 +629,10 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
                                   self->allow_odd_crop);
     gst_video_frame_unmap(&in_f);
     gst_video_frame_unmap(&out_f);
-    return ok ? GST_FLOW_OK : GST_FLOW_ERROR;
+    if (!ok)
+        return GST_FLOW_ERROR;
+    return self->out_device_caps ? gst_nvvideoconvert_upload_device_output(self, outbuf)
+                                 : GST_FLOW_OK;
 }
 
 static GType nvbuf_memory_type_get_type(void)

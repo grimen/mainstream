@@ -1,9 +1,11 @@
 # packet B2 — nvvideoconvert
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
+pkg_check_modules(GSTALLOC REQUIRED IMPORTED_TARGET gstreamer-allocators-1.0)
 add_library(gstelements_videoconvert STATIC gstnvvideoconvert.c convert.c)
 target_include_directories(gstelements_videoconvert PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(gstelements_videoconvert PUBLIC PkgConfig::GST nvbufsurface)
+target_link_libraries(gstelements_videoconvert PUBLIC PkgConfig::GST PkgConfig::GSTALLOC
+                                                      nvbufsurface)
 target_compile_options(gstelements_videoconvert PRIVATE -Wall -Wextra -Werror)
 set_target_properties(gstelements_videoconvert PROPERTIES POSITION_INDEPENDENT_CODE ON)
 pkg_check_modules(VA QUIET libva libva-drm)
@@ -15,6 +17,11 @@ if(VA_FOUND)
     target_include_directories(gstelements_videoconvert PRIVATE ${VA_INCLUDE_DIRS})
     target_link_directories(gstelements_videoconvert PUBLIC ${VA_LIBRARY_DIRS})
     target_link_libraries(gstelements_videoconvert PUBLIC ${VA_LIBRARIES} Threads::Threads)
+    pkg_check_modules(GSTVA QUIET IMPORTED_TARGET gstreamer-va-1.0)
+    if(GSTVA_FOUND)
+        target_link_libraries(gstelements_videoconvert PUBLIC PkgConfig::GSTVA)
+        target_compile_definitions(gstelements_videoconvert PRIVATE MAINSTREAM_HAVE_GSTVA=1)
+    endif()
 endif()
 
 if(NOT CMAKE_HIP_COMPILER AND EXISTS /opt/rocm/lib/llvm/bin/clang++)
@@ -31,27 +38,29 @@ if(CMAKE_HIP_COMPILER)
     find_package(hip REQUIRED)
     set_source_files_properties(convert_hip.cu PROPERTIES LANGUAGE HIP)
     add_library(gstelements_videoconvert_hip OBJECT convert_hip.cu)
-    target_include_directories(gstelements_videoconvert_hip PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
-                               ${CMAKE_SOURCE_DIR}/../includes
-                               ${CMAKE_CURRENT_SOURCE_DIR}/../../surface)
+    target_include_directories(
+        gstelements_videoconvert_hip
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/../includes
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../surface)
     target_link_libraries(gstelements_videoconvert_hip PRIVATE hip::device PkgConfig::GST)
     target_compile_options(gstelements_videoconvert_hip PRIVATE -Wno-deprecated-declarations)
-    set_target_properties(gstelements_videoconvert_hip PROPERTIES
-                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    set_target_properties(gstelements_videoconvert_hip PROPERTIES HIP_ARCHITECTURES
+                                                                  "${CMAKE_HIP_ARCHITECTURES}")
     target_sources(gstelements_videoconvert PRIVATE $<TARGET_OBJECTS:gstelements_videoconvert_hip>)
     target_compile_definitions(gstelements_videoconvert PRIVATE MAINSTREAM_HAVE_HIP=1)
     if(VA_FOUND)
         target_compile_definitions(gstelements_videoconvert_hip PRIVATE MAINSTREAM_HAVE_VA=1)
     endif()
     target_link_libraries(gstelements_videoconvert PUBLIC hip::host)
-    set_target_properties(gstelements_videoconvert PROPERTIES LINKER_LANGUAGE CXX
-                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    set_target_properties(
+        gstelements_videoconvert PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES
+                                                                "${CMAKE_HIP_ARCHITECTURES}")
 endif()
 
 add_library(gstnvvideoconvert MODULE plugin.c)
 target_link_libraries(gstnvvideoconvert PRIVATE gstelements_videoconvert)
-set_target_properties(gstnvvideoconvert PROPERTIES PREFIX ""
-                      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins)
+set_target_properties(gstnvvideoconvert PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY
+                                                             ${CMAKE_BINARY_DIR}/gst-plugins)
 if(TARGET gstelements_videoconvert_hip)
     set_target_properties(gstnvvideoconvert PROPERTIES LINKER_LANGUAGE CXX)
 endif()

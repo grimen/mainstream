@@ -946,7 +946,8 @@ static gboolean hip_launch_convert(GstVideoFormat inf, GstVideoFormat outf, int 
 
 static gboolean hip_convert_surfaces(NvBufSurface *in, guint in_idx, NvBufSurface *out,
                                      guint out_idx, const GstNvCrop *src_crop,
-                                     const GstNvCrop *dst_crop, gint interpolation, gint flip)
+                                     const GstNvCrop *dst_crop, gint interpolation, gint flip,
+                                     gboolean allow_odd)
 {
     NvBufSurfaceParams *isp, *osp;
     GstVideoFormat inf, outf;
@@ -972,26 +973,21 @@ static gboolean hip_convert_surfaces(NvBufSurface *in, guint in_idx, NvBufSurfac
     src_h = (int)isp->height;
     dst_w = (int)osp->width;
     dst_h = (int)osp->height;
-    crop_l = 0;
-    crop_t = 0;
-    crop_w = src_w;
-    crop_h = src_h;
-    dst_l = 0;
-    dst_t = 0;
-    dst_cw = dst_w;
-    dst_ch = dst_h;
-    if (src_crop && src_crop->set) {
-        crop_l = src_crop->left;
-        crop_t = src_crop->top;
-        crop_w = src_crop->width;
-        crop_h = src_crop->height;
-    }
-    if (dst_crop && dst_crop->set) {
-        dst_l = dst_crop->left;
-        dst_t = dst_crop->top;
-        dst_cw = dst_crop->width;
-        dst_ch = dst_crop->height;
-    }
+    GstNvCrop sc = {0}, dc = {0};
+    if (src_crop)
+        sc = *src_crop;
+    if (dst_crop)
+        dc = *dst_crop;
+    gst_nv_clamp_crop(&sc, src_w, src_h, allow_odd);
+    gst_nv_clamp_crop(&dc, dst_w, dst_h, allow_odd);
+    crop_l = sc.left;
+    crop_t = sc.top;
+    crop_w = sc.width;
+    crop_h = sc.height;
+    dst_l = dc.left;
+    dst_t = dc.top;
+    dst_cw = dc.width;
+    dst_ch = dc.height;
     if (crop_w <= 0 || crop_h <= 0 || dst_cw <= 0 || dst_ch <= 0)
         return FALSE;
     nearest = (interpolation == 0 || interpolation == 6);
@@ -1048,20 +1044,15 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
     int src_h = (int)GST_VIDEO_FRAME_HEIGHT(in);
     int dst_w = (int)GST_VIDEO_FRAME_WIDTH(out);
     int dst_h = (int)GST_VIDEO_FRAME_HEIGHT(out);
-    int crop_l = 0, crop_t = 0, crop_w = src_w, crop_h = src_h;
-    int dst_l = 0, dst_t = 0, dst_cw = dst_w, dst_ch = dst_h;
-    if (src_crop && src_crop->set) {
-        crop_l = src_crop->left;
-        crop_t = src_crop->top;
-        crop_w = src_crop->width;
-        crop_h = src_crop->height;
-    }
-    if (dst_crop && dst_crop->set) {
-        dst_l = dst_crop->left;
-        dst_t = dst_crop->top;
-        dst_cw = dst_crop->width;
-        dst_ch = dst_crop->height;
-    }
+    GstNvCrop sc = {0}, dc = {0};
+    if (src_crop)
+        sc = *src_crop;
+    if (dst_crop)
+        dc = *dst_crop;
+    gst_nv_clamp_crop(&sc, src_w, src_h, allow_odd);
+    gst_nv_clamp_crop(&dc, dst_w, dst_h, allow_odd);
+    int crop_l = sc.left, crop_t = sc.top, crop_w = sc.width, crop_h = sc.height;
+    int dst_l = dc.left, dst_t = dc.top, dst_cw = dc.width, dst_ch = dc.height;
     if (crop_w <= 0 || crop_h <= 0 || dst_cw <= 0 || dst_ch <= 0)
         return FALSE;
     {
@@ -1069,7 +1060,7 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
         NvBufSurface *os = out->buffer ? gst_nv_convert_peek_surface(out->buffer) : NULL;
         if (is && os && is->memType == NVBUF_MEM_CUDA_DEVICE &&
             os->memType == NVBUF_MEM_CUDA_DEVICE)
-            return hip_convert_surfaces(is, 0, os, 0, src_crop, dst_crop, interpolation, flip);
+            return hip_convert_surfaces(is, 0, os, 0, &sc, &dc, interpolation, flip, allow_odd);
     }
     int nearest = (interpolation == 0 || interpolation == 6);
     dim3 block(16, 16);
@@ -1405,8 +1396,8 @@ gboolean gst_nv_convert_surface_hip_scratch(GstNvHipScratch *scratch, NvBufSurfa
                                             const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
                                             gint interpolation, gint flip, gboolean allow_odd)
 {
-    (void)allow_odd;
     if (scratch)
         scratch->next = 0;
-    return hip_convert_surfaces(in, in_idx, out, out_idx, src_crop, dst_crop, interpolation, flip);
+    return hip_convert_surfaces(in, in_idx, out, out_idx, src_crop, dst_crop, interpolation, flip,
+                                allow_odd);
 }

@@ -16,6 +16,11 @@
 #include <va/va_drm.h>
 #include <va/va_vpp.h>
 
+#ifdef MAINSTREAM_HAVE_GSTVA
+#define GST_USE_UNSTABLE_API
+#include <gst/va/gstva.h>
+#endif
+
 typedef struct {
     pthread_mutex_t lock;
     int drm_fd;
@@ -238,7 +243,6 @@ gboolean gst_nv_convert_frame_vpp(const GstVideoFrame *in, GstVideoFrame *out,
                                   gint interpolation, gint flip, gboolean allow_odd)
 {
     (void)interpolation;
-    (void)allow_odd;
     if (!in || !out)
         return FALSE;
     if (flip != 0 && flip != 4 && flip != 6)
@@ -257,6 +261,19 @@ gboolean gst_nv_convert_frame_vpp(const GstVideoFrame *in, GstVideoFrame *out,
     gint ih = (gint)GST_VIDEO_FRAME_HEIGHT(in);
     gint ow = (gint)GST_VIDEO_FRAME_WIDTH(out);
     gint oh = (gint)GST_VIDEO_FRAME_HEIGHT(out);
+    GstNvCrop sc = {0}, dc = {0};
+    if (src_crop)
+        sc = *src_crop;
+    if (dst_crop)
+        dc = *dst_crop;
+    gst_nv_clamp_crop(&sc, iw, ih, allow_odd);
+    gst_nv_clamp_crop(&dc, ow, oh, allow_odd);
+    if (sc.left > G_MAXSHORT || sc.top > G_MAXSHORT || dc.left > G_MAXSHORT ||
+        dc.top > G_MAXSHORT || sc.width > G_MAXUSHORT || sc.height > G_MAXUSHORT ||
+        dc.width > G_MAXUSHORT || dc.height > G_MAXUSHORT) {
+        pthread_mutex_unlock(&g_vpp.lock);
+        return FALSE;
+    }
     VASurfaceID src = make_surface(dpy, in_cc, iw, ih);
     VASurfaceID dst = make_surface(dpy, out_cc, ow, oh);
     if (src == VA_INVALID_ID || dst == VA_INVALID_ID) {
@@ -282,20 +299,10 @@ gboolean gst_nv_convert_frame_vpp(const GstVideoFrame *in, GstVideoFrame *out,
         return FALSE;
     }
 
-    VARectangle sreg = {0, 0, (unsigned short)iw, (unsigned short)ih};
-    VARectangle dreg = {0, 0, (unsigned short)ow, (unsigned short)oh};
-    if (src_crop && src_crop->set) {
-        sreg.x = (short)src_crop->left;
-        sreg.y = (short)src_crop->top;
-        sreg.width = (unsigned short)src_crop->width;
-        sreg.height = (unsigned short)src_crop->height;
-    }
-    if (dst_crop && dst_crop->set) {
-        dreg.x = (short)dst_crop->left;
-        dreg.y = (short)dst_crop->top;
-        dreg.width = (unsigned short)dst_crop->width;
-        dreg.height = (unsigned short)dst_crop->height;
-    }
+    VARectangle sreg = {(short)sc.left, (short)sc.top, (unsigned short)sc.width,
+                        (unsigned short)sc.height};
+    VARectangle dreg = {(short)dc.left, (short)dc.top, (unsigned short)dc.width,
+                        (unsigned short)dc.height};
 
     VAProcPipelineParameterBuffer param;
     memset(&param, 0, sizeof param);
@@ -326,4 +333,106 @@ gboolean gst_nv_convert_frame_vpp(const GstVideoFrame *in, GstVideoFrame *out,
     vaDestroySurfaces(dpy, &dst, 1);
     pthread_mutex_unlock(&g_vpp.lock);
     return ok ? TRUE : FALSE;
+}
+
+/* Consume the decoder's VA surface directly. The output is downloaded only
+ * when downstream requested ordinary video/x-raw memory. */
+gboolean gst_nv_convert_va_buffer_vpp(GstBuffer *inbuf, const GstVideoInfo *in_info,
+                                      GstBuffer *outbuf, const GstVideoInfo *out_info,
+                                      const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
+                                      gint interpolation, gint flip, gboolean allow_odd)
+{
+#ifndef MAINSTREAM_HAVE_GSTVA
+    (void)inbuf;
+    (void)in_info;
+    (void)outbuf;
+    (void)out_info;
+    (void)src_crop;
+    (void)dst_crop;
+    (void)interpolation;
+    (void)flip;
+    (void)allow_odd;
+    return FALSE;
+#else
+    (void)interpolation;
+    if (!inbuf || !in_info || !outbuf || !out_info || (flip != 0 && flip != 4 && flip != 6))
+        return FALSE;
+    VASurfaceID src = gst_va_buffer_get_surface(inbuf);
+    GstVaDisplay *display = gst_va_buffer_peek_display(inbuf);
+    if (src == VA_INVALID_ID || !display)
+        return FALSE;
+    VADisplay dpy = (VADisplay)gst_va_display_get_va_dpy(display);
+    gint iw = (gint)GST_VIDEO_INFO_WIDTH(in_info);
+    gint ih = (gint)GST_VIDEO_INFO_HEIGHT(in_info);
+    gint ow = (gint)GST_VIDEO_INFO_WIDTH(out_info);
+    gint oh = (gint)GST_VIDEO_INFO_HEIGHT(out_info);
+    int out_cc = fourcc_of(GST_VIDEO_INFO_FORMAT(out_info));
+    if (!dpy || !out_cc)
+        return FALSE;
+    GstNvCrop sc = {0}, dc = {0};
+    if (src_crop)
+        sc = *src_crop;
+    if (dst_crop)
+        dc = *dst_crop;
+    gst_nv_clamp_crop(&sc, iw, ih, allow_odd);
+    gst_nv_clamp_crop(&dc, ow, oh, allow_odd);
+    if (sc.left > G_MAXSHORT || sc.top > G_MAXSHORT || dc.left > G_MAXSHORT ||
+        dc.top > G_MAXSHORT || sc.width > G_MAXUSHORT || sc.height > G_MAXUSHORT ||
+        dc.width > G_MAXUSHORT || dc.height > G_MAXUSHORT)
+        return FALSE;
+
+    VAConfigID cfg = VA_INVALID_ID;
+    VAContextID ctx = VA_INVALID_ID;
+    VABufferID pbuf = VA_INVALID_ID;
+    VASurfaceID dst = VA_INVALID_ID;
+    GstVideoFrame out;
+    gboolean mapped = FALSE, ok = FALSE;
+    if (vaCreateConfig(dpy, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &cfg) !=
+        VA_STATUS_SUCCESS)
+        goto done;
+    dst = make_surface(dpy, out_cc, ow, oh);
+    if (dst == VA_INVALID_ID ||
+        vaCreateContext(dpy, cfg, ow, oh, VA_PROGRESSIVE, &dst, 1, &ctx) != VA_STATUS_SUCCESS)
+        goto done;
+    VARectangle sreg = {(short)sc.left, (short)sc.top, (unsigned short)sc.width,
+                        (unsigned short)sc.height};
+    VARectangle dreg = {(short)dc.left, (short)dc.top, (unsigned short)dc.width,
+                        (unsigned short)dc.height};
+    VAProcPipelineParameterBuffer param;
+    memset(&param, 0, sizeof param);
+    param.surface = src;
+    param.surface_region = &sreg;
+    param.output_region = &dreg;
+    param.output_background_color = 0xff000000;
+    if (flip == 4)
+        param.mirror_state = VA_MIRROR_HORIZONTAL;
+    else if (flip == 6)
+        param.mirror_state = VA_MIRROR_VERTICAL;
+    if (vaCreateBuffer(dpy, ctx, VAProcPipelineParameterBufferType, sizeof param, 1, &param,
+                       &pbuf) != VA_STATUS_SUCCESS)
+        goto done;
+    if (vaBeginPicture(dpy, ctx, dst) != VA_STATUS_SUCCESS)
+        goto done;
+    VAStatus render_status = vaRenderPicture(dpy, ctx, &pbuf, 1);
+    VAStatus end_status = vaEndPicture(dpy, ctx);
+    if (render_status != VA_STATUS_SUCCESS || end_status != VA_STATUS_SUCCESS)
+        goto done;
+    if (!gst_video_frame_map(&out, out_info, outbuf, GST_MAP_WRITE))
+        goto done;
+    mapped = TRUE;
+    ok = download_frame(dpy, dst, &out) == 0;
+
+done:
+    if (mapped)
+        gst_video_frame_unmap(&out);
+    if (pbuf != VA_INVALID_ID)
+        vaDestroyBuffer(dpy, pbuf);
+    if (ctx != VA_INVALID_ID)
+        vaDestroyContext(dpy, ctx);
+    if (dst != VA_INVALID_ID)
+        vaDestroySurfaces(dpy, &dst, 1);
+    if (cfg != VA_INVALID_ID)
+        vaDestroyConfig(dpy, cfg);
+    return ok;
+#endif
 }
