@@ -196,6 +196,10 @@ do_check() {
         echo "missing pkg-config: yaml-cpp" >&2
         fail=1
     fi
+    if ! pkg-config --exists libturbojpeg; then
+        echo "missing pkg-config: libturbojpeg (libturbojpeg0-dev / libjpeg-turbo)" >&2
+        fail=1
+    fi
     if ! pkg-config --exists rdkafka; then
         echo "missing pkg-config: rdkafka (librdkafka-dev / librdkafka)" >&2
         fail=1
