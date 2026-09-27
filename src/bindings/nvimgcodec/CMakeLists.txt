@@ -8,4 +8,9 @@ if(Python3_EXECUTABLE)
                          ENVIRONMENT "PYTHONPATH=${_nvc_repo}/src/bindings"
                          TIMEOUT 30
                          SKIP_REGULAR_EXPRESSION "^SKIP")
+    add_test(NAME nvimgcodec_remainder COMMAND ${Python3_EXECUTABLE}
+             ${_nvc_repo}/tests/bindings/test_nvimgcodec_remainder.py)
+    set_tests_properties(nvimgcodec_remainder PROPERTIES
+                         ENVIRONMENT "PYTHONPATH=${_nvc_repo}/src/bindings"
+                         TIMEOUT 30)
 endif()

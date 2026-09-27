@@ -75,7 +75,10 @@ def test_encode_roundtrip():
     except nic.NvImageCodecException:
         print("note: encode roundtrip unavailable (no turbojpeg/vajpegenc/jpegenc)")
         return
-    check(isinstance(blob, (bytes, bytearray)) and blob[:2] == b"\xff\xd8", "encode jpeg SOI")
+    check(
+        isinstance(blob, nic.CodeStream) and blob.tobytes()[:2] == b"\xff\xd8",
+        "encode returns JPEG CodeStream",
+    )
     back = dec.decode(blob)
     check(back.width == img.width and back.height == img.height, "encode→decode size")
     with tempfile.TemporaryDirectory() as td:
@@ -111,8 +114,9 @@ def test_host_array_layout():
             }
 
     # Two RGB rows, with two padding bytes after each row.
-    padded = HostArray((2, 2, 3), (8, 3, 1), "|u1",
-                       [1, 2, 3, 4, 5, 6, 99, 99, 7, 8, 9, 10, 11, 12, 99, 99])
+    padded = HostArray(
+        (2, 2, 3), (8, 3, 1), "|u1", [1, 2, 3, 4, 5, 6, 99, 99, 7, 8, 9, 10, 11, 12, 99, 99]
+    )
     img = nic.as_image(padded)
     check(len(nic.as_images([padded, padded])) == 2, "as_images wraps a host batch")
     check(img.shape == (2, 2, 3), "padded host image shape")
