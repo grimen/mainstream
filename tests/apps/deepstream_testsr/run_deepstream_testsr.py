@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Drive the smart-record sample through local RTSP, recording, and EOS.
+"""Drive the smart-record sample through local RTSP and finalized recording.
 
 A finite generated stream gives the sample time to record and finalize its MP4.
-After the recording callback, SIGINT drains the pipeline through EOS.
+After the recording callback, SIGINT waits for recorder reset and stops playback.
 """
 
 # SPDX-License-Identifier: Apache-2.0
@@ -142,13 +142,14 @@ def main():
                         f"recording callback absent; output:\n{''.join(lines)}",
                     )
                     # The RTSP control connection stays open after the finite source
-                    # ends. Ask the app to drain its pipeline once recording is done.
+                    # ends. Stop playback once the recorder has finalized its MP4.
                     proc.send_signal(signal.SIGINT)
                     try:
                         proc.wait(timeout=12)
                     except subprocess.TimeoutExpired as exc:
                         raise AssertionError(
-                            "sample timed out after SIGINT EOS request; output:\n" + "".join(lines)
+                            "sample timed out after SIGINT shutdown request; output:\n"
+                            + "".join(lines)
                         ) from exc
                 finally:
                     if proc.poll() is None:
@@ -163,7 +164,10 @@ def main():
                 require("Unable to start recording" not in output, "NvDsSRStart failed")
                 require("Unable to stop recording" not in output, "NvDsSRStop failed")
                 require("ERROR from element" not in output, "GStreamer pipeline error")
-                require("End of stream" in output, "sample did not reach EOS")
+                require(
+                    "SIGINT: recording finalized; stopping live pipeline" in output,
+                    "sample did not finish recorder shutdown",
+                )
 
                 require(callback_log.is_file(), "recording callback log absent")
                 recordings = sorted(work.glob("*.mp4"))
@@ -186,7 +190,7 @@ def main():
                 if mode == 0:
                     require(audio_streams, "default mode MP4 has no audio stream")
                 print(
-                    f"deepstream-testsr {mount}: EOS; {len(recordings)} MP4; "
+                    f"deepstream-testsr {mount}: finalized; {len(recordings)} MP4; "
                     f"duration={max(durations) / Gst.SECOND:.2f}s",
                     flush=True,
                 )

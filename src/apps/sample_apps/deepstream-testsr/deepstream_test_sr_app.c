@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-/* mainstream patches #431/#558: drain each active RTSP branch on SIGINT.
+/* mainstream patches #431/#558: stop live RTSP after recording finalizes.
  * Rebase record: patches/0004-testsr-graceful-eos.patch. */
 
 #include <gst/gst.h>
@@ -130,22 +130,10 @@ static GMainLoop *loop = NULL;
 static guint record_event_timer_id = 0;
 
 static gboolean
-send_sink_eos (GstElement *element)
-{
-  GstPad *sink = element ? gst_element_get_static_pad (element, "sink") : NULL;
-  gboolean sent = sink && gst_pad_send_event (sink, gst_event_new_eos ());
-  if (sink)
-    gst_object_unref (sink);
-  return sent;
-}
-
-static gboolean
 graceful_shutdown (gpointer data)
 {
   GstElement *active_pipeline = GST_ELEMENT (data);
-  GstElement *audio_parser;
   gboolean reset_done = TRUE;
-  gboolean sent;
   if (record_event_timer_id != 0) {
     g_source_remove (record_event_timer_id);
     record_event_timer_id = 0;
@@ -159,19 +147,11 @@ graceful_shutdown (gpointer data)
     g_timeout_add (20, graceful_shutdown, active_pipeline);
     return G_SOURCE_REMOVE;
   }
-  audio_parser = gst_bin_get_by_name (GST_BIN (active_pipeline),
-      "audio-parser-pre-recordbin");
-  if (audio_parser) {
-    sent = send_sink_eos (audio_parser);
-    gst_object_unref (audio_parser);
-  } else {
-    sent = TRUE;
-  }
-  sent = send_sink_eos (tee_pre_decode) && sent;
-  if (!sent)
-    sent = gst_element_send_event (active_pipeline, gst_event_new_eos ());
-  if (!sent)
-    g_printerr ("Unable to send EOS to RTSP pipeline\n");
+  /* Live rtspsrc may retain its stream lock during EOS injection.  The record
+   * callback and resetDone mean the muxed file is finalized, so main can now
+   * set the whole pipeline to NULL without interrupting a recording. */
+  g_print ("SIGINT: recording finalized; stopping live pipeline\n");
+  g_main_loop_quit (loop);
   return G_SOURCE_REMOVE;
 }
 

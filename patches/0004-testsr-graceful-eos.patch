@@ -1,33 +1,21 @@
 diff --git a/src/apps/sample_apps/deepstream-testsr/deepstream_test_sr_app.c b/src/apps/sample_apps/deepstream-testsr/deepstream_test_sr_app.c
-index f63bf6bf..fb473db1 100644
+index f63bf6bf..f9d113e2 100644
 --- a/src/apps/sample_apps/deepstream-testsr/deepstream_test_sr_app.c
 +++ b/src/apps/sample_apps/deepstream-testsr/deepstream_test_sr_app.c
 @@ -17,0 +18,3 @@
-+/* mainstream patches #431/#558: drain each active RTSP branch on SIGINT.
++/* mainstream patches #431/#558: stop live RTSP after recording finalizes.
 + * Rebase record: patches/0004-testsr-graceful-eos.patch. */
 +
 @@ -19,0 +23 @@
 +#include <glib-unix.h>
-@@ -125,0 +130,48 @@ static GMainLoop *loop = NULL;
+@@ -125,0 +130,28 @@ static GMainLoop *loop = NULL;
 +static guint record_event_timer_id = 0;
-+
-+static gboolean
-+send_sink_eos (GstElement *element)
-+{
-+  GstPad *sink = element ? gst_element_get_static_pad (element, "sink") : NULL;
-+  gboolean sent = sink && gst_pad_send_event (sink, gst_event_new_eos ());
-+  if (sink)
-+    gst_object_unref (sink);
-+  return sent;
-+}
 +
 +static gboolean
 +graceful_shutdown (gpointer data)
 +{
 +  GstElement *active_pipeline = GST_ELEMENT (data);
-+  GstElement *audio_parser;
 +  gboolean reset_done = TRUE;
-+  gboolean sent;
 +  if (record_event_timer_id != 0) {
 +    g_source_remove (record_event_timer_id);
 +    record_event_timer_id = 0;
@@ -41,25 +29,17 @@ index f63bf6bf..fb473db1 100644
 +    g_timeout_add (20, graceful_shutdown, active_pipeline);
 +    return G_SOURCE_REMOVE;
 +  }
-+  audio_parser = gst_bin_get_by_name (GST_BIN (active_pipeline),
-+      "audio-parser-pre-recordbin");
-+  if (audio_parser) {
-+    sent = send_sink_eos (audio_parser);
-+    gst_object_unref (audio_parser);
-+  } else {
-+    sent = TRUE;
-+  }
-+  sent = send_sink_eos (tee_pre_decode) && sent;
-+  if (!sent)
-+    sent = gst_element_send_event (active_pipeline, gst_event_new_eos ());
-+  if (!sent)
-+    g_printerr ("Unable to send EOS to RTSP pipeline\n");
++  /* Live rtspsrc may retain its stream lock during EOS injection.  The record
++   * callback and resetDone mean the muxed file is finalized, so main can now
++   * set the whole pipeline to NULL without interrupting a recording. */
++  g_print ("SIGINT: recording finalized; stopping live pipeline\n");
++  g_main_loop_quit (loop);
 +  return G_SOURCE_REMOVE;
 +}
 +
-@@ -331,0 +384 @@ main (int argc, char *argv[])
+@@ -331,0 +364 @@ main (int argc, char *argv[])
 +  g_unix_signal_add (SIGINT, graceful_shutdown, pipeline);
-@@ -574,2 +627,2 @@ main (int argc, char *argv[])
+@@ -574,2 +607,2 @@ main (int argc, char *argv[])
 -    g_timeout_add (SMART_REC_INTERVAL * 1000, smart_record_event_generator,
 -        nvdssrCtx);
 +    record_event_timer_id = g_timeout_add (SMART_REC_INTERVAL * 1000,
