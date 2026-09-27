@@ -195,6 +195,24 @@ static void dewarper_gst_nvds_meta_release_func(gpointer data, gpointer user_dat
     user_meta->user_meta_data = NULL;
 }
 
+static void remove_inherited_dewarp_meta(GstBuffer *buf)
+{
+    GstMeta *meta;
+    gpointer state;
+
+    /* GstBaseTransform copies input GstMeta before transform(). A prior
+     * dewarper pass describes its own views, not this output buffer's views. */
+    do {
+        state = NULL;
+        meta = NULL;
+        while ((meta = gst_buffer_iterate_meta(buf, &state))) {
+            if (meta->info->api == NVDS_META_API_TYPE &&
+                ((NvDsMeta *)meta)->meta_type == NVDS_DEWARPER_GST_META)
+                break;
+        }
+    } while (meta && gst_buffer_remove_meta(buf, meta));
+}
+
 static void attach_dewarp_meta(GstBuffer *buf, GstNvDewarper *self, guint n_filled,
                                const DewarpSurface *surfaces)
 {
@@ -203,6 +221,7 @@ static void attach_dewarp_meta(GstBuffer *buf, GstNvDewarper *self, guint n_fill
     guint i;
     if (!buf)
         return;
+    remove_inherited_dewarp_meta(buf);
     sm = g_malloc0(sizeof(*sm));
     sm->source_id = self->source_id;
     sm->num_filled_surfaces = n_filled;
@@ -635,9 +654,9 @@ static GstFlowReturn gst_nvdewarper_transform(GstBaseTransform *base, GstBuffer 
                     break;
                 sp = &out_s->surfaceList[i];
                 slot = (guint8 *)sp->mappedAddr.addr[0];
-                ok = slot && host_remap_one(srcp, sw, sh, spitch, slot, (int)sp->width,
-                                            (int)sp->height, (int)sp->planeParams.pitch[0],
-                                            &surfaces[i]);
+                ok = slot &&
+                     host_remap_one(srcp, sw, sh, spitch, slot, (int)sp->width, (int)sp->height,
+                                    (int)sp->planeParams.pitch[0], &surfaces[i]);
                 NvBufSurfaceUnMap(out_s, (int)i, -1);
                 if (!ok)
                     break;
