@@ -85,6 +85,7 @@ typedef struct MgxRaw {
 static MgxRaw g_raw;
 static void *g_mgx_h;
 static char g_raw_err[256];
+static size_t contig_bytes(const ProviderTensor *t);
 
 /* HIP is dlopen-only (cpu-ci has no libamdhip64). Used to bind extra GPU
  * parameters MIGraphX exposes when compiled with offload_copy=0 (outputs). */
@@ -254,6 +255,10 @@ static int real_parse_onnx(const char *path, int batch, const int64_t *shape, in
         int nd = n_dim > 8 ? 8 : (int)n_dim;
         for (int i = 0; i < nd; i++)
             dims[i] = shape[i] > 0 ? (size_t)shape[i] : 1;
+        /* The caller supplies the unpadded input view. Fixed-batch variants
+         * must be parsed at their compiled batch, not that view's batch. */
+        if (nd >= 4 && batch > 0)
+            dims[0] = (size_t)batch;
         static const char *names[] = {"images", "input", "data", "A", "B", NULL};
         for (int i = 0; names[i]; i++)
             (void)g_raw.onnx_options_set_input_parameter_shape(opts, names[i], dims, (size_t)nd);
@@ -423,6 +428,7 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
         *keep = NULL;
     if (!g_raw.program_run || !prog || !in || n_in <= 0 || !out || !n_out || out_cap < 1)
         return -1;
+    set_raw_err("");
     RealKeep *k = calloc(1, sizeof *k);
     if (!k)
         return -1;
@@ -488,6 +494,24 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
             break;
         }
         if (t && t->ptr) {
+            const size_t *dims = NULL;
+            size_t nd = 0, bytes = 0;
+            if (g_raw.shape_lengths(&dims, &nd, shp) != 0 || !dims ||
+                nd != (size_t)t->shape_len || g_raw.shape_bytes(&bytes, shp) != 0 ||
+                bytes != contig_bytes(t)) {
+                set_raw_err("input shape or float32 size differs from compiled program");
+                fail = 1;
+                break;
+            }
+            for (size_t d = 0; d < nd; d++) {
+                if (dims[d] != (size_t)t->shape[d]) {
+                    set_raw_err("input shape differs from compiled program");
+                    fail = 1;
+                    break;
+                }
+            }
+            if (fail)
+                break;
             buf = (void *)(uintptr_t)t->ptr;
             if (which >= 0 && which < 8 && !bound[which]) {
                 bound[which] = 1;
@@ -518,7 +542,8 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
         fail = 1;
     g_raw.program_parameter_shapes_destroy(pshapes);
     if (fail) {
-        set_raw_err("argument bind failed");
+        if (!g_raw_err[0])
+            set_raw_err("argument bind failed");
         if (params)
             g_raw.program_parameters_destroy(params);
         for (size_t i = 0; i < 16; i++)
@@ -630,6 +655,10 @@ typedef struct OutHold {
     int64_t strides[8][8];
     char names[8][64];
     void *keep;
+    /* MIGraphX may return a view of an input (for example, Identity). Keep
+     * both host padding and HIP staging alive for the output-view lifetime. */
+    void *pads[8];
+    void *stage[8];
     int n;
 } OutHold;
 
@@ -683,7 +712,10 @@ static void mk_key(char *dst, size_t n, unsigned long long digest, const int64_t
         ps = "fp16";
     else if (p == NV_PROV_INT8)
         ps = "int8";
-    snprintf(dst, n, "%llx|%s|b%d|%s|oc%d", digest, sh, batch, ps, offload_copy ? 1 : 0);
+    /* v2 invalidates fixed-batch artifacts parsed with the caller's smaller
+     * batch instead of the compiled batch. */
+    snprintf(dst, n, "v2|%llx|%s|b%d|%s|oc%d", digest, sh, batch, ps,
+             offload_copy ? 1 : 0);
 }
 
 static void cache_path(char *dst, size_t n, const char *dir, const char *key)
@@ -728,6 +760,11 @@ static void release_out_locked(ProviderCtx *c)
 {
     if (c->out.keep && g_api->run_release)
         g_api->run_release(c->out.keep);
+    for (int i = 0; i < 8; i++) {
+        free(c->out.pads[i]);
+        if (c->out.stage[i] && g_hipFree)
+            (void)g_hipFree(c->out.stage[i]);
+    }
     memset(&c->out, 0, sizeof c->out);
 }
 
@@ -981,6 +1018,12 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
             set_err(c, "invalid or non-contiguous input tensor");
             return NV_PROV_ERR_BAD_ARG;
         }
+        if (p->batch > 0 &&
+            ((c->cfg.batch_mode == 1 && local[i].shape[0] > p->batch) ||
+             (c->cfg.batch_mode != 1 && local[i].shape[0] != p->batch))) {
+            set_err(c, "input batch differs from compiled program");
+            return NV_PROV_ERR_BAD_ARG;
+        }
         if (local[i].device)
             saw_dev = 1;
         else
@@ -1078,15 +1121,15 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
     int32_t ntmp = 0;
     void *keep = NULL;
     int st = g_api->run(p->prog, local, n_in, tmp, &ntmp, 8, &keep);
-    for (int i = 0; i < n_in; i++) {
-        free(pads[i]);
-        if (stage[i] && g_hipFree)
-            (void)g_hipFree(stage[i]);
-    }
-    if (st != 0) {
+    if (st != 0 || ntmp < 0 || ntmp > 8) {
         set_err_api(c, "run failed");
         if (keep && g_api->run_release)
             g_api->run_release(keep);
+        for (int i = 0; i < n_in; i++) {
+            free(pads[i]);
+            if (stage[i] && g_hipFree)
+                (void)g_hipFree(stage[i]);
+        }
         return NV_PROV_ERR_RUN;
     }
 
@@ -1094,8 +1137,10 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
     release_out_locked(c);
     c->out.keep = keep;
     c->out.n = ntmp;
-    if (ntmp > 8)
-        ntmp = 8;
+    for (int i = 0; i < n_in; i++) {
+        c->out.pads[i] = pads[i];
+        c->out.stage[i] = stage[i];
+    }
     for (int i = 0; i < ntmp; i++) {
         int nd = tmp[i].shape_len;
         if (nd > 8)

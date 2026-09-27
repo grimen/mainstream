@@ -15,10 +15,10 @@ Artifact: `tests/models/tiny_add.onnx` (157 bytes; generated from the same proto
 
 | Model | bs | prec | compile (ms) | .mxr load (ms) | seq median (ms) | stream median (ms) | .mxr bytes |
 |---|---:|---|---:|---:|---:|---|---:|
-| tiny_add | 1 | fp32 | 1048.132 | 1.520 | 0.084 | 0.071 | 8029 |
-| tiny_add | 8 | fp32 | 27.456 | 1.431 | 0.074 | 0.072 | 8030 |
-| tiny_add | 1 | fp16 | 32.327 | 1.458 | 0.071 | 0.071 | 8199 |
-| tiny_add | 8 | fp16 | 32.331 | 1.420 | 0.072 | 0.071 | 8202 |
+| tiny_add | 1 | fp32 | 27.748 | 1.458 | 0.072 | 0.075 | 8029 |
+| tiny_add | 8 | fp32 | 27.866 | 1.461 | 0.075 | 0.120 | 8030 |
+| tiny_add | 1 | fp16 | 32.351 | 1.438 | 0.073 | 0.073 | 8199 |
+| tiny_add | 8 | fp16 | 32.923 | 1.491 | 0.075 | 0.083 | 8202 |
 
 Numeric check (fp32 Add(1,2)≈3): PASS
 
@@ -34,23 +34,23 @@ migraphx-driver perf --onnx yolov8s.onnx --fp16
 
 | Slot | Model | Status | Path |
 |---|---|---|---|
-| Primary detector | YOLOv8n/s ONNX (ultralytics) | PRESENT, compile/run failed | /home/jonas/Dev/mainstream-models/tests/models/yolo11n.onnx |
-| Secondary classifier | ResNet-50 ONNX (ONNX model zoo) | RAN (see timings) | /home/jonas/Dev/mainstream-models/tests/models/resnet50-v2-7.onnx |
-| Segmentation | yolov8n-seg ONNX (ultralytics) | RAN (see timings) | /home/jonas/Dev/mainstream-models/tests/models/yolo11n-seg.onnx |
-| PeopleNet-like detector | OMZ person-detection (Apache-2.0) | PRESENT, compile/run failed | /home/jonas/Dev/mainstream-models/tests/models/person-detection-retail-0013.onnx |
+| Primary detector | YOLOv8n/s ONNX (ultralytics) | RAN (see timings) | /tmp/mainstream-serial/tests/models/yolo11n.onnx |
+| Secondary classifier | ResNet-50 ONNX (ONNX model zoo) | RAN (see timings) | /tmp/mainstream-serial/tests/models/resnet50-v2-7.onnx |
+| Segmentation | yolov8n-seg ONNX (ultralytics) | RAN (see timings) | /tmp/mainstream-serial/tests/models/yolo11n-seg.onnx |
+| PeopleNet-like detector | OMZ person-detection (Apache-2.0) | RAN (see timings) | /tmp/mainstream-serial/tests/models/person-detection-retail-0013.onnx |
 
 ### Matrix timings (only rows that ran)
 
 | Model | bs | prec | compile (ms) | .mxr load (ms) | seq median (ms) | stream median (ms) | .mxr bytes |
 |---|---:|---|---:|---:|---:|---|---:|
-| Primary detector | 1 | fp16 | NOT RUN | — | — | — | — | parse status=4 |
-| Primary detector | 8 | fp16 | NOT RUN | — | — | — | — | parse status=4 |
-| Secondary classifier | 1 | fp16 | 68068.914 | 183.449 | 2.324 | 2.426 | 53454490 |
-| Secondary classifier | 8 | fp16 | 96127.394 | 206.095 | 4.827 | 3.916 | 64786441 |
-| Segmentation | 1 | fp16 | 84667.978 | 288.235 | 5.350 | 5.204 | 10509686 |
-| Segmentation | 8 | fp16 | 85687.948 | 289.573 | 5.215 | 4.864 | 10506324 |
-| PeopleNet-like detector | 1 | fp16 | NOT RUN | — | — | — | — | parse status=4 |
-| PeopleNet-like detector | 8 | fp16 | NOT RUN | — | — | — | — | parse status=4 |
+| Primary detector | 1 | fp16 | 61853.704 | 269.304 | 4.390 | 4.067 | 6592710 |
+| Primary detector | 8 | fp16 | 112958.337 | 283.288 | 15.644 | 15.600 | 6708313 |
+| Secondary classifier | 1 | fp16 | 70718.060 | 190.822 | 2.527 | 2.069 | 53465430 |
+| Secondary classifier | 8 | fp16 | 100530.125 | 216.096 | 4.783 | 4.047 | 64758257 |
+| Segmentation | 1 | fp16 | 88745.400 | 305.381 | 5.494 | 5.324 | 10511589 |
+| Segmentation | 8 | fp16 | NOT RUN | — | — | — | — | model input has static batch=1; bs=8 unsupported |
+| PeopleNet-like detector | 1 | fp16 | 40594.906 | 386.515 | 5.996 | 5.950 | 6234663 |
+| PeopleNet-like detector | 8 | fp16 | NOT RUN | — | — | — | — | model input has static batch=1; bs=8 unsupported |
 
 ## Provider API
 

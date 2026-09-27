@@ -355,6 +355,13 @@ static void test_run_host_device_two_input(const char *model, const char *cache)
     CHECK(g_last_ptr[0] == hostA && g_last_ptr[1] == hostB, "input ptrs passed through");
     CHECK(g_last_dev[0] == 0 && g_last_dev[1] == 0, "host tensors accepted");
     CHECK(outA && outA[0].name && strcmp(outA[0].name, "C") == 0, "output name C");
+    int before_mismatch = g_run_calls;
+    int64_t wrong_batch[4] = {2, 3, 8, 8};
+    ProviderTensor mismatch = inA;
+    mismatch.shape = wrong_batch;
+    CHECK(provider_run(a, pa, &mismatch, 1, &outA, &n_out) == NV_PROV_ERR_BAD_ARG,
+          "compile-per-batch program rejects another host batch");
+    CHECK(g_run_calls == before_mismatch, "batch mismatch never reaches backend");
 
     /* Two ctxs must not share a process-lifetime output slot. */
     ProviderTensor *outB = NULL;
@@ -412,6 +419,20 @@ static void test_pad_at_run(const char *model, const char *cache)
     int32_t n_out = 0;
     CHECK(provider_run(ctx, p, &in, 1, &out, &n_out) == NV_PROV_OK, "pad-run");
     CHECK(g_last_batch[0] == 4, "run pads to batch_fixed");
+    /* The provider contract keeps output views alive until the next run or
+     * release. An identity model may return a view of its padded input. */
+    CHECK(out && out[0].ptr, "padded output view exists");
+    if (out && out[0].ptr) {
+        const float *values = out[0].ptr;
+        CHECK(values[0] == 0.f && values[191] == 0.f && values[192] == 0.f,
+              "padded output remains readable after run");
+    }
+    int runs_before = g_run_calls;
+    int64_t oversized[4] = {5, 3, 8, 8};
+    in.shape = oversized;
+    CHECK(provider_run(ctx, p, &in, 1, &out, &n_out) == NV_PROV_ERR_BAD_ARG,
+          "larger host batch cannot run against fixed-batch program");
+    CHECK(g_run_calls == runs_before, "oversized host batch never reaches backend");
     CHECK(provider_destroy(ctx) == NV_PROV_OK, "pad-run destroy");
 }
 
@@ -446,10 +467,24 @@ static void test_fp16_host_padding_and_strides(const char *model, const char *ca
           "FP16 host padded run");
     CHECK(g_last_batch[0] == 2 && g_host_prefix_matches,
           "all float32 input values survive FP16 fixed-batch padding");
+    CHECK(out && out[0].ptr, "FP16 padded output view exists");
+    if (out && out[0].ptr) {
+        const float *values = out[0].ptr;
+        CHECK(values[0] == 1.f && values[11] == 12.f && values[12] == 0.f &&
+                  values[23] == 0.f,
+              "FP16 host output view retains float32 input and zero padding");
+    }
     g_expected_host_prefix = NULL;
     g_expected_host_count = 0;
 
     int before = g_run_calls;
+    int64_t too_many[4] = {3, 3, 2, 2};
+    in.shape = too_many;
+    CHECK(provider_run(ctx, p, &in, 1, &out, &n_out) == NV_PROV_ERR_BAD_ARG,
+          "fixed-batch input larger than compiled batch rejected");
+    CHECK(g_run_calls == before, "oversized batch never reaches MIGraphX");
+    in.shape = dims;
+
     int64_t noncontig[4] = {24, 8, 4, 1};
     in.strides = noncontig;
     CHECK(provider_run(ctx, p, &in, 1, &out, &n_out) == NV_PROV_ERR_BAD_ARG,

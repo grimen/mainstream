@@ -5,7 +5,8 @@
  *
  * Contract (provider.h + docs/research/inference/NOTES.md), not the A4 mock:
  *   compile ONNX → persist .mxr keyed by (shape, batch, precision) → load → run
- *   at bs=1 and bs=8. Tiny Add model is the always-on smoke; the NOTES.md
+ *   at bs=1 and bs=8 where the ONNX input permits it. Tiny Add model is the
+ *   always-on smoke; the NOTES.md
  *   4-model matrix is NOT RUN when the ONNX files are absent (do not download).
  *
  * cpu-ci has no libmigraphx_c: print SKIP and exit 0.
@@ -609,7 +610,8 @@ static int bench_buffer(const void *onnx, size_t onnx_n, const char *in_a, const
     return 0;
 }
 
-static int bench_file(const char *onnx_path, const char *cache_dir, Bench *b)
+static int bench_file(const char *onnx_path, const char *cache_dir, Bench *b,
+                      const char *input_name, const size_t input_chw[3])
 {
     memset(b->err, 0, sizeof b->err);
     b->ok = 0;
@@ -621,6 +623,14 @@ static int bench_file(const char *onnx_path, const char *cache_dir, Bench *b)
     mgx_t opts = NULL;
     DIE(G.onnx_options_create(&opts), "onnx_options_create");
     DIE(G.onnx_options_set_default_dim_value(opts, (size_t)b->batch), "default dim");
+    if (input_name) {
+        /* YOLO's ONNX input has dynamic batch, height and width. Using the
+         * batch as a global default also makes H=W=1 or 8; force the model
+         * matrix's 640x640 image shape for every batch variant. */
+        size_t dims[4] = {(size_t)b->batch, input_chw[0], input_chw[1], input_chw[2]};
+        DIE(G.onnx_options_set_input_parameter_shape(opts, input_name, dims, 4),
+            "matrix input shape");
+    }
 
     mgx_t prog = NULL;
     double t0 = now_ms();
@@ -702,6 +712,9 @@ typedef struct {
     const char *slot;
     const char *why;
     const char *names[4];
+    const char *input_name;
+    size_t input_chw[3];
+    int fixed_batch_one;
     char path[512];
     int present;
     Bench b1;
@@ -712,34 +725,22 @@ static void init_matrix(MatrixRow *m, int n)
 {
     /* NOTES.md 4-model matrix. Extra filenames from docs/models-info/. */
     MatrixRow src[] = {
-        {"Primary detector",
-         "YOLOv8n/s ONNX (ultralytics)",
-         {"yolov8s.onnx", "yolov8n.onnx", "yolo11n.onnx", NULL},
-         "",
-         0,
-         {0},
-         {0}},
-        {"Secondary classifier",
-         "ResNet-50 ONNX (ONNX model zoo)",
-         {"resnet50-v2-7.onnx", "resnet50.onnx", NULL, NULL},
-         "",
-         0,
-         {0},
-         {0}},
-        {"Segmentation",
-         "yolov8n-seg ONNX (ultralytics)",
-         {"yolov8n-seg.onnx", "yolo11n-seg.onnx", NULL, NULL},
-         "",
-         0,
-         {0},
-         {0}},
-        {"PeopleNet-like detector",
-         "OMZ person-detection (Apache-2.0)",
-         {"person-detection-retail-0013.onnx", "person-detection.onnx", NULL, NULL},
-         "",
-         0,
-         {0},
-         {0}},
+        {.slot = "Primary detector",
+         .why = "YOLOv8n/s ONNX (ultralytics)",
+         .names = {"yolov8s.onnx", "yolov8n.onnx", "yolo11n.onnx", NULL},
+         .input_name = "images",
+         .input_chw = {3, 640, 640}},
+        {.slot = "Secondary classifier",
+         .why = "ResNet-50 ONNX (ONNX model zoo)",
+         .names = {"resnet50-v2-7.onnx", "resnet50.onnx", NULL, NULL}},
+        {.slot = "Segmentation",
+         .why = "yolov8n-seg ONNX (ultralytics)",
+         .names = {"yolov8n-seg.onnx", "yolo11n-seg.onnx", NULL, NULL},
+         .fixed_batch_one = 1},
+        {.slot = "PeopleNet-like detector",
+         .why = "OMZ person-detection (Apache-2.0)",
+         .names = {"person-detection-retail-0013.onnx", "person-detection.onnx", NULL, NULL},
+         .fixed_batch_one = 1},
     };
     if (n > 4)
         n = 4;
@@ -757,8 +758,123 @@ static int provider_smoke(const char *onnx_path)
     CHECK(provider_api_version() == NV_PROVIDER_API_VERSION, "provider api version");
     CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx) == NV_PROV_OK, "provider_create");
     CHECK(ctx != NULL, "ctx");
-    if (ctx)
+    if (ctx) {
+        int64_t shape[4] = {1, 3, 8, 8};
+        ProviderProgram *prog = NULL;
+        ProviderTensor *outputs = NULL;
+        int32_t n_outputs = 0;
+        float a[192], b[192], result[192];
+        for (size_t i = 0; i < 192; i++) {
+            a[i] = 1.f;
+            b[i] = 2.f;
+        }
+        ProviderTensor inputs[2] = {
+            {.name = "A", .ptr = a, .shape = shape, .shape_len = 4, .device = 0},
+            {.name = "B", .ptr = b, .shape = shape, .shape_len = 4, .device = 0},
+        };
+        ProviderStatus st = provider_program_get(ctx, shape, 4, 1, &prog);
+        CHECK(st == NV_PROV_OK && prog, "provider host program_get");
+        if (st != NV_PROV_OK)
+            fprintf(stderr, "provider host compile: %s\n", provider_error_string(ctx));
+        if (st == NV_PROV_OK && prog) {
+            st = provider_run(ctx, prog, inputs, 2, &outputs, &n_outputs);
+            CHECK(st == NV_PROV_OK, "provider host run");
+            if (st != NV_PROV_OK)
+                fprintf(stderr, "provider host run: %s\n", provider_error_string(ctx));
+            if (st == NV_PROV_OK) {
+                CHECK(n_outputs == 1 && outputs && outputs[0].ptr,
+                      "provider host Add output");
+                if (n_outputs == 1 && outputs && outputs[0].ptr) {
+                    int shape_ok = outputs[0].shape && outputs[0].shape_len == 4 &&
+                                   outputs[0].shape[0] == 1 && outputs[0].shape[1] == 3 &&
+                                   outputs[0].shape[2] == 8 && outputs[0].shape[3] == 8;
+                    CHECK(shape_ok, "provider host Add output shape");
+                    int copied = 1;
+                    if (shape_ok && outputs[0].device) {
+                        int (*copy)(void *, const void *, size_t, int) =
+                            g_hip_h ? dlsym(g_hip_h, "hipMemcpy") : NULL;
+                        copied = copy && copy(result, outputs[0].ptr, sizeof result, 2) == 0;
+                    }
+                    else if (shape_ok)
+                        memcpy(result, outputs[0].ptr, sizeof result);
+                    CHECK(shape_ok && copied, "provider output D2H");
+                    if (shape_ok && copied) {
+                        for (size_t i = 0; i < 192; i++)
+                            if (result[i] < 2.99f || result[i] > 3.01f) {
+                                CHECK(0, "provider host Add(1,2)=3 for all values");
+                                break;
+                            }
+                    }
+                }
+                CHECK(provider_outputs_release(ctx, outputs) == NV_PROV_OK,
+                      "provider output release");
+            }
+        }
         CHECK(provider_destroy(ctx) == NV_PROV_OK, "provider_destroy");
+    }
+    /* ProviderTensor has no dtype field: FP16 compilation still receives
+     * float32 host views. A fixed-batch program must pad and preserve them. */
+    cfg.precision = NV_PROV_FP16;
+    cfg.batch_mode = 1;
+    cfg.batch_fixed = 2;
+    ctx = NULL;
+    ProviderStatus fixed_st = provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx);
+    CHECK(fixed_st == NV_PROV_OK && ctx, "provider fixed FP16 create");
+    if (fixed_st == NV_PROV_OK && ctx) {
+        int64_t shape[4] = {1, 3, 8, 8};
+        float a[192], b[192], result[384];
+        for (size_t i = 0; i < 192; i++) {
+            a[i] = 1.f;
+            b[i] = 2.f;
+        }
+        ProviderTensor inputs[2] = {
+            {.name = "A", .ptr = a, .shape = shape, .shape_len = 4, .device = 0},
+            {.name = "B", .ptr = b, .shape = shape, .shape_len = 4, .device = 0},
+        };
+        ProviderProgram *prog = NULL;
+        ProviderTensor *outputs = NULL;
+        int32_t n_outputs = 0;
+        fixed_st = provider_program_get(ctx, shape, 4, 1, &prog);
+        CHECK(fixed_st == NV_PROV_OK && prog, "provider fixed FP16 compile");
+        if (fixed_st != NV_PROV_OK)
+            fprintf(stderr, "provider fixed FP16 compile: %s\n", provider_error_string(ctx));
+        if (fixed_st == NV_PROV_OK && prog) {
+            fixed_st = provider_run(ctx, prog, inputs, 2, &outputs, &n_outputs);
+            CHECK(fixed_st == NV_PROV_OK, "provider fixed FP16 host run");
+            if (fixed_st != NV_PROV_OK)
+                fprintf(stderr, "provider fixed FP16 run: %s\n", provider_error_string(ctx));
+            if (fixed_st == NV_PROV_OK) {
+                int shape_ok = n_outputs == 1 && outputs && outputs[0].ptr &&
+                               outputs[0].shape && outputs[0].shape_len == 4 &&
+                               outputs[0].shape[0] == 2 && outputs[0].shape[1] == 3 &&
+                               outputs[0].shape[2] == 8 && outputs[0].shape[3] == 8;
+                CHECK(shape_ok, "provider fixed FP16 output shape");
+                if (shape_ok) {
+                    int copied = 1;
+                    if (outputs[0].device) {
+                        int (*copy)(void *, const void *, size_t, int) =
+                            g_hip_h ? dlsym(g_hip_h, "hipMemcpy") : NULL;
+                        copied = copy && copy(result, outputs[0].ptr, sizeof result, 2) == 0;
+                    }
+                    else
+                        memcpy(result, outputs[0].ptr, sizeof result);
+                    CHECK(copied, "provider fixed FP16 output D2H");
+                    if (copied) {
+                        for (size_t i = 0; i < 384; i++) {
+                            float want = i < 192 ? 3.f : 0.f;
+                            if (result[i] < want - 0.1f || result[i] > want + 0.1f) {
+                                CHECK(0, "provider fixed FP16 preserves floats and zero padding");
+                                break;
+                            }
+                        }
+                    }
+                }
+                CHECK(provider_outputs_release(ctx, outputs) == NV_PROV_OK,
+                      "provider fixed FP16 output release");
+            }
+        }
+        CHECK(provider_destroy(ctx) == NV_PROV_OK, "provider fixed FP16 destroy");
+    }
     CHECK(provider_create(&cfg, NV_PROV_TENSORRT, &ctx) == NV_PROV_ERR_UNSUPPORTED,
           "TRT still rejected");
     return g_fails;
@@ -909,12 +1025,22 @@ int main(void)
         gen_n = sizeof k_tiny_add_golden;
     }
 
+    const int strict_matrix = getenv("MAINSTREAM_STRICT_MATRIX") &&
+                              strcmp(getenv("MAINSTREAM_STRICT_MATRIX"), "0") != 0;
     if (getenv("B4_FORCE_SKIP")) {
+        if (strict_matrix) {
+            fprintf(stderr, "FAIL: B4_FORCE_SKIP conflicts with strict matrix mode\n");
+            return 1;
+        }
         printf("SKIP: libmigraphx_c.so not found (cpu-ci / no MIGraphX)\n");
         return 0;
     }
     g_mgx_h = load_mgx();
     if (!g_mgx_h) {
+        if (strict_matrix) {
+            fprintf(stderr, "FAIL: libmigraphx_c missing in strict matrix mode\n");
+            return 1;
+        }
         printf("SKIP: libmigraphx_c.so not found (cpu-ci / no MIGraphX)\n");
         return 0;
     }
@@ -990,6 +1116,8 @@ int main(void)
         mx[i].present = find_model(mx[i].path, sizeof mx[i].path, mx[i].names);
         if (!mx[i].present) {
             printf("matrix[%s]: NOT RUN (model absent)\n", mx[i].slot);
+            if (strict_matrix)
+                g_fails++;
             continue;
         }
         printf("matrix[%s]: found %s\n", mx[i].slot, mx[i].path);
@@ -999,10 +1127,20 @@ int main(void)
         mx[i].b8.label = mx[i].slot;
         mx[i].b8.batch = 8;
         mx[i].b8.fp16 = 1;
-        if (bench_file(mx[i].path, cache, &mx[i].b1) != 0)
+        if (bench_file(mx[i].path, cache, &mx[i].b1, mx[i].input_name, mx[i].input_chw) != 0) {
             printf("  bs=1 failed: %s\n", mx[i].b1.err);
-        if (bench_file(mx[i].path, cache, &mx[i].b8) != 0)
+            g_fails++;
+        }
+        if (mx[i].fixed_batch_one) {
+            snprintf(mx[i].b8.err, sizeof mx[i].b8.err,
+                     "model input has static batch=1; bs=8 unsupported");
+            printf("  bs=8 NOT RUN: %s\n", mx[i].b8.err);
+        }
+        else if (bench_file(mx[i].path, cache, &mx[i].b8, mx[i].input_name,
+                            mx[i].input_chw) != 0) {
             printf("  bs=8 failed: %s\n", mx[i].b8.err);
+            g_fails++;
+        }
     }
 
     write_results(tiny, n_tiny, mx, 4);
