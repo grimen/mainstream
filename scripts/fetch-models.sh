@@ -24,7 +24,7 @@ CHECK_ONLY=0
 YOLO11N_SHA256=634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b
 YOLO11N_SEG_SHA256=0bc32bc92e985b881141ef9bd2216e2a746f70519d0d24da9fc85decc4428cf4
 RESNET50_SHA256=79102261eb6e5fd7af5d27f41316293e388c5cb691e5d25bfb035c4f64fefe31
-OMZ_ONNX_SHA256=3b1221f67f0b26b682d91b34e15f073bb970d1717969c91f0b571d88dc47565f
+OMZ_ONNX_SHA256=c1b7a4508803f4f800002215eaf02b1c1d900719fa92e8b8ebeeec1fc2844dbb
 OMZ_XML_SHA256=33acc96a73898256a127a53af71b6bfb169df83bd514984b01beacbcf7b2cc04
 OMZ_BIN_SHA256=f3731a76de6a26ef7f380a08831bc13d74fc1e6ae774fd9ea30267a487084f2c
 
@@ -220,7 +220,10 @@ ensure_ov2onnx() {
             "$py" -m venv "$venv"
         fi
     fi
-    if ! "$venv/bin/python" -c "import openvino2onnx, openvino, onnx" 2>/dev/null; then
+    if ! "$venv/bin/python" -c 'import importlib.metadata as m
+import openvino, openvino2onnx, onnx
+pins = {"openvino": "2026.4.0", "openvino2onnx": "1.1.0", "onnx": "1.23.0", "numpy": "2.1.3", "protobuf": "7.36.2"}
+assert all(m.version(name) == version for name, version in pins.items())' 2>/dev/null; then
         echo "fetch-models.sh: installing pinned openvino2onnx (OMZ IR → ONNX)" >&2
         if command -v uv >/dev/null 2>&1; then
             uv pip install --python "$venv/bin/python" \
@@ -241,7 +244,7 @@ convert_omz_ir() {
     onnx_out=$2
     py=$(ensure_ov2onnx)
     "$py" - "$xml" "$onnx_out" <<'PY'
-import sys, types
+import heapq, sys, types
 from onnx import TensorProto
 from onnx import helper as oh
 
@@ -271,9 +274,48 @@ sys.modules["onnx.mapping"] = mapping
 from openvino2onnx import convert
 import onnx
 
+def canonicalize_nodes(graph):
+    # openvino2onnx emits ready nodes (particularly Constants) in hash-set
+    # order. Sort the same DAG topologically with a stable lexical tie-break,
+    # preserving every dependency and all node/weight bytes.
+    nodes = list(graph.node)
+    producers = {}
+    for index, node in enumerate(nodes):
+        for value in node.output:
+            if value:
+                if value in producers:
+                    raise ValueError("duplicate ONNX value: " + value)
+                producers[value] = index
+    edges = [set() for _ in nodes]
+    indegree = [0] * len(nodes)
+    for index, node in enumerate(nodes):
+        for value in node.input:
+            parent = producers.get(value)
+            if parent is not None and index not in edges[parent]:
+                edges[parent].add(index)
+                indegree[index] += 1
+    keys = [(node.name, node.op_type, tuple(node.output),
+             node.SerializeToString(deterministic=True)) for node in nodes]
+    ready = [(keys[index], index) for index, count in enumerate(indegree) if count == 0]
+    heapq.heapify(ready)
+    ordered = []
+    while ready:
+        _, index = heapq.heappop(ready)
+        ordered.append(nodes[index])
+        for child in edges[index]:
+            indegree[child] -= 1
+            if indegree[child] == 0:
+                heapq.heappush(ready, (keys[child], child))
+    if len(ordered) != len(nodes):
+        raise ValueError("ONNX graph has a cycle")
+    graph.ClearField("node")
+    graph.node.extend(ordered)
+
 src, dst = sys.argv[1], sys.argv[2]
 model = convert(src, print_passes=False, target_opset=13, strict=False)
-onnx.save(model, dst)
+canonicalize_nodes(model.graph)
+with open(dst, "wb") as output:
+    output.write(model.SerializeToString(deterministic=True))
 print("converted", src, "->", dst)
 PY
 }
