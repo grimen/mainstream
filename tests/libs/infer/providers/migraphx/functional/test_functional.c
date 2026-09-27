@@ -757,8 +757,123 @@ static int provider_smoke(const char *onnx_path)
     CHECK(provider_api_version() == NV_PROVIDER_API_VERSION, "provider api version");
     CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx) == NV_PROV_OK, "provider_create");
     CHECK(ctx != NULL, "ctx");
-    if (ctx)
+    if (ctx) {
+        int64_t shape[4] = {1, 3, 8, 8};
+        ProviderProgram *prog = NULL;
+        ProviderTensor *outputs = NULL;
+        int32_t n_outputs = 0;
+        float a[192], b[192], result[192];
+        for (size_t i = 0; i < 192; i++) {
+            a[i] = 1.f;
+            b[i] = 2.f;
+        }
+        ProviderTensor inputs[2] = {
+            {.name = "A", .ptr = a, .shape = shape, .shape_len = 4, .device = 0},
+            {.name = "B", .ptr = b, .shape = shape, .shape_len = 4, .device = 0},
+        };
+        ProviderStatus st = provider_program_get(ctx, shape, 4, 1, &prog);
+        CHECK(st == NV_PROV_OK && prog, "provider host program_get");
+        if (st != NV_PROV_OK)
+            fprintf(stderr, "provider host compile: %s\n", provider_error_string(ctx));
+        if (st == NV_PROV_OK && prog) {
+            st = provider_run(ctx, prog, inputs, 2, &outputs, &n_outputs);
+            CHECK(st == NV_PROV_OK, "provider host run");
+            if (st != NV_PROV_OK)
+                fprintf(stderr, "provider host run: %s\n", provider_error_string(ctx));
+            if (st == NV_PROV_OK) {
+                CHECK(n_outputs == 1 && outputs && outputs[0].ptr,
+                      "provider host Add output");
+                if (n_outputs == 1 && outputs && outputs[0].ptr) {
+                    int shape_ok = outputs[0].shape && outputs[0].shape_len == 4 &&
+                                   outputs[0].shape[0] == 1 && outputs[0].shape[1] == 3 &&
+                                   outputs[0].shape[2] == 8 && outputs[0].shape[3] == 8;
+                    CHECK(shape_ok, "provider host Add output shape");
+                    int copied = 1;
+                    if (shape_ok && outputs[0].device) {
+                        int (*copy)(void *, const void *, size_t, int) =
+                            g_hip_h ? dlsym(g_hip_h, "hipMemcpy") : NULL;
+                        copied = copy && copy(result, outputs[0].ptr, sizeof result, 2) == 0;
+                    }
+                    else if (shape_ok)
+                        memcpy(result, outputs[0].ptr, sizeof result);
+                    CHECK(shape_ok && copied, "provider output D2H");
+                    if (shape_ok && copied) {
+                        for (size_t i = 0; i < 192; i++)
+                            if (result[i] < 2.99f || result[i] > 3.01f) {
+                                CHECK(0, "provider host Add(1,2)=3 for all values");
+                                break;
+                            }
+                    }
+                }
+                CHECK(provider_outputs_release(ctx, outputs) == NV_PROV_OK,
+                      "provider output release");
+            }
+        }
         CHECK(provider_destroy(ctx) == NV_PROV_OK, "provider_destroy");
+    }
+    /* ProviderTensor has no dtype field: FP16 compilation still receives
+     * float32 host views. A fixed-batch program must pad and preserve them. */
+    cfg.precision = NV_PROV_FP16;
+    cfg.batch_mode = 1;
+    cfg.batch_fixed = 2;
+    ctx = NULL;
+    ProviderStatus fixed_st = provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx);
+    CHECK(fixed_st == NV_PROV_OK && ctx, "provider fixed FP16 create");
+    if (fixed_st == NV_PROV_OK && ctx) {
+        int64_t shape[4] = {1, 3, 8, 8};
+        float a[192], b[192], result[384];
+        for (size_t i = 0; i < 192; i++) {
+            a[i] = 1.f;
+            b[i] = 2.f;
+        }
+        ProviderTensor inputs[2] = {
+            {.name = "A", .ptr = a, .shape = shape, .shape_len = 4, .device = 0},
+            {.name = "B", .ptr = b, .shape = shape, .shape_len = 4, .device = 0},
+        };
+        ProviderProgram *prog = NULL;
+        ProviderTensor *outputs = NULL;
+        int32_t n_outputs = 0;
+        fixed_st = provider_program_get(ctx, shape, 4, 1, &prog);
+        CHECK(fixed_st == NV_PROV_OK && prog, "provider fixed FP16 compile");
+        if (fixed_st != NV_PROV_OK)
+            fprintf(stderr, "provider fixed FP16 compile: %s\n", provider_error_string(ctx));
+        if (fixed_st == NV_PROV_OK && prog) {
+            fixed_st = provider_run(ctx, prog, inputs, 2, &outputs, &n_outputs);
+            CHECK(fixed_st == NV_PROV_OK, "provider fixed FP16 host run");
+            if (fixed_st != NV_PROV_OK)
+                fprintf(stderr, "provider fixed FP16 run: %s\n", provider_error_string(ctx));
+            if (fixed_st == NV_PROV_OK) {
+                int shape_ok = n_outputs == 1 && outputs && outputs[0].ptr &&
+                               outputs[0].shape && outputs[0].shape_len == 4 &&
+                               outputs[0].shape[0] == 2 && outputs[0].shape[1] == 3 &&
+                               outputs[0].shape[2] == 8 && outputs[0].shape[3] == 8;
+                CHECK(shape_ok, "provider fixed FP16 output shape");
+                if (shape_ok) {
+                    int copied = 1;
+                    if (outputs[0].device) {
+                        int (*copy)(void *, const void *, size_t, int) =
+                            g_hip_h ? dlsym(g_hip_h, "hipMemcpy") : NULL;
+                        copied = copy && copy(result, outputs[0].ptr, sizeof result, 2) == 0;
+                    }
+                    else
+                        memcpy(result, outputs[0].ptr, sizeof result);
+                    CHECK(copied, "provider fixed FP16 output D2H");
+                    if (copied) {
+                        for (size_t i = 0; i < 384; i++) {
+                            float want = i < 192 ? 3.f : 0.f;
+                            if (result[i] < want - 0.1f || result[i] > want + 0.1f) {
+                                CHECK(0, "provider fixed FP16 preserves floats and zero padding");
+                                break;
+                            }
+                        }
+                    }
+                }
+                CHECK(provider_outputs_release(ctx, outputs) == NV_PROV_OK,
+                      "provider fixed FP16 output release");
+            }
+        }
+        CHECK(provider_destroy(ctx) == NV_PROV_OK, "provider fixed FP16 destroy");
+    }
     CHECK(provider_create(&cfg, NV_PROV_TENSORRT, &ctx) == NV_PROV_ERR_UNSUPPORTED,
           "TRT still rejected");
     return g_fails;
