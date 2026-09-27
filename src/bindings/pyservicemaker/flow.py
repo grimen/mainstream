@@ -242,23 +242,22 @@ class Flow:
     def retrieve(self, retriever: BufferRetriever, **kwargs):
         from_fork = self._at_fork()
         _ = kwargs
-        # The device converter supports NV12 → RGBA and packed RGBA → RGB.
-        # Keep the public retriever buffer RGB while covering device-backed
-        # mux output on AMD as well as host-backed frames.
+        # Convert device-backed mux output to RGBA, then finish in host RGB
+        # for the public retriever. This also works with host-backed mux frames.
         convert = self._uname("retrieve_convert")
         self.pipeline.add("nvvideoconvert", convert)
         self._link_tail(convert)
         self._tail = convert
         rgba_caps = self._uname("retrieve_rgba")
-        self.pipeline.add("capsfilter", rgba_caps, {"caps": "video/x-raw(memory:NVMM),format=RGBA"})
+        self.pipeline.add("capsfilter", rgba_caps, {"caps": "video/x-raw,format=RGBA"})
         self._link_tail(rgba_caps)
         self._tail = rgba_caps
         rgb_convert = self._uname("retrieve_rgb_convert")
-        self.pipeline.add("nvvideoconvert", rgb_convert)
+        self.pipeline.add("videoconvert", rgb_convert)
         self._link_tail(rgb_convert)
         self._tail = rgb_convert
         rgb_caps = self._uname("retrieve_rgb")
-        self.pipeline.add("capsfilter", rgb_caps, {"caps": "video/x-raw(memory:NVMM),format=RGB"})
+        self.pipeline.add("capsfilter", rgb_caps, {"caps": "video/x-raw,format=RGB"})
         self._link_tail(rgb_caps)
         self._tail = rgb_caps
         name = "sink" if self.pipeline.find("sink") is None else self._uname("sink")

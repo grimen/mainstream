@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-/* mainstream patch #431: let SIGINT drain live RTSP through pipeline EOS.
+/* mainstream patches #431/#558: let SIGINT drain live RTSP through pipeline EOS.
  * Rebase record: patches/0004-testsr-graceful-eos.patch. */
 
 #include <gst/gst.h>
@@ -130,31 +130,15 @@ static GMainLoop *loop = NULL;
 static guint record_event_timer_id = 0;
 
 static gboolean
-send_source_eos (GstElement * element, GstPad * pad, gpointer data)
-{
-  gboolean *sent = (gboolean *) data;
-  (void) element;
-  if (gst_pad_is_linked (pad))
-    *sent |= gst_pad_push_event (pad, gst_event_new_eos ());
-  return TRUE;
-}
-
-static gboolean
 graceful_shutdown (gpointer data)
 {
   GstElement *active_pipeline = GST_ELEMENT (data);
-  GstElement *source = gst_bin_get_by_name (GST_BIN (active_pipeline), "rtsp-source");
-  gboolean sent = FALSE;
   if (record_event_timer_id != 0) {
     g_source_remove (record_event_timer_id);
     record_event_timer_id = 0;
   }
-  if (source) {
-    gst_element_foreach_src_pad (source, send_source_eos, &sent);
-    gst_object_unref (source);
-  }
-  if (!sent)
-    g_printerr ("Unable to send EOS to RTSP source pad\n");
+  if (!gst_element_send_event (active_pipeline, gst_event_new_eos ()))
+    g_printerr ("Unable to send EOS to pipeline\n");
   return G_SOURCE_REMOVE;
 }
 

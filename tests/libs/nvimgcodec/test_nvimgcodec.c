@@ -139,6 +139,37 @@ static void test_encode_roundtrip(void)
     nvimgcodec_free(jpeg);
 }
 
+static void test_progressive_optimized_jpeg(void)
+{
+    unsigned char rgb[16 * 8 * 3] = {0};
+    unsigned char *jpeg = NULL;
+    size_t len = 0;
+    int has_progressive_sof = 0;
+    NvImgCodecImage image = {0};
+
+    if (!nvimgcodec_has_turbojpeg())
+        return;
+    CHECK(
+        nvimgcodec_encode_rgb_ex(rgb, 16, 8, 0, 75, 2,
+                                 NVIMGCODEC_ENCODE_PROGRESSIVE | NVIMGCODEC_ENCODE_OPTIMIZE_HUFFMAN,
+                                 &jpeg, &len) == NVIMGCODEC_STATUS_SUCCESS,
+        "progressive optimized JPEG encode");
+    if (!jpeg)
+        return;
+    for (size_t i = 0; i + 1 < len; i++) {
+        if (jpeg[i] == 0xff && jpeg[i + 1] == 0xda)
+            break;
+        if (jpeg[i] == 0xff && jpeg[i + 1] == 0xc2)
+            has_progressive_sof = 1;
+    }
+    CHECK(has_progressive_sof, "progressive JPEG SOF2 marker");
+    CHECK(nvimgcodec_decode_mem(jpeg, len, &image) == NVIMGCODEC_STATUS_SUCCESS,
+          "progressive JPEG decodes");
+    CHECK(image.width == 16 && image.height == 8, "progressive JPEG dimensions");
+    nvimgcodec_image_reset(&image);
+    nvimgcodec_free(jpeg);
+}
+
 int main(void)
 {
     size_t len = 0;
@@ -165,6 +196,7 @@ int main(void)
 
     test_decode_fixture(jpeg, len);
     test_encode_roundtrip();
+    test_progressive_optimized_jpeg();
     free(jpeg);
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

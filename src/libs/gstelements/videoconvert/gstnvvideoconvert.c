@@ -558,14 +558,14 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
     GstNvVideoConvert *self = GST_NVVIDEOCONVERT(base);
     GstVideoFrame in_f, out_f;
     NvBufSurface *in_s = gst_nv_convert_peek_surface(inbuf);
-    /* Use the device path for supported surface conversions. NV12 to packed
-     * RGB has no surface HIP kernel; mux buffers may contain a host copy. */
+    /* Mux buffers may carry a valid host copy alongside their device surface.
+     * When downstream requests raw memory, use that copy without requiring a
+     * device allocation on CPU-only hosts. */
     gboolean host_copy =
         gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(inbuf),
                                   g_quark_from_static_string("nvbufsurface-host-copy")) != NULL;
     if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE &&
-        !(host_copy && GST_VIDEO_INFO_FORMAT(&self->in_info) == GST_VIDEO_FORMAT_NV12 &&
-          GST_VIDEO_INFO_FORMAT(&self->out_info) == GST_VIDEO_FORMAT_RGB)) {
+        !(host_copy && !self->out_device_caps)) {
         NvBufSurface *out_s = NULL;
         NvBufSurfaceCreateParams p = {0};
         if (!in_s->surfaceList || !in_s->numFilled || in_s->numFilled > in_s->batchSize)
