@@ -409,18 +409,29 @@ static void log_noop_once(GstNvV4l2Dec *self, guint bit, const char *name)
     GST_INFO_OBJECT(self, "%s accepted (no-op on this decode backend)", name);
 }
 
-static const char *pick_va_decoder_factory(const char *media)
+static gboolean va_factory_accepts_caps(const char *name, const GstCaps *caps)
+{
+    GstElementFactory *factory = gst_element_factory_find(name);
+    gboolean accepts = factory && caps &&
+        gst_plugin_feature_get_rank(GST_PLUGIN_FEATURE(factory)) > GST_RANK_NONE &&
+        gst_element_factory_can_sink_any_caps(factory, caps);
+    if (factory)
+        gst_object_unref(factory);
+    return accepts;
+}
+
+static const char *pick_va_decoder_factory(const char *media, const GstCaps *caps)
 {
     if (!media)
         return NULL;
-    if (g_strcmp0(media, "video/x-h264") == 0 && have_factory("vah264dec"))
+    if (g_strcmp0(media, "video/x-h264") == 0 && va_factory_accepts_caps("vah264dec", caps))
         return "vah264dec";
-    if (g_strcmp0(media, "video/x-h265") == 0 && have_factory("vah265dec"))
+    if (g_strcmp0(media, "video/x-h265") == 0 && va_factory_accepts_caps("vah265dec", caps))
         return "vah265dec";
-    if (g_strcmp0(media, "video/x-av1") == 0 && have_factory("vaav1dec"))
+    if (g_strcmp0(media, "video/x-av1") == 0 && va_factory_accepts_caps("vaav1dec", caps))
         return "vaav1dec";
     if ((g_strcmp0(media, "image/jpeg") == 0 || g_strcmp0(media, "video/x-mjpeg") == 0) &&
-        have_factory("vajpegdec"))
+        va_factory_accepts_caps("vajpegdec", caps))
         return "vajpegdec";
     return NULL;
 }
@@ -606,7 +617,7 @@ static gboolean gst_nv_v4l2_dec_build_inner(GstNvV4l2Dec *self, GstCaps *caps)
     if (caps && gst_caps_get_size(caps) > 0)
         media = gst_structure_get_name(gst_caps_get_structure(caps, 0));
     if (self->hw_decode) {
-        factory = pick_va_decoder_factory(media);
+        factory = pick_va_decoder_factory(media, caps);
         if (gst_nv_v4l2_dec_try_factory(self, factory, FALSE))
             return TRUE;
         if (factory)

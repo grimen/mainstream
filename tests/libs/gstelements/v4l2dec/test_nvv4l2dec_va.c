@@ -175,7 +175,7 @@ static void test_va_decode_eos(void)
         g_strdup_printf("videotestsrc num-buffers=%d ! "
                         "video/x-raw,format=NV12,width=%d,height=%d,framerate=30/1 ! "
                         "%s ! video/x-h264,stream-format=byte-stream,alignment=au ! %s"
-                        "nvv4l2decoder name=nvdec hw-decode=true ! "
+                        "nvv4l2decoder name=nvdec ! "
                         "video/x-raw(memory:VAMemory),format=NV12 ! fakesink name=sink sync=false",
                         NUM_BUFFERS, FRAME_W, FRAME_H, gen, parse);
     pipe = gst_parse_launch(desc, &err);
