@@ -27,6 +27,8 @@
 #       avdec_h264 software decode and avenc_mpeg4 for app MP4 sink tests
 #   yaml-cpp
 #       NvDsYamlParser (yml-parser packet)
+#   libjpeg-turbo
+#       nvimgcodec JPEG options exercised by the CPU conformance tests
 #   librdkafka / hiredis
 #       nvmsgbroker Kafka + Redis protocol adapters
 #
@@ -77,6 +79,7 @@ gstreamer1.0-plugins-ugly
 gstreamer1.0-libav
 gstreamer1.0-tools
 libyaml-cpp-dev
+libturbojpeg0-dev
 librdkafka-dev
 libhiredis-dev
 python3
@@ -96,6 +99,7 @@ gst-plugins-bad
 gst-plugins-ugly
 gst-libav
 yaml-cpp
+libjpeg-turbo
 librdkafka
 hiredis
 python

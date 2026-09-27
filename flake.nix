@@ -60,6 +60,7 @@
           pkgs.cmake-format
           pkgs.glib
           pkgs.yaml-cpp
+          pkgs.libjpeg_turbo
           pkgs.libva
           pkgs.libdrm
           pkgs.rdkafka
