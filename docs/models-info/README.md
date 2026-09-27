@@ -33,4 +33,4 @@ License: [Apache-2.0](https://raw.githubusercontent.com/openvinotoolkit/open_mod
 
 Op inventory: `models-op-inventory.txt` (max 22 op types across the ultralytics+ResNet rows; yolo11n has dynamic dims → compile-per-shape).
 
-B4 on this box finds all four files. `yolo11n` parse needs explicit 640×640 (default-dim fills every dynamic axis); OMZ `DetectionOutput` is unknown to MIGraphX. `resnet50-v2-7` and `yolo11n-seg` compile/run. See `docs/research/inference/B4-RESULTS.md`.
+B4 on this box finds all four files. The matrix passes `yolo11n` an explicit `[batch, 3, 640, 640]` input shape because MIGraphX's default-dimension option fills every dynamic axis. The `yolo11n-seg` and OMZ exports declare static batch 1, so the matrix reports batch 8 as unsupported rather than measuring a batch-1 run under a batch-8 label. OMZ `DetectionOutput` is unknown to MIGraphX. See `docs/research/inference/B4-RESULTS.md`.

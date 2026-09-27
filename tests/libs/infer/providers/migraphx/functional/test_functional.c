@@ -5,7 +5,8 @@
  *
  * Contract (provider.h + docs/research/inference/NOTES.md), not the A4 mock:
  *   compile ONNX → persist .mxr keyed by (shape, batch, precision) → load → run
- *   at bs=1 and bs=8. Tiny Add model is the always-on smoke; the NOTES.md
+ *   at bs=1 and bs=8 where the ONNX input permits it. Tiny Add model is the
+ *   always-on smoke; the NOTES.md
  *   4-model matrix is NOT RUN when the ONNX files are absent (do not download).
  *
  * cpu-ci has no libmigraphx_c: print SKIP and exit 0.
@@ -609,7 +610,8 @@ static int bench_buffer(const void *onnx, size_t onnx_n, const char *in_a, const
     return 0;
 }
 
-static int bench_file(const char *onnx_path, const char *cache_dir, Bench *b)
+static int bench_file(const char *onnx_path, const char *cache_dir, Bench *b,
+                      const char *input_name, const size_t input_chw[3])
 {
     memset(b->err, 0, sizeof b->err);
     b->ok = 0;
@@ -621,6 +623,14 @@ static int bench_file(const char *onnx_path, const char *cache_dir, Bench *b)
     mgx_t opts = NULL;
     DIE(G.onnx_options_create(&opts), "onnx_options_create");
     DIE(G.onnx_options_set_default_dim_value(opts, (size_t)b->batch), "default dim");
+    if (input_name) {
+        /* YOLO's ONNX input has dynamic batch, height and width. Using the
+         * batch as a global default also makes H=W=1 or 8; force the model
+         * matrix's 640x640 image shape for every batch variant. */
+        size_t dims[4] = {(size_t)b->batch, input_chw[0], input_chw[1], input_chw[2]};
+        DIE(G.onnx_options_set_input_parameter_shape(opts, input_name, dims, 4),
+            "matrix input shape");
+    }
 
     mgx_t prog = NULL;
     double t0 = now_ms();
@@ -702,6 +712,9 @@ typedef struct {
     const char *slot;
     const char *why;
     const char *names[4];
+    const char *input_name;
+    size_t input_chw[3];
+    int fixed_batch_one;
     char path[512];
     int present;
     Bench b1;
@@ -712,34 +725,22 @@ static void init_matrix(MatrixRow *m, int n)
 {
     /* NOTES.md 4-model matrix. Extra filenames from docs/models-info/. */
     MatrixRow src[] = {
-        {"Primary detector",
-         "YOLOv8n/s ONNX (ultralytics)",
-         {"yolov8s.onnx", "yolov8n.onnx", "yolo11n.onnx", NULL},
-         "",
-         0,
-         {0},
-         {0}},
-        {"Secondary classifier",
-         "ResNet-50 ONNX (ONNX model zoo)",
-         {"resnet50-v2-7.onnx", "resnet50.onnx", NULL, NULL},
-         "",
-         0,
-         {0},
-         {0}},
-        {"Segmentation",
-         "yolov8n-seg ONNX (ultralytics)",
-         {"yolov8n-seg.onnx", "yolo11n-seg.onnx", NULL, NULL},
-         "",
-         0,
-         {0},
-         {0}},
-        {"PeopleNet-like detector",
-         "OMZ person-detection (Apache-2.0)",
-         {"person-detection-retail-0013.onnx", "person-detection.onnx", NULL, NULL},
-         "",
-         0,
-         {0},
-         {0}},
+        {.slot = "Primary detector",
+         .why = "YOLOv8n/s ONNX (ultralytics)",
+         .names = {"yolov8s.onnx", "yolov8n.onnx", "yolo11n.onnx", NULL},
+         .input_name = "images",
+         .input_chw = {3, 640, 640}},
+        {.slot = "Secondary classifier",
+         .why = "ResNet-50 ONNX (ONNX model zoo)",
+         .names = {"resnet50-v2-7.onnx", "resnet50.onnx", NULL, NULL}},
+        {.slot = "Segmentation",
+         .why = "yolov8n-seg ONNX (ultralytics)",
+         .names = {"yolov8n-seg.onnx", "yolo11n-seg.onnx", NULL, NULL},
+         .fixed_batch_one = 1},
+        {.slot = "PeopleNet-like detector",
+         .why = "OMZ person-detection (Apache-2.0)",
+         .names = {"person-detection-retail-0013.onnx", "person-detection.onnx", NULL, NULL},
+         .fixed_batch_one = 1},
     };
     if (n > 4)
         n = 4;
@@ -1114,9 +1115,15 @@ int main(void)
         mx[i].b8.label = mx[i].slot;
         mx[i].b8.batch = 8;
         mx[i].b8.fp16 = 1;
-        if (bench_file(mx[i].path, cache, &mx[i].b1) != 0)
+        if (bench_file(mx[i].path, cache, &mx[i].b1, mx[i].input_name, mx[i].input_chw) != 0)
             printf("  bs=1 failed: %s\n", mx[i].b1.err);
-        if (bench_file(mx[i].path, cache, &mx[i].b8) != 0)
+        if (mx[i].fixed_batch_one) {
+            snprintf(mx[i].b8.err, sizeof mx[i].b8.err,
+                     "model input has static batch=1; bs=8 unsupported");
+            printf("  bs=8 NOT RUN: %s\n", mx[i].b8.err);
+        }
+        else if (bench_file(mx[i].path, cache, &mx[i].b8, mx[i].input_name,
+                            mx[i].input_chw) != 0)
             printf("  bs=8 failed: %s\n", mx[i].b8.err);
     }
 
