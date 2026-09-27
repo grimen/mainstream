@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+# Fixed parser fixture from the repository's analytics host test. The runner
+# replaces @PARSER@ with the built library path.
+[property]
+gpu-id=0
+net-scale-factor=0.00392156862745098
+infer-dims=3;1080;1920
+batch-size=1
+process-mode=1
+model-color-format=0
+network-mode=2
+num-detected-classes=4
+interval=0
+gie-unique-id=1
+cluster-mode=2
+custom-lib-path=@PARSER@
+parse-bbox-func-name=NvDsInferParseAnalyticsHostBoxes
+
+[class-attrs-all]
+pre-cluster-threshold=0.2
+topk=20
+nms-iou-threshold=0.5

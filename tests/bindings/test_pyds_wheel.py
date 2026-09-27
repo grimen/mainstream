@@ -24,11 +24,11 @@ def main():
         wheel_name = backend.build_wheel(directory)
         sdist_name = backend.build_sdist(directory)
         with tarfile.open(directory / sdist_name) as archive:
-            assert any("pyds_lite/_shim/libpyds_shim" in name
-                       for name in archive.getnames())
+            assert any("pyds_lite/_shim/libpyds_shim" in name for name in archive.getnames())
         with zipfile.ZipFile(directory / wheel_name) as wheel:
             names = set(wheel.namelist())
             assert "pyds/__init__.py" in names
+            assert "pyds/_suite_meta.py" in names
             assert "pyds_lite/__init__.py" in names
             assert any(n.startswith("pyds_lite/_shim/libpyds_shim") for n in names)
             wheel.extractall(directory / "install")
@@ -36,6 +36,8 @@ def main():
             "import pyds; "
             "b=pyds._test_gst_buffer_with_batch(1); "
             "assert pyds.gst_buffer_get_nvds_batch_meta(b); "
+            "assert pyds.NvDsInferTensorMeta and pyds.NvDsAnalyticsFrameMeta; "
+            "assert pyds.GstNvDsPreProcessBatchMeta and pyds.CustomDataStruct; "
             "pyds._test_gst_buffer_unref(b)"
         )
         env = os.environ.copy()

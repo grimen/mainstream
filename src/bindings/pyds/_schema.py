@@ -23,6 +23,7 @@ def _lib():
         ("schema_alloc_event_msg_meta", ctypes.c_void_p, [ctypes.c_void_p]),
         ("schema_alloc_vehicle_object", ctypes.c_void_p, []),
         ("schema_alloc_person_object", ctypes.c_void_p, []),
+        ("schema_alloc_custom_struct", ctypes.c_void_p, [ctypes.c_void_p]),
         ("schema_generate_ts_rfc3339", None, [ctypes.c_void_p, ctypes.c_int]),
     )
     for name, result, args in signatures:
@@ -46,9 +47,7 @@ class _Field:
 
     def _address(self, obj):
         if self.offset is None:
-            self.offset = _lib().schema_field_offset(
-                self.structure.encode(), self.name.encode()
-            )
+            self.offset = _lib().schema_field_offset(self.structure.encode(), self.name.encode())
             if self.offset < 0:
                 raise AttributeError(f"{self.structure}.{self.name} missing from shim")
         return obj._p.value + self.offset
@@ -113,6 +112,12 @@ class NvDsPersonObject(_View):
     age = _Field("NvDsPersonObject", ctypes.c_uint)
 
 
+class CustomDataStruct(_View):
+    structId = _Field("CustomDataStruct", ctypes.c_int)
+    message = _Field("CustomDataStruct", "string")
+    sampleInt = _Field("CustomDataStruct", ctypes.c_int)
+
+
 class NvDsEventMsgMeta(_View):
     type = _Field("NvDsEventMsgMeta", ctypes.c_int)
     objType = _Field("NvDsEventMsgMeta", ctypes.c_int)
@@ -169,6 +174,11 @@ def alloc_nvds_vehicle_object():
 
 def alloc_nvds_person_object():
     return NvDsPersonObject(_lib().schema_alloc_person_object())
+
+
+def alloc_custom_struct(user_meta):
+    ptr = _lib().schema_alloc_custom_struct(_impl.get_ptr(user_meta))
+    return CustomDataStruct(ptr) if ptr else None
 
 
 def generate_ts_rfc3339(buffer, size):

@@ -15,8 +15,14 @@ through `import pyds` and checks that a C-side GstBuffer copy retains its writes
 The wider pyds-lite sample suite covers test1, test2, test3 and selected test4
 shapes.
 
-This is a subset, not the complete NVIDIA `pyds` wheel. APIs absent from
-`pyds_lite` (for example `NvDsInferTensorMeta`, `NvDsEventMsgMeta`, and
-`NvDsAnalyticsObjInfo`) remain unavailable under `pyds`. GPU surface APIs
-still need the corresponding hardware/backend validation. Applications using
-those APIs need separate compatibility work before they can run unchanged.
+Issue #446 adds the public sample-specific metadata views used by the pinned
+`deepstream_python_apps` suite: tracker history, analytics, optical flow,
+preprocess ROIs, SSD tensor output, and custom user metadata. The SSD parser
+source was removed from the DS 9.1 upstream pin, so its parser contract uses
+upstream commit `6fdeefb7128435873f7794d2242ed48a1471ad7e` separately.
+The `tests/bindings` CTests exercise these views against native C/C++ fixtures
+and the unmodified SSD Python parser.
+
+This remains a subset of the complete NVIDIA `pyds` wheel. GPU surface paths
+and full app pipelines require the serial AMD hardware validation described by
+the app CTests.

@@ -100,6 +100,24 @@ if(Python3_Interpreter_FOUND)
         set_tests_properties(deepstream_python_test${_sample} PROPERTIES
             TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP")
     endforeach()
+    # #446: one probe-output oracle for every remaining pinned Python app.
+    # Hardware members skip until Main opts into the serial AMD test pass.
+    foreach(_app IN ITEMS
+            deepstream-test1-usbcam deepstream-test1-rtsp-out
+            deepstream-imagedata-multistream deepstream-segmentation
+            deepstream-ssd-parser deepstream-nvdsanalytics
+            deepstream-opticalflow deepstream-demux-multi-in-multi-out
+            deepstream-preprocess-test deepstream-custom-binding-test
+            runtime_source_add_delete)
+        add_test(NAME deepstream_python_${_app}
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/bindings/run_pyds_extended_samples.py
+                         --build ${CMAKE_BINARY_DIR} --app ${_app})
+        set_tests_properties(deepstream_python_${_app} PROPERTIES
+            TIMEOUT 150 SKIP_REGULAR_EXPRESSION "^SKIP:"
+            ENVIRONMENT
+            "PYDS_ANALYTICS_PARSER=$<TARGET_FILE:pyds_analytics_parser>;PYDS_SUITE_FIXTURE=$<TARGET_FILE:pyds_suite_fixture>")
+    endforeach()
 endif()
 
 add_subdirectory(apps/deepstream_testsr)

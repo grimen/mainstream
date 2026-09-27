@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+# Model-free nvinferserver pass-through. The test-only pad hook supplies the
+# four fixed SSD tensor layers consumed by the unchanged upstream Python app.
+infer_config {
+  unique_id: 5
+  max_batch_size: 1
+}
+output_control {
+  output_tensor_meta: true
+}

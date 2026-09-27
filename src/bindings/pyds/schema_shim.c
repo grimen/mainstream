@@ -5,7 +5,12 @@
  * a copy of the upstream pybind11 bindings. */
 #include <stdbool.h>
 #include "nvdsmeta.h"
+#include "gstnvdsmeta.h"
 #include "nvdsmeta_schema.h"
+#include "nvds_tracker_meta.h"
+#include "nvds_opticalflow_meta.h"
+#include "nvds_latency_meta.h"
+#include "gstnvdsinfer.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -15,6 +20,13 @@ typedef struct {
     const char *field;
     size_t offset;
 } SchemaField;
+
+/* #446: public custom-binding sample payload, owned by NvDsUserMeta. */
+typedef struct {
+    int structId;
+    char *message;
+    int sampleInt;
+} CustomDataStruct;
 
 #define FIELD(T, F) {#T, #F, offsetof(T, F)}
 static const SchemaField schema_fields[] = {
@@ -33,6 +45,21 @@ static const SchemaField schema_fields[] = {
     FIELD(NvDsPersonObject, gender), FIELD(NvDsPersonObject, hair),
     FIELD(NvDsPersonObject, cap), FIELD(NvDsPersonObject, apparel),
     FIELD(NvDsPersonObject, age),
+    FIELD(CustomDataStruct, structId), FIELD(CustomDataStruct, message),
+    FIELD(CustomDataStruct, sampleInt),
+    FIELD(NvDsTargetMiscDataBatch, numFilled),
+    FIELD(NvDsTargetMiscDataStream, streamID),
+    FIELD(NvDsTargetMiscDataStream, surfaceStreamID),
+    FIELD(NvDsTargetMiscDataStream, numFilled),
+    FIELD(NvDsTargetMiscDataObject, numObj),
+    FIELD(NvDsTargetMiscDataObject, uniqueId),
+    FIELD(NvDsTargetMiscDataObject, classId),
+    FIELD(NvDsTargetMiscDataObject, objLabel),
+    FIELD(NvDsTargetMiscDataFrame, frameNum),
+    FIELD(NvDsTargetMiscDataFrame, confidence),
+    FIELD(NvDsTargetMiscDataFrame, age),
+    FIELD(NvDsOpticalFlowMeta, rows), FIELD(NvDsOpticalFlowMeta, cols),
+    FIELD(NvDsOpticalFlowMeta, mv_size), FIELD(NvDsOpticalFlowMeta, frame_num),
 };
 
 long schema_field_offset(const char *structure, const char *field)
@@ -54,6 +81,12 @@ long schema_struct_size(const char *structure)
     if (!strcmp(structure, "NvDsEventMsgMeta")) return sizeof(NvDsEventMsgMeta);
     if (!strcmp(structure, "NvDsVehicleObject")) return sizeof(NvDsVehicleObject);
     if (!strcmp(structure, "NvDsPersonObject")) return sizeof(NvDsPersonObject);
+    if (!strcmp(structure, "CustomDataStruct")) return sizeof(CustomDataStruct);
+    if (!strcmp(structure, "NvDsTargetMiscDataBatch")) return sizeof(NvDsTargetMiscDataBatch);
+    if (!strcmp(structure, "NvDsTargetMiscDataStream")) return sizeof(NvDsTargetMiscDataStream);
+    if (!strcmp(structure, "NvDsTargetMiscDataObject")) return sizeof(NvDsTargetMiscDataObject);
+    if (!strcmp(structure, "NvDsTargetMiscDataFrame")) return sizeof(NvDsTargetMiscDataFrame);
+    if (!strcmp(structure, "NvDsOpticalFlowMeta")) return sizeof(NvDsOpticalFlowMeta);
     return -1;
 }
 
@@ -168,6 +201,121 @@ NvDsVehicleObject *schema_alloc_vehicle_object(void)
 NvDsPersonObject *schema_alloc_person_object(void)
 {
     return g_new0(NvDsPersonObject, 1);
+}
+
+static gpointer schema_custom_copy(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *user = data;
+    const CustomDataStruct *src = user ? user->user_meta_data : NULL;
+    if (!src) return NULL;
+    CustomDataStruct *dst = g_new0(CustomDataStruct, 1);
+    dst->structId = src->structId;
+    dst->sampleInt = src->sampleInt;
+    dst->message = g_strdup(src->message);
+    return dst;
+}
+
+static void schema_custom_release(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *user = data;
+    CustomDataStruct *payload = user ? user->user_meta_data : NULL;
+    if (!payload) return;
+    g_free(payload->message);
+    g_free(payload);
+    user->user_meta_data = NULL;
+}
+
+CustomDataStruct *schema_alloc_custom_struct(NvDsUserMeta *user)
+{
+    if (!user || user->user_meta_data) return NULL;
+    CustomDataStruct *payload = g_new0(CustomDataStruct, 1);
+    user->user_meta_data = payload;
+    user->base_meta.copy_func = schema_custom_copy;
+    user->base_meta.release_func = schema_custom_release;
+    return payload;
+}
+
+void *schema_tracker_batch_item(const NvDsTargetMiscDataBatch *batch, unsigned index)
+{
+    return batch && batch->list && index < batch->numFilled ? &batch->list[index] : NULL;
+}
+
+void *schema_tracker_stream_item(const NvDsTargetMiscDataStream *stream, unsigned index)
+{
+    return stream && stream->list && index < stream->numFilled ? &stream->list[index] : NULL;
+}
+
+void *schema_tracker_object_item(const NvDsTargetMiscDataObject *object, unsigned index)
+{
+    return object && object->list && index < object->numObj ? &object->list[index] : NULL;
+}
+
+void schema_tracker_frame_bbox(const NvDsTargetMiscDataFrame *frame, float *out)
+{
+    if (!frame || !out) return;
+    out[0] = frame->tBbox.left;
+    out[1] = frame->tBbox.top;
+    out[2] = frame->tBbox.width;
+    out[3] = frame->tBbox.height;
+}
+
+void *schema_optical_flow_data(const NvDsOpticalFlowMeta *meta)
+{
+    return meta ? meta->data : NULL;
+}
+
+unsigned schema_measure_buffer_latency(void *buffer)
+{
+    if (!buffer) return 0;
+    NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta((GstBuffer *)buffer);
+    if (!batch || !batch->max_frames_in_batch || batch->max_frames_in_batch > 1024)
+        return 0;
+    NvDsFrameLatencyInfo *info = g_new0(NvDsFrameLatencyInfo, batch->max_frames_in_batch);
+    unsigned count = nvds_measure_buffer_latency((GstBuffer *)buffer, info);
+    g_free(info);
+    return count;
+}
+
+unsigned schema_tensor_num_layers(const NvDsInferTensorMeta *meta)
+{
+    return meta ? meta->num_output_layers : 0;
+}
+
+const NvDsInferLayerInfo *schema_tensor_layer(const NvDsInferTensorMeta *meta, unsigned index)
+{
+    return meta && meta->output_layers_info && index < meta->num_output_layers
+               ? &meta->output_layers_info[index] : NULL;
+}
+
+void *schema_tensor_layer_host_buffer(const NvDsInferTensorMeta *meta, unsigned index)
+{
+    if (!meta || index >= meta->num_output_layers) return NULL;
+    if (meta->out_buf_ptrs_host && meta->out_buf_ptrs_host[index])
+        return meta->out_buf_ptrs_host[index];
+    return meta->output_layers_info ? meta->output_layers_info[index].buffer : NULL;
+}
+
+const char *schema_layer_name(const NvDsInferLayerInfo *layer)
+{
+    return layer ? layer->layerName : NULL;
+}
+
+int schema_layer_data_type(const NvDsInferLayerInfo *layer)
+{
+    return layer ? (int)layer->dataType : -1;
+}
+
+unsigned schema_layer_num_dims(const NvDsInferLayerInfo *layer)
+{
+    return layer ? layer->inferDims.numDims : 0;
+}
+
+unsigned schema_layer_dim(const NvDsInferLayerInfo *layer, unsigned index)
+{
+    return layer && index < layer->inferDims.numDims && index < NVDSINFER_MAX_DIMS
+               ? layer->inferDims.d[index] : 0;
 }
 
 void schema_generate_ts_rfc3339(char *buffer, int size)
