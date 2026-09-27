@@ -236,7 +236,10 @@ static void test_provider_smoke(const char *onnx)
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
-    gboolean strict = getenv("NVINFER_STRICT_HARDWARE") != NULL;
+    const int strict_hardware = getenv("NVINFER_STRICT_HARDWARE") != NULL;
+    const int strict_matrix = getenv("MAINSTREAM_STRICT_MATRIX") &&
+                              strcmp(getenv("MAINSTREAM_STRICT_MATRIX"), "0") != 0;
+    const int strict = strict_hardware || strict_matrix;
     if (getenv("NVINFER_FORCE_SKIP")) {
         if (strict) {
             fprintf(stderr, "FAIL: strict nvinfer gate cannot skip MIGraphX\n");
@@ -272,28 +275,38 @@ int main(int argc, char **argv)
     struct {
         const char *slot;
         const char *const names[4];
+        int height, width, network_type;
     } mx[] = {
-        {"Primary detector", {"yolov8s.onnx", "yolov8n.onnx", "yolo11n.onnx", NULL}},
-        {"Secondary classifier", {"resnet50-v2-7.onnx", "resnet50.onnx", NULL, NULL}},
-        {"Segmentation", {"yolov8n-seg.onnx", "yolo11n-seg.onnx", NULL, NULL}},
+        {"Primary detector", {"yolov8s.onnx", "yolov8n.onnx", "yolo11n.onnx", NULL}, 640, 640, 0},
+        {"Secondary classifier", {"resnet50-v2-7.onnx", "resnet50.onnx", NULL, NULL}, 224, 224, 1},
+        {"Segmentation", {"yolov8n-seg.onnx", "yolo11n-seg.onnx", NULL, NULL}, 640, 640, 2},
         {"PeopleNet-like detector",
-         {"person-detection-retail-0013.onnx", "person-detection.onnx", NULL, NULL}},
+         {"person-detection-retail-0013.onnx", "person-detection.onnx", NULL, NULL},
+         320, 544, 100},
     };
     for (int i = 0; i < 4; i++) {
         char path[512];
         if (!find_model(path, sizeof path, mx[i].names)) {
             printf("matrix[%s]: NOT RUN (model absent)\n", mx[i].slot);
+            if (strict_matrix)
+                g_fail++;
             continue;
         }
         printf("matrix[%s]: found %s\n", mx[i].slot, path);
         char dir[] = "/tmp/nvinfer-mx-XXXXXX";
-        if (!mkdtemp(dir))
+        if (!mkdtemp(dir)) {
+            perror("mkdtemp");
+            g_fail++;
             continue;
+        }
         char cfg[256];
         snprintf(cfg, sizeof cfg, "%s/m.txt", dir);
         FILE *f = fopen(cfg, "w");
-        if (!f)
+        if (!f) {
+            perror("fopen matrix config");
+            g_fail++;
             continue;
+        }
         fprintf(f,
                 "[property]\n"
                 "onnx-file=%s\n"
@@ -301,7 +314,7 @@ int main(int argc, char **argv)
                 "network-mode=2\n"
                 "network-type=%d\n"
                 "num-detected-classes=80\n"
-                "infer-dims=3;640;640\n"
+                "infer-dims=3;%d;%d\n"
                 "gie-unique-id=1\n"
                 "cluster-mode=2\n"
                 "\n"
@@ -309,11 +322,32 @@ int main(int argc, char **argv)
                 "pre-cluster-threshold=0.25\n"
                 "nms-iou-threshold=0.45\n"
                 "topk=20\n",
-                path,
-                i == 1   ? 1
-                : i == 2 ? 2
-                         : 0);
+                path, mx[i].network_type, mx[i].height, mx[i].width);
         fclose(f);
+        NvInferCfg parsed;
+        nvinfer_cfg_init(&parsed);
+        GError *cfg_err = NULL;
+        if (!nvinfer_cfg_parse_ini(&parsed, cfg, &cfg_err)) {
+            fprintf(stderr, "matrix[%s] config: %s\n", mx[i].slot,
+                    cfg_err ? cfg_err->message : "unknown parse failure");
+            g_clear_error(&cfg_err);
+            nvinfer_cfg_clear(&parsed);
+            g_fail++;
+            continue;
+        }
+        setenv("MAINSTREAM_MXR_CACHE", dir, 1);
+        NvInferEngine *engine = nvinfer_engine_open(&parsed);
+        if (!nvinfer_engine_ready(engine) || !nvinfer_engine_backend(engine) ||
+            strcmp(nvinfer_engine_backend(engine), "migraphx") != 0) {
+            fprintf(stderr, "matrix[%s]: MIGraphX backend did not compile model\n", mx[i].slot);
+            g_fail++;
+            nvinfer_engine_close(engine);
+            nvinfer_cfg_clear(&parsed);
+            unsetenv("MAINSTREAM_MXR_CACHE");
+            continue;
+        }
+        nvinfer_engine_close(engine);
+        nvinfer_cfg_clear(&parsed);
         char launch[1024];
         snprintf(launch, sizeof launch,
                  "videotestsrc num-buffers=1 pattern=ball ! "
@@ -326,10 +360,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "matrix parse: %s\n", err ? err->message : "?");
             g_clear_error(&err);
             g_fail++;
+            unsetenv("MAINSTREAM_MXR_CACHE");
             continue;
         }
         wait_eos(pipe, mx[i].slot);
         gst_object_unref(pipe);
+        unsetenv("MAINSTREAM_MXR_CACHE");
     }
 
     if (g_fail) {

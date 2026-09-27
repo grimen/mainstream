@@ -1025,12 +1025,22 @@ int main(void)
         gen_n = sizeof k_tiny_add_golden;
     }
 
+    const int strict_matrix = getenv("MAINSTREAM_STRICT_MATRIX") &&
+                              strcmp(getenv("MAINSTREAM_STRICT_MATRIX"), "0") != 0;
     if (getenv("B4_FORCE_SKIP")) {
+        if (strict_matrix) {
+            fprintf(stderr, "FAIL: B4_FORCE_SKIP conflicts with strict matrix mode\n");
+            return 1;
+        }
         printf("SKIP: libmigraphx_c.so not found (cpu-ci / no MIGraphX)\n");
         return 0;
     }
     g_mgx_h = load_mgx();
     if (!g_mgx_h) {
+        if (strict_matrix) {
+            fprintf(stderr, "FAIL: libmigraphx_c missing in strict matrix mode\n");
+            return 1;
+        }
         printf("SKIP: libmigraphx_c.so not found (cpu-ci / no MIGraphX)\n");
         return 0;
     }
@@ -1106,6 +1116,8 @@ int main(void)
         mx[i].present = find_model(mx[i].path, sizeof mx[i].path, mx[i].names);
         if (!mx[i].present) {
             printf("matrix[%s]: NOT RUN (model absent)\n", mx[i].slot);
+            if (strict_matrix)
+                g_fails++;
             continue;
         }
         printf("matrix[%s]: found %s\n", mx[i].slot, mx[i].path);
@@ -1115,16 +1127,20 @@ int main(void)
         mx[i].b8.label = mx[i].slot;
         mx[i].b8.batch = 8;
         mx[i].b8.fp16 = 1;
-        if (bench_file(mx[i].path, cache, &mx[i].b1, mx[i].input_name, mx[i].input_chw) != 0)
+        if (bench_file(mx[i].path, cache, &mx[i].b1, mx[i].input_name, mx[i].input_chw) != 0) {
             printf("  bs=1 failed: %s\n", mx[i].b1.err);
+            g_fails++;
+        }
         if (mx[i].fixed_batch_one) {
             snprintf(mx[i].b8.err, sizeof mx[i].b8.err,
                      "model input has static batch=1; bs=8 unsupported");
             printf("  bs=8 NOT RUN: %s\n", mx[i].b8.err);
         }
         else if (bench_file(mx[i].path, cache, &mx[i].b8, mx[i].input_name,
-                            mx[i].input_chw) != 0)
+                            mx[i].input_chw) != 0) {
             printf("  bs=8 failed: %s\n", mx[i].b8.err);
+            g_fails++;
+        }
     }
 
     write_results(tiny, n_tiny, mx, 4);

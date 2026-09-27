@@ -24,7 +24,7 @@ CHECK_ONLY=0
 YOLO11N_SHA256=634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b
 YOLO11N_SEG_SHA256=0bc32bc92e985b881141ef9bd2216e2a746f70519d0d24da9fc85decc4428cf4
 RESNET50_SHA256=79102261eb6e5fd7af5d27f41316293e388c5cb691e5d25bfb035c4f64fefe31
-OMZ_ONNX_SHA256=c1b7a4508803f4f800002215eaf02b1c1d900719fa92e8b8ebeeec1fc2844dbb
+OMZ_ONNX_SHA256=c8e581c8e47af217b3d1f64f5cc67b03a0c54a43cec28df9a49157f67f1264a9
 OMZ_XML_SHA256=33acc96a73898256a127a53af71b6bfb169df83bd514984b01beacbcf7b2cc04
 OMZ_BIN_SHA256=f3731a76de6a26ef7f380a08831bc13d74fc1e6ae774fd9ea30267a487084f2c
 
@@ -274,6 +274,32 @@ sys.modules["onnx.mapping"] = mapping
 from openvino2onnx import convert
 import onnx
 
+def expose_raw_ssd_heads(model):
+    # OMZ's final DetectionOutput is an OpenVINO postprocessor, not an ONNX
+    # operator. Its three inputs are the actual SSD model outputs. Export
+    # them in loc/conf/prior order so MIGraphX can compile the detector body.
+    heads = [node for node in model.graph.node if node.op_type == "DetectionOutput"]
+    if len(heads) != 1 or len(heads[0].input) != 3:
+        raise ValueError("expected one three-input OMZ DetectionOutput")
+    head = heads[0]
+    inferred = onnx.shape_inference.infer_shapes(model, strict_mode=False)
+    values = {value.name: value for value in inferred.graph.value_info}
+    expected = ([1, 32640], [1, 16320], [1, 2, 32640])
+    outputs = []
+    for name, shape in zip(head.input, expected):
+        value = values.get(name)
+        if value is None or value.type.tensor_type.elem_type != TensorProto.FLOAT or \
+           [dim.dim_value for dim in value.type.tensor_type.shape.dim] != shape:
+            raise ValueError("unexpected OMZ SSD raw head: " + name)
+        outputs.append(value)
+    nodes = [node for node in model.graph.node if node is not head]
+    model.graph.ClearField("node")
+    model.graph.node.extend(nodes)
+    model.graph.ClearField("output")
+    model.graph.output.extend(outputs)
+    onnx.checker.check_model(model)
+    onnx.shape_inference.infer_shapes(model, strict_mode=True)
+
 def canonicalize_nodes(graph):
     # openvino2onnx emits ready nodes (particularly Constants) in hash-set
     # order. Sort the same DAG topologically with a stable lexical tie-break,
@@ -313,6 +339,7 @@ def canonicalize_nodes(graph):
 
 src, dst = sys.argv[1], sys.argv[2]
 model = convert(src, print_passes=False, target_opset=13, strict=False)
+expose_raw_ssd_heads(model)
 canonicalize_nodes(model.graph)
 with open(dst, "wb") as output:
     output.write(model.SerializeToString(deterministic=True))
