@@ -111,11 +111,11 @@ static gboolean gst_nv_image_dec_teardown(GstNvImageDec *self)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_sink), NULL);
     if (self->ghost_src)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_src), NULL);
-    gst_nv_image_drop_child(GST_BIN(self), &self->parser);
-    gst_nv_image_drop_child(GST_BIN(self), &self->codec);
-    gst_nv_image_drop_child(GST_BIN(self), &self->vpp);
-    gst_nv_image_drop_child(GST_BIN(self), &self->convert);
     gst_nv_image_drop_child(GST_BIN(self), &self->outcaps);
+    gst_nv_image_drop_child(GST_BIN(self), &self->convert);
+    gst_nv_image_drop_child(GST_BIN(self), &self->vpp);
+    gst_nv_image_drop_child(GST_BIN(self), &self->codec);
+    gst_nv_image_drop_child(GST_BIN(self), &self->parser);
     self->built = FALSE;
     return TRUE;
 }
@@ -369,6 +369,14 @@ static GstNvStillCodec kind_from_codec_name(const char *name)
     return GST_NV_STILL_JPEG;
 }
 
+static gboolean codec_name_is_supported(const char *name)
+{
+    return name && (g_ascii_strcasecmp(name, "jpeg") == 0 ||
+                    g_ascii_strcasecmp(name, "image/jpeg") == 0 ||
+                    g_ascii_strcasecmp(name, "png") == 0 ||
+                    g_ascii_strcasecmp(name, "image/png") == 0);
+}
+
 static GstNvStillCodec enc_kind_from_peer(GstNvImageEnc *self)
 {
     GstCaps *peer;
@@ -395,8 +403,8 @@ static void gst_nv_image_enc_teardown(GstNvImageEnc *self)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_sink), NULL);
     if (self->ghost_src)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_src), NULL);
-    gst_nv_image_drop_child(GST_BIN(self), &self->convert);
     gst_nv_image_drop_child(GST_BIN(self), &self->codec);
+    gst_nv_image_drop_child(GST_BIN(self), &self->convert);
     self->built = FALSE;
 }
 
@@ -455,6 +463,12 @@ static GstStateChangeReturn gst_nv_image_enc_change_state(GstElement *element,
     GstStateChangeReturn ret;
 
     if (transition == GST_STATE_CHANGE_READY_TO_PAUSED) {
+        if (!codec_name_is_supported(self->codec_name)) {
+            GST_ELEMENT_ERROR(self, STREAM, FAILED,
+                              ("nvimageenc: unsupported still codec"),
+                              ("codec=%s", self->codec_name ? self->codec_name : "(null)"));
+            return GST_STATE_CHANGE_FAILURE;
+        }
         if (!gst_nv_image_enc_build(self)) {
             GST_ELEMENT_ERROR(self, STREAM, FAILED, ("nvimageenc: no jpeg/png encoder backend"),
                               (NULL));

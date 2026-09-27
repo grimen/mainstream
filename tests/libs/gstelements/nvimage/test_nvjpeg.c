@@ -21,6 +21,7 @@
 #include "gstnvimage.h"
 
 static int g_fail;
+static guint g_critical_count;
 #define CHECK(cond, msg)                                                                           \
     do {                                                                                           \
         if (!(cond)) {                                                                             \
@@ -207,12 +208,22 @@ static GstPadProbeReturn count_buf(GstPad *pad, GstPadProbeInfo *info, gpointer 
 
 static gboolean have_jpeg_encoder(void)
 {
-    return have_factory("jpegenc") || have_factory("vajpegenc") || have_factory("avenc_mjpeg");
+    return have_factory("jpegenc") || have_factory("avenc_mjpeg");
 }
 
 static gboolean have_jpeg_decoder(void)
 {
-    return have_factory("jpegdec") || have_factory("vajpegdec") || have_factory("avdec_mjpeg");
+    return have_factory("jpegdec") || have_factory("avdec_mjpeg");
+}
+
+static void count_critical(const gchar *domain, GLogLevelFlags level, const gchar *message,
+                           gpointer user)
+{
+    (void)domain;
+    (void)level;
+    (void)user;
+    g_critical_count++;
+    fprintf(stderr, "GStreamer critical during nvjpeg lifecycle: %s\n", message);
 }
 
 static void test_roundtrip_or_skip(void)
@@ -232,7 +243,8 @@ static void test_roundtrip_or_skip(void)
     }
     pipe = gst_parse_launch("videotestsrc num-buffers=3 ! "
                             "video/x-raw,format=RGB,width=64,height=64,framerate=10/1 ! "
-                            "nvjpegenc ! nvjpegdec ! fakesink name=sink sync=false",
+                            "nvjpegenc hw-encode=false ! nvjpegdec hw-decode=false ! "
+                            "fakesink name=sink sync=false",
                             &err);
     CHECK(pipe != NULL, "roundtrip parse");
     if (!pipe) {
@@ -423,6 +435,7 @@ static void test_host_output_options(void)
 
 int main(int argc, char **argv)
 {
+    guint log_handler;
     gst_init(&argc, &argv);
     CHECK(gst_nv_image_register(NULL), "register");
     test_factories_and_rank();
@@ -431,8 +444,12 @@ int main(int argc, char **argv)
     test_defaults_and_roundtrip_props();
     test_caps_templates();
     test_system_path_intact();
+    log_handler = g_log_set_handler("GStreamer", G_LOG_LEVEL_CRITICAL,
+                                    count_critical, NULL);
     test_roundtrip_or_skip();
     test_host_output_options();
+    CHECK(g_critical_count == 0, "nvjpeg children must reach NULL before disposal");
+    g_log_remove_handler("GStreamer", log_handler);
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

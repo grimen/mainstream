@@ -105,11 +105,11 @@ static void gst_nv_jpeg_dec_teardown(GstNvJpegDec *self)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_sink), NULL);
     if (self->ghost_src)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_src), NULL);
-    gst_nv_image_drop_child(GST_BIN(self), &self->parser);
-    gst_nv_image_drop_child(GST_BIN(self), &self->codec);
-    gst_nv_image_drop_child(GST_BIN(self), &self->vpp);
-    gst_nv_image_drop_child(GST_BIN(self), &self->convert);
     gst_nv_image_drop_child(GST_BIN(self), &self->outcaps);
+    gst_nv_image_drop_child(GST_BIN(self), &self->convert);
+    gst_nv_image_drop_child(GST_BIN(self), &self->vpp);
+    gst_nv_image_drop_child(GST_BIN(self), &self->codec);
+    gst_nv_image_drop_child(GST_BIN(self), &self->parser);
     self->built = FALSE;
 }
 
@@ -390,9 +390,9 @@ static void gst_nv_jpeg_enc_teardown(GstNvJpegEnc *self)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_sink), NULL);
     if (self->ghost_src)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_src), NULL);
-    gst_nv_image_drop_child(GST_BIN(self), &self->convert);
-    gst_nv_image_drop_child(GST_BIN(self), &self->formatcaps);
     gst_nv_image_drop_child(GST_BIN(self), &self->codec);
+    gst_nv_image_drop_child(GST_BIN(self), &self->formatcaps);
+    gst_nv_image_drop_child(GST_BIN(self), &self->convert);
     self->built = FALSE;
 }
 
