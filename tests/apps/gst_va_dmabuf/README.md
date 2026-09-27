@@ -79,24 +79,27 @@ GST_REGISTRY=/tmp/305-plugin-cache-registry.bin HIP_VISIBLE_DEVICES=0 \
 All mux, converter, nvinfer and new resident-path CTests passed. Skipped external,
 model and sample dependencies are not hardware acceptance evidence.
 
-## Remaining imported-buffer blocker
+## Imported-buffer gate pending hardware validation
 
-**#305 is not done/full.** Integration #542 deliberately maps imported decoder
-buffers on the host after AMD context faults. That mitigation is preserved here;
-#559 and #545 own the associated decoder lifetime/file-loop validation.
+The imported fixture uses `NvBufSurfaceGetMapParams` / `NvBufSurfaceImport` to
+create an independent VA/DMABUF source before enqueueing. It has no host pixel
+shadow. The old mux fallback read that empty `GstBuffer`, producing 20 host
+GstVideoFrame maps, four host surface maps, and incorrect pixels and model
+results across four batches. The mux now composes imports with no host storage
+via HIP and fails the batch if their device-only composition fails.
 
-An additional diagnostic mode imports each source through the public
-`NvBufSurfaceGetMapParams` / `NvBufSurfaceImport` contract before enqueueing:
+The NV12, RGBA and in-place imported cases are registered as explicit CTests.
+Run all six resident cases on each render node:
 
 ```sh
-HIP_VISIBLE_DEVICES=0 build/tests/apps/gst_va_dmabuf/test_gst_va_dmabuf_resident NV12 2 imported
+HIP_VISIBLE_DEVICES=0 ctest --test-dir build --output-on-failure -R '^gst_va_dmabuf_resident'
+HIP_VISIBLE_DEVICES=1 ctest --test-dir build --output-on-failure -R '^gst_va_dmabuf_resident'
 ```
 
-This mode currently fails: 20 host GstVideoFrame maps, four host surface maps,
-and incorrect output pixels/model results across four batches. It is deliberately
-not registered as a passing CTest. This device-only fixture has no host shadow for
-the current mux fallback to read. No surface/decoder mitigation is removed and
-no full imported-decoder contract is claimed. Keep the issue open and PR draft.
+These imported cases have only been compiled so far. The AMD hardware runs
+must confirm pixels, model results, zero host maps and stable repeated use
+before #305 can be marked done/full. Integration #542's imported decoder
+mitigation remains; #559 and #545 own decoder lifetime and file-loop validation.
 
 ## Model provenance
 

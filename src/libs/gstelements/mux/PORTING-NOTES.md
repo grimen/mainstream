@@ -89,6 +89,14 @@ CUDA line-by-line port.
   qdata `"nvbufsurface"` without D2H; host-input batches still copy slot 0
   for GstVideoFilter. The worker loop starts at READY→PAUSED so preroll can
   drain before EOS.
+- Imported CUDA_DEVICE surfaces on an empty input GstBuffer (#305) compose
+  directly through their HIP device mapping; there are no host pixels to
+  upload. The mux allocates a device-only batch and fails if that compose
+  fails, rather than emitting an uninitialized slot. Imported decoder
+  buffers with host GstMemory retain the host-mapped fallback used for AMD
+  file-loop reuse. The two-source import regression uses public
+  `NvBufSurfaceGetMapParams` / `NvBufSurfaceImport` and checks both scaled
+  batch slots and source IDs in `test_nvstreammux_gpu`.
 - `NvDsBatchMeta` via libnvds_meta + libnvdsgst_meta: `frame-num` (per-pad
   counter from 0), `source-id` / `pad_index` from `sink_%u`.
 - `nvstreamdemux` splits a batch by `pad_index` onto `src_%u`, copying one
