@@ -369,6 +369,9 @@ gboolean gst_nv_convert_va_buffer_vpp(GstBuffer *inbuf, const GstVideoInfo *in_i
     int out_cc = fourcc_of(GST_VIDEO_INFO_FORMAT(out_info));
     if (!dpy || !out_cc)
         return FALSE;
+    /* Four URI sources can reach the same VA display concurrently. Keep the
+     * surface render/map/copy lifetime serialized, as in the host-frame path. */
+    pthread_mutex_lock(&g_vpp.lock);
     GstNvCrop sc = {0}, dc = {0};
     if (src_crop)
         sc = *src_crop;
@@ -433,6 +436,7 @@ done:
         vaDestroySurfaces(dpy, &dst, 1);
     if (cfg != VA_INVALID_ID)
         vaDestroyConfig(dpy, cfg);
+    pthread_mutex_unlock(&g_vpp.lock);
     return ok;
 #endif
 }
