@@ -3,34 +3,49 @@ index f63bf6b..0000000 100644
 --- a/src/apps/sample_apps/deepstream-testsr/deepstream_test_sr_app.c
 +++ b/src/apps/sample_apps/deepstream-testsr/deepstream_test_sr_app.c
 @@ -17,0 +18,3 @@
-+/* mainstream patches #431/#558: let SIGINT drain live RTSP through pipeline EOS.
++/* mainstream patches #431/#558: let SIGINT drain live RTSP through source EOS.
 + * Rebase record: patches/0004-testsr-graceful-eos.patch. */
 +
 @@ -19,0 +23 @@
 +#include <glib-unix.h>
-@@ -125,0 +130,17 @@ static GMainLoop *loop = NULL;
+@@ -125,0 +130,34 @@ static GMainLoop *loop = NULL;
 +static guint record_event_timer_id = 0;
 +
 +static gboolean
 +graceful_shutdown (gpointer data)
 +{
 +  GstElement *active_pipeline = GST_ELEMENT (data);
-+  g_print ("SIGINT: sending pipeline EOS\n");
++  GstElement *source;
++  gboolean reset_done = TRUE;
++  gboolean sent;
 +  if (record_event_timer_id != 0) {
 +    g_source_remove (record_event_timer_id);
 +    record_event_timer_id = 0;
 +  }
-+  if (!gst_element_send_event (active_pipeline, gst_event_new_eos ()))
-+    g_printerr ("Unable to send EOS to pipeline\n");
-+  g_print ("SIGINT: pipeline EOS sent\n");
++  if (nvdssrCtx) {
++    g_mutex_lock (&nvdssrCtx->flowLock);
++    reset_done = nvdssrCtx->resetDone;
++    g_mutex_unlock (&nvdssrCtx->flowLock);
++  }
++  if (!reset_done) {
++    g_timeout_add (20, graceful_shutdown, active_pipeline);
++    return G_SOURCE_REMOVE;
++  }
++  source = gst_bin_get_by_name (GST_BIN (active_pipeline), "rtsp-source");
++  sent = source && gst_element_send_event (source, gst_event_new_eos ());
++  g_print ("SIGINT: RTSP source EOS %s\n", sent ? "sent" : "not sent");
++  if (source)
++    gst_object_unref (source);
++  if (!sent)
++    sent = gst_element_send_event (active_pipeline, gst_event_new_eos ());
++  if (!sent)
++    g_printerr ("Unable to send EOS to RTSP pipeline\n");
 +  return G_SOURCE_REMOVE;
 +}
 +
-@@ -189,0 +211 @@ smart_record_event_generator (gpointer data)
-+    g_print ("Recording stop returned.\n");
-@@ -331,0 +354 @@ main (int argc, char *argv[])
+@@ -331,0 +370 @@ main (int argc, char *argv[])
 +  g_unix_signal_add (SIGINT, graceful_shutdown, pipeline);
-@@ -574,2 +597,2 @@ main (int argc, char *argv[])
+@@ -574,2 +613,2 @@ main (int argc, char *argv[])
 -    g_timeout_add (SMART_REC_INTERVAL * 1000, smart_record_event_generator,
 -        nvdssrCtx);
 +    record_event_timer_id = g_timeout_add (SMART_REC_INTERVAL * 1000,

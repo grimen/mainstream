@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-/* mainstream patches #431/#558: let SIGINT drain live RTSP through pipeline EOS.
+/* mainstream patches #431/#558: let SIGINT drain live RTSP through source EOS.
  * Rebase record: patches/0004-testsr-graceful-eos.patch. */
 
 #include <gst/gst.h>
@@ -133,14 +133,31 @@ static gboolean
 graceful_shutdown (gpointer data)
 {
   GstElement *active_pipeline = GST_ELEMENT (data);
-  g_print ("SIGINT: sending pipeline EOS\n");
+  GstElement *source;
+  gboolean reset_done = TRUE;
+  gboolean sent;
   if (record_event_timer_id != 0) {
     g_source_remove (record_event_timer_id);
     record_event_timer_id = 0;
   }
-  if (!gst_element_send_event (active_pipeline, gst_event_new_eos ()))
-    g_printerr ("Unable to send EOS to pipeline\n");
-  g_print ("SIGINT: pipeline EOS sent\n");
+  if (nvdssrCtx) {
+    g_mutex_lock (&nvdssrCtx->flowLock);
+    reset_done = nvdssrCtx->resetDone;
+    g_mutex_unlock (&nvdssrCtx->flowLock);
+  }
+  if (!reset_done) {
+    g_timeout_add (20, graceful_shutdown, active_pipeline);
+    return G_SOURCE_REMOVE;
+  }
+  source = gst_bin_get_by_name (GST_BIN (active_pipeline), "rtsp-source");
+  sent = source && gst_element_send_event (source, gst_event_new_eos ());
+  g_print ("SIGINT: RTSP source EOS %s\n", sent ? "sent" : "not sent");
+  if (source)
+    gst_object_unref (source);
+  if (!sent)
+    sent = gst_element_send_event (active_pipeline, gst_event_new_eos ());
+  if (!sent)
+    g_printerr ("Unable to send EOS to RTSP pipeline\n");
   return G_SOURCE_REMOVE;
 }
 
@@ -208,7 +225,6 @@ smart_record_event_generator (gpointer data)
     g_print ("Recording done.\n");
     if (NvDsSRStop (ctx, 0) != NVDSSR_STATUS_OK)
       g_printerr ("Unable to stop recording\n");
-    g_print ("Recording stop returned.\n");
   } else {
     g_print ("Recording started..\n");
     if (NvDsSRStart (ctx, &sessId, startTime, duration,
