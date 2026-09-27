@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-/* mainstream patches #431/#558: let SIGINT drain live RTSP through tee EOS.
+/* mainstream patches #431/#558: drain each active RTSP branch on SIGINT.
  * Rebase record: patches/0004-testsr-graceful-eos.patch. */
 
 #include <gst/gst.h>
@@ -130,10 +130,20 @@ static GMainLoop *loop = NULL;
 static guint record_event_timer_id = 0;
 
 static gboolean
+send_sink_eos (GstElement *element)
+{
+  GstPad *sink = element ? gst_element_get_static_pad (element, "sink") : NULL;
+  gboolean sent = sink && gst_pad_send_event (sink, gst_event_new_eos ());
+  if (sink)
+    gst_object_unref (sink);
+  return sent;
+}
+
+static gboolean
 graceful_shutdown (gpointer data)
 {
   GstElement *active_pipeline = GST_ELEMENT (data);
-  GstPad *tee_sink;
+  GstElement *audio_parser;
   gboolean reset_done = TRUE;
   gboolean sent;
   if (record_event_timer_id != 0) {
@@ -149,12 +159,15 @@ graceful_shutdown (gpointer data)
     g_timeout_add (20, graceful_shutdown, active_pipeline);
     return G_SOURCE_REMOVE;
   }
-  tee_sink = tee_pre_decode ? gst_element_get_static_pad (tee_pre_decode, "sink") : NULL;
-  g_print ("SIGINT: sending encoded tee EOS\n");
-  sent = tee_sink && gst_pad_send_event (tee_sink, gst_event_new_eos ());
-  if (tee_sink)
-    gst_object_unref (tee_sink);
-  g_print ("SIGINT: encoded tee EOS %s\n", sent ? "sent" : "not sent");
+  audio_parser = gst_bin_get_by_name (GST_BIN (active_pipeline),
+      "audio-parser-pre-recordbin");
+  if (audio_parser) {
+    sent = send_sink_eos (audio_parser);
+    gst_object_unref (audio_parser);
+  } else {
+    sent = TRUE;
+  }
+  sent = send_sink_eos (tee_pre_decode) && sent;
   if (!sent)
     sent = gst_element_send_event (active_pipeline, gst_event_new_eos ());
   if (!sent)

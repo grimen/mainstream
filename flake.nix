@@ -38,6 +38,7 @@
           gst.gst-plugins-bad
           gst.gst-plugins-ugly
           gst.gst-libav
+          gst.gst-rtsp-server
         ];
       gstPluginPath = pkgs: lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (gstPkgs pkgs);
       cpuPkgs =
@@ -49,6 +50,7 @@
           pkgs.gcc
           pkgs.gnumake
           pkgs.python3
+          pkgs.python3Packages.pygobject3
           pkgs.binutils
           pkgs.just
           pkgs.git
