@@ -8,25 +8,29 @@ index f63bf6b..0000000 100644
 +
 @@ -19,0 +23 @@
 +#include <glib-unix.h>
-@@ -125,0 +130,15 @@ static GMainLoop *loop = NULL;
+@@ -125,0 +130,17 @@ static GMainLoop *loop = NULL;
 +static guint record_event_timer_id = 0;
 +
 +static gboolean
 +graceful_shutdown (gpointer data)
 +{
 +  GstElement *active_pipeline = GST_ELEMENT (data);
++  g_print ("SIGINT: sending pipeline EOS\n");
 +  if (record_event_timer_id != 0) {
 +    g_source_remove (record_event_timer_id);
 +    record_event_timer_id = 0;
 +  }
 +  if (!gst_element_send_event (active_pipeline, gst_event_new_eos ()))
 +    g_printerr ("Unable to send EOS to pipeline\n");
++  g_print ("SIGINT: pipeline EOS sent\n");
 +  return G_SOURCE_REMOVE;
 +}
 +
-@@ -331,0 +351 @@ main (int argc, char *argv[])
+@@ -189,0 +211 @@ smart_record_event_generator (gpointer data)
++    g_print ("Recording stop returned.\n");
+@@ -331,0 +354 @@ main (int argc, char *argv[])
 +  g_unix_signal_add (SIGINT, graceful_shutdown, pipeline);
-@@ -574,2 +594,2 @@ main (int argc, char *argv[])
+@@ -574,2 +597,2 @@ main (int argc, char *argv[])
 -    g_timeout_add (SMART_REC_INTERVAL * 1000, smart_record_event_generator,
 -        nvdssrCtx);
 +    record_event_timer_id = g_timeout_add (SMART_REC_INTERVAL * 1000,

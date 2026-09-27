@@ -564,8 +564,7 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
     gboolean host_copy =
         gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(inbuf),
                                   g_quark_from_static_string("nvbufsurface-host-copy")) != NULL;
-    if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE &&
-        !(host_copy && !self->out_device_caps)) {
+    if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE && !(host_copy && !self->out_device_caps)) {
         NvBufSurface *out_s = NULL;
         NvBufSurfaceCreateParams p = {0};
         if (!in_s->surfaceList || !in_s->numFilled || in_s->numFilled > in_s->batchSize)

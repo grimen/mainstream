@@ -29,6 +29,8 @@
 #       NvDsYamlParser (yml-parser packet)
 #   libjpeg-turbo
 #       nvimgcodec JPEG options exercised by the CPU conformance tests
+#   libtiff
+#       nvimgcodec TIFF round-trip and multipage fixtures
 #   librdkafka / hiredis
 #       nvmsgbroker Kafka + Redis protocol adapters
 #
@@ -80,6 +82,7 @@ gstreamer1.0-libav
 gstreamer1.0-tools
 libyaml-cpp-dev
 libturbojpeg0-dev
+libtiff-dev
 librdkafka-dev
 libhiredis-dev
 python3
@@ -100,6 +103,7 @@ gst-plugins-ugly
 gst-libav
 yaml-cpp
 libjpeg-turbo
+libtiff
 librdkafka
 hiredis
 python
@@ -198,6 +202,10 @@ do_check() {
     fi
     if ! pkg-config --exists libturbojpeg; then
         echo "missing pkg-config: libturbojpeg (libturbojpeg0-dev / libjpeg-turbo)" >&2
+        fail=1
+    fi
+    if ! pkg-config --exists libtiff-4; then
+        echo "missing pkg-config: libtiff-4 (libtiff-dev / libtiff)" >&2
         fail=1
     fi
     if ! pkg-config --exists rdkafka; then

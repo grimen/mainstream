@@ -415,8 +415,7 @@ static int tj_encode(const unsigned char *rgb, uint32_t width, uint32_t height, 
     /* libjpeg-turbo 2.x has no separate TurboJPEG optimize flag. Its
      * progressive compressor always optimizes Huffman tables, so the
      * combined progressive+optimize request is supported. */
-    if ((flags & NVIMGCODEC_ENCODE_OPTIMIZE_HUFFMAN) &&
-        !(flags & NVIMGCODEC_ENCODE_PROGRESSIVE))
+    if ((flags & NVIMGCODEC_ENCODE_OPTIMIZE_HUFFMAN) && !(flags & NVIMGCODEC_ENCODE_PROGRESSIVE))
         return NVIMGCODEC_STATUS_CODESTREAM_UNSUPPORTED;
     h = tjInitCompress();
     if (!h)

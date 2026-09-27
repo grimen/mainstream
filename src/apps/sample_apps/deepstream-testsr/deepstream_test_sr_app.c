@@ -133,12 +133,14 @@ static gboolean
 graceful_shutdown (gpointer data)
 {
   GstElement *active_pipeline = GST_ELEMENT (data);
+  g_print ("SIGINT: sending pipeline EOS\n");
   if (record_event_timer_id != 0) {
     g_source_remove (record_event_timer_id);
     record_event_timer_id = 0;
   }
   if (!gst_element_send_event (active_pipeline, gst_event_new_eos ()))
     g_printerr ("Unable to send EOS to pipeline\n");
+  g_print ("SIGINT: pipeline EOS sent\n");
   return G_SOURCE_REMOVE;
 }
 
@@ -206,6 +208,7 @@ smart_record_event_generator (gpointer data)
     g_print ("Recording done.\n");
     if (NvDsSRStop (ctx, 0) != NVDSSR_STATUS_OK)
       g_printerr ("Unable to stop recording\n");
+    g_print ("Recording stop returned.\n");
   } else {
     g_print ("Recording started..\n");
     if (NvDsSRStart (ctx, &sessId, startTime, duration,
