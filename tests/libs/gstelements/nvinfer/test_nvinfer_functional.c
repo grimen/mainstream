@@ -166,6 +166,59 @@ static void test_tiny_add_element(const char *onnx)
     gst_object_unref(pipe);
 }
 
+/* Exercise the YAML config path with a real MIGraphX model. A parsed model
+ * must open as an engine before EOS, so dummy passthrough cannot mask it. */
+static void test_tiny_add_yaml_element(const char *onnx)
+{
+    char dir[] = "/tmp/nvinfer-yaml-fn-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp YAML functional");
+    char path[256];
+    snprintf(path, sizeof path, "%s/tiny.yml", dir);
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL, "open tiny YAML");
+    if (!f)
+        return;
+    fprintf(f,
+            "property:\n"
+            "  onnx-file: %s\n"
+            "  batch-size: 1\n"
+            "  network-mode: 0\n"
+            "  network-type: 100\n"
+            "  infer-dims: 3;8;8\n"
+            "  gie-unique-id: 1\n",
+            onnx);
+    fclose(f);
+
+    NvInferCfg cfg;
+    nvinfer_cfg_init(&cfg);
+    GError *err = NULL;
+    gboolean parsed = nvinfer_cfg_parse_ini(&cfg, path, &err);
+    CHECK(parsed && !err, "tiny YAML parsed");
+    if (parsed) {
+        NvInferEngine *eng = nvinfer_engine_open(&cfg);
+        CHECK(eng && nvinfer_engine_ready(eng), "YAML model opens MIGraphX engine");
+        nvinfer_engine_close(eng);
+    }
+    g_clear_error(&err);
+    nvinfer_cfg_clear(&cfg);
+
+    char launch[1024];
+    snprintf(launch, sizeof launch,
+             "videotestsrc num-buffers=2 pattern=ball ! "
+             "video/x-raw,format=NV12,width=64,height=64,framerate=30/1 ! "
+             "nvinfer config-file-path=%s ! fakesink sync=false",
+             path);
+    GstElement *pipe = gst_parse_launch(launch, &err);
+    CHECK(pipe != NULL, "tiny YAML pipeline");
+    if (pipe) {
+        wait_eos(pipe, "tiny YAML nvinfer EOS");
+        gst_object_unref(pipe);
+    }
+    g_clear_error(&err);
+    unlink(path);
+    rmdir(dir);
+}
+
 static void test_provider_smoke(const char *onnx)
 {
     ProviderConfig cfg;
@@ -183,12 +236,21 @@ static void test_provider_smoke(const char *onnx)
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
+    gboolean strict = getenv("NVINFER_STRICT_HARDWARE") != NULL;
     if (getenv("NVINFER_FORCE_SKIP")) {
+        if (strict) {
+            fprintf(stderr, "FAIL: strict nvinfer gate cannot skip MIGraphX\n");
+            return 1;
+        }
         printf("SKIP: libmigraphx_c.so not found (cpu-ci / no MIGraphX)\n");
         return 0;
     }
     void *h = load_mgx();
     if (!h) {
+        if (strict) {
+            fprintf(stderr, "FAIL: libmigraphx_c.so not found for strict nvinfer gate\n");
+            return 1;
+        }
         printf("SKIP: libmigraphx_c.so not found (cpu-ci / no MIGraphX)\n");
         return 0;
     }
@@ -205,6 +267,7 @@ int main(int argc, char **argv)
     test_provider_smoke(tiny);
     test_tiny_add_engine(tiny);
     test_tiny_add_element(tiny);
+    test_tiny_add_yaml_element(tiny);
 
     struct {
         const char *slot;

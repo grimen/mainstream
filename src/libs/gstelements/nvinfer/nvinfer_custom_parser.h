@@ -6,6 +6,7 @@
 #include "nvinfer_cfg.h"
 
 #include "nvdsinfer.h"
+#include "nvdsmeta.h"
 
 #include <stdint.h>
 
@@ -21,6 +22,13 @@ typedef struct NvInferHostLayer {
     int32_t shape_len;
 } NvInferHostLayer;
 
+typedef struct NvInferClassifierAttr {
+    guint index;
+    guint value;
+    gfloat confidence;
+    gchar label[MAX_LABEL_SIZE];
+} NvInferClassifierAttr;
+
 /* dlopen custom-lib-path and dlsym parse-bbox-func-name.
  * Missing lib/symbol: GST_ERROR, return FALSE, do not crash. */
 gboolean nvinfer_custom_parser_open(const char *lib_path, const char *func_name, void **handle,
@@ -33,6 +41,11 @@ gboolean nvinfer_custom_parse_bbox(void *func, const NvInferHostLayer *layers, i
                                    const NvInferCfg *cfg, unsigned net_w, unsigned net_h,
                                    unsigned net_c, NvDsInferObjectDetectionInfo **out_objs,
                                    int *out_n);
+
+gboolean nvinfer_custom_parse_classifier(void *func, const NvInferHostLayer *layers, int n_layers,
+                                         const NvInferCfg *cfg, unsigned net_w, unsigned net_h,
+                                         unsigned net_c, NvInferClassifierAttr **out_attrs,
+                                         int *out_n);
 
 G_END_DECLS
 

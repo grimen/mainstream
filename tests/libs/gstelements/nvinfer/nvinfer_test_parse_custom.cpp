@@ -8,6 +8,8 @@
 #include "nvinfer_custom_parse_abi.h"
 #include "nvinfer_test_parse_expect.h"
 
+#include <string.h>
+
 extern "C" bool NvDsInferParseCustomTest(std::vector<NvDsInferLayerInfo> const &outputLayersInfo,
                                          NvDsInferNetworkInfo const &networkInfo,
                                          NvDsInferParseDetectionParams const &detectionParams,
@@ -28,3 +30,21 @@ extern "C" bool NvDsInferParseCustomTest(std::vector<NvDsInferLayerInfo> const &
 }
 
 CHECK_CUSTOM_PARSE_FUNC_PROTOTYPE(NvDsInferParseCustomTest);
+
+extern "C" bool NvDsInferClassiferParseCustomTest(
+    std::vector<NvDsInferLayerInfo> const &outputLayersInfo,
+    NvDsInferNetworkInfo const &networkInfo, float classifierThreshold,
+    std::vector<NvDsInferAttribute> &attrList, std::string &descString)
+{
+    (void)outputLayersInfo;
+    (void)networkInfo;
+    (void)classifierThreshold;
+    NvDsInferAttribute a{};
+    a.attributeIndex = 0;
+    a.attributeValue = 3;
+    a.attributeConfidence = 0.9f;
+    a.attributeLabel = strdup("sedan");
+    attrList.push_back(a);
+    descString = "sedan";
+    return true;
+}

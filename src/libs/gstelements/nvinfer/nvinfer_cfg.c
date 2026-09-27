@@ -13,6 +13,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* YAML loader keeps the same GKeyFile interpretation and validation path. */
+gboolean nvinfer_cfg_load_yaml(const gchar *path, GKeyFile *kf, GError **err);
+
 /* From docs/research/contracts/nvinfer-config-keys.txt (quotes stripped). */
 static const char *k_keys[] = {
     "all",
@@ -203,6 +206,72 @@ static int parse_float(const char *s, gfloat *out)
     return 1;
 }
 
+static int parse_bool(const char *s, gboolean *out)
+{
+    if (!s || !out)
+        return 0;
+    if (strcmp(s, "1") == 0 || g_ascii_strcasecmp(s, "true") == 0) {
+        *out = TRUE;
+        return 1;
+    }
+    if (strcmp(s, "0") == 0 || g_ascii_strcasecmp(s, "false") == 0) {
+        *out = FALSE;
+        return 1;
+    }
+    return 0;
+}
+
+static int parse_rgba(const char *s, gfloat out[4])
+{
+    gchar **parts = g_strsplit_set(s, ";,", -1);
+    gboolean ok = g_strv_length(parts) == 4;
+    for (guint i = 0; ok && i < 4; i++)
+        ok = parse_float(parts[i], &out[i]) && out[i] >= 0.f && out[i] <= 1.f;
+    g_strfreev(parts);
+    return ok;
+}
+
+static gboolean parse_output_names(NvInferCfg *cfg, const char *val)
+{
+    gchar **parts = g_strsplit(val, ";", -1);
+    guint n = g_strv_length(parts);
+    gboolean ok = n > 0 && n <= NVINFER_CFG_MAX_OUTPUT_NAMES;
+    for (guint i = 0; ok && i < n; i++) {
+        gchar *name = g_strstrip(parts[i]);
+        ok = name[0] && strlen(name) < NVINFER_CFG_OUTPUT_NAME_MAX;
+        for (guint j = 0; ok && j < i; j++)
+            ok = strcmp(name, cfg->output_blob_names[j]) != 0;
+        if (ok)
+            g_strlcpy(cfg->output_blob_names[i], name, NVINFER_CFG_OUTPUT_NAME_MAX);
+    }
+    cfg->n_output_blob_names = ok ? n : 0;
+    g_strfreev(parts);
+    return ok;
+}
+
+static gboolean parse_output_files(NvInferCfg *cfg, const char *dir, const char *val)
+{
+    gchar **parts = g_strsplit(val, ";", -1);
+    guint n = g_strv_length(parts);
+    gboolean ok = n > 0 && n <= NVINFER_CFG_MAX_OUTPUT_NAMES;
+    gchar **files = g_new0(gchar *, n + 1);
+    for (guint i = 0; ok && i < n; i++) {
+        gchar *path = g_strstrip(parts[i]);
+        ok = path[0] != 0;
+        if (ok)
+            files[i] = g_path_is_absolute(path) ? g_strdup(path) : g_build_filename(dir, path, NULL);
+    }
+    if (ok) {
+        g_strfreev(cfg->op_tensor_files);
+        cfg->op_tensor_files = files;
+        cfg->n_op_tensor_files = n;
+    }
+    else
+        g_strfreev(files);
+    g_strfreev(parts);
+    return ok;
+}
+
 static gboolean key_in(const char *key, const char *const *keys, size_t n)
 {
     for (size_t i = 0; i < n; i++)
@@ -216,28 +285,75 @@ static gboolean key_in(const char *key, const char *const *keys, size_t n)
 static gboolean valid_numeric_value(const char *key, const char *val)
 {
     static const char *const uint_keys[] = {
-        "batch-size", "gie-unique-id", "unique-id", "gpu-id", "interval",
-        "network-mode", "network-type", "num-detected-classes", "cluster-mode",
-        "process-mode", "input-object-min-width", "input-object-min-height",
-        "input-object-max-width", "input-object-max-height", "model-color-format",
+        "batch-size",
+        "gie-unique-id",
+        "unique-id",
+        "gpu-id",
+        "interval",
+        "stabilize-buffer-count",
+        "network-mode",
+        "network-type",
+        "num-detected-classes",
+        "cluster-mode",
+        "process-mode",
+        "input-object-min-width",
+        "input-object-min-height",
+        "input-object-max-width",
+        "input-object-max-height",
+        "model-color-format",
         "network-input-order",
+        "detected-min-w",
+        "detected-min-h",
+        "detected-max-w",
+        "detected-max-h",
     };
     static const char *const int_keys[] = {
-        "group-threshold", "operate-on-gie-id", "infer-on-gie-id", "topk",
+        "group-threshold",
+        "operate-on-gie-id",
+        "infer-on-gie-id",
+        "topk",
     };
     static const char *const float_keys[] = {
-        "eps", "dbscan-min-score", "classifier-threshold", "net-scale-factor",
-        "pre-cluster-threshold", "nms-iou-threshold",
+        "eps",
+        "dbscan-min-score",
+        "classifier-threshold",
+        "net-scale-factor",
+        "pre-cluster-threshold",
+        "post-cluster-threshold",
+        "nms-iou-threshold",
     };
     guint u;
     gint v;
     gfloat f;
+    gboolean b;
+    gfloat color[4];
     if (key_in(key, uint_keys, G_N_ELEMENTS(uint_keys)))
         return parse_uint(val, &u) && (strcmp(key, "batch-size") != 0 || u > 0);
     if (key_in(key, int_keys, G_N_ELEMENTS(int_keys)))
         return parse_int(val, &v) && (strcmp(key, "group-threshold") != 0 || v >= 0);
-    if (key_in(key, float_keys, G_N_ELEMENTS(float_keys)))
-        return parse_float(val, &f);
+    if (key_in(key, float_keys, G_N_ELEMENTS(float_keys))) {
+        if (!parse_float(val, &f))
+            return FALSE;
+        if (strcmp(key, "nms-iou-threshold") == 0)
+            return f >= 0.f && f <= 1.f;
+        if (strcmp(key, "pre-cluster-threshold") == 0 ||
+            strcmp(key, "post-cluster-threshold") == 0 ||
+            strcmp(key, "eps") == 0 || strcmp(key, "dbscan-min-score") == 0)
+            return f >= 0.f;
+        return TRUE;
+    }
+    if (strcmp(key, "maintain-aspect-ratio") == 0 || strcmp(key, "symmetric-padding") == 0)
+        return parse_bool(val, &b);
+    if (strcmp(key, "raw-output-file-write") == 0)
+        return parse_bool(val, &b);
+    if (strcmp(key, "dump-input-tensor") == 0 || strcmp(key, "dump-output-tensor") == 0 ||
+        strcmp(key, "overwrite-input-tensor") == 0 ||
+        strcmp(key, "overwrite-output-tensor") == 0)
+        return parse_uint(val, &u) && u <= 1;
+    if (strcmp(key, "output-tensor-meta") == 0 || strcmp(key, "output-instance-mask") == 0)
+        return parse_bool(val, &b) && !b;
+    if (strcmp(key, "border-color") == 0 || strcmp(key, "bg-color") == 0)
+        return parse_rgba(val, color);
     if (strcmp(key, "infer-dims") == 0) {
         gchar **parts = g_strsplit_set(val, ";xX,", -1);
         gboolean valid = g_strv_length(parts) == 3;
@@ -319,6 +435,7 @@ void nvinfer_cfg_init(NvInferCfg *cfg)
     cfg->infer_h = 0;
     cfg->infer_w = 0;
     cfg->precluster = 0.2f;
+    cfg->postcluster = 0.f;
     cfg->nms_iou = 0.5f;
     cfg->topk = 20;
 }
@@ -332,25 +449,38 @@ void nvinfer_cfg_clear(NvInferCfg *cfg)
     g_free(cfg->labels);
     cfg->labels = NULL;
     cfg->n_labels = 0;
+    g_strfreev(cfg->op_tensor_files);
+    cfg->op_tensor_files = NULL;
+    cfg->n_op_tensor_files = 0;
 }
 
-void nvinfer_cfg_parse_class_ids(NvInferCfg *cfg, const gchar *val)
+static void parse_class_ids(const gchar *val, gint *ids, guint *count)
 {
     gchar **parts;
-    if (!cfg)
-        return;
-    cfg->n_operate_on_class_ids = 0;
+    *count = 0;
     if (!val || !val[0])
         return;
     parts = g_strsplit_set(val, ";,: \t", -1);
-    for (gchar **p = parts; *p && cfg->n_operate_on_class_ids < NVINFER_CFG_MAX_CLASS_IDS; p++) {
+    for (gchar **p = parts; *p && *count < NVINFER_CFG_MAX_CLASS_IDS; p++) {
         gint id;
         if (!(*p)[0])
             continue;
         if (parse_int(*p, &id))
-            cfg->operate_on_class_ids[cfg->n_operate_on_class_ids++] = id;
+            ids[(*count)++] = id;
     }
     g_strfreev(parts);
+}
+
+void nvinfer_cfg_parse_class_ids(NvInferCfg *cfg, const gchar *val)
+{
+    if (cfg)
+        parse_class_ids(val, cfg->operate_on_class_ids, &cfg->n_operate_on_class_ids);
+}
+
+void nvinfer_cfg_parse_filter_ids(NvInferCfg *cfg, const gchar *val)
+{
+    if (cfg)
+        parse_class_ids(val, cfg->filter_out_class_ids, &cfg->n_filter_out_class_ids);
 }
 
 gboolean nvinfer_cfg_select_object(const NvInferCfg *cfg, gint unique_component_id, gint class_id,
@@ -382,6 +512,142 @@ gboolean nvinfer_cfg_select_object(const NvInferCfg *cfg, gint unique_component_
     return TRUE;
 }
 
+gboolean nvinfer_cfg_keep_detection(const NvInferCfg *cfg, gint class_id, gfloat confidence,
+                                    gfloat width, gfloat height)
+{
+    if (!cfg || width <= 0.f || height <= 0.f)
+        return FALSE;
+    const NvInferClassAttrs *a =
+        class_id >= 0 && class_id < NVINFER_CFG_MAX_CLASS_IDS ? &cfg->class_attrs[class_id] : NULL;
+    gfloat post = a && (a->mask & NVINFER_CLASS_POSTCLUSTER) ? a->postcluster : cfg->postcluster;
+    guint min_w = a && (a->mask & NVINFER_CLASS_MIN_W) ? a->min_width : cfg->min_detected_width;
+    guint min_h = a && (a->mask & NVINFER_CLASS_MIN_H) ? a->min_height : cfg->min_detected_height;
+    guint max_w = a && (a->mask & NVINFER_CLASS_MAX_W) ? a->max_width : cfg->max_detected_width;
+    guint max_h = a && (a->mask & NVINFER_CLASS_MAX_H) ? a->max_height : cfg->max_detected_height;
+    if (confidence < post || width < (gfloat)min_w || height < (gfloat)min_h ||
+        (max_w && width > (gfloat)max_w) || (max_h && height > (gfloat)max_h))
+        return FALSE;
+    for (guint i = 0; i < cfg->n_filter_out_class_ids; i++)
+        if (cfg->filter_out_class_ids[i] == class_id)
+            return FALSE;
+    return TRUE;
+}
+
+gfloat nvinfer_cfg_precluster_for_class(const NvInferCfg *cfg, gint class_id)
+{
+    if (!cfg)
+        return 0.f;
+    if (class_id >= 0 && class_id < NVINFER_CFG_MAX_CLASS_IDS) {
+        const NvInferClassAttrs *a = &cfg->class_attrs[class_id];
+        if (a->mask & NVINFER_CLASS_PRECLUSTER)
+            return a->precluster;
+    }
+    return cfg->precluster;
+}
+
+/* These contract names have no nvinfer config-file effect on this AMD backend:
+ * group/GObject names that the fork parser warns about, and NVIDIA-only
+ * execution or memory controls. Keep this list explicit. Every other known
+ * key without an apply_key branch changes inference behavior and must fail. */
+static const char *const k_ignored_keys[] = {
+    "all",
+    "class-attrs-",
+    "class-attrs-all",
+    "config-file-path",
+    "enable-dla",
+    "force-implicit-batch-dim",
+    "height",
+    "model-updated",
+    "nvinfer",
+    "nvinfer-input-queue-thread",
+    "nvinfer-output-thread",
+    "primary",
+    "property",
+    "raw-output-generated-callback",
+    "raw-output-generated-userdata",
+    "secondary",
+    "sink",
+    "src",
+    "strongly-typed",
+    "use-dla-core",
+    "w",
+    "width",
+    "workspace-size",
+};
+
+static gboolean apply_class_key(NvInferClassAttrs *a, const char *key, const char *val)
+{
+    guint u;
+    gint v;
+    gfloat f;
+    if (!valid_numeric_value(key, val))
+        return FALSE;
+    if (strcmp(key, "pre-cluster-threshold") == 0) {
+        parse_float(val, &f);
+        a->precluster = f;
+        a->mask |= NVINFER_CLASS_PRECLUSTER;
+    }
+    else if (strcmp(key, "post-cluster-threshold") == 0) {
+        parse_float(val, &f);
+        a->postcluster = f;
+        a->mask |= NVINFER_CLASS_POSTCLUSTER;
+    }
+    else if (strcmp(key, "detected-min-w") == 0) {
+        parse_uint(val, &u);
+        a->min_width = u;
+        a->mask |= NVINFER_CLASS_MIN_W;
+    }
+    else if (strcmp(key, "detected-min-h") == 0) {
+        parse_uint(val, &u);
+        a->min_height = u;
+        a->mask |= NVINFER_CLASS_MIN_H;
+    }
+    else if (strcmp(key, "detected-max-w") == 0) {
+        parse_uint(val, &u);
+        a->max_width = u;
+        a->mask |= NVINFER_CLASS_MAX_W;
+    }
+    else if (strcmp(key, "detected-max-h") == 0) {
+        parse_uint(val, &u);
+        a->max_height = u;
+        a->mask |= NVINFER_CLASS_MAX_H;
+    }
+    else if (strcmp(key, "border-color") == 0) {
+        parse_rgba(val, a->border_rgba);
+        a->mask |= NVINFER_CLASS_BORDER;
+    }
+    else if (strcmp(key, "bg-color") == 0) {
+        parse_rgba(val, a->bg_rgba);
+        a->mask |= NVINFER_CLASS_BG;
+    }
+    else if (strcmp(key, "nms-iou-threshold") == 0) {
+        parse_float(val, &a->nms_iou);
+        a->mask |= NVINFER_CLASS_NMS_IOU;
+    }
+    else if (strcmp(key, "topk") == 0) {
+        parse_int(val, &v);
+        a->topk = v;
+        a->mask |= NVINFER_CLASS_TOPK;
+    }
+    else if (strcmp(key, "eps") == 0) {
+        parse_float(val, &a->eps);
+        a->mask |= NVINFER_CLASS_EPS;
+    }
+    else if (strcmp(key, "dbscan-min-score") == 0) {
+        parse_float(val, &a->dbscan_min_score);
+        a->mask |= NVINFER_CLASS_DBSCAN_SCORE;
+    }
+    else if (strcmp(key, "group-threshold") == 0) {
+        parse_int(val, &v);
+        a->group_threshold = v;
+        a->mask |= NVINFER_CLASS_GROUP_THRESHOLD;
+    }
+    else {
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, const char *val)
 {
     if (!key_known(key)) {
@@ -406,6 +672,8 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
         parse_uint(val, &cfg->gpu_id);
     else if (strcmp(key, "interval") == 0)
         parse_uint(val, &cfg->interval);
+    else if (strcmp(key, "stabilize-buffer-count") == 0)
+        parse_uint(val, &cfg->stabilize_buffer_count);
     else if (strcmp(key, "network-mode") == 0)
         parse_uint(val, &cfg->network_mode);
     else if (strcmp(key, "network-type") == 0)
@@ -429,8 +697,28 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
         parse_int(val, &cfg->operate_on_gie_id);
     else if (strcmp(key, "operate-on-class-ids") == 0 || strcmp(key, "infer-on-class-ids") == 0)
         nvinfer_cfg_parse_class_ids(cfg, val);
+    else if (strcmp(key, "filter-out-class-ids") == 0)
+        nvinfer_cfg_parse_filter_ids(cfg, val);
     else if (strcmp(key, "classifier-threshold") == 0)
         parse_float(val, &cfg->classifier_threshold);
+    else if (strcmp(key, "classifier-type") == 0)
+        g_strlcpy(cfg->classifier_type, val, sizeof cfg->classifier_type);
+    else if (strcmp(key, "output-blob-names") == 0)
+        return parse_output_names(cfg, val);
+    else if (strcmp(key, "dump-input-tensor") == 0)
+        cfg->dump_input_tensor = strcmp(val, "1") == 0;
+    else if (strcmp(key, "dump-output-tensor") == 0)
+        cfg->dump_output_tensor = strcmp(val, "1") == 0;
+    else if (strcmp(key, "overwrite-input-tensor") == 0)
+        cfg->overwrite_input_tensor = strcmp(val, "1") == 0;
+    else if (strcmp(key, "overwrite-output-tensor") == 0)
+        cfg->overwrite_output_tensor = strcmp(val, "1") == 0;
+    else if (strcmp(key, "raw-output-file-write") == 0)
+        parse_bool(val, &cfg->raw_output_file_write);
+    else if (strcmp(key, "ip-tensor-file") == 0)
+        resolve_path(cfg->ip_tensor_file, sizeof cfg->ip_tensor_file, dir, val);
+    else if (strcmp(key, "op-tensor-files") == 0)
+        return parse_output_files(cfg, dir, val);
     else if (strcmp(key, "input-object-min-width") == 0)
         parse_uint(val, &cfg->min_input_object_width);
     else if (strcmp(key, "input-object-min-height") == 0)
@@ -446,15 +734,33 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
     else if (strcmp(key, "network-input-order") == 0)
         parse_uint(val, &cfg->network_input_order);
     else if (strcmp(key, "maintain-aspect-ratio") == 0)
-        cfg->maintain_aspect = atoi(val) != 0;
+        parse_bool(val, &cfg->maintain_aspect);
     else if (strcmp(key, "symmetric-padding") == 0)
-        cfg->symmetric_padding = atoi(val) != 0;
+        parse_bool(val, &cfg->symmetric_padding);
     else if (strcmp(key, "output-tensor-meta") == 0)
-        cfg->output_tensor_meta = atoi(val) != 0;
+        cfg->output_tensor_meta = FALSE;
     else if (strcmp(key, "output-instance-mask") == 0)
-        cfg->output_instance_mask = atoi(val) != 0;
+        cfg->output_instance_mask = FALSE;
     else if (strcmp(key, "pre-cluster-threshold") == 0)
         parse_float(val, &cfg->precluster);
+    else if (strcmp(key, "post-cluster-threshold") == 0)
+        parse_float(val, &cfg->postcluster);
+    else if (strcmp(key, "detected-min-w") == 0)
+        parse_uint(val, &cfg->min_detected_width);
+    else if (strcmp(key, "detected-min-h") == 0)
+        parse_uint(val, &cfg->min_detected_height);
+    else if (strcmp(key, "detected-max-w") == 0)
+        parse_uint(val, &cfg->max_detected_width);
+    else if (strcmp(key, "detected-max-h") == 0)
+        parse_uint(val, &cfg->max_detected_height);
+    else if (strcmp(key, "border-color") == 0) {
+        parse_rgba(val, cfg->border_rgba);
+        cfg->has_border_color = TRUE;
+    }
+    else if (strcmp(key, "bg-color") == 0) {
+        parse_rgba(val, cfg->bg_rgba);
+        cfg->has_bg_color = TRUE;
+    }
     else if (strcmp(key, "nms-iou-threshold") == 0)
         parse_float(val, &cfg->nms_iou);
     else if (strcmp(key, "topk") == 0)
@@ -488,12 +794,21 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
         resolve_path(cfg->custom_lib_path, sizeof cfg->custom_lib_path, dir, val);
     else if (strcmp(key, "parse-bbox-func-name") == 0)
         g_strlcpy(cfg->parse_bbox_func_name, val, sizeof cfg->parse_bbox_func_name);
+    else if (strcmp(key, "parse-classifier-func-name") == 0)
+        g_strlcpy(cfg->parse_classifier_func_name, val, sizeof cfg->parse_classifier_func_name);
     else if (strcmp(key, "parse-bbox-instance-mask-func-name") == 0)
         g_strlcpy(cfg->parse_bbox_instance_mask_func_name, val,
                   sizeof cfg->parse_bbox_instance_mask_func_name);
     else if (strcmp(key, "int8-calib-file") == 0)
         resolve_path(cfg->int8_calib_file, sizeof cfg->int8_calib_file, dir, val);
-    /* Remaining known keys: accepted no-op (TRT/DLA/uff/tlt, …). */
+    else if (key_in(key, k_ignored_keys, G_N_ELEMENTS(k_ignored_keys))) {
+        g_warning("nvinfer: config key '%s' has no effect on this backend", key);
+        return TRUE;
+    }
+    else {
+        g_warning("nvinfer: config key '%s' is recognized but unsupported", key);
+        return FALSE;
+    }
     return TRUE;
 }
 
@@ -509,7 +824,9 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
     if (!cfg || !path)
         return FALSE;
     kf = g_key_file_new();
-    if (!g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, err)) {
+    gboolean yaml = g_str_has_suffix(path, ".yml") || g_str_has_suffix(path, ".yaml");
+    if (!(yaml ? nvinfer_cfg_load_yaml(path, kf, err)
+               : g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, err))) {
         g_key_file_free(kf);
         return FALSE;
     }
@@ -520,10 +837,22 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
         const gchar *grp = groups[g];
         gchar **keys;
         gsize nk = 0;
+        NvInferClassAttrs *class_attrs = NULL;
         if (!grp)
             continue;
         if (strcmp(grp, "property") != 0 && !g_str_has_prefix(grp, "class-attrs-"))
             continue;
+        if (g_str_has_prefix(grp, "class-attrs-") && strcmp(grp, "class-attrs-all") != 0) {
+            guint class_id;
+            if (!parse_uint(grp + strlen("class-attrs-"), &class_id) ||
+                class_id >= NVINFER_CFG_MAX_CLASS_IDS) {
+                g_set_error(err, g_quark_from_static_string("nvinfer-config-error"), 1,
+                            "Invalid class config group [%s]", grp);
+                ok = FALSE;
+                break;
+            }
+            class_attrs = &next.class_attrs[class_id];
+        }
         keys = g_key_file_get_keys(kf, grp, &nk, NULL);
         if (!keys)
             continue;
@@ -531,9 +860,11 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
             gchar *val = g_key_file_get_value(kf, grp, keys[i], NULL);
             if (val) {
                 g_strstrip(val);
-                if (!apply_key(&next, dir, keys[i], val)) {
+                if (!(class_attrs ? apply_class_key(class_attrs, keys[i], val)
+                                  : apply_key(&next, dir, keys[i], val))) {
                     g_set_error(err, g_quark_from_static_string("nvinfer-config-error"), 1,
-                                "Invalid value for [%s] %s: '%s'", grp, keys[i], val);
+                                "Invalid value or unsupported key for [%s] %s: '%s'", grp, keys[i],
+                                val);
                     ok = FALSE;
                 }
                 g_free(val);
@@ -558,6 +889,26 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
         size_t n = strlen(e);
         if ((n > 5 && strcmp(e + n - 5, ".onnx") == 0) || (n > 4 && strcmp(e + n - 4, ".mxr") == 0))
             g_strlcpy(next.onnx_file, e, sizeof next.onnx_file);
+        else {
+            g_set_error(err, g_quark_from_static_string("nvinfer-config-error"), 1,
+                        "TensorRT engine-only config is unsupported: %s", e);
+            nvinfer_cfg_clear(&next);
+            return FALSE;
+        }
+    }
+    if ((next.overwrite_input_tensor && !next.ip_tensor_file[0]) ||
+        (next.overwrite_output_tensor && !next.n_op_tensor_files)) {
+        g_set_error(err, g_quark_from_static_string("nvinfer-config-error"), 1,
+                    "Tensor overwrite requires corresponding tensor file paths");
+        nvinfer_cfg_clear(&next);
+        return FALSE;
+    }
+    if (next.overwrite_output_tensor && next.n_output_blob_names &&
+        next.n_op_tensor_files != next.n_output_blob_names) {
+        g_set_error(err, g_quark_from_static_string("nvinfer-config-error"), 1,
+                    "op-tensor-files must match output-blob-names count");
+        nvinfer_cfg_clear(&next);
+        return FALSE;
     }
     load_labels(&next);
     if (next.int8_calib_file[0])
@@ -565,6 +916,47 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
                   "not a TRT calibrator)");
     nvinfer_cfg_clear(cfg);
     *cfg = next;
+    return TRUE;
+}
+
+gboolean nvinfer_cfg_buffer_stabilized(const NvInferCfg *cfg, guint64 buffer_index)
+{
+    return cfg && buffer_index > cfg->stabilize_buffer_count;
+}
+
+gboolean nvinfer_cfg_select_outputs(const NvInferCfg *cfg, const ProviderTensor *outputs,
+                                    int32_t n_outputs, ProviderTensor **selected,
+                                    int32_t *n_selected)
+{
+    if (!cfg || !selected || !n_selected || n_outputs < 0 || (n_outputs && !outputs))
+        return FALSE;
+    *selected = NULL;
+    *n_selected = 0;
+    guint wanted = cfg->n_output_blob_names ? cfg->n_output_blob_names : (guint)n_outputs;
+    if (!wanted)
+        return TRUE;
+    ProviderTensor *ordered = g_new0(ProviderTensor, wanted);
+    for (guint i = 0; i < wanted; i++) {
+        gint index = -1;
+        if (cfg->n_output_blob_names) {
+            for (gint j = 0; j < n_outputs; j++) {
+                if (outputs[j].name &&
+                    strcmp(outputs[j].name, cfg->output_blob_names[i]) == 0) {
+                    index = j;
+                    break;
+                }
+            }
+        }
+        else
+            index = (gint)i;
+        if (index < 0) {
+            g_free(ordered);
+            return FALSE;
+        }
+        ordered[i] = outputs[index];
+    }
+    *selected = ordered;
+    *n_selected = (int32_t)wanted;
     return TRUE;
 }
 

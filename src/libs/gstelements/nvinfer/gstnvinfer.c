@@ -100,6 +100,7 @@ struct _GstNvInfer {
     gboolean crop_to_roi;
     gboolean strongly_typed;
     guint skip_left;
+    guint64 buffer_index;
     gboolean dummy_warned;
 };
 
@@ -167,10 +168,22 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
                 }
                 g_free(self->operate_on_class_ids);
                 self->operate_on_class_ids = g_string_free(ids, FALSE);
+                GString *filtered = g_string_new(NULL);
+                for (guint i = 0; i < self->cfg.n_filter_out_class_ids; i++) {
+                    if (i)
+                        g_string_append_c(filtered, ':');
+                    g_string_append_printf(filtered, "%d", self->cfg.filter_out_class_ids[i]);
+                }
+                g_free(self->filter_out_class_ids);
+                self->filter_out_class_ids = g_string_free(filtered, FALSE);
                 g_free(self->config_path);
                 self->config_path = g_strdup(p);
+                self->raw_output_file_write = self->cfg.raw_output_file_write;
+                self->buffer_index = 0;
+                self->skip_left = 0;
                 reopen_engine(self);
-            } else {
+            }
+            else {
                 g_free(self->config_path);
                 self->config_path = g_strdup("");
             }
@@ -188,6 +201,8 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
         case PROP_FILTER_OUT_CLASS_IDS:
             g_free(self->filter_out_class_ids);
             self->filter_out_class_ids = g_value_dup_string(value);
+            nvinfer_cfg_parse_filter_ids(&self->cfg, self->filter_out_class_ids);
+            reopen_engine(self);
             break;
         case PROP_MODEL_ENGINEFILE: {
             const gchar *p = g_value_get_string(value);
@@ -212,6 +227,8 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
             break;
         case PROP_OUTPUT_WRITE_TO_FILE:
             self->raw_output_file_write = g_value_get_boolean(value);
+            self->cfg.raw_output_file_write = self->raw_output_file_write;
+            reopen_engine(self);
             break;
         case PROP_OUTPUT_CALLBACK:
             self->raw_cb = g_value_get_pointer(value);
@@ -327,6 +344,7 @@ static gboolean gst_nvinfer_start(GstBaseTransform *trans)
         self->dummy_warned = TRUE;
     }
     self->skip_left = 0;
+    self->buffer_index = 0;
     return TRUE;
 }
 
@@ -392,6 +410,9 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
     }
     batch = ensure_batch(buf, w, h);
     if (!batch)
+        return GST_FLOW_OK;
+
+    if (!nvinfer_cfg_buffer_stabilized(&self->cfg, ++self->buffer_index))
         return GST_FLOW_OK;
 
     if (self->cfg.interval > 0) {

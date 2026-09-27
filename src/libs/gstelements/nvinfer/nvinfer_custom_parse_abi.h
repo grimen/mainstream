@@ -12,6 +12,7 @@
 #include "nvdsinfer.h"
 
 #include <vector>
+#include <string>
 
 #ifdef __cplusplus
 
@@ -28,6 +29,11 @@ typedef bool (*NvDsInferParseCustomFunc)(std::vector<NvDsInferLayerInfo> const &
                                          NvDsInferNetworkInfo const &networkInfo,
                                          NvDsInferParseDetectionParams const &detectionParams,
                                          std::vector<NvDsInferObjectDetectionInfo> &objectList);
+
+typedef bool (*NvDsInferClassiferParseCustomFunc)(
+    std::vector<NvDsInferLayerInfo> const &outputLayersInfo,
+    NvDsInferNetworkInfo const &networkInfo, float classifierThreshold,
+    std::vector<NvDsInferAttribute> &attrList, std::string &descString);
 
 #define CHECK_CUSTOM_PARSE_FUNC_PROTOTYPE(customParseFunc)                                         \
     static void __attribute__((unused)) checkFunc_##customParseFunc(                               \

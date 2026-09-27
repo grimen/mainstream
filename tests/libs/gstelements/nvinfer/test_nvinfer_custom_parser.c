@@ -145,6 +145,12 @@ static void test_engine_dummy_attaches_parser_bbox(void)
     cfg.cluster_mode = 4;
     cfg.unique_id = 1;
     cfg.topk = 20;
+    cfg.has_bg_color = TRUE;
+    cfg.bg_rgba[1] = 1.f;
+    cfg.bg_rgba[3] = 0.5f;
+    cfg.class_attrs[NVINFER_TEST_PARSE_CLASS_ID].mask = NVINFER_CLASS_BORDER;
+    cfg.class_attrs[NVINFER_TEST_PARSE_CLASS_ID].border_rgba[0] = 1.f;
+    cfg.class_attrs[NVINFER_TEST_PARSE_CLASS_ID].border_rgba[3] = 1.f;
 
     NvInferEngine *eng = nvinfer_engine_open(&cfg);
     CHECK(eng != NULL, "engine_open dummy + custom parser (no onnx)");
@@ -173,10 +179,29 @@ static void test_engine_dummy_attaches_parser_bbox(void)
     if (got) {
         CHECK(got->unique_component_id == 1, "unique_component_id from gie-unique-id");
         CHECK(near_f(got->confidence, NVINFER_TEST_PARSE_CONF), "confidence from parser");
+        CHECK(near_f(got->rect_params.border_color.red, 1.f), "per-class border applied");
+        CHECK(got->rect_params.has_bg_color && near_f(got->rect_params.bg_color.green, 1.f),
+              "all-class background applied");
     }
 
     nvds_destroy_batch_meta(batch);
     nvinfer_engine_close(eng);
+
+    cfg.filter_out_class_ids[0] = NVINFER_TEST_PARSE_CLASS_ID;
+    cfg.n_filter_out_class_ids = 1;
+    eng = nvinfer_engine_open(&cfg);
+    CHECK(eng != NULL, "filtered custom parser opens");
+    if (eng) {
+        batch = nvds_create_batch_meta(1);
+        fm = nvds_acquire_frame_meta_from_pool(batch);
+        fm->source_frame_width = 160;
+        fm->source_frame_height = 120;
+        nvds_add_frame_meta_to_batch(batch, fm);
+        CHECK(nvinfer_engine_infer_frame(eng, NULL, fm, batch), "filtered parser runs");
+        CHECK(fm->obj_meta_list == NULL, "filtered class creates no object metadata");
+        nvds_destroy_batch_meta(batch);
+        nvinfer_engine_close(eng);
+    }
 }
 
 static void test_engine_missing_lib_or_symbol(void)
@@ -197,6 +222,46 @@ static void test_engine_missing_lib_or_symbol(void)
 
     nvinfer_cfg_init(&cfg);
     CHECK(nvinfer_engine_open(&cfg) == NULL, "no onnx and no parser → dummy NULL");
+}
+
+static void test_custom_classifier_parser(void)
+{
+    NvInferCfg cfg;
+    nvinfer_cfg_init(&cfg);
+    cfg.network_type = 1;
+    cfg.process_mode = 2;
+    cfg.unique_id = 9;
+    cfg.num_classes = 4;
+    g_strlcpy(cfg.classifier_type, "vehicle", sizeof cfg.classifier_type);
+    g_strlcpy(cfg.custom_lib_path, NVINFER_TEST_PARSE_LIB, sizeof cfg.custom_lib_path);
+    g_strlcpy(cfg.parse_classifier_func_name, "NvDsInferClassiferParseCustomTest",
+              sizeof cfg.parse_classifier_func_name);
+    NvInferEngine *eng = nvinfer_engine_open(&cfg);
+    CHECK(eng && nvinfer_engine_ready(eng), "classifier parser opens without model");
+    if (eng) {
+        NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+        nvds_add_frame_meta_to_batch(batch, frame);
+        NvDsObjectMeta *obj = nvds_acquire_obj_meta_from_pool(batch);
+        nvds_add_obj_meta_to_frame(frame, obj, NULL);
+        CHECK(nvinfer_engine_infer_object(eng, NULL, frame, batch, obj),
+              "custom classifier parser runs on dummy backend");
+        NvDsClassifierMeta *cm = obj->classifier_meta_list
+                                     ? (NvDsClassifierMeta *)obj->classifier_meta_list->data
+                                     : NULL;
+        CHECK(cm && cm->unique_component_id == 9 && cm->classifier_type &&
+                  strcmp(cm->classifier_type, "vehicle") == 0,
+              "classifier metadata carries configured id and type");
+        NvDsLabelInfo *li = cm && cm->label_info_list
+                                ? (NvDsLabelInfo *)cm->label_info_list->data
+                                : NULL;
+        CHECK(li && li->result_class_id == 3 && near_f(li->result_prob, 0.9f) &&
+                  strcmp(li->result_label, "sedan") == 0,
+              "custom parser attribute reaches classifier label metadata");
+        nvds_destroy_batch_meta(batch);
+        nvinfer_engine_close(eng);
+    }
+    nvinfer_cfg_clear(&cfg);
 }
 
 typedef struct {
@@ -349,6 +414,7 @@ int main(int argc, char **argv)
     test_cfg_stores_keys();
     test_cfg_without_keys_empty();
     test_engine_missing_lib_or_symbol();
+    test_custom_classifier_parser();
     test_engine_dummy_attaches_parser_bbox();
     test_gst_dummy_custom_lib();
     test_gst_relative_custom_lib_path();

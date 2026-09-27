@@ -7,6 +7,7 @@
 
 #include <gst/video/video.h>
 #include <stdint.h>
+#include <stdio.h>
 #include "nvbufsurface.h"
 #include "nvdsmeta.h"
 
@@ -54,6 +55,9 @@ uint64_t nvinfer_engine_input_tensor_d2h_count(void);
 int nvinfer_engine_device_surface_reads(void);
 int nvinfer_engine_note_device_surface(NvBufSurface *surf, guint idx);
 void nvinfer_engine_bind_surface(NvInferEngine *e, NvBufSurface *surf, guint idx);
+/* Binary float tensor IO shared by the input/output debug paths. */
+gboolean nvinfer_engine_tensor_file_io(const void *tensor, size_t bytes, gboolean device, FILE *file,
+                                       gboolean read_file);
 
 G_END_DECLS
 #endif
