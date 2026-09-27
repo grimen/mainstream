@@ -593,7 +593,9 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
             }
             out_s->numFilled = i + 1;
         }
-        if (!self->out_device_caps) {
+        /* One raw frame can be downloaded; a batch has no single-frame raw
+         * representation, so keep its device surface for batch consumers. */
+        if (!self->out_device_caps && out_s->numFilled == 1) {
             gboolean ok = gst_nvvideoconvert_copy_surface_to_raw(out_s, outbuf, &self->out_info);
             NvBufSurfaceDestroy(out_s);
             return ok ? GST_FLOW_OK : GST_FLOW_ERROR;
