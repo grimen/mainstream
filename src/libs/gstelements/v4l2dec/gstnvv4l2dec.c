@@ -703,6 +703,7 @@ static gboolean gst_nv_v4l2_dec_build_inner(GstNvV4l2Dec *self, GstCaps *caps)
     const char *media = NULL;
     const char *factory;
     gchar *va_factory;
+    gboolean va_failed = FALSE;
 
     if (self->built)
         return TRUE;
@@ -714,11 +715,15 @@ static gboolean gst_nv_v4l2_dec_build_inner(GstNvV4l2Dec *self, GstCaps *caps)
             g_free(va_factory);
             return TRUE;
         }
-        if (va_factory)
+        if (va_factory) {
             GST_WARNING_OBJECT(self, "VA decoder %s failed, trying software", va_factory);
+            va_failed = TRUE;
+        }
         g_free(va_factory);
     }
-    factory = pick_sw_decoder_factory(media, caps);
+    factory = va_failed && g_strcmp0(media, "video/x-h264") == 0 && have_factory("avdec_h264")
+                  ? "avdec_h264"
+                  : pick_sw_decoder_factory(media, caps);
     if (factory) {
         if (gst_nv_v4l2_dec_try_factory(self, factory, TRUE, caps))
             return TRUE;
