@@ -359,9 +359,13 @@ static GstCaps *gst_nvvideoconvert_transform_caps(GstBaseTransform *base, GstPad
             for (guint pass = 0; pass < 2; pass++) {
                 GstStructure *candidate = pass == 0 ? preferred : scalable;
                 for (guint j = 0; j < gst_caps_get_size(ret); j++) {
+                    /* Explicit conversions should keep a device input on the
+                     * device when downstream accepts either memory type. */
+                    guint k =
+                        direction == GST_PAD_SINK && self->disable_passthrough && j < 2 ? 1 - j : j;
                     GstCaps *one = gst_caps_new_full(gst_structure_copy(candidate), NULL);
                     gst_caps_set_features(one, 0,
-                                          gst_caps_features_copy(gst_caps_get_features(ret, j)));
+                                          gst_caps_features_copy(gst_caps_get_features(ret, k)));
                     GstCaps *inter = gst_caps_intersect(one, ret);
                     gst_caps_unref(one);
                     gst_caps_append(out, inter);
