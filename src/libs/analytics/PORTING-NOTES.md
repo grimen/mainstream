@@ -23,8 +23,10 @@ Additions (mainstream, #351):
 - The existing CPU `NvDsAnalyticCtx` consumes these stream settings and fills
   ROI counts and overcrowding status; the shipped sample config is exercised
   by the parser and runtime contract test. The upstream CPU analytics core
-  currently leaves `time-threshold` as a FIXME, so it is parsed and retained
-  but does not delay overcrowding status.
+  leaves `time-threshold` as a FIXME. The additive `NvDsOvercrowdingGate`
+  keeps a per-stream, per-area continuous interval at or above the object
+  threshold and delays the frame event until the configured time has elapsed.
+  The element applies it before filling frame metadata and display labels.
 - `nvds_analytics_meta_fill.{h,cpp}`: `NvDsAnalyticCtx` results into the
   public `NvDsAnalyticsObjInfo` / `NvDsAnalyticsFrameMeta`, filled the way the
   DS element fills them. Every enabled line appears in `objLCCurrCnt` /

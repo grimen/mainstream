@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "nvds_analytics.h"
+#include "nvds_analytics_meta_fill.h"
+#include "nvds_analytics_overcrowding.h"
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -109,11 +111,67 @@ static void test_overcrowding(void)
     CHECK(!p.objList[0].ocStatus.empty(), "obj ocStatus");
 }
 
+/* The public config's time-threshold delays an OC event while the per-frame
+ * membership count remains available. A drop below object-threshold resets
+ * the continuous interval for the next crowd. PTS is in nanoseconds. */
+static void test_overcrowding_time_threshold(void)
+{
+    StreamInfo s{};
+    s.config_width = 640;
+    s.config_height = 480;
+    OverCrowdingInfo oc{};
+    oc.enable = true;
+    oc.oc_label = "crowd";
+    oc.stream_id = 0;
+    oc.time_threshold_in_ms = 2000;
+    oc.object_threshold = 2;
+    oc.roi_pts = {{0, 0}, {400, 0}, {400, 400}, {0, 400}};
+    s.overcrowding_info.push_back(oc);
+    auto ctx = NvDsAnalyticCtx::create(s, 0, 640, 480, 0, 8000, 10);
+    NvDsOvercrowdingGate gate;
+
+    auto frame = [&](uint64_t pts, int count) {
+        NvDsAnalyticProcessParams p;
+        p.frmPts = pts;
+        p.srcId = 0;
+        for (int i = 0; i < count; ++i)
+            p.objList.push_back(make_obj(i + 1, 40 + i * 20, 40, 10, 10, 0));
+        ctx->processSource(p);
+        gate.apply(s, p);
+        NvDsAnalyticsFrameMeta meta{};
+        nvds_analytics_fill_frame_meta(s, p, 1, meta);
+        CHECK(meta.objInROIcnt["crowd"] == p.ocStatus["crowd"].overCrowdingCount,
+              "frame meta retains current crowd count");
+        CHECK(meta.ocStatus["crowd"] == p.ocStatus["crowd"].overCrowding,
+              "frame meta carries delayed event");
+        return p.ocStatus["crowd"];
+    };
+
+    auto a = frame(1000000000ULL, 2);
+    CHECK(a.overCrowdingCount == 2 && !a.overCrowding, "threshold starts with false event");
+    auto b = frame(2999000000ULL, 2);
+    CHECK(b.overCrowdingCount == 2 && !b.overCrowding, "event waits for full 2000 ms");
+    auto c = frame(3000000000ULL, 2);
+    CHECK(c.overCrowdingCount == 2 && c.overCrowding, "event fires at 2000 ms");
+    auto d = frame(4000000000ULL, 1);
+    CHECK(d.overCrowdingCount == 1 && !d.overCrowding, "count drop clears event");
+    CHECK(!frame(5000000000ULL, 2).overCrowding, "new crowd starts a new interval");
+    CHECK(frame(7000000000ULL, 2).overCrowding, "new interval can mature");
+    CHECK(!frame(6000000000ULL, 2).overCrowding, "PTS rewind starts a new interval");
+    CHECK(frame(8000000000ULL, 2).overCrowding, "rewound interval can mature");
+    CHECK(!frame(9000000000ULL, 0).overCrowding, "empty frame clears event");
+
+    s.overcrowding_info[0].time_threshold_in_ms = 0;
+    gate.reset();
+    CHECK(frame(10000000000ULL, 2).overCrowding, "zero threshold is immediate");
+}
+
 int main(void)
 {
     test_roi_inside_outside();
     test_inverse_roi();
     test_overcrowding();
+    test_overcrowding_time_threshold();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

@@ -28,6 +28,7 @@
 #include "nvds_analytics_config.h"
 #include "nvds_analytics_meta.h"
 #include "nvds_analytics_meta_fill.h"
+#include "nvds_analytics_overcrowding.h"
 #include "nvdsmeta.h"
 
 GST_DEBUG_CATEGORY_STATIC(gst_nvdsanalytics_debug);
@@ -45,6 +46,7 @@ struct NvDsAnalyticsState {
     /* per pad_index: the StreamInfo the ctx scaled to the frame size, and the ctx */
     std::unordered_map<gint, StreamInfo> stream_info;
     std::unordered_map<gint, NvDsAnalyticCtxUptr> ctx;
+    std::unordered_map<gint, NvDsOvercrowdingGate> overcrowding;
 };
 
 typedef struct _GstNvDsAnalytics {
@@ -78,6 +80,7 @@ static void load_config(GstNvDsAnalytics *self)
 {
     NvDsAnalyticsState *st = self->state;
     st->ctx.clear();
+    st->overcrowding.clear();
     st->stream_info.clear();
     st->have_config = self->config_file && self->config_file[0];
     st->config_ok = true;
@@ -144,6 +147,7 @@ static gboolean gst_nvdsanalytics_start(GstBaseTransform *trans)
     std::string why = self->state->config_error;
     gchar *path = g_strdup(self->config_file);
     self->state->ctx.clear();
+    self->state->overcrowding.clear();
     self->state->stream_info.clear();
     g_mutex_unlock(&self->lock);
     if (!ok)
@@ -196,6 +200,7 @@ static gboolean reload_config(GstNvDsAnalytics *self, const gchar *event_path)
         st->config_ok = true;
         st->config_error.clear();
         st->ctx.clear();
+        st->overcrowding.clear();
         st->stream_info.clear();
     }
     g_mutex_unlock(&self->lock);
@@ -354,6 +359,7 @@ static void process_frame(GstNvDsAnalytics *self, NvDsBatchMeta *bm, NvDsFrameMe
         params.objList.push_back(o);
     }
     it->second->processSource(params);
+    st->overcrowding[pad].apply(st->stream_info[pad], params);
 
     size_t i = 0;
     for (NvDsMetaList *l = fm->obj_meta_list; l && i < params.objList.size(); l = l->next, i++) {
