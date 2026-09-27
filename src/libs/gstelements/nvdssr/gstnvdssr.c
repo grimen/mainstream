@@ -113,7 +113,11 @@ static void gst_nvds_sr_bin_handle_message(GstBin *bin, GstMessage *message)
                 const GValue *val = gst_structure_get_value(structure, "message");
                 if (val && G_VALUE_TYPE(val) == GST_TYPE_MESSAGE) {
                     GstMessage *child = g_value_get_boxed(val);
-                    if (child && GST_MESSAGE_TYPE(child) == GST_MESSAGE_EOS) {
+                    /* A queue can forward EOS before the muxer/filesink has
+                     * finalized the MP4.  Complete only when the filesink
+                     * itself reports EOS. */
+                    if (child && GST_MESSAGE_TYPE(child) == GST_MESSAGE_EOS &&
+                        GST_MESSAGE_SRC(child) == GST_OBJECT(ctx->filesink)) {
                         on_encode_complete(ctx);
                         gst_message_unref(message);
                         return;
