@@ -172,11 +172,19 @@ def main():
                 require(callback_log.is_file(), "recording callback log absent")
                 recordings = sorted(work.glob("*.mp4"))
                 require(recordings, "recorded MP4 absent")
+                print(f"callback: {callback_log.read_text().strip()}", flush=True)
                 discoverer = GstPbutils.Discoverer.new(5 * Gst.SECOND)
                 durations = []
                 audio_streams = []
                 for recording in recordings:
-                    require(recording.stat().st_size > 0, f"empty MP4: {recording.name}")
+                    size = recording.stat().st_size
+                    with recording.open("rb") as stream:
+                        header = stream.read(32).hex()
+                    print(
+                        f"recording {recording.name}: {size} bytes; header={header}",
+                        flush=True,
+                    )
+                    require(size > 0, f"empty MP4: {recording.name}")
                     info = discoverer.discover_uri(recording.as_uri())
                     require(
                         info.get_result() == GstPbutils.DiscovererResult.OK,
