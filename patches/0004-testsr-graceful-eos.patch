@@ -3,19 +3,19 @@ index f63bf6b..0000000 100644
 --- a/src/apps/sample_apps/deepstream-testsr/deepstream_test_sr_app.c
 +++ b/src/apps/sample_apps/deepstream-testsr/deepstream_test_sr_app.c
 @@ -17,0 +18,3 @@
-+/* mainstream patches #431/#558: let SIGINT drain live RTSP through source EOS.
++/* mainstream patches #431/#558: let SIGINT drain live RTSP through tee EOS.
 + * Rebase record: patches/0004-testsr-graceful-eos.patch. */
 +
 @@ -19,0 +23 @@
 +#include <glib-unix.h>
-@@ -125,0 +130,34 @@ static GMainLoop *loop = NULL;
+@@ -125,0 +130,35 @@ static GMainLoop *loop = NULL;
 +static guint record_event_timer_id = 0;
 +
 +static gboolean
 +graceful_shutdown (gpointer data)
 +{
 +  GstElement *active_pipeline = GST_ELEMENT (data);
-+  GstElement *source;
++  GstPad *tee_sink;
 +  gboolean reset_done = TRUE;
 +  gboolean sent;
 +  if (record_event_timer_id != 0) {
@@ -31,11 +31,12 @@ index f63bf6b..0000000 100644
 +    g_timeout_add (20, graceful_shutdown, active_pipeline);
 +    return G_SOURCE_REMOVE;
 +  }
-+  source = gst_bin_get_by_name (GST_BIN (active_pipeline), "rtsp-source");
-+  sent = source && gst_element_send_event (source, gst_event_new_eos ());
-+  g_print ("SIGINT: RTSP source EOS %s\n", sent ? "sent" : "not sent");
-+  if (source)
-+    gst_object_unref (source);
++  tee_sink = tee_pre_decode ? gst_element_get_static_pad (tee_pre_decode, "sink") : NULL;
++  g_print ("SIGINT: sending encoded tee EOS\n");
++  sent = tee_sink && gst_pad_send_event (tee_sink, gst_event_new_eos ());
++  if (tee_sink)
++    gst_object_unref (tee_sink);
++  g_print ("SIGINT: encoded tee EOS %s\n", sent ? "sent" : "not sent");
 +  if (!sent)
 +    sent = gst_element_send_event (active_pipeline, gst_event_new_eos ());
 +  if (!sent)
@@ -43,9 +44,9 @@ index f63bf6b..0000000 100644
 +  return G_SOURCE_REMOVE;
 +}
 +
-@@ -331,0 +370 @@ main (int argc, char *argv[])
+@@ -331,0 +371 @@ main (int argc, char *argv[])
 +  g_unix_signal_add (SIGINT, graceful_shutdown, pipeline);
-@@ -574,2 +613,2 @@ main (int argc, char *argv[])
+@@ -574,2 +614,2 @@ main (int argc, char *argv[])
 -    g_timeout_add (SMART_REC_INTERVAL * 1000, smart_record_event_generator,
 -        nvdssrCtx);
 +    record_event_timer_id = g_timeout_add (SMART_REC_INTERVAL * 1000,

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-/* mainstream patches #431/#558: let SIGINT drain live RTSP through source EOS.
+/* mainstream patches #431/#558: let SIGINT drain live RTSP through tee EOS.
  * Rebase record: patches/0004-testsr-graceful-eos.patch. */
 
 #include <gst/gst.h>
@@ -133,7 +133,7 @@ static gboolean
 graceful_shutdown (gpointer data)
 {
   GstElement *active_pipeline = GST_ELEMENT (data);
-  GstElement *source;
+  GstPad *tee_sink;
   gboolean reset_done = TRUE;
   gboolean sent;
   if (record_event_timer_id != 0) {
@@ -149,11 +149,12 @@ graceful_shutdown (gpointer data)
     g_timeout_add (20, graceful_shutdown, active_pipeline);
     return G_SOURCE_REMOVE;
   }
-  source = gst_bin_get_by_name (GST_BIN (active_pipeline), "rtsp-source");
-  sent = source && gst_element_send_event (source, gst_event_new_eos ());
-  g_print ("SIGINT: RTSP source EOS %s\n", sent ? "sent" : "not sent");
-  if (source)
-    gst_object_unref (source);
+  tee_sink = tee_pre_decode ? gst_element_get_static_pad (tee_pre_decode, "sink") : NULL;
+  g_print ("SIGINT: sending encoded tee EOS\n");
+  sent = tee_sink && gst_pad_send_event (tee_sink, gst_event_new_eos ());
+  if (tee_sink)
+    gst_object_unref (tee_sink);
+  g_print ("SIGINT: encoded tee EOS %s\n", sent ? "sent" : "not sent");
   if (!sent)
     sent = gst_element_send_event (active_pipeline, gst_event_new_eos ());
   if (!sent)
