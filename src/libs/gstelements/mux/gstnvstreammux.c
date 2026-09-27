@@ -852,13 +852,13 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
      * the existing no-VA fallback. */
     p.memType = mux->nvbuf_memory_type == NVBUF_MEM_DEFAULT ? NVBUF_MEM_CUDA_DEVICE :
                 (NvBufSurfaceMemType)mux->nvbuf_memory_type;
-    /* Native device input can stay device-only through the mux. Use linear HIP
-     * storage so its D2D result does not depend on a VA external-memory view. */
+    /* Device-only input can stay on the device through the mux. Imported
+     * decoder buffers with host GstMemory retain their existing host path. */
     gboolean native_device_only = TRUE;
     for (GList *l = items; l; l = l->next) {
         GstNvMuxItem *it = l->data;
         NvBufSurface *source = gst_nv_mux_buffer_device_surface(it->buf);
-        if (!source || source->isImportedBuf) {
+        if (!source || (source->isImportedBuf && gst_buffer_get_size(it->buf) != 0)) {
             native_device_only = FALSE;
             break;
         }

@@ -26,6 +26,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET gstelements_nvinfer_hip)
     add_test(NAME gst_va_dmabuf_resident COMMAND test_gst_va_dmabuf_resident NV12 2)
     add_test(NAME gst_va_dmabuf_resident_rgba COMMAND test_gst_va_dmabuf_resident RGBA 2)
     add_test(NAME gst_va_dmabuf_resident_inplace COMMAND test_gst_va_dmabuf_resident NV12 0)
+    add_test(NAME gst_va_dmabuf_resident_imported
+             COMMAND test_gst_va_dmabuf_resident NV12 2 imported)
+    add_test(NAME gst_va_dmabuf_resident_imported_rgba
+             COMMAND test_gst_va_dmabuf_resident RGBA 2 imported)
+    add_test(NAME gst_va_dmabuf_resident_imported_inplace
+             COMMAND test_gst_va_dmabuf_resident NV12 0 imported)
     set_tests_properties(gst_va_dmabuf_resident gst_va_dmabuf_resident_rgba
-        gst_va_dmabuf_resident_inplace PROPERTIES TIMEOUT 120 LABELS "hardware")
+        gst_va_dmabuf_resident_inplace gst_va_dmabuf_resident_imported
+        gst_va_dmabuf_resident_imported_rgba gst_va_dmabuf_resident_imported_inplace
+        PROPERTIES TIMEOUT 120 LABELS "hardware")
 endif()

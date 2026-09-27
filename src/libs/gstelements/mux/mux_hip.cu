@@ -472,9 +472,9 @@ extern "C" gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoIn
     if (!gst_nv_mux_hip_available())
         return FALSE;
     src = gst_nv_mux_buffer_device_surface(in);
-    /* Imported decoder DMA-BUFs faulted under file-loop reuse on AMD.
-     * Upload the mapped frame rather than importing an external-memory view. */
-    if (src && !src->isImportedBuf) {
+    /* Host-backed imported decoder buffers retain the file-loop fallback.
+     * An imported surface on an empty GstBuffer has no host pixels to upload. */
+    if (src && (!src->isImportedBuf || gst_buffer_get_size(in) == 0)) {
         GstVideoFormat dfmt = gst_fmt_from_nv(dst->surfaceList[index].colorFormat);
         GstVideoFormat sfmt = gst_fmt_from_nv(src->surfaceList[0].colorFormat);
         if (dfmt == GST_VIDEO_FORMAT_UNKNOWN || sfmt != dfmt)
