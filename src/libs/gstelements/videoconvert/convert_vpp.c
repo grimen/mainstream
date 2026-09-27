@@ -381,8 +381,10 @@ gboolean gst_nv_convert_va_buffer_vpp(GstBuffer *inbuf, const GstVideoInfo *in_i
     gst_nv_clamp_crop(&dc, ow, oh, allow_odd);
     if (sc.left > G_MAXSHORT || sc.top > G_MAXSHORT || dc.left > G_MAXSHORT ||
         dc.top > G_MAXSHORT || sc.width > G_MAXUSHORT || sc.height > G_MAXUSHORT ||
-        dc.width > G_MAXUSHORT || dc.height > G_MAXUSHORT)
+        dc.width > G_MAXUSHORT || dc.height > G_MAXUSHORT) {
+        pthread_mutex_unlock(&g_vpp.lock);
         return FALSE;
+    }
 
     VAConfigID cfg = VA_INVALID_ID;
     VAContextID ctx = VA_INVALID_ID;
