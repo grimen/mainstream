@@ -17,6 +17,7 @@
 
 #include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
+#include "nvdsmeta.h"
 
 #include <gst/video/video.h>
 #include <stdio.h>
@@ -29,6 +30,16 @@
 
 #define FORMATS "NV12, RGBA"
 
+typedef struct {
+    uint8_t *prev_gray;
+    int prev_w;
+    int prev_h;
+    uint8_t *prev_gray_hip;
+    int hip_w;
+    int hip_h;
+    unsigned long frame_num;
+} OfSourceState;
+
 struct _GstNvOf {
     GstBaseTransform parent;
     guint gpu_id;
@@ -37,13 +48,7 @@ struct _GstNvOf {
     guint pool_size;
     guint grid_size;
     GstVideoInfo info;
-    uint8_t *prev_gray;
-    int prev_w;
-    int prev_h;
-    uint8_t *prev_gray_hip;
-    int hip_w;
-    int hip_h;
-    unsigned long frame_num;
+    GHashTable *sources;
 };
 
 enum {
@@ -176,10 +181,27 @@ static void gst_nvof_get_property(GObject *obj, guint prop_id, GValue *value, GP
 static void gst_nvof_finalize(GObject *obj)
 {
     GstNvOf *self = GST_NVOF(obj);
-    g_free(self->prev_gray);
-    self->prev_gray = NULL;
-    gst_nv_of_hip_free(&self->prev_gray_hip);
+    g_hash_table_unref(self->sources);
     G_OBJECT_CLASS(gst_nvof_parent_class)->finalize(obj);
+}
+
+static void of_source_free(gpointer data)
+{
+    OfSourceState *state = data;
+    g_free(state->prev_gray);
+    gst_nv_of_hip_free(&state->prev_gray_hip);
+    g_free(state);
+}
+
+static OfSourceState *of_source_get(GstNvOf *self, guint source_id)
+{
+    gpointer key = GUINT_TO_POINTER(source_id);
+    OfSourceState *state = g_hash_table_lookup(self->sources, key);
+    if (!state) {
+        state = g_new0(OfSourceState, 1);
+        g_hash_table_insert(self->sources, key, state);
+    }
+    return state;
 }
 
 static gboolean gst_nvof_set_caps(GstBaseTransform *base, GstCaps *incaps, GstCaps *outcaps)
@@ -190,13 +212,7 @@ static gboolean gst_nvof_set_caps(GstBaseTransform *base, GstCaps *incaps, GstCa
         return FALSE;
     gst_base_transform_set_in_place(base, TRUE);
     gst_base_transform_set_passthrough(base, FALSE);
-    g_free(self->prev_gray);
-    self->prev_gray = NULL;
-    self->prev_w = 0;
-    self->prev_h = 0;
-    gst_nv_of_hip_free(&self->prev_gray_hip);
-    self->hip_w = 0;
-    self->hip_h = 0;
+    g_hash_table_remove_all(self->sources);
     return TRUE;
 }
 
@@ -210,97 +226,147 @@ static gboolean gst_nvof_get_unit_size(GstBaseTransform *base, GstCaps *caps, gs
     return TRUE;
 }
 
+static gboolean compute_flow(GstNvOf *self, GstBuffer *buf, NvBufSurface *surf, guint slot,
+                             OfSourceState *state, NvDsOpticalFlowMeta *of)
+{
+    int w = (int)GST_VIDEO_INFO_WIDTH(&self->info);
+    int h = (int)GST_VIDEO_INFO_HEIGHT(&self->info);
+    gboolean hip_ok = FALSE;
+    int preset = (int)self->preset_level;
+
+    if (surf &&
+        (!surf->surfaceList || slot >= surf->batchSize || slot >= surf->numFilled ||
+         surf->surfaceList[slot].width != (guint)w || surf->surfaceList[slot].height != (guint)h))
+        return FALSE;
+    if (surf && surf->memType == NVBUF_MEM_CUDA_DEVICE && gst_nv_of_hip_available())
+        hip_ok = gst_nv_of_hip_flow(surf, slot, self->gpu_id, preset, &state->prev_gray_hip,
+                                    &state->hip_w, &state->hip_h, (NvOFFlowVector *)of->data,
+                                    (unsigned int *)of->cost, of->rows, of->cols);
+
+    if (hip_ok) {
+        g_clear_pointer(&state->prev_gray, g_free);
+        state->prev_w = 0;
+        state->prev_h = 0;
+    }
+    else {
+        GstVideoFrame f;
+        const uint8_t *src = NULL;
+        int spitch = 0;
+        uint8_t *gray;
+        int gpitch = w;
+        gboolean nv12 = GST_VIDEO_INFO_FORMAT(&self->info) == GST_VIDEO_FORMAT_NV12;
+        gst_nv_of_hip_free(&state->prev_gray_hip);
+        state->hip_w = 0;
+        state->hip_h = 0;
+        gray = g_malloc((gsize)w * (gsize)h);
+        if (!gray)
+            return FALSE;
+        if (surf && surf->surfaceList) {
+            if (NvBufSurfaceMap(surf, (int)slot, -1, NVBUF_MAP_READ) != 0) {
+                g_free(gray);
+                return FALSE;
+            }
+            src = (const uint8_t *)surf->surfaceList[slot].mappedAddr.addr[0];
+            spitch = (int)surf->surfaceList[slot].planeParams.pitch[0];
+            nv12 = surf->surfaceList[slot].colorFormat == NVBUF_COLOR_FORMAT_NV12;
+            if (src) {
+                if (nv12)
+                    of_gray_nv12(src, w, h, spitch, gray, gpitch);
+                else
+                    of_gray_rgba(src, w, h, spitch, gray, gpitch);
+            }
+            NvBufSurfaceUnMap(surf, (int)slot, -1);
+        }
+        else {
+            if (!gst_video_frame_map(&f, &self->info, buf, GST_MAP_READ)) {
+                g_free(gray);
+                return FALSE;
+            }
+            src = GST_VIDEO_FRAME_PLANE_DATA(&f, 0);
+            spitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(&f, 0);
+            if (src) {
+                if (nv12)
+                    of_gray_nv12(src, w, h, spitch, gray, gpitch);
+                else
+                    of_gray_rgba(src, w, h, spitch, gray, gpitch);
+            }
+            gst_video_frame_unmap(&f);
+        }
+        if (!src) {
+            g_free(gray);
+            return FALSE;
+        }
+        if (!state->prev_gray || state->prev_w != w || state->prev_h != h) {
+            g_free(state->prev_gray);
+            state->prev_gray = gray;
+            state->prev_w = w;
+            state->prev_h = h;
+        }
+        else {
+            of_flow_cpu(state->prev_gray, gray, w, h, gpitch, preset, (NvOFFlowVector *)of->data,
+                        (unsigned int *)of->cost, of->rows, of->cols);
+            g_free(state->prev_gray);
+            state->prev_gray = gray;
+        }
+    }
+    return TRUE;
+}
+
 static GstFlowReturn gst_nvof_transform_ip(GstBaseTransform *base, GstBuffer *buf)
 {
     GstNvOf *self = GST_NVOF(base);
     int w = (int)GST_VIDEO_INFO_WIDTH(&self->info);
     int h = (int)GST_VIDEO_INFO_HEIGHT(&self->info);
-    unsigned cols, rows;
-    NvDsOpticalFlowMeta *of;
-    NvBufSurface *surf;
-    gboolean hip_ok = FALSE;
-    int preset = (int)self->preset_level;
+    NvBufSurface *surf = peek_surface(buf);
+    NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(buf);
+    GList *fl;
+    gboolean first = TRUE;
 
     if (w < OF_GRID_PX || h < OF_GRID_PX)
         return GST_FLOW_OK;
-    cols = (unsigned)(w / OF_GRID_PX);
-    rows = (unsigned)(h / OF_GRID_PX);
-    of = of_meta_new(rows, cols, self->frame_num++);
-    if (!of)
-        return GST_FLOW_ERROR;
-
-    surf = peek_surface(buf);
-    if (surf && surf->memType == NVBUF_MEM_CUDA_DEVICE && gst_nv_of_hip_available())
-        hip_ok = gst_nv_of_hip_flow(surf, 0, self->gpu_id, preset, &self->prev_gray_hip,
-                                    &self->hip_w, &self->hip_h, (NvOFFlowVector *)of->data,
-                                    (unsigned int *)of->cost, rows, cols);
-
-    if (!hip_ok) {
-        GstVideoFrame f;
-        const uint8_t *src = NULL;
-        int spitch = 0, sw = w, sh = h;
-        uint8_t *gray;
-        int gpitch = w;
-        gboolean nv12 = GST_VIDEO_INFO_FORMAT(&self->info) == GST_VIDEO_FORMAT_NV12;
-        gray = g_malloc((gsize)w * (gsize)h);
-        if (!gray) {
+    if (batch && batch->frame_meta_list) {
+        if (!surf && batch->frame_meta_list->next)
+            return GST_FLOW_ERROR;
+        for (fl = batch->frame_meta_list; fl; fl = fl->next) {
+            NvDsFrameMeta *frame = (NvDsFrameMeta *)fl->data;
+            OfSourceState *state;
+            NvDsOpticalFlowMeta *of;
+            unsigned long frame_num;
+            if (!frame)
+                continue;
+            state = of_source_get(self, frame->source_id);
+            frame_num = frame->frame_num >= 0 ? (unsigned long)frame->frame_num : state->frame_num;
+            state->frame_num = frame_num + 1;
+            of = of_meta_new((unsigned)(h / OF_GRID_PX), (unsigned)(w / OF_GRID_PX), frame_num);
+            if (!of || !compute_flow(self, buf, surf, frame->batch_id, state, of)) {
+                of_meta_free(of);
+                return GST_FLOW_ERROR;
+            }
+            if (self->dump_of_meta)
+                dump_of(of);
+            if (first) {
+                of_meta_attach(buf, of);
+                first = FALSE;
+            }
+            else {
+                of_meta_attach_frame(batch, frame, of);
+            }
+        }
+        return GST_FLOW_OK;
+    }
+    {
+        OfSourceState *state = of_source_get(self, 0);
+        NvDsOpticalFlowMeta *of =
+            of_meta_new((unsigned)(h / OF_GRID_PX), (unsigned)(w / OF_GRID_PX), state->frame_num++);
+        if (!of || !compute_flow(self, buf, surf, 0, state, of)) {
             of_meta_free(of);
             return GST_FLOW_ERROR;
         }
-        if (surf && surf->surfaceList) {
-            if (NvBufSurfaceMap(surf, 0, -1, NVBUF_MAP_READ) != 0) {
-                g_free(gray);
-                of_meta_free(of);
-                return GST_FLOW_ERROR;
-            }
-            src = (const uint8_t *)surf->surfaceList[0].mappedAddr.addr[0];
-            spitch = (int)surf->surfaceList[0].planeParams.pitch[0];
-            sw = (int)surf->surfaceList[0].width;
-            sh = (int)surf->surfaceList[0].height;
-            nv12 = surf->surfaceList[0].colorFormat == NVBUF_COLOR_FORMAT_NV12;
-            if (src) {
-                if (nv12)
-                    of_gray_nv12(src, sw, sh, spitch, gray, gpitch);
-                else
-                    of_gray_rgba(src, sw, sh, spitch, gray, gpitch);
-            }
-            NvBufSurfaceUnMap(surf, 0, -1);
-        }
-        else {
-            if (!gst_video_frame_map(&f, &self->info, buf, GST_MAP_READ)) {
-                g_free(gray);
-                of_meta_free(of);
-                return GST_FLOW_ERROR;
-            }
-            src = GST_VIDEO_FRAME_PLANE_DATA(&f, 0);
-            spitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(&f, 0);
-            sw = (int)GST_VIDEO_FRAME_WIDTH(&f);
-            sh = (int)GST_VIDEO_FRAME_HEIGHT(&f);
-            if (src) {
-                if (nv12)
-                    of_gray_nv12(src, sw, sh, spitch, gray, gpitch);
-                else
-                    of_gray_rgba(src, sw, sh, spitch, gray, gpitch);
-            }
-            gst_video_frame_unmap(&f);
-        }
-        if (!self->prev_gray || self->prev_w != w || self->prev_h != h) {
-            g_free(self->prev_gray);
-            self->prev_gray = gray;
-            self->prev_w = w;
-            self->prev_h = h;
-        }
-        else {
-            of_flow_cpu(self->prev_gray, gray, w, h, gpitch, preset, (NvOFFlowVector *)of->data,
-                        (unsigned int *)of->cost, rows, cols);
-            g_free(self->prev_gray);
-            self->prev_gray = gray;
-        }
+        if (self->dump_of_meta)
+            dump_of(of);
+        of_meta_attach(buf, of);
     }
 
-    if (self->dump_of_meta)
-        dump_of(of);
-    of_meta_attach(buf, of);
     return GST_FLOW_OK;
 }
 
@@ -360,13 +426,7 @@ static void gst_nvof_init(GstNvOf *self)
     self->preset_level = DEFAULT_PRESET;
     self->pool_size = DEFAULT_POOL_SIZE;
     self->grid_size = DEFAULT_GRID;
-    self->prev_gray = NULL;
-    self->prev_w = 0;
-    self->prev_h = 0;
-    self->prev_gray_hip = NULL;
-    self->hip_w = 0;
-    self->hip_h = 0;
-    self->frame_num = 0;
+    self->sources = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, of_source_free);
     gst_video_info_init(&self->info);
     gst_base_transform_set_in_place(GST_BASE_TRANSFORM(self), TRUE);
     gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), FALSE);

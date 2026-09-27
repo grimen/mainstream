@@ -130,6 +130,35 @@ static void remove_old_gst_flow_meta(GstBuffer *buf)
     }
 }
 
+void of_meta_attach_frame(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsOpticalFlowMeta *of)
+{
+    NvDsUserMeta *um;
+    GList *ul, *next;
+    if (!batch || !frame || !of) {
+        of_meta_free(of);
+        return;
+    }
+    nvds_acquire_meta_lock(batch);
+    for (ul = frame->frame_user_meta_list; ul; ul = next) {
+        NvDsUserMeta *old = (NvDsUserMeta *)ul->data;
+        next = ul->next;
+        if (old && old->base_meta.meta_type == NVDS_OPTICAL_FLOW_META)
+            nvds_remove_user_meta_from_frame(frame, old);
+    }
+    um = nvds_acquire_user_meta_from_pool(batch);
+    if (um) {
+        um->user_meta_data = of;
+        um->base_meta.meta_type = NVDS_OPTICAL_FLOW_META;
+        um->base_meta.copy_func = of_user_copy;
+        um->base_meta.release_func = of_user_release;
+        nvds_add_user_meta_to_frame(frame, um);
+    }
+    else {
+        of_meta_free(of);
+    }
+    nvds_release_meta_lock(batch);
+}
+
 void of_meta_attach(GstBuffer *buf, NvDsOpticalFlowMeta *of)
 {
     NvDsBatchMeta *batch;
@@ -139,30 +168,8 @@ void of_meta_attach(GstBuffer *buf, NvDsOpticalFlowMeta *of)
         return;
     }
     batch = gst_buffer_get_nvds_batch_meta(buf);
-    if (batch) {
-        GList *l;
-        nvds_acquire_meta_lock(batch);
-        for (l = batch->frame_meta_list; l; l = l->next) {
-            NvDsFrameMeta *f = (NvDsFrameMeta *)l->data;
-            NvDsUserMeta *um;
-            GList *ul, *next;
-            if (!f)
-                continue;
-            for (ul = f->frame_user_meta_list; ul; ul = next) {
-                NvDsUserMeta *old = (NvDsUserMeta *)ul->data;
-                next = ul->next;
-                if (old && old->base_meta.meta_type == NVDS_OPTICAL_FLOW_META)
-                    nvds_remove_user_meta_from_frame(f, old);
-            }
-            um = nvds_acquire_user_meta_from_pool(batch);
-            um->user_meta_data = of_meta_dup(of);
-            um->base_meta.meta_type = NVDS_OPTICAL_FLOW_META;
-            um->base_meta.copy_func = of_user_copy;
-            um->base_meta.release_func = of_user_release;
-            nvds_add_user_meta_to_frame(f, um);
-        }
-        nvds_release_meta_lock(batch);
-    }
+    if (batch && batch->frame_meta_list && batch->frame_meta_list->data)
+        of_meta_attach_frame(batch, (NvDsFrameMeta *)batch->frame_meta_list->data, of_meta_dup(of));
     remove_old_gst_flow_meta(buf);
     meta = gst_buffer_add_nvds_meta(buf, of, NULL, of_gst_copy, of_gst_free);
     if (!meta) {

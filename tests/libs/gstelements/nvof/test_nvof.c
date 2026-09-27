@@ -22,6 +22,7 @@
 #include "gstnvdsmeta.h"
 #include "gstnvof.h"
 #include "gstnvofvisual.h"
+#include "nvbufsurface.h"
 #include "nvds_opticalflow_meta.h"
 #include "nvdsmeta.h"
 #include "of_meta.h"
@@ -541,7 +542,6 @@ static void test_visual_colorwheel(void)
     gst_object_unref(e);
 }
 
-
 /* Optical flow describes the current frame. Reattaching it must replace an
  * older value, and a copied buffer must own its own vectors and costs. */
 static guint count_frame_of_meta(NvDsFrameMeta *frame)
@@ -557,6 +557,17 @@ static guint count_frame_of_meta(NvDsFrameMeta *frame)
             count++;
     }
     return count;
+}
+
+static NvDsOpticalFlowMeta *frame_of_meta(NvDsFrameMeta *frame)
+{
+    GList *l;
+    for (l = frame ? frame->frame_user_meta_list : NULL; l; l = l->next) {
+        NvDsUserMeta *um = l->data;
+        if (um && um->base_meta.meta_type == NVDS_OPTICAL_FLOW_META)
+            return um->user_meta_data;
+    }
+    return NULL;
 }
 
 static guint count_buffer_of_meta(GstBuffer *buf)
@@ -670,6 +681,175 @@ static void test_of_meta_replacement_copy(void)
     gst_buffer_unref(buf);
 }
 
+/* The public nvof contract places flow on each NvDsFrameMeta. Reordering a
+ * batch must not exchange motion histories between source IDs. */
+static void free_test_surface(gpointer data)
+{
+    NvBufSurfaceDestroy((NvBufSurface *)data);
+}
+
+static GstBuffer *make_two_source_batch(gboolean reversed, gboolean moved)
+{
+    NvBufSurfaceCreateParams p = {0};
+    NvBufSurface *surf = NULL;
+    NvDsBatchMeta *batch;
+    GstVideoInfo info;
+    GstBuffer *buf;
+    guint slot;
+
+    p.width = FRAME_W;
+    p.height = FRAME_H;
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_SYSTEM;
+    if (NvBufSurfaceCreate(&surf, 2, &p) != 0)
+        return NULL;
+    surf->numFilled = 2;
+    for (slot = 0; slot < 2; slot++) {
+        guint source = reversed ? 1 - slot : slot;
+        guint8 *pixels;
+        gint stride;
+        if (NvBufSurfaceMap(surf, (int)slot, -1, NVBUF_MAP_WRITE) != 0) {
+            NvBufSurfaceDestroy(surf);
+            return NULL;
+        }
+        pixels = (guint8 *)surf->surfaceList[slot].mappedAddr.addr[0];
+        stride = (gint)surf->surfaceList[slot].planeParams.pitch[0];
+        paint_block(pixels, stride, FRAME_W, FRAME_H, source == 1 && moved ? BLOCK2_X : BLOCK1_X,
+                    BLOCK1_Y);
+        NvBufSurfaceUnMap(surf, (int)slot, -1);
+    }
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, FRAME_W, FRAME_H);
+    buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    if (!buf) {
+        NvBufSurfaceDestroy(surf);
+        return NULL;
+    }
+    gst_buffer_add_video_meta(buf, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_RGBA, FRAME_W,
+                              FRAME_H);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), g_quark_from_static_string("nvbufsurface"),
+                              surf, free_test_surface);
+    batch = nvds_create_batch_meta(2);
+    for (slot = 0; slot < 2; slot++) {
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+        frame->batch_id = slot;
+        frame->source_id = reversed ? 1 - slot : slot;
+        frame->frame_num = moved ? 2 : 1;
+        nvds_add_frame_meta_to_batch(batch, frame);
+    }
+    {
+        NvDsMeta *meta = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                                  nvds_batch_meta_release_func);
+        if (!meta) {
+            nvds_destroy_batch_meta(batch);
+            gst_buffer_unref(buf);
+            return NULL;
+        }
+        meta->meta_type = NVDS_BATCH_GST_META;
+    }
+    return buf;
+}
+
+static void test_batched_source_flow(void)
+{
+    GstElement *e = make_of();
+    GstPad *sink, *src, *push, *recv;
+    RecvCtx ctx;
+    GstCaps *caps;
+    GstBuffer *first, *second, *out, *copy;
+    NvDsBatchMeta *batch, *copied_batch;
+    GList *l;
+    guint moving_hits = 0, static_hits = 0;
+
+    if (!e)
+        return;
+    sink = gst_element_get_static_pad(e, "sink");
+    src = gst_element_get_static_pad(e, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link batched sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link batched src");
+    CHECK(gst_element_set_state(e, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "batched playing");
+    caps = rgba_caps(FRAME_W, FRAME_H);
+    CHECK(push_preamble(push, caps, "nvof-two-sources"), "batched preamble");
+    first = make_two_source_batch(FALSE, FALSE);
+    second = make_two_source_batch(TRUE, TRUE);
+    CHECK(first && second, "two CPU batch buffers");
+    if (first)
+        CHECK(gst_pad_push(push, first) == GST_FLOW_OK, "push first batch");
+    out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(out != NULL, "first batch emitted");
+    if (out)
+        gst_buffer_unref(out);
+    if (second)
+        CHECK(gst_pad_push(push, second) == GST_FLOW_OK, "push reordered batch");
+    out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(out != NULL, "reordered batch emitted");
+    batch = out ? gst_buffer_get_nvds_batch_meta(out) : NULL;
+    CHECK(batch != NULL, "reordered batch metadata retained");
+    for (l = batch ? batch->frame_meta_list : NULL; l; l = l->next) {
+        NvDsFrameMeta *frame = l->data;
+        NvDsOpticalFlowMeta *of = frame_of_meta(frame);
+        guint i, hits = 0;
+        CHECK(count_frame_of_meta(frame) == 1, "one flow entry per source frame");
+        if (!of || !of->data)
+            continue;
+        CHECK(of->frame_num == (unsigned long)frame->frame_num,
+              "flow frame number identifies its source frame");
+        for (i = 0; i < of->rows * of->cols; i++) {
+            NvOFFlowVector *mv = of->data;
+            if (abs((int)mv[i].flowx) > 16)
+                hits++;
+        }
+        if (frame->source_id == 1)
+            moving_hits = hits;
+        else
+            static_hits = hits;
+    }
+    CHECK(moving_hits >= 4, "moving source owns motion vectors after reorder");
+    CHECK(static_hits == 0, "stationary source keeps its own history");
+    copy = out ? gst_buffer_copy_deep(out) : NULL;
+    copied_batch = copy ? gst_buffer_get_nvds_batch_meta(copy) : NULL;
+    CHECK(copied_batch != NULL, "two-source flow survives buffer copy");
+    for (l = copied_batch ? copied_batch->frame_meta_list : NULL; l; l = l->next) {
+        NvDsFrameMeta *copied_frame = l->data;
+        NvDsOpticalFlowMeta *copied_flow = frame_of_meta(copied_frame);
+        GList *original;
+        CHECK(count_frame_of_meta(copied_frame) == 1, "copied frame keeps one flow entry");
+        for (original = batch->frame_meta_list; original; original = original->next) {
+            NvDsFrameMeta *source_frame = original->data;
+            NvDsOpticalFlowMeta *source_flow;
+            if (source_frame->source_id != copied_frame->source_id)
+                continue;
+            source_flow = frame_of_meta(source_frame);
+            CHECK(copied_flow && source_flow && copied_flow != source_flow,
+                  "copied source owns independent flow metadata");
+            if (copied_flow && source_flow) {
+                CHECK(copied_flow->data != source_flow->data,
+                      "copied source owns independent vectors");
+                CHECK(copied_flow->cost != source_flow->cost,
+                      "copied source owns independent costs");
+            }
+        }
+    }
+    if (copy)
+        gst_buffer_unref(copy);
+    if (out)
+        gst_buffer_unref(out);
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(e);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -685,6 +865,7 @@ int main(int argc, char **argv)
     test_batch_user_meta();
     test_of_meta_replacement_copy();
     test_of_meta_replace_without_batch();
+    test_batched_source_flow();
     test_visual_colorwheel();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
