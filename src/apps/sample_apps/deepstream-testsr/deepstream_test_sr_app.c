@@ -375,8 +375,10 @@ main (int argc, char *argv[])
     g_printerr ("One element in source end could not be created.\n");
     return -1;
   }
-  /* Keep the encoded recording tee flowing if decode/inference falls behind. */
-  g_object_set (G_OBJECT (queue_pre_decode), "leaky", 2, NULL);
+  if (!bbox_enabled && (sr_mode == 0 || sr_mode == 1)) {
+    /* Keep the encoded recording tee flowing if decode/inference falls behind. */
+    g_object_set (G_OBJECT (queue_pre_decode), "leaky", 2, NULL);
+  }
 
   g_signal_connect (G_OBJECT (source), "pad-added",
       G_CALLBACK (cb_newpad), depay_pre_decode);
