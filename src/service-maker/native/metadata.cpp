@@ -13,6 +13,9 @@ NvDsObjectType event_object_type(unsigned int class_id, const std::vector<std::s
 {
     if (class_id < labels.size()) {
         std::string label = labels[class_id];
+        const auto not_space = [](unsigned char c) { return !std::isspace(c); };
+        label.erase(label.begin(), std::find_if(label.begin(), label.end(), not_space));
+        label.erase(std::find_if(label.rbegin(), label.rend(), not_space).base(), label.end());
         std::transform(label.begin(), label.end(), label.begin(),
                        [](unsigned char c) { return std::tolower(c); });
         if (label == "vehicle" || label == "car" || label == "truck" || label == "bus")

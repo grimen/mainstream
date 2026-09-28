@@ -8,7 +8,8 @@
 
 int main()
 {
-    const std::vector<std::string> labels = {"person", "bicycle", "person", "road sign", "dog"};
+    const std::vector<std::string> labels = {" Person\r", " bicycle ", "person", "road sign\t",
+                                             "dog"};
     const std::array<NvDsObjectType, 5> expected = {
         NVDS_OBJECT_TYPE_PERSON, NVDS_OBJECT_TYPE_BICYCLE, NVDS_OBJECT_TYPE_PERSON,
         NVDS_OBJECT_TYPE_ROADSIGN, NVDS_OBJECT_TYPE_CUSTOM};
