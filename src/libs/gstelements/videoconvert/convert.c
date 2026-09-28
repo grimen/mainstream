@@ -423,6 +423,14 @@ gboolean gst_nv_convert_va_buffer_vpp(GstBuffer *inbuf, const GstVideoInfo *in_i
     (void)allow_odd;
     return FALSE;
 }
+NvBufSurface *gst_nv_convert_import_va_buffer(GstBuffer *inbuf, const GstVideoInfo *in_info,
+                                              guint gpu_id)
+{
+    (void)inbuf;
+    (void)in_info;
+    (void)gpu_id;
+    return NULL;
+}
 #endif
 
 gboolean gst_nv_convert_frame(const GstVideoFrame *in, GstVideoFrame *out,

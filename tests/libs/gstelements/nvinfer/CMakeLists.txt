@@ -53,10 +53,17 @@ set_tests_properties(nvinfer_preproc_hip PROPERTIES
     SKIP_REGULAR_EXPRESSION "^SKIP")
 
 add_executable(test_nvinfer_device_surface test_nvinfer_device_surface.c)
-target_link_libraries(test_nvinfer_device_surface PRIVATE gstelements_nvinfer nvbufsurface)
+target_link_libraries(test_nvinfer_device_surface PRIVATE gstelements_nvinfer gstelements_mux
+                                                         nvbufsurface)
 target_compile_options(test_nvinfer_device_surface PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvinfer_device_surface COMMAND test_nvinfer_device_surface)
-set_tests_properties(nvinfer_device_surface PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP")
+if(EXISTS "/dev/dri/renderD128")
+    set_tests_properties(nvinfer_device_surface PROPERTIES TIMEOUT 60
+                         ENVIRONMENT "MAINSTREAM_VA_RENDER_DEVICE=128;MAINSTREAM_545_HARDWARE=1")
+else()
+    set_tests_properties(nvinfer_device_surface PROPERTIES TIMEOUT 60
+                         SKIP_REGULAR_EXPRESSION "^SKIP")
+endif()
 
 add_executable(test_nvinfer_migraphx_device test_nvinfer_migraphx_device.c)
 target_link_libraries(test_nvinfer_migraphx_device PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})

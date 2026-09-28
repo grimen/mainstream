@@ -28,7 +28,8 @@ typedef struct NvBufItem {
 } NvBufItem;
 
 typedef struct NvBufBatch {
-    NvBufSurface pub; /* must be first — Destroy casts back */
+    NvBufSurface pub;  /* must be first — Destroy casts back */
+    unsigned int refs; /* atomically accessed; layout shared with HIP C++ code */
     uint32_t nitem;
     NvBufItem *items;
 #ifdef MAINSTREAM_HAVE_VA
@@ -38,6 +39,8 @@ typedef struct NvBufBatch {
 } NvBufBatch;
 
 NvBufBatch *nvbuf_batch_from_pub(NvBufSurface *s);
+int nvbuf_surface_ref_internal(NvBufSurface *s);
+int nvbuf_surface_unique_internal(NvBufSurface *s);
 
 int nvbuf_format_planes(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h, uint32_t align,
                         NvBufSurfacePlaneParams *pp);

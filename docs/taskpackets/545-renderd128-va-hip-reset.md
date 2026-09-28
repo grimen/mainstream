@@ -132,3 +132,40 @@ NVIDIA-derived sample files; do not inspect EULA binaries. Do not change files
 outside the listed trees without an A8 amendment. Do not replace hardware
 acceptance with renderD129, software decode, a CPU alias, a mandatory host
 copy, skipped tests, or concurrent GPU stress.
+
+## Verification record — 2026-09-28
+
+- Baseline bounded reproduction: 20 serial app-config and 20 serial file-loop
+  runs completed without a reset. Contract regressions then failed on copied
+  mux surface lifetime/device inference and on the no-host VA-to-HIP path.
+- Diagnosis: the renderD128 decoder exports tiled NV12, which needs a GPU VA
+  VPP copy into a linear VA surface before DMABUF-to-HIP import. GStreamer
+  buffer copies drop surface qdata; a copied mux meta now leases the surface,
+  and nvinfer restores a non-owning qdata alias before any interval skip. A
+  recovered HIP API error remained set after successful mux composition and
+  made the next tiler kernel's launch check fail. The HIP handoff regression
+  failed before cleanup and passes afterward.
+- `ctest -N -V` showed both acceptance tests with
+  `MAINSTREAM_VA_RENDER_DEVICE=128` and strict hardware assertions. Logs under
+  `/tmp/mainstream-545-acceptance-app/` and
+  `/tmp/mainstream-545-acceptance-fileloop/` contain 50 separate serial
+  `ctest --test-dir build --output-on-failure -V -R '^…$'` invocations each,
+  all passed and non-skipped. Every app log has six renderD128 hardware checks
+  and six zero-host-bridge summaries; every file-loop log shows two VA H.264
+  decoders, two VAMemory outputs, renderD128, GPU 0 mux/inference work, and
+  frames past the clip length.
+- The subsequent serial full suite used `env -u MAINSTREAM_VA_RENDER_DEVICE`
+  so the fake-decoder default-selection fixture retained its independent
+  contract. Its acceptance CTest registrations still pinned renderD128.
+  Result: 277 registrations, 241 passed, 36 optional skips, zero failures
+  (`/tmp/mainstream-545-full-suite-final.log`). A first full-suite attempt
+  with a global renderD128 override failed only that fixture; its corrected
+  run passed. The focused VA selection/HIP mux/DMABUF set passed 13/13,
+  including explicit four-source VAMemory runs on renderD128 and renderD129
+  (`/tmp/mainstream-545-focused.log`).
+- `nix develop --command tools/lint.sh lint`,
+  `sh tools/linker-oracle.sh build`,
+  `python3 tools/check-link-edges.py src/ docs/audit/CLOSED-SET.md`, and
+  `git diff --check` passed. The host kernel log query since 2026-09-28
+  00:00 found no GFXHUB fault, AMD GPU reset, ring timeout, or VM fault.
+  Independent read-only cross-family review approved the final diff.

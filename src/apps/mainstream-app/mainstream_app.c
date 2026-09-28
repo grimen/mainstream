@@ -31,8 +31,10 @@
 #include "mainstream_app_priv.h"
 
 #include "gstnvdsmeta.h"
+#include "nvbufsurface.h"
 
 #include <glib-unix.h>
+#include <dlfcn.h>
 #include <gst/gst.h>
 
 #include <stdio.h>
@@ -961,6 +963,59 @@ static GstPadProbeReturn on_tee_buffer(GstPad *pad, GstPadProbeInfo *info, gpoin
     return GST_PAD_PROBE_OK;
 }
 
+static GstPadProbeReturn on_mux_hardware_buffer(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    MsApp *app = user;
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    NvBufSurface *surface =
+        buf ? gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                        g_quark_from_static_string("nvbufsurface"))
+            : NULL;
+    (void)pad;
+    if (surface && surface->memType == NVBUF_MEM_CUDA_DEVICE && surface->gpuId == 0 &&
+        surface->surfaceList && surface->surfaceList[0].dataPtr)
+        app->stats->gpu0_mux_batches++;
+    else
+        app->stats->host_mux_batches++;
+    return GST_PAD_PROBE_OK;
+}
+
+/* The mux lives in a GStreamer module with its own HIP counter. Read that
+ * loaded module before tearing down the graph, rather than a static copy. */
+static guint64 plugin_counter(const char *factory_name, const char *symbol)
+{
+    GstElementFactory *factory = gst_element_factory_find(factory_name);
+    GstPlugin *plugin = factory ? gst_plugin_feature_get_plugin(GST_PLUGIN_FEATURE(factory)) : NULL;
+    const gchar *filename = plugin ? gst_plugin_get_filename(plugin) : NULL;
+    void *module = filename ? dlopen(filename, RTLD_NOW | RTLD_NOLOAD) : NULL;
+    guint64 (*count)(void) = module ? dlsym(module, symbol) : NULL;
+    guint64 result = count ? count() : 0;
+    if (module)
+        dlclose(module);
+    if (plugin)
+        gst_object_unref(plugin);
+    if (factory)
+        gst_object_unref(factory);
+    return result;
+}
+
+static GstPadProbeReturn on_infer_hardware_buffer(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    MsApp *app = user;
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    NvBufSurface *surface =
+        buf ? gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                        g_quark_from_static_string("nvbufsurface"))
+            : NULL;
+    (void)pad;
+    if (surface && surface->memType == NVBUF_MEM_CUDA_DEVICE && surface->gpuId == 0 &&
+        surface->surfaceList && surface->surfaceList[0].dataPtr)
+        app->stats->gpu0_infer_input_batches++;
+    else
+        app->stats->host_infer_input_batches++;
+    return GST_PAD_PROBE_OK;
+}
+
 static GstPadProbeReturn on_perf_buffer(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
     MsApp *app = user;
@@ -1160,6 +1215,9 @@ static gboolean build_pipeline(MsApp *app, GError **err)
         gst_bin_add(GST_BIN(app->pipeline), pgie);
         if (!gst_element_link(tail, pgie))
             goto link_fail;
+        pad = gst_element_get_static_pad(pgie, "sink");
+        gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, on_infer_hardware_buffer, app, NULL);
+        gst_object_unref(pad);
         tail = pgie;
     }
     if (stage_enabled(c, "tracker")) {
@@ -1246,6 +1304,10 @@ static gboolean build_pipeline(MsApp *app, GError **err)
 
     pad = gst_element_get_static_pad(tee, "sink");
     gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, on_tee_buffer, app, NULL);
+    gst_object_unref(pad);
+
+    pad = gst_element_get_static_pad(app->mux, "src");
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, on_mux_hardware_buffer, app, NULL);
     gst_object_unref(pad);
 
     if (c->perf_interval_sec) {
@@ -1354,6 +1416,12 @@ int mainstream_app_run_opts(const MainstreamAppOptions *opts, MainstreamAppStats
     if (sig_watch)
         g_source_remove(sig_watch);
     gst_element_set_state(app.pipeline, GST_STATE_NULL);
+    app.stats->gpu0_hip_compositions =
+        plugin_counter("nvstreammux", "gst_nv_mux_hip_compose_gpu0_count");
+    app.stats->va_direct_imports =
+        plugin_counter("nvvideoconvert", "gst_nv_convert_va_direct_import_count");
+    app.stats->va_host_bridges =
+        plugin_counter("nvvideoconvert", "gst_nv_convert_va_host_bridge_count");
 
     if (app.rc == 0 && !app.quit_by_user && (app.stats->buffers < 1 || app.stats->batch_meta < 1)) {
         g_printerr("** ERROR: graph finished without buffers=%u batch-meta=%u\n",
@@ -1361,8 +1429,15 @@ int mainstream_app_run_opts(const MainstreamAppOptions *opts, MainstreamAppStats
         app.rc = 1;
     }
     else if (app.rc == 0) {
-        printf("mainstream-app: sources=%u sinks=%u buffers=%u batch-meta=%u\n", app.stats->sources,
-               app.stats->sinks, app.stats->buffers, app.stats->batch_meta);
+        printf("mainstream-app: sources=%u sinks=%u buffers=%u batch-meta=%u "
+               "gpu0-mux=%u host-mux=%u gpu0-infer-in=%u host-infer-in=%u "
+               "gpu0-hip-compose=%" G_GUINT64_FORMAT " "
+               "va-direct-import=%" G_GUINT64_FORMAT " va-host-bridge=%" G_GUINT64_FORMAT "\n",
+               app.stats->sources, app.stats->sinks, app.stats->buffers, app.stats->batch_meta,
+               app.stats->gpu0_mux_batches, app.stats->host_mux_batches,
+               app.stats->gpu0_infer_input_batches, app.stats->host_infer_input_batches,
+               app.stats->gpu0_hip_compositions, app.stats->va_direct_imports,
+               app.stats->va_host_bridges);
     }
     {
         int rc = app.rc;

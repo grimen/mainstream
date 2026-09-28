@@ -431,6 +431,37 @@ static void test_two_imported_sources_device_only(void)
     gst_object_unref(mux);
 }
 
+/* A successful device compose must leave the calling HIP thread ready for
+ * the next graph stage, even after an earlier recoverable HIP API error. */
+static void test_device_compose_clears_stale_hip_error(void)
+{
+#ifdef __HIP_PLATFORM_AMD__
+    GstBuffer *in = make_device_nv12_buf(320, 240, 91);
+    NvBufSurfaceCreateParams p = {0};
+    NvBufSurface *dst = NULL;
+    CHECK(in != NULL, "device input for HIP error handoff");
+    p.width = 160;
+    p.height = 120;
+    p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    CHECK(NvBufSurfaceCreate(&dst, 1, &p) == 0, "device batch for HIP error handoff");
+    if (in && dst) {
+        (void)hipGetLastError();
+        CHECK(hipMemcpy(NULL, NULL, 1, hipMemcpyDeviceToDevice) != hipSuccess,
+              "seed recoverable HIP error");
+        CHECK(gst_nv_mux_hip_compose_frame(in, NULL, dst, 0, TRUE, 0),
+              "scaled device kernel composes after earlier HIP error");
+        CHECK(hipGetLastError() == hipSuccess,
+              "device compose leaves no stale HIP error for downstream kernels");
+    }
+    if (in)
+        gst_buffer_unref(in);
+    if (dst)
+        NvBufSurfaceDestroy(dst);
+#endif
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -451,6 +482,7 @@ int main(int argc, char **argv)
     CHECK(gst_nvmultistream_register(NULL), "register nvstreammux");
     test_device_inputs_d2d_no_h2d();
     test_two_imported_sources_device_only();
+    test_device_compose_clears_stale_hip_error();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

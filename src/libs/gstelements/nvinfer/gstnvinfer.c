@@ -22,6 +22,7 @@
 #include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
 #include "nvdsmeta.h"
+#include "../mux/mux_surface_meta.h"
 
 #include <gst/video/video.h>
 #include <string.h>
@@ -387,10 +388,20 @@ static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h)
 
 static NvBufSurface *gst_nvinfer_peek_surface(GstBuffer *buf)
 {
+    NvBufSurface *surface;
     if (!buf)
         return NULL;
-    return gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
-                                     g_quark_from_static_string("nvbufsurface"));
+    surface = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                        g_quark_from_static_string("nvbufsurface"));
+    if (surface)
+        return surface;
+    surface = gst_nv_mux_surface_meta_peek(buf);
+    /* The copied meta already owns the surface lease. Qdata is an alias for
+     * downstream consumers on this same GstBuffer, not another owner. */
+    if (surface && gst_buffer_is_writable(buf))
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf),
+                                  g_quark_from_static_string("nvbufsurface"), surface, NULL);
+    return surface;
 }
 
 static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
@@ -408,6 +419,9 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
         w = GST_VIDEO_INFO_WIDTH(&self->vinfo);
         h = GST_VIDEO_INFO_HEIGHT(&self->vinfo);
     }
+    /* GstBuffer copies drop qdata. Restore the leased device surface before
+     * any inference skip so downstream HIP elements still receive it. */
+    surf = gst_nvinfer_peek_surface(buf);
     batch = ensure_batch(buf, w, h);
     if (!batch)
         return GST_FLOW_OK;
@@ -424,7 +438,6 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
     }
 
     /* Same qdata quark as mux wrap / convert peek. Dummy still reads device. */
-    surf = gst_nvinfer_peek_surface(buf);
     if (surf && surf->memType == NVBUF_MEM_CUDA_DEVICE) {
         if (nvinfer_engine_note_device_surface(surf, 0))
             GST_WARNING_OBJECT(self, "nvinfer read CUDA_DEVICE NvBufSurface");
