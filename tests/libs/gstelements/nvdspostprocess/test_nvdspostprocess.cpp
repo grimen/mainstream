@@ -484,6 +484,52 @@ static void test_fp16_classifier_and_batched_segmentation(void)
     nvds_destroy_batch_meta(batch);
 }
 
+/* The shipped DS config_detector.yml names separate coverage and bbox grids.
+ * A single confident cell must become one detector object. */
+static void test_resnet_pair_contract(void)
+{
+    NvDsPostprocessCfg cfg;
+    char path[512];
+    snprintf(path, sizeof path, "%s/config_resnet.yml", POSTPROCESS_FIXTURE_DIR);
+    CHECK(nvdspostprocess_cfg_parse(&cfg, path), "ResNet detector config parses");
+    NvDsFrameMeta *frame = NULL;
+    NvDsBatchMeta *batch = make_batch(&frame);
+    float coverage[] = {.9f};
+    float boxes[] = {0.f, 0.f, 10.f / 35.f, 20.f / 35.f};
+    NvDsInferLayerInfo layers[2];
+    memset(layers, 0, sizeof layers);
+    layers[0].layerName = "output_cov/Sigmoid";
+    layers[0].dataType = FLOAT;
+    layers[0].buffer = coverage;
+    layers[0].inferDims.numDims = 3;
+    layers[0].inferDims.d[0] = 1;
+    layers[0].inferDims.d[1] = 1;
+    layers[0].inferDims.d[2] = 1;
+    layers[0].inferDims.numElements = 1;
+    layers[1].layerName = "output_bbox/BiasAdd";
+    layers[1].dataType = FLOAT;
+    layers[1].buffer = boxes;
+    layers[1].inferDims.numDims = 3;
+    layers[1].inferDims.d[0] = 4;
+    layers[1].inferDims.d[1] = 1;
+    layers[1].inferDims.d[2] = 1;
+    layers[1].inferDims.numElements = 4;
+    NvDsInferTensorMeta tensor;
+    memset(&tensor, 0, sizeof tensor);
+    tensor.unique_id = 10;
+    tensor.num_output_layers = 2;
+    tensor.output_layers_info = layers;
+    tensor.network_info.width = 64;
+    tensor.network_info.height = 64;
+    CHECK(nvdspostprocess_parse_tensor(batch, frame, &tensor, &cfg) == 1,
+          "coverage and bbox pair yields one object");
+    NvDsObjectMeta *obj = frame->obj_meta_list ? (NvDsObjectMeta *)frame->obj_meta_list->data : NULL;
+    CHECK(obj && obj->confidence == .9f && obj->rect_params.width == 22.f &&
+              obj->rect_params.height == 42.f,
+          "ResNet cell box scales from 64x64 network to 128x128 frame");
+    nvds_destroy_batch_meta(batch);
+}
+
 /* The tensor-meta contract permits device-only outputs. Exercise a real HIP
  * allocation and H2D copy; a host parser must retrieve it before decoding. */
 static void test_hip_device_tensor_contract(void)
@@ -497,7 +543,7 @@ static void test_hip_device_tensor_contract(void)
     auto allocate = (int (*)(void **, size_t))dlsym(hip, "hipMalloc");
     auto copy = (int (*)(void *, const void *, size_t, int))dlsym(hip, "hipMemcpy");
     auto release = (int (*)(void *))dlsym(hip, "hipFree");
-    auto device_name = (int (*)(char *, int, int))dlsym(hip, "hipGetDeviceName");
+    auto device_name = (int (*)(char *, int, int))dlsym(hip, "hipDeviceGetName");
     auto set_device = (int (*)(int))dlsym(hip, "hipSetDevice");
     int devices = 0;
     if (!get_count || !allocate || !copy || !release || get_count(&devices) != 0 || devices < 1) {
@@ -565,6 +611,7 @@ int main(int argc, char **argv)
     test_classifier_contract();
     test_segmentation_contract();
     test_fp16_classifier_and_batched_segmentation();
+    test_resnet_pair_contract();
     test_hip_device_tensor_contract();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
