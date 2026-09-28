@@ -24,3 +24,5 @@
 **Fleet runtime:** Herdr + GitHub coordination per [SETUP.md](SETUP.md) (spec §15.3): `spawn-packet <id>` = worktree + lane agent + packet-as-prompt.
 
 Wave 2 (hardware week — packets cut 2026-09-17): [S spike](S-interop-spike.md) · [B1 NvBufSurface-over-VA](B1-nvbufsurface-va.md) · [B2 nvvideoconvert element](B2-nvvideoconvert.md) · [B3 muxer bring-up](B3-muxer-parity.md) · [B4 MIGraphX functional](B4-migraphx-functional.md) · [B5 encode elements + SW fallback](B5-encode-elements.md) · [B6 OSD bring-up](B6-osd-bringup.md). Phase-3 additions: [A11 SORT/ByteTrack trackers](A11-trackers-sort-bytetrack.md).
+
+Current hardware acceptance packet: [#545 renderD128 VA decode plus HIP app stability](545-renderd128-va-hip-reset.md) (architect request #564; starts after this packet merges).
