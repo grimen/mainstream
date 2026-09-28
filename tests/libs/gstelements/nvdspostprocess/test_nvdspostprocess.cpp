@@ -780,9 +780,22 @@ static void test_invalid_segmentation_element_config(void)
             bus, 5 * GST_SECOND, (GstMessageType)(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
         CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR,
               "invalid segmentation config raises a GStreamer error before EOS");
+        if (msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+            GError *received = NULL;
+            gst_message_parse_error(msg, &received, NULL);
+            CHECK(received && received->domain == GST_RESOURCE_ERROR &&
+                      received->code == GST_RESOURCE_ERROR_SETTINGS,
+                  "invalid segmentation config reports resource settings error");
+            g_clear_error(&received);
+        }
         if (msg)
             gst_message_unref(msg);
         gst_element_set_state(pipe, GST_STATE_NULL);
+        if (i == 2) {
+            snprintf(path, sizeof path, "%s/config_segmentation_nhwc.yml", POSTPROCESS_FIXTURE_DIR);
+            g_object_set(post, "postprocesslib-config-file", path, NULL);
+            wait_eos(pipe, "valid config restart EOS", 5 * GST_SECOND);
+        }
         gst_object_unref(bus);
         gst_object_unref(post);
         gst_object_unref(pipe);
@@ -973,27 +986,55 @@ static GstPadProbeReturn attach_preprocessor_roi(GstPad *pad, GstPadProbeInfo *i
     if (copied) {
         NvDsFrameMeta *second = nvds_acquire_frame_meta_from_pool(batch);
         second->source_id = 1;
-        second->source_frame_width = 256;
+        second->source_frame_width = 200;
         second->source_frame_height = 100;
         nvds_add_frame_meta_to_batch(batch, second);
-        NvDsObjectMeta *parent = nvds_acquire_obj_meta_from_pool(batch);
-        parent->class_id = 0;
-        parent->object_id = 42;
-        parent->rect_params.left = 50;
-        parent->rect_params.top = 10;
-        parent->rect_params.width = 128;
-        parent->rect_params.height = 64;
-        nvds_add_obj_meta_to_frame(second, parent, NULL);
-        NvDsRoiMeta *object_roi = (NvDsRoiMeta *)roi_meta_copy(rum, NULL);
-        object_roi->frame_meta = second;
-        object_roi->object_meta = parent;
-        object_roi->roi.left = parent->rect_params.left;
-        NvDsUserMeta *second_um = nvds_acquire_user_meta_from_pool(batch);
-        second_um->user_meta_data = object_roi;
-        second_um->base_meta.meta_type = (NvDsMetaType)NVDS_ROI_META;
-        second_um->base_meta.copy_func = roi_meta_copy;
-        second_um->base_meta.release_func = roi_meta_free;
-        nvds_add_user_meta_to_frame(second, second_um);
+        NvDsObjectMeta *lookalike = nvds_acquire_obj_meta_from_pool(batch);
+        lookalike->object_id = 43;
+        lookalike->rect_params.left = 180;
+        lookalike->rect_params.top = 10;
+        lookalike->rect_params.width = 20;
+        lookalike->rect_params.height = 20;
+        nvds_add_obj_meta_to_frame(second, lookalike, NULL);
+        for (int i = 0; i < 2; i++) {
+            NvDsObjectMeta *parent = nvds_acquire_obj_meta_from_pool(batch);
+            parent->object_id = i ? 44 : 42;
+            parent->rect_params.left = 180;
+            parent->rect_params.top = 10;
+            parent->rect_params.width = 40; /* clipped at the frame boundary */
+            parent->rect_params.height = 20;
+            nvds_add_obj_meta_to_frame(second, parent, NULL);
+            NvDsRoiMeta *object_roi = (NvDsRoiMeta *)roi_meta_copy(rum, NULL);
+            object_roi->frame_meta = second;
+            object_roi->object_meta = parent;
+            object_roi->roi.left = 180;
+            object_roi->roi.top = 10;
+            object_roi->roi.width = 20;
+            object_roi->roi.height = 20;
+            object_roi->scale_ratio_x = object_roi->scale_ratio_y = 3.2;
+            object_roi->offset_top = 0;
+            NvDsUserMeta *inner = (NvDsUserMeta *)object_roi->roi_user_meta_list->data;
+            NvDsInferTensorMeta *tm = (NvDsInferTensorMeta *)inner->user_meta_data;
+            float *box = (float *)tm->output_layers_info[1].buffer;
+            box[0] = box[1] = .5f / 35.f;
+            box[2] = box[3] = (31.f - .5f) / 35.f;
+            NvDsUserMeta *object_um = nvds_acquire_user_meta_from_pool(batch);
+            object_um->user_meta_data = object_roi;
+            object_um->base_meta.meta_type = (NvDsMetaType)NVDS_ROI_META;
+            object_um->base_meta.copy_func = roi_meta_copy;
+            object_um->base_meta.release_func = roi_meta_free;
+            nvds_add_user_meta_to_obj(parent, object_um);
+            if (i == 0) {
+                /* A frame-owned copy has a stale object pointer. Its clipped
+                 * crop is identical to the different lookalike object. */
+                NvDsUserMeta *ambiguous = nvds_acquire_user_meta_from_pool(batch);
+                ambiguous->user_meta_data = roi_meta_copy(object_um, NULL);
+                ambiguous->base_meta.meta_type = (NvDsMetaType)NVDS_ROI_META;
+                ambiguous->base_meta.copy_func = roi_meta_copy;
+                ambiguous->base_meta.release_func = roi_meta_free;
+                nvds_add_user_meta_to_frame(second, ambiguous);
+            }
+        }
         NvDsBatchMeta *copy = (NvDsBatchMeta *)nvds_batch_meta_copy_func(batch, NULL);
         nvds_destroy_batch_meta(batch);
         batch = copy;
@@ -1022,12 +1063,19 @@ static GstPadProbeReturn inspect_preprocessor_roi(GstPad *pad, GstPadProbeInfo *
         for (GList *l = frame->obj_meta_list; l; l = l->next) {
             NvDsObjectMeta *obj = (NvDsObjectMeta *)l->data;
             acc->objects++;
-            if (fabsf(obj->rect_params.left - (frame->source_id ? 130.f : 110.f)) < .1f &&
-                fabsf(obj->rect_params.top - 18.f) < .1f &&
-                fabsf(obj->rect_params.width - 48.f) < .1f &&
-                fabsf(obj->rect_params.height - 56.f) < .1f) {
+            gboolean box_ok = frame->source_id == 0
+                                  ? fabsf(obj->rect_params.left - 110.f) < .1f &&
+                                        fabsf(obj->rect_params.top - 18.f) < .1f &&
+                                        fabsf(obj->rect_params.width - 48.f) < .1f &&
+                                        fabsf(obj->rect_params.height - 56.f) < .1f
+                                  : fabsf(obj->rect_params.left - 180.f) < .1f &&
+                                        fabsf(obj->rect_params.top - 10.f) < .1f &&
+                                        fabsf(obj->rect_params.width - 10.f) < .1f &&
+                                        fabsf(obj->rect_params.height - 10.f) < .1f;
+            if (box_ok) {
                 acc->box_ok++;
-                if (frame->source_id == 1 && obj->parent && obj->parent->object_id == 42)
+                if (frame->source_id == 1 && obj->parent &&
+                    (obj->parent->object_id == 42 || obj->parent->object_id == 44))
                     acc->parent_ok++;
             }
         }
@@ -1090,8 +1138,8 @@ static void test_copied_preprocessor_roi_pipeline(void)
                       NULL);
     gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER, inspect_preprocessor_roi, &acc, NULL);
     wait_eos(pipe, "copied ROI EOS", 15 * GST_SECOND);
-    CHECK(acc.objects == 3 && acc.box_ok == 2 && acc.parent_ok == 1,
-          "copied ROIs retain distinct frames and resolve the object parent");
+    CHECK(acc.objects == 6 && acc.box_ok == 3 && acc.parent_ok == 2,
+          "copied object-owned ROIs retain parents despite clipping and duplicate rectangles");
     gst_object_unref(sink);
     gst_object_unref(src);
     gst_object_unref(post);
