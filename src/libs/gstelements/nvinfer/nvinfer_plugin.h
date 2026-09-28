@@ -4,6 +4,8 @@
 #define NVINFER_PLUGIN_H
 
 #include <glib.h>
+#include <stddef.h>
+#include <stdint.h>
 
 G_BEGIN_DECLS
 
@@ -26,6 +28,17 @@ gboolean nvinfer_plugin_init_inputs(NvInferPlugin *p, unsigned max_batch, unsign
  * if the custom-lib registered nvinfer_iplugin. prefer_device=1 uses HIP
  * scratch when a device exists. */
 gboolean nvinfer_plugin_enqueue(NvInferPlugin *p, int prefer_device);
+
+/* Invoke the custom layer on a copy of the actual FP32 inference tensor.
+ * output is owned by p until its next invocation or close. Input ownership
+ * and residency are preserved. */
+gboolean nvinfer_plugin_process_tensor(NvInferPlugin *p, const float *input, int device,
+                                       const int64_t *shape, int32_t ndim, const float **output);
+
+/* Internal guard used before copying a MIGraphX result into a provider tensor. */
+gboolean nvinfer_plugin_dense_fp32_layout(int type, const size_t *lengths, const size_t *strides,
+                                          size_t ndim, const int64_t *expected,
+                                          size_t expected_ndim);
 
 G_END_DECLS
 

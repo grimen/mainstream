@@ -176,21 +176,36 @@ if(TARGET gstelements_nvinfer_hip)
                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()
 
+add_library(nvinfer_test_plugin_standalone SHARED nvinfer_test_plugin_standalone.c)
+target_include_directories(nvinfer_test_plugin_standalone PRIVATE
+                           "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
+                           "${CMAKE_SOURCE_DIR}/../includes")
+target_compile_options(nvinfer_test_plugin_standalone PRIVATE -Wall -Wextra -Werror)
+set_target_properties(nvinfer_test_plugin_standalone PROPERTIES POSITION_INDEPENDENT_CODE ON
+                      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
 add_executable(test_nvinfer_plugin test_nvinfer_plugin.c)
 target_link_libraries(test_nvinfer_plugin PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_nvinfer_plugin PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(test_nvinfer_plugin PRIVATE
     "NVINFER_TEST_PLUGIN_LIB=\"$<TARGET_FILE:nvinfer_test_plugin>\""
-    "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\"")
-add_dependencies(test_nvinfer_plugin nvinfer_test_plugin nvinfer_test_parse_custom)
+    "NVINFER_TEST_STANDALONE_LIB=\"$<TARGET_FILE:nvinfer_test_plugin_standalone>\""
+    "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\""
+    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
+add_dependencies(test_nvinfer_plugin nvinfer_test_plugin nvinfer_test_plugin_standalone
+                 nvinfer_test_parse_custom)
 add_test(NAME nvinfer_plugin COMMAND test_nvinfer_plugin)
 set_tests_properties(nvinfer_plugin PROPERTIES TIMEOUT 60)
 
 add_executable(test_nvinfer_plugin_hip test_nvinfer_plugin_hip.c)
 target_link_libraries(test_nvinfer_plugin_hip PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_nvinfer_plugin_hip PRIVATE -Wall -Wextra -Werror)
+if(TARGET gstelements_nvinfer_hip)
+    target_compile_definitions(test_nvinfer_plugin_hip PRIVATE MAINSTREAM_HAVE_HIP=1)
+endif()
 target_compile_definitions(test_nvinfer_plugin_hip PRIVATE
-    "NVINFER_TEST_PLUGIN_LIB=\"$<TARGET_FILE:nvinfer_test_plugin>\"")
+    "NVINFER_TEST_PLUGIN_LIB=\"$<TARGET_FILE:nvinfer_test_plugin>\""
+    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
 add_dependencies(test_nvinfer_plugin_hip nvinfer_test_plugin)
 add_test(NAME nvinfer_plugin_hip COMMAND test_nvinfer_plugin_hip)
 set_tests_properties(nvinfer_plugin_hip PROPERTIES

@@ -1622,6 +1622,8 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
     int32_t n_selected = 0;
     int fw = 0, fh = 0;
     int have_prog;
+    const float *plugin_input = NULL;
+    int64_t plugin_shape[4];
 
     if (!e || !frame || !batch)
         return FALSE;
@@ -1670,7 +1672,29 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
             inbuf = preproc(e, vf, &C, &H, &W, &in_dev);
         if (!inbuf)
             return FALSE;
-        if (!run_preprocessed(e, inbuf, in_dev, C, H, W, &outs, &n_out)) {
+        if (nvinfer_plugin_loaded(e->plugin)) {
+            plugin_shape[0] = 1;
+            if (e->cfg.network_input_order == 1) {
+                plugin_shape[1] = H;
+                plugin_shape[2] = W;
+                plugin_shape[3] = C;
+            }
+            else {
+                plugin_shape[1] = C;
+                plugin_shape[2] = H;
+                plugin_shape[3] = W;
+            }
+            if (!nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
+                                            (unsigned)W, (unsigned)H, (unsigned)C) ||
+                !nvinfer_plugin_process_tensor(e->plugin, inbuf, in_dev, plugin_shape, 4,
+                                               &plugin_input)) {
+                if (!e->bound_tensor)
+                    release_inbuf(inbuf, in_dev);
+                return FALSE;
+            }
+        }
+        if (!run_preprocessed(e, (float *)(plugin_input ? plugin_input : inbuf), in_dev, C, H, W,
+                              &outs, &n_out)) {
             if (!e->bound_tensor)
                 release_inbuf(inbuf, in_dev);
             return FALSE;
@@ -1702,17 +1726,18 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
         }
     }
 
-    if (nvinfer_plugin_loaded(e->plugin)) {
+    if (!have_prog && nvinfer_plugin_loaded(e->plugin)) {
         unsigned net_w =
             e->cfg.infer_w > 0 ? (unsigned)e->cfg.infer_w : (unsigned)(fw > 0 ? fw : 0);
         unsigned net_h =
             e->cfg.infer_h > 0 ? (unsigned)e->cfg.infer_h : (unsigned)(fh > 0 ? fh : 0);
         unsigned net_c = e->cfg.infer_c > 0 ? (unsigned)e->cfg.infer_c : 3u;
-        (void)nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
-                                         net_w, net_h, net_c);
+        if (!nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
+                                        net_w, net_h, net_c))
+            return FALSE;
         /* Scratch enqueue — does not mutate model input (YOLO path unchanged). */
         if (!nvinfer_plugin_enqueue(e->plugin, nvinfer_engine_hip_available()))
-            GST_WARNING("nvinfer: plugin enqueue failed");
+            return FALSE;
     }
 
     if (e->custom_classifier_wanted)
@@ -1754,6 +1779,8 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
     int32_t n_out = 0;
     ProviderTensor *selected = NULL;
     int32_t n_selected = 0;
+    const float *plugin_input = NULL;
+    int64_t plugin_shape[4];
 
     if (!nvinfer_engine_ready(e) || !frame || !batch || !obj)
         return FALSE;
@@ -1814,6 +1841,13 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
             e->active_parent = NULL;
             return TRUE;
         }
+        if (nvinfer_plugin_loaded(e->plugin)) {
+            if (!nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
+                                            (unsigned)rw, (unsigned)rh,
+                                            e->cfg.infer_c > 0 ? (unsigned)e->cfg.infer_c : 3u))
+                return FALSE;
+            return nvinfer_plugin_enqueue(e->plugin, nvinfer_engine_hip_available());
+        }
         return FALSE;
     }
     if (!e->bound_tensor && !vf &&
@@ -1830,7 +1864,29 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
         inbuf = preproc_roi(e, vf, rx, ry, rw, rh, &C, &H, &W, &in_dev);
     if (!inbuf)
         return FALSE;
-    if (!run_preprocessed(e, inbuf, in_dev, C, H, W, &outs, &n_out)) {
+    if (nvinfer_plugin_loaded(e->plugin)) {
+        plugin_shape[0] = 1;
+        if (e->cfg.network_input_order == 1) {
+            plugin_shape[1] = H;
+            plugin_shape[2] = W;
+            plugin_shape[3] = C;
+        }
+        else {
+            plugin_shape[1] = C;
+            plugin_shape[2] = H;
+            plugin_shape[3] = W;
+        }
+        if (!nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
+                                        (unsigned)W, (unsigned)H, (unsigned)C) ||
+            !nvinfer_plugin_process_tensor(e->plugin, inbuf, in_dev, plugin_shape, 4,
+                                           &plugin_input)) {
+            if (!e->bound_tensor)
+                release_inbuf(inbuf, in_dev);
+            return FALSE;
+        }
+    }
+    if (!run_preprocessed(e, (float *)(plugin_input ? plugin_input : inbuf), in_dev, C, H, W, &outs,
+                          &n_out)) {
         if (!e->bound_tensor)
             release_inbuf(inbuf, in_dev);
         return FALSE;
@@ -1893,7 +1949,8 @@ gboolean nvinfer_engine_infer_objects(NvInferEngine *e, GstVideoFrame *vf, NvDsF
 {
     if (!nvinfer_engine_ready(e) || !frame || !batch ||
         (!vf && !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE) &&
-         !e->custom_parse_wanted && !e->custom_classifier_wanted))
+         !e->custom_parse_wanted && !e->custom_classifier_wanted &&
+         !nvinfer_plugin_loaded(e->plugin)))
         return FALSE;
     GPtrArray *candidates = g_ptr_array_new();
     for (NvDsMetaList *ol = frame->obj_meta_list; ol; ol = ol->next)

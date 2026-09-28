@@ -165,7 +165,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | cluster-mode 3 ClusterHybrid+NMS | `done · full` | — | cpu | CPU | #124 |
 | cluster-mode 4 none | `done · full` | — | cpu | CPU | `nvinfer_cluster.c` |
 | Custom bbox parsers (YOLO etc.) | `done · partial` | S | cpu | `custom-lib-name` CPU parse | `NvDsInferParseCustomFunc` #192 #326 |
-| IPlugin / PluginFactory | `done · partial` | L | gpu | HIP enqueue + `NvDsInferPluginFactoryRuntimeGet` (no NvInfer.h) | `nvinfer_plugin.cpp` #190 #327 |
+| IPlugin / PluginFactory | `done · full` | L | gpu | HIP enqueue + MIGraphX custom op on real inference tensors; `NvDsInferPluginFactoryRuntimeGet` (no NvInfer.h) | `nvinfer_plugin.cpp` #190 #327 |
 | INT8 auto-calibration | `done · partial` | M | gpu | MIGraphX quantize (not TRT calibrator) | #193 #328 |
 | `nvinferserver` (Triton) | `done · partial` | L | gpu | YAML/pbtxt subset; ORT if present else MIGraphX | `gstelements/nvinferserver/` #194 #329 |
 | `nvdspreprocess` | `done · partial` | M | gpu | HIP ROI tensor (GREEN fork) | `gstelements/nvdspreprocess/` #191 #330 |
