@@ -236,21 +236,25 @@ static GstClockTime cache_snapshot(GQueue *cache, GQueue *out, GstClockTime from
 
 /*
  * Push a Start snapshot downstream from the pad's streaming thread, ahead of
- * the buffer being probed. The probe lets these through via *replaying.
+ * the buffer being probed. Chaining to the peer avoids reentering this source
+ * pad's probe, which can hold the stream lock on older GStreamer versions.
  */
 static void replay_push(GstPad *pad, GQueue *q, gboolean *replaying)
 {
+    GstPad *peer = gst_pad_get_peer(pad);
     GstBuffer *buf;
-    GstFlowReturn ret = GST_FLOW_OK;
+    GstFlowReturn ret = peer ? GST_FLOW_OK : GST_FLOW_NOT_LINKED;
 
     *replaying = TRUE;
     while ((buf = g_queue_pop_head(q))) {
         if (ret == GST_FLOW_OK)
-            ret = gst_pad_push(pad, buf);
+            ret = gst_pad_chain(peer, buf);
         else
             gst_buffer_unref(buf);
     }
     *replaying = FALSE;
+    if (peer)
+        gst_object_unref(peer);
 }
 
 static void ensure_debug(void)
