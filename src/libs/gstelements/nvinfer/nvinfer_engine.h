@@ -48,6 +48,7 @@ int nvinfer_engine_hip_available(void);
 
 /* Last provider_run input: 1 = HIP device pointer (zero-copy), 0 = host. */
 int nvinfer_engine_last_input_device(void);
+uint64_t nvinfer_engine_preprocess_provider_runs(void);
 
 /* D2H copies of the input CxHxW float tensor. Device path must stay 0. */
 uint64_t nvinfer_engine_input_tensor_d2h_count(void);
@@ -56,6 +57,11 @@ uint64_t nvinfer_engine_input_tensor_d2h_count(void);
 int nvinfer_engine_device_surface_reads(void);
 int nvinfer_engine_note_device_surface(NvBufSurface *surf, guint idx);
 void nvinfer_engine_bind_surface(NvInferEngine *e, NvBufSurface *surf, guint idx);
+/* Borrow a producer-owned tensor for the next synchronous inference call. */
+void nvinfer_engine_bind_tensor(NvInferEngine *e, const float *tensor, int device, int channels,
+                                int height, int width, int x, int y, int roi_width, int roi_height);
+void nvinfer_engine_bind_tensor_transform(NvInferEngine *e, float scale_x, float scale_y,
+                                          float pad_x, float pad_y);
 /* Binary float tensor IO shared by the input/output debug paths. */
 gboolean nvinfer_engine_tensor_file_io(const void *tensor, size_t bytes, gboolean device,
                                        FILE *file, gboolean read_file);

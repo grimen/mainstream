@@ -374,7 +374,6 @@ static void test_unsupported_config_key_gate(void)
         "[property]\nmodel-engine-file=model.engine\n",
         "[property]\noutput-tensor-meta=1\n",
         "[property]\noutput-instance-mask=true\n",
-        "[property]\ninput-tensor-meta=true\n",
         "[property]\nlayer-device-precision=output:fp16:gpu\n",
         "[property]\nmaintain-aspect-ratio=maybe\n",
         "[class-attrs-0]\nnms-iou-threshold=1.5\n",
@@ -386,6 +385,11 @@ static void test_unsupported_config_key_gate(void)
         CHECK(cfg.batch_size == 4, "rejected key preserves last valid config");
         g_clear_error(&err);
     }
+    CHECK(g_file_set_contents(path, "[property]\nbatch-size=4\ninput-tensor-meta=true\n", -1, NULL),
+          "write supported tensor-meta config");
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && cfg.input_tensor_meta,
+          "input tensor metadata config is supported");
+    g_clear_error(&err);
     CHECK(g_file_set_contents(path,
                               "[property]\nbatch-size=3\nenable-dla=1\n"
                               "use-dla-core=0\nmaintain-aspect-ratio=true\n",

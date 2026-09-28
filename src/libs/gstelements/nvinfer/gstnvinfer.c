@@ -17,6 +17,7 @@
 
 #include "nvinfer_cfg.h"
 #include "nvinfer_engine.h"
+#include "preprocess_meta_bridge.h"
 
 #include "gst-nvdscustomevent.h"
 #include "gst-nvevent.h"
@@ -523,6 +524,7 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
                 g_free(self->config_path);
                 self->config_path = g_strdup(p);
                 self->raw_output_file_write = self->cfg.raw_output_file_write;
+                self->input_tensor_meta = self->cfg.input_tensor_meta;
                 self->buffer_index = 0;
                 self->skip_left = 0;
                 self->clip_outside_roi = self->cfg.clip_object_outside_roi;
@@ -591,6 +593,7 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
             break;
         case PROP_INPUT_TENSOR_META:
             self->input_tensor_meta = g_value_get_boolean(value);
+            self->cfg.input_tensor_meta = self->input_tensor_meta;
             break;
         case PROP_CLIP_OBJECT_OUTSIDE_ROI:
             self->clip_outside_roi = g_value_get_boolean(value);
@@ -756,6 +759,38 @@ static NvBufSurface *gst_nvinfer_peek_surface(GstBuffer *buf)
     return surface;
 }
 
+typedef struct {
+    GstNvInfer *self;
+    NvDsBatchMeta *batch;
+} TensorMetaInfer;
+
+static gboolean infer_tensor_unit(const NvInferPreprocessUnit *unit, gpointer data)
+{
+    TensorMetaInfer *ctx = (TensorMetaInfer *)data;
+    GstNvInfer *self = ctx->self;
+    gboolean ok = FALSE;
+    if (unit->gpu_id != self->cfg.gpu_id ||
+        (self->cfg.infer_c > 0 && unit->channels != self->cfg.infer_c) ||
+        (self->cfg.infer_h > 0 && unit->height != self->cfg.infer_h) ||
+        (self->cfg.infer_w > 0 && unit->width != self->cfg.infer_w) ||
+        (self->cfg.process_mode == PROCESS_MODEL_OBJECTS && !unit->object) ||
+        (self->cfg.process_mode != PROCESS_MODEL_OBJECTS && unit->object))
+        return FALSE;
+    nvinfer_engine_bind_tensor(self->engine, unit->tensor, unit->device, unit->channels,
+                               unit->height, unit->width, (int)unit->roi.roi.left,
+                               (int)unit->roi.roi.top, (int)unit->roi.roi.width,
+                               (int)unit->roi.roi.height);
+    nvinfer_engine_bind_tensor_transform(self->engine, (float)unit->roi.scale_ratio_x,
+                                         (float)unit->roi.scale_ratio_y,
+                                         (float)unit->roi.offset_left, (float)unit->roi.offset_top);
+    if (unit->object)
+        ok = nvinfer_engine_infer_object(self->engine, NULL, unit->frame, ctx->batch, unit->object);
+    else
+        ok = nvinfer_engine_infer_frame(self->engine, NULL, unit->frame, ctx->batch);
+    nvinfer_engine_bind_tensor(self->engine, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
+    return ok;
+}
+
 static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
 {
     GstNvInfer *self = GST_NVINFER(trans);
@@ -804,7 +839,35 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
 
     if (!nvinfer_engine_ready(self->engine)) {
         nvinfer_engine_bind_surface(self->engine, NULL, 0);
+        if (self->input_tensor_meta) {
+            GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND,
+                              ("nvinfer model backend unavailable for tensor metadata"),
+                              ("configure a loadable model before input-tensor-from-meta=1"));
+            return GST_FLOW_ERROR;
+        }
         return GST_FLOW_OK;
+    }
+
+    if (self->input_tensor_meta) {
+        gchar *error = NULL;
+        TensorMetaInfer ctx = {self, batch};
+        int consumed = self->async_worker
+                           ? -1
+                           : nvinfer_preprocess_meta_foreach(batch, self->cfg.unique_id,
+                                                             self->cfg.network_input_order,
+                                                             infer_tensor_unit, &ctx, &error);
+        nvinfer_engine_bind_surface(self->engine, NULL, 0);
+        if (consumed > 0)
+            return GST_FLOW_OK;
+        if (consumed == 0 && self->cfg.process_mode == PROCESS_MODEL_OBJECTS)
+            return GST_FLOW_OK;
+        GST_ELEMENT_ERROR(self, STREAM, FAILED, ("preprocess tensor metadata inference failed"),
+                          ("%s", error ? error
+                                 : consumed == 0
+                                     ? "no matching preprocess tensor metadata"
+                                     : "asynchronous tensor metadata inference is unsupported"));
+        g_free(error);
+        return GST_FLOW_ERROR;
     }
 
     if (self->async_worker)

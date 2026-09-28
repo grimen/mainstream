@@ -102,6 +102,7 @@ typedef struct NvInferCfg {
     gboolean maintain_aspect;
     gboolean symmetric_padding;
     gboolean output_tensor_meta;
+    gboolean input_tensor_meta;
     gboolean output_instance_mask;
     gchar custom_lib_path[NVINFER_CFG_PATH_MAX];
     gchar parse_bbox_func_name[NVINFER_CFG_FUNC_MAX];

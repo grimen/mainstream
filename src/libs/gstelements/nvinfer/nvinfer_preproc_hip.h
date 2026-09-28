@@ -43,6 +43,8 @@ typedef struct NvInferPreprocHipJob {
 
 /* 1 if HIP was compiled in and hipGetDeviceCount > 0. */
 int nvinfer_preproc_hip_available(void);
+/* 1 device, 0 host, -1 invalid. gpu_id receives HIP device for device pointers. */
+int nvinfer_preproc_hip_pointer_device(const void *ptr, int *gpu_id);
 
 /* NV12 (or device RGBA) ROI → CxHxW float on GPU. Letterbox uses maintain-aspect-ratio /
  * symmetric-padding (pad = 0.f). BT.601 limited YUV→RGB. 0 = ok, -1 = fail. */

@@ -1,5 +1,20 @@
 get_filename_component(NVINFER_REPO_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
 
+add_executable(test_nvinfer_preprocess_meta test_nvinfer_preprocess_meta.cpp)
+target_link_libraries(test_nvinfer_preprocess_meta PRIVATE gstelements_nvinfer
+                                                           gstelements_nvdspreprocess)
+target_compile_options(test_nvinfer_preprocess_meta PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvinfer_preprocess_meta PRIVATE
+                           "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""
+                           "NVINFER_MUX_PLUGIN=\"$<TARGET_FILE:gstnvmultistream>\""
+                           "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\"")
+add_dependencies(test_nvinfer_preprocess_meta gstnvmultistream nvinfer_test_parse_custom)
+set_target_properties(test_nvinfer_preprocess_meta PROPERTIES CXX_STANDARD 17
+                                                       LINKER_LANGUAGE CXX)
+add_test(NAME nvinfer_preprocess_meta COMMAND test_nvinfer_preprocess_meta)
+set_tests_properties(nvinfer_preprocess_meta PROPERTIES TIMEOUT 600
+                       SKIP_REGULAR_EXPRESSION "^SKIP")
+
 add_executable(test_nvinfer test_nvinfer.c)
 target_link_libraries(test_nvinfer PRIVATE gstelements_nvinfer)
 target_compile_options(test_nvinfer PRIVATE -Wall -Wextra -Werror)

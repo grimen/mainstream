@@ -1,0 +1,17 @@
+# DS 9.1 SGIE contract: filter by upstream GIE and class, then crop objects.
+[property]
+process-on-frame=0
+operate-on-gie-id=4
+network-input-order=0
+network-input-shape=2;3;4;4
+network-color-format=0
+tensor-data-type=0
+
+[group-0]
+src-ids=7
+operate-on-class-ids=2
+process-on-all-objects=1
+input-object-min-width=2
+input-object-min-height=2
+input-object-max-width=6
+input-object-max-height=6

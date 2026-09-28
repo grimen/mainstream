@@ -54,6 +54,10 @@ struct NvInferEngine {
     gchar backend[32];
     NvBufSurface *preproc_surf;
     guint preproc_idx;
+    const float *bound_tensor;
+    int bound_device, bound_c, bound_h, bound_w;
+    int bound_x, bound_y, bound_roi_w, bound_roi_h;
+    float bound_scale_x, bound_scale_y, bound_pad_x, bound_pad_y;
     NvDsObjectMeta *active_parent; /* set only while parsing one secondary crop */
     int crop_x, crop_y, crop_w, crop_h, frame_w, frame_h;
     void *hip_in;
@@ -206,6 +210,7 @@ static int g_roi_hip_hits;
 static int g_preproc_hip_hits;
 static int g_device_surface_reads;
 static int g_last_input_device;
+static uint64_t g_preprocess_provider_runs;
 
 int nvinfer_engine_roi_hip_hits(void)
 {
@@ -234,6 +239,11 @@ int nvinfer_engine_device_surface_reads(void)
 int nvinfer_engine_last_input_device(void)
 {
     return g_last_input_device;
+}
+
+uint64_t nvinfer_engine_preprocess_provider_runs(void)
+{
+    return g_preprocess_provider_runs;
 }
 
 uint64_t nvinfer_engine_input_tensor_d2h_count(void)
@@ -271,10 +281,47 @@ void nvinfer_engine_bind_surface(NvInferEngine *e, NvBufSurface *surf, guint idx
     e->preproc_idx = idx;
 }
 
+void nvinfer_engine_bind_tensor(NvInferEngine *e, const float *tensor, int device, int channels,
+                                int height, int width, int x, int y, int roi_width, int roi_height)
+{
+    if (!e)
+        return;
+    e->bound_tensor = tensor;
+    e->bound_device = device;
+    e->bound_c = channels;
+    e->bound_h = height;
+    e->bound_w = width;
+    e->bound_x = x;
+    e->bound_y = y;
+    e->bound_roi_w = roi_width;
+    e->bound_roi_h = roi_height;
+    e->bound_scale_x = 1.f;
+    e->bound_scale_y = 1.f;
+    e->bound_pad_x = 0.f;
+    e->bound_pad_y = 0.f;
+}
+
+void nvinfer_engine_bind_tensor_transform(NvInferEngine *e, float scale_x, float scale_y,
+                                          float pad_x, float pad_y)
+{
+    if (!e)
+        return;
+    e->bound_scale_x = scale_x;
+    e->bound_scale_y = scale_y;
+    e->bound_pad_x = pad_x;
+    e->bound_pad_y = pad_y;
+}
+
 #ifndef MAINSTREAM_HAVE_HIP
 int nvinfer_preproc_hip_available(void)
 {
     return 0;
+}
+
+int nvinfer_preproc_hip_pointer_device(const void *ptr, int *gpu_id)
+{
+    (void)gpu_id;
+    return ptr ? 0 : -1;
 }
 
 int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job)
@@ -802,7 +849,7 @@ static NvDsObjectMeta *attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBa
                               : e->cfg.roi_bottom_offset;
     float roi_top = (float)top_offset;
     float roi_bottom = (float)e->frame_h - (float)bottom_offset;
-    if (e->active_parent) {
+    if (e->active_parent || e->bound_tensor) {
         d.left += (float)e->crop_x;
         d.top += (float)e->crop_y;
     }
@@ -890,6 +937,9 @@ static NvDsObjectMeta *attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBa
     return obj;
 }
 
+static void net_to_frame(const NvInferEngine *e, int frame_w, int frame_h, float *sx, float *sy,
+                         float *ox, float *oy);
+
 static void parse_yolo(NvInferEngine *e, const float *out, const int64_t *osh, int32_t nd,
                        int frame_w, int frame_h, NvDsFrameMeta *frame, NvDsBatchMeta *batch)
 {
@@ -931,8 +981,6 @@ static void parse_yolo(NvInferEngine *e, const float *out, const int64_t *osh, i
     int box0 = 0;
     Det *dets = g_new0(Det, (guint)N);
     int ndet = 0;
-    int infer_w = e->cfg.infer_w > 0 ? e->cfg.infer_w : frame_w;
-    int infer_h = e->cfg.infer_h > 0 ? e->cfg.infer_h : frame_h;
     for (int i = 0; i < N; i++) {
         float cx, cy, bw, bh, obj = 1.f;
         if (layout_cn) {
@@ -972,14 +1020,14 @@ static void parse_yolo(NvInferEngine *e, const float *out, const int64_t *osh, i
         float left = cx - bw * 0.5f;
         float top = cy - bh * 0.5f;
         /* pixel space of infer dims → frame */
-        float sx = infer_w > 0 ? (float)frame_w / (float)infer_w : 1.f;
-        float sy = infer_h > 0 ? (float)frame_h / (float)infer_h : 1.f;
+        float sx, sy, ox, oy;
+        net_to_frame(e, frame_w, frame_h, &sx, &sy, &ox, &oy);
         dets[ndet].cls = best;
         dets[ndet].conf = conf;
-        dets[ndet].left = left * sx;
-        dets[ndet].top = top * sy;
-        dets[ndet].width = bw * sx;
-        dets[ndet].height = bh * sy;
+        dets[ndet].left = (left - ox) / sx;
+        dets[ndet].top = (top - oy) / sy;
+        dets[ndet].width = bw / sx;
+        dets[ndet].height = bh / sy;
         ndet++;
     }
     NvDsInferObjectDetectionInfo *objs = g_new0(NvDsInferObjectDetectionInfo, (guint)ndet);
@@ -1029,6 +1077,13 @@ static int preclustering_threshold(const NvInferCfg *cfg, NvDsInferObjectDetecti
 static void net_to_frame(const NvInferEngine *e, int frame_w, int frame_h, float *sx, float *sy,
                          float *ox, float *oy)
 {
+    if (e->bound_tensor) {
+        *sx = e->bound_scale_x;
+        *sy = e->bound_scale_y;
+        *ox = e->bound_pad_x;
+        *oy = e->bound_pad_y;
+        return;
+    }
     float W = (float)e->cfg.infer_w;
     float H = (float)e->cfg.infer_h;
     *sx = 1.f;
@@ -1351,6 +1406,8 @@ static gboolean run_preprocessed(NvInferEngine *e, float *inbuf, int in_device, 
     return FALSE;
 
 write_raw_input:
+    if (e->cfg.input_tensor_meta)
+        g_preprocess_provider_runs++;
     if (e->cfg.raw_output_file_write &&
         !raw_output_layer(e, &ins[0], (size_t)C * (size_t)H * (size_t)W * sizeof(float))) {
         if (*outs)
@@ -1440,7 +1497,9 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     C = e->cfg.infer_c > 0 ? e->cfg.infer_c : 3;
     H = e->cfg.infer_h > 0 ? e->cfg.infer_h : 640;
     W = e->cfg.infer_w > 0 ? e->cfg.infer_w : 640;
-    B = e->cfg.batch_size > 0 ? (int)e->cfg.batch_size : 1;
+    /* Tensor metadata is consumed one ROI at a time, so the provider must
+     * compile the matching per-unit input shape. */
+    B = e->cfg.input_tensor_meta ? 1 : (e->cfg.batch_size > 0 ? (int)e->cfg.batch_size : 1);
     if (e->cfg.network_input_order == 1) {
         e->shape[0] = B;
         e->shape[1] = H;
@@ -1580,33 +1639,56 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
         fw = (int)e->preproc_surf->surfaceList[e->preproc_idx].width;
         fh = (int)e->preproc_surf->surfaceList[e->preproc_idx].height;
     }
+    else if (e->bound_tensor) {
+        fw = (int)(frame->pipeline_width ? frame->pipeline_width : frame->source_frame_width);
+        fh = (int)(frame->pipeline_height ? frame->pipeline_height : frame->source_frame_height);
+    }
     e->active_parent = NULL;
-    e->crop_x = e->crop_y = 0;
+    e->crop_x = e->bound_tensor ? e->bound_x : 0;
+    e->crop_y = e->bound_tensor ? e->bound_y : 0;
+    e->crop_w = e->bound_tensor && e->bound_roi_w > 0 ? e->bound_roi_w : fw;
+    e->crop_h = e->bound_tensor && e->bound_roi_h > 0 ? e->bound_roi_h : fh;
     e->frame_w = fw;
     e->frame_h = fh;
+    if (e->bound_tensor && e->bound_roi_w > 0 && e->bound_roi_h > 0) {
+        fw = e->bound_roi_w;
+        fh = e->bound_roi_h;
+    }
 
     if (have_prog) {
-        if (!vf && !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE))
+        if (!e->bound_tensor && !vf &&
+            !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE))
             return FALSE;
-        inbuf = preproc(e, vf, &C, &H, &W, &in_dev);
+        if (e->bound_tensor) {
+            inbuf = (float *)e->bound_tensor;
+            in_dev = e->bound_device;
+            C = e->bound_c;
+            H = e->bound_h;
+            W = e->bound_w;
+        }
+        else
+            inbuf = preproc(e, vf, &C, &H, &W, &in_dev);
         if (!inbuf)
             return FALSE;
         if (!run_preprocessed(e, inbuf, in_dev, C, H, W, &outs, &n_out)) {
-            release_inbuf(inbuf, in_dev);
+            if (!e->bound_tensor)
+                release_inbuf(inbuf, in_dev);
             return FALSE;
         }
         if (!raw_output_batch(e, outs, n_out)) {
             GST_ERROR("nvinfer: raw output tensor file write failed");
             if (outs && e->ctx)
                 provider_outputs_release(e->ctx, outs);
-            release_inbuf(inbuf, in_dev);
+            if (!e->bound_tensor)
+                release_inbuf(inbuf, in_dev);
             return FALSE;
         }
         if (!nvinfer_cfg_select_outputs(&e->cfg, outs, n_out, &selected, &n_selected)) {
             GST_ERROR("nvinfer: configured output-blob-names missing from model outputs");
             if (outs && e->ctx)
                 provider_outputs_release(e->ctx, outs);
-            release_inbuf(inbuf, in_dev);
+            if (!e->bound_tensor)
+                release_inbuf(inbuf, in_dev);
             return FALSE;
         }
         if (!output_tensor_io(e, selected, n_selected)) {
@@ -1614,7 +1696,8 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
             g_free(selected);
             if (outs && e->ctx)
                 provider_outputs_release(e->ctx, outs);
-            release_inbuf(inbuf, in_dev);
+            if (!e->bound_tensor)
+                release_inbuf(inbuf, in_dev);
             return FALSE;
         }
     }
@@ -1655,7 +1738,8 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
     g_free(selected);
     if (outs && e->ctx)
         provider_outputs_release(e->ctx, outs);
-    release_inbuf(inbuf, in_dev);
+    if (!e->bound_tensor)
+        release_inbuf(inbuf, in_dev);
     return TRUE;
 }
 
@@ -1678,8 +1762,12 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
         parse_custom_classifier(e, NULL, 0, frame, batch, obj, 0, 0);
         return TRUE;
     }
-    fw = vf ? (int)GST_VIDEO_FRAME_WIDTH(vf) : (int)frame->source_frame_width;
-    fh = vf ? (int)GST_VIDEO_FRAME_HEIGHT(vf) : (int)frame->source_frame_height;
+    fw = vf                                         ? (int)GST_VIDEO_FRAME_WIDTH(vf)
+         : e->bound_tensor && frame->pipeline_width ? (int)frame->pipeline_width
+                                                    : (int)frame->source_frame_width;
+    fh = vf                                          ? (int)GST_VIDEO_FRAME_HEIGHT(vf)
+         : e->bound_tensor && frame->pipeline_height ? (int)frame->pipeline_height
+                                                     : (int)frame->source_frame_height;
     if (e->preproc_surf && e->preproc_surf->surfaceList &&
         e->preproc_idx < e->preproc_surf->batchSize) {
         fw = (int)e->preproc_surf->surfaceList[e->preproc_idx].width;
@@ -1687,19 +1775,32 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
     }
     if (fw <= 0 || fh <= 0)
         return FALSE;
-    if (!isfinite(obj->rect_params.left) || !isfinite(obj->rect_params.top) ||
-        !isfinite(obj->rect_params.width) || !isfinite(obj->rect_params.height))
-        return TRUE; /* malformed/outside candidates do not fail the pipeline */
-    double x0 = fmax(0.0, (double)obj->rect_params.left);
-    double y0 = fmax(0.0, (double)obj->rect_params.top);
-    double x1 = fmin((double)fw, (double)obj->rect_params.left + (double)obj->rect_params.width);
-    double y1 = fmin((double)fh, (double)obj->rect_params.top + (double)obj->rect_params.height);
-    if (x1 <= x0 || y1 <= y0)
-        return TRUE;
-    rx = (int)x0;
-    ry = (int)y0;
-    rw = (int)ceil(x1) - rx;
-    rh = (int)ceil(y1) - ry;
+    if (e->bound_tensor) {
+        rx = e->bound_x;
+        ry = e->bound_y;
+        rw = e->bound_roi_w;
+        rh = e->bound_roi_h;
+        if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 || rx > fw || ry > fh || rw > fw - rx ||
+            rh > fh - ry)
+            return FALSE;
+    }
+    else {
+        if (!isfinite(obj->rect_params.left) || !isfinite(obj->rect_params.top) ||
+            !isfinite(obj->rect_params.width) || !isfinite(obj->rect_params.height))
+            return TRUE; /* malformed/outside candidates do not fail the pipeline */
+        double x0 = fmax(0.0, (double)obj->rect_params.left);
+        double y0 = fmax(0.0, (double)obj->rect_params.top);
+        double x1 =
+            fmin((double)fw, (double)obj->rect_params.left + (double)obj->rect_params.width);
+        double y1 =
+            fmin((double)fh, (double)obj->rect_params.top + (double)obj->rect_params.height);
+        if (x1 <= x0 || y1 <= y0)
+            return TRUE;
+        rx = (int)x0;
+        ry = (int)y0;
+        rw = (int)ceil(x1) - rx;
+        rh = (int)ceil(y1) - ry;
+    }
     e->crop_x = rx;
     e->crop_y = ry;
     e->crop_w = rw;
@@ -1715,27 +1816,39 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
         }
         return FALSE;
     }
-    if (!vf && !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE))
+    if (!e->bound_tensor && !vf &&
+        !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE))
         return FALSE;
-    inbuf = preproc_roi(e, vf, rx, ry, rw, rh, &C, &H, &W, &in_dev);
+    if (e->bound_tensor) {
+        inbuf = (float *)e->bound_tensor;
+        in_dev = e->bound_device;
+        C = e->bound_c;
+        H = e->bound_h;
+        W = e->bound_w;
+    }
+    else
+        inbuf = preproc_roi(e, vf, rx, ry, rw, rh, &C, &H, &W, &in_dev);
     if (!inbuf)
         return FALSE;
     if (!run_preprocessed(e, inbuf, in_dev, C, H, W, &outs, &n_out)) {
-        release_inbuf(inbuf, in_dev);
+        if (!e->bound_tensor)
+            release_inbuf(inbuf, in_dev);
         return FALSE;
     }
     if (!raw_output_batch(e, outs, n_out)) {
         GST_ERROR("nvinfer: raw output tensor file write failed");
         if (outs && e->ctx)
             provider_outputs_release(e->ctx, outs);
-        release_inbuf(inbuf, in_dev);
+        if (!e->bound_tensor)
+            release_inbuf(inbuf, in_dev);
         return FALSE;
     }
     if (!nvinfer_cfg_select_outputs(&e->cfg, outs, n_out, &selected, &n_selected)) {
         GST_ERROR("nvinfer: configured output-blob-names missing from model outputs");
         if (outs && e->ctx)
             provider_outputs_release(e->ctx, outs);
-        release_inbuf(inbuf, in_dev);
+        if (!e->bound_tensor)
+            release_inbuf(inbuf, in_dev);
         return FALSE;
     }
     if (!output_tensor_io(e, selected, n_selected)) {
@@ -1743,7 +1856,8 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
         g_free(selected);
         if (outs && e->ctx)
             provider_outputs_release(e->ctx, outs);
-        release_inbuf(inbuf, in_dev);
+        if (!e->bound_tensor)
+            release_inbuf(inbuf, in_dev);
         return FALSE;
     }
     if (e->custom_classifier_wanted)
@@ -1768,7 +1882,8 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
     }
     g_free(selected);
     provider_outputs_release(e->ctx, outs);
-    release_inbuf(inbuf, in_dev);
+    if (!e->bound_tensor)
+        release_inbuf(inbuf, in_dev);
     e->active_parent = NULL;
     return TRUE;
 }

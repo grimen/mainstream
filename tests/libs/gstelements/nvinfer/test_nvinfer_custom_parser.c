@@ -145,6 +145,9 @@ static void test_engine_dummy_attaches_parser_bbox(void)
     g_strlcpy(cfg.parse_bbox_func_name, NVINFER_TEST_PARSE_FUNC_NAME,
               sizeof cfg.parse_bbox_func_name);
     cfg.network_type = 0;
+    cfg.clip_object_outside_roi = TRUE;
+    cfg.infer_w = 80;
+    cfg.infer_h = 60;
     cfg.num_classes = 80;
     cfg.cluster_mode = 4;
     cfg.unique_id = 1;
@@ -187,6 +190,39 @@ static void test_engine_dummy_attaches_parser_bbox(void)
         CHECK(got->rect_params.has_bg_color && near_f(got->rect_params.bg_color.green, 1.f),
               "all-class background applied");
     }
+
+    float borrowed_tensor[3 * 8 * 8] = {0};
+    nvinfer_engine_bind_tensor(eng, borrowed_tensor, 0, 3, 8, 8, 20, 10, 80, 60);
+    CHECK(nvinfer_engine_infer_frame(eng, NULL, fm, batch),
+          "dummy parser consumes preprocessed ROI coordinates");
+    nvinfer_engine_bind_tensor(eng, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
+    got = (NvDsObjectMeta *)g_list_last(fm->obj_meta_list)->data;
+    CHECK(got && near_f(got->rect_params.left, NVINFER_TEST_PARSE_LEFT + 20.f) &&
+              near_f(got->rect_params.top, NVINFER_TEST_PARSE_TOP + 10.f),
+          "preprocessed ROI detections map into frame coordinates");
+    nvinfer_engine_bind_tensor(eng, borrowed_tensor, 0, 3, 8, 8, 20, 10, 80, 60);
+    nvinfer_engine_bind_tensor_transform(eng, 2.f, 2.f, 10.f, 5.f);
+    CHECK(nvinfer_engine_infer_frame(eng, NULL, fm, batch),
+          "dummy parser consumes letterboxed preprocessed ROI");
+    nvinfer_engine_bind_tensor(eng, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
+    got = (NvDsObjectMeta *)g_list_last(fm->obj_meta_list)->data;
+    CHECK(got && near_f(got->rect_params.left, 20.f) && near_f(got->rect_params.top, 17.5f) &&
+              near_f(got->rect_params.width, 15.f) && near_f(got->rect_params.height, 20.f),
+          "producer scale and padding invert before ROI origin translation");
+    NvDsObjectMeta *parent = nvds_acquire_obj_meta_from_pool(batch);
+    parent->rect_params.left = 20.5f;
+    parent->rect_params.top = 10.5f;
+    parent->rect_params.width = 120.4f;
+    parent->rect_params.height = 90.4f;
+    nvds_add_obj_meta_to_frame(fm, parent, NULL);
+    nvinfer_engine_bind_tensor(eng, borrowed_tensor, 0, 3, 8, 8, 20, 10, 80, 30);
+    CHECK(nvinfer_engine_infer_object(eng, NULL, fm, batch, parent),
+          "secondary parser consumes normalized producer ROI");
+    nvinfer_engine_bind_tensor(eng, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
+    got = (NvDsObjectMeta *)g_list_last(fm->obj_meta_list)->data;
+    CHECK(got && got->parent == parent && near_f(got->rect_params.left, 30.f) &&
+              near_f(got->rect_params.top, 30.f) && near_f(got->rect_params.height, 10.f),
+          "secondary crop uses producer integer rectangle, not fractional object box");
 
     nvds_destroy_batch_meta(batch);
     nvinfer_engine_close(eng);

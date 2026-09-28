@@ -136,6 +136,13 @@ static void apply_key(NvDsPreprocessCfg *cfg, const char *section, const char *k
     }
     if (!val)
         return;
+    if (val[0] && (strcmp(key, "custom-lib-path") == 0 ||
+                   strcmp(key, "custom-tensor-preparation-function") == 0 ||
+                   strcmp(key, "custom-input-transformation-function") == 0)) {
+        g_warning("nvdspreprocess: '%s' requires the unsupported CUDA custom callback ABI", key);
+        cfg->unsupported_custom_callback = TRUE;
+        cfg->error_reason = std::string("unsupported CUDA custom callback ABI: ") + key;
+    }
     int in_group = section && g_str_has_prefix(section, "group-");
     NvDsPreprocessGroup *grp = in_group ? ensure_group(cfg, section) : NULL;
 
@@ -189,6 +196,18 @@ static void apply_key(NvDsPreprocessCfg *cfg, const char *section, const char *k
         grp->src_ids = split_ints(val);
     else if (strcmp(key, "process-on-roi") == 0)
         grp->process_on_roi = atoi(val) != 0;
+    else if (strcmp(key, "process-on-all-objects") == 0)
+        grp->process_on_all_objects = atoi(val) != 0;
+    else if (strcmp(key, "operate-on-class-ids") == 0)
+        grp->operate_on_class_ids = split_ints(val);
+    else if (strcmp(key, "input-object-min-width") == 0)
+        grp->input_object_min_width = atoi(val);
+    else if (strcmp(key, "input-object-min-height") == 0)
+        grp->input_object_min_height = atoi(val);
+    else if (strcmp(key, "input-object-max-width") == 0)
+        grp->input_object_max_width = atoi(val);
+    else if (strcmp(key, "input-object-max-height") == 0)
+        grp->input_object_max_height = atoi(val);
     else if (g_str_has_prefix(key, "roi-params-src-")) {
         int src = atoi(key + strlen("roi-params-src-"));
         auto nums = split_floats(val);
@@ -211,6 +230,7 @@ static gboolean parse_ini(NvDsPreprocessCfg *cfg, const char *path)
     GError *err = NULL;
     if (!g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, &err)) {
         g_warning("nvdspreprocess: config load failed: %s", err ? err->message : "?");
+        cfg->error_reason = err ? err->message : "INI config load failed";
         g_clear_error(&err);
         g_key_file_free(kf);
         return FALSE;
@@ -237,6 +257,7 @@ static gboolean parse_yaml(NvDsPreprocessCfg *cfg, const char *path)
     std::ifstream in(path);
     if (!in) {
         g_warning("nvdspreprocess: cannot open %s", path);
+        cfg->error_reason = std::string("cannot open YAML config: ") + path;
         return FALSE;
     }
     std::string section;
@@ -278,6 +299,26 @@ gboolean nvdspreprocess_cfg_parse(NvDsPreprocessCfg *cfg, const char *path)
         ok = parse_yaml(cfg, path);
     else
         ok = parse_ini(cfg, path);
+    if (ok && !(cfg->network_input_shape.empty() || cfg->network_input_shape.size() == 3 ||
+                cfg->network_input_shape.size() == 4)) {
+        g_warning("nvdspreprocess: tensor shape must have three or four dimensions");
+        cfg->error_reason = "tensor shape must have three or four dimensions";
+        ok = FALSE;
+    }
+    for (int dim : cfg->network_input_shape) {
+        if (dim <= 0) {
+            g_warning("nvdspreprocess: tensor dimensions must be positive");
+            cfg->error_reason = "tensor dimensions must be positive";
+            ok = FALSE;
+        }
+    }
+    if (cfg->network_input_order < 0 || cfg->network_input_order > 1 ||
+        cfg->network_color_format < 0 || cfg->network_color_format > 2 ||
+        cfg->tensor_data_type < 0 || cfg->tensor_data_type > 7) {
+        g_warning("nvdspreprocess: unsupported tensor layout, color format, or data type");
+        cfg->error_reason = "unsupported tensor layout, color format, or data type";
+        ok = FALSE;
+    }
     if (ok && cfg->network_input_shape.size() >= 4) {
         if (cfg->network_input_order == 0) {
             cfg->processing_height = cfg->network_input_shape[2];
@@ -288,5 +329,5 @@ gboolean nvdspreprocess_cfg_parse(NvDsPreprocessCfg *cfg, const char *path)
             cfg->processing_width = cfg->network_input_shape[2];
         }
     }
-    return ok;
+    return ok && !cfg->unsupported_custom_callback;
 }

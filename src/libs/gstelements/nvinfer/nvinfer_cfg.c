@@ -363,6 +363,8 @@ static gboolean valid_numeric_value(const char *key, const char *val)
     }
     if (strcmp(key, "maintain-aspect-ratio") == 0 || strcmp(key, "symmetric-padding") == 0)
         return parse_bool(val, &b);
+    if (strcmp(key, "input-tensor-from-meta") == 0 || strcmp(key, "input-tensor-meta") == 0)
+        return parse_bool(val, &b);
     if (strcmp(key, "classifier-async-mode") == 0 || strcmp(key, "clip-object-outside-roi") == 0 ||
         strcmp(key, "crop-objects-to-roi-boundary") == 0)
         return parse_bool(val, &b);
@@ -798,6 +800,8 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
         parse_uint(val, &cfg->color_format);
     else if (strcmp(key, "network-input-order") == 0)
         parse_uint(val, &cfg->network_input_order);
+    else if (strcmp(key, "input-tensor-from-meta") == 0 || strcmp(key, "input-tensor-meta") == 0)
+        parse_bool(val, &cfg->input_tensor_meta);
     else if (strcmp(key, "maintain-aspect-ratio") == 0)
         parse_bool(val, &cfg->maintain_aspect);
     else if (strcmp(key, "symmetric-padding") == 0)

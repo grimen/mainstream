@@ -16,6 +16,23 @@ static __device__ inline int clampi(int v, int lo, int hi)
     return v;
 }
 
+extern "C" int nvinfer_preproc_hip_pointer_device(const void *ptr, int *gpu_id)
+{
+    if (!ptr)
+        return -1;
+    hipPointerAttribute_t attr;
+    if (hipPointerGetAttributes(&attr, ptr) != hipSuccess) {
+        (void)hipGetLastError();
+        return 0;
+    }
+    if (attr.type == hipMemoryTypeDevice) {
+        if (gpu_id)
+            *gpu_id = attr.device;
+        return 1;
+    }
+    return 0;
+}
+
 static __device__ inline uint8_t clampu8(int v)
 {
     if (v < 0)
