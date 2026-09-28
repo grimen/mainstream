@@ -644,11 +644,20 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
     guint n = 0;
     GstElement *chain[5];
     gboolean va = g_str_has_prefix(factory, "va");
+    const GstStructure *input =
+        incaps && gst_caps_get_size(incaps) > 0 ? gst_caps_get_structure(incaps, 0) : NULL;
+    gint width, height;
+    /* RTSP depayloaders can provide AVC codec_data before width and height.
+     * The VA decoder requires both fields; h264parse derives them from SPS. */
+    gboolean parse_va_h264 = va && g_str_has_suffix(factory, "h264dec") && input &&
+                             (!gst_structure_get_int(input, "width", &width) ||
+                              !gst_structure_get_int(input, "height", &height));
 
     self->decoder = gst_element_factory_make(factory, "dec");
     if (!self->decoder)
         return FALSE;
-    if (g_strcmp0(factory, "openh264dec") == 0 && !factory_accepts_caps("openh264dec", incaps)) {
+    if (parse_va_h264 ||
+        (g_strcmp0(factory, "openh264dec") == 0 && !factory_accepts_caps("openh264dec", incaps))) {
         self->parser = gst_element_factory_make("h264parse", "parser");
         if (!self->parser)
             return FALSE;
@@ -692,8 +701,10 @@ static gboolean gst_nv_v4l2_dec_try_factory(GstNvV4l2Dec *self, const char *fact
 {
     if (!factory)
         return FALSE;
-    if (gst_nv_v4l2_dec_try_backend(self, factory, convert, incaps))
+    if (gst_nv_v4l2_dec_try_backend(self, factory, convert, incaps)) {
+        GST_INFO_OBJECT(self, "selected decoder backend %s", factory);
         return TRUE;
+    }
     gst_nv_v4l2_dec_teardown_inner(self);
     return FALSE;
 }
