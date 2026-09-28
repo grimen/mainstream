@@ -590,7 +590,7 @@ static GstPadProbeReturn attach_fullframe_tensors(GstPad *pad, GstPadProbeInfo *
 }
 
 typedef struct {
-    int frames, objects, labelled;
+    int frames, objects, labelled, visible;
 } FullFrameAcc;
 
 static GstPadProbeReturn inspect_fullframe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
@@ -616,6 +616,11 @@ static GstPadProbeReturn inspect_fullframe(GstPad *pad, GstPadProbeInfo *info, g
                 obj->rect_params.height == frame->source_frame_height && cm &&
                 cm->unique_component_id == 11 && label && !strcmp(label->result_label, "truck"))
                 acc->labelled++;
+            if (obj->text_params.display_text && !strcmp(obj->text_params.display_text, "truck") &&
+                obj->text_params.font_params.font_color.alpha > 0.f &&
+                obj->text_params.font_params.font_size > 0 &&
+                obj->text_params.font_params.font_name)
+                acc->visible++;
         }
     }
     return GST_PAD_PROBE_OK;
@@ -645,6 +650,7 @@ static void test_fullframe_classifier_pipeline(void)
     wait_eos(pipe, "full-frame classifier EOS", 15 * GST_SECOND);
     CHECK(acc.frames == 2 && acc.objects == 2 && acc.labelled == 2,
           "each source frame has its own full-frame classifier object");
+    CHECK(acc.visible == 2, "full-frame classification text has a visible OSD style");
     gst_object_unref(sink);
     gst_object_unref(src);
     gst_object_unref(post);
@@ -743,6 +749,46 @@ static void test_nhwc_segmentation_threshold_and_copy(void)
         nvds_destroy_batch_meta(copy);
 }
 
+/* A rejected parser config must stop the element itself, including when a
+ * previously valid property value is replaced. EOS would hide the mistake. */
+static void test_invalid_segmentation_element_config(void)
+{
+    const char *invalid[] = {"config_segmentation_bad_order.yml",
+                             "config_segmentation_bad_threshold.yml",
+                             "config_segmentation_bad_order.yml"};
+    for (size_t i = 0; i < G_N_ELEMENTS(invalid); i++) {
+        GError *error = NULL;
+        GstElement *pipe = gst_parse_launch(
+            "videotestsrc num-buffers=1 ! video/x-raw,format=NV12,width=64,height=64 ! "
+            "nvdspostprocess name=post ! fakesink sync=false",
+            &error);
+        CHECK(pipe != NULL && error == NULL, "invalid-config pipeline parses");
+        g_clear_error(&error);
+        if (!pipe)
+            continue;
+        GstElement *post = gst_bin_get_by_name(GST_BIN(pipe), "post");
+        char path[512];
+        if (i == 2) {
+            snprintf(path, sizeof path, "%s/config_segmentation_nhwc.yml", POSTPROCESS_FIXTURE_DIR);
+            g_object_set(post, "postprocesslib-config-file", path, NULL);
+        }
+        snprintf(path, sizeof path, "%s/%s", POSTPROCESS_FIXTURE_DIR, invalid[i]);
+        g_object_set(post, "postprocesslib-config-file", path, NULL);
+        GstBus *bus = gst_element_get_bus(pipe);
+        gst_element_set_state(pipe, GST_STATE_PLAYING);
+        GstMessage *msg = gst_bus_timed_pop_filtered(
+            bus, 5 * GST_SECOND, (GstMessageType)(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
+        CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR,
+              "invalid segmentation config raises a GStreamer error before EOS");
+        if (msg)
+            gst_message_unref(msg);
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        gst_object_unref(bus);
+        gst_object_unref(post);
+        gst_object_unref(pipe);
+    }
+}
+
 static void test_resnet_letterbox_roi(void)
 {
     NvDsPostprocessCfg cfg;
@@ -824,23 +870,60 @@ static void roi_meta_free(gpointer data, gpointer user_data)
     NvDsRoiMeta *roi = (NvDsRoiMeta *)um->user_meta_data;
     if (!roi)
         return;
-    while (roi->roi_user_meta_list)
-        nvds_remove_user_meta_from_roi(roi, (NvDsUserMeta *)roi->roi_user_meta_list->data);
+    while (roi->roi_user_meta_list) {
+        NvDsUserMeta *nested = (NvDsUserMeta *)roi->roi_user_meta_list->data;
+        if (nested->base_meta.batch_meta)
+            nvds_remove_user_meta_from_roi(roi, nested);
+        else {
+            roi->roi_user_meta_list =
+                g_list_delete_link(roi->roi_user_meta_list, roi->roi_user_meta_list);
+            pair_tensor_free(nested, NULL);
+            g_free(nested);
+        }
+    }
     g_free(roi);
     um->user_meta_data = NULL;
+}
+
+static gpointer roi_meta_copy(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsRoiMeta *src = (NvDsRoiMeta *)((NvDsUserMeta *)data)->user_meta_data;
+    NvDsRoiMeta *dst = (NvDsRoiMeta *)g_memdup2(src, sizeof *src);
+    dst->roi_user_meta_list = NULL;
+    for (GList *l = src->roi_user_meta_list; l; l = l->next) {
+        NvDsUserMeta *old_um = (NvDsUserMeta *)l->data;
+        NvDsInferTensorMeta *old_tm = (NvDsInferTensorMeta *)old_um->user_meta_data;
+        NvDsInferTensorMeta *tm = (NvDsInferTensorMeta *)g_memdup2(old_tm, sizeof *tm);
+        tm->output_layers_info = g_new0(NvDsInferLayerInfo, tm->num_output_layers);
+        for (guint i = 0; i < tm->num_output_layers; i++) {
+            tm->output_layers_info[i] = old_tm->output_layers_info[i];
+            tm->output_layers_info[i].layerName = g_strdup(old_tm->output_layers_info[i].layerName);
+            gsize bytes = old_tm->output_layers_info[i].inferDims.numElements * sizeof(float);
+            tm->output_layers_info[i].buffer =
+                g_memdup2(old_tm->output_layers_info[i].buffer, bytes);
+        }
+        NvDsUserMeta *nested = g_new0(NvDsUserMeta, 1);
+        nested->base_meta.meta_type = (NvDsMetaType)NVDSINFER_TENSOR_OUTPUT_META;
+        nested->user_meta_data = tm;
+        dst->roi_user_meta_list = g_list_append(dst->roi_user_meta_list, nested);
+    }
+    return dst;
 }
 
 static GstPadProbeReturn attach_preprocessor_roi(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
     (void)pad;
-    (void)user;
+    gboolean copied = GPOINTER_TO_INT(user);
     GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
     if (!buf || gst_buffer_get_nvds_batch_meta(buf))
         return GST_PAD_PROBE_OK;
-    NvDsFrameMeta *frame = NULL;
-    NvDsBatchMeta *batch = make_batch(&frame);
+    NvDsBatchMeta *batch = nvds_create_batch_meta(copied ? 2 : 1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    frame->source_id = 0;
     frame->source_frame_width = 200;
     frame->source_frame_height = 100;
+    nvds_add_frame_meta_to_batch(batch, frame);
     NvDsRoiMeta *roi = g_new0(NvDsRoiMeta, 1);
     roi->frame_meta = frame;
     roi->roi.left = 30;
@@ -884,8 +967,37 @@ static GstPadProbeReturn attach_preprocessor_roi(GstPad *pad, GstPadProbeInfo *i
     NvDsUserMeta *rum = nvds_acquire_user_meta_from_pool(batch);
     rum->user_meta_data = roi;
     rum->base_meta.meta_type = (NvDsMetaType)NVDS_ROI_META;
+    rum->base_meta.copy_func = roi_meta_copy;
     rum->base_meta.release_func = roi_meta_free;
     nvds_add_user_meta_to_frame(frame, rum);
+    if (copied) {
+        NvDsFrameMeta *second = nvds_acquire_frame_meta_from_pool(batch);
+        second->source_id = 1;
+        second->source_frame_width = 256;
+        second->source_frame_height = 100;
+        nvds_add_frame_meta_to_batch(batch, second);
+        NvDsObjectMeta *parent = nvds_acquire_obj_meta_from_pool(batch);
+        parent->class_id = 0;
+        parent->object_id = 42;
+        parent->rect_params.left = 50;
+        parent->rect_params.top = 10;
+        parent->rect_params.width = 128;
+        parent->rect_params.height = 64;
+        nvds_add_obj_meta_to_frame(second, parent, NULL);
+        NvDsRoiMeta *object_roi = (NvDsRoiMeta *)roi_meta_copy(rum, NULL);
+        object_roi->frame_meta = second;
+        object_roi->object_meta = parent;
+        object_roi->roi.left = parent->rect_params.left;
+        NvDsUserMeta *second_um = nvds_acquire_user_meta_from_pool(batch);
+        second_um->user_meta_data = object_roi;
+        second_um->base_meta.meta_type = (NvDsMetaType)NVDS_ROI_META;
+        second_um->base_meta.copy_func = roi_meta_copy;
+        second_um->base_meta.release_func = roi_meta_free;
+        nvds_add_user_meta_to_frame(second, second_um);
+        NvDsBatchMeta *copy = (NvDsBatchMeta *)nvds_batch_meta_copy_func(batch, NULL);
+        nvds_destroy_batch_meta(batch);
+        batch = copy;
+    }
     NvDsMeta *meta = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
                                               nvds_batch_meta_release_func);
     if (meta)
@@ -894,7 +1006,7 @@ static GstPadProbeReturn attach_preprocessor_roi(GstPad *pad, GstPadProbeInfo *i
 }
 
 typedef struct {
-    int objects, box_ok;
+    int objects, box_ok, parent_ok;
 } RoiAcc;
 
 static GstPadProbeReturn inspect_preprocessor_roi(GstPad *pad, GstPadProbeInfo *info, gpointer user)
@@ -905,15 +1017,20 @@ static GstPadProbeReturn inspect_preprocessor_roi(GstPad *pad, GstPadProbeInfo *
     NvDsBatchMeta *batch = buf ? gst_buffer_get_nvds_batch_meta(buf) : NULL;
     if (!batch || !batch->frame_meta_list)
         return GST_PAD_PROBE_OK;
-    NvDsFrameMeta *frame = (NvDsFrameMeta *)batch->frame_meta_list->data;
-    for (GList *l = frame->obj_meta_list; l; l = l->next) {
-        NvDsObjectMeta *obj = (NvDsObjectMeta *)l->data;
-        acc->objects++;
-        if (fabsf(obj->rect_params.left - 110.f) < .1f &&
-            fabsf(obj->rect_params.top - 18.f) < .1f &&
-            fabsf(obj->rect_params.width - 48.f) < .1f &&
-            fabsf(obj->rect_params.height - 56.f) < .1f)
-            acc->box_ok++;
+    for (GList *f = batch->frame_meta_list; f; f = f->next) {
+        NvDsFrameMeta *frame = (NvDsFrameMeta *)f->data;
+        for (GList *l = frame->obj_meta_list; l; l = l->next) {
+            NvDsObjectMeta *obj = (NvDsObjectMeta *)l->data;
+            acc->objects++;
+            if (fabsf(obj->rect_params.left - (frame->source_id ? 130.f : 110.f)) < .1f &&
+                fabsf(obj->rect_params.top - 18.f) < .1f &&
+                fabsf(obj->rect_params.width - 48.f) < .1f &&
+                fabsf(obj->rect_params.height - 56.f) < .1f) {
+                acc->box_ok++;
+                if (frame->source_id == 1 && obj->parent && obj->parent->object_id == 42)
+                    acc->parent_ok++;
+            }
+        }
     }
     return GST_PAD_PROBE_OK;
 }
@@ -943,6 +1060,38 @@ static void test_preprocessor_roi_pipeline(void)
     wait_eos(pipe, "preprocessor ROI EOS", 15 * GST_SECOND);
     CHECK(acc.objects == 1 && acc.box_ok == 1,
           "nested ROI tensor inverse maps and clips on its source frame");
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_object_unref(post);
+    gst_object_unref(pipe);
+}
+
+static void test_copied_preprocessor_roi_pipeline(void)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/config_resnet.yml", POSTPROCESS_FIXTURE_DIR);
+    char launch[1024];
+    snprintf(launch, sizeof launch,
+             "videotestsrc num-buffers=1 ! video/x-raw,format=NV12,width=64,height=64 ! "
+             "nvdspostprocess name=post preprocessor-support=true "
+             "postprocesslib-config-file=%s ! fakesink sync=false",
+             path);
+    GError *error = NULL;
+    GstElement *pipe = gst_parse_launch(launch, &error);
+    CHECK(pipe != NULL && error == NULL, "copied ROI pipeline parses");
+    g_clear_error(&error);
+    if (!pipe)
+        return;
+    GstElement *post = gst_bin_get_by_name(GST_BIN(pipe), "post");
+    GstPad *sink = gst_element_get_static_pad(post, "sink");
+    GstPad *src = gst_element_get_static_pad(post, "src");
+    RoiAcc acc = {};
+    gst_pad_add_probe(sink, GST_PAD_PROBE_TYPE_BUFFER, attach_preprocessor_roi, GINT_TO_POINTER(1),
+                      NULL);
+    gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER, inspect_preprocessor_roi, &acc, NULL);
+    wait_eos(pipe, "copied ROI EOS", 15 * GST_SECOND);
+    CHECK(acc.objects == 3 && acc.box_ok == 2 && acc.parent_ok == 1,
+          "copied ROIs retain distinct frames and resolve the object parent");
     gst_object_unref(sink);
     gst_object_unref(src);
     gst_object_unref(post);
@@ -1033,8 +1182,10 @@ int main(int argc, char **argv)
     test_fullframe_classifier_pipeline();
     test_multi_output_classifier();
     test_nhwc_segmentation_threshold_and_copy();
+    test_invalid_segmentation_element_config();
     test_resnet_letterbox_roi();
     test_preprocessor_roi_pipeline();
+    test_copied_preprocessor_roi_pipeline();
     test_hip_device_tensor_contract();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
