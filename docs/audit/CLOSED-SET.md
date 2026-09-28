@@ -55,9 +55,9 @@
 `inferaudio` remains NVIDIA-closed; `src/libs/gstelements/nvinferaudio/` is a
 partial clean-room replacement (#430). Host mel, MIGraphX execution, and audio
 classification metadata were exercised end to end with both unmodified sample
-programs and a generated SONYC-interface ONNX probe. The original trained
-SONYC model is not shipped in this repository, so model accuracy and exact
-output parity remain unverified.
+programs and an exported public SONYC-trained checkpoint on RX 7900 XT. The
+original NVIDIA 31-class model is not shipped in this repository, so exact
+model-output parity remains unverified.
 
 ## Third-party open-source libs shipped as binaries (NOT NVIDIA-closed — build from upstream)
 

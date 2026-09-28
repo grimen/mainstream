@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Run both unchanged PyServiceMaker SONYC samples to EOS with real ONNX output.
+"""Run both unchanged PyServiceMaker SONYC samples with a trained public model.
 
 Usage: python3 run_sonyc_e2e.py /absolute/path/to/cmake-build
-Requires Python onnx/numpy and a functioning MIGraphX or ORT backend.
+Requires Python torch/torchvision/onnx/numpy, HTTPS for the hash-pinned public
+checkpoint, and a functioning MIGraphX or ORT backend.
 """
 
 from __future__ import annotations
@@ -18,8 +19,6 @@ import sys
 import tempfile
 import wave
 from pathlib import Path
-
-from generate_sonyc_probe import LABELS, generate
 
 ROOT = Path(__file__).resolve().parents[4]
 SAMPLES = ROOT / "src/apps/reference_apps/pyservicemaker_sample_apps"
@@ -53,7 +52,19 @@ def main(build: Path) -> None:
     flow = SAMPLES / "flow_api/deepstream_audio_test_app"
     with tempfile.TemporaryDirectory(prefix="mainstream-sonyc-e2e-") as temp:
         directory = Path(temp)
-        generate(directory, flow / "config_infer_audio_sonyc.txt")
+        cache = Path(os.environ.get("SONYC_PUBLIC_CACHE", directory / "public-model-cache"))
+        model_python = os.environ.get("SONYC_MODEL_PYTHON", sys.executable)
+        subprocess.run(
+            [
+                model_python,
+                str(Path(__file__).with_name("generate_sonyc_public.py")),
+                str(directory),
+                str(cache),
+                str(flow / "config_infer_audio_sonyc.txt"),
+            ],
+            check=True,
+            timeout=180,
+        )
         wav = directory / "synthetic-11s.wav"
         make_wav(wav)
         env = os.environ.copy()
@@ -62,7 +73,9 @@ def main(build: Path) -> None:
                 "GST_PLUGIN_PATH": str(build / "gst-plugins"),
                 "PYTHONPATH": str(ROOT / "src/bindings"),
                 "USE_NEW_NVSTREAMMUX": "yes",
-                "MAINSTREAM_MXR_CACHE": str(directory / "cache"),
+                "MAINSTREAM_MXR_CACHE": os.environ.get(
+                    "MAINSTREAM_MXR_CACHE", str(directory / "cache")
+                ),
             }
         )
         for api in ("flow_api", "pipeline_api"):
@@ -80,18 +93,18 @@ def main(build: Path) -> None:
                 env=env,
                 text=True,
                 capture_output=True,
-                timeout=120,
+                timeout=360,
                 check=False,
             )
             output = result.stdout + result.stderr
             found = re.findall(r"Audio inference batch \d+: ([^\n]+)", output)
-            labels = [label for line in found for label in LABELS if label in line]
+            labels = [line for line in found if "5_alert-signal" in line]
             if result.returncode != 0 or not labels:
                 raise AssertionError(
                     f"{api}: exit={result.returncode}, labels={labels}; output tail:\n"
                     + "\n".join(output.splitlines()[-25:])
                 )
-            print(f"{api}: EOS, {len(found)} printed batches, model label {labels[0]}")
+            print(f"{api}: EOS, {len(found)} printed batches, trained model label 5_alert-signal")
 
 
 if __name__ == "__main__":
