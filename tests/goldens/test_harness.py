@@ -4,8 +4,8 @@
 """A6 harness gate — from GOLDENS-NORMALIZATION.md + TEST-ABI-SPEC §5, not from diff.py.
 
 Self-diff clean; ref vs amd (1e-6 confidence drift) PASS; objectId/objType/bbox
-perturbation FAIL; timestampNs-only mismatch PASS (strip); non-allowlisted float
-FAIL; CLI --mode/--float-tol/--report; parity.md verdict required.
+perturbation FAIL; timestampNs-only mismatch PASS (strip); ntpTimestamp-only
+mismatch FAIL; non-allowlisted float FAIL; CLI flags; parity.md verdict required.
 """
 from __future__ import annotations
 
@@ -142,6 +142,19 @@ def test_strip_timestamp() -> None:
     check("VERDICT: PASS" in (out + report.read_text()), "strip VERDICT PASS")
 
 
+def test_ntp_timestamp_mismatch() -> None:
+    """An unlisted timestamp field must remain exact in strict mode."""
+    tmp = Path(tempfile.mkdtemp(prefix="a6-ntp-"))
+    a, b = tmp / "a", tmp / "b"
+    write_jsonl(a, [base_rec(ntpTimestamp=1700000000000000000)])
+    write_jsonl(b, [base_rec(ntpTimestamp=1700000000000000001)])
+    code, report, out, _ = run_cli(a, b)
+    check(code == 1, f"ntpTimestamp-only mismatch fails strict diff (got {code})")
+    text = report.read_text() if report.is_file() else ""
+    check("VERDICT: FAIL" in (out + text), "ntpTimestamp mismatch reports FAIL")
+    check("ntpTimestamp" in text, "ntpTimestamp mismatch names the field")
+
+
 def test_allowlist_unit() -> None:
     mod = load_diff_mod()
     # allowlisted confidence: 1e-6 relative PASS
@@ -209,6 +222,7 @@ def main() -> int:
     test_cli_corpus()
     test_perturbation()
     test_strip_timestamp()
+    test_ntp_timestamp_mismatch()
     test_cli_flags()
     if fails:
         print(f"\n{fails} FAILURES", file=sys.stderr)

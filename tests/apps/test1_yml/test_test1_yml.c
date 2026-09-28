@@ -192,15 +192,15 @@ static void write_labels(const char *path)
 static GstElement *make_pipe(void)
 {
     GError *err = NULL;
-    GstElement *pipe = gst_parse_launch(
-        "videotestsrc name=src num-buffers=4 pattern=ball ! "
-        "video/x-raw,format=NV12,width=320,height=240,framerate=30/1 ! "
-        "nvstreammux name=mux ! "
-        "nvinfer name=pgie ! "
-        "nvdsosd name=osd ! "
-        "nvvideoconvert ! "
-        "fakesink name=sink",
-        &err);
+    GstElement *pipe =
+        gst_parse_launch("videotestsrc name=src num-buffers=4 pattern=ball ! "
+                         "video/x-raw,format=NV12,width=320,height=240,framerate=30/1 ! "
+                         "nvstreammux name=mux ! "
+                         "nvinfer name=pgie ! "
+                         "nvdsosd name=osd ! "
+                         "nvvideoconvert ! "
+                         "fakesink name=sink",
+                         &err);
     if (!pipe) {
         fprintf(stderr, "parse: %s\n", err ? err->message : "?");
         g_clear_error(&err);
@@ -269,7 +269,8 @@ static void run_eos(GstElement *pipe, GstClockTime wait)
         g_clear_error(&err);
         g_free(dbg);
         CHECK(0, "pipeline ERROR");
-    } else {
+    }
+    else {
         CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "EOS");
     }
     if (msg)

@@ -1,0 +1,38 @@
+--- a/src/apps/sample_apps/deepstream-nvdsanalytics-test/deepstream_nvdsanalytics_test.cpp
++++ b/src/apps/sample_apps/deepstream-nvdsanalytics-test/deepstream_nvdsanalytics_test.cpp
+@@ -14,6 +14,9 @@
+  * See the License for the specific language governing permissions and
+  * limitations under the License.
+  */
++/* mainstream patch 0005 (#438): accept system-memory decoder pads and use
++ * the built-in IOU tracker in the CPU host build. NVIDIA builds retain the
++ * upstream behavior. See patches/0005-nvdsanalytics-cpu-host.patch. */
+ 
+ #include <gst/gst.h>
+ #include <glib.h>
+@@ -228,7 +231,13 @@
+     /* Link the decodebin pad only if decodebin has picked nvidia
+      * decoder plugin nvdec_*. We do this by checking if the pad caps contain
+      * NVMM memory features. */
+-    if (gst_caps_features_contains (features, GST_CAPS_FEATURES_NVMM)) {
++    if (gst_caps_features_contains (features, GST_CAPS_FEATURES_NVMM)
++#ifdef MAINSTREAM_HOST_MEMORY
++        || (!features || gst_caps_features_is_any (features) ||
++            gst_caps_features_get_size (features) == 0 ||
++            gst_caps_features_contains (features, "memory:SystemMemory"))
++#endif
++        ) {
+       /* Get the source bin ghost pad */
+       GstPad *bin_ghost_pad = gst_element_get_static_pad (source_bin, "src");
+       if (!gst_ghost_pad_set_target (GST_GHOST_PAD (bin_ghost_pad),
+@@ -476,8 +485,10 @@
+ 
+   /* Configure the nvtracker element for using the particular tracker algorithm. */
+   g_object_set (G_OBJECT (nvtracker),
++#ifndef MAINSTREAM_HOST_MEMORY
+       "ll-lib-file", "/opt/nvidia/deepstream/deepstream/lib/libnvds_nvmultiobjecttracker.so",
+       "ll-config-file", "../../../../samples/configs/deepstream-app/config_tracker_NvDCF_perf.yml",
++#endif
+       "tracker-width", 640, "tracker-height", 480,
+        NULL);
+ 

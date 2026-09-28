@@ -452,6 +452,26 @@ static GstCaps *coded_caps(GstNvV4l2EncCodec codec)
     return gst_caps_from_string(H264_CAPS);
 }
 
+static GstCaps *configured_coded_caps(GstNvV4l2Enc *self)
+{
+    GstCaps *caps = coded_caps(self->effective);
+    if (self->effective == GST_NV_V4L2_ENC_CODEC_H264 &&
+        g_strcmp0(factory_name(self->encoder), "x264enc") == 0) {
+        const char *profile = NULL;
+        if (self->profile == 0)
+            profile = "baseline";
+        else if (self->profile == 2)
+            profile = "main";
+        else if (self->profile == 4)
+            profile = "high";
+        /* x264enc selects its profile from downstream caps, not option-string. */
+        if (profile)
+            gst_structure_set(gst_caps_get_structure(caps, 0), "profile", G_TYPE_STRING, profile,
+                              NULL);
+    }
+    return caps;
+}
+
 static GstNvV4l2EncCodec effective_codec(GstNvV4l2Enc *self)
 {
     GstNvV4l2EncClass *klass = GST_NV_V4L2_ENC_GET_CLASS(self);
@@ -479,21 +499,55 @@ static GstNvV4l2EncCodec effective_codec(GstNvV4l2Enc *self)
     return GST_NV_V4L2_ENC_CODEC_H264;
 }
 
-static const char *pick_va_encoder_factory(GstNvV4l2EncCodec codec)
+/* The VA plugin registers one factory per DRM render node. The first device
+ * gets the short name (vah264enc); additional devices get names such as
+ * varenderD129h264enc. Select by the factory's read-only device-path rather
+ * than assuming factory order follows NVIDIA's gpu-id numbering. */
+static gchar *pick_va_factory(const char *suffix)
 {
-    gboolean hevc = (codec == GST_NV_V4L2_ENC_CODEC_H265);
-    if (hevc) {
-        if (have_factory("vah265enc"))
-            return "vah265enc";
-        if (have_factory("vah265lpenc"))
-            return "vah265lpenc";
+    const char *device = g_getenv("MAINSTREAM_DRM_DEVICE");
+    if (device && device[0]) {
+        GList *features =
+            gst_registry_get_feature_list(gst_registry_get(), GST_TYPE_ELEMENT_FACTORY);
+        gchar *selected = NULL;
+        for (GList *it = features; it; it = it->next) {
+            GstElementFactory *factory = GST_ELEMENT_FACTORY(it->data);
+            const char *name = gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory));
+            if (!g_str_has_prefix(name, "va") || g_str_has_prefix(name, "vaapi") ||
+                !g_str_has_suffix(name, suffix))
+                continue;
+            GstElement *element = gst_element_factory_create(factory, NULL);
+            if (!element)
+                continue;
+            if (have_prop(element, "device-path")) {
+                gchar *path = NULL;
+                g_object_get(element, "device-path", &path, NULL);
+                if (g_strcmp0(path, device) == 0)
+                    selected = g_strdup(name);
+                g_free(path);
+            }
+            gst_object_unref(element);
+            if (selected)
+                break;
+        }
+        gst_plugin_feature_list_free(features);
+        return selected;
+    }
+    gchar *name = g_strconcat("va", suffix, NULL);
+    if (!have_factory(name)) {
+        g_free(name);
         return NULL;
     }
-    if (have_factory("vah264enc"))
-        return "vah264enc";
-    if (have_factory("vah264lpenc"))
-        return "vah264lpenc";
-    return NULL;
+    return name;
+}
+
+static gchar *pick_va_encoder_factory(GstNvV4l2EncCodec codec)
+{
+    gboolean hevc = codec == GST_NV_V4L2_ENC_CODEC_H265;
+    gchar *name = pick_va_factory(hevc ? "h265enc" : "h264enc");
+    if (name)
+        return name;
+    return pick_va_factory(hevc ? "h265lpenc" : "h264lpenc");
 }
 
 static const char *pick_sw_encoder_factory(GstNvV4l2EncCodec codec)
@@ -588,7 +642,7 @@ static void apply_encoder_props(GstNvV4l2Enc *self)
         g_object_set(enc, "rate-control", rc, NULL);
     }
 
-    /* x264enc rejects option-string "profile=baseline"; use the property. */
+    /* Encoders with a writable profile property use it; x264 selects via src caps. */
     if (self->effective != GST_NV_V4L2_ENC_CODEC_H265 && have_prop(enc, "profile")) {
         const char *prof = NULL;
         if (self->profile == 0)
@@ -710,7 +764,7 @@ static gboolean gst_nv_v4l2_enc_finish_chain(GstNvV4l2Enc *self, GstElement **ch
     self->outcaps = gst_element_factory_make("capsfilter", "outcaps");
     if (!self->outcaps)
         return FALSE;
-    GstCaps *c = coded_caps(self->effective);
+    GstCaps *c = configured_coded_caps(self);
     g_object_set(self->outcaps, "caps", c, NULL);
     gst_caps_unref(c);
     chain[n++] = self->outcaps;
@@ -728,10 +782,12 @@ static gboolean gst_nv_v4l2_enc_build_va(GstNvV4l2Enc *self, const char *factory
     GstElement *chain[4];
 
     /* vapostproc uploads host NV12 → VAMemory; passthrough if already VA. */
-    if (have_factory("vapostproc")) {
-        self->vapost = gst_element_factory_make("vapostproc", "vapost");
+    gchar *postproc = pick_va_factory("postproc");
+    if (postproc) {
+        self->vapost = gst_element_factory_make(postproc, "vapost");
         if (self->vapost)
             chain[n++] = self->vapost;
+        g_free(postproc);
     }
     self->encoder = gst_element_factory_make(factory, "enc");
     if (!self->encoder)
@@ -770,11 +826,14 @@ static gboolean gst_nv_v4l2_enc_build_inner(GstNvV4l2Enc *self)
         return TRUE;
     self->effective = effective_codec(self);
     if (self->hw_encode) {
-        factory = pick_va_encoder_factory(self->effective);
-        if (factory && gst_nv_v4l2_enc_build_va(self, factory))
+        gchar *va_factory = pick_va_encoder_factory(self->effective);
+        if (va_factory && gst_nv_v4l2_enc_build_va(self, va_factory)) {
+            g_free(va_factory);
             return TRUE;
-        if (factory)
-            GST_WARNING_OBJECT(self, "VA encoder %s failed, trying software", factory);
+        }
+        if (va_factory)
+            GST_WARNING_OBJECT(self, "VA encoder %s failed, trying software", va_factory);
+        g_free(va_factory);
         gst_nv_v4l2_enc_teardown_inner(self);
     }
     factory = pick_sw_encoder_factory(self->effective);
@@ -940,8 +999,14 @@ static void gst_nv_v4l2_enc_set_property(GObject *obj, guint prop_id, const GVal
             break;
         case PROP_PROFILE:
             self->profile = g_value_get_enum(value);
-            if (self->built)
+            if (self->built) {
                 apply_encoder_props(self);
+                if (!self->dummy && self->outcaps) {
+                    GstCaps *caps = configured_coded_caps(self);
+                    g_object_set(self->outcaps, "caps", caps, NULL);
+                    gst_caps_unref(caps);
+                }
+            }
             break;
         case PROP_QP_RANGE:
             set_str(&self->qp_range, value);

@@ -90,8 +90,19 @@ static int read_dev_y(NvBufSurface *s, guint index, guint8 *out)
         return 0;
     if (NvBufSurfaceSyncForCpu(s, (int)index, -1) != 0)
         return 0;
-    if (NvBufSurfaceMap(s, (int)index, -1, NVBUF_MAP_READ) != 0)
-        return 0;
+    if (NvBufSurfaceMap(s, (int)index, -1, NVBUF_MAP_READ) != 0) {
+        NvBufSurfaceParams *sp = &s->surfaceList[index];
+        int previous = 0;
+        if (s->memType != NVBUF_MEM_CUDA_DEVICE || hipGetDevice(&previous) != hipSuccess ||
+            hipSetDevice((int)s->gpuId) != hipSuccess ||
+            NvBufSurfaceMapCudaBuffer(s, (int)index) != 0 || !sp->mappedAddr.cudaPtr)
+            return 0;
+        hipError_t rc = hipMemcpy(out, (guint8 *)sp->mappedAddr.cudaPtr + sp->planeParams.offset[0],
+                                  1, hipMemcpyDeviceToHost);
+        NvBufSurfaceUnMapCudaBuffer(s, (int)index);
+        (void)hipSetDevice(previous);
+        return rc == hipSuccess;
+    }
     NvBufSurfaceParams *sp = &s->surfaceList[index];
     guint8 *y = (guint8 *)sp->mappedAddr.addr[0];
     if (!y) {
@@ -133,6 +144,37 @@ static GstBuffer *make_device_nv12_buf(guint w, guint h, guint8 yval)
         return NULL;
     }
     gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvq(), s, surf_free);
+    GST_BUFFER_PTS(buf) = 0;
+    GST_BUFFER_DURATION(buf) = GST_SECOND / 30;
+    return buf;
+}
+
+/* #305: exercise the public DMA-BUF export/import contract with no host
+ * GstMemory on the input. A host-frame fallback cannot preserve these pixels. */
+static GstBuffer *make_imported_device_nv12_buf(guint w, guint h, guint8 yval)
+{
+    NvBufSurface *original = make_dev_nv12(w, h);
+    NvBufSurface *imported = NULL;
+    NvBufSurfaceMapParams params;
+    if (!original)
+        return NULL;
+    if (!fill_dev_nv12(original, yval) || NvBufSurfaceGetMapParams(original, 0, &params) != 0 ||
+        NvBufSurfaceImport(&imported, &params) != 0) {
+        NvBufSurfaceDestroy(original);
+        return NULL;
+    }
+    NvBufSurfaceDestroy(original);
+    if (!imported || !imported->isImportedBuf || imported->memType != NVBUF_MEM_CUDA_DEVICE) {
+        if (imported)
+            NvBufSurfaceDestroy(imported);
+        return NULL;
+    }
+    GstBuffer *buf = gst_buffer_new();
+    if (!buf) {
+        NvBufSurfaceDestroy(imported);
+        return NULL;
+    }
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvq(), imported, surf_free);
     GST_BUFFER_PTS(buf) = 0;
     GST_BUFFER_DURATION(buf) = GST_SECOND / 30;
     return buf;
@@ -256,6 +298,15 @@ static void test_device_inputs_d2d_no_h2d(void)
         teardown(push, recv, mux, sink, msrc, caps, ctx.q);
         return;
     }
+    GstBuffer *ins[2] = {in0, in1};
+    guint8 input_expect[2] = {99, 77};
+    for (int i = 0; i < 2; i++) {
+        guint8 y = 0;
+        CHECK(read_dev_y(gst_nv_buffer_peek_surface(ins[i]), 0, &y), "read input Y");
+        if (y != input_expect[i])
+            fprintf(stderr, "input %d Y=%u expected=%u\n", i, y, input_expect[i]);
+        CHECK(y == input_expect[i], "input device fill visible before mux");
+    }
 
     guint64 h0 = gst_nv_mux_hip_h2d_count();
     guint64 d0 = gst_nv_mux_hip_d2h_count();
@@ -284,12 +335,131 @@ static void test_device_inputs_d2d_no_h2d(void)
             NvBufSurfaceUnMapCudaBuffer(s, 0);
             guint8 y = 0;
             CHECK(read_dev_y(s, 0, &y), "read composed Y");
+            if (y != expect[i])
+                fprintf(stderr, "slot %d Y=%u expected=%u\n", i, y, expect[i]);
             CHECK(y == expect[i], "slot 0 matches device fill (not dummy host zeros)");
         }
         gst_buffer_unref(outs[i]);
     }
 
     teardown(push, recv, mux, sink, msrc, caps, ctx.q);
+}
+
+static void test_two_imported_sources_device_only(void)
+{
+    printf("test two imported DMA-BUF sources compose without host pixels\n");
+    GstElement *mux = gst_element_factory_make("nvstreammux", NULL);
+    CHECK(mux != NULL, "factory nvstreammux for imported inputs");
+    if (!mux)
+        return;
+    g_object_set(mux, "batch-size", 2, "width", 32, "height", 24, "batched-push-timeout", 5000000,
+                 NULL);
+    GstPad *sinks[2] = {gst_element_request_pad_simple(mux, "sink_0"),
+                        gst_element_request_pad_simple(mux, "sink_1")};
+    GstPad *pushes[2] = {make_push_pad(), make_push_pad()};
+    GstPad *msrc = gst_element_get_static_pad(mux, "src");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *recv = make_recv_pad(&ctx);
+    GstCaps *caps = nv12_caps(64, 48);
+    for (int i = 0; i < 2; i++)
+        CHECK(sinks[i] && gst_pad_link(pushes[i], sinks[i]) == GST_PAD_LINK_OK,
+              "link imported sink");
+    CHECK(gst_pad_link(msrc, recv) == GST_PAD_LINK_OK, "link imported mux output");
+    CHECK(gst_element_set_state(mux, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "play imported mux");
+    for (int i = 0; i < 2; i++)
+        CHECK(push_preamble(pushes[i], caps), "imported source preamble");
+
+    GstBuffer *in[2] = {make_imported_device_nv12_buf(64, 48, 81),
+                        make_imported_device_nv12_buf(64, 48, 145)};
+    CHECK(in[0] && in[1], "two independent imported device inputs");
+    if (in[0] && in[1]) {
+        guint64 h2d_before = gst_nv_mux_hip_h2d_count();
+        guint64 d2h_before = gst_nv_mux_hip_d2h_count();
+        CHECK(gst_pad_push(pushes[0], in[0]) == GST_FLOW_OK, "push imported source 0");
+        CHECK(gst_pad_push(pushes[1], in[1]) == GST_FLOW_OK, "push imported source 1");
+        GstBuffer *out = wait_buf(ctx.q, 2000);
+        CHECK(out != NULL, "imported batch emitted");
+        CHECK(gst_nv_mux_hip_h2d_count() == h2d_before, "imported inputs avoid host upload");
+        CHECK(gst_nv_mux_hip_d2h_count() == d2h_before, "imported batch avoids host download");
+        if (out) {
+            NvBufSurface *s = gst_nv_buffer_peek_surface(out);
+            NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(out);
+            CHECK(s && s->memType == NVBUF_MEM_CUDA_DEVICE && s->numFilled == 2,
+                  "both imported frames occupy device batch slots");
+            CHECK(bm && bm->num_frames_in_batch == 2, "both imported frame metas survive");
+            if (s && bm) {
+                gboolean seen[2] = {FALSE, FALSE};
+                for (NvDsFrameMetaList *l = bm->frame_meta_list; l; l = l->next) {
+                    NvDsFrameMeta *fm = l->data;
+                    CHECK(fm->source_id < 2 && fm->batch_id < 2,
+                          "imported frame source and batch ids in range");
+                    if (fm->source_id >= 2 || fm->batch_id >= 2)
+                        continue;
+                    seen[fm->source_id] = TRUE;
+                    guint8 y = 0;
+                    CHECK(read_dev_y(s, fm->batch_id, &y),
+                          "download imported result for assertion");
+                    CHECK(y == (fm->source_id == 0 ? 81 : 145),
+                          "imported source pixel survives scaled device compose");
+                }
+                CHECK(seen[0] && seen[1], "both imported sources represented");
+            }
+            gst_buffer_unref(out);
+        }
+    }
+    else {
+        if (in[0])
+            gst_buffer_unref(in[0]);
+        if (in[1])
+            gst_buffer_unref(in[1]);
+    }
+    gst_element_set_state(mux, GST_STATE_NULL);
+    for (int i = 0; i < 2; i++) {
+        if (pushes[i]) {
+            gst_pad_set_active(pushes[i], FALSE);
+            gst_object_unref(pushes[i]);
+        }
+        if (sinks[i])
+            gst_object_unref(sinks[i]);
+    }
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(recv);
+    gst_object_unref(msrc);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(mux);
+}
+
+/* A successful device compose must leave the calling HIP thread ready for
+ * the next graph stage, even after an earlier recoverable HIP API error. */
+static void test_device_compose_clears_stale_hip_error(void)
+{
+#ifdef __HIP_PLATFORM_AMD__
+    GstBuffer *in = make_device_nv12_buf(320, 240, 91);
+    NvBufSurfaceCreateParams p = {0};
+    NvBufSurface *dst = NULL;
+    CHECK(in != NULL, "device input for HIP error handoff");
+    p.width = 160;
+    p.height = 120;
+    p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    CHECK(NvBufSurfaceCreate(&dst, 1, &p) == 0, "device batch for HIP error handoff");
+    if (in && dst) {
+        (void)hipGetLastError();
+        CHECK(hipMemcpy(NULL, NULL, 1, hipMemcpyDeviceToDevice) != hipSuccess,
+              "seed recoverable HIP error");
+        CHECK(gst_nv_mux_hip_compose_frame(in, NULL, dst, 0, TRUE, 0),
+              "scaled device kernel composes after earlier HIP error");
+        CHECK(hipGetLastError() == hipSuccess,
+              "device compose leaves no stale HIP error for downstream kernels");
+    }
+    if (in)
+        gst_buffer_unref(in);
+    if (dst)
+        NvBufSurfaceDestroy(dst);
+#endif
 }
 
 int main(int argc, char **argv)
@@ -311,6 +481,8 @@ int main(int argc, char **argv)
     }
     CHECK(gst_nvmultistream_register(NULL), "register nvstreammux");
     test_device_inputs_d2d_no_h2d();
+    test_two_imported_sources_device_only();
+    test_device_compose_clears_stale_hip_error();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

@@ -49,6 +49,8 @@ typedef enum { GST_NV_STILL_JPEG = 0, GST_NV_STILL_PNG } GstNvStillCodec;
 
 typedef struct _GstNvImageDec {
     GstBin parent;
+    /* Caps-driven child replacement must not overlap GstBin state iteration. */
+    GRecMutex lifecycle_lock;
     GstPad *ghost_sink;
     GstPad *ghost_src;
     GstElement *parser;
@@ -75,21 +77,52 @@ G_DEFINE_TYPE(GstNvImageDec, gst_nv_image_dec, GST_TYPE_BIN);
 
 enum { PROP_IDEC_0, PROP_IDEC_GPU_ID, PROP_IDEC_NEEDS_POOL, PROP_IDEC_HW_DECODE };
 
-static void gst_nv_image_dec_teardown(GstNvImageDec *self)
+static gboolean gst_nv_image_dec_stop_child(GstNvImageDec *self, GstElement *child)
 {
+    GstState current = GST_STATE_VOID_PENDING;
+    GstState pending = GST_STATE_VOID_PENDING;
+    GstStateChangeReturn ret;
+
+    if (!child)
+        return TRUE;
+    ret = gst_element_set_state(child, GST_STATE_NULL);
+    if (ret == GST_STATE_CHANGE_FAILURE)
+        return FALSE;
+    ret = gst_element_get_state(child, &current, &pending, GST_CLOCK_TIME_NONE);
+    if (ret == GST_STATE_CHANGE_FAILURE || current != GST_STATE_NULL ||
+        pending != GST_STATE_VOID_PENDING) {
+        GST_WARNING_OBJECT(self,
+                           "could not stop child %s before removing it (state %s, pending %s)",
+                           GST_ELEMENT_NAME(child), gst_element_state_get_name(current),
+                           gst_element_state_get_name(pending));
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean gst_nv_image_dec_teardown(GstNvImageDec *self)
+{
+    /* Stop downstream first, and wait for asynchronous transitions before removal. */
+    if (!gst_nv_image_dec_stop_child(self, self->outcaps) ||
+        !gst_nv_image_dec_stop_child(self, self->convert) ||
+        !gst_nv_image_dec_stop_child(self, self->vpp) ||
+        !gst_nv_image_dec_stop_child(self, self->codec) ||
+        !gst_nv_image_dec_stop_child(self, self->parser))
+        return FALSE;
     if (self->ghost_sink)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_sink), NULL);
     if (self->ghost_src)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_src), NULL);
-    gst_nv_image_drop_child(GST_BIN(self), &self->parser);
-    gst_nv_image_drop_child(GST_BIN(self), &self->codec);
-    gst_nv_image_drop_child(GST_BIN(self), &self->vpp);
-    gst_nv_image_drop_child(GST_BIN(self), &self->convert);
     gst_nv_image_drop_child(GST_BIN(self), &self->outcaps);
+    gst_nv_image_drop_child(GST_BIN(self), &self->convert);
+    gst_nv_image_drop_child(GST_BIN(self), &self->vpp);
+    gst_nv_image_drop_child(GST_BIN(self), &self->codec);
+    gst_nv_image_drop_child(GST_BIN(self), &self->parser);
     self->built = FALSE;
+    return TRUE;
 }
 
-static gboolean gst_nv_image_dec_build(GstNvImageDec *self, GstNvStillCodec kind)
+static gboolean gst_nv_image_dec_build_locked(GstNvImageDec *self, GstNvStillCodec kind)
 {
     const char *factory;
     const char *parser_name = NULL;
@@ -99,8 +132,8 @@ static gboolean gst_nv_image_dec_build(GstNvImageDec *self, GstNvStillCodec kind
 
     if (self->built && self->kind == kind)
         return TRUE;
-    if (self->built)
-        gst_nv_image_dec_teardown(self);
+    if (self->built && !gst_nv_image_dec_teardown(self))
+        return FALSE;
 
     if (kind == GST_NV_STILL_PNG) {
         factory = gst_nv_image_pick_png_decoder();
@@ -145,6 +178,16 @@ static gboolean gst_nv_image_dec_build(GstNvImageDec *self, GstNvStillCodec kind
     self->kind = kind;
     self->built = TRUE;
     return TRUE;
+}
+
+static gboolean gst_nv_image_dec_build(GstNvImageDec *self, GstNvStillCodec kind)
+{
+    gboolean ok;
+
+    g_rec_mutex_lock(&self->lifecycle_lock);
+    ok = gst_nv_image_dec_build_locked(self, kind);
+    g_rec_mutex_unlock(&self->lifecycle_lock);
+    return ok;
 }
 
 static GstNvStillCodec kind_from_caps(GstCaps *caps)
@@ -203,11 +246,22 @@ static GstStateChangeReturn gst_nv_image_dec_change_state(GstElement *element,
                                                           GstStateChange transition)
 {
     GstNvImageDec *self = GST_NV_IMAGE_DEC(element);
-    GstStateChangeReturn ret =
-        GST_ELEMENT_CLASS(gst_nv_image_dec_parent_class)->change_state(element, transition);
-    if (transition == GST_STATE_CHANGE_READY_TO_NULL)
-        gst_nv_image_dec_teardown(self);
+    GstStateChangeReturn ret;
+
+    g_rec_mutex_lock(&self->lifecycle_lock);
+    ret = GST_ELEMENT_CLASS(gst_nv_image_dec_parent_class)->change_state(element, transition);
+    if (transition == GST_STATE_CHANGE_READY_TO_NULL && !gst_nv_image_dec_teardown(self))
+        GST_WARNING_OBJECT(self, "decoder children were not fully stopped during teardown");
+    g_rec_mutex_unlock(&self->lifecycle_lock);
     return ret;
+}
+
+static void gst_nv_image_dec_finalize(GObject *obj)
+{
+    GstNvImageDec *self = GST_NV_IMAGE_DEC(obj);
+
+    g_rec_mutex_clear(&self->lifecycle_lock);
+    G_OBJECT_CLASS(gst_nv_image_dec_parent_class)->finalize(obj);
 }
 
 static void gst_nv_image_dec_set_property(GObject *obj, guint prop_id, const GValue *value,
@@ -255,6 +309,7 @@ static void gst_nv_image_dec_class_init(GstNvImageDecClass *klass)
 
     gobject_class->set_property = gst_nv_image_dec_set_property;
     gobject_class->get_property = gst_nv_image_dec_get_property;
+    gobject_class->finalize = gst_nv_image_dec_finalize;
     element_class->change_state = GST_DEBUG_FUNCPTR(gst_nv_image_dec_change_state);
 
     gst_element_class_set_static_metadata(element_class, "NvImage decoder", "Codec/Decoder/Image",
@@ -281,6 +336,7 @@ static void gst_nv_image_dec_init(GstNvImageDec *self)
 {
     GstPadTemplate *sink_tmpl = gst_static_pad_template_get(&dec_sink_template);
     GstPadTemplate *src_tmpl = gst_static_pad_template_get(&dec_src_template);
+    g_rec_mutex_init(&self->lifecycle_lock);
     self->ghost_sink = gst_ghost_pad_new_no_target_from_template("sink", sink_tmpl);
     self->ghost_src = gst_ghost_pad_new_no_target_from_template("src", src_tmpl);
     gst_object_unref(sink_tmpl);
@@ -338,6 +394,13 @@ static GstNvStillCodec kind_from_codec_name(const char *name)
     return GST_NV_STILL_JPEG;
 }
 
+static gboolean codec_name_is_supported(const char *name)
+{
+    return name &&
+           (g_ascii_strcasecmp(name, "jpeg") == 0 || g_ascii_strcasecmp(name, "image/jpeg") == 0 ||
+            g_ascii_strcasecmp(name, "png") == 0 || g_ascii_strcasecmp(name, "image/png") == 0);
+}
+
 static GstNvStillCodec enc_kind_from_peer(GstNvImageEnc *self)
 {
     GstCaps *peer;
@@ -364,8 +427,8 @@ static void gst_nv_image_enc_teardown(GstNvImageEnc *self)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_sink), NULL);
     if (self->ghost_src)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_src), NULL);
-    gst_nv_image_drop_child(GST_BIN(self), &self->convert);
     gst_nv_image_drop_child(GST_BIN(self), &self->codec);
+    gst_nv_image_drop_child(GST_BIN(self), &self->convert);
     self->built = FALSE;
 }
 
@@ -424,6 +487,11 @@ static GstStateChangeReturn gst_nv_image_enc_change_state(GstElement *element,
     GstStateChangeReturn ret;
 
     if (transition == GST_STATE_CHANGE_READY_TO_PAUSED) {
+        if (!codec_name_is_supported(self->codec_name)) {
+            GST_ELEMENT_ERROR(self, STREAM, FAILED, ("nvimageenc: unsupported still codec"),
+                              ("codec=%s", self->codec_name ? self->codec_name : "(null)"));
+            return GST_STATE_CHANGE_FAILURE;
+        }
         if (!gst_nv_image_enc_build(self)) {
             GST_ELEMENT_ERROR(self, STREAM, FAILED, ("nvimageenc: no jpeg/png encoder backend"),
                               (NULL));
@@ -535,6 +603,23 @@ static void gst_nv_image_enc_class_init(GstNvImageEncClass *klass)
                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 }
 
+static GstPadProbeReturn gst_nv_image_enc_size_probe(GstPad *pad, GstPadProbeInfo *info,
+                                                     gpointer user)
+{
+    GstNvImageEnc *self = user;
+    GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+    gsize size;
+    (void)pad;
+    if (!buffer)
+        return GST_PAD_PROBE_OK;
+    size = gst_buffer_get_size(buffer);
+    if (size <= self->encoded_size)
+        return GST_PAD_PROBE_OK;
+    GST_ELEMENT_ERROR(self, STREAM, FAILED, ("Encoded image exceeds encoded-size limit"),
+                      ("required=%" G_GSIZE_FORMAT ", limit=%u", size, self->encoded_size));
+    return GST_PAD_PROBE_DROP;
+}
+
 static void gst_nv_image_enc_init(GstNvImageEnc *self)
 {
     GstPadTemplate *sink_tmpl = gst_static_pad_template_get(&enc_sink_template);
@@ -544,6 +629,8 @@ static void gst_nv_image_enc_init(GstNvImageEnc *self)
     gst_object_unref(sink_tmpl);
     gst_object_unref(src_tmpl);
     gst_element_add_pad(GST_ELEMENT(self), self->ghost_sink);
+    gst_pad_add_probe(self->ghost_src, GST_PAD_PROBE_TYPE_BUFFER, gst_nv_image_enc_size_probe, self,
+                      NULL);
     gst_element_add_pad(GST_ELEMENT(self), self->ghost_src);
     self->quality = 90;
     self->encoded_size = DEFAULT_ENCODED_SIZE;

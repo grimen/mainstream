@@ -54,12 +54,16 @@ static int has_scheme(const char *s, const char *name)
     return g_str_has_prefix(s, name) && s[n] == ':';
 }
 
+#if !defined(MAINSTREAM_HAVE_RDKAFKA) || !defined(MAINSTREAM_HAVE_HIREDIS) ||                      \
+    !defined(MAINSTREAM_HAVE_RABBITMQ) || !defined(MAINSTREAM_HAVE_MOSQUITTO) ||                   \
+    !defined(MAINSTREAM_HAVE_GIO)
 static NvDsMsgApiHandle down(nvds_msgapi_connect_cb_t connect_cb)
 {
     if (connect_cb)
         connect_cb(NULL, NVDS_MSGAPI_EVT_SERVICE_DOWN);
     return NULL;
 }
+#endif
 
 NvDsMsgApiHandle nvds_msgapi_connect(char *connection_str, nvds_msgapi_connect_cb_t connect_cb,
                                      char *config_path)

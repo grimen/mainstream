@@ -635,61 +635,6 @@ NvBufSurfTransform_Error NvBufSurfTransformAsync(NvBufSurface *src, NvBufSurface
 }
 
 NvBufSurfTransform_Error
-NvBufSurfTransformComposite(NvBufSurface *src, NvBufSurface *dst,
-                            NvBufSurfTransformCompositeParams *composite_params)
-{
-    if (!src || !dst || !composite_params || !src->surfaceList || !dst->surfaceList)
-        return NvBufSurfTransformError_Invalid_Params;
-    if (!(composite_params->composite_flag & NVBUFSURF_TRANSFORM_COMPOSITE))
-        return NvBufSurfTransformError_Invalid_Params;
-    if (!composite_params->src_comp_rect || !composite_params->dst_comp_rect)
-        return NvBufSurfTransformError_Invalid_Params;
-    uint32_t n = composite_params->input_buf_count;
-    if (n == 0 || n > src->batchSize)
-        return NvBufSurfTransformError_Invalid_Params;
-    if (dst->batchSize < 1)
-        return NvBufSurfTransformError_Invalid_Params;
-
-    NvBufSurfTransformConfigParams ses;
-    pthread_mutex_lock(&g_mu);
-    ses = g_session;
-    pthread_mutex_unlock(&g_mu);
-    if (ses.compute_mode == NvBufSurfTransformCompute_VIC)
-        return NvBufSurfTransformError_Unsupported;
-
-    int filter = NvBufSurfTransformInter_Default;
-    if (composite_params->composite_flag & NVBUFSURF_TRANSFORM_COMPOSITE_FILTER)
-        filter = (int)composite_params->composite_filter;
-
-    if (NvBufSurfaceMap(src, -1, -1, NVBUF_MAP_READ) != 0)
-        return NvBufSurfTransformError_Execution_Error;
-    if (NvBufSurfaceMap(dst, 0, -1, NVBUF_MAP_READ_WRITE) != 0) {
-        NvBufSurfaceUnMap(src, -1, -1);
-        return NvBufSurfTransformError_Execution_Error;
-    }
-    for (uint32_t i = 0; i < n; i++) {
-        if (!rect_ok(&composite_params->src_comp_rect[i], src->surfaceList[i].width,
-                     src->surfaceList[i].height, 1)) {
-            NvBufSurfaceUnMap(src, -1, -1);
-            NvBufSurfaceUnMap(dst, 0, -1);
-            return NvBufSurfTransformError_ROI_Error;
-        }
-        if (!rect_ok(&composite_params->dst_comp_rect[i], dst->surfaceList[0].width,
-                     dst->surfaceList[0].height, 1)) {
-            NvBufSurfaceUnMap(src, -1, -1);
-            NvBufSurfaceUnMap(dst, 0, -1);
-            return NvBufSurfTransformError_ROI_Error;
-        }
-        transform_one_host(&src->surfaceList[i], &dst->surfaceList[0],
-                           composite_params->src_comp_rect[i], composite_params->dst_comp_rect[i],
-                           filter, NvBufSurfTransform_None);
-    }
-    NvBufSurfaceUnMap(src, -1, -1);
-    NvBufSurfaceUnMap(dst, 0, -1);
-    return NvBufSurfTransformError_Success;
-}
-
-NvBufSurfTransform_Error
 NvBufSurfTransformCompositeAsync(NvBufSurface *src, NvBufSurface *dst,
                                  NvBufSurfTransformCompositeParams *composite_params,
                                  NvBufSurfTransformSyncObj_t *sync_obj)

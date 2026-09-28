@@ -58,8 +58,8 @@ static gboolean ensure_src_caps(GstH264ParseStandin *self)
         return TRUE;
     caps = gst_caps_new_simple("video/x-h264", "stream-format", G_TYPE_STRING, "byte-stream",
                                "alignment", G_TYPE_STRING, "au", "width", G_TYPE_INT, STANDIN_W,
-                               "height", G_TYPE_INT, STANDIN_H, "framerate", GST_TYPE_FRACTION,
-                               30, 1, NULL);
+                               "height", G_TYPE_INT, STANDIN_H, "framerate", GST_TYPE_FRACTION, 30,
+                               1, NULL);
     ok = gst_pad_set_caps(self->srcpad, caps);
     gst_caps_unref(caps);
     return ok;
@@ -124,8 +124,7 @@ static void gst_h264parse_standin_init(GstH264ParseStandin *self)
 
 static gboolean plugin_init(GstPlugin *plugin)
 {
-    return gst_element_register(plugin, "h264parse", GST_RANK_MARGINAL,
-                                GST_TYPE_H264PARSE_STANDIN);
+    return gst_element_register(plugin, "h264parse", GST_RANK_MARGINAL, GST_TYPE_H264PARSE_STANDIN);
 }
 
 #ifndef PACKAGE

@@ -77,12 +77,22 @@ gboolean gst_nv_image_is_png_media(const char *media)
 void gst_nv_image_drop_child(GstBin *bin, GstElement **slot)
 {
     GstElement *e;
+    GstState current = GST_STATE_VOID_PENDING;
+    GstState pending = GST_STATE_VOID_PENDING;
+    GstStateChangeReturn ret;
 
     if (!slot)
         return;
     e = *slot;
     if (!e)
         return;
+    ret = gst_element_set_state(e, GST_STATE_NULL);
+    if (ret != GST_STATE_CHANGE_FAILURE)
+        ret = gst_element_get_state(e, &current, &pending, GST_CLOCK_TIME_NONE);
+    if (ret == GST_STATE_CHANGE_FAILURE || current != GST_STATE_NULL ||
+        pending != GST_STATE_VOID_PENDING)
+        GST_WARNING_OBJECT(bin, "child %s did not reach NULL before removal",
+                           GST_ELEMENT_NAME(e));
     if (GST_OBJECT_PARENT(e) == GST_OBJECT(bin))
         gst_bin_remove(bin, e);
     else {

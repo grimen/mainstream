@@ -43,6 +43,13 @@ DeepStream 9.1 sources + portable backends: VA-API/DMABUF, HIP, MIGraphX).
    ctest --test-dir build`. Build HIP/VA/MIGraphX locally when the packet has a
    GPU path (this AMD box is the hardware lab). Do not treat GitHub runners as
    the test gate.
+8. **GPU access check:** A sandboxed shell can hide `/dev/kfd` and
+   `/dev/dri/renderD128` even while this host's AMD GPU works. Before reporting
+   GPU hardware unavailable, run `ls -l /dev/kfd /dev/dri/renderD128` and
+   `rocminfo` through the host or an approved unsandboxed command. If that
+   probe sees the GPU, run the packet's relevant CTest cases through the same
+   execution path. A missing device in the default sandbox alone is not a
+   hardware blocker.
 
 ## Fast pointers
 

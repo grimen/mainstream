@@ -16,7 +16,7 @@ set_target_properties(test3_fixed_bbox_parser PROPERTIES CXX_STANDARD 17
 
 add_executable(test_test3_multiuri test_test3_multiuri.c)
 target_link_libraries(test_test3_multiuri PRIVATE PkgConfig::TEST3_GST nvds_yml_parser
-                      nvdsgst_meta nvds_meta m)
+                      nvdsgst_meta nvds_meta m ${CMAKE_DL_LIBS})
 target_include_directories(test_test3_multiuri PRIVATE ${TEST3_REPO_ROOT}/includes)
 target_compile_options(test_test3_multiuri PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(test_test3_multiuri PRIVATE
@@ -32,11 +32,35 @@ foreach(_mode urisrcbin uridecodebin yml multiurisrcbin fileloop)
         SKIP_REGULAR_EXPRESSION "(^|\n)SKIP: "
         ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 endforeach()
+# Issue #545 acceptance runs on the primary RX 7900 XT, with strict hardware evidence.
+if(EXISTS "/dev/dri/renderD128")
+    set_property(TEST test3_multiuri_fileloop APPEND PROPERTY ENVIRONMENT
+                 "MAINSTREAM_VA_RENDER_DEVICE=128" "MAINSTREAM_545_HARDWARE=1")
+    set_tests_properties(test3_multiuri_fileloop PROPERTIES SKIP_REGULAR_EXPRESSION "")
+endif()
 add_test(NAME test3_multiuri_urisrcbin_4 COMMAND test_test3_multiuri urisrcbin 4)
 set_tests_properties(test3_multiuri_urisrcbin_4 PROPERTIES
     TIMEOUT 120
     SKIP_REGULAR_EXPRESSION "(^|\n)SKIP: "
     ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+
+add_test(NAME test3_multiuri_urisrcbin_4_cpu_alias COMMAND test_test3_multiuri urisrcbin 4)
+set_tests_properties(test3_multiuri_urisrcbin_4_cpu_alias PROPERTIES
+    TIMEOUT 120
+    SKIP_REGULAR_EXPRESSION "(^|\n)SKIP: "
+    ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;MAINSTREAM_CPU_NVMM_ALIAS=1;TEST3_REQUIRE_CPU_ALIAS=1")
+
+# Hardware gate: every source must keep VA decoder output in VAMemory.
+foreach(_render_device 128 129)
+    if(EXISTS "/dev/dri/renderD${_render_device}")
+        add_test(NAME test3_multiuri_urisrcbin_4_va_${_render_device}
+                 COMMAND test_test3_multiuri urisrcbin 4)
+        set_tests_properties(test3_multiuri_urisrcbin_4_va_${_render_device} PROPERTIES
+            TIMEOUT 120
+            SKIP_REGULAR_EXPRESSION "(^|\n)SKIP: "
+            ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;TEST3_REQUIRE_VA=1;MAINSTREAM_VA_RENDER_DEVICE=${_render_device}")
+    endif()
+endforeach()
 
 # Unmodified upstream deepstream_test3_app.c (compiled as-is, -w: its warnings
 # are NVIDIA's). Link-time stand-ins: the CPU CUDA runtime stub shared with

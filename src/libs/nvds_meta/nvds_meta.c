@@ -18,7 +18,8 @@
  *  - User metas: copy_func/release_func are invoked with the NvDsUserMeta *
  *    (Apache plugins: nvinfer, nvdsanalytics, nvtracker, metautils). copy_func
  *    returns a new *payload* assigned to dst->user_meta_data. Without copy_func
- *    the data pointer is copied as-is (NVIDIA behavior, ownership shared).
+ *    the data pointer is shared; its release callback runs once after the
+ *    last copied user meta retires.
  *  - nvds_copy_frame_meta deep-copies object/classifier/label/display/user
  *    lists, acquiring from the DESTINATION batch pools, remapping obj->parent
  *    to the copied instances (META-MODEL §2.4).
@@ -89,13 +90,71 @@ static void pool_release(NvDsMetaPool *pool, gpointer el)
     pool->num_empty_elements++;
 }
 
+/* A copy callback creates a separately owned payload.  Without one, copies
+ * retain the same pointer, so track those meta instances outside the frozen
+ * NvDsUserMeta ABI.  The last retiring instance invokes the callback once. */
+typedef struct {
+    guint refs;
+    gpointer payload;
+    NvDsMetaReleaseFunc release_func;
+    gpointer user_data;
+} SharedUserPayload;
+
+G_LOCK_DEFINE_STATIC(shared_user_payloads);
+static GHashTable *shared_user_payloads;
+
+static void shared_user_payload_add(NvDsUserMeta *src, NvDsUserMeta *dst)
+{
+    G_LOCK(shared_user_payloads);
+    if (!shared_user_payloads)
+        shared_user_payloads = g_hash_table_new(g_direct_hash, g_direct_equal);
+    SharedUserPayload *shared = g_hash_table_lookup(shared_user_payloads, src);
+    if (!shared) {
+        shared = g_new0(SharedUserPayload, 1);
+        shared->refs = 1; /* original metadata */
+        shared->payload = src->user_meta_data;
+        shared->release_func = src->base_meta.release_func;
+        shared->user_data = src->base_meta.uContext;
+        g_hash_table_insert(shared_user_payloads, src, shared);
+    }
+    shared->refs++;
+    g_hash_table_insert(shared_user_payloads, dst, shared);
+    G_UNLOCK(shared_user_payloads);
+}
+
+static gboolean shared_user_payload_retire(NvDsUserMeta *um)
+{
+    SharedUserPayload *shared;
+    gboolean last = FALSE;
+    G_LOCK(shared_user_payloads);
+    shared = shared_user_payloads ? g_hash_table_lookup(shared_user_payloads, um) : NULL;
+    if (shared) {
+        g_hash_table_remove(shared_user_payloads, um);
+        last = --shared->refs == 0;
+        if (g_hash_table_size(shared_user_payloads) == 0) {
+            g_hash_table_destroy(shared_user_payloads);
+            shared_user_payloads = NULL;
+        }
+    }
+    G_UNLOCK(shared_user_payloads);
+    if (!shared)
+        return FALSE;
+    if (last) {
+        /* The callback receives a live NvDsUserMeta and the shared payload. */
+        um->user_meta_data = shared->payload;
+        shared->release_func(um, shared->user_data);
+        g_free(shared);
+    }
+    return TRUE;
+}
+
 /* Apache plugins (nvdsanalytics, nvtracker, metautils) cast `data` to
  * NvDsUserMeta * and return/free the payload via user_meta_data. */
 static void user_meta_retire(NvDsBatchMeta *b, NvDsUserMeta *um)
 {
     if (!b)
         return;
-    if (um->base_meta.release_func)
+    if (!shared_user_payload_retire(um) && um->base_meta.release_func)
         um->base_meta.release_func(um, um->base_meta.uContext);
     um->user_meta_data = NULL;
     pool_release(b->user_meta_pool, um);
@@ -517,8 +576,11 @@ static NvDsUserMeta *copy_user_meta(NvDsUserMeta *src, NvDsBatchMeta *dst_batch)
     d->base_meta.meta_type = src->base_meta.meta_type;
     if (src->base_meta.copy_func)
         d->user_meta_data = src->base_meta.copy_func(src, src->base_meta.uContext);
-    else
-        d->user_meta_data = src->user_meta_data; /* NVIDIA behavior: shared pointer */
+    else {
+        d->user_meta_data = src->user_meta_data;
+        if (src->base_meta.release_func && src->user_meta_data)
+            shared_user_payload_add(src, d);
+    }
     return d;
 }
 

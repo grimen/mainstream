@@ -98,12 +98,11 @@ int main(int argc, char **argv)
     if (!dir)
         return 1;
 
-    char *desc = g_strdup_printf(
-        "videotestsrc num-buffers=4 pattern=ball ! "
-        "video/x-raw,format=NV12,width=64,height=64,framerate=30/1 ! "
-        "nvmsgconv dummy-payload=true ! "
-        "nvmsgbroker dummy=true conn-str=file:%s topic=live",
-        dir);
+    char *desc = g_strdup_printf("videotestsrc num-buffers=4 pattern=ball ! "
+                                 "video/x-raw,format=NV12,width=64,height=64,framerate=30/1 ! "
+                                 "nvmsgconv dummy-payload=true ! "
+                                 "nvmsgbroker dummy=true conn-str=file:%s topic=live",
+                                 dir);
     GError *err = NULL;
     GstElement *pipe = gst_parse_launch(desc, &err);
     g_free(desc);

@@ -32,6 +32,7 @@ need_cmd() {
 }
 
 need_cmd cmake
+need_cmd cc
 need_cmd pkg-config
 need_cmd python3
 need_cmd nm
@@ -53,6 +54,17 @@ need_pc rdkafka
 need_pc hiredis
 need_pc librabbitmq
 need_pc libmosquitto
+need_pc libcjson
+if cc -x c -fsyntax-only - <<'EOF'
+#include <mosquitto.h>
+int main(void) { return 0; }
+EOF
+then
+    echo "OK  header mosquitto.h"
+else
+    echo "MISS usable mosquitto.h (check cJSON headers)" >&2
+    fail=1
+fi
 need_pc libva
 need_pc libva-drm
 need_pc libdrm
@@ -60,7 +72,10 @@ need_el filesrc
 need_el videotestsrc
 need_el h264parse
 need_el x264enc
+need_el mp4mux
+need_el matroskamux
 need_el avdec_h264
+need_el avenc_mpeg4
 
 if [ -e /dev/kfd ]; then
     need_cmd hipcc

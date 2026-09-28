@@ -264,7 +264,7 @@ static void map_flip(gint dx, gint dy, gint dw, gint dh, gint flip, gint *sx, gi
     }
 }
 
-static void clamp_crop(GstNvCrop *c, gint img_w, gint img_h, gboolean allow_odd)
+void gst_nv_clamp_crop(GstNvCrop *c, gint img_w, gint img_h, gboolean allow_odd)
 {
     if (!c->set) {
         c->left = 0;
@@ -285,9 +285,9 @@ static void clamp_crop(GstNvCrop *c, gint img_w, gint img_h, gboolean allow_odd)
         c->width = 1;
     if (c->height < 1)
         c->height = 1;
-    if (c->left + c->width > img_w)
+    if (c->width > img_w - c->left)
         c->width = img_w - c->left;
-    if (c->top + c->height > img_h)
+    if (c->height > img_h - c->top)
         c->height = img_h - c->top;
     if (!allow_odd) {
         c->left &= ~1;
@@ -295,9 +295,9 @@ static void clamp_crop(GstNvCrop *c, gint img_w, gint img_h, gboolean allow_odd)
         c->width &= ~1;
         c->height &= ~1;
         if (c->width < 2)
-            c->width = 2;
+            c->width = MIN(2, img_w - c->left);
         if (c->height < 2)
-            c->height = 2;
+            c->height = MIN(2, img_h - c->top);
     }
 }
 
@@ -407,6 +407,30 @@ gboolean gst_nv_convert_frame_vpp(const GstVideoFrame *in, GstVideoFrame *out,
     (void)allow_odd;
     return FALSE;
 }
+gboolean gst_nv_convert_va_buffer_vpp(GstBuffer *inbuf, const GstVideoInfo *in_info,
+                                      GstBuffer *outbuf, const GstVideoInfo *out_info,
+                                      const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
+                                      gint interpolation, gint flip, gboolean allow_odd)
+{
+    (void)inbuf;
+    (void)in_info;
+    (void)outbuf;
+    (void)out_info;
+    (void)src_crop;
+    (void)dst_crop;
+    (void)interpolation;
+    (void)flip;
+    (void)allow_odd;
+    return FALSE;
+}
+NvBufSurface *gst_nv_convert_import_va_buffer(GstBuffer *inbuf, const GstVideoInfo *in_info,
+                                              guint gpu_id)
+{
+    (void)inbuf;
+    (void)in_info;
+    (void)gpu_id;
+    return NULL;
+}
 #endif
 
 gboolean gst_nv_convert_frame(const GstVideoFrame *in, GstVideoFrame *out,
@@ -419,8 +443,8 @@ gboolean gst_nv_convert_frame(const GstVideoFrame *in, GstVideoFrame *out,
     gint oh = (gint)GST_VIDEO_FRAME_HEIGHT(out);
     GstNvCrop sc = src_crop ? *src_crop : (GstNvCrop){0};
     GstNvCrop dc = dst_crop ? *dst_crop : (GstNvCrop){0};
-    clamp_crop(&sc, iw, ih, allow_odd);
-    clamp_crop(&dc, ow, oh, allow_odd);
+    gst_nv_clamp_crop(&sc, iw, ih, allow_odd);
+    gst_nv_clamp_crop(&dc, ow, oh, allow_odd);
 
     /* clear dest outside dest-crop */
     if (dc.set) {
@@ -476,17 +500,33 @@ gboolean gst_nv_parse_crop(const gchar *s, GstNvCrop *out)
     memset(out, 0, sizeof(*out));
     if (!s || s[0] == '\0')
         return TRUE;
-    gint l, t, w, h;
-    if (sscanf(s, "%d:%d:%d:%d", &l, &t, &w, &h) != 4)
+    gint values[4] = {0};
+    const gchar *p = s;
+    for (guint i = 0; i < 4; i++) {
+        if (!g_ascii_isdigit(*p))
+            return FALSE;
+        while (g_ascii_isdigit(*p)) {
+            gint digit = *p - '0';
+            if (values[i] > (G_MAXINT - digit) / 10)
+                return FALSE;
+            values[i] = values[i] * 10 + digit;
+            p++;
+        }
+        if (i < 3) {
+            if (*p++ != ':')
+                return FALSE;
+        }
+    }
+    if (*p != '\0')
         return FALSE;
-    if (l == 0 && t == 0 && w == 0 && h == 0)
+    if (values[0] == 0 && values[1] == 0 && values[2] == 0 && values[3] == 0)
         return TRUE;
-    if (w < 0 || h < 0)
+    if (values[2] == 0 || values[3] == 0)
         return FALSE;
-    out->left = l;
-    out->top = t;
-    out->width = w;
-    out->height = h;
+    out->left = values[0];
+    out->top = values[1];
+    out->width = values[2];
+    out->height = values[3];
     out->set = TRUE;
     return TRUE;
 }

@@ -195,6 +195,24 @@ static void dewarper_gst_nvds_meta_release_func(gpointer data, gpointer user_dat
     user_meta->user_meta_data = NULL;
 }
 
+static void remove_inherited_dewarp_meta(GstBuffer *buf)
+{
+    GstMeta *meta;
+    gpointer state;
+
+    /* GstBaseTransform copies input GstMeta before transform(). A prior
+     * dewarper pass describes its own views, not this output buffer's views. */
+    do {
+        state = NULL;
+        meta = NULL;
+        while ((meta = gst_buffer_iterate_meta(buf, &state))) {
+            if (meta->info->api == NVDS_META_API_TYPE &&
+                ((NvDsMeta *)meta)->meta_type == NVDS_DEWARPER_GST_META)
+                break;
+        }
+    } while (meta && gst_buffer_remove_meta(buf, meta));
+}
+
 static void attach_dewarp_meta(GstBuffer *buf, GstNvDewarper *self, guint n_filled,
                                const DewarpSurface *surfaces)
 {
@@ -203,6 +221,7 @@ static void attach_dewarp_meta(GstBuffer *buf, GstNvDewarper *self, guint n_fill
     guint i;
     if (!buf)
         return;
+    remove_inherited_dewarp_meta(buf);
     sm = g_malloc0(sizeof(*sm));
     sm->source_id = self->source_id;
     sm->num_filled_surfaces = n_filled;
@@ -544,7 +563,7 @@ static GstFlowReturn gst_nvdewarper_transform(GstBaseTransform *base, GstBuffer 
     NvBufSurface *in_s = peek_surface(inbuf);
     NvBufSurface *out_s = NULL;
     DewarpSurface surfaces[DEWARP_MAX_SURFACES];
-    guint n, i;
+    guint n, i, filled = 1;
     gint in_w, in_h, out_w, out_h;
     gboolean hip_ok = FALSE;
 
@@ -570,6 +589,8 @@ static GstFlowReturn gst_nvdewarper_transform(GstBaseTransform *base, GstBuffer 
             }
             if (hip_ok)
                 hip_ok = copy_slot_to_frame(out_s, 0, &out_f);
+            if (hip_ok)
+                filled = n;
         }
         if (!hip_ok && out_s) {
             NvBufSurfaceDestroy(out_s);
@@ -620,20 +641,29 @@ static GstFlowReturn gst_nvdewarper_transform(GstBaseTransform *base, GstBuffer 
             return GST_FLOW_ERROR;
         }
         out_s = create_surface((guint)out_w, (guint)out_h, n, NVBUF_MEM_SYSTEM);
+        if (out_s && !copy_frame_to_slot(&out_f, out_s, 0)) {
+            NvBufSurfaceDestroy(out_s);
+            out_s = NULL;
+        }
         if (out_s) {
-            copy_frame_to_slot(&out_f, out_s, 0);
             for (i = 1; i < n; i++) {
                 NvBufSurfaceParams *sp;
                 guint8 *slot;
+                gboolean ok;
                 if (NvBufSurfaceMap(out_s, (int)i, -1, NVBUF_MAP_WRITE) != 0)
-                    continue;
+                    break;
                 sp = &out_s->surfaceList[i];
                 slot = (guint8 *)sp->mappedAddr.addr[0];
-                if (slot)
-                    host_remap_one(srcp, sw, sh, spitch, slot, (int)sp->width, (int)sp->height,
-                                   (int)sp->planeParams.pitch[0], &surfaces[i]);
+                ok = slot &&
+                     host_remap_one(srcp, sw, sh, spitch, slot, (int)sp->width, (int)sp->height,
+                                    (int)sp->planeParams.pitch[0], &surfaces[i]);
                 NvBufSurfaceUnMap(out_s, (int)i, -1);
+                if (!ok)
+                    break;
+                filled++;
             }
+            /* The attached batch and metadata describe completed output slots only. */
+            out_s->numFilled = filled;
         }
         if (in_s)
             NvBufSurfaceUnMap(in_s, 0, -1);
@@ -645,7 +675,7 @@ static GstFlowReturn gst_nvdewarper_transform(GstBaseTransform *base, GstBuffer 
         gst_video_frame_unmap(&out_f);
     if (out_s)
         attach_surface(outbuf, out_s);
-    attach_dewarp_meta(outbuf, self, n, surfaces);
+    attach_dewarp_meta(outbuf, self, filled, surfaces);
     return GST_FLOW_OK;
 }
 

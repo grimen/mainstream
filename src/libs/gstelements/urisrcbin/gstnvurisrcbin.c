@@ -4,8 +4,9 @@
  * nvurisrcbin — clean-room GstBin matching the DS 9.1 gst-nvurisrcbin
  * factory / pad / property contract (ELEMENTS.md + gstdsnvurisrcbin.cpp
  * g_param_spec table). Inner graph: uridecodebin + nvv4l2decoder (when
- * that factory exists). Smart-record / IPC / RTSP-reconnect are accepted
- * no-ops. disable-audio defaults TRUE (video-only graphs).
+ * that factory exists). Smart-record uses a parallel encoded branch when
+ * enabled. IPC / RTSP-reconnect remain accepted no-ops. disable-audio
+ * defaults TRUE (video-only graphs).
  *
  * file-loop follows DS restart_stream_buf_prob: EOS is dropped, the source is
  * flush-seeked to 0, and PTS is rebased per pass so it stays monotonic. The
@@ -18,6 +19,7 @@
 #endif
 
 #include "gstnvurisrcbin.h"
+#include "gst-nvdssr.h"
 
 #include <gst/video/video.h>
 #include <string.h>
@@ -114,6 +116,7 @@ struct _GstNvUriSrcBin {
     GstElement *videoconvert;
     gboolean video_populated;
     gboolean audio_populated;
+    NvDsSRContext *sr_ctx;
 
     /* file-loop state; touched from the queue streaming thread + seek task. */
     gboolean loop_started;
@@ -385,16 +388,6 @@ static gboolean factory_exists(const char *name)
     return TRUE;
 }
 
-static gboolean caps_is_vamemory(const GstCaps *caps)
-{
-    GstCapsFeatures *feat;
-
-    if (!caps || gst_caps_is_empty(caps) || gst_caps_get_size(caps) == 0)
-        return FALSE;
-    feat = gst_caps_get_features(caps, 0);
-    return feat && gst_caps_features_contains(feat, "memory:VAMemory");
-}
-
 static gboolean nvv4l2_handles_caps(GstCaps *caps)
 {
     GstElementFactory *f;
@@ -467,6 +460,7 @@ static void configure_nvv4l2decoder(GstNvUriSrcBin *self, GObject *object)
     set_bool_prop(object, "extract-sei-type5-data", self->extract_sei_type5_data);
     set_str_prop(object, "sei-uuid", self->sei_uuid);
     set_uint_prop(object, "num-extra-surfaces", self->num_extra_surfaces);
+    set_bool_prop(object, "va-memory", TRUE);
     /* hw-decode is not a DS nvurisrcbin property; nvv4l2decoder default TRUE. */
     if (self->simulate_fps_interval_ms > 0 && GST_IS_ELEMENT(object)) {
         GstPad *sink = gst_element_get_static_pad(GST_ELEMENT(object), "sink");
@@ -655,6 +649,85 @@ static gboolean ghost_src(GstNvUriSrcBin *self, GstElement *tail, const char *pa
     return ok;
 }
 
+static gpointer sr_done(NvDsSRRecordingInfo *info, gpointer user_data)
+{
+    GstNvUriSrcBin *self = user_data;
+    g_signal_emit_by_name(self, "sr-done", info, NULL);
+    return NULL;
+}
+
+static void start_sr(GstNvUriSrcBin *self, gpointer session_ptr, guint start, guint duration,
+                     gpointer user_data, gpointer unused)
+{
+    NvDsSRSessionId local_session = 0;
+    (void)unused;
+    if (self->sr_ctx && NvDsSRStart(self->sr_ctx, session_ptr ? session_ptr : &local_session, start,
+                                    duration, user_data ? user_data : self) != NVDSSR_STATUS_OK)
+        GST_WARNING_OBJECT(self, "smart recording could not start");
+}
+
+static void stop_sr(GstNvUriSrcBin *self, guint session, gpointer unused)
+{
+    (void)unused;
+    if (self->sr_ctx && NvDsSRStop(self->sr_ctx, session) != NVDSSR_STATUS_OK)
+        GST_WARNING_OBJECT(self, "smart recording could not stop");
+}
+
+/* Record a decoded source through an independent encoded branch. This keeps
+ * the source's public decoded pad unchanged while feeding gst-nvdssr actual
+ * H264 access units and allowing start-sr to select the cached interval. */
+static GstElement *build_sr_branch(GstNvUriSrcBin *self, GstElement *tail)
+{
+    GstElement *tee, *main_queue, *main_convert, *rec_queue, *convert, *capsfilter, *encoder,
+        *parser;
+    NvDsSRInitParams params = {0};
+    GstCaps *caps;
+    GstElement *recordbin;
+
+    params.callback = sr_done;
+    params.containerType =
+        self->smart_rec_container == 1 ? NVDSSR_CONTAINER_MKV : NVDSSR_CONTAINER_MP4;
+    params.fileNamePrefix = self->smart_rec_file_prefix;
+    params.dirpath = self->smart_rec_dir_path;
+    params.cacheSize = self->smart_rec_cache;
+    params.defaultDuration = self->smart_rec_default_duration;
+    if (NvDsSRCreate(&self->sr_ctx, &params) != NVDSSR_STATUS_OK)
+        return NULL;
+    recordbin = self->sr_ctx->recordbin;
+    tee = gst_element_factory_make("tee", "sr_tee");
+    main_queue = gst_element_factory_make("queue", "sr_main_queue");
+    main_convert = gst_element_factory_make("nvvideoconvert", "sr_main_convert");
+    rec_queue = gst_element_factory_make("queue", "sr_record_queue");
+    convert = gst_element_factory_make("nvvideoconvert", "sr_convert");
+    capsfilter = gst_element_factory_make("capsfilter", "sr_i420");
+    encoder = gst_element_factory_make("x264enc", "sr_encoder");
+    parser = gst_element_factory_make("h264parse", "sr_parser");
+    if (!tee || !main_queue || !main_convert || !rec_queue || !convert || !capsfilter || !encoder ||
+        !parser)
+        return NULL;
+    caps = gst_caps_from_string("video/x-raw,format=I420");
+    g_object_set(capsfilter, "caps", caps, NULL);
+    gst_caps_unref(caps);
+    g_object_set(encoder, "tune", 4, "key-int-max", 15, "bframes", 0, NULL);
+    gst_bin_add_many(GST_BIN(self), tee, main_queue, main_convert, rec_queue, convert, capsfilter,
+                     encoder, parser, recordbin, NULL);
+    if (!gst_element_link(tail, tee) ||
+        !gst_element_link_many(tee, main_queue, main_convert, NULL) ||
+        !gst_element_link_many(tee, rec_queue, convert, capsfilter, encoder, parser, recordbin,
+                               NULL))
+        return NULL;
+    gst_element_sync_state_with_parent(tee);
+    gst_element_sync_state_with_parent(main_queue);
+    gst_element_sync_state_with_parent(main_convert);
+    gst_element_sync_state_with_parent(rec_queue);
+    gst_element_sync_state_with_parent(convert);
+    gst_element_sync_state_with_parent(capsfilter);
+    gst_element_sync_state_with_parent(encoder);
+    gst_element_sync_state_with_parent(parser);
+    gst_element_sync_state_with_parent(recordbin);
+    return main_convert;
+}
+
 static gboolean populate_video(GstNvUriSrcBin *self, GstPad *pad, GstCaps *caps)
 {
     GstPad *sink;
@@ -680,41 +753,67 @@ static gboolean populate_video(GstNvUriSrcBin *self, GstPad *pad, GstCaps *caps)
     gst_element_sync_state_with_parent(self->queue);
     tail = self->queue;
 
-    /* nvvideoconvert sink is raw/DMABuf, not VAMemory — pass VA through. */
-    if (!caps_is_vamemory(caps)) {
-        self->nvvidconv = gst_element_factory_make("nvvideoconvert", "nvurisrc_bin_nvvidconv_elem");
-        if (self->nvvidconv) {
-            set_bool_prop(G_OBJECT(self->nvvidconv), "disable-passthrough",
-                          self->disable_passthrough);
-            set_uint_prop(G_OBJECT(self->nvvidconv), "gpu-id", self->gpu_id);
-            gst_bin_add(GST_BIN(self), self->nvvidconv);
-            gst_element_sync_state_with_parent(self->nvvidconv);
-            /* Software decoders can emit formats nvvideoconvert does not take. */
-            if (!nvvidconv_accepts(self->nvvidconv, caps) && factory_exists("videoconvert")) {
-                self->videoconvert =
-                    gst_element_factory_make("videoconvert", "nvurisrc_bin_videoconvert");
-            }
-            if (self->videoconvert) {
-                gst_bin_add(GST_BIN(self), self->videoconvert);
-                gst_element_sync_state_with_parent(self->videoconvert);
-                if (gst_element_link(self->queue, self->videoconvert))
-                    tail = self->videoconvert;
-                else {
-                    gst_element_set_state(self->videoconvert, GST_STATE_NULL);
-                    gst_bin_remove(GST_BIN(self), self->videoconvert);
-                    self->videoconvert = NULL;
-                }
-            }
-            if (gst_element_link(tail, self->nvvidconv))
-                tail = self->nvvidconv;
+    /* Keep VAMemory through decode, then convert for streammux's NVMM/raw sink. */
+    self->nvvidconv = gst_element_factory_make("nvvideoconvert", "nvurisrc_bin_nvvidconv_elem");
+    if (self->nvvidconv) {
+        set_bool_prop(G_OBJECT(self->nvvidconv), "disable-passthrough", self->disable_passthrough);
+        set_uint_prop(G_OBJECT(self->nvvidconv), "gpu-id", self->gpu_id);
+        gst_bin_add(GST_BIN(self), self->nvvidconv);
+        gst_element_sync_state_with_parent(self->nvvidconv);
+        /* Software decoders can emit formats nvvideoconvert does not take. */
+        if (!nvvidconv_accepts(self->nvvidconv, caps) && factory_exists("videoconvert")) {
+            self->videoconvert =
+                gst_element_factory_make("videoconvert", "nvurisrc_bin_videoconvert");
+        }
+        if (self->videoconvert) {
+            gst_bin_add(GST_BIN(self), self->videoconvert);
+            gst_element_sync_state_with_parent(self->videoconvert);
+            if (gst_element_link(self->queue, self->videoconvert))
+                tail = self->videoconvert;
             else {
-                gst_element_set_state(self->nvvidconv, GST_STATE_NULL);
-                gst_bin_remove(GST_BIN(self), self->nvvidconv);
-                self->nvvidconv = NULL;
+                gst_element_set_state(self->videoconvert, GST_STATE_NULL);
+                gst_bin_remove(GST_BIN(self), self->videoconvert);
+                self->videoconvert = NULL;
             }
+        }
+        if (gst_element_link(tail, self->nvvidconv))
+            tail = self->nvvidconv;
+        else {
+            gst_element_set_state(self->nvvidconv, GST_STATE_NULL);
+            gst_bin_remove(GST_BIN(self), self->nvvidconv);
+            self->nvvidconv = NULL;
+        }
+        /* VA decode must negotiate a device output from nvvideoconvert so
+         * its VAMemory buffer reaches HIP without a raw host bridge. */
+        const GstCapsFeatures *input_features = gst_caps_get_features(caps, 0);
+        if (self->nvvidconv && input_features &&
+            gst_caps_features_contains(input_features, "memory:VAMemory")) {
+            GstElement *device_caps = gst_element_factory_make("capsfilter", "nvurisrc_bin_nvmm");
+            GstCaps *nvmm = gst_caps_from_string("video/x-raw(memory:NVMM),format=(string)NV12");
+            if (!device_caps || !nvmm) {
+                if (device_caps)
+                    gst_object_unref(device_caps);
+                if (nvmm)
+                    gst_caps_unref(nvmm);
+                return FALSE;
+            }
+            g_object_set(device_caps, "caps", nvmm, NULL);
+            gst_caps_unref(nvmm);
+            gst_bin_add(GST_BIN(self), device_caps);
+            gst_element_sync_state_with_parent(device_caps);
+            if (!gst_element_link(tail, device_caps))
+                return FALSE;
+            tail = device_caps;
         }
     }
 
+    if (self->smart_record != 0) {
+        /* Cloud-only and cloud/local modes both need an encoded branch;
+         * the mode controls who sends start-sr, not whether recording exists. */
+        tail = build_sr_branch(self, tail);
+        if (!tail)
+            return FALSE;
+    }
     if (!ghost_src(self, tail, "vsrc_0", &vsrc_template))
         return FALSE;
     sink = gst_element_get_static_pad(self->queue, "sink");
@@ -842,6 +941,12 @@ static void teardown_bin(GstNvUriSrcBin *self)
     GstIterator *it;
     GList *pads, *elems, *l;
 
+    if (self->sr_ctx) {
+        /* Release the context while its record bin is still parented here. */
+        NvDsSRDestroy(self->sr_ctx);
+        self->sr_ctx = NULL;
+    }
+
     /* A pending file-loop seek looks the queue up under this lock. */
     GST_OBJECT_LOCK(self);
     self->queue = NULL;
@@ -877,6 +982,7 @@ static void teardown_bin(GstNvUriSrcBin *self)
     self->audio_resample = NULL;
     self->video_populated = FALSE;
     self->audio_populated = FALSE;
+    self->sr_ctx = NULL;
 }
 
 static GstStateChangeReturn gst_nv_uri_src_bin_change_state(GstElement *element,
@@ -1403,6 +1509,8 @@ static void gst_nv_uri_src_bin_class_init(GstNvUriSrcBinClass *klass)
 static void gst_nv_uri_src_bin_init(GstNvUriSrcBin *self)
 {
     g_object_set(G_OBJECT(self), "async-handling", TRUE, NULL);
+    g_signal_connect(self, "start-sr", G_CALLBACK(start_sr), NULL);
+    g_signal_connect(self, "stop-sr", G_CALLBACK(stop_sr), NULL);
     GST_OBJECT_FLAG_SET(self, GST_ELEMENT_FLAG_SOURCE);
     self->num_extra_surfaces = DEFAULT_NUM_EXTRA_SURFACES;
     self->gpu_id = DEFAULT_GPU_DEVICE_ID;

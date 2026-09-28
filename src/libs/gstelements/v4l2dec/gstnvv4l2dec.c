@@ -15,6 +15,7 @@
 
 #include "gstnvv4l2dec.h"
 
+#include <gst/base/gstbasetransform.h>
 #include <gst/video/video.h>
 #include <string.h>
 
@@ -25,7 +26,7 @@
 
 #define ENC_CAPS                                                                                   \
     "video/x-h264, stream-format=(string){ byte-stream, avc, avc3 }, "                             \
-    "alignment=(string){ au, nal }, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "               \
+    "alignment=(string){ au, nal }; "                                                              \
     "video/x-h265, stream-format=(string){ byte-stream, hvc1, hev1 }, "                            \
     "alignment=(string){ au, nal }, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "               \
     "video/x-av1, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "                                 \
@@ -33,6 +34,9 @@
     "video/x-mjpeg, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]"
 
 #define RAW_CAPS                                                                                   \
+    "video/x-raw(memory:NVMM), format=(string){ NV12, I420, Y444 }, "                              \
+    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
+    "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
     "video/x-raw(memory:VAMemory), format=(string){ NV12, I420, Y444 }, "                          \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
@@ -48,6 +52,76 @@ static GstStaticPadTemplate sink_template =
 
 static GstStaticPadTemplate src_template =
     GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS(RAW_CAPS));
+
+/* The software decoder produces mappable raw frames.  DeepStream Python
+ * decodebin probes require memory:NVMM caps before they link the pad, while
+ * the portable mux also accepts those host-backed frames.  This internal
+ * passthrough tags that supported representation without copying pixels. */
+typedef struct {
+    GstBaseTransform parent;
+} GstNvV4l2NvmmTag;
+typedef struct {
+    GstBaseTransformClass parent_class;
+} GstNvV4l2NvmmTagClass;
+G_DEFINE_TYPE(GstNvV4l2NvmmTag, gst_nv_v4l2_nvmm_tag, GST_TYPE_BASE_TRANSFORM);
+
+static GstStaticPadTemplate tag_sink_template =
+    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS,
+                            GST_STATIC_CAPS("video/x-raw, format=(string){ NV12, I420, Y444 }"));
+static GstStaticPadTemplate tag_src_template =
+    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS,
+                            GST_STATIC_CAPS("video/x-raw(memory:NVMM), "
+                                            "format=(string){ NV12, I420, Y444 }; "
+                                            "video/x-raw, format=(string){ NV12, I420, Y444 }"));
+
+static GstCaps *tag_caps_with_features(GstCaps *caps, gboolean nvmm)
+{
+    GstCaps *out = gst_caps_new_empty();
+    for (guint i = 0; i < gst_caps_get_size(caps); i++)
+        gst_caps_append_structure_full(out, gst_structure_copy(gst_caps_get_structure(caps, i)),
+                                       nvmm ? gst_caps_features_new_single("memory:NVMM")
+                                            : gst_caps_features_new_empty());
+    return out;
+}
+
+static GstCaps *gst_nv_v4l2_nvmm_tag_transform_caps(GstBaseTransform *base,
+                                                    GstPadDirection direction, GstCaps *caps,
+                                                    GstCaps *filter)
+{
+    GstCaps *out;
+    (void)base;
+    if (gst_caps_is_any(caps))
+        out = gst_caps_new_any();
+    else if (direction == GST_PAD_SINK) {
+        out = tag_caps_with_features(caps, TRUE);
+        gst_caps_append(out, tag_caps_with_features(caps, FALSE));
+    }
+    else
+        out = tag_caps_with_features(caps, FALSE);
+    if (filter) {
+        GstCaps *intersection = gst_caps_intersect_full(filter, out, GST_CAPS_INTERSECT_FIRST);
+        gst_caps_unref(out);
+        out = intersection;
+    }
+    return out;
+}
+
+static void gst_nv_v4l2_nvmm_tag_class_init(GstNvV4l2NvmmTagClass *klass)
+{
+    GstElementClass *element = GST_ELEMENT_CLASS(klass);
+    GstBaseTransformClass *transform = GST_BASE_TRANSFORM_CLASS(klass);
+    gst_element_class_set_static_metadata(element, "NvV4l2NvmmTag", "Filter/Video",
+                                          "Host-backed NVMM-compatible decoder caps",
+                                          "mainstream contributors");
+    gst_element_class_add_static_pad_template(element, &tag_sink_template);
+    gst_element_class_add_static_pad_template(element, &tag_src_template);
+    transform->transform_caps = GST_DEBUG_FUNCPTR(gst_nv_v4l2_nvmm_tag_transform_caps);
+}
+
+static void gst_nv_v4l2_nvmm_tag_init(GstNvV4l2NvmmTag *self)
+{
+    gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), TRUE);
+}
 
 /* ---- dummy NV12 decoder (internal; no factory) ---- */
 
@@ -184,9 +258,11 @@ struct _GstNvV4l2Dec {
     GstBin parent;
     GstPad *ghost_sink;
     GstPad *ghost_src;
+    GstElement *parser;
     GstElement *decoder;
     GstElement *vc;
     GstElement *outcaps;
+    GstElement *nvmm_tag;
     gboolean built;
     gboolean dummy;
     guint frame_count;
@@ -209,6 +285,7 @@ struct _GstNvV4l2Dec {
     gchar *sei_uuid;
     gint skip_frames;
     gboolean hw_decode;
+    gboolean va_memory;
     guint noop_logged;
 };
 
@@ -239,7 +316,8 @@ enum {
     PROP_OUTPUT_IO_MODE,
     PROP_SEI_UUID,
     PROP_SKIP_FRAMES,
-    PROP_HW_DECODE
+    PROP_HW_DECODE,
+    PROP_VA_MEMORY
 };
 
 static GType capture_io_mode_get_type(void)
@@ -334,30 +412,108 @@ static void log_noop_once(GstNvV4l2Dec *self, guint bit, const char *name)
     GST_INFO_OBJECT(self, "%s accepted (no-op on this decode backend)", name);
 }
 
-static const char *pick_va_decoder_factory(const char *media)
+static gboolean factory_accepts_caps(const char *name, const GstCaps *caps)
 {
-    if (!media)
-        return NULL;
-    if (g_strcmp0(media, "video/x-h264") == 0 && have_factory("vah264dec"))
-        return "vah264dec";
-    if (g_strcmp0(media, "video/x-h265") == 0 && have_factory("vah265dec"))
-        return "vah265dec";
-    if (g_strcmp0(media, "video/x-av1") == 0 && have_factory("vaav1dec"))
-        return "vaav1dec";
-    if ((g_strcmp0(media, "image/jpeg") == 0 || g_strcmp0(media, "video/x-mjpeg") == 0) &&
-        have_factory("vajpegdec"))
-        return "vajpegdec";
-    return NULL;
+    GstElementFactory *factory = gst_element_factory_find(name);
+    gboolean accepts = factory && caps &&
+                       gst_plugin_feature_get_rank(GST_PLUGIN_FEATURE(factory)) > GST_RANK_NONE &&
+                       gst_element_factory_can_sink_any_caps(factory, caps);
+    if (factory)
+        gst_object_unref(factory);
+    return accepts;
 }
 
-static const char *pick_sw_decoder_factory(const char *media)
+static gboolean va_factory_uses_device(const char *name, const char *device_path)
+{
+    GstElement *decoder = gst_element_factory_make(name, NULL);
+    gchar *actual_path = NULL;
+    gboolean matches = FALSE;
+    if (!decoder)
+        return FALSE;
+    if (have_prop(decoder, "device-path")) {
+        g_object_get(decoder, "device-path", &actual_path, NULL);
+        matches = g_strcmp0(actual_path, device_path) == 0;
+    }
+    g_free(actual_path);
+    gst_object_unref(decoder);
+    return matches;
+}
+
+static gchar *pick_va_decoder_factory(const char *media, const GstCaps *caps)
+{
+    const char *suffix = NULL;
+    const char *fallback = NULL;
+    const char *device = g_getenv("MAINSTREAM_VA_RENDER_DEVICE");
+    if (!media)
+        return NULL;
+    if (g_strcmp0(media, "video/x-h264") == 0) {
+        suffix = "h264dec";
+        fallback = "vah264dec";
+    }
+    else if (g_strcmp0(media, "video/x-h265") == 0) {
+        suffix = "h265dec";
+        fallback = "vah265dec";
+    }
+    else if (g_strcmp0(media, "video/x-av1") == 0) {
+        suffix = "av1dec";
+        fallback = "vaav1dec";
+    }
+    else if (g_strcmp0(media, "image/jpeg") == 0 || g_strcmp0(media, "video/x-mjpeg") == 0) {
+        suffix = "jpegdec";
+        fallback = "vajpegdec";
+    }
+    if (device && suffix) {
+        gchar *end = NULL;
+        guint64 node = g_ascii_strtoull(device, &end, 10);
+        if (end && *end == '\0' && node >= 128 && node <= 255) {
+            gchar *named = g_strdup_printf("varenderD%" G_GUINT64_FORMAT "%s", node, suffix);
+            if (factory_accepts_caps(named, caps))
+                return named;
+            g_free(named);
+            gchar *path = g_strdup_printf("/dev/dri/renderD%" G_GUINT64_FORMAT, node);
+            gboolean fallback_matches = fallback && factory_accepts_caps(fallback, caps) &&
+                                        va_factory_uses_device(fallback, path);
+            g_free(path);
+            return fallback_matches ? g_strdup(fallback) : NULL;
+        }
+    }
+    return fallback && factory_accepts_caps(fallback, caps) ? g_strdup(fallback) : NULL;
+}
+
+static gboolean openh264_accepts_caps(const GstCaps *caps)
+{
+    GstCaps *parsed;
+    gboolean accepts;
+
+    if (factory_accepts_caps("openh264dec", caps))
+        return TRUE;
+    if (!caps || !have_factory("h264parse"))
+        return FALSE;
+    parsed = gst_caps_copy(caps);
+    for (guint i = 0; i < gst_caps_get_size(parsed); i++) {
+        GstStructure *structure = gst_caps_get_structure(parsed, i);
+        gst_structure_set(structure, "stream-format", G_TYPE_STRING, "byte-stream", "alignment",
+                          G_TYPE_STRING, "au", NULL);
+    }
+    accepts = factory_accepts_caps("openh264dec", parsed);
+    gst_caps_unref(parsed);
+    return accepts;
+}
+
+static const char *pick_sw_decoder_factory(const char *media, const GstCaps *caps)
 {
     if (!media)
         return NULL;
     if (g_strcmp0(media, "video/x-h264") == 0) {
+        const GstStructure *input =
+            caps && gst_caps_get_size(caps) > 0 ? gst_caps_get_structure(caps, 0) : NULL;
+        const char *stream_format = input ? gst_structure_get_string(input, "stream-format") : NULL;
+        if (g_strcmp0(stream_format, "byte-stream") == 0 &&
+            factory_accepts_caps("openh264dec", caps))
+            return "openh264dec";
         if (have_factory("avdec_h264"))
             return "avdec_h264";
-        if (have_factory("openh264dec"))
+        if (openh264_accepts_caps(caps))
             return "openh264dec";
         return NULL;
     }
@@ -400,6 +556,7 @@ static void drop_child(GstNvV4l2Dec *self, GstElement **slot)
     GstElement *e = *slot;
     if (!e)
         return;
+    gst_element_set_state(e, GST_STATE_NULL);
     if (GST_OBJECT_PARENT(e) == GST_OBJECT(self))
         gst_bin_remove(GST_BIN(self), e);
     else {
@@ -415,9 +572,11 @@ static void gst_nv_v4l2_dec_teardown_inner(GstNvV4l2Dec *self)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_sink), NULL);
     if (self->ghost_src)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_src), NULL);
+    drop_child(self, &self->parser);
     drop_child(self, &self->decoder);
     drop_child(self, &self->vc);
     drop_child(self, &self->outcaps);
+    drop_child(self, &self->nvmm_tag);
     self->built = FALSE;
     self->dummy = FALSE;
 }
@@ -438,17 +597,30 @@ static gboolean ghost_to(GstNvV4l2Dec *self, GstElement *first, GstElement *last
 static gboolean add_and_link(GstNvV4l2Dec *self, GstElement **elems, guint n)
 {
     for (guint i = 0; i < n; i++) {
-        if (!gst_bin_add(GST_BIN(self), elems[i]))
+        if (!gst_bin_add(GST_BIN(self), elems[i])) {
+            GST_WARNING_OBJECT(self, "could not add backend element %s",
+                               GST_ELEMENT_NAME(elems[i]));
             return FALSE;
+        }
     }
     for (guint i = 0; i + 1 < n; i++) {
-        if (!gst_element_link(elems[i], elems[i + 1]))
+        if (!gst_element_link(elems[i], elems[i + 1])) {
+            GST_WARNING_OBJECT(self, "could not link %s to %s", GST_ELEMENT_NAME(elems[i]),
+                               GST_ELEMENT_NAME(elems[i + 1]));
             return FALSE;
+        }
     }
-    if (!ghost_to(self, elems[0], elems[n - 1]))
+    if (!ghost_to(self, elems[0], elems[n - 1])) {
+        GST_WARNING_OBJECT(self, "could not target backend ghost pads");
         return FALSE;
-    for (guint i = 0; i < n; i++)
-        gst_element_sync_state_with_parent(elems[i]);
+    }
+    for (guint i = 0; i < n; i++) {
+        if (!gst_element_sync_state_with_parent(elems[i])) {
+            GST_WARNING_OBJECT(self, "could not sync backend element %s",
+                               GST_ELEMENT_NAME(elems[i]));
+            return FALSE;
+        }
+    }
     return TRUE;
 }
 
@@ -457,8 +629,9 @@ static gboolean gst_nv_v4l2_dec_build_dummy(GstNvV4l2Dec *self)
     self->decoder = g_object_new(GST_TYPE_NV_V4L2_DUMMY_DEC, NULL);
     if (!self->decoder)
         return FALSE;
-    GstElement *chain[1] = {self->decoder};
-    if (!add_and_link(self, chain, 1))
+    self->nvmm_tag = g_object_new(gst_nv_v4l2_nvmm_tag_get_type(), NULL);
+    GstElement *chain[2] = {self->decoder, self->nvmm_tag};
+    if (!self->nvmm_tag || !add_and_link(self, chain, 2))
         return FALSE;
     self->dummy = TRUE;
     self->built = TRUE;
@@ -466,15 +639,30 @@ static gboolean gst_nv_v4l2_dec_build_dummy(GstNvV4l2Dec *self)
 }
 
 static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *factory,
-                                            gboolean convert)
+                                            gboolean convert, const GstCaps *incaps)
 {
     guint n = 0;
-    GstElement *chain[4];
+    GstElement *chain[5];
     gboolean va = g_str_has_prefix(factory, "va");
+    const GstStructure *input =
+        incaps && gst_caps_get_size(incaps) > 0 ? gst_caps_get_structure(incaps, 0) : NULL;
+    gint width, height;
+    /* RTSP depayloaders can provide AVC codec_data before width and height.
+     * The VA decoder requires both fields; h264parse derives them from SPS. */
+    gboolean parse_va_h264 = va && g_str_has_suffix(factory, "h264dec") && input &&
+                             (!gst_structure_get_int(input, "width", &width) ||
+                              !gst_structure_get_int(input, "height", &height));
 
     self->decoder = gst_element_factory_make(factory, "dec");
     if (!self->decoder)
         return FALSE;
+    if (parse_va_h264 ||
+        (g_strcmp0(factory, "openh264dec") == 0 && !factory_accepts_caps("openh264dec", incaps))) {
+        self->parser = gst_element_factory_make("h264parse", "parser");
+        if (!self->parser)
+            return FALSE;
+        chain[n++] = self->parser;
+    }
     apply_decoder_props(self);
     chain[n++] = self->decoder;
     if (convert && !va && have_factory("videoconvert")) {
@@ -482,15 +670,24 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
         if (self->vc)
             chain[n++] = self->vc;
     }
-    /* VA: do not force host video/x-raw — peer may take VAMemory/DMABuf. */
-    if (convert && !va) {
+    /* URI sources keep VA surfaces until nvvideoconvert, avoiding VA host copies. */
+    if ((va && self->va_memory) || (convert && !va)) {
         self->outcaps = gst_element_factory_make("capsfilter", "outcaps");
         if (self->outcaps) {
-            GstCaps *c = gst_caps_from_string("video/x-raw, format=(string)NV12");
+            GstCaps *c = gst_caps_from_string(va ? "video/x-raw(memory:VAMemory)"
+                                                 : "video/x-raw, format=(string)NV12");
             g_object_set(self->outcaps, "caps", c, NULL);
             gst_caps_unref(c);
             chain[n++] = self->outcaps;
         }
+        else if (va && self->va_memory)
+            return FALSE;
+    }
+    if (!va) {
+        self->nvmm_tag = g_object_new(gst_nv_v4l2_nvmm_tag_get_type(), NULL);
+        if (!self->nvmm_tag)
+            return FALSE;
+        chain[n++] = self->nvmm_tag;
     }
     if (!add_and_link(self, chain, n))
         return FALSE;
@@ -500,12 +697,14 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
 }
 
 static gboolean gst_nv_v4l2_dec_try_factory(GstNvV4l2Dec *self, const char *factory,
-                                            gboolean convert)
+                                            gboolean convert, const GstCaps *incaps)
 {
     if (!factory)
         return FALSE;
-    if (gst_nv_v4l2_dec_try_backend(self, factory, convert))
+    if (gst_nv_v4l2_dec_try_backend(self, factory, convert, incaps)) {
+        GST_INFO_OBJECT(self, "selected decoder backend %s", factory);
         return TRUE;
+    }
     gst_nv_v4l2_dec_teardown_inner(self);
     return FALSE;
 }
@@ -514,24 +713,33 @@ static gboolean gst_nv_v4l2_dec_build_inner(GstNvV4l2Dec *self, GstCaps *caps)
 {
     const char *media = NULL;
     const char *factory;
+    gchar *va_factory;
+    gboolean va_failed = FALSE;
 
     if (self->built)
         return TRUE;
     if (caps && gst_caps_get_size(caps) > 0)
         media = gst_structure_get_name(gst_caps_get_structure(caps, 0));
-    if (self->hw_decode) {
-        factory = pick_va_decoder_factory(media);
-        if (gst_nv_v4l2_dec_try_factory(self, factory, FALSE))
+    if (self->hw_decode && g_strcmp0(g_getenv("MAINSTREAM_CPU_NVMM_ALIAS"), "1") != 0) {
+        va_factory = pick_va_decoder_factory(media, caps);
+        if (gst_nv_v4l2_dec_try_factory(self, va_factory, FALSE, caps)) {
+            g_free(va_factory);
             return TRUE;
-        if (factory)
-            GST_WARNING_OBJECT(self, "VA decoder %s failed, trying software", factory);
+        }
+        if (va_factory) {
+            GST_WARNING_OBJECT(self, "VA decoder %s failed, trying software", va_factory);
+            va_failed = TRUE;
+        }
+        g_free(va_factory);
     }
-    factory = pick_sw_decoder_factory(media);
+    factory = va_failed && g_strcmp0(media, "video/x-h264") == 0 && have_factory("avdec_h264")
+                  ? "avdec_h264"
+                  : pick_sw_decoder_factory(media, caps);
     if (factory) {
-        if (gst_nv_v4l2_dec_try_factory(self, factory, TRUE))
+        if (gst_nv_v4l2_dec_try_factory(self, factory, TRUE, caps))
             return TRUE;
         GST_WARNING_OBJECT(self, "backend %s+convert failed, retry without filter", factory);
-        if (gst_nv_v4l2_dec_try_factory(self, factory, FALSE))
+        if (gst_nv_v4l2_dec_try_factory(self, factory, FALSE, caps))
             return TRUE;
         GST_WARNING_OBJECT(self, "backend %s failed, falling back to dummy", factory);
     }
@@ -767,6 +975,9 @@ static void gst_nv_v4l2_dec_set_property(GObject *obj, guint prop_id, const GVal
         case PROP_HW_DECODE:
             self->hw_decode = g_value_get_boolean(value);
             break;
+        case PROP_VA_MEMORY:
+            self->va_memory = g_value_get_boolean(value);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
     }
@@ -830,6 +1041,9 @@ static void gst_nv_v4l2_dec_get_property(GObject *obj, guint prop_id, GValue *va
             break;
         case PROP_HW_DECODE:
             g_value_set_boolean(value, self->hw_decode);
+            break;
+        case PROP_VA_MEMORY:
+            g_value_set_boolean(value, self->va_memory);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
@@ -926,6 +1140,8 @@ static void gst_nv_v4l2_dec_class_init(GstNvV4l2DecClass *klass)
                           skip_frames_get_type(), 0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     install_bool(gobject_class, PROP_HW_DECODE, "hw-decode", "Prefer VA-API decode when available",
                  TRUE);
+    install_bool(gobject_class, PROP_VA_MEMORY, "va-memory", "Keep VA decoder output in VAMemory",
+                 FALSE);
 }
 
 static void gst_nv_v4l2_dec_init(GstNvV4l2Dec *self)

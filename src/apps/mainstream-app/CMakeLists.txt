@@ -6,7 +6,7 @@ add_library(mainstream_app STATIC mainstream_app.c mainstream_app_yaml.cpp)
 target_include_directories(mainstream_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
                            PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
 target_link_libraries(mainstream_app PUBLIC PkgConfig::GST nvds_yml_parser nvdsgst_meta nvds_meta
-                      PRIVATE PkgConfig::YAMLCPP)
+                      PRIVATE PkgConfig::YAMLCPP ${CMAKE_DL_LIBS})
 target_compile_options(mainstream_app PRIVATE -Wall -Wextra -Werror)
 set_target_properties(mainstream_app PROPERTIES POSITION_INDEPENDENT_CODE ON LINKER_LANGUAGE CXX
                       CXX_STANDARD 17)

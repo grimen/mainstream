@@ -1,0 +1,9 @@
+# Public DS detector sample uses separate coverage and box layers.
+property:
+  gie-unique-id: 10
+  network-type: 0
+  num-detected-classes: 1
+  cluster-mode: 4
+  output-blob-names: output_cov/Sigmoid;output_bbox/BiasAdd
+class-attrs-all:
+  pre-cluster-threshold: 0.2

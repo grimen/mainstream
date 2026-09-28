@@ -27,13 +27,21 @@ guint64 gst_nv_mux_hip_d2h_count(void)
     return 0;
 }
 
+guint64 gst_nv_mux_hip_compose_gpu0_count(void)
+{
+    return 0;
+}
+
 gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoInfo *in_info, NvBufSurface *dst,
-                                      guint index)
+                                      guint index, gboolean enable_padding,
+                                      guint interpolation_method)
 {
     (void)in;
     (void)in_info;
     (void)dst;
     (void)index;
+    (void)enable_padding;
+    (void)interpolation_method;
     return FALSE;
 }
 #endif

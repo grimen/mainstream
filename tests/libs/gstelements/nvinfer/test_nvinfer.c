@@ -15,6 +15,8 @@
 #include <unistd.h>
 
 #include "gstnvinfer.h"
+#include "nvinfer_cfg.h"
+#include "nvinfer_engine.h"
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -205,6 +207,535 @@ static void test_config_known_keys(void)
     gst_object_unref(e);
 }
 
+/* The open A5 config corpus marks invalid numeric values as parse failures.
+ * A new config file must also replace, rather than inherit, prior values. */
+static void test_config_reload_and_invalid_numbers(void)
+{
+    char dir[] = "/tmp/nvinfer-reload-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp reload");
+    char path[256];
+    snprintf(path, sizeof path, "%s/config.txt", dir);
+    NvInferCfg cfg;
+    nvinfer_cfg_init(&cfg);
+    const char *configs[] = {
+        "[property]\nbatch-size=4\ninterval=3\nclassifier-type=vehicle\n"
+        "stabilize-buffer-count=2\nparse-classifier-func-name=ParseVehicle\n",
+        "[property]\nbatch-size=2\n",
+        "[property]\nbatch-size=-1\n",
+        "[property]\nbatch-size=abc\n",
+        "[property]\nbatch-size=2junk\n",
+        "[property]\nbatch-size=4294967296\n",
+        "[property]\ninfer-dims=3;-1;224\n",
+        "[property]\nstabilize-buffer-count=-1\n",
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(configs); i++) {
+        CHECK(g_file_set_contents(path, configs[i], -1, NULL), "write config fixture");
+        GError *err = NULL;
+        gboolean ok = nvinfer_cfg_parse_ini(&cfg, path, &err);
+        if (i < 2) {
+            CHECK(ok && !err, "valid config accepted");
+            CHECK(cfg.batch_size == (i == 0 ? 4u : 2u), "new batch size applied");
+            CHECK(cfg.interval == (i == 0 ? 3u : 0u),
+                  "omitted interval returns to default on reload");
+            CHECK(strcmp(cfg.classifier_type, i == 0 ? "vehicle" : "") == 0,
+                  "classifier type resets when omitted on reload");
+            CHECK(strcmp(cfg.parse_classifier_func_name, i == 0 ? "ParseVehicle" : "") == 0,
+                  "classifier parser name resets when omitted on reload");
+            CHECK(cfg.stabilize_buffer_count == (i == 0 ? 2u : 0u),
+                  "stabilization count resets when omitted on reload");
+            if (i == 0) {
+                CHECK(!nvinfer_cfg_buffer_stabilized(&cfg, 1), "first buffer bypasses inference");
+                CHECK(!nvinfer_cfg_buffer_stabilized(&cfg, 2), "second buffer bypasses inference");
+                CHECK(nvinfer_cfg_buffer_stabilized(&cfg, 3),
+                      "inference starts after stabilization count");
+            }
+        }
+        else {
+            CHECK(!ok && err, "invalid numeric config rejected with error");
+            CHECK(cfg.batch_size == 2 && cfg.interval == 0,
+                  "failed parse preserves last valid configuration");
+        }
+        g_clear_error(&err);
+    }
+    nvinfer_cfg_clear(&cfg);
+
+    /* The factory property must expose the same last-good config as runtime
+     * state when an attempted reload fails. */
+    CHECK(g_file_set_contents(path, configs[0], -1, NULL), "write first factory config");
+    GstElement *e = make_inf();
+    if (e) {
+        g_object_set(e, "config-file-path", path, NULL);
+        CHECK(g_file_set_contents(path, configs[1], -1, NULL), "write replacement factory config");
+        g_object_set(e, "config-file-path", path, NULL);
+        guint batch = 0, interval = 99;
+        g_object_get(e, "batch-size", &batch, "interval", &interval, NULL);
+        CHECK(batch == 2 && interval == 0, "factory reload replaces omitted values");
+
+        char bad_path[256];
+        snprintf(bad_path, sizeof bad_path, "%s/bad.txt", dir);
+        CHECK(g_file_set_contents(bad_path, configs[2], -1, NULL), "write invalid factory config");
+        g_object_set(e, "config-file-path", bad_path, NULL);
+        gchar *stored_path = NULL;
+        g_object_get(e, "config-file-path", &stored_path, "batch-size", &batch, NULL);
+        CHECK(batch == 2 && stored_path && strcmp(stored_path, path) == 0,
+              "failed factory reload retains path and values of last good config");
+        g_free(stored_path);
+        gst_object_unref(e);
+        unlink(bad_path);
+    }
+    unlink(path);
+    rmdir(dir);
+}
+
+/* The shipped DeepStream nvinfer YAML configs use a top-level property map
+ * and class-attrs maps. The factory accepts either .yml or .yaml paths. */
+static void test_yaml_config_and_atomic_reload(void)
+{
+    char dir[] = "/tmp/nvinfer-yaml-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp yaml");
+    gchar *path = g_build_filename(dir, "pgie.yml", NULL);
+    gchar *alt = g_build_filename(dir, "other.yaml", NULL);
+    gchar *bad = g_build_filename(dir, "bad.yaml", NULL);
+    const char *valid = "property:\n"
+                        "  onnx-file: model.onnx\n"
+                        "  batch-size: 4\n"
+                        "  gie-unique-id: 7\n"
+                        "  interval: 2\n"
+                        "  infer-dims: 3;224;224\n"
+                        "class-attrs-all:\n"
+                        "  pre-cluster-threshold: 0.3\n";
+    CHECK(g_file_set_contents(path, valid, -1, NULL), "write YAML config");
+    NvInferCfg parsed;
+    nvinfer_cfg_init(&parsed);
+    GError *err = NULL;
+    CHECK(nvinfer_cfg_parse_ini(&parsed, path, &err), "parse shipped YAML map shape");
+    CHECK(!err && parsed.batch_size == 4 && parsed.unique_id == 7,
+          "YAML values reach runtime config");
+    gchar *model = g_build_filename(dir, "model.onnx", NULL);
+    CHECK(strcmp(parsed.onnx_file, model) == 0, "YAML model path resolves from config dir");
+    CHECK(parsed.infer_c == 3 && parsed.infer_h == 224 && parsed.infer_w == 224,
+          "YAML infer-dims parsed");
+    CHECK(parsed.precluster > 0.29f && parsed.precluster < 0.31f, "YAML class attributes parsed");
+    g_free(model);
+    nvinfer_cfg_clear(&parsed);
+    g_clear_error(&err);
+    GstElement *e = make_inf();
+    if (e) {
+        g_object_set(e, "config-file-path", path, NULL);
+        guint batch = 0, uid = 0, interval = 0;
+        gchar *stored = NULL;
+        g_object_get(e, "batch-size", &batch, "unique-id", &uid, "interval", &interval,
+                     "config-file-path", &stored, NULL);
+        CHECK(batch == 4 && uid == 7 && interval == 2, "YAML property values applied");
+        CHECK(stored && strcmp(stored, path) == 0, "YAML path accepted by factory");
+        g_free(stored);
+
+        CHECK(g_file_set_contents(alt, "property:\n  batch-size: 2\n", -1, NULL),
+              "write .yaml config");
+        g_object_set(e, "config-file-path", alt, NULL);
+        g_object_get(e, "batch-size", &batch, "config-file-path", &stored, NULL);
+        CHECK(batch == 2 && stored && strcmp(stored, alt) == 0, ".yaml extension accepted");
+        g_free(stored);
+
+        CHECK(g_file_set_contents(bad, "property:\n  batch-size: bogus\n", -1, NULL),
+              "write invalid YAML config");
+        g_object_set(e, "config-file-path", bad, NULL);
+        g_object_get(e, "batch-size", &batch, "config-file-path", &stored, NULL);
+        CHECK(batch == 2 && stored && strcmp(stored, alt) == 0,
+              "invalid YAML reload preserves last good values and path");
+        g_free(stored);
+        gst_object_unref(e);
+    }
+    unlink(path);
+    unlink(alt);
+    unlink(bad);
+    rmdir(dir);
+    g_free(path);
+    g_free(alt);
+    g_free(bad);
+}
+
+/* The A2 contract includes keys that affect model outputs and class filters.
+ * Until those behaviors exist, a config using them cannot succeed silently. */
+static void test_unsupported_config_key_gate(void)
+{
+    char dir[] = "/tmp/nvinfer-keys-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp key gate");
+    gchar *path = g_build_filename(dir, "config.txt", NULL);
+    NvInferCfg cfg;
+    nvinfer_cfg_init(&cfg);
+    GError *err = NULL;
+    CHECK(g_file_set_contents(path, "[property]\nbatch-size=4\n", -1, NULL),
+          "write baseline config");
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err), "parse baseline config");
+    g_clear_error(&err);
+    const char *unsupported[] = {
+        "[property]\nbatch-size=2\nmodel-file=model.caffemodel\n",
+        "[property]\nmodel-engine-file=model.engine\n",
+        "[property]\noutput-instance-mask=true\n",
+        "[property]\nlayer-device-precision=output:fp16:gpu\n",
+        "[property]\nmaintain-aspect-ratio=maybe\n",
+        "[class-attrs-0]\nnms-iou-threshold=1.5\n",
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(unsupported); i++) {
+        CHECK(g_file_set_contents(path, unsupported[i], -1, NULL), "write unsupported config");
+        CHECK(!nvinfer_cfg_parse_ini(&cfg, path, &err) && err,
+              "behavior-changing unsupported key is rejected");
+        CHECK(cfg.batch_size == 4, "rejected key preserves last valid config");
+        g_clear_error(&err);
+    }
+    CHECK(g_file_set_contents(path, "[property]\nbatch-size=4\ninput-tensor-meta=true\n", -1, NULL),
+          "write supported tensor-meta config");
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && cfg.input_tensor_meta,
+          "input tensor metadata config is supported");
+    g_clear_error(&err);
+    CHECK(
+        g_file_set_contents(path, "[property]\nbatch-size=4\noutput-tensor-meta=true\n", -1, NULL),
+        "write output tensor metadata config");
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && cfg.output_tensor_meta,
+          "output tensor metadata config is supported");
+    g_clear_error(&err);
+    CHECK(g_file_set_contents(path,
+                              "[property]\nbatch-size=3\nenable-dla=1\n"
+                              "use-dla-core=0\nmaintain-aspect-ratio=true\n",
+                              -1, NULL),
+          "write AMD no-op config");
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err), "DLA controls are accepted no-ops");
+    CHECK(cfg.batch_size == 3, "supported field still applies alongside DLA controls");
+    CHECK(cfg.maintain_aspect, "boolean config accepts complete YAML-style true");
+    g_clear_error(&err);
+    nvinfer_cfg_clear(&cfg);
+    unlink(path);
+    rmdir(dir);
+    g_free(path);
+}
+
+/* DeepStream's object ROI controls must survive both INI parsing and validation.
+ * An invalid value must preserve the previous complete configuration. */
+static void test_secondary_controls(void)
+{
+    char dir[] = "/tmp/nvinfer-sgie-keys-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp secondary config");
+    gchar *path = g_build_filename(dir, "config.txt", NULL);
+    NvInferCfg cfg;
+    nvinfer_cfg_init(&cfg);
+    CHECK(cfg.secondary_reinfer_interval == G_MAXINT,
+          "default secondary classifier retains a stable tracked result");
+    CHECK(g_file_set_contents(path,
+                              "[property]\nprocess-mode=2\nclassifier-async-mode=1\n"
+                              "secondary-reinfer-interval=3\nroi-top-offset=10\n"
+                              "roi-bottom-offset=20\nclip-object-outside-roi=1\n"
+                              "crop-objects-to-roi-boundary=1\n"
+                              "[class-attrs-7]\nroi-top-offset=25\nroi-bottom-offset=5\n"
+                              "[class-attrs-8]\nroi-top-offset=40\nroi-bottom-offset=15\n",
+                              -1, NULL),
+          "write secondary config");
+    GError *err = NULL;
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err), "parse secondary controls");
+    g_clear_error(&err);
+    CHECK(cfg.classifier_async_mode && cfg.secondary_reinfer_interval == 3,
+          "secondary classifier scheduling parsed");
+    CHECK(cfg.roi_top_offset == 10 && cfg.roi_bottom_offset == 20, "secondary ROI bounds parsed");
+    CHECK(cfg.clip_object_outside_roi && cfg.crop_objects_to_roi_boundary,
+          "secondary ROI flags parsed");
+    CHECK((cfg.class_attrs[7].mask & NVINFER_CLASS_ROI_TOP) &&
+              (cfg.class_attrs[7].mask & NVINFER_CLASS_ROI_BOTTOM) &&
+              cfg.class_attrs[7].roi_top_offset == 25 &&
+              cfg.class_attrs[7].roi_bottom_offset == 5 &&
+              cfg.class_attrs[8].roi_top_offset == 40 && cfg.class_attrs[8].roi_bottom_offset == 15,
+          "INI class ROI overrides remain separate from property defaults");
+    gchar *yaml = g_build_filename(dir, "config.yml", NULL);
+    CHECK(g_file_set_contents(yaml,
+                              "property:\n  roi-top-offset: 10\n  roi-bottom-offset: 20\n"
+                              "class-attrs-7:\n  roi-top-offset: 25\n  roi-bottom-offset: 5\n"
+                              "class-attrs-8:\n  roi-top-offset: 40\n  roi-bottom-offset: 15\n",
+                              -1, NULL),
+          "write per-class ROI YAML");
+    NvInferCfg yaml_cfg;
+    nvinfer_cfg_init(&yaml_cfg);
+    CHECK(nvinfer_cfg_parse_ini(&yaml_cfg, yaml, &err), "parse per-class ROI YAML");
+    CHECK(yaml_cfg.class_attrs[7].roi_top_offset == 25 &&
+              yaml_cfg.class_attrs[8].roi_top_offset == 40 &&
+              yaml_cfg.class_attrs[7].roi_bottom_offset == 5 &&
+              yaml_cfg.class_attrs[8].roi_bottom_offset == 15,
+          "YAML class ROI filters remain distinct");
+    g_clear_error(&err);
+    nvinfer_cfg_clear(&yaml_cfg);
+    CHECK(g_file_set_contents(path, "[property]\nprocess-mode=2\nsecondary-reinfer-interval=-1\n",
+                              -1, NULL),
+          "write invalid reinfer interval");
+    CHECK(!nvinfer_cfg_parse_ini(&cfg, path, &err) && err,
+          "negative secondary-reinfer-interval rejected");
+    CHECK(cfg.secondary_reinfer_interval == 3, "invalid config is atomic");
+    g_clear_error(&err);
+    nvinfer_cfg_clear(&cfg);
+    unlink(path);
+    unlink(yaml);
+    rmdir(dir);
+    g_free(path);
+    g_free(yaml);
+}
+
+/* The open nvinfer parser limits enum values to defined modes. A malformed
+ * class filter must not silently turn into a different, broader filter. */
+static void test_config_enum_and_class_filter_validation(void)
+{
+    char dir[] = "/tmp/nvinfer-config-domain-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp config domain");
+    const char *bad[] = {
+        "cluster-mode=5",
+        "process-mode=3",
+        "network-mode=3",
+        "network-mode=4",
+        "network-type=99",
+        "model-color-format=3",
+        "network-input-order=2",
+        "operate-on-class-ids=0;bad;2",
+        "filter-out-class-ids=0;bad;2",
+        "operate-on-class-ids=0;-1;2",
+    };
+    const char *yaml_bad[] = {
+        "cluster-mode: 5",
+        "process-mode: 3",
+        "network-mode: 3",
+        "network-mode: 4",
+        "network-type: 99",
+        "model-color-format: 3",
+        "network-input-order: 2",
+        "operate-on-class-ids: 0;bad;2",
+        "filter-out-class-ids: 0;bad;2",
+        "operate-on-class-ids: 0;-1;2",
+    };
+    for (guint format = 0; format < 2; format++) {
+        gchar *path = g_build_filename(dir, format ? "config.yaml" : "config.txt", NULL);
+        NvInferCfg cfg;
+        nvinfer_cfg_init(&cfg);
+        GError *err = NULL;
+        CHECK(g_file_set_contents(path,
+                                  format ? "property:\n  batch-size: 4\n  network-type: 100\n"
+                                           "  cluster-mode: 4\n  process-mode: 2\n"
+                                           "  operate-on-class-ids: 0;2\n"
+                                         : "[property]\nbatch-size=4\nnetwork-type=100\n"
+                                           "cluster-mode=4\nprocess-mode=2\n"
+                                           "operate-on-class-ids=0;2\n",
+                                  -1, NULL),
+              "write last-good config");
+        CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && !err, "parse last-good config");
+        CHECK(cfg.network_type == 100 && cfg.cluster_mode == 4 && cfg.process_mode == 2 &&
+                  cfg.n_operate_on_class_ids == 2 && cfg.operate_on_class_ids[1] == 2,
+              "defined enum endpoints and class filter accepted");
+        for (guint i = 0; i < G_N_ELEMENTS(bad); i++) {
+            gchar *contents = g_strdup_printf(format ? "property:\n  %s\n" : "[property]\n%s\n",
+                                              format ? yaml_bad[i] : bad[i]);
+            CHECK(g_file_set_contents(path, contents, -1, NULL), "write invalid domain config");
+            CHECK(!nvinfer_cfg_parse_ini(&cfg, path, &err) && err,
+                  "undefined enum or malformed class filter rejected");
+            CHECK(cfg.batch_size == 4 && cfg.network_type == 100 && cfg.process_mode == 2 &&
+                      cfg.n_operate_on_class_ids == 2,
+                  "invalid domain reload keeps last-good config");
+            g_clear_error(&err);
+            g_free(contents);
+        }
+        nvinfer_cfg_clear(&cfg);
+        unlink(path);
+        g_free(path);
+    }
+    rmdir(dir);
+}
+
+static void test_output_blob_selection(void)
+{
+    char dir[] = "/tmp/nvinfer-outputs-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp output selection");
+    gchar *path = g_build_filename(dir, "config.txt", NULL);
+    NvInferCfg cfg;
+    nvinfer_cfg_init(&cfg);
+    GError *err = NULL;
+    CHECK(g_file_set_contents(path, "[property]\noutput-blob-names=scores;boxes\n", -1, NULL),
+          "write output selection config");
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && !err, "output names accepted");
+    ProviderTensor outputs[3] = {{.name = "boxes"}, {.name = "classes"}, {.name = "scores"}};
+    ProviderTensor *selected = NULL;
+    int32_t n_selected = 0;
+    CHECK(nvinfer_cfg_select_outputs(&cfg, outputs, 3, &selected, &n_selected),
+          "configured outputs are present");
+    CHECK(n_selected == 2 && selected && strcmp(selected[0].name, "scores") == 0 &&
+              strcmp(selected[1].name, "boxes") == 0,
+          "selected outputs follow configured order and omit unused outputs");
+    g_free(selected);
+    CHECK(!nvinfer_cfg_select_outputs(&cfg, outputs, 1, &selected, &n_selected),
+          "missing configured output fails selection");
+    CHECK(g_file_set_contents(path, "[property]\noutput-blob-names=boxes;boxes\n", -1, NULL),
+          "write duplicate output names");
+    CHECK(!nvinfer_cfg_parse_ini(&cfg, path, &err) && err,
+          "duplicate output names are rejected atomically");
+    CHECK(cfg.n_output_blob_names == 2 && strcmp(cfg.output_blob_names[0], "scores") == 0,
+          "failed output reload keeps last valid selection");
+    g_clear_error(&err);
+    nvinfer_cfg_clear(&cfg);
+    unlink(path);
+    rmdir(dir);
+    g_free(path);
+}
+
+static void test_tensor_file_config(void)
+{
+    char dir[] = "/tmp/nvinfer-tensor-files-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp tensor files");
+    gchar *path = g_build_filename(dir, "config.yaml", NULL);
+    NvInferCfg cfg;
+    nvinfer_cfg_init(&cfg);
+    GError *err = NULL;
+    const char *valid = "property:\n"
+                        "  output-blob-names: scores;boxes\n"
+                        "  dump-input-tensor: 1\n"
+                        "  dump-output-tensor: 1\n"
+                        "  raw-output-file-write: true\n"
+                        "  overwrite-input-tensor: 1\n"
+                        "  ip-tensor-file: input.bin\n"
+                        "  overwrite-output-tensor: 1\n"
+                        "  op-tensor-files: scores.bin;boxes.bin\n";
+    CHECK(g_file_set_contents(path, valid, -1, NULL), "write tensor file config");
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && !err,
+          "tensor dump and overwrite keys accepted together");
+    gchar *input = g_build_filename(dir, "input.bin", NULL);
+    gchar *scores = g_build_filename(dir, "scores.bin", NULL);
+    CHECK(cfg.dump_input_tensor && cfg.dump_output_tensor && cfg.overwrite_input_tensor &&
+              cfg.overwrite_output_tensor && cfg.raw_output_file_write,
+          "tensor IO switches reach runtime config");
+    CHECK(strcmp(cfg.ip_tensor_file, input) == 0 && cfg.n_op_tensor_files == 2 &&
+              strcmp(cfg.op_tensor_files[0], scores) == 0,
+          "tensor file paths resolve relative to YAML directory");
+    GstElement *element = make_inf();
+    if (element) {
+        gboolean raw = FALSE;
+        g_object_set(element, "config-file-path", path, NULL);
+        g_object_get(element, "raw-output-file-write", &raw, NULL);
+        CHECK(raw, "config raw-output-file-write reaches the factory property");
+        gst_object_unref(element);
+    }
+    const char *invalid[] = {
+        "property:\n  dump-input-tensor: 2\n",
+        "property:\n  raw-output-file-write: maybe\n",
+        "property:\n  overwrite-input-tensor: 1\n",
+        "property:\n  overwrite-output-tensor: 1\n",
+        "property:\n  output-blob-names: a;b\n  overwrite-output-tensor: 1\n"
+        "  op-tensor-files: only.bin\n",
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(invalid); i++) {
+        CHECK(g_file_set_contents(path, invalid[i], -1, NULL), "write invalid tensor config");
+        CHECK(!nvinfer_cfg_parse_ini(&cfg, path, &err) && err, "invalid tensor IO config rejected");
+        CHECK(cfg.dump_input_tensor && cfg.n_op_tensor_files == 2,
+              "invalid tensor IO reload preserves prior config");
+        g_clear_error(&err);
+    }
+    nvinfer_cfg_clear(&cfg);
+    g_free(input);
+    g_free(scores);
+    unlink(path);
+    rmdir(dir);
+    g_free(path);
+}
+
+static void test_tensor_file_binary_io(void)
+{
+    FILE *file = tmpfile();
+    CHECK(file != NULL, "open temporary tensor stream");
+    if (!file)
+        return;
+    float source[] = {1.25f, -2.f, 3.5f};
+    float restored[] = {0.f, 0.f, 0.f};
+    CHECK(nvinfer_engine_tensor_file_io(source, sizeof source, FALSE, file, FALSE),
+          "host tensor dump writes all float bytes");
+    rewind(file);
+    CHECK(nvinfer_engine_tensor_file_io(restored, sizeof restored, FALSE, file, TRUE),
+          "host tensor overwrite reads all float bytes");
+    CHECK(memcmp(source, restored, sizeof source) == 0, "tensor overwrite preserves binary data");
+    CHECK(!nvinfer_engine_tensor_file_io(restored, sizeof restored, FALSE, file, TRUE),
+          "exhausted tensor source fails instead of applying partial data");
+    CHECK(memcmp(source, restored, sizeof source) == 0, "failed overwrite leaves tensor unchanged");
+    fclose(file);
+}
+
+/* A2 class filters and class-attrs bounds apply after clustering in frame
+ * coordinates, and filter-out-class-ids also exists as a GObject property. */
+static void test_detection_filter_config(void)
+{
+    char dir[] = "/tmp/nvinfer-detect-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp detection filter");
+    gchar *path = g_build_filename(dir, "pgie.txt", NULL);
+    const char *body = "[property]\nfilter-out-class-ids=1;3\n"
+                       "[class-attrs-all]\npost-cluster-threshold=0.6\n"
+                       "detected-min-w=20\ndetected-min-h=10\n"
+                       "detected-max-w=200\ndetected-max-h=100\n";
+    CHECK(g_file_set_contents(path, body, -1, NULL), "write detection filter config");
+    NvInferCfg cfg;
+    nvinfer_cfg_init(&cfg);
+    GError *err = NULL;
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err), "parse detection filter config");
+    CHECK(!nvinfer_cfg_keep_detection(&cfg, 1, 0.9f, 30, 30), "filtered class rejected");
+    CHECK(!nvinfer_cfg_keep_detection(&cfg, 0, 0.5f, 30, 30), "post threshold rejects");
+    CHECK(!nvinfer_cfg_keep_detection(&cfg, 0, 0.9f, 19, 30), "minimum width rejects");
+    CHECK(!nvinfer_cfg_keep_detection(&cfg, 0, 0.9f, 30, 101), "maximum height rejects");
+    CHECK(nvinfer_cfg_keep_detection(&cfg, 0, 0.6f, 20, 100), "bounds are inclusive");
+    g_clear_error(&err);
+    nvinfer_cfg_clear(&cfg);
+    GstElement *e = make_inf();
+    if (e) {
+        g_object_set(e, "config-file-path", path, NULL);
+        gchar *ids = NULL;
+        g_object_get(e, "filter-out-class-ids", &ids, NULL);
+        CHECK(ids && strcmp(ids, "1:3") == 0, "factory exposes config filter ids");
+        g_free(ids);
+        gst_object_unref(e);
+    }
+    unlink(path);
+    rmdir(dir);
+    g_free(path);
+}
+
+/* A2 fixture 139: class-attrs-all supplies defaults and class-attrs-0
+ * overrides only the keys it names, regardless of group order. */
+static void test_class_attrs_override(void)
+{
+    char dir[] = "/tmp/nvinfer-attrs-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp class attrs");
+    gchar *path = g_build_filename(dir, "pgie.yml", NULL);
+    const char *body = "class-attrs-0:\n"
+                       "  pre-cluster-threshold: 0.4\n"
+                       "  detected-min-w: 20\n"
+                       "  border-color: 1;0;0;1\n"
+                       "  topk: 5\n"
+                       "  nms-iou-threshold: 0.7\n"
+                       "class-attrs-all:\n"
+                       "  pre-cluster-threshold: 0.25\n"
+                       "  post-cluster-threshold: 0.2\n"
+                       "  detected-min-w: 8\n"
+                       "  bg-color: 0;1;0;0.5\n"
+                       "property:\n"
+                       "  num-detected-classes: 2\n";
+    CHECK(g_file_set_contents(path, body, -1, NULL), "write class attrs YAML");
+    NvInferCfg cfg;
+    nvinfer_cfg_init(&cfg);
+    GError *err = NULL;
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err), "parse class attrs YAML");
+    CHECK(nvinfer_cfg_precluster_for_class(&cfg, 0) > 0.39f, "class 0 precluster override");
+    CHECK(nvinfer_cfg_precluster_for_class(&cfg, 1) > 0.24f &&
+              nvinfer_cfg_precluster_for_class(&cfg, 1) < 0.26f,
+          "class 1 inherits all precluster");
+    CHECK(!nvinfer_cfg_keep_detection(&cfg, 0, 0.3f, 15, 20), "class 0 minimum width override");
+    CHECK(nvinfer_cfg_keep_detection(&cfg, 1, 0.3f, 15, 20), "class 1 inherits all minimum width");
+    CHECK(cfg.class_attrs[0].mask & NVINFER_CLASS_BORDER, "class border parsed");
+    CHECK(cfg.class_attrs[0].topk == 5 && cfg.class_attrs[0].nms_iou > 0.69f,
+          "class clustering overrides parsed");
+    CHECK(cfg.has_bg_color && cfg.bg_rgba[1] == 1.f, "all background color parsed");
+    g_clear_error(&err);
+    nvinfer_cfg_clear(&cfg);
+    unlink(path);
+    rmdir(dir);
+    g_free(path);
+}
+
 static void wait_eos(GstElement *pipe, const char *tag, GstClockTime to)
 {
     GstBus *bus = gst_element_get_bus(pipe);
@@ -335,6 +866,30 @@ static void test_no_closed_link_edges(const char *self)
     CHECK(!needed_has(buf, "libmigraphx_c"), "no linked libmigraphx_c (dlopen only)");
 }
 
+static void test_output_tensor_requires_model(void)
+{
+    GError *err = NULL;
+    GstElement *pipe = gst_parse_launch(
+        "videotestsrc num-buffers=1 ! video/x-raw,format=NV12,width=32,height=32 ! "
+        "nvinfer output-tensor-meta=true ! fakesink sync=false",
+        &err);
+    CHECK(pipe != NULL && err == NULL, "tensor-meta model gate pipeline parses");
+    g_clear_error(&err);
+    if (!pipe)
+        return;
+    GstBus *bus = gst_element_get_bus(pipe);
+    gst_element_set_state(pipe, GST_STATE_PLAYING);
+    GstMessage *msg =
+        gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+    CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR,
+          "requested output tensor cannot silently use dummy backend");
+    if (msg)
+        gst_message_unref(msg);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    gst_object_unref(pipe);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -345,9 +900,20 @@ int main(int argc, char **argv)
     test_property_roundtrip();
     test_caps_templates();
     test_config_known_keys();
+    test_config_reload_and_invalid_numbers();
+    test_yaml_config_and_atomic_reload();
+    test_unsupported_config_key_gate();
+    test_secondary_controls();
+    test_config_enum_and_class_filter_validation();
+    test_output_blob_selection();
+    test_tensor_file_config();
+    test_tensor_file_binary_io();
+    test_detection_filter_config();
+    test_class_attrs_override();
     test_secondary_config_keys();
     test_dummy_passthrough();
     test_dummy_secondary_eos();
+    test_output_tensor_requires_model();
     test_no_closed_link_edges(argv[0]);
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

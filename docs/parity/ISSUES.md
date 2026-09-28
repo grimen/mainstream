@@ -1,11 +1,11 @@
 # PARITY ↔ GitHub issues
 
-Map of `docs/PARITY.md` to epics/stories on `grimen/mainstream`. Grouped stories, not one issue per leaf.
+Historical issue allocation map for `docs/PARITY.md` on `grimen/mainstream` (initial split 2026-09-21). The tables below include stories since closed or rescored; use `docs/PARITY.md` and the project board for current completeness and issue state.
 **Refs #55** (meta, stays open). Do not duplicate #154–#158.
 
 Labels: `epic`, `story`, `parity`, plus **P0–P3**. Implementation worktrees still use `packet`.
 
-Board: [users/grimen/projects/4](https://github.com/users/grimen/projects/4). Closed stories are **Done**. Open remainder + process gates are the left column.
+Board: [users/grimen/projects/4](https://github.com/users/grimen/projects/4). Its live status, rather than this allocation map, shows current work.
 
 ## Priority (not RICE)
 
@@ -20,11 +20,11 @@ Pipeline-unblock class on GitHub issues only — not a score on PARITY leaves. E
 
 Within a class: hard blockers first, then smaller Effort. Epics are not labeled; they inherit the highest open child. #9 (A8) is a role. #33/#55 are a pre-release gate, not P0–P3.
 
-P0 spine (#154 → #156 → #155 → #157) is **closed**. Target is `done · full` on this box. Closed packets stay closed. **One open story per `done · partial` leaf (#300–#390 = 91).** Grouped remainders #286–#297 are closed (superseded).
+P0 spine (#154 → #156 → #155 → #157) is **closed**. Target is `done · full` on this box. The initial split filed 91 remainder stories (#300–#390); later merges and the 2026-09-25 epic audit changed their open/closed states. Grouped remainders #286–#297 are closed (superseded).
 
 ## Epics
 
-| Epic | PARITY | Highest | Open remainder leaves |
+| Epic | PARITY | Initial highest | Filed leaf stories (historical) |
 |---:|---|---|---|
 | [#169](https://github.com/grimen/mainstream/issues/169) | §1 Memory | P1 | #300–#315 (16) · #279 MapNvmm |
 | [#170](https://github.com/grimen/mainstream/issues/170) | §2 Metadata | P2 | #316–#320 (5) |
@@ -34,7 +34,7 @@ P0 spine (#154 → #156 → #155 → #157) is **closed**. Target is `done · ful
 | [#174](https://github.com/grimen/mainstream/issues/174) | §6 Codecs | P1 | #360–#365 (6) |
 | [#175](https://github.com/grimen/mainstream/issues/175) | §7 Tracking | P2 | #366–#369 (4) |
 | [#176](https://github.com/grimen/mainstream/issues/176) | §8 Messaging | P2 | #370–#375 (6) |
-| [#177](https://github.com/grimen/mainstream/issues/177) | §9 Apps | P2 | #376–#379 (4) · #282 test3 · #7 T4 |
+| [#177](https://github.com/grimen/mainstream/issues/177) | §9 Apps | P2 | #376–#379 (4) · #282 same-shape test3 · #534 unmodified test3 · #7 T4 |
 | [#178](https://github.com/grimen/mainstream/issues/178) | §10 REST/IoT | P2 | #380–#384 (5) |
 | [#179](https://github.com/grimen/mainstream/issues/179) | §11 Python | P2 | #385–#386 (2) · #283 official pyds |
 | [#180](https://github.com/grimen/mainstream/issues/180) | §12 DeepStream Libraries | P2 | #387–#390 (4) |
@@ -47,19 +47,18 @@ P0 spine (#154 → #156 → #155 → #157) is **closed**. Target is `done · ful
 
 Process (not PARITY leaves): [#9](https://github.com/grimen/mainstream/issues/9) A8 continuous · [#33](https://github.com/grimen/mainstream/issues/33) / [#55](https://github.com/grimen/mainstream/issues/55) Claude-lane deep review gate.
 
-## Open stories — still `planned` / `progress`
+## Current `planned` / `progress` leaves
 
 | Pri | Issue | Parent | Effort | Box | Title |
 |---|---:|---:|---|---|---|
-| P2 | #279 | #169 | S | gpu | NvBufSurfaceMapNvmmBuffer alias of MapCudaBuffer |
 | P2 | #280 | #173 | S | gpu | UYVY HIP convert (8-bit 4:2:2) |
 | P2 | #281 | #172 | M | cpu | mux adaptive-batching + sync-inputs NTP pacing |
-| P2 | #282 | #177 | M | cpu | deepstream-test3 multi-URI |
-| P3 | #283 | #179 | M | cpu | official pyds (later) |
 
-## Open stories — remainder `done · partial` → `done · full`
+[#279](https://github.com/grimen/mainstream/issues/279), [#282](https://github.com/grimen/mainstream/issues/282), and [#283](https://github.com/grimen/mainstream/issues/283) are rescored `done · partial` in PARITY.md. #282 and #283 are closed at their accepted packet scope; #534 tracks test3’s remaining unmodified-app gap.
 
-Do not reopen closed packets. **91 stories = 91 `done · partial` leaves** (#300–#390). #286–#297 closed as superseded.
+## Filed remainder story index (`done · partial` → `done · full`)
+
+This is the initial #300–#390 roster, not a list of currently open issues. #369, #381, and #383 now score `done · full`; #382, #384, #385, and #386 were reopened because their full acceptance remains unfinished. #279, #282, and #283 now have partial implementations; #534 tracks the unmodified test3 gap. #286–#297 closed as superseded.
 
 | Pri | Issue | Parent | Effort | Box | Title |
 |---|---:|---:|---|---|---|
@@ -159,7 +158,7 @@ Docs packets: [#278](https://github.com/grimen/mainstream/issues/278) rescore ·
 
 ## Shipped (closed packets — do not reopen)
 
-Close comments point at PARITY + parent epic. Remainder of `done · partial` is #300–#390 (not a reopen). #286–#297 closed as superseded.
+Close comments point at PARITY + parent epic. The original #300–#390 remainder split is historical; current open work and scores are in PARITY and on the board. #286–#297 closed as superseded.
 
 | PARITY (shipped subset) | Closed issue | Notes |
 |---|---:|---|

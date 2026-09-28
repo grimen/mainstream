@@ -15,6 +15,8 @@
  * limitations under the License.
  */
 
+// mainstream change (#501): all getters return caller-owned GLib snapshots.
+// Rebase record: patches/issue-501-rest-metrics-snapshots.patch.
 #ifndef _NVDS_REST_METRICS_H_
 #define _NVDS_REST_METRICS_H_
 
@@ -105,6 +107,10 @@ extern NvDsCompLatencySharedData g_shared_comp_latency_data;
 // API Functions
 // -----------------------------------------------------------------------------
 
+// Getter contract for all three families: each non-NULL return is an
+// independent snapshot allocated by GLib. The caller must g_free() it, even
+// if an update or cleanup runs in parallel. NULL sets *count to zero.
+// Cleanup clears stored values but keeps process-lifetime mutexes valid.
 // Frame Latency APIs
 void nvds_init_shared_frame_latency_data(void);
 void nvds_cleanup_shared_frame_latency_data(void);

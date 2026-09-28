@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+# Model-free nvinfer pass-through. The test-only pad hook supplies a 16x16
+# two-class segmentation map for the unchanged upstream Python app.
+[property]
+gpu-id=0
+onnx-file=missing_segmentation.onnx
+batch-size=1
+network-type=2
+network-mode=2
+gie-unique-id=1

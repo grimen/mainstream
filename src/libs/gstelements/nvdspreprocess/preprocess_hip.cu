@@ -32,10 +32,10 @@ static __device__ void sample_nv12(const uint8_t *ypl, const uint8_t *uvpl, int 
 {
     sx = clampi(sx, 0, src_w > 0 ? src_w - 1 : 0);
     sy = clampi(sy, 0, src_h > 0 ? src_h - 1 : 0);
-    int Y = ypl[sy * ypitch + sx];
+    int Y = ypl[(size_t)sy * ypitch + (size_t)sx];
     int uvx = sx & ~1;
-    int U = uvpl[(sy / 2) * uvpitch + uvx];
-    int V = uvpl[(sy / 2) * uvpitch + uvx + 1];
+    int U = uvpl[(size_t)(sy / 2) * uvpitch + (size_t)uvx];
+    int V = uvpl[(size_t)(sy / 2) * uvpitch + (size_t)uvx + 1];
     int c = Y - 16;
     int d = U - 128;
     int e = V - 128;
@@ -49,7 +49,7 @@ static __device__ void sample_rgba(const uint8_t *p, int pitch, int src_w, int s
 {
     sx = clampi(sx, 0, src_w > 0 ? src_w - 1 : 0);
     sy = clampi(sy, 0, src_h > 0 ? src_h - 1 : 0);
-    const uint8_t *px = p + sy * pitch + sx * 4;
+    const uint8_t *px = p + (size_t)sy * pitch + (size_t)sx * 4;
     *r = px[0];
     *g = px[1];
     *b = px[2];
@@ -107,8 +107,8 @@ __global__ void roi_to_tensor_kernel(const uint8_t *src0, int pitch0, const uint
         sy = roi_y + (int)fy;
     }
     else {
-        sx = roi_x + (W > 0 ? x * roi_w / W : 0);
-        sy = roi_y + (H > 0 ? y * roi_h / H : 0);
+        sx = roi_x + (W > 0 ? (int)((int64_t)x * roi_w / W) : 0);
+        sy = roi_y + (H > 0 ? (int)((int64_t)y * roi_h / H) : 0);
     }
     uint8_t r = 0, g = 0, b = 0;
     if (fmt == NVDSPREPROCESS_FMT_RGBA)
@@ -117,18 +117,18 @@ __global__ void roi_to_tensor_kernel(const uint8_t *src0, int pitch0, const uint
         sample_nv12(src0, src1, pitch0, pitch1, src_w, src_h, sx, sy, &r, &g, &b);
     float v0, v1, v2;
     if (gray) {
-        v0 = (0.299f * r + 0.587f * g + 0.114f * b) * scale - off0;
+        v0 = (0.299f * r + 0.587f * g + 0.114f * b - off0) * scale;
         v1 = v2 = 0.f;
     }
     else if (bgr) {
-        v0 = (float)b * scale - off0;
-        v1 = (float)g * scale - off1;
-        v2 = (float)r * scale - off2;
+        v0 = ((float)b - off0) * scale;
+        v1 = ((float)g - off1) * scale;
+        v2 = ((float)r - off2) * scale;
     }
     else {
-        v0 = (float)r * scale - off0;
-        v1 = (float)g * scale - off1;
-        v2 = (float)b * scale - off2;
+        v0 = ((float)r - off0) * scale;
+        v1 = ((float)g - off1) * scale;
+        v2 = ((float)b - off2) * scale;
     }
     store_px(dst, C, H, W, x, y, gray, nchw, v0, v1, v2);
 }
@@ -139,6 +139,14 @@ extern "C" int nvdspreprocess_hip_available(void)
     if (hipGetDeviceCount(&n) != hipSuccess || n <= 0)
         return 0;
     return 1;
+}
+
+extern "C" int nvdspreprocess_hip_select_device(uint32_t gpu_id)
+{
+    int count = 0;
+    if (gpu_id > INT32_MAX || hipGetDeviceCount(&count) != hipSuccess || gpu_id >= (uint32_t)count)
+        return -1;
+    return hipSetDevice((int)gpu_id) == hipSuccess ? 0 : -1;
 }
 
 extern "C" uint64_t nvdspreprocess_hip_hits(void)
@@ -171,6 +179,30 @@ extern "C" void nvdspreprocess_hip_free(void *ptr)
         (void)hipFree(ptr);
 }
 
+extern "C" int nvdspreprocess_hip_copy_to_host(void *dst, const void *src, uint64_t bytes)
+{
+    return dst && src && bytes &&
+                   hipMemcpy(dst, src, (size_t)bytes, hipMemcpyDeviceToHost) == hipSuccess
+               ? 0
+               : -1;
+}
+
+extern "C" int nvdspreprocess_hip_copy_to_device(void *dst, const void *src, uint64_t bytes)
+{
+    return dst && src && bytes &&
+                   hipMemcpy(dst, src, (size_t)bytes, hipMemcpyHostToDevice) == hipSuccess
+               ? 0
+               : -1;
+}
+
+extern "C" int nvdspreprocess_hip_copy_device(void *dst, const void *src, uint64_t bytes)
+{
+    return dst && src && bytes &&
+                   hipMemcpy(dst, src, (size_t)bytes, hipMemcpyDeviceToDevice) == hipSuccess
+               ? 0
+               : -1;
+}
+
 extern "C" int nvdspreprocess_hip_roi_to_tensor(const NvDsPreprocessHipJob *job)
 {
     if (!job || !job->src0 || !job->dst || job->W < 1 || job->H < 1)
@@ -196,6 +228,7 @@ extern "C" int nvdspreprocess_hip_roi_to_tensor(const NvDsPreprocessHipJob *job)
         }
         else {
             pad_x = 0.f;
+            pad_y = 0.f;
         }
     }
     size_t src0_bytes = (size_t)job->pitch0 * (size_t)job->src_h;

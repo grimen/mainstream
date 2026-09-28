@@ -1,0 +1,26 @@
+# Metadata contract: first two configured views are emitted in output-slot order.
+[property]
+output-width=32
+output-height=16
+num-batch-buffers=2
+
+[surface0]
+projection-type=3
+surface-index=11
+width=32
+height=16
+focal-length=16
+src-x0=15.5
+src-y0=7.5
+
+[surface1]
+projection-type=4
+surface-index=7
+width=32
+height=16
+
+[surface2]
+projection-type=9
+surface-index=23
+width=32
+height=16

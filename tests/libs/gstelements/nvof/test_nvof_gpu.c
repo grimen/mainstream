@@ -6,13 +6,16 @@
  * SKIP without HIP / without CUDA_DEVICE Create. CTest SKIP_REGULAR_EXPRESSION ^SKIP.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <gst/gst.h>
 #include <gst/video/video.h>
 
 #include "gstnvof.h"
+#include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
+#include "nvdsmeta.h"
 #include "nvds_opticalflow_meta.h"
 #include "of_hip.h"
 #include "of_meta.h"
@@ -116,6 +119,61 @@ static GstBuffer *make_device_rgba(guint w, guint h, gint bx, gint by, GstClockT
     gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvq(), s, surf_free);
     GST_BUFFER_PTS(buf) = pts;
     GST_BUFFER_DURATION(buf) = GST_SECOND / 30;
+    return buf;
+}
+
+/* Batched HIP output must carry the vector map for each source's own slot. */
+static GstBuffer *make_device_batch(gboolean reversed, gboolean moved)
+{
+    NvBufSurfaceCreateParams p = {0};
+    NvBufSurface *s = NULL;
+    NvDsBatchMeta *batch;
+    GstVideoInfo info;
+    GstBuffer *buf;
+    guint slot;
+    p.width = FRAME_W;
+    p.height = FRAME_H;
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    if (NvBufSurfaceCreate(&s, 2, &p) != 0)
+        return NULL;
+    s->numFilled = 2;
+    for (slot = 0; slot < 2; slot++) {
+        guint source = reversed ? 1 - slot : slot;
+        if (!fill_block_rgba(s, slot, source == 1 && moved ? BLOCK2_X : BLOCK1_X, BLOCK1_Y)) {
+            NvBufSurfaceDestroy(s);
+            return NULL;
+        }
+    }
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, FRAME_W, FRAME_H);
+    buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    if (!buf) {
+        NvBufSurfaceDestroy(s);
+        return NULL;
+    }
+    gst_buffer_memset(buf, 0, 0, info.size);
+    gst_buffer_add_video_meta(buf, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_RGBA, FRAME_W,
+                              FRAME_H);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvq(), s, surf_free);
+    batch = nvds_create_batch_meta(2);
+    for (slot = 0; slot < 2; slot++) {
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+        frame->batch_id = slot;
+        frame->source_id = reversed ? 1 - slot : slot;
+        frame->frame_num = moved ? 2 : 1;
+        nvds_add_frame_meta_to_batch(batch, frame);
+    }
+    {
+        NvDsMeta *meta = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                                  nvds_batch_meta_release_func);
+        if (!meta) {
+            nvds_destroy_batch_meta(batch);
+            gst_buffer_unref(buf);
+            return NULL;
+        }
+        meta->meta_type = NVDS_BATCH_GST_META;
+    }
     return buf;
 }
 
@@ -267,6 +325,88 @@ static void test_device_moving_block(void)
     gst_object_unref(e);
 }
 
+static void test_device_batch_source_flow(void)
+{
+    GstElement *e = gst_element_factory_make("nvof", NULL);
+    GstPad *sink, *src, *push, *recv;
+    RecvCtx ctx;
+    GstCaps *caps;
+    GstBuffer *first, *second, *out;
+    NvDsBatchMeta *batch;
+    GList *l;
+    guint moving_hits = 0, static_hits = 0;
+
+    CHECK(e != NULL, "batch nvof factory");
+    if (!e)
+        return;
+    sink = gst_element_get_static_pad(e, "sink");
+    src = gst_element_get_static_pad(e, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link batch sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link batch src");
+    CHECK(gst_element_set_state(e, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "batch playing");
+    caps = rgba_caps(FRAME_W, FRAME_H);
+    CHECK(push_preamble(push, caps), "batch preamble");
+    first = make_device_batch(FALSE, FALSE);
+    second = make_device_batch(TRUE, TRUE);
+    CHECK(first && second, "two device batches");
+    if (first)
+        CHECK(gst_pad_push(push, first) == GST_FLOW_OK, "push first device batch");
+    out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(out != NULL, "first device batch emitted");
+    if (out)
+        gst_buffer_unref(out);
+    if (second)
+        CHECK(gst_pad_push(push, second) == GST_FLOW_OK, "push reordered device batch");
+    out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(out != NULL, "reordered device batch emitted");
+    batch = out ? gst_buffer_get_nvds_batch_meta(out) : NULL;
+    CHECK(batch != NULL, "device batch metadata retained");
+    for (l = batch ? batch->frame_meta_list : NULL; l; l = l->next) {
+        NvDsFrameMeta *frame = l->data;
+        NvDsOpticalFlowMeta *of = NULL;
+        GList *ul;
+        guint i, entries = 0, hits = 0;
+        for (ul = frame->frame_user_meta_list; ul; ul = ul->next) {
+            NvDsUserMeta *um = ul->data;
+            if (um->base_meta.meta_type == NVDS_OPTICAL_FLOW_META) {
+                of = um->user_meta_data;
+                entries++;
+            }
+        }
+        CHECK(entries == 1, "one device flow entry per source frame");
+        if (!of || !of->data)
+            continue;
+        CHECK(of->frame_num == (unsigned long)frame->frame_num,
+              "device flow frame number identifies its source frame");
+        for (i = 0; i < of->rows * of->cols; i++) {
+            NvOFFlowVector *mv = of->data;
+            if (abs((int)mv[i].flowx) > 16)
+                hits++;
+        }
+        if (frame->source_id == 1)
+            moving_hits = hits;
+        else
+            static_hits = hits;
+    }
+    CHECK(moving_hits >= 4, "device moving source owns motion vectors after reorder");
+    CHECK(static_hits == 0, "device stationary source keeps its own history");
+    if (out)
+        gst_buffer_unref(out);
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(e);
+}
+
 int main(int argc, char **argv)
 {
     GstBuffer *probe;
@@ -283,6 +423,7 @@ int main(int argc, char **argv)
     }
     gst_buffer_unref(probe);
     test_device_moving_block();
+    test_device_batch_source_flow();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

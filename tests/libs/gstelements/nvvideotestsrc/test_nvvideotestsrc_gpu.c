@@ -6,7 +6,8 @@
  * can D2D. Dummy host GstBuffer pixels are zeros so a host-only fill
  * cannot satisfy the device-pixel checks.
  *
- * SKIP without HIP / without CUDA_DEVICE Create.
+ * SKIP without HIP / without CUDA_DEVICE Create unless MAINSTREAM_REQUIRE_AMD
+ * is set for the on-box gate. MAINSTREAM_GPU_ID selects the device.
  * CTest SKIP_REGULAR_EXPRESSION ^SKIP.
  */
 #include <stdio.h>
@@ -20,6 +21,7 @@
 #include "patterns_hip.h"
 
 static int g_fail;
+static guint g_gpu_id;
 #define CHECK(cond, msg)                                                                           \
     do {                                                                                           \
         if (!(cond)) {                                                                             \
@@ -56,10 +58,10 @@ static GstBuffer *play_nvmm(const char *pattern, const char *format)
     GstMessage *msg;
     GstStateChangeReturn sr;
 
-    desc = g_strdup_printf("nvvideotestsrc name=src num-buffers=3 pattern=%s ! "
+    desc = g_strdup_printf("nvvideotestsrc name=src gpu-id=%u num-buffers=3 pattern=%s ! "
                            "video/x-raw(memory:NVMM),format=%s,width=70,height=40,framerate=30/1 ! "
                            "fakesink name=sink sync=false",
-                           pattern, format);
+                           g_gpu_id, pattern, format);
     pipe = gst_parse_launch(desc, &err);
     g_free(desc);
     CHECK(pipe != NULL, "parse NVMM pipeline");
@@ -142,6 +144,7 @@ static void test_nvmm_smpte(void)
     s = surf_of(buf);
     CHECK(s != NULL, "qdata nvbufsurface");
     CHECK(s && s->memType == NVBUF_MEM_CUDA_DEVICE, "CUDA_DEVICE");
+    CHECK(s && s->gpuId == g_gpu_id, "selected GPU");
     CHECK(s && s->surfaceList && s->surfaceList[0].colorFormat == NVBUF_COLOR_FORMAT_RGBA,
           "RGBA surface");
     CHECK(map_rgba_px(s, 2, 8, &r, &g, &b), "map smpte device");
@@ -158,6 +161,7 @@ static void test_nvmm_black(void)
     GstBuffer *buf;
     NvBufSurface *s;
     guint8 r = 255, g = 255, b = 255;
+    guint64 hits0 = gst_nv_videotestsrc_hip_hits();
 
     buf = play_nvmm("black", "RGBA");
     CHECK(buf != NULL, "≥1 NVMM black buffer");
@@ -165,6 +169,7 @@ static void test_nvmm_black(void)
     CHECK(s != NULL && s->memType == NVBUF_MEM_CUDA_DEVICE, "black CUDA_DEVICE qdata");
     CHECK(map_rgba_px(s, 4, 4, &r, &g, &b), "map black device");
     CHECK(r == 0 && g == 0 && b == 0, "device black is zero RGB");
+    CHECK(gst_nv_videotestsrc_hip_hits() > hits0, "black HIP fill used");
     if (buf)
         gst_buffer_unref(buf);
 }
@@ -174,6 +179,7 @@ static void test_nvmm_snow(void)
     GstBuffer *buf;
     NvBufSurface *s;
     guint8 r0 = 0, g0 = 0, b0 = 0, r1 = 0, g1 = 0, b1 = 0;
+    guint64 hits0 = gst_nv_videotestsrc_hip_hits();
 
     buf = play_nvmm("snow", "NV12");
     CHECK(buf != NULL, "≥1 NVMM snow NV12 buffer");
@@ -185,12 +191,16 @@ static void test_nvmm_snow(void)
         NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_READ) == 0) {
         NvBufSurfaceParams *sp = &s->surfaceList[0];
         guint8 *yp = (guint8 *)sp->mappedAddr.addr[0];
+        guint8 *uv = (guint8 *)sp->mappedAddr.addr[1];
         CHECK(yp != NULL, "snow Y plane");
+        CHECK(uv != NULL, "snow UV plane");
         if (yp) {
             r0 = yp[0];
             r1 = yp[sp->planeParams.pitch[0] + 8];
             CHECK(r0 != r1 || yp[3] != yp[17], "device snow Y variance");
         }
+        if (uv)
+            CHECK(uv[0] == 128 && uv[1] == 128, "grayscale snow has neutral device chroma");
         NvBufSurfaceUnMap(s, 0, -1);
         (void)g0;
         (void)b0;
@@ -202,15 +212,31 @@ static void test_nvmm_snow(void)
     }
     if (buf)
         gst_buffer_unref(buf);
+    CHECK(gst_nv_videotestsrc_hip_hits() > hits0, "snow HIP fill used");
 }
 
 int main(int argc, char **argv)
 {
     NvBufSurfaceCreateParams p;
     NvBufSurface *probe = NULL;
+    const gchar *gpu_id = g_getenv("MAINSTREAM_GPU_ID");
+    const gboolean require_amd = g_getenv("MAINSTREAM_REQUIRE_AMD") != NULL;
+    gchar *end = NULL;
 
     gst_init(&argc, &argv);
+    if (gpu_id) {
+        guint64 parsed = g_ascii_strtoull(gpu_id, &end, 10);
+        if (!*gpu_id || !end || *end || parsed > G_MAXUINT) {
+            fprintf(stderr, "invalid MAINSTREAM_GPU_ID: %s\n", gpu_id);
+            return 1;
+        }
+        g_gpu_id = (guint)parsed;
+    }
     if (!gst_nv_videotestsrc_hip_available()) {
+        if (require_amd) {
+            fprintf(stderr, "FAIL AMD gate requires a HIP device\n");
+            return 1;
+        }
         printf("SKIP no HIP device\n");
         return 0;
     }
@@ -220,10 +246,16 @@ int main(int argc, char **argv)
     p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
     p.layout = NVBUF_LAYOUT_PITCH;
     p.memType = NVBUF_MEM_CUDA_DEVICE;
+    p.gpuId = g_gpu_id;
     if (NvBufSurfaceCreate(&probe, 1, &p) != 0 || !probe ||
         probe->memType != NVBUF_MEM_CUDA_DEVICE) {
         if (probe)
             NvBufSurfaceDestroy(probe);
+        if (require_amd) {
+            fprintf(stderr, "FAIL AMD gate requires CUDA_DEVICE NvBufSurfaceCreate on GPU %u\n",
+                    g_gpu_id);
+            return 1;
+        }
         printf("SKIP CUDA_DEVICE NvBufSurfaceCreate failed\n");
         return 0;
     }

@@ -251,17 +251,17 @@ __device__ void sample_nv12(const uint8_t *ypl, const uint8_t *uvpl, int ypitch,
     *b = clampu8((298 * c + 516 * d + 128) >> 8);
 }
 
-__global__ void conv_nv12_to_rgba_kernel(const uint8_t *ypl, const uint8_t *uvpl, int ypitch,
-                                         int uvpitch, int src_w, int src_h, int crop_l, int crop_t,
-                                         int crop_w, int crop_h, uint8_t *dst, int dst_pitch,
-                                         int dst_l, int dst_t, int dst_cw, int dst_ch, int nearest,
-                                         int flip)
+__global__ void conv_nv12_to_rgb_kernel(const uint8_t *ypl, const uint8_t *uvpl, int ypitch,
+                                        int uvpitch, int src_w, int src_h, int crop_l, int crop_t,
+                                        int crop_w, int crop_h, uint8_t *dst, int dst_pitch,
+                                        int dst_l, int dst_t, int dst_cw, int dst_ch, int nearest,
+                                        int flip, int dst_bpp)
 {
     int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
     if (x >= dst_cw || y >= dst_ch)
         return;
-    uint8_t *px = dst + (dst_t + y) * dst_pitch + (dst_l + x) * 4;
+    uint8_t *px = dst + (dst_t + y) * dst_pitch + (dst_l + x) * dst_bpp;
     int mx, my, sx, sy;
     map_flip(x, y, dst_cw, dst_ch, flip, &mx, &my);
     if (nearest) {
@@ -281,7 +281,8 @@ __global__ void conv_nv12_to_rgba_kernel(const uint8_t *ypl, const uint8_t *uvpl
     px[0] = r;
     px[1] = g;
     px[2] = b;
-    px[3] = 255;
+    if (dst_bpp == 4)
+        px[3] = 255;
 }
 
 __device__ void sample_i420(const uint8_t *ypl, const uint8_t *upl, const uint8_t *vpl, int ypitch,
@@ -834,6 +835,7 @@ static gboolean hip_launch_convert(GstVideoFormat inf, GstVideoFormat outf, int 
     int rgba_nv12 = (inf == GST_VIDEO_FORMAT_RGBA && outf == GST_VIDEO_FORMAT_NV12);
     int rgba_i420 = (inf == GST_VIDEO_FORMAT_RGBA && outf == GST_VIDEO_FORMAT_I420);
     int nv12_rgba = (inf == GST_VIDEO_FORMAT_NV12 && outf == GST_VIDEO_FORMAT_RGBA);
+    int nv12_rgb = (inf == GST_VIDEO_FORMAT_NV12 && outf == GST_VIDEO_FORMAT_RGB);
     int nv12_nv12 = (inf == GST_VIDEO_FORMAT_NV12 && outf == GST_VIDEO_FORMAT_NV12);
     int nv12_i420 = (inf == GST_VIDEO_FORMAT_NV12 && outf == GST_VIDEO_FORMAT_I420);
     int i420_rgba = (inf == GST_VIDEO_FORMAT_I420 && outf == GST_VIDEO_FORMAT_RGBA);
@@ -923,12 +925,12 @@ static gboolean hip_launch_convert(GstVideoFormat inf, GstVideoFormat outf, int 
                            dst_t, dst_cw, dst_ch, nearest, flip);
         return hipDeviceSynchronize() == hipSuccess;
     }
-    if (nv12_rgba) {
+    if (nv12_rgba || nv12_rgb) {
         if (!s1)
             return FALSE;
-        hipLaunchKernelGGL(conv_nv12_to_rgba_kernel, grid, block, 0, 0, s0, s1, sp0, sp1, src_w,
+        hipLaunchKernelGGL(conv_nv12_to_rgb_kernel, grid, block, 0, 0, s0, s1, sp0, sp1, src_w,
                            src_h, crop_l, crop_t, crop_w, crop_h, d0, dp0, dst_l, dst_t, dst_cw,
-                           dst_ch, nearest, flip);
+                           dst_ch, nearest, flip, nv12_rgb ? 3 : 4);
         return hipDeviceSynchronize() == hipSuccess;
     }
     if (nv12_nv12) {
@@ -944,7 +946,8 @@ static gboolean hip_launch_convert(GstVideoFormat inf, GstVideoFormat outf, int 
 
 static gboolean hip_convert_surfaces(NvBufSurface *in, guint in_idx, NvBufSurface *out,
                                      guint out_idx, const GstNvCrop *src_crop,
-                                     const GstNvCrop *dst_crop, gint interpolation, gint flip)
+                                     const GstNvCrop *dst_crop, gint interpolation, gint flip,
+                                     gboolean allow_odd)
 {
     NvBufSurfaceParams *isp, *osp;
     GstVideoFormat inf, outf;
@@ -970,26 +973,21 @@ static gboolean hip_convert_surfaces(NvBufSurface *in, guint in_idx, NvBufSurfac
     src_h = (int)isp->height;
     dst_w = (int)osp->width;
     dst_h = (int)osp->height;
-    crop_l = 0;
-    crop_t = 0;
-    crop_w = src_w;
-    crop_h = src_h;
-    dst_l = 0;
-    dst_t = 0;
-    dst_cw = dst_w;
-    dst_ch = dst_h;
-    if (src_crop && src_crop->set) {
-        crop_l = src_crop->left;
-        crop_t = src_crop->top;
-        crop_w = src_crop->width;
-        crop_h = src_crop->height;
-    }
-    if (dst_crop && dst_crop->set) {
-        dst_l = dst_crop->left;
-        dst_t = dst_crop->top;
-        dst_cw = dst_crop->width;
-        dst_ch = dst_crop->height;
-    }
+    GstNvCrop sc = {0}, dc = {0};
+    if (src_crop)
+        sc = *src_crop;
+    if (dst_crop)
+        dc = *dst_crop;
+    gst_nv_clamp_crop(&sc, src_w, src_h, allow_odd);
+    gst_nv_clamp_crop(&dc, dst_w, dst_h, allow_odd);
+    crop_l = sc.left;
+    crop_t = sc.top;
+    crop_w = sc.width;
+    crop_h = sc.height;
+    dst_l = dc.left;
+    dst_t = dc.top;
+    dst_cw = dc.width;
+    dst_ch = dc.height;
     if (crop_w <= 0 || crop_h <= 0 || dst_cw <= 0 || dst_ch <= 0)
         return FALSE;
     nearest = (interpolation == 0 || interpolation == 6);
@@ -1028,6 +1026,7 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
     int rgba_nv12 = (inf == GST_VIDEO_FORMAT_RGBA && outf == GST_VIDEO_FORMAT_NV12);
     int rgba_i420 = (inf == GST_VIDEO_FORMAT_RGBA && outf == GST_VIDEO_FORMAT_I420);
     int nv12_rgba = (inf == GST_VIDEO_FORMAT_NV12 && outf == GST_VIDEO_FORMAT_RGBA);
+    int nv12_rgb = (inf == GST_VIDEO_FORMAT_NV12 && outf == GST_VIDEO_FORMAT_RGB);
     int nv12_nv12 = (inf == GST_VIDEO_FORMAT_NV12 && outf == GST_VIDEO_FORMAT_NV12);
     int nv12_i420 = (inf == GST_VIDEO_FORMAT_NV12 && outf == GST_VIDEO_FORMAT_I420);
     int i420_rgba = (inf == GST_VIDEO_FORMAT_I420 && outf == GST_VIDEO_FORMAT_RGBA);
@@ -1036,8 +1035,8 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
     int in_pk = hip_pack_kind(inf);
     int out_pk = hip_pack_kind(outf);
     int packed = (in_pk >= 0 && out_pk >= 0);
-    if (!rgba_rgba && !rgba_nv12 && !rgba_i420 && !nv12_rgba && !nv12_nv12 && !nv12_i420 &&
-        !i420_rgba && !i420_nv12 && !i420_i420 && !packed)
+    if (!rgba_rgba && !rgba_nv12 && !rgba_i420 && !nv12_rgba && !nv12_rgb && !nv12_nv12 &&
+        !nv12_i420 && !i420_rgba && !i420_nv12 && !i420_i420 && !packed)
         return FALSE;
     if (!gst_nv_hip_available())
         return FALSE;
@@ -1045,20 +1044,15 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
     int src_h = (int)GST_VIDEO_FRAME_HEIGHT(in);
     int dst_w = (int)GST_VIDEO_FRAME_WIDTH(out);
     int dst_h = (int)GST_VIDEO_FRAME_HEIGHT(out);
-    int crop_l = 0, crop_t = 0, crop_w = src_w, crop_h = src_h;
-    int dst_l = 0, dst_t = 0, dst_cw = dst_w, dst_ch = dst_h;
-    if (src_crop && src_crop->set) {
-        crop_l = src_crop->left;
-        crop_t = src_crop->top;
-        crop_w = src_crop->width;
-        crop_h = src_crop->height;
-    }
-    if (dst_crop && dst_crop->set) {
-        dst_l = dst_crop->left;
-        dst_t = dst_crop->top;
-        dst_cw = dst_crop->width;
-        dst_ch = dst_crop->height;
-    }
+    GstNvCrop sc = {0}, dc = {0};
+    if (src_crop)
+        sc = *src_crop;
+    if (dst_crop)
+        dc = *dst_crop;
+    gst_nv_clamp_crop(&sc, src_w, src_h, allow_odd);
+    gst_nv_clamp_crop(&dc, dst_w, dst_h, allow_odd);
+    int crop_l = sc.left, crop_t = sc.top, crop_w = sc.width, crop_h = sc.height;
+    int dst_l = dc.left, dst_t = dc.top, dst_cw = dc.width, dst_ch = dc.height;
     if (crop_w <= 0 || crop_h <= 0 || dst_cw <= 0 || dst_ch <= 0)
         return FALSE;
     {
@@ -1066,7 +1060,7 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
         NvBufSurface *os = out->buffer ? gst_nv_convert_peek_surface(out->buffer) : NULL;
         if (is && os && is->memType == NVBUF_MEM_CUDA_DEVICE &&
             os->memType == NVBUF_MEM_CUDA_DEVICE)
-            return hip_convert_surfaces(is, 0, os, 0, src_crop, dst_crop, interpolation, flip);
+            return hip_convert_surfaces(is, 0, os, 0, &sc, &dc, interpolation, flip, allow_odd);
     }
     int nearest = (interpolation == 0 || interpolation == 6);
     dim3 block(16, 16);
@@ -1348,15 +1342,15 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
         hipSuccess)
         return FALSE;
 
-    if (nv12_rgba) {
+    if (nv12_rgba || nv12_rgb) {
         int dst_pitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 0);
         size_t dst_bytes = (size_t)dst_pitch * (size_t)dst_h;
         if (!scratch_buf(scratch, dst_bytes, &dy))
             return FALSE;
-        hipLaunchKernelGGL(conv_nv12_to_rgba_kernel, grid, block, 0, 0, (const uint8_t *)sy,
+        hipLaunchKernelGGL(conv_nv12_to_rgb_kernel, grid, block, 0, 0, (const uint8_t *)sy,
                            (const uint8_t *)suv, syp, suvp, src_w, src_h, crop_l, crop_t, crop_w,
                            crop_h, (uint8_t *)dy, dst_pitch, dst_l, dst_t, dst_cw, dst_ch, nearest,
-                           flip);
+                           flip, nv12_rgb ? 3 : 4);
         if (hipDeviceSynchronize() != hipSuccess)
             return FALSE;
         if (counted_hip_memcpy(GST_VIDEO_FRAME_PLANE_DATA(out, 0), dy, dst_bytes,
@@ -1402,8 +1396,8 @@ gboolean gst_nv_convert_surface_hip_scratch(GstNvHipScratch *scratch, NvBufSurfa
                                             const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
                                             gint interpolation, gint flip, gboolean allow_odd)
 {
-    (void)allow_odd;
     if (scratch)
         scratch->next = 0;
-    return hip_convert_surfaces(in, in_idx, out, out_idx, src_crop, dst_crop, interpolation, flip);
+    return hip_convert_surfaces(in, in_idx, out, out_idx, src_crop, dst_crop, interpolation, flip,
+                                allow_odd);
 }

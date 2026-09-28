@@ -7,7 +7,7 @@
  *   JPEG in/out via turbojpeg and/or VA vajpegdec (not CUDA nvJPEG extras)
  *
  * Fixture rgb_32x24.jpg is a baseline JPEG whose SOF is 32x24 (ITU-T T.81).
- * Live decode/encode SKIP if no turbojpeg and no vajpegdec (packet gate).
+ * Live decode/encode SKIP only if no portable JPEG decoder is available.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,15 +90,6 @@ static void test_bad_inputs(void)
           "enc zero width");
 }
 
-static int live_ok(void)
-{
-    const char *b = nvimgcodec_backend();
-    if (nvimgcodec_has_turbojpeg() || nvimgcodec_has_vajpegdec())
-        return 1;
-    (void)b;
-    return 0;
-}
-
 static void test_decode_fixture(const unsigned char *jpeg, size_t len)
 {
     NvImgCodecImage img;
@@ -148,6 +139,37 @@ static void test_encode_roundtrip(void)
     nvimgcodec_free(jpeg);
 }
 
+static void test_progressive_optimized_jpeg(void)
+{
+    unsigned char rgb[16 * 8 * 3] = {0};
+    unsigned char *jpeg = NULL;
+    size_t len = 0;
+    int has_progressive_sof = 0;
+    NvImgCodecImage image = {0};
+
+    if (!nvimgcodec_has_turbojpeg())
+        return;
+    CHECK(
+        nvimgcodec_encode_rgb_ex(rgb, 16, 8, 0, 75, 2,
+                                 NVIMGCODEC_ENCODE_PROGRESSIVE | NVIMGCODEC_ENCODE_OPTIMIZE_HUFFMAN,
+                                 &jpeg, &len) == NVIMGCODEC_STATUS_SUCCESS,
+        "progressive optimized JPEG encode");
+    if (!jpeg)
+        return;
+    for (size_t i = 0; i + 1 < len; i++) {
+        if (jpeg[i] == 0xff && jpeg[i + 1] == 0xda)
+            break;
+        if (jpeg[i] == 0xff && jpeg[i + 1] == 0xc2)
+            has_progressive_sof = 1;
+    }
+    CHECK(has_progressive_sof, "progressive JPEG SOF2 marker");
+    CHECK(nvimgcodec_decode_mem(jpeg, len, &image) == NVIMGCODEC_STATUS_SUCCESS,
+          "progressive JPEG decodes");
+    CHECK(image.width == 16 && image.height == 8, "progressive JPEG dimensions");
+    nvimgcodec_image_reset(&image);
+    nvimgcodec_free(jpeg);
+}
+
 int main(void)
 {
     size_t len = 0;
@@ -166,14 +188,15 @@ int main(void)
     test_jpeg_sof_info(jpeg, len);
     test_bad_inputs();
 
-    if (!nvimgcodec_available() || !live_ok()) {
-        printf("SKIP no turbojpeg and no vajpegdec\n");
+    if (!nvimgcodec_available()) {
+        printf("SKIP no portable JPEG decoder\n");
         free(jpeg);
         return g_fail ? 1 : 0;
     }
 
     test_decode_fixture(jpeg, len);
     test_encode_roundtrip();
+    test_progressive_optimized_jpeg();
     free(jpeg);
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

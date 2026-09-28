@@ -30,6 +30,18 @@ int main(int argc, char **argv)
     gst_object_unref(pl);
     GstElement *e = gst_element_factory_make("nvmsgbroker", "b");
     CHECK(e != NULL, "factory");
+    gboolean dummy = TRUE;
+    g_object_get(e, "dummy", &dummy, NULL);
+    CHECK(!dummy, "broker sends payload metadata by default");
+    CHECK(g_object_class_find_property(G_OBJECT_GET_CLASS(e), "proto-lib") != NULL,
+          "DeepStream proto-lib property");
+    if (g_object_class_find_property(G_OBJECT_GET_CLASS(e), "proto-lib")) {
+        gchar *proto = NULL;
+        g_object_set(e, "proto-lib", "file-adapter", NULL);
+        g_object_get(e, "proto-lib", &proto, NULL);
+        CHECK(g_strcmp0(proto, "file-adapter") == 0, "proto-lib roundtrip");
+        g_free(proto);
+    }
     gst_object_unref(e);
 
     err = NULL;

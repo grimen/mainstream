@@ -12,8 +12,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <gst/gst.h>
+#include <gst/allocators/gstdmabuf.h>
 #include <gst/video/video.h>
 
 #include "convert.h"
@@ -1049,6 +1051,53 @@ static int fill_dev_rgba(NvBufSurface *s, guint8 r, guint8 g, guint8 b)
     return NvBufSurfaceSyncForDevice(s, 0, -1) == 0;
 }
 
+/* Decoder NV12 must convert directly to the RGB caps used by Pipeline appsink. */
+static void test_hip_device_nv12_to_rgb(void)
+{
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+    NvBufSurface *src = make_dev_surf(NVBUF_COLOR_FORMAT_NV12, 64, 64);
+    NvBufSurface *dst = make_dev_surf(NVBUF_COLOR_FORMAT_RGB, 64, 64);
+    CHECK(src != NULL && dst != NULL, "NV12/RGB device surfaces allocated");
+    if (!src || !dst) {
+        if (src)
+            NvBufSurfaceDestroy(src);
+        if (dst)
+            NvBufSurfaceDestroy(dst);
+        return;
+    }
+    CHECK(NvBufSurfaceMap(src, 0, -1, NVBUF_MAP_WRITE) == 0, "map device NV12");
+    NvBufSurfaceParams *sp = &src->surfaceList[0];
+    guint8 *y = (guint8 *)sp->mappedAddr.addr[0];
+    guint8 *uv = (guint8 *)sp->mappedAddr.addr[1];
+    CHECK(y != NULL && uv != NULL, "mapped NV12 planes");
+    if (y && uv) {
+        for (int row = 0; row < 64; row++)
+            memset(y + (size_t)row * sp->planeParams.pitch[0], 81, 64);
+        for (int row = 0; row < 32; row++)
+            for (int col = 0; col < 64; col += 2) {
+                uv[(size_t)row * sp->planeParams.pitch[1] + col] = 90;
+                uv[(size_t)row * sp->planeParams.pitch[1] + col + 1] = 240;
+            }
+    }
+    NvBufSurfaceUnMap(src, 0, -1);
+    CHECK(NvBufSurfaceSyncForDevice(src, 0, -1) == 0, "sync NV12 source to device");
+    guint64 h0 = gst_nv_hip_h2d_count(), d0 = gst_nv_hip_d2h_count();
+    CHECK(gst_nv_convert_surface_hip(src, 0, dst, 0, &unset, &unset, 0, 0, TRUE),
+          "device NV12 to RGB conversion");
+    CHECK(gst_nv_hip_h2d_count() == h0 && gst_nv_hip_d2h_count() == d0,
+          "NV12 to RGB conversion stays on device");
+    NvBufSurfaceParams *dp = &dst->surfaceList[0];
+    size_t rgb_bytes = (size_t)dp->planeParams.pitch[0] * 64;
+    guint8 *rgb = g_malloc(rgb_bytes);
+    CHECK(hipMemcpy(rgb, (const guint8 *)dp->dataPtr + dp->planeParams.offset[0], rgb_bytes,
+                    hipMemcpyDeviceToHost) == hipSuccess,
+          "read device-only RGB destination");
+    CHECK(rgb[0] > 200 && rgb[1] < 100 && rgb[2] < 100, "NV12 red fixture produces packed RGB red");
+    g_free(rgb);
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
+}
+
 static int fill_dev_rgba_xy(NvBufSurface *s)
 {
     if (!s || NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_WRITE) != 0)
@@ -1187,6 +1236,377 @@ static void test_hip_device_resident_1080p(void)
     NvBufSurfaceDestroy(dst);
 }
 
+/* The packet's 1080p NV12→RGBA path, measured after setup on device surfaces. */
+static void test_hip_device_nv12_to_rgba_throughput(void)
+{
+    const int w = 1920, h = 1080, frames = 100;
+    GstNvCrop unset = {0};
+    NvBufSurface *src = make_dev_surf(NVBUF_COLOR_FORMAT_NV12, w, h);
+    NvBufSurface *dst = make_dev_surf(NVBUF_COLOR_FORMAT_RGBA, w, h);
+    CHECK(src != NULL && dst != NULL, "1080p NV12/RGBA device surfaces allocated");
+    if (!src || !dst) {
+        if (src)
+            NvBufSurfaceDestroy(src);
+        if (dst)
+            NvBufSurfaceDestroy(dst);
+        return;
+    }
+    if (NvBufSurfaceMap(src, 0, -1, NVBUF_MAP_WRITE) != 0) {
+        CHECK(FALSE, "map 1080p NV12 source");
+        NvBufSurfaceDestroy(src);
+        NvBufSurfaceDestroy(dst);
+        return;
+    }
+    NvBufSurfaceParams *sp = &src->surfaceList[0];
+    guint8 *y = (guint8 *)sp->mappedAddr.addr[0];
+    guint8 *uv = (guint8 *)sp->mappedAddr.addr[1];
+    CHECK(y != NULL && uv != NULL, "1080p NV12 planes mapped");
+    if (y && uv) {
+        for (int row = 0; row < h; row++)
+            memset(y + (size_t)row * sp->planeParams.pitch[0], 81, w);
+        for (int row = 0; row < h / 2; row++) {
+            guint8 *line = uv + (size_t)row * sp->planeParams.pitch[1];
+            for (int col = 0; col < w; col += 2) {
+                line[col] = 90;
+                line[col + 1] = 240;
+            }
+        }
+    }
+    NvBufSurfaceUnMap(src, 0, -1);
+    CHECK(NvBufSurfaceSyncForDevice(src, 0, -1) == 0, "sync 1080p NV12 source");
+    GstNvHipScratch *scratch = gst_nv_hip_scratch_new();
+    CHECK(scratch != NULL, "1080p NV12/RGBA scratch allocated");
+    if (scratch && y && uv) {
+        for (int i = 0; i < 3; i++)
+            CHECK(gst_nv_convert_surface_hip_scratch(scratch, src, 0, dst, 0, &unset, &unset, 0, 0,
+                                                     TRUE),
+                  "warm 1080p NV12/RGBA device convert");
+        guint64 h0 = gst_nv_hip_h2d_count(), d0 = gst_nv_hip_d2h_count();
+        double start = now_ms();
+        for (int i = 0; i < frames; i++)
+            CHECK(gst_nv_convert_surface_hip_scratch(scratch, src, 0, dst, 0, &unset, &unset, 0, 0,
+                                                     TRUE),
+                  "sustained 1080p NV12/RGBA device convert");
+        double ms = (now_ms() - start) / frames;
+        CHECK(gst_nv_hip_h2d_count() == h0 && gst_nv_hip_d2h_count() == d0,
+              "sustained 1080p NV12/RGBA has no host transfers");
+        guint8 r = 0, g = 0, b = 0, a = 0;
+        CHECK(read_dev_rgba_px(dst, 0, 0, &r, &g, &b, &a), "read 1080p RGBA destination");
+        CHECK(r > 200 && g < 100 && b < 100 && a == 255, "1080p NV12 red fixture converts");
+        printf("device 1080p NV12→RGBA: %.3f ms/frame, %.1f fps, H2D=0 D2H=0\n", ms, 1000.0 / ms);
+    }
+    gst_nv_hip_scratch_free(scratch);
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
+}
+
+typedef struct {
+    guint seen;
+    gboolean all_dmabuf;
+} DmaSinkCheck;
+
+static void check_dma_sink_handoff(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                                   gpointer user_data)
+{
+    (void)sink;
+    (void)pad;
+    DmaSinkCheck *check = user_data;
+    check->seen++;
+    check->all_dmabuf &=
+        gst_buffer_n_memory(buffer) == 1 && gst_is_dmabuf_memory(gst_buffer_peek_memory(buffer, 0));
+}
+
+/* VA decoder output should reach VPP without a host→HIP→host round trip. */
+static void test_va_decoder_to_converter(void)
+{
+    const gchar *required[] = {"vah264enc", "h264parse", "vah264dec", NULL};
+    for (int i = 0; required[i]; i++) {
+        GstElementFactory *factory = gst_element_factory_find(required[i]);
+        if (!factory) {
+            printf("VA pipeline unavailable: %s\n", required[i]);
+            return;
+        }
+        gst_object_unref(factory);
+    }
+    CHECK(gst_nvvideoconvert_register(NULL), "register converter for VA pipeline");
+    static const gchar *memory_caps[] = {"video/x-raw(memory:VAMemory),format=NV12"};
+    for (guint i = 0; i < G_N_ELEMENTS(memory_caps); i++) {
+        GError *error = NULL;
+        gchar *pipeline =
+            g_strdup_printf("videotestsrc num-buffers=10 pattern=black ! "
+                            "video/x-raw,format=NV12,width=320,height=240,framerate=30/1 ! "
+                            "vah264enc ! h264parse ! vah264dec ! %s ! nvvideoconvert ! "
+                            "video/x-raw,format=RGBA,width=160,height=120 ! fakesink sync=false",
+                            memory_caps[i]);
+        GstElement *pipe = gst_parse_launch(pipeline, &error);
+        g_free(pipeline);
+        CHECK(pipe != NULL && error == NULL, "parse VA decoder converter pipeline");
+        if (!pipe || error) {
+            if (pipe)
+                gst_object_unref(pipe);
+            g_clear_error(&error);
+            continue;
+        }
+        guint64 h0 = gst_nv_hip_h2d_count(), d0 = gst_nv_hip_d2h_count();
+        GstBus *bus = gst_element_get_bus(pipe);
+        CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+              "VA decoder converter starts");
+        GstMessage *msg =
+            gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+        if (msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+            GError *pipeline_error = NULL;
+            gchar *debug = NULL;
+            gst_message_parse_error(msg, &pipeline_error, &debug);
+            fprintf(stderr, "VA pipeline: %s (%s)\n",
+                    pipeline_error ? pipeline_error->message : "?", debug ? debug : "");
+            g_clear_error(&pipeline_error);
+            g_free(debug);
+        }
+        CHECK(msg != NULL && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS,
+              "VA decoder converter reaches EOS");
+        CHECK(gst_nv_hip_h2d_count() == h0 && gst_nv_hip_d2h_count() == d0,
+              "VA decoder path avoids host HIP transfers");
+        printf("VA decoder %s: H2D delta=%llu D2H delta=%llu\n", memory_caps[i],
+               (unsigned long long)(gst_nv_hip_h2d_count() - h0),
+               (unsigned long long)(gst_nv_hip_d2h_count() - d0));
+        if (msg)
+            gst_message_unref(msg);
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        gst_object_unref(bus);
+        gst_object_unref(pipe);
+        g_clear_error(&error);
+    }
+    GError *error = NULL;
+    GstElement *pipe =
+        gst_parse_launch("videotestsrc num-buffers=10 pattern=black ! "
+                         "video/x-raw,format=NV12,width=320,height=240,framerate=30/1 ! "
+                         "vah264enc ! h264parse ! vah264dec ! "
+                         "video/x-raw(memory:VAMemory),format=NV12 ! nvvideoconvert ! "
+                         "video/x-raw(memory:DMABuf),format=RGBA,width=160,height=120 ! "
+                         "fakesink name=dma_sink signal-handoffs=true sync=false",
+                         &error);
+    CHECK(pipe != NULL && error == NULL, "parse VA decoder to DMABuf pipeline");
+    if (pipe && !error) {
+        DmaSinkCheck check = {0, TRUE};
+        GstElement *sink = gst_bin_get_by_name(GST_BIN(pipe), "dma_sink");
+        CHECK(sink != NULL, "find VA decoder DMA sink");
+        if (sink) {
+            g_signal_connect(sink, "handoff", G_CALLBACK(check_dma_sink_handoff), &check);
+            gst_object_unref(sink);
+        }
+        GstBus *bus = gst_element_get_bus(pipe);
+        CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+              "VA decoder to DMABuf starts");
+        GstMessage *msg =
+            gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+        if (msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+            GError *pipeline_error = NULL;
+            gchar *debug = NULL;
+            gst_message_parse_error(msg, &pipeline_error, &debug);
+            fprintf(stderr, "VA to DMABuf pipeline: %s (%s)\n",
+                    pipeline_error ? pipeline_error->message : "?", debug ? debug : "");
+            g_clear_error(&pipeline_error);
+            g_free(debug);
+        }
+        CHECK(msg != NULL && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS,
+              "VA decoder to DMABuf reaches EOS");
+        CHECK(check.seen == 10 && check.all_dmabuf,
+              "VA decoder delivers ten fd-backed DMABuf outputs");
+        if (msg)
+            gst_message_unref(msg);
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        gst_object_unref(bus);
+    }
+    if (pipe)
+        gst_object_unref(pipe);
+    g_clear_error(&error);
+}
+
+/* A B1 surface exported as DMABuf retains its device backing through the
+ * converter's NVMM/DMABuf interop wrapper. */
+static void test_va_dmabuf_converter(void)
+{
+    NvBufSurface *src = make_dev_surf(NVBUF_COLOR_FORMAT_NV12, 64, 64);
+    CHECK(src != NULL, "allocate B1 NV12 device surface for DMABuf");
+    if (!src)
+        return;
+    CHECK(NvBufSurfaceMap(src, 0, -1, NVBUF_MAP_WRITE) == 0, "map B1 DMABuf source");
+    NvBufSurfaceParams *sp = &src->surfaceList[0];
+    guint8 *y = (guint8 *)sp->mappedAddr.addr[0];
+    guint8 *uv = (guint8 *)sp->mappedAddr.addr[1];
+    CHECK(y != NULL && uv != NULL, "map B1 NV12 planes");
+    if (y && uv) {
+        for (int row = 0; row < 64; row++)
+            memset(y + (size_t)row * sp->planeParams.pitch[0], 81, 64);
+        for (int row = 0; row < 32; row++) {
+            guint8 *line = uv + (size_t)row * sp->planeParams.pitch[1];
+            for (int col = 0; col < 64; col += 2) {
+                line[col] = 90;
+                line[col + 1] = 240;
+            }
+        }
+    }
+    NvBufSurfaceUnMap(src, 0, -1);
+    CHECK(NvBufSurfaceSyncForDevice(src, 0, -1) == 0, "sync B1 DMABuf source");
+    NvBufSurfaceMapParams params;
+    if (NvBufSurfaceGetMapParams(src, 0, &params) != 0) {
+        CHECK(FALSE, "export B1 surface map params");
+        NvBufSurfaceDestroy(src);
+        return;
+    }
+    CHECK(params.fd > 2 && params.fd <= G_MAXINT && params.totalSize > 0,
+          "B1 surface has a DMABuf fd");
+    if (params.fd <= 2 || params.fd > G_MAXINT || !params.totalSize) {
+        NvBufSurfaceDestroy(src);
+        return;
+    }
+    int fd = dup((int)params.fd);
+    CHECK(fd >= 0, "duplicate B1 DMABuf fd");
+    if (fd < 0) {
+        NvBufSurfaceDestroy(src);
+        return;
+    }
+    GstAllocator *allocator = gst_dmabuf_allocator_new();
+    GstMemory *memory = gst_dmabuf_allocator_alloc(allocator, fd, params.totalSize);
+    CHECK(memory != NULL && gst_is_dmabuf_memory(memory), "wrap real DMABuf GstMemory");
+    if (!memory) {
+        close(fd);
+        gst_object_unref(allocator);
+        NvBufSurfaceDestroy(src);
+        return;
+    }
+    GstBuffer *inbuf = gst_buffer_new();
+    gst_buffer_append_memory(inbuf, memory);
+    gst_nv_convert_attach_surface(inbuf, src);
+    GstVideoInfo out_info;
+    gst_video_info_set_format(&out_info, GST_VIDEO_FORMAT_RGBA, 32, 32);
+    GstCaps *incaps =
+        gst_caps_from_string("video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12,"
+                             "width=64,height=64,framerate=30/1");
+    GstCaps *outcaps = gst_caps_from_string(
+        "video/x-raw(memory:NVMM),format=RGBA,width=32,height=32,framerate=30/1");
+    GstBuffer *outbuf = gst_buffer_new_allocate(NULL, out_info.size, NULL);
+    GstElement *conv = g_object_new(GST_TYPE_NVVIDEOCONVERT, NULL);
+    GstBaseTransform *base = GST_BASE_TRANSFORM(conv);
+    GstBaseTransformClass *klass = GST_BASE_TRANSFORM_GET_CLASS(conv);
+    CHECK(klass->set_caps(base, incaps, outcaps), "set DMA_DRM to RGBA converter caps");
+    guint64 h0 = gst_nv_hip_h2d_count(), d0 = gst_nv_hip_d2h_count();
+    CHECK(klass->transform(base, inbuf, outbuf) == GST_FLOW_OK,
+          "convert B1 DMABuf surface to scaled RGBA");
+    CHECK(gst_nv_hip_h2d_count() == h0 && gst_nv_hip_d2h_count() == d0,
+          "B1 DMABuf conversion stays on device");
+    printf("B1 DMABuf device converter: H2D delta=%llu D2H delta=%llu\n",
+           (unsigned long long)(gst_nv_hip_h2d_count() - h0),
+           (unsigned long long)(gst_nv_hip_d2h_count() - d0));
+    NvBufSurface *dst = gst_nv_convert_peek_surface(outbuf);
+    CHECK(dst != NULL && dst->memType == NVBUF_MEM_CUDA_DEVICE,
+          "DMABuf input produces a device surface");
+    if (dst) {
+        guint8 r = 0, g = 0, b = 0, a = 0;
+        CHECK(read_dev_rgba_px(dst, 0, 0, &r, &g, &b, &a), "read DMABuf device result");
+        CHECK(r > 200 && g < 100 && b < 100 && a == 255,
+              "DMABuf NV12 red fixture converts on device");
+    }
+    GstCaps *dma_outcaps = gst_caps_from_string(
+        "video/x-raw(memory:DMABuf),format=RGBA,width=32,height=32,framerate=30/1");
+    GstBuffer *dma_outbuf = gst_buffer_new_allocate(NULL, out_info.size, NULL);
+    CHECK(klass->set_caps(base, incaps, dma_outcaps), "set DMA_DRM to DMABuf RGBA caps");
+    CHECK(klass->transform(base, inbuf, dma_outbuf) == GST_FLOW_OK,
+          "convert B1 DMABuf to DMABuf RGBA");
+    CHECK(gst_buffer_n_memory(dma_outbuf) == 1 &&
+              gst_is_dmabuf_memory(gst_buffer_peek_memory(dma_outbuf, 0)),
+          "DMABuf output contains real fd-backed GstMemory");
+    CHECK(gst_buffer_get_video_meta(dma_outbuf) != NULL, "DMABuf output carries its plane layout");
+    GstVideoFrame dma_frame;
+    if (gst_video_frame_map(&dma_frame, &out_info, dma_outbuf, GST_MAP_READ)) {
+        const guint8 *pixel = GST_VIDEO_FRAME_PLANE_DATA(&dma_frame, 0) +
+                              31 * GST_VIDEO_FRAME_PLANE_STRIDE(&dma_frame, 0) + 31 * 4;
+        CHECK(pixel[0] > 200 && pixel[1] < 100 && pixel[2] < 100 && pixel[3] == 255,
+              "DMABuf output last pixel is readable");
+        gst_video_frame_unmap(&dma_frame);
+    }
+    else {
+        CHECK(FALSE, "map fd-backed DMABuf output");
+    }
+    GstCaps *rawcaps = gst_video_info_to_caps(&out_info);
+    GstBuffer *rawbuf = gst_buffer_new_allocate(NULL, out_info.size, NULL);
+    CHECK(klass->set_caps(base, incaps, rawcaps), "set DMA_DRM to raw RGBA caps");
+    CHECK(klass->transform(base, inbuf, rawbuf) == GST_FLOW_OK,
+          "convert B1 DMABuf to system-memory RGBA");
+    GstVideoFrame rawframe;
+    if (gst_video_frame_map(&rawframe, &out_info, rawbuf, GST_MAP_READ)) {
+        const guint8 *pixel = GST_VIDEO_FRAME_PLANE_DATA(&rawframe, 0);
+        CHECK(pixel[0] > 200 && pixel[1] < 100 && pixel[2] < 100 && pixel[3] == 255,
+              "raw output contains converted pixels");
+        gst_video_frame_unmap(&rawframe);
+    }
+    else {
+        CHECK(FALSE, "map converted raw output");
+    }
+    GstBuffer *plain_dmabuf = gst_buffer_new();
+    int plain_fd = dup((int)params.fd);
+    CHECK(plain_fd >= 0, "duplicate plain DMABuf fd");
+    if (plain_fd >= 0) {
+        GstMemory *plain_memory = gst_dmabuf_allocator_alloc(allocator, plain_fd, params.totalSize);
+        CHECK(plain_memory != NULL, "wrap plain DMABuf memory");
+        if (!plain_memory) {
+            close(plain_fd);
+            gst_buffer_unref(plain_dmabuf);
+            plain_dmabuf = NULL;
+        }
+        else {
+            gst_buffer_append_memory(plain_dmabuf, plain_memory);
+            gsize offsets[GST_VIDEO_MAX_PLANES] = {0};
+            gint strides[GST_VIDEO_MAX_PLANES] = {0};
+            for (guint p = 0; p < params.num_planes; p++) {
+                offsets[p] = params.planes[p].offset;
+                strides[p] = (gint)params.planes[p].pitch;
+            }
+            CHECK(gst_buffer_add_video_meta_full(plain_dmabuf, GST_VIDEO_FRAME_FLAG_NONE,
+                                                 GST_VIDEO_FORMAT_NV12, 64, 64, params.num_planes,
+                                                 offsets, strides) != NULL,
+                  "attach plain DMABuf plane layout");
+            GstBuffer *plain_out = gst_buffer_new_allocate(NULL, out_info.size, NULL);
+            guint64 plain_h0 = gst_nv_hip_h2d_count(), plain_d0 = gst_nv_hip_d2h_count();
+            CHECK(klass->transform(base, plain_dmabuf, plain_out) == GST_FLOW_OK,
+                  "convert plain fd-backed DMABuf without qdata");
+            printf("plain DMABuf mapped fallback: H2D delta=%llu D2H delta=%llu\n",
+                   (unsigned long long)(gst_nv_hip_h2d_count() - plain_h0),
+                   (unsigned long long)(gst_nv_hip_d2h_count() - plain_d0));
+            if (gst_video_frame_map(&rawframe, &out_info, plain_out, GST_MAP_READ)) {
+                const guint8 *pixel = GST_VIDEO_FRAME_PLANE_DATA(&rawframe, 0);
+                CHECK(pixel[0] > 200 && pixel[1] < 100 && pixel[2] < 100 && pixel[3] == 255,
+                      "plain DMABuf converts correct pixels");
+                gst_video_frame_unmap(&rawframe);
+            }
+            else {
+                CHECK(FALSE, "map plain DMABuf output");
+            }
+            gst_buffer_unref(plain_out);
+            GstBuffer *plain_dma_out = gst_buffer_new_allocate(NULL, out_info.size, NULL);
+            CHECK(klass->set_caps(base, incaps, dma_outcaps), "set plain DMABuf to DMABuf caps");
+            CHECK(klass->transform(base, plain_dmabuf, plain_dma_out) == GST_FLOW_OK,
+                  "convert plain DMABuf to DMABuf");
+            CHECK(gst_buffer_n_memory(plain_dma_out) == 1 &&
+                      gst_is_dmabuf_memory(gst_buffer_peek_memory(plain_dma_out, 0)),
+                  "plain DMABuf input produces fd-backed output");
+            gst_buffer_unref(plain_dma_out);
+        }
+    }
+    if (plain_dmabuf)
+        gst_buffer_unref(plain_dmabuf);
+    gst_object_unref(conv);
+    gst_buffer_unref(inbuf);
+    gst_buffer_unref(outbuf);
+    gst_buffer_unref(dma_outbuf);
+    gst_buffer_unref(rawbuf);
+    gst_caps_unref(incaps);
+    gst_caps_unref(outcaps);
+    gst_caps_unref(dma_outcaps);
+    gst_caps_unref(rawcaps);
+    gst_object_unref(allocator);
+}
+
 /* Device-backed spatial convert matches host gst_nv_convert_frame (not a kernel mirror). */
 static void test_hip_device_matches_host(void)
 {
@@ -1238,6 +1658,28 @@ static void test_hip_device_matches_host(void)
         }
     }
     CHECK(!mismatch, "device scale matches host convert");
+    NvBufSurfaceUnMap(dst, 0, -1);
+
+    GstNvCrop oversized = {4, 0, G_MAXINT, h, TRUE};
+    CHECK(gst_nv_convert_frame(&inf, &hostf, &oversized, &unset, 0, 0, TRUE),
+          "host clamps oversized source crop");
+    CHECK(gst_nv_convert_surface_hip(src, 0, dst, 0, &oversized, &unset, 0, 0, TRUE),
+          "device clamps oversized source crop");
+    CHECK(NvBufSurfaceSyncForCpu(dst, 0, -1) == 0, "sync cropped dst cpu");
+    CHECK(NvBufSurfaceMap(dst, 0, -1, NVBUF_MAP_READ) == 0, "map cropped dst");
+    dev = (const guint8 *)sp->mappedAddr.addr[0];
+    mismatch = 0;
+    for (int y = 0; y < 8 && !mismatch; y++) {
+        for (int x = 0; x < 8; x++) {
+            const guint8 *a = dev + (size_t)y * dpitch + (size_t)x * 4;
+            const guint8 *c = host + y * hs + x * 4;
+            if (memcmp(a, c, 4) != 0) {
+                mismatch = 1;
+                break;
+            }
+        }
+    }
+    CHECK(!mismatch, "oversized device crop matches clamped host pixels");
     NvBufSurfaceUnMap(dst, 0, -1);
 
     gst_video_frame_unmap(&inf);
@@ -1310,9 +1752,8 @@ static void test_element_device_no_host_upload(void)
         return;
     g_object_set(conv, "disable-passthrough", TRUE, "interpolation-method", 0, NULL);
 
-    GstCaps *caps =
-        gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGBA", "width", G_TYPE_INT, 64,
-                            "height", G_TYPE_INT, 64, "framerate", GST_TYPE_FRACTION, 30, 1, NULL);
+    GstCaps *caps = gst_caps_from_string(
+        "video/x-raw(memory:NVMM),format=RGBA,width=64,height=64,framerate=30/1");
     GstBaseTransformClass *klass = GST_BASE_TRANSFORM_GET_CLASS(conv);
     CHECK(klass && klass->set_caps && klass->transform, "basetransform vfuncs");
     CHECK(klass->set_caps(GST_BASE_TRANSFORM(conv), caps, caps) == TRUE, "set_caps");
@@ -1368,6 +1809,10 @@ int main(int argc, char **argv)
     test_hip_scratch_reuse();
     test_hip_host_fallback_memcpy_and_match();
     test_hip_device_resident_1080p();
+    test_hip_device_nv12_to_rgba_throughput();
+    test_va_decoder_to_converter();
+    test_va_dmabuf_converter();
+    test_hip_device_nv12_to_rgb();
     test_hip_device_matches_host();
     test_hip_frame_device_qdata_no_host_map();
     test_element_device_no_host_upload();

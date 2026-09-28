@@ -202,7 +202,7 @@ unset WAYLAND_DISPLAY || true
 # GST_PLUGIN_PATH is scanned first and would otherwise shadow the real one.
 GST_PLUGIN_PATH=$PLUGIN_DIR
 SYSTEM_H264PARSE=1
-if ! GST_PLUGIN_PATH= gst-inspect-1.0 h264parse >/dev/null 2>&1; then
+if ! GST_PLUGIN_PATH='' gst-inspect-1.0 h264parse >/dev/null 2>&1; then
     SYSTEM_H264PARSE=0
     if [ -n "$STANDIN_DIR" ] && [ -d "$STANDIN_DIR" ]; then
         GST_PLUGIN_PATH=$PLUGIN_DIR:$STANDIN_DIR

@@ -54,6 +54,7 @@
  * plugins are missing.
  */
 #include <gst/gst.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,6 +64,7 @@
 #include "gstnvdsmeta.h"
 #include "nvds_yml_parser.h"
 #include "nvdsmeta.h"
+#include "nvbufsurface.h"
 
 #ifndef TEST3_PARSER_LIB
 #define TEST3_PARSER_LIB "libtest3_fixed_bbox_parser.so"
@@ -112,6 +114,14 @@ typedef struct {
     guint mux_in[MAX_SRC];
     guint mux_frames[MAX_SRC];
     guint mux_bad_source;
+    guint mux_device_batches;
+    guint mux_non_device_batches;
+    guint infer_device_batches;
+    guint infer_non_device_batches;
+    gint infer_device_reads;
+    guint64 hip_compose_gpu0;
+    guint64 va_direct_imports;
+    guint64 va_host_bridges;
 
     /* nvinfer src probe (the app's probe point) */
     guint frames[MAX_SRC];
@@ -256,6 +266,15 @@ static GstPadProbeReturn pgie_src_probe(GstPad *pad, GstPadProbeInfo *info, gpoi
     GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
     NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(buf);
     g_mutex_lock(&c->lock);
+    if (c->file_loop && g_strcmp0(g_getenv("MAINSTREAM_545_HARDWARE"), "1") == 0) {
+        NvBufSurface *s = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                                    g_quark_from_static_string("nvbufsurface"));
+        if (s && s->memType == NVBUF_MEM_CUDA_DEVICE && s->gpuId == 0 && s->numFilled > 0 &&
+            s->surfaceList && s->surfaceList[0].dataPtr)
+            c->infer_device_batches++;
+        else
+            c->infer_non_device_batches++;
+    }
     c->batches++;
     if (!bm) {
         c->no_batch_meta++;
@@ -334,10 +353,20 @@ static GstPadProbeReturn mux_src_probe(GstPad *pad, GstPadProbeInfo *info, gpoin
 {
     (void)pad;
     Ctx *c = data;
-    NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(GST_PAD_PROBE_INFO_BUFFER(info));
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(buf);
     if (!bm)
         return GST_PAD_PROBE_OK;
     g_mutex_lock(&c->lock);
+    if (c->file_loop && g_strcmp0(g_getenv("MAINSTREAM_545_HARDWARE"), "1") == 0) {
+        NvBufSurface *s = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                                    g_quark_from_static_string("nvbufsurface"));
+        if (s && s->memType == NVBUF_MEM_CUDA_DEVICE && s->gpuId == 0 && s->numFilled > 0 &&
+            s->surfaceList && s->surfaceList[0].dataPtr)
+            c->mux_device_batches++;
+        else
+            c->mux_non_device_batches++;
+    }
     for (NvDsMetaList *lf = bm->frame_meta_list; lf; lf = lf->next) {
         NvDsFrameMeta *fm = lf->data;
         if (fm->source_id < c->n)
@@ -485,6 +514,86 @@ static GstElement *make(const char *factory, const char *name)
     GstElement *e = gst_element_factory_make(factory, name);
     CHECK(e != NULL, "element %s (%s)", factory, name);
     return e;
+}
+
+/* Hardware acceptance must not silently fall back to a software decoder. */
+static guint count_va_h264_decoders(GstElement *pipeline, const gchar *device_path,
+                                    guint *vamemory_count, guint *device_count)
+{
+    GstIterator *it = gst_bin_iterate_recurse(GST_BIN(pipeline));
+    guint count = 0;
+    GstIteratorResult result;
+
+    *vamemory_count = 0;
+    *device_count = 0;
+
+    do {
+        GValue value = G_VALUE_INIT;
+        result = gst_iterator_next(it, &value);
+        if (result == GST_ITERATOR_OK) {
+            GstElement *element = g_value_get_object(&value);
+            GstElementFactory *factory = gst_element_get_factory(element);
+            const gchar *name =
+                factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : NULL;
+            if (name && g_str_has_prefix(name, "va") && g_str_has_suffix(name, "h264dec")) {
+                GstPad *src = gst_element_get_static_pad(element, "src");
+                GstCaps *caps = src ? gst_pad_get_current_caps(src) : NULL;
+                GstCapsFeatures *features =
+                    caps && gst_caps_get_size(caps) > 0 ? gst_caps_get_features(caps, 0) : NULL;
+                count++;
+                if (features && gst_caps_features_contains(features, "memory:VAMemory"))
+                    (*vamemory_count)++;
+                if (device_path &&
+                    g_object_class_find_property(G_OBJECT_GET_CLASS(element), "device-path")) {
+                    gchar *actual_path = NULL;
+                    g_object_get(element, "device-path", &actual_path, NULL);
+                    if (g_strcmp0(actual_path, device_path) == 0)
+                        (*device_count)++;
+                    g_free(actual_path);
+                }
+                if (caps)
+                    gst_caps_unref(caps);
+                if (src)
+                    gst_object_unref(src);
+            }
+            g_value_unset(&value);
+        }
+        else if (result == GST_ITERATOR_RESYNC) {
+            gst_iterator_resync(it);
+            count = 0;
+            *vamemory_count = 0;
+            *device_count = 0;
+        }
+    } while (result == GST_ITERATOR_OK || result == GST_ITERATOR_RESYNC);
+    gst_iterator_free(it);
+    return count;
+}
+
+/* The nvinfer plugin owns this counter; inspect the loaded module, not a
+ * separately linked static copy of its engine state. */
+static guint64 plugin_counter(GstElement *element, const char *symbol, gboolean wide)
+{
+    GstElementFactory *factory = gst_element_get_factory(element);
+    GstPlugin *plugin = factory ? gst_plugin_feature_get_plugin(GST_PLUGIN_FEATURE(factory)) : NULL;
+    const gchar *filename = plugin ? gst_plugin_get_filename(plugin) : NULL;
+    void *module = filename ? dlopen(filename, RTLD_NOW | RTLD_NOLOAD) : NULL;
+    guint64 count = 0;
+    if (module && wide) {
+        guint64 (*reads)(void) = dlsym(module, symbol);
+        if (reads)
+            count = reads();
+    }
+    else if (module) {
+        int (*reads)(void) = dlsym(module, symbol);
+        int value = reads ? reads() : 0;
+        if (value > 0)
+            count = (guint64)value;
+    }
+    if (module)
+        dlclose(module);
+    if (plugin)
+        gst_object_unref(plugin);
+    return count;
 }
 
 static int run(Ctx *c, const char *dir)
@@ -671,6 +780,38 @@ static int run(Ctx *c, const char *dir)
     CHECK(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
           "set PLAYING");
     g_main_loop_run(c->loop);
+    if (c->file_loop && g_strcmp0(g_getenv("MAINSTREAM_545_HARDWARE"), "1") == 0) {
+        c->infer_device_reads =
+            (gint)plugin_counter(pgie, "nvinfer_engine_device_surface_reads", FALSE);
+        c->hip_compose_gpu0 = plugin_counter(head, "gst_nv_mux_hip_compose_gpu0_count", TRUE);
+        c->va_direct_imports = plugin_counter(conv, "gst_nv_convert_va_direct_import_count", TRUE);
+        c->va_host_bridges = plugin_counter(conv, "gst_nv_convert_va_host_bridge_count", TRUE);
+    }
+    if (g_strcmp0(g_getenv("TEST3_REQUIRE_VA"), "1") == 0 ||
+        (c->file_loop && g_strcmp0(g_getenv("MAINSTREAM_545_HARDWARE"), "1") == 0)) {
+        guint vamemory_count = 0;
+        guint device_count = 0;
+        const gchar *render_device = g_getenv("MAINSTREAM_VA_RENDER_DEVICE");
+        gchar *device_path =
+            render_device ? g_strdup_printf("/dev/dri/renderD%s", render_device) : NULL;
+        guint va_decoders =
+            count_va_h264_decoders(pipeline, device_path, &vamemory_count, &device_count);
+        CHECK(va_decoders == c->n, "VA H.264 decoders %u/%u", va_decoders, c->n);
+        CHECK(vamemory_count == c->n, "VAMemory decoder outputs %u/%u", vamemory_count, c->n);
+        CHECK(device_path && device_count == c->n, "VA decoders on %s: %u/%u",
+              device_path ? device_path : "(unspecified)", device_count, c->n);
+        printf("VA hardware: decoders=%u, VAMemory=%u, selected device=%s (%u/%u)\n", va_decoders,
+               vamemory_count, device_path ? device_path : "(unspecified)", device_count, c->n);
+        g_free(device_path);
+    }
+    if (g_strcmp0(g_getenv("TEST3_REQUIRE_CPU_ALIAS"), "1") == 0) {
+        guint vamemory_count = 0;
+        guint device_count = 0;
+        guint va_decoders = count_va_h264_decoders(pipeline, NULL, &vamemory_count, &device_count);
+        CHECK(va_decoders == 0, "CPU alias selected %u VA decoders", va_decoders);
+        CHECK(c->linked_pads == c->n && c->non_nvmm_pads == 0, "CPU alias NVMM source pads %u/%u",
+              c->linked_pads - c->non_nvmm_pads, c->n);
+    }
     if (!c->timed_out)
         g_source_remove(tmo);
     gst_element_set_state(pipeline, GST_STATE_NULL);
@@ -693,6 +834,26 @@ static int verify(Ctx *c)
 
     CHECK(!c->error, "pipeline posted ERROR");
     CHECK(!c->timed_out, "timed out after %ds", RUN_TIMEOUT_SEC);
+    if (c->file_loop && g_strcmp0(g_getenv("MAINSTREAM_545_HARDWARE"), "1") == 0) {
+        CHECK(c->mux_device_batches > 0 && c->mux_non_device_batches == 0,
+              "mux HIP GPU 0 batches %u device, %u host", c->mux_device_batches,
+              c->mux_non_device_batches);
+        CHECK(c->infer_device_batches > 0 && c->infer_non_device_batches == 0,
+              "nvinfer HIP GPU 0 batches %u device, %u host", c->infer_device_batches,
+              c->infer_non_device_batches);
+        CHECK(c->infer_device_reads > 0, "nvinfer read %d CUDA_DEVICE surfaces",
+              c->infer_device_reads);
+        CHECK(c->hip_compose_gpu0 > 0, "mux completed %" G_GUINT64_FORMAT " HIP GPU 0 compositions",
+              c->hip_compose_gpu0);
+        CHECK(c->va_direct_imports >= c->n && c->va_host_bridges == 0,
+              "VA-to-HIP path direct=%" G_GUINT64_FORMAT " host=%" G_GUINT64_FORMAT,
+              c->va_direct_imports, c->va_host_bridges);
+        printf(
+            "HIP hardware: gpu=0 mux=%u/%u infer=%u/%u device_reads=%d compose=%" G_GUINT64_FORMAT
+            "\n",
+            c->mux_device_batches, c->mux_non_device_batches, c->infer_device_batches,
+            c->infer_non_device_batches, c->infer_device_reads, c->hip_compose_gpu0);
+    }
     if (c->file_loop) {
         CHECK(!c->eos, "file-loop pipeline must not EOS");
         CHECK(c->stopped_after_loop, "every source looped past its clip length");
@@ -845,6 +1006,10 @@ int main(int argc, char **argv)
                                       "mp4mux",       "qtdemux", NULL};
     for (int i = 0; clip_deps[i]; i++) {
         if (!have_factory(clip_deps[i])) {
+            if (c.file_loop && g_strcmp0(g_getenv("MAINSTREAM_545_HARDWARE"), "1") == 0) {
+                fprintf(stderr, "FAIL hardware: required clip element %s missing\n", clip_deps[i]);
+                return 1;
+            }
             printf("SKIP: system GStreamer element %s missing (clip generation / demux)\n",
                    clip_deps[i]);
             return 0;

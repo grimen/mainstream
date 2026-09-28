@@ -4,7 +4,9 @@ add_executable(test_nvdspreprocess test_nvdspreprocess.cpp)
 target_link_libraries(test_nvdspreprocess PRIVATE gstelements_nvdspreprocess)
 target_compile_options(test_nvdspreprocess PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(test_nvdspreprocess PRIVATE
-                           "PREPROCESS_FIXTURE_DIR=\"${PREPROCESS_FIXTURE_DIR}\"")
+                           "PREPROCESS_FIXTURE_DIR=\"${PREPROCESS_FIXTURE_DIR}\""
+                           "MUX_PLUGIN_PATH=\"$<TARGET_FILE:gstnvmultistream>\"")
+add_dependencies(test_nvdspreprocess gstnvmultistream)
 set_target_properties(test_nvdspreprocess PROPERTIES LINKER_LANGUAGE CXX CXX_STANDARD 17)
 
 add_test(NAME nvdspreprocess COMMAND test_nvdspreprocess)

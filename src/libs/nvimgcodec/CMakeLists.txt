@@ -33,6 +33,17 @@ else()
     message(STATUS "nvimgcodec: turbojpeg not found; GST JPEG fallback if present")
 endif()
 
+pkg_check_modules(TIFF QUIET libtiff-4)
+if(TIFF_FOUND)
+    message(STATUS "nvimgcodec: libtiff enabled (${TIFF_VERSION})")
+    foreach(_nvc nvimgcodec nvimgcodec_shared)
+        target_compile_definitions(${_nvc} PRIVATE MAINSTREAM_HAVE_TIFF=1)
+        target_include_directories(${_nvc} PRIVATE ${TIFF_INCLUDE_DIRS})
+        target_link_directories(${_nvc} PUBLIC ${TIFF_LIBRARY_DIRS})
+        target_link_libraries(${_nvc} PUBLIC ${TIFF_LIBRARIES})
+    endforeach()
+endif()
+
 pkg_check_modules(GSTAPP QUIET IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0
                   gstreamer-video-1.0)
 if(GSTAPP_FOUND)

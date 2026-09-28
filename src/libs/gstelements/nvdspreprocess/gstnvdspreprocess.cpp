@@ -74,6 +74,8 @@ struct _GstNvDsPreProcess {
     GstVideoInfo vinfo;
     gboolean have_vinfo;
     guint meta_id;
+    gboolean invalid_config;
+    gchar *config_error;
 };
 
 G_DEFINE_TYPE(GstNvDsPreProcess, gst_nvdspreprocess, GST_TYPE_BASE_TRANSFORM)
@@ -138,9 +140,16 @@ static void gst_nvdspreprocess_set_property(GObject *obj, guint prop_id, const G
             const gchar *p = g_value_get_string(value);
             g_free(self->config_file);
             self->config_file = g_strdup(p ? p : "");
-            if (self->config_file && self->config_file[0] &&
-                g_file_test(self->config_file, G_FILE_TEST_EXISTS)) {
-                if (nvdspreprocess_cfg_parse(&self->cfg, self->config_file))
+            g_free(self->config_error);
+            self->config_error = NULL;
+            self->invalid_config = FALSE;
+            if (self->config_file && self->config_file[0]) {
+                self->invalid_config = !nvdspreprocess_cfg_parse(&self->cfg, self->config_file);
+                if (self->invalid_config)
+                    self->config_error = g_strdup(self->cfg.error_reason.empty()
+                                                      ? "configuration file could not be parsed"
+                                                      : self->cfg.error_reason.c_str());
+                if (!self->invalid_config)
                     apply_cfg_to_object(self);
             }
             break;
@@ -188,6 +197,7 @@ static void gst_nvdspreprocess_finalize(GObject *obj)
     GstNvDsPreProcess *self = GST_NVDSPREPROCESS(obj);
     g_free(self->target_unique_ids);
     g_free(self->config_file);
+    g_free(self->config_error);
     self->cfg.~NvDsPreprocessCfg();
     G_OBJECT_CLASS(gst_nvdspreprocess_parent_class)->finalize(obj);
 }
@@ -196,6 +206,13 @@ static gboolean gst_nvdspreprocess_set_caps(GstBaseTransform *trans, GstCaps *in
                                             GstCaps *outcaps)
 {
     GstNvDsPreProcess *self = GST_NVDSPREPROCESS(trans);
+    if (self->invalid_config) {
+        GST_ELEMENT_ERROR(self, RESOURCE, SETTINGS,
+                          ("nvdspreprocess config invalid: %s",
+                           self->config_error ? self->config_error : "unknown error"),
+                          ("config-file=%s", self->config_file ? self->config_file : ""));
+        return FALSE;
+    }
     (void)outcaps;
     self->have_vinfo = gst_video_info_from_caps(&self->vinfo, incaps);
     return TRUE;
@@ -225,6 +242,13 @@ static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h)
 static GstFlowReturn gst_nvdspreprocess_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
 {
     GstNvDsPreProcess *self = GST_NVDSPREPROCESS(trans);
+    if (self->invalid_config) {
+        GST_ELEMENT_ERROR(self, RESOURCE, SETTINGS,
+                          ("nvdspreprocess config invalid: %s",
+                           self->config_error ? self->config_error : "unknown error"),
+                          ("config-file=%s", self->config_file ? self->config_file : ""));
+        return GST_FLOW_ERROR;
+    }
     if (!self->enable)
         return GST_FLOW_OK;
     int w = 0, h = 0;
@@ -239,11 +263,15 @@ static GstFlowReturn gst_nvdspreprocess_transform_ip(GstBaseTransform *trans, Gs
     if (!self->have_vinfo)
         return GST_FLOW_OK;
     /* Packet: GST_MAP_READWRITE for in-place preprocess. */
-    if (!gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READWRITE))
-        return GST_FLOW_OK;
-    (void)nvdspreprocess_attach_tensor(buf, batch, &vf, &self->cfg, self->gpu_id, &self->meta_id);
-    gst_video_frame_unmap(&vf);
-    return GST_FLOW_OK;
+    gboolean mapped = gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READWRITE);
+    gboolean ok = nvdspreprocess_attach_tensor(buf, batch, mapped ? &vf : NULL, &self->cfg,
+                                               self->gpu_id, &self->meta_id);
+    if (mapped)
+        gst_video_frame_unmap(&vf);
+    if (!ok)
+        GST_ELEMENT_ERROR(self, STREAM, FAILED, ("nvdspreprocess tensor preparation failed"),
+                          ("buffer cannot be mapped or preprocessing failed"));
+    return ok ? GST_FLOW_OK : GST_FLOW_ERROR;
 }
 
 static void gst_nvdspreprocess_class_init(GstNvDsPreProcessClass *klass)

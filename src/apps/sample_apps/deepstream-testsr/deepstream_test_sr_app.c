@@ -15,8 +15,12 @@
  * limitations under the License.
  */
 
+/* mainstream patches #431/#558: stop live RTSP after recording finalizes.
+ * Rebase record: patches/0004-testsr-graceful-eos.patch. */
+
 #include <gst/gst.h>
 #include <glib.h>
+#include <glib-unix.h>
 #include <stdio.h>
 #include <string.h>
 #include <cuda_runtime_api.h>
@@ -122,6 +126,34 @@ GOptionEntry entries[] = {
 static GstElement *pipeline = NULL, *tee_pre_decode = NULL;
 static NvDsSRContext *nvdssrCtx = NULL;
 static GMainLoop *loop = NULL;
+
+static guint record_event_timer_id = 0;
+
+static gboolean
+graceful_shutdown (gpointer data)
+{
+  GstElement *active_pipeline = GST_ELEMENT (data);
+  gboolean reset_done = TRUE;
+  if (record_event_timer_id != 0) {
+    g_source_remove (record_event_timer_id);
+    record_event_timer_id = 0;
+  }
+  if (nvdssrCtx) {
+    g_mutex_lock (&nvdssrCtx->flowLock);
+    reset_done = nvdssrCtx->resetDone;
+    g_mutex_unlock (&nvdssrCtx->flowLock);
+  }
+  if (!reset_done) {
+    g_timeout_add (20, graceful_shutdown, active_pipeline);
+    return G_SOURCE_REMOVE;
+  }
+  /* Live rtspsrc may retain its stream lock during EOS injection.  The record
+   * callback and resetDone mean the muxed file is finalized, so main can now
+   * set the whole pipeline to NULL without interrupting a recording. */
+  g_print ("SIGINT: recording finalized; stopping live pipeline\n");
+  g_main_loop_quit (loop);
+  return G_SOURCE_REMOVE;
+}
 
 static gboolean
 bus_call (GstBus * bus, GstMessage * msg, gpointer data)
@@ -329,6 +361,7 @@ main (int argc, char *argv[])
   /* Create gstreamer elements */
   /* Create Pipeline element that will form a connection of other elements */
   pipeline = gst_pipeline_new ("dstest-sr-pipeline");
+  g_unix_signal_add (SIGINT, graceful_shutdown, pipeline);
 
   source = gst_element_factory_make ("rtspsrc", "rtsp-source");
   g_object_set (G_OBJECT (source), "location", argv[1], NULL);
@@ -341,6 +374,10 @@ main (int argc, char *argv[])
   if (!source || !depay_pre_decode || !queue_pre_decode) {
     g_printerr ("One element in source end could not be created.\n");
     return -1;
+  }
+  if (!bbox_enabled && (sr_mode == 0 || sr_mode == 1)) {
+    /* Keep the encoded recording tee flowing if decode/inference falls behind. */
+    g_object_set (G_OBJECT (queue_pre_decode), "leaky", 2, NULL);
   }
 
   g_signal_connect (G_OBJECT (source), "pad-added",
@@ -571,8 +608,8 @@ main (int argc, char *argv[])
   }
 
   if (nvdssrCtx) {
-    g_timeout_add (SMART_REC_INTERVAL * 1000, smart_record_event_generator,
-        nvdssrCtx);
+    record_event_timer_id = g_timeout_add (SMART_REC_INTERVAL * 1000,
+        smart_record_event_generator, nvdssrCtx);
   }
 
   /* Set the pipeline to "playing" state */

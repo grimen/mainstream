@@ -165,11 +165,11 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | cluster-mode 3 ClusterHybrid+NMS | `done · full` | — | cpu | CPU | #124 |
 | cluster-mode 4 none | `done · full` | — | cpu | CPU | `nvinfer_cluster.c` |
 | Custom bbox parsers (YOLO etc.) | `done · partial` | S | cpu | `custom-lib-name` CPU parse | `NvDsInferParseCustomFunc` #192 #326 |
-| IPlugin / PluginFactory | `done · partial` | L | gpu | HIP enqueue + `NvDsInferPluginFactoryRuntimeGet` (no NvInfer.h) | `nvinfer_plugin.cpp` #190 #327 |
+| IPlugin / PluginFactory | `done · full` | L | gpu | HIP enqueue + MIGraphX custom op on real inference tensors; `NvDsInferPluginFactoryRuntimeGet` (no NvInfer.h) | `nvinfer_plugin.cpp` #190 #327 |
 | INT8 auto-calibration | `done · partial` | M | gpu | MIGraphX quantize (not TRT calibrator) | #193 #328 |
 | `nvinferserver` (Triton) | `done · partial` | L | gpu | YAML/pbtxt subset; ORT if present else MIGraphX | `gstelements/nvinferserver/` #194 #329 |
 | `nvdspreprocess` | `done · partial` | M | gpu | HIP ROI tensor (GREEN fork) | `gstelements/nvdspreprocess/` #191 #330 |
-| `nvdspostprocess` | `done · partial` | M | gpu | CPU/HIP parse (GREEN fork) | `gstelements/nvdspostprocess/` #191 #331 |
+| `nvdspostprocess` | `done · full` | M | gpu | CPU/HIP parse (GREEN fork) | `gstelements/nvdspostprocess/` #191 #331 |
 | ORT + MIGraphX EP | `done · partial` | M | gpu | `nvinferserver` ORT pkg-config; v1 native `libmigraphx_c` still default | `nvinferserver/CMakeLists.txt` #194 #332 |
 
 ---
@@ -235,6 +235,7 @@ NVIDIA path is NVDEC/NVENC behind `nvv4l2*`. We keep the names; backends are VA 
 | `nvv4l2decoder` factory + DS props | `done · partial` | S | gpu | VA/VCN → avdec → dummy | `src/libs/gstelements/v4l2dec/` #70 #360 |
 | VA decode as default gst path | `done · partial` | M | gpu | `vah264dec`/`vah265dec` when present | `gstnvv4l2dec.c` #157 #361 |
 | `nvv4l2h264enc` / `h265enc` / `h26xenc` | `done · partial` | S | gpu | VA encode → x264/x265 → dummy | `src/libs/gstelements/v4l2enc/` #48 #362 |
+| `nvds_obj_enc_*` / `libnvds_batch_jpegenc` | `done` | M | gpu | VA JPEG encode when the driver exposes `vajpegenc`, libjpeg-turbo otherwise; VA/DMABUF/HIP input, crop/scale, queued metadata | `obj_encode`, `obj_encode_gpu` on RX 7900 XT, generated-clip sample #429 |
 | `nvjpegdec` / `nvjpegenc` | `done · partial` | S | gpu | VA/host jpeg | `gstelements/nvimage/` #199 #363 |
 | `nvimagedec` / `nvimageenc` | `done · partial` | S | gpu | GREEN; VA/CPU png/jpeg | `gstelements/nvimage/` #199 #364 |
 | `nvarguscamerasrc` | `done · partial` | S | cpu | `v4l2src` wrap, DS property names | `gstelements/nvarguscamerasrc/` #198 #365 |
@@ -314,8 +315,8 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 |---|---|---|---|---|---|
 | `pyds_lite` ctypes + shim | `done · partial` | M | cpu | more ctypes on same ABI | `src/bindings/pyds_lite/` #26 #206 #385 |
 | `pyds_lite` live probe | `done · full` | — | cpu | probe NvDsBatchMeta | `tests/apps/pyds_lite_live` #106 |
-| Official `pyds` | `planned · none` | M | cpu | deprecated; shim or skip | #283 |
-| pyservicemaker C++/Python | `done · partial` | L | cpu | Pipeline/Flow over mux/convert/osd factories | `src/bindings/pyservicemaker/` #207 #386 |
+| `pyds` import compatibility | `done · full` | M | cpu | installable wheel; unchanged test1–4 generated clips reach EOS; event-message copy/release verified | `packaging/pyds/`, `tests/bindings/` #428 #283 #527 |
+| pyservicemaker C++/Python | `done · partial` | L | cpu | Pipeline/Flow and 15 non-Kafka sample variants; T1/T2/C1/X1 remain | `src/bindings/pyservicemaker/` #207 #386 #445 #514 |
 
 ---
 

@@ -128,18 +128,23 @@ static int surface_is_real_dmabuf_hip(NvBufSurface *s, const char *where)
         fprintf(stderr, "%s: bufferDesc=%d is not a dma-buf (malloc/memfd fake?)\n", where, fd);
         return 0;
     }
-    /* SYSTEM alloc fills dataPtr; VA/CUDA_DEVICE leaves it NULL. */
-    if (sp->dataPtr != NULL) {
-        fprintf(stderr, "%s: dataPtr set on CUDA_DEVICE (host malloc pretending?)\n", where);
+    /* CUDA_DEVICE dataPtr is a HIP device pointer, not a CPU mapping. */
+    if (sp->dataPtr == NULL) {
+        fprintf(stderr, "%s: CUDA_DEVICE has no device pointer\n", where);
         return 0;
     }
     if (NvBufSurfaceMapCudaBuffer(s, 0) != 0 || sp->mappedAddr.cudaPtr == NULL) {
         fprintf(stderr, "%s: NvBufSurfaceMapCudaBuffer / HIP import failed\n", where);
         return 0;
     }
+    if (sp->mappedAddr.cudaPtr != sp->dataPtr) {
+        fprintf(stderr, "%s: HIP import differs from CUDA_DEVICE pointer\n", where);
+        (void)NvBufSurfaceUnMapCudaBuffer(s, 0);
+        return 0;
+    }
     printf("%s: CUDA_DEVICE dmabuf fd=%d %ux%u hip=%p\n", where, fd, sp->width, sp->height,
            sp->mappedAddr.cudaPtr);
-    return 1;
+    return NvBufSurfaceUnMapCudaBuffer(s, 0) == 0;
 }
 
 static GstPadProbeReturn probe_surface(GstPad *pad, GstPadProbeInfo *info, gpointer user)

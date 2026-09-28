@@ -9,6 +9,7 @@
 #include "nvbufsurface_priv.h"
 
 #include <pthread.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -360,19 +361,27 @@ int nvbuf_egl_map(NvBufSurface *surf, int index)
     }
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
-    uint32_t mapped = 0;
+    unsigned char *newly_mapped = calloc((size_t)(hi - lo), sizeof(*newly_mapped));
+    if (!newly_mapped) {
+        pthread_mutex_unlock(&g_egl_mu);
+        return -1;
+    }
     int rc = 0;
     for (uint32_t i = lo; i < hi; i++) {
+        int already_mapped = b->pub.surfaceList[i].mappedAddr.eglImage != NULL;
         if (map_one(b, i) != 0) {
             rc = -1;
             break;
         }
-        mapped++;
+        newly_mapped[i - lo] = !already_mapped;
     }
     if (rc != 0) {
-        for (uint32_t i = lo; i < lo + mapped; i++)
-            (void)unmap_one(b, i);
+        for (uint32_t i = lo; i < hi; i++) {
+            if (newly_mapped[i - lo])
+                (void)unmap_one(b, i);
+        }
     }
+    free(newly_mapped);
     pthread_mutex_unlock(&g_egl_mu);
     return rc;
 }

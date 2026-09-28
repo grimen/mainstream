@@ -1,4 +1,6 @@
 # mainstream test tree (A0 scaffold + packet suites)
+add_subdirectory(${CMAKE_SOURCE_DIR}/service-maker/native
+                 ${CMAKE_BINARY_DIR}/service-maker-native)
 add_test(NAME scaffold_smoke COMMAND ${CMAKE_COMMAND} -E echo "scaffold ok")
 # A0: NVIDIA build guide must stay in-tree (A7 #26 deleted these; #55 / #67)
 set(_a0_build "${CMAKE_CURRENT_SOURCE_DIR}/../build")
@@ -18,6 +20,7 @@ add_subdirectory(libs/infer/providers/migraphx)
 add_subdirectory(libs/gst_helper)
 add_subdirectory(libs/surface)
 add_subdirectory(libs/surftransform)
+add_subdirectory(libs/obj_encode)
 add_subdirectory(libs/mem_allocator)
 add_subdirectory(libs/roi_gather)
 add_subdirectory(libs/nvds_logger)
@@ -37,6 +40,8 @@ add_subdirectory(libs/gstelements/nvinferserver)
 add_subdirectory(libs/gstelements/nvtracker)
 add_subdirectory(libs/gstelements/eglsink)
 add_subdirectory(apps/sample_test1)
+add_subdirectory(apps/appsrc_test)
+add_subdirectory(apps/gst_metadata)
 add_subdirectory(config_corpus)
 add_subdirectory(goldens)
 add_subdirectory(apps/nvinfer_e2e)
@@ -53,6 +58,10 @@ add_subdirectory(models)
 add_subdirectory(libs/yml_parser)
 add_subdirectory(apps/test2_e2e)
 add_subdirectory(apps/test3_multiuri)
+add_subdirectory(apps/service_maker_cpp)
+add_subdirectory(apps/demuxer_static)
+add_subdirectory(apps/runtime_source_add_delete)
+add_subdirectory(apps/deepstream_dynamicsrcbin)
 add_subdirectory(apps/test1_yml)
 add_subdirectory(apps/pipeline_live)
 add_subdirectory(apps/nvdsanalytics_live)
@@ -82,9 +91,44 @@ add_subdirectory(libs/gstelements/ds3d)
 add_subdirectory(libs/cvcuda)
 add_subdirectory(libs/gstelements/nvdssr)
 add_subdirectory(apps/deepstream_app)
+add_subdirectory(apps/deepstream_server)
 add_subdirectory(libs/gstelements/frameselector)
 add_subdirectory(libs/gstelements/modelmux)
 add_subdirectory(libs/gstelements/nvreplay)
 add_subdirectory(libs/gstelements/videotemplate)
 add_subdirectory(libs/gstelements/dsexample)
 add_subdirectory(bindings)
+
+# #446: unchanged upstream Python apps, fetched at a pinned SHA by cpu-ci.
+# Local runs skip cleanly if DEEPSTREAM_PYTHON_APPS is absent.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    foreach(_sample RANGE 1 4)
+        add_test(NAME deepstream_python_test${_sample}
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/bindings/run_pyds_upstream_samples.py
+                         --build ${CMAKE_BINARY_DIR} --sample ${_sample})
+        set_tests_properties(deepstream_python_test${_sample} PROPERTIES
+            TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP")
+    endforeach()
+    # #446: one probe-output oracle for every remaining pinned Python app.
+    # Hardware members skip until Main opts into the serial AMD test pass.
+    foreach(_app IN ITEMS
+            deepstream-test1-usbcam deepstream-test1-rtsp-out
+            deepstream-imagedata-multistream deepstream-segmentation
+            deepstream-ssd-parser deepstream-nvdsanalytics
+            deepstream-opticalflow deepstream-demux-multi-in-multi-out
+            deepstream-preprocess-test deepstream-custom-binding-test
+            runtime_source_add_delete)
+        add_test(NAME deepstream_python_${_app}
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/bindings/run_pyds_extended_samples.py
+                         --build ${CMAKE_BINARY_DIR} --app ${_app})
+        set_tests_properties(deepstream_python_${_app} PROPERTIES
+            TIMEOUT 150 SKIP_REGULAR_EXPRESSION "^SKIP:"
+            ENVIRONMENT
+            "PYDS_ANALYTICS_PARSER=$<TARGET_FILE:pyds_analytics_parser>;PYDS_SUITE_FIXTURE=$<TARGET_FILE:pyds_suite_fixture>")
+    endforeach()
+endif()
+
+add_subdirectory(apps/deepstream_testsr)

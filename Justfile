@@ -1,5 +1,6 @@
 # mainstream — developer tasks
-# Usage: just <target>   (install: brew install just / cargo install just)
+# First-time setup: sh scripts/bootstrap-dev.sh (installs just and Nix if missing).
+# Optional shortcut after setup: just <target>.
 
 # default: show available targets
 default:
@@ -9,7 +10,7 @@ default:
 dev:
     nix develop
 
-# System-wide packages (apt/pacman): GStreamer, yaml-cpp, librdkafka, hiredis, …
+# Host packages (apt/pacman); inside Nix, verify without sudo.
 deps:
     sh scripts/install-cpu-deps.sh
 
@@ -65,8 +66,8 @@ fmt:
 lint:
     sh tools/lint.sh lint
 
-# all local gates (lint first — cheap). GitHub cpu-ci is not the bar.
-gates: lint test oracle boundary test-bindings
+# all local gates (dependency and lint checks before costly tests).
+gates: deps-check lint test oracle boundary test-bindings
     @echo "=== ALL GATES GREEN ==="
 
 # GST_PLUGIN_PATH for gst-inspect / gst-launch against the local build

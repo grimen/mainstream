@@ -45,6 +45,7 @@
 | Library | Replacement strategy |
 |---|---|
 | `libnvds_nvmultiobjecttracker.so` (5.4 MB) | Open trackers under NvMOT ABI (IOU/SORT/ByteTrack) — `src/utils/nvmultiobjecttracker/` ships only `model/` configs |
+| `libnvds_batch_jpegenc.so` | Clean-room `src/libs/obj_encode/` exports the public object-encoder ABI, selects VA JPEG encode where available, and falls back to libjpeg-turbo. VA/DMABUF/HIP input and generated-clip metadata were validated on RX 7900 XT. #429 |
 | `libnvds_nvmotmetafuser.so` | defer |
 
 ### Closed, OUT of v1 scope (specialty stacks — excluded from compatibility claims)

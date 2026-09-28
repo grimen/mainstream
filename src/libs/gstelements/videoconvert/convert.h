@@ -12,6 +12,7 @@ extern "C" {
 #endif
 
 /* Software convert/scale/crop/flip for the v1 format set (CPU CI + host fallback). */
+void gst_nv_clamp_crop(GstNvCrop *crop, gint width, gint height, gboolean allow_odd);
 gboolean gst_nv_convert_frame(const GstVideoFrame *in, GstVideoFrame *out,
                               const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
                               gint interpolation, gint flip, gboolean allow_odd);
@@ -21,9 +22,15 @@ gboolean gst_nv_vpp_available(void);
 gboolean gst_nv_convert_frame_vpp(const GstVideoFrame *in, GstVideoFrame *out,
                                   const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
                                   gint interpolation, gint flip, gboolean allow_odd);
+gboolean gst_nv_convert_va_buffer_vpp(GstBuffer *inbuf, const GstVideoInfo *in_info,
+                                      GstBuffer *outbuf, const GstVideoInfo *out_info,
+                                      const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
+                                      gint interpolation, gint flip, gboolean allow_odd);
+NvBufSurface *gst_nv_convert_import_va_buffer(GstBuffer *inbuf, const GstVideoInfo *in_info,
+                                              guint gpu_id);
 
 /* HIP path (optional). FALSE → VPP then host.
- * RGBA↔RGBA, RGBA→NV12, NV12→RGBA, NV12↔NV12, I420→RGBA, RGBA→I420,
+ * RGBA↔RGBA, RGBA→NV12, NV12→RGBA/RGB, NV12↔NV12, I420→RGBA, RGBA→I420,
  * I420↔NV12, I420→I420, BGRx/RGB/BGR/GRAY8 packed (host convert.c layouts);
  * flip-method 0–7.
  * Device scratch is size-keyed / grow-only: consecutive same-size frames

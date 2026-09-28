@@ -8,8 +8,15 @@
 G_BEGIN_DECLS
 
 typedef struct {
-    guint buffers;    /* buffers that reached the sink tee */
-    guint batch_meta; /* ... of which carried NvDsBatchMeta */
+    guint buffers;          /* buffers that reached the sink tee */
+    guint batch_meta;       /* ... of which carried NvDsBatchMeta */
+    guint gpu0_mux_batches; /* HIP GPU 0 surface delivered by the mux */
+    guint host_mux_batches;
+    guint gpu0_infer_input_batches;
+    guint host_infer_input_batches;
+    guint64 gpu0_hip_compositions;
+    guint64 va_direct_imports;
+    guint64 va_host_bridges;
     gboolean eos;
     guint sources; /* source bins built (after num-sources expansion) */
     guint sinks;   /* enabled sinks built */

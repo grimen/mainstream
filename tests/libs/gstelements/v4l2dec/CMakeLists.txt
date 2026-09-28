@@ -3,6 +3,11 @@ target_link_libraries(test_nvv4l2dec PRIVATE gstelements_v4l2dec)
 target_compile_options(test_nvv4l2dec PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvv4l2dec COMMAND test_nvv4l2dec)
 
+add_executable(test_nvv4l2dec_default test_nvv4l2dec_default.c)
+target_link_libraries(test_nvv4l2dec_default PRIVATE gstelements_v4l2dec)
+target_compile_options(test_nvv4l2dec_default PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvv4l2dec_default COMMAND test_nvv4l2dec_default)
+
 add_executable(test_nvv4l2dec_va test_nvv4l2dec_va.c)
 target_link_libraries(test_nvv4l2dec_va PRIVATE gstelements_v4l2dec)
 target_compile_options(test_nvv4l2dec_va PRIVATE -Wall -Wextra -Werror)

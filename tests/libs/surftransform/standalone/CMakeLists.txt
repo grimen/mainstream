@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.21)
+project(mainstream_composite_contract C CXX)
+enable_testing()
+get_filename_component(MAINSTREAM_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
+add_subdirectory("${MAINSTREAM_ROOT}/src/libs/surface" surface)
+add_subdirectory("${MAINSTREAM_ROOT}/src/libs/surftransform" surftransform)
+add_subdirectory("${MAINSTREAM_ROOT}/tests/libs/surftransform" tests)

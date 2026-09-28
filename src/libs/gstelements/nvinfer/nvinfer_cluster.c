@@ -63,8 +63,8 @@ static void uf_union(int *p, int *rank, int a, int b)
 }
 
 /* OpenCV SimilarRects: relative side difference vs eps. */
-static int similar_rects(const NvDsInferObjectDetectionInfo *a, const NvDsInferObjectDetectionInfo *b,
-                         float eps)
+static int similar_rects(const NvDsInferObjectDetectionInfo *a,
+                         const NvDsInferObjectDetectionInfo *b, float eps)
 {
     float minw = a->width < b->width ? a->width : b->width;
     float minh = a->height < b->height ? a->height : b->height;
@@ -254,7 +254,7 @@ static int dbscan_run(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo *objs,
     return (int)num;
 }
 
-int nvinfer_cluster_objects(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo *objs, int n)
+static int cluster_single(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo *objs, int n)
 {
     int out;
     if (!cfg || !objs || n <= 0)
@@ -284,5 +284,69 @@ int nvinfer_cluster_objects(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo 
         qsort(objs, (size_t)out, sizeof *objs, conf_cmp);
     if (cfg->topk > 0 && out > cfg->topk)
         out = cfg->topk;
+    return out;
+}
+
+int nvinfer_cluster_objects(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo *objs, int n)
+{
+    const guint cluster_mask = NVINFER_CLASS_NMS_IOU | NVINFER_CLASS_TOPK | NVINFER_CLASS_EPS |
+                               NVINFER_CLASS_DBSCAN_SCORE | NVINFER_CLASS_GROUP_THRESHOLD;
+    gboolean per_class = FALSE;
+    if (!cfg || !objs || n <= 0)
+        return n < 0 ? 0 : n;
+    for (guint c = 0; c < NVINFER_CFG_MAX_CLASS_IDS; c++) {
+        if (cfg->class_attrs[c].mask & cluster_mask) {
+            per_class = TRUE;
+            break;
+        }
+    }
+    if (!per_class)
+        return cluster_single(cfg, objs, n);
+
+    NvDsInferObjectDetectionInfo *work = malloc((size_t)n * sizeof *work);
+    NvDsInferObjectDetectionInfo *input = malloc((size_t)n * sizeof *input);
+    gboolean *done = calloc((size_t)n, sizeof *done);
+    if (!work || !input || !done) {
+        free(work);
+        free(input);
+        free(done);
+        return cluster_single(cfg, objs, n);
+    }
+    memcpy(input, objs, (size_t)n * sizeof *input);
+    int out = 0;
+    for (int i = 0; i < n; i++) {
+        if (done[i])
+            continue;
+        guint class_id = input[i].classId;
+        int count = 0;
+        for (int j = i; j < n; j++) {
+            if (!done[j] && input[j].classId == class_id) {
+                work[count++] = input[j];
+                done[j] = TRUE;
+            }
+        }
+        NvInferCfg local = *cfg;
+        if (class_id < NVINFER_CFG_MAX_CLASS_IDS) {
+            const NvInferClassAttrs *a = &cfg->class_attrs[class_id];
+            if (a->mask & NVINFER_CLASS_NMS_IOU)
+                local.nms_iou = a->nms_iou;
+            if (a->mask & NVINFER_CLASS_TOPK)
+                local.topk = a->topk;
+            if (a->mask & NVINFER_CLASS_EPS)
+                local.eps = a->eps;
+            if (a->mask & NVINFER_CLASS_DBSCAN_SCORE)
+                local.dbscan_min_score = a->dbscan_min_score;
+            if (a->mask & NVINFER_CLASS_GROUP_THRESHOLD)
+                local.group_threshold = a->group_threshold;
+        }
+        int kept = cluster_single(&local, work, count);
+        memcpy(objs + out, work, (size_t)kept * sizeof *work);
+        out += kept;
+    }
+    if (out > 1)
+        qsort(objs, (size_t)out, sizeof *objs, conf_cmp);
+    free(work);
+    free(input);
+    free(done);
     return out;
 }

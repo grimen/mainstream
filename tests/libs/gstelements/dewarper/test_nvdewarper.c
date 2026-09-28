@@ -31,9 +31,36 @@
 #include "gstnvdsmeta.h"
 #include "nvds_dewarper_meta.h"
 #include "nvbufsurface.h"
+#include "nvdsmeta.h"
 
 #ifndef DEWARPER_FIXTURE_DIR
 #define DEWARPER_FIXTURE_DIR "."
+#endif
+
+#ifdef DEWARPER_TEST_WRAP_SURFACE_FAILURES
+static gboolean fail_output_surface_alloc;
+static gboolean fail_second_surface_map;
+
+int __real_NvBufSurfaceCreate(NvBufSurface **surf, guint batchSize,
+                              NvBufSurfaceCreateParams *params);
+int __wrap_NvBufSurfaceCreate(NvBufSurface **surf, guint batchSize,
+                              NvBufSurfaceCreateParams *params)
+{
+    if (fail_output_surface_alloc) {
+        if (surf)
+            *surf = NULL;
+        return -1;
+    }
+    return __real_NvBufSurfaceCreate(surf, batchSize, params);
+}
+
+int __real_NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type);
+int __wrap_NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type)
+{
+    if (fail_second_surface_map && index == 1)
+        return -1;
+    return __real_NvBufSurfaceMap(surf, index, plane, type);
+}
 #endif
 
 static int g_fail;
@@ -301,7 +328,32 @@ static NvDewarperSurfaceMeta *find_dewarp_meta(GstBuffer *buf)
     return NULL;
 }
 
-static GstBuffer *run_cfg(const char *cfg_name, gint in_w, gint in_h, guint source_id)
+static guint count_nvds_meta_type(GstBuffer *buf, gint type)
+{
+    gpointer state = NULL;
+    GstMeta *meta;
+    guint count = 0;
+    while ((meta = gst_buffer_iterate_meta(buf, &state))) {
+        if (meta->info->api == NVDS_META_API_TYPE && ((NvDsMeta *)meta)->meta_type == type)
+            count++;
+    }
+    return count;
+}
+
+static gpointer copy_prior_meta(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    return g_memdup2(data, sizeof(NvDewarperSurfaceMeta));
+}
+
+static void free_prior_meta(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    g_free(data);
+}
+
+static GstBuffer *run_cfg_with_prior_meta(const char *cfg_name, gint in_w, gint in_h,
+                                          guint source_id, gboolean add_prior_meta)
 {
     GstElement *e = make_dw();
     GstBuffer *out = NULL;
@@ -326,6 +378,26 @@ static GstBuffer *run_cfg(const char *cfg_name, gint in_w, gint in_h, guint sour
     CHECK(push_preamble(push, caps, "nvdewarper"), "preamble");
     in = make_rgba_host(in_w, in_h);
     CHECK(in != NULL, "host RGBA input");
+    if (in && add_prior_meta) {
+        NvDewarperSurfaceMeta *prior = g_new0(NvDewarperSurfaceMeta, 1);
+        NvDewarperSurfaceMeta *other = g_new0(NvDewarperSurfaceMeta, 1);
+        NvDsMeta *meta, *unrelated;
+        prior->source_id = 99;
+        prior->num_filled_surfaces = 1;
+        prior->index[0] = 99;
+        meta = gst_buffer_add_nvds_meta(in, prior, NULL, copy_prior_meta, free_prior_meta);
+        CHECK(meta != NULL, "prior Dewarper metadata attached to input");
+        if (meta)
+            meta->meta_type = NVDS_DEWARPER_GST_META;
+        else
+            g_free(prior);
+        unrelated = gst_buffer_add_nvds_meta(in, other, NULL, copy_prior_meta, free_prior_meta);
+        CHECK(unrelated != NULL, "unrelated NvDsMeta attached to input");
+        if (unrelated)
+            unrelated->meta_type = NVDS_DECODER_GST_META;
+        else
+            g_free(other);
+    }
     if (in)
         CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "push");
     out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
@@ -341,6 +413,11 @@ static GstBuffer *run_cfg(const char *cfg_name, gint in_w, gint in_h, guint sour
     g_async_queue_unref(ctx.q);
     gst_object_unref(e);
     return out;
+}
+
+static GstBuffer *run_cfg(const char *cfg_name, gint in_w, gint in_h, guint source_id)
+{
+    return run_cfg_with_prior_meta(cfg_name, in_w, in_h, source_id, FALSE);
 }
 
 static void test_identity_sample(void)
@@ -365,6 +442,134 @@ static void test_identity_sample(void)
     gst_buffer_unref(out);
 }
 
+/* The header promises metadata for each filled view, in output-slot order.
+ * GstMeta copy and the batch/frame bridge must own independent payloads. */
+static void test_multi_view_metadata(void)
+{
+    GstBuffer *out = run_cfg("config_dewarper_meta_multi.txt", 32, 16, 42);
+    NvDewarperSurfaceMeta *sm, *copied, *bridged;
+    GstBuffer *copy;
+    NvDsBatchMeta *batch;
+    NvDsFrameMeta *frame;
+    NvDsUserMeta *user;
+    NvBufSurface *surface;
+    if (!out)
+        return;
+    sm = find_dewarp_meta(out);
+    CHECK(sm != NULL, "multi-view metadata attached");
+    if (!sm) {
+        gst_buffer_unref(out);
+        return;
+    }
+    CHECK(sm->source_id == 42, "configured camera source-id");
+    CHECK(sm->num_filled_surfaces == 2, "batch cap limits filled metadata views");
+    CHECK(sm->type[0] == NVDS_META_SURFACE_PERSPECTIVE_PERSPECTIVE && sm->index[0] == 11,
+          "first output slot has configured type and surface-index");
+    CHECK(sm->type[1] == NVDS_META_SURFACE_FISH_PERSPECTIVE && sm->index[1] == 7,
+          "second output slot has configured type and surface-index");
+    CHECK(sm->type[2] == 0 && sm->index[2] == 0, "unfilled metadata slots stay zero");
+    surface = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(out),
+                                        g_quark_from_static_string("nvbufsurface"));
+    CHECK(surface != NULL, "multi-view output has NvBufSurface");
+    if (surface)
+        CHECK(surface->numFilled == sm->num_filled_surfaces,
+              "metadata count agrees with produced surface slots");
+
+    copy = gst_buffer_copy(out);
+    copied = find_dewarp_meta(copy);
+    CHECK(copied && copied != sm, "GstBuffer copy owns a separate metadata payload");
+    gst_buffer_unref(out);
+    if (copied)
+        CHECK(copied->num_filled_surfaces == 2 && copied->index[1] == 7,
+              "copied metadata survives original buffer release");
+
+    batch = nvds_create_batch_meta(1);
+    frame = nvds_acquire_frame_meta_from_pool(batch);
+    nvds_add_frame_meta_to_batch(batch, frame);
+    nvds_copy_gst_meta_to_frame_meta(copy, batch, frame);
+    user = frame->frame_user_meta_list ? frame->frame_user_meta_list->data : NULL;
+    CHECK(user && user->base_meta.meta_type == (NvDsMetaType)NVDS_DEWARPER_GST_META,
+          "frame bridge retains dewarper meta type");
+    bridged = user ? user->user_meta_data : NULL;
+    CHECK(bridged && bridged != copied, "frame bridge owns a separate metadata payload");
+    gst_buffer_unref(copy);
+    if (bridged)
+        CHECK(bridged->source_id == 42 && bridged->num_filled_surfaces == 2 &&
+                  bridged->index[0] == 11 && bridged->index[1] == 7,
+              "bridged metadata survives GstBuffer release");
+    nvds_destroy_batch_meta(batch);
+}
+
+/* The outgoing metadata describes this output buffer's views. A second pass
+ * through dewarper must replace an inherited record from an earlier pass. */
+static void test_metadata_replaces_prior_dewarp_record(void)
+{
+    GstBuffer *out = run_cfg_with_prior_meta("config_dewarper_meta_multi.txt", 32, 16, 42, TRUE);
+    NvDewarperSurfaceMeta *sm;
+    if (!out)
+        return;
+    CHECK(count_nvds_meta_type(out, NVDS_DEWARPER_GST_META) == 1,
+          "output has one current Dewarper metadata record");
+    CHECK(count_nvds_meta_type(out, NVDS_DECODER_GST_META) == 1,
+          "unrelated upstream metadata remains on output");
+    sm = find_dewarp_meta(out);
+    CHECK(sm && sm->source_id == 42 && sm->num_filled_surfaces == 2 && sm->index[0] == 11 &&
+              sm->index[1] == 7,
+          "Dewarper metadata describes this pass's configured views");
+    gst_buffer_unref(out);
+}
+
+static void test_metadata_when_multi_view_allocation_fails(void)
+{
+#ifdef DEWARPER_TEST_WRAP_SURFACE_FAILURES
+    GstBuffer *out;
+    NvDewarperSurfaceMeta *sm;
+    NvBufSurface *surface;
+    fail_output_surface_alloc = TRUE;
+    out = run_cfg("config_dewarper_meta_multi.txt", 32, 16, 42);
+    fail_output_surface_alloc = FALSE;
+    if (!out)
+        return;
+    surface = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(out),
+                                        g_quark_from_static_string("nvbufsurface"));
+    CHECK(surface == NULL, "failed allocation did not attach a phantom batch surface");
+    sm = find_dewarp_meta(out);
+    CHECK(sm != NULL, "first raw view still carries dewarper metadata");
+    if (sm) {
+        CHECK(sm->num_filled_surfaces == 1,
+              "metadata must not claim second view when batch allocation failed");
+        CHECK(sm->index[0] == 11 && sm->index[1] == 0,
+              "metadata only describes the emitted first view");
+    }
+    gst_buffer_unref(out);
+#endif
+}
+
+static void test_metadata_when_second_view_fails(void)
+{
+#ifdef DEWARPER_TEST_WRAP_SURFACE_FAILURES
+    GstBuffer *out;
+    NvDewarperSurfaceMeta *sm;
+    NvBufSurface *surface;
+    fail_second_surface_map = TRUE;
+    out = run_cfg("config_dewarper_meta_multi.txt", 32, 16, 42);
+    fail_second_surface_map = FALSE;
+    if (!out)
+        return;
+    surface = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(out),
+                                        g_quark_from_static_string("nvbufsurface"));
+    sm = find_dewarp_meta(out);
+    CHECK(surface && sm, "first view remains available after second view failure");
+    if (surface && sm) {
+        CHECK(surface->numFilled == 1 && sm->num_filled_surfaces == 1,
+              "surface and metadata counts exclude failed second view");
+        CHECK(sm->index[0] == 11 && sm->index[1] == 0,
+              "failed second view is absent from metadata");
+    }
+    gst_buffer_unref(out);
+#endif
+}
+
 static void test_scale_sample(void)
 {
     GstBuffer *out = run_cfg("config_dewarper_scale.txt", 32, 16, 0);
@@ -387,6 +592,10 @@ int main(int argc, char **argv)
     test_caps_rgba();
     test_config_unknown_keys_continue();
     test_identity_sample();
+    test_multi_view_metadata();
+    test_metadata_replaces_prior_dewarp_record();
+    test_metadata_when_multi_view_allocation_fails();
+    test_metadata_when_second_view_fails();
     test_scale_sample();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

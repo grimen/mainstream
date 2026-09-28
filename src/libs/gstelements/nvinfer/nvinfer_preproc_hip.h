@@ -37,12 +37,16 @@ typedef struct NvInferPreprocHipJob {
     int dst_device;
     /* 1: y/uv are HIP device pointers (skip H2D of the frame). */
     int src_device;
+    /* Device source layout: 0 NV12 (also the legacy host path), 1 RGBA. */
+    int src_format;
 } NvInferPreprocHipJob;
 
 /* 1 if HIP was compiled in and hipGetDeviceCount > 0. */
 int nvinfer_preproc_hip_available(void);
+/* 1 device, 0 host, -1 invalid. gpu_id receives HIP device for device pointers. */
+int nvinfer_preproc_hip_pointer_device(const void *ptr, int *gpu_id);
 
-/* NV12 ROI → CxHxW float on GPU. Letterbox uses maintain-aspect-ratio /
+/* NV12 (or device RGBA) ROI → CxHxW float on GPU. Letterbox uses maintain-aspect-ratio /
  * symmetric-padding (pad = 0.f). BT.601 limited YUV→RGB. 0 = ok, -1 = fail. */
 int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job);
 

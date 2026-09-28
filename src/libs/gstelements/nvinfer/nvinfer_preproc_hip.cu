@@ -16,6 +16,23 @@ static __device__ inline int clampi(int v, int lo, int hi)
     return v;
 }
 
+extern "C" int nvinfer_preproc_hip_pointer_device(const void *ptr, int *gpu_id)
+{
+    if (!ptr)
+        return -1;
+    hipPointerAttribute_t attr;
+    if (hipPointerGetAttributes(&attr, ptr) != hipSuccess) {
+        (void)hipGetLastError();
+        return 0;
+    }
+    if (attr.type == hipMemoryTypeDevice) {
+        if (gpu_id)
+            *gpu_id = attr.device;
+        return 1;
+    }
+    return 0;
+}
+
 static __device__ inline uint8_t clampu8(int v)
 {
     if (v < 0)
@@ -27,10 +44,17 @@ static __device__ inline uint8_t clampu8(int v)
 
 static __device__ void sample_nv12(const uint8_t *ypl, const uint8_t *uvpl, int ypitch, int uvpitch,
                                    int src_w, int src_h, int sx, int sy, uint8_t *r, uint8_t *g,
-                                   uint8_t *b)
+                                   uint8_t *b, int format)
 {
     sx = clampi(sx, 0, src_w > 0 ? src_w - 1 : 0);
     sy = clampi(sy, 0, src_h > 0 ? src_h - 1 : 0);
+    if (format == 1) {
+        const uint8_t *px = ypl + sy * ypitch + sx * 4;
+        *r = px[0];
+        *g = px[1];
+        *b = px[2];
+        return;
+    }
     int Y = ypl[sy * ypitch + sx];
     int uvx = sx & ~1;
     int U = uvpl[(sy / 2) * uvpitch + uvx];
@@ -77,7 +101,7 @@ __global__ void nv12_preproc_kernel(const uint8_t *ypl, const uint8_t *uvpl, int
                                     int roi_w, int roi_h, float *dst, int C, int H, int W,
                                     int maintain, float letter, float pad_x, float pad_y,
                                     float scale, float off0, float off1, float off2, int bgr,
-                                    int gray, int nhwc)
+                                    int gray, int nhwc, int format)
 {
     int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
@@ -99,7 +123,8 @@ __global__ void nv12_preproc_kernel(const uint8_t *ypl, const uint8_t *uvpl, int
         sy = H > 0 ? y * roi_h / H : 0;
     }
     uint8_t r, g, b;
-    sample_nv12(ypl, uvpl, ypitch, uvpitch, src_w, src_h, roi_x + sx, roi_y + sy, &r, &g, &b);
+    sample_nv12(ypl, uvpl, ypitch, uvpitch, src_w, src_h, roi_x + sx, roi_y + sy, &r, &g, &b,
+                format);
     float ch0, ch1, ch2;
     if (bgr) {
         ch0 = (float)b;
@@ -137,11 +162,15 @@ extern "C" int nvinfer_preproc_hip_available(void)
 extern "C" int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job)
 {
     int n = 0;
-    if (!job || !job->y || !job->uv || !job->dst)
+    if (!job || !job->y || !job->dst || job->src_format < 0 || job->src_format > 1)
+        return -1;
+    if (job->src_format != 1 && (!job->uv || job->uv_pitch <= 0))
+        return -1;
+    if (job->src_format != 0 && !job->src_device)
         return -1;
     if (job->C <= 0 || job->H <= 0 || job->W <= 0 || job->src_w <= 0 || job->src_h <= 0)
         return -1;
-    if (job->y_pitch <= 0 || job->uv_pitch <= 0)
+    if (job->y_pitch <= 0)
         return -1;
     if (hipGetDeviceCount(&n) != hipSuccess || n <= 0)
         return -1;
@@ -232,11 +261,11 @@ extern "C" int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job)
             grid.x = 1;
         if (grid.y == 0)
             grid.y = 1;
-        hipLaunchKernelGGL(nv12_preproc_kernel, grid, block, 0, 0, (const uint8_t *)dy,
-                           (const uint8_t *)duv, job->y_pitch, job->uv_pitch, job->src_w,
-                           job->src_h, roi_x, roi_y, roi_w, roi_h, (float *)dd, job->C, job->H,
-                           job->W, maintain, letter, pad_x, pad_y, job->scale, job->off[0],
-                           job->off[1], job->off[2], job->bgr, job->gray, job->nhwc);
+        hipLaunchKernelGGL(
+            nv12_preproc_kernel, grid, block, 0, 0, (const uint8_t *)dy, (const uint8_t *)duv,
+            job->y_pitch, job->uv_pitch, job->src_w, job->src_h, roi_x, roi_y, roi_w, roi_h,
+            (float *)dd, job->C, job->H, job->W, maintain, letter, pad_x, pad_y, job->scale,
+            job->off[0], job->off[1], job->off[2], job->bgr, job->gray, job->nhwc, job->src_format);
     }
     if (hipDeviceSynchronize() != hipSuccess)
         goto fail;

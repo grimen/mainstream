@@ -83,9 +83,163 @@ static gboolean timeout_fail(gpointer loop)
     return G_SOURCE_REMOVE;
 }
 
+/* Open GstBufferPool and NvBufSurface contracts: negotiated caps and requested
+ * memory type must describe the surface actually returned to the caller. */
+static void check_pool_contract(void)
+{
+    GstBufferPool *pool = gst_nvds_buffer_pool_new();
+    GstCaps *caps = gst_caps_from_string("video/x-raw,width=32,height=16,format=NV12");
+    GstStructure *config = gst_buffer_pool_get_config(pool);
+    gst_buffer_pool_config_set_params(config, caps, sizeof(NvBufSurface), 2, 2);
+    gst_structure_set(config, "memtype", G_TYPE_UINT, (guint)NVBUF_MEM_SYSTEM, "batch-size",
+                      G_TYPE_UINT, 3, NULL);
+    CHECK(gst_buffer_pool_set_config(pool, config), "NV12 pool configured");
+    CHECK(gst_buffer_pool_set_active(pool, TRUE), "NV12 pool activated");
+    GstBuffer *first = NULL, *second = NULL, *third = NULL;
+    CHECK(gst_buffer_pool_acquire_buffer(pool, &first, NULL) == GST_FLOW_OK && first,
+          "first preallocated buffer acquired");
+    CHECK(gst_buffer_pool_acquire_buffer(pool, &second, NULL) == GST_FLOW_OK && second,
+          "second preallocated buffer acquired");
+    GstBufferPoolAcquireParams no_wait = {0};
+    no_wait.flags = GST_BUFFER_POOL_ACQUIRE_FLAG_DONTWAIT;
+    CHECK(gst_buffer_pool_acquire_buffer(pool, &third, &no_wait) != GST_FLOW_OK && !third,
+          "configured max buffers enforced without blocking");
+    if (first) {
+        GstMapInfo map;
+        if (gst_buffer_map(first, &map, GST_MAP_READ)) {
+            NvBufSurface *s = (NvBufSurface *)map.data;
+            CHECK(s->memType == NVBUF_MEM_SYSTEM, "requested SYSTEM memory retained");
+            CHECK(s->batchSize == 3, "requested batch size retained");
+            CHECK(s->surfaceList[0].width == 32 && s->surfaceList[0].height == 16,
+                  "caps dimensions retained");
+            CHECK(s->surfaceList[0].colorFormat == NVBUF_COLOR_FORMAT_NV12,
+                  "NV12 caps allocate NV12 surface");
+            gst_buffer_unmap(first, &map);
+        }
+        else {
+            CHECK(FALSE, "surface descriptor maps");
+        }
+        CHECK(gst_buffer_get_nvds_batch_meta(first) == NULL,
+              "metadata omitted without NVDS option");
+        gst_buffer_unref(first);
+    }
+    GstBuffer *reused = NULL;
+    CHECK(gst_buffer_pool_acquire_buffer(pool, &reused, NULL) == GST_FLOW_OK && reused,
+          "released buffer reusable");
+    if (reused)
+        gst_buffer_unref(reused);
+    if (second)
+        gst_buffer_unref(second);
+    CHECK(gst_buffer_pool_set_active(pool, FALSE), "pool deactivated");
+    gst_caps_unref(caps);
+
+    caps = gst_caps_from_string("video/x-raw,width=24,height=12,format=GRAY8");
+    config = gst_buffer_pool_get_config(pool);
+    gst_buffer_pool_config_set_params(config, caps, sizeof(NvBufSurface), 1, 1);
+    gst_structure_set(config, "memtype", G_TYPE_UINT, (guint)NVBUF_MEM_SYSTEM, "batch-size",
+                      G_TYPE_UINT, 1, NULL);
+    CHECK(gst_buffer_pool_set_config(pool, config), "pool reconfigured after stop");
+    CHECK(gst_buffer_pool_set_active(pool, TRUE), "reconfigured pool activated");
+    GstBuffer *gray = NULL;
+    CHECK(gst_buffer_pool_acquire_buffer(pool, &gray, NULL) == GST_FLOW_OK && gray,
+          "reconfigured buffer acquired");
+    if (gray) {
+        GstMapInfo map;
+        if (gst_buffer_map(gray, &map, GST_MAP_READ)) {
+            NvBufSurface *s = (NvBufSurface *)map.data;
+            CHECK(s->batchSize == 1 && s->surfaceList[0].width == 24 &&
+                      s->surfaceList[0].height == 12 &&
+                      s->surfaceList[0].colorFormat == NVBUF_COLOR_FORMAT_GRAY8,
+                  "new caps and batch replace old allocation");
+            gst_buffer_unmap(gray, &map);
+        }
+        else {
+            CHECK(FALSE, "reconfigured surface descriptor maps");
+        }
+        gst_buffer_unref(gray);
+    }
+    gst_buffer_pool_set_active(pool, FALSE);
+    gst_caps_unref(caps);
+    gst_object_unref(pool);
+
+    /* An impossible requested type must never produce a SYSTEM buffer. */
+    pool = gst_nvds_buffer_pool_new();
+    config = gst_buffer_pool_get_config(pool);
+    caps = gst_caps_from_string("video/x-raw,width=16,height=8,format=RGBA");
+    gst_buffer_pool_config_set_params(config, caps, sizeof(NvBufSurface), 1, 1);
+    gst_structure_set(config, "memtype", G_TYPE_UINT, G_MAXUINT, NULL);
+    if (gst_buffer_pool_set_config(pool, config)) {
+        gboolean active = gst_buffer_pool_set_active(pool, TRUE);
+        CHECK(!active, "unsupported requested memory type refuses activation");
+        if (active)
+            gst_buffer_pool_set_active(pool, FALSE);
+    }
+    gst_caps_unref(caps);
+    gst_object_unref(pool);
+
+    /* Device allocation is conditional on the backend, but a successful
+     * acquisition must preserve the requested memory type on every host.
+     * The explicit AMD gate must never pass by skipping device allocation. */
+    const gboolean require_amd = g_getenv("MAINSTREAM_REQUIRE_AMD_POOL") != NULL;
+    const gchar *gpu_env = g_getenv("MAINSTREAM_GPU_ID");
+    const guint gpu_id = gpu_env ? (guint)g_ascii_strtoull(gpu_env, NULL, 10) : 0;
+    pool = gst_nvds_buffer_pool_new();
+    config = gst_buffer_pool_get_config(pool);
+    caps = gst_caps_from_string("video/x-raw,width=16,height=8,format=RGBA");
+    gst_buffer_pool_config_set_params(config, caps, sizeof(NvBufSurface), 1, 1);
+    gst_structure_set(config, "memtype", G_TYPE_UINT, (guint)NVBUF_MEM_CUDA_DEVICE, "gpu-id",
+                      G_TYPE_UINT, gpu_id, NULL);
+    gboolean configured = gst_buffer_pool_set_config(pool, config);
+    if (require_amd)
+        CHECK(configured, "AMD device pool must configure");
+    if (configured) {
+        gboolean active = gst_buffer_pool_set_active(pool, TRUE);
+        if (require_amd)
+            CHECK(active, "AMD device pool must activate");
+        if (active) {
+            GstBuffer *device = NULL;
+            CHECK(gst_buffer_pool_acquire_buffer(pool, &device, NULL) == GST_FLOW_OK && device,
+                  "active device pool produces a buffer");
+            if (device) {
+                GstMapInfo map;
+                if (gst_buffer_map(device, &map, GST_MAP_READ)) {
+                    NvBufSurface *s = (NvBufSurface *)map.data;
+                    CHECK(s->memType == NVBUF_MEM_CUDA_DEVICE,
+                          "device request never falls back to SYSTEM memory");
+                    if (require_amd) {
+                        NvBufSurfaceMapParams exported;
+                        CHECK(s->gpuId == gpu_id && s->surfaceList[0].dataPtr != NULL,
+                              "AMD pool returns a pointer on the requested device");
+                        CHECK(NvBufSurfaceGetMapParams(s, 0, &exported) == 0 && exported.fd > 0,
+                              "AMD pool returns a live VA/DMABUF allocation");
+                    }
+                    gst_buffer_unmap(device, &map);
+                }
+                else {
+                    CHECK(FALSE, "device surface descriptor maps");
+                }
+                gst_buffer_unref(device);
+            }
+            gst_buffer_pool_set_active(pool, FALSE);
+        }
+    }
+    gst_caps_unref(caps);
+    gst_object_unref(pool);
+
+    pool = gst_nvds_buffer_pool_new();
+    config = gst_buffer_pool_get_config(pool);
+    caps = gst_caps_from_string("video/x-raw,width=16,height=8,format=Y444");
+    gst_buffer_pool_config_set_params(config, caps, sizeof(NvBufSurface), 1, 1);
+    CHECK(!gst_buffer_pool_set_config(pool, config),
+          "unsupported negotiated format is rejected at configuration");
+    gst_caps_unref(caps);
+    gst_object_unref(pool);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
+    check_pool_contract();
 
     GstBufferPool *pool = gst_nvds_buffer_pool_new();
     CHECK(pool != NULL, "pool created");

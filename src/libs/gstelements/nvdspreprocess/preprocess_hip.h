@@ -39,10 +39,14 @@ typedef struct NvDsPreprocessHipJob {
 } NvDsPreprocessHipJob;
 
 int nvdspreprocess_hip_available(void);
+int nvdspreprocess_hip_select_device(uint32_t gpu_id);
 uint64_t nvdspreprocess_hip_hits(void);
 void nvdspreprocess_hip_reset_hits(void);
 int nvdspreprocess_hip_alloc(void **ptr, uint64_t bytes);
 void nvdspreprocess_hip_free(void *ptr);
+int nvdspreprocess_hip_copy_to_host(void *dst, const void *src, uint64_t bytes);
+int nvdspreprocess_hip_copy_to_device(void *dst, const void *src, uint64_t bytes);
+int nvdspreprocess_hip_copy_device(void *dst, const void *src, uint64_t bytes);
 int nvdspreprocess_hip_roi_to_tensor(const NvDsPreprocessHipJob *job);
 
 #ifdef __cplusplus

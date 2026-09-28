@@ -13,6 +13,7 @@
 #include "gstnvimage.h"
 
 static int g_fail;
+static guint g_critical_count;
 #define CHECK(cond, msg)                                                                           \
     do {                                                                                           \
         if (!(cond)) {                                                                             \
@@ -69,6 +70,50 @@ static GstPadProbeReturn count_buf(GstPad *pad, GstPadProbeInfo *info, gpointer 
     return GST_PAD_PROBE_OK;
 }
 
+typedef struct {
+    guint count;
+    gboolean valid;
+    const char *media;
+} ImageResult;
+
+static GstPadProbeReturn check_image_buf(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    ImageResult *result = user;
+    GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+    GstCaps *caps;
+    GstMapInfo map;
+    const char *media;
+
+    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) || !buffer)
+        return GST_PAD_PROBE_OK;
+    result->count++;
+    caps = gst_pad_get_current_caps(pad);
+    media = caps && gst_caps_get_size(caps) ?
+        gst_structure_get_name(gst_caps_get_structure(caps, 0)) : NULL;
+    if (g_strcmp0(media, result->media) != 0 || !gst_buffer_map(buffer, &map, GST_MAP_READ)) {
+        result->valid = FALSE;
+    } else {
+        if (g_strcmp0(result->media, "video/x-raw") == 0) {
+            const GstStructure *structure = gst_caps_get_structure(caps, 0);
+            gint width = 0, height = 0;
+            const char *format = gst_structure_get_string(structure, "format");
+            result->valid &= gst_structure_get_int(structure, "width", &width) && width == 64 &&
+                             gst_structure_get_int(structure, "height", &height) && height == 64 &&
+                             g_strcmp0(format, "RGB") == 0 && map.size >= 64u * 64u * 3u;
+        } else if (g_strcmp0(result->media, "image/png") == 0) {
+            result->valid &= map.size >= 8 &&
+                             memcmp(map.data, "\x89PNG\r\n\x1a\n", 8) == 0;
+        } else {
+            result->valid &= map.size >= 4 && map.data[0] == 0xff && map.data[1] == 0xd8 &&
+                             map.data[map.size - 2] == 0xff && map.data[map.size - 1] == 0xd9;
+        }
+        gst_buffer_unmap(buffer, &map);
+    }
+    if (caps)
+        gst_caps_unref(caps);
+    return GST_PAD_PROBE_OK;
+}
+
 static gchar *write_blob(const guint8 *data, gsize n, const char *suffix)
 {
     gchar *dir = g_dir_make_tmp("nvimage-XXXXXX", NULL);
@@ -95,9 +140,9 @@ static void run_file_decode(const char *elem, const char *path, const char *pars
     GstPad *pad;
     GstBus *bus;
     GstMessage *msg;
-    guint nbuf = 0;
+    ImageResult result = {0, TRUE, "video/x-raw"};
 
-    desc = g_strdup_printf("filesrc location=%s ! %s %s name=dec ! fakesink name=sink sync=false",
+    desc = g_strdup_printf("filesrc location=%s ! %s %s hw-decode=false name=dec ! fakesink name=sink sync=false",
                            path, parse, elem);
     pipe = gst_parse_launch(desc, &err);
     g_free(desc);
@@ -112,7 +157,7 @@ static void run_file_decode(const char *elem, const char *path, const char *pars
     sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
     pad = sink ? gst_element_get_static_pad(sink, "sink") : NULL;
     if (pad)
-        gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, count_buf, &nbuf, NULL);
+        gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, check_image_buf, &result, NULL);
     CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, tag);
     bus = gst_element_get_bus(pipe);
     msg = gst_bus_timed_pop_filtered(bus, 15 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
@@ -127,7 +172,7 @@ static void run_file_decode(const char *elem, const char *path, const char *pars
     }
     else {
         CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, tag);
-        CHECK(nbuf >= 1, tag);
+        CHECK(result.count >= 1 && result.valid, tag);
     }
     if (msg)
         gst_message_unref(msg);
@@ -148,11 +193,13 @@ static void run_encode(const char *elem, const char *codec, const char *tag)
     GstPad *pad;
     GstBus *bus;
     GstMessage *msg;
-    guint nbuf = 0;
+    ImageResult result = {0, TRUE, NULL};
+
+    result.media = g_strcmp0(codec, "png") == 0 ? "image/png" : "image/jpeg";
 
     desc = g_strdup_printf("videotestsrc num-buffers=2 ! "
                            "video/x-raw,format=RGB,width=64,height=64,framerate=10/1 ! "
-                           "%s codec=%s ! fakesink name=sink sync=false",
+                           "%s codec=%s hw-encode=false ! fakesink name=sink sync=false",
                            elem, codec);
     pipe = gst_parse_launch(desc, &err);
     g_free(desc);
@@ -167,7 +214,7 @@ static void run_encode(const char *elem, const char *codec, const char *tag)
     sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
     pad = sink ? gst_element_get_static_pad(sink, "sink") : NULL;
     if (pad)
-        gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, count_buf, &nbuf, NULL);
+        gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, check_image_buf, &result, NULL);
     CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, tag);
     bus = gst_element_get_bus(pipe);
     msg = gst_bus_timed_pop_filtered(bus, 15 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
@@ -182,7 +229,7 @@ static void run_encode(const char *elem, const char *codec, const char *tag)
     }
     else {
         CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, tag);
-        CHECK(nbuf >= 1, tag);
+        CHECK(result.count >= 1 && result.valid, tag);
     }
     if (msg)
         gst_message_unref(msg);
@@ -195,6 +242,155 @@ static void run_encode(const char *elem, const char *codec, const char *tag)
     gst_object_unref(pipe);
 }
 
+static void count_critical(const gchar *domain, GLogLevelFlags level, const gchar *message,
+                           gpointer user)
+{
+    guint *count = user;
+    (void)domain;
+    (void)level;
+    (*count)++;
+    fprintf(stderr, "GStreamer critical during image lifecycle: %s\n", message);
+}
+
+/* An image sequence can renegotiate from JPEG to PNG without replacing the decoder. */
+static void run_mixed_image_stream(void)
+{
+    GError *err = NULL;
+    GstElement *pipe, *src, *sink;
+    GstPad *pad;
+    GstBus *bus;
+    GstMessage *msg;
+    GstCaps *caps;
+    GstBuffer *buf;
+    GstFlowReturn flow = GST_FLOW_ERROR;
+    guint nbuf = 0;
+
+    if (!have_factory("appsrc") || !have_factory("jpegdec") || !have_factory("pngdec")) {
+        printf("SKIP mixed JPEG/PNG stream: need appsrc/jpegdec/pngdec\n");
+        return;
+    }
+    pipe = gst_parse_launch("appsrc name=src format=time is-live=false ! "
+                            "nvimagedec hw-decode=false name=dec ! fakesink name=sink sync=false",
+                            &err);
+    CHECK(pipe != NULL && err == NULL, "mixed image parse");
+    if (!pipe) {
+        g_clear_error(&err);
+        return;
+    }
+    src = gst_bin_get_by_name(GST_BIN(pipe), "src");
+    sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
+    pad = gst_element_get_static_pad(sink, "sink");
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, count_buf, &nbuf, NULL);
+    caps = gst_caps_from_string("image/jpeg,width=64,height=64,framerate=1/1");
+    g_object_set(src, "caps", caps, NULL);
+    gst_caps_unref(caps);
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "mixed image PLAYING");
+    buf = gst_buffer_new_memdup(k_red_jpg, sizeof k_red_jpg);
+    GST_BUFFER_PTS(buf) = 0;
+    GST_BUFFER_DURATION(buf) = GST_SECOND;
+    g_signal_emit_by_name(src, "push-buffer", buf, &flow);
+    CHECK(flow == GST_FLOW_OK, "mixed image JPEG push");
+    gst_buffer_unref(buf);
+    caps = gst_caps_from_string("image/png,width=64,height=64,framerate=1/1");
+    g_object_set(src, "caps", caps, NULL);
+    gst_caps_unref(caps);
+    buf = gst_buffer_new_memdup(k_blue_png, sizeof k_blue_png);
+    GST_BUFFER_PTS(buf) = GST_SECOND;
+    GST_BUFFER_DURATION(buf) = GST_SECOND;
+    g_signal_emit_by_name(src, "push-buffer", buf, &flow);
+    CHECK(flow == GST_FLOW_OK, "mixed image PNG push");
+    gst_buffer_unref(buf);
+    g_signal_emit_by_name(src, "end-of-stream", &flow);
+    bus = gst_element_get_bus(pipe);
+    msg = gst_bus_timed_pop_filtered(bus, 15 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    if (msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+        GError *e = NULL;
+        gchar *dbg = NULL;
+        gst_message_parse_error(msg, &e, &dbg);
+        fprintf(stderr, "FAIL mixed image: %s (%s)\n", e ? e->message : "?", dbg ? dbg : "");
+        g_clear_error(&e);
+        g_free(dbg);
+        g_fail++;
+    }
+    else {
+        CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "mixed image EOS");
+        CHECK(nbuf == 2, "mixed image two decoded frames");
+    }
+    if (msg)
+        gst_message_unref(msg);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    gst_object_unref(pad);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_object_unref(pipe);
+    g_clear_error(&err);
+}
+
+/* The public encoded-size property is a hard output limit, not just stored state. */
+static void run_encoded_size_limit(const char *codec)
+{
+    GError *err = NULL;
+    GstElement *pipe;
+    gchar *desc;
+    GstBus *bus;
+    GstMessage *msg;
+
+    if (!have_factory("videotestsrc") ||
+        !have_factory(g_strcmp0(codec, "png") == 0 ? "pngenc" : "jpegenc")) {
+        printf("SKIP %s encoded-size limit: need videotestsrc/encoder\n", codec);
+        return;
+    }
+    desc = g_strdup_printf("videotestsrc num-buffers=1 ! "
+                           "video/x-raw,format=RGB,width=64,height=64 ! "
+                           "nvimageenc codec=%s hw-encode=false encoded-size=100 ! "
+                           "fakesink sync=false",
+                           codec);
+    pipe = gst_parse_launch(desc, &err);
+    g_free(desc);
+    CHECK(pipe != NULL && err == NULL, "encoded-size parse");
+    if (!pipe) {
+        g_clear_error(&err);
+        return;
+    }
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "encoded-size PLAYING");
+    bus = gst_element_get_bus(pipe);
+    msg = gst_bus_timed_pop_filtered(bus, 15 * GST_SECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+    CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR,
+          "encoded-size rejects oversized JPEG rather than publishing it");
+    if (msg)
+        gst_message_unref(msg);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    gst_object_unref(pipe);
+    g_clear_error(&err);
+}
+
+/* The advertised codec choices are JPEG and PNG; unknown names must not emit JPEG. */
+static void run_unsupported_codec(void)
+{
+    GstElement *enc;
+    GstStateChangeReturn ret;
+
+    if (!have_factory("jpegenc")) {
+        printf("SKIP unsupported codec: need jpegenc\n");
+        return;
+    }
+    enc = gst_element_factory_make("nvimageenc", NULL);
+    CHECK(enc != NULL, "unsupported codec element");
+    if (!enc)
+        return;
+    g_object_set(enc, "codec", "webp", "hw-encode", FALSE, NULL);
+    CHECK(gst_element_set_state(enc, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
+          "unsupported codec READY");
+    ret = gst_element_set_state(enc, GST_STATE_PAUSED);
+    CHECK(ret == GST_STATE_CHANGE_FAILURE, "unsupported codec must fail instead of emitting JPEG");
+    gst_element_set_state(enc, GST_STATE_NULL);
+    gst_object_unref(enc);
+}
+
 int main(int argc, char **argv)
 {
     GstElement *dec, *enc;
@@ -203,6 +399,7 @@ int main(int argc, char **argv)
     gchar *codec = NULL;
     gchar *jpg, *png;
     const char *parse;
+    guint log_handler;
 
     gst_init(&argc, &argv);
     CHECK(gst_nv_image_register(NULL), "register");
@@ -225,6 +422,9 @@ int main(int argc, char **argv)
     g_free(codec);
     gst_object_unref(dec);
     gst_object_unref(enc);
+
+    log_handler = g_log_set_handler("GStreamer", G_LOG_LEVEL_CRITICAL,
+                                    count_critical, &g_critical_count);
 
     jpg = write_blob(k_red_jpg, sizeof k_red_jpg, "/red.jpg");
     CHECK(jpg != NULL, "write jpeg");
@@ -264,6 +464,14 @@ int main(int argc, char **argv)
         run_encode("nvimageenc", "png", "nvimageenc png");
     else
         printf("no pngenc for nvimageenc PNG test\n");
+
+    run_mixed_image_stream();
+    run_encoded_size_limit("jpeg");
+    run_encoded_size_limit("png");
+    run_unsupported_codec();
+
+    CHECK(g_critical_count == 0, "nvimage children must reach NULL before disposal");
+    g_log_remove_handler("GStreamer", log_handler);
 
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

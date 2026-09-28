@@ -8,9 +8,10 @@ Docs: https://docs.nvidia.com/cuda/nvimagecodec/
   nvimgcodec.Encoder().write(out, img)
 
 JPEG via turbojpeg / VA vajpegdec. Do not load CUDA nvJPEG extras.
-SKIP live decode if no turbojpeg and no vajpegdec.
+SKIP live decode only if no portable JPEG decoder is available.
 """
 
+import ctypes
 import pathlib
 import sys
 import tempfile
@@ -39,6 +40,8 @@ def test_imports_and_census():
     check("nvjpeg" not in (nic.backend() or "").lower(), "backend is not CUDA nvJPEG")
     cs = nic.CodeStream(FIXTURE)
     check(cs.width == 32 and cs.height == 24, "CodeStream SOF 32x24")
+    if nic.available():
+        check(nic.Decoder().read(cs).width == 32, "Decoder.read(CodeStream)")
 
 
 def test_read_decode_size():
@@ -72,7 +75,10 @@ def test_encode_roundtrip():
     except nic.NvImageCodecException:
         print("note: encode roundtrip unavailable (no turbojpeg/vajpegenc/jpegenc)")
         return
-    check(isinstance(blob, (bytes, bytearray)) and blob[:2] == b"\xff\xd8", "encode jpeg SOI")
+    check(
+        isinstance(blob, nic.CodeStream) and blob.tobytes()[:2] == b"\xff\xd8",
+        "encode returns JPEG CodeStream",
+    )
     back = dec.decode(blob)
     check(back.width == img.width and back.height == img.height, "encode→decode size")
     with tempfile.TemporaryDirectory() as td:
@@ -93,16 +99,80 @@ def test_bad_input():
     check(raised, "decode garbage raises")
 
 
+def test_host_array_layout():
+    """Host array rows may be padded; pixel/channel strides must be contiguous."""
+
+    class HostArray:
+        def __init__(self, shape, strides, typestr, raw):
+            self.buf = (ctypes.c_ubyte * len(raw))(*raw)
+            self.__array_interface__ = {
+                "version": 3,
+                "shape": shape,
+                "strides": strides,
+                "typestr": typestr,
+                "data": (ctypes.addressof(self.buf), False),
+            }
+
+    # Two RGB rows, with two padding bytes after each row.
+    padded = HostArray(
+        (2, 2, 3), (8, 3, 1), "|u1", [1, 2, 3, 4, 5, 6, 99, 99, 7, 8, 9, 10, 11, 12, 99, 99]
+    )
+    img = nic.as_image(padded)
+    check(len(nic.as_images([padded, padded])) == 2, "as_images wraps a host batch")
+    check(img.shape == (2, 2, 3), "padded host image shape")
+    check(bytes(img._buf) == bytes(range(1, 13)), "padded rows retain logical RGB pixels")
+    check(img.strides == (6, 3, 1), "host copy exposes packed row stride")
+
+    for array, label in (
+        (HostArray((2, 2, 3), (6, 1, 2), "|u1", bytes(12)), "transposed channels"),
+        (HostArray((2, 2, 3), (-6, 3, 1), "|u1", bytes(12)), "negative stride"),
+        (HostArray((2, 2, 3), (12, 6, 2), "<u2", bytes(24)), "16-bit samples"),
+        (HostArray((2, 2, 4), (8, 4, 1), "|u1", bytes(16)), "RGBA input"),
+    ):
+        try:
+            nic.Encoder().encode(array)
+        except nic.NvImageCodecException:
+            pass
+        else:
+            check(False, f"JPEG RGB encoder rejects {label}")
+
+
+def test_batch_write():
+    """The documented batch writer aligns one result with each path/image."""
+    dec = nic.Decoder()
+    with nic.Decoder() as entered_dec:
+        check(entered_dec is not None, "decoder context manager")
+    with nic.Encoder() as entered_enc:
+        check(entered_enc is not None, "encoder context manager")
+    enc = nic.Encoder()
+    images = dec.read([FIXTURE, FIXTURE])
+    check(len(enc.encode(images, ".jpg")) == 2, "batch encode preserves cardinality")
+    with tempfile.TemporaryDirectory() as td:
+        paths = [str(pathlib.Path(td) / "a.jpg"), str(pathlib.Path(td) / "b.jpg")]
+        outputs = enc.write(paths, images, ".jpg")
+        check(outputs == paths, "batch writer returns paths in input order")
+        check(all(pathlib.Path(p).is_file() for p in paths), "batch writer creates both files")
+        check(all(i.width == 32 for i in dec.read(paths)), "batch files decode")
+        try:
+            enc.write(paths[:1], images, ".jpg")
+        except nic.NvImageCodecException:
+            pass
+        else:
+            check(False, "batch writer rejects mismatched list sizes")
+
+
 def main():
     if not FIXTURE.is_file():
         print("FAIL: missing fixture", FIXTURE, file=sys.stderr)
         return 1
     test_imports_and_census()
-    if not nic.available() or not (nic.has_turbojpeg() or nic.has_vajpegdec()):
-        print("SKIP no turbojpeg and no vajpegdec")
+    test_host_array_layout()
+    if not nic.available():
+        print("SKIP no portable JPEG decoder")
         return 1 if fails else 0
     test_read_decode_size()
     test_encode_roundtrip()
+    test_batch_write()
     test_bad_input()
     if fails:
         print(f"\n{fails} FAILURES", file=sys.stderr)

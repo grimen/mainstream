@@ -20,6 +20,7 @@
 #include "dewarper_hip.h"
 #include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
+#include "nvds_dewarper_meta.h"
 
 #ifndef DEWARPER_FIXTURE_DIR
 #define DEWARPER_FIXTURE_DIR "."
@@ -212,6 +213,11 @@ static void test_device_identity(void)
     guint8 px[4];
     guint64 hits0;
     guint8 host0[4] = {0, 0, 0, 0};
+    gpointer state = NULL;
+    GstMeta *gm;
+    NvDewarperSurfaceMeta *sm = NULL;
+    NvBufSurface *out_surface;
+    guint meta_count = 0;
 
     printf("test CUDA_DEVICE HIP identity remap\n");
     e = gst_element_factory_make("nvdewarper", NULL);
@@ -219,7 +225,7 @@ static void test_device_identity(void)
     if (!e)
         return;
     snprintf(path, sizeof path, "%s/config_dewarper_identity.txt", DEWARPER_FIXTURE_DIR);
-    g_object_set(e, "config-file", path, NULL);
+    g_object_set(e, "config-file", path, "source-id", 17, NULL);
     sink = gst_element_get_static_pad(e, "sink");
     src = gst_element_get_static_pad(e, "src");
     ctx.q = g_async_queue_new();
@@ -246,6 +252,25 @@ static void test_device_identity(void)
                   abs((int)px[2] - MARK_B) <= 8,
               "HIP identity: dst(8,4) from device marker (not host zeros)");
         CHECK(gst_nv_dewarper_hip_hits() > hits0, "HIP remap path used");
+        while ((gm = gst_buffer_iterate_meta(out, &state))) {
+            NvDsMeta *m;
+            if (gm->info->api != NVDS_META_API_TYPE)
+                continue;
+            m = (NvDsMeta *)gm;
+            if (m->meta_type == NVDS_DEWARPER_GST_META) {
+                meta_count++;
+                sm = m->meta_data;
+            }
+        }
+        out_surface = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(out), nvq());
+        CHECK(meta_count == 1 && sm != NULL, "HIP output carries one Dewarper record");
+        CHECK(out_surface && out_surface->memType == NVBUF_MEM_CUDA_DEVICE &&
+                  out_surface->numFilled == 1,
+              "HIP output has one filled device surface");
+        if (sm)
+            CHECK(sm->source_id == 17 && sm->num_filled_surfaces == 1 &&
+                      sm->type[0] == NVDS_META_SURFACE_PERSPECTIVE_PERSPECTIVE && sm->index[0] == 0,
+                  "HIP Dewarper metadata describes the emitted device view");
         gst_buffer_unref(out);
     }
     gst_element_set_state(e, GST_STATE_NULL);

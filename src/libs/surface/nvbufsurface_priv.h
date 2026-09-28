@@ -13,7 +13,14 @@
 typedef struct NvBufItem {
     void *sys;
     size_t sys_size;
+    bool borrowed; /* contiguous batch slices do not own the allocation */
+    bool hip_allocated;
+    bool hip_registered;
+    bool device_only;
+    bool imported_mmap;
+    int imported_fd;
     int cpu_mapped;
+    uint32_t cpu_plane_refs[NVBUF_MAX_PLANES];
     int dev_mapped;
 #ifdef MAINSTREAM_HAVE_VA
     NvVaSurface *va;
@@ -21,7 +28,8 @@ typedef struct NvBufItem {
 } NvBufItem;
 
 typedef struct NvBufBatch {
-    NvBufSurface pub; /* must be first — Destroy casts back */
+    NvBufSurface pub;  /* must be first — Destroy casts back */
+    unsigned int refs; /* atomically accessed; layout shared with HIP C++ code */
     uint32_t nitem;
     NvBufItem *items;
 #ifdef MAINSTREAM_HAVE_VA
@@ -31,6 +39,8 @@ typedef struct NvBufBatch {
 } NvBufBatch;
 
 NvBufBatch *nvbuf_batch_from_pub(NvBufSurface *s);
+int nvbuf_surface_ref_internal(NvBufSurface *s);
+int nvbuf_surface_unique_internal(NvBufSurface *s);
 
 int nvbuf_format_planes(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h, uint32_t align,
                         NvBufSurfacePlaneParams *pp);

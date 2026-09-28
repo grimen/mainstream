@@ -12,13 +12,20 @@
 #include <atomic>
 #include <cstring>
 #include <dlfcn.h>
+#include <stdexcept>
 #include <stdint.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <vector>
 
 static std::atomic<int> g_enqueue_hits{0};
 static std::atomic<int> g_mgx_hits{0};
 static std::atomic<int> g_init_hits{0};
+/* Test controls let the same custom library exercise the public callback contract. */
+static std::atomic<int> g_mode{0};
+static std::atomic<int> g_destroy_hits{0};
+static std::atomic<int> g_last_device{-1};
+static std::atomic<int> g_last_elements{0};
 
 #ifdef MAINSTREAM_HAVE_HIP
 extern "C" int nvinfer_test_plugin_hip_enqueue(float *dev, int n, float scale, void *stream);
@@ -58,13 +65,19 @@ static int run_enqueue(void *stream, void *const *bufs, int nbufs, int device, c
         for (int32_t i = 0; i < ndim; i++)
             n *= shape[i] > 0 ? (int)shape[i] : 1;
     }
+    g_last_device.store(device, std::memory_order_relaxed);
+    g_last_elements.store(n, std::memory_order_relaxed);
+    if (g_mode.load(std::memory_order_relaxed) == 2)
+        return -1;
+    if (g_mode.load(std::memory_order_relaxed) == 8)
+        throw std::runtime_error("enqueue callback failure");
     p = (float *)bufs[0];
     if (device && nvinfer_test_plugin_hip_present()) {
-        if (nvinfer_test_plugin_hip_enqueue(p, n, 1.f, stream) != 0)
+        if (nvinfer_test_plugin_hip_enqueue(p, n, g_mode.load() == 1 ? 2.f : 1.f, stream) != 0)
             return -1;
     }
     else
-        host_scale(p, n, 1.f);
+        host_scale(p, n, g_mode.load() == 1 ? 2.f : 1.f);
     g_enqueue_hits.fetch_add(1, std::memory_order_relaxed);
     return 0;
 }
@@ -78,26 +91,55 @@ static int plugin_enqueue(NvDsInferHipPlugin *self, void *stream, void *const *b
 
 static NvDsInferHipPlugin g_plugin = {NVINFER_HIP_PLUGIN_ABI, plugin_enqueue};
 
+struct DynamicFactory {
+    NvDsInferHipPluginFactory factory;
+    NvDsInferHipPlugin plugin;
+};
+
+static NvDsInferHipPlugin *factory_create(NvDsInferHipPluginFactory *self, const char *name);
+static NvDsInferHipPluginFactory g_factory = {NVINFER_HIP_PLUGIN_ABI, factory_create};
+
 static NvDsInferHipPlugin *factory_create(NvDsInferHipPluginFactory *self, const char *name)
 {
-    (void)self;
     (void)name;
+    if (g_mode.load(std::memory_order_relaxed) == 10)
+        throw std::runtime_error("create callback failure");
+    if (self != &g_factory)
+        return &((DynamicFactory *)self)->plugin;
     return &g_plugin;
 }
-
-static NvDsInferHipPluginFactory g_factory = {NVINFER_HIP_PLUGIN_ABI, factory_create};
 
 extern "C" bool NvDsInferPluginFactoryRuntimeGet(NvDsInferHipPluginFactory **pluginFactory)
 {
     if (!pluginFactory)
         return false;
+    int mode = g_mode.load(std::memory_order_relaxed);
+    if (mode == 6)
+        return false;
+    if (mode == 12)
+        throw std::runtime_error("get callback failure");
+    if (mode == 5 || mode == 7 || mode == 11) {
+        void *mem = mmap(NULL, sizeof(DynamicFactory), PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem == MAP_FAILED)
+            return false;
+        DynamicFactory *dyn = (DynamicFactory *)mem;
+        dyn->factory = {mode == 7 ? 99 : NVINFER_HIP_PLUGIN_ABI, factory_create};
+        dyn->plugin = {mode == 11 ? 99 : NVINFER_HIP_PLUGIN_ABI, plugin_enqueue};
+        *pluginFactory = &dyn->factory;
+        return true;
+    }
     *pluginFactory = &g_factory;
     return true;
 }
 
 extern "C" void NvDsInferPluginFactoryRuntimeDestroy(NvDsInferHipPluginFactory *pluginFactory)
 {
-    (void)pluginFactory;
+    g_destroy_hits.fetch_add(1, std::memory_order_relaxed);
+    if (pluginFactory && pluginFactory != &g_factory)
+        munmap(pluginFactory, sizeof(DynamicFactory));
+    if (g_mode.load(std::memory_order_relaxed) == 13)
+        throw std::runtime_error("destroy callback failure");
 }
 
 extern "C" int NvDsInferHipPluginEnqueue(void *stream, void *const *bufs, int nbufs, int device,
@@ -114,7 +156,29 @@ NvDsInferInitializeInputLayers(std::vector<NvDsInferLayerInfo> const &inputLayer
     (void)networkInfo;
     (void)maxBatchSize;
     g_init_hits.fetch_add(1, std::memory_order_relaxed);
-    return true;
+    if (g_mode.load(std::memory_order_relaxed) == 9)
+        throw std::runtime_error("initialize callback failure");
+    return g_mode.load(std::memory_order_relaxed) != 3;
+}
+
+extern "C" void nvinfer_test_plugin_set_mode(int mode)
+{
+    g_mode.store(mode, std::memory_order_relaxed);
+}
+
+extern "C" int nvinfer_test_plugin_destroy_hits(void)
+{
+    return g_destroy_hits.load(std::memory_order_relaxed);
+}
+
+extern "C" int nvinfer_test_plugin_last_device(void)
+{
+    return g_last_device.load(std::memory_order_relaxed);
+}
+
+extern "C" int nvinfer_test_plugin_last_elements(void)
+{
+    return g_last_elements.load(std::memory_order_relaxed);
 }
 
 extern "C" int nvinfer_test_plugin_enqueue_hits(void)
@@ -137,6 +201,10 @@ extern "C" void nvinfer_test_plugin_reset_hits(void)
     g_enqueue_hits.store(0, std::memory_order_relaxed);
     g_mgx_hits.store(0, std::memory_order_relaxed);
     g_init_hits.store(0, std::memory_order_relaxed);
+    g_destroy_hits.store(0, std::memory_order_relaxed);
+    g_last_device.store(-1, std::memory_order_relaxed);
+    g_last_elements.store(0, std::memory_order_relaxed);
+    g_mode.store(0, std::memory_order_relaxed);
 }
 
 /* ---- MIGraphX experimental custom op (dlopen, not linked) ---------------- */
@@ -163,6 +231,13 @@ struct MgxReg {
     mgx_shape_assign shape_assign;
     mgx_args_get args_get;
     mgx_arg_assign arg_assign;
+    int (*arg_buffer)(char **, const void *);
+    int (*arg_shape)(const void **, const void *);
+    int (*shape_elements)(size_t *, const void *);
+    int (*shape_create)(void **, int, size_t *, size_t);
+    int (*shape_destroy)(void *);
+    int (*arg_create)(void **, const void *, void *);
+    int (*arg_destroy)(void *);
 };
 
 static MgxReg g_mgx;
@@ -186,6 +261,7 @@ static int mgx_delete(void *input)
 static int mgx_compute_shape(void *out, void *obj, char *emsg, size_t emsg_sz, void *inputs)
 {
     const void *in0 = NULL;
+    void *changed = NULL;
     (void)obj;
     (void)emsg;
     (void)emsg_sz;
@@ -193,6 +269,16 @@ static int mgx_compute_shape(void *out, void *obj, char *emsg, size_t emsg_sz, v
         return 4;
     if (g_mgx.shapes_get(&in0, inputs, 0) != 0 || !in0)
         return 4;
+    int mode = g_mode.load(std::memory_order_relaxed);
+    if (mode == 14) {
+        size_t lengths[2] = {2, 2};
+        int status = g_mgx.shape_create(&changed, 10, lengths, 2);
+        if (status != 0 || !changed)
+            return 4;
+        status = g_mgx.shape_assign(out, changed);
+        g_mgx.shape_destroy(changed);
+        return status;
+    }
     return g_mgx.shape_assign(out, in0);
 }
 
@@ -200,6 +286,9 @@ static int mgx_compute(void *out, void *obj, char *emsg, size_t emsg_sz, void *c
                        void *inputs)
 {
     const void *in0 = NULL;
+    const void *shape = NULL;
+    char *buffer = NULL;
+    size_t elements = 0;
     (void)obj;
     (void)emsg;
     (void)emsg_sz;
@@ -209,6 +298,36 @@ static int mgx_compute(void *out, void *obj, char *emsg, size_t emsg_sz, void *c
         return 4;
     if (g_mgx.args_get(&in0, inputs, 0) != 0 || !in0)
         return 4;
+    int mode = g_mode.load(std::memory_order_relaxed);
+    if (mode == 16)
+        return 4;
+    if (mode == 14) {
+        void *changed = NULL, *arg = NULL;
+        size_t lengths[2] = {2, 2};
+        if (!g_mgx.arg_buffer || !g_mgx.arg_create || !g_mgx.arg_destroy ||
+            g_mgx.arg_buffer(&buffer, in0) != 0 || !buffer)
+            return 4;
+        int status = g_mgx.shape_create(&changed, 10, lengths, 2);
+        if (status != 0 || !changed)
+            return 4;
+        status = g_mgx.arg_create(&arg, changed, buffer);
+        if (status == 0 && arg)
+            status = g_mgx.arg_assign(out, arg);
+        if (arg)
+            g_mgx.arg_destroy(arg);
+        g_mgx.shape_destroy(changed);
+        return status;
+    }
+    if (g_mode.load(std::memory_order_relaxed) == 4) {
+        if (!g_mgx.arg_buffer || !g_mgx.arg_shape || !g_mgx.shape_elements ||
+            g_mgx.arg_shape(&shape, in0) != 0 || !shape ||
+            g_mgx.shape_elements(&elements, shape) != 0 || g_mgx.arg_buffer(&buffer, in0) != 0 ||
+            !buffer)
+            return 4;
+        float *values = (float *)buffer;
+        for (size_t i = 0; i < elements; i++)
+            values[i] *= 3.f;
+    }
     if (g_mgx.arg_assign(out, in0) != 0)
         return 4;
     g_mgx_hits.fetch_add(1, std::memory_order_relaxed);
@@ -281,8 +400,20 @@ static void register_mgx_op(void)
     g_mgx.shape_assign = (mgx_shape_assign)dlsym(g_mgx.h, "migraphx_shape_assign_to");
     g_mgx.args_get = (mgx_args_get)dlsym(g_mgx.h, "migraphx_arguments_get");
     g_mgx.arg_assign = (mgx_arg_assign)dlsym(g_mgx.h, "migraphx_argument_assign_to");
+    g_mgx.arg_buffer = (int (*)(char **, const void *))dlsym(g_mgx.h, "migraphx_argument_buffer");
+    g_mgx.arg_shape =
+        (int (*)(const void **, const void *))dlsym(g_mgx.h, "migraphx_argument_shape");
+    g_mgx.shape_elements =
+        (int (*)(size_t *, const void *))dlsym(g_mgx.h, "migraphx_shape_elements");
+    g_mgx.shape_create =
+        (int (*)(void **, int, size_t *, size_t))dlsym(g_mgx.h, "migraphx_shape_create");
+    g_mgx.shape_destroy = (int (*)(void *))dlsym(g_mgx.h, "migraphx_shape_destroy");
+    g_mgx.arg_create =
+        (int (*)(void **, const void *, void *))dlsym(g_mgx.h, "migraphx_argument_create");
+    g_mgx.arg_destroy = (int (*)(void *))dlsym(g_mgx.h, "migraphx_argument_destroy");
     if (!g_mgx.create || !g_mgx.set_compute || !g_mgx.set_compute_shape ||
-        !g_mgx.set_output_alias || !g_mgx.set_offload || !g_mgx.register_op || !g_mgx.destroy)
+        !g_mgx.set_output_alias || !g_mgx.set_offload || !g_mgx.register_op || !g_mgx.destroy ||
+        !g_mgx.shape_create || !g_mgx.shape_destroy || !g_mgx.arg_create || !g_mgx.arg_destroy)
         return;
     if (g_mgx.create(&op, &dummy, (void *)mgx_copy, (void *)mgx_delete, "nvinfer_test_plugin",
                      NVINFER_TEST_PLUGIN_OP_NAME) != 0 ||

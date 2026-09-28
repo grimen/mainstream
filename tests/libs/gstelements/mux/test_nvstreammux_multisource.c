@@ -36,6 +36,7 @@
 #include "gstnvstreammux.h"
 #include "gstnvstreamdemux.h"
 #include "gstnvdsmeta.h"
+#include "gst-nvevent.h"
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -60,8 +61,11 @@ typedef struct {
     GCond cond;
     GQueue bufs; /* GstBuffer*, in arrival order */
     gboolean eos;
-    guint after_eos;      /* buffers the chain saw after EOS (must stay 0) */
-    gboolean gate_closed; /* hold the mux thread inside gst_pad_push */
+    guint after_eos;            /* buffers the chain saw after EOS (must stay 0) */
+    guint deleted[N_SRC];       /* per-source PAD_DELETED events */
+    guint stream_eos[N_SRC];    /* per-source STREAM_EOS events */
+    guint after_deleted[N_SRC]; /* frames from a source after its deletion event */
+    gboolean gate_closed;       /* hold the mux thread inside gst_pad_push */
     gboolean in_push;
 } Recv;
 
@@ -77,6 +81,12 @@ static GstFlowReturn recv_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
     r->in_push = FALSE;
     if (r->eos)
         r->after_eos++;
+    NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(buf);
+    for (NvDsMetaList *l = bm ? bm->frame_meta_list : NULL; l; l = l->next) {
+        NvDsFrameMeta *fm = l->data;
+        if (fm->source_id < N_SRC && r->deleted[fm->source_id])
+            r->after_deleted[fm->source_id]++;
+    }
     g_queue_push_tail(&r->bufs, buf);
     g_cond_broadcast(&r->cond);
     g_mutex_unlock(&r->lock);
@@ -87,6 +97,20 @@ static gboolean recv_event(GstPad *pad, GstObject *parent, GstEvent *event)
 {
     Recv *r = gst_pad_get_element_private(pad);
     (void)parent;
+    if ((guint)GST_EVENT_TYPE(event) == (guint)GST_NVEVENT_PAD_DELETED ||
+        (guint)GST_EVENT_TYPE(event) == (guint)GST_NVEVENT_STREAM_EOS) {
+        const GstStructure *st = gst_event_get_structure(event);
+        guint source_id = N_SRC;
+        if (st && gst_structure_get_uint(st, "source-id", &source_id) && source_id < N_SRC) {
+            g_mutex_lock(&r->lock);
+            if ((guint)GST_EVENT_TYPE(event) == (guint)GST_NVEVENT_PAD_DELETED)
+                r->deleted[source_id]++;
+            else
+                r->stream_eos[source_id]++;
+            g_cond_broadcast(&r->cond);
+            g_mutex_unlock(&r->lock);
+        }
+    }
     if (GST_EVENT_TYPE(event) == GST_EVENT_EOS) {
         g_mutex_lock(&r->lock);
         r->eos = TRUE;
@@ -135,6 +159,18 @@ static guint recv_wait_bufs(Recv *r, guint n, guint timeout_ms)
     have = g_queue_get_length(&r->bufs);
     g_mutex_unlock(&r->lock);
     return have;
+}
+
+static gboolean recv_wait_deleted(Recv *r, guint source_id, guint n, guint timeout_ms)
+{
+    gint64 end = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
+    gboolean ready;
+    g_mutex_lock(&r->lock);
+    while (r->deleted[source_id] < n && g_cond_wait_until(&r->cond, &r->lock, end))
+        ;
+    ready = r->deleted[source_id] >= n;
+    g_mutex_unlock(&r->lock);
+    return ready;
 }
 
 static void recv_free(Recv *r, GstPad *p)
@@ -226,8 +262,10 @@ static gboolean fixture_start(Fixture *f, gboolean with_demux, gint timeout_us)
     ok &= f->mux != NULL;
     if (!ok)
         return FALSE;
+    /* These tests intentionally retain all emitted buffers before draining the
+     * fake sink queue, so provision enough output slots for each finite case. */
     g_object_set(f->mux, "batch-size", 2, "batched-push-timeout", timeout_us, "width", IN_W,
-                 "height", IN_H, NULL);
+                 "height", IN_H, "buffer-pool-size", 32u, NULL);
     msrc = gst_element_get_static_pad(f->mux, "src");
     if (with_demux) {
         GstPad *dsink;
@@ -591,6 +629,110 @@ static void test_release_after_eos_keeps_queued_frames(void)
     }
     CHECK(got[1] == 1, "the released source's queued frame is batched, not dropped");
     CHECK(got[0] == 2, "the remaining source's frames are batched");
+    CHECK(f.recv[0].stream_eos[1] == 1, "released source retains natural stream EOS");
+    CHECK(f.recv[0].deleted[1] == 0, "natural EOS does not emit PAD_DELETED");
+    fixture_stop(&f);
+}
+
+/* A peer can be at EOS before the final live source is removed. Natural
+ * EOS may also make the source bin remove that peer first; app/quit can allow
+ * pipeline EOS after both pads are gone. All paths must complete EOS. */
+static void test_removing_last_live_source_completes_pipeline_eos(void)
+{
+    for (guint mode = 0; mode < 3; mode++) {
+        Fixture f;
+        if (!fixture_start(&f, FALSE, 33000)) {
+            CHECK(0, "fixture start");
+            fixture_stop(&f);
+            return;
+        }
+        if (mode == 2)
+            g_object_set(f.mux, "drop-pipeline-eos", TRUE, NULL);
+        CHECK(source_preamble(&f.src[0]), "preamble sink_0");
+        CHECK(source_preamble(&f.src[1]), "preamble sink_1");
+        CHECK(gst_pad_push(f.src[0].pad, make_frame(0, 0, 0)) == GST_FLOW_OK, "source 0 frame");
+        CHECK(gst_pad_push(f.src[1].pad, make_frame(1, 0, 0)) == GST_FLOW_OK, "source 1 frame");
+        CHECK(recv_wait_bufs(&f.recv[0], 1, 5000) >= 1, "both sources leave the mux");
+        CHECK(gst_pad_push_event(f.src[0].pad, gst_event_new_eos()), "source 0 natural EOS");
+        if (mode != 0) {
+            gst_pad_unlink(f.src[0].pad, f.mux_sinks[0]);
+            gst_element_release_request_pad(f.mux, f.mux_sinks[0]);
+            gst_object_unref(f.mux_sinks[0]);
+            f.mux_sinks[0] = NULL;
+        }
+        gst_pad_unlink(f.src[1].pad, f.mux_sinks[1]);
+        gst_element_release_request_pad(f.mux, f.mux_sinks[1]);
+        gst_object_unref(f.mux_sinks[1]);
+        f.mux_sinks[1] = NULL;
+        if (mode == 2)
+            g_object_set(f.mux, "drop-pipeline-eos", FALSE, NULL);
+        CHECK(recv_wait_eos(&f.recv[0], 5000), "last live source removal completes pipeline EOS");
+        CHECK(f.recv[0].stream_eos[0] == 1, "ended source retains stream EOS");
+        CHECK(f.recv[0].deleted[1] == 1, "removed live source emits PAD_DELETED");
+        fixture_stop(&f);
+    }
+}
+
+typedef struct {
+    Fixture *f;
+    gint started;
+    gint returned;
+} ReleaseJob;
+
+static gpointer release_thread(gpointer data)
+{
+    ReleaseJob *job = data;
+    g_atomic_int_set(&job->started, TRUE);
+    gst_element_release_request_pad(job->f->mux, job->f->mux_sinks[1]);
+    g_atomic_int_set(&job->returned, TRUE);
+    return NULL;
+}
+
+/* A timed-out release must not retire a source while its last batch is still
+ * held by downstream. PAD_DELETED must follow that batch after the gate opens. */
+static void test_release_timeout_orders_pad_deleted_after_inflight(void)
+{
+    Fixture f;
+    ReleaseJob job = {0};
+    GThread *thread;
+    guint deleted_while_blocked;
+    gint returned_while_blocked;
+    if (!fixture_start(&f, FALSE, 33000)) {
+        CHECK(0, "fixture start");
+        fixture_stop(&f);
+        return;
+    }
+    CHECK(source_preamble(&f.src[0]), "preamble sink_0");
+    CHECK(source_preamble(&f.src[1]), "preamble sink_1");
+    gate_set(&f.recv[0], TRUE);
+    f.src[1].n_frames = 2;
+    CHECK(source_frames(&f.src[1]), "two source-1 frames queued");
+    CHECK(gate_wait_blocked(&f.recv[0], 5000), "source-1 batch parked downstream");
+    gst_pad_unlink(f.src[1].pad, f.mux_sinks[1]);
+    job.f = &f;
+    thread = g_thread_new("mux-release-timeout", release_thread, &job);
+    gint64 start_deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (!g_atomic_int_get(&job.started) && g_get_monotonic_time() < start_deadline)
+        g_usleep(1000);
+    CHECK(g_atomic_int_get(&job.started), "pad-release thread started");
+    g_usleep(6000 * 1000); /* exceeds release_pad's five-second queue wait */
+    g_mutex_lock(&f.recv[0].lock);
+    deleted_while_blocked = f.recv[0].deleted[1];
+    g_mutex_unlock(&f.recv[0].lock);
+    returned_while_blocked = g_atomic_int_get(&job.returned);
+    CHECK(returned_while_blocked, "request-pad release returns after its bounded wait");
+    CHECK(deleted_while_blocked == 0, "PAD_DELETED waits for source-1 in-flight batch");
+    gate_set(&f.recv[0], FALSE);
+    g_thread_join(thread);
+    CHECK(g_atomic_int_get(&job.returned), "request-pad release finished");
+    CHECK(recv_wait_bufs(&f.recv[0], 1, 5000) >= 1, "held batch reaches downstream");
+    CHECK(recv_wait_deleted(&f.recv[0], 1, 1, 5000), "PAD_DELETED follows the held batch");
+    g_mutex_lock(&f.recv[0].lock);
+    CHECK(f.recv[0].deleted[1] == 1, "one PAD_DELETED follows the batch");
+    CHECK(f.recv[0].after_deleted[1] == 0, "no source-1 frame follows PAD_DELETED");
+    g_mutex_unlock(&f.recv[0].lock);
+    gst_object_unref(f.mux_sinks[1]);
+    f.mux_sinks[1] = NULL;
     fixture_stop(&f);
 }
 
@@ -604,6 +746,8 @@ int main(int argc, char **argv)
     test_threaded_sources_through_demux();
     test_backpressure_bounds_pad_queue();
     test_release_after_eos_keeps_queued_frames();
+    test_release_timeout_orders_pad_deleted_after_inflight();
+    test_removing_last_live_source_completes_pipeline_eos();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

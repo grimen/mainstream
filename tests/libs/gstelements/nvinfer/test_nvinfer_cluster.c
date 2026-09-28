@@ -137,6 +137,27 @@ int main(void)
     CHECK(o[0].left < 0.01f && o[0].top < 0.01f, "mode 2 keeps winner coords");
     CHECK(o[0].detectionConfidence > 0.85f, "mode 2 keeps higher conf");
 
+    /* class-attrs-N topk and IoU apply within each class, as in A2 fixture
+     * 139; an override for class 0 must leave class 1's NMS policy intact. */
+    cfg.cluster_mode = 4;
+    cfg.topk = 20;
+    cfg.class_attrs[0].mask = NVINFER_CLASS_TOPK;
+    cfg.class_attrs[0].topk = 1;
+    o[0] = box(0, 0, 0, 10, 10, 0.9f);
+    o[1] = box(0, 50, 50, 10, 10, 0.8f);
+    o[2] = box(1, 0, 0, 10, 10, 0.7f);
+    o[3] = box(1, 50, 50, 10, 10, 0.6f);
+    CHECK(nvinfer_cluster_objects(&cfg, o, 4) == 3, "per-class topk retains class 1 pair");
+    cfg.cluster_mode = 2;
+    cfg.class_attrs[0].mask = NVINFER_CLASS_NMS_IOU;
+    cfg.class_attrs[0].nms_iou = 0.9f;
+    o[0] = box(0, 0, 0, 10, 10, 0.9f);
+    o[1] = box(0, 1, 1, 10, 10, 0.8f);
+    o[2] = box(1, 0, 0, 10, 10, 0.7f);
+    o[3] = box(1, 1, 1, 10, 10, 0.6f);
+    CHECK(nvinfer_cluster_objects(&cfg, o, 4) == 3, "per-class NMS threshold overrides only class 0");
+    cfg.class_attrs[0].mask = 0;
+
     nvinfer_cfg_clear(&cfg);
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);

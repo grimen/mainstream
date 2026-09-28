@@ -17,11 +17,14 @@
 
 #include "nvinfer_cfg.h"
 #include "nvinfer_engine.h"
+#include "preprocess_meta_bridge.h"
 
 #include "gst-nvdscustomevent.h"
+#include "gst-nvevent.h"
 #include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
 #include "nvdsmeta.h"
+#include "../mux/mux_surface_meta.h"
 
 #include <gst/video/video.h>
 #include <string.h>
@@ -100,8 +103,348 @@ struct _GstNvInfer {
     gboolean crop_to_roi;
     gboolean strongly_typed;
     guint skip_left;
+    guint64 buffer_index;
     gboolean dummy_warned;
+    GHashTable *object_history; /* source/GIE/tracker id -> previous result */
+    GHashTable *source_epochs;  /* source id -> generation, invalidated on removal/EOS */
+    GAsyncQueue *async_tasks;
+    GAsyncQueue *async_results;
+    GThread *async_worker;
+    guint async_outstanding; /* admitted tasks plus uncollected results */
 };
+
+typedef struct {
+    gint64 last_inferred_frame;
+    guint64 last_seen_buffer;
+    guint source_id;
+    gfloat inferred_width, inferred_height;
+    gboolean inferred;
+    gint component_id;
+    gchar *classifier_type;
+    GPtrArray *labels; /* owned NvDsLabelInfo snapshots */
+    gboolean pending;
+} ObjectHistory;
+
+typedef struct {
+    gboolean stop;
+    GstBuffer *buffer;
+    GstVideoInfo vinfo;
+    gboolean have_vinfo;
+    guint batch_id, source_id, source_width, source_height;
+    gint component_id, class_id;
+    guint64 object_id, generation;
+    gint64 frame_num;
+    gfloat left, top, width, height;
+    gchar *key;
+} AsyncTask;
+
+typedef struct {
+    gchar *key;
+    guint source_id;
+    guint64 generation;
+    gint64 frame_num;
+    gboolean success;
+    NvDsBatchMeta *batch;
+    NvDsObjectMeta *obj;
+} AsyncResult;
+
+#define MAX_ASYNC_OUTSTANDING 8u
+#define REINFER_AREA_FACTOR 1.2f
+
+static void free_async_task(AsyncTask *task)
+{
+    if (!task)
+        return;
+    if (task->buffer)
+        gst_buffer_unref(task->buffer);
+    g_free(task->key);
+    g_free(task);
+}
+
+static void free_async_result(AsyncResult *result)
+{
+    if (!result)
+        return;
+    if (result->batch)
+        nvds_destroy_batch_meta(result->batch);
+    g_free(result->key);
+    g_free(result);
+}
+
+static void free_label_snapshot(gpointer data)
+{
+    NvDsLabelInfo *li = data;
+    if (li) {
+        g_free(li->pResult_label);
+        g_free(li);
+    }
+}
+
+static void free_object_history(gpointer data)
+{
+    ObjectHistory *h = data;
+    if (!h)
+        return;
+    g_free(h->classifier_type);
+    if (h->labels)
+        g_ptr_array_unref(h->labels);
+    g_free(h);
+}
+
+static void clear_object_history(GstNvInfer *self)
+{
+    if (self->object_history)
+        g_hash_table_remove_all(self->object_history);
+    if (self->source_epochs)
+        g_hash_table_remove_all(self->source_epochs);
+}
+
+static void remember_classifier(ObjectHistory *h, const NvDsObjectMeta *obj, guint gie_id)
+{
+    g_free(h->classifier_type);
+    h->classifier_type = NULL;
+    g_ptr_array_set_size(h->labels, 0);
+    h->component_id = (gint)gie_id;
+    for (NvDsMetaList *cl = obj->classifier_meta_list; cl; cl = cl->next) {
+        NvDsClassifierMeta *cm = cl->data;
+        if (!cm || cm->unique_component_id != (gint)gie_id)
+            continue;
+        g_free(h->classifier_type);
+        h->classifier_type = g_strdup(cm->classifier_type);
+        g_ptr_array_set_size(h->labels, 0);
+        for (NvDsMetaList *ll = cm->label_info_list; ll; ll = ll->next) {
+            NvDsLabelInfo *li = ll->data;
+            if (!li)
+                continue;
+            NvDsLabelInfo *copy = g_new0(NvDsLabelInfo, 1);
+            *copy = *li;
+            copy->pResult_label = g_strdup(li->pResult_label);
+            g_ptr_array_add(h->labels, copy);
+        }
+    }
+}
+
+static void restore_classifier(const ObjectHistory *h, NvDsObjectMeta *obj, NvDsBatchMeta *batch)
+{
+    if (!h->labels || h->labels->len == 0)
+        return;
+    NvDsClassifierMeta *cm = nvds_acquire_classifier_meta_from_pool(batch);
+    if (!cm)
+        return;
+    cm->unique_component_id = h->component_id;
+    if (h->classifier_type)
+        cm->classifier_type = g_intern_string(h->classifier_type);
+    for (guint i = 0; i < h->labels->len; i++) {
+        NvDsLabelInfo *dst = nvds_acquire_label_info_meta_from_pool(batch);
+        if (!dst)
+            continue;
+        nvds_copy_label_info_meta(g_ptr_array_index(h->labels, i), dst);
+        nvds_add_label_info_meta_to_classifier(cm, dst);
+    }
+    nvds_add_classifier_meta_to_object(obj, cm);
+}
+
+static gboolean history_is_stale(gpointer key, gpointer value, gpointer user)
+{
+    (void)key;
+    ObjectHistory *h = value;
+    guint64 now = *(guint64 *)user;
+    return now > h->last_seen_buffer && now - h->last_seen_buffer > 1024;
+}
+
+static gboolean history_is_source(gpointer key, gpointer value, gpointer user)
+{
+    (void)key;
+    return ((ObjectHistory *)value)->source_id == *(guint *)user;
+}
+
+static guint64 source_epoch(GstNvInfer *self, guint source_id)
+{
+    guint64 *epoch = g_hash_table_lookup(self->source_epochs, GUINT_TO_POINTER(source_id));
+    return epoch ? *epoch : 0;
+}
+
+static void invalidate_source(GstNvInfer *self, guint source_id)
+{
+    guint64 *epoch = g_hash_table_lookup(self->source_epochs, GUINT_TO_POINTER(source_id));
+    if (!epoch) {
+        epoch = g_new0(guint64, 1);
+        g_hash_table_insert(self->source_epochs, GUINT_TO_POINTER(source_id), epoch);
+    }
+    ++*epoch;
+    g_hash_table_foreach_remove(self->object_history, history_is_source, &source_id);
+
+    if (!self->async_tasks)
+        return;
+    /* Drop queued work for the removed source immediately. A task already in
+     * flight is rejected by its generation when its result is collected. */
+    GQueue keep = G_QUEUE_INIT;
+    GQueue cancelled = G_QUEUE_INIT;
+    g_async_queue_lock(self->async_tasks);
+    AsyncTask *task;
+    while ((task = g_async_queue_try_pop_unlocked(self->async_tasks))) {
+        if (!task->stop && task->source_id == source_id) {
+            g_queue_push_tail(&cancelled, task);
+            self->async_outstanding--;
+        }
+        else
+            g_queue_push_tail(&keep, task);
+    }
+    while ((task = g_queue_pop_head(&keep)))
+        g_async_queue_push_unlocked(self->async_tasks, task);
+    g_async_queue_unlock(self->async_tasks);
+    while ((task = g_queue_pop_head(&cancelled)))
+        free_async_task(task);
+}
+
+static gboolean should_reinfer(const GstNvInfer *self, const ObjectHistory *h,
+                               const NvDsObjectMeta *obj, gint64 frame_num)
+{
+    if (!h || !h->inferred)
+        return TRUE;
+    if (h->pending)
+        return FALSE;
+    gint64 elapsed = frame_num - h->last_inferred_frame;
+    if (elapsed < 0) /* source frame clock reset without a stream event */
+        return TRUE;
+    if (self->cfg.network_type == 1) {
+        gfloat previous_area = h->inferred_width * h->inferred_height;
+        gfloat current_area = obj->rect_params.width * obj->rect_params.height;
+        if (current_area > previous_area * REINFER_AREA_FACTOR)
+            return TRUE;
+        return elapsed > (gint64)self->cfg.secondary_reinfer_interval;
+    }
+    return self->cfg.secondary_reinfer_interval == G_MAXINT ||
+           elapsed > (gint64)self->cfg.secondary_reinfer_interval;
+}
+
+static void mark_inferred(ObjectHistory *h, const NvDsObjectMeta *obj, gint64 frame_num,
+                          guint64 buffer_index)
+{
+    h->inferred = TRUE;
+    h->last_inferred_frame = frame_num;
+    h->last_seen_buffer = buffer_index;
+    h->inferred_width = obj->rect_params.width;
+    h->inferred_height = obj->rect_params.height;
+}
+
+static gpointer async_classifier_worker(gpointer data)
+{
+    GstNvInfer *self = data;
+    for (;;) {
+        AsyncTask *task = g_async_queue_pop(self->async_tasks);
+        if (task->stop) {
+            free_async_task(task);
+            break;
+        }
+        AsyncResult *result = g_new0(AsyncResult, 1);
+        result->key = g_strdup(task->key);
+        result->source_id = task->source_id;
+        result->generation = task->generation;
+        result->frame_num = task->frame_num;
+        result->batch = nvds_create_batch_meta(1);
+        if (result->batch) {
+            NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(result->batch);
+            result->obj = nvds_acquire_obj_meta_from_pool(result->batch);
+            if (frame && result->obj) {
+                frame->source_id = task->source_id;
+                frame->source_frame_width = task->source_width;
+                frame->source_frame_height = task->source_height;
+                nvds_add_frame_meta_to_batch(result->batch, frame);
+                result->obj->unique_component_id = task->component_id;
+                result->obj->class_id = task->class_id;
+                result->obj->object_id = task->object_id;
+                result->obj->rect_params.left = task->left;
+                result->obj->rect_params.top = task->top;
+                result->obj->rect_params.width = task->width;
+                result->obj->rect_params.height = task->height;
+                nvds_add_obj_meta_to_frame(frame, result->obj, NULL);
+                NvBufSurface *surface = gst_nv_mux_surface_meta_peek(task->buffer);
+                if (!surface)
+                    surface = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(task->buffer),
+                                                        g_quark_from_static_string("nvbufsurface"));
+                GstVideoFrame vf;
+                gboolean mapped = FALSE;
+                if (surface && surface->memType == NVBUF_MEM_CUDA_DEVICE &&
+                    task->batch_id < surface->numFilled) {
+                    nvinfer_engine_bind_surface(self->engine, surface, task->batch_id);
+                    result->success = nvinfer_engine_infer_object(self->engine, NULL, frame,
+                                                                  result->batch, result->obj);
+                    nvinfer_engine_bind_surface(self->engine, NULL, 0);
+                }
+                else if (task->have_vinfo &&
+                         gst_video_frame_map(&vf, &task->vinfo, task->buffer, GST_MAP_READ)) {
+                    mapped = TRUE;
+                    result->success = nvinfer_engine_infer_object(self->engine, &vf, frame,
+                                                                  result->batch, result->obj);
+                }
+                if (mapped)
+                    gst_video_frame_unmap(&vf);
+            }
+        }
+        g_async_queue_push(self->async_results, result);
+        free_async_task(task);
+    }
+    return NULL;
+}
+
+static void stop_async_worker(GstNvInfer *self)
+{
+    if (!self->async_worker)
+        return;
+    /* Cancel work that has not started; only the task already in flight may
+     * delay teardown. All referenced buffers are released here. */
+    AsyncTask *task;
+    while ((task = g_async_queue_try_pop(self->async_tasks)))
+        free_async_task(task);
+    AsyncTask *stop = g_new0(AsyncTask, 1);
+    stop->stop = TRUE;
+    g_async_queue_push(self->async_tasks, stop);
+    g_thread_join(self->async_worker);
+    self->async_worker = NULL;
+    while ((task = g_async_queue_try_pop(self->async_tasks)))
+        free_async_task(task);
+    AsyncResult *result;
+    while ((result = g_async_queue_try_pop(self->async_results)))
+        free_async_result(result);
+    g_async_queue_unref(self->async_tasks);
+    g_async_queue_unref(self->async_results);
+    self->async_tasks = self->async_results = NULL;
+    self->async_outstanding = 0;
+}
+
+static void start_async_worker(GstNvInfer *self)
+{
+    if (self->async_worker || !self->cfg.classifier_async_mode ||
+        self->cfg.process_mode != PROCESS_MODEL_OBJECTS || self->cfg.network_type != 1 ||
+        self->cfg.output_tensor_meta || !nvinfer_engine_ready(self->engine))
+        return;
+    self->async_tasks = g_async_queue_new();
+    self->async_results = g_async_queue_new();
+    self->async_outstanding = 0;
+    self->async_worker = g_thread_new("nvinfer-sgie", async_classifier_worker, self);
+}
+
+static void collect_async_results(GstNvInfer *self)
+{
+    if (!self->async_results)
+        return;
+    AsyncResult *result;
+    while ((result = g_async_queue_try_pop(self->async_results))) {
+        if (self->async_outstanding)
+            self->async_outstanding--;
+        ObjectHistory *history = g_hash_table_lookup(self->object_history, result->key);
+        if (history && history->inferred && history->last_inferred_frame == result->frame_num &&
+            source_epoch(self, result->source_id) == result->generation) {
+            history->pending = FALSE;
+            if (result->success && result->obj)
+                remember_classifier(history, result->obj, self->cfg.unique_id);
+            else
+                history->inferred = FALSE; /* retry on a later buffer */
+        }
+        free_async_result(result);
+    }
+}
 
 G_DEFINE_TYPE(GstNvInfer, gst_nvinfer, GST_TYPE_BASE_TRANSFORM);
 
@@ -125,6 +468,7 @@ static GType gst_nvinfer_process_mode_get_type(void)
 
 static void reopen_engine(GstNvInfer *self)
 {
+    stop_async_worker(self);
     nvinfer_engine_close(self->engine);
     self->engine = NULL;
     if (GST_STATE(GST_ELEMENT(self)) < GST_STATE_READY)
@@ -135,6 +479,8 @@ static void reopen_engine(GstNvInfer *self)
             self, "MIGraphX backend not ready (no libmigraphx_c / onnx); dummy passthrough");
         self->dummy_warned = TRUE;
     }
+    if (GST_STATE(GST_ELEMENT(self)) >= GST_STATE_PAUSED)
+        start_async_worker(self);
 }
 
 static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *value,
@@ -150,27 +496,45 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
             break;
         case PROP_CONFIG_FILE_PATH: {
             const gchar *p = g_value_get_string(value);
-            g_free(self->config_path);
-            self->config_path = g_strdup(p ? p : "");
-            if (self->config_path && self->config_path[0]) {
+            if (p && p[0]) {
                 GError *err = NULL;
-                if (!nvinfer_cfg_parse_ini(&self->cfg, self->config_path, &err)) {
+                if (!nvinfer_cfg_parse_ini(&self->cfg, p, &err)) {
                     GST_WARNING_OBJECT(self, "config parse failed: %s",
                                        err ? err->message : "unknown");
                     g_clear_error(&err);
+                    break;
                 }
-                else {
-                    GString *ids = g_string_new(NULL);
-                    self->operate_on_gie_id = self->cfg.operate_on_gie_id;
-                    for (guint i = 0; i < self->cfg.n_operate_on_class_ids; i++) {
-                        if (i)
-                            g_string_append_c(ids, ':');
-                        g_string_append_printf(ids, "%d", self->cfg.operate_on_class_ids[i]);
-                    }
-                    g_free(self->operate_on_class_ids);
-                    self->operate_on_class_ids = g_string_free(ids, FALSE);
+                GString *ids = g_string_new(NULL);
+                self->operate_on_gie_id = self->cfg.operate_on_gie_id;
+                for (guint i = 0; i < self->cfg.n_operate_on_class_ids; i++) {
+                    if (i)
+                        g_string_append_c(ids, ':');
+                    g_string_append_printf(ids, "%d", self->cfg.operate_on_class_ids[i]);
                 }
+                g_free(self->operate_on_class_ids);
+                self->operate_on_class_ids = g_string_free(ids, FALSE);
+                GString *filtered = g_string_new(NULL);
+                for (guint i = 0; i < self->cfg.n_filter_out_class_ids; i++) {
+                    if (i)
+                        g_string_append_c(filtered, ':');
+                    g_string_append_printf(filtered, "%d", self->cfg.filter_out_class_ids[i]);
+                }
+                g_free(self->filter_out_class_ids);
+                self->filter_out_class_ids = g_string_free(filtered, FALSE);
+                g_free(self->config_path);
+                self->config_path = g_strdup(p);
+                self->raw_output_file_write = self->cfg.raw_output_file_write;
+                self->input_tensor_meta = self->cfg.input_tensor_meta;
+                self->buffer_index = 0;
+                self->skip_left = 0;
+                self->clip_outside_roi = self->cfg.clip_object_outside_roi;
+                self->crop_to_roi = self->cfg.crop_objects_to_roi_boundary;
+                clear_object_history(self);
                 reopen_engine(self);
+            }
+            else {
+                g_free(self->config_path);
+                self->config_path = g_strdup("");
             }
             break;
         }
@@ -186,6 +550,8 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
         case PROP_FILTER_OUT_CLASS_IDS:
             g_free(self->filter_out_class_ids);
             self->filter_out_class_ids = g_value_dup_string(value);
+            nvinfer_cfg_parse_filter_ids(&self->cfg, self->filter_out_class_ids);
+            reopen_engine(self);
             break;
         case PROP_MODEL_ENGINEFILE: {
             const gchar *p = g_value_get_string(value);
@@ -210,6 +576,8 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
             break;
         case PROP_OUTPUT_WRITE_TO_FILE:
             self->raw_output_file_write = g_value_get_boolean(value);
+            self->cfg.raw_output_file_write = self->raw_output_file_write;
+            reopen_engine(self);
             break;
         case PROP_OUTPUT_CALLBACK:
             self->raw_cb = g_value_get_pointer(value);
@@ -219,18 +587,22 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
             break;
         case PROP_OUTPUT_TENSOR_META:
             self->cfg.output_tensor_meta = g_value_get_boolean(value);
+            reopen_engine(self);
             break;
         case PROP_OUTPUT_INSTANCE_MASK:
             self->cfg.output_instance_mask = g_value_get_boolean(value);
             break;
         case PROP_INPUT_TENSOR_META:
             self->input_tensor_meta = g_value_get_boolean(value);
+            self->cfg.input_tensor_meta = self->input_tensor_meta;
             break;
         case PROP_CLIP_OBJECT_OUTSIDE_ROI:
             self->clip_outside_roi = g_value_get_boolean(value);
+            self->cfg.clip_object_outside_roi = self->clip_outside_roi;
             break;
         case PROP_CROP_OBJECTS_TO_ROI_BOUNDARY:
             self->crop_to_roi = g_value_get_boolean(value);
+            self->cfg.crop_objects_to_roi_boundary = self->crop_to_roi;
             break;
         case PROP_STRONGLY_TYPED:
             self->strongly_typed = g_value_get_boolean(value);
@@ -325,14 +697,19 @@ static gboolean gst_nvinfer_start(GstBaseTransform *trans)
         self->dummy_warned = TRUE;
     }
     self->skip_left = 0;
+    self->buffer_index = 0;
+    clear_object_history(self);
+    start_async_worker(self);
     return TRUE;
 }
 
 static gboolean gst_nvinfer_stop(GstBaseTransform *trans)
 {
     GstNvInfer *self = GST_NVINFER(trans);
+    stop_async_worker(self);
     nvinfer_engine_close(self->engine);
     self->engine = NULL;
+    clear_object_history(self);
     return TRUE;
 }
 
@@ -367,10 +744,52 @@ static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h)
 
 static NvBufSurface *gst_nvinfer_peek_surface(GstBuffer *buf)
 {
+    NvBufSurface *surface;
     if (!buf)
         return NULL;
-    return gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
-                                     g_quark_from_static_string("nvbufsurface"));
+    surface = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                        g_quark_from_static_string("nvbufsurface"));
+    if (surface)
+        return surface;
+    surface = gst_nv_mux_surface_meta_peek(buf);
+    /* The copied meta already owns the surface lease. Qdata is an alias for
+     * downstream consumers on this same GstBuffer, not another owner. */
+    if (surface && gst_buffer_is_writable(buf))
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf),
+                                  g_quark_from_static_string("nvbufsurface"), surface, NULL);
+    return surface;
+}
+
+typedef struct {
+    GstNvInfer *self;
+    NvDsBatchMeta *batch;
+} TensorMetaInfer;
+
+static gboolean infer_tensor_unit(const NvInferPreprocessUnit *unit, gpointer data)
+{
+    TensorMetaInfer *ctx = (TensorMetaInfer *)data;
+    GstNvInfer *self = ctx->self;
+    gboolean ok = FALSE;
+    if (unit->gpu_id != self->cfg.gpu_id ||
+        (self->cfg.infer_c > 0 && unit->channels != self->cfg.infer_c) ||
+        (self->cfg.infer_h > 0 && unit->height != self->cfg.infer_h) ||
+        (self->cfg.infer_w > 0 && unit->width != self->cfg.infer_w) ||
+        (self->cfg.process_mode == PROCESS_MODEL_OBJECTS && !unit->object) ||
+        (self->cfg.process_mode != PROCESS_MODEL_OBJECTS && unit->object))
+        return FALSE;
+    nvinfer_engine_bind_tensor(self->engine, unit->tensor, unit->device, unit->channels,
+                               unit->height, unit->width, (int)unit->roi.roi.left,
+                               (int)unit->roi.roi.top, (int)unit->roi.roi.width,
+                               (int)unit->roi.roi.height);
+    nvinfer_engine_bind_tensor_transform(self->engine, (float)unit->roi.scale_ratio_x,
+                                         (float)unit->roi.scale_ratio_y,
+                                         (float)unit->roi.offset_left, (float)unit->roi.offset_top);
+    if (unit->object)
+        ok = nvinfer_engine_infer_object(self->engine, NULL, unit->frame, ctx->batch, unit->object);
+    else
+        ok = nvinfer_engine_infer_frame(self->engine, NULL, unit->frame, ctx->batch);
+    nvinfer_engine_bind_tensor(self->engine, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
+    return ok;
 }
 
 static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
@@ -382,26 +801,38 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
     int w = 0, h = 0;
     gboolean mapped = FALSE;
     gboolean host_mapped = FALSE;
+    GstFlowReturn flow = GST_FLOW_OK;
 
     if (self->have_vinfo) {
         w = GST_VIDEO_INFO_WIDTH(&self->vinfo);
         h = GST_VIDEO_INFO_HEIGHT(&self->vinfo);
     }
+    /* GstBuffer copies drop qdata. Restore the leased device surface before
+     * any inference skip so downstream HIP elements still receive it. */
+    surf = gst_nvinfer_peek_surface(buf);
     batch = ensure_batch(buf, w, h);
     if (!batch)
         return GST_FLOW_OK;
 
+    ++self->buffer_index;
+    collect_async_results(self);
+    if (!nvinfer_cfg_buffer_stabilized(&self->cfg, self->buffer_index))
+        return GST_FLOW_OK;
+
+    gboolean skip_batch = FALSE;
     if (self->cfg.interval > 0) {
         if (self->skip_left > 0) {
             self->skip_left--;
-            return GST_FLOW_OK;
+            skip_batch = TRUE;
         }
-        self->skip_left = self->cfg.interval;
+        else
+            self->skip_left = self->cfg.interval;
     }
+    if (skip_batch && self->cfg.process_mode != PROCESS_MODEL_OBJECTS)
+        return GST_FLOW_OK;
 
     /* Same qdata quark as mux wrap / convert peek. Dummy still reads device. */
-    surf = gst_nvinfer_peek_surface(buf);
-    if (surf && surf->memType == NVBUF_MEM_CUDA_DEVICE) {
+    if (!self->async_worker && surf && surf->memType == NVBUF_MEM_CUDA_DEVICE) {
         if (nvinfer_engine_note_device_surface(surf, 0))
             GST_WARNING_OBJECT(self, "nvinfer read CUDA_DEVICE NvBufSurface");
         nvinfer_engine_bind_surface(self->engine, surf, 0);
@@ -409,10 +840,41 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
 
     if (!nvinfer_engine_ready(self->engine)) {
         nvinfer_engine_bind_surface(self->engine, NULL, 0);
+        if (self->input_tensor_meta || self->cfg.output_tensor_meta) {
+            GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND,
+                              ("nvinfer model backend unavailable for tensor metadata"),
+                              ("configure a loadable model before requesting tensor metadata"));
+            return GST_FLOW_ERROR;
+        }
         return GST_FLOW_OK;
     }
 
-    if (self->have_vinfo && gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READ)) {
+    if (self->input_tensor_meta) {
+        gchar *error = NULL;
+        TensorMetaInfer ctx = {self, batch};
+        int consumed = self->async_worker
+                           ? -1
+                           : nvinfer_preprocess_meta_foreach(batch, self->cfg.unique_id,
+                                                             self->cfg.network_input_order,
+                                                             infer_tensor_unit, &ctx, &error);
+        nvinfer_engine_bind_surface(self->engine, NULL, 0);
+        if (consumed > 0)
+            return GST_FLOW_OK;
+        if (consumed == 0 && self->cfg.process_mode == PROCESS_MODEL_OBJECTS)
+            return GST_FLOW_OK;
+        GST_ELEMENT_ERROR(self, STREAM, FAILED, ("preprocess tensor metadata inference failed"),
+                          ("%s", error ? error
+                                 : consumed == 0
+                                     ? "no matching preprocess tensor metadata"
+                                     : "asynchronous tensor metadata inference is unsupported"));
+        g_free(error);
+        return GST_FLOW_ERROR;
+    }
+
+    if (self->async_worker)
+        mapped = TRUE;
+    else if ((!surf || surf->memType != NVBUF_MEM_CUDA_DEVICE) && self->have_vinfo &&
+             gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READ)) {
         mapped = TRUE;
         host_mapped = TRUE;
     }
@@ -428,25 +890,142 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
         GstVideoFrame *vfptr = host_mapped ? &vf : NULL;
         if (!fm)
             continue;
+        if (!self->async_worker && surf && surf->memType == NVBUF_MEM_CUDA_DEVICE) {
+            if (!surf->surfaceList || fm->batch_id >= surf->numFilled ||
+                fm->batch_id >= surf->batchSize) {
+                flow = GST_FLOW_ERROR;
+                break;
+            }
+            nvinfer_engine_bind_surface(self->engine, surf, fm->batch_id);
+        }
         if (self->cfg.process_mode == PROCESS_MODEL_OBJECTS) {
-            for (NvDsMetaList *ol = fm->obj_meta_list; ol; ol = ol->next) {
-                NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+            /* A secondary detector may append children to obj_meta_list. Only
+             * objects present on entry are candidates for this GIE pass. */
+            GPtrArray *candidates = g_ptr_array_new();
+            for (NvDsMetaList *ol = fm->obj_meta_list; ol; ol = ol->next)
+                if (ol->data)
+                    g_ptr_array_add(candidates, ol->data);
+            for (guint i = 0; i < candidates->len; i++) {
+                NvDsObjectMeta *obj = g_ptr_array_index(candidates, i);
                 if (!obj)
                     continue;
                 if (!nvinfer_cfg_select_object(&self->cfg, obj->unique_component_id, obj->class_id,
                                                obj->rect_params.width, obj->rect_params.height))
                     continue;
-                nvinfer_engine_infer_object(self->engine, vfptr, fm, batch, obj);
+                gchar *key = NULL;
+                ObjectHistory *history = NULL;
+                if (obj->object_id != UNTRACKED_OBJECT_ID) {
+                    key = g_strdup_printf("%u:%d:%" G_GUINT64_FORMAT, fm->source_id,
+                                          obj->unique_component_id, obj->object_id);
+                    history = g_hash_table_lookup(self->object_history, key);
+                }
+                if (self->async_worker) {
+                    if (!key) /* asynchronous attachment requires a tracker ID */
+                        continue;
+                    if (history)
+                        restore_classifier(history, obj, batch);
+                    if (skip_batch) {
+                        if (history)
+                            history->last_seen_buffer = self->buffer_index;
+                        g_free(key);
+                        continue;
+                    }
+                    if (!should_reinfer(self, history, obj, fm->frame_num)) {
+                        history->last_seen_buffer = self->buffer_index;
+                        g_free(key);
+                        continue;
+                    }
+                    if (self->async_outstanding >= MAX_ASYNC_OUTSTANDING) {
+                        if (history)
+                            history->last_seen_buffer = self->buffer_index;
+                        g_free(key);
+                        continue;
+                    }
+                    if (!history) {
+                        history = g_new0(ObjectHistory, 1);
+                        history->source_id = fm->source_id;
+                        history->labels = g_ptr_array_new_with_free_func(free_label_snapshot);
+                        g_hash_table_insert(self->object_history, key, history);
+                    }
+                    else
+                        g_free(key);
+                    mark_inferred(history, obj, fm->frame_num, self->buffer_index);
+                    history->pending = TRUE;
+                    AsyncTask *task = g_new0(AsyncTask, 1);
+                    task->buffer = gst_buffer_ref(buf);
+                    task->vinfo = self->vinfo;
+                    task->have_vinfo = self->have_vinfo;
+                    task->batch_id = fm->batch_id;
+                    task->source_id = fm->source_id;
+                    task->source_width = fm->source_frame_width
+                                             ? fm->source_frame_width
+                                             : (guint)GST_VIDEO_INFO_WIDTH(&self->vinfo);
+                    task->source_height = fm->source_frame_height
+                                              ? fm->source_frame_height
+                                              : (guint)GST_VIDEO_INFO_HEIGHT(&self->vinfo);
+                    task->component_id = obj->unique_component_id;
+                    task->class_id = obj->class_id;
+                    task->object_id = obj->object_id;
+                    task->frame_num = fm->frame_num;
+                    task->generation = source_epoch(self, fm->source_id);
+                    task->left = obj->rect_params.left;
+                    task->top = obj->rect_params.top;
+                    task->width = obj->rect_params.width;
+                    task->height = obj->rect_params.height;
+                    task->key = g_strdup_printf("%u:%d:%" G_GUINT64_FORMAT, fm->source_id,
+                                                obj->unique_component_id, obj->object_id);
+                    self->async_outstanding++;
+                    g_async_queue_push(self->async_tasks, task);
+                    continue;
+                }
+                if (skip_batch) {
+                    if (history)
+                        history->last_seen_buffer = self->buffer_index;
+                    if (history && self->cfg.network_type == 1)
+                        restore_classifier(history, obj, batch);
+                    g_free(key);
+                    continue;
+                }
+                if (history && !should_reinfer(self, history, obj, fm->frame_num)) {
+                    history->last_seen_buffer = self->buffer_index;
+                    if (self->cfg.network_type == 1)
+                        restore_classifier(history, obj, batch);
+                    g_free(key);
+                    continue;
+                }
+                if (!nvinfer_engine_infer_object(self->engine, vfptr, fm, batch, obj)) {
+                    flow = GST_FLOW_ERROR;
+                    g_free(key);
+                    break;
+                }
+                if (key) {
+                    if (!history) {
+                        history = g_new0(ObjectHistory, 1);
+                        history->source_id = fm->source_id;
+                        history->labels = g_ptr_array_new_with_free_func(free_label_snapshot);
+                        g_hash_table_insert(self->object_history, key, history);
+                    }
+                    else
+                        g_free(key);
+                    mark_inferred(history, obj, fm->frame_num, self->buffer_index);
+                    if (self->cfg.network_type == 1)
+                        remember_classifier(history, obj, self->cfg.unique_id);
+                }
             }
+            g_ptr_array_unref(candidates);
         }
         else {
-            nvinfer_engine_infer_frame(self->engine, vfptr, fm, batch);
+            if (!nvinfer_engine_infer_frame(self->engine, vfptr, fm, batch))
+                flow = GST_FLOW_ERROR;
         }
     }
+    if (self->buffer_index % 256 == 0)
+        g_hash_table_foreach_remove(self->object_history, history_is_stale, &self->buffer_index);
     if (host_mapped)
         gst_video_frame_unmap(&vf);
-    nvinfer_engine_bind_surface(self->engine, NULL, 0);
-    return GST_FLOW_OK;
+    if (!self->async_worker)
+        nvinfer_engine_bind_surface(self->engine, NULL, 0);
+    return flow;
 }
 
 /* REST /api/v1/infer/set-interval (#381): DS gst_nvinfer_sink_event sets the
@@ -468,12 +1047,20 @@ static gboolean gst_nvinfer_sink_event(GstBaseTransform *trans, GstEvent *event)
             self->skip_left = interval;
         g_free(stream_id);
     }
+    else if ((guint)GST_EVENT_TYPE(event) == (guint)GST_NVEVENT_STREAM_EOS ||
+             (guint)GST_EVENT_TYPE(event) == (guint)GST_NVEVENT_PAD_DELETED) {
+        guint source_id = 0;
+        const GstStructure *s = gst_event_get_structure(event);
+        if (s && gst_structure_get_uint(s, "source-id", &source_id))
+            invalidate_source(self, source_id);
+    }
     return GST_BASE_TRANSFORM_CLASS(gst_nvinfer_parent_class)->sink_event(trans, event);
 }
 
 static void gst_nvinfer_finalize(GObject *obj)
 {
     GstNvInfer *self = GST_NVINFER(obj);
+    stop_async_worker(self);
     nvinfer_engine_close(self->engine);
     self->engine = NULL;
     nvinfer_cfg_clear(&self->cfg);
@@ -482,6 +1069,10 @@ static void gst_nvinfer_finalize(GObject *obj)
     g_free(self->filter_out_class_ids);
     g_free(self->model_engine);
     g_free(self->dynamic_properties);
+    if (self->object_history)
+        g_hash_table_destroy(self->object_history);
+    if (self->source_epochs)
+        g_hash_table_destroy(self->source_epochs);
     G_OBJECT_CLASS(gst_nvinfer_parent_class)->finalize(obj);
 }
 
@@ -621,6 +1212,9 @@ static void gst_nvinfer_init(GstNvInfer *self)
     self->dynamic_properties = g_strdup("");
     self->operate_on_gie_id = DEFAULT_OPERATE_ON_GIE_ID;
     self->clip_outside_roi = TRUE;
+    self->object_history =
+        g_hash_table_new_full(g_str_hash, g_str_equal, g_free, free_object_history);
+    self->source_epochs = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
 }
 
 gboolean gst_nvinfer_register(GstPlugin *plugin)

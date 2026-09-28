@@ -6,13 +6,16 @@
 # cpu-ci.yml must call this script — do not duplicate the package list there.
 #
 # Usage:
-#   sudo scripts/install-cpu-deps.sh          # install (apt or pacman)
+#   sudo sh scripts/install-cpu-deps.sh       # install and verify (apt or pacman)
 #   scripts/install-cpu-deps.sh --print       # print packages for this distro
 #   scripts/install-cpu-deps.sh --check       # fail if build/runtime pieces missing
+#   nix develop --command sh scripts/install-cpu-deps.sh  # verify without sudo
 #
 # Why these packages exist (edit here when a packet needs a new host dep):
-#   cmake pkg-config python3 binutils
+#   cmake ninja pkg-config python3 binutils
 #       configure, .pc files, pyds tests, linker-oracle (nm)
+#   ruff
+#       required Python formatter and linter for tools/lint.sh
 #   gcc/g++ / build-essential / base-devel
 #       Tier-1 C/C++ libs
 #   glib2 + GStreamer -dev
@@ -20,19 +23,26 @@
 #   gstreamer plugins-base/good/bad/ugly + tools
 #       filesrc, videotestsrc, h264parse (gst-plugins-bad),
 #       x264enc (gst-plugins-ugly) for a real Annex-B clip,
+#       mp4mux and matroskamux (gst-plugins-good) for sample fixtures,
 #       gst-launch-1.0
+#   gst-libav / gstreamer1.0-libav
+#       avdec_h264 software decode and avenc_mpeg4 for app MP4 sink tests
 #   yaml-cpp
 #       NvDsYamlParser (yml-parser packet)
+#   libjpeg-turbo
+#       nvimgcodec JPEG options and clean-room nvds_obj_encode JPEG fallback
+#   libtiff
+#       nvimgcodec TIFF round-trip and multipage fixtures
 #   librdkafka / hiredis
 #       nvmsgbroker Kafka + Redis protocol adapters
 #
 # Not installed by this script (optional, large / hardware-specific):
 #   ROCm HIP MIGraphX libva mesa-VCN  — AMD GPU path; install from distro/ROCm
 #   onnxruntime (MIGraphX EP)         — ORT fallback; not required for cpu-ci
-#   gst-libav / gstreamer1.0-libav    — avdec_h264 software decode
 set -eu
 
 usage() {
+    [ "$#" -eq 0 ] || echo "unknown argument: $1" >&2
     echo "usage: $0 [--print|--check|--help]" >&2
     exit 2
 }
@@ -46,7 +56,7 @@ case "${1:-}" in
         sed -n '2,28p' "$0"
         exit 0
         ;;
-    *) usage ;;
+    *) usage "$1" ;;
 esac
 
 id=unknown
@@ -62,6 +72,7 @@ fi
 DEB_PKGS="
 build-essential
 cmake
+ninja-build
 pkg-config
 libglib2.0-dev
 libgstreamer1.0-dev
@@ -70,11 +81,18 @@ gstreamer1.0-plugins-base
 gstreamer1.0-plugins-good
 gstreamer1.0-plugins-bad
 gstreamer1.0-plugins-ugly
+gstreamer1.0-libav
 gstreamer1.0-tools
+gir1.2-gst-rtsp-server-1.0
 libyaml-cpp-dev
+libjpeg-dev
+libturbojpeg0-dev
+libtiff-dev
 librdkafka-dev
 libhiredis-dev
 python3
+python3-pip
+python3-gi
 binutils
 "
 
@@ -82,6 +100,7 @@ binutils
 ARCH_PKGS="
 base-devel
 cmake
+ninja
 pkgconf
 glib2
 gstreamer
@@ -89,10 +108,16 @@ gst-plugins-base
 gst-plugins-good
 gst-plugins-bad
 gst-plugins-ugly
+gst-libav
+gst-rtsp-server
 yaml-cpp
+libjpeg-turbo
+libtiff
 librdkafka
 hiredis
 python
+python-gobject
+ruff
 binutils
 "
 
@@ -126,6 +151,10 @@ do_print() {
 }
 
 do_install() {
+    if [ -n "${IN_NIX_SHELL:-}" ]; then
+        echo "Nix dev shell active; verifying Nix-provided dependencies without system installation"
+        return
+    fi
     pkgs=$(flatten "$(pkgs_for_distro)")
     case "$id" in
         ubuntu | debian | linuxmint | pop)
@@ -166,13 +195,22 @@ do_install() {
             esac
             ;;
     esac
+    # Pin Ubuntu's Ruff to the CI and developer-shell version. Arch installs
+    # its distro package above.
+    case " $id $id_like " in
+        *" ubuntu "* | *" debian "*)
+            python3 -m pip install --break-system-packages --no-cache-dir 'ruff==0.16.7'
+            ;;
+    esac
 }
 
 do_check() {
     fail=0
     need_cmd cmake || fail=1
+    need_cmd ninja || fail=1
     need_cmd pkg-config || fail=1
     need_cmd python3 || fail=1
+    need_cmd ruff || fail=1
     need_cmd nm || fail=1
     if ! pkg-config --exists gstreamer-1.0; then
         echo "missing pkg-config: gstreamer-1.0" >&2
@@ -180,6 +218,14 @@ do_check() {
     fi
     if ! pkg-config --exists yaml-cpp; then
         echo "missing pkg-config: yaml-cpp" >&2
+        fail=1
+    fi
+    if ! pkg-config --exists libturbojpeg; then
+        echo "missing pkg-config: libturbojpeg (libturbojpeg0-dev / libjpeg-turbo)" >&2
+        fail=1
+    fi
+    if ! pkg-config --exists libtiff-4; then
+        echo "missing pkg-config: libtiff-4 (libtiff-dev / libtiff)" >&2
         fail=1
     fi
     if ! pkg-config --exists rdkafka; then
@@ -202,13 +248,33 @@ do_check() {
             echo "missing GStreamer element: x264enc (gst-plugins-ugly)" >&2
             fail=1
         fi
+        if ! gst-inspect-1.0 mp4mux >/dev/null 2>&1; then
+            echo "missing GStreamer element: mp4mux (gst-plugins-good / gstreamer1.0-plugins-good)" >&2
+            fail=1
+        fi
+        if ! gst-inspect-1.0 matroskamux >/dev/null 2>&1; then
+            echo "missing GStreamer element: matroskamux (gst-plugins-good / gstreamer1.0-plugins-good)" >&2
+            fail=1
+        fi
+        if ! gst-inspect-1.0 avenc_mpeg4 >/dev/null 2>&1; then
+            echo "missing GStreamer element: avenc_mpeg4 (gst-libav / gstreamer1.0-libav)" >&2
+            fail=1
+        fi
         if ! gst-inspect-1.0 filesrc >/dev/null 2>&1; then
             echo "missing GStreamer element: filesrc" >&2
             fail=1
         fi
     fi
+    if ! python3 -c 'import gi; gi.require_version("GstRtspServer", "1.0"); from gi.repository import GstRtspServer' >/dev/null 2>&1; then
+        echo "missing Python GstRtspServer GI binding (python3-gi + gir1.2-gst-rtsp-server-1.0 / python-gobject + gst-rtsp-server)" >&2
+        fail=1
+    fi
     if [ "$fail" -ne 0 ]; then
-        echo "install-cpu-deps --check failed. Run: sudo $0" >&2
+        if [ -n "${IN_NIX_SHELL:-}" ]; then
+            echo "Nix dev shell dependency check failed; review flake inputs and rerun nix develop" >&2
+        else
+            echo "install-cpu-deps --check failed. Install and verify with: sudo sh $0" >&2
+        fi
         exit 1
     fi
     echo "install-cpu-deps --check: ok"
@@ -217,5 +283,5 @@ do_check() {
 case "$MODE" in
     print) do_print ;;
     check) do_check ;;
-    install) do_install ;;
+    install) do_install; do_check ;;
 esac
