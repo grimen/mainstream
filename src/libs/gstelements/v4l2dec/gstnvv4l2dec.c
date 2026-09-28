@@ -28,22 +28,24 @@
     "video/x-h264, stream-format=(string){ byte-stream, avc, avc3 }, "                             \
     "alignment=(string){ au, nal }; "                                                              \
     "video/x-h265, stream-format=(string){ byte-stream, hvc1, hev1 }, "                            \
-    "alignment=(string){ au, nal }, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "               \
-    "video/x-av1, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "                                 \
-    "image/jpeg, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]; "                                  \
-    "video/x-mjpeg, width=(int)[ 1, MAX ], height=(int)[ 1, MAX ]"
+    "alignment=(string){ au, nal }; "                                                              \
+    "video/x-av1; image/jpeg; video/x-mjpeg"
 
 #define RAW_CAPS                                                                                   \
-    "video/x-raw(memory:NVMM), format=(string){ NV12, I420, Y444 }, "                              \
+    "video/x-raw(memory:NVMM), format=(string){ NV12, I420, Y444, P010_10LE, P012_LE, "           \
+    "I420_12LE, Y444_10LE, Y444_12LE }, "                                                         \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
-    "video/x-raw(memory:VAMemory), format=(string){ NV12, I420, Y444 }, "                          \
+    "video/x-raw(memory:VAMemory), format=(string){ NV12, I420, Y444, P010_10LE, P012_LE, "       \
+    "I420_12LE, Y444_10LE, Y444_12LE }, "                                                         \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
-    "video/x-raw(memory:DMABuf), format=(string){ NV12, I420, Y444, DMA_DRM }, "                   \
+    "video/x-raw(memory:DMABuf), format=(string){ NV12, I420, Y444, P010_10LE, P012_LE, "        \
+    "I420_12LE, Y444_10LE, Y444_12LE, DMA_DRM }, "                                                \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
-    "video/x-raw, format=(string){ NV12, I420, Y444 }, "                                           \
+    "video/x-raw, format=(string){ NV12, I420, Y444, P010_10LE, P012_LE, I420_12LE, "           \
+    "Y444_10LE, Y444_12LE }, "                                                                    \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]"
 
@@ -415,11 +417,53 @@ static void log_noop_once(GstNvV4l2Dec *self, guint bit, const char *name)
 static gboolean factory_accepts_caps(const char *name, const GstCaps *caps)
 {
     GstElementFactory *factory = gst_element_factory_find(name);
+    /* GStreamer gives vajpegdec rank NONE even when the device advertises
+     * JPEG VLD. An explicit nvv4l2decoder request may still select it. */
+    gboolean explicit_va_jpeg = name && g_str_has_prefix(name, "va") &&
+                                g_str_has_suffix(name, "jpegdec");
     gboolean accepts = factory && caps &&
-                       gst_plugin_feature_get_rank(GST_PLUGIN_FEATURE(factory)) > GST_RANK_NONE &&
+                       (explicit_va_jpeg ||
+                        gst_plugin_feature_get_rank(GST_PLUGIN_FEATURE(factory)) > GST_RANK_NONE) &&
                        gst_element_factory_can_sink_any_caps(factory, caps);
     if (factory)
         gst_object_unref(factory);
+    return accepts;
+}
+
+static gboolean va_factory_accepts_parsed_caps(const char *name, const GstCaps *caps)
+{
+    const char *parser = NULL;
+    const char *alignment = NULL;
+    GstCaps *parsed;
+    gboolean accepts;
+
+    if (factory_accepts_caps(name, caps))
+        return TRUE;
+    if (!caps || !name)
+        return FALSE;
+    if (g_str_has_suffix(name, "h264dec")) {
+        parser = "h264parse";
+        alignment = "au";
+    }
+    else if (g_str_has_suffix(name, "h265dec")) {
+        parser = "h265parse";
+        alignment = "au";
+    }
+    else if (g_str_has_suffix(name, "av1dec")) {
+        parser = "av1parse";
+        alignment = "frame";
+    }
+    if (!parser || !have_factory(parser))
+        return FALSE;
+    parsed = gst_caps_copy(caps);
+    for (guint i = 0; i < gst_caps_get_size(parsed); i++) {
+        GstStructure *s = gst_caps_get_structure(parsed, i);
+        gst_structure_set(s, "alignment", G_TYPE_STRING, alignment, NULL);
+        if (g_strcmp0(parser, "av1parse") == 0)
+            gst_structure_set(s, "stream-format", G_TYPE_STRING, "obu-stream", NULL);
+    }
+    accepts = factory_accepts_caps(name, parsed);
+    gst_caps_unref(parsed);
     return accepts;
 }
 
@@ -467,17 +511,17 @@ static gchar *pick_va_decoder_factory(const char *media, const GstCaps *caps)
         guint64 node = g_ascii_strtoull(device, &end, 10);
         if (end && *end == '\0' && node >= 128 && node <= 255) {
             gchar *named = g_strdup_printf("varenderD%" G_GUINT64_FORMAT "%s", node, suffix);
-            if (factory_accepts_caps(named, caps))
+            if (va_factory_accepts_parsed_caps(named, caps))
                 return named;
             g_free(named);
             gchar *path = g_strdup_printf("/dev/dri/renderD%" G_GUINT64_FORMAT, node);
-            gboolean fallback_matches = fallback && factory_accepts_caps(fallback, caps) &&
+            gboolean fallback_matches = fallback && va_factory_accepts_parsed_caps(fallback, caps) &&
                                         va_factory_uses_device(fallback, path);
             g_free(path);
             return fallback_matches ? g_strdup(fallback) : NULL;
         }
     }
-    return fallback && factory_accepts_caps(fallback, caps) ? g_strdup(fallback) : NULL;
+    return fallback && va_factory_accepts_parsed_caps(fallback, caps) ? g_strdup(fallback) : NULL;
 }
 
 static gboolean openh264_accepts_caps(const GstCaps *caps)
@@ -500,7 +544,8 @@ static gboolean openh264_accepts_caps(const GstCaps *caps)
     return accepts;
 }
 
-static const char *pick_sw_decoder_factory(const char *media, const GstCaps *caps)
+static const char *pick_sw_decoder_factory(const char *media, const GstCaps *caps,
+                                           gint skip_frames)
 {
     if (!media)
         return NULL;
@@ -508,6 +553,10 @@ static const char *pick_sw_decoder_factory(const char *media, const GstCaps *cap
         const GstStructure *input =
             caps && gst_caps_get_size(caps) > 0 ? gst_caps_get_structure(caps, 0) : NULL;
         const char *stream_format = input ? gst_structure_get_string(input, "stream-format") : NULL;
+        /* libav can skip non-reference pictures while decoding. OpenH264 is
+         * preferred for ordinary byte streams when frame skipping is off. */
+        if (skip_frames != 0 && have_factory("avdec_h264"))
+            return "avdec_h264";
         if (g_strcmp0(stream_format, "byte-stream") == 0 &&
             factory_accepts_caps("openh264dec", caps))
             return "openh264dec";
@@ -540,15 +589,44 @@ static const char *pick_sw_decoder_factory(const char *media, const GstCaps *cap
 static void apply_decoder_props(GstNvV4l2Dec *self)
 {
     GstElement *dec = self->decoder;
+    GstElementFactory *factory;
+    const char *factory_name;
     if (!dec || self->dummy)
         return;
+    factory = gst_element_get_factory(dec);
+    factory_name = factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : NULL;
     if (have_prop(dec, "low-latency"))
         g_object_set(dec, "low-latency", self->low_latency_mode, NULL);
     else if (have_prop(dec, "low-latency-mode"))
         g_object_set(dec, "low-latency-mode", self->low_latency_mode, NULL);
-    if (have_prop(dec, "discard-corrupted-frames") && self->enable_error_check)
-        g_object_set(dec, "discard-corrupted-frames", TRUE, NULL);
+    if (have_prop(dec, "discard-corrupted-frames"))
+        g_object_set(dec, "discard-corrupted-frames", self->enable_error_check, NULL);
+    if (have_prop(dec, "output-corrupt"))
+        g_object_set(dec, "output-corrupt", !self->enable_error_check, NULL);
+    /* Gst-libav's skip-frame enum uses 8 for non-reference pictures and 32
+     * for every picture except keyframes; the DS enum uses 1 and 2. */
+    if (factory_name && g_str_has_prefix(factory_name, "avdec_") &&
+        have_prop(dec, "skip-frame")) {
+        gint skip = self->skip_frames == 1 ? 8 : self->skip_frames == 2 ? 32 : 0;
+        g_object_set(dec, "skip-frame", skip, NULL);
+    }
     log_noop_once(self, 0, "unmapped-nvidia-props");
+}
+
+static GstPadProbeReturn skip_encoded_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GstNvV4l2Dec *self = user;
+    GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+    (void)pad;
+    if (!buffer)
+        return GST_PAD_PROBE_OK;
+    /* Parser/encoder flags are portable across VA, libav and OpenH264. Drop
+     * the selected encoded pictures before decoding so runtime changes take
+     * effect even when the backend cannot change its skip policy live. */
+    if ((self->skip_frames == 2 && GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_DELTA_UNIT)) ||
+        (self->skip_frames == 1 && GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_DROPPABLE)))
+        return GST_PAD_PROBE_DROP;
+    return GST_PAD_PROBE_OK;
 }
 
 static void drop_child(GstNvV4l2Dec *self, GstElement **slot)
@@ -647,18 +725,45 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
     const GstStructure *input =
         incaps && gst_caps_get_size(incaps) > 0 ? gst_caps_get_structure(incaps, 0) : NULL;
     gint width, height;
-    /* RTSP depayloaders can provide AVC codec_data before width and height.
-     * The VA decoder requires both fields; h264parse derives them from SPS. */
-    gboolean parse_va_h264 = va && g_str_has_suffix(factory, "h264dec") && input &&
-                             (!gst_structure_get_int(input, "width", &width) ||
-                              !gst_structure_get_int(input, "height", &height));
+    /* Depayloaders can provide codec data before dimensions. VA decoders need
+     * parsed caps; the matching OSS parser derives dimensions from the stream. */
+    gboolean missing_dimensions = input &&
+                                  (!gst_structure_get_int(input, "width", &width) ||
+                                   !gst_structure_get_int(input, "height", &height));
+    const char *input_alignment = input ? gst_structure_get_string(input, "alignment") : NULL;
+    const char *input_stream_format =
+        input ? gst_structure_get_string(input, "stream-format") : NULL;
+    const char *parser_factory = NULL;
+    if (va) {
+        if (g_str_has_suffix(factory, "h264dec") &&
+            (missing_dimensions || g_strcmp0(input_alignment, "au") != 0))
+            parser_factory = "h264parse";
+        else if (g_str_has_suffix(factory, "h265dec") &&
+                 (missing_dimensions || g_strcmp0(input_alignment, "au") != 0))
+            parser_factory = "h265parse";
+        else if (g_str_has_suffix(factory, "av1dec") &&
+                 (missing_dimensions || g_strcmp0(input_alignment, "frame") != 0 ||
+                  g_strcmp0(input_stream_format, "obu-stream") != 0))
+            parser_factory = "av1parse";
+        else if (g_str_has_suffix(factory, "jpegdec") && missing_dimensions)
+            parser_factory = "jpegparse";
+    }
 
     self->decoder = gst_element_factory_make(factory, "dec");
     if (!self->decoder)
         return FALSE;
-    if (parse_va_h264 ||
+    {
+        GstPad *decoder_sink = gst_element_get_static_pad(self->decoder, "sink");
+        if (decoder_sink) {
+            gst_pad_add_probe(decoder_sink, GST_PAD_PROBE_TYPE_BUFFER, skip_encoded_probe, self,
+                              NULL);
+            gst_object_unref(decoder_sink);
+        }
+    }
+    if (parser_factory ||
         (g_strcmp0(factory, "openh264dec") == 0 && !factory_accepts_caps("openh264dec", incaps))) {
-        self->parser = gst_element_factory_make("h264parse", "parser");
+        self->parser = gst_element_factory_make(parser_factory ? parser_factory : "h264parse",
+                                                "parser");
         if (!self->parser)
             return FALSE;
         chain[n++] = self->parser;
@@ -734,7 +839,7 @@ static gboolean gst_nv_v4l2_dec_build_inner(GstNvV4l2Dec *self, GstCaps *caps)
     }
     factory = va_failed && g_strcmp0(media, "video/x-h264") == 0 && have_factory("avdec_h264")
                   ? "avdec_h264"
-                  : pick_sw_decoder_factory(media, caps);
+                  : pick_sw_decoder_factory(media, caps, self->skip_frames);
     if (factory) {
         if (gst_nv_v4l2_dec_try_factory(self, factory, TRUE, caps))
             return TRUE;
@@ -938,6 +1043,8 @@ static void gst_nv_v4l2_dec_set_property(GObject *obj, guint prop_id, const GVal
             break;
         case PROP_ENABLE_ERROR_CHECK:
             self->enable_error_check = g_value_get_boolean(value);
+            if (self->built)
+                apply_decoder_props(self);
             break;
         case PROP_ENABLE_FRAME_TYPE_REPORTING:
             self->enable_frame_type_reporting = g_value_get_boolean(value);
@@ -971,6 +1078,8 @@ static void gst_nv_v4l2_dec_set_property(GObject *obj, guint prop_id, const GVal
             break;
         case PROP_SKIP_FRAMES:
             self->skip_frames = g_value_get_enum(value);
+            if (self->built)
+                apply_decoder_props(self);
             break;
         case PROP_HW_DECODE:
             self->hw_decode = g_value_get_boolean(value);
