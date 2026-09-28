@@ -327,7 +327,8 @@ static int parse_detector(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObject
  * the sample ResNet detector. Decode them into the same packed detector
  * contract, then use the shared cluster and metadata path above. */
 static int parse_resnet_pair(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObjectMeta *parent,
-                             NvDsInferTensorMeta *tensor, const NvDsPostprocessCfg *cfg)
+                             const NvDsRoiMeta *roi, NvDsInferTensorMeta *tensor,
+                             const NvDsPostprocessCfg *cfg)
 {
     NvDsInferLayerInfo *cov_layer = nullptr, *box_layer = nullptr;
     std::vector<unsigned char> cov_device, box_device;
@@ -357,10 +358,14 @@ static int parse_resnet_pair(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObj
     size_t grid_size = (size_t)width * height;
     guint stride_x = (tensor->network_info.width + width - 1) / width;
     guint stride_y = (tensor->network_info.height + height - 1) / height;
-    float roi_width = parent ? parent->rect_params.width : (float)frame->source_frame_width;
-    float roi_height = parent ? parent->rect_params.height : (float)frame->source_frame_height;
-    float offset_x = parent ? parent->rect_params.left : 0.f;
-    float offset_y = parent ? parent->rect_params.top : 0.f;
+    float roi_width = roi      ? roi->roi.width
+                      : parent ? parent->rect_params.width
+                               : (float)frame->source_frame_width;
+    float roi_height = roi      ? roi->roi.height
+                       : parent ? parent->rect_params.height
+                                : (float)frame->source_frame_height;
+    float offset_x = roi ? roi->roi.left : parent ? parent->rect_params.left : 0.f;
+    float offset_y = roi ? roi->roi.top : parent ? parent->rect_params.top : 0.f;
     if (roi_width <= 0.f || roi_height <= 0.f)
         return 0;
     float ratio_x = (float)tensor->network_info.width / roi_width;
@@ -372,6 +377,12 @@ static int parse_resnet_pair(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObj
             padding_x = ((float)tensor->network_info.width - ratio_x * roi_width) * .5f;
             padding_y = ((float)tensor->network_info.height - ratio_y * roi_height) * .5f;
         }
+    }
+    if (roi && roi->scale_ratio_x > 0.0 && roi->scale_ratio_y > 0.0) {
+        ratio_x = (float)roi->scale_ratio_x;
+        ratio_y = (float)roi->scale_ratio_y;
+        padding_x = (float)roi->offset_left;
+        padding_y = (float)roi->offset_top;
     }
     float roi_right = offset_x + roi_width;
     float roi_bottom = offset_y + roi_height;
@@ -630,7 +641,8 @@ static int parse_segmentation(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsOb
 }
 
 static int parse_tensor(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObjectMeta *target,
-                        NvDsInferTensorMeta *tensor, const NvDsPostprocessCfg *cfg)
+                        const NvDsRoiMeta *roi, NvDsInferTensorMeta *tensor,
+                        const NvDsPostprocessCfg *cfg)
 {
     if (!batch || !frame || !tensor || !cfg || tensor->unique_id != cfg->unique_id)
         return 0;
@@ -639,7 +651,7 @@ static int parse_tensor(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObjectMe
     if (cfg->network_type == 0 && cfg->output_blobs.size() >= 2 &&
         cfg->output_blobs[0] == "output_cov/Sigmoid" &&
         cfg->output_blobs[1] == "output_bbox/BiasAdd")
-        return parse_resnet_pair(batch, frame, target, tensor, cfg);
+        return parse_resnet_pair(batch, frame, target, roi, tensor, cfg);
     NvDsInferLayerInfo *layer = nullptr;
     std::vector<unsigned char> device_copy;
     std::vector<float> converted;
@@ -661,12 +673,19 @@ static int parse_tensor(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObjectMe
 int nvdspostprocess_parse_tensor(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
                                  NvDsInferTensorMeta *tensor, const NvDsPostprocessCfg *cfg)
 {
-    return parse_tensor(batch, frame, nullptr, tensor, cfg);
+    return parse_tensor(batch, frame, nullptr, nullptr, tensor, cfg);
 }
 
 int nvdspostprocess_parse_tensor_for_object(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
                                             NvDsObjectMeta *target, NvDsInferTensorMeta *tensor,
                                             const NvDsPostprocessCfg *cfg)
 {
-    return parse_tensor(batch, frame, target, tensor, cfg);
+    return parse_tensor(batch, frame, target, nullptr, tensor, cfg);
+}
+
+int nvdspostprocess_parse_tensor_for_roi(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
+                                         NvDsRoiMeta *roi, NvDsInferTensorMeta *tensor,
+                                         const NvDsPostprocessCfg *cfg)
+{
+    return parse_tensor(batch, frame, roi ? roi->object_meta : nullptr, roi, tensor, cfg);
 }

@@ -188,6 +188,27 @@ static void parse_user_list(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObje
     }
 }
 
+static void parse_preprocessor_rois(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
+                                    const NvDsPostprocessCfg *cfg)
+{
+    for (GList *l = frame->frame_user_meta_list; l; l = l->next) {
+        NvDsUserMeta *um = (NvDsUserMeta *)l->data;
+        if (!um || um->base_meta.meta_type != NVDS_ROI_META || !um->user_meta_data)
+            continue;
+        NvDsRoiMeta *roi = (NvDsRoiMeta *)um->user_meta_data;
+        if (roi->frame_meta && roi->frame_meta != frame)
+            continue;
+        for (GList *r = roi->roi_user_meta_list; r; r = r->next) {
+            NvDsUserMeta *tensor_um = (NvDsUserMeta *)r->data;
+            if (!tensor_um || tensor_um->base_meta.meta_type != NVDSINFER_TENSOR_OUTPUT_META ||
+                !tensor_um->user_meta_data)
+                continue;
+            nvdspostprocess_parse_tensor_for_roi(
+                batch, frame, roi, (NvDsInferTensorMeta *)tensor_um->user_meta_data, cfg);
+        }
+    }
+}
+
 static GstFlowReturn gst_nvdspostprocess_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
 {
     GstNvDsPostProcess *self = GST_NVDSPOSTPROCESS(trans);
@@ -203,15 +224,19 @@ static GstFlowReturn gst_nvdspostprocess_transform_ip(GstBaseTransform *trans, G
         NvDsFrameMeta *fm = (NvDsFrameMeta *)f->data;
         if (!fm)
             continue;
-        parse_user_list(batch, fm, NULL, fm->frame_user_meta_list, &self->cfg);
-        for (GList *o = fm->obj_meta_list; o; o = o->next) {
-            NvDsObjectMeta *obj = (NvDsObjectMeta *)o->data;
-            if (obj)
-                parse_user_list(batch, fm, obj, obj->obj_user_meta_list, &self->cfg);
+        if (self->preprocessor_support)
+            parse_preprocessor_rois(batch, fm, &self->cfg);
+        else {
+            parse_user_list(batch, fm, NULL, fm->frame_user_meta_list, &self->cfg);
+            for (GList *o = fm->obj_meta_list; o; o = o->next) {
+                NvDsObjectMeta *obj = (NvDsObjectMeta *)o->data;
+                if (obj)
+                    parse_user_list(batch, fm, obj, obj->obj_user_meta_list, &self->cfg);
+            }
         }
     }
     /* Batch-level tensor: attach onto first frame. */
-    if (batch->frame_meta_list) {
+    if (!self->preprocessor_support && batch->frame_meta_list) {
         NvDsFrameMeta *fm = (NvDsFrameMeta *)batch->frame_meta_list->data;
         parse_user_list(batch, fm, NULL, batch->batch_user_meta_list, &self->cfg);
     }

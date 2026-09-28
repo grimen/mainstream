@@ -13,6 +13,7 @@
 #include "gstnvdsinfer.h"
 #pragma GCC diagnostic pop
 #include "nvdsmeta.h"
+#include "nvds_roi_meta.h"
 #include "postprocess_cfg.h"
 
 #ifdef __cplusplus
@@ -26,6 +27,9 @@ int nvdspostprocess_parse_tensor(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
 int nvdspostprocess_parse_tensor_for_object(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
                                             NvDsObjectMeta *target, NvDsInferTensorMeta *tensor,
                                             const NvDsPostprocessCfg *cfg);
+int nvdspostprocess_parse_tensor_for_roi(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
+                                         NvDsRoiMeta *roi, NvDsInferTensorMeta *tensor,
+                                         const NvDsPostprocessCfg *cfg);
 
 #ifdef __cplusplus
 }
