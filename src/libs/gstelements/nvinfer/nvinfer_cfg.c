@@ -373,7 +373,9 @@ static gboolean valid_numeric_value(const char *key, const char *val)
     if (strcmp(key, "dump-input-tensor") == 0 || strcmp(key, "dump-output-tensor") == 0 ||
         strcmp(key, "overwrite-input-tensor") == 0 || strcmp(key, "overwrite-output-tensor") == 0)
         return parse_uint(val, &u) && u <= 1;
-    if (strcmp(key, "output-tensor-meta") == 0 || strcmp(key, "output-instance-mask") == 0)
+    if (strcmp(key, "output-tensor-meta") == 0)
+        return parse_bool(val, &b);
+    if (strcmp(key, "output-instance-mask") == 0)
         return parse_bool(val, &b) && !b;
     if (strcmp(key, "border-color") == 0 || strcmp(key, "bg-color") == 0)
         return parse_rgba(val, color);
@@ -807,7 +809,7 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
     else if (strcmp(key, "symmetric-padding") == 0)
         parse_bool(val, &cfg->symmetric_padding);
     else if (strcmp(key, "output-tensor-meta") == 0)
-        cfg->output_tensor_meta = FALSE;
+        parse_bool(val, &cfg->output_tensor_meta);
     else if (strcmp(key, "output-instance-mask") == 0)
         cfg->output_instance_mask = FALSE;
     else if (strcmp(key, "pre-cluster-threshold") == 0)

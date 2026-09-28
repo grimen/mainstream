@@ -372,7 +372,6 @@ static void test_unsupported_config_key_gate(void)
     const char *unsupported[] = {
         "[property]\nbatch-size=2\nmodel-file=model.caffemodel\n",
         "[property]\nmodel-engine-file=model.engine\n",
-        "[property]\noutput-tensor-meta=1\n",
         "[property]\noutput-instance-mask=true\n",
         "[property]\nlayer-device-precision=output:fp16:gpu\n",
         "[property]\nmaintain-aspect-ratio=maybe\n",
@@ -389,6 +388,12 @@ static void test_unsupported_config_key_gate(void)
           "write supported tensor-meta config");
     CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && cfg.input_tensor_meta,
           "input tensor metadata config is supported");
+    g_clear_error(&err);
+    CHECK(
+        g_file_set_contents(path, "[property]\nbatch-size=4\noutput-tensor-meta=true\n", -1, NULL),
+        "write output tensor metadata config");
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && cfg.output_tensor_meta,
+          "output tensor metadata config is supported");
     g_clear_error(&err);
     CHECK(g_file_set_contents(path,
                               "[property]\nbatch-size=3\nenable-dla=1\n"
@@ -861,6 +866,30 @@ static void test_no_closed_link_edges(const char *self)
     CHECK(!needed_has(buf, "libmigraphx_c"), "no linked libmigraphx_c (dlopen only)");
 }
 
+static void test_output_tensor_requires_model(void)
+{
+    GError *err = NULL;
+    GstElement *pipe = gst_parse_launch(
+        "videotestsrc num-buffers=1 ! video/x-raw,format=NV12,width=32,height=32 ! "
+        "nvinfer output-tensor-meta=true ! fakesink sync=false",
+        &err);
+    CHECK(pipe != NULL && err == NULL, "tensor-meta model gate pipeline parses");
+    g_clear_error(&err);
+    if (!pipe)
+        return;
+    GstBus *bus = gst_element_get_bus(pipe);
+    gst_element_set_state(pipe, GST_STATE_PLAYING);
+    GstMessage *msg =
+        gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+    CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR,
+          "requested output tensor cannot silently use dummy backend");
+    if (msg)
+        gst_message_unref(msg);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    gst_object_unref(pipe);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -884,6 +913,7 @@ int main(int argc, char **argv)
     test_secondary_config_keys();
     test_dummy_passthrough();
     test_dummy_secondary_eos();
+    test_output_tensor_requires_model();
     test_no_closed_link_edges(argv[0]);
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

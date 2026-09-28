@@ -417,7 +417,7 @@ static void start_async_worker(GstNvInfer *self)
 {
     if (self->async_worker || !self->cfg.classifier_async_mode ||
         self->cfg.process_mode != PROCESS_MODEL_OBJECTS || self->cfg.network_type != 1 ||
-        !nvinfer_engine_ready(self->engine))
+        self->cfg.output_tensor_meta || !nvinfer_engine_ready(self->engine))
         return;
     self->async_tasks = g_async_queue_new();
     self->async_results = g_async_queue_new();
@@ -587,6 +587,7 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
             break;
         case PROP_OUTPUT_TENSOR_META:
             self->cfg.output_tensor_meta = g_value_get_boolean(value);
+            reopen_engine(self);
             break;
         case PROP_OUTPUT_INSTANCE_MASK:
             self->cfg.output_instance_mask = g_value_get_boolean(value);
@@ -839,10 +840,10 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
 
     if (!nvinfer_engine_ready(self->engine)) {
         nvinfer_engine_bind_surface(self->engine, NULL, 0);
-        if (self->input_tensor_meta) {
+        if (self->input_tensor_meta || self->cfg.output_tensor_meta) {
             GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND,
                               ("nvinfer model backend unavailable for tensor metadata"),
-                              ("configure a loadable model before input-tensor-from-meta=1"));
+                              ("configure a loadable model before requesting tensor metadata"));
             return GST_FLOW_ERROR;
         }
         return GST_FLOW_OK;

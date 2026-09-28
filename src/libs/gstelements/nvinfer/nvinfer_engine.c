@@ -24,6 +24,7 @@
 #endif
 #include "nvds_roi_gather.h"
 #include "nvdsinfer.h"
+#include "gstnvdsinfer.h"
 #include "nvinfer_cluster.h"
 #include "nvinfer_custom_parser.h"
 #include "nvinfer_plugin.h"
@@ -120,6 +121,123 @@ static size_t output_bytes(const ProviderTensor *tensor)
         elements *= (size_t)tensor->shape[i];
     }
     return elements <= SIZE_MAX / sizeof(float) ? elements * sizeof(float) : 0;
+}
+
+static void tensor_meta_free(NvDsInferTensorMeta *tensor)
+{
+    if (!tensor)
+        return;
+    for (guint i = 0; i < tensor->num_output_layers; i++) {
+        g_free((gpointer)tensor->output_layers_info[i].layerName);
+        g_free(tensor->out_buf_ptrs_host[i]);
+    }
+    g_free(tensor->output_layers_info);
+    g_free(tensor->out_buf_ptrs_host);
+    g_free(tensor->out_buf_ptrs_dev);
+    g_free(tensor);
+}
+
+static void tensor_meta_release(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *user = data;
+    tensor_meta_free(user ? user->user_meta_data : NULL);
+}
+
+static gpointer tensor_meta_copy(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *user = data;
+    NvDsInferTensorMeta *src = user ? user->user_meta_data : NULL;
+    if (!src)
+        return NULL;
+    NvDsInferTensorMeta *dst = g_new0(NvDsInferTensorMeta, 1);
+    *dst = *src;
+    dst->output_layers_info = g_new0(NvDsInferLayerInfo, src->num_output_layers);
+    dst->out_buf_ptrs_host = g_new0(void *, src->num_output_layers);
+    dst->out_buf_ptrs_dev = g_new0(void *, src->num_output_layers);
+    dst->priv_data = NULL;
+    for (guint i = 0; i < src->num_output_layers; i++) {
+        dst->output_layers_info[i] = src->output_layers_info[i];
+        dst->output_layers_info[i].layerName = g_strdup(src->output_layers_info[i].layerName);
+        dst->output_layers_info[i].buffer = NULL;
+        size_t bytes = (size_t)src->output_layers_info[i].inferDims.numElements * sizeof(float);
+        dst->out_buf_ptrs_host[i] = g_memdup2(src->out_buf_ptrs_host[i], bytes);
+    }
+    return dst;
+}
+
+static gboolean attach_tensor_meta(NvInferEngine *e, const ProviderTensor *outputs, int32_t count,
+                                   guint c, guint h, guint w, NvDsBatchMeta *batch,
+                                   NvDsFrameMeta *frame, NvDsObjectMeta *obj)
+{
+    if (!e->cfg.output_tensor_meta)
+        return TRUE;
+    if (!outputs || count <= 0 || !batch || !frame)
+        return FALSE;
+    NvDsInferTensorMeta *tensor = g_new0(NvDsInferTensorMeta, 1);
+    tensor->unique_id = e->cfg.unique_id;
+    tensor->num_output_layers = (guint)count;
+    tensor->output_layers_info = g_new0(NvDsInferLayerInfo, count);
+    tensor->out_buf_ptrs_host = g_new0(void *, count);
+    tensor->out_buf_ptrs_dev = g_new0(void *, count);
+    tensor->gpu_id = (gint)e->cfg.gpu_id;
+    tensor->network_info = (NvDsInferNetworkInfo){.width = w, .height = h, .channels = c};
+    tensor->maintain_aspect_ratio = e->cfg.maintain_aspect;
+    tensor->symmetric_padding = e->cfg.symmetric_padding;
+    for (int32_t i = 0; i < count; i++) {
+        const ProviderTensor *out = &outputs[i];
+        size_t bytes = output_bytes(out);
+        if (!bytes || out->shape_len < 1 || out->shape_len > NVDSINFER_MAX_DIMS + 1 ||
+            out->shape[0] != 1 || bytes / sizeof(float) > G_MAXUINT) {
+            tensor_meta_free(tensor);
+            return FALSE;
+        }
+        NvDsInferLayerInfo *layer = &tensor->output_layers_info[i];
+        layer->dataType = FLOAT;
+        layer->bindingIndex = i;
+        layer->layerName = g_strdup(out->name && out->name[0] ? out->name : "output");
+        layer->inferDims.numDims = out->shape_len > 1 ? (guint)out->shape_len - 1 : 1;
+        if (out->shape_len == 1)
+            layer->inferDims.d[0] = 1;
+        else
+            for (int32_t d = 1; d < out->shape_len; d++)
+                layer->inferDims.d[d - 1] = (guint)out->shape[d];
+        layer->inferDims.numElements = (guint)(bytes / sizeof(float));
+        tensor->out_buf_ptrs_host[i] = g_try_malloc(bytes);
+        if (!tensor->out_buf_ptrs_host[i]) {
+            tensor_meta_free(tensor);
+            return FALSE;
+        }
+        if (out->device) {
+#ifdef MAINSTREAM_HAVE_HIP
+            if (hipMemcpy(tensor->out_buf_ptrs_host[i], out->ptr, bytes, hipMemcpyDeviceToHost) !=
+                hipSuccess) {
+                tensor_meta_free(tensor);
+                return FALSE;
+            }
+#else
+            tensor_meta_free(tensor);
+            return FALSE;
+#endif
+        }
+        else
+            memcpy(tensor->out_buf_ptrs_host[i], out->ptr, bytes);
+    }
+    NvDsUserMeta *user = nvds_acquire_user_meta_from_pool(batch);
+    if (!user) {
+        tensor_meta_free(tensor);
+        return FALSE;
+    }
+    user->base_meta.meta_type = NVDSINFER_TENSOR_OUTPUT_META;
+    user->base_meta.copy_func = tensor_meta_copy;
+    user->base_meta.release_func = tensor_meta_release;
+    user->user_meta_data = tensor;
+    if (obj)
+        nvds_add_user_meta_to_obj(obj, user);
+    else
+        nvds_add_user_meta_to_frame(frame, user);
+    return TRUE;
 }
 
 static gboolean raw_output_layer(NvInferEngine *e, const ProviderTensor *tensor, size_t bytes)
@@ -1758,14 +1876,18 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
                 parse_yolo(e, hp, selected[0].shape, selected[0].shape_len, fw, fh, frame, batch);
         }
         g_free(hold);
-        /* Other / seg: pixels unchanged; optional tensor-meta is a later packet. */
+        /* Other / seg: pixels unchanged; output tensors can be consumed downstream. */
     }
+    gboolean meta_ok = attach_tensor_meta(e, selected, n_selected, (guint)C, (guint)H, (guint)W,
+                                          batch, frame, NULL);
+    if (!meta_ok)
+        GST_ERROR("nvinfer: output tensor metadata attachment failed for frame");
     g_free(selected);
     if (outs && e->ctx)
         provider_outputs_release(e->ctx, outs);
     if (!e->bound_tensor)
         release_inbuf(inbuf, in_dev);
-    return TRUE;
+    return meta_ok;
 }
 
 gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
@@ -1936,12 +2058,16 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
         }
         g_free(hold);
     }
+    gboolean meta_ok = attach_tensor_meta(e, selected, n_selected, (guint)C, (guint)H, (guint)W,
+                                          batch, frame, obj);
+    if (!meta_ok)
+        GST_ERROR("nvinfer: output tensor metadata attachment failed for object");
     g_free(selected);
     provider_outputs_release(e->ctx, outs);
     if (!e->bound_tensor)
         release_inbuf(inbuf, in_dev);
     e->active_parent = NULL;
-    return TRUE;
+    return meta_ok;
 }
 
 gboolean nvinfer_engine_infer_objects(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,

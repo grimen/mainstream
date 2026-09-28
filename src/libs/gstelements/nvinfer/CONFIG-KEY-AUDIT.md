@@ -14,8 +14,13 @@ config-file behavior; GObject properties have their own tests.
 `int8-calib-file` is parsed but has no calibrator effect; the runtime warns and
 uses the separate MIGraphX quantization path. `model-engine-file` works as an
 ONNX/MXR alias or alongside `onnx-file`; a TensorRT `.engine` without ONNX is
-rejected. `output-tensor-meta` and `output-instance-mask` currently accept only
-false because the runtime does not emit those metadata forms. Per-class
+rejected. `output-tensor-meta=true` attaches `NVDSINFER_TENSOR_OUTPUT_META`
+to primary frames or secondary objects. The metadata owns FP32 host copies of
+the selected output layers, including HIP device outputs, and has deep-copy
+and release callbacks. A requested output tensor requires a loadable model;
+secondary classifier inference runs synchronously when output tensor metadata
+is enabled so its tensor remains on the corresponding object. `output-instance-mask`
+still accepts only false. Per-class
 `class-attrs-N` groups can override pre/post thresholds, detected size bounds,
 box colors, and clustering thresholds/topk; keys outside that subset are rejected rather than applied
 globally. `output-blob-names` selects and orders the provider outputs. Tensor
@@ -23,7 +28,7 @@ dump/overwrite keys use binary float files; overwrite files must be configured,
 and a short read fails inference without partially replacing a host tensor.
 `parse-classifier-func-name` loads the open classifier-parser ABI and attaches
 returned labels on secondary objects or full-frame results.
-`raw-output-file-write` writes the input and all model output layers as
+`raw-output-file-write` writes all model output layers as
 per-batch binary files using the upstream naming pattern. Unknown keys retain the fork's warn-and-ignore
 behavior.
 
@@ -38,8 +43,22 @@ same validation applies to INI and YAML reloads.
 This makes unsupported config behavior visible and prevents a rejected reload
 from changing the last valid configuration. It does **not** establish full
 DeepStream config parity: the 23 rejected keys and remaining per-class settings remain
-unimplemented. The strict AMD/MIGraphX YAML pipeline test covers the loaded
-model path, engine creation, and EOS on hardware.
+unimplemented. The tiny ONNX/YAML test verifies model load, inference, output
+tensor metadata, and EOS when `NVINFER_STRICT_HARDWARE=1` forbids a skip. That
+flag does not prove MIGraphX selected its GPU target: the provider can fall back
+to its reference target. Separately, `nvinfer_migraphx_device` verifies HIP
+allocation, device input and output tensors, device-to-host copy of the output,
+and the numerical Add result on the RX 7900 XT host. It proves the HIP device
+tensor path, but does not expose the selected MIGraphX compile target.
+A tiny ONNX secondary check verifies distinct output tensors for two objects
+and that their copies remain readable after the original batch and engine are
+destroyed. Tensor metadata
+currently requires FP32 output with a leading batch dimension of one and at
+most eight per-sample dimensions; fixed batches greater than one and outputs
+with a squeezed batch axis are rejected when metadata is requested.
+Before interpreting a GPU test result, run `tools/gpu-access-preflight.sh` in
+the same execution context. Exit 2 means that context could not verify GPU
+access; it does not establish that the host lacks a GPU.
 
 [#324](https://github.com/grimen/mainstream/issues/324) implements the six secondary
 object/ROI keys: tracked-result history, async classifier attachment, secondary

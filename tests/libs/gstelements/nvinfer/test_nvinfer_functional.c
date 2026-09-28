@@ -8,6 +8,8 @@
  */
 #include <dlfcn.h>
 #include <gst/gst.h>
+#include <gst/video/video.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +17,8 @@
 #include <unistd.h>
 
 #include "gstnvinfer.h"
+#include "gstnvdsinfer.h"
+#include "gstnvdsmeta.h"
 #include "nvinfer_cfg.h"
 #include "nvinfer_engine.h"
 #include "provider.h"
@@ -121,6 +125,123 @@ static void test_tiny_add_engine(const char *onnx)
     nvinfer_engine_close(eng);
 }
 
+static void test_tiny_add_secondary_tensor_meta(const char *onnx)
+{
+    NvInferCfg cfg;
+    nvinfer_cfg_init(&cfg);
+    g_strlcpy(cfg.onnx_file, onnx, sizeof cfg.onnx_file);
+    cfg.network_type = 100;
+    cfg.process_mode = 2;
+    cfg.infer_c = 3;
+    cfg.infer_h = 8;
+    cfg.infer_w = 8;
+    cfg.batch_size = 1;
+    cfg.unique_id = 2;
+    cfg.output_tensor_meta = TRUE;
+    NvInferEngine *eng = nvinfer_engine_open(&cfg);
+    CHECK(eng && nvinfer_engine_ready(eng), "secondary tensor engine ready");
+    if (!eng)
+        return;
+
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, 64, 64);
+    GstBuffer *buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    gst_buffer_memset(buf, 0, 128, info.size);
+    GstVideoFrame vf;
+    gboolean mapped = gst_video_frame_map(&vf, &info, buf, GST_MAP_READWRITE);
+    CHECK(mapped, "secondary tensor frame maps");
+    if (mapped) {
+        guint8 *y = GST_VIDEO_FRAME_PLANE_DATA(&vf, 0);
+        gint stride = GST_VIDEO_FRAME_PLANE_STRIDE(&vf, 0);
+        for (int row = 40; row < 56; row++)
+            memset(y + row * stride + 40, 235, 16);
+        NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+        frame->source_frame_width = 64;
+        frame->source_frame_height = 64;
+        nvds_add_frame_meta_to_batch(batch, frame);
+        NvDsObjectMeta *obj = nvds_acquire_obj_meta_from_pool(batch);
+        obj->rect_params.left = 8;
+        obj->rect_params.top = 8;
+        obj->rect_params.width = 32;
+        obj->rect_params.height = 32;
+        nvds_add_obj_meta_to_frame(frame, obj, NULL);
+        NvDsObjectMeta *obj2 = nvds_acquire_obj_meta_from_pool(batch);
+        obj2->rect_params.left = 40;
+        obj2->rect_params.top = 40;
+        obj2->rect_params.width = 16;
+        obj2->rect_params.height = 16;
+        nvds_add_obj_meta_to_frame(frame, obj2, NULL);
+        CHECK(nvinfer_engine_infer_object(eng, &vf, frame, batch, obj),
+              "first secondary object inference succeeds");
+        CHECK(nvinfer_engine_infer_object(eng, &vf, frame, batch, obj2),
+              "second secondary object inference succeeds");
+        NvDsUserMeta *user = obj->obj_user_meta_list ? obj->obj_user_meta_list->data : NULL;
+        NvDsInferTensorMeta *tensor = user ? user->user_meta_data : NULL;
+        NvDsUserMeta *user2 = obj2->obj_user_meta_list ? obj2->obj_user_meta_list->data : NULL;
+        NvDsInferTensorMeta *tensor2 = user2 ? user2->user_meta_data : NULL;
+        CHECK(user && user->base_meta.meta_type == NVDSINFER_TENSOR_OUTPUT_META && tensor &&
+                  tensor->unique_id == 2 && tensor->num_output_layers > 0 &&
+                  tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0],
+              "secondary output tensor attaches to object");
+        CHECK(frame->frame_user_meta_list == NULL, "secondary tensor stays on object");
+        CHECK(user2 && user2->base_meta.meta_type == NVDSINFER_TENSOR_OUTPUT_META && tensor &&
+                  tensor->out_buf_ptrs_host && tensor2 && tensor2 != tensor &&
+                  tensor2->out_buf_ptrs_host &&
+                  tensor2->out_buf_ptrs_host[0] != tensor->out_buf_ptrs_host[0],
+              "two secondary objects retain separate output tensors");
+        float first = tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0]
+                          ? ((float *)tensor->out_buf_ptrs_host[0])[0]
+                          : 0.f;
+        float second = tensor2 && tensor2->out_buf_ptrs_host && tensor2->out_buf_ptrs_host[0]
+                           ? ((float *)tensor2->out_buf_ptrs_host[0])[0]
+                           : 0.f;
+        CHECK(first != second, "distinct object crops produce distinct output values");
+        NvDsBatchMeta *copy = nvds_batch_meta_copy_func(batch, NULL);
+        NvDsFrameMeta *copied_frame =
+            copy && copy->frame_meta_list ? copy->frame_meta_list->data : NULL;
+        NvDsObjectMeta *copied_obj = NULL, *copied_obj2 = NULL;
+        for (NvDsMetaList *it = copied_frame ? copied_frame->obj_meta_list : NULL; it;
+             it = it->next) {
+            NvDsObjectMeta *candidate = it->data;
+            if (candidate && candidate->rect_params.width == 32)
+                copied_obj = candidate;
+            if (candidate && candidate->rect_params.width == 16)
+                copied_obj2 = candidate;
+        }
+        NvDsUserMeta *copied_user = copied_obj && copied_obj->obj_user_meta_list
+                                        ? copied_obj->obj_user_meta_list->data
+                                        : NULL;
+        NvDsInferTensorMeta *copied_tensor = copied_user ? copied_user->user_meta_data : NULL;
+        NvDsUserMeta *copied_user2 = copied_obj2 && copied_obj2->obj_user_meta_list
+                                         ? copied_obj2->obj_user_meta_list->data
+                                         : NULL;
+        NvDsInferTensorMeta *copied_tensor2 = copied_user2 ? copied_user2->user_meta_data : NULL;
+        CHECK(tensor && tensor->out_buf_ptrs_host && copied_tensor && copied_tensor != tensor &&
+                  copied_tensor->out_buf_ptrs_host &&
+                  copied_tensor->out_buf_ptrs_host[0] != tensor->out_buf_ptrs_host[0],
+              "secondary tensor metadata copy owns a distinct output buffer");
+        nvds_destroy_batch_meta(batch);
+        nvinfer_engine_close(eng);
+        eng = NULL;
+        CHECK(copied_obj && copied_obj->rect_params.width == 32 && copied_tensor &&
+                  copied_tensor->unique_id == 2 && copied_tensor->out_buf_ptrs_host &&
+                  copied_tensor->out_buf_ptrs_host[0] &&
+                  ((float *)copied_tensor->out_buf_ptrs_host[0])[0] == first,
+              "first copied object tensor survives original batch and engine destruction");
+        CHECK(copied_obj2 && copied_obj2->rect_params.width == 16 && copied_tensor2 &&
+                  copied_tensor2->unique_id == 2 && copied_tensor2->out_buf_ptrs_host &&
+                  copied_tensor2->out_buf_ptrs_host[0] &&
+                  ((float *)copied_tensor2->out_buf_ptrs_host[0])[0] == second,
+              "second copied object tensor stays associated after original destruction");
+        if (copy)
+            nvds_destroy_batch_meta(copy);
+        gst_video_frame_unmap(&vf);
+    }
+    gst_buffer_unref(buf);
+    nvinfer_engine_close(eng);
+}
+
 static void test_tiny_add_element(const char *onnx)
 {
     char dir[] = "/tmp/nvinfer-fn-XXXXXX";
@@ -166,6 +287,60 @@ static void test_tiny_add_element(const char *onnx)
     gst_object_unref(pipe);
 }
 
+static GstPadProbeReturn check_tensor_meta(GstPad *pad, GstPadProbeInfo *info, gpointer data)
+{
+    (void)pad;
+    int *seen = data;
+    NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(GST_PAD_PROBE_INFO_BUFFER(info));
+    CHECK(batch && batch->frame_meta_list, "output tensor batch metadata");
+    if (!batch || !batch->frame_meta_list)
+        return GST_PAD_PROBE_OK;
+    NvDsFrameMeta *frame = batch->frame_meta_list->data;
+    NvDsInferTensorMeta *tensor = NULL;
+    for (NvDsMetaList *it = frame->frame_user_meta_list; it; it = it->next) {
+        NvDsUserMeta *um = it->data;
+        if (um && um->base_meta.meta_type == NVDSINFER_TENSOR_OUTPUT_META)
+            tensor = um->user_meta_data;
+    }
+    CHECK(tensor != NULL, "output-tensor-meta attaches frame tensor");
+    if (tensor) {
+        CHECK(tensor->unique_id == 1 && tensor->num_output_layers > 0,
+              "tensor metadata identity and output layers");
+        CHECK(tensor->network_info.width == 8 && tensor->network_info.height == 8 &&
+                  tensor->network_info.channels == 3,
+              "tensor metadata network shape");
+        if (tensor->num_output_layers > 0) {
+            NvDsInferLayerInfo *layer = &tensor->output_layers_info[0];
+            CHECK(layer->dataType == FLOAT && layer->inferDims.numElements > 0 &&
+                      layer->layerName && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0],
+                  "tensor metadata retains FP32 output and shape");
+            if (tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0])
+                CHECK(isfinite(((float *)tensor->out_buf_ptrs_host[0])[0]),
+                      "tensor metadata output readable after provider release");
+        }
+        NvDsBatchMeta *copy = nvds_batch_meta_copy_func(batch, NULL);
+        CHECK(copy && copy->frame_meta_list, "tensor metadata batch copy");
+        if (copy && copy->frame_meta_list) {
+            NvDsFrameMeta *copied_frame = copy->frame_meta_list->data;
+            NvDsUserMeta *copied_user = copied_frame->frame_user_meta_list
+                                            ? copied_frame->frame_user_meta_list->data
+                                            : NULL;
+            NvDsInferTensorMeta *copied = copied_user ? copied_user->user_meta_data : NULL;
+            CHECK(copied && copied != tensor && copied->out_buf_ptrs_host &&
+                      copied->out_buf_ptrs_host[0] != tensor->out_buf_ptrs_host[0],
+                  "tensor metadata copy owns output buffers");
+            if (copied && copied->out_buf_ptrs_host && copied->out_buf_ptrs_host[0])
+                CHECK(((float *)copied->out_buf_ptrs_host[0])[0] ==
+                          ((float *)tensor->out_buf_ptrs_host[0])[0],
+                      "tensor metadata copy preserves output data");
+        }
+        if (copy)
+            nvds_destroy_batch_meta(copy);
+        (*seen)++;
+    }
+    return GST_PAD_PROBE_OK;
+}
+
 /* Exercise the YAML config path with a real MIGraphX model. A parsed model
  * must open as an engine before EOS, so dummy passthrough cannot mask it. */
 static void test_tiny_add_yaml_element(const char *onnx)
@@ -185,7 +360,8 @@ static void test_tiny_add_yaml_element(const char *onnx)
             "  network-mode: 0\n"
             "  network-type: 100\n"
             "  infer-dims: 3;8;8\n"
-            "  gie-unique-id: 1\n",
+            "  gie-unique-id: 1\n"
+            "  output-tensor-meta: true\n",
             onnx);
     fclose(f);
 
@@ -206,12 +382,23 @@ static void test_tiny_add_yaml_element(const char *onnx)
     snprintf(launch, sizeof launch,
              "videotestsrc num-buffers=2 pattern=ball ! "
              "video/x-raw,format=NV12,width=64,height=64,framerate=30/1 ! "
-             "nvinfer config-file-path=%s ! fakesink sync=false",
+             "nvinfer config-file-path=%s ! fakesink name=tensor_sink sync=false",
              path);
     GstElement *pipe = gst_parse_launch(launch, &err);
     CHECK(pipe != NULL, "tiny YAML pipeline");
     if (pipe) {
+        int seen = 0;
+        GstElement *sink = gst_bin_get_by_name(GST_BIN(pipe), "tensor_sink");
+        GstPad *pad = sink ? gst_element_get_static_pad(sink, "sink") : NULL;
+        CHECK(pad != NULL, "find tensor-meta sink pad");
+        if (pad)
+            gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, check_tensor_meta, &seen, NULL);
         wait_eos(pipe, "tiny YAML nvinfer EOS");
+        CHECK(seen == 2, "tensor metadata on both YAML frames");
+        if (pad)
+            gst_object_unref(pad);
+        if (sink)
+            gst_object_unref(sink);
         gst_object_unref(pipe);
     }
     g_clear_error(&err);
@@ -237,8 +424,8 @@ int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
     const int strict_hardware = getenv("NVINFER_STRICT_HARDWARE") != NULL;
-    const int strict_matrix = getenv("MAINSTREAM_STRICT_MATRIX") &&
-                              strcmp(getenv("MAINSTREAM_STRICT_MATRIX"), "0") != 0;
+    const int strict_matrix =
+        getenv("MAINSTREAM_STRICT_MATRIX") && strcmp(getenv("MAINSTREAM_STRICT_MATRIX"), "0") != 0;
     const int strict = strict_hardware || strict_matrix;
     if (getenv("NVINFER_FORCE_SKIP")) {
         if (strict) {
@@ -269,6 +456,7 @@ int main(int argc, char **argv)
     }
     test_provider_smoke(tiny);
     test_tiny_add_engine(tiny);
+    test_tiny_add_secondary_tensor_meta(tiny);
     test_tiny_add_element(tiny);
     test_tiny_add_yaml_element(tiny);
 
@@ -282,7 +470,9 @@ int main(int argc, char **argv)
         {"Segmentation", {"yolov8n-seg.onnx", "yolo11n-seg.onnx", NULL, NULL}, 640, 640, 2},
         {"PeopleNet-like detector",
          {"person-detection-retail-0013.onnx", "person-detection.onnx", NULL, NULL},
-         320, 544, 100},
+         320,
+         544,
+         100},
     };
     for (int i = 0; i < 4; i++) {
         char path[512];
