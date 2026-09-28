@@ -19,11 +19,13 @@
 extern "C" {
 #endif
 
-/* CPU detector parse of NvDsInferTensorMeta. Dummy v1 layout: 6-float
- * detections [left, top, width, height, confidence, class_id] (NCHW/flat).
- * Returns number of objects attached. */
+/* Parse portable detector, classifier and segmentation output metadata.
+ * Device-only FP32 tensors are copied through HIP when available. */
 int nvdspostprocess_parse_tensor(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
                                  NvDsInferTensorMeta *tensor, const NvDsPostprocessCfg *cfg);
+int nvdspostprocess_parse_tensor_for_object(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
+                                            NvDsObjectMeta *target, NvDsInferTensorMeta *tensor,
+                                            const NvDsPostprocessCfg *cfg);
 
 #ifdef __cplusplus
 }

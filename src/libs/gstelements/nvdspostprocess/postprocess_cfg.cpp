@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include <fstream>
+#include <sstream>
 
 static const char *k_keys[] = {
     "gpu-id",
@@ -26,6 +27,7 @@ static const char *k_keys[] = {
     "operate-on-class-ids",
     "classifier-threshold",
     "classifier-type",
+    "is-classifier",
     "pre-cluster-threshold",
     "nms-iou-threshold",
     "topk",
@@ -74,6 +76,8 @@ static void apply_key(NvDsPostprocessCfg *cfg, const char *key, const char *val)
         return;
     if (strcmp(key, "gpu-id") == 0)
         cfg->gpu_id = (guint)atoi(val);
+    else if (strcmp(key, "process-mode") == 0)
+        cfg->process_mode = atoi(val);
     else if (strcmp(key, "gie-unique-id") == 0 || strcmp(key, "unique-id") == 0)
         cfg->unique_id = (guint)atoi(val);
     else if (strcmp(key, "network-type") == 0)
@@ -83,13 +87,130 @@ static void apply_key(NvDsPostprocessCfg *cfg, const char *key, const char *val)
     else if (strcmp(key, "cluster-mode") == 0)
         cfg->cluster_mode = atoi(val);
     else if (strcmp(key, "output-blob-names") == 0) {
-        cfg->output_blob = val;
-        size_t sc = cfg->output_blob.find(';');
-        if (sc != std::string::npos)
-            cfg->output_blob = cfg->output_blob.substr(0, sc);
+        cfg->output_blobs.clear();
+        std::stringstream input(val);
+        std::string name;
+        while (std::getline(input, name, ';')) {
+            name = trim(name);
+            if (!name.empty())
+                cfg->output_blobs.push_back(name);
+        }
+        cfg->output_blob = cfg->output_blobs.empty() ? "" : cfg->output_blobs.front();
     }
     else if (strcmp(key, "pre-cluster-threshold") == 0)
         cfg->pre_cluster_threshold = (float)g_ascii_strtod(val, NULL);
+    else if (strcmp(key, "nms-iou-threshold") == 0)
+        cfg->nms_iou_threshold = (float)g_ascii_strtod(val, NULL);
+    else if (strcmp(key, "topk") == 0)
+        cfg->topk = atoi(val);
+    else if (strcmp(key, "eps") == 0)
+        cfg->eps = (float)g_ascii_strtod(val, NULL);
+    else if (strcmp(key, "minBoxes") == 0)
+        cfg->min_boxes = atoi(val);
+    else if (strcmp(key, "dbscan-min-score") == 0)
+        cfg->dbscan_min_score = (float)g_ascii_strtod(val, NULL);
+    else if (strcmp(key, "classifier-threshold") == 0)
+        cfg->classifier_threshold = (float)g_ascii_strtod(val, NULL);
+    else if (strcmp(key, "classifier-type") == 0)
+        cfg->classifier_type = val;
+    else if (strcmp(key, "operate-on-class-ids") == 0) {
+        cfg->operate_on_class_ids.clear();
+        std::stringstream input(val);
+        std::string item;
+        while (std::getline(input, item, ';'))
+            if (!trim(item).empty())
+                cfg->operate_on_class_ids.push_back(atoi(item.c_str()));
+    }
+}
+
+static void apply_scoped_key(NvDsPostprocessCfg *cfg, const std::string &section,
+                             const std::string &key, const std::string &val)
+{
+    if (section == "class-attrs-all" || section.rfind("class-attrs-", 0) == 0) {
+        NvDsPostprocessClassCfg *attrs = NULL;
+        if (section != "class-attrs-all") {
+            const char *id = section.c_str() + strlen("class-attrs-");
+            char *end = NULL;
+            long n = strtol(id, &end, 10);
+            if (id[0] && end && *end == '\0' && n >= 0 && n <= G_MAXINT)
+                attrs = &cfg->class_attrs[(int)n];
+        }
+        if (key == "pre-cluster-threshold") {
+            float v = (float)g_ascii_strtod(val.c_str(), NULL);
+            if (attrs) {
+                attrs->has_threshold = true;
+                attrs->threshold = v;
+            }
+            else if (section == "class-attrs-all")
+                cfg->pre_cluster_threshold = v;
+        }
+        else if (key == "nms-iou-threshold") {
+            float v = (float)g_ascii_strtod(val.c_str(), NULL);
+            if (attrs) {
+                attrs->has_nms_iou = true;
+                attrs->nms_iou = v;
+            }
+            else if (section == "class-attrs-all")
+                cfg->nms_iou_threshold = v;
+        }
+        else if (key == "topk") {
+            int v = atoi(val.c_str());
+            if (attrs) {
+                attrs->has_topk = true;
+                attrs->topk = v;
+            }
+            else if (section == "class-attrs-all")
+                cfg->topk = v;
+        }
+        else if (key == "eps") {
+            float v = (float)g_ascii_strtod(val.c_str(), NULL);
+            if (attrs) {
+                attrs->has_eps = true;
+                attrs->eps = v;
+            }
+            else if (section == "class-attrs-all")
+                cfg->eps = v;
+        }
+        else if (key == "minBoxes") {
+            int v = atoi(val.c_str());
+            if (attrs) {
+                attrs->has_min_boxes = true;
+                attrs->min_boxes = v;
+            }
+            else if (section == "class-attrs-all")
+                cfg->min_boxes = v;
+        }
+        else if (key == "dbscan-min-score") {
+            float v = (float)g_ascii_strtod(val.c_str(), NULL);
+            if (attrs) {
+                attrs->has_dbscan_score = true;
+                attrs->dbscan_score = v;
+            }
+            else if (section == "class-attrs-all")
+                cfg->dbscan_min_score = v;
+        }
+        else
+            apply_key(cfg, key.c_str(), val.c_str());
+    }
+    else
+        apply_key(cfg, key.c_str(), val.c_str());
+}
+
+static void load_labels(NvDsPostprocessCfg *cfg, const std::string &path,
+                        const std::string &config_path)
+{
+    std::string resolved = path;
+    if (!path.empty() && path[0] != '/') {
+        size_t slash = config_path.find_last_of('/');
+        resolved = (slash == std::string::npos ? "" : config_path.substr(0, slash + 1)) + path;
+    }
+    std::ifstream in(resolved);
+    if (!in)
+        return;
+    cfg->labels.clear();
+    std::string line;
+    while (std::getline(in, line))
+        cfg->labels.push_back(trim(line));
 }
 
 static gboolean parse_ini(NvDsPostprocessCfg *cfg, const char *path)
@@ -109,7 +230,9 @@ static gboolean parse_ini(NvDsPostprocessCfg *cfg, const char *path)
         gchar **keys = g_key_file_get_keys(kf, secs[s], &nkeys, NULL);
         for (gsize k = 0; k < nkeys; k++) {
             gchar *val = g_key_file_get_value(kf, secs[s], keys[k], NULL);
-            apply_key(cfg, keys[k], val ? val : "");
+            if (strcmp(keys[k], "labelfile-path") == 0)
+                load_labels(cfg, val ? val : "", path);
+            apply_scoped_key(cfg, secs[s], keys[k], val ? val : "");
             g_free(val);
         }
         g_strfreev(keys);
@@ -127,12 +250,15 @@ static gboolean parse_yaml(NvDsPostprocessCfg *cfg, const char *path)
         return FALSE;
     }
     std::string line;
+    std::string section;
     while (std::getline(in, line)) {
         std::string t = trim(line);
         if (t.empty() || t[0] == '#' || t[0] == '%')
             continue;
-        if (t.back() == ':')
+        if (t.back() == ':') {
+            section = trim(t.substr(0, t.size() - 1));
             continue;
+        }
         size_t colon = t.find(':');
         if (colon == std::string::npos)
             continue;
@@ -145,7 +271,9 @@ static gboolean parse_yaml(NvDsPostprocessCfg *cfg, const char *path)
         size_t hash = val.find(" #");
         if (hash != std::string::npos)
             val = trim(val.substr(0, hash));
-        apply_key(cfg, key.c_str(), val.c_str());
+        if (key == "labelfile-path")
+            load_labels(cfg, val, path);
+        apply_scoped_key(cfg, section, key, val);
     }
     return TRUE;
 }

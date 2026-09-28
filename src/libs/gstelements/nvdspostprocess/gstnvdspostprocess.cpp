@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvdspostprocess — DS 9.1 names. CPU parse of NvDsInferTensorMeta into
- * NvDsObjectMeta. Built-in detector parser (no CUDA custom-lib).
+ * nvdspostprocess — DS 9.1 names. Portable parse of NvDsInferTensorMeta into
+ * object, classifier and segmentation metadata (no CUDA custom-lib).
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -171,16 +171,20 @@ static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h)
     return batch;
 }
 
-static void parse_user_list(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsUserMetaList *list,
-                            const NvDsPostprocessCfg *cfg)
+static void parse_user_list(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObjectMeta *target,
+                            NvDsUserMetaList *list, const NvDsPostprocessCfg *cfg)
 {
     for (GList *l = list; l; l = l->next) {
         NvDsUserMeta *um = (NvDsUserMeta *)l->data;
         if (!um || um->base_meta.meta_type != NVDSINFER_TENSOR_OUTPUT_META)
             continue;
         auto *tm = (NvDsInferTensorMeta *)um->user_meta_data;
-        if (tm)
-            nvdspostprocess_parse_tensor(batch, frame, tm, cfg);
+        if (tm) {
+            if (target)
+                nvdspostprocess_parse_tensor_for_object(batch, frame, target, tm, cfg);
+            else
+                nvdspostprocess_parse_tensor(batch, frame, tm, cfg);
+        }
     }
 }
 
@@ -199,17 +203,17 @@ static GstFlowReturn gst_nvdspostprocess_transform_ip(GstBaseTransform *trans, G
         NvDsFrameMeta *fm = (NvDsFrameMeta *)f->data;
         if (!fm)
             continue;
-        parse_user_list(batch, fm, fm->frame_user_meta_list, &self->cfg);
+        parse_user_list(batch, fm, NULL, fm->frame_user_meta_list, &self->cfg);
         for (GList *o = fm->obj_meta_list; o; o = o->next) {
             NvDsObjectMeta *obj = (NvDsObjectMeta *)o->data;
             if (obj)
-                parse_user_list(batch, fm, obj->obj_user_meta_list, &self->cfg);
+                parse_user_list(batch, fm, obj, obj->obj_user_meta_list, &self->cfg);
         }
     }
     /* Batch-level tensor: attach onto first frame. */
     if (batch->frame_meta_list) {
         NvDsFrameMeta *fm = (NvDsFrameMeta *)batch->frame_meta_list->data;
-        parse_user_list(batch, fm, batch->batch_user_meta_list, &self->cfg);
+        parse_user_list(batch, fm, NULL, batch->batch_user_meta_list, &self->cfg);
     }
     return GST_FLOW_OK;
 }
@@ -251,7 +255,7 @@ static void gst_nvdspostprocess_class_init(GstNvDsPostProcessClass *klass)
     gst_element_class_add_pad_template(gstelement_class, gst_static_pad_template_get(&src_tmpl));
     gst_element_class_set_static_metadata(
         gstelement_class, "NvDsPostProcess plugin", "Filter/Video",
-        "DeepStream-compatible nvdspostprocess (CPU parse)", "mainstream contributors");
+        "DeepStream-compatible nvdspostprocess (portable parse)", "mainstream contributors");
     bt->set_caps = gst_nvdspostprocess_set_caps;
     bt->transform_ip = gst_nvdspostprocess_transform_ip;
 }
