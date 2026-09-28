@@ -70,6 +70,9 @@ typedef struct {
     gint session_id;
     gboolean completing;
     gint stream_eos;
+    guint64 video_seen;
+    guint64 video_non_delta;
+    guint64 video_recorded;
     GQueue video_cache;
     GQueue audio_cache;
     /* Snapshot of the cache taken by Start, pushed by the next buffer. */
@@ -452,6 +455,9 @@ static GstPadProbeReturn queue_src_probe(GstPad *pad, GstPadProbeInfo *info, gpo
         return GST_PAD_PROBE_OK;
     buf = GST_PAD_PROBE_INFO_BUFFER(info);
     g_mutex_lock(&ctx->flowLock);
+    priv->video_seen++;
+    if (!GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT))
+        priv->video_non_delta++;
     if (GST_BUFFER_PTS(buf) == GST_CLOCK_TIME_NONE) {
         GST_BUFFER_PTS(buf) = priv->last_pts + GST_USECOND;
         priv->have_invalid_pts = TRUE;
@@ -471,6 +477,7 @@ static GstPadProbeReturn queue_src_probe(GstPad *pad, GstPadProbeInfo *info, gpo
         !GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT))
         ctx->gotKeyFrame = TRUE;
     if (ctx->recordOn && ctx->gotKeyFrame) {
+        priv->video_recorded++;
         g_mutex_unlock(&ctx->flowLock);
         return GST_PAD_PROBE_OK;
     }
@@ -823,6 +830,11 @@ NvDsSRStatus NvDsSRStart(NvDsSRContext *ctx, NvDsSRSessionId *sessionId, guint s
     video_from = cache_snapshot(&priv->video_cache, &priv->video_replay,
                                 cache_window_start(&priv->video_cache, window), TRUE);
     ctx->gotKeyFrame = GST_CLOCK_TIME_IS_VALID(video_from);
+    GST_INFO_OBJECT(ctx->recordbin,
+                    "start cache=%u replay=%u keyframe=%d seen=%" G_GUINT64_FORMAT
+                    " non-delta=%" G_GUINT64_FORMAT,
+                    g_queue_get_length(&priv->video_cache), g_queue_get_length(&priv->video_replay),
+                    ctx->gotKeyFrame, priv->video_seen, priv->video_non_delta);
     if (ctx->gotKeyFrame)
         cache_snapshot(&priv->audio_cache, &priv->audio_replay, video_from, FALSE);
     else if (!priv->have_video)
@@ -854,6 +866,11 @@ NvDsSRStatus NvDsSRStop(NvDsSRContext *ctx, NvDsSRSessionId sessionId)
         g_mutex_unlock(&ctx->flowLock);
         return NVDSSR_STATUS_INVALID_OP;
     }
+    GST_INFO_OBJECT(ctx->recordbin,
+                    "stop cache=%u keyframe=%d seen=%" G_GUINT64_FORMAT
+                    " non-delta=%" G_GUINT64_FORMAT " recorded=%" G_GUINT64_FORMAT,
+                    g_queue_get_length(&priv->video_cache), ctx->gotKeyFrame, priv->video_seen,
+                    priv->video_non_delta, priv->video_recorded);
     g_object_set(G_OBJECT(ctx->recordQue), "max-size-time",
                  (ctx->initParams.cacheSize + 5) * GST_SECOND, NULL);
     g_object_set(G_OBJECT(priv->record_audio_que), "max-size-time",
