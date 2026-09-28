@@ -22,10 +22,14 @@ command -v pkg-config >/dev/null 2>&1 || fail "pkg-config unavailable"
 command -v timeout >/dev/null 2>&1 || skip "timeout unavailable"
 command -v gst-launch-1.0 >/dev/null 2>&1 || skip "gst-launch unavailable"
 command -v gst-inspect-1.0 >/dev/null 2>&1 || skip "gst-inspect unavailable"
-for element in videotestsrc x264enc h264parse mp4mux uridecodebin avdec_h264; do
+for element in videotestsrc x264enc h264parse mp4mux uridecodebin; do
     GST_PLUGIN_PATH='' gst-inspect-1.0 "$element" >/dev/null 2>&1 ||
         skip "optional GStreamer element $element unavailable"
 done
+if ! GST_PLUGIN_PATH='' gst-inspect-1.0 avdec_h264 >/dev/null 2>&1 &&
+   ! GST_PLUGIN_PATH='' gst-inspect-1.0 openh264dec >/dev/null 2>&1; then
+    skip "optional H.264 decoder unavailable"
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/rt-source-host.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 export GST_REGISTRY=$work/registry.bin
@@ -69,6 +73,13 @@ cat "$work/run.log"
 ! grep -q 'ERROR from element\|Failed to link\|could not be created' "$work/run.log" || fail "pipeline error"
 grep -q '^All sources Stopped quitting' "$work/run.log" || fail "missing clean source teardown"
 grep -q '^Deleting pipeline' "$work/run.log" || fail "pipeline did not clean up"
+# The upstream app starts source 0 before its timed add loop and therefore
+# prints no "Calling Start 0". Require its playback announcement and all four
+# decodebin-to-mux links to prove that every stopped source was active.
+[ "$(grep -c '^Now playing:' "$work/run.log" || true)" -eq 1 ] ||
+    fail "initial source did not start playback"
+[ "$(grep -c '^Decodebin linked to pipeline' "$work/run.log" || true)" -eq 4 ] ||
+    fail "not all four sources linked to the mux"
 for source in 0 1 2 3; do
     if [ "$source" -gt 0 ]; then
         [ "$(grep -c "^Calling Start $source " "$work/run.log" || true)" -eq 1 ] ||
