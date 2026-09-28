@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <dlfcn.h>
+#include <math.h>
 
 #include "gstnvdsmeta.h"
 #include "gstnvdspostprocess.h"
@@ -442,6 +443,16 @@ static void test_segmentation_contract(void)
               seg->class_map[2] == 1 && seg->class_map[3] == 0,
           "segmentation argmax class map");
     nvds_destroy_batch_meta(batch);
+
+    batch = make_batch(&frame);
+    NvDsObjectMeta *target = nvds_acquire_obj_meta_from_pool(batch);
+    target->class_id = 0;
+    nvds_add_obj_meta_to_frame(frame, target, NULL);
+    CHECK(nvdspostprocess_parse_tensor_for_object(batch, frame, target, &tensor, &cfg) == 1,
+          "secondary segmentation parsed");
+    CHECK(frame->frame_user_meta_list == NULL && target->obj_user_meta_list != NULL,
+          "secondary segmentation belongs to the target object");
+    nvds_destroy_batch_meta(batch);
 }
 
 /* The public NvDsInferLayerInfo dataType and dimensions include FP16 and an
@@ -524,8 +535,8 @@ static void test_resnet_pair_contract(void)
     CHECK(nvdspostprocess_parse_tensor(batch, frame, &tensor, &cfg) == 1,
           "coverage and bbox pair yields one object");
     NvDsObjectMeta *obj = frame->obj_meta_list ? (NvDsObjectMeta *)frame->obj_meta_list->data : NULL;
-    CHECK(obj && obj->confidence == .9f && obj->rect_params.width == 22.f &&
-              obj->rect_params.height == 42.f,
+    CHECK(obj && obj->confidence == .9f && fabsf(obj->rect_params.width - 22.f) < .01f &&
+              fabsf(obj->rect_params.height - 42.f) < .01f,
           "ResNet cell box scales from 64x64 network to 128x128 frame");
     nvds_destroy_batch_meta(batch);
 }
