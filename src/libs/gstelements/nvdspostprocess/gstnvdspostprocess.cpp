@@ -208,20 +208,11 @@ static NvDsObjectMeta *resolve_roi_object(NvDsFrameMeta *frame, const NvDsRoiMet
         if (l->data == roi->object_meta)
             return (NvDsObjectMeta *)l->data;
     }
-    /* Embedded pointers are not remapped by batch metadata copying. Match a
-     * copied object using the public crop rectangle, only when unambiguous. */
-    NvDsObjectMeta *match = NULL;
-    for (GList *l = frame->obj_meta_list; l; l = l->next) {
-        NvDsObjectMeta *obj = (NvDsObjectMeta *)l->data;
-        if (!obj || obj->rect_params.left != roi->roi.left ||
-            obj->rect_params.top != roi->roi.top || obj->rect_params.width != roi->roi.width ||
-            obj->rect_params.height != roi->roi.height)
-            continue;
-        if (match)
-            return NULL;
-        match = obj;
-    }
-    return match;
+    /* Embedded pointers are not remapped by batch metadata copying. The
+     * containing object user-meta list preserves identity after that copy;
+     * crop geometry cannot identify an object. */
+    GST_WARNING("unresolved object-associated ROI; attach its user meta to the source object");
+    return NULL;
 }
 
 static void parse_preprocessor_roi_list(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
