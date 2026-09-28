@@ -1,5 +1,6 @@
-/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-License-Identifier: Apache-2.0 AND ISC */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
+/* SPDX-FileCopyrightText: 2013-2023 librosa development team */
 #include "audio_mel.h"
 #include <math.h>
 #include <string.h>
@@ -44,6 +45,8 @@ void audio_mel_config_init(AudioMelConfig *c)
                           .num_mels = 128,
                           .sample_rate = 44100,
                           .window = 1,
+                          .fmin = 0.f,
+                          .fmax = 0.f,
                           .p2db_ref = 1.f,
                           .p2db_min_power = 1e-10f,
                           .p2db_top_db = 80.f};
@@ -108,7 +111,8 @@ gboolean audio_mel_config_parse(AudioMelConfig *c, const GstStructure *s)
     AudioMelConfig t = *c;
     if (!get_uint(s, "fft_length", &t.fft_length) || !get_uint(s, "hop_size", &t.hop_size) ||
         !get_uint(s, "num_mels", &t.num_mels) || !get_uint(s, "sample_rate", &t.sample_rate) ||
-        !get_float(s, "p2db_ref", &t.p2db_ref) ||
+        !get_uint(s, "frames_limit", &t.frames_limit) || !get_float(s, "fmin", &t.fmin) ||
+        !get_float(s, "fmax", &t.fmax) || !get_float(s, "p2db_ref", &t.p2db_ref) ||
         !get_float(s, "p2db_min_power", &t.p2db_min_power) ||
         !get_float(s, "p2db_top_db", &t.p2db_top_db))
         return FALSE;
@@ -123,8 +127,18 @@ gboolean audio_mel_config_parse(AudioMelConfig *c, const GstStructure *s)
         else
             return FALSE;
     }
+    const char *frontend = gst_structure_get_string(s, "frontend");
+    if (frontend) {
+        if (!strcmp(frontend, "librosa"))
+            t.librosa = TRUE;
+        else if (!strcmp(frontend, "htk"))
+            t.librosa = FALSE;
+        else
+            return FALSE;
+    }
     if (t.fft_length > 8192 || t.num_mels > 512 || t.p2db_ref <= 0 || t.p2db_min_power < 0 ||
-        t.p2db_top_db <= 0)
+        t.p2db_top_db <= 0 || t.fmin < 0 || t.fmin >= t.sample_rate / 2.f || t.fmax < 0 ||
+        (t.fmax > 0 && (t.fmax <= t.fmin || t.fmax > t.sample_rate / 2.f)))
         return FALSE;
     *c = t;
     return TRUE;
@@ -136,6 +150,21 @@ static double hz_mel(double hz)
 static double mel_hz(double mel)
 {
     return 700.0 * (pow(10.0, mel / 2595.0) - 1.0);
+}
+static double hz_mel_slaney(double hz)
+{
+    /* Public librosa 0.11 Slaney scale, ported under its ISC license.
+     * See LIBROSA-LICENSE.txt and the frozen reference tests. */
+    const double min_log_hz = 1000.0, min_log_mel = 15.0;
+    if (hz < min_log_hz)
+        return hz / (200.0 / 3.0);
+    return min_log_mel + log(hz / min_log_hz) / (log(6.4) / 27.0);
+}
+static double mel_hz_slaney(double mel)
+{
+    if (mel < 15.0)
+        return (200.0 / 3.0) * mel;
+    return 1000.0 * exp((log(6.4) / 27.0) * (mel - 15.0));
 }
 static gboolean read_sample(const NvBufAudioParams *a, gsize pos, double *v)
 {
@@ -168,35 +197,62 @@ gfloat *audio_mel_transform(const NvBufAudioParams *a, const AudioMelConfig *c, 
         (a->layout != NVBUF_AUDIO_INTERLEAVED && a->layout != NVBUF_AUDIO_NON_INTERLEAVED))
         return NULL;
     guint samples = a->dataSize / a->bpf;
-    if (samples < c->fft_length)
+    if (!c->librosa && samples < c->fft_length)
         return NULL;
     /* Keep the final partial hop: the sample's 441000-sample window with
      * fft_length=2560 and hop_size=692 produces 635 time frames. */
-    guint frames = (guint)(1 + ((guint64)samples - c->fft_length + c->hop_size - 1) / c->hop_size);
+    guint frames =
+        c->librosa
+            ? (guint)(1 + (guint64)samples / c->hop_size)
+            : (guint)(1 + ((guint64)samples - c->fft_length + c->hop_size - 1) / c->hop_size);
+    if (c->frames_limit && frames > c->frames_limit)
+        frames = c->frames_limit;
     guint bins = c->fft_length / 2 + 1;
     if ((gsize)frames * c->num_mels > G_MAXSIZE / sizeof(gfloat))
         return NULL;
     gfloat *result = g_new0(gfloat, (gsize)frames * c->num_mels);
     Complex *input = g_new0(Complex, c->fft_length), *spectrum = g_new(Complex, c->fft_length);
-    double *power = g_new(double, bins);
-    double mel_max = hz_mel(c->sample_rate / 2.0), peak = -G_MAXDOUBLE;
+    double *power = g_new(double, bins), *edges = g_new(double, c->num_mels + 2);
+    gfloat *weights = g_new(gfloat, (gsize)c->num_mels * bins);
+    double fmax = c->fmax > 0 ? c->fmax : c->sample_rate / 2.0;
+    double mel_start = c->librosa ? hz_mel_slaney(c->fmin) : hz_mel(c->fmin);
+    double mel_stop = c->librosa ? hz_mel_slaney(fmax) : hz_mel(fmax);
+    double peak = -G_MAXDOUBLE;
+    for (guint m = 0; m < c->num_mels + 2; ++m) {
+        double mel = mel_start + (mel_stop - mel_start) * m / (c->num_mels + 1);
+        edges[m] = c->librosa ? mel_hz_slaney(mel) : mel_hz(mel);
+    }
+    for (guint m = 0; m < c->num_mels; ++m) {
+        double lo = edges[m], mid = edges[m + 1], hi = edges[m + 2];
+        double area = c->librosa ? 2.0 / (hi - lo) : 1.0;
+        for (guint k = 0; k < bins; ++k) {
+            double hz = (double)k * c->sample_rate / c->fft_length;
+            double lower = (hz - lo) / (mid - lo), upper = (hi - hz) / (hi - mid);
+            weights[(gsize)m * bins + k] = (gfloat)(MAX(0.0, MIN(lower, upper)) * area);
+        }
+    }
     for (guint f = 0; f < frames; ++f) {
         for (guint n = 0; n < c->fft_length; ++n) {
             double v = 0;
             for (guint ch = 0; ch < a->channels; ++ch) {
-                gsize sample_index = (gsize)f * c->hop_size + n;
-                gsize pos = a->layout == NVBUF_AUDIO_INTERLEAVED
-                                ? sample_index * a->channels + ch
-                                : (gsize)ch * samples + sample_index;
                 double sample = 0;
-                if (sample_index < samples && !read_sample(a, pos, &sample))
-                    goto fail;
+                gint64 sample_index = (gint64)f * c->hop_size + n;
+                if (c->librosa)
+                    sample_index -= c->fft_length / 2;
+                if (sample_index >= 0 && sample_index < samples) {
+                    gsize pos = a->layout == NVBUF_AUDIO_INTERLEAVED
+                                    ? (gsize)sample_index * a->channels + ch
+                                    : (gsize)ch * samples + sample_index;
+                    if (!read_sample(a, pos, &sample))
+                        goto fail;
+                }
                 v += sample;
             }
             v /= a->channels;
             if (c->window) {
                 double a0 = c->window == 1 ? 0.5 : 0.54;
-                v *= a0 - (1 - a0) * cos(2 * G_PI * n / (c->fft_length - 1));
+                guint denominator = c->librosa ? c->fft_length : c->fft_length - 1;
+                v *= a0 - (1 - a0) * cos(2 * G_PI * n / denominator);
             }
             input[n] = (Complex){v, 0};
         }
@@ -204,15 +260,9 @@ gfloat *audio_mel_transform(const NvBufAudioParams *a, const AudioMelConfig *c, 
         for (guint k = 0; k < bins; ++k)
             power[k] = spectrum[k].r * spectrum[k].r + spectrum[k].i * spectrum[k].i;
         for (guint m = 0; m < c->num_mels; ++m) {
-            double lo = mel_hz(mel_max * m / (c->num_mels + 1)),
-                   mid = mel_hz(mel_max * (m + 1) / (c->num_mels + 1));
-            double hi = mel_hz(mel_max * (m + 2) / (c->num_mels + 1)), sum = 0;
-            for (guint k = 0; k < bins; ++k) {
-                double hz = (double)k * c->sample_rate / c->fft_length;
-                double w = hz < mid ? (hz - lo) / (mid - lo) : (hi - hz) / (hi - mid);
-                if (w > 0)
-                    sum += power[k] * w;
-            }
+            double sum = 0;
+            for (guint k = 0; k < bins; ++k)
+                sum += power[k] * weights[(gsize)m * bins + k];
             double db = 10 * log10(MAX(sum, (double)MAX(c->p2db_min_power, 1e-20f)) / c->p2db_ref);
             result[(gsize)f * c->num_mels + m] = (gfloat)db;
             if (db > peak)
@@ -224,12 +274,16 @@ gfloat *audio_mel_transform(const NvBufAudioParams *a, const AudioMelConfig *c, 
     g_free(input);
     g_free(spectrum);
     g_free(power);
+    g_free(edges);
+    g_free(weights);
     *frames_out = frames;
     return result;
 fail:
     g_free(input);
     g_free(spectrum);
     g_free(power);
+    g_free(edges);
+    g_free(weights);
     g_free(result);
     return NULL;
 }

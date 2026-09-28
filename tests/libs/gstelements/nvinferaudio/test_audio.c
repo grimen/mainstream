@@ -125,6 +125,94 @@ static void test_mel_model_layout(void)
     g_free(first);
     g_free(mel);
 }
+static void test_librosa_reference(void)
+{
+    /* Frozen from the public checkpoint's pinned librosa 0.11.0 frontend:
+     * melspectrogram(y=int16/32768, sr=8000, n_fft=8, hop_length=2,
+     * n_mels=3, fmin=20, fmax=4000), followed by power_to_db(). */
+    static const gfloat golden[7][3] = {
+        {-39.44120789f, -37.28989029f, -42.06845856f},
+        {-34.04132462f, -32.01507950f, -38.06237411f},
+        {-33.77805328f, -31.98825073f, -40.95735168f},
+        {-33.77805328f, -31.77951050f, -38.18392944f},
+        {-33.77805328f, -31.98825073f, -40.95735168f},
+        {-34.04132462f, -32.01507950f, -38.06237411f},
+        {-39.44120789f, -37.28989029f, -42.06845856f},
+    };
+    AudioMelConfig c;
+    audio_mel_config_init(&c);
+    GstStructure *s = gst_structure_from_string(
+        "melsdb,fft_length=(int)8,hop_size=(int)2,num_mels=(int)3,sample_rate=(int)8000,"
+        "dsp_window=(string)hann,p2db_ref=(float)1.0,p2db_min_power=(float)1e-10,"
+        "p2db_top_db=(float)80.0,frontend=(string)librosa,fmin=(float)20.0",
+        NULL);
+    g_assert_nonnull(s);
+    g_assert_true(audio_mel_config_parse(&c, s));
+    gst_structure_free(s);
+    gint16 samples[12] = {0, 8192, 16384, 8192, 0, -8192, -16384, -8192, 0, 8192, 16384, 8192};
+    NvBufAudioParams a = {.layout = NVBUF_AUDIO_INTERLEAVED,
+                          .format = NVBUF_AUDIO_S16LE,
+                          .channels = 1,
+                          .rate = 8000,
+                          .bpf = 2,
+                          .dataSize = sizeof samples,
+                          .dataPtr = samples};
+    guint frames = 0;
+    gfloat *mel = audio_mel_transform(&a, &c, &frames);
+    g_assert_nonnull(mel);
+    g_assert_cmpuint(frames, ==, 7);
+    for (guint f = 0; f < 7; ++f)
+        for (guint m = 0; m < 3; ++m)
+            g_assert_cmpfloat_with_epsilon(mel[f * 3 + m], golden[f][m], 0.03f);
+    g_free(mel);
+}
+static void test_librosa_sonyc_shape(void)
+{
+    /* Selected bins from the publisher's librosa 0.11.0 635x128 log-mel
+     * reference for the generated 440/880 Hz, 10-second S16LE fixture. */
+    static const guint frame_index[5] = {0, 1, 10, 100, 634};
+    static const guint mel_index[5] = {0, 10, 30, 60, 127};
+    static const gfloat golden[5][5] = {
+        {4.63840628f, 13.70022202f, 3.26695418f, -22.10460663f, -47.97676849f},
+        {-2.62276602f, 6.12381220f, -4.03146744f, -29.35512543f, -47.97676849f},
+        {-47.97676849f, -12.03848648f, -38.61622238f, -47.97676849f, -47.97676849f},
+        {-47.97676849f, -12.04965401f, -39.02649307f, -47.97676849f, -47.97676849f},
+        {-14.54175854f, -3.75024605f, -15.93618202f, -41.24393463f, -47.97676849f},
+    };
+    AudioMelConfig c;
+    audio_mel_config_init(&c);
+    c.librosa = TRUE;
+    c.hop_size = 694;
+    c.fmin = 20.f;
+    c.p2db_min_power = 1e-10f;
+    c.frames_limit = 635;
+    gint16 *samples = g_new(gint16, 441000);
+    for (guint i = 0; i < 441000; ++i) {
+        double t = (double)i / 44100.0;
+        samples[i] = (gint16)(12000.0 * (sin(2 * G_PI * 440 * t) + 0.35 * sin(2 * G_PI * 880 * t)));
+    }
+    NvBufAudioParams a = {.layout = NVBUF_AUDIO_INTERLEAVED,
+                          .format = NVBUF_AUDIO_S16LE,
+                          .channels = 1,
+                          .rate = 44100,
+                          .bpf = 2,
+                          .dataSize = 441000 * sizeof(gint16),
+                          .dataPtr = samples};
+    guint frames = 0;
+    gfloat *mel = audio_mel_transform(&a, &c, &frames);
+    g_assert_nonnull(mel);
+    g_assert_cmpuint(frames, ==, 635);
+    for (guint f = 0; f < 5; ++f)
+        for (guint m = 0; m < 5; ++m)
+            g_assert_cmpfloat_with_epsilon(mel[frame_index[f] * 128 + mel_index[m]], golden[f][m],
+                                           0.05f);
+    const char *dump = g_getenv("SONYC_MEL_DUMP");
+    if (dump)
+        g_assert_true(g_file_set_contents(dump, (const char *)mel,
+                                          frames * c.num_mels * sizeof(gfloat), NULL));
+    g_free(mel);
+    g_free(samples);
+}
 static void test_meta(void)
 {
     NvDsBatchMeta *batch = nvds_create_batch_meta(1);
@@ -209,6 +297,8 @@ int main(int argc, char **argv)
     g_test_add_func("/nvinferaudio/props", test_props);
     g_test_add_func("/nvinferaudio/mel", test_mel);
     g_test_add_func("/nvinferaudio/mel_model_layout", test_mel_model_layout);
+    g_test_add_func("/nvinferaudio/librosa_reference", test_librosa_reference);
+    g_test_add_func("/nvinferaudio/librosa_sonyc_shape", test_librosa_sonyc_shape);
     g_test_add_func("/nvinferaudio/meta", test_meta);
     g_test_add_func("/nvinferaudio/window", test_window);
     g_test_add_func("/nvinferaudio/multiple_windows_in_chunk", test_multiple_windows_in_chunk);

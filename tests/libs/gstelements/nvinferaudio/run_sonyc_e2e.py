@@ -22,6 +22,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 SAMPLES = ROOT / "src/apps/reference_apps/pyservicemaker_sample_apps"
+PUBLIC_TRANSFORM = (
+    # Publisher preprocessing: librosa 0.11 centered Slaney log-mel, 694 hop.
+    "melsdb,fft_length=2560,hop_size=694,dsp_window=hann,num_mels=128,"
+    "sample_rate=44100,p2db_ref=(float)1.0,p2db_min_power=(float)1e-10,"
+    "p2db_top_db=(float)80.0,frontend=(string)librosa,fmin=(float)20.0,"
+    "frames_limit=(int)635"
+)
 
 
 def make_wav(path: Path) -> None:
@@ -86,6 +93,8 @@ def main(build: Path) -> None:
                     "deepstream_audio_test.py",
                     "--infer-config",
                     str(directory / "config_infer_audio_sonyc.txt"),
+                    "--audio-transform",
+                    PUBLIC_TRANSFORM,
                     str(wav),
                     str(wav),
                 ],
@@ -98,6 +107,7 @@ def main(build: Path) -> None:
             )
             output = result.stdout + result.stderr
             found = re.findall(r"Audio inference batch \d+: ([^\n]+)", output)
+            # Independent PyTorch + librosa reference: class 23, probability 0.8297516.
             labels = [line for line in found if "5_alert-signal" in line]
             if result.returncode != 0 or not labels:
                 raise AssertionError(
