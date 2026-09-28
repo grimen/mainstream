@@ -1,56 +1,183 @@
-# CPU CI — the per-PR referee (runs on every PR; spec §11.1 rule 3)
-name: cpu-ci
+# Independent CPU jobs run concurrently. Keep Required checks stable for
+# branch protection when the test partition changes.
+name: CPU CI
 on:
   pull_request:
   push:
     branches: [main]
+concurrency:
+  group: cpu-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+env:
+  PIP_CACHE_DIR: /root/.cache/pip
+  CCACHE_DIR: /root/.cache/ccache
 jobs:
-  tier1-units:
+  lint:
+    name: CPU / Lint
+    if: vars.MAINSTREAM_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     container: ubuntu:24.04
     steps:
-      - name: git for checkout
+      - name: Install Git
         run: apt-get update -qq && apt-get install -y -qq git
-      - uses: actions/checkout@v4
+      - name: Check Out Source
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - name: deps
-        run: apt-get update -qq && apt-get install -y -qq
-             build-essential cmake ninja-build pkg-config libglib2.0-dev
-             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-             libyaml-cpp-dev libjpeg-dev libjsoncpp-dev libturbojpeg0-dev libtiff-dev librdkafka-dev python3 python3-pip
-             python3-yaml python3-numpy binutils clang-format shellcheck
-             gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-             gstreamer1.0-plugins-ugly gstreamer1.0-libav
-             gstreamer1.0-tools python3-gi gir1.2-gstreamer-1.0
-             gir1.2-gst-rtsp-server-1.0
-      - name: Python sample dependencies
-        run: python3 -m pip install --break-system-packages --no-cache-dir
-             --index-url https://download.pytorch.org/whl/cpu
-             'torch==2.14.0+cpu' 'torchvision==0.29.0+cpu'
-      - name: lint dependencies
-        run: python3 -m pip install --break-system-packages --no-cache-dir 'ruff==0.16.7'
-      - name: lint changed files
-        if: github.event_name == 'pull_request'
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          sh tools/lint.sh lint
-      - name: build Tier-1 libs
-        run: cmake -G Ninja -B build -S src -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j$(nproc)
-      - name: fetch pinned upstream Python apps
-        run: |
-          git clone --quiet https://github.com/NVIDIA-AI-IOT/deepstream_python_apps.git /tmp/deepstream_python_apps
-          git -C /tmp/deepstream_python_apps checkout --quiet 8ad0349ed7a496fae35ebb21c350641727070b89
-      - name: unit + conformance tests
-        env:
-          DEEPSTREAM_PYTHON_APPS: /tmp/deepstream_python_apps
-        run: ctest --test-dir build --output-on-failure
-      - name: ABI goldens (linker-oracle)
-        run: sh tools/linker-oracle.sh build
-      - name: pyds_lite bindings test
-        run: python3 tests/bindings/test_pyds_lite.py
-  boundary-guard:
+      - name: Install Linters
+        run: apt-get update -qq && apt-get install -y -qq clang-format shellcheck python3-pip
+      - name: Restore Python Cache
+        uses: actions/cache@v5
+        with:
+          path: /root/.cache/pip
+          key: pip-lint-${{ runner.os }}-ruff-0.16.7
+      - name: Install Ruff
+        run: python3 -m pip install --break-system-packages 'ruff==0.16.7'
+      - name: Trust Checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Lint Changed Files
+        run: sh tools/lint.sh lint
+
+  boundary:
+    name: CPU / Closed Library Link Check
+    if: vars.MAINSTREAM_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - run: python3 tools/check-link-edges.py src/ docs/audit/CLOSED-SET.md
+      - name: Check Out Source
+        uses: actions/checkout@v5
+      - name: Check for Closed Library Links
+        run: python3 tools/check-link-edges.py src/ docs/audit/CLOSED-SET.md
+
+  unit:
+    name: CPU / Unit Tests
+    if: vars.MAINSTREAM_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Install Git
+        run: apt-get update -qq && apt-get install -y -qq git
+      - name: Check Out Source
+        uses: actions/checkout@v5
+      - name: Run Unit Tests
+        uses: ./.github/actions/cpu-group
+        with:
+          group: ci-unit
+
+  conformance:
+    name: CPU / Conformance Tests
+    if: vars.MAINSTREAM_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Install Git
+        run: apt-get update -qq && apt-get install -y -qq git
+      - name: Check Out Source
+        uses: actions/checkout@v5
+      - name: Run Conformance Tests
+        uses: ./.github/actions/cpu-group
+        with:
+          group: ci-conformance
+
+  native-samples:
+    name: CPU / Native Sample Tests
+    if: vars.MAINSTREAM_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Install Git
+        run: apt-get update -qq && apt-get install -y -qq git
+      - name: Check Out Source
+        uses: actions/checkout@v5
+      - name: Run Native Sample Tests
+        uses: ./.github/actions/cpu-group
+        with:
+          group: ci-native-samples
+
+  python-samples:
+    name: CPU / Python Sample Tests
+    if: vars.MAINSTREAM_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Install Git
+        run: apt-get update -qq && apt-get install -y -qq git
+      - name: Check Out Source
+        uses: actions/checkout@v5
+      - name: Run Python Sample Tests
+        uses: ./.github/actions/cpu-group
+        with:
+          group: ci-python-samples
+          python_samples: 'true'
+          upstream_apps: 'true'
+
+  service-maker-samples:
+    name: CPU / Service Maker Sample Tests
+    if: vars.MAINSTREAM_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Install Git
+        run: apt-get update -qq && apt-get install -y -qq git
+      - name: Check Out Source
+        uses: actions/checkout@v5
+      - name: Run Service Maker Sample Tests
+        uses: ./.github/actions/cpu-group
+        with:
+          group: ci-service-maker-samples
+
+  bindings:
+    name: CPU / Bindings and Symbols
+    if: vars.MAINSTREAM_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Install Git
+        run: apt-get update -qq && apt-get install -y -qq git
+      - name: Check Out Source
+        uses: actions/checkout@v5
+      - name: Test Bindings and Symbols
+        uses: ./.github/actions/cpu-group
+        with:
+          group: ci-bindings
+          python_samples: 'true'
+          upstream_apps: 'true'
+          check_symbols: 'true'
+
+  parity:
+    name: CPU / Contract Tests
+    if: vars.MAINSTREAM_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Install Git
+        run: apt-get update -qq && apt-get install -y -qq git
+      - name: Check Out Source
+        uses: actions/checkout@v5
+      - name: Run Contract Tests
+        uses: ./.github/actions/cpu-group
+        with:
+          group: ci-cpu-parity
+
+  required:
+    name: CPU / Required Checks
+    if: always() && vars.MAINSTREAM_CI_ENABLED == 'true'
+    needs: [lint, boundary, unit, conformance, native-samples, python-samples, service-maker-samples, bindings, parity]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify Every CPU Check Passed
+        env:
+          LINT: ${{ needs.lint.result }}
+          BOUNDARY: ${{ needs.boundary.result }}
+          UNIT: ${{ needs.unit.result }}
+          CONFORMANCE: ${{ needs.conformance.result }}
+          NATIVE_SAMPLES: ${{ needs['native-samples'].result }}
+          PYTHON_SAMPLES: ${{ needs['python-samples'].result }}
+          SERVICE_MAKER_SAMPLES: ${{ needs['service-maker-samples'].result }}
+          BINDINGS: ${{ needs.bindings.result }}
+          PARITY: ${{ needs.parity.result }}
+        run: |
+          printf 'lint=%s boundary=%s unit=%s conformance=%s native=%s python=%s service-maker=%s bindings=%s parity=%s\n' \
+            "$LINT" "$BOUNDARY" "$UNIT" "$CONFORMANCE" "$NATIVE_SAMPLES" "$PYTHON_SAMPLES" "$SERVICE_MAKER_SAMPLES" "$BINDINGS" "$PARITY"
+          for result in "$LINT" "$BOUNDARY" "$UNIT" "$CONFORMANCE" "$NATIVE_SAMPLES" "$PYTHON_SAMPLES" "$SERVICE_MAKER_SAMPLES" "$BINDINGS" "$PARITY"; do
+            test "$result" = success || exit 1
+          done

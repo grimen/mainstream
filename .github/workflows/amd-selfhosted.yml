@@ -1,22 +1,36 @@
 # AMD self-hosted jobs — hardware-in-the-loop (runs-on label set by SETUP.md machine)
-name: amd-ci
+name: AMD CI
 on:
   workflow_dispatch: {}
   push: {branches: [main]}   # not per-PR: hardware is scarce
+# One global queue across pushes and manual runs; never cancel an in-flight GPU run.
+concurrency:
+  group: mainstream-gpu
+  cancel-in-progress: false
 jobs:
   spikes:                     # packet S exit criteria (rerun on surface changes)
+    name: AMD / Hardware Tests
+    if: vars.MAINSTREAM_CI_ENABLED == 'true'
     runs-on: [self-hosted, amd-gpu]
     steps:
-      - uses: actions/checkout@v4
-      - run: |
+      - name: Check Out Source
+        uses: actions/checkout@v5
+      - name: Run Hardware Tests
+        run: |
           cmake -B build -S docs/taskpackets/spikes && cmake --build build
           ./build/spike_roundtrip && ./build/spike_modifiers && \
           ./build/spike_devmatch && ./build/spike_importcache
         env: { ROCM_PATH: /opt/rocm }
   goldens-amd:                # one leg of the parity pair; goldens-diff consumes
+    name: AMD / Capture Detector Metadata
+    if: vars.MAINSTREAM_CI_ENABLED == 'true'
+    needs: spikes
     runs-on: [self-hosted, amd-gpu]
     steps:
-      - uses: actions/checkout@v4
-      - run: tools/goldens/capture.sh --pipeline tests/goldens/ref-detector.yaml --out corpus-amd/
-      - uses: actions/upload-artifact@v4
+      - name: Check Out Source
+        uses: actions/checkout@v5
+      - name: Capture Detector Metadata
+        run: tools/goldens/capture.sh --pipeline tests/goldens/ref-detector.yaml --out corpus-amd/
+      - name: Upload AMD Detector Metadata
+        uses: actions/upload-artifact@v6
         with: {name: corpus-amd, path: corpus-amd/}

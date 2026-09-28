@@ -1,23 +1,64 @@
-# Parity report — T4 reference corpus ⇄ AMD corpus (spec: A6 harness, TEST-ABI T5)
-name: goldens-diff
+# Compare detector metadata from AMD with an explicit or latest successful T4 run.
+name: Detector Metadata Comparison
 on:
+  workflow_run:
+    workflows: [AMD CI]
+    types: [completed]
   workflow_dispatch:
-    inputs: {reference-tag: {description: "T4 corpus artifact tag", required: false}}
+    inputs:
+      amd-run-id:
+        description: AMD workflow run with corpus-amd artifact
+        required: true
+      reference-run-id:
+        description: T4 reference run (defaults to latest successful main run)
+        required: false
+permissions:
+  actions: read
+  contents: read
 jobs:
   diff:
+    name: Detector Metadata / Compare NVIDIA and AMD
+    if: vars.MAINSTREAM_CI_ENABLED == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - name: fetch corpora
+      - name: Check Out Source
+        uses: actions/checkout@v5
+      - name: Select and Download Metadata
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AMD_RUN_INPUT: ${{ inputs['amd-run-id'] }}
+          REFERENCE_RUN_INPUT: ${{ inputs['reference-run-id'] }}
+          AMD_RUN_EVENT: ${{ github.event.workflow_run.id }}
         run: |
-          gh run download --name corpus-amd -D amd/ $(echo "${{ inputs.reference-tag }}")
-          gh run download --name corpus-t4  -D t4/  $(echo "${{ inputs.reference-tag }}")
-        env: {GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
-      - name: normalize + diff
-        run: tools/goldens/diff.py t4/ amd/ --mode strict --float-tol 1e-4 --report parity.md
-      - name: verdict
+          amd_run="${AMD_RUN_INPUT:-$AMD_RUN_EVENT}"
+          reference_run="$REFERENCE_RUN_INPUT"
+          if [ -z "$reference_run" ]; then
+            reference_run="$(gh run list --workflow nv-reference.yml --branch main \
+              --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          fi
+          if [ -z "$amd_run" ] || [ -z "$reference_run" ]; then
+            echo 'Comparison needs a successful AMD metadata run and T4 reference run' >&2
+            exit 1
+          fi
+          echo "AMD run: $amd_run; T4 run: $reference_run" >> "$GITHUB_STEP_SUMMARY"
+          gh run download "$amd_run" --name corpus-amd --dir amd
+          gh run download "$reference_run" --name reference-goldens --dir t4
+          test -n "$(find amd -name '*.jsonl' -print -quit)"
+          test -n "$(find t4 -name '*.jsonl' -print -quit)"
+      - name: Compare Detector Metadata
+        run: python3 tools/goldens/diff.py t4/ amd/ --mode strict --float-tol 1e-4 --report parity.md
+      - name: Publish Comparison Summary
+        if: always()
         run: |
-          grep -q "VERDICT: PASS" parity.md && echo "parity holds" || {
-            echo "PARITY REGRESSION — see parity.md"; exit 1; }
-      - uses: actions/upload-artifact@v4
-        with: {name: parity-report, path: parity.md}
+          if [ -f parity.md ]; then
+            cat parity.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Parity comparison could not run; inspect the corpus download step.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload Comparison Report
+        uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: parity-report
+          path: parity.md
+          if-no-files-found: ignore

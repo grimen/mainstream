@@ -1,0 +1,88 @@
+name: Run CPU Test Group
+description: Build the CPU runtime with Ninja and run one CTest group.
+inputs:
+  group:
+    description: CTest label for this job
+    required: true
+  python_samples:
+    description: Install Python sample dependencies
+    default: 'false'
+  upstream_apps:
+    description: Fetch pinned upstream Python apps
+    default: 'false'
+  check_symbols:
+    description: Check exported library symbols and Python bindings
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Preserve APT Packages
+      shell: bash
+      run: |
+        rm -f /etc/apt/apt.conf.d/docker-clean
+        echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/01keep-debs
+    - uses: actions/cache@v5
+      with:
+        path: /var/cache/apt/archives
+        key: apt-ubuntu24-cpu-v1-${{ hashFiles('.github/actions/cpu-group/action.yml') }}
+        restore-keys: apt-ubuntu24-cpu-v1-
+    - name: Install Build and Runtime Dependencies
+      shell: bash
+      run: |
+        apt-get update -qq
+        apt-get install -y -qq build-essential cmake ninja-build ccache pkg-config \
+          libglib2.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+          libyaml-cpp-dev libjpeg-dev libjsoncpp-dev libturbojpeg0-dev \
+          libtiff-dev librdkafka-dev python3 python3-pip python3-yaml \
+          python3-numpy binutils gstreamer1.0-plugins-good \
+          gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+          gstreamer1.0-libav gstreamer1.0-tools python3-gi \
+          gir1.2-gstreamer-1.0 gir1.2-gst-rtsp-server-1.0
+    - uses: actions/cache@v5
+      if: inputs.python_samples == 'true'
+      with:
+        path: /root/.cache/pip
+        key: pip-ubuntu24-cpu-samples-v1
+    - name: Install Python Sample Dependencies
+      if: inputs.python_samples == 'true'
+      shell: bash
+      run: |
+        python3 -m pip install --break-system-packages \
+          --index-url https://download.pytorch.org/whl/cpu \
+          'torch==2.14.0+cpu' 'torchvision==0.29.0+cpu'
+    - uses: actions/cache@v5
+      with:
+        path: /root/.cache/ccache
+        key: ccache-ubuntu24-${{ github.sha }}
+        restore-keys: ccache-ubuntu24-
+    - name: Configure and Build with Ninja
+      shell: bash
+      run: |
+        cmake -G Ninja -B build -S src -DCMAKE_BUILD_TYPE=Debug \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        cmake --build build --parallel "$(nproc)"
+        python3 .github/scripts/check_ctest_groups.py build
+    - uses: actions/cache@v5
+      if: inputs.upstream_apps == 'true'
+      with:
+        path: /tmp/deepstream_python_apps
+        key: upstream-python-apps-8ad0349ed7a496fae35ebb21c350641727070b89
+    - name: Fetch Pinned Upstream Python Apps
+      if: inputs.upstream_apps == 'true'
+      shell: bash
+      run: |
+        if [ ! -d /tmp/deepstream_python_apps/.git ]; then
+          git clone --quiet https://github.com/NVIDIA-AI-IOT/deepstream_python_apps.git /tmp/deepstream_python_apps
+        fi
+        git -C /tmp/deepstream_python_apps checkout --quiet 8ad0349ed7a496fae35ebb21c350641727070b89
+    - name: Run CTest Group
+      shell: bash
+      env:
+        DEEPSTREAM_PYTHON_APPS: /tmp/deepstream_python_apps
+      run: ctest --test-dir build --output-on-failure --timeout 300 -L '^${{ inputs.group }}$'
+    - name: Check Library Symbols and Bindings
+      if: inputs.check_symbols == 'true'
+      shell: bash
+      run: |
+        sh tools/linker-oracle.sh build
+        python3 tests/bindings/test_pyds_lite.py
