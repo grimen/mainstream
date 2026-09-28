@@ -28,7 +28,8 @@ int nvdspostprocess_parse_tensor_for_object(NvDsBatchMeta *batch, NvDsFrameMeta 
                                             NvDsObjectMeta *target, NvDsInferTensorMeta *tensor,
                                             const NvDsPostprocessCfg *cfg);
 int nvdspostprocess_parse_tensor_for_roi(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
-                                         NvDsRoiMeta *roi, NvDsInferTensorMeta *tensor,
+                                         NvDsObjectMeta *target, NvDsRoiMeta *roi,
+                                         NvDsInferTensorMeta *tensor,
                                          const NvDsPostprocessCfg *cfg);
 
 #ifdef __cplusplus

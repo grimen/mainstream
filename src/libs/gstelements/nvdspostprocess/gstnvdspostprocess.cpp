@@ -59,6 +59,7 @@ struct _GstNvDsPostProcess {
     guint gpu_id;
     gchar *lib_name;
     gchar *config_file;
+    gboolean config_valid;
     gboolean preprocessor_support;
     NvDsPostprocessCfg cfg;
     GstVideoInfo vinfo;
@@ -92,9 +93,8 @@ static void gst_nvdspostprocess_set_property(GObject *obj, guint prop_id, const 
             const gchar *p = g_value_get_string(value);
             g_free(self->config_file);
             self->config_file = g_strdup(p ? p : "");
-            if (self->config_file && self->config_file[0] &&
-                g_file_test(self->config_file, G_FILE_TEST_EXISTS))
-                (void)nvdspostprocess_cfg_parse(&self->cfg, self->config_file);
+            self->config_valid =
+                !self->config_file[0] || nvdspostprocess_cfg_parse(&self->cfg, self->config_file);
             self->cfg.preprocessor_support = self->preprocessor_support;
             self->cfg.gpu_id = self->gpu_id;
             break;
@@ -150,6 +150,17 @@ static gboolean gst_nvdspostprocess_set_caps(GstBaseTransform *trans, GstCaps *i
     return TRUE;
 }
 
+static gboolean gst_nvdspostprocess_start(GstBaseTransform *trans)
+{
+    GstNvDsPostProcess *self = GST_NVDSPOSTPROCESS(trans);
+    if (!self->config_valid) {
+        GST_ELEMENT_ERROR(self, RESOURCE, SETTINGS,
+                          ("Invalid postprocess configuration: %s", self->config_file), (NULL));
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h)
 {
     NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(buf);
@@ -188,15 +199,42 @@ static void parse_user_list(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObje
     }
 }
 
-static void parse_preprocessor_rois(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
-                                    const NvDsPostprocessCfg *cfg)
+static NvDsObjectMeta *resolve_roi_object(NvDsFrameMeta *frame, const NvDsRoiMeta *roi,
+                                          NvDsObjectMeta *owner)
 {
-    for (GList *l = frame->frame_user_meta_list; l; l = l->next) {
+    if (owner || !roi->object_meta)
+        return owner;
+    for (GList *l = frame->obj_meta_list; l; l = l->next) {
+        if (l->data == roi->object_meta)
+            return (NvDsObjectMeta *)l->data;
+    }
+    /* Embedded pointers are not remapped by batch metadata copying. Match a
+     * copied object using the public crop rectangle, only when unambiguous. */
+    NvDsObjectMeta *match = NULL;
+    for (GList *l = frame->obj_meta_list; l; l = l->next) {
+        NvDsObjectMeta *obj = (NvDsObjectMeta *)l->data;
+        if (!obj || obj->rect_params.left != roi->roi.left ||
+            obj->rect_params.top != roi->roi.top || obj->rect_params.width != roi->roi.width ||
+            obj->rect_params.height != roi->roi.height)
+            continue;
+        if (match)
+            return NULL;
+        match = obj;
+    }
+    return match;
+}
+
+static void parse_preprocessor_roi_list(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
+                                        NvDsObjectMeta *owner, NvDsUserMetaList *list,
+                                        const NvDsPostprocessCfg *cfg)
+{
+    for (GList *l = list; l; l = l->next) {
         NvDsUserMeta *um = (NvDsUserMeta *)l->data;
         if (!um || um->base_meta.meta_type != NVDS_ROI_META || !um->user_meta_data)
             continue;
         NvDsRoiMeta *roi = (NvDsRoiMeta *)um->user_meta_data;
-        if (roi->frame_meta && roi->frame_meta != frame)
+        NvDsObjectMeta *target = resolve_roi_object(frame, roi, owner);
+        if (roi->object_meta && !target)
             continue;
         for (GList *r = roi->roi_user_meta_list; r; r = r->next) {
             NvDsUserMeta *tensor_um = (NvDsUserMeta *)r->data;
@@ -204,7 +242,7 @@ static void parse_preprocessor_rois(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
                 !tensor_um->user_meta_data)
                 continue;
             nvdspostprocess_parse_tensor_for_roi(
-                batch, frame, roi, (NvDsInferTensorMeta *)tensor_um->user_meta_data, cfg);
+                batch, frame, target, roi, (NvDsInferTensorMeta *)tensor_um->user_meta_data, cfg);
         }
     }
 }
@@ -224,8 +262,15 @@ static GstFlowReturn gst_nvdspostprocess_transform_ip(GstBaseTransform *trans, G
         NvDsFrameMeta *fm = (NvDsFrameMeta *)f->data;
         if (!fm)
             continue;
-        if (self->preprocessor_support)
-            parse_preprocessor_rois(batch, fm, &self->cfg);
+        if (self->preprocessor_support) {
+            parse_preprocessor_roi_list(batch, fm, NULL, fm->frame_user_meta_list, &self->cfg);
+            for (GList *o = fm->obj_meta_list; o; o = o->next) {
+                NvDsObjectMeta *obj = (NvDsObjectMeta *)o->data;
+                if (obj)
+                    parse_preprocessor_roi_list(batch, fm, obj, obj->obj_user_meta_list,
+                                                &self->cfg);
+            }
+        }
         else {
             parse_user_list(batch, fm, NULL, fm->frame_user_meta_list, &self->cfg);
             for (GList *o = fm->obj_meta_list; o; o = o->next) {
@@ -282,6 +327,7 @@ static void gst_nvdspostprocess_class_init(GstNvDsPostProcessClass *klass)
         gstelement_class, "NvDsPostProcess plugin", "Filter/Video",
         "DeepStream-compatible nvdspostprocess (portable parse)", "mainstream contributors");
     bt->set_caps = gst_nvdspostprocess_set_caps;
+    bt->start = gst_nvdspostprocess_start;
     bt->transform_ip = gst_nvdspostprocess_transform_ip;
 }
 
@@ -295,6 +341,7 @@ static void gst_nvdspostprocess_init(GstNvDsPostProcess *self)
     self->lib_name = g_strdup("");
     self->config_file = g_strdup("");
     self->preprocessor_support = DEFAULT_PROP_PREPROCESSOR_SUPPORT;
+    self->config_valid = TRUE;
 }
 
 gboolean gst_nvdspostprocess_register(GstPlugin *plugin)

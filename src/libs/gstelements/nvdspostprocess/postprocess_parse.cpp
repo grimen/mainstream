@@ -511,6 +511,14 @@ static int parse_classifier(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObje
         target->rect_params.border_width = 6;
         target->rect_params.border_color.red = 1.f;
         target->rect_params.border_color.alpha = 1.f;
+        target->text_params.x_offset = 10;
+        target->text_params.y_offset = 12;
+        target->text_params.font_params.font_name = (char *)"Serif";
+        target->text_params.font_params.font_size = 12;
+        target->text_params.font_params.font_color.red = 1.f;
+        target->text_params.font_params.font_color.green = 1.f;
+        target->text_params.font_params.font_color.blue = 1.f;
+        target->text_params.font_params.font_color.alpha = 1.f;
         nvds_add_obj_meta_to_frame(frame, target, nullptr);
     }
     NvDsClassifierMeta *classifier = nvds_acquire_classifier_meta_from_pool(batch);
@@ -684,8 +692,8 @@ int nvdspostprocess_parse_tensor_for_object(NvDsBatchMeta *batch, NvDsFrameMeta 
 }
 
 int nvdspostprocess_parse_tensor_for_roi(NvDsBatchMeta *batch, NvDsFrameMeta *frame,
-                                         NvDsRoiMeta *roi, NvDsInferTensorMeta *tensor,
-                                         const NvDsPostprocessCfg *cfg)
+                                         NvDsObjectMeta *target, NvDsRoiMeta *roi,
+                                         NvDsInferTensorMeta *tensor, const NvDsPostprocessCfg *cfg)
 {
-    return parse_tensor(batch, frame, roi ? roi->object_meta : nullptr, roi, tensor, cfg);
+    return parse_tensor(batch, frame, target, roi, tensor, cfg);
 }
