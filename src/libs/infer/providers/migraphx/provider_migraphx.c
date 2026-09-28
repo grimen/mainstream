@@ -20,10 +20,10 @@
  * are destroyed in provider_destroy. Files in cache_dir are not deleted
  * (operator-managed).
  *
- * Staged copy: required when device==0 (host; compile sets offload_copy=1)
- * or when pad-to-fixed-batch grows a tensor. Non-contiguous strides are
- * rejected. Device==1 pointers are passed through (zero-copy) to a program
- * compiled with offload_copy=0.
+ * Staged copy: required for host inputs or when pad-to-fixed-batch grows a
+ * tensor. Device padding stays on HIP memory; an unpadded device pointer is
+ * passed through to a program compiled with offload_copy=0. Non-contiguous
+ * strides are rejected.
  */
 #include "mgx_api.h"
 #include "provider.h"
@@ -94,9 +94,13 @@ static int (*g_hipMalloc)(void **, size_t);
 static int (*g_hipFree)(void *);
 static int (*g_hipDeviceSynchronize)(void);
 static int (*g_hipMemcpy)(void *, const void *, size_t, int);
+static int (*g_hipMemset)(void *, int, size_t);
 
 #ifndef HIP_MEMCPY_HOST_TO_DEVICE
 #define HIP_MEMCPY_HOST_TO_DEVICE 1
+#endif
+#ifndef HIP_MEMCPY_DEVICE_TO_DEVICE
+#define HIP_MEMCPY_DEVICE_TO_DEVICE 3
 #endif
 
 static int bind_hip(void)
@@ -116,12 +120,16 @@ static int bind_hip(void)
     g_hipFree = (int (*)(void *))dlsym(g_hip_h, "hipFree");
     g_hipDeviceSynchronize = (int (*)(void))dlsym(g_hip_h, "hipDeviceSynchronize");
     g_hipMemcpy = (int (*)(void *, const void *, size_t, int))dlsym(g_hip_h, "hipMemcpy");
+    g_hipMemset = (int (*)(void *, int, size_t))dlsym(g_hip_h, "hipMemset");
     if (!g_hipMalloc || !g_hipFree || !g_hipMemcpy)
         return -1;
     return 0;
 }
 
+/* Ubuntu CI and local ROCm dev shells use different clang-format versions. */
+// clang-format off
 #define SYM(field, name) {name, offsetof(MgxRaw, field)}
+// clang-format on
 static const struct {
     const char *name;
     size_t off;
@@ -496,9 +504,8 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
         if (t && t->ptr) {
             const size_t *dims = NULL;
             size_t nd = 0, bytes = 0;
-            if (g_raw.shape_lengths(&dims, &nd, shp) != 0 || !dims ||
-                nd != (size_t)t->shape_len || g_raw.shape_bytes(&bytes, shp) != 0 ||
-                bytes != contig_bytes(t)) {
+            if (g_raw.shape_lengths(&dims, &nd, shp) != 0 || !dims || nd != (size_t)t->shape_len ||
+                g_raw.shape_bytes(&bytes, shp) != 0 || bytes != contig_bytes(t)) {
                 set_raw_err("input shape or float32 size differs from compiled program");
                 fail = 1;
                 break;
@@ -714,8 +721,7 @@ static void mk_key(char *dst, size_t n, unsigned long long digest, const int64_t
         ps = "int8";
     /* v2 invalidates fixed-batch artifacts parsed with the caller's smaller
      * batch instead of the compiled batch. */
-    snprintf(dst, n, "v2|%llx|%s|b%d|%s|oc%d", digest, sh, batch, ps,
-             offload_copy ? 1 : 0);
+    snprintf(dst, n, "v2|%llx|%s|b%d|%s|oc%d", digest, sh, batch, ps, offload_copy ? 1 : 0);
 }
 
 static void cache_path(char *dst, size_t n, const char *dir, const char *key)
@@ -780,9 +786,8 @@ static size_t contig_bytes(const ProviderTensor *t)
     for (int i = t->shape_len - 1; i >= 0; i--) {
         if (t->shape[i] <= 0)
             return 0;
-        if (t->strides &&
-            (t->strides[i] < 0 ||
-             (t->shape[i] > 1 && (uint64_t)t->strides[i] != (uint64_t)elements)))
+        if (t->strides && (t->strides[i] < 0 ||
+                           (t->shape[i] > 1 && (uint64_t)t->strides[i] != (uint64_t)elements)))
             return 0;
         if ((uint64_t)t->shape[i] > SIZE_MAX / elements)
             return 0;
@@ -1011,6 +1016,7 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
     ProviderTensor local[8];
     int64_t sh[8][8];
     void *pads[8] = {0};
+    void *stage[8] = {0};
     int saw_host = 0, saw_dev = 0;
     memcpy(local, in, (size_t)n_in * sizeof *local);
     for (int i = 0; i < n_in; i++) {
@@ -1018,9 +1024,8 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
             set_err(c, "invalid or non-contiguous input tensor");
             return NV_PROV_ERR_BAD_ARG;
         }
-        if (p->batch > 0 &&
-            ((c->cfg.batch_mode == 1 && local[i].shape[0] > p->batch) ||
-             (c->cfg.batch_mode != 1 && local[i].shape[0] != p->batch))) {
+        if (p->batch > 0 && ((c->cfg.batch_mode == 1 && local[i].shape[0] > p->batch) ||
+                             (c->cfg.batch_mode != 1 && local[i].shape[0] != p->batch))) {
             set_err(c, "input batch differs from compiled program");
             return NV_PROV_ERR_BAD_ARG;
         }
@@ -1058,43 +1063,57 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
             int64_t have = local[i].shape[0];
             if (have >= want_batch || have <= 0)
                 continue;
-            if (local[i].device) {
-                set_err(c, "device pad unsupported");
-                return NV_PROV_ERR_UNSUPPORTED;
-            }
             size_t src = contig_bytes(&local[i]);
             size_t per_batch = src / (size_t)have;
             if (per_batch > SIZE_MAX / (size_t)want_batch) {
                 set_err(c, "pad size");
-                for (int j = 0; j < i; j++)
+                for (int j = 0; j < i; j++) {
                     free(pads[j]);
+                    if (stage[j] && g_hipFree)
+                        (void)g_hipFree(stage[j]);
+                }
                 return NV_PROV_ERR_RUN;
             }
             size_t dst = per_batch * (size_t)want_batch;
-            pads[i] = calloc(1, dst);
-            if (!pads[i]) {
-                set_err(c, "pad alloc");
-                for (int j = 0; j < i; j++)
-                    free(pads[j]);
-                return NV_PROV_ERR_DEVICE;
+            if (local[i].device) {
+                if (!local[i].ptr || bind_hip() != 0 || !g_hipMemset ||
+                    g_hipMalloc(&stage[i], dst) != 0 || !stage[i] ||
+                    g_hipMemset(stage[i], 0, dst) != 0 ||
+                    g_hipMemcpy(stage[i], local[i].ptr, src, HIP_MEMCPY_DEVICE_TO_DEVICE) != 0) {
+                    set_err(c, "device pad failed");
+                    for (int j = 0; j <= i; j++) {
+                        if (stage[j] && g_hipFree)
+                            (void)g_hipFree(stage[j]);
+                        free(pads[j]);
+                    }
+                    return NV_PROV_ERR_DEVICE;
+                }
+                local[i].ptr = stage[i];
             }
-            if (local[i].ptr)
-                memcpy(pads[i], local[i].ptr, src);
+            else {
+                pads[i] = calloc(1, dst);
+                if (!pads[i]) {
+                    set_err(c, "pad alloc");
+                    for (int j = 0; j < i; j++)
+                        free(pads[j]);
+                    return NV_PROV_ERR_DEVICE;
+                }
+                if (local[i].ptr)
+                    memcpy(pads[i], local[i].ptr, src);
+                local[i].ptr = pads[i];
+            }
             int nd = local[i].shape_len;
             if (nd > 8)
                 nd = 8;
             for (int d = 0; d < nd; d++)
                 sh[i][d] = local[i].shape[d];
             sh[i][0] = want_batch;
-            local[i].ptr = pads[i];
             local[i].shape = sh[i];
             local[i].shape_len = nd;
             local[i].strides = NULL;
-            local[i].device = 0;
         }
     }
 
-    void *stage[8] = {0};
     if (use_oc0 && !saw_dev) {
         for (int i = 0; i < n_in; i++) {
             size_t n = contig_bytes(&local[i]);

@@ -9,6 +9,7 @@
  * SKIP without HIP / libmigraphx_c / tiny_add.onnx. Do not parse logs.
  */
 #include <dlfcn.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -204,6 +205,54 @@ static void test_engine_nv12_device_no_d2h(void)
     nvinfer_engine_close(eng);
 }
 
+/* A CUDA_DEVICE NvBufSurface must take the resident source path through HIP
+ * preprocess and arrive at MIGraphX as a device tensor. */
+static void test_engine_surface_device_no_d2h(void)
+{
+    NvBufSurfaceCreateParams params = {0};
+    NvBufSurface *surf = NULL;
+    NvInferEngine *eng = open_tiny();
+    NvDsBatchMeta *batch;
+    NvDsFrameMeta *fm;
+    uint64_t d0;
+    int hits0;
+    if (!eng)
+        return;
+    params.width = 32;
+    params.height = 32;
+    params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_CUDA_DEVICE;
+    CHECK(NvBufSurfaceCreate(&surf, 1, &params) == 0 && surf, "create CUDA_DEVICE NV12 surface");
+    if (!surf) {
+        nvinfer_engine_close(eng);
+        return;
+    }
+    surf->numFilled = 1;
+    CHECK(NvBufSurfaceMemSet(surf, 0, 0, 128) == 0, "initialize device luma");
+    CHECK(NvBufSurfaceMemSet(surf, 0, 1, 128) == 0, "initialize device chroma");
+    batch = nvds_create_batch_meta(1);
+    fm = nvds_acquire_frame_meta_from_pool(batch);
+    fm->source_frame_width = 32;
+    fm->source_frame_height = 32;
+    nvds_add_frame_meta_to_batch(batch, fm);
+
+    nvinfer_engine_bind_surface(eng, surf, 0);
+    hits0 = nvinfer_engine_preproc_hip_hits();
+    d0 = nvinfer_engine_input_tensor_d2h_count();
+    CHECK(nvinfer_engine_infer_frame(eng, NULL, fm, batch) == TRUE,
+          "infer from CUDA_DEVICE surface");
+    CHECK(nvinfer_engine_preproc_hip_hits() > hits0, "resident HIP preprocess ran");
+    CHECK(nvinfer_engine_last_input_device() == 1, "resident input passed as device tensor");
+    CHECK(nvinfer_engine_input_tensor_d2h_count() == d0,
+          "resident input float tensor had no D2H copy");
+
+    nvinfer_engine_bind_surface(eng, NULL, 0);
+    nvds_destroy_batch_meta(batch);
+    NvBufSurfaceDestroy(surf);
+    nvinfer_engine_close(eng);
+}
+
 /* Host tensors still compile/run (offload_copy=1 fallback) via public provider.h. */
 static void test_provider_host_fallback(const char *onnx)
 {
@@ -236,6 +285,90 @@ static void test_provider_host_fallback(const char *onnx)
     (void)provider_destroy(ctx);
 }
 
+/* The provider contract permits a HIP input view with fixed-batch padding.
+ * Exercise the public ABI and verify the compiled Add model's output, so a
+ * successful return with an uninitialized padded tail cannot pass. */
+static void test_provider_device_fixed_batch(const char *onnx)
+{
+    void *hip = dlopen("libamdhip64.so", RTLD_LAZY | RTLD_LOCAL);
+    int (*hip_malloc)(void **, size_t) = hip ? dlsym(hip, "hipMalloc") : NULL;
+    int (*hip_free)(void *) = hip ? dlsym(hip, "hipFree") : NULL;
+    int (*hip_copy)(void *, const void *, size_t, int) = hip ? dlsym(hip, "hipMemcpy") : NULL;
+    ProviderConfig cfg = {0};
+    ProviderCtx *ctx = NULL;
+    ProviderProgram *prog = NULL;
+    ProviderTensor inputs[2] = {0};
+    ProviderTensor *outputs = NULL;
+    int32_t n_out = 0;
+    int64_t shape[4] = {1, 3, 8, 8};
+    float a[192], b[192], result[384];
+    void *da = NULL, *db = NULL;
+    if (!hip_malloc || !hip_free || !hip_copy) {
+        CHECK(0, "HIP runtime functions for device tensor test");
+        goto done;
+    }
+    for (size_t i = 0; i < 192; i++) {
+        a[i] = 1.f;
+        b[i] = 2.f;
+    }
+    CHECK(hip_malloc(&da, sizeof a) == 0 && da, "allocate device A");
+    CHECK(hip_malloc(&db, sizeof b) == 0 && db, "allocate device B");
+    if (!da || !db)
+        goto done;
+    CHECK(hip_copy(da, a, sizeof a, 1) == 0, "copy A to device");
+    CHECK(hip_copy(db, b, sizeof b, 1) == 0, "copy B to device");
+
+    cfg.model_path = onnx;
+    cfg.precision = NV_PROV_FP32;
+    cfg.batch_mode = 1;
+    cfg.batch_fixed = 2;
+    CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx) == NV_PROV_OK && ctx,
+          "device fixed-batch provider create");
+    if (!ctx)
+        goto done;
+    CHECK(provider_program_get(ctx, shape, 4, 1, &prog) == NV_PROV_OK && prog,
+          "device fixed-batch program");
+    if (!prog)
+        goto done;
+    inputs[0] =
+        (ProviderTensor){.name = "A", .ptr = da, .shape = shape, .shape_len = 4, .device = 1};
+    inputs[1] =
+        (ProviderTensor){.name = "B", .ptr = db, .shape = shape, .shape_len = 4, .device = 1};
+    ProviderStatus status = provider_run(ctx, prog, inputs, 2, &outputs, &n_out);
+    if (status != NV_PROV_OK)
+        fprintf(stderr, "device fixed-batch run: %s\n", provider_error_string(ctx));
+    CHECK(status == NV_PROV_OK, "device fixed-batch run");
+    if (status != NV_PROV_OK)
+        goto done;
+    CHECK(n_out == 1 && outputs && outputs[0].ptr && outputs[0].device, "device output tensor");
+    CHECK(outputs[0].shape && outputs[0].shape_len == 4 && outputs[0].shape[0] == 2,
+          "padded output batch shape");
+    if (n_out == 1 && outputs && outputs[0].ptr && outputs[0].device) {
+        int copied = hip_copy(result, outputs[0].ptr, sizeof result, 2) == 0;
+        CHECK(copied, "copy device output for numerical check");
+        if (copied) {
+            for (size_t i = 0; i < 384; i++) {
+                float want = i < 192 ? 3.f : 0.f;
+                if (!isfinite(result[i]) || result[i] != want) {
+                    CHECK(0, "device Add result and zero padded tail");
+                    break;
+                }
+            }
+        }
+    }
+done:
+    if (outputs && ctx)
+        (void)provider_outputs_release(ctx, outputs);
+    if (ctx)
+        (void)provider_destroy(ctx);
+    if (da && hip_free)
+        (void)hip_free(da);
+    if (db && hip_free)
+        (void)hip_free(db);
+    if (hip)
+        dlclose(hip);
+}
+
 int main(int argc, char **argv)
 {
     char tiny[512];
@@ -258,7 +391,9 @@ int main(int argc, char **argv)
     }
     test_host_dst_counts_d2h();
     test_provider_host_fallback(tiny);
+    test_provider_device_fixed_batch(tiny);
     test_engine_nv12_device_no_d2h();
+    test_engine_surface_device_no_d2h();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;
