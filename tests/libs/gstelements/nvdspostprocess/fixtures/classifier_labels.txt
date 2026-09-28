@@ -1,3 +1,1 @@
-sedan
-truck
-van
+sedan;truck;van

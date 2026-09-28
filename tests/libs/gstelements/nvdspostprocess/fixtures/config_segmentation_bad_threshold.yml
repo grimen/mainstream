@@ -1,0 +1,3 @@
+property:
+  network-type: 2
+  segmentation-threshold: 1.5

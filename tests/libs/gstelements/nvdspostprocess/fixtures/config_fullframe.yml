@@ -1,0 +1,8 @@
+property:
+  gie-unique-id: 11
+  network-type: 1
+  process-mode: 1
+  output-blob-names: scores
+  classifier-threshold: 0.5
+  classifier-type: vehiclemake
+  labelfile-path: classifier_labels.txt

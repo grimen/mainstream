@@ -541,6 +541,258 @@ static void test_resnet_pair_contract(void)
     nvds_destroy_batch_meta(batch);
 }
 
+/* Full-frame classification follows the Apache element contract: each frame
+ * gets one full-frame object carrying classifier metadata. Two source frames
+ * on one buffer keep their labels and geometry isolated. */
+static GstPadProbeReturn attach_fullframe_tensors(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    (void)pad;
+    (void)user;
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    if (!buf || gst_buffer_get_nvds_batch_meta(buf))
+        return GST_PAD_PROBE_OK;
+    NvDsBatchMeta *batch = nvds_create_batch_meta(2);
+    for (int i = 0; i < 2; i++) {
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+        frame->source_id = i;
+        frame->source_frame_width = 64u * (i + 1);
+        frame->source_frame_height = 32u * (i + 1);
+        nvds_add_frame_meta_to_batch(batch, frame);
+        NvDsInferTensorMeta *tensor = g_new0(NvDsInferTensorMeta, 1);
+        tensor->unique_id = 11;
+        tensor->num_output_layers = 1;
+        tensor->output_layers_info = g_new0(NvDsInferLayerInfo, 1);
+        tensor->output_layers_info[0].layerName = g_strdup("scores");
+        tensor->output_layers_info[0].dataType = FLOAT;
+        tensor->output_layers_info[0].inferDims.numDims = 1;
+        tensor->output_layers_info[0].inferDims.d[0] = 3;
+        tensor->output_layers_info[0].inferDims.numElements = 3;
+        float *scores = g_new(float, 3);
+        scores[0] = .1f;
+        scores[1] = .8f;
+        scores[2] = .1f;
+        tensor->output_layers_info[0].buffer = scores;
+        NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(batch);
+        um->user_meta_data = tensor;
+        um->base_meta.meta_type = (NvDsMetaType)NVDSINFER_TENSOR_OUTPUT_META;
+        um->base_meta.release_func = dummy_tensor_free;
+        nvds_add_user_meta_to_frame(frame, um);
+    }
+    NvDsMeta *meta = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                               nvds_batch_meta_release_func);
+    if (meta)
+        meta->meta_type = NVDS_BATCH_GST_META;
+    return GST_PAD_PROBE_OK;
+}
+
+typedef struct { int frames, objects, labelled; } FullFrameAcc;
+
+static GstPadProbeReturn inspect_fullframe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    (void)pad;
+    FullFrameAcc *acc = (FullFrameAcc *)user;
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    NvDsBatchMeta *batch = buf ? gst_buffer_get_nvds_batch_meta(buf) : NULL;
+    if (!batch)
+        return GST_PAD_PROBE_OK;
+    for (GList *f = batch->frame_meta_list; f; f = f->next) {
+        NvDsFrameMeta *frame = (NvDsFrameMeta *)f->data;
+        acc->frames++;
+        for (GList *o = frame->obj_meta_list; o; o = o->next) {
+            NvDsObjectMeta *obj = (NvDsObjectMeta *)o->data;
+            acc->objects++;
+            NvDsClassifierMeta *cm = obj->classifier_meta_list
+                                         ? (NvDsClassifierMeta *)obj->classifier_meta_list->data : NULL;
+            NvDsLabelInfo *label = cm && cm->label_info_list
+                                       ? (NvDsLabelInfo *)cm->label_info_list->data : NULL;
+            if (obj->class_id == -1 && obj->rect_params.width == frame->source_frame_width &&
+                obj->rect_params.height == frame->source_frame_height &&
+                cm && cm->unique_component_id == 11 && label &&
+                !strcmp(label->result_label, "truck"))
+                acc->labelled++;
+        }
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+static void test_fullframe_classifier_pipeline(void)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/config_fullframe.yml", POSTPROCESS_FIXTURE_DIR);
+    char launch[1024];
+    snprintf(launch, sizeof launch,
+             "videotestsrc num-buffers=1 ! video/x-raw,format=NV12,width=64,height=64 ! "
+             "nvdspostprocess name=post postprocesslib-config-file=%s ! fakesink sync=false",
+             path);
+    GError *error = NULL;
+    GstElement *pipe = gst_parse_launch(launch, &error);
+    CHECK(pipe != NULL, "full-frame classifier pipeline parses");
+    g_clear_error(&error);
+    if (!pipe)
+        return;
+    GstElement *post = gst_bin_get_by_name(GST_BIN(pipe), "post");
+    GstPad *sink = gst_element_get_static_pad(post, "sink");
+    GstPad *src = gst_element_get_static_pad(post, "src");
+    FullFrameAcc acc = {};
+    gst_pad_add_probe(sink, GST_PAD_PROBE_TYPE_BUFFER, attach_fullframe_tensors, NULL, NULL);
+    gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER, inspect_fullframe, &acc, NULL);
+    wait_eos(pipe, "full-frame classifier EOS", 15 * GST_SECOND);
+    CHECK(acc.frames == 2 && acc.objects == 2 && acc.labelled == 2,
+          "each source frame has its own full-frame classifier object");
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_object_unref(post);
+    gst_object_unref(pipe);
+}
+
+static void test_multi_output_classifier(void)
+{
+    NvDsPostprocessCfg cfg;
+    char path[512];
+    snprintf(path, sizeof path, "%s/config_multi_classifier.yml", POSTPROCESS_FIXTURE_DIR);
+    CHECK(nvdspostprocess_cfg_parse(&cfg, path), "multi-output classifier config parses");
+    NvDsFrameMeta *frame = NULL;
+    NvDsBatchMeta *batch = make_batch(&frame);
+    NvDsObjectMeta *target = nvds_acquire_obj_meta_from_pool(batch);
+    target->class_id = 0;
+    nvds_add_obj_meta_to_frame(frame, target, NULL);
+    float color[] = {.2f, .8f};
+    float shape[] = {.1f, .2f, .7f};
+    NvDsInferLayerInfo layers[2];
+    memset(layers, 0, sizeof layers);
+    layers[0].layerName = "color";
+    layers[0].buffer = color;
+    layers[0].dataType = FLOAT;
+    layers[0].inferDims.numDims = 1;
+    layers[0].inferDims.d[0] = 2;
+    layers[0].inferDims.numElements = 2;
+    layers[1].layerName = "shape";
+    layers[1].buffer = shape;
+    layers[1].dataType = FLOAT;
+    layers[1].inferDims.numDims = 1;
+    layers[1].inferDims.d[0] = 3;
+    layers[1].inferDims.numElements = 3;
+    NvDsInferTensorMeta tensor = {};
+    tensor.unique_id = 12;
+    tensor.num_output_layers = 2;
+    tensor.output_layers_info = layers;
+    CHECK(nvdspostprocess_parse_tensor_for_object(batch, frame, target, &tensor, &cfg) == 2,
+          "two classifier attributes parsed");
+    CHECK(g_list_length(target->classifier_meta_list) == 1,
+          "one classifier metadata object holds both attributes");
+    NvDsClassifierMeta *cm = target->classifier_meta_list
+                                 ? (NvDsClassifierMeta *)target->classifier_meta_list->data : NULL;
+    CHECK(cm && cm->num_labels == 2, "classifier metadata has two labels");
+    NvDsLabelInfo *a = cm && cm->label_info_list
+                           ? (NvDsLabelInfo *)cm->label_info_list->data : NULL;
+    NvDsLabelInfo *b = cm && cm->label_info_list && cm->label_info_list->next
+                           ? (NvDsLabelInfo *)cm->label_info_list->next->data : NULL;
+    CHECK(a && a->label_id == 0 && a->result_class_id == 1 &&
+              !strcmp(a->result_label, "blue"), "first output label row");
+    CHECK(b && b->label_id == 1 && b->result_class_id == 2 &&
+              !strcmp(b->result_label, "van"), "second output label row");
+    nvds_destroy_batch_meta(batch);
+}
+
+static void test_nhwc_segmentation_threshold_and_copy(void)
+{
+    NvDsPostprocessCfg cfg;
+    char path[512];
+    snprintf(path, sizeof path, "%s/config_segmentation_bad_order.yml", POSTPROCESS_FIXTURE_DIR);
+    CHECK(!nvdspostprocess_cfg_parse(&cfg, path), "invalid segmentation order rejected");
+    snprintf(path, sizeof path, "%s/config_segmentation_bad_threshold.yml", POSTPROCESS_FIXTURE_DIR);
+    CHECK(!nvdspostprocess_cfg_parse(&cfg, path), "out-of-range segmentation threshold rejected");
+    snprintf(path, sizeof path, "%s/config_segmentation_nhwc.yml", POSTPROCESS_FIXTURE_DIR);
+    CHECK(nvdspostprocess_cfg_parse(&cfg, path), "NHWC segmentation config parses");
+    NvDsFrameMeta *frame = NULL;
+    NvDsBatchMeta *batch = make_batch(&frame);
+    float probs[] = {.9f,.1f, .1f,.8f, .4f,.5f, .7f,.2f, .3f,.65f, .2f,.2f};
+    NvDsInferTensorMeta tensor = make_tensor(13, "mask", probs, 12);
+    tensor.output_layers_info[0].inferDims.numDims = 3;
+    tensor.output_layers_info[0].inferDims.d[0] = 2;
+    tensor.output_layers_info[0].inferDims.d[1] = 3;
+    tensor.output_layers_info[0].inferDims.d[2] = 2;
+    CHECK(nvdspostprocess_parse_tensor(batch, frame, &tensor, &cfg) == 1,
+          "non-square NHWC segmentation parsed");
+    NvDsBatchMeta *copy = (NvDsBatchMeta *)nvds_batch_meta_copy_func(batch, NULL);
+    nvds_destroy_batch_meta(batch);
+    NvDsFrameMeta *copied_frame = copy && copy->frame_meta_list
+                                      ? (NvDsFrameMeta *)copy->frame_meta_list->data : NULL;
+    NvDsUserMeta *um = copied_frame && copied_frame->frame_user_meta_list
+                           ? (NvDsUserMeta *)copied_frame->frame_user_meta_list->data : NULL;
+    NvDsInferSegmentationMeta *seg = um ? (NvDsInferSegmentationMeta *)um->user_meta_data : NULL;
+    CHECK(seg && seg->classes == 2 && seg->width == 3 && seg->height == 2,
+          "copied NHWC segmentation dimensions survive source release");
+    const int expected[] = {0, 1, -1, 0, 1, -1};
+    for (int i = 0; i < 6; i++)
+        CHECK(seg && seg->class_map[i] == expected[i], "thresholded NHWC class map");
+    CHECK(seg && seg->class_probabilities_map[0] == .9f &&
+              seg->class_probabilities_map[1] == .1f &&
+              seg->class_probabilities_map[6] == .1f &&
+              seg->class_probabilities_map[7] == .8f,
+          "probability metadata follows public class-major layout");
+    if (copy)
+        nvds_destroy_batch_meta(copy);
+}
+
+static void test_resnet_letterbox_roi(void)
+{
+    NvDsPostprocessCfg cfg;
+    char path[512];
+    snprintf(path, sizeof path, "%s/config_resnet.yml", POSTPROCESS_FIXTURE_DIR);
+    CHECK(nvdspostprocess_cfg_parse(&cfg, path), "letterbox detector config parses");
+    NvDsFrameMeta *frame = NULL;
+    NvDsBatchMeta *batch = make_batch(&frame);
+    frame->source_frame_width = 200;
+    frame->source_frame_height = 100;
+    NvDsObjectMeta *parent = nvds_acquire_obj_meta_from_pool(batch);
+    parent->rect_params.left = 30;
+    parent->rect_params.top = 10;
+    parent->rect_params.width = 128;
+    parent->rect_params.height = 64;
+    nvds_add_obj_meta_to_frame(frame, parent, NULL);
+    float coverage[] = {.9f};
+    float boxes[] = {(.5f-40.f)/35.f, (.5f-20.f)/35.f,
+                     (70.f-.5f)/35.f, (50.f-.5f)/35.f};
+    NvDsInferLayerInfo layers[2] = {};
+    layers[0].layerName = "output_cov/Sigmoid";
+    layers[0].dataType = FLOAT;
+    layers[0].buffer = coverage;
+    layers[0].inferDims.numDims = 3;
+    layers[0].inferDims.d[0] = layers[0].inferDims.d[1] = layers[0].inferDims.d[2] = 1;
+    layers[0].inferDims.numElements = 1;
+    layers[1].layerName = "output_bbox/BiasAdd";
+    layers[1].dataType = FLOAT;
+    layers[1].buffer = boxes;
+    layers[1].inferDims.numDims = 3;
+    layers[1].inferDims.d[0] = 4;
+    layers[1].inferDims.d[1] = layers[1].inferDims.d[2] = 1;
+    layers[1].inferDims.numElements = 4;
+    NvDsInferTensorMeta tensor = {};
+    tensor.unique_id = 10;
+    tensor.num_output_layers = 2;
+    tensor.output_layers_info = layers;
+    tensor.network_info.width = 64;
+    tensor.network_info.height = 64;
+    tensor.maintain_aspect_ratio = TRUE;
+    tensor.symmetric_padding = TRUE;
+    CHECK(nvdspostprocess_parse_tensor_for_object(batch, frame, parent, &tensor, &cfg) == 1,
+          "letterboxed ROI detector parsed");
+    NvDsObjectMeta *child = NULL;
+    for (GList *l = frame->obj_meta_list; l; l = l->next) {
+        NvDsObjectMeta *obj = (NvDsObjectMeta *)l->data;
+        if (obj != parent)
+            child = obj;
+    }
+    CHECK(child && child->parent == parent, "detector retains ROI parent");
+    CHECK(child && fabsf(child->rect_params.left - 110.f) < .1f &&
+              fabsf(child->rect_params.top - 18.f) < .1f &&
+              fabsf(child->rect_params.width - 48.f) < .1f &&
+              fabsf(child->rect_params.height - 56.f) < .1f,
+          "inverse letterbox removes padding and clips to parent ROI");
+    nvds_destroy_batch_meta(batch);
+}
+
 /* The tensor-meta contract permits device-only outputs. Exercise a real HIP
  * allocation and H2D copy; a host parser must retrieve it before decoding. */
 static void test_hip_device_tensor_contract(void)
@@ -623,6 +875,10 @@ int main(int argc, char **argv)
     test_segmentation_contract();
     test_fp16_classifier_and_batched_segmentation();
     test_resnet_pair_contract();
+    test_fullframe_classifier_pipeline();
+    test_multi_output_classifier();
+    test_nhwc_segmentation_threshold_and_copy();
+    test_resnet_letterbox_roi();
     test_hip_device_tensor_contract();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
