@@ -11,7 +11,6 @@ A generated WAV checks the dynamic source pad without model/GPU dependencies.
 
 from __future__ import annotations
 
-import os
 import sys
 import tempfile
 import wave
@@ -30,8 +29,14 @@ except (ImportError, ValueError, OSError):
     print("SKIP no gi/GStreamer Python bindings")
     raise SystemExit(0)
 
-from pyservicemaker import Flow, MediaType, Pipeline, RenderMode  # noqa: E402
-from pyservicemaker import _gst  # noqa: E402
+from pyservicemaker import (  # noqa: E402
+    Flow,
+    MediaType,
+    Pipeline,
+    RenderMode,
+    _gst,  # noqa: E402
+)
+from pyservicemaker.metadata import BatchMetadata  # noqa: E402
 from pyservicemaker.pipeline import _set_property  # noqa: E402
 
 
@@ -45,7 +50,9 @@ class RecordingPipeline:
 
     def add(self, factory, name, properties=None):
         assert name not in self.nodes
-        node = SimpleNamespace(factory_name=factory, properties=properties or {}, get=lambda key: None)
+        node = SimpleNamespace(
+            factory_name=factory, properties=properties or {}, get=lambda key: None
+        )
         self.nodes[name] = node
         return self
 
@@ -138,6 +145,13 @@ def test_audio_transform_boxed():
     assert element.value.get_value("fft_length") == 2560
 
 
+def test_audio_sample_metadata_contract():
+    # Both unchanged SONYC sample printers call BatchMetadata.extract(n).
+    # Empty batches must be safe; the live classifier run checks labels.
+    batch = SimpleNamespace(frame_meta_list=None)
+    assert BatchMetadata(None, batch).extract(1) == []
+
+
 def test_named_audio_pad_wav():
     Gst.init(None)
     if Gst.ElementFactory.find("nvurisrcbin") is None:
@@ -171,5 +185,6 @@ def test_named_audio_pad_wav():
 if __name__ == "__main__":
     test_flow_audio_graph()
     test_audio_transform_boxed()
+    test_audio_sample_metadata_contract()
     test_named_audio_pad_wav()
     print("pyservicemaker audio routing contract passed")

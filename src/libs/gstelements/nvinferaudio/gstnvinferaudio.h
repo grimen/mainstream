@@ -5,7 +5,7 @@
 #include <gst/base/gstbasetransform.h>
 G_BEGIN_DECLS
 #define GST_TYPE_NVINFERAUDIO (gst_nvinferaudio_get_type())
-G_DECLARE_FINAL_TYPE(GstNvInferAudio,gst_nvinferaudio,GST,NVINFERAUDIO,GstBaseTransform)
+G_DECLARE_FINAL_TYPE(GstNvInferAudio, gst_nvinferaudio, GST, NVINFERAUDIO, GstBaseTransform)
 gboolean gst_nvinferaudio_register(GstPlugin *plugin);
 G_END_DECLS
 #endif

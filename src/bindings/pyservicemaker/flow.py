@@ -74,7 +74,9 @@ class Flow:
     def capture(self, inputs=None, source_manager=None, media_types=None, **kwargs):
         _ = source_manager
         if media_types is not None:
-            selected = media_types if isinstance(media_types, (list, tuple, set)) else (media_types,)
+            selected = (
+                media_types if isinstance(media_types, (list, tuple, set)) else (media_types,)
+            )
             # A mixed source starts on video; select(MediaType.AUDIO) can choose
             # its audio pad before a downstream branch is built.
             self._media_type = (
@@ -213,7 +215,8 @@ class Flow:
         name = "infer" if self.pipeline.find("infer") is None else self._uname("infer")
         props = (
             {key.replace("_", "-"): value for key, value in kwargs.items()}
-            if audio else dict(kwargs)
+            if audio
+            else dict(kwargs)
         )
         audio_caps = props.pop("audio-caps", None) if audio else None
         if config:

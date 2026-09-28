@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
-import re
 import os
+import re
 import warnings
 from enum import IntEnum
 from pathlib import Path
@@ -227,7 +227,9 @@ class Pipeline:
             if existing is not None:
                 ret = existing.link(sink)
                 if ret != _gst.ensure_gst().PadLinkReturn.OK:
-                    raise RuntimeError(f"link {src_name}:{existing.get_name()} → {dst_name} failed ({ret})")
+                    raise RuntimeError(
+                        f"link {src_name}:{existing.get_name()} → {dst_name} failed ({ret})"
+                    )
             else:
                 _defer_pad_added(src.gst, dst.gst, lambda _d: sink, src_template=src_pad)
             return

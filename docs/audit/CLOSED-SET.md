@@ -53,10 +53,11 @@
 3D/LiDAR/v2x (`libnvds_3d_*`, `lidar*`, `sparse4d`, `aigshelper`, `tensor`), audio (`audio_allocator`, `audiotransform`, `msgconv_audio`, `nvdsgst_audio`), optical flow (`opticalflow_dgpu`, `of`, `ofvisual`), VPI (`nvvpi`), Triton filter (`tritoninferfilter`), `dewarper` core (`libnvds_dewarper.so`; the *element* `libnvdsgst_dewarper.so` is open), `nmos`, `ucx`, `xfer`, `nvblender`, `multistreamtiler`, `frameselector`, `modelmux`, `segvisual`, `deepstream_bins`, `infereval`, `visionencoder`, `jpeg`/`lljpeg`/`batch_jpegenc`, `cudaimage`, `stats`, `nvtxhelper`, `csvparser`, `vpicanmatch`, `eglglessink`, `nvvideosinks`, `libnvdsgst_multistream_legacy.a` (superseded by open multistream2).
 
 `inferaudio` remains NVIDIA-closed; `src/libs/gstelements/nvinferaudio/` is a
-partial clean-room replacement (#430). Host mel, optional ONNX provider wiring,
-and audio classification metadata are present. Exact SONYC model parity and
-end-to-end sample labels remain unverified because the referenced model is not
-shipped in this repository.
+partial clean-room replacement (#430). Host mel, MIGraphX execution, and audio
+classification metadata were exercised end to end with both unmodified sample
+programs and a generated SONYC-interface ONNX probe. The original trained
+SONYC model is not shipped in this repository, so model accuracy and exact
+output parity remain unverified.
 
 ## Third-party open-source libs shipped as binaries (NOT NVIDIA-closed — build from upstream)
 
