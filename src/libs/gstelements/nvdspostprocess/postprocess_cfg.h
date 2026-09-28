@@ -36,6 +36,8 @@ struct NvDsPostprocessCfg {
     int min_boxes = 0;
     float dbscan_min_score = 0.f;
     float classifier_threshold = 0.f;
+    float segmentation_threshold = 0.f;
+    int segmentation_output_order = 0; /* 0 NCHW, 1 NHWC */
     std::string classifier_type;
     int process_mode = 1;
     std::vector<int> operate_on_class_ids;
@@ -43,6 +45,7 @@ struct NvDsPostprocessCfg {
     std::string output_blob;
     std::vector<std::string> output_blobs;
     std::vector<std::string> labels;
+    std::vector<std::vector<std::string>> label_rows;
     gboolean preprocessor_support = FALSE;
 };
 

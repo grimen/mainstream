@@ -10,7 +10,10 @@
 #include <string.h>
 
 #include <fstream>
+#include <cmath>
+#include <limits>
 #include <sstream>
+#include <utility>
 
 static const char *k_keys[] = {
     "gpu-id",
@@ -26,6 +29,8 @@ static const char *k_keys[] = {
     "custom-lib-path",
     "operate-on-class-ids",
     "classifier-threshold",
+    "segmentation-threshold",
+    "segmentation-output-order",
     "classifier-type",
     "is-classifier",
     "pre-cluster-threshold",
@@ -111,6 +116,20 @@ static void apply_key(NvDsPostprocessCfg *cfg, const char *key, const char *val)
         cfg->dbscan_min_score = (float)g_ascii_strtod(val, NULL);
     else if (strcmp(key, "classifier-threshold") == 0)
         cfg->classifier_threshold = (float)g_ascii_strtod(val, NULL);
+    else if (strcmp(key, "segmentation-threshold") == 0) {
+        std::string input = trim(val);
+        char *end = NULL;
+        cfg->segmentation_threshold = (float)g_ascii_strtod(input.c_str(), &end);
+        if (end == input.c_str() || *end != '\0')
+            cfg->segmentation_threshold = std::numeric_limits<float>::quiet_NaN();
+    }
+    else if (strcmp(key, "segmentation-output-order") == 0) {
+        std::string input = trim(val);
+        char *end = NULL;
+        long order = strtol(input.c_str(), &end, 10);
+        cfg->segmentation_output_order =
+            end != input.c_str() && *end == '\0' && order >= 0 && order <= 1 ? (int)order : -1;
+    }
     else if (strcmp(key, "classifier-type") == 0)
         cfg->classifier_type = val;
     else if (strcmp(key, "operate-on-class-ids") == 0) {
@@ -208,9 +227,22 @@ static void load_labels(NvDsPostprocessCfg *cfg, const std::string &path,
     if (!in)
         return;
     cfg->labels.clear();
+    cfg->label_rows.clear();
     std::string line;
-    while (std::getline(in, line))
-        cfg->labels.push_back(trim(line));
+    while (std::getline(in, line)) {
+        line = trim(line);
+        if (line.empty())
+            continue;
+        std::stringstream input(line);
+        std::string label;
+        std::vector<std::string> row;
+        while (std::getline(input, label, ';'))
+            row.push_back(trim(label));
+        if (!row.empty()) {
+            cfg->labels.push_back(row.front());
+            cfg->label_rows.push_back(std::move(row));
+        }
+    }
 }
 
 static gboolean parse_ini(NvDsPostprocessCfg *cfg, const char *path)
@@ -282,10 +314,22 @@ gboolean nvdspostprocess_cfg_parse(NvDsPostprocessCfg *cfg, const char *path)
 {
     if (!cfg || !path || !path[0])
         return FALSE;
-    nvdspostprocess_cfg_init(cfg);
+    NvDsPostprocessCfg parsed;
     size_t n = strlen(path);
+    gboolean ok;
     if ((n > 4 && strcmp(path + n - 4, ".yml") == 0) ||
         (n > 5 && strcmp(path + n - 5, ".yaml") == 0))
-        return parse_yaml(cfg, path);
-    return parse_ini(cfg, path);
+        ok = parse_yaml(&parsed, path);
+    else
+        ok = parse_ini(&parsed, path);
+    if (!ok)
+        return FALSE;
+    if ((parsed.segmentation_output_order != 0 && parsed.segmentation_output_order != 1) ||
+        !std::isfinite(parsed.segmentation_threshold) ||
+        parsed.segmentation_threshold < 0.f || parsed.segmentation_threshold > 1.f) {
+        g_warning("nvdspostprocess: invalid segmentation order or threshold in %s", path);
+        return FALSE;
+    }
+    *cfg = std::move(parsed);
+    return TRUE;
 }

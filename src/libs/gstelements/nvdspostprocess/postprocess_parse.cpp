@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <utility>
 #include <vector>
 
 static constexpr size_t kMaxTensorElements = 16u * 1024u * 1024u;
@@ -357,14 +358,30 @@ static int parse_resnet_pair(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObj
     size_t grid_size = (size_t)width * height;
     guint stride_x = (tensor->network_info.width + width - 1) / width;
     guint stride_y = (tensor->network_info.height + height - 1) / height;
-    float frame_width = parent ? parent->rect_params.width : (float)frame->source_frame_width;
-    float frame_height = parent ? parent->rect_params.height : (float)frame->source_frame_height;
+    float roi_width = parent ? parent->rect_params.width : (float)frame->source_frame_width;
+    float roi_height = parent ? parent->rect_params.height : (float)frame->source_frame_height;
     float offset_x = parent ? parent->rect_params.left : 0.f;
     float offset_y = parent ? parent->rect_params.top : 0.f;
-    if (frame_width <= 0.f || frame_height <= 0.f)
+    if (roi_width <= 0.f || roi_height <= 0.f)
         return 0;
-    float scale_x = frame_width / tensor->network_info.width;
-    float scale_y = frame_height / tensor->network_info.height;
+    float ratio_x = (float)tensor->network_info.width / roi_width;
+    float ratio_y = (float)tensor->network_info.height / roi_height;
+    float padding_x = 0.f, padding_y = 0.f;
+    if (tensor->maintain_aspect_ratio) {
+        ratio_x = ratio_y = std::min(ratio_x, ratio_y);
+        if (tensor->symmetric_padding) {
+            padding_x = ((float)tensor->network_info.width - ratio_x * roi_width) * .5f;
+            padding_y = ((float)tensor->network_info.height - ratio_y * roi_height) * .5f;
+        }
+    }
+    float roi_right = offset_x + roi_width;
+    float roi_bottom = offset_y + roi_height;
+    if (frame->source_frame_width)
+        roi_right = std::min(roi_right, (float)frame->source_frame_width);
+    if (frame->source_frame_height)
+        roi_bottom = std::min(roi_bottom, (float)frame->source_frame_height);
+    float roi_left = std::max(0.f, offset_x);
+    float roi_top = std::max(0.f, offset_y);
     std::vector<float> packed;
     for (guint cls = 0; cls < used_classes; cls++) {
         const float *corners = box + (size_t)cls * 4 * grid_size;
@@ -389,9 +406,14 @@ static int parse_resnet_pair(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObj
                 y2 = std::max(0.f, std::min(y2, (float)tensor->network_info.height - 1));
                 if (x2 < x1 || y2 < y1)
                     continue;
-                packed.insert(packed.end(), {offset_x + x1 * scale_x, offset_y + y1 * scale_y,
-                                             (x2 - x1 + 1.f) * scale_x,
-                                             (y2 - y1 + 1.f) * scale_y, confidence, (float)cls});
+                float left = std::max(roi_left, offset_x + (x1 - padding_x) / ratio_x);
+                float top = std::max(roi_top, offset_y + (y1 - padding_y) / ratio_y);
+                float right = std::min(roi_right, offset_x + (x2 + 1.f - padding_x) / ratio_x);
+                float bottom = std::min(roi_bottom, offset_y + (y2 + 1.f - padding_y) / ratio_y);
+                if (right <= left || bottom <= top)
+                    continue;
+                packed.insert(packed.end(), {left, top, right - left, bottom - top,
+                                             confidence, (float)cls});
             }
         }
     }
@@ -405,44 +427,121 @@ static int parse_resnet_pair(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObj
     return parse_detector(batch, frame, parent, &decoded, packed.data(), packed.size(), cfg);
 }
 
-static int parse_classifier(NvDsBatchMeta *batch, NvDsObjectMeta *target, const float *data,
-                            size_t count, const NvDsPostprocessCfg *cfg)
+struct ClassificationAttribute {
+    guint output_index;
+    guint class_id;
+    guint num_classes;
+    float confidence;
+    std::string label;
+};
+
+static int parse_classifier(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObjectMeta *target,
+                            NvDsInferTensorMeta *tensor, const NvDsPostprocessCfg *cfg)
 {
-    if (!target || !count || count > G_MAXUINT)
+    if ((!target && cfg->process_mode != 1) || !tensor->output_layers_info)
         return 0;
-    if (!cfg->operate_on_class_ids.empty() &&
+    if (target && !cfg->operate_on_class_ids.empty() &&
         std::find(cfg->operate_on_class_ids.begin(), cfg->operate_on_class_ids.end(),
                   target->class_id) == cfg->operate_on_class_ids.end())
         return 0;
-    guint best = 0;
-    float score = -std::numeric_limits<float>::infinity();
-    for (size_t i = 0; i < count; i++) {
-        if (!std::isfinite(data[i]))
-            return 0;
-        if (data[i] > score) {
-            score = data[i];
-            best = (guint)i;
+
+    std::vector<ClassificationAttribute> attributes;
+    size_t outputs = cfg->output_blobs.empty() ? tensor->num_output_layers
+                                                : cfg->output_blobs.size();
+    for (size_t output = 0; output < outputs; output++) {
+        NvDsInferLayerInfo *layer = nullptr;
+        std::vector<unsigned char> device_copy;
+        std::vector<float> converted;
+        size_t count = 0;
+        const float *data = nullptr;
+        if (cfg->output_blobs.empty()) {
+            layer = &tensor->output_layers_info[output];
+            data = layer_floats(tensor, (guint)output, &device_copy, &converted, &count);
         }
+        else {
+            data = selected_layer(tensor, cfg->output_blobs[output], &layer, &device_copy,
+                                  &converted, &count);
+        }
+        if (!data || !layer || !count || count > G_MAXUINT)
+            continue;
+        guint best = 0;
+        float score = -std::numeric_limits<float>::infinity();
+        gboolean valid = TRUE;
+        for (size_t i = 0; i < count; i++) {
+            if (!std::isfinite(data[i])) {
+                valid = FALSE;
+                break;
+            }
+            if (data[i] > score) {
+                score = data[i];
+                best = (guint)i;
+            }
+        }
+        if (!valid || score <= cfg->classifier_threshold)
+            continue;
+        ClassificationAttribute attr = {(guint)output, best, (guint)count, score, ""};
+        if (output < cfg->label_rows.size() && best < cfg->label_rows[output].size())
+            attr.label = cfg->label_rows[output][best];
+        if (attr.label.empty())
+            attr.label = std::to_string(best);
+        attributes.push_back(std::move(attr));
     }
-    if (score < cfg->classifier_threshold)
+    if (attributes.empty())
         return 0;
+    gboolean created_fullframe = FALSE;
+    if (!target) {
+        target = nvds_acquire_obj_meta_from_pool(batch);
+        if (!target)
+            return 0;
+        created_fullframe = TRUE;
+        target->class_id = -1;
+        target->object_id = UNTRACKED_OBJECT_ID;
+        target->rect_params.width = frame->source_frame_width;
+        target->rect_params.height = frame->source_frame_height;
+        target->rect_params.border_width = 6;
+        target->rect_params.border_color.red = 1.f;
+        target->rect_params.border_color.alpha = 1.f;
+        nvds_add_obj_meta_to_frame(frame, target, nullptr);
+    }
     NvDsClassifierMeta *classifier = nvds_acquire_classifier_meta_from_pool(batch);
-    NvDsLabelInfo *label = nvds_acquire_label_info_meta_from_pool(batch);
-    if (!classifier || !label)
+    if (!classifier) {
+        if (created_fullframe)
+            nvds_remove_obj_meta_from_frame(frame, target);
         return 0;
+    }
     classifier->unique_component_id = (gint)cfg->unique_id;
     if (!cfg->classifier_type.empty())
         classifier->classifier_type = g_intern_string(cfg->classifier_type.c_str());
-    label->num_classes = (guint)count;
-    label->result_class_id = best;
-    label->result_prob = score;
-    if (best < cfg->labels.size() && !cfg->labels[best].empty())
-        g_strlcpy(label->result_label, cfg->labels[best].c_str(), MAX_LABEL_SIZE);
-    else
-        g_snprintf(label->result_label, MAX_LABEL_SIZE, "%u", best);
-    nvds_add_label_info_meta_to_classifier(classifier, label);
     nvds_add_classifier_meta_to_object(target, classifier);
-    return 1;
+
+    std::string display;
+    for (const ClassificationAttribute &attr : attributes) {
+        NvDsLabelInfo *label = nvds_acquire_label_info_meta_from_pool(batch);
+        if (!label)
+            continue;
+        label->label_id = attr.output_index;
+        label->num_classes = attr.num_classes;
+        label->result_class_id = attr.class_id;
+        label->result_prob = attr.confidence;
+        g_strlcpy(label->result_label, attr.label.c_str(), MAX_LABEL_SIZE);
+        nvds_add_label_info_meta_to_classifier(classifier, label);
+        if (!display.empty())
+            display += " ";
+        display += attr.label;
+    }
+    if (!classifier->num_labels) {
+        nvds_remove_classifier_meta_from_obj(target, classifier);
+        if (created_fullframe)
+            nvds_remove_obj_meta_from_frame(frame, target);
+        return 0;
+    }
+    gchar *existing = target->text_params.display_text;
+    target->text_params.display_text = existing
+                                           ? g_strconcat(existing, " ", display.c_str(), NULL)
+                                           : g_strdup(display.c_str());
+    g_free(existing);
+    frame->bInferDone = TRUE;
+    return (int)classifier->num_labels;
 }
 
 static void segmentation_release(gpointer data, gpointer user_data)
@@ -488,7 +587,10 @@ static int parse_segmentation(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsOb
     if (!dims.d[offset] || !dims.d[offset + 1] || !dims.d[offset + 2] ||
         count != (size_t)dims.d[offset] * dims.d[offset + 1] * dims.d[offset + 2])
         return 0;
-    guint classes = dims.d[offset], height = dims.d[offset + 1], width = dims.d[offset + 2];
+    gboolean nhwc = cfg->segmentation_output_order == 1;
+    guint classes = dims.d[offset + (nhwc ? 2 : 0)];
+    guint height = dims.d[offset + (nhwc ? 0 : 1)];
+    guint width = dims.d[offset + (nhwc ? 1 : 2)];
     size_t pixels = (size_t)height * width;
     NvDsInferSegmentationMeta *seg = g_new0(NvDsInferSegmentationMeta, 1);
     seg->classes = classes;
@@ -496,13 +598,19 @@ static int parse_segmentation(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsOb
     seg->width = width;
     seg->unique_id = (gint)cfg->unique_id;
     seg->class_map = g_new(gint, pixels);
-    seg->class_probabilities_map = static_cast<gfloat *>(g_memdup2(data, count * sizeof(float)));
+    seg->class_probabilities_map = g_new(gfloat, count);
     for (size_t p = 0; p < pixels; p++) {
-        guint best = 0;
-        for (guint c = 1; c < classes; c++)
-            if (data[(size_t)c * pixels + p] > data[(size_t)best * pixels + p])
-                best = c;
-        seg->class_map[p] = (gint)best;
+        gint best = -1;
+        float best_score = cfg->segmentation_threshold;
+        for (guint c = 0; c < classes; c++) {
+            float probability = data[nhwc ? p * classes + c : (size_t)c * pixels + p];
+            seg->class_probabilities_map[(size_t)c * pixels + p] = probability;
+            if (std::isfinite(probability) && probability > best_score) {
+                best = (gint)c;
+                best_score = probability;
+            }
+        }
+        seg->class_map[p] = best;
     }
     NvDsUserMeta *user = nvds_acquire_user_meta_from_pool(batch);
     if (!user) {
@@ -528,6 +636,8 @@ static int parse_tensor(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObjectMe
 {
     if (!batch || !frame || !tensor || !cfg || tensor->unique_id != cfg->unique_id)
         return 0;
+    if (cfg->network_type == 1)
+        return parse_classifier(batch, frame, target, tensor, cfg);
     if (cfg->network_type == 0 && cfg->output_blobs.size() >= 2 &&
         cfg->output_blobs[0] == "output_cov/Sigmoid" &&
         cfg->output_blobs[1] == "output_bbox/BiasAdd")
@@ -543,8 +653,6 @@ static int parse_tensor(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObjectMe
     switch (cfg->network_type) {
         case 0:
             return parse_detector(batch, frame, target, layer, data, count, cfg);
-        case 1:
-            return parse_classifier(batch, target, data, count, cfg);
         case 2:
             return parse_segmentation(batch, frame, target, layer, data, count, cfg);
         default:
