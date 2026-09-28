@@ -1,0 +1,4 @@
+property:
+  gie-unique-id: 9
+  network-type: 2
+  output-blob-names: mask

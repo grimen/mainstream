@@ -16,17 +16,13 @@
 #include <gst/gst.h>
 #include <stdio.h>
 #include <string.h>
+#include <dlfcn.h>
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
-#ifdef __clang__
-#pragma GCC diagnostic ignored "-Wnon-c-typedef-for-linkage"
-#endif
-#include "gstnvdsinfer.h"
-#pragma GCC diagnostic pop
 #include "gstnvdsmeta.h"
 #include "gstnvdspostprocess.h"
 #include "nvdsmeta.h"
+#include "postprocess_cfg.h"
+#include "postprocess_parse.h"
 
 #ifndef POSTPROCESS_FIXTURE_DIR
 #define POSTPROCESS_FIXTURE_DIR "."
@@ -332,6 +328,168 @@ static void test_dummy_eos(void)
     gst_object_unref(pipe);
 }
 
+static NvDsBatchMeta *make_batch(NvDsFrameMeta **frame)
+{
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    *frame = nvds_acquire_frame_meta_from_pool(batch);
+    (*frame)->source_frame_width = 128;
+    (*frame)->source_frame_height = 128;
+    nvds_add_frame_meta_to_batch(batch, *frame);
+    return batch;
+}
+
+static NvDsInferTensorMeta make_tensor(guint id, const char *name, float *values, guint n)
+{
+    static NvDsInferLayerInfo layer;
+    memset(&layer, 0, sizeof layer);
+    layer.layerName = name;
+    layer.dataType = FLOAT;
+    layer.buffer = values;
+    layer.inferDims.numDims = 1;
+    layer.inferDims.d[0] = n;
+    layer.inferDims.numElements = n;
+    NvDsInferTensorMeta tensor;
+    memset(&tensor, 0, sizeof tensor);
+    tensor.unique_id = id;
+    tensor.num_output_layers = 1;
+    tensor.output_layers_info = &layer;
+    return tensor;
+}
+
+/* DS detector config: class threshold precedes class-wise NMS, and an
+ * unrelated GIE's tensor must not produce metadata. */
+static void test_detector_contract(void)
+{
+    NvDsPostprocessCfg cfg;
+    char path[512];
+    snprintf(path, sizeof path, "%s/config_parity.yml", POSTPROCESS_FIXTURE_DIR);
+    CHECK(nvdspostprocess_cfg_parse(&cfg, path), "detector contract config parses");
+    NvDsFrameMeta *frame = NULL;
+    NvDsBatchMeta *batch = make_batch(&frame);
+    float detections[] = {
+        10, 10, 20, 20, .95f, 0, 11, 11, 20, 20, .90f, 0,
+        70, 70, 10, 10, .79f, 1, 80, 80, 10, 10, .85f, 1,
+    };
+    NvDsInferTensorMeta tensor = make_tensor(6, "output", detections, 24);
+    tensor.output_layers_info[0].inferDims.numDims = 2;
+    tensor.output_layers_info[0].inferDims.d[0] = 4;
+    tensor.output_layers_info[0].inferDims.d[1] = 6;
+    CHECK(nvdspostprocess_parse_tensor(batch, frame, &tensor, &cfg) == 0,
+          "wrong GIE tensor is ignored");
+    tensor.unique_id = 7;
+    CHECK(nvdspostprocess_parse_tensor(batch, frame, &tensor, &cfg) == 2,
+          "class filter and NMS retain two boxes");
+    CHECK(g_list_length(frame->obj_meta_list) == 2, "two object metas attached");
+    nvds_destroy_batch_meta(batch);
+}
+
+/* DS classifier config: secondary output annotates the input object; it
+ * must not create a new detected object. */
+static void test_classifier_contract(void)
+{
+    NvDsPostprocessCfg cfg;
+    char path[512];
+    snprintf(path, sizeof path, "%s/config_classifier.yml", POSTPROCESS_FIXTURE_DIR);
+    CHECK(nvdspostprocess_cfg_parse(&cfg, path), "classifier contract config parses");
+    NvDsFrameMeta *frame = NULL;
+    NvDsBatchMeta *batch = make_batch(&frame);
+    NvDsObjectMeta *target = nvds_acquire_obj_meta_from_pool(batch);
+    target->class_id = 0;
+    nvds_add_obj_meta_to_frame(frame, target, NULL);
+    float scores[] = {.12f, .74f, .14f};
+    NvDsInferTensorMeta tensor = make_tensor(8, "scores", scores, 3);
+    CHECK(nvdspostprocess_parse_tensor_for_object(batch, frame, target, &tensor, &cfg) == 1,
+          "classifier result attached to object");
+    CHECK(g_list_length(frame->obj_meta_list) == 1, "classifier creates no object");
+    NvDsClassifierMeta *cm = target->classifier_meta_list
+                                 ? (NvDsClassifierMeta *)target->classifier_meta_list->data : NULL;
+    CHECK(cm && cm->unique_component_id == 8, "classifier component ID");
+    NvDsLabelInfo *label = cm && cm->label_info_list
+                               ? (NvDsLabelInfo *)cm->label_info_list->data : NULL;
+    CHECK(label && label->result_class_id == 1, "best classifier class");
+    CHECK(label && !strcmp(label->result_label, "truck"), "relative label file loaded");
+    CHECK(label && label->result_prob == .74f, "classifier confidence");
+    nvds_destroy_batch_meta(batch);
+}
+
+/* A [classes,height,width] probability tensor becomes the public DeepStream
+ * segmentation metadata, with class-major probabilities and a pixel map. */
+static void test_segmentation_contract(void)
+{
+    NvDsPostprocessCfg cfg;
+    char path[512];
+    snprintf(path, sizeof path, "%s/config_segmentation.yml", POSTPROCESS_FIXTURE_DIR);
+    CHECK(nvdspostprocess_cfg_parse(&cfg, path), "segmentation contract config parses");
+    NvDsFrameMeta *frame = NULL;
+    NvDsBatchMeta *batch = make_batch(&frame);
+    float probs[] = {.9f, .1f, .2f, .8f, .1f, .9f, .8f, .2f};
+    NvDsInferTensorMeta tensor = make_tensor(9, "mask", probs, 8);
+    tensor.output_layers_info[0].inferDims.numDims = 3;
+    tensor.output_layers_info[0].inferDims.d[0] = 2;
+    tensor.output_layers_info[0].inferDims.d[1] = 2;
+    tensor.output_layers_info[0].inferDims.d[2] = 2;
+    CHECK(nvdspostprocess_parse_tensor(batch, frame, &tensor, &cfg) == 1,
+          "segmentation meta attached");
+    NvDsInferSegmentationMeta *seg = NULL;
+    for (GList *l = frame->frame_user_meta_list; l; l = l->next) {
+        NvDsUserMeta *um = (NvDsUserMeta *)l->data;
+        if (um->base_meta.meta_type == NVDSINFER_SEGMENTATION_META)
+            seg = (NvDsInferSegmentationMeta *)um->user_meta_data;
+    }
+    CHECK(seg && seg->classes == 2 && seg->width == 2 && seg->height == 2,
+          "segmentation dimensions");
+    CHECK(seg && seg->class_map[0] == 0 && seg->class_map[1] == 1 &&
+              seg->class_map[2] == 1 && seg->class_map[3] == 0,
+          "segmentation argmax class map");
+    nvds_destroy_batch_meta(batch);
+}
+
+/* The tensor-meta contract permits device-only outputs. Exercise a real HIP
+ * allocation and H2D copy; a host parser must retrieve it before decoding. */
+static void test_hip_device_tensor_contract(void)
+{
+    void *hip = dlopen("libamdhip64.so", RTLD_NOW | RTLD_LOCAL);
+    if (!hip) {
+        printf("SKIP nvdspostprocess HIP device tensor: HIP runtime unavailable\n");
+        return;
+    }
+    auto get_count = (int (*)(int *))dlsym(hip, "hipGetDeviceCount");
+    auto allocate = (int (*)(void **, size_t))dlsym(hip, "hipMalloc");
+    auto copy = (int (*)(void *, const void *, size_t, int))dlsym(hip, "hipMemcpy");
+    auto release = (int (*)(void *))dlsym(hip, "hipFree");
+    int devices = 0;
+    if (!get_count || !allocate || !copy || !release || get_count(&devices) != 0 || devices < 1) {
+        printf("SKIP nvdspostprocess HIP device tensor: no HIP device\n");
+        dlclose(hip);
+        return;
+    }
+    NvDsPostprocessCfg cfg;
+    char path[512];
+    snprintf(path, sizeof path, "%s/config_parity.yml", POSTPROCESS_FIXTURE_DIR);
+    CHECK(nvdspostprocess_cfg_parse(&cfg, path), "HIP detector config parses");
+    float det[] = {4, 5, 10, 11, .9f, 0};
+    void *dev = NULL;
+    CHECK(allocate(&dev, sizeof det) == 0 && dev, "HIP tensor allocated");
+    if (dev) {
+        CHECK(copy(dev, det, sizeof det, 1) == 0, "HIP H2D tensor copy");
+        NvDsFrameMeta *frame = NULL;
+        NvDsBatchMeta *batch = make_batch(&frame);
+        NvDsInferTensorMeta tensor = make_tensor(7, "output", NULL, 6);
+        tensor.output_layers_info[0].inferDims.numDims = 2;
+        tensor.output_layers_info[0].inferDims.d[0] = 1;
+        tensor.output_layers_info[0].inferDims.d[1] = 6;
+        void *dev_ptrs[] = {dev};
+        tensor.out_buf_ptrs_dev = dev_ptrs;
+        CHECK(nvdspostprocess_parse_tensor(batch, frame, &tensor, &cfg) == 1,
+              "HIP device-only output decoded");
+        CHECK(g_list_length(frame->obj_meta_list) == 1, "HIP output object meta");
+        nvds_destroy_batch_meta(batch);
+        release(dev);
+        printf("nvdspostprocess HIP device tensor: PASS (%d visible devices)\n", devices);
+    }
+    dlclose(hip);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -344,6 +502,10 @@ int main(int argc, char **argv)
     test_config_ini_unknown_continues();
     test_dummy_eos();
     test_dummy_tensor_object();
+    test_detector_contract();
+    test_classifier_contract();
+    test_segmentation_contract();
+    test_hip_device_tensor_contract();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

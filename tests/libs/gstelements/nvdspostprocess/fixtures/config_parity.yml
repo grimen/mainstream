@@ -1,0 +1,13 @@
+# Contract fixture from the public detector/classifier configuration keys.
+property:
+  gie-unique-id: 7
+  network-type: 0
+  num-detected-classes: 2
+  output-blob-names: output
+  cluster-mode: 2
+class-attrs-all:
+  pre-cluster-threshold: 0.25
+  nms-iou-threshold: 0.5
+  topk: 2
+class-attrs-1:
+  pre-cluster-threshold: 0.8
