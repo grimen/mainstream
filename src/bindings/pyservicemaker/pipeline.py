@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 import warnings
 from enum import IntEnum
 from pathlib import Path
@@ -215,6 +216,22 @@ class Pipeline:
             dst_pad = "sink_%u"
         if dst_pad and "%" in dst_pad:
             self._link_request(src, dst, src_pad, dst_pad)
+            return
+        if src_pad and "%" in src_pad and _has_sometimes_template(src.gst, src_pad):
+            # nvurisrcbin exposes asrc_%u/vsrc_%u only after decodebin discovers
+            # the stream. A template is not a pad name; wait for the matching pad.
+            sink = dst.gst.get_static_pad(dst_pad or "sink")
+            if sink is None:
+                raise RuntimeError(f"{dst_name} has no {dst_pad or 'sink'} pad")
+            existing = _find_src_pad(src.gst, src_pad)
+            if existing is not None:
+                ret = existing.link(sink)
+                if ret != _gst.ensure_gst().PadLinkReturn.OK:
+                    raise RuntimeError(
+                        f"link {src_name}:{existing.get_name()} → {dst_name} failed ({ret})"
+                    )
+            else:
+                _defer_pad_added(src.gst, dst.gst, lambda _d: sink, src_template=src_pad)
             return
         if src_pad or dst_pad:
             if not src.gst.link_pads(src_pad or "src", dst.gst, dst_pad or "sink"):
@@ -486,6 +503,12 @@ def _set_property(gst_el, key, value):
         pspec = gst_el.find_property(name)
         if pspec is not None and "Caps" in pspec.value_type.name:
             value = Gst.Caps.from_string(value)
+        elif pspec is not None and pspec.value_type.name == "GstStructure":
+            raw = value
+            parsed = Gst.Structure.from_string(raw)
+            value = parsed[0] if isinstance(parsed, tuple) else parsed
+            if value is None:
+                raise ValueError(f"invalid GstStructure for {name}: {raw!r}")
     try:
         gst_el.set_property(name, value)
     except Exception:
@@ -496,6 +519,30 @@ def _has_request_template(gst_el, name: str) -> bool:
     """True only for GST_PAD_REQUEST templates (tee src_%u), not SOMETIMES (decodebin)."""
     tmpl = gst_el.get_pad_template(name)
     return tmpl is not None and tmpl.presence == _gst.ensure_gst().PadPresence.REQUEST
+
+
+def _has_sometimes_template(gst_el, name: str) -> bool:
+    tmpl = gst_el.get_pad_template(name)
+    return tmpl is not None and tmpl.presence == _gst.ensure_gst().PadPresence.SOMETIMES
+
+
+def _pad_matches_template(pad, template: str) -> bool:
+    pattern = re.escape(template).replace("%u", r"[0-9]+")
+    return re.fullmatch(pattern, pad.get_name()) is not None
+
+
+def _find_src_pad(gst_el, template: str):
+    Gst = _gst.ensure_gst()
+    iterator = gst_el.iterate_src_pads()
+    while True:
+        result, pad = iterator.next()
+        if result == Gst.IteratorResult.OK and _pad_matches_template(pad, template):
+            return pad
+        if result == Gst.IteratorResult.RESYNC:
+            iterator.resync()
+            continue
+        if result != Gst.IteratorResult.OK:
+            return None
 
 
 def _has_request_sink(gst_el) -> bool:
@@ -517,9 +564,11 @@ def _request_sink(gst_el, tmpl_name="sink_%u"):
     return pad
 
 
-def _defer_pad_added(src, dst, make_sink):
+def _defer_pad_added(src, dst, make_sink, src_template=None):
     def on_pad_added(_el, pad, dest):
         if pad.get_direction() != _gst.ensure_gst().PadDirection.SRC:
+            return
+        if src_template and not _pad_matches_template(pad, src_template):
             return
         if pad.is_linked():
             return

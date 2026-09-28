@@ -28,6 +28,40 @@ _TRACKER_CONFIDENCE_BEFORE_RECT = ctypes.sizeof(ctypes.c_float)
 _FONT_NAMES: dict[str, bytes] = {}
 
 
+class _AudioBaseMeta(ctypes.Structure):
+    _fields_ = [
+        ("batch_meta", ctypes.c_void_p),
+        ("meta_type", ctypes.c_int),
+        ("user_context", ctypes.c_void_p),
+        ("copy_func", ctypes.c_void_p),
+        ("release_func", ctypes.c_void_p),
+    ]
+
+
+class _AudioFrameMeta(ctypes.Structure):
+    """Open nvds_audio_meta.h prefix through classifier_meta_list."""
+
+    _fields_ = [
+        ("base_meta", _AudioBaseMeta),
+        ("pad_index", ctypes.c_uint),
+        ("batch_id", ctypes.c_uint),
+        ("frame_num", ctypes.c_int),
+        ("buf_pts", ctypes.c_uint64),
+        ("ntp_timestamp", ctypes.c_uint64),
+        ("source_id", ctypes.c_uint),
+        ("num_samples_per_frame", ctypes.c_int),
+        ("sample_rate", ctypes.c_uint),
+        ("num_channels", ctypes.c_uint),
+        ("format", ctypes.c_int),
+        ("layout", ctypes.c_int),
+        ("bInferDone", ctypes.c_int),
+        ("class_id", ctypes.c_int),
+        ("confidence", ctypes.c_float),
+        ("class_label", ctypes.c_char * 128),
+        ("classifier_meta_list", ctypes.c_void_p),
+    ]
+
+
 def _font_name(name) -> bytes:
     key = name.decode() if isinstance(name, bytes) else str(name)
     raw = _FONT_NAMES.get(key)
@@ -81,6 +115,36 @@ class BatchMetadata:
             node = node.next
         return n
 
+    def extract(self, limit):
+        """Return audio frame labels in the shape used by both SONYC samples."""
+        if limit <= 0 or self._pyds is None:
+            return []
+        if self._batch.base_meta.meta_type != self._pyds.NVDS_AUDIO_BATCH_META:
+            return []
+        frames = []
+        node = self._batch.frame_meta_list
+        while node and len(frames) < limit:
+            labels = []
+            if node.data:
+                audio = _AudioFrameMeta.from_address(int(node.data))
+                classifier = (
+                    self._pyds.GList(audio.classifier_meta_list)
+                    if audio.classifier_meta_list
+                    else None
+                )
+                while classifier:
+                    meta = self._pyds.NvDsClassifierMeta.cast(classifier.data)
+                    label_node = meta.label_info_list
+                    while label_node:
+                        label = self._pyds.NvDsLabelInfo.cast(label_node.data).result_label
+                        if label:
+                            labels.append(label)
+                        label_node = label_node.next
+                    classifier = classifier.next
+            frames.append({"labels": [labels] if labels else []})
+            node = node.next
+        return frames
+
     def acquire_display_meta(self):
         fn = getattr(self._pyds, "nvds_acquire_display_meta_from_pool", None)
         meta = fn(self._batch) if fn is not None else None
@@ -124,8 +188,10 @@ class FrameMetadata:
     @property
     def nvdsanalytics_frame_items(self):
         yield from _analytics_items(
-            self._pyds, self._frame.frame_user_meta_list,
-            self._pyds.NvDsMetaType.NVDS_FRAME_META_NVDSANALYTICS, "frame"
+            self._pyds,
+            self._frame.frame_user_meta_list,
+            self._pyds.NvDsMetaType.NVDS_FRAME_META_NVDSANALYTICS,
+            "frame",
         )
 
     @property
@@ -239,8 +305,10 @@ class ObjectMetadata:
     @property
     def nvdsanalytics_obj_items(self):
         yield from _analytics_items(
-            self._pyds, self._obj.obj_user_meta_list,
-            self._pyds.NvDsMetaType.NVDS_OBJ_META_NVDSANALYTICS, "obj"
+            self._pyds,
+            self._obj.obj_user_meta_list,
+            self._pyds.NvDsMetaType.NVDS_OBJ_META_NVDSANALYTICS,
+            "obj",
         )
 
     @property
