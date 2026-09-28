@@ -22,7 +22,9 @@ APP_DIRS = {
     "test3": ("deepstream_test3_app", "deepstream-test3-app"),
     "test4": ("deepstream_test4_app", "deepstream-test4-app"),
     "test5": ("deepstream_test5_app", "deepstream-test5-app"),
+    "test5_dynamic": ("deepstream_test5_app", "deepstream-test5-app"),
     "appsrc": ("deepstream_appsrc_test_app", "deepstream-appsrc-test"),
+    "appsrc_gpu": ("deepstream_appsrc_test_app", "deepstream-appsrc-test"),
     "sr": ("deepstream_sr_test_app", "deepstream-sr-test-app"),
 }
 
@@ -120,6 +122,7 @@ def app_yaml(
         "test3": "dstest3_config_x86.yaml",
         "test4": "dstest4_config_x86.yaml",
         "test5": "test5_b2_x86.yaml",
+        "test5_dynamic": "test5_b2_x86.yaml",
     }
     graph = yaml.safe_load((sample_dir / names[app]).read_text())
     for node in graph["deepstream"]["nodes"]:
@@ -139,8 +142,10 @@ def app_yaml(
             props.pop("ll-config-file", None)
         if kind == "nvmsgconv":
             props.pop("config", None)
-            props["msg2p-newapi"] = True
-            props["payload-type"] = 0
+            props["msg2p-newapi"] = app == "test4"
+            props["payload-type"] = 0 if app == "test4" else 1
+            if app in {"test5", "test5_dynamic"}:
+                props["multiple-payloads"] = True
             props["frame-interval"] = 1
         if kind == "nvmsgbroker":
             props.pop("config", None)
@@ -184,16 +189,26 @@ def assert_broker(broker: Path, app: str) -> None:
                 offset += consumed
     classes = set()
     for record in records:
-        obj = record.get("object", {})
-        box = obj.get("bbox", {})
-        if box.get("bottomrightx", 0) <= box.get("topleftx", 0) or box.get(
-            "bottomrighty", 0
-        ) <= box.get("toplefty", 0):
-            continue
-        for class_id in ("0", "2"):
-            if obj.get(class_id, {}).get("confidence", 0) > 0:
-                classes.add(class_id)
-    assert {"0", "2"} <= classes, f"{app}: inferred objects missing from broker: {records[:4]}"
+        if app in {"test5", "test5_dynamic"}:
+            box = record.get("bbox", {})
+            if (
+                box.get("width", 0) > 0
+                and box.get("height", 0) > 0
+                and record.get("confidence", 0) > 0
+            ):
+                classes.add(record.get("classId"))
+        else:
+            obj = record.get("object", {})
+            box = obj.get("bbox", {})
+            if box.get("bottomrightx", 0) <= box.get("topleftx", 0) or box.get(
+                "bottomrighty", 0
+            ) <= box.get("toplefty", 0):
+                continue
+            for class_id in ("0", "2"):
+                if obj.get(class_id, {}).get("confidence", 0) > 0:
+                    classes.add(class_id)
+    required = {0, 2} if app in {"test5", "test5_dynamic"} else {"0", "2"}
+    assert required <= classes, f"{app}: inferred objects missing from broker: {records[:4]}"
 
 
 def assert_recording(tmp: Path) -> None:
@@ -243,6 +258,9 @@ def main() -> None:
     cli.add_argument("--repo", required=True, type=Path)
     cli.add_argument("--build", required=True, type=Path)
     args = cli.parse_args()
+    if args.app == "appsrc_gpu" and not Path("/dev/dri/renderD128").exists():
+        print("SKIP: AMD render device unavailable for appsrc GPU memory contract")
+        return
     repo = args.repo.resolve()
     build = args.build.resolve()
     install = build / "service-maker-install"
@@ -295,8 +313,13 @@ def main() -> None:
         if args.app.startswith("test"):
             fixture = app_yaml(sample_dir, args.app, tmp, h264, mp4, config, broker)
             command = [str(executable), str(fixture)]
-            if args.app == "test5":
-                source = yaml.safe_load((sample_dir / "source_list_static.yaml").read_text())
+            if args.app in {"test5", "test5_dynamic"}:
+                source_name = (
+                    "source_list_dynamic.yaml"
+                    if args.app == "test5_dynamic"
+                    else "source_list_static.yaml"
+                )
+                source = yaml.safe_load((sample_dir / source_name).read_text())
                 source["source-list"] = [
                     {"uri": mp4.as_uri(), "sensor-id": "sensor0", "sensor-name": "generated"}
                 ]
@@ -304,13 +327,15 @@ def main() -> None:
                 source_path = tmp / "sources.yaml"
                 source_path.write_text(yaml.safe_dump(source))
                 command = [str(executable), "-c", str(fixture), "-s", str(source_path)]
-        elif args.app == "appsrc":
-            command = [str(executable), str(raw), "160", "120", "30", "I420"]
+        elif args.app in {"appsrc", "appsrc_gpu"}:
+            command = [str(executable), str(raw), "160", "120", "24", "I420"]
+            if args.app == "appsrc_gpu":
+                command.append("gpu")
         else:
             command = [str(executable), mp4.as_uri()]
         output = checked(command, env=env, cwd=tmp, timeout=120)
         if hardware:
-            if args.app == "appsrc":
+            if args.app in {"appsrc", "appsrc_gpu"}:
                 assert "nvinfer read CUDA_DEVICE NvBufSurface" in output, (
                     "appsrc path never reached a device-backed surface"
                 )
@@ -318,9 +343,9 @@ def main() -> None:
                 assert "selected decoder backend vah264dec" in output, (
                     f"{args.app}: AMD VA decoder was not selected:\n{output}"
                 )
-        if args.app in {"test1", "test2", "test3", "appsrc"}:
+        if args.app in {"test1", "test2", "test3", "appsrc", "appsrc_gpu"}:
             assert_counts(output, args.app)
-        elif args.app in {"test4", "test5"}:
+        elif args.app in {"test4", "test5", "test5_dynamic"}:
             assert_broker(broker, args.app)
         else:
             assert_recording(tmp)

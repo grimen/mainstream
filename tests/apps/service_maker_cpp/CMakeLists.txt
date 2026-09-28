@@ -8,3 +8,22 @@ foreach(_app IN ITEMS test1 test2 test3 test4 test5 appsrc sr)
     set_tests_properties(service_maker_cpp_${_app} PROPERTIES
         TIMEOUT 180 RUN_SERIAL TRUE)
 endforeach()
+
+add_test(NAME service_maker_cpp_test5_dynamic
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_sample.py
+                 test5_dynamic --repo ${_sm_repo} --build ${CMAKE_BINARY_DIR})
+set_tests_properties(service_maker_cpp_test5_dynamic PROPERTIES
+    TIMEOUT 180 RUN_SERIAL TRUE)
+
+add_test(NAME service_maker_cpp_appsrc_gpu
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_sample.py
+                 appsrc_gpu --repo ${_sm_repo} --build ${CMAKE_BINARY_DIR})
+set_tests_properties(service_maker_cpp_appsrc_gpu PROPERTIES
+    TIMEOUT 180 RUN_SERIAL TRUE SKIP_REGULAR_EXPRESSION "^SKIP:")
+
+add_executable(service_maker_source_config_contract source_config_contract.cpp)
+target_link_libraries(service_maker_source_config_contract PRIVATE nvds_service_maker)
+add_test(NAME service_maker_source_config_contract
+         COMMAND service_maker_source_config_contract
+                 ${_sm_repo}/src/service-maker/sources/apps/cpp/deepstream_test5_app/camera_list.yaml
+                 ${_sm_repo}/src/service-maker/sources/apps/cpp/deepstream_test5_app/source_list_dynamic.yaml)

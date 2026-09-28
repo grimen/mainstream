@@ -10,7 +10,7 @@ target_include_directories(nvds_service_maker PUBLIC
                            ${CMAKE_CURRENT_SOURCE_DIR}/../includes
                            ${CMAKE_SOURCE_DIR}/../includes)
 target_link_libraries(nvds_service_maker PUBLIC PkgConfig::SM_GST yaml-cpp::yaml-cpp
-                      nvdsgst_meta nvds_meta)
+                      nvdsgst_meta nvds_meta nvbufsurface)
 set_target_properties(nvds_service_maker PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 

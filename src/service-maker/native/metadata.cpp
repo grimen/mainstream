@@ -3,9 +3,35 @@
 #include <cstring>
 #include "metadata.hpp"
 #include "nvdsmeta.h"
+#include "nvdsmeta_schema.h"
 
 namespace deepstream {
 namespace {
+void release_event(gpointer raw, gpointer)
+{
+    auto *event = static_cast<NvDsEventMsgMeta *>(static_cast<NvDsUserMeta *>(raw)->user_meta_data);
+    if (!event)
+        return;
+    g_free(event->ts);
+    g_free(event->objectId);
+    g_free(event->sensorStr);
+    g_free(event->videoPath);
+    g_free(event);
+}
+gpointer copy_event(gpointer raw, gpointer)
+{
+    const auto *source =
+        static_cast<NvDsEventMsgMeta *>(static_cast<NvDsUserMeta *>(raw)->user_meta_data);
+    if (!source)
+        return nullptr;
+    auto *copy = g_new0(NvDsEventMsgMeta, 1);
+    *copy = *source;
+    copy->ts = g_strdup(source->ts);
+    copy->objectId = g_strdup(source->objectId);
+    copy->sensorStr = g_strdup(source->sensorStr);
+    copy->videoPath = g_strdup(source->videoPath);
+    return copy;
+}
 template <class T> class ListIterator final : public AbstractIterator<T> {
   public:
     explicit ListIterator(GList *list)
@@ -190,8 +216,11 @@ uint64_t FrameMetadata::ntpTimestamp() const
 {
     return data_ ? static_cast<NvDsFrameMeta *>(data_)->ntp_timestamp : 0;
 }
-void FrameMetadata::append(const UserMetadata &)
+void FrameMetadata::append(const UserMetadata &value)
 {
+    if (data_ && value.data_)
+        nvds_add_user_meta_to_frame(static_cast<NvDsFrameMeta *>(data_),
+                                    static_cast<NvDsUserMeta *>(value.data_));
 }
 
 BatchMetadata::BatchMetadata(void *data) : Metadata(data)
@@ -224,21 +253,66 @@ bool BatchMetadata::isAudioBatch() const
 }
 bool BatchMetadata::acquire(EventMessageUserMetadata &value)
 {
-    value = EventMessageUserMetadata();
-    return true;
+    if (!data_)
+        return false;
+    value.data_ = nvds_acquire_user_meta_from_pool(static_cast<NvDsBatchMeta *>(data_));
+    return value.data_ != nullptr;
 }
 
 UserMetadata::UserMetadata(void *data) : Metadata(data)
 {
 }
 UserMetadata::~UserMetadata() = default;
+int UserMetadata::metaType() const
+{
+    return data_ ? static_cast<NvDsUserMeta *>(data_)->base_meta.meta_type : 0;
+}
+void UserMetadata::setMetaType(int type)
+{
+    if (data_)
+        static_cast<NvDsUserMeta *>(data_)->base_meta.meta_type = static_cast<NvDsMetaType>(type);
+}
+void *UserMetadata::userData() const
+{
+    return data_ ? static_cast<NvDsUserMeta *>(data_)->user_meta_data : nullptr;
+}
+void UserMetadata::setUserData(void *value, void *(*copy)(void *, void *),
+                               void (*release)(void *, void *))
+{
+    if (!data_)
+        return;
+    auto *meta = static_cast<NvDsUserMeta *>(data_);
+    meta->user_meta_data = value;
+    meta->base_meta.copy_func = copy;
+    meta->base_meta.release_func = release;
+}
 EventMessageUserMetadata::EventMessageUserMetadata(void *data) : UserMetadata(data)
 {
 }
 EventMessageUserMetadata::~EventMessageUserMetadata() = default;
-void EventMessageUserMetadata::generate(const ObjectMetadata &, const FrameMetadata &,
-                                        const std::string, const std::string,
+void EventMessageUserMetadata::generate(const ObjectMetadata &object, const FrameMetadata &frame,
+                                        const std::string sensor, const std::string uri,
                                         const std::vector<std::string>)
 {
+    if (!data_)
+        return;
+    auto *event = g_new0(NvDsEventMsgMeta, 1);
+    event->type = NVDS_EVENT_ENTRY;
+    event->objType = object.classId() == 2 ? NVDS_OBJECT_TYPE_PERSON : NVDS_OBJECT_TYPE_VEHICLE;
+    event->objClassId = object.classId();
+    event->sensorId = frame.sourceId();
+    event->frameId = frame.frameNum();
+    event->confidence = object.confidence();
+    event->trackingId = object.objectId();
+    const auto &box = object.rectParams();
+    event->bbox = {box.top, box.left, box.width, box.height};
+    event->objectId = g_strdup_printf("%" G_GUINT64_FORMAT, event->trackingId);
+    event->sensorStr = g_strdup(sensor.c_str());
+    event->videoPath = g_strdup(uri.c_str());
+    auto *now = g_date_time_new_now_utc();
+    event->ts = g_date_time_format_iso8601(now);
+    g_date_time_unref(now);
+    setMetaType(NVDS_EVENT_MSG_META);
+    setUserData(event, copy_event, release_event);
 }
 }  // namespace deepstream

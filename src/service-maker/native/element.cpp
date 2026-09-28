@@ -4,10 +4,12 @@
 #include <stdexcept>
 #include <fstream>
 #include <iostream>
+#include <cstring>
 #include <gst/gst.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/app/gstappsink.h>
 #include "gstnvdsmeta.h"
+#include "nvbufsurface.h"
 #include "element.hpp"
 #include "pipeline.hpp"
 #include "common_factory.hpp"
@@ -97,6 +99,59 @@ struct FeedState {
     uint64_t frame = 0;
     bool ended = false;
 };
+GstBuffer *device_frame(const std::vector<uint8_t> &frame, int width, int height,
+                        const std::string &format)
+{
+    NvBufSurfaceCreateParams params{};
+    params.width = width;
+    params.height = height;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.colorFormat = format == "RGBA"   ? NVBUF_COLOR_FORMAT_RGBA
+                         : format == "NV12" ? NVBUF_COLOR_FORMAT_NV12
+                                            : NVBUF_COLOR_FORMAT_YUV420;
+    params.memType = NVBUF_MEM_SYSTEM;
+    NvBufSurface *host = nullptr;
+    if (NvBufSurfaceCreate(&host, 1, &params) != 0)
+        return nullptr;
+    bool copied = NvBufSurfaceMap(host, 0, -1, NVBUF_MAP_WRITE) == 0;
+    if (copied) {
+        const auto &planes = host->surfaceList[0].planeParams;
+        size_t offset = 0;
+        for (uint32_t plane = 0; plane < planes.num_planes && copied; ++plane) {
+            const size_t row_bytes =
+                static_cast<size_t>(planes.width[plane]) * planes.bytesPerPix[plane];
+            auto *target = static_cast<uint8_t *>(host->surfaceList[0].mappedAddr.addr[plane]);
+            if (!target)
+                copied = false;
+            for (uint32_t row = 0; row < planes.height[plane] && copied; ++row) {
+                if (offset + row_bytes > frame.size()) {
+                    copied = false;
+                    break;
+                }
+                std::memcpy(target + static_cast<size_t>(row) * planes.pitch[plane],
+                            frame.data() + offset, row_bytes);
+                offset += row_bytes;
+            }
+        }
+        copied = NvBufSurfaceUnMap(host, 0, -1) == 0 && copied && offset == frame.size();
+    }
+    params.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *device = nullptr;
+    if (!copied || NvBufSurfaceCreate(&device, 1, &params) != 0 ||
+        NvBufSurfaceCopy(host, device) != 0) {
+        if (device)
+            NvBufSurfaceDestroy(device);
+        NvBufSurfaceDestroy(host);
+        return nullptr;
+    }
+    NvBufSurfaceDestroy(host);
+    auto *buffer = gst_buffer_new_wrapped_full(
+        GST_MEMORY_FLAG_READONLY, device, sizeof(*device), 0, sizeof(*device), device,
+        [](gpointer raw) { NvBufSurfaceDestroy(static_cast<NvBufSurface *>(raw)); });
+    if (!buffer)
+        NvBufSurfaceDestroy(device);
+    return buffer;
+}
 void on_need_data(GstElement *appsrc, guint, gpointer raw)
 {
     auto *state = static_cast<FeedState *>(raw);
@@ -104,11 +159,13 @@ void on_need_data(GstElement *appsrc, guint, gpointer raw)
         return;
     std::string location;
     int width = 0, height = 0;
+    bool use_gpu_memory = false;
     std::string format;
     state->handler->getProperty("location", location)
         .getProperty("frame-width", width)
         .getProperty("frame-height", height)
-        .getProperty("format", format);
+        .getProperty("format", format)
+        .getProperty("use-gpu-memory", use_gpu_memory);
     if (!state->file.is_open())
         state->file.open(location, std::ios::binary);
     if (!state->file || width <= 0 || height <= 0) {
@@ -118,20 +175,35 @@ void on_need_data(GstElement *appsrc, guint, gpointer raw)
     }
     size_t frame_size = static_cast<size_t>(width) * height * (format == "RGBA" ? 4 : 3) /
                         (format == "RGBA" ? 1 : 2);
-    auto *buffer = gst_buffer_new_allocate(nullptr, frame_size, nullptr);
-    GstMapInfo map{};
-    gst_buffer_map(buffer, &map, GST_MAP_WRITE);
-    state->file.read(reinterpret_cast<char *>(map.data), frame_size);
+    std::vector<uint8_t> frame(frame_size);
+    state->file.read(reinterpret_cast<char *>(frame.data()), frame_size);
     const auto received = state->file.gcount();
-    gst_buffer_unmap(buffer, &map);
     if (received != static_cast<std::streamsize>(frame_size)) {
-        gst_buffer_unref(buffer);
         state->ended = true;
         gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
         return;
     }
-    GST_BUFFER_PTS(buffer) = state->frame * GST_SECOND / 30;
-    GST_BUFFER_DURATION(buffer) = GST_SECOND / 30;
+    auto *buffer = use_gpu_memory ? device_frame(frame, width, height, format)
+                                  : gst_buffer_new_allocate(nullptr, frame_size, nullptr);
+    if (!buffer) {
+        state->ended = true;
+        gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
+        return;
+    }
+    if (!use_gpu_memory)
+        gst_buffer_fill(buffer, 0, frame.data(), frame_size);
+    guint64 duration = GST_SECOND / 30;
+    GstCaps *caps = gst_app_src_get_caps(GST_APP_SRC(appsrc));
+    if (caps) {
+        gint numerator = 0, denominator = 1;
+        if (gst_structure_get_fraction(gst_caps_get_structure(caps, 0), "framerate", &numerator,
+                                       &denominator) &&
+            numerator > 0 && denominator > 0)
+            duration = gst_util_uint64_scale(GST_SECOND, denominator, numerator);
+        gst_caps_unref(caps);
+    }
+    GST_BUFFER_PTS(buffer) = state->frame * duration;
+    GST_BUFFER_DURATION(buffer) = duration;
     ++state->frame;
     if (gst_app_src_push_buffer(GST_APP_SRC(appsrc), buffer) != GST_FLOW_OK)
         state->ended = true;

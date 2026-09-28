@@ -91,18 +91,43 @@ unsigned int RecordingInfo::getSamplingRate() const
 Pipeline::EOSMessage::EOSMessage(void *) : Message(1)
 {
 }
-Pipeline::DynamicSourceMessage::DynamicSourceMessage(void *) : Message(2)
+Pipeline::DynamicSourceMessage::DynamicSourceMessage(void *raw) : Message(2)
 {
+    const auto *structure = gst_message_get_structure(static_cast<GstMessage *>(raw));
+    source_added_ = gst_structure_has_name(structure, "stream-add");
+    gst_structure_get_uint(structure, "source-id", &source_id_);
+    const auto *sensor_id = gst_structure_get_string(structure, "sensor-id");
+    const auto *sensor_name = gst_structure_get_string(structure, "sensor-name");
+    const auto *uri = gst_structure_get_string(structure, "uri");
+    sensor_id_ = sensor_id ? sensor_id : "";
+    sensor_name_ = sensor_name ? sensor_name : "";
+    uri_ = uri ? uri : "";
 }
 Pipeline::DynamicSourceMessage::DynamicSourceMessage(uint32_t source_id, bool added) : Message(2)
 {
     source_id_ = source_id;
     source_added_ = added;
 }
-Pipeline::StateTransitionMessage::StateTransitionMessage(void *) : Message(3)
+Pipeline::StateTransitionMessage::StateTransitionMessage(void *raw) : Message(3)
 {
-    old_state_ = EMPTY;
-    new_state_ = PLAYING;
+    GstState old_state, new_state, pending;
+    auto *message = static_cast<GstMessage *>(raw);
+    gst_message_parse_state_changed(message, &old_state, &new_state, &pending);
+    const auto state = [](GstState value) {
+        switch (value) {
+            case GST_STATE_READY:
+                return READY;
+            case GST_STATE_PAUSED:
+                return PAUSED;
+            case GST_STATE_PLAYING:
+                return PLAYING;
+            default:
+                return EMPTY;
+        }
+    };
+    old_state_ = state(old_state);
+    new_state_ = state(new_state);
+    name_ = GST_MESSAGE_SRC(message) ? GST_OBJECT_NAME(GST_MESSAGE_SRC(message)) : "";
 }
 
 Pipeline::Pipeline(const char *name)
@@ -236,12 +261,24 @@ Pipeline &Pipeline::activate()
 Pipeline &Pipeline::wait()
 {
     auto *bus = gst_element_get_bus(GST_ELEMENT(object_));
+    auto *listener = static_cast<std::function<void(Pipeline &, const Message &)> *>(bus_data_);
     bool completed = false;
     while (!completed) {
-        auto *msg = gst_bus_timed_pop_filtered(bus, GST_CLOCK_TIME_NONE,
-                                               GstMessageType(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+        auto *msg = gst_bus_timed_pop(bus, GST_CLOCK_TIME_NONE);
         if (!msg)
             continue;
+        if (listener && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_STATE_CHANGED) {
+            StateTransitionMessage event(msg);
+            (*listener)(*this, event);
+        }
+        else if (listener && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ELEMENT) {
+            const auto *structure = gst_message_get_structure(msg);
+            if (structure && (gst_structure_has_name(structure, "stream-add") ||
+                              gst_structure_has_name(structure, "stream-remove"))) {
+                DynamicSourceMessage event(msg);
+                (*listener)(*this, event);
+            }
+        }
         if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
             GError *error = nullptr;
             gchar *detail = nullptr;
@@ -254,7 +291,13 @@ Pipeline &Pipeline::wait()
             stop();
             throw std::runtime_error(message);
         }
-        completed = true;
+        if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS) {
+            if (listener) {
+                EOSMessage event(msg);
+                (*listener)(*this, event);
+            }
+            completed = true;
+        }
         gst_message_unref(msg);
     }
     gst_object_unref(bus);
