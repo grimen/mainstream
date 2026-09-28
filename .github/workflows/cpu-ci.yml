@@ -9,13 +9,17 @@ jobs:
     runs-on: ubuntu-24.04
     container: ubuntu:24.04
     steps:
+      - name: git for checkout
+        run: apt-get update -qq && apt-get install -y -qq git
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: deps
         run: apt-get update -qq && apt-get install -y -qq
-             build-essential cmake git pkg-config libglib2.0-dev
+             build-essential cmake ninja-build pkg-config libglib2.0-dev
              libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
              libyaml-cpp-dev libjsoncpp-dev libturbojpeg0-dev libtiff-dev librdkafka-dev python3 python3-pip
-             python3-yaml python3-numpy binutils
+             python3-yaml python3-numpy binutils clang-format shellcheck
              gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
              gstreamer1.0-plugins-ugly gstreamer1.0-libav
              gstreamer1.0-tools python3-gi gir1.2-gstreamer-1.0
@@ -24,8 +28,15 @@ jobs:
         run: python3 -m pip install --break-system-packages --no-cache-dir
              --index-url https://download.pytorch.org/whl/cpu
              'torch==2.14.0+cpu' 'torchvision==0.29.0+cpu'
+      - name: lint dependencies
+        run: python3 -m pip install --break-system-packages --no-cache-dir 'ruff==0.16.7'
+      - name: lint changed files
+        if: github.event_name == 'pull_request'
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          sh tools/lint.sh lint
       - name: build Tier-1 libs
-        run: cmake -B build -S src -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j$(nproc)
+        run: cmake -G Ninja -B build -S src -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j$(nproc)
       - name: fetch pinned upstream Python apps
         run: |
           git clone --quiet https://github.com/NVIDIA-AI-IOT/deepstream_python_apps.git /tmp/deepstream_python_apps

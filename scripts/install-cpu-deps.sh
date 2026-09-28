@@ -12,8 +12,10 @@
 #   nix develop --command sh scripts/install-cpu-deps.sh  # verify without sudo
 #
 # Why these packages exist (edit here when a packet needs a new host dep):
-#   cmake pkg-config python3 binutils
+#   cmake ninja pkg-config python3 binutils
 #       configure, .pc files, pyds tests, linker-oracle (nm)
+#   ruff
+#       required Python formatter and linter for tools/lint.sh
 #   gcc/g++ / build-essential / base-devel
 #       Tier-1 C/C++ libs
 #   glib2 + GStreamer -dev
@@ -70,6 +72,7 @@ fi
 DEB_PKGS="
 build-essential
 cmake
+ninja-build
 pkg-config
 libglib2.0-dev
 libgstreamer1.0-dev
@@ -87,6 +90,7 @@ libtiff-dev
 librdkafka-dev
 libhiredis-dev
 python3
+python3-pip
 python3-gi
 binutils
 "
@@ -95,6 +99,7 @@ binutils
 ARCH_PKGS="
 base-devel
 cmake
+ninja
 pkgconf
 glib2
 gstreamer
@@ -111,6 +116,7 @@ librdkafka
 hiredis
 python
 python-gobject
+ruff
 binutils
 "
 
@@ -188,13 +194,22 @@ do_install() {
             esac
             ;;
     esac
+    # Pin Ubuntu's Ruff to the CI and developer-shell version. Arch installs
+    # its distro package above.
+    case " $id $id_like " in
+        *" ubuntu "* | *" debian "*)
+            python3 -m pip install --break-system-packages --no-cache-dir 'ruff==0.16.7'
+            ;;
+    esac
 }
 
 do_check() {
     fail=0
     need_cmd cmake || fail=1
+    need_cmd ninja || fail=1
     need_cmd pkg-config || fail=1
     need_cmd python3 || fail=1
+    need_cmd ruff || fail=1
     need_cmd nm || fail=1
     if ! pkg-config --exists gstreamer-1.0; then
         echo "missing pkg-config: gstreamer-1.0" >&2

@@ -34,8 +34,13 @@ add_dependencies(deepstream_server_host gstnvmultiurisrcbin gstnvmultistream gst
                  gstnvv4l2dec gstnvurisrcbin gstnveglglessink gstserverloggerstandin)
 
 add_test(NAME deepstream_server_host_rest
-         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_server_rest.py
-                 $<TARGET_FILE:deepstream_server_host>
+         COMMAND /bin/sh ${CMAKE_CURRENT_SOURCE_DIR}/run_makefile_host.sh
+                 ${SERVER_REPO_ROOT}
+                 ${CMAKE_CURRENT_SOURCE_DIR}
+                 $<TARGET_FILE:nvds_yml_parser>
+                 $<TARGET_FILE:nvds_rest_server>
+                 $<TARGET_FILE:nvdsgst_meta>
+                 $<TARGET_FILE:nvds_meta>
                  ${CMAKE_BINARY_DIR}/gst-plugins
                  $<TARGET_FILE_DIR:gstserverloggerstandin>)
 set_tests_properties(deepstream_server_host_rest PROPERTIES TIMEOUT 180
