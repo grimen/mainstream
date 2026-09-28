@@ -27,3 +27,8 @@ add_test(NAME service_maker_source_config_contract
          COMMAND service_maker_source_config_contract
                  ${_sm_repo}/src/service-maker/sources/apps/cpp/deepstream_test5_app/camera_list.yaml
                  ${_sm_repo}/src/service-maker/sources/apps/cpp/deepstream_test5_app/source_list_dynamic.yaml)
+
+add_executable(service_maker_event_meta_contract event_meta_contract.cpp)
+target_link_libraries(service_maker_event_meta_contract PRIVATE nvds_service_maker)
+add_test(NAME service_maker_event_meta_contract
+         COMMAND service_maker_event_meta_contract)

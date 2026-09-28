@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
+#include <algorithm>
+#include <cctype>
 #include <cstring>
 #include "metadata.hpp"
 #include "nvdsmeta.h"
@@ -7,6 +9,45 @@
 
 namespace deepstream {
 namespace {
+NvDsObjectType event_object_type(unsigned int class_id, const std::vector<std::string> &labels)
+{
+    if (class_id < labels.size()) {
+        std::string label = labels[class_id];
+        std::transform(label.begin(), label.end(), label.begin(),
+                       [](unsigned char c) { return std::tolower(c); });
+        if (label == "vehicle" || label == "car" || label == "truck" || label == "bus")
+            return NVDS_OBJECT_TYPE_VEHICLE;
+        if (label == "person" || label == "pedestrian")
+            return NVDS_OBJECT_TYPE_PERSON;
+        if (label == "bicycle" || label == "bike" || label == "bicyclist")
+            return NVDS_OBJECT_TYPE_BICYCLE;
+        if (label == "road sign" || label == "roadsign" || label == "traffic sign")
+            return NVDS_OBJECT_TYPE_ROADSIGN;
+        if (label == "face")
+            return NVDS_OBJECT_TYPE_FACE;
+        if (label == "bag")
+            return NVDS_OBJECT_TYPE_BAG;
+        if (label == "product")
+            return NVDS_OBJECT_TYPE_PRODUCT;
+        return NVDS_OBJECT_TYPE_CUSTOM;
+    }
+    // The bundled detector's class order is vehicle, bicycle, person, road sign.
+    if (labels.empty()) {
+        switch (class_id) {
+            case 0:
+                return NVDS_OBJECT_TYPE_VEHICLE;
+            case 1:
+                return NVDS_OBJECT_TYPE_BICYCLE;
+            case 2:
+                return NVDS_OBJECT_TYPE_PERSON;
+            case 3:
+                return NVDS_OBJECT_TYPE_ROADSIGN;
+            default:
+                break;
+        }
+    }
+    return NVDS_OBJECT_TYPE_CUSTOM;
+}
 void release_event(gpointer raw, gpointer)
 {
     auto *event = static_cast<NvDsEventMsgMeta *>(static_cast<NvDsUserMeta *>(raw)->user_meta_data);
@@ -292,13 +333,13 @@ EventMessageUserMetadata::EventMessageUserMetadata(void *data) : UserMetadata(da
 EventMessageUserMetadata::~EventMessageUserMetadata() = default;
 void EventMessageUserMetadata::generate(const ObjectMetadata &object, const FrameMetadata &frame,
                                         const std::string sensor, const std::string uri,
-                                        const std::vector<std::string>)
+                                        const std::vector<std::string> labels)
 {
     if (!data_)
         return;
     auto *event = g_new0(NvDsEventMsgMeta, 1);
     event->type = NVDS_EVENT_ENTRY;
-    event->objType = object.classId() == 2 ? NVDS_OBJECT_TYPE_PERSON : NVDS_OBJECT_TYPE_VEHICLE;
+    event->objType = event_object_type(object.classId(), labels);
     event->objClassId = object.classId();
     event->sensorId = frame.sourceId();
     event->frameId = frame.frameNum();
