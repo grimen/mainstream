@@ -444,6 +444,46 @@ static void test_segmentation_contract(void)
     nvds_destroy_batch_meta(batch);
 }
 
+/* The public NvDsInferLayerInfo dataType and dimensions include FP16 and an
+ * explicit batch dimension, which are common with device inference output. */
+static void test_fp16_classifier_and_batched_segmentation(void)
+{
+    NvDsPostprocessCfg cfg;
+    char path[512];
+    snprintf(path, sizeof path, "%s/config_classifier.yml", POSTPROCESS_FIXTURE_DIR);
+    CHECK(nvdspostprocess_cfg_parse(&cfg, path), "FP16 classifier config parses");
+    NvDsFrameMeta *frame = NULL;
+    NvDsBatchMeta *batch = make_batch(&frame);
+    NvDsObjectMeta *target = nvds_acquire_obj_meta_from_pool(batch);
+    target->class_id = 0;
+    nvds_add_obj_meta_to_frame(frame, target, NULL);
+    guint16 scores[] = {0x2e66, 0x3a66, 0x3266}; /* 0.1, 0.8, 0.2 */
+    NvDsInferTensorMeta tensor = make_tensor(8, "scores", (float *)scores, 3);
+    tensor.output_layers_info[0].dataType = HALF;
+    CHECK(nvdspostprocess_parse_tensor_for_object(batch, frame, target, &tensor, &cfg) == 1,
+          "FP16 classifier tensor decoded");
+    NvDsClassifierMeta *cm = target->classifier_meta_list
+                                 ? (NvDsClassifierMeta *)target->classifier_meta_list->data : NULL;
+    NvDsLabelInfo *label = cm && cm->label_info_list
+                               ? (NvDsLabelInfo *)cm->label_info_list->data : NULL;
+    CHECK(label && label->result_class_id == 1, "FP16 classifier argmax");
+    nvds_destroy_batch_meta(batch);
+
+    snprintf(path, sizeof path, "%s/config_segmentation.yml", POSTPROCESS_FIXTURE_DIR);
+    CHECK(nvdspostprocess_cfg_parse(&cfg, path), "batched segmentation config parses");
+    batch = make_batch(&frame);
+    float probs[] = {.9f, .1f, .2f, .8f, .1f, .9f, .8f, .2f};
+    tensor = make_tensor(9, "mask", probs, 8);
+    tensor.output_layers_info[0].inferDims.numDims = 4;
+    tensor.output_layers_info[0].inferDims.d[0] = 1;
+    tensor.output_layers_info[0].inferDims.d[1] = 2;
+    tensor.output_layers_info[0].inferDims.d[2] = 2;
+    tensor.output_layers_info[0].inferDims.d[3] = 2;
+    CHECK(nvdspostprocess_parse_tensor(batch, frame, &tensor, &cfg) == 1,
+          "[1,C,H,W] segmentation tensor decoded");
+    nvds_destroy_batch_meta(batch);
+}
+
 /* The tensor-meta contract permits device-only outputs. Exercise a real HIP
  * allocation and H2D copy; a host parser must retrieve it before decoding. */
 static void test_hip_device_tensor_contract(void)
@@ -457,12 +497,29 @@ static void test_hip_device_tensor_contract(void)
     auto allocate = (int (*)(void **, size_t))dlsym(hip, "hipMalloc");
     auto copy = (int (*)(void *, const void *, size_t, int))dlsym(hip, "hipMemcpy");
     auto release = (int (*)(void *))dlsym(hip, "hipFree");
+    auto device_name = (int (*)(char *, int, int))dlsym(hip, "hipGetDeviceName");
+    auto set_device = (int (*)(int))dlsym(hip, "hipSetDevice");
     int devices = 0;
     if (!get_count || !allocate || !copy || !release || get_count(&devices) != 0 || devices < 1) {
         printf("SKIP nvdspostprocess HIP device tensor: no HIP device\n");
         dlclose(hip);
         return;
     }
+    int selected = 0;
+    char name[256] = "unknown";
+    if (device_name) {
+        for (int i = 0; i < devices; i++) {
+            char candidate[256] = "unknown";
+            if (device_name(candidate, sizeof candidate, i) == 0 &&
+                strstr(candidate, "7900 XT")) {
+                selected = i;
+                break;
+            }
+        }
+        device_name(name, sizeof name, selected);
+    }
+    if (set_device)
+        CHECK(set_device(selected) == 0, "select HIP device");
     NvDsPostprocessCfg cfg;
     char path[512];
     snprintf(path, sizeof path, "%s/config_parity.yml", POSTPROCESS_FIXTURE_DIR);
@@ -480,12 +537,14 @@ static void test_hip_device_tensor_contract(void)
         tensor.output_layers_info[0].inferDims.d[1] = 6;
         void *dev_ptrs[] = {dev};
         tensor.out_buf_ptrs_dev = dev_ptrs;
+        tensor.gpu_id = selected;
         CHECK(nvdspostprocess_parse_tensor(batch, frame, &tensor, &cfg) == 1,
               "HIP device-only output decoded");
         CHECK(g_list_length(frame->obj_meta_list) == 1, "HIP output object meta");
         nvds_destroy_batch_meta(batch);
         release(dev);
-        printf("nvdspostprocess HIP device tensor: PASS (%d visible devices)\n", devices);
+        printf("nvdspostprocess HIP device tensor: PASS (%s, device %d of %d)\n",
+               name, selected, devices);
     }
     dlclose(hip);
 }
@@ -505,6 +564,7 @@ int main(int argc, char **argv)
     test_detector_contract();
     test_classifier_contract();
     test_segmentation_contract();
+    test_fp16_classifier_and_batched_segmentation();
     test_hip_device_tensor_contract();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
