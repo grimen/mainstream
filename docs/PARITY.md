@@ -169,7 +169,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | INT8 auto-calibration | `done · partial` | M | gpu | MIGraphX quantize (not TRT calibrator) | #193 #328 |
 | `nvinferserver` (Triton) | `done · partial` | L | gpu | YAML/pbtxt subset; ORT if present else MIGraphX | `gstelements/nvinferserver/` #194 #329 |
 | `nvdspreprocess` | `done · partial` | M | gpu | HIP ROI tensor (GREEN fork) | `gstelements/nvdspreprocess/` #191 #330 |
-| `nvdspostprocess` | `done · partial` | M | gpu | CPU/HIP parse (GREEN fork) | `gstelements/nvdspostprocess/` #191 #331 |
+| `nvdspostprocess` | `done · full` | M | gpu | CPU/HIP parse (GREEN fork) | `gstelements/nvdspostprocess/` #191 #331 |
 | ORT + MIGraphX EP | `done · partial` | M | gpu | `nvinferserver` ORT pkg-config; v1 native `libmigraphx_c` still default | `nvinferserver/CMakeLists.txt` #194 #332 |
 
 ---

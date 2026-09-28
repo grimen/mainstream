@@ -1,0 +1,8 @@
+property:
+  gie-unique-id: 12
+  network-type: 1
+  process-mode: 2
+  output-blob-names: color;shape
+  classifier-threshold: 0.5
+  classifier-type: attributes
+  labelfile-path: multi_classifier_labels.txt

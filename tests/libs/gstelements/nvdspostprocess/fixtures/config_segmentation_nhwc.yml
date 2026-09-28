@@ -1,0 +1,6 @@
+property:
+  gie-unique-id: 13
+  network-type: 2
+  output-blob-names: mask
+  segmentation-output-order: 1
+  segmentation-threshold: 0.6
