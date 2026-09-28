@@ -3,13 +3,17 @@
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 #
 # The deepstream-appsrc-test contract: one appsink metadata line for each raw
-# frame and appsink EOS. Input/config are generated; the app is built from the
-# sample source with only the recorded appsink EOS patch.
+# frame and appsink EOS. Build the shipped sample through its upstream Makefile
+# with mainstream libraries and the existing CPU CUDA stand-in.
 set -eu
 
-[ "$#" -eq 2 ] || { echo "usage: $0 APP PLUGIN_DIR" >&2; exit 2; }
-app=$1
-plugin_dir=$2
+[ "$#" -eq 4 ] || { echo "usage: $0 PLUGIN_DIR REPO_ROOT NVDGST_META NVDS_META" >&2; exit 2; }
+plugin_dir=$1
+repo_root=$2
+nvdsgst_meta_lib=$3
+nvds_meta_lib=$4
+sample_dir=$repo_root/src/apps/sample_apps/deepstream-appsrc-test
+stubs_dir=$repo_root/tests/libs/gstelements/eglsink/stubs
 frames=8
 width=160
 height=120
@@ -18,8 +22,11 @@ fps=30
 fail() { echo "FAIL: $*" >&2; exit 1; }
 skip() { echo "SKIP: $*"; exit 0; }
 
-[ -x "$app" ] || fail "app binary is missing"
 [ -d "$plugin_dir" ] || fail "mainstream plugin directory is missing"
+[ -f "$nvdsgst_meta_lib" ] || fail "nvdsgst_meta library is missing"
+[ -f "$nvds_meta_lib" ] || fail "nvds_meta library is missing"
+command -v make >/dev/null 2>&1 || fail "make is unavailable"
+command -v pkg-config >/dev/null 2>&1 || fail "pkg-config is unavailable"
 command -v gst-launch-1.0 >/dev/null 2>&1 || skip "gst-launch-1.0 is unavailable"
 command -v gst-inspect-1.0 >/dev/null 2>&1 || skip "gst-inspect-1.0 is unavailable"
 
@@ -33,6 +40,19 @@ done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/appsrc-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+cp "$sample_dir/Makefile" "$sample_dir/deepstream_appsrc_test_app.c" \
+   "$stubs_dir/cuda_runtime_stub.c" "$work/"
+gst_cflags=$(pkg-config --cflags gstreamer-1.0 gstreamer-app-1.0)
+gst_libs=$(pkg-config --libs gstreamer-1.0 gstreamer-app-1.0)
+make -s -C "$work" CUDA_VER=stub CC=cc \
+    CFLAGS="-I$repo_root/includes -I$stubs_dir $gst_cflags -w" \
+    LIBS="$nvdsgst_meta_lib $nvds_meta_lib $gst_libs" >"$work/build.log" 2>&1 || {
+        cat "$work/build.log" >&2
+        fail "upstream Makefile build failed"
+    }
+app=$work/deepstream-appsrc-test
+[ -x "$app" ] || fail "upstream Makefile did not produce the app"
+echo "UPSTREAM_MAKEFILE: built shipped deepstream-appsrc-test"
 export GST_REGISTRY=$work/registry.bin
 export USE_NEW_NVSTREAMMUX=yes
 unset DISPLAY WAYLAND_DISPLAY || true
