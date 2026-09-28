@@ -22,6 +22,7 @@
 #include "gstnvdsmeta.h"
 #include "gstnvdspostprocess.h"
 #include "nvdsmeta.h"
+#include "nvds_roi_meta.h"
 #include "postprocess_cfg.h"
 #include "postprocess_parse.h"
 
@@ -800,6 +801,154 @@ static void test_resnet_letterbox_roi(void)
     nvds_destroy_batch_meta(batch);
 }
 
+static void pair_tensor_free(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    NvDsInferTensorMeta *tensor = (NvDsInferTensorMeta *)um->user_meta_data;
+    if (!tensor)
+        return;
+    for (guint i = 0; i < tensor->num_output_layers; i++) {
+        g_free((gpointer)tensor->output_layers_info[i].layerName);
+        g_free(tensor->output_layers_info[i].buffer);
+    }
+    g_free(tensor->output_layers_info);
+    g_free(tensor);
+    um->user_meta_data = NULL;
+}
+
+static void roi_meta_free(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    NvDsRoiMeta *roi = (NvDsRoiMeta *)um->user_meta_data;
+    if (!roi)
+        return;
+    while (roi->roi_user_meta_list)
+        nvds_remove_user_meta_from_roi(roi, (NvDsUserMeta *)roi->roi_user_meta_list->data);
+    g_free(roi);
+    um->user_meta_data = NULL;
+}
+
+static GstPadProbeReturn attach_preprocessor_roi(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    (void)pad;
+    (void)user;
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    if (!buf || gst_buffer_get_nvds_batch_meta(buf))
+        return GST_PAD_PROBE_OK;
+    NvDsFrameMeta *frame = NULL;
+    NvDsBatchMeta *batch = make_batch(&frame);
+    frame->source_frame_width = 200;
+    frame->source_frame_height = 100;
+    NvDsRoiMeta *roi = g_new0(NvDsRoiMeta, 1);
+    roi->frame_meta = frame;
+    roi->roi.left = 30;
+    roi->roi.top = 10;
+    roi->roi.width = 128;
+    roi->roi.height = 64;
+    roi->scale_ratio_x = .5;
+    roi->scale_ratio_y = .5;
+    roi->offset_top = 16;
+    NvDsInferTensorMeta *tensor = g_new0(NvDsInferTensorMeta, 1);
+    tensor->unique_id = 10;
+    tensor->num_output_layers = 2;
+    tensor->output_layers_info = g_new0(NvDsInferLayerInfo, 2);
+    tensor->network_info.width = tensor->network_info.height = 64;
+    tensor->maintain_aspect_ratio = TRUE;
+    tensor->symmetric_padding = TRUE;
+    NvDsInferLayerInfo *cov = &tensor->output_layers_info[0];
+    cov->layerName = g_strdup("output_cov/Sigmoid");
+    cov->dataType = FLOAT;
+    cov->buffer = g_new(float, 1);
+    ((float *)cov->buffer)[0] = .9f;
+    cov->inferDims.numDims = 3;
+    cov->inferDims.d[0] = cov->inferDims.d[1] = cov->inferDims.d[2] = 1;
+    cov->inferDims.numElements = 1;
+    NvDsInferLayerInfo *boxes = &tensor->output_layers_info[1];
+    boxes->layerName = g_strdup("output_bbox/BiasAdd");
+    boxes->dataType = FLOAT;
+    boxes->buffer = g_new(float, 4);
+    float values[] = {(.5f - 40.f) / 35.f, (.5f - 20.f) / 35.f, (70.f - .5f) / 35.f,
+                      (50.f - .5f) / 35.f};
+    memcpy(boxes->buffer, values, sizeof values);
+    boxes->inferDims.numDims = 3;
+    boxes->inferDims.d[0] = 4;
+    boxes->inferDims.d[1] = boxes->inferDims.d[2] = 1;
+    boxes->inferDims.numElements = 4;
+    NvDsUserMeta *tum = nvds_acquire_user_meta_from_pool(batch);
+    tum->user_meta_data = tensor;
+    tum->base_meta.meta_type = (NvDsMetaType)NVDSINFER_TENSOR_OUTPUT_META;
+    tum->base_meta.release_func = pair_tensor_free;
+    nvds_add_user_meta_to_roi(roi, tum);
+    NvDsUserMeta *rum = nvds_acquire_user_meta_from_pool(batch);
+    rum->user_meta_data = roi;
+    rum->base_meta.meta_type = (NvDsMetaType)NVDS_ROI_META;
+    rum->base_meta.release_func = roi_meta_free;
+    nvds_add_user_meta_to_frame(frame, rum);
+    NvDsMeta *meta = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                              nvds_batch_meta_release_func);
+    if (meta)
+        meta->meta_type = NVDS_BATCH_GST_META;
+    return GST_PAD_PROBE_OK;
+}
+
+typedef struct {
+    int objects, box_ok;
+} RoiAcc;
+
+static GstPadProbeReturn inspect_preprocessor_roi(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    (void)pad;
+    RoiAcc *acc = (RoiAcc *)user;
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    NvDsBatchMeta *batch = buf ? gst_buffer_get_nvds_batch_meta(buf) : NULL;
+    if (!batch || !batch->frame_meta_list)
+        return GST_PAD_PROBE_OK;
+    NvDsFrameMeta *frame = (NvDsFrameMeta *)batch->frame_meta_list->data;
+    for (GList *l = frame->obj_meta_list; l; l = l->next) {
+        NvDsObjectMeta *obj = (NvDsObjectMeta *)l->data;
+        acc->objects++;
+        if (fabsf(obj->rect_params.left - 110.f) < .1f &&
+            fabsf(obj->rect_params.top - 18.f) < .1f &&
+            fabsf(obj->rect_params.width - 48.f) < .1f &&
+            fabsf(obj->rect_params.height - 56.f) < .1f)
+            acc->box_ok++;
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+static void test_preprocessor_roi_pipeline(void)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/config_resnet.yml", POSTPROCESS_FIXTURE_DIR);
+    char launch[1024];
+    snprintf(launch, sizeof launch,
+             "videotestsrc num-buffers=1 ! video/x-raw,format=NV12,width=64,height=64 ! "
+             "nvdspostprocess name=post preprocessor-support=true "
+             "postprocesslib-config-file=%s ! fakesink sync=false",
+             path);
+    GError *error = NULL;
+    GstElement *pipe = gst_parse_launch(launch, &error);
+    CHECK(pipe != NULL, "preprocessor ROI pipeline parses");
+    g_clear_error(&error);
+    if (!pipe)
+        return;
+    GstElement *post = gst_bin_get_by_name(GST_BIN(pipe), "post");
+    GstPad *sink = gst_element_get_static_pad(post, "sink");
+    GstPad *src = gst_element_get_static_pad(post, "src");
+    RoiAcc acc = {};
+    gst_pad_add_probe(sink, GST_PAD_PROBE_TYPE_BUFFER, attach_preprocessor_roi, NULL, NULL);
+    gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER, inspect_preprocessor_roi, &acc, NULL);
+    wait_eos(pipe, "preprocessor ROI EOS", 15 * GST_SECOND);
+    CHECK(acc.objects == 1 && acc.box_ok == 1,
+          "nested ROI tensor inverse maps and clips on its source frame");
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_object_unref(post);
+    gst_object_unref(pipe);
+}
+
 /* The tensor-meta contract permits device-only outputs. Exercise a real HIP
  * allocation and H2D copy; a host parser must retrieve it before decoding. */
 static void test_hip_device_tensor_contract(void)
@@ -885,6 +1034,7 @@ int main(int argc, char **argv)
     test_multi_output_classifier();
     test_nhwc_segmentation_threshold_and_copy();
     test_resnet_letterbox_roi();
+    test_preprocessor_roi_pipeline();
     test_hip_device_tensor_contract();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
