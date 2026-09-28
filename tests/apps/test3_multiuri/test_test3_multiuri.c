@@ -488,13 +488,15 @@ static GstElement *make(const char *factory, const char *name)
 }
 
 /* Hardware acceptance must not silently fall back to a software decoder. */
-static guint count_va_h264_decoders(GstElement *pipeline, guint *vamemory_count)
+static guint count_va_h264_decoders(GstElement *pipeline, const gchar *device_path,
+                                    guint *vamemory_count, guint *device_count)
 {
     GstIterator *it = gst_bin_iterate_recurse(GST_BIN(pipeline));
     guint count = 0;
     GstIteratorResult result;
 
     *vamemory_count = 0;
+    *device_count = 0;
 
     do {
         GValue value = G_VALUE_INIT;
@@ -512,6 +514,14 @@ static guint count_va_h264_decoders(GstElement *pipeline, guint *vamemory_count)
                 count++;
                 if (features && gst_caps_features_contains(features, "memory:VAMemory"))
                     (*vamemory_count)++;
+                if (device_path &&
+                    g_object_class_find_property(G_OBJECT_GET_CLASS(element), "device-path")) {
+                    gchar *actual_path = NULL;
+                    g_object_get(element, "device-path", &actual_path, NULL);
+                    if (g_strcmp0(actual_path, device_path) == 0)
+                        (*device_count)++;
+                    g_free(actual_path);
+                }
                 if (caps)
                     gst_caps_unref(caps);
                 if (src)
@@ -523,6 +533,7 @@ static guint count_va_h264_decoders(GstElement *pipeline, guint *vamemory_count)
             gst_iterator_resync(it);
             count = 0;
             *vamemory_count = 0;
+            *device_count = 0;
         }
     } while (result == GST_ITERATOR_OK || result == GST_ITERATOR_RESYNC);
     gst_iterator_free(it);
@@ -715,9 +726,27 @@ static int run(Ctx *c, const char *dir)
     g_main_loop_run(c->loop);
     if (g_strcmp0(g_getenv("TEST3_REQUIRE_VA"), "1") == 0) {
         guint vamemory_count = 0;
-        guint va_decoders = count_va_h264_decoders(pipeline, &vamemory_count);
+        guint device_count = 0;
+        const gchar *render_device = g_getenv("MAINSTREAM_VA_RENDER_DEVICE");
+        gchar *device_path =
+            render_device ? g_strdup_printf("/dev/dri/renderD%s", render_device) : NULL;
+        guint va_decoders =
+            count_va_h264_decoders(pipeline, device_path, &vamemory_count, &device_count);
         CHECK(va_decoders == c->n, "VA H.264 decoders %u/%u", va_decoders, c->n);
         CHECK(vamemory_count == c->n, "VAMemory decoder outputs %u/%u", vamemory_count, c->n);
+        CHECK(device_path && device_count == c->n, "VA decoders on %s: %u/%u",
+              device_path ? device_path : "(unspecified)", device_count, c->n);
+        printf("VA hardware: decoders=%u, VAMemory=%u, selected device=%s (%u/%u)\n", va_decoders,
+               vamemory_count, device_path ? device_path : "(unspecified)", device_count, c->n);
+        g_free(device_path);
+    }
+    if (g_strcmp0(g_getenv("TEST3_REQUIRE_CPU_ALIAS"), "1") == 0) {
+        guint vamemory_count = 0;
+        guint device_count = 0;
+        guint va_decoders = count_va_h264_decoders(pipeline, NULL, &vamemory_count, &device_count);
+        CHECK(va_decoders == 0, "CPU alias selected %u VA decoders", va_decoders);
+        CHECK(c->linked_pads == c->n && c->non_nvmm_pads == 0, "CPU alias NVMM source pads %u/%u",
+              c->linked_pads - c->non_nvmm_pads, c->n);
     }
     if (!c->timed_out)
         g_source_remove(tmo);

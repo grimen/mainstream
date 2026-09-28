@@ -369,6 +369,9 @@ gboolean gst_nv_convert_va_buffer_vpp(GstBuffer *inbuf, const GstVideoInfo *in_i
     int out_cc = fourcc_of(GST_VIDEO_INFO_FORMAT(out_info));
     if (!dpy || !out_cc)
         return FALSE;
+    /* Four URI sources can reach the same VA display concurrently. Keep the
+     * surface render/map/copy lifetime serialized, as in the host-frame path. */
+    pthread_mutex_lock(&g_vpp.lock);
     GstNvCrop sc = {0}, dc = {0};
     if (src_crop)
         sc = *src_crop;
@@ -378,8 +381,10 @@ gboolean gst_nv_convert_va_buffer_vpp(GstBuffer *inbuf, const GstVideoInfo *in_i
     gst_nv_clamp_crop(&dc, ow, oh, allow_odd);
     if (sc.left > G_MAXSHORT || sc.top > G_MAXSHORT || dc.left > G_MAXSHORT ||
         dc.top > G_MAXSHORT || sc.width > G_MAXUSHORT || sc.height > G_MAXUSHORT ||
-        dc.width > G_MAXUSHORT || dc.height > G_MAXUSHORT)
+        dc.width > G_MAXUSHORT || dc.height > G_MAXUSHORT) {
+        pthread_mutex_unlock(&g_vpp.lock);
         return FALSE;
+    }
 
     VAConfigID cfg = VA_INVALID_ID;
     VAContextID ctx = VA_INVALID_ID;
@@ -433,6 +438,7 @@ done:
         vaDestroySurfaces(dpy, &dst, 1);
     if (cfg != VA_INVALID_ID)
         vaDestroyConfig(dpy, cfg);
+    pthread_mutex_unlock(&g_vpp.lock);
     return ok;
 #endif
 }

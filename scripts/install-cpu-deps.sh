@@ -27,6 +27,10 @@
 #       avdec_h264 software decode and avenc_mpeg4 for app MP4 sink tests
 #   yaml-cpp
 #       NvDsYamlParser (yml-parser packet)
+#   libjpeg-turbo
+#       nvimgcodec JPEG options exercised by the CPU conformance tests
+#   libtiff
+#       nvimgcodec TIFF round-trip and multipage fixtures
 #   librdkafka / hiredis
 #       nvmsgbroker Kafka + Redis protocol adapters
 #
@@ -76,10 +80,14 @@ gstreamer1.0-plugins-bad
 gstreamer1.0-plugins-ugly
 gstreamer1.0-libav
 gstreamer1.0-tools
+gir1.2-gst-rtsp-server-1.0
 libyaml-cpp-dev
+libturbojpeg0-dev
+libtiff-dev
 librdkafka-dev
 libhiredis-dev
 python3
+python3-gi
 binutils
 "
 
@@ -95,10 +103,14 @@ gst-plugins-good
 gst-plugins-bad
 gst-plugins-ugly
 gst-libav
+gst-rtsp-server
 yaml-cpp
+libjpeg-turbo
+libtiff
 librdkafka
 hiredis
 python
+python-gobject
 binutils
 "
 
@@ -192,6 +204,14 @@ do_check() {
         echo "missing pkg-config: yaml-cpp" >&2
         fail=1
     fi
+    if ! pkg-config --exists libturbojpeg; then
+        echo "missing pkg-config: libturbojpeg (libturbojpeg0-dev / libjpeg-turbo)" >&2
+        fail=1
+    fi
+    if ! pkg-config --exists libtiff-4; then
+        echo "missing pkg-config: libtiff-4 (libtiff-dev / libtiff)" >&2
+        fail=1
+    fi
     if ! pkg-config --exists rdkafka; then
         echo "missing pkg-config: rdkafka (librdkafka-dev / librdkafka)" >&2
         fail=1
@@ -228,6 +248,10 @@ do_check() {
             echo "missing GStreamer element: filesrc" >&2
             fail=1
         fi
+    fi
+    if ! python3 -c 'import gi; gi.require_version("GstRtspServer", "1.0"); from gi.repository import GstRtspServer' >/dev/null 2>&1; then
+        echo "missing Python GstRtspServer GI binding (python3-gi + gir1.2-gst-rtsp-server-1.0 / python-gobject + gst-rtsp-server)" >&2
+        fail=1
     fi
     if [ "$fail" -ne 0 ]; then
         if [ -n "${IN_NIX_SHELL:-}" ]; then

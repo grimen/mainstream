@@ -70,6 +70,9 @@ typedef struct {
     gint session_id;
     gboolean completing;
     gint stream_eos;
+    guint64 video_seen;
+    guint64 video_non_delta;
+    guint64 video_recorded;
     GQueue video_cache;
     GQueue audio_cache;
     /* Snapshot of the cache taken by Start, pushed by the next buffer. */
@@ -113,7 +116,11 @@ static void gst_nvds_sr_bin_handle_message(GstBin *bin, GstMessage *message)
                 const GValue *val = gst_structure_get_value(structure, "message");
                 if (val && G_VALUE_TYPE(val) == GST_TYPE_MESSAGE) {
                     GstMessage *child = g_value_get_boxed(val);
-                    if (child && GST_MESSAGE_TYPE(child) == GST_MESSAGE_EOS) {
+                    /* A queue can forward EOS before the muxer/filesink has
+                     * finalized the MP4.  Complete only when the filesink
+                     * itself reports EOS. */
+                    if (child && GST_MESSAGE_TYPE(child) == GST_MESSAGE_EOS &&
+                        GST_MESSAGE_SRC(child) == GST_OBJECT(ctx->filesink)) {
                         on_encode_complete(ctx);
                         gst_message_unref(message);
                         return;
@@ -229,21 +236,25 @@ static GstClockTime cache_snapshot(GQueue *cache, GQueue *out, GstClockTime from
 
 /*
  * Push a Start snapshot downstream from the pad's streaming thread, ahead of
- * the buffer being probed. The probe lets these through via *replaying.
+ * the buffer being probed. Chaining to the peer avoids reentering this source
+ * pad's probe, which can hold the stream lock on older GStreamer versions.
  */
 static void replay_push(GstPad *pad, GQueue *q, gboolean *replaying)
 {
+    GstPad *peer = gst_pad_get_peer(pad);
     GstBuffer *buf;
-    GstFlowReturn ret = GST_FLOW_OK;
+    GstFlowReturn ret = peer ? GST_FLOW_OK : GST_FLOW_NOT_LINKED;
 
     *replaying = TRUE;
     while ((buf = g_queue_pop_head(q))) {
         if (ret == GST_FLOW_OK)
-            ret = gst_pad_push(pad, buf);
+            ret = gst_pad_chain(peer, buf);
         else
             gst_buffer_unref(buf);
     }
     *replaying = FALSE;
+    if (peer)
+        gst_object_unref(peer);
 }
 
 static void ensure_debug(void)
@@ -448,6 +459,9 @@ static GstPadProbeReturn queue_src_probe(GstPad *pad, GstPadProbeInfo *info, gpo
         return GST_PAD_PROBE_OK;
     buf = GST_PAD_PROBE_INFO_BUFFER(info);
     g_mutex_lock(&ctx->flowLock);
+    priv->video_seen++;
+    if (!GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT))
+        priv->video_non_delta++;
     if (GST_BUFFER_PTS(buf) == GST_CLOCK_TIME_NONE) {
         GST_BUFFER_PTS(buf) = priv->last_pts + GST_USECOND;
         priv->have_invalid_pts = TRUE;
@@ -467,6 +481,7 @@ static GstPadProbeReturn queue_src_probe(GstPad *pad, GstPadProbeInfo *info, gpo
         !GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT))
         ctx->gotKeyFrame = TRUE;
     if (ctx->recordOn && ctx->gotKeyFrame) {
+        priv->video_recorded++;
         g_mutex_unlock(&ctx->flowLock);
         return GST_PAD_PROBE_OK;
     }
@@ -819,6 +834,11 @@ NvDsSRStatus NvDsSRStart(NvDsSRContext *ctx, NvDsSRSessionId *sessionId, guint s
     video_from = cache_snapshot(&priv->video_cache, &priv->video_replay,
                                 cache_window_start(&priv->video_cache, window), TRUE);
     ctx->gotKeyFrame = GST_CLOCK_TIME_IS_VALID(video_from);
+    GST_INFO_OBJECT(ctx->recordbin,
+                    "start cache=%u replay=%u keyframe=%d seen=%" G_GUINT64_FORMAT
+                    " non-delta=%" G_GUINT64_FORMAT,
+                    g_queue_get_length(&priv->video_cache), g_queue_get_length(&priv->video_replay),
+                    ctx->gotKeyFrame, priv->video_seen, priv->video_non_delta);
     if (ctx->gotKeyFrame)
         cache_snapshot(&priv->audio_cache, &priv->audio_replay, video_from, FALSE);
     else if (!priv->have_video)
@@ -850,6 +870,11 @@ NvDsSRStatus NvDsSRStop(NvDsSRContext *ctx, NvDsSRSessionId sessionId)
         g_mutex_unlock(&ctx->flowLock);
         return NVDSSR_STATUS_INVALID_OP;
     }
+    GST_INFO_OBJECT(ctx->recordbin,
+                    "stop cache=%u keyframe=%d seen=%" G_GUINT64_FORMAT
+                    " non-delta=%" G_GUINT64_FORMAT " recorded=%" G_GUINT64_FORMAT,
+                    g_queue_get_length(&priv->video_cache), ctx->gotKeyFrame, priv->video_seen,
+                    priv->video_non_delta, priv->video_recorded);
     g_object_set(G_OBJECT(ctx->recordQue), "max-size-time",
                  (ctx->initParams.cacheSize + 5) * GST_SECOND, NULL);
     g_object_set(G_OBJECT(priv->record_audio_que), "max-size-time",

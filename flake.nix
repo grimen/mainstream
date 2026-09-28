@@ -38,6 +38,7 @@
           gst.gst-plugins-bad
           gst.gst-plugins-ugly
           gst.gst-libav
+          gst.gst-rtsp-server
         ];
       gstPluginPath = pkgs: lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (gstPkgs pkgs);
       cpuPkgs =
@@ -49,6 +50,7 @@
           pkgs.gcc
           pkgs.gnumake
           pkgs.python3
+          pkgs.python3Packages.pygobject3
           pkgs.binutils
           pkgs.just
           pkgs.git
@@ -60,6 +62,8 @@
           pkgs.cmake-format
           pkgs.glib
           pkgs.yaml-cpp
+          pkgs.libjpeg_turbo
+          pkgs.libtiff
           pkgs.libva
           pkgs.libdrm
           pkgs.rdkafka
@@ -141,7 +145,7 @@
                 pkg-config --exists gstreamer-1.0 \
                   gstreamer-base-1.0 gstreamer-video-1.0 \
                   gstreamer-app-1.0 gstreamer-check-1.0 \
-                  glib-2.0 yaml-cpp libva libva-drm libdrm
+                  glib-2.0 yaml-cpp libturbojpeg libtiff-4 libva libva-drm libdrm
                 command -v clang-format >/dev/null
                 command -v ruff >/dev/null
                 command -v shellcheck >/dev/null

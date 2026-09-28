@@ -23,6 +23,6 @@ add_test(NAME deepstream_testsr_record
                  "${CMAKE_CURRENT_SOURCE_DIR}/run_deepstream_testsr.py"
                  $<TARGET_FILE:deepstream_testsr_host>
                  "${TESTSR_REPO_ROOT}/src/apps/sample_apps/deepstream-testsr")
-set_tests_properties(deepstream_testsr_record PROPERTIES TIMEOUT 55
+set_tests_properties(deepstream_testsr_record PROPERTIES TIMEOUT 90
     SKIP_REGULAR_EXPRESSION "^SKIP: "
-    ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+    ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;MAINSTREAM_CPU_NVMM_ALIAS=1;GST_DEBUG=nvdssr:6")

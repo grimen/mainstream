@@ -43,6 +43,12 @@ set_tests_properties(test3_multiuri_urisrcbin_4 PROPERTIES
     SKIP_REGULAR_EXPRESSION "(^|\n)SKIP: "
     ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 
+add_test(NAME test3_multiuri_urisrcbin_4_cpu_alias COMMAND test_test3_multiuri urisrcbin 4)
+set_tests_properties(test3_multiuri_urisrcbin_4_cpu_alias PROPERTIES
+    TIMEOUT 120
+    SKIP_REGULAR_EXPRESSION "(^|\n)SKIP: "
+    ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;MAINSTREAM_CPU_NVMM_ALIAS=1;TEST3_REQUIRE_CPU_ALIAS=1")
+
 # Hardware gate: every source must keep VA decoder output in VAMemory.
 foreach(_render_device 128 129)
     if(EXISTS "/dev/dri/renderD${_render_device}")

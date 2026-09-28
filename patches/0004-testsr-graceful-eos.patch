@@ -1,48 +1,50 @@
 diff --git a/src/apps/sample_apps/deepstream-testsr/deepstream_test_sr_app.c b/src/apps/sample_apps/deepstream-testsr/deepstream_test_sr_app.c
-index f63bf6b..9a97a3f 100644
+index f63bf6bf..52a162f4 100644
 --- a/src/apps/sample_apps/deepstream-testsr/deepstream_test_sr_app.c
 +++ b/src/apps/sample_apps/deepstream-testsr/deepstream_test_sr_app.c
 @@ -17,0 +18,3 @@
-+/* mainstream patch #431: let SIGINT drain live RTSP through pipeline EOS.
++/* mainstream patches #431/#558: stop live RTSP after recording finalizes.
 + * Rebase record: patches/0004-testsr-graceful-eos.patch. */
 +
 @@ -19,0 +23 @@
 +#include <glib-unix.h>
-@@ -125,0 +130,31 @@ static GMainLoop *loop = NULL;
+@@ -125,0 +130,28 @@ static GMainLoop *loop = NULL;
 +static guint record_event_timer_id = 0;
-+
-+static gboolean
-+send_source_eos (GstElement * element, GstPad * pad, gpointer data)
-+{
-+  gboolean *sent = (gboolean *) data;
-+  (void) element;
-+  if (gst_pad_is_linked (pad))
-+    *sent |= gst_pad_push_event (pad, gst_event_new_eos ());
-+  return TRUE;
-+}
 +
 +static gboolean
 +graceful_shutdown (gpointer data)
 +{
 +  GstElement *active_pipeline = GST_ELEMENT (data);
-+  GstElement *source = gst_bin_get_by_name (GST_BIN (active_pipeline), "rtsp-source");
-+  gboolean sent = FALSE;
++  gboolean reset_done = TRUE;
 +  if (record_event_timer_id != 0) {
 +    g_source_remove (record_event_timer_id);
 +    record_event_timer_id = 0;
 +  }
-+  if (source) {
-+    gst_element_foreach_src_pad (source, send_source_eos, &sent);
-+    gst_object_unref (source);
++  if (nvdssrCtx) {
++    g_mutex_lock (&nvdssrCtx->flowLock);
++    reset_done = nvdssrCtx->resetDone;
++    g_mutex_unlock (&nvdssrCtx->flowLock);
 +  }
-+  if (!sent)
-+    g_printerr ("Unable to send EOS to RTSP source pad\n");
++  if (!reset_done) {
++    g_timeout_add (20, graceful_shutdown, active_pipeline);
++    return G_SOURCE_REMOVE;
++  }
++  /* Live rtspsrc may retain its stream lock during EOS injection.  The record
++   * callback and resetDone mean the muxed file is finalized, so main can now
++   * set the whole pipeline to NULL without interrupting a recording. */
++  g_print ("SIGINT: recording finalized; stopping live pipeline\n");
++  g_main_loop_quit (loop);
 +  return G_SOURCE_REMOVE;
 +}
 +
-@@ -331,0 +367 @@ main (int argc, char *argv[])
+@@ -331,0 +364 @@ main (int argc, char *argv[])
 +  g_unix_signal_add (SIGINT, graceful_shutdown, pipeline);
-@@ -574,2 +610,2 @@ main (int argc, char *argv[])
+@@ -344,0 +378,4 @@ main (int argc, char *argv[])
++  if (!bbox_enabled && (sr_mode == 0 || sr_mode == 1)) {
++    /* Keep the encoded recording tee flowing if decode/inference falls behind. */
++    g_object_set (G_OBJECT (queue_pre_decode), "leaky", 2, NULL);
++  }
+@@ -574,2 +611,2 @@ main (int argc, char *argv[])
 -    g_timeout_add (SMART_REC_INTERVAL * 1000, smart_record_event_generator,
 -        nvdssrCtx);
 +    record_event_timer_id = g_timeout_add (SMART_REC_INTERVAL * 1000,

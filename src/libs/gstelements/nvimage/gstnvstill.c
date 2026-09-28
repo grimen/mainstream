@@ -49,6 +49,8 @@ typedef enum { GST_NV_STILL_JPEG = 0, GST_NV_STILL_PNG } GstNvStillCodec;
 
 typedef struct _GstNvImageDec {
     GstBin parent;
+    /* Caps-driven child replacement must not overlap GstBin state iteration. */
+    GRecMutex lifecycle_lock;
     GstPad *ghost_sink;
     GstPad *ghost_src;
     GstElement *parser;
@@ -120,7 +122,7 @@ static gboolean gst_nv_image_dec_teardown(GstNvImageDec *self)
     return TRUE;
 }
 
-static gboolean gst_nv_image_dec_build(GstNvImageDec *self, GstNvStillCodec kind)
+static gboolean gst_nv_image_dec_build_locked(GstNvImageDec *self, GstNvStillCodec kind)
 {
     const char *factory;
     const char *parser_name = NULL;
@@ -176,6 +178,16 @@ static gboolean gst_nv_image_dec_build(GstNvImageDec *self, GstNvStillCodec kind
     self->kind = kind;
     self->built = TRUE;
     return TRUE;
+}
+
+static gboolean gst_nv_image_dec_build(GstNvImageDec *self, GstNvStillCodec kind)
+{
+    gboolean ok;
+
+    g_rec_mutex_lock(&self->lifecycle_lock);
+    ok = gst_nv_image_dec_build_locked(self, kind);
+    g_rec_mutex_unlock(&self->lifecycle_lock);
+    return ok;
 }
 
 static GstNvStillCodec kind_from_caps(GstCaps *caps)
@@ -234,11 +246,22 @@ static GstStateChangeReturn gst_nv_image_dec_change_state(GstElement *element,
                                                           GstStateChange transition)
 {
     GstNvImageDec *self = GST_NV_IMAGE_DEC(element);
-    GstStateChangeReturn ret =
-        GST_ELEMENT_CLASS(gst_nv_image_dec_parent_class)->change_state(element, transition);
+    GstStateChangeReturn ret;
+
+    g_rec_mutex_lock(&self->lifecycle_lock);
+    ret = GST_ELEMENT_CLASS(gst_nv_image_dec_parent_class)->change_state(element, transition);
     if (transition == GST_STATE_CHANGE_READY_TO_NULL && !gst_nv_image_dec_teardown(self))
         GST_WARNING_OBJECT(self, "decoder children were not fully stopped during teardown");
+    g_rec_mutex_unlock(&self->lifecycle_lock);
     return ret;
+}
+
+static void gst_nv_image_dec_finalize(GObject *obj)
+{
+    GstNvImageDec *self = GST_NV_IMAGE_DEC(obj);
+
+    g_rec_mutex_clear(&self->lifecycle_lock);
+    G_OBJECT_CLASS(gst_nv_image_dec_parent_class)->finalize(obj);
 }
 
 static void gst_nv_image_dec_set_property(GObject *obj, guint prop_id, const GValue *value,
@@ -286,6 +309,7 @@ static void gst_nv_image_dec_class_init(GstNvImageDecClass *klass)
 
     gobject_class->set_property = gst_nv_image_dec_set_property;
     gobject_class->get_property = gst_nv_image_dec_get_property;
+    gobject_class->finalize = gst_nv_image_dec_finalize;
     element_class->change_state = GST_DEBUG_FUNCPTR(gst_nv_image_dec_change_state);
 
     gst_element_class_set_static_metadata(element_class, "NvImage decoder", "Codec/Decoder/Image",
@@ -312,6 +336,7 @@ static void gst_nv_image_dec_init(GstNvImageDec *self)
 {
     GstPadTemplate *sink_tmpl = gst_static_pad_template_get(&dec_sink_template);
     GstPadTemplate *src_tmpl = gst_static_pad_template_get(&dec_src_template);
+    g_rec_mutex_init(&self->lifecycle_lock);
     self->ghost_sink = gst_ghost_pad_new_no_target_from_template("sink", sink_tmpl);
     self->ghost_src = gst_ghost_pad_new_no_target_from_template("src", src_tmpl);
     gst_object_unref(sink_tmpl);
@@ -371,10 +396,9 @@ static GstNvStillCodec kind_from_codec_name(const char *name)
 
 static gboolean codec_name_is_supported(const char *name)
 {
-    return name && (g_ascii_strcasecmp(name, "jpeg") == 0 ||
-                    g_ascii_strcasecmp(name, "image/jpeg") == 0 ||
-                    g_ascii_strcasecmp(name, "png") == 0 ||
-                    g_ascii_strcasecmp(name, "image/png") == 0);
+    return name &&
+           (g_ascii_strcasecmp(name, "jpeg") == 0 || g_ascii_strcasecmp(name, "image/jpeg") == 0 ||
+            g_ascii_strcasecmp(name, "png") == 0 || g_ascii_strcasecmp(name, "image/png") == 0);
 }
 
 static GstNvStillCodec enc_kind_from_peer(GstNvImageEnc *self)
@@ -464,8 +488,7 @@ static GstStateChangeReturn gst_nv_image_enc_change_state(GstElement *element,
 
     if (transition == GST_STATE_CHANGE_READY_TO_PAUSED) {
         if (!codec_name_is_supported(self->codec_name)) {
-            GST_ELEMENT_ERROR(self, STREAM, FAILED,
-                              ("nvimageenc: unsupported still codec"),
+            GST_ELEMENT_ERROR(self, STREAM, FAILED, ("nvimageenc: unsupported still codec"),
                               ("codec=%s", self->codec_name ? self->codec_name : "(null)"));
             return GST_STATE_CHANGE_FAILURE;
         }
