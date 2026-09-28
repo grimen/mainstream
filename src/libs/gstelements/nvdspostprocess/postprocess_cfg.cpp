@@ -325,8 +325,8 @@ gboolean nvdspostprocess_cfg_parse(NvDsPostprocessCfg *cfg, const char *path)
     if (!ok)
         return FALSE;
     if ((parsed.segmentation_output_order != 0 && parsed.segmentation_output_order != 1) ||
-        !std::isfinite(parsed.segmentation_threshold) ||
-        parsed.segmentation_threshold < 0.f || parsed.segmentation_threshold > 1.f) {
+        !std::isfinite(parsed.segmentation_threshold) || parsed.segmentation_threshold < 0.f ||
+        parsed.segmentation_threshold > 1.f) {
         g_warning("nvdspostprocess: invalid segmentation order or threshold in %s", path);
         return FALSE;
     }

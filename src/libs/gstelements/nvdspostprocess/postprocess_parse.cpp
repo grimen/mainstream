@@ -22,8 +22,7 @@ static constexpr size_t kMaxTensorElements = 16u * 1024u * 1024u;
 
 static size_t layer_elements(const NvDsInferLayerInfo *layer)
 {
-    if (!layer || layer->inferDims.numDims == 0 ||
-        layer->inferDims.numDims > NVDSINFER_MAX_DIMS)
+    if (!layer || layer->inferDims.numDims == 0 || layer->inferDims.numDims > NVDSINFER_MAX_DIMS)
         return 0;
     size_t count = 1;
     for (guint i = 0; i < layer->inferDims.numDims; i++) {
@@ -101,8 +100,8 @@ static float half_to_float(uint16_t bits)
 }
 
 static const float *layer_floats(NvDsInferTensorMeta *tensor, guint index,
-                                  std::vector<unsigned char> *device_copy,
-                                  std::vector<float> *converted, size_t *count)
+                                 std::vector<unsigned char> *device_copy,
+                                 std::vector<float> *converted, size_t *count)
 {
     if (!tensor || index >= tensor->num_output_layers || !tensor->output_layers_info)
         return nullptr;
@@ -349,12 +348,12 @@ static int parse_resnet_pair(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObj
         (bd.numDims != 3 && !(bd.numDims == 4 && bo == 1)))
         return 0;
     guint classes = cd.d[co], height = cd.d[co + 1], width = cd.d[co + 2];
-    if (!classes || !height || !width || bd.d[bo] < classes * 4 ||
-        bd.d[bo + 1] != height || bd.d[bo + 2] != width ||
-        cov_count != (size_t)classes * height * width ||
+    if (!classes || !height || !width || bd.d[bo] < classes * 4 || bd.d[bo + 1] != height ||
+        bd.d[bo + 2] != width || cov_count != (size_t)classes * height * width ||
         box_count != (size_t)bd.d[bo] * height * width)
         return 0;
-    guint used_classes = cfg->num_classes > 0 ? std::min(classes, (guint)cfg->num_classes) : classes;
+    guint used_classes =
+        cfg->num_classes > 0 ? std::min(classes, (guint)cfg->num_classes) : classes;
     size_t grid_size = (size_t)width * height;
     guint stride_x = (tensor->network_info.width + width - 1) / width;
     guint stride_y = (tensor->network_info.height + height - 1) / height;
@@ -412,8 +411,8 @@ static int parse_resnet_pair(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObj
                 float bottom = std::min(roi_bottom, offset_y + (y2 + 1.f - padding_y) / ratio_y);
                 if (right <= left || bottom <= top)
                     continue;
-                packed.insert(packed.end(), {left, top, right - left, bottom - top,
-                                             confidence, (float)cls});
+                packed.insert(packed.end(),
+                              {left, top, right - left, bottom - top, confidence, (float)cls});
             }
         }
     }
@@ -446,8 +445,8 @@ static int parse_classifier(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObje
         return 0;
 
     std::vector<ClassificationAttribute> attributes;
-    size_t outputs = cfg->output_blobs.empty() ? tensor->num_output_layers
-                                                : cfg->output_blobs.size();
+    size_t outputs =
+        cfg->output_blobs.empty() ? tensor->num_output_layers : cfg->output_blobs.size();
     for (size_t output = 0; output < outputs; output++) {
         NvDsInferLayerInfo *layer = nullptr;
         std::vector<unsigned char> device_copy;
@@ -536,9 +535,8 @@ static int parse_classifier(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObje
         return 0;
     }
     gchar *existing = target->text_params.display_text;
-    target->text_params.display_text = existing
-                                           ? g_strconcat(existing, " ", display.c_str(), NULL)
-                                           : g_strdup(display.c_str());
+    target->text_params.display_text =
+        existing ? g_strconcat(existing, " ", display.c_str(), NULL) : g_strdup(display.c_str());
     g_free(existing);
     frame->bInferDone = TRUE;
     return (int)classifier->num_labels;
@@ -632,7 +630,7 @@ static int parse_segmentation(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsOb
 }
 
 static int parse_tensor(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObjectMeta *target,
-                         NvDsInferTensorMeta *tensor, const NvDsPostprocessCfg *cfg)
+                        NvDsInferTensorMeta *tensor, const NvDsPostprocessCfg *cfg)
 {
     if (!batch || !frame || !tensor || !cfg || tensor->unique_id != cfg->unique_id)
         return 0;
@@ -646,8 +644,8 @@ static int parse_tensor(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsObjectMe
     std::vector<unsigned char> device_copy;
     std::vector<float> converted;
     size_t count = 0;
-    const float *data = selected_layer(tensor, cfg->output_blob, &layer, &device_copy,
-                                       &converted, &count);
+    const float *data =
+        selected_layer(tensor, cfg->output_blob, &layer, &device_copy, &converted, &count);
     if (!data || !layer)
         return 0;
     switch (cfg->network_type) {

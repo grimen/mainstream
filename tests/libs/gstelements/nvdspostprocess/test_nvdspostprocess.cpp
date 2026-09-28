@@ -403,10 +403,11 @@ static void test_classifier_contract(void)
           "classifier result attached to object");
     CHECK(g_list_length(frame->obj_meta_list) == 1, "classifier creates no object");
     NvDsClassifierMeta *cm = target->classifier_meta_list
-                                 ? (NvDsClassifierMeta *)target->classifier_meta_list->data : NULL;
+                                 ? (NvDsClassifierMeta *)target->classifier_meta_list->data
+                                 : NULL;
     CHECK(cm && cm->unique_component_id == 8, "classifier component ID");
-    NvDsLabelInfo *label = cm && cm->label_info_list
-                               ? (NvDsLabelInfo *)cm->label_info_list->data : NULL;
+    NvDsLabelInfo *label =
+        cm && cm->label_info_list ? (NvDsLabelInfo *)cm->label_info_list->data : NULL;
     CHECK(label && label->result_class_id == 1, "best classifier class");
     CHECK(label && !strcmp(label->result_label, "truck"), "relative label file loaded");
     CHECK(label && label->result_prob == .74f, "classifier confidence");
@@ -439,8 +440,8 @@ static void test_segmentation_contract(void)
     }
     CHECK(seg && seg->classes == 2 && seg->width == 2 && seg->height == 2,
           "segmentation dimensions");
-    CHECK(seg && seg->class_map[0] == 0 && seg->class_map[1] == 1 &&
-              seg->class_map[2] == 1 && seg->class_map[3] == 0,
+    CHECK(seg && seg->class_map[0] == 0 && seg->class_map[1] == 1 && seg->class_map[2] == 1 &&
+              seg->class_map[3] == 0,
           "segmentation argmax class map");
     nvds_destroy_batch_meta(batch);
 
@@ -474,9 +475,10 @@ static void test_fp16_classifier_and_batched_segmentation(void)
     CHECK(nvdspostprocess_parse_tensor_for_object(batch, frame, target, &tensor, &cfg) == 1,
           "FP16 classifier tensor decoded");
     NvDsClassifierMeta *cm = target->classifier_meta_list
-                                 ? (NvDsClassifierMeta *)target->classifier_meta_list->data : NULL;
-    NvDsLabelInfo *label = cm && cm->label_info_list
-                               ? (NvDsLabelInfo *)cm->label_info_list->data : NULL;
+                                 ? (NvDsClassifierMeta *)target->classifier_meta_list->data
+                                 : NULL;
+    NvDsLabelInfo *label =
+        cm && cm->label_info_list ? (NvDsLabelInfo *)cm->label_info_list->data : NULL;
     CHECK(label && label->result_class_id == 1, "FP16 classifier argmax");
     nvds_destroy_batch_meta(batch);
 
@@ -534,7 +536,8 @@ static void test_resnet_pair_contract(void)
     tensor.network_info.height = 64;
     CHECK(nvdspostprocess_parse_tensor(batch, frame, &tensor, &cfg) == 1,
           "coverage and bbox pair yields one object");
-    NvDsObjectMeta *obj = frame->obj_meta_list ? (NvDsObjectMeta *)frame->obj_meta_list->data : NULL;
+    NvDsObjectMeta *obj =
+        frame->obj_meta_list ? (NvDsObjectMeta *)frame->obj_meta_list->data : NULL;
     CHECK(obj && obj->confidence == .9f && fabsf(obj->rect_params.width - 22.f) < .01f &&
               fabsf(obj->rect_params.height - 42.f) < .01f,
           "ResNet cell box scales from 64x64 network to 128x128 frame");
@@ -579,13 +582,15 @@ static GstPadProbeReturn attach_fullframe_tensors(GstPad *pad, GstPadProbeInfo *
         nvds_add_user_meta_to_frame(frame, um);
     }
     NvDsMeta *meta = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
-                                               nvds_batch_meta_release_func);
+                                              nvds_batch_meta_release_func);
     if (meta)
         meta->meta_type = NVDS_BATCH_GST_META;
     return GST_PAD_PROBE_OK;
 }
 
-typedef struct { int frames, objects, labelled; } FullFrameAcc;
+typedef struct {
+    int frames, objects, labelled;
+} FullFrameAcc;
 
 static GstPadProbeReturn inspect_fullframe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
@@ -602,13 +607,13 @@ static GstPadProbeReturn inspect_fullframe(GstPad *pad, GstPadProbeInfo *info, g
             NvDsObjectMeta *obj = (NvDsObjectMeta *)o->data;
             acc->objects++;
             NvDsClassifierMeta *cm = obj->classifier_meta_list
-                                         ? (NvDsClassifierMeta *)obj->classifier_meta_list->data : NULL;
-            NvDsLabelInfo *label = cm && cm->label_info_list
-                                       ? (NvDsLabelInfo *)cm->label_info_list->data : NULL;
+                                         ? (NvDsClassifierMeta *)obj->classifier_meta_list->data
+                                         : NULL;
+            NvDsLabelInfo *label =
+                cm && cm->label_info_list ? (NvDsLabelInfo *)cm->label_info_list->data : NULL;
             if (obj->class_id == -1 && obj->rect_params.width == frame->source_frame_width &&
-                obj->rect_params.height == frame->source_frame_height &&
-                cm && cm->unique_component_id == 11 && label &&
-                !strcmp(label->result_label, "truck"))
+                obj->rect_params.height == frame->source_frame_height && cm &&
+                cm->unique_component_id == 11 && label && !strcmp(label->result_label, "truck"))
                 acc->labelled++;
         }
     }
@@ -681,16 +686,18 @@ static void test_multi_output_classifier(void)
     CHECK(g_list_length(target->classifier_meta_list) == 1,
           "one classifier metadata object holds both attributes");
     NvDsClassifierMeta *cm = target->classifier_meta_list
-                                 ? (NvDsClassifierMeta *)target->classifier_meta_list->data : NULL;
+                                 ? (NvDsClassifierMeta *)target->classifier_meta_list->data
+                                 : NULL;
     CHECK(cm && cm->num_labels == 2, "classifier metadata has two labels");
-    NvDsLabelInfo *a = cm && cm->label_info_list
-                           ? (NvDsLabelInfo *)cm->label_info_list->data : NULL;
+    NvDsLabelInfo *a =
+        cm && cm->label_info_list ? (NvDsLabelInfo *)cm->label_info_list->data : NULL;
     NvDsLabelInfo *b = cm && cm->label_info_list && cm->label_info_list->next
-                           ? (NvDsLabelInfo *)cm->label_info_list->next->data : NULL;
-    CHECK(a && a->label_id == 0 && a->result_class_id == 1 &&
-              !strcmp(a->result_label, "blue"), "first output label row");
-    CHECK(b && b->label_id == 1 && b->result_class_id == 2 &&
-              !strcmp(b->result_label, "van"), "second output label row");
+                           ? (NvDsLabelInfo *)cm->label_info_list->next->data
+                           : NULL;
+    CHECK(a && a->label_id == 0 && a->result_class_id == 1 && !strcmp(a->result_label, "blue"),
+          "first output label row");
+    CHECK(b && b->label_id == 1 && b->result_class_id == 2 && !strcmp(b->result_label, "van"),
+          "second output label row");
     nvds_destroy_batch_meta(batch);
 }
 
@@ -700,13 +707,14 @@ static void test_nhwc_segmentation_threshold_and_copy(void)
     char path[512];
     snprintf(path, sizeof path, "%s/config_segmentation_bad_order.yml", POSTPROCESS_FIXTURE_DIR);
     CHECK(!nvdspostprocess_cfg_parse(&cfg, path), "invalid segmentation order rejected");
-    snprintf(path, sizeof path, "%s/config_segmentation_bad_threshold.yml", POSTPROCESS_FIXTURE_DIR);
+    snprintf(path, sizeof path, "%s/config_segmentation_bad_threshold.yml",
+             POSTPROCESS_FIXTURE_DIR);
     CHECK(!nvdspostprocess_cfg_parse(&cfg, path), "out-of-range segmentation threshold rejected");
     snprintf(path, sizeof path, "%s/config_segmentation_nhwc.yml", POSTPROCESS_FIXTURE_DIR);
     CHECK(nvdspostprocess_cfg_parse(&cfg, path), "NHWC segmentation config parses");
     NvDsFrameMeta *frame = NULL;
     NvDsBatchMeta *batch = make_batch(&frame);
-    float probs[] = {.9f,.1f, .1f,.8f, .4f,.5f, .7f,.2f, .3f,.65f, .2f,.2f};
+    float probs[] = {.9f, .1f, .1f, .8f, .4f, .5f, .7f, .2f, .3f, .65f, .2f, .2f};
     NvDsInferTensorMeta tensor = make_tensor(13, "mask", probs, 12);
     tensor.output_layers_info[0].inferDims.numDims = 3;
     tensor.output_layers_info[0].inferDims.d[0] = 2;
@@ -716,20 +724,19 @@ static void test_nhwc_segmentation_threshold_and_copy(void)
           "non-square NHWC segmentation parsed");
     NvDsBatchMeta *copy = (NvDsBatchMeta *)nvds_batch_meta_copy_func(batch, NULL);
     nvds_destroy_batch_meta(batch);
-    NvDsFrameMeta *copied_frame = copy && copy->frame_meta_list
-                                      ? (NvDsFrameMeta *)copy->frame_meta_list->data : NULL;
+    NvDsFrameMeta *copied_frame =
+        copy && copy->frame_meta_list ? (NvDsFrameMeta *)copy->frame_meta_list->data : NULL;
     NvDsUserMeta *um = copied_frame && copied_frame->frame_user_meta_list
-                           ? (NvDsUserMeta *)copied_frame->frame_user_meta_list->data : NULL;
+                           ? (NvDsUserMeta *)copied_frame->frame_user_meta_list->data
+                           : NULL;
     NvDsInferSegmentationMeta *seg = um ? (NvDsInferSegmentationMeta *)um->user_meta_data : NULL;
     CHECK(seg && seg->classes == 2 && seg->width == 3 && seg->height == 2,
           "copied NHWC segmentation dimensions survive source release");
     const int expected[] = {0, 1, -1, 0, 1, -1};
     for (int i = 0; i < 6; i++)
         CHECK(seg && seg->class_map[i] == expected[i], "thresholded NHWC class map");
-    CHECK(seg && seg->class_probabilities_map[0] == .9f &&
-              seg->class_probabilities_map[1] == .1f &&
-              seg->class_probabilities_map[6] == .1f &&
-              seg->class_probabilities_map[7] == .8f,
+    CHECK(seg && seg->class_probabilities_map[0] == .9f && seg->class_probabilities_map[1] == .1f &&
+              seg->class_probabilities_map[6] == .1f && seg->class_probabilities_map[7] == .8f,
           "probability metadata follows public class-major layout");
     if (copy)
         nvds_destroy_batch_meta(copy);
@@ -752,8 +759,8 @@ static void test_resnet_letterbox_roi(void)
     parent->rect_params.height = 64;
     nvds_add_obj_meta_to_frame(frame, parent, NULL);
     float coverage[] = {.9f};
-    float boxes[] = {(.5f-40.f)/35.f, (.5f-20.f)/35.f,
-                     (70.f-.5f)/35.f, (50.f-.5f)/35.f};
+    float boxes[] = {(.5f - 40.f) / 35.f, (.5f - 20.f) / 35.f, (70.f - .5f) / 35.f,
+                     (50.f - .5f) / 35.f};
     NvDsInferLayerInfo layers[2] = {};
     layers[0].layerName = "output_cov/Sigmoid";
     layers[0].dataType = FLOAT;
@@ -819,8 +826,7 @@ static void test_hip_device_tensor_contract(void)
     if (device_name) {
         for (int i = 0; i < devices; i++) {
             char candidate[256] = "unknown";
-            if (device_name(candidate, sizeof candidate, i) == 0 &&
-                strstr(candidate, "7900 XT")) {
+            if (device_name(candidate, sizeof candidate, i) == 0 && strstr(candidate, "7900 XT")) {
                 selected = i;
                 break;
             }
@@ -852,8 +858,8 @@ static void test_hip_device_tensor_contract(void)
         CHECK(g_list_length(frame->obj_meta_list) == 1, "HIP output object meta");
         nvds_destroy_batch_meta(batch);
         release(dev);
-        printf("nvdspostprocess HIP device tensor: PASS (%s, device %d of %d)\n",
-               name, selected, devices);
+        printf("nvdspostprocess HIP device tensor: PASS (%s, device %d of %d)\n", name, selected,
+               devices);
     }
     dlclose(hip);
 }
