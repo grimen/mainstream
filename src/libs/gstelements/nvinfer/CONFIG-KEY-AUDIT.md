@@ -27,6 +27,14 @@ returned labels on secondary objects or full-frame results.
 per-batch binary files using the upstream naming pattern. Unknown keys retain the fork's warn-and-ignore
 behavior.
 
+Defined numeric mode ranges are validated before a config replaces the last
+working one: cluster mode 0–4, process mode 1–2, network mode 0–2, network
+type 0–3 or 100, color format 0–2, and input order 0–1. The upstream
+`network-mode=3` BEST choice has no equivalent portable provider selection
+here, so it is rejected instead of silently becoming FP32. Class ID filters
+reject malformed or negative members instead of silently dropping them. The
+same validation applies to INI and YAML reloads.
+
 This makes unsupported config behavior visible and prevents a rejected reload
 from changing the last valid configuration. It does **not** establish full
 DeepStream config parity: the 31 rejected keys and remaining per-class settings remain

@@ -249,7 +249,8 @@ static void test_config_reload_and_invalid_numbers(void)
                 CHECK(nvinfer_cfg_buffer_stabilized(&cfg, 3),
                       "inference starts after stabilization count");
             }
-        } else {
+        }
+        else {
             CHECK(!ok && err, "invalid numeric config rejected with error");
             CHECK(cfg.batch_size == 2 && cfg.interval == 0,
                   "failed parse preserves last valid configuration");
@@ -404,6 +405,73 @@ static void test_unsupported_config_key_gate(void)
     g_free(path);
 }
 
+/* The open nvinfer parser limits enum values to defined modes. A malformed
+ * class filter must not silently turn into a different, broader filter. */
+static void test_config_enum_and_class_filter_validation(void)
+{
+    char dir[] = "/tmp/nvinfer-config-domain-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp config domain");
+    const char *bad[] = {
+        "cluster-mode=5",
+        "process-mode=3",
+        "network-mode=3",
+        "network-mode=4",
+        "network-type=99",
+        "model-color-format=3",
+        "network-input-order=2",
+        "operate-on-class-ids=0;bad;2",
+        "filter-out-class-ids=0;bad;2",
+        "operate-on-class-ids=0;-1;2",
+    };
+    const char *yaml_bad[] = {
+        "cluster-mode: 5",
+        "process-mode: 3",
+        "network-mode: 3",
+        "network-mode: 4",
+        "network-type: 99",
+        "model-color-format: 3",
+        "network-input-order: 2",
+        "operate-on-class-ids: 0;bad;2",
+        "filter-out-class-ids: 0;bad;2",
+        "operate-on-class-ids: 0;-1;2",
+    };
+    for (guint format = 0; format < 2; format++) {
+        gchar *path = g_build_filename(dir, format ? "config.yaml" : "config.txt", NULL);
+        NvInferCfg cfg;
+        nvinfer_cfg_init(&cfg);
+        GError *err = NULL;
+        CHECK(g_file_set_contents(path,
+                                  format ? "property:\n  batch-size: 4\n  network-type: 100\n"
+                                           "  cluster-mode: 4\n  process-mode: 2\n"
+                                           "  operate-on-class-ids: 0;2\n"
+                                         : "[property]\nbatch-size=4\nnetwork-type=100\n"
+                                           "cluster-mode=4\nprocess-mode=2\n"
+                                           "operate-on-class-ids=0;2\n",
+                                  -1, NULL),
+              "write last-good config");
+        CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && !err, "parse last-good config");
+        CHECK(cfg.network_type == 100 && cfg.cluster_mode == 4 && cfg.process_mode == 2 &&
+                  cfg.n_operate_on_class_ids == 2 && cfg.operate_on_class_ids[1] == 2,
+              "defined enum endpoints and class filter accepted");
+        for (guint i = 0; i < G_N_ELEMENTS(bad); i++) {
+            gchar *contents = g_strdup_printf(format ? "property:\n  %s\n" : "[property]\n%s\n",
+                                              format ? yaml_bad[i] : bad[i]);
+            CHECK(g_file_set_contents(path, contents, -1, NULL), "write invalid domain config");
+            CHECK(!nvinfer_cfg_parse_ini(&cfg, path, &err) && err,
+                  "undefined enum or malformed class filter rejected");
+            CHECK(cfg.batch_size == 4 && cfg.network_type == 100 && cfg.process_mode == 2 &&
+                      cfg.n_operate_on_class_ids == 2,
+                  "invalid domain reload keeps last-good config");
+            g_clear_error(&err);
+            g_free(contents);
+        }
+        nvinfer_cfg_clear(&cfg);
+        unlink(path);
+        g_free(path);
+    }
+    rmdir(dir);
+}
+
 static void test_output_blob_selection(void)
 {
     char dir[] = "/tmp/nvinfer-outputs-XXXXXX";
@@ -447,16 +515,15 @@ static void test_tensor_file_config(void)
     NvInferCfg cfg;
     nvinfer_cfg_init(&cfg);
     GError *err = NULL;
-    const char *valid =
-        "property:\n"
-        "  output-blob-names: scores;boxes\n"
-        "  dump-input-tensor: 1\n"
-        "  dump-output-tensor: 1\n"
-        "  raw-output-file-write: true\n"
-        "  overwrite-input-tensor: 1\n"
-        "  ip-tensor-file: input.bin\n"
-        "  overwrite-output-tensor: 1\n"
-        "  op-tensor-files: scores.bin;boxes.bin\n";
+    const char *valid = "property:\n"
+                        "  output-blob-names: scores;boxes\n"
+                        "  dump-input-tensor: 1\n"
+                        "  dump-output-tensor: 1\n"
+                        "  raw-output-file-write: true\n"
+                        "  overwrite-input-tensor: 1\n"
+                        "  ip-tensor-file: input.bin\n"
+                        "  overwrite-output-tensor: 1\n"
+                        "  op-tensor-files: scores.bin;boxes.bin\n";
     CHECK(g_file_set_contents(path, valid, -1, NULL), "write tensor file config");
     CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && !err,
           "tensor dump and overwrite keys accepted together");
@@ -486,8 +553,7 @@ static void test_tensor_file_config(void)
     };
     for (guint i = 0; i < G_N_ELEMENTS(invalid); i++) {
         CHECK(g_file_set_contents(path, invalid[i], -1, NULL), "write invalid tensor config");
-        CHECK(!nvinfer_cfg_parse_ini(&cfg, path, &err) && err,
-              "invalid tensor IO config rejected");
+        CHECK(!nvinfer_cfg_parse_ini(&cfg, path, &err) && err, "invalid tensor IO config rejected");
         CHECK(cfg.dump_input_tensor && cfg.n_op_tensor_files == 2,
               "invalid tensor IO reload preserves prior config");
         g_clear_error(&err);
@@ -584,15 +650,12 @@ static void test_class_attrs_override(void)
     CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err), "parse class attrs YAML");
     CHECK(nvinfer_cfg_precluster_for_class(&cfg, 0) > 0.39f, "class 0 precluster override");
     CHECK(nvinfer_cfg_precluster_for_class(&cfg, 1) > 0.24f &&
-          nvinfer_cfg_precluster_for_class(&cfg, 1) < 0.26f,
+              nvinfer_cfg_precluster_for_class(&cfg, 1) < 0.26f,
           "class 1 inherits all precluster");
-    CHECK(!nvinfer_cfg_keep_detection(&cfg, 0, 0.3f, 15, 20),
-          "class 0 minimum width override");
-    CHECK(nvinfer_cfg_keep_detection(&cfg, 1, 0.3f, 15, 20),
-          "class 1 inherits all minimum width");
+    CHECK(!nvinfer_cfg_keep_detection(&cfg, 0, 0.3f, 15, 20), "class 0 minimum width override");
+    CHECK(nvinfer_cfg_keep_detection(&cfg, 1, 0.3f, 15, 20), "class 1 inherits all minimum width");
     CHECK(cfg.class_attrs[0].mask & NVINFER_CLASS_BORDER, "class border parsed");
-    CHECK(cfg.class_attrs[0].topk == 5 &&
-          cfg.class_attrs[0].nms_iou > 0.69f,
+    CHECK(cfg.class_attrs[0].topk == 5 && cfg.class_attrs[0].nms_iou > 0.69f,
           "class clustering overrides parsed");
     CHECK(cfg.has_bg_color && cfg.bg_rgba[1] == 1.f, "all background color parsed");
     g_clear_error(&err);
@@ -745,6 +808,7 @@ int main(int argc, char **argv)
     test_config_reload_and_invalid_numbers();
     test_yaml_config_and_atomic_reload();
     test_unsupported_config_key_gate();
+    test_config_enum_and_class_filter_validation();
     test_output_blob_selection();
     test_tensor_file_config();
     test_tensor_file_binary_io();
