@@ -1,0 +1,8 @@
+NVDS_BATCH_JPEGENC_1 {
+    global:
+        nvds_obj_enc_create_context;
+        nvds_obj_enc_process;
+        nvds_obj_enc_finish;
+        nvds_obj_enc_destroy_context;
+    local: *;
+};

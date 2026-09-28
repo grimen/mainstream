@@ -234,6 +234,7 @@ NVIDIA path is NVDEC/NVENC behind `nvv4l2*`. We keep the names; backends are VA 
 | `nvv4l2decoder` factory + DS props | `done · partial` | S | gpu | VA/VCN → avdec → dummy | `src/libs/gstelements/v4l2dec/` #70 #360 |
 | VA decode as default gst path | `done · partial` | M | gpu | `vah264dec`/`vah265dec` when present | `gstnvv4l2dec.c` #157 #361 |
 | `nvv4l2h264enc` / `h265enc` / `h26xenc` | `done · partial` | S | gpu | VA encode → x264/x265 → dummy | `src/libs/gstelements/v4l2enc/` #48 #362 |
+| `nvds_obj_enc_*` / `libnvds_batch_jpegenc` | `done` | M | gpu | VA JPEG encode when the driver exposes `vajpegenc`, libjpeg-turbo otherwise; VA/DMABUF/HIP input, crop/scale, queued metadata | `obj_encode`, `obj_encode_gpu` on RX 7900 XT, generated-clip sample #429 |
 | `nvjpegdec` / `nvjpegenc` | `done · partial` | S | gpu | VA/host jpeg | `gstelements/nvimage/` #199 #363 |
 | `nvimagedec` / `nvimageenc` | `done · partial` | S | gpu | GREEN; VA/CPU png/jpeg | `gstelements/nvimage/` #199 #364 |
 | `nvarguscamerasrc` | `done · partial` | S | cpu | `v4l2src` wrap, DS property names | `gstelements/nvarguscamerasrc/` #198 #365 |

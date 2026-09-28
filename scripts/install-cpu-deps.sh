@@ -30,7 +30,7 @@
 #   yaml-cpp
 #       NvDsYamlParser (yml-parser packet)
 #   libjpeg-turbo
-#       nvimgcodec JPEG options exercised by the CPU conformance tests
+#       nvimgcodec JPEG options and clean-room nvds_obj_encode JPEG fallback
 #   libtiff
 #       nvimgcodec TIFF round-trip and multipage fixtures
 #   librdkafka / hiredis
@@ -85,6 +85,7 @@ gstreamer1.0-libav
 gstreamer1.0-tools
 gir1.2-gst-rtsp-server-1.0
 libyaml-cpp-dev
+libjpeg-dev
 libturbojpeg0-dev
 libtiff-dev
 librdkafka-dev

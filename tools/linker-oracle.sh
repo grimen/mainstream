@@ -7,8 +7,15 @@ fail=0
 for golden in abi/*.sym; do
   lib=$(basename "$golden" .sym)
   f=$(find "$BUILD" -name "lib${lib}.a" 2>/dev/null | head -1)
+  if [ -z "$f" ]; then
+    f=$(find "$BUILD" -name "lib${lib}.so" 2>/dev/null | head -1)
+  fi
   [ -z "$f" ] && continue
-  current=$(nm -g "$f" | grep ' [TDB] ' | awk '{print $3}' | sed 's/^_//' \
+  case "$f" in
+    *.so) symbols=$(nm -D --defined-only "$f") ;;
+    *) symbols=$(nm -g "$f") ;;
+  esac
+  current=$(printf '%s\n' "$symbols" | grep ' [TDB] ' | awk '{print $3}' | sed 's/^_//; s/@.*$//' \
             | grep -E '^(nvds_|Nv[A-Z]|gst_nvds|provider_)' | sort -u)
   echo "$current" > /tmp/oracle-current.txt
   if diff /tmp/oracle-current.txt "$golden" >/dev/null 2>&1; then

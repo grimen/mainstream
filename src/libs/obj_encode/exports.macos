@@ -1,0 +1,4 @@
+_nvds_obj_enc_create_context
+_nvds_obj_enc_process
+_nvds_obj_enc_finish
+_nvds_obj_enc_destroy_context
