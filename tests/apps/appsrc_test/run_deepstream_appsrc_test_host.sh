@@ -55,6 +55,7 @@ app=$work/deepstream-appsrc-test
 echo "UPSTREAM_MAKEFILE: built shipped deepstream-appsrc-test"
 export GST_REGISTRY=$work/registry.bin
 export USE_NEW_NVSTREAMMUX=yes
+export MAINSTREAM_CPU_NVMM_ALIAS=1
 unset DISPLAY WAYLAND_DISPLAY || true
 
 gst-launch-1.0 -q videotestsrc num-buffers=$frames pattern=ball ! \

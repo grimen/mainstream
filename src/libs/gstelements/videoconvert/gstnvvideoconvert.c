@@ -542,8 +542,17 @@ static GstFlowReturn gst_nvvideoconvert_upload_device_output(GstNvVideoConvert *
     p.layout = NVBUF_LAYOUT_PITCH;
     p.memType = NVBUF_MEM_CUDA_DEVICE;
     p.colorFormat = nv_fmt_from_gst(GST_VIDEO_INFO_FORMAT(&self->out_info));
-    if (p.colorFormat == NVBUF_COLOR_FORMAT_INVALID || NvBufSurfaceCreate(&out_s, 1, &p) != 0)
+    if (p.colorFormat == NVBUF_COLOR_FORMAT_INVALID)
         return GST_FLOW_ERROR;
+    if (NvBufSurfaceCreate(&out_s, 1, &p) != 0) {
+        /* CPU CI can explicitly opt into a host-backed NVMM alias. Keep the
+         * device allocation as the first choice when AMD hardware exists. */
+        if (self->out_dmabuf_caps || g_strcmp0(g_getenv("MAINSTREAM_CPU_NVMM_ALIAS"), "1") != 0)
+            return GST_FLOW_ERROR;
+        p.memType = NVBUF_MEM_SYSTEM;
+        if (NvBufSurfaceCreate(&out_s, 1, &p) != 0)
+            return GST_FLOW_ERROR;
+    }
     if (!gst_nvvideoconvert_copy_raw_to_surface(outbuf, &self->out_info, out_s)) {
         NvBufSurfaceDestroy(out_s);
         return GST_FLOW_ERROR;
