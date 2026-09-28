@@ -297,6 +297,9 @@ static gboolean valid_numeric_value(const char *key, const char *val)
         "num-detected-classes",
         "cluster-mode",
         "process-mode",
+        "secondary-reinfer-interval",
+        "roi-top-offset",
+        "roi-bottom-offset",
         "input-object-min-width",
         "input-object-min-height",
         "input-object-max-width",
@@ -359,6 +362,9 @@ static gboolean valid_numeric_value(const char *key, const char *val)
         return TRUE;
     }
     if (strcmp(key, "maintain-aspect-ratio") == 0 || strcmp(key, "symmetric-padding") == 0)
+        return parse_bool(val, &b);
+    if (strcmp(key, "classifier-async-mode") == 0 || strcmp(key, "clip-object-outside-roi") == 0 ||
+        strcmp(key, "crop-objects-to-roi-boundary") == 0)
         return parse_bool(val, &b);
     if (strcmp(key, "raw-output-file-write") == 0)
         return parse_bool(val, &b);
@@ -437,6 +443,8 @@ void nvinfer_cfg_init(NvInferCfg *cfg)
     cfg->eps = 0.7f;
     cfg->dbscan_min_score = 0.f;
     cfg->process_mode = 1;
+    cfg->secondary_reinfer_interval = G_MAXINT;
+    cfg->clip_object_outside_roi = TRUE;
     cfg->operate_on_gie_id = -1;
     cfg->n_operate_on_class_ids = 0;
     cfg->classifier_threshold = 0.f;
@@ -647,6 +655,16 @@ static gboolean apply_class_key(NvInferClassAttrs *a, const char *key, const cha
         a->max_height = u;
         a->mask |= NVINFER_CLASS_MAX_H;
     }
+    else if (strcmp(key, "roi-top-offset") == 0) {
+        parse_uint(val, &u);
+        a->roi_top_offset = u;
+        a->mask |= NVINFER_CLASS_ROI_TOP;
+    }
+    else if (strcmp(key, "roi-bottom-offset") == 0) {
+        parse_uint(val, &u);
+        a->roi_bottom_offset = u;
+        a->mask |= NVINFER_CLASS_ROI_BOTTOM;
+    }
     else if (strcmp(key, "border-color") == 0) {
         parse_rgba(val, a->border_rgba);
         a->mask |= NVINFER_CLASS_BORDER;
@@ -728,6 +746,18 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
         parse_float(val, &cfg->dbscan_min_score);
     else if (strcmp(key, "process-mode") == 0)
         parse_uint(val, &cfg->process_mode);
+    else if (strcmp(key, "classifier-async-mode") == 0)
+        parse_bool(val, &cfg->classifier_async_mode);
+    else if (strcmp(key, "secondary-reinfer-interval") == 0)
+        parse_uint(val, &cfg->secondary_reinfer_interval);
+    else if (strcmp(key, "roi-top-offset") == 0)
+        parse_uint(val, &cfg->roi_top_offset);
+    else if (strcmp(key, "roi-bottom-offset") == 0)
+        parse_uint(val, &cfg->roi_bottom_offset);
+    else if (strcmp(key, "clip-object-outside-roi") == 0)
+        parse_bool(val, &cfg->clip_object_outside_roi);
+    else if (strcmp(key, "crop-objects-to-roi-boundary") == 0)
+        parse_bool(val, &cfg->crop_objects_to_roi_boundary);
     else if (strcmp(key, "operate-on-gie-id") == 0 || strcmp(key, "infer-on-gie-id") == 0)
         parse_int(val, &cfg->operate_on_gie_id);
     else if (strcmp(key, "operate-on-class-ids") == 0 || strcmp(key, "infer-on-class-ids") == 0)

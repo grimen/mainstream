@@ -54,6 +54,8 @@ struct NvInferEngine {
     gchar backend[32];
     NvBufSurface *preproc_surf;
     guint preproc_idx;
+    NvDsObjectMeta *active_parent; /* set only while parsing one secondary crop */
+    int crop_x, crop_y, crop_w, crop_h, frame_w, frame_h;
     void *hip_in;
     size_t hip_in_cap;
     void *custom_lib;
@@ -68,8 +70,8 @@ struct NvInferEngine {
     guint64 file_write_batch_num;
 };
 
-gboolean nvinfer_engine_tensor_file_io(const void *tensor, size_t bytes, gboolean device, FILE *file,
-                                       gboolean read_file)
+gboolean nvinfer_engine_tensor_file_io(const void *tensor, size_t bytes, gboolean device,
+                                       FILE *file, gboolean read_file)
 {
     if (!tensor || !file || !bytes)
         return FALSE;
@@ -787,6 +789,46 @@ static NvDsObjectMeta *attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBa
 {
     Det d = *in;
     NvDsObjectMeta *obj;
+    if (!isfinite(d.left) || !isfinite(d.top) || !isfinite(d.width) || !isfinite(d.height) ||
+        !isfinite(d.conf))
+        return NULL;
+    const NvInferClassAttrs *roi_attrs =
+        d.cls >= 0 && d.cls < NVINFER_CFG_MAX_CLASS_IDS ? &e->cfg.class_attrs[d.cls] : NULL;
+    guint top_offset = roi_attrs && (roi_attrs->mask & NVINFER_CLASS_ROI_TOP)
+                           ? roi_attrs->roi_top_offset
+                           : e->cfg.roi_top_offset;
+    guint bottom_offset = roi_attrs && (roi_attrs->mask & NVINFER_CLASS_ROI_BOTTOM)
+                              ? roi_attrs->roi_bottom_offset
+                              : e->cfg.roi_bottom_offset;
+    float roi_top = (float)top_offset;
+    float roi_bottom = (float)e->frame_h - (float)bottom_offset;
+    if (e->active_parent) {
+        d.left += (float)e->crop_x;
+        d.top += (float)e->crop_y;
+    }
+    if (e->frame_h > 0 && roi_top >= roi_bottom)
+        return NULL;
+    if (e->frame_h > 0 && !e->cfg.crop_objects_to_roi_boundary &&
+        ((top_offset > 0 && d.top < roi_top) || d.top + d.height > roi_bottom))
+        return NULL;
+    if (e->frame_h > 0 && (d.top + d.height <= roi_top || d.top >= roi_bottom))
+        return NULL;
+    if (e->active_parent && e->cfg.clip_object_outside_roi) {
+        float right = fminf(d.left + d.width, (float)(e->crop_x + e->crop_w));
+        float bottom = fminf(d.top + d.height, (float)(e->crop_y + e->crop_h));
+        d.left = fmaxf(d.left, (float)e->crop_x);
+        d.top = fmaxf(d.top, (float)e->crop_y);
+        d.width = right - d.left;
+        d.height = bottom - d.top;
+    }
+    if (e->cfg.crop_objects_to_roi_boundary && e->frame_w > 0 && e->frame_h > 0) {
+        float right = fminf(d.left + d.width, (float)e->frame_w);
+        float bottom = fminf(d.top + d.height, roi_bottom);
+        d.left = fmaxf(d.left, 0.f);
+        d.top = fmaxf(d.top, roi_top);
+        d.width = right - d.left;
+        d.height = bottom - d.top;
+    }
     if (!nvinfer_cfg_keep_detection(&e->cfg, d.cls, d.conf, d.width, d.height))
         return NULL;
     if (d.left < 0.f)
@@ -844,7 +886,7 @@ static NvDsObjectMeta *attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBa
     obj->text_params.font_params.font_color.green = 1;
     obj->text_params.font_params.font_color.blue = 1;
     obj->text_params.font_params.font_color.alpha = 1;
-    nvds_add_obj_meta_to_frame(frame, obj, NULL);
+    nvds_add_obj_meta_to_frame(frame, obj, e->active_parent);
     return obj;
 }
 
@@ -1387,8 +1429,8 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     if (e->custom_classifier_wanted &&
         !nvinfer_custom_parser_open(cfg->custom_lib_path, cfg->parse_classifier_func_name,
                                     &e->classifier_lib, &e->parse_classifier_func)) {
-        GST_ERROR("nvinfer: custom classifier parser not loaded (%s / %s)",
-                  cfg->custom_lib_path, cfg->parse_classifier_func_name);
+        GST_ERROR("nvinfer: custom classifier parser not loaded (%s / %s)", cfg->custom_lib_path,
+                  cfg->parse_classifier_func_name);
     }
     else if (cfg->parse_classifier_func_name[0] && !cfg->custom_lib_path[0])
         GST_ERROR("nvinfer: parse-classifier-func-name=%s without custom-lib-path",
@@ -1538,6 +1580,10 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
         fw = (int)e->preproc_surf->surfaceList[e->preproc_idx].width;
         fh = (int)e->preproc_surf->surfaceList[e->preproc_idx].height;
     }
+    e->active_parent = NULL;
+    e->crop_x = e->crop_y = 0;
+    e->frame_w = fw;
+    e->frame_h = fh;
 
     if (have_prog) {
         if (!vf && !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE))
@@ -1618,7 +1664,7 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
 {
     int C = 0, H = 0, W = 0;
     int in_dev = 0;
-    int rx, ry, rw, rh;
+    int rx, ry, rw, rh, fw, fh;
     float *inbuf;
     ProviderTensor *outs = NULL;
     int32_t n_out = 0;
@@ -1627,20 +1673,50 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
 
     if (!nvinfer_engine_ready(e) || !frame || !batch || !obj)
         return FALSE;
+    e->active_parent = NULL;
+    if ((!e->ctx || !e->prog) && e->custom_classifier_wanted) {
+        parse_custom_classifier(e, NULL, 0, frame, batch, obj, 0, 0);
+        return TRUE;
+    }
+    fw = vf ? (int)GST_VIDEO_FRAME_WIDTH(vf) : (int)frame->source_frame_width;
+    fh = vf ? (int)GST_VIDEO_FRAME_HEIGHT(vf) : (int)frame->source_frame_height;
+    if (e->preproc_surf && e->preproc_surf->surfaceList &&
+        e->preproc_idx < e->preproc_surf->batchSize) {
+        fw = (int)e->preproc_surf->surfaceList[e->preproc_idx].width;
+        fh = (int)e->preproc_surf->surfaceList[e->preproc_idx].height;
+    }
+    if (fw <= 0 || fh <= 0)
+        return FALSE;
+    if (!isfinite(obj->rect_params.left) || !isfinite(obj->rect_params.top) ||
+        !isfinite(obj->rect_params.width) || !isfinite(obj->rect_params.height))
+        return TRUE; /* malformed/outside candidates do not fail the pipeline */
+    double x0 = fmax(0.0, (double)obj->rect_params.left);
+    double y0 = fmax(0.0, (double)obj->rect_params.top);
+    double x1 = fmin((double)fw, (double)obj->rect_params.left + (double)obj->rect_params.width);
+    double y1 = fmin((double)fh, (double)obj->rect_params.top + (double)obj->rect_params.height);
+    if (x1 <= x0 || y1 <= y0)
+        return TRUE;
+    rx = (int)x0;
+    ry = (int)y0;
+    rw = (int)ceil(x1) - rx;
+    rh = (int)ceil(y1) - ry;
+    e->crop_x = rx;
+    e->crop_y = ry;
+    e->crop_w = rw;
+    e->crop_h = rh;
+    e->frame_w = fw;
+    e->frame_h = fh;
     if (!e->ctx || !e->prog) {
-        if (e->custom_classifier_wanted) {
-            parse_custom_classifier(e, NULL, 0, frame, batch, obj, 0, 0);
+        if (e->custom_parse_wanted) {
+            e->active_parent = obj;
+            parse_custom(e, NULL, 0, rw, rh, frame, batch);
+            e->active_parent = NULL;
             return TRUE;
         }
         return FALSE;
     }
     if (!vf && !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE))
         return FALSE;
-    (void)frame;
-    rx = (int)obj->rect_params.left;
-    ry = (int)obj->rect_params.top;
-    rw = (int)obj->rect_params.width;
-    rh = (int)obj->rect_params.height;
     inbuf = preproc_roi(e, vf, rx, ry, rw, rh, &C, &H, &W, &in_dev);
     if (!inbuf)
         return FALSE;
@@ -1672,34 +1748,55 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
     }
     if (e->custom_classifier_wanted)
         parse_custom_classifier(e, selected, n_selected, frame, batch, obj, 0, 0);
+    else if (e->custom_parse_wanted) {
+        e->active_parent = obj;
+        parse_custom(e, selected, n_selected, rw, rh, frame, batch);
+    }
     else if (selected && n_selected > 0 && selected[0].ptr) {
         void *hold = NULL;
         size_t nelem = 0;
         const float *hp = host_out_floats(&selected[0], &nelem, &hold);
-        if (hp)
-            attach_classifier_to_obj(e, obj, batch, hp, nelem);
+        if (hp) {
+            if (e->cfg.network_type == 1)
+                attach_classifier_to_obj(e, obj, batch, hp, nelem);
+            else if (e->cfg.network_type == 0) {
+                e->active_parent = obj;
+                parse_yolo(e, hp, selected[0].shape, selected[0].shape_len, rw, rh, frame, batch);
+            }
+        }
         g_free(hold);
     }
     g_free(selected);
     provider_outputs_release(e->ctx, outs);
     release_inbuf(inbuf, in_dev);
+    e->active_parent = NULL;
     return TRUE;
 }
 
 gboolean nvinfer_engine_infer_objects(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
                                       NvDsBatchMeta *batch)
 {
-    if (!nvinfer_engine_ready(e) || !vf || !frame || !batch)
+    if (!nvinfer_engine_ready(e) || !frame || !batch ||
+        (!vf && !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE) &&
+         !e->custom_parse_wanted && !e->custom_classifier_wanted))
         return FALSE;
-    for (NvDsMetaList *ol = frame->obj_meta_list; ol; ol = ol->next) {
-        NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+    GPtrArray *candidates = g_ptr_array_new();
+    for (NvDsMetaList *ol = frame->obj_meta_list; ol; ol = ol->next)
+        if (ol->data)
+            g_ptr_array_add(candidates, ol->data);
+    gboolean ok = TRUE;
+    for (guint i = 0; i < candidates->len; i++) {
+        NvDsObjectMeta *obj = g_ptr_array_index(candidates, i);
         if (!obj)
             continue;
         if (!nvinfer_cfg_select_object(&e->cfg, obj->unique_component_id, obj->class_id,
                                        obj->rect_params.width, obj->rect_params.height))
             continue;
-        if (!nvinfer_engine_infer_object(e, vf, frame, batch, obj))
-            return FALSE;
+        if (!nvinfer_engine_infer_object(e, vf, frame, batch, obj)) {
+            ok = FALSE;
+            break;
+        }
     }
-    return TRUE;
+    g_ptr_array_unref(candidates);
+    return ok;
 }

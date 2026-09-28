@@ -29,8 +29,9 @@ const char *nvinfer_engine_backend(const NvInferEngine *e);
 gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
                                     NvDsBatchMeta *batch);
 
-/* Secondary: crop obj->rect_params, resize to infer-dims, run, attach
- * NvDsClassifierMeta + NvDsLabelInfo on the object. */
+/* Secondary: crop obj->rect_params and resize to infer-dims. Classifiers
+ * attach NvDsClassifierMeta/LabelInfo; detectors attach child objects in
+ * frame coordinates with parent set to the source object. */
 gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
                                      NvDsBatchMeta *batch, NvDsObjectMeta *obj);
 gboolean nvinfer_engine_infer_objects(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
@@ -56,8 +57,8 @@ int nvinfer_engine_device_surface_reads(void);
 int nvinfer_engine_note_device_surface(NvBufSurface *surf, guint idx);
 void nvinfer_engine_bind_surface(NvInferEngine *e, NvBufSurface *surf, guint idx);
 /* Binary float tensor IO shared by the input/output debug paths. */
-gboolean nvinfer_engine_tensor_file_io(const void *tensor, size_t bytes, gboolean device, FILE *file,
-                                       gboolean read_file);
+gboolean nvinfer_engine_tensor_file_io(const void *tensor, size_t bytes, gboolean device,
+                                       FILE *file, gboolean read_file);
 
 G_END_DECLS
 #endif

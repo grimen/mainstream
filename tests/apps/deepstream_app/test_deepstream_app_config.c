@@ -830,6 +830,20 @@ int main(int argc, char **argv)
     try_load("gstnvinfer");
     try_load("gstnvurisrcbin");
 
+    const char *const required_elements[] = {
+        "avenc_mpeg4",     "x264enc", "x265enc",     "h264parse",    "h265parse",
+        "mpeg4videoparse", "qtmux",   "matroskamux", "videotestsrc", "filesink",
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(required_elements); i++) {
+        if (!have_factory(required_elements[i])) {
+            fprintf(stderr,
+                    "missing hard dependency: %s (gst-libav provides avenc_mpeg4); "
+                    "run tests in the configured GStreamer environment\n",
+                    required_elements[i]);
+            return 1;
+        }
+    }
+
     if (!DEEPSTREAM_APP_BIN[0] || access(DEEPSTREAM_APP_BIN, X_OK) != 0) {
         if (g_strcmp0(g_getenv("MAINSTREAM_545_HARDWARE"), "1") == 0)
             return 1;

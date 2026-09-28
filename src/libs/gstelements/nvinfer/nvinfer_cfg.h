@@ -31,6 +31,8 @@ enum {
     NVINFER_CLASS_EPS = 1u << 10,
     NVINFER_CLASS_DBSCAN_SCORE = 1u << 11,
     NVINFER_CLASS_GROUP_THRESHOLD = 1u << 12,
+    NVINFER_CLASS_ROI_TOP = 1u << 13,
+    NVINFER_CLASS_ROI_BOTTOM = 1u << 14,
 };
 
 typedef struct NvInferClassAttrs {
@@ -42,6 +44,7 @@ typedef struct NvInferClassAttrs {
     gfloat bg_rgba[4];
     gfloat nms_iou, eps, dbscan_min_score;
     gint topk, group_threshold;
+    guint roi_top_offset, roi_bottom_offset;
 } NvInferClassAttrs;
 
 typedef struct NvInferCfg {
@@ -60,7 +63,13 @@ typedef struct NvInferCfg {
     gint group_threshold; /* OpenCV groupRect; 0 disables (DS) */
     gfloat eps;           /* DBSCAN neighborhood (1-IoU) / groupRect SimilarRects */
     gfloat dbscan_min_score;
-    guint process_mode;     /* 1 primary, 2 secondary */
+    guint process_mode; /* 1 primary, 2 secondary */
+    gboolean classifier_async_mode;
+    guint secondary_reinfer_interval;
+    guint roi_top_offset;
+    guint roi_bottom_offset;
+    gboolean clip_object_outside_roi;
+    gboolean crop_objects_to_roi_boundary;
     gint operate_on_gie_id; /* -1 = all GIEs */
     gint operate_on_class_ids[NVINFER_CFG_MAX_CLASS_IDS];
     guint n_operate_on_class_ids; /* 0 = all classes */

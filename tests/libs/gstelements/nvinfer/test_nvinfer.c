@@ -374,12 +374,8 @@ static void test_unsupported_config_key_gate(void)
         "[property]\nmodel-engine-file=model.engine\n",
         "[property]\noutput-tensor-meta=1\n",
         "[property]\noutput-instance-mask=true\n",
-        "[property]\nclip-object-outside-roi=true\n",
-        "[property]\ncrop-objects-to-roi-boundary=true\n",
         "[property]\ninput-tensor-meta=true\n",
         "[property]\nlayer-device-precision=output:fp16:gpu\n",
-        "[property]\nroi-top-offset=10\n",
-        "[property]\nroi-bottom-offset=10\n",
         "[property]\nmaintain-aspect-ratio=maybe\n",
         "[class-attrs-0]\nnms-iou-threshold=1.5\n",
     };
@@ -403,6 +399,72 @@ static void test_unsupported_config_key_gate(void)
     unlink(path);
     rmdir(dir);
     g_free(path);
+}
+
+/* DeepStream's object ROI controls must survive both INI parsing and validation.
+ * An invalid value must preserve the previous complete configuration. */
+static void test_secondary_controls(void)
+{
+    char dir[] = "/tmp/nvinfer-sgie-keys-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp secondary config");
+    gchar *path = g_build_filename(dir, "config.txt", NULL);
+    NvInferCfg cfg;
+    nvinfer_cfg_init(&cfg);
+    CHECK(cfg.secondary_reinfer_interval == G_MAXINT,
+          "default secondary classifier retains a stable tracked result");
+    CHECK(g_file_set_contents(path,
+                              "[property]\nprocess-mode=2\nclassifier-async-mode=1\n"
+                              "secondary-reinfer-interval=3\nroi-top-offset=10\n"
+                              "roi-bottom-offset=20\nclip-object-outside-roi=1\n"
+                              "crop-objects-to-roi-boundary=1\n"
+                              "[class-attrs-7]\nroi-top-offset=25\nroi-bottom-offset=5\n"
+                              "[class-attrs-8]\nroi-top-offset=40\nroi-bottom-offset=15\n",
+                              -1, NULL),
+          "write secondary config");
+    GError *err = NULL;
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err), "parse secondary controls");
+    g_clear_error(&err);
+    CHECK(cfg.classifier_async_mode && cfg.secondary_reinfer_interval == 3,
+          "secondary classifier scheduling parsed");
+    CHECK(cfg.roi_top_offset == 10 && cfg.roi_bottom_offset == 20, "secondary ROI bounds parsed");
+    CHECK(cfg.clip_object_outside_roi && cfg.crop_objects_to_roi_boundary,
+          "secondary ROI flags parsed");
+    CHECK((cfg.class_attrs[7].mask & NVINFER_CLASS_ROI_TOP) &&
+              (cfg.class_attrs[7].mask & NVINFER_CLASS_ROI_BOTTOM) &&
+              cfg.class_attrs[7].roi_top_offset == 25 &&
+              cfg.class_attrs[7].roi_bottom_offset == 5 &&
+              cfg.class_attrs[8].roi_top_offset == 40 && cfg.class_attrs[8].roi_bottom_offset == 15,
+          "INI class ROI overrides remain separate from property defaults");
+    gchar *yaml = g_build_filename(dir, "config.yml", NULL);
+    CHECK(g_file_set_contents(yaml,
+                              "property:\n  roi-top-offset: 10\n  roi-bottom-offset: 20\n"
+                              "class-attrs-7:\n  roi-top-offset: 25\n  roi-bottom-offset: 5\n"
+                              "class-attrs-8:\n  roi-top-offset: 40\n  roi-bottom-offset: 15\n",
+                              -1, NULL),
+          "write per-class ROI YAML");
+    NvInferCfg yaml_cfg;
+    nvinfer_cfg_init(&yaml_cfg);
+    CHECK(nvinfer_cfg_parse_ini(&yaml_cfg, yaml, &err), "parse per-class ROI YAML");
+    CHECK(yaml_cfg.class_attrs[7].roi_top_offset == 25 &&
+              yaml_cfg.class_attrs[8].roi_top_offset == 40 &&
+              yaml_cfg.class_attrs[7].roi_bottom_offset == 5 &&
+              yaml_cfg.class_attrs[8].roi_bottom_offset == 15,
+          "YAML class ROI filters remain distinct");
+    g_clear_error(&err);
+    nvinfer_cfg_clear(&yaml_cfg);
+    CHECK(g_file_set_contents(path, "[property]\nprocess-mode=2\nsecondary-reinfer-interval=-1\n",
+                              -1, NULL),
+          "write invalid reinfer interval");
+    CHECK(!nvinfer_cfg_parse_ini(&cfg, path, &err) && err,
+          "negative secondary-reinfer-interval rejected");
+    CHECK(cfg.secondary_reinfer_interval == 3, "invalid config is atomic");
+    g_clear_error(&err);
+    nvinfer_cfg_clear(&cfg);
+    unlink(path);
+    unlink(yaml);
+    rmdir(dir);
+    g_free(path);
+    g_free(yaml);
 }
 
 /* The open nvinfer parser limits enum values to defined modes. A malformed
@@ -808,6 +870,7 @@ int main(int argc, char **argv)
     test_config_reload_and_invalid_numbers();
     test_yaml_config_and_atomic_reload();
     test_unsupported_config_key_gate();
+    test_secondary_controls();
     test_config_enum_and_class_filter_validation();
     test_output_blob_selection();
     test_tensor_file_config();
