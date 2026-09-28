@@ -36,6 +36,7 @@ static int g_fail;
 typedef struct {
     guint buffers;
     gboolean va_or_dmabuf;
+    gboolean p010;
 } ProbeCtx;
 
 static gboolean have_factory(const char *name)
@@ -56,6 +57,25 @@ static gboolean have_factory_ranked(const char *name)
     rank = gst_plugin_feature_get_rank(GST_PLUGIN_FEATURE(f));
     gst_object_unref(f);
     return rank > GST_RANK_NONE;
+}
+
+static gboolean factory_pad_accepts_caps(const char *factory, const char *pad_name,
+                                         const char *caps_string)
+{
+    GstElement *element = gst_element_factory_make(factory, NULL);
+    GstPad *pad = element ? gst_element_get_static_pad(element, pad_name) : NULL;
+    GstCaps *template = pad ? gst_pad_get_pad_template_caps(pad) : NULL;
+    GstCaps *wanted = gst_caps_from_string(caps_string);
+    gboolean accepts = template && wanted && gst_caps_can_intersect(template, wanted);
+    if (template)
+        gst_caps_unref(template);
+    if (wanted)
+        gst_caps_unref(wanted);
+    if (pad)
+        gst_object_unref(pad);
+    if (element)
+        gst_object_unref(element);
+    return accepts;
 }
 
 /* 1 = H.264 + entrypoint on renderD128, 0 = missing, -1 = vainfo unavailable. */
@@ -129,6 +149,10 @@ static GstPadProbeReturn src_probe(GstPad *pad, GstPadProbeInfo *info, gpointer 
             gst_event_parse_caps(ev, &c);
             if (caps_is_va_or_dmabuf(c))
                 ctx->va_or_dmabuf = TRUE;
+            if (c && gst_caps_get_size(c) > 0 &&
+                g_strcmp0(gst_structure_get_string(gst_caps_get_structure(c, 0), "format"),
+                          "P010_10LE") == 0)
+                ctx->p010 = TRUE;
         }
     }
     if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER)
@@ -137,7 +161,7 @@ static GstPadProbeReturn src_probe(GstPad *pad, GstPadProbeInfo *info, gpointer 
 }
 
 /* RTSP depayloaders can send AVC codec_data before they know frame dimensions. */
-static GstPadProbeReturn strip_h264_dimensions(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+static GstPadProbeReturn strip_dimensions(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
     GstEvent *event = GST_PAD_PROBE_INFO_EVENT(info);
     GstCaps *caps = NULL;
@@ -225,7 +249,7 @@ static void test_va_decode_eos(gboolean rtsp_caps_without_dimensions)
         CHECK(parser_src != NULL, "H.264 parser source pad for RTSP-style caps");
         if (parser_src) {
             gst_pad_add_probe(parser_src, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
-                              strip_h264_dimensions, NULL, NULL);
+                              strip_dimensions, NULL, NULL);
             gst_object_unref(parser_src);
         }
         if (parser)
@@ -285,6 +309,91 @@ static void test_va_decode_eos(gboolean rtsp_caps_without_dimensions)
     if (nvdec)
         gst_object_unref(nvdec);
     gst_object_unref(pipe);
+}
+
+/* Public DS decoder contract includes H.265, AV1 and JPEG. A parser can recover
+ * dimensions from the bitstream after a source advertises only media caps. */
+static void test_va_codec_without_input_dimensions(const char *encoder, const char *parser,
+                                                   const char *decoder, const char *format,
+                                                   const char *coded_caps)
+{
+    gchar *desc;
+    GError *err = NULL;
+    GstElement *pipe, *wrapper, *upstream;
+    GstPad *upstream_src, *src;
+    GstBus *bus;
+    GstMessage *msg;
+    ProbeCtx ctx = {0};
+
+    if (!have_factory(decoder) || !have_factory(encoder) || !have_factory(parser)) {
+        printf("SKIP %s needs %s and %s\n", decoder, encoder, parser);
+        return;
+    }
+    if (g_strcmp0(format, "P010_10LE") == 0 &&
+        (!factory_pad_accepts_caps(encoder, "sink", "video/x-raw,format=P010_10LE") ||
+         !factory_pad_accepts_caps(decoder, "src",
+                                   "video/x-raw(memory:VAMemory),format=P010_10LE"))) {
+        printf("SKIP %s P010_10LE not supported by encoder and decoder\n", decoder);
+        return;
+    }
+    desc = g_strdup_printf("videotestsrc num-buffers=4 ! "
+                           "video/x-raw,format=%s,width=256,height=256,framerate=30/1 ! "
+                           "%s ! %s name=parser ! %snvv4l2decoder name=nvdec ! "
+                           "video/x-raw(memory:VAMemory),format=%s ! fakesink sync=false",
+                           format, encoder, parser, coded_caps ? coded_caps : "", format);
+    pipe = gst_parse_launch(desc, &err);
+    g_free(desc);
+    CHECK(pipe != NULL && err == NULL, "parse VA codec pipeline");
+    if (!pipe) {
+        g_clear_error(&err);
+        return;
+    }
+    wrapper = gst_bin_get_by_name(GST_BIN(pipe), "nvdec");
+    upstream = gst_bin_get_by_name(GST_BIN(pipe), "parser");
+    upstream_src = upstream ? gst_element_get_static_pad(upstream, "src") : NULL;
+    src = wrapper ? gst_element_get_static_pad(wrapper, "src") : NULL;
+    CHECK(upstream_src != NULL && src != NULL, "codec probe pads");
+    if (upstream_src)
+        gst_pad_add_probe(upstream_src, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                          strip_dimensions, NULL, NULL);
+    if (src)
+        gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                          src_probe, &ctx, NULL);
+    bus = gst_element_get_bus(pipe);
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "VA codec PLAYING");
+    msg = gst_bus_timed_pop_filtered(bus, 20 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    if (msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+        GError *e = NULL;
+        gchar *dbg = NULL;
+        gst_message_parse_error(msg, &e, &dbg);
+        fprintf(stderr, "FAIL %s: %s (%s)\n", decoder, e ? e->message : "?", dbg ? dbg : "");
+        g_clear_error(&e);
+        g_free(dbg);
+    }
+    CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "VA codec EOS");
+    CHECK(ctx.buffers >= 1, "VA codec produced frames");
+    CHECK(ctx.va_or_dmabuf, "VA codec kept hardware memory");
+    if (g_strcmp0(format, "P010_10LE") == 0)
+        CHECK(ctx.p010, "H.265 10-bit output remains P010");
+    CHECK(wrapper && g_strcmp0(inner_factory_name(wrapper, "dec"), decoder) == 0,
+          "selected codec-specific VA factory");
+    printf("%s %s inner=%s buffers=%u hardware-memory=%d\n", decoder, format,
+           wrapper ? inner_factory_name(wrapper, "dec") : "", ctx.buffers, ctx.va_or_dmabuf);
+    if (msg)
+        gst_message_unref(msg);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    if (src)
+        gst_object_unref(src);
+    if (upstream_src)
+        gst_object_unref(upstream_src);
+    if (upstream)
+        gst_object_unref(upstream);
+    if (wrapper)
+        gst_object_unref(wrapper);
+    gst_object_unref(pipe);
+    g_clear_error(&err);
 }
 
 /* The explicit CPU alias promises NVMM caps even on a VA-capable machine. */
@@ -352,6 +461,13 @@ int main(int argc, char **argv)
     CHECK(gst_nv_v4l2_dec_register(NULL), "register nvv4l2decoder");
     test_va_decode_eos(FALSE);
     test_va_decode_eos(TRUE);
+    test_va_codec_without_input_dimensions("vah265enc", "h265parse", "vah265dec", "NV12", NULL);
+    test_va_codec_without_input_dimensions("vah265enc", "h265parse", "vah265dec", "P010_10LE",
+                                           NULL);
+    test_va_codec_without_input_dimensions("vaav1enc", "av1parse", "vaav1dec", "NV12", NULL);
+    test_va_codec_without_input_dimensions("vaav1enc", "av1parse", "vaav1dec", "NV12",
+                                           "video/x-av1,stream-format=annexb,alignment=tu ! ");
+    test_va_codec_without_input_dimensions("jpegenc", "jpegparse", "vajpegdec", "NV12", NULL);
     test_cpu_nvmm_alias();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

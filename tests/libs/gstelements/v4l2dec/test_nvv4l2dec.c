@@ -77,7 +77,7 @@ static const struct {
     const char *sw;
 } k_backend_map[] = {
     {"drop-frame-interval", "src-pad drop (every Nth frame)", "src-pad drop (every Nth frame)"},
-    {"skip-frames", "(no-op if absent)", "(no-op if absent)"},
+    {"skip-frames", "(no-op if absent)", "skip non-reference/key frames when supported"},
     {"low-latency-mode", "low-latency if present", "(no-op if absent)"},
     {"gpu-id", "(no-op / device select)", "(no-op)"},
     {"cudadec-memtype", "(no-op on VA/SW)", "(no-op)"},
@@ -207,13 +207,26 @@ static void test_sink_caps_templates(void)
     static const char *encoded[] = {
         /* RTP depayloaders may not know dimensions until the decoder parses the bitstream. */
         "video/x-h264, stream-format=byte-stream, alignment=au",
-        "video/x-h265, stream-format=byte-stream, alignment=au, width=64, height=64",
-        "video/x-av1, width=64, height=64",
-        "image/jpeg, width=64, height=64",
+        "video/x-h265, stream-format=byte-stream, alignment=au",
+        "video/x-av1, alignment=frame",
+        "image/jpeg",
+        "video/x-mjpeg",
     };
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < (int)G_N_ELEMENTS(encoded); i++) {
         GstCaps *one = gst_caps_from_string(encoded[i]);
         CHECK(gst_caps_can_intersect(caps, one), encoded[i]);
+        if (i > 0) {
+            const char *media = gst_structure_get_name(gst_caps_get_structure(one, 0));
+            gboolean dimensionless = FALSE;
+            for (guint j = 0; j < gst_caps_get_size(caps); j++) {
+                const GstStructure *s = gst_caps_get_structure(caps, j);
+                if (g_strcmp0(gst_structure_get_name(s), media) == 0 &&
+                    !gst_structure_has_field(s, "width") &&
+                    !gst_structure_has_field(s, "height"))
+                    dimensionless = TRUE;
+            }
+            CHECK(dimensionless, "encoded sink caps do not require dimensions");
+        }
         gst_caps_unref(one);
     }
     GstCaps *raw = gst_caps_from_string("video/x-raw, format=NV12, width=64, height=64");
@@ -234,12 +247,18 @@ static void test_src_caps_nv12(void)
     GstCaps *caps = gst_pad_get_pad_template_caps(src);
     GstCaps *nv12 = gst_caps_from_string("video/x-raw, format=NV12, width=64, height=64");
     GstCaps *nvmm = gst_caps_from_string("video/x-raw(memory:NVMM), format=NV12, width=64, height=64");
+    GstCaps *p010 = gst_caps_from_string("video/x-raw(memory:VAMemory), format=P010_10LE, width=64, height=64");
+    GstCaps *p012 = gst_caps_from_string("video/x-raw(memory:VAMemory), format=P012_LE, width=64, height=64");
     GstCaps *h264 = gst_caps_from_string("video/x-h264, stream-format=byte-stream");
     CHECK(gst_caps_can_intersect(caps, nv12), "src NV12");
     CHECK(gst_caps_can_intersect(caps, nvmm), "src NVMM negotiation for DeepStream decodebin probes");
+    CHECK(gst_caps_can_intersect(caps, p010), "src H.265 10-bit VA output");
+    CHECK(gst_caps_can_intersect(caps, p012), "src H.265 12-bit VA output");
     CHECK(!gst_caps_can_intersect(caps, h264), "src not coded");
     gst_caps_unref(nv12);
     gst_caps_unref(nvmm);
+    gst_caps_unref(p010);
+    gst_caps_unref(p012);
     gst_caps_unref(h264);
     gst_caps_unref(caps);
     gst_object_unref(src);
@@ -387,6 +406,104 @@ static void test_real_decode_or_skip(void)
     gst_object_unref(pipe);
 }
 
+static GstPadProbeReturn count_decoded_frame(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    (void)pad;
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER)
+        (*(guint *)user)++;
+    return GST_PAD_PROBE_OK;
+}
+
+typedef struct {
+    GstElement *decoder;
+    guint count;
+} DynamicSkipCtx;
+
+static GstPadProbeReturn count_and_switch_to_keys(GstPad *pad, GstPadProbeInfo *info,
+                                                   gpointer user)
+{
+    DynamicSkipCtx *ctx = user;
+    (void)pad;
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+        ctx->count++;
+        if (ctx->count == 6)
+            g_object_set(ctx->decoder, "skip-frames", 2, NULL);
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+/* DS skip-frames=2 decodes only key pictures. Compare the same real GOP with
+ * decode_all so the test checks delivered frames, not a child property value. */
+static guint run_sw_h264_gop(gint skip, gint drop_interval, gboolean byte_stream,
+                             gboolean switch_to_keys)
+{
+    GError *err = NULL;
+    gchar *desc = g_strdup_printf(
+        "videotestsrc num-buffers=12 ! "
+        "video/x-raw,format=I420,width=64,height=64,framerate=30/1 ! "
+        "x264enc tune=zerolatency speed-preset=ultrafast byte-stream=%s bframes=0 "
+        "key-int-max=3 ! h264parse ! video/x-h264,stream-format=%s,alignment=au ! "
+        "nvv4l2decoder name=dec hw-decode=false skip-frames=%d drop-frame-interval=%d "
+        "! fakesink name=sink sync=false",
+        byte_stream ? "true" : "false", byte_stream ? "byte-stream" : "avc", skip,
+        drop_interval);
+    GstElement *pipe = gst_parse_launch(desc, &err);
+    GstElement *sink = pipe ? gst_bin_get_by_name(GST_BIN(pipe), "sink") : NULL;
+    GstElement *decoder = pipe ? gst_bin_get_by_name(GST_BIN(pipe), "dec") : NULL;
+    GstPad *pad = sink ? gst_element_get_static_pad(sink, "sink") : NULL;
+    guint count = 0;
+    DynamicSkipCtx dynamic = {decoder, 0};
+    g_free(desc);
+    CHECK(pipe != NULL && err == NULL && pad != NULL, "software GOP pipeline");
+    if (pad)
+        gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER,
+                          switch_to_keys ? count_and_switch_to_keys : count_decoded_frame,
+                          switch_to_keys ? (gpointer)&dynamic : (gpointer)&count, NULL);
+    if (pipe)
+        wait_eos(pipe, "software GOP", 15 * GST_SECOND);
+    if (pad)
+        gst_object_unref(pad);
+    if (sink)
+        gst_object_unref(sink);
+    if (decoder)
+        gst_object_unref(decoder);
+    if (pipe)
+        gst_object_unref(pipe);
+    g_clear_error(&err);
+    return switch_to_keys ? dynamic.count : count;
+}
+
+static void test_sw_skip_key_frames(void)
+{
+    if (!have_factory("avdec_h264") || !have_factory("x264enc") ||
+        !have_factory("h264parse")) {
+        printf("SKIP software keyframe test needs avdec_h264/x264enc/h264parse\n");
+        return;
+    }
+    guint all = run_sw_h264_gop(0, 0, FALSE, FALSE);
+    guint keys = run_sw_h264_gop(2, 0, FALSE, FALSE);
+    guint every_third = run_sw_h264_gop(0, 3, FALSE, FALSE);
+    guint byte_stream_keys = run_sw_h264_gop(2, 0, TRUE, FALSE);
+    guint dynamic_keys = run_sw_h264_gop(0, 0, TRUE, TRUE);
+    printf("software GOP all=%u keys=%u byte-stream-keys=%u dynamic=%u third=%u\n", all,
+           keys, byte_stream_keys, dynamic_keys, every_third);
+    CHECK(all == 12, "decode_all emits every input picture");
+    CHECK(keys > 0 && keys < all, "decode_key emits only key pictures");
+    CHECK(byte_stream_keys > 0 && byte_stream_keys < all,
+          "decode_key also works for H.264 byte streams");
+    CHECK(dynamic_keys >= 6 && dynamic_keys < all,
+          "changing skip-frames after startup drops later non-key pictures");
+    CHECK(every_third == 4, "drop-frame-interval=3 emits every third picture");
+    if (have_factory("openh264dec")) {
+        guint av_rank = factory_rank("avdec_h264");
+        set_factory_rank("avdec_h264", GST_RANK_NONE);
+        guint openh264_keys = run_sw_h264_gop(2, 0, TRUE, FALSE);
+        set_factory_rank("avdec_h264", av_rank);
+        CHECK(openh264_keys > 0 && openh264_keys < all,
+              "decode_key works with OpenH264 when libav is unavailable");
+    }
+}
+
 /* Simulate a VA factory that is registered but cannot open a decode device. */
 typedef struct {
     GstElement parent;
@@ -517,6 +634,7 @@ int main(int argc, char **argv)
     test_src_caps_nv12();
     test_dummy_nv12_negotiates();
     test_real_decode_or_skip();
+    test_sw_skip_key_frames();
     test_va_start_failure_falls_back_to_host();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
