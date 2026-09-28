@@ -34,6 +34,20 @@ NvBufBatch *nvbuf_batch_from_pub(NvBufSurface *s)
     return s ? (NvBufBatch *)s : NULL;
 }
 
+int nvbuf_surface_ref_internal(NvBufSurface *s)
+{
+    if (!s)
+        return -1;
+    NvBufBatch *b = nvbuf_batch_from_pub(s);
+    __atomic_fetch_add(&b->refs, 1, __ATOMIC_RELAXED);
+    return 0;
+}
+
+int nvbuf_surface_unique_internal(NvBufSurface *s)
+{
+    return s && __atomic_load_n(&nvbuf_batch_from_pub(s)->refs, __ATOMIC_ACQUIRE) == 1;
+}
+
 static uint32_t align_up(uint32_t v, uint32_t a)
 {
     if (a <= 1)
@@ -365,6 +379,7 @@ static int create_batch(NvBufSurface **out, uint32_t batchSize,
     NvBufBatch *b = calloc(1, sizeof(*b));
     if (!b)
         return -1;
+    b->refs = 1;
     b->nitem = batchSize;
     b->items = calloc(batchSize, sizeof(NvBufItem));
     b->pub.surfaceList = calloc(batchSize, sizeof(NvBufSurfaceParams));
@@ -486,6 +501,8 @@ int NvBufSurfaceDestroy(NvBufSurface *surf)
     if (!surf)
         return -1;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    if (__atomic_fetch_sub(&b->refs, 1, __ATOMIC_ACQ_REL) != 1)
+        return 0;
 #ifdef MAINSTREAM_HAVE_HIP
     int original = 0;
     int selected = surf->memType != NVBUF_MEM_SYSTEM && hipGetDevice(&original) == hipSuccess;
@@ -1063,6 +1080,7 @@ static int import_device_dmabuf(NvBufSurface **out, const NvBufSurfaceMapParams 
     b = calloc(1, sizeof(*b));
     if (!b)
         return -1;
+    b->refs = 1;
     b->items = calloc(1, sizeof(NvBufItem));
     b->pub.surfaceList = calloc(1, sizeof(NvBufSurfaceParams));
     if (!b->items || !b->pub.surfaceList)
@@ -1201,6 +1219,7 @@ int NvBufSurfaceImport(NvBufSurface **out_nvbuf_surf, const NvBufSurfaceMapParam
         close(fd);
         return -1;
     }
+    b->refs = 1;
     b->items = calloc(1, sizeof(NvBufItem));
     b->pub.surfaceList = calloc(1, sizeof(NvBufSurfaceParams));
     if (!b->items || !b->pub.surfaceList) {

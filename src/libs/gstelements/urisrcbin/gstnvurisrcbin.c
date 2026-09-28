@@ -783,6 +783,28 @@ static gboolean populate_video(GstNvUriSrcBin *self, GstPad *pad, GstCaps *caps)
             gst_bin_remove(GST_BIN(self), self->nvvidconv);
             self->nvvidconv = NULL;
         }
+        /* VA decode must negotiate a device output from nvvideoconvert so
+         * its VAMemory buffer reaches HIP without a raw host bridge. */
+        const GstCapsFeatures *input_features = gst_caps_get_features(caps, 0);
+        if (self->nvvidconv && input_features &&
+            gst_caps_features_contains(input_features, "memory:VAMemory")) {
+            GstElement *device_caps = gst_element_factory_make("capsfilter", "nvurisrc_bin_nvmm");
+            GstCaps *nvmm = gst_caps_from_string("video/x-raw(memory:NVMM),format=(string)NV12");
+            if (!device_caps || !nvmm) {
+                if (device_caps)
+                    gst_object_unref(device_caps);
+                if (nvmm)
+                    gst_caps_unref(nvmm);
+                return FALSE;
+            }
+            g_object_set(device_caps, "caps", nvmm, NULL);
+            gst_caps_unref(nvmm);
+            gst_bin_add(GST_BIN(self), device_caps);
+            gst_element_sync_state_with_parent(device_caps);
+            if (!gst_element_link(tail, device_caps))
+                return FALSE;
+            tail = device_caps;
+        }
     }
 
     if (self->smart_record != 0) {

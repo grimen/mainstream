@@ -25,6 +25,7 @@ extern "C" {
 
 static guint64 g_h2d;
 static guint64 g_d2h;
+static guint64 g_gpu0_compose;
 
 extern "C" guint64 gst_nv_mux_hip_h2d_count(void)
 {
@@ -34,6 +35,11 @@ extern "C" guint64 gst_nv_mux_hip_h2d_count(void)
 extern "C" guint64 gst_nv_mux_hip_d2h_count(void)
 {
     return g_d2h;
+}
+
+extern "C" guint64 gst_nv_mux_hip_compose_gpu0_count(void)
+{
+    return __atomic_load_n(&g_gpu0_compose, __ATOMIC_RELAXED);
 }
 
 extern "C" gboolean gst_nv_mux_hip_available(void)
@@ -88,8 +94,7 @@ __device__ static float mux_sample(const uint8_t *src, int pitch, int sw, int sh
         int ix = (int)floorf(fx), iy = (int)floorf(fy);
         for (int y = iy - radius + 1; y <= iy + radius; ++y)
             for (int x = ix - radius + 1; x <= ix + radius; ++x) {
-                float w = cp_weight(cx - (x + 0.5f), method) *
-                          cp_weight(cy - (y + 0.5f), method);
+                float w = cp_weight(cx - (x + 0.5f), method) * cp_weight(cy - (y + 0.5f), method);
                 int sx = max(0, min(sw - 1, x));
                 int sy = max(0, min(sh - 1, y));
                 value += w * src[sy * pitch + sx * bpp + channel];
@@ -109,15 +114,15 @@ __global__ void mux_scale_plane(const uint8_t *src, int spitch, int sw, int sh, 
     float sx = ((float)x + 0.5f) * (float)sw / (float)dw - 0.5f;
     float sy = ((float)y + 0.5f) * (float)sh / (float)dh - 0.5f;
     for (int c = 0; c < bpp; c++) {
-        float v = mux_sample(src, spitch, sw, sh, bpp, c, sx, sy,
-                             (float)sw / (float)dw, (float)sh / (float)dh, method);
+        float v = mux_sample(src, spitch, sw, sh, bpp, c, sx, sy, (float)sw / (float)dw,
+                             (float)sh / (float)dh, method);
         dst[y * dpitch + x * bpp + c] = (uint8_t)fminf(255.0f, fmaxf(0.0f, v + 0.5f));
     }
 }
 
 __global__ void mux_pad_plane(const uint8_t *src, int spitch, int sw, int sh, uint8_t *dst,
-                              int dpitch, int dw, int dh, int bpp, int fit_w, int fit_h,
-                              int left, int top, int plane, int rgba, int method)
+                              int dpitch, int dw, int dh, int bpp, int fit_w, int fit_h, int left,
+                              int top, int plane, int rgba, int method)
 {
     int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
@@ -134,8 +139,8 @@ __global__ void mux_pad_plane(const uint8_t *src, int spitch, int sw, int sh, ui
     float sx = ((float)(x - px) + 0.5f) * (float)sw / (float)fw - 0.5f;
     float sy = ((float)(y - py) + 0.5f) * (float)sh / (float)fh - 0.5f;
     for (int c = 0; c < bpp; c++) {
-        float v = mux_sample(src, spitch, sw, sh, bpp, c, sx, sy,
-                             (float)sw / (float)fw, (float)sh / (float)fh, method);
+        float v = mux_sample(src, spitch, sw, sh, bpp, c, sx, sy, (float)sw / (float)fw,
+                             (float)sh / (float)fh, method);
         d[c] = (uint8_t)fminf(255.0f, fmaxf(0.0f, v + 0.5f));
     }
 }
@@ -151,8 +156,8 @@ static gboolean launch_nn(const uint8_t *src, int spitch, int sw, int sh, uint8_
         grid.x = 1;
     if (grid.y == 0)
         grid.y = 1;
-    hipLaunchKernelGGL(mux_scale_plane, grid, block, 0, 0, src, spitch, sw, sh, dst, dpitch, dw,
-                       dh, bpp, method);
+    hipLaunchKernelGGL(mux_scale_plane, grid, block, 0, 0, src, spitch, sw, sh, dst, dpitch, dw, dh,
+                       bpp, method);
     return hipGetLastError() == hipSuccess;
 }
 
@@ -286,7 +291,7 @@ static gboolean copy_or_scale_plane(const uint8_t *src, int spitch, int sw, int 
     if (counted_memcpy2d(tmp, (size_t)spitch, src, (size_t)spitch, row, (size_t)sh,
                          hipMemcpyHostToDevice) != hipSuccess)
         return FALSE;
-        return launch_nn((const uint8_t *)tmp, spitch, sw, sh, dst, dpitch, dw, dh, bpp, method);
+    return launch_nn((const uint8_t *)tmp, spitch, sw, sh, dst, dpitch, dw, dh, bpp, method);
 }
 
 static void fit_rect(guint sw, guint sh, guint dw, guint dh, gboolean yuv, guint *fit_w,
@@ -320,8 +325,8 @@ static gboolean launch_pad_plane(const uint8_t *src, int spitch, int sw, int sh,
         return FALSE;
     dim3 block(16, 16);
     dim3 grid((unsigned)((dw + 15) / 16), (unsigned)((dh + 15) / 16));
-    hipLaunchKernelGGL(mux_pad_plane, grid, block, 0, 0, src, spitch, sw, sh, dst, dpitch, dw,
-                       dh, bpp, fit_w, fit_h, left, top, plane, rgba, method);
+    hipLaunchKernelGGL(mux_pad_plane, grid, block, 0, 0, src, spitch, sw, sh, dst, dpitch, dw, dh,
+                       bpp, fit_w, fit_h, left, top, plane, rgba, method);
     return hipGetLastError() == hipSuccess;
 }
 
@@ -347,8 +352,8 @@ static gboolean compose_device(NvBufSurface *src, guint src_idx, NvBufSurface *d
     void *sptrs[3] = {s0, s1, s2};
     void *dptrs[3] = {d0, d1, d2};
     guint fit_w = ds->width, fit_h = ds->height, left = 0, top = 0;
-    gboolean yuv = ds->colorFormat == NVBUF_COLOR_FORMAT_NV12 ||
-                   ds->colorFormat == NVBUF_COLOR_FORMAT_YUV420;
+    gboolean yuv =
+        ds->colorFormat == NVBUF_COLOR_FORMAT_NV12 || ds->colorFormat == NVBUF_COLOR_FORMAT_YUV420;
     if (padding)
         fit_rect(ss->width, ss->height, ds->width, ds->height, yuv, &fit_w, &fit_h, &left, &top);
     for (guint p = 0; p < n; p++) {
@@ -357,20 +362,19 @@ static gboolean compose_device(NvBufSurface *src, guint src_idx, NvBufSurface *d
             bpp = 1;
         if (!sptrs[p] || !dptrs[p])
             return FALSE;
-        gboolean ok = padding
-                          ? launch_pad_plane(
-                                (const uint8_t *)sptrs[p], (int)ss->planeParams.pitch[p],
-                                (int)ss->planeParams.width[p], (int)ss->planeParams.height[p],
-                                (uint8_t *)dptrs[p], (int)ds->planeParams.pitch[p],
-                                (int)ds->planeParams.width[p], (int)ds->planeParams.height[p], bpp,
-                                (int)fit_w, (int)fit_h, (int)left, (int)top, p,
-                                ds->colorFormat == NVBUF_COLOR_FORMAT_RGBA, (int)method)
-                          : copy_or_scale_plane(
-                                (const uint8_t *)sptrs[p], (int)ss->planeParams.pitch[p],
-                                (int)ss->planeParams.width[p], (int)ss->planeParams.height[p],
-                                (uint8_t *)dptrs[p], (int)ds->planeParams.pitch[p],
-                                (int)ds->planeParams.width[p], (int)ds->planeParams.height[p], bpp,
-                                hipMemcpyDeviceToDevice, (int)method);
+        gboolean ok =
+            padding
+                ? launch_pad_plane((const uint8_t *)sptrs[p], (int)ss->planeParams.pitch[p],
+                                   (int)ss->planeParams.width[p], (int)ss->planeParams.height[p],
+                                   (uint8_t *)dptrs[p], (int)ds->planeParams.pitch[p],
+                                   (int)ds->planeParams.width[p], (int)ds->planeParams.height[p],
+                                   bpp, (int)fit_w, (int)fit_h, (int)left, (int)top, p,
+                                   ds->colorFormat == NVBUF_COLOR_FORMAT_RGBA, (int)method)
+                : copy_or_scale_plane((const uint8_t *)sptrs[p], (int)ss->planeParams.pitch[p],
+                                      (int)ss->planeParams.width[p], (int)ss->planeParams.height[p],
+                                      (uint8_t *)dptrs[p], (int)ds->planeParams.pitch[p],
+                                      (int)ds->planeParams.width[p], (int)ds->planeParams.height[p],
+                                      bpp, hipMemcpyDeviceToDevice, (int)method);
         if (!ok)
             return FALSE;
     }
@@ -417,8 +421,8 @@ static gboolean compose_host(const GstVideoFrame *vf, NvBufSurface *dst, guint d
         n = ds->planeParams.num_planes;
     void *dptrs[3] = {d0, d1, d2};
     guint fit_w = ds->width, fit_h = ds->height, left = 0, top = 0;
-    gboolean yuv = ds->colorFormat == NVBUF_COLOR_FORMAT_NV12 ||
-                   ds->colorFormat == NVBUF_COLOR_FORMAT_YUV420;
+    gboolean yuv =
+        ds->colorFormat == NVBUF_COLOR_FORMAT_NV12 || ds->colorFormat == NVBUF_COLOR_FORMAT_YUV420;
     if (padding)
         fit_rect(GST_VIDEO_FRAME_WIDTH(vf), GST_VIDEO_FRAME_HEIGHT(vf), ds->width, ds->height, yuv,
                  &fit_w, &fit_h, &left, &top);
@@ -437,14 +441,12 @@ static gboolean compose_host(const GstVideoFrame *vf, NvBufSurface *dst, guint d
             void *tmp = NULL;
             size_t bytes = (size_t)spitch * sh;
             if (scratch_buf(bytes, (int)p, &tmp) &&
-                counted_memcpy2d(tmp, (size_t)spitch, s, (size_t)spitch,
-                                 (size_t)sw * (size_t)bpp, (size_t)sh,
-                                 hipMemcpyHostToDevice) == hipSuccess)
-                ok = launch_pad_plane((const uint8_t *)tmp, spitch, sw, sh,
-                                      (uint8_t *)dptrs[p], (int)ds->planeParams.pitch[p],
-                                      (int)ds->planeParams.width[p],
-                                      (int)ds->planeParams.height[p], bpp, (int)fit_w,
-                                      (int)fit_h, (int)left, (int)top, p,
+                counted_memcpy2d(tmp, (size_t)spitch, s, (size_t)spitch, (size_t)sw * (size_t)bpp,
+                                 (size_t)sh, hipMemcpyHostToDevice) == hipSuccess)
+                ok = launch_pad_plane((const uint8_t *)tmp, spitch, sw, sh, (uint8_t *)dptrs[p],
+                                      (int)ds->planeParams.pitch[p], (int)ds->planeParams.width[p],
+                                      (int)ds->planeParams.height[p], bpp, (int)fit_w, (int)fit_h,
+                                      (int)left, (int)top, p,
                                       ds->colorFormat == NVBUF_COLOR_FORMAT_RGBA, (int)method);
         }
         else
@@ -471,6 +473,10 @@ extern "C" gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoIn
         return FALSE;
     if (!gst_nv_mux_hip_available())
         return FALSE;
+    /* A recoverable error from an earlier HIP API call must not make this
+     * frame's kernel launch appear to fail. Synchronization below still
+     * reports an actual compose failure. */
+    (void)hipGetLastError();
     src = gst_nv_mux_buffer_device_surface(in);
     /* Host-backed imported decoder buffers retain the file-loop fallback.
      * An imported surface on an empty GstBuffer has no host pixels to upload. */
@@ -479,7 +485,8 @@ extern "C" gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoIn
         GstVideoFormat sfmt = gst_fmt_from_nv(src->surfaceList[0].colorFormat);
         if (dfmt == GST_VIDEO_FORMAT_UNKNOWN || sfmt != dfmt)
             return FALSE;
-        return compose_device(src, 0, dst, index, enable_padding, interpolation_method);
+        ok = compose_device(src, 0, dst, index, enable_padding, interpolation_method);
+        goto composed;
     }
     if (in_info)
         vi = *in_info;
@@ -493,5 +500,14 @@ extern "C" gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoIn
         return FALSE;
     ok = compose_host(&vf, dst, index, enable_padding, interpolation_method);
     gst_video_frame_unmap(&vf);
+composed:
+    /* compose_device/compose_host synchronize before reporting success. A
+     * recovered HIP API error (for example a 2D copy retried by rows) can
+     * otherwise poison the next element's hipGetLastError launch check. */
+    if (ok)
+        (void)hipGetLastError();
+    int active_device = -1;
+    if (ok && dst->gpuId == 0 && hipGetDevice(&active_device) == hipSuccess && active_device == 0)
+        __atomic_fetch_add(&g_gpu0_compose, 1, __ATOMIC_RELAXED);
     return ok;
 }

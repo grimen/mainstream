@@ -26,6 +26,8 @@ gboolean gst_nv_convert_va_buffer_vpp(GstBuffer *inbuf, const GstVideoInfo *in_i
                                       GstBuffer *outbuf, const GstVideoInfo *out_info,
                                       const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
                                       gint interpolation, gint flip, gboolean allow_odd);
+NvBufSurface *gst_nv_convert_import_va_buffer(GstBuffer *inbuf, const GstVideoInfo *in_info,
+                                              guint gpu_id);
 
 /* HIP path (optional). FALSE → VPP then host.
  * RGBA↔RGBA, RGBA→NV12, NV12→RGBA/RGB, NV12↔NV12, I420→RGBA, RGBA→I420,

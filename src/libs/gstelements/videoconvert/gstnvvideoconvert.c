@@ -42,8 +42,23 @@ struct _GstNvVideoConvert {
     gboolean caps_match;
     gboolean out_device_caps;
     gboolean out_dmabuf_caps;
+    gboolean in_va_caps;
     GstNvHipScratch *hip_scratch;
 };
+
+static guint64 g_va_direct_imports;
+static guint64 g_va_host_bridges;
+static GMutex g_va_hip_lock;
+
+guint64 gst_nv_convert_va_direct_import_count(void)
+{
+    return __atomic_load_n(&g_va_direct_imports, __ATOMIC_RELAXED);
+}
+
+guint64 gst_nv_convert_va_host_bridge_count(void)
+{
+    return __atomic_load_n(&g_va_host_bridges, __ATOMIC_RELAXED);
+}
 
 enum {
     PROP_0,
@@ -289,6 +304,8 @@ static gboolean gst_nvvideoconvert_set_caps(GstBaseTransform *base, GstCaps *inc
     if (!gst_nvvideoconvert_info_from_caps(&self->out_info, outcaps))
         return FALSE;
     self->caps_match = gst_caps_is_equal(incaps, outcaps);
+    const GstCapsFeatures *in_features = gst_caps_get_features(incaps, 0);
+    self->in_va_caps = in_features && gst_caps_features_contains(in_features, "memory:VAMemory");
     const GstCapsFeatures *features = gst_caps_get_features(outcaps, 0);
     self->out_device_caps = features && (gst_caps_features_contains(features, "memory:NVMM") ||
                                          gst_caps_features_contains(features, "memory:DMABuf"));
@@ -561,12 +578,64 @@ static GstFlowReturn gst_nvvideoconvert_upload_device_output(GstNvVideoConvert *
     return gst_nvvideoconvert_finish_device_output(self, outbuf, out_s);
 }
 
+static GstFlowReturn gst_nvvideoconvert_transform_device(GstNvVideoConvert *self,
+                                                         NvBufSurface *in_s, GstBuffer *outbuf)
+{
+    NvBufSurface *out_s = NULL;
+    NvBufSurfaceCreateParams p = {0};
+    if (!in_s->surfaceList || !in_s->numFilled || in_s->numFilled > in_s->batchSize)
+        return GST_FLOW_ERROR;
+    p.gpuId = self->gpu_id;
+    p.width = (uint32_t)GST_VIDEO_INFO_WIDTH(&self->out_info);
+    p.height = (uint32_t)GST_VIDEO_INFO_HEIGHT(&self->out_info);
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    p.colorFormat = nv_fmt_from_gst(GST_VIDEO_INFO_FORMAT(&self->out_info));
+    if (p.colorFormat == NVBUF_COLOR_FORMAT_INVALID ||
+        NvBufSurfaceCreate(&out_s, in_s->batchSize, &p) != 0)
+        return GST_FLOW_ERROR;
+    /* A distinct destination also makes flips safe when BaseTransform
+     * supplies the same GstBuffer for input and output. Attach only after
+     * the final read: replacing qdata releases the input surface. */
+    for (guint i = 0; i < in_s->numFilled; i++) {
+        gboolean ok = gst_nv_convert_surface_hip_scratch(
+            self->hip_scratch, in_s, i, out_s, i, &self->src_crop_parsed, &self->dest_crop_parsed,
+            self->interpolation_method, self->flip_method, self->allow_odd_crop);
+        if (!ok) {
+            NvBufSurfaceDestroy(out_s);
+            return GST_FLOW_ERROR;
+        }
+        out_s->numFilled = i + 1;
+    }
+    /* One raw frame can be downloaded; a batch has no single-frame raw
+     * representation, so keep its device surface for batch consumers. */
+    if (!self->out_device_caps && out_s->numFilled == 1) {
+        gboolean ok = gst_nvvideoconvert_copy_surface_to_raw(out_s, outbuf, &self->out_info);
+        NvBufSurfaceDestroy(out_s);
+        return ok ? GST_FLOW_OK : GST_FLOW_ERROR;
+    }
+    return gst_nvvideoconvert_finish_device_output(self, outbuf, out_s);
+}
+
 static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuffer *inbuf,
                                                   GstBuffer *outbuf)
 {
     GstNvVideoConvert *self = GST_NVVIDEOCONVERT(base);
     GstVideoFrame in_f, out_f;
     NvBufSurface *in_s = gst_nv_convert_peek_surface(inbuf);
+    NvBufSurface *va_imported = NULL;
+    gboolean va_locked = self->in_va_caps && self->out_device_caps;
+    if (va_locked)
+        g_mutex_lock(&g_va_hip_lock);
+    if (!in_s && self->in_va_caps && self->out_device_caps) {
+        va_imported = gst_nv_convert_import_va_buffer(inbuf, &self->in_info, self->gpu_id);
+        if (!va_imported && g_strcmp0(g_getenv("MAINSTREAM_545_HARDWARE"), "1") == 0) {
+            g_mutex_unlock(&g_va_hip_lock);
+            return GST_FLOW_ERROR;
+        }
+        if (va_imported)
+            in_s = va_imported;
+    }
     /* Mux buffers may carry a valid host copy alongside their device surface.
      * When downstream requests raw memory, use that copy without requiring a
      * device allocation on CPU-only hosts. */
@@ -574,49 +643,33 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
         gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(inbuf),
                                   g_quark_from_static_string("nvbufsurface-host-copy")) != NULL;
     if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE && !(host_copy && !self->out_device_caps)) {
-        NvBufSurface *out_s = NULL;
-        NvBufSurfaceCreateParams p = {0};
-        if (!in_s->surfaceList || !in_s->numFilled || in_s->numFilled > in_s->batchSize)
-            return GST_FLOW_ERROR;
-        p.gpuId = self->gpu_id;
-        p.width = (uint32_t)GST_VIDEO_INFO_WIDTH(&self->out_info);
-        p.height = (uint32_t)GST_VIDEO_INFO_HEIGHT(&self->out_info);
-        p.layout = NVBUF_LAYOUT_PITCH;
-        p.memType = NVBUF_MEM_CUDA_DEVICE;
-        p.colorFormat = nv_fmt_from_gst(GST_VIDEO_INFO_FORMAT(&self->out_info));
-        if (p.colorFormat == NVBUF_COLOR_FORMAT_INVALID ||
-            NvBufSurfaceCreate(&out_s, in_s->batchSize, &p) != 0)
-            return GST_FLOW_ERROR;
-        /* A distinct destination also makes flips safe when BaseTransform
-         * supplies the same GstBuffer for input and output. Attach only after
-         * the final read: replacing qdata releases the input surface. */
-        for (guint i = 0; i < in_s->numFilled; i++) {
-            gboolean ok = gst_nv_convert_surface_hip_scratch(
-                self->hip_scratch, in_s, i, out_s, i, &self->src_crop_parsed,
-                &self->dest_crop_parsed, self->interpolation_method, self->flip_method,
-                self->allow_odd_crop);
-            if (!ok) {
-                NvBufSurfaceDestroy(out_s);
-                return GST_FLOW_ERROR;
-            }
-            out_s->numFilled = i + 1;
+        GstFlowReturn flow = gst_nvvideoconvert_transform_device(self, in_s, outbuf);
+        if (va_imported) {
+            NvBufSurfaceDestroy(va_imported);
+            if (flow == GST_FLOW_OK)
+                __atomic_fetch_add(&g_va_direct_imports, 1, __ATOMIC_RELAXED);
         }
-        /* One raw frame can be downloaded; a batch has no single-frame raw
-         * representation, so keep its device surface for batch consumers. */
-        if (!self->out_device_caps && out_s->numFilled == 1) {
-            gboolean ok = gst_nvvideoconvert_copy_surface_to_raw(out_s, outbuf, &self->out_info);
-            NvBufSurfaceDestroy(out_s);
-            return ok ? GST_FLOW_OK : GST_FLOW_ERROR;
-        }
-        return gst_nvvideoconvert_finish_device_output(self, outbuf, out_s);
+        if (va_locked)
+            g_mutex_unlock(&g_va_hip_lock);
+        return flow;
     }
+    if (va_locked) {
+        __atomic_fetch_add(&g_va_host_bridges, 1, __ATOMIC_RELAXED);
+        if (g_strcmp0(g_getenv("MAINSTREAM_545_HARDWARE"), "1") == 0) {
+            g_mutex_unlock(&g_va_hip_lock);
+            return GST_FLOW_ERROR;
+        }
+    }
+    if (va_locked)
+        g_mutex_unlock(&g_va_hip_lock);
 
     if (gst_nv_convert_va_buffer_vpp(inbuf, &self->in_info, outbuf, &self->out_info,
                                      &self->src_crop_parsed, &self->dest_crop_parsed,
                                      self->interpolation_method, self->flip_method,
-                                     self->allow_odd_crop))
+                                     self->allow_odd_crop)) {
         return self->out_device_caps ? gst_nvvideoconvert_upload_device_output(self, outbuf)
                                      : GST_FLOW_OK;
+    }
 
     if (!gst_video_frame_map(&in_f, &self->in_info, inbuf, GST_MAP_READ))
         return GST_FLOW_ERROR;

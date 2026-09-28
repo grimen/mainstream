@@ -12,6 +12,7 @@ G_BEGIN_DECLS
 gboolean gst_nv_mux_hip_available(void);
 guint64 gst_nv_mux_hip_h2d_count(void);
 guint64 gst_nv_mux_hip_d2h_count(void);
+guint64 gst_nv_mux_hip_compose_gpu0_count(void);
 
 /* CUDA_DEVICE NvBufSurface on qdata "nvbufsurface" (convert peek). */
 NvBufSurface *gst_nv_mux_buffer_device_surface(GstBuffer *buf);

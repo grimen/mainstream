@@ -28,9 +28,7 @@ add_dependencies(test_deepstream_app_config deepstream-app gstnvvideoconvert gst
                  gstnvv4l2dec gstnvv4l2enc gstnveglglessink)
 add_test(NAME deepstream_app_config COMMAND test_deepstream_app_config)
 set(_app_test_env "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
-# On dual-AMD hosts, decode on the second VA device while HIP runs on GPU 0.
-if(EXISTS "/dev/dri/renderD129")
-    list(APPEND _app_test_env "MAINSTREAM_VA_RENDER_DEVICE=129")
+if(EXISTS "/dev/dri/renderD128")
+    list(APPEND _app_test_env "MAINSTREAM_VA_RENDER_DEVICE=128" "MAINSTREAM_545_HARDWARE=1")
 endif()
-set_tests_properties(deepstream_app_config PROPERTIES TIMEOUT 300 SKIP_REGULAR_EXPRESSION "^SKIP"
-                     ENVIRONMENT "${_app_test_env}")
+set_tests_properties(deepstream_app_config PROPERTIES TIMEOUT 300 ENVIRONMENT "${_app_test_env}")

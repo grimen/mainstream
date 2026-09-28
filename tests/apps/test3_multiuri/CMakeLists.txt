@@ -16,7 +16,7 @@ set_target_properties(test3_fixed_bbox_parser PROPERTIES CXX_STANDARD 17
 
 add_executable(test_test3_multiuri test_test3_multiuri.c)
 target_link_libraries(test_test3_multiuri PRIVATE PkgConfig::TEST3_GST nvds_yml_parser
-                      nvdsgst_meta nvds_meta m)
+                      nvdsgst_meta nvds_meta m ${CMAKE_DL_LIBS})
 target_include_directories(test_test3_multiuri PRIVATE ${TEST3_REPO_ROOT}/includes)
 target_compile_options(test_test3_multiuri PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(test_test3_multiuri PRIVATE
@@ -32,10 +32,11 @@ foreach(_mode urisrcbin uridecodebin yml multiurisrcbin fileloop)
         SKIP_REGULAR_EXPRESSION "(^|\n)SKIP: "
         ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 endforeach()
-# Keep VA decode on the second device when HIP uses GPU 0 on dual-AMD hosts.
-if(EXISTS "/dev/dri/renderD129")
+# Issue #545 acceptance runs on the primary RX 7900 XT, with strict hardware evidence.
+if(EXISTS "/dev/dri/renderD128")
     set_property(TEST test3_multiuri_fileloop APPEND PROPERTY ENVIRONMENT
-                 "MAINSTREAM_VA_RENDER_DEVICE=129")
+                 "MAINSTREAM_VA_RENDER_DEVICE=128" "MAINSTREAM_545_HARDWARE=1")
+    set_tests_properties(test3_multiuri_fileloop PROPERTIES SKIP_REGULAR_EXPRESSION "")
 endif()
 add_test(NAME test3_multiuri_urisrcbin_4 COMMAND test_test3_multiuri urisrcbin 4)
 set_tests_properties(test3_multiuri_urisrcbin_4 PROPERTIES
