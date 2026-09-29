@@ -102,10 +102,54 @@ static void test_crop_resize_color(void)
     NvBufSurfaceDestroy(dst);
 }
 
+static void test_single_pixel_roi_and_invalid_boxes(void)
+{
+    NvBufSurface *src = make_rgba(4, 4, 1);
+    NvBufSurface *dst = make_rgba(5, 3, 2);
+    CHECK(src && dst, "single-pixel surfaces");
+    if (!src || !dst)
+        return;
+    CHECK(NvBufSurfaceMap(src, 0, 0, NVBUF_MAP_READ_WRITE) == 0, "map single-pixel source");
+    fill(src, 0, 200, 20, 30);
+    uint8_t *s = (uint8_t *)src->surfaceList[0].mappedAddr.addr[0];
+    uint32_t pitch = src->surfaceList[0].planeParams.pitch[0];
+    uint8_t *selected = s + pitch + 4;
+    selected[0] = 17;
+    selected[1] = 93;
+    selected[2] = 151;
+    selected[3] = 77;
+    CHECK(NvBufSurfaceUnMap(src, 0, 0) == 0, "unmap single-pixel source");
+
+    NvDsRoiBox box = {1, 1, 1, 1};
+    for (int bilinear = 0; bilinear <= 1; bilinear++) {
+        CHECK(nvds_roi_gather(src, 0, &box, 1, dst, bilinear) == 0, "single-pixel crop resize");
+        CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map single-pixel result");
+        const NvBufSurfaceParams *dp = &dst->surfaceList[0];
+        const uint8_t *d = (const uint8_t *)dp->mappedAddr.addr[0];
+        for (uint32_t y = 0; y < dp->height; y++)
+            for (uint32_t x = 0; x < dp->width; x++) {
+                const uint8_t *px = d + y * dp->planeParams.pitch[0] + x * 4;
+                CHECK(px[0] == 17 && px[1] == 93 && px[2] == 151 && px[3] == 77,
+                      "crop must not sample outside its one-pixel bounds");
+            }
+        CHECK(NvBufSurfaceUnMap(dst, 0, 0) == 0, "unmap single-pixel result");
+    }
+
+    const NvDsRoiBox bad[] = {
+        {UINT32_MAX, 0, 2, 1}, {0, UINT32_MAX, 1, 2}, {4, 0, 1, 1}, {0, 0, 0, 1}};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(nvds_roi_gather(src, 0, &bad[i], 1, dst, 1) == -1,
+              "out-of-frame or wrapped ROI rejected");
+    CHECK(nvds_roi_gather(src, 0, &box, 3, dst, 1) == -1, "batch capacity enforced");
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
+}
+
 int main(void)
 {
     test_rejects();
     test_crop_resize_color();
+    test_single_pixel_roi_and_invalid_boxes();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

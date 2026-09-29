@@ -19,7 +19,8 @@ typedef struct NvDsRoiBox {
 
 /*
  * Crop each ROI from src[src_index], bilinear/nearest resize into dst[i]
- * (packed batch, network WxH). v1: RGBA pitch-linear. Returns 0 or -1.
+ * (packed batch, network WxH). RGBA pitch-linear host or HIP device surfaces.
+ * Pixel sampling is clamped to each crop's bounds. Returns 0 or -1.
  */
 int nvds_roi_gather(NvBufSurface *src, uint32_t src_index, const NvDsRoiBox *rois,
                     uint32_t num_rois, NvBufSurface *dst, int bilinear);
