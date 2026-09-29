@@ -66,29 +66,42 @@ int main(void)
                                       .colorFormat = NVBUF_COLOR_FORMAT_NV12,
                                       .layout = NVBUF_LAYOUT_PITCH,
                                       .memType = NVBUF_MEM_SYSTEM};
-        NvBufSurface *s = NULL, *d = NULL;
-        CHECK(NvBufSurfaceCreate(&s, 2, &p) == 0 && NvBufSurfaceCreate(&d, 1, &p) == 0);
+        NvBufSurface *s = NULL, *d = NULL, *multi_src = NULL;
+        CHECK(NvBufSurfaceCreate(&s, 2, &p) == 0 && NvBufSurfaceCreate(&d, 1, &p) == 0 &&
+              NvBufSurfaceCreate(&multi_src, 1, &p) == 0);
         NvBufSurfTransformRect r[2] = {{.width = 16, .height = 16}, {.width = 16, .height = 16}};
         NvBufSurfTransformCompositeParams c = {.composite_flag = NVBUFSURF_TRANSFORM_COMPOSITE,
                                                .input_buf_count = 2,
                                                .src_comp_rect = r,
                                                .dst_comp_rect = r};
+        NvBufSurface *multi_input[] = {multi_src};
+        float half = 0.5f;
+        NvBufSurfTransformCompositeBlendParamsEx m = {0};
+        m.params.composite_blend_flag = NVBUFSURF_TRANSFORM_COMPOSITE | NVBUFSURF_TRANSFORM_BLEND;
+        m.params.input_buf_count = 1;
+        m.src_comp_rect = r;
+        m.dst_comp_rect = r;
+        m.alpha = &half;
         int tested = 0;
-        for (kind = 1; kind <= 3; ++kind)
-            for (nth = 1; nth < 64; ++nth) {
-                calls = 0;
-                memset(d->surfaceList[0].dataPtr, 0xA5, d->surfaceList[0].dataSize);
-                NvBufSurfTransformSyncObj_t sync = NULL;
-                NvBufSurfTransform_Error e = NvBufSurfTransformCompositeAsync(s, d, &c, &sync);
-                CHECK(live == 0);
-                if (calls < nth) {
-                    CHECK(e == 0 && sync != NULL);
-                    CHECK(NvBufSurfTransformSyncObjDestroy(&sync) == 0);
-                    break;
+        for (int mode = 0; mode < 2; ++mode)
+            for (kind = 1; kind <= 3; ++kind)
+                for (nth = 1; nth < 64; ++nth) {
+                    calls = 0;
+                    memset(d->surfaceList[0].dataPtr, 0xA5, d->surfaceList[0].dataSize);
+                    NvBufSurfTransformSyncObj_t sync = NULL;
+                    NvBufSurfTransform_Error e =
+                        mode ? NvBufSurfTransformMultiInputBufCompositeBlendAsync(multi_input, d,
+                                                                                  &m, &sync)
+                             : NvBufSurfTransformCompositeAsync(s, d, &c, &sync);
+                    CHECK(live == 0);
+                    if (calls < nth) {
+                        CHECK(e == 0 && sync != NULL);
+                        CHECK(NvBufSurfTransformSyncObjDestroy(&sync) == 0);
+                        break;
+                    }
+                    CHECK(e == NvBufSurfTransformError_Execution_Error && sync == NULL);
+                    ++tested;
                 }
-                CHECK(e == NvBufSurfTransformError_Execution_Error && sync == NULL);
-                ++tested;
-            }
         kind = 0;
         /* Invalid devices and streams belonging to another device must fail
          * before allocation or output writes, and preserve caller selection. */
@@ -105,7 +118,8 @@ int main(void)
             CHECK(hipGetDevice(&after) == hipSuccess && after == before);
         }
         CHECK(live == 0);
-        CHECK(NvBufSurfaceDestroy(s) == 0 && NvBufSurfaceDestroy(d) == 0);
+        CHECK(NvBufSurfaceDestroy(s) == 0 && NvBufSurfaceDestroy(d) == 0 &&
+              NvBufSurfaceDestroy(multi_src) == 0);
         CHECK(hipStreamDestroy(st) == hipSuccess);
         printf("device %d: %d allocation/copy/sync faults propagated without leaks\n", gpu, tested);
     }

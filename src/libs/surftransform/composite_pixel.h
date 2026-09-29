@@ -20,9 +20,13 @@ typedef struct {
 } CompositeImage;
 
 typedef struct {
-    CompositeImage src, dst;
+    CompositeImage src, dst, background;
     NvBufSurfTransformRect sr, dr;
     int filter;
+    int blend;
+    float alpha;
+    int has_color_bg;
+    float color_bg[4];
 } CompositeJob;
 
 CP_INLINE int cp_nv12(NvBufSurfaceColorFormat f)
@@ -157,11 +161,68 @@ CP_INLINE float cp_channel(const CompositeJob *j, unsigned x, unsigned y, int c)
 {
     return cp_filter(&j->src, j->sr, j->dr.width, j->dr.height, x, y, c, -1, j->filter);
 }
+CP_INLINE float cp_blended(const CompositeJob *j, unsigned x, unsigned y, int c)
+{
+    float bg;
+    if (j->has_color_bg)
+        bg = j->color_bg[c];
+    else {
+        const CompositeImage *image = j->background.plane[0] ? &j->background : &j->dst;
+        NvBufSurfTransformRect one = {
+            .top = j->dr.top + y, .left = j->dr.left + x, .width = 1, .height = 1};
+        bg = cp_sample(image, one, (int)one.left, (int)one.top, c, -1);
+    }
+    return cp_channel(j, x, y, c) * j->alpha + bg * (1.0f - j->alpha);
+}
 CP_INLINE void cp_pixel(const CompositeJob *j, unsigned x, unsigned y)
 {
     unsigned dx = j->dr.left + x, dy = j->dr.top + y;
     unsigned char *p =
         j->dst.plane[0] + (size_t)dy * j->dst.pitch[0] + (size_t)dx * cp_bpp(j->dst.format);
+    if (j->blend && j->alpha < 1.0f) {
+        /* Scalar per-input alpha blends the scaled source over the existing
+         * destination. A zero alpha leaves all channels and padding alone. */
+        if (j->alpha <= 0.0f && !j->has_color_bg)
+            return;
+        float out[4];
+        for (int c = 0; c < 4; ++c)
+            out[c] = cp_blended(j, x, y, c);
+        if (j->dst.format == NVBUF_COLOR_FORMAT_GRAY8) {
+            *p = cp_byte(0.299f * out[0] + 0.587f * out[1] + 0.114f * out[2]);
+        }
+        else if (cp_nv12(j->dst.format)) {
+            float kr, kb;
+            cp_coeff(j->dst.format, &kr, &kb);
+            float yy = kr * out[0] + (1 - kr - kb) * out[1] + kb * out[2];
+            *p = cp_byte(cp_full(j->dst.format) ? yy : 16 + yy * 219 / 255);
+            if (((dx | dy) & 1) == 0) {
+                float rgb[3] = {0};
+                for (unsigned yy2 = y; yy2 < y + 2; ++yy2)
+                    for (unsigned xx = x; xx < x + 2; ++xx)
+                        for (int c = 0; c < 3; ++c)
+                            rgb[c] += cp_blended(j, xx, yy2, c) * 0.25f;
+                float l = kr * rgb[0] + (1 - kr - kb) * rgb[1] + kb * rgb[2];
+                float scale = cp_full(j->dst.format) ? 1 : 224.0f / 255;
+                unsigned char *uv = j->dst.plane[1] + (size_t)(dy / 2) * j->dst.pitch[1] + dx;
+                uv[0] = cp_byte(128 + (rgb[2] - l) / (2 * (1 - kb)) * scale);
+                uv[1] = cp_byte(128 + (rgb[0] - l) / (2 * (1 - kr)) * scale);
+            }
+        }
+        else {
+            int swap = j->dst.format == NVBUF_COLOR_FORMAT_BGRA ||
+                       j->dst.format == NVBUF_COLOR_FORMAT_BGRx ||
+                       j->dst.format == NVBUF_COLOR_FORMAT_BGR;
+            p[swap ? 2 : 0] = cp_byte(out[0]);
+            p[1] = cp_byte(out[1]);
+            p[swap ? 0 : 2] = cp_byte(out[2]);
+            if (cp_bpp(j->dst.format) == 4)
+                p[3] = j->dst.format == NVBUF_COLOR_FORMAT_RGBA ||
+                               j->dst.format == NVBUF_COLOR_FORMAT_BGRA
+                           ? cp_byte(out[3])
+                           : 255;
+        }
+        return;
+    }
     if (cp_nv12(j->src.format) && j->src.format == j->dst.format) {
         *p = cp_byte(cp_filter(&j->src, j->sr, j->dr.width, j->dr.height, x, y, 0, 0, j->filter));
         if (((dx | dy) & 1) == 0) {
@@ -222,6 +283,8 @@ CP_INLINE void cp_pixel(const CompositeJob *j, unsigned x, unsigned y)
 extern "C" {
 #endif
 int nvbst_composite_hip(CompositeJob *jobs, unsigned n, int gpu, void *stream);
+NvBufSurfTransform_Error nvbst_multi_composite(NvBufSurface **src, NvBufSurface *dst,
+                                               NvBufSurfTransformCompositeBlendParamsEx *params);
 #ifdef __cplusplus
 }
 #endif

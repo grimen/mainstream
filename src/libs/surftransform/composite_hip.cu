@@ -52,7 +52,7 @@ int nvbst_composite_hip(CompositeJob *jobs, unsigned n, int gpu, void *stream)
         return -1;
     }
     CompositeImage original = jobs[0].dst, output = original;
-    void **owned = (void **)calloc((size_t)n * 2 + 2, sizeof(void *));
+    void **owned = (void **)calloc((size_t)n * 2 + 4, sizeof(void *));
     if (!owned) {
         (void)hipSetDevice(previous);
         return -1;
@@ -64,11 +64,29 @@ int nvbst_composite_hip(CompositeJob *jobs, unsigned n, int gpu, void *stream)
             goto done;
         jobs[i].dst = output;
     }
+    if (cp_nv12(output.format))
+        for (unsigned i = 0; i < n; ++i)
+            if (jobs[i].blend && jobs[i].alpha < 1.0f && !jobs[i].has_color_bg) {
+                for (int p = 0; p < 2; ++p)
+                    if (hipMalloc(&owned[(size_t)2 * n + 2 + p], output.bytes[p]) != hipSuccess)
+                        goto done;
+                break;
+            }
     /* Successful HIP calls need not clear a preceding caller error (for
      * example an invalid device request). Attribute only our launch errors
      * to this operation; every earlier API result above was checked directly. */
     (void)hipGetLastError();
     for (unsigned i = 0; i < n; ++i) {
+        if (owned[(size_t)2 * n + 2] && jobs[i].blend && jobs[i].alpha < 1.0f &&
+            !jobs[i].has_color_bg) {
+            jobs[i].background = output;
+            for (int p = 0; p < 2; ++p) {
+                jobs[i].background.plane[p] = (unsigned char *)owned[(size_t)2 * n + 2 + p];
+                if (hipMemcpyAsync(jobs[i].background.plane[p], output.plane[p], output.bytes[p],
+                                   hipMemcpyDeviceToDevice, st) != hipSuccess)
+                    goto done;
+            }
+        }
         dim3 block(16, 16), grid((jobs[i].dr.width + 15) / 16, (jobs[i].dr.height + 15) / 16);
         hipLaunchKernelGGL(composite_kernel, grid, block, 0, st, jobs[i]);
         if (hipGetLastError() != hipSuccess)
@@ -86,7 +104,7 @@ done:
     /* Even an enqueue failure can leave earlier copies in flight. */
     if (hipStreamSynchronize(st) != hipSuccess)
         result = -1;
-    for (size_t i = 0; i < (size_t)n * 2 + 2; ++i)
+    for (size_t i = 0; i < (size_t)n * 2 + 4; ++i)
         if (owned[i] && hipFree(owned[i]) != hipSuccess)
             result = -1;
     free(owned);

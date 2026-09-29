@@ -646,8 +646,8 @@ static void test_unsupported_and_async(void)
               NvBufSurfTransformError_Invalid_Params,
           "blend NULL params");
     CHECK(NvBufSurfTransformMultiInputBufCompositeBlend(NULL, dst, NULL) ==
-              NvBufSurfTransformError_Unsupported,
-          "multi blend");
+              NvBufSurfTransformError_Invalid_Params,
+          "multi blend NULL arguments");
     CHECK(NvBufSurfTransformSyncObjFromFile(-1, NULL, NULL) ==
               NvBufSurfTransformError_Invalid_Params,
           "from file: bad fd + NULL outs");

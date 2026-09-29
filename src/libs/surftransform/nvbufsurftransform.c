@@ -3,7 +3,7 @@
 /*
  * libnvbufsurftransform — clean-room NvBufSurfTransform (frozen header).
  * Host path always. HIP when compute_mode is GPU/Default and a device exists.
- * VIC, NORMALIZE, and Jetson multi-input blend APIs return Unsupported.
+ * VIC and NORMALIZE remain unsupported.
  *
  * Sync objects: the host and HIP paths finish before *Async returns, so their
  * sync objects come back already complete. SyncObjFromFile wraps a pollable
@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #include "transform_hip.h"
+#include "composite_pixel.h"
 
 #ifdef MAINSTREAM_HAVE_VA
 #include "../surface/nvbufsurface_priv.h"
@@ -1043,10 +1044,7 @@ NvBufSurfTransform_Error NvBufSurfTransformMultiInputBufCompositeBlend(
     NvBufSurface **src, NvBufSurface *dst,
     NvBufSurfTransformCompositeBlendParamsEx *composite_blend_params)
 {
-    (void)src;
-    (void)dst;
-    (void)composite_blend_params;
-    return NvBufSurfTransformError_Unsupported;
+    return nvbst_multi_composite(src, dst, composite_blend_params);
 }
 
 NvBufSurfTransform_Error NvBufSurfTransformMultiInputBufCompositeBlendAsync(
@@ -1054,11 +1052,10 @@ NvBufSurfTransform_Error NvBufSurfTransformMultiInputBufCompositeBlendAsync(
     NvBufSurfTransformCompositeBlendParamsEx *composite_blend_params,
     NvBufSurfTransformSyncObj_t *sync_obj)
 {
-    (void)src;
-    (void)dst;
-    (void)composite_blend_params;
-    (void)sync_obj;
-    return NvBufSurfTransformError_Unsupported;
+    NvBufSurfTransform_Error e = nvbst_multi_composite(src, dst, composite_blend_params);
+    if (e != NvBufSurfTransformError_Success || !sync_obj)
+        return e;
+    return syncobj_new_complete(sync_obj);
 }
 
 static double mono_ms(void)
