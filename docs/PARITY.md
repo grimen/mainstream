@@ -209,7 +209,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | Device-resident frames (no per-frame H2D/D2H) | `done · partial` | M | gpu | HIP surfaces stay on GPU | `convert.h` #154 #347 |
 | UYVY (8-bit 4:2:2) | `planned · none` | S | gpu | HIP convert | #280 |
 | `nvdsosd` CPU bbox/text | `done · full` | — | cpu | Cairo/CPU | `src/libs/gstelements/osd/` #45 |
-| `nvdsosd` HIP bbox `process-mode=1` | `done · partial` | S | gpu | HIP bbox, gfx1100/1103 | `osd_gpu.cpp` #90 #348 |
+| `nvdsosd` HIP bbox `process-mode=1` | `done · full` | — | gpu | HIP bbox, gfx1100/1103 | `osd_gpu_bbox.cu` #90 #348 |
 | GPU text / glyph atlas | `done · partial` | M | gpu | HIP glyphs + CPU atlas | `osd_gpu_text.cu` #187 #349 |
 | `nveglglessink` factory (host fallback) | `done · partial` | S | gpu | wayland / glimagesink / fakesink | `src/libs/gstelements/eglsink/` #350 |
 | `nvdsanalytics` ROI / overcrowding | `done · partial` | S | gpu | CPU geometry (HIP later) | `src/libs/analytics/` #104 #351 |

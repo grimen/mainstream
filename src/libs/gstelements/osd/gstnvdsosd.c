@@ -389,64 +389,55 @@ static void rgba_to_nv12(GstVideoFrame *f, const guint8 *rgba)
     }
 }
 
-static int collect_rects(GstNvDsOsd *self, NvDsBatchMeta *batch, OsdGpuRect *out, int cap)
+static OsdGpuRect gpu_rect_from_meta(const NvOSD_RectParams *rp)
 {
-    int n = 0;
+    OsdGpuRect r;
+    r.x0 = (int)rp->left;
+    r.y0 = (int)rp->top;
+    r.x1 = (int)(rp->left + rp->width);
+    r.y1 = (int)(rp->top + rp->height);
+    r.border_width = rp->border_width;
+    r.r = clampu8_local((gint)(rp->border_color.red * 255.0 + 0.5));
+    r.g = clampu8_local((gint)(rp->border_color.green * 255.0 + 0.5));
+    r.b = clampu8_local((gint)(rp->border_color.blue * 255.0 + 0.5));
+    r.a = (float)rp->border_color.alpha;
+    r.has_fill = rp->has_bg_color ? 1 : 0;
+    r.fr = clampu8_local((gint)(rp->bg_color.red * 255.0 + 0.5));
+    r.fg = clampu8_local((gint)(rp->bg_color.green * 255.0 + 0.5));
+    r.fb = clampu8_local((gint)(rp->bg_color.blue * 255.0 + 0.5));
+    r.fa = (float)rp->bg_color.alpha;
+    r.rotation_angle = rp->rotation_angle;
+    return r;
+}
+
+static void collect_rects(GstNvDsOsd *self, NvDsBatchMeta *batch, GArray *out)
+{
     if (!self->display_bbox || !batch)
-        return 0;
-    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl && n < cap; fl = fl->next) {
+        return;
+    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
         NvDsFrameMeta *frame = (NvDsFrameMeta *)fl->data;
         if (!frame)
             continue;
-        for (NvDsObjectMetaList *ol = frame->obj_meta_list; ol && n < cap; ol = ol->next) {
+        for (NvDsObjectMetaList *ol = frame->obj_meta_list; ol; ol = ol->next) {
             NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
             if (!obj)
                 continue;
-            NvOSD_RectParams *rp = &obj->rect_params;
-            OsdGpuRect *r = &out[n++];
-            r->x0 = (int)rp->left;
-            r->y0 = (int)rp->top;
-            r->x1 = (int)(rp->left + rp->width);
-            r->y1 = (int)(rp->top + rp->height);
-            r->border_width = rp->border_width;
-            r->r = clampu8_local((gint)(rp->border_color.red * 255.0 + 0.5));
-            r->g = clampu8_local((gint)(rp->border_color.green * 255.0 + 0.5));
-            r->b = clampu8_local((gint)(rp->border_color.blue * 255.0 + 0.5));
-            r->a = (float)rp->border_color.alpha;
-            r->has_fill = rp->has_bg_color ? 1 : 0;
-            r->fr = clampu8_local((gint)(rp->bg_color.red * 255.0 + 0.5));
-            r->fg = clampu8_local((gint)(rp->bg_color.green * 255.0 + 0.5));
-            r->fb = clampu8_local((gint)(rp->bg_color.blue * 255.0 + 0.5));
-            r->fa = (float)rp->bg_color.alpha;
+            OsdGpuRect r = gpu_rect_from_meta(&obj->rect_params);
+            g_array_append_val(out, r);
         }
-        for (NvDisplayMetaList *dl = frame->display_meta_list; dl && n < cap; dl = dl->next) {
+        for (NvDisplayMetaList *dl = frame->display_meta_list; dl; dl = dl->next) {
             NvDsDisplayMeta *dm = (NvDsDisplayMeta *)dl->data;
             if (!dm)
                 continue;
             guint nrect = dm->num_rects;
             if (nrect > MAX_ELEMENTS_IN_DISPLAY_META)
                 nrect = MAX_ELEMENTS_IN_DISPLAY_META;
-            for (guint i = 0; i < nrect && n < cap; i++) {
-                NvOSD_RectParams *rp = &dm->rect_params[i];
-                OsdGpuRect *r = &out[n++];
-                r->x0 = (int)rp->left;
-                r->y0 = (int)rp->top;
-                r->x1 = (int)(rp->left + rp->width);
-                r->y1 = (int)(rp->top + rp->height);
-                r->border_width = rp->border_width;
-                r->r = clampu8_local((gint)(rp->border_color.red * 255.0 + 0.5));
-                r->g = clampu8_local((gint)(rp->border_color.green * 255.0 + 0.5));
-                r->b = clampu8_local((gint)(rp->border_color.blue * 255.0 + 0.5));
-                r->a = (float)rp->border_color.alpha;
-                r->has_fill = rp->has_bg_color ? 1 : 0;
-                r->fr = clampu8_local((gint)(rp->bg_color.red * 255.0 + 0.5));
-                r->fg = clampu8_local((gint)(rp->bg_color.green * 255.0 + 0.5));
-                r->fb = clampu8_local((gint)(rp->bg_color.blue * 255.0 + 0.5));
-                r->fa = (float)rp->bg_color.alpha;
+            for (guint i = 0; i < nrect; i++) {
+                OsdGpuRect r = gpu_rect_from_meta(&dm->rect_params[i]);
+                g_array_append_val(out, r);
             }
         }
     }
-    return n;
 }
 
 static int collect_texts(GstNvDsOsd *self, NvDsBatchMeta *batch, OsdGpuText *out, int cap)
@@ -518,26 +509,34 @@ static int collect_texts(GstNvDsOsd *self, NvDsBatchMeta *batch, OsdGpuText *out
 
 static int draw_from_batch_gpu(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *batch)
 {
-    OsdGpuRect rects[256];
+    GArray *rects = g_array_new(FALSE, FALSE, sizeof(OsdGpuRect));
     OsdGpuText texts[256];
-    int n = collect_rects(self, batch, rects, 256);
+    collect_rects(self, batch, rects);
+    int n = (int)rects->len;
     int nt = collect_texts(self, batch, texts, 256);
     int w = (int)GST_VIDEO_FRAME_WIDTH(f);
     int h = (int)GST_VIDEO_FRAME_HEIGHT(f);
     GstVideoFormat fmt = GST_VIDEO_FRAME_FORMAT(f);
-    if (n == 0 && nt == 0)
+    if (n == 0 && nt == 0) {
+        g_array_free(rects, TRUE);
         return 0;
+    }
     if (fmt == GST_VIDEO_FORMAT_RGBA) {
         guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
         int stride = (int)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
-        return osd_gpu_draw_rgba(p, w, h, stride, (int)self->gpu_id, rects, n, texts, nt);
+        int rc = osd_gpu_draw_rgba(p, w, h, stride, (int)self->gpu_id,
+                                   (const OsdGpuRect *)rects->data, n, texts, nt);
+        g_array_free(rects, TRUE);
+        return rc;
     }
     if (fmt == GST_VIDEO_FORMAT_BGRx) {
         guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
         int stride = (int)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
         guint8 *tmp = (guint8 *)g_malloc((gsize)w * (gsize)h * 4);
-        if (!tmp)
+        if (!tmp) {
+            g_array_free(rects, TRUE);
             return -1;
+        }
         for (int y = 0; y < h; y++) {
             guint8 *row = p + y * stride;
             guint8 *d = tmp + y * w * 4;
@@ -548,7 +547,8 @@ static int draw_from_batch_gpu(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta
                 d[x * 4 + 3] = 255;
             }
         }
-        int rc = osd_gpu_draw_rgba(tmp, w, h, w * 4, (int)self->gpu_id, rects, n, texts, nt);
+        int rc = osd_gpu_draw_rgba(tmp, w, h, w * 4, (int)self->gpu_id,
+                                   (const OsdGpuRect *)rects->data, n, texts, nt);
         if (rc == 0) {
             for (int y = 0; y < h; y++) {
                 guint8 *row = p + y * stride;
@@ -561,19 +561,25 @@ static int draw_from_batch_gpu(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta
             }
         }
         g_free(tmp);
+        g_array_free(rects, TRUE);
         return rc;
     }
     if (fmt == GST_VIDEO_FORMAT_NV12) {
         guint8 *tmp = (guint8 *)g_malloc((gsize)w * (gsize)h * 4);
-        if (!tmp)
+        if (!tmp) {
+            g_array_free(rects, TRUE);
             return -1;
+        }
         nv12_to_rgba(f, tmp);
-        int rc = osd_gpu_draw_rgba(tmp, w, h, w * 4, (int)self->gpu_id, rects, n, texts, nt);
+        int rc = osd_gpu_draw_rgba(tmp, w, h, w * 4, (int)self->gpu_id,
+                                   (const OsdGpuRect *)rects->data, n, texts, nt);
         if (rc == 0)
             rgba_to_nv12(f, tmp);
         g_free(tmp);
+        g_array_free(rects, TRUE);
         return rc;
     }
+    g_array_free(rects, TRUE);
     return -1;
 }
 #endif
