@@ -316,7 +316,7 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 | `pyds_lite` ctypes + shim | `done · full` | — | cpu | more ctypes on same ABI | `src/bindings/pyds_lite/` #26 #206 #385 |
 | `pyds_lite` live probe | `done · full` | — | cpu | probe NvDsBatchMeta | `tests/apps/pyds_lite_live` #106 |
 | `pyds` import compatibility | `done · full` | M | cpu | installable wheel; unchanged test1–4 generated clips reach EOS; event-message copy/release verified | `packaging/pyds/`, `tests/bindings/` #428 #283 #527 |
-| pyservicemaker C++/Python | `done · partial` | L | cpu | Pipeline/Flow and 15 non-Kafka sample variants; T1/T2/C1/X1 remain | `src/bindings/pyservicemaker/` #207 #386 #445 #514 |
+| pyservicemaker C++/Python | `done · full` | — | cpu | T1 meta items, encode, RTSP, custom modules | `src/bindings/pyservicemaker/` #207 #386 #445 #514 |
 
 ---
 

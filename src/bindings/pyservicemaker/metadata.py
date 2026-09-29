@@ -91,6 +91,82 @@ def _get_color(src):
     return _osd.Color(src.red, src.green, src.blue, src.alpha)
 
 
+def _iter_user(head):
+    node = head
+    while node:
+        if node.data:
+            yield node.data
+        node = node.next
+
+
+class TensorOutput:
+    """One NVDSINFER_TENSOR_OUTPUT_META row. Layers come from pyds_lite."""
+
+    def __init__(self, pyds, user_meta):
+        self._pyds = pyds
+        self._user = user_meta
+        self._tensor = pyds.NvDsInferTensorMeta.cast(user_meta.user_meta_data)
+
+    def as_tensor_output(self):
+        return self._tensor
+
+    @property
+    def num_output_layers(self):
+        return int(self._tensor.num_output_layers)
+
+    def layer(self, index):
+        return self._pyds.get_nvds_LayerInfo(self._tensor, index)
+
+
+class SegmentationOutput:
+    def __init__(self, pyds, user_meta):
+        self._pyds = pyds
+        self._user = user_meta
+        self._seg = pyds.NvDsInferSegmentationMeta.cast(user_meta.user_meta_data)
+
+    @property
+    def meta(self):
+        return self._seg
+
+    def masks(self):
+        return self._pyds.get_segmentation_masks(self._seg)
+
+
+class ClassifierOutput:
+    def __init__(self, pyds, classifier):
+        self._pyds = pyds
+        self._classifier = classifier
+
+    @property
+    def unique_component_id(self):
+        return int(self._classifier.unique_component_id)
+
+    def labels(self):
+        out = []
+        node = self._classifier.label_info_list
+        while node:
+            if node.data:
+                label = self._pyds.NvDsLabelInfo.cast(node.data).result_label
+                if label:
+                    out.append(label)
+            node = node.next
+        return out
+
+
+class UserMetaOutput:
+    def __init__(self, pyds, user_meta):
+        self._pyds = pyds
+        self._user = user_meta
+
+    @property
+    def meta_type(self):
+        return self._user.base_meta.meta_type
+
+    @property
+    def user_meta_data(self):
+        return self._user.user_meta_data
+
+
 class BatchMetadata:
     def __init__(self, pyds, batch):
         self._pyds = pyds
@@ -126,21 +202,32 @@ class BatchMetadata:
         while node and len(frames) < limit:
             labels = []
             if node.data:
-                audio = _AudioFrameMeta.from_address(int(node.data))
-                classifier = (
-                    self._pyds.GList(audio.classifier_meta_list)
-                    if audio.classifier_meta_list
-                    else None
-                )
-                while classifier:
-                    meta = self._pyds.NvDsClassifierMeta.cast(classifier.data)
-                    label_node = meta.label_info_list
-                    while label_node:
-                        label = self._pyds.NvDsLabelInfo.cast(label_node.data).result_label
-                        if label:
-                            labels.append(label)
-                        label_node = label_node.next
-                    classifier = classifier.next
+                frame = self._pyds.NvDsFrameMeta.cast(node.data)
+                obj = frame.obj_meta_list
+                while obj:
+                    if obj.data:
+                        cl = self._pyds.NvDsObjectMeta.cast(obj.data).classifier_meta_list
+                        while cl:
+                            if cl.data:
+                                labels.extend(
+                                    ClassifierOutput(
+                                        self._pyds,
+                                        self._pyds.NvDsClassifierMeta.cast(cl.data),
+                                    ).labels()
+                                )
+                            cl = cl.next
+                    obj = obj.next
+                if not labels:
+                    audio = _AudioFrameMeta.from_address(int(node.data))
+                    classifier = (
+                        self._pyds.GList(audio.classifier_meta_list)
+                        if audio.classifier_meta_list
+                        else None
+                    )
+                    while classifier:
+                        meta = self._pyds.NvDsClassifierMeta.cast(classifier.data)
+                        labels.extend(ClassifierOutput(self._pyds, meta).labels())
+                        classifier = classifier.next
             frames.append({"labels": [labels] if labels else []})
             node = node.next
         return frames
@@ -196,8 +283,24 @@ class FrameMetadata:
 
     @property
     def tensor_items(self):
-        # NvDsInferTensorMeta user meta is not exposed by pyds_lite yet (follow-up).
-        return iter(())
+        want = self._pyds.NvDsMetaType.NVDSINFER_TENSOR_OUTPUT_META
+        for data in _iter_user(self._frame.frame_user_meta_list):
+            meta = self._pyds.NvDsUserMeta.cast(data)
+            if meta.base_meta.meta_type == want and meta.user_meta_data:
+                yield TensorOutput(self._pyds, meta)
+
+    @property
+    def segmentation_items(self):
+        want = self._pyds.NvDsMetaType.NVDSINFER_SEGMENTATION_META
+        for data in _iter_user(self._frame.frame_user_meta_list):
+            meta = self._pyds.NvDsUserMeta.cast(data)
+            if meta.base_meta.meta_type == want and meta.user_meta_data:
+                yield SegmentationOutput(self._pyds, meta)
+
+    @property
+    def user_meta_items(self):
+        for data in _iter_user(self._frame.frame_user_meta_list):
+            yield UserMetaOutput(self._pyds, self._pyds.NvDsUserMeta.cast(data))
 
     def append(self, meta):
         if isinstance(meta, DisplayMetadata):
@@ -310,6 +413,14 @@ class ObjectMetadata:
             self._pyds.NvDsMetaType.NVDS_OBJ_META_NVDSANALYTICS,
             "obj",
         )
+
+    @property
+    def classifier_items(self):
+        node = self._obj.classifier_meta_list
+        while node:
+            if node.data:
+                yield ClassifierOutput(self._pyds, self._pyds.NvDsClassifierMeta.cast(node.data))
+            node = node.next
 
     @property
     def parent(self):

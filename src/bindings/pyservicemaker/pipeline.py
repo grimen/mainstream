@@ -154,6 +154,7 @@ class Pipeline:
         self._source_aliases: dict[str, str] = {}
         self._record_sessions: dict[int, str] = {}
         self._record_controllers = []
+        self._probes = []
         self._next_record_session = 1
         self._running = False
         self._error = None
@@ -268,6 +269,8 @@ class Pipeline:
             )
 
     def attach(self, element_name, what, name="", tips="", properties=None):
+        from .probe import Probe
+
         el = self[element_name]
         if isinstance(what, Probe):
             pad_name = tips if tips in ("src", "sink") else "src"
@@ -280,11 +283,21 @@ class Pipeline:
             _attach_receiver(el, what)
             return self
         if isinstance(what, str):
-            # GREEN NVIDIA modules (measure_fps_probe, …) are not compiled here.
-            _ = (name, properties)
-            return self
-        if hasattr(what, "attach"):
-            what.attach(el.gst)
+            from ._named import resolve_named
+
+            loaded = resolve_named(what)
+            if loaded is None:
+                _ = (name, properties)
+                return self
+            what = loaded
+        if not isinstance(what, Probe):
+            if hasattr(what, "handle_buffer") or hasattr(what, "handle_metadata"):
+                what = Probe(name or "custom", what)
+            else:
+                return self
+        self._probes.append(what)
+        pad_name = tips if tips in ("src", "sink") else "src"
+        what.attach(el, pad_name=pad_name)
         return self
 
     def prepare(self, listener=None):

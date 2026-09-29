@@ -53,7 +53,9 @@ class CommonFactory:
             from ._smart_record import SmartRecordingAction
 
             return SmartRecordingAction()
-        return None
+        from ._named import resolve_named
+
+        return resolve_named(plugin_name)
 
 
 class SensorInfo:
@@ -112,15 +114,37 @@ class utils:  # noqa: N801 — NVIDIA import is `from pyservicemaker import util
     class PerfMonitor:
         def __init__(self, *args, **kwargs):
             _ = (args, kwargs)
+            self._frames = 0
+            self._streams = set()
+            self._probe = None
 
-        def apply(self, *args, **kwargs):
-            _ = (args, kwargs)
+        def handle_buffer(self, buffer):
+            _ = buffer
+            self._frames += 1
+            return True
+
+        def apply(self, pipeline, element_name=None):
+            from .probe import Probe
+
+            if element_name is None:
+                if not pipeline._elements:
+                    raise RuntimeError("PerfMonitor.apply: pipeline has no elements")
+                element_name = next(reversed(pipeline._elements))
+            self._probe = Probe("perf", self)
+            self._probe.attach(pipeline[element_name])
+            pipeline._probes.append(self._probe)
+            return self
+
+        def frame_count(self):
+            return self._frames
 
         def add_stream(self, *args, **kwargs):
-            _ = (args, kwargs)
+            if args:
+                self._streams.add(args[0])
 
         def remove_stream(self, *args, **kwargs):
-            _ = (args, kwargs)
+            if args:
+                self._streams.discard(args[0])
 
 
 class signal:  # noqa: N801

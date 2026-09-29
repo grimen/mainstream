@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import socket
+import threading
 from enum import IntEnum
 from pathlib import Path
 from urllib.parse import urlparse
@@ -38,6 +40,9 @@ class Flow:
         self._hint_h = 1080
         self._fork: str | None = None
         self._media_type = MediaType.VIDEO
+        self.rtsp_url = ""
+        self._rtsp_loop = None
+        self._rtsp_thread = None
 
     def _uname(self, prefix: str) -> str:
         # Unique per pipeline: forked Flows share one gst bin.
@@ -303,6 +308,8 @@ class Flow:
         from_fork = self._at_fork()
         if mode is None:
             mode = kwargs.pop("mode", RenderMode.DISPLAY)
+        if mode == RenderMode.STREAM and self._media_type != MediaType.AUDIO:
+            return self._render_stream(from_fork, kwargs)
         if self._media_type == MediaType.AUDIO:
             audio_sink = kwargs.pop("audio_sink", "autoaudiosink")
             sink_name = "sink" if self.pipeline.find("sink") is None else self._uname("sink")
@@ -360,13 +367,34 @@ class Flow:
         return self
 
     def encode(self, dest, **kwargs):
+        """Encode with x264enc and write an MP4, not a raw filesink."""
         from_fork = self._at_fork()
-        _ = kwargs
-        name = self._uname("enc")
-        self.pipeline.add("filesink", name, {"location": dest, "sync": False})
-        self._link_tail(name)
-        self._tail = name
+        bitrate = int(kwargs.pop("bitrate", 512))
+        if not _gst.have_factory("x264enc") or not _gst.have_factory("mp4mux"):
+            raise RuntimeError("Flow.encode needs x264enc and mp4mux")
+        enc = self._uname("enc")
+        parse = self._uname("h264parse")
+        mux = self._uname("mp4mux")
+        sink = self._uname("filesink")
+        self.pipeline.add("x264enc", enc, {"bitrate": bitrate, "key-int-max": 15})
+        self._link_tail(enc)
+        self.pipeline.add("h264parse", parse)
+        self.pipeline.link(enc, parse)
+        self.pipeline.add("mp4mux", mux)
+        self.pipeline.link(parse, mux)
+        self.pipeline.add("filesink", sink, {"location": str(dest), "sync": False})
+        self.pipeline.link(mux, sink)
+        self._tail = sink
         self._end_branch(from_fork)
+        return self
+
+    def add_source(self, uri, **kwargs):
+        """Add another URI source. Link it into the mux when one already exists."""
+        before = len(self._sources)
+        self._add_uri_source(str(uri), kwargs)
+        if self._mux:
+            for src in self._sources[before:]:
+                self._link_source_to_mux(src, self._mux)
         return self
 
     def fork(self):
@@ -446,6 +474,75 @@ class Flow:
         self._link_tail(name)
         self._tail = name
         return self
+
+    def _render_stream(self, from_fork, kwargs):
+        """H.264 RTP to a loopback udpsink, republished by GstRtspServer."""
+        if not _gst.have_factory("x264enc") or not _gst.have_factory("rtph264pay"):
+            raise RuntimeError("RenderMode.STREAM needs x264enc and rtph264pay")
+        udp_port = int(kwargs.pop("udp_port", 0) or _free_port())
+        rtsp_port = int(kwargs.pop("rtsp_port", 0) or _free_port())
+        enc = self._uname("enc")
+        parse = self._uname("h264parse")
+        pay = self._uname("pay")
+        sink = self._uname("udpsink")
+        self.pipeline.add("x264enc", enc, {"bitrate": 512, "key-int-max": 15})
+        self._link_tail(enc)
+        self.pipeline.add("h264parse", parse, {"config-interval": 1})
+        self.pipeline.link(enc, parse)
+        self.pipeline.add("rtph264pay", pay, {"pt": 96, "config-interval": 1})
+        self.pipeline.link(parse, pay)
+        self.pipeline.add(
+            "udpsink",
+            sink,
+            {"host": "127.0.0.1", "port": udp_port, "sync": False, "async": False},
+        )
+        self.pipeline.link(pay, sink)
+        self._tail = sink
+        self._start_rtsp(udp_port, rtsp_port)
+        self.rtsp_url = f"rtsp://127.0.0.1:{rtsp_port}/ds"
+        self._end_branch(from_fork)
+        return self
+
+    def _start_rtsp(self, udp_port, rtsp_port):
+        ready = threading.Event()
+        error = []
+
+        def run():
+            try:
+                import gi
+
+                gi.require_version("GstRtspServer", "1.0")
+                from gi.repository import GLib
+                from gi.repository import GstRtspServer
+
+                server = GstRtspServer.RTSPServer()
+                server.set_address("127.0.0.1")
+                server.set_service(str(rtsp_port))
+                factory = GstRtspServer.RTSPMediaFactory()
+                factory.set_launch(
+                    "( udpsrc port=%d "
+                    'caps="application/x-rtp,media=video,clock-rate=90000,'
+                    'encoding-name=H264,payload=96" '
+                    "! rtph264depay ! rtph264pay name=pay0 pt=96 )" % udp_port
+                )
+                factory.set_shared(True)
+                server.get_mount_points().add_factory("/ds", factory)
+                server.attach(None)
+                self._rtsp_server = server
+                loop = GLib.MainLoop()
+                self._rtsp_loop = loop
+                ready.set()
+                loop.run()
+            except Exception as exc:  # noqa: BLE001 — surfaced to the caller
+                error.append(exc)
+                ready.set()
+
+        self._rtsp_thread = threading.Thread(target=run, name="psm-rtsp", daemon=True)
+        self._rtsp_thread.start()
+        if not ready.wait(5):
+            raise RuntimeError("RTSP server did not start")
+        if error:
+            raise RuntimeError(f"RTSP server failed: {error[0]}")
 
     def __call__(self, timeout_s: float = 120.0):
         if not self._ended:
@@ -545,6 +642,15 @@ class Flow:
 
 def _display_sink_available() -> bool:
     return _gst.have_factory("nveglglessink") or _gst.have_factory("autovideosink")
+
+
+def _free_port() -> int:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+    finally:
+        sock.close()
 
 
 def _as_uri_list(inputs):

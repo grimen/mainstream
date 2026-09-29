@@ -41,7 +41,7 @@ target_link_libraries(analytics_meta_bridge PRIVATE PkgConfig::ANALYTICS_BRIDGE_
 target_compile_options(analytics_meta_bridge PRIVATE -Wall -Wextra -Werror)
 
 # Upstream Python sample support contracts (#445).
-foreach(_case sample_config publish sr_action)
+foreach(_case sample_config publish sr_action remainder)
     add_test(NAME pyservicemaker_${_case} COMMAND ${Python3_EXECUTABLE}
              ${_psm_repo}/tests/bindings/test_pyservicemaker_${_case}.py)
     set_tests_properties(pyservicemaker_${_case} PROPERTIES TIMEOUT 60
