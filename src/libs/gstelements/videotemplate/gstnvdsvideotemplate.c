@@ -313,21 +313,63 @@ static gboolean gst_nvdsvideotemplate_stop(GstBaseTransform *trans)
     return TRUE;
 }
 
+static gboolean gst_nvdsvideotemplate_set_caps(GstBaseTransform *trans, GstCaps *in_caps,
+                                               GstCaps *out_caps)
+{
+    GstNvDsVideoTemplate *self = GST_NVDSVIDEOTEMPLATE(trans);
+    NvDsCustomLibCreateParams params = {0};
+
+    params.element = trans;
+    params.in_caps = in_caps;
+    params.out_caps = out_caps;
+    params.gpu_id = self->gpu_id;
+    params.dummy_meta_insert = self->dummy_meta_insert;
+    params.fill_dummy_batch_meta = self->fill_dummy_batch_meta;
+    return nvds_customlib_set_init_params(&self->algo, &params) != 0;
+}
+
+static GstCaps *gst_nvdsvideotemplate_fixate_caps(GstBaseTransform *trans,
+                                                  GstPadDirection direction, GstCaps *in_caps,
+                                                  GstCaps *other_caps)
+{
+    GstNvDsVideoTemplate *self = GST_NVDSVIDEOTEMPLATE(trans);
+    GstCaps *compatible;
+
+    if (!self->algo.get_compatible_caps)
+        return GST_BASE_TRANSFORM_CLASS(gst_nvdsvideotemplate_parent_class)
+            ->fixate_caps(trans, direction, in_caps, other_caps);
+    compatible = nvds_customlib_get_compatible_caps(&self->algo, direction, in_caps, other_caps);
+    gst_caps_unref(other_caps);
+    return compatible ? gst_caps_fixate(compatible) : NULL;
+}
+
+static gboolean gst_nvdsvideotemplate_sink_event(GstBaseTransform *trans, GstEvent *event)
+{
+    GstNvDsVideoTemplate *self = GST_NVDSVIDEOTEMPLATE(trans);
+
+    if (!nvds_customlib_handle_event(&self->algo, event)) {
+        gst_event_unref(event);
+        return FALSE;
+    }
+    return GST_BASE_TRANSFORM_CLASS(gst_nvdsvideotemplate_parent_class)->sink_event(trans, event);
+}
+
 static GstFlowReturn gst_nvdsvideotemplate_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
 {
     GstNvDsVideoTemplate *self = GST_NVDSVIDEOTEMPLATE(trans);
     int rc = nvds_customlib_process(&self->algo, buf);
     NvBufSurface *surf;
 
-    if (rc == NVDS_CUSTOM_BUFFER_DROP)
+    if (rc == NVDS_CUSTOM_BUFFER_DROP || rc == NVDS_CUSTOM_BUFFER_ASYNC)
         return GST_BASE_TRANSFORM_FLOW_DROPPED;
-    if (rc == NVDS_CUSTOM_BUFFER_ERROR)
+    if (rc != NVDS_CUSTOM_BUFFER_OK)
         return GST_FLOW_ERROR;
     if (self->hip_fill) {
         surf = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), nvq());
-        if (surf)
-            gst_nvdsvideotemplate_hip_fill(surf, self->gpu_id, HIP_FILL_R, HIP_FILL_G, HIP_FILL_B,
-                                           HIP_FILL_A);
+        if (surf && surf->memType == NVBUF_MEM_CUDA_DEVICE &&
+            !gst_nvdsvideotemplate_hip_fill(surf, self->gpu_id, HIP_FILL_R, HIP_FILL_G, HIP_FILL_B,
+                                            HIP_FILL_A))
+            return GST_FLOW_ERROR;
     }
     return GST_FLOW_OK;
 }
@@ -401,6 +443,9 @@ static void gst_nvdsvideotemplate_class_init(GstNvDsVideoTemplateClass *klass)
 
     trans_class->start = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_start);
     trans_class->stop = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_stop);
+    trans_class->set_caps = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_set_caps);
+    trans_class->fixate_caps = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_fixate_caps);
+    trans_class->sink_event = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_sink_event);
     trans_class->transform_ip = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_transform_ip);
     trans_class->passthrough_on_same_caps = FALSE;
 }

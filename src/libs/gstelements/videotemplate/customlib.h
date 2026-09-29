@@ -28,6 +28,11 @@ typedef struct NvDsCustomLibCreateParams {
 typedef void *(*NvDsCustomLibCreateFn)(NvDsCustomLibCreateParams *params);
 typedef void (*NvDsCustomLibDestroyFn)(void *ctx);
 typedef int (*NvDsCustomLibSetPropertyFn)(void *ctx, const char *key, const char *value);
+typedef int (*NvDsCustomLibSetInitParamsFn)(void *ctx, NvDsCustomLibCreateParams *params);
+typedef int (*NvDsCustomLibHandleEventFn)(void *ctx, GstEvent *event);
+/* Returns a full-reference caps; the caller owns it. Input caps are borrowed. */
+typedef GstCaps *(*NvDsCustomLibGetCompatibleCapsFn)(void *ctx, GstPadDirection direction,
+                                                     GstCaps *in_caps, GstCaps *other_caps);
 typedef int (*NvDsCustomLibProcessFn)(void *ctx, GstBuffer *inbuf);
 typedef char *(*NvDsCustomLibQueryFn)(void *ctx);
 
@@ -36,6 +41,9 @@ typedef struct NvDsCustomLib {
     void *ctx;
     NvDsCustomLibDestroyFn destroy;
     NvDsCustomLibSetPropertyFn set_property;
+    NvDsCustomLibSetInitParamsFn set_init_params;
+    NvDsCustomLibHandleEventFn handle_event;
+    NvDsCustomLibGetCompatibleCapsFn get_compatible_caps;
     NvDsCustomLibProcessFn process;
     NvDsCustomLibQueryFn query;
 } NvDsCustomLib;
@@ -46,6 +54,10 @@ gboolean nvds_customlib_open(NvDsCustomLib *lib, const char *path,
 void nvds_customlib_close(NvDsCustomLib *lib);
 int nvds_customlib_process(NvDsCustomLib *lib, GstBuffer *inbuf);
 int nvds_customlib_set_property(NvDsCustomLib *lib, const char *key, const char *value);
+int nvds_customlib_set_init_params(NvDsCustomLib *lib, NvDsCustomLibCreateParams *params);
+int nvds_customlib_handle_event(NvDsCustomLib *lib, GstEvent *event);
+GstCaps *nvds_customlib_get_compatible_caps(NvDsCustomLib *lib, GstPadDirection direction,
+                                            GstCaps *in_caps, GstCaps *other_caps);
 char *nvds_customlib_query(NvDsCustomLib *lib);
 char *nvds_customlib_query_path(const char *path);
 

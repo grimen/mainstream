@@ -28,6 +28,28 @@ int SetProperty(void *ctx, const char *key, const char *value)
     return 1;
 }
 
+int SetInitParams(void *ctx, NvDsCustomLibCreateParams *params)
+{
+    (void)ctx;
+    return params && params->in_caps && params->out_caps;
+}
+
+int HandleEvent(void *ctx, GstEvent *event)
+{
+    (void)ctx;
+    (void)event;
+    return 1;
+}
+
+GstCaps *GetCompatibleCaps(void *ctx, GstPadDirection direction, GstCaps *in_caps,
+                           GstCaps *other_caps)
+{
+    (void)ctx;
+    (void)direction;
+    (void)in_caps;
+    return gst_caps_ref(other_caps);
+}
+
 int ProcessBuffer(void *ctx, GstBuffer *inbuf)
 {
     (void)ctx;

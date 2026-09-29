@@ -23,6 +23,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <dlfcn.h>
 
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
@@ -38,6 +39,15 @@
 #ifndef FIXTURE_DIR
 #define FIXTURE_DIR "."
 #endif
+#ifndef CONTRACT_LIB
+#define CONTRACT_LIB ""
+#endif
+
+typedef struct {
+    guint created, initialized, events, processed, destroyed, properties, compatible_caps;
+    guint gpu_id;
+    gboolean caps_rgba, flags_received;
+} ContractStats;
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -347,6 +357,13 @@ static void test_identity_without_customlib(void)
     run_identity_pipeline(NULL, 3);
 }
 
+static void test_async_library_owns_output(void)
+{
+    g_setenv("CONTRACT_ASYNC", "1", TRUE);
+    run_identity_pipeline(CONTRACT_LIB, 1);
+    g_unsetenv("CONTRACT_ASYNC");
+}
+
 static void test_missing_customlib_fails_ready(void)
 {
     GError *err = NULL;
@@ -384,6 +401,86 @@ static void test_props_values_query(void)
     gst_object_unref(e);
 }
 
+/* DS template contract: init receives negotiated caps, events reach the library,
+ * repeated customlib-props reach SetProperty, and identity preserves pixels. */
+static void test_customlib_callbacks(void)
+{
+    void *module = dlopen(CONTRACT_LIB, RTLD_NOW | RTLD_LOCAL);
+    const ContractStats *(*get_stats)(void);
+    void (*reset_stats)(void);
+    const ContractStats *stats;
+    GstElement *pipe, *src, *sink;
+    GstSample *sample;
+    GstStateChangeReturn sr;
+    GError *err = NULL;
+    gchar *desc;
+
+    CHECK(module != NULL, "contract custom library loads");
+    if (!module)
+        return;
+    get_stats = dlsym(module, "ContractGetStats");
+    reset_stats = dlsym(module, "ContractResetStats");
+    CHECK(get_stats && reset_stats, "contract probes exported");
+    if (!get_stats || !reset_stats) {
+        dlclose(module);
+        return;
+    }
+    reset_stats();
+    desc = g_strdup_printf("appsrc name=s format=time caps=video/x-raw,format=RGBA,width=%d,"
+                           "height=%d,framerate=30/1 ! nvdsvideotemplate "
+                           "customlib-name=\"%s\" gpu-id=2 dummy-meta-insert=true "
+                           "fill-dummy-batch-meta=true customlib-props=mode:identity "
+                           "customlib-props=mode:identity ! appsink name=out sync=false",
+                           FRAME_W, FRAME_H, CONTRACT_LIB);
+    pipe = gst_parse_launch(desc, &err);
+    g_free(desc);
+    CHECK(pipe != NULL && err == NULL, "contract pipeline parses");
+    g_clear_error(&err);
+    if (!pipe) {
+        dlclose(module);
+        return;
+    }
+    src = gst_bin_get_by_name(GST_BIN(pipe), "s");
+    sink = gst_bin_get_by_name(GST_BIN(pipe), "out");
+    sr = gst_element_set_state(pipe, GST_STATE_PLAYING);
+    CHECK(sr != GST_STATE_CHANGE_FAILURE, "contract pipeline starts");
+    if (sr != GST_STATE_CHANGE_FAILURE && src && sink) {
+        CHECK(gst_app_src_push_buffer(GST_APP_SRC(src), make_rgba(PX, 0)) == GST_FLOW_OK,
+              "contract frame pushed");
+        sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 2 * GST_SECOND);
+        CHECK(sample != NULL, "contract frame received");
+        if (sample) {
+            CHECK(px_at(gst_sample_get_buffer(sample), 1, 1, 0) == PX,
+                  "contract library leaves pixels unchanged");
+            gst_sample_unref(sample);
+        }
+        CHECK(gst_app_src_end_of_stream(GST_APP_SRC(src)) == GST_FLOW_OK, "contract EOS");
+        {
+            GstBus *bus = gst_element_get_bus(pipe);
+            GstMessage *msg = gst_bus_timed_pop_filtered(bus, 2 * GST_SECOND, GST_MESSAGE_EOS);
+            CHECK(msg != NULL, "contract EOS received");
+            if (msg)
+                gst_message_unref(msg);
+            gst_object_unref(bus);
+        }
+    }
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    stats = get_stats();
+    CHECK(stats->created == 1 && stats->destroyed == 1, "library lifecycle once");
+    CHECK(stats->initialized >= 1 && stats->caps_rgba, "negotiated caps initialized");
+    CHECK(stats->compatible_caps >= 1, "compatible caps queried from custom library");
+    CHECK(stats->events >= 3, "stream events delivered");
+    CHECK(stats->processed == 1, "ProcessBuffer called once");
+    CHECK(stats->properties == 2, "repeated customlib-props delivered in order");
+    CHECK(stats->gpu_id == 2 && stats->flags_received, "create options delivered");
+    if (src)
+        gst_object_unref(src);
+    if (sink)
+        gst_object_unref(sink);
+    gst_object_unref(pipe);
+    dlclose(module);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -396,8 +493,10 @@ int main(int argc, char **argv)
     test_config_file_precedence();
     test_identity_customlib_passes_frames();
     test_identity_without_customlib();
+    test_async_library_owns_output();
     test_missing_customlib_fails_ready();
     test_props_values_query();
+    test_customlib_callbacks();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

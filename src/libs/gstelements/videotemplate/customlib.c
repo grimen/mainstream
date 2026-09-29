@@ -41,6 +41,10 @@ gboolean nvds_customlib_open(NvDsCustomLib *lib, const char *path,
     }
     lib->destroy = (NvDsCustomLibDestroyFn)dlsym(lib->dl, "DestroyCustomAlgoCtx");
     lib->set_property = (NvDsCustomLibSetPropertyFn)dlsym(lib->dl, "SetProperty");
+    lib->set_init_params = (NvDsCustomLibSetInitParamsFn)dlsym(lib->dl, "SetInitParams");
+    lib->handle_event = (NvDsCustomLibHandleEventFn)dlsym(lib->dl, "HandleEvent");
+    lib->get_compatible_caps =
+        (NvDsCustomLibGetCompatibleCapsFn)dlsym(lib->dl, "GetCompatibleCaps");
     lib->process = (NvDsCustomLibProcessFn)dlsym(lib->dl, "ProcessBuffer");
     lib->query = (NvDsCustomLibQueryFn)dlsym(lib->dl, "QueryProperties");
     return TRUE;
@@ -70,6 +74,28 @@ int nvds_customlib_set_property(NvDsCustomLib *lib, const char *key, const char 
     if (!lib || !lib->set_property)
         return 1;
     return lib->set_property(lib->ctx, key, value);
+}
+
+int nvds_customlib_set_init_params(NvDsCustomLib *lib, NvDsCustomLibCreateParams *params)
+{
+    if (!lib || !lib->set_init_params)
+        return 1;
+    return lib->set_init_params(lib->ctx, params);
+}
+
+int nvds_customlib_handle_event(NvDsCustomLib *lib, GstEvent *event)
+{
+    if (!lib || !lib->handle_event)
+        return 1;
+    return lib->handle_event(lib->ctx, event);
+}
+
+GstCaps *nvds_customlib_get_compatible_caps(NvDsCustomLib *lib, GstPadDirection direction,
+                                            GstCaps *in_caps, GstCaps *other_caps)
+{
+    if (!lib || !lib->get_compatible_caps)
+        return NULL;
+    return lib->get_compatible_caps(lib->ctx, direction, in_caps, other_caps);
 }
 
 char *nvds_customlib_query(NvDsCustomLib *lib)
