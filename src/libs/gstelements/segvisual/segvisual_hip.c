@@ -23,4 +23,16 @@ gboolean gst_nv_segvisual_hip_overlay(NvBufSurface *surf, const gint *class_map,
     (void)alpha;
     return FALSE;
 }
+
+gboolean gst_nv_segvisual_hip_overlay_mask(NvBufSurface *surf, const NvOSD_MaskParams *mask,
+                                           const NvOSD_RectParams *rect, gint class_id,
+                                           guint8 alpha)
+{
+    (void)surf;
+    (void)mask;
+    (void)rect;
+    (void)class_id;
+    (void)alpha;
+    return FALSE;
+}
 #endif

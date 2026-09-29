@@ -19,6 +19,8 @@
 #include "nvbufsurface.h"
 
 #include <string.h>
+#include <math.h>
+#include <limits.h>
 
 #define DEFAULT_GPU_ID 0
 #define DEFAULT_WIDTH 1280
@@ -202,7 +204,16 @@ static void overlay_one_mask(GstVideoFrame *f, const NvDsObjectMeta *obj, guint8
     if (!f || !obj)
         return;
     mp = &obj->mask_params;
-    if (!mp->data || mp->width == 0 || mp->height == 0)
+    if (!mp->data || mp->width == 0 || mp->height == 0 || mp->width > INT_MAX ||
+        mp->height > INT_MAX || (gsize)mp->width * mp->height > mp->size / sizeof(float) ||
+        !isfinite(obj->rect_params.left) || !isfinite(obj->rect_params.top) ||
+        !isfinite(obj->rect_params.width) || !isfinite(obj->rect_params.height) ||
+        obj->rect_params.left < -2147483648.0f ||
+        obj->rect_params.left >= 2147483648.0f ||
+        obj->rect_params.top < -2147483648.0f ||
+        obj->rect_params.top >= 2147483648.0f ||
+        obj->rect_params.width >= 2147483648.0f ||
+        obj->rect_params.height >= 2147483648.0f)
         return;
     W = (gint)GST_VIDEO_FRAME_WIDTH(f);
     H = (gint)GST_VIDEO_FRAME_HEIGHT(f);
@@ -218,8 +229,8 @@ static void overlay_one_mask(GstVideoFrame *f, const NvDsObjectMeta *obj, guint8
         rw = (gint)mp->width;
     if (rh <= 0)
         rh = (gint)mp->height;
-    x1 = x0 + rw;
-    y1 = y0 + rh;
+    x1 = (gint)MIN((gint64)x0 + rw, (gint64)W);
+    y1 = (gint)MIN((gint64)y0 + rh, (gint64)H);
     if (x0 < 0)
         x0 = 0;
     if (y0 < 0)
@@ -231,12 +242,13 @@ static void overlay_one_mask(GstVideoFrame *f, const NvDsObjectMeta *obj, guint8
     cls = obj->class_id > 0 ? obj->class_id : 1;
     class_rgb(cls, &cr, &cg, &cb);
     for (y = y0; y < y1; y++) {
-        guint my = (guint)(y - (gint)obj->rect_params.top) * mp->height / (guint)(rh > 0 ? rh : 1);
+        guint my = (guint)(((guint64)((gint64)y - (gint)obj->rect_params.top) * mp->height) /
+                           (guint)(rh > 0 ? rh : 1));
         if (my >= mp->height)
             my = mp->height - 1;
         for (x = x0; x < x1; x++) {
-            guint mx =
-                (guint)(x - (gint)obj->rect_params.left) * mp->width / (guint)(rw > 0 ? rw : 1);
+            guint mx = (guint)(((guint64)((gint64)x - (gint)obj->rect_params.left) * mp->width) /
+                               (guint)(rw > 0 ? rw : 1));
             float v;
             guint8 *px;
             if (mx >= mp->width)
@@ -268,6 +280,29 @@ static void overlay_obj_masks(GstVideoFrame *f, NvDsBatchMeta *batch, guint8 a)
     }
 }
 
+static gboolean overlay_obj_masks_hip(NvBufSurface *surf, NvDsBatchMeta *batch, guint8 a)
+{
+    if (a == 0)
+        return TRUE;
+    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
+        NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
+        if (!fm)
+            continue;
+        for (NvDsObjectMetaList *ol = fm->obj_meta_list; ol; ol = ol->next) {
+            NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+            if (!obj || !obj->mask_params.data || !obj->mask_params.width ||
+                !obj->mask_params.height ||
+                (gsize)obj->mask_params.width * obj->mask_params.height >
+                    obj->mask_params.size / sizeof(float))
+                continue;
+            if (!gst_nv_segvisual_hip_overlay_mask(surf, &obj->mask_params, &obj->rect_params,
+                                                   obj->class_id, a))
+                return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 static GstFlowReturn gst_nvsegvisual_transform_frame_ip(GstVideoFilter *filter,
                                                         GstVideoFrame *frame)
 {
@@ -277,15 +312,19 @@ static GstFlowReturn gst_nvsegvisual_transform_frame_ip(GstVideoFilter *filter,
     NvDsInferSegmentationMeta *seg;
     NvBufSurface *surf;
     guint8 a = alpha_u8(self->alpha);
-    gboolean hip = FALSE;
 
-    if (!batch)
+    if (!batch || a == 0)
         return GST_FLOW_OK;
     seg = find_segmeta(self, batch);
     surf = peek_surf(buf);
-    if (seg && surf && surf->memType == NVBUF_MEM_CUDA_DEVICE)
-        hip = gst_nv_segvisual_hip_overlay(surf, seg->class_map, seg->width, seg->height, a);
-    if (!hip && seg)
+    if (surf && surf->memType == NVBUF_MEM_CUDA_DEVICE) {
+        if ((seg && !gst_nv_segvisual_hip_overlay(surf, seg->class_map, seg->width, seg->height,
+                                                  a)) ||
+            !overlay_obj_masks_hip(surf, batch, a))
+            return GST_FLOW_ERROR;
+        return GST_FLOW_OK;
+    }
+    if (seg)
         overlay_class_map(frame, seg->class_map, seg->width, seg->height, a);
     overlay_obj_masks(frame, batch, a);
     return GST_FLOW_OK;

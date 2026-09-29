@@ -17,6 +17,7 @@
 #include "gstnvdsmeta.h"
 #include "gstnvdsinfer.h"
 #include "nvbufsurface.h"
+#include <hip/hip_runtime_api.h>
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -139,6 +140,35 @@ static void attach_all_class1(GstBuffer *buf, guint mw, guint mh)
     }
 }
 
+static void attach_object_mask(GstBuffer *buf)
+{
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    NvDsObjectMeta *obj = nvds_acquire_obj_meta_from_pool(batch);
+    NvDsMeta *m;
+    nvds_add_frame_meta_to_batch(batch, frame);
+    obj->rect_params.left = 4;
+    obj->rect_params.top = 4;
+    obj->rect_params.width = 8;
+    obj->rect_params.height = 8;
+    obj->class_id = 1;
+    obj->mask_params.width = 4;
+    obj->mask_params.height = 4;
+    obj->mask_params.threshold = 0.5f;
+    obj->mask_params.size = 16 * sizeof(float);
+    obj->mask_params.data = g_new0(float, 16);
+    obj->mask_params.data[0] = 1.0f;
+    obj->mask_params.data[1] = 1.0f;
+    obj->mask_params.data[4] = 1.0f;
+    obj->mask_params.data[5] = 1.0f;
+    nvds_add_obj_meta_to_frame(frame, obj, NULL);
+    m = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                 nvds_batch_meta_release_func);
+    CHECK(m != NULL, "attach object mask metadata");
+    if (m)
+        m->meta_type = NVDS_BATCH_GST_META;
+}
+
 static guint8 surf_r_at(NvBufSurface *s, gint x, gint y)
 {
     NvBufSurfaceParams *sp;
@@ -196,14 +226,59 @@ static void test_device_overlay(void)
     gst_object_unref(seg);
 }
 
+static void test_device_object_mask(void)
+{
+    GstElement *seg = gst_element_factory_make("nvsegvisual", NULL);
+    GstBuffer *in, *out;
+    NvBufSurface *s;
+    GstHarness *h;
+    guint64 d2d0;
+    CHECK(seg != NULL, "mask factory");
+    if (!seg)
+        return;
+    g_object_set(seg, "alpha", 1.0f, NULL);
+    in = make_device_black(32, 32);
+    CHECK(in != NULL, "mask CUDA_DEVICE frame");
+    if (!in) {
+        gst_object_unref(seg);
+        return;
+    }
+    attach_object_mask(in);
+    d2d0 = gst_nv_segvisual_hip_d2d_count();
+    h = gst_harness_new_with_element(seg, "sink", "src");
+    gst_harness_set_caps_str(h, "video/x-raw,format=RGBA,width=32,height=32,framerate=30/1",
+                             "video/x-raw,format=RGBA,width=32,height=32,framerate=30/1");
+    CHECK(gst_harness_push(h, in) == GST_FLOW_OK, "push device object mask");
+    out = gst_harness_try_pull(h);
+    CHECK(out != NULL, "device object mask output");
+    s = out ? gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(out), nvq()) : NULL;
+    CHECK(s != NULL, "mask output keeps device surface");
+    if (s) {
+        CHECK(surf_r_at(s, 5, 5) == 255, "mask above threshold painted on device");
+        CHECK(surf_r_at(s, 9, 5) == 0, "mask below threshold stays black on device");
+        CHECK(surf_r_at(s, 1, 1) == 0, "outside rectangle stays black on device");
+        CHECK(s->surfaceList[0].mappedAddr.cudaPtr == NULL,
+              "temporary HIP surface mapping released");
+    }
+    CHECK(gst_nv_segvisual_hip_d2d_count() > d2d0, "mask executed on HIP path");
+    if (out)
+        gst_buffer_unref(out);
+    gst_harness_teardown(h);
+    gst_object_unref(seg);
+}
+
 int main(int argc, char **argv)
 {
     GstBuffer *probe;
+    hipDeviceProp_t prop;
+    int device = 0;
     gst_init(&argc, &argv);
     if (!gst_nv_segvisual_hip_available()) {
         printf("SKIP no HIP device\n");
         return 0;
     }
+    if (hipGetDevice(&device) == hipSuccess && hipGetDeviceProperties(&prop, device) == hipSuccess)
+        printf("HIP device %d: %s (%s)\n", device, prop.name, prop.gcnArchName);
     CHECK(gst_nvsegvisual_register(NULL), "register");
     probe = make_device_black(16, 16);
     if (!probe) {
@@ -212,6 +287,7 @@ int main(int argc, char **argv)
     }
     gst_buffer_unref(probe);
     test_device_overlay();
+    test_device_object_mask();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
