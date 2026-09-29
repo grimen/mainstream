@@ -151,6 +151,22 @@ static int dest_y_ok(NvBufSurface *s, guint8 expect)
     return 1;
 }
 
+/* NV12's chroma plane is part of the public surface, even when the luma
+ * plane travels through HIP. Read it independently through the surface API. */
+static int dest_uv_ok(NvBufSurface *s, guint8 expect)
+{
+    NvBufSurfaceParams *sp;
+    guint8 *uv;
+    int ok;
+    if (!s || NvBufSurfaceSyncForCpu(s, 0, 1) != 0 || NvBufSurfaceMap(s, 0, 1, NVBUF_MAP_READ) != 0)
+        return 0;
+    sp = &s->surfaceList[0];
+    uv = sp->mappedAddr.addr[1];
+    ok = uv && uv[0] == expect && uv[sp->planeParams.pitch[1] + 1] == expect;
+    NvBufSurfaceUnMap(s, 0, 1);
+    return ok;
+}
+
 typedef struct {
     GAsyncQueue *q;
 } RecvCtx;
@@ -264,6 +280,8 @@ static void check_dest(GstBuffer *out, guint expect_gpu, guint8 expect_y, const 
     CHECK(ds->gpuId == expect_gpu, msg);
     snprintf(msg, sizeof msg, "%s HIP acquire dest Y", tag);
     CHECK(dest_y_ok(ds, expect_y), msg);
+    snprintf(msg, sizeof msg, "%s dest NV12 UV", tag);
+    CHECK(dest_uv_ok(ds, 128), msg);
 }
 
 static void test_same_gpu_d2d(void)
@@ -320,6 +338,32 @@ static void test_peer(void)
     }
 }
 
+static void test_no_format_conversion(void)
+{
+    GstBuffer *in = make_device_nv12(0, 32, 32, 77);
+    NvBufSurfaceCreateParams p = {0};
+    NvBufSurface *dst = NULL;
+    NvBufSurface *src;
+    CHECK(in != NULL, "NV12 input for no-conversion contract");
+    if (!in)
+        return;
+    src = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(in), nvq());
+    p.gpuId = 0;
+    p.width = 32;
+    p.height = 32;
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    CHECK(NvBufSurfaceCreate(&dst, 1, &p) == 0 && dst,
+          "RGBA destination for no-conversion contract");
+    if (dst) {
+        CHECK(!gst_nv_xfer_copy_surface(src, dst, -1),
+              "nvdsxfer rejects NV12-to-RGBA surface copy");
+        NvBufSurfaceDestroy(dst);
+    }
+    gst_buffer_unref(in);
+}
+
 int main(int argc, char **argv)
 {
     GstBuffer *probe;
@@ -336,6 +380,7 @@ int main(int argc, char **argv)
     }
     gst_buffer_unref(probe);
     test_same_gpu_d2d();
+    test_no_format_conversion();
     if (hip_n() < 2)
         printf("peer: only one HIP device (D2D still required)\n");
     else

@@ -125,7 +125,7 @@ Contract: frozen `includes/nvbufsurface.h`, `includes/nvbufsurftransform.h`. Sea
 | `NvBufSurfTransformSyncObjFromFile` | `done · partial` | S | cpu | returns Unsupported (debug stub) | `nvbufsurftransform.c` #313 |
 | Gst bufferpool (`gst_nvds_buffer_pool_*`) | `done · partial` | S | gpu | gst_helper + HIP/VA pool | `src/libs/gst_helper/` #314 |
 | `NvDsMemoryAllocator` | `done · full` | — | gpu | `hipMalloc` / host | `src/libs/mem_allocator/` #96 |
-| `nvdsxfer` / `nvdsucx` | `done · partial` | M | gpu | HIP peer copy / dmabuf / OSS UCX | `gstelements/nvdsxfer/` `nvdsucx/` #213 #315 |
+| `nvdsxfer` / `nvdsucx` | `done · full` | — | gpu | HIP peer copy / dmabuf / OSS UCX | `gstelements/nvdsxfer/` `nvdsucx/` #213 #315 |
 
 ---
 
