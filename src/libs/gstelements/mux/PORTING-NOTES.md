@@ -23,8 +23,7 @@ CUDA line-by-line port.
   bands on the host blit path; `gpu-id` is passed to NvBufSurface allocation;
   `nvbuf-memory-type` selects default/device/pinned/unified memory, with the
   existing SYSTEM fallback when VA is unavailable. Defaults are false, false,
-  0, and 0. Padding currently uses host mapping even with a device output;
-  its HIP/VA path needs an AMD run before this story can be marked full.
+  0, and 0. HIP padding on a device output is verified on RX 7900 XT (#335).
 - Request sink pads `sink_%u`, always-present `src`. Demux: always `sink`,
   request `src_%u`.
 - Audio, DS 9.1 shape (#336, fork `gstnvstreammux.cpp` +
@@ -97,6 +96,11 @@ CUDA line-by-line port.
   file-loop reuse. The two-source import regression uses public
   `NvBufSurfaceGetMapParams` / `NvBufSurfaceImport` and checks both scaled
   batch slots and source IDs in `test_nvstreammux_gpu`.
+- Different NV12, I420, and RGBA sink formats may share a batch: when the
+  first sink selects the batch format, HIP converts later device-only inputs
+  into that format without a host download. Mixed host inputs upload each
+  source plane and convert on HIP. The RX 7900 XT test covers device NV12 to
+  RGBA, host RGBA to padded NV12, and black-band luma/chroma (#335).
 - `NvDsBatchMeta` via libnvds_meta + libnvdsgst_meta: `frame-num` (per-pad
   counter from 0), `source-id` / `pad_index` from `sink_%u`.
 - `nvstreamdemux` splits a batch by `pad_index` onto `src_%u`, copying one
@@ -179,9 +183,6 @@ Fork `BatchPolicy::synchronize_buffers_in_pad`, `NvTimeSync::get_synch_info`
   attached surfaces until downstream releases them; HIP and host paths support
   the documented nearest, bilinear, cubic, area, and Lanczos choices. VIC is
   accepted and mapped to HIP when available or the host fallback otherwise.
-- HIP device-to-device and host-to-device composition include aspect-preserving
-  padding for device-backed output. The real AMD hardware gate is still required
-  before this PARITY leaf can move to `done · full`.
 - `num-surfaces-per-frame` > 1 field-weaved compose.
 - `dropped` signal.
 - Shared-memory wrap of batched NVMM surfaces (demux currently copies; see

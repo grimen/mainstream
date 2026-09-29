@@ -114,6 +114,125 @@ static int read_dev_y(NvBufSurface *s, guint index, guint8 *out)
     return 1;
 }
 
+static GstBuffer *make_device_nv12_buf(guint w, guint h, guint8 yval);
+static GQuark nvq(void);
+
+static int read_dev_pixel(NvBufSurface *s, guint index, guint plane, guint x, guint y, guint8 *out,
+                          guint bytes)
+{
+    if (!s || !out || index >= s->batchSize ||
+        plane >= s->surfaceList[index].planeParams.num_planes)
+        return 0;
+    NvBufSurfaceParams *sp = &s->surfaceList[index];
+    if (x >= sp->planeParams.width[plane] || y >= sp->planeParams.height[plane] ||
+        bytes > sp->planeParams.bytesPerPix[plane])
+        return 0;
+    if (NvBufSurfaceSyncForCpu(s, (int)index, (int)plane) != 0 ||
+        NvBufSurfaceMap(s, (int)index, (int)plane, NVBUF_MAP_READ) != 0)
+        return 0;
+    guint8 *data = sp->mappedAddr.addr[plane];
+    if (data)
+        memcpy(out,
+               data + y * sp->planeParams.pitch[plane] + x * sp->planeParams.bytesPerPix[plane],
+               bytes);
+    NvBufSurfaceUnMap(s, (int)index, (int)plane);
+    return data != NULL;
+}
+
+static void test_device_compose_padding_and_format(void)
+{
+    GstBuffer *in = make_device_nv12_buf(16, 8, 81);
+    GstBuffer *host_rgba = NULL;
+    GstBuffer *i420_input = NULL;
+    NvBufSurfaceCreateParams p = {0};
+    NvBufSurface *padded = NULL, *rgba = NULL, *i420 = NULL;
+    p.width = p.height = 32;
+    p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    CHECK(in != NULL, "NV12 device source for padding and format conversion");
+    CHECK(NvBufSurfaceCreate(&padded, 1, &p) == 0, "NV12 device padding destination");
+    if (in && padded) {
+        guint8 top = 0, middle = 0, uv[2] = {0};
+        CHECK(gst_nv_mux_hip_compose_frame(in, NULL, padded, 0, TRUE, 0),
+              "device NV12 aspect-preserving padding");
+        CHECK(read_dev_pixel(padded, 0, 0, 16, 0, &top, 1) && top == 16,
+              "padding band uses video black luma");
+        CHECK(read_dev_pixel(padded, 0, 0, 16, 16, &middle, 1) && middle == 81,
+              "padding center retains device source luma");
+        CHECK(read_dev_pixel(padded, 0, 1, 8, 0, uv, 2) && uv[0] == 128 && uv[1] == 128,
+              "padding band uses neutral chroma");
+    }
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    CHECK(NvBufSurfaceCreate(&rgba, 1, &p) == 0, "RGBA device destination");
+    if (in && rgba) {
+        guint8 pixel[4] = {0};
+        CHECK(gst_nv_mux_hip_compose_frame(in, NULL, rgba, 0, FALSE, 0),
+              "device NV12 source converts into RGBA batch slot");
+        CHECK(read_dev_pixel(rgba, 0, 0, 16, 16, pixel, 4) && pixel[0] >= 74 && pixel[0] <= 78 &&
+                  pixel[1] == pixel[0] && pixel[2] == pixel[0] && pixel[3] == 255,
+              "converted device RGBA pixel matches neutral NV12 source");
+    }
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, 16, 8);
+    host_rgba = gst_buffer_new_allocate(NULL, info.size, NULL);
+    if (host_rgba) {
+        GstVideoFrame vf;
+        if (gst_video_frame_map(&vf, &info, host_rgba, GST_MAP_WRITE)) {
+            for (guint y = 0; y < 8; y++)
+                for (guint x = 0; x < 16; x++) {
+                    guint8 *px = GST_VIDEO_FRAME_PLANE_DATA(&vf, 0) +
+                                 y * GST_VIDEO_FRAME_PLANE_STRIDE(&vf, 0) + x * 4;
+                    px[0] = 255;
+                    px[1] = px[2] = 0;
+                    px[3] = 255;
+                }
+            gst_video_frame_unmap(&vf);
+        }
+        guint8 yval = 0, chroma[2] = {0};
+        guint64 h2d_before = gst_nv_mux_hip_h2d_count();
+        CHECK(padded && gst_nv_mux_hip_compose_frame(host_rgba, &info, padded, 0, TRUE, 0),
+              "host RGBA converts into padded NV12 device batch slot");
+        CHECK(gst_nv_mux_hip_h2d_count() > h2d_before, "mixed host input uploads to HIP");
+        CHECK(padded && read_dev_pixel(padded, 0, 0, 16, 16, &yval, 1) && yval == 82,
+              "converted red center has BT.601 luma");
+        CHECK(padded && read_dev_pixel(padded, 0, 1, 8, 8, chroma, 2) && chroma[0] == 90 &&
+                  chroma[1] == 240,
+              "converted red center has BT.601 chroma");
+        p.colorFormat = NVBUF_COLOR_FORMAT_YUV420;
+        CHECK(NvBufSurfaceCreate(&i420, 1, &p) == 0, "I420 device destination");
+        if (i420) {
+            guint8 u = 0, v = 0, pixel[4] = {0};
+            CHECK(gst_nv_mux_hip_compose_frame(host_rgba, &info, i420, 0, TRUE, 0),
+                  "host RGBA converts into padded I420 device batch slot");
+            CHECK(read_dev_pixel(i420, 0, 1, 8, 8, &u, 1) && u == 90 &&
+                      read_dev_pixel(i420, 0, 2, 8, 8, &v, 1) && v == 240,
+                  "I420 batch slot stores separate chroma planes");
+            i420_input = gst_buffer_new();
+            if (i420_input)
+                gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(i420_input), nvq(), i420, NULL);
+            CHECK(i420_input && rgba &&
+                      gst_nv_mux_hip_compose_frame(i420_input, NULL, rgba, 0, FALSE, 0),
+                  "device I420 source converts into RGBA batch slot");
+            CHECK(rgba && read_dev_pixel(rgba, 0, 0, 16, 16, pixel, 4) && pixel[0] >= 253 &&
+                      pixel[1] <= 2 && pixel[2] <= 2 && pixel[3] == 255,
+                  "device I420 source retains red center through HIP conversion");
+        }
+    }
+    if (in)
+        gst_buffer_unref(in);
+    if (padded)
+        NvBufSurfaceDestroy(padded);
+    if (rgba)
+        NvBufSurfaceDestroy(rgba);
+    if (host_rgba)
+        gst_buffer_unref(host_rgba);
+    if (i420_input)
+        gst_buffer_unref(i420_input);
+    if (i420)
+        NvBufSurfaceDestroy(i420);
+}
+
 static GQuark nvq(void)
 {
     return g_quark_from_static_string("nvbufsurface");
@@ -482,6 +601,7 @@ int main(int argc, char **argv)
     CHECK(gst_nvmultistream_register(NULL), "register nvstreammux");
     test_device_inputs_d2d_no_h2d();
     test_two_imported_sources_device_only();
+    test_device_compose_padding_and_format();
     test_device_compose_clears_stale_hip_error();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
