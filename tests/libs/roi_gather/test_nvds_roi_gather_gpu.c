@@ -32,12 +32,85 @@ static int hip_n(void)
 #endif
 }
 
+#ifdef __HIP_PLATFORM_AMD__
+static void test_device_batch(int bilinear)
+{
+    NvBufSurface *src = NULL, *dst = NULL;
+    NvBufSurfaceCreateParams p;
+    memset(&p, 0, sizeof(p));
+    p.width = 4;
+    p.height = 4;
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    p.isContiguous = 1; /* Force linear HIP storage, not CPU-mappable VA storage. */
+    CHECK(NvBufSurfaceCreate(&src, 2, &p) == 0, "device source batch");
+    p.width = 5;
+    p.height = 3;
+    CHECK(NvBufSurfaceCreate(&dst, 3, &p) == 0, "device destination batch");
+    if (!src || !dst)
+        goto cleanup;
+    CHECK(NvBufSurfaceMap(src, 1, 0, NVBUF_MAP_READ) == -1,
+          "source is device-only, with no host fallback");
+    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_WRITE) == -1,
+          "destination is device-only, with no host fallback");
+
+    uint8_t host[4 * 4 * 4];
+    memset(host, 0, sizeof(host));
+    const uint8_t one[4] = {17, 93, 151, 77};
+    const uint8_t two[4] = {211, 31, 57, 199};
+    memcpy(host + (1 * 4 + 1) * 4, one, 4);
+    memcpy(host + (2 * 4 + 2) * 4, two, 4);
+    const uint8_t corners[4][4] = {
+        {0, 40, 80, 120}, {40, 80, 120, 160}, {80, 120, 160, 200}, {120, 160, 200, 240}};
+    memcpy(host + (2 * 4 + 0) * 4, corners[0], 4);
+    memcpy(host + (2 * 4 + 1) * 4, corners[1], 4);
+    memcpy(host + (3 * 4 + 0) * 4, corners[2], 4);
+    memcpy(host + (3 * 4 + 1) * 4, corners[3], 4);
+    NvBufSurfaceParams *sp = &src->surfaceList[1];
+    CHECK(hipMemcpy2D(sp->dataPtr, sp->planeParams.pitch[0], host, 16, 16, 4,
+                      hipMemcpyHostToDevice) == hipSuccess,
+          "upload selected source batch item");
+    NvDsRoiBox rois[3] = {{1, 1, 1, 1}, {2, 2, 1, 1}, {0, 2, 2, 2}};
+    CHECK(nvds_roi_gather(src, 1, rois, 3, dst, bilinear) == 0,
+          "device-to-device packed ROI gather");
+    for (int i = 0; i < 3; i++) {
+        uint8_t result[5 * 3 * 4];
+        NvBufSurfaceParams *dp = &dst->surfaceList[i];
+        CHECK(hipMemcpy2D(result, 20, dp->dataPtr, dp->planeParams.pitch[0], 20, 3,
+                          hipMemcpyDeviceToHost) == hipSuccess,
+              "download packed device ROI");
+        if (i < 2) {
+            const uint8_t *want = i == 0 ? one : two;
+            for (int pixel = 0; pixel < 15; pixel++)
+                CHECK(memcmp(result + pixel * 4, want, 4) == 0,
+                      "every output pixel equals the selected crop pixel");
+        }
+        else {
+            const uint8_t center_bilinear[4] = {60, 100, 140, 180};
+            const uint8_t *want = bilinear ? center_bilinear : corners[0];
+            CHECK(memcmp(result + (1 * 5 + 2) * 4, want, 4) == 0,
+                  "center pixel follows bilinear or nearest crop sampling");
+        }
+    }
+cleanup:
+    if (src)
+        NvBufSurfaceDestroy(src);
+    if (dst)
+        NvBufSurfaceDestroy(dst);
+}
+#endif
+
 int main(void)
 {
     if (hip_n() <= 0) {
         printf("SKIP no HIP device\n");
         return 0;
     }
+#ifdef __HIP_PLATFORM_AMD__
+    test_device_batch(0);
+    test_device_batch(1);
+#endif
     NvBufSurface *src = NULL, *dst = NULL;
     NvBufSurfaceCreateParams p;
     memset(&p, 0, sizeof(p));
