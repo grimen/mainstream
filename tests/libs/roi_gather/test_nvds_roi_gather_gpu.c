@@ -99,6 +99,72 @@ cleanup:
     if (dst)
         NvBufSurfaceDestroy(dst);
 }
+
+static void test_mixed_memory(int source_device)
+{
+    NvBufSurface *src = NULL, *dst = NULL;
+    NvBufSurfaceCreateParams p;
+    memset(&p, 0, sizeof(p));
+    p.width = 4;
+    p.height = 4;
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = source_device ? NVBUF_MEM_CUDA_DEVICE : NVBUF_MEM_SYSTEM;
+    p.isContiguous = source_device;
+    CHECK(NvBufSurfaceCreate(&src, 1, &p) == 0, "mixed source allocation");
+    p.width = 5;
+    p.height = 3;
+    p.memType = source_device ? NVBUF_MEM_SYSTEM : NVBUF_MEM_CUDA_DEVICE;
+    p.isContiguous = !source_device;
+    CHECK(NvBufSurfaceCreate(&dst, 1, &p) == 0, "mixed destination allocation");
+    if (!src || !dst)
+        goto cleanup;
+
+    uint8_t host[4 * 4 * 4] = {0};
+    const uint8_t color[4] = {23, 87, 149, 203};
+    memcpy(host + (1 * 4 + 1) * 4, color, 4);
+    NvBufSurfaceParams *sp = &src->surfaceList[0];
+    if (source_device) {
+        CHECK(NvBufSurfaceMap(src, 0, 0, NVBUF_MAP_READ) == -1,
+              "mixed source device cannot use CPU fallback");
+        CHECK(hipMemcpy2D(sp->dataPtr, sp->planeParams.pitch[0], host, 16, 16, 4,
+                          hipMemcpyHostToDevice) == hipSuccess,
+              "mixed device source upload");
+    }
+    else {
+        CHECK(NvBufSurfaceMap(src, 0, 0, NVBUF_MAP_WRITE) == 0, "mixed host source map");
+        uint8_t *mapped = (uint8_t *)sp->mappedAddr.addr[0];
+        for (int y = 0; y < 4; y++)
+            memcpy(mapped + (size_t)y * sp->planeParams.pitch[0], host + y * 16, 16);
+        CHECK(NvBufSurfaceUnMap(src, 0, 0) == 0, "mixed host source unmap");
+        CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_WRITE) == -1,
+              "mixed destination device cannot use CPU fallback");
+    }
+
+    NvDsRoiBox roi = {1, 1, 1, 1};
+    CHECK(nvds_roi_gather(src, 0, &roi, 1, dst, 1) == 0, "mixed host/device bilinear gather");
+    uint8_t result[5 * 3 * 4];
+    NvBufSurfaceParams *dp = &dst->surfaceList[0];
+    if (source_device) {
+        CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "mixed host destination map");
+        const uint8_t *mapped = (const uint8_t *)dp->mappedAddr.addr[0];
+        for (int y = 0; y < 3; y++)
+            memcpy(result + y * 20, mapped + (size_t)y * dp->planeParams.pitch[0], 20);
+        CHECK(NvBufSurfaceUnMap(dst, 0, 0) == 0, "mixed host destination unmap");
+    }
+    else {
+        CHECK(hipMemcpy2D(result, 20, dp->dataPtr, dp->planeParams.pitch[0], 20, 3,
+                          hipMemcpyDeviceToHost) == hipSuccess,
+              "mixed device destination download");
+    }
+    for (int pixel = 0; pixel < 15; pixel++)
+        CHECK(memcmp(result + pixel * 4, color, 4) == 0, "mixed memory output matches source crop");
+cleanup:
+    if (src)
+        NvBufSurfaceDestroy(src);
+    if (dst)
+        NvBufSurfaceDestroy(dst);
+}
 #endif
 
 int main(void)
@@ -110,6 +176,8 @@ int main(void)
 #ifdef __HIP_PLATFORM_AMD__
     test_device_batch(0);
     test_device_batch(1);
+    test_mixed_memory(0);
+    test_mixed_memory(1);
 #endif
     NvBufSurface *src = NULL, *dst = NULL;
     NvBufSurfaceCreateParams p;
