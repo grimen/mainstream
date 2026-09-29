@@ -193,6 +193,21 @@ static void overlay_class_map(GstVideoFrame *f, const gint *map, guint mw, guint
     }
 }
 
+static gboolean valid_mask(const NvDsObjectMeta *obj)
+{
+    const NvOSD_MaskParams *mp;
+    if (!obj)
+        return FALSE;
+    mp = &obj->mask_params;
+    return mp->data && mp->width > 0 && mp->height > 0 && mp->width <= INT_MAX &&
+           mp->height <= INT_MAX && (gsize)mp->width * mp->height <= mp->size / sizeof(float) &&
+           isfinite(obj->rect_params.left) && isfinite(obj->rect_params.top) &&
+           isfinite(obj->rect_params.width) && isfinite(obj->rect_params.height) &&
+           obj->rect_params.left >= -2147483648.0f && obj->rect_params.left < 2147483648.0f &&
+           obj->rect_params.top >= -2147483648.0f && obj->rect_params.top < 2147483648.0f &&
+           obj->rect_params.width < 2147483648.0f && obj->rect_params.height < 2147483648.0f;
+}
+
 static void overlay_one_mask(GstVideoFrame *f, const NvDsObjectMeta *obj, guint8 a)
 {
     const NvOSD_MaskParams *mp;
@@ -201,20 +216,9 @@ static void overlay_one_mask(GstVideoFrame *f, const NvDsObjectMeta *obj, guint8
     guint8 *p;
     gint stride;
     gint cls;
-    if (!f || !obj)
+    if (!f || !valid_mask(obj))
         return;
     mp = &obj->mask_params;
-    if (!mp->data || mp->width == 0 || mp->height == 0 || mp->width > INT_MAX ||
-        mp->height > INT_MAX || (gsize)mp->width * mp->height > mp->size / sizeof(float) ||
-        !isfinite(obj->rect_params.left) || !isfinite(obj->rect_params.top) ||
-        !isfinite(obj->rect_params.width) || !isfinite(obj->rect_params.height) ||
-        obj->rect_params.left < -2147483648.0f ||
-        obj->rect_params.left >= 2147483648.0f ||
-        obj->rect_params.top < -2147483648.0f ||
-        obj->rect_params.top >= 2147483648.0f ||
-        obj->rect_params.width >= 2147483648.0f ||
-        obj->rect_params.height >= 2147483648.0f)
-        return;
     W = (gint)GST_VIDEO_FRAME_WIDTH(f);
     H = (gint)GST_VIDEO_FRAME_HEIGHT(f);
     p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
@@ -280,25 +284,31 @@ static void overlay_obj_masks(GstVideoFrame *f, NvDsBatchMeta *batch, guint8 a)
     }
 }
 
-static gboolean overlay_obj_masks_hip(NvBufSurface *surf, NvDsBatchMeta *batch, guint8 a)
+static NvDsInferSegmentationMeta *segmeta_from_frame(GstNvSegVisual *self, NvDsFrameMeta *fm)
 {
-    if (a == 0)
-        return TRUE;
-    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
-        NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
-        if (!fm)
-            continue;
-        for (NvDsObjectMetaList *ol = fm->obj_meta_list; ol; ol = ol->next) {
-            NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
-            if (!obj || !obj->mask_params.data || !obj->mask_params.width ||
-                !obj->mask_params.height ||
-                (gsize)obj->mask_params.width * obj->mask_params.height >
-                    obj->mask_params.size / sizeof(float))
-                continue;
-            if (!gst_nv_segvisual_hip_overlay_mask(surf, &obj->mask_params, &obj->rect_params,
-                                                   obj->class_id, a))
-                return FALSE;
+    NvDsInferSegmentationMeta *seg = segmeta_from_list(self, fm->frame_user_meta_list);
+    if (seg)
+        return seg;
+    for (NvDsObjectMetaList *ol = fm->obj_meta_list; ol; ol = ol->next) {
+        NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+        if (obj) {
+            seg = segmeta_from_list(self, obj->obj_user_meta_list);
+            if (seg)
+                return seg;
         }
+    }
+    return NULL;
+}
+
+static gboolean overlay_obj_masks_hip(NvBufSurface *surf, guint index, NvDsFrameMeta *fm, guint8 a)
+{
+    for (NvDsObjectMetaList *ol = fm->obj_meta_list; ol; ol = ol->next) {
+        NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+        if (!valid_mask(obj))
+            continue;
+        if (!gst_nv_segvisual_hip_overlay_mask(surf, index, &obj->mask_params, &obj->rect_params,
+                                               obj->class_id, a))
+            return FALSE;
     }
     return TRUE;
 }
@@ -315,15 +325,21 @@ static GstFlowReturn gst_nvsegvisual_transform_frame_ip(GstVideoFilter *filter,
 
     if (!batch || a == 0)
         return GST_FLOW_OK;
-    seg = find_segmeta(self, batch);
     surf = peek_surf(buf);
     if (surf && surf->memType == NVBUF_MEM_CUDA_DEVICE) {
-        if ((seg && !gst_nv_segvisual_hip_overlay(surf, seg->class_map, seg->width, seg->height,
-                                                  a)) ||
-            !overlay_obj_masks_hip(surf, batch, a))
-            return GST_FLOW_ERROR;
+        for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
+            NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
+            if (!fm || fm->batch_id >= surf->numFilled || fm->batch_id >= surf->batchSize)
+                continue;
+            seg = segmeta_from_frame(self, fm);
+            if ((seg && !gst_nv_segvisual_hip_overlay(surf, fm->batch_id, seg->class_map,
+                                                      seg->width, seg->height, a)) ||
+                !overlay_obj_masks_hip(surf, fm->batch_id, fm, a))
+                return GST_FLOW_ERROR;
+        }
         return GST_FLOW_OK;
     }
+    seg = find_segmeta(self, batch);
     if (seg)
         overlay_class_map(frame, seg->class_map, seg->width, seg->height, a);
     overlay_obj_masks(frame, batch, a);

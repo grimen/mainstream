@@ -13,10 +13,11 @@ guint64 gst_nv_segvisual_hip_d2d_count(void)
     return 0;
 }
 
-gboolean gst_nv_segvisual_hip_overlay(NvBufSurface *surf, const gint *class_map, guint mw, guint mh,
-                                      guint8 alpha)
+gboolean gst_nv_segvisual_hip_overlay(NvBufSurface *surf, guint index, const gint *class_map,
+                                      guint mw, guint mh, guint8 alpha)
 {
     (void)surf;
+    (void)index;
     (void)class_map;
     (void)mw;
     (void)mh;
@@ -24,11 +25,13 @@ gboolean gst_nv_segvisual_hip_overlay(NvBufSurface *surf, const gint *class_map,
     return FALSE;
 }
 
-gboolean gst_nv_segvisual_hip_overlay_mask(NvBufSurface *surf, const NvOSD_MaskParams *mask,
+gboolean gst_nv_segvisual_hip_overlay_mask(NvBufSurface *surf, guint index,
+                                           const NvOSD_MaskParams *mask,
                                            const NvOSD_RectParams *rect, gint class_id,
                                            guint8 alpha)
 {
     (void)surf;
+    (void)index;
     (void)mask;
     (void)rect;
     (void)class_id;

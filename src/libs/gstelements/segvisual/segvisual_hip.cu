@@ -95,21 +95,22 @@ __global__ void overlay_mask_kernel(uint8_t *rgba, int pitch, int w, int h, cons
     px[2] = (uint8_t)(((unsigned)px[2] * ia + (unsigned)cb * alpha) / 255u);
 }
 
-static uint8_t *rgba_dev(NvBufSurface *s, int *pitch, int *w, int *h, bool *mapped)
+static uint8_t *rgba_dev(NvBufSurface *s, guint index, int *pitch, int *w, int *h, bool *mapped)
 {
     NvBufSurfaceParams *sp;
     uint8_t *base;
     *mapped = false;
-    if (!s || !s->surfaceList || s->memType != NVBUF_MEM_CUDA_DEVICE)
+    if (!s || !s->surfaceList || s->memType != NVBUF_MEM_CUDA_DEVICE || index >= s->batchSize ||
+        index >= s->numFilled || index > INT_MAX)
         return NULL;
-    sp = &s->surfaceList[0];
+    sp = &s->surfaceList[index];
     if (sp->colorFormat != NVBUF_COLOR_FORMAT_RGBA)
         return NULL;
     *pitch = (int)sp->planeParams.pitch[0];
     *w = (int)sp->planeParams.width[0];
     *h = (int)sp->planeParams.height[0];
     base = NULL;
-    if (NvBufSurfaceMapCudaBuffer(s, 0) == 0) {
+    if (NvBufSurfaceMapCudaBuffer(s, (int)index) == 0) {
         *mapped = true;
         base = (uint8_t *)sp->mappedAddr.cudaPtr;
     }
@@ -117,15 +118,16 @@ static uint8_t *rgba_dev(NvBufSurface *s, int *pitch, int *w, int *h, bool *mapp
         base = (uint8_t *)sp->dataPtr;
     if (!base) {
         if (*mapped)
-            (void)NvBufSurfaceUnMapCudaBuffer(s, 0);
+            (void)NvBufSurfaceUnMapCudaBuffer(s, (int)index);
         *mapped = false;
         return NULL;
     }
     return base + sp->planeParams.offset[0];
 }
 
-extern "C" gboolean gst_nv_segvisual_hip_overlay(NvBufSurface *surf, const gint *class_map,
-                                                 guint mw, guint mh, guint8 alpha)
+extern "C" gboolean gst_nv_segvisual_hip_overlay(NvBufSurface *surf, guint index,
+                                                 const gint *class_map, guint mw, guint mh,
+                                                 guint8 alpha)
 {
     uint8_t *d = NULL;
     int *dmap = NULL;
@@ -136,22 +138,22 @@ extern "C" gboolean gst_nv_segvisual_hip_overlay(NvBufSurface *surf, const gint 
     dim3 grid;
     if (!surf || !class_map || mw == 0 || mh == 0)
         return FALSE;
-    d = rgba_dev(surf, &pitch, &w, &h, &mapped);
+    d = rgba_dev(surf, index, &pitch, &w, &h, &mapped);
     if (!d || w <= 0 || h <= 0 || pitch < w * 4) {
         if (mapped)
-            (void)NvBufSurfaceUnMapCudaBuffer(surf, 0);
+            (void)NvBufSurfaceUnMapCudaBuffer(surf, (int)index);
         return FALSE;
     }
     nbytes = (size_t)mw * (size_t)mh * sizeof(int);
     if (hipMalloc(&dmap, nbytes) != hipSuccess || !dmap) {
         if (mapped)
-            (void)NvBufSurfaceUnMapCudaBuffer(surf, 0);
+            (void)NvBufSurfaceUnMapCudaBuffer(surf, (int)index);
         return FALSE;
     }
     if (hipMemcpy(dmap, class_map, nbytes, hipMemcpyHostToDevice) != hipSuccess) {
         (void)hipFree(dmap);
         if (mapped)
-            (void)NvBufSurfaceUnMapCudaBuffer(surf, 0);
+            (void)NvBufSurfaceUnMapCudaBuffer(surf, (int)index);
         return FALSE;
     }
     grid.x = (unsigned)((w + 15) / 16);
@@ -165,20 +167,20 @@ extern "C" gboolean gst_nv_segvisual_hip_overlay(NvBufSurface *surf, const gint 
     if (hipGetLastError() != hipSuccess || hipDeviceSynchronize() != hipSuccess) {
         (void)hipFree(dmap);
         if (mapped)
-            (void)NvBufSurfaceUnMapCudaBuffer(surf, 0);
+            (void)NvBufSurfaceUnMapCudaBuffer(surf, (int)index);
         return FALSE;
     }
     (void)hipFree(dmap);
     if (mapped)
-        (void)NvBufSurfaceUnMapCudaBuffer(surf, 0);
+        (void)NvBufSurfaceUnMapCudaBuffer(surf, (int)index);
     g_d2d++;
     return TRUE;
 }
 
-extern "C" gboolean gst_nv_segvisual_hip_overlay_mask(NvBufSurface *surf,
-                                                       const NvOSD_MaskParams *mask,
-                                                       const NvOSD_RectParams *rect,
-                                                       gint class_id, guint8 alpha)
+extern "C" gboolean gst_nv_segvisual_hip_overlay_mask(NvBufSurface *surf, guint index,
+                                                      const NvOSD_MaskParams *mask,
+                                                      const NvOSD_RectParams *rect, gint class_id,
+                                                      guint8 alpha)
 {
     uint8_t *d;
     float *dmask = NULL;
@@ -189,50 +191,53 @@ extern "C" gboolean gst_nv_segvisual_hip_overlay_mask(NvBufSurface *surf,
     if (!surf || !mask || !rect || !mask->data || !mask->width || !mask->height ||
         mask->width > INT_MAX || mask->height > INT_MAX ||
         (size_t)mask->width * mask->height > (size_t)mask->size / sizeof(float) ||
-        !std::isfinite(rect->left) || !std::isfinite(rect->top) ||
-        !std::isfinite(rect->width) || !std::isfinite(rect->height) ||
-        rect->left < -2147483648.0f || rect->left >= 2147483648.0f ||
-        rect->top < -2147483648.0f || rect->top >= 2147483648.0f ||
+        !std::isfinite(rect->left) || !std::isfinite(rect->top) || !std::isfinite(rect->width) ||
+        !std::isfinite(rect->height) || rect->left < -2147483648.0f ||
+        rect->left >= 2147483648.0f || rect->top < -2147483648.0f || rect->top >= 2147483648.0f ||
         rect->width >= 2147483648.0f || rect->height >= 2147483648.0f)
         return FALSE;
     left = (int)rect->left;
     top = (int)rect->top;
-    rw = rect->width > 0 ? (int)rect->width : (int)mask->width;
-    rh = rect->height > 0 ? (int)rect->height : (int)mask->height;
+    rw = (int)rect->width;
+    rh = (int)rect->height;
+    if (rw <= 0)
+        rw = (int)mask->width;
+    if (rh <= 0)
+        rh = (int)mask->height;
     if (rw <= 0 || rh <= 0 || alpha == 0)
         return TRUE;
-    d = rgba_dev(surf, &pitch, &w, &h, &mapped);
+    d = rgba_dev(surf, index, &pitch, &w, &h, &mapped);
     if (!d || w <= 0 || h <= 0 || pitch < w * 4) {
         if (mapped)
-            (void)NvBufSurfaceUnMapCudaBuffer(surf, 0);
+            (void)NvBufSurfaceUnMapCudaBuffer(surf, (int)index);
         return FALSE;
     }
     nbytes = (size_t)mask->width * mask->height * sizeof(float);
     if (hipMalloc(&dmask, nbytes) != hipSuccess || !dmask) {
         if (mapped)
-            (void)NvBufSurfaceUnMapCudaBuffer(surf, 0);
+            (void)NvBufSurfaceUnMapCudaBuffer(surf, (int)index);
         return FALSE;
     }
     if (hipMemcpy(dmask, mask->data, nbytes, hipMemcpyHostToDevice) != hipSuccess) {
         (void)hipFree(dmask);
         if (mapped)
-            (void)NvBufSurfaceUnMapCudaBuffer(surf, 0);
+            (void)NvBufSurfaceUnMapCudaBuffer(surf, (int)index);
         return FALSE;
     }
     grid.x = (unsigned)((w + 15) / 16);
     grid.y = (unsigned)((h + 15) / 16);
-    hipLaunchKernelGGL(overlay_mask_kernel, grid, block, 0, 0, d, pitch, w, h, dmask,
-                       mask->width, mask->height, left, top, rw, rh, mask->threshold,
+    hipLaunchKernelGGL(overlay_mask_kernel, grid, block, 0, 0, d, pitch, w, h, dmask, mask->width,
+                       mask->height, left, top, rw, rh, mask->threshold,
                        class_id > 0 ? class_id : 1, alpha);
     if (hipGetLastError() != hipSuccess || hipDeviceSynchronize() != hipSuccess) {
         (void)hipFree(dmask);
         if (mapped)
-            (void)NvBufSurfaceUnMapCudaBuffer(surf, 0);
+            (void)NvBufSurfaceUnMapCudaBuffer(surf, (int)index);
         return FALSE;
     }
     (void)hipFree(dmask);
     if (mapped)
-        (void)NvBufSurfaceUnMapCudaBuffer(surf, 0);
+        (void)NvBufSurfaceUnMapCudaBuffer(surf, (int)index);
     g_d2d++;
     return TRUE;
 }
