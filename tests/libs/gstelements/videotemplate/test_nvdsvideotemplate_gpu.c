@@ -93,14 +93,14 @@ static GstBuffer *make_device_rgba(guint w, guint h, guint8 r, guint8 g, guint8 
     p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
     p.layout = NVBUF_LAYOUT_PITCH;
     p.memType = NVBUF_MEM_CUDA_DEVICE;
-    if (NvBufSurfaceCreate(&s, 1, &p) != 0)
+    if (NvBufSurfaceCreate(&s, 2, &p) != 0)
         return NULL;
     if (s->memType != NVBUF_MEM_CUDA_DEVICE) {
         NvBufSurfaceDestroy(s);
         return NULL;
     }
-    s->numFilled = 1;
-    if (!fill_slot_rgba(s, 0, r, g, b)) {
+    s->numFilled = 2;
+    if (!fill_slot_rgba(s, 0, r, g, b) || !fill_slot_rgba(s, 1, 17, 18, 19)) {
         NvBufSurfaceDestroy(s);
         return NULL;
     }
@@ -197,23 +197,23 @@ static guint8 host_px(GstBuffer *buf, gint x, gint y, gint c)
     return v;
 }
 
-static int device_px(NvBufSurface *s, gint x, gint y, gint c, guint8 *out)
+static int device_px(NvBufSurface *s, gint slot, gint x, gint y, gint c, guint8 *out)
 {
     NvBufSurfaceParams *sp;
     guint8 *p;
 
-    if (!s || NvBufSurfaceSyncForCpu(s, 0, -1) != 0)
+    if (!s || NvBufSurfaceSyncForCpu(s, slot, -1) != 0)
         return 0;
-    if (NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_READ) != 0)
+    if (NvBufSurfaceMap(s, slot, -1, NVBUF_MAP_READ) != 0)
         return 0;
-    sp = &s->surfaceList[0];
+    sp = &s->surfaceList[slot];
     p = (guint8 *)sp->mappedAddr.addr[0];
     if (!p) {
-        NvBufSurfaceUnMap(s, 0, -1);
+        NvBufSurfaceUnMap(s, slot, -1);
         return 0;
     }
     *out = p[y * sp->planeParams.pitch[0] + x * 4 + c];
-    NvBufSurfaceUnMap(s, 0, -1);
+    NvBufSurfaceUnMap(s, slot, -1);
     return 1;
 }
 
@@ -254,10 +254,12 @@ static void test_hip_fill(void)
         CHECK(host_px(out, 2, 2, 0) == 0, "host dummy stays zero (not host fill)");
         surf = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(out), nvq());
         CHECK(surf != NULL, "nvbufsurface qdata");
-        CHECK(device_px(surf, 2, 2, 0, &r) && device_px(surf, 2, 2, 1, &g) &&
-                  device_px(surf, 2, 2, 2, &b),
-              "map device after fill");
-        CHECK(r == HIP_R && g == HIP_G && b == HIP_B, "HIP fill device RGBA");
+        for (guint slot = 0; slot < 2; slot++) {
+            CHECK(device_px(surf, slot, 2, 2, 0, &r) && device_px(surf, slot, 2, 2, 1, &g) &&
+                      device_px(surf, slot, 2, 2, 2, &b),
+                  "map device batch slot after fill");
+            CHECK(r == HIP_R && g == HIP_G && b == HIP_B, "HIP fill each device RGBA slot");
+        }
         CHECK(gst_nvdsvideotemplate_hip_hits() > hits0, "HIP fill kernel used");
         gst_buffer_unref(out);
     }

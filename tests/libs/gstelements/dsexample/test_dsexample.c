@@ -17,6 +17,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <dlfcn.h>
 
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
@@ -29,6 +30,16 @@
 #ifndef IDENTITY_LIB
 #define IDENTITY_LIB ""
 #endif
+#ifndef CONTRACT_LIB
+#define CONTRACT_LIB ""
+#endif
+
+typedef struct {
+    guint created, initialized, events, processed, destroyed, properties, compatible_caps;
+    guint property_sequence;
+    guint gpu_id;
+    gboolean caps_rgba, flags_received;
+} ContractStats;
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -274,6 +285,70 @@ static void test_identity_customlib(void)
     g_free(extra);
 }
 
+static void test_async_library_owns_output(void)
+{
+    gchar *extra = g_strdup_printf("customlib-name=\"%s\"", CONTRACT_LIB);
+    g_setenv("CONTRACT_ASYNC", "1", TRUE);
+    run_identity(extra, 1);
+    g_unsetenv("CONTRACT_ASYNC");
+    g_free(extra);
+}
+
+static void test_customlib_caps_and_events(void)
+{
+    void *module = dlopen(CONTRACT_LIB, RTLD_NOW | RTLD_LOCAL);
+    const ContractStats *(*get_stats)(void);
+    void (*reset_stats)(void);
+    const ContractStats *stats;
+    gchar *extra;
+
+    CHECK(module != NULL, "contract library loads");
+    if (!module)
+        return;
+    get_stats = dlsym(module, "ContractGetStats");
+    reset_stats = dlsym(module, "ContractResetStats");
+    CHECK(get_stats && reset_stats, "contract probes exported");
+    if (!get_stats || !reset_stats) {
+        dlclose(module);
+        return;
+    }
+    reset_stats();
+    extra = g_strdup_printf("customlib-name=\"%s\"", CONTRACT_LIB);
+    run_identity(extra, 2);
+    g_free(extra);
+    stats = get_stats();
+    CHECK(stats->created == 1 && stats->destroyed == 1, "dsexample custom library lifecycle");
+    CHECK(stats->initialized >= 1 && stats->caps_rgba, "dsexample negotiated caps callback");
+    CHECK(stats->compatible_caps >= 1, "dsexample compatible caps callback");
+    CHECK(stats->events >= 3, "dsexample stream events callback");
+    CHECK(stats->processed == 2, "dsexample ProcessBuffer per frame");
+    dlclose(module);
+}
+
+static void test_customlib_restricts_caps_query(void)
+{
+    GstElement *e = make_ex();
+    GstPad *src;
+    GstCaps *caps;
+
+    if (!e)
+        return;
+    g_setenv("CONTRACT_RESTRICT_RGBA", "1", TRUE);
+    g_object_set(e, "customlib-name", CONTRACT_LIB, NULL);
+    CHECK(gst_element_set_state(e, GST_STATE_PAUSED) != GST_STATE_CHANGE_FAILURE,
+          "restricted dsexample customlib starts");
+    src = gst_element_get_static_pad(e, "src");
+    caps = gst_pad_query_caps(src, NULL);
+    CHECK(caps_has(caps, "RGBA") && !caps_has(caps, "NV12"),
+          "dsexample customlib restriction narrows advertised src caps");
+    if (caps)
+        gst_caps_unref(caps);
+    gst_object_unref(src);
+    gst_element_set_state(e, GST_STATE_NULL);
+    g_unsetenv("CONTRACT_RESTRICT_RGBA");
+    gst_object_unref(e);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -285,6 +360,9 @@ int main(int argc, char **argv)
     test_pad_caps();
     test_identity_builtin();
     test_identity_customlib();
+    test_async_library_owns_output();
+    test_customlib_caps_and_events();
+    test_customlib_restricts_caps_query();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

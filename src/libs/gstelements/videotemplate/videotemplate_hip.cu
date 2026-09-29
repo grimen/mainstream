@@ -63,18 +63,23 @@ extern "C" gboolean gst_nvdsvideotemplate_hip_fill(NvBufSurface *surf, guint gpu
 {
     uint8_t *d = NULL;
     int pitch = 0, w = 0, h = 0;
+    guint idx;
     dim3 block(16, 16);
     dim3 grid;
 
-    if (!surf)
+    if (!surf || !surf->numFilled || surf->numFilled > surf->batchSize)
         return FALSE;
     if (hipSetDevice((int)gpu_id) != hipSuccess)
         return FALSE;
-    d = rgba_dev(surf, 0, &pitch, &w, &h);
-    if (!d || pitch < w * 4 || w <= 0 || h <= 0)
-        return FALSE;
-    grid = dim3(((unsigned)w + 15u) / 16u, ((unsigned)h + 15u) / 16u);
-    fill_rgba_kernel<<<grid, block>>>(d, pitch, w, h, r, g, b, a);
+    for (idx = 0; idx < surf->numFilled; idx++) {
+        d = rgba_dev(surf, idx, &pitch, &w, &h);
+        if (!d || pitch < w * 4 || w <= 0 || h <= 0)
+            return FALSE;
+        grid = dim3(((unsigned)w + 15u) / 16u, ((unsigned)h + 15u) / 16u);
+        fill_rgba_kernel<<<grid, block>>>(d, pitch, w, h, r, g, b, a);
+        if (hipGetLastError() != hipSuccess)
+            return FALSE;
+    }
     if (hipDeviceSynchronize() != hipSuccess)
         return FALSE;
     g_hits++;
