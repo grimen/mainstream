@@ -6,6 +6,7 @@ import ctypes
 import enum
 import pathlib
 import traceback
+import types
 
 UNTRACKED_OBJECT_ID = 0xFFFFFFFFFFFFFFFF
 MAX_LABEL_SIZE = 128  # includes/nvdsmeta.h
@@ -194,6 +195,23 @@ def _load():
         ("shim_remove_obj", None, [void_p, void_p]),
         ("shim_get_user_meta_type", ctypes.c_int, [ctypes.c_char_p]),
         ("shim_test_gst_buffer_copy", void_p, [void_p]),
+        ("shim_test_gst_buffer_new", void_p, []),
+        ("shim_gst_buffer_add_nvds_meta", void_p, [void_p, void_p, void_p, void_p, void_p]),
+        ("shim_nvds_batch_meta_copy_func", void_p, []),
+        ("shim_nvds_batch_meta_release_func", void_p, []),
+        ("shim_configure_source_for_ntp_sync", None, [void_p]),
+        ("shim_nvds_set_input_system_timestamp", void_p, [void_p, ctypes.c_char_p]),
+        ("shim_nvds_add_reference_timestamp_meta", None, [void_p, ctypes.c_char_p, ctypes.c_uint]),
+        ("shim_test_latency_set_ids", None, [void_p, ctypes.c_uint, ctypes.c_uint]),
+        ("shim_test_latency_in_timestamp", ctypes.c_double, [void_p]),
+        ("shim_test_alloc_tensor", void_p, []),
+        ("shim_test_free_tensor", None, [void_p]),
+        ("shim_test_analytics_obj", void_p, []),
+        ("shim_test_analytics_frame", void_p, []),
+        ("shim_test_make_ntp_src", void_p, []),
+        ("shim_test_make_fakesrc", void_p, []),
+        ("shim_test_ntp_sync_value", ctypes.c_int, [void_p]),
+        ("shim_gst_object_unref", None, [void_p]),
     )
     for name, res, args in binds:
         fn = getattr(_lib, name)
@@ -1304,3 +1322,110 @@ def unmap_nvds_buf_surface(hbuf_or_view, batch_id=0):
         return
     lib = _load()
     lib.shim_nvbuf_unmap(_vp(_resolve_nvbuf(hbuf_or_view)), int(batch_id))
+
+
+def _fnptr(func):
+    addr = _addr(func)
+    return ctypes.c_void_p(addr) if addr else ctypes.c_void_p(None)
+
+
+def gst_buffer_add_nvds_meta(buffer, meta_data, user_data=None, copy_func=None, release_func=None):
+    """Attach metadata with C gst_buffer_add_nvds_meta. Returns the NvDsMeta address."""
+    meta = _load().shim_gst_buffer_add_nvds_meta(
+        _vp(get_ptr(buffer)),
+        _vp(get_ptr(meta_data)),
+        _vp(get_ptr(user_data)) if user_data else ctypes.c_void_p(None),
+        _fnptr(copy_func),
+        _fnptr(release_func),
+    )
+    return int(meta) if meta else 0
+
+
+def _nvds_batch_meta_copy_func():
+    return _load().shim_nvds_batch_meta_copy_func()
+
+
+def _nvds_batch_meta_release_func():
+    return _load().shim_nvds_batch_meta_release_func()
+
+
+def _test_gst_buffer_new():
+    return _load().shim_test_gst_buffer_new()
+
+
+def configure_source_for_ntp_sync(src_elem):
+    """C configure_source_for_ntp_sync: set ntp-sync when that property exists."""
+    _load().shim_configure_source_for_ntp_sync(_vp(get_ptr(src_elem)))
+
+
+def nvds_set_input_system_timestamp(buffer, element_name):
+    """C nvds_set_input_system_timestamp. None when latency measurement is off."""
+    ptr = _load().shim_nvds_set_input_system_timestamp(_vp(get_ptr(buffer)), _cstr(element_name))
+    return NvDsUserMeta.cast(ptr) if ptr else None
+
+
+def nvds_add_reference_timestamp_meta(buffer, element_name, frame_id):
+    """C nvds_add_reference_timestamp_meta (no-op unless latency measurement is on)."""
+    _load().shim_nvds_add_reference_timestamp_meta(
+        _vp(get_ptr(buffer)), _cstr(element_name), int(frame_id)
+    )
+
+
+def _test_latency_set_ids(user_meta, source_id, frame_num):
+    _load().shim_test_latency_set_ids(_vp(get_ptr(user_meta)), int(source_id), int(frame_num))
+
+
+def _test_latency_in_timestamp(user_meta):
+    return float(_load().shim_test_latency_in_timestamp(_vp(get_ptr(user_meta))))
+
+
+def _test_alloc_tensor():
+    return _load().shim_test_alloc_tensor()
+
+
+def _test_free_tensor(tensor):
+    _load().shim_test_free_tensor(_vp(get_ptr(tensor)))
+
+
+def _test_analytics_obj():
+    return _load().shim_test_analytics_obj()
+
+
+def _test_analytics_frame():
+    return _load().shim_test_analytics_frame()
+
+
+def _test_make_ntp_src():
+    return _load().shim_test_make_ntp_src()
+
+
+def _test_make_fakesrc():
+    return _load().shim_test_make_fakesrc()
+
+
+def _test_ntp_sync_value(elem):
+    return int(_load().shim_test_ntp_sync_value(_vp(get_ptr(elem))))
+
+
+def _test_gst_object_unref(obj):
+    _load().shim_gst_object_unref(_vp(get_ptr(obj)))
+
+
+def _publish(mod):
+    names = getattr(mod, "__all__", None)
+    if not names:
+        names = [name for name in dir(mod) if not name.startswith("_")]
+    for name in names:
+        obj = getattr(mod, name)
+        if isinstance(obj, types.ModuleType):
+            continue
+        globals()[name] = obj
+
+
+from . import (  # noqa: E402
+    _schema,
+    _suite_meta,
+)
+
+_publish(_schema)
+_publish(_suite_meta)

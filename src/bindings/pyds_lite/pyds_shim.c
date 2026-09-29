@@ -6,6 +6,8 @@
 #include "nvbufsurface.h"
 #include "nvdsmeta.h"
 #include "gstnvdsinfer.h"
+#include "nvdsgstutils.h"
+#include "nvds_latency_meta.h"
 
 #include <gst/gst.h>
 #include <stddef.h>
@@ -809,4 +811,172 @@ int shim_get_user_meta_type(const char *descriptor)
 void *shim_test_gst_buffer_copy(void *buf)
 {
     return (buf && GST_IS_BUFFER(buf)) ? gst_buffer_copy(GST_BUFFER(buf)) : NULL;
+}
+
+void *shim_test_gst_buffer_new(void)
+{
+    return gst_buffer_new();
+}
+
+void *shim_gst_buffer_add_nvds_meta(void *buffer, void *meta_data, void *user_data, void *copy_func,
+                                    void *release_func)
+{
+    if (!buffer || !GST_IS_BUFFER(buffer))
+        return NULL;
+    return gst_buffer_add_nvds_meta((GstBuffer *)buffer, meta_data, user_data,
+                                    (NvDsMetaCopyFunc)copy_func, (NvDsMetaReleaseFunc)release_func);
+}
+
+void *shim_nvds_batch_meta_copy_func(void)
+{
+    return (void *)nvds_batch_meta_copy_func;
+}
+
+void *shim_nvds_batch_meta_release_func(void)
+{
+    return (void *)nvds_batch_meta_release_func;
+}
+
+void shim_configure_source_for_ntp_sync(void *elem)
+{
+    if (elem)
+        configure_source_for_ntp_sync((GstElement *)elem);
+}
+
+void *shim_nvds_set_input_system_timestamp(void *buffer, const char *element_name)
+{
+    if (!buffer || !GST_IS_BUFFER(buffer))
+        return NULL;
+    return nvds_set_input_system_timestamp((GstBuffer *)buffer, (gchar *)element_name);
+}
+
+void shim_nvds_add_reference_timestamp_meta(void *buffer, const char *element_name,
+                                            unsigned frame_id)
+{
+    if (!buffer || !GST_IS_BUFFER(buffer))
+        return;
+    nvds_add_reference_timestamp_meta((GstBuffer *)buffer, (gchar *)element_name, frame_id);
+}
+
+void shim_test_latency_set_ids(void *user_meta, unsigned source_id, unsigned frame_num)
+{
+    NvDsUserMeta *um = user_meta;
+    if (!um || um->base_meta.meta_type != NVDS_LATENCY_MEASUREMENT_META || !um->user_meta_data)
+        return;
+    NvDsMetaCompLatency *latency = um->user_meta_data;
+    latency->source_id = source_id;
+    latency->frame_num = frame_num;
+}
+
+double shim_test_latency_in_timestamp(void *user_meta)
+{
+    NvDsUserMeta *um = user_meta;
+    if (!um || !um->user_meta_data)
+        return 0.0;
+    return ((NvDsMetaCompLatency *)um->user_meta_data)->in_system_timestamp;
+}
+
+void *shim_test_alloc_tensor(void)
+{
+    NvDsInferTensorMeta *meta = g_new0(NvDsInferTensorMeta, 1);
+    float *buf = g_new(float, 3);
+    buf[0] = 0.25f;
+    buf[1] = 0.5f;
+    buf[2] = 0.75f;
+    meta->unique_id = 3;
+    meta->num_output_layers = 1;
+    meta->output_layers_info = g_new0(NvDsInferLayerInfo, 1);
+    meta->output_layers_info[0].dataType = FLOAT;
+    meta->output_layers_info[0].layerName = g_strdup("probe");
+    meta->output_layers_info[0].inferDims.numDims = 1;
+    meta->output_layers_info[0].inferDims.d[0] = 3;
+    meta->output_layers_info[0].inferDims.numElements = 3;
+    meta->output_layers_info[0].buffer = buf;
+    meta->out_buf_ptrs_host = g_new(void *, 1);
+    meta->out_buf_ptrs_host[0] = buf;
+    return meta;
+}
+
+void shim_test_free_tensor(void *p)
+{
+    NvDsInferTensorMeta *meta = p;
+    if (!meta)
+        return;
+    if (meta->output_layers_info) {
+        g_free((char *)meta->output_layers_info[0].layerName);
+        g_free(meta->output_layers_info);
+    }
+    if (meta->out_buf_ptrs_host)
+        g_free(meta->out_buf_ptrs_host[0]);
+    g_free(meta->out_buf_ptrs_host);
+    g_free(meta);
+}
+
+/* Property-bearing element so configure_source_for_ntp_sync can be observed.
+ * fakesrc has no ntp-sync property; the helper must tolerate that too. */
+typedef struct {
+    GstElement parent;
+    gboolean ntp_sync;
+} NtpSrc;
+typedef struct {
+    GstElementClass parent_class;
+} NtpSrcClass;
+
+static void ntp_src_set_property(GObject *object, guint prop_id, const GValue *value,
+                                 GParamSpec *pspec)
+{
+    (void)prop_id;
+    if (!strcmp(pspec->name, "ntp-sync"))
+        ((NtpSrc *)object)->ntp_sync = g_value_get_boolean(value);
+}
+
+static void ntp_src_get_property(GObject *object, guint prop_id, GValue *value, GParamSpec *pspec)
+{
+    (void)prop_id;
+    if (!strcmp(pspec->name, "ntp-sync"))
+        g_value_set_boolean(value, ((NtpSrc *)object)->ntp_sync);
+}
+
+static void ntp_src_init(NtpSrc *src)
+{
+    src->ntp_sync = FALSE;
+}
+
+static void ntp_src_class_init(NtpSrcClass *klass)
+{
+    GObjectClass *gobject_class = G_OBJECT_CLASS(klass);
+    gobject_class->set_property = ntp_src_set_property;
+    gobject_class->get_property = ntp_src_get_property;
+    g_object_class_install_property(
+        gobject_class, 1,
+        g_param_spec_boolean("ntp-sync", "ntp-sync", "NTP sync", FALSE, G_PARAM_READWRITE));
+}
+
+G_DEFINE_TYPE(NtpSrc, ntp_src, GST_TYPE_ELEMENT)
+
+void *shim_test_make_ntp_src(void)
+{
+    return g_object_new(ntp_src_get_type(), NULL);
+}
+
+void *shim_test_make_fakesrc(void)
+{
+    return gst_element_factory_make("fakesrc", NULL);
+}
+
+int shim_test_ntp_sync_value(void *elem)
+{
+    if (!elem || !G_IS_OBJECT(elem))
+        return -1;
+    if (!g_object_class_find_property(G_OBJECT_GET_CLASS(elem), "ntp-sync"))
+        return -1;
+    gboolean value = FALSE;
+    g_object_get(elem, "ntp-sync", &value, NULL);
+    return value ? 1 : 0;
+}
+
+void shim_gst_object_unref(void *obj)
+{
+    if (obj && GST_IS_OBJECT(obj))
+        gst_object_unref(obj);
 }

@@ -2,9 +2,8 @@
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 """Expose mainstream's shared pyds_lite binding under the official pyds name.
 
-The event-message views live in this compatibility package until they can be
-folded into the common ctypes module. Attach those API names to the shared
-module so imports through either name keep one implementation and registry.
+Event, tensor, tracker, analytics, and latency views are defined on pyds_lite.
+Re-export them here so either import name keeps one implementation and registry.
 """
 
 import sys as _sys

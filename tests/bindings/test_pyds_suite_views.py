@@ -120,7 +120,7 @@ def check_flow():
 def check_latency():
     buffer = pyds._test_gst_buffer_with_batch(1)
     try:
-        assert pyds.nvds_measure_buffer_latency(buffer) == 0
+        assert pyds.nvds_measure_buffer_latency(buffer) == []
     finally:
         pyds._test_gst_buffer_unref(buffer)
 

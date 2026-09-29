@@ -266,16 +266,25 @@ void *schema_optical_flow_data(const NvDsOpticalFlowMeta *meta)
     return meta ? meta->data : NULL;
 }
 
-unsigned schema_measure_buffer_latency(void *buffer)
+unsigned schema_measure_buffer_latency(void *buffer, unsigned *source_id, unsigned *frame_num,
+                                       double *comp_in, double *latency, unsigned cap)
 {
-    if (!buffer) return 0;
+    if (!buffer || !source_id || !frame_num || !comp_in || !latency)
+        return 0;
     NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta((GstBuffer *)buffer);
     if (!batch || !batch->max_frames_in_batch || batch->max_frames_in_batch > 1024)
         return 0;
     NvDsFrameLatencyInfo *info = g_new0(NvDsFrameLatencyInfo, batch->max_frames_in_batch);
     unsigned count = nvds_measure_buffer_latency((GstBuffer *)buffer, info);
+    unsigned n = count < cap ? count : cap;
+    for (unsigned i = 0; i < n; i++) {
+        source_id[i] = info[i].source_id;
+        frame_num[i] = info[i].frame_num;
+        comp_in[i] = info[i].comp_in_timestamp;
+        latency[i] = info[i].latency;
+    }
     g_free(info);
-    return count;
+    return n;
 }
 
 unsigned schema_tensor_num_layers(const NvDsInferTensorMeta *meta)

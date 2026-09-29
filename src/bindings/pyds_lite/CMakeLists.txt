@@ -4,7 +4,7 @@ pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 # The pyds shared shim calls the public latency helper; its static archive
 # must be relocatable when linked into a shared object.
 set_property(TARGET gst_helper PROPERTY POSITION_INDEPENDENT_CODE ON)
-add_library(pyds_shim SHARED pyds_shim.c ../pyds/schema_shim.c
+add_library(pyds_shim SHARED pyds_shim.c shim_test_cpp.cpp ../pyds/schema_shim.c
             ../pyds/preprocess_bridge.cpp ../pyservicemaker/analytics_bridge.cpp)
 set_target_properties(pyds_shim PROPERTIES
     OUTPUT_NAME pyds_shim
@@ -29,5 +29,9 @@ if(Python3_EXECUTABLE)
     add_test(NAME pyds_lite_samples COMMAND ${Python3_EXECUTABLE}
              ${_pyds_repo}/tests/bindings/test_pyds_lite_samples.py)
     set_tests_properties(pyds_lite_samples PROPERTIES
+                         ENVIRONMENT "PYTHONPATH=${_pyds_repo}/src/bindings")
+    add_test(NAME pyds_lite_f COMMAND ${Python3_EXECUTABLE}
+             ${_pyds_repo}/tests/bindings/test_pyds_lite_f.py)
+    set_tests_properties(pyds_lite_f PROPERTIES
                          ENVIRONMENT "PYTHONPATH=${_pyds_repo}/src/bindings")
 endif()
