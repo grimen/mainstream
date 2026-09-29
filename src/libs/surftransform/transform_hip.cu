@@ -238,14 +238,11 @@ int nvbst_hip_run(const NvbstHipJob *job)
         grid.x = 1;
     if (grid.y == 0)
         grid.y = 1;
+    (void)hipGetLastError();
     hipLaunchKernelGGL(nvbst_kernel, grid, block, 0, st, *job);
     if (hipGetLastError() != hipSuccess)
         return -1;
-    if (!st) {
-        if (hipDeviceSynchronize() != hipSuccess)
-            return -1;
-    }
-    return 0;
+    return hipStreamSynchronize(st) == hipSuccess ? 0 : -1;
 }
 
 int nvbst_hip_run_from_host(const NvbstHipJob *job, size_t src0_bytes, size_t src1_bytes,
@@ -314,6 +311,37 @@ static __device__ uint8_t sample_alpha(const uint8_t *s0, const uint8_t *s1, int
     return a;
 }
 
+static __device__ void sample_blend(const uint8_t *s0, const uint8_t *s1, int pitch0, int pitch1,
+                                    int sw, int sh, int fmt, int x, int y, int dw, int dh,
+                                    int nearest, int alpha_only, uint8_t out[4])
+{
+    if (nearest) {
+        int sx = (int)((long long)x * sw / dw), sy = (int)((long long)y * sh / dh);
+        if (alpha_only)
+            out[0] = sample_alpha(s0, s1, pitch0, pitch1, sw, sh, fmt, sx, sy);
+        else
+            sample_rgba(s0, s1, pitch0, pitch1, sw, sh, fmt, sx, sy, &out[0], &out[1], &out[2],
+                        &out[3]);
+        return;
+    }
+    float fx = ((float)x + 0.5f) * (float)sw / (float)dw - 0.5f;
+    float fy = ((float)y + 0.5f) * (float)sh / (float)dh - 0.5f;
+    int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+    float tx = fx - x0, ty = fy - y0;
+    uint8_t p[4][4] = {{0}};
+    for (int k = 0; k < 4; ++k) {
+        int sx = x0 + (k & 1), sy = y0 + (k >> 1);
+        if (alpha_only)
+            p[k][0] = sample_alpha(s0, s1, pitch0, pitch1, sw, sh, fmt, sx, sy);
+        else
+            sample_rgba(s0, s1, pitch0, pitch1, sw, sh, fmt, sx, sy, &p[k][0], &p[k][1], &p[k][2],
+                        &p[k][3]);
+    }
+    for (int c = 0; c < (alpha_only ? 1 : 4); ++c)
+        out[c] = clampu8((int)((1 - tx) * (1 - ty) * p[0][c] + tx * (1 - ty) * p[1][c] +
+                               (1 - tx) * ty * p[2][c] + tx * ty * p[3][c]));
+}
+
 __global__ void nvbst_blend_kernel(NvbstHipBlendJob j)
 {
     int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
@@ -321,8 +349,13 @@ __global__ void nvbst_blend_kernel(NvbstHipBlendJob j)
     uint8_t r0, g0, b0, a0, r1, g1, b1, a1, a, ia;
     if (x >= j.w || y >= j.h)
         return;
-    sample_rgba(j.src0_0, j.src0_1, j.src0_pitch0, j.src0_pitch1, j.src0_w, j.src0_h, j.src0_fmt, x,
-                y, &r0, &g0, &b0, &a0);
+    uint8_t p[4] = {0};
+    sample_blend(j.src0_0, j.src0_1, j.src0_pitch0, j.src0_pitch1, j.src0_w, j.src0_h, j.src0_fmt,
+                 x, y, j.w, j.h, j.nearest, 0, p);
+    r0 = p[0];
+    g0 = p[1];
+    b0 = p[2];
+    a0 = p[3];
     if (j.has_bg) {
         r1 = j.bg_r;
         g1 = j.bg_g;
@@ -330,10 +363,16 @@ __global__ void nvbst_blend_kernel(NvbstHipBlendJob j)
         a1 = j.bg_a;
     }
     else {
-        sample_rgba(j.src1_0, j.src1_1, j.src1_pitch0, j.src1_pitch1, j.src1_w, j.src1_h,
-                    j.src1_fmt, x, y, &r1, &g1, &b1, &a1);
+        sample_blend(j.src1_0, j.src1_1, j.src1_pitch0, j.src1_pitch1, j.src1_w, j.src1_h,
+                     j.src1_fmt, x, y, j.w, j.h, j.nearest, 0, p);
+        r1 = p[0];
+        g1 = p[1];
+        b1 = p[2];
+        a1 = p[3];
     }
-    a = sample_alpha(j.alpha0, NULL, j.alpha_pitch0, 0, j.alpha_w, j.alpha_h, j.alpha_fmt, x, y);
+    sample_blend(j.alpha0, j.alpha1, j.alpha_pitch0, j.alpha_pitch1, j.alpha_w, j.alpha_h,
+                 j.alpha_fmt, x, y, j.w, j.h, j.nearest, 1, p);
+    a = p[0];
     ia = (uint8_t)(255 - a);
     store_rgba(j.dst0, j.dst1, j.dst_pitch0, j.dst_pitch1, j.dst_w, j.dst_h, j.dst_fmt, x, y,
                (uint8_t)(((unsigned)r0 * a + (unsigned)r1 * ia) / 255u),
@@ -345,29 +384,36 @@ __global__ void nvbst_blend_kernel(NvbstHipBlendJob j)
 int nvbst_hip_run_blend(const NvbstHipBlendJob *job)
 {
     hipStream_t st;
+    hipDevice_t stream_device;
     dim3 block(16, 16);
     dim3 grid;
     if (!job || !job->src0_0 || !job->dst0 || !job->alpha0)
         return -1;
     if (!job->has_bg && !job->src1_0)
         return -1;
+    if (job->alpha_fmt == NVBST_FMT_NV12 && !job->alpha1)
+        return -1;
     if (hipSetDevice(job->gpu_id) != hipSuccess)
         return -1;
     st = (hipStream_t)job->stream;
+    if (st &&
+        (hipStreamGetDevice(st, &stream_device) != hipSuccess || stream_device != job->gpu_id))
+        return -1;
     grid.x = (unsigned)((job->w + 15) / 16);
     grid.y = (unsigned)((job->h + 15) / 16);
     if (grid.x == 0)
         grid.x = 1;
     if (grid.y == 0)
         grid.y = 1;
+    /* A previous caller failure, such as an invalid GPU ordinal, must not be
+     * mistaken for this kernel's launch result. */
+    (void)hipGetLastError();
     hipLaunchKernelGGL(nvbst_blend_kernel, grid, block, 0, st, *job);
     if (hipGetLastError() != hipSuccess)
         return -1;
-    if (!st) {
-        if (hipDeviceSynchronize() != hipSuccess)
-            return -1;
-    }
-    return 0;
+    /* The public API is synchronous. A caller stream must finish before
+     * mapped host memory is exposed or temporary staging is freed. */
+    return hipStreamSynchronize(st) == hipSuccess ? 0 : -1;
 }
 
 static int hip_alloc_copy(void **dev, const void *host, size_t n, int h2d)
@@ -383,13 +429,16 @@ static int hip_alloc_copy(void **dev, const void *host, size_t n, int h2d)
 }
 
 int nvbst_hip_run_blend_from_host(const NvbstHipBlendJob *job, size_t s00, size_t s01, size_t s10,
-                                  size_t s11, size_t a0, size_t d0, size_t d1)
+                                  size_t s11, size_t a0, size_t a1, size_t d0, size_t d1)
 {
     NvbstHipBlendJob d;
-    void *p00 = NULL, *p01 = NULL, *p10 = NULL, *p11 = NULL, *pa = NULL, *pd0 = NULL, *pd1 = NULL;
+    void *p00 = NULL, *p01 = NULL, *p10 = NULL, *p11 = NULL, *pa = NULL, *pa1 = NULL;
+    void *pd0 = NULL, *pd1 = NULL;
     if (!job || !job->src0_0 || !job->dst0 || !job->alpha0)
         return -1;
     if (!job->has_bg && !job->src1_0)
+        return -1;
+    if (a1 && !job->alpha1)
         return -1;
     if (hipSetDevice(job->gpu_id) != hipSuccess)
         return -1;
@@ -406,6 +455,8 @@ int nvbst_hip_run_blend_from_host(const NvbstHipBlendJob *job, size_t s00, size_
     }
     if (hip_alloc_copy(&pa, job->alpha0, a0 ? a0 : 1, 1) != 0)
         goto fail;
+    if (a1 && hip_alloc_copy(&pa1, job->alpha1, a1, 1) != 0)
+        goto fail;
     if (hip_alloc_copy(&pd0, job->dst0, d0 ? d0 : 1, 1) != 0)
         goto fail;
     if (d1 && hip_alloc_copy(&pd1, job->dst1, d1, 1) != 0)
@@ -415,6 +466,7 @@ int nvbst_hip_run_blend_from_host(const NvbstHipBlendJob *job, size_t s00, size_
     d.src1_0 = (const uint8_t *)p10;
     d.src1_1 = (const uint8_t *)p11;
     d.alpha0 = (const uint8_t *)pa;
+    d.alpha1 = (const uint8_t *)pa1;
     d.dst0 = (uint8_t *)pd0;
     d.dst1 = (uint8_t *)pd1;
     if (nvbst_hip_run_blend(&d) != 0)
@@ -428,6 +480,7 @@ int nvbst_hip_run_blend_from_host(const NvbstHipBlendJob *job, size_t s00, size_
     (void)hipFree(p10);
     (void)hipFree(p11);
     (void)hipFree(pa);
+    (void)hipFree(pa1);
     (void)hipFree(pd0);
     (void)hipFree(pd1);
     return 0;
@@ -437,6 +490,7 @@ fail:
     (void)hipFree(p10);
     (void)hipFree(p11);
     (void)hipFree(pa);
+    (void)hipFree(pa1);
     (void)hipFree(pd0);
     (void)hipFree(pd1);
     return -1;

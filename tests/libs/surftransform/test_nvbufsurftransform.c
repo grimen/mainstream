@@ -430,6 +430,213 @@ static void test_composite_blend_host(void)
     NvBufSurfaceDestroy(dst);
 }
 
+/* Frozen header: the compositer scales each one-to-one source and alpha image
+ * to the destination, with the filter selected by COMPOSITE_FILTER. */
+static void test_composite_blend_scale_and_validation(void)
+{
+    NvBufSurface *src0 = make_sys(2, 2, NVBUF_COLOR_FORMAT_RGBA, 1);
+    NvBufSurface *src1 = make_sys(2, 2, NVBUF_COLOR_FORMAT_RGBA, 1);
+    NvBufSurface *alpha = make_sys(2, 2, NVBUF_COLOR_FORMAT_GRAY8, 1);
+    NvBufSurface *dst = make_sys(4, 4, NVBUF_COLOR_FORMAT_RGBA, 1);
+    NvBufSurfTransformCompositeBlendParams bp = {0};
+    CHECK(src0 && src1 && alpha && dst, "scale alloc");
+    if (!src0 || !src1 || !alpha || !dst)
+        goto done;
+    CHECK(NvBufSurfaceMap(src0, 0, -1, NVBUF_MAP_READ_WRITE) == 0, "map scaled src0");
+    CHECK(NvBufSurfaceMap(src1, 0, -1, NVBUF_MAP_READ_WRITE) == 0, "map scaled src1");
+    CHECK(NvBufSurfaceMap(alpha, 0, -1, NVBUF_MAP_READ_WRITE) == 0, "map scaled alpha");
+    fill_rgba(src0, 0, 0, 0, 0, 255);
+    fill_rgba(src1, 0, 0, 0, 0, 255);
+    fill_gray8(alpha, 0, 255);
+    uint8_t *s = plane0(src0, 0);
+    uint32_t sp = src0->surfaceList[0].planeParams.pitch[0];
+    s[4] = 100;
+    s[sp] = 200;
+    s[sp + 4] = 255;
+    NvBufSurfaceUnMap(src0, 0, -1);
+    NvBufSurfaceUnMap(src1, 0, -1);
+    NvBufSurfaceUnMap(alpha, 0, -1);
+
+    bp.composite_blend_flag = NVBUFSURF_TRANSFORM_BLEND;
+    bp.input_buf_count = 1;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "nearest scale");
+    CHECK(NvBufSurfaceMap(dst, 0, -1, NVBUF_MAP_READ) == 0, "map nearest result");
+    uint8_t *d = plane0(dst, 0);
+    uint32_t dp = dst->surfaceList[0].planeParams.pitch[0];
+    CHECK(d[0] == 0 && d[2 * 4] == 100 && d[2 * dp] == 200 && d[3 * dp + 3 * 4] == 255,
+          "nearest quadrants");
+    NvBufSurfaceUnMap(dst, 0, -1);
+
+    bp.composite_blend_flag |= NVBUFSURF_TRANSFORM_COMPOSITE_FILTER;
+    bp.composite_blend_filter = NvBufSurfTransformInter_Bilinear;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "bilinear scale");
+    CHECK(NvBufSurfaceMap(dst, 0, -1, NVBUF_MAP_READ) == 0, "map bilinear result");
+    d = plane0(dst, 0);
+    CHECK(d[dp + 4] >= 71 && d[dp + 4] <= 73, "bilinear interior");
+    NvBufSurfaceUnMap(dst, 0, -1);
+
+    CHECK(NvBufSurfaceMap(src0, 0, -1, NVBUF_MAP_READ_WRITE) == 0, "map alpha-scale src0");
+    CHECK(NvBufSurfaceMap(alpha, 0, -1, NVBUF_MAP_READ_WRITE) == 0, "map alpha-scale weights");
+    fill_rgba(src0, 0, 255, 0, 0, 255);
+    fill_gray8(alpha, 0, 0);
+    uint8_t *weights = plane0(alpha, 0);
+    uint32_t ap = alpha->surfaceList[0].planeParams.pitch[0];
+    weights[1] = weights[ap] = weights[ap + 1] = 255;
+    NvBufSurfaceUnMap(src0, 0, -1);
+    NvBufSurfaceUnMap(alpha, 0, -1);
+    bp.composite_blend_flag = NVBUFSURF_TRANSFORM_BLEND;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "scale weight image");
+    CHECK(NvBufSurfaceMap(dst, 0, -1, NVBUF_MAP_READ) == 0, "map scaled weights");
+    d = plane0(dst, 0);
+    CHECK(d[0] == 0 && d[2 * 4] == 255 && d[2 * dp] == 255, "alpha weight quadrants");
+    NvBufSurfaceUnMap(dst, 0, -1);
+
+    NvBufSurface *rgba_alpha = make_sys(2, 2, NVBUF_COLOR_FORMAT_RGBA, 1);
+    CHECK(rgba_alpha != NULL, "RGBA weight allocation");
+    if (rgba_alpha) {
+        CHECK(NvBufSurfaceMap(rgba_alpha, 0, -1, NVBUF_MAP_READ_WRITE) == 0, "map RGBA weights");
+        fill_rgba(rgba_alpha, 0, 9, 8, 7, 128);
+        NvBufSurfaceUnMap(rgba_alpha, 0, -1);
+        CHECK(NvBufSurfTransformCompositeBlend(src0, src1, rgba_alpha, dst, &bp) ==
+                  NvBufSurfTransformError_Success,
+              "RGBA alpha channel weights");
+        CHECK(NvBufSurfaceMap(dst, 0, -1, NVBUF_MAP_READ) == 0, "map RGBA weight result");
+        d = plane0(dst, 0);
+        CHECK(d[0] == blend_u8(255, 0, 128), "RGBA alpha, not RGB, is weight");
+        NvBufSurfaceUnMap(dst, 0, -1);
+        NvBufSurfaceDestroy(rgba_alpha);
+    }
+
+    NvBufSurface *nv12_alpha = make_sys(2, 2, NVBUF_COLOR_FORMAT_NV12, 1);
+    CHECK(nv12_alpha != NULL, "NV12 weight allocation");
+    if (nv12_alpha) {
+        CHECK(NvBufSurfaceMap(nv12_alpha, 0, -1, NVBUF_MAP_READ_WRITE) == 0, "map NV12 weights");
+        NvBufSurfaceParams *np = &nv12_alpha->surfaceList[0];
+        memset(np->mappedAddr.addr[0], 16, np->planeParams.psize[0]);
+        memset(np->mappedAddr.addr[1], 128, np->planeParams.psize[1]);
+        NvBufSurfaceUnMap(nv12_alpha, 0, -1);
+        CHECK(NvBufSurfTransformCompositeBlend(src0, src1, nv12_alpha, dst, &bp) ==
+                  NvBufSurfTransformError_Success,
+              "legacy opaque NV12 weights");
+        CHECK(NvBufSurfaceMap(dst, 0, -1, NVBUF_MAP_READ) == 0, "map NV12 weight result");
+        d = plane0(dst, 0);
+        CHECK(d[0] == 255, "NV12 without alpha uses opaque weight");
+        NvBufSurfaceUnMap(dst, 0, -1);
+        NvBufSurfaceDestroy(nv12_alpha);
+    }
+
+    bp.composite_blend_flag = 0;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "legacy zero-flag blend");
+    CHECK(NvBufSurfaceMap(dst, 0, -1, NVBUF_MAP_READ) == 0, "map zero-flag result");
+    d = plane0(dst, 0);
+    CHECK(d[0] == 0 && d[2 * 4] == 255, "zero-flag nearest weights");
+    NvBufSurfaceUnMap(dst, 0, -1);
+
+    bp.composite_blend_flag = NVBUFSURF_TRANSFORM_COMPOSITE_FILTER;
+    bp.composite_blend_filter = NvBufSurfTransformInter_Bilinear;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "filter-only legacy blend");
+    CHECK(NvBufSurfaceMap(dst, 0, -1, NVBUF_MAP_READ) == 0, "map filter-only result");
+    d = plane0(dst, 0);
+    CHECK(d[dp + 4] >= 110 && d[dp + 4] <= 112, "filter-only bilinear weight");
+    NvBufSurfaceUnMap(dst, 0, -1);
+
+    bp.composite_blend_filter = NvBufSurfTransformInter_Algo4;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "GPU ignored filter");
+    CHECK(NvBufSurfaceMap(dst, 0, -1, NVBUF_MAP_READ) == 0, "map ignored-filter result");
+    d = plane0(dst, 0);
+    CHECK(d[dp + 4] == 0, "ignored filter uses nearest");
+    NvBufSurfaceUnMap(dst, 0, -1);
+    for (int filter = NvBufSurfTransformInter_Algo1; filter <= NvBufSurfTransformInter_Algo3;
+         ++filter) {
+        bp.composite_blend_filter = (NvBufSurfTransform_Inter)filter;
+        CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+                  NvBufSurfTransformError_Unsupported,
+              "unimplemented blend filter");
+    }
+    bp.composite_blend_flag = NVBUFSURF_TRANSFORM_BLEND | 0x80000000u;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Unsupported,
+          "unknown blend flag");
+    bp.composite_blend_flag = NVBUFSURF_TRANSFORM_BLEND | NVBUFSURF_TRANSFORM_COMPOSITE_FILTER;
+    bp.composite_blend_filter = (NvBufSurfTransform_Inter)99;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Invalid_Params,
+          "invalid blend filter");
+done:
+    if (src0)
+        NvBufSurfaceDestroy(src0);
+    if (src1)
+        NvBufSurfaceDestroy(src1);
+    if (alpha)
+        NvBufSurfaceDestroy(alpha);
+    if (dst)
+        NvBufSurfaceDestroy(dst);
+}
+
+static void test_composite_blend_batch_selection(void)
+{
+    NvBufSurface *src0 = make_sys(2, 2, NVBUF_COLOR_FORMAT_RGBA, 2);
+    NvBufSurface *src1 = make_sys(2, 2, NVBUF_COLOR_FORMAT_RGBA, 2);
+    NvBufSurface *alpha = make_sys(2, 2, NVBUF_COLOR_FORMAT_GRAY8, 2);
+    NvBufSurface *dst = make_sys(2, 2, NVBUF_COLOR_FORMAT_RGBA, 2);
+    uint32_t enabled[2] = {0, 1};
+    NvBufSurfTransformCompositeBlendParams bp = {0};
+    CHECK(src0 && src1 && alpha && dst, "blend batch alloc");
+    if (!src0 || !src1 || !alpha || !dst)
+        goto done;
+    CHECK(NvBufSurfaceMap(src0, -1, -1, NVBUF_MAP_READ_WRITE) == 0, "map batch src0");
+    CHECK(NvBufSurfaceMap(src1, -1, -1, NVBUF_MAP_READ_WRITE) == 0, "map batch src1");
+    CHECK(NvBufSurfaceMap(alpha, -1, -1, NVBUF_MAP_READ_WRITE) == 0, "map batch alpha");
+    fill_rgba(src0, 0, 255, 0, 0, 255);
+    fill_rgba(src0, 1, 0, 255, 0, 255);
+    fill_rgba(src1, 0, 0, 0, 255, 255);
+    fill_rgba(src1, 1, 0, 0, 255, 255);
+    fill_gray8(alpha, 0, 0);
+    fill_gray8(alpha, 1, 128);
+    NvBufSurfaceUnMap(src0, -1, -1);
+    NvBufSurfaceUnMap(src1, -1, -1);
+    NvBufSurfaceUnMap(alpha, -1, -1);
+
+    bp.composite_blend_flag = NVBUFSURF_TRANSFORM_BLEND;
+    bp.input_buf_count = 2;
+    bp.perform_blending = enabled;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "batch blend");
+    CHECK(NvBufSurfaceMap(dst, -1, -1, NVBUF_MAP_READ) == 0, "map batch result");
+    uint8_t *a = plane0(dst, 0), *b = plane0(dst, 1);
+    CHECK(a[0] == 255 && a[2] == 0, "batch 0 skips blend");
+    CHECK(b[1] == blend_u8(255, 0, 128) && b[2] == blend_u8(0, 255, 128),
+          "batch 1 blends independently");
+    NvBufSurfaceUnMap(dst, -1, -1);
+    src0->numFilled = src0->batchSize + 1;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Invalid_Params,
+          "overfilled source batch");
+    src0->numFilled = src0->batchSize;
+done:
+    if (src0)
+        NvBufSurfaceDestroy(src0);
+    if (src1)
+        NvBufSurfaceDestroy(src1);
+    if (alpha)
+        NvBufSurfaceDestroy(alpha);
+    if (dst)
+        NvBufSurfaceDestroy(dst);
+}
+
 static void test_unsupported_and_async(void)
 {
     NvBufSurface *src = make_sys(4, 4, NVBUF_COLOR_FORMAT_RGBA, 2);
@@ -725,6 +932,8 @@ int main(void)
     test_nv12_to_rgba();
     test_rgba_to_rgb_and_batch();
     test_composite_blend_host();
+    test_composite_blend_scale_and_validation();
+    test_composite_blend_batch_selection();
     test_unsupported_and_async();
     test_normalize_unsupported();
     test_syncobj_from_file_params();
