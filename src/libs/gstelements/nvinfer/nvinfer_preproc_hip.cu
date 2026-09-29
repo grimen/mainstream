@@ -101,16 +101,17 @@ __global__ void nv12_preproc_kernel(const uint8_t *ypl, const uint8_t *uvpl, int
                                     int roi_w, int roi_h, float *dst, int C, int H, int W,
                                     int maintain, float letter, float pad_x, float pad_y,
                                     float scale, float off0, float off1, float off2, int bgr,
-                                    int gray, int nhwc, int format)
+                                    int gray, int nhwc, int format, int filter)
 {
     int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
     if (x >= W || y >= H)
         return;
     int sx, sy;
+    float fx, fy;
     if (maintain && letter > 0.f) {
-        float fx = ((float)x - pad_x) / letter;
-        float fy = ((float)y - pad_y) / letter;
+        fx = ((float)x - pad_x) / letter;
+        fy = ((float)y - pad_y) / letter;
         if (fx < 0.f || fy < 0.f || fx >= (float)roi_w || fy >= (float)roi_h) {
             store_px(dst, C, H, W, x, y, gray, nhwc, 0.f, 0.f, 0.f);
             return;
@@ -118,13 +119,43 @@ __global__ void nv12_preproc_kernel(const uint8_t *ypl, const uint8_t *uvpl, int
         sx = (int)fx;
         sy = (int)fy;
     }
+    else if (filter == 1) {
+        fx = W > 0 ? ((float)x + 0.5f) * (float)roi_w / (float)W - 0.5f : 0.f;
+        fy = H > 0 ? ((float)y + 0.5f) * (float)roi_h / (float)H - 0.5f : 0.f;
+        sx = (int)fx;
+        sy = (int)fy;
+    }
     else {
+        fx = 0.f;
+        fy = 0.f;
         sx = W > 0 ? x * roi_w / W : 0;
         sy = H > 0 ? y * roi_h / H : 0;
     }
     uint8_t r, g, b;
-    sample_nv12(ypl, uvpl, ypitch, uvpitch, src_w, src_h, roi_x + sx, roi_y + sy, &r, &g, &b,
-                format);
+    if (filter == 1) {
+        int x0 = (int)floorf(fx);
+        int y0 = (int)floorf(fy);
+        float tx = fx - (float)x0;
+        float ty = fy - (float)y0;
+        uint8_t r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
+        sample_nv12(ypl, uvpl, ypitch, uvpitch, src_w, src_h, roi_x + x0, roi_y + y0, &r00, &g00,
+                    &b00, format);
+        sample_nv12(ypl, uvpl, ypitch, uvpitch, src_w, src_h, roi_x + x0 + 1, roi_y + y0, &r10,
+                    &g10, &b10, format);
+        sample_nv12(ypl, uvpl, ypitch, uvpitch, src_w, src_h, roi_x + x0, roi_y + y0 + 1, &r01,
+                    &g01, &b01, format);
+        sample_nv12(ypl, uvpl, ypitch, uvpitch, src_w, src_h, roi_x + x0 + 1, roi_y + y0 + 1, &r11,
+                    &g11, &b11, format);
+        r = (uint8_t)((1.f - tx) * (1.f - ty) * r00 + tx * (1.f - ty) * r10 +
+                      (1.f - tx) * ty * r01 + tx * ty * r11);
+        g = (uint8_t)((1.f - tx) * (1.f - ty) * g00 + tx * (1.f - ty) * g10 +
+                      (1.f - tx) * ty * g01 + tx * ty * g11);
+        b = (uint8_t)((1.f - tx) * (1.f - ty) * b00 + tx * (1.f - ty) * b10 +
+                      (1.f - tx) * ty * b01 + tx * ty * b11);
+    }
+    else
+        sample_nv12(ypl, uvpl, ypitch, uvpitch, src_w, src_h, roi_x + sx, roi_y + sy, &r, &g, &b,
+                    format);
     float ch0, ch1, ch2;
     if (bgr) {
         ch0 = (float)b;
@@ -265,7 +296,8 @@ extern "C" int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job)
             nv12_preproc_kernel, grid, block, 0, 0, (const uint8_t *)dy, (const uint8_t *)duv,
             job->y_pitch, job->uv_pitch, job->src_w, job->src_h, roi_x, roi_y, roi_w, roi_h,
             (float *)dd, job->C, job->H, job->W, maintain, letter, pad_x, pad_y, job->scale,
-            job->off[0], job->off[1], job->off[2], job->bgr, job->gray, job->nhwc, job->src_format);
+            job->off[0], job->off[1], job->off[2], job->bgr, job->gray, job->nhwc, job->src_format,
+            job->filter);
     }
     if (hipDeviceSynchronize() != hipSuccess)
         goto fail;
@@ -291,4 +323,49 @@ fail:
     if (own_dst && dd)
         (void)hipFree(dd);
     return -1;
+}
+
+__global__ void subtract_mean_kernel(float *dst, const float *mean, int C, int H, int W, int nhwc)
+{
+    size_t n = (size_t)C * (size_t)H * (size_t)W;
+    size_t i = (size_t)blockIdx.x * blockDim.x + (size_t)threadIdx.x;
+    int hw, c, rem, y, x;
+    if (i >= n)
+        return;
+    if (!nhwc) {
+        dst[i] -= mean[i];
+        return;
+    }
+    hw = H * W;
+    c = hw > 0 ? (int)(i / (size_t)hw) : 0;
+    rem = hw > 0 ? (int)(i % (size_t)hw) : 0;
+    y = W > 0 ? rem / W : 0;
+    x = W > 0 ? rem % W : 0;
+    dst[((size_t)y * (size_t)W + (size_t)x) * (size_t)C + (size_t)c] -= mean[i];
+}
+
+extern "C" int nvinfer_preproc_hip_subtract_mean(float *dst_device, const float *mean_nchw, int C,
+                                                 int H, int W, int nhwc)
+{
+    size_t n;
+    float *dmean = NULL;
+    unsigned blocks;
+    hipError_t err;
+    if (!dst_device || !mean_nchw || C <= 0 || H <= 0 || W <= 0)
+        return -1;
+    n = (size_t)C * (size_t)H * (size_t)W;
+    if (n == 0 || hipMalloc(&dmean, n * sizeof(float)) != hipSuccess)
+        return -1;
+    if (hipMemcpy(dmean, mean_nchw, n * sizeof(float), hipMemcpyHostToDevice) != hipSuccess) {
+        (void)hipFree(dmean);
+        return -1;
+    }
+    blocks = (unsigned)((n + 255) / 256);
+    if (blocks == 0)
+        blocks = 1;
+    hipLaunchKernelGGL(subtract_mean_kernel, dim3(blocks), dim3(256), 0, 0, dst_device, dmean, C, H,
+                       W, nhwc);
+    err = hipDeviceSynchronize();
+    (void)hipFree(dmean);
+    return err == hipSuccess ? 0 : -1;
 }

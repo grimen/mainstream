@@ -35,6 +35,39 @@ typedef bool (*NvDsInferClassiferParseCustomFunc)(
     NvDsInferNetworkInfo const &networkInfo, float classifierThreshold,
     std::vector<NvDsInferAttribute> &attrList, std::string &descString);
 
+/* Frozen includes/nvdsinfer_custom_impl.h prototypes, without NvInfer.h. */
+typedef bool (*NvDsInferInstanceMaskParseCustomFunc)(
+    std::vector<NvDsInferLayerInfo> const &outputLayersInfo,
+    NvDsInferNetworkInfo const &networkInfo, NvDsInferParseDetectionParams const &detectionParams,
+    std::vector<NvDsInferInstanceMaskInfo> &objectList);
+
+typedef bool (*NvDsInferSemSegmentationParseCustomFunc)(
+    std::vector<NvDsInferLayerInfo> const &outputLayersInfo,
+    NvDsInferNetworkInfo const &networkInfo, float segmentationThreshold, unsigned int numClasses,
+    int *classificationMap, float *&classProbabilityMap);
+
+#define CHECK_CUSTOM_INSTANCE_MASK_PARSE_FUNC_PROTOTYPE(customParseFunc)                           \
+    static void __attribute__((unused)) checkFunc_##customParseFunc(                               \
+        NvDsInferInstanceMaskParseCustomFunc func = customParseFunc)                               \
+    {                                                                                              \
+        (void)func;                                                                                \
+    }                                                                                              \
+    extern "C" bool customParseFunc(std::vector<NvDsInferLayerInfo> const &outputLayersInfo,       \
+                                    NvDsInferNetworkInfo const &networkInfo,                       \
+                                    NvDsInferParseDetectionParams const &detectionParams,          \
+                                    std::vector<NvDsInferInstanceMaskInfo> &objectList);
+
+#define CHECK_CUSTOM_SEM_SEGMENTATION_PARSE_FUNC_PROTOTYPE(customParseFunc)                        \
+    static void __attribute__((unused)) checkFunc_##customParseFunc(                               \
+        NvDsInferSemSegmentationParseCustomFunc func = customParseFunc)                            \
+    {                                                                                              \
+        (void)func;                                                                                \
+    }                                                                                              \
+    extern "C" bool customParseFunc(std::vector<NvDsInferLayerInfo> const &outputLayersInfo,       \
+                                    NvDsInferNetworkInfo const &networkInfo,                       \
+                                    float segmentationThreshold, unsigned int numClasses,          \
+                                    int *classificationMap, float *&classProbabilityMap);
+
 #define CHECK_CUSTOM_PARSE_FUNC_PROTOTYPE(customParseFunc)                                         \
     static void __attribute__((unused)) checkFunc_##customParseFunc(                               \
         NvDsInferParseCustomFunc func = customParseFunc)                                           \

@@ -229,7 +229,7 @@ static void dbscan_params(const NvInferCfg *cfg, NvDsInferDBScanClusteringParams
 {
     memset(p, 0, sizeof *p);
     p->eps = cfg->eps > 0.f ? cfg->eps : 0.7f;
-    p->minBoxes = 1;
+    p->minBoxes = cfg && cfg->min_boxes >= 0 ? (unsigned)cfg->min_boxes : 1u;
     p->enableATHRFilter = 0;
     p->thresholdATHR = 0.f;
     p->minScore = cfg->dbscan_min_score;
@@ -290,7 +290,8 @@ static int cluster_single(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo *o
 int nvinfer_cluster_objects(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo *objs, int n)
 {
     const guint cluster_mask = NVINFER_CLASS_NMS_IOU | NVINFER_CLASS_TOPK | NVINFER_CLASS_EPS |
-                               NVINFER_CLASS_DBSCAN_SCORE | NVINFER_CLASS_GROUP_THRESHOLD;
+                               NVINFER_CLASS_DBSCAN_SCORE | NVINFER_CLASS_GROUP_THRESHOLD |
+                               NVINFER_CLASS_MIN_BOXES;
     gboolean per_class = FALSE;
     if (!cfg || !objs || n <= 0)
         return n < 0 ? 0 : n;
@@ -338,6 +339,8 @@ int nvinfer_cluster_objects(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo 
                 local.dbscan_min_score = a->dbscan_min_score;
             if (a->mask & NVINFER_CLASS_GROUP_THRESHOLD)
                 local.group_threshold = a->group_threshold;
+            if (a->mask & NVINFER_CLASS_MIN_BOXES)
+                local.min_boxes = a->min_boxes;
         }
         int kept = cluster_single(&local, work, count);
         memcpy(objs + out, work, (size_t)kept * sizeof *work);

@@ -115,6 +115,11 @@ static NvInferEngine *open_tiny(void)
     CHECK(eng && nvinfer_engine_ready(eng), "engine ready (not dummy)");
     CHECK(nvinfer_engine_backend(eng) && strcmp(nvinfer_engine_backend(eng), "migraphx") == 0,
           "backend migraphx");
+    if (eng) {
+        const char *tgt = nvinfer_engine_migraphx_target(eng);
+        printf("migraphx_target=%s\n", tgt ? tgt : "");
+        CHECK(tgt && strcmp(tgt, "gpu") == 0, "migraphx_target=gpu");
+    }
     return eng;
 }
 

@@ -39,6 +39,8 @@ typedef struct NvInferPreprocHipJob {
     int src_device;
     /* Device source layout: 0 NV12 (also the legacy host path), 1 RGBA. */
     int src_format;
+    /* 0 nearest (default), 1 bilinear. */
+    int filter;
 } NvInferPreprocHipJob;
 
 /* 1 if HIP was compiled in and hipGetDeviceCount > 0. */
@@ -53,6 +55,10 @@ int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job);
 /* D2H copies of the input float tensor (host-dst path only). Engine device
  * path must not increment this. */
 uint64_t nvinfer_preproc_hip_tensor_d2h_count(void);
+
+/* Subtract a host NCHW mean (C*H*W floats) from a device tensor. 0 = ok. */
+int nvinfer_preproc_hip_subtract_mean(float *dst_device, const float *mean_nchw, int C, int H,
+                                      int W, int nhwc);
 
 #ifdef __cplusplus
 }

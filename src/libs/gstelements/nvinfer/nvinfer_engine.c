@@ -24,7 +24,6 @@
 #endif
 #include "nvds_roi_gather.h"
 #include "nvdsinfer.h"
-#include "gstnvdsinfer.h"
 #include "nvinfer_cluster.h"
 #include "nvinfer_custom_parser.h"
 #include "nvinfer_plugin.h"
@@ -53,6 +52,9 @@ struct NvInferEngine {
     int n_in; /* 0 unknown; 1 or 2 after first successful run */
     gchar in_name[64];
     gchar backend[32];
+    gchar migraphx_target[8];
+    int warmup_done;
+    NvInferTensorPool *tensor_pool;
     NvBufSurface *preproc_surf;
     guint preproc_idx;
     const float *bound_tensor;
@@ -69,6 +71,12 @@ struct NvInferEngine {
     void *classifier_lib;
     void *parse_classifier_func;
     int custom_classifier_wanted;
+    void *seg_lib;
+    void *parse_seg_func;
+    int custom_seg_wanted;
+    void *mask_lib;
+    void *parse_mask_func;
+    int custom_mask_wanted;
     NvInferPlugin *plugin;
     FILE *overwrite_input_file;
     FILE *overwrite_output_files[NVINFER_CFG_MAX_OUTPUT_NAMES];
@@ -123,25 +131,241 @@ static size_t output_bytes(const ProviderTensor *tensor)
     return elements <= SIZE_MAX / sizeof(float) ? elements * sizeof(float) : 0;
 }
 
-static void tensor_meta_free(NvDsInferTensorMeta *tensor)
+static void tensor_meta_buffers_free(NvDsInferTensorMeta *tensor)
 {
-    if (!tensor)
+    if (!tensor || !tensor->output_layers_info)
         return;
     for (guint i = 0; i < tensor->num_output_layers; i++) {
+        void *host = tensor->out_buf_ptrs_host ? tensor->out_buf_ptrs_host[i] : NULL;
+        void *dev = tensor->out_buf_ptrs_dev ? tensor->out_buf_ptrs_dev[i] : NULL;
         g_free((gpointer)tensor->output_layers_info[i].layerName);
-        g_free(tensor->out_buf_ptrs_host[i]);
+        tensor->output_layers_info[i].layerName = NULL;
+        g_free(host);
+        if (tensor->out_buf_ptrs_host)
+            tensor->out_buf_ptrs_host[i] = NULL;
+#ifdef MAINSTREAM_HAVE_HIP
+        /* Device buffers are owned only when there is no host copy. */
+        if (!host && dev)
+            (void)hipFree(dev);
+#else
+        (void)dev;
+#endif
+        if (tensor->out_buf_ptrs_dev)
+            tensor->out_buf_ptrs_dev[i] = NULL;
     }
     g_free(tensor->output_layers_info);
     g_free(tensor->out_buf_ptrs_host);
     g_free(tensor->out_buf_ptrs_dev);
+    tensor->output_layers_info = NULL;
+    tensor->out_buf_ptrs_host = NULL;
+    tensor->out_buf_ptrs_dev = NULL;
+    tensor->num_output_layers = 0;
+}
+
+static void tensor_meta_free(NvDsInferTensorMeta *tensor)
+{
+    if (!tensor)
+        return;
+    tensor_meta_buffers_free(tensor);
     g_free(tensor);
+}
+
+struct NvInferTensorPool {
+    NvDsInferTensorMeta **slot;
+    guint *free_idx;
+    guint cap;
+    guint nfree;
+    gboolean auto_inc;
+};
+
+NvInferTensorPool *nvinfer_tensor_pool_new(guint size, gboolean auto_inc)
+{
+    NvInferTensorPool *pool;
+    guint i;
+    if (size == 0)
+        return NULL;
+    pool = g_new0(NvInferTensorPool, 1);
+    pool->cap = size;
+    pool->auto_inc = auto_inc;
+    pool->slot = g_new0(NvDsInferTensorMeta *, size);
+    pool->free_idx = g_new(guint, size);
+    for (i = 0; i < size; i++) {
+        pool->slot[i] = g_new0(NvDsInferTensorMeta, 1);
+        pool->slot[i]->priv_data = pool;
+        pool->free_idx[i] = i;
+    }
+    pool->nfree = size;
+    return pool;
+}
+
+NvDsInferTensorMeta *nvinfer_tensor_pool_acquire(NvInferTensorPool *pool)
+{
+    guint idx;
+    NvDsInferTensorMeta *meta;
+    void *priv;
+    if (!pool)
+        return g_new0(NvDsInferTensorMeta, 1);
+    if (pool->nfree == 0) {
+        guint n;
+        if (!pool->auto_inc)
+            return NULL;
+        n = pool->cap + 1;
+        pool->slot = g_renew(NvDsInferTensorMeta *, pool->slot, n);
+        pool->free_idx = g_renew(guint, pool->free_idx, n);
+        pool->slot[pool->cap] = g_new0(NvDsInferTensorMeta, 1);
+        pool->slot[pool->cap]->priv_data = pool;
+        pool->free_idx[pool->nfree++] = pool->cap;
+        pool->cap = n;
+    }
+    idx = pool->free_idx[--pool->nfree];
+    meta = pool->slot[idx];
+    priv = meta->priv_data;
+    tensor_meta_buffers_free(meta);
+    memset(meta, 0, sizeof *meta);
+    meta->priv_data = priv;
+    return meta;
+}
+
+void nvinfer_tensor_pool_release(NvInferTensorPool *pool, NvDsInferTensorMeta *meta)
+{
+    guint i;
+    void *priv;
+    if (!meta)
+        return;
+    if (!pool || meta->priv_data != pool) {
+        tensor_meta_free(meta);
+        return;
+    }
+    for (i = 0; i < pool->nfree; i++)
+        if (pool->slot[pool->free_idx[i]] == meta)
+            return;
+    priv = meta->priv_data;
+    tensor_meta_buffers_free(meta);
+    memset(meta, 0, sizeof *meta);
+    meta->priv_data = priv;
+    for (i = 0; i < pool->cap; i++) {
+        if (pool->slot[i] == meta) {
+            pool->free_idx[pool->nfree++] = i;
+            return;
+        }
+    }
+}
+
+void nvinfer_tensor_pool_free(NvInferTensorPool *pool)
+{
+    guint i;
+    char *is_free;
+    if (!pool)
+        return;
+    /* Checked-out shells stay with their user meta. Clearing priv_data makes
+     * release free them. Only the free list is freed here. */
+    is_free = (char *)g_malloc0(pool->cap);
+    for (i = 0; i < pool->nfree; i++) {
+        if (pool->free_idx[i] < pool->cap)
+            is_free[pool->free_idx[i]] = 1;
+    }
+    for (i = 0; i < pool->cap; i++) {
+        if (!pool->slot[i])
+            continue;
+        pool->slot[i]->priv_data = NULL;
+        if (is_free[i])
+            tensor_meta_free(pool->slot[i]);
+    }
+    g_free(is_free);
+    g_free(pool->slot);
+    g_free(pool->free_idx);
+    g_free(pool);
+}
+
+static gboolean gpu_bytes_allowed(const NvInferCfg *cfg, size_t bytes)
+{
+    if (!cfg || cfg->max_gpu_mem_per <= 0.f)
+        return TRUE;
+#ifdef MAINSTREAM_HAVE_HIP
+    size_t free_b = 0, total = 0;
+    if (hipMemGetInfo(&free_b, &total) != hipSuccess || total == 0)
+        return FALSE;
+    return (double)bytes <= ((double)cfg->max_gpu_mem_per / 100.0) * (double)total;
+#else
+    (void)bytes;
+    return FALSE;
+#endif
+}
+
+gboolean nvinfer_preproc_subtract_mean_file(float *dst, int device, int C, int H, int W, int nhwc,
+                                            const char *path)
+{
+    size_t n, i;
+    float *mean;
+    FILE *fp;
+    if (!dst || !path || !path[0] || C <= 0 || H <= 0 || W <= 0)
+        return FALSE;
+    n = (size_t)C * (size_t)H * (size_t)W;
+    mean = (float *)g_malloc(n * sizeof(float));
+    fp = fopen(path, "rb");
+    if (!mean || !fp || fread(mean, sizeof(float), n, fp) != n) {
+        if (fp)
+            fclose(fp);
+        g_free(mean);
+        return FALSE;
+    }
+    fclose(fp);
+    if (device) {
+#ifdef MAINSTREAM_HAVE_HIP
+        int rc = nvinfer_preproc_hip_subtract_mean(dst, mean, C, H, W, nhwc);
+        g_free(mean);
+        return rc == 0;
+#else
+        g_free(mean);
+        return FALSE;
+#endif
+    }
+    if (!nhwc) {
+        for (i = 0; i < n; i++)
+            dst[i] -= mean[i];
+    }
+    else {
+        int c, y, x;
+        for (c = 0; c < C; c++) {
+            for (y = 0; y < H; y++) {
+                for (x = 0; x < W; x++)
+                    dst[((size_t)y * (size_t)W + (size_t)x) * (size_t)C + (size_t)c] -=
+                        mean[((size_t)c * (size_t)H + (size_t)y) * (size_t)W + (size_t)x];
+            }
+        }
+    }
+    g_free(mean);
+    return TRUE;
+}
+
+/* device=1 keeps the buffer (engine-owned HIP input). Host buffers are freed
+ * when subtraction fails. */
+static float *finish_preproc(NvInferEngine *e, float *dst, int device, int C, int H, int W)
+{
+    if (!dst)
+        return NULL;
+    if (!e->cfg.mean_file[0])
+        return dst;
+    if (!nvinfer_preproc_subtract_mean_file(dst, device, C, H, W, e->cfg.network_input_order == 1,
+                                            e->cfg.mean_file)) {
+        if (!device)
+            g_free(dst);
+        return NULL;
+    }
+    return dst;
 }
 
 static void tensor_meta_release(gpointer data, gpointer user_data)
 {
     (void)user_data;
     NvDsUserMeta *user = data;
-    tensor_meta_free(user ? user->user_meta_data : NULL);
+    NvDsInferTensorMeta *tensor = user ? user->user_meta_data : NULL;
+    if (tensor && tensor->priv_data)
+        nvinfer_tensor_pool_release(tensor->priv_data, tensor);
+    else
+        tensor_meta_free(tensor);
+    if (user)
+        user->user_meta_data = NULL;
 }
 
 static gpointer tensor_meta_copy(gpointer data, gpointer user_data)
@@ -162,9 +386,141 @@ static gpointer tensor_meta_copy(gpointer data, gpointer user_data)
         dst->output_layers_info[i].layerName = g_strdup(src->output_layers_info[i].layerName);
         dst->output_layers_info[i].buffer = NULL;
         size_t bytes = (size_t)src->output_layers_info[i].inferDims.numElements * sizeof(float);
-        dst->out_buf_ptrs_host[i] = g_memdup2(src->out_buf_ptrs_host[i], bytes);
+        if (src->out_buf_ptrs_host[i])
+            dst->out_buf_ptrs_host[i] = g_memdup2(src->out_buf_ptrs_host[i], bytes);
+#ifdef MAINSTREAM_HAVE_HIP
+        else if (src->out_buf_ptrs_dev[i] && bytes > 0) {
+            void *dev = NULL;
+            if (hipMalloc(&dev, bytes) == hipSuccess &&
+                hipMemcpy(dev, src->out_buf_ptrs_dev[i], bytes, hipMemcpyDeviceToDevice) ==
+                    hipSuccess)
+                dst->out_buf_ptrs_dev[i] = dev;
+            else if (dev)
+                (void)hipFree(dev);
+        }
+#endif
     }
     return dst;
+}
+
+static gboolean tensor_dims_from_shape(const NvInferCfg *cfg, const ProviderTensor *out,
+                                       NvDsInferLayerInfo *layer, size_t bytes)
+{
+    guint batch = cfg && cfg->batch_size ? cfg->batch_size : 1;
+    int leading_batch;
+    guint num_dims;
+    if (!out->shape || out->shape_len < 1 || out->shape_len > NVDSINFER_MAX_DIMS + 1)
+        return FALSE;
+    leading_batch = out->shape[0] == (int64_t)batch;
+    num_dims = leading_batch ? (out->shape_len > 1 ? (guint)out->shape_len - 1 : 1)
+                             : (guint)out->shape_len;
+    if (num_dims == 0 || num_dims > NVDSINFER_MAX_DIMS)
+        return FALSE;
+    layer->inferDims.numDims = num_dims;
+    if (leading_batch && out->shape_len == 1)
+        layer->inferDims.d[0] = 1;
+    else if (leading_batch) {
+        for (int32_t d = 1; d < out->shape_len; d++)
+            layer->inferDims.d[d - 1] = (guint)out->shape[d];
+    }
+    else {
+        for (int32_t d = 0; d < out->shape_len; d++)
+            layer->inferDims.d[d] = (guint)out->shape[d];
+    }
+    layer->inferDims.numElements = (guint)(bytes / sizeof(float));
+    return TRUE;
+}
+
+gboolean nvinfer_tensor_meta_fill(const NvInferCfg *cfg, NvInferTensorPool *pool,
+                                  const ProviderTensor *outputs, int32_t count,
+                                  NvDsInferTensorMeta **out)
+{
+    NvDsInferTensorMeta *tensor;
+    if (out)
+        *out = NULL;
+    if (!cfg || !out || !outputs || count <= 0)
+        return FALSE;
+    tensor = nvinfer_tensor_pool_acquire(pool);
+    if (!tensor)
+        return FALSE;
+    tensor->unique_id = cfg->unique_id;
+    tensor->num_output_layers = (guint)count;
+    tensor->output_layers_info = g_new0(NvDsInferLayerInfo, count);
+    tensor->out_buf_ptrs_host = g_new0(void *, count);
+    tensor->out_buf_ptrs_dev = g_new0(void *, count);
+    tensor->gpu_id = (gint)cfg->gpu_id;
+    tensor->maintain_aspect_ratio = cfg->maintain_aspect;
+    tensor->symmetric_padding = cfg->symmetric_padding;
+    for (int32_t i = 0; i < count; i++) {
+        const ProviderTensor *layer_out = &outputs[i];
+        size_t bytes = output_bytes(layer_out);
+        NvDsInferLayerInfo *layer = &tensor->output_layers_info[i];
+        if (!bytes || bytes / sizeof(float) > G_MAXUINT ||
+            !tensor_dims_from_shape(cfg, layer_out, layer, bytes)) {
+            if (tensor->priv_data)
+                nvinfer_tensor_pool_release(tensor->priv_data, tensor);
+            else
+                tensor_meta_free(tensor);
+            return FALSE;
+        }
+        layer->dataType = FLOAT;
+        layer->bindingIndex = i;
+        layer->layerName = g_strdup(layer_out->name && layer_out->name[0] ? layer_out->name : "output");
+        if (layer_out->device && cfg->disable_output_host_copy) {
+#ifdef MAINSTREAM_HAVE_HIP
+            void *dev = NULL;
+            if (!gpu_bytes_allowed(cfg, bytes) || hipMalloc(&dev, bytes) != hipSuccess ||
+                hipMemcpy(dev, layer_out->ptr, bytes, hipMemcpyDeviceToDevice) != hipSuccess) {
+                if (dev)
+                    (void)hipFree(dev);
+                if (tensor->priv_data)
+                    nvinfer_tensor_pool_release(tensor->priv_data, tensor);
+                else
+                    tensor_meta_free(tensor);
+                return FALSE;
+            }
+            tensor->out_buf_ptrs_dev[i] = dev;
+#else
+            if (tensor->priv_data)
+                nvinfer_tensor_pool_release(tensor->priv_data, tensor);
+            else
+                tensor_meta_free(tensor);
+            return FALSE;
+#endif
+        }
+        else {
+            tensor->out_buf_ptrs_host[i] = g_try_malloc(bytes);
+            if (!tensor->out_buf_ptrs_host[i]) {
+                if (tensor->priv_data)
+                    nvinfer_tensor_pool_release(tensor->priv_data, tensor);
+                else
+                    tensor_meta_free(tensor);
+                return FALSE;
+            }
+            if (layer_out->device) {
+#ifdef MAINSTREAM_HAVE_HIP
+                if (hipMemcpy(tensor->out_buf_ptrs_host[i], layer_out->ptr, bytes,
+                              hipMemcpyDeviceToHost) != hipSuccess) {
+                    if (tensor->priv_data)
+                        nvinfer_tensor_pool_release(tensor->priv_data, tensor);
+                    else
+                        tensor_meta_free(tensor);
+                    return FALSE;
+                }
+#else
+                if (tensor->priv_data)
+                    nvinfer_tensor_pool_release(tensor->priv_data, tensor);
+                else
+                    tensor_meta_free(tensor);
+                return FALSE;
+#endif
+            }
+            else
+                memcpy(tensor->out_buf_ptrs_host[i], layer_out->ptr, bytes);
+        }
+    }
+    *out = tensor;
+    return TRUE;
 }
 
 static gboolean attach_tensor_meta(NvInferEngine *e, const ProviderTensor *outputs, int32_t count,
@@ -175,58 +531,16 @@ static gboolean attach_tensor_meta(NvInferEngine *e, const ProviderTensor *outpu
         return TRUE;
     if (!outputs || count <= 0 || !batch || !frame)
         return FALSE;
-    NvDsInferTensorMeta *tensor = g_new0(NvDsInferTensorMeta, 1);
-    tensor->unique_id = e->cfg.unique_id;
-    tensor->num_output_layers = (guint)count;
-    tensor->output_layers_info = g_new0(NvDsInferLayerInfo, count);
-    tensor->out_buf_ptrs_host = g_new0(void *, count);
-    tensor->out_buf_ptrs_dev = g_new0(void *, count);
-    tensor->gpu_id = (gint)e->cfg.gpu_id;
+    NvDsInferTensorMeta *tensor = NULL;
+    if (!nvinfer_tensor_meta_fill(&e->cfg, e->tensor_pool, outputs, count, &tensor))
+        return FALSE;
     tensor->network_info = (NvDsInferNetworkInfo){.width = w, .height = h, .channels = c};
-    tensor->maintain_aspect_ratio = e->cfg.maintain_aspect;
-    tensor->symmetric_padding = e->cfg.symmetric_padding;
-    for (int32_t i = 0; i < count; i++) {
-        const ProviderTensor *out = &outputs[i];
-        size_t bytes = output_bytes(out);
-        if (!bytes || out->shape_len < 1 || out->shape_len > NVDSINFER_MAX_DIMS + 1 ||
-            out->shape[0] != 1 || bytes / sizeof(float) > G_MAXUINT) {
-            tensor_meta_free(tensor);
-            return FALSE;
-        }
-        NvDsInferLayerInfo *layer = &tensor->output_layers_info[i];
-        layer->dataType = FLOAT;
-        layer->bindingIndex = i;
-        layer->layerName = g_strdup(out->name && out->name[0] ? out->name : "output");
-        layer->inferDims.numDims = out->shape_len > 1 ? (guint)out->shape_len - 1 : 1;
-        if (out->shape_len == 1)
-            layer->inferDims.d[0] = 1;
-        else
-            for (int32_t d = 1; d < out->shape_len; d++)
-                layer->inferDims.d[d - 1] = (guint)out->shape[d];
-        layer->inferDims.numElements = (guint)(bytes / sizeof(float));
-        tensor->out_buf_ptrs_host[i] = g_try_malloc(bytes);
-        if (!tensor->out_buf_ptrs_host[i]) {
-            tensor_meta_free(tensor);
-            return FALSE;
-        }
-        if (out->device) {
-#ifdef MAINSTREAM_HAVE_HIP
-            if (hipMemcpy(tensor->out_buf_ptrs_host[i], out->ptr, bytes, hipMemcpyDeviceToHost) !=
-                hipSuccess) {
-                tensor_meta_free(tensor);
-                return FALSE;
-            }
-#else
-            tensor_meta_free(tensor);
-            return FALSE;
-#endif
-        }
-        else
-            memcpy(tensor->out_buf_ptrs_host[i], out->ptr, bytes);
-    }
     NvDsUserMeta *user = nvds_acquire_user_meta_from_pool(batch);
     if (!user) {
-        tensor_meta_free(tensor);
+        if (tensor->priv_data)
+            nvinfer_tensor_pool_release(tensor->priv_data, tensor);
+        else
+            tensor_meta_free(tensor);
         return FALSE;
     }
     user->base_meta.meta_type = NVDSINFER_TENSOR_OUTPUT_META;
@@ -521,6 +835,30 @@ static void sample_rgb(const GstVideoFrame *f, int x, int y, guint8 *r, guint8 *
     *r = *g = *b = 0;
 }
 
+static void sample_rgb_bilinear(const GstVideoFrame *f, float fx, float fy, guint8 *r, guint8 *g,
+                                guint8 *b)
+{
+    int x0 = (int)floorf(fx);
+    int y0 = (int)floorf(fy);
+    float tx = fx - (float)x0;
+    float ty = fy - (float)y0;
+    guint8 r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
+    float rf, gf, bf;
+    sample_rgb(f, x0, y0, &r00, &g00, &b00);
+    sample_rgb(f, x0 + 1, y0, &r10, &g10, &b10);
+    sample_rgb(f, x0, y0 + 1, &r01, &g01, &b01);
+    sample_rgb(f, x0 + 1, y0 + 1, &r11, &g11, &b11);
+    rf = (1.f - tx) * (1.f - ty) * (float)r00 + tx * (1.f - ty) * (float)r10 +
+         (1.f - tx) * ty * (float)r01 + tx * ty * (float)r11;
+    gf = (1.f - tx) * (1.f - ty) * (float)g00 + tx * (1.f - ty) * (float)g10 +
+         (1.f - tx) * ty * (float)g01 + tx * ty * (float)g11;
+    bf = (1.f - tx) * (1.f - ty) * (float)b00 + tx * (1.f - ty) * (float)b10 +
+         (1.f - tx) * ty * (float)b01 + tx * ty * (float)b11;
+    *r = (guint8)rf;
+    *g = (guint8)gf;
+    *b = (guint8)bf;
+}
+
 static float *floats_from_rgba_surface(const NvInferEngine *e, NvBufSurface *s, uint32_t idx, int C,
                                        int H, int W)
 {
@@ -644,6 +982,10 @@ static float *try_frame_hip(NvInferEngine *e, const GstVideoFrame *f, int roi_x,
     bytes = sizeof(float) * (size_t)C * (size_t)H * (size_t)W;
 #ifdef MAINSTREAM_HAVE_HIP
     if (bytes > e->hip_in_cap) {
+        if (e->hip_in_cap > 0 && !e->cfg.auto_inc_mem)
+            return NULL;
+        if (!gpu_bytes_allowed(&e->cfg, bytes))
+            return NULL;
         if (e->hip_in)
             (void)hipFree(e->hip_in);
         e->hip_in = NULL;
@@ -688,6 +1030,7 @@ static float *try_frame_hip(NvInferEngine *e, const GstVideoFrame *f, int roi_x,
     job.bgr = e->cfg.color_format == 1;
     job.gray = C == 1;
     job.nhwc = e->cfg.network_input_order == 1;
+    job.filter = (int)e->cfg.scaling_filter;
     if (nvinfer_preproc_nv12_hip(&job) != 0)
         return NULL;
     g_preproc_hip_hits++;
@@ -825,9 +1168,12 @@ static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int ro
         C = 1;
     if (out_device)
         *out_device = 0;
-    {
+    if (e->cfg.scaling_compute_hw != 2) {
         float *hip = src_device ? NULL : try_roi_gather(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W);
         if (hip) {
+            hip = finish_preproc(e, hip, 0, C, H, W);
+            if (!hip)
+                return NULL;
             *out_c = C;
             *out_h = H;
             *out_w = W;
@@ -835,11 +1181,17 @@ static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int ro
         }
         hip = try_frame_hip(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W, out_device, src_device);
         if (hip) {
+            hip = finish_preproc(e, hip, 1, C, H, W);
+            if (!hip)
+                return NULL;
             *out_c = C;
             *out_h = H;
             *out_w = W;
             return hip;
         }
+        /* hw=1 is HIP-only: a failed device scale does not fall back to CPU. */
+        if (e->cfg.scaling_compute_hw == 1)
+            return NULL;
     }
     if (src_device)
         return NULL; /* Never dereference a device plane in the CPU fallback. */
@@ -890,7 +1242,13 @@ static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int ro
                 sy = src_h > 0 ? y * src_h / H : 0;
             }
             guint8 r, g, b;
-            sample_rgb(f, roi_x + sx, roi_y + sy, &r, &g, &b);
+            if (!e->cfg.maintain_aspect && e->cfg.scaling_filter == 1) {
+                float fx = W > 0 ? ((float)x + 0.5f) * (float)src_w / (float)W - 0.5f : 0.f;
+                float fy = H > 0 ? ((float)y + 0.5f) * (float)src_h / (float)H - 0.5f : 0.f;
+                sample_rgb_bilinear(f, (float)roi_x + fx, (float)roi_y + fy, &r, &g, &b);
+            }
+            else
+                sample_rgb(f, roi_x + sx, roi_y + sy, &r, &g, &b);
             float ch[3];
             if (bgr) {
                 ch[0] = (float)b;
@@ -916,6 +1274,9 @@ static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int ro
             }
         }
     }
+    dst = finish_preproc(e, dst, 0, C, H, W);
+    if (!dst)
+        return NULL;
     *out_c = C;
     *out_h = H;
     *out_w = W;
@@ -1554,6 +1915,42 @@ static int try_ort_migraphx(const char *onnx)
     return sym != NULL;
 }
 
+static NvInferEngine *engine_finish_open(NvInferEngine *e, int C, int H, int W)
+{
+    if (e->cfg.tensor_meta_pool_size > 0)
+        e->tensor_pool =
+            nvinfer_tensor_pool_new(e->cfg.tensor_meta_pool_size, e->cfg.auto_inc_mem);
+    if (e->ctx && e->prog) {
+        const char *tgt = provider_compile_target();
+        if (tgt && tgt[0])
+            g_strlcpy(e->migraphx_target, tgt, sizeof e->migraphx_target);
+    }
+    if (e->cfg.warmup_engine) {
+        size_t n = (size_t)C * (size_t)H * (size_t)W;
+        float *zeros;
+        ProviderTensor *wouts = NULL;
+        int32_t wn = 0;
+        gboolean ok;
+        if (!e->ctx || !e->prog) {
+            GST_ERROR("nvinfer: warmup-engine requested but no compiled program");
+            nvinfer_engine_close(e);
+            return NULL;
+        }
+        zeros = g_new0(float, n);
+        ok = zeros && run_preprocessed(e, zeros, 0, C, H, W, &wouts, &wn);
+        if (wouts && e->ctx)
+            provider_outputs_release(e->ctx, wouts);
+        g_free(zeros);
+        if (!ok) {
+            GST_ERROR("nvinfer: warmup-engine requested but inference did not run");
+            nvinfer_engine_close(e);
+            return NULL;
+        }
+        e->warmup_done = 1;
+    }
+    return e;
+}
+
 NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
 {
     NvInferEngine *e;
@@ -1580,6 +1977,10 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
         cfg->network_type == 0 && cfg->custom_lib_path[0] && cfg->parse_bbox_func_name[0];
     e->custom_classifier_wanted =
         cfg->network_type == 1 && cfg->custom_lib_path[0] && cfg->parse_classifier_func_name[0];
+    e->custom_seg_wanted =
+        cfg->network_type == 2 && cfg->custom_lib_path[0] && cfg->parse_segmentation_func_name[0];
+    e->custom_mask_wanted = (cfg->network_type == 3 || cfg->output_instance_mask) &&
+                            cfg->custom_lib_path[0] && cfg->parse_bbox_instance_mask_func_name[0];
     if (cfg->network_type != 0 && cfg->custom_lib_path[0] && cfg->parse_bbox_func_name[0])
         GST_INFO("nvinfer: parse-bbox-func-name=%s ignored for network-type=%u (detector only)",
                  cfg->parse_bbox_func_name, cfg->network_type);
@@ -1610,6 +2011,16 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     else if (cfg->parse_classifier_func_name[0] && !cfg->custom_lib_path[0])
         GST_ERROR("nvinfer: parse-classifier-func-name=%s without custom-lib-path",
                   cfg->parse_classifier_func_name);
+    if (e->custom_seg_wanted &&
+        !nvinfer_custom_parser_open(cfg->custom_lib_path, cfg->parse_segmentation_func_name,
+                                    &e->seg_lib, &e->parse_seg_func))
+        GST_ERROR("nvinfer: segmentation parser not loaded (%s / %s)", cfg->custom_lib_path,
+                  cfg->parse_segmentation_func_name);
+    if (e->custom_mask_wanted &&
+        !nvinfer_custom_parser_open(cfg->custom_lib_path, cfg->parse_bbox_instance_mask_func_name,
+                                    &e->mask_lib, &e->parse_mask_func))
+        GST_ERROR("nvinfer: instance-mask parser not loaded (%s / %s)", cfg->custom_lib_path,
+                  cfg->parse_bbox_instance_mask_func_name);
 
     model = cfg->onnx_file[0] ? cfg->onnx_file : NULL;
     C = e->cfg.infer_c > 0 ? e->cfg.infer_c : 3;
@@ -1651,7 +2062,7 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
             if (provider_program_get(e->ctx, e->shape, e->shape_len, B, &e->prog) == NV_PROV_OK) {
                 g_strlcpy(e->backend, "migraphx", sizeof e->backend);
                 e->npar = 1;
-                return e;
+                return engine_finish_open(e, C, H, W);
             }
             GST_WARNING("nvinfer: MIGraphX compile failed (%s); trying ORT-MIGraphX EP",
                         provider_error_string(e->ctx));
@@ -1671,10 +2082,11 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     }
     /* Dummy engine is valid when a custom bbox parser or HIP plugin loaded.
      * Missing plugin symbols are OK; missing lib does not crash. */
-    if (e->parse_bbox_func || e->parse_classifier_func || nvinfer_plugin_loaded(e->plugin)) {
+    if (e->parse_bbox_func || e->parse_classifier_func || e->parse_seg_func || e->parse_mask_func ||
+        nvinfer_plugin_loaded(e->plugin)) {
         if (!e->backend[0])
             g_strlcpy(e->backend, "dummy", sizeof e->backend);
-        return e;
+        return engine_finish_open(e, C, H, W);
     }
     nvinfer_engine_close(e);
     return NULL;
@@ -1690,6 +2102,8 @@ void nvinfer_engine_close(NvInferEngine *e)
     if (e->hip_in)
         (void)hipFree(e->hip_in);
 #endif
+    nvinfer_tensor_pool_free(e->tensor_pool);
+    e->tensor_pool = NULL;
     nvinfer_plugin_close(e->plugin);
     e->plugin = NULL;
     nvinfer_custom_parser_close(e->custom_lib);
@@ -1698,6 +2112,12 @@ void nvinfer_engine_close(NvInferEngine *e)
     nvinfer_custom_parser_close(e->classifier_lib);
     e->classifier_lib = NULL;
     e->parse_classifier_func = NULL;
+    nvinfer_custom_parser_close(e->seg_lib);
+    e->seg_lib = NULL;
+    e->parse_seg_func = NULL;
+    nvinfer_custom_parser_close(e->mask_lib);
+    e->mask_lib = NULL;
+    e->parse_mask_func = NULL;
     if (e->overwrite_input_file)
         fclose(e->overwrite_input_file);
     for (guint i = 0; i < NVINFER_CFG_MAX_OUTPUT_NAMES; i++)
@@ -1718,14 +2138,209 @@ gboolean nvinfer_engine_ready(const NvInferEngine *e)
         return TRUE;
     if (e->parse_classifier_func)
         return TRUE;
+    if (e->parse_seg_func || e->parse_mask_func)
+        return TRUE;
     if (nvinfer_plugin_loaded(e->plugin))
         return TRUE;
     return FALSE;
 }
 
+const char *nvinfer_engine_migraphx_target(const NvInferEngine *e)
+{
+    return e && e->migraphx_target[0] ? e->migraphx_target : "";
+}
+
+gboolean nvinfer_engine_warmup_done(const NvInferEngine *e)
+{
+    return e && e->warmup_done ? TRUE : FALSE;
+}
+
 const char *nvinfer_engine_backend(const NvInferEngine *e)
 {
     return e && e->backend[0] ? e->backend : "dummy";
+}
+
+static void seg_meta_free(NvDsInferSegmentationMeta *meta)
+{
+    if (!meta)
+        return;
+    g_free(meta->class_map);
+    g_free(meta->class_probabilities_map);
+    g_free(meta);
+}
+
+static void seg_meta_release(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *user = data;
+    seg_meta_free(user ? user->user_meta_data : NULL);
+    if (user)
+        user->user_meta_data = NULL;
+}
+
+static gpointer seg_meta_copy(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *user = data;
+    NvDsInferSegmentationMeta *src = user ? user->user_meta_data : NULL;
+    NvDsInferSegmentationMeta *dst;
+    size_t n;
+    if (!src)
+        return NULL;
+    dst = g_new0(NvDsInferSegmentationMeta, 1);
+    *dst = *src;
+    n = (size_t)src->width * (size_t)src->height;
+    if (src->class_map)
+        dst->class_map = g_memdup2(src->class_map, n * sizeof(gint));
+    if (src->class_probabilities_map)
+        dst->class_probabilities_map =
+            g_memdup2(src->class_probabilities_map, n * (size_t)src->classes * sizeof(gfloat));
+    dst->priv_data = NULL;
+    return dst;
+}
+
+static int collect_host_layers(const ProviderTensor *outs, int32_t n_out, NvInferHostLayer **layers,
+                               void ***holds)
+{
+    int n = 0;
+    *layers = NULL;
+    *holds = NULL;
+    if (!outs || n_out <= 0)
+        return 0;
+    *layers = g_new0(NvInferHostLayer, (guint)n_out);
+    *holds = g_new0(void *, (guint)n_out);
+    for (int i = 0; i < n_out; i++) {
+        size_t nelem = 0;
+        const float *hp = host_out_floats(&outs[i], &nelem, &(*holds)[i]);
+        if (!hp)
+            continue;
+        (*layers)[n].name = outs[i].name;
+        (*layers)[n].data = hp;
+        (*layers)[n].shape = outs[i].shape;
+        (*layers)[n].shape_len = outs[i].shape_len;
+        n++;
+    }
+    return n;
+}
+
+static void free_host_layers(NvInferHostLayer *layers, void **holds, int32_t n_out)
+{
+    if (holds) {
+        for (int i = 0; i < n_out; i++)
+            g_free(holds[i]);
+    }
+    g_free(holds);
+    g_free(layers);
+}
+
+static void parse_segmentation(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out,
+                               NvDsFrameMeta *frame, NvDsBatchMeta *batch, NvDsObjectMeta *obj)
+{
+    NvInferHostLayer *layers = NULL;
+    void **holds = NULL;
+    int n_layers;
+    int *cmap = NULL;
+    float *pmap = NULL;
+    unsigned classes = 0, width = 0, height = 0;
+    unsigned net_w, net_h, net_c;
+    NvDsInferSegmentationMeta *meta;
+    NvDsUserMeta *user;
+    if (!e->parse_seg_func) {
+        GST_ERROR("nvinfer: segmentation parser not loaded; skip segmentation output");
+        return;
+    }
+    n_layers = collect_host_layers(outs, n_out, &layers, &holds);
+    net_w = e->cfg.infer_w > 0 ? (unsigned)e->cfg.infer_w : 0;
+    net_h = e->cfg.infer_h > 0 ? (unsigned)e->cfg.infer_h : 0;
+    net_c = e->cfg.infer_c > 0 ? (unsigned)e->cfg.infer_c : 3;
+    if (!nvinfer_custom_parse_segmentation(e->parse_seg_func, layers, n_layers, &e->cfg, net_w,
+                                           net_h, net_c, &cmap, &pmap, &classes, &width, &height)) {
+        GST_ERROR("nvinfer: custom segmentation parse failed");
+        free_host_layers(layers, holds, n_out);
+        return;
+    }
+    meta = g_new0(NvDsInferSegmentationMeta, 1);
+    meta->classes = classes;
+    meta->width = width;
+    meta->height = height;
+    meta->class_map = cmap;
+    meta->class_probabilities_map = pmap;
+    meta->unique_id = (gint)e->cfg.unique_id;
+    user = (batch && (frame || obj)) ? nvds_acquire_user_meta_from_pool(batch) : NULL;
+    if (!user) {
+        seg_meta_free(meta);
+        free_host_layers(layers, holds, n_out);
+        return;
+    }
+    user->base_meta.meta_type = NVDSINFER_SEGMENTATION_META;
+    user->base_meta.copy_func = seg_meta_copy;
+    user->base_meta.release_func = seg_meta_release;
+    user->user_meta_data = meta;
+    if (obj)
+        nvds_add_user_meta_to_obj(obj, user);
+    else
+        nvds_add_user_meta_to_frame(frame, user);
+    free_host_layers(layers, holds, n_out);
+}
+
+static void parse_instance_masks(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out,
+                                 int frame_w, int frame_h, NvDsFrameMeta *frame, NvDsBatchMeta *batch)
+{
+    NvInferHostLayer *layers = NULL;
+    void **holds = NULL;
+    int n_layers;
+    NvDsInferInstanceMaskInfo *objs = NULL;
+    int nobj = 0;
+    unsigned net_w, net_h, net_c;
+    float sx, sy, ox, oy;
+    int i;
+    if (!e->parse_mask_func) {
+        GST_ERROR("nvinfer: instance-mask parser not loaded; skip mask output");
+        return;
+    }
+    n_layers = collect_host_layers(outs, n_out, &layers, &holds);
+    net_w = e->cfg.infer_w > 0 ? (unsigned)e->cfg.infer_w : (unsigned)(frame_w > 0 ? frame_w : 0);
+    net_h = e->cfg.infer_h > 0 ? (unsigned)e->cfg.infer_h : (unsigned)(frame_h > 0 ? frame_h : 0);
+    net_c = e->cfg.infer_c > 0 ? (unsigned)e->cfg.infer_c : 3;
+    if (!nvinfer_custom_parse_instance_mask(e->parse_mask_func, layers, n_layers, &e->cfg, net_w,
+                                            net_h, net_c, &objs, &nobj)) {
+        GST_ERROR("nvinfer: custom instance-mask parse failed");
+        free_host_layers(layers, holds, n_out);
+        return;
+    }
+    net_to_frame(e, frame_w, frame_h, &sx, &sy, &ox, &oy);
+    if (sx == 0.f)
+        sx = 1.f;
+    if (sy == 0.f)
+        sy = 1.f;
+    for (i = 0; i < nobj; i++) {
+        NvDsObjectMeta *obj;
+        Det d;
+        if (e->cfg.num_classes && objs[i].classId >= e->cfg.num_classes)
+            continue;
+        if (objs[i].detectionConfidence <
+            nvinfer_cfg_precluster_for_class(&e->cfg, (gint)objs[i].classId))
+            continue;
+        d = (Det){.cls = (int)objs[i].classId,
+                  .conf = objs[i].detectionConfidence,
+                  .left = (objs[i].left - ox) / sx,
+                  .top = (objs[i].top - oy) / sy,
+                  .width = objs[i].width / sx,
+                  .height = objs[i].height / sy};
+        obj = attach_det(e, frame, batch, &d);
+        if (obj && objs[i].mask && objs[i].mask_size &&
+            (e->cfg.output_instance_mask || e->cfg.network_type == 3)) {
+            obj->mask_params.data = g_memdup2(objs[i].mask, objs[i].mask_size);
+            obj->mask_params.size = objs[i].mask_size;
+            obj->mask_params.width = objs[i].mask_width;
+            obj->mask_params.height = objs[i].mask_height;
+            obj->mask_params.threshold = e->cfg.segmentation_threshold;
+        }
+    }
+    for (i = 0; i < nobj; i++)
+        free(objs[i].mask);
+    g_free(objs);
+    free_host_layers(layers, holds, n_out);
 }
 
 gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
@@ -1747,7 +2362,7 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
         return FALSE;
     have_prog = e->ctx && e->prog;
     if (!have_prog && !e->custom_parse_wanted && !e->custom_classifier_wanted &&
-        !nvinfer_plugin_loaded(e->plugin))
+        !e->custom_seg_wanted && !e->custom_mask_wanted && !nvinfer_plugin_loaded(e->plugin))
         return FALSE;
 
     if (vf) {
@@ -1858,7 +2473,11 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
             return FALSE;
     }
 
-    if (e->custom_classifier_wanted)
+    if (e->custom_seg_wanted)
+        parse_segmentation(e, selected, n_selected, frame, batch, NULL);
+    else if (e->custom_mask_wanted)
+        parse_instance_masks(e, selected, n_selected, fw, fh, frame, batch);
+    else if (e->custom_classifier_wanted)
         parse_custom_classifier(e, selected, n_selected, frame, batch, NULL, fw, fh);
     else if (e->custom_parse_wanted) {
         /* Replace built-in bbox decode. Output tensors are D2H'd for CPU parse
@@ -2038,7 +2657,11 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
             release_inbuf(inbuf, in_dev);
         return FALSE;
     }
-    if (e->custom_classifier_wanted)
+    if (e->custom_seg_wanted)
+        parse_segmentation(e, selected, n_selected, frame, batch, obj);
+    else if (e->custom_mask_wanted)
+        parse_instance_masks(e, selected, n_selected, rw, rh, frame, batch);
+    else if (e->custom_classifier_wanted)
         parse_custom_classifier(e, selected, n_selected, frame, batch, obj, 0, 0);
     else if (e->custom_parse_wanted) {
         e->active_parent = obj;
@@ -2075,8 +2698,8 @@ gboolean nvinfer_engine_infer_objects(NvInferEngine *e, GstVideoFrame *vf, NvDsF
 {
     if (!nvinfer_engine_ready(e) || !frame || !batch ||
         (!vf && !(e->preproc_surf && e->preproc_surf->memType == NVBUF_MEM_CUDA_DEVICE) &&
-         !e->custom_parse_wanted && !e->custom_classifier_wanted &&
-         !nvinfer_plugin_loaded(e->plugin)))
+         !e->custom_parse_wanted && !e->custom_classifier_wanted && !e->custom_seg_wanted &&
+         !e->custom_mask_wanted && !nvinfer_plugin_loaded(e->plugin)))
         return FALSE;
     GPtrArray *candidates = g_ptr_array_new();
     for (NvDsMetaList *ol = frame->obj_meta_list; ol; ol = ol->next)

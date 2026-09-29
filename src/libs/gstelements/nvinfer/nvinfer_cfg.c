@@ -69,6 +69,7 @@ static const char *k_keys[] = {
     "maintain-aspect-ratio",
     "max-gpu-mem-per",
     "mean-file",
+    "minBoxes",
     "model-color-format",
     "model-engine-file",
     "model-file",
@@ -120,6 +121,7 @@ static const char *k_keys[] = {
     "strongly-typed",
     "symmetric-padding",
     "tensor-meta-pool-size",
+    "threshold",
     "tlt-encoded-model",
     "tlt-model-key",
     "topk",
@@ -310,12 +312,17 @@ static gboolean valid_numeric_value(const char *key, const char *val)
         "detected-min-h",
         "detected-max-w",
         "detected-max-h",
+        "tensor-meta-pool-size",
+        "scaling-compute-hw",
+        "scaling-filter",
+        "segmentation-output-order",
     };
     static const char *const int_keys[] = {
         "group-threshold",
         "operate-on-gie-id",
         "infer-on-gie-id",
         "topk",
+        "minBoxes",
     };
     static const char *const float_keys[] = {
         "eps",
@@ -325,6 +332,9 @@ static gboolean valid_numeric_value(const char *key, const char *val)
         "pre-cluster-threshold",
         "post-cluster-threshold",
         "nms-iou-threshold",
+        "max-gpu-mem-per",
+        "segmentation-threshold",
+        "threshold",
     };
     guint u;
     gint v;
@@ -346,10 +356,15 @@ static gboolean valid_numeric_value(const char *key, const char *val)
             return u <= 2;
         if (strcmp(key, "network-input-order") == 0)
             return u <= 1;
+        if (strcmp(key, "scaling-compute-hw") == 0)
+            return u <= 2;
+        if (strcmp(key, "scaling-filter") == 0 || strcmp(key, "segmentation-output-order") == 0)
+            return u <= 1;
         return TRUE;
     }
     if (key_in(key, int_keys, G_N_ELEMENTS(int_keys)))
-        return parse_int(val, &v) && (strcmp(key, "group-threshold") != 0 || v >= 0);
+        return parse_int(val, &v) &&
+               ((strcmp(key, "group-threshold") != 0 && strcmp(key, "minBoxes") != 0) || v >= 0);
     if (key_in(key, float_keys, G_N_ELEMENTS(float_keys))) {
         if (!parse_float(val, &f))
             return FALSE;
@@ -357,8 +372,11 @@ static gboolean valid_numeric_value(const char *key, const char *val)
             return f >= 0.f && f <= 1.f;
         if (strcmp(key, "pre-cluster-threshold") == 0 ||
             strcmp(key, "post-cluster-threshold") == 0 || strcmp(key, "eps") == 0 ||
-            strcmp(key, "dbscan-min-score") == 0)
+            strcmp(key, "dbscan-min-score") == 0 || strcmp(key, "segmentation-threshold") == 0 ||
+            strcmp(key, "threshold") == 0)
             return f >= 0.f;
+        if (strcmp(key, "max-gpu-mem-per") == 0)
+            return f >= 0.f && f <= 100.f;
         return TRUE;
     }
     if (strcmp(key, "maintain-aspect-ratio") == 0 || strcmp(key, "symmetric-padding") == 0)
@@ -375,8 +393,9 @@ static gboolean valid_numeric_value(const char *key, const char *val)
         return parse_uint(val, &u) && u <= 1;
     if (strcmp(key, "output-tensor-meta") == 0)
         return parse_bool(val, &b);
-    if (strcmp(key, "output-instance-mask") == 0)
-        return parse_bool(val, &b) && !b;
+    if (strcmp(key, "output-instance-mask") == 0 || strcmp(key, "auto-inc-mem") == 0 ||
+        strcmp(key, "disable-output-host-copy") == 0 || strcmp(key, "warmup-engine") == 0)
+        return parse_bool(val, &b);
     if (strcmp(key, "border-color") == 0 || strcmp(key, "bg-color") == 0)
         return parse_rgba(val, color);
     if (strcmp(key, "infer-dims") == 0) {
@@ -465,6 +484,8 @@ void nvinfer_cfg_init(NvInferCfg *cfg)
     cfg->postcluster = 0.f;
     cfg->nms_iou = 0.5f;
     cfg->topk = 20;
+    cfg->segmentation_threshold = 0.5f;
+    cfg->min_boxes = -1;
 }
 
 void nvinfer_cfg_clear(NvInferCfg *cfg)
@@ -699,6 +720,21 @@ static gboolean apply_class_key(NvInferClassAttrs *a, const char *key, const cha
         a->group_threshold = v;
         a->mask |= NVINFER_CLASS_GROUP_THRESHOLD;
     }
+    else if (strcmp(key, "threshold") == 0) {
+        static int warned;
+        parse_float(val, &f);
+        a->precluster = f;
+        a->mask |= NVINFER_CLASS_PRECLUSTER;
+        if (!warned) {
+            g_warning("nvinfer: class-attrs key 'threshold' is deprecated; use pre-cluster-threshold");
+            warned = 1;
+        }
+    }
+    else if (strcmp(key, "minBoxes") == 0) {
+        parse_int(val, &v);
+        a->min_boxes = v;
+        a->mask |= NVINFER_CLASS_MIN_BOXES;
+    }
     else {
         return FALSE;
     }
@@ -811,7 +847,52 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
     else if (strcmp(key, "output-tensor-meta") == 0)
         parse_bool(val, &cfg->output_tensor_meta);
     else if (strcmp(key, "output-instance-mask") == 0)
-        cfg->output_instance_mask = FALSE;
+        parse_bool(val, &cfg->output_instance_mask);
+    else if (strcmp(key, "auto-inc-mem") == 0)
+        parse_bool(val, &cfg->auto_inc_mem);
+    else if (strcmp(key, "disable-output-host-copy") == 0)
+        parse_bool(val, &cfg->disable_output_host_copy);
+    else if (strcmp(key, "warmup-engine") == 0)
+        parse_bool(val, &cfg->warmup_engine);
+    else if (strcmp(key, "max-gpu-mem-per") == 0)
+        parse_float(val, &cfg->max_gpu_mem_per);
+    else if (strcmp(key, "tensor-meta-pool-size") == 0)
+        parse_uint(val, &cfg->tensor_meta_pool_size);
+    else if (strcmp(key, "mean-file") == 0)
+        resolve_path(cfg->mean_file, sizeof cfg->mean_file, dir, val);
+    else if (strcmp(key, "scaling-compute-hw") == 0) {
+        guint hw = 0;
+        parse_uint(val, &hw);
+        if (hw == 2) {
+#ifndef MAINSTREAM_HAVE_VA
+            g_warning("nvinfer: scaling-compute-hw=2 (VIC) has no VA scaler in this build");
+            return FALSE;
+#endif
+        }
+        cfg->scaling_compute_hw = hw;
+    }
+    else if (strcmp(key, "scaling-filter") == 0)
+        parse_uint(val, &cfg->scaling_filter);
+    else if (strcmp(key, "segmentation-output-order") == 0)
+        parse_uint(val, &cfg->segmentation_output_order);
+    else if (strcmp(key, "segmentation-threshold") == 0)
+        parse_float(val, &cfg->segmentation_threshold);
+    else if (strcmp(key, "parse-segmentation-func-name") == 0)
+        g_strlcpy(cfg->parse_segmentation_func_name, val, sizeof cfg->parse_segmentation_func_name);
+    else if (strcmp(key, "minBoxes") == 0) {
+        gint v;
+        if (!parse_int(val, &v) || v < 0)
+            return FALSE;
+        cfg->min_boxes = v;
+    }
+    else if (strcmp(key, "threshold") == 0) {
+        static int warned;
+        parse_float(val, &cfg->precluster);
+        if (!warned) {
+            g_warning("nvinfer: property key 'threshold' is deprecated; use pre-cluster-threshold");
+            warned = 1;
+        }
+    }
     else if (strcmp(key, "pre-cluster-threshold") == 0)
         parse_float(val, &cfg->precluster);
     else if (strcmp(key, "post-cluster-threshold") == 0)
@@ -875,6 +956,34 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
     else if (key_in(key, k_ignored_keys, G_N_ELEMENTS(k_ignored_keys))) {
         g_warning("nvinfer: config key '%s' has no effect on this backend", key);
         return TRUE;
+    }
+    else if (strcmp(key, "dynamic-properties") == 0 || strcmp(key, "model-file") == 0 ||
+             strcmp(key, "proto-file") == 0 || strcmp(key, "tlt-encoded-model") == 0 ||
+             strcmp(key, "tlt-model-key") == 0 || strcmp(key, "uff-file") == 0 ||
+             strcmp(key, "uff-input-blob-name") == 0 || strcmp(key, "uff-input-order") == 0) {
+        g_warning("nvinfer: config key '%s' rejected: proprietary Caffe/UFF/TLT/TensorRT loader "
+                  "is not implemented",
+                  key);
+        return FALSE;
+    }
+    else if (strcmp(key, "custom-network-config") == 0 ||
+             strcmp(key, "engine-create-func-name") == 0) {
+        g_warning("nvinfer: config key '%s' rejected: TensorRT IBuilder/IRuntime engine-create "
+                  "contract has no portable mapping",
+                  key);
+        return FALSE;
+    }
+    else if (strcmp(key, "layer-device-precision") == 0) {
+        g_warning("nvinfer: config key '%s' rejected: per-layer TensorRT precision has no "
+                  "portable mapping (use network-mode)",
+                  key);
+        return FALSE;
+    }
+    else if (strcmp(key, "output-io-formats") == 0) {
+        g_warning("nvinfer: config key '%s' rejected: TensorRT tensor IO formats have no "
+                  "portable mapping",
+                  key);
+        return FALSE;
     }
     else {
         g_warning("nvinfer: config key '%s' is recognized but unsupported", key);

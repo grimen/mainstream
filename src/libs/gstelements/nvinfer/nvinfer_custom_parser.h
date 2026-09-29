@@ -47,6 +47,20 @@ gboolean nvinfer_custom_parse_classifier(void *func, const NvInferHostLayer *lay
                                          unsigned net_c, NvInferClassifierAttr **out_attrs,
                                          int *out_n);
 
+/* segmentation-output-order 1 transposes NHWC→NCHW before the .so runs.
+ * class_map and prob_map are g_malloc'd (caller g_free). */
+gboolean nvinfer_custom_parse_segmentation(void *func, const NvInferHostLayer *layers, int n_layers,
+                                           const NvInferCfg *cfg, unsigned net_w, unsigned net_h,
+                                           unsigned net_c, int **class_map, float **prob_map,
+                                           unsigned *out_classes, unsigned *out_width,
+                                           unsigned *out_height);
+
+/* Mask pointers inside *out_objs are malloc'd by the parser (caller free). */
+gboolean nvinfer_custom_parse_instance_mask(void *func, const NvInferHostLayer *layers,
+                                            int n_layers, const NvInferCfg *cfg, unsigned net_w,
+                                            unsigned net_h, unsigned net_c,
+                                            NvDsInferInstanceMaskInfo **out_objs, int *out_n);
+
 G_END_DECLS
 
 #endif

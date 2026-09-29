@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include "nvbufsurface.h"
 #include "nvdsmeta.h"
+#include "nvinfer_gst_infer.h"
 
 G_BEGIN_DECLS
 
@@ -22,6 +23,27 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg);
 void nvinfer_engine_close(NvInferEngine *e);
 gboolean nvinfer_engine_ready(const NvInferEngine *e);
 const char *nvinfer_engine_backend(const NvInferEngine *e);
+/* "gpu" or "ref" when MIGraphX compiled; empty on the dummy backend. */
+const char *nvinfer_engine_migraphx_target(const NvInferEngine *e);
+gboolean nvinfer_engine_warmup_done(const NvInferEngine *e);
+
+/* Raw float32 NCHW mean file (C*H*W). Subtracted from dst. 0 = ok. */
+gboolean nvinfer_preproc_subtract_mean_file(float *dst, int device, int C, int H, int W, int nhwc,
+                                            const char *path);
+
+typedef struct NvInferTensorPool NvInferTensorPool;
+NvInferTensorPool *nvinfer_tensor_pool_new(guint size, gboolean auto_inc);
+/* NULL when the pool is empty and auto_inc is false. */
+NvDsInferTensorMeta *nvinfer_tensor_pool_acquire(NvInferTensorPool *pool);
+void nvinfer_tensor_pool_release(NvInferTensorPool *pool, NvDsInferTensorMeta *meta);
+void nvinfer_tensor_pool_free(NvInferTensorPool *pool);
+
+/* Build NvDsInferTensorMeta from provider outputs. Caller frees with
+ * tensor meta release, or lets the pool own the shell when pool is set.
+ * Accepts a leading batch equal to cfg->batch_size and squeezed outputs. */
+gboolean nvinfer_tensor_meta_fill(const NvInferCfg *cfg, NvInferTensorPool *pool,
+                                  const ProviderTensor *outputs, int32_t count,
+                                  NvDsInferTensorMeta **out);
 
 /* Preprocess + run + attach objects on one mapped frame. Returns TRUE if
  * inference ran (dummy callers skip) or a custom bbox parser ran.

@@ -152,7 +152,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
-| `nvinfer` factory + INI/YAML config | `done · partial` | S | gpu | MIGraphX; DLA keys no-op | `src/libs/gstelements/nvinfer/` #72 #321 |
+| `nvinfer` factory + INI/YAML config | `done · full` | — | gpu | MIGraphX; DLA keys no-op | `src/libs/gstelements/nvinfer/` #72 #321 |
 | Dummy engine (no model) | `done · full` | — | gpu | no GPU | `tests/apps/nvinfer_e2e` |
 | ONNX via MIGraphX (host tensors) | `done · partial` | S | gpu | `libmigraphx_c` host floats | `src/libs/infer/providers/migraphx/` #152 #322 |
 | ONNX via MIGraphX (device tensors) | `done · partial` | M | gpu | `offload_copy=0` HIP device tensors | `provider_migraphx.c` #155 #323 |

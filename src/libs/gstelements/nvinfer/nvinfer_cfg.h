@@ -33,6 +33,7 @@ enum {
     NVINFER_CLASS_GROUP_THRESHOLD = 1u << 12,
     NVINFER_CLASS_ROI_TOP = 1u << 13,
     NVINFER_CLASS_ROI_BOTTOM = 1u << 14,
+    NVINFER_CLASS_MIN_BOXES = 1u << 15,
 };
 
 typedef struct NvInferClassAttrs {
@@ -43,7 +44,7 @@ typedef struct NvInferClassAttrs {
     gfloat border_rgba[4];
     gfloat bg_rgba[4];
     gfloat nms_iou, eps, dbscan_min_score;
-    gint topk, group_threshold;
+    gint topk, group_threshold, min_boxes;
     guint roi_top_offset, roi_bottom_offset;
 } NvInferClassAttrs;
 
@@ -108,6 +109,18 @@ typedef struct NvInferCfg {
     gchar parse_bbox_func_name[NVINFER_CFG_FUNC_MAX];
     gchar parse_classifier_func_name[NVINFER_CFG_FUNC_MAX];
     gchar parse_bbox_instance_mask_func_name[NVINFER_CFG_FUNC_MAX];
+    gchar parse_segmentation_func_name[NVINFER_CFG_FUNC_MAX];
+    gboolean auto_inc_mem;
+    gboolean disable_output_host_copy;
+    gboolean warmup_engine;
+    gfloat max_gpu_mem_per; /* 0 = no cap; else percent of hipMemGetInfo total */
+    guint tensor_meta_pool_size; /* 0 = unbounded g_new */
+    gchar mean_file[NVINFER_CFG_PATH_MAX]; /* raw float32 NCHW, C*H*W */
+    guint scaling_compute_hw; /* 0 default HIP, 1 HIP, 2 VA/CPU (no VIC) */
+    guint scaling_filter; /* 0 nearest, 1 bilinear */
+    guint segmentation_output_order; /* 0 NCHW, 1 NHWC */
+    gfloat segmentation_threshold;
+    gint min_boxes; /* -1 unset (DBSCAN uses 1); 0 is an explicit value */
     /* TRT calibrator path. Parsed, unused in v1 (manual MIGraphX quantize). */
     gchar int8_calib_file[NVINFER_CFG_PATH_MAX];
     gfloat precluster;

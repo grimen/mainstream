@@ -17,7 +17,7 @@
 #include <unistd.h>
 
 #include "gstnvinfer.h"
-#include "gstnvdsinfer.h"
+#include "nvinfer_gst_infer.h"
 #include "gstnvdsmeta.h"
 #include "nvinfer_cfg.h"
 #include "nvinfer_engine.h"

@@ -88,6 +88,8 @@ ProviderStatus provider_destroy(ProviderCtx *ctx);
 ProviderStatus provider_probe(ProviderCtx *ctx, const char *model_path);
 const char    *provider_status_string(ProviderStatus s);
 const char    *provider_error_string(ProviderCtx *ctx); /* last error detail */
+/* "gpu" or "ref" after the last successful MIGraphX compile; empty if none. */
+const char    *provider_compile_target(void);
 uint32_t       provider_api_version(void);
 
 #ifdef __cplusplus

@@ -311,6 +311,13 @@ static int real_quantize_int8(void *prog, void *tgt)
     return 0;
 }
 
+static char g_compile_target[8];
+
+const char *provider_compile_target(void)
+{
+    return g_compile_target;
+}
+
 static int real_compile(void *prog, ProviderPrecision precision, int offload_copy)
 {
     if (!g_raw.program_compile || !prog)
@@ -329,12 +336,14 @@ static int real_compile(void *prog, ProviderPrecision precision, int offload_cop
     g_raw.compile_options_set_offload_copy(copts, offload_copy ? true : false);
     if (g_raw.compile_options_set_compile_mode)
         g_raw.compile_options_set_compile_mode(copts, (int8_t)50); /* balanced */
+    int used_ref = 0;
     int st = g_raw.target_create(&tgt, "gpu");
     if (st != 0) {
         if (tgt)
             g_raw.target_destroy(tgt);
         tgt = NULL;
         st = g_raw.target_create(&tgt, "ref");
+        used_ref = 1;
     }
     if (st != 0 || !tgt) {
         set_raw_err("target_create failed");
@@ -353,6 +362,7 @@ static int real_compile(void *prog, ProviderPrecision precision, int offload_cop
         g_raw.target_destroy(tgt);
         tgt = NULL;
         st = g_raw.target_create(&tgt, "ref");
+        used_ref = 1;
         if (st == 0 && tgt) {
             /* INT8 already applied on the gpu target if requested. */
             st = g_raw.program_compile(prog, tgt, copts);
@@ -362,9 +372,11 @@ static int real_compile(void *prog, ProviderPrecision precision, int offload_cop
     if (tgt)
         g_raw.target_destroy(tgt);
     if (st != 0) {
+        g_compile_target[0] = 0;
         set_raw_err(precision == NV_PROV_INT8 ? "INT8 compile failed" : "compile failed");
         return -1;
     }
+    snprintf(g_compile_target, sizeof g_compile_target, "%s", used_ref ? "ref" : "gpu");
     return 0;
 }
 

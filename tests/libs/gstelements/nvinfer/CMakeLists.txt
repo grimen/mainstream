@@ -143,6 +143,26 @@ add_dependencies(test_nvinfer_custom_parser_contract nvinfer_test_parse_contract
 add_test(NAME nvinfer_custom_parser_contract COMMAND test_nvinfer_custom_parser_contract)
 set_tests_properties(nvinfer_custom_parser_contract PROPERTIES TIMEOUT 60)
 
+add_library(nvinfer_test_parse_remainder SHARED nvinfer_test_parse_remainder.cpp)
+target_include_directories(nvinfer_test_parse_remainder PRIVATE
+                           "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
+                           "${CMAKE_SOURCE_DIR}/../includes")
+target_compile_options(nvinfer_test_parse_remainder PRIVATE -Wall -Wextra -Werror
+                           -Wno-missing-field-initializers -Wno-non-c-typedef-for-linkage)
+set_target_properties(nvinfer_test_parse_remainder PROPERTIES CXX_STANDARD 17
+                      POSITION_INDEPENDENT_CODE ON
+                      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+add_executable(test_nvinfer_config_remainder test_nvinfer_config_remainder.c)
+target_link_libraries(test_nvinfer_config_remainder PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS} m)
+target_compile_options(test_nvinfer_config_remainder PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvinfer_config_remainder PRIVATE
+    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""
+    "NVINFER_TEST_REMAINDER_LIB=\"$<TARGET_FILE:nvinfer_test_parse_remainder>\"")
+add_dependencies(test_nvinfer_config_remainder nvinfer_test_parse_remainder)
+add_test(NAME nvinfer_config_remainder COMMAND test_nvinfer_config_remainder)
+set_tests_properties(nvinfer_config_remainder PROPERTIES TIMEOUT 600)
+
 # Fixture NvDsInferPluginFactoryRuntimeGet .so — HIP vtable, not TensorRT.
 add_library(nvinfer_test_plugin SHARED nvinfer_test_plugin.cpp)
 target_include_directories(nvinfer_test_plugin PRIVATE
@@ -215,8 +235,8 @@ set_tests_properties(nvinfer_plugin_hip PROPERTIES
 set_target_properties(test_nvinfer test_nvinfer_cluster test_nvinfer_functional test_nvinfer_roi
                       test_nvinfer_roi_hip test_nvinfer_preproc_hip test_nvinfer_device_surface
                       test_nvinfer_migraphx_device test_nvinfer_int8 test_nvinfer_custom_parser
-                      test_nvinfer_custom_parser_contract test_nvinfer_plugin
-                      test_nvinfer_plugin_hip PROPERTIES
+                      test_nvinfer_custom_parser_contract test_nvinfer_config_remainder
+                      test_nvinfer_plugin test_nvinfer_plugin_hip PROPERTIES
                       LINKER_LANGUAGE CXX)
 
 if(TARGET gstelements_nvinfer_hip OR TARGET nvds_roi_gather_hip)
@@ -228,6 +248,7 @@ if(TARGET gstelements_nvinfer_hip OR TARGET nvds_roi_gather_hip)
                           test_nvinfer_preproc_hip test_nvinfer_device_surface
                           test_nvinfer_migraphx_device test_nvinfer_int8
                           test_nvinfer_custom_parser test_nvinfer_custom_parser_contract
+                          test_nvinfer_config_remainder
                           test_nvinfer_plugin test_nvinfer_plugin_hip
                           PROPERTIES
                           LINKER_LANGUAGE CXX HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
