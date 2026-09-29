@@ -16,6 +16,9 @@
 #include <math.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#include <openssl/x509_vfy.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -74,11 +77,15 @@ struct NvDsOtel {
     double gpu_memory_gb;
 
     /* OTLP target, resolved at start; otlp_url "" = disabled. */
-    char otlp_url[640]; /* http:// + [host] + :port + path */
+    char otlp_url[640]; /* scheme:// + [host] + :port + path */
     char otlp_host[256];
     char otlp_port[8];
     char otlp_path[256];
-    char *otlp_headers; /* "Name: value\r\n"..., may be NULL */
+    char otlp_ca_file[512]; /* PEM trust anchor; empty → default CA store */
+    char *otlp_headers;     /* "Name: value\r\n"..., may be NULL */
+    int otlp_tls;           /* 1 → TLS handshake before any HTTP bytes */
+    int otlp_disabled;      /* REST X-Refresh-Period < 0 */
+    int console_mode;       /* OTEL_METRICS_EXPORTER=console → stdout JSON */
     int timeout_ms;
 
     /* Periodic exporter. */
@@ -334,7 +341,7 @@ int nvds_otel_start(const NvDsOtelConfig *cfg, NvDsOtel **out)
         ctx->port = port;
     if (pthread_create(&ctx->thread, NULL, serve_thread, ctx) != 0)
         goto fail;
-    if (ctx->otlp_url[0] && ctx->interval_ms > 0 && start_exporter(ctx) != 0) {
+    if ((ctx->otlp_url[0] || ctx->console_mode) && ctx->interval_ms > 0 && start_exporter(ctx) != 0) {
         __atomic_store_n(&ctx->stop, 1, __ATOMIC_RELEASE);
         pthread_join(ctx->thread, NULL);
         goto fail;
@@ -535,28 +542,65 @@ static int env_is(const char *name, const char *a, const char *b)
     return v && (strcasecmp(v, a) == 0 || strcasecmp(v, b) == 0);
 }
 
+/* PEM path the handshake will trust. Metrics-specific wins, same order as
+ * OTEL_EXPORTER_OTLP_METRICS_HEADERS over the generic headers. */
+static const char *metrics_ca_path(void)
+{
+    const char *m = env_nonempty("OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE");
+    if (m)
+        return m;
+    return env_nonempty("OTEL_EXPORTER_OTLP_CERTIFICATE");
+}
+
+/* 0 when OpenSSL can load path as a CA file. A missing or unreadable file
+ * fails closed: the caller leaves otlp_url empty and does not connect. */
+static int ca_file_usable(const char *path)
+{
+    SSL_CTX *c;
+    int ok;
+
+    if (!path || !path[0])
+        return -1;
+    c = SSL_CTX_new(TLS_client_method());
+    if (!c)
+        return -1;
+    ok = SSL_CTX_load_verify_locations(c, path, NULL) == 1;
+    SSL_CTX_free(c);
+    return ok ? 0 : -1;
+}
+
 /*
  * Resolve an endpoint into ctx->otlp_{url,host,port,path}.
- * Accepts "host:port", "http://host[:port][/path]", "http://[v6]:port".
- * append_v1: add /v1/metrics unless present (DS REST / base-endpoint rule);
- * otherwise the path is used as-is (signal-specific endpoint rule).
- * Returns 0, or -1 for unusable or https endpoints (export stays off).
+ * Accepts "host:port", "http://host[:port][/path]", "https://host[:port][/path]",
+ * and bracketed IPv6. append_v1: add /v1/metrics unless present (DS REST /
+ * base-endpoint rule); otherwise the path is used as-is (signal-specific
+ * endpoint rule). https:// sets otlp_tls and records the certificate path.
+ * Returns 0, or -1 for an unusable URL or a certificate file that does not
+ * load (export stays off; nothing is sent in plaintext).
  */
 static int set_endpoint(NvDsOtel *ctx, const char *url, int append_v1)
 {
     const char *p = url, *host_end, *port_str = NULL, *path;
     size_t hlen;
-    int bracket = 0;
+    int bracket = 0, tls = 0;
     char path_buf[sizeof ctx->otlp_path];
+    const char *ca = NULL;
 
     ctx->otlp_url[0] = 0;
+    ctx->otlp_tls = 0;
+    ctx->otlp_ca_file[0] = 0;
     if (!url || !url[0])
         return -1;
     if (strncasecmp(p, "https://", 8) == 0) {
-        fprintf(stderr, "[nvds_otel] https OTLP endpoint not supported (%s); export off\n", url);
-        return -1;
+        tls = 1;
+        p += 8;
+        ca = metrics_ca_path();
+        if (ca && ca_file_usable(ca) != 0) {
+            fprintf(stderr, "[nvds_otel] OTLP certificate unusable (%s); export off\n", ca);
+            return -1;
+        }
     }
-    if (strncasecmp(p, "http://", 7) == 0)
+    else if (strncasecmp(p, "http://", 7) == 0)
         p += 7;
     if (*p == '[') {
         bracket = 1;
@@ -586,7 +630,7 @@ static int set_endpoint(NvDsOtel *ctx, const char *url, int append_v1)
         snprintf(ctx->otlp_port, sizeof ctx->otlp_port, "%ld", port);
     }
     else {
-        snprintf(ctx->otlp_port, sizeof ctx->otlp_port, "80");
+        snprintf(ctx->otlp_port, sizeof ctx->otlp_port, "%s", tls ? "443" : "80");
     }
     snprintf(path_buf, sizeof path_buf, "%s", path && path[0] ? path : "/");
     if (append_v1 && !strstr(path_buf, "/v1/metrics")) {
@@ -598,8 +642,14 @@ static int set_endpoint(NvDsOtel *ctx, const char *url, int append_v1)
         memcpy(path_buf + len, "/v1/metrics", sizeof "/v1/metrics");
     }
     snprintf(ctx->otlp_path, sizeof ctx->otlp_path, "%s", path_buf);
-    snprintf(ctx->otlp_url, sizeof ctx->otlp_url, "http://%s%s%s:%s%s", bracket ? "[" : "",
-             ctx->otlp_host, bracket ? "]" : "", ctx->otlp_port, ctx->otlp_path);
+    if (tls && ca && snprintf(ctx->otlp_ca_file, sizeof ctx->otlp_ca_file, "%s", ca) >=
+                         (int)sizeof ctx->otlp_ca_file) {
+        ctx->otlp_ca_file[0] = 0;
+        return -1;
+    }
+    ctx->otlp_tls = tls;
+    snprintf(ctx->otlp_url, sizeof ctx->otlp_url, "%s://%s%s%s:%s%s", tls ? "https" : "http",
+             bracket ? "[" : "", ctx->otlp_host, bracket ? "]" : "", ctx->otlp_port, ctx->otlp_path);
     return 0;
 }
 
@@ -744,16 +794,13 @@ static void configure_otlp(NvDsOtel *ctx, const NvDsOtelConfig *cfg)
         const char *ep;
         if (exporter && strcmp(exporter, "none") == 0)
             return;
-        if (exporter && strcmp(exporter, "console") == 0) {
-            fprintf(stderr, "[nvds_otel] OTEL_METRICS_EXPORTER=console not supported; "
-                            "OTLP export off\n");
-            return;
-        }
-        if ((ep = env_nonempty("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")) != NULL)
+        if (exporter && strcmp(exporter, "console") == 0)
+            ctx->console_mode = 1;
+        else if ((ep = env_nonempty("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")) != NULL)
             (void)set_endpoint(ctx, ep, 0);
         else if ((ep = env_nonempty("OTEL_EXPORTER_OTLP_ENDPOINT")) != NULL)
             (void)set_endpoint(ctx, ep, 1);
-        else
+        else if (!ctx->console_mode)
             (void)set_endpoint(ctx, NVDS_OTEL_DEFAULT_URL, 0);
         if (!interval) {
             const char *iv = getenv("OTEL_METRIC_EXPORT_INTERVAL");
@@ -762,7 +809,7 @@ static void configure_otlp(NvDsOtel *ctx, const NvDsOtelConfig *cfg)
                 interval = NVDS_OTEL_DEFAULT_INTERVAL_MS;
         }
     }
-    if (!ctx->otlp_url[0])
+    if (!ctx->otlp_url[0] && !ctx->console_mode)
         return;
     ctx->interval_ms = interval;
     /* DS reader: export_timeout = interval / 2, within the exporter timeout. */
@@ -1086,6 +1133,89 @@ static int send_all(int fd, const char *p, size_t n)
     return 0;
 }
 
+/* Handshake only. HTTP is written later, and only after this returns non-NULL.
+ * A failed verify or a missing trust anchor returns NULL with the fd still
+ * open; the caller closes it and does not fall back to plaintext. */
+static SSL *tls_handshake(int fd, const NvDsOtel *ctx)
+{
+    SSL_CTX *c;
+    SSL *ssl;
+    X509_VERIFY_PARAM *param;
+    struct in_addr a4;
+    struct in6_addr a6;
+    int ip;
+
+    c = SSL_CTX_new(TLS_client_method());
+    if (!c)
+        return NULL;
+    SSL_CTX_set_min_proto_version(c, TLS1_2_VERSION);
+    SSL_CTX_set_verify(c, SSL_VERIFY_PEER, NULL);
+    if (ctx->otlp_ca_file[0]) {
+        if (SSL_CTX_load_verify_locations(c, ctx->otlp_ca_file, NULL) != 1) {
+            SSL_CTX_free(c);
+            return NULL;
+        }
+    }
+    else if (SSL_CTX_set_default_verify_paths(c) != 1) {
+        SSL_CTX_free(c);
+        return NULL;
+    }
+    ssl = SSL_new(c);
+    SSL_CTX_free(c);
+    if (!ssl)
+        return NULL;
+    SSL_set_fd(ssl, fd);
+    if (SSL_set_tlsext_host_name(ssl, ctx->otlp_host) != 1) {
+        SSL_free(ssl);
+        return NULL;
+    }
+    param = SSL_get0_param(ssl);
+    ip = inet_pton(AF_INET, ctx->otlp_host, &a4) == 1 || inet_pton(AF_INET6, ctx->otlp_host, &a6) == 1;
+    if (ip) {
+        if (X509_VERIFY_PARAM_set1_ip_asc(param, ctx->otlp_host) != 1) {
+            SSL_free(ssl);
+            return NULL;
+        }
+    }
+    else if (SSL_set1_host(ssl, ctx->otlp_host) != 1) {
+        SSL_free(ssl);
+        return NULL;
+    }
+    ERR_clear_error();
+    if (SSL_connect(ssl) != 1) {
+        SSL_free(ssl);
+        return NULL;
+    }
+    return ssl;
+}
+
+static int io_write(int fd, SSL *ssl, const char *p, size_t n)
+{
+    if (!ssl)
+        return send_all(fd, p, n);
+    while (n) {
+        int chunk = n > 1 << 20 ? 1 << 20 : (int)n;
+        int w = SSL_write(ssl, p, chunk);
+        if (w <= 0)
+            return -1;
+        p += w;
+        n -= (size_t)w;
+    }
+    return 0;
+}
+
+static int io_read(int fd, SSL *ssl, char *p, size_t n)
+{
+    if (!ssl) {
+        ssize_t r = recv(fd, p, n, 0);
+        return r < 0 ? -1 : (int)r;
+    }
+    {
+        int r = SSL_read(ssl, p, n > 1 << 20 ? 1 << 20 : (int)n);
+        return r < 0 ? -1 : r;
+    }
+}
+
 static int post_json(NvDsOtel *ctx, const char *body, size_t body_len)
 {
     struct addrinfo hints, *res = NULL, *ai;
@@ -1093,6 +1223,7 @@ static int post_json(NvDsOtel *ctx, const char *body, size_t body_len)
     char hdr[1024], resp[256];
     size_t off = 0;
     int fd = -1, n, status = 0, v6 = strchr(ctx->otlp_host, ':') != NULL;
+    SSL *ssl = NULL;
 
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
@@ -1108,24 +1239,36 @@ static int post_json(NvDsOtel *ctx, const char *body, size_t body_len)
     tv.tv_usec = (ctx->timeout_ms % 1000) * 1000;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    if (ctx->otlp_tls) {
+        ssl = tls_handshake(fd, ctx);
+        if (!ssl) {
+            close(fd);
+            return -1;
+        }
+    }
     n = snprintf(hdr, sizeof hdr,
                  "POST %s HTTP/1.1\r\nHost: %s%s%s:%s\r\nContent-Type: application/json\r\n"
                  "Content-Length: %zu\r\n",
                  ctx->otlp_path, v6 ? "[" : "", ctx->otlp_host, v6 ? "]" : "", ctx->otlp_port,
                  body_len);
-    if (n <= 0 || (size_t)n >= sizeof hdr || send_all(fd, hdr, (size_t)n) != 0 ||
-        (ctx->otlp_headers && send_all(fd, ctx->otlp_headers, strlen(ctx->otlp_headers)) != 0) ||
-        send_all(fd, "Connection: close\r\n\r\n", 21) != 0 || send_all(fd, body, body_len) != 0) {
+    if (n <= 0 || (size_t)n >= sizeof hdr || io_write(fd, ssl, hdr, (size_t)n) != 0 ||
+        (ctx->otlp_headers && io_write(fd, ssl, ctx->otlp_headers, strlen(ctx->otlp_headers)) != 0) ||
+        io_write(fd, ssl, "Connection: close\r\n\r\n", 21) != 0 ||
+        io_write(fd, ssl, body, body_len) != 0) {
+        if (ssl)
+            SSL_free(ssl);
         close(fd);
         return -1;
     }
     memset(resp, 0, sizeof resp);
     while (off + 1 < sizeof resp && !strstr(resp, "\r\n")) {
-        ssize_t r = recv(fd, resp + off, sizeof resp - 1 - off, 0);
+        int r = io_read(fd, ssl, resp + off, sizeof resp - 1 - off);
         if (r <= 0)
             break;
         off += (size_t)r;
     }
+    if (ssl)
+        SSL_free(ssl);
     close(fd);
     if (strncmp(resp, "HTTP/1.", 7) == 0) {
         const char *sp = strchr(resp, ' ');
@@ -1140,11 +1283,27 @@ static int export_once(NvDsOtel *ctx)
 {
     struct Buf b = {0};
     int rc = -1;
+    int did = 0;
 
-    if (build_otlp_json(ctx, &b) == 0)
+    if (build_otlp_json(ctx, &b) != 0) {
+        free(b.p);
+        return -1;
+    }
+    if (ctx->console_mode) {
+        if (!b.p || !b.len || fwrite(b.p, 1, b.len, stdout) != b.len || fputc('\n', stdout) == EOF) {
+            free(b.p);
+            return -1;
+        }
+        fflush(stdout);
+        rc = 0;
+        did = 1;
+    }
+    if (ctx->otlp_url[0]) {
         rc = post_json(ctx, b.p, b.len);
+        did = 1;
+    }
     free(b.p);
-    return rc;
+    return did ? rc : -1;
 }
 
 static void *export_thread(void *arg)
@@ -1215,7 +1374,56 @@ const char *nvds_otel_otlp_endpoint(const NvDsOtel *ctx)
 
 int nvds_otel_export_otlp(NvDsOtel *ctx)
 {
-    if (!ctx || !ctx->otlp_url[0])
+    if (!ctx || ctx->otlp_disabled)
+        return -1;
+    if (!ctx->otlp_url[0] && !ctx->console_mode)
         return -1;
     return export_once(ctx);
+}
+
+void nvds_otel_mark_streams_stale(NvDsOtel *ctx)
+{
+    int i;
+
+    if (!ctx)
+        return;
+    pthread_mutex_lock(&ctx->mu);
+    for (i = 0; i < NVDS_OTEL_MAX_STREAMS; i++)
+        if (ctx->streams[i].used)
+            ctx->streams[i].removed = 1;
+    pthread_mutex_unlock(&ctx->mu);
+}
+
+int nvds_otel_reconfigure(NvDsOtel *ctx, int refresh_ms, const char *url)
+{
+    if (!ctx)
+        return -1;
+    stop_exporter(ctx);
+    if (refresh_ms < 0) {
+        ctx->otlp_url[0] = 0;
+        ctx->otlp_tls = 0;
+        ctx->otlp_ca_file[0] = 0;
+        ctx->console_mode = 0;
+        ctx->interval_ms = 0;
+        ctx->otlp_disabled = 1;
+        return 0;
+    }
+    ctx->otlp_disabled = 0;
+    if (url && url[0]) {
+        if (set_endpoint(ctx, url, 1) != 0)
+            return -1;
+    }
+    else if (!ctx->otlp_url[0] && !ctx->console_mode) {
+        if (set_endpoint(ctx, NVDS_OTEL_DEFAULT_URL, 0) != 0)
+            return -1;
+    }
+    if (!ctx->otlp_url[0] && !ctx->console_mode)
+        return -1;
+    ctx->interval_ms = refresh_ms;
+    ctx->timeout_ms = NVDS_OTEL_EXPORT_TIMEOUT_MS;
+    if (refresh_ms > 0 && refresh_ms / 2 < ctx->timeout_ms)
+        ctx->timeout_ms = refresh_ms / 2 > 10 ? refresh_ms / 2 : 10;
+    if ((ctx->otlp_url[0] || ctx->console_mode) && ctx->interval_ms > 0)
+        return start_exporter(ctx);
+    return 0;
 }

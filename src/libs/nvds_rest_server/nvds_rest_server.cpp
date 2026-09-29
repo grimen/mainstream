@@ -2,13 +2,20 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * POSIX HTTP/1.1 + jsoncpp implementation of frozen includes/nvds_rest_server.h.
- * No civetweb, CUDA, or OTel/Prometheus (#204).
+ * No civetweb or CUDA. GET /api/v1/metrics (#382) reconfigures libnvds_otel
+ * from X-Refresh-Period / X-OTLP-URL and fills metrics-info from the shared
+ * fps and frame-latency tables, plus nvmultiurisrcbin sensor rows when the
+ * server ctx is that element. Other routes stay as they were; /api/v1/metadata
+ * is still 501.
  *
  * Property routes (#380) and the reload routes (#381) follow the DS 9.1 /api/v1 request shape
  * {"<key>": {"stream_id": "<id>", "<property>": <value>}} and value ranges;
  * the HTTP status line always equals the JSON "status" field.
  */
 #include "nvds_rest_server.h"
+
+#include "nvds_otel.h"
+#include "nvds_rest_metrics.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -18,13 +25,17 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <gst/gst.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -315,7 +326,231 @@ static RestReply handle_stream(NvDsRestServer *srv, const std::string &path, con
     return reply_code(info.err_info.code, info.stream_log);
 }
 
-static RestReply handle_get(NvDsRestServer *srv, const std::string &path)
+/* Matches GstNvMultiUriSourceInfo in multiurisrcbin/rest.h. Declared weak so
+ * this library does not link the element; the symbol is present when the
+ * element and the server share a process. */
+typedef struct {
+    guint source_id;
+    gchar *sensor_id;
+    gchar *sensor_name;
+    gchar *uri;
+} MsRestSourceInfo;
+
+extern "C" {
+GList *gst_nv_multi_uri_src_bin_rest_sources(GstElement *bin) __attribute__((weak));
+void gst_nv_multi_uri_source_info_free(gpointer info) __attribute__((weak));
+}
+
+static std::string header_get(const char *hdrs, const char *name)
+{
+    size_t nlen;
+
+    if (!hdrs || !name)
+        return {};
+    nlen = strlen(name);
+    while (*hdrs && *hdrs != '\r') {
+        if (strncasecmp(hdrs, name, nlen) == 0 && hdrs[nlen] == ':') {
+            const char *v = hdrs + nlen + 1;
+            const char *end;
+            while (*v == ' ' || *v == '\t')
+                v++;
+            end = v;
+            while (*end && *end != '\r' && *end != '\n')
+                end++;
+            while (end > v && (end[-1] == ' ' || end[-1] == '\t'))
+                end--;
+            return std::string(v, end);
+        }
+        const char *nl = strchr(hdrs, '\n');
+        if (!nl)
+            break;
+        hdrs = nl + 1;
+    }
+    return {};
+}
+
+static bool sensor_listed(GList *sensors, guint sid)
+{
+    for (GList *l = sensors; l; l = l->next) {
+        auto *s = static_cast<MsRestSourceInfo *>(l->data);
+        if (s && s->source_id == sid)
+            return true;
+    }
+    return false;
+}
+
+static GList *sensor_sources(void *ctx)
+{
+    const char *tn;
+
+    if (!ctx || !gst_nv_multi_uri_src_bin_rest_sources || !gst_nv_multi_uri_source_info_free)
+        return nullptr;
+    if (!GST_IS_ELEMENT(ctx))
+        return nullptr;
+    tn = G_OBJECT_TYPE_NAME(ctx);
+    if (!tn || strcmp(tn, "GstNvMultiUriSrcBin") != 0)
+        return nullptr;
+    return gst_nv_multi_uri_src_bin_rest_sources(GST_ELEMENT(ctx));
+}
+
+/* Shared fps + frame latency, with sensor id/name from the multiurisrcbin
+ * source list when ctx is that element. Without the list, sensor_name is the
+ * fps row's source_name. Streams absent from a present sensor list are dropped
+ * (DS skips sources the creator no longer reports). */
+static Json::Value metrics_from_shared(void *ctx)
+{
+    guint fps_count = 0, lat_count = 0;
+    NvDsMetricsFpsData *fps = nvds_get_shared_fps_data(&fps_count);
+    NvDsMetricsFrameLatency *lat = nvds_get_shared_frame_latency_data(&lat_count);
+    GList *sensors = sensor_sources(ctx);
+    struct Row {
+        double fps = 0;
+        double latency = 0;
+        guint frame = 0;
+        std::string sensor_name;
+        std::string sensor_id;
+    };
+    std::map<guint, Row> rows;
+
+    if (fps) {
+        for (guint i = 0; i < fps_count; i++) {
+            if (sensors && !sensor_listed(sensors, fps[i].source_id))
+                continue;
+            Row &r = rows[fps[i].source_id];
+            r.fps = fps[i].fps_val;
+            r.sensor_name = fps[i].source_name;
+        }
+    }
+    if (lat) {
+        for (guint i = 0; i < lat_count; i++) {
+            if (sensors && !sensor_listed(sensors, lat[i].source_id))
+                continue;
+            Row &r = rows[lat[i].source_id];
+            r.latency = lat[i].latency;
+            r.frame = lat[i].frame_num;
+        }
+    }
+    if (sensors) {
+        for (GList *l = sensors; l; l = l->next) {
+            auto *s = static_cast<MsRestSourceInfo *>(l->data);
+            auto it = rows.find(s->source_id);
+            if (it == rows.end())
+                continue;
+            if (s->sensor_name && s->sensor_name[0])
+                it->second.sensor_name = s->sensor_name;
+            if (s->sensor_id && s->sensor_id[0])
+                it->second.sensor_id = s->sensor_id;
+        }
+        g_list_free_full(sensors, gst_nv_multi_uri_source_info_free);
+    }
+    g_free(fps);
+    g_free(lat);
+
+    Json::Value info(Json::objectValue);
+    Json::Value stats(Json::arrayValue);
+    for (const auto &kv : rows) {
+        Json::Value m(Json::objectValue);
+        m["source_id"] = static_cast<Json::UInt>(kv.first);
+        m["sensor_name"] = kv.second.sensor_name;
+        m["sensor_id"] = kv.second.sensor_id;
+        m["fps"] = kv.second.fps;
+        m["latency_ms"] = kv.second.latency;
+        m["frame_number"] = static_cast<Json::UInt>(kv.second.frame);
+        stats.append(m);
+    }
+    Json::Value sys(Json::objectValue);
+    /* includes/nvds_stats.h pulls nvml.h; this server does not link NVML. */
+    sys["gpu_util"] = 0.0;
+    sys["GPU_gb"] = 0.0;
+    sys["cpu_util"] = 0.0;
+    sys["RAM_gb"] = 0.0;
+    info["stream-count"] = static_cast<Json::UInt>(rows.size());
+    info["stream-stats"] = stats;
+    info["system-stats"] = sys;
+    return info;
+}
+
+static NvDsOtel *metrics_otel()
+{
+    static std::mutex mu;
+    static NvDsOtel *otel = nullptr;
+    std::lock_guard<std::mutex> lock(mu);
+    if (!otel) {
+        NvDsOtelConfig cfg = {};
+        cfg.bind_host = "127.0.0.1";
+        cfg.bind_port = 0;
+        cfg.export_interval_ms = 0;
+        if (nvds_otel_start(&cfg, &otel) != 0)
+            otel = nullptr;
+    }
+    return otel;
+}
+
+static void metrics_push_otel(NvDsOtel *otel, const Json::Value &info)
+{
+    const Json::Value &stats = info["stream-stats"];
+    int n = 0;
+
+    if (!otel || !stats.isArray())
+        return;
+    nvds_otel_mark_streams_stale(otel);
+    for (Json::ArrayIndex i = 0; i < stats.size(); i++) {
+        const Json::Value &m = stats[i];
+        int sid = m.get("source_id", 0).asInt();
+        std::string name = m.get("sensor_name", "").asString();
+        std::string id = m.get("sensor_id", "").asString();
+        nvds_otel_set_stream_fps(otel, sid, m.get("fps", 0.0).asDouble());
+        nvds_otel_set_stream_latency_ms(otel, sid, m.get("latency_ms", 0.0).asDouble());
+        nvds_otel_set_stream_frame_number(otel, sid, (int64_t)m.get("frame_number", 0).asInt64());
+        nvds_otel_set_stream_sensor(otel, sid, name.c_str(), id.c_str());
+        n++;
+    }
+    nvds_otel_set_stream_count(otel, n);
+}
+
+/* DS nvds_rest_server.cpp metrics branch: either header reconfigures the
+ * exporter. X-Refresh-Period is milliseconds; -1 disables. An empty
+ * X-OTLP-URL keeps the current target (default http://localhost:4318/v1/metrics
+ * on first use). One export runs immediately so the new target is observable
+ * without waiting out the interval. */
+static void metrics_reconfigure(const std::string &refresh, const std::string &otlp,
+                                const Json::Value &info)
+{
+    NvDsOtel *otel;
+    int period;
+
+    if (refresh.empty() && otlp.empty())
+        return;
+    otel = metrics_otel();
+    if (!otel)
+        return;
+    period = refresh.empty() ? 5000 : atoi(refresh.c_str());
+    if (nvds_otel_reconfigure(otel, period, otlp.empty() ? nullptr : otlp.c_str()) != 0)
+        return;
+    if (period < 0)
+        return;
+    metrics_push_otel(otel, info);
+    (void)nvds_otel_export_otlp(otel);
+}
+
+static void metrics_apply(NvDsRestServer *srv, NvDsServerGetRequestInfo *info,
+                          const std::string &refresh, const std::string &otlp)
+{
+    bool keep = info->status == GET_METRICS_INFO_SUCCESS && info->stream_info.isObject() &&
+                info->stream_info.isMember("stream-stats");
+    if (!keep) {
+        info->stream_info = metrics_from_shared(srv ? srv->ctx : nullptr);
+        info->status = GET_METRICS_INFO_SUCCESS;
+        info->err_info.code = StatusOk;
+        info->get_request_log = info->stream_info["stream-count"].asUInt()
+                                    ? "GET_METRICS_INFO_SUCCESS"
+                                    : "GET_METRICS_INFO_SUCCESS - No data available";
+    }
+    metrics_reconfigure(refresh, otlp, info->stream_info);
+}
+
+static RestReply handle_get(NvDsRestServer *srv, const std::string &path, const std::string &refresh,
+                            const std::string &otlp_url)
 {
     NvDsServerGetRequestInfo info{};
     const char *payload_key = NULL;
@@ -400,9 +635,13 @@ static RestReply handle_get(NvDsRestServer *srv, const std::string &path)
             }
         }
     }
-    else if (info.err_info.code == StatusNotImplemented) {
+    else if (info.err_info.code == StatusNotImplemented &&
+             info.get_request_flag != GET_METRICS_INFO) {
         return reply_code(StatusNotImplemented, info.get_request_log);
     }
+
+    if (info.get_request_flag == GET_METRICS_INFO)
+        metrics_apply(srv, &info, refresh, otlp_url);
 
     RestReply r = reply_code(info.err_info.code, info.get_request_log);
     if (payload_key)
@@ -836,7 +1075,8 @@ static const struct {
 
 static RestReply dispatch(NvDsRestServer *srv, const std::string &method, const std::string &path,
                           const std::string &query, const std::string &remote_addr,
-                          const std::string &body)
+                          const std::string &body, const std::string &refresh,
+                          const std::string &otlp_url)
 {
     auto custom = srv->cbs.custom_cb_endpt.find(path);
     if (custom != srv->cbs.custom_cb_endpt.end() && custom->second) {
@@ -887,7 +1127,7 @@ static RestReply dispatch(NvDsRestServer *srv, const std::string &method, const 
         path == "/api/v1/metrics" || path == "/api/v1/metadata") {
         if (!iequals(method, "GET"))
             return reply_code(StatusMethodNotAllowed, "GET required");
-        return handle_get(srv, path);
+        return handle_get(srv, path, refresh, otlp_url);
     }
 
     for (const auto &route : k_post_routes) {
@@ -971,7 +1211,8 @@ static void handle_conn(NvDsRestServer *srv, int fd, const std::string &remote_a
             blen = have_body;
         body_str.assign(body, blen);
     }
-    reply = dispatch(srv, method, path, query, remote_addr, body_str);
+    reply = dispatch(srv, method, path, query, remote_addr, body_str, header_get(line_end + 2, "X-Refresh-Period"),
+                     header_get(line_end + 2, "X-OTLP-URL"));
     http_write(fd, reply);
 }
 

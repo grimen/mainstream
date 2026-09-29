@@ -55,3 +55,17 @@ target_compile_options(test_nvds_rest_server PRIVATE -Wall -Wextra -Werror)
 set_target_properties(test_nvds_rest_server PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME nvds_rest_server COMMAND test_nvds_rest_server)
 set_tests_properties(nvds_rest_server PROPERTIES TIMEOUT 30)
+
+# #382 G12: /api/v1/metrics reconfigure + shared fps/latency auto-source.
+if(TARGET nvds_otel)
+    add_executable(test_nvds_rest_metrics_otel test_nvds_rest_metrics_otel.cpp)
+    target_include_directories(test_nvds_rest_metrics_otel PRIVATE
+                               ${CMAKE_SOURCE_DIR}/../src/utils/nvds_rest_server)
+    target_link_libraries(test_nvds_rest_metrics_otel PRIVATE nvds_rest_server nvds_otel
+                          PkgConfig::JSONCPP)
+    target_compile_options(test_nvds_rest_metrics_otel PRIVATE -Wall -Wextra -Werror)
+    set_target_properties(test_nvds_rest_metrics_otel PROPERTIES CXX_STANDARD 17
+                          CXX_STANDARD_REQUIRED ON)
+    add_test(NAME nvds_rest_metrics_otel COMMAND test_nvds_rest_metrics_otel)
+    set_tests_properties(nvds_rest_metrics_otel PROPERTIES TIMEOUT 30)
+endif()

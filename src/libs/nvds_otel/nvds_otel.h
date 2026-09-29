@@ -35,7 +35,15 @@
  *
  * No retry: a failed export is dropped and the next interval exports fresh
  * values (DS builds opentelemetry-cpp without WITH_OTLP_RETRY_PREVIEW).
- * http:// only; https:// endpoints are refused, never sent in plaintext.
+ * https:// is TLS (OpenSSL), not plaintext. Trust is the PEM file
+ * OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE, else OTEL_EXPORTER_OTLP_CERTIFICATE,
+ * else the default CA store. A certificate path that does not load, or a
+ * peer that fails verification, fails the export before any HTTP bytes are
+ * written. OTEL_METRICS_EXPORTER=console writes one OTLP JSON document to
+ * stdout per export. OTEL_METRICS_EXPORTER=none still disables export.
+ * Bring-up: G9 refused https so a collector would see nothing; sending the
+ * same bytes on a TCP socket would have been plaintext. Console used to
+ * return before an endpoint was resolved, which also left export off.
  *
  * C stand-in for DS GET_OPENTELEMETRY / GET_PROMETHEUS. Does not start
  * nvds_rest_server or serve /api/v1 (that is packet #203).
@@ -99,6 +107,19 @@ void nvds_otel_set_gpu_memory_gb(NvDsOtel *ctx, double gb);
  * collector required).
  */
 int nvds_otel_export_otlp(NvDsOtel *ctx);
+
+/* Mark every current stream removed. The next export sends -1 for a row
+ * that is not written again; a setter for that source_id revives it. */
+void nvds_otel_mark_streams_stale(NvDsOtel *ctx);
+
+/* Replace the OTLP target and the periodic interval.
+ * refresh_ms < 0 disables export (REST X-Refresh-Period: -1).
+ * url NULL keeps the current target; a non-empty url is resolved the same
+ * way as NvDsOtelConfig.otlp_endpoint (/v1/metrics appended unless present).
+ * An empty target with refresh_ms >= 0 uses the default OTLP URL.
+ * Returns 0, or -1 when url is unusable (including an https certificate
+ * file that does not load). */
+int nvds_otel_reconfigure(NvDsOtel *ctx, int refresh_ms, const char *url);
 
 #ifdef __cplusplus
 }

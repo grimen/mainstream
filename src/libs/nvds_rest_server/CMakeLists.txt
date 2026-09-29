@@ -17,17 +17,22 @@ if(NOT JSONCPP_FOUND)
     return()
 endif()
 
-add_library(nvds_rest_server STATIC nvds_rest_server.cpp)
-target_include_directories(nvds_rest_server PUBLIC ${CMAKE_SOURCE_DIR}/../includes)
-target_link_libraries(nvds_rest_server PUBLIC PkgConfig::GST PkgConfig::JSONCPP Threads::Threads)
+set(NVDS_REST_METRICS_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../../utils/nvds_rest_server/nvds_rest_metrics.cpp)
+
+add_library(nvds_rest_server STATIC nvds_rest_server.cpp ${NVDS_REST_METRICS_SRC})
+target_include_directories(nvds_rest_server PUBLIC ${CMAKE_SOURCE_DIR}/../includes
+                           PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../utils/nvds_rest_server)
+target_link_libraries(nvds_rest_server PUBLIC PkgConfig::GST PkgConfig::JSONCPP Threads::Threads
+                      nvds_otel)
 target_compile_options(nvds_rest_server PRIVATE -Wall -Wextra -Werror)
 set_target_properties(nvds_rest_server PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_STANDARD 17
                       CXX_STANDARD_REQUIRED ON)
 
-add_library(nvds_rest_server_shared SHARED nvds_rest_server.cpp)
-target_include_directories(nvds_rest_server_shared PUBLIC ${CMAKE_SOURCE_DIR}/../includes)
+add_library(nvds_rest_server_shared SHARED nvds_rest_server.cpp ${NVDS_REST_METRICS_SRC})
+target_include_directories(nvds_rest_server_shared PUBLIC ${CMAKE_SOURCE_DIR}/../includes
+                           PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../utils/nvds_rest_server)
 target_link_libraries(nvds_rest_server_shared PUBLIC PkgConfig::GST PkgConfig::JSONCPP
-                      Threads::Threads)
+                      Threads::Threads nvds_otel)
 target_compile_options(nvds_rest_server_shared PRIVATE -Wall -Wextra -Werror)
 set_target_properties(nvds_rest_server_shared PROPERTIES OUTPUT_NAME nvds_rest_server
                       POSITION_INDEPENDENT_CODE ON CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

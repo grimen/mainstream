@@ -302,7 +302,7 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 | `nvds_rest_server` `/api/v1` | `done · partial` | S | cpu | POSIX HTTP + jsoncpp (no civetweb) | `src/libs/nvds_rest_server/` #203 #380 |
 | REST: stream add/remove | `done · full` | — | cpu | POST `/api/v1/stream/add\|remove` | `tests/libs/nvds_rest_server` #203 |
 | REST: nvinfer/tracker/analytics reload | `done · partial` | S | cpu | `/infer/set-interval`, `/nvtracker/config-path`, `/analytics/reload-config` | `nvds_rest_server.cpp` #203 #381 |
-| OpenTelemetry exporters | `done · partial` | S | cpu | OTLP/HTTP JSON | `src/libs/nvds_otel/` #204 #382 |
+| OpenTelemetry exporters | `done · full` | — | cpu | OTLP/HTTP JSON, HTTPS, console | `src/libs/nvds_otel/` #204 #382 |
 | Prometheus exporters | `done · full` | — | cpu | `/metrics` | `src/libs/nvds_otel/` #204 |
 | Kafka bidirectional / SASL / TLS | `done · partial` | S | cpu | librdkafka `sasl.*` / `ssl.ca.location` + consume | `msgapi_kafka.c` #271 #383 |
 | NMOS (`NvDsNmos`) | `done · partial` | M | cpu | IS-04 node over POSIX HTTP | `src/libs/nvdsnmos/` #205 #384 |
