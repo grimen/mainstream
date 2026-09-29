@@ -233,6 +233,80 @@ static void test_device_compose_padding_and_format(void)
         NvBufSurfaceDestroy(i420);
 }
 
+static void test_odd_nv12_edge_chroma(void)
+{
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, 5, 3);
+    GstBuffer *host = gst_buffer_new_allocate(NULL, info.size, NULL);
+    NvBufSurface *device = make_dev_nv12(5, 3);
+    NvBufSurfaceCreateParams p = {0};
+    p.width = 10;
+    p.height = 6;
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *dst = NULL;
+    CHECK(host && device && NvBufSurfaceCreate(&dst, 1, &p) == 0,
+          "odd-size NV12 source and RGBA destination");
+    if (host && device && dst) {
+        GstVideoFrame vf;
+        gboolean mapped = gst_video_frame_map(&vf, &info, host, GST_MAP_WRITE);
+        CHECK(mapped, "map odd host NV12");
+        if (mapped) {
+            for (guint y = 0; y < 3; y++)
+                memset(GST_VIDEO_FRAME_PLANE_DATA(&vf, 0) +
+                           y * GST_VIDEO_FRAME_PLANE_STRIDE(&vf, 0),
+                       81, 5);
+            for (guint y = 0; y < 2; y++)
+                memset(GST_VIDEO_FRAME_PLANE_DATA(&vf, 1) +
+                           y * GST_VIDEO_FRAME_PLANE_STRIDE(&vf, 1),
+                       128, 6);
+            guint8 *last =
+                GST_VIDEO_FRAME_PLANE_DATA(&vf, 1) + GST_VIDEO_FRAME_PLANE_STRIDE(&vf, 1) + 4;
+            last[0] = 255;
+            gst_video_frame_unmap(&vf);
+        }
+        guint8 pixel[4] = {0};
+        CHECK(gst_nv_mux_hip_compose_frame(host, &info, dst, 0, FALSE, 0),
+              "odd host NV12 converts on HIP");
+        CHECK(read_dev_pixel(dst, 0, 0, 9, 5, pixel, 4) && pixel[0] == 76 && pixel[1] == 26 &&
+                  pixel[2] == 255 && pixel[3] == 255,
+              "odd host NV12 reads last chroma column and row");
+
+        mapped = NvBufSurfaceMap(device, 0, -1, NVBUF_MAP_WRITE) == 0;
+        CHECK(mapped, "map odd device NV12 setup");
+        NvBufSurfaceParams *sp = &device->surfaceList[0];
+        if (mapped && sp->mappedAddr.addr[0] && sp->mappedAddr.addr[1]) {
+            for (guint y = 0; y < 3; y++)
+                memset((guint8 *)sp->mappedAddr.addr[0] + y * sp->planeParams.pitch[0], 81, 5);
+            for (guint y = 0; y < 2; y++)
+                memset((guint8 *)sp->mappedAddr.addr[1] + y * sp->planeParams.pitch[1], 128, 6);
+            guint8 *last = (guint8 *)sp->mappedAddr.addr[1] + sp->planeParams.pitch[1] + 4;
+            last[0] = 255;
+        }
+        if (mapped)
+            NvBufSurfaceUnMap(device, 0, -1);
+        CHECK(NvBufSurfaceSyncForDevice(device, 0, -1) == 0,
+              "odd device NV12 setup visible to HIP");
+        GstBuffer *device_input = gst_buffer_new();
+        if (device_input)
+            gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(device_input), nvq(), device, NULL);
+        CHECK(device_input && gst_nv_mux_hip_compose_frame(device_input, NULL, dst, 0, FALSE, 0),
+              "odd device NV12 converts on HIP");
+        CHECK(read_dev_pixel(dst, 0, 0, 9, 5, pixel, 4) && pixel[0] == 76 && pixel[1] == 26 &&
+                  pixel[2] == 255 && pixel[3] == 255,
+              "odd device NV12 reads last chroma column and row");
+        if (device_input)
+            gst_buffer_unref(device_input);
+    }
+    if (host)
+        gst_buffer_unref(host);
+    if (device)
+        NvBufSurfaceDestroy(device);
+    if (dst)
+        NvBufSurfaceDestroy(dst);
+}
+
 static GQuark nvq(void)
 {
     return g_quark_from_static_string("nvbufsurface");
@@ -299,6 +373,33 @@ static GstBuffer *make_imported_device_nv12_buf(guint w, guint h, guint8 yval)
     return buf;
 }
 
+static GstBuffer *make_host_rgba_buf(guint w, guint h, guint8 r, guint8 g, guint8 b)
+{
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, (gint)w, (gint)h);
+    GstBuffer *buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    GstVideoFrame vf;
+    if (!buf)
+        return NULL;
+    if (!gst_video_frame_map(&vf, &info, buf, GST_MAP_WRITE)) {
+        gst_buffer_unref(buf);
+        return NULL;
+    }
+    for (guint y = 0; y < h; y++)
+        for (guint x = 0; x < w; x++) {
+            guint8 *px = GST_VIDEO_FRAME_PLANE_DATA(&vf, 0) +
+                         y * GST_VIDEO_FRAME_PLANE_STRIDE(&vf, 0) + x * 4;
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+            px[3] = 255;
+        }
+    gst_video_frame_unmap(&vf);
+    GST_BUFFER_PTS(buf) = 0;
+    GST_BUFFER_DURATION(buf) = GST_SECOND / 30;
+    return buf;
+}
+
 typedef struct {
     GAsyncQueue *q;
 } RecvCtx;
@@ -339,6 +440,13 @@ static GstPad *make_push_pad(void)
 static GstCaps *nv12_caps(gint w, gint h)
 {
     return gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12", "width", G_TYPE_INT,
+                               w, "height", G_TYPE_INT, h, "framerate", GST_TYPE_FRACTION, 30, 1,
+                               NULL);
+}
+
+static GstCaps *rgba_caps(gint w, gint h)
+{
+    return gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGBA", "width", G_TYPE_INT,
                                w, "height", G_TYPE_INT, h, "framerate", GST_TYPE_FRACTION, 30, 1,
                                NULL);
 }
@@ -550,6 +658,93 @@ static void test_two_imported_sources_device_only(void)
     gst_object_unref(mux);
 }
 
+static void test_two_source_mixed_format_batch(void)
+{
+    printf("test NV12 device and RGBA host pads in one HIP batch\n");
+    GstElement *mux = gst_element_factory_make("nvstreammux", NULL);
+    CHECK(mux != NULL, "mixed-format mux factory");
+    if (!mux)
+        return;
+    g_object_set(mux, "batch-size", 2, "width", 32, "height", 24, "batched-push-timeout", 5000000,
+                 NULL);
+    GstPad *sinks[2] = {gst_element_request_pad_simple(mux, "sink_0"),
+                        gst_element_request_pad_simple(mux, "sink_1")};
+    GstPad *pushes[2] = {make_push_pad(), make_push_pad()};
+    GstPad *msrc = gst_element_get_static_pad(mux, "src");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *recv = make_recv_pad(&ctx);
+    GstCaps *caps[2] = {nv12_caps(64, 48), rgba_caps(64, 48)};
+    for (int i = 0; i < 2; i++)
+        CHECK(sinks[i] && gst_pad_link(pushes[i], sinks[i]) == GST_PAD_LINK_OK,
+              "link mixed-format source pad");
+    CHECK(gst_pad_link(msrc, recv) == GST_PAD_LINK_OK, "link mixed-format mux output");
+    CHECK(gst_element_set_state(mux, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "play mixed-format mux");
+    for (int i = 0; i < 2; i++)
+        CHECK(push_preamble(pushes[i], caps[i]), "mixed-format source preamble");
+
+    GstBuffer *in[2] = {make_imported_device_nv12_buf(64, 48, 81),
+                        make_host_rgba_buf(64, 48, 255, 0, 0)};
+    CHECK(in[0] && in[1], "mixed-format source buffers");
+    if (in[0] && in[1]) {
+        guint64 h2d_before = gst_nv_mux_hip_h2d_count();
+        CHECK(gst_pad_push(pushes[0], in[0]) == GST_FLOW_OK, "push device NV12 source");
+        CHECK(gst_pad_push(pushes[1], in[1]) == GST_FLOW_OK, "push host RGBA source");
+        GstBuffer *out = wait_buf(ctx.q, 2000);
+        CHECK(out != NULL, "mixed-format batch emitted");
+        CHECK(gst_nv_mux_hip_h2d_count() > h2d_before,
+              "RGBA source uploaded for HIP batch conversion");
+        if (out) {
+            NvBufSurface *s = gst_nv_buffer_peek_surface(out);
+            NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(out);
+            CHECK(s && s->memType == NVBUF_MEM_CUDA_DEVICE && s->numFilled == 2 &&
+                      s->surfaceList[0].colorFormat == NVBUF_COLOR_FORMAT_NV12,
+                  "mixed batch is two NV12 device slots");
+            CHECK(bm && bm->num_frames_in_batch == 2, "mixed batch has both source metas");
+            if (s && bm) {
+                gboolean seen[2] = {FALSE, FALSE};
+                for (NvDsFrameMetaList *l = bm->frame_meta_list; l; l = l->next) {
+                    NvDsFrameMeta *fm = l->data;
+                    CHECK(fm->source_id < 2 && fm->batch_id < 2,
+                          "mixed source and batch ids in range");
+                    if (fm->source_id >= 2 || fm->batch_id >= 2)
+                        continue;
+                    seen[fm->source_id] = TRUE;
+                    guint8 y = 0, uv[2] = {0};
+                    CHECK(read_dev_pixel(s, fm->batch_id, 0, 16, 12, &y, 1) &&
+                              y == (fm->source_id == 0 ? 81 : 82),
+                          "each mixed source occupies its correct batch slot");
+                    if (fm->source_id == 1)
+                        CHECK(read_dev_pixel(s, fm->batch_id, 1, 8, 6, uv, 2) && uv[0] == 90 &&
+                                  uv[1] == 240,
+                              "RGBA source chroma converted in HIP batch");
+                }
+                CHECK(seen[0] && seen[1], "both mixed sources represented");
+            }
+            gst_buffer_unref(out);
+        }
+    }
+    else {
+        if (in[0])
+            gst_buffer_unref(in[0]);
+        if (in[1])
+            gst_buffer_unref(in[1]);
+    }
+    gst_element_set_state(mux, GST_STATE_NULL);
+    for (int i = 0; i < 2; i++) {
+        gst_pad_set_active(pushes[i], FALSE);
+        gst_object_unref(pushes[i]);
+        if (sinks[i])
+            gst_object_unref(sinks[i]);
+        gst_caps_unref(caps[i]);
+    }
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(recv);
+    gst_object_unref(msrc);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(mux);
+}
+
 /* A successful device compose must leave the calling HIP thread ready for
  * the next graph stage, even after an earlier recoverable HIP API error. */
 static void test_device_compose_clears_stale_hip_error(void)
@@ -601,7 +796,9 @@ int main(int argc, char **argv)
     CHECK(gst_nvmultistream_register(NULL), "register nvstreammux");
     test_device_inputs_d2d_no_h2d();
     test_two_imported_sources_device_only();
+    test_two_source_mixed_format_batch();
     test_device_compose_padding_and_format();
+    test_odd_nv12_edge_chroma();
     test_device_compose_clears_stale_hip_error();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

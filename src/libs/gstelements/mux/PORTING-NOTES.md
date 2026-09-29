@@ -100,7 +100,9 @@ CUDA line-by-line port.
   first sink selects the batch format, HIP converts later device-only inputs
   into that format without a host download. Mixed host inputs upload each
   source plane and convert on HIP. The RX 7900 XT test covers device NV12 to
-  RGBA, host RGBA to padded NV12, and black-band luma/chroma (#335).
+  RGBA, host RGBA to padded NV12/I420, odd-size chroma edges, black-band
+  luma/chroma, and two unlike sink pads in one batch. Host HIP scratch use is
+  serialized through completion across mux instances (#335).
 - `NvDsBatchMeta` via libnvds_meta + libnvdsgst_meta: `frame-num` (per-pad
   counter from 0), `source-id` / `pad_index` from `sink_%u`.
 - `nvstreamdemux` splits a batch by `pad_index` onto `src_%u`, copying one

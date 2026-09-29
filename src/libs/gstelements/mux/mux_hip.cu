@@ -164,15 +164,19 @@ __device__ static void mux_read_rgb(const uint8_t *s0, const uint8_t *s1, const 
     float cx = (sx + 0.5f) * 0.5f - 0.5f;
     float cy = (sy + 0.5f) * 0.5f - 0.5f;
     if (fmt == GST_VIDEO_FORMAT_NV12) {
-        u = (int)(mux_sample(s1, p1, sw / 2, sh / 2, 2, 0, cx, cy, scale_x, scale_y, method) +
+        u = (int)(mux_sample(s1, p1, (sw + 1) / 2, (sh + 1) / 2, 2, 0, cx, cy, scale_x, scale_y,
+                             method) +
                   0.5f);
-        v = (int)(mux_sample(s1, p1, sw / 2, sh / 2, 2, 1, cx, cy, scale_x, scale_y, method) +
+        v = (int)(mux_sample(s1, p1, (sw + 1) / 2, (sh + 1) / 2, 2, 1, cx, cy, scale_x, scale_y,
+                             method) +
                   0.5f);
     }
     else {
-        u = (int)(mux_sample(s1, p1, sw / 2, sh / 2, 1, 0, cx, cy, scale_x, scale_y, method) +
+        u = (int)(mux_sample(s1, p1, (sw + 1) / 2, (sh + 1) / 2, 1, 0, cx, cy, scale_x, scale_y,
+                             method) +
                   0.5f);
-        v = (int)(mux_sample(s2, p2, sw / 2, sh / 2, 1, 0, cx, cy, scale_x, scale_y, method) +
+        v = (int)(mux_sample(s2, p2, (sw + 1) / 2, (sh + 1) / 2, 1, 0, cx, cy, scale_x, scale_y,
+                             method) +
                   0.5f);
     }
     int c = yy - 16, d = u - 128, e = v - 128;
@@ -244,6 +248,8 @@ static gboolean launch_nn(const uint8_t *src, int spitch, int sw, int sh, uint8_
 }
 
 #define MUX_HIP_SCRATCH 4
+/* Host uploads reuse these buffers until the compose has synchronized. */
+static GMutex g_scratch_mutex;
 
 typedef struct {
     void *ptr[MUX_HIP_SCRATCH];
@@ -507,8 +513,8 @@ static void host_plane_geom(const GstVideoFrame *vf, guint p, int *sw, int *sh)
         return;
     }
     if (f == GST_VIDEO_FORMAT_NV12 || f == GST_VIDEO_FORMAT_I420) {
-        *sw = w / 2;
-        *sh = h / 2;
+        *sw = (w + 1) / 2;
+        *sh = (h + 1) / 2;
         return;
     }
     *sw = w;
@@ -640,7 +646,9 @@ extern "C" gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoIn
     }
     if (!gst_video_frame_map(&vf, &vi, in, GST_MAP_READ))
         return FALSE;
+    g_mutex_lock(&g_scratch_mutex);
     ok = compose_host(&vf, dst, index, enable_padding, interpolation_method);
+    g_mutex_unlock(&g_scratch_mutex);
     gst_video_frame_unmap(&vf);
 composed:
     /* compose_device/compose_host synchronize before reporting success. A
