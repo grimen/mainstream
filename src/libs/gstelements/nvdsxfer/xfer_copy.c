@@ -125,7 +125,7 @@ G_GNUC_UNUSED static int copy_planes_host(NvBufSurface *src, NvBufSurface *dst, 
         if (!a->mappedAddr.addr[p] || !b->mappedAddr.addr[p]) {
             NvBufSurfaceUnMap(src, (int)idx, (int)p);
             NvBufSurfaceUnMap(dst, (int)idx, (int)p);
-            continue;
+            return 0;
         }
         rows = a->planeParams.height[p] < b->planeParams.height[p] ? a->planeParams.height[p]
                                                                    : b->planeParams.height[p];
@@ -138,7 +138,25 @@ G_GNUC_UNUSED static int copy_planes_host(NvBufSurface *src, NvBufSurface *dst, 
         NvBufSurfaceUnMap(src, (int)idx, (int)p);
         NvBufSurfaceUnMap(dst, (int)idx, (int)p);
     }
-    NvBufSurfaceSyncForDevice(dst, (int)idx, -1);
+    return NvBufSurfaceSyncForDevice(dst, (int)idx, -1) == 0;
+}
+
+static int same_surface_shape(const NvBufSurfaceParams *a, const NvBufSurfaceParams *b)
+{
+    const NvBufSurfacePlaneParams *ap = &a->planeParams;
+    const NvBufSurfacePlaneParams *bp = &b->planeParams;
+    uint32_t p;
+    if (a->width != b->width || a->height != b->height || a->colorFormat != b->colorFormat ||
+        a->layout != NVBUF_LAYOUT_PITCH || b->layout != NVBUF_LAYOUT_PITCH || ap->num_planes == 0 ||
+        ap->num_planes > NVBUF_MAX_PLANES || ap->num_planes != bp->num_planes)
+        return 0;
+    for (p = 0; p < ap->num_planes; p++) {
+        uint64_t bytes = (uint64_t)ap->width[p] * ap->bytesPerPix[p];
+        if (ap->width[p] != bp->width[p] || ap->height[p] != bp->height[p] ||
+            ap->bytesPerPix[p] != bp->bytesPerPix[p] || bytes == 0 || bytes > ap->pitch[p] ||
+            bytes > bp->pitch[p])
+            return 0;
+    }
     return 1;
 }
 
@@ -172,32 +190,37 @@ static int hip_copy_bytes(void *dst, int dst_dev, const void *src, int src_dev, 
         g_d2d++;
         return 1;
     }
-    /* Imported dmabuf HIP pointers page-fault under hipMemcpyPeer. Move
-     * pixels with D2H/H2D; hipMemcpyPeer runs on hipMalloc staging. */
+    /* Imported dmabuf HIP pointers page-fault under hipMemcpyPeer. Stage
+     * through hipMalloc on each GPU, then copy the peer result into the
+     * destination allocation. With P2P disabled, use host staging. */
     if (hipSetDevice(src_dev) != hipSuccess)
         return 0;
-    if (hipHostMalloc(&host, n, hipHostMallocDefault) != hipSuccess)
-        return 0;
-    if (hipMemcpy(host, src, n, hipMemcpyDeviceToHost) != hipSuccess)
-        goto out;
-    g_d2h++;
-    if (hipMalloc(&sdev, n) != hipSuccess)
-        goto out;
-    if (hipMemcpy(sdev, src, n, hipMemcpyDeviceToDevice) != hipSuccess)
-        goto out;
-    if (p2p_gpu_id >= 0)
-        (void)hip_enable_peer(dst_dev, src_dev);
-    if (hipSetDevice(dst_dev) != hipSuccess)
-        goto out;
-    if (hipMalloc(&ddev, n) == hipSuccess) {
-        if (hipMemcpyPeer(ddev, dst_dev, sdev, src_dev, n) == hipSuccess)
-            g_peer++;
+    if (p2p_gpu_id >= 0) {
+        if (p2p_gpu_id != src_dev || !hip_enable_peer(dst_dev, src_dev))
+            goto out;
+        if (hipSetDevice(src_dev) != hipSuccess || hipMalloc(&sdev, n) != hipSuccess ||
+            hipMemcpy(sdev, src, n, hipMemcpyDeviceToDevice) != hipSuccess ||
+            hipDeviceSynchronize() != hipSuccess)
+            goto out;
+        if (hipSetDevice(dst_dev) != hipSuccess || hipMalloc(&ddev, n) != hipSuccess ||
+            hipMemcpyPeer(ddev, dst_dev, sdev, src_dev, n) != hipSuccess ||
+            hipDeviceSynchronize() != hipSuccess ||
+            hipMemcpy(dst, ddev, n, hipMemcpyDeviceToDevice) != hipSuccess ||
+            hipDeviceSynchronize() != hipSuccess)
+            goto out;
+        g_peer++;
     }
-    if (hipMemcpy(dst, host, n, hipMemcpyHostToDevice) != hipSuccess)
-        goto out;
-    g_h2d++;
-    if (hipDeviceSynchronize() != hipSuccess)
-        goto out;
+    else {
+        if (hipHostMalloc(&host, n, hipHostMallocDefault) != hipSuccess ||
+            hipMemcpy(host, src, n, hipMemcpyDeviceToHost) != hipSuccess)
+            goto out;
+        g_d2h++;
+        if (hipSetDevice(dst_dev) != hipSuccess ||
+            hipMemcpy(dst, host, n, hipMemcpyHostToDevice) != hipSuccess ||
+            hipDeviceSynchronize() != hipSuccess)
+            goto out;
+        g_h2d++;
+    }
     ok = 1;
 out:
     if (ddev) {
@@ -285,6 +308,11 @@ static int copy_one_hip(NvBufSurface *src, NvBufSurface *dst, uint32_t idx, gint
     int dst_devmem = dst->memType == NVBUF_MEM_CUDA_DEVICE;
     void *sp = NULL, *dp = NULL;
 
+    /* VA mapping a chroma plane can refresh the whole underlying image from
+     * its CPU view. Copy chroma first so the HIP luma write remains final. */
+    if (src_devmem && dst_devmem && !copy_planes_host(src, dst, idx, 1))
+        return 0;
+
     if (src_devmem) {
         if (hipSetDevice(src_dev) != hipSuccess)
             return 0;
@@ -321,6 +349,7 @@ static int copy_one_hip(NvBufSurface *src, NvBufSurface *dst, uint32_t idx, gint
         hipSetDevice(dst_dev);
         hipDeviceSynchronize();
         NvBufSurfaceUnMapCudaBuffer(src, (int)idx);
+        NvBufSurfaceUnMapCudaBuffer(dst, (int)idx);
         return 1;
     }
     if (src_devmem && !dst_devmem && sp) {
@@ -373,7 +402,12 @@ gboolean gst_nv_xfer_copy_surface(NvBufSurface *src, NvBufSurface *dst, gint p2p
     if (n > src->batchSize)
         n = src->batchSize;
     if (n > dst->batchSize)
-        n = dst->batchSize;
+        return FALSE;
+    if (n == 0 || !src->surfaceList || !dst->surfaceList)
+        return FALSE;
+    for (i = 0; i < n; i++)
+        if (!same_surface_shape(&src->surfaceList[i], &dst->surfaceList[i]))
+            return FALSE;
 #ifdef MAINSTREAM_HAVE_HIP
     if (gst_nv_xfer_hip_available()) {
         int ok = 1;
@@ -387,12 +421,16 @@ gboolean gst_nv_xfer_copy_surface(NvBufSurface *src, NvBufSurface *dst, gint p2p
             dst->numFilled = n;
             return TRUE;
         }
+        if (p2p_gpu_id >= 0 && src->memType == NVBUF_MEM_CUDA_DEVICE &&
+            dst->memType == NVBUF_MEM_CUDA_DEVICE && src->gpuId != dst->gpuId)
+            return FALSE;
     }
 #else
     (void)p2p_gpu_id;
 #endif
-    if (NvBufSurfaceCopy(src, dst) != 0)
-        return FALSE;
+    for (i = 0; i < n; i++)
+        if (!copy_planes_host(src, dst, i, 0))
+            return FALSE;
     dst->numFilled = n;
     return TRUE;
 }

@@ -17,6 +17,7 @@
 #include <gst/video/video.h>
 
 #include "gstnvdsxfer.h"
+#include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
 
 static int g_fail;
@@ -226,10 +227,11 @@ static GstBuffer *make_system_nv12(guint w, guint h, guint8 yval)
     p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
     p.layout = NVBUF_LAYOUT_PITCH;
     p.memType = NVBUF_MEM_SYSTEM;
-    if (NvBufSurfaceCreate(&s, 1, &p) != 0)
+    /* Capacity may exceed numFilled; only the two live slots travel. */
+    if (NvBufSurfaceCreate(&s, 3, &p) != 0)
         return NULL;
-    s->numFilled = 1;
-    if (!fill_slot_nv12(s, 0, yval)) {
+    s->numFilled = 2;
+    if (!fill_slot_nv12(s, 0, yval) || !fill_slot_nv12(s, 1, 51)) {
         NvBufSurfaceDestroy(s);
         return NULL;
     }
@@ -242,6 +244,18 @@ static GstBuffer *make_system_nv12(guint w, guint h, guint8 yval)
     gst_buffer_memset(buf, 0, 0, info.size);
     gst_buffer_add_video_meta(buf, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_NV12, w, h);
     gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvq(), s, surf_free);
+    {
+        NvDsBatchMeta *bm = nvds_create_batch_meta(2);
+        for (guint i = 0; i < 2; i++) {
+            NvDsFrameMeta *fm = nvds_acquire_frame_meta_from_pool(bm);
+            fm->source_id = i == 0 ? 11 : 22;
+            fm->batch_id = i;
+            fm->frame_num = i + 7;
+            nvds_add_frame_meta_to_batch(bm, fm);
+        }
+        gst_buffer_add_nvds_meta(buf, bm, NULL, nvds_batch_meta_copy_func,
+                                 nvds_batch_meta_release_func);
+    }
     GST_BUFFER_PTS(buf) = 0;
     GST_BUFFER_DURATION(buf) = GST_SECOND / 30;
     return buf;
@@ -260,7 +274,7 @@ static void test_host_system_y99(void)
     xfer = make_xfer();
     if (!xfer)
         return;
-    g_object_set(xfer, "gpu-id", 0u, "p2p-gpu-id", -1, NULL);
+    g_object_set(xfer, "gpu-id", 0u, "p2p-gpu-id", -1, "batch-size", 2u, NULL);
     sink = gst_element_get_static_pad(xfer, "sink");
     src = gst_element_get_static_pad(xfer, "src");
     ctx.q = g_async_queue_new();
@@ -280,8 +294,21 @@ static void test_host_system_y99(void)
     if (out) {
         ds = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(out), nvq());
         CHECK(ds != NULL, "output carries NvBufSurface");
-        if (ds)
+        if (ds) {
+            CHECK(ds->numFilled == 2, "two filled surface slots preserved");
             CHECK(y_from_surface(ds, 0, 1, 1) == 99, "dest Y=99");
+            CHECK(y_from_surface(ds, 1, 1, 1) == 51, "second slot Y=51");
+        }
+        {
+            NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(out);
+            CHECK(bm && bm->num_frames_in_batch == 2, "two frame metadata records preserved");
+            if (bm && bm->frame_meta_list && bm->frame_meta_list->next) {
+                NvDsFrameMeta *f0 = bm->frame_meta_list->data;
+                NvDsFrameMeta *f1 = bm->frame_meta_list->next->data;
+                CHECK(f0->source_id == 11 && f1->source_id == 22,
+                      "frame source IDs preserved in order");
+            }
+        }
         gst_buffer_unref(out);
     }
     gst_element_set_state(xfer, GST_STATE_NULL);
@@ -296,6 +323,34 @@ static void test_host_system_y99(void)
     gst_object_unref(xfer);
 }
 
+static void test_filled_slots_not_capacity(void)
+{
+    GstBuffer *in = make_system_nv12(32, 32, 99);
+    NvBufSurface *src;
+    NvBufSurface *dst = NULL;
+    NvBufSurfaceCreateParams p = {0};
+    CHECK(in != NULL, "three-slot capacity with two filled slots");
+    if (!in)
+        return;
+    src = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(in), nvq());
+    p.width = 32;
+    p.height = 32;
+    p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_SYSTEM;
+    CHECK(NvBufSurfaceCreate(&dst, 2, &p) == 0 && dst,
+          "two-slot destination for filled-count contract");
+    if (dst) {
+        CHECK(gst_nv_xfer_copy_surface(src, dst, -1),
+              "copy only numFilled slots regardless of source capacity");
+        CHECK(dst->numFilled == 2 && y_from_surface(dst, 0, 1, 1) == 99 &&
+                  y_from_surface(dst, 1, 1, 1) == 51,
+              "both filled slots preserved");
+        NvBufSurfaceDestroy(dst);
+    }
+    gst_buffer_unref(in);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -304,6 +359,7 @@ int main(int argc, char **argv)
     test_ds_property_names();
     test_property_defaults_and_roundtrip();
     test_host_system_y99();
+    test_filled_slots_not_capacity();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

@@ -21,6 +21,8 @@ struct NvDsUcxIO {
     gboolean use_ucx;
     gboolean connected;
     gboolean stop;
+    guint num_conns;
+    guint n_connected;
     gchar *addr;
     guint port;
     GMutex mu;
@@ -32,10 +34,12 @@ struct NvDsUcxIO {
     ucp_worker_h worker;
     ucp_listener_h listener;
     ucp_ep_h ep;
-    ucp_conn_request_h conn_req;
+    ucp_ep_h extra_ep[3];
+    GQueue requests;
 #endif
     GSocket *listen_sock;
     GSocket *sock;
+    GSocket *extra_sock[3];
 };
 
 gboolean nvds_ucx_have_ucx(void)
@@ -60,6 +64,10 @@ static NvDsUcxIO *io_new(gboolean server, const char *addr, guint port)
     g_mutex_init(&io->mu);
     g_cond_init(&io->cv);
     io->is_server = server;
+    io->num_conns = 1;
+#ifdef MAINSTREAM_HAVE_UCX
+    g_queue_init(&io->requests);
+#endif
     io->addr = g_strdup(addr ? addr : "127.0.0.1");
     io->port = port;
     return io;
@@ -108,7 +116,10 @@ static void on_conn(ucp_conn_request_h req, void *arg)
 {
     NvDsUcxIO *io = arg;
     g_mutex_lock(&io->mu);
-    io->conn_req = req;
+    if (io->n_connected + g_queue_get_length(&io->requests) < io->num_conns)
+        g_queue_push_tail(&io->requests, req);
+    else
+        ucp_listener_reject(io->listener, req);
     g_cond_broadcast(&io->cv);
     g_mutex_unlock(&io->mu);
 }
@@ -119,7 +130,7 @@ static void on_ep_err(void *arg, ucp_ep_h ep, ucs_status_t status)
     (void)ep;
     (void)status;
     g_mutex_lock(&io->mu);
-    io->connected = FALSE;
+    g_atomic_int_set(&io->connected, FALSE);
     g_cond_broadcast(&io->cv);
     g_mutex_unlock(&io->mu);
 }
@@ -130,16 +141,17 @@ static gboolean ucx_ctx_worker(NvDsUcxIO *io, GError **err)
     ucp_worker_params_t wp;
     ucp_config_t *cfg = NULL;
     ucs_status_t st;
+    const char *tls = g_getenv("UCX_TLS");
 
-    if (!g_getenv("UCX_TLS"))
-        g_setenv("UCX_TLS", "tcp,sm,self", FALSE);
+    if (!tls)
+        tls = "tcp,sm,self";
 
     st = ucp_config_read(NULL, NULL, &cfg);
     if (st != UCS_OK) {
         io_fail(io, err, "ucp_config_read failed");
         return FALSE;
     }
-    (void)ucp_config_modify(cfg, "TLS", "tcp,sm,self");
+    (void)ucp_config_modify(cfg, "TLS", tls);
 
     memset(&params, 0, sizeof(params));
     params.field_mask = UCP_PARAM_FIELD_FEATURES;
@@ -207,32 +219,38 @@ static gboolean ucx_accept(NvDsUcxIO *io, GError **err)
     ucp_ep_params_t ep;
     ucs_status_t st;
     gint64 end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
-    g_mutex_lock(&io->mu);
-    while (!io->conn_req && !io->stop) {
-        if (!g_cond_wait_until(&io->cv, &io->mu, end)) {
-            g_mutex_unlock(&io->mu);
-            io_fail(io, err, "UCX accept timeout");
+    while (io->n_connected < io->num_conns) {
+        ucp_conn_request_h request;
+        ucp_ep_h *slot = io->n_connected == 0 ? &io->ep : &io->extra_ep[io->n_connected - 1];
+        g_mutex_lock(&io->mu);
+        while (g_queue_is_empty(&io->requests) && !g_atomic_int_get(&io->stop)) {
+            if (!g_cond_wait_until(&io->cv, &io->mu, end)) {
+                g_mutex_unlock(&io->mu);
+                io_fail(io, err, "UCX accept timeout");
+                return FALSE;
+            }
+        }
+        request = g_queue_pop_head(&io->requests);
+        g_mutex_unlock(&io->mu);
+        if (!request) {
+            io_fail(io, err, "UCX accept cancelled");
             return FALSE;
         }
-    }
-    if (!io->conn_req) {
+        memset(&ep, 0, sizeof(ep));
+        ep.field_mask = UCP_EP_PARAM_FIELD_CONN_REQUEST | UCP_EP_PARAM_FIELD_ERR_HANDLER;
+        ep.conn_request = request;
+        ep.err_handler.cb = on_ep_err;
+        ep.err_handler.arg = io;
+        st = ucp_ep_create(io->worker, &ep, slot);
+        if (st != UCS_OK) {
+            io_fail(io, err, "ucp_ep_create (accept) failed");
+            return FALSE;
+        }
+        g_mutex_lock(&io->mu);
+        io->n_connected++;
         g_mutex_unlock(&io->mu);
-        io_fail(io, err, "UCX accept cancelled");
-        return FALSE;
     }
-    memset(&ep, 0, sizeof(ep));
-    ep.field_mask = UCP_EP_PARAM_FIELD_CONN_REQUEST | UCP_EP_PARAM_FIELD_ERR_HANDLER;
-    ep.conn_request = io->conn_req;
-    ep.err_handler.cb = on_ep_err;
-    ep.err_handler.arg = io;
-    io->conn_req = NULL;
-    g_mutex_unlock(&io->mu);
-    st = ucp_ep_create(io->worker, &ep, &io->ep);
-    if (st != UCS_OK) {
-        io_fail(io, err, "ucp_ep_create (accept) failed");
-        return FALSE;
-    }
-    io->connected = TRUE;
+    g_atomic_int_set(&io->connected, TRUE);
     return TRUE;
 }
 
@@ -259,7 +277,8 @@ static gboolean ucx_connect(NvDsUcxIO *io, GError **err)
         ep.err_handler.arg = io;
         st = ucp_ep_create(io->worker, &ep, &io->ep);
         if (st == UCS_OK) {
-            io->connected = TRUE;
+            io->n_connected = 1;
+            g_atomic_int_set(&io->connected, TRUE);
             return TRUE;
         }
         g_usleep(50000);
@@ -268,12 +287,13 @@ static gboolean ucx_connect(NvDsUcxIO *io, GError **err)
     return FALSE;
 }
 
-static gboolean ucx_send(NvDsUcxIO *io, const void *buf, gsize n, GError **err)
+static gboolean ucx_send_one(NvDsUcxIO *io, ucp_ep_h endpoint, const void *buf, gsize n,
+                             GError **err)
 {
     ucp_request_param_t p;
     ucs_status_ptr_t req;
     memset(&p, 0, sizeof(p));
-    req = ucp_stream_send_nbx(io->ep, buf, n, &p);
+    req = ucp_stream_send_nbx(endpoint, buf, n, &p);
     if (wait_req(io, req) != UCS_OK) {
         io_fail(io, err, "ucp_stream_send failed");
         return FALSE;
@@ -281,7 +301,7 @@ static gboolean ucx_send(NvDsUcxIO *io, const void *buf, gsize n, GError **err)
     return TRUE;
 }
 
-static gboolean ucx_recv(NvDsUcxIO *io, void *buf, gsize n, GError **err)
+static gboolean ucx_recv_one(NvDsUcxIO *io, ucp_ep_h endpoint, void *buf, gsize n, GError **err)
 {
     ucp_request_param_t p;
     ucs_status_ptr_t req;
@@ -289,7 +309,7 @@ static gboolean ucx_recv(NvDsUcxIO *io, void *buf, gsize n, GError **err)
     memset(&p, 0, sizeof(p));
     p.op_attr_mask = UCP_OP_ATTR_FIELD_FLAGS;
     p.flags = UCP_STREAM_RECV_FLAG_WAITALL;
-    req = ucp_stream_recv_nbx(io->ep, buf, n, &recvd, &p);
+    req = ucp_stream_recv_nbx(endpoint, buf, n, &recvd, &p);
     if (wait_req(io, req) != UCS_OK) {
         io_fail(io, err, "ucp_stream_recv failed");
         return FALSE;
@@ -304,9 +324,12 @@ static void ucx_close(NvDsUcxIO *io)
     /* A force-close can discard the EOS marker after the local send
      * completes, leaving the peer's GstPushSrc blocked forever. Drain the
      * stream before stopping the progress thread. */
-    if (io->ep) {
+    for (guint i = 0; i < io->num_conns; i++) {
+        ucp_ep_h *slot = i == 0 ? &io->ep : &io->extra_ep[i - 1];
+        if (!*slot)
+            continue;
         memset(&p, 0, sizeof(p));
-        req = ucp_ep_close_nbx(io->ep, &p);
+        req = ucp_ep_close_nbx(*slot, &p);
         if (req && !UCS_PTR_IS_ERR(req)) {
             gint64 deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
             ucs_status_t status;
@@ -318,10 +341,14 @@ static void ucx_close(NvDsUcxIO *io)
                 ucp_request_cancel(io->worker, req);
             ucp_request_free(req);
         }
-        io->ep = NULL;
+        *slot = NULL;
     }
     g_atomic_int_set(&io->stop, TRUE);
     if (io->listener) {
+        g_mutex_lock(&io->mu);
+        while (!g_queue_is_empty(&io->requests))
+            ucp_listener_reject(io->listener, g_queue_pop_head(&io->requests));
+        g_mutex_unlock(&io->mu);
         ucp_listener_destroy(io->listener);
         io->listener = NULL;
     }
@@ -407,12 +434,16 @@ static gboolean tcp_listen(NvDsUcxIO *io, GError **err)
 static gboolean tcp_accept(NvDsUcxIO *io, GError **err)
 {
     GError *e = NULL;
-    io->sock = g_socket_accept(io->listen_sock, NULL, &e);
-    if (!io->sock) {
-        g_propagate_error(err, e);
-        return FALSE;
+    for (guint i = 0; i < io->num_conns; i++) {
+        GSocket **slot = i == 0 ? &io->sock : &io->extra_sock[i - 1];
+        *slot = g_socket_accept(io->listen_sock, NULL, &e);
+        if (!*slot) {
+            g_propagate_error(err, e);
+            return FALSE;
+        }
+        io->n_connected++;
     }
-    io->connected = TRUE;
+    g_atomic_int_set(&io->connected, TRUE);
     return TRUE;
 }
 
@@ -432,7 +463,8 @@ static gboolean tcp_connect(NvDsUcxIO *io, GError **err)
         if (g_socket_connect(io->sock, sa, NULL, &e)) {
             g_object_unref(sa);
             io->use_ucx = FALSE;
-            io->connected = TRUE;
+            io->n_connected = 1;
+            g_atomic_int_set(&io->connected, TRUE);
             return TRUE;
         }
         g_usleep(50000);
@@ -445,7 +477,12 @@ static gboolean tcp_connect(NvDsUcxIO *io, GError **err)
 NvDsUcxIO *nvds_ucx_io_listen(const char *addr, guint port, guint num_conns, GError **err)
 {
     NvDsUcxIO *io = io_new(TRUE, addr, port);
-    (void)num_conns;
+    if (num_conns < 1 || num_conns > 4) {
+        io_fail(io, err, "num-conns must be in 1..4");
+        nvds_ucx_io_close(io);
+        return NULL;
+    }
+    io->num_conns = num_conns;
 #ifdef MAINSTREAM_HAVE_UCX
     if (ucx_listen(io, err))
         return io;
@@ -456,6 +493,7 @@ NvDsUcxIO *nvds_ucx_io_listen(const char *addr, guint port, guint num_conns, GEr
     g_clear_error(err);
     nvds_ucx_io_close(io);
     io = io_new(TRUE, addr, port);
+    io->num_conns = num_conns;
 #else
     if (g_strcmp0(g_getenv("MAINSTREAM_UCX_REQUIRE_UCX"), "1") == 0) {
         io_fail(io, err, "UCX required but not built");
@@ -502,7 +540,7 @@ gboolean nvds_ucx_io_wait_connected(NvDsUcxIO *io, gint timeout_ms, GError **err
     (void)timeout_ms;
     if (!io)
         return FALSE;
-    if (io->connected)
+    if (g_atomic_int_get(&io->connected))
         return TRUE;
 #ifdef MAINSTREAM_HAVE_UCX
     if (io->use_ucx && io->is_server)
@@ -510,33 +548,68 @@ gboolean nvds_ucx_io_wait_connected(NvDsUcxIO *io, gint timeout_ms, GError **err
 #endif
     if (!io->use_ucx && io->is_server)
         return tcp_accept(io, err);
-    return io->connected;
+    return g_atomic_int_get(&io->connected);
 }
 
 gboolean nvds_ucx_io_send(NvDsUcxIO *io, const void *buf, gsize n, GError **err)
 {
     if (!io || !buf)
         return FALSE;
-    if (!io->connected && !nvds_ucx_io_wait_connected(io, 10000, err))
+    if (!g_atomic_int_get(&io->connected) && !nvds_ucx_io_wait_connected(io, 10000, err))
         return FALSE;
 #ifdef MAINSTREAM_HAVE_UCX
-    if (io->use_ucx)
-        return ucx_send(io, buf, n, err);
+    if (io->use_ucx) {
+        for (guint i = 0; i < io->n_connected; i++) {
+            ucp_ep_h ep = i == 0 ? io->ep : io->extra_ep[i - 1];
+            if (!ucx_send_one(io, ep, buf, n, err))
+                return FALSE;
+        }
+        return TRUE;
+    }
 #endif
-    return tcp_send_all(io->sock, buf, n, err);
+    for (guint i = 0; i < io->n_connected; i++) {
+        GSocket *sock = i == 0 ? io->sock : io->extra_sock[i - 1];
+        if (!tcp_send_all(sock, buf, n, err))
+            return FALSE;
+    }
+    return TRUE;
 }
 
 gboolean nvds_ucx_io_recv(NvDsUcxIO *io, void *buf, gsize n, GError **err)
 {
     if (!io || !buf)
         return FALSE;
-    if (!io->connected && !nvds_ucx_io_wait_connected(io, 10000, err))
+    if (!g_atomic_int_get(&io->connected) && !nvds_ucx_io_wait_connected(io, 10000, err))
         return FALSE;
 #ifdef MAINSTREAM_HAVE_UCX
-    if (io->use_ucx)
-        return ucx_recv(io, buf, n, err);
+    if (io->use_ucx) {
+        for (guint i = 0; i < io->n_connected; i++) {
+            ucp_ep_h ep = i == 0 ? io->ep : io->extra_ep[i - 1];
+            void *target = i == 0 ? buf : g_malloc(n);
+            gboolean ok =
+                ucx_recv_one(io, ep, target, n, err) && (i == 0 || memcmp(target, buf, n) == 0);
+            if (i != 0)
+                g_free(target);
+            if (!ok) {
+                io_fail(io, err, "UCX clients returned different acknowledgements");
+                return FALSE;
+            }
+        }
+        return TRUE;
+    }
 #endif
-    return tcp_recv_all(io->sock, buf, n, err);
+    for (guint i = 0; i < io->n_connected; i++) {
+        GSocket *sock = i == 0 ? io->sock : io->extra_sock[i - 1];
+        void *target = i == 0 ? buf : g_malloc(n);
+        gboolean ok = tcp_recv_all(sock, target, n, err) && (i == 0 || memcmp(target, buf, n) == 0);
+        if (i != 0)
+            g_free(target);
+        if (!ok) {
+            io_fail(io, err, "TCP clients returned different acknowledgements");
+            return FALSE;
+        }
+    }
+    return TRUE;
 }
 
 void nvds_ucx_io_close(NvDsUcxIO *io)
@@ -555,6 +628,13 @@ void nvds_ucx_io_close(NvDsUcxIO *io)
         g_socket_close(io->sock, NULL);
         g_object_unref(io->sock);
         io->sock = NULL;
+    }
+    for (guint i = 0; i < G_N_ELEMENTS(io->extra_sock); i++) {
+        if (io->extra_sock[i]) {
+            g_socket_close(io->extra_sock[i], NULL);
+            g_object_unref(io->extra_sock[i]);
+            io->extra_sock[i] = NULL;
+        }
     }
     if (io->listen_sock) {
         g_socket_close(io->listen_sock, NULL);

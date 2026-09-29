@@ -11,7 +11,7 @@ typedef struct NvDsUcxIO NvDsUcxIO;
 
 gboolean nvds_ucx_have_ucx(void);
 
-/* Server listen (UCX if built, else host TCP). num_conns is 1 in v1. */
+/* Server listen (UCX if built, else host TCP), accepting 1-4 clients. */
 NvDsUcxIO *nvds_ucx_io_listen(const char *addr, guint port, guint num_conns, GError **err);
 /* Client connect with retries. */
 NvDsUcxIO *nvds_ucx_io_connect(const char *addr, guint port, GError **err);

@@ -1,5 +1,5 @@
 add_executable(test_nvdsxfer test_nvdsxfer.c)
-target_link_libraries(test_nvdsxfer PRIVATE gstelements_nvdsxfer nvbufsurface)
+target_link_libraries(test_nvdsxfer PRIVATE gstelements_nvdsxfer nvbufsurface nvdsgst_meta)
 target_compile_options(test_nvdsxfer PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvdsxfer COMMAND test_nvdsxfer)
 
@@ -17,5 +17,5 @@ if(HIP_INCLUDE_DIR AND HIP_LIBRARY)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
     set_target_properties(test_nvdsxfer_gpu PROPERTIES HIP_ARCHITECTURES
-                          "${CMAKE_HIP_ARCHITECTURES}")
+                                                       "${CMAKE_HIP_ARCHITECTURES}")
 endif()

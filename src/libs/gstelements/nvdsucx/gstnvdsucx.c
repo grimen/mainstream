@@ -14,10 +14,14 @@
 #include "gstnvdsucx.h"
 #include "ucx_io.h"
 #include "gstnvdsseimeta.h"
+#include "gstnvdsmeta.h"
+#include "meta_serialize.h"
 #include "nvbufaudio.h"
+#include "nvbufsurface.h"
 
 #include <gst/base/gstbasesink.h>
 #include <gst/base/gstpushsrc.h>
+#include <gst/video/video.h>
 #include <string.h>
 
 #define GST_CAT_DEFAULT gst_nvdsucx_debug
@@ -34,6 +38,9 @@ GST_DEBUG_CATEGORY_STATIC(gst_nvdsucx_debug);
 #define DEFAULT_NUM_CONNS 1
 #define EOS_LEN 0xFFFFFFFFu
 #define EOS_ACK 0x55435841u
+#define EOS_DONE 0x55435844u
+#define WIRE_HOST 0u
+#define WIRE_SURFACE 1u
 
 enum {
     PROP_0,
@@ -394,6 +401,156 @@ static GstBuffer *audio_from_wire(const guint8 *data, gsize len)
     return buf;
 }
 
+static NvBufSurface *video_surface(GstBuffer *buf)
+{
+    return gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                     g_quark_from_static_string("nvbufsurface"));
+}
+
+static void surface_free(gpointer data)
+{
+    NvBufSurfaceDestroy(data);
+}
+
+static GByteArray *surface_to_wire(NvBufSurface *s, guint max_batch)
+{
+    GByteArray *out;
+    guint32 n, i, p, y;
+    NvBufSurfaceParams *first;
+    if (!s || !s->surfaceList || !s->batchSize)
+        return NULL;
+    n = s->numFilled ? s->numFilled : s->batchSize;
+    if (n > s->batchSize || n > max_batch || n > 64)
+        return NULL;
+    first = &s->surfaceList[0];
+    if ((first->colorFormat != NVBUF_COLOR_FORMAT_NV12 &&
+         first->colorFormat != NVBUF_COLOR_FORMAT_YUV420 &&
+         first->colorFormat != NVBUF_COLOR_FORMAT_RGBA) ||
+        first->width == 0 || first->height == 0 || first->width > 8192 || first->height > 8192)
+        return NULL;
+    out = g_byte_array_new();
+    append_u32(out, n);
+    append_u32(out, first->width);
+    append_u32(out, first->height);
+    append_u32(out, first->colorFormat);
+    for (i = 0; i < n; i++) {
+        NvBufSurfaceParams *sp = &s->surfaceList[i];
+        if (sp->width != first->width || sp->height != first->height ||
+            sp->colorFormat != first->colorFormat || NvBufSurfaceSyncForCpu(s, (int)i, -1) != 0 ||
+            NvBufSurfaceMap(s, (int)i, -1, NVBUF_MAP_READ) != 0)
+            goto fail;
+        for (p = 0; p < sp->planeParams.num_planes; p++) {
+            guint32 bytes = sp->planeParams.width[p] * sp->planeParams.bytesPerPix[p];
+            guint8 *base = sp->mappedAddr.addr[p];
+            if (!base || bytes > sp->planeParams.pitch[p] ||
+                (guint64)out->len + (guint64)bytes * sp->planeParams.height[p] >
+                    64u * 1024u * 1024u) {
+                NvBufSurfaceUnMap(s, (int)i, -1);
+                goto fail;
+            }
+            for (y = 0; y < sp->planeParams.height[p]; y++)
+                g_byte_array_append(out, base + (gsize)y * sp->planeParams.pitch[p], bytes);
+        }
+        NvBufSurfaceUnMap(s, (int)i, -1);
+    }
+    return out;
+fail:
+    g_byte_array_unref(out);
+    return NULL;
+}
+
+static GstBuffer *surface_from_wire(const guint8 *data, gsize len, const NvDsUcxProps *props)
+{
+    const guint8 *cursor = data, *end = data + len;
+    guint32 n = 0, width = 0, height = 0, color = 0, i, p, y;
+    GstVideoFormat fmt;
+    GstVideoInfo info;
+    GstVideoFrame frame;
+    NvBufSurfaceCreateParams cp = {0};
+    NvBufSurface *s = NULL;
+    GstBuffer *buf = NULL;
+    gboolean frame_mapped = FALSE;
+    if (!take_u32(&cursor, end, &n) || !take_u32(&cursor, end, &width) ||
+        !take_u32(&cursor, end, &height) || !take_u32(&cursor, end, &color) || n == 0 ||
+        n > props->nvbuf_batch_size || n > 64 || width == 0 || height == 0 || width > 8192 ||
+        height > 8192)
+        return NULL;
+    switch (color) {
+        case NVBUF_COLOR_FORMAT_NV12:
+            fmt = GST_VIDEO_FORMAT_NV12;
+            break;
+        case NVBUF_COLOR_FORMAT_YUV420:
+            fmt = GST_VIDEO_FORMAT_I420;
+            break;
+        case NVBUF_COLOR_FORMAT_RGBA:
+            fmt = GST_VIDEO_FORMAT_RGBA;
+            break;
+        default:
+            return NULL;
+    }
+    if (!gst_video_info_set_format(&info, fmt, width, height) || info.size == 0 ||
+        info.size > 64u * 1024u * 1024u || n > (64u * 1024u * 1024u) / info.size ||
+        (guint64)width * height * n > len - 16)
+        return NULL;
+    cp.gpuId = props->gpu_id;
+    cp.width = width;
+    cp.height = height;
+    cp.layout = NVBUF_LAYOUT_PITCH;
+    cp.colorFormat = (NvBufSurfaceColorFormat)color;
+    cp.memType = props->nvbuf_memory_type == 1   ? NVBUF_MEM_CUDA_PINNED
+                 : props->nvbuf_memory_type == 2 ? NVBUF_MEM_CUDA_DEVICE
+                 : props->nvbuf_memory_type == 3 ? NVBUF_MEM_CUDA_UNIFIED
+                                                 : NVBUF_MEM_DEFAULT;
+    if (NvBufSurfaceCreate(&s, n, &cp) != 0 || !s)
+        return NULL;
+    buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    if (!buf || !gst_video_frame_map(&frame, &info, buf, GST_MAP_WRITE))
+        goto fail;
+    frame_mapped = TRUE;
+    for (i = 0; i < n; i++) {
+        NvBufSurfaceParams *sp = &s->surfaceList[i];
+        if (NvBufSurfaceMap(s, (int)i, -1, NVBUF_MAP_WRITE) != 0)
+            goto fail;
+        for (p = 0; p < sp->planeParams.num_planes; p++) {
+            guint32 bytes = sp->planeParams.width[p] * sp->planeParams.bytesPerPix[p];
+            guint8 *dest = sp->mappedAddr.addr[p];
+            if (!dest || bytes > sp->planeParams.pitch[p] ||
+                (guint64)(end - cursor) < (guint64)bytes * sp->planeParams.height[p]) {
+                NvBufSurfaceUnMap(s, (int)i, -1);
+                goto fail;
+            }
+            for (y = 0; y < sp->planeParams.height[p]; y++) {
+                memcpy(dest + (gsize)y * sp->planeParams.pitch[p], cursor, bytes);
+                if (i == 0 && p < GST_VIDEO_FRAME_N_PLANES(&frame)) {
+                    guint8 *host = GST_VIDEO_FRAME_PLANE_DATA(&frame, p);
+                    gint stride = GST_VIDEO_FRAME_PLANE_STRIDE(&frame, p);
+                    if (host && stride >= (gint)bytes)
+                        memcpy(host + (gsize)y * stride, cursor, bytes);
+                }
+                cursor += bytes;
+            }
+        }
+        NvBufSurfaceUnMap(s, (int)i, -1);
+        if (NvBufSurfaceSyncForDevice(s, (int)i, -1) != 0)
+            goto fail;
+    }
+    if (cursor != end)
+        goto fail;
+    gst_video_frame_unmap(&frame);
+    s->numFilled = n;
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), g_quark_from_static_string("nvbufsurface"),
+                              s, surface_free);
+    return buf;
+fail:
+    if (frame_mapped)
+        gst_video_frame_unmap(&frame);
+    if (buf)
+        gst_buffer_unref(buf);
+    if (s)
+        NvBufSurfaceDestroy(s);
+    return NULL;
+}
+
 static void mark_backend(GObject *obj, NvDsUcxIO *io)
 {
     g_object_set_data_full(obj, "nvdsucx-backend", g_strdup(nvds_ucx_io_backend(io)), g_free);
@@ -517,9 +674,11 @@ static GstFlowReturn sink_render(GstBaseSink *sink, GstBuffer *buf)
 {
     GstNvDsUcxSink *self = (GstNvDsUcxSink *)sink;
     GstMapInfo map = GST_MAP_INFO_INIT;
-    GByteArray *audio = NULL;
+    GByteArray *packed = NULL;
     GstVideoSEIMeta *sei;
+    GstBuffer *meta_copy = NULL;
     guint32 meta_len = 0;
+    guint32 wire_kind = WIRE_HOST;
     gsize size;
     const guint8 *data;
     gboolean ok;
@@ -531,29 +690,60 @@ static GstFlowReturn sink_render(GstBaseSink *sink, GstBuffer *buf)
         self->p.hdr = TRUE;
     }
     if (self->p.buf_type == 1) {
-        audio = audio_to_wire(buf);
-        if (!audio)
+        packed = audio_to_wire(buf);
+        if (!packed)
             return GST_FLOW_ERROR;
+    }
+    else if (self->p.buf_type == 0 && video_surface(buf)) {
+        packed = surface_to_wire(video_surface(buf), self->p.nvbuf_batch_size);
+        if (!packed)
+            return GST_FLOW_ERROR;
+        wire_kind = WIRE_SURFACE;
     }
     else if (!gst_buffer_map(buf, &map, GST_MAP_READ)) {
         return GST_FLOW_ERROR;
     }
     sei = gst_buffer_get_video_sei_meta(buf);
+    if ((!sei || !sei->sei_metadata_ptr) && self->p.buf_type == 0 &&
+        gst_buffer_get_nvds_batch_meta(buf)) {
+        meta_copy = gst_buffer_copy(buf);
+        if (!meta_copy) {
+            if (packed)
+                g_byte_array_unref(packed);
+            else
+                gst_buffer_unmap(buf, &map);
+            return GST_FLOW_ERROR;
+        }
+        nvds_meta_serialize_builtin(meta_copy);
+        sei = gst_buffer_get_video_sei_meta(meta_copy);
+    }
+    if (sei && sei->sei_metadata_size &&
+        (!sei->sei_metadata_ptr || sei->sei_metadata_size > (1u << 20))) {
+        if (packed)
+            g_byte_array_unref(packed);
+        else
+            gst_buffer_unmap(buf, &map);
+        if (meta_copy)
+            gst_buffer_unref(meta_copy);
+        return GST_FLOW_ERROR;
+    }
     if (sei && sei->sei_metadata_ptr && sei->sei_metadata_size <= (1u << 20))
         meta_len = sei->sei_metadata_size;
-    size = audio ? audio->len : map.size;
-    data = audio ? audio->data : map.data;
+    size = packed ? packed->len : map.size;
+    data = packed ? packed->data : map.data;
     ok = size <= 64u * 1024u * 1024u &&
          send_u64(self->p.io, GST_BUFFER_PTS_IS_VALID(buf) ? GST_BUFFER_PTS(buf) : 0) &&
          send_u64(self->p.io, GST_BUFFER_DURATION_IS_VALID(buf) ? GST_BUFFER_DURATION(buf) : 0) &&
-         send_u32(self->p.io, (guint32)size) &&
+         send_u32(self->p.io, wire_kind) && send_u32(self->p.io, (guint32)size) &&
          (size == 0 || nvds_ucx_io_send(self->p.io, data, size, NULL)) &&
          send_u32(self->p.io, meta_len) &&
          (meta_len == 0 || nvds_ucx_io_send(self->p.io, sei->sei_metadata_ptr, meta_len, NULL));
-    if (audio)
-        g_byte_array_unref(audio);
+    if (packed)
+        g_byte_array_unref(packed);
     else
         gst_buffer_unmap(buf, &map);
+    if (meta_copy)
+        gst_buffer_unref(meta_copy);
     return ok ? GST_FLOW_OK : GST_FLOW_ERROR;
 }
 
@@ -566,12 +756,13 @@ static gboolean sink_event(GstBaseSink *sink, GstEvent *event)
             (void)sink_send_caps(self);
         (void)send_u64(self->p.io, 0);
         (void)send_u64(self->p.io, 0);
+        (void)send_u32(self->p.io, WIRE_HOST);
         if (!send_u32(self->p.io, EOS_LEN))
             return FALSE;
         /* UCX stream-send completion only means the local bytes were queued.
          * The peer acknowledges EOS after consuming every preceding frame. */
         guint32 ack = 0;
-        if (!recv_u32(self->p.io, &ack) || ack != EOS_ACK)
+        if (!recv_u32(self->p.io, &ack) || ack != EOS_ACK || !send_u32(self->p.io, EOS_DONE))
             return FALSE;
     }
     return GST_BASE_SINK_CLASS(g_type_class_peek_parent(G_OBJECT_GET_CLASS(sink)))
@@ -716,7 +907,7 @@ static GstFlowReturn src_create(GstPushSrc *src, GstBuffer **buf)
 {
     GstNvDsUcxSrc *self = (GstNvDsUcxSrc *)src;
     guint64 pts = 0, dur = 0;
-    guint32 len = 0, meta_len = 0;
+    guint32 len = 0, meta_len = 0, wire_kind = WIRE_HOST;
     GstBuffer *b;
     GstMapInfo map;
 
@@ -751,15 +942,29 @@ static GstFlowReturn src_create(GstPushSrc *src, GstBuffer **buf)
         gst_caps_unref(caps);
         self->p.hdr = TRUE;
     }
-    if (!recv_u64(self->p.io, &pts) || !recv_u64(self->p.io, &dur) || !recv_u32(self->p.io, &len))
+    if (!recv_u64(self->p.io, &pts) || !recv_u64(self->p.io, &dur) ||
+        !recv_u32(self->p.io, &wire_kind) || !recv_u32(self->p.io, &len))
         return GST_FLOW_ERROR;
     if (len == EOS_LEN) {
-        (void)send_u32(self->p.io, EOS_ACK);
+        guint32 done = 0;
+        if (!send_u32(self->p.io, EOS_ACK) || !recv_u32(self->p.io, &done) || done != EOS_DONE)
+            return GST_FLOW_ERROR;
         return GST_FLOW_EOS;
     }
     if (len > 64u * 1024u * 1024u)
         return GST_FLOW_ERROR;
-    if (self->p.buf_type == 1) {
+    if (wire_kind == WIRE_SURFACE && self->p.buf_type == 0) {
+        guint8 *wire = g_malloc(len);
+        if (!nvds_ucx_io_recv(self->p.io, wire, len, NULL)) {
+            g_free(wire);
+            return GST_FLOW_ERROR;
+        }
+        b = surface_from_wire(wire, len, &self->p);
+        g_free(wire);
+        if (!b)
+            return GST_FLOW_ERROR;
+    }
+    else if (wire_kind == WIRE_HOST && self->p.buf_type == 1) {
         guint8 *wire = g_malloc(len);
         if (!nvds_ucx_io_recv(self->p.io, wire, len, NULL)) {
             g_free(wire);
@@ -770,7 +975,7 @@ static GstFlowReturn src_create(GstPushSrc *src, GstBuffer **buf)
         if (!b)
             return GST_FLOW_ERROR;
     }
-    else {
+    else if (wire_kind == WIRE_HOST) {
         b = gst_buffer_new_allocate(NULL, len, NULL);
         if (!b)
             return GST_FLOW_ERROR;
@@ -786,6 +991,8 @@ static GstFlowReturn src_create(GstPushSrc *src, GstBuffer **buf)
         if (len)
             gst_buffer_unmap(b, &map);
     }
+    else
+        return GST_FLOW_ERROR;
     if (!recv_u32(self->p.io, &meta_len) || meta_len > (1u << 20)) {
         gst_buffer_unref(b);
         return GST_FLOW_ERROR;
@@ -802,6 +1009,20 @@ static GstFlowReturn src_create(GstPushSrc *src, GstBuffer **buf)
         if (!nvds_ucx_io_recv(self->p.io, sei->sei_metadata_ptr, meta_len, NULL)) {
             gst_buffer_unref(b);
             return GST_FLOW_ERROR;
+        }
+        if (self->p.buf_type == 0)
+            nvds_meta_deserialize_builtin(b);
+    }
+    if (wire_kind == WIRE_SURFACE) {
+        NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(b);
+        NvBufSurface *surface = video_surface(b);
+        guint slot = 0;
+        if (batch && surface) {
+            for (NvDsMetaList *item = batch->frame_meta_list; item && slot < surface->numFilled;
+                 item = item->next, slot++) {
+                NvDsFrameMeta *frame_meta = item->data;
+                frame_meta->batch_id = slot;
+            }
         }
     }
     GST_BUFFER_PTS(b) = pts;
