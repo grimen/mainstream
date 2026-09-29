@@ -189,18 +189,30 @@ static gboolean gst_dsexample_set_caps(GstBaseTransform *trans, GstCaps *in_caps
     return nvds_customlib_set_init_params(&self->algo, &params) != 0;
 }
 
-static GstCaps *gst_dsexample_fixate_caps(GstBaseTransform *trans, GstPadDirection direction,
-                                          GstCaps *in_caps, GstCaps *other_caps)
+static GstCaps *gst_dsexample_transform_caps(GstBaseTransform *trans, GstPadDirection direction,
+                                             GstCaps *in_caps, GstCaps *filter)
 {
     GstDsExample *self = GST_DSEXAMPLE(trans);
-    GstCaps *compatible;
+    GstBaseTransformClass *parent = GST_BASE_TRANSFORM_CLASS(gst_dsexample_parent_class);
+    GstCaps *base = parent->transform_caps ? parent->transform_caps(trans, direction, in_caps, NULL)
+                                           : gst_caps_ref(in_caps);
+    GstCaps *result = base;
 
-    if (!self->algo.get_compatible_caps)
-        return GST_BASE_TRANSFORM_CLASS(gst_dsexample_parent_class)
-            ->fixate_caps(trans, direction, in_caps, other_caps);
-    compatible = nvds_customlib_get_compatible_caps(&self->algo, direction, in_caps, other_caps);
-    gst_caps_unref(other_caps);
-    return compatible ? gst_caps_fixate(compatible) : NULL;
+    if (self->algo.get_compatible_caps) {
+        GstCaps *compatible =
+            nvds_customlib_get_compatible_caps(&self->algo, direction, in_caps, base);
+        result = compatible ? gst_caps_intersect_full(base, compatible, GST_CAPS_INTERSECT_FIRST)
+                            : gst_caps_new_empty();
+        if (compatible)
+            gst_caps_unref(compatible);
+        gst_caps_unref(base);
+    }
+    if (filter) {
+        GstCaps *filtered = gst_caps_intersect_full(result, filter, GST_CAPS_INTERSECT_FIRST);
+        gst_caps_unref(result);
+        result = filtered;
+    }
+    return result;
 }
 
 static gboolean gst_dsexample_sink_event(GstBaseTransform *trans, GstEvent *event)
@@ -303,7 +315,7 @@ static void gst_dsexample_class_init(GstDsExampleClass *klass)
     trans_class->start = GST_DEBUG_FUNCPTR(gst_dsexample_start);
     trans_class->stop = GST_DEBUG_FUNCPTR(gst_dsexample_stop);
     trans_class->set_caps = GST_DEBUG_FUNCPTR(gst_dsexample_set_caps);
-    trans_class->fixate_caps = GST_DEBUG_FUNCPTR(gst_dsexample_fixate_caps);
+    trans_class->transform_caps = GST_DEBUG_FUNCPTR(gst_dsexample_transform_caps);
     trans_class->sink_event = GST_DEBUG_FUNCPTR(gst_dsexample_sink_event);
     trans_class->transform_ip = GST_DEBUG_FUNCPTR(gst_dsexample_transform_ip);
     trans_class->passthrough_on_same_caps = FALSE;

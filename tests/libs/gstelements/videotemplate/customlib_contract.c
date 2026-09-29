@@ -7,6 +7,7 @@
 
 typedef struct {
     guint created, initialized, events, processed, destroyed, properties, compatible_caps;
+    guint property_sequence;
     guint gpu_id;
     gboolean caps_rgba, flags_received;
 } ContractStats;
@@ -72,14 +73,23 @@ GstCaps *GetCompatibleCaps(void *ctx, GstPadDirection direction, GstCaps *in_cap
     (void)ctx;
     if ((direction == GST_PAD_SINK || direction == GST_PAD_SRC) && in_caps && other_caps)
         stats.compatible_caps++;
+    if (g_getenv("CONTRACT_RESTRICT_RGBA"))
+        return gst_caps_from_string("video/x-raw,format=RGBA");
     return gst_caps_ref(other_caps);
 }
 
 int SetProperty(void *ctx, const char *key, const char *value)
 {
     (void)ctx;
-    if (g_strcmp0(key, "mode") == 0 && g_strcmp0(value, "identity") == 0)
+    if (g_strcmp0(key, "reject") == 0)
+        return 0;
+    if (g_strcmp0(key, "mode") == 0) {
         stats.properties++;
+        if (g_strcmp0(value, "first") == 0)
+            stats.property_sequence = stats.property_sequence * 10 + 1;
+        else if (g_strcmp0(value, "second") == 0)
+            stats.property_sequence = stats.property_sequence * 10 + 2;
+    }
     return 1;
 }
 

@@ -45,6 +45,7 @@
 
 typedef struct {
     guint created, initialized, events, processed, destroyed, properties, compatible_caps;
+    guint property_sequence;
     guint gpu_id;
     gboolean caps_rgba, flags_received;
 } ContractStats;
@@ -401,6 +402,50 @@ static void test_props_values_query(void)
     gst_object_unref(e);
 }
 
+static void test_customlib_restricts_caps_query(void)
+{
+    GstElement *e = make_vt();
+    GstPad *src;
+    GstCaps *caps;
+
+    if (!e)
+        return;
+    g_setenv("CONTRACT_RESTRICT_RGBA", "1", TRUE);
+    g_object_set(e, "customlib-name", CONTRACT_LIB, NULL);
+    CHECK(gst_element_set_state(e, GST_STATE_PAUSED) != GST_STATE_CHANGE_FAILURE,
+          "restricted customlib starts");
+    src = gst_element_get_static_pad(e, "src");
+    caps = gst_pad_query_caps(src, NULL);
+    CHECK(caps_has(caps, "RGBA") && !caps_has(caps, "NV12"),
+          "customlib restriction narrows advertised src caps");
+    if (caps)
+        gst_caps_unref(caps);
+    gst_object_unref(src);
+    gst_element_set_state(e, GST_STATE_NULL);
+    g_unsetenv("CONTRACT_RESTRICT_RGBA");
+    gst_object_unref(e);
+}
+
+static void test_rejected_customlib_property_fails_start(void)
+{
+    GError *err = NULL;
+    GstElement *pipe;
+    gchar *desc = g_strdup_printf("fakesrc num-buffers=1 ! nvdsvideotemplate "
+                                  "customlib-name=\"%s\" customlib-props=reject:1 ! fakesink",
+                                  CONTRACT_LIB);
+
+    pipe = gst_parse_launch(desc, &err);
+    g_free(desc);
+    CHECK(pipe != NULL && err == NULL, "reject-property pipeline parses");
+    g_clear_error(&err);
+    if (!pipe)
+        return;
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE,
+          "rejected customlib property fails startup");
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(pipe);
+}
+
 /* DS template contract: init receives negotiated caps, events reach the library,
  * repeated customlib-props reach SetProperty, and identity preserves pixels. */
 static void test_customlib_callbacks(void)
@@ -429,8 +474,8 @@ static void test_customlib_callbacks(void)
     desc = g_strdup_printf("appsrc name=s format=time caps=video/x-raw,format=RGBA,width=%d,"
                            "height=%d,framerate=30/1 ! nvdsvideotemplate "
                            "customlib-name=\"%s\" gpu-id=2 dummy-meta-insert=true "
-                           "fill-dummy-batch-meta=true customlib-props=mode:identity "
-                           "customlib-props=mode:identity ! appsink name=out sync=false",
+                           "fill-dummy-batch-meta=true customlib-props=mode:first "
+                           "customlib-props=mode:second ! appsink name=out sync=false",
                            FRAME_W, FRAME_H, CONTRACT_LIB);
     pipe = gst_parse_launch(desc, &err);
     g_free(desc);
@@ -471,7 +516,8 @@ static void test_customlib_callbacks(void)
     CHECK(stats->compatible_caps >= 1, "compatible caps queried from custom library");
     CHECK(stats->events >= 3, "stream events delivered");
     CHECK(stats->processed == 1, "ProcessBuffer called once");
-    CHECK(stats->properties == 2, "repeated customlib-props delivered in order");
+    CHECK(stats->properties == 2 && stats->property_sequence == 12,
+          "repeated customlib-props delivered in order");
     CHECK(stats->gpu_id == 2 && stats->flags_received, "create options delivered");
     if (src)
         gst_object_unref(src);
@@ -496,6 +542,8 @@ int main(int argc, char **argv)
     test_async_library_owns_output();
     test_missing_customlib_fails_ready();
     test_props_values_query();
+    test_customlib_restricts_caps_query();
+    test_rejected_customlib_property_fails_start();
     test_customlib_callbacks();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

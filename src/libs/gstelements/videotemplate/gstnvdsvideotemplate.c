@@ -220,7 +220,10 @@ static void gst_nvdsvideotemplate_set_property(GObject *object, guint prop_id, c
                     if (colon && colon != self->custom_prop_string) {
                         gchar *k = g_strndup(self->custom_prop_string,
                                              (gsize)(colon - self->custom_prop_string));
-                        nvds_customlib_set_property(&self->algo, k, colon + 1);
+                        if (!nvds_customlib_set_property(&self->algo, k, colon + 1))
+                            GST_ELEMENT_ERROR(self, LIBRARY, SETTINGS,
+                                              ("Custom library rejected property %s", k),
+                                              ("customlib-props=%s", self->custom_prop_string));
                         g_free(k);
                     }
                 }
@@ -298,7 +301,12 @@ static gboolean gst_nvdsvideotemplate_start(GstBaseTransform *trans)
     self->algo_open = TRUE;
     for (i = 0; i < self->props->len; i++) {
         PropKV *kv = g_ptr_array_index(self->props, i);
-        nvds_customlib_set_property(&self->algo, kv->key, kv->value);
+        if (!nvds_customlib_set_property(&self->algo, kv->key, kv->value)) {
+            GST_ERROR_OBJECT(self, "Custom library rejected property %s:%s", kv->key, kv->value);
+            nvds_customlib_close(&self->algo);
+            self->algo_open = FALSE;
+            return FALSE;
+        }
     }
     return TRUE;
 }
@@ -328,19 +336,31 @@ static gboolean gst_nvdsvideotemplate_set_caps(GstBaseTransform *trans, GstCaps 
     return nvds_customlib_set_init_params(&self->algo, &params) != 0;
 }
 
-static GstCaps *gst_nvdsvideotemplate_fixate_caps(GstBaseTransform *trans,
-                                                  GstPadDirection direction, GstCaps *in_caps,
-                                                  GstCaps *other_caps)
+static GstCaps *gst_nvdsvideotemplate_transform_caps(GstBaseTransform *trans,
+                                                     GstPadDirection direction, GstCaps *in_caps,
+                                                     GstCaps *filter)
 {
     GstNvDsVideoTemplate *self = GST_NVDSVIDEOTEMPLATE(trans);
-    GstCaps *compatible;
+    GstBaseTransformClass *parent = GST_BASE_TRANSFORM_CLASS(gst_nvdsvideotemplate_parent_class);
+    GstCaps *base = parent->transform_caps ? parent->transform_caps(trans, direction, in_caps, NULL)
+                                           : gst_caps_ref(in_caps);
+    GstCaps *result = base;
 
-    if (!self->algo.get_compatible_caps)
-        return GST_BASE_TRANSFORM_CLASS(gst_nvdsvideotemplate_parent_class)
-            ->fixate_caps(trans, direction, in_caps, other_caps);
-    compatible = nvds_customlib_get_compatible_caps(&self->algo, direction, in_caps, other_caps);
-    gst_caps_unref(other_caps);
-    return compatible ? gst_caps_fixate(compatible) : NULL;
+    if (self->algo.get_compatible_caps) {
+        GstCaps *compatible =
+            nvds_customlib_get_compatible_caps(&self->algo, direction, in_caps, base);
+        result = compatible ? gst_caps_intersect_full(base, compatible, GST_CAPS_INTERSECT_FIRST)
+                            : gst_caps_new_empty();
+        if (compatible)
+            gst_caps_unref(compatible);
+        gst_caps_unref(base);
+    }
+    if (filter) {
+        GstCaps *filtered = gst_caps_intersect_full(result, filter, GST_CAPS_INTERSECT_FIRST);
+        gst_caps_unref(result);
+        result = filtered;
+    }
+    return result;
 }
 
 static gboolean gst_nvdsvideotemplate_sink_event(GstBaseTransform *trans, GstEvent *event)
@@ -444,7 +464,7 @@ static void gst_nvdsvideotemplate_class_init(GstNvDsVideoTemplateClass *klass)
     trans_class->start = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_start);
     trans_class->stop = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_stop);
     trans_class->set_caps = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_set_caps);
-    trans_class->fixate_caps = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_fixate_caps);
+    trans_class->transform_caps = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_transform_caps);
     trans_class->sink_event = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_sink_event);
     trans_class->transform_ip = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_transform_ip);
     trans_class->passthrough_on_same_caps = FALSE;

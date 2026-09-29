@@ -36,6 +36,7 @@
 
 typedef struct {
     guint created, initialized, events, processed, destroyed, properties, compatible_caps;
+    guint property_sequence;
     guint gpu_id;
     gboolean caps_rgba, flags_received;
 } ContractStats;
@@ -324,6 +325,30 @@ static void test_customlib_caps_and_events(void)
     dlclose(module);
 }
 
+static void test_customlib_restricts_caps_query(void)
+{
+    GstElement *e = make_ex();
+    GstPad *src;
+    GstCaps *caps;
+
+    if (!e)
+        return;
+    g_setenv("CONTRACT_RESTRICT_RGBA", "1", TRUE);
+    g_object_set(e, "customlib-name", CONTRACT_LIB, NULL);
+    CHECK(gst_element_set_state(e, GST_STATE_PAUSED) != GST_STATE_CHANGE_FAILURE,
+          "restricted dsexample customlib starts");
+    src = gst_element_get_static_pad(e, "src");
+    caps = gst_pad_query_caps(src, NULL);
+    CHECK(caps_has(caps, "RGBA") && !caps_has(caps, "NV12"),
+          "dsexample customlib restriction narrows advertised src caps");
+    if (caps)
+        gst_caps_unref(caps);
+    gst_object_unref(src);
+    gst_element_set_state(e, GST_STATE_NULL);
+    g_unsetenv("CONTRACT_RESTRICT_RGBA");
+    gst_object_unref(e);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -337,6 +362,7 @@ int main(int argc, char **argv)
     test_identity_customlib();
     test_async_library_owns_output();
     test_customlib_caps_and_events();
+    test_customlib_restricts_caps_query();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
