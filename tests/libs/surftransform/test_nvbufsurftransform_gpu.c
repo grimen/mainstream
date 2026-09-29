@@ -160,10 +160,88 @@ static void test_composite_blend_cuda_device(void)
           "device px0 mixed");
     CHECK(p[pitch + 8] == blend_u8(255, 0, a) && p[pitch + 10] == blend_u8(0, 255, a),
           "device interior mixed");
+    NvBufSurfaceUnMap(dst, 0, 0);
+
+    uint32_t skip = 0;
+    bp.perform_blending = &skip;
+    CHECK(fill_gray8_mapped(alpha, 0) == 0, "fill alpha zero for device skip");
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "device skip blend");
+    CHECK(NvBufSurfaceSyncForCpu(dst, 0, -1) == 0, "sync skipped dst");
+    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map skipped dst");
+    p = (uint8_t *)dst->surfaceList[0].mappedAddr.addr[0];
+    CHECK(p[0] == 255 && p[1] == 0 && p[2] == 0, "device skip copies src0");
+    NvBufSurfaceUnMap(dst, 0, 0);
+    bp.perform_blending = NULL;
+
+    NvBufSurfTransformConfigParams bad_cfg = {0};
+    bad_cfg.compute_mode = NvBufSurfTransformCompute_GPU;
+    bad_cfg.gpu_id = 99;
+    CHECK(NvBufSurfTransformSetSessionParams(&bad_cfg) == NvBufSurfTransformError_Success,
+          "set invalid GPU session");
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) !=
+              NvBufSurfTransformError_Success,
+          "invalid GPU cannot host fallback");
+    bad_cfg.gpu_id = 0;
+    CHECK(NvBufSurfTransformSetSessionParams(&bad_cfg) == NvBufSurfTransformError_Success,
+          "restore GPU session");
     NvBufSurfaceDestroy(src0);
     NvBufSurfaceDestroy(src1);
     NvBufSurfaceDestroy(alpha);
     NvBufSurfaceDestroy(dst);
+}
+
+static void test_composite_blend_scaled_device(void)
+{
+    NvBufSurface *src0 = make(2, 2, NVBUF_COLOR_FORMAT_RGBA, NVBUF_MEM_CUDA_DEVICE);
+    NvBufSurface *src1 = make(2, 2, NVBUF_COLOR_FORMAT_RGBA, NVBUF_MEM_CUDA_DEVICE);
+    NvBufSurface *alpha = make(2, 2, NVBUF_COLOR_FORMAT_GRAY8, NVBUF_MEM_CUDA_DEVICE);
+    NvBufSurface *dst = make(4, 4, NVBUF_COLOR_FORMAT_RGBA, NVBUF_MEM_CUDA_DEVICE);
+    CHECK(src0 && src1 && alpha && dst, "scaled device allocation");
+    if (!src0 || !src1 || !alpha || !dst) {
+        destroy4(src0, src1, alpha, dst);
+        return;
+    }
+    CHECK(fill_rgba_mapped(src0, 200, 0, 0, 255) == 0, "scaled device src0");
+    CHECK(fill_rgba_mapped(src1, 0, 0, 100, 255) == 0, "scaled device src1");
+    CHECK(fill_gray8_mapped(alpha, 128) == 0, "scaled device alpha");
+    NvBufSurfTransformCompositeBlendParams bp = {0};
+    bp.composite_blend_flag = NVBUFSURF_TRANSFORM_BLEND;
+    bp.input_buf_count = 1;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "device 2x2 to 4x4 blend");
+    CHECK(NvBufSurfaceSyncForCpu(dst, 0, -1) == 0, "sync scaled device");
+    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map scaled device");
+    uint8_t *p = (uint8_t *)dst->surfaceList[0].mappedAddr.addr[0];
+    uint32_t pitch = dst->surfaceList[0].planeParams.pitch[0];
+    CHECK(p[0] == blend_u8(200, 0, 128) && p[2] == blend_u8(0, 100, 128) &&
+              p[3 * pitch + 3 * 4] == blend_u8(200, 0, 128),
+          "scaled device blended corners");
+    NvBufSurfaceUnMap(dst, 0, 0);
+
+    CHECK(NvBufSurfaceMap(src0, 0, -1, NVBUF_MAP_READ_WRITE) == 0, "map bilinear device source");
+    uint8_t *s = (uint8_t *)src0->surfaceList[0].mappedAddr.addr[0];
+    uint32_t sp = src0->surfaceList[0].planeParams.pitch[0];
+    s[0] = 0;
+    s[4] = 100;
+    s[sp] = 200;
+    s[sp + 4] = 255;
+    NvBufSurfaceUnMap(src0, 0, -1);
+    CHECK(NvBufSurfaceSyncForDevice(src0, 0, -1) == 0, "sync bilinear source");
+    CHECK(fill_gray8_mapped(alpha, 255) == 0, "bilinear full alpha");
+    bp.composite_blend_flag |= NVBUFSURF_TRANSFORM_COMPOSITE_FILTER;
+    bp.composite_blend_filter = NvBufSurfTransformInter_Bilinear;
+    CHECK(NvBufSurfTransformCompositeBlend(src0, src1, alpha, dst, &bp) ==
+              NvBufSurfTransformError_Success,
+          "device bilinear blend");
+    CHECK(NvBufSurfaceSyncForCpu(dst, 0, -1) == 0, "sync bilinear device");
+    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map bilinear device");
+    p = (uint8_t *)dst->surfaceList[0].mappedAddr.addr[0];
+    CHECK(p[pitch + 4] >= 71 && p[pitch + 4] <= 73, "device bilinear interior");
+    NvBufSurfaceUnMap(dst, 0, 0);
+    destroy4(src0, src1, alpha, dst);
 }
 
 int main(void)
@@ -256,6 +334,7 @@ int main(void)
     }
 
     test_composite_blend_cuda_device();
+    test_composite_blend_scaled_device();
 
     NvBufSurfTransformSetDefaultSession();
     if (g_fail) {

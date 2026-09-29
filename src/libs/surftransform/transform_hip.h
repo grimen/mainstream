@@ -58,6 +58,7 @@ typedef struct NvbstHipBlendJob {
     const uint8_t *src1_0;
     const uint8_t *src1_1;
     const uint8_t *alpha0;
+    const uint8_t *alpha1;
     uint8_t *dst0;
     uint8_t *dst1;
     int src0_pitch0;
@@ -65,6 +66,7 @@ typedef struct NvbstHipBlendJob {
     int src1_pitch0;
     int src1_pitch1;
     int alpha_pitch0;
+    int alpha_pitch1;
     int dst_pitch0;
     int dst_pitch1;
     int w;
@@ -82,6 +84,7 @@ typedef struct NvbstHipBlendJob {
     int alpha_fmt;
     int dst_fmt;
     int has_bg;
+    int nearest;
     uint8_t bg_r;
     uint8_t bg_g;
     uint8_t bg_b;
@@ -97,7 +100,7 @@ int nvbst_hip_run_from_host(const NvbstHipJob *job, size_t src0_bytes, size_t sr
                             size_t dst0_bytes, size_t dst1_bytes);
 int nvbst_hip_run_blend(const NvbstHipBlendJob *job);
 int nvbst_hip_run_blend_from_host(const NvbstHipBlendJob *job, size_t s00, size_t s01, size_t s10,
-                                  size_t s11, size_t a0, size_t d0, size_t d1);
+                                  size_t s11, size_t a0, size_t a1, size_t d0, size_t d1);
 
 #ifdef __cplusplus
 }
