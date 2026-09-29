@@ -305,7 +305,7 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 | OpenTelemetry exporters | `done · full` | — | cpu | OTLP/HTTP JSON, HTTPS, console | `src/libs/nvds_otel/` #204 #382 |
 | Prometheus exporters | `done · full` | — | cpu | `/metrics` | `src/libs/nvds_otel/` #204 |
 | Kafka bidirectional / SASL / TLS | `done · partial` | S | cpu | librdkafka `sasl.*` / `ssl.ca.location` + consume | `msgapi_kafka.c` #271 #383 |
-| NMOS (`NvDsNmos`) | `done · partial` | M | cpu | IS-04 node over POSIX HTTP | `src/libs/nvdsnmos/` #205 #384 |
+| NMOS (`NvDsNmos`) | `done · full` | — | cpu | IS-04 registry DNS-SD, IS-05, IS-09, BCP-004-01 | `src/libs/nvdsnmos/` #205 #384 |
 
 ---
 

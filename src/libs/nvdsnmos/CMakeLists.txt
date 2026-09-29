@@ -16,3 +16,16 @@ target_link_libraries(nvdsnmos_shared PUBLIC Threads::Threads)
 target_compile_options(nvdsnmos_shared PRIVATE -Wall -Wextra -Werror)
 set_target_properties(nvdsnmos_shared PROPERTIES OUTPUT_NAME nvdsnmos
                       POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+
+# DNS-SD uses the system Avahi daemon when it is present. Unicast fallback
+# (res_search) is always linked. The frozen header has no registry address.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(AVAHI_CLIENT avahi-client)
+foreach(tgt nvdsnmos nvdsnmos_shared)
+  target_link_libraries(${tgt} PUBLIC resolv)
+  if(AVAHI_CLIENT_FOUND)
+    target_compile_definitions(${tgt} PRIVATE NVDSNMOS_HAVE_AVAHI)
+    target_include_directories(${tgt} PRIVATE ${AVAHI_CLIENT_INCLUDE_DIRS})
+    target_link_libraries(${tgt} PUBLIC ${AVAHI_CLIENT_LIBRARIES})
+  endif()
+endforeach()

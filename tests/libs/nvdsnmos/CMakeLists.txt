@@ -10,3 +10,16 @@ target_link_libraries(test_nvdsnmos_is05 PRIVATE nvdsnmos)
 target_compile_options(test_nvdsnmos_is05 PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvdsnmos_is05 COMMAND test_nvdsnmos_is05)
 set_tests_properties(nvdsnmos_is05 PROPERTIES TIMEOUT 60)
+
+# G8–G11. The test publishes a registry over Avahi; the node has no registry
+# address on the frozen header and must discover this service itself.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(AVAHI_CLIENT avahi-client)
+if(AVAHI_CLIENT_FOUND)
+  add_executable(test_nvdsnmos_discovery test_nvdsnmos_discovery.c)
+  target_include_directories(test_nvdsnmos_discovery PRIVATE ${AVAHI_CLIENT_INCLUDE_DIRS})
+  target_link_libraries(test_nvdsnmos_discovery PRIVATE nvdsnmos ${AVAHI_CLIENT_LIBRARIES})
+  target_compile_options(test_nvdsnmos_discovery PRIVATE -Wall -Wextra -Werror)
+  add_test(NAME nvdsnmos_discovery COMMAND test_nvdsnmos_discovery)
+  set_tests_properties(nvdsnmos_discovery PROPERTIES TIMEOUT 30)
+endif()
