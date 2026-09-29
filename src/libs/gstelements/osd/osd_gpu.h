@@ -15,6 +15,7 @@ typedef struct OsdGpuRect {
     int has_fill;
     unsigned fr, fg, fb;
     float fa;
+    float rotation_angle;
 } OsdGpuRect;
 
 typedef struct OsdGpuText {

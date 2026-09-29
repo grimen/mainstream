@@ -5,6 +5,7 @@
  * atlas blit. Does not edit src/utils/nvll_osd_hip/.
  */
 #include "osd_gpu.h"
+#include "osd_gpu_bbox.h"
 #include "osd_gpu_text.h"
 #include "osd_text.h"
 
@@ -95,17 +96,11 @@ int osd_gpu_draw_rgba(unsigned char *rgba, int w, int h, int stride, int gpu_id,
     hipStream_t stream = 0;
     for (int i = 0; i < n && rects; i++) {
         const OsdGpuRect *r = &rects[i];
-        if (r->has_fill)
-            bboxAlphaFill_cuda(dev, w, h, (int)pitch, r->x0, r->y0, r->x1, r->y1, r->fr, r->fg,
-                               r->fb, r->fa, stream);
-        if (r->border_width == 0)
-            continue;
-        if (r->a >= 0.999f)
-            drawBoundingBox_cuda_unit_alpha(dev, w, h, (int)pitch, r->x0, r->y0, r->x1, r->y1,
-                                            stream, r->r, r->g, r->b, r->border_width);
-        else
-            drawBoundingBox_cuda(dev, w, h, (int)pitch, r->x0, r->y0, r->x1, r->y1, stream, r->r,
-                                 r->g, r->b, r->a, r->border_width);
+        if (osd_gpu_draw_bbox(dev, w, h, (int)pitch, r, stream) != hipSuccess) {
+            (void)hipFree(dev);
+            free(packed);
+            return -1;
+        }
     }
 
     if (nt > 0 && texts) {
