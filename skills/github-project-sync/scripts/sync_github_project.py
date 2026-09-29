@@ -261,12 +261,47 @@ def children_from_body(body: str) -> list[int]:
     return out
 
 
+def open_review_issues(repo: str) -> set[int]:
+    """Issue numbers an open PR is recorded as closing.
+
+    GitHub leaves closingIssuesReferences empty until the PR has targeted
+    the default branch at least once, so a PR onto integration/v0.1 does
+    not count until that link exists.
+    """
+    prs = gh_json(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "open",
+            "--limit",
+            "100",
+            "--json",
+            "closingIssuesReferences",
+        ]
+    )
+    out: set[int] = set()
+    for pr in prs:
+        for ref in pr.get("closingIssuesReferences") or []:
+            num = ref.get("number")
+            if isinstance(num, int):
+                out.add(num)
+    return out
+
+
 def story_status(issue: dict) -> str:
     labs = issue["labs"]
     n = issue["number"]
     title = (issue.get("title") or "").lower()
     if issue["state"] == "CLOSED":
         return "Done"
+    # An open PR that GitHub records as closing this issue is In review.
+    # Assignee alone must not demote that back to In progress on the next sync.
+    if n in issue.get("in_review", set()):
+        return "In review"
     if n in issue.get("in_flight", set()) or issue.get("assignees"):
         return "In progress"
     if "continuous" in title or labs & {"a8", "continuous"}:
@@ -323,6 +358,7 @@ def main() -> int:
     repo = args.repo or discover_repo()
     proj_owner, proj_num = discover_project(repo, args.project)
     in_flight = {int(x) for x in args.in_flight.split(",") if x.strip().isdigit()}
+    in_review = open_review_issues(repo)
 
     view = gh_json(
         ["gh", "project", "view", str(proj_num), "--owner", proj_owner, "--format", "json"]
@@ -376,6 +412,7 @@ def main() -> int:
         i["size"] = size_from_body(i.get("body") or "")
         i["assignees"] = i.get("assignees") or []
         i["in_flight"] = in_flight
+        i["in_review"] = in_review
         by_num[i["number"]] = i
 
     cfg = {}
@@ -416,6 +453,7 @@ def main() -> int:
             one["size"] = size_from_body(one.get("body") or "")
             one["assignees"] = one.get("assignees") or []
             one["in_flight"] = in_flight
+            one["in_review"] = in_review
             by_num[one["number"]] = one
         wanted = [by_num[args.issue]]
     wanted.sort(key=lambda x: x["number"])
@@ -481,6 +519,7 @@ def main() -> int:
             kids = children_from_body(i.get("body") or "")
         i["children"] = kids
         i["in_flight"] = in_flight
+        i["in_review"] = in_review
         i["gate_issues"] = gate_issues
 
     def set_select(item_id: str, field: dict, wanted_name: str, aliases: dict) -> str | None:
@@ -517,6 +556,7 @@ def main() -> int:
             print(f"skip #{n} (not on board)", flush=True)
             continue
         i["in_flight"] = in_flight
+        i["in_review"] = in_review
         i["gate_issues"] = gate_issues
         pri, size = i.get("pri"), i.get("size")
         if args.status:

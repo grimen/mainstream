@@ -17,7 +17,7 @@ NvMOT, pyds — on AMD ROCm first, Intel next.
 | **Approach** | fork-and-transplant: NVIDIA's Apache-2.0 sources (upstream history preserved, `v9.1.0`) + portable backends — VA-API/DMABUF memory, HIP compute, MIGraphX/ORT inference |
 | **Queue** | [task packets](docs/taskpackets/README.md) · [issues](../../issues) |
 
-**Dev loop:** `just gates` (build + tests + ABI oracle + boundary-guard + bindings). Style: `just fmt` / `just lint` (additive paths only). See [Justfile](Justfile).
+**Dev loop:** `sh scripts/bootstrap-dev.sh`, then `sudo sh scripts/install-cpu-deps.sh` on a host that is missing GStreamer or Python packages (`gst-libav` / `avdec_h264`, `python-numpy`). Then `just test`. `just test` is serial when `/dev/kfd` exists. Style: `just fmt` / `just lint`. See [Justfile](Justfile). Roadbumps from the AMD bring-up, including the loader mistakes: [docs/devshell-rocm.md](docs/devshell-rocm.md).
 
 ## Roadmap
 

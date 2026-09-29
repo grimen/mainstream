@@ -37,9 +37,13 @@ export GST_REGISTRY=$work/registry.bin
 # stand-ins. Overrides replace NVIDIA paths without editing upstream files.
 cp "$app_dir/Makefile" "$app_dir/deepstream_test_rt_src_add_del.c" "$work/"
 cp "$stubs_dir/cuda_runtime_stub.c" "$nvmsg_source" "$work/"
+# gstnvdsmeta.h includes gst/video/video.h and gst/base/gstbasetransform.h.
+# gstreamer-1.0.pc does not pull those in. Host gcc does not add them either.
+gst_modules="gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0"
+# shellcheck disable=SC2086
 make -C "$work" CUDA_VER=stub \
-    CFLAGS="-I$includes_dir -I$stubs_dir $(pkg-config --cflags gstreamer-1.0)" \
-    LIBS="$nvdsgst_meta_lib $nvds_meta_lib $(pkg-config --libs gstreamer-1.0) -lm" >"$work/build.log" 2>&1 || {
+    CFLAGS="-I$includes_dir -I$stubs_dir $(pkg-config --cflags $gst_modules)" \
+    LIBS="$nvdsgst_meta_lib $nvds_meta_lib $(pkg-config --libs $gst_modules) -lm" >"$work/build.log" 2>&1 || {
         cat "$work/build.log"
         fail "unmodified upstream Makefile build failed"
     }

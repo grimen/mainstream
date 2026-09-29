@@ -51,6 +51,7 @@
           pkgs.gnumake
           pkgs.python3
           pkgs.python3Packages.pygobject3
+          pkgs.python3Packages.numpy
           pkgs.binutils
           pkgs.just
           pkgs.git

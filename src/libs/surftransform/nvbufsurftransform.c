@@ -2,7 +2,8 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * libnvbufsurftransform — clean-room NvBufSurfTransform (frozen header).
- * Host path always. HIP when compute_mode is GPU/Default and a device exists.
+ * Scale/convert uses the contract path: system memory stays on the host for
+ * Compute_Default, and Compute_GPU dispatches HIP with no host fallback.
  * VIC and NORMALIZE remain unsupported.
  *
  * Sync objects: the host and HIP paths finish before *Async returns, so their
@@ -25,12 +26,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#define NVBST_CONTRACT_IMPL
 #include "transform_hip.h"
 #include "composite_pixel.h"
-
-#ifdef MAINSTREAM_HAVE_VA
 #include "../surface/nvbufsurface_priv.h"
-#endif
 
 #ifndef MAINSTREAM_HAVE_HIP
 int nvbst_hip_available(void)
@@ -138,11 +137,6 @@ static int fmt_code(NvBufSurfaceColorFormat f)
         default:
             return NVBST_FMT_UNKNOWN;
     }
-}
-
-static int fmt_supported(NvBufSurfaceColorFormat f)
-{
-    return fmt_code(f) != NVBST_FMT_UNKNOWN;
 }
 
 static void map_flip(int ox, int oy, int dw, int dh, int flip, int *mx, int *my)
@@ -299,16 +293,6 @@ static void store_rgba(NvBufSurfaceParams *sp, int x, int y, uint8_t r, uint8_t 
         px[1] = g;
         px[2] = r;
     }
-}
-
-static int rect_ok(const NvBufSurfTransformRect *r, uint32_t w, uint32_t h, int allow_odd)
-{
-    if (!r || r->width == 0 || r->height == 0)
-        return 0;
-    if (r->left + r->width > w || r->top + r->height > h)
-        return 0;
-    (void)allow_odd;
-    return 1;
 }
 
 static NvBufSurfTransformRect full_rect(uint32_t w, uint32_t h)
@@ -470,45 +454,224 @@ static int transform_one_hip(NvBufSurface *srcs, NvBufSurface *dsts, uint32_t id
 }
 #endif /* MAINSTREAM_HAVE_HIP */
 
+static int contract_fmt(NvBufSurfaceColorFormat f)
+{
+    switch (f) {
+        case NVBUF_COLOR_FORMAT_RGBA:
+            return NVBST_FMT_RGBA;
+        case NVBUF_COLOR_FORMAT_BGRA:
+            return NVBST_FMT_BGRA;
+        case NVBUF_COLOR_FORMAT_ARGB:
+            return NVBST_FMT_ARGB;
+        case NVBUF_COLOR_FORMAT_ABGR:
+            return NVBST_FMT_ABGR;
+        case NVBUF_COLOR_FORMAT_RGBx:
+            return NVBST_FMT_RGBX;
+        case NVBUF_COLOR_FORMAT_BGRx:
+            return NVBST_FMT_BGRX;
+        case NVBUF_COLOR_FORMAT_RGB:
+            return NVBST_FMT_RGB;
+        case NVBUF_COLOR_FORMAT_BGR:
+            return NVBST_FMT_BGR;
+        case NVBUF_COLOR_FORMAT_GRAY8:
+            return NVBST_FMT_GRAY8;
+        case NVBUF_COLOR_FORMAT_NV12:
+            return NVBST_FMT_NV12;
+        case NVBUF_COLOR_FORMAT_NV12_ER:
+            return NVBST_FMT_NV12_ER;
+        case NVBUF_COLOR_FORMAT_NV12_709:
+            return NVBST_FMT_NV12_709;
+        case NVBUF_COLOR_FORMAT_NV12_709_ER:
+            return NVBST_FMT_NV12_709_ER;
+        case NVBUF_COLOR_FORMAT_YUV420:
+            return NVBST_FMT_YUV420;
+        case NVBUF_COLOR_FORMAT_YUV420_ER:
+            return NVBST_FMT_YUV420_ER;
+        default:
+            return NVBST_FMT_UNKNOWN;
+    }
+}
+
+static int rect_in_bounds(const NvBufSurfTransformRect *r, uint32_t w, uint32_t h)
+{
+    if (!r || r->width == 0 || r->height == 0)
+        return 0;
+    if ((uint64_t)r->left + r->width > w || (uint64_t)r->top + r->height > h)
+        return 0;
+    return 1;
+}
+
+static int rect_is_odd(const NvBufSurfTransformRect *r)
+{
+    return ((r->left | r->top | r->width | r->height) & 1u) != 0;
+}
+
+static int pitch_ok(uint32_t pitch)
+{
+    return pitch > 0 && pitch <= (uint32_t)INT_MAX;
+}
+
+static int planes_ok(const NvBufSurfaceParams *sp, int fmt)
+{
+    uint32_t n;
+    if (!sp || !sp->dataPtr || sp->width == 0 || sp->height == 0 || sp->width > (uint32_t)INT_MAX ||
+        sp->height > (uint32_t)INT_MAX)
+        return 0;
+    n = sp->planeParams.num_planes;
+    if (n == 0 || n > NVBUF_MAX_PLANES || !pitch_ok(sp->planeParams.pitch[0]))
+        return 0;
+    if (nvbst_is_nv12(fmt))
+        return n >= 2 && pitch_ok(sp->planeParams.pitch[1]);
+    if (nvbst_is_yuv420(fmt))
+        return n >= 3 && pitch_ok(sp->planeParams.pitch[1]) && pitch_ok(sp->planeParams.pitch[2]);
+    return 1;
+}
+
+static int mem_class(const NvBufSurface *s)
+{
+    if (!s)
+        return -1;
+    if (s->memType == NVBUF_MEM_SYSTEM)
+        return 0;
+    if (s->memType == NVBUF_MEM_CUDA_DEVICE)
+        return 1;
+    return -1;
+}
+
+static int same_gpu(const NvBufSurface *s, int32_t gpu)
+{
+    return s->gpuId <= (uint32_t)INT_MAX && (int32_t)s->gpuId == gpu;
+}
+
+static void bind_span(const NvBufSurfaceParams *sp, const uint8_t **p0, const uint8_t **p1,
+                      const uint8_t **p2)
+{
+    const uint8_t *base = (const uint8_t *)sp->dataPtr;
+    *p0 = base + sp->planeParams.offset[0];
+    *p1 = sp->planeParams.num_planes > 1 ? base + sp->planeParams.offset[1] : NULL;
+    *p2 = sp->planeParams.num_planes > 2 ? base + sp->planeParams.offset[2] : NULL;
+}
+
+static int bind_one(NvBufSurface *surf, uint32_t i, int device, const uint8_t **p0,
+                    const uint8_t **p1, const uint8_t **p2)
+{
+#ifdef MAINSTREAM_HAVE_VA
+    if (device && surf->memType == NVBUF_MEM_CUDA_DEVICE) {
+        NvBufBatch *b = nvbuf_batch_from_pub(surf);
+        NvBufSurfaceParams *sp = &surf->surfaceList[i];
+        void *v0 = NULL, *v1 = NULL, *v2 = NULL;
+        if (b && i < b->nitem && b->items[i].va) {
+            if (nv_va_surface_hip_acquire(b->items[i].va, &v0, 0) != NV_VA_OK || !v0)
+                return -1;
+            if (sp->planeParams.num_planes > 1 &&
+                (nv_va_surface_hip_acquire(b->items[i].va, &v1, 1) != NV_VA_OK || !v1))
+                return -1;
+            if (sp->planeParams.num_planes > 2 &&
+                (nv_va_surface_hip_acquire(b->items[i].va, &v2, 2) != NV_VA_OK || !v2))
+                return -1;
+            *p0 = (const uint8_t *)v0;
+            *p1 = (const uint8_t *)v1;
+            *p2 = (const uint8_t *)v2;
+            return 0;
+        }
+    }
+#else
+    (void)device;
+#endif
+    bind_span(&surf->surfaceList[i], p0, p1, p2);
+    return *p0 ? 0 : -1;
+}
+
+static void fill_job_geom(NvbstHipJob *job, const NvBufSurfaceParams *src,
+                          const NvBufSurfaceParams *dst, NvBufSurfTransformRect sr,
+                          NvBufSurfTransformRect dr, int filter, int flip, int gpu, void *stream)
+{
+    memset(job, 0, sizeof(*job));
+    job->src_w = (int)src->width;
+    job->src_h = (int)src->height;
+    job->dst_w = (int)dst->width;
+    job->dst_h = (int)dst->height;
+    job->src_fmt = contract_fmt(src->colorFormat);
+    job->dst_fmt = contract_fmt(dst->colorFormat);
+    job->src_pitch0 = (int)src->planeParams.pitch[0];
+    job->src_pitch1 = (int)src->planeParams.pitch[1];
+    job->src_pitch2 = (int)src->planeParams.pitch[2];
+    job->dst_pitch0 = (int)dst->planeParams.pitch[0];
+    job->dst_pitch1 = (int)dst->planeParams.pitch[1];
+    job->dst_pitch2 = (int)dst->planeParams.pitch[2];
+    job->src_left = (int)sr.left;
+    job->src_top = (int)sr.top;
+    job->src_crop_w = (int)sr.width;
+    job->src_crop_h = (int)sr.height;
+    job->dst_left = (int)dr.left;
+    job->dst_top = (int)dr.top;
+    job->dst_crop_w = (int)dr.width;
+    job->dst_crop_h = (int)dr.height;
+    job->filter = filter;
+    job->flip = flip;
+    job->gpu_id = gpu;
+    job->stream = stream;
+}
+
+static int run_contract(NvbstHipJob *job, NvBufSurface *src, NvBufSurface *dst, uint32_t i,
+                        int device)
+{
+    if (!device) {
+        nvbst_contract_host(job);
+        return 0;
+    }
+#ifdef MAINSTREAM_HAVE_HIP
+    if (src->memType == NVBUF_MEM_SYSTEM) {
+        size_t sb[3] = {0, 0, 0};
+        size_t db[3] = {0, 0, 0};
+        uint32_t p;
+        for (p = 0; p < 3; p++) {
+            if (p < src->surfaceList[i].planeParams.num_planes)
+                sb[p] = src->surfaceList[i].planeParams.psize[p];
+            if (p < dst->surfaceList[i].planeParams.num_planes)
+                db[p] = dst->surfaceList[i].planeParams.psize[p];
+        }
+        return nvbst_hip_run_contract_from_host(job, sb, db);
+    }
+    if (NvBufSurfaceSyncForDevice(src, (int)i, -1) != 0 ||
+        NvBufSurfaceSyncForDevice(dst, (int)i, -1) != 0)
+        return -1;
+    if (nvbst_hip_run_contract(job) != 0)
+        return -1;
+    return NvBufSurfaceSyncForCpu(dst, (int)i, -1) == 0 ? 0 : -1;
+#else
+    (void)job;
+    (void)src;
+    (void)dst;
+    (void)i;
+    return -1;
+#endif
+}
+
 static NvBufSurfTransform_Error fill_rects(NvBufSurface *src, NvBufSurface *dst, uint32_t i,
-                                           const NvBufSurfTransformParams *tp, int allow_odd,
+                                           const NvBufSurfTransformParams *tp,
                                            NvBufSurfTransformRect *sr, NvBufSurfTransformRect *dr)
 {
+    int allow_odd = (tp->transform_flag & NVBUFSURF_TRANSFORM_ALLOW_ODD_CROP) != 0;
     *sr = full_rect(src->surfaceList[i].width, src->surfaceList[i].height);
     *dr = full_rect(dst->surfaceList[i].width, dst->surfaceList[i].height);
     if (tp->transform_flag & NVBUFSURF_TRANSFORM_CROP_SRC) {
-        if (!tp->src_rect || !rect_ok(&tp->src_rect[i], src->surfaceList[i].width,
-                                      src->surfaceList[i].height, allow_odd))
+        const NvBufSurfTransformRect *r = tp->src_rect ? &tp->src_rect[i] : NULL;
+        if (!rect_in_bounds(r, src->surfaceList[i].width, src->surfaceList[i].height))
             return NvBufSurfTransformError_ROI_Error;
-        *sr = tp->src_rect[i];
+        if (!allow_odd && nvbst_is_yuv(contract_fmt(src->surfaceList[i].colorFormat)) &&
+            rect_is_odd(r))
+            return NvBufSurfTransformError_ROI_Error;
+        *sr = *r;
     }
     if (tp->transform_flag & NVBUFSURF_TRANSFORM_CROP_DST) {
-        if (!tp->dst_rect || !rect_ok(&tp->dst_rect[i], dst->surfaceList[i].width,
-                                      dst->surfaceList[i].height, allow_odd))
+        const NvBufSurfTransformRect *r = tp->dst_rect ? &tp->dst_rect[i] : NULL;
+        if (!rect_in_bounds(r, dst->surfaceList[i].width, dst->surfaceList[i].height))
             return NvBufSurfTransformError_ROI_Error;
-        *dr = tp->dst_rect[i];
-    }
-    if (!allow_odd) {
-        int yuv = fmt_code(src->surfaceList[i].colorFormat) == NVBST_FMT_NV12 ||
-                  fmt_code(dst->surfaceList[i].colorFormat) == NVBST_FMT_NV12;
-        if (yuv) {
-            sr->left &= ~1u;
-            sr->top &= ~1u;
-            sr->width &= ~1u;
-            sr->height &= ~1u;
-            dr->left &= ~1u;
-            dr->top &= ~1u;
-            dr->width &= ~1u;
-            dr->height &= ~1u;
-            if (sr->width < 2)
-                sr->width = 2;
-            if (sr->height < 2)
-                sr->height = 2;
-            if (dr->width < 2)
-                dr->width = 2;
-            if (dr->height < 2)
-                dr->height = 2;
-        }
+        if (!allow_odd && nvbst_is_yuv(contract_fmt(dst->surfaceList[i].colorFormat)) &&
+            rect_is_odd(r))
+            return NvBufSurfTransformError_ROI_Error;
+        *dr = *r;
     }
     return NvBufSurfTransformError_Success;
 }
@@ -516,76 +679,109 @@ static NvBufSurfTransform_Error fill_rects(NvBufSurface *src, NvBufSurface *dst,
 static NvBufSurfTransform_Error transform_impl(NvBufSurface *src, NvBufSurface *dst,
                                                NvBufSurfTransformParams *tp)
 {
+    const uint32_t allowed = NVBUFSURF_TRANSFORM_CROP_SRC | NVBUFSURF_TRANSFORM_CROP_DST |
+                             NVBUFSURF_TRANSFORM_FILTER | NVBUFSURF_TRANSFORM_FLIP |
+                             NVBUFSURF_TRANSFORM_NORMALIZE | NVBUFSURF_TRANSFORM_ALLOW_ODD_CROP;
+    NvBufSurfTransformConfigParams ses;
+    uint32_t n, i;
+    int filter = NvBufSurfTransformInter_Default;
+    int flip = NvBufSurfTransform_None;
+    int device = 0;
+    int klass;
+
     if (!src || !dst || !tp || !src->surfaceList || !dst->surfaceList)
         return NvBufSurfTransformError_Invalid_Params;
     if (src->batchSize == 0 || dst->batchSize == 0)
         return NvBufSurfTransformError_Invalid_Params;
 
-    NvBufSurfTransformConfigParams ses;
     pthread_mutex_lock(&g_mu);
     ses = g_session;
     pthread_mutex_unlock(&g_mu);
     if (ses.compute_mode == NvBufSurfTransformCompute_VIC)
         return NvBufSurfTransformError_Unsupported;
+    if (tp->transform_flag & ~allowed)
+        return NvBufSurfTransformError_Invalid_Params;
     if (tp->transform_flag & NVBUFSURF_TRANSFORM_NORMALIZE)
         return NvBufSurfTransformError_Unsupported;
-
-    uint32_t n = src->numFilled ? src->numFilled : src->batchSize;
-    if (n > dst->batchSize)
-        return NvBufSurfTransformError_Invalid_Params;
-
-    int filter = NvBufSurfTransformInter_Default;
-    int flip = NvBufSurfTransform_None;
-    if (tp->transform_flag & NVBUFSURF_TRANSFORM_FILTER)
+    if (tp->transform_flag & NVBUFSURF_TRANSFORM_FILTER) {
         filter = (int)tp->transform_filter;
-    if (tp->transform_flag & NVBUFSURF_TRANSFORM_FLIP)
+        if (filter < (int)NvBufSurfTransformInter_Nearest ||
+            filter > (int)NvBufSurfTransformInter_Default)
+            return NvBufSurfTransformError_Invalid_Params;
+    }
+    if (tp->transform_flag & NVBUFSURF_TRANSFORM_FLIP) {
         flip = (int)tp->transform_flip;
-    int allow_odd = (tp->transform_flag & NVBUFSURF_TRANSFORM_ALLOW_ODD_CROP) != 0;
+        if (flip < (int)NvBufSurfTransform_None || flip > (int)NvBufSurfTransform_InvTranspose)
+            return NvBufSurfTransformError_Invalid_Params;
+    }
+    if (src->numFilled > src->batchSize || src->numFilled > dst->batchSize)
+        return NvBufSurfTransformError_Invalid_Params;
+    n = src->numFilled;
+    if (n == 0) {
+        dst->numFilled = 0;
+        return NvBufSurfTransformError_Success;
+    }
 
+    if (ses.compute_mode == NvBufSurfTransformCompute_GPU) {
 #ifdef MAINSTREAM_HAVE_HIP
-    int want_hip = (ses.compute_mode == NvBufSurfTransformCompute_GPU ||
-                    ses.compute_mode == NvBufSurfTransformCompute_Default) &&
-                   nvbst_hip_available();
+        if (!nvbst_hip_device_valid(ses.gpu_id))
+            return NvBufSurfTransformError_Execution_Error;
+        device = 1;
 #else
-    int want_hip = 0;
-    (void)want_hip;
+        return NvBufSurfTransformError_Execution_Error;
 #endif
-
-    if (NvBufSurfaceMap(src, -1, -1, NVBUF_MAP_READ) != 0)
-        return NvBufSurfTransformError_Execution_Error;
-    if (NvBufSurfaceMap(dst, -1, -1, NVBUF_MAP_READ_WRITE) != 0) {
-        NvBufSurfaceUnMap(src, -1, -1);
-        return NvBufSurfTransformError_Execution_Error;
     }
 
-    NvBufSurfTransform_Error err = NvBufSurfTransformError_Success;
-    for (uint32_t i = 0; i < n; i++) {
-        if (!fmt_supported(src->surfaceList[i].colorFormat) ||
-            !fmt_supported(dst->surfaceList[i].colorFormat)) {
-            err = NvBufSurfTransformError_Unsupported;
-            break;
-        }
-        NvBufSurfTransformRect sr, dr;
-        err = fill_rects(src, dst, i, tp, allow_odd, &sr, &dr);
-        if (err != NvBufSurfTransformError_Success)
-            break;
-        int did = 0;
+    klass = mem_class(src);
+    if (klass < 0 || klass != mem_class(dst))
+        return NvBufSurfTransformError_Invalid_Params;
+    if (klass == 1) {
+        if (!same_gpu(src, ses.gpu_id) || !same_gpu(dst, ses.gpu_id))
+            return NvBufSurfTransformError_Invalid_Params;
 #ifdef MAINSTREAM_HAVE_HIP
-        if (want_hip) {
-            if (transform_one_hip(src, dst, i, sr, dr, filter, flip, &ses) == 0)
-                did = 1;
-            else if (ses.compute_mode == NvBufSurfTransformCompute_GPU) {
-                /* GPU requested: still fall back to host so cpu-ci and
-                 * missing-import cases stay correct. */
-            }
-        }
+        if (!nvbst_hip_device_valid(ses.gpu_id))
+            return NvBufSurfTransformError_Execution_Error;
+        device = 1;
+#else
+        return NvBufSurfTransformError_Execution_Error;
 #endif
-        if (!did)
-            transform_one_host(&src->surfaceList[i], &dst->surfaceList[i], sr, dr, filter, flip);
     }
-    NvBufSurfaceUnMap(src, -1, -1);
-    NvBufSurfaceUnMap(dst, -1, -1);
-    return err;
+
+    for (i = 0; i < n; i++) {
+        int sf = contract_fmt(src->surfaceList[i].colorFormat);
+        int df = contract_fmt(dst->surfaceList[i].colorFormat);
+        NvBufSurfTransformRect sr, dr;
+        NvBufSurfTransform_Error rect_err;
+        if (sf == NVBST_FMT_UNKNOWN || df == NVBST_FMT_UNKNOWN)
+            return NvBufSurfTransformError_Unsupported;
+        if (!planes_ok(&src->surfaceList[i], sf) || !planes_ok(&dst->surfaceList[i], df))
+            return NvBufSurfTransformError_Invalid_Params;
+        rect_err = fill_rects(src, dst, i, tp, &sr, &dr);
+        if (rect_err != NvBufSurfTransformError_Success)
+            return rect_err;
+    }
+
+    for (i = 0; i < n; i++) {
+        NvBufSurfTransformRect sr, dr;
+        NvbstHipJob job;
+        const uint8_t *s0, *s1, *s2, *d0, *d1, *d2;
+        fill_rects(src, dst, i, tp, &sr, &dr);
+        fill_job_geom(&job, &src->surfaceList[i], &dst->surfaceList[i], sr, dr, filter, flip,
+                      ses.gpu_id, ses.cuda_stream);
+        if (bind_one(src, i, device, &s0, &s1, &s2) != 0 ||
+            bind_one(dst, i, device, &d0, &d1, &d2) != 0)
+            return NvBufSurfTransformError_Execution_Error;
+        job.src0 = s0;
+        job.src1 = s1;
+        job.src2 = s2;
+        job.dst0 = (uint8_t *)d0;
+        job.dst1 = (uint8_t *)d1;
+        job.dst2 = (uint8_t *)d2;
+        if (run_contract(&job, src, dst, i, device) != 0)
+            return NvBufSurfTransformError_Execution_Error;
+    }
+    dst->numFilled = n;
+    return NvBufSurfTransformError_Success;
 }
 
 NvBufSurfTransform_Error

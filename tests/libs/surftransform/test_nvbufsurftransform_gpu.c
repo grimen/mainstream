@@ -5,6 +5,7 @@
  * Contract: compute_mode=GPU runs HIP; result matches host solid-fill/scale.
  * CompositeBlend: two RGBA CUDA_DEVICE + GRAY8 alpha → blended dest.
  */
+#include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -244,8 +245,352 @@ static void test_composite_blend_scaled_device(void)
     destroy4(src0, src1, alpha, dst);
 }
 
-int main(void)
+#ifdef __HIP_PLATFORM_AMD__
+static int arch_matches(const char *got, const char *want)
 {
+    size_t n;
+    if (!got || !want || !want[0])
+        return 0;
+    n = strlen(want);
+    if (strncmp(got, want, n) != 0)
+        return 0;
+    return got[n] == '\0' || got[n] == ':';
+}
+
+static NvBufSurface *make_gpu(uint32_t w, uint32_t h, NvBufSurfaceColorFormat fmt, uint32_t batch,
+                              uint32_t gpu, int contig)
+{
+    NvBufSurface *s = NULL;
+    NvBufSurfaceCreateParams p;
+    memset(&p, 0, sizeof(p));
+    p.gpuId = gpu;
+    p.width = w;
+    p.height = h;
+    p.colorFormat = fmt;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    p.isContiguous = contig ? true : false;
+    if (NvBufSurfaceCreate(&s, batch, &p) != 0)
+        return NULL;
+    return s;
+}
+
+static int set_gpu(int gpu)
+{
+    NvBufSurfTransformConfigParams cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.compute_mode = NvBufSurfTransformCompute_GPU;
+    cfg.gpu_id = gpu;
+    return NvBufSurfTransformSetSessionParams(&cfg) == NvBufSurfTransformError_Success ? 0 : -1;
+}
+
+static int copy_hip(void *dst, const void *src, size_t n, enum hipMemcpyKind kind, int gpu)
+{
+    if (hipSetDevice(gpu) != hipSuccess)
+        return -1;
+    return hipMemcpy(dst, src, n, kind) == hipSuccess ? 0 : -1;
+}
+
+static int ptr_on_device(void *ptr, int ordinal)
+{
+    hipPointerAttribute_t attr;
+    memset(&attr, 0, sizeof(attr));
+    if (!ptr || hipPointerGetAttributes(&attr, ptr) != hipSuccess)
+        return 0;
+    return attr.type == hipMemoryTypeDevice && attr.device == ordinal;
+}
+
+/* ROCm 7.2 does not store the importing ordinal on hipExternalMemoryGetMappedBuffer,
+ * so hipPointerGetAttributes.device stays 0 for VA/DMABUF. The type is still device
+ * memory; the round-trip on this ordinal is the execution proof. */
+static int ptr_is_device_mem(void *ptr)
+{
+    hipPointerAttribute_t attr;
+    memset(&attr, 0, sizeof(attr));
+    if (!ptr || hipPointerGetAttributes(&attr, ptr) != hipSuccess)
+        return 0;
+    return attr.type == hipMemoryTypeDevice;
+}
+
+static void test_require_matrix(int ordinal)
+{
+    NvBufSurface *src = make_gpu(4, 4, NVBUF_COLOR_FORMAT_RGBA, 1, (uint32_t)ordinal, 1);
+    NvBufSurface *dst = make_gpu(8, 8, NVBUF_COLOR_FORMAT_BGR, 1, (uint32_t)ordinal, 1);
+    uint8_t *host;
+    uint32_t pitch, x, y;
+    int cur = -1;
+    NvBufSurfTransform_Inter filters[5] = {
+        NvBufSurfTransformInter_Nearest, NvBufSurfTransformInter_Bilinear,
+        NvBufSurfTransformInter_Algo1, NvBufSurfTransformInter_Algo2,
+        NvBufSurfTransformInter_Algo3};
+    int expect_r[4] = {0, 64, 52, 52};
+    int i;
+    CHECK(src && dst, "linear device alloc");
+    if (!src || !dst) {
+        destroy4(src, dst, NULL, NULL);
+        return;
+    }
+    CHECK(ptr_on_device(src->surfaceList[0].dataPtr, ordinal), "src is device memory");
+    CHECK(set_gpu(ordinal) == 0, "session ordinal");
+    host = calloc(1, src->surfaceList[0].dataSize);
+    CHECK(host != NULL, "host step");
+    pitch = src->surfaceList[0].planeParams.pitch[0];
+    for (y = 0; y < 4; y++) {
+        for (x = 0; x < 4; x++) {
+            uint8_t *px = host + (size_t)y * pitch + (size_t)x * 4;
+            px[0] = x < 2 ? 0 : 255;
+            px[1] = 0;
+            px[2] = 20;
+            px[3] = x < 2 ? 37 : 200;
+        }
+    }
+    CHECK(copy_hip(src->surfaceList[0].dataPtr, host, src->surfaceList[0].dataSize,
+                   hipMemcpyHostToDevice, ordinal) == 0,
+          "upload step");
+    free(host);
+    for (i = 0; i < 5; i++) {
+        NvBufSurfTransformParams tp;
+        uint8_t *back;
+        uint8_t *px;
+        memset(&tp, 0, sizeof(tp));
+        tp.transform_flag = NVBUFSURF_TRANSFORM_FILTER;
+        tp.transform_filter = filters[i];
+        CHECK(NvBufSurfTransform(src, dst, &tp) == NvBufSurfTransformError_Success, "gpu filter");
+        if (i == 0) {
+            CHECK(hipGetDevice(&cur) == hipSuccess && cur == ordinal, "dispatch stayed on ordinal");
+        }
+        back = calloc(1, dst->surfaceList[0].dataSize);
+        CHECK(back != NULL, "readback");
+        CHECK(copy_hip(back, dst->surfaceList[0].dataPtr, dst->surfaceList[0].dataSize,
+                       hipMemcpyDeviceToHost, ordinal) == 0,
+              "download bgr");
+        px = back + 3 * 3;
+        CHECK(px[0] == 20, "gpu b channel");
+        if (filters[i] == NvBufSurfTransformInter_Algo3)
+            CHECK(px[2] > 25 && px[2] < 60 && px[2] != 64, "gpu lanczos");
+        else
+            CHECK(px[2] == (uint8_t)expect_r[i], "gpu filter red");
+        free(back);
+    }
+
+    {
+        NvBufSurfTransformParams tp;
+        uint8_t *back = calloc(1, dst->surfaceList[0].dataSize);
+        uint8_t *px;
+        memset(back, 9, dst->surfaceList[0].dataSize);
+        CHECK(copy_hip(dst->surfaceList[0].dataPtr, back, dst->surfaceList[0].dataSize,
+                       hipMemcpyHostToDevice, ordinal) == 0,
+              "sentinel upload");
+        CHECK(set_gpu(99) == 0, "invalid gpu session");
+        memset(&tp, 0, sizeof(tp));
+        CHECK(NvBufSurfTransform(src, dst, &tp) == NvBufSurfTransformError_Execution_Error,
+              "invalid gpu is execution error");
+        CHECK(copy_hip(back, dst->surfaceList[0].dataPtr, dst->surfaceList[0].dataSize,
+                       hipMemcpyDeviceToHost, ordinal) == 0,
+              "sentinel download");
+        px = back;
+        CHECK(px[0] == 9, "invalid gpu did not write");
+        free(back);
+        CHECK(set_gpu(ordinal) == 0, "restore ordinal");
+    }
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
+
+    src = make_gpu(4, 4, NVBUF_COLOR_FORMAT_GRAY8, 1, (uint32_t)ordinal, 1);
+    dst = make_gpu(2, 2, NVBUF_COLOR_FORMAT_GRAY8, 1, (uint32_t)ordinal, 1);
+    CHECK(src && dst, "area alloc");
+    if (src && dst) {
+        NvBufSurfTransformParams tp;
+        uint8_t *host = calloc(1, src->surfaceList[0].dataSize);
+        uint8_t *back;
+        pitch = src->surfaceList[0].planeParams.pitch[0];
+        for (y = 0; y < 4; y++)
+            for (x = 0; x < 4; x++)
+                host[(size_t)y * pitch + x] = ((x + y) & 1u) ? 255 : 0;
+        CHECK(copy_hip(src->surfaceList[0].dataPtr, host, src->surfaceList[0].dataSize,
+                       hipMemcpyHostToDevice, ordinal) == 0,
+              "upload checker");
+        free(host);
+        memset(&tp, 0, sizeof(tp));
+        tp.transform_flag = NVBUFSURF_TRANSFORM_FILTER;
+        tp.transform_filter = NvBufSurfTransformInter_Algo2;
+        CHECK(NvBufSurfTransform(src, dst, &tp) == 0, "gpu area");
+        back = calloc(1, dst->surfaceList[0].dataSize);
+        CHECK(copy_hip(back, dst->surfaceList[0].dataPtr, dst->surfaceList[0].dataSize,
+                       hipMemcpyDeviceToHost, ordinal) == 0,
+              "download area");
+        CHECK(back[0] >= 126 && back[0] <= 130, "gpu area average");
+        free(back);
+    }
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
+
+    src = make_gpu(5, 4, NVBUF_COLOR_FORMAT_GRAY8, 1, (uint32_t)ordinal, 1);
+    dst = make_gpu(6, 8, NVBUF_COLOR_FORMAT_GRAY8, 1, (uint32_t)ordinal, 1);
+    CHECK(src && dst, "flip alloc");
+    if (src && dst) {
+        NvBufSurfTransformRect sr = {.top = 1, .left = 1, .width = 3, .height = 2};
+        NvBufSurfTransformRect dr = {.top = 1, .left = 1, .width = 4, .height = 6};
+        NvBufSurfTransformParams tp;
+        uint8_t *host = calloc(1, src->surfaceList[0].dataSize);
+        uint8_t *back = calloc(1, dst->surfaceList[0].dataSize);
+        uint32_t sp = src->surfaceList[0].planeParams.pitch[0];
+        uint32_t dpitch = dst->surfaceList[0].planeParams.pitch[0];
+        memset(host, 3, src->surfaceList[0].dataSize);
+        for (y = 1; y <= 2; y++)
+            for (x = 1; x <= 3; x++)
+                host[(size_t)y * sp + x] = (uint8_t)(10 + 10 * (x - 1) + 30 * (y - 1));
+        memset(back, 7, dst->surfaceList[0].dataSize);
+        CHECK(copy_hip(src->surfaceList[0].dataPtr, host, src->surfaceList[0].dataSize,
+                       hipMemcpyHostToDevice, ordinal) == 0,
+              "upload flip");
+        CHECK(copy_hip(dst->surfaceList[0].dataPtr, back, dst->surfaceList[0].dataSize,
+                       hipMemcpyHostToDevice, ordinal) == 0,
+              "upload exterior");
+        memset(&tp, 0, sizeof(tp));
+        tp.transform_flag =
+            NVBUFSURF_TRANSFORM_CROP_SRC | NVBUFSURF_TRANSFORM_CROP_DST | NVBUFSURF_TRANSFORM_FLIP;
+        tp.transform_flip = NvBufSurfTransform_Rotate90;
+        tp.src_rect = &sr;
+        tp.dst_rect = &dr;
+        CHECK(NvBufSurfTransform(src, dst, &tp) == 0, "gpu rotate90");
+        CHECK(copy_hip(back, dst->surfaceList[0].dataPtr, dst->surfaceList[0].dataSize,
+                       hipMemcpyDeviceToHost, ordinal) == 0,
+              "download flip");
+        CHECK(back[1 * dpitch + 1] == 40, "gpu rotate90 pixel");
+        CHECK(back[0] == 7, "gpu exterior");
+        free(host);
+        free(back);
+    }
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
+
+    src = make_gpu(2, 2, NVBUF_COLOR_FORMAT_RGBA, 2, (uint32_t)ordinal, 1);
+    dst = make_gpu(2, 2, NVBUF_COLOR_FORMAT_BGR, 2, (uint32_t)ordinal, 1);
+    CHECK(src && dst, "batch alloc");
+    if (src && dst) {
+        NvBufSurfTransformParams tp;
+        uint8_t *hs = calloc(1, src->surfaceList[0].dataSize);
+        uint8_t *hd = calloc(1, dst->surfaceList[1].dataSize);
+        uint8_t *back = calloc(1, dst->surfaceList[1].dataSize);
+        hs[0] = 90;
+        hs[1] = 40;
+        hs[2] = 10;
+        hs[3] = 77;
+        memset(hd, 9, dst->surfaceList[1].dataSize);
+        CHECK(copy_hip(src->surfaceList[0].dataPtr, hs, src->surfaceList[0].dataSize,
+                       hipMemcpyHostToDevice, ordinal) == 0,
+              "upload slot0");
+        CHECK(copy_hip(dst->surfaceList[1].dataPtr, hd, dst->surfaceList[1].dataSize,
+                       hipMemcpyHostToDevice, ordinal) == 0,
+              "upload slot1 sentinel");
+        src->numFilled = 1;
+        memset(&tp, 0, sizeof(tp));
+        CHECK(NvBufSurfTransform(src, dst, &tp) == 0, "gpu partial batch");
+        CHECK(dst->numFilled == 1, "gpu batch count");
+        CHECK(copy_hip(back, dst->surfaceList[0].dataPtr, dst->surfaceList[0].dataSize,
+                       hipMemcpyDeviceToHost, ordinal) == 0,
+              "download slot0");
+        CHECK(back[0] == 10 && back[1] == 40 && back[2] == 90, "gpu slot0 bgr");
+        CHECK(copy_hip(back, dst->surfaceList[1].dataPtr, dst->surfaceList[1].dataSize,
+                       hipMemcpyDeviceToHost, ordinal) == 0,
+              "download slot1");
+        CHECK(back[0] == 9, "gpu slot1 untouched");
+        free(hs);
+        free(hd);
+        free(back);
+    }
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
+
+    src = make_gpu(8, 8, NVBUF_COLOR_FORMAT_RGBA, 1, (uint32_t)ordinal, 0);
+    dst = make_gpu(8, 8, NVBUF_COLOR_FORMAT_RGBA, 1, (uint32_t)ordinal, 0);
+    CHECK(src && dst && src->memType == NVBUF_MEM_CUDA_DEVICE, "va alloc");
+    if (src && dst) {
+        NvBufSurfTransformParams tp;
+        CHECK(NvBufSurfaceMap(src, 0, -1, NVBUF_MAP_READ_WRITE) == 0, "va map");
+        if (src->surfaceList[0].mappedAddr.addr[0]) {
+            uint8_t *p = (uint8_t *)src->surfaceList[0].mappedAddr.addr[0];
+            uint32_t sp = src->surfaceList[0].planeParams.pitch[0];
+            p[sp + 4] = 11;
+            p[sp + 5] = 22;
+            p[sp + 6] = 33;
+            p[sp + 7] = 44;
+        }
+        CHECK(NvBufSurfaceUnMap(src, 0, -1) == 0, "va unmap");
+        CHECK(ptr_is_device_mem(src->surfaceList[0].dataPtr), "va hip pointer");
+        memset(&tp, 0, sizeof(tp));
+        CHECK(NvBufSurfTransform(src, dst, &tp) == 0, "va round trip");
+        CHECK(hipGetDevice(&cur) == hipSuccess && cur == ordinal, "va dispatch ordinal");
+        CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "va read");
+        if (dst->surfaceList[0].mappedAddr.addr[0]) {
+            uint8_t *p = (uint8_t *)dst->surfaceList[0].mappedAddr.addr[0];
+            uint32_t sp = dst->surfaceList[0].planeParams.pitch[0];
+            CHECK(p[sp + 4] == 11 && p[sp + 5] == 22 && p[sp + 6] == 33 && p[sp + 7] == 44,
+                  "va pixels");
+        }
+        NvBufSurfaceUnMap(dst, 0, 0);
+    }
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
+}
+
+static int run_required(int ordinal, const char *arch)
+{
+    hipDeviceProp_t prop;
+    int n = 0;
+    printf("command: test_nvbufsurftransform_gpu --require-device %d --expect-arch %s\n", ordinal,
+           arch);
+    if (hipGetDeviceCount(&n) != hipSuccess || ordinal < 0 || ordinal >= n) {
+        fprintf(stderr, "FAIL require-device: ordinal %d count %d\n", ordinal, n);
+        return 1;
+    }
+    if (hipGetDeviceProperties(&prop, ordinal) != hipSuccess ||
+        !arch_matches(prop.gcnArchName, arch)) {
+        fprintf(stderr, "FAIL require-device: ordinal %d gfx '%s' wanted '%s'\n", ordinal,
+                prop.gcnArchName, arch);
+        return 1;
+    }
+    printf("device %d name=%s gfx=%s\n", ordinal, prop.name, prop.gcnArchName);
+    g_fail = 0;
+    test_require_matrix(ordinal);
+    NvBufSurfTransformSetDefaultSession();
+    if (g_fail) {
+        fprintf(stderr, "%d FAIL\n", g_fail);
+        return 1;
+    }
+    printf("nvbufsurftransform gpu require-device: ok\n");
+    return 0;
+}
+#endif
+
+int main(int argc, char **argv)
+{
+#ifdef __HIP_PLATFORM_AMD__
+    int ordinal = -1;
+    const char *arch = NULL;
+    int i;
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--require-device") == 0 && i + 1 < argc)
+            ordinal = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--expect-arch") == 0 && i + 1 < argc)
+            arch = argv[++i];
+        else {
+            fprintf(stderr, "usage: %s [--require-device N --expect-arch gfx####]\n", argv[0]);
+            return 2;
+        }
+    }
+    if (ordinal >= 0) {
+        if (!arch) {
+            fprintf(stderr, "FAIL --require-device needs --expect-arch\n");
+            return 2;
+        }
+        return run_required(ordinal, arch);
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     if (hip_device_count() <= 0) {
         printf("SKIP no HIP device\n");
         return 0;

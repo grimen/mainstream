@@ -14,6 +14,8 @@
 # Why these packages exist (edit here when a packet needs a new host dep):
 #   cmake ninja pkg-config python3 binutils
 #       configure, .pc files, pyds tests, linker-oracle (nm)
+#   python3-numpy / python-numpy
+#       pyds suite, probe hooks, and the SONYC audio frontend
 #   ruff
 #       required Python formatter and linter for tools/lint.sh
 #   gcc/g++ / build-essential / base-devel
@@ -53,7 +55,7 @@ case "${1:-}" in
     --print) MODE=print ;;
     --check) MODE=check ;;
     -h | --help)
-        sed -n '2,28p' "$0"
+        sed -n '2,32p' "$0"
         exit 0
         ;;
     *) usage "$1" ;;
@@ -93,6 +95,7 @@ libhiredis-dev
 python3
 python3-pip
 python3-gi
+python3-numpy
 binutils
 "
 
@@ -117,6 +120,7 @@ librdkafka
 hiredis
 python
 python-gobject
+python-numpy
 ruff
 binutils
 "
@@ -256,6 +260,10 @@ do_check() {
             echo "missing GStreamer element: matroskamux (gst-plugins-good / gstreamer1.0-plugins-good)" >&2
             fail=1
         fi
+        if ! gst-inspect-1.0 avdec_h264 >/dev/null 2>&1; then
+            echo "missing GStreamer element: avdec_h264 (gst-libav / gstreamer1.0-libav)" >&2
+            fail=1
+        fi
         if ! gst-inspect-1.0 avenc_mpeg4 >/dev/null 2>&1; then
             echo "missing GStreamer element: avenc_mpeg4 (gst-libav / gstreamer1.0-libav)" >&2
             fail=1
@@ -264,6 +272,10 @@ do_check() {
             echo "missing GStreamer element: filesrc" >&2
             fail=1
         fi
+    fi
+    if ! python3 -c 'import numpy' >/dev/null 2>&1; then
+        echo "missing Python numpy (python3-numpy / python-numpy)" >&2
+        fail=1
     fi
     if ! python3 -c 'import gi; gi.require_version("GstRtspServer", "1.0"); from gi.repository import GstRtspServer' >/dev/null 2>&1; then
         echo "missing Python GstRtspServer GI binding (python3-gi + gir1.2-gst-rtsp-server-1.0 / python-gobject + gst-rtsp-server)" >&2

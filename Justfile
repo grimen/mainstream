@@ -35,8 +35,9 @@ build:
     cmake --build build -j$(sysctl -n hw.ncpu 2>/dev/null || nproc)
 
 # run all conformance tests
+# One job when /dev/kfd exists. Two HIP processes on this 7900 XT fault each other.
 test: build
-    ctest --test-dir build --output-on-failure
+    ctest --test-dir build --output-on-failure -j$( [ -e /dev/kfd ] && echo 1 || (nproc 2>/dev/null || sysctl -n hw.ncpu) )
 
 # run tests under sanitizers (what CI runs)
 test-asan:
@@ -44,7 +45,7 @@ test-asan:
       -DCMAKE_C_FLAGS="-fsanitize=address,undefined -g" \
       -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
     cmake --build build -j$(sysctl -n hw.ncpu 2>/dev/null || nproc)
-    ctest --test-dir build --output-on-failure
+    ctest --test-dir build --output-on-failure -j$( [ -e /dev/kfd ] && echo 1 || (nproc 2>/dev/null || sysctl -n hw.ncpu) )
 
 # pyds_lite bindings test
 test-bindings: build
@@ -88,7 +89,7 @@ elements:
 spawn ID:
     sh tools/fleet/spawn-packet.sh {{ID}}
 
-# clean build artifacts
+# Ignored products under build/. build/BUILD.md and build/build.sh are tracked.
 clean:
-    rm -rf build/
+    git clean -fdX build
     find . -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true

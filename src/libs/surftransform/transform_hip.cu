@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
-#include "transform_hip.h"
-
 #include <hip/hip_runtime.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+
+#define NVBST_CONTRACT_IMPL
+#include "transform_hip.h"
 
 static __device__ __host__ inline int clampi(int v, int lo, int hi)
 {
@@ -295,6 +296,177 @@ fail:
     (void)hipFree(dd0);
     (void)hipFree(ds1);
     (void)hipFree(dd1);
+    return -1;
+}
+
+int nvbst_hip_device_valid(int gpu_id)
+{
+    int n = 0;
+    if (gpu_id < 0 || hipGetDeviceCount(&n) != hipSuccess)
+        return 0;
+    return gpu_id < n;
+}
+
+int nvbst_hip_memcpy(int gpu_id, void *dst, const void *src, size_t n)
+{
+    if (!n)
+        return 0;
+    if (!dst || !src || hipSetDevice(gpu_id) != hipSuccess)
+        return -1;
+    return hipMemcpy(dst, src, n, hipMemcpyDeviceToDevice) == hipSuccess ? 0 : -1;
+}
+
+__global__ void nvbst_contract_kernel(NvbstHipJob j)
+{
+    int ox = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    int oy = (int)(blockIdx.y * blockDim.y + threadIdx.y);
+    nvbst_contract_pixel(&j, ox, oy);
+}
+
+/* hipMemcpy routes by the allocation's recorded device id. ROCm 7.2 leaves that
+ * id at 0 for hipExternalMemoryGetMappedBuffer, so a memcpy of a VA/DMABUF
+ * import runs on ordinal 0. Copy on the caller stream instead. */
+__global__ void nvbst_copy_plane_kernel(uint8_t *dst, const uint8_t *src, int row_bytes,
+                                        int dst_pitch, int src_pitch, int rows)
+{
+    int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    int y = (int)blockIdx.y;
+    if (y >= rows || x >= row_bytes)
+        return;
+    dst[(size_t)y * (size_t)dst_pitch + (size_t)x] = src[(size_t)y * (size_t)src_pitch + (size_t)x];
+}
+
+static int contract_identity_hip(const NvbstHipJob *job, hipStream_t st)
+{
+    int row_bytes[3], rows[3], sp[3], dp[3], p;
+    const uint8_t *src[3];
+    uint8_t *dst[3];
+    nvbst_row_layout(job->src_fmt, job->src_w, job->src_h, row_bytes, rows);
+    src[0] = job->src0;
+    src[1] = job->src1;
+    src[2] = job->src2;
+    dst[0] = job->dst0;
+    dst[1] = job->dst1;
+    dst[2] = job->dst2;
+    sp[0] = job->src_pitch0;
+    sp[1] = job->src_pitch1;
+    sp[2] = job->src_pitch2;
+    dp[0] = job->dst_pitch0;
+    dp[1] = job->dst_pitch1;
+    dp[2] = job->dst_pitch2;
+    for (p = 0; p < 3; p++) {
+        dim3 block(256);
+        dim3 grid;
+        if (!rows[p] || !row_bytes[p])
+            continue;
+        if (!src[p] || !dst[p] || sp[p] < row_bytes[p] || dp[p] < row_bytes[p])
+            return -1;
+        grid.x = (unsigned)((row_bytes[p] + 255) / 256);
+        grid.y = (unsigned)rows[p];
+        (void)hipGetLastError();
+        hipLaunchKernelGGL(nvbst_copy_plane_kernel, grid, block, 0, st, dst[p], src[p],
+                           row_bytes[p], dp[p], sp[p], rows[p]);
+        if (hipGetLastError() != hipSuccess)
+            return -1;
+    }
+    return hipStreamSynchronize(st) == hipSuccess ? 0 : -1;
+}
+
+int nvbst_hip_run_contract(const NvbstHipJob *job)
+{
+    hipStream_t st;
+    hipDevice_t stream_device;
+    dim3 block(16, 16);
+    dim3 grid;
+    if (!job || !job->src0 || !job->dst0)
+        return -1;
+    if (hipSetDevice(job->gpu_id) != hipSuccess)
+        return -1;
+    st = (hipStream_t)job->stream;
+    if (st &&
+        (hipStreamGetDevice(st, &stream_device) != hipSuccess || stream_device != job->gpu_id))
+        return -1;
+    if (nvbst_contract_identity(job))
+        return contract_identity_hip(job, st);
+    grid.x = (unsigned)((job->dst_crop_w + 15) / 16);
+    grid.y = (unsigned)((job->dst_crop_h + 15) / 16);
+    if (grid.x == 0)
+        grid.x = 1;
+    if (grid.y == 0)
+        grid.y = 1;
+    (void)hipGetLastError();
+    hipLaunchKernelGGL(nvbst_contract_kernel, grid, block, 0, st, *job);
+    if (hipGetLastError() != hipSuccess)
+        return -1;
+    return hipStreamSynchronize(st) == hipSuccess ? 0 : -1;
+}
+
+int nvbst_hip_run_contract_from_host(const NvbstHipJob *job, const size_t src_bytes[3],
+                                     const size_t dst_bytes[3])
+{
+    NvbstHipJob d;
+    hipStream_t st;
+    void *sd[3] = {NULL, NULL, NULL};
+    void *dd[3] = {NULL, NULL, NULL};
+    const uint8_t *sp[3];
+    uint8_t *dp[3];
+    int p;
+    if (!job || !src_bytes || !dst_bytes || !job->src0 || !job->dst0)
+        return -1;
+    if (hipSetDevice(job->gpu_id) != hipSuccess)
+        return -1;
+    st = (hipStream_t)job->stream;
+    sp[0] = job->src0;
+    sp[1] = job->src1;
+    sp[2] = job->src2;
+    dp[0] = job->dst0;
+    dp[1] = job->dst1;
+    dp[2] = job->dst2;
+    for (p = 0; p < 3; p++) {
+        if (src_bytes[p]) {
+            void *tmp = NULL;
+            if (!sp[p] || hipMalloc(&tmp, src_bytes[p]) != hipSuccess)
+                goto fail;
+            sd[p] = tmp;
+            if (hipMemcpyAsync(sd[p], sp[p], src_bytes[p], hipMemcpyHostToDevice, st) != hipSuccess)
+                goto fail;
+        }
+        if (dst_bytes[p]) {
+            void *tmp = NULL;
+            if (!dp[p] || hipMalloc(&tmp, dst_bytes[p]) != hipSuccess)
+                goto fail;
+            dd[p] = tmp;
+            if (hipMemcpyAsync(dd[p], dp[p], dst_bytes[p], hipMemcpyHostToDevice, st) != hipSuccess)
+                goto fail;
+        }
+    }
+    d = *job;
+    d.src0 = (const uint8_t *)sd[0];
+    d.src1 = (const uint8_t *)sd[1];
+    d.src2 = (const uint8_t *)sd[2];
+    d.dst0 = (uint8_t *)dd[0];
+    d.dst1 = (uint8_t *)dd[1];
+    d.dst2 = (uint8_t *)dd[2];
+    if (nvbst_hip_run_contract(&d) != 0)
+        goto fail;
+    for (p = 0; p < 3; p++) {
+        if (!dst_bytes[p])
+            continue;
+        if (hipMemcpyAsync(dp[p], dd[p], dst_bytes[p], hipMemcpyDeviceToHost, st) != hipSuccess)
+            goto fail;
+    }
+    if (hipStreamSynchronize(st) != hipSuccess)
+        goto fail;
+    for (p = 0; p < 3; p++) {
+        (void)hipFree(sd[p]);
+        (void)hipFree(dd[p]);
+    }
+    return 0;
+fail:
+    for (p = 0; p < 3; p++) {
+        (void)hipFree(sd[p]);
+        (void)hipFree(dd[p]);
+    }
     return -1;
 }
 

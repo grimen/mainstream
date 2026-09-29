@@ -40,9 +40,15 @@ DeepStream 9.1 sources + portable backends: VA-API/DMABUF, HIP, MIGraphX).
    notice + `patches/` entry; read/derive anything from EULA binaries
    (clean-room inputs only: open headers, Apache call sites, public docs).
 7. **Native dev loop:** `cmake -B build -S src && cmake --build build &&
-   ctest --test-dir build`. Build HIP/VA/MIGraphX locally when the packet has a
-   GPU path (this AMD box is the hardware lab). Do not treat GitHub runners as
-   the test gate.
+   ctest --test-dir build --output-on-failure -j1` when `/dev/kfd` exists
+   (`just test` does this). Host packages, including `gst-libav` (`avdec_h264`)
+   and `python3-numpy`, come from `scripts/install-cpu-deps.sh`. The Nix shell
+   provides the same GStreamer set; do not point `GST_PLUGIN_PATH` at a
+   `/nix/store` path, and do not prepend `/usr/lib` to `LD_LIBRARY_PATH`.
+   The bring-up mistakes (mixed Nix/host libc, VA import device id, HSA node
+   map, `B4-RESULTS.md`) are in `docs/devshell-rocm.md`.
+   Build HIP/VA/MIGraphX locally when the packet has a GPU path (this AMD box
+   is the hardware lab). Do not treat GitHub runners as the test gate.
 8. **GPU access check:** A sandboxed shell can hide `/dev/kfd` and
    `/dev/dri/renderD128` even while this host's AMD GPU works. Before reporting
    GPU hardware unavailable, run `ls -l /dev/kfd /dev/dri/renderD128` and

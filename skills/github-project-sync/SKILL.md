@@ -52,8 +52,8 @@ if GraphQL 404s). Do not invent a PAT.
 | Status | When (if `--status` omitted) |
 |---|---|
 | Done | issue closed |
-| In progress | open + assignees, or `--in-flight` |
-| In review | only via `--status` |
+| In progress | open + assignees, or `--in-flight`, and no open closing PR |
+| In review | an open pull request lists this issue in `closingIssuesReferences`, or `--status` |
 | Ready | open P0/P1/P2, or `gate` / `gate_issues` |
 | Backlog | open P3, title `(later)`, unlabeled open |
 | Halted | only via `--status` |

@@ -26,8 +26,9 @@ trap 'rm -rf "$work"' EXIT
 cp "$sample/Makefile" "$sample/deepstream_server_app.cpp" \
    "$sample/rest_server_callbacks.h" "$test_dir/host_unused_rest_stubs.cpp" "$work/"
 
-gst_cflags=$(pkg-config --cflags gstreamer-1.0 gstreamer-base-1.0 yaml-cpp jsoncpp)
-gst_libs=$(pkg-config --libs gstreamer-1.0 gstreamer-base-1.0 yaml-cpp jsoncpp gmodule-2.0)
+# gstnvdsmeta.h includes gst/video/video.h. gstreamer-1.0.pc does not.
+gst_cflags=$(pkg-config --cflags gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0 yaml-cpp jsoncpp)
+gst_libs=$(pkg-config --libs gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0 yaml-cpp jsoncpp gmodule-2.0)
 includes="-I$repo/includes -I$sample -I$repo/src/apps/common/includes -I$message -I$stubs $gst_cflags"
 # The include flags from pkg-config must be separate compiler arguments.
 # shellcheck disable=SC2086

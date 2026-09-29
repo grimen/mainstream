@@ -430,6 +430,11 @@ NvVaStatus nv_va_surface_hip_acquire(NvVaSurface *s, void **dev_ptr, uint32_t pl
         *dev_ptr = s->desc.planes[plane].hip_ptr;
         return NV_VA_OK;
     }
+    /* vaInitialize can change the current HIP device. Import onto the backend
+     * device that was PCI-matched, not whatever is current afterwards. */
+    if (hipSetDevice(s->b->hip_dev) != hipSuccess) {
+        return NV_VA_ERR_DEVICE_MISMATCH;
+    }
     /* One import per unique dmabuf fd (NV12 is typically one object). */
     int fd_ext[4] = {-1, -1, -1, -1};
     for (uint32_t i = 0; i < s->desc.plane_count; i++) {

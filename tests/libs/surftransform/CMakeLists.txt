@@ -4,6 +4,12 @@ target_link_libraries(test_nvbufsurftransform PRIVATE nvbufsurftransform)
 target_compile_options(test_nvbufsurftransform PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvbufsurftransform COMMAND test_nvbufsurftransform)
 
+add_executable(test_scale_convert_contract test_scale_convert_contract.c)
+target_include_directories(test_scale_convert_contract PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
+target_link_libraries(test_scale_convert_contract PRIVATE nvbufsurftransform)
+target_compile_options(test_scale_convert_contract PRIVATE -Wall -Wextra -Werror)
+add_test(NAME scale_convert_contract COMMAND test_scale_convert_contract)
+
 if(TARGET nvbufsurftransform_hip)
     add_executable(test_nvbufsurftransform_gpu test_nvbufsurftransform_gpu.c)
     target_include_directories(test_nvbufsurftransform_gpu PRIVATE ${CMAKE_SOURCE_DIR}/../includes)

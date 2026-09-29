@@ -55,7 +55,8 @@ need_pc hiredis
 need_pc librabbitmq
 need_pc libmosquitto
 need_pc libcjson
-if cc -x c -fsyntax-only - <<'EOF'
+# shellcheck disable=SC2086
+if ${CC:-cc} ${CFLAGS:-} -x c -fsyntax-only - <<'EOF'
 #include <mosquitto.h>
 int main(void) { return 0; }
 EOF
@@ -63,6 +64,17 @@ then
     echo "OK  header mosquitto.h"
 else
     echo "MISS usable mosquitto.h (check cJSON headers)" >&2
+    fail=1
+fi
+# shellcheck disable=SC2086
+if ${CC:-cc} ${CFLAGS:-} -x c -fsyntax-only - <<'EOF'
+#include <gst/video/video.h>
+int main(void) { return 0; }
+EOF
+then
+    echo "OK  header gst/video/video.h"
+else
+    echo "MISS gst/video/video.h (Nix gst-plugins-base include path)" >&2
     fail=1
 fi
 need_pc libva
@@ -87,6 +99,13 @@ if [ -e /dev/kfd ]; then
     fi
 else
     echo "SKIP hipcc (no /dev/kfd)"
+fi
+
+if python3 -c 'import numpy' >/dev/null 2>&1; then
+    echo "OK  python numpy"
+else
+    echo "MISS python numpy (pyds suite imports it)" >&2
+    fail=1
 fi
 
 if [ "$fail" -ne 0 ]; then
