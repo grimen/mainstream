@@ -145,6 +145,92 @@ __global__ void mux_pad_plane(const uint8_t *src, int spitch, int sw, int sh, ui
     }
 }
 
+/* The batch format is selected from the first sink pad. Other sink pads may
+ * negotiate a different supported format, including device-only buffers. */
+__device__ static void mux_read_rgb(const uint8_t *s0, const uint8_t *s1, const uint8_t *s2, int p0,
+                                    int p1, int p2, int sw, int sh, int fmt, float sx, float sy,
+                                    float scale_x, float scale_y, int method, int *r, int *g,
+                                    int *b, int *a)
+{
+    if (fmt == GST_VIDEO_FORMAT_RGBA) {
+        *r = (int)(mux_sample(s0, p0, sw, sh, 4, 0, sx, sy, scale_x, scale_y, method) + 0.5f);
+        *g = (int)(mux_sample(s0, p0, sw, sh, 4, 1, sx, sy, scale_x, scale_y, method) + 0.5f);
+        *b = (int)(mux_sample(s0, p0, sw, sh, 4, 2, sx, sy, scale_x, scale_y, method) + 0.5f);
+        *a = (int)(mux_sample(s0, p0, sw, sh, 4, 3, sx, sy, scale_x, scale_y, method) + 0.5f);
+        return;
+    }
+    int yy = (int)(mux_sample(s0, p0, sw, sh, 1, 0, sx, sy, scale_x, scale_y, method) + 0.5f);
+    int u, v;
+    float cx = (sx + 0.5f) * 0.5f - 0.5f;
+    float cy = (sy + 0.5f) * 0.5f - 0.5f;
+    if (fmt == GST_VIDEO_FORMAT_NV12) {
+        u = (int)(mux_sample(s1, p1, (sw + 1) / 2, (sh + 1) / 2, 2, 0, cx, cy, scale_x, scale_y,
+                             method) +
+                  0.5f);
+        v = (int)(mux_sample(s1, p1, (sw + 1) / 2, (sh + 1) / 2, 2, 1, cx, cy, scale_x, scale_y,
+                             method) +
+                  0.5f);
+    }
+    else {
+        u = (int)(mux_sample(s1, p1, (sw + 1) / 2, (sh + 1) / 2, 1, 0, cx, cy, scale_x, scale_y,
+                             method) +
+                  0.5f);
+        v = (int)(mux_sample(s2, p2, (sw + 1) / 2, (sh + 1) / 2, 1, 0, cx, cy, scale_x, scale_y,
+                             method) +
+                  0.5f);
+    }
+    int c = yy - 16, d = u - 128, e = v - 128;
+    *r = max(0, min(255, (298 * c + 409 * e + 128) >> 8));
+    *g = max(0, min(255, (298 * c - 100 * d - 208 * e + 128) >> 8));
+    *b = max(0, min(255, (298 * c + 516 * d + 128) >> 8));
+    *a = 255;
+}
+
+__global__ void mux_convert(const uint8_t *s0, const uint8_t *s1, const uint8_t *s2, int sp0,
+                            int sp1, int sp2, int sw, int sh, int sfmt, uint8_t *d0, uint8_t *d1,
+                            uint8_t *d2, int dp0, int dp1, int dp2, int dw, int dh, int dfmt,
+                            int fit_w, int fit_h, int left, int top, int method)
+{
+    int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
+    if (x >= dw || y >= dh)
+        return;
+    int r = 0, g = 0, b = 0, a = 255;
+    if (x >= left && x < left + fit_w && y >= top && y < top + fit_h) {
+        float scale_x = (float)sw / fit_w, scale_y = (float)sh / fit_h;
+        float sx = ((float)(x - left) + 0.5f) * scale_x - 0.5f;
+        float sy = ((float)(y - top) + 0.5f) * scale_y - 0.5f;
+        mux_read_rgb(s0, s1, s2, sp0, sp1, sp2, sw, sh, sfmt, sx, sy, scale_x, scale_y, method, &r,
+                     &g, &b, &a);
+        r = max(0, min(255, r));
+        g = max(0, min(255, g));
+        b = max(0, min(255, b));
+        a = max(0, min(255, a));
+    }
+    if (dfmt == GST_VIDEO_FORMAT_RGBA) {
+        uint8_t *d = d0 + y * dp0 + x * 4;
+        d[0] = (uint8_t)r;
+        d[1] = (uint8_t)g;
+        d[2] = (uint8_t)b;
+        d[3] = (uint8_t)a;
+        return;
+    }
+    int yy = max(0, min(255, ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16));
+    int u = max(0, min(255, ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128));
+    int v = max(0, min(255, ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128));
+    d0[y * dp0 + x] = (uint8_t)yy;
+    if ((x & 1) || (y & 1))
+        return;
+    if (dfmt == GST_VIDEO_FORMAT_NV12) {
+        d1[(y / 2) * dp1 + x] = (uint8_t)u;
+        d1[(y / 2) * dp1 + x + 1] = (uint8_t)v;
+    }
+    else {
+        d1[(y / 2) * dp1 + x / 2] = (uint8_t)u;
+        d2[(y / 2) * dp2 + x / 2] = (uint8_t)v;
+    }
+}
+
 static gboolean launch_nn(const uint8_t *src, int spitch, int sw, int sh, uint8_t *dst, int dpitch,
                           int dw, int dh, int bpp, int method)
 {
@@ -162,6 +248,8 @@ static gboolean launch_nn(const uint8_t *src, int spitch, int sw, int sh, uint8_
 }
 
 #define MUX_HIP_SCRATCH 4
+/* Host uploads reuse these buffers until the compose has synchronized. */
+static GMutex g_scratch_mutex;
 
 typedef struct {
     void *ptr[MUX_HIP_SCRATCH];
@@ -330,6 +418,36 @@ static gboolean launch_pad_plane(const uint8_t *src, int spitch, int sw, int sh,
     return hipGetLastError() == hipSuccess;
 }
 
+static gboolean launch_convert(void *const sptrs[3], const NvBufSurfaceParams *ss,
+                               void *const dptrs[3], const NvBufSurfaceParams *ds, gboolean padding,
+                               guint method)
+{
+    GstVideoFormat sfmt = gst_fmt_from_nv(ss->colorFormat);
+    GstVideoFormat dfmt = gst_fmt_from_nv(ds->colorFormat);
+    guint fit_w = ds->width, fit_h = ds->height, left = 0, top = 0;
+    if (sfmt == GST_VIDEO_FORMAT_UNKNOWN || dfmt == GST_VIDEO_FORMAT_UNKNOWN || !sptrs[0] ||
+        !dptrs[0] || !ss->width || !ss->height || !ds->width || !ds->height ||
+        (sfmt != GST_VIDEO_FORMAT_RGBA &&
+         (!sptrs[1] || (sfmt == GST_VIDEO_FORMAT_I420 && !sptrs[2]))) ||
+        (dfmt != GST_VIDEO_FORMAT_RGBA &&
+         (!dptrs[1] || (dfmt == GST_VIDEO_FORMAT_I420 && !dptrs[2]))))
+        return FALSE;
+    if (padding)
+        fit_rect(ss->width, ss->height, ds->width, ds->height, dfmt != GST_VIDEO_FORMAT_RGBA,
+                 &fit_w, &fit_h, &left, &top);
+    dim3 block(16, 16);
+    dim3 grid((ds->width + 15) / 16, (ds->height + 15) / 16);
+    hipLaunchKernelGGL(mux_convert, grid, block, 0, 0, (const uint8_t *)sptrs[0],
+                       (const uint8_t *)sptrs[1], (const uint8_t *)sptrs[2],
+                       (int)ss->planeParams.pitch[0], (int)ss->planeParams.pitch[1],
+                       (int)ss->planeParams.pitch[2], (int)ss->width, (int)ss->height, (int)sfmt,
+                       (uint8_t *)dptrs[0], (uint8_t *)dptrs[1], (uint8_t *)dptrs[2],
+                       (int)ds->planeParams.pitch[0], (int)ds->planeParams.pitch[1],
+                       (int)ds->planeParams.pitch[2], (int)ds->width, (int)ds->height, (int)dfmt,
+                       (int)fit_w, (int)fit_h, (int)left, (int)top, (int)method);
+    return hipGetLastError() == hipSuccess;
+}
+
 static gboolean compose_device(NvBufSurface *src, guint src_idx, NvBufSurface *dst, guint dst_idx,
                                gboolean padding, guint method)
 {
@@ -341,8 +459,6 @@ static gboolean compose_device(NvBufSurface *src, guint src_idx, NvBufSurface *d
         return FALSE;
     ss = &src->surfaceList[src_idx];
     ds = &dst->surfaceList[dst_idx];
-    if (ss->colorFormat != ds->colorFormat)
-        return FALSE;
     if (!hip_acquire_planes(src, src_idx, &s0, &s1, &s2))
         return FALSE;
     if (!hip_acquire_planes(dst, dst_idx, &d0, &d1, &d2))
@@ -351,6 +467,11 @@ static gboolean compose_device(NvBufSurface *src, guint src_idx, NvBufSurface *d
                                                                 : ds->planeParams.num_planes;
     void *sptrs[3] = {s0, s1, s2};
     void *dptrs[3] = {d0, d1, d2};
+    if (gst_fmt_from_nv(ss->colorFormat) != gst_fmt_from_nv(ds->colorFormat)) {
+        if (!launch_convert(sptrs, ss, dptrs, ds, padding, method))
+            return FALSE;
+        return hipDeviceSynchronize() == hipSuccess;
+    }
     guint fit_w = ds->width, fit_h = ds->height, left = 0, top = 0;
     gboolean yuv =
         ds->colorFormat == NVBUF_COLOR_FORMAT_NV12 || ds->colorFormat == NVBUF_COLOR_FORMAT_YUV420;
@@ -392,8 +513,8 @@ static void host_plane_geom(const GstVideoFrame *vf, guint p, int *sw, int *sh)
         return;
     }
     if (f == GST_VIDEO_FORMAT_NV12 || f == GST_VIDEO_FORMAT_I420) {
-        *sw = w / 2;
-        *sh = h / 2;
+        *sw = (w + 1) / 2;
+        *sh = (h + 1) / 2;
         return;
     }
     *sw = w;
@@ -412,7 +533,7 @@ static gboolean compose_host(const GstVideoFrame *vf, NvBufSurface *dst, guint d
         return FALSE;
     ds = &dst->surfaceList[dst_idx];
     sfmt = GST_VIDEO_FRAME_FORMAT(vf);
-    if (!gst_nv_mux_format_to_nvbuf(sfmt, &want) || want != ds->colorFormat)
+    if (!gst_nv_mux_format_to_nvbuf(sfmt, &want))
         return FALSE;
     if (!hip_acquire_planes(dst, dst_idx, &d0, &d1, &d2))
         return FALSE;
@@ -420,6 +541,33 @@ static gboolean compose_host(const GstVideoFrame *vf, NvBufSurface *dst, guint d
     if (n > ds->planeParams.num_planes)
         n = ds->planeParams.num_planes;
     void *dptrs[3] = {d0, d1, d2};
+    if (want != ds->colorFormat) {
+        NvBufSurfaceParams ss = {};
+        void *sptrs[3] = {NULL, NULL, NULL};
+        ss.width = GST_VIDEO_FRAME_WIDTH(vf);
+        ss.height = GST_VIDEO_FRAME_HEIGHT(vf);
+        ss.colorFormat = want;
+        if (GST_VIDEO_FRAME_N_PLANES(vf) > 3)
+            return FALSE;
+        for (guint p = 0; p < GST_VIDEO_FRAME_N_PLANES(vf); p++) {
+            int sw = 0, sh = 0;
+            int pitch = GST_VIDEO_FRAME_PLANE_STRIDE(vf, p);
+            int bpp = sfmt == GST_VIDEO_FORMAT_RGBA
+                          ? 4
+                          : (sfmt == GST_VIDEO_FORMAT_NV12 && p == 1 ? 2 : 1);
+            host_plane_geom(vf, p, &sw, &sh);
+            if (pitch <= 0 || sw <= 0 || sh <= 0 || (size_t)pitch < (size_t)sw * bpp ||
+                !scratch_buf((size_t)pitch * sh, (int)p, &sptrs[p]) ||
+                counted_memcpy2d(sptrs[p], (size_t)pitch, GST_VIDEO_FRAME_PLANE_DATA(vf, p),
+                                 (size_t)pitch, (size_t)sw * bpp, (size_t)sh,
+                                 hipMemcpyHostToDevice) != hipSuccess)
+                return FALSE;
+            ss.planeParams.pitch[p] = (guint)pitch;
+        }
+        if (!launch_convert(sptrs, &ss, dptrs, ds, padding, method))
+            return FALSE;
+        return hipDeviceSynchronize() == hipSuccess;
+    }
     guint fit_w = ds->width, fit_h = ds->height, left = 0, top = 0;
     gboolean yuv =
         ds->colorFormat == NVBUF_COLOR_FORMAT_NV12 || ds->colorFormat == NVBUF_COLOR_FORMAT_YUV420;
@@ -483,7 +631,7 @@ extern "C" gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoIn
     if (src && (!src->isImportedBuf || gst_buffer_get_size(in) == 0)) {
         GstVideoFormat dfmt = gst_fmt_from_nv(dst->surfaceList[index].colorFormat);
         GstVideoFormat sfmt = gst_fmt_from_nv(src->surfaceList[0].colorFormat);
-        if (dfmt == GST_VIDEO_FORMAT_UNKNOWN || sfmt != dfmt)
+        if (dfmt == GST_VIDEO_FORMAT_UNKNOWN || sfmt == GST_VIDEO_FORMAT_UNKNOWN)
             return FALSE;
         ok = compose_device(src, 0, dst, index, enable_padding, interpolation_method);
         goto composed;
@@ -498,7 +646,9 @@ extern "C" gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoIn
     }
     if (!gst_video_frame_map(&vf, &vi, in, GST_MAP_READ))
         return FALSE;
+    g_mutex_lock(&g_scratch_mutex);
     ok = compose_host(&vf, dst, index, enable_padding, interpolation_method);
+    g_mutex_unlock(&g_scratch_mutex);
     gst_video_frame_unmap(&vf);
 composed:
     /* compose_device/compose_host synchronize before reporting success. A
