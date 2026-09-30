@@ -1,0 +1,36 @@
+#472 — Service Maker audio classification (Flow and Pipeline)
+
+Issue: [#472](https://github.com/grimen/mainstream/issues/472) · parent [#55](https://github.com/grimen/mainstream/issues/55) · dependency [#430](https://github.com/grimen/mainstream/issues/430)
+
+## Scope and ownership
+
+Bring the two existing Python Service Maker `deepstream_audio_test_app` variants to the issue's observable contract. The Flow and Pipeline scripts must run **unmodified** against mainstream on the AMD host, classify finite audio input, and reach EOS. Own additive verification under `tests/apps/issue_472/` and its fixture/README, plus an A0 registration request for `tests/CMakeLists.txt`. The open application scripts and their `config_infer_audio_sonyc.txt` files are reference inputs, not files to edit in this packet. Do not change `includes/`, seam headers, closed-set files, or another packet's ownership. Any upstream-source change, if later approved, requires an in-file notice and `patches/` entry.
+
+The current Flow app calls `Flow.capture(..., media_types=MediaType.AUDIO).batch(...).infer(...)`; the Pipeline app builds `nvurisrcbin` → `queue` → `audioconvert` → `audioresample` → `nvstreammux` → `capsfilter` → `nvinferaudio` → `fakesink`. Both default to two sources, a 44,100 Hz audio rate, 441,000-sample frame, 110,250-sample hop, and the SONYC config's `output1` / 31-class label space. They print batch summaries, which alone do not prove a label for each audio window.
+
+## Prerequisite boundary
+
+#430 is closed with `nvinferaudio` **out of v1 scope** and no clean-room replacement. Its closed state does not satisfy this packet's runtime dependency. Do not substitute `nvinfer`, a fake classifier, pre-recorded labels, or NVIDIA EULA binaries to make the gate pass. Architecture and CPU oracle work may proceed; app acceptance stays blocked until an open, permitted `nvinferaudio` implementation and its own contract, model assets, and AMD execution path exist. Reopen/scope the dependency through the issue owner before integration of an implementation; do not silently expand #472 into plugin development.
+
+## Contract and tests first
+
+Write failing tests from this contract before implementation. Use a deterministic, locally generated finite PCM WAV fixture (mono, 44,100 Hz, S16LE, at least one full 441,000-sample window plus a hop) with a recorded generator recipe and SHA-256; no proprietary sample audio. Feed the same WAV twice to each variant with `--print-interval 1` and **without** `--file-loop`. Pin the fixture, SONYC ONNX model, label file, and effective inference configs in a manifest: origin/license, SHA-256, shape/classes, preprocessing, transform, threshold, and any path remapping. No network download or unverified `/opt/nvidia` path during a test. If an openly redistributable compatible SONYC ONNX model and labels are unavailable, the AMD gate remains blocked and the issue records that fact.
+
+The independent acceptance observer must report structured records keyed by variant, source ID, audio `frame_num`, and `buf_pts` (or another stable per-window identity documented from `NvDsAudioFrameMeta`), with the nonempty classifier label set and confidence/threshold when available. Each observed complete inference window from each source must have at least one genuine classifier label above the configured threshold; a batch-level `Audio inference batch ...` line, `no labels above threshold`, an empty metadata list, or a fabricated summary cannot satisfy this assertion. Assert at least one complete window per source, monotonically ordered windows, finite execution, zero pipeline errors, and EOS for **both** scripts.
+
+Compare Flow and Pipeline records for the same WAV, source, and window. Their window counts, identities, and normalized label sets must agree; document a narrow floating-point confidence tolerance if comparing scores. Do not assume source IDs are identical across independently launched pipelines without mapping them by input order. The oracle must reject missing labels, a missing source/window, a mismatched variant, premature exit without EOS, looping input, a changed config/model hash, and a substituted closed plugin. Derive negative/mutation tests from these failure cases, not from the implementation structure.
+
+CPU-only work may implement and run the fixture generator, manifest validator, log/metadata parser, comparison oracle, app CLI/config static checks, and tests using synthetic records. Register named `issue_472_cpu_*` CTests and a separate `issue_472_amd` CTest. Without explicit opt-in, the AMD test reports SKIP with the precise unmet prerequisite when the approved audio plugin, pinned model/labels, or AMD runtime is absent. With `MAINSTREAM_REQUIRE_AMD=1` (or a documented equivalent opt-in), any missing prerequisite is a **failure**, never a SKIP. A default SKIP keeps unrelated CI green; it is **not** parity evidence and cannot close #472. Keep timeouts bounded and do not require GPU devices in CPU tests.
+
+## Deferred AMD gate
+
+Once #430's replacement is approved and assets are pinned, run from the packet worktree on the AMD host with its actual device access. Configure/build the relevant mainstream runtime and Service Maker Python bindings, then execute `ctest --test-dir build --output-on-failure -R '^issue_472_(cpu_.*|amd)$'` with the packet's explicit opt-in and manifest paths. The AMD test must launch each unmodified app from its own directory using `USE_NEW_NVSTREAMMUX=yes`, the same two finite WAV inputs, the verified inference config, and a bounded timeout. Capture exit status, EOS, per-window records, plugin identity, model/label hashes, and backend evidence; attach the redacted result to the PR. A passing CPU oracle or a named SKIP does not meet this gate.
+
+## Handoff and done criteria
+
+- Request A0 to add `add_subdirectory(apps/issue_472)` to the shared `tests/CMakeLists.txt`; do not edit that shared file from this packet branch. Keep this test directory usable standalone and through the root CMake build.
+- Run local CPU units/CTest, `just lint` on additive paths, and boundary guard. Document exact commands and results in the draft PR; keep GPU work deferred while #448 owns the device.
+- This architecture-only taskpacket PR is a **draft PR** to `integration/v0.1` with `Refs #472` and `Refs #55`; it does not claim completion or use `Closes #472`. The later packet implementation must also be published as a **draft PR** to `integration/v0.1`; its body must contain `Closes #472` and `Refs #55` as required by `AGENTS.md`, while its checklist clearly marks AMD acceptance incomplete. Keep the issue open and its project status accurate until the actual done criteria pass.
+- Complete #472 only when both unchanged variants run to EOS on AMD, every complete observed window has a classifier label, the variants agree, model/plugin provenance is recorded, all required local gates pass, and the open dependency is resolved. Until then, retain the `incomplete` label and explicit blocked status for acceptance.
+
+Forbidden: EULA binary inspection or derivation; closed-set implementation; editing `includes/` or seam headers; changing the reference apps merely to make the test pass; using generated labels as runtime evidence; treating CI SKIP or CPU-only checks as AMD parity; touching #650/#654 work.
