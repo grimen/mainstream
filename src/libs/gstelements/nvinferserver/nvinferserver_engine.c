@@ -39,6 +39,9 @@ struct NvInferServerEngine {
     int n_in;
     gchar in_name[64];
     gchar backend[32];
+    gchar **labels;
+    guint n_labels;
+    gboolean labels_loaded;
 };
 
 static void tensor_meta_release(gpointer data, gpointer user)
@@ -126,6 +129,114 @@ static void attach_tensor_meta(NvInferServerEngine *e, NvDsFrameMeta *frame, NvD
     um->base_meta.release_func = tensor_meta_release;
     um->base_meta.copy_func = tensor_meta_copy;
     nvds_add_user_meta_to_frame(frame, um);
+}
+
+static void load_labels(NvInferServerEngine *e)
+{
+    gchar *text = NULL;
+    gsize len = 0;
+    gchar **lines;
+    if (!e || e->labels_loaded)
+        return;
+    e->labels_loaded = TRUE;
+    if (!e->cfg.labelfile_path[0])
+        return;
+    if (!g_file_get_contents(e->cfg.labelfile_path, &text, &len, NULL) || !text)
+        return;
+    if (len && text[len - 1] == '\n') {
+        text[--len] = 0;
+        if (len && text[len - 1] == '\r')
+            text[--len] = 0;
+    }
+    lines = g_strsplit(text, "\n", -1);
+    g_free(text);
+    e->labels = lines;
+    if (!lines)
+        return;
+    for (guint i = 0; lines[i]; i++) {
+        g_strstrip(lines[i]);
+        e->n_labels++;
+    }
+}
+
+static int argmax_f(const float *v, size_t n, float *score)
+{
+    size_t best = 0;
+    float bests;
+    if (!v || n == 0)
+        return -1;
+    bests = v[0];
+    for (size_t i = 1; i < n; i++) {
+        if (v[i] > bests) {
+            bests = v[i];
+            best = i;
+        }
+    }
+    if (score)
+        *score = bests;
+    return (int)best;
+}
+
+/* Full-frame classification: one object plus NvDsClassifierMeta. The label is
+ * the labelfile line at the argmax of the first output tensor. */
+static void attach_classifier_result(NvInferServerEngine *e, NvDsFrameMeta *frame,
+                                     NvDsBatchMeta *batch, const float *data, size_t nelem)
+{
+    int best;
+    float score = 0.f;
+    const char *label;
+    NvDsObjectMeta *obj;
+    NvDsClassifierMeta *cm;
+    NvDsLabelInfo *li;
+    if (!e || !frame || !batch || !data || nelem == 0)
+        return;
+    if (e->cfg.network_type != NVINFERSERVER_NET_CLASSIFIER || !e->cfg.labelfile_path[0])
+        return;
+    load_labels(e);
+    best = argmax_f(data, nelem, &score);
+    if (best < 0 || !e->labels || (guint)best >= e->n_labels || !e->labels[best])
+        return;
+    label = e->labels[best];
+    obj = nvds_acquire_obj_meta_from_pool(batch);
+    if (!obj)
+        return;
+    obj->unique_component_id = (gint)e->cfg.unique_id;
+    obj->class_id = best;
+    obj->confidence = score;
+    obj->rect_params.left = 0.f;
+    obj->rect_params.top = 0.f;
+    obj->rect_params.width = (float)frame->source_frame_width;
+    obj->rect_params.height = (float)frame->source_frame_height;
+    g_strlcpy(obj->obj_label, label, MAX_LABEL_SIZE);
+    obj->text_params.display_text = g_strdup(label);
+    obj->text_params.font_params.font_name = (char *)"Serif";
+    obj->text_params.font_params.font_size = 11;
+    nvds_add_obj_meta_to_frame(frame, obj, NULL);
+    cm = nvds_acquire_classifier_meta_from_pool(batch);
+    if (!cm)
+        return;
+    cm->unique_component_id = (gint)e->cfg.unique_id;
+    li = nvds_acquire_label_info_meta_from_pool(batch);
+    if (!li)
+        return;
+    li->num_classes = e->n_labels;
+    li->result_class_id = (guint)best;
+    li->result_prob = score;
+    li->label_id = 0;
+    g_strlcpy(li->result_label, label, MAX_LABEL_SIZE);
+    nvds_add_label_info_meta_to_classifier(cm, li);
+    nvds_add_classifier_meta_to_object(obj, cm);
+}
+
+static void publish_output(NvInferServerEngine *e, NvDsFrameMeta *frame, NvDsBatchMeta *batch,
+                           const float *data, size_t nelem, const int64_t *shape, int32_t nd,
+                           const char *name)
+{
+    if (!data || nelem == 0)
+        return;
+    if (e->cfg.output_tensor_meta)
+        attach_tensor_meta(e, frame, batch, data, nelem, shape, nd, name);
+    attach_classifier_result(e, frame, batch, data, nelem);
 }
 
 static int clampi(int v, int lo, int hi)
@@ -278,6 +389,7 @@ void nvinferserver_engine_close(NvInferServerEngine *e)
     if (e->ctx)
         provider_destroy(e->ctx);
     nvinferserver_ort_close(e->ort);
+    g_strfreev(e->labels);
     g_free(e);
 }
 
@@ -321,6 +433,15 @@ static gboolean run_ok(ProviderStatus st, int32_t n_out)
     return st == NV_PROV_OK && n_out > 0;
 }
 
+/* Sequence the run before reading *n_out. Passing *n_out as a sibling
+ * argument of provider_run is unspecified and can observe the old count. */
+static gboolean run_provider(NvInferServerEngine *e, ProviderTensor *ins, int32_t n_in,
+                             ProviderTensor **outs, int32_t *n_out)
+{
+    ProviderStatus st = provider_run(e->ctx, e->prog, ins, n_in, outs, n_out);
+    return run_ok(st, n_out ? *n_out : 0);
+}
+
 static gboolean run_migraphx(NvInferServerEngine *e, float *inbuf, int C, int H, int W,
                              ProviderTensor **outs, int32_t *n_out)
 {
@@ -340,7 +461,7 @@ static gboolean run_migraphx(NvInferServerEngine *e, float *inbuf, int C, int H,
     if (e->n_in != 1) {
         ins[0].name = e->in_name[0] ? e->in_name : "A";
         ins[1].name = "B";
-        if (run_ok(provider_run(e->ctx, e->prog, ins, 2, outs, n_out), *n_out)) {
+        if (run_provider(e, ins, 2, outs, n_out)) {
             e->n_in = 2;
             g_strlcpy(e->in_name, ins[0].name, sizeof e->in_name);
             return TRUE;
@@ -348,11 +469,11 @@ static gboolean run_migraphx(NvInferServerEngine *e, float *inbuf, int C, int H,
     }
     if (e->n_in == 1 && e->in_name[0]) {
         ins[0].name = e->in_name;
-        return run_ok(provider_run(e->ctx, e->prog, ins, 1, outs, n_out), *n_out);
+        return run_provider(e, ins, 1, outs, n_out);
     }
     for (int i = 0; names[i]; i++) {
         ins[0].name = names[i];
-        if (run_ok(provider_run(e->ctx, e->prog, ins, 1, outs, n_out), *n_out)) {
+        if (run_provider(e, ins, 1, outs, n_out)) {
             g_strlcpy(e->in_name, names[i], sizeof e->in_name);
             e->n_in = 1;
             return TRUE;
@@ -381,7 +502,7 @@ gboolean nvinferserver_engine_infer_frame(NvInferServerEngine *e, GstVideoFrame 
         int64_t sh[4] = {1, C, H, W};
         if (nvinferserver_ort_run(e->ort, inbuf, sh, 4, e->in_name, &out, osh, &ond, &nelem) &&
             out) {
-            attach_tensor_meta(e, frame, batch, out, nelem, osh, ond, "output");
+            publish_output(e, frame, batch, out, nelem, osh, ond, "output");
             g_free(out);
         }
         g_free(inbuf);
@@ -407,8 +528,8 @@ gboolean nvinferserver_engine_infer_frame(NvInferServerEngine *e, GstVideoFrame 
                     hp = hold;
             }
             if (hp)
-                attach_tensor_meta(e, frame, batch, hp, n, outs[0].shape, outs[0].shape_len,
-                                   outs[0].name);
+                publish_output(e, frame, batch, hp, n, outs[0].shape, outs[0].shape_len,
+                               outs[0].name);
             g_free(hold);
         }
         else {

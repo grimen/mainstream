@@ -35,6 +35,8 @@ typedef struct NvInferServerCfg {
     gint operate_on_class_ids[NVINFERSERVER_CFG_MAX_CLASS_IDS];
     guint n_operate_on_class_ids;
     gboolean output_tensor_meta;
+    gchar labelfile_path[NVINFERSERVER_CFG_PATH_MAX];
+    guint num_detected_classes;
     gint infer_c;
     gint infer_h;
     gint infer_w;
@@ -44,7 +46,8 @@ typedef struct NvInferServerCfg {
 void nvinferserver_cfg_init(NvInferServerCfg *cfg);
 void nvinferserver_cfg_clear(NvInferServerCfg *cfg);
 /* YAML / pbtxt subset: infer_config, onnx, batch (+ unique_id, gpu_ids,
- * max_batch_size, input_control, output_control). Unknown keys warn. */
+ * max_batch_size, input_control, output_control, labelfile_path,
+ * num_detected_classes). Unknown keys warn. */
 gboolean nvinferserver_cfg_parse(NvInferServerCfg *cfg, const gchar *path, GError **err);
 void nvinferserver_cfg_parse_class_ids(NvInferServerCfg *cfg, const gchar *val);
 

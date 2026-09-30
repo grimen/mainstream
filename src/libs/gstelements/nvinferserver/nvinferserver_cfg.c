@@ -234,6 +234,10 @@ static void apply_key(NvInferServerCfg *cfg, const char *dir, const char *key, c
         nvinferserver_cfg_parse_class_ids(cfg, val);
     else if (strcmp(nk, "output_tensor_meta") == 0)
         parse_bool(val, &cfg->output_tensor_meta);
+    else if (strcmp(nk, "labelfile_path") == 0)
+        resolve_path(cfg->labelfile_path, sizeof cfg->labelfile_path, dir, val);
+    else if (strcmp(nk, "num_detected_classes") == 0)
+        parse_uint(val, &cfg->num_detected_classes);
     else if (strcmp(nk, "model_name") == 0)
         g_strlcpy(cfg->triton_model, val, sizeof cfg->triton_model);
     else if (strcmp(nk, "url") == 0)

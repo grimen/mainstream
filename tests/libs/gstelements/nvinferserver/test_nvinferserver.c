@@ -277,6 +277,44 @@ static void test_cfg_yaml_subset(void)
     gst_object_unref(e);
 }
 
+/* labelfile_path and num_detected_classes are postprocess keys in the
+ * nvinferserver pbtxt/YAML subset. output_tensor_meta false stays false.
+ * classification { selects the classifier network type. */
+static void test_cfg_labelfile_and_class_count(void)
+{
+    char dir[] = "/tmp/nvinferserver-lbl-XXXXXX";
+    char path[256];
+    NvInferServerCfg cfg;
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp labels");
+    snprintf(path, sizeof path, "%s/pgie.yaml", dir);
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL, "write label yaml");
+    if (!f)
+        return;
+    fprintf(f, "infer_config:\n"
+               "  unique_id: 3\n"
+               "postprocess:\n"
+               "  labelfile_path: labels.txt\n"
+               "  num_detected_classes: 11\n"
+               "  classification:\n"
+               "output_control:\n"
+               "  output_tensor_meta: false\n");
+    fclose(f);
+
+    nvinferserver_cfg_init(&cfg);
+    CHECK(cfg.labelfile_path[0] == 0, "labelfile default empty");
+    CHECK(cfg.num_detected_classes == 0, "num_detected_classes default 0");
+    CHECK(cfg.output_tensor_meta == FALSE, "output_tensor_meta default false");
+    CHECK(nvinferserver_cfg_parse(&cfg, path, NULL), "parse labelfile yaml");
+    CHECK(cfg.labelfile_path[0] && strstr(cfg.labelfile_path, dir) &&
+              strstr(cfg.labelfile_path, "labels.txt"),
+          "labelfile_path stored");
+    CHECK(cfg.num_detected_classes == 11, "num_detected_classes stored");
+    CHECK(cfg.network_type == NVINFERSERVER_NET_CLASSIFIER, "classification network");
+    CHECK(cfg.output_tensor_meta == FALSE, "output_tensor_meta false stored");
+    nvinferserver_cfg_clear(&cfg);
+}
+
 static void wait_eos(GstElement *pipe, const char *tag, GstClockTime to)
 {
     GstBus *bus = gst_element_get_bus(pipe);
@@ -419,6 +457,7 @@ int main(int argc, char **argv)
     test_caps_templates();
     test_cfg_pbtxt_subset();
     test_cfg_yaml_subset();
+    test_cfg_labelfile_and_class_count();
     test_dummy_passthrough_attaches_object_meta();
     test_dummy_secondary_eos();
     test_no_closed_link_edges(argv[0]);
