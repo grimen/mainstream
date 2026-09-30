@@ -44,4 +44,18 @@ int nvdcf_hip_ncc(const float *templates, int ntrack, const float *crops, int nd
     (void)scores;
     return 0;
 }
+
+int nvdcf_hip_ptr_is_device(const void *ptr)
+{
+    (void)ptr;
+    return 0;
+}
+
+int nvdcf_hip_d2h(const void *dev, void *host, size_t bytes)
+{
+    (void)dev;
+    (void)host;
+    (void)bytes;
+    return 0;
+}
 #endif

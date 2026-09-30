@@ -14,6 +14,7 @@
 #include <dlfcn.h>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -205,6 +206,94 @@ static void appearance_case(NvMOTContextHandle ctx)
     CHECK(matched != blue_id, "must not steal the blue id");
 }
 
+/* Center of the detector box is red, the rest of that box is blue, and the
+ * frame outside the box is green. The kept id is the tracker's color match.
+ * Level 3 is the full box, which is the pre-change extraction. */
+struct ColorKeep {
+    bool red;
+    bool blue;
+    bool green;
+};
+
+static bool color_keeps_id(const char *level_line, uint8_t R, uint8_t G, uint8_t B)
+{
+    const NvMOTRect box{16.f, 16.f, 32.f, 32.f};
+    const NvMOTRect center{24.f, 24.f, 16.f, 16.f};
+    const NvMOTRect probe{0.f, 0.f, 16.f, 16.f};
+    NvMOTContextHandle ctx = cpu_init();
+    std::string cfg = "useColorNames=1\nuseHog=0\n"
+                      "matchingScoreWeight4Iou=0\n"
+                      "matchingScoreWeight4Visual=1\n"
+                      "matchingScoreWeight4Dcf=0\n"
+                      "matchingScoreWeight4Hog=0\n"
+                      "minMatchingScore4Iou=1\n"
+                      "minMatchingScore4Visual=0.8\n"
+                      "minMatchingScore4Overall=0\n"
+                      "probationAge=1\n";
+    if (level_line)
+        cfg += level_line;
+    CHECK(ctx && NvMOT_UpdateParams(ctx, cfg) == NvMOTStatus_OK, "feature level config");
+    if (!ctx)
+        return false;
+
+    Batch b;
+    b.alloc(1);
+    RgbaBuf img;
+    img.alloc(64, 64);
+    img.fill({0.f, 0.f, 64.f, 64.f}, 0, 255, 0);
+    img.fill(box, 0, 0, 255);
+    img.fill(center, 255, 0, 0);
+    DetFrame learn;
+    learn.set(7, 1, {{0, box, 0.95f}});
+    learn.attach(&img);
+    NvMOTProcessParams p1{1, &learn.f};
+    CHECK(NvMOT_Process(ctx, &p1, &b.b) == NvMOTStatus_OK, "learn feature window");
+    uint64_t id = id_of(b.lists[0], &learn.dets[0]);
+
+    RgbaBuf probe_img;
+    probe_img.alloc(64, 64);
+    probe_img.fill({0.f, 0.f, 64.f, 64.f}, R, G, B);
+    DetFrame pr;
+    pr.set(7, 2, {{0, probe, 0.95f}});
+    pr.attach(&probe_img);
+    NvMOTProcessParams p2{1, &pr.f};
+    CHECK(NvMOT_Process(ctx, &p2, &b.b) == NvMOTStatus_OK, "probe feature window");
+    uint64_t id2 = id_of(b.lists[0], &pr.dets[0]);
+    NvMOT_DeInit(ctx);
+    return id != 0 && id2 == id;
+}
+
+static ColorKeep color_keep(const char *level_line)
+{
+    ColorKeep k{};
+    k.red = color_keeps_id(level_line, 255, 0, 0);
+    k.blue = color_keeps_id(level_line, 0, 0, 255);
+    k.green = color_keeps_id(level_line, 0, 255, 0);
+    return k;
+}
+
+static bool same_keep(const ColorKeep &a, const ColorKeep &b)
+{
+    return a.red == b.red && a.blue == b.blue && a.green == b.green;
+}
+
+static void feature_img_size_level()
+{
+    ColorKeep l1 = color_keep("featureImgSizeLevel=1\n");
+    ColorKeep l5 = color_keep("featureImgSizeLevel=5\n");
+    ColorKeep l3 = color_keep("featureImgSizeLevel=3\n");
+    ColorKeep l0 = color_keep("featureImgSizeLevel=0\n");
+    ColorKeep lother = color_keep("featureImgSizeLevel=9\n");
+    ColorKeep ldef = color_keep(nullptr);
+    CHECK(l1.red && !l1.blue && !l1.green, "level 1 color match follows the center");
+    CHECK(l5.green && !l5.red && !l5.blue, "level 5 color match follows the outer ring");
+    CHECK(l1.red != l5.red || l1.green != l5.green, "level 1 and level 5 color scores differ");
+    CHECK(l3.blue && !l3.red && !l3.green, "level 3 color match follows the full box");
+    CHECK(same_keep(l3, ldef), "level 3 matches pre-change full-box extraction");
+    CHECK(same_keep(l3, l0), "level 0 is the full detector box");
+    CHECK(same_keep(l3, lother), "unspecified levels keep the full detector box");
+}
+
 int main()
 {
     NvMOTQuery q;
@@ -264,7 +353,11 @@ int main()
                                   "minMatchingScore4Iou=0.0\n") == NvMOTStatus_OK,
           "visual weights");
     appearance_case(ctx);
+    NvMOT_DeInit(ctx);
 
+    feature_img_size_level();
+
+    ctx = cpu_init();
     CHECK(NvMOT_RetrieveMiscData(ctx, &p, nullptr) == NvMOTStatus_Error, "misc null -> Error");
     NvMOT_DeInit(ctx);
 

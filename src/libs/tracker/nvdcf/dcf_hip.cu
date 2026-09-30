@@ -32,6 +32,23 @@ static int set_dev(void)
     return hipSetDevice(g_gpu) == hipSuccess;
 }
 
+extern "C" int nvdcf_hip_ptr_is_device(const void *ptr)
+{
+    if (!ptr)
+        return 0;
+    hipPointerAttribute_t attr{};
+    if (hipPointerGetAttributes(&attr, ptr) != hipSuccess)
+        return 0;
+    return attr.type == hipMemoryTypeDevice || attr.type == hipMemoryTypeArray;
+}
+
+extern "C" int nvdcf_hip_d2h(const void *dev, void *host, size_t bytes)
+{
+    if (!dev || !host || bytes == 0 || !set_dev())
+        return 0;
+    return hipMemcpy(host, dev, bytes, hipMemcpyDeviceToHost) == hipSuccess;
+}
+
 __global__ void nvdcf_crop_gray_kernel(const unsigned char *rgba, int pitch, int fw, int fh,
                                        const float *boxes, int ndet, int feat, float *crops)
 {

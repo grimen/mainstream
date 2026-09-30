@@ -52,6 +52,7 @@ struct Ctx {
     uint32_t maxTargets = 150;
     int useColor = 1;
     int useHog = 1;
+    int featureLevel = 3; /* 3/0/other: detector box. 1/2 crop, 4/5 expand. */
     int useHip = 0;
     uint32_t gpuId = 0;
     std::unordered_map<NvMOTStreamId, StreamState> streams;
@@ -96,7 +97,57 @@ void parseKV(Ctx *c, const char *key, float v)
     else if (!strcmp(key, "useHog"))
         c->useHog = v != 0.f;
     else if (!strcmp(key, "featureImgSizeLevel"))
-        (void)v; /* MOSSE FFT is fixed at 32; levels 1–5 are NVIDIA size hints. */
+        c->featureLevel = (int)v; /* source window; MOSSE grid stays DCF_FEAT. */
+}
+
+/* Level selects the rect resampled into the 32x32 patch. 3/0/other leave the
+ * detector box alone (today's full-box extract). 4 and 5 clip to the frame. */
+NvMOTRect feature_window(const NvMOTRect &bb, int level, int fw, int fh)
+{
+    NvMOTRect r = bb;
+    if (!(bb.width > 0.f) || !(bb.height > 0.f))
+        return r;
+    if (level == 1) {
+        r.x = bb.x + 0.25f * bb.width;
+        r.y = bb.y + 0.25f * bb.height;
+        r.width = 0.5f * bb.width;
+        r.height = 0.5f * bb.height;
+    }
+    else if (level == 2) {
+        r.x = bb.x + 0.125f * bb.width;
+        r.y = bb.y + 0.125f * bb.height;
+        r.width = 0.75f * bb.width;
+        r.height = 0.75f * bb.height;
+    }
+    else if (level == 4) {
+        r.x = bb.x - 0.25f * bb.width;
+        r.y = bb.y - 0.25f * bb.height;
+        r.width = 1.5f * bb.width;
+        r.height = 1.5f * bb.height;
+    }
+    else if (level == 5) {
+        r.x = bb.x - 0.5f * bb.width;
+        r.y = bb.y - 0.5f * bb.height;
+        r.width = 2.f * bb.width;
+        r.height = 2.f * bb.height;
+    }
+    else
+        return bb;
+    if (fw > 0 && fh > 0) {
+        float x1 = r.x + r.width;
+        float y1 = r.y + r.height;
+        if (r.x < 0.f)
+            r.x = 0.f;
+        if (r.y < 0.f)
+            r.y = 0.f;
+        if (x1 > (float)fw)
+            x1 = (float)fw;
+        if (y1 > (float)fh)
+            y1 = (float)fh;
+        r.width = x1 > r.x ? x1 - r.x : 0.f;
+        r.height = y1 > r.y ? y1 - r.y : 0.f;
+    }
+    return r;
 }
 
 void trim(char *s)
@@ -224,7 +275,7 @@ const NvBufSurfaceParams *frame_buf(const NvMOTFrame *frame)
     return frame->bufferList[0];
 }
 
-const uint8_t *host_rgba(const NvBufSurfaceParams *p, int *pitch, int *is_dev)
+const uint8_t *rgba_for_hip(const NvBufSurfaceParams *p, int *pitch, int *is_dev)
 {
     *is_dev = 0;
     if (!p)
@@ -234,6 +285,15 @@ const uint8_t *host_rgba(const NvBufSurfaceParams *p, int *pitch, int *is_dev)
     *pitch = p->planeParams.pitch[0] ? (int)p->planeParams.pitch[0] : (int)p->pitch;
     if (*pitch <= 0)
         *pitch = (int)p->width * 4;
+    /* CUDA_DEVICE: mappedAddr.cudaPtr, or dataPtr that HIP reports as device. */
+    if (p->mappedAddr.cudaPtr) {
+        *is_dev = 1;
+        return static_cast<const uint8_t *>(p->mappedAddr.cudaPtr);
+    }
+    if (p->dataPtr && nvdcf_hip_ptr_is_device(p->dataPtr)) {
+        *is_dev = 1;
+        return static_cast<const uint8_t *>(p->dataPtr);
+    }
     if (p->mappedAddr.addr[0])
         return static_cast<const uint8_t *>(p->mappedAddr.addr[0]);
     return static_cast<const uint8_t *>(p->dataPtr);
@@ -359,11 +419,45 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
             drects.push_back(o.bbox);
             didx.push_back((int)d);
         }
+        const NvBufSurfaceParams *bp = frame_buf(frame);
+        int fw = bp ? (int)bp->width : 0;
+        int fh = bp ? (int)bp->height : 0;
+        std::vector<uint8_t> host_copy;
+        NvBufSurfaceParams host_params{};
+        NvBufSurfaceParams *host_slot = nullptr;
+        NvMOTFrame pix_storage{};
+        const NvMOTFrame *pix = frame;
+        if (bp) {
+            const void *cpu = bp->mappedAddr.addr[0] ? bp->mappedAddr.addr[0] : bp->dataPtr;
+            if (cpu && nvdcf_hip_ptr_is_device(cpu)) {
+                int pitch =
+                    bp->planeParams.pitch[0] ? (int)bp->planeParams.pitch[0] : (int)bp->pitch;
+                if (pitch <= 0)
+                    pitch = (int)bp->width * 4;
+                size_t nbytes = (size_t)pitch * (size_t)bp->height;
+                host_copy.resize(nbytes);
+                pix_storage = *frame;
+                pix_storage.bufferList = nullptr;
+                pix_storage.numBuffers = 0;
+                pix = &pix_storage;
+                if (nbytes && nvdcf_hip_d2h(cpu, host_copy.data(), nbytes)) {
+                    host_params = *bp;
+                    host_params.dataPtr = host_copy.data();
+                    std::memset(&host_params.mappedAddr, 0, sizeof host_params.mappedAddr);
+                    host_slot = &host_params;
+                    pix_storage.numBuffers = 1;
+                    pix_storage.bufferList = &host_slot;
+                }
+            }
+        }
+        std::vector<NvMOTRect> frects(drects.size());
+        for (size_t j = 0; j < drects.size(); ++j)
+            frects[j] = feature_window(drects[j], c->featureLevel, fw, fh);
         std::vector<DcfAppearance> dfeat(drects.size());
         std::vector<char> dvalid(drects.size(), 0);
         bool any_feat = false;
         for (size_t j = 0; j < drects.size(); ++j) {
-            if (dcf_extract(frame, drects[j], &dfeat[j])) {
+            if (dcf_extract(pix, frects[j], &dfeat[j])) {
                 dvalid[j] = 1;
                 any_feat = true;
             }
@@ -371,15 +465,14 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
         std::vector<float> hip_ncc;
         if (c->useHip && any_feat && !ids.empty() && !drects.empty()) {
             int pitch = 0, is_dev = 0;
-            const NvBufSurfaceParams *bp = frame_buf(frame);
-            const uint8_t *rgba = host_rgba(bp, &pitch, &is_dev);
+            const uint8_t *rgba = rgba_for_hip(bp, &pitch, &is_dev);
             if (rgba && bp) {
                 std::vector<float> boxes(drects.size() * 4);
                 for (size_t j = 0; j < drects.size(); ++j) {
-                    boxes[j * 4 + 0] = drects[j].x;
-                    boxes[j * 4 + 1] = drects[j].y;
-                    boxes[j * 4 + 2] = drects[j].width;
-                    boxes[j * 4 + 3] = drects[j].height;
+                    boxes[j * 4 + 0] = frects[j].x;
+                    boxes[j * 4 + 1] = frects[j].y;
+                    boxes[j * 4 + 2] = frects[j].width;
+                    boxes[j * 4 + 3] = frects[j].height;
                 }
                 std::vector<float> crops(drects.size() * DCF_FEAT * DCF_FEAT);
                 if (nvdcf_hip_crop_gray(rgba, pitch, (int)bp->width, (int)bp->height, is_dev,
@@ -462,7 +555,7 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
                 float conf = 0.f;
                 NvMOTRect loc = t.kf.rect();
                 if (t.filt.inited &&
-                    dcf_localize(t.filt, frame, t.kf.rect(), c->padScale, &loc, &conf) &&
+                    dcf_localize(t.filt, pix, t.kf.rect(), c->padScale, &loc, &conf) &&
                     conf >= c->minVisual) {
                     t.kf.update(loc);
                     t.confidence = conf;

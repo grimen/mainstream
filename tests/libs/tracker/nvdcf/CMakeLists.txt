@@ -13,6 +13,7 @@ if(TARGET nvmot_nvdcf_hip)
       test_nvdcf_gpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes
       ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../src/libs/tracker/nvdcf)
     target_link_libraries(test_nvdcf_gpu PRIVATE nvmot_nvdcf)
+    target_compile_definitions(test_nvdcf_gpu PRIVATE __HIP_PLATFORM_AMD__)
     target_compile_options(test_nvdcf_gpu PRIVATE -Wall -Wextra -Werror)
     set_target_properties(test_nvdcf_gpu PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
     if(NOT CMAKE_HIP_ARCHITECTURES)

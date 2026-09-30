@@ -6,8 +6,11 @@
 #include "nvdstracker.h"
 #include "dcf_hip.h"
 
+#include <hip/hip_runtime.h>
+
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -184,6 +187,109 @@ int main()
     CHECK(nvdcf_hip_hits() > hits0, "HIP correlation path ran");
 
     NvMOT_DeInit(ctx);
+
+    /* Same center/ring fixture as the CPU test. Pixels live in CUDA_DEVICE
+     * memory (cudaPtr); the host map is only so the CPU color score can run. */
+    struct DevPixels {
+        void *ptr = nullptr;
+        size_t cap = 0;
+        ~DevPixels()
+        {
+            if (ptr)
+                (void)hipFree(ptr);
+        }
+        bool upload(RgbaBuf &img)
+        {
+            if (cap < img.px.size()) {
+                if (ptr)
+                    (void)hipFree(ptr);
+                ptr = nullptr;
+                cap = 0;
+                if (hipMalloc(&ptr, img.px.size()) != hipSuccess)
+                    return false;
+                cap = img.px.size();
+            }
+            if (hipMemcpy(ptr, img.px.data(), img.px.size(), hipMemcpyHostToDevice) != hipSuccess)
+                return false;
+            img.params.dataPtr = ptr;
+            img.params.mappedAddr.cudaPtr = ptr;
+            img.params.mappedAddr.addr[0] = img.px.data();
+            return img.params.mappedAddr.cudaPtr != nullptr;
+        }
+    };
+    DevPixels dev;
+    const NvMOTRect box{16.f, 16.f, 32.f, 32.f};
+    const NvMOTRect center{24.f, 24.f, 16.f, 16.f};
+    const NvMOTRect probe{0.f, 0.f, 16.f, 16.f};
+    auto gpu_keeps = [&](const char *level_line, uint8_t R, uint8_t G, uint8_t B) {
+        NvMOTConfig cfg{};
+        cfg.computeConfig = NVMOTCOMP_GPU;
+        cfg.maxStreams = 2;
+        NvMOTContextHandle gctx = nullptr;
+        NvMOTConfigResponse resp{};
+        CHECK(NvMOT_Init(&cfg, &gctx, &resp) == NvMOTStatus_OK, "gpu feature init");
+        std::string s = "useColorNames=1\nuseHog=0\n"
+                        "matchingScoreWeight4Iou=0\n"
+                        "matchingScoreWeight4Visual=1\n"
+                        "matchingScoreWeight4Dcf=0\n"
+                        "matchingScoreWeight4Hog=0\n"
+                        "minMatchingScore4Iou=1\n"
+                        "minMatchingScore4Visual=0.8\n"
+                        "minMatchingScore4Overall=0\n"
+                        "probationAge=1\n";
+        if (level_line)
+            s += level_line;
+        CHECK(gctx && NvMOT_UpdateParams(gctx, s) == NvMOTStatus_OK, "gpu feature cfg");
+        if (!gctx)
+            return false;
+        Batch gb;
+        gb.alloc(1);
+        RgbaBuf img;
+        img.alloc(64, 64);
+        img.fill({0.f, 0.f, 64.f, 64.f}, 0, 255, 0);
+        img.fill(box, 0, 0, 255);
+        img.fill(center, 255, 0, 0);
+        CHECK(dev.upload(img), "upload learn CUDA_DEVICE");
+        DetFrame learn;
+        learn.set(7, 1, {{0, box, 0.95f}});
+        learn.attach(&img);
+        NvMOTProcessParams p1{1, &learn.f};
+        CHECK(NvMOT_Process(gctx, &p1, &gb.b) == NvMOTStatus_OK, "gpu learn");
+        uint64_t id = id_of(gb.lists[0], &learn.dets[0]);
+        RgbaBuf probe_img;
+        probe_img.alloc(64, 64);
+        probe_img.fill({0.f, 0.f, 64.f, 64.f}, R, G, B);
+        CHECK(dev.upload(probe_img), "upload probe CUDA_DEVICE");
+        DetFrame pr;
+        pr.set(7, 2, {{0, probe, 0.95f}});
+        pr.attach(&probe_img);
+        NvMOTProcessParams p2{1, &pr.f};
+        CHECK(NvMOT_Process(gctx, &p2, &gb.b) == NvMOTStatus_OK, "gpu probe");
+        uint64_t id2 = id_of(gb.lists[0], &pr.dets[0]);
+        NvMOT_DeInit(gctx);
+        return id != 0 && id2 == id;
+    };
+    unsigned long long hits_before = nvdcf_hip_hits();
+    bool l1_red = gpu_keeps("featureImgSizeLevel=1\n", 255, 0, 0);
+    bool l1_blue = gpu_keeps("featureImgSizeLevel=1\n", 0, 0, 255);
+    bool l1_green = gpu_keeps("featureImgSizeLevel=1\n", 0, 255, 0);
+    bool l5_red = gpu_keeps("featureImgSizeLevel=5\n", 255, 0, 0);
+    bool l5_blue = gpu_keeps("featureImgSizeLevel=5\n", 0, 0, 255);
+    bool l5_green = gpu_keeps("featureImgSizeLevel=5\n", 0, 255, 0);
+    bool l3_red = gpu_keeps("featureImgSizeLevel=3\n", 255, 0, 0);
+    bool l3_blue = gpu_keeps("featureImgSizeLevel=3\n", 0, 0, 255);
+    bool l3_green = gpu_keeps("featureImgSizeLevel=3\n", 0, 255, 0);
+    bool def_red = gpu_keeps(nullptr, 255, 0, 0);
+    bool def_blue = gpu_keeps(nullptr, 0, 0, 255);
+    bool def_green = gpu_keeps(nullptr, 0, 255, 0);
+    CHECK(l1_red && !l1_blue && !l1_green, "GPU level 1 follows the center");
+    CHECK(l5_green && !l5_red && !l5_blue, "GPU level 5 follows the outer ring");
+    CHECK(l1_red != l5_red || l1_green != l5_green, "GPU level 1 and 5 color scores differ");
+    CHECK(l3_blue && !l3_red && !l3_green, "GPU level 3 follows the full box");
+    CHECK(l3_red == def_red && l3_blue == def_blue && l3_green == def_green,
+          "GPU level 3 matches pre-change full-box extraction");
+    CHECK(nvdcf_hip_hits() > hits_before, "HIP crop ran on the CUDA_DEVICE surface");
+
     if (g_fail) {
         fprintf(stderr, "\n%d FAILURES\n", g_fail);
         return 1;
