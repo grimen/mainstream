@@ -2,7 +2,7 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0)
 pkg_check_modules(YAML REQUIRED IMPORTED_TARGET yaml-cpp)
-add_library(gstelements_ds3d STATIC gstnvds3dfilter.c ds3d_pc.c ds3d_cfg.cpp ds3d_hip.c)
+add_library(gstelements_ds3d STATIC gstnvds3dfilter.c gstnvds3dmixer.c ds3d_pc.c ds3d_cfg.cpp ds3d_hip.c)
 target_include_directories(gstelements_ds3d PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gstelements_ds3d PUBLIC PkgConfig::GST PkgConfig::YAML)
 target_compile_options(gstelements_ds3d PRIVATE -Wall -Wextra -Werror)

@@ -3,8 +3,10 @@
 /*
  * YAML for nvds3dfilter/bridge/mixer. GObject keys are config-file /
  * config-content (DS 9.1). v1 body: transform identity|scale, scale,
- * mem_type cpu|gpu, gpu_id. Unknown keys warn+continue. custom_lib_path
- * is ignored (built-in identity/scale; no NVIDIA CUDA custom libs).
+ * mem_type cpu|gpu, gpu_id. Mixer also stores config_body.force_sync
+ * (default false) and config_body.timeout (milliseconds, default 33).
+ * Unknown keys warn+continue. custom_lib_path is ignored (built-in
+ * identity/scale; no NVIDIA CUDA custom libs).
  */
 #include "ds3d_cfg.h"
 
@@ -22,6 +24,8 @@ extern "C" void gst_nvds3d_cfg_init(GstNvDs3dCfg *cfg)
     cfg->scale = 1.0f;
     cfg->mem = GST_NVDS3D_MEM_CPU;
     cfg->gpu_id = 0;
+    cfg->force_sync = FALSE;
+    cfg->timeout_ms = 33;
 }
 
 static bool node_str(const YAML::Node &n, const char *key, std::string *out)
@@ -63,6 +67,32 @@ static bool node_u32(const YAML::Node &n, const char *key, unsigned *out)
     }
 }
 
+static bool node_bool(const YAML::Node &n, const char *key, bool *out)
+{
+    if (!n || !n[key] || n[key].IsNull())
+        return false;
+    try {
+        *out = n[key].as<bool>();
+        return true;
+    }
+    catch (...) {
+        try {
+            std::string s = n[key].as<std::string>();
+            if (s == "true" || s == "True" || s == "yes" || s == "1") {
+                *out = true;
+                return true;
+            }
+            if (s == "false" || s == "False" || s == "no" || s == "0") {
+                *out = false;
+                return true;
+            }
+        }
+        catch (...) {
+        }
+        return false;
+    }
+}
+
 static GstNvDs3dXform parse_xform(const std::string &s)
 {
     if (s == "scale")
@@ -82,6 +112,7 @@ static void apply_body(const YAML::Node &body, GstNvDs3dCfg *out)
     std::string s;
     float f = 1.0f;
     unsigned u = 0;
+    bool b = false;
     if (node_str(body, "transform", &s))
         out->xform = parse_xform(s);
     if (node_f32(body, "scale", &f))
@@ -90,6 +121,10 @@ static void apply_body(const YAML::Node &body, GstNvDs3dCfg *out)
         out->mem = parse_mem(s);
     if (node_u32(body, "gpu_id", &u) || node_u32(body, "gpu-id", &u))
         out->gpu_id = u;
+    if (node_bool(body, "force_sync", &b) || node_bool(body, "force-sync", &b))
+        out->force_sync = b ? TRUE : FALSE;
+    if (node_u32(body, "timeout", &u))
+        out->timeout_ms = u;
 }
 
 static gboolean parse_docs(const std::string &yaml, GstNvDs3dCfg *out)

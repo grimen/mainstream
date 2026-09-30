@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvds3dfilter / nvds3dbridge / nvds3dmixer — YAML-configured dummy
- * XYZ point-cloud transform. Frozen includes/ds3d is read-only; this
- * does not compile NVIDIA CUDA lidar fusion or cuda_utils.h. v1 is
- * identity/passthrough plus scale. Bridge and mixer are thin aliases.
+ * nvds3dfilter / nvds3dbridge — YAML-configured XYZ point-cloud
+ * transform. Frozen includes/ds3d is read-only; this does not compile
+ * NVIDIA CUDA lidar fusion or cuda_utils.h. v1 is identity/passthrough
+ * plus scale. Bridge is a thin alias. The mixer is a separate element.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -14,6 +14,7 @@
 #include "ds3d_hip.h"
 #include "ds3d_pc.h"
 #include "gstnvds3dfilter.h"
+#include "gstnvds3dmixer.h"
 
 #include <string.h>
 
@@ -187,8 +188,8 @@ static void gst_nvds3dfilter_init(GstNvDs3dFilter *self)
 
 gboolean gst_nvds3d_register(GstPlugin *plugin)
 {
-    /* Bridge/mixer are v1 aliases of the filter (single sink, XYZ passthrough). */
+    /* Bridge stays a single-sink alias. Mixer is its own N-pad element. */
     return gst_element_register(plugin, "nvds3dfilter", GST_RANK_PRIMARY, GST_TYPE_NVDS3DFILTER) &&
            gst_element_register(plugin, "nvds3dbridge", GST_RANK_PRIMARY, GST_TYPE_NVDS3DFILTER) &&
-           gst_element_register(plugin, "nvds3dmixer", GST_RANK_PRIMARY, GST_TYPE_NVDS3DFILTER);
+           gst_element_register(plugin, "nvds3dmixer", GST_RANK_PRIMARY, GST_TYPE_NVDS3DMIXER);
 }

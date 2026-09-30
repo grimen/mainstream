@@ -16,6 +16,8 @@ typedef struct {
     gfloat scale;
     GstNvDs3dMem mem;
     guint gpu_id;
+    gboolean force_sync; /* config_body.force_sync, default false */
+    guint timeout_ms;    /* config_body.timeout milliseconds, default 33 */
 } GstNvDs3dCfg;
 
 void gst_nvds3d_cfg_init(GstNvDs3dCfg *cfg);
