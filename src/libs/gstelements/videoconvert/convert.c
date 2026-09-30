@@ -122,6 +122,17 @@ static void sample_rgb(const GstVideoFrame *f, gint x, gint y, guint8 *r, guint8
         yuv_to_rgb(Y, U, V, r, g, b);
         return;
     }
+    if (fmt == GST_VIDEO_FORMAT_UYVY) {
+        guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+        gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+        gint pair = x & ~1;
+        guint8 *px = p + y * stride + pair * 2;
+        gint U = px[0];
+        gint Y = (x & 1) ? px[3] : px[1];
+        gint V = px[2];
+        yuv_to_rgb(Y, U, V, r, g, b);
+        return;
+    }
     if (fmt == GST_VIDEO_FORMAT_GRAY8) {
         guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
         guint8 Y = p[y * (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0) + x];
@@ -189,6 +200,24 @@ static void store_rgb(GstVideoFrame *f, gint x, gint y, guint8 r, guint8 g, guin
         if (((x | y) & 1) == 0) {
             up[(y / 2) * (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 1) + (x / 2)] = U;
             vp[(y / 2) * (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 2) + (x / 2)] = V;
+        }
+        return;
+    }
+    if (fmt == GST_VIDEO_FORMAT_UYVY) {
+        guint8 Y, U, V;
+        rgb_to_yuv(r, g, b, &Y, &U, &V);
+        guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+        gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+        gint pair = x & ~1;
+        guint8 *px = p + y * stride + pair * 2;
+        if (x & 1)
+            px[3] = Y;
+        else
+            px[1] = Y;
+        /* Chroma is shared by the pair. Write U,V on even x, same as NV12. */
+        if ((x & 1) == 0) {
+            px[0] = U;
+            px[2] = V;
         }
         return;
     }

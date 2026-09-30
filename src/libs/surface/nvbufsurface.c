@@ -68,6 +68,13 @@ int nvbuf_format_planes(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h, uin
             pp->height[0] = h;
             pp->bytesPerPix[0] = 1;
             break;
+        case NVBUF_COLOR_FORMAT_UYVY:
+            /* Packed 4:2:2: one plane, U Y0 V Y1, two bytes per pixel. */
+            pp->num_planes = 1;
+            pp->width[0] = w;
+            pp->height[0] = h;
+            pp->bytesPerPix[0] = 2;
+            break;
         case NVBUF_COLOR_FORMAT_NV12:
         case NVBUF_COLOR_FORMAT_NV12_ER:
         case NVBUF_COLOR_FORMAT_NV12_709:

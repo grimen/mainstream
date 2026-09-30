@@ -8,6 +8,8 @@
  * GRAY8→RGBA replicates Y to R=G=B (convert.c sample_rgb), not BT.601 YUV.
  * RGBA→I420 uses host rgb_to_yuv BT.601 limited integers.
  * I420↔NV12 is planar Y copy + UV pack/unpack (host match on UV=128 gray).
+ * UYVY (8-bit 4:2:2, bytes U Y0 V Y1) ↔ NV12 and ↔ RGBA matches host
+ * gst_nv_convert_frame. Pre-change UYVY samples as RGB 0.
  */
 #include <stdio.h>
 #include <string.h>
@@ -1798,6 +1800,214 @@ static void test_element_device_no_host_upload(void)
     gst_caps_unref(caps);
 }
 
+static void fill_uyvy_pattern(GstVideoFrame *f)
+{
+    int w = (int)GST_VIDEO_FRAME_WIDTH(f);
+    int h = (int)GST_VIDEO_FRAME_HEIGHT(f);
+    guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x += 2) {
+            guint8 *px = p + y * stride + x * 2;
+            px[0] = (guint8)(70 + (x % 40));
+            px[1] = (guint8)(48 + y * 5 + x);
+            px[2] = (guint8)(180 + (y % 20));
+            px[3] = (guint8)(60 + y * 5 + x);
+        }
+    }
+}
+
+static int rgba_rgb_is_zero(const GstVideoFrame *f)
+{
+    int w = (int)GST_VIDEO_FRAME_WIDTH(f);
+    int h = (int)GST_VIDEO_FRAME_HEIGHT(f);
+    const guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const guint8 *px = p + y * stride + x * 4;
+            if (px[0] | px[1] | px[2])
+                return 0;
+        }
+    return 1;
+}
+
+static int nv12_planes_same(const GstVideoFrame *a, const GstVideoFrame *b)
+{
+    int w = (int)GST_VIDEO_FRAME_WIDTH(a);
+    int h = (int)GST_VIDEO_FRAME_HEIGHT(a);
+    const guint8 *ya = GST_VIDEO_FRAME_PLANE_DATA(a, 0);
+    const guint8 *yb = GST_VIDEO_FRAME_PLANE_DATA(b, 0);
+    const guint8 *ua = GST_VIDEO_FRAME_PLANE_DATA(a, 1);
+    const guint8 *ub = GST_VIDEO_FRAME_PLANE_DATA(b, 1);
+    gint ypa = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(a, 0);
+    gint ypb = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(b, 0);
+    gint uva = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(a, 1);
+    gint uvb = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(b, 1);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            if (ya[y * ypa + x] != yb[y * ypb + x])
+                return 0;
+    for (int y = 0; y < h / 2; y++)
+        for (int x = 0; x < w; x++)
+            if (ua[y * uva + x] != ub[y * uvb + x])
+                return 0;
+    return 1;
+}
+
+static int uyvy_plane_is_zero(const GstVideoFrame *f)
+{
+    int w = (int)GST_VIDEO_FRAME_WIDTH(f);
+    int h = (int)GST_VIDEO_FRAME_HEIGHT(f);
+    const guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w * 2; x++)
+            if (p[y * stride + x])
+                return 0;
+    return 1;
+}
+
+/* Even frames. HIP must match host. Host must not be the pre-change RGB-0 result. */
+static void test_hip_uyvy(void)
+{
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+
+    /* UYVY → RGBA, 16x8. */
+    {
+        GstVideoInfo in_i;
+        gst_video_info_set_format(&in_i, GST_VIDEO_FORMAT_UYVY, 16, 8);
+        GstBuffer *inb = gst_buffer_new_allocate(NULL, in_i.size, NULL);
+        GstVideoFrame inf;
+        CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_WRITE), "map uyvy 16x8");
+        fill_uyvy_pattern(&inf);
+        gst_video_frame_unmap(&inf);
+        CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_READ), "map uyvy 16x8 r");
+        GstVideoInfo oinfo, hinfo;
+        GstBuffer *ob = alloc_fmt(GST_VIDEO_FORMAT_RGBA, 16, 8, &oinfo);
+        GstBuffer *hb = alloc_fmt(GST_VIDEO_FORMAT_RGBA, 16, 8, &hinfo);
+        GstVideoFrame of, hf;
+        CHECK(gst_video_frame_map(&of, &oinfo, ob, GST_MAP_WRITE), "map uyvy rgba hip");
+        CHECK(gst_video_frame_map(&hf, &hinfo, hb, GST_MAP_WRITE), "map uyvy rgba host");
+        CHECK(gst_nv_convert_frame(&inf, &hf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "UYVY→RGBA host");
+        CHECK(!rgba_rgb_is_zero(&hf), "UYVY→RGBA host is not the pre-change zero RGB frame");
+        CHECK(gst_nv_convert_frame_hip(&inf, &of, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "UYVY→RGBA hip");
+        CHECK(rgba_planes_eq(&of, &hf, "UYVY→RGBA match"), "UYVY→RGBA match");
+        gst_video_frame_unmap(&inf);
+        gst_video_frame_unmap(&of);
+        gst_video_frame_unmap(&hf);
+        gst_buffer_unref(inb);
+        gst_buffer_unref(ob);
+        gst_buffer_unref(hb);
+    }
+
+    /* UYVY → NV12, 8x4. Differs from RGB 0 → NV12 (pre-change sample). */
+    {
+        GstVideoInfo in_i, rgba_i, zero_i;
+        gst_video_info_set_format(&in_i, GST_VIDEO_FORMAT_UYVY, 8, 4);
+        gst_video_info_set_format(&rgba_i, GST_VIDEO_FORMAT_RGBA, 8, 4);
+        GstBuffer *inb = gst_buffer_new_allocate(NULL, in_i.size, NULL);
+        GstBuffer *blackb = gst_buffer_new_allocate(NULL, rgba_i.size, NULL);
+        GstVideoFrame inf, blackf;
+        CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_WRITE), "map uyvy 8x4");
+        fill_uyvy_pattern(&inf);
+        gst_video_frame_unmap(&inf);
+        CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_READ), "map uyvy 8x4 r");
+        CHECK(gst_video_frame_map(&blackf, &rgba_i, blackb, GST_MAP_WRITE), "map rgb0");
+        memset(GST_VIDEO_FRAME_PLANE_DATA(&blackf, 0), 0,
+               (size_t)GST_VIDEO_FRAME_PLANE_STRIDE(&blackf, 0) * 4);
+        gst_video_frame_unmap(&blackf);
+        CHECK(gst_video_frame_map(&blackf, &rgba_i, blackb, GST_MAP_READ), "map rgb0 r");
+        GstVideoInfo oinfo, hinfo;
+        gst_video_info_set_format(&zero_i, GST_VIDEO_FORMAT_NV12, 8, 4);
+        GstBuffer *ob = alloc_fmt(GST_VIDEO_FORMAT_NV12, 8, 4, &oinfo);
+        GstBuffer *hb = alloc_fmt(GST_VIDEO_FORMAT_NV12, 8, 4, &hinfo);
+        GstBuffer *zb = gst_buffer_new_allocate(NULL, zero_i.size, NULL);
+        GstVideoFrame of, hf, zf;
+        CHECK(gst_video_frame_map(&of, &oinfo, ob, GST_MAP_WRITE), "map uyvy nv hip");
+        CHECK(gst_video_frame_map(&hf, &hinfo, hb, GST_MAP_WRITE), "map uyvy nv host");
+        CHECK(gst_video_frame_map(&zf, &zero_i, zb, GST_MAP_WRITE), "map rgb0 nv");
+        CHECK(gst_nv_convert_frame(&inf, &hf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "UYVY→NV12 host");
+        CHECK(gst_nv_convert_frame(&blackf, &zf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "RGB0→NV12 host");
+        CHECK(!nv12_planes_same(&hf, &zf), "UYVY→NV12 host is not the RGB-0 frame");
+        CHECK(gst_nv_convert_frame_hip(&inf, &of, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "UYVY→NV12 hip");
+        CHECK(nv12_planes_eq(&of, &hf, "UYVY→NV12 match"), "UYVY→NV12 match");
+        gst_video_frame_unmap(&inf);
+        gst_video_frame_unmap(&blackf);
+        gst_video_frame_unmap(&of);
+        gst_video_frame_unmap(&hf);
+        gst_video_frame_unmap(&zf);
+        gst_buffer_unref(inb);
+        gst_buffer_unref(blackb);
+        gst_buffer_unref(ob);
+        gst_buffer_unref(hb);
+        gst_buffer_unref(zb);
+    }
+
+    /* NV12 → UYVY, 8x4. */
+    {
+        GstVideoInfo in_i;
+        gst_video_info_set_format(&in_i, GST_VIDEO_FORMAT_NV12, 8, 4);
+        GstBuffer *inb = make_nv12_xy(8, 4);
+        GstVideoFrame inf;
+        CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_READ), "map nv12 uyvy");
+        GstVideoInfo oinfo, hinfo;
+        GstBuffer *ob = alloc_fmt(GST_VIDEO_FORMAT_UYVY, 8, 4, &oinfo);
+        GstBuffer *hb = alloc_fmt(GST_VIDEO_FORMAT_UYVY, 8, 4, &hinfo);
+        GstVideoFrame of, hf;
+        CHECK(gst_video_frame_map(&of, &oinfo, ob, GST_MAP_WRITE), "map nv uy hip");
+        CHECK(gst_video_frame_map(&hf, &hinfo, hb, GST_MAP_WRITE), "map nv uy host");
+        memset(GST_VIDEO_FRAME_PLANE_DATA(&hf, 0), 0,
+               (size_t)GST_VIDEO_FRAME_PLANE_STRIDE(&hf, 0) * 4);
+        CHECK(gst_nv_convert_frame(&inf, &hf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "NV12→UYVY host");
+        CHECK(!uyvy_plane_is_zero(&hf), "NV12→UYVY host is not the untouched zero plane");
+        CHECK(gst_nv_convert_frame_hip(&inf, &of, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "NV12→UYVY hip");
+        CHECK(packed_planes_eq(&of, &hf, "NV12→UYVY match"), "NV12→UYVY match");
+        gst_video_frame_unmap(&inf);
+        gst_video_frame_unmap(&of);
+        gst_video_frame_unmap(&hf);
+        gst_buffer_unref(inb);
+        gst_buffer_unref(ob);
+        gst_buffer_unref(hb);
+    }
+
+    /* RGBA → UYVY, 16x8. */
+    {
+        GstVideoInfo in_i;
+        gst_video_info_set_format(&in_i, GST_VIDEO_FORMAT_RGBA, 16, 8);
+        GstBuffer *inb = make_rgba_xy(16, 8);
+        GstVideoFrame inf;
+        CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_READ), "map rgba uyvy");
+        GstVideoInfo oinfo, hinfo;
+        GstBuffer *ob = alloc_fmt(GST_VIDEO_FORMAT_UYVY, 16, 8, &oinfo);
+        GstBuffer *hb = alloc_fmt(GST_VIDEO_FORMAT_UYVY, 16, 8, &hinfo);
+        GstVideoFrame of, hf;
+        CHECK(gst_video_frame_map(&of, &oinfo, ob, GST_MAP_WRITE), "map rgba uy hip");
+        CHECK(gst_video_frame_map(&hf, &hinfo, hb, GST_MAP_WRITE), "map rgba uy host");
+        memset(GST_VIDEO_FRAME_PLANE_DATA(&hf, 0), 0,
+               (size_t)GST_VIDEO_FRAME_PLANE_STRIDE(&hf, 0) * 8);
+        CHECK(gst_nv_convert_frame(&inf, &hf, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "RGBA→UYVY host");
+        CHECK(!uyvy_plane_is_zero(&hf), "RGBA→UYVY host is not the untouched zero plane");
+        CHECK(gst_nv_convert_frame_hip(&inf, &of, &unset, &unset, 0, 0, TRUE) == TRUE,
+              "RGBA→UYVY hip");
+        CHECK(packed_planes_eq(&of, &hf, "RGBA→UYVY match"), "RGBA→UYVY match");
+        gst_video_frame_unmap(&inf);
+        gst_video_frame_unmap(&of);
+        gst_video_frame_unmap(&hf);
+        gst_buffer_unref(inb);
+        gst_buffer_unref(ob);
+        gst_buffer_unref(hb);
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -1930,6 +2140,7 @@ int main(int argc, char **argv)
     test_hip_i420_to_rgba();
     test_hip_packed_rgb();
     test_hip_yuv_inverses();
+    test_hip_uyvy();
 
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);

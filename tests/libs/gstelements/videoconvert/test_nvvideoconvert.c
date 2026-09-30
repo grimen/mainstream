@@ -150,8 +150,8 @@ static void test_caps_v1_formats(void)
     GstPad *sink = gst_element_get_static_pad(e, "sink");
     GstCaps *caps = gst_pad_get_pad_template_caps(sink);
     CHECK(caps != NULL, "sink caps");
-    static const char *fmts[] = {"NV12", "I420", "RGBA", "BGRx", "RGB", "BGR", "GRAY8"};
-    for (int i = 0; i < 7; i++) {
+    static const char *fmts[] = {"NV12", "I420", "RGBA", "BGRx", "RGB", "BGR", "GRAY8", "UYVY"};
+    for (int i = 0; i < 8; i++) {
         GstCaps *one = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, fmts[i], "width",
                                            G_TYPE_INT, 64, "height", G_TYPE_INT, 64, "framerate",
                                            GST_TYPE_FRACTION, 30, 1, NULL);
@@ -368,6 +368,206 @@ static void test_vpp_nv12_to_rgba(void)
 
 /* The converter advertises scale support, so downstream fixed-size caps
  * must negotiate a different size from the upstream frame. */
+/* UYVY is one plane, macropixel U Y0 V Y1. Pre-change sample_rgb returns RGB 0
+ * and store_rgb writes nothing, so these checks fail on the unchanged converter. */
+static void fill_uyvy_pattern(GstVideoFrame *f)
+{
+    int w = (int)GST_VIDEO_FRAME_WIDTH(f);
+    int h = (int)GST_VIDEO_FRAME_HEIGHT(f);
+    guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x += 2) {
+            guint8 *px = p + y * stride + x * 2;
+            px[0] = (guint8)(70 + (x % 40));
+            px[1] = (guint8)(48 + y * 5 + x);
+            px[2] = (guint8)(180 + (y % 20));
+            px[3] = (guint8)(60 + y * 5 + x);
+        }
+    }
+}
+
+static int rgba_rgb_is_zero(const GstVideoFrame *f)
+{
+    int w = (int)GST_VIDEO_FRAME_WIDTH(f);
+    int h = (int)GST_VIDEO_FRAME_HEIGHT(f);
+    const guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const guint8 *px = p + y * stride + x * 4;
+            if (px[0] | px[1] | px[2])
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static int uyvy_plane_is_zero(const GstVideoFrame *f)
+{
+    int w = (int)GST_VIDEO_FRAME_WIDTH(f);
+    int h = (int)GST_VIDEO_FRAME_HEIGHT(f);
+    const guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w * 2; x++) {
+            if (p[y * stride + x])
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static int nv12_planes_differ(const GstVideoFrame *a, const GstVideoFrame *b)
+{
+    int w = (int)GST_VIDEO_FRAME_WIDTH(a);
+    int h = (int)GST_VIDEO_FRAME_HEIGHT(a);
+    const guint8 *ya = GST_VIDEO_FRAME_PLANE_DATA(a, 0);
+    const guint8 *yb = GST_VIDEO_FRAME_PLANE_DATA(b, 0);
+    const guint8 *ua = GST_VIDEO_FRAME_PLANE_DATA(a, 1);
+    const guint8 *ub = GST_VIDEO_FRAME_PLANE_DATA(b, 1);
+    gint ypa = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(a, 0);
+    gint ypb = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(b, 0);
+    gint uva = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(a, 1);
+    gint uvb = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(b, 1);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            if (ya[y * ypa + x] != yb[y * ypb + x])
+                return 1;
+    for (int y = 0; y < h / 2; y++)
+        for (int x = 0; x < w; x++)
+            if (ua[y * uva + x] != ub[y * uvb + x])
+                return 1;
+    return 0;
+}
+
+static void test_uyvy_host(void)
+{
+    GstNvCrop z = {0};
+
+    /* Bright UYVY must not sample as RGB 0. */
+    {
+        GstVideoInfo in_i, out_i;
+        gst_video_info_set_format(&in_i, GST_VIDEO_FORMAT_UYVY, 8, 4);
+        gst_video_info_set_format(&out_i, GST_VIDEO_FORMAT_RGBA, 8, 4);
+        GstBuffer *inb = gst_buffer_new_allocate(NULL, in_i.size, NULL);
+        GstBuffer *outb = gst_buffer_new_allocate(NULL, out_i.size, NULL);
+        GstVideoFrame in_f, out_f;
+        CHECK(gst_video_frame_map(&in_f, &in_i, inb, GST_MAP_WRITE), "map uyvy rgba in");
+        fill_uyvy_pattern(&in_f);
+        gst_video_frame_unmap(&in_f);
+        CHECK(gst_video_frame_map(&in_f, &in_i, inb, GST_MAP_READ), "map uyvy rgba r");
+        CHECK(gst_video_frame_map(&out_f, &out_i, outb, GST_MAP_WRITE), "map uyvy rgba out");
+        CHECK(gst_nv_convert_frame(&in_f, &out_f, &z, &z, 0, 0, TRUE), "UYVY→RGBA host");
+        CHECK(!rgba_rgb_is_zero(&out_f), "UYVY→RGBA is not the pre-change zero RGB frame");
+        gst_video_frame_unmap(&in_f);
+        gst_video_frame_unmap(&out_f);
+        gst_buffer_unref(inb);
+        gst_buffer_unref(outb);
+    }
+
+    /* UYVY→NV12 must differ from converting RGB 0 (the pre-change sample). */
+    {
+        GstVideoInfo uy_i, nv_i, rgba_i;
+        gst_video_info_set_format(&uy_i, GST_VIDEO_FORMAT_UYVY, 8, 4);
+        gst_video_info_set_format(&nv_i, GST_VIDEO_FORMAT_NV12, 8, 4);
+        gst_video_info_set_format(&rgba_i, GST_VIDEO_FORMAT_RGBA, 8, 4);
+        GstBuffer *uyb = gst_buffer_new_allocate(NULL, uy_i.size, NULL);
+        GstBuffer *nvb = gst_buffer_new_allocate(NULL, nv_i.size, NULL);
+        GstBuffer *blackb = gst_buffer_new_allocate(NULL, rgba_i.size, NULL);
+        GstBuffer *zeronv = gst_buffer_new_allocate(NULL, nv_i.size, NULL);
+        GstVideoFrame uyf, nvf, blackf, zeronvf;
+        CHECK(gst_video_frame_map(&uyf, &uy_i, uyb, GST_MAP_WRITE), "map uyvy nv in");
+        fill_uyvy_pattern(&uyf);
+        gst_video_frame_unmap(&uyf);
+        CHECK(gst_video_frame_map(&uyf, &uy_i, uyb, GST_MAP_READ), "map uyvy nv r");
+        CHECK(gst_video_frame_map(&nvf, &nv_i, nvb, GST_MAP_WRITE), "map uyvy nv out");
+        CHECK(gst_video_frame_map(&blackf, &rgba_i, blackb, GST_MAP_WRITE), "map zero rgba");
+        memset(GST_VIDEO_FRAME_PLANE_DATA(&blackf, 0), 0,
+               (size_t)GST_VIDEO_FRAME_PLANE_STRIDE(&blackf, 0) * 4);
+        gst_video_frame_unmap(&blackf);
+        CHECK(gst_video_frame_map(&blackf, &rgba_i, blackb, GST_MAP_READ), "map zero rgba r");
+        CHECK(gst_video_frame_map(&zeronvf, &nv_i, zeronv, GST_MAP_WRITE), "map zero nv");
+        CHECK(gst_nv_convert_frame(&uyf, &nvf, &z, &z, 0, 0, TRUE), "UYVY→NV12 host");
+        CHECK(gst_nv_convert_frame(&blackf, &zeronvf, &z, &z, 0, 0, TRUE), "RGB0→NV12 host");
+        CHECK(nv12_planes_differ(&nvf, &zeronvf), "UYVY→NV12 is not the RGB-0 frame");
+        gst_video_frame_unmap(&uyf);
+        gst_video_frame_unmap(&nvf);
+        gst_video_frame_unmap(&blackf);
+        gst_video_frame_unmap(&zeronvf);
+        gst_buffer_unref(uyb);
+        gst_buffer_unref(nvb);
+        gst_buffer_unref(blackb);
+        gst_buffer_unref(zeronv);
+    }
+
+    /* NV12→UYVY must write the plane (pre-change store_rgb is a no-op). */
+    {
+        GstVideoInfo nv_i, uy_i;
+        gst_video_info_set_format(&nv_i, GST_VIDEO_FORMAT_NV12, 16, 8);
+        gst_video_info_set_format(&uy_i, GST_VIDEO_FORMAT_UYVY, 16, 8);
+        GstBuffer *nvb = gst_buffer_new_allocate(NULL, nv_i.size, NULL);
+        GstBuffer *uyb = gst_buffer_new_allocate(NULL, uy_i.size, NULL);
+        GstVideoFrame nvf, uyf;
+        CHECK(gst_video_frame_map(&nvf, &nv_i, nvb, GST_MAP_WRITE), "map nv uy in");
+        fill_nv12_y(&nvf, 81);
+        {
+            guint8 *uv = GST_VIDEO_FRAME_PLANE_DATA(&nvf, 1);
+            gint uvp = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(&nvf, 1);
+            for (int y = 0; y < 4; y++)
+                for (int x = 0; x < 16; x += 2) {
+                    uv[y * uvp + x] = 90;
+                    uv[y * uvp + x + 1] = 240;
+                }
+        }
+        gst_video_frame_unmap(&nvf);
+        CHECK(gst_video_frame_map(&nvf, &nv_i, nvb, GST_MAP_READ), "map nv uy r");
+        CHECK(gst_video_frame_map(&uyf, &uy_i, uyb, GST_MAP_WRITE), "map nv uy out");
+        memset(GST_VIDEO_FRAME_PLANE_DATA(&uyf, 0), 0,
+               (size_t)GST_VIDEO_FRAME_PLANE_STRIDE(&uyf, 0) * 8);
+        CHECK(gst_nv_convert_frame(&nvf, &uyf, &z, &z, 0, 0, TRUE), "NV12→UYVY host");
+        CHECK(!uyvy_plane_is_zero(&uyf), "NV12→UYVY is not the untouched zero plane");
+        gst_video_frame_unmap(&nvf);
+        gst_video_frame_unmap(&uyf);
+        gst_buffer_unref(nvb);
+        gst_buffer_unref(uyb);
+    }
+
+    /* RGBA→UYVY must write the plane. */
+    {
+        GstVideoInfo rgba_i, uy_i;
+        gst_video_info_set_format(&rgba_i, GST_VIDEO_FORMAT_RGBA, 16, 8);
+        gst_video_info_set_format(&uy_i, GST_VIDEO_FORMAT_UYVY, 16, 8);
+        GstBuffer *rgbb = gst_buffer_new_allocate(NULL, rgba_i.size, NULL);
+        GstBuffer *uyb = gst_buffer_new_allocate(NULL, uy_i.size, NULL);
+        GstVideoFrame rgbf, uyf;
+        CHECK(gst_video_frame_map(&rgbf, &rgba_i, rgbb, GST_MAP_WRITE), "map rgba uy in");
+        {
+            guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(&rgbf, 0);
+            gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(&rgbf, 0);
+            for (int y = 0; y < 8; y++)
+                for (int x = 0; x < 16; x++) {
+                    guint8 *px = p + y * stride + x * 4;
+                    px[0] = (guint8)(x * 15 + 8);
+                    px[1] = (guint8)(y * 20 + 4);
+                    px[2] = 40;
+                    px[3] = 255;
+                }
+        }
+        gst_video_frame_unmap(&rgbf);
+        CHECK(gst_video_frame_map(&rgbf, &rgba_i, rgbb, GST_MAP_READ), "map rgba uy r");
+        CHECK(gst_video_frame_map(&uyf, &uy_i, uyb, GST_MAP_WRITE), "map rgba uy out");
+        memset(GST_VIDEO_FRAME_PLANE_DATA(&uyf, 0), 0,
+               (size_t)GST_VIDEO_FRAME_PLANE_STRIDE(&uyf, 0) * 8);
+        CHECK(gst_nv_convert_frame(&rgbf, &uyf, &z, &z, 0, 0, TRUE), "RGBA→UYVY host");
+        CHECK(!uyvy_plane_is_zero(&uyf), "RGBA→UYVY is not the untouched zero plane");
+        gst_video_frame_unmap(&rgbf);
+        gst_video_frame_unmap(&uyf);
+        gst_buffer_unref(rgbb);
+        gst_buffer_unref(uyb);
+    }
+}
+
 static void test_pipeline_scaling_negotiation(void)
 {
     GError *err = NULL;
@@ -471,6 +671,7 @@ int main(int argc, char **argv)
     test_dma_drm_frame_size();
     test_runtime_passthrough_properties();
     test_nv12_to_rgba_black();
+    test_uyvy_host();
     test_identity_rgba();
     test_vpp_nv12_to_rgba();
     test_pipeline_scaling_negotiation();

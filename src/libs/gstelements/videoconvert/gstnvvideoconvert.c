@@ -88,7 +88,7 @@ enum {
 #define DEFAULT_DISABLE_PASSTHROUGH FALSE
 #define DEFAULT_COPY_HW 1
 
-#define FORMATS "NV12, I420, RGBA, BGRx, RGB, BGR, GRAY8"
+#define FORMATS "NV12, I420, RGBA, BGRx, RGB, BGR, GRAY8, UYVY"
 
 static GstStaticPadTemplate sink_tmpl = GST_STATIC_PAD_TEMPLATE(
     "sink", GST_PAD_SINK, GST_PAD_ALWAYS,
@@ -280,6 +280,7 @@ static gboolean gst_nvvideoconvert_info_from_caps(GstVideoInfo *info, GstCaps *c
             case GST_VIDEO_FORMAT_RGB:
             case GST_VIDEO_FORMAT_BGR:
             case GST_VIDEO_FORMAT_GRAY8:
+            case GST_VIDEO_FORMAT_UYVY:
                 break;
             default:
                 return FALSE;
@@ -419,6 +420,8 @@ static NvBufSurfaceColorFormat nv_fmt_from_gst(GstVideoFormat f)
             return NVBUF_COLOR_FORMAT_BGR;
         case GST_VIDEO_FORMAT_GRAY8:
             return NVBUF_COLOR_FORMAT_GRAY8;
+        case GST_VIDEO_FORMAT_UYVY:
+            return NVBUF_COLOR_FORMAT_UYVY;
         default:
             return NVBUF_COLOR_FORMAT_INVALID;
     }
