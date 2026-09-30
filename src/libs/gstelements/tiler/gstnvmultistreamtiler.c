@@ -3,8 +3,10 @@
 /*
  * nvmultistreamtiler — clean-room GstBaseTransform matching the DS 9.1
  * gst-nvmultistreamtiler property names. Batched NvDsBatchMeta + NvBufSurface
- * input is composited into a rows×columns grid of width×height. HIP D2D
- * when the input is CUDA_DEVICE; host blit otherwise.
+ * input is composited into a rows×columns grid of width×height.
+ * compute-hw 0 defers to nvbuf-memory-type (0/2 HIP when the input is
+ * CUDA_DEVICE, else host). compute-hw 1 is HIP for a CUDA_DEVICE input and
+ * does not fall back. compute-hw 2 (VIC) is the host blit: no VIC here.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -410,6 +412,18 @@ static GstCaps *gst_nvmultistreamtiler_transform_caps(GstBaseTransform *base,
     return ret;
 }
 
+/* HIP only for a CUDA_DEVICE input. VIC (2) is always host. GPU (1) ignores
+ * nvbuf-memory-type. Auto (0): default and cuda-device stay on HIP; pinned,
+ * unified, and surface-array use the host blit (no Jetson allocator). */
+static gboolean tiler_wants_hip(const GstNvMultiStreamTiler *self, const NvBufSurface *in_s)
+{
+    if (!in_s || in_s->memType != NVBUF_MEM_CUDA_DEVICE || self->compute_hw == 2)
+        return FALSE;
+    if (self->compute_hw == 1)
+        return TRUE;
+    return self->nvbuf_memory_type == 0 || self->nvbuf_memory_type == 2;
+}
+
 static GstFlowReturn gst_nvmultistreamtiler_transform(GstBaseTransform *base, GstBuffer *inbuf,
                                                       GstBuffer *outbuf)
 {
@@ -417,16 +431,23 @@ static GstFlowReturn gst_nvmultistreamtiler_transform(GstBaseTransform *base, Gs
     GstVideoFrame out_f;
     NvBufSurface *in_s;
     NvDsBatchMeta *bm;
-    gboolean ok;
+    gboolean want_hip, ok;
     if (!gst_video_frame_map(&out_f, &self->out_info, outbuf, GST_MAP_WRITE))
         return GST_FLOW_ERROR;
     in_s = gst_nv_tiler_peek_surface(inbuf);
     bm = gst_buffer_get_nvds_batch_meta(inbuf);
+    want_hip = tiler_wants_hip(self, in_s);
     ok = FALSE;
-    if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE)
+    if (want_hip)
         ok = hip_compose(self, in_s, bm, &out_f, outbuf);
-    if (!ok)
+    if (!ok) {
+        /* GPU preference must not silently host-blit a failed HIP compose. */
+        if (want_hip && self->compute_hw == 1) {
+            gst_video_frame_unmap(&out_f);
+            return GST_FLOW_ERROR;
+        }
         ok = host_compose(self, inbuf, in_s, bm, &out_f);
+    }
     gst_video_frame_unmap(&out_f);
     if (!ok)
         return GST_FLOW_ERROR;

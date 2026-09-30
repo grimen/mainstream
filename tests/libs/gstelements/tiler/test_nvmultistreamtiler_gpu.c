@@ -13,6 +13,7 @@
 #include <gst/video/video.h>
 
 #include "gstnvmultistreamtiler.h"
+#include "tiler_blit.h"
 #include "tiler_hip.h"
 #include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
@@ -234,6 +235,97 @@ static void test_device_batch_d2d(void)
     gst_object_unref(tiler);
 }
 
+/* expect_d2d: 1 if the HIP D2D counter must rise, 0 if it must stay put.
+ * expect_cuda_out: 1 CUDA_DEVICE output surface, 0 must not carry one, -1 skip.
+ */
+static void push_device_grid(const char *label, guint compute_hw, gint mem_type, int expect_d2d,
+                             int expect_cuda_out)
+{
+    char msg[192];
+    printf("test %s\n", label);
+    GstElement *tiler = gst_element_factory_make("nvmultistreamtiler", NULL);
+    snprintf(msg, sizeof msg, "%s: factory", label);
+    CHECK(tiler != NULL, msg);
+    if (!tiler)
+        return;
+    g_object_set(tiler, "rows", 1, "columns", 2, "width", 64, "height", 32, "compute-hw",
+                 compute_hw, "nvbuf-memory-type", mem_type, NULL);
+    GstPad *sink = gst_element_get_static_pad(tiler, "sink");
+    GstPad *src = gst_element_get_static_pad(tiler, "src");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *push = make_push_pad();
+    GstPad *recv = make_recv_pad(&ctx);
+    snprintf(msg, sizeof msg, "%s: link sink", label);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, msg);
+    snprintf(msg, sizeof msg, "%s: link src", label);
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, msg);
+    snprintf(msg, sizeof msg, "%s: playing", label);
+    CHECK(gst_element_set_state(tiler, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, msg);
+    GstCaps *caps = nv12_caps(32, 32);
+    snprintf(msg, sizeof msg, "%s: preamble", label);
+    CHECK(push_preamble(push, caps), msg);
+
+    GstBuffer *in = make_device_batch(32, 32, 99, 44);
+    snprintf(msg, sizeof msg, "%s: CUDA_DEVICE 2-slot batch", label);
+    CHECK(in != NULL, msg);
+    guint64 d2d0 = gst_nv_tiler_hip_d2d_count();
+    if (in) {
+        snprintf(msg, sizeof msg, "%s: push device batch", label);
+        CHECK(gst_pad_push(push, in) == GST_FLOW_OK, msg);
+    }
+    GstBuffer *out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    snprintf(msg, sizeof msg, "%s: tiler emitted", label);
+    CHECK(out != NULL, msg);
+    if (out) {
+        guint8 t0 = y_at(out, 64, 32, 1, 1);
+        guint8 t1 = y_at(out, 64, 32, 33, 1);
+        snprintf(msg, sizeof msg, "%s: slot 0 fill in tile 0", label);
+        CHECK(t0 == 99, msg);
+        snprintf(msg, sizeof msg, "%s: slot 1 fill in tile 1", label);
+        CHECK(t1 == 44, msg);
+        if (expect_d2d) {
+            snprintf(msg, sizeof msg, "%s: HIP D2D tile path used", label);
+            CHECK(gst_nv_tiler_hip_d2d_count() > d2d0, msg);
+        }
+        else {
+            snprintf(msg, sizeof msg, "%s: HIP D2D count unchanged", label);
+            CHECK(gst_nv_tiler_hip_d2d_count() == d2d0, msg);
+        }
+        if (expect_cuda_out >= 0) {
+            NvBufSurface *os = gst_nv_tiler_peek_surface(out);
+            if (expect_cuda_out) {
+                snprintf(msg, sizeof msg, "%s: output carries CUDA_DEVICE NvBufSurface", label);
+                CHECK(os && os->memType == NVBUF_MEM_CUDA_DEVICE, msg);
+            }
+            else {
+                snprintf(msg, sizeof msg, "%s: output is not a CUDA_DEVICE NvBufSurface", label);
+                CHECK(!os || os->memType != NVBUF_MEM_CUDA_DEVICE, msg);
+            }
+        }
+        gst_buffer_unref(out);
+    }
+    gst_element_set_state(tiler, GST_STATE_NULL);
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(tiler);
+}
+
+static void test_compute_hw_and_memory_type(void)
+{
+    /* VIC: no hardware path on this box. Host grid, D2D counter stays put. */
+    push_device_grid("compute-hw=2 host blit", 2, 0, 0, 0);
+    /* auto + pinned: host blit, no CUDA_DEVICE output surface. */
+    push_device_grid("nvbuf-memory-type=1 compute-hw=0", 0, 1, 0, 0);
+    /* auto + cuda-device: today's HIP D2D attach. */
+    push_device_grid("nvbuf-memory-type=2 compute-hw=0", 0, 2, 1, 1);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -249,6 +341,7 @@ int main(int argc, char **argv)
     }
     gst_buffer_unref(probe);
     test_device_batch_d2d();
+    test_compute_hw_and_memory_type();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
