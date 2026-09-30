@@ -21,7 +21,7 @@ void gst_nv_of_hip_free(uint8_t **prev_gray_dev)
 
 gboolean gst_nv_of_hip_flow(NvBufSurface *surf, guint idx, guint gpu_id, int preset,
                             uint8_t **prev_gray_dev, int *pw, int *ph, NvOFFlowVector *mv,
-                            unsigned int *cost, unsigned rows, unsigned cols)
+                            unsigned int *cost, unsigned rows, unsigned cols, int grid_px)
 {
     (void)surf;
     (void)idx;
@@ -34,6 +34,7 @@ gboolean gst_nv_of_hip_flow(NvBufSurface *surf, guint idx, guint gpu_id, int pre
     (void)cost;
     (void)rows;
     (void)cols;
+    (void)grid_px;
     return FALSE;
 }
 #endif

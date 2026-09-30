@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * CPU optical flow: 4×4 block-match (FAST/MEDIUM) and Farneback polynomial
- * expansion (SLOW). OpenCV-less. Flow packed as DS S10.5 (×32).
+ * CPU optical flow: block-match (FAST/MEDIUM) and Farneback polynomial
+ * expansion (SLOW) on a 1×1, 2×2, or 4×4 grid. OpenCV-less.
+ * Flow packed as DS S10.5 (×32).
  */
 #include "of_cpu.h"
 
@@ -81,14 +82,14 @@ static int bm_radius(int preset)
 
 static void block_match(const uint8_t *prev, const uint8_t *curr, int w, int h, int pitch,
                         int radius, NvOFFlowVector *mv, unsigned int *cost, unsigned rows,
-                        unsigned cols)
+                        unsigned cols, int grid_px)
 {
     unsigned gx, gy;
     int dx, dy, i, j;
     for (gy = 0; gy < rows; gy++) {
         for (gx = 0; gx < cols; gx++) {
-            int x0 = (int)gx * OF_GRID_PX;
-            int y0 = (int)gy * OF_GRID_PX;
+            int x0 = (int)gx * grid_px;
+            int y0 = (int)gy * grid_px;
             int best = 0x7fffffff;
             int bdx = 0, bdy = 0, bl1 = 0;
             unsigned idx = gy * cols + gx;
@@ -96,8 +97,8 @@ static void block_match(const uint8_t *prev, const uint8_t *curr, int w, int h, 
                 for (dx = -radius; dx <= radius; dx++) {
                     int sad = 0;
                     int l1;
-                    for (j = 0; j < OF_GRID_PX; j++) {
-                        for (i = 0; i < OF_GRID_PX; i++) {
+                    for (j = 0; j < grid_px; j++) {
+                        for (i = 0; i < grid_px; i++) {
                             int cx = x0 + i, cy = y0 + j;
                             int px = cx - dx, py = cy - dy;
                             int d = (int)at0(curr, w, h, pitch, cx, cy) -
@@ -229,7 +230,8 @@ static void farneback_expand(const uint8_t *g, int w, int h, int pitch, float *a
 }
 
 static void farneback_grid(const uint8_t *prev, const uint8_t *curr, int w, int h, int pitch,
-                           NvOFFlowVector *mv, unsigned int *cost, unsigned rows, unsigned cols)
+                           NvOFFlowVector *mv, unsigned int *cost, unsigned rows, unsigned cols,
+                           int grid_px)
 {
     float *ap, *ac;
     unsigned gx, gy;
@@ -240,21 +242,21 @@ static void farneback_grid(const uint8_t *prev, const uint8_t *curr, int w, int 
     if (!ap || !ac) {
         free(ap);
         free(ac);
-        block_match(prev, curr, w, h, pitch, 24, mv, cost, rows, cols);
+        block_match(prev, curr, w, h, pitch, 24, mv, cost, rows, cols, grid_px);
         return;
     }
     farneback_expand(prev, w, h, pitch, ap);
     farneback_expand(curr, w, h, pitch, ac);
     for (gy = 0; gy < rows; gy++) {
         for (gx = 0; gx < cols; gx++) {
-            int x0 = (int)gx * OF_GRID_PX;
-            int y0 = (int)gy * OF_GRID_PX;
+            int x0 = (int)gx * grid_px;
+            int y0 = (int)gy * grid_px;
             int i, j, ox, oy;
             double sx = 0.0, sy = 0.0;
             int cnt = 0;
             unsigned idx = gy * cols + gx;
-            for (j = 0; j < OF_GRID_PX; j++) {
-                for (i = 0; i < OF_GRID_PX; i++) {
+            for (j = 0; j < grid_px; j++) {
+                for (i = 0; i < grid_px; i++) {
                     int x = x0 + i, y = y0 + j;
                     double A11 = 0, A12 = 0, A22 = 0, b1 = 0, b2 = 0;
                     int nn = 0;
@@ -319,12 +321,14 @@ static void farneback_grid(const uint8_t *prev, const uint8_t *curr, int w, int 
 }
 
 void of_flow_cpu(const uint8_t *prev, const uint8_t *curr, int w, int h, int pitch, int preset,
-                 NvOFFlowVector *mv, unsigned int *cost, unsigned rows, unsigned cols)
+                 NvOFFlowVector *mv, unsigned int *cost, unsigned rows, unsigned cols, int grid_px)
 {
     if (!prev || !curr || !mv || w <= 0 || h <= 0 || rows == 0 || cols == 0)
         return;
+    if (grid_px < 1)
+        grid_px = OF_GRID_PX;
     if (preset >= 2)
-        farneback_grid(prev, curr, w, h, pitch, mv, cost, rows, cols);
+        farneback_grid(prev, curr, w, h, pitch, mv, cost, rows, cols, grid_px);
     else
-        block_match(prev, curr, w, h, pitch, bm_radius(preset), mv, cost, rows, cols);
+        block_match(prev, curr, w, h, pitch, bm_radius(preset), mv, cost, rows, cols, grid_px);
 }

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * HIP 4×4 block-match optical flow on CUDA_DEVICE NvBufSurface (RGBA/NV12).
+ * HIP block-match optical flow on CUDA_DEVICE NvBufSurface (RGBA/NV12).
+ * grid_px is 1, 2, or 4 (gst-nvof grid-size).
  */
 #include "of_hip.h"
 #include "of_cpu.h"
@@ -59,7 +60,7 @@ __device__ static int of_iabs(int v)
 
 __global__ void of_bm_kernel(const uint8_t *prev, const uint8_t *curr, int w, int h, int pitch,
                              int radius, NvOFFlowVector *mv, unsigned int *cost, unsigned cols,
-                             unsigned rows)
+                             unsigned rows, int grid_px)
 {
     int gx = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     int gy = (int)(blockIdx.y * blockDim.y + threadIdx.y);
@@ -67,16 +68,16 @@ __global__ void of_bm_kernel(const uint8_t *prev, const uint8_t *curr, int w, in
     int best = 0x7fffffff;
     int bdx = 0, bdy = 0, bl1 = 0;
     unsigned idx;
-    if (gx >= (int)cols || gy >= (int)rows)
+    if (gx >= (int)cols || gy >= (int)rows || grid_px < 1)
         return;
-    x0 = gx * OF_GRID_PX;
-    y0 = gy * OF_GRID_PX;
+    x0 = gx * grid_px;
+    y0 = gy * grid_px;
     for (dy = -radius; dy <= radius; dy++) {
         for (dx = -radius; dx <= radius; dx++) {
             int sad = 0;
             int l1;
-            for (j = 0; j < OF_GRID_PX; j++) {
-                for (i = 0; i < OF_GRID_PX; i++) {
+            for (j = 0; j < grid_px; j++) {
+                for (i = 0; i < grid_px; i++) {
                     int cx = x0 + i, cy = y0 + j;
                     int px = cx - dx, py = cy - dy;
                     uint8_t c = 0, p = 0;
@@ -140,7 +141,7 @@ static int bm_radius(int preset)
 extern "C" gboolean gst_nv_of_hip_flow(NvBufSurface *surf, guint idx, guint gpu_id, int preset,
                                        uint8_t **prev_gray_dev, int *pw, int *ph,
                                        NvOFFlowVector *mv, unsigned int *cost, unsigned rows,
-                                       unsigned cols)
+                                       unsigned cols, int grid_px)
 {
     uint8_t *src = NULL, *gray = NULL;
     int pitch = 0, sw = 0, sh = 0, gp;
@@ -153,6 +154,8 @@ extern "C" gboolean gst_nv_of_hip_flow(NvBufSurface *surf, guint idx, guint gpu_
     unsigned int *cost_dev = NULL;
     if (!surf || !prev_gray_dev || !pw || !ph || !mv || rows == 0 || cols == 0)
         return FALSE;
+    if (grid_px < 1)
+        grid_px = OF_GRID_PX;
     if (hipSetDevice((int)gpu_id) != hipSuccess)
         return FALSE;
     src = plane0_dev(surf, idx, &pitch, &sw, &sh, &fmt);
@@ -212,7 +215,7 @@ extern "C" gboolean gst_nv_of_hip_flow(NvBufSurface *surf, guint idx, guint gpu_
         if (g2.y == 0)
             g2.y = 1;
         hipLaunchKernelGGL(of_bm_kernel, g2, b2, 0, 0, *prev_gray_dev, gray, sw, sh, gp, radius,
-                           mv_dev, cost_dev, cols, rows);
+                           mv_dev, cost_dev, cols, rows, grid_px);
     }
     if (hipGetLastError() != hipSuccess) {
         (void)hipFree(cost_dev);

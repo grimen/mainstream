@@ -2,9 +2,10 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * nvof — clean-room GstBaseTransform matching DS 9.1 gst-nvof property
- * names. Two-frame dense flow: HIP 4×4 block-match when the input
+ * names. Two-frame dense flow: HIP block-match when the input
  * NvBufSurface is CUDA_DEVICE; CPU Farneback (preset=2) or block-match
- * otherwise. Attaches NvDsOpticalFlowMeta (NVDS_OPTICAL_FLOW_META).
+ * otherwise. grid-size 1 and 2 are 1×1 and 2×2; every other value is 4×4.
+ * Attaches NvDsOpticalFlowMeta (NVDS_OPTICAL_FLOW_META).
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -226,8 +227,18 @@ static gboolean gst_nvof_get_unit_size(GstBaseTransform *base, GstCaps *caps, gs
     return TRUE;
 }
 
+/* 0, 3, 4, and any other value that is not 1 or 2 stay on the 4px grid. */
+static int of_grid_px(guint grid_size)
+{
+    if (grid_size == 1)
+        return 1;
+    if (grid_size == 2)
+        return 2;
+    return OF_GRID_PX;
+}
+
 static gboolean compute_flow(GstNvOf *self, GstBuffer *buf, NvBufSurface *surf, guint slot,
-                             OfSourceState *state, NvDsOpticalFlowMeta *of)
+                             OfSourceState *state, NvDsOpticalFlowMeta *of, int grid_px)
 {
     int w = (int)GST_VIDEO_INFO_WIDTH(&self->info);
     int h = (int)GST_VIDEO_INFO_HEIGHT(&self->info);
@@ -241,7 +252,7 @@ static gboolean compute_flow(GstNvOf *self, GstBuffer *buf, NvBufSurface *surf, 
     if (surf && surf->memType == NVBUF_MEM_CUDA_DEVICE && gst_nv_of_hip_available())
         hip_ok = gst_nv_of_hip_flow(surf, slot, self->gpu_id, preset, &state->prev_gray_hip,
                                     &state->hip_w, &state->hip_h, (NvOFFlowVector *)of->data,
-                                    (unsigned int *)of->cost, of->rows, of->cols);
+                                    (unsigned int *)of->cost, of->rows, of->cols, grid_px);
 
     if (hip_ok) {
         g_clear_pointer(&state->prev_gray, g_free);
@@ -304,7 +315,7 @@ static gboolean compute_flow(GstNvOf *self, GstBuffer *buf, NvBufSurface *surf, 
         }
         else {
             of_flow_cpu(state->prev_gray, gray, w, h, gpitch, preset, (NvOFFlowVector *)of->data,
-                        (unsigned int *)of->cost, of->rows, of->cols);
+                        (unsigned int *)of->cost, of->rows, of->cols, grid_px);
             g_free(state->prev_gray);
             state->prev_gray = gray;
         }
@@ -322,7 +333,9 @@ static GstFlowReturn gst_nvof_transform_ip(GstBaseTransform *base, GstBuffer *bu
     GList *fl;
     gboolean first = TRUE;
 
-    if (w < OF_GRID_PX || h < OF_GRID_PX)
+    int grid_px = of_grid_px(self->grid_size);
+
+    if (w < grid_px || h < grid_px)
         return GST_FLOW_OK;
     if (batch && batch->frame_meta_list) {
         if (!surf && batch->frame_meta_list->next)
@@ -337,8 +350,8 @@ static GstFlowReturn gst_nvof_transform_ip(GstBaseTransform *base, GstBuffer *bu
             state = of_source_get(self, frame->source_id);
             frame_num = frame->frame_num >= 0 ? (unsigned long)frame->frame_num : state->frame_num;
             state->frame_num = frame_num + 1;
-            of = of_meta_new((unsigned)(h / OF_GRID_PX), (unsigned)(w / OF_GRID_PX), frame_num);
-            if (!of || !compute_flow(self, buf, surf, frame->batch_id, state, of)) {
+            of = of_meta_new((unsigned)(h / grid_px), (unsigned)(w / grid_px), frame_num);
+            if (!of || !compute_flow(self, buf, surf, frame->batch_id, state, of, grid_px)) {
                 of_meta_free(of);
                 return GST_FLOW_ERROR;
             }
@@ -357,8 +370,8 @@ static GstFlowReturn gst_nvof_transform_ip(GstBaseTransform *base, GstBuffer *bu
     {
         OfSourceState *state = of_source_get(self, 0);
         NvDsOpticalFlowMeta *of =
-            of_meta_new((unsigned)(h / OF_GRID_PX), (unsigned)(w / OF_GRID_PX), state->frame_num++);
-        if (!of || !compute_flow(self, buf, surf, 0, state, of)) {
+            of_meta_new((unsigned)(h / grid_px), (unsigned)(w / grid_px), state->frame_num++);
+        if (!of || !compute_flow(self, buf, surf, 0, state, of, grid_px)) {
             of_meta_free(of);
             return GST_FLOW_ERROR;
         }

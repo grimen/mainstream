@@ -139,6 +139,48 @@ static GstBuffer *make_rgba_block(gint w, gint h, gint bx, gint by, GstClockTime
     return buf;
 }
 
+static void paint_patch(guint8 *p, gint stride, gint w, gint h, gint bx, gint by, gint bw, gint bh)
+{
+    gint x, y;
+    memset(p, 0, (size_t)stride * (size_t)h);
+    for (y = by; y < by + bh && y < h; y++) {
+        if (y < 0)
+            continue;
+        for (x = bx; x < bx + bw && x < w; x++) {
+            guint8 *px;
+            if (x < 0)
+                continue;
+            px = p + y * stride + x * 4;
+            px[0] = 220;
+            px[1] = 220;
+            px[2] = 220;
+            px[3] = 255;
+        }
+    }
+}
+
+static GstBuffer *make_rgba_patch(gint w, gint h, gint bx, gint by, gint bw, gint bh,
+                                  GstClockTime pts)
+{
+    GstVideoInfo info;
+    GstMapInfo map;
+    GstBuffer *buf;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, w, h);
+    buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    if (!buf)
+        return NULL;
+    if (!gst_buffer_map(buf, &map, GST_MAP_WRITE)) {
+        gst_buffer_unref(buf);
+        return NULL;
+    }
+    paint_patch(map.data, (gint)info.stride[0], w, h, bx, by, bw, bh);
+    gst_buffer_unmap(buf, &map);
+    gst_buffer_add_video_meta(buf, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_RGBA, w, h);
+    GST_BUFFER_PTS(buf) = pts;
+    GST_BUFFER_DURATION(buf) = GST_SECOND / 30;
+    return buf;
+}
+
 static GstElement *make_of(void)
 {
     GstElement *e = gst_element_factory_make("nvof", NULL);
@@ -850,6 +892,160 @@ static void test_batched_source_flow(void)
     gst_object_unref(e);
 }
 
+/* grid-size 0/3/4 → 4px, 1 → 1px, 2 → 2px. A 2px shift of a 2×2 patch
+ * lands on column (x/2) only when the matcher uses that block. */
+static unsigned grid_divisor(guint grid)
+{
+    if (grid == 1)
+        return 1;
+    if (grid == 2)
+        return 2;
+    return 4;
+}
+
+static void test_grid_size_meta(guint grid)
+{
+    GstElement *e = make_of();
+    GstPad *sink, *src, *push, *recv;
+    RecvCtx ctx;
+    GstCaps *caps;
+    GstBuffer *f1, *f2, *o1, *o2;
+    NvDsOpticalFlowMeta *of;
+    unsigned div = grid_divisor(grid);
+    char msg[96];
+    if (!e)
+        return;
+    g_object_set(e, "grid-size", grid, NULL);
+    sink = gst_element_get_static_pad(e, "sink");
+    src = gst_element_get_static_pad(e, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link grid sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link grid src");
+    CHECK(gst_element_set_state(e, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "grid playing");
+    caps = rgba_caps(FRAME_W, FRAME_H);
+    CHECK(push_preamble(push, caps, "nvof-grid"), "grid preamble");
+    /* 2×2 patch translates by +2px. On a 2px grid that is column 3, row 2. */
+    f1 = make_rgba_patch(FRAME_W, FRAME_H, 4, 4, 2, 2, 0);
+    f2 = make_rgba_patch(FRAME_W, FRAME_H, 6, 4, 2, 2, GST_SECOND / 30);
+    CHECK(f1 && f2, "grid-size frames");
+    if (f1)
+        CHECK(gst_pad_push(push, f1) == GST_FLOW_OK, "push grid f1");
+    o1 = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    if (f2)
+        CHECK(gst_pad_push(push, f2) == GST_FLOW_OK, "push grid f2");
+    o2 = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(o2 != NULL, "grid second frame");
+    if (o2) {
+        of = find_of(o2);
+        snprintf(msg, sizeof msg, "grid-size=%u publishes OF meta", grid);
+        CHECK(of != NULL, msg);
+        if (of) {
+            snprintf(msg, sizeof msg, "grid-size=%u cols = width/%u", grid, div);
+            CHECK(of->cols == (unsigned)(FRAME_W / div), msg);
+            snprintf(msg, sizeof msg, "grid-size=%u rows = height/%u", grid, div);
+            CHECK(of->rows == (unsigned)(FRAME_H / div), msg);
+            if (grid == 2 && of->data && of->cols == (unsigned)(FRAME_W / 2) &&
+                of->rows == (unsigned)(FRAME_H / 2)) {
+                NvOFFlowVector *mv = (NvOFFlowVector *)of->data;
+                int flowx = (int)mv[2 * of->cols + 3].flowx;
+                snprintf(msg, sizeof msg, "grid-size=2 tracks 2px shift at column 3 (flowx=%d)",
+                         flowx);
+                CHECK(flowx == 64, msg);
+            }
+        }
+        gst_buffer_unref(o2);
+    }
+    if (o1)
+        gst_buffer_unref(o1);
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(e);
+}
+
+static void test_grid_sizes(void)
+{
+    static const guint grids[] = {0, 1, 2, 3, 4};
+    int i;
+    for (i = 0; i < (int)G_N_ELEMENTS(grids); i++)
+        test_grid_size_meta(grids[i]);
+}
+
+/* A 2px grid's vector at column 1 colors pixel x=2, not pixel x=4. */
+static void test_visual_grid_column(void)
+{
+    GstElement *e = make_vis();
+    GstPad *sink, *src, *push, *recv;
+    RecvCtx ctx;
+    GstCaps *caps;
+    GstBuffer *in, *out;
+    NvDsOpticalFlowMeta *of;
+    NvOFFlowVector *mv;
+    guint8 at_block[4], at_four[4], at_zero[4];
+    unsigned gy;
+    const int w = 32, h = 16, block = 2;
+    char msg[128];
+    if (!e)
+        return;
+    sink = gst_element_get_static_pad(e, "sink");
+    src = gst_element_get_static_pad(e, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link wheel sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link wheel src");
+    CHECK(gst_element_set_state(e, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "wheel playing");
+    caps = rgba_caps(w, h);
+    CHECK(push_preamble(push, caps, "nvofvisual-grid"), "wheel preamble");
+    in = make_rgba_gray(w, h, 0);
+    CHECK(in != NULL, "wheel input");
+    of = of_meta_new((unsigned)(h / block), (unsigned)(w / block), 1);
+    CHECK(of && of->data && of->cols > 1, "2px OF meta");
+    if (of && of->data) {
+        mv = (NvOFFlowVector *)of->data;
+        for (gy = 0; gy < of->rows; gy++)
+            mv[gy * of->cols + 1].flowx = (short)(8 * 32);
+        of_meta_attach(in, of);
+    }
+    if (in)
+        CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "push wheel");
+    out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(out != NULL, "wheel emitted");
+    if (out) {
+        CHECK(rgba_at(out, w, h, block, 0, at_block), "read x=block");
+        CHECK(rgba_at(out, w, h, 4, 0, at_four), "read x=4");
+        CHECK(rgba_at(out, w, h, 0, 0, at_zero), "read x=0");
+        snprintf(msg, sizeof msg, "2px grid column 1 colors x=%d (rgba %u,%u,%u)", block,
+                 at_block[0], at_block[1], at_block[2]);
+        CHECK(at_block[0] > 80 && at_block[0] > at_block[1] && at_block[0] > at_block[2], msg);
+        snprintf(msg, sizeof msg, "2px grid column 1 does not color x=4 (rgba %u,%u,%u)",
+                 at_four[0], at_four[1], at_four[2]);
+        CHECK(!(at_four[0] > 80 && at_four[0] > at_four[1] && at_four[0] > at_four[2]), msg);
+        snprintf(msg, sizeof msg, "2px grid column 0 stays black (rgba %u,%u,%u)", at_zero[0],
+                 at_zero[1], at_zero[2]);
+        CHECK(at_zero[0] == 0 && at_zero[1] == 0 && at_zero[2] == 0, msg);
+        gst_buffer_unref(out);
+    }
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(e);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -867,6 +1063,8 @@ int main(int argc, char **argv)
     test_of_meta_replace_without_batch();
     test_batched_source_flow();
     test_visual_colorwheel();
+    test_grid_sizes();
+    test_visual_grid_column();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

@@ -325,6 +325,156 @@ static void test_device_moving_block(void)
     gst_object_unref(e);
 }
 
+/* 2×2 patch translates by +2. grid-size=2 must publish width/2 columns and
+ * the S10.5 vector (+2 → 64) at that cell. A 4px matcher leaves it at 0. */
+static int fill_patch_rgba(NvBufSurface *s, guint idx, gint bx, gint by, gint bw, gint bh)
+{
+    NvBufSurfaceParams *sp;
+    guint8 *p;
+    gint x, y;
+    if (!s || idx >= s->batchSize)
+        return 0;
+    if (NvBufSurfaceMap(s, (int)idx, -1, NVBUF_MAP_WRITE) != 0)
+        return 0;
+    sp = &s->surfaceList[idx];
+    p = (guint8 *)sp->mappedAddr.addr[0];
+    if (!p) {
+        NvBufSurfaceUnMap(s, (int)idx, -1);
+        return 0;
+    }
+    for (y = 0; y < (gint)sp->planeParams.height[0]; y++)
+        memset(p + y * sp->planeParams.pitch[0], 0, sp->planeParams.width[0] * 4);
+    for (y = by; y < by + bh && y < (gint)sp->planeParams.height[0]; y++) {
+        if (y < 0)
+            continue;
+        for (x = bx; x < bx + bw && x < (gint)sp->planeParams.width[0]; x++) {
+            guint8 *px;
+            if (x < 0)
+                continue;
+            px = p + y * sp->planeParams.pitch[0] + x * 4;
+            px[0] = 220;
+            px[1] = 220;
+            px[2] = 220;
+            px[3] = 255;
+        }
+    }
+    NvBufSurfaceUnMap(s, (int)idx, -1);
+    if (s->memType == NVBUF_MEM_CUDA_DEVICE)
+        return NvBufSurfaceSyncForDevice(s, (int)idx, -1) == 0;
+    return 1;
+}
+
+static GstBuffer *make_device_patch(guint w, guint h, gint bx, gint by, gint bw, gint bh,
+                                    GstClockTime pts)
+{
+    NvBufSurfaceCreateParams p;
+    NvBufSurface *s = NULL;
+    GstVideoInfo info;
+    GstBuffer *buf;
+    memset(&p, 0, sizeof(p));
+    p.width = (gint)w;
+    p.height = (gint)h;
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    if (NvBufSurfaceCreate(&s, 1, &p) != 0)
+        return NULL;
+    if (s->memType != NVBUF_MEM_CUDA_DEVICE) {
+        NvBufSurfaceDestroy(s);
+        return NULL;
+    }
+    s->numFilled = 1;
+    if (!fill_patch_rgba(s, 0, bx, by, bw, bh)) {
+        NvBufSurfaceDestroy(s);
+        return NULL;
+    }
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, (gint)w, (gint)h);
+    buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    if (!buf) {
+        NvBufSurfaceDestroy(s);
+        return NULL;
+    }
+    gst_buffer_memset(buf, 0, 0, info.size);
+    gst_buffer_add_video_meta(buf, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_RGBA, w, h);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvq(), s, surf_free);
+    GST_BUFFER_PTS(buf) = pts;
+    GST_BUFFER_DURATION(buf) = GST_SECOND / 30;
+    return buf;
+}
+
+static void test_device_grid_size_two(void)
+{
+    GstElement *e;
+    GstPad *sink, *src, *push, *recv;
+    RecvCtx ctx;
+    GstCaps *caps;
+    GstBuffer *f1, *f2, *o1, *o2;
+    NvDsOpticalFlowMeta *of;
+    guint64 hits0;
+
+    printf("test CUDA_DEVICE grid-size=2\n");
+    e = gst_element_factory_make("nvof", NULL);
+    CHECK(e != NULL, "factory nvof");
+    if (!e)
+        return;
+    g_object_set(e, "grid-size", 2u, NULL);
+    sink = gst_element_get_static_pad(e, "sink");
+    src = gst_element_get_static_pad(e, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link grid sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link grid src");
+    CHECK(gst_element_set_state(e, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "grid playing");
+    caps = rgba_caps(FRAME_W, FRAME_H);
+    CHECK(push_preamble(push, caps), "grid preamble");
+    f1 = make_device_patch(FRAME_W, FRAME_H, 4, 4, 2, 2, 0);
+    f2 = make_device_patch(FRAME_W, FRAME_H, 6, 4, 2, 2, GST_SECOND / 30);
+    CHECK(f1 != NULL, "CUDA_DEVICE grid f1");
+    CHECK(f2 != NULL, "CUDA_DEVICE grid f2");
+    CHECK(host_dummy_zero(f1, FRAME_W, FRAME_H), "grid f1 GstVideoFrame dummy zeros");
+    CHECK(host_dummy_zero(f2, FRAME_W, FRAME_H), "grid f2 GstVideoFrame dummy zeros");
+    hits0 = gst_nv_of_hip_hits();
+    if (f1)
+        CHECK(gst_pad_push(push, f1) == GST_FLOW_OK, "push grid f1");
+    o1 = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    if (f2)
+        CHECK(gst_pad_push(push, f2) == GST_FLOW_OK, "push grid f2");
+    o2 = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(o2 != NULL, "grid second frame emitted");
+    if (o2) {
+        of = of_meta_from_buffer(o2);
+        CHECK(of != NULL, "HIP grid-size=2 OF meta");
+        CHECK(gst_nv_of_hip_hits() > hits0, "HIP grid-size=2 path used");
+        if (of) {
+            CHECK(of->cols == (unsigned)(FRAME_W / 2), "HIP grid-size=2 cols = width/2");
+            CHECK(of->rows == (unsigned)(FRAME_H / 2), "HIP grid-size=2 rows = height/2");
+            if (of->data && of->cols == (unsigned)(FRAME_W / 2) &&
+                of->rows == (unsigned)(FRAME_H / 2)) {
+                NvOFFlowVector *mv = (NvOFFlowVector *)of->data;
+                int flowx = (int)mv[2 * of->cols + 3].flowx;
+                char msg[96];
+                snprintf(msg, sizeof msg, "HIP grid-size=2 tracks 2px shift at column 3 (flowx=%d)",
+                         flowx);
+                CHECK(flowx == 64, msg);
+            }
+        }
+        gst_buffer_unref(o2);
+    }
+    if (o1)
+        gst_buffer_unref(o1);
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(e);
+}
+
 static void test_device_batch_source_flow(void)
 {
     GstElement *e = gst_element_factory_make("nvof", NULL);
@@ -424,6 +574,7 @@ int main(int argc, char **argv)
     gst_buffer_unref(probe);
     test_device_moving_block();
     test_device_batch_source_flow();
+    test_device_grid_size_two();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

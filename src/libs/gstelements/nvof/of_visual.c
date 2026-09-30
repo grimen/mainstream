@@ -59,9 +59,25 @@ static void hsv_to_rgb(float h, float s, float v, uint8_t *r, uint8_t *g, uint8_
     *b = (uint8_t)((bp + m) * 255.f + 0.5f);
 }
 
+/* Block from the published grid: width/cols when that divides the frame.
+ * A 2px meta therefore paints column 1 at x=2, not x=4. */
+static int of_visual_block(const NvDsOpticalFlowMeta *of, int w)
+{
+    int cols;
+    if (!of || of->cols == 0 || w <= 0)
+        return OF_GRID_PX;
+    cols = (int)of->cols;
+    if (cols > 0 && w % cols == 0) {
+        int block = w / cols;
+        if (block > 0)
+            return block;
+    }
+    return OF_GRID_PX;
+}
+
 void of_visual_rgba(const NvDsOpticalFlowMeta *of, uint8_t *rgba, int w, int h, int pitch)
 {
-    int x, y;
+    int x, y, block;
     const NvOFFlowVector *mv;
     if (!rgba || w <= 0 || h <= 0)
         return;
@@ -70,14 +86,15 @@ void of_visual_rgba(const NvDsOpticalFlowMeta *of, uint8_t *rgba, int w, int h, 
             memset(rgba + y * pitch, 0, (size_t)w * 4u);
         return;
     }
+    block = of_visual_block(of, w);
     mv = (const NvOFFlowVector *)of->data;
     for (y = 0; y < h; y++) {
         uint8_t *row = rgba + y * pitch;
-        unsigned gy = (unsigned)(y / OF_GRID_PX);
+        unsigned gy = (unsigned)(y / block);
         if (gy >= of->rows)
             gy = of->rows - 1;
         for (x = 0; x < w; x++) {
-            unsigned gx = (unsigned)(x / OF_GRID_PX);
+            unsigned gx = (unsigned)(x / block);
             const NvOFFlowVector *v;
             float fx, fy, mag, ang, vv;
             uint8_t r, g, b;

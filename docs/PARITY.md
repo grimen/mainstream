@@ -219,7 +219,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | `nvmultistreamtiler` | `done · full` | — | gpu | HIP compositor + host blit grid | `gstelements/tiler/` #185 #354 |
 | `nvblender` | `done · partial` | S | gpu | HIP/host RGBA blend | `gstelements/blender/` #186 #355 |
 | `nvsegvisual` | `done · full` | S | gpu | HIP/OSD mask overlay | `gstelements/segvisual/` #186 #356 |
-| `nvof` / `nvofvisual` | `done · partial` | L | gpu | HIP/CPU optical flow + color-wheel | `gstelements/nvof/` #188 #357 |
+| `nvof` / `nvofvisual` | `done · full` | — | gpu | HIP/CPU optical flow + color-wheel | `gstelements/nvof/` #188 #357 |
 | `nv3dsink` | `done · full` | — | cpu | same GType as `nveglglessink` | `gstnveglglessink.c` #270 |
 | `nvdsvideotemplate` / `dsexample` | `done · partial` | S | gpu | identity custom-lib; optional HIP fill | `videotemplate/` `dsexample/` #269 #358 |
 | DS3D `nvds3dfilter` / bridge / mixer | `done · partial` | L | gpu | YAML HIP/CPU XYZ point cloud | `gstelements/ds3d/` #189 #359 |
