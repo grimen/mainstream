@@ -372,7 +372,6 @@ static void test_unsupported_config_key_gate(void)
     const char *unsupported[] = {
         "[property]\nbatch-size=2\nmodel-file=model.caffemodel\n",
         "[property]\nmodel-engine-file=model.engine\n",
-        "[property]\noutput-instance-mask=true\n",
         "[property]\nlayer-device-precision=output:fp16:gpu\n",
         "[property]\nmaintain-aspect-ratio=maybe\n",
         "[class-attrs-0]\nnms-iou-threshold=1.5\n",
@@ -384,6 +383,14 @@ static void test_unsupported_config_key_gate(void)
         CHECK(cfg.batch_size == 4, "rejected key preserves last valid config");
         g_clear_error(&err);
     }
+    /* output-instance-mask is portable. A successful parse replaces cfg, so
+     * this stays after the rejection loop and repeats batch-size. */
+    CHECK(g_file_set_contents(path, "[property]\nbatch-size=4\noutput-instance-mask=true\n", -1,
+                              NULL),
+          "write instance-mask config");
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && cfg.output_instance_mask && cfg.batch_size == 4,
+          "output-instance-mask is accepted and keeps batch-size");
+    g_clear_error(&err);
     CHECK(g_file_set_contents(path, "[property]\nbatch-size=4\ninput-tensor-meta=true\n", -1, NULL),
           "write supported tensor-meta config");
     CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && cfg.input_tensor_meta,

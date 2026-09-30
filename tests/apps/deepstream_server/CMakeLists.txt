@@ -39,6 +39,7 @@ add_test(NAME deepstream_server_host_rest
                  ${CMAKE_CURRENT_SOURCE_DIR}
                  $<TARGET_FILE:nvds_yml_parser>
                  $<TARGET_FILE:nvds_rest_server>
+                 $<TARGET_FILE:nvds_otel>
                  $<TARGET_FILE:nvdsgst_meta>
                  $<TARGET_FILE:nvds_meta>
                  ${CMAKE_BINARY_DIR}/gst-plugins

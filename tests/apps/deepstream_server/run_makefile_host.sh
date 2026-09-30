@@ -4,15 +4,16 @@
 # Build the unchanged sample source with its shipped Makefile and run REST acceptance.
 set -eu
 
-[ "$#" -eq 8 ] || { echo "usage: $0 REPO TEST_DIR YAML_LIB REST_LIB GST_META_LIB META_LIB PLUGINS LOGGER" >&2; exit 2; }
+[ "$#" -eq 9 ] || { echo "usage: $0 REPO TEST_DIR YAML_LIB REST_LIB OTEL_LIB GST_META_LIB META_LIB PLUGINS LOGGER" >&2; exit 2; }
 repo=$1
 test_dir=$2
 yaml_lib=$3
 rest_lib=$4
-gst_meta_lib=$5
-meta_lib=$6
-plugins=$7
-logger=$8
+otel_lib=$5
+gst_meta_lib=$6
+meta_lib=$7
+plugins=$8
+logger=$9
 sample=$repo/src/apps/sample_apps/deepstream-server
 stubs=$repo/tests/libs/gstelements/eglsink/stubs
 message=$repo/src/gst-utils/gstnvdscustomhelper
@@ -29,6 +30,10 @@ cp "$sample/Makefile" "$sample/deepstream_server_app.cpp" \
 # gstnvdsmeta.h includes gst/video/video.h. gstreamer-1.0.pc does not.
 gst_cflags=$(pkg-config --cflags gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0 yaml-cpp jsoncpp)
 gst_libs=$(pkg-config --libs gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0 yaml-cpp jsoncpp gmodule-2.0)
+# libnvds_rest_server.a calls nvds_otel_*. The sample Makefile is unchanged
+# and a static archive does not carry CMake's PUBLIC link, so OpenSSL has
+# to follow libnvds_otel.a on this line.
+ssl_libs=$(pkg-config --libs openssl)
 includes="-I$repo/includes -I$sample -I$repo/src/apps/common/includes -I$message -I$stubs $gst_cflags"
 # The include flags from pkg-config must be separate compiler arguments.
 # shellcheck disable=SC2086
@@ -42,7 +47,7 @@ cc -c "$repo/tests/apps/test3_multiuri/gst_nvmessage_standin.c" \
 make -s -C "$work" CUDA_VER=stub \
     CFLAGS="$includes -std=c++17 -w" \
     OBJS='deepstream_server_app.o host_unused_rest_stubs.o cuda_runtime_stub.o gst-nvdscustommessage.o gst_nvmessage_standin.o' \
-    LIBS="$yaml_lib $rest_lib $gst_meta_lib $meta_lib $gst_libs -lm -pthread -Wl,--export-dynamic" \
+    LIBS="$yaml_lib $rest_lib $otel_lib $gst_meta_lib $meta_lib $gst_libs $ssl_libs -lm -pthread -Wl,--export-dynamic" \
     >"$work/build.log" 2>&1 || {
         cat "$work/build.log" >&2
         echo "FAIL: upstream Makefile build failed" >&2
