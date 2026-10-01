@@ -29,9 +29,32 @@
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static NvBufBatch *g_live;
 
+static int destroy_owned(NvBufSurface *surf);
+
+/* Public-prefix discriminator, not a defense against forged objects. The self
+ * pointer rejects copied prefixes; the version and layout sizes reject runtime
+ * copies with incompatible private layouts. Creator DSOs must stay loaded for
+ * the lifetime of their allocations, as with their other callback objects. */
+static uintptr_t batch_tag(void)
+{
+    return (uintptr_t)0x4e564202u ^ ((uintptr_t)sizeof(NvBufBatch) << 16) ^
+           ((uintptr_t)sizeof(NvBufItem) << 8);
+}
+static void init_owner(NvBufBatch *b)
+{
+    b->pub._reserved[0] = &b->pub;
+    b->pub._reserved[1] = (void *)batch_tag();
+    b->owner_destroy = destroy_owned;
+#ifdef MAINSTREAM_HAVE_EGL
+    b->owner_egl_map = nvbuf_egl_map;
+    b->owner_egl_unmap = nvbuf_egl_unmap;
+#endif
+}
 NvBufBatch *nvbuf_batch_from_pub(NvBufSurface *s)
 {
-    return s ? (NvBufBatch *)s : NULL;
+    if (!s || s->_reserved[0] != s || (uintptr_t)s->_reserved[1] != batch_tag())
+        return NULL;
+    return (NvBufBatch *)s;
 }
 
 int nvbuf_surface_ref_internal(NvBufSurface *s)
@@ -39,13 +62,16 @@ int nvbuf_surface_ref_internal(NvBufSurface *s)
     if (!s)
         return -1;
     NvBufBatch *b = nvbuf_batch_from_pub(s);
+    if (!b)
+        return -1;
     __atomic_fetch_add(&b->refs, 1, __ATOMIC_RELAXED);
     return 0;
 }
 
 int nvbuf_surface_unique_internal(NvBufSurface *s)
 {
-    return s && __atomic_load_n(&nvbuf_batch_from_pub(s)->refs, __ATOMIC_ACQUIRE) == 1;
+    NvBufBatch *b = nvbuf_batch_from_pub(s);
+    return b && __atomic_load_n(&b->refs, __ATOMIC_ACQUIRE) == 1;
 }
 
 static uint32_t align_up(uint32_t v, uint32_t a)
@@ -386,6 +412,7 @@ static int create_batch(NvBufSurface **out, uint32_t batchSize,
     NvBufBatch *b = calloc(1, sizeof(*b));
     if (!b)
         return -1;
+    init_owner(b);
     b->refs = 1;
     b->nitem = batchSize;
     b->items = calloc(batchSize, sizeof(NvBufItem));
@@ -505,9 +532,19 @@ int NvBufSurfaceAllocate(NvBufSurface **surf, uint32_t batchSize,
 
 int NvBufSurfaceDestroy(NvBufSurface *surf)
 {
+    NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    if (!b)
+        return -1;
+    return b ? b->owner_destroy(surf) : -1;
+}
+
+static int destroy_owned(NvBufSurface *surf)
+{
     if (!surf)
         return -1;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    if (!b)
+        return -1;
     if (__atomic_fetch_sub(&b->refs, 1, __ATOMIC_ACQ_REL) != 1)
         return 0;
 #ifdef MAINSTREAM_HAVE_HIP
@@ -680,6 +717,8 @@ int NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMap
         (type != NVBUF_MAP_READ && type != NVBUF_MAP_WRITE && type != NVBUF_MAP_READ_WRITE))
         return -1;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    if (!b)
+        return -1;
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
     for (uint32_t i = lo; i < hi; i++) {
@@ -710,6 +749,8 @@ int NvBufSurfaceUnMap(NvBufSurface *surf, int index, int plane)
     if (valid_map_range(surf, index, plane) != 0)
         return -1;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    if (!b)
+        return -1;
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
     int any = 0;
@@ -794,7 +835,7 @@ int NvBufSurfaceCopy(NvBufSurface *srcSurf, NvBufSurface *dstSurf)
             if (src_device) {
 #ifdef MAINSTREAM_HAVE_VA
                 NvBufBatch *sb = nvbuf_batch_from_pub(srcSurf);
-                if (sb->items[i].va) {
+                if (sb && sb->items[i].va) {
                     if (nv_va_surface_hip_acquire(sb->items[i].va, &src, p) != NV_VA_OK)
                         goto copy_done;
                 }
@@ -809,7 +850,7 @@ int NvBufSurfaceCopy(NvBufSurface *srcSurf, NvBufSurface *dstSurf)
             if (dst_device) {
 #ifdef MAINSTREAM_HAVE_VA
                 NvBufBatch *db = nvbuf_batch_from_pub(dstSurf);
-                if (db->items[i].va) {
+                if (db && db->items[i].va) {
                     if (nv_va_surface_hip_acquire(db->items[i].va, &dst, p) != NV_VA_OK)
                         goto copy_done;
                 }
@@ -903,6 +944,8 @@ int NvBufSurfaceSyncForCpu(NvBufSurface *surf, int index, int plane)
     if (valid_map_range(surf, index, plane) != 0)
         return -1;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    if (!b)
+        return -1;
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
 #ifdef MAINSTREAM_HAVE_HIP
@@ -934,6 +977,8 @@ int NvBufSurfaceSyncForDevice(NvBufSurface *surf, int index, int plane)
     if (valid_map_range(surf, index, plane) != 0)
         return -1;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    if (!b)
+        return -1;
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
 #ifdef MAINSTREAM_HAVE_HIP
@@ -994,9 +1039,8 @@ int NvBufSurfaceMemSet(NvBufSurface *surf, int index, int plane, uint8_t value)
 {
     if (!valid_index(surf, index))
         return -1;
-    int mapped_here = 0;
-    if (NvBufSurfaceMap(surf, index, plane, NVBUF_MAP_WRITE) == 0)
-        mapped_here = 1;
+    if (NvBufSurfaceMap(surf, index, plane, NVBUF_MAP_WRITE) != 0)
+        return -1;
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
     for (uint32_t i = lo; i < hi; i++) {
@@ -1009,15 +1053,15 @@ int NvBufSurfaceMemSet(NvBufSurface *surf, int index, int plane, uint8_t value)
             memset(sp->mappedAddr.addr[p], value, sp->planeParams.psize[p]);
         }
     }
-    if (mapped_here)
-        NvBufSurfaceUnMap(surf, index, plane);
+    NvBufSurfaceUnMap(surf, index, plane);
     return 0;
 }
 
 int NvBufSurfaceMapEglImage(NvBufSurface *surf, int index)
 {
 #ifdef MAINSTREAM_HAVE_EGL
-    return nvbuf_egl_map(surf, index);
+    NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    return b && b->owner_egl_map ? b->owner_egl_map(surf, index) : -1;
 #else
     (void)surf;
     (void)index;
@@ -1027,7 +1071,8 @@ int NvBufSurfaceMapEglImage(NvBufSurface *surf, int index)
 int NvBufSurfaceUnMapEglImage(NvBufSurface *surf, int index)
 {
 #ifdef MAINSTREAM_HAVE_EGL
-    return nvbuf_egl_unmap(surf, index);
+    NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    return b && b->owner_egl_unmap ? b->owner_egl_unmap(surf, index) : -1;
 #else
     (void)surf;
     (void)index;
@@ -1087,6 +1132,7 @@ static int import_device_dmabuf(NvBufSurface **out, const NvBufSurfaceMapParams 
     b = calloc(1, sizeof(*b));
     if (!b)
         return -1;
+    init_owner(b);
     b->refs = 1;
     b->items = calloc(1, sizeof(NvBufItem));
     b->pub.surfaceList = calloc(1, sizeof(NvBufSurfaceParams));
@@ -1226,6 +1272,7 @@ int NvBufSurfaceImport(NvBufSurface **out_nvbuf_surf, const NvBufSurfaceMapParam
         close(fd);
         return -1;
     }
+    init_owner(b);
     b->refs = 1;
     b->items = calloc(1, sizeof(NvBufItem));
     b->pub.surfaceList = calloc(1, sizeof(NvBufSurfaceParams));
@@ -1315,6 +1362,8 @@ int NvBufSurfaceMapCudaBuffer(NvBufSurface *surf, int index)
         return -1;
 #ifdef MAINSTREAM_HAVE_HIP
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    if (!b)
+        return -1;
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
     int need_device = surf->memType == NVBUF_MEM_CUDA_PINNED;
@@ -1394,6 +1443,8 @@ int NvBufSurfaceUnMapCudaBuffer(NvBufSurface *surf, int index)
         return -1;
 #ifdef MAINSTREAM_HAVE_HIP
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    if (!b)
+        return -1;
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
     for (uint32_t i = lo; i < hi; i++) {

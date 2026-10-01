@@ -348,6 +348,8 @@ int nvbuf_egl_map(NvBufSurface *surf, int index)
         surf->memType == NVBUF_MEM_CUDA_UNIFIED)
         return -1;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    if (!b)
+        return -1;
 #ifdef MAINSTREAM_HAVE_VA
     int drm_fd = nvbuf_va_backend_drm_fd(b->va_backend);
 #else
@@ -391,6 +393,8 @@ int nvbuf_egl_unmap(NvBufSurface *surf, int index)
     if (!egl_index_ok(surf, index))
         return -1;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    if (!b)
+        return -1;
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
     pthread_mutex_lock(&g_egl_mu);

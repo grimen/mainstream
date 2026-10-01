@@ -28,7 +28,10 @@ typedef struct NvBufItem {
 } NvBufItem;
 
 typedef struct NvBufBatch {
-    NvBufSurface pub;  /* must be first — Destroy casts back */
+    NvBufSurface pub; /* must be first — Destroy casts back */
+    int (*owner_destroy)(NvBufSurface *);
+    int (*owner_egl_map)(NvBufSurface *, int);
+    int (*owner_egl_unmap)(NvBufSurface *, int);
     unsigned int refs; /* atomically accessed; layout shared with HIP C++ code */
     uint32_t nitem;
     NvBufItem *items;
