@@ -1,4 +1,5 @@
 provider_api_version
+provider_compile_target
 provider_create
 provider_destroy
 provider_error_string
