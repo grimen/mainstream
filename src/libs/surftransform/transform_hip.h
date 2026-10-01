@@ -372,10 +372,16 @@ NVBST_HD NvbstColor nvbst_filter(const NvbstHipJob *j, int mx, int my)
     int filter = j->filter;
     int down = (long)sw * (long)sh > (long)dw * (long)dh;
     NvbstColor z;
+    /* Quarter turns and transposes exchange the destination sampling axes. */
+    if (j->flip == 1 || j->flip == 3 || j->flip == 6 || j->flip == 7) {
+        int tmp = dw;
+        dw = dh;
+        dh = tmp;
+    }
     z.r = z.g = z.b = z.a = 0.f;
     if (filter == 5 || filter == 6 || filter == 0) { /* Algo4, Default, Nearest */
-        int sx = j->src_left + (int)((long)mx * sw / dw);
-        int sy = j->src_top + (int)((long)my * sh / dh);
+        int sx = j->src_left + (int)(((int64_t)2 * mx + 1) * sw / ((int64_t)2 * dw));
+        int sy = j->src_top + (int)(((int64_t)2 * my + 1) * sh / ((int64_t)2 * dh));
         return nvbst_read(j, sx, sy);
     }
     if (filter == 3 && down) { /* Algo2 area when shrinking */

@@ -533,6 +533,55 @@ static void test_require_matrix(int ordinal)
     }
     NvBufSurfaceDestroy(src);
     NvBufSurfaceDestroy(dst);
+
+    /* VA/DMABUF import must run the scale/convert kernel, not only identity copy. */
+    src = make_gpu(4, 4, NVBUF_COLOR_FORMAT_RGBA, 1, (uint32_t)ordinal, 0);
+    dst = make_gpu(8, 8, NVBUF_COLOR_FORMAT_BGRA, 1, (uint32_t)ordinal, 0);
+    CHECK(src && dst, "va scale/convert alloc");
+    if (src && dst) {
+        NvBufSurfTransformParams tp;
+        uint32_t row, col;
+        CHECK(ptr_is_device_mem(src->surfaceList[0].dataPtr) &&
+                  ptr_is_device_mem(dst->surfaceList[0].dataPtr),
+              "va scale/convert pointers are device memory");
+        CHECK(NvBufSurfaceMap(src, 0, 0, NVBUF_MAP_READ_WRITE) == 0, "va scale/convert map src");
+        if (src->surfaceList[0].mappedAddr.addr[0]) {
+            uint8_t *p = (uint8_t *)src->surfaceList[0].mappedAddr.addr[0];
+            uint32_t sp = src->surfaceList[0].planeParams.pitch[0];
+            for (row = 0; row < 4; row++)
+                for (col = 0; col < 4; col++) {
+                    uint8_t *px = p + (size_t)row * sp + col * 4;
+                    px[0] = col < 2 ? 80 : 200;
+                    px[1] = 40;
+                    px[2] = 30;
+                    px[3] = 55;
+                }
+        }
+        CHECK(NvBufSurfaceUnMap(src, 0, 0) == 0, "va scale/convert unmap src");
+        CHECK(NvBufSurfaceSyncForDevice(src, 0, -1) == 0, "va scale/convert sync src");
+        memset(&tp, 0, sizeof(tp));
+        tp.transform_flag = NVBUFSURF_TRANSFORM_FILTER;
+        tp.transform_filter = NvBufSurfTransformInter_Nearest;
+        CHECK(NvBufSurfTransform(src, dst, &tp) == NvBufSurfTransformError_Success,
+              "va imported scale/convert dispatch");
+        CHECK(hipGetDevice(&cur) == hipSuccess && cur == ordinal,
+              "va scale/convert stayed on ordinal");
+        CHECK(NvBufSurfaceSyncForCpu(dst, 0, -1) == 0, "va scale/convert sync dst");
+        CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "va scale/convert map dst");
+        if (dst->surfaceList[0].mappedAddr.addr[0]) {
+            uint8_t *p = (uint8_t *)dst->surfaceList[0].mappedAddr.addr[0];
+            uint32_t dp = dst->surfaceList[0].planeParams.pitch[0];
+            const uint8_t *left = p + 3 * dp + 3 * 4;
+            const uint8_t *right = p + 3 * dp + 4 * 4;
+            CHECK(left[0] == 30 && left[1] == 40 && left[2] == 80 && left[3] == 55,
+                  "va left scaled BGRA pixel");
+            CHECK(right[0] == 30 && right[1] == 40 && right[2] == 200 && right[3] == 55,
+                  "va right scaled BGRA pixel");
+        }
+        NvBufSurfaceUnMap(dst, 0, 0);
+    }
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
 }
 
 static int run_required(int ordinal, const char *arch)

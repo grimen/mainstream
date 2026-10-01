@@ -513,17 +513,36 @@ static int pitch_ok(uint32_t pitch)
 
 static int planes_ok(const NvBufSurfaceParams *sp, int fmt)
 {
-    uint32_t n;
+    uint32_t n, i, bpp0;
+    uint64_t prior_end = 0;
     if (!sp || !sp->dataPtr || sp->width == 0 || sp->height == 0 || sp->width > (uint32_t)INT_MAX ||
-        sp->height > (uint32_t)INT_MAX)
-        return 0;
-    n = sp->planeParams.num_planes;
-    if (n == 0 || n > NVBUF_MAX_PLANES || !pitch_ok(sp->planeParams.pitch[0]))
+        sp->height > (uint32_t)INT_MAX || sp->layout != NVBUF_LAYOUT_PITCH || sp->dataSize == 0)
         return 0;
     if (nvbst_is_nv12(fmt))
-        return n >= 2 && pitch_ok(sp->planeParams.pitch[1]);
-    if (nvbst_is_yuv420(fmt))
-        return n >= 3 && pitch_ok(sp->planeParams.pitch[1]) && pitch_ok(sp->planeParams.pitch[2]);
+        n = 2;
+    else if (nvbst_is_yuv420(fmt))
+        n = 3;
+    else
+        n = 1;
+    bpp0 = (fmt == NVBST_FMT_RGB || fmt == NVBST_FMT_BGR)  ? 3u
+           : (fmt == NVBST_FMT_GRAY8 || nvbst_is_yuv(fmt)) ? 1u
+                                                           : 4u;
+    if (sp->planeParams.num_planes != n || sp->pitch != sp->planeParams.pitch[0])
+        return 0;
+    for (i = 0; i < n; i++) {
+        uint32_t width = i == 0 ? sp->width : sp->width / 2 + sp->width % 2;
+        uint32_t height = i == 0 ? sp->height : sp->height / 2 + sp->height % 2;
+        uint32_t bpp = i == 0 ? bpp0 : nvbst_is_nv12(fmt) ? 2u : 1u;
+        uint64_t needed = (uint64_t)sp->planeParams.pitch[i] * height;
+        uint64_t end = (uint64_t)sp->planeParams.offset[i] + sp->planeParams.psize[i];
+        if (sp->planeParams.width[i] != width || sp->planeParams.height[i] != height ||
+            sp->planeParams.bytesPerPix[i] != bpp || !pitch_ok(sp->planeParams.pitch[i]) ||
+            (uint64_t)sp->planeParams.pitch[i] < (uint64_t)width * bpp ||
+            sp->planeParams.psize[i] < needed || sp->planeParams.offset[i] < prior_end ||
+            end > sp->dataSize)
+            return 0;
+        prior_end = end;
+    }
     return 1;
 }
 
@@ -788,6 +807,10 @@ NvBufSurfTransform_Error
 NvBufSurfTransformSetSessionParams(NvBufSurfTransformConfigParams *config_params)
 {
     if (!config_params)
+        return NvBufSurfTransformError_Invalid_Params;
+    if (config_params->compute_mode != NvBufSurfTransformCompute_Default &&
+        config_params->compute_mode != NvBufSurfTransformCompute_GPU &&
+        config_params->compute_mode != NvBufSurfTransformCompute_VIC)
         return NvBufSurfTransformError_Invalid_Params;
     pthread_mutex_lock(&g_mu);
     g_session = *config_params;

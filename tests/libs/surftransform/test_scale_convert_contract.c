@@ -456,6 +456,23 @@ static void test_filters(void)
     }
     NvBufSurfaceDestroy(src);
     NvBufSurfaceDestroy(dst);
+
+    /* Pixel-center nearest: 5 source columns into 3 destination columns. */
+    src = make_sys(5, 1, NVBUF_COLOR_FORMAT_GRAY8, 1);
+    dst = make_sys(3, 1, NVBUF_COLOR_FORMAT_GRAY8, 1);
+    CHECK(src && dst, "nearest center alloc");
+    if (src && dst) {
+        static const uint8_t samples[5] = {10, 20, 30, 40, 50};
+        uint8_t *out;
+        memcpy(plane(src, 0, 0), samples, sizeof(samples));
+        CHECK(run(src, dst, NVBUFSURF_TRANSFORM_FILTER, NvBufSurfTransformInter_Nearest, 0, NULL,
+                  NULL) == 0,
+              "nearest 5 to 3");
+        out = plane(dst, 0, 0);
+        CHECK(out[0] == 10 && out[1] == 30 && out[2] == 50, "nearest samples source pixel centers");
+    }
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
 }
 
 static void test_odd_crop_and_flips(void)
@@ -523,6 +540,15 @@ static void test_odd_crop_and_flips(void)
                   "flip");
             CHECK(d[1 * dp + 1] == cases[i].expect, "flip first pixel");
             CHECK(d[0] == 7 && d[7 * dp + 5] == 7, "flip exterior");
+            if (cases[i].flip == NvBufSurfTransform_Rotate90) {
+                static const uint8_t rotated[6][4] = {{40, 40, 10, 10}, {40, 40, 10, 10},
+                                                      {50, 50, 20, 20}, {50, 50, 20, 20},
+                                                      {60, 60, 30, 30}, {60, 60, 30, 30}};
+                for (y = 0; y < 6; y++)
+                    for (x = 0; x < 4; x++)
+                        CHECK(d[(y + 1) * dp + x + 1] == rotated[y][x],
+                              "rotate90 non-square scale maps every center");
+            }
         }
     }
     NvBufSurfaceDestroy(src);
@@ -582,6 +608,31 @@ static void test_errors(void)
     src->surfaceList[0].colorFormat = NVBUF_COLOR_FORMAT_NV21;
     CHECK(NvBufSurfTransform(src, dst, &tp) == NvBufSurfTransformError_Unsupported, "nv21");
     src->surfaceList[0].colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+
+    {
+        NvBufSurfaceParams *sp = &src->surfaceList[0];
+        uint32_t saved = sp->planeParams.pitch[0];
+        sp->planeParams.pitch[0] = 1;
+        CHECK(NvBufSurfTransform(src, dst, &tp) == NvBufSurfTransformError_Invalid_Params,
+              "short packed row pitch");
+        sp->planeParams.pitch[0] = saved;
+        saved = sp->planeParams.width[0];
+        sp->planeParams.width[0] = 2;
+        CHECK(NvBufSurfTransform(src, dst, &tp) == NvBufSurfTransformError_Invalid_Params,
+              "inconsistent plane width");
+        sp->planeParams.width[0] = saved;
+        saved = sp->dataSize;
+        sp->dataSize = 1;
+        CHECK(NvBufSurfTransform(src, dst, &tp) == NvBufSurfTransformError_Invalid_Params,
+              "plane span past allocation");
+        sp->dataSize = saved;
+        CHECK(plane(dst, 0, 0)[0] == 4, "bad plane metadata does not write");
+    }
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.compute_mode = (NvBufSurfTransform_Compute)99;
+    CHECK(NvBufSurfTransformSetSessionParams(&cfg) == NvBufSurfTransformError_Invalid_Params,
+          "unknown compute mode");
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.compute_mode = NvBufSurfTransformCompute_VIC;
