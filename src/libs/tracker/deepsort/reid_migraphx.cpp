@@ -7,6 +7,7 @@
 #include "provider.h"
 
 #include <sys/stat.h>
+#include <atomic>
 #include <cstring>
 #include <vector>
 
@@ -19,6 +20,13 @@ struct ReidMgx {
     float off[3] = {0.f, 0.f, 0.f};
     std::vector<float> chw;
 };
+
+static std::atomic<uint64_t> g_successful_embeddings{0};
+
+uint64_t reid_mgx_success_count()
+{
+    return g_successful_embeddings.load(std::memory_order_relaxed);
+}
 
 ReidMgx *reid_mgx_open(const char *onnx, int c, int h, int w, float scale, const float *offsets3)
 {
@@ -114,5 +122,8 @@ bool reid_mgx_extract(ReidMgx *m, const NvMOTFrame *frame, const NvMOTRect &bb, 
     float mag = 0.f;
     for (int i = 0; i < out_dim; i++)
         mag += out[i] * out[i];
-    return mag > 1e-8f;
+    if (mag <= 1e-8f)
+        return false;
+    g_successful_embeddings.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }

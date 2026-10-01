@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 inline const NvBufSurfaceParams *reid_first_buf(const NvMOTFrame *frame)
 {
@@ -30,86 +31,113 @@ inline const uint8_t *reid_base(const NvBufSurfaceParams *p)
 inline bool reid_clip(const NvBufSurfaceParams *p, const NvMOTRect &bb, int *x0, int *y0, int *x1,
                       int *y1)
 {
-    if (!p || p->width == 0 || p->height == 0)
+    if (!p || !x0 || !y0 || !x1 || !y1 || p->width == 0 || p->height == 0 ||
+        p->width > static_cast<uint32_t>(std::numeric_limits<int>::max()) ||
+        p->height > static_cast<uint32_t>(std::numeric_limits<int>::max()) || bb.width <= 0.f ||
+        bb.height <= 0.f || !std::isfinite(bb.x) || !std::isfinite(bb.y) ||
+        !std::isfinite(bb.width) || !std::isfinite(bb.height))
         return false;
     int w = (int)p->width, h = (int)p->height;
-    *x0 = (int)std::floor(bb.x);
-    *y0 = (int)std::floor(bb.y);
-    *x1 = (int)std::ceil(bb.x + bb.width);
-    *y1 = (int)std::ceil(bb.y + bb.height);
-    if (*x0 < 0)
-        *x0 = 0;
-    if (*y0 < 0)
-        *y0 = 0;
-    if (*x1 > w)
-        *x1 = w;
-    if (*y1 > h)
-        *y1 = h;
+    // Add in double and clamp before integer conversion. Finite float inputs
+    // can still overflow either float addition or an int conversion.
+    auto bounded = [](double value, int limit) {
+        return value <= 0.0 ? 0 : (value >= limit ? limit : static_cast<int>(value));
+    };
+    *x0 = bounded(std::floor(static_cast<double>(bb.x)), w);
+    *y0 = bounded(std::floor(static_cast<double>(bb.y)), h);
+    *x1 = bounded(std::ceil(static_cast<double>(bb.x) + bb.width), w);
+    *y1 = bounded(std::ceil(static_cast<double>(bb.y) + bb.height), h);
     return *x1 > *x0 && *y1 > *y0;
+}
+
+/* Resolve a readable host plane only after its whole declared layout fits.
+ * Separate mapped planes require their own byte extents. The caller remains
+ * responsible for supplying host-readable pointers and truthful allocation sizes. */
+inline const uint8_t *reid_plane(const NvBufSurfaceParams *p, unsigned plane, uint64_t offset,
+                                 uint64_t pitch, uint64_t row_bytes, uint64_t rows)
+{
+    if (!rows || !row_bytes || pitch < row_bytes || pitch > UINT32_MAX || rows > UINT32_MAX)
+        return nullptr;
+    const uint64_t need = pitch * (rows - 1) + row_bytes;
+    if (p->mappedAddr.addr[plane]) {
+        uint64_t available = p->planeParams.psize[plane];
+        if (p->dataSize) {
+            if (offset > p->dataSize)
+                return nullptr;
+            const uint64_t remaining = p->dataSize - offset;
+            if (!available && plane == 0 && p->planeParams.num_planes <= 1)
+                available = remaining;
+            else if (available > remaining)
+                available = remaining;
+        }
+        return need <= available ? static_cast<const uint8_t *>(p->mappedAddr.addr[plane])
+                                 : nullptr;
+    }
+    // Do not infer a contiguous allocation behind a separately mapped plane.
+    if (p->mappedAddr.addr[0] || !p->dataPtr || offset > p->dataSize ||
+        need > p->dataSize - offset ||
+        (p->planeParams.psize[plane] && need > p->planeParams.psize[plane]))
+        return nullptr;
+    return static_cast<const uint8_t *>(p->dataPtr) + offset;
 }
 
 inline bool reid_sample_rgb(const NvBufSurfaceParams *p, int x, int y, float *r, float *g, float *b)
 {
-    const uint8_t *base = reid_base(p);
-    if (!base || x < 0 || y < 0 || x >= (int)p->width || y >= (int)p->height)
+    if (!p || !r || !g || !b || x < 0 || y < 0 || static_cast<uint32_t>(x) >= p->width ||
+        static_cast<uint32_t>(y) >= p->height)
         return false;
-    NvBufSurfaceColorFormat fmt = p->colorFormat;
-    uint32_t pitch0 = p->planeParams.pitch[0] ? p->planeParams.pitch[0] : p->pitch;
-    if (!pitch0)
-        pitch0 = p->width * 4u;
-    if (fmt == NVBUF_COLOR_FORMAT_RGBA || fmt == NVBUF_COLOR_FORMAT_RGBx) {
-        const uint8_t *px = base + (size_t)y * pitch0 + (size_t)x * 4u;
-        *r = px[0];
-        *g = px[1];
-        *b = px[2];
-        return true;
+    const auto fmt = p->colorFormat;
+    unsigned channels = 0;
+    bool reverse = false;
+    if (fmt == NVBUF_COLOR_FORMAT_RGBA || fmt == NVBUF_COLOR_FORMAT_RGBx)
+        channels = 4;
+    else if (fmt == NVBUF_COLOR_FORMAT_BGRA || fmt == NVBUF_COLOR_FORMAT_BGRx) {
+        channels = 4;
+        reverse = true;
     }
-    if (fmt == NVBUF_COLOR_FORMAT_BGRA || fmt == NVBUF_COLOR_FORMAT_BGRx) {
-        const uint8_t *px = base + (size_t)y * pitch0 + (size_t)x * 4u;
-        *b = px[0];
-        *g = px[1];
-        *r = px[2];
-        return true;
+    else if (fmt == NVBUF_COLOR_FORMAT_RGB)
+        channels = 3;
+    else if (fmt == NVBUF_COLOR_FORMAT_BGR) {
+        channels = 3;
+        reverse = true;
     }
-    if (fmt == NVBUF_COLOR_FORMAT_RGB) {
-        const uint8_t *px = base + (size_t)y * pitch0 + (size_t)x * 3u;
-        *r = px[0];
+    else if (fmt == NVBUF_COLOR_FORMAT_GRAY8 || fmt == NVBUF_COLOR_FORMAT_NV12 ||
+             fmt == NVBUF_COLOR_FORMAT_NV12_ER)
+        channels = 1;
+    else
+        return false;
+    const uint64_t row_bytes = uint64_t(p->width) * channels;
+    const uint64_t pitch =
+        p->planeParams.pitch[0] ? p->planeParams.pitch[0] : (p->pitch ? p->pitch : row_bytes);
+    const auto *base = reid_plane(p, 0, p->planeParams.offset[0], pitch, row_bytes, p->height);
+    if (!base)
+        return false;
+    const auto *px = base + uint64_t(y) * pitch + uint64_t(x) * channels;
+    if (channels >= 3) {
+        *r = px[reverse ? 2 : 0];
         *g = px[1];
-        *b = px[2];
-        return true;
-    }
-    if (fmt == NVBUF_COLOR_FORMAT_BGR) {
-        const uint8_t *px = base + (size_t)y * pitch0 + (size_t)x * 3u;
-        *b = px[0];
-        *g = px[1];
-        *r = px[2];
+        *b = px[reverse ? 0 : 2];
         return true;
     }
     if (fmt == NVBUF_COLOR_FORMAT_GRAY8) {
-        float yv = base[(size_t)y * pitch0 + (size_t)x];
-        *r = *g = *b = yv;
+        *r = *g = *b = px[0];
         return true;
     }
-    if (fmt == NVBUF_COLOR_FORMAT_NV12 || fmt == NVBUF_COLOR_FORMAT_NV12_ER) {
-        const uint8_t *uv = static_cast<const uint8_t *>(p->mappedAddr.addr[1]);
-        if (!uv) {
-            uint32_t off = p->planeParams.offset[1] ? p->planeParams.offset[1] : pitch0 * p->height;
-            uv = base + off;
-        }
-        uint32_t pitch1 = p->planeParams.pitch[1] ? p->planeParams.pitch[1] : pitch0;
-        float Y = base[(size_t)y * pitch0 + (size_t)x];
-        const uint8_t *c = uv + (size_t)(y / 2) * pitch1 + (size_t)(x / 2) * 2u;
-        float U = (float)c[0] - 128.f, V = (float)c[1] - 128.f;
-        *r = Y + 1.402f * V;
-        *g = Y - 0.344f * U - 0.714f * V;
-        *b = Y + 1.772f * U;
-        auto cl = [](float v) { return v < 0.f ? 0.f : (v > 255.f ? 255.f : v); };
-        *r = cl(*r);
-        *g = cl(*g);
-        *b = cl(*b);
-        return true;
-    }
-    return false;
+    const uint64_t uv_row = ((uint64_t(p->width) + 1) / 2) * 2;
+    const uint64_t uv_pitch = p->planeParams.pitch[1] ? p->planeParams.pitch[1] : pitch;
+    const uint64_t uv_offset = p->planeParams.offset[1]
+                                   ? p->planeParams.offset[1]
+                                   : uint64_t(p->planeParams.offset[0]) + pitch * p->height;
+    const auto *uv = reid_plane(p, 1, uv_offset, uv_pitch, uv_row, (uint64_t(p->height) + 1) / 2);
+    if (!uv)
+        return false;
+    const auto *c = uv + uint64_t(y / 2) * uv_pitch + uint64_t(x / 2) * 2;
+    const float Y = px[0], U = float(c[0]) - 128.f, V = float(c[1]) - 128.f;
+    auto clamp = [](float v) { return v < 0.f ? 0.f : (v > 255.f ? 255.f : v); };
+    *r = clamp(Y + 1.402f * V);
+    *g = clamp(Y - 0.344f * U - 0.714f * V);
+    *b = clamp(Y + 1.772f * U);
+    return true;
 }
 
 enum { REID_HIST_BINS = 8, REID_HIST_DIM = REID_HIST_BINS };
@@ -176,7 +204,7 @@ inline bool reid_hist_extract(const NvMOTFrame *frame, const NvMOTRect &bb, floa
     memset(hist, 0, sizeof hist);
     int n = 0;
     int step = 1;
-    if ((x1 - x0) * (y1 - y0) > 64 * 64)
+    if (static_cast<uint64_t>(x1 - x0) * static_cast<uint64_t>(y1 - y0) > 64 * 64)
         step = 2;
     for (int y = y0; y < y1; y += step) {
         for (int x = x0; x < x1; x += step) {
@@ -217,7 +245,7 @@ inline bool reid_chw_extract(const NvMOTFrame *frame, const NvMOTRect &bb, int C
                 sx = x1 - 1;
             float r, g, b;
             if (!reid_sample_rgb(p, sx, sy, &r, &g, &b))
-                r = g = b = 0.f;
+                return false;
             float ch[3] = {sc * (r - o0), sc * (g - o1), sc * (b - o2)};
             for (int c = 0; c < C && c < 3; c++)
                 out[(size_t)c * H * W + (size_t)oy * W + (size_t)ox] = ch[c];

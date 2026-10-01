@@ -5,6 +5,7 @@
 #define MAINSTREAM_REID_MIGRAPHX_H
 
 #include "nvdstracker.h"
+#include <cstdint>
 
 struct ReidMgx;
 
@@ -13,5 +14,7 @@ void reid_mgx_close(ReidMgx *m);
 int reid_mgx_feat_dim(const ReidMgx *m);
 bool reid_mgx_extract(ReidMgx *m, const NvMOTFrame *frame, const NvMOTRect &bb, float *out,
                       int out_dim);
+/* Counts completed, nonzero model embeddings for the explicit opt-in gate. */
+uint64_t reid_mgx_success_count();
 
 #endif

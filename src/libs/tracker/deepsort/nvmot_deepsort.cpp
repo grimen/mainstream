@@ -12,8 +12,10 @@
 #include "reid_migraphx.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <sys/stat.h>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -49,6 +51,7 @@ struct Ctx {
     uint32_t maxShadowTrackingAge = 30;
     uint32_t probationAge = 1;
     uint32_t maxTargets = 150;
+    uint32_t maxStreams = 0;
     uint32_t reidHistorySize = 100;
     int inferC = 3, inferH = 256, inferW = 128;
     int featDim = REID_HIST_DIM;
@@ -60,17 +63,17 @@ struct Ctx {
     std::unordered_map<NvMOTStreamId, StreamState> streams;
 };
 
-void reopen_mgx(Ctx *c)
+bool reopen_mgx(Ctx *c)
 {
     reid_mgx_close(c->mgx);
     c->mgx = nullptr;
     c->featDim = REID_HIST_DIM;
     if (c->onnxFile.empty())
-        return;
+        return true;
     ReidMgx *m = reid_mgx_open(c->onnxFile.c_str(), c->inferC, c->inferH, c->inferW, c->netScale,
                                c->offsets);
     if (!m)
-        return;
+        return false;
     c->mgx = m;
     int d = reid_mgx_feat_dim(m);
     if (c->reidFeatureSize > 0)
@@ -80,6 +83,59 @@ void reopen_mgx(Ctx *c)
     for (auto &kv : c->streams)
         for (auto &t : kv.second.tracks)
             t.second.gallery.clear();
+    return true;
+}
+
+bool numeric_config_valid(const char *key, float v)
+{
+    if (!std::isfinite(v))
+        return false;
+    if (!strcmp(key, "maxShadowTrackingAge") || !strcmp(key, "probationAge") ||
+        !strcmp(key, "maxTargetsPerStream") || !strcmp(key, "reidHistorySize") ||
+        !strcmp(key, "reidFeatureSize")) {
+        if (v < 0.f || v > 100000.f || std::floor(v) != v)
+            return false;
+        if ((!strcmp(key, "probationAge") || !strcmp(key, "maxTargetsPerStream")) && v == 0.f)
+            return false;
+    }
+    else if (!strcmp(key, "minMatchingScore4Iou") || !strcmp(key, "matchingThreshold") ||
+             !strcmp(key, "minMatchingScore4ReidSimilarity") ||
+             !strcmp(key, "minMatchingScore4Overall") || !strcmp(key, "minDetectorConfidence") ||
+             !strcmp(key, "minIouDiff4NewTarget")) {
+        if (v < 0.f || v > 1.f)
+            return false;
+    }
+    else if (!strcmp(key, "matchingScoreWeight4Iou") ||
+             !strcmp(key, "matchingScoreWeight4ReidSimilarity") ||
+             !strcmp(key, "matchingScoreWeight4SizeSimilarity") || !strcmp(key, "netScaleFactor")) {
+        if (v < 0.f || v > 100.f)
+            return false;
+    }
+    return true;
+}
+
+bool numeric_config_key(const char *key)
+{
+    static const char *keys[] = {"matchingThreshold",
+                                 "minMatchingScore4Iou",
+                                 "minMatchingScore4ReidSimilarity",
+                                 "minMatchingScore4Overall",
+                                 "matchingScoreWeight4Iou",
+                                 "matchingScoreWeight4ReidSimilarity",
+                                 "matchingScoreWeight4SizeSimilarity",
+                                 "thresholdMahalanobis",
+                                 "minDetectorConfidence",
+                                 "minIouDiff4NewTarget",
+                                 "maxShadowTrackingAge",
+                                 "probationAge",
+                                 "maxTargetsPerStream",
+                                 "reidHistorySize",
+                                 "reidFeatureSize",
+                                 "netScaleFactor"};
+    for (const char *known : keys)
+        if (!strcmp(key, known))
+            return true;
+    return false;
 }
 
 void parseKV(Ctx *c, const char *key, float v)
@@ -136,77 +192,125 @@ void trim(char *s)
     }
 }
 
-void parseLine(Ctx *c, const char *line)
+bool parseLine(Ctx *c, const char *line)
 {
     while (*line == ' ' || *line == '\t')
         line++;
     if (!*line || *line == '#' || *line == '%')
-        return;
+        return true;
     char key[128], rest[512];
     if (sscanf(line, " %127[^:= \t]%*[: = \t]%511[^\n#]", key, rest) != 2)
-        return;
+        return true;
     trim(rest);
     if (!rest[0])
-        return;
+        return true;
     if (!strcmp(key, "onnxFile") || !strcmp(key, "onnx_file")) {
+        struct stat st;
+        if (stat(rest, &st) != 0 || !S_ISREG(st.st_mode))
+            return false;
         c->onnxFile = rest;
-        return;
+        return true;
     }
     if (!strcmp(key, "inferDims")) {
         int cc, hh, ww;
         if (sscanf(rest, " [%d , %d , %d", &cc, &hh, &ww) == 3 ||
             sscanf(rest, "%d , %d , %d", &cc, &hh, &ww) == 3 ||
             sscanf(rest, "%d,%d,%d", &cc, &hh, &ww) == 3) {
+            if (cc < 1 || cc > 4 || hh < 1 || hh > 4096 || ww < 1 || ww > 4096)
+                return false;
             c->inferC = cc;
             c->inferH = hh;
             c->inferW = ww;
         }
-        return;
+        return true;
     }
     if (!strcmp(key, "offsets")) {
         float a, b, d;
         if (sscanf(rest, " [%f , %f , %f", &a, &b, &d) == 3 ||
             sscanf(rest, "%f , %f , %f", &a, &b, &d) == 3 ||
             sscanf(rest, "%f,%f,%f", &a, &b, &d) == 3) {
+            if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(d))
+                return false;
             c->offsets[0] = a;
             c->offsets[1] = b;
             c->offsets[2] = d;
         }
-        return;
+        return true;
     }
-    float v;
-    if (sscanf(rest, "%f", &v) == 1)
+    if (numeric_config_key(key)) {
+        float v;
+        int consumed = 0;
+        if (sscanf(rest, "%f%n", &v, &consumed) != 1 || rest[consumed] != '\0' ||
+            !numeric_config_valid(key, v))
+            return false;
         parseKV(c, key, v);
+    }
+    return true;
 }
 
-void parseBlob(Ctx *c, const char *text)
+bool parseBlob(Ctx *c, const char *text)
 {
     if (!text)
-        return;
+        return true;
+    Ctx next = *c;
+    next.mgx = nullptr;
     size_t pos = 0;
     std::string s(text);
     while (pos < s.size()) {
         size_t eol = s.find('\n', pos);
         std::string line = s.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
         pos = eol == std::string::npos ? s.size() : eol + 1;
-        parseLine(c, line.c_str());
+        if (!parseLine(&next, line.c_str()))
+            return false;
     }
-    reopen_mgx(c);
+    const bool model_changed = next.onnxFile != c->onnxFile || next.inferC != c->inferC ||
+                               next.inferH != c->inferH || next.inferW != c->inferW ||
+                               next.netScale != c->netScale ||
+                               next.reidFeatureSize != c->reidFeatureSize ||
+                               memcmp(next.offsets, c->offsets, sizeof next.offsets) != 0;
+    if (model_changed) {
+        if (!reopen_mgx(&next))
+            return false;
+        for (auto &stream : next.streams)
+            for (auto &track : stream.second.tracks)
+                track.second.gallery.clear();
+    }
+    else {
+        next.mgx = c->mgx;
+        next.featDim = c->featDim;
+    }
+    for (auto &stream : next.streams) {
+        auto &tracks = stream.second.tracks;
+        for (auto &track : tracks) {
+            auto &gallery = track.second.gallery;
+            if (gallery.size() > next.reidHistorySize)
+                gallery.erase(gallery.begin(), gallery.end() - next.reidHistorySize);
+        }
+        while (tracks.size() > next.maxTargets)
+            tracks.erase(
+                std::max_element(tracks.begin(), tracks.end(),
+                                 [](const auto &a, const auto &b) { return a.first < b.first; }));
+    }
+    ReidMgx *old = c->mgx;
+    *c = std::move(next);
+    if (model_changed)
+        reid_mgx_close(old);
+    return true;
 }
 
-void parseFile(Ctx *c, const char *path)
+bool parseFile(Ctx *c, const char *path)
 {
     if (!path)
-        return;
+        return true;
     FILE *f = fopen(path, "r");
     if (!f)
-        return;
+        return false;
     char line[512];
     std::string acc;
     while (fgets(line, sizeof line, f))
         acc += line;
     fclose(f);
-    parseBlob(c, acc.c_str());
+    return parseBlob(c, acc.c_str());
 }
 
 void hungarian_min(const std::vector<std::vector<float>> &cost, std::vector<int> *t2d)
@@ -283,9 +387,6 @@ bool extract_feat(Ctx *c, const NvMOTFrame *frame, const NvMOTRect &bb, std::vec
     if (c->mgx) {
         int dim = c->featDim;
         if (reid_mgx_extract(c->mgx, frame, bb, out->data(), dim)) {
-            int d = reid_mgx_feat_dim(c->mgx);
-            if (d > 0)
-                c->featDim = d;
             return true;
         }
         return false;
@@ -366,8 +467,9 @@ NvMOTStatus NvMOT_Init(NvMOTConfig *pConfigIn, NvMOTContextHandle *pContextHandl
     if (!pConfigIn || !pContextHandle)
         return NvMOTStatus_Error;
     Ctx *c = new Ctx();
-    if (pConfigIn->customConfigFilePath)
-        parseFile(c, pConfigIn->customConfigFilePath);
+    c->maxStreams = pConfigIn->maxStreams;
+    bool config_ok =
+        !pConfigIn->customConfigFilePath || parseFile(c, pConfigIn->customConfigFilePath);
     *pContextHandle = reinterpret_cast<NvMOTContextHandle>(c);
     if (pConfigResponse) {
         NvMOTConfigResponse r{};
@@ -377,7 +479,17 @@ NvMOTStatus NvMOT_Init(NvMOTConfig *pConfigIn, NvMOTContextHandle *pContextHandl
             r.computeStatus = NvMOTConfigStatus_Unsupported;
             r.summaryStatus = NvMOTConfigStatus_Unsupported;
         }
+        if (!config_ok) {
+            r.customConfigStatus = NvMOTConfigStatus_Invalid;
+            r.summaryStatus = NvMOTConfigStatus_Invalid;
+        }
         *pConfigResponse = r;
+    }
+    if (!config_ok) {
+        reid_mgx_close(c->mgx);
+        delete c;
+        *pContextHandle = nullptr;
+        return NvMOTStatus_Error;
     }
     return NvMOTStatus_OK;
 }
@@ -395,10 +507,15 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
                           NvMOTTrackedObjBatch *pTrackedObjectsBatch)
 {
     Ctx *c = reinterpret_cast<Ctx *>(h);
-    if (!c || !pParams || !pTrackedObjectsBatch)
+    if (!c || !pParams || !pTrackedObjectsBatch ||
+        (pParams->numFrames && (!pParams->frameList || !pTrackedObjectsBatch->list)) ||
+        pParams->numFrames > pTrackedObjectsBatch->numAllocated)
         return NvMOTStatus_Error;
     for (uint32_t f = 0; f < pParams->numFrames; ++f) {
         NvMOTFrame *frame = &pParams->frameList[f];
+        if (c->streams.find(frame->streamID) == c->streams.end() && c->maxStreams &&
+            c->streams.size() >= c->maxStreams)
+            return NvMOTStatus_Error;
         StreamState &s = c->streams[frame->streamID];
         auto &out = pTrackedObjectsBatch->list[f];
         out.streamID = frame->streamID;
@@ -454,9 +571,11 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
                     if (dvalid[j])
                         reid = gallery_sim(t, dfeat[j].data(), c->featDim);
                     float sz = size_sim(trects[i], drects[j]);
-                    float score = c->wIou * iou + c->wReid * reid + c->wSize * sz;
-                    bool ok = score >= c->minOverall;
-                    if (iou < c->minIou && reid < c->minReid)
+                    const bool geometry_only = !dvalid[j] || t.gallery.empty();
+                    float score =
+                        geometry_only ? iou : c->wIou * iou + c->wReid * reid + c->wSize * sz;
+                    bool ok = geometry_only ? iou >= c->minIou : score >= c->minOverall;
+                    if (!geometry_only && iou < c->minIou && reid < c->minReid)
                         ok = false;
                     if (c->mahaThresh > 0.f) {
                         float tcx = trects[i].x + trects[i].width * 0.5f;
@@ -515,7 +634,8 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
             const NvMOTObjToTrack &o = frame->objectsIn.list[didx[j]];
             bool too_close = false;
             for (auto &kv : s.tracks) {
-                if (mot_iou(kv.second.kf.rect(), o.bbox) > c->minIouDiff4New) {
+                if (kv.second.classId == o.classId &&
+                    mot_iou(kv.second.kf.rect(), o.bbox) > c->minIouDiff4New) {
                     too_close = true;
                     break;
                 }
@@ -585,6 +705,5 @@ NvMOTStatus NvMOT_UpdateParams(NvMOTContextHandle h, const std::string &configSt
     Ctx *c = reinterpret_cast<Ctx *>(h);
     if (!c)
         return NvMOTStatus_Error;
-    parseBlob(c, configStr.c_str());
-    return NvMOTStatus_OK;
+    return parseBlob(c, configStr.c_str()) ? NvMOTStatus_OK : NvMOTStatus_Error;
 }

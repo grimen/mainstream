@@ -9,11 +9,14 @@
 // Optional: appearance breaks an IOU-preferred wrong match (histogram, or
 // MIGraphX when libmigraphx_c + ONNX exist; else SKIP that path).
 #include "nvdstracker.h"
+#include "reid_migraphx.h"
+#include "provider.h"
 
 #include <dlfcn.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sys/stat.h>
 #include <tuple>
 #include <vector>
 
@@ -158,6 +161,158 @@ static uint64_t id_of(const NvMOTTrackedObjList &L, const NvMOTObjToTrack *det)
     return 0;
 }
 
+static uint64_t observe_one(NvMOTContextHandle ctx, Batch &b, NvMOTStreamId stream,
+                            NvMOTFrameNum number, NvMOTRect box, uint8_t red, uint8_t blue)
+{
+    RgbaBuf image;
+    image.alloc(320, 80);
+    image.fill(box, red, 20, blue);
+    DetFrame frame;
+    frame.set(stream, number, {{0, box, 0.9f}});
+    frame.attach(&image);
+    NvMOTProcessParams params{1, &frame.f};
+    CHECK(NvMOT_Process(ctx, &params, &b.b) == NvMOTStatus_OK, "identity frame processed");
+    return id_of(b.lists[0], &frame.dets[0]);
+}
+
+/* The documented score weights choose between the spatially closer blue
+ * identity and the appearance-matching red identity. Fresh contexts make
+ * each choice independent of an earlier assignment. */
+static void weight_choice_case()
+{
+    const NvMOTRect red0{10.f, 10.f, 50.f, 50.f};
+    const NvMOTRect blue0{70.f, 10.f, 50.f, 50.f};
+    const NvMOTRect red1{55.f, 10.f, 50.f, 50.f};
+    for (int appearance = 0; appearance <= 1; appearance++) {
+        NvMOTContextHandle ctx = cpu_init();
+        CHECK(NvMOT_UpdateParams(
+                  ctx, appearance
+                           ? "minMatchingScore4Iou=0\nminMatchingScore4Overall=0\n"
+                             "matchingScoreWeight4Iou=0\nmatchingScoreWeight4ReidSimilarity=1\n"
+                           : "minMatchingScore4Iou=0\nminMatchingScore4Overall=0\n"
+                             "matchingScoreWeight4Iou=1\nmatchingScoreWeight4ReidSimilarity=0\n") ==
+                  NvMOTStatus_OK,
+              "weight choice config");
+        Batch b;
+        b.alloc(1);
+        RgbaBuf image;
+        image.alloc(320, 80);
+        image.fill(red0, 220, 20, 20);
+        image.fill(blue0, 20, 20, 220);
+        DetFrame seed;
+        seed.set(1, 1, {{0, red0, 0.9f}, {0, blue0, 0.9f}});
+        seed.attach(&image);
+        NvMOTProcessParams params{1, &seed.f};
+        CHECK(NvMOT_Process(ctx, &params, &b.b) == NvMOTStatus_OK, "weight choice seed");
+        uint64_t red_id = id_of(b.lists[0], &seed.dets[0]);
+        uint64_t blue_id = id_of(b.lists[0], &seed.dets[1]);
+        image.alloc(320, 80);
+        image.fill(red1, 220, 20, 20);
+        DetFrame next;
+        next.set(1, 2, {{0, red1, 0.9f}});
+        next.attach(&image);
+        params.frameList = &next.f;
+        CHECK(NvMOT_Process(ctx, &params, &b.b) == NvMOTStatus_OK, "weight choice frame");
+        uint64_t selected = id_of(b.lists[0], &next.dets[0]);
+        CHECK(red_id && blue_id && red_id != blue_id, "weight choice seed identities");
+        CHECK(selected == (appearance ? red_id : blue_id),
+              "score weights alter the selected identity");
+        NvMOT_DeInit(ctx);
+    }
+}
+
+/* Red gallery versus a half-red, half-blue crop gives an intermediate
+ * cosine score; the public similarity threshold must change acceptance. */
+static void threshold_choice_case()
+{
+    const NvMOTRect seed_box{10.f, 10.f, 40.f, 40.f};
+    const NvMOTRect next_box{180.f, 10.f, 40.f, 40.f};
+    for (int strict = 0; strict <= 1; strict++) {
+        NvMOTContextHandle ctx = cpu_init();
+        CHECK(NvMOT_UpdateParams(
+                  ctx, strict ? "minMatchingScore4Iou=0.3\nminMatchingScore4ReidSimilarity=0.8\n"
+                                "minMatchingScore4Overall=0.4\nmatchingScoreWeight4Iou=0\n"
+                                "matchingScoreWeight4ReidSimilarity=1\n"
+                              : "minMatchingScore4Iou=0.3\nminMatchingScore4ReidSimilarity=0.5\n"
+                                "minMatchingScore4Overall=0.4\nmatchingScoreWeight4Iou=0\n"
+                                "matchingScoreWeight4ReidSimilarity=1\n") == NvMOTStatus_OK,
+              "threshold choice config");
+        Batch b;
+        b.alloc(1);
+        uint64_t old_id = observe_one(ctx, b, 1, 1, seed_box, 220, 20);
+        RgbaBuf image;
+        image.alloc(320, 80);
+        image.fill(next_box, 220, 20, 20);
+        NvMOTRect blue_half{next_box.x + 20.f, next_box.y, 20.f, 40.f};
+        image.fill(blue_half, 20, 20, 220);
+        DetFrame next;
+        next.set(1, 2, {{0, next_box, 0.9f}});
+        next.attach(&image);
+        NvMOTProcessParams params{1, &next.f};
+        CHECK(NvMOT_Process(ctx, &params, &b.b) == NvMOTStatus_OK, "threshold choice frame");
+        uint64_t selected = id_of(b.lists[0], &next.dets[0]);
+        CHECK(old_id && selected, "threshold choice identities exist");
+        CHECK((selected == old_id) == !strict,
+              "ReID similarity threshold alters identity continuation");
+        NvMOT_DeInit(ctx);
+    }
+}
+
+/* Replacing a red observation with blue at the same box leaves the first
+ * descriptor useful only while the configured two-entry history retains it. */
+static void history_cap_case()
+{
+    const NvMOTRect first_box{10.f, 10.f, 40.f, 40.f};
+    const NvMOTRect distant_box{180.f, 10.f, 40.f, 40.f};
+    for (int history = 1; history <= 2; history++) {
+        NvMOTContextHandle ctx = cpu_init();
+        char config[256];
+        snprintf(config, sizeof config,
+                 "reidHistorySize=%d\nminMatchingScore4Iou=0.3\n"
+                 "minMatchingScore4ReidSimilarity=0.5\nminMatchingScore4Overall=0.4\n"
+                 "matchingScoreWeight4Iou=0.5\nmatchingScoreWeight4ReidSimilarity=0.5\n",
+                 history);
+        CHECK(NvMOT_UpdateParams(ctx, config) == NvMOTStatus_OK, "history cap config");
+        Batch b;
+        b.alloc(1);
+        uint64_t original = observe_one(ctx, b, 1, 1, first_box, 220, 20);
+        uint64_t blue = observe_one(ctx, b, 1, 2, first_box, 20, 220);
+        uint64_t red_again = observe_one(ctx, b, 1, 3, distant_box, 220, 20);
+        CHECK(original && blue == original && red_again, "history cap setup");
+        CHECK((red_again == original) == (history == 2),
+              "history cap controls whether older red appearance remains matchable");
+        NvMOT_DeInit(ctx);
+    }
+}
+
+static void max_streams_case()
+{
+    NvMOTConfig cfg{};
+    cfg.computeConfig = NVMOTCOMP_CPU;
+    cfg.maxStreams = 1;
+    NvMOTContextHandle ctx = nullptr;
+    NvMOTConfigResponse response{};
+    CHECK(NvMOT_Init(&cfg, &ctx, &response) == NvMOTStatus_OK && ctx,
+          "one-stream context initializes");
+    if (!ctx)
+        return;
+    Batch b;
+    b.alloc(1);
+    NvMOTRect box{20.f, 10.f, 40.f, 40.f};
+    DetFrame first, second;
+    first.set(1, 1, {{0, box, 0.9f}});
+    second.set(2, 1, {{0, box, 0.9f}});
+    NvMOTProcessParams params{1, &first.f};
+    CHECK(NvMOT_Process(ctx, &params, &b.b) == NvMOTStatus_OK, "first stream admitted");
+    params.frameList = &second.f;
+    CHECK(NvMOT_Process(ctx, &params, &b.b) == NvMOTStatus_Error,
+          "configured stream bound rejects second stream");
+    CHECK(NvMOT_RemoveStreams(ctx, 1) == NvMOTStatus_OK, "first stream removed");
+    CHECK(NvMOT_Process(ctx, &params, &b.b) == NvMOTStatus_OK,
+          "released stream capacity admits second stream");
+    NvMOT_DeInit(ctx);
+}
+
 static void *load_mgx(void)
 {
     static const char *cands[] = {"libmigraphx_c.so", "/opt/rocm/lib/libmigraphx_c.so",
@@ -213,6 +368,135 @@ static void appearance_case(NvMOTContextHandle ctx)
     uint64_t matched = id_of(b.lists[0], &h.dets[0]);
     CHECK(matched == red_id, "appearance keeps red id despite higher IoU with blue");
     CHECK(matched != blue_id, "must not steal the blue id");
+}
+
+/* Public NvMOT contract: an unreadable crop uses box association even when
+ * another detection in the same batch has a valid appearance descriptor. */
+static void missing_crop_case()
+{
+    NvMOTContextHandle ctx = cpu_init();
+    CHECK(NvMOT_UpdateParams(ctx, "minMatchingScore4Iou=0.3\n"
+                                  "matchingScoreWeight4Iou=0.45\n"
+                                  "matchingScoreWeight4ReidSimilarity=0.32\n"
+                                  "minMatchingScore4Overall=0.7\n") == NvMOTStatus_OK,
+          "fallback config");
+    Batch b;
+    b.alloc(1);
+    RgbaBuf img;
+    img.alloc(320, 80);
+    NvMOTRect a{10.f, 10.f, 40.f, 40.f}, z{180.f, 10.f, 40.f, 40.f};
+    img.fill(a, 220, 20, 20);
+    img.fill(z, 20, 20, 220);
+    DetFrame first;
+    first.set(1, 1, {{0, a, 0.9f}, {0, z, 0.9f}});
+    first.attach(&img);
+    NvMOTProcessParams p{1, &first.f};
+    CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK, "fallback seed");
+    uint64_t a_id = id_of(b.lists[0], &first.dets[0]);
+    uint64_t z_id = id_of(b.lists[0], &first.dets[1]);
+    img.alloc(320, 80);
+    img.fill(z, 20, 20, 220);
+    DetFrame second;
+    second.set(1, 2, {{0, a, 0.9f}, {0, z, 0.9f}});
+    second.attach(&img);
+    second.dets[0].bbox = {10.f, 10.f, 0.f, 40.f};
+    /* Restore the valid geometry but remove the readable surface for this
+     * frame in a separate pass below; zero-size must not crash. */
+    p.frameList = &second.f;
+    CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK, "zero size crop");
+    NvMOT_DeInit(ctx);
+
+    ctx = cpu_init();
+    first.set(1, 1, {{0, a, 0.9f}, {0, z, 0.9f}});
+    first.attach(&img);
+    p.frameList = &first.f;
+    CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK, "missing surface seed");
+    a_id = id_of(b.lists[0], &first.dets[0]);
+    z_id = id_of(b.lists[0], &first.dets[1]);
+    second.set(1, 2, {{0, a, 0.9f}, {0, z, 0.9f}});
+    p.frameList = &second.f; /* no surface: both use geometry */
+    CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK, "missing surface frame");
+    CHECK(id_of(b.lists[0], &second.dets[0]) == a_id && a_id != 0,
+          "missing surface keeps first identity");
+    CHECK(id_of(b.lists[0], &second.dets[1]) == z_id && z_id != 0,
+          "missing surface keeps second identity");
+    NvMOT_DeInit(ctx);
+
+    /* One crop is outside the surface; the other still supplies a gallery
+     * descriptor. The first must use geometry instead of a zero ReID score. */
+    ctx = cpu_init();
+    CHECK(NvMOT_UpdateParams(ctx, "minMatchingScore4Iou=0.3\n"
+                                  "matchingScoreWeight4Iou=0.45\n"
+                                  "matchingScoreWeight4ReidSimilarity=0.32\n"
+                                  "minMatchingScore4Overall=0.7\n") == NvMOTStatus_OK,
+          "mixed fallback config");
+    NvMOTRect outside{400.f, 10.f, 40.f, 40.f};
+    first.set(1, 1, {{0, outside, 0.9f}, {0, z, 0.9f}});
+    first.attach(&img);
+    p.frameList = &first.f;
+    CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK, "mixed fallback seed");
+    uint64_t outside_id = id_of(b.lists[0], &first.dets[0]);
+    second.set(1, 2, {{0, outside, 0.9f}, {0, z, 0.9f}});
+    second.attach(&img);
+    p.frameList = &second.f;
+    CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK, "mixed fallback frame");
+    CHECK(outside_id != 0 && id_of(b.lists[0], &second.dets[0]) == outside_id,
+          "unreadable crop uses geometry while another crop is readable");
+    NvMOT_DeInit(ctx);
+}
+
+static void isolation_and_config_case()
+{
+    NvMOTContextHandle ctx = cpu_init();
+    Batch b;
+    b.alloc(2);
+    NvMOTRect box{20.f, 10.f, 40.f, 40.f};
+    DetFrame f1, f2;
+    f1.set(1, 1, {{0, box, 0.9f}});
+    f2.set(2, 1, {{1, box, 0.9f}});
+    NvMOTFrame frames[2] = {f1.f, f2.f};
+    NvMOTProcessParams p{2, frames};
+    CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK, "two stream batch");
+    uint64_t id1 = id_of(b.lists[0], &f1.dets[0]);
+    uint64_t id2 = id_of(b.lists[1], &f2.dets[0]);
+    CHECK(id1 != 0 && id2 != 0, "both streams have identities");
+    CHECK(NvMOT_RemoveStreams(ctx, 1) == NvMOTStatus_OK, "remove selected stream");
+    f1.set(1, 2, {{0, box, 0.9f}});
+    f2.set(2, 2, {{1, box, 0.9f}});
+    frames[0] = f1.f;
+    frames[1] = f2.f;
+    CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK, "process after removal");
+    CHECK(id_of(b.lists[1], &f2.dets[0]) == id2, "other stream survives removal");
+    CHECK(b.lists[0].list[0].age == 1, "selected stream starts fresh");
+    CHECK(NvMOT_UpdateParams(ctx, "reidHistorySize=-1\n") == NvMOTStatus_Error,
+          "negative history rejected");
+    CHECK(NvMOT_UpdateParams(ctx, "matchingScoreWeight4Iou=nan\n") == NvMOTStatus_Error,
+          "nonfinite weight rejected");
+    CHECK(NvMOT_UpdateParams(ctx, "minMatchingScore4Iou=1.5\n") == NvMOTStatus_Error,
+          "out of range threshold rejected");
+    CHECK(NvMOT_UpdateParams(ctx, "maxTargetsPerStream=oops\n") == NvMOTStatus_Error,
+          "malformed known numeric config rejected");
+    CHECK(NvMOT_UpdateParams(ctx, "maxTargetsPerStream=2\nreidHistorySize=1\n") == NvMOTStatus_OK,
+          "finite bounds accepted");
+    CHECK(NvMOT_UpdateParams(ctx, "onnxFile=/no/such/reid-model.onnx\n") == NvMOTStatus_Error,
+          "missing ONNX reported explicitly");
+    NvMOT_DeInit(ctx);
+
+    ctx = cpu_init();
+    Batch one;
+    one.alloc(1);
+    DetFrame human, vehicle;
+    human.set(3, 1, {{0, box, 0.9f}});
+    NvMOTProcessParams single{1, &human.f};
+    CHECK(NvMOT_Process(ctx, &single, &one.b) == NvMOTStatus_OK, "class seed");
+    uint64_t human_id = id_of(one.lists[0], &human.dets[0]);
+    vehicle.set(3, 2, {{1, box, 0.9f}});
+    single.frameList = &vehicle.f;
+    CHECK(NvMOT_Process(ctx, &single, &one.b) == NvMOTStatus_OK, "different class frame");
+    uint64_t vehicle_id = id_of(one.lists[0], &vehicle.dets[0]);
+    CHECK(vehicle_id != 0 && vehicle_id != human_id,
+          "same box in another class gets a separate identity");
+    NvMOT_DeInit(ctx);
 }
 
 int main()
@@ -287,6 +571,12 @@ int main()
                                   "minMatchingScore4ReidSimilarity=0.5\n") == NvMOTStatus_OK,
           "reid weights");
     appearance_case(ctx);
+    weight_choice_case();
+    threshold_choice_case();
+    history_cap_case();
+    max_streams_case();
+    missing_crop_case();
+    isolation_and_config_case();
 
     CHECK(NvMOT_RetrieveMiscData(ctx, &p, nullptr) == NvMOTStatus_Error, "misc null -> Error");
     NvMOT_DeInit(ctx);
@@ -305,16 +595,18 @@ int main()
     }
 #endif
 
-    /* MGX ReID: SKIP without libmigraphx_c or the tiny ONNX fixture. */
-    {
+    /* Explicit opt-in only: the default CPU gate must never load MIGraphX. */
+    if (const char *opt = getenv("MAINSTREAM_TEST_REID_MIGRAPHX"); opt && !strcmp(opt, "1")) {
         void *mgx = load_mgx();
         const char *onnx = TINY_REID_ONNX;
+        struct stat model_stat{};
         if (!mgx) {
-            printf("SKIP MGX ReID without libmigraphx_c\n");
+            CHECK(false, "requested MIGraphX runtime missing");
         }
-        else if (!onnx || !onnx[0]) {
+        else if (!onnx || !onnx[0] || stat(onnx, &model_stat) != 0 ||
+                 !S_ISREG(model_stat.st_mode)) {
             dlclose(mgx);
-            printf("SKIP MGX ReID (no ReID ONNX; histogram stand-in active)\n");
+            CHECK(false, "requested ReID ONNX missing");
         }
         else {
             dlclose(mgx);
@@ -329,12 +621,23 @@ int main()
                      "onnxFile=%s\n",
                      onnx);
             NvMOTContextHandle mx = cpu_init();
-            CHECK(NvMOT_UpdateParams(mx, cfg) == NvMOTStatus_OK, "mgx config");
-            appearance_case(mx);
+            uint64_t before = reid_mgx_success_count();
+            if (NvMOT_UpdateParams(mx, cfg) == NvMOTStatus_OK) {
+                CHECK(!strcmp(provider_compile_target(), "gpu"),
+                      "requested AMD ReID must compile for gpu, not reference fallback");
+                appearance_case(mx);
+                CHECK(reid_mgx_success_count() > before, "MIGraphX produced a model embedding");
+            }
+            else
+                CHECK(false, "requested MIGraphX model did not initialize");
             NvMOT_DeInit(mx);
-            printf("MGX ReID path exercised with %s\n", onnx);
+            if (reid_mgx_success_count() > before)
+                printf("MGX ReID target=%s embeddings=%llu model=%s\n", provider_compile_target(),
+                       (unsigned long long)(reid_mgx_success_count() - before), onnx);
         }
     }
+    else
+        printf("SKIP MGX ReID (set MAINSTREAM_TEST_REID_MIGRAPHX=1 to require)\n");
 
     if (g_fail) {
         fprintf(stderr, "\n%d FAILURES\n", g_fail);
