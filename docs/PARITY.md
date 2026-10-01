@@ -217,7 +217,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | `nvdewarper` element | `done · full` | — | cpu | open gst wrap | `gstelements/dewarper/` #184 |
 | `nvdewarper` core | `done · partial` | M | gpu | HIP remap + CPU bilinear | `gstelements/dewarper/` #184 #353 |
 | `nvmultistreamtiler` | `done · full` | — | gpu | HIP compositor + host blit grid | `gstelements/tiler/` #185 #354 |
-| `nvblender` | `done · partial` | S | gpu | HIP/host RGBA blend | `gstelements/blender/` #186 #355 |
+| `nvblender` | `done · full` | S | gpu | two-input HIP/host RGBA blend; ordered PTS pairing | `gstelements/blender/` #186 #355 |
 | `nvsegvisual` | `done · full` | S | gpu | HIP/OSD mask overlay | `gstelements/segvisual/` #186 #356 |
 | `nvof` / `nvofvisual` | `done · full` | — | gpu | HIP/CPU optical flow + color-wheel | `gstelements/nvof/` #188 #357 |
 | `nv3dsink` | `done · full` | — | cpu | same GType as `nveglglessink` | `gstnveglglessink.c` #270 |

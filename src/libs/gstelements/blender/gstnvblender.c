@@ -20,6 +20,7 @@
 #define DEFAULT_GPU_ID 0
 #define DEFAULT_ALPHA 0.5f
 #define DEFAULT_NVBUF_MEMORY_TYPE 0
+#define MAX_PENDING_FRAMES 64
 
 #define FORMATS "RGBA"
 
@@ -28,8 +29,8 @@ struct _GstNvBlender {
     GstPad *sink0;
     GstPad *sink1;
     GstPad *src;
-    GstBuffer *buf0;
-    GstBuffer *buf1;
+    GQueue buf0;
+    GQueue buf1;
     GstVideoInfo info0;
     GstVideoInfo info1;
     gboolean have_caps0;
@@ -39,7 +40,12 @@ struct _GstNvBlender {
     gboolean sent_start;
     gboolean sent_caps;
     gboolean sent_segment;
+    gboolean flushing0;
+    gboolean flushing1;
+    gboolean source_flushing;
     GMutex lock;
+    GMutex process_lock;
+    GMutex flush_lock;
     guint gpu_id;
     gfloat alpha;
     gint nvbuf_memory_type;
@@ -167,18 +173,16 @@ static gboolean ensure_src_started(GstNvBlender *self, const GstVideoInfo *vi)
     return TRUE;
 }
 
-static GstBuffer *blend_pair(GstNvBlender *self, GstBuffer *a, GstBuffer *b)
+static GstBuffer *blend_pair(GstBuffer *a, GstBuffer *b, const GstVideoInfo *vi, gfloat alpha_value,
+                             guint gpu_id)
 {
-    GstVideoInfo *vi = self->have_caps0 ? &self->info0 : &self->info1;
     GstVideoFrame fa, fb, fd;
     GstBuffer *out;
     NvBufSurface *sa, *sb;
-    guint8 alpha = alpha_u8(self->alpha);
+    guint8 alpha = alpha_u8(alpha_value);
     gint w, h;
     gboolean hip = FALSE;
 
-    if (GST_VIDEO_INFO_WIDTH(vi) <= 0 || GST_VIDEO_INFO_HEIGHT(vi) <= 0)
-        gst_video_info_set_format(vi, GST_VIDEO_FORMAT_RGBA, 32, 32);
     w = GST_VIDEO_INFO_WIDTH(vi);
     h = GST_VIDEO_INFO_HEIGHT(vi);
     out = gst_buffer_new_allocate(NULL, vi->size, NULL);
@@ -193,9 +197,22 @@ static GstBuffer *blend_pair(GstNvBlender *self, GstBuffer *a, GstBuffer *b)
     }
     sa = peek_surf(a);
     sb = peek_surf(b);
-    if (sa && sb && sa->memType == NVBUF_MEM_CUDA_DEVICE && sb->memType == NVBUF_MEM_CUDA_DEVICE)
-        hip = gst_nv_blender_hip_blend(sa, sb, GST_VIDEO_FRAME_PLANE_DATA(&fd, 0),
-                                       (gint)GST_VIDEO_FRAME_PLANE_STRIDE(&fd, 0), w, h, alpha);
+    if ((sa && sa->memType == NVBUF_MEM_CUDA_DEVICE) ||
+        (sb && sb->memType == NVBUF_MEM_CUDA_DEVICE)) {
+        if (sa && sb && sa->memType == NVBUF_MEM_CUDA_DEVICE &&
+            sb->memType == NVBUF_MEM_CUDA_DEVICE)
+            hip = gst_nv_blender_hip_blend(sa, sb, GST_VIDEO_FRAME_PLANE_DATA(&fd, 0),
+                                           (gint)GST_VIDEO_FRAME_PLANE_STRIDE(&fd, 0), w, h, alpha,
+                                           gpu_id);
+        if (!hip) {
+            /* A CUDA_DEVICE surface's host buffer need not contain pixels.
+             * Returning its placeholder as a blend would silently corrupt
+             * the output after an unsupported shape or HIP failure. */
+            gst_video_frame_unmap(&fd);
+            gst_buffer_unref(out);
+            return NULL;
+        }
+    }
     if (!hip) {
         gboolean ma, mb;
         memset(&fa, 0, sizeof(fa));
@@ -203,6 +220,8 @@ static GstBuffer *blend_pair(GstNvBlender *self, GstBuffer *a, GstBuffer *b)
         ma = gst_video_frame_map(&fa, vi, a, GST_MAP_READ);
         mb = ma && gst_video_frame_map(&fb, vi, b, GST_MAP_READ);
         if (!mb) {
+            GST_WARNING("cannot map input pair at %dx%d (buffers %zu/%zu bytes)", w, h,
+                        gst_buffer_get_size(a), gst_buffer_get_size(b));
             if (ma)
                 gst_video_frame_unmap(&fa);
             gst_video_frame_unmap(&fd);
@@ -220,43 +239,94 @@ static GstBuffer *blend_pair(GstNvBlender *self, GstBuffer *a, GstBuffer *b)
 static GstFlowReturn gst_nvblender_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
 {
     GstNvBlender *self = GST_NVBLENDER(parent);
-    GstBuffer *a = NULL, *b = NULL;
+    GstBuffer *a, *b;
     GstVideoInfo vi;
+    gfloat alpha_value;
+    guint gpu_id;
     GstBuffer *out;
+    GstFlowReturn flow = GST_FLOW_OK;
+    GQueue *pending;
 
+    /* A producer may run ahead of the other. Queue frames in input order and
+     * serialize output so two streaming threads cannot reverse paired frames. */
+    g_mutex_lock(&self->process_lock);
     g_mutex_lock(&self->lock);
-    if (pad == self->sink0) {
-        if (self->buf0)
-            gst_buffer_unref(self->buf0);
-        self->buf0 = buf;
+    if (self->flushing0 || self->flushing1) {
+        g_mutex_unlock(&self->lock);
+        g_mutex_unlock(&self->process_lock);
+        gst_buffer_unref(buf);
+        return GST_FLOW_FLUSHING;
     }
-    else {
-        if (self->buf1)
-            gst_buffer_unref(self->buf1);
-        self->buf1 = buf;
+    pending = pad == self->sink0 ? &self->buf0 : &self->buf1;
+    if (pending->length >= MAX_PENDING_FRAMES) {
+        GST_WARNING_OBJECT(self, "peer stalled with %u pending frames", pending->length);
+        g_mutex_unlock(&self->lock);
+        g_mutex_unlock(&self->process_lock);
+        gst_buffer_unref(buf);
+        return GST_FLOW_ERROR;
     }
-    if (self->buf0 && self->buf1) {
-        a = self->buf0;
-        b = self->buf1;
-        self->buf0 = NULL;
-        self->buf1 = NULL;
+    g_queue_push_tail(pending, buf);
+    while (!g_queue_is_empty(&self->buf0) && !g_queue_is_empty(&self->buf1) && self->have_caps0 &&
+           self->have_caps1 &&
+           GST_VIDEO_INFO_WIDTH(&self->info0) == GST_VIDEO_INFO_WIDTH(&self->info1) &&
+           GST_VIDEO_INFO_HEIGHT(&self->info0) == GST_VIDEO_INFO_HEIGHT(&self->info1)) {
+        GstBuffer *head0 = g_queue_peek_head(&self->buf0);
+        GstBuffer *head1 = g_queue_peek_head(&self->buf1);
+        GstClockTime pts0 = GST_BUFFER_PTS(head0);
+        GstClockTime pts1 = GST_BUFFER_PTS(head1);
+        if (GST_CLOCK_TIME_IS_VALID(pts0) && GST_CLOCK_TIME_IS_VALID(pts1)) {
+            GstClockTime delta = pts0 > pts1 ? pts0 - pts1 : pts1 - pts0;
+            GstClockTime tolerance = 0;
+            if (GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DURATION(head0)) &&
+                GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DURATION(head1)))
+                tolerance = MIN(GST_BUFFER_DURATION(head0), GST_BUFFER_DURATION(head1)) / 2;
+            else if (GST_VIDEO_INFO_FPS_N(&self->info0) > 0)
+                tolerance = gst_util_uint64_scale(GST_SECOND, GST_VIDEO_INFO_FPS_D(&self->info0),
+                                                  GST_VIDEO_INFO_FPS_N(&self->info0)) /
+                            2;
+            if (delta > tolerance) {
+                GQueue *older = pts0 < pts1 ? &self->buf0 : &self->buf1;
+                GST_DEBUG_OBJECT(self, "dropping unmatched frame at %" GST_TIME_FORMAT,
+                                 GST_TIME_ARGS(pts0 < pts1 ? pts0 : pts1));
+                gst_buffer_unref(g_queue_pop_head(older));
+                continue;
+            }
+        }
+        a = g_queue_pop_head(&self->buf0);
+        b = g_queue_pop_head(&self->buf1);
         vi = self->have_caps0 ? self->info0 : self->info1;
-    }
-    g_mutex_unlock(&self->lock);
-
-    if (!a)
-        return GST_FLOW_OK;
-    if (!ensure_src_started(self, &vi)) {
+        alpha_value = self->alpha;
+        gpu_id = self->gpu_id;
+        GST_DEBUG_OBJECT(self, "pair at %dx%d (buffers %zu/%zu bytes)", GST_VIDEO_INFO_WIDTH(&vi),
+                         GST_VIDEO_INFO_HEIGHT(&vi), gst_buffer_get_size(a),
+                         gst_buffer_get_size(b));
+        g_mutex_unlock(&self->lock);
+        if (!ensure_src_started(self, &vi)) {
+            GST_WARNING_OBJECT(self, "failed to send source stream events");
+            flow = GST_FLOW_ERROR;
+            goto pair_done;
+        }
+        out = blend_pair(a, b, &vi, alpha_value, gpu_id);
+        if (!out) {
+            GST_WARNING_OBJECT(self, "blend failed");
+            flow = GST_FLOW_ERROR;
+            goto pair_done;
+        }
+        flow = gst_pad_push(self->src, out);
+        if (flow != GST_FLOW_OK)
+            GST_WARNING_OBJECT(self, "source push returned %s", gst_flow_get_name(flow));
+    pair_done:
         gst_buffer_unref(a);
         gst_buffer_unref(b);
-        return GST_FLOW_ERROR;
+        if (flow != GST_FLOW_OK) {
+            g_mutex_lock(&self->lock);
+            break;
+        }
+        g_mutex_lock(&self->lock);
     }
-    out = blend_pair(self, a, b);
-    gst_buffer_unref(a);
-    gst_buffer_unref(b);
-    if (!out)
-        return GST_FLOW_ERROR;
-    return gst_pad_push(self->src, out);
+    g_mutex_unlock(&self->lock);
+    g_mutex_unlock(&self->process_lock);
+    return flow;
 }
 
 static gboolean gst_nvblender_sink_event(GstPad *pad, GstObject *parent, GstEvent *event)
@@ -265,10 +335,39 @@ static gboolean gst_nvblender_sink_event(GstPad *pad, GstObject *parent, GstEven
     switch (GST_EVENT_TYPE(event)) {
         case GST_EVENT_CAPS: {
             GstCaps *caps = NULL;
+            GstVideoInfo next;
             GstVideoInfo *info = (pad == self->sink0) ? &self->info0 : &self->info1;
             gboolean *have = (pad == self->sink0) ? &self->have_caps0 : &self->have_caps1;
             gst_event_parse_caps(event, &caps);
-            *have = caps && gst_video_info_from_caps(info, caps);
+            if (!caps || !gst_video_info_from_caps(&next, caps) ||
+                GST_VIDEO_INFO_FORMAT(&next) != GST_VIDEO_FORMAT_RGBA) {
+                gst_event_unref(event);
+                return FALSE;
+            }
+            g_mutex_lock(&self->process_lock);
+            g_mutex_lock(&self->lock);
+            if (*have && (GST_VIDEO_INFO_WIDTH(info) != GST_VIDEO_INFO_WIDTH(&next) ||
+                          GST_VIDEO_INFO_HEIGHT(info) != GST_VIDEO_INFO_HEIGHT(&next) ||
+                          GST_VIDEO_INFO_FPS_N(info) != GST_VIDEO_INFO_FPS_N(&next) ||
+                          GST_VIDEO_INFO_FPS_D(info) != GST_VIDEO_INFO_FPS_D(&next))) {
+                if (self->sent_caps) {
+                    g_queue_clear_full(&self->buf0, (GDestroyNotify)gst_buffer_unref);
+                    g_queue_clear_full(&self->buf1, (GDestroyNotify)gst_buffer_unref);
+                }
+                else {
+                    GQueue *pending = pad == self->sink0 ? &self->buf0 : &self->buf1;
+                    g_queue_clear_full(pending, (GDestroyNotify)gst_buffer_unref);
+                }
+                self->sent_caps = FALSE;
+            }
+            *info = next;
+            *have = TRUE;
+            GST_DEBUG_OBJECT(self, "caps sink_%d %dx%d; pending %u/%u; source caps %s",
+                             pad == self->sink0 ? 0 : 1, GST_VIDEO_INFO_WIDTH(&next),
+                             GST_VIDEO_INFO_HEIGHT(&next), self->buf0.length, self->buf1.length,
+                             self->sent_caps ? "sent" : "pending");
+            g_mutex_unlock(&self->lock);
+            g_mutex_unlock(&self->process_lock);
             gst_event_unref(event);
             return TRUE;
         }
@@ -286,20 +385,53 @@ static gboolean gst_nvblender_sink_event(GstPad *pad, GstObject *parent, GstEven
                 return gst_pad_push_event(self->src, gst_event_new_eos());
             return TRUE;
         }
-        case GST_EVENT_FLUSH_STOP:
+        case GST_EVENT_FLUSH_START: {
+            gboolean forward;
+            /* START must interrupt an in-flight source push, so it cannot
+             * wait for process_lock. Serialize its downstream event with
+             * STOP using a separate lock instead. */
+            g_mutex_lock(&self->flush_lock);
             g_mutex_lock(&self->lock);
-            if (self->buf0) {
-                gst_buffer_unref(self->buf0);
-                self->buf0 = NULL;
-            }
-            if (self->buf1) {
-                gst_buffer_unref(self->buf1);
-                self->buf1 = NULL;
-            }
-            self->eos0 = self->eos1 = FALSE;
+            if (pad == self->sink0)
+                self->flushing0 = TRUE;
+            else
+                self->flushing1 = TRUE;
+            forward = !self->source_flushing;
+            self->source_flushing = TRUE;
             g_mutex_unlock(&self->lock);
             gst_event_unref(event);
-            return gst_pad_push_event(self->src, gst_event_new_flush_stop(TRUE));
+            gboolean ok = !forward || gst_pad_push_event(self->src, gst_event_new_flush_start());
+            g_mutex_unlock(&self->flush_lock);
+            return ok;
+        }
+        case GST_EVENT_FLUSH_STOP: {
+            gboolean forward;
+            g_mutex_lock(&self->process_lock);
+            g_mutex_lock(&self->flush_lock);
+            g_mutex_lock(&self->lock);
+            g_queue_clear_full(&self->buf0, (GDestroyNotify)gst_buffer_unref);
+            g_queue_clear_full(&self->buf1, (GDestroyNotify)gst_buffer_unref);
+            self->eos0 = self->eos1 = FALSE;
+            self->sent_segment = FALSE;
+            if (pad == self->sink0)
+                self->flushing0 = FALSE;
+            else
+                self->flushing1 = FALSE;
+            forward = self->source_flushing && !self->flushing0 && !self->flushing1;
+            if (forward)
+                self->source_flushing = FALSE;
+            g_mutex_unlock(&self->lock);
+            gst_event_unref(event);
+            if (forward) {
+                gboolean ok = gst_pad_push_event(self->src, gst_event_new_flush_stop(TRUE));
+                g_mutex_unlock(&self->flush_lock);
+                g_mutex_unlock(&self->process_lock);
+                return ok;
+            }
+            g_mutex_unlock(&self->flush_lock);
+            g_mutex_unlock(&self->process_lock);
+            return TRUE;
+        }
         case GST_EVENT_STREAM_START:
         case GST_EVENT_SEGMENT:
             gst_event_unref(event);
@@ -335,6 +467,7 @@ static void gst_nvblender_set_property(GObject *object, guint prop_id, const GVa
                                        GParamSpec *pspec)
 {
     GstNvBlender *self = GST_NVBLENDER(object);
+    g_mutex_lock(&self->lock);
     switch (prop_id) {
         case PROP_GPU_ID:
             self->gpu_id = g_value_get_uint(value);
@@ -349,12 +482,14 @@ static void gst_nvblender_set_property(GObject *object, guint prop_id, const GVa
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
             break;
     }
+    g_mutex_unlock(&self->lock);
 }
 
 static void gst_nvblender_get_property(GObject *object, guint prop_id, GValue *value,
                                        GParamSpec *pspec)
 {
     GstNvBlender *self = GST_NVBLENDER(object);
+    g_mutex_lock(&self->lock);
     switch (prop_id) {
         case PROP_GPU_ID:
             g_value_set_uint(value, self->gpu_id);
@@ -369,18 +504,43 @@ static void gst_nvblender_get_property(GObject *object, guint prop_id, GValue *v
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
             break;
     }
+    g_mutex_unlock(&self->lock);
 }
 
 static void gst_nvblender_finalize(GObject *object)
 {
     GstNvBlender *self = GST_NVBLENDER(object);
-    if (self->buf0)
-        gst_buffer_unref(self->buf0);
-    if (self->buf1)
-        gst_buffer_unref(self->buf1);
-    self->buf0 = self->buf1 = NULL;
+    g_queue_clear_full(&self->buf0, (GDestroyNotify)gst_buffer_unref);
+    g_queue_clear_full(&self->buf1, (GDestroyNotify)gst_buffer_unref);
     g_mutex_clear(&self->lock);
+    g_mutex_clear(&self->process_lock);
+    g_mutex_clear(&self->flush_lock);
     G_OBJECT_CLASS(gst_nvblender_parent_class)->finalize(object);
+}
+
+static GstStateChangeReturn gst_nvblender_change_state(GstElement *element,
+                                                       GstStateChange transition)
+{
+    GstNvBlender *self = GST_NVBLENDER(element);
+    GstStateChangeReturn result =
+        GST_ELEMENT_CLASS(gst_nvblender_parent_class)->change_state(element, transition);
+    if (transition == GST_STATE_CHANGE_PAUSED_TO_READY) {
+        g_mutex_lock(&self->process_lock);
+        g_mutex_lock(&self->flush_lock);
+        g_mutex_lock(&self->lock);
+        g_queue_clear_full(&self->buf0, (GDestroyNotify)gst_buffer_unref);
+        g_queue_clear_full(&self->buf1, (GDestroyNotify)gst_buffer_unref);
+        self->have_caps0 = self->have_caps1 = FALSE;
+        self->eos0 = self->eos1 = FALSE;
+        self->sent_start = self->sent_caps = self->sent_segment = FALSE;
+        self->flushing0 = self->flushing1 = self->source_flushing = FALSE;
+        gst_video_info_init(&self->info0);
+        gst_video_info_init(&self->info1);
+        g_mutex_unlock(&self->lock);
+        g_mutex_unlock(&self->flush_lock);
+        g_mutex_unlock(&self->process_lock);
+    }
+    return result;
 }
 
 static void gst_nvblender_class_init(GstNvBlenderClass *klass)
@@ -393,6 +553,7 @@ static void gst_nvblender_class_init(GstNvBlenderClass *klass)
     gobject_class->set_property = gst_nvblender_set_property;
     gobject_class->get_property = gst_nvblender_get_property;
     gobject_class->finalize = gst_nvblender_finalize;
+    element_class->change_state = gst_nvblender_change_state;
 
     g_object_class_install_property(gobject_class, PROP_GPU_ID,
                                     g_param_spec_uint("gpu-id", "gpu-id", "GPU device ID", 0,
@@ -425,6 +586,10 @@ static void gst_nvblender_init(GstNvBlender *self)
     gst_video_info_init(&self->info0);
     gst_video_info_init(&self->info1);
     g_mutex_init(&self->lock);
+    g_mutex_init(&self->process_lock);
+    g_mutex_init(&self->flush_lock);
+    g_queue_init(&self->buf0);
+    g_queue_init(&self->buf1);
 
     self->sink0 = gst_pad_new_from_static_template(&sink0_tmpl, "sink_0");
     gst_pad_set_chain_function(self->sink0, GST_DEBUG_FUNCPTR(gst_nvblender_chain));

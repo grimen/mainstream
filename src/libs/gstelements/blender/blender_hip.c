@@ -14,7 +14,7 @@ guint64 gst_nv_blender_hip_d2d_count(void)
 }
 
 gboolean gst_nv_blender_hip_blend(NvBufSurface *a, NvBufSurface *b, guint8 *dst_host,
-                                  gint dst_pitch, gint w, gint h, guint8 alpha)
+                                  gint dst_pitch, gint w, gint h, guint8 alpha, guint gpu_id)
 {
     (void)a;
     (void)b;
@@ -23,6 +23,7 @@ gboolean gst_nv_blender_hip_blend(NvBufSurface *a, NvBufSurface *b, guint8 *dst_
     (void)w;
     (void)h;
     (void)alpha;
+    (void)gpu_id;
     return FALSE;
 }
 #endif

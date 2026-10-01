@@ -65,7 +65,8 @@ static int fill_slot_rgba(NvBufSurface *s, guint idx, guint8 r, guint8 g, guint8
     return 1;
 }
 
-static GstBuffer *make_device_rgba(guint w, guint h, guint8 r, guint8 g, guint8 b)
+static GstBuffer *make_device_rgba(guint w, guint h, guint host_w, guint host_h, guint8 r, guint8 g,
+                                   guint8 b)
 {
     NvBufSurfaceCreateParams p;
     NvBufSurface *s = NULL;
@@ -88,14 +89,15 @@ static GstBuffer *make_device_rgba(guint w, guint h, guint8 r, guint8 g, guint8 
         NvBufSurfaceDestroy(s);
         return NULL;
     }
-    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, (gint)w, (gint)h);
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, (gint)host_w, (gint)host_h);
     buf = gst_buffer_new_allocate(NULL, info.size, NULL);
     if (!buf) {
         NvBufSurfaceDestroy(s);
         return NULL;
     }
     gst_buffer_memset(buf, 0, 0, info.size);
-    gst_buffer_add_video_meta(buf, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_RGBA, w, h);
+    gst_buffer_add_video_meta(buf, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_RGBA, host_w,
+                              host_h);
     gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvq(), s, surf_free);
     GST_BUFFER_PTS(buf) = 0;
     GST_BUFFER_DURATION(buf) = GST_SECOND / 30;
@@ -201,23 +203,68 @@ static void test_device_blend(void)
     CHECK(gst_element_set_state(b, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
     caps = rgba_caps(32, 32);
     CHECK(push_preamble(push0, caps, "g0") && push_preamble(push1, caps, "g1"), "preamble");
-    red = make_device_rgba(32, 32, 255, 0, 0);
-    blue = make_device_rgba(32, 32, 0, 0, 255);
+    red = make_device_rgba(32, 32, 32, 32, 255, 0, 0);
+    blue = make_device_rgba(32, 32, 32, 32, 0, 0, 255);
     CHECK(red && blue, "CUDA_DEVICE RGBA pair");
     d2d0 = gst_nv_blender_hip_d2d_count();
-    if (red)
-        CHECK(gst_pad_push(push0, red) == GST_FLOW_OK, "push red device");
-    if (blue)
-        CHECK(gst_pad_push(push1, blue) == GST_FLOW_OK, "push blue device");
-    out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
-    CHECK(out != NULL, "blended output");
-    if (out) {
-        guint8 r = px_at(out, 32, 32, 2, 2, 0);
-        guint8 bb = px_at(out, 32, 32, 2, 2, 2);
-        CHECK(r > 32 && r < 224, "HIP mixed red");
-        CHECK(bb > 32 && bb < 224, "HIP mixed blue");
-        CHECK(gst_nv_blender_hip_d2d_count() > d2d0, "HIP D2D blend used");
-        gst_buffer_unref(out);
+    if (red && blue) {
+        NvBufSurface *red_surf = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(red), nvq());
+        NvBufSurface *blue_surf = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(blue), nvq());
+        for (guint i = 0; i < 3; i++) {
+            CHECK(gst_pad_push(push0, gst_buffer_ref(red)) == GST_FLOW_OK, "push red device");
+            CHECK(gst_pad_push(push1, gst_buffer_ref(blue)) == GST_FLOW_OK, "push blue device");
+            out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+            CHECK(out != NULL, "blended output");
+            if (out) {
+                guint8 r = px_at(out, 32, 32, 2, 2, 0);
+                guint8 bb = px_at(out, 32, 32, 2, 2, 2);
+                CHECK(r > 32 && r < 224, "HIP mixed red");
+                CHECK(bb > 32 && bb < 224, "HIP mixed blue");
+                gst_buffer_unref(out);
+            }
+            CHECK(red_surf->surfaceList[0].mappedAddr.cudaPtr == NULL,
+                  "red device mapping released after blend");
+            CHECK(blue_surf->surfaceList[0].mappedAddr.cudaPtr == NULL,
+                  "blue device mapping released after blend");
+        }
+        CHECK(gst_nv_blender_hip_d2d_count() >= d2d0 + 3, "each pair used HIP D2D blend");
+        gst_buffer_unref(red);
+        gst_buffer_unref(blue);
+    }
+    else {
+        if (red)
+            gst_buffer_unref(red);
+        if (blue)
+            gst_buffer_unref(blue);
+    }
+    /* gpu-id selects the HIP device. An impossible ID must fail instead of
+     * silently blending on the current device. */
+    g_object_set(b, "gpu-id", 999u, NULL);
+    red = make_device_rgba(32, 32, 32, 32, 255, 0, 0);
+    blue = make_device_rgba(32, 32, 32, 32, 0, 0, 255);
+    CHECK(red && blue, "invalid gpu-id pair allocated");
+    if (red && blue) {
+        CHECK(gst_pad_push(push0, red) == GST_FLOW_OK, "push red invalid gpu-id");
+        CHECK(gst_pad_push(push1, blue) != GST_FLOW_OK, "reject invalid gpu-id");
+        out = g_async_queue_timeout_pop(ctx.q, (guint64)200 * 1000);
+        CHECK(out == NULL, "no output on wrong gpu-id");
+        if (out)
+            gst_buffer_unref(out);
+    }
+    g_object_set(b, "gpu-id", 0u, NULL);
+    /* Device input smaller than negotiated caps cannot produce a valid 32x32
+     * frame. The host payload is intentionally zero, so a silent CPU fallback
+     * would fabricate an apparently successful black frame. */
+    red = make_device_rgba(16, 16, 32, 32, 255, 0, 0);
+    blue = make_device_rgba(32, 32, 32, 32, 0, 0, 255);
+    CHECK(red && blue, "mismatched CUDA_DEVICE pair allocated");
+    if (red && blue) {
+        CHECK(gst_pad_push(push0, red) == GST_FLOW_OK, "push undersized red device");
+        CHECK(gst_pad_push(push1, blue) != GST_FLOW_OK, "reject undersized device frame");
+        out = g_async_queue_timeout_pop(ctx.q, (guint64)200 * 1000);
+        CHECK(out == NULL, "no fabricated output after device error");
+        if (out)
+            gst_buffer_unref(out);
     }
     gst_element_set_state(b, GST_STATE_NULL);
     gst_pad_set_active(push0, FALSE);
@@ -243,7 +290,7 @@ int main(int argc, char **argv)
         return 0;
     }
     CHECK(gst_nvblender_register(NULL), "register");
-    probe = make_device_rgba(16, 16, 1, 2, 3);
+    probe = make_device_rgba(16, 16, 16, 16, 1, 2, 3);
     if (!probe) {
         printf("SKIP CUDA_DEVICE NvBufSurfaceCreate failed\n");
         return 0;

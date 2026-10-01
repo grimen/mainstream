@@ -101,6 +101,12 @@ static void test_property_defaults(void)
 
 typedef struct {
     GAsyncQueue *q;
+    guint segments;
+    guint caps_count;
+    guint stream_starts;
+    guint flush_starts;
+    guint flush_stops;
+    gint width;
 } RecvCtx;
 
 static GstFlowReturn recv_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
@@ -113,10 +119,44 @@ static GstFlowReturn recv_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
 
 static gboolean recv_event(GstPad *pad, GstObject *parent, GstEvent *event)
 {
-    (void)pad;
+    RecvCtx *ctx = gst_pad_get_element_private(pad);
     (void)parent;
+    if (GST_EVENT_TYPE(event) == GST_EVENT_SEGMENT)
+        ctx->segments++;
+    if (GST_EVENT_TYPE(event) == GST_EVENT_STREAM_START)
+        ctx->stream_starts++;
+    if (GST_EVENT_TYPE(event) == GST_EVENT_FLUSH_START)
+        ctx->flush_starts++;
+    if (GST_EVENT_TYPE(event) == GST_EVENT_FLUSH_STOP)
+        ctx->flush_stops++;
+    if (GST_EVENT_TYPE(event) == GST_EVENT_CAPS) {
+        GstCaps *caps = NULL;
+        GstVideoInfo info;
+        gst_event_parse_caps(event, &caps);
+        if (caps && gst_video_info_from_caps(&info, caps)) {
+            ctx->caps_count++;
+            ctx->width = GST_VIDEO_INFO_WIDTH(&info);
+        }
+    }
     gst_event_unref(event);
     return TRUE;
+}
+
+static gboolean recv_query(GstPad *pad, GstObject *parent, GstQuery *query)
+{
+    (void)pad;
+    (void)parent;
+    if (GST_QUERY_TYPE(query) == GST_QUERY_ACCEPT_CAPS) {
+        gst_query_set_accept_caps_result(query, TRUE);
+        return TRUE;
+    }
+    if (GST_QUERY_TYPE(query) == GST_QUERY_CAPS) {
+        GstCaps *caps = gst_caps_new_any();
+        gst_query_set_caps_result(query, caps);
+        gst_caps_unref(caps);
+        return TRUE;
+    }
+    return FALSE;
 }
 
 static GstPad *make_recv_pad(RecvCtx *ctx)
@@ -125,6 +165,7 @@ static GstPad *make_recv_pad(RecvCtx *ctx)
     gst_pad_set_element_private(pad, ctx);
     gst_pad_set_chain_function(pad, recv_chain);
     gst_pad_set_event_function(pad, recv_event);
+    gst_pad_set_query_function(pad, recv_query);
     gst_pad_set_active(pad, TRUE);
     return pad;
 }
@@ -205,16 +246,17 @@ static guint8 px_at(GstBuffer *buf, gint w, gint h, gint x, gint y, gint c)
     return v;
 }
 
-static GstBuffer *run_red_blue(void)
+static GstBuffer *run_red_blue(gfloat alpha)
 {
     GstElement *b = make_blender();
     GstBuffer *out = NULL;
     GstPad *sink0, *sink1, *src;
     GstPad *push0, *push1, *recv;
-    RecvCtx ctx;
+    RecvCtx ctx = {0};
     GstCaps *caps;
     if (!b)
         return NULL;
+    g_object_set(b, "alpha", alpha, NULL);
     sink0 = gst_element_get_static_pad(b, "sink_0");
     sink1 = gst_element_get_static_pad(b, "sink_1");
     src = gst_element_get_static_pad(b, "src");
@@ -256,9 +298,203 @@ static GstBuffer *run_red_blue(void)
     return out;
 }
 
+/* Two timestamped input streams must preserve frame order when one upstream
+ * branch runs ahead. Pairing the newest frame from one branch with the oldest
+ * frame from the other loses a frame and changes its presentation timestamp. */
+static void test_ordered_pairs(void)
+{
+    GstElement *b = make_blender();
+    GstPad *sink0, *sink1, *src, *push0, *push1, *recv;
+    GstCaps *caps;
+    GstBuffer *a0, *a1, *b0, *b1, *out;
+    RecvCtx ctx = {0};
+    if (!b)
+        return;
+    sink0 = gst_element_get_static_pad(b, "sink_0");
+    sink1 = gst_element_get_static_pad(b, "sink_1");
+    src = gst_element_get_static_pad(b, "src");
+    push0 = make_push_pad("ahead");
+    push1 = make_push_pad("behind");
+    ctx.q = g_async_queue_new();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push0, sink0) == GST_PAD_LINK_OK, "ordered link 0");
+    CHECK(gst_pad_link(push1, sink1) == GST_PAD_LINK_OK, "ordered link 1");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "ordered link src");
+    CHECK(gst_element_set_state(b, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "ordered PLAYING");
+    caps = rgba_caps(8, 8);
+    CHECK(push_preamble(push0, caps, "ordered-0"), "ordered preamble 0");
+    CHECK(push_preamble(push1, caps, "ordered-1"), "ordered preamble 1");
+    a0 = make_rgba(8, 8, 255, 0, 0, 255);
+    a1 = make_rgba(8, 8, 0, 255, 0, 255);
+    b0 = make_rgba(8, 8, 0, 0, 255, 255);
+    b1 = make_rgba(8, 8, 255, 255, 255, 255);
+    CHECK(a0 && a1 && b0 && b1, "ordered buffers allocated");
+    if (a0 && a1 && b0 && b1) {
+        GST_BUFFER_PTS(a1) = GST_SECOND / 30;
+        GST_BUFFER_PTS(b1) = GST_SECOND / 30;
+        CHECK(gst_pad_push(push0, a0) == GST_FLOW_OK, "ordered push a0");
+        CHECK(gst_pad_push(push0, a1) == GST_FLOW_OK, "ordered push a1");
+        CHECK(gst_pad_push(push1, b0) == GST_FLOW_OK, "ordered push b0");
+        CHECK(gst_pad_push(push1, b1) == GST_FLOW_OK, "ordered push b1");
+        out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+        CHECK(out != NULL, "ordered first output");
+        if (out) {
+            CHECK(GST_BUFFER_PTS(out) == 0, "first output timestamp");
+            CHECK(px_at(out, 8, 8, 1, 1, 0) > 100, "first output red");
+            CHECK(px_at(out, 8, 8, 1, 1, 1) == 0, "first output no green");
+            gst_buffer_unref(out);
+        }
+        out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+        CHECK(out != NULL, "ordered second output");
+        if (out) {
+            CHECK(GST_BUFFER_PTS(out) == GST_SECOND / 30, "second output timestamp");
+            CHECK(px_at(out, 8, 8, 1, 1, 1) > 100, "second output green");
+            gst_buffer_unref(out);
+        }
+        CHECK(ctx.segments == 1, "one initial output segment");
+        CHECK(gst_pad_push_event(push0, gst_event_new_flush_start()), "flush start sink 0");
+        CHECK(gst_pad_push_event(push1, gst_event_new_flush_start()), "flush start sink 1");
+        CHECK(ctx.flush_starts == 1, "one downstream flush start for both sinks");
+        CHECK(gst_pad_push_event(push0, gst_event_new_flush_stop(TRUE)), "flush stop sink 0");
+        CHECK(ctx.flush_stops == 0, "peer still flushing keeps downstream closed");
+        a0 = make_rgba(8, 8, 255, 0, 0, 255);
+        if (a0)
+            CHECK(gst_pad_push(push0, a0) == GST_FLOW_FLUSHING,
+                  "first resumed sink cannot queue a frame before peer resumes");
+        CHECK(g_async_queue_try_pop(ctx.q) == NULL, "no output during peer flush");
+        CHECK(gst_pad_push_event(push1, gst_event_new_flush_stop(TRUE)), "flush stop sink 1");
+        CHECK(ctx.flush_stops == 1, "one downstream flush stop after both sinks resume");
+        {
+            GstSegment seg;
+            gst_segment_init(&seg, GST_FORMAT_TIME);
+            CHECK(gst_pad_push_event(push0, gst_event_new_segment(&seg)), "new segment sink 0");
+            CHECK(gst_pad_push_event(push1, gst_event_new_segment(&seg)), "new segment sink 1");
+        }
+        a0 = make_rgba(8, 8, 255, 0, 0, 255);
+        b0 = make_rgba(8, 8, 0, 0, 255, 255);
+        CHECK(a0 && b0, "post flush buffers allocated");
+        if (a0 && b0) {
+            CHECK(gst_pad_push(push0, a0) == GST_FLOW_OK, "post flush push a0");
+            CHECK(gst_pad_push(push1, b0) == GST_FLOW_OK, "post flush push b0");
+            out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+            CHECK(out != NULL, "post flush output");
+            if (out)
+                gst_buffer_unref(out);
+            CHECK(ctx.segments == 2, "fresh output segment after flush");
+        }
+        /* A queued old-format frame must not be blended into the next caps
+         * epoch, and downstream must see the new output caps first. */
+        a0 = make_rgba(8, 8, 255, 0, 0, 255);
+        if (a0)
+            CHECK(gst_pad_push(push0, a0) == GST_FLOW_OK, "queue old-format frame");
+        gst_caps_unref(caps);
+        caps = rgba_caps(16, 16);
+        CHECK(gst_pad_push_event(push0, gst_event_new_caps(gst_caps_ref(caps))), "new caps 0");
+        CHECK(gst_pad_push_event(push1, gst_event_new_caps(gst_caps_ref(caps))), "new caps 1");
+        a0 = make_rgba(16, 16, 255, 0, 0, 255);
+        b0 = make_rgba(16, 16, 0, 0, 255, 255);
+        CHECK(a0 && b0, "new-format buffers allocated");
+        if (a0 && b0) {
+            CHECK(gst_pad_push(push0, a0) == GST_FLOW_OK, "new-format push 0");
+            CHECK(gst_pad_push(push1, b0) == GST_FLOW_OK, "new-format push 1");
+            out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+            CHECK(out != NULL, "new-format output");
+            if (out) {
+                CHECK(px_at(out, 16, 16, 2, 2, 0) > 100, "new-format red");
+                gst_buffer_unref(out);
+            }
+            CHECK(ctx.caps_count == 2 && ctx.width == 16, "renegotiated output caps");
+        }
+        gst_caps_unref(caps);
+        caps = rgba_caps(24, 24);
+        CHECK(gst_pad_push_event(push0, gst_event_new_caps(gst_caps_ref(caps))),
+              "early new caps 0");
+        a0 = make_rgba(24, 24, 255, 0, 0, 255);
+        b0 = make_rgba(16, 16, 0, 0, 255, 255);
+        CHECK(a0 && b0, "transition buffers allocated");
+        if (a0 && b0) {
+            CHECK(gst_pad_push(push0, a0) == GST_FLOW_OK, "new frame before peer caps");
+            CHECK(gst_pad_push(push1, b0) == GST_FLOW_OK, "old peer frame during transition");
+            out = g_async_queue_try_pop(ctx.q);
+            CHECK(out == NULL, "no cross-format output during caps transition");
+            if (out)
+                gst_buffer_unref(out);
+            CHECK(gst_pad_push_event(push1, gst_event_new_caps(gst_caps_ref(caps))),
+                  "late new caps 1");
+            b0 = make_rgba(24, 24, 0, 0, 255, 255);
+            CHECK(b0 != NULL, "new peer frame allocated");
+            if (b0) {
+                CHECK(gst_pad_push(push1, b0) == GST_FLOW_OK, "new peer frame");
+                out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+                CHECK(out != NULL, "new epoch output");
+                if (out)
+                    gst_buffer_unref(out);
+                CHECK(ctx.caps_count == 3 && ctx.width == 24, "third output caps");
+            }
+        }
+        CHECK(gst_element_set_state(b, GST_STATE_NULL) != GST_STATE_CHANGE_FAILURE, "restart stop");
+        CHECK(gst_element_set_state(b, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+              "restart play");
+        CHECK(push_preamble(push0, caps, "restarted-0"), "restart preamble 0");
+        CHECK(push_preamble(push1, caps, "restarted-1"), "restart preamble 1");
+        a0 = make_rgba(24, 24, 255, 0, 0, 255);
+        b0 = make_rgba(24, 24, 0, 0, 255, 255);
+        CHECK(a0 && b0, "restart buffers allocated");
+        if (a0 && b0) {
+            CHECK(gst_pad_push(push0, a0) == GST_FLOW_OK, "restart push 0");
+            CHECK(gst_pad_push(push1, b0) == GST_FLOW_OK, "restart push 1");
+            out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+            CHECK(out != NULL, "restart output");
+            if (out)
+                gst_buffer_unref(out);
+            CHECK(ctx.stream_starts == 2, "new source stream after restart");
+            CHECK(ctx.segments == 3, "new source segment after restart");
+        }
+        /* If one stream skips a timestamp, its peer's older frame must not
+         * be blended with the next frame. */
+        a0 = make_rgba(24, 24, 255, 0, 0, 255);
+        b0 = make_rgba(24, 24, 0, 0, 255, 255);
+        b1 = make_rgba(24, 24, 255, 255, 255, 255);
+        CHECK(a0 && b0 && b1, "gap buffers allocated");
+        if (a0 && b0 && b1) {
+            GST_BUFFER_PTS(a0) = 2 * GST_SECOND / 30;
+            GST_BUFFER_PTS(b0) = GST_SECOND / 30;
+            GST_BUFFER_PTS(b1) = 2 * GST_SECOND / 30;
+            CHECK(gst_pad_push(push0, a0) == GST_FLOW_OK, "push frame after gap");
+            CHECK(gst_pad_push(push1, b0) == GST_FLOW_OK, "push stale peer frame");
+            out = g_async_queue_try_pop(ctx.q);
+            CHECK(out == NULL, "stale peer frame not blended");
+            if (out)
+                gst_buffer_unref(out);
+            CHECK(gst_pad_push(push1, b1) == GST_FLOW_OK, "push aligned peer frame");
+            out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+            CHECK(out != NULL, "aligned output after gap");
+            if (out) {
+                CHECK(GST_BUFFER_PTS(out) == 2 * GST_SECOND / 30, "aligned output timestamp");
+                CHECK(px_at(out, 24, 24, 2, 2, 0) > 230, "aligned peer color used");
+                gst_buffer_unref(out);
+            }
+        }
+    }
+    gst_element_set_state(b, GST_STATE_NULL);
+    gst_pad_set_active(push0, FALSE);
+    gst_pad_set_active(push1, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push0);
+    gst_object_unref(push1);
+    gst_object_unref(recv);
+    gst_object_unref(sink0);
+    gst_object_unref(sink1);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(b);
+}
+
 static void test_mixed_pixels_host(void)
 {
-    GstBuffer *out = run_red_blue();
+    GstBuffer *out = run_red_blue(0.5f);
     guint8 r, g, b;
     if (!out)
         return;
@@ -271,6 +507,24 @@ static void test_mixed_pixels_host(void)
     CHECK(b > 32 && b < 224, "blended blue channel mixed");
     CHECK(g < 32, "green stays near zero");
     gst_buffer_unref(out);
+}
+
+static void test_alpha_endpoints(void)
+{
+    GstBuffer *out = run_red_blue(0.0f);
+    if (out) {
+        CHECK(px_at(out, 32, 32, 4, 4, 0) == 0, "alpha 0 takes sink_1 red");
+        CHECK(px_at(out, 32, 32, 4, 4, 2) == 255, "alpha 0 takes sink_1 blue");
+        CHECK(px_at(out, 32, 32, 4, 4, 3) == 255, "alpha 0 keeps opacity");
+        gst_buffer_unref(out);
+    }
+    out = run_red_blue(1.0f);
+    if (out) {
+        CHECK(px_at(out, 32, 32, 4, 4, 0) == 255, "alpha 1 takes sink_0 red");
+        CHECK(px_at(out, 32, 32, 4, 4, 2) == 0, "alpha 1 takes sink_0 blue");
+        CHECK(px_at(out, 32, 32, 4, 4, 3) == 255, "alpha 1 keeps opacity");
+        gst_buffer_unref(out);
+    }
 }
 
 typedef struct {
@@ -353,6 +607,8 @@ int main(int argc, char **argv)
     test_properties_exist();
     test_property_defaults();
     test_mixed_pixels_host();
+    test_alpha_endpoints();
+    test_ordered_pairs();
     test_pipeline_mixed();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

@@ -6,14 +6,16 @@
  */
 #include "blender_hip.h"
 
+#include <atomic>
 #include <hip/hip_runtime.h>
+#include <limits.h>
 #include <string.h>
 
-static guint64 g_d2d;
+static std::atomic<guint64> g_d2d{0};
 
 extern "C" guint64 gst_nv_blender_hip_d2d_count(void)
 {
-    return g_d2d;
+    return g_d2d.load(std::memory_order_relaxed);
 }
 
 extern "C" gboolean gst_nv_blender_hip_available(void)
@@ -41,7 +43,7 @@ __global__ void blend_rgba_kernel(const uint8_t *a, int ap, const uint8_t *b, in
     pd[3] = (uint8_t)(((unsigned)pa[3] * alpha + (unsigned)pb[3] * ia) / 255u);
 }
 
-static uint8_t *rgba_dev(NvBufSurface *s, guint idx, int *pitch, int *sw, int *sh)
+static uint8_t *rgba_dev(NvBufSurface *s, guint idx, int *pitch, int *sw, int *sh, gboolean *mapped)
 {
     NvBufSurfaceParams *sp;
     uint8_t *base;
@@ -53,33 +55,38 @@ static uint8_t *rgba_dev(NvBufSurface *s, guint idx, int *pitch, int *sw, int *s
     *pitch = (int)sp->planeParams.pitch[0];
     *sw = (int)sp->planeParams.width[0];
     *sh = (int)sp->planeParams.height[0];
-    base = NULL;
-    if (NvBufSurfaceMapCudaBuffer(s, (int)idx) == 0)
-        base = (uint8_t *)sp->mappedAddr.cudaPtr;
-    if (!base)
-        base = (uint8_t *)sp->dataPtr;
+    if (NvBufSurfaceMapCudaBuffer(s, (int)idx) != 0)
+        return NULL;
+    *mapped = TRUE;
+    base = (uint8_t *)sp->mappedAddr.cudaPtr;
     if (!base)
         return NULL;
     return base + sp->planeParams.offset[0];
 }
 
 extern "C" gboolean gst_nv_blender_hip_blend(NvBufSurface *a, NvBufSurface *b, guint8 *dst_host,
-                                             gint dst_pitch, gint w, gint h, guint8 alpha)
+                                             gint dst_pitch, gint w, gint h, guint8 alpha,
+                                             guint gpu_id)
 {
     uint8_t *da = NULL, *db = NULL, *dd = NULL;
     int ap = 0, bp = 0, aw = 0, ah = 0, bw = 0, bh = 0;
+    int saved_device;
+    gboolean ok = FALSE;
+    gboolean mapped_a = FALSE, mapped_b = FALSE;
     size_t bytes;
     dim3 block(16, 16);
     dim3 grid;
-    if (!a || !b || !dst_host || dst_pitch < w * 4 || w <= 0 || h <= 0)
+    if (!a || !b || !dst_host || w <= 0 || w > INT_MAX / 4 || h <= 0 || dst_pitch < w * 4 ||
+        gpu_id > INT_MAX || a->gpuId != gpu_id || b->gpuId != gpu_id ||
+        hipGetDevice(&saved_device) != hipSuccess || hipSetDevice((int)gpu_id) != hipSuccess)
         return FALSE;
-    da = rgba_dev(a, 0, &ap, &aw, &ah);
-    db = rgba_dev(b, 0, &bp, &bw, &bh);
+    da = rgba_dev(a, 0, &ap, &aw, &ah, &mapped_a);
+    db = rgba_dev(b, 0, &bp, &bw, &bh, &mapped_b);
     if (!da || !db || ap < w * 4 || bp < w * 4 || aw < w || ah < h || bw < w || bh < h)
-        return FALSE;
+        goto done;
     bytes = (size_t)dst_pitch * (size_t)h;
     if (hipMalloc(&dd, bytes) != hipSuccess || !dd)
-        return FALSE;
+        goto done;
     grid.x = (unsigned)((w + 15) / 16);
     grid.y = (unsigned)((h + 15) / 16);
     if (grid.x == 0)
@@ -88,15 +95,19 @@ extern "C" gboolean gst_nv_blender_hip_blend(NvBufSurface *a, NvBufSurface *b, g
         grid.y = 1;
     hipLaunchKernelGGL(blend_rgba_kernel, grid, block, 0, 0, da, ap, db, bp, dd, dst_pitch, w, h,
                        alpha);
-    if (hipGetLastError() != hipSuccess) {
+    if (hipGetLastError() == hipSuccess &&
+        hipMemcpy(dst_host, dd, bytes, hipMemcpyDeviceToHost) == hipSuccess)
+        ok = TRUE;
+done:
+    if (dd)
         (void)hipFree(dd);
-        return FALSE;
-    }
-    if (hipMemcpy(dst_host, dd, bytes, hipMemcpyDeviceToHost) != hipSuccess) {
-        (void)hipFree(dd);
-        return FALSE;
-    }
-    (void)hipFree(dd);
-    g_d2d++;
-    return TRUE;
+    if (mapped_b && NvBufSurfaceUnMapCudaBuffer(b, 0) != 0)
+        ok = FALSE;
+    if (mapped_a && NvBufSurfaceUnMapCudaBuffer(a, 0) != 0)
+        ok = FALSE;
+    if (hipSetDevice(saved_device) != hipSuccess)
+        ok = FALSE;
+    if (ok)
+        g_d2d.fetch_add(1, std::memory_order_relaxed);
+    return ok;
 }
