@@ -17,6 +17,7 @@
 #include "nvll_osd_struct.h"
 
 #include <dlfcn.h>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <tuple>
@@ -24,6 +25,9 @@
 
 #ifndef NVMOT_MASKTRACKER_SO
 #define NVMOT_MASKTRACKER_SO ""
+#endif
+#ifndef MASKTRACKER_CONFIG_PATH
+#define MASKTRACKER_CONFIG_PATH ""
 #endif
 
 static int g_fail = 0;
@@ -99,6 +103,7 @@ struct TaggedMask {
         view.width = (uint32_t)w;
         view.height = (uint32_t)h;
         view.threshold = 0.5f;
+        view.size_bytes = (uint32_t)(px.size() * sizeof(float));
     }
 };
 
@@ -305,8 +310,226 @@ static void segmeta_mask_no_steal(NvMOTContextHandle ctx)
     CHECK(id_of(b.lists[0], &h.dets[0]) == idL, "NvDsInferSegmentationMeta keeps left id");
 }
 
+/* Public gstnvdsinfer.h indexes probability(c,x,y) as
+ * c*width*height+y*width+x. Class IDs include zero; planes must not alias. */
+static void segmentation_class_planes()
+{
+    const int labels[] = {0, 1, 0, 1};
+    const float probabilities[] = {1.f, 0.f, 1.f, 0.f, 0.f, 1.f, 0.f, 1.f};
+    MaskTrackerSegMeta meta{};
+    meta.classes = 2;
+    meta.width = meta.height = 2;
+    NvMOTObjToTrack object{};
+    object.pPreservedData = &meta;
+    NvMOTRect box{0.f, 0.f, 2.f, 2.f};
+    for (bool probability : {false, true}) {
+        meta.class_map = probability ? nullptr : const_cast<int *>(labels);
+        meta.class_probabilities_map = probability ? const_cast<float *>(probabilities) : nullptr;
+        for (unsigned cls = 0; cls < 2; ++cls) {
+            object.classId = cls;
+            MaskSrc src{};
+            CHECK(masktracker_extract(&object, &src), "valid segmentation class accepted");
+            float feature[MASKTRACKER_FEAT * MASKTRACKER_FEAT]{};
+            masktracker_to_feat(&src, &box, 2, 2, feature);
+            bool exact = true;
+            for (int y = 0; y < MASKTRACKER_FEAT; ++y)
+                for (int x = 0; x < MASKTRACKER_FEAT; ++x)
+                    exact = exact && feature[y * MASKTRACKER_FEAT + x] ==
+                                         ((x < MASKTRACKER_FEAT / 2) == (cls == 0) ? 1.f : 0.f);
+            CHECK(exact, "class map and class-major probabilities select the requested class");
+        }
+        object.classId = 2;
+        MaskSrc invalid{};
+        CHECK(!masktracker_extract(&object, &invalid), "out-of-range segmentation class rejected");
+        CHECK(!invalid.valid, "invalid segmentation class leaves no stale mask");
+    }
+}
+
+/* Public mask buffers are borrowed for the duration of Process.  Invalid
+ * metadata must be rejected before a raster read; a clipped full-frame mask
+ * must contribute zero outside the source frame, rather than edge pixels. */
+static void malformed_masks_and_clipping()
+{
+    std::vector<float> px(64, 1.f);
+    NvOSD_MaskParams osd{};
+    osd.data = px.data();
+    osd.width = osd.height = 8;
+    osd.threshold = 0.5f;
+    NvMOTObjToTrack det{};
+    det.pPreservedData = &osd;
+    MaskSrc src{};
+    osd.size = 0;
+    CHECK(!masktracker_extract(&det, &src), "zero-size OSD mask rejected");
+    osd.size = 63 * sizeof(float);
+    CHECK(!masktracker_extract(&det, &src), "truncated OSD mask rejected");
+    osd.size = 64 * sizeof(float);
+    osd.threshold = -0.1f;
+    CHECK(!masktracker_extract(&det, &src), "negative threshold rejected");
+    osd.threshold = NAN;
+    CHECK(!masktracker_extract(&det, &src), "NaN threshold rejected");
+    osd.threshold = 0.5f;
+    CHECK(masktracker_extract(&det, &src), "valid borrowed OSD mask accepted");
+    MaskTrackerMask tagged{};
+    tagged.magic = MASKTRACKER_MASK_MAGIC;
+    tagged.data = px.data();
+    tagged.width = tagged.height = 8;
+    tagged.threshold = 0.5f;
+    det.pPreservedData = &tagged;
+    CHECK(!masktracker_extract(&det, &src), "zero-size tagged mask rejected");
+    tagged.size_bytes = 63 * sizeof(float);
+    CHECK(!masktracker_extract(&det, &src), "truncated tagged mask rejected");
+    tagged.size_bytes = 64 * sizeof(float);
+    CHECK(masktracker_extract(&det, &src), "valid tagged mask accepted");
+    float feat[MASKTRACKER_FEAT * MASKTRACKER_FEAT]{};
+    NvMOTRect beyond{400.f, 0.f, 10.f, 10.f};
+    masktracker_to_feat(&src, &beyond, 8, 8, feat);
+    float sum = 0.f;
+    for (float v : feat)
+        sum += v;
+    CHECK(sum == 0.f, "out-of-frame mask contributes no pixels");
+    NvMOTRect clipped{-4.f, 0.f, 8.f, 8.f};
+    masktracker_to_feat(&src, &clipped, 8, 8, feat);
+    sum = 0.f;
+    for (float v : feat)
+        sum += v;
+    CHECK(sum == MASKTRACKER_FEAT * MASKTRACKER_FEAT / 2,
+          "partly clipped mask has exactly half its pixels in frame");
+    for (float bad : {NAN, INFINITY, -INFINITY}) {
+        for (int field = 0; field < 4; ++field) {
+            NvMOTRect malformed{0.f, 0.f, 8.f, 8.f};
+            if (field == 0)
+                malformed.x = bad;
+            else if (field == 1)
+                malformed.y = bad;
+            else if (field == 2)
+                malformed.width = bad;
+            else
+                malformed.height = bad;
+            masktracker_to_feat(&src, &malformed, 8, 8, feat);
+            sum = 0.f;
+            for (float v : feat)
+                sum += v;
+            CHECK(sum == 0.f, "nonfinite mask geometry contributes no pixels");
+        }
+    }
+    const float left[] = {1.f, 0.f, 1.f, 0.f, 0.f, 0.f};
+    const float right[] = {1.f, 1.f, 0.f, 0.f, 0.f, 0.f};
+    CHECK(std::fabs(masktracker_iou(left, right, 6) - 1.f / 3.f) < 0.00001f,
+          "asymmetric 3-by-2 mask IoU is one intersection over three union pixels");
+}
+
+static void invalid_config_rejected()
+{
+    NvMOTContextHandle ctx = cpu_init();
+    CHECK(NvMOT_UpdateParams(ctx, "matchingScoreWeight4Mask=-1\n") == NvMOTStatus_Error,
+          "negative mask weight rejected");
+    CHECK(NvMOT_UpdateParams(ctx, "matchingThreshold=1.2\n") == NvMOTStatus_Error,
+          "threshold over one rejected");
+    CHECK(NvMOT_UpdateParams(ctx, "maxTargetsPerStream=0\n") == NvMOTStatus_Error,
+          "zero target cap rejected");
+    CHECK(NvMOT_UpdateParams(ctx, "matchingScoreWeight4Iou=0.8\n"
+                                  "matchingScoreWeight4Mask=0.7\n") == NvMOTStatus_Error,
+          "combined matching weights above one rejected");
+    CHECK(NvMOT_UpdateParams(ctx, "matchingScoreWeight4Iou=0\n"
+                                  "matchingScoreWeight4Mask=0\n") == NvMOTStatus_Error,
+          "zero combined matching weight rejected");
+    CHECK(NvMOT_UpdateParams(ctx, "matchingScoreWeight4Mask=0.4junk\n") == NvMOTStatus_Error,
+          "malformed numeric value rejected");
+    CHECK(NvMOT_UpdateParams(ctx, "unknownAssociationWeight=0.4\n") == NvMOTStatus_Error,
+          "unknown config key rejected");
+    CHECK(NvMOT_UpdateParams(ctx, "maxTargetsPerStream=2.5\n") == NvMOTStatus_Error,
+          "fractional target cap rejected");
+    NvMOT_DeInit(ctx);
+    if (MASKTRACKER_CONFIG_PATH[0]) {
+        ctx = cpu_init(MASKTRACKER_CONFIG_PATH);
+        if (ctx)
+            NvMOT_DeInit(ctx);
+    }
+}
+
+static void streams_caps_and_missing_mask()
+{
+    NvMOTContextHandle ctx = cpu_init();
+    CHECK(NvMOT_UpdateParams(ctx, "maxTargetsPerStream=1\nmaxShadowTrackingAge=1\n"
+                                  "minIouDiff4NewTarget=0\n") == NvMOTStatus_OK,
+          "stream and target config");
+    TaggedMask mask;
+    mask.pattern(8, 4, 1);
+    DetFrame a, other;
+    a.set(1, 1, {{0, {10.f, 10.f, 20.f, 20.f}, 0.9f}, {0, {100.f, 10.f, 20.f, 20.f}, 0.9f}});
+    a.dets[0].pPreservedData = &mask.view;
+    other.set(2, 1, {{1, {10.f, 10.f, 20.f, 20.f}, 0.9f}});
+    NvMOTFrame frames[] = {a.f, other.f};
+    Batch b;
+    b.alloc(2);
+    NvMOTProcessParams pp{2, frames};
+    CHECK(NvMOT_Process(ctx, &pp, &b.b) == NvMOTStatus_OK, "two-stream batch");
+    CHECK(b.lists[0].streamID == 1 && b.lists[1].streamID == 2, "batch stream order");
+    CHECK(b.lists[0].numFilled == 1, "per-stream target cap");
+    uint64_t id1 = id_of(b.lists[0], &a.dets[0]);
+    uint64_t id2 = id_of(b.lists[1], &other.dets[0]);
+    CHECK(id1 != 0 && id2 != 0, "per-stream ids created");
+
+    DetFrame missing;
+    missing.set(1, 2, {{0, {10.f, 10.f, 20.f, 20.f}, 0.9f}});
+    Batch single;
+    single.alloc(1);
+    NvMOTProcessParams pm{1, &missing.f};
+    CHECK(NvMOT_Process(ctx, &pm, &single.b) == NvMOTStatus_OK, "missing mask frame");
+    CHECK(id_of(single.lists[0], &missing.dets[0]) == id1,
+          "missing mask falls back to box and keeps id");
+
+    TaggedMask replacement;
+    replacement.pattern(8, 4, 0);
+    DetFrame restored;
+    restored.set(1, 3, {{0, {10.f, 10.f, 20.f, 20.f}, 0.9f}});
+    restored.dets[0].pPreservedData = &replacement.view;
+    NvMOTProcessParams pr{1, &restored.f};
+    CHECK(NvMOT_Process(ctx, &pr, &single.b) == NvMOTStatus_OK, "restored mask frame");
+    CHECK(id_of(single.lists[0], &restored.dets[0]) == id1,
+          "missing mask clears stale template before a new mask arrives");
+
+    CHECK(NvMOT_RemoveStreams(ctx, 1) == NvMOTStatus_OK, "remove first stream");
+    DetFrame keep;
+    keep.set(2, 2, {{1, {10.f, 10.f, 20.f, 20.f}, 0.9f}});
+    NvMOTProcessParams pk{1, &keep.f};
+    CHECK(NvMOT_Process(ctx, &pk, &single.b) == NvMOTStatus_OK, "retained stream frame");
+    CHECK(id_of(single.lists[0], &keep.dets[0]) == id2,
+          "removing another stream does not change this id");
+    NvMOT_DeInit(ctx);
+}
+
+static void out_of_frame_mask_uses_box_fallback()
+{
+    NvMOTContextHandle ctx = cpu_init();
+    TaggedMask mask;
+    mask.pattern(8, 8, 1);
+    Batch b;
+    b.alloc(1);
+    DetFrame first;
+    first.set(7, 1, {{0, {400.f, 10.f, 20.f, 20.f}, 0.9f}});
+    first.dets[0].pPreservedData = &mask.view;
+    NvMOTProcessParams p1{1, &first.f};
+    CHECK(NvMOT_Process(ctx, &p1, &b.b) == NvMOTStatus_OK, "out-of-frame gallery");
+    uint64_t id = id_of(b.lists[0], &first.dets[0]);
+    CHECK(id != 0, "out-of-frame target has an id");
+    DetFrame second;
+    second.set(7, 2, {{0, {400.f, 10.f, 20.f, 20.f}, 0.9f}});
+    second.dets[0].pPreservedData = &mask.view;
+    NvMOTProcessParams p2{1, &second.f};
+    CHECK(NvMOT_Process(ctx, &p2, &b.b) == NvMOTStatus_OK, "out-of-frame next frame");
+    CHECK(id_of(b.lists[0], &second.dets[0]) == id,
+          "out-of-frame mask falls back to box without losing id");
+    NvMOT_DeInit(ctx);
+}
+
 int main()
 {
+    segmentation_class_planes();
+    malformed_masks_and_clipping();
+    invalid_config_rejected();
+    streams_caps_and_missing_mask();
+    out_of_frame_mask_uses_box_fallback();
     NvMOTQuery q;
     CHECK(NvMOT_Query(0, nullptr, &q) == NvMOTStatus_OK, "query ok");
     CHECK(q.computeConfig & NVMOTCOMP_CPU, "CPU advertised");

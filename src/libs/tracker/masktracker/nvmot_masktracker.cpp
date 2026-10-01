@@ -11,10 +11,14 @@
 #include "mask_hip.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -54,8 +58,26 @@ struct Ctx {
     std::unordered_map<NvMOTStreamId, StreamState> streams;
 };
 
-void parseKV(Ctx *c, const char *key, float v)
+bool parseKV(Ctx *c, const char *key, float v)
 {
+    if (!std::isfinite(v))
+        return false;
+    const bool unit =
+        !strcmp(key, "matchingThreshold") || !strcmp(key, "minMatchingScore4Iou") ||
+        !strcmp(key, "minMatchingScore4Mask") ||
+        !strcmp(key, "minMatchingScore4VisualSimilarity") ||
+        !strcmp(key, "minMatchingScore4Visual") || !strcmp(key, "minMatchingScore4Overall") ||
+        !strcmp(key, "matchingScoreWeight4Iou") || !strcmp(key, "matchingScoreWeight4Mask") ||
+        !strcmp(key, "matchingScoreWeight4VisualSimilarity") ||
+        !strcmp(key, "matchingScoreWeight4Visual") || !strcmp(key, "minDetectorConfidence") ||
+        !strcmp(key, "minIouDiff4NewTarget");
+    const bool count = !strcmp(key, "maxShadowTrackingAge") || !strcmp(key, "probationAge") ||
+                       !strcmp(key, "maxTargetsPerStream");
+    if ((unit && (v < 0.f || v > 1.f)) ||
+        (count && (v < (!strcmp(key, "maxShadowTrackingAge") ? 0.f : 1.f) || v > 100000.f ||
+                   std::floor(v) != v)) ||
+        (!strcmp(key, "checkClassMatch") && v != 0.f && v != 1.f))
+        return false;
     if (!strcmp(key, "matchingThreshold"))
         c->matchingThreshold = v;
     else if (!strcmp(key, "minMatchingScore4Iou"))
@@ -84,6 +106,11 @@ void parseKV(Ctx *c, const char *key, float v)
         c->maxTargets = (uint32_t)v;
     else if (!strcmp(key, "checkClassMatch"))
         c->checkClass = v != 0.f;
+    else if (!strcmp(key, "segmenterType"))
+        return v == 0.f;
+    else
+        return false;
+    return true;
 }
 
 void trim(char *s)
@@ -98,50 +125,62 @@ void trim(char *s)
         memmove(s, p, strlen(p) + 1);
 }
 
-void parseLine(Ctx *c, const char *line)
+bool parseLine(Ctx *c, const char *line)
 {
     while (*line == ' ' || *line == '\t')
         line++;
     if (!*line || *line == '#' || *line == '%')
-        return;
+        return true;
     char key[128], rest[512];
-    if (sscanf(line, " %127[^:= \t]%*[: = \t]%511[^\n#]", key, rest) != 2)
-        return;
+    if (sscanf(line, " %127[^:= \t]%*[: = \t]%511[^\n#]", key, rest) != 2) {
+        std::string heading(line);
+        while (!heading.empty() &&
+               (heading.back() == ' ' || heading.back() == '\t' || heading.back() == '\r'))
+            heading.pop_back();
+        return heading == "BaseConfig:" || heading == "TargetManagement:" ||
+               heading == "DataAssociator:" || heading == "Segmenter:";
+    }
     trim(rest);
     if (!rest[0])
-        return;
-    float v;
-    if (sscanf(rest, "%f", &v) == 1)
-        parseKV(c, key, v);
+        return false;
+    char *end = nullptr;
+    errno = 0;
+    float v = strtof(rest, &end);
+    if (end == rest || errno == ERANGE || *end)
+        return false;
+    return parseKV(c, key, v);
 }
 
-void parseBlob(Ctx *c, const char *text)
+bool parseBlob(Ctx *c, const char *text)
 {
     if (!text)
-        return;
+        return true;
     size_t pos = 0;
     std::string s(text);
     while (pos < s.size()) {
         size_t eol = s.find('\n', pos);
         std::string line = s.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
         pos = eol == std::string::npos ? s.size() : eol + 1;
-        parseLine(c, line.c_str());
+        if (!parseLine(c, line.c_str()))
+            return false;
     }
+    float combined = c->wIou + c->wMask;
+    return combined > 0.f && combined <= 1.f + 0.000001f;
 }
 
-void parseFile(Ctx *c, const char *path)
+bool parseFile(Ctx *c, const char *path)
 {
     if (!path)
-        return;
+        return true;
     FILE *f = fopen(path, "r");
     if (!f)
-        return;
+        return false;
     char line[512];
     std::string acc;
     while (fgets(line, sizeof line, f))
         acc += line;
     fclose(f);
-    parseBlob(c, acc.c_str());
+    return parseBlob(c, acc.c_str());
 }
 
 void hungarian_min(const std::vector<std::vector<float>> &cost, std::vector<int> *t2d)
@@ -245,8 +284,15 @@ NvMOTStatus NvMOT_Init(NvMOTConfig *pConfigIn, NvMOTContextHandle *pContextHandl
     if (!pConfigIn || !pContextHandle)
         return NvMOTStatus_Error;
     Ctx *c = new Ctx();
-    if (pConfigIn->customConfigFilePath)
-        parseFile(c, pConfigIn->customConfigFilePath);
+    if (pConfigIn->customConfigFilePath && !parseFile(c, pConfigIn->customConfigFilePath)) {
+        delete c;
+        if (pConfigResponse) {
+            *pConfigResponse = {};
+            pConfigResponse->summaryStatus = NvMOTConfigStatus_Invalid;
+            pConfigResponse->customConfigStatus = NvMOTConfigStatus_Invalid;
+        }
+        return NvMOTStatus_Error;
+    }
     c->gpuId = pConfigIn->miscConfig.gpuId;
     masktracker_hip_set_gpu((int)c->gpuId);
     /* CPU-only computeConfig must not enable HIP (cpu-ci / CPU tests). */
@@ -317,8 +363,9 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
                 continue;
             masktracker_to_feat(&src, &drects[j], frame->srcFrameWidth, frame->srcFrameHeight,
                                 dfeat.data() + j * (size_t)nfeat);
-            dvalid[j] = 1;
-            any_mask = true;
+            const float *feat_data = dfeat.data() + j * (size_t)nfeat;
+            dvalid[j] = std::any_of(feat_data, feat_data + nfeat, [](float v) { return v > 0.5f; });
+            any_mask = any_mask || dvalid[j];
         }
         bool any_gal = false;
         for (uint64_t id : ids)
@@ -407,6 +454,10 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
                            sizeof(float) * (size_t)nfeat);
                     t.hasCanon = 1;
                 }
+                else {
+                    std::fill(t.canon, t.canon + nfeat, 0.f);
+                    t.hasCanon = 0;
+                }
             }
             else {
                 t.lostAge++;
@@ -491,6 +542,9 @@ NvMOTStatus NvMOT_UpdateParams(NvMOTContextHandle h, const std::string &configSt
     Ctx *c = reinterpret_cast<Ctx *>(h);
     if (!c)
         return NvMOTStatus_Error;
-    parseBlob(c, configStr.c_str());
+    Ctx candidate = *c;
+    if (!parseBlob(&candidate, configStr.c_str()))
+        return NvMOTStatus_Error;
+    *c = std::move(candidate);
     return NvMOTStatus_OK;
 }

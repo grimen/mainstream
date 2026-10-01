@@ -8,6 +8,7 @@
 #include "nvdstracker.h"
 
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 #include <tuple>
 #include <vector>
@@ -85,6 +86,7 @@ struct TaggedMask {
         view.width = (uint32_t)w;
         view.height = (uint32_t)h;
         view.threshold = 0.5f;
+        view.size_bytes = (uint32_t)(px.size() * sizeof(float));
     }
 };
 
@@ -96,12 +98,36 @@ static uint64_t id_of(const NvMOTTrackedObjList &L, const NvMOTObjToTrack *det)
     return 0;
 }
 
-int main()
+int main(int argc, char **argv)
 {
+    const bool require_hip = argc > 1 && strcmp(argv[1], "--require-hip") == 0;
     if (!masktracker_hip_available()) {
+        if (require_hip) {
+            fprintf(stderr, "FAIL HIP device prerequisite requested but unavailable\n");
+            return 1;
+        }
         printf("SKIP no HIP device\n");
         return 0;
     }
+
+    /* Independent asymmetric 3-by-2 fixture: after 32-column nearest-neighbour
+     * rasterization, the shared left column is 11/32 of the union. */
+    float a[] = {1.f, 0.f, 1.f, 0.f, 0.f, 0.f};
+    float second_mask[] = {1.f, 1.f, 0.f, 0.f, 0.f, 0.f};
+    MaskSrc sa{a, nullptr, 3, 2, 0.5f, 0, 1};
+    MaskSrc sb{second_mask, nullptr, 3, 2, 0.5f, 0, 1};
+    float fa[MASKTRACKER_FEAT * MASKTRACKER_FEAT]{};
+    float fb[MASKTRACKER_FEAT * MASKTRACKER_FEAT]{};
+    masktracker_to_feat(&sa, nullptr, 0, 0, fa);
+    masktracker_to_feat(&sb, nullptr, 0, 0, fb);
+    float hip_score = -1.f;
+    CHECK(masktracker_hip_iou(fa, 1, fb, 1, MASKTRACKER_FEAT, &hip_score),
+          "HIP overlap call succeeds");
+    CHECK(std::fabs(masktracker_iou(fa, fb, MASKTRACKER_FEAT * MASKTRACKER_FEAT) - 11.f / 32.f) <
+              0.00001f,
+          "CPU non-square overlap fixture");
+    CHECK(std::fabs(hip_score - 11.f / 32.f) < 0.00001f,
+          "HIP non-square overlap agrees with independent fixture");
 
     NvMOTQuery q{};
     CHECK(NvMOT_Query(0, nullptr, &q) == NvMOTStatus_OK, "query");

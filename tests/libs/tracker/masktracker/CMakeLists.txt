@@ -6,23 +6,29 @@ target_link_libraries(test_masktracker PRIVATE nvmot_masktracker ${CMAKE_DL_LIBS
 set_target_properties(test_masktracker PROPERTIES CXX_STANDARD 17)
 target_compile_options(test_masktracker PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(test_masktracker PRIVATE
-                           NVMOT_MASKTRACKER_SO="$<TARGET_FILE:nvds_masktracker>")
+                           NVMOT_MASKTRACKER_SO="$<TARGET_FILE:nvds_masktracker>"
+                           MASKTRACKER_CONFIG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/libs/tracker/masktracker/config_tracker_MaskTracker.yml")
 add_dependencies(test_masktracker nvds_masktracker)
 add_test(NAME nvmot_masktracker COMMAND test_masktracker)
 
+add_executable(test_masktracker_gpu test_masktracker_gpu.cpp)
+target_include_directories(
+  test_masktracker_gpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../src/libs/tracker/masktracker)
+target_link_libraries(test_masktracker_gpu PRIVATE nvmot_masktracker)
+target_compile_options(test_masktracker_gpu PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_masktracker_gpu PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
 if(TARGET nvmot_masktracker_hip)
-    add_executable(test_masktracker_gpu test_masktracker_gpu.cpp)
-    target_include_directories(
-      test_masktracker_gpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes
-      ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../src/libs/tracker/masktracker)
-    target_link_libraries(test_masktracker_gpu PRIVATE nvmot_masktracker)
-    target_compile_options(test_masktracker_gpu PRIVATE -Wall -Wextra -Werror)
-    set_target_properties(test_masktracker_gpu PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
     if(NOT CMAKE_HIP_ARCHITECTURES)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
     set_target_properties(test_masktracker test_masktracker_gpu PROPERTIES LINKER_LANGUAGE CXX
                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
-    add_test(NAME nvmot_masktracker_gpu COMMAND test_masktracker_gpu)
-    set_tests_properties(nvmot_masktracker_gpu PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP")
+endif()
+add_test(NAME nvmot_masktracker_gpu COMMAND test_masktracker_gpu)
+set_tests_properties(nvmot_masktracker_gpu PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP")
+option(MAINSTREAM_MASKTRACKER_REQUIRE_HIP "Register required MaskTracker HIP acceptance test" OFF)
+if(MAINSTREAM_MASKTRACKER_REQUIRE_HIP)
+    add_test(NAME nvmot_masktracker_gpu_required COMMAND test_masktracker_gpu --require-hip)
+    set_tests_properties(nvmot_masktracker_gpu_required PROPERTIES LABELS hardware)
 endif()

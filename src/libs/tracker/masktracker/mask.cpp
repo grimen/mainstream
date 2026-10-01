@@ -10,6 +10,7 @@
 #include "nvll_osd_struct.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace {
@@ -23,7 +24,8 @@ int osd_ok(const NvOSD_MaskParams *m)
     if (!m || !m->data || !in_range(m->width, m->height))
         return 0;
     unsigned need = m->width * m->height;
-    return m->size == 0 || m->size == need || m->size == need * (unsigned)sizeof(float);
+    return m->size == need * (unsigned)sizeof(float) && std::isfinite(m->threshold) &&
+           m->threshold >= 0.f && m->threshold <= 1.f;
 }
 
 int mot_ok(const NvMOTMask *m)
@@ -31,7 +33,7 @@ int mot_ok(const NvMOTMask *m)
     if (!m || !m->data || !in_range(m->width, m->height))
         return 0;
     uint32_t need = m->width * m->height;
-    return m->allocatedSize == 0 || m->allocatedSize >= need;
+    return m->allocatedSize >= need;
 }
 
 int seg_ok(const MaskTrackerSegMeta *s)
@@ -47,7 +49,7 @@ void from_osd(const NvOSD_MaskParams *m, MaskSrc *out)
     out->i32 = nullptr;
     out->w = m->width;
     out->h = m->height;
-    out->thresh = m->threshold > 0.f ? m->threshold : 0.5f;
+    out->thresh = m->threshold;
     out->class_id = -1;
     out->valid = 1;
 }
@@ -63,15 +65,20 @@ void from_mot(const NvMOTMask *m, MaskSrc *out)
     out->valid = 1;
 }
 
-void from_seg(const MaskTrackerSegMeta *s, int class_id, MaskSrc *out)
+int from_seg(const MaskTrackerSegMeta *s, int class_id, MaskSrc *out)
 {
-    out->f32 = s->class_map ? nullptr : s->class_probabilities_map;
+    if (class_id < 0 || static_cast<unsigned>(class_id) >= s->classes)
+        return 0;
+    out->f32 = s->class_map ? nullptr
+                            : s->class_probabilities_map +
+                                  static_cast<size_t>(class_id) * s->width * s->height;
     out->i32 = s->class_map;
     out->w = s->width;
     out->h = s->height;
     out->thresh = 0.5f;
     out->class_id = class_id;
     out->valid = 1;
+    return 1;
 }
 
 int from_obj(const NvDsObjectMeta *om, int class_id, MaskSrc *out)
@@ -89,8 +96,8 @@ int from_obj(const NvDsObjectMeta *om, int class_id, MaskSrc *out)
         auto *seg = (MaskTrackerSegMeta *)um->user_meta_data;
         if (!seg_ok(seg))
             continue;
-        from_seg(seg, class_id, out);
-        return 1;
+        if (from_seg(seg, class_id, out))
+            return 1;
     }
     return 0;
 }
@@ -108,7 +115,7 @@ float sample_on(const MaskSrc *s, int ix, int iy)
     size_t i = (size_t)iy * (size_t)s->w + (size_t)ix;
     if (s->i32) {
         int v = s->i32[i];
-        if (s->class_id > 0)
+        if (s->class_id >= 0)
             return v == s->class_id ? 1.f : 0.f;
         return v != 0 ? 1.f : 0.f;
     }
@@ -128,16 +135,19 @@ int masktracker_extract(const NvMOTObjToTrack *o, MaskSrc *out)
     auto *p = o->pPreservedData;
     auto *tag = static_cast<const MaskTrackerMask *>(p);
     if (tag->magic == MASKTRACKER_MASK_MAGIC) {
-        if (tag->data && in_range(tag->width, tag->height)) {
+        if (tag->data && in_range(tag->width, tag->height) &&
+            tag->size_bytes >= (size_t)tag->width * tag->height * sizeof(float) &&
+            std::isfinite(tag->threshold) && tag->threshold >= 0.f && tag->threshold <= 1.f) {
             out->f32 = tag->data;
             out->w = tag->width;
             out->h = tag->height;
-            out->thresh = tag->threshold > 0.f ? tag->threshold : 0.5f;
+            out->thresh = tag->threshold;
             out->class_id = (int)o->classId;
             out->valid = 1;
             return 1;
         }
-        if (tag->class_map && in_range(tag->width, tag->height)) {
+        if (tag->class_map && in_range(tag->width, tag->height) &&
+            tag->size_bytes >= (size_t)tag->width * tag->height * sizeof(int)) {
             out->i32 = tag->class_map;
             out->w = tag->width;
             out->h = tag->height;
@@ -152,8 +162,7 @@ int masktracker_extract(const NvMOTObjToTrack *o, MaskSrc *out)
         return 1;
     auto *seg = static_cast<const MaskTrackerSegMeta *>(p);
     if (seg_ok(seg)) {
-        from_seg(seg, (int)o->classId, out);
-        return 1;
+        return from_seg(seg, (int)o->classId, out);
     }
     auto *osd = static_cast<const NvOSD_MaskParams *>(p);
     if (osd_ok(osd)) {
@@ -175,16 +184,21 @@ void masktracker_to_feat(const MaskSrc *s, const NvMOTRect *bb, uint32_t frame_w
     if (!out)
         return;
     std::fill(out, out + feat * feat, 0.f);
-    if (!s || !s->valid || (!s->f32 && !s->i32) || s->w == 0 || s->h == 0)
+    if (!s || !s->valid || (!s->f32 && !s->i32) || s->w == 0 || s->h == 0 ||
+        (bb && (!std::isfinite(bb->x) || !std::isfinite(bb->y) || !std::isfinite(bb->width) ||
+                !std::isfinite(bb->height) || bb->width <= 0.f || bb->height <= 0.f)))
         return;
     int full = frame_w && frame_h && s->w >= (frame_w * 3u) / 4u && s->h >= (frame_h * 3u) / 4u &&
                bb && bb->width > 1.f && bb->height > 1.f;
     for (int y = 0; y < feat; y++) {
         for (int x = 0; x < feat; x++) {
             int ix, iy;
+            float fx = bb ? bb->x + ((float)x + 0.5f) * bb->width / (float)feat : 0.f;
+            float fy = bb ? bb->y + ((float)y + 0.5f) * bb->height / (float)feat : 0.f;
+            if (bb && frame_w && frame_h &&
+                (fx < 0.f || fy < 0.f || fx >= (float)frame_w || fy >= (float)frame_h))
+                continue;
             if (full) {
-                float fx = bb->x + ((float)x + 0.5f) * bb->width / (float)feat;
-                float fy = bb->y + ((float)y + 0.5f) * bb->height / (float)feat;
                 ix = (int)(fx * (float)s->w / (float)frame_w);
                 iy = (int)(fy * (float)s->h / (float)frame_h);
             }

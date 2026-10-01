@@ -13,7 +13,9 @@ extern "C" {
 enum { MASKTRACKER_FEAT = 32 };
 #define MASKTRACKER_MASK_MAGIC 0x4D54524Bu /* 'MTRK' */
 
-/* Optional pPreservedData tag for unit tests (gst-nvtracker passes NvDsObjectMeta*). */
+/* Optional pPreservedData tag for unit tests (gst-nvtracker passes NvDsObjectMeta*).
+ * All mask payload pointers are borrowed: the caller keeps them alive until
+ * NvMOT_Process returns. The tracker stores only a fixed-size raster copy. */
 typedef struct MaskTrackerMask {
     uint32_t magic;
     float *data;
@@ -22,6 +24,7 @@ typedef struct MaskTrackerMask {
     uint32_t height;
     float threshold;
     uint32_t classes;
+    uint32_t size_bytes; /* required byte extent of data or class_map */
 } MaskTrackerMask;
 
 /* Layout of frozen NvDsInferSegmentationMeta (includes/gstnvdsinfer.h). That
