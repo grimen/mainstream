@@ -1,5 +1,8 @@
 gst_nvds_buffer_pool_get_type
 gst_nvds_buffer_pool_new
+gst_nvmessage_is_stream_eos
+gst_nvmessage_new_stream_eos
+gst_nvmessage_parse_stream_eos
 nvds_add_reference_timestamp_meta
 nvds_bin_bus_handler
 nvds_copy_latency_meta
