@@ -12,10 +12,16 @@
 #endif
 
 #include "gstnvunixfd.h"
+#include "nvbuf_fdmap.h"
+#include "nvbufsurface.h"
 
 #include <gio/gio.h>
 #include <gio/gunixsocketaddress.h>
+#include <gst/allocators/gstdmabuf.h>
+#include <gst/video/video.h>
+#include <limits.h>
 #include <string.h>
+#include <unistd.h>
 
 #define GST_CAT_DEFAULT gst_nv_unixfd_debug
 GST_DEBUG_CATEGORY_STATIC(gst_nv_unixfd_debug);
@@ -101,6 +107,100 @@ struct _GstNvUnixFdSink {
     guint noop_logged;
 };
 
+static GstVideoFormat video_format_from_surface(NvBufSurfaceColorFormat format)
+{
+    switch (format) {
+        case NVBUF_COLOR_FORMAT_NV12:
+            return GST_VIDEO_FORMAT_NV12;
+        case NVBUF_COLOR_FORMAT_YUV420:
+            return GST_VIDEO_FORMAT_I420;
+        case NVBUF_COLOR_FORMAT_RGBA:
+            return GST_VIDEO_FORMAT_RGBA;
+        case NVBUF_COLOR_FORMAT_BGRx:
+            return GST_VIDEO_FORMAT_BGRx;
+        default:
+            return GST_VIDEO_FORMAT_UNKNOWN;
+    }
+}
+
+/* The producer's NVMM buffer carries a VA/HIP surface in qdata. Its ordinary
+ * GstMemory can be host shm because unixfdsink proposes that allocator.
+ * Send the surface's exported DMA-BUF instead of that host allocation. */
+static GstPadProbeReturn export_device_surface(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GstBuffer *in = GST_PAD_PROBE_INFO_BUFFER(info);
+    NvBufSurface *surf;
+    NvBufSurfaceMapParams params;
+    GstAllocator *allocator;
+    GstMemory *memory;
+    GstBuffer *out;
+    GstVideoMeta *old_meta;
+    GstVideoFormat format;
+    gsize offsets[GST_VIDEO_MAX_PLANES] = {0};
+    gint strides[GST_VIDEO_MAX_PLANES] = {0};
+    int fd;
+
+    (void)pad;
+    if (!in)
+        return GST_PAD_PROBE_OK;
+    surf = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(in),
+                                     g_quark_from_static_string("nvbufsurface"));
+    if (!surf || surf->memType != NVBUF_MEM_CUDA_DEVICE)
+        return GST_PAD_PROBE_OK;
+    if (surf->batchSize != 1 || surf->numFilled != 1) {
+        GST_ELEMENT_ERROR(user, RESOURCE, FAILED, ("IPC requires one device frame per buffer"),
+                          (NULL));
+        return GST_PAD_PROBE_DROP;
+    }
+    format = video_format_from_surface(surf->surfaceList[0].colorFormat);
+    if (NvBufSurfaceGetMapParams(surf, 0, &params) != 0 || params.fd > INT_MAX ||
+        params.totalSize == 0 || params.num_planes == 0 ||
+        params.num_planes > GST_VIDEO_MAX_PLANES ||
+        format == GST_VIDEO_FORMAT_UNKNOWN || (fd = dup((int)params.fd)) < 0) {
+        GST_ELEMENT_ERROR(user, RESOURCE, FAILED, ("Cannot export device surface as DMA-BUF"),
+                          (NULL));
+        return GST_PAD_PROBE_DROP;
+    }
+    allocator = gst_dmabuf_allocator_new();
+    memory = gst_dmabuf_allocator_alloc(allocator, fd, params.totalSize);
+    gst_object_unref(allocator);
+    if (!memory) {
+        close(fd);
+        GST_ELEMENT_ERROR(user, RESOURCE, FAILED, ("Cannot wrap DMA-BUF memory"), (NULL));
+        return GST_PAD_PROBE_DROP;
+    }
+    out = gst_buffer_new();
+    gst_buffer_append_memory(out, memory);
+    gst_buffer_copy_into(out, in, GST_BUFFER_COPY_METADATA, 0, -1);
+    old_meta = gst_buffer_get_video_meta(out);
+    if (old_meta)
+        gst_buffer_remove_meta(out, (GstMeta *)old_meta);
+    for (guint i = 0; i < params.num_planes; i++) {
+        if (params.planes[i].pitch == 0 || params.planes[i].pitch > G_MAXINT ||
+            params.planes[i].offset >= params.totalSize ||
+            (i + 1 < params.num_planes &&
+             params.planes[i + 1].offset <= params.planes[i].offset)) {
+            gst_buffer_unref(out);
+            GST_ELEMENT_ERROR(user, RESOURCE, FAILED, ("DMA-BUF plane pitch is too large"),
+                              (NULL));
+            return GST_PAD_PROBE_DROP;
+        }
+        offsets[i] = params.planes[i].offset;
+        strides[i] = (gint)params.planes[i].pitch;
+    }
+    if (!gst_buffer_add_video_meta_full(out, GST_VIDEO_FRAME_FLAG_NONE, format,
+                                        surf->surfaceList[0].width,
+                                        surf->surfaceList[0].height, params.num_planes,
+                                        offsets, strides)) {
+        gst_buffer_unref(out);
+        GST_ELEMENT_ERROR(user, RESOURCE, FAILED, ("Cannot describe DMA-BUF planes"), (NULL));
+        return GST_PAD_PROBE_DROP;
+    }
+    GST_PAD_PROBE_INFO_DATA(info) = out;
+    gst_buffer_unref(in);
+    return GST_PAD_PROBE_OK;
+}
+
 enum {
     SINK_PROP_0,
     SINK_PROP_GPU_ID,
@@ -135,6 +235,9 @@ static void gst_nv_unixfdsink_apply(GstNvUnixFdSink *self)
         g_object_set(in, "socket-type", self->socket_type, NULL);
     if (have_prop(in, "wait-for-connection"))
         g_object_set(in, "wait-for-connection", TRUE, NULL);
+    /* GStreamer's shared-memory fallback must not copy a device frame. */
+    if (have_prop(in, "min-memory-size"))
+        g_object_set(in, "min-memory-size", (gint64)-1, NULL);
     if (have_prop(in, "sync"))
         g_object_set(in, "sync", self->sync, NULL);
     if (have_prop(in, "qos"))
@@ -371,6 +474,8 @@ static void gst_nv_unixfdsink_init(GstNvUnixFdSink *self)
 {
     GstPadTemplate *tmpl = gst_static_pad_template_get(&sink_template);
     self->ghost_sink = gst_ghost_pad_new_no_target_from_template("sink", tmpl);
+    gst_pad_add_probe(self->ghost_sink, GST_PAD_PROBE_TYPE_BUFFER, export_device_surface,
+                      self, NULL);
     gst_object_unref(tmpl);
     gst_element_add_pad(GST_ELEMENT(self), self->ghost_sink);
     gst_bin_set_suppressed_flags(GST_BIN(self), GST_ELEMENT_FLAG_SOURCE | GST_ELEMENT_FLAG_SINK);
@@ -410,6 +515,94 @@ struct _GstNvUnixFdSrc {
     guint wait_generation;
     guint noop_logged;
 };
+
+static NvBufSurfaceColorFormat surface_format_from_video(GstVideoFormat format)
+{
+    switch (format) {
+        case GST_VIDEO_FORMAT_NV12:
+            return NVBUF_COLOR_FORMAT_NV12;
+        case GST_VIDEO_FORMAT_I420:
+            return NVBUF_COLOR_FORMAT_YUV420;
+        case GST_VIDEO_FORMAT_RGBA:
+            return NVBUF_COLOR_FORMAT_RGBA;
+        case GST_VIDEO_FORMAT_BGRx:
+            return NVBUF_COLOR_FORMAT_BGRx;
+        default:
+            return NVBUF_COLOR_FORMAT_INVALID;
+    }
+}
+
+static GstPadProbeReturn import_device_surface(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    GstMemory *memory;
+    GstVideoMeta *video;
+    NvBufSurfaceMapParams hint = {0};
+    NvBufSurface *surf = NULL;
+    gsize size;
+    int fd;
+
+    (void)pad;
+    if (!buf || gst_buffer_n_memory(buf) != 1 ||
+        gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                  g_quark_from_static_string("nvbufsurface")))
+        return GST_PAD_PROBE_OK;
+    memory = gst_buffer_peek_memory(buf, 0);
+    if (!memory || !gst_is_dmabuf_memory(memory))
+        return GST_PAD_PROBE_OK;
+    video = gst_buffer_get_video_meta(buf);
+    if (!video || video->n_planes == 0 || video->n_planes > NVBUF_MAX_PLANES ||
+        surface_format_from_video(video->format) == NVBUF_COLOR_FORMAT_INVALID) {
+        GST_ELEMENT_ERROR(user, STREAM, FORMAT, ("DMA-BUF has no supported video layout"),
+                          (NULL));
+        return GST_PAD_PROBE_DROP;
+    }
+    fd = gst_dmabuf_memory_get_fd(memory);
+    size = gst_memory_get_sizes(memory, NULL, NULL);
+    if (fd < 0 || size == 0 || size > UINT32_MAX) {
+        GST_ELEMENT_ERROR(user, RESOURCE, FAILED, ("Invalid received DMA-BUF"), (NULL));
+        return GST_PAD_PROBE_DROP;
+    }
+    hint.num_planes = video->n_planes;
+    hint.gpuId = ((GstNvUnixFdSrc *)user)->gpu_id;
+    hint.fd = fd;
+    hint.totalSize = size;
+    hint.memType = NVBUF_MEM_CUDA_DEVICE;
+    hint.layout = NVBUF_LAYOUT_PITCH;
+    hint.colorFormat = surface_format_from_video(video->format);
+    for (guint i = 0; i < video->n_planes; i++) {
+        guint width = video->width;
+        guint height = video->height;
+        if (video->format == GST_VIDEO_FORMAT_NV12 && i == 1) {
+            width = width / 2 + width % 2;
+            height = height / 2 + height % 2;
+        }
+        else if (video->format == GST_VIDEO_FORMAT_I420 && i > 0) {
+            width = width / 2 + width % 2;
+            height = height / 2 + height % 2;
+        }
+        if (video->stride[i] <= 0 || video->offset[i] >= size ||
+            (i + 1 < video->n_planes && video->offset[i + 1] <= video->offset[i])) {
+            GST_ELEMENT_ERROR(user, STREAM, FORMAT, ("Invalid DMA-BUF plane layout"), (NULL));
+            return GST_PAD_PROBE_DROP;
+        }
+        hint.planes[i].width = width;
+        hint.planes[i].height = height;
+        hint.planes[i].pitch = (guint32)video->stride[i];
+        hint.planes[i].offset = (guint32)video->offset[i];
+        hint.planes[i].psize = (guint32)((i + 1 < video->n_planes ? video->offset[i + 1] : size) -
+                                        video->offset[i]);
+    }
+    if (nvbuf_fdmap_import(fd, &hint, &surf) != 0 || !surf) {
+        GST_ELEMENT_ERROR(user, RESOURCE, FAILED, ("Cannot import received DMA-BUF"), (NULL));
+        return GST_PAD_PROBE_DROP;
+    }
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf),
+                              g_quark_from_static_string("nvbufsurface"), surf,
+                              (GDestroyNotify)nvbuf_fdmap_destroy);
+    GST_DEBUG_OBJECT(user, "imported DMA-BUF fd %d as device surface", fd);
+    return GST_PAD_PROBE_OK;
+}
 
 enum {
     SRC_PROP_0,
@@ -761,6 +954,8 @@ static void gst_nv_unixfdsrc_init(GstNvUnixFdSrc *self)
 {
     GstPadTemplate *tmpl = gst_static_pad_template_get(&src_template);
     self->ghost_src = gst_ghost_pad_new_no_target_from_template("src", tmpl);
+    gst_pad_add_probe(self->ghost_src, GST_PAD_PROBE_TYPE_BUFFER, import_device_surface,
+                      self, NULL);
     gst_object_unref(tmpl);
     gst_element_add_pad(GST_ELEMENT(self), self->ghost_src);
     gst_bin_set_suppressed_flags(GST_BIN(self), GST_ELEMENT_FLAG_SOURCE | GST_ELEMENT_FLAG_SINK);

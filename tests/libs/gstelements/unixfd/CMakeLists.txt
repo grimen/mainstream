@@ -5,4 +5,17 @@ add_executable(test_nvunixfd test_nvunixfd.c)
 target_link_libraries(test_nvunixfd PRIVATE gstelements_unixfd PkgConfig::GST)
 target_compile_options(test_nvunixfd PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvunixfd COMMAND test_nvunixfd)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME nvunixfd_dmabuf COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_nvunixfd_dmabuf.py")
+add_executable(test_nvunixfd_surface test_nvunixfd_surface.c)
+target_link_libraries(test_nvunixfd_surface PRIVATE gstelements_unixfd PkgConfig::GST)
+target_compile_options(test_nvunixfd_surface PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvunixfd_surface COMMAND test_nvunixfd_surface)
+set_tests_properties(nvunixfd_dmabuf PROPERTIES TIMEOUT 40
+    SKIP_REGULAR_EXPRESSION "^SKIP:"
+    ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+set_tests_properties(nvunixfd_surface PROPERTIES TIMEOUT 40
+    SKIP_REGULAR_EXPRESSION "^SKIP:"
+    ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 set_tests_properties(nvunixfd PROPERTIES TIMEOUT 30 SKIP_REGULAR_EXPRESSION "^SKIP")
