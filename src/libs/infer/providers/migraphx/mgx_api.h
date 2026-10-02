@@ -9,6 +9,7 @@
 #ifndef NV_MGX_API_H
 #define NV_MGX_API_H
 
+#include "int8_calib.h"
 #include "provider.h"
 
 #include <stddef.h>
@@ -25,6 +26,11 @@ typedef struct MgxApi {
     /* Compile in place. FP16 ⇒ quantize_fp16; INT8 ⇒ quantize_int8.
      * offload_copy for host tensors. Do not silently compile FP32 as INT8. */
     int (*compile)(void *prog, ProviderPrecision precision, int offload_copy);
+    /* Optional. When non-NULL, INT8 compiles that carry an NvInt8Calib use
+     * this instead of compile and must pass every sample to
+     * migraphx_quantize_int8_options_add_calibration_data. */
+    int (*compile_calibrated)(void *prog, ProviderPrecision precision, int offload_copy,
+                              const NvInt8Calib *calib);
     int (*save)(void *prog, const char *path);
     int (*load)(const char *path, void **out_prog);
     void (*destroy)(void *prog);

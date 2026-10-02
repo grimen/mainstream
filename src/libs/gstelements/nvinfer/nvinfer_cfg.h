@@ -121,7 +121,8 @@ typedef struct NvInferCfg {
     guint segmentation_output_order; /* 0 NCHW, 1 NHWC */
     gfloat segmentation_threshold;
     gint min_boxes; /* -1 unset (DBSCAN uses 1); 0 is an explicit value */
-    /* TRT calibrator path. Parsed, unused in v1 (manual MIGraphX quantize). */
+    /* Portable FP32 corpus (mainstream-int8-calib 1). Applied when network-mode=1.
+     * Not a TensorRT calibration cache. */
     gchar int8_calib_file[NVINFER_CFG_PATH_MAX];
     gfloat precluster;
     gfloat postcluster;

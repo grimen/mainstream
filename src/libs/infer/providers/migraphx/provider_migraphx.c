@@ -11,10 +11,13 @@
  * INT8: compile calls migraphx_quantize_int8 (dlsym, optional). Missing
  * symbol or quantize failure is NV_PROV_ERR_COMPILE unless
  * enable_fp16_fallback (then persist under the fp16 cache key — never
- * claim INT8). nvinfer does not set that fallback.
+ * claim INT8). nvinfer does not set that fallback. A portable FP32 corpus
+ * attached with provider_set_int8_calibration is passed to
+ * migraphx_quantize_int8_options_add_calibration_data. An empty corpus is
+ * not claimed as calibrated. This is not a TensorRT calibrator cache.
  *
  * .mxr cache: keyed by (content-hash, input-shape, batch, precision,
- * offload_copy). Host tensors compile with offload_copy=1; device tensors
+ * offload_copy, calibration digest). Host tensors compile with offload_copy=1; device tensors
  * compile a distinct offload_copy=0 program so the two cannot clobber.
  * Eviction: unbounded for the life of the ProviderCtx; in-memory programs
  * are destroyed in provider_destroy. Files in cache_dir are not deleted
@@ -36,6 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 /* ---- real C API (dlsym) ------------------------------------------------ */
 typedef struct MgxRaw {
@@ -67,6 +71,8 @@ typedef struct MgxRaw {
     int (*program_parameter_shapes_size)(size_t *, void *);
     int (*program_parameter_shapes_names)(const char **, void *);
     int (*program_parameter_shapes_get)(const void **, void *, const char *);
+    int (*shape_create)(void **, int, size_t *, size_t);
+    int (*shape_destroy)(void *);
     int (*shape_bytes)(size_t *, const void *);
     int (*shape_lengths)(const size_t **, size_t *, const void *);
     int (*argument_create)(void **, const void *, void *);
@@ -163,6 +169,8 @@ static const struct {
     SYM(program_parameter_shapes_size, "migraphx_program_parameter_shapes_size"),
     SYM(program_parameter_shapes_names, "migraphx_program_parameter_shapes_names"),
     SYM(program_parameter_shapes_get, "migraphx_program_parameter_shapes_get"),
+    SYM(shape_create, "migraphx_shape_create"),
+    SYM(shape_destroy, "migraphx_shape_destroy"),
     SYM(shape_bytes, "migraphx_shape_bytes"),
     SYM(shape_lengths, "migraphx_shape_lengths"),
     SYM(argument_create, "migraphx_argument_create"),
@@ -234,6 +242,8 @@ static int bind_raw(void)
              * migraphx.h does. Optional: real_compile already NULL-checks. */
             if (strcmp(k_symtab[i].name, "migraphx_compile_options_set_compile_mode") == 0 ||
                 strcmp(k_symtab[i].name, "migraphx_onnx_options_set_input_parameter_shape") == 0 ||
+                strcmp(k_symtab[i].name, "migraphx_shape_create") == 0 ||
+                strcmp(k_symtab[i].name, "migraphx_shape_destroy") == 0 ||
                 strstr(k_symtab[i].name, "quantize_int8") != NULL)
                 continue;
             snprintf(g_raw_err, sizeof g_raw_err, "missing %s", k_symtab[i].name);
@@ -282,9 +292,35 @@ static int real_parse_onnx(const char *path, int batch, const int64_t *shape, in
     return 0;
 }
 
-static int real_quantize_int8(void *prog, void *tgt)
+/* migraphx_shape_float_type in migraphx.h (tuple, fp4x2, bool, half, float). */
+enum { MGX_SHAPE_FLOAT = 4 };
+
+static int g_int8_calib_samples_used;
+
+int provider_int8_calibration_samples_used(void)
+{
+    return g_int8_calib_samples_used;
+}
+
+static void calib_args_release(void **shps, void **args, void **params, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (params[i] && g_raw.program_parameters_destroy)
+            g_raw.program_parameters_destroy(params[i]);
+        if (args[i] && g_raw.argument_destroy)
+            g_raw.argument_destroy(args[i]);
+        if (shps[i] && g_raw.shape_destroy)
+            g_raw.shape_destroy(shps[i]);
+    }
+}
+
+static int real_quantize_int8(void *prog, void *tgt, const NvInt8Calib *calib)
 {
     void *i8opts = NULL;
+    void *shps[64] = {0};
+    void *args[64] = {0};
+    void *params[64] = {0};
+    int nkeep = 0;
     int st;
     if (!g_raw.quantize_int8 || !g_raw.quantize_int8_options_create) {
         set_raw_err("quantize_int8 not available");
@@ -294,20 +330,86 @@ static int real_quantize_int8(void *prog, void *tgt)
         set_raw_err("quantize_int8_options_create failed");
         return -1;
     }
-    /* v1 manual quant: no TRT calibrator. Empty calibration uses default
-     * scale 64. Naming conv/dot is the C-API default when op_names is empty;
-     * set them so INT8 is an explicit request. */
+    /* Op names make INT8 an explicit request. A corpus, when present, is
+     * representative FP32 data — not a TensorRT calibration cache. */
     if (g_raw.quantize_int8_options_add_op_name) {
         (void)g_raw.quantize_int8_options_add_op_name(i8opts, "convolution");
         (void)g_raw.quantize_int8_options_add_op_name(i8opts, "dot");
     }
+    if (calib) {
+        if (!g_raw.quantize_int8_options_add_calibration_data || !g_raw.shape_create ||
+            !g_raw.argument_create || !g_raw.program_parameters_create ||
+            !g_raw.program_parameters_add) {
+            set_raw_err("INT8 calibration API missing");
+            if (g_raw.quantize_int8_options_destroy)
+                g_raw.quantize_int8_options_destroy(i8opts);
+            return -1;
+        }
+        if (calib->nsamples <= 0 || calib->nsamples > 64 || !calib->data || !calib->name[0] ||
+            calib->ndim <= 0 || calib->numel == 0) {
+            set_raw_err("INT8 calibration corpus is empty");
+            if (g_raw.quantize_int8_options_destroy)
+                g_raw.quantize_int8_options_destroy(i8opts);
+            return -1;
+        }
+        size_t dims[NV_INT8_CALIB_MAX_DIM];
+        for (int d = 0; d < calib->ndim; d++)
+            dims[d] = (size_t)calib->shape[d];
+        for (int s = 0; s < calib->nsamples; s++) {
+            void *shp = NULL, *arg = NULL, *par = NULL;
+            float *sample = calib->data + (size_t)s * calib->numel;
+            if (g_raw.shape_create(&shp, MGX_SHAPE_FLOAT, dims, (size_t)calib->ndim) != 0 || !shp) {
+                set_raw_err("calibration shape_create failed");
+                calib_args_release(shps, args, params, nkeep);
+                if (g_raw.quantize_int8_options_destroy)
+                    g_raw.quantize_int8_options_destroy(i8opts);
+                return -1;
+            }
+            if (g_raw.argument_create(&arg, shp, sample) != 0 || !arg) {
+                set_raw_err("calibration argument_create failed");
+                shps[nkeep] = shp;
+                calib_args_release(shps, args, params, nkeep + 1);
+                if (g_raw.quantize_int8_options_destroy)
+                    g_raw.quantize_int8_options_destroy(i8opts);
+                return -1;
+            }
+            if (g_raw.program_parameters_create(&par) != 0 || !par ||
+                g_raw.program_parameters_add(par, calib->name, arg) != 0) {
+                set_raw_err("calibration parameters_add failed (input name mismatch?)");
+                shps[nkeep] = shp;
+                args[nkeep] = arg;
+                params[nkeep] = par;
+                calib_args_release(shps, args, params, nkeep + 1);
+                if (g_raw.quantize_int8_options_destroy)
+                    g_raw.quantize_int8_options_destroy(i8opts);
+                return -1;
+            }
+            if (g_raw.quantize_int8_options_add_calibration_data(i8opts, par) != 0) {
+                set_raw_err("add_calibration_data failed");
+                shps[nkeep] = shp;
+                args[nkeep] = arg;
+                params[nkeep] = par;
+                calib_args_release(shps, args, params, nkeep + 1);
+                if (g_raw.quantize_int8_options_destroy)
+                    g_raw.quantize_int8_options_destroy(i8opts);
+                return -1;
+            }
+            shps[nkeep] = shp;
+            args[nkeep] = arg;
+            params[nkeep] = par;
+            nkeep++;
+        }
+    }
     st = g_raw.quantize_int8(prog, tgt, i8opts);
+    calib_args_release(shps, args, params, nkeep);
     if (g_raw.quantize_int8_options_destroy)
         g_raw.quantize_int8_options_destroy(i8opts);
     if (st != 0) {
-        set_raw_err("quantize_int8 failed");
+        set_raw_err(calib ? "calibrated quantize_int8 failed" : "quantize_int8 failed");
         return -1;
     }
+    if (calib)
+        g_int8_calib_samples_used = calib->nsamples;
     return 0;
 }
 
@@ -318,7 +420,8 @@ const char *provider_compile_target(void)
     return g_compile_target;
 }
 
-static int real_compile(void *prog, ProviderPrecision precision, int offload_copy)
+static int real_compile_with(void *prog, ProviderPrecision precision, int offload_copy,
+                             const NvInt8Calib *calib)
 {
     if (!g_raw.program_compile || !prog)
         return -1;
@@ -352,7 +455,7 @@ static int real_compile(void *prog, ProviderPrecision precision, int offload_cop
             g_raw.target_destroy(tgt);
         return -1;
     }
-    if (precision == NV_PROV_INT8 && real_quantize_int8(prog, tgt) != 0) {
+    if (precision == NV_PROV_INT8 && real_quantize_int8(prog, tgt, calib) != 0) {
         g_raw.compile_options_destroy(copts);
         g_raw.target_destroy(tgt);
         return -1;
@@ -373,11 +476,28 @@ static int real_compile(void *prog, ProviderPrecision precision, int offload_cop
         g_raw.target_destroy(tgt);
     if (st != 0) {
         g_compile_target[0] = 0;
-        set_raw_err(precision == NV_PROV_INT8 ? "INT8 compile failed" : "compile failed");
+        set_raw_err(precision == NV_PROV_INT8
+                        ? (calib ? "calibrated INT8 compile failed" : "INT8 compile failed")
+                        : "compile failed");
         return -1;
     }
     snprintf(g_compile_target, sizeof g_compile_target, "%s", used_ref ? "ref" : "gpu");
     return 0;
+}
+
+static int real_compile(void *prog, ProviderPrecision precision, int offload_copy)
+{
+    return real_compile_with(prog, precision, offload_copy, NULL);
+}
+
+static int real_compile_calibrated(void *prog, ProviderPrecision precision, int offload_copy,
+                                   const NvInt8Calib *calib)
+{
+    if (!calib) {
+        set_raw_err("INT8 calibration corpus missing");
+        return -1;
+    }
+    return real_compile_with(prog, precision, offload_copy, calib);
 }
 
 static int real_save(void *prog, const char *path)
@@ -643,6 +763,7 @@ static const char *real_last_error(void)
 static const MgxApi g_real_api = {
     .parse_onnx = real_parse_onnx,
     .compile = real_compile,
+    .compile_calibrated = real_compile_calibrated,
     .save = real_save,
     .load = real_load,
     .destroy = real_destroy,
@@ -688,6 +809,8 @@ struct ProviderCtx {
     char last_err[256];
     Prog *programs;
     OutHold out;
+    NvInt8Calib calib;
+    int has_calib;
     pthread_mutex_t lock;
 };
 
@@ -720,7 +843,8 @@ static int file_digest(const char *path, unsigned long long *out)
 }
 
 static void mk_key(char *dst, size_t n, unsigned long long digest, const int64_t *shape,
-                   int32_t len, int batch, ProviderPrecision p, int offload_copy)
+                   int32_t len, int batch, ProviderPrecision p, int offload_copy,
+                   unsigned long long calib_digest)
 {
     char sh[128] = "";
     int off = 0;
@@ -731,9 +855,9 @@ static void mk_key(char *dst, size_t n, unsigned long long digest, const int64_t
         ps = "fp16";
     else if (p == NV_PROV_INT8)
         ps = "int8";
-    /* v2 invalidates fixed-batch artifacts parsed with the caller's smaller
-     * batch instead of the compiled batch. */
-    snprintf(dst, n, "v2|%llx|%s|b%d|%s|oc%d", digest, sh, batch, ps, offload_copy ? 1 : 0);
+    /* v3 adds the calibration-corpus digest. c0 is the uncalibrated path. */
+    snprintf(dst, n, "v3|%llx|%s|b%d|%s|oc%d|c%llx", digest, sh, batch, ps, offload_copy ? 1 : 0,
+             calib_digest);
 }
 
 static void cache_path(char *dst, size_t n, const char *dir, const char *key)
@@ -883,8 +1007,26 @@ static ProviderStatus program_get_oc(ProviderCtx *c, const int64_t *shape, int32
     if (eff_batch <= 0)
         return NV_PROV_ERR_BAD_ARG;
     int oc = offload_copy ? 1 : 0;
+    unsigned long long calib_digest = c->has_calib ? c->calib.digest : 0;
+    if (c->has_calib) {
+        if (c->cfg.precision != NV_PROV_INT8) {
+            set_err(c, "INT8 calibration file set but precision is not INT8");
+            return NV_PROV_ERR_BAD_ARG;
+        }
+        if (c->calib.ndim != shape_len) {
+            set_err(c, "INT8 calibration shape rank does not match the model input");
+            return NV_PROV_ERR_BAD_ARG;
+        }
+        for (int i = 0; i < shape_len; i++) {
+            if (c->calib.shape[i] != shape[i]) {
+                set_err(c, "INT8 calibration shape does not match the model input");
+                return NV_PROV_ERR_BAD_ARG;
+            }
+        }
+    }
     char key[256];
-    mk_key(key, sizeof key, digest, shape, shape_len, eff_batch, c->cfg.precision, oc);
+    mk_key(key, sizeof key, digest, shape, shape_len, eff_batch, c->cfg.precision, oc,
+           calib_digest);
 
     pthread_mutex_lock(&c->lock);
     Prog *hit = find_prog(c, key);
@@ -902,7 +1044,8 @@ static ProviderStatus program_get_oc(ProviderCtx *c, const int64_t *shape, int32
     if (c->cfg.cache_dir && g_api->load) {
         char path[512];
         cache_path(path, sizeof path, c->cfg.cache_dir, key);
-        if (g_api->load(path, &prog) == 0 && prog) {
+        /* migraphx_load logs a hard error when the cache file is absent. */
+        if (access(path, R_OK) == 0 && g_api->load(path, &prog) == 0 && prog) {
             pthread_mutex_lock(&c->lock);
             hit = find_prog(c, key);
             if (hit) {
@@ -931,7 +1074,19 @@ static ProviderStatus program_get_oc(ProviderCtx *c, const int64_t *shape, int32
         return NV_PROV_ERR_MODEL;
     }
     ProviderPrecision want = c->cfg.precision;
-    if (!g_api->compile || g_api->compile(prog, want, oc) != 0) {
+    int st_compile;
+    if (c->has_calib) {
+        if (!g_api->compile_calibrated) {
+            set_err(c, "INT8 calibration requested but the compile backend cannot apply it");
+            if (g_api->destroy)
+                g_api->destroy(prog);
+            return NV_PROV_ERR_COMPILE;
+        }
+        st_compile = g_api->compile_calibrated(prog, want, oc, &c->calib);
+    }
+    else
+        st_compile = !g_api->compile || g_api->compile(prog, want, oc) != 0;
+    if (st_compile != 0) {
         int can_fb = c->cfg.enable_fp16_fallback && want != NV_PROV_FP16;
         if (!can_fb) {
             set_err_api(c, "compile failed");
@@ -955,7 +1110,7 @@ static ProviderStatus program_get_oc(ProviderCtx *c, const int64_t *shape, int32
             return NV_PROV_ERR_COMPILE;
         }
         want = NV_PROV_FP16;
-        mk_key(key, sizeof key, digest, shape, shape_len, eff_batch, want, oc);
+        mk_key(key, sizeof key, digest, shape, shape_len, eff_batch, want, oc, 0);
     }
     if (c->cfg.cache_dir) {
         char path[512];
@@ -1223,7 +1378,37 @@ ProviderStatus provider_destroy(ProviderCtx *c)
         free(p);
         p = n;
     }
+    nv_int8_calib_free(&c->calib);
     pthread_mutex_destroy(&c->lock);
     free(c);
+    return NV_PROV_OK;
+}
+
+ProviderStatus provider_set_int8_calibration(ProviderCtx *ctx, const char *path)
+{
+    if (!ctx)
+        return NV_PROV_ERR_BAD_ARG;
+    pthread_mutex_lock(&ctx->lock);
+    if (ctx->programs) {
+        set_err(ctx, "INT8 calibration must be set before the model is compiled");
+        pthread_mutex_unlock(&ctx->lock);
+        return NV_PROV_ERR_BAD_ARG;
+    }
+    nv_int8_calib_free(&ctx->calib);
+    ctx->has_calib = 0;
+    if (!path || !path[0]) {
+        set_err(ctx, "");
+        pthread_mutex_unlock(&ctx->lock);
+        return NV_PROV_OK;
+    }
+    char err[256];
+    if (nv_int8_calib_load(path, &ctx->calib, err, sizeof err) != 0) {
+        set_err(ctx, err[0] ? err : "INT8 calibration file rejected");
+        pthread_mutex_unlock(&ctx->lock);
+        return NV_PROV_ERR_BAD_ARG;
+    }
+    ctx->has_calib = 1;
+    set_err(ctx, "");
+    pthread_mutex_unlock(&ctx->lock);
     return NV_PROV_OK;
 }

@@ -28,6 +28,7 @@
 #include "nvinfer_custom_parser.h"
 #include "nvinfer_plugin.h"
 #include "nvinfer_preproc_hip.h"
+#include "int8_calib.h"
 #include "provider.h"
 
 #include <dlfcn.h>
@@ -2054,11 +2055,20 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
         ProviderConfig pc;
         nvinfer_cfg_to_provider(&e->cfg, &pc);
         pc.cache_dir = getenv("MAINSTREAM_MXR_CACHE");
-        if (e->cfg.int8_calib_file[0])
-            GST_WARNING("nvinfer: int8-calib-file=%s unused (manual MIGraphX INT8, "
-                        "not a TRT calibrator)",
-                        e->cfg.int8_calib_file);
         if (provider_create(&pc, NV_PROV_MIGRAPHX, &e->ctx) == NV_PROV_OK && e->ctx) {
+            if (e->cfg.int8_calib_file[0] && e->cfg.network_mode == 1) {
+                if (provider_set_int8_calibration(e->ctx, e->cfg.int8_calib_file) != NV_PROV_OK) {
+                    GST_ERROR("nvinfer: INT8 calibration rejected (%s)",
+                              provider_error_string(e->ctx));
+                    provider_destroy(e->ctx);
+                    e->ctx = NULL;
+                    nvinfer_engine_close(e);
+                    return NULL;
+                }
+            }
+            else if (e->cfg.int8_calib_file[0]) {
+                GST_WARNING("nvinfer: int8-calib-file set but network-mode is not INT8; ignored");
+            }
             if (provider_program_get(e->ctx, e->shape, e->shape_len, B, &e->prog) == NV_PROV_OK) {
                 g_strlcpy(e->backend, "migraphx", sizeof e->backend);
                 e->npar = 1;

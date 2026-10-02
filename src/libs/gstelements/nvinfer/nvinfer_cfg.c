@@ -1091,9 +1091,6 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
         return FALSE;
     }
     load_labels(&next);
-    if (next.int8_calib_file[0])
-        g_warning("nvinfer: int8-calib-file is unused (v1 is manual MIGraphX quantize, "
-                  "not a TRT calibrator)");
     nvinfer_cfg_clear(cfg);
     *cfg = next;
     return TRUE;

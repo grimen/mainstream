@@ -102,6 +102,20 @@ set_tests_properties(nvinfer_int8_compile PROPERTIES
     TIMEOUT 600
     SKIP_REGULAR_EXPRESSION "^SKIP")
 
+add_executable(test_int8_calib test_int8_calib.c)
+target_link_libraries(test_int8_calib PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
+target_compile_options(test_int8_calib PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_int8_calib PRIVATE
+    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
+add_test(NAME nvinfer_int8_calib COMMAND test_int8_calib)
+set_tests_properties(nvinfer_int8_calib PROPERTIES TIMEOUT 60)
+add_test(NAME nvinfer_int8_calib_amd COMMAND test_int8_calib --amd)
+set_tests_properties(nvinfer_int8_calib_amd PROPERTIES
+    TIMEOUT 600
+    RUN_SERIAL TRUE
+    ENVIRONMENT "HIP_VISIBLE_DEVICES=0"
+    SKIP_REGULAR_EXPRESSION "^SKIP")
+
 # Fixture NvDsInferParseCustomFunc .so — frozen prototype, one known bbox.
 add_library(nvinfer_test_parse_custom SHARED nvinfer_test_parse_custom.cpp)
 target_include_directories(nvinfer_test_parse_custom PRIVATE
@@ -234,7 +248,8 @@ set_tests_properties(nvinfer_plugin_hip PROPERTIES
 
 set_target_properties(test_nvinfer test_nvinfer_cluster test_nvinfer_functional test_nvinfer_roi
                       test_nvinfer_roi_hip test_nvinfer_preproc_hip test_nvinfer_device_surface
-                      test_nvinfer_migraphx_device test_nvinfer_int8 test_nvinfer_custom_parser
+                      test_nvinfer_migraphx_device test_nvinfer_int8 test_int8_calib
+                      test_nvinfer_custom_parser
                       test_nvinfer_custom_parser_contract test_nvinfer_config_remainder
                       test_nvinfer_plugin test_nvinfer_plugin_hip PROPERTIES
                       LINKER_LANGUAGE CXX)
@@ -246,7 +261,7 @@ if(TARGET gstelements_nvinfer_hip OR TARGET nvds_roi_gather_hip)
     set_target_properties(gstelements_nvinfer gstnvinfer test_nvinfer test_nvinfer_cluster
                           test_nvinfer_functional test_nvinfer_roi test_nvinfer_roi_hip
                           test_nvinfer_preproc_hip test_nvinfer_device_surface
-                          test_nvinfer_migraphx_device test_nvinfer_int8
+                          test_nvinfer_migraphx_device test_nvinfer_int8 test_int8_calib
                           test_nvinfer_custom_parser test_nvinfer_custom_parser_contract
                           test_nvinfer_config_remainder
                           test_nvinfer_plugin test_nvinfer_plugin_hip
