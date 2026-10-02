@@ -1,7 +1,9 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
 add_library(gstelements_nvdspreprocess STATIC gstnvdspreprocess.cpp preprocess_cfg.cpp
-            preprocess_tensor.cpp custom_preprocess.cpp)
+            preprocess_tensor.cpp preprocess_sequence.cpp custom_preprocess.cpp)
+set_source_files_properties(preprocess_sequence.cpp PROPERTIES COMPILE_FLAGS
+    "-I${CMAKE_CURRENT_SOURCE_DIR}/cuda_shim -I${CMAKE_CURRENT_SOURCE_DIR}/../../../gst-plugins/gst-nvdspreprocess/include -Wno-non-c-typedef-for-linkage")
 target_include_directories(gstelements_nvdspreprocess PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gstelements_nvdspreprocess PUBLIC PkgConfig::GST nvdsgst_meta nvds_meta
                                                      nvbufsurface nvds_roi_gather ${CMAKE_DL_LIBS})

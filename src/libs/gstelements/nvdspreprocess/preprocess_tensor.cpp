@@ -1134,3 +1134,48 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
         *meta_id = next_meta_id;
     return TRUE;
 }
+
+gboolean nvdspreprocess_publish_device_tensor(NvDsBatchMeta *batch, void *device_ptr,
+                                              uint64_t bytes, const int *shape, int rank,
+                                              const NvDsPreprocessCfg *cfg, guint gpu_id,
+                                              const NvDsRoiMeta *rois, int n_rois, guint *meta_id)
+{
+    if (!batch || !device_ptr || !shape || !cfg || rank <= 0 || bytes == 0 || n_rois <= 0)
+        return FALSE;
+    auto *priv = new TensorPriv();
+    priv->ptr = device_ptr;
+    priv->on_device = 1;
+    auto *tmeta = new NvDsPreProcessTensorMeta();
+    tmeta->raw_tensor_buffer = device_ptr;
+    tmeta->buffer_size = bytes;
+    tmeta->tensor_shape.assign(shape, shape + rank);
+    tmeta->data_type = NvDsDataType_FP32;
+    tmeta->tensor_name = cfg->tensor_name.empty() ? std::string("input_rgb") : cfg->tensor_name;
+    tmeta->gpu_id = gpu_id;
+    tmeta->private_data = priv;
+    tmeta->meta_id = meta_id ? *meta_id : 0;
+    if (meta_id)
+        *meta_id = tmeta->meta_id + 1;
+    auto *bmeta = new GstNvDsPreProcessBatchMeta();
+    bmeta->target_unique_ids = cfg->target_unique_ids;
+    bmeta->tensor_meta = tmeta;
+    bmeta->private_data = NULL;
+    for (int i = 0; i < n_rois; i++) {
+        NvDsRoiMeta rm = rois[i];
+        rm.converted_buffer = NULL;
+        rm.roi_user_meta_list = NULL;
+        bmeta->roi_vector.push_back(rm);
+    }
+    NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(batch);
+    if (!um) {
+        release_preprocess_payload(bmeta);
+        return FALSE;
+    }
+    um->user_meta_data = bmeta;
+    um->base_meta.meta_type = (NvDsMetaType)NVDS_PREPROCESS_BATCH_META;
+    um->base_meta.copy_func = copy_preprocess_um;
+    um->base_meta.release_func = release_preprocess_um;
+    um->base_meta.batch_meta = batch;
+    nvds_add_user_meta_to_batch(batch, um);
+    return TRUE;
+}

@@ -11,11 +11,13 @@ G_BEGIN_DECLS
 typedef struct NvInferPreprocessUnit {
     const float *tensor;
     int channels, height, width;
+    int sequence; /* 0 for a 4D tensor; temporal length for NCDHW */
     int device;
     guint gpu_id;
     NvDsFrameMeta *frame;
     NvDsObjectMeta *object;
     NvDsRoiMeta roi;
+    NvDsRoiMeta *roi_live; /* preprocess batch vector element; null for 4D */
     const char *tensor_name;
     int batch_n;
     int shape_len;

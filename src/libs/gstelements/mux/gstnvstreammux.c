@@ -712,7 +712,7 @@ static guint64 now_ntp_ns(void)
     return (guint64)us * 1000;
 }
 
-static GstCaps *make_src_caps(GstNvStreamMux *mux, const GstVideoInfo *in)
+static GstCaps *make_src_caps(GstNvStreamMux *mux, const GstVideoInfo *in, gboolean nvmm)
 {
     GstVideoFormat fmt = in->finfo ? in->finfo->format : GST_VIDEO_FORMAT_NV12;
     gint w = mux->width ? (gint)mux->width : (gint)in->width;
@@ -725,6 +725,10 @@ static GstCaps *make_src_caps(GstNvStreamMux *mux, const GstVideoInfo *in)
     GstCaps *caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, fs, "width",
                                         G_TYPE_INT, w, "height", G_TYPE_INT, h, "framerate",
                                         GST_TYPE_FRACTION, fps_n, fps_d, NULL);
+    /* Decoder NVMM must survive onto src. Plain system-memory sinks stay plain
+     * so CPU mux tests keep video/x-raw without a memory feature. */
+    if (nvmm)
+        gst_caps_set_features(caps, 0, gst_caps_features_new("memory:NVMM", NULL));
     gst_video_info_from_caps(&mux->out_info, caps);
     return caps;
 }
@@ -1617,7 +1621,9 @@ static gboolean gst_nvstreammux_sink_event(GstPad *pad, GstObject *parent, GstEv
             if (mpad && gst_video_info_from_caps(&mpad->info, caps))
                 mpad->have_info = TRUE;
             if (mpad && mpad->have_info && !mux->sent_caps) {
-                GstCaps *out = make_src_caps(mux, &mpad->info);
+                GstCapsFeatures *feat = caps ? gst_caps_get_features(caps, 0) : NULL;
+                gboolean nvmm = feat && gst_caps_features_contains(feat, "memory:NVMM");
+                GstCaps *out = make_src_caps(mux, &mpad->info, nvmm);
                 gst_pad_set_caps(mux->srcpad, out);
                 gboolean ok = gst_pad_push_event(mux->srcpad, gst_event_new_caps(out));
                 gst_caps_unref(out);

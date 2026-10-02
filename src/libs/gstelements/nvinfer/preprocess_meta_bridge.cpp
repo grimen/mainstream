@@ -76,21 +76,40 @@ int nvinfer_preprocess_meta_foreach(NvDsBatchMeta *batch, guint unique_id, guint
                 continue;
         }
         auto *tm = pm->tensor_meta;
+        const int rank = tm ? (int)tm->tensor_shape.size() : 0;
         if (!tm || !tm->raw_tensor_buffer || tm->data_type != NvDsDataType_FP32 ||
-            tm->tensor_shape.size() != 4) {
+            (rank != 4 && !(rank == 5 && order == 0))) {
             if (error)
                 *error = g_strdup("preprocess tensor must be contiguous FP32 with four dimensions");
             return -1;
         }
         int n = tm->tensor_shape[0];
-        int c = tm->tensor_shape[order == 0 ? 1 : 3];
-        int h = tm->tensor_shape[order == 0 ? 2 : 1];
-        int w = tm->tensor_shape[order == 0 ? 3 : 2];
-        if (n <= 0 || c <= 0 || h <= 0 || w <= 0 || (size_t)n != pm->roi_vector.size() ||
-            (uint64_t)c > UINT64_MAX / (uint64_t)h ||
-            (uint64_t)c * (uint64_t)h > UINT64_MAX / (uint64_t)w ||
-            (uint64_t)c * (uint64_t)h * (uint64_t)w > UINT64_MAX / (uint64_t)n / sizeof(float) ||
-            tm->buffer_size != (uint64_t)n * c * h * w * sizeof(float)) {
+        int seq = 0;
+        int c, h, w;
+        if (rank == 5) {
+            c = tm->tensor_shape[1];
+            seq = tm->tensor_shape[2];
+            h = tm->tensor_shape[3];
+            w = tm->tensor_shape[4];
+        }
+        else {
+            c = tm->tensor_shape[order == 0 ? 1 : 3];
+            h = tm->tensor_shape[order == 0 ? 2 : 1];
+            w = tm->tensor_shape[order == 0 ? 3 : 2];
+        }
+        uint64_t plane = 0;
+        if (n <= 0 || c <= 0 || h <= 0 || w <= 0 || (seq == 0 && rank == 5) || seq < 0 ||
+            (size_t)n != pm->roi_vector.size() || (uint64_t)c > UINT64_MAX / (uint64_t)h ||
+            (uint64_t)c * (uint64_t)h > UINT64_MAX / (uint64_t)w)
+            plane = UINT64_MAX;
+        else
+            plane = (uint64_t)c * (uint64_t)h * (uint64_t)w;
+        if (seq > 0 && (plane == UINT64_MAX || plane > UINT64_MAX / (uint64_t)seq))
+            plane = UINT64_MAX;
+        else if (seq > 0)
+            plane *= (uint64_t)seq;
+        if (plane == UINT64_MAX || plane > UINT64_MAX / (uint64_t)n / sizeof(float) ||
+            tm->buffer_size != plane * (uint64_t)n * sizeof(float)) {
             if (error)
                 *error = g_strdup("preprocess tensor shape, ROI count, or byte size is invalid");
             return -1;
@@ -102,7 +121,7 @@ int nvinfer_preprocess_meta_foreach(NvDsBatchMeta *batch, guint unique_id, guint
                 *error = g_strdup("preprocess tensor memory does not match gpu-id");
             return -1;
         }
-        const size_t stride = (size_t)c * h * w;
+        const size_t stride = (size_t)plane;
         for (int i = 0; i < n; i++) {
             const NvDsRoiMeta &roi = pm->roi_vector[(size_t)i];
             if (!std::isfinite(roi.roi.left) || !std::isfinite(roi.roi.top) ||
@@ -127,11 +146,13 @@ int nvinfer_preprocess_meta_foreach(NvDsBatchMeta *batch, guint unique_id, guint
             unit.channels = c;
             unit.height = h;
             unit.width = w;
+            unit.sequence = seq;
             unit.device = device;
             unit.gpu_id = tm->gpu_id;
             unit.frame = frame;
             unit.object = object;
             unit.roi = roi;
+            unit.roi_live = seq > 0 ? &pm->roi_vector[(size_t)i] : NULL;
             unit.tensor_name = tm->tensor_name.c_str();
             unit.batch_n = n;
             unit.shape_len = (int)tm->tensor_shape.size();

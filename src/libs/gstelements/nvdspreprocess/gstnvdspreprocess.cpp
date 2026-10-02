@@ -3,7 +3,7 @@
 /*
  * nvdspreprocess — DS 9.1 names. HIP ROI crop/scale to CxHxW float tensor
  * attached as GstNvDsPreProcessBatchMeta / NvDsPreProcessTensorMeta.
- * Host fallback when HIP is absent. No CUDA custom-lib.
+ * Host fallback when HIP is absent. CustomSequenceTensorPreparation is dlopen'd.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -14,6 +14,7 @@
 #include "gstnvdsmeta.h"
 #include "nvdsmeta.h"
 #include "preprocess_cfg.h"
+#include "preprocess_sequence.h"
 #include "preprocess_tensor.h"
 
 #include <gst/base/gstbasetransform.h>
@@ -76,6 +77,7 @@ struct _GstNvDsPreProcess {
     guint meta_id;
     gboolean invalid_config;
     gchar *config_error;
+    void *sequence;
 };
 
 G_DEFINE_TYPE(GstNvDsPreProcess, gst_nvdspreprocess, GST_TYPE_BASE_TRANSFORM)
@@ -143,8 +145,16 @@ static void gst_nvdspreprocess_set_property(GObject *obj, guint prop_id, const G
             g_free(self->config_error);
             self->config_error = NULL;
             self->invalid_config = FALSE;
+            nvdspreprocess_sequence_close(self->sequence);
+            self->sequence = NULL;
             if (self->config_file && self->config_file[0]) {
                 self->invalid_config = !nvdspreprocess_cfg_parse(&self->cfg, self->config_file);
+                if (!self->invalid_config && self->cfg.sequence_custom) {
+                    self->sequence = nvdspreprocess_sequence_open(&self->cfg, self->config_file,
+                                                                  self->gpu_id);
+                    if (!self->sequence)
+                        self->invalid_config = TRUE;
+                }
                 if (self->invalid_config)
                     self->config_error = g_strdup(self->cfg.error_reason.empty()
                                                       ? "configuration file could not be parsed"
@@ -195,6 +205,8 @@ static void gst_nvdspreprocess_get_property(GObject *obj, guint prop_id, GValue 
 static void gst_nvdspreprocess_finalize(GObject *obj)
 {
     GstNvDsPreProcess *self = GST_NVDSPREPROCESS(obj);
+    nvdspreprocess_sequence_close(self->sequence);
+    self->sequence = NULL;
     g_free(self->target_unique_ids);
     g_free(self->config_file);
     g_free(self->config_error);
@@ -264,8 +276,13 @@ static GstFlowReturn gst_nvdspreprocess_transform_ip(GstBaseTransform *trans, Gs
         return GST_FLOW_OK;
     /* Packet: GST_MAP_READWRITE for in-place preprocess. */
     gboolean mapped = gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READWRITE);
-    gboolean ok = nvdspreprocess_attach_tensor(buf, batch, mapped ? &vf : NULL, &self->cfg,
-                                               self->gpu_id, &self->meta_id);
+    gboolean ok;
+    if (self->cfg.sequence_custom)
+        ok = nvdspreprocess_sequence_push(self->sequence, buf, batch, mapped ? &vf : NULL,
+                                          &self->cfg, self->gpu_id, &self->meta_id);
+    else
+        ok = nvdspreprocess_attach_tensor(buf, batch, mapped ? &vf : NULL, &self->cfg,
+                                          self->gpu_id, &self->meta_id);
     if (mapped)
         gst_video_frame_unmap(&vf);
     if (!ok)
@@ -347,6 +364,7 @@ static void gst_nvdspreprocess_init(GstNvDsPreProcess *self)
     self->target_unique_ids = g_strdup("");
     self->config_file = g_strdup("");
     self->meta_id = 0;
+    self->sequence = NULL;
 }
 
 gboolean gst_nvdspreprocess_register(GstPlugin *plugin)

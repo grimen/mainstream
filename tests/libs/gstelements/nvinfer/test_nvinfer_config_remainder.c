@@ -57,6 +57,8 @@ static gchar *write_temp(const char *body)
 
 static void test_portable_keys_and_rejections(void)
 {
+    NvInferCfg defaults;
+    const char *fixed = "[property]\nauto-inc-mem=0\ntensor-meta-pool-size=1\n";
     const char *good = "[property]\n"
                        "batch-size=2\n"
                        "auto-inc-mem=1\n"
@@ -82,6 +84,21 @@ static void test_portable_keys_and_rejections(void)
     gchar *path;
     NvInferCfg cfg;
     GError *err = NULL;
+
+    nvinfer_cfg_init(&defaults);
+    CHECK(defaults.auto_inc_mem, "auto-inc-mem defaults on");
+    path = write_temp(fixed);
+    CHECK(path != NULL, "fixed-pool ini");
+    if (path) {
+        nvinfer_cfg_init(&cfg);
+        CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err), "auto-inc-mem=0 parses");
+        g_clear_error(&err);
+        CHECK(!cfg.auto_inc_mem, "auto-inc-mem=0 keeps a fixed pool");
+        CHECK(cfg.tensor_meta_pool_size == 1, "tensor-meta-pool-size 1");
+        nvinfer_cfg_clear(&cfg);
+        unlink(path);
+        g_free(path);
+    }
 
     path = write_temp(good);
     CHECK(path != NULL, "temp ini");

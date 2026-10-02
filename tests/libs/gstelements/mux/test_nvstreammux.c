@@ -226,6 +226,13 @@ static GstCaps *nv12_caps(gint w, gint h)
                                NULL);
 }
 
+static GstCaps *nv12_nvmm_caps(gint w, gint h)
+{
+    GstCaps *caps = nv12_caps(w, h);
+    gst_caps_set_features(caps, 0, gst_caps_features_from_string("memory:NVMM"));
+    return caps;
+}
+
 static GstBuffer *make_nv12_buffer(gint w, gint h, guint8 yval)
 {
     GstVideoInfo info;
@@ -418,6 +425,70 @@ static void test_batch_size_one_push_pull(void)
         }
         gst_buffer_unref(out);
     }
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    if (sink)
+        gst_object_unref(sink);
+    if (msrc)
+        gst_object_unref(msrc);
+    teardown_pads(push, recv, mux);
+}
+
+/* NVMM on the sink caps event stays on the video src. Plain sinks stay plain. */
+static void test_nvmm_sink_caps_reach_src(void)
+{
+    GstElement *mux = make_mux();
+    if (!mux)
+        return;
+    g_object_set(mux, "batch-size", 1, "width", 16, "height", 16, "batched-push-timeout", 33000,
+                 NULL);
+    GstPad *sink = gst_element_request_pad_simple(mux, "sink_0");
+    GstPad *msrc = gst_element_get_static_pad(mux, "src");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *push = make_push_pad();
+    GstPad *recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link nvmm sink");
+    CHECK(gst_pad_link(msrc, recv) == GST_PAD_LINK_OK, "link nvmm src");
+    CHECK(gst_element_set_state(mux, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    GstCaps *caps = nv12_nvmm_caps(16, 16);
+    CHECK(push_preamble(push, caps), "nvmm preamble");
+    GstCaps *cur = gst_pad_get_current_caps(msrc);
+    gchar *text = cur ? gst_caps_to_string(cur) : NULL;
+    CHECK(text && strstr(text, "memory:NVMM") != NULL, "video src keeps memory:NVMM");
+    g_free(text);
+    if (cur)
+        gst_caps_unref(cur);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    if (sink)
+        gst_object_unref(sink);
+    if (msrc)
+        gst_object_unref(msrc);
+    teardown_pads(push, recv, mux);
+
+    mux = make_mux();
+    if (!mux)
+        return;
+    g_object_set(mux, "batch-size", 1, "width", 16, "height", 16, "batched-push-timeout", 33000,
+                 NULL);
+    sink = gst_element_request_pad_simple(mux, "sink_0");
+    msrc = gst_element_get_static_pad(mux, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link plain sink");
+    CHECK(gst_pad_link(msrc, recv) == GST_PAD_LINK_OK, "link plain src");
+    CHECK(gst_element_set_state(mux, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "plain playing");
+    caps = nv12_caps(16, 16);
+    CHECK(push_preamble(push, caps), "plain preamble");
+    cur = gst_pad_get_current_caps(msrc);
+    text = cur ? gst_caps_to_string(cur) : NULL;
+    CHECK(text && strstr(text, "video/x-raw") != NULL, "plain src is video/x-raw");
+    CHECK(text && strstr(text, "memory:") == NULL, "plain sink does not gain a memory feature");
+    g_free(text);
+    if (cur)
+        gst_caps_unref(cur);
     gst_caps_unref(caps);
     g_async_queue_unref(ctx.q);
     if (sink)
@@ -788,6 +859,7 @@ int main(int argc, char **argv)
     test_classic_property_defaults();
     test_request_pads();
     test_batch_size_one_push_pull();
+    test_nvmm_sink_caps_reach_src();
     test_classic_live_source_pts();
     test_classic_padding_and_memory();
     test_classic_output_surface_reuse();

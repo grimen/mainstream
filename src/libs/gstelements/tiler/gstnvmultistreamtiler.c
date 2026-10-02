@@ -79,6 +79,10 @@ static GstStaticPadTemplate sink_tmpl =
     GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS,
                             GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
                                             "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                                            "framerate=(fraction)[ 0/1, MAX ]; "
+                                            "video/x-raw(memory:NVMM), format=(string){ " FORMATS
+                                            " }, "
+                                            "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
                                             "framerate=(fraction)[ 0/1, MAX ]"));
 
 static GstStaticPadTemplate src_tmpl =
@@ -484,6 +488,14 @@ static GstCaps *gst_nvmultistreamtiler_transform_caps(GstBaseTransform *base,
         GstStructure *s = gst_caps_get_structure(ret, i);
         gst_structure_set_name(s, "video/x-raw");
         if (direction == GST_PAD_SINK) {
+            GstCapsFeatures *feat = gst_caps_get_features(ret, i);
+            /* Src stays system memory so nvdsosd (plain video/x-raw) still links.
+             * The sink template accepts memory:NVMM from the mux. */
+            if (feat && !gst_caps_features_is_any(feat) &&
+                gst_caps_features_contains(feat, "memory:NVMM"))
+                gst_caps_set_features(ret, i,
+                                      gst_caps_features_new(GST_CAPS_FEATURE_MEMORY_SYSTEM_MEMORY,
+                                                            NULL));
             gst_structure_set(s, "width", G_TYPE_INT, (gint)self->width, "height", G_TYPE_INT,
                               (gint)self->height, NULL);
         }

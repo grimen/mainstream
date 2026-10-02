@@ -438,11 +438,21 @@ static void load_labels(NvInferCfg *cfg)
         g_strstrip(*p);
         if (!(*p)[0])
             continue;
-        if (cfg->n_labels == cap) {
-            cap = cap ? cap * 2 : 16;
-            cfg->labels = g_realloc(cfg->labels, cap * sizeof(gchar *));
+        /* The action sample ships one semicolon-separated class line. */
+        gchar **parts = g_strsplit(*p, ";", -1);
+        for (gchar **q = parts; q && *q; q++) {
+            g_strstrip(*q);
+            if (!(*q)[0])
+                continue;
+            if (cfg->n_labels == cap) {
+                cap = cap ? cap * 2 : 16;
+                cfg->labels = g_realloc(cfg->labels, cap * sizeof(gchar *));
+            }
+            cfg->labels[cfg->n_labels++] = g_strdup(*q);
+            if (cfg->n_labels >= NVINFER_CFG_MAX_LABELS)
+                break;
         }
-        cfg->labels[cfg->n_labels++] = g_strdup(*p);
+        g_strfreev(parts);
         if (cfg->n_labels >= NVINFER_CFG_MAX_LABELS)
             break;
     }
@@ -486,6 +496,9 @@ void nvinfer_cfg_init(NvInferCfg *cfg)
     cfg->topk = 20;
     cfg->segmentation_threshold = 0.5f;
     cfg->min_boxes = -1;
+    /* NvDsInferContext_ResetInitParams sets autoIncMem = 1. A fixed pool is
+     * only the explicit auto-inc-mem=0 case. */
+    cfg->auto_inc_mem = TRUE;
 }
 
 void nvinfer_cfg_clear(NvInferCfg *cfg)

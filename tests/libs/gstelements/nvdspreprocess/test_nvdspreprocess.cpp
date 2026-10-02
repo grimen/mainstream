@@ -234,6 +234,59 @@ static void test_unsupported_custom_callback_rejected(void)
     unlink(path);
 }
 
+static void test_sequence_tensor_config_accepted(void)
+{
+    char path[] = "/tmp/preprocess-sequence-XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0, "create sequence config fixture");
+    if (fd < 0)
+        return;
+    FILE *out = fdopen(fd, "w");
+    fputs("[property]\n"
+          "network-input-shape=4;3;32;224;224\n"
+          "network-input-order=2\n"
+          "network-color-format=0\n"
+          "tensor-name=input_rgb\n"
+          "target-unique-ids=1\n"
+          "custom-lib-path=/opt/nvidia/deepstream/deepstream/lib/"
+          "libnvds_custom_sequence_preprocess.so\n"
+          "custom-tensor-preparation-function=CustomSequenceTensorPreparation\n"
+          "[user-configs]\n"
+          "channel-scale-factors=0.007843137;0.007843137;0.007843137\n"
+          "channel-mean-offsets=127.5;127.5;127.5\n"
+          "stride=1\n"
+          "subsample=0\n"
+          "[group-0]\n"
+          "src-ids=0;1;2;3\n"
+          "process-on-roi=1\n"
+          "roi-params-src-0=0;0;1280;720\n",
+          out);
+    fclose(out);
+    NvDsPreprocessCfg cfg;
+    CHECK(nvdspreprocess_cfg_parse(&cfg, path), "sequence preprocess config parses");
+    CHECK(cfg.sequence_custom, "CustomSequenceTensorPreparation is the sequence path");
+    CHECK(cfg.network_input_shape.size() == 5 && cfg.network_input_shape[2] == 32 &&
+              cfg.network_input_shape[3] == 224 && cfg.network_input_shape[4] == 224,
+          "sequence shape is N,C,S,H,W");
+    CHECK(cfg.processing_width == 224 && cfg.processing_height == 224,
+          "sequence spatial size comes from the last two dims");
+    CHECK(cfg.user_configs.size() == 4, "user-configs reach the custom library");
+    CHECK(!cfg.unsupported_custom_callback, "sequence function is not the CUDA ABI rejection");
+    unlink(path);
+
+    char bad[] = "/tmp/preprocess-rank5-XXXXXX";
+    fd = mkstemp(bad);
+    CHECK(fd >= 0, "create bare rank-5 fixture");
+    if (fd < 0)
+        return;
+    out = fdopen(fd, "w");
+    fputs("[property]\nnetwork-input-shape=4;3;32;224;224\nnetwork-input-order=2\n", out);
+    fclose(out);
+    NvDsPreprocessCfg rejected;
+    CHECK(!nvdspreprocess_cfg_parse(&rejected, bad), "rank-5 without the sequence function rejects");
+    unlink(bad);
+}
+
 static void test_invalid_tensor_shape_rejected(void)
 {
     char path[] = "/tmp/preprocess-shape-XXXXXX";
@@ -1293,6 +1346,7 @@ int main(int argc, char **argv)
     test_config_ini_known_keys();
     test_config_yaml_subset();
     test_unsupported_custom_callback_rejected();
+    test_sequence_tensor_config_accepted();
     test_invalid_tensor_shape_rejected();
     test_missing_config_reports_underlying_error();
     test_unreadable_and_malformed_ini_diagnostics();

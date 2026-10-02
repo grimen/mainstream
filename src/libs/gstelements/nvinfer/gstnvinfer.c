@@ -775,12 +775,17 @@ static gboolean infer_tensor_unit(const NvInferPreprocessUnit *unit, gpointer da
         (self->cfg.infer_h > 0 && unit->height != self->cfg.infer_h) ||
         (self->cfg.infer_w > 0 && unit->width != self->cfg.infer_w) ||
         (self->cfg.process_mode == PROCESS_MODEL_OBJECTS && !unit->object) ||
-        (self->cfg.process_mode != PROCESS_MODEL_OBJECTS && unit->object))
+        (self->cfg.process_mode != PROCESS_MODEL_OBJECTS && unit->object)) {
+        nvinfer_engine_set_fail_reason(self->engine,
+                                      "preprocess unit does not match infer config");
         return FALSE;
+    }
     nvinfer_engine_bind_tensor(self->engine, unit->tensor, unit->device, unit->channels,
                                unit->height, unit->width, (int)unit->roi.roi.left,
                                (int)unit->roi.roi.top, (int)unit->roi.roi.width,
                                (int)unit->roi.roi.height);
+    nvinfer_engine_bind_sequence(self->engine, unit->sequence);
+    nvinfer_engine_bind_classifier_roi(self->engine, unit->sequence > 0 ? unit->roi_live : NULL);
     nvinfer_engine_bind_tensor_transform(self->engine, (float)unit->roi.scale_ratio_x,
                                          (float)unit->roi.scale_ratio_y,
                                          (float)unit->roi.offset_left, (float)unit->roi.offset_top);
@@ -867,15 +872,17 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
                                                              self->cfg.network_input_order,
                                                              infer_tensor_unit, &ctx, &error);
         nvinfer_engine_bind_surface(self->engine, NULL, 0);
-        if (consumed > 0)
+        /* Full-frame sequence models emit no tensor until the window is full.
+         * A present but invalid meta (consumed < 0) is still an error. */
+        if (consumed >= 0)
             return GST_FLOW_OK;
-        if (consumed == 0 && self->cfg.process_mode == PROCESS_MODEL_OBJECTS)
-            return GST_FLOW_OK;
+        const char *why = nvinfer_engine_fail_reason(self->engine);
         GST_ELEMENT_ERROR(self, STREAM, FAILED, ("preprocess tensor metadata inference failed"),
-                          ("%s", error ? error
+                          ("%s%s%s", error ? error
                                  : consumed == 0
                                      ? "no matching preprocess tensor metadata"
-                                     : "asynchronous tensor metadata inference is unsupported"));
+                                     : "asynchronous tensor metadata inference is unsupported",
+                           why && why[0] ? ": " : "", why && why[0] ? why : ""));
         g_free(error);
         return GST_FLOW_ERROR;
     }

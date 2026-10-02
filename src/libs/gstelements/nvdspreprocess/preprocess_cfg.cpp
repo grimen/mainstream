@@ -131,6 +131,14 @@ static NvDsPreprocessGroup *ensure_group(NvDsPreprocessCfg *cfg, const char *sec
 
 static void apply_key(NvDsPreprocessCfg *cfg, const char *section, const char *key, const char *val)
 {
+    if (section && (strcmp(section, "user-configs") == 0 || strcmp(section, "user-config") == 0)) {
+        if (key && key[0] && val)
+            cfg->user_configs.emplace_back(key, val);
+        /* Custom-lib keys stay in user_configs. Known plugin keys in this
+         * section, such as pixel-normalization-factor, still apply. */
+        if (!key_known(key))
+            return;
+    }
     if (!key_known(key)) {
         g_warning("nvdspreprocess: unknown config key '%s' (warn+continue)", key);
         return;
@@ -299,8 +307,30 @@ gboolean nvdspreprocess_cfg_parse(NvDsPreprocessCfg *cfg, const char *path)
         ok = parse_yaml(cfg, path);
     else
         ok = parse_ini(cfg, path);
-    if (ok && !(cfg->network_input_shape.empty() || cfg->network_input_shape.size() == 3 ||
-                cfg->network_input_shape.size() == 4)) {
+    const bool sequence = cfg->custom_tensor_function == "CustomSequenceTensorPreparation" &&
+                          !cfg->custom_lib_path.empty() && cfg->custom_transform_function.empty();
+    if (sequence) {
+        cfg->sequence_custom = TRUE;
+    }
+    else if (!cfg->custom_lib_path.empty() || !cfg->custom_tensor_function.empty() ||
+             !cfg->custom_transform_function.empty()) {
+        const char *key = "custom-lib-path";
+        if (!cfg->custom_tensor_function.empty())
+            key = "custom-tensor-preparation-function";
+        else if (!cfg->custom_transform_function.empty())
+            key = "custom-input-transformation-function";
+        g_warning("nvdspreprocess: '%s' requires the unsupported CUDA custom callback ABI", key);
+        cfg->unsupported_custom_callback = TRUE;
+        cfg->error_reason = std::string("unsupported CUDA custom callback ABI: ") + key;
+    }
+    if (ok && cfg->sequence_custom && cfg->network_input_shape.size() != 5) {
+        g_warning("nvdspreprocess: sequence tensor shape must have five dimensions");
+        cfg->error_reason = "sequence tensor shape must have five dimensions";
+        ok = FALSE;
+    }
+    if (ok && !cfg->sequence_custom &&
+        !(cfg->network_input_shape.empty() || cfg->network_input_shape.size() == 3 ||
+          cfg->network_input_shape.size() == 4)) {
         g_warning("nvdspreprocess: tensor shape must have three or four dimensions");
         cfg->error_reason = "tensor shape must have three or four dimensions";
         ok = FALSE;
@@ -312,14 +342,19 @@ gboolean nvdspreprocess_cfg_parse(NvDsPreprocessCfg *cfg, const char *path)
             ok = FALSE;
         }
     }
-    if (cfg->network_input_order < 0 || cfg->network_input_order > 1 ||
+    const int max_order = cfg->sequence_custom ? 2 : 1;
+    if (cfg->network_input_order < 0 || cfg->network_input_order > max_order ||
         cfg->network_color_format < 0 || cfg->network_color_format > 2 ||
         cfg->tensor_data_type < 0 || cfg->tensor_data_type > 7) {
         g_warning("nvdspreprocess: unsupported tensor layout, color format, or data type");
         cfg->error_reason = "unsupported tensor layout, color format, or data type";
         ok = FALSE;
     }
-    if (ok && cfg->network_input_shape.size() >= 4) {
+    if (ok && cfg->sequence_custom && cfg->network_input_shape.size() == 5) {
+        cfg->processing_height = cfg->network_input_shape[3];
+        cfg->processing_width = cfg->network_input_shape[4];
+    }
+    else if (ok && cfg->network_input_shape.size() >= 4) {
         if (cfg->network_input_order == 0) {
             cfg->processing_height = cfg->network_input_shape[2];
             cfg->processing_width = cfg->network_input_shape[3];

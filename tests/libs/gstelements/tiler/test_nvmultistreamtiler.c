@@ -363,6 +363,34 @@ static void test_yaml_parse_tiler(void)
     gst_object_unref(e);
 }
 
+/* memory:NVMM is accepted from the mux and dropped on src so plain nvdsosd still links. */
+static void test_nvmm_sink_src_is_system_memory(void)
+{
+    GstElement *tiler = make_tiler();
+    if (!tiler)
+        return;
+    g_object_set(tiler, "width", 32, "height", 32, NULL);
+    GstPad *sink = gst_element_get_static_pad(tiler, "sink");
+    GstPad *src = gst_element_get_static_pad(tiler, "src");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *push = make_push_pad();
+    GstPad *recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link nvmm tiler sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link tiler src");
+    CHECK(gst_element_set_state(tiler, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    GstCaps *caps = nv12_caps(32, 32);
+    gst_caps_set_features(caps, 0, gst_caps_features_from_string("memory:NVMM"));
+    CHECK(push_preamble(push, caps), "nvmm caps accepted");
+    GstCaps *cur = gst_pad_get_current_caps(src);
+    gchar *text = cur ? gst_caps_to_string(cur) : NULL;
+    CHECK(text && strstr(text, "video/x-raw") != NULL, "tiler src is video/x-raw");
+    CHECK(text && strstr(text, "memory:NVMM") == NULL, "tiler src drops memory:NVMM");
+    g_free(text);
+    if (cur)
+        gst_caps_unref(cur);
+    teardown(push, recv, tiler, sink, src, caps, ctx.q);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -371,6 +399,7 @@ int main(int argc, char **argv)
     test_properties_exist();
     test_property_defaults();
     test_two_slot_tiles_host();
+    test_nvmm_sink_src_is_system_memory();
     test_show_source_zooms();
     test_yaml_parse_tiler();
     if (g_fail) {
