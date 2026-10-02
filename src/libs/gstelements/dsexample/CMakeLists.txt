@@ -8,7 +8,8 @@ target_include_directories(gstelements_dsexample PUBLIC ${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(gstelements_dsexample PUBLIC PkgConfig::GST nvdscustomlib nvds_meta nvdsgst_meta
                       nvbufsurface ${CMAKE_DL_LIBS})
 target_compile_options(gstelements_dsexample PRIVATE -Wall -Wextra -Werror)
-set_target_properties(gstelements_dsexample PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(gstelements_dsexample PROPERTIES POSITION_INDEPENDENT_CODE ON
+                      LINKER_LANGUAGE CXX)
 if(OPENCV5_FOUND)
     target_compile_definitions(gstelements_dsexample PUBLIC DSEXAMPLE_HAVE_OPENCV=1)
     target_include_directories(gstelements_dsexample PRIVATE ${OPENCV5_INCLUDE_DIRS})

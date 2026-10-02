@@ -17,9 +17,67 @@ target_compile_definitions(test_nvdsvideotemplate PRIVATE
                            IDENTITY_LIB="$<TARGET_FILE:nvdscustom_identity>"
                            CONTRACT_LIB="$<TARGET_FILE:nvdscustom_contract>"
                            FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+set_target_properties(test_nvdsvideotemplate PROPERTIES LINKER_LANGUAGE CXX)
 add_dependencies(test_nvdsvideotemplate nvdscustom_identity nvdscustom_contract)
 add_test(NAME nvdsvideotemplate COMMAND test_nvdsvideotemplate)
 set_tests_properties(nvdsvideotemplate PROPERTIES TIMEOUT 60)
+
+add_library(nvdscustom_cxx_ids MODULE customlib_cxx_ids.cpp)
+target_include_directories(nvdscustom_cxx_ids PRIVATE
+                           ${CMAKE_SOURCE_DIR}/gst-plugins/gst-nvdsvideotemplate/includes
+                           ${CMAKE_SOURCE_DIR}/../includes)
+target_link_libraries(nvdscustom_cxx_ids PRIVATE PkgConfig::GST nvdsgst_meta)
+target_compile_options(nvdscustom_cxx_ids PRIVATE -Wall -Wextra -Werror -fvisibility=hidden)
+set_target_properties(nvdscustom_cxx_ids PROPERTIES LINKER_LANGUAGE CXX
+                      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins)
+
+add_library(nvdscustom_null_factory MODULE customlib_null_factory.cpp)
+target_compile_options(nvdscustom_null_factory PRIVATE -Wall -Wextra -Werror -fvisibility=hidden)
+set_target_properties(nvdscustom_null_factory PROPERTIES LINKER_LANGUAGE CXX
+                      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins)
+
+add_library(nvdscustom_missing MODULE customlib_missing.c)
+target_compile_options(nvdscustom_missing PRIVATE -Wall -Wextra -Werror)
+set_target_properties(nvdscustom_missing PROPERTIES
+                      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins)
+
+add_library(nvdscustom_partial MODULE customlib_partial.c)
+target_compile_options(nvdscustom_partial PRIVATE -Wall -Wextra -Werror)
+set_target_properties(nvdscustom_partial PROPERTIES
+                      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins)
+
+add_executable(test_customlib_abi test_customlib_abi.c)
+target_include_directories(test_customlib_abi PRIVATE
+                           ${CMAKE_SOURCE_DIR}/libs/gstelements/videotemplate
+                           ${CMAKE_SOURCE_DIR}/../includes)
+target_link_libraries(test_customlib_abi PRIVATE gstelements_videotemplate nvdsgst_meta nvbufsurface
+                      PkgConfig::GST ${CMAKE_DL_LIBS})
+target_compile_options(test_customlib_abi PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_customlib_abi PRIVATE
+                           CXX_LIB="$<TARGET_FILE:nvdscustom_cxx_ids>"
+                           IDENTITY_LIB="$<TARGET_FILE:nvdscustom_identity>"
+                           NULL_LIB="$<TARGET_FILE:nvdscustom_null_factory>"
+                           MISSING_LIB="$<TARGET_FILE:nvdscustom_missing>"
+                           PARTIAL_LIB="$<TARGET_FILE:nvdscustom_partial>")
+set_target_properties(test_customlib_abi PROPERTIES LINKER_LANGUAGE CXX)
+add_dependencies(test_customlib_abi nvdscustom_cxx_ids nvdscustom_null_factory nvdscustom_missing
+                 nvdscustom_partial nvdscustom_identity)
+add_test(NAME nvdsvideotemplate_abi COMMAND test_customlib_abi)
+set_tests_properties(nvdsvideotemplate_abi PROPERTIES TIMEOUT 60)
+
+add_executable(test_issue_646_amd test_issue_646_amd.c)
+target_include_directories(test_issue_646_amd PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
+target_link_libraries(test_issue_646_amd PRIVATE nvdsgst_meta PkgConfig::GST ${CMAKE_DL_LIBS})
+target_compile_options(test_issue_646_amd PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_issue_646_amd PROPERTIES LINKER_LANGUAGE CXX)
+add_dependencies(test_issue_646_amd nvdscustom_cxx_ids gstnvdsvideotemplate gstnvvideoconvert
+                 gstnvmultistream)
+add_test(NAME issue_646_amd
+         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_amd.sh $<TARGET_FILE:test_issue_646_amd>
+                 ${CMAKE_BINARY_DIR}/gst-plugins ${CMAKE_SOURCE_DIR}/..
+                 $<TARGET_FILE:nvdscustom_cxx_ids>)
+set_tests_properties(issue_646_amd PROPERTIES RUN_SERIAL TRUE TIMEOUT 300
+                     ENVIRONMENT "HIP_VISIBLE_DEVICES=0" SKIP_REGULAR_EXPRESSION "^SKIP")
 
 if(TARGET gstelements_videotemplate_hip)
     add_executable(test_nvdsvideotemplate_gpu test_nvdsvideotemplate_gpu.c)

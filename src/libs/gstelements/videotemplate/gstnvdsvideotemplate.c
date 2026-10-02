@@ -39,7 +39,8 @@ enum {
     PROP_CUSTOMLIB_PROPS_VALUES,
     PROP_DUMMY_META_INSERT,
     PROP_FILL_DUMMY_BATCH_META,
-    PROP_CONFIG_FILE_PATH
+    PROP_CONFIG_FILE_PATH,
+    PROP_CUSTOMLIB_ABI
 };
 
 typedef struct {
@@ -51,6 +52,7 @@ typedef struct _GstNvDsVideoTemplate {
     GstBaseTransform parent;
     gchar *custom_lib_name;
     gchar *custom_prop_string;
+    gchar *custom_lib_abi;
     gchar *config_file;
     guint gpu_id;
     gboolean dummy_meta_insert;
@@ -170,6 +172,10 @@ static gboolean parse_config_file(GstNvDsVideoTemplate *self)
             self->custom_prop_string = g_strdup(val);
             parse_customlib_props(self, val);
         }
+        else if (g_strcmp0(key, "customlib-abi") == 0) {
+            g_free(self->custom_lib_abi);
+            self->custom_lib_abi = g_strdup(val);
+        }
     }
     g_strfreev(lines);
     return TRUE;
@@ -205,6 +211,12 @@ static void gst_nvdsvideotemplate_set_property(GObject *object, guint prop_id, c
             if (!self->config_locked) {
                 g_free(self->custom_lib_name);
                 self->custom_lib_name = g_value_dup_string(value);
+            }
+            break;
+        case PROP_CUSTOMLIB_ABI:
+            if (!self->config_locked) {
+                g_free(self->custom_lib_abi);
+                self->custom_lib_abi = g_value_dup_string(value);
             }
             break;
         case PROP_CUSTOMLIB_PROPS:
@@ -250,6 +262,9 @@ static void gst_nvdsvideotemplate_get_property(GObject *object, guint prop_id, G
         case PROP_CUSTOMLIB_NAME:
             g_value_set_string(value, self->custom_lib_name);
             break;
+        case PROP_CUSTOMLIB_ABI:
+            g_value_set_string(value, self->custom_lib_abi ? self->custom_lib_abi : "auto");
+            break;
         case PROP_CUSTOMLIB_PROPS:
             g_value_set_string(value, self->custom_prop_string);
             break;
@@ -276,18 +291,35 @@ static void gst_nvdsvideotemplate_get_property(GObject *object, guint prop_id, G
     }
 }
 
+static int abi_from_string(const char *s)
+{
+    if (!s || s[0] == '\0' || g_ascii_strcasecmp(s, "auto") == 0)
+        return NVDS_CUSTOMLIB_ABI_AUTO;
+    if (g_ascii_strcasecmp(s, "c") == 0)
+        return NVDS_CUSTOMLIB_ABI_C;
+    if (g_ascii_strcasecmp(s, "cxx") == 0)
+        return NVDS_CUSTOMLIB_ABI_CXX;
+    return -1;
+}
+
 static gboolean gst_nvdsvideotemplate_start(GstBaseTransform *trans)
 {
     GstNvDsVideoTemplate *self = GST_NVDSVIDEOTEMPLATE(trans);
     NvDsCustomLibCreateParams params;
     GError *err = NULL;
     guint i;
+    int abi = abi_from_string(self->custom_lib_abi);
 
+    if (abi < 0) {
+        GST_ERROR_OBJECT(self, "customlib-abi must be auto, c, or cxx");
+        return FALSE;
+    }
     memset(&params, 0, sizeof(params));
     params.element = trans;
     params.gpu_id = self->gpu_id;
     params.dummy_meta_insert = self->dummy_meta_insert;
     params.fill_dummy_batch_meta = self->fill_dummy_batch_meta;
+    params.abi = abi;
     if (self->algo_open) {
         nvds_customlib_close(&self->algo);
         self->algo_open = FALSE;
@@ -333,6 +365,9 @@ static gboolean gst_nvdsvideotemplate_set_caps(GstBaseTransform *trans, GstCaps 
     params.gpu_id = self->gpu_id;
     params.dummy_meta_insert = self->dummy_meta_insert;
     params.fill_dummy_batch_meta = self->fill_dummy_batch_meta;
+    params.abi = abi_from_string(self->custom_lib_abi);
+    if (params.abi < 0)
+        params.abi = NVDS_CUSTOMLIB_ABI_AUTO;
     return nvds_customlib_set_init_params(&self->algo, &params) != 0;
 }
 
@@ -401,6 +436,7 @@ static void gst_nvdsvideotemplate_finalize(GObject *object)
         nvds_customlib_close(&self->algo);
     g_free(self->custom_lib_name);
     g_free(self->custom_prop_string);
+    g_free(self->custom_lib_abi);
     g_free(self->config_file);
     if (self->props)
         g_ptr_array_free(self->props, TRUE);
@@ -433,6 +469,14 @@ static void gst_nvdsvideotemplate_class_init(GstNvDsVideoTemplateClass *klass)
         g_param_spec_string("customlib-name", "Custom library name",
                             "Set custom library Name to be used", NULL,
                             (GParamFlags)(G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS)));
+    g_object_class_install_property(
+        gobject_class, PROP_CUSTOMLIB_ABI,
+        g_param_spec_string(
+            "customlib-abi", "Custom library ABI",
+            "auto, c, or cxx. auto uses the C callback ABI when ProcessBuffer and "
+            "DestroyCustomAlgoCtx are both exported, and the C++ IDSCustomLibrary "
+            "factory otherwise. It does not guess CreateCustomAlgoCtx's signature.",
+            "auto", (GParamFlags)(G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS)));
     g_object_class_install_property(
         gobject_class, PROP_CUSTOMLIB_PROPS,
         g_param_spec_string("customlib-props", "Custom Library Properties",

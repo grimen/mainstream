@@ -5,9 +5,20 @@
 #include <dlfcn.h>
 #include <string.h>
 
+static void open_fail(NvDsCustomLib *lib)
+{
+    if (lib->dl)
+        dlclose(lib->dl);
+    memset(lib, 0, sizeof(*lib));
+}
+
 gboolean nvds_customlib_open(NvDsCustomLib *lib, const char *path,
                              NvDsCustomLibCreateParams *params, GError **err)
 {
+    void *process_sym;
+    void *destroy_sym;
+    int abi;
+    int want;
     NvDsCustomLibCreateFn create;
 
     if (!lib)
@@ -23,20 +34,71 @@ gboolean nvds_customlib_open(NvDsCustomLib *lib, const char *path,
                     dle ? dle : "dlopen failed");
         return FALSE;
     }
+    /* Markers for the C callback ABI. CreateCustomAlgoCtx's name is not one:
+     * the C++ factory and the C callbacks export that same string with
+     * different argument types. */
+    process_sym = dlsym(lib->dl, "ProcessBuffer");
+    destroy_sym = dlsym(lib->dl, "DestroyCustomAlgoCtx");
+    dlerror();
+
+    abi = params ? params->abi : NVDS_CUSTOMLIB_ABI_AUTO;
+    if (abi == NVDS_CUSTOMLIB_ABI_AUTO) {
+        if (process_sym && destroy_sym)
+            want = NVDS_CUSTOMLIB_ABI_C;
+        else if (!process_sym && !destroy_sym)
+            want = NVDS_CUSTOMLIB_ABI_CXX;
+        else {
+            g_set_error(err, g_quark_from_static_string("nvdsvideotemplate"), 1,
+                        "incomplete C callback ABI");
+            open_fail(lib);
+            return FALSE;
+        }
+    }
+    else if (abi == NVDS_CUSTOMLIB_ABI_C) {
+        if (!process_sym || !destroy_sym) {
+            g_set_error(err, g_quark_from_static_string("nvdsvideotemplate"), 1,
+                        "ProcessBuffer/DestroyCustomAlgoCtx are absent");
+            open_fail(lib);
+            return FALSE;
+        }
+        want = NVDS_CUSTOMLIB_ABI_C;
+    }
+    else if (abi == NVDS_CUSTOMLIB_ABI_CXX) {
+        if (process_sym || destroy_sym) {
+            g_set_error(err, g_quark_from_static_string("nvdsvideotemplate"), 1,
+                        "C callback symbols are present");
+            open_fail(lib);
+            return FALSE;
+        }
+        want = NVDS_CUSTOMLIB_ABI_CXX;
+    }
+    else {
+        g_set_error(err, g_quark_from_static_string("nvdsvideotemplate"), 1,
+                    "customlib-abi must be auto, c, or cxx");
+        open_fail(lib);
+        return FALSE;
+    }
+
+    if (want == NVDS_CUSTOMLIB_ABI_CXX) {
+        if (!nvds_customlib_bind_cxx(lib, params, err)) {
+            open_fail(lib);
+            return FALSE;
+        }
+        return TRUE;
+    }
+
     create = (NvDsCustomLibCreateFn)dlsym(lib->dl, "CreateCustomAlgoCtx");
     if (!create) {
         g_set_error(err, g_quark_from_static_string("nvdsvideotemplate"), 1,
                     "CreateCustomAlgoCtx missing in %s", path);
-        dlclose(lib->dl);
-        lib->dl = NULL;
+        open_fail(lib);
         return FALSE;
     }
     lib->ctx = create(params);
     if (!lib->ctx) {
         g_set_error(err, g_quark_from_static_string("nvdsvideotemplate"), 1,
                     "CreateCustomAlgoCtx returned NULL");
-        dlclose(lib->dl);
-        lib->dl = NULL;
+        open_fail(lib);
         return FALSE;
     }
     lib->destroy = (NvDsCustomLibDestroyFn)dlsym(lib->dl, "DestroyCustomAlgoCtx");

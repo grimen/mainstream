@@ -2,11 +2,12 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
 
-add_library(nvdscustomlib STATIC customlib.c)
-target_include_directories(nvdscustomlib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(nvdscustomlib PUBLIC PkgConfig::GST ${CMAKE_DL_LIBS})
+add_library(nvdscustomlib STATIC customlib.c customlib_cxx.cpp)
+target_include_directories(nvdscustomlib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+                           ${CMAKE_SOURCE_DIR}/gst-plugins/gst-nvdsvideotemplate/includes)
+target_link_libraries(nvdscustomlib PUBLIC PkgConfig::GST ${CMAKE_DL_LIBS} stdc++)
 target_compile_options(nvdscustomlib PRIVATE -Wall -Wextra -Werror)
-set_target_properties(nvdscustomlib PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(nvdscustomlib PROPERTIES POSITION_INDEPENDENT_CODE ON LINKER_LANGUAGE CXX)
 
 add_library(nvdscustom_identity MODULE customlib_identity.c)
 target_include_directories(nvdscustom_identity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -19,7 +20,8 @@ add_library(gstelements_videotemplate STATIC gstnvdsvideotemplate.c videotemplat
 target_include_directories(gstelements_videotemplate PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gstelements_videotemplate PUBLIC PkgConfig::GST nvdscustomlib nvbufsurface)
 target_compile_options(gstelements_videotemplate PRIVATE -Wall -Wextra -Werror)
-set_target_properties(gstelements_videotemplate PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(gstelements_videotemplate PROPERTIES POSITION_INDEPENDENT_CODE ON
+                      LINKER_LANGUAGE CXX)
 
 if(NOT CMAKE_HIP_COMPILER AND EXISTS /opt/rocm/lib/llvm/bin/clang++)
     set(CMAKE_HIP_COMPILER /opt/rocm/lib/llvm/bin/clang++)

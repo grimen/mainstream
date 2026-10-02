@@ -8,7 +8,9 @@
 
 G_BEGIN_DECLS
 
-/* ProcessBuffer return codes (DS plugin doc Buffer_Ok / Drop / Async / Error). */
+/* ProcessBuffer return codes (DS plugin doc Buffer_Ok / Drop / Async / Error).
+ * Mapped explicitly from IDSCustomLibrary::BufferResult. Do not assume the
+ * C++ enum's ordinal matches these values. */
 enum {
     NVDS_CUSTOM_BUFFER_OK = 0,
     NVDS_CUSTOM_BUFFER_DROP = 1,
@@ -16,6 +18,40 @@ enum {
     NVDS_CUSTOM_BUFFER_ERROR = 3
 };
 
+/* Which CreateCustomAlgoCtx signature open() may call.
+ * AUTO (0) is the zero default so a memset caller's struct stays on auto
+ * and dsexample does not need a source change. */
+enum {
+    NVDS_CUSTOMLIB_ABI_AUTO = 0,
+    NVDS_CUSTOMLIB_ABI_C = 1,
+    NVDS_CUSTOMLIB_ABI_CXX = 2
+};
+
+/*
+ * Constructor contract.
+ *
+ * nvdscustomlib_factory.hpp resolves CreateCustomAlgoCtx as
+ * IDSCustomLibrary *(*)(GObject *) and calls it with the element. The bundled
+ * sample declares IDSCustomLibrary *(*)(DSCustom_CreateParams *) and ignores
+ * the pointer. Those are different functions that happen to share a symbol
+ * name. This loader never casts one signature onto the other and never picks
+ * one because of that symbol's name.
+ *
+ * Selection uses the rest of the ABI:
+ *   ProcessBuffer and DestroyCustomAlgoCtx both exported
+ *     -> C callback ABI. CreateCustomAlgoCtx(NvDsCustomLibCreateParams *).
+ *   neither exported
+ *     -> C++ IDSCustomLibrary. CreateCustomAlgoCtx(GObject *element).
+ *        DSCustom_CreateParams is delivered only by the virtual SetInitParams.
+ *   exactly one exported
+ *     -> error "incomplete C callback ABI". CreateCustomAlgoCtx is not called.
+ * Explicit C without both markers, or explicit C++ when either marker is
+ * present, fails before the call.
+ *
+ * A C++ QueryProperties() return is g_free'd by the existing query path.
+ * Implementations must return g_malloc/g_strdup memory, not new[].
+ * GetCompatibleCaps returns a caller-owned caps reference.
+ */
 typedef struct NvDsCustomLibCreateParams {
     GstBaseTransform *element;
     GstCaps *in_caps;
@@ -23,6 +59,7 @@ typedef struct NvDsCustomLibCreateParams {
     guint gpu_id;
     gboolean dummy_meta_insert;
     gboolean fill_dummy_batch_meta;
+    int abi;
 } NvDsCustomLibCreateParams;
 
 typedef void *(*NvDsCustomLibCreateFn)(NvDsCustomLibCreateParams *params);
@@ -60,6 +97,11 @@ GstCaps *nvds_customlib_get_compatible_caps(NvDsCustomLib *lib, GstPadDirection 
                                             GstCaps *in_caps, GstCaps *other_caps);
 char *nvds_customlib_query(NvDsCustomLib *lib);
 char *nvds_customlib_query_path(const char *path);
+
+/* dl is already open. Resolves CreateCustomAlgoCtx as IDSCustomLibrary *(*)(GObject *),
+ * calls it with the element, then SetInitParams. Does not dlclose. */
+gboolean nvds_customlib_bind_cxx(NvDsCustomLib *lib, NvDsCustomLibCreateParams *params,
+                                 GError **err);
 
 G_END_DECLS
 
