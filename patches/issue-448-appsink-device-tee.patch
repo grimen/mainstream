@@ -1,0 +1,66 @@
+diff --git i/src/apps/sample_apps/deepstream-appsrc-cuda-test/deepstream_appsrc_cuda_test_app.c w/src/apps/sample_apps/deepstream-appsrc-cuda-test/deepstream_appsrc_cuda_test_app.c
+index 6ba21155..c94933e3 100644
+--- i/src/apps/sample_apps/deepstream-appsrc-cuda-test/deepstream_appsrc_cuda_test_app.c
++++ w/src/apps/sample_apps/deepstream-appsrc-cuda-test/deepstream_appsrc_cuda_test_app.c
+@@ -113,6 +113,16 @@ new_sample (GstElement * sink, gpointer * data)
+   return GST_FLOW_ERROR;
+ }
+ 
++/* mainstream change (#448): appsink EOS is not delivered as a new-sample.
++ * Rebase record: patches/issue-448-appsink-device-tee.patch */
++static void
++appsink_eos (GstElement * sink, gpointer data)
++{
++  (void) data;
++  if (gst_app_sink_is_eos (GST_APP_SINK (sink)))
++    g_print ("EOS received in Appsink********\n");
++}
++
+ static gboolean
+ bus_call (GstBus * bus, GstMessage * msg, gpointer data)
+ {
+@@ -638,9 +648,14 @@ main (int argc, char *argv[])
+       return -1;
+     }
+   } else {
++    /* mainstream change (#448): nvdsosd accepts system-memory video, so a
++     * tee after nvvideoconvert negotiates a host download onto the appsink
++     * branch. Keep that branch on the nvinfer NVMM buffer and convert only
++     * the display branch. Rebase record:
++     * patches/issue-448-appsink-device-tee.patch */
+     if (!gst_element_link_many (data.app_source, nvvidconv1, caps_filter, NULL)
+-        || !gst_element_link_many (nvosd, sink, NULL)
+-        || !gst_element_link_many (streammux, pgie, nvvidconv2, tee, NULL)) {
++        || !gst_element_link_many (streammux, pgie, tee, NULL)
++        || !gst_element_link_many (nvvidconv2, nvosd, sink, NULL)) {
+       g_printerr ("Elements could not be linked: Exiting.\n");
+       return -1;
+     }
+@@ -651,7 +666,18 @@ main (int argc, char *argv[])
+   osd_sink_pad = gst_element_get_static_pad (nvosd, "sink");
+   tee_source_pad2 = gst_element_request_pad_simple (tee, "src_1");
+   appsink_sink_pad = gst_element_get_static_pad (appsink, "sink");
+-  if (gst_pad_link (tee_source_pad1, osd_sink_pad) != GST_PAD_LINK_OK) {
++  if (!prop.integrated) {
++    GstPad *conv_sink_pad = gst_element_get_static_pad (nvvidconv2, "sink");
++    if (!conv_sink_pad
++        || gst_pad_link (tee_source_pad1, conv_sink_pad) != GST_PAD_LINK_OK) {
++      g_printerr ("Tee could not be linked to display convert.\n");
++      if (conv_sink_pad)
++        gst_object_unref (conv_sink_pad);
++      gst_object_unref (pipeline);
++      return -1;
++    }
++    gst_object_unref (conv_sink_pad);
++  } else if (gst_pad_link (tee_source_pad1, osd_sink_pad) != GST_PAD_LINK_OK) {
+     g_printerr ("Tee could not be linked to display sink.\n");
+     gst_object_unref (pipeline);
+     return -1;
+@@ -668,6 +694,7 @@ main (int argc, char *argv[])
+   g_object_set (sink, "sync", FALSE, NULL);
+   /* Callback to access buffer and object info. */
+   g_signal_connect (appsink, "new-sample", G_CALLBACK (new_sample), NULL);
++  g_signal_connect (appsink, "eos", G_CALLBACK (appsink_eos), NULL);
+   /* Set the pipeline to "playing" state */
+   g_print ("Now playing: %s\n", input_stream);
+   gst_element_set_state (pipeline, GST_STATE_PLAYING);
