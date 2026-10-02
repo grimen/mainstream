@@ -1,7 +1,7 @@
 # Packet #647 — scoped-enum assertion in frozen ds3d header
 
 **Issue:** #647 · **Parent acceptance:** #456 · **Base:** `integration/v0.1`
-**Status:** architect-owned frozen-header decision required; CPU reproducer can proceed.
+**Status:** The default arm of `dataTypeBytes` now asserts `t == static_cast<DataType>(-1)`. `-1` is outside the copied InferDataType order, so an unlisted value still aborts when assertions are enabled and returns 0 when `NDEBUG` is set. The unmodified can sample compiles without `-DNDEBUG`. Parent #456 still applies `-DNDEBUG` on its own branch; that workaround is not removed here. #456 stays open.
 
 ## Boundary and ownership
 

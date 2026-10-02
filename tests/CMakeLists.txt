@@ -135,3 +135,4 @@ if(Python3_Interpreter_FOUND)
 endif()
 
 add_subdirectory(apps/deepstream_testsr)
+add_subdirectory(abi/issue_647)

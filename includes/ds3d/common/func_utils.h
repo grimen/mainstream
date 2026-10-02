@@ -161,7 +161,7 @@ dataTypeBytes(DataType t)
         __DS3D_DATATYPE_BYTES(kInt64);
 #undef __DS3D_DATATYPE_BYTES
     default:
-        assert(t);
+        assert(t == static_cast<DataType>(-1));
         return 0;
     }
 }
