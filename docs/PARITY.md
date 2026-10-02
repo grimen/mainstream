@@ -206,7 +206,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | HIP RGBA ↔ NV12, NV12↔NV12, scale | `done · full` | — | gpu | HIP convert | `convert_hip.cu` #108 |
 | HIP I420 / BGRx / RGB / BGR / GRAY8 / flip 1–7 | `done · full` | — | gpu | HIP convert | #137 #139 #147 |
 | HIP scratch reuse (no malloc per frame) | `done · full` | — | gpu | HIP grow-only pool | #153 |
-| Device-resident frames (no per-frame H2D/D2H) | `done · partial` | M | gpu | HIP surfaces stay on GPU | `convert.h` #154 #347 |
+| Device-resident frames (no per-frame H2D/D2H) | `done · full` | M | gpu | HIP surfaces and linear DMABuf inputs stay on GPU | `convert.h` #154 #347 |
 | UYVY (8-bit 4:2:2) | `done · full` | — | gpu | HIP convert | `convert_hip.cu` #280 |
 | `nvdsosd` CPU bbox/text | `done · full` | — | cpu | Cairo/CPU | `src/libs/gstelements/osd/` #45 |
 | `nvdsosd` HIP bbox `process-mode=1` | `done · full` | — | gpu | HIP bbox, gfx1100/1103 | `osd_gpu_bbox.cu` #90 #348 |

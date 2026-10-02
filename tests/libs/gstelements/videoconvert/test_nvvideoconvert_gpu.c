@@ -1587,12 +1587,47 @@ static void test_va_dmabuf_converter(void)
             gst_buffer_unref(plain_out);
             GstBuffer *plain_dma_out = gst_buffer_new_allocate(NULL, out_info.size, NULL);
             CHECK(klass->set_caps(base, incaps, dma_outcaps), "set plain DMABuf to DMABuf caps");
+            guint64 resident_h0 = gst_nv_hip_h2d_count();
+            guint64 resident_d0 = gst_nv_hip_d2h_count();
             CHECK(klass->transform(base, plain_dmabuf, plain_dma_out) == GST_FLOW_OK,
                   "convert plain DMABuf to DMABuf");
+            CHECK(gst_nv_hip_h2d_count() == resident_h0 && gst_nv_hip_d2h_count() == resident_d0,
+                  "plain DMABuf convert has no per-frame HIP host transfers");
             CHECK(gst_buffer_n_memory(plain_dma_out) == 1 &&
                       gst_is_dmabuf_memory(gst_buffer_peek_memory(plain_dma_out, 0)),
                   "plain DMABuf input produces fd-backed output");
+            NvBufSurface *plain_device = gst_nv_convert_peek_surface(plain_dma_out);
+            CHECK(plain_device != NULL && plain_device->memType == NVBUF_MEM_CUDA_DEVICE,
+                  "plain DMABuf output remains device-backed");
+            if (plain_device) {
+                guint8 r = 0, g = 0, b = 0, a = 0;
+                CHECK(read_dev_rgba_px(plain_device, 31, 31, &r, &g, &b, &a),
+                      "read plain DMABuf device result");
+                CHECK(r > 200 && g < 100 && b < 100 && a == 255,
+                      "plain DMABuf device conversion preserves pixels");
+            }
+            printf("plain DMABuf device converter: H2D delta=%llu D2H delta=%llu\n",
+                   (unsigned long long)(gst_nv_hip_h2d_count() - resident_h0),
+                   (unsigned long long)(gst_nv_hip_d2h_count() - resident_d0));
             gst_buffer_unref(plain_dma_out);
+            CHECK(klass->set_caps(base, incaps, outcaps), "set plain DMABuf to NVMM caps");
+            resident_h0 = gst_nv_hip_h2d_count();
+            resident_d0 = gst_nv_hip_d2h_count();
+            for (int frame = 0; frame < 3; frame++) {
+                GstBuffer *resident_out = gst_buffer_new_allocate(NULL, out_info.size, NULL);
+                CHECK(klass->transform(base, plain_dmabuf, resident_out) == GST_FLOW_OK,
+                      "consecutive plain DMABuf to NVMM conversions");
+                NvBufSurface *resident_surface = gst_nv_convert_peek_surface(resident_out);
+                CHECK(resident_surface != NULL &&
+                          resident_surface->memType == NVBUF_MEM_CUDA_DEVICE,
+                      "consecutive NVMM output remains device-backed");
+                gst_buffer_unref(resident_out);
+            }
+            CHECK(gst_nv_hip_h2d_count() == resident_h0 && gst_nv_hip_d2h_count() == resident_d0,
+                  "consecutive plain DMABuf frames have no HIP host transfers");
+            printf("consecutive plain DMABuf to NVMM x3: H2D=%llu D2H=%llu\n",
+                   (unsigned long long)(gst_nv_hip_h2d_count() - resident_h0),
+                   (unsigned long long)(gst_nv_hip_d2h_count() - resident_d0));
         }
     }
     if (plain_dmabuf)
@@ -1798,6 +1833,87 @@ static void test_element_device_no_host_upload(void)
     gst_buffer_unref(outb);
     gst_object_unref(conv);
     gst_caps_unref(caps);
+}
+
+/* Shipped nvvideoconvert: three frames, CUDA device memory in and out, after setup. */
+static void test_element_device_resident_three_frames(void)
+{
+    printf("test element device memory in/out x3\n");
+    GstElementFactory *factory = gst_element_factory_find("nvvideoconvert");
+    if (factory)
+        gst_object_unref(factory);
+    else
+        CHECK(gst_nvvideoconvert_register(NULL) == TRUE, "register nvvideoconvert for residency");
+    GstElement *conv = gst_element_factory_make("nvvideoconvert", NULL);
+    CHECK(conv != NULL, "factory nvvideoconvert for residency");
+    if (!conv)
+        return;
+    g_object_set(conv, "disable-passthrough", TRUE, "gpu-id", 0, NULL);
+
+    GstCaps *incaps = gst_caps_from_string(
+        "video/x-raw(memory:NVMM),format=RGBA,width=64,height=64,framerate=30/1");
+    GstCaps *outcaps = gst_caps_from_string(
+        "video/x-raw(memory:NVMM),format=RGBA,width=32,height=32,framerate=30/1");
+    GstBaseTransformClass *klass = GST_BASE_TRANSFORM_GET_CLASS(conv);
+    CHECK(klass && klass->set_caps && klass->transform, "residency basetransform vfuncs");
+    CHECK(klass->set_caps(GST_BASE_TRANSFORM(conv), incaps, outcaps) == TRUE,
+          "set device in/out caps");
+
+    NvBufSurface *src = make_dev_surf(NVBUF_COLOR_FORMAT_RGBA, 64, 64);
+    CHECK(src != NULL && src->memType == NVBUF_MEM_CUDA_DEVICE, "device input surface");
+    if (!src) {
+        gst_caps_unref(incaps);
+        gst_caps_unref(outcaps);
+        gst_object_unref(conv);
+        return;
+    }
+    CHECK(fill_dev_rgba(src, 200, 16, 32), "fill device input");
+    GstVideoInfo in_info, out_info;
+    gst_video_info_set_format(&in_info, GST_VIDEO_FORMAT_RGBA, 64, 64);
+    gst_video_info_set_format(&out_info, GST_VIDEO_FORMAT_RGBA, 32, 32);
+    GstBuffer *inb = gst_buffer_new_allocate(NULL, in_info.size, NULL);
+    gst_nv_convert_attach_surface(inb, src);
+
+    GstBuffer *setup = gst_buffer_new_allocate(NULL, out_info.size, NULL);
+    CHECK(klass->transform(GST_BASE_TRANSFORM(conv), inb, setup) == GST_FLOW_OK,
+          "setup device convert");
+    NvBufSurface *setup_surface = gst_nv_convert_peek_surface(setup);
+    CHECK(setup_surface != NULL && setup_surface->memType == NVBUF_MEM_CUDA_DEVICE,
+          "setup output is CUDA_DEVICE");
+    gst_buffer_unref(setup);
+
+    guint64 h0 = gst_nv_hip_h2d_count();
+    guint64 d0 = gst_nv_hip_d2h_count();
+    GstBuffer *last = NULL;
+    for (int frame = 0; frame < 3; frame++) {
+        GstBuffer *outb = gst_buffer_new_allocate(NULL, out_info.size, NULL);
+        CHECK(klass->transform(GST_BASE_TRANSFORM(conv), inb, outb) == GST_FLOW_OK,
+              "consecutive device in/out convert");
+        NvBufSurface *ds = gst_nv_convert_peek_surface(outb);
+        CHECK(ds != NULL && ds->memType == NVBUF_MEM_CUDA_DEVICE,
+              "consecutive output stays CUDA_DEVICE");
+        if (last)
+            gst_buffer_unref(last);
+        last = outb;
+    }
+    guint64 h1 = gst_nv_hip_h2d_count();
+    guint64 d1 = gst_nv_hip_d2h_count();
+    CHECK(h1 == h0 && d1 == d0, "three device frames after setup: no H2D/D2H");
+    printf("device memory in/out x3 after setup: H2D=%llu D2H=%llu\n",
+           (unsigned long long)(h1 - h0), (unsigned long long)(d1 - d0));
+    if (last) {
+        NvBufSurface *ds = gst_nv_convert_peek_surface(last);
+        guint8 r = 0, g = 0, b = 0, a = 0;
+        CHECK(ds != NULL && read_dev_rgba_px(ds, 0, 0, &r, &g, &b, &a),
+              "read third device frame");
+        CHECK(r > 150 && g < 50 && a == 255, "third device frame stays red-ish");
+        gst_buffer_unref(last);
+    }
+
+    gst_buffer_unref(inb);
+    gst_object_unref(conv);
+    gst_caps_unref(incaps);
+    gst_caps_unref(outcaps);
 }
 
 static void fill_uyvy_pattern(GstVideoFrame *f)
@@ -2010,11 +2126,20 @@ static void test_hip_uyvy(void)
 
 int main(int argc, char **argv)
 {
+    /* Device 0 on this box is the RX 7900 XT. Hide the 780M (device 1). */
+    setenv("HIP_VISIBLE_DEVICES", "0", 1);
     gst_init(&argc, &argv);
     if (hip_n() <= 0) {
         printf("SKIP no HIP device\n");
         return 0;
     }
+#ifdef __HIP_PLATFORM_AMD__
+    {
+        hipDeviceProp_t prop;
+        if (hipGetDeviceProperties(&prop, 0) == hipSuccess)
+            printf("HIP device 0: %s\n", prop.name);
+    }
+#endif
     CHECK(gst_nv_hip_available() == TRUE, "hip available");
     test_hip_scratch_reuse();
     test_hip_host_fallback_memcpy_and_match();
@@ -2026,6 +2151,7 @@ int main(int argc, char **argv)
     test_hip_device_matches_host();
     test_hip_frame_device_qdata_no_host_map();
     test_element_device_no_host_upload();
+    test_element_device_resident_three_frames();
 
     GstVideoInfo in_info, out_info;
     gst_video_info_set_format(&in_info, GST_VIDEO_FORMAT_RGBA, 1920, 1080);

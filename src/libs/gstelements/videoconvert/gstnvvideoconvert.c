@@ -43,6 +43,8 @@ struct _GstNvVideoConvert {
     gboolean out_device_caps;
     gboolean out_dmabuf_caps;
     gboolean in_va_caps;
+    gboolean in_dmabuf_caps;
+    gboolean in_dmabuf_linear;
     GstNvHipScratch *hip_scratch;
 };
 
@@ -307,6 +309,17 @@ static gboolean gst_nvvideoconvert_set_caps(GstBaseTransform *base, GstCaps *inc
     self->caps_match = gst_caps_is_equal(incaps, outcaps);
     const GstCapsFeatures *in_features = gst_caps_get_features(incaps, 0);
     self->in_va_caps = in_features && gst_caps_features_contains(in_features, "memory:VAMemory");
+    self->in_dmabuf_caps = in_features && gst_caps_features_contains(in_features, "memory:DMABuf");
+    self->in_dmabuf_linear = TRUE;
+#if GST_CHECK_VERSION(1, 24, 0)
+    if (self->in_dmabuf_caps && gst_video_is_dma_drm_caps(incaps)) {
+        GstVideoInfoDmaDrm drm;
+        gst_video_info_dma_drm_init(&drm);
+        /* The NvBufSurface importer supports linear planes only. */
+        self->in_dmabuf_linear =
+            gst_video_info_dma_drm_from_caps(&drm, incaps) && drm.drm_modifier == 0;
+    }
+#endif
     const GstCapsFeatures *features = gst_caps_get_features(outcaps, 0);
     self->out_device_caps = features && (gst_caps_features_contains(features, "memory:NVMM") ||
                                          gst_caps_features_contains(features, "memory:DMABuf"));
@@ -620,6 +633,61 @@ static GstFlowReturn gst_nvvideoconvert_transform_device(GstNvVideoConvert *self
     return gst_nvvideoconvert_finish_device_output(self, outbuf, out_s);
 }
 
+/* Import a linear, single-fd DMABuf when the producer did not attach our
+ * NvBufSurface qdata. Plane offsets and pitches come from GstVideoMeta (or
+ * negotiated linear GstVideoInfo), never from a mapped host pixel buffer. */
+static NvBufSurface *gst_nvvideoconvert_import_dmabuf(GstNvVideoConvert *self, GstBuffer *inbuf)
+{
+    if (!self->in_dmabuf_caps || !self->in_dmabuf_linear || gst_buffer_n_memory(inbuf) != 1)
+        return NULL;
+    GstMemory *memory = gst_buffer_peek_memory(inbuf, 0);
+    if (!memory || !gst_is_dmabuf_memory(memory))
+        return NULL;
+    gint fd = gst_dmabuf_memory_get_fd(memory);
+    if (fd < 0)
+        return NULL;
+    gsize mem_offset = 0;
+    gsize mem_max = 0;
+    gsize mem_size = gst_memory_get_sizes(memory, &mem_offset, &mem_max);
+    if (!mem_size || mem_offset > G_MAXUINT32 || mem_size > G_MAXUINT32 - mem_offset)
+        return NULL;
+    const GstVideoMeta *meta = gst_buffer_get_video_meta(inbuf);
+    GstVideoFormat format = GST_VIDEO_INFO_FORMAT(&self->in_info);
+    guint planes = GST_VIDEO_INFO_N_PLANES(&self->in_info);
+    guint width = GST_VIDEO_INFO_WIDTH(&self->in_info);
+    guint height = GST_VIDEO_INFO_HEIGHT(&self->in_info);
+    if (!planes || planes > NVBUF_MAX_PLANES ||
+        (meta && (meta->format != format || meta->width != width || meta->height != height ||
+                  meta->n_planes != planes)))
+        return NULL;
+    NvBufSurfaceMapParams params = {0};
+    params.gpuId = self->gpu_id;
+    params.fd = (guint64)fd;
+    params.memType = NVBUF_MEM_CUDA_DEVICE;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.colorFormat = nv_fmt_from_gst(format);
+    params.num_planes = planes;
+    if (params.colorFormat == NVBUF_COLOR_FORMAT_INVALID)
+        return NULL;
+    for (guint p = 0; p < planes; p++) {
+        gint stride = meta ? meta->stride[p] : GST_VIDEO_INFO_PLANE_STRIDE(&self->in_info, p);
+        gsize offset = meta ? meta->offset[p] : GST_VIDEO_INFO_PLANE_OFFSET(&self->in_info, p);
+        guint plane_width = GST_VIDEO_INFO_COMP_WIDTH(&self->in_info, p);
+        guint plane_height = GST_VIDEO_INFO_COMP_HEIGHT(&self->in_info, p);
+        if (stride <= 0 || offset > G_MAXUINT32 - mem_offset ||
+            (guint64)stride * plane_height > G_MAXUINT32 - mem_offset - offset ||
+            offset + (gsize)stride * plane_height > mem_size)
+            return NULL;
+        params.planes[p].width = plane_width;
+        params.planes[p].height = plane_height;
+        params.planes[p].pitch = (guint32)stride;
+        params.planes[p].offset = (guint32)(mem_offset + offset);
+        params.planes[p].psize = (guint32)((guint64)stride * plane_height);
+    }
+    NvBufSurface *surface = NULL;
+    return NvBufSurfaceImport(&surface, &params) == 0 ? surface : NULL;
+}
+
 static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuffer *inbuf,
                                                   GstBuffer *outbuf)
 {
@@ -627,6 +695,7 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
     GstVideoFrame in_f, out_f;
     NvBufSurface *in_s = gst_nv_convert_peek_surface(inbuf);
     NvBufSurface *va_imported = NULL;
+    NvBufSurface *dmabuf_imported = NULL;
     gboolean va_locked = self->in_va_caps && self->out_device_caps;
     if (va_locked)
         g_mutex_lock(&g_va_hip_lock);
@@ -638,6 +707,11 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
         }
         if (va_imported)
             in_s = va_imported;
+    }
+    if (!in_s && self->in_dmabuf_caps && self->out_device_caps) {
+        dmabuf_imported = gst_nvvideoconvert_import_dmabuf(self, inbuf);
+        if (dmabuf_imported)
+            in_s = dmabuf_imported;
     }
     /* Mux buffers may carry a valid host copy alongside their device surface.
      * When downstream requests raw memory, use that copy without requiring a
@@ -652,6 +726,8 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
             if (flow == GST_FLOW_OK)
                 __atomic_fetch_add(&g_va_direct_imports, 1, __ATOMIC_RELAXED);
         }
+        if (dmabuf_imported)
+            NvBufSurfaceDestroy(dmabuf_imported);
         if (va_locked)
             g_mutex_unlock(&g_va_hip_lock);
         return flow;
