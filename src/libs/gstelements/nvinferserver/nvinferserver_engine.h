@@ -12,11 +12,17 @@ G_BEGIN_DECLS
 
 typedef struct NvInferServerEngine NvInferServerEngine;
 
-/* ORT if compiled in, else MIGraphX InferenceProvider (dlopen). NULL = dummy. */
+/* Native MIGraphX is the default. ORT+MIGraphX only when explicitly selected.
+ * NULL when no backend opened. */
 NvInferServerEngine *nvinferserver_engine_open(const NvInferServerCfg *cfg);
 void nvinferserver_engine_close(NvInferServerEngine *e);
 gboolean nvinferserver_engine_ready(const NvInferServerEngine *e);
 const char *nvinferserver_engine_backend(const NvInferServerEngine *e);
+/* Times the engine entered the native MIGraphX path, including an explicit
+ * ORT fallback. An ORT failure without that flag does not increment. */
+guint64 nvinferserver_engine_native_attempts(void);
+/* 1 when the open engine holds an ORT session whose MIGraphX EP was appended. */
+int nvinferserver_engine_ort_ep_selected(const NvInferServerEngine *e);
 
 gboolean nvinferserver_engine_infer_frame(NvInferServerEngine *e, GstVideoFrame *vf,
                                           NvDsFrameMeta *frame, NvDsBatchMeta *batch);

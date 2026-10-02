@@ -41,6 +41,10 @@ typedef struct NvInferServerCfg {
     gint infer_h;
     gint infer_w;
     gfloat net_scale;
+    /* Not read from config files. 0=auto, 1=ORT+MIGraphX, 2=native MIGraphX. */
+    gint infer_provider;
+    /* Not read from config files. When set, a failed ORT EP may use native MIGraphX. */
+    gint ort_fallback_native;
 } NvInferServerCfg;
 
 void nvinferserver_cfg_init(NvInferServerCfg *cfg);

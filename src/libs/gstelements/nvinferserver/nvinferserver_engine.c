@@ -1,14 +1,16 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvinferserver backend: ONNX Runtime (optional pkg-config) or A4
- * InferenceProvider MIGraphX (dlopen libmigraphx_c). Never TensorRT, never
- * link libmigraphx_c.
+ * nvinferserver backend: native InferenceProvider MIGraphX (dlopen
+ * libmigraphx_c) by default. ORT+MIGraphX is an explicit choice and is
+ * itself dlopen-only. Never TensorRT. Never link libmigraphx_c or
+ * libonnxruntime. A CPU ORT session is not a backend.
  */
 #include "nvinferserver_engine.h"
 
 #include <dlfcn.h>
 #include <gst/gst.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "gstnvdsinfer.h"
@@ -18,6 +20,23 @@
 #ifndef HIP_MEMCPY_DEVICE_TO_HOST
 #define HIP_MEMCPY_DEVICE_TO_HOST 2
 #endif
+
+static guint64 g_native_attempts;
+
+guint64 nvinferserver_engine_native_attempts(void)
+{
+    return g_native_attempts;
+}
+
+static int want_native_fallback(const NvInferServerCfg *cfg)
+{
+    const char *env = getenv("MAINSTREAM_INFER_FALLBACK_NATIVE");
+    if (cfg && cfg->ort_fallback_native)
+        return 1;
+    if (env && env[0] && strcmp(env, "0") != 0)
+        return 1;
+    return 0;
+}
 
 static void *dup_bytes(const void *p, size_t n)
 {
@@ -43,6 +62,11 @@ struct NvInferServerEngine {
     guint n_labels;
     gboolean labels_loaded;
 };
+
+int nvinferserver_engine_ort_ep_selected(const NvInferServerEngine *e)
+{
+    return e ? nvinferserver_ort_ep_selected(e->ort) : 0;
+}
 
 static void tensor_meta_release(gpointer data, gpointer user)
 {
@@ -351,15 +375,32 @@ NvInferServerEngine *nvinferserver_engine_open(const NvInferServerCfg *cfg)
     if (cfg->in_name[0])
         g_strlcpy(e->in_name, cfg->in_name, sizeof e->in_name);
 
-    if (model && nvinferserver_ort_available()) {
-        e->ort = nvinferserver_ort_open(model);
-        if (e->ort) {
-            g_strlcpy(e->backend, "ort", sizeof e->backend);
+    if (model && nvinferserver_provider_resolve(e->cfg.infer_provider) ==
+                     NVINFERSERVER_PROV_ORT_MIGRAPHX) {
+        NvInferServerOrtEpOpts o;
+        NvInferServerOrtEpResult res;
+        memset(&o, 0, sizeof o);
+        o.onnx_path = model;
+        o.device_id = (int)e->cfg.gpu_id;
+        o.fallback_native = want_native_fallback(&e->cfg);
+        o.disable_cpu_fallback = 1;
+        res = nvinferserver_ort_open_ep(&o, &e->ort);
+        if (res == NVINFERSERVER_ORT_EP_OK && e->ort) {
+            g_strlcpy(e->backend, "ort-migraphx", sizeof e->backend);
             return e;
         }
+        if (res != NVINFERSERVER_ORT_EP_FALLBACK_NATIVE) {
+            GST_ERROR("nvinferserver: ORT MIGraphX EP unavailable (%s)",
+                      nvinferserver_ort_last_error());
+            nvinferserver_engine_close(e);
+            return NULL;
+        }
+        GST_WARNING("nvinferserver: ORT MIGraphX EP failed (%s); explicit native fallback",
+                    nvinferserver_ort_last_error());
     }
     if (model) {
         ProviderConfig pc;
+        g_native_attempts++;
         memset(&pc, 0, sizeof pc);
         pc.model_path = model;
         pc.precision = NV_PROV_FP32;

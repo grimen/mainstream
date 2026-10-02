@@ -146,7 +146,9 @@ static void test_tiny_add_engine(const char *onnx)
     CHECK(eng != NULL, "engine_open tiny_add");
     CHECK(nvinferserver_engine_ready(eng), "engine ready");
     const char *be = nvinferserver_engine_backend(eng);
-    CHECK(be && (strcmp(be, "migraphx") == 0 || strcmp(be, "ort") == 0), "backend ort or migraphx");
+    CHECK(be && (strcmp(be, "migraphx") == 0 || strcmp(be, "ort") == 0 ||
+                 strcmp(be, "ort-migraphx") == 0),
+          "backend ort or migraphx");
     CHECK(strcmp(be, "tensorrt") != 0, "not TensorRT");
     nvinferserver_engine_close(eng);
 }

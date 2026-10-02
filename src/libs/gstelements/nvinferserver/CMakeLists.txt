@@ -1,5 +1,6 @@
-# nvinferserver — ORT if pkg-config finds it, else MIGraphX InferenceProvider
-# (dlopen libmigraphx_c). Do not link libmigraphx_c. Not TensorRT.
+# nvinferserver — native MIGraphX InferenceProvider by default (dlopen
+# libmigraphx_c). ORT+MIGraphX is an explicit dlopen path. Do not link
+# libmigraphx_c or libonnxruntime. Not TensorRT.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
 add_library(gstelements_nvinferserver STATIC gstnvinferserver.c nvinferserver_cfg.c
@@ -9,16 +10,6 @@ target_link_libraries(gstelements_nvinferserver PUBLIC PkgConfig::GST nvdsgst_me
                                                  provider_migraphx ${CMAKE_DL_LIBS})
 target_compile_options(gstelements_nvinferserver PRIVATE -Wall -Wextra -Werror)
 set_target_properties(gstelements_nvinferserver PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-pkg_check_modules(ORT QUIET libonnxruntime)
-if(NOT ORT_FOUND)
-    pkg_check_modules(ORT QUIET onnxruntime)
-endif()
-if(ORT_FOUND)
-    target_compile_definitions(gstelements_nvinferserver PUBLIC MAINSTREAM_HAVE_ORT=1)
-    target_include_directories(gstelements_nvinferserver PUBLIC ${ORT_INCLUDE_DIRS})
-    target_link_libraries(gstelements_nvinferserver PUBLIC ${ORT_LIBRARIES})
-endif()
 
 pkg_check_modules(CURL QUIET IMPORTED_TARGET libcurl)
 if(CURL_FOUND)

@@ -2077,9 +2077,9 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
             GST_WARNING("nvinfer: MIGraphX compile failed (%s); trying ORT-MIGraphX EP",
                         provider_error_string(e->ctx));
             if (try_ort_migraphx(e->cfg.onnx_file)) {
-                /* EP present but not wired as a second provider implementation
-                 * (A4 only implements NV_PROV_MIGRAPHX). Stay dummy. */
-                g_strlcpy(e->backend, "ort-migraphx-ep-present", sizeof e->backend);
+                /* Symbol presence is not a session. Do not record a backend. */
+                GST_WARNING("nvinfer: ORT MIGraphX EP symbol is present; "
+                            "symbol presence is not a session");
             }
             provider_destroy(e->ctx);
             e->ctx = NULL;
