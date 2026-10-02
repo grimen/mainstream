@@ -64,18 +64,22 @@ enum {
 #define DEFAULT_CLOCK_COLOR ((guint)G_MAXUINT)
 
 #define FORMATS "RGBA, NV12, BGRx"
+/* memory:NVMM is required by the unmodified opencv sample: its capsfilter
+ * forces that feature into in-place dsexample, so the next element must
+ * accept it. System-memory video/x-raw stays the CPU path. */
+#define OSD_CAPS                                                                                   \
+    "video/x-raw, format=(string){ " FORMATS " }, "                                                \
+    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
+    "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
+    "video/x-raw(memory:NVMM), format=(string){ " FORMATS " }, "                                   \
+    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
+    "framerate=(fraction)[ 0/1, MAX ]"
 
 static GstStaticPadTemplate sink_tmpl =
-    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS,
-                            GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
-                                            "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
-                                            "framerate=(fraction)[ 0/1, MAX ]"));
+    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS(OSD_CAPS));
 
 static GstStaticPadTemplate src_tmpl =
-    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS,
-                            GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
-                                            "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
-                                            "framerate=(fraction)[ 0/1, MAX ]"));
+    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS(OSD_CAPS));
 
 G_DEFINE_TYPE(GstNvDsOsd, gst_nvds_osd, GST_TYPE_VIDEO_FILTER);
 

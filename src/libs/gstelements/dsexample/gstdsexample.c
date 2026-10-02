@@ -12,6 +12,7 @@
 #include "gstdsexample.h"
 
 #include "customlib.h"
+#include "dsexample_blur.h"
 
 #include <gst/base/gstbasetransform.h>
 #include <gst/video/video.h>
@@ -164,12 +165,14 @@ static gboolean gst_dsexample_start(GstBaseTransform *trans)
         return FALSE;
     }
     self->algo_open = TRUE;
+    dsexample_evidence_attach(GST_ELEMENT(self));
     return TRUE;
 }
 
 static gboolean gst_dsexample_stop(GstBaseTransform *trans)
 {
     GstDsExample *self = GST_DSEXAMPLE(trans);
+    dsexample_evidence_detach(GST_ELEMENT(self));
     if (self->algo_open) {
         nvds_customlib_close(&self->algo);
         self->algo_open = FALSE;
@@ -230,10 +233,32 @@ static GstFlowReturn gst_dsexample_transform_ip(GstBaseTransform *trans, GstBuff
 {
     GstDsExample *self = GST_DSEXAMPLE(trans);
     int rc = nvds_customlib_process(&self->algo, buf);
+    GstPad *sink;
+    GstCaps *caps;
+    gboolean ok;
     if (rc == NVDS_CUSTOM_BUFFER_DROP || rc == NVDS_CUSTOM_BUFFER_ASYNC)
         return GST_BASE_TRANSFORM_FLOW_DROPPED;
     if (rc != NVDS_CUSTOM_BUFFER_OK)
         return GST_FLOW_ERROR;
+    /* blur-objects applies only in object mode (full-frame=0), which is what
+     * deepstream-opencv-test sets. The property used to be stored and ignored. */
+    if (!self->blur_objects || self->process_full_frame)
+        return GST_FLOW_OK;
+    if (!dsexample_opencv_enabled()) {
+        GST_ERROR_OBJECT(self, "blur-objects requires OpenCV");
+        return GST_FLOW_ERROR;
+    }
+    sink = gst_element_get_static_pad(GST_ELEMENT(self), "sink");
+    caps = sink ? gst_pad_get_current_caps(sink) : NULL;
+    ok = dsexample_blur_buffer(buf, caps);
+    if (caps)
+        gst_caps_unref(caps);
+    if (sink)
+        gst_object_unref(sink);
+    if (!ok) {
+        GST_ERROR_OBJECT(self, "blur-objects could not update RGBA object pixels");
+        return GST_FLOW_ERROR;
+    }
     return GST_FLOW_OK;
 }
 

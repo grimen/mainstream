@@ -1,7 +1,7 @@
 # Packet #644 — same-frame OpenCV blur pixel probe
 
 **Issue:** #644 · **Parent acceptance:** #455 · **Base:** `integration/v0.1`
-**Status:** CPU-first probe; AMD acceptance deferred.
+**Status:** AMD gate passed on RX 7900 XT (two runs). Decode uses `MAINSTREAM_CPU_NVMM_ALIAS=1` because the #643 NVMM surface bridge is not on this tip. #455 stays open.
 
 ## Boundary and ownership
 

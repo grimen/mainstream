@@ -293,6 +293,10 @@ static void test_caps_v1_formats(void)
                             "height", G_TYPE_INT, 64, "framerate", GST_TYPE_FRACTION, 30, 1, NULL);
     CHECK(!gst_caps_can_intersect(caps, i420), "I420 not in v1 caps");
     gst_caps_unref(i420);
+    GstCaps *nvmm = gst_caps_from_string(
+        "video/x-raw(memory:NVMM),format=RGBA,width=64,height=64,framerate=30/1");
+    CHECK(gst_caps_can_intersect(caps, nvmm), "NVMM RGBA accepted");
+    gst_caps_unref(nvmm);
     gst_caps_unref(caps);
     gst_object_unref(sink);
     gst_object_unref(e);
