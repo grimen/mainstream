@@ -10,6 +10,13 @@ set_tests_properties(
     pynvvideocodec PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP"
     ENVIRONMENT
     "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;PYTHONPATH=${_pynv_repo}/src/bindings")
+# #390 AMD gate. SKIP without the nvv4l2/VA factories; MAINSTREAM_REQUIRE_VA=1 fails.
+add_test(NAME pynvvideocodec_va COMMAND ${Python3_EXECUTABLE}
+         ${_pynv_repo}/tests/bindings/test_pynvvideocodec_va.py)
+set_tests_properties(
+    pynvvideocodec_va PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP"
+    ENVIRONMENT
+    "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;PYTHONPATH=${_pynv_repo}/src/bindings")
 set(_pynv_deps gstnvv4l2dec gstnvv4l2enc)
 if(TARGET gstnvvideoconvert)
     list(APPEND _pynv_deps gstnvvideoconvert)

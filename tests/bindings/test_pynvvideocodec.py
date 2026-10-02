@@ -177,6 +177,37 @@ def _frame_matches_size(frame, width: int, height: int) -> bool:
     return False
 
 
+def test_cpu_arguments():
+    """Argument rejects that do not open a GStreamer pipeline or a device."""
+    import pynvvideocodec as nvc
+
+    try:
+        nvc.CreateEncoder(64)
+        check(False, "CreateEncoder without height must raise TypeError")
+    except TypeError:
+        pass
+    try:
+        nvc.CreateEncoder(64, 64, "NV12", True, codec="hevc")
+        check(False, "HEVC encoder must be rejected")
+    except ValueError:
+        pass
+    try:
+        nvc.PyNvEncoder({"s": "64x64", "codec": "av1"})
+        check(False, "AV1 encoder must be rejected")
+    except ValueError:
+        pass
+    try:
+        nvc.CreateDecoder()
+        check(False, "CreateDecoder without a path must raise TypeError")
+    except TypeError:
+        pass
+    try:
+        nvc.PyNvDecoder("/no/such/pynvvideocodec-clip.h264")
+        check(False, "missing bitstream must raise FileNotFoundError")
+    except FileNotFoundError:
+        pass
+
+
 def test_public_names(nvc, nvc_alias):
     for name in (
         "PyNvDecoder",
@@ -285,6 +316,11 @@ def test_encode_optional(nvc, Gst, frames):
 def main():
     Gst = _import_gi()
     import numpy as np
+
+    test_cpu_arguments()
+    if fails:
+        print(f"\n{fails} FAILURES", file=sys.stderr)
+        return 1
 
     plugin = REPO / "build" / "gst-plugins"
     if plugin.is_dir():
