@@ -10,6 +10,7 @@
 | `issue-448-appsink-device-tee.patch` | #448 | On dGPU, tee the appsink from the nvinfer NVMM buffer and subscribe to appsink EOS. Replay with `git apply patches/issue-448-appsink-device-tee.patch`. |
 | `issue-449-file-loop-eos.patch` | #449 | Turn off file-loop so a finite clip reaches EOS on both the IPC server and the client. Replay with `git apply patches/issue-449-file-loop-eos.patch`. |
 | `issue-450-vamemory-pad.patch` | #450 | Ask nvv4l2decoder for va-memory and accept the VA pad so the dewarper sample links into nvvideoconvert. Replay with `git apply patches/issue-450-vamemory-pad.patch`. |
+| `issue-451-jpeg-pad.patch` | #451 | Link nvjpegdec's system-memory video pad into nvvideoconvert. Replay with `git apply patches/issue-451-jpeg-pad.patch`. |
 
 The appsrc patch is a zero-context diff to keep the patch inventory whitespace-clean. Replay it with `git apply --unidiff-zero patches/0002-appsrc-appsink-eos.patch` after refreshing the upstream source tree.
 
