@@ -27,9 +27,11 @@ void gst_nv_dewarper_cfg_init(DewarpConfig *cfg)
     cfg->cuda_memory_type = 0;
 }
 
-void gst_nv_dewarper_models_from_type(guint t, int *src_m, int *dst_m)
+gboolean gst_nv_dewarper_models_from_type(guint t, int *src_m, int *dst_m)
 {
     int s = DEWARP_MODEL_PERSPECTIVE, d = DEWARP_MODEL_PERSPECTIVE;
+    if (t < NVDS_META_SURFACE_FISH_PUSHBROOM || t > NVDS_META_SURFACE_EQUIRECT_VERTCYLINDER)
+        return FALSE;
     switch (t) {
         case NVDS_META_SURFACE_FISH_PUSHBROOM:
             s = DEWARP_MODEL_FISHEYE;
@@ -104,12 +106,13 @@ void gst_nv_dewarper_models_from_type(guint t, int *src_m, int *dst_m)
             d = DEWARP_MODEL_VERTCYL;
             break;
         default:
-            break;
+            return FALSE;
     }
     if (src_m)
         *src_m = s;
     if (dst_m)
         *dst_m = d;
+    return TRUE;
 }
 
 static void axis_matrix(char axis, float deg, float m[9])
@@ -176,15 +179,16 @@ void gst_nv_dewarper_make_rotation(const char *axes, float pitch, float yaw, flo
     memcpy(R, m, sizeof(m));
 }
 
-void gst_nv_dewarper_fill_job(const DewarpSurface *s, int src_w, int src_h, int dst_w, int dst_h,
-                              DewarpJob *j)
+gboolean gst_nv_dewarper_fill_job(const DewarpSurface *s, int src_w, int src_h, int dst_w,
+                                  int dst_h, DewarpJob *j)
 {
     int src_m = DEWARP_MODEL_PERSPECTIVE, dst_m = DEWARP_MODEL_PERSPECTIVE;
     float src_fx, src_fy, dst_fx, dst_fy;
     if (!s || !j)
-        return;
+        return FALSE;
     memset(j, 0, sizeof(*j));
-    gst_nv_dewarper_models_from_type(s->projection_type, &src_m, &dst_m);
+    if (!gst_nv_dewarper_models_from_type(s->projection_type, &src_m, &dst_m))
+        return FALSE;
     j->src_w = src_w;
     j->src_h = src_h;
     j->dst_w = dst_w;
@@ -235,6 +239,7 @@ void gst_nv_dewarper_fill_job(const DewarpSurface *s, int src_w, int src_h, int 
         memcpy(j->R, s->rot_matrix, sizeof(j->R));
     else
         gst_nv_dewarper_make_rotation(s->rot_axes, s->pitch, s->yaw, s->roll, j->R);
+    return TRUE;
 }
 
 static int known_property_key(const char *k)
@@ -286,6 +291,7 @@ static gboolean parse_surface(GKeyFile *kf, const gchar *group, const gchar *pat
 {
     gchar **keys, **k;
     GError *err = NULL;
+    gboolean have_proj = FALSE;
     memset(s, 0, sizeof(*s));
     s->control = 0.6f;
     s->id = id;
@@ -301,8 +307,20 @@ static gboolean parse_surface(GKeyFile *kf, const gchar *group, const gchar *pat
             g_warning("%s: Unknown key '%s' for group [%s]", path, *k, group);
             continue;
         }
-        if (g_strcmp0(*k, "projection-type") == 0)
-            s->projection_type = (guint)g_key_file_get_integer(kf, group, *k, NULL);
+        if (g_strcmp0(*k, "projection-type") == 0) {
+            GError *perr = NULL;
+            gint v = g_key_file_get_integer(kf, group, *k, &perr);
+            if (perr || v < (gint)NVDS_META_SURFACE_FISH_PUSHBROOM ||
+                v > (gint)NVDS_META_SURFACE_EQUIRECT_VERTCYLINDER) {
+                g_warning("%s: invalid projection-type for [%s]%s%s", path, group,
+                          perr ? ": " : "", perr ? perr->message : "");
+                g_clear_error(&perr);
+                g_strfreev(keys);
+                return FALSE;
+            }
+            s->projection_type = (guint)v;
+            have_proj = TRUE;
+        }
         else if (g_strcmp0(*k, "surface-index") == 0)
             s->surface_index = (guint)g_key_file_get_integer(kf, group, *k, NULL);
         else if (g_strcmp0(*k, "width") == 0)
@@ -394,11 +412,15 @@ static gboolean parse_surface(GKeyFile *kf, const gchar *group, const gchar *pat
         }
     }
     g_strfreev(keys);
+    if (!have_proj) {
+        g_warning("%s: [%s] missing projection-type", path, group);
+        return FALSE;
+    }
     s->valid = TRUE;
     return TRUE;
 }
 
-gboolean gst_nv_dewarper_cfg_parse(const gchar *path, DewarpConfig *cfg)
+static gboolean cfg_parse_into(const gchar *path, DewarpConfig *cfg)
 {
     GKeyFile *kf;
     GError *err = NULL;
@@ -468,10 +490,13 @@ gboolean gst_nv_dewarper_cfg_parse(const gchar *path, DewarpConfig *cfg)
                           DEWARP_MAX_SURFACES);
                 continue;
             }
-            if (parse_surface(kf, *g, path, (guint)idx, &surf)) {
-                cfg->surfaces[cfg->n_surfaces] = surf;
-                cfg->n_surfaces++;
+            if (!parse_surface(kf, *g, path, (guint)idx, &surf)) {
+                g_strfreev(groups);
+                g_key_file_free(kf);
+                return FALSE;
             }
+            cfg->surfaces[cfg->n_surfaces] = surf;
+            cfg->n_surfaces++;
         }
         else {
             g_warning("%s: Unknown group '%s'", path, *g);
@@ -481,4 +506,17 @@ gboolean gst_nv_dewarper_cfg_parse(const gchar *path, DewarpConfig *cfg)
     ok = TRUE;
     g_key_file_free(kf);
     return ok;
+}
+
+gboolean gst_nv_dewarper_cfg_parse(const gchar *path, DewarpConfig *cfg)
+{
+    DewarpConfig tmp;
+    if (!cfg)
+        return FALSE;
+    /* Commit only a fully valid file. A bad projection must not leave a perspective config. */
+    gst_nv_dewarper_cfg_init(&tmp);
+    if (!cfg_parse_into(path, &tmp))
+        return FALSE;
+    *cfg = tmp;
+    return TRUE;
 }

@@ -57,11 +57,12 @@ typedef struct DewarpConfig {
 
 void gst_nv_dewarper_cfg_init(DewarpConfig *cfg);
 gboolean gst_nv_dewarper_cfg_parse(const gchar *path, DewarpConfig *cfg);
-void gst_nv_dewarper_models_from_type(guint t, int *src_m, int *dst_m);
+/* FALSE for ids outside NvDsSurfaceType 1..18. Does not alias those to perspective. */
+gboolean gst_nv_dewarper_models_from_type(guint t, int *src_m, int *dst_m);
 void gst_nv_dewarper_make_rotation(const char *axes, float pitch, float yaw, float roll,
                                    float R[9]);
-void gst_nv_dewarper_fill_job(const DewarpSurface *s, int src_w, int src_h, int dst_w, int dst_h,
-                              DewarpJob *j);
+gboolean gst_nv_dewarper_fill_job(const DewarpSurface *s, int src_w, int src_h, int dst_w,
+                                  int dst_h, DewarpJob *j);
 
 G_END_DECLS
 

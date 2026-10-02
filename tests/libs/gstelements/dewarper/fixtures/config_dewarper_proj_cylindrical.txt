@@ -1,0 +1,25 @@
+# Fisheye source to horizontal cylindrical output (type 6).
+# 64x48, fx=fy=16, principal point (31.5, 23.5), zero rotation/distortion.
+# control=1 keeps pushbroom/cylinder on the cylindrical model (control 0 is perspective).
+# Integer destination pixel is the sample location.
+[property]
+output-width=64
+output-height=48
+num-batch-buffers=1
+
+[surface0]
+projection-type=6
+surface-index=0
+width=64
+height=48
+focal-length=16
+dst-focal-length=16
+src-x0=31.5
+src-y0=23.5
+dst-principal-point=31.5;23.5
+pitch=0
+yaw=0
+roll=0
+distortion=0;0;0;0;0
+control=1
+cuda-address-mode=0

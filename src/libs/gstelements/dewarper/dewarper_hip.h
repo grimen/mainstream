@@ -10,6 +10,7 @@
 G_BEGIN_DECLS
 
 gboolean gst_nv_dewarper_hip_available(void);
+gboolean gst_nv_dewarper_hip_bind(guint gpu_id);
 guint64 gst_nv_dewarper_hip_hits(void);
 
 gboolean gst_nv_dewarper_hip_remap(NvBufSurface *src, guint src_idx, NvBufSurface *dst,

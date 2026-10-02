@@ -33,6 +33,14 @@ extern "C" gboolean gst_nv_dewarper_hip_available(void)
     return TRUE;
 }
 
+extern "C" gboolean gst_nv_dewarper_hip_bind(guint gpu_id)
+{
+    int n = 0;
+    if (hipGetDeviceCount(&n) != hipSuccess || n <= 0 || (int)gpu_id >= n)
+        return FALSE;
+    return hipSetDevice((int)gpu_id) == hipSuccess;
+}
+
 __global__ void dewarp_kernel(const uint8_t *src, uint8_t *dst, DewarpJob job)
 {
     int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);

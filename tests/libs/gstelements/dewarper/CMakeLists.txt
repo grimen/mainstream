@@ -16,9 +16,18 @@ endif()
 add_test(NAME nvdewarper COMMAND test_nvdewarper)
 set_tests_properties(nvdewarper PROPERTIES TIMEOUT 60)
 
+add_executable(test_nvdewarper_geometry test_nvdewarper_geometry.c)
+target_link_libraries(test_nvdewarper_geometry PRIVATE gstelements_dewarper m)
+target_compile_options(test_nvdewarper_geometry PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvdewarper_geometry
+                           PRIVATE "DEWARPER_FIXTURE_DIR=\"${DEWARPER_FIXTURE_DIR}\"")
+set_target_properties(test_nvdewarper_geometry PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME nvdewarper_geometry COMMAND test_nvdewarper_geometry)
+set_tests_properties(nvdewarper_geometry PROPERTIES TIMEOUT 60)
+
 if(TARGET gstelements_dewarper_hip)
     add_executable(test_nvdewarper_gpu test_nvdewarper_gpu.c)
-    target_link_libraries(test_nvdewarper_gpu PRIVATE gstelements_dewarper nvbufsurface)
+    target_link_libraries(test_nvdewarper_gpu PRIVATE gstelements_dewarper nvbufsurface m)
     target_compile_options(test_nvdewarper_gpu PRIVATE -Wall -Wextra -Werror)
     target_compile_definitions(test_nvdewarper_gpu PRIVATE __HIP_PLATFORM_AMD__=1
                                "DEWARPER_FIXTURE_DIR=\"${DEWARPER_FIXTURE_DIR}\"")

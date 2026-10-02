@@ -43,6 +43,7 @@ struct _GstNvDewarper {
     gint nvbuf_memory_type;
     gint interpolation_method;
     gchar *config_file;
+    gboolean config_error;
     DewarpConfig cfg;
     GstVideoInfo in_info;
     GstVideoInfo out_info;
@@ -357,7 +358,8 @@ static gboolean host_remap_one(const guint8 *src, int sw, int sh, int spitch, gu
     int th = surf->height ? (int)surf->height : dh;
     guint8 *tmp = NULL;
     gboolean ok;
-    gst_nv_dewarper_fill_job(surf, sw, sh, tw, th, &job);
+    if (!gst_nv_dewarper_fill_job(surf, sw, sh, tw, th, &job))
+        return FALSE;
     job.src_pitch = spitch;
     job.dst_pitch = (tw == dw && th == dh) ? dpitch : tw * 4;
     if (tw == dw && th == dh) {
@@ -385,7 +387,8 @@ static gboolean hip_remap_one(NvBufSurface *src, guint src_idx, NvBufSurface *ds
     int dh = (int)dst->surfaceList[dst_idx].height;
     int tw = surf->width ? (int)surf->width : dw;
     int th = surf->height ? (int)surf->height : dh;
-    gst_nv_dewarper_fill_job(surf, sw, sh, tw, th, &job);
+    if (!gst_nv_dewarper_fill_job(surf, sw, sh, tw, th, &job))
+        return FALSE;
     if (tw == dw && th == dh)
         return gst_nv_dewarper_hip_remap(src, src_idx, dst, dst_idx, &job);
     {
@@ -437,15 +440,25 @@ static void gst_nvdewarper_set_property(GObject *obj, guint prop_id, const GValu
             break;
         case PROP_DEWARP_CONFIG_FILE: {
             const gchar *p = g_value_get_string(value);
+            DewarpConfig parsed;
             g_free(self->config_file);
             self->config_file = g_strdup(p);
-            if (self->config_file && self->config_file[0]) {
-                if (gst_nv_dewarper_cfg_parse(self->config_file, &self->cfg)) {
-                    self->num_batch_buffers = self->cfg.num_batch_buffers;
-                    if (GST_IS_BASE_TRANSFORM(obj))
-                        gst_base_transform_reconfigure_src(GST_BASE_TRANSFORM(obj));
-                }
+            self->config_error = FALSE;
+            if (!self->config_file || !self->config_file[0]) {
+                gst_nv_dewarper_cfg_init(&self->cfg);
+                break;
             }
+            if (!gst_nv_dewarper_cfg_parse(self->config_file, &parsed)) {
+                /* Do not keep a previous config or fall through to perspective. */
+                self->config_error = TRUE;
+                gst_nv_dewarper_cfg_init(&self->cfg);
+                GST_ERROR_OBJECT(self, "rejected dewarper config %s", self->config_file);
+                break;
+            }
+            self->cfg = parsed;
+            self->num_batch_buffers = self->cfg.num_batch_buffers;
+            if (GST_IS_BASE_TRANSFORM(obj))
+                gst_base_transform_reconfigure_src(GST_BASE_TRANSFORM(obj));
             break;
         }
         default:
@@ -567,6 +580,11 @@ static GstFlowReturn gst_nvdewarper_transform(GstBaseTransform *base, GstBuffer 
     gint in_w, in_h, out_w, out_h;
     gboolean hip_ok = FALSE;
 
+    if (self->config_error) {
+        GST_ERROR_OBJECT(self, "nvdewarper rejected invalid configuration");
+        return GST_FLOW_ERROR;
+    }
+
     if (!gst_video_frame_map(&out_f, &self->out_info, outbuf, GST_MAP_WRITE))
         return GST_FLOW_ERROR;
     out_mapped = TRUE;
@@ -576,7 +594,8 @@ static GstFlowReturn gst_nvdewarper_transform(GstBaseTransform *base, GstBuffer 
     out_h = (gint)GST_VIDEO_FRAME_HEIGHT(&out_f);
     n = collect_surfaces(self, in_w, in_h, surfaces);
 
-    if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE && gst_nv_dewarper_hip_available()) {
+    if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE && gst_nv_dewarper_hip_available() &&
+        gst_nv_dewarper_hip_bind(self->gpu_id)) {
         NvBufSurfaceMemType mt = NVBUF_MEM_CUDA_DEVICE;
         out_s = create_surface((guint)out_w, (guint)out_h, n, mt);
         if (out_s && out_s->memType == NVBUF_MEM_CUDA_DEVICE) {
@@ -758,6 +777,7 @@ static void gst_nvdewarper_init(GstNvDewarper *self)
     self->nvbuf_memory_type = DEFAULT_NVBUF_MEMORY_TYPE;
     self->interpolation_method = DEFAULT_INTERPOLATION;
     self->config_file = NULL;
+    self->config_error = FALSE;
     gst_nv_dewarper_cfg_init(&self->cfg);
     gst_video_info_init(&self->in_info);
     gst_video_info_init(&self->out_info);

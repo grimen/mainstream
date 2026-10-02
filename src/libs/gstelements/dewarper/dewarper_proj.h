@@ -216,7 +216,9 @@ DEWARP_HD static inline int dewarp_project(int model, float x, float y, float z,
             return 1;
         }
         default:
-            if (z > -1e-12f && z < 1e-12f)
+            /* Forward hemisphere only. A limb ray is z≈0; host and device
+             * cosf() can flip that sign and clamp to opposite corners. */
+            if (!(z > 1e-4f))
                 return 0;
             *px = fx * x / z + cx;
             *py = fy * y / z + cy;

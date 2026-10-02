@@ -215,7 +215,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | `nvdsanalytics` ROI / overcrowding | `done · partial` | S | gpu | CPU geometry (HIP later) | `src/libs/analytics/` #104 #351 |
 | `nvdsanalytics` line-crossing / direction | `done · partial` | S | cpu | CPU | `nvds_analytics.cpp` #352 |
 | `nvdewarper` element | `done · full` | — | cpu | open gst wrap | `gstelements/dewarper/` #184 |
-| `nvdewarper` core | `done · partial` | M | gpu | HIP remap + CPU bilinear | `gstelements/dewarper/` #184 #353 |
+| `nvdewarper` core | `done · full` | — | gpu | HIP remap + CPU bilinear, invalid projection rejected | `gstelements/dewarper/` #184 #353 |
 | `nvmultistreamtiler` | `done · full` | — | gpu | HIP compositor + host blit grid | `gstelements/tiler/` #185 #354 |
 | `nvblender` | `done · full` | S | gpu | two-input HIP/host RGBA blend; ordered PTS pairing | `gstelements/blender/` #186 #355 |
 | `nvsegvisual` | `done · full` | S | gpu | HIP/OSD mask overlay | `gstelements/segvisual/` #186 #356 |

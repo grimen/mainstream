@@ -8,6 +8,12 @@ gboolean gst_nv_dewarper_hip_available(void)
     return FALSE;
 }
 
+gboolean gst_nv_dewarper_hip_bind(guint gpu_id)
+{
+    (void)gpu_id;
+    return FALSE;
+}
+
 guint64 gst_nv_dewarper_hip_hits(void)
 {
     return 0;
