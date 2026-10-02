@@ -950,12 +950,77 @@ static void gst_nv_unixfdsrc_class_init(GstNvUnixFdSrcClass *klass)
                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 }
 
+/* Downstream (nvurisrcbin, the ipc sample, nvstreammux) links only when the
+ * src caps carry memory:NVMM. OSS unixfdsrc reports DMA-BUF or raw memory.
+ * Relabel those caps. The GstMemory stays the received DMA-BUF, so this is
+ * not a pixel copy. */
+static GstCaps *nvmm_caps_from(const GstCaps *in)
+{
+    GstCaps *out;
+    guint i;
+
+    if (!in || gst_caps_is_any(in))
+        return gst_caps_from_string(
+            "video/x-raw(memory:NVMM), format=(string){ NV12, I420, RGBA, BGRx }");
+    out = gst_caps_new_empty();
+    for (i = 0; i < gst_caps_get_size(in); i++) {
+        gst_caps_append_structure_full(out, gst_structure_copy(gst_caps_get_structure(in, i)),
+                                       gst_caps_features_new_single("memory:NVMM"));
+    }
+    return out;
+}
+
+static GstPadProbeReturn advertise_nvmm(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    (void)pad;
+    (void)user;
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+        GstEvent *event = GST_PAD_PROBE_INFO_EVENT(info);
+        GstCaps *caps = NULL;
+        GstCaps *nvmm;
+        if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
+            return GST_PAD_PROBE_OK;
+        gst_event_parse_caps(event, &caps);
+        nvmm = nvmm_caps_from(caps);
+        gst_event_unref(event);
+        GST_PAD_PROBE_INFO_DATA(info) = gst_event_new_caps(nvmm);
+        gst_caps_unref(nvmm);
+        return GST_PAD_PROBE_OK;
+    }
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_QUERY_UPSTREAM) {
+        GstQuery *query = GST_PAD_PROBE_INFO_QUERY(info);
+        if (GST_QUERY_TYPE(query) == GST_QUERY_CAPS) {
+            GstCaps *filter = NULL;
+            GstCaps *nvmm = gst_caps_from_string(
+                "video/x-raw(memory:NVMM), format=(string){ NV12, I420, RGBA, BGRx }");
+            GstCaps *result;
+            gst_query_parse_caps(query, &filter);
+            result = filter ? gst_caps_intersect_full(nvmm, filter, GST_CAPS_INTERSECT_FIRST)
+                            : gst_caps_ref(nvmm);
+            gst_caps_unref(nvmm);
+            gst_query_set_caps_result(query, result);
+            gst_caps_unref(result);
+            return GST_PAD_PROBE_HANDLED;
+        }
+        if (GST_QUERY_TYPE(query) == GST_QUERY_ACCEPT_CAPS) {
+            GstCaps *caps = NULL;
+            gst_query_parse_accept_caps(query, &caps);
+            gst_query_set_accept_caps_result(query, caps && !gst_caps_is_empty(caps));
+            return GST_PAD_PROBE_HANDLED;
+        }
+    }
+    return GST_PAD_PROBE_OK;
+}
+
 static void gst_nv_unixfdsrc_init(GstNvUnixFdSrc *self)
 {
     GstPadTemplate *tmpl = gst_static_pad_template_get(&src_template);
     self->ghost_src = gst_ghost_pad_new_no_target_from_template("src", tmpl);
     gst_pad_add_probe(self->ghost_src, GST_PAD_PROBE_TYPE_BUFFER, import_device_surface,
                       self, NULL);
+    gst_pad_add_probe(self->ghost_src,
+                      GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_QUERY_UPSTREAM,
+                      advertise_nvmm, NULL, NULL);
     gst_object_unref(tmpl);
     gst_element_add_pad(GST_ELEMENT(self), self->ghost_src);
     gst_bin_set_suppressed_flags(GST_BIN(self), GST_ELEMENT_FLAG_SOURCE | GST_ELEMENT_FLAG_SINK);
