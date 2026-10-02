@@ -32,10 +32,14 @@
 #include "provider.h"
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+
+#include "../nvdspreprocess/custom_preprocess.h"
 
 #include <gst/gst.h>
 
@@ -50,6 +54,9 @@ struct NvInferEngine {
     int64_t shape[4];
     int32_t shape_len;
     int npar;
+    /* input-tensor-meta with no infer-dims: compile the first bound tensor's
+     * HxW instead of the 640 default, which would reject the preprocess tensor. */
+    int compile_on_tensor;
     int n_in; /* 0 unknown; 1 or 2 after first successful run */
     gchar in_name[64];
     gchar backend[32];
@@ -745,6 +752,91 @@ void nvinfer_engine_bind_tensor_transform(NvInferEngine *e, float scale_x, float
     e->bound_pad_y = pad_y;
 }
 
+static int ev_arm;
+static GString *ev_boxes;
+
+void nvinfer_evidence_arm_boxes(gboolean on)
+{
+    ev_arm = on ? 1 : 0;
+    if (!on)
+        return;
+    if (!ev_boxes)
+        ev_boxes = g_string_new("");
+    else
+        g_string_truncate(ev_boxes, 0);
+}
+
+static void evidence_line(const char *line)
+{
+    const char *path = getenv("MAINSTREAM_643_EVIDENCE");
+    FILE *f;
+    if (!path || !path[0] || !line)
+        return;
+    f = fopen(path, "a");
+    if (!f)
+        return;
+    if (flock(fileno(f), LOCK_EX) == 0) {
+        fputs(line, f);
+        fputc('\n', f);
+        fflush(f);
+        flock(fileno(f), LOCK_UN);
+    }
+    fclose(f);
+}
+
+void nvinfer_engine_note_preprocess_consumption(const float *tensor, int device, int channels,
+                                                int height, int width, const char *tensor_name,
+                                                const int *shape, int shape_len, guint source_id,
+                                                guint frame_num, guint64 pts, float roi_left,
+                                                float roi_top, float roi_width, float roi_height,
+                                                guint gie_id, gboolean input_tensor_meta)
+{
+    size_t nfloat;
+    void *hold = NULL;
+    const float *hp;
+    uint64_t hash = 0;
+    char shape_s[96];
+    char line[2048];
+    int i;
+    const char *boxes;
+    if (!getenv("MAINSTREAM_643_EVIDENCE"))
+        return;
+    nfloat = (size_t)channels * (size_t)height * (size_t)width;
+    hp = tensor;
+    if (device && tensor && nfloat) {
+#ifdef MAINSTREAM_HAVE_HIP
+        hold = g_malloc(nfloat * sizeof(float));
+        if (!hold || hipMemcpy(hold, tensor, nfloat * sizeof(float), hipMemcpyDeviceToHost) !=
+                         hipSuccess) {
+            g_free(hold);
+            hold = NULL;
+            hp = NULL;
+        }
+        else
+            hp = (const float *)hold;
+#else
+        hp = NULL;
+#endif
+    }
+    if (hp && nfloat)
+        hash = nvdspreprocess_fnv64(hp, nfloat * sizeof(float));
+    g_free(hold);
+    shape_s[0] = 0;
+    for (i = 0; i < shape_len && i < 8; i++) {
+        char piece[16];
+        snprintf(piece, sizeof piece, "%s%d", i ? ";" : "", shape[i]);
+        g_strlcat(shape_s, piece, sizeof shape_s);
+    }
+    boxes = ev_boxes && ev_boxes->len ? ev_boxes->str : "";
+    snprintf(line, sizeof line,
+             "{\"kind\":\"consumed\",\"gie_id\":%u,\"input_tensor_meta\":%d,\"tensor_name\":\"%s\","
+             "\"shape\":\"%s\",\"source_id\":%u,\"frame_num\":%u,\"pts\":%" G_GUINT64_FORMAT ","
+             "\"roi\":[%.2f,%.2f,%.2f,%.2f],\"slice_hash\":\"%016llx\",\"boxes\":[%s]}",
+             gie_id, input_tensor_meta ? 1 : 0, tensor_name ? tensor_name : "", shape_s, source_id,
+             frame_num, pts, roi_left, roi_top, roi_width, roi_height, (unsigned long long)hash, boxes);
+    evidence_line(line);
+}
+
 #ifndef MAINSTREAM_HAVE_HIP
 int nvinfer_preproc_hip_available(void)
 {
@@ -1414,6 +1506,14 @@ static NvDsObjectMeta *attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBa
     obj->text_params.font_params.font_color.blue = 1;
     obj->text_params.font_params.font_color.alpha = 1;
     nvds_add_obj_meta_to_frame(frame, obj, e->active_parent);
+    if (ev_arm && ev_boxes && frame) {
+        if (ev_boxes->len)
+            g_string_append_c(ev_boxes, ',');
+        g_string_append_printf(ev_boxes,
+                               "{\"source_id\":%u,\"class_id\":%d,\"confidence\":%.4f,"
+                               "\"left\":%.2f,\"top\":%.2f,\"width\":%.2f,\"height\":%.2f}",
+                               frame->source_id, d.cls, d.conf, d.left, d.top, d.width, d.height);
+    }
     return obj;
 }
 
@@ -1823,7 +1923,7 @@ static gboolean run_preprocessed(NvInferEngine *e, float *inbuf, int in_device, 
 {
     ProviderTensor ins[2];
     int64_t sh[4];
-    static const char *names[] = {"images", "data", "input", "input.1", "A", NULL};
+    static const char *names[] = {"images", "data", "input", "input.1", "input_1:0", "A", NULL};
 
     if (e->cfg.network_input_order == 1) {
         sh[0] = 1;
@@ -2044,12 +2144,18 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
         e->shape[3] = W;
         e->shape_len = 4;
     }
+    /* Shipped preprocess configs omit infer-dims. Filling 640 here makes
+     * input-tensor-meta reject the tensor (544x960 on the preprocess sample).
+     * Leave H/W unset and compile that tensor's shape on first use. */
+    int defer_hw = e->cfg.input_tensor_meta && e->cfg.infer_h <= 0 && e->cfg.infer_w <= 0;
     if (e->cfg.infer_c <= 0)
         e->cfg.infer_c = C;
-    if (e->cfg.infer_h <= 0)
-        e->cfg.infer_h = H;
-    if (e->cfg.infer_w <= 0)
-        e->cfg.infer_w = W;
+    if (!defer_hw) {
+        if (e->cfg.infer_h <= 0)
+            e->cfg.infer_h = H;
+        if (e->cfg.infer_w <= 0)
+            e->cfg.infer_w = W;
+    }
 
     if (model) {
         ProviderConfig pc;
@@ -2068,6 +2174,11 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
             }
             else if (e->cfg.int8_calib_file[0]) {
                 GST_WARNING("nvinfer: int8-calib-file set but network-mode is not INT8; ignored");
+            }
+            if (defer_hw) {
+                e->compile_on_tensor = 1;
+                g_strlcpy(e->backend, "migraphx", sizeof e->backend);
+                return engine_finish_open(e, C, H, W);
             }
             if (provider_program_get(e->ctx, e->shape, e->shape_len, B, &e->prog) == NV_PROV_OK) {
                 g_strlcpy(e->backend, "migraphx", sizeof e->backend);
@@ -2142,6 +2253,8 @@ gboolean nvinfer_engine_ready(const NvInferEngine *e)
     if (!e)
         return FALSE;
     if (e->ctx && e->prog)
+        return TRUE;
+    if (e->compile_on_tensor && e->ctx)
         return TRUE;
     /* Dummy + loaded custom parser: CPU parse with empty/host layers. */
     if (e->parse_bbox_func)
@@ -2371,8 +2484,9 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
     if (!e || !frame || !batch)
         return FALSE;
     have_prog = e->ctx && e->prog;
-    if (!have_prog && !e->custom_parse_wanted && !e->custom_classifier_wanted &&
-        !e->custom_seg_wanted && !e->custom_mask_wanted && !nvinfer_plugin_loaded(e->plugin))
+    if (!have_prog && !(e->compile_on_tensor && e->ctx) && !e->custom_parse_wanted &&
+        !e->custom_classifier_wanted && !e->custom_seg_wanted && !e->custom_mask_wanted &&
+        !nvinfer_plugin_loaded(e->plugin))
         return FALSE;
 
     if (vf) {
@@ -2398,6 +2512,36 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
     if (e->bound_tensor && e->bound_roi_w > 0 && e->bound_roi_h > 0) {
         fw = e->bound_roi_w;
         fh = e->bound_roi_h;
+    }
+
+    if (e->compile_on_tensor && e->ctx && !e->prog && e->bound_tensor && e->bound_c > 0 &&
+        e->bound_h > 0 && e->bound_w > 0) {
+        int64_t sh[4];
+        const char *tgt;
+        if (e->cfg.network_input_order == 1) {
+            sh[0] = 1;
+            sh[1] = e->bound_h;
+            sh[2] = e->bound_w;
+            sh[3] = e->bound_c;
+        }
+        else {
+            sh[0] = 1;
+            sh[1] = e->bound_c;
+            sh[2] = e->bound_h;
+            sh[3] = e->bound_w;
+        }
+        if (provider_program_get(e->ctx, sh, 4, 1, &e->prog) != NV_PROV_OK) {
+            GST_ERROR("nvinfer: MIGraphX compile of preprocess tensor failed (%s)",
+                      provider_error_string(e->ctx));
+            return FALSE;
+        }
+        memcpy(e->shape, sh, sizeof sh);
+        e->shape_len = 4;
+        e->npar = 1;
+        have_prog = 1;
+        tgt = provider_compile_target();
+        if (tgt && tgt[0])
+            g_strlcpy(e->migraphx_target, tgt, sizeof e->migraphx_target);
     }
 
     if (have_prog) {

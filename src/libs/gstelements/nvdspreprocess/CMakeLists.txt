@@ -1,10 +1,10 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
 add_library(gstelements_nvdspreprocess STATIC gstnvdspreprocess.cpp preprocess_cfg.cpp
-            preprocess_tensor.cpp)
+            preprocess_tensor.cpp custom_preprocess.cpp)
 target_include_directories(gstelements_nvdspreprocess PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gstelements_nvdspreprocess PUBLIC PkgConfig::GST nvdsgst_meta nvds_meta
-                                                     nvbufsurface nvds_roi_gather)
+                                                     nvbufsurface nvds_roi_gather ${CMAKE_DL_LIBS})
 target_compile_options(gstelements_nvdspreprocess PRIVATE -Wall -Wextra -Werror)
 set_target_properties(gstelements_nvdspreprocess PROPERTIES POSITION_INDEPENDENT_CODE ON
                       LINKER_LANGUAGE CXX CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

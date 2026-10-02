@@ -209,6 +209,43 @@ static void test_config_known_keys(void)
 
 /* The open A5 config corpus marks invalid numeric values as parse failures.
  * A new config file must also replace, rather than inherit, prior values. */
+/* The preprocess sample sets input-tensor-meta, then a config that omits it. */
+static void test_input_tensor_meta_survives_omitted_key(void)
+{
+    char dir[] = "/tmp/nvinfer-itm-XXXXXX";
+    char path[256];
+    FILE *f;
+    GstElement *e;
+    gboolean itm = FALSE;
+
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp itm");
+    snprintf(path, sizeof path, "%s/config.txt", dir);
+    f = fopen(path, "w");
+    CHECK(f != NULL, "write itm cfg");
+    if (!f)
+        return;
+    fprintf(f, "[property]\nbatch-size=4\nonnx-file=missing.onnx\n");
+    fclose(f);
+    e = make_inf();
+    if (!e)
+        return;
+    g_object_set(e, "input-tensor-meta", TRUE, "config-file-path", path, NULL);
+    g_object_get(e, "input-tensor-meta", &itm, NULL);
+    CHECK(itm == TRUE, "input-tensor-meta survives a config that omits the key");
+    f = fopen(path, "w");
+    CHECK(f != NULL, "rewrite itm cfg");
+    if (!f) {
+        gst_object_unref(e);
+        return;
+    }
+    fprintf(f, "[property]\nbatch-size=4\ninput-tensor-meta=0\n");
+    fclose(f);
+    g_object_set(e, "input-tensor-meta", TRUE, "config-file-path", path, NULL);
+    g_object_get(e, "input-tensor-meta", &itm, NULL);
+    CHECK(itm == FALSE, "explicit input-tensor-meta=0 in the file clears the property");
+    gst_object_unref(e);
+}
+
 static void test_config_reload_and_invalid_numbers(void)
 {
     char dir[] = "/tmp/nvinfer-reload-XXXXXX";
@@ -907,6 +944,7 @@ int main(int argc, char **argv)
     test_property_roundtrip();
     test_caps_templates();
     test_config_known_keys();
+    test_input_tensor_meta_survives_omitted_key();
     test_config_reload_and_invalid_numbers();
     test_yaml_config_and_atomic_reload();
     test_unsupported_config_key_gate();

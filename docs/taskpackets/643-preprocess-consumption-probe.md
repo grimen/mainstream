@@ -1,7 +1,7 @@
 # Packet #643 — prove preprocess tensor consumption
 
 **Issue:** #643 · **Parent acceptance:** #453 · **Base:** `integration/v0.1`
-**Status:** CPU-first probe contract; AMD evidence deferred.
+**Status:** AMD evidence on RX 7900 XT (gfx1100): unmodified sample, shape 8;3;544;960, producer 5, GIE 1, consumed tensor hashes, eight inside-ROI boxes, two runs.
 
 ## Boundary and ownership
 

@@ -217,8 +217,9 @@ static void test_unsupported_custom_callback_rejected(void)
             gchar *debug = NULL;
             gst_message_parse_error(msg, &pipeline_error, &debug);
             CHECK(pipeline_error &&
-                      strstr(pipeline_error->message, "unsupported CUDA custom callback ABI"),
-                  "custom callback negotiation gives exact reason");
+                      strstr(pipeline_error->message,
+                             "custom tensor function must be CustomTensorPreparation"),
+                  "unknown custom function is rejected by name");
             g_clear_error(&pipeline_error);
             g_free(debug);
         }

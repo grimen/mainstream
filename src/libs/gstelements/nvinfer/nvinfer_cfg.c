@@ -1000,6 +1000,7 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
     gsize ng = 0;
     gboolean ok = TRUE;
     NvInferCfg next;
+    gboolean saw_input_tensor_meta = FALSE;
 
     if (!cfg || !path)
         return FALSE;
@@ -1038,6 +1039,9 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
             continue;
         for (gsize i = 0; i < nk; i++) {
             gchar *val = g_key_file_get_value(kf, grp, keys[i], NULL);
+            if (keys[i] && (strcmp(keys[i], "input-tensor-meta") == 0 ||
+                            strcmp(keys[i], "input-tensor-from-meta") == 0))
+                saw_input_tensor_meta = TRUE;
             if (val) {
                 g_strstrip(val);
                 if (!(class_attrs ? apply_class_key(class_attrs, keys[i], val)
@@ -1091,6 +1095,11 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
         return FALSE;
     }
     load_labels(&next);
+    /* deepstream-preprocess-test sets the GObject property and then the config
+     * file in one g_object_set. The file omits input-tensor-meta. A missing
+     * key must not clear the property; an explicit key still wins. */
+    if (!saw_input_tensor_meta)
+        next.input_tensor_meta = cfg->input_tensor_meta;
     nvinfer_cfg_clear(cfg);
     *cfg = next;
     return TRUE;

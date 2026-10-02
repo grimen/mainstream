@@ -45,6 +45,10 @@ struct NvDsPreprocessCfg {
     int network_color_format = 0; /* 0=RGB 1=BGR 2=GRAY */
     int tensor_data_type = 0;     /* NvDsDataType_FP32 */
     std::string tensor_name;
+    std::string config_path;
+    std::string custom_lib_path;
+    std::string custom_tensor_function;
+    std::string custom_transform_function;
     gboolean unsupported_custom_callback = FALSE;
     std::string error_reason;
     int test_fail_after_chunks = -1; /* internal failure injection; not a config key */

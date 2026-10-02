@@ -6,10 +6,13 @@
 #include "nvbufsurface.h"
 #include "nvds_roi_gather.h"
 #include "nvdspreprocess_meta.h"
+#include "custom_preprocess.h"
 #include "preprocess_hip.h"
 #include "../mux/mux_surface_meta.h"
 
+#include <stdio.h>
 #include <string.h>
+#include <string>
 
 #include <algorithm>
 #include <climits>
@@ -297,6 +300,10 @@ static std::vector<NvDsPreprocessRoi> group_rois(const NvDsPreprocessGroup &g, i
     }
     else {
         NvDsPreprocessRoi full;
+        full.left = 0.f;
+        full.top = 0.f;
+        full.width = (float)fw;
+        full.height = (float)fh;
         clamp_roi(&full, fw, fh);
         rois.push_back(full);
     }
@@ -861,7 +868,7 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
         int nchw = cfg->network_input_order != 1;
         int bgr = cfg->network_color_format == 1;
         int gray = cfg->network_color_format == 2;
-        float scale = cfg->pixel_norm;
+        float scale = cfg->custom_lib_path.empty() ? cfg->pixel_norm : 1.f;
         size_t element_size = data_type_size(cfg->tensor_data_type);
         if (N <= 0 || C <= 0 || H <= 0 || W <= 0 || !element_size || C != (gray ? 1 : 3))
             return FALSE;
@@ -959,6 +966,71 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
                                   C, H, W, nchw, bgr, gray, cfg->maintain_aspect_ratio ? 1 : 0,
                                   cfg->symmetric_padding ? 1 : 0, scale, cfg->offsets);
                 }
+            }
+        }
+
+        if (!cfg->custom_lib_path.empty()) {
+            size_t nfloat = (size_t)N * (size_t)C * (size_t)H * (size_t)W;
+            std::vector<float> host_tensor(nfloat);
+            std::vector<CustomPrepRoi> croi(rois.size());
+            if (priv->on_device) {
+                if (nvdspreprocess_hip_copy_to_host(host_tensor.data(), priv->ptr,
+                                                    nfloat * sizeof(float)) != 0) {
+                    if (priv->on_device)
+                        nvdspreprocess_hip_free(priv->ptr);
+                    else
+                        free(priv->ptr);
+                    delete priv;
+                    return FALSE;
+                }
+            }
+            else
+                memcpy(host_tensor.data(), priv->ptr, nfloat * sizeof(float));
+            for (size_t i = 0; i < rois.size(); i++) {
+                croi[i].source_id = rois[i].frame ? (int)rois[i].frame->source_id : 0;
+                croi[i].frame_num = rois[i].frame ? (int)rois[i].frame->frame_num : 0;
+                croi[i].pts = rois[i].frame ? rois[i].frame->buf_pts : 0;
+                croi[i].left = rois[i].bounds.left;
+                croi[i].top = rois[i].bounds.top;
+                croi[i].width = rois[i].bounds.width;
+                croi[i].height = rois[i].bounds.height;
+            }
+            if (nvdspreprocess_custom_prepare(cfg->custom_lib_path.c_str(), cfg->config_path.c_str(),
+                                              host_tensor.data(), N, C, H, W, croi.data(),
+                                              (int)croi.size()) != 0) {
+                if (priv->on_device)
+                    nvdspreprocess_hip_free(priv->ptr);
+                else
+                    free(priv->ptr);
+                delete priv;
+                return FALSE;
+            }
+            if (priv->on_device) {
+                if (nvdspreprocess_hip_copy_to_device(priv->ptr, host_tensor.data(),
+                                                      nfloat * sizeof(float)) != 0) {
+                    nvdspreprocess_hip_free(priv->ptr);
+                    delete priv;
+                    return FALSE;
+                }
+            }
+            else
+                memcpy(priv->ptr, host_tensor.data(), nfloat * sizeof(float));
+            uint64_t batch_hash = nvdspreprocess_fnv64(host_tensor.data(), nfloat * sizeof(float));
+            const size_t stride = (size_t)C * (size_t)H * (size_t)W;
+            char shape[64];
+            std::string targets;
+            for (guint64 id : cfg->target_unique_ids) {
+                if (!targets.empty())
+                    targets += ";";
+                targets += std::to_string(id);
+            }
+            snprintf(shape, sizeof shape, "%d;%d;%d;%d", N, C, H, W);
+            for (size_t i = 0; i < rois.size() && i < croi.size(); i++) {
+                uint64_t slice_hash = nvdspreprocess_fnv64(host_tensor.data() + i * stride,
+                                                           stride * sizeof(float));
+                nvdspreprocess_evidence_prepared((int)cfg->unique_id, targets.c_str(),
+                                                 cfg->tensor_name.c_str(), shape, &croi[i],
+                                                 slice_hash, batch_hash);
             }
         }
 

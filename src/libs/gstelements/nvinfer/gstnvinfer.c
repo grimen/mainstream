@@ -784,10 +784,19 @@ static gboolean infer_tensor_unit(const NvInferPreprocessUnit *unit, gpointer da
     nvinfer_engine_bind_tensor_transform(self->engine, (float)unit->roi.scale_ratio_x,
                                          (float)unit->roi.scale_ratio_y,
                                          (float)unit->roi.offset_left, (float)unit->roi.offset_top);
+    if (g_getenv("MAINSTREAM_643_EVIDENCE"))
+        nvinfer_evidence_arm_boxes(TRUE);
     if (unit->object)
         ok = nvinfer_engine_infer_object(self->engine, NULL, unit->frame, ctx->batch, unit->object);
     else
         ok = nvinfer_engine_infer_frame(self->engine, NULL, unit->frame, ctx->batch);
+    if (ok && unit->frame && g_getenv("MAINSTREAM_643_EVIDENCE"))
+        nvinfer_engine_note_preprocess_consumption(
+            unit->tensor, unit->device, unit->channels, unit->height, unit->width, unit->tensor_name,
+            unit->shape, unit->shape_len, unit->frame->source_id, (guint)unit->frame->frame_num,
+            unit->frame->buf_pts, unit->roi.roi.left, unit->roi.roi.top, unit->roi.roi.width,
+            unit->roi.roi.height, self->cfg.unique_id, self->input_tensor_meta);
+    nvinfer_evidence_arm_boxes(FALSE);
     nvinfer_engine_bind_tensor(self->engine, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
     return ok;
 }

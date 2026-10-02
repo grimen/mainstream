@@ -125,6 +125,120 @@ static void gst_nv_v4l2_nvmm_tag_init(GstNvV4l2NvmmTag *self)
     gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), TRUE);
 }
 
+/* VA decode exposes memory:VAMemory. DeepStream apps (deepstream-preprocess-test)
+ * link a decodebin pad only when its current caps contain memory:NVMM, and
+ * they do that before any downstream capsfilter exists. This bridge is the
+ * default VA src (!va-memory): unsolicited peers get host frames retagged
+ * NVMM, which makes vah264dec download; a peer that asks for VAMemory or
+ * DMABuf still receives that memory. */
+typedef struct {
+    GstBaseTransform parent;
+} GstNvV4l2SurfaceBridge;
+typedef struct {
+    GstBaseTransformClass parent_class;
+} GstNvV4l2SurfaceBridgeClass;
+G_DEFINE_TYPE(GstNvV4l2SurfaceBridge, gst_nv_v4l2_surface_bridge, GST_TYPE_BASE_TRANSFORM);
+
+static GstStaticPadTemplate bridge_sink_template = GST_STATIC_PAD_TEMPLATE(
+    "sink", GST_PAD_SINK, GST_PAD_ALWAYS,
+    GST_STATIC_CAPS("video/x-raw(memory:VAMemory), format=(string){ NV12, I420, Y444, P010_10LE, "
+                    "P012_LE, I420_12LE, Y444_10LE, Y444_12LE }; "
+                    "video/x-raw(memory:DMABuf), format=(string){ NV12, I420, Y444, P010_10LE, "
+                    "P012_LE, I420_12LE, Y444_10LE, Y444_12LE, DMA_DRM }; "
+                    "video/x-raw, format=(string){ NV12, I420, Y444, P010_10LE, P012_LE, "
+                    "I420_12LE, Y444_10LE, Y444_12LE }"));
+static GstStaticPadTemplate bridge_src_template = GST_STATIC_PAD_TEMPLATE(
+    "src", GST_PAD_SRC, GST_PAD_ALWAYS,
+    GST_STATIC_CAPS("video/x-raw(memory:NVMM), format=(string){ NV12, I420, Y444, P010_10LE, "
+                    "P012_LE, I420_12LE, Y444_10LE, Y444_12LE }; "
+                    "video/x-raw(memory:VAMemory), format=(string){ NV12, I420, Y444, P010_10LE, "
+                    "P012_LE, I420_12LE, Y444_10LE, Y444_12LE }; "
+                    "video/x-raw(memory:DMABuf), format=(string){ NV12, I420, Y444, P010_10LE, "
+                    "P012_LE, I420_12LE, Y444_10LE, Y444_12LE, DMA_DRM }"));
+
+static GstCaps *caps_retag(GstCaps *caps, const gchar *feature)
+{
+    GstCaps *out = gst_caps_new_empty();
+    guint i;
+
+    for (i = 0; i < gst_caps_get_size(caps); i++) {
+        GstCapsFeatures *f =
+            feature ? gst_caps_features_new_single(feature) : gst_caps_features_new_empty();
+        gst_caps_append_structure_full(out, gst_structure_copy(gst_caps_get_structure(caps, i)), f);
+    }
+    return out;
+}
+
+static gboolean caps_requests(const GstCaps *caps, const gchar *feature)
+{
+    guint i;
+
+    if (!caps || gst_caps_is_any(caps) || gst_caps_is_empty(caps))
+        return FALSE;
+    for (i = 0; i < gst_caps_get_size(caps); i++) {
+        GstCapsFeatures *f = gst_caps_get_features(caps, i);
+        if (f && gst_caps_features_contains(f, feature))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static GstCaps *gst_nv_v4l2_surface_bridge_transform_caps(GstBaseTransform *base,
+                                                          GstPadDirection direction, GstCaps *caps,
+                                                          GstCaps *filter)
+{
+    GstCaps *out;
+
+    (void)base;
+    if (gst_caps_is_any(caps))
+        out = gst_caps_new_any();
+    else if (direction == GST_PAD_SINK) {
+        /* NVMM first so an unfiltered decodebin fixates the feature DS apps require. */
+        out = caps_retag(caps, "memory:NVMM");
+        if (caps_requests(caps, "memory:VAMemory"))
+            gst_caps_append(out, caps_retag(caps, "memory:VAMemory"));
+        if (caps_requests(caps, "memory:DMABuf"))
+            gst_caps_append(out, caps_retag(caps, "memory:DMABuf"));
+    }
+    else {
+        /* Sink caps implied by the src side. NVMM out needs mappable system
+         * memory (vah264dec downloads). A src template that also lists
+         * VAMemory must still accept a VA or plain decoder at link time. */
+        out = gst_caps_new_empty();
+        if (caps_requests(caps, "memory:NVMM") ||
+            (!caps_requests(caps, "memory:VAMemory") && !caps_requests(caps, "memory:DMABuf")))
+            gst_caps_append(out, caps_retag(caps, NULL));
+        if (caps_requests(caps, "memory:VAMemory"))
+            gst_caps_append(out, caps_retag(caps, "memory:VAMemory"));
+        if (caps_requests(caps, "memory:DMABuf"))
+            gst_caps_append(out, caps_retag(caps, "memory:DMABuf"));
+    }
+    if (filter) {
+        GstCaps *intersection = gst_caps_intersect_full(filter, out, GST_CAPS_INTERSECT_FIRST);
+        gst_caps_unref(out);
+        out = intersection;
+    }
+    return out;
+}
+
+static void gst_nv_v4l2_surface_bridge_class_init(GstNvV4l2SurfaceBridgeClass *klass)
+{
+    GstElementClass *element = GST_ELEMENT_CLASS(klass);
+    GstBaseTransformClass *transform = GST_BASE_TRANSFORM_CLASS(klass);
+
+    gst_element_class_set_static_metadata(element, "NvV4l2SurfaceBridge", "Filter/Video",
+                                          "Expose VA decode as NVMM unless the peer asks for VA",
+                                          "mainstream contributors");
+    gst_element_class_add_static_pad_template(element, &bridge_sink_template);
+    gst_element_class_add_static_pad_template(element, &bridge_src_template);
+    transform->transform_caps = GST_DEBUG_FUNCPTR(gst_nv_v4l2_surface_bridge_transform_caps);
+}
+
+static void gst_nv_v4l2_surface_bridge_init(GstNvV4l2SurfaceBridge *self)
+{
+    gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), TRUE);
+}
+
 /* ---- dummy NV12 decoder (internal; no factory) ---- */
 
 typedef struct _GstNvV4l2DummyDec {
@@ -794,6 +908,12 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
             return FALSE;
         chain[n++] = self->nvmm_tag;
     }
+    else if (!self->va_memory) {
+        self->nvmm_tag = g_object_new(gst_nv_v4l2_surface_bridge_get_type(), NULL);
+        if (!self->nvmm_tag)
+            return FALSE;
+        chain[n++] = self->nvmm_tag;
+    }
     if (!add_and_link(self, chain, n))
         return FALSE;
     self->dummy = FALSE;
@@ -875,10 +995,34 @@ static GstCaps *gst_nv_v4l2_dec_prefer_va_caps(GstCaps *caps)
     return out;
 }
 
+static gboolean filter_wants_va_memory(const GstCaps *filter)
+{
+    guint i;
+
+    if (!filter || gst_caps_is_any(filter) || gst_caps_is_empty(filter))
+        return FALSE;
+    for (i = 0; i < gst_caps_get_size(filter); i++) {
+        GstCapsFeatures *f = gst_caps_get_features(filter, i);
+        if (f && (gst_caps_features_contains(f, "memory:VAMemory") ||
+                  gst_caps_features_contains(f, "memory:DMABuf")))
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static gboolean gst_nv_v4l2_dec_src_query(GstPad *pad, GstObject *parent, GstQuery *query)
 {
-    gboolean ret = gst_pad_query_default(pad, parent, query);
+    GstCaps *filter = NULL;
+    gboolean ret;
+
+    if (GST_QUERY_TYPE(query) == GST_QUERY_CAPS)
+        gst_query_parse_caps(query, &filter);
+    ret = gst_pad_query_default(pad, parent, query);
     if (!ret || GST_QUERY_TYPE(query) != GST_QUERY_CAPS)
+        return ret;
+    /* Prefer VA only when the peer asked for it. An unfiltered decodebin
+     * otherwise fixates VAMemory and deepstream-preprocess-test refuses to link. */
+    if (!filter_wants_va_memory(filter))
         return ret;
     {
         GstCaps *caps = NULL;

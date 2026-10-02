@@ -84,6 +84,18 @@ void nvinfer_engine_bind_tensor(NvInferEngine *e, const float *tensor, int devic
                                 int height, int width, int x, int y, int roi_width, int roi_height);
 void nvinfer_engine_bind_tensor_transform(NvInferEngine *e, float scale_x, float scale_y,
                                           float pad_x, float pad_y);
+/* Collect boxes attached while the next infer_frame/infer_object runs. */
+void nvinfer_evidence_arm_boxes(gboolean on);
+/* Record that this call consumed the preprocess tensor slice (hash of the
+ * bytes passed to the provider), plus the boxes attached from that run.
+ * No-op unless MAINSTREAM_643_EVIDENCE names a file.
+ */
+void nvinfer_engine_note_preprocess_consumption(const float *tensor, int device, int channels,
+                                                int height, int width, const char *tensor_name,
+                                                const int *shape, int shape_len, guint source_id,
+                                                guint frame_num, guint64 pts, float roi_left,
+                                                float roi_top, float roi_width, float roi_height,
+                                                guint gie_id, gboolean input_tensor_meta);
 /* Binary float tensor IO shared by the input/output debug paths. */
 gboolean nvinfer_engine_tensor_file_io(const void *tensor, size_t bytes, gboolean device,
                                        FILE *file, gboolean read_file);

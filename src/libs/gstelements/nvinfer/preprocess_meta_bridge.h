@@ -16,6 +16,10 @@ typedef struct NvInferPreprocessUnit {
     NvDsFrameMeta *frame;
     NvDsObjectMeta *object;
     NvDsRoiMeta roi;
+    const char *tensor_name;
+    int batch_n;
+    int shape_len;
+    int shape[8];
 } NvInferPreprocessUnit;
 
 typedef gboolean (*NvInferPreprocessConsume)(const NvInferPreprocessUnit *unit, gpointer user);

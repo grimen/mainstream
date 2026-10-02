@@ -8,6 +8,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <fstream>
 
@@ -136,13 +137,6 @@ static void apply_key(NvDsPreprocessCfg *cfg, const char *section, const char *k
     }
     if (!val)
         return;
-    if (val[0] && (strcmp(key, "custom-lib-path") == 0 ||
-                   strcmp(key, "custom-tensor-preparation-function") == 0 ||
-                   strcmp(key, "custom-input-transformation-function") == 0)) {
-        g_warning("nvdspreprocess: '%s' requires the unsupported CUDA custom callback ABI", key);
-        cfg->unsupported_custom_callback = TRUE;
-        cfg->error_reason = std::string("unsupported CUDA custom callback ABI: ") + key;
-    }
     int in_group = section && g_str_has_prefix(section, "group-");
     NvDsPreprocessGroup *grp = in_group ? ensure_group(cfg, section) : NULL;
 
@@ -181,6 +175,10 @@ static void apply_key(NvDsPreprocessCfg *cfg, const char *section, const char *k
             cfg->tensor_data_type = atoi(val);
         else if (strcmp(key, "tensor-name") == 0)
             cfg->tensor_name = val;
+        else if (strcmp(key, "custom-lib-path") == 0)
+            cfg->custom_lib_path = val;
+        else if (strcmp(key, "custom-tensor-preparation-function") == 0)
+            cfg->custom_tensor_function = val;
         else if (strcmp(key, "pixel-normalization-factor") == 0)
             cfg->pixel_norm = (float)g_ascii_strtod(val, NULL);
         else if (strcmp(key, "offsets") == 0) {
@@ -192,7 +190,9 @@ static void apply_key(NvDsPreprocessCfg *cfg, const char *section, const char *k
     }
     if (!grp)
         return;
-    if (strcmp(key, "src-ids") == 0)
+    if (strcmp(key, "custom-input-transformation-function") == 0)
+        cfg->custom_transform_function = val;
+    else if (strcmp(key, "src-ids") == 0)
         grp->src_ids = split_ints(val);
     else if (strcmp(key, "process-on-roi") == 0)
         grp->process_on_roi = atoi(val) != 0;
@@ -329,5 +329,40 @@ gboolean nvdspreprocess_cfg_parse(NvDsPreprocessCfg *cfg, const char *path)
             cfg->processing_width = cfg->network_input_shape[2];
         }
     }
+    if (ok && !cfg->custom_lib_path.empty()) {
+        if (cfg->custom_tensor_function != "CustomTensorPreparation") {
+            g_warning("nvdspreprocess: custom tensor function must be CustomTensorPreparation");
+            cfg->error_reason = "custom tensor function must be CustomTensorPreparation";
+            ok = FALSE;
+        }
+        if (ok && !cfg->custom_transform_function.empty() &&
+            cfg->custom_transform_function != "CustomAsyncTransformation") {
+            g_warning("nvdspreprocess: custom transform function must be CustomAsyncTransformation");
+            cfg->error_reason = "custom transform function must be CustomAsyncTransformation";
+            ok = FALSE;
+        }
+        if (ok) {
+            std::string lib = cfg->custom_lib_path;
+            if (lib[0] != '/') {
+                std::string dir(path);
+                std::string::size_type slash = dir.rfind('/');
+                if (slash != std::string::npos)
+                    lib = dir.substr(0, slash + 1) + lib;
+            }
+            if (access(lib.c_str(), R_OK) != 0) {
+                g_warning("nvdspreprocess: custom library missing: %s", lib.c_str());
+                cfg->error_reason = std::string("custom library missing: ") + lib;
+                ok = FALSE;
+            }
+            else
+                cfg->custom_lib_path = lib;
+        }
+    }
+    else if (ok && !cfg->custom_tensor_function.empty()) {
+        cfg->error_reason = "custom tensor function set without custom-lib-path";
+        ok = FALSE;
+    }
+    if (ok)
+        cfg->config_path = path;
     return ok && !cfg->unsupported_custom_callback;
 }
