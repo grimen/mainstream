@@ -19,6 +19,7 @@
 #include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
 
+#include <stdint.h>
 #include <string.h>
 
 #define DEFAULT_ROWS 1
@@ -31,6 +32,21 @@
 
 #define FORMATS "NV12, RGBA"
 
+/* Same layout as the sample's CustomTile / CustomTileConfig. transfer-none:
+ * the caller keeps the allocation alive for as long as the property is set. */
+typedef struct {
+    uint32_t sourceId;
+    float x;
+    float y;
+    float width;
+    float height;
+} NvDsTilerCustomTile;
+
+typedef struct {
+    NvDsTilerCustomTile *tiles;
+    uint32_t length;
+} NvDsTilerCustomTileConfig;
+
 struct _GstNvMultiStreamTiler {
     GstBaseTransform parent;
     guint rows;
@@ -41,6 +57,7 @@ struct _GstNvMultiStreamTiler {
     gint show_source;
     gint nvbuf_memory_type;
     guint compute_hw;
+    const NvDsTilerCustomTileConfig *custom;
     GstVideoInfo in_info;
     GstVideoInfo out_info;
 };
@@ -54,7 +71,8 @@ enum {
     PROP_GPU_ID,
     PROP_SHOW_SOURCE,
     PROP_NVBUF_MEMORY_TYPE,
-    PROP_COMPUTE_HW
+    PROP_COMPUTE_HW,
+    PROP_CUSTOM_TILE_CONFIG
 };
 
 static GstStaticPadTemplate sink_tmpl =
@@ -91,8 +109,8 @@ static GType nvbuf_memory_type_get_type(void)
     return (GType)id;
 }
 
-static void tile_geom(GstNvMultiStreamTiler *self, guint tile_index, gint *ox, gint *oy, gint *tw,
-                      gint *th)
+static void tile_geom(const GstNvMultiStreamTiler *self, guint tile_index, gint *ox, gint *oy,
+                      gint *tw, gint *th)
 {
     guint cols = self->columns ? self->columns : 1;
     guint rows = self->rows ? self->rows : 1;
@@ -114,6 +132,71 @@ static void tile_geom(GstNvMultiStreamTiler *self, guint tile_index, gint *ox, g
     row = tile_index / cols;
     *ox = (gint)(col * (guint)*tw);
     *oy = (gint)(row * (guint)*th);
+}
+
+/* 1 = draw, 0 = leave the cleared background, -1 = the custom tile is invalid.
+ * Normalized rounding matches custom_tiler_tile_pixels(). */
+static int custom_pixels(const GstNvMultiStreamTiler *self, const NvDsTilerCustomTile *tile,
+                         gint *ox, gint *oy, gint *tw, gint *th)
+{
+    double oxd, oyd, twd, thd;
+    if (!tile || self->width < 1 || self->height < 1)
+        return 0;
+    if (!(tile->x == tile->x && tile->y == tile->y && tile->width == tile->width &&
+          tile->height == tile->height))
+        return 0;
+    if (tile->x < 0.f || tile->y < 0.f || tile->width <= 0.f || tile->height <= 0.f)
+        return 0;
+    if ((double)tile->x + (double)tile->width > 1.001 ||
+        (double)tile->y + (double)tile->height > 1.001)
+        return 0;
+    oxd = (double)tile->x * (double)self->width;
+    oyd = (double)tile->y * (double)self->height;
+    twd = (double)tile->width * (double)self->width;
+    thd = (double)tile->height * (double)self->height;
+    if (oxd > 2147483647.0 || oyd > 2147483647.0 || twd > 2147483647.0 || thd > 2147483647.0)
+        return 0;
+    *ox = (gint)(oxd + 0.5);
+    *oy = (gint)(oyd + 0.5);
+    *tw = (gint)(twd + 0.5);
+    *th = (gint)(thd + 0.5);
+    if (*ox < 0 || *oy < 0 || *tw < 1 || *th < 1)
+        return 0;
+    if ((guint)*ox > self->width || (guint)*oy > self->height)
+        return 0;
+    if ((guint)(*ox + *tw) > self->width)
+        *tw = (gint)self->width - *ox;
+    if ((guint)(*oy + *th) > self->height)
+        *th = (gint)self->height - *oy;
+    return *tw >= 1 && *th >= 1;
+}
+
+static int resolve_tile(const GstNvMultiStreamTiler *self, guint source_id, gint *ox, gint *oy,
+                        gint *tw, gint *th)
+{
+    if (self->show_source >= 0 && (gint)source_id != self->show_source)
+        return 0;
+    if (self->custom && self->custom->tiles && self->custom->length) {
+        const NvDsTilerCustomTile *hit = NULL;
+        for (uint32_t i = 0; i < self->custom->length; i++) {
+            if (self->custom->tiles[i].sourceId == source_id) {
+                hit = &self->custom->tiles[i];
+                break;
+            }
+        }
+        if (!hit)
+            return 0;
+        if (!custom_pixels(self, hit, ox, oy, tw, th))
+            return -1;
+        return 1;
+    }
+    {
+        guint tiles = (self->rows ? self->rows : 1) * (self->columns ? self->columns : 1);
+        if (self->show_source < 0 && source_id >= tiles)
+            return 0;
+    }
+    tile_geom(self, source_id, ox, oy, tw, th);
+    return 1;
 }
 
 static guint tile_id_for_slot(NvDsBatchMeta *bm, guint slot)
@@ -140,12 +223,8 @@ static void scale_rect(NvOSD_RectParams *r, gfloat sx, gfloat sy, gfloat ox, gfl
 
 static void transform_batch_meta(GstNvMultiStreamTiler *self, NvDsBatchMeta *batch)
 {
-    guint cols, rows, tiles;
     if (!batch)
         return;
-    cols = self->columns ? self->columns : 1;
-    rows = self->rows ? self->rows : 1;
-    tiles = rows * cols;
     nvds_acquire_meta_lock(batch);
     for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
         NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
@@ -154,11 +233,8 @@ static void transform_batch_meta(GstNvMultiStreamTiler *self, NvDsBatchMeta *bat
         guint pw, ph;
         if (!fm)
             continue;
-        if (self->show_source >= 0 && (gint)fm->source_id != self->show_source)
+        if (resolve_tile(self, fm->source_id, &ox, &oy, &tw, &th) <= 0)
             continue;
-        if (self->show_source < 0 && fm->source_id >= tiles)
-            continue;
-        tile_geom(self, fm->source_id, &ox, &oy, &tw, &th);
         pw = fm->pipeline_width ? fm->pipeline_width : 1;
         ph = fm->pipeline_height ? fm->pipeline_height : 1;
         sx = (gfloat)tw / (gfloat)pw;
@@ -202,7 +278,7 @@ static gboolean hip_compose(GstNvMultiStreamTiler *self, NvBufSurface *in_s, NvD
                             GstVideoFrame *out_f, GstBuffer *outbuf)
 {
     NvBufSurface *dst;
-    guint n, tiles;
+    guint n;
     GstVideoFormat fmt = GST_VIDEO_INFO_FORMAT(&self->out_info);
     if (!in_s || in_s->memType != NVBUF_MEM_CUDA_DEVICE || !gst_nv_tiler_hip_available())
         return FALSE;
@@ -219,15 +295,18 @@ static gboolean hip_compose(GstNvMultiStreamTiler *self, NvBufSurface *in_s, NvD
     n = in_s->numFilled ? in_s->numFilled : in_s->batchSize;
     if (n > in_s->batchSize)
         n = in_s->batchSize;
-    tiles = (self->rows ? self->rows : 1) * (self->columns ? self->columns : 1);
     for (guint i = 0; i < n; i++) {
         guint tid = tile_id_for_slot(bm, i);
         gint ox, oy, tw, th;
-        if (self->show_source >= 0 && (gint)tid != self->show_source)
-            continue;
-        if (self->show_source < 0 && tid >= tiles)
-            continue;
-        tile_geom(self, tid, &ox, &oy, &tw, &th);
+        {
+            int placed = resolve_tile(self, tid, &ox, &oy, &tw, &th);
+            if (placed < 0) {
+                NvBufSurfaceDestroy(dst);
+                return FALSE;
+            }
+            if (placed == 0)
+                continue;
+        }
         if (!gst_nv_tiler_hip_tile(in_s, i, dst, 0, ox, oy, tw, th)) {
             NvBufSurfaceDestroy(dst);
             return FALSE;
@@ -244,7 +323,6 @@ static gboolean hip_compose(GstNvMultiStreamTiler *self, NvBufSurface *in_s, NvD
 static gboolean host_compose(GstNvMultiStreamTiler *self, GstBuffer *inbuf, NvBufSurface *in_s,
                              NvDsBatchMeta *bm, GstVideoFrame *out_f)
 {
-    guint tiles = (self->rows ? self->rows : 1) * (self->columns ? self->columns : 1);
     gst_nv_tiler_clear_frame(out_f);
     if (in_s) {
         guint n = in_s->numFilled ? in_s->numFilled : in_s->batchSize;
@@ -253,11 +331,13 @@ static gboolean host_compose(GstNvMultiStreamTiler *self, GstBuffer *inbuf, NvBu
         for (guint i = 0; i < n; i++) {
             guint tid = tile_id_for_slot(bm, i);
             gint ox, oy, tw, th;
-            if (self->show_source >= 0 && (gint)tid != self->show_source)
-                continue;
-            if (self->show_source < 0 && tid >= tiles)
-                continue;
-            tile_geom(self, tid, &ox, &oy, &tw, &th);
+            {
+                int placed = resolve_tile(self, tid, &ox, &oy, &tw, &th);
+                if (placed < 0)
+                    return FALSE;
+                if (placed == 0)
+                    continue;
+            }
             if (!gst_nv_tiler_blit_surface_tile(in_s, i, out_f, ox, oy, tw, th))
                 return FALSE;
         }
@@ -268,10 +348,12 @@ static gboolean host_compose(GstNvMultiStreamTiler *self, GstBuffer *inbuf, NvBu
         gint ox, oy, tw, th;
         if (!gst_video_frame_map(&in_f, &self->in_info, inbuf, GST_MAP_READ))
             return FALSE;
-        tile_geom(self, 0, &ox, &oy, &tw, &th);
-        if (self->show_source >= 0 && self->show_source != 0) {
-            gst_video_frame_unmap(&in_f);
-            return TRUE;
+        {
+            int placed = resolve_tile(self, 0, &ox, &oy, &tw, &th);
+            if (placed <= 0) {
+                gst_video_frame_unmap(&in_f);
+                return placed == 0;
+            }
         }
         gboolean ok = gst_nv_tiler_blit_frame_tile(&in_f, out_f, ox, oy, tw, th);
         gst_video_frame_unmap(&in_f);
@@ -316,6 +398,9 @@ static void gst_nvmultistreamtiler_set_property(GObject *obj, guint prop_id, con
         case PROP_COMPUTE_HW:
             self->compute_hw = g_value_get_uint(value);
             break;
+        case PROP_CUSTOM_TILE_CONFIG:
+            self->custom = g_value_get_pointer(value);
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
     }
@@ -351,6 +436,9 @@ static void gst_nvmultistreamtiler_get_property(GObject *obj, guint prop_id, GVa
             break;
         case PROP_COMPUTE_HW:
             g_value_set_uint(value, self->compute_hw);
+            break;
+        case PROP_CUSTOM_TILE_CONFIG:
+            g_value_set_pointer(value, (gpointer)self->custom);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
@@ -508,6 +596,13 @@ static void gst_nvmultistreamtiler_class_init(GstNvMultiStreamTilerClass *klass)
         g_param_spec_uint("compute-hw", "compute-hw",
                           "Compute preference: 0 auto, 1 GPU, 2 VIC (host fallback when unavailable)",
                           0, 2, 0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_CUSTOM_TILE_CONFIG,
+        g_param_spec_pointer(
+            "custom-tile-config", "custom-tile-config",
+            "Optional CustomTileConfig (transfer-none). Normalized rectangles replace the grid; "
+            "pixels outside them stay the cleared background.",
+            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 
     gst_element_class_set_static_metadata(element_class, "NvMultiStreamTiler", "Filter/Video",
                                           "DeepStream-compatible 2D tile compositor",
@@ -526,6 +621,7 @@ static void gst_nvmultistreamtiler_init(GstNvMultiStreamTiler *self)
 {
     self->rows = DEFAULT_ROWS;
     self->columns = DEFAULT_COLUMNS;
+    self->custom = NULL;
     self->width = DEFAULT_WIDTH;
     self->height = DEFAULT_HEIGHT;
     self->gpu_id = DEFAULT_GPU_ID;

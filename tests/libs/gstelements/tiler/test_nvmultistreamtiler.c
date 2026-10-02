@@ -51,8 +51,8 @@ static void test_properties_exist(void)
     GstElement *e = make_tiler();
     if (!e)
         return;
-    static const char *names[] = {"rows",        "columns",          "width", "height", "gpu-id",
-                                  "show-source", "nvbuf-memory-type", "compute-hw"};
+    static const char *names[] = {"rows",        "columns",           "width", "height", "gpu-id",
+                                  "show-source", "nvbuf-memory-type", "compute-hw", "custom-tile-config"};
     for (int i = 0; i < (int)G_N_ELEMENTS(names); i++) {
         GParamSpec *ps = g_object_class_find_property(G_OBJECT_GET_CLASS(e), names[i]);
         CHECK(ps != NULL, names[i]);

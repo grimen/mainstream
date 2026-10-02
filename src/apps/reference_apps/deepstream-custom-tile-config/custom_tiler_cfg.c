@@ -15,6 +15,10 @@
  * limitations under the License.
  */
 
+/* mainstream patch #661: --tiles installs an opt-in layout that leaves a
+ * canvas gap. The no-option rectangles are unchanged. Rebase record:
+ * patches/0006-custom-tile-gap.patch. */
+
 #include <gst/gst.h>
 #include <gst/video/video.h>
 #include <glib.h>
@@ -24,6 +28,7 @@
 #include <stdio.h>
 #include <cuda_runtime_api.h>
 #include "nvdstilerconfig.h"
+#include "custom_tiler_layout.h"
 
 typedef struct {
     GstElement *pipeline;
@@ -142,12 +147,7 @@ build_custom_layout(AppCtx *app)
 
     guint length = n;
     CustomTile *tiles = g_new0(CustomTile, length);
-
-    /* Default: 2x2 style base with one big-left if >=3 */
-    if (length >= 1) { tiles[0].sourceId = 0; tiles[0].x = 0.00f; tiles[0].y = 0.00f; tiles[0].width = (n >= 3 ? 0.66f : 1.0f); tiles[0].height = 1.00f; }
-    if (length >= 2) { tiles[1].sourceId = 1; tiles[1].x = (n >= 3 ? 0.66f : 0.00f); tiles[1].y = 0.00f; tiles[1].width = (n >= 3 ? 0.34f : 1.0f - tiles[0].x); tiles[1].height = (n >= 3 ? 0.50f : 1.0f); }
-    if (length >= 3) { tiles[2].sourceId = 2; tiles[2].x = 0.66f; tiles[2].y = 0.50f; tiles[2].width = 0.34f; tiles[2].height = 0.50f; }
-    if (length >= 4) { tiles[3].sourceId = 3; tiles[3].x = 0.33f; tiles[3].y = 0.33f; tiles[3].width = 0.33f; tiles[3].height = 0.33f; }
+    custom_tiler_default_tiles(n, tiles);
 
     app->tiles_arr = tiles;
     app->cfg = g_new0(CustomTileConfig, 1);
@@ -172,6 +172,67 @@ update_layout_cb(gpointer user_data)
     return G_SOURCE_REMOVE; /* one-shot */
 }
 
+static CustomTile *g_gap_tiles;
+static uint32_t g_gap_len;
+
+/* Returns -1 to continue, 0 when --check-tiles printed a decision, >0 on reject.
+ * Runs before cudaGetDevice so a bad spec fails closed without a device. */
+static int
+scan_layout_args(int argc, char **argv)
+{
+    const char *spec = NULL;
+    int check = 0;
+    uint32_t nsrc = 0;
+    for (int i = 1; i < argc; ++i) {
+        if (g_strcmp0(argv[i], "--tiles") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '-') {
+                g_printerr("LAYOUT_REJECT missing --tiles spec\n");
+                return 2;
+            }
+            spec = argv[++i];
+        } else if (g_strcmp0(argv[i], "--check-tiles") == 0) {
+            check = 1;
+        } else if (g_strcmp0(argv[i], "-i") == 0 || g_strcmp0(argv[i], "--input") == 0) {
+            for (int j = i + 1; j < argc && argv[j][0] != '-'; ++j) {
+                nsrc++;
+                i = j;
+            }
+        }
+    }
+    if (!spec && !check)
+        return -1;
+    if (!spec) {
+        CustomTile tiles[4];
+        uint32_t n = nsrc ? nsrc : 1;
+        if (n > 4)
+            n = 4;
+        memset(tiles, 0, sizeof(tiles));
+        custom_tiler_default_tiles(n, tiles);
+        for (uint32_t i = 0; i < n; i++) {
+            g_print("default %u id=%u x=%g y=%g w=%g h=%g\n", i, tiles[i].sourceId, tiles[i].x,
+                    tiles[i].y, tiles[i].width, tiles[i].height);
+        }
+        g_print("LAYOUT_DEFAULT\n");
+        return 0;
+    }
+    {
+        char err[256];
+        uint32_t sources = nsrc ? nsrc : 1;
+        if (custom_tiler_parse_gap(spec, sources, 1280, 720, &g_gap_tiles, &g_gap_len, err,
+                                   sizeof(err)) != 0) {
+            g_printerr("LAYOUT_REJECT %s\n", err);
+            return 2;
+        }
+    }
+    g_print("LAYOUT_OK tiles=%u\n", g_gap_len);
+    if (check) {
+        g_free(g_gap_tiles);
+        g_gap_tiles = NULL;
+        return 0;
+    }
+    return -1;
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -179,6 +240,9 @@ main(int argc, char *argv[])
     AppCtx app;
 	int current_device = -1;
 	gboolean enc_hw_support = TRUE;
+    int early = scan_layout_args(argc, argv);
+    if (early >= 0)
+        return early;
     cudaGetDevice(&current_device);
     struct cudaDeviceProp prop;
     cudaGetDeviceProperties(&prop, current_device);
@@ -215,7 +279,7 @@ main(int argc, char *argv[])
     }
 
     if (uris->len == 0) {
-        g_printerr("Usage: %s -i <uri1> [uri2 ...] [--no-display]\n", argv[0]);
+        g_printerr("Usage: %s -i <uri1> [uri2 ...] [--no-display] [--tiles id:x:y:w:h,...] [--check-tiles]\n", argv[0]);
         g_ptr_array_unref(uris);
         return -1;
     }
@@ -324,8 +388,16 @@ main(int argc, char *argv[])
         g_object_set(G_OBJECT(sink), "qos", FALSE, NULL);
     }
 
-    /* Initial custom asymmetric layout */
-    build_custom_layout(&app);
+    /* Initial custom asymmetric layout. --tiles replaces it with a gap. */
+    if (g_gap_tiles) {
+        app.tiles_arr = g_gap_tiles;
+        app.cfg = g_new0(CustomTileConfig, 1);
+        app.cfg->tiles = app.tiles_arr;
+        app.cfg->length = g_gap_len;
+        g_gap_tiles = NULL;
+    } else {
+        build_custom_layout(&app);
+    }
     if (app.cfg) {
         g_object_set(G_OBJECT(app.tiler), "custom-tile-config", (gpointer)app.cfg, NULL);
 	//g_timeout_add_seconds(5, update_layout_cb, &app);

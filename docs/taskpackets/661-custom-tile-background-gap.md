@@ -2,6 +2,7 @@
 
 Issue: https://github.com/grimen/mainstream/issues/661
 Parent acceptance: #461; CPU draft PR: #660.
+**Status:** Opt-in `--tiles id:x:y:w:h,...` leaves a nonempty complement on the 1280×720 canvas. The no-option rectangles are unchanged. `nvmultistreamtiler` honors `custom-tile-config` (transfer-none); pixels outside those rectangles stay the cleared background. AMD gate passed on RX 7900 XT (two CUDA_DEVICE runs, Y=200 inside the tile, Y=0 outside). #461 stays open.
 
 ## Ownership and decision
 

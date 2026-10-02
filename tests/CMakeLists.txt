@@ -136,3 +136,4 @@ endif()
 
 add_subdirectory(apps/deepstream_testsr)
 add_subdirectory(abi/issue_647)
+add_subdirectory(apps/issue_661)
