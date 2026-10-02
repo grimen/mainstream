@@ -41,12 +41,17 @@ __global__ void osd_blit_glyphs_kernel(uchar4 *dst, int dw, int dh, int stride,
 
 void osd_gpu_blit_glyphs(unsigned char *dev_rgba, int w, int h, int pitch,
                          const unsigned char *dev_atlas, int atlas_w, int atlas_h,
-                         const OsdTextBlit *dev_blits, int nblits, hipStream_t stream)
+                         const OsdTextBlit *dev_blits, int nblits, int max_dst_w, int max_dst_h,
+                         hipStream_t stream)
 {
     if (!dev_rgba || !dev_atlas || !dev_blits || nblits <= 0 || w <= 0 || h <= 0)
         return;
+    if (max_dst_w < 1)
+        max_dst_w = 1;
+    if (max_dst_h < 1)
+        max_dst_h = 1;
     dim3 block(16, 16, 1);
-    dim3 grid((60 + 15) / 16, (60 + 15) / 16, (unsigned)nblits);
+    dim3 grid((unsigned)(max_dst_w + 15) / 16, (unsigned)(max_dst_h + 15) / 16, (unsigned)nblits);
     osd_blit_glyphs_kernel<<<grid, block, 0, stream>>>(
         (uchar4 *)dev_rgba, w, h, pitch / (int)sizeof(uchar4), (const uint8_t *)dev_atlas, atlas_w,
         atlas_h, dev_blits, nblits);

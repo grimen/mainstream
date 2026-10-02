@@ -226,9 +226,6 @@ static void draw_rect(GstVideoFrame *f, const NvOSD_RectParams *rect)
     }
 }
 
-static unsigned char g_cpu_atlas[OSD_ATLAS_WIDTH * OSD_ATLAS_HEIGHT];
-static int g_cpu_atlas_ready;
-
 static void spec_from_text_params(OsdTextSpec *s, const NvOSD_TextParams *tp)
 {
     guint8 r, g, b, a;
@@ -252,13 +249,20 @@ static void spec_from_text_params(OsdTextSpec *s, const NvOSD_TextParams *tp)
         s->bb = b;
         s->ba = (float)tp->text_bg_clr.alpha;
     }
+    s->font_name = tp->font_params.font_name;
 }
 
 static void draw_text_spec(GstVideoFrame *f, const OsdTextSpec *spec)
 {
     OsdTextBlit blits[256];
+    const OsdTextAtlas *atlas;
     int n;
     if (!spec || !spec->text || spec->text[0] == '\0')
+        return;
+    if (osd_text_validate(spec->text) != 0)
+        return;
+    atlas = osd_text_atlas_acquire(spec->font_size, spec->font_name);
+    if (!atlas)
         return;
     if (spec->has_bg) {
         int x0, y0, x1, y1;
@@ -272,30 +276,30 @@ static void draw_text_spec(GstVideoFrame *f, const OsdTextSpec *spec)
             for (int x = x0; x < x1; x++)
                 put_pixel(f, x, y, &bg);
     }
-    if (!g_cpu_atlas_ready) {
-        osd_text_atlas_a8(g_cpu_atlas, NULL, NULL);
-        g_cpu_atlas_ready = 1;
-    }
-    n = osd_text_layout(spec, blits, 256);
+    n = osd_text_layout_atlas(atlas, spec, blits, 256);
+    if (n < 0)
+        return;
     for (int i = 0; i < n; i++) {
         const OsdTextBlit *b = &blits[i];
-        NvOSD_ColorParams c;
-        c.red = b->r / 255.0;
-        c.green = b->g / 255.0;
-        c.blue = b->b / 255.0;
-        c.alpha = b->a;
         for (int y = 0; y < b->dst_h; y++) {
+            int sy = b->src_y;
+            if (b->dst_h > 0)
+                sy += y * b->src_h / b->dst_h;
             for (int x = 0; x < b->dst_w; x++) {
                 int sx = b->src_x;
-                int sy = b->src_y;
+                unsigned char cov;
+                NvOSD_ColorParams c;
                 if (b->dst_w > 0)
                     sx += x * b->src_w / b->dst_w;
-                if (b->dst_h > 0)
-                    sy += y * b->src_h / b->dst_h;
-                if (sx < 0 || sy < 0 || sx >= OSD_ATLAS_WIDTH || sy >= OSD_ATLAS_HEIGHT)
+                if (sx < 0 || sy < 0 || sx >= atlas->width || sy >= atlas->height)
                     continue;
-                if (g_cpu_atlas[sy * OSD_ATLAS_WIDTH + sx] == 0)
+                cov = atlas->a8[sy * atlas->width + sx];
+                if (cov == 0)
                     continue;
+                c.red = b->r / 255.0;
+                c.green = b->g / 255.0;
+                c.blue = b->b / 255.0;
+                c.alpha = b->a * ((double)cov / 255.0);
                 put_pixel(f, b->dst_x + x, b->dst_y + y, &c);
             }
         }
@@ -459,6 +463,7 @@ static int collect_texts(GstNvDsOsd *self, NvDsBatchMeta *batch, OsdGpuText *out
             if (!spec.text)
                 continue;
             t = &out[n++];
+            memset(t, 0, sizeof(*t));
             t->x = spec.x;
             t->y = spec.y;
             t->text = spec.text;
@@ -472,6 +477,7 @@ static int collect_texts(GstNvDsOsd *self, NvDsBatchMeta *batch, OsdGpuText *out
             t->bg = spec.bg;
             t->bb = spec.bb;
             t->ba = spec.ba;
+            t->font_name = spec.font_name;
         }
         for (NvDisplayMetaList *dl = frame->display_meta_list; dl && n < cap; dl = dl->next) {
             NvDsDisplayMeta *dm = (NvDsDisplayMeta *)dl->data;
@@ -488,6 +494,7 @@ static int collect_texts(GstNvDsOsd *self, NvDsBatchMeta *batch, OsdGpuText *out
                 if (!spec.text)
                     continue;
                 t = &out[n++];
+                memset(t, 0, sizeof(*t));
                 t->x = spec.x;
                 t->y = spec.y;
                 t->text = spec.text;
@@ -501,6 +508,7 @@ static int collect_texts(GstNvDsOsd *self, NvDsBatchMeta *batch, OsdGpuText *out
                 t->bg = spec.bg;
                 t->bb = spec.bb;
                 t->ba = spec.ba;
+                t->font_name = spec.font_name;
             }
         }
     }

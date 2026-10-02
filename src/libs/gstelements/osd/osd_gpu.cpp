@@ -3,6 +3,8 @@
 /*
  * Host wrapper around A3 HIP drawBoundingBox kernels plus a HIP glyph
  * atlas blit. Does not edit src/utils/nvll_osd_hip/.
+ * Device-resident draws do not copy the frame. The atlas is uploaded once
+ * per (device, font, size).
  */
 #include "osd_gpu.h"
 #include "osd_gpu_bbox.h"
@@ -12,10 +14,24 @@
 #include "drawBbox.h"
 
 #include <hip/hip_runtime.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define OSD_GPU_MAX_BLITS 1024
+#define OSD_DEV_ATLAS_SLOTS 32
+
+static OsdGpuXferStats g_xfer;
+
+struct DevAtlas {
+    int live;
+    int gpu_id;
+    unsigned font_size;
+    char key[160];
+    uint8_t *dev;
+    int w, h;
+};
+
+static struct DevAtlas g_dev_atlas[OSD_DEV_ATLAS_SLOTS];
 
 int osd_gpu_available(void)
 {
@@ -25,30 +41,194 @@ int osd_gpu_available(void)
     return n > 0;
 }
 
-static uint8_t *g_atlas_dev;
-static int g_atlas_w;
-static int g_atlas_h;
-
-static int ensure_atlas(void)
+void osd_gpu_xfer_stats(OsdGpuXferStats *out)
 {
-    unsigned char host[OSD_ATLAS_WIDTH * OSD_ATLAS_HEIGHT];
-    int w = 0, h = 0;
-    if (g_atlas_dev)
+    if (out)
+        *out = g_xfer;
+}
+
+void osd_gpu_xfer_reset(void)
+{
+    for (int i = 0; i < OSD_DEV_ATLAS_SLOTS; i++) {
+        if (g_dev_atlas[i].live && g_dev_atlas[i].dev) {
+            (void)hipSetDevice(g_dev_atlas[i].gpu_id);
+            (void)hipFree(g_dev_atlas[i].dev);
+        }
+        memset(&g_dev_atlas[i], 0, sizeof(g_dev_atlas[i]));
+    }
+    memset(&g_xfer, 0, sizeof(g_xfer));
+}
+
+static void font_key(char *dst, size_t n, const char *font_name)
+{
+    const char *s =
+        (!font_name || !font_name[0] || strcmp(font_name, "builtin") == 0) ? "builtin" : font_name;
+    snprintf(dst, n, "%s", s);
+}
+
+static int texts_ok(const OsdGpuText *texts, int nt)
+{
+    if (nt < 0)
+        return -1;
+    if (nt == 0)
         return 0;
-    osd_text_atlas_a8(host, &w, &h);
-    if (w <= 0 || h <= 0)
+    if (!texts)
         return -1;
-    if (hipMalloc((void **)&g_atlas_dev, (size_t)w * (size_t)h) != hipSuccess) {
-        g_atlas_dev = NULL;
+    for (int i = 0; i < nt; i++) {
+        if (!texts[i].text || osd_text_validate(texts[i].text) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int ensure_dev_atlas(int gpu_id, unsigned font_size, const char *font_name,
+                            const uint8_t **dev, int *aw, int *ah)
+{
+    char key[160];
+    int slot = -1;
+    const OsdTextAtlas *host;
+    uint8_t *fresh = NULL;
+    size_t bytes;
+    font_key(key, sizeof(key), font_name);
+    for (int i = 0; i < OSD_DEV_ATLAS_SLOTS; i++) {
+        struct DevAtlas *s = &g_dev_atlas[i];
+        if (s->live && s->gpu_id == gpu_id && s->font_size == font_size &&
+            strcmp(s->key, key) == 0) {
+            *dev = s->dev;
+            *aw = s->w;
+            *ah = s->h;
+            return 0;
+        }
+        if (!s->live && slot < 0)
+            slot = i;
+    }
+    if (slot < 0)
+        return -1;
+    host = osd_text_atlas_acquire(font_size, font_name);
+    if (!host || !host->a8 || host->width <= 0 || host->height <= 0)
+        return -1;
+    bytes = (size_t)host->width * (size_t)host->height;
+    if (hipMalloc((void **)&fresh, bytes) != hipSuccess)
+        return -1;
+    if (hipMemcpy(fresh, host->a8, bytes, hipMemcpyHostToDevice) != hipSuccess) {
+        (void)hipFree(fresh);
         return -1;
     }
-    if (hipMemcpy(g_atlas_dev, host, (size_t)w * (size_t)h, hipMemcpyHostToDevice) != hipSuccess) {
-        (void)hipFree(g_atlas_dev);
-        g_atlas_dev = NULL;
-        return -1;
+    g_dev_atlas[slot].live = 1;
+    g_dev_atlas[slot].gpu_id = gpu_id;
+    g_dev_atlas[slot].font_size = font_size;
+    g_dev_atlas[slot].dev = fresh;
+    g_dev_atlas[slot].w = host->width;
+    g_dev_atlas[slot].h = host->height;
+    snprintf(g_dev_atlas[slot].key, sizeof(g_dev_atlas[slot].key), "%s", key);
+    g_xfer.atlas_h2d_bytes += (uint64_t)bytes;
+    g_xfer.atlas_uploads += 1;
+    *dev = fresh;
+    *aw = host->width;
+    *ah = host->height;
+    return 0;
+}
+
+static int draw_texts_device(unsigned char *dev, int w, int h, int pitch, int gpu_id,
+                             const OsdGpuText *texts, int nt, hipStream_t stream)
+{
+    for (int i = 0; i < nt; i++) {
+        const OsdGpuText *tp = &texts[i];
+        OsdTextSpec spec;
+        OsdTextBlit blits[OSD_TEXT_MAX_BLITS];
+        const OsdTextAtlas *host;
+        const uint8_t *atlas = NULL;
+        int aw = 0, ah = 0, n = 0, max_w = 1, max_h = 1;
+        OsdTextBlit *dev_blits = NULL;
+        memset(&spec, 0, sizeof(spec));
+        spec.x = tp->x;
+        spec.y = tp->y;
+        spec.text = tp->text;
+        spec.font_size = tp->font_size;
+        spec.r = tp->r;
+        spec.g = tp->g;
+        spec.b = tp->b;
+        spec.a = tp->a;
+        spec.has_bg = tp->has_bg;
+        spec.br = tp->br;
+        spec.bg = tp->bg;
+        spec.bb = tp->bb;
+        spec.ba = tp->ba;
+        spec.font_name = tp->font_name;
+        if (tp->has_bg && tp->ba > 0.f) {
+            int x0, y0, x1, y1;
+            osd_text_bounds(&spec, &x0, &y0, &x1, &y1);
+            if (x1 > x0 && y1 > y0)
+                bboxAlphaFill_cuda(dev, w, h, pitch, x0, y0, x1 - 1, y1 - 1, tp->br, tp->bg, tp->bb,
+                                   tp->ba, stream);
+        }
+        if (tp->a <= 0.f)
+            continue;
+        host = osd_text_atlas_acquire(tp->font_size, tp->font_name);
+        if (!host)
+            return -1;
+        n = osd_text_layout_atlas(host, &spec, blits, OSD_TEXT_MAX_BLITS);
+        if (n < 0)
+            return -1;
+        if (n == 0)
+            continue;
+        if (ensure_dev_atlas(gpu_id, tp->font_size, tp->font_name, &atlas, &aw, &ah) != 0)
+            return -1;
+        for (int b = 0; b < n; b++) {
+            if (blits[b].dst_w > max_w)
+                max_w = blits[b].dst_w;
+            if (blits[b].dst_h > max_h)
+                max_h = blits[b].dst_h;
+        }
+        if (hipMalloc((void **)&dev_blits, sizeof(OsdTextBlit) * (size_t)n) != hipSuccess)
+            return -1;
+        if (hipMemcpy(dev_blits, blits, sizeof(OsdTextBlit) * (size_t)n, hipMemcpyHostToDevice) !=
+            hipSuccess) {
+            (void)hipFree(dev_blits);
+            return -1;
+        }
+        osd_gpu_blit_glyphs(dev, w, h, pitch, atlas, aw, ah, dev_blits, n, max_w, max_h, stream);
+        if (hipGetLastError() != hipSuccess) {
+            (void)hipFree(dev_blits);
+            return -1;
+        }
+        /* The blit list is tiny and not the frame. Free it after the kernel has finished
+         * so a later string cannot reuse the allocation underneath an in-flight launch. */
+        if (hipDeviceSynchronize() != hipSuccess) {
+            (void)hipFree(dev_blits);
+            return -1;
+        }
+        (void)hipFree(dev_blits);
     }
-    g_atlas_w = w;
-    g_atlas_h = h;
+    return 0;
+}
+
+int osd_gpu_draw_rgba_device(unsigned char *dev_rgba, int w, int h, int pitch, int gpu_id,
+                             const OsdGpuRect *rects, int n, const OsdGpuText *texts, int nt)
+{
+    hipStream_t stream = 0;
+    if (!dev_rgba || w <= 0 || h <= 0 || pitch < w * 4 || (pitch % 4) != 0)
+        return -1;
+    if (n < 0)
+        n = 0;
+    if (nt < 0)
+        nt = 0;
+    if ((n == 0 || !rects) && (nt == 0 || !texts))
+        return 0;
+    if (texts_ok(texts, nt) != 0)
+        return -1;
+    if (hipSetDevice(gpu_id) != hipSuccess)
+        return -1;
+    for (int i = 0; i < n && rects; i++) {
+        if (osd_gpu_draw_bbox(dev_rgba, w, h, pitch, &rects[i], stream) != hipSuccess)
+            return -1;
+    }
+    if (nt > 0 && texts) {
+        if (draw_texts_device(dev_rgba, w, h, pitch, gpu_id, texts, nt, stream) != 0)
+            return -1;
+    }
+    if (hipDeviceSynchronize() != hipSuccess)
+        return -1;
     return 0;
 }
 
@@ -57,23 +237,21 @@ int osd_gpu_draw_rgba(unsigned char *rgba, int w, int h, int stride, int gpu_id,
 {
     uint8_t *dev = NULL;
     size_t pitch = (size_t)w * 4;
+    size_t nbytes;
     unsigned char *packed = NULL;
     int need_pack = stride != (int)pitch;
-    OsdTextBlit blits[OSD_GPU_MAX_BLITS];
-    int nblits = 0;
-    OsdTextBlit *dev_blits = NULL;
-
     if (!rgba || w <= 0 || h <= 0)
         return -1;
-    if ((n <= 0 || !rects) && (nt <= 0 || !texts))
-        return 0;
     if (n < 0)
         n = 0;
     if (nt < 0)
         nt = 0;
+    if ((n == 0 || !rects) && (nt == 0 || !texts))
+        return 0;
+    if (texts_ok(texts, nt) != 0)
+        return -1;
     if (hipSetDevice(gpu_id) != hipSuccess)
         return -1;
-
     if (need_pack) {
         packed = (unsigned char *)malloc(pitch * (size_t)h);
         if (!packed)
@@ -81,92 +259,28 @@ int osd_gpu_draw_rgba(unsigned char *rgba, int w, int h, int stride, int gpu_id,
         for (int y = 0; y < h; y++)
             memcpy(packed + (size_t)y * pitch, rgba + (size_t)y * (size_t)stride, pitch);
     }
-
     if (hipMalloc((void **)&dev, pitch * (size_t)h) != hipSuccess) {
         free(packed);
         return -1;
     }
-    const unsigned char *src = packed ? packed : rgba;
-    if (hipMemcpy(dev, src, pitch * (size_t)h, hipMemcpyHostToDevice) != hipSuccess) {
+    nbytes = pitch * (size_t)h;
+    if (hipMemcpy(dev, packed ? packed : rgba, nbytes, hipMemcpyHostToDevice) != hipSuccess) {
         (void)hipFree(dev);
         free(packed);
         return -1;
     }
-
-    hipStream_t stream = 0;
-    for (int i = 0; i < n && rects; i++) {
-        const OsdGpuRect *r = &rects[i];
-        if (osd_gpu_draw_bbox(dev, w, h, (int)pitch, r, stream) != hipSuccess) {
-            (void)hipFree(dev);
-            free(packed);
-            return -1;
-        }
-    }
-
-    if (nt > 0 && texts) {
-        if (ensure_atlas() != 0) {
-            (void)hipFree(dev);
-            free(packed);
-            return -1;
-        }
-        for (int i = 0; i < nt; i++) {
-            const OsdGpuText *tp = &texts[i];
-            OsdTextSpec spec;
-            memset(&spec, 0, sizeof(spec));
-            spec.x = tp->x;
-            spec.y = tp->y;
-            spec.text = tp->text;
-            spec.font_size = tp->font_size;
-            spec.r = tp->r;
-            spec.g = tp->g;
-            spec.b = tp->b;
-            spec.a = tp->a;
-            spec.has_bg = tp->has_bg;
-            spec.br = tp->br;
-            spec.bg = tp->bg;
-            spec.bb = tp->bb;
-            spec.ba = tp->ba;
-            if (tp->has_bg) {
-                int x0, y0, x1, y1;
-                osd_text_bounds(&spec, &x0, &y0, &x1, &y1);
-                bboxAlphaFill_cuda(dev, w, h, (int)pitch, x0, y0, x1, y1, tp->br, tp->bg, tp->bb,
-                                   tp->ba, stream);
-            }
-            nblits += osd_text_layout(&spec, blits + nblits, OSD_GPU_MAX_BLITS - nblits);
-        }
-        if (nblits > 0) {
-            if (hipMalloc((void **)&dev_blits, sizeof(OsdTextBlit) * (size_t)nblits) !=
-                hipSuccess) {
-                (void)hipFree(dev);
-                free(packed);
-                return -1;
-            }
-            if (hipMemcpy(dev_blits, blits, sizeof(OsdTextBlit) * (size_t)nblits,
-                          hipMemcpyHostToDevice) != hipSuccess) {
-                (void)hipFree(dev_blits);
-                (void)hipFree(dev);
-                free(packed);
-                return -1;
-            }
-            osd_gpu_blit_glyphs(dev, w, h, (int)pitch, g_atlas_dev, g_atlas_w, g_atlas_h, dev_blits,
-                                nblits, stream);
-        }
-    }
-
-    if (hipDeviceSynchronize() != hipSuccess) {
-        (void)hipFree(dev_blits);
+    g_xfer.frame_h2d_bytes += (uint64_t)nbytes;
+    if (osd_gpu_draw_rgba_device(dev, w, h, (int)pitch, gpu_id, rects, n, texts, nt) != 0) {
         (void)hipFree(dev);
         free(packed);
         return -1;
     }
-    unsigned char *dst = packed ? packed : rgba;
-    if (hipMemcpy(dst, dev, pitch * (size_t)h, hipMemcpyDeviceToHost) != hipSuccess) {
-        (void)hipFree(dev_blits);
+    if (hipMemcpy(packed ? packed : rgba, dev, nbytes, hipMemcpyDeviceToHost) != hipSuccess) {
         (void)hipFree(dev);
         free(packed);
         return -1;
     }
-    (void)hipFree(dev_blits);
+    g_xfer.frame_d2h_bytes += (uint64_t)nbytes;
     (void)hipFree(dev);
     if (packed) {
         for (int y = 0; y < h; y++)
