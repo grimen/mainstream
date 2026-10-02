@@ -37,11 +37,17 @@ __all__ = (
     "customcrop",
     "cvtColor",
     "cvtcolor",
+    "dilate",
+    "erode",
+    "flip",
     "gaussian",
     "hip_available",
     "normalize",
+    "pad",
     "resize",
+    "rotate90",
     "set_backend",
+    "threshold",
     "warp_affine",
 )
 
@@ -241,6 +247,39 @@ def _load():
         ctypes.c_int,
     )
     _lib.cvcuda_warp_affine.restype = ctypes.c_int
+    _lib.cvcuda_flip.argtypes = (
+        ctypes.POINTER(_CTensor),
+        ctypes.POINTER(_CTensor),
+        ctypes.c_int,
+    )
+    _lib.cvcuda_flip.restype = ctypes.c_int
+    _lib.cvcuda_rotate90.argtypes = (
+        ctypes.POINTER(_CTensor),
+        ctypes.POINTER(_CTensor),
+        ctypes.c_int,
+    )
+    _lib.cvcuda_rotate90.restype = ctypes.c_int
+    _lib.cvcuda_threshold.argtypes = (
+        ctypes.POINTER(_CTensor),
+        ctypes.POINTER(_CTensor),
+        ctypes.c_int,
+        ctypes.c_int,
+    )
+    _lib.cvcuda_threshold.restype = ctypes.c_int
+    _lib.cvcuda_erode.argtypes = (ctypes.POINTER(_CTensor), ctypes.POINTER(_CTensor))
+    _lib.cvcuda_erode.restype = ctypes.c_int
+    _lib.cvcuda_dilate.argtypes = (ctypes.POINTER(_CTensor), ctypes.POINTER(_CTensor))
+    _lib.cvcuda_dilate.restype = ctypes.c_int
+    _lib.cvcuda_pad.argtypes = (
+        ctypes.POINTER(_CTensor),
+        ctypes.POINTER(_CTensor),
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+    )
+    _lib.cvcuda_pad.restype = ctypes.c_int
     return _lib
 
 
@@ -544,5 +583,67 @@ def warp_affine(src, xform, flags=Interp.LINEAR, stream=None, **_kw):
     _check(
         _load().cvcuda_warp_affine(ctypes.byref(t._ct), ctypes.byref(dst), arr, int(flags)),
         "warp_affine",
+    )
+    return Tensor(_ct=dst)
+
+
+def flip(src, flip_code, stream=None, **_kw):
+    """flip_code 0 vertical, >0 horizontal, <0 both. U8 HWC, channels 1..4."""
+    t = _as(src)
+    dst = _CTensor()
+    _check(_load().cvcuda_flip(ctypes.byref(t._ct), ctypes.byref(dst), int(flip_code)), "flip")
+    return Tensor(_ct=dst)
+
+
+def rotate90(src, k, stream=None, **_kw):
+    """k in {1, 2, 3}: counterclockwise quarter turns. k=1 and k=3 swap H and W."""
+    t = _as(src)
+    dst = _CTensor()
+    _check(_load().cvcuda_rotate90(ctypes.byref(t._ct), ctypes.byref(dst), int(k)), "rotate90")
+    return Tensor(_ct=dst)
+
+
+def threshold(src, thresh, maxval, stream=None, **_kw):
+    """Binary: dst = src > thresh ? maxval : 0, per channel. maxval in 0..255."""
+    t = _as(src)
+    dst = _CTensor()
+    _check(
+        _load().cvcuda_threshold(ctypes.byref(t._ct), ctypes.byref(dst), int(thresh), int(maxval)),
+        "threshold",
+    )
+    return Tensor(_ct=dst)
+
+
+def erode(src, stream=None, **_kw):
+    """3x3 rectangular erode (per-channel min, replicate border). U8, 1 or 3 channels."""
+    t = _as(src)
+    dst = _CTensor()
+    _check(_load().cvcuda_erode(ctypes.byref(t._ct), ctypes.byref(dst)), "erode")
+    return Tensor(_ct=dst)
+
+
+def dilate(src, stream=None, **_kw):
+    """3x3 rectangular dilate (per-channel max, replicate border). U8, 1 or 3 channels."""
+    t = _as(src)
+    dst = _CTensor()
+    _check(_load().cvcuda_dilate(ctypes.byref(t._ct), ctypes.byref(dst)), "dilate")
+    return Tensor(_ct=dst)
+
+
+def pad(src, top, bottom, left, right, value=0, stream=None, **_kw):
+    """Constant border. Pads >= 0, value in 0..255 applied to every channel."""
+    t = _as(src)
+    dst = _CTensor()
+    _check(
+        _load().cvcuda_pad(
+            ctypes.byref(t._ct),
+            ctypes.byref(dst),
+            int(top),
+            int(bottom),
+            int(left),
+            int(right),
+            int(value),
+        ),
+        "pad",
     )
     return Tensor(_ct=dst)

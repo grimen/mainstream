@@ -30,6 +30,12 @@ int cvcuda_hip_composite(const CvcudaTensor *fg, const CvcudaTensor *bg, const C
                          CvcudaTensor *dst);
 int cvcuda_hip_warp_affine(const CvcudaTensor *src, CvcudaTensor *dst, const float *inv23,
                            int interp);
+int cvcuda_hip_flip(const CvcudaTensor *src, CvcudaTensor *dst, int flip_code);
+int cvcuda_hip_rotate90(const CvcudaTensor *src, CvcudaTensor *dst, int k);
+int cvcuda_hip_threshold(const CvcudaTensor *src, CvcudaTensor *dst, int thresh, int maxval);
+int cvcuda_hip_erode(const CvcudaTensor *src, CvcudaTensor *dst);
+int cvcuda_hip_dilate(const CvcudaTensor *src, CvcudaTensor *dst);
+int cvcuda_hip_pad(const CvcudaTensor *src, CvcudaTensor *dst, int top, int left, int value);
 
 #ifdef __cplusplus
 }

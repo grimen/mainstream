@@ -703,3 +703,282 @@ extern "C" int cvcuda_hip_warp_affine(const CvcudaTensor *src, CvcudaTensor *dst
     }
     return unstage_out(dst, d, dtmp);
 }
+
+struct Staged {
+    void *s;
+    void *d;
+    int stmp;
+    int dtmp;
+};
+
+static int stage_pair(const CvcudaTensor *src, CvcudaTensor *dst, Staged *g)
+{
+    int st;
+    g->s = g->d = NULL;
+    g->stmp = g->dtmp = 0;
+    st = stage_in(src, &g->s, &g->stmp);
+    if (st != CVCUDA_OK)
+        return st;
+    st = stage_out(dst, &g->d, &g->dtmp);
+    if (st != CVCUDA_OK) {
+        if (g->stmp)
+            cvcuda_hip_free(g->s);
+        g->s = NULL;
+        g->stmp = 0;
+        return st;
+    }
+    return CVCUDA_OK;
+}
+
+static int finish_pair(CvcudaTensor *dst, Staged *g, int st)
+{
+    if (g->stmp)
+        cvcuda_hip_free(g->s);
+    g->s = NULL;
+    g->stmp = 0;
+    if (st != CVCUDA_OK) {
+        if (g->dtmp)
+            cvcuda_hip_free(g->d);
+        g->d = NULL;
+        return st;
+    }
+    return unstage_out(dst, g->d, g->dtmp);
+}
+
+__device__ static void copy_ch(const unsigned char *s, unsigned char *d, int ch)
+{
+    int c;
+    for (c = 0; c < ch; c++)
+        d[c] = s[c];
+}
+
+__global__ void k_flip_u8(const unsigned char *src, unsigned char *dst, int w, int h, int ss,
+                          int ds, int ch, int code)
+{
+    int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
+    int sx, sy;
+    if (x >= w || y >= h)
+        return;
+    if (code == 0) {
+        sx = x;
+        sy = h - 1 - y;
+    }
+    else if (code > 0) {
+        sx = w - 1 - x;
+        sy = y;
+    }
+    else {
+        sx = w - 1 - x;
+        sy = h - 1 - y;
+    }
+    copy_ch(at(src, sy, sx, ss, ch), atw(dst, y, x, ds, ch), ch);
+}
+
+__global__ void k_rot90_u8(const unsigned char *src, unsigned char *dst, int sw, int sh, int ss,
+                           int dw, int dh, int ds, int ch, int k)
+{
+    int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
+    int sx, sy;
+    if (x >= dw || y >= dh)
+        return;
+    if (k == 1) {
+        sy = x;
+        sx = sw - 1 - y;
+    }
+    else if (k == 2) {
+        sy = sh - 1 - y;
+        sx = sw - 1 - x;
+    }
+    else {
+        sy = sh - 1 - x;
+        sx = y;
+    }
+    copy_ch(at(src, sy, sx, ss, ch), atw(dst, y, x, ds, ch), ch);
+}
+
+__global__ void k_thresh_u8(const unsigned char *src, unsigned char *dst, int w, int h, int ss,
+                            int ds, int ch, int thresh, int maxval)
+{
+    int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
+    int c;
+    if (x >= w || y >= h)
+        return;
+    {
+        const unsigned char *s = at(src, y, x, ss, ch);
+        unsigned char *d = atw(dst, y, x, ds, ch);
+        for (c = 0; c < ch; c++)
+            d[c] = s[c] > thresh ? (unsigned char)maxval : 0;
+    }
+}
+
+__global__ void k_morph_u8(const unsigned char *src, unsigned char *dst, int w, int h, int ss,
+                           int ds, int ch, int dilate)
+{
+    int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
+    int c, dx, dy;
+    if (x >= w || y >= h)
+        return;
+    for (c = 0; c < ch; c++) {
+        int acc = dilate ? 0 : 255;
+        for (dy = -1; dy <= 1; dy++) {
+            int sy = dclampi(y + dy, 0, h - 1);
+            for (dx = -1; dx <= 1; dx++) {
+                int sx = dclampi(x + dx, 0, w - 1);
+                int v = at(src, sy, sx, ss, ch)[c];
+                if (dilate) {
+                    if (v > acc)
+                        acc = v;
+                }
+                else if (v < acc) {
+                    acc = v;
+                }
+            }
+        }
+        atw(dst, y, x, ds, ch)[c] = (unsigned char)acc;
+    }
+}
+
+__global__ void k_pad_u8(const unsigned char *src, unsigned char *dst, int sw, int sh, int ss,
+                         int dw, int dh, int ds, int ch, int top, int left, int value)
+{
+    int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
+    int sx, sy, c;
+    if (x >= dw || y >= dh)
+        return;
+    sy = y - top;
+    sx = x - left;
+    if (sy < 0 || sx < 0 || sy >= sh || sx >= sw) {
+        unsigned char *d = atw(dst, y, x, ds, ch);
+        for (c = 0; c < ch; c++)
+            d[c] = (unsigned char)value;
+    }
+    else {
+        copy_ch(at(src, sy, sx, ss, ch), atw(dst, y, x, ds, ch), ch);
+    }
+}
+
+static int hip_geom_ok(const CvcudaTensor *src, CvcudaTensor *dst, int morph)
+{
+    if (!src || !dst || !src->data || !dst->data || src->height <= 0 || src->width <= 0 ||
+        dst->height <= 0 || dst->width <= 0)
+        return CVCUDA_ERR_INVALID;
+    if (src->dtype != CVCUDA_DTYPE_U8)
+        return CVCUDA_ERR_UNSUPPORTED;
+    if (morph) {
+        if (src->channels != 1 && src->channels != 3)
+            return CVCUDA_ERR_UNSUPPORTED;
+    }
+    else if (src->channels < 1 || src->channels > 4) {
+        return CVCUDA_ERR_UNSUPPORTED;
+    }
+    return CVCUDA_OK;
+}
+
+extern "C" int cvcuda_hip_flip(const CvcudaTensor *src, CvcudaTensor *dst, int flip_code)
+{
+    Staged g;
+    int st;
+    dim3 block(16, 16);
+    st = hip_geom_ok(src, dst, 0);
+    if (st != CVCUDA_OK)
+        return st;
+    st = stage_pair(src, dst, &g);
+    if (st != CVCUDA_OK)
+        return st;
+    hipLaunchKernelGGL(k_flip_u8, grid_for(dst->width, dst->height), block, 0, 0,
+                       (const unsigned char *)g.s, (unsigned char *)g.d, src->width, src->height,
+                       src->row_stride, dst->row_stride, src->channels, flip_code);
+    return finish_pair(dst, &g, hip_ok(hipDeviceSynchronize()));
+}
+
+extern "C" int cvcuda_hip_rotate90(const CvcudaTensor *src, CvcudaTensor *dst, int k)
+{
+    Staged g;
+    int st;
+    dim3 block(16, 16);
+    if (k != 1 && k != 2 && k != 3)
+        return CVCUDA_ERR_INVALID;
+    st = hip_geom_ok(src, dst, 0);
+    if (st != CVCUDA_OK)
+        return st;
+    st = stage_pair(src, dst, &g);
+    if (st != CVCUDA_OK)
+        return st;
+    hipLaunchKernelGGL(k_rot90_u8, grid_for(dst->width, dst->height), block, 0, 0,
+                       (const unsigned char *)g.s, (unsigned char *)g.d, src->width, src->height,
+                       src->row_stride, dst->width, dst->height, dst->row_stride, src->channels, k);
+    return finish_pair(dst, &g, hip_ok(hipDeviceSynchronize()));
+}
+
+extern "C" int cvcuda_hip_threshold(const CvcudaTensor *src, CvcudaTensor *dst, int thresh,
+                                    int maxval)
+{
+    Staged g;
+    int st;
+    dim3 block(16, 16);
+    if (maxval < 0 || maxval > 255)
+        return CVCUDA_ERR_INVALID;
+    st = hip_geom_ok(src, dst, 0);
+    if (st != CVCUDA_OK)
+        return st;
+    st = stage_pair(src, dst, &g);
+    if (st != CVCUDA_OK)
+        return st;
+    hipLaunchKernelGGL(k_thresh_u8, grid_for(dst->width, dst->height), block, 0, 0,
+                       (const unsigned char *)g.s, (unsigned char *)g.d, src->width, src->height,
+                       src->row_stride, dst->row_stride, src->channels, thresh, maxval);
+    return finish_pair(dst, &g, hip_ok(hipDeviceSynchronize()));
+}
+
+static int hip_morph(const CvcudaTensor *src, CvcudaTensor *dst, int dilate)
+{
+    Staged g;
+    int st;
+    dim3 block(16, 16);
+    st = hip_geom_ok(src, dst, 1);
+    if (st != CVCUDA_OK)
+        return st;
+    st = stage_pair(src, dst, &g);
+    if (st != CVCUDA_OK)
+        return st;
+    hipLaunchKernelGGL(k_morph_u8, grid_for(dst->width, dst->height), block, 0, 0,
+                       (const unsigned char *)g.s, (unsigned char *)g.d, src->width, src->height,
+                       src->row_stride, dst->row_stride, src->channels, dilate);
+    return finish_pair(dst, &g, hip_ok(hipDeviceSynchronize()));
+}
+
+extern "C" int cvcuda_hip_erode(const CvcudaTensor *src, CvcudaTensor *dst)
+{
+    return hip_morph(src, dst, 0);
+}
+
+extern "C" int cvcuda_hip_dilate(const CvcudaTensor *src, CvcudaTensor *dst)
+{
+    return hip_morph(src, dst, 1);
+}
+
+extern "C" int cvcuda_hip_pad(const CvcudaTensor *src, CvcudaTensor *dst, int top, int left,
+                              int value)
+{
+    Staged g;
+    int st;
+    dim3 block(16, 16);
+    if (top < 0 || left < 0 || value < 0 || value > 255)
+        return CVCUDA_ERR_INVALID;
+    st = hip_geom_ok(src, dst, 0);
+    if (st != CVCUDA_OK)
+        return st;
+    st = stage_pair(src, dst, &g);
+    if (st != CVCUDA_OK)
+        return st;
+    hipLaunchKernelGGL(k_pad_u8, grid_for(dst->width, dst->height), block, 0, 0,
+                       (const unsigned char *)g.s, (unsigned char *)g.d, src->width, src->height,
+                       src->row_stride, dst->width, dst->height, dst->row_stride, src->channels,
+                       top, left, value);
+    return finish_pair(dst, &g, hip_ok(hipDeviceSynchronize()));
+}

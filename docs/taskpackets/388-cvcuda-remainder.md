@@ -24,3 +24,15 @@ Add an opt-in HIP CTest that requests the device, proves HIP work ran, and compa
 ## Done / forbidden
 
 Done after the scoped census, CPU/HIP gates and independent review pass. Implementation PR uses `Closes #388` and `Refs #55`. Do not edit `includes/`, either seam header or upstream NVIDIA files without an in-file notice plus `patches/` entry. Do not use EULA binaries or link from `docs/audit/CLOSED-SET.md`.
+
+## Operators recorded by packet/388-amd
+
+CPU and HIP, HWC U8. Census: `src/libs/cvcuda/OPERATOR_CENSUS.md`. This list does not relax the rules above.
+
+- `flip` — flipCode 0 vertical, >0 horizontal, <0 both. Channels 1..4.
+- `rotate90` — k = 1, 2, 3 counterclockwise. k = 1 and k = 3 swap H/W. Not public `rotate`.
+- `threshold` — binary `dst = src > thresh ? maxval : 0`. Not per-batch thresh or BINARY_INV.
+- `erode`, `dilate` — 3×3 rectangle, channels 1 or 3, replicate border. Not public `morphology`.
+- `pad` — constant border value on every channel. Not public `copymakeborder`.
+
+Public CV-CUDA 0.18 names outside the pre-existing eight operators plus this subset stay excluded.

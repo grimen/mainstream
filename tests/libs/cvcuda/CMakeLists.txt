@@ -10,10 +10,21 @@ target_compile_options(test_cvcuda_gpu PRIVATE -Wall -Wextra -Werror)
 add_test(NAME cvcuda_gpu COMMAND test_cvcuda_gpu)
 set_tests_properties(cvcuda_gpu PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP")
 
+add_executable(test_cvcuda_more test_cvcuda_more.c)
+target_link_libraries(test_cvcuda_more PRIVATE cvcuda)
+target_compile_options(test_cvcuda_more PRIVATE -Wall -Wextra -Werror)
+add_test(NAME cvcuda_more COMMAND test_cvcuda_more)
+set_tests_properties(cvcuda_more PROPERTIES TIMEOUT 60)
+add_test(NAME cvcuda_more_amd COMMAND test_cvcuda_more --amd)
+set_tests_properties(cvcuda_more_amd PROPERTIES
+                     TIMEOUT 120
+                     ENVIRONMENT "HIP_VISIBLE_DEVICES=0"
+                     SKIP_REGULAR_EXPRESSION "^SKIP")
+
 if(TARGET cvcuda_hip)
     if(NOT CMAKE_HIP_ARCHITECTURES)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
-    set_target_properties(test_cvcuda test_cvcuda_gpu PROPERTIES LINKER_LANGUAGE CXX
+    set_target_properties(test_cvcuda test_cvcuda_gpu test_cvcuda_more PROPERTIES LINKER_LANGUAGE CXX
                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()

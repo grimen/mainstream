@@ -111,6 +111,37 @@ int cvcuda_composite(const CvcudaTensor *fg, const CvcudaTensor *bg, const Cvcud
 /* m23 row-major [a b tx c d ty]. flags: interp | CVCUDA_WARP_INVERSE_MAP. */
 int cvcuda_warp_affine(const CvcudaTensor *src, CvcudaTensor *dst, const float *m23, int flags);
 
+/* U8 HWC, channels 1..4. flip_code: 0 vertical (x-axis), >0 horizontal (y-axis), <0 both.
+ * dst(y, x) = src(H-1-y, x) | src(y, W-1-x) | src(H-1-y, W-1-x). Shape unchanged.
+ */
+int cvcuda_flip(const CvcudaTensor *src, CvcudaTensor *dst, int flip_code);
+
+/* Quarter turns counterclockwise, k in {1, 2, 3} only (not cvcuda.rotate).
+ * k=1: dst(y, x) = src(x, W-1-y), shape (W, H).
+ * k=2: dst(y, x) = src(H-1-y, W-1-x), shape (H, W).
+ * k=3: dst(y, x) = src(H-1-x, y), shape (W, H).
+ * U8 HWC, channels 1..4.
+ */
+int cvcuda_rotate90(const CvcudaTensor *src, CvcudaTensor *dst, int k);
+
+/* Binary only: per channel, dst = src > thresh ? maxval : 0. maxval is 0..255.
+ * U8 HWC, channels 1..4. Not per-batch thresh tensors or BINARY_INV.
+ */
+int cvcuda_threshold(const CvcudaTensor *src, CvcudaTensor *dst, int thresh, int maxval);
+
+/* 3x3 full rectangle, one iteration, replicate (clamp) border, per channel.
+ * Erode = min, dilate = max. U8, channels 1 or 3 only. Not cvcuda.morphology.
+ */
+int cvcuda_erode(const CvcudaTensor *src, CvcudaTensor *dst);
+int cvcuda_dilate(const CvcudaTensor *src, CvcudaTensor *dst);
+
+/* Constant border on every channel. Pads >= 0, value in 0..255.
+ * Out shape (H+top+bottom, W+left+right). U8 HWC, channels 1..4.
+ * Not cvcuda.copymakeborder (no replicate/reflect/varshape).
+ */
+int cvcuda_pad(const CvcudaTensor *src, CvcudaTensor *dst, int top, int bottom, int left, int right,
+               int value);
+
 #ifdef __cplusplus
 }
 #endif

@@ -111,4 +111,53 @@ int cvcuda_hip_warp_affine(const CvcudaTensor *src, CvcudaTensor *dst, const flo
     (void)interp;
     return CVCUDA_ERR_DEVICE;
 }
+
+int cvcuda_hip_flip(const CvcudaTensor *src, CvcudaTensor *dst, int flip_code)
+{
+    (void)src;
+    (void)dst;
+    (void)flip_code;
+    return CVCUDA_ERR_DEVICE;
+}
+
+int cvcuda_hip_rotate90(const CvcudaTensor *src, CvcudaTensor *dst, int k)
+{
+    (void)src;
+    (void)dst;
+    (void)k;
+    return CVCUDA_ERR_DEVICE;
+}
+
+int cvcuda_hip_threshold(const CvcudaTensor *src, CvcudaTensor *dst, int thresh, int maxval)
+{
+    (void)src;
+    (void)dst;
+    (void)thresh;
+    (void)maxval;
+    return CVCUDA_ERR_DEVICE;
+}
+
+int cvcuda_hip_erode(const CvcudaTensor *src, CvcudaTensor *dst)
+{
+    (void)src;
+    (void)dst;
+    return CVCUDA_ERR_DEVICE;
+}
+
+int cvcuda_hip_dilate(const CvcudaTensor *src, CvcudaTensor *dst)
+{
+    (void)src;
+    (void)dst;
+    return CVCUDA_ERR_DEVICE;
+}
+
+int cvcuda_hip_pad(const CvcudaTensor *src, CvcudaTensor *dst, int top, int left, int value)
+{
+    (void)src;
+    (void)dst;
+    (void)top;
+    (void)left;
+    (void)value;
+    return CVCUDA_ERR_DEVICE;
+}
 #endif

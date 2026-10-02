@@ -48,6 +48,12 @@ def test_imports_and_census():
     check(callable(cvcuda.cvtColor), "cvtColor alias")
     check(callable(cvcuda.normalize), "normalize")
     check(callable(cvcuda.customcrop), "customcrop")
+    check(callable(cvcuda.flip), "flip")
+    check(callable(cvcuda.rotate90), "rotate90")
+    check(callable(cvcuda.threshold), "threshold")
+    check(callable(cvcuda.erode), "erode")
+    check(callable(cvcuda.dilate), "dilate")
+    check(callable(cvcuda.pad), "pad")
     check(callable(cvcuda.crop), "crop alias")
     check(cvcuda.Interp.LINEAR == 1, "Interp.LINEAR")
     check(cvcuda.Interp.CUBIC == 2, "Interp.CUBIC")
@@ -126,6 +132,67 @@ def test_crop():
     check(c2.width == 10 and bytes(c2.cpu())[:3] == pix, "crop alias")
 
 
+def _ramp():
+    h, w, c = 3, 4, 3
+    raw = bytearray(h * w * c)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * c
+            raw[i] = y * 10 + x + 1
+            raw[i + 1] = 100 + y * 3 + x
+            raw[i + 2] = 200 + y + x * 5
+    return cvcuda.as_tensor(bytes(raw), "HWC", shape=(h, w, c))
+
+
+def _at(raw, w, c, y, x, ch):
+    return raw[((y * w) + x) * c + ch]
+
+
+def test_more_operators():
+    prev = cvcuda.backend()
+    cvcuda.set_backend("cpu")
+    try:
+        src = _ramp()
+        horiz = bytes(cvcuda.flip(src, 1).cpu())
+        check(_at(horiz, 4, 3, 0, 0, 0) == 4, "py flip-h corner")
+        check(_at(horiz, 4, 3, 0, 3, 0) == 1, "py flip-h unique moved")
+        check(_at(horiz, 4, 3, 0, 0, 1) == 103, "py flip-h ch1")
+        vert = bytes(cvcuda.flip(src, 0).cpu())
+        check(_at(vert, 4, 3, 0, 0, 0) == 21, "py flip-v")
+        rot = cvcuda.rotate90(src, 1)
+        check(rot.height == 4 and rot.width == 3, "py rot1 shape")
+        rb = bytes(rot.cpu())
+        check(_at(rb, 3, 3, 0, 0, 0) == 4, "py rot1 corner")
+        check(_at(rb, 3, 3, 3, 0, 0) == 1, "py rot1 unique")
+        check(bytes(cvcuda.rotate90(src, 2).cpu())[0] == 24, "py rot2")
+        thr = bytes(cvcuda.threshold(src, 12, 200).cpu())
+        check(_at(thr, 4, 3, 1, 1, 0) == 0, "py thresh equal")
+        check(_at(thr, 4, 3, 1, 2, 0) == 200, "py thresh greater")
+        er = bytes(cvcuda.erode(src).cpu())
+        check(_at(er, 4, 3, 1, 1, 0) == 1, "py erode ch0")
+        check(_at(er, 4, 3, 1, 1, 2) == 200, "py erode ch2")
+        di = bytes(cvcuda.dilate(src).cpu())
+        check(_at(di, 4, 3, 1, 1, 0) == 23, "py dilate ch0")
+        check(_at(di, 4, 3, 1, 1, 2) == 212, "py dilate ch2")
+        padded = cvcuda.pad(src, 1, 2, 1, 0, 7)
+        check(padded.height == 6 and padded.width == 5, "py pad shape")
+        pb = bytes(padded.cpu())
+        check(_at(pb, 5, 3, 0, 0, 0) == 7, "py pad border")
+        check(_at(pb, 5, 3, 1, 1, 0) == 1, "py pad interior")
+        try:
+            cvcuda.rotate90(src, 0)
+            check(False, "py bad k")
+        except cvcuda.CvcudaError:
+            check(True, "py bad k")
+        try:
+            cvcuda.pad(src, -1, 0, 0, 0, 0)
+            check(False, "py pad negative")
+        except cvcuda.CvcudaError:
+            check(True, "py pad negative")
+    finally:
+        cvcuda.set_backend(prev)
+
+
 def test_stream_and_as_tensor():
     s = cvcuda.Stream()
     with s:
@@ -141,6 +208,7 @@ def main():
     test_cvtcolor_rgb_gray()
     test_normalize()
     test_crop()
+    test_more_operators()
     test_stream_and_as_tensor()
     if fails:
         print(f"\n{fails} FAILURES", file=sys.stderr)

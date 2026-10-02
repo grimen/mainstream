@@ -869,3 +869,325 @@ int cvcuda_warp_affine(const CvcudaTensor *src, CvcudaTensor *dst, const float *
         return st;
     }
 }
+
+static int span_ok(const CvcudaTensor *t)
+{
+    int es, px;
+    size_t row_need, span;
+    if (!t || t->row_stride <= 0 || t->nbytes == 0 || t->width <= 0 || t->channels <= 0 ||
+        t->height <= 0)
+        return CVCUDA_ERR_INVALID;
+    es = cvcuda_elem_size(t->dtype);
+    if (es <= 0)
+        return CVCUDA_ERR_INVALID;
+    if (t->channels > (INT32_MAX / es) || t->width > (INT32_MAX / (t->channels * es)))
+        return CVCUDA_ERR_INVALID;
+    px = t->width * t->channels * es;
+    if (t->row_stride < px)
+        return CVCUDA_ERR_INVALID;
+    row_need = (size_t)t->row_stride;
+    if ((size_t)t->height > SIZE_MAX / row_need)
+        return CVCUDA_ERR_INVALID;
+    span = (size_t)t->height * row_need;
+    if (t->nbytes < span)
+        return CVCUDA_ERR_INVALID;
+    return CVCUDA_OK;
+}
+
+/* morph != 0 → channels must be 1 or 3. Otherwise channels 1..4. */
+static int require_u8(const CvcudaTensor *src, const CvcudaTensor *dst, int morph)
+{
+    if (!src || !dst || !src->data)
+        return CVCUDA_ERR_INVALID;
+    if (src->height <= 0 || src->width <= 0 || src->channels <= 0)
+        return CVCUDA_ERR_INVALID;
+    if (src->dtype != CVCUDA_DTYPE_U8)
+        return CVCUDA_ERR_UNSUPPORTED;
+    if (morph) {
+        if (src->channels != 1 && src->channels != 3)
+            return CVCUDA_ERR_UNSUPPORTED;
+    }
+    else if (src->channels > 4) {
+        return CVCUDA_ERR_UNSUPPORTED;
+    }
+    return span_ok(src);
+}
+
+static int run_cpu(const CvcudaTensor *src, CvcudaTensor *dst,
+                   int (*fn)(const CvcudaTensor *, CvcudaTensor *, const void *), const void *arg)
+{
+    CvcudaTensor sh, dh;
+    int st;
+    memset(&sh, 0, sizeof sh);
+    memset(&dh, 0, sizeof dh);
+    st = host_view(src, &sh);
+    if (st != CVCUDA_OK)
+        return st;
+    if (dst->device == CVCUDA_DEVICE_HOST)
+        st = fn(&sh, dst, arg);
+    else {
+        st = cvcuda_tensor_alloc(&dh, dst->height, dst->width, dst->channels, dst->dtype,
+                                 CVCUDA_DEVICE_HOST);
+        if (st == CVCUDA_OK)
+            st = fn(&sh, &dh, arg);
+        if (st == CVCUDA_OK)
+            st = cvcuda_tensor_copy(&dh, dst);
+        cvcuda_tensor_free(&dh);
+    }
+    drop_view(&sh, src);
+    return st;
+}
+
+static int prep_out(const CvcudaTensor *src, CvcudaTensor *dst, int h, int w)
+{
+    int st;
+    st = ensure_dst(dst, h, w, src->channels, src->dtype, src->device);
+    if (st != CVCUDA_OK)
+        return st;
+    if (dst->data == src->data)
+        return CVCUDA_ERR_INVALID;
+    return span_ok(dst);
+}
+
+static void copy_px(const CvcudaTensor *src, int sy, int sx, CvcudaTensor *dst, int y, int x)
+{
+    int c;
+    const uint8_t *s = u8atc(src, sy, sx);
+    uint8_t *d = u8at(dst, y, x);
+    for (c = 0; c < src->channels; c++)
+        d[c] = s[c];
+}
+
+static int cpu_flip(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
+{
+    int code = *(const int *)arg;
+    int x, y, sx, sy;
+    if (src->device != CVCUDA_DEVICE_HOST || dst->device != CVCUDA_DEVICE_HOST)
+        return CVCUDA_ERR_UNSUPPORTED;
+    for (y = 0; y < dst->height; y++) {
+        for (x = 0; x < dst->width; x++) {
+            if (code == 0) {
+                sx = x;
+                sy = src->height - 1 - y;
+            }
+            else if (code > 0) {
+                sx = src->width - 1 - x;
+                sy = y;
+            }
+            else {
+                sx = src->width - 1 - x;
+                sy = src->height - 1 - y;
+            }
+            copy_px(src, sy, sx, dst, y, x);
+        }
+    }
+    return CVCUDA_OK;
+}
+
+static int cpu_rotate90(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
+{
+    int k = *(const int *)arg;
+    int x, y, sx, sy;
+    if (src->device != CVCUDA_DEVICE_HOST || dst->device != CVCUDA_DEVICE_HOST)
+        return CVCUDA_ERR_UNSUPPORTED;
+    for (y = 0; y < dst->height; y++) {
+        for (x = 0; x < dst->width; x++) {
+            if (k == 1) {
+                sy = x;
+                sx = src->width - 1 - y;
+            }
+            else if (k == 2) {
+                sy = src->height - 1 - y;
+                sx = src->width - 1 - x;
+            }
+            else {
+                sy = src->height - 1 - x;
+                sx = y;
+            }
+            copy_px(src, sy, sx, dst, y, x);
+        }
+    }
+    return CVCUDA_OK;
+}
+
+static int cpu_threshold(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
+{
+    const int *p = (const int *)arg;
+    int thresh = p[0], maxval = p[1];
+    int x, y, c;
+    if (src->device != CVCUDA_DEVICE_HOST || dst->device != CVCUDA_DEVICE_HOST)
+        return CVCUDA_ERR_UNSUPPORTED;
+    for (y = 0; y < src->height; y++) {
+        for (x = 0; x < src->width; x++) {
+            const uint8_t *s = u8atc(src, y, x);
+            uint8_t *d = u8at(dst, y, x);
+            for (c = 0; c < src->channels; c++)
+                d[c] = s[c] > thresh ? (uint8_t)maxval : 0;
+        }
+    }
+    return CVCUDA_OK;
+}
+
+static int cpu_morph(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
+{
+    int dilate = *(const int *)arg;
+    int x, y, c, dx, dy;
+    if (src->device != CVCUDA_DEVICE_HOST || dst->device != CVCUDA_DEVICE_HOST)
+        return CVCUDA_ERR_UNSUPPORTED;
+    for (y = 0; y < src->height; y++) {
+        for (x = 0; x < src->width; x++) {
+            uint8_t *d = u8at(dst, y, x);
+            for (c = 0; c < src->channels; c++) {
+                int acc = dilate ? 0 : 255;
+                for (dy = -1; dy <= 1; dy++) {
+                    int sy = clampi(y + dy, 0, src->height - 1);
+                    for (dx = -1; dx <= 1; dx++) {
+                        int sx = clampi(x + dx, 0, src->width - 1);
+                        int v = u8atc(src, sy, sx)[c];
+                        if (dilate) {
+                            if (v > acc)
+                                acc = v;
+                        }
+                        else if (v < acc) {
+                            acc = v;
+                        }
+                    }
+                }
+                d[c] = (uint8_t)acc;
+            }
+        }
+    }
+    return CVCUDA_OK;
+}
+
+struct PadArg {
+    int top;
+    int left;
+    int value;
+};
+
+static int cpu_pad(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
+{
+    const struct PadArg *p = (const struct PadArg *)arg;
+    int x, y, c;
+    if (src->device != CVCUDA_DEVICE_HOST || dst->device != CVCUDA_DEVICE_HOST)
+        return CVCUDA_ERR_UNSUPPORTED;
+    for (y = 0; y < dst->height; y++) {
+        int sy = y - p->top;
+        for (x = 0; x < dst->width; x++) {
+            int sx = x - p->left;
+            uint8_t *d = u8at(dst, y, x);
+            if (sy < 0 || sx < 0 || sy >= src->height || sx >= src->width) {
+                for (c = 0; c < dst->channels; c++)
+                    d[c] = (uint8_t)p->value;
+            }
+            else {
+                copy_px(src, sy, sx, dst, y, x);
+            }
+        }
+    }
+    return CVCUDA_OK;
+}
+
+int cvcuda_flip(const CvcudaTensor *src, CvcudaTensor *dst, int flip_code)
+{
+    int st = require_u8(src, dst, 0);
+    if (st != CVCUDA_OK)
+        return st;
+    st = prep_out(src, dst, src->height, src->width);
+    if (st != CVCUDA_OK)
+        return st;
+    if (use_hip())
+        return cvcuda_hip_flip(src, dst, flip_code);
+    return run_cpu(src, dst, cpu_flip, &flip_code);
+}
+
+int cvcuda_rotate90(const CvcudaTensor *src, CvcudaTensor *dst, int k)
+{
+    int st, dh, dw;
+    if (k != 1 && k != 2 && k != 3)
+        return CVCUDA_ERR_INVALID;
+    st = require_u8(src, dst, 0);
+    if (st != CVCUDA_OK)
+        return st;
+    if (k == 2) {
+        dh = src->height;
+        dw = src->width;
+    }
+    else {
+        dh = src->width;
+        dw = src->height;
+    }
+    st = prep_out(src, dst, dh, dw);
+    if (st != CVCUDA_OK)
+        return st;
+    if (use_hip())
+        return cvcuda_hip_rotate90(src, dst, k);
+    return run_cpu(src, dst, cpu_rotate90, &k);
+}
+
+int cvcuda_threshold(const CvcudaTensor *src, CvcudaTensor *dst, int thresh, int maxval)
+{
+    int arg[2];
+    int st = require_u8(src, dst, 0);
+    if (st != CVCUDA_OK)
+        return st;
+    if (maxval < 0 || maxval > 255)
+        return CVCUDA_ERR_INVALID;
+    st = prep_out(src, dst, src->height, src->width);
+    if (st != CVCUDA_OK)
+        return st;
+    arg[0] = thresh;
+    arg[1] = maxval;
+    if (use_hip())
+        return cvcuda_hip_threshold(src, dst, thresh, maxval);
+    return run_cpu(src, dst, cpu_threshold, arg);
+}
+
+static int morph_op(const CvcudaTensor *src, CvcudaTensor *dst, int dilate)
+{
+    int st = require_u8(src, dst, 1);
+    if (st != CVCUDA_OK)
+        return st;
+    st = prep_out(src, dst, src->height, src->width);
+    if (st != CVCUDA_OK)
+        return st;
+    if (use_hip())
+        return dilate ? cvcuda_hip_dilate(src, dst) : cvcuda_hip_erode(src, dst);
+    return run_cpu(src, dst, cpu_morph, &dilate);
+}
+
+int cvcuda_erode(const CvcudaTensor *src, CvcudaTensor *dst)
+{
+    return morph_op(src, dst, 0);
+}
+
+int cvcuda_dilate(const CvcudaTensor *src, CvcudaTensor *dst)
+{
+    return morph_op(src, dst, 1);
+}
+
+int cvcuda_pad(const CvcudaTensor *src, CvcudaTensor *dst, int top, int bottom, int left, int right,
+               int value)
+{
+    struct PadArg arg;
+    long long nh, nw;
+    int st = require_u8(src, dst, 0);
+    if (st != CVCUDA_OK)
+        return st;
+    if (top < 0 || bottom < 0 || left < 0 || right < 0 || value < 0 || value > 255)
+        return CVCUDA_ERR_INVALID;
+    nh = (long long)src->height + (long long)top + (long long)bottom;
+    nw = (long long)src->width + (long long)left + (long long)right;
+    if (nh <= 0 || nw <= 0 || nh > INT32_MAX || nw > INT32_MAX)
+        return CVCUDA_ERR_INVALID;
+    st = prep_out(src, dst, (int)nh, (int)nw);
+    if (st != CVCUDA_OK)
+        return st;
+    arg.top = top;
+    arg.left = left;
+    arg.value = value;
+    if (use_hip())
+        return cvcuda_hip_pad(src, dst, top, left, value);
+    return run_cpu(src, dst, cpu_pad, &arg);
+}
