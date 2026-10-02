@@ -297,6 +297,152 @@ static void test_pad_templates(void)
     gst_object_unref(e);
 }
 
+/* #650: ipc:// is a raw-frame Unix socket source, not a media URI decoder. */
+static void test_ipc_uri_routes_to_unixfd(void)
+{
+    GstElement *e = make_bin();
+    GstElement *child;
+    GstElementFactory *factory;
+    gchar *path = NULL;
+
+    if (!e)
+        return;
+    g_object_set(e, "uri", "ipc:///tmp/issue-650.sock", NULL);
+    CHECK(gst_element_set_state(e, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
+          "ipc source enters READY");
+    child = gst_bin_get_by_name(GST_BIN(e), "nvurisrc_bin_src_elem");
+    CHECK(child != NULL, "ipc source child exists");
+    if (child) {
+        factory = gst_element_get_factory(child);
+        CHECK(factory && strcmp(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)),
+                                "nvunixfdsrc") == 0,
+              "ipc:// uses nvunixfdsrc");
+        g_object_get(child, "socket-path", &path, NULL);
+        CHECK(path && strcmp(path, "/tmp/issue-650.sock") == 0,
+              "ipc socket path passed to source");
+        g_free(path);
+        gst_object_unref(child);
+    }
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_object_unref(e);
+}
+
+static void test_file_uri_still_uses_decodebin(void)
+{
+    GstElement *e = make_bin();
+    GstElement *child;
+    GstElementFactory *factory;
+
+    if (!e)
+        return;
+    g_object_set(e, "uri", "file:///tmp/issue-650.mp4", NULL);
+    CHECK(gst_element_set_state(e, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
+          "file source enters READY");
+    child = gst_bin_get_by_name(GST_BIN(e), "nvurisrc_bin_src_elem");
+    CHECK(child != NULL, "file source child exists");
+    if (child) {
+        factory = gst_element_get_factory(child);
+        CHECK(factory && strcmp(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)),
+                                "uridecodebin") == 0,
+              "file:// still uses uridecodebin");
+        gst_object_unref(child);
+    }
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_object_unref(e);
+}
+
+static void test_ipc_uri_options_and_validation(void)
+{
+    GstElement *e = make_bin();
+    GstElement *child;
+    gchar *path = NULL;
+    gboolean copy = FALSE;
+    gint attempts = 0;
+    guint64 interval = 0;
+
+    if (!e)
+        return;
+    g_object_set(e, "uri", "IPC:///tmp/uri.sock", "ipc-socket-path",
+                 "/tmp/override.sock", "ipc-buffer-timestamp-copy", TRUE,
+                 "ipc-connection-attempts", 3, "ipc-connection-interval",
+                 (guint64)25000, NULL);
+    CHECK(gst_element_set_state(e, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
+          "uppercase IPC scheme enters READY");
+    child = gst_bin_get_by_name(GST_BIN(e), "nvurisrc_bin_src_elem");
+    CHECK(child != NULL, "uppercase IPC source child exists");
+    if (child) {
+        g_object_get(child, "socket-path", &path, "buffer-timestamp-copy", &copy,
+                     "connection-attempts", &attempts, "connection-interval", &interval, NULL);
+        CHECK(path && strcmp(path, "/tmp/override.sock") == 0,
+              "explicit IPC socket path takes precedence");
+        CHECK(copy, "IPC timestamp property forwarded");
+        CHECK(attempts == 3 && interval == 25000, "IPC connection properties forwarded");
+        g_free(path);
+        gst_object_unref(child);
+    }
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_object_unref(e);
+
+    const char *bad[] = {"ipc://host/tmp/a.sock", "ipc:///tmp/a.sock?mode=bad",
+                         "ipc:///tmp/a.sock#frag"};
+    for (guint i = 0; i < G_N_ELEMENTS(bad); i++) {
+        e = make_bin();
+        if (!e)
+            return;
+        g_object_set(e, "uri", bad[i], NULL);
+        CHECK(gst_element_set_state(e, GST_STATE_READY) == GST_STATE_CHANGE_FAILURE,
+              "ambiguous IPC URI rejected");
+        gst_element_set_state(e, GST_STATE_NULL);
+        gst_object_unref(e);
+    }
+}
+
+static void test_uri_scheme_change_in_ready(void)
+{
+    GstElement *e = make_bin();
+    GstElement *child;
+    gchar *uri = NULL;
+
+    if (!e)
+        return;
+    g_object_set(e, "uri", "file:///tmp/input.mp4", NULL);
+    CHECK(gst_element_set_state(e, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
+          "file source enters READY");
+    g_object_set(e, "uri", "ipc:///tmp/input.sock", NULL);
+    g_object_get(e, "uri", &uri, NULL);
+    CHECK(uri && strcmp(uri, "file:///tmp/input.mp4") == 0,
+          "file to IPC scheme change is rejected in READY");
+    g_free(uri);
+    child = gst_bin_get_by_name(GST_BIN(e), "nvurisrc_bin_src_elem");
+    CHECK(child && g_strcmp0(gst_plugin_feature_get_name(
+                       GST_PLUGIN_FEATURE(gst_element_get_factory(child))), "uridecodebin") == 0,
+          "file child remains uridecodebin");
+    if (child)
+        gst_object_unref(child);
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_object_unref(e);
+
+    e = make_bin();
+    if (!e)
+        return;
+    g_object_set(e, "uri", "ipc:///tmp/input.sock", NULL);
+    CHECK(gst_element_set_state(e, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
+          "IPC source enters READY");
+    g_object_set(e, "uri", "file:///tmp/input.mp4", NULL);
+    g_object_get(e, "uri", &uri, NULL);
+    CHECK(uri && strcmp(uri, "ipc:///tmp/input.sock") == 0,
+          "IPC to file scheme change is rejected in READY");
+    g_free(uri);
+    child = gst_bin_get_by_name(GST_BIN(e), "nvurisrc_bin_src_elem");
+    CHECK(child && g_strcmp0(gst_plugin_feature_get_name(
+                       GST_PLUGIN_FEATURE(gst_element_get_factory(child))), "nvunixfdsrc") == 0,
+          "IPC child remains nvunixfdsrc");
+    if (child)
+        gst_object_unref(child);
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_object_unref(e);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -307,6 +453,10 @@ int main(int argc, char **argv)
     test_property_roundtrip();
     test_smart_record_noop_readable();
     test_pad_templates();
+    test_ipc_uri_routes_to_unixfd();
+    test_file_uri_still_uses_decodebin();
+    test_ipc_uri_options_and_validation();
+    test_uri_scheme_change_in_ready();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

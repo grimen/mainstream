@@ -5,7 +5,7 @@
  * factory / pad / property contract (ELEMENTS.md + gstdsnvurisrcbin.cpp
  * g_param_spec table). Inner graph: uridecodebin + nvv4l2decoder (when
  * that factory exists). Smart-record uses a parallel encoded branch when
- * enabled. IPC / RTSP-reconnect remain accepted no-ops. disable-audio
+ * enabled. ipc:// uses nvunixfdsrc. RTSP-reconnect remains an accepted no-op. disable-audio
  * defaults TRUE (video-only graphs).
  *
  * file-loop follows DS restart_stream_buf_prob: EOS is dropped, the source is
@@ -884,8 +884,64 @@ static void on_pad_added(GstElement *decodebin, GstPad *pad, gpointer user)
     gst_caps_unref(caps);
 }
 
+static gboolean is_ipc_uri(const gchar *uri)
+{
+    const gchar *scheme = uri ? g_uri_peek_scheme(uri) : NULL;
+    return scheme && g_ascii_strcasecmp(scheme, "ipc") == 0;
+}
+
+static gchar *ipc_path_from_uri(const gchar *uri)
+{
+    GUri *parsed = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
+    gchar *path = NULL;
+    if (parsed && g_uri_get_scheme(parsed) &&
+        g_ascii_strcasecmp(g_uri_get_scheme(parsed), "ipc") == 0 &&
+        (!g_uri_get_host(parsed) || !*g_uri_get_host(parsed)) &&
+        !g_uri_get_userinfo(parsed) &&
+        g_uri_get_port(parsed) == -1 && !g_uri_get_query(parsed) &&
+        !g_uri_get_fragment(parsed)) {
+        const gchar *value = g_uri_get_path(parsed);
+        if (value && value[0] == '/' && value[1])
+            path = g_strdup(value);
+    }
+    if (parsed)
+        g_uri_unref(parsed);
+    return path;
+}
+
 static gboolean populate_uri_bin(GstNvUriSrcBin *self)
 {
+    if (is_ipc_uri(self->uri)) {
+        gchar *uri_path = ipc_path_from_uri(self->uri);
+        const gchar *path = self->ipc_socket_path ? self->ipc_socket_path : uri_path;
+        if (!uri_path || !path || path[0] != '/' || !path[1]) {
+            GST_ELEMENT_ERROR(self, RESOURCE, SETTINGS, ("Invalid ipc:// socket path"),
+                              ("uri=%s", self->uri));
+            g_free(uri_path);
+            return FALSE;
+        }
+        self->src_elem = gst_element_factory_make("nvunixfdsrc", "nvurisrc_bin_src_elem");
+        if (!self->src_elem) {
+            GST_ELEMENT_ERROR(self, RESOURCE, NOT_FOUND, ("Could not create nvunixfdsrc"),
+                              (NULL));
+            g_free(uri_path);
+            return FALSE;
+        }
+        g_object_set(self->src_elem, "socket-path", path, "connection-attempts",
+                     self->ipc_connection_attempts, "connection-interval",
+                     self->ipc_connection_interval, "buffer-timestamp-copy",
+                     self->ipc_buffer_timestamp_copy, NULL);
+        gst_bin_add(GST_BIN(self), self->src_elem);
+        if (!ghost_src(self, self->src_elem, "vsrc_0", &vsrc_template)) {
+            GST_ELEMENT_ERROR(self, STREAM, FAILED, ("Failed to expose IPC video pad"),
+                              (NULL));
+            g_free(uri_path);
+            return FALSE;
+        }
+        self->video_populated = TRUE;
+        g_free(uri_path);
+        return TRUE;
+    }
     self->src_elem = gst_element_factory_make("uridecodebin", "nvurisrc_bin_src_elem");
     if (!self->src_elem) {
         GST_ELEMENT_ERROR(self, RESOURCE, FAILED, ("Could not create element 'uridecodebin'"),
@@ -1008,10 +1064,23 @@ static void gst_nv_uri_src_bin_set_property(GObject *obj, guint prop_id, const G
 
     switch (prop_id) {
         case PROP_URI:
+            if (self->src_elem && is_ipc_uri(self->uri) !=
+                                      is_ipc_uri(g_value_get_string(value))) {
+                GST_ELEMENT_WARNING(self, RESOURCE, SETTINGS,
+                                    ("Cannot change URI scheme while READY"),
+                                    ("Set the source to NULL before switching to or from ipc://"));
+                break;
+            }
             g_free(self->uri);
             self->uri = g_value_dup_string(value);
-            if (self->src_elem)
+            if (self->src_elem && has_prop(G_OBJECT(self->src_elem), "uri"))
                 g_object_set(self->src_elem, "uri", self->uri, NULL);
+            else if (self->src_elem && is_ipc_uri(self->uri) && !self->ipc_socket_path) {
+                gchar *path = ipc_path_from_uri(self->uri);
+                if (path)
+                    g_object_set(self->src_elem, "socket-path", path, NULL);
+                g_free(path);
+            }
             break;
         case PROP_NUM_EXTRA_SURF:
             self->num_extra_surfaces = g_value_get_uint(value);
@@ -1111,16 +1180,31 @@ static void gst_nv_uri_src_bin_set_property(GObject *obj, guint prop_id, const G
             break;
         case PROP_IPC_BUFFER_TIMESTAMP_COPY:
             self->ipc_buffer_timestamp_copy = g_value_get_boolean(value);
+            if (self->src_elem && has_prop(G_OBJECT(self->src_elem), "buffer-timestamp-copy"))
+                g_object_set(self->src_elem, "buffer-timestamp-copy",
+                             self->ipc_buffer_timestamp_copy, NULL);
             break;
         case PROP_IPC_SOCKET_PATH:
             g_free(self->ipc_socket_path);
             self->ipc_socket_path = g_value_dup_string(value);
+            if (self->src_elem && is_ipc_uri(self->uri)) {
+                gchar *uri_path = ipc_path_from_uri(self->uri);
+                g_object_set(self->src_elem, "socket-path",
+                             self->ipc_socket_path ? self->ipc_socket_path : uri_path, NULL);
+                g_free(uri_path);
+            }
             break;
         case PROP_IPC_CONNECTION_ATTEMPTS:
             self->ipc_connection_attempts = g_value_get_int(value);
+            if (self->src_elem && is_ipc_uri(self->uri))
+                g_object_set(self->src_elem, "connection-attempts",
+                             self->ipc_connection_attempts, NULL);
             break;
         case PROP_IPC_CONNECTION_INTERVAL:
             self->ipc_connection_interval = g_value_get_uint64(value);
+            if (self->src_elem && is_ipc_uri(self->uri))
+                g_object_set(self->src_elem, "connection-interval",
+                             self->ipc_connection_interval, NULL);
             break;
         case PROP_SIMULATE_FPS_INTERVAL_MS:
             self->simulate_fps_interval_ms = g_value_get_uint(value);
