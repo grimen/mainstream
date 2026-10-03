@@ -2,7 +2,7 @@
 
 **Issue:** https://github.com/grimen/mainstream/issues/454
 **Base/branch:** `integration/v0.1` → `packet/454` in its own worktree.
-**Status:** contract and CPU-side test authoring ready; AMD execution and final acceptance pending usable GPU hardware.
+**Status:** AMD acceptance passed on the RX 7900 XT. The registered ctest builds and launches the unmodified app.
 
 ## Inputs and contract
 
@@ -37,3 +37,28 @@
 - Do not read or derive behavior from EULA binaries or anything in `docs/audit/CLOSED-SET.md`; use open headers, Apache call sites, and public documentation.
 - Do not edit `includes/`, `src/libs/surface/nvbufsurface_va.h`, `src/libs/infer/providers/provider.h`, ABI goldens, upstream app source without the formal patch notice, or another packet's tree.
 - Do not turn a missing required model/plugin, false caps, or an incorrect output into a permanent optional SKIP. Do not use an implementation-generated golden as its own oracle.
+
+## CPU draft evidence (2026-09-30)
+
+- Contract oracle was written first; running it against `/dev/null` failed because no flow frames were present. Its self-check rejects visual-only output and reversed flow.
+- The fixture is a seeded 1280×720, eight-frame H.264 clip translated +2 pixels per frame. `tests/fixtures/issue_454/manifest.json` records its SHA-256, seed, dimensions, and tolerances. No model is used.
+- The unchanged upstream app compiles and links with existing CPU test stand-ins. That binary is compile evidence only. `flow_probe.c` observes the named optical-flow and visualization elements through pad probes and checks the open metadata ABI without changing the app. The opt-in runner rejects the stand-in binary and requires a separately built real-runtime app.
+- CPU checks passed: standalone Ninja/CMake configuration and serial CTest (2/2), root Ninja/CMake configuration, `nvdsgst_meta` build, unchanged app compile/link, probe compile with `-Werror`, focused `scaffold_smoke` CTest (1/1), `just lint`, `just boundary`, and `git diff --check`. The acceptance runner returned its named opt-in SKIP. No device workload was run.
+- The 2026-09-30 draft stopped at a named opt-in SKIP and a caller-supplied binary. The AMD section below replaces that path: the shared `tests/CMakeLists.txt` line registers this directory, and the ctest builds the unmodified app itself.
+
+### AMD acceptance
+
+`tests/CMakeLists.txt` registers this directory. `issue_454_amd_accept` is off unless `ISSUE_454_ENABLE_AMD=ON`, so a CPU configure does not SKIP it. The test compiles `src/apps/sample_apps/deepstream-nvof-test/deepstream_nvof_test.c` unchanged, links the HIP `cudaGetDevice` calls, and launches that binary on `tests/fixtures/issue_454/translated_pattern.mp4`. `run_acceptance.py` is not the acceptance test.
+
+Host configure and the serial runs, with `/usr/bin/gcc` and `/usr/bin/pkg-config`:
+
+```sh
+cmake -G Ninja -S src -B build/host \
+  -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ \
+  -DISSUE_454_ENABLE_AMD=ON
+cmake --build build/host --target gstnvof gstnvmultistream gstnvmultistreamtiler \
+  gstnvvideoconvert gstnveglglessink gstnvv4l2dec
+ctest --test-dir build/host -R '^issue_454_amd_accept$' -j1 -V
+```
+
+On 2026-10-04 that ctest passed twice in a row on the RX 7900 XT (PCI 1002:744c, gfx1100, renderD128, HIP ordinal 0). Each run printed `ISSUE_454_DEVICE: name=AMD Radeon RX 7900 XT integrated=0`, eight flow lines on `cuda_device` with increasing HIP hits, visual frames at 1280×720, and one `End of stream`. Frames 1–7 had mean horizontal motion inside the manifest tolerance of 2.0±1.0 and vertical motion inside 0.0±0.75. The contract oracle still rejects visual-only output and a reversed flow.
