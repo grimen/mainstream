@@ -1,0 +1,22 @@
+{
+  "model_id": "issue-461-three-source-app-layout-v1",
+  "canvas": [1280, 720],
+  "rgb_tolerance": 24,
+  "tiles": [
+    {"source_id": 0, "x": 0.0, "y": 0.0, "width": 0.66, "height": 1.0},
+    {"source_id": 1, "x": 0.66, "y": 0.0, "width": 0.34, "height": 0.5},
+    {"source_id": 2, "x": 0.66, "y": 0.5, "width": 0.34, "height": 0.5}
+  ],
+  "probes": [
+    {"name": "source-0-upper", "point": [160, 120], "rgb": [224, 32, 32]},
+    {"name": "source-0-lower", "point": [640, 600], "rgb": [224, 32, 32]},
+    {"name": "source-1", "point": [1080, 180], "rgb": [32, 224, 32]},
+    {"name": "source-2", "point": [1080, 540], "rgb": [32, 32, 224]}
+  ],
+  "background": {
+    "rgb": [0, 0, 0],
+    "area_pixels": 0,
+    "probes": [],
+    "limitation": "The unchanged three-source sample tiles cover the full canvas, so there is no outside-rectangle pixel to sample."
+  }
+}

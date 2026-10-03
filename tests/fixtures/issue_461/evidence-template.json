@@ -1,0 +1,22 @@
+{
+  "synthetic": false,
+  "eos": false,
+  "app_source_sha256": "242bdfa84de7e6910fc6f0bfc80b82d8f4e0458665d43ad6e4561dc2952c1adf",
+  "fixture_manifest_sha256": "8f79ef64ed9ab9106eaf6f9c064ab20d21ecf57a1ddcf69a757b2a528f3b162e",
+  "layout_model_sha256": "d05cc46ad4c4473e3d4f7235ff65dd25c4c6276ebe52ce4cbc5b9a07f8300629",
+  "decoded_frame_sha256": "REPLACE_WITH_DECODED_PPM_SHA256",
+  "runtime": {
+    "device_identity": "",
+    "plugin_identity": "",
+    "caps": "",
+    "memory_type": "",
+    "exact_command": "",
+    "fixture_source_sha256": [
+      "2db4347b899f4ade2ae37fdfab432f1d7051f487e8ef86d75646a9fd151ee656",
+      "91262df79ea0c57d10995a59c14ec8fee89514a788a7d6ab0af3da52797ee960",
+      "1b9e07f028814e8343a57dff06489d5407826b019d053d4e04875aec415ab7cd"
+    ],
+    "input_media_sha256": [],
+    "output_media_sha256": ""
+  }
+}

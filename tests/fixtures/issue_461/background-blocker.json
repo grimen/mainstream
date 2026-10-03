@@ -1,0 +1,15 @@
+{
+  "requirement": "Pixels outside configured rectangles match the configured background.",
+  "status": "owner-blocked",
+  "evidence": {
+    "sample_source_sha256": "710adef8570f3cf19fc68cfed0742ddbb5fe4106938bed0ec744de6ee9bd3b7a",
+    "configuration_surface": "With no --tiles argument, build_custom_layout still installs the hardcoded full-canvas rectangles. --tiles is the opt-in gap.",
+    "coverage_proof": [
+      "N=1: source 0 is full-screen.",
+      "N=2: sources 0 and 1 are each full-screen and overlap.",
+      "N>=3: source 0 covers x=[0,0.66] at full height; sources 1 and 2 cover x=[0.66,1] in the upper and lower halves. Additional sources overlay that full coverage."
+    ],
+    "three_source_uncovered_pixels": 0
+  },
+  "required_owner_action": "AMD acceptance must pass --tiles and must reject a frame from the default full-canvas layout."
+}
