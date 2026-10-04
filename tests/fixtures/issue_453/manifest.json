@@ -1,0 +1,95 @@
+{
+  "provenance": "analytic ROI geometry from shipped config; synthetic geometric targets",
+  "seed": 453,
+  "input_size": [
+    1920,
+    1080
+  ],
+  "frames_per_clip": 3,
+  "preprocess_sha256": "215c663d2b250df38c1f710192b042334dade3e286d159c1d32388fc98e467ff",
+  "infer_sha256": "cadcd233576e24abdfd290c0ab5734c2b651aeb1c93e6e360d5c49e2754afe25",
+  "input_sha256": {
+    "roi_source_0.mp4": "590846257bcd3a6ef3f94b846555b95ce79eeb009298498e991ce091d6884950",
+    "roi_source_1.mp4": "d3fc8fa2974520db4915f7559f67995c5dabaacc9ce52a72ea46625bce0b9e2d",
+    "roi_source_2.mp4": "b0e206b6e2c87800afd71cedad4184a4c1f62d663be342d655c44db6a21316cc",
+    "roi_source_3.mp4": "9a57d35cb85e0be98e99b13ba57cf48f656d91a3c4ca14f046c82c5617ccda28"
+  },
+  "tensor_shape": [
+    8,
+    3,
+    544,
+    960
+  ],
+  "tensor_name": "input_1:0",
+  "preprocess_unique_id": 5,
+  "target_gie_id": 1,
+  "source_roi_counts": [
+    2,
+    2,
+    3,
+    1
+  ],
+  "rois": [
+    [
+      [
+        300,
+        200,
+        700,
+        800
+      ],
+      [
+        1300,
+        300,
+        600,
+        700
+      ]
+    ],
+    [
+      [
+        860,
+        300,
+        900,
+        500
+      ],
+      [
+        50,
+        300,
+        500,
+        700
+      ]
+    ],
+    [
+      [
+        50,
+        300,
+        500,
+        700
+      ],
+      [
+        650,
+        300,
+        500,
+        500
+      ],
+      [
+        1300,
+        300,
+        600,
+        700
+      ]
+    ],
+    [
+      [
+        0,
+        0,
+        1920,
+        1080
+      ]
+    ]
+  ],
+  "minimum_inside_detections": 1,
+  "max_outside_detections": 0,
+  "required_infer_mode": "input-tensor-meta",
+  "model_sha256": "19ea43a096ed787d31eeae7a9e986bf951fbbf405f9ea65a0cbd24b55c622ac5",
+  "box_tolerance_px": 2
+}

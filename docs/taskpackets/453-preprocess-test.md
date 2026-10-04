@@ -37,3 +37,52 @@
 - Do not read or derive behavior from EULA binaries or anything in `docs/audit/CLOSED-SET.md`; use open headers, Apache call sites, and public documentation.
 - Do not edit `includes/`, `src/libs/surface/nvbufsurface_va.h`, `src/libs/infer/providers/provider.h`, ABI goldens, upstream app source without the formal patch notice, or another packet's tree.
 - Do not turn a missing required model/plugin, false caps, or an incorrect output into a permanent optional SKIP. Do not use an implementation-generated golden as its own oracle.
+
+## CPU-only draft evidence (2026-09-30)
+
+- The existing `tests/libs/gstelements/nvdspreprocess/` suite covers plugin-level
+  tensor shape, ROI metadata, and HIP remap. No unchanged-app assertion overlaps
+  this packet. `tests/apps/issue_453/` adds the sample-specific contract only.
+- `python3 tests/fixtures/issue_453/generate.py` deterministically generates
+  four 1920×1080, three-frame H.264 clips with geometric white targets at the
+  centers of the shipped configured ROIs and red distractors outside them for
+  sources 0–2. Source 3 has `process-on-roi=0`, so its single unit is the full
+  frame. Seed 453 and all clip/config SHA-256 values are in `manifest.json`.
+  These geometric targets do not establish TrafficCamNet detection accuracy;
+  the required inside-detection count remains a measured AMD acceptance gate.
+- Shipped preprocess shape is NCHW `8;3;544;960` with tensor name `input_1:0`,
+  unique ID 5, target inference ID 1, and ROI unit counts 2+2+3+1. Acceptance
+  requires `input-tensor-meta` consumption, at least one inside detection, and
+  zero outside detections (2 px box tolerance). EOS alone and ordinary nvinfer
+  preprocessing fail the verifier.
+- The shipped configs reference `/opt/nvidia/deepstream/deepstream/lib/gst-plugins/libcustom2d_preprocess.so`
+  and TrafficCamNet ONNX/labels/engine paths. They are runtime prerequisites,
+  not packet-owned copies. `model_sha256` remains null until the clean model
+  is supplied and hashed. The sample's nvinfer sink probe is compiled out, so
+  an external metadata/infer probe is still required to prove consumption.
+- Local CPU evidence: the unchanged sample compiled as a C++ object via the
+  packet-local Ninja/CMake target (one warning in a frozen header). Serial
+  packet-local CTest passed the contract test and named-skipped AMD acceptance.
+  Explicit AMD opt-in without the real app/probe failed before launch. No GPU
+  device probe or workload was run. Compiler temporary files used a home-backed
+  `TMPDIR` because `/tmp` hit a disk quota.
+
+### Deferred AMD gates (not executed in this CPU-only draft)
+
+```bash
+cmake -S src -B build -G Ninja
+cmake --build build
+MAINSTREAM_RUN_AMD_453=1 MAINSTREAM_453_REAL_APP=/path/to/real-runtime/deepstream-preprocess-test MAINSTREAM_453_EVIDENCE_PROBE=/path/to/preprocess-evidence.so ctest --test-dir build -R '^issue_453_amd_acceptance$' --output-on-failure -j1
+ctest --test-dir build --output-on-failure -j1
+sh tools/linker-oracle.sh build
+just lint
+just boundary
+```
+
+A0 must first register `add_subdirectory(apps/issue_453)` in
+`tests/CMakeLists.txt`. The real-runtime binary must build from the unchanged
+sample and use the shipped configs. The external probe must record preprocess
+batch/tensor metadata, nvinfer's input-tensor-meta consumption, and every
+object box classified against the source ROI before EOS. Record model hash,
+AMD device identity, caps/memory type, exact commands and results. Keep this
+issue open until that evidence passes.

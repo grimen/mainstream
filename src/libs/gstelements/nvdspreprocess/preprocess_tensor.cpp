@@ -864,7 +864,17 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
         const size_t count = std::min(capacity, all_rois.size() - start);
         std::vector<SelectedRoi> rois(all_rois.begin() + start, all_rois.begin() + start + count);
         int N = 0, C = 0, H = 0, W = 0;
-        shape_from_cfg(cfg, (int)rois.size(), &N, &C, &H, &W);
+        const int live = (int)rois.size();
+        shape_from_cfg(cfg, live, &N, &C, &H, &W);
+        /* network-input-shape's batch is the tensor the sample config names.
+         * A short mux batch clamps N to the ROIs in hand (the unit-test
+         * contract). The open custom-lib path still publishes that configured
+         * batch: unused slots repeat the first real ROI so N stays equal to
+         * the ROI meta count the infer bridge requires, and a repeated crop
+         * stays inside that ROI. */
+        if (!cfg->custom_lib_path.empty() && cfg->network_input_shape.size() >= 4 &&
+            cfg->network_input_shape[0] > N)
+            N = cfg->network_input_shape[0];
         int nchw = cfg->network_input_order != 1;
         int bgr = cfg->network_color_format == 1;
         int gray = cfg->network_color_format == 2;
@@ -889,7 +899,7 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
             if (nvdspreprocess_hip_alloc(&priv->ptr, float_bytes) == 0) {
                 priv->on_device = 1;
                 hip_ok = 1;
-                for (int i = 0; i < N; i++) {
+                for (int i = 0; i < live; i++) {
                     GstVideoFrame *input = &views.frames[rois[i].batch_id];
                     GstVideoFormat fmt = GST_VIDEO_FRAME_FORMAT(input);
                     int hip_fmt = fmt == GST_VIDEO_FORMAT_RGBA ? NVDSPREPROCESS_FMT_RGBA
@@ -959,7 +969,7 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
                 try_roi_gather_rgba(&views.frames[rois[0].batch_id], boxes, H, W,
                                     (float *)priv->ptr, C, nchw, bgr, gray, scale,
                                     cfg->offsets) != 0) {
-                for (int i = 0; i < N; i++) {
+                for (int i = 0; i < live; i++) {
                     host_fill_roi(&views.frames[rois[i].batch_id], &rois[i].bounds,
                                   (float *)priv->ptr +
                                       (size_t)i * (size_t)C * (size_t)H * (size_t)W,
@@ -986,6 +996,12 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
             }
             else
                 memcpy(host_tensor.data(), priv->ptr, nfloat * sizeof(float));
+            if (N > live) {
+                const size_t stride = (size_t)C * (size_t)H * (size_t)W;
+                for (int i = live; i < N; i++)
+                    memcpy(host_tensor.data() + (size_t)i * stride, host_tensor.data(),
+                           stride * sizeof(float));
+            }
             for (size_t i = 0; i < rois.size(); i++) {
                 croi[i].source_id = rois[i].frame ? (int)rois[i].frame->source_id : 0;
                 croi[i].frame_num = rois[i].frame ? (int)rois[i].frame->frame_num : 0;
@@ -1117,6 +1133,8 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
             }
             bmeta->roi_vector.push_back(rm);
         }
+        while ((int)bmeta->roi_vector.size() < N && !bmeta->roi_vector.empty())
+            bmeta->roi_vector.push_back(bmeta->roi_vector[0]);
 
         pending.payloads.push_back(bmeta);
     }

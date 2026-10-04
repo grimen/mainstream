@@ -309,11 +309,17 @@ gboolean nvdspreprocess_cfg_parse(NvDsPreprocessCfg *cfg, const char *path)
         ok = parse_ini(cfg, path);
     const bool sequence = cfg->custom_tensor_function == "CustomSequenceTensorPreparation" &&
                           !cfg->custom_lib_path.empty() && cfg->custom_transform_function.empty();
+    /* CustomTensorPreparation is the in-tree open ABI (initLib /
+     * CustomAsyncTransformation / CustomTensorPreparation). Only a different
+     * callback name is the historical CUDA NvBufSurface ABI, which stays rejected. */
+    const bool open_abi = cfg->custom_tensor_function == "CustomTensorPreparation" &&
+                          !cfg->custom_lib_path.empty();
     if (sequence) {
         cfg->sequence_custom = TRUE;
     }
-    else if (!cfg->custom_lib_path.empty() || !cfg->custom_tensor_function.empty() ||
-             !cfg->custom_transform_function.empty()) {
+    else if (!open_abi &&
+             (!cfg->custom_lib_path.empty() || !cfg->custom_tensor_function.empty() ||
+              !cfg->custom_transform_function.empty())) {
         const char *key = "custom-lib-path";
         if (!cfg->custom_tensor_function.empty())
             key = "custom-tensor-preparation-function";
@@ -365,18 +371,20 @@ gboolean nvdspreprocess_cfg_parse(NvDsPreprocessCfg *cfg, const char *path)
         }
     }
     if (ok && !cfg->custom_lib_path.empty()) {
-        if (cfg->custom_tensor_function != "CustomTensorPreparation") {
+        /* Sequence keeps its own function name and does not require the .so
+         * at parse time. The open ABI still requires CustomTensorPreparation. */
+        if (!cfg->sequence_custom && cfg->custom_tensor_function != "CustomTensorPreparation") {
             g_warning("nvdspreprocess: custom tensor function must be CustomTensorPreparation");
             cfg->error_reason = "custom tensor function must be CustomTensorPreparation";
             ok = FALSE;
         }
-        if (ok && !cfg->custom_transform_function.empty() &&
+        if (ok && !cfg->sequence_custom && !cfg->custom_transform_function.empty() &&
             cfg->custom_transform_function != "CustomAsyncTransformation") {
             g_warning("nvdspreprocess: custom transform function must be CustomAsyncTransformation");
             cfg->error_reason = "custom transform function must be CustomAsyncTransformation";
             ok = FALSE;
         }
-        if (ok) {
+        if (ok && !cfg->sequence_custom) {
             std::string lib = cfg->custom_lib_path;
             if (lib[0] != '/') {
                 std::string dir(path);

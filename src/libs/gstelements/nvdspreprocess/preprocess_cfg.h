@@ -53,9 +53,6 @@ struct NvDsPreprocessCfg {
     /* CustomSequenceTensorPreparation is a real 5D sequence path. Any other
      * custom callback keeps the historical CUDA ABI rejection. */
     gboolean sequence_custom = FALSE;
-    std::string custom_lib_path;
-    std::string custom_tensor_function;
-    std::string custom_transform_function;
     std::vector<std::pair<std::string, std::string>> user_configs;
     std::string error_reason;
     int test_fail_after_chunks = -1; /* internal failure injection; not a config key */
