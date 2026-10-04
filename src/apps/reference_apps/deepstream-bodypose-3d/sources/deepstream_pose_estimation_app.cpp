@@ -1258,34 +1258,77 @@ done:
   return ret;
 }
 
+/* mainstream change (#464): uridecodebin on AMD does not advertise
+ * memory:NVMM, and nvstreammux only accepts that feature. Feed the decoder
+ * into nvvideoconvert. The bin ghost pad already targets that convert.
+ * Rebase record: patches/issue-464-amd-source.patch */
+static void
+link_decoder_to_nvmm (GstPad * decoder_src_pad, GstElement * source_bin)
+{
+  GstElement *convert = (GstElement *) g_object_get_data (G_OBJECT (source_bin),
+      "nvmm-convert");
+  GstPad *sinkpad;
+
+  if (!convert)
+    return;
+  sinkpad = gst_element_get_static_pad (convert, "sink");
+  if (!sinkpad)
+    return;
+  if (!gst_pad_is_linked (sinkpad) &&
+      gst_pad_link (decoder_src_pad, sinkpad) != GST_PAD_LINK_OK)
+    g_printerr ("Failed to link decoder src pad to nvvideoconvert\n");
+  gst_object_unref (sinkpad);
+}
+
+static gboolean
+pad_is_video (GstCaps * caps)
+{
+  const GstStructure *str;
+  const gchar *name;
+
+  if (!caps || gst_caps_is_empty (caps) || gst_caps_is_any (caps))
+    return FALSE;
+  str = gst_caps_get_structure (caps, 0);
+  if (!str)
+    return FALSE;
+  name = gst_structure_get_name (str);
+  return name && !strncmp (name, "video", 5);
+}
+
+static GstPadProbeReturn
+decoder_caps_probe (GstPad * pad, GstPadProbeInfo * info, gpointer data)
+{
+  GstCaps *caps = NULL;
+
+  if (GST_EVENT_TYPE (GST_PAD_PROBE_INFO_EVENT (info)) != GST_EVENT_CAPS)
+    return GST_PAD_PROBE_OK;
+  gst_event_parse_caps (GST_PAD_PROBE_INFO_EVENT (info), &caps);
+  if (!pad_is_video (caps))
+    return GST_PAD_PROBE_OK;
+  link_decoder_to_nvmm (pad, (GstElement *) data);
+  return GST_PAD_PROBE_REMOVE;
+}
+
 static void
 cb_newpad (GstElement * decodebin, GstPad * decoder_src_pad, gpointer data)
 {
-  g_print ("In cb_newpad\n");
-  GstCaps *caps = gst_pad_get_current_caps (decoder_src_pad);
-  const GstStructure *str = gst_caps_get_structure (caps, 0);
-  const gchar *name = gst_structure_get_name (str);
+  GstCaps *caps;
   GstElement *source_bin = (GstElement *) data;
-  GstCapsFeatures *features = gst_caps_get_features (caps, 0);
 
-  /* Need to check if the pad created by the decodebin is for video and not
-   * audio. */
-  if (!strncmp (name, "video", 5)) {
-    /* Link the decodebin pad only if decodebin has picked nvidia
-     * decoder plugin nvdec_*. We do this by checking if the pad caps contain
-     * NVMM memory features. */
-    if (gst_caps_features_contains (features, GST_CAPS_FEATURES_NVMM)) {
-      /* Get the source bin ghost pad */
-      GstPad *bin_ghost_pad = gst_element_get_static_pad (source_bin, "src");
-      if (!gst_ghost_pad_set_target (GST_GHOST_PAD (bin_ghost_pad),
-              decoder_src_pad)) {
-        g_printerr ("Failed to link decoder src pad to source bin ghost pad\n");
-      }
-      gst_object_unref (bin_ghost_pad);
-    } else {
-      g_printerr ("Error: Decodebin did not pick nvidia decoder plugin.\n");
-    }
+  g_print ("In cb_newpad\n");
+  (void) decodebin;
+  caps = gst_pad_get_current_caps (decoder_src_pad);
+  if (!caps) {
+    gst_pad_add_probe (decoder_src_pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+        decoder_caps_probe, data, NULL);
+    return;
   }
+  if (pad_is_video (caps))
+    link_decoder_to_nvmm (decoder_src_pad, source_bin);
+  else if (!gst_caps_is_fixed (caps))
+    gst_pad_add_probe (decoder_src_pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+        decoder_caps_probe, data, NULL);
+  gst_caps_unref (caps);
 }
 
 static void
@@ -1308,7 +1351,8 @@ decodebin_child_added (GstChildProxy * child_proxy, GObject * object,
 static GstElement *
 create_source_bin (guint index, gchar * uri)
 {
-  GstElement *bin = NULL, *uri_decode_bin = NULL;
+  GstElement *bin = NULL, *uri_decode_bin = NULL, *convert = NULL;
+  GstPad *conv_src = NULL, *ghost = NULL;
   gchar bin_name[16] = { };
 
   g_snprintf (bin_name, 15, "source-bin-%02d", index);
@@ -1320,8 +1364,11 @@ create_source_bin (guint index, gchar * uri)
    * We will use decodebin and let it figure out the container format of the
    * stream and the codec and plug the appropriate demux and decode plugins. */
   uri_decode_bin = gst_element_factory_make ("uridecodebin", "uri-decode-bin");
+  /* mainstream change (#464): ghost the NVMM convert, not the decoder pad.
+   * Rebase record: patches/issue-464-amd-source.patch */
+  convert = gst_element_factory_make ("nvvideoconvert", "nvmm-convert");
 
-  if (!bin || !uri_decode_bin) {
+  if (!bin || !uri_decode_bin || !convert) {
     g_printerr ("One element in source bin could not be created.\n");
     return NULL;
   }
@@ -1336,16 +1383,17 @@ create_source_bin (guint index, gchar * uri)
   g_signal_connect (G_OBJECT (uri_decode_bin), "child-added",
       G_CALLBACK (decodebin_child_added), bin);
 
-  gst_bin_add (GST_BIN (bin), uri_decode_bin);
+  gst_bin_add_many (GST_BIN (bin), uri_decode_bin, convert, NULL);
+  g_object_set_data (G_OBJECT (bin), "nvmm-convert", convert);
 
-  /* We need to create a ghost pad for the source bin which will act as a proxy
-   * for the video decoder src pad. The ghost pad will not have a target right
-   * now. Once the decode bin creates the video decoder and generates the
-   * cb_newpad callback, we will set the ghost pad target to the video decoder
-   * src pad. */
-  if (!gst_element_add_pad (bin, gst_ghost_pad_new_no_target ("src",
-              GST_PAD_SRC))) {
+  conv_src = gst_element_get_static_pad (convert, "src");
+  ghost = conv_src ? gst_ghost_pad_new ("src", conv_src) : NULL;
+  if (conv_src)
+    gst_object_unref (conv_src);
+  if (!ghost || !gst_element_add_pad (bin, ghost)) {
     g_printerr ("Failed to add ghost pad in source bin\n");
+    if (ghost)
+      gst_object_unref (ghost);
     return NULL;
   }
 
@@ -1708,19 +1756,28 @@ are published to the message broker.",
     g_printerr ("Nvtracker could not be created. Exiting.\n");
     return -1;
   }
-  g_object_set (G_OBJECT(tracker), "ll-lib-file",
-      "/opt/nvidia/deepstream/deepstream/lib/libnvds_nvmultiobjecttracker.so",
-      NULL);
+  /* mainstream change (#464): the closed NvMultiObjectTracker stays the
+   * default. MAINSTREAM_BODYPOSE_TRACKER_LIB / _CONFIG select the open NvDCF
+   * build. Rebase record: patches/issue-464-amd-source.patch */
+  {
+    const gchar *tracker_lib = g_getenv ("MAINSTREAM_BODYPOSE_TRACKER_LIB");
+    const gchar *tracker_cfg = g_getenv ("MAINSTREAM_BODYPOSE_TRACKER_CONFIG");
 
-  if (!strcmp(_tracker, "accuracy")) {
-    g_object_set(G_OBJECT(tracker), "ll-config-file",
-      "/opt/nvidia/deepstream/deepstream/samples/configs/deepstream-app/config_tracker_NvDCF_accuracy.yml",
-      NULL);
-  }
-  else if (!strcmp(_tracker, "perf")) {
-    g_object_set(G_OBJECT(tracker), "ll-config-file",
-      "/opt/nvidia/deepstream/deepstream/samples/configs/deepstream-app/config_tracker_NvDCF_perf.yml",
-      NULL);
+    if (!tracker_lib || !tracker_lib[0])
+      tracker_lib =
+          "/opt/nvidia/deepstream/deepstream/lib/libnvds_nvmultiobjecttracker.so";
+    g_object_set (G_OBJECT (tracker), "ll-lib-file", tracker_lib, NULL);
+    if (tracker_cfg && tracker_cfg[0]) {
+      g_object_set (G_OBJECT (tracker), "ll-config-file", tracker_cfg, NULL);
+    } else if (_tracker && !strcmp (_tracker, "accuracy")) {
+      g_object_set (G_OBJECT (tracker), "ll-config-file",
+          "/opt/nvidia/deepstream/deepstream/samples/configs/deepstream-app/config_tracker_NvDCF_accuracy.yml",
+          NULL);
+    } else if (_tracker && !strcmp (_tracker, "perf")) {
+      g_object_set (G_OBJECT (tracker), "ll-config-file",
+          "/opt/nvidia/deepstream/deepstream/samples/configs/deepstream-app/config_tracker_NvDCF_perf.yml",
+          NULL);
+    }
   }
 
   if (_print_fps){

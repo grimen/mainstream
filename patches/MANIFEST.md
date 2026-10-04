@@ -14,6 +14,7 @@
 | `issue-659-bodypose-payload-schema.patch` | #659 | Private pose structs no longer reuse NvDsJoint. Replay with `git apply patches/issue-659-bodypose-payload-schema.patch`. |
 | `issue-465-file-loop-eos.patch` | #465 | Turn off file-loop so the pinned IPC super-resolution clip reaches EOS. Replay with `git apply patches/issue-465-file-loop-eos.patch`. |
 | `issue-465-sr-customlib-runtime.patch` | #465 | Open the SR custom library when caps are still null, copy caps before truncate so the caller keeps its ref, and hold a buffer ref across the async push. Replay with `git apply patches/issue-465-sr-customlib-runtime.patch`. |
+| `issue-464-amd-source.patch` | #464 | Link uridecodebin through nvvideoconvert so nvstreammux gets memory:NVMM, and honor MAINSTREAM_BODYPOSE_TRACKER_LIB / _CONFIG. Replay with `git apply patches/issue-464-amd-source.patch`. |
 
 The appsrc patch is a zero-context diff to keep the patch inventory whitespace-clean. Replay it with `git apply --unidiff-zero patches/0002-appsrc-appsink-eos.patch` after refreshing the upstream source tree.
 

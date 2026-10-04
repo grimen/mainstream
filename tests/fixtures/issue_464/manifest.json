@@ -1,0 +1,29 @@
+{
+  "contract": "Unmodified deepstream-bodypose-3d tracked person 34-point pose, overlay, JSON, EOS",
+  "clip_sha256": "46a33b968bdeb227346290eb74f1083dd652b33f96abd112fc0832097f5c1474",
+  "app_source_sha256": "4f13ee813d12c4a358bdace4aaa0113f4b5e77abbb8a88b8b9319f654508c872",
+  "peoplenet_config_sha256": "446f9d81fae5ce33272074774546e9dae454c82dce20057aa5e5afdc4896ed6a",
+  "bodypose_config_sha256": "6df7350f16f767c49407b00e8aa1701403b01ca4010d392d55484cdcd9a333ff",
+  "pose_input_impl_sha256": "667b6987050a733a2ec6580877b871f08269e67b6174e33b0effe29eda01af67",
+  "msg_payload_impl_sha256": "73ff9fac2bef43aa7be895b637eafd49fa160f7e305ca5dc4412ed08f58919df",
+  "peoplenet_sha256": "fe9ae9a6ed88b8280fbc983df9d0d00daafba421f06eafb6bc15a65ea4fb2d2a",
+  "bodypose3dnet_sha256": "d1588582817839f22dc5c1abe60d60d249f8379e1769a76d834e16bdc5b55703",
+  "clip": "person-12f.mp4",
+  "width": 320,
+  "height": 180,
+  "frames": 12,
+  "fps": 6,
+  "seed": 464,
+  "keypoints_per_person": 34,
+  "floats_per_keypoint": 4,
+  "minimum_sampled_track_frames": 3,
+  "minimum_overlay_skeleton_segments": 1,
+  "minimum_pose_payloads": 1,
+  "pose_payload_transport": "file-or-memory-broker",
+  "confidence_range": [
+    0.0,
+    1.0
+  ],
+  "payload_pose_tolerance": 0.0001,
+  "numeric_tolerance": "all 34x4 pose3d values finite; confidence inclusive 0..1; sampled track ID exact across at least 3 distinct frames"
+}
