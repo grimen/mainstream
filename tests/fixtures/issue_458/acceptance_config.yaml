@@ -1,0 +1,48 @@
+%YAML 1.2
+---
+name: lidarsource
+type: ds3d::dataloader
+out_caps: ds3d/datamap
+custom_lib_path: libnvds_lidarfileread.so
+custom_create_function: createLidarFileLoader
+config_body:
+  data_config_file: lidar_data_list.yaml
+  points_num: 204800
+  lidar_datatype: FP32
+  mem_type: cpu
+  gpu_id: 0
+  mem_pool_size: 4
+  output_datamap_key: DS3D::LidarXYZI
+  file_loop: False
+---
+name: lidarfilter
+type: ds3d::datafilter
+in_caps: ds3d/datamap
+out_caps: ds3d/datamap
+config_body:
+  in_streams: [lidar]
+  model_inputs:
+    - name: points
+      datatype: FP32
+      shape: [1, 204800, 4]
+    - name: num_points
+      datatype: INT32
+      shape: [1]
+  model_outputs:
+    - name: output_boxes
+      datatype: FP32
+      shape: [1, 1, 9]
+    - name: num_boxes
+      datatype: INT32
+      shape: [1]
+  onnx_file: pointpillars.onnx
+  gpu_id: 0
+  input_tensor_mem_type: GpuCuda
+  labels:
+    - Vehicle
+    - Pedestrain
+    - Cyclist
+  postprocess_nms_iou_thresh: 0.2
+  postprocess_pre_nms_top_n: 4096
+  postprocess_score_thresh: 0.4
+  filter_input_datamap_key: DS3D::LidarXYZI

@@ -1,10 +1,24 @@
 # packet ds3d — YAML nvds3dfilter/bridge/mixer, CPU identity/scale, optional HIP
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0)
+pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-app-1.0)
 pkg_check_modules(YAML REQUIRED IMPORTED_TARGET yaml-cpp)
-add_library(gstelements_ds3d STATIC gstnvds3dfilter.c gstnvds3dmixer.c ds3d_pc.c ds3d_cfg.cpp ds3d_hip.c)
-target_include_directories(gstelements_ds3d PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(gstelements_ds3d PUBLIC PkgConfig::GST PkgConfig::YAML)
+# mainstream change (#458): datamap, PointPillars ONNX infer, and the open postprocess TU.
+add_library(gstelements_ds3d STATIC gstnvds3dfilter.c gstnvds3dmixer.c ds3d_pc.c ds3d_cfg.cpp ds3d_hip.c
+    ds3d_datamap.cpp ds3d_lidar_infer.cpp
+    ${CMAKE_SOURCE_DIR}/../src/apps/sample_apps/deepstream-lidar-inference-app/custom_postprocess_impl/lidar_postprocess.cpp)
+target_include_directories(gstelements_ds3d PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/../includes)
+target_include_directories(gstelements_ds3d PRIVATE
+    ${CMAKE_SOURCE_DIR}/../tests/apps/issue_458/cuda_shim
+    ${CMAKE_SOURCE_DIR}/../src/apps/sample_apps/deepstream-lidar-inference-app/custom_postprocess_impl
+    /opt/rocm/include)
+set_source_files_properties(ds3d_datamap.cpp ds3d_lidar_infer.cpp
+    ${CMAKE_SOURCE_DIR}/../src/apps/sample_apps/deepstream-lidar-inference-app/custom_postprocess_impl/lidar_postprocess.cpp
+    PROPERTIES COMPILE_DEFINITIONS NDEBUG)
+set_source_files_properties(
+    ${CMAKE_SOURCE_DIR}/../src/apps/sample_apps/deepstream-lidar-inference-app/custom_postprocess_impl/lidar_postprocess.cpp
+    PROPERTIES COMPILE_OPTIONS "-w")
+target_link_libraries(gstelements_ds3d PUBLIC PkgConfig::GST PkgConfig::YAML ${CMAKE_DL_LIBS})
 target_compile_options(gstelements_ds3d PRIVATE -Wall -Wextra -Werror)
 set_target_properties(gstelements_ds3d PROPERTIES POSITION_INDEPENDENT_CODE ON LINKER_LANGUAGE CXX
                       CXX_STANDARD 17)

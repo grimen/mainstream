@@ -1,0 +1,36 @@
+{
+  "contract": "grimen/mainstream#458",
+  "source": {
+    "app_sha256": "3659a203209a1d1893a2d8de88770348c5a7cc53872cc10cb651398a69dccfbb",
+    "config_sha256": "4f8089a87f0e63243e482617814a4c0cdbac1cbada0c043c3d02752ef1b8c2b8",
+    "list_sha256": "e44ca08036f020a6ba534563d5303426ce1868824497ba9fca8726150a378140",
+    "point_cloud_files": ["102.bin", "103.bin"],
+    "attached_frame_points_per_frame": 204800,
+    "attached_frame_points_provenance": "fixedPointsNum defaults true in lidar_file_config.h; loader wraps the zero-padded configured capacity, not raw file point count",
+    "frame_count": 2,
+    "point_dimensions": 4,
+    "file_loop": false
+  },
+  "acceptance_sha256": {
+    "config": "1c78159a57b06fc12ffe4959254409b88d87012bfe962cd399828c91a13eac32",
+    "data_list": "de1e9e4fe83b90df2bd258f6ec6a6a026067ecff83e227ace9b009a7c4f72fc8",
+    "102.bin": "2c38d40b21ae37b4f3e4e6a88d65fa2a58f9a1a884c0b5b3b9739290c84d5da5",
+    "103.bin": "7d4c3947d3bd99cae1f6d8861bc4dd46f815d43ea15fb933ec8eda8be150aaa7",
+    "pointpillars.onnx": "1ccba463ccb64b31404ec79cca81ac59fd35850e1b538c883c7e4284881b6aee"
+  },
+  "model": {
+    "name": "PointPillars ONNX",
+    "input_points_shape": [1, 204800, 4],
+    "output_boxes_shape": [1, 393216, 9]
+  },
+  "oracle": {
+    "source_datamap_each_frame": true,
+    "filter_datamap_each_frame": true,
+    "minimum_boxes_across_sample": 1,
+    "all_box_coordinates_and_scores_finite": true,
+    "positive_box_dimensions": true,
+    "score_range": [0.0, 1.0],
+    "eos_count": 1
+  },
+  "missing_inputs": "Committed Triton config and data list stay at source.*. acceptance_sha256 pins the AMD config, list, clouds, and open ONNX launched by the test."
+}

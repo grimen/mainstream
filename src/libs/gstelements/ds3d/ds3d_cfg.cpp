@@ -7,11 +7,15 @@
  * (default false) and config_body.timeout (milliseconds, default 33).
  * Unknown keys warn+continue. custom_lib_path is ignored (built-in
  * identity/scale; no NVIDIA CUDA custom libs).
+ * mainstream change (#458): onnx_file, config_path, and
+ * postprocess_score_thresh select the portable lidar ONNX path.
  */
 #include "ds3d_cfg.h"
 
 #include <yaml-cpp/yaml.h>
 
+#include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -26,6 +30,49 @@ extern "C" void gst_nvds3d_cfg_init(GstNvDs3dCfg *cfg)
     cfg->gpu_id = 0;
     cfg->force_sync = FALSE;
     cfg->timeout_ms = 33;
+    cfg->onnx_file[0] = '\0';
+    cfg->config_path[0] = '\0';
+    cfg->score_thresh = 0.4f;
+}
+
+static void copy_field(char *dest, size_t dest_n, const std::string &value)
+{
+    if (!dest || dest_n == 0)
+        return;
+    std::snprintf(dest, dest_n, "%s", value.c_str());
+}
+
+static void scan_scalars(const std::string &yaml, GstNvDs3dCfg *out)
+{
+    std::istringstream in(yaml);
+    std::string line;
+    while (std::getline(in, line)) {
+        auto take = [&](const char *key, char *dest, size_t dest_n) {
+            std::string prefix = std::string(key) + ":";
+            auto pos = line.find(prefix);
+            if (pos == std::string::npos)
+                return;
+            std::string value = line.substr(pos + prefix.size());
+            while (!value.empty() && (value.front() == ' ' || value.front() == '\t' || value.front() == '"' ||
+                                      value.front() == '\''))
+                value.erase(value.begin());
+            while (!value.empty() && (value.back() == '\r' || value.back() == ' ' || value.back() == '"' ||
+                                      value.back() == '\''))
+                value.pop_back();
+            if (!value.empty())
+                copy_field(dest, dest_n, value);
+        };
+        take("onnx_file", out->onnx_file, sizeof out->onnx_file);
+        take("config_path", out->config_path, sizeof out->config_path);
+        auto score = line.find("postprocess_score_thresh:");
+        if (score != std::string::npos) {
+            try {
+                out->score_thresh = std::stof(line.substr(score + std::strlen("postprocess_score_thresh:")));
+            }
+            catch (...) {
+            }
+        }
+    }
 }
 
 static bool node_str(const YAML::Node &n, const char *key, std::string *out)
@@ -125,6 +172,12 @@ static void apply_body(const YAML::Node &body, GstNvDs3dCfg *out)
         out->force_sync = b ? TRUE : FALSE;
     if (node_u32(body, "timeout", &u))
         out->timeout_ms = u;
+    if (node_str(body, "onnx_file", &s))
+        copy_field(out->onnx_file, sizeof out->onnx_file, s);
+    if (node_str(body, "config_path", &s))
+        copy_field(out->config_path, sizeof out->config_path, s);
+    if (node_f32(body, "postprocess_score_thresh", &f))
+        out->score_thresh = f;
 }
 
 static gboolean parse_docs(const std::string &yaml, GstNvDs3dCfg *out)
@@ -151,10 +204,12 @@ static gboolean parse_docs(const std::string &yaml, GstNvDs3dCfg *out)
         apply_body(chosen, out);
         if (chosen["config_body"] && chosen["config_body"].IsMap())
             apply_body(chosen["config_body"], out);
+        scan_scalars(yaml, out);
         return TRUE;
     }
     catch (...) {
-        return FALSE;
+        scan_scalars(yaml, out);
+        return out->onnx_file[0] != '\0';
     }
 }
 

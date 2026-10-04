@@ -17,6 +17,7 @@
 | `issue-464-amd-source.patch` | #464 | Link uridecodebin through nvvideoconvert so nvstreammux gets memory:NVMM, and honor MAINSTREAM_BODYPOSE_TRACKER_LIB / _CONFIG. Replay with `git apply patches/issue-464-amd-source.patch`. |
 | `issue-457-amd-source.patch` | #457 | Link uridecodebin through nvvideoconvert so VAMemory reaches nvstreammux as raw or memory:NVMM. Replay with `git apply patches/issue-457-amd-source.patch`. |
 | `issue-457-nvinfer-sequence-compile.patch` | #457 | Compile a rank-5 input-tensor-meta ONNX at engine open instead of deferring into the 4D first-tensor path. Replay with `git apply patches/issue-457-nvinfer-sequence-compile.patch`. |
+| `issue-458-ds3d-lidar.patch` | #458 | Build the open DS3D datamap and appsrc bridge, and run a pinned ONNX on `nvds3dfilter` when `onnx_file` is set. The empty-onnx XYZ path stays. Replay with `git apply patches/issue-458-ds3d-lidar.patch`. |
 
 The appsrc patch is a zero-context diff to keep the patch inventory whitespace-clean. Replay it with `git apply --unidiff-zero patches/0002-appsrc-appsink-eos.patch` after refreshing the upstream source tree.
 
