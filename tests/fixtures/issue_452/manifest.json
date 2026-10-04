@@ -1,0 +1,23 @@
+{
+  "contract_source": "unmodified sample configs, inferserver PGIE output names, Resnet parser, sample label tables",
+  "seed": 452,
+  "float_tolerance": {"absolute": 0.00001, "relative": 0.0001},
+  "stages": [
+    {"gie_id": 1, "scope": "frame", "model": "Primary_Detector", "layers": [
+      {"name": "output_cov/Sigmoid:0", "dims": [4, 34, 60]},
+      {"name": "output_bbox/BiasAdd:0", "dims": [16, 34, 60]}
+    ]},
+    {"gie_id": 2, "scope": "object", "model": "Secondary_VehicleMake", "layers": [
+      {"name": "predictions/Softmax:0", "dims": [20, 1, 1]}
+    ]},
+    {"gie_id": 3, "scope": "object", "model": "Secondary_VehicleTypes", "layers": [
+      {"name": "predictions/Softmax:0", "dims": [6, 1, 1]}
+    ]}
+  ],
+  "models_sha256": {
+    "Primary_Detector": "f797c618625e69749c57600b5202ecba325a73a807df202a02abd8cd925f4a70",
+    "Secondary_VehicleMake": "f226198bb54268d4535bae3617a4ce3b891eeb57047261e06bf8529f971439f6",
+    "Secondary_VehicleTypes": "37a3696bb4af0415df5e5889f4969a9a4d168a7b50d47e47bbcdba91efa5aed4"
+  },
+  "clip_sha256": "4fe46d3ba9117b5b892e6c629971fd9570210924f8e4c1e72ec8dd71531fe948"
+}

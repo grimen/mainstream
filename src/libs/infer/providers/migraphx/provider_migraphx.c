@@ -1177,6 +1177,137 @@ ProviderStatus provider_probe(ProviderCtx *c, const char *model_path)
     return NV_PROV_OK;
 }
 
+/* MIGraphX program_run does not return ONNX output names (they become
+ * main:#output_N). Tensor consumers match the graph's output names, in
+ * graph order, which is the order program_run returns. */
+static int onnx_pb_varint(const unsigned char *p, size_t n, size_t *i, uint64_t *out)
+{
+    uint64_t v = 0;
+    int shift = 0;
+    while (*i < n && shift <= 63) {
+        unsigned char b = p[(*i)++];
+        v |= (uint64_t)(b & 0x7f) << shift;
+        if ((b & 0x80) == 0) {
+            *out = v;
+            return 1;
+        }
+        shift += 7;
+    }
+    return 0;
+}
+
+static int onnx_pb_take(const unsigned char *p, size_t n, size_t *i, uint32_t *field, int *wire,
+                        const unsigned char **payload, size_t *plen, uint64_t *varint)
+{
+    uint64_t key = 0, len = 0;
+    if (!onnx_pb_varint(p, n, i, &key))
+        return 0;
+    *field = (uint32_t)(key >> 3);
+    *wire = (int)(key & 7);
+    *payload = NULL;
+    *plen = 0;
+    *varint = 0;
+    if (*wire == 0)
+        return onnx_pb_varint(p, n, i, varint);
+    if (*wire == 1) {
+        if (*i + 8 > n)
+            return 0;
+        *i += 8;
+        return 1;
+    }
+    if (*wire == 5) {
+        if (*i + 4 > n)
+            return 0;
+        *i += 4;
+        return 1;
+    }
+    if (*wire != 2 || !onnx_pb_varint(p, n, i, &len) || len > n - *i)
+        return 0;
+    *payload = p + *i;
+    *plen = (size_t)len;
+    *i += (size_t)len;
+    return 1;
+}
+
+static int onnx_pb_message(const unsigned char *p, size_t n, uint32_t want, int index,
+                           const unsigned char **out, size_t *out_n)
+{
+    size_t i = 0;
+    int seen = 0;
+    while (i < n) {
+        uint32_t field = 0;
+        int wire = 0;
+        const unsigned char *payload = NULL;
+        size_t plen = 0;
+        uint64_t varint = 0;
+        if (!onnx_pb_take(p, n, &i, &field, &wire, &payload, &plen, &varint))
+            return 0;
+        if (field == want && wire == 2) {
+            if (seen == index) {
+                *out = payload;
+                *out_n = plen;
+                return 1;
+            }
+            seen++;
+        }
+    }
+    return 0;
+}
+
+static int onnx_value_info_name(const unsigned char *p, size_t n, char *dst, size_t dst_n)
+{
+    size_t i = 0;
+    while (i < n) {
+        uint32_t field = 0;
+        int wire = 0;
+        const unsigned char *payload = NULL;
+        size_t plen = 0;
+        uint64_t varint = 0;
+        if (!onnx_pb_take(p, n, &i, &field, &wire, &payload, &plen, &varint))
+            return 0;
+        if (field == 1 && wire == 2 && payload && plen > 0 && dst_n > 1) {
+            size_t copy = plen < dst_n - 1 ? plen : dst_n - 1;
+            memcpy(dst, payload, copy);
+            dst[copy] = 0;
+            return dst[0] != 0;
+        }
+    }
+    return 0;
+}
+
+static int onnx_graph_output_name(const char *path, int index, char *dst, size_t dst_n)
+{
+    FILE *f;
+    long sz;
+    unsigned char *buf;
+    const unsigned char *graph = NULL, *info = NULL;
+    size_t n = 0, graph_n = 0, info_n = 0;
+    int ok = 0;
+    if (!path || !dst || dst_n < 2 || index < 0)
+        return 0;
+    dst[0] = 0;
+    f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    if (fseek(f, 0, SEEK_END) != 0 || (sz = ftell(f)) <= 0 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return 0;
+    }
+    buf = malloc((size_t)sz);
+    if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+        free(buf);
+        fclose(f);
+        return 0;
+    }
+    fclose(f);
+    n = (size_t)sz;
+    if (onnx_pb_message(buf, n, 7, 0, &graph, &graph_n) &&
+        onnx_pb_message(graph, graph_n, 12, index, &info, &info_n))
+        ok = onnx_value_info_name(info, info_n, dst, dst_n);
+    free(buf);
+    return ok;
+}
+
 ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const ProviderTensor *in,
                             int32_t n_in, ProviderTensor **out, int32_t *n_out)
 {
@@ -1348,8 +1479,20 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
             for (int d = 0; d < nd; d++)
                 c->out.strides[i][d] = tmp[i].strides[d];
         }
-        snprintf(c->out.names[i], sizeof c->out.names[i], "%s",
-                 tmp[i].name ? tmp[i].name : "output");
+        const char *chosen = tmp[i].name ? tmp[i].name : "output";
+        int synthetic = 0;
+        char recovered[64];
+        if (i == 0)
+            synthetic = strcmp(chosen, "output") == 0;
+        else {
+            char placeholder[32];
+            snprintf(placeholder, sizeof placeholder, "output%d", i);
+            synthetic = strcmp(chosen, placeholder) == 0;
+        }
+        if (synthetic && c->cfg.model_path &&
+            onnx_graph_output_name(c->cfg.model_path, i, recovered, sizeof recovered))
+            chosen = recovered;
+        snprintf(c->out.names[i], sizeof c->out.names[i], "%s", chosen);
         c->out.views[i] = tmp[i];
         c->out.views[i].name = c->out.names[i];
         c->out.views[i].shape = c->out.shapes[i];

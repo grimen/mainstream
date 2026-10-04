@@ -1,0 +1,6 @@
+[
+  {"kind": "tensor", "gie_id": 1, "scope": "frame", "layers": [{"name": "output_cov/Sigmoid:0", "dims": [4, 34, 60]}, {"name": "output_bbox/BiasAdd:0", "dims": [16, 34, 60]}]},
+  {"kind": "tensor", "gie_id": 2, "scope": "object", "layers": [{"name": "predictions/Softmax:0", "dims": [20, 1, 1]}]},
+  {"kind": "tensor", "gie_id": 3, "scope": "object", "layers": [{"name": "predictions/Softmax:0", "dims": [6, 1, 1]}]},
+  {"kind": "objects", "count": 1, "labels": {"2": ["Toyota"], "3": ["sedan"]}}
+]
