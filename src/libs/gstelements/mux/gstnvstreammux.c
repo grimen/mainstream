@@ -170,6 +170,8 @@ struct _GstNvStreamMux {
     gboolean no_pipeline_eos;
     guint width;
     guint height;
+    gboolean width_set;  /* property write, distinct from the 1280 default */
+    gboolean height_set; /* property write, distinct from the 720 default */
     gboolean live_source;
     gboolean enable_padding;
     guint gpu_id;
@@ -712,11 +714,32 @@ static guint64 now_ntp_ns(void)
     return (guint64)us * 1000;
 }
 
+/* New nvstreammux (USE_NEW_NVSTREAMMUX=yes) has no output width or height.
+ * Apps such as deepstream-can-orientation-app leave the classic 1280x720
+ * defaults unset and expect each input frame to keep its own size. An
+ * explicit width or height property still wins. Stretching a square frame
+ * onto 1280x720 changes a 45 degree axis. */
+static void mux_output_size(const GstNvStreamMux *mux, guint in_w, guint in_h, guint *w, guint *h)
+{
+    const gchar *new_mux = g_getenv("USE_NEW_NVSTREAMMUX");
+    gboolean passthrough = new_mux && g_strcmp0(new_mux, "yes") == 0;
+    if (passthrough && !mux->width_set)
+        *w = in_w ? in_w : 16u;
+    else
+        *w = mux->width ? mux->width : (in_w ? in_w : 16u);
+    if (passthrough && !mux->height_set)
+        *h = in_h ? in_h : 16u;
+    else
+        *h = mux->height ? mux->height : (in_h ? in_h : 16u);
+}
+
 static GstCaps *make_src_caps(GstNvStreamMux *mux, const GstVideoInfo *in, gboolean nvmm)
 {
     GstVideoFormat fmt = in->finfo ? in->finfo->format : GST_VIDEO_FORMAT_NV12;
-    gint w = mux->width ? (gint)mux->width : (gint)in->width;
-    gint h = mux->height ? (gint)mux->height : (gint)in->height;
+    guint ow = 0, oh = 0;
+    mux_output_size(mux, (guint)in->width, (guint)in->height, &ow, &oh);
+    gint w = (gint)ow;
+    gint h = (gint)oh;
     gint fps_n = in->fps_n ? in->fps_n : 30;
     gint fps_d = in->fps_d ? in->fps_d : 1;
     const gchar *fs = gst_video_format_to_string(fmt);
@@ -807,12 +830,8 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
     NvBufSurfaceColorFormat cfmt;
     if (!gst_nv_mux_format_to_nvbuf(fmt, &cfmt))
         cfmt = NVBUF_COLOR_FORMAT_NV12;
-    guint w = mux->width ? mux->width : (guint)first->mpad->info.width;
-    guint h = mux->height ? mux->height : (guint)first->mpad->info.height;
-    if (w == 0)
-        w = 16;
-    if (h == 0)
-        h = 16;
+    guint w = 0, h = 0;
+    mux_output_size(mux, (guint)first->mpad->info.width, (guint)first->mpad->info.height, &w, &h);
     GstVideoInfo out_info;
     gst_video_info_set_format(&out_info, fmt, (gint)w, (gint)h);
     GstCaps *out_caps = gst_video_info_to_caps(&out_info);
@@ -1986,9 +2005,11 @@ static void gst_nvstreammux_set_property(GObject *obj, guint prop_id, const GVal
             break;
         case PROP_WIDTH:
             mux->width = g_value_get_uint(value);
+            mux->width_set = TRUE;
             break;
         case PROP_HEIGHT:
             mux->height = g_value_get_uint(value);
+            mux->height_set = TRUE;
             break;
         case PROP_LIVE_SOURCE:
             mux->live_source = g_value_get_boolean(value);
@@ -2281,6 +2302,8 @@ static void gst_nvstreammux_init(GstNvStreamMux *mux)
     mux->no_pipeline_eos = DEFAULT_NO_PIPELINE_EOS;
     mux->width = DEFAULT_WIDTH;
     mux->height = DEFAULT_HEIGHT;
+    mux->width_set = FALSE;
+    mux->height_set = FALSE;
     mux->live_source = DEFAULT_LIVE_SOURCE;
     mux->enable_padding = DEFAULT_ENABLE_PADDING;
     mux->gpu_id = DEFAULT_GPU_ID;

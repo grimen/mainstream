@@ -1,0 +1,5 @@
+[
+  {"frame": 0, "angle_deg": 0.0, "display_labels": ["yaw: 0.000"]},
+  {"frame": 1, "angle_deg": 45.0, "display_labels": ["yaw: 45.000"]},
+  {"frame": 2, "angle_deg": 90.0, "display_labels": ["yaw: 90.000"]}
+]

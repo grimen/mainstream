@@ -1,0 +1,33 @@
+{
+  "provenance": "clean-room deterministic axis proxy; shipped NVIDIA can media unavailable in checkout",
+  "seed": 456,
+  "pixel_format": "GREY",
+  "width": 64,
+  "height": 64,
+  "frame_count": 3,
+  "raw_sha256": "8cf2820caf4047edee537e8074b2730d235f6be7cd7a33df76fbea26f72a450b",
+  "shipped_can_archive_sha256": null,
+  "angle_unit": "degrees modulo 180",
+  "tolerance_deg": 5.0,
+  "numeric_tolerance": {
+    "absolute": 0.001,
+    "relative": 0.0
+  },
+  "frames": [
+    {
+      "index": 0,
+      "angle_deg": 0
+    },
+    {
+      "index": 1,
+      "angle_deg": 45
+    },
+    {
+      "index": 2,
+      "angle_deg": 90
+    }
+  ],
+  "shipped_raw_sha256": null,
+  "shipped_frames": null,
+  "shipped_stills": null
+}

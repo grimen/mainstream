@@ -291,6 +291,7 @@ static void surface_meta_free(GstMeta *meta, GstBuffer *buffer)
 }
 
 static const GstMetaInfo *gst_nv_mux_surface_meta_get_info(void);
+static GQuark nvbuf_quark(void);
 
 static gboolean surface_meta_transform(GstBuffer *dest, GstMeta *meta, GstBuffer *src, GQuark type,
                                        gpointer data)
@@ -311,6 +312,12 @@ static gboolean surface_meta_transform(GstBuffer *dest, GstMeta *meta, GstBuffer
     (void)src;
     nm->surf = m->surf;
     nm->owns_ref = m->surf != NULL;
+    /* Buffer copies keep GstMeta but drop mini-object qdata. nvdsvideotemplate
+     * and custom libraries look up "nvbufsurface" on the buffer they receive.
+     * The copied meta owns the extra ref, so this quark must not free it. */
+    if (nm->surf &&
+        gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(dest), nvbuf_quark()) != nm->surf)
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(dest), nvbuf_quark(), nm->surf, NULL);
     return TRUE;
 }
 
