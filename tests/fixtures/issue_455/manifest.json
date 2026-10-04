@@ -1,0 +1,18 @@
+{
+  "contract": "Unmodified deepstream-opencv-test object blur, pre/post dsexample RGBA pixels",
+  "app_source_sha256": "efb1a4dc0744edfe172a9c6893bd2a60ba602af11737a14604643c2ee4ce6277",
+  "config_sha256": "cb78e39b329a426379a53d41f3aa77c228f66fe8ab48f3acab20bbc0399f3b80",
+  "clip_sha256": "466bb00e8bea5623f33828877a5ac3319d72efb81082dc306298ad623ec04f04",
+  "model_sha256": "689f220ccc6894d41676938dad38d98b7175733509b53b07c950f5ab3f1294f5",
+  "clip": "textured-traffic.mp4",
+  "width": 640,
+  "height": 360,
+  "frames": 3,
+  "seed": 455,
+  "minimum_detected_boxes": 1,
+  "pixel_channel_scale": 255,
+  "maximum_inside_variance_ratio": 0.65,
+  "minimum_inside_mean_abs_delta": 5.0,
+  "maximum_outside_mean_abs_delta": 5.0,
+  "pixel_measurement": "Raw 0-255 RGB channel values in detected box interiors, excluding 4-pixel borders; outside boxes excludes OSD overlays; pair same-frame RGBA before and after dsexample"
+}

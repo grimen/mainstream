@@ -37,3 +37,7 @@
 - Do not read or derive behavior from EULA binaries or anything in `docs/audit/CLOSED-SET.md`; use open headers, Apache call sites, and public documentation.
 - Do not edit `includes/`, `src/libs/surface/nvbufsurface_va.h`, `src/libs/infer/providers/provider.h`, ABI goldens, upstream app source without the formal patch notice, or another packet's tree.
 - Do not turn a missing required model/plugin, false caps, or an incorrect output into a permanent optional SKIP. Do not use an implementation-generated golden as its own oracle.
+
+## CPU-only draft record (2026-09-30)
+
+The additive `tests/apps/issue_455/` harness compiles the unchanged app to an object, verifies manifest hashes, and tests an independent evidence oracle. A deterministic textured clip is committed under `tests/fixtures/issue_455/`. No AMD path was run. The AMD acceptance CTest is a named default SKIP, and explicit opt-in fails before launching an app because a pinned MIGraphX detector and real same-frame RGBA pad probe (#644) are not yet available. A0 registration is handed off as a one-line `add_subdirectory(apps/issue_455)` change; shared CMake is untouched here. The issue and draft PR remain open/incomplete pending the exact deferred commands in the harness README.
