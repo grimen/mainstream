@@ -1,0 +1,44 @@
+{
+  "contract": "grimen/mainstream#465",
+  "source": {
+    "app_sha256": "6ef9c53cf9d4de75d57f63dff5b926d1d0f8bf6d2ba3dba9a6dd0c195c572c15",
+    "sr_config_sha256": "fde227f2df18247e64f97b9ba7809e7a5ee848677abf7daa8e7639c9ca14988f",
+    "pgie_config_sha256": "be4304b84a372bc9f51e27dda8a96143a492e1395ec48cb80d05e8cce0d6ac6b",
+    "sgie_config_sha256": "c82892365c4ffe94ee2de3fe960e1808b6d3679994026460f6b59a6f3851cf76",
+    "sr_custom_source_sha256": "a8a59dc7a9140fbda3617e9b111d1d7790dc4dd4d096cbaf2d6d1d0b3c27cb50"
+  },
+  "fixture": {
+    "path": "ipc_sr_224.mp4",
+    "sha256": "bf07a32450c6f5eae755d6c07fce1f29f288be28f97bbbf388608578a0559017",
+    "generator": "tests/fixtures/issue_465/gen_fixture.py",
+    "seed": 465,
+    "codec": "h264",
+    "width": 224,
+    "height": 224,
+    "frames": 8,
+    "frame_rate": "8/1"
+  },
+  "oracle": {
+    "expected_server_frames": 8,
+    "expected_client_frames": 8,
+    "sr_scale": 3,
+    "sr_width": 672,
+    "sr_height": 672,
+    "client_all_dmabuf": true,
+    "import_hits_increase_every_frame": true,
+    "host_copy_hits": 0,
+    "server_eos_count": 1,
+    "client_eos_count": 1
+  },
+  "acceptance_sha256": {
+    "real_app": "9b2f9009c2ba99f964589c050ff640e58ec439ac25ffd5f838b16d1331957194",
+    "sr_custom_lib": "b3d513651bd1c104d9ada324d696628b7473b175fc33106a2e2936bf5fa03eea",
+    "super_resolution.onnx": "28b15f5b64507dcdfae92e1d6dab113367517f0bee4baf1515f0dd8b9f3bef24",
+    "unixfd_plugin": "3b64cf1c769e5ef8800c583902a8e25175673078f5ce0f7b02830e63ec9e39df",
+    "super_resolution.onnx.data": "61efa59761dcc1f542cb123a499e8c4a9036102074f3b376873cd74526378a97",
+    "pgie_config": "be4304b84a372bc9f51e27dda8a96143a492e1395ec48cb80d05e8cce0d6ac6b",
+    "sgie_config": "c82892365c4ffe94ee2de3fe960e1808b6d3679994026460f6b59a6f3851cf76",
+    "sr_config": "fde227f2df18247e64f97b9ba7809e7a5ee848677abf7daa8e7639c9ca14988f",
+    "sgie_standin": "a4a131854be4e6faecaba5913ca4f81dcb2cea8164499519c26bf24ae4a8ab31"
+  }
+}

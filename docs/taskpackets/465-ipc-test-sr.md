@@ -37,3 +37,63 @@
 - Do not read or derive behavior from EULA binaries or anything in `docs/audit/CLOSED-SET.md`; use open headers, Apache call sites, and public documentation.
 - Do not edit `includes/`, `src/libs/surface/nvbufsurface_va.h`, `src/libs/infer/providers/provider.h`, ABI goldens, upstream app source without the formal patch notice, or another packet's tree.
 - Do not turn a missing required model/plugin, false caps, or an incorrect output into a permanent optional SKIP. Do not use an implementation-generated golden as its own oracle.
+
+## CPU-only draft evidence (2026-09-30)
+
+- The source/config tree above remains unchanged. The seeded fixture generator creates eight
+  H.264 frames at 224×224 and 8 fps; `tests/fixtures/issue_465/manifest.json` pins its
+  SHA-256, seed, codec, count, dimensions and the five read-only source/config hashes.
+  The oracle expects eight server and client frames, 672×672 SR output (configured 3×),
+  one EOS at each end, DMABUF on every client buffer, one additional import hit per
+  frame, and zero host-copy hits. Mutations for a copy, absent import counter, wrong
+  width and missing EOS fail the oracle.
+- `cmake -S tests/apps/issue_465 -B /home/jonas/Dev/mainstream-465-cpu -G Ninja`,
+  `cmake --build /home/jonas/Dev/mainstream-465-cpu`, and focused `ctest --test-dir
+  /home/jonas/Dev/mainstream-465-cpu --output-on-failure -j1` passed: three CPU
+  cases passed and `issue_465_amd_acceptance` named its explicit opt-in skip.
+  The unchanged app passed `cc -std=gnu11 -fsyntax-only` with the repository's
+  public include path, CPU test stubs and GStreamer C flags. `nix develop --command
+  just lint` and `just boundary` passed. No device workload was run.
+- The acceptance runner verifies SHA-256 pins for the real app, SR custom library,
+  ONNX model and data, Unix-fd plugin and all three configs before launch. These
+  acceptance pins are deliberately null until the real runtime owner supplies and
+  reviews those artifacts. With opt-in enabled, missing or changed pins fail.
+  The external probe requires observable DMABUF memory and runtime-exported
+  `gst_nv_unixfd_import_hits` and `gst_nv_unixfd_host_copy_hits` counters. The
+  current open Unix-fd implementation does not expose the counters, so the
+  no-copy oracle cannot pass on it. Runtime owner follow-up: #654. Its scope and
+  any required counter exports need confirmation by that owner.
+- A0/build-owner handoff: register `tests/apps/issue_465/CMakeLists.txt` from the
+  shared `tests/CMakeLists.txt`. This packet leaves shared registration untouched;
+  full-tree CTest registration remains pending. Full local Ninja/CMake, relevant
+  CTest, linker oracle and AMD execution remain deferred under the CPU-only
+  direction for this draft.
+
+## Exact deferred AMD acceptance commands
+
+After the runtime owner supplies a real unmodified app build, a DMABUF-capable
+Unix-fd plugin with the two probe counters, pinned model/data/configs, and A0
+registers this directory, update every null `acceptance_sha256` entry from
+independently verified artifacts. In the approved AMD execution environment:
+
+```bash
+export ISSUE465_AMD_ACCEPTANCE=1
+export ISSUE465_APP_WORKDIR=/absolute/path/to/unmodified/deepstream-ipc-test-sr
+export ISSUE465_REAL_APP="$ISSUE465_APP_WORKDIR/deepstream_ipc_test_app"
+export ISSUE465_UNIXFD_PLUGIN=/absolute/path/to/real/libgstnvunixfd.so
+export ISSUE465_PLUGIN_DIR=/absolute/path/to/real/gst-plugins
+export ISSUE465_TMP_ROOT=/absolute/path/to/home-backed/tmp
+cmake -S tests/apps/issue_465 -B build/issue_465 -G Ninja
+cmake --build build/issue_465
+ctest --test-dir build/issue_465 -R '^issue_465_amd_acceptance$' --output-on-failure -j1
+cmake -S src -B build -G Ninja
+cmake --build build
+ctest --test-dir build --output-on-failure -j1
+sh tools/linker-oracle.sh build
+just boundary
+nix develop --command just lint
+```
+
+The environment paths above must resolve to independently pinned real artifacts.
+Until the observed frame, memory, import/copy and EOS assertions pass, this packet
+remains an incomplete CPU-only draft and issue #465 stays open.

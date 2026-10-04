@@ -12,6 +12,8 @@
 | `issue-450-vamemory-pad.patch` | #450 | Ask nvv4l2decoder for va-memory and accept the VA pad so the dewarper sample links into nvvideoconvert. Replay with `git apply patches/issue-450-vamemory-pad.patch`. |
 | `issue-451-jpeg-pad.patch` | #451 | Link nvjpegdec's system-memory video pad into nvvideoconvert. Replay with `git apply patches/issue-451-jpeg-pad.patch`. |
 | `issue-659-bodypose-payload-schema.patch` | #659 | Private pose structs no longer reuse NvDsJoint. Replay with `git apply patches/issue-659-bodypose-payload-schema.patch`. |
+| `issue-465-file-loop-eos.patch` | #465 | Turn off file-loop so the pinned IPC super-resolution clip reaches EOS. Replay with `git apply patches/issue-465-file-loop-eos.patch`. |
+| `issue-465-sr-customlib-runtime.patch` | #465 | Open the SR custom library when caps are still null, copy caps before truncate so the caller keeps its ref, and hold a buffer ref across the async push. Replay with `git apply patches/issue-465-sr-customlib-runtime.patch`. |
 
 The appsrc patch is a zero-context diff to keep the patch inventory whitespace-clean. Replay it with `git apply --unidiff-zero patches/0002-appsrc-appsink-eos.patch` after refreshing the upstream source tree.
 

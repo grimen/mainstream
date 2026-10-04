@@ -504,6 +504,17 @@ static GstCaps *gst_nvmultistreamtiler_transform_caps(GstBaseTransform *base,
                               GST_TYPE_INT_RANGE, 1, G_MAXINT, NULL);
         }
     }
+    /* Sink answers are derived from the system-memory src template. The sink
+     * template also accepts memory:NVMM, and a peer that has already fixed
+     * that feature (the IPC super-resolution capsfilter) must still link.
+     * Src answers stay system memory so plain nvdsosd keeps linking. */
+    if (direction != GST_PAD_SINK && !gst_caps_is_any(ret) && !gst_caps_is_empty(ret)) {
+        GstCaps *nvmm = gst_caps_copy(ret);
+        guint m = gst_caps_get_size(nvmm);
+        for (guint j = 0; j < m; j++)
+            gst_caps_set_features(nvmm, j, gst_caps_features_new("memory:NVMM", NULL));
+        gst_caps_append(ret, nvmm);
+    }
     if (filter) {
         GstCaps *f = gst_caps_intersect(ret, filter);
         gst_caps_unref(ret);

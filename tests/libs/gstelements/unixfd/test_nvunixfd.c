@@ -482,6 +482,135 @@ static void test_unlimited_connection_attempts(void)
     unlink(path);
 }
 
+typedef struct {
+    guint count;
+    gboolean nvmm;
+} NvmmRoundtrip;
+
+/* The IPC client capsfilter accepts only memory:NVMM. OSS unixfdsrc forwards
+ * the producer's caps, which are often plain video/x-raw. */
+static GstPadProbeReturn count_nvmm_buffers(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    NvmmRoundtrip *ctx = user;
+    GstCaps *caps;
+    const GstCapsFeatures *features;
+    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
+        return GST_PAD_PROBE_OK;
+    ctx->count++;
+    caps = gst_pad_get_current_caps(pad);
+    features = caps ? gst_caps_get_features(caps, 0) : NULL;
+    if (features && gst_caps_features_contains(features, "memory:NVMM"))
+        ctx->nvmm = TRUE;
+    if (caps)
+        gst_caps_unref(caps);
+    return GST_PAD_PROBE_OK;
+}
+
+static void test_raw_producer_negotiates_nvmm_consumer(void)
+{
+    char path[128];
+    GError *err = NULL;
+    GstElement *sink_pipe, *src_pipe, *fakesink;
+    GstPad *sinkpad;
+    GstBus *sbus, *rbus;
+    GstMessage *msg;
+    NvmmRoundtrip received = {0, FALSE};
+    gboolean sink_eos = FALSE, src_eos = FALSE;
+
+    if (!have_factory("unixfdsrc") || !have_factory("unixfdsink")) {
+        printf("note: no native unixfd for NVMM consumer negotiation\n");
+        return;
+    }
+    snprintf(path, sizeof(path), "/tmp/nvunixfd-nvmm-%d", (int)getpid());
+    unlink(path);
+    sink_pipe = gst_parse_launch("videotestsrc num-buffers=2 is-live=false ! "
+                                 "video/x-raw,format=NV12,width=64,height=64,framerate=10/1 ! "
+                                 "nvunixfdsink name=usink sync=false",
+                                 &err);
+    CHECK(sink_pipe != NULL, "raw producer parses");
+    if (!sink_pipe) {
+        g_clear_error(&err);
+        return;
+    }
+    {
+        GstElement *usink = gst_bin_get_by_name(GST_BIN(sink_pipe), "usink");
+        g_object_set(usink, "socket-path", path, NULL);
+        gst_object_unref(usink);
+    }
+    if (!pipeline_playing(sink_pipe, "nvmm producer")) {
+        gst_object_unref(sink_pipe);
+        unlink(path);
+        printf("SKIP nvmm producer cannot bind\n");
+        return;
+    }
+    src_pipe = gst_parse_launch(
+        "nvunixfdsrc name=usrc ! video/x-raw(memory:NVMM),format=NV12 ! "
+        "fakesink name=fs sync=false",
+        &err);
+    CHECK(src_pipe != NULL, "NVMM consumer parses");
+    if (!src_pipe) {
+        g_clear_error(&err);
+        gst_element_set_state(sink_pipe, GST_STATE_NULL);
+        gst_object_unref(sink_pipe);
+        unlink(path);
+        return;
+    }
+    {
+        GstElement *usrc = gst_bin_get_by_name(GST_BIN(src_pipe), "usrc");
+        g_object_set(usrc, "socket-path", path, "connection-attempts", 20,
+                     "connection-interval", G_GUINT64_CONSTANT(100000), NULL);
+        gst_object_unref(usrc);
+    }
+    fakesink = gst_bin_get_by_name(GST_BIN(src_pipe), "fs");
+    sinkpad = fakesink ? gst_element_get_static_pad(fakesink, "sink") : NULL;
+    if (sinkpad) {
+        gst_pad_add_probe(sinkpad, GST_PAD_PROBE_TYPE_BUFFER, count_nvmm_buffers, &received, NULL);
+        gst_object_unref(sinkpad);
+    }
+    if (fakesink)
+        gst_object_unref(fakesink);
+    if (!pipeline_playing(src_pipe, "nvmm consumer")) {
+        gst_element_set_state(src_pipe, GST_STATE_NULL);
+        gst_element_set_state(sink_pipe, GST_STATE_NULL);
+        gst_object_unref(src_pipe);
+        gst_object_unref(sink_pipe);
+        unlink(path);
+        printf("SKIP nvmm consumer cannot bind\n");
+        return;
+    }
+    rbus = gst_element_get_bus(src_pipe);
+    sbus = gst_element_get_bus(sink_pipe);
+    msg = gst_bus_timed_pop_filtered(rbus, 8 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    if (msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS)
+        src_eos = TRUE;
+    else if (msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+        GError *e = NULL;
+        gchar *dbg = NULL;
+        gst_message_parse_error(msg, &e, &dbg);
+        fprintf(stderr, "nvmm consumer: %s (%s)\n", e ? e->message : "?", dbg ? dbg : "");
+        g_clear_error(&e);
+        g_free(dbg);
+    }
+    if (msg)
+        gst_message_unref(msg);
+    msg = gst_bus_timed_pop_filtered(sbus, 3 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    if (msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS)
+        sink_eos = TRUE;
+    if (msg)
+        gst_message_unref(msg);
+    CHECK(src_eos, "raw producer reaches an NVMM consumer without not-negotiated");
+    CHECK(sink_eos, "raw producer EOS");
+    CHECK(received.count >= 1, "NVMM consumer received a frame");
+    CHECK(received.nvmm, "NVMM consumer caps stay memory:NVMM");
+    gst_element_set_state(src_pipe, GST_STATE_NULL);
+    gst_element_set_state(sink_pipe, GST_STATE_NULL);
+    gst_object_unref(rbus);
+    gst_object_unref(sbus);
+    gst_object_unref(src_pipe);
+    gst_object_unref(sink_pipe);
+    unlink(path);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -490,6 +619,7 @@ int main(int argc, char **argv)
     test_ds_property_names();
     test_property_defaults_and_roundtrip();
     test_unixfd_roundtrip();
+    test_raw_producer_negotiates_nvmm_consumer();
     test_unlimited_wait_can_be_cancelled();
     test_unlimited_connection_attempts();
     if (g_fail) {

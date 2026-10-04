@@ -34,6 +34,22 @@ GST_DEBUG_CATEGORY_STATIC(gst_nv_unixfd_debug);
 #define DEFAULT_CONNECTION_ATTEMPTS -1
 #define DEFAULT_CONNECTION_INTERVAL G_GUINT64_CONSTANT(1000000)
 
+/* #465 probe counters. Import increments only after a DMA-BUF becomes a
+ * device surface. Host-copy increments only when export falls through to the
+ * shm allocator. A successful DMA-BUF export does not increment either. */
+static guint64 gst_nv_unixfd_import_hit_count;
+static guint64 gst_nv_unixfd_host_copy_hit_count;
+
+__attribute__((visibility("default"), used)) guint64 gst_nv_unixfd_import_hits(void)
+{
+    return __atomic_load_n(&gst_nv_unixfd_import_hit_count, __ATOMIC_RELAXED);
+}
+
+__attribute__((visibility("default"), used)) guint64 gst_nv_unixfd_host_copy_hits(void)
+{
+    return __atomic_load_n(&gst_nv_unixfd_host_copy_hit_count, __ATOMIC_RELAXED);
+}
+
 static gboolean have_factory(const char *name)
 {
     GstElementFactory *f = gst_element_factory_find(name);
@@ -145,8 +161,10 @@ static GstPadProbeReturn export_device_surface(GstPad *pad, GstPadProbeInfo *inf
         return GST_PAD_PROBE_OK;
     surf = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(in),
                                      g_quark_from_static_string("nvbufsurface"));
-    if (!surf || surf->memType != NVBUF_MEM_CUDA_DEVICE)
+    if (!surf || surf->memType != NVBUF_MEM_CUDA_DEVICE) {
+        __atomic_add_fetch(&gst_nv_unixfd_host_copy_hit_count, 1, __ATOMIC_RELAXED);
         return GST_PAD_PROBE_OK;
+    }
     if (surf->batchSize != 1 || surf->numFilled != 1) {
         GST_ELEMENT_ERROR(user, RESOURCE, FAILED, ("IPC requires one device frame per buffer"),
                           (NULL));
@@ -600,6 +618,7 @@ static GstPadProbeReturn import_device_surface(GstPad *pad, GstPadProbeInfo *inf
     gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf),
                               g_quark_from_static_string("nvbufsurface"), surf,
                               (GDestroyNotify)nvbuf_fdmap_destroy);
+    __atomic_add_fetch(&gst_nv_unixfd_import_hit_count, 1, __ATOMIC_RELAXED);
     GST_DEBUG_OBJECT(user, "imported DMA-BUF fd %d as device surface", fd);
     return GST_PAD_PROBE_OK;
 }
@@ -645,6 +664,34 @@ static void gst_nv_unixfdsrc_teardown(GstNvUnixFdSrc *self)
     self->built = FALSE;
 }
 
+/* Downstream links only when src caps carry memory:NVMM. Defined below. */
+static GstCaps *nvmm_caps_from(const GstCaps *in);
+
+/* Rewrite CAPS on the inner src before the event reaches the ghost pad.
+ * Ghost accept-caps proxies the original caps to the peer and rejects plain
+ * video/x-raw against a memory:NVMM capsfilter. The ghost-src advertise_nvmm
+ * probe runs only after that check. The GstMemory is unchanged. */
+static GstPadProbeReturn relabel_inner_nvmm(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GstEvent *event;
+    GstCaps *caps;
+    GstCaps *nvmm;
+
+    (void)pad;
+    (void)user;
+    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM))
+        return GST_PAD_PROBE_OK;
+    event = GST_PAD_PROBE_INFO_EVENT(info);
+    if (!event || GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
+        return GST_PAD_PROBE_OK;
+    gst_event_parse_caps(event, &caps);
+    nvmm = nvmm_caps_from(caps);
+    gst_event_unref(event);
+    GST_PAD_PROBE_INFO_DATA(info) = gst_event_new_caps(nvmm);
+    gst_caps_unref(nvmm);
+    return GST_PAD_PROBE_OK;
+}
+
 static gboolean gst_nv_unixfdsrc_build(GstNvUnixFdSrc *self)
 {
     static const char *k_factories[] = {"unixfdsrc", "shmsrc"};
@@ -659,6 +706,14 @@ static gboolean gst_nv_unixfdsrc_build(GstNvUnixFdSrc *self)
         if (!self->inner)
             continue;
         gst_nv_unixfdsrc_apply(self);
+        {
+            GstPad *inner_src = gst_element_get_static_pad(self->inner, "src");
+            if (inner_src) {
+                gst_pad_add_probe(inner_src, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                                  relabel_inner_nvmm, NULL, NULL);
+                gst_object_unref(inner_src);
+            }
+        }
         if (!gst_bin_add(GST_BIN(self), self->inner)) {
             gst_object_unref(self->inner);
             self->inner = NULL;

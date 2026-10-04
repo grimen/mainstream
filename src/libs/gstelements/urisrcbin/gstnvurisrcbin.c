@@ -728,6 +728,25 @@ static GstElement *build_sr_branch(GstNvUriSrcBin *self, GstElement *tail)
     return main_convert;
 }
 
+/* Decoder templates list memory:NVMM ahead of memory:VAMemory. Structure 0
+ * alone therefore misses a VA or DMA-BUF decoder, nvvideoconvert prefers raw
+ * against an ANY sink, and the device surface is destroyed before IPC export.
+ * A host NVMM tag has neither feature, so CPU decode stays on raw memory. */
+static gboolean caps_offer_device_memory(const GstCaps *caps)
+{
+    guint i;
+
+    if (!caps || gst_caps_is_any(caps) || gst_caps_is_empty(caps))
+        return FALSE;
+    for (i = 0; i < gst_caps_get_size(caps); i++) {
+        const GstCapsFeatures *features = gst_caps_get_features(caps, i);
+        if (features && (gst_caps_features_contains(features, "memory:VAMemory") ||
+                         gst_caps_features_contains(features, "memory:DMABuf")))
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static gboolean populate_video(GstNvUriSrcBin *self, GstPad *pad, GstCaps *caps)
 {
     GstPad *sink;
@@ -785,9 +804,7 @@ static gboolean populate_video(GstNvUriSrcBin *self, GstPad *pad, GstCaps *caps)
         }
         /* VA decode must negotiate a device output from nvvideoconvert so
          * its VAMemory buffer reaches HIP without a raw host bridge. */
-        const GstCapsFeatures *input_features = gst_caps_get_features(caps, 0);
-        if (self->nvvidconv && input_features &&
-            gst_caps_features_contains(input_features, "memory:VAMemory")) {
+        if (self->nvvidconv && caps_offer_device_memory(caps)) {
             GstElement *device_caps = gst_element_factory_make("capsfilter", "nvurisrc_bin_nvmm");
             GstCaps *nvmm = gst_caps_from_string("video/x-raw(memory:NVMM),format=(string)NV12");
             if (!device_caps || !nvmm) {

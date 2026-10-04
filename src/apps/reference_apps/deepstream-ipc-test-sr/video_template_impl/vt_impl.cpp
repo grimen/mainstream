@@ -110,6 +110,8 @@ public:
   std::string m_config_file_path;
   cfg_params m_cfgParams;
   unsigned char* m_pYbuf_cuda;
+  /* Set once set_caps delivers real caps. Open-time caps are null. */
+  bool m_caps_ready = false;
 };
 
 // Create Custom Algorithm / Library Context
@@ -122,8 +124,21 @@ extern "C" IDSCustomLibrary *CreateCustomAlgoCtx(DSCustom_CreateParams *params)
 // Set Init Parameters
 bool Algorithm::SetInitParams(DSCustom_CreateParams *params)
 {
-  DSCustomLibraryBase::SetInitParams(params);
-  m_outputThread = new std::thread(&Algorithm::OutputThread, this);
+  /* mainstream change (#465): the loader calls SetInitParams at open with null
+   * caps. DSCustomLibraryBase then dereferences video info that
+   * gst_video_info_from_caps leaves unset. A second call from set_caps must
+   * not start another output thread. Mainstream NVMM surfaces live in buffer
+   * qdata, so OutputThread reads that before the mapped-memory helper.
+   * Rebase record: patches/issue-465-sr-customlib-runtime.patch */
+  if (!params || !params->m_element)
+    return false;
+  m_element = params->m_element;
+  if (params->m_inCaps && params->m_outCaps) {
+    DSCustomLibraryBase::SetInitParams(params);
+    m_caps_ready = true;
+  }
+  if (!m_outputThread)
+    m_outputThread = new std::thread(&Algorithm::OutputThread, this);
   GST_DEBUG(" %d %s", __LINE__, __func__);
 
   return true;
@@ -139,39 +154,40 @@ GstCaps* Algorithm::GetCompatibleCaps (GstPadDirection direction,
   gint i, num, denom;
   const gchar *inputFmt = NULL;
 
+  if (!in_caps || !othercaps || gst_caps_is_empty(in_caps) || gst_caps_is_empty(othercaps))
+    return NULL;
+  gchar *in_text = gst_caps_to_string(in_caps);
+  gchar *other_text = gst_caps_to_string(othercaps);
   printf ("\n----------\ndirection = %d (1=Src, 2=Sink) -> %s:\nCAPS ="
-  " %s\n", direction, __func__, gst_caps_to_string(in_caps));
-  printf ("%s : OTHERCAPS = %s\n", __func__, gst_caps_to_string(othercaps));
+  " %s\n", direction, __func__, in_text);
+  printf ("%s : OTHERCAPS = %s\n", __func__, other_text);
+  g_free(in_text);
+  g_free(other_text);
 
-  othercaps = gst_caps_truncate(othercaps);
-  othercaps = gst_caps_make_writable(othercaps);
+  /* gst_caps_truncate() takes ownership. The videotemplate caller also unrefs
+   * the caps it passed in, so edit a copy. One structure keeps the caller's
+   * object alive and a second unref frees it under the next query. */
+  GstCaps *editable = gst_caps_make_writable(gst_caps_truncate(gst_caps_copy(othercaps)));
+  printf("num_output_caps:%d\n", gst_caps_get_size(editable));
+  printf("in_caps, num_output_caps:%d\n", gst_caps_get_size(in_caps));
 
-  int num_output_caps = gst_caps_get_size (othercaps);
-  printf("num_output_caps:%d\n", num_output_caps);
-  num_output_caps = gst_caps_get_size (in_caps);
-  printf("in_caps, num_output_caps:%d\n", num_output_caps);
-
-  // TODO: Currently it only takes first caps
   s1 = gst_caps_get_structure(in_caps, 0);
-  for (i=0; i<num_output_caps; i++)
+  for (i = 0; i < (gint)gst_caps_get_size(editable); i++)
   {
-    s2 = gst_caps_get_structure(othercaps, i);
+    s2 = gst_caps_get_structure(editable, i);
     inputFmt = gst_structure_get_string (s1, "format");
 
     printf ("InputFMT = %s \n\n", inputFmt);
+    if (!inputFmt)
+      continue;
 
-    // Check for desired color format
     if ((strncmp(inputFmt, FORMAT_NV12, strlen(FORMAT_NV12)) == 0) ||
             (strncmp(inputFmt, FORMAT_RGBA, strlen(FORMAT_RGBA)) == 0))
     {
-      //Set these output caps
-      gst_structure_get_int (s1, "width", &width);
-      gst_structure_get_int (s1, "height", &height);
+      if (!gst_structure_get_int (s1, "width", &width) ||
+          !gst_structure_get_int (s1, "height", &height))
+        break;
 
-      /* otherwise the dimension of the output heatmap needs to be fixated */
-
-      // Here change the width and height on output caps based on the
-      // information provided byt the custom library
       gst_structure_fixate_field_nearest_int(s2, "width", width);
       gst_structure_fixate_field_nearest_int(s2, "height", height);
       if (gst_structure_get_fraction(s1, "framerate", &num, &denom))
@@ -184,18 +200,17 @@ GstCaps* Algorithm::GetCompatibleCaps (GstPadDirection direction,
       gst_structure_set (s2, "height", G_TYPE_INT, (gint)(height) , NULL);
       gst_structure_set (s2, "format", G_TYPE_STRING, inputFmt, NULL);
       GstCapsFeatures *feature = gst_caps_features_new ("memory:NVMM", NULL);
-      gst_caps_set_features (othercaps, 0, feature);
+      gst_caps_set_features (editable, 0, feature);
 
-      result = gst_caps_ref(othercaps);
-      gst_caps_unref(othercaps);
-      printf ("%s : Updated OTHERCAPS = %s \n\n", __func__,
-        gst_caps_to_string(othercaps));
-
+      result = editable;
+      other_text = gst_caps_to_string(result);
+      printf ("%s : Updated OTHERCAPS = %s \n\n", __func__, other_text);
+      g_free(other_text);
       break;
-    } else {
-      continue;
     }
   }
+  if (!result)
+    gst_caps_unref(editable);
   return result;
 }
 
@@ -283,9 +298,10 @@ BufferResult Algorithm::ProcessBuffer (GstBuffer *inbuf)
   GST_DEBUG ("CustomLib: ---> Inside %s frame_num = %d\n", __func__,
   m_frameNum++);
 
-  // Push buffer to process thread for further processing
+  // The async thread pushes this buffer later. DROPPED makes basetransform
+  // release its ref, so hold one until gst_pad_push consumes it.
   PacketInfo packetInfo;
-  packetInfo.inbuf = inbuf;
+  packetInfo.inbuf = gst_buffer_ref(inbuf);
   packetInfo.frame_num = m_frameNum;
 
   // Add custom preprocessing logic if required, here
@@ -352,38 +368,45 @@ void Algorithm::OutputThread(void)
     m_processCV.notify_all();
     lk.unlock();
 
-    NvBufSurface *in_surf = getNvBufSurface (packetInfo.inbuf);
+    NvBufSurface *in_surf = (NvBufSurface *)gst_mini_object_get_qdata(
+        GST_MINI_OBJECT_CAST(packetInfo.inbuf),
+        g_quark_from_static_string("nvbufsurface"));
+    if (!in_surf)
+      in_surf = getNvBufSurface (packetInfo.inbuf);
     batch_meta = gst_buffer_get_nvds_batch_meta (packetInfo.inbuf);
 
     NvDsMetaList * l_frame = NULL;
-    nvds_acquire_meta_lock (batch_meta);
-    for (l_frame = batch_meta->frame_meta_list; l_frame != NULL;
-      l_frame = l_frame->next) {
-      NvDsFrameMeta *frame_meta = (NvDsFrameMeta *) (l_frame->data);
-      for (NvDsMetaList * l_user = frame_meta->frame_user_meta_list;
-        l_user != NULL; l_user = l_user->next) {
-        NvDsUserMeta *user_meta = (NvDsUserMeta *) l_user->data;
-        if (user_meta->base_meta.meta_type != NVDSINFER_TENSOR_OUTPUT_META)
-          continue;
-        NvDsInferTensorMeta *meta = (NvDsInferTensorMeta *) user_meta->user_meta_data;
-        PostProcess_cuda(meta, m_pYbuf_cuda);
-        NvBufSurfaceParams *surParam = &(in_surf->surfaceList[frame_meta->batch_id]);
-        if (surParam->colorFormat == NVBUF_COLOR_FORMAT_NV12 ||
-          surParam->colorFormat == NVBUF_COLOR_FORMAT_NV12_709 ) {
-          if(in_surf->memType == NVBUF_MEM_CUDA_DEVICE)
-            replace_Y(m_pYbuf_cuda, surParam);
+    if (batch_meta && in_surf && in_surf->surfaceList) {
+      nvds_acquire_meta_lock (batch_meta);
+      for (l_frame = batch_meta->frame_meta_list; l_frame != NULL;
+        l_frame = l_frame->next) {
+        NvDsFrameMeta *frame_meta = (NvDsFrameMeta *) (l_frame->data);
+        for (NvDsMetaList * l_user = frame_meta->frame_user_meta_list;
+          l_user != NULL; l_user = l_user->next) {
+          NvDsUserMeta *user_meta = (NvDsUserMeta *) l_user->data;
+          if (user_meta->base_meta.meta_type != NVDSINFER_TENSOR_OUTPUT_META)
+            continue;
+          NvDsInferTensorMeta *meta = (NvDsInferTensorMeta *) user_meta->user_meta_data;
+          PostProcess_cuda(meta, m_pYbuf_cuda);
+          if (frame_meta->batch_id >= in_surf->numFilled)
+            continue;
+          NvBufSurfaceParams *surParam = &(in_surf->surfaceList[frame_meta->batch_id]);
+          if (surParam->colorFormat == NVBUF_COLOR_FORMAT_NV12 ||
+            surParam->colorFormat == NVBUF_COLOR_FORMAT_NV12_709 ) {
+            if(in_surf->memType == NVBUF_MEM_CUDA_DEVICE)
+              replace_Y(m_pYbuf_cuda, surParam);
+          }
         }
       }
+      nvds_release_meta_lock (batch_meta);
     }
-
-    nvds_release_meta_lock (batch_meta);
 
     // Transform IP case
     outSurf = in_surf;
     outBuffer = packetInfo.inbuf;
 
     // Output buffer parameters checking
-    if (outSurf->numFilled != 0)
+    if (m_caps_ready && outSurf && outSurf->surfaceList && outSurf->numFilled != 0)
     {
       g_assert ((guint)m_outVideoInfo.width == outSurf->surfaceList->width);
       g_assert ((guint)m_outVideoInfo.height == outSurf->surfaceList->height);

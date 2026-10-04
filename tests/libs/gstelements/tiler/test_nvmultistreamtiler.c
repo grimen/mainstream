@@ -363,6 +363,37 @@ static void test_yaml_parse_tiler(void)
     gst_object_unref(e);
 }
 
+static GstStaticPadTemplate fixed_nvmm_src_tmpl = GST_STATIC_PAD_TEMPLATE(
+    "src", GST_PAD_SRC, GST_PAD_ALWAYS,
+    GST_STATIC_CAPS("video/x-raw(memory:NVMM), format=(string)NV12, "
+                    "width=(int)672, height=(int)672, framerate=(fraction)30/1"));
+
+/* A peer that already fixed memory:NVMM must link. An unconstrained pad that
+ * later sends an NVMM caps event is not the same check. */
+static void test_fixed_nvmm_peer_links(void)
+{
+    GstElement *tiler = make_tiler();
+    GstPad *sink;
+    GstPad *peer;
+    GstCaps *allowed;
+    gchar *text;
+    if (!tiler)
+        return;
+    sink = gst_element_get_static_pad(tiler, "sink");
+    allowed = gst_pad_query_caps(sink, NULL);
+    text = allowed ? gst_caps_to_string(allowed) : NULL;
+    CHECK(text && strstr(text, "memory:NVMM") != NULL, "tiler sink query offers memory:NVMM");
+    g_free(text);
+    if (allowed)
+        gst_caps_unref(allowed);
+    peer = gst_pad_new_from_static_template(&fixed_nvmm_src_tmpl, "src");
+    gst_pad_set_active(peer, TRUE);
+    CHECK(gst_pad_link(peer, sink) == GST_PAD_LINK_OK, "fixed NVMM peer links to tiler sink");
+    gst_object_unref(peer);
+    gst_object_unref(sink);
+    gst_object_unref(tiler);
+}
+
 /* memory:NVMM is accepted from the mux and dropped on src so plain nvdsosd still links. */
 static void test_nvmm_sink_src_is_system_memory(void)
 {
@@ -399,6 +430,7 @@ int main(int argc, char **argv)
     test_properties_exist();
     test_property_defaults();
     test_two_slot_tiles_host();
+    test_fixed_nvmm_peer_links();
     test_nvmm_sink_src_is_system_memory();
     test_show_source_zooms();
     test_yaml_parse_tiler();
