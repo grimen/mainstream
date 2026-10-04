@@ -2377,8 +2377,12 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     (void)sequence_input;
     /* Shipped preprocess configs omit infer-dims. Filling 640 here makes
      * input-tensor-meta reject the tensor (544x960 on the preprocess sample).
-     * Leave H/W unset and compile that tensor's shape on first use. */
-    int defer_hw = e->cfg.input_tensor_meta && e->cfg.infer_h <= 0 && e->cfg.infer_w <= 0;
+     * Leave H/W unset and compile that tensor's shape on first use.
+     * mainstream change (#457): a rank-5 sequence input already has its
+     * compile shape. Deferring it lands in the 4D first-tensor path and the
+     * 5D run fails. Rebase record: patches/issue-457-nvinfer-sequence-compile.patch */
+    int defer_hw = e->cfg.input_tensor_meta && e->cfg.infer_h <= 0 && e->cfg.infer_w <= 0
+                   && e->shape_len != 5;
     if (e->cfg.infer_c <= 0)
         e->cfg.infer_c = C;
     if (!defer_hw) {
