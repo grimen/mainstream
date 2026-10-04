@@ -21,10 +21,7 @@
 # frame, so every probe line must read "Number of objects = 2 Vehicle Count
 # = 1 Person Count = 1".
 #
-# Known runtime gaps reported as SKIP (the run stops there today):
-#   - app refuses decoder pads without memory:NVMM caps ("Decodebin did not
-#     pick nvidia decoder plugin"): no runtime decoder / nvurisrcbin
-#     negotiates memory:NVMM.
+# Known optional runtime gap reported as SKIP:
 #   - no nvdslogger factory and no stand-in dir (STANDIN_DIR adds
 #     nvdslogger_standin.c's module when the factory is missing).
 # Link-time: gst_nvmessage_* come from gst_nvmessage_standin.c, so "Got EOS
@@ -59,6 +56,8 @@ uri | yml | perf) ;;
 *) usage ;;
 esac
 
+echo "HIP_VISIBLE_DEVICES=${HIP_VISIBLE_DEVICES:-unset}"
+
 [ -x "$BIN" ] || fail "binary not executable: $BIN"
 [ -d "$PLUGIN_DIR" ] || fail "GST plugin dir missing: $PLUGIN_DIR"
 [ -f "$PARSER_LIB" ] || fail "fixed-box parser missing: $PARSER_LIB"
@@ -89,6 +88,14 @@ gen_clip() {
 }
 gen_clip "$work/stream0.mp4" "$F0" 18 640 480 || fail "clip 0 generation failed"
 gen_clip "$work/stream1.mp4" "$F1" 1 320 240 || fail "clip 1 generation failed"
+command -v sha256sum >/dev/null 2>&1 || fail "sha256sum required for fixture provenance"
+echo "FIXTURE: source 0 640x480 10 frames $(sha256sum "$work/stream0.mp4" | cut -d ' ' -f 1)"
+echo "FIXTURE: source 1 320x240 14 frames $(sha256sum "$work/stream1.mp4" | cut -d ' ' -f 1)"
+# The existing app output cannot prove either actual pad caps or backing type.
+# Fail before running acceptance until a real pad/buffer collector is wired in.
+if [ -n "${TEST3_REQUIRE_NVMM_EVIDENCE:-}" ]; then
+    fail "independent NVMM pad/buffer collector not implemented; acceptance cannot run"
+fi
 URI0=file://$work/stream0.mp4
 URI1=file://$work/stream1.mp4
 
@@ -175,7 +182,7 @@ set -e
 cat "$runlog"
 
 if grep -q "Decodebin did not pick nvidia decoder plugin" "$runlog"; then
-    skip "KNOWN-GAP unmodified cb_newpad requires memory:NVMM caps; no runtime decoder or nvurisrcbin negotiates them (see test3_multiuri_* for the same graph)"
+    fail "unmodified cb_newpad rejected decoder caps without memory:NVMM"
 fi
 if grep -q "One element could not be created" "$runlog" &&
     ! gst-inspect-1.0 nvdslogger >/dev/null 2>&1; then
@@ -208,6 +215,7 @@ if [ "$MODE" = "perf" ]; then
     ! grep -q "^End of stream" "$runlog" || fail "PERF_MODE file-loop reached EOS"
     [ "$nframes" -gt "$total" ] ||
         fail "file-loop printed $nframes frame lines, clips hold $total (did not loop)"
+    echo "PERF_STOP: app timeout rc=$rc frames=$nframes clips=$total"
     echo "PASS: unmodified deepstream_test3_host PERF_MODE looped: $nframes frame lines in ${TMO}s"
     exit 0
 fi

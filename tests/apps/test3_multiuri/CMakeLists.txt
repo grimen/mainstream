@@ -3,6 +3,11 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(TEST3_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 get_filename_component(TEST3_REPO_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME test3_nvmm_evidence_contract
+         COMMAND ${Python3_EXECUTABLE} -m unittest -v test_nvmm_evidence.py)
+set_tests_properties(test3_nvmm_evidence_contract PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
 # Detector stand-in: DS custom bbox parser, one vehicle + one person per frame.
 add_library(test3_fixed_bbox_parser SHARED test3_fixed_bbox_parser.cpp)
