@@ -2,14 +2,24 @@
 
 **Issue:** https://github.com/grimen/mainstream/issues/448
 **Base/branch:** `integration/v0.1` → `packet/448` in its own worktree.
-**Status:** contract and CPU-side test authoring ready; AMD execution and final acceptance pending usable GPU hardware.
+**Status:** AMD acceptance landed in #728. A8 decision #710 records the config and residency boundary below.
 
 ## Inputs and contract
 
 - Upstream app/config under test (read-only): `src/apps/sample_apps/deepstream-appsrc-cuda-test/`
 - Existing runtime prerequisites to check, not reimplement inside this packet: #300 surface create, #306 HIP mapping, #347 device residency.
-- Fixture: Generate bounded RGBA, NV12, and I420 raw inputs; use a pinned ONNX detector through MIGraphX.
-- Required behavior: For each format, appsrc negotiates truthful memory:NVMM caps, the appsink receives the expected frame count with object meta, and buffers remain device resident without a per-frame host round-trip.
+- Fixture: Generate bounded RGBA, NV12, and I420 raw inputs. AMD acceptance loads a pinned ONNX through a test-local `dstest_appsrc_config.txt` in the run directory. The shipped `dstest_appsrc_config.txt` stays the NVIDIA ResNet18 reference and is not rewritten. A fixture-config run is not literal shipped-config acceptance.
+- Required behavior: For each format, appsrc negotiates truthful memory:NVMM caps, the appsink receives the expected frame count with object meta, and the appsink branch teed from the nvinfer buffer stays `NVBUF_MEM_CUDA_DEVICE`. The display branch through `nvdsosd` may download to system memory. The child log must name `onnx compiled backend=migraphx target=gpu`.
+
+## A8 decision (#710)
+
+Decided 2026-10-05. This resolves the two ownership conflicts without reopening #448.
+
+1. Config. Permit the unmodified shipped config file plus the pinned test-local config the harness writes next to the app. Do not assign a shipped-config portability change. The NVIDIA `/opt/nvidia` paths are not this host's acceptance files.
+2. Residency. The acceptance boundary is the appsink branch in `patches/issue-448-appsink-device-tee.patch`: `streammux -> nvinfer -> tee -> appsink` stays device-resident. The display branch `tee -> nvvideoconvert -> nvdsosd` may use system memory. That download is outside this packet. No new OSD owner issue is opened.
+3. Registration and provider evidence. `tests/CMakeLists.txt` already contains `add_subdirectory(apps/issue_448)` from #728. The nvinfer element logs the backend and MIGraphX target it actually compiled, and `issue_448_amd_accept` fails unless that line is `migraphx` / `gpu`.
+
+Leave #650, #654, and frozen headers untouched. Leave #55 open.
 - Failure boundary: An unsupported CUDA-shim call or a device-to-host copy on the GPU path fails the test; it is not an optional-plugin skip.
 - Contract provenance: the linked issue, open repository source/headers, and the project parity row. Derive expected values from these inputs before inspecting implementation output; record fixture/model hashes, dimensions, seeds, and numeric tolerances in the test manifest.
 

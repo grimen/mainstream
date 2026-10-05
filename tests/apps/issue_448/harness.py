@@ -33,6 +33,7 @@ FRAME_RE = re.compile(
     r"Frame Number = (\d+) Number of objects = (\d+) "
     r"Vehicle Count = (\d+) Person Count = (\d+)"
 )
+COMPILE_RE = re.compile(r"onnx compiled backend=(\S+) target=(\S+)")
 
 
 def run(command, **kwargs):
@@ -230,10 +231,21 @@ def assert_output(text: str, fmt: str) -> None:
         raise RuntimeError(f"{fmt}: missing EOS")
     if "EOS received in Appsink" not in text:
         raise RuntimeError(f"{fmt}: appsink did not report EOS")
+    compiled = COMPILE_RE.findall(text)
+    if not compiled:
+        raise RuntimeError(f"{fmt}: child log does not name the ONNX compile backend")
+    identities = []
+    for backend, target in compiled:
+        if backend == "migraphx" and target == "gpu":
+            identities.append("libmigraphx_c target=gpu")
+        else:
+            raise RuntimeError(f"{fmt}: ONNX compiled on {backend} target={target}")
+    if len(set(identities)) != 1:
+        raise RuntimeError(f"{fmt}: compile backend disagreed: {identities}")
     objects = [int(item[1]) for item in frames]
     print(
         f"PASS: {fmt} objects={objects} EOS device_memType "
-        f"model_frames={FRAMES} {WIDTH}x{HEIGHT}"
+        f"backend={identities[0]} model_frames={FRAMES} {WIDTH}x{HEIGHT}"
     )
 
 
@@ -275,12 +287,18 @@ def gpu_accept(build: Path) -> None:
         env["GST_PLUGIN_PATH"] = str(plugins)
         env["USE_NEW_NVSTREAMMUX"] = "yes"
         env["HIP_VISIBLE_DEVICES"] = "0"
+        env["GST_DEBUG"] = "nvinfer:4"
+        env["GST_DEBUG_NO_COLOR"] = "1"
         env["LD_LIBRARY_PATH"] = "/opt/rocm/lib:" + env.get("LD_LIBRARY_PATH", "")
         env.pop("DISPLAY", None)
         env.pop("WAYLAND_DISPLAY", None)
+        env.pop("MAINSTREAM_INFER_PROVIDER", None)
         for fmt in ("RGBA", "NV12", "I420"):
             raw = work / f"input.{fmt.lower()}"
             make_raw(image, fmt, raw)
+            cache = work / "mxr" / fmt
+            cache.mkdir(parents=True)
+            env["MAINSTREAM_MXR_CACHE"] = str(cache)
             env["ISSUE_448_EXPECT_FORMAT"] = fmt
             print(f"RUN: {app.name} {raw.name} {WIDTH} {HEIGHT} {FPS} {fmt}")
             result = subprocess.run(

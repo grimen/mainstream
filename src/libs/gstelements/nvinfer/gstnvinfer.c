@@ -451,6 +451,19 @@ G_DEFINE_TYPE(GstNvInfer, gst_nvinfer, GST_TYPE_BASE_TRANSFORM);
 #define GST_CAT_DEFAULT gst_nvinfer_debug
 GST_DEBUG_CATEGORY_STATIC(gst_nvinfer_debug);
 
+static void log_compile_backend(GstNvInfer *self)
+{
+    const char *backend;
+    const char *target;
+    if (!self || !self->engine)
+        return;
+    backend = nvinfer_engine_backend(self->engine);
+    target = nvinfer_engine_migraphx_target(self->engine);
+    GST_INFO_OBJECT(self, "onnx compiled backend=%s target=%s",
+                    backend && backend[0] ? backend : "dummy",
+                    target && target[0] ? target : "none");
+}
+
 static GType gst_nvinfer_process_mode_get_type(void)
 {
     static gsize t = 0;
@@ -479,6 +492,7 @@ static void reopen_engine(GstNvInfer *self)
             self, "MIGraphX backend not ready (no libmigraphx_c / onnx); dummy passthrough");
         self->dummy_warned = TRUE;
     }
+    log_compile_backend(self);
     if (GST_STATE(GST_ELEMENT(self)) >= GST_STATE_PAUSED)
         start_async_worker(self);
 }
@@ -696,6 +710,7 @@ static gboolean gst_nvinfer_start(GstBaseTransform *trans)
         GST_WARNING_OBJECT(self, "dummy passthrough (no MIGraphX program)");
         self->dummy_warned = TRUE;
     }
+    log_compile_backend(self);
     self->skip_left = 0;
     self->buffer_index = 0;
     clear_object_history(self);
