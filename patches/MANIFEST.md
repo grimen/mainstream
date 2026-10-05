@@ -20,6 +20,7 @@
 | `issue-458-ds3d-lidar.patch` | #458 | Build the open DS3D datamap and appsrc bridge, and run a pinned ONNX on `nvds3dfilter` when `onnx_file` is set. The empty-onnx XYZ path stays. Replay with `git apply patches/issue-458-ds3d-lidar.patch`. |
 | `issue-459-triton-ensemble.patch` | #459 | Schedule `Primary_Detector` and `triton_custom_backend_ensemble` inside `nvinferserver`, and let `deepstream-app` remap `/opt/nvidia/deepstream/deepstream` plus use fakesink when no display is set. Replay with `git apply patches/issue-459-triton-ensemble.patch`. |
 | `issue-460-triton-onnx-yolo.patch` | #460 | Schedule `yolov3-10_onnx` through the unmodified Triton YOLO processor, pass `image_shape` into nvinfer for the unmodified parser, and trace `ISSUE460_DET` boxes. Replay with `git apply patches/issue-460-triton-onnx-yolo.patch`. |
+| `issue-656-kitti-output.patch` | #656 | Write `gie-kitti-output-dir` KITTI files from the post-gie probe, one file per source and frame. Replay with `git apply patches/issue-656-kitti-output.patch`. |
 
 The appsrc patch is a zero-context diff to keep the patch inventory whitespace-clean. Replay it with `git apply --unidiff-zero patches/0002-appsrc-appsink-eos.patch` after refreshing the upstream source tree.
 

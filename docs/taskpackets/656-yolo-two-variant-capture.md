@@ -7,7 +7,17 @@ Parent acceptance: #460; nvinferserver prerequisite: #329.
 
 Own tests/apps/issue_656/**: a real-run launcher, KITTI collector, evidence schema, and tests. Coordinate any shared test registration with its owner. The shipped TritonOnnxYolo sample source and configuration, deepstream-app, nvinfer custom parser, and nvinferserver custom processor are read-only inputs. Use the same pinned clip and usable yolov3-10.onnx artifact (paths and SHA-256) in both runs.
 
-The #460 owner supplies tests/apps/issue_460/verify.py in draft PR #658 (packet/460). That path is absent from integration/v0.1 at this packet's base. Independent CPU collector work may proceed from the KITTI format and this packet, but verifier integration and this packet's final done gate require #658 to land first. Do not copy its draft file or create a substitute under #656 ownership.
+`tests/apps/issue_460/verify.py` and the pinned `yolov3-10.onnx` landed with #460 (#736). #656 does not copy that verifier.
+
+## AMD result (2026-10-05)
+
+`deepstream-app` now writes `gie-kitti-output-dir` in the sample KITTI layout. Two serial runs on the 7900 XT (`renderD128`, `0000:03:00.0`, `1002:744c`, gfx1100), parent environment without `HIP_VISIBLE_DEVICES`, child `HIP_VISIBLE_DEVICES=0`:
+
+```sh
+ISSUE656_ENABLE_AMD=1 ctest --test-dir build -V -j1 -R '^issue_656_kitti_acceptance$'
+```
+
+Both runs: nvinferserver and nvinfer `exit=0 eos=True frames=8 detections=16`, KITTI labels `person`/`car` and `0`/`2` for the same boxes (person `480,270,480,360`, car `240,540,360,270`), `verify.py` accepted the evidence, `CTEST_EXIT:0`. The shipped sample config is unchanged. #55 and #460 stay as they were after #736.
 
 The shipped deepstream-app config already sets gie-kitti-output-dir. It does not itself prove that both backends emitted fresh comparable detections.
 
