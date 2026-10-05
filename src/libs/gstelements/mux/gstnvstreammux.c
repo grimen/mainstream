@@ -857,7 +857,11 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
     }
     if (mux->video_pool && mux->video_pool_format == fmt && mux->video_pool_width == w &&
         mux->video_pool_height == h) {
-        GstFlowReturn flow = gst_buffer_pool_acquire_buffer(mux->video_pool, &out, NULL);
+        /* A blocking acquire deadlocks the anomaly app: its queues hold the
+         * whole default pool of 4, and the next frame never arrives to release
+         * them. Fall through to a private buffer when the pool is busy. */
+        GstBufferPoolAcquireParams params = {.flags = GST_BUFFER_POOL_ACQUIRE_FLAG_DONTWAIT};
+        GstFlowReturn flow = gst_buffer_pool_acquire_buffer(mux->video_pool, &out, &params);
         if (flow != GST_FLOW_OK)
             out = NULL;
     }

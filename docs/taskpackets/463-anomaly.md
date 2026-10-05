@@ -2,7 +2,7 @@
 
 **Issue:** https://github.com/grimen/mainstream/issues/463
 **Base/branch:** `integration/v0.1` → `packet/463` in its own worktree.
-**Status:** contract and CPU-side test authoring ready; AMD execution and final acceptance pending usable GPU hardware.
+**Status:** AMD acceptance passed on the RX 7900 XT (PCI 1002:744c, gfx1100, renderD128). Two serial `ctest -V` runs of `issue_463_amd_accept` reached EOS for right, left, down, and up with `backend=libmigraphx_c target=gpu`, 7 direction frames and 7 visual frames each.
 
 ## Inputs and contract
 

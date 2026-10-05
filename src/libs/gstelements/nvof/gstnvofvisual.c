@@ -11,6 +11,8 @@
 #include "of_meta.h"
 #include "of_visual.h"
 
+#include "nvbufsurface.h"
+
 #include <gst/video/video.h>
 #include <string.h>
 
@@ -125,6 +127,32 @@ static GstCaps *gst_nvofvisual_transform_caps(GstBaseTransform *base, GstPadDire
     return ret;
 }
 
+/* Basetransform copies GstNvMuxSurfaceMeta onto the RGBA output, and that meta
+ * puts the upstream NV12 CUDA surface back on qdata "nvbufsurface". The color
+ * wheel is the mapped video frame. nvmultistreamtiler trusts the surface and
+ * returns GST_FLOW_ERROR when its format is not the negotiated RGBA. */
+static void drop_non_rgba_surface(GstBuffer *buf)
+{
+    GQuark quark = g_quark_from_static_string("nvbufsurface");
+    NvBufSurface *surf;
+    GType api;
+    GstMeta *meta;
+
+    if (!buf)
+        return;
+    surf = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), quark);
+    if (surf && surf->batchSize > 0 && surf->surfaceList &&
+        surf->surfaceList[0].colorFormat == NVBUF_COLOR_FORMAT_RGBA)
+        return;
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), quark, NULL, NULL);
+    api = g_type_from_name("GstNvMuxSurfaceMetaAPI");
+    if (!api)
+        return;
+    meta = gst_buffer_get_meta(buf, api);
+    if (meta)
+        gst_buffer_remove_meta(buf, meta);
+}
+
 static GstFlowReturn gst_nvofvisual_transform_ip(GstBaseTransform *base, GstBuffer *buf)
 {
     GstNvOfVisual *self = GST_NVOFVISUAL(base);
@@ -136,6 +164,7 @@ static GstFlowReturn gst_nvofvisual_transform_ip(GstBaseTransform *base, GstBuff
     of_visual_rgba(of, GST_VIDEO_FRAME_PLANE_DATA(&f, 0), (int)GST_VIDEO_FRAME_WIDTH(&f),
                    (int)GST_VIDEO_FRAME_HEIGHT(&f), (int)GST_VIDEO_FRAME_PLANE_STRIDE(&f, 0));
     gst_video_frame_unmap(&f);
+    drop_non_rgba_surface(buf);
     return GST_FLOW_OK;
 }
 
@@ -151,6 +180,7 @@ static GstFlowReturn gst_nvofvisual_transform(GstBaseTransform *base, GstBuffer 
     of_visual_rgba(of, GST_VIDEO_FRAME_PLANE_DATA(&f, 0), (int)GST_VIDEO_FRAME_WIDTH(&f),
                    (int)GST_VIDEO_FRAME_HEIGHT(&f), (int)GST_VIDEO_FRAME_PLANE_STRIDE(&f, 0));
     gst_video_frame_unmap(&f);
+    drop_non_rgba_surface(outbuf);
     return GST_FLOW_OK;
 }
 

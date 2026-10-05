@@ -1,0 +1,19 @@
+# Packet 463. The CPU contract never opens the GPU. The AMD test skips only
+# when /dev/kfd or renderD128 is absent. A present card that fails is a failure.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+add_test(NAME issue_463_cpu_contract
+         COMMAND ${Python3_EXECUTABLE} -m unittest discover
+                 -s ${CMAKE_CURRENT_SOURCE_DIR} -p test_contract.py)
+set_tests_properties(issue_463_cpu_contract PROPERTIES TIMEOUT 120
+                     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..)
+
+add_test(NAME issue_463_amd_accept
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/harness.py
+                 gpu-accept --build ${CMAKE_BINARY_DIR})
+set_tests_properties(issue_463_amd_accept PROPERTIES
+                     TIMEOUT 1800
+                     RUN_SERIAL TRUE
+                     SKIP_RETURN_CODE 77
+                     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..
+                     LABELS "hardware")
