@@ -6,6 +6,8 @@
  * edit those bytes and does not call CUDA or VPI. stateEstimatorType 3 projects
  * the camera cylinder and writes the terminated-track dump. Model and camera
  * paths under /opt/nvidia/deepstream/deepstream follow MAINSTREAM_SAMPLE_ROOT.
+ * mainstream change (#468): /workspace follows MAINSTREAM_WORKSPACE, a pose-only
+ * modelEngineFile is the pose engine, and every cameraModelFilepath entry loads.
  * Each MIGraphX program is compiled once.
  */
 #include "sv3dt.h"
@@ -295,11 +297,11 @@ std::string unquote(std::string s)
     return s;
 }
 
-std::string map_closed(const std::string &path)
+std::string rewrite_prefix(const std::string &path, const char *prefix, const char *env)
 {
-    const char *root = std::getenv("MAINSTREAM_SAMPLE_ROOT");
-    const size_t n = std::strlen(kClosedPrefix);
-    if (!root || !root[0] || path.compare(0, n, kClosedPrefix) != 0)
+    const char *root = std::getenv(env);
+    const size_t n = std::strlen(prefix);
+    if (!root || !root[0] || path.compare(0, n, prefix) != 0)
         return path;
     if (path.size() != n && path[n] != '/')
         return path;
@@ -312,6 +314,12 @@ std::string map_closed(const std::string &path)
     if (rest.empty())
         return base;
     return base + "/" + rest;
+}
+
+std::string map_closed(const std::string &path)
+{
+    return rewrite_prefix(rewrite_prefix(path, kClosedPrefix, "MAINSTREAM_SAMPLE_ROOT"),
+                          "/workspace", "MAINSTREAM_WORKSPACE");
 }
 
 bool same_bytes(const std::string &a, const std::string &b)
@@ -509,7 +517,12 @@ float box_iou(const Sv3dtTarget &a, const Sv3dtTarget &b)
 }  // namespace
 
 struct Sv3dt {
+    struct Cam {
+        double P[12];
+    };
     double P[12]{};
+    std::vector<Cam> cams;
+    double fusion_distance = -1;
     double model_height = 205;
     double model_radius = 33;
     double min_pose_confidence = 0.925;
@@ -548,6 +561,7 @@ bool sv3dt_open(const char *config_path, Sv3dt **out)
     int vpi_crops = 0;
     int output_foot = 0;
     std::string camera;
+    std::vector<std::string> camera_paths;
     std::string reid_model;
     std::string reid_engine;
     std::string pose_model;
@@ -559,8 +573,8 @@ bool sv3dt_open(const char *config_path, Sv3dt **out)
         std::string text = trim(line);
         if (text.empty() || text[0] == '#' || text[0] == '%')
             continue;
-        if (!text.empty() && text[0] == '-' && want_camera && camera.empty()) {
-            camera = unquote(trim(text.substr(1)));
+        if (!text.empty() && text[0] == '-' && want_camera) {
+            camera_paths.push_back(unquote(trim(text.substr(1))));
             continue;
         }
         const size_t colon = text.find(':');
@@ -602,7 +616,9 @@ bool sv3dt_open(const char *config_path, Sv3dt **out)
         else if (key == "onnxFile")
             pose_model = value;
         else if (key == "modelEngineFile") {
-            if (reid_engine.empty())
+            /* #467 lists the ReID engine, then the pose engine. A pose-only
+             * MV3DT file has no tltEncodedModel, so its one engine is pose. */
+            if (!reid_model.empty() && reid_engine.empty())
                 reid_engine = value;
             else
                 pose_engine = value;
@@ -640,7 +656,11 @@ bool sv3dt_open(const char *config_path, Sv3dt **out)
             scratch.min_pose_confidence = std::atof(value.c_str());
         else if (key == "reidExtractionInterval")
             scratch.reid_interval = std::atoi(value.c_str());
+        else if (key == "maxPeerToPredDistance4Fusion")
+            scratch.fusion_distance = std::atof(value.c_str());
     }
+    if (!camera_paths.empty())
+        camera = camera_paths[0];
     if (state_type != 3)
         return true;
 
@@ -658,7 +678,24 @@ bool sv3dt_open(const char *config_path, Sv3dt **out)
     reid_engine = map_closed(reid_engine);
     pose_model = map_closed(pose_model);
     pose_engine = map_closed(pose_engine);
-    if (!parse_camera(camera, scratch.P, &scratch.model_height, &scratch.model_radius)) {
+    if (!camera_paths.empty()) {
+        for (const std::string &raw : camera_paths) {
+            Sv3dt::Cam cam{};
+            double height = 0, radius = 0;
+            const std::string path = map_closed(raw);
+            if (!parse_camera(path, cam.P, &height, &radius)) {
+                std::fprintf(stderr, "sv3dt: camera model unavailable: %s\n", path.c_str());
+                return false;
+            }
+            if (scratch.cams.empty()) {
+                scratch.model_height = height;
+                scratch.model_radius = radius;
+                std::memcpy(scratch.P, cam.P, sizeof scratch.P);
+            }
+            scratch.cams.push_back(cam);
+        }
+    }
+    else if (!parse_camera(camera, scratch.P, &scratch.model_height, &scratch.model_radius)) {
         std::fprintf(stderr, "sv3dt: camera model unavailable: %s\n", camera.c_str());
         return false;
     }
@@ -696,6 +733,24 @@ bool sv3dt_open(const char *config_path, Sv3dt **out)
         scratch.reid_interval = 1;
     *out = new Sv3dt(std::move(scratch));
     return true;
+}
+
+bool sv3dt_project(const Sv3dt *sv, uint32_t stream_id, float x, float y, float w, float h,
+                   double *world_x, double *world_y)
+{
+    if (!sv || !world_x || !world_y)
+        return false;
+    const double *P = sv->P;
+    if (!sv->cams.empty())
+        P = sv->cams[stream_id < sv->cams.size() ? stream_id : 0].P;
+    const double foot_u = (double)x + 0.5 * (double)w;
+    const double foot_v = (double)y + (double)h;
+    return solve_ground(P, foot_u, foot_v, world_x, world_y);
+}
+
+double sv3dt_fusion_distance(const Sv3dt *sv)
+{
+    return sv ? sv->fusion_distance : -1.0;
 }
 
 void sv3dt_observe(Sv3dt *sv, uint32_t stream_id, uint32_t frame_num, const uint8_t *pixels,

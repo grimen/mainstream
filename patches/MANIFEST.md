@@ -24,6 +24,7 @@
 | `issue-462-parallel-infer.patch` | #462 | Balance a no-config nvstreammux across producers that have already delivered a buffer, and do not let nvdsmetamux omit a source it has already seen. Also opens the parallel-infer ONNX graphs and emits stream-reset. Replay with `git apply patches/issue-462-parallel-infer.patch`. |
 | `issue-466-masktracker.patch` | #466 | Run the open SAM2 image, memory, and mask-decoder graphs from MaskTracker when `ISSUE466_SAM2_*_ONNX` is set, and copy that bbox mask onto the tracked object. Replay with `git apply patches/issue-466-masktracker.patch`. |
 | `issue-467-tracker3d.patch` | #467 | Map the unmodified 3D tracker config onto the open HIP/CPU NvDCF: rewrite `/opt/nvidia/deepstream/deepstream` through `MAINSTREAM_SAMPLE_ROOT`, project the camera cylinder (convex hull stays enabled while the pinned YAML keeps `outputConvexHull: 0`), and do not call CUDA or VPI. Replay with `git apply patches/issue-467-tracker3d.patch`. |
+| `issue-468-mv3dt.patch` | #468 | Run the unmodified four-camera MV3DT sample: ignore `tlt-model-key` beside an ONNX file, pad nvinfer's one-frame run up to the compiled batch, fuse cross-camera feet, and publish `schema_pb2.Frame` on local Kafka. Replay with `git apply patches/issue-468-mv3dt.patch`. |
 
 The appsrc patch is a zero-context diff to keep the patch inventory whitespace-clean. Replay it with `git apply --unidiff-zero patches/0002-appsrc-appsink-eos.patch` after refreshing the upstream source tree.
 

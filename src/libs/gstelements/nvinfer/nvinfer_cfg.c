@@ -154,6 +154,34 @@ static int key_known(const char *k)
     return 0;
 }
 
+/* mainstream change (#468): frozen configs name /opt and /workspace. The
+ * config bytes stay unchanged; open paths follow the two environment roots. */
+static void rewrite_closed_prefix(char *dst, size_t n)
+{
+    static const char *const prefix[] = {"/opt/nvidia/deepstream/deepstream", "/workspace"};
+    static const char *const env[] = {"MAINSTREAM_SAMPLE_ROOT", "MAINSTREAM_WORKSPACE"};
+    size_t i;
+    if (!dst || !dst[0])
+        return;
+    for (i = 0; i < G_N_ELEMENTS(prefix); i++) {
+        const char *root = g_getenv(env[i]);
+        size_t pn = strlen(prefix[i]);
+        gchar *joined;
+        if (!root || !root[0] || strncmp(dst, prefix[i], pn) != 0)
+            continue;
+        if (dst[pn] != '\0' && dst[pn] != '/')
+            continue;
+        if (dst[pn] == '\0') {
+            g_strlcpy(dst, root, n);
+            return;
+        }
+        joined = g_build_filename(root, dst + pn + 1, NULL);
+        g_strlcpy(dst, joined, n);
+        g_free(joined);
+        return;
+    }
+}
+
 static void resolve_path(char *dst, size_t n, const char *dir, const char *val)
 {
     if (!val || !val[0]) {
@@ -164,6 +192,7 @@ static void resolve_path(char *dst, size_t n, const char *dir, const char *val)
         g_strlcpy(dst, val, n);
     else
         g_snprintf(dst, n, "%s/%s", dir && dir[0] ? dir : ".", val);
+    rewrite_closed_prefix(dst, n);
 }
 
 static int parse_uint(const char *s, guint *out)
@@ -754,7 +783,8 @@ static gboolean apply_class_key(NvInferClassAttrs *a, const char *key, const cha
     return TRUE;
 }
 
-static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, const char *val)
+static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, const char *val,
+                         gboolean *saw_tlt_key)
 {
     if (!key_known(key)) {
         g_warning("nvinfer: unknown config key '%s' (not in nvinfer-config-keys.txt)", key);
@@ -970,9 +1000,18 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
         g_warning("nvinfer: config key '%s' has no effect on this backend", key);
         return TRUE;
     }
+    else if (strcmp(key, "tlt-model-key") == 0) {
+        /* Shipped ONNX configs keep this TAO decryption key beside onnx-file.
+         * The key is not a model. Reject it only when no portable model is
+         * configured; that check happens after the whole file is read. */
+        if (saw_tlt_key)
+            *saw_tlt_key = TRUE;
+        g_warning("nvinfer: config key 'tlt-model-key' ignored: TLT decryption is not implemented");
+        return TRUE;
+    }
     else if (strcmp(key, "dynamic-properties") == 0 || strcmp(key, "model-file") == 0 ||
              strcmp(key, "proto-file") == 0 || strcmp(key, "tlt-encoded-model") == 0 ||
-             strcmp(key, "tlt-model-key") == 0 || strcmp(key, "uff-file") == 0 ||
+             strcmp(key, "uff-file") == 0 ||
              strcmp(key, "uff-input-blob-name") == 0 || strcmp(key, "uff-input-order") == 0) {
         g_warning("nvinfer: config key '%s' rejected: proprietary Caffe/UFF/TLT/TensorRT loader "
                   "is not implemented",
@@ -1025,6 +1064,7 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
         return FALSE;
     }
     nvinfer_cfg_init(&next);
+    gboolean saw_tlt_key = FALSE;
     dir = g_path_get_dirname(path);
     groups = g_key_file_get_groups(kf, &ng);
     for (gsize g = 0; g < ng; g++) {
@@ -1058,7 +1098,7 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
             if (val) {
                 g_strstrip(val);
                 if (!(class_attrs ? apply_class_key(class_attrs, keys[i], val)
-                                  : apply_key(&next, dir, keys[i], val))) {
+                                  : apply_key(&next, dir, keys[i], val, &saw_tlt_key))) {
                     g_set_error(err, g_quark_from_static_string("nvinfer-config-error"), 1,
                                 "Invalid value or unsupported key for [%s] %s: '%s'", grp, keys[i],
                                 val);
@@ -1092,6 +1132,12 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
             nvinfer_cfg_clear(&next);
             return FALSE;
         }
+    }
+    if (saw_tlt_key && next.onnx_file[0] == 0) {
+        g_set_error(err, g_quark_from_static_string("nvinfer-config-error"), 1,
+                    "tlt-model-key without onnx-file: proprietary TLT loader is not implemented");
+        nvinfer_cfg_clear(&next);
+        return FALSE;
     }
     if ((next.overwrite_input_tensor && !next.ip_tensor_file[0]) ||
         (next.overwrite_output_tensor && !next.n_op_tensor_files)) {

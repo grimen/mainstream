@@ -37,3 +37,21 @@
 - Do not read or derive behavior from EULA binaries or anything in `docs/audit/CLOSED-SET.md`; use open headers, Apache call sites, and public documentation.
 - Do not edit `includes/`, `src/libs/surface/nvbufsurface_va.h`, `src/libs/infer/providers/provider.h`, ABI goldens, upstream app source without the formal patch notice, or another packet's tree.
 - Do not turn a missing required model/plugin, false caps, or an incorrect output into a permanent optional SKIP. Do not use an implementation-generated golden as its own oracle.
+
+## CPU-only draft record (2026-09-30)
+
+The packet-owned oracle uses the sample's open protobuf `Frame` shape (`id`, `sensorId`, `objects[].id`, `objects[].type`, `objects[].bbox3d.coordinates`) and local Kafka topic. Seven unit tests pass, including negative 2D-only/no-message cases. The manifest pins hashes for the unchanged four-camera script, configurator, Kafka client/schema, and config templates. CPU source checks compile Python text in memory and verify four camera slots, sensor IDs, calibration paths, `MultiViewAssociator`, broker sink, and PeopleNet Transformer ONNX config. The shipped `assets/datasets.zip` binary was not read; the approved four-camera dataset and detector/pose ONNX hashes remain unset. The AMD opt-in fails before app launch while these inputs and the real collector are unavailable. No device or Kafka runtime validation is claimed.
+
+A0 registration handoff: `add_subdirectory(apps/issue_468)` in shared `tests/CMakeLists.txt`. Do not claim root CTest coverage until that owner change is reviewed. The CPU focused CTest can be configured from a standalone wrapper without editing shared files.
+
+The AMD owner must pin the approved four-camera video/calibration and PeopleNet Transformer/BodyPose3DNet model hashes; generate the sample's configs with the unchanged `utils/deepstream_auto_configurator.py --dataset-dir=... --enable-msg-broker --enable-osd --detector-config=config_pgie.txt --tracker-config=config_tracker.yml --config-overrides=override_tracker_4cam.yml --output-dir=...`; run the unmodified DeepStream-container flow with the mainstream tracker and local Kafka; capture raw protobuf payloads and decode them with the shipped schema; capture independent Camera1–Camera4 EOS events; then feed that evidence to `verify.py`. Inference Builder is outside this packet. Exact deferred AMD gates:
+
+```sh
+sha256sum "$ISSUE468_CAM1" "$ISSUE468_CAM2" "$ISSUE468_CAM3" "$ISSUE468_CAM4" "$ISSUE468_DETECTOR_ONNX" "$ISSUE468_POSE_ONNX"
+cmake -S src -B build -G Ninja && cmake --build build
+ISSUE468_ENABLE_AMD=1 ctest --test-dir build -R '^issue_468_' --output-on-failure -j1
+ctest --test-dir build --output-on-failure -j1
+sh tools/linker-oracle.sh build
+just boundary
+just lint
+```

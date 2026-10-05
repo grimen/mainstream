@@ -1761,13 +1761,15 @@ static void parse_custom(NvInferEngine *e, const ProviderTensor *outs, int32_t n
     net_w = e->cfg.infer_w > 0 ? (unsigned)e->cfg.infer_w : (unsigned)(frame_w > 0 ? frame_w : 0);
     net_h = e->cfg.infer_h > 0 ? (unsigned)e->cfg.infer_h : (unsigned)(frame_h > 0 ? frame_h : 0);
     net_c = e->cfg.infer_c > 0 ? (unsigned)e->cfg.infer_c : 3;
-    if (!nvinfer_custom_parse_bbox(e->parse_bbox_func, layers, n_layers, &e->cfg, net_w, net_h,
-                                   net_c, &objs, &nobj)) {
+    int keep = 0;
+    gboolean parsed = nvinfer_custom_parse_bbox(e->parse_bbox_func, layers, n_layers, &e->cfg, net_w,
+                                                net_h, net_c, &objs, &nobj);
+    if (!parsed) {
         GST_ERROR("nvinfer: custom bbox parse failed; skip bbox decode (no built-in fallback)");
     }
     else {
         float sx, sy, ox, oy;
-        int keep = preclustering_threshold(&e->cfg, objs, nobj);
+        keep = preclustering_threshold(&e->cfg, objs, nobj);
         keep = nvinfer_cluster_objects(&e->cfg, objs, keep);
         net_to_frame(e, frame_w, frame_h, &sx, &sy, &ox, &oy);
         for (i = 0; i < keep; i++) {
@@ -2516,6 +2518,10 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     if (model) {
         ProviderConfig pc;
         nvinfer_cfg_to_provider(&e->cfg, &pc);
+        /* run_preprocessed binds one frame. The config batch is the compiled
+         * program; the provider pads that single frame up to it. */
+        pc.batch_mode = 1;
+        pc.batch_fixed = B > 0 ? B : 1;
         /* mainstream change (#460): YOLOv3 frame boxes are float32 constants
          * compared with net_to_frame outside the network. network-mode=2
          * would quantize that twin. Compile this parser's graph in FP32. */

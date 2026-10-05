@@ -1,0 +1,27 @@
+{
+  "contract": "Unmodified four-camera MV3DT DeepStream flow with local Kafka 3D fusion and four EOS events",
+  "source_hashes": {
+    "scripts/test_4cam_ds.sh": "db44d5230c22d39a6121dc08a20c2232768f0c1ec0e57d6deed8b712c235720d",
+    "utils/deepstream_auto_configurator.py": "5ef7ad019ec12d3de1ee939ba9ee95e3e720300bef459ada7ebc9d91132305d6",
+    "utils/kafka_client.py": "ab325abdfa66372f3c9291497a4dec4cd4c90dcfa83287cde7376208a013122a",
+    "utils/schema_pb2.py": "5151c05dc8aec3df21ba6ccc92175d3d4ca853aab71810d79bc6ecac010e2265",
+    "config_templates/config_deepstream.txt": "997fc9545a300df96e49caef02921e8586cc7b4139804d5a0ac080d83f74a184",
+    "config_templates/config_tracker.yml": "cf1e4ea56ca1a3b00cd50e4be59094e4a4834480d7bb687a6d81eb137598df6b",
+    "config_templates/config_msgconv.txt": "3b284252d71d38d94171735166056ed05795e03cf800ee410e4f954fd359c847",
+    "config_templates/config_pgie.txt": "12671b2aa093860f81dd57b4c1e6b2ea1f4ea41ed77b2f1e159b0d24e891a77c",
+    "config_templates/override_tracker_4cam.yml": "1580de818bc10f1b12c4e6da89bb2aef7900c11dc8b9894406bec44ace74d531"
+  },
+  "dataset_sha256": "998a3cc7f7f624b57ca9a80b02df035007692c81886c764835ab234abd7ced1f",
+  "detector_sha256": "88ce2651471050304aa86ba043fbd3fa1bed7b645df42918e49198c9a156820f",
+  "pose_model_sha256": "addf44175032b42f92c697a7d56009c22ec41ae31d115d705c4d13226b2cc1f4",
+  "camera_ids": ["Camera1", "Camera2", "Camera3", "Camera4"],
+  "minimum_fused_cameras": 2,
+  "world_xy_tolerance": 1.35,
+  "broker": "localhost:9092",
+  "broker_topic": "mv3dt",
+  "detector": "PeopleNetTransformer",
+  "dataset": "mtmc_4cam",
+  "dataset_provenance": "open 64x64 gray clips plus the tracker-3d camera matrix; NVIDIA datasets.zip was not read",
+  "frame_id_tolerance": "exact same frame ID across views",
+  "global_id_tolerance": "exact same nonempty object ID across views"
+}

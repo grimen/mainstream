@@ -89,10 +89,21 @@ static void gst_nvmsgbroker_get_property(GObject *object, guint prop_id, GValue 
 static gboolean gst_nvmsgbroker_start(GstBaseSink *sink)
 {
     GstNvMsgBroker *self = (GstNvMsgBroker *)sink;
+    gchar *conn;
     /* The in-tree nvds_msgapi dispatches by conn-str scheme.  Keep the
      * DeepStream adapter path as a round-trippable compatibility property;
-     * an external adapter is not loaded by this built-in transport. */
-    self->h = nvds_msgapi_connect(self->conn_str, NULL, self->config);
+     * an external adapter is not loaded by this built-in transport.
+     * mainstream change (#468): libnvds_kafka_proto uses host;port;topic.
+     * That form has no URI scheme, so prefix kafka: when the proto-lib name
+     * is the Kafka adapter. MQTT keeps its own host;port strings. */
+    conn = g_strdup(self->conn_str ? self->conn_str : "");
+    if (self->proto_lib && strstr(self->proto_lib, "kafka") && conn[0] && !strchr(conn, ':')) {
+        gchar *prefixed = g_strdup_printf("kafka:%s", conn);
+        g_free(conn);
+        conn = prefixed;
+    }
+    self->h = nvds_msgapi_connect(conn, NULL, self->config);
+    g_free(conn);
     return self->h != NULL;
 }
 

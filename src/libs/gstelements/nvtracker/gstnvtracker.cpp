@@ -818,6 +818,75 @@ static void attach_mask(NvDsObjectMeta *om, const NvMOTTrackedObj &to)
     om->mask_params.threshold = 0.5f;
 }
 
+/* mainstream change (#468): copy_func is invoked with the NvDsUserMeta and
+ * returns a new payload. release_func receives the user meta, not the bytes. */
+static gpointer copy_user_float2(gpointer data, gpointer user)
+{
+    NvDsUserMeta *src = (NvDsUserMeta *)data;
+    (void)user;
+    if (!src || !src->user_meta_data)
+        return NULL;
+    return g_memdup2(src->user_meta_data, sizeof(float) * 2);
+}
+
+static gpointer copy_user_bbox3d(gpointer data, gpointer user)
+{
+    NvDsUserMeta *src = (NvDsUserMeta *)data;
+    (void)user;
+    if (!src || !src->user_meta_data)
+        return NULL;
+    return g_memdup2(src->user_meta_data, sizeof(NvDsObj3DBbox));
+}
+
+static void release_user_alloc(gpointer data, gpointer user)
+{
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    (void)user;
+    if (!um)
+        return;
+    g_free(um->user_meta_data);
+    um->user_meta_data = NULL;
+}
+
+static void attach_world_meta(NvDsObjectMeta *om, NvDsBatchMeta *batch, const NvMOTTrackedObj *to)
+{
+    float *feet;
+    NvDsObj3DBbox *box;
+    NvDsUserMeta *um;
+    if (!om || !batch || !to || !(to->bbox3DWorld.xLen > 0.f))
+        return;
+    feet = (float *)g_malloc(sizeof(float) * 2);
+    if (!feet)
+        return;
+    feet[0] = to->ptWorldFeet[0];
+    feet[1] = to->ptWorldFeet[1];
+    um = nvds_acquire_user_meta_from_pool(batch);
+    if (!um) {
+        g_free(feet);
+        return;
+    }
+    um->user_meta_data = feet;
+    um->base_meta.meta_type = NVDS_OBJ_WORLD_FOOT_LOCATION;
+    um->base_meta.copy_func = copy_user_float2;
+    um->base_meta.release_func = release_user_alloc;
+    nvds_add_user_meta_to_obj(om, um);
+
+    box = (NvDsObj3DBbox *)g_malloc0(sizeof *box);
+    if (!box)
+        return;
+    *box = to->bbox3DWorld;
+    um = nvds_acquire_user_meta_from_pool(batch);
+    if (!um) {
+        g_free(box);
+        return;
+    }
+    um->user_meta_data = box;
+    um->base_meta.meta_type = NVDS_OBJ_3D_META;
+    um->base_meta.copy_func = copy_user_bbox3d;
+    um->base_meta.release_func = release_user_alloc;
+    nvds_add_user_meta_to_obj(om, um);
+}
+
 static void apply_display_id(NvDsObjectMeta *om)
 {
     gchar *old = om->text_params.display_text;
@@ -962,6 +1031,7 @@ static void process_group(GstNvTracker *self, const std::vector<NvDsFrameMeta *>
                 om->rect_params.width = width;
                 om->rect_params.height = height;
             }
+            attach_world_meta(om, fm->base_meta.batch_meta, &to);
             if (self->display_tracking_id)
                 apply_display_id(om);
         }

@@ -11,10 +11,12 @@
 #include "sv3dt.h"
 
 #include <algorithm>
-#include <cstdio>
+#include <cmath>
 #include <cstring>
+#include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -58,6 +60,9 @@ struct Ctx {
     uint32_t gpuId = 0;
     Sv3dt *sv3dt = nullptr;
     std::unordered_map<NvMOTStreamId, StreamState> streams;
+    /* mainstream change (#468): persisted cross-view id for (stream, local id). */
+    std::map<std::pair<uint32_t, uint64_t>, uint64_t> fused_id;
+    uint64_t next_fused = 1;
 };
 
 void parseKV(Ctx *c, const char *key, float v)
@@ -319,9 +324,11 @@ float visual_score(const Ctx *c, const Track &t, const DcfAppearance &det, float
     return vis;
 }
 
-void emit(NvMOTTrackedObjList *out, const NvMOTFrame *frame, StreamState *s, uint32_t maxShadow)
+void emit(NvMOTTrackedObjList *out, const NvMOTFrame *frame, StreamState *s, Ctx *c)
 {
     uint32_t n = 0;
+    const double fusion = c->sv3dt ? sv3dt_fusion_distance(c->sv3dt) : -1.0;
+    const bool fuse = fusion >= 0.0;
     std::vector<uint64_t> ids;
     ids.reserve(s->tracks.size());
     for (auto &kv : s->tracks)
@@ -329,7 +336,7 @@ void emit(NvMOTTrackedObjList *out, const NvMOTFrame *frame, StreamState *s, uin
     std::sort(ids.begin(), ids.end());
     for (uint64_t id : ids) {
         Track &t = s->tracks[id];
-        if (t.lostAge > maxShadow) {
+        if (t.lostAge > c->maxShadowTrackingAge) {
             s->tracks.erase(id);
             continue;
         }
@@ -338,9 +345,17 @@ void emit(NvMOTTrackedObjList *out, const NvMOTFrame *frame, StreamState *s, uin
             NvMOTMask mask = o.mask;
             NvDsObjReid reid = o.reid;
             NvDsObjConvexHull hull = o.convexHull;
+            const NvMOTRect rect = t.kf.rect();
             o.classId = t.classId;
             o.trackingId = t.id;
-            o.bbox = t.kf.rect();
+            if (fuse) {
+                auto it = c->fused_id.find({frame->streamID, t.id});
+                if (it != c->fused_id.end())
+                    o.trackingId = it->second;
+                else
+                    o.trackingId = ((uint64_t)frame->streamID + 1ull) * 100000ull + t.id;
+            }
+            o.bbox = rect;
             o.confidence = t.confidence;
             o.age = t.age;
             o.associatedObjectIn = (t.lastDet >= 0) ? &frame->objectsIn.list[t.lastDet] : nullptr;
@@ -348,9 +363,108 @@ void emit(NvMOTTrackedObjList *out, const NvMOTFrame *frame, StreamState *s, uin
             o.visibility = 1.f;
             o.convexHull = hull;
             o.mask = mask;
+            /* Slots are reused across frames. xLen > 0 is the only 3D flag. */
+            o.bbox3DWorld.xLen = 0.f;
+            if (fuse && c->sv3dt) {
+                double wx = 0, wy = 0;
+                if (sv3dt_project(c->sv3dt, frame->streamID, rect.x, rect.y, rect.width, rect.height,
+                                  &wx, &wy)) {
+                    o.ptImgFeet[0] = rect.x + 0.5f * rect.width;
+                    o.ptImgFeet[1] = rect.y + rect.height;
+                    o.ptWorldFeet[0] = (float)wx;
+                    o.ptWorldFeet[1] = (float)wy;
+                    o.bbox3DWorld.xCentre = (float)wx;
+                    o.bbox3DWorld.yCentre = (float)wy;
+                    o.bbox3DWorld.zCentre = 0.f;
+                    o.bbox3DWorld.xLen = 1.f;
+                    o.bbox3DWorld.yLen = 1.f;
+                    o.bbox3DWorld.zLen = 1.f;
+                }
+            }
         }
     }
     out->numFilled = n;
+}
+
+/* mainstream change (#468): one global id for confirmed people whose ground
+ * feet are within maxPeerToPredDistance4Fusion. Absent key leaves local ids. */
+void fuse_mv3dt(Ctx *c, NvMOTProcessParams *pParams)
+{
+    if (!c->sv3dt || !pParams)
+        return;
+    const double maxd = sv3dt_fusion_distance(c->sv3dt);
+    if (!(maxd >= 0.0))
+        return;
+    struct Item {
+        uint32_t stream;
+        uint64_t local;
+        int cls;
+        double x, y;
+        int parent;
+    };
+    std::vector<Item> items;
+    for (uint32_t f = 0; f < pParams->numFrames; ++f) {
+        NvMOTFrame *frame = &pParams->frameList[f];
+        StreamState &s = c->streams[frame->streamID];
+        for (auto &kv : s.tracks) {
+            const Track &t = kv.second;
+            if (t.state != St::Confirmed)
+                continue;
+            const NvMOTRect rect = t.kf.rect();
+            double wx = 0, wy = 0;
+            if (!sv3dt_project(c->sv3dt, frame->streamID, rect.x, rect.y, rect.width, rect.height,
+                               &wx, &wy))
+                continue;
+            Item item;
+            item.stream = frame->streamID;
+            item.local = t.id;
+            item.cls = (int)t.classId;
+            item.x = wx;
+            item.y = wy;
+            item.parent = (int)items.size();
+            items.push_back(item);
+        }
+    }
+    auto find = [&](int i) {
+        while (items[i].parent != i) {
+            items[i].parent = items[items[i].parent].parent;
+            i = items[i].parent;
+        }
+        return i;
+    };
+    const double max2 = maxd * maxd;
+    for (size_t i = 0; i < items.size(); ++i) {
+        for (size_t j = i + 1; j < items.size(); ++j) {
+            if (items[i].cls != items[j].cls)
+                continue;
+            const double dx = items[i].x - items[j].x;
+            const double dy = items[i].y - items[j].y;
+            if (dx * dx + dy * dy > max2)
+                continue;
+            const int a = find((int)i);
+            const int b = find((int)j);
+            if (a != b)
+                items[b].parent = a;
+        }
+    }
+    std::map<int, std::vector<int>> comp;
+    for (int i = 0; i < (int)items.size(); ++i)
+        comp[find(i)].push_back(i);
+    for (auto &group : comp) {
+        uint64_t gid = 0;
+        bool have = false;
+        for (int idx : group.second) {
+            auto it = c->fused_id.find({items[idx].stream, items[idx].local});
+            if (it == c->fused_id.end())
+                continue;
+            gid = have ? std::min(gid, it->second) : it->second;
+            have = true;
+        }
+        if (!have)
+            gid = c->next_fused++;
+        for (int idx : group.second)
+            c->fused_id[{items[idx].stream, items[idx].local}] = gid;
+    }
 }
 }  // namespace
 
@@ -647,7 +761,12 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
             sv3dt_observe(c->sv3dt, (uint32_t)frame->streamID, (uint32_t)frame->frameNum, pixels,
                           pix_pitch, pix_w, pix_h, pix_fmt, targets.data(), (int)targets.size());
         }
-        emit(&out, frame, &s, c->maxShadowTrackingAge);
+    }
+    fuse_mv3dt(c, pParams);
+    for (uint32_t f = 0; f < pParams->numFrames; ++f) {
+        NvMOTFrame *frame = &pParams->frameList[f];
+        StreamState &s = c->streams[frame->streamID];
+        emit(&pTrackedObjectsBatch->list[f], frame, &s, c);
     }
     return NvMOTStatus_OK;
 }

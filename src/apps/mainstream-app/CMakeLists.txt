@@ -19,3 +19,13 @@ set_target_properties(deepstream-app PROPERTIES LINKER_LANGUAGE CXX)
 add_dependencies(deepstream-app gstnvvideoconvert gstnvmultistream gstnvinfer gstnvtracker
                  gstnvdsosd gstnvmultistreamtiler gstnvurisrcbin gstnvv4l2dec gstnvv4l2enc
                  gstnveglglessink)
+
+# Same config runner as deepstream-app. The MV3DT sample invokes this name.
+add_executable(deepstream-test5-app deepstream_app_main.c)
+target_link_libraries(deepstream-test5-app PRIVATE mainstream_app)
+target_include_directories(deepstream-test5-app PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
+target_compile_options(deepstream-test5-app PRIVATE -Wall -Wextra -Werror)
+set_target_properties(deepstream-test5-app PROPERTIES LINKER_LANGUAGE CXX)
+add_dependencies(deepstream-test5-app gstnvvideoconvert gstnvmultistream gstnvinfer gstnvtracker
+                 gstnvdsosd gstnvmultistreamtiler gstnvurisrcbin gstnvv4l2dec gstnvv4l2enc
+                 gstnveglglessink gstnvmsgconv gstnvmsgbroker)

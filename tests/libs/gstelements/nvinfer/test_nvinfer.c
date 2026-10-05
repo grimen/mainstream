@@ -448,6 +448,22 @@ static void test_unsupported_config_key_gate(void)
     CHECK(cfg.batch_size == 3, "supported field still applies alongside DLA controls");
     CHECK(cfg.maintain_aspect, "boolean config accepts complete YAML-style true");
     g_clear_error(&err);
+    CHECK(g_file_set_contents(path,
+                              "[property]\nonnx-file=model.onnx\n"
+                              "tlt-model-key=nvidia_tao\nbatch-size=4\n",
+                              -1, NULL),
+          "write onnx config that also carries tlt-model-key");
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && !err, "tlt-model-key does not reject onnx-file");
+    CHECK(g_str_has_suffix(cfg.onnx_file, "model.onnx"), "onnx-file kept beside tlt-model-key");
+    CHECK(cfg.batch_size == 4, "onnx config fields apply beside tlt-model-key");
+    g_clear_error(&err);
+    cfg.batch_size = 9;
+    CHECK(g_file_set_contents(path, "[property]\ntlt-model-key=nvidia_tao\nbatch-size=2\n", -1, NULL),
+          "write tlt-model-key without a model");
+    CHECK(!nvinfer_cfg_parse_ini(&cfg, path, &err) && err,
+          "tlt-model-key without onnx-file is rejected");
+    CHECK(cfg.batch_size == 9, "rejected tlt-model-key preserves the last config");
+    g_clear_error(&err);
     nvinfer_cfg_clear(&cfg);
     unlink(path);
     rmdir(dir);

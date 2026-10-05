@@ -28,4 +28,11 @@ void sv3dt_observe(Sv3dt *sv, uint32_t stream_id, uint32_t frame_num, const uint
                    int ntargets);
 void sv3dt_close(Sv3dt *sv);
 
+/* mainstream change (#468): ground-plane foot of one box. stream_id selects
+ * the cameraModelFilepath entry. False when this config has no camera. */
+bool sv3dt_project(const Sv3dt *sv, uint32_t stream_id, float x, float y, float w, float h,
+                   double *world_x, double *world_y);
+/* YAML maxPeerToPredDistance4Fusion, or a negative value when the key is absent. */
+double sv3dt_fusion_distance(const Sv3dt *sv);
+
 #endif

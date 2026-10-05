@@ -31,7 +31,10 @@
 #include "mainstream_app_priv.h"
 
 #include "gstnvdsmeta.h"
+#include "gst-nvevent.h"
 #include "nvbufsurface.h"
+#include "nvds_tracker_meta.h"
+#include "nvdsmeta_schema.h"
 
 #include <glib-unix.h>
 #include <dlfcn.h>
@@ -59,6 +62,7 @@ enum {
     SINK_FAKE = 1,
     SINK_RENDER_EGL = 2,
     SINK_ENCODE_FILE = 3,
+    SINK_MSG_CONV_BROKER = 6,
 };
 
 typedef struct {
@@ -189,21 +193,30 @@ static gboolean is_indexed_group(const char *g, const char *prefix, gboolean all
     return TRUE;
 }
 
-/* mainstream change (#459): frozen configs name /opt/nvidia/deepstream/deepstream.
- * MAINSTREAM_SAMPLE_ROOT rewrites that prefix. The config bytes stay unchanged. */
-static gchar *remap_sample_root(gchar *path)
+/* mainstream change (#459, #468): frozen configs name
+ * /opt/nvidia/deepstream/deepstream and /workspace. MAINSTREAM_SAMPLE_ROOT and
+ * MAINSTREAM_WORKSPACE rewrite those prefixes. The config bytes stay unchanged. */
+static gchar *rewrite_one_prefix(gchar *path, const char *prefix, const char *env)
 {
-    const char *root = g_getenv("MAINSTREAM_SAMPLE_ROOT");
-    const char *prefix = "/opt/nvidia/deepstream/deepstream";
-    size_t n = strlen(prefix);
+    const char *root = g_getenv(env);
+    size_t n;
     gchar *out;
-    if (!path || !root || !root[0] || strncmp(path, prefix, n) != 0)
+    if (!path || !root || !root[0])
+        return path;
+    n = strlen(prefix);
+    if (strncmp(path, prefix, n) != 0)
         return path;
     if (path[n] != 0 && path[n] != '/')
         return path;
     out = path[n] == 0 ? g_strdup(root) : g_build_filename(root, path + n + 1, NULL);
     g_free(path);
     return out;
+}
+
+static gchar *remap_sample_root(gchar *path)
+{
+    path = rewrite_one_prefix(path, "/opt/nvidia/deepstream/deepstream", "MAINSTREAM_SAMPLE_ROOT");
+    return rewrite_one_prefix(path, "/workspace", "MAINSTREAM_WORKSPACE");
 }
 
 /* get_absolute_file_path(): absolute stays, relative joins the config dir. */
@@ -925,6 +938,205 @@ fail:
     return NULL;
 }
 
+/* copy_func receives the NvDsUserMeta and returns the new payload.
+ * release_func receives the user meta, not the payload pointer. */
+static gpointer copy_event_msg(gpointer data, gpointer user)
+{
+    NvDsUserMeta *src = (NvDsUserMeta *)data;
+    NvDsEventMsgMeta *in, *out;
+    (void)user;
+    if (!src || !src->user_meta_data)
+        return NULL;
+    in = (NvDsEventMsgMeta *)src->user_meta_data;
+    out = (NvDsEventMsgMeta *)g_memdup2(in, sizeof *in);
+    out->objectId = g_strdup(in->objectId);
+    out->sensorStr = g_strdup(in->sensorStr);
+    out->ts = g_strdup(in->ts);
+    return out;
+}
+
+static void release_event_msg(gpointer data, gpointer user)
+{
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    NvDsEventMsgMeta *meta;
+    (void)user;
+    if (!um)
+        return;
+    meta = (NvDsEventMsgMeta *)um->user_meta_data;
+    if (!meta)
+        return;
+    g_free(meta->objectId);
+    g_free(meta->sensorStr);
+    g_free(meta->ts);
+    g_free(meta);
+    um->user_meta_data = NULL;
+}
+
+static gboolean object_has_world(NvDsObjectMeta *obj, float feet[2])
+{
+    gboolean have_box = FALSE;
+    if (!obj)
+        return FALSE;
+    feet[0] = 0.f;
+    feet[1] = 0.f;
+    for (NvDsMetaList *l = obj->obj_user_meta_list; l; l = l->next) {
+        NvDsUserMeta *um = (NvDsUserMeta *)l->data;
+        if (!um || !um->user_meta_data)
+            continue;
+        if (um->base_meta.meta_type == NVDS_OBJ_WORLD_FOOT_LOCATION)
+            memcpy(feet, um->user_meta_data, sizeof(float) * 2);
+        else if (um->base_meta.meta_type == NVDS_OBJ_3D_META) {
+            NvDsObj3DBbox *box = (NvDsObj3DBbox *)um->user_meta_data;
+            have_box = box->xLen > 0.f;
+        }
+    }
+    return have_box;
+}
+
+/* test5 attaches NVDS_EVENT_MSG_META before nvmsgconv. This probe is the
+ * same attachment, on the converter sink pad, so the sample config can stay
+ * unmodified. */
+static GstPadProbeReturn on_msgconv_events(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    NvDsBatchMeta *batch;
+    (void)user;
+    if (!buf)
+        return GST_PAD_PROBE_OK;
+    buf = gst_buffer_make_writable(buf);
+    GST_PAD_PROBE_INFO_DATA(info) = buf;
+    batch = gst_buffer_get_nvds_batch_meta(buf);
+    if (!batch)
+        return GST_PAD_PROBE_OK;
+    for (NvDsMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
+        NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
+        gchar *sensor;
+        if (!fm)
+            continue;
+        sensor = g_strdup_printf("Camera%u", fm->source_id + 1);
+        for (NvDsMetaList *ol = fm->obj_meta_list; ol; ol = ol->next) {
+            NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+            float feet[2];
+            NvDsEventMsgMeta *meta;
+            NvDsUserMeta *um;
+            if (!obj)
+                continue;
+            if (!object_has_world(obj, feet))
+                continue;
+            meta = (NvDsEventMsgMeta *)g_malloc0(sizeof *meta);
+            meta->type = NVDS_EVENT_MOVING;
+            meta->objType = NVDS_OBJECT_TYPE_PERSON;
+            meta->bbox.left = obj->rect_params.left;
+            meta->bbox.top = obj->rect_params.top;
+            meta->bbox.width = obj->rect_params.width;
+            meta->bbox.height = obj->rect_params.height;
+            meta->objClassId = obj->class_id;
+            meta->sensorId = (gint)fm->source_id;
+            meta->frameId = fm->frame_num;
+            meta->confidence = obj->confidence;
+            meta->trackingId = obj->object_id;
+            meta->objectId = g_strdup(obj->obj_label[0] ? obj->obj_label : "Person");
+            meta->sensorStr = g_strdup(sensor);
+            meta->has3DTracking = TRUE;
+            meta->singleView3DTracking.ptWorldFeet[0] = feet[0];
+            meta->singleView3DTracking.ptWorldFeet[1] = feet[1];
+            meta->componentId = 0;
+            um = nvds_acquire_user_meta_from_pool(batch);
+            if (!um) {
+                g_free(meta->objectId);
+                g_free(meta->sensorStr);
+                g_free(meta);
+                continue;
+            }
+            um->user_meta_data = meta;
+            um->base_meta.meta_type = NVDS_EVENT_MSG_META;
+            um->base_meta.copy_func = copy_event_msg;
+            um->base_meta.release_func = release_event_msg;
+            nvds_add_user_meta_to_frame(fm, um);
+        }
+        g_free(sensor);
+    }
+    (void)pad;
+    return GST_PAD_PROBE_OK;
+}
+
+static GstElement *build_msg_sink(const MsConfig *c, const char *group, GError **err)
+{
+    GstElement *bin, *conv, *broker;
+    GstPad *pad, *ghost;
+    gchar *config = NULL, *msg2p = NULL, *proto = NULL, *conn = NULL, *topic = NULL, *bcfg = NULL;
+
+    bin = gst_bin_new("msgconv_broker_bin");
+    conv = make_el("nvmsgconv", "msgconv", err);
+    broker = make_el("nvmsgbroker", "msgbroker", err);
+    if (!bin || !conv || !broker) {
+        if (bin)
+            gst_object_unref(bin);
+        if (conv)
+            gst_object_unref(conv);
+        if (broker)
+            gst_object_unref(broker);
+        return NULL;
+    }
+    {
+        gchar *raw = kf_str(c->kf, group, "msg-conv-config");
+        config = raw ? resolve_path(c, raw) : NULL;
+        g_free(raw);
+        raw = kf_str(c->kf, group, "msg-conv-msg2p-lib");
+        msg2p = raw ? resolve_path(c, raw) : NULL;
+        g_free(raw);
+        raw = kf_str(c->kf, group, "msg-broker-proto-lib");
+        proto = raw ? resolve_path(c, raw) : NULL;
+        g_free(raw);
+        raw = kf_str(c->kf, group, "msg-broker-config");
+        bcfg = raw ? resolve_path(c, raw) : NULL;
+        g_free(raw);
+    }
+    conn = kf_str(c->kf, group, "msg-broker-conn-str");
+    topic = kf_str(c->kf, group, "topic");
+    if (config)
+        g_object_set(conv, "config", config, NULL);
+    if (msg2p)
+        g_object_set(conv, "msg2p-lib", msg2p, NULL);
+    set_int_prop(conv, "payload-type", kf_int(c->kf, group, "msg-conv-payload-type", 0));
+    if (g_key_file_has_key(c->kf, group, "msg-conv-msg2p-new-api", NULL))
+        g_object_set(conv, "msg2p-newapi", kf_int(c->kf, group, "msg-conv-msg2p-new-api", 0) != 0,
+                     NULL);
+    if (g_key_file_has_key(c->kf, group, "msg-conv-frame-interval", NULL))
+        set_int_prop(conv, "frame-interval", kf_int(c->kf, group, "msg-conv-frame-interval", 1));
+    if (proto)
+        g_object_set(broker, "proto-lib", proto, NULL);
+    if (conn)
+        g_object_set(broker, "conn-str", conn, NULL);
+    if (topic)
+        g_object_set(broker, "topic", topic, NULL);
+    if (bcfg)
+        g_object_set(broker, "config", bcfg, NULL);
+    /* A non-live file pipeline stalls when the broker sink stays on sync. */
+    g_object_set(broker, "sync", FALSE, "async", FALSE, NULL);
+    gst_bin_add_many(GST_BIN(bin), conv, broker, NULL);
+    if (!gst_element_link(conv, broker)) {
+        g_set_error(err, GST_CORE_ERROR, GST_CORE_ERROR_NEGOTIATION,
+                    "[%s] nvmsgconv → nvmsgbroker link failed", group);
+        gst_object_unref(bin);
+        bin = NULL;
+        goto done;
+    }
+    pad = gst_element_get_static_pad(conv, "sink");
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, on_msgconv_events, NULL, NULL);
+    ghost = gst_ghost_pad_new("sink", pad);
+    gst_object_unref(pad);
+    gst_element_add_pad(bin, ghost);
+done:
+    g_free(config);
+    g_free(msg2p);
+    g_free(proto);
+    g_free(conn);
+    g_free(topic);
+    g_free(bcfg);
+    return bin;
+}
+
 static GstElement *build_sink(const MsConfig *c, const MsSink *s, guint idx, GError **err)
 {
     GstElement *sink = NULL;
@@ -959,10 +1171,13 @@ static GstElement *build_sink(const MsConfig *c, const MsSink *s, guint idx, GEr
         case SINK_ENCODE_FILE:
             sink = build_encode_sink(c, s->group, idx, err);
             break;
+        case SINK_MSG_CONV_BROKER:
+            sink = build_msg_sink(c, s->group, err);
+            break;
         default:
             g_set_error(err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
                         "[%s] type=%d is not supported (supported: 1=FakeSink, 2=EglSink, "
-                        "3=File; 4=RTSP/UDP, 5=DRM, 6=MsgConvBroker are not available yet)",
+                        "3=File, 6=MsgConvBroker; 4=RTSP/UDP and 5=DRM are not available yet)",
                         s->group, s->type);
             return NULL;
     }
@@ -1078,6 +1293,29 @@ static GstPadProbeReturn on_tee_buffer(GstPad *pad, GstPadProbeInfo *info, gpoin
             }
         }
     }
+    return GST_PAD_PROBE_OK;
+}
+
+/* One pipeline EOS is not four camera EOS events. The mux sends
+ * GST_NVEVENT_STREAM_EOS per source. Printed only for the MV3DT collector. */
+static GstPadProbeReturn on_mux_stream_eos(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GstEvent *event;
+    guint source_id = 0;
+    (void)pad;
+    (void)user;
+    if (!g_getenv("MAINSTREAM_MV3DT_EOS"))
+        return GST_PAD_PROBE_OK;
+    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM))
+        return GST_PAD_PROBE_OK;
+    event = GST_PAD_PROBE_INFO_EVENT(info);
+    if (!event || (guint)GST_EVENT_TYPE(event) != (guint)GST_NVEVENT_STREAM_EOS)
+        return GST_PAD_PROBE_OK;
+    /* The mux stores the pad index as source-id. gst_nvevent_parse_stream_eos
+     * is declared but has no library body in this tree. */
+    if (!gst_structure_get_uint(gst_event_get_structure(event), "source-id", &source_id))
+        return GST_PAD_PROBE_OK;
+    g_print("MV3DT_EOS source=%u\n", source_id);
     return GST_PAD_PROBE_OK;
 }
 
@@ -1426,6 +1664,7 @@ static gboolean build_pipeline(MsApp *app, GError **err)
 
     pad = gst_element_get_static_pad(app->mux, "src");
     gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, on_mux_hardware_buffer, app, NULL);
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, on_mux_stream_eos, app, NULL);
     gst_object_unref(pad);
 
     if (c->perf_interval_sec) {

@@ -75,6 +75,12 @@ detector children, and ROI bounds.
 Issue #330 provides `input-tensor-from-meta` and `input-tensor-meta` through the
 `nvdspreprocess` FP32 tensor metadata path on the portable backend.
 
+`tlt-model-key` is the exception inside that proprietary group. Shipped ONNX
+configs (PeopleNet transformer) keep the TAO decryption key beside `onnx-file`.
+The key is ignored with a warning when `onnx-file` or an `.onnx`/`.mxr`
+`model-engine-file` is present. A file that sets `tlt-model-key` and no
+portable model is still rejected, and `tlt-encoded-model` stays rejected.
+
 These twelve keys stay explicit rejections. They are not parsed as no-ops:
 
 | Runtime boundary | Keys | Why they stay rejected |
