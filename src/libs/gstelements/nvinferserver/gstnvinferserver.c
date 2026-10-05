@@ -19,6 +19,7 @@
 #include "nvinferserver_cfg.h"
 #include "nvinferserver_engine.h"
 #include "nvinferserver_ensemble.h"
+#include "nvinferserver_yolo.h"
 
 #include <gst/video/video.h>
 #include <string.h>
@@ -326,6 +327,16 @@ static GstFlowReturn gst_nvinferserver_transform_ip(GstBaseTransform *trans, Gst
     if (nvinferserver_ensemble_handles(&self->cfg)) {
         if (!nvinferserver_ensemble_transform(&self->cfg, self->config_path, buf, batch, w, h)) {
             GST_ELEMENT_ERROR(trans, LIBRARY, FAILED, ("ensemble inference failed"), (NULL));
+            return GST_FLOW_ERROR;
+        }
+        return GST_FLOW_OK;
+    }
+
+    /* mainstream change (#460): yolov3-10_onnx uses the unmodified custom
+     * processor. A single-output engine or the 32x32 dummy box is not it. */
+    if (nvinferserver_yolo_handles(&self->cfg)) {
+        if (!nvinferserver_yolo_transform(&self->cfg, self->config_path, buf, batch, w, h)) {
+            GST_ELEMENT_ERROR(trans, LIBRARY, FAILED, ("yolo inference failed"), (NULL));
             return GST_FLOW_ERROR;
         }
         return GST_FLOW_OK;

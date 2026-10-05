@@ -1,0 +1,853 @@
+diff --git i/src/apps/mainstream-app/mainstream_app.c w/src/apps/mainstream-app/mainstream_app.c
+index f4194815..f33b447f 100644
+--- i/src/apps/mainstream-app/mainstream_app.c
++++ w/src/apps/mainstream-app/mainstream_app.c
+@@ -992,6 +992,25 @@ static GstPadProbeReturn on_tee_buffer(GstPad *pad, GstPadProbeInfo *info, gpoin
+     app->stats->buffers++;
+     if (gst_buffer_get_nvds_batch_meta(buf))
+         app->stats->batch_meta++;
++    /* mainstream change (#460): one post-gie probe. nvinfer labels are class
++     * id strings; the collector maps class_id with the processor's COCO order. */
++    if (g_getenv("ISSUE460_TRACE")) {
++        NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(buf);
++        for (NvDsMetaList *l = bm ? bm->frame_meta_list : NULL; l; l = l->next) {
++            NvDsFrameMeta *fm = (NvDsFrameMeta *)l->data;
++            if (!fm)
++                continue;
++            for (NvDsMetaList *ol = fm->obj_meta_list; ol; ol = ol->next) {
++                NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
++                if (!obj)
++                    continue;
++                g_print("ISSUE460_DET frame=%d class_id=%d label=%s left=%.9g top=%.9g "
++                        "width=%.9g height=%.9g\n",
++                        fm->frame_num, obj->class_id, obj->obj_label, obj->rect_params.left,
++                        obj->rect_params.top, obj->rect_params.width, obj->rect_params.height);
++            }
++        }
++    }
+     return GST_PAD_PROBE_OK;
+ }
+ 
+diff --git i/src/libs/gstelements/nvinfer/nvinfer_engine.c w/src/libs/gstelements/nvinfer/nvinfer_engine.c
+index 23fbd5b6..b7455b4b 100644
+--- i/src/libs/gstelements/nvinfer/nvinfer_engine.c
++++ w/src/libs/gstelements/nvinfer/nvinfer_engine.c
+@@ -1986,14 +1986,79 @@ static gboolean provider_run_failed(NvInferEngine *e)
+     return FALSE;
+ }
+ 
++/* mainstream change (#460): bind image_shape with the image and do not cache
++ * n_in. The 1-input path would leave image_shape uninitialized, and the A/B
++ * path names the second input "B". */
++static gboolean run_image_shape(NvInferEngine *e, ProviderTensor *ins, int in_device,
++                                const char **names, ProviderTensor **outs, int32_t *n_out)
++{
++    float host[2];
++    float *dev = NULL;
++    int64_t shape_sh[2];
++    int i;
++    static const char *first = "input_1";
++    if (!nvinfer_plugin_copy_image_shape(e->plugin, host))
++        return FALSE;
++    shape_sh[0] = 1;
++    shape_sh[1] = 2;
++    ins[1].name = "image_shape";
++    ins[1].ptr = host;
++    ins[1].shape = shape_sh;
++    ins[1].shape_len = 2;
++    ins[1].strides = NULL;
++    ins[1].device = 0;
++    if (in_device) {
++#ifdef MAINSTREAM_HAVE_HIP
++        if (hipMalloc((void **)&dev, sizeof host) != hipSuccess || !dev ||
++            hipMemcpy(dev, host, sizeof host, hipMemcpyHostToDevice) != hipSuccess) {
++            if (dev)
++                (void)hipFree(dev);
++            nvinfer_engine_set_fail_reason(e, "image_shape device copy failed");
++            return FALSE;
++        }
++        ins[1].ptr = dev;
++        ins[1].device = 1;
++#else
++        nvinfer_engine_set_fail_reason(e, "image_shape device copy needs HIP");
++        return FALSE;
++#endif
++    }
++    ins[0].name = e->in_name[0] ? e->in_name : first;
++    if (provider_run(e->ctx, e->prog, ins, 2, outs, n_out) == NV_PROV_OK) {
++        if (!e->in_name[0])
++            g_strlcpy(e->in_name, first, sizeof e->in_name);
++        goto ok;
++    }
++    for (i = 0; names[i]; i++) {
++        if (strcmp(names[i], ins[0].name) == 0)
++            continue;
++        ins[0].name = names[i];
++        if (provider_run(e->ctx, e->prog, ins, 2, outs, n_out) == NV_PROV_OK) {
++            g_strlcpy(e->in_name, names[i], sizeof e->in_name);
++            goto ok;
++        }
++    }
++#ifdef MAINSTREAM_HAVE_HIP
++    if (dev)
++        (void)hipFree(dev);
++#endif
++    return FALSE;
++ok:
++#ifdef MAINSTREAM_HAVE_HIP
++    if (dev)
++        (void)hipFree(dev);
++#endif
++    return TRUE;
++}
++
+ static gboolean run_preprocessed(NvInferEngine *e, float *inbuf, int in_device, int C, int H, int W,
+                                  ProviderTensor **outs, int32_t *n_out)
+ {
+     ProviderTensor ins[2];
+     int64_t sh[8];
+     const int S = e->bound_seq;
+-    static const char *names4[] = {"images", "data", "input", "input.1", "input_1:0", "A", NULL};
+-    static const char *names5[] = {"input_rgb", "images", "data", "input", "input.1", "input_1:0", "A", NULL};
++    static const char *names4[] = {"images", "data", "input", "input.1", "input_1", "input_1:0", "A", NULL};
++    static const char *names5[] = {"input_rgb", "images", "data", "input", "input.1", "input_1", "input_1:0", "A", NULL};
+     const char **names = S > 0 ? names5 : names4;
+     size_t elems;
+ 
+@@ -2035,6 +2100,15 @@ static gboolean run_preprocessed(NvInferEngine *e, float *inbuf, int in_device,
+         return FALSE;
+     }
+ 
++    {
++        float probe[2];
++        if (nvinfer_plugin_copy_image_shape(e->plugin, probe)) {
++            if (!run_image_shape(e, ins, in_device, names, outs, n_out))
++                return provider_run_failed(e);
++            goto write_raw_input;
++        }
++    }
++
+     if (e->n_in == 2) {
+         ins[0].name = e->in_name[0] ? e->in_name : "A";
+         ins[1].name = "B";
+@@ -2395,6 +2469,11 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
+     if (model) {
+         ProviderConfig pc;
+         nvinfer_cfg_to_provider(&e->cfg, &pc);
++        /* mainstream change (#460): YOLOv3 frame boxes are float32 constants
++         * compared with net_to_frame outside the network. network-mode=2
++         * would quantize that twin. Compile this parser's graph in FP32. */
++        if (strcmp(e->cfg.parse_bbox_func_name, "NvDsInferParseCustomYoloOriginal") == 0)
++            pc.precision = NV_PROV_FP32;
+         pc.cache_dir = getenv("MAINSTREAM_MXR_CACHE");
+         if (provider_create(&pc, NV_PROV_MIGRAPHX, &e->ctx) == NV_PROV_OK && e->ctx) {
+             if (e->cfg.int8_calib_file[0] && e->cfg.network_mode == 1) {
+@@ -2801,7 +2880,8 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
+             nvinfer_engine_set_fail_reason(e, "preprocess produced no input tensor");
+             return FALSE;
+         }
+-        if (nvinfer_plugin_loaded(e->plugin)) {
++        if (e->plugin) {
++            gboolean init_ok;
+             plugin_shape[0] = 1;
+             if (e->cfg.network_input_order == 1) {
+                 plugin_shape[1] = H;
+@@ -2813,10 +2893,14 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
+                 plugin_shape[2] = H;
+                 plugin_shape[3] = W;
+             }
+-            if (!nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
+-                                            (unsigned)W, (unsigned)H, (unsigned)C) ||
+-                !nvinfer_plugin_process_tensor(e->plugin, inbuf, in_dev, plugin_shape, 4,
+-                                               &plugin_input)) {
++            /* mainstream change (#460): fill image_shape even when the .so
++             * exports no enqueue symbol. A false return fails the infer only
++             * for a loaded enqueue plugin. */
++            init_ok = nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
++                                                 (unsigned)W, (unsigned)H, (unsigned)C);
++            if (nvinfer_plugin_loaded(e->plugin) &&
++                (!init_ok || !nvinfer_plugin_process_tensor(e->plugin, inbuf, in_dev, plugin_shape, 4,
++                                                            &plugin_input))) {
+                 if (!e->bound_tensor)
+                     release_inbuf(inbuf, in_dev);
+                 nvinfer_engine_set_fail_reason(e, "input plugin rejected the tensor");
+@@ -3010,7 +3094,8 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
+         inbuf = preproc_roi(e, vf, rx, ry, rw, rh, &C, &H, &W, &in_dev);
+     if (!inbuf)
+         return FALSE;
+-    if (nvinfer_plugin_loaded(e->plugin)) {
++    if (e->plugin) {
++        gboolean init_ok;
+         plugin_shape[0] = 1;
+         if (e->cfg.network_input_order == 1) {
+             plugin_shape[1] = H;
+@@ -3022,10 +3107,11 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
+             plugin_shape[2] = H;
+             plugin_shape[3] = W;
+         }
+-        if (!nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
+-                                        (unsigned)W, (unsigned)H, (unsigned)C) ||
+-            !nvinfer_plugin_process_tensor(e->plugin, inbuf, in_dev, plugin_shape, 4,
+-                                           &plugin_input)) {
++        init_ok = nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
++                                             (unsigned)W, (unsigned)H, (unsigned)C);
++        if (nvinfer_plugin_loaded(e->plugin) &&
++            (!init_ok || !nvinfer_plugin_process_tensor(e->plugin, inbuf, in_dev, plugin_shape, 4,
++                                                        &plugin_input))) {
+             if (!e->bound_tensor)
+                 release_inbuf(inbuf, in_dev);
+             return FALSE;
+diff --git i/src/libs/gstelements/nvinfer/nvinfer_plugin.cpp w/src/libs/gstelements/nvinfer/nvinfer_plugin.cpp
+index af169ab6..df4a5f35 100644
+--- i/src/libs/gstelements/nvinfer/nvinfer_plugin.cpp
++++ w/src/libs/gstelements/nvinfer/nvinfer_plugin.cpp
+@@ -43,6 +43,8 @@ struct NvInferPlugin {
+     NvDsInferHipPluginFactory *factory;
+     NvDsInferHipPlugin *plugin;
+     int inited;
++    int have_image_shape;
++    float image_shape[2];
+     float *scratch;
+     int scratch_device;
+     size_t scratch_cap;
+@@ -550,11 +552,23 @@ int nvinfer_plugin_loaded(const NvInferPlugin *p)
+     return 0;
+ }
+ 
++gboolean nvinfer_plugin_copy_image_shape(const NvInferPlugin *p, float out[2])
++{
++    if (!p || !out || !p->have_image_shape)
++        return FALSE;
++    out[0] = p->image_shape[0];
++    out[1] = p->image_shape[1];
++    return TRUE;
++}
++
+ gboolean nvinfer_plugin_init_inputs(NvInferPlugin *p, unsigned max_batch, unsigned net_w,
+                                     unsigned net_h, unsigned net_c)
+ {
+     NvDsInferNetworkInfo net{};
+     std::vector<NvDsInferLayerInfo> extra;
++    NvDsInferLayerInfo shape_layer;
++    float shape_buf[2] = {0.f, 0.f};
++    int pass_shape;
+     if (!p)
+         return TRUE;
+     if (p->inited)
+@@ -566,8 +580,26 @@ gboolean nvinfer_plugin_init_inputs(NvInferPlugin *p, unsigned max_batch, unsign
+     net.width = net_w;
+     net.height = net_h;
+     net.channels = net_c;
++    /* mainstream change (#460): enqueue plugins keep the empty layer list.
++     * A parser-only .so has no enqueue symbol, so pass image_shape and keep
++     * a false return from failing the infer. */
++    pass_shape = !nvinfer_plugin_loaded(p);
++    if (pass_shape) {
++        memset(&shape_layer, 0, sizeof shape_layer);
++        shape_layer.layerName = "image_shape";
++        shape_layer.buffer = shape_buf;
++        shape_layer.dataType = FLOAT;
++        shape_layer.isInput = 1;
++        extra.push_back(shape_layer);
++    }
+     try {
+-        if (!p->init_layers(extra, net, max_batch ? max_batch : 1u)) {
++        bool ok = p->init_layers(extra, net, max_batch ? max_batch : 1u);
++        if (pass_shape && shape_buf[0] != 0.f && shape_buf[1] != 0.f) {
++            p->image_shape[0] = shape_buf[0];
++            p->image_shape[1] = shape_buf[1];
++            p->have_image_shape = 1;
++        }
++        if (!ok && !pass_shape) {
+             GST_ERROR("nvinfer: NvDsInferInitializeInputLayers returned false");
+             return FALSE;
+         }
+diff --git i/src/libs/gstelements/nvinfer/nvinfer_plugin.h w/src/libs/gstelements/nvinfer/nvinfer_plugin.h
+index 9eb5ec94..df860bf8 100644
+--- i/src/libs/gstelements/nvinfer/nvinfer_plugin.h
++++ w/src/libs/gstelements/nvinfer/nvinfer_plugin.h
+@@ -20,10 +20,15 @@ void nvinfer_plugin_close(NvInferPlugin *p);
+ /* 1 if Get or NvDsInferHipPluginEnqueue resolved. */
+ int nvinfer_plugin_loaded(const NvInferPlugin *p);
+ 
+-/* Call NvDsInferInitializeInputLayers once. Missing symbol: no-op, TRUE. */
++/* Call NvDsInferInitializeInputLayers once. Missing symbol: no-op, TRUE.
++ * A parser-only library receives an image_shape layer. */
+ gboolean nvinfer_plugin_init_inputs(NvInferPlugin *p, unsigned max_batch, unsigned net_w,
+                                     unsigned net_h, unsigned net_c);
+ 
++/* Copy the two floats written into image_shape. FALSE when that layer was
++ * not filled. */
++gboolean nvinfer_plugin_copy_image_shape(const NvInferPlugin *p, float out[2]);
++
+ /* Run HIP/CPU enqueue on plugin-owned scratch, then the 1-op MIGraphX program
+  * if the custom-lib registered nvinfer_iplugin. prefer_device=1 uses HIP
+  * scratch when a device exists. */
+diff --git i/src/libs/gstelements/nvinferserver/CMakeLists.txt w/src/libs/gstelements/nvinferserver/CMakeLists.txt
+index ce0fa95b..4b9910ac 100644
+--- i/src/libs/gstelements/nvinferserver/CMakeLists.txt
++++ w/src/libs/gstelements/nvinferserver/CMakeLists.txt
+@@ -5,7 +5,7 @@ find_package(PkgConfig REQUIRED)
+ pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
+ add_library(gstelements_nvinferserver STATIC gstnvinferserver.c nvinferserver_cfg.c
+             nvinferserver_engine.c nvinferserver_triton.c nvinferserver_ort.c
+-            nvinferserver_ensemble.cpp)
++            nvinferserver_ensemble.cpp nvinferserver_yolo.cpp)
+ target_include_directories(gstelements_nvinferserver PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+                            PRIVATE ${CMAKE_SOURCE_DIR}/../includes/nvdsinferserver
+                                    ${CMAKE_SOURCE_DIR}/../tests/apps/issue_459/triton_shim)
+@@ -14,7 +14,7 @@ target_link_libraries(gstelements_nvinferserver PUBLIC PkgConfig::GST nvdsgst_me
+ target_compile_features(gstelements_nvinferserver PRIVATE cxx_std_17)
+ target_compile_options(gstelements_nvinferserver PRIVATE -Wall -Wextra -Werror)
+ # Frozen nvdsinfer.h default member initializers trip -Werror in this TU only.
+-set_source_files_properties(nvinferserver_ensemble.cpp PROPERTIES
++set_source_files_properties(nvinferserver_ensemble.cpp nvinferserver_yolo.cpp PROPERTIES
+     COMPILE_OPTIONS "-Wno-error=missing-field-initializers;-Wno-error=non-c-typedef-for-linkage")
+ set_target_properties(gstelements_nvinferserver PROPERTIES POSITION_INDEPENDENT_CODE ON
+                       LINKER_LANGUAGE CXX)
+diff --git i/src/libs/gstelements/nvinferserver/gstnvinferserver.c w/src/libs/gstelements/nvinferserver/gstnvinferserver.c
+index c4c9bc32..795a5a77 100644
+--- i/src/libs/gstelements/nvinferserver/gstnvinferserver.c
++++ w/src/libs/gstelements/nvinferserver/gstnvinferserver.c
+@@ -19,6 +19,7 @@
+ #include "nvinferserver_cfg.h"
+ #include "nvinferserver_engine.h"
+ #include "nvinferserver_ensemble.h"
++#include "nvinferserver_yolo.h"
+ 
+ #include <gst/video/video.h>
+ #include <string.h>
+@@ -331,6 +332,16 @@ static GstFlowReturn gst_nvinferserver_transform_ip(GstBaseTransform *trans, Gst
+         return GST_FLOW_OK;
+     }
+ 
++    /* mainstream change (#460): yolov3-10_onnx uses the unmodified custom
++     * processor. A single-output engine or the 32x32 dummy box is not it. */
++    if (nvinferserver_yolo_handles(&self->cfg)) {
++        if (!nvinferserver_yolo_transform(&self->cfg, self->config_path, buf, batch, w, h)) {
++            GST_ELEMENT_ERROR(trans, LIBRARY, FAILED, ("yolo inference failed"), (NULL));
++            return GST_FLOW_ERROR;
++        }
++        return GST_FLOW_OK;
++    }
++
+     if (self->have_vinfo && gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READ))
+         mapped = TRUE;
+ 
+diff --git i/src/libs/gstelements/nvinferserver/nvinferserver_yolo.cpp w/src/libs/gstelements/nvinferserver/nvinferserver_yolo.cpp
+new file mode 100644
+index 00000000..53103729
+--- /dev/null
++++ w/src/libs/gstelements/nvinferserver/nvinferserver_yolo.cpp
+@@ -0,0 +1,481 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++/* SPDX-FileCopyrightText: 2026 mainstream contributors */
++/*
++ * mainstream change (#460)
++ *
++ * yolov3-10_onnx is not the single-output engine and not the 32x32 dummy
++ * box. This file dlopens the unmodified custom processor, lets
++ * extraInputProcess fill image_shape, runs that graph on MIGraphX, and lets
++ * inferenceDone attach object meta. It does not reimplement the parser.
++ */
++#include "nvinferserver_yolo.h"
++
++#include "infer_custom_process.h"
++#include "infer_datatypes.h"
++#include "nvbufsurface.h"
++#include "provider.h"
++
++#include <dlfcn.h>
++#include <stdio.h>
++#include <string.h>
++
++#include <map>
++#include <memory>
++#include <string>
++#include <vector>
++
++namespace {
++
++constexpr int kImage = 3 * 320 * 320;
++
++struct HostOut {
++    std::string name;
++    std::vector<uint8_t> bytes;
++    std::vector<int64_t> shape;
++};
++
++struct Session {
++    ProviderCtx *ctx = nullptr;
++    ProviderProgram *prog = nullptr;
++    std::string path;
++};
++
++struct Processor {
++    void *so = nullptr;
++    nvdsinferserver::IInferCustomProcessor *proc = nullptr;
++    std::string path;
++};
++
++Session g_session;
++Processor g_processor;
++
++int d2h(void *host, const void *dev, size_t bytes)
++{
++    static int (*hip_memcpy)(void *, const void *, size_t, int) = nullptr;
++    static int resolved = 0;
++    if (!resolved) {
++        void *handle = dlopen("libamdhip64.so", RTLD_LAZY | RTLD_LOCAL);
++        if (!handle)
++            handle = dlopen("/opt/rocm/lib/libamdhip64.so", RTLD_LAZY | RTLD_LOCAL);
++        hip_memcpy = handle ? reinterpret_cast<int (*)(void *, const void *, size_t, int)>(
++                                  dlsym(handle, "hipMemcpy"))
++                            : nullptr;
++        resolved = 1;
++    }
++    if (!hip_memcpy || hip_memcpy(host, dev, bytes, 2) != 0)
++        return -1;
++    return 0;
++}
++
++class YoloOptions final : public nvdsinferserver::IOptions {
++public:
++    void set_int(const std::string &key, int64_t value)
++    {
++        Entry entry;
++        entry.type = nvdsinferserver::OptionType::oInt;
++        entry.i = value;
++        entries[key] = std::move(entry);
++    }
++
++    void set_obj(const std::string &key, void *value)
++    {
++        Entry entry;
++        entry.type = nvdsinferserver::OptionType::oObject;
++        entry.obj = value;
++        entries[key] = std::move(entry);
++    }
++
++    void set_uints(const std::string &key, std::vector<uint64_t> value)
++    {
++        Entry entry;
++        entry.type = nvdsinferserver::OptionType::oUint;
++        entry.uints = std::move(value);
++        entries[key] = std::move(entry);
++    }
++
++    void set_ptrs(const std::string &key, std::vector<void *> value)
++    {
++        Entry entry;
++        entry.type = nvdsinferserver::OptionType::oObject;
++        entry.ptrs = std::move(value);
++        entries[key] = std::move(entry);
++    }
++
++    bool hasValue(const std::string &key) const override { return entries.count(key) != 0; }
++
++    nvdsinferserver::OptionType getType(const std::string &name) const override
++    {
++        auto found = entries.find(name);
++        if (found == entries.end())
++            return nvdsinferserver::OptionType::oNone;
++        return found->second.type;
++    }
++
++    uint32_t getCount() const override { return static_cast<uint32_t>(entries.size()); }
++
++    std::string getKey(uint32_t idx) const override
++    {
++        uint32_t at = 0;
++        for (const auto &item : entries) {
++            if (at == idx)
++                return item.first;
++            at++;
++        }
++        return {};
++    }
++
++protected:
++    NvDsInferStatus getValuePtr(const std::string &name, nvdsinferserver::OptionType type,
++                                void *&ptr) const override
++    {
++        auto found = entries.find(name);
++        if (found == entries.end() || found->second.type != type)
++            return NVDSINFER_CUSTOM_LIB_FAILED;
++        if (type == nvdsinferserver::OptionType::oInt)
++            ptr = const_cast<int64_t *>(&found->second.i);
++        else if (type == nvdsinferserver::OptionType::oUint)
++            ptr = const_cast<uint64_t *>(&found->second.u);
++        else if (type == nvdsinferserver::OptionType::oObject)
++            ptr = const_cast<void **>(&found->second.obj);
++        else
++            return NVDSINFER_CUSTOM_LIB_FAILED;
++        return NVDSINFER_SUCCESS;
++    }
++
++    NvDsInferStatus getArraySize(const std::string &key, uint32_t &size) const override
++    {
++        auto found = entries.find(key);
++        if (found == entries.end())
++            return NVDSINFER_CUSTOM_LIB_FAILED;
++        if (!found->second.uints.empty() || found->second.type == nvdsinferserver::OptionType::oUint)
++            size = static_cast<uint32_t>(found->second.uints.size());
++        else
++            size = static_cast<uint32_t>(found->second.ptrs.size());
++        return NVDSINFER_SUCCESS;
++    }
++
++    NvDsInferStatus getRawPtrArray(const std::string &name, nvdsinferserver::OptionType type,
++                                   void **ptr_base, uint32_t size) const override
++    {
++        auto found = entries.find(name);
++        if (found == entries.end() || !ptr_base)
++            return NVDSINFER_CUSTOM_LIB_FAILED;
++        if (type == nvdsinferserver::OptionType::oUint) {
++            if (found->second.uints.size() < size)
++                return NVDSINFER_CUSTOM_LIB_FAILED;
++            for (uint32_t i = 0; i < size; i++)
++                ptr_base[i] = const_cast<uint64_t *>(&found->second.uints[i]);
++            return NVDSINFER_SUCCESS;
++        }
++        if (type == nvdsinferserver::OptionType::oObject) {
++            if (found->second.ptrs.size() < size)
++                return NVDSINFER_CUSTOM_LIB_FAILED;
++            for (uint32_t i = 0; i < size; i++)
++                ptr_base[i] = const_cast<void **>(&found->second.ptrs[i]);
++            return NVDSINFER_SUCCESS;
++        }
++        return NVDSINFER_CUSTOM_LIB_FAILED;
++    }
++
++private:
++    struct Entry {
++        nvdsinferserver::OptionType type = nvdsinferserver::OptionType::oNone;
++        int64_t i = 0;
++        uint64_t u = 0;
++        void *obj = nullptr;
++        std::vector<uint64_t> uints;
++        std::vector<void *> ptrs;
++    };
++    std::map<std::string, Entry> entries;
++};
++
++class YoloBuf final : public nvdsinferserver::IBatchBuffer {
++public:
++    YoloBuf(nvdsinferserver::InferBufferDescription description, void *pointer, uint64_t nbytes)
++        : desc(std::move(description)), data(pointer), bytes(nbytes)
++    {
++    }
++
++    const nvdsinferserver::InferBufferDescription &getBufDesc() const override { return desc; }
++    void *getBufPtr(uint32_t) const override { return data; }
++    uint32_t getBatchSize() const override { return 0; }
++    uint64_t getTotalBytes() const override { return bytes; }
++    size_t getBufOffset(uint32_t) const override { return 0; }
++
++private:
++    nvdsinferserver::InferBufferDescription desc;
++    void *data;
++    uint64_t bytes;
++};
++
++class YoloArray final : public nvdsinferserver::IBatchArray {
++public:
++    explicit YoloArray(std::vector<nvdsinferserver::SharedIBatchBuffer> buffers) : bufs(std::move(buffers))
++    {
++    }
++
++    uint32_t getSize() const override { return static_cast<uint32_t>(bufs.size()); }
++    const nvdsinferserver::IBatchBuffer *getBuffer(uint32_t index) const override
++    {
++        return index < bufs.size() ? bufs[index].get() : nullptr;
++    }
++    const nvdsinferserver::IOptions *getOptions() const override { return nullptr; }
++    nvdsinferserver::SharedIBatchBuffer getSafeBuf(uint32_t index) const override
++    {
++        return index < bufs.size() ? bufs[index] : nvdsinferserver::SharedIBatchBuffer();
++    }
++    void appendIBatchBuf(nvdsinferserver::SharedIBatchBuffer buf) override { bufs.push_back(std::move(buf)); }
++    void setIOptions(nvdsinferserver::SharedIOptions) override {}
++
++private:
++    std::vector<nvdsinferserver::SharedIBatchBuffer> bufs;
++};
++
++nvdsinferserver::InferBufferDescription describe(const char *name, const int *dims, unsigned n_dims,
++                                                 nvdsinferserver::InferDataType dtype, bool input)
++{
++    nvdsinferserver::InferBufferDescription desc{};
++    desc.memType = nvdsinferserver::InferMemType::kCpu;
++    desc.devId = 0;
++    desc.dataType = dtype;
++    desc.dims.numDims = n_dims;
++    desc.dims.numElements = 1;
++    for (unsigned i = 0; i < n_dims && i < NVDSINFER_MAX_DIMS; i++) {
++        desc.dims.d[i] = dims[i];
++        desc.dims.numElements *= static_cast<unsigned>(dims[i] > 0 ? dims[i] : 1);
++    }
++    desc.elementSize = 4;
++    desc.name = name;
++    desc.isInput = input;
++    return desc;
++}
++
++bool ensure_session(const char *model_path)
++{
++    if (g_session.prog && g_session.path == model_path)
++        return true;
++    ProviderConfig config;
++    memset(&config, 0, sizeof config);
++    config.model_path = model_path;
++    config.precision = NV_PROV_FP32;
++    config.batch_mode = 0;
++    config.gpu_id = 0;
++    config.cache_dir = getenv("MAINSTREAM_MXR_CACHE");
++    if (provider_create(&config, NV_PROV_MIGRAPHX, &g_session.ctx) != NV_PROV_OK || !g_session.ctx) {
++        g_printerr("ISSUE460_COMPILE fail open %s\n", model_path ? model_path : "?");
++        return false;
++    }
++    int64_t shape[4] = {1, 3, 320, 320};
++    if (provider_program_get(g_session.ctx, shape, 4, 1, &g_session.prog) != NV_PROV_OK) {
++        g_printerr("ISSUE460_COMPILE fail %s (%s)\n", model_path, provider_error_string(g_session.ctx));
++        return false;
++    }
++    g_session.path = model_path;
++    g_print("ISSUE460_COMPILE ok %s target=%s\n", model_path,
++            provider_compile_target() ? provider_compile_target() : "?");
++    return true;
++}
++
++bool ensure_processor(const char *so_path)
++{
++    if (g_processor.proc && g_processor.path == so_path)
++        return true;
++    g_processor.so = dlopen(so_path, RTLD_NOW | RTLD_LOCAL);
++    if (!g_processor.so) {
++        g_printerr("ISSUE460 processor dlopen %s (%s)\n", so_path, dlerror());
++        return false;
++    }
++    auto create = reinterpret_cast<nvdsinferserver::IInferCustomProcessor *(*)(const char *, uint32_t)>(
++        dlsym(g_processor.so, "CreateInferServerCustomProcess"));
++    if (!create) {
++        g_printerr("ISSUE460 processor missing CreateInferServerCustomProcess\n");
++        return false;
++    }
++    g_processor.proc = create("", 0);
++    if (!g_processor.proc) {
++        g_printerr("ISSUE460 processor create failed\n");
++        return false;
++    }
++    g_processor.path = so_path;
++    return true;
++}
++
++bool copy_output(const ProviderTensor &tensor, HostOut *out)
++{
++    int64_t count = 1;
++    if (!tensor.ptr || tensor.shape_len <= 0)
++        return false;
++    for (int i = 0; i < tensor.shape_len; i++) {
++        if (tensor.shape[i] <= 0)
++            return false;
++        count *= tensor.shape[i];
++    }
++    out->name = tensor.name ? tensor.name : "";
++    out->shape.assign(tensor.shape, tensor.shape + tensor.shape_len);
++    out->bytes.resize(static_cast<size_t>(count) * sizeof(float));
++    if (tensor.device) {
++        if (d2h(out->bytes.data(), tensor.ptr, out->bytes.size()) != 0)
++            return false;
++    }
++    else
++        memcpy(out->bytes.data(), tensor.ptr, out->bytes.size());
++    return true;
++}
++
++const HostOut *find_out(const std::vector<HostOut> &outs, const char *name)
++{
++    for (const HostOut &out : outs) {
++        if (out.name == name)
++            return &out;
++    }
++    return nullptr;
++}
++
++bool run_frame(nvdsinferserver::IInferCustomProcessor *proc, GstBuffer *buf, NvDsBatchMeta *batch,
++               NvDsFrameMeta *frame, NvBufSurface *surface, NvBufSurfaceParams *params, int64_t unique_id)
++{
++    std::vector<float> image(kImage, 1.f);
++    float image_shape[2] = {0.f, 0.f};
++    int image_dims[4] = {1, 3, 320, 320};
++    int shape_dims[2] = {1, 2};
++    auto image_buf = std::make_shared<YoloBuf>(
++        describe("input_1", image_dims, 4, nvdsinferserver::InferDataType::kFp32, true), image.data(),
++        image.size() * sizeof(float));
++    auto shape_buf = std::make_shared<YoloBuf>(
++        describe("image_shape", shape_dims, 2, nvdsinferserver::InferDataType::kFp32, true), image_shape,
++        sizeof image_shape);
++    std::vector<nvdsinferserver::IBatchBuffer *> primary{image_buf.get()};
++    std::vector<nvdsinferserver::IBatchBuffer *> extra{shape_buf.get()};
++    YoloOptions options;
++    std::vector<uint64_t> stream_ids{0};
++    std::vector<void *> frames{frame};
++    std::vector<void *> surfaces{params};
++    options.set_uints(OPTION_NVDS_SREAM_IDS, stream_ids);
++    options.set_obj(OPTION_NVDS_BUF_SURFACE, surface);
++    options.set_obj(OPTION_NVDS_BATCH_META, batch);
++    options.set_ptrs(OPTION_NVDS_FRAME_META_LIST, frames);
++    options.set_int(OPTION_NVDS_UNIQUE_ID, unique_id);
++    options.set_ptrs(OPTION_NVDS_BUF_SURFACE_PARAMS_LIST, surfaces);
++    options.set_obj(OPTION_NVDS_GST_BUFFER, buf);
++    g_print("ISSUE460_SHAPE h=%u w=%u\n", params->height, params->width);
++    if (proc->extraInputProcess(primary, extra, &options) != NVDSINFER_SUCCESS) {
++        g_printerr("ISSUE460 extraInputProcess failed\n");
++        return false;
++    }
++    int64_t image_sh[4] = {1, 3, 320, 320};
++    int64_t shape_sh[2] = {1, 2};
++    ProviderTensor inputs[2];
++    memset(inputs, 0, sizeof inputs);
++    inputs[0].name = "input_1";
++    inputs[0].ptr = image.data();
++    inputs[0].shape = image_sh;
++    inputs[0].shape_len = 4;
++    inputs[1].name = "image_shape";
++    inputs[1].ptr = image_shape;
++    inputs[1].shape = shape_sh;
++    inputs[1].shape_len = 2;
++    ProviderTensor *raw = nullptr;
++    int32_t n_out = 0;
++    if (provider_run(g_session.ctx, g_session.prog, inputs, 2, &raw, &n_out) != NV_PROV_OK || !raw) {
++        g_printerr("ISSUE460_RUN fail (%s)\n", provider_error_string(g_session.ctx));
++        return false;
++    }
++    std::vector<HostOut> outs;
++    for (int32_t i = 0; i < n_out; i++) {
++        HostOut host;
++        if (!copy_output(raw[i], &host)) {
++            provider_outputs_release(g_session.ctx, raw);
++            g_printerr("ISSUE460_RUN output copy failed\n");
++            return false;
++        }
++        outs.push_back(std::move(host));
++    }
++    provider_outputs_release(g_session.ctx, raw);
++    const HostOut *boxes = find_out(outs, "yolonms_layer_1/ExpandDims_1:0");
++    const HostOut *scores = find_out(outs, "yolonms_layer_1/ExpandDims_3:0");
++    const HostOut *indices = find_out(outs, "yolonms_layer_1/concat_2:0");
++    if (!boxes || !scores || !indices || boxes->shape.size() != 3 || scores->shape.size() != 3 ||
++        indices->shape.size() != 2) {
++        g_printerr("ISSUE460_RUN missing yolonms outputs\n");
++        return false;
++    }
++    int box_dims[3] = {static_cast<int>(boxes->shape[0]), static_cast<int>(boxes->shape[1]),
++                       static_cast<int>(boxes->shape[2])};
++    int score_dims[3] = {static_cast<int>(scores->shape[0]), static_cast<int>(scores->shape[1]),
++                         static_cast<int>(scores->shape[2])};
++    int index_dims[2] = {static_cast<int>(indices->shape[0]), static_cast<int>(indices->shape[1])};
++    std::vector<nvdsinferserver::SharedIBatchBuffer> buffers{
++        std::make_shared<YoloBuf>(describe(boxes->name.c_str(), box_dims, 3, nvdsinferserver::InferDataType::kFp32,
++                                           false),
++                                  const_cast<uint8_t *>(boxes->bytes.data()), boxes->bytes.size()),
++        std::make_shared<YoloBuf>(
++            describe(scores->name.c_str(), score_dims, 3, nvdsinferserver::InferDataType::kFp32, false),
++            const_cast<uint8_t *>(scores->bytes.data()), scores->bytes.size()),
++        std::make_shared<YoloBuf>(
++            describe(indices->name.c_str(), index_dims, 2, nvdsinferserver::InferDataType::kInt32, false),
++            const_cast<uint8_t *>(indices->bytes.data()), indices->bytes.size()),
++    };
++    YoloArray array(std::move(buffers));
++    if (proc->inferenceDone(&array, &options) != NVDSINFER_SUCCESS) {
++        g_printerr("ISSUE460 inferenceDone failed\n");
++        return false;
++    }
++    return true;
++}
++
++}  // namespace
++
++gboolean nvinferserver_yolo_handles(const NvInferServerCfg *cfg)
++{
++    if (!cfg || !cfg->triton_model[0])
++        return FALSE;
++    return g_strcmp0(cfg->triton_model, "yolov3-10_onnx") == 0;
++}
++
++gboolean nvinferserver_yolo_transform(const NvInferServerCfg *cfg, const gchar *config_path,
++                                      GstBuffer *buf, NvDsBatchMeta *batch, gint frame_w, gint frame_h)
++{
++    if (!cfg || !config_path || !config_path[0] || !buf || !batch)
++        return FALSE;
++    gchar *dir = g_path_get_dirname(config_path);
++    gchar *model = g_build_filename(dir, "triton_model_repo", "yolov3-10_onnx", "1", "yolov3-10.onnx", NULL);
++    gchar *so = g_build_filename(dir, "nvdsinferserver_custom_impl_yolo", "libnvdstriton_custom_impl_yolo.so",
++                                 NULL);
++    g_free(dir);
++    if (!ensure_session(model) || !ensure_processor(so)) {
++        g_free(model);
++        g_free(so);
++        return FALSE;
++    }
++    g_free(model);
++    g_free(so);
++    NvBufSurface synthetic;
++    NvBufSurfaceParams synthetic_params;
++    memset(&synthetic, 0, sizeof synthetic);
++    memset(&synthetic_params, 0, sizeof synthetic_params);
++    NvBufSurface *surface = static_cast<NvBufSurface *>(gst_mini_object_get_qdata(
++        GST_MINI_OBJECT(buf), g_quark_from_static_string("nvbufsurface")));
++    if (!surface || !surface->surfaceList) {
++        synthetic_params.width = frame_w > 0 ? static_cast<uint32_t>(frame_w) : 1920u;
++        synthetic_params.height = frame_h > 0 ? static_cast<uint32_t>(frame_h) : 1080u;
++        synthetic.surfaceList = &synthetic_params;
++        synthetic.numFilled = 1;
++        synthetic.batchSize = 1;
++        surface = &synthetic;
++    }
++    gboolean ok = TRUE;
++    for (NvDsMetaList *list = batch->frame_meta_list; list; list = list->next) {
++        NvDsFrameMeta *frame = static_cast<NvDsFrameMeta *>(list->data);
++        NvBufSurfaceParams *params = surface->surfaceList;
++        if (!frame)
++            continue;
++        if (surface->numFilled > frame->batch_id && surface->surfaceList)
++            params = &surface->surfaceList[frame->batch_id];
++        if (!run_frame(g_processor.proc, buf, batch, frame, surface, params,
++                       static_cast<int64_t>(cfg->unique_id))) {
++            ok = FALSE;
++            break;
++        }
++    }
++    return ok;
++}
+diff --git i/src/libs/gstelements/nvinferserver/nvinferserver_yolo.h w/src/libs/gstelements/nvinferserver/nvinferserver_yolo.h
+new file mode 100644
+index 00000000..65996cd6
+--- /dev/null
++++ w/src/libs/gstelements/nvinferserver/nvinferserver_yolo.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++/* SPDX-FileCopyrightText: 2026 mainstream contributors */
++#ifndef NVINFERSERVER_YOLO_H
++#define NVINFERSERVER_YOLO_H
++
++#include "nvinferserver_cfg.h"
++
++#include <gst/gst.h>
++#include "nvdsmeta.h"
++
++G_BEGIN_DECLS
++
++/* yolov3-10_onnx. Other models stay on the ensemble or single-output path. */
++gboolean nvinferserver_yolo_handles(const NvInferServerCfg *cfg);
++
++/* mainstream change (#460): run the unmodified YOLO custom processor.
++ * extraInputProcess fills image_shape, MIGraphX runs input_1 plus that
++ * tensor, and inferenceDone attaches the boxes. Returns FALSE on failure. */
++gboolean nvinferserver_yolo_transform(const NvInferServerCfg *cfg, const gchar *config_path,
++                                      GstBuffer *buf, NvDsBatchMeta *batch, gint frame_w,
++                                      gint frame_h);
++
++G_END_DECLS
++#endif

@@ -1986,14 +1986,79 @@ static gboolean provider_run_failed(NvInferEngine *e)
     return FALSE;
 }
 
+/* mainstream change (#460): bind image_shape with the image and do not cache
+ * n_in. The 1-input path would leave image_shape uninitialized, and the A/B
+ * path names the second input "B". */
+static gboolean run_image_shape(NvInferEngine *e, ProviderTensor *ins, int in_device,
+                                const char **names, ProviderTensor **outs, int32_t *n_out)
+{
+    float host[2];
+    float *dev = NULL;
+    int64_t shape_sh[2];
+    int i;
+    static const char *first = "input_1";
+    if (!nvinfer_plugin_copy_image_shape(e->plugin, host))
+        return FALSE;
+    shape_sh[0] = 1;
+    shape_sh[1] = 2;
+    ins[1].name = "image_shape";
+    ins[1].ptr = host;
+    ins[1].shape = shape_sh;
+    ins[1].shape_len = 2;
+    ins[1].strides = NULL;
+    ins[1].device = 0;
+    if (in_device) {
+#ifdef MAINSTREAM_HAVE_HIP
+        if (hipMalloc((void **)&dev, sizeof host) != hipSuccess || !dev ||
+            hipMemcpy(dev, host, sizeof host, hipMemcpyHostToDevice) != hipSuccess) {
+            if (dev)
+                (void)hipFree(dev);
+            nvinfer_engine_set_fail_reason(e, "image_shape device copy failed");
+            return FALSE;
+        }
+        ins[1].ptr = dev;
+        ins[1].device = 1;
+#else
+        nvinfer_engine_set_fail_reason(e, "image_shape device copy needs HIP");
+        return FALSE;
+#endif
+    }
+    ins[0].name = e->in_name[0] ? e->in_name : first;
+    if (provider_run(e->ctx, e->prog, ins, 2, outs, n_out) == NV_PROV_OK) {
+        if (!e->in_name[0])
+            g_strlcpy(e->in_name, first, sizeof e->in_name);
+        goto ok;
+    }
+    for (i = 0; names[i]; i++) {
+        if (strcmp(names[i], ins[0].name) == 0)
+            continue;
+        ins[0].name = names[i];
+        if (provider_run(e->ctx, e->prog, ins, 2, outs, n_out) == NV_PROV_OK) {
+            g_strlcpy(e->in_name, names[i], sizeof e->in_name);
+            goto ok;
+        }
+    }
+#ifdef MAINSTREAM_HAVE_HIP
+    if (dev)
+        (void)hipFree(dev);
+#endif
+    return FALSE;
+ok:
+#ifdef MAINSTREAM_HAVE_HIP
+    if (dev)
+        (void)hipFree(dev);
+#endif
+    return TRUE;
+}
+
 static gboolean run_preprocessed(NvInferEngine *e, float *inbuf, int in_device, int C, int H, int W,
                                  ProviderTensor **outs, int32_t *n_out)
 {
     ProviderTensor ins[2];
     int64_t sh[8];
     const int S = e->bound_seq;
-    static const char *names4[] = {"images", "data", "input", "input.1", "input_1:0", "A", NULL};
-    static const char *names5[] = {"input_rgb", "images", "data", "input", "input.1", "input_1:0", "A", NULL};
+    static const char *names4[] = {"images", "data", "input", "input.1", "input_1", "input_1:0", "A", NULL};
+    static const char *names5[] = {"input_rgb", "images", "data", "input", "input.1", "input_1", "input_1:0", "A", NULL};
     const char **names = S > 0 ? names5 : names4;
     size_t elems;
 
@@ -2033,6 +2098,15 @@ static gboolean run_preprocessed(NvInferEngine *e, float *inbuf, int in_device, 
         !input_tensor_io(e, inbuf, in_device, elems * sizeof(float))) {
         GST_ERROR("nvinfer: input tensor dump/overwrite failed");
         return FALSE;
+    }
+
+    {
+        float probe[2];
+        if (nvinfer_plugin_copy_image_shape(e->plugin, probe)) {
+            if (!run_image_shape(e, ins, in_device, names, outs, n_out))
+                return provider_run_failed(e);
+            goto write_raw_input;
+        }
     }
 
     if (e->n_in == 2) {
@@ -2395,6 +2469,11 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     if (model) {
         ProviderConfig pc;
         nvinfer_cfg_to_provider(&e->cfg, &pc);
+        /* mainstream change (#460): YOLOv3 frame boxes are float32 constants
+         * compared with net_to_frame outside the network. network-mode=2
+         * would quantize that twin. Compile this parser's graph in FP32. */
+        if (strcmp(e->cfg.parse_bbox_func_name, "NvDsInferParseCustomYoloOriginal") == 0)
+            pc.precision = NV_PROV_FP32;
         pc.cache_dir = getenv("MAINSTREAM_MXR_CACHE");
         if (provider_create(&pc, NV_PROV_MIGRAPHX, &e->ctx) == NV_PROV_OK && e->ctx) {
             if (e->cfg.int8_calib_file[0] && e->cfg.network_mode == 1) {
@@ -2801,7 +2880,8 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
             nvinfer_engine_set_fail_reason(e, "preprocess produced no input tensor");
             return FALSE;
         }
-        if (nvinfer_plugin_loaded(e->plugin)) {
+        if (e->plugin) {
+            gboolean init_ok;
             plugin_shape[0] = 1;
             if (e->cfg.network_input_order == 1) {
                 plugin_shape[1] = H;
@@ -2813,10 +2893,14 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
                 plugin_shape[2] = H;
                 plugin_shape[3] = W;
             }
-            if (!nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
-                                            (unsigned)W, (unsigned)H, (unsigned)C) ||
-                !nvinfer_plugin_process_tensor(e->plugin, inbuf, in_dev, plugin_shape, 4,
-                                               &plugin_input)) {
+            /* mainstream change (#460): fill image_shape even when the .so
+             * exports no enqueue symbol. A false return fails the infer only
+             * for a loaded enqueue plugin. */
+            init_ok = nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
+                                                 (unsigned)W, (unsigned)H, (unsigned)C);
+            if (nvinfer_plugin_loaded(e->plugin) &&
+                (!init_ok || !nvinfer_plugin_process_tensor(e->plugin, inbuf, in_dev, plugin_shape, 4,
+                                                            &plugin_input))) {
                 if (!e->bound_tensor)
                     release_inbuf(inbuf, in_dev);
                 nvinfer_engine_set_fail_reason(e, "input plugin rejected the tensor");
@@ -3010,7 +3094,8 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
         inbuf = preproc_roi(e, vf, rx, ry, rw, rh, &C, &H, &W, &in_dev);
     if (!inbuf)
         return FALSE;
-    if (nvinfer_plugin_loaded(e->plugin)) {
+    if (e->plugin) {
+        gboolean init_ok;
         plugin_shape[0] = 1;
         if (e->cfg.network_input_order == 1) {
             plugin_shape[1] = H;
@@ -3022,10 +3107,11 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
             plugin_shape[2] = H;
             plugin_shape[3] = W;
         }
-        if (!nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
-                                        (unsigned)W, (unsigned)H, (unsigned)C) ||
-            !nvinfer_plugin_process_tensor(e->plugin, inbuf, in_dev, plugin_shape, 4,
-                                           &plugin_input)) {
+        init_ok = nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
+                                             (unsigned)W, (unsigned)H, (unsigned)C);
+        if (nvinfer_plugin_loaded(e->plugin) &&
+            (!init_ok || !nvinfer_plugin_process_tensor(e->plugin, inbuf, in_dev, plugin_shape, 4,
+                                                        &plugin_input))) {
             if (!e->bound_tensor)
                 release_inbuf(inbuf, in_dev);
             return FALSE;

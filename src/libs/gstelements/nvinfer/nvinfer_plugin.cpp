@@ -43,6 +43,8 @@ struct NvInferPlugin {
     NvDsInferHipPluginFactory *factory;
     NvDsInferHipPlugin *plugin;
     int inited;
+    int have_image_shape;
+    float image_shape[2];
     float *scratch;
     int scratch_device;
     size_t scratch_cap;
@@ -550,11 +552,23 @@ int nvinfer_plugin_loaded(const NvInferPlugin *p)
     return 0;
 }
 
+gboolean nvinfer_plugin_copy_image_shape(const NvInferPlugin *p, float out[2])
+{
+    if (!p || !out || !p->have_image_shape)
+        return FALSE;
+    out[0] = p->image_shape[0];
+    out[1] = p->image_shape[1];
+    return TRUE;
+}
+
 gboolean nvinfer_plugin_init_inputs(NvInferPlugin *p, unsigned max_batch, unsigned net_w,
                                     unsigned net_h, unsigned net_c)
 {
     NvDsInferNetworkInfo net{};
     std::vector<NvDsInferLayerInfo> extra;
+    NvDsInferLayerInfo shape_layer;
+    float shape_buf[2] = {0.f, 0.f};
+    int pass_shape;
     if (!p)
         return TRUE;
     if (p->inited)
@@ -566,8 +580,26 @@ gboolean nvinfer_plugin_init_inputs(NvInferPlugin *p, unsigned max_batch, unsign
     net.width = net_w;
     net.height = net_h;
     net.channels = net_c;
+    /* mainstream change (#460): enqueue plugins keep the empty layer list.
+     * A parser-only .so has no enqueue symbol, so pass image_shape and keep
+     * a false return from failing the infer. */
+    pass_shape = !nvinfer_plugin_loaded(p);
+    if (pass_shape) {
+        memset(&shape_layer, 0, sizeof shape_layer);
+        shape_layer.layerName = "image_shape";
+        shape_layer.buffer = shape_buf;
+        shape_layer.dataType = FLOAT;
+        shape_layer.isInput = 1;
+        extra.push_back(shape_layer);
+    }
     try {
-        if (!p->init_layers(extra, net, max_batch ? max_batch : 1u)) {
+        bool ok = p->init_layers(extra, net, max_batch ? max_batch : 1u);
+        if (pass_shape && shape_buf[0] != 0.f && shape_buf[1] != 0.f) {
+            p->image_shape[0] = shape_buf[0];
+            p->image_shape[1] = shape_buf[1];
+            p->have_image_shape = 1;
+        }
+        if (!ok && !pass_shape) {
             GST_ERROR("nvinfer: NvDsInferInitializeInputLayers returned false");
             return FALSE;
         }

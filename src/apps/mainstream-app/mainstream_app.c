@@ -992,6 +992,25 @@ static GstPadProbeReturn on_tee_buffer(GstPad *pad, GstPadProbeInfo *info, gpoin
     app->stats->buffers++;
     if (gst_buffer_get_nvds_batch_meta(buf))
         app->stats->batch_meta++;
+    /* mainstream change (#460): one post-gie probe. nvinfer labels are class
+     * id strings; the collector maps class_id with the processor's COCO order. */
+    if (g_getenv("ISSUE460_TRACE")) {
+        NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(buf);
+        for (NvDsMetaList *l = bm ? bm->frame_meta_list : NULL; l; l = l->next) {
+            NvDsFrameMeta *fm = (NvDsFrameMeta *)l->data;
+            if (!fm)
+                continue;
+            for (NvDsMetaList *ol = fm->obj_meta_list; ol; ol = ol->next) {
+                NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+                if (!obj)
+                    continue;
+                g_print("ISSUE460_DET frame=%d class_id=%d label=%s left=%.9g top=%.9g "
+                        "width=%.9g height=%.9g\n",
+                        fm->frame_num, obj->class_id, obj->obj_label, obj->rect_params.left,
+                        obj->rect_params.top, obj->rect_params.width, obj->rect_params.height);
+            }
+        }
+    }
     return GST_PAD_PROBE_OK;
 }
 

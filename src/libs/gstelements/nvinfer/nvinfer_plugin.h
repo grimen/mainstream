@@ -20,9 +20,14 @@ void nvinfer_plugin_close(NvInferPlugin *p);
 /* 1 if Get or NvDsInferHipPluginEnqueue resolved. */
 int nvinfer_plugin_loaded(const NvInferPlugin *p);
 
-/* Call NvDsInferInitializeInputLayers once. Missing symbol: no-op, TRUE. */
+/* Call NvDsInferInitializeInputLayers once. Missing symbol: no-op, TRUE.
+ * A parser-only library receives an image_shape layer. */
 gboolean nvinfer_plugin_init_inputs(NvInferPlugin *p, unsigned max_batch, unsigned net_w,
                                     unsigned net_h, unsigned net_c);
+
+/* Copy the two floats written into image_shape. FALSE when that layer was
+ * not filled. */
+gboolean nvinfer_plugin_copy_image_shape(const NvInferPlugin *p, float out[2]);
 
 /* Run HIP/CPU enqueue on plugin-owned scratch, then the 1-op MIGraphX program
  * if the custom-lib registered nvinfer_iplugin. prefer_device=1 uses HIP

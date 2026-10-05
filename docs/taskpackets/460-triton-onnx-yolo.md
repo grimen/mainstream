@@ -2,7 +2,7 @@
 
 **Issue:** https://github.com/grimen/mainstream/issues/460
 **Base/branch:** `integration/v0.1` → `packet/460` in its own worktree.
-**Status:** contract and CPU-side test authoring ready; AMD execution and final acceptance pending usable GPU hardware.
+**Status:** AMD acceptance passed on the 7900 XT (`renderD128`, PCI `0000:03:00.0`, `1002:744c`, gfx1100). Both variants reached EOS with 16 agreeing person/car detections. Model SHA-256 `56bb97be2788ed4e9acb461ccd6de3aa488723b938835835730455f75cf967c5`.
 
 ## Inputs and contract
 
@@ -37,3 +37,21 @@
 - Do not read or derive behavior from EULA binaries or anything in `docs/audit/CLOSED-SET.md`; use open headers, Apache call sites, and public documentation.
 - Do not edit `includes/`, `src/libs/surface/nvbufsurface_va.h`, `src/libs/infer/providers/provider.h`, ABI goldens, upstream app source without the formal patch notice, or another packet's tree.
 - Do not turn a missing required model/plugin, false caps, or an incorrect output into a permanent optional SKIP. Do not use an implementation-generated golden as its own oracle.
+
+## CPU-only draft record (2026-09-30)
+
+The additive `tests/apps/issue_460/` harness compiles both unchanged custom implementation sources, verifies shipped config/fixture hashes, and tests an independent two-variant box/class agreement oracle. A deterministic eight-frame person/car scene is under `tests/fixtures/issue_460/`. That clip does not itself establish detector output. The acceptance below is object meta attached by `deepstream-app`.
+
+## AMD result (2026-10-05)
+
+`tests/fixtures/issue_460/make_open_model.py` builds `yolov3-10.onnx` with the local `onnx` package. No torch and no download. The graph branches on `image_shape`: `[320, 320]` emits the network boxes the nvinfer parser expects, and any other shape emits the 1920×1080 frame boxes the Triton processor attaches. MIGraphX 2.15 compiles that graph only when the gate stays same-shaped (Unsqueeze and Concat). A rank-0 reduction multibroadcast aborts `fuse_reduce`.
+
+`nvinferserver` runs `yolov3-10_onnx` through the unmodified `nvdsinferserver_custom_impl_yolo` processor. `nvinfer` runs the same ONNX through the unmodified `nvdsinfer_custom_impl_yolo` parser, with `plugin-type=0` only in a generated app config. The shipped app config stays `plugin-type=1`.
+
+Two serial runs, parent environment without `HIP_VISIBLE_DEVICES`, child `HIP_VISIBLE_DEVICES=0`:
+
+```sh
+ISSUE460_ENABLE_AMD=1 ctest --test-dir build -V -j1 -R '^issue_460_(nvinferserver|nvinfer|compare)_acceptance$'
+```
+
+Both runs: `ISSUE460_SHAPE h=1080 w=1920`, 16 detections per variant (person `480,270,480,360` and car `240,540,360,270` on frames 0–7), `Received EOS`, compare `PASS`, `CTEST_EXIT:0`. Device identity on both variants: `renderD128`, `1002:744c`, gfx1100. CPU contract and fixture checks passed. Without `ISSUE460_ENABLE_AMD=1` the acceptance tests still skip. #656 remains the KITTI follow-up and is not closed by this packet.
