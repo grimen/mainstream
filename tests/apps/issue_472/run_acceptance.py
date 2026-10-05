@@ -51,6 +51,7 @@ FORBIDDEN = (
     "wait timed out",
 )
 BATCH_LINE = re.compile(r"Audio inference batch (\d+): (.+)")
+COMPILE_LINE = re.compile(r"audio onnx compiled backend=(\S+)(?: target=(\S+))?")
 
 
 def fail(message: str) -> None:
@@ -233,6 +234,24 @@ def labels_from(output: str, known: set[str]) -> list[str]:
     return found
 
 
+def compile_identity(output: str) -> str:
+    """Name the backend that compiled the ONNX, from the plugin log only."""
+    found: list[str] = []
+    for match in COMPILE_LINE.finditer(output):
+        backend, target = match.group(1), match.group(2)
+        if backend == "libmigraphx_c" and target == "gpu":
+            found.append("libmigraphx_c target=gpu")
+        elif backend == "ort-migraphx-ep" and not target:
+            found.append("ort-migraphx-ep")
+        else:
+            fail(f"ONNX compiled on a rejected backend: {match.group(0)}")
+    if not found:
+        fail("child log does not name the ONNX compile backend")
+    if len(set(found)) != 1:
+        fail(f"compile backend disagreed inside one app: {found}")
+    return found[0]
+
+
 def launch(api: str, app_dir: Path, config: Path, wav: Path, plugin_dir: Path, repo: Path, cache: Path) -> tuple[str, int]:
     env = os.environ.copy()
     env.pop("HIP_VISIBLE_DEVICES", None)
@@ -243,7 +262,7 @@ def launch(api: str, app_dir: Path, config: Path, wav: Path, plugin_dir: Path, r
     env["PYTHONUNBUFFERED"] = "1"
     env["USE_NEW_NVSTREAMMUX"] = "yes"
     env["MAINSTREAM_MXR_CACHE"] = str(cache)
-    env["GST_DEBUG"] = "nvinferaudio:3"
+    env["GST_DEBUG"] = "nvinferaudio:4"
     env["GST_DEBUG_NO_COLOR"] = "1"
     lib = "/opt/rocm/lib"
     previous = env.get("LD_LIBRARY_PATH", "")
@@ -366,30 +385,42 @@ def main() -> None:
         wav = temp / "synthetic-11s.wav"
         wav_hash = make_wav(wav)
         print(f"wav {wav_hash}")
-        cache = temp / "mxr"
-        cache.mkdir()
         outcomes: dict[str, list[str]] = {}
+        compiled: dict[str, str] = {}
         for api, app_dir in (("flow_api", flow_dir), ("pipeline_api", pipe_dir)):
             wait_kfd_idle(15)
+            cache = temp / "mxr" / api
+            cache.mkdir(parents=True)
             output, _pid = launch(api, app_dir, config, wav, plugin_dir, repo, cache)
+            sys.stdout.write(output)
+            if output and not output.endswith("\n"):
+                print()
+            identity = compile_identity(output)
             found = labels_from(output, known)
             if len(found) < expected:
-                sys.stdout.write(output)
                 fail(f"{api} printed {len(found)} labels, expected at least {expected}")
             outcomes[api] = found
+            compiled[api] = identity
             print(f"{api} labels {','.join(found)}")
+            print(f"{api} compile {identity}")
         if sorted(outcomes["flow_api"]) != sorted(outcomes["pipeline_api"]):
             fail(
                 "flow and pipeline labels disagree: "
                 f"{outcomes['flow_api']} vs {outcomes['pipeline_api']}"
             )
+        if compiled["flow_api"] != compiled["pipeline_api"]:
+            fail(
+                "flow and pipeline compile backends disagree: "
+                f"{compiled['flow_api']} vs {compiled['pipeline_api']}"
+            )
+        backend = compiled["flow_api"]
     assert_unmodified(pinned)
     flow_labels = ",".join(outcomes["flow_api"])
     pipe_labels = ",".join(outcomes["pipeline_api"])
     print(
         "issue_472_amd PASS "
         f"flow={flow_labels} pipeline={pipe_labels} windows={expected} "
-        "device=1002:744c gfx1100 renderD128"
+        f"backend={backend} device=1002:744c gfx1100 renderD128"
     )
 
 

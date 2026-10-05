@@ -15,6 +15,10 @@
 #include <math.h>
 #include <string.h>
 
+GST_DEBUG_CATEGORY_STATIC(gst_nvinferaudio_debug);
+#undef GST_CAT_DEFAULT
+#define GST_CAT_DEFAULT gst_nvinferaudio_debug
+
 struct _GstNvInferAudio {
     GstBaseTransform parent;
     NvInferCfg cfg;
@@ -22,7 +26,7 @@ struct _GstNvInferAudio {
     GstStructure *audio_transform;
     AudioMelConfig mel;
     guint audio_framesize, audio_hopsize, unique_id, batch_size;
-    gboolean batch_size_set, unique_id_set;
+    gboolean batch_size_set, unique_id_set, logged_compile;
     GHashTable *windows;
     NvInferServerOrt *ort;
     ProviderCtx *provider;
@@ -136,7 +140,12 @@ static gboolean start(GstBaseTransform *t)
     s->windows = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL,
                                        (GDestroyNotify)audio_window_free);
     s->ort = nvinferserver_ort_open(s->cfg.onnx_file);
-    if (!s->ort) {
+    if (s->ort) {
+        /* nvinferserver_ort_open returns NULL unless the session was created
+         * with the MIGraphX execution provider and CPU fallback disabled. */
+        GST_INFO_OBJECT(s, "audio onnx compiled backend=ort-migraphx-ep");
+        s->logged_compile = TRUE;
+    } else {
         ProviderConfig pc;
         nvinfer_cfg_to_provider(&s->cfg, &pc);
         pc.cache_dir = g_getenv("MAINSTREAM_MXR_CACHE");
@@ -220,6 +229,12 @@ static gboolean run_model(GstNvInferAudio *s, const gfloat *mel, guint frames, g
             GST_WARNING_OBJECT(s, "audio model compile: %s (%s)", provider_status_string(status),
                                provider_error_string(s->provider));
             return FALSE;
+        }
+        if (!s->logged_compile) {
+            const char *target = provider_compile_target();
+            GST_INFO_OBJECT(s, "audio onnx compiled backend=libmigraphx_c target=%s",
+                            (target && target[0]) ? target : "unrecorded");
+            s->logged_compile = TRUE;
         }
         static const char *names[] = {"input", "input.1", "input1", "data", "A", NULL};
         gboolean ok = FALSE;
@@ -358,6 +373,8 @@ static void gst_nvinferaudio_class_init(GstNvInferAudioClass *k)
                                                       G_MAXUINT, 0, G_PARAM_READWRITE));
     gst_element_class_add_static_pad_template(e, &sink_tmpl);
     gst_element_class_add_static_pad_template(e, &src_tmpl);
+    GST_DEBUG_CATEGORY_INIT(gst_nvinferaudio_debug, "nvinferaudio", 0,
+                            "DeepStream audio inference");
     gst_element_class_set_static_metadata(e, "DeepStream audio inference", "Filter/Audio",
                                           "Host mel and ONNX audio classifier",
                                           "mainstream contributors");
