@@ -215,25 +215,15 @@ class BatchMetadata:
             return []
         frames = []
         node = self._batch.frame_meta_list
+        audio_frame = getattr(self._pyds, "NVDS_AUDIO_FRAME_META", 26)
         while node and len(frames) < limit:
             labels = []
             if node.data:
-                frame = self._pyds.NvDsFrameMeta.cast(node.data)
-                obj = frame.obj_meta_list
-                while obj:
-                    if obj.data:
-                        cl = self._pyds.NvDsObjectMeta.cast(obj.data).classifier_meta_list
-                        while cl:
-                            if cl.data:
-                                labels.extend(
-                                    ClassifierOutput(
-                                        self._pyds,
-                                        self._pyds.NvDsClassifierMeta.cast(cl.data),
-                                    ).labels()
-                                )
-                            cl = cl.next
-                    obj = obj.next
-                if not labels:
+                # Audio frames are NvDsAudioFrameMeta. Reading them as
+                # NvDsFrameMeta.obj_meta_list aliases the confidence float and
+                # class_label bytes, which faults once a label is attached.
+                kind = _AudioBaseMeta.from_address(int(node.data)).meta_type
+                if kind == audio_frame:
                     audio = _AudioFrameMeta.from_address(int(node.data))
                     classifier = (
                         self._pyds.GList(audio.classifier_meta_list)
@@ -241,9 +231,46 @@ class BatchMetadata:
                         else None
                     )
                     while classifier:
-                        meta = self._pyds.NvDsClassifierMeta.cast(classifier.data)
-                        labels.extend(ClassifierOutput(self._pyds, meta).labels())
+                        if classifier.data:
+                            labels.extend(
+                                ClassifierOutput(
+                                    self._pyds,
+                                    self._pyds.NvDsClassifierMeta.cast(classifier.data),
+                                ).labels()
+                            )
                         classifier = classifier.next
+                else:
+                    frame = self._pyds.NvDsFrameMeta.cast(node.data)
+                    obj = frame.obj_meta_list
+                    while obj:
+                        if obj.data:
+                            cl = self._pyds.NvDsObjectMeta.cast(obj.data).classifier_meta_list
+                            while cl:
+                                if cl.data:
+                                    labels.extend(
+                                        ClassifierOutput(
+                                            self._pyds,
+                                            self._pyds.NvDsClassifierMeta.cast(cl.data),
+                                        ).labels()
+                                    )
+                                cl = cl.next
+                        obj = obj.next
+                    if not labels:
+                        audio = _AudioFrameMeta.from_address(int(node.data))
+                        classifier = (
+                            self._pyds.GList(audio.classifier_meta_list)
+                            if audio.classifier_meta_list
+                            else None
+                        )
+                        while classifier:
+                            if classifier.data:
+                                labels.extend(
+                                    ClassifierOutput(
+                                        self._pyds,
+                                        self._pyds.NvDsClassifierMeta.cast(classifier.data),
+                                    ).labels()
+                                )
+                            classifier = classifier.next
             frames.append({"labels": [labels] if labels else []})
             node = node.next
         return frames
