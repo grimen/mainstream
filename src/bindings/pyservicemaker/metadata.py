@@ -131,6 +131,22 @@ class SegmentationOutput:
     def masks(self):
         return self._pyds.get_segmentation_masks(self._seg)
 
+    def as_segmentation(self):
+        """Name the TAO segmentation sample uses for this meta."""
+        return self
+
+    @property
+    def width(self):
+        return int(self._seg.width)
+
+    @property
+    def height(self):
+        return int(self._seg.height)
+
+    @property
+    def class_map(self):
+        return self.masks()
+
 
 class ClassifierOutput:
     def __init__(self, pyds, classifier):
@@ -411,6 +427,26 @@ class _RectParams:
         setattr(raw, name, value)
 
 
+class _MaskParams:
+    """NvOSD_MaskParams view. ``mask_array`` is what the TAO det sample reads."""
+
+    def __init__(self, raw):
+        self._raw = raw
+
+    @property
+    def mask_array(self):
+        import numpy as np
+
+        raw = self._raw
+        width = int(getattr(raw, "width", 0) or 0) if raw is not None else 0
+        height = int(getattr(raw, "height", 0) or 0) if raw is not None else 0
+        ptr = getattr(raw, "data", None) if raw is not None else None
+        if not ptr or width <= 0 or height <= 0:
+            return np.zeros((1, 1), dtype=np.float32)
+        buf = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_float))
+        return np.ctypeslib.as_array(buf, shape=(height, width)).copy()
+
+
 class ObjectMetadata:
     def __init__(self, pyds, obj, parent=None):
         self._pyds = pyds
@@ -470,6 +506,11 @@ class ObjectMetadata:
     @property
     def rect_params(self):
         return _RectParams(self._rect_raw())
+
+    @property
+    def mask_params(self):
+        raw = getattr(self._obj, "mask_params", None)
+        return _MaskParams(raw)
 
     @property
     def nvdsanalytics_obj_items(self):

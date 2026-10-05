@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+source-list:
+  list: "/home/jonas/Dev/mainstream-474-amd/tests/fixtures/issue_474/media/tao474.mp4"
+analytics:
+  enable: 0
+output:
+  type: 2
+  enc-type: 1
+  bitrate: 2000000
+  filename: tao474-lpr
+primary-gie:
+  plugin-type: 0
+  unique-id: 1
+  config-file-path: det_pgie.txt
+secondary-gie0:
+  plugin-type: 0
+  unique-id: 2
+  process-mode: 2
+  config-file-path: sgie_dummy_det.txt
+secondary-gie1:
+  plugin-type: 0
+  unique-id: 3
+  process-mode: 2
+  config-file-path: lpr_sgie.txt
+tracker:
+  tracker-width: 640
+  tracker-height: 384
+  gpu-id: 0
+sink0:
+  enable: 0
+sink1:
+  enable: 0
+sink2:
+  enable: 0

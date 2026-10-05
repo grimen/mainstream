@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 #include <assert.h>
+#include <cmath>
 #include <codecvt>
 #include <fstream>
 #include <iostream>
@@ -30,12 +31,28 @@
 static bool dict_ready = false;
 std::vector<std::string> dict_table;
 
+/* The open provider host ABI is float32, so a character-index tensor arrives
+ * as floats. INT32 is still preferred. A float buffer is the index tensor
+ * only when every value is an integer; the other float buffer is confidence. */
+static bool floats_are_integral(const float *data, int n)
+{
+  if (!data || n <= 0)
+    return false;
+  for (int i = 0; i < n; i++) {
+    if (std::fabs(data[i] - std::round(data[i])) > 1e-3f)
+      return false;
+  }
+  return true;
+}
+
+
 extern "C" bool NvDsInferParseCustomNVPlate(
     std::vector<NvDsInferLayerInfo> const &outputLayersInfo,
     NvDsInferNetworkInfo const &networkInfo, float classifierThreshold,
     std::vector<NvDsInferAttribute> &attrList, std::string &attrString) {
   int *outputStrBuffer = NULL;
   float *outputConfBuffer = NULL;
+  float *outputIdxFloat = NULL;
   NvDsInferAttribute LPR_attr;
 
   int seq_len = 0;
@@ -74,22 +91,35 @@ extern "C" bool NvDsInferParseCustomNVPlate(
 
   seq_len = networkInfo.width / 4;
 
+  std::vector<float *> float_layers;
   for (int li = 0; li < layer_size; li++) {
     if (!outputLayersInfo[li].isInput) {
       if (outputLayersInfo[li].dataType == 0) {
-        if (!outputConfBuffer)
-          outputConfBuffer = static_cast<float *>(outputLayersInfo[li].buffer);
+        float_layers.push_back(static_cast<float *>(outputLayersInfo[li].buffer));
       } else if (outputLayersInfo[li].dataType == 3) {
         if (!outputStrBuffer)
           outputStrBuffer = static_cast<int *>(outputLayersInfo[li].buffer);
       }
     }
   }
+  for (float *layer : float_layers) {
+    if (!outputStrBuffer && !outputIdxFloat && floats_are_integral(layer, seq_len))
+      outputIdxFloat = layer;
+    else if (!outputConfBuffer)
+      outputConfBuffer = layer;
+  }
+  if (!outputStrBuffer && !outputIdxFloat)
+    return false;
+  if (!outputConfBuffer)
+    return false;
 
   for (int seq_id = 0; seq_id < seq_len; seq_id++) {
     do_softmax = false;
 
-    int curr_data = outputStrBuffer[seq_id];
+    int curr_data = outputStrBuffer
+                        ? outputStrBuffer[seq_id]
+                        : static_cast<int>(std::lround(outputIdxFloat[seq_id]));
+
     if (curr_data < 0 || curr_data > static_cast<int>(dict_table.size())) {
       continue;
     }

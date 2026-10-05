@@ -68,12 +68,16 @@ enum { PROP_0, PROP_UNIQUE_ID, PROP_ENABLE, PROP_CONFIG_FILE };
 
 G_DEFINE_TYPE(GstNvDsAnalytics, gst_nvdsanalytics, GST_TYPE_BASE_TRANSFORM)
 
-static GstStaticPadTemplate sink_template =
-    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS,
-                            GST_STATIC_CAPS("video/x-raw, format=(string){ RGBA, NV12 }"));
-static GstStaticPadTemplate src_template =
-    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS,
-                            GST_STATIC_CAPS("video/x-raw, format=(string){ RGBA, NV12 }"));
+/* nvinfer and nvtracker hand NVMM NV12 downstream. The LPR app links
+ * nvdsanalytics between them. System-memory-only caps stall that chain. */
+static GstStaticPadTemplate sink_template = GST_STATIC_PAD_TEMPLATE(
+    "sink", GST_PAD_SINK, GST_PAD_ALWAYS,
+    GST_STATIC_CAPS("video/x-raw, format=(string){ RGBA, NV12 }; "
+                    "video/x-raw(memory:NVMM), format=(string){ RGBA, NV12 }"));
+static GstStaticPadTemplate src_template = GST_STATIC_PAD_TEMPLATE(
+    "src", GST_PAD_SRC, GST_PAD_ALWAYS,
+    GST_STATIC_CAPS("video/x-raw, format=(string){ RGBA, NV12 }; "
+                    "video/x-raw(memory:NVMM), format=(string){ RGBA, NV12 }"));
 
 /* Called with self->lock held. */
 static void load_config(GstNvDsAnalytics *self)

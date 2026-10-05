@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+source:
+  csv-file-path: py_mdx_sources.csv
+primary-gie:
+  plugin-type: 0
+  config-file: det_pgie.txt
+tracker:
+  enable: 1
+  tracker-width: 640
+  tracker-height: 384
+  gpu-id: 0
+secondary-gie0:
+  plugin-type: 0
+  config-file: sgie_dummy_det.txt
+sink0:
+  enable: 1
+  type: 1
+sink1:
+  enable: 0
+sink2:
+  enable: 0

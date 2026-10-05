@@ -1,0 +1,697 @@
+{
+  "schema": 1,
+  "provenance": [
+    "https://github.com/grimen/mainstream/issues/474",
+    "docs/taskpackets/474-tao-apps.md",
+    "src/apps/tao_apps/apps/",
+    "src/apps/tao_apps/pysm-apps/"
+  ],
+  "media": {
+    "path": "tests/fixtures/issue_474/media/tao474.mp4",
+    "sha256": "f323b5818eb22d00c4eee9f51a977dd61e9370360f4fd5536a7a9cb8e51726a9",
+    "width": 64,
+    "height": 64,
+    "seed": 474
+  },
+  "models": [
+    {
+      "id": "c_detection",
+      "path": "tests/fixtures/issue_474/models/det_box.onnx",
+      "sha256": "a3992bb8bb37cb0dbe4583315a9e90b57bbea899b2f52ef5179d6e3246bf7314"
+    },
+    {
+      "id": "c_classifier",
+      "path": "tests/fixtures/issue_474/models/cls_vehicle.onnx",
+      "sha256": "2cdf4546af1c6dcb804c73bb8f9afcf24eca6e67c416ac82cf3913be87f9e712"
+    },
+    {
+      "id": "c_segmentation",
+      "path": "tests/fixtures/issue_474/models/seg_checker.onnx",
+      "sha256": "aca630b9c3565a1c25bc93f450509a2ad73c853e34bf4123c8726a82bffe9b87"
+    },
+    {
+      "id": "c_mdx",
+      "path": "tests/fixtures/issue_474/models/det_box.onnx",
+      "sha256": "a3992bb8bb37cb0dbe4583315a9e90b57bbea899b2f52ef5179d6e3246bf7314"
+    },
+    {
+      "id": "c_pose",
+      "path": "tests/fixtures/issue_474/models/pose_standing.onnx",
+      "sha256": "6a9009c32b905a02e85ef56f18e5ba3a77778dc3b95957fa66cc198b93b0253a"
+    },
+    {
+      "id": "c_preprocessing",
+      "path": "tests/fixtures/issue_474/models/det_box.onnx",
+      "sha256": "a3992bb8bb37cb0dbe4583315a9e90b57bbea899b2f52ef5179d6e3246bf7314"
+    },
+    {
+      "id": "c_lpr",
+      "path": "tests/fixtures/issue_474/models/lpr_abc123.onnx",
+      "sha256": "a7f0f10d27f13078aa500021b9e60ed574063c2959a6d3d32668e6f8abaf96e0"
+    },
+    {
+      "id": "py_detection",
+      "path": "tests/fixtures/issue_474/models/det_box.onnx",
+      "sha256": "a3992bb8bb37cb0dbe4583315a9e90b57bbea899b2f52ef5179d6e3246bf7314"
+    },
+    {
+      "id": "py_instance_segmentation",
+      "path": "tests/fixtures/issue_474/models/inst_mask.onnx",
+      "sha256": "5612d5965dc05e2df1f6be2cabb2f24bd017b9d19c9539a14abc5dab6bc028dc"
+    },
+    {
+      "id": "py_segmentation",
+      "path": "tests/fixtures/issue_474/models/seg_checker.onnx",
+      "sha256": "aca630b9c3565a1c25bc93f450509a2ad73c853e34bf4123c8726a82bffe9b87"
+    },
+    {
+      "id": "py_mdx",
+      "path": "tests/fixtures/issue_474/models/det_box.onnx",
+      "sha256": "a3992bb8bb37cb0dbe4583315a9e90b57bbea899b2f52ef5179d6e3246bf7314"
+    },
+    {
+      "id": "py_pose",
+      "path": "tests/fixtures/issue_474/models/pose_standing.onnx",
+      "sha256": "6a9009c32b905a02e85ef56f18e5ba3a77778dc3b95957fa66cc198b93b0253a"
+    },
+    {
+      "id": "py_lpr",
+      "path": "tests/fixtures/issue_474/models/lpr_abc123.onnx",
+      "sha256": "a7f0f10d27f13078aa500021b9e60ed574063c2959a6d3d32668e6f8abaf96e0"
+    }
+  ],
+  "observer": {
+    "path": "tests/apps/issue_474/observe_tao.py",
+    "sha256": "cac399f0d55ee8477d68be67d4332c258792c75679948f69e325b98701d8eaf9"
+  },
+  "variants": {
+    "c_detection": {
+      "oracle": "boxes",
+      "source": "src/apps/tao_apps/apps/tao_detection/deepstream_det_app.c",
+      "binary": "ds-tao-detection",
+      "status": "pinned",
+      "expected": [
+        [
+          10,
+          20,
+          30,
+          40
+        ]
+      ],
+      "model_id": "c_detection",
+      "config_sha256": "1e538dbec316738eeee6a94c9ca40c65bcd1594a7c5b1ed6327ad4479d841715",
+      "command": [
+        "build/host/tests/apps/issue_474/ds-tao-detection",
+        "-c",
+        "tests/fixtures/issue_474/configs/det_pgie.txt",
+        "-i",
+        "file:///home/jonas/Dev/mainstream-474-amd/tests/fixtures/issue_474/media/tao474.mp4",
+        "-f"
+      ],
+      "source_sha256": "cd508133a2ae56f710ddecfe3d4df57a69716fb37c5f13caef3123b4336f863d",
+      "config_path": "tests/fixtures/issue_474/configs/det_pgie.txt",
+      "inputs": [
+        {
+          "path": "tests/fixtures/issue_474/labels/vehicle.txt",
+          "sha256": "f8ce10d0c5780f3c0bce6982728655bf11b597de1a936b325b85ab93182cb51e"
+        }
+      ]
+    },
+    "c_classifier": {
+      "oracle": "class_label",
+      "source": "src/apps/tao_apps/apps/tao_classifier/deepstream_clas_app.c",
+      "binary": "ds-tao-classifier",
+      "status": "pinned",
+      "expected": "vehicle",
+      "model_id": "c_classifier",
+      "config_sha256": "e1164340134ed16f7afa57e3e37493924c1a176d18482e2a8ad9becf0c808fae",
+      "command": [
+        "build/host/tests/apps/issue_474/ds-tao-classifier",
+        "-c",
+        "tests/fixtures/issue_474/configs/cls_pgie.txt",
+        "-i",
+        "file:///home/jonas/Dev/mainstream-474-amd/tests/fixtures/issue_474/media/tao474.mp4",
+        "-f"
+      ],
+      "source_sha256": "2a9368598e19a0c3269b8d1fd705b02d3732f4d3888397efedec4ca6f2006d6c",
+      "config_path": "tests/fixtures/issue_474/configs/cls_pgie.txt",
+      "inputs": [
+        {
+          "path": "tests/fixtures/issue_474/labels/vehicle.txt",
+          "sha256": "f8ce10d0c5780f3c0bce6982728655bf11b597de1a936b325b85ab93182cb51e"
+        }
+      ]
+    },
+    "c_segmentation": {
+      "oracle": "mask_coverage",
+      "source": "src/apps/tao_apps/apps/tao_segmentation/deepstream_seg_app.c",
+      "binary": "ds-tao-segmentation",
+      "status": "pinned",
+      "expected": 0.5,
+      "model_id": "c_segmentation",
+      "config_sha256": "e76a6eb3ac916841221776e4ccad36cb37b98eb207b279e92894008ab5bb9c9f",
+      "command": [
+        "build/host/tests/apps/issue_474/ds-tao-segmentation",
+        "-c",
+        "tests/fixtures/issue_474/configs/seg_pgie.txt",
+        "-i",
+        "file:///home/jonas/Dev/mainstream-474-amd/tests/fixtures/issue_474/media/tao474.mp4",
+        "-f"
+      ],
+      "source_sha256": "a7543d02c7543af4b06b39d5b38340000fdd3501722edb23a7028b7338af2f91",
+      "config_path": "tests/fixtures/issue_474/configs/seg_pgie.txt",
+      "inputs": [
+        {
+          "path": "tests/fixtures/issue_474/libnvdsinfer_seg_open.so",
+          "sha256": "ad12c9f6f37ef89225a707a228edd6013b3345d185c7cff289d35e0a8ab754c1"
+        }
+      ]
+    },
+    "c_mdx": {
+      "oracle": "boxes",
+      "source": "src/apps/tao_apps/apps/tao_others/deepstream-mdx-perception-app/deepstream_mdx_perception_app.c",
+      "binary": "deepstream-mdx-perception-app",
+      "status": "pinned",
+      "expected": [
+        [
+          10,
+          20,
+          30,
+          40
+        ]
+      ],
+      "model_id": "c_mdx",
+      "config_sha256": "a29c42da427b57bfc909498ac0d35a498c83260162341e9da3d2de74ff84870b",
+      "command": [
+        "build/host/tests/apps/issue_474/deepstream-mdx-perception-app",
+        "-c",
+        "tests/fixtures/issue_474/configs/c_mdx.txt"
+      ],
+      "source_sha256": "f0a0f135e5b37c0fd82f75fc266bd45200fa03195672dcb0e184343295422b34",
+      "config_path": "tests/fixtures/issue_474/configs/c_mdx.txt",
+      "inputs": [
+        {
+          "path": "tests/fixtures/issue_474/labels/vehicle.txt",
+          "sha256": "f8ce10d0c5780f3c0bce6982728655bf11b597de1a936b325b85ab93182cb51e"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/det_pgie.txt",
+          "sha256": "1e538dbec316738eeee6a94c9ca40c65bcd1594a7c5b1ed6327ad4479d841715"
+        }
+      ]
+    },
+    "c_nvocdr": {
+      "oracle": "ocr_text",
+      "source": "src/apps/tao_apps/apps/tao_others/deepstream-nvocdr-app/deepstream_nvocdr_app.cpp",
+      "binary": "deepstream-nvocdr-app",
+      "status": "open_backend_absent",
+      "expected": null,
+      "model_id": "c_nvocdr",
+      "config_sha256": null,
+      "command": null,
+      "source_sha256": "e312c14959f35c0023445def3184804df7b16c4530bc1799e976e822a53d9907",
+      "config_path": null
+    },
+    "c_pose": {
+      "oracle": "pose_class",
+      "source": "src/apps/tao_apps/apps/tao_others/deepstream-pose-classification/deepstream_pose_classification_app.cpp",
+      "binary": "deepstream-pose-classification-app",
+      "status": "pinned",
+      "expected": "standing",
+      "model_id": "c_pose",
+      "config_sha256": "f8e5694e00d27022cc9274090245dc1ba460cf8f707b2715daea83cfeb3d172e",
+      "command": [
+        "build/host/tests/apps/issue_474/deepstream-pose-classification-app",
+        "tests/fixtures/issue_474/configs/pose.yml"
+      ],
+      "source_sha256": "46289e77b63f3de4358baa1c42e0545fafa6d5385575312eb6834d6302445f44",
+      "config_path": "tests/fixtures/issue_474/configs/pose.yml",
+      "inputs": [
+        {
+          "path": "tests/fixtures/issue_474/models/det_box.onnx",
+          "sha256": "a3992bb8bb37cb0dbe4583315a9e90b57bbea899b2f52ef5179d6e3246bf7314"
+        },
+        {
+          "path": "tests/fixtures/issue_474/models/cls_vehicle.onnx",
+          "sha256": "2cdf4546af1c6dcb804c73bb8f9afcf24eca6e67c416ac82cf3913be87f9e712"
+        },
+        {
+          "path": "tests/fixtures/issue_474/labels/vehicle.txt",
+          "sha256": "f8ce10d0c5780f3c0bce6982728655bf11b597de1a936b325b85ab93182cb51e"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/det_pgie.txt",
+          "sha256": "1e538dbec316738eeee6a94c9ca40c65bcd1594a7c5b1ed6327ad4479d841715"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/sgie_dummy_det.txt",
+          "sha256": "7982956983e2cf9f8910e9da0d169fd28c52fbbb67c8f911af163eaa8109c653"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/pose_sgie.txt",
+          "sha256": "82a9369c2bbc996e19eac6d36c08de814af934c1989978b50e3fdbd7bb7027d2"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/pose_preprocess.txt",
+          "sha256": "65583a06e85024e43ca97be96f28aded0132b92c8dba101071e3cd466f230f43"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/pose_postprocess.txt",
+          "sha256": "3ce97b4fe5ada1035d91704949d2331e43e89761f01fc32ca15b732c8c116076"
+        },
+        {
+          "path": "tests/fixtures/issue_474/libnvdsinfer_pose_open.so",
+          "sha256": "82bc7d69bc9adef1395bf536fd67715306d301e0c7943909ec781c1d2b3b38db"
+        },
+        {
+          "path": "tests/fixtures/issue_474/libpostprocess_tao474.so",
+          "sha256": "4f75b69698d48dc53ccd2c4bcd57d027af50f31bc3617b88576fd0a0310a4402"
+        }
+      ]
+    },
+    "c_preprocessing": {
+      "oracle": "boxes",
+      "source": "src/apps/tao_apps/apps/tao_others/deepstream_custom_preprocessing_app/nvdspreprocess_lib/nvdspreprocess_lib.cpp",
+      "binary": "gst-launch-1.0",
+      "status": "pinned",
+      "expected": [
+        [
+          10,
+          20,
+          30,
+          40
+        ]
+      ],
+      "model_id": "c_preprocessing",
+      "config_sha256": "dd52077b931ba37a0fba417123036192922b2d058ca19de6cfb80e4231a2d0d0",
+      "command": [
+        "/usr/bin/gst-launch-1.0",
+        "-e",
+        "filesrc",
+        "location=/home/jonas/Dev/mainstream-474-amd/tests/fixtures/issue_474/media/tao474.mp4",
+        "!",
+        "qtdemux",
+        "!",
+        "h264parse",
+        "!",
+        "avdec_h264",
+        "!",
+        "videoconvert",
+        "!",
+        "videoscale",
+        "!",
+        "video/x-raw,format=RGBA,width=1920,height=1080",
+        "!",
+        "nvdspreprocess",
+        "config-file=/home/jonas/Dev/mainstream-474-amd/tests/fixtures/issue_474/configs/preprocess_frame.txt",
+        "!",
+        "nvinfer",
+        "config-file-path=/home/jonas/Dev/mainstream-474-amd/tests/fixtures/issue_474/configs/det_pgie.txt",
+        "!",
+        "fakesink",
+        "sync=false"
+      ],
+      "source_sha256": "293272c17a83484bf3c97e53e37fd1af98f9ab7fa98c51a63742cf84a49262c3",
+      "config_path": "tests/fixtures/issue_474/configs/preprocess_frame.txt",
+      "inputs": [
+        {
+          "path": "tests/fixtures/issue_474/labels/vehicle.txt",
+          "sha256": "f8ce10d0c5780f3c0bce6982728655bf11b597de1a936b325b85ab93182cb51e"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/det_pgie.txt",
+          "sha256": "1e538dbec316738eeee6a94c9ca40c65bcd1594a7c5b1ed6327ad4479d841715"
+        }
+      ]
+    },
+    "c_lpr": {
+      "oracle": "plate_string",
+      "source": "src/apps/tao_apps/apps/tao_others/deepstream_lpr_app/deepstream_lpr_app.cpp",
+      "binary": "deepstream-lpr-app",
+      "status": "pinned",
+      "expected": "ABC123",
+      "model_id": "c_lpr",
+      "config_sha256": "6983ee5407c383e37a28a7a80ffc021ceef5c64c5f2d63b0a21f62d9c3e34578",
+      "command": [
+        "python3",
+        "tests/apps/issue_474/py_launch.py",
+        "--chdir",
+        "tests/fixtures/issue_474",
+        "--exec",
+        "--",
+        "build/host/tests/apps/issue_474/deepstream-lpr-app",
+        "configs/c_lpr.yml"
+      ],
+      "source_sha256": "b7d123665afb4e88d9493e9db3819bbca875e5f3b8d8b2ac1137a0fe107caee0",
+      "config_path": "tests/fixtures/issue_474/configs/c_lpr.yml",
+      "inputs": [
+        {
+          "path": "tests/fixtures/issue_474/models/det_box.onnx",
+          "sha256": "a3992bb8bb37cb0dbe4583315a9e90b57bbea899b2f52ef5179d6e3246bf7314"
+        },
+        {
+          "path": "tests/fixtures/issue_474/models/cls_vehicle.onnx",
+          "sha256": "2cdf4546af1c6dcb804c73bb8f9afcf24eca6e67c416ac82cf3913be87f9e712"
+        },
+        {
+          "path": "tests/fixtures/issue_474/labels/vehicle.txt",
+          "sha256": "f8ce10d0c5780f3c0bce6982728655bf11b597de1a936b325b85ab93182cb51e"
+        },
+        {
+          "path": "tests/fixtures/issue_474/dict.txt",
+          "sha256": "744668375dbb804b185dbaaaec81b43c1aaf63bd40d028ca04ea8c8591f57d89"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/det_pgie.txt",
+          "sha256": "1e538dbec316738eeee6a94c9ca40c65bcd1594a7c5b1ed6327ad4479d841715"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/sgie_dummy_det.txt",
+          "sha256": "7982956983e2cf9f8910e9da0d169fd28c52fbbb67c8f911af163eaa8109c653"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/lpr_sgie.txt",
+          "sha256": "dace7cb8d8821c2dcfe6bd1011d7f170ccbb9d20787e1fa50207b7b2612a218f"
+        },
+        {
+          "path": "tests/fixtures/issue_474/libnvdsinfer_lpr_open.so",
+          "sha256": "3347b2608e4e8acdc4b30168908bcebfeaff4e3b31d12c5f81c050f2e78bb866"
+        },
+        {
+          "path": "tests/apps/issue_474/py_launch.py",
+          "sha256": "f4060c6baf59ac86a4c8562d49178dc8f8de98cfc1e42abd0c3109e453d62cd3"
+        }
+      ]
+    },
+    "py_detection": {
+      "oracle": "boxes",
+      "source": "src/apps/tao_apps/pysm-apps/tao_detection/deepstream_det_app.py",
+      "binary": "python3",
+      "status": "pinned",
+      "expected": [
+        [
+          10,
+          20,
+          30,
+          40
+        ]
+      ],
+      "model_id": "py_detection",
+      "config_sha256": "1d836a04df040499746adec0856178c2f071753214d1f5c85bab303f5f552a5f",
+      "command": [
+        "python3",
+        "tests/apps/issue_474/py_launch.py",
+        "--app-dir",
+        "src/apps/tao_apps/pysm-apps/tao_detection",
+        "--",
+        "src/apps/tao_apps/pysm-apps/tao_detection/deepstream_det_app.py",
+        "tests/fixtures/issue_474/configs/py_detection.yml"
+      ],
+      "source_sha256": "3172022561779d3d2695dcb6191efacd18418ca53414413cb0fc651726746774",
+      "config_path": "tests/fixtures/issue_474/configs/py_detection.yml",
+      "inputs": [
+        {
+          "path": "tests/fixtures/issue_474/labels/vehicle.txt",
+          "sha256": "f8ce10d0c5780f3c0bce6982728655bf11b597de1a936b325b85ab93182cb51e"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/det_pgie.txt",
+          "sha256": "1e538dbec316738eeee6a94c9ca40c65bcd1594a7c5b1ed6327ad4479d841715"
+        },
+        {
+          "path": "tests/apps/issue_474/py_launch.py",
+          "sha256": "f4060c6baf59ac86a4c8562d49178dc8f8de98cfc1e42abd0c3109e453d62cd3"
+        }
+      ]
+    },
+    "py_instance_segmentation": {
+      "oracle": "mask_coverage",
+      "source": "src/apps/tao_apps/pysm-apps/tao_detection/deepstream_det_app.py",
+      "binary": "python3",
+      "status": "pinned",
+      "expected": 0.5,
+      "model_id": "py_instance_segmentation",
+      "config_sha256": "1a1fb9f37acb52ca9732e6ec03ffb0a687e09a3f145e9ca2d090256bec6785c8",
+      "command": [
+        "python3",
+        "tests/apps/issue_474/py_launch.py",
+        "--show-mask",
+        "--app-dir",
+        "src/apps/tao_apps/pysm-apps/tao_detection",
+        "--",
+        "src/apps/tao_apps/pysm-apps/tao_detection/deepstream_det_app.py",
+        "tests/fixtures/issue_474/configs/py_instance.yml"
+      ],
+      "source_sha256": "3172022561779d3d2695dcb6191efacd18418ca53414413cb0fc651726746774",
+      "config_path": "tests/fixtures/issue_474/configs/py_instance.yml",
+      "inputs": [
+        {
+          "path": "tests/fixtures/issue_474/libnvdsinfer_instance_open.so",
+          "sha256": "d070628cc5f85fc44f8b0f1aed194f8427791d52f8905f81c812882dcab1990d"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/inst_pgie.txt",
+          "sha256": "1ef3332413ad019c90fe8c6d42bd05313a12833817ddc0a140efd159583ba98b"
+        },
+        {
+          "path": "tests/apps/issue_474/py_launch.py",
+          "sha256": "f4060c6baf59ac86a4c8562d49178dc8f8de98cfc1e42abd0c3109e453d62cd3"
+        }
+      ]
+    },
+    "py_segmentation": {
+      "oracle": "mask_coverage",
+      "source": "src/apps/tao_apps/pysm-apps/tao_segmentation/deepstream_seg_app.py",
+      "binary": "python3",
+      "status": "pinned",
+      "expected": 0.5,
+      "model_id": "py_segmentation",
+      "config_sha256": "3316ec1e78e9b6af374a1aeea3eb893ac4628c5767bf1ababfafa1968fc62c74",
+      "command": [
+        "python3",
+        "tests/apps/issue_474/py_launch.py",
+        "--app-dir",
+        "src/apps/tao_apps/pysm-apps/tao_segmentation",
+        "--",
+        "src/apps/tao_apps/pysm-apps/tao_segmentation/deepstream_seg_app.py",
+        "tests/fixtures/issue_474/configs/py_segmentation.yml"
+      ],
+      "source_sha256": "301abc62da0351e4680c62c509dedf742dbab273f3a43fdd48141aae55f3b2b9",
+      "config_path": "tests/fixtures/issue_474/configs/py_segmentation.yml",
+      "inputs": [
+        {
+          "path": "tests/fixtures/issue_474/libnvdsinfer_seg_open.so",
+          "sha256": "ad12c9f6f37ef89225a707a228edd6013b3345d185c7cff289d35e0a8ab754c1"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/seg_pgie.txt",
+          "sha256": "e76a6eb3ac916841221776e4ccad36cb37b98eb207b279e92894008ab5bb9c9f"
+        },
+        {
+          "path": "tests/apps/issue_474/py_launch.py",
+          "sha256": "f4060c6baf59ac86a4c8562d49178dc8f8de98cfc1e42abd0c3109e453d62cd3"
+        }
+      ]
+    },
+    "py_mdx": {
+      "oracle": "boxes",
+      "source": "src/apps/tao_apps/pysm-apps/tao_others/deepstream-mdx-perception-app/deepstream_mdx_perception_app.py",
+      "binary": "python3",
+      "status": "pinned",
+      "expected": [
+        [
+          6.666666507720947,
+          13.333333015441895,
+          20,
+          26.66666603088379
+        ]
+      ],
+      "model_id": "py_mdx",
+      "config_sha256": "a96ed65c2e6b0c3ef74c053730a9dcacf7f342878cda006f839eaa467a197b33",
+      "command": [
+        "python3",
+        "tests/apps/issue_474/py_launch.py",
+        "--app-dir",
+        "src/apps/tao_apps/pysm-apps/tao_others/deepstream-mdx-perception-app",
+        "--",
+        "src/apps/tao_apps/pysm-apps/tao_others/deepstream-mdx-perception-app/deepstream_mdx_perception_app.py",
+        "tests/fixtures/issue_474/configs/py_mdx.yml",
+        "embedding"
+      ],
+      "source_sha256": "635cee9cf6e30289c1e827a1c2d6609b725927dfcc51584a3f427d2e908a64af",
+      "config_path": "tests/fixtures/issue_474/configs/py_mdx.yml",
+      "inputs": [
+        {
+          "path": "tests/fixtures/issue_474/labels/vehicle.txt",
+          "sha256": "f8ce10d0c5780f3c0bce6982728655bf11b597de1a936b325b85ab93182cb51e"
+        },
+        {
+          "path": "tests/fixtures/issue_474/models/cls_vehicle.onnx",
+          "sha256": "2cdf4546af1c6dcb804c73bb8f9afcf24eca6e67c416ac82cf3913be87f9e712"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/det_pgie.txt",
+          "sha256": "1e538dbec316738eeee6a94c9ca40c65bcd1594a7c5b1ed6327ad4479d841715"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/sgie_dummy_det.txt",
+          "sha256": "7982956983e2cf9f8910e9da0d169fd28c52fbbb67c8f911af163eaa8109c653"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/py_mdx_sources.csv",
+          "sha256": "edff0bfa9a1c5de3cfca41faf1ff7ecb0bcf613bff9921337329b25fa85c9d35"
+        },
+        {
+          "path": "tests/apps/issue_474/py_launch.py",
+          "sha256": "f4060c6baf59ac86a4c8562d49178dc8f8de98cfc1e42abd0c3109e453d62cd3"
+        }
+      ]
+    },
+    "py_nvocdr": {
+      "oracle": "ocr_text",
+      "source": "src/apps/tao_apps/pysm-apps/tao_others/deepstream-nvocdr-app/deepstream_nvocdr_app.py",
+      "binary": "python3",
+      "status": "open_backend_absent",
+      "expected": null,
+      "model_id": "py_nvocdr",
+      "config_sha256": null,
+      "command": null,
+      "source_sha256": "d1b02176eccc1a7ab9cfb009e6cd1e7eefaf68039aa3dec830b1a73f5ccee9d7",
+      "config_path": null
+    },
+    "py_pose": {
+      "oracle": "pose_class",
+      "source": "src/apps/tao_apps/pysm-apps/tao_others/deepstream-pose-classification/deepstream_pose_classification_app.py",
+      "binary": "python3",
+      "status": "pinned",
+      "expected": "standing",
+      "model_id": "py_pose",
+      "config_sha256": "f8e5694e00d27022cc9274090245dc1ba460cf8f707b2715daea83cfeb3d172e",
+      "command": [
+        "python3",
+        "tests/apps/issue_474/py_launch.py",
+        "--app-dir",
+        "src/apps/tao_apps/pysm-apps/tao_others/deepstream-pose-classification",
+        "--",
+        "src/apps/tao_apps/pysm-apps/tao_others/deepstream-pose-classification/deepstream_pose_classification_app.py",
+        "tests/fixtures/issue_474/configs/pose.yml"
+      ],
+      "source_sha256": "1da7e4499768f60b17eac6b6f71e30cb8c4c61967ad749b5f9559a55817d0cf6",
+      "config_path": "tests/fixtures/issue_474/configs/pose.yml",
+      "inputs": [
+        {
+          "path": "tests/fixtures/issue_474/models/det_box.onnx",
+          "sha256": "a3992bb8bb37cb0dbe4583315a9e90b57bbea899b2f52ef5179d6e3246bf7314"
+        },
+        {
+          "path": "tests/fixtures/issue_474/models/cls_vehicle.onnx",
+          "sha256": "2cdf4546af1c6dcb804c73bb8f9afcf24eca6e67c416ac82cf3913be87f9e712"
+        },
+        {
+          "path": "tests/fixtures/issue_474/labels/vehicle.txt",
+          "sha256": "f8ce10d0c5780f3c0bce6982728655bf11b597de1a936b325b85ab93182cb51e"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/det_pgie.txt",
+          "sha256": "1e538dbec316738eeee6a94c9ca40c65bcd1594a7c5b1ed6327ad4479d841715"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/sgie_dummy_det.txt",
+          "sha256": "7982956983e2cf9f8910e9da0d169fd28c52fbbb67c8f911af163eaa8109c653"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/pose_sgie.txt",
+          "sha256": "82a9369c2bbc996e19eac6d36c08de814af934c1989978b50e3fdbd7bb7027d2"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/pose_preprocess.txt",
+          "sha256": "65583a06e85024e43ca97be96f28aded0132b92c8dba101071e3cd466f230f43"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/pose_postprocess.txt",
+          "sha256": "3ce97b4fe5ada1035d91704949d2331e43e89761f01fc32ca15b732c8c116076"
+        },
+        {
+          "path": "tests/fixtures/issue_474/libnvdsinfer_pose_open.so",
+          "sha256": "82bc7d69bc9adef1395bf536fd67715306d301e0c7943909ec781c1d2b3b38db"
+        },
+        {
+          "path": "tests/fixtures/issue_474/libpostprocess_tao474.so",
+          "sha256": "4f75b69698d48dc53ccd2c4bcd57d027af50f31bc3617b88576fd0a0310a4402"
+        },
+        {
+          "path": "tests/apps/issue_474/py_launch.py",
+          "sha256": "f4060c6baf59ac86a4c8562d49178dc8f8de98cfc1e42abd0c3109e453d62cd3"
+        }
+      ]
+    },
+    "py_lpr": {
+      "oracle": "plate_string",
+      "source": "src/apps/tao_apps/pysm-apps/tao_others/deepstream_lpr_app/deepstream_lpr_app.py",
+      "binary": "python3",
+      "status": "pinned",
+      "expected": "ABC123",
+      "model_id": "py_lpr",
+      "config_sha256": "03f6ba99ebf932574cbe42e4f27da35c5d92c65db391496b55e0bfc80428a7a5",
+      "command": [
+        "python3",
+        "tests/apps/issue_474/py_launch.py",
+        "--app-dir",
+        "src/apps/tao_apps/pysm-apps/tao_others/deepstream_lpr_app",
+        "--child-chdir",
+        "tests/fixtures/issue_474",
+        "--",
+        "src/apps/tao_apps/pysm-apps/tao_others/deepstream_lpr_app/deepstream_lpr_app.py",
+        "tests/fixtures/issue_474/configs/py_lpr.yml"
+      ],
+      "source_sha256": "ef38aa9bfd25f0129429b9a0bf7458c743c7f00cdf167d85a80d828775f18a8f",
+      "config_path": "tests/fixtures/issue_474/configs/py_lpr.yml",
+      "inputs": [
+        {
+          "path": "tests/fixtures/issue_474/models/det_box.onnx",
+          "sha256": "a3992bb8bb37cb0dbe4583315a9e90b57bbea899b2f52ef5179d6e3246bf7314"
+        },
+        {
+          "path": "tests/fixtures/issue_474/models/cls_vehicle.onnx",
+          "sha256": "2cdf4546af1c6dcb804c73bb8f9afcf24eca6e67c416ac82cf3913be87f9e712"
+        },
+        {
+          "path": "tests/fixtures/issue_474/labels/vehicle.txt",
+          "sha256": "f8ce10d0c5780f3c0bce6982728655bf11b597de1a936b325b85ab93182cb51e"
+        },
+        {
+          "path": "tests/fixtures/issue_474/dict.txt",
+          "sha256": "744668375dbb804b185dbaaaec81b43c1aaf63bd40d028ca04ea8c8591f57d89"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/det_pgie.txt",
+          "sha256": "1e538dbec316738eeee6a94c9ca40c65bcd1594a7c5b1ed6327ad4479d841715"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/sgie_dummy_det.txt",
+          "sha256": "7982956983e2cf9f8910e9da0d169fd28c52fbbb67c8f911af163eaa8109c653"
+        },
+        {
+          "path": "tests/fixtures/issue_474/configs/lpr_sgie.txt",
+          "sha256": "dace7cb8d8821c2dcfe6bd1011d7f170ccbb9d20787e1fa50207b7b2612a218f"
+        },
+        {
+          "path": "tests/fixtures/issue_474/libnvdsinfer_lpr_open.so",
+          "sha256": "3347b2608e4e8acdc4b30168908bcebfeaff4e3b31d12c5f81c050f2e78bb866"
+        },
+        {
+          "path": "tests/apps/issue_474/py_launch.py",
+          "sha256": "f4060c6baf59ac86a4c8562d49178dc8f8de98cfc1e42abd0c3109e453d62cd3"
+        }
+      ]
+    }
+  },
+  "tolerances": {
+    "boxes_iou_min": 0.5,
+    "mask_coverage_abs": 0.02
+  },
+  "probe": {
+    "path": "tests/fixtures/issue_474/libissue474_probe.so",
+    "sha256": "5d1dc7ab05df2aa6ab7393d5741c571451df8a0b3c796738e2c84b7e25cc4d6f"
+  }
+}

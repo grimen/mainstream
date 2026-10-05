@@ -721,7 +721,7 @@ static gboolean gst_nvinfer_set_caps(GstBaseTransform *trans, GstCaps *incaps, G
     return TRUE;
 }
 
-static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h)
+static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h, guint frame_num)
 {
     NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(buf);
     if (batch)
@@ -734,6 +734,9 @@ static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h)
     fm->source_frame_height = h;
     fm->pipeline_width = (guint)w;
     fm->pipeline_height = (guint)h;
+    /* A raw gst-launch buffer has no muxer. Leave frame 0 as 0 and number
+     * the buffers we create after that, or every frame collapses into one. */
+    fm->frame_num = frame_num;
     nvds_add_frame_meta_to_batch(batch, fm);
     NvDsMeta *m = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
                                            nvds_batch_meta_release_func);
@@ -776,8 +779,7 @@ static gboolean infer_tensor_unit(const NvInferPreprocessUnit *unit, gpointer da
         (self->cfg.infer_w > 0 && unit->width != self->cfg.infer_w) ||
         (self->cfg.process_mode == PROCESS_MODEL_OBJECTS && !unit->object) ||
         (self->cfg.process_mode != PROCESS_MODEL_OBJECTS && unit->object)) {
-        nvinfer_engine_set_fail_reason(self->engine,
-                                      "preprocess unit does not match infer config");
+        nvinfer_engine_set_fail_reason(self->engine, "preprocess unit does not match infer config");
         return FALSE;
     }
     nvinfer_engine_bind_tensor(self->engine, unit->tensor, unit->device, unit->channels,
@@ -797,10 +799,11 @@ static gboolean infer_tensor_unit(const NvInferPreprocessUnit *unit, gpointer da
         ok = nvinfer_engine_infer_frame(self->engine, NULL, unit->frame, ctx->batch);
     if (ok && unit->frame && g_getenv("MAINSTREAM_643_EVIDENCE"))
         nvinfer_engine_note_preprocess_consumption(
-            unit->tensor, unit->device, unit->channels, unit->height, unit->width, unit->tensor_name,
-            unit->shape, unit->shape_len, unit->frame->source_id, (guint)unit->frame->frame_num,
-            unit->frame->buf_pts, unit->roi.roi.left, unit->roi.roi.top, unit->roi.roi.width,
-            unit->roi.roi.height, self->cfg.unique_id, self->input_tensor_meta);
+            unit->tensor, unit->device, unit->channels, unit->height, unit->width,
+            unit->tensor_name, unit->shape, unit->shape_len, unit->frame->source_id,
+            (guint)unit->frame->frame_num, unit->frame->buf_pts, unit->roi.roi.left,
+            unit->roi.roi.top, unit->roi.roi.width, unit->roi.roi.height, self->cfg.unique_id,
+            self->input_tensor_meta);
     nvinfer_evidence_arm_boxes(FALSE);
     nvinfer_engine_bind_tensor(self->engine, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
     return ok;
@@ -824,7 +827,7 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
     /* GstBuffer copies drop qdata. Restore the leased device surface before
      * any inference skip so downstream HIP elements still receive it. */
     surf = gst_nvinfer_peek_surface(buf);
-    batch = ensure_batch(buf, w, h);
+    batch = ensure_batch(buf, w, h, self->buffer_index);
     if (!batch)
         return GST_FLOW_OK;
 
@@ -878,10 +881,11 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
             return GST_FLOW_OK;
         const char *why = nvinfer_engine_fail_reason(self->engine);
         GST_ELEMENT_ERROR(self, STREAM, FAILED, ("preprocess tensor metadata inference failed"),
-                          ("%s%s%s", error ? error
-                                 : consumed == 0
-                                     ? "no matching preprocess tensor metadata"
-                                     : "asynchronous tensor metadata inference is unsupported",
+                          ("%s%s%s",
+                           error ? error
+                           : consumed == 0
+                               ? "no matching preprocess tensor metadata"
+                               : "asynchronous tensor metadata inference is unsupported",
                            why && why[0] ? ": " : "", why && why[0] ? why : ""));
         g_free(error);
         return GST_FLOW_ERROR;

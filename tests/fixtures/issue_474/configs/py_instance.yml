@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+source-list:
+  list: "file:///home/jonas/Dev/mainstream-474-amd/tests/fixtures/issue_474/media/tao474.mp4"
+streammux:
+  width: 64
+  height: 64
+  batch-size: 1
+  batched-push-timeout: 40000
+primary-gie:
+  plugin-type: 0
+  config-file-path: inst_pgie.txt
+eglsink:
+  enable: 0
+filesink:
+  enable: 0
+fakesink:
+  enable: 1

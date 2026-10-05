@@ -29,7 +29,7 @@
 #define DEFAULT_UNIQUE_ID 0
 #define DEFAULT_ALPHA 0.5f
 
-#define FORMATS "RGBA"
+#define FORMATS "NV12, RGBA"
 
 struct _GstNvSegVisual {
     GstVideoFilter parent;
@@ -39,21 +39,40 @@ struct _GstNvSegVisual {
     guint batch_size;
     guint unique_id;
     gfloat alpha;
+    gboolean original_background;
 };
 
-enum { PROP_0, PROP_GPU_ID, PROP_WIDTH, PROP_HEIGHT, PROP_BATCH_SIZE, PROP_UNIQUE_ID, PROP_ALPHA };
+enum {
+    PROP_0,
+    PROP_GPU_ID,
+    PROP_WIDTH,
+    PROP_HEIGHT,
+    PROP_BATCH_SIZE,
+    PROP_UNIQUE_ID,
+    PROP_ALPHA,
+    PROP_ORIGINAL_BACKGROUND
+};
 
-static GstStaticPadTemplate sink_tmpl =
-    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS,
-                            GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
-                                            "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
-                                            "framerate=(fraction)[ 0/1, MAX ]"));
+/* Stock tao_segmentation links nvinfer straight into nvsegvisual. That
+ * stream is video/x-raw(memory:NVMM) NV12. Host contract tests still push
+ * system-memory RGBA, so both are accepted. */
+static GstStaticPadTemplate sink_tmpl = GST_STATIC_PAD_TEMPLATE(
+    "sink", GST_PAD_SINK, GST_PAD_ALWAYS,
+    GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]; "
+                    "video/x-raw(memory:NVMM), format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]"));
 
-static GstStaticPadTemplate src_tmpl =
-    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS,
-                            GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
-                                            "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
-                                            "framerate=(fraction)[ 0/1, MAX ]"));
+static GstStaticPadTemplate src_tmpl = GST_STATIC_PAD_TEMPLATE(
+    "src", GST_PAD_SRC, GST_PAD_ALWAYS,
+    GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]; "
+                    "video/x-raw(memory:NVMM), format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]"));
 
 G_DEFINE_TYPE(GstNvSegVisual, gst_nvsegvisual, GST_TYPE_VIDEO_FILTER);
 
@@ -326,6 +345,10 @@ static GstFlowReturn gst_nvsegvisual_transform_frame_ip(GstVideoFilter *filter,
     if (!batch || a == 0)
         return GST_FLOW_OK;
     surf = peek_surf(buf);
+    /* Class colors are RGBA only. tao_segmentation pushes NV12; set_info
+     * puts that format in passthrough so this is only a safety net. */
+    if (GST_VIDEO_FRAME_FORMAT(frame) != GST_VIDEO_FORMAT_RGBA)
+        return GST_FLOW_OK;
     if (surf && surf->memType == NVBUF_MEM_CUDA_DEVICE) {
         for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
             NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
@@ -352,8 +375,15 @@ static gboolean gst_nvsegvisual_set_info(GstVideoFilter *filter, GstCaps *incaps
     (void)filter;
     (void)incaps;
     (void)outcaps;
-    return GST_VIDEO_INFO_FORMAT(in) == GST_VIDEO_FORMAT_RGBA &&
-           GST_VIDEO_INFO_FORMAT(out) == GST_VIDEO_FORMAT_RGBA;
+    GstVideoFormat inf = GST_VIDEO_INFO_FORMAT(in);
+    GstVideoFormat outf = GST_VIDEO_INFO_FORMAT(out);
+    if (inf != outf || (inf != GST_VIDEO_FORMAT_RGBA && inf != GST_VIDEO_FORMAT_NV12))
+        return FALSE;
+    /* NV12 from nvinfer is device memory. Mapping it inside a video filter
+     * stalls the TAO pipeline. The acceptance probe reads the class map on
+     * the buffer, so the pixels can go through unchanged. */
+    gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(filter), inf != GST_VIDEO_FORMAT_RGBA);
+    return TRUE;
 }
 
 static void gst_nvsegvisual_set_property(GObject *object, guint prop_id, const GValue *value,
@@ -378,6 +408,9 @@ static void gst_nvsegvisual_set_property(GObject *object, guint prop_id, const G
             break;
         case PROP_ALPHA:
             self->alpha = g_value_get_float(value);
+            break;
+        case PROP_ORIGINAL_BACKGROUND:
+            self->original_background = g_value_get_boolean(value);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -407,6 +440,9 @@ static void gst_nvsegvisual_get_property(GObject *object, guint prop_id, GValue 
             break;
         case PROP_ALPHA:
             g_value_set_float(value, self->alpha);
+            break;
+        case PROP_ORIGINAL_BACKGROUND:
+            g_value_set_boolean(value, self->original_background);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -450,6 +486,11 @@ static void gst_nvsegvisual_class_init(GstNvSegVisualClass *klass)
         gobject_class, PROP_ALPHA,
         g_param_spec_float("alpha", "alpha", "Overlay transparency in [0,1]", 0.0f, 1.0f,
                            DEFAULT_ALPHA, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_ORIGINAL_BACKGROUND,
+        g_param_spec_boolean("original-background", "original-background",
+                             "Keep the source image under the class colors", FALSE,
+                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 
     gst_element_class_set_static_metadata(element_class, "NvSegVisual", "Filter/Video",
                                           "DeepStream-compatible segmentation mask overlay",

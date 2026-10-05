@@ -75,6 +75,7 @@ struct _GstNvDsPreProcess {
     GstVideoInfo vinfo;
     gboolean have_vinfo;
     guint meta_id;
+    guint frame_num;
     gboolean invalid_config;
     gchar *config_error;
     void *sequence;
@@ -150,8 +151,8 @@ static void gst_nvdspreprocess_set_property(GObject *obj, guint prop_id, const G
             if (self->config_file && self->config_file[0]) {
                 self->invalid_config = !nvdspreprocess_cfg_parse(&self->cfg, self->config_file);
                 if (!self->invalid_config && self->cfg.sequence_custom) {
-                    self->sequence = nvdspreprocess_sequence_open(&self->cfg, self->config_file,
-                                                                  self->gpu_id);
+                    self->sequence =
+                        nvdspreprocess_sequence_open(&self->cfg, self->config_file, self->gpu_id);
                     if (!self->sequence)
                         self->invalid_config = TRUE;
                 }
@@ -230,7 +231,7 @@ static gboolean gst_nvdspreprocess_set_caps(GstBaseTransform *trans, GstCaps *in
     return TRUE;
 }
 
-static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h)
+static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h, guint frame_num)
 {
     NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(buf);
     if (batch)
@@ -243,6 +244,7 @@ static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h)
     fm->source_frame_height = h;
     fm->pipeline_width = (guint)w;
     fm->pipeline_height = (guint)h;
+    fm->frame_num = frame_num;
     nvds_add_frame_meta_to_batch(batch, fm);
     NvDsMeta *m = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
                                            nvds_batch_meta_release_func);
@@ -268,7 +270,8 @@ static GstFlowReturn gst_nvdspreprocess_transform_ip(GstBaseTransform *trans, Gs
         w = GST_VIDEO_INFO_WIDTH(&self->vinfo);
         h = GST_VIDEO_INFO_HEIGHT(&self->vinfo);
     }
-    NvDsBatchMeta *batch = ensure_batch(buf, w, h);
+    NvDsBatchMeta *batch = ensure_batch(buf, w, h, self->frame_num);
+    self->frame_num++;
     if (!batch)
         return GST_FLOW_OK;
     GstVideoFrame vf;
@@ -281,8 +284,8 @@ static GstFlowReturn gst_nvdspreprocess_transform_ip(GstBaseTransform *trans, Gs
         ok = nvdspreprocess_sequence_push(self->sequence, buf, batch, mapped ? &vf : NULL,
                                           &self->cfg, self->gpu_id, &self->meta_id);
     else
-        ok = nvdspreprocess_attach_tensor(buf, batch, mapped ? &vf : NULL, &self->cfg,
-                                          self->gpu_id, &self->meta_id);
+        ok = nvdspreprocess_attach_tensor(buf, batch, mapped ? &vf : NULL, &self->cfg, self->gpu_id,
+                                          &self->meta_id);
     if (mapped)
         gst_video_frame_unmap(&vf);
     if (!ok)

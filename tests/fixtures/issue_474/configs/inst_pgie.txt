@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+# Open fixture. Paths are relative to this file's directory.
+
+[property]
+gpu-id=0
+net-scale-factor=1
+model-color-format=0
+batch-size=1
+network-mode=0
+interval=0
+cluster-mode=4
+maintain-aspect-ratio=0
+output-tensor-meta=0
+input-tensor-meta=0
+onnx-file=../models/inst_mask.onnx
+network-type=3
+output-instance-mask=1
+num-detected-classes=1
+infer-dims=3;64;64
+segmentation-threshold=0.5
+custom-lib-path=../libnvdsinfer_instance_open.so
+parse-bbox-instance-mask-func-name=NvDsInferParseCustomInstanceOpen
+process-mode=1
+gie-unique-id=1
+
+[class-attrs-all]
+pre-cluster-threshold=0.2
+topk=20

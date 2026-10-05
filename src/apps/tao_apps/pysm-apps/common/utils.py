@@ -49,8 +49,10 @@ class Config:
                 urls = []
                 with open(cvs_abs_path, "r") as file:
                     for line in file:
-                        items = line.split(",")
-                        if items[2] == "uri":
+                        # A CSV line keeps its newline. filesrc then looks up
+                        # a path that does not exist.
+                        items = line.strip().split(",")
+                        if len(items) < 3 or items[2] == "uri" or not items[2]:
                             continue
                         urls.append(items[2])
                 print(urls)
@@ -171,7 +173,9 @@ class Config:
                         "test"
 
             case "sinkType":
-                return self._config["sink"].get("sink-type") or 1
+                # 0 is fakesink. `or 1` would turn that into a filesink.
+                value = self._config["sink"].get("sink-type")
+                return 1 if value is None else value
             case "sinkEncType":
                 return self._config["sink"].get("enc-type") or 0
             #output

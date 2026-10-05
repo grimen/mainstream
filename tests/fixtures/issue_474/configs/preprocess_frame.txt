@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+# Frame preprocess at the mux size. nvinfer keeps input-tensor-meta off,
+# so this element must not replace the 192/1920 detector scale.
+
+[property]
+enable=1
+target-unique-ids=1
+network-input-order=0
+process-on-frame=1
+unique-id=5
+gpu-id=0
+maintain-aspect-ratio=0
+symmetric-padding=0
+processing-width=1920
+processing-height=1080
+network-input-shape=1;3;1080;1920
+network-color-format=0
+tensor-data-type=0
+tensor-name=input
+custom-lib-path=../libnvdspreprocess_tao474.so
+custom-tensor-preparation-function=CustomTensorPreparation

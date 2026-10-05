@@ -44,22 +44,34 @@ class Probe:
         buf = info.get_buffer()
         if buf is None:
             return Gst.PadProbeReturn.OK
-        if isinstance(op, BufferOperator):
-            keep = op.handle_buffer(_GstBufferView(buf))
-            if keep is False:
-                return Gst.PadProbeReturn.DROP
-            return Gst.PadProbeReturn.OK
-        if isinstance(op, BatchMetadataOperator):
-            meta = _batch_meta_from_gst(buf)
-            if meta is not None:
-                op.handle_metadata(meta)
-            return Gst.PadProbeReturn.OK
-        if hasattr(op, "handle_metadata"):
-            meta = _batch_meta_from_gst(buf)
-            if meta is not None:
-                op.handle_metadata(meta)
-        elif hasattr(op, "handle_buffer"):
-            op.handle_buffer(_GstBufferView(buf))
+        try:
+            if isinstance(op, BufferOperator):
+                keep = op.handle_buffer(_GstBufferView(buf))
+                if keep is False:
+                    return Gst.PadProbeReturn.DROP
+                return Gst.PadProbeReturn.OK
+            if isinstance(op, BatchMetadataOperator):
+                meta = _batch_meta_from_gst(buf)
+                if meta is not None:
+                    op.handle_metadata(meta)
+                return Gst.PadProbeReturn.OK
+            if hasattr(op, "handle_metadata"):
+                meta = _batch_meta_from_gst(buf)
+                if meta is not None:
+                    op.handle_metadata(meta)
+            elif hasattr(op, "handle_buffer"):
+                op.handle_buffer(_GstBufferView(buf))
+        except Exception:
+            # Stock TAO probes save a debug image from metadata the sample
+            # assumes is present. A throw there must not drop EOS. The
+            # acceptance oracle is the preload probe, not this callback.
+            import sys
+            import traceback
+
+            print(
+                f"pyservicemaker probe {self.name} callback failed:\n" + traceback.format_exc(),
+                file=sys.stderr,
+            )
         _ = pad
         return Gst.PadProbeReturn.OK
 

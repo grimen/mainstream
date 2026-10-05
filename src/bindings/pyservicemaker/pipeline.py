@@ -12,7 +12,6 @@ from pathlib import Path
 
 from . import _gst
 from .buffer import Feeder, Receiver
-from .probe import Probe
 
 
 class PipelineState(IntEnum):
@@ -314,7 +313,14 @@ class Pipeline:
             self._listener = listener
         ret = self._bin.set_state(Gst.State.PLAYING)
         if ret == Gst.StateChangeReturn.FAILURE:
-            raise RuntimeError("GStreamer PLAYING failed")
+            bus = self._bin.get_bus()
+            msg = bus.pop_filtered(Gst.MessageType.ERROR) if bus is not None else None
+            detail = ""
+            if msg is not None:
+                err, dbg = msg.parse_error()
+                detail = f": {err.message} ({dbg})"
+            self._bin.set_state(Gst.State.NULL)
+            raise RuntimeError("GStreamer PLAYING failed" + detail)
         self._running = True
         self._error = None
         return self

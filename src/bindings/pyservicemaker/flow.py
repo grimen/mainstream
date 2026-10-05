@@ -28,21 +28,63 @@ class MediaType(IntEnum):
 
 
 class Flow:
-    def __init__(self, pipeline: Pipeline):
+    def __init__(self, pipeline: Pipeline, streams=None, parent: Flow | None = None):
+        # The stock TAO hook does Flow(pipeline, streams=[name], parent=self)
+        # and then keeps calling infer/track/render on that object.
         self.pipeline = pipeline
-        self._sources: list[str] = []
-        self._tail: str | None = None
-        self._mux: str | None = None
-        self._ended = False
-        self._infer_n = 0
-        self._unique = 0
-        self._hint_w = 1920
-        self._hint_h = 1080
-        self._fork: str | None = None
-        self._media_type = MediaType.VIDEO
-        self.rtsp_url = ""
-        self._rtsp_loop = None
-        self._rtsp_thread = None
+        if parent is None:
+            self._sources: list[str] = []
+            self._tail: str | None = None
+            self._mux: str | None = None
+            self._ended = False
+            self._infer_n = 0
+            self._unique = 0
+            self._hint_w = 1920
+            self._hint_h = 1080
+            self._fork: str | None = None
+            self._media_type = MediaType.VIDEO
+            self.rtsp_url = ""
+            self._rtsp_loop = None
+            self._rtsp_thread = None
+        else:
+            self._sources = list(parent._sources)
+            self._tail = parent._tail
+            self._mux = parent._mux
+            self._ended = False
+            self._infer_n = parent._infer_n
+            self._unique = parent._unique
+            self._hint_w = parent._hint_w
+            self._hint_h = parent._hint_h
+            self._fork = parent._fork
+            self._media_type = parent._media_type
+            self.rtsp_url = parent.rtsp_url
+            self._rtsp_loop = parent._rtsp_loop
+            self._rtsp_thread = parent._rtsp_thread
+        if streams:
+            last = streams[-1]
+            if isinstance(last, str) and last:
+                self._tail = last
+
+    @property
+    def _pipeline(self):
+        """Alias used by the unmodified TAO ``flow_cls_hook``."""
+        return self.pipeline
+
+    @property
+    def _streams(self):
+        """Element the TAO hook links from. Tracks ``_tail``."""
+        if self._tail:
+            return [self._tail]
+        return []
+
+    @_streams.setter
+    def _streams(self, value):
+        if not value:
+            self._tail = None
+            return
+        last = value[-1]
+        if isinstance(last, str):
+            self._tail = last
 
     def _uname(self, prefix: str) -> str:
         # Unique per pipeline: forked Flows share one gst bin.
@@ -247,7 +289,10 @@ class Flow:
 
     def track(self, **kwargs):
         name = self._uname("track")
-        self.pipeline.add("nvtracker", name, kwargs)
+        # TAO apps always pass ll_config_file / ll_lib_file. A yaml that omits
+        # them yields None, and nvtracker has no GObject value for that.
+        props = {key: value for key, value in kwargs.items() if value is not None}
+        self.pipeline.add("nvtracker", name, props)
         self._link_tail(name)
         self._tail = name
         return self
@@ -512,18 +557,17 @@ class Flow:
                 import gi
 
                 gi.require_version("GstRtspServer", "1.0")
-                from gi.repository import GLib
-                from gi.repository import GstRtspServer
+                from gi.repository import GLib, GstRtspServer
 
                 server = GstRtspServer.RTSPServer()
                 server.set_address("127.0.0.1")
                 server.set_service(str(rtsp_port))
                 factory = GstRtspServer.RTSPMediaFactory()
                 factory.set_launch(
-                    "( udpsrc port=%d "
+                    f"( udpsrc port={udp_port} "
                     'caps="application/x-rtp,media=video,clock-rate=90000,'
                     'encoding-name=H264,payload=96" '
-                    "! rtph264depay ! rtph264pay name=pay0 pt=96 )" % udp_port
+                    "! rtph264depay ! rtph264pay name=pay0 pt=96 )"
                 )
                 factory.set_shared(True)
                 server.get_mount_points().add_factory("/ds", factory)
