@@ -1,0 +1,92 @@
+{
+  "contract": "grimen/mainstream#469",
+  "source": {
+    "cpp_app": {
+      "path": "src/service-maker/sources/apps/cpp/deepstream_3d_action_recognition_app/deepstream_3d_action_recognition.cpp",
+      "sha256": "a8173b205397586fe6635cbcd071d5ce56eee1cb3e248daa5cc2e5f8f0e84219"
+    },
+    "cpp_yaml": {
+      "path": "src/service-maker/sources/apps/cpp/deepstream_3d_action_recognition_app/deepstream_action_recogintion_config_x86.yaml",
+      "sha256": "20efe086293cf0e859dde5b128e457854eab913ae8e34964df992c0781a99f08"
+    },
+    "flow_app": {
+      "path": "src/service-maker/sources/apps/python/flow_api/deepstream_3d_action_recognition_app/deepstream_3d_action_recognition.py",
+      "sha256": "18a6f19f94bf60543212582113c697d800aab9a6afaff4424fc70c06e22c7798"
+    },
+    "pipeline_app": {
+      "path": "src/service-maker/sources/apps/python/pipeline_api/deepstream_3d_action_recognition_app/deepstream_3d_action_recognition.py",
+      "sha256": "a3c5e384159117e85d0bf226c5e76fc2fe4b69d336b673c37a4dd70926be47d4"
+    },
+    "pipeline_yaml": {
+      "path": "src/service-maker/sources/apps/python/pipeline_api/deepstream_3d_action_recognition_app/deepstream_action_recogintion_config_x86.yaml",
+      "sha256": "20efe086293cf0e859dde5b128e457854eab913ae8e34964df992c0781a99f08"
+    },
+    "preprocess_config": {
+      "path": "src/apps/sample_apps/deepstream-3d-action-recognition/config_preprocess_3d_custom.txt",
+      "sha256": "4f8fca3a66a38179e4c99eadaaeaacf794f46e2e725866516c042a1759999a06"
+    },
+    "infer_config": {
+      "path": "src/apps/sample_apps/deepstream-3d-action-recognition/config_infer_primary_3d_action.txt",
+      "sha256": "d944c6dd66b6fb7cacdaca641330453250e61edbea025d66a609881951f5a8ed"
+    },
+    "labels": {
+      "path": "src/apps/sample_apps/deepstream-3d-action-recognition/labels.txt",
+      "sha256": "1a95bd6e270123386d6b28edbe002bd0d1bdb788195b1dc4e641e565652c6e8f"
+    }
+  },
+  "fixture": {
+    "path": "walk_silhouette_40.mp4",
+    "sha256": "8e09286530a038464e713d6258c8cb8cdc6e90754127898fb43f328dacd3bf9a",
+    "generator": "tests/fixtures/issue_469/gen_fixture.py",
+    "generator_method": "deterministic translated walking silhouette",
+    "seed": null,
+    "motion_pixels_per_frame": 4,
+    "stride_period_frames": 8,
+    "codec": "h264",
+    "width": 320,
+    "height": 180,
+    "frames": 40,
+    "frame_rate": "8/1",
+    "action": "walk",
+    "model_prediction_unverified": true
+  },
+  "oracle": {
+    "variants": [
+      "cpp",
+      "flow",
+      "pipeline"
+    ],
+    "sources": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "tensor_shape": [
+      4,
+      3,
+      32,
+      224,
+      224
+    ],
+    "first_full_window_frame_min": 31,
+    "expected_label": "walk",
+    "label_probability_tolerance": null,
+    "eos_count_per_variant": 1,
+    "numeric_tolerances": {
+      "tensor_shape_elements": 0,
+      "frame_window_min": 31
+    }
+  },
+  "acceptance_sha256": {
+    "real_cpp_app": "7cd9762a27e640ea984e9538046c6c6031f6ee8bd552f7916329d9fd98501171",
+    "model_onnx": "cd6e002f9f47831646e835724f64e38a06eb3c6f24f39f66c71d6ee6500be709",
+    "open_sequence_preprocess_lib": "3600d6eaf36b950111716d6ea56e7131e9ef35af5bcfc0d7c01968a53a1f434c",
+    "model_labels": "1a95bd6e270123386d6b28edbe002bd0d1bdb788195b1dc4e641e565652c6e8f"
+  },
+  "open_sequence_provenance": {
+    "source_path": "src/libs/gstelements/nvdspreprocess/preprocess_sequence.cpp",
+    "source_sha256": "b16ad997d811babf6edecdeb844c0d3bb82665b0a7549c16c6464f492719f65b",
+    "review_url": "https://github.com/grimen/mainstream/pull/723"
+  }
+}

@@ -245,6 +245,72 @@ class BatchMetadata:
             raise RuntimeError("acquire_object_meta: object meta pool exhausted")
         return ObjectMetadata(self._pyds, obj)
 
+    @property
+    def preprocess_batch_items(self):
+        """User metas the 3D action samples walk for ROI classifier labels."""
+        want = int(getattr(self._pyds, "NVDS_PREPROCESS_BATCH_META", 28))
+        node = getattr(self._batch, "batch_user_meta_list", None)
+        while node:
+            data = getattr(node, "data", None)
+            if data:
+                user = self._pyds.NvDsUserMeta.cast(data)
+                if int(user.base_meta.meta_type) == want:
+                    yield _PreprocessUserMeta(self._pyds, user)
+            node = getattr(node, "next", None)
+
+
+class _PreprocessUserMeta:
+    def __init__(self, pyds, user):
+        self._pyds = pyds
+        self._user = user
+
+    def as_preprocess_batch(self):
+        try:
+            from pyds_lite._suite_meta import GstNvDsPreProcessBatchMeta
+
+            payload = self._user.user_meta_data
+            if not payload:
+                return _PreprocessBatch(self._pyds, None)
+            return _PreprocessBatch(self._pyds, GstNvDsPreProcessBatchMeta(payload))
+        except Exception:
+            return _PreprocessBatch(self._pyds, None)
+
+
+class _PreprocessBatch:
+    def __init__(self, pyds, view):
+        self._pyds = pyds
+        self._view = view
+
+    @property
+    def rois(self):
+        if self._view is None:
+            return []
+        return [_PreprocessRoi(self._pyds, roi) for roi in self._view.roi_vector]
+
+
+class _PreprocessRoi:
+    def __init__(self, pyds, roi):
+        self._pyds = pyds
+        self._roi = roi
+
+    @property
+    def roi(self):
+        return self._roi.roi
+
+    @property
+    def frame_meta(self):
+        frame = self._roi.frame_meta
+        if frame is None:
+            return None
+        return FrameMetadata(self._pyds, None, frame)
+
+    @property
+    def classifier_items(self):
+        # OSD text is not the acceptance oracle. An empty list keeps the
+        # unmodified sample from throwing when the ROI view has no classifier
+        # pointer. The C++ service-maker path reads the same list directly.
+        return []
+
 
 class FrameMetadata:
     def __init__(self, pyds, batch, frame):

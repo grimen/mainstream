@@ -4,8 +4,10 @@
 #include <cctype>
 #include <cstring>
 #include "metadata.hpp"
+#include "nvds_roi_meta.h"
 #include "nvdsmeta.h"
 #include "nvdsmeta_schema.h"
+#include "nvdspreprocess_meta.h"
 
 namespace deepstream {
 namespace {
@@ -334,6 +336,134 @@ EventMessageUserMetadata::EventMessageUserMetadata(void *data) : UserMetadata(da
 {
 }
 EventMessageUserMetadata::~EventMessageUserMetadata() = default;
+ClassifierMetadata::ClassifierMetadata(void *data) : Metadata(data)
+{
+}
+ClassifierMetadata::~ClassifierMetadata() = default;
+unsigned int ClassifierMetadata::nLabels() const
+{
+    return data_ ? static_cast<NvDsClassifierMeta *>(data_)->num_labels : 0;
+}
+std::string ClassifierMetadata::getLabel(unsigned int nth) const
+{
+    if (!data_)
+        return {};
+    unsigned int index = 0;
+    for (GList *item = static_cast<NvDsClassifierMeta *>(data_)->label_info_list; item;
+         item = item->next, ++index) {
+        if (index != nth)
+            continue;
+        auto *label = static_cast<NvDsLabelInfo *>(item->data);
+        if (!label)
+            return {};
+        if (label->pResult_label && label->pResult_label[0])
+            return label->pResult_label;
+        return label->result_label;
+    }
+    return {};
+}
+
+RoiMetadata::RoiMetadata(void *data) : Metadata(data)
+{
+}
+RoiMetadata::~RoiMetadata() = default;
+NvOSD_RectParams &RoiMetadata::rectParams() const
+{
+    return static_cast<NvDsRoiMeta *>(data_)->roi;
+}
+FrameMetadata RoiMetadata::frameMetadata() const
+{
+    auto *roi = static_cast<NvDsRoiMeta *>(data_);
+    return FrameMetadata(roi ? roi->frame_meta : nullptr);
+}
+unsigned int RoiMetadata::iterate(const std::function<void(const ClassifierMetadata &)> &fn) const
+{
+    unsigned int count = 0;
+    if (!data_)
+        return 0;
+    for (GList *item = static_cast<NvDsRoiMeta *>(data_)->classifier_meta_list; item;
+         item = item->next) {
+        fn(ClassifierMetadata(item->data));
+        ++count;
+    }
+    return count;
+}
+
+DisplayMetadata::DisplayMetadata(void *data) : Metadata(data)
+{
+}
+DisplayMetadata::~DisplayMetadata() = default;
+bool DisplayMetadata::add(NvOSD_TextParams &params)
+{
+    if (!data_)
+        return false;
+    auto *meta = static_cast<NvDsDisplayMeta *>(data_);
+    if (meta->num_labels >= MAX_ELEMENTS_IN_DISPLAY_META)
+        return false;
+    NvOSD_TextParams &dst = meta->text_params[meta->num_labels++];
+    dst = params;
+    /* The sample builds these strings on the stack. The display pool only
+     * frees display_text, so the font name stays interned. */
+    dst.display_text = params.display_text ? g_strdup(params.display_text) : nullptr;
+    const char *font = params.font_params.font_name ? params.font_params.font_name : "Serif";
+    dst.font_params.font_name = const_cast<char *>(g_intern_string(font));
+    return true;
+}
+
+PreprocessBatchUserMetadata::PreprocessBatchUserMetadata(void *data) : UserMetadata(data)
+{
+}
+PreprocessBatchUserMetadata::PreprocessBatchUserMetadata(const UserMetadata &user)
+    : UserMetadata(nullptr)
+{
+    if (user.metaType() != static_cast<int>(NVDS_PREPROCESS_BATCH_META))
+        return;
+    data_ = user.userData();
+}
+PreprocessBatchUserMetadata::~PreprocessBatchUserMetadata() = default;
+std::vector<RoiMetadata> PreprocessBatchUserMetadata::getRois() const
+{
+    std::vector<RoiMetadata> rois;
+    if (!data_)
+        return rois;
+    auto *batch = static_cast<GstNvDsPreProcessBatchMeta *>(data_);
+    rois.reserve(batch->roi_vector.size());
+    for (auto &roi : batch->roi_vector)
+        rois.emplace_back(&roi);
+    return rois;
+}
+
+void FrameMetadata::append(const DisplayMetadata &value)
+{
+    if (data_ && value.data_)
+        nvds_add_display_meta_to_frame(static_cast<NvDsFrameMeta *>(data_),
+                                       static_cast<NvDsDisplayMeta *>(value.data_));
+}
+
+unsigned int BatchMetadata::iterate(const std::function<void(const UserMetadata &)> &fn,
+                                    int meta_type) const
+{
+    unsigned int count = 0;
+    if (!data_)
+        return 0;
+    for (GList *item = static_cast<NvDsBatchMeta *>(data_)->batch_user_meta_list; item;
+         item = item->next) {
+        auto *user = static_cast<NvDsUserMeta *>(item->data);
+        if (!user || user->base_meta.meta_type != meta_type)
+            continue;
+        fn(UserMetadata(user));
+        ++count;
+    }
+    return count;
+}
+bool BatchMetadata::acquire(DisplayMetadata &value)
+{
+    if (!data_)
+        return false;
+    value.data_ = nvds_acquire_display_meta_from_pool(static_cast<NvDsBatchMeta *>(data_));
+    return value.data_ != nullptr;
+}
+
 void EventMessageUserMetadata::generate(const ObjectMetadata &object, const FrameMetadata &frame,
                                         const std::string sensor, const std::string uri,
                                         const std::vector<std::string> labels)

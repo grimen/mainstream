@@ -443,6 +443,7 @@ class DisplayMetadata : public Metadata {
   bool add(NvOSD_CircleParams&);
 
   friend class FrameMetadata;
+  friend class BatchMetadata;
 };
 
 /**
