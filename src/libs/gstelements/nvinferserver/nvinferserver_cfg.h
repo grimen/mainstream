@@ -29,6 +29,11 @@ typedef struct NvInferServerCfg {
     guint gpu_id;
     guint batch_size;
     guint interval;
+    /* bbox_filter min_width / min_height. 0 means the caller supplies a default. */
+    gint min_object_width;
+    gint min_object_height;
+    /* per-class pre_threshold. 0 means the caller supplies a default. */
+    gfloat pre_threshold;
     guint process_mode;
     guint network_type;
     gint operate_on_gie_id;

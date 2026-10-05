@@ -30,6 +30,9 @@ static const char *k_keys[] = {
     "onnx_file",
     "process_mode",
     "interval",
+    "min_width",
+    "min_height",
+    "pre_threshold",
     "operate_on_gie_id",
     "operate_on_class_ids",
     "output_tensor_meta",
@@ -228,6 +231,12 @@ static void apply_key(NvInferServerCfg *cfg, const char *dir, const char *key, c
         cfg->process_mode = parse_process_mode(val);
     else if (strcmp(nk, "interval") == 0)
         parse_uint(val, &cfg->interval);
+    else if (strcmp(nk, "min_width") == 0)
+        parse_int(val, &cfg->min_object_width);
+    else if (strcmp(nk, "min_height") == 0)
+        parse_int(val, &cfg->min_object_height);
+    else if (strcmp(nk, "pre_threshold") == 0)
+        cfg->pre_threshold = (gfloat)g_ascii_strtod(val, NULL);
     else if (strcmp(nk, "operate_on_gie_id") == 0)
         parse_int(val, &cfg->operate_on_gie_id);
     else if (strcmp(nk, "operate_on_class_ids") == 0)

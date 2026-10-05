@@ -187,12 +187,31 @@ static gboolean is_indexed_group(const char *g, const char *prefix, gboolean all
     return TRUE;
 }
 
+/* mainstream change (#459): frozen configs name /opt/nvidia/deepstream/deepstream.
+ * MAINSTREAM_SAMPLE_ROOT rewrites that prefix. The config bytes stay unchanged. */
+static gchar *remap_sample_root(gchar *path)
+{
+    const char *root = g_getenv("MAINSTREAM_SAMPLE_ROOT");
+    const char *prefix = "/opt/nvidia/deepstream/deepstream";
+    size_t n = strlen(prefix);
+    gchar *out;
+    if (!path || !root || !root[0] || strncmp(path, prefix, n) != 0)
+        return path;
+    if (path[n] != 0 && path[n] != '/')
+        return path;
+    out = path[n] == 0 ? g_strdup(root) : g_build_filename(root, path + n + 1, NULL);
+    g_free(path);
+    return out;
+}
+
 /* get_absolute_file_path(): absolute stays, relative joins the config dir. */
 static gchar *resolve_path(const MsConfig *c, const char *val)
 {
     gchar *dir, *abs;
-    if (!val || !val[0] || g_path_is_absolute(val))
+    if (!val || !val[0])
         return g_strdup(val);
+    if (g_path_is_absolute(val))
+        return remap_sample_root(g_strdup(val));
     dir = g_path_get_dirname(c->cfg_path);
     abs = g_build_filename(dir, val, NULL);
     g_free(dir);
@@ -904,13 +923,26 @@ static GstElement *build_sink(const MsConfig *c, const MsSink *s, guint idx, GEr
             if (sink)
                 g_object_set(sink, "sync", sync, "async", FALSE, "enable-last-sample", FALSE, NULL);
             break;
-        case SINK_RENDER_EGL:
+        case SINK_RENDER_EGL: {
+            /* mainstream change (#459): type=2 stays EGL when a display exists.
+             * Headless acceptance has neither DISPLAY nor WAYLAND_DISPLAY. */
+            const char *display = g_getenv("DISPLAY");
+            const char *wayland = g_getenv("WAYLAND_DISPLAY");
+            if ((!display || !display[0]) && (!wayland || !wayland[0])) {
+                g_print("** INFO: sink type 2 has no DISPLAY; using fakesink\n");
+                sink = make_el("fakesink", NULL, err);
+                if (sink)
+                    g_object_set(sink, "sync", sync, "async", FALSE, "enable-last-sample", FALSE,
+                                 NULL);
+                break;
+            }
             sink = make_el("nveglglessink", NULL, err);
             if (sink) {
                 apply_group(c, sink, s->group, RENDER_ALIASES);
                 g_object_set(sink, "sync", sync, "async", FALSE, NULL);
             }
             break;
+        }
         case SINK_ENCODE_FILE:
             sink = build_encode_sink(c, s->group, idx, err);
             break;

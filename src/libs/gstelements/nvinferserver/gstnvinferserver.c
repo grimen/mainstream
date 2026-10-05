@@ -18,6 +18,7 @@
 #include "nvdsmeta.h"
 #include "nvinferserver_cfg.h"
 #include "nvinferserver_engine.h"
+#include "nvinferserver_ensemble.h"
 
 #include <gst/video/video.h>
 #include <string.h>
@@ -318,6 +319,16 @@ static GstFlowReturn gst_nvinferserver_transform_ip(GstBaseTransform *trans, Gst
             return GST_FLOW_OK;
         }
         self->skip_left = self->cfg.interval;
+    }
+
+    /* mainstream change (#459): Primary_Detector and the Triton ensemble are
+     * not the single-output engine and not the 32x32 dummy box. */
+    if (nvinferserver_ensemble_handles(&self->cfg)) {
+        if (!nvinferserver_ensemble_transform(&self->cfg, self->config_path, buf, batch, w, h)) {
+            GST_ELEMENT_ERROR(trans, LIBRARY, FAILED, ("ensemble inference failed"), (NULL));
+            return GST_FLOW_ERROR;
+        }
+        return GST_FLOW_OK;
     }
 
     if (self->have_vinfo && gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READ))
