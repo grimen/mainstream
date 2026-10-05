@@ -1,5 +1,5 @@
 # packet nvdcf (#195) — NvMOT DCF visual tracker (CPU MOSSE/NCC/color/HOG; HIP NCC)
-set(NVDCF_SRCS nvmot_nvdcf.cpp dcf.cpp dcf_hip.c)
+set(NVDCF_SRCS nvmot_nvdcf.cpp dcf.cpp dcf_hip.c sv3dt.cpp)
 
 add_library(nvmot_nvdcf STATIC ${NVDCF_SRCS})
 set_target_properties(nvmot_nvdcf PROPERTIES CXX_STANDARD 17 POSITION_INDEPENDENT_CODE ON)
@@ -7,7 +7,7 @@ target_include_directories(
   nvmot_nvdcf PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../../../includes ${CMAKE_CURRENT_SOURCE_DIR}
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_options(nvmot_nvdcf PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(nvmot_nvdcf PUBLIC m)
+target_link_libraries(nvmot_nvdcf PUBLIC m ${CMAKE_DL_LIBS})
 
 add_library(nvds_nvdcf SHARED ${NVDCF_SRCS})
 set_target_properties(
@@ -20,7 +20,7 @@ target_include_directories(
   nvds_nvdcf PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../../../includes ${CMAKE_CURRENT_SOURCE_DIR}
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_options(nvds_nvdcf PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(nvds_nvdcf PRIVATE m)
+target_link_libraries(nvds_nvdcf PRIVATE m ${CMAKE_DL_LIBS})
 
 if(NOT CMAKE_HIP_COMPILER AND EXISTS /opt/rocm/lib/llvm/bin/clang++)
     set(CMAKE_HIP_COMPILER /opt/rocm/lib/llvm/bin/clang++)

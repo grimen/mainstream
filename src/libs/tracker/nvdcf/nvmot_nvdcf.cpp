@@ -8,6 +8,7 @@
 #include "../mot_common.h"
 #include "dcf.h"
 #include "dcf_hip.h"
+#include "sv3dt.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -55,6 +56,7 @@ struct Ctx {
     int featureLevel = 3; /* 3/0/other: detector box. 1/2 crop, 4/5 expand. */
     int useHip = 0;
     uint32_t gpuId = 0;
+    Sv3dt *sv3dt = nullptr;
     std::unordered_map<NvMOTStreamId, StreamState> streams;
 };
 
@@ -360,6 +362,10 @@ NvMOTStatus NvMOT_Init(NvMOTConfig *pConfigIn, NvMOTContextHandle *pContextHandl
     Ctx *c = new Ctx();
     if (pConfigIn->customConfigFilePath)
         parseFile(c, pConfigIn->customConfigFilePath);
+    if (!sv3dt_open(pConfigIn->customConfigFilePath, &c->sv3dt)) {
+        delete c;
+        return NvMOTStatus_Error;
+    }
     c->gpuId = pConfigIn->miscConfig.gpuId;
     nvdcf_hip_set_gpu((int)c->gpuId);
     /* CPU-only computeConfig must not enable HIP (cpu-ci / CPU tests). */
@@ -382,7 +388,12 @@ NvMOTStatus NvMOT_Init(NvMOTConfig *pConfigIn, NvMOTContextHandle *pContextHandl
 
 void NvMOT_DeInit(NvMOTContextHandle h)
 {
-    delete reinterpret_cast<Ctx *>(h);
+    Ctx *c = reinterpret_cast<Ctx *>(h);
+    if (!c)
+        return;
+    sv3dt_close(c->sv3dt);
+    c->sv3dt = nullptr;
+    delete c;
 }
 
 NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
@@ -594,6 +605,47 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
             if (dvalid[j])
                 dcf_filter_init(&t.filt, dfeat[j], c->gaussianSigma);
             s.tracks[t.id] = t;
+        }
+        if (c->sv3dt) {
+            int pix_pitch = 0, pix_w = 0, pix_h = 0, pix_fmt = -1;
+            const uint8_t *pixels = nullptr;
+            if (host_slot && !host_copy.empty()) {
+                pixels = host_copy.data();
+                pix_pitch = host_params.planeParams.pitch[0] ? (int)host_params.planeParams.pitch[0]
+                                                             : (int)host_params.pitch;
+                pix_w = (int)host_params.width;
+                pix_h = (int)host_params.height;
+                pix_fmt = (int)host_params.colorFormat;
+            }
+            else if (bp) {
+                const void *cpu = bp->mappedAddr.addr[0] ? bp->mappedAddr.addr[0] : bp->dataPtr;
+                if (cpu && !nvdcf_hip_ptr_is_device(cpu)) {
+                    pixels = static_cast<const uint8_t *>(cpu);
+                    pix_pitch = bp->planeParams.pitch[0] ? (int)bp->planeParams.pitch[0]
+                                                         : (int)bp->pitch;
+                    pix_w = (int)bp->width;
+                    pix_h = (int)bp->height;
+                    pix_fmt = (int)bp->colorFormat;
+                }
+            }
+            std::vector<Sv3dtTarget> targets;
+            targets.reserve(s.tracks.size());
+            for (auto &kv : s.tracks) {
+                const Track &t = kv.second;
+                const NvMOTRect r = t.kf.rect();
+                Sv3dtTarget one{};
+                one.id = t.id;
+                one.class_id = (int)t.classId;
+                one.x = r.x;
+                one.y = r.y;
+                one.w = r.width;
+                one.h = r.height;
+                one.confidence = t.confidence;
+                one.confirmed = t.state == St::Confirmed;
+                targets.push_back(one);
+            }
+            sv3dt_observe(c->sv3dt, (uint32_t)frame->streamID, (uint32_t)frame->frameNum, pixels,
+                          pix_pitch, pix_w, pix_h, pix_fmt, targets.data(), (int)targets.size());
         }
         emit(&out, frame, &s, c->maxShadowTrackingAge);
     }

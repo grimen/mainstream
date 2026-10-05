@@ -14,6 +14,7 @@
 #include "gst-nvdscustomevent.h"
 #include "gst-nvevent.h"
 #include "gstnvdsmeta.h"
+#include "nvbufsurface.h"
 #include "nvdstracker.h"
 
 #include <gst/video/video.h>
@@ -827,9 +828,19 @@ static void apply_display_id(NvDsObjectMeta *om)
     g_free(old);
 }
 
+/* mainstream change (#467): the open 3D tracker crops the mux surface for pose
+ * and ReID. batch_id is the surfaceList slot the mux already documents. */
+static NvBufSurface *peek_nvbuf(GstBuffer *buf)
+{
+    if (!buf)
+        return NULL;
+    return (NvBufSurface *)gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                                     g_quark_from_static_string("nvbufsurface"));
+}
+
 static void process_group(GstNvTracker *self, const std::vector<NvDsFrameMeta *> &frames,
                           const std::vector<guint> &seq_indices, NvMOTContextHandle ctx,
-                          uint32_t max_targets)
+                          uint32_t max_targets, NvBufSurface *surface)
 {
     if (!ctx || !self->api.Process || frames.empty())
         return;
@@ -841,6 +852,7 @@ static void process_group(GstNvTracker *self, const std::vector<NvDsFrameMeta *>
     std::vector<std::vector<float>> mask_storage(nframes);
     std::vector<NvMOTFrame> mot_frames(nframes);
     std::vector<NvMOTTrackedObjList> lists(nframes);
+    std::vector<NvBufSurfaceParams *> surf_slot(nframes, nullptr);
 
     for (uint32_t f = 0; f < nframes; f++) {
         NvDsFrameMeta *fm = frames[f];
@@ -900,6 +912,11 @@ static void process_group(GstNvTracker *self, const std::vector<NvDsFrameMeta *>
         lists[f].frameNum = mot_frames[f].frameNum;
         lists[f].list = outs[f].data();
         lists[f].numAllocated = cap;
+        if (surface && surface->surfaceList && fm->batch_id < surface->numFilled) {
+            surf_slot[f] = &surface->surfaceList[fm->batch_id];
+            mot_frames[f].numBuffers = 1;
+            mot_frames[f].bufferList = &surf_slot[f];
+        }
     }
 
     NvMOTProcessParams params{};
@@ -951,7 +968,7 @@ static void process_group(GstNvTracker *self, const std::vector<NvDsFrameMeta *>
     }
 }
 
-static void process_batch(GstNvTracker *self, NvDsBatchMeta *batch)
+static void process_batch(GstNvTracker *self, NvDsBatchMeta *batch, NvBufSurface *surface)
 {
     if (self->batches->empty()) {
         std::vector<NvDsFrameMeta *> frames;
@@ -970,7 +987,7 @@ static void process_batch(GstNvTracker *self, NvDsBatchMeta *batch)
             frames.push_back(fm);
             seq.push_back(slot);
         }
-        process_group(self, frames, seq, self->ctx, self->max_targets);
+        process_group(self, frames, seq, self->ctx, self->max_targets, surface);
         return;
     }
     const size_t count = self->batches->size();
@@ -999,7 +1016,7 @@ static void process_batch(GstNvTracker *self, NvDsBatchMeta *batch)
             continue;
         workers.emplace_back([&, i]() {
             SubBatch &b = (*self->batches)[i];
-            process_group(self, groups[i], seqs[i], b.ctx, b.max_targets);
+            process_group(self, groups[i], seqs[i], b.ctx, b.max_targets, surface);
         });
     }
     for (std::thread &worker : workers)
@@ -1015,7 +1032,7 @@ static GstFlowReturn gst_nv_tracker_transform_ip(GstBaseTransform *trans, GstBuf
     if (!batch)
         return GST_FLOW_OK;
     nvds_acquire_meta_lock(batch);
-    process_batch(self, batch);
+    process_batch(self, batch, peek_nvbuf(buf));
     nvds_release_meta_lock(batch);
     return GST_FLOW_OK;
 }
