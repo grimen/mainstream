@@ -3,12 +3,15 @@
 // NvMOT MaskTracker-class associator (#197). Instance-mask IoU + bbox IoU.
 // Consumes NvOSD_MaskParams / NvDsInferSegmentationMeta / MaskTrackerMask
 // via NvMOTObjToTrack.pPreservedData (gst-nvtracker stores NvDsObjectMeta*).
-// Not a port of closed libnvds_nvmultiobjecttracker.so or SAM2.
+// Not a port of closed libnvds_nvmultiobjecttracker.so.
+// mainstream change (#466): when ISSUE466_SAM2_*_ONNX is set, also run the
+// pinned open SAM2 image, memory, and mask-decoder graphs and attach that mask.
 // CPU path required; HIP pairwise mask IoU when computeConfig allows.
 // ll-lib-file=libnvds_masktracker.so. Existing IOU remains nvtracker default.
 #include "../mot_common.h"
 #include "mask.h"
 #include "mask_hip.h"
+#include "sam2_open.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -243,7 +246,7 @@ void hungarian_min(const std::vector<std::vector<float>> &cost, std::vector<int>
     }
 }
 
-void emit(NvMOTTrackedObjList *out, const NvMOTFrame *frame, StreamState *s, uint32_t maxShadow)
+bool emit(NvMOTTrackedObjList *out, const NvMOTFrame *frame, StreamState *s, uint32_t maxShadow)
 {
     uint32_t n = 0;
     std::vector<uint64_t> ids;
@@ -272,9 +275,20 @@ void emit(NvMOTTrackedObjList *out, const NvMOTFrame *frame, StreamState *s, uin
             o.visibility = 1.f;
             o.convexHull = hull;
             o.mask = mask;
+            if (sam2_open_active()) {
+                uint32_t mw = 0;
+                uint32_t mh = 0;
+                if (!o.mask.data ||
+                    sam2_open_segment(o.bbox.x, o.bbox.y, o.bbox.width, o.bbox.height, o.mask.data,
+                                      o.mask.allocatedSize, &mw, &mh) != 0)
+                    return false;
+                o.mask.width = mw;
+                o.mask.height = mh;
+            }
         }
     }
     out->numFilled = n;
+    return true;
 }
 }  // namespace
 
@@ -284,6 +298,10 @@ NvMOTStatus NvMOT_Init(NvMOTConfig *pConfigIn, NvMOTContextHandle *pContextHandl
     if (!pConfigIn || !pContextHandle)
         return NvMOTStatus_Error;
     Ctx *c = new Ctx();
+    if (sam2_open_prepare() < 0) {
+        delete c;
+        return NvMOTStatus_Error;
+    }
     if (pConfigIn->customConfigFilePath && !parseFile(c, pConfigIn->customConfigFilePath)) {
         delete c;
         if (pConfigResponse) {
@@ -493,7 +511,8 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
             }
             s.tracks[t.id] = t;
         }
-        emit(&out, frame, &s, c->maxShadowTrackingAge);
+        if (!emit(&out, frame, &s, c->maxShadowTrackingAge))
+            return NvMOTStatus_Error;
     }
     return NvMOTStatus_OK;
 }

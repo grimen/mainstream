@@ -2,7 +2,7 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0 gmodule-2.0)
 
-set(MASKTRACKER_SRCS nvmot_masktracker.cpp mask.cpp mask_hip.c)
+set(MASKTRACKER_SRCS nvmot_masktracker.cpp mask.cpp mask_hip.c sam2_open.cpp)
 
 add_library(nvmot_masktracker STATIC ${MASKTRACKER_SRCS})
 set_target_properties(nvmot_masktracker PROPERTIES CXX_STANDARD 17 POSITION_INDEPENDENT_CODE ON)
@@ -11,7 +11,7 @@ target_include_directories(
                            ${CMAKE_CURRENT_SOURCE_DIR}
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_options(nvmot_masktracker PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(nvmot_masktracker PUBLIC PkgConfig::GLIB m)
+target_link_libraries(nvmot_masktracker PUBLIC PkgConfig::GLIB m ${CMAKE_DL_LIBS})
 
 add_library(nvds_masktracker SHARED ${MASKTRACKER_SRCS})
 set_target_properties(
@@ -24,7 +24,7 @@ target_include_directories(
   nvds_masktracker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../../../includes ${CMAKE_CURRENT_SOURCE_DIR}
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_options(nvds_masktracker PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(nvds_masktracker PRIVATE PkgConfig::GLIB m)
+target_link_libraries(nvds_masktracker PRIVATE PkgConfig::GLIB m ${CMAKE_DL_LIBS})
 
 option(MAINSTREAM_MASKTRACKER_BUILD_HIP "Build optional MaskTracker HIP overlap" ON)
 if(MAINSTREAM_MASKTRACKER_BUILD_HIP)

@@ -775,6 +775,48 @@ static gboolean clip_bbox(float fw, float fh, float *left, float *top, float *wi
     return *width > 0.f && *height > 0.f;
 }
 
+/* mainstream change (#466): MaskTracker writes the SAM2 mask into the
+ * NvMOT buffer the plugin allocated. Copy that bbox-sized mask onto the
+ * object the probe and nvdsosd read. A null buffer makes Process fail closed
+ * and the detector id stays untracked. */
+static void prepare_mask_slots(std::vector<NvMOTTrackedObj> *outs, std::vector<float> *storage,
+                               uint32_t width, uint32_t height)
+{
+    const uint32_t elems = width * height;
+    if (!outs || !storage || elems == 0 || outs->empty())
+        return;
+    storage->assign((size_t)outs->size() * elems, 0.f);
+    for (size_t i = 0; i < outs->size(); i++) {
+        NvMOTMask &mask = (*outs)[i].mask;
+        mask.data = storage->data() + i * elems;
+        mask.allocatedSize = elems;
+        mask.width = 0;
+        mask.height = 0;
+    }
+}
+
+static void attach_mask(NvDsObjectMeta *om, const NvMOTTrackedObj &to)
+{
+    const uint32_t width = to.mask.width;
+    const uint32_t height = to.mask.height;
+    if (!om || !to.mask.data || width == 0 || height == 0)
+        return;
+    const size_t bytes = (size_t)width * height * sizeof(float);
+    g_free(om->mask_params.data);
+    om->mask_params.data = (float *)g_malloc(bytes);
+    if (!om->mask_params.data) {
+        om->mask_params.size = 0;
+        om->mask_params.width = 0;
+        om->mask_params.height = 0;
+        return;
+    }
+    memcpy(om->mask_params.data, to.mask.data, bytes);
+    om->mask_params.width = width;
+    om->mask_params.height = height;
+    om->mask_params.size = (unsigned int)bytes;
+    om->mask_params.threshold = 0.5f;
+}
+
 static void apply_display_id(NvDsObjectMeta *om)
 {
     gchar *old = om->text_params.display_text;
@@ -796,6 +838,7 @@ static void process_group(GstNvTracker *self, const std::vector<NvDsFrameMeta *>
     const uint32_t cap = max_targets ? max_targets : 256;
     std::vector<std::vector<NvMOTObjToTrack>> dets(nframes);
     std::vector<std::vector<NvMOTTrackedObj>> outs(nframes);
+    std::vector<std::vector<float>> mask_storage(nframes);
     std::vector<NvMOTFrame> mot_frames(nframes);
     std::vector<NvMOTTrackedObjList> lists(nframes);
 
@@ -827,6 +870,9 @@ static void process_group(GstNvTracker *self, const std::vector<NvDsFrameMeta *>
         }
 
         outs[f].resize(cap);
+        prepare_mask_slots(&outs[f], &mask_storage[f],
+                           self->tracker_width ? self->tracker_width : fw,
+                           self->tracker_height ? self->tracker_height : fh);
         mot_frames[f] = {};
         mot_frames[f].streamID = fm->source_id;
         mot_frames[f].seq_index = seq_indices[f];
@@ -884,6 +930,7 @@ static void process_group(GstNvTracker *self, const std::vector<NvDsFrameMeta *>
             NvDsObjectMeta *om = (NvDsObjectMeta *)to.associatedObjectIn->pPreservedData;
             om->object_id = to.trackingId;
             om->tracker_confidence = to.confidence;
+            attach_mask(om, to);
             float left = to.bbox.x * sx;
             float top = to.bbox.y * sy;
             float width = to.bbox.width * sx;

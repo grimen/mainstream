@@ -22,6 +22,7 @@
 | `issue-460-triton-onnx-yolo.patch` | #460 | Schedule `yolov3-10_onnx` through the unmodified Triton YOLO processor, pass `image_shape` into nvinfer for the unmodified parser, and trace `ISSUE460_DET` boxes. Replay with `git apply patches/issue-460-triton-onnx-yolo.patch`. |
 | `issue-656-kitti-output.patch` | #656 | Write `gie-kitti-output-dir` KITTI files from the post-gie probe, one file per source and frame. Replay with `git apply patches/issue-656-kitti-output.patch`. |
 | `issue-462-parallel-infer.patch` | #462 | Balance a no-config nvstreammux across producers that have already delivered a buffer, and do not let nvdsmetamux omit a source it has already seen. Also opens the parallel-infer ONNX graphs and emits stream-reset. Replay with `git apply patches/issue-462-parallel-infer.patch`. |
+| `issue-466-masktracker.patch` | #466 | Run the open SAM2 image, memory, and mask-decoder graphs from MaskTracker when `ISSUE466_SAM2_*_ONNX` is set, and copy that bbox mask onto the tracked object. Replay with `git apply patches/issue-466-masktracker.patch`. |
 
 The appsrc patch is a zero-context diff to keep the patch inventory whitespace-clean. Replay it with `git apply --unidiff-zero patches/0002-appsrc-appsink-eos.patch` after refreshing the upstream source tree.
 
