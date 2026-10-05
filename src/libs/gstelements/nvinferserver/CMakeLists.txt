@@ -5,7 +5,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
 add_library(gstelements_nvinferserver STATIC gstnvinferserver.c nvinferserver_cfg.c
             nvinferserver_engine.c nvinferserver_triton.c nvinferserver_ort.c
-            nvinferserver_ensemble.cpp nvinferserver_yolo.cpp)
+            nvinferserver_ensemble.cpp ensemble_join.cpp nvinferserver_yolo.cpp)
 target_include_directories(gstelements_nvinferserver PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
                            PRIVATE ${CMAKE_SOURCE_DIR}/../includes/nvdsinferserver
                                    ${CMAKE_SOURCE_DIR}/../tests/apps/issue_459/triton_shim)

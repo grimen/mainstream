@@ -26,6 +26,10 @@ struct DcfFilter {
 };
 
 void dcf_appearance_clear(DcfAppearance *a);
+/* False when the surface pointer is not a CPU-readable span. Callers must
+ * not sample pixels in that case; the tracker still has the detection box. */
+int dcf_surface_host_readable(const NvBufSurfaceParams *surface);
+
 int dcf_extract(const NvMOTFrame *frame, const NvMOTRect &bb, DcfAppearance *out);
 void dcf_filter_init(DcfFilter *f, const DcfAppearance &a, float gaussian_sigma);
 void dcf_filter_update(DcfFilter *f, const DcfAppearance &a, float lr, float gaussian_sigma);

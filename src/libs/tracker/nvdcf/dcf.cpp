@@ -3,6 +3,9 @@
 // MOSSE (Bolme CVPR 2010), NCC, 4³ RGB hist, 9-bin HOG. No NVIDIA tracker blob.
 #include "dcf.h"
 
+#include <sys/uio.h>
+#include <unistd.h>
+
 #include <cmath>
 #include <complex>
 #include <cstring>
@@ -46,6 +49,24 @@ bool clip_bb(const NvBufSurfaceParams *p, const NvMOTRect &bb, int *x0, int *y0,
     if (*y1 > h)
         *y1 = h;
     return *x1 > *x0 && *y1 > *y0;
+}
+
+bool span_readable(const void *ptr, size_t bytes)
+{
+    if (!ptr || bytes == 0)
+        return false;
+    unsigned char scratch = 0;
+    struct iovec local;
+    struct iovec remote;
+    const auto *base = static_cast<const uint8_t *>(ptr);
+    local.iov_base = &scratch;
+    local.iov_len = 1;
+    remote.iov_base = const_cast<uint8_t *>(base);
+    remote.iov_len = 1;
+    if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != 1)
+        return false;
+    remote.iov_base = const_cast<uint8_t *>(base + (bytes - 1));
+    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == 1;
 }
 
 bool sample_rgb(const NvBufSurfaceParams *p, int x, int y, float *r, float *g, float *b)
@@ -111,6 +132,41 @@ bool sample_rgb(const NvBufSurfaceParams *p, int x, int y, float *r, float *g, f
     }
     return false;
 }
+
+}  // namespace
+
+int dcf_surface_host_readable(const NvBufSurfaceParams *surface)
+{
+    const uint8_t *base = base_ptr(surface);
+    if (!surface || !base || surface->width == 0 || surface->height == 0 || surface->width > 16384 ||
+        surface->height > 16384)
+        return 0;
+    uint32_t pitch0 = surface->planeParams.pitch[0] ? surface->planeParams.pitch[0] : surface->pitch;
+    if (!pitch0)
+        pitch0 = surface->width * 4u;
+    if (pitch0 > 65536u)
+        return 0;
+    unsigned stride = 4u;
+    if (surface->colorFormat == NVBUF_COLOR_FORMAT_RGB ||
+        surface->colorFormat == NVBUF_COLOR_FORMAT_BGR)
+        stride = 3u;
+    else if (surface->colorFormat == NVBUF_COLOR_FORMAT_GRAY8 ||
+             surface->colorFormat == NVBUF_COLOR_FORMAT_NV12 ||
+             surface->colorFormat == NVBUF_COLOR_FORMAT_NV12_ER)
+        stride = 1u;
+    if (pitch0 < surface->width * stride)
+        return 0;
+    size_t bytes = static_cast<size_t>(pitch0) * static_cast<size_t>(surface->height);
+    if (surface->colorFormat == NVBUF_COLOR_FORMAT_NV12 ||
+        surface->colorFormat == NVBUF_COLOR_FORMAT_NV12_ER) {
+        uint32_t pitch1 =
+            surface->planeParams.pitch[1] ? surface->planeParams.pitch[1] : pitch0;
+        bytes += static_cast<size_t>(pitch1) * static_cast<size_t>(surface->height / 2);
+    }
+    return span_readable(base, bytes) ? 1 : 0;
+}
+
+namespace {
 
 void l2norm(float *v, int n)
 {
@@ -241,7 +297,7 @@ int dcf_extract(const NvMOTFrame *frame, const NvMOTRect &bb, DcfAppearance *out
     dcf_appearance_clear(out);
     const NvBufSurfaceParams *p = first_buf(frame);
     int x0, y0, x1, y1;
-    if (!p || !clip_bb(p, bb, &x0, &y0, &x1, &y1))
+    if (!p || !dcf_surface_host_readable(p) || !clip_bb(p, bb, &x0, &y0, &x1, &y1))
         return 0;
     const int n = DCF_FEAT;
     float bw = (float)(x1 - x0), bh = (float)(y1 - y0);

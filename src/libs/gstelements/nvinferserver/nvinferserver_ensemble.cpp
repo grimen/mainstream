@@ -10,6 +10,7 @@
  */
 #include "nvinferserver_ensemble.h"
 
+#include "ensemble_join.h"
 #include "infer_custom_process.h"
 #include "infer_datatypes.h"
 #include "nvbufsurface.h"
@@ -773,6 +774,21 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
         g_printerr("ISSUE459 inferenceDone failed\n");
         return false;
     }
+    /* #653: join the stream-id array already copied from OPTION_NVDS_SREAM_IDS
+     * with the backend INFERENCE_COUNT tensor. A length mismatch or a repeated
+     * stream id in this batch is a hard error. The print below uses the joined
+     * records, not the optional ENABLE_DEBUG line and not the backend log. */
+    std::vector<uint64_t> join_ids(static_cast<size_t>(n));
+    std::vector<EnsembleJoinRecord> joined(static_cast<size_t>(n));
+    size_t n_joined = 0;
+    for (int i = 0; i < n; i++)
+        join_ids[static_cast<size_t>(i)] = static_cast<uint64_t>(stream_ids[i]);
+    int joined_status = ensemble_join(1, 0, join_ids.data(), join_ids.size(), counts.data(),
+                                      counts.size(), joined.data(), joined.size(), &n_joined);
+    if (joined_status != ENSEMBLE_JOIN_OK || n_joined != static_cast<size_t>(n)) {
+        g_printerr("ISSUE653_JOIN_ERROR %d\n", joined_status);
+        return false;
+    }
     g_print("ISSUE459_BATCH\n");
     for (int i = 0; i < n; i++) {
         const char *make_label = "";
@@ -800,7 +816,8 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
         }
         g_print("ISSUE459_JOIN stream=%d count=%d vehicle_make=%s vehicle_make_score=%.8g "
                 "vehicle_type=%s vehicle_type_score=%.8g\n",
-                stream_ids[i], counts[static_cast<size_t>(i)], make_label, make_score, type_label,
+                static_cast<int>(joined[static_cast<size_t>(i)].stream_id),
+                joined[static_cast<size_t>(i)].inference_count, make_label, make_score, type_label,
                 type_score);
     }
     fflush(stdout);

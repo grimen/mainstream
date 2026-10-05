@@ -733,7 +733,7 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
             }
             else if (bp) {
                 const void *cpu = bp->mappedAddr.addr[0] ? bp->mappedAddr.addr[0] : bp->dataPtr;
-                if (cpu && !nvdcf_hip_ptr_is_device(cpu)) {
+                if (cpu && !nvdcf_hip_ptr_is_device(cpu) && dcf_surface_host_readable(bp)) {
                     pixels = static_cast<const uint8_t *>(cpu);
                     pix_pitch = bp->planeParams.pitch[0] ? (int)bp->planeParams.pitch[0]
                                                          : (int)bp->pitch;
