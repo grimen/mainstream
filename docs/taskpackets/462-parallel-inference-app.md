@@ -2,7 +2,7 @@
 
 **Issue:** https://github.com/grimen/mainstream/issues/462
 **Base/branch:** `integration/v0.1` → `packet/462` in its own worktree.
-**Status:** contract and CPU-side test authoring ready; AMD execution and final acceptance pending usable GPU hardware.
+**Status:** both shipped configs reached EOS on the 7900 XT (`renderD128`, `1002:744c`, gfx1100) in two serial `issue_462_amd_acceptance` runs. Source 1 keeps components 2 and 3 on every frame of the clip.
 
 ## Inputs and contract
 

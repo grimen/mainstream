@@ -1,0 +1,4 @@
+issue=462
+seed=46200
+sources=0,1,2,3
+frames=0,1,2

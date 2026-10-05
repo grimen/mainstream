@@ -277,7 +277,9 @@ static int real_parse_onnx(const char *path, int batch, const int64_t *shape, in
          * must be parsed at their compiled batch, not that view's batch. */
         if (nd >= 4 && batch > 0)
             dims[0] = (size_t)batch;
-        static const char *names[] = {"images", "input", "input_rgb", "data", "A", "B", NULL};
+        /* mainstream change (#462): open parallel-infer graphs use these names. */
+        static const char *names[] = {"images", "input", "input_rgb", "data", "input_1",
+                                      "input_1:0", "image_input", "A", "B", NULL};
         for (int i = 0; names[i]; i++)
             (void)g_raw.onnx_options_set_input_parameter_shape(opts, names[i], dims, (size_t)nd);
     }

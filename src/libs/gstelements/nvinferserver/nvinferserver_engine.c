@@ -252,6 +252,43 @@ static void attach_classifier_result(NvInferServerEngine *e, NvDsFrameMeta *fram
     nvds_add_classifier_meta_to_object(obj, cm);
 }
 
+/* mainstream change (#462): a detector's 6 floats are left, top, width,
+ * height, score, class from the compiled graph. The 32x32 dummy box is not
+ * used once the program ran. Classifiers and other widths are unchanged. */
+static void attach_detector_box(NvInferServerEngine *e, NvDsFrameMeta *frame, NvDsBatchMeta *batch,
+                                const float *data)
+{
+    NvDsObjectMeta *obj;
+    float left, top, width, height, score;
+    if (!e || !frame || !batch || !data)
+        return;
+    if (e->cfg.network_type != NVINFERSERVER_NET_DETECTOR)
+        return;
+    left = data[0];
+    top = data[1];
+    width = data[2];
+    height = data[3];
+    score = data[4];
+    if (!(score > 0.f) || !(width > 0.f) || !(height > 0.f))
+        return;
+    obj = nvds_acquire_obj_meta_from_pool(batch);
+    if (!obj)
+        return;
+    obj->unique_component_id = (gint)e->cfg.unique_id;
+    obj->class_id = (gint)data[5];
+    obj->confidence = score;
+    obj->rect_params.left = left;
+    obj->rect_params.top = top;
+    obj->rect_params.width = width;
+    obj->rect_params.height = height;
+    obj->rect_params.border_width = 2;
+    g_strlcpy(obj->obj_label, "det", MAX_LABEL_SIZE);
+    obj->text_params.display_text = g_strdup("det");
+    obj->text_params.font_params.font_name = (char *)"Serif";
+    obj->text_params.font_params.font_size = 11;
+    nvds_add_obj_meta_to_frame(frame, obj, NULL);
+}
+
 static void publish_output(NvInferServerEngine *e, NvDsFrameMeta *frame, NvDsBatchMeta *batch,
                            const float *data, size_t nelem, const int64_t *shape, int32_t nd,
                            const char *name)
@@ -261,6 +298,8 @@ static void publish_output(NvInferServerEngine *e, NvDsFrameMeta *frame, NvDsBat
     if (e->cfg.output_tensor_meta)
         attach_tensor_meta(e, frame, batch, data, nelem, shape, nd, name);
     attach_classifier_result(e, frame, batch, data, nelem);
+    if (nelem == 6)
+        attach_detector_box(e, frame, batch, data);
 }
 
 static int clampi(int v, int lo, int hi)
@@ -363,7 +402,9 @@ NvInferServerEngine *nvinferserver_engine_open(const NvInferServerCfg *cfg)
     C = e->cfg.infer_c > 0 ? e->cfg.infer_c : 3;
     H = e->cfg.infer_h > 0 ? e->cfg.infer_h : 8;
     W = e->cfg.infer_w > 0 ? e->cfg.infer_w : 8;
-    B = e->cfg.batch_size > 0 ? (int)e->cfg.batch_size : 1;
+    /* mainstream change (#462): infer_frame binds one frame. max_batch_size
+     * from the pbtxt would compile a different batch and provider_run rejects it. */
+    B = 1;
     e->shape[0] = B;
     e->shape[1] = C;
     e->shape[2] = H;
@@ -488,7 +529,8 @@ static gboolean run_migraphx(NvInferServerEngine *e, float *inbuf, int C, int H,
 {
     ProviderTensor ins[2];
     int64_t sh[4] = {1, C, H, W};
-    static const char *names[] = {"images", "data", "input", "input.1", "A", NULL};
+    static const char *names[] = {"images", "data", "input", "input.1", "input_1", "input_1:0",
+                                  "image_input", "A", NULL};
     memset(ins, 0, sizeof ins);
     ins[0].ptr = inbuf;
     ins[0].shape = sh;
@@ -505,6 +547,14 @@ static gboolean run_migraphx(NvInferServerEngine *e, float *inbuf, int C, int H,
         if (run_provider(e, ins, 2, outs, n_out)) {
             e->n_in = 2;
             g_strlcpy(e->in_name, ins[0].name, sizeof e->in_name);
+            return TRUE;
+        }
+    }
+    /* A named single input (input_1:0, image_input) is not the two-input Add. */
+    if (e->in_name[0]) {
+        ins[0].name = e->in_name;
+        if (run_provider(e, ins, 1, outs, n_out)) {
+            e->n_in = 1;
             return TRUE;
         }
     }

@@ -19,6 +19,13 @@ GstEvent *gst_nvevent_new_pad_deleted(guint source_id)
     return source_event((GstEventType)GST_NVEVENT_PAD_DELETED, "nv-pad-deleted", source_id);
 }
 
+/* mainstream change (#462): the parallel-infer sample emits stream-reset
+ * when a source restarts. */
+GstEvent *gst_nvevent_new_stream_reset(guint source_id)
+{
+    return source_event((GstEventType)GST_NVEVENT_STREAM_RESET, "nv-stream-reset", source_id);
+}
+
 void gst_nvevent_parse_pad_added(GstEvent *event, guint *source_id)
 {
     if (source_id)
@@ -26,6 +33,12 @@ void gst_nvevent_parse_pad_added(GstEvent *event, guint *source_id)
 }
 
 void gst_nvevent_parse_pad_deleted(GstEvent *event, guint *source_id)
+{
+    if (source_id)
+        (void)gst_structure_get_uint(gst_event_get_structure(event), "source-id", source_id);
+}
+
+void gst_nvevent_parse_stream_reset(GstEvent *event, guint *source_id)
 {
     if (source_id)
         (void)gst_structure_get_uint(gst_event_get_structure(event), "source-id", source_id);

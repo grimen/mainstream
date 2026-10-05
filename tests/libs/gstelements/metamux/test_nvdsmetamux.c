@@ -58,6 +58,21 @@ static GstBuffer *make_rgba_buf(guint w, guint h, GstClockTime pts)
     return buf;
 }
 
+static void add_labeled_frame(NvDsBatchMeta *b, guint source_id, gint unique_id, const char *label,
+                              GstClockTime pts)
+{
+    NvDsFrameMeta *f = nvds_acquire_frame_meta_from_pool(b);
+    NvDsObjectMeta *o = nvds_acquire_obj_meta_from_pool(b);
+    f->source_id = source_id;
+    f->frame_num = 1;
+    f->buf_pts = pts;
+    nvds_add_frame_meta_to_batch(b, f);
+    o->unique_component_id = unique_id;
+    o->class_id = unique_id;
+    g_strlcpy(o->obj_label, label, MAX_LABEL_SIZE);
+    nvds_add_obj_meta_to_frame(f, o, NULL);
+}
+
 static void attach_obj(GstBuffer *buf, guint source_id, gint unique_id, const char *label,
                        GstClockTime pts)
 {
@@ -328,6 +343,116 @@ static void expect_outputs(GstElement *sink, const char *const *active, const ch
     CHECK(gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 5 * GST_SECOND) == NULL,
           "no extra outputs");
     CHECK(gst_app_sink_is_eos(GST_APP_SINK(sink)), "stream reaches EOS");
+}
+
+/* Active batch carries sources 0 and 1. The branch batch at the same PTS
+ * carries only source 1, which is what a parallel-infer branch mux publishes.
+ * The active pad must still emit without waiting for source 0 on the branch
+ * and without an EOS. */
+static void test_branch_omits_unlinked_source(void)
+{
+    GstElement *s0 = NULL, *s1 = NULL, *sink = NULL;
+    GstElement *pipe = two_pad_pipe("active-pad=sink_0 pts-tolerance=60000", &s0, &s1, &sink);
+    GstBuffer *active, *branch;
+    NvDsBatchMeta *ba, *bb;
+    GstSample *sample;
+    NvDsBatchMeta *out;
+    if (!pipe)
+        return;
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "PLAYING");
+    active = make_rgba_buf(64, 64, 0);
+    ba = nvds_create_batch_meta(4);
+    add_labeled_frame(ba, 0, 1, "keep0", 0);
+    add_labeled_frame(ba, 1, 1, "keep1", 0);
+    CHECK(gst_buffer_add_nvds_meta(active, ba, NULL, nvds_batch_meta_copy_func,
+                                   nvds_batch_meta_release_func) != NULL,
+          "attach active batch");
+    CHECK(gst_app_src_push_buffer(GST_APP_SRC(s0), active) == GST_FLOW_OK, "push active batch");
+    branch = make_rgba_buf(64, 64, 0);
+    bb = nvds_create_batch_meta(4);
+    add_labeled_frame(bb, 1, 2, "from-branch", 0);
+    CHECK(gst_buffer_add_nvds_meta(branch, bb, NULL, nvds_batch_meta_copy_func,
+                                   nvds_batch_meta_release_func) != NULL,
+          "attach branch batch");
+    CHECK(gst_app_src_push_buffer(GST_APP_SRC(s1), branch) == GST_FLOW_OK, "push branch batch");
+    sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 3 * GST_SECOND);
+    out = sample ? gst_buffer_get_nvds_batch_meta(gst_sample_get_buffer(sample)) : NULL;
+    CHECK(out != NULL, "omitted-source branch still emits");
+    CHECK(count_label(out, "keep0") == 1, "active source 0 kept");
+    CHECK(count_label(out, "keep1") == 1, "active source 1 kept");
+    CHECK(count_label(out, "from-branch") == 1, "branch source 1 merged");
+    CHECK(count_objs(out) == 3, "no extra objects");
+    if (sample)
+        gst_sample_unref(sample);
+    gst_app_src_end_of_stream(GST_APP_SRC(s0));
+    gst_app_src_end_of_stream(GST_APP_SRC(s1));
+    drop_pipe(pipe, s0, s1, sink);
+}
+
+static void push_labeled_batch(GstElement *src, GstClockTime pts, guint n, const guint *sources,
+                               const char *const *labels, gint unique_id)
+{
+    GstBuffer *buf = make_rgba_buf(64, 64, pts);
+    NvDsBatchMeta *bm = nvds_create_batch_meta(4);
+    guint i;
+    for (i = 0; i < n; i++)
+        add_labeled_frame(bm, sources[i], unique_id, labels[i], pts);
+    CHECK(gst_buffer_add_nvds_meta(buf, bm, NULL, nvds_batch_meta_copy_func,
+                                   nvds_batch_meta_release_func) != NULL,
+          "attach labeled batch");
+    CHECK(gst_app_src_push_buffer(GST_APP_SRC(src), buf) == GST_FLOW_OK, "push labeled batch");
+}
+
+/* Source 1 is seen on the branch, then a later same-PTS branch batch lists
+ * only source 2. That batch must not stand in for source 1. A pull before
+ * the source-1 frame arrives fails; the frame that follows is merged. */
+static void test_seen_source_not_omitted_by_later_batch(void)
+{
+    GstElement *s0 = NULL, *s1 = NULL, *sink = NULL;
+    GstElement *pipe = two_pad_pipe("active-pad=sink_0 pts-tolerance=60000", &s0, &s1, &sink);
+    GstSample *sample;
+    NvDsBatchMeta *out;
+    const guint early_src[] = {0, 1};
+    const char *early_labels[] = {"a0s0", "a0s1"};
+    const guint early_branch_src[] = {1};
+    const char *early_branch_labels[] = {"early"};
+    const guint late_src[] = {0, 1};
+    const char *late_labels[] = {"a1s0", "a1s1"};
+    const guint other_src[] = {2};
+    const char *other_labels[] = {"other"};
+    const guint seen_src[] = {1};
+    const char *seen_labels[] = {"late"};
+    if (!pipe)
+        return;
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "PLAYING");
+    push_labeled_batch(s0, FRAME_PTS(0), 2, early_src, early_labels, 1);
+    push_labeled_batch(s1, FRAME_PTS(0), 1, early_branch_src, early_branch_labels, 2);
+    sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 3 * GST_SECOND);
+    out = sample ? gst_buffer_get_nvds_batch_meta(gst_sample_get_buffer(sample)) : NULL;
+    CHECK(out != NULL, "first branch frame emits");
+    CHECK(out && count_label(out, "early") == 1, "source 1 is seen on the branch");
+    if (sample)
+        gst_sample_unref(sample);
+
+    push_labeled_batch(s0, FRAME_PTS(1), 2, late_src, late_labels, 1);
+    push_labeled_batch(s1, FRAME_PTS(1), 1, other_src, other_labels, 2);
+    sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 300 * GST_MSECOND);
+    CHECK(sample == NULL, "a seen source is not omitted by a later other-source batch");
+    if (sample)
+        gst_sample_unref(sample);
+
+    push_labeled_batch(s1, FRAME_PTS(1), 1, seen_src, seen_labels, 2);
+    sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 3 * GST_SECOND);
+    out = sample ? gst_buffer_get_nvds_batch_meta(gst_sample_get_buffer(sample)) : NULL;
+    CHECK(out != NULL, "source 1 frame completes the merge");
+    CHECK(out && count_label(out, "late") == 1, "late source 1 label merged");
+    CHECK(out && count_label(out, "a1s1") == 1, "active source 1 kept");
+    CHECK(out && count_label(out, "other") == 0, "other source is not attached to source 1");
+    if (sample)
+        gst_sample_unref(sample);
+    gst_app_src_end_of_stream(GST_APP_SRC(s0));
+    gst_app_src_end_of_stream(GST_APP_SRC(s1));
+    drop_pipe(pipe, s0, s1, sink);
 }
 
 /* Branch missed frame 1 (e.g. an inference branch dropped it). Output 1 must
@@ -655,6 +780,8 @@ int main(int argc, char **argv)
     test_properties();
     test_config_file();
     test_two_source_merge();
+    test_branch_omits_unlinked_source();
+    test_seen_source_not_omitted_by_later_batch();
     test_branch_missing_frame_realigns();
     test_branch_extra_frame_realigns();
     test_branch_events_not_forwarded();

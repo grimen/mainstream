@@ -125,9 +125,10 @@ static GstBuffer *make_nv12_buffer(guint8 yval)
     return buf;
 }
 
-/* Build mux with n_in sink pads; properties applied in the given order by the
- * caller before this runs. Goes to PLAYING and pushes the stream preamble. */
-static gboolean harness_start(Harness *h, guint n_in)
+/* Build mux with n_in sink pads named sink_<ids[i]>. Properties are applied
+ * by the caller before this runs. Goes to PLAYING and pushes the stream
+ * preamble. */
+static gboolean harness_start_pads(Harness *h, const guint *ids, guint n_in)
 {
     GstCaps *caps;
     GstSegment seg;
@@ -144,7 +145,7 @@ static gboolean harness_start(Harness *h, guint n_in)
     gst_pad_set_active(h->recv, TRUE);
     ok &= gst_pad_link(h->msrc, h->recv) == GST_PAD_LINK_OK;
     for (guint i = 0; i < n_in; i++) {
-        gchar *name = g_strdup_printf("sink_%u", i);
+        gchar *name = g_strdup_printf("sink_%u", ids[i]);
         h->sinks[i] = gst_element_request_pad_simple(h->mux, name);
         g_free(name);
         h->push[i] = gst_pad_new("src", GST_PAD_SRC);
@@ -163,6 +164,14 @@ static gboolean harness_start(Harness *h, guint n_in)
     }
     gst_caps_unref(caps);
     return ok;
+}
+
+static gboolean harness_start(Harness *h, guint n_in)
+{
+    guint ids[MAX_IN];
+    for (guint i = 0; i < n_in && i < MAX_IN; i++)
+        ids[i] = i;
+    return harness_start_pads(h, ids, n_in);
 }
 
 static void harness_stop(Harness *h)
@@ -413,6 +422,69 @@ static void test_no_config_file_keeps_fifo(void)
     harness_stop(&h);
 }
 
+/* Park one FIFO batch, then queue `n` frames of each pad as a clump.
+ * `push_idx` indexes the harness pads; `source_ids` are the mux source ids
+ * those pads must contribute, one frame each, to every following batch. */
+static void expect_balanced_batches(Harness *h, const guint *push_idx, const guint *source_ids,
+                                    guint n_sources, guint n, const guint *warm, guint n_warm)
+{
+    guint backlog_n = n * n_sources;
+    guint *backlog = g_new(guint, backlog_n);
+    guint k = 0;
+    for (guint s = 0; s < n_sources; s++)
+        for (guint f = 0; f < n; f++)
+            backlog[k++] = push_idx[s];
+    GstBuffer *first = batch_after_backlog(h, backlog, backlog_n, warm, n_warm);
+    g_free(backlog);
+    for (guint b = 0; b < n; b++) {
+        guint c[MAX_IN];
+        GstBuffer *out = b == 0 ? first : g_async_queue_timeout_pop(h->ctx.q, 2000 * 1000);
+        gint got = batch_counts(out, c, NULL);
+        gboolean ok = got == (gint)n_sources;
+        for (guint s = 0; ok && s < n_sources; s++)
+            ok = c[source_ids[s]] == 1;
+        if (!ok)
+            fprintf(stderr, "  balanced batch %u: n=%d\n", b, got);
+        CHECK(ok, "no config file: one frame from each queued source");
+        if (out)
+            gst_buffer_unref(out);
+    }
+}
+
+/* Three sources each queue a clump before the mux can emit. FIFO would put
+ * three frames of sink_0 in the first batch; the no-config path takes one
+ * from each pad. */
+static void test_no_config_file_balances_queued_sources(void)
+{
+    Harness h;
+    const guint warm[] = {0, 0, 0};
+    const guint idx[] = {0, 1, 2};
+    memset(&h, 0, sizeof(h));
+    h.mux = gst_element_factory_make("nvstreammux", NULL);
+    g_object_set(h.mux, "batch-size", 3, "width", W, "height", H, "batched-push-timeout", 3000000,
+                 NULL);
+    CHECK(harness_start(&h, 3), "start");
+    expect_balanced_batches(&h, idx, idx, 3, 3, warm, 3);
+    harness_stop(&h);
+}
+
+/* Branch-mux shape: sink_1/2/3 and no sink_0. Clumps of sink_1, then sink_2,
+ * then sink_3 must still come out as one frame of sources 1, 2 and 3. */
+static void test_no_config_file_balances_gap_pads(void)
+{
+    Harness h;
+    const guint ids[] = {1, 2, 3};
+    const guint warm[] = {0, 0, 0};
+    const guint push_idx[] = {0, 1, 2};
+    memset(&h, 0, sizeof(h));
+    h.mux = gst_element_factory_make("nvstreammux", NULL);
+    g_object_set(h.mux, "batch-size", 3, "width", W, "height", H, "batched-push-timeout", 3000000,
+                 NULL);
+    CHECK(harness_start_pads(&h, ids, 3), "start");
+    expect_balanced_batches(&h, push_idx, ids, 3, 3, warm, 3);
+    harness_stop(&h);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -424,6 +496,8 @@ int main(int argc, char **argv)
     test_priority_source_batched_first();
     test_round_robin_serves_skipped_source();
     test_no_config_file_keeps_fifo();
+    test_no_config_file_balances_queued_sources();
+    test_no_config_file_balances_gap_pads();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

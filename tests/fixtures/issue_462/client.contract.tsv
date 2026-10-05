@@ -1,0 +1,20 @@
+ISSUE462_CONTRACT_V1
+# Shipped bodypose_yolo config plus metamux0: final merged model selection.
+mode	fixture
+variant	tritonclient
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/apps/bodypose_yolo/source4_1080p_dec_parallel_infer.yml	c69e416234e3e407eb0a1459adb332b4c5c09de2e851a8e13d09922436589c99
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/metamux/config_metamux0.txt	bfca1e4694373b3998efca31cda2e8f13bf87a912ff0f52015333ab65e809026
+model	1	yolov4	tests/fixtures/issue_462/assets/client-yolov4.onnx	a67ce6799e64912ae05e7861265be2b0722391dbad9d7be11cac415c9b90b04d	NCHW:1x3x416x416	seed=46201	atol=0	rtol=0
+model	2	bodypose2d	tests/fixtures/issue_462/assets/client-bodypose2d.onnx	253e2104a341fec17f242978a89c14db2daad77666c27bec70560b7da63ba6f7	NCHW:1x3x224x224	seed=46202	atol=0	rtol=0
+input	synthetic-seed	tests/fixtures/issue_462/assets/input-seed.txt	e6d8a9f0570c13400056e20e8b2b72eeab78dd9febf3055d3d2f2a54a4cdf1be	minimum-sources=2	seed=46200
+minimum-distinct-frames	3
+require-output	nvosd0	1
+expect	0	1
+expect	1	1
+expect	1	2
+expect	2	2
+forbid	0	2
+forbid	2	1
+forbid	3	1
+forbid	3	2
+require-distinct	1	2

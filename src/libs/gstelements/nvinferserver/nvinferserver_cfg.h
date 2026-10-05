@@ -22,6 +22,7 @@ G_BEGIN_DECLS
 
 typedef struct NvInferServerCfg {
     gchar onnx_file[NVINFERSERVER_CFG_PATH_MAX];
+    gchar model_repo[NVINFERSERVER_CFG_PATH_MAX];
     gchar triton_url[NVINFERSERVER_CFG_PATH_MAX];
     gchar triton_model[256];
     gchar in_name[64];

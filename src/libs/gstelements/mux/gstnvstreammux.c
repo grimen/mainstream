@@ -10,7 +10,11 @@
  * its batching keys select each video batch: max-same-source-frames /
  * max-num-frames-per-batch cap frames per source, algorithm-type + priority
  * order the sources (BatchPolicy::form_batch), and adaptive-batching sizes the
- * batch to the sources still producing. No file: v1 FIFO batching.
+ * batch to the sources still producing. No file and one producer: v1 FIFO.
+ * No file and two or more pads that have already delivered a buffer: one
+ * frame from each, in sink-index order, so a branch mux does not emit a
+ * single-source clump while another source is already queued. A pad that
+ * has never delivered a buffer is not waited on.
  * sync-inputs holds early and drops late frames by running time vs the clock
  * (NvTimeSync); EOS leaves from the batching thread after a final flush, and
  * batch PTS follows the mux timeline (see PORTING-NOTES).
@@ -1170,6 +1174,101 @@ static GstFlowReturn push_audio_batch_list(GstNvStreamMux *mux, GList *items, Gs
     return gst_pad_push(srcpad, out);
 }
 
+static guint pad_queued(GstNvStreamMux *mux, GstNvMuxPad *mpad);
+
+/* Non-held frames of mpad still waiting. Held sync-inputs frames do not make
+ * a batch ready. Called with mux->lock held. */
+static guint pad_ready_frames(GstNvStreamMux *mux, GstNvMuxPad *mpad)
+{
+    GQueue *q = mpad->aux ? mux->pending_audio : mux->pending;
+    guint n = 0;
+    for (GList *l = q->head; l; l = l->next) {
+        GstNvMuxItem *it = l->data;
+        if (it->mpad == mpad && !it->held)
+            n += it->slots;
+    }
+    return n;
+}
+
+/* Pads that have delivered a buffer. A linked pad still in SOURCE_STATE_IDLE
+ * is not one of them: the sequential-source test (and a file source) finishes
+ * one pad before the next has chained. */
+static guint video_seen_pads(GstNvStreamMux *mux)
+{
+    guint n = 0;
+    for (GList *l = mux->sinks; l; l = l->next) {
+        GstNvMuxPad *p = l->data;
+        if (!p->aux && p->had_buffer)
+            n++;
+    }
+    return n;
+}
+
+/* TRUE when a pad that has already produced is not at EOS and has nothing
+ * ready. The batch waits for it until batched-push-timeout. */
+static gboolean video_live_waiting(GstNvStreamMux *mux)
+{
+    for (GList *l = mux->sinks; l; l = l->next) {
+        GstNvMuxPad *p = l->data;
+        if (p->aux || p->eos || !p->had_buffer)
+            continue;
+        if (pad_ready_frames(mux, p) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static gint cmp_mux_pad_index(gconstpointer a, gconstpointer b)
+{
+    const GstNvMuxPad *pa = *(GstNvMuxPad *const *)a;
+    const GstNvMuxPad *pb = *(GstNvMuxPad *const *)b;
+    if (pa->index < pb->index)
+        return -1;
+    if (pa->index > pb->index)
+        return 1;
+    return 0;
+}
+
+/* mainstream change (#462): one non-held frame from each pad that has one,
+ * sink-index order, up to batch_size. Called with mux->lock held. */
+static GList *queue_take_balanced(GstNvStreamMux *mux, guint batch_size)
+{
+    GPtrArray *pads = g_ptr_array_new();
+    GList *batch = NULL;
+    guint used = 0;
+
+    for (GList *l = mux->sinks; l; l = l->next) {
+        GstNvMuxPad *p = l->data;
+        if (!p->aux && pad_ready_frames(mux, p) > 0)
+            g_ptr_array_add(pads, p);
+    }
+    g_ptr_array_sort(pads, cmp_mux_pad_index);
+    for (guint i = 0; i < pads->len; i++) {
+        GstNvMuxPad *p = g_ptr_array_index(pads, i);
+        GList *l = mux->pending->head;
+        while (l) {
+            GList *next = l->next;
+            GstNvMuxItem *it = l->data;
+            if (it->mpad == p && !it->held) {
+                if (batch && batch_size && used + it->slots > batch_size)
+                    goto done;
+                used += it->slots;
+                batch = g_list_append(batch, it);
+                g_queue_delete_link(mux->pending, l);
+                break;
+            }
+            l = next;
+        }
+        if (batch_size && used >= batch_size)
+            break;
+    }
+done:
+    g_ptr_array_free(pads, TRUE);
+    if (!g_queue_is_empty(mux->pending))
+        mux->first_us = g_get_monotonic_time();
+    return batch;
+}
+
 /* Batch entries queued: one per video/raw-audio buffer, numFilled per NVMM
  * audio batch (copy_buf_impl counts surfaces, not buffers). */
 static guint queue_slots(GQueue *q)
@@ -1245,28 +1344,39 @@ static gboolean video_ready(GstNvStreamMux *mux, gint64 now)
 {
     guint bs = video_batch_size(mux);
     guint avail;
+    gboolean timed_out;
     if (g_queue_is_empty(mux->pending) || bs == 0)
         return FALSE;
-    avail = mux->policy_active ? policy_select(mux, FALSE, NULL) : queue_slots(mux->pending);
+    if (mux->policy_active)
+        avail = policy_select(mux, FALSE, NULL);
+    else
+        avail = queue_slots(mux->pending);
     if (avail == 0)
         return FALSE;
-    if (avail >= bs || eos_due(mux))
+    if (eos_due(mux))
         return TRUE;
-    return now >= mux->first_us + (gint64)mux->timeout_usec;
+    timed_out = now >= mux->first_us + (gint64)mux->timeout_usec;
+    if (mux->policy_active || video_seen_pads(mux) <= 1)
+        return avail >= bs || timed_out;
+    /* Several producers: emit once each of them has a frame, even below
+     * batch-size. A producer with an empty queue holds the batch until the
+     * timeout, and the timeout still takes only one frame from each pad. */
+    return !video_live_waiting(mux) || timed_out;
 }
 
 static GList *video_take(GstNvStreamMux *mux)
 {
     GList *batch = NULL;
-    if (!mux->policy_active)
+    if (mux->policy_active) {
+        (void)policy_select(mux, TRUE, &batch);
+        if (!g_queue_is_empty(mux->pending))
+            mux->first_us = g_get_monotonic_time();
+        return batch;
+    }
+    if (video_seen_pads(mux) <= 1)
         return queue_take(mux->pending, video_batch_size(mux), &mux->first_us);
-    (void)policy_select(mux, TRUE, &batch);
-    if (!g_queue_is_empty(mux->pending))
-        mux->first_us = g_get_monotonic_time();
-    return batch;
+    return queue_take_balanced(mux, video_batch_size(mux));
 }
-
-static guint pad_queued(GstNvStreamMux *mux, GstNvMuxPad *mpad);
 
 /* The open event header fixes both the type and source-id field. Create the
  * small event locally; the closed gst_helper event constructors are not used. */

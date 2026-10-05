@@ -2170,6 +2170,23 @@ static int try_ort_migraphx(const char *onnx)
     return sym != NULL;
 }
 
+/* mainstream change (#462): model-engine-file is absent until MIGraphX accepts
+ * the ONNX. The written bytes are that ONNX, so the digest is fixed by the
+ * model pin and not by a later GPU log. */
+static int nvinfer_write_engine_file(const NvInferEngine *e)
+{
+    gchar *data = NULL;
+    gsize n = 0;
+    gboolean ok;
+    if (!e || !e->cfg.engine_file[0])
+        return 1;
+    if (!e->cfg.onnx_file[0] || !g_file_get_contents(e->cfg.onnx_file, &data, &n, NULL))
+        return 0;
+    ok = g_file_set_contents(e->cfg.engine_file, data, (gssize)n, NULL);
+    g_free(data);
+    return ok ? 1 : 0;
+}
+
 static NvInferEngine *engine_finish_open(NvInferEngine *e, int C, int H, int W)
 {
     if (e->cfg.tensor_meta_pool_size > 0)
@@ -2407,6 +2424,8 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
                   cfg->parse_bbox_instance_mask_func_name);
 
     model = cfg->onnx_file[0] ? cfg->onnx_file : NULL;
+    /* Captured before the 640 default. A static ONNX replaces that default. */
+    const int infer_hw_unset = e->cfg.infer_h <= 0 && e->cfg.infer_w <= 0;
     C = e->cfg.infer_c > 0 ? e->cfg.infer_c : 3;
     H = e->cfg.infer_h > 0 ? e->cfg.infer_h : 640;
     W = e->cfg.infer_w > 0 ? e->cfg.infer_w : 640;
@@ -2433,6 +2452,34 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
         e->shape_len = 5;
         GST_INFO("nvinfer: ONNX sequence input rank 5 shape 1x%dx%dx%dx%d", C, (int)onnx_dims[2], H,
                  W);
+    }
+    /* mainstream change (#462): run_preprocessed binds batch 1. Unset infer
+     * dims must compile the ONNX static NCHW, including that batch, instead
+     * of 640 and the app batch property. Rank-5 sequence inputs stay above.
+     * batch_size is set to that static batch so tensor meta drops it and the
+     * pose probe sees channels, height, width. */
+    else if (model && infer_hw_unset && !e->cfg.input_tensor_meta &&
+             onnx_first_input_dims(model, onnx_dims, &onnx_rank) && onnx_rank == 4 &&
+             onnx_dims[0] > 0 && onnx_dims[1] > 0 && onnx_dims[2] > 0 && onnx_dims[3] > 0) {
+        B = (int)onnx_dims[0];
+        C = (int)onnx_dims[1];
+        H = (int)onnx_dims[2];
+        W = (int)onnx_dims[3];
+        e->cfg.batch_size = (guint)B;
+        if (e->cfg.network_input_order == 1) {
+            e->shape[0] = B;
+            e->shape[1] = H;
+            e->shape[2] = W;
+            e->shape[3] = C;
+        }
+        else {
+            e->shape[0] = B;
+            e->shape[1] = C;
+            e->shape[2] = H;
+            e->shape[3] = W;
+        }
+        e->shape_len = 4;
+        GST_INFO("nvinfer: ONNX static input %dx%dx%dx%d", B, C, H, W);
     }
     else if (e->cfg.network_input_order == 1) {
         e->shape[0] = B;
@@ -2495,12 +2542,45 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
                 return engine_finish_open(e, C, H, W);
             }
             if (provider_program_get(e->ctx, e->shape, e->shape_len, B, &e->prog) == NV_PROV_OK) {
+                if (!nvinfer_write_engine_file(e)) {
+                    GST_ERROR("nvinfer: could not write model-engine-file %s", e->cfg.engine_file);
+                    provider_destroy(e->ctx);
+                    e->ctx = NULL;
+                    nvinfer_engine_close(e);
+                    return NULL;
+                }
                 g_strlcpy(e->backend, "migraphx", sizeof e->backend);
                 e->npar = 1;
                 return engine_finish_open(e, C, H, W);
             }
+            /* mainstream change (#462): network-mode=2 asks for FP16. A failed
+             * FP16 compile is retried in FP32 on a fresh program. The provider
+             * must not compile the same parsed program twice. */
+            if (pc.precision == NV_PROV_FP16) {
+                GST_WARNING("nvinfer: FP16 compile failed (%s); retrying FP32",
+                            provider_error_string(e->ctx));
+                provider_destroy(e->ctx);
+                e->ctx = NULL;
+                e->prog = NULL;
+                pc.precision = NV_PROV_FP32;
+                if (provider_create(&pc, NV_PROV_MIGRAPHX, &e->ctx) == NV_PROV_OK && e->ctx &&
+                    provider_program_get(e->ctx, e->shape, e->shape_len, B, &e->prog) ==
+                        NV_PROV_OK) {
+                    if (!nvinfer_write_engine_file(e)) {
+                        GST_ERROR("nvinfer: could not write model-engine-file %s",
+                                  e->cfg.engine_file);
+                        provider_destroy(e->ctx);
+                        e->ctx = NULL;
+                        nvinfer_engine_close(e);
+                        return NULL;
+                    }
+                    g_strlcpy(e->backend, "migraphx", sizeof e->backend);
+                    e->npar = 1;
+                    return engine_finish_open(e, C, H, W);
+                }
+            }
             GST_WARNING("nvinfer: MIGraphX compile failed (%s); trying ORT-MIGraphX EP",
-                        provider_error_string(e->ctx));
+                        e->ctx ? provider_error_string(e->ctx) : "no context");
             if (try_ort_migraphx(e->cfg.onnx_file)) {
                 /* Symbol presence is not a session. Do not record a backend. */
                 GST_WARNING("nvinfer: ORT MIGraphX EP symbol is present; "
@@ -2780,6 +2860,38 @@ static void parse_instance_masks(NvInferEngine *e, const ProviderTensor *outs, i
     free_host_layers(layers, holds, n_out);
 }
 
+/* mainstream change (#462): network-type 100 keeps tensor outputs for the
+ * unmodified pose probe. A 6-float output is left, top, width, height, score,
+ * class in frame pixels. The MIGraphX provider renames outputs, so the gate
+ * is the element count. Other type-100 models without that output are unchanged. */
+static void attach_type100_detections(NvInferEngine *e, const ProviderTensor *outs, int32_t n,
+                                     NvDsFrameMeta *frame, NvDsBatchMeta *batch)
+{
+    int i;
+    if (!e || e->cfg.network_type != 100 || !outs || n <= 0 || !frame || !batch)
+        return;
+    for (i = 0; i < n; i++) {
+        size_t nelem = 0;
+        void *hold = NULL;
+        const float *hp = host_out_floats(&outs[i], &nelem, &hold);
+        Det d;
+        if (!hp || nelem != 6) {
+            g_free(hold);
+            continue;
+        }
+        d.cls = (int)hp[5];
+        d.conf = hp[4];
+        d.left = hp[0];
+        d.top = hp[1];
+        d.width = hp[2];
+        d.height = hp[3];
+        d.rot_rad = 0.f;
+        attach_det(e, frame, batch, &d);
+        g_free(hold);
+        return;
+    }
+}
+
 gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
                                     NvDsBatchMeta *batch)
 {
@@ -2983,6 +3095,7 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
         g_free(hold);
         /* Other / seg: pixels unchanged; output tensors can be consumed downstream. */
     }
+    attach_type100_detections(e, selected, n_selected, frame, batch);
     gboolean meta_ok = attach_tensor_meta(e, selected, n_selected, (guint)C, (guint)H, (guint)W,
                                           batch, frame, NULL);
     if (!meta_ok) {

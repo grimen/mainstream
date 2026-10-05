@@ -37,6 +37,8 @@ static const char *k_keys[] = {
     "operate_on_class_ids",
     "output_tensor_meta",
     "model_name",
+    "root",
+    "tensor_name",
     "url",
     "dims",
     "name",
@@ -249,6 +251,10 @@ static void apply_key(NvInferServerCfg *cfg, const char *dir, const char *key, c
         parse_uint(val, &cfg->num_detected_classes);
     else if (strcmp(nk, "model_name") == 0)
         g_strlcpy(cfg->triton_model, val, sizeof cfg->triton_model);
+    else if (strcmp(nk, "root") == 0)
+        resolve_path(cfg->model_repo, sizeof cfg->model_repo, dir, val);
+    else if (strcmp(nk, "tensor_name") == 0 && val[0])
+        g_strlcpy(cfg->in_name, val, sizeof cfg->in_name);
     else if (strcmp(nk, "url") == 0)
         g_strlcpy(cfg->triton_url, val, sizeof cfg->triton_url);
     else if (strcmp(nk, "name") == 0 && val[0] && !cfg->in_name[0])
@@ -364,6 +370,92 @@ static void parse_line_kvs(NvInferServerCfg *cfg, const char *dir, const char *l
     }
 }
 
+/* mainstream change (#462): model_repo/<model>/config.pbtxt names the plan
+ * file. The bytes at model_repo/<model>/1/<default_model_filename> are ONNX
+ * even when the filename ends in .engine. */
+static void resolve_model_repo(NvInferServerCfg *cfg)
+{
+    gchar *pbtxt_path = NULL;
+    gchar *text = NULL;
+    gsize n = 0;
+    gchar **lines = NULL;
+    char filename[256];
+    int seen_input = 0;
+    int want_dims = 0;
+    int nd = 0;
+    int dims[3] = {0, 0, 0};
+    filename[0] = 0;
+    if (!cfg || cfg->onnx_file[0] || !cfg->model_repo[0] || !cfg->triton_model[0])
+        return;
+    pbtxt_path = g_strdup_printf("%s/%s/config.pbtxt", cfg->model_repo, cfg->triton_model);
+    if (!g_file_get_contents(pbtxt_path, &text, &n, NULL) || !text) {
+        g_warning("nvinferserver: model repository config is absent: %s", pbtxt_path);
+        g_free(pbtxt_path);
+        return;
+    }
+    lines = g_strsplit(text, "\n", -1);
+    g_free(text);
+    for (gchar **lp = lines; lp && *lp; lp++) {
+        gchar *line = *lp;
+        gchar *q1;
+        gchar *q2;
+        strip_comment(line);
+        g_strstrip(line);
+        if (!filename[0] && g_str_has_prefix(line, "default_model_filename")) {
+            q1 = strchr(line, '"');
+            q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+            if (q1 && q2 && (size_t)(q2 - q1) < sizeof filename) {
+                memcpy(filename, q1 + 1, (size_t)(q2 - q1 - 1));
+                filename[q2 - q1 - 1] = 0;
+            }
+        }
+        if (!seen_input && (strstr(line, "input [") || strstr(line, "input[")))
+            seen_input = 1;
+        if (seen_input && !cfg->in_name[0] && g_str_has_prefix(line, "name")) {
+            q1 = strchr(line, '"');
+            q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+            if (q1 && q2 && (size_t)(q2 - q1 - 1) < sizeof cfg->in_name) {
+                memcpy(cfg->in_name, q1 + 1, (size_t)(q2 - q1 - 1));
+                cfg->in_name[q2 - q1 - 1] = 0;
+            }
+        }
+        if (seen_input && cfg->infer_h <= 0 && strstr(line, "dims"))
+            want_dims = 1;
+        if (want_dims && nd < 3) {
+            char *p = line;
+            while (*p && nd < 3) {
+                char *end = NULL;
+                long v;
+                while (*p && (*p < '0' || *p > '9') && *p != '-')
+                    p++;
+                if (!*p)
+                    break;
+                v = strtol(p, &end, 10);
+                if (end == p)
+                    break;
+                dims[nd++] = (int)v;
+                p = end;
+            }
+        }
+        if (nd == 3)
+            want_dims = 0;
+    }
+    g_strfreev(lines);
+    if (!filename[0]) {
+        g_warning("nvinferserver: %s has no default_model_filename", pbtxt_path);
+        g_free(pbtxt_path);
+        return;
+    }
+    g_snprintf(cfg->onnx_file, sizeof cfg->onnx_file, "%s/%s/1/%s", cfg->model_repo,
+               cfg->triton_model, filename);
+    if (cfg->infer_h <= 0 && nd == 3) {
+        cfg->infer_c = dims[0];
+        cfg->infer_h = dims[1];
+        cfg->infer_w = dims[2];
+    }
+    g_free(pbtxt_path);
+}
+
 gboolean nvinferserver_cfg_parse(NvInferServerCfg *cfg, const gchar *path, GError **err)
 {
     gchar *text = NULL;
@@ -389,6 +481,7 @@ gboolean nvinferserver_cfg_parse(NvInferServerCfg *cfg, const gchar *path, GErro
         parse_line_kvs(cfg, dir, line);
     }
     g_strfreev(lines);
+    resolve_model_repo(cfg);
     g_free(dir);
     return TRUE;
 }

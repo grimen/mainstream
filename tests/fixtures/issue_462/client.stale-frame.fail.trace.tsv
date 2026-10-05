@@ -1,0 +1,7 @@
+# Failure oracle: every expected pair appears, but only on one stale frame.
+OUTPUT	nvosd0
+OBJECT	7	0	1
+OBJECT	7	1	1
+OBJECT	7	1	2
+OBJECT	7	2	2
+EOS

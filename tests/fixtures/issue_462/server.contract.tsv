@@ -1,0 +1,26 @@
+ISSUE462_CONTRACT_V1
+# Shipped vehicle_lpr_analytic config plus metamux1: final merged model selection.
+mode	fixture
+variant	tritonserver
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/apps/vehicle_lpr_analytic/source4_1080p_dec_parallel_infer.yml	ff652b462157a4e6f8983b29be95d0fac747ed6848861e9bb93e6db5db818936
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/metamux/config_metamux1.txt	bb187e2aaa892cf094bf329e2fba5ba21a777c24482c25f8f3e99fec2e57b975
+model	1	trafficcamnet	tests/fixtures/issue_462/assets/server-trafficcamnet.onnx	e25cc9a49afc1644e22ac66af9e1efe2eeda858a094134bf05090137b6992423	NCHW:1x3x544x960	seed=46211	atol=0	rtol=0
+model	2	peoplenet	tests/fixtures/issue_462/assets/server-peoplenet.onnx	5aaaf520e1abd85759a90fd533bb456b9058b6f4a36c88185bf629cec3bedf2b	NCHW:1x3x544x960	seed=46212	atol=0	rtol=0
+model	3	trafficcamnet	tests/fixtures/issue_462/assets/server-trafficcamnet.onnx	e25cc9a49afc1644e22ac66af9e1efe2eeda858a094134bf05090137b6992423	NCHW:1x3x544x960	seed=46213	atol=0	rtol=0
+input	synthetic-seed	tests/fixtures/issue_462/assets/input-seed.txt	e6d8a9f0570c13400056e20e8b2b72eeab78dd9febf3055d3d2f2a54a4cdf1be	minimum-sources=2	seed=46210
+minimum-distinct-frames	3
+require-output	nvosd0	1
+expect	0	1
+expect	0	3
+expect	1	1
+expect	1	2
+expect	1	3
+expect	2	2
+forbid	0	2
+forbid	2	1
+forbid	2	3
+forbid	3	1
+forbid	3	2
+forbid	3	3
+require-distinct	0	2
+require-distinct	1	3

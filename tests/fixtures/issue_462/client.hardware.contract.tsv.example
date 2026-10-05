@@ -1,0 +1,34 @@
+ISSUE462_CONTRACT_V1
+# Replace every REPLACE_WITH_64_HEX_SHA256 after fetching the exact shipped assets.
+mode	hardware
+variant	tritonclient
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/apps/bodypose_yolo/source4_1080p_dec_parallel_infer.yml	c69e416234e3e407eb0a1459adb332b4c5c09de2e851a8e13d09922436589c99
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/apps/bodypose_yolo/sources_4.csv	76bced2588fdb631587f8a84b00fb9c2f0a06e496db617c71dd31441c2db953c
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/yolov4/config_yolov4_infer.txt	96e892f10513c230c7dfcbaa137bf8a128a67d69cb644d4815bf8e47a7ccd018
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/bodypose2d/config_body2_infer.txt	359322b145055f723e0099733d4a30af4188a6cbab011dd2a45b2fd075f5fc1a
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/metamux/config_metamux0.txt	bfca1e4694373b3998efca31cda2e8f13bf87a912ff0f52015333ab65e809026
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/apps/bodypose_yolo/tracker2.yml	426643cef2e9c2f9b0a3cd0c42df708d29cd3c3d653daffb77720146cb9696d5
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/apps/bodypose_yolo/secondary-gie2.yml	cb6ad2d2b6e843a84ff768c6d25a5255b64106708dbf594e77f8726ef8d07d7f
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/US_LPD/config_uslpd_inferserver.txt	2eeaa90ae01a8b7f041da804730f0aa3f3dad55815aecba23e9aec43ee55e5f1
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/us_lprnet/config_uslpr_inferserver.txt	f64d5be49bbe8a36abbf49102a097840f9b24bb0ee3a6374df835506cc408539
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonserver/models/US_LPD/config.pbtxt	a4f644b8c41d5f562dcbbda17206cd8723fe5d2be054367d188c59e54821cc8b
+config	src/apps/reference_apps/deepstream_parallel_inference_app/tritonserver/models/us_lprnet/config.pbtxt	a9c9cd90c87c35c828dadeeeb6dd4f8d2cc95faabc46b3905d9a6c496e3d894c
+model	1	yolov4	src/apps/reference_apps/deepstream_parallel_inference_app/tritonserver/models/yolov4/1/yolov4_-1_3_416_416_dynamic.onnx.nms.onnx	REPLACE_WITH_64_HEX_SHA256	NCHW:1x3x416x416	seed=46201	atol=0	rtol=0
+model	2	bodypose2d	src/apps/reference_apps/deepstream_parallel_inference_app/tritonserver/models/bodypose2d/1/model.onnx	REPLACE_WITH_64_HEX_SHA256	NCHW:1x3x224x224	seed=46202	atol=0	rtol=0
+model	30	US_LPD	src/apps/reference_apps/deepstream_parallel_inference_app/tritonserver/models/US_LPD/1/LPDNet_usa_pruned_tao5.onnx_b16_gpu0_fp16.engine	REPLACE_WITH_64_HEX_SHA256	NCHW:16x3	seed=46230	atol=0	rtol=0
+model	31	us_lprnet	src/apps/reference_apps/deepstream_parallel_inference_app/tritonserver/models/us_lprnet/1/us_lprnet_baseline18_deployable.onnx_b16_gpu0_fp16.engine	REPLACE_WITH_64_HEX_SHA256	NCHW:16x3	seed=46231	atol=0	rtol=0
+input	sample-1080p-h264	/opt/nvidia/deepstream/deepstream/samples/streams/sample_1080p_h264.mp4	REPLACE_WITH_64_HEX_SHA256	minimum-sources=2	seed=46200
+minimum-distinct-frames	3
+require-output	nvosd0	1
+expect	0	1
+expect	1	1
+expect	1	2
+expect	2	2
+forbid	0	2
+forbid	2	1
+forbid	3	1
+forbid	3	2
+require-distinct	1	2
+# The runner rejects this template until all placeholders are exact hashes.
+# Invoke with ASSET_ROOT set to the repository root after models are fetched.
+# Identity ONNX files under tests/fixtures are forbidden as hardware evidence.

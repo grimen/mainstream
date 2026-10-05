@@ -69,6 +69,11 @@ G_DEFINE_TYPE(GstNvDsMetaMux, gst_nvdsmetamux, GST_TYPE_AGGREGATOR)
 typedef struct _GstNvDsMetaMuxPad {
     GstAggregatorPad parent;
     GQueue held;
+    /* Sources observed on this branch. A source that has appeared is waited
+     * for; a source that never has (a pad the branch mux does not link) is
+     * omitted so preroll can finish. Ids >= 64 disable omission. */
+    guint64 seen_sources;
+    gboolean seen_high;
 } GstNvDsMetaMuxPad;
 
 typedef struct _GstNvDsMetaMuxPadClass {
@@ -88,10 +93,18 @@ static void held_clear(GstNvDsMetaMuxPad *p)
         gst_buffer_unref(b);
 }
 
+static void pad_reset_seen(GstNvDsMetaMuxPad *p)
+{
+    p->seen_sources = 0;
+    p->seen_high = FALSE;
+}
+
 static GstFlowReturn gst_nvdsmetamux_pad_flush(GstAggregatorPad *pad, GstAggregator *agg)
 {
+    GstNvDsMetaMuxPad *p = GST_NVDSMETAMUX_PAD(pad);
     (void)agg;
-    held_clear(GST_NVDSMETAMUX_PAD(pad));
+    held_clear(p);
+    pad_reset_seen(p);
     return GST_FLOW_OK;
 }
 
@@ -268,9 +281,73 @@ static GstClockTime frame_target(NvDsFrameMeta *f, GstBuffer *buf)
     return GST_CLOCK_TIME_IS_VALID(f->buf_pts) ? f->buf_pts : GST_BUFFER_PTS(buf);
 }
 
-/* TRUE once the held buffers of a branch reach every active frame: a frame
- * of the same source with PTS >= the active PTS is held, so later branch
- * buffers cannot hold a nearer match. */
+/* TRUE when this held batch has already reached `target` and lists other
+ * sources but not `source_id`. Parallel-infer branches publish one batch of
+ * only the sources linked to that branch; waiting for the missing source
+ * never completes and the active pad stalls in preroll. A batch that is
+ * entirely earlier than `target` does not count: a later buffer may still
+ * carry the source (a dropped frame realigns that way). */
+static gboolean batch_omits_source_at(NvDsBatchMeta *bm, guint source_id, GstClockTime target)
+{
+    NvDsMetaList *l;
+    gboolean any = FALSE;
+    gboolean at_or_after = !GST_CLOCK_TIME_IS_VALID(target);
+
+    if (!bm)
+        return FALSE;
+    for (l = bm->frame_meta_list; l; l = l->next) {
+        NvDsFrameMeta *f = (NvDsFrameMeta *)l->data;
+        any = TRUE;
+        if (f->source_id == source_id)
+            return FALSE;
+        if (!GST_CLOCK_TIME_IS_VALID(f->buf_pts) || !GST_CLOCK_TIME_IS_VALID(target) ||
+            f->buf_pts >= target)
+            at_or_after = TRUE;
+    }
+    return any && at_or_after;
+}
+
+static void note_held_sources(GstNvDsMetaMuxPad *p, GstBuffer *buf)
+{
+    NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(buf);
+    NvDsMetaList *l;
+    for (l = bm ? bm->frame_meta_list : NULL; l; l = l->next) {
+        guint id = ((NvDsFrameMeta *)l->data)->source_id;
+        if (id >= 64) {
+            p->seen_high = TRUE;
+            continue;
+        }
+        p->seen_sources |= G_GUINT64_CONSTANT(1) << id;
+    }
+}
+
+static void hold_buffer(GstNvDsMetaMuxPad *p, GstBuffer *buf)
+{
+    note_held_sources(p, buf);
+    g_queue_push_tail(&p->held, buf);
+}
+
+/* A source observed on any held buffer of this pad is never treated as
+ * omitted. Ids that do not fit the mask are never omitted either. */
+static gboolean source_was_seen(GstNvDsMetaMuxPad *p, guint source_id)
+{
+    if (p->seen_high || source_id >= 64)
+        return TRUE;
+    return (p->seen_sources & (G_GUINT64_CONSTANT(1) << source_id)) != 0;
+}
+
+static gboolean frame_matches_target(NvDsFrameMeta *f, guint source_id, GstClockTime target)
+{
+    if (f->source_id != source_id)
+        return FALSE;
+    if (!GST_CLOCK_TIME_IS_VALID(target) || !GST_CLOCK_TIME_IS_VALID(f->buf_pts))
+        return TRUE;
+    return f->buf_pts >= target;
+}
+
+/* mainstream change (#462): every active frame must be satisfied by the
+ * buffers already held. A real frame of that source wins over omission, and
+ * omission applies only to a source this branch has never carried. */
 static gboolean branch_reached(GstNvDsMetaMuxPad *p, GstBuffer *active_buf)
 {
     NvDsBatchMeta *abm = gst_buffer_get_nvds_batch_meta(active_buf);
@@ -279,19 +356,30 @@ static gboolean branch_reached(GstNvDsMetaMuxPad *p, GstBuffer *active_buf)
     for (lf = abm ? abm->frame_meta_list : NULL; lf; lf = lf->next) {
         NvDsFrameMeta *af = (NvDsFrameMeta *)lf->data;
         GstClockTime target = frame_target(af, active_buf);
-        gboolean reached = FALSE;
+        gboolean matched = FALSE;
+        gboolean omitted = FALSE;
         GList *hl;
-        for (hl = p->held.head; hl && !reached; hl = hl->next) {
+        for (hl = p->held.head; hl; hl = hl->next) {
             NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(hl->data);
             NvDsMetaList *l;
-            for (l = bm ? bm->frame_meta_list : NULL; l && !reached; l = l->next) {
-                NvDsFrameMeta *f = (NvDsFrameMeta *)l->data;
-                reached = f->source_id == af->source_id &&
-                          (!GST_CLOCK_TIME_IS_VALID(target) ||
-                           !GST_CLOCK_TIME_IS_VALID(f->buf_pts) || f->buf_pts >= target);
+            for (l = bm ? bm->frame_meta_list : NULL; l; l = l->next) {
+                if (frame_matches_target((NvDsFrameMeta *)l->data, af->source_id, target)) {
+                    matched = TRUE;
+                    break;
+                }
+            }
+            if (matched)
+                break;
+        }
+        if (matched)
+            continue;
+        if (!source_was_seen(p, af->source_id)) {
+            for (hl = p->held.head; hl && !omitted; hl = hl->next) {
+                NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(hl->data);
+                omitted = batch_omits_source_at(bm, af->source_id, target);
             }
         }
-        if (!reached)
+        if (!omitted)
             return FALSE;
     }
     return TRUE;
@@ -308,7 +396,7 @@ static gboolean fill_branch(GstNvDsMetaMuxPad *p, GstBuffer *active_buf, gboolea
         GstBuffer *b = gst_aggregator_pad_pop_buffer(ap);
         if (!b)
             return timeout || gst_aggregator_pad_is_eos(ap);
-        g_queue_push_tail(&p->held, b);
+        hold_buffer(p, b);
     }
     return TRUE;
 }
@@ -668,7 +756,7 @@ static GstFlowReturn gst_nvdsmetamux_aggregate(GstAggregator *agg, gboolean time
             if (g_queue_get_length(&p->held) < MAX_HELD) {
                 GstBuffer *b = gst_aggregator_pad_pop_buffer(GST_AGGREGATOR_PAD(p));
                 if (b) {
-                    g_queue_push_tail(&p->held, b);
+                    hold_buffer(p, b);
                     trim_held(mux, p);
                 }
             }
@@ -698,8 +786,11 @@ static gboolean gst_nvdsmetamux_stop(GstAggregator *agg)
 {
     GstNvDsMetaMux *mux = GST_NVDSMETAMUX(agg);
     GList *pads = snapshot_sink_pads(mux), *l;
-    for (l = pads; l; l = l->next)
-        held_clear(GST_NVDSMETAMUX_PAD(l->data));
+    for (l = pads; l; l = l->next) {
+        GstNvDsMetaMuxPad *p = GST_NVDSMETAMUX_PAD(l->data);
+        held_clear(p);
+        pad_reset_seen(p);
+    }
     g_list_free_full(pads, gst_object_unref);
     reset_tracking(mux);
     return TRUE;
