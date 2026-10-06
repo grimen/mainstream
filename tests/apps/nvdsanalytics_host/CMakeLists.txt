@@ -8,14 +8,11 @@ set(ANALYTICS_HOST_APP ${ANALYTICS_HOST_APP_DIR}/deepstream_nvdsanalytics_test.c
 set_source_files_properties(${ANALYTICS_HOST_APP} PROPERTIES COMPILE_FLAGS "-w")
 add_executable(deepstream_nvdsanalytics_host
     ${ANALYTICS_HOST_APP}
-    ${ANALYTICS_HOST_REPO_ROOT}/tests/libs/gstelements/eglsink/stubs/cuda_runtime_stub.c
     ${ANALYTICS_HOST_REPO_ROOT}/tests/apps/test3_multiuri/gst_nvmessage_standin.c)
-target_include_directories(deepstream_nvdsanalytics_host PRIVATE
-    ${ANALYTICS_HOST_APP_DIR}
-    ${ANALYTICS_HOST_REPO_ROOT}/tests/libs/gstelements/eglsink/stubs
-    ${ANALYTICS_HOST_REPO_ROOT}/includes)
-target_link_libraries(deepstream_nvdsanalytics_host PRIVATE
-    nvdsgst_meta nvds_meta PkgConfig::ANALYTICS_HOST_GST m)
+target_include_directories(deepstream_nvdsanalytics_host PRIVATE ${ANALYTICS_HOST_APP_DIR}
+                           ${ANALYTICS_HOST_REPO_ROOT}/includes)
+target_link_libraries(deepstream_nvdsanalytics_host PRIVATE ms_cudart nvdsgst_meta nvds_meta
+                      PkgConfig::ANALYTICS_HOST_GST m)
 target_compile_definitions(deepstream_nvdsanalytics_host PRIVATE MAINSTREAM_HOST_MEMORY=1)
 set_target_properties(deepstream_nvdsanalytics_host PROPERTIES CXX_STANDARD 17)
 

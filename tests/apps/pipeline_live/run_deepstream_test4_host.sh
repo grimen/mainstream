@@ -105,6 +105,14 @@ gen_h264() {
     out=$1
     log=$2
     if command -v gst-launch-1.0 >/dev/null 2>&1; then
+        if gst-launch-1.0 -q videotestsrc num-buffers=$FRAMES pattern=ball ! \
+            "video/x-raw,format=NV12,width=$MUX_W,height=$MUX_H,framerate=30/1" ! \
+            vah264enc ! h264parse ! "video/x-h264,stream-format=byte-stream" ! \
+            filesink location="$out" >>"$log" 2>&1 && [ -s "$out" ]; then
+            echo "vah264enc"
+            return 0
+        fi
+        rm -f "$out"
         if gst-inspect-1.0 x264enc >/dev/null 2>&1 &&
             gst-launch-1.0 -q videotestsrc num-buffers=$FRAMES pattern=ball ! \
             "video/x-raw,format=I420,width=$MUX_W,height=$MUX_H,framerate=30/1" ! \

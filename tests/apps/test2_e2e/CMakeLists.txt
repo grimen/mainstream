@@ -28,12 +28,10 @@ set_tests_properties(test2_e2e_yolo PROPERTIES
 # cudaGetDeviceProperties, integrated=0 → nveglglessink branch). YAML entry
 # point: the real nvds_yml_parser (test2 also calls nvds_parse_tracker).
 set(TEST2_APP ${TEST2_E2E_REPO_ROOT}/src/apps/sample_apps/deepstream-test2/deepstream_test2_app.c)
-set(TEST2_CUDA_STUBS ${TEST2_E2E_REPO_ROOT}/tests/libs/gstelements/eglsink/stubs)
 set_source_files_properties(${TEST2_APP} PROPERTIES COMPILE_FLAGS "-w")
-add_executable(deepstream_test2_host ${TEST2_APP} ${TEST2_CUDA_STUBS}/cuda_runtime_stub.c)
-target_include_directories(deepstream_test2_host PRIVATE ${TEST2_CUDA_STUBS}
-                           ${TEST2_E2E_REPO_ROOT}/includes)
-target_link_libraries(deepstream_test2_host PRIVATE nvdsgst_meta nvds_meta nvds_yml_parser
+add_executable(deepstream_test2_host ${TEST2_APP})
+target_include_directories(deepstream_test2_host PRIVATE ${TEST2_E2E_REPO_ROOT}/includes)
+target_link_libraries(deepstream_test2_host PRIVATE ms_cudart nvdsgst_meta nvds_meta nvds_yml_parser
                       PkgConfig::GSTAPP)
 # Bare cpu-ci has no gst-plugins-bad: h264parse stand-in that announces caps
 # (nvv4l2decoder picks its backend on the caps event). Kept in its own dir;

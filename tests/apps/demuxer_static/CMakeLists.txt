@@ -9,7 +9,7 @@ target_compile_options(demuxer_branch_probe PRIVATE -Wall -Wextra -Werror)
 set_target_properties(demuxer_branch_probe PROPERTIES PREFIX "")
 
 add_custom_target(deepstream_demuxer_static_run_deps ALL
-                  DEPENDS demuxer_branch_probe nvds_yml_parser nvdsgst_meta
+                  DEPENDS ms_cudart demuxer_branch_probe nvds_yml_parser nvdsgst_meta
                           nvds_meta gst_helper nvbufsurface
                           test3_fixed_bbox_parser gstnvmultistream
                           gstnvmultiurisrcbin gstnvurisrcbin gstnvinfer

@@ -4,16 +4,17 @@
 #
 # The deepstream-appsrc-test contract: one appsink metadata line for each raw
 # frame and appsink EOS. Build the shipped sample through its upstream Makefile
-# with mainstream libraries and the existing CPU CUDA stand-in.
+# with mainstream libraries, including ms_cudart for the CUDA calls.
 set -eu
 
-[ "$#" -eq 4 ] || { echo "usage: $0 PLUGIN_DIR REPO_ROOT NVDGST_META NVDS_META" >&2; exit 2; }
+[ "$#" -eq 5 ] || { echo "usage: $0 PLUGIN_DIR REPO_ROOT NVDGST_META NVDS_META CUDART" >&2; exit 2; }
 plugin_dir=$1
 repo_root=$2
 nvdsgst_meta_lib=$3
 nvds_meta_lib=$4
+cudart_lib=$5
 sample_dir=$repo_root/src/apps/sample_apps/deepstream-appsrc-test
-stubs_dir=$repo_root/tests/libs/gstelements/eglsink/stubs
+cudart_inc=$repo_root/src/libs/ms_cudart/include
 frames=8
 width=160
 height=120
@@ -40,13 +41,12 @@ done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/appsrc-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-cp "$sample_dir/Makefile" "$sample_dir/deepstream_appsrc_test_app.c" \
-   "$stubs_dir/cuda_runtime_stub.c" "$work/"
+cp "$sample_dir/Makefile" "$sample_dir/deepstream_appsrc_test_app.c" "$work/"
 gst_cflags=$(pkg-config --cflags gstreamer-1.0 gstreamer-app-1.0)
 gst_libs=$(pkg-config --libs gstreamer-1.0 gstreamer-app-1.0)
 make -s -C "$work" CUDA_VER=stub CC=cc \
-    CFLAGS="-I$repo_root/includes -I$stubs_dir $gst_cflags -w" \
-    LIBS="$nvdsgst_meta_lib $nvds_meta_lib $gst_libs" >"$work/build.log" 2>&1 || {
+    CFLAGS="-I$repo_root/includes -I$cudart_inc $gst_cflags -w" \
+    LIBS="$nvdsgst_meta_lib $nvds_meta_lib $cudart_lib /opt/rocm/lib/libamdhip64.so $gst_libs" >"$work/build.log" 2>&1 || {
         cat "$work/build.log" >&2
         fail "upstream Makefile build failed"
     }

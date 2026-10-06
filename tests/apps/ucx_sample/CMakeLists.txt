@@ -5,13 +5,10 @@ pkg_check_modules(UCX_SAMPLE_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 get_filename_component(UCX_SAMPLE_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
 set(UCX_SAMPLE_SRC
     ${UCX_SAMPLE_ROOT}/src/apps/sample_apps/deepstream-ucx-test/deepstream_ucx_test_app.c)
-set(UCX_SAMPLE_CUDA_STUBS ${UCX_SAMPLE_ROOT}/tests/libs/gstelements/eglsink/stubs)
 set_source_files_properties(${UCX_SAMPLE_SRC} PROPERTIES COMPILE_FLAGS "-w")
-add_executable(deepstream_ucx_test_host ${UCX_SAMPLE_SRC}
-               ${UCX_SAMPLE_CUDA_STUBS}/cuda_runtime_stub.c)
-target_include_directories(deepstream_ucx_test_host PRIVATE ${UCX_SAMPLE_CUDA_STUBS}
-                           ${UCX_SAMPLE_ROOT}/includes)
-target_link_libraries(deepstream_ucx_test_host PRIVATE PkgConfig::UCX_SAMPLE_GST)
+add_executable(deepstream_ucx_test_host ${UCX_SAMPLE_SRC})
+target_include_directories(deepstream_ucx_test_host PRIVATE ${UCX_SAMPLE_ROOT}/includes)
+target_link_libraries(deepstream_ucx_test_host PRIVATE ms_cudart PkgConfig::UCX_SAMPLE_GST)
 add_library(ucx_sample_contract_meta MODULE contract_meta.c)
 target_include_directories(ucx_sample_contract_meta PRIVATE ${UCX_SAMPLE_ROOT}/includes)
 target_link_libraries(ucx_sample_contract_meta PRIVATE gstelements_metautils nvdsgst_meta

@@ -68,19 +68,16 @@ foreach(_render_device 128 129)
 endforeach()
 
 # Unmodified upstream deepstream_test3_app.c (compiled as-is, -w: its warnings
-# are NVIDIA's). Link-time stand-ins: the CPU CUDA runtime stub shared with
-# test1/test2, and gst_nvmessage_standin.c (runtime has no gst_nvmessage_*).
-# NvBufSurfaceGetDeviceInfo comes from the real nvbufsurface.
+# are NVIDIA's). CUDA symbols come from ms_cudart. gst_nvmessage_standin.c
+# covers gst_nvmessage_* the runtime does not export. NvBufSurfaceGetDeviceInfo
+# comes from the real nvbufsurface.
 set(TEST3_APP ${TEST3_REPO_ROOT}/src/apps/sample_apps/deepstream-test3/deepstream_test3_app.c)
-set(TEST3_CUDA_STUBS ${TEST3_REPO_ROOT}/tests/libs/gstelements/eglsink/stubs)
 set_source_files_properties(${TEST3_APP} PROPERTIES COMPILE_FLAGS "-w")
 set_source_files_properties(gst_nvmessage_standin.c PROPERTIES
                             COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
-add_executable(deepstream_test3_host ${TEST3_APP} ${TEST3_CUDA_STUBS}/cuda_runtime_stub.c
-               gst_nvmessage_standin.c)
-target_include_directories(deepstream_test3_host PRIVATE ${TEST3_CUDA_STUBS}
-                           ${TEST3_REPO_ROOT}/includes)
-target_link_libraries(deepstream_test3_host PRIVATE nvds_yml_parser nvdsgst_meta nvds_meta
+add_executable(deepstream_test3_host ${TEST3_APP} gst_nvmessage_standin.c)
+target_include_directories(deepstream_test3_host PRIVATE ${TEST3_REPO_ROOT}/includes)
+target_link_libraries(deepstream_test3_host PRIVATE ms_cudart nvds_yml_parser nvdsgst_meta nvds_meta
                       nvbufsurface PkgConfig::TEST3_GST m)
 
 # nvdslogger stand-in, own dir; the wrapper adds it only when the factory is missing.

@@ -80,6 +80,14 @@ done
 F0=10
 F1=14
 gen_clip() {
+    # 4:2:0 from vah264enc so nvv4l2decoder stays on the 7900 XT.
+    if gst-launch-1.0 -q videotestsrc num-buffers="$2" pattern="$3" ! \
+        "video/x-raw,format=NV12,width=$4,height=$5,framerate=30/1" ! \
+        vah264enc ! h264parse ! mp4mux ! filesink location="$1" >>"$work/gen.log" 2>&1 \
+        && [ -s "$1" ]; then
+        return 0
+    fi
+    rm -f "$1"
     gst-launch-1.0 -q videotestsrc num-buffers="$2" pattern="$3" ! \
         "video/x-raw,format=I420,width=$4,height=$5,framerate=30/1" ! \
         x264enc tune=zerolatency speed-preset=ultrafast bframes=0 key-int-max=15 ! \
@@ -107,7 +115,7 @@ if ! GST_PLUGIN_PATH=$PLUGIN_DIR gst-inspect-1.0 nvdslogger >/dev/null 2>&1; the
     fi
 fi
 export GST_PLUGIN_PATH
-export GST_DEBUG=nvinfer:2
+export GST_DEBUG=nvinfer:2,nvv4l2decoder:4
 export GST_DEBUG_NO_COLOR=1
 
 cat >"$work/dstest3_pgie_config.txt" <<EOF

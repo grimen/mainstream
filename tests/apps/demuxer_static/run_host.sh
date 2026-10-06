@@ -26,18 +26,15 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/demux-static.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/app"
 cp "$UPSTREAM_DIR/Makefile" "$UPSTREAM_DIR/deepstream_demuxer_static.c" "$work/app/"
-cc -I"$REPO_ROOT/tests/libs/gstelements/eglsink/stubs" -c \
-    "$REPO_ROOT/tests/libs/gstelements/eglsink/stubs/cuda_runtime_stub.c" \
-    -o "$work/cuda_stub.o" || fail "CUDA stand-in build failed"
 GST_CFLAGS=$(pkg-config --cflags gstreamer-1.0)
 GST_LIBS=$(pkg-config --libs gstreamer-1.0)
-MAKE_LIBS="$work/cuda_stub.o $BUILD_DIR/libs/yml_parser/libnvds_yml_parser.a \
+MAKE_LIBS="$BUILD_DIR/libs/ms_cudart/libms_cudart.a /opt/rocm/lib/libamdhip64.so $BUILD_DIR/libs/yml_parser/libnvds_yml_parser.a \
 $BUILD_DIR/libs/nvdsgst_meta/libnvdsgst_meta.a $BUILD_DIR/libs/nvds_meta/libnvds_meta.a \
 $BUILD_DIR/libs/gst_helper/libgst_helper.a -lyaml-cpp \
 $BUILD_DIR/libs/nvdsgst_meta/libnvdsgst_meta.a $BUILD_DIR/libs/nvds_meta/libnvds_meta.a \
 -lgmodule-2.0 $GST_LIBS $BUILD_DIR/libs/surface/libnvbufsurface.a -lstdc++"
 if ! make -s -C "$work/app" CUDA_VER=stub CC=cc \
-    CFLAGS="-I$REPO_ROOT/includes -I$REPO_ROOT/tests/libs/gstelements/eglsink/stubs $GST_CFLAGS -w" \
+    CFLAGS="-I$REPO_ROOT/includes -I$REPO_ROOT/src/libs/ms_cudart/include $GST_CFLAGS -w" \
     LIBS="$MAKE_LIBS" >"$work/make.log" 2>&1; then
     cat "$work/make.log"
     fail "upstream Makefile build failed"

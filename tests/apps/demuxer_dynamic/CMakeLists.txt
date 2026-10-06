@@ -9,7 +9,7 @@ target_compile_options(demuxer_dynamic_pad_probe PRIVATE -Wall -Wextra -Werror)
 set_target_properties(demuxer_dynamic_pad_probe PROPERTIES PREFIX "")
 
 add_custom_target(deepstream_demuxer_dynamic_run_deps ALL
-                  DEPENDS demuxer_dynamic_pad_probe nvds_yml_parser nvdsgst_meta
+                  DEPENDS ms_cudart demuxer_dynamic_pad_probe nvds_yml_parser nvdsgst_meta
                           nvds_meta gst_helper nvbufsurface
                           test3_fixed_bbox_parser gstnvmultistream
                           gstnvmultiurisrcbin gstnvurisrcbin gstnvinfer

@@ -25,24 +25,12 @@ set(IMAGE_META_APP
 set_source_files_properties(
     ${IMAGE_META_APP}
     PROPERTIES COMPILE_FLAGS "-w -include ${CMAKE_CURRENT_SOURCE_DIR}/image_meta_buffer_compat.h")
-add_executable(
-    deepstream_image_meta_test_host
-    ${IMAGE_META_APP} image_meta_buffer_compat.c
-    ${CMAKE_SOURCE_DIR}/../tests/apps/test3_multiuri/gst_nvmessage_standin.c
-    ${CMAKE_SOURCE_DIR}/../tests/libs/gstelements/eglsink/stubs/cuda_runtime_stub.c)
-target_include_directories(
-    deepstream_image_meta_test_host
-    PRIVATE ${CMAKE_SOURCE_DIR}/../includes ${CMAKE_SOURCE_DIR}/libs/gstelements/mux
-            ${CMAKE_SOURCE_DIR}/../tests/libs/gstelements/eglsink/stubs)
-target_link_libraries(
-    deepstream_image_meta_test_host
-    PRIVATE nvds_batch_jpegenc
-            nvbufsurface
-            nvbufsurftransform
-            nvdsgst_meta
-            nvds_meta
-            PkgConfig::GST
-            m)
+add_executable(deepstream_image_meta_test_host ${IMAGE_META_APP} image_meta_buffer_compat.c
+               ${CMAKE_SOURCE_DIR}/../tests/apps/test3_multiuri/gst_nvmessage_standin.c)
+target_include_directories(deepstream_image_meta_test_host PRIVATE ${CMAKE_SOURCE_DIR}/../includes
+                           ${CMAKE_SOURCE_DIR}/libs/gstelements/mux)
+target_link_libraries(deepstream_image_meta_test_host PRIVATE ms_cudart nvds_batch_jpegenc
+                      nvbufsurface nvbufsurftransform nvdsgst_meta nvds_meta PkgConfig::GST m)
 add_dependencies(deepstream_image_meta_test_host test3_fixed_bbox_parser)
 if(UNIX AND NOT APPLE)
     add_test(

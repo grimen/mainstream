@@ -20,21 +20,16 @@ foreach(sample_file IN LISTS nmos_sample_files)
   configure_file(${sample_file} ${nmos_sample_binary}/${sample_name} COPYONLY)
 endforeach()
 
-add_library(nmos_sample_cuda_stub STATIC
-            ${CMAKE_SOURCE_DIR}/../tests/libs/gstelements/eglsink/stubs/cuda_runtime_stub.c)
-target_include_directories(nmos_sample_cuda_stub PRIVATE
-                           ${CMAKE_SOURCE_DIR}/../tests/libs/gstelements/eglsink/stubs)
-
 string(JOIN " " nmos_gst_cflags ${NMOS_GST_CFLAGS})
 string(JOIN " " nmos_gst_ldflags ${NMOS_GST_LDFLAGS})
 set(nmos_make_cflags
-    "-I${CMAKE_SOURCE_DIR}/../includes -I${CMAKE_SOURCE_DIR}/apps/common/includes -I${CMAKE_SOURCE_DIR}/../tests/libs/gstelements/eglsink/stubs -include stdbool.h ${nmos_gst_cflags}")
+    "-I${CMAKE_SOURCE_DIR}/../includes -I${CMAKE_SOURCE_DIR}/apps/common/includes -I${CMAKE_SOURCE_DIR}/libs/ms_cudart/include -include stdbool.h ${nmos_gst_cflags}")
 set(nmos_make_libs
-    "${nmos_gst_ldflags} $<TARGET_FILE:nvdsnmos_shared> $<TARGET_FILE:nmos_sample_cuda_stub> -pthread -lrt -Wl,-rpath,$<TARGET_FILE_DIR:nvdsnmos_shared>")
+    "${nmos_gst_ldflags} $<TARGET_FILE:nvdsnmos_shared> $<TARGET_FILE:ms_cudart> /opt/rocm/lib/libamdhip64.so -pthread -lrt -Wl,-rpath,$<TARGET_FILE_DIR:nvdsnmos_shared>")
 add_custom_command(OUTPUT ${nmos_sample_binary}/deepstream-nmos-app
   COMMAND ${NMOS_SAMPLE_MAKE} -C ${nmos_sample_binary} CUDA_VER=cpu
           "CFLAGS=${nmos_make_cflags}" "LIBS=${nmos_make_libs}"
-  DEPENDS ${nmos_sample_files} nvdsnmos_shared nmos_sample_cuda_stub
+  DEPENDS ${nmos_sample_files} nvdsnmos_shared ms_cudart
   VERBATIM)
 add_custom_target(deepstream_nmos_sample ALL
                   DEPENDS ${nmos_sample_binary}/deepstream-nmos-app)

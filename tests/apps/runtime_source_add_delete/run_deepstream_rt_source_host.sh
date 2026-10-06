@@ -8,12 +8,13 @@ plugin_dir=$2
 standin_dir=$3
 config_dir=$4
 app_dir=$5
-stubs_dir=$6
-nvmsg_source=$7
-includes_dir=$8
-nvdsgst_meta_lib=$9
+cudart_inc=$6
+cudart_lib=$7
+nvmsg_source=$8
+includes_dir=$9
 shift 9
-nvds_meta_lib=$1
+nvdsgst_meta_lib=$1
+nvds_meta_lib=$2
 fail() { echo "FAIL: $*" >&2; exit 1; }
 skip() { echo "SKIP: $*"; exit 0; }
 [ -x "$bin" ] || fail "CMake app build missing"
@@ -36,14 +37,14 @@ export GST_REGISTRY=$work/registry.bin
 # Stage exact upstream Makefile and C source, plus CPU CUDA and nvmessage
 # stand-ins. Overrides replace NVIDIA paths without editing upstream files.
 cp "$app_dir/Makefile" "$app_dir/deepstream_test_rt_src_add_del.c" "$work/"
-cp "$stubs_dir/cuda_runtime_stub.c" "$nvmsg_source" "$work/"
+cp "$nvmsg_source" "$work/"
 # gstnvdsmeta.h includes gst/video/video.h and gst/base/gstbasetransform.h.
 # gstreamer-1.0.pc does not pull those in. Host gcc does not add them either.
 gst_modules="gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0"
 # shellcheck disable=SC2086
 make -C "$work" CUDA_VER=stub \
-    CFLAGS="-I$includes_dir -I$stubs_dir $(pkg-config --cflags $gst_modules)" \
-    LIBS="$nvdsgst_meta_lib $nvds_meta_lib $(pkg-config --libs $gst_modules) -lm" >"$work/build.log" 2>&1 || {
+    CFLAGS="-I$includes_dir -I$cudart_inc $(pkg-config --cflags $gst_modules)" \
+    LIBS="$nvdsgst_meta_lib $nvds_meta_lib $cudart_lib /opt/rocm/lib/libamdhip64.so $(pkg-config --libs $gst_modules) -lm" >"$work/build.log" 2>&1 || {
         cat "$work/build.log"
         fail "unmodified upstream Makefile build failed"
     }

@@ -4,7 +4,7 @@
 # Build the unchanged sample source with its shipped Makefile and run REST acceptance.
 set -eu
 
-[ "$#" -eq 9 ] || { echo "usage: $0 REPO TEST_DIR YAML_LIB REST_LIB OTEL_LIB GST_META_LIB META_LIB PLUGINS LOGGER" >&2; exit 2; }
+[ "$#" -eq 10 ] || { echo "usage: $0 REPO TEST_DIR YAML_LIB REST_LIB OTEL_LIB GST_META_LIB META_LIB PLUGINS LOGGER CUDART" >&2; exit 2; }
 repo=$1
 test_dir=$2
 yaml_lib=$3
@@ -14,8 +14,9 @@ gst_meta_lib=$6
 meta_lib=$7
 plugins=$8
 logger=$9
+cudart_lib=${10}
 sample=$repo/src/apps/sample_apps/deepstream-server
-stubs=$repo/tests/libs/gstelements/eglsink/stubs
+cudart_inc=$repo/src/libs/ms_cudart/include
 message=$repo/src/gst-utils/gstnvdscustomhelper
 
 for tool in make cc pkg-config python3; do
@@ -34,10 +35,8 @@ gst_libs=$(pkg-config --libs gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.
 # and a static archive does not carry CMake's PUBLIC link, so OpenSSL has
 # to follow libnvds_otel.a on this line.
 ssl_libs=$(pkg-config --libs openssl)
-includes="-I$repo/includes -I$sample -I$repo/src/apps/common/includes -I$message -I$stubs $gst_cflags"
+includes="-I$repo/includes -I$sample -I$repo/src/apps/common/includes -I$message -I$cudart_inc $gst_cflags"
 # The include flags from pkg-config must be separate compiler arguments.
-# shellcheck disable=SC2086
-cc -c "$stubs/cuda_runtime_stub.c" -o "$work/cuda_runtime_stub.o" $includes
 # shellcheck disable=SC2086
 cc -c "$message/gst-nvdscustommessage.c" -o "$work/gst-nvdscustommessage.o" $includes
 # shellcheck disable=SC2086
@@ -46,8 +45,8 @@ cc -c "$repo/tests/apps/test3_multiuri/gst_nvmessage_standin.c" \
 
 make -s -C "$work" CUDA_VER=stub \
     CFLAGS="$includes -std=c++17 -w" \
-    OBJS='deepstream_server_app.o host_unused_rest_stubs.o cuda_runtime_stub.o gst-nvdscustommessage.o gst_nvmessage_standin.o' \
-    LIBS="$yaml_lib $rest_lib $otel_lib $gst_meta_lib $meta_lib $gst_libs $ssl_libs -lm -pthread -Wl,--export-dynamic" \
+    OBJS='deepstream_server_app.o host_unused_rest_stubs.o gst-nvdscustommessage.o gst_nvmessage_standin.o' \
+    LIBS="$yaml_lib $rest_lib $otel_lib $gst_meta_lib $meta_lib $cudart_lib /opt/rocm/lib/libamdhip64.so $gst_libs $ssl_libs -lm -pthread -Wl,--export-dynamic" \
     >"$work/build.log" 2>&1 || {
         cat "$work/build.log" >&2
         echo "FAIL: upstream Makefile build failed" >&2

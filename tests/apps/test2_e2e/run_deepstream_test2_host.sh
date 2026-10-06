@@ -103,12 +103,19 @@ encode_h264() {
             video/x-h264,stream-format=byte-stream ! \
             filesink location="$out" >>"$log" 2>&1 || return 1
     else
-        gst-launch-1.0 -q videotestsrc num-buffers="$FRAMES" pattern=ball ! \
-            video/x-raw,format=I420,width=640,height=480,framerate=30/1 ! \
-            x264enc tune=zerolatency speed-preset=ultrafast byte-stream=true \
-            bframes=0 key-int-max=15 bitrate=4000 ! \
-            video/x-h264,stream-format=byte-stream ! \
-            filesink location="$out" >>"$log" 2>&1 || return 1
+        # 4:2:0 from vah264enc so nvv4l2decoder stays on the 7900 XT.
+        if ! gst-launch-1.0 -q videotestsrc num-buffers="$FRAMES" pattern=ball ! \
+            video/x-raw,format=NV12,width=640,height=480,framerate=30/1 ! \
+            vah264enc ! h264parse ! video/x-h264,stream-format=byte-stream ! \
+            filesink location="$out" >>"$log" 2>&1 || [ ! -s "$out" ]; then
+            rm -f "$out"
+            gst-launch-1.0 -q videotestsrc num-buffers="$FRAMES" pattern=ball ! \
+                video/x-raw,format=I420,width=640,height=480,framerate=30/1 ! \
+                x264enc tune=zerolatency speed-preset=ultrafast byte-stream=true \
+                bframes=0 key-int-max=15 bitrate=4000 ! \
+                video/x-h264,stream-format=byte-stream ! \
+                filesink location="$out" >>"$log" 2>&1 || return 1
+        fi
     fi
     [ -s "$out" ]
 }
@@ -239,7 +246,7 @@ if [ "$MODE" = "yolo" ]; then
 fi
 
 # Surface nvinfer / nvtracker dummy-passthrough warnings in the run log.
-export GST_DEBUG=nvinfer:3,nvtracker:2
+export GST_DEBUG=nvinfer:3,nvtracker:2,nvv4l2decoder:4
 export GST_DEBUG_NO_COLOR=1
 
 gen_h264 "$work/stream.h264" "$work/gen.log" || {

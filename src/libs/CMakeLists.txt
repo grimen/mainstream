@@ -1,4 +1,5 @@
 # mainstream Tier-1 libs (scaffold; see docs/taskpackets/)
+add_subdirectory(ms_cudart)
 add_subdirectory(nvds_meta)
 add_subdirectory(nvdsgst_meta)
 add_subdirectory(gst_helper)
