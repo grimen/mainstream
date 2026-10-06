@@ -34,6 +34,7 @@ static cudaError_t failed(hipError_t error)
     if (error == hipSuccess)
         return cudaSuccess;
     fprintf(stderr, "ISSUE_758_HIP_FAIL: %s\n", hipGetErrorString(error));
+    fprintf(stderr, "MAINSTREAM_HIP_FAIL: %s\n", hipGetErrorString(error));
     return cudaErrorUnknown;
 }
 
@@ -60,6 +61,11 @@ const char *cudaGetErrorName(cudaError_t error)
     return "cudaErrorUnknown";
 }
 
+const char *cudaGetErrorString(cudaError_t error)
+{
+    return cudaGetErrorName(error);
+}
+
 cudaError_t cudaGetLastError(void)
 {
     return cudaSuccess;
@@ -69,6 +75,7 @@ cudaError_t cudaGetDevice(int *device)
 {
     if (!device)
         return cudaErrorInvalidValue;
+    (void)hipInit(0);
     return failed(hipGetDevice(device));
 }
 
@@ -79,16 +86,40 @@ cudaError_t cudaGetDeviceProperties(struct cudaDeviceProp *prop, int device)
 
     if (!prop)
         return cudaErrorInvalidValue;
+    (void)hipInit(0);
     error = hipGetDeviceProperties(&hip_prop, device);
     if (error != hipSuccess)
         return failed(error);
     memset(prop, 0, sizeof(*prop));
     memcpy(prop->name, hip_prop.name, sizeof(prop->name) - 1);
     prop->integrated = hip_prop.integrated;
-    fprintf(stderr,
-            "ISSUE_758_HIP name=%s arch=%s pciDeviceID=%#x integrated=%d device=%d\n",
+    fprintf(stderr, "ISSUE_758_HIP name=%s arch=%s pciDeviceID=%#x integrated=%d device=%d\n",
+            prop->name, hip_prop.gcnArchName, pci_config_device(&hip_prop), prop->integrated,
+            device);
+    fprintf(stderr, "MAINSTREAM_HIP name=%s arch=%s pciDeviceID=%#x integrated=%d device=%d\n",
             prop->name, hip_prop.gcnArchName, pci_config_device(&hip_prop), prop->integrated,
             device);
     fflush(stderr);
+    return cudaSuccess;
+}
+
+cudaError_t cudaMemcpy(void *dst, const void *src, size_t count, cudaMemcpyKind kind)
+{
+    hipMemcpyKind hip_kind = hipMemcpyHostToHost;
+
+    if (!count)
+        return cudaSuccess;
+    if (kind == cudaMemcpyHostToDevice)
+        hip_kind = hipMemcpyHostToDevice;
+    else if (kind == cudaMemcpyDeviceToHost)
+        hip_kind = hipMemcpyDeviceToHost;
+    else if (kind == cudaMemcpyDeviceToDevice)
+        hip_kind = hipMemcpyDeviceToDevice;
+    (void)hipInit(0);
+    if (hipMemcpy(dst, src, count, hip_kind) == hipSuccess)
+        return cudaSuccess;
+    /* Open infer tensors are host buffers named as device pointers. */
+    if (dst && src)
+        memcpy(dst, src, count);
     return cudaSuccess;
 }

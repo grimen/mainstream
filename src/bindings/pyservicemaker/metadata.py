@@ -108,7 +108,15 @@ class TensorOutput:
         self._tensor = pyds.NvDsInferTensorMeta.cast(user_meta.user_meta_data)
 
     def as_tensor_output(self):
-        return self._tensor
+        return self
+
+    def get_layers(self):
+        layers = {}
+        for index in range(self.num_output_layers):
+            info = self.layer(index)
+            name = info.layerName or str(index)
+            layers[name] = info.buffer
+        return layers
 
     @property
     def num_output_layers(self):
@@ -538,6 +546,14 @@ class ObjectMetadata:
     def mask_params(self):
         raw = getattr(self._obj, "mask_params", None)
         return _MaskParams(raw)
+
+    @property
+    def tensor_items(self):
+        want = self._pyds.NvDsMetaType.NVDSINFER_TENSOR_OUTPUT_META
+        for data in _iter_user(self._obj.obj_user_meta_list):
+            meta = self._pyds.NvDsUserMeta.cast(data)
+            if meta.base_meta.meta_type == want and meta.user_meta_data:
+                yield TensorOutput(self._pyds, meta)
 
     @property
     def nvdsanalytics_obj_items(self):
