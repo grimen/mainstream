@@ -13,3 +13,19 @@ target_link_libraries(test_nvv4l2dec_va PRIVATE gstelements_v4l2dec)
 target_compile_options(test_nvv4l2dec_va PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvv4l2dec_va COMMAND test_nvv4l2dec_va)
 set_tests_properties(nvv4l2dec_va PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP")
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(NVMM_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
+pkg_check_modules(NVMM_GSTALLOC REQUIRED IMPORTED_TARGET gstreamer-allocators-1.0)
+add_executable(test_nvmm_decode_pad test_nvmm_decode_pad.c)
+target_link_libraries(test_nvmm_decode_pad PRIVATE PkgConfig::NVMM_GST PkgConfig::NVMM_GSTALLOC)
+target_compile_options(test_nvmm_decode_pad PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvmm_decode_pad PRIVATE
+    MAINSTREAM_REPO_ROOT="${CMAKE_SOURCE_DIR}/..")
+add_dependencies(test_nvmm_decode_pad gstnvv4l2dec gstnvurisrcbin gstnvvideoconvert)
+add_test(NAME nvmm_decoder_caps COMMAND test_nvmm_decode_pad decoder)
+add_test(NAME nvmm_urisrcbin COMMAND test_nvmm_decode_pad urisrcbin)
+add_test(NAME nvmm_cb_newpad COMMAND test_nvmm_decode_pad cb_newpad)
+set_tests_properties(nvmm_decoder_caps nvmm_urisrcbin nvmm_cb_newpad PROPERTIES
+    TIMEOUT 90
+    ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")

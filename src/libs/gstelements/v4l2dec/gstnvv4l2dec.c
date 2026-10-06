@@ -125,12 +125,13 @@ static void gst_nv_v4l2_nvmm_tag_init(GstNvV4l2NvmmTag *self)
     gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), TRUE);
 }
 
-/* VA decode exposes memory:VAMemory. DeepStream apps (deepstream-preprocess-test)
- * link a decodebin pad only when its current caps contain memory:NVMM, and
- * they do that before any downstream capsfilter exists. This bridge is the
- * default VA src (!va-memory): unsolicited peers get host frames retagged
- * NVMM, which makes vah264dec download; a peer that asks for VAMemory or
- * DMABuf still receives that memory. */
+/* VA decode keeps the surface. DeepStream apps (deepstream-test3 cb_newpad)
+ * link a decodebin pad only when its caps contain memory:NVMM. This bridge
+ * is the default VA src (!va-memory): the src feature is memory:NVMM while
+ * the decoder is asked for memory:VAMemory or memory:DMABuf, and the same
+ * buffer is passed through. A peer that names VAMemory or DMABuf still
+ * receives that feature and that memory. A host download is not retagged
+ * as NVMM. */
 typedef struct {
     GstBaseTransform parent;
 } GstNvV4l2SurfaceBridge;
@@ -201,17 +202,26 @@ static GstCaps *gst_nv_v4l2_surface_bridge_transform_caps(GstBaseTransform *base
             gst_caps_append(out, caps_retag(caps, "memory:DMABuf"));
     }
     else {
-        /* Sink caps implied by the src side. NVMM out needs mappable system
-         * memory (vah264dec downloads). A src template that also lists
-         * VAMemory must still accept a VA or plain decoder at link time. */
-        out = gst_caps_new_empty();
-        if (caps_requests(caps, "memory:NVMM") ||
-            (!caps_requests(caps, "memory:VAMemory") && !caps_requests(caps, "memory:DMABuf")))
-            gst_caps_append(out, caps_retag(caps, NULL));
-        if (caps_requests(caps, "memory:VAMemory"))
-            gst_caps_append(out, caps_retag(caps, "memory:VAMemory"));
-        if (caps_requests(caps, "memory:DMABuf"))
-            gst_caps_append(out, caps_retag(caps, "memory:DMABuf"));
+        /* Sink caps implied by the src side. memory:NVMM is only the feature
+         * name on this pad. The decoder keeps a VA surface or a DMA-BUF.
+         * A peer that names VAMemory or DMABuf gets that memory instead. */
+        {
+            gboolean nvmm = caps_requests(caps, "memory:NVMM");
+            gboolean va = caps_requests(caps, "memory:VAMemory");
+            gboolean dma = caps_requests(caps, "memory:DMABuf");
+            gboolean unspecified = !nvmm && !va && !dma;
+
+            out = gst_caps_new_empty();
+            if (nvmm || unspecified || va)
+                gst_caps_append(out, caps_retag(caps, "memory:VAMemory"));
+            if (nvmm || unspecified || dma)
+                gst_caps_append(out, caps_retag(caps, "memory:DMABuf"));
+            /* Raw stays last. A CPU selection fixture whose decoder template
+             * is only video/x-raw must still link. A decoder that can do
+             * VAMemory fixates the first structure and does not download. */
+            if (nvmm || unspecified)
+                gst_caps_append(out, caps_retag(caps, NULL));
+        }
     }
     if (filter) {
         GstCaps *intersection = gst_caps_intersect_full(filter, out, GST_CAPS_INTERSECT_FIRST);
