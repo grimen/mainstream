@@ -274,11 +274,12 @@ def cpu_check() -> None:
         raise RuntimeError("shipped config does not describe 4 surfaces")
     if "uridecodebin" not in app or "cudaGetDevice" not in app:
         raise RuntimeError("dewarper sample was replaced")
-    if "memory:VAMemory" not in app or "issue-450-vamemory-pad.patch" not in app:
-        raise RuntimeError("VAMemory pad notice is missing")
-    if '"va-memory"' not in app:
-        raise RuntimeError("decoder va-memory request is missing")
-    run(["git", "apply", "--reverse", "--check", str(ROOT / "patches/issue-450-vamemory-pad.patch")], cwd=ROOT)
+    if "memory:VAMemory" in app or "issue-450-vamemory-pad.patch" in app or '"va-memory"' in app:
+        raise RuntimeError("VAMemory pad paper-over is still present")
+    if "gst_caps_features_contains (features, GST_CAPS_FEATURES_NVMM)" not in app:
+        raise RuntimeError("NVIDIA NVMM link check is missing")
+    if (ROOT / "patches/issue-450-vamemory-pad.patch").exists():
+        raise RuntimeError("dewarper VAMemory patch is still shipped")
     if "cfg->output_width = 960" not in cfg or "cfg->output_height = 752" not in cfg:
         raise RuntimeError("dewarper output defaults moved")
     if "num-surfaces-per-frame" not in app:

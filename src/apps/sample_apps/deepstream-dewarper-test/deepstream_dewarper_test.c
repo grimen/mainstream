@@ -118,12 +118,7 @@ cb_newpad (GstElement * decodebin, GstPad * decoder_src_pad, gpointer data)
     /* Link the decodebin pad only if decodebin has picked nvidia
      * decoder plugin nvdec_*. We do this by checking if the pad caps contain
      * NVMM memory features. */
-    /* mainstream change (#450): the VA decoder pad is memory:VAMemory.
-     * nvvideoconvert imports that surface. Rebase record:
-     * patches/issue-450-vamemory-pad.patch */
-    if (features &&
-        (gst_caps_features_contains (features, GST_CAPS_FEATURES_NVMM) ||
-         gst_caps_features_contains (features, "memory:VAMemory"))) {
+    if (gst_caps_features_contains (features, GST_CAPS_FEATURES_NVMM)) {
       /* Get the source bin ghost pad */
       GstPad *bin_ghost_pad = gst_element_get_static_pad (source_bin, "src");
       if (!gst_ghost_pad_set_target (GST_GHOST_PAD (bin_ghost_pad),
@@ -145,18 +140,6 @@ decodebin_child_added (GstChildProxy * child_proxy, GObject * object,
   if (g_strrstr (name, "decodebin") == name) {
     g_signal_connect (G_OBJECT (object), "child-added",
         G_CALLBACK (decodebin_child_added), user_data);
-  }
-  /* mainstream change (#450): uridecodebin never sets va-memory, so the VA
-   * backend downloads to system memory and cb_newpad rejects the pad.
-   * Keep the surface for nvvideoconvert. Rebase record:
-   * patches/issue-450-vamemory-pad.patch */
-  if (GST_IS_ELEMENT (object)) {
-    GstElementFactory *factory = gst_element_get_factory (GST_ELEMENT (object));
-    const gchar *factory_name =
-        factory ? gst_plugin_feature_get_name (GST_PLUGIN_FEATURE (factory)) : NULL;
-    if (g_strcmp0 (factory_name, "nvv4l2decoder") == 0 &&
-        g_object_class_find_property (G_OBJECT_GET_CLASS (object), "va-memory"))
-      g_object_set (object, "va-memory", TRUE, NULL);
   }
 }
 

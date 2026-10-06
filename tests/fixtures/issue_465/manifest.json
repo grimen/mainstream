@@ -5,7 +5,7 @@
     "sr_config_sha256": "fde227f2df18247e64f97b9ba7809e7a5ee848677abf7daa8e7639c9ca14988f",
     "pgie_config_sha256": "be4304b84a372bc9f51e27dda8a96143a492e1395ec48cb80d05e8cce0d6ac6b",
     "sgie_config_sha256": "c82892365c4ffe94ee2de3fe960e1808b6d3679994026460f6b59a6f3851cf76",
-    "sr_custom_source_sha256": "a8a59dc7a9140fbda3617e9b111d1d7790dc4dd4d096cbaf2d6d1d0b3c27cb50"
+    "sr_custom_source_sha256": "4ed178a50fd744eeaed5d56a4c20b5709b74ca6b056af83c8a80d3fc9ab64e4f"
   },
   "fixture": {
     "path": "ipc_sr_224.mp4",

@@ -184,23 +184,27 @@ gboolean nvds_customlib_bind_cxx(NvDsCustomLib *lib, NvDsCustomLibCreateParams *
 
     memset(&ds, 0, sizeof(ds));
     fill_ds_params(&ds, params);
-    try {
-        init_ok = obj->SetInitParams(&ds);
+    /* Stock libraries start their worker inside SetInitParams. Open still
+     * has null caps; set_caps is the call that carries both caps. Entering
+     * the stock function here would pass null caps and then enter it again. */
+    if (params->in_caps && params->out_caps) {
+        try {
+            init_ok = obj->SetInitParams(&ds);
+        }
+        catch (const std::exception &ex) {
+            delete obj;
+            g_set_error(err, g_quark_from_static_string("nvdsvideotemplate"), 1,
+                        "SetInitParams threw: %s", ex.what());
+            return FALSE;
+        }
+        catch (...) {
+            delete obj;
+            g_set_error(err, g_quark_from_static_string("nvdsvideotemplate"), 1,
+                        "SetInitParams threw");
+            return FALSE;
+        }
     }
-    catch (const std::exception &ex) {
-        delete obj;
-        g_set_error(err, g_quark_from_static_string("nvdsvideotemplate"), 1,
-                    "SetInitParams threw: %s", ex.what());
-        return FALSE;
-    }
-    catch (...) {
-        delete obj;
-        g_set_error(err, g_quark_from_static_string("nvdsvideotemplate"), 1, "SetInitParams threw");
-        return FALSE;
-    }
-    /* Caps are often still null at open; set_caps delivers them later.
-     * A false return with no caps is "not ready", not a failed open. */
-    if (!init_ok && (params->in_caps || params->out_caps)) {
+    if (!init_ok && params->in_caps && params->out_caps) {
         delete obj;
         g_set_error(err, g_quark_from_static_string("nvdsvideotemplate"), 1,
                     "SetInitParams returned false");

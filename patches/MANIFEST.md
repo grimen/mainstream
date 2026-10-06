@@ -7,11 +7,7 @@
 | `0003-dynamicsrcbin-sample.patch` | #435 | Accept generated clip paths and observe bin-managed source switching in the sample app. |
 | `0004-testsr-graceful-eos.patch` | #431 | Let Ctrl-C send EOS down the RTSP source pad after a recording completes, so the sample can drain and exit cleanly. |
 | `0006-custom-tile-gap.patch` | #661 | Opt-in `--tiles` layout that leaves a canvas gap. The no-option rectangles stay the same. |
-| `issue-450-vamemory-pad.patch` | #450 | Ask nvv4l2decoder for va-memory and accept the VA pad so the dewarper sample links into nvvideoconvert. Replay with `git apply patches/issue-450-vamemory-pad.patch`. |
-| `issue-659-bodypose-payload-schema.patch` | #659 | Private pose structs no longer reuse NvDsJoint. Replay with `git apply patches/issue-659-bodypose-payload-schema.patch`. |
-| `issue-465-sr-customlib-runtime.patch` | #465 | Open the SR custom library when caps are still null, copy caps before truncate so the caller keeps its ref, and hold a buffer ref across the async push. Replay with `git apply patches/issue-465-sr-customlib-runtime.patch`. |
-| `issue-464-amd-source.patch` | #464 | Link uridecodebin through nvvideoconvert so nvstreammux gets memory:NVMM, and honor MAINSTREAM_BODYPOSE_TRACKER_LIB / _CONFIG. Replay with `git apply patches/issue-464-amd-source.patch`. |
-| `issue-457-amd-source.patch` | #457 | Link uridecodebin through nvvideoconvert so VAMemory reaches nvstreammux as raw or memory:NVMM. Replay with `git apply patches/issue-457-amd-source.patch`. |
+| `issue-659-bodypose-payload-schema.patch` | #659 | Private pose structs no longer reuse NvDsJoint. The frozen schema header already typedefs that name. Replay with `git apply patches/issue-659-bodypose-payload-schema.patch`. |
 | `issue-457-nvinfer-sequence-compile.patch` | #457 | Compile a rank-5 input-tensor-meta ONNX at engine open instead of deferring into the 4D first-tensor path. Replay with `git apply patches/issue-457-nvinfer-sequence-compile.patch`. |
 | `issue-458-ds3d-lidar.patch` | #458 | Build the open DS3D datamap and appsrc bridge, and run a pinned ONNX on `nvds3dfilter` when `onnx_file` is set. The empty-onnx XYZ path stays. Replay with `git apply patches/issue-458-ds3d-lidar.patch`. |
 | `issue-459-triton-ensemble.patch` | #459 | Schedule `Primary_Detector` and `triton_custom_backend_ensemble` inside `nvinferserver`, and let `deepstream-app` remap `/opt/nvidia/deepstream/deepstream` plus use fakesink when no display is set. Replay with `git apply patches/issue-459-triton-ensemble.patch`. |

@@ -1,7 +1,7 @@
 {
   "contract": "Unmodified deepstream-bodypose-3d tracked person 34-point pose, overlay, JSON, EOS",
   "clip_sha256": "46a33b968bdeb227346290eb74f1083dd652b33f96abd112fc0832097f5c1474",
-  "app_source_sha256": "4f13ee813d12c4a358bdace4aaa0113f4b5e77abbb8a88b8b9319f654508c872",
+  "app_source_sha256": "7218f16892daa63616509032207e1a76afe4ff5b86e05bfa783d314c50d83c32",
   "peoplenet_config_sha256": "446f9d81fae5ce33272074774546e9dae454c82dce20057aa5e5afdc4896ed6a",
   "bodypose_config_sha256": "6df7350f16f767c49407b00e8aa1701403b01ca4010d392d55484cdcd9a333ff",
   "pose_input_impl_sha256": "667b6987050a733a2ec6580877b871f08269e67b6174e33b0effe29eda01af67",

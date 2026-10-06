@@ -15,7 +15,6 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 APP_C = ROOT / "src/apps/sample_apps/deepstream-ipc-test/deepstream_ipc_test_app.c"
 SHIPPED_CONFIG = ROOT / "src/apps/sample_apps/deepstream-ipc-test/dsipctest_pgie_config.txt"
-
 WIDTH = 1280
 HEIGHT = 720
 FRAMES = 4
