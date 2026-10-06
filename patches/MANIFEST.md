@@ -9,7 +9,6 @@
 | `0006-custom-tile-gap.patch` | #661 | Opt-in `--tiles` layout that leaves a canvas gap. The no-option rectangles stay the same. |
 | `issue-448-appsink-device-tee.patch` | #448 | Subscribe to appsink EOS. The discrete tee stays in NVIDIA order (`nvvideoconvert` then `tee`, #754). Replay with `git apply patches/issue-448-appsink-device-tee.patch`. |
 | `issue-450-vamemory-pad.patch` | #450 | Ask nvv4l2decoder for va-memory and accept the VA pad so the dewarper sample links into nvvideoconvert. Replay with `git apply patches/issue-450-vamemory-pad.patch`. |
-| `issue-451-jpeg-pad.patch` | #451 | Link nvjpegdec's system-memory video pad into nvvideoconvert. Replay with `git apply patches/issue-451-jpeg-pad.patch`. |
 | `issue-659-bodypose-payload-schema.patch` | #659 | Private pose structs no longer reuse NvDsJoint. Replay with `git apply patches/issue-659-bodypose-payload-schema.patch`. |
 | `issue-465-sr-customlib-runtime.patch` | #465 | Open the SR custom library when caps are still null, copy caps before truncate so the caller keeps its ref, and hold a buffer ref across the async push. Replay with `git apply patches/issue-465-sr-customlib-runtime.patch`. |
 | `issue-464-amd-source.patch` | #464 | Link uridecodebin through nvvideoconvert so nvstreammux gets memory:NVMM, and honor MAINSTREAM_BODYPOSE_TRACKER_LIB / _CONFIG. Replay with `git apply patches/issue-464-amd-source.patch`. |

@@ -274,13 +274,18 @@ def cpu_check() -> None:
     shipped = SHIPPED_CONFIG.read_text()
     if "uridecodebin" not in app or "cudaGetDevice" not in app:
         raise RuntimeError("image-decode sample was replaced")
-    if "nvjpegdec outputs system-memory" not in app or "issue-451-jpeg-pad.patch" not in app:
-        raise RuntimeError("jpeg pad notice is missing")
+    if "nvjpegdec outputs system-memory" in app or "issue-451-jpeg-pad.patch" in app:
+        raise RuntimeError("jpeg pad paper-over is still present")
+    if "gst_caps_features_contains (features, GST_CAPS_FEATURES_NVMM)" not in app:
+        raise RuntimeError("NVIDIA NVMM link check is missing")
+    if "memory:SystemMemory" in app or "memory:VAMemory" in app:
+        raise RuntimeError("image-decode app still accepts a non-NVMM pad")
+    if (ROOT / "patches/issue-451-jpeg-pad.patch").exists():
+        raise RuntimeError("issue-451 jpeg pad patch is still shipped")
     if "resnet18_trafficcamnet_pruned.onnx" not in shipped:
         raise RuntimeError("shipped image-decode config was replaced")
     if "onnx-file=/opt/nvidia/deepstream/" not in shipped:
         raise RuntimeError("shipped config no longer points at the NVIDIA model path")
-    run(["git", "apply", "--reverse", "--check", str(ROOT / "patches/issue-451-jpeg-pad.patch")], cwd=ROOT)
     print("CPU_OK issue=451")
 
 

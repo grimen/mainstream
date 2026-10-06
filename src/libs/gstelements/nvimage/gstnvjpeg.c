@@ -3,8 +3,10 @@
 /*
  * nvjpegdec / nvjpegenc — clean-room GstBin matching DS 9.1 names.
  *
- * Decode: vajpegdec if present, else jpegdec / avdec_mjpeg. Host output is
- * video/x-raw (Savant: nvjpegdec is system memory, not NVMM).
+ * Decode: vajpegdec if present, else jpegdec / avdec_mjpeg. The default src
+ * caps (out-mem-type default or device) are video/x-raw(memory:NVMM), which
+ * is what the stock image-decode app requires before it links the pad.
+ * Pixels stay mappable. A peer that asks for plain video/x-raw still gets it.
  * Encode: vajpegenc if present, else jpegenc / avenc_mjpeg.
  */
 #ifdef HAVE_CONFIG_H
@@ -13,6 +15,7 @@
 
 #include "gstnvimage_priv.h"
 
+#include <gst/base/gstbasetransform.h>
 #include <gst/video/video.h>
 #include <string.h>
 
@@ -29,11 +32,18 @@
 
 #define JPEG_SRC_CAPS "image/jpeg"
 
+/* memory:NVMM is first so an unfiltered decodebin fixates the feature the
+ * stock image-decode app checks before it links the pad. */
+#define DEC_SRC_CAPS                                                                               \
+    "video/x-raw(memory:NVMM), format=(string){ RGB, RGBA, NV12, I420, YUY2, GRAY8, BGRx }, "      \
+    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
+    "framerate=(fraction)[ 0/1, MAX ]; " RAW_CAPS
+
 static GstStaticPadTemplate jpeg_dec_sink_template =
     GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS(JPEG_SINK_CAPS));
 
 static GstStaticPadTemplate jpeg_dec_src_template =
-    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS(RAW_CAPS));
+    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS(DEC_SRC_CAPS));
 
 static GstStaticPadTemplate jpeg_enc_sink_template =
     GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS(RAW_CAPS));
@@ -52,6 +62,7 @@ typedef struct _GstNvJpegDec {
     GstElement *vpp;
     GstElement *convert;
     GstElement *outcaps;
+    GstElement *nvmm;
     gboolean built;
     gboolean Enableperf;
     guint gpu_id;
@@ -105,6 +116,7 @@ static void gst_nv_jpeg_dec_teardown(GstNvJpegDec *self)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_sink), NULL);
     if (self->ghost_src)
         gst_ghost_pad_set_target(GST_GHOST_PAD(self->ghost_src), NULL);
+    gst_nv_image_drop_child(GST_BIN(self), &self->nvmm);
     gst_nv_image_drop_child(GST_BIN(self), &self->outcaps);
     gst_nv_image_drop_child(GST_BIN(self), &self->convert);
     gst_nv_image_drop_child(GST_BIN(self), &self->vpp);
@@ -121,10 +133,104 @@ static void gst_nv_jpeg_dec_apply(GstNvJpegDec *self)
     gst_nv_image_apply_uint(self->codec, "gpu-id", self->gpu_id);
 }
 
+/* Retag mappable frames as memory:NVMM. The stock image-decode app reads
+ * current caps at pad-added and links only when that feature is present.
+ * The buffer stays the host frame vajpegdec already produced. */
+typedef struct {
+    GstBaseTransform parent;
+} GstNvJpegNvmm;
+typedef struct {
+    GstBaseTransformClass parent_class;
+} GstNvJpegNvmmClass;
+G_DEFINE_TYPE(GstNvJpegNvmm, gst_nv_jpeg_nvmm, GST_TYPE_BASE_TRANSFORM);
+
+static GstStaticPadTemplate jpeg_nvmm_sink_template = GST_STATIC_PAD_TEMPLATE(
+    "sink", GST_PAD_SINK, GST_PAD_ALWAYS,
+    GST_STATIC_CAPS("video/x-raw, format=(string){ RGB, RGBA, NV12, I420, YUY2, GRAY8, BGRx }"));
+static GstStaticPadTemplate jpeg_nvmm_src_template = GST_STATIC_PAD_TEMPLATE(
+    "src", GST_PAD_SRC, GST_PAD_ALWAYS,
+    GST_STATIC_CAPS("video/x-raw(memory:NVMM), format=(string){ RGB, RGBA, NV12, I420, YUY2, "
+                    "GRAY8, BGRx }; "
+                    "video/x-raw, format=(string){ RGB, RGBA, NV12, I420, YUY2, GRAY8, BGRx }"));
+
+static GstCaps *jpeg_caps_with_feature(GstCaps *caps, gboolean nvmm)
+{
+    GstCaps *out = gst_caps_new_empty();
+    guint i;
+
+    for (i = 0; i < gst_caps_get_size(caps); i++) {
+        GstCapsFeatures *features =
+            nvmm ? gst_caps_features_new_single("memory:NVMM") : gst_caps_features_new_empty();
+        gst_caps_append_structure_full(out, gst_structure_copy(gst_caps_get_structure(caps, i)),
+                                       features);
+    }
+    return out;
+}
+
+static GstCaps *gst_nv_jpeg_nvmm_transform_caps(GstBaseTransform *base, GstPadDirection direction,
+                                                GstCaps *caps, GstCaps *filter)
+{
+    GstCaps *out;
+    (void)base;
+    if (gst_caps_is_any(caps))
+        out = gst_caps_new_any();
+    else if (direction == GST_PAD_SINK) {
+        out = jpeg_caps_with_feature(caps, TRUE);
+        gst_caps_append(out, jpeg_caps_with_feature(caps, FALSE));
+    }
+    else
+        out = jpeg_caps_with_feature(caps, FALSE);
+    if (filter) {
+        GstCaps *intersection = gst_caps_intersect_full(filter, out, GST_CAPS_INTERSECT_FIRST);
+        gst_caps_unref(out);
+        out = intersection;
+    }
+    return out;
+}
+
+static GstFlowReturn gst_nv_jpeg_nvmm_prepare(GstBaseTransform *trans, GstBuffer *inbuf,
+                                              GstBuffer **outbuf)
+{
+    (void)trans;
+    *outbuf = gst_buffer_ref(inbuf);
+    return GST_FLOW_OK;
+}
+
+static GstFlowReturn gst_nv_jpeg_nvmm_transform(GstBaseTransform *trans, GstBuffer *inbuf,
+                                                GstBuffer *outbuf)
+{
+    (void)trans;
+    (void)inbuf;
+    (void)outbuf;
+    return GST_FLOW_OK;
+}
+
+static void gst_nv_jpeg_nvmm_class_init(GstNvJpegNvmmClass *klass)
+{
+    GstElementClass *element = GST_ELEMENT_CLASS(klass);
+    GstBaseTransformClass *transform = GST_BASE_TRANSFORM_CLASS(klass);
+
+    gst_element_class_set_static_metadata(element, "NvJpegNvmm", "Filter/Video",
+                                          "Expose nvjpegdec frames as memory:NVMM",
+                                          "mainstream contributors");
+    gst_element_class_add_static_pad_template(element, &jpeg_nvmm_sink_template);
+    gst_element_class_add_static_pad_template(element, &jpeg_nvmm_src_template);
+    transform->transform_caps = GST_DEBUG_FUNCPTR(gst_nv_jpeg_nvmm_transform_caps);
+    transform->prepare_output_buffer = GST_DEBUG_FUNCPTR(gst_nv_jpeg_nvmm_prepare);
+    transform->transform = GST_DEBUG_FUNCPTR(gst_nv_jpeg_nvmm_transform);
+}
+
+static void gst_nv_jpeg_nvmm_init(GstNvJpegNvmm *self)
+{
+    gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), FALSE);
+    gst_base_transform_set_prefer_passthrough(GST_BASE_TRANSFORM(self), FALSE);
+    gst_base_transform_set_in_place(GST_BASE_TRANSFORM(self), FALSE);
+}
+
 static gboolean gst_nv_jpeg_dec_build(GstNvJpegDec *self)
 {
     const char *factory;
-    GstElement *chain[5];
+    GstElement *chain[6];
     guint n = 0;
     gboolean va;
     gchar *fmt_caps;
@@ -163,6 +269,14 @@ static gboolean gst_nv_jpeg_dec_build(GstNvJpegDec *self)
         g_object_set(self->outcaps, "caps", c, NULL);
         gst_caps_unref(c);
         chain[n++] = self->outcaps;
+    }
+    /* Default and device memory are what the unmodified app links. Pinned and
+     * surface-array stay on the plain video/x-raw capsfilter. */
+    if (self->out_mem_type == 0 || self->out_mem_type == 2) {
+        self->nvmm = g_object_new(gst_nv_jpeg_nvmm_get_type(), NULL);
+        if (!self->nvmm)
+            return FALSE;
+        chain[n++] = self->nvmm;
     }
     if (!gst_nv_image_ghost_link(GST_BIN(self), self->ghost_sink, self->ghost_src, chain, n))
         return FALSE;

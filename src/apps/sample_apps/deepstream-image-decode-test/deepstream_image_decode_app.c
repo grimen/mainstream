@@ -200,14 +200,6 @@ cb_newpad (GstElement * decodebin, GstPad * decoder_src_pad, gpointer data)
 {
   SourceBinData *bin_data = (SourceBinData *) data;
   GstCaps *caps = gst_pad_get_current_caps (decoder_src_pad);
-  if (!caps)
-    caps = gst_pad_query_caps (decoder_src_pad, NULL);
-  if (!caps || gst_caps_is_empty (caps) || gst_caps_is_any (caps)) {
-    g_printerr ("Error: Decodebin pad has no video caps.\n");
-    if (caps)
-      gst_caps_unref (caps);
-    return;
-  }
   const GstStructure *str = gst_caps_get_structure (caps, 0);
   const gchar *name = gst_structure_get_name (str);
   GstCapsFeatures *features = gst_caps_get_features (caps, 0);
@@ -221,16 +213,7 @@ cb_newpad (GstElement * decodebin, GstPad * decoder_src_pad, gpointer data)
     /* Link the decodebin pad only if decodebin has picked nvidia
      * decoder plugin nvdec_*. We do this by checking if the pad caps contain
      * NVMM memory features. */
-    /* mainstream change (#451): nvjpegdec outputs system-memory video/x-raw.
-     * nvvideoconvert accepts that frame. Rebase record:
-     * patches/issue-451-jpeg-pad.patch */
-    gboolean nvmm = features &&
-        gst_caps_features_contains (features, GST_CAPS_FEATURES_NVMM);
-    gboolean va_mem = features &&
-        gst_caps_features_contains (features, "memory:VAMemory");
-    gboolean system = !features || gst_caps_features_get_size (features) == 0 ||
-        gst_caps_features_contains (features, "memory:SystemMemory");
-    if (nvmm || va_mem || system) {
+    if (gst_caps_features_contains (features, GST_CAPS_FEATURES_NVMM)) {
       /* Link uridecodebin to nvvideoconvert */
       GstPad *conv_sink_pad = gst_element_get_static_pad (bin_data->nvvideoconvert, "sink");
       if (gst_pad_link (decoder_src_pad, conv_sink_pad) != GST_PAD_LINK_OK) {
