@@ -1,7 +1,7 @@
 {
   "contract": "grimen/mainstream#465",
   "source": {
-    "app_sha256": "6ef9c53cf9d4de75d57f63dff5b926d1d0f8bf6d2ba3dba9a6dd0c195c572c15",
+    "app_sha256": "6d287bb791a381fa05e62f80688a32581e6ea98dbdee2c4c6d510c6359c6a692",
     "sr_config_sha256": "fde227f2df18247e64f97b9ba7809e7a5ee848677abf7daa8e7639c9ca14988f",
     "pgie_config_sha256": "be4304b84a372bc9f51e27dda8a96143a492e1395ec48cb80d05e8cce0d6ac6b",
     "sgie_config_sha256": "c82892365c4ffe94ee2de3fe960e1808b6d3679994026460f6b59a6f3851cf76",

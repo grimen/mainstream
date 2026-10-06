@@ -32,3 +32,14 @@ add_dependencies(test_nvurisrcbin_loop gstnvurisrcbin gstnvv4l2dec gstnvvideocon
 add_test(NAME nvurisrcbin_loop COMMAND test_nvurisrcbin_loop)
 set_tests_properties(nvurisrcbin_loop PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP"
                      ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+
+pkg_check_modules(FILEEOS_ALLOC REQUIRED IMPORTED_TARGET gstreamer-allocators-1.0)
+add_executable(test_nvurisrcbin_file_eos test_nvurisrcbin_file_eos.c)
+target_link_libraries(test_nvurisrcbin_file_eos PRIVATE PkgConfig::GST PkgConfig::FILEEOS_ALLOC)
+target_compile_options(test_nvurisrcbin_file_eos PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvurisrcbin_file_eos PRIVATE
+    MAINSTREAM_REPO_ROOT="${CMAKE_SOURCE_DIR}/..")
+add_dependencies(test_nvurisrcbin_file_eos gstnvurisrcbin gstnvv4l2dec gstnvvideoconvert)
+add_test(NAME nvurisrcbin_file_eos COMMAND test_nvurisrcbin_file_eos)
+set_tests_properties(nvurisrcbin_file_eos PROPERTIES TIMEOUT 60
+    ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")

@@ -432,10 +432,7 @@ create_source_bin (guint index, gchar * uri)
    * We will use decodebin and let it figure out the container format of the
    * stream and the codec and plug the appropriate demux and decode plugins. */
   uri_decode_bin = gst_element_factory_make ("nvurisrcbin", NULL);
-  /* mainstream change (#465): file-loop drops EOS, so the pinned 8-frame clip
-   * never ends and the client cannot reach EOS. Rebase record:
-   * patches/issue-465-file-loop-eos.patch */
-  g_object_set (G_OBJECT (uri_decode_bin), "file-loop", FALSE, NULL);
+  g_object_set (G_OBJECT (uri_decode_bin), "file-loop", TRUE, NULL);
   g_object_set (G_OBJECT (uri_decode_bin), "cudadec-memtype", 0, NULL);
 
   if (!bin || !uri_decode_bin) {

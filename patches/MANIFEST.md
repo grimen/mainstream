@@ -8,11 +8,9 @@
 | `0004-testsr-graceful-eos.patch` | #431 | Let Ctrl-C send EOS down the RTSP source pad after a recording completes, so the sample can drain and exit cleanly. |
 | `0006-custom-tile-gap.patch` | #661 | Opt-in `--tiles` layout that leaves a canvas gap. The no-option rectangles stay the same. |
 | `issue-448-appsink-device-tee.patch` | #448 | On dGPU, tee the appsink from the nvinfer NVMM buffer and subscribe to appsink EOS. Replay with `git apply patches/issue-448-appsink-device-tee.patch`. |
-| `issue-449-file-loop-eos.patch` | #449 | Turn off file-loop so a finite clip reaches EOS on both the IPC server and the client. Replay with `git apply patches/issue-449-file-loop-eos.patch`. |
 | `issue-450-vamemory-pad.patch` | #450 | Ask nvv4l2decoder for va-memory and accept the VA pad so the dewarper sample links into nvvideoconvert. Replay with `git apply patches/issue-450-vamemory-pad.patch`. |
 | `issue-451-jpeg-pad.patch` | #451 | Link nvjpegdec's system-memory video pad into nvvideoconvert. Replay with `git apply patches/issue-451-jpeg-pad.patch`. |
 | `issue-659-bodypose-payload-schema.patch` | #659 | Private pose structs no longer reuse NvDsJoint. Replay with `git apply patches/issue-659-bodypose-payload-schema.patch`. |
-| `issue-465-file-loop-eos.patch` | #465 | Turn off file-loop so the pinned IPC super-resolution clip reaches EOS. Replay with `git apply patches/issue-465-file-loop-eos.patch`. |
 | `issue-465-sr-customlib-runtime.patch` | #465 | Open the SR custom library when caps are still null, copy caps before truncate so the caller keeps its ref, and hold a buffer ref across the async push. Replay with `git apply patches/issue-465-sr-customlib-runtime.patch`. |
 | `issue-464-amd-source.patch` | #464 | Link uridecodebin through nvvideoconvert so nvstreammux gets memory:NVMM, and honor MAINSTREAM_BODYPOSE_TRACKER_LIB / _CONFIG. Replay with `git apply patches/issue-464-amd-source.patch`. |
 | `issue-457-amd-source.patch` | #457 | Link uridecodebin through nvvideoconvert so VAMemory reaches nvstreammux as raw or memory:NVMM. Replay with `git apply patches/issue-457-amd-source.patch`. |

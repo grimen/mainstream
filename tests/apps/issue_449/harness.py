@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 APP_C = ROOT / "src/apps/sample_apps/deepstream-ipc-test/deepstream_ipc_test_app.c"
 SHIPPED_CONFIG = ROOT / "src/apps/sample_apps/deepstream-ipc-test/dsipctest_pgie_config.txt"
-PATCH = ROOT / "patches/issue-449-file-loop-eos.patch"
+
 WIDTH = 1280
 HEIGHT = 720
 FRAMES = 4
@@ -293,10 +293,10 @@ def cpu_check() -> None:
     unixfd = (ROOT / "src/libs/gstelements/unixfd/gstnvunixfd.c").read_text()
     if "resnet18_trafficcamnet_pruned.onnx" not in shipped:
         raise RuntimeError("shipped config was replaced")
-    if "file-loop" not in app or "FALSE" not in app:
-        raise RuntimeError("file-loop EOS patch is missing")
-    if "issue-449-file-loop-eos.patch" not in app:
-        raise RuntimeError("in-file patch notice is missing")
+    if '"file-loop", TRUE' not in app:
+        raise RuntimeError("NVIDIA file-loop TRUE is missing")
+    if '"file-loop", FALSE' in app or "issue-449-file-loop-eos.patch" in app:
+        raise RuntimeError("file-loop FALSE force is still present")
     if "transform_ip" not in logger or "fps-measurement-interval-sec" not in logger:
         raise RuntimeError("nvdslogger does not measure frames")
     if "stand-in" in logger.lower() and "not the test3" not in logger:
@@ -305,7 +305,6 @@ def cpu_check() -> None:
         raise RuntimeError("nvunixfdsrc NVMM relabel is missing")
     if "NvDsInferParse" + "Issue449Fixed" in (HERE / "harness.py").read_text():
         raise RuntimeError("fixed-box parser is not the detector")
-    run(["git", "apply", "--reverse", "--check", str(PATCH)], cwd=ROOT)
     print("CPU_OK issue=449")
 
 
