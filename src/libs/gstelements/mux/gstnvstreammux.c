@@ -672,7 +672,10 @@ static void sync_prune(GstNvStreamMux *mux)
     mux->sync_wake_us = G_MAXINT64;
     for (l = mux->pending->head; l; l = l->next)
         ((GstNvMuxItem *)l->data)->held = FALSE;
-    if (!mux->sync_inputs)
+    /* EOS flushes what is still queued. Dropping it here empties the queue
+     * after mux_loop already decided it was not empty, and the loop then
+     * waits forever for a buffer that will not arrive. */
+    if (!mux->sync_inputs || mux->eos_requested)
         return;
     now = current_running_time(mux);
     min_fps = min_fps_duration(mux);
@@ -931,9 +934,8 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
         if (!gst_nv_mux_buffer_device_surface(it->buf))
             all_dev = FALSE;
         if (hip)
-            composed = gst_nv_mux_hip_compose_frame(it->buf, vi, surf, bi,
-                                                   mux->enable_padding,
-                                                   mux->interpolation_method);
+            composed = gst_nv_mux_hip_compose_frame(it->buf, vi, surf, bi, mux->enable_padding,
+                                                    mux->interpolation_method);
         if (mux->compute_hw == 1 && !hip) {
             GST_ERROR_OBJECT(mux, "compute-hw=GPU requested but HIP is unavailable");
             gst_buffer_unref(out);
@@ -1503,6 +1505,14 @@ static gpointer mux_loop(gpointer data)
                 continue;
         }
         sync_prune(mux);
+        /* sync_prune can drop the last late frame after the empty-queue EOS
+         * check above. Send EOS now; waiting would stall the sink thread,
+         * which is already blocked until all_eos_sent. */
+        if (eos_due(mux) && g_queue_is_empty(mux->pending) &&
+            g_queue_is_empty(mux->pending_audio)) {
+            push_eos_downstream(mux);
+            continue;
+        }
         {
             gint64 now = g_get_monotonic_time();
             gboolean v_ready = video_ready(mux, now);

@@ -37,6 +37,19 @@ if(CMAKE_HIP_COMPILER)
                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()
 
+# Stock preprocess configs dlopen this basename from the NVIDIA install path.
+# The open stand-in exports initLib, CustomAsyncTransformation, and
+# CustomTensorPreparation. Placed on GST_PLUGIN_PATH so that path still works
+# when /opt/nvidia is not installed.
+add_library(custom2d_preprocess MODULE
+            ${CMAKE_SOURCE_DIR}/../tests/apps/issue_453/libcustom2d_preprocess.c)
+target_include_directories(custom2d_preprocess PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(custom2d_preprocess PRIVATE -Wall -Wextra -Werror)
+set_target_properties(custom2d_preprocess PROPERTIES
+                      PREFIX ""
+                      OUTPUT_NAME "libcustom2d_preprocess"
+                      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins)
+
 add_library(gstnvdspreprocess MODULE plugin.c)
 target_link_libraries(gstnvdspreprocess PRIVATE gstelements_nvdspreprocess)
 set_target_properties(gstnvdspreprocess PROPERTIES PREFIX "" LINKER_LANGUAGE CXX

@@ -152,6 +152,11 @@ void of_meta_attach_frame(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsOptica
         um->base_meta.copy_func = of_user_copy;
         um->base_meta.release_func = of_user_release;
         nvds_add_user_meta_to_frame(frame, um);
+        /* deepstream-opticalflow.py casts the first user meta and stops at
+         * StopIteration. Streammux may already have parked a GstBuffer
+         * wrapper at the head, so the flow payload has to lead the list. */
+        frame->frame_user_meta_list = g_list_remove(frame->frame_user_meta_list, um);
+        frame->frame_user_meta_list = g_list_prepend(frame->frame_user_meta_list, um);
     }
     else {
         of_meta_free(of);

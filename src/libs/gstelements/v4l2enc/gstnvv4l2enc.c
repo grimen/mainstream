@@ -28,6 +28,9 @@
     "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
     "video/x-raw(memory:VAMemory), format=(string){ NV12, I420, RGBA, BGRx }, "                    \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
+    "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
+    "video/x-raw(memory:NVMM), format=(string){ NV12, I420, RGBA, BGRx }, "                        \
+    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]"
 
 #define H264_CAPS "video/x-h264, stream-format=(string)byte-stream, alignment=(string)au"
@@ -779,8 +782,15 @@ static gboolean gst_nv_v4l2_enc_finish_chain(GstNvV4l2Enc *self, GstElement **ch
 static gboolean gst_nv_v4l2_enc_build_va(GstNvV4l2Enc *self, const char *factory)
 {
     guint n = 0;
-    GstElement *chain[4];
+    GstElement *chain[5];
 
+    /* Stock apps put memory:NVMM in front of this encoder. nvvideoconvert
+     * accepts that feature and hands NV12 to vapostproc. */
+    if (have_factory("nvvideoconvert")) {
+        self->nvc = gst_element_factory_make("nvvideoconvert", "nvc");
+        if (self->nvc)
+            chain[n++] = self->nvc;
+    }
     /* vapostproc uploads host NV12 → VAMemory; passthrough if already VA. */
     gchar *postproc = pick_va_factory("postproc");
     if (postproc) {

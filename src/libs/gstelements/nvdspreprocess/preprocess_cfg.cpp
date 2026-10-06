@@ -393,9 +393,33 @@ gboolean nvdspreprocess_cfg_parse(NvDsPreprocessCfg *cfg, const char *path)
                     lib = dir.substr(0, slash + 1) + lib;
             }
             if (access(lib.c_str(), R_OK) != 0) {
-                g_warning("nvdspreprocess: custom library missing: %s", lib.c_str());
-                cfg->error_reason = std::string("custom library missing: ") + lib;
-                ok = FALSE;
+                /* Stock configs name NVIDIA's libcustom2d_preprocess.so. When
+                 * that install is absent, use the same basename from
+                 * GST_PLUGIN_PATH (the open stand-in built next to the plugins). */
+                std::string base = lib;
+                std::string::size_type slash = base.rfind('/');
+                if (slash != std::string::npos)
+                    base = base.substr(slash + 1);
+                std::string found;
+                const char *plugin_path = g_getenv("GST_PLUGIN_PATH");
+                if (plugin_path && base == "libcustom2d_preprocess.so") {
+                    gchar **entries = g_strsplit(plugin_path, G_SEARCHPATH_SEPARATOR_S, -1);
+                    for (guint i = 0; entries && entries[i] && found.empty(); i++) {
+                        if (!entries[i][0])
+                            continue;
+                        std::string candidate = std::string(entries[i]) + "/" + base;
+                        if (access(candidate.c_str(), R_OK) == 0)
+                            found = candidate;
+                    }
+                    g_strfreev(entries);
+                }
+                if (found.empty()) {
+                    g_warning("nvdspreprocess: custom library missing: %s", lib.c_str());
+                    cfg->error_reason = std::string("custom library missing: ") + lib;
+                    ok = FALSE;
+                }
+                else
+                    cfg->custom_lib_path = found;
             }
             else
                 cfg->custom_lib_path = lib;

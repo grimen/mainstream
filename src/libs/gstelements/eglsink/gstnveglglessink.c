@@ -39,6 +39,7 @@ struct _GstNvEglGlesSink {
     gint window_width;
     gint window_height;
     gint display_id;
+    guint gpu_id;
     guint noop_logged;
 };
 
@@ -60,7 +61,8 @@ enum {
     PROP_WINDOW_Y,
     PROP_WINDOW_WIDTH,
     PROP_WINDOW_HEIGHT,
-    PROP_DISPLAY_ID
+    PROP_DISPLAY_ID,
+    PROP_GPU_ID
 };
 
 static GstStaticPadTemplate sink_template =
@@ -312,6 +314,12 @@ static void gst_nv_eglglessink_set_property(GObject *obj, guint prop_id, const G
             self->display_id = g_value_get_int(value);
             log_noop_once(self, 4, "display-id");
             break;
+        case PROP_GPU_ID:
+            /* deepstream_python_apps sets this on the dGPU sink. The host
+             * backend does not place frames on a CUDA device. */
+            self->gpu_id = g_value_get_uint(value);
+            log_noop_once(self, 5, "gpu-id");
+            break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
     }
@@ -345,6 +353,9 @@ static void gst_nv_eglglessink_get_property(GObject *obj, guint prop_id, GValue 
             break;
         case PROP_DISPLAY_ID:
             g_value_set_int(value, self->display_id);
+            break;
+        case PROP_GPU_ID:
+            g_value_set_uint(value, self->gpu_id);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
@@ -399,6 +410,10 @@ static void gst_nv_eglglessink_class_init(GstNvEglGlesSinkClass *klass)
                                     g_param_spec_int("display-id", "display-id", "Display ID", 0,
                                                      G_MAXINT, 0,
                                                      G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        gobject_class, PROP_GPU_ID,
+        g_param_spec_uint("gpu-id", "gpu-id", "GPU id (no-op on the host backend)", 0, G_MAXUINT, 0,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 }
 
 static void gst_nv_eglglessink_init(GstNvEglGlesSink *self)

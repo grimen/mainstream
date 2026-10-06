@@ -43,5 +43,6 @@ result-*
 
 # build artifacts (A7 shim output)
 src/bindings/pyds_lite/_shim/
+src/bindings/cuda/_shim/
 src/bindings/nvimgcodec/_shim/
 src/bindings/cvcuda/_shim/

@@ -153,13 +153,25 @@ class NvDsOpticalFlowMeta(_schema._View):
 
 
 def get_optical_flow_vectors(meta):
-    """Return the public NvOFFlowVector short-pair grid as a NumPy copy."""
+    """Return the public NvOFFlowVector short-pair grid as a NumPy copy.
+
+    The stock optical-flow probe casts every frame user meta and only catches
+    StopIteration. A parked GstBuffer wrapper is not a flow grid; stop the
+    probe there. A real grid with the wrong vector width is still a ValueError.
+    """
     import numpy as np
 
     view = NvDsOpticalFlowMeta.cast(meta)
-    if view.mv_size != 4:
-        raise ValueError(f"expected 4-byte NvOFFlowVector, got {view.mv_size}")
-    n = view.rows * view.cols
+    rows, cols, mv_size = view.rows, view.cols, view.mv_size
+    plausible = 0 < rows <= 100000 and 0 < cols <= 100000
+    if mv_size != 4 or not plausible:
+        if plausible and mv_size != 4:
+            raise ValueError(
+                f"expected 4-byte NvOFFlowVector, got {mv_size} "
+                f"rows={rows} cols={cols} frame={view.frame_num}"
+            )
+        raise StopIteration
+    n = rows * cols
     if n > 100000000:
         raise ValueError("optical-flow grid is unreasonably large")
     ptr = _lib().schema_optical_flow_data(_impl.get_ptr(view))
