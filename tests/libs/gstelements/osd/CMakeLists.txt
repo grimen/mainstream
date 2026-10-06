@@ -5,6 +5,25 @@ target_link_libraries(test_nvdsosd PRIVATE gstelements_osd PkgConfig::GSTCHECK)
 target_compile_options(test_nvdsosd PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvdsosd COMMAND test_nvdsosd)
 
+pkg_check_modules(TEE_NVMM_ALLOC REQUIRED IMPORTED_TARGET gstreamer-allocators-1.0)
+add_executable(test_nvdsosd_tee_nvmm test_nvdsosd_tee_nvmm.c)
+target_link_libraries(test_nvdsosd_tee_nvmm PRIVATE PkgConfig::GSTCHECK PkgConfig::TEE_NVMM_ALLOC
+                       nvbufsurface)
+if(TARGET hip::host)
+    target_link_libraries(test_nvdsosd_tee_nvmm PRIVATE hip::host)
+endif()
+find_path(TEE_NVMM_HIP_INCLUDE hip/hip_runtime_api.h HINTS /opt/rocm/include)
+if(TEE_NVMM_HIP_INCLUDE)
+    target_include_directories(test_nvdsosd_tee_nvmm PRIVATE ${TEE_NVMM_HIP_INCLUDE})
+endif()
+target_compile_options(test_nvdsosd_tee_nvmm PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvdsosd_tee_nvmm PRIVATE
+    MAINSTREAM_REPO_ROOT="${CMAKE_SOURCE_DIR}/.." __HIP_PLATFORM_AMD__=1)
+add_dependencies(test_nvdsosd_tee_nvmm gstnvvideoconvert gstnvdsosd)
+add_test(NAME nvdsosd_tee_nvmm COMMAND test_nvdsosd_tee_nvmm)
+set_tests_properties(nvdsosd_tee_nvmm PROPERTIES TIMEOUT 60
+    ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;HIP_VISIBLE_DEVICES=0")
+
 add_executable(test_osd_text test_osd_text.c)
 target_link_libraries(test_osd_text PRIVATE gstelements_osd)
 target_compile_options(test_osd_text PRIVATE -Wall -Wextra -Werror)

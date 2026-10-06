@@ -7,7 +7,7 @@
 | `0003-dynamicsrcbin-sample.patch` | #435 | Accept generated clip paths and observe bin-managed source switching in the sample app. |
 | `0004-testsr-graceful-eos.patch` | #431 | Let Ctrl-C send EOS down the RTSP source pad after a recording completes, so the sample can drain and exit cleanly. |
 | `0006-custom-tile-gap.patch` | #661 | Opt-in `--tiles` layout that leaves a canvas gap. The no-option rectangles stay the same. |
-| `issue-448-appsink-device-tee.patch` | #448 | On dGPU, tee the appsink from the nvinfer NVMM buffer and subscribe to appsink EOS. Replay with `git apply patches/issue-448-appsink-device-tee.patch`. |
+| `issue-448-appsink-device-tee.patch` | #448 | Subscribe to appsink EOS. The discrete tee stays in NVIDIA order (`nvvideoconvert` then `tee`, #754). Replay with `git apply patches/issue-448-appsink-device-tee.patch`. |
 | `issue-450-vamemory-pad.patch` | #450 | Ask nvv4l2decoder for va-memory and accept the VA pad so the dewarper sample links into nvvideoconvert. Replay with `git apply patches/issue-450-vamemory-pad.patch`. |
 | `issue-451-jpeg-pad.patch` | #451 | Link nvjpegdec's system-memory video pad into nvvideoconvert. Replay with `git apply patches/issue-451-jpeg-pad.patch`. |
 | `issue-659-bodypose-payload-schema.patch` | #659 | Private pose structs no longer reuse NvDsJoint. Replay with `git apply patches/issue-659-bodypose-payload-schema.patch`. |

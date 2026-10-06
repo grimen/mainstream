@@ -648,14 +648,9 @@ main (int argc, char *argv[])
       return -1;
     }
   } else {
-    /* mainstream change (#448): nvdsosd accepts system-memory video, so a
-     * tee after nvvideoconvert negotiates a host download onto the appsink
-     * branch. Keep that branch on the nvinfer NVMM buffer and convert only
-     * the display branch. Rebase record:
-     * patches/issue-448-appsink-device-tee.patch */
     if (!gst_element_link_many (data.app_source, nvvidconv1, caps_filter, NULL)
-        || !gst_element_link_many (streammux, pgie, tee, NULL)
-        || !gst_element_link_many (nvvidconv2, nvosd, sink, NULL)) {
+        || !gst_element_link_many (nvosd, sink, NULL)
+        || !gst_element_link_many (streammux, pgie, nvvidconv2, tee, NULL)) {
       g_printerr ("Elements could not be linked: Exiting.\n");
       return -1;
     }
@@ -666,18 +661,7 @@ main (int argc, char *argv[])
   osd_sink_pad = gst_element_get_static_pad (nvosd, "sink");
   tee_source_pad2 = gst_element_request_pad_simple (tee, "src_1");
   appsink_sink_pad = gst_element_get_static_pad (appsink, "sink");
-  if (!prop.integrated) {
-    GstPad *conv_sink_pad = gst_element_get_static_pad (nvvidconv2, "sink");
-    if (!conv_sink_pad
-        || gst_pad_link (tee_source_pad1, conv_sink_pad) != GST_PAD_LINK_OK) {
-      g_printerr ("Tee could not be linked to display convert.\n");
-      if (conv_sink_pad)
-        gst_object_unref (conv_sink_pad);
-      gst_object_unref (pipeline);
-      return -1;
-    }
-    gst_object_unref (conv_sink_pad);
-  } else if (gst_pad_link (tee_source_pad1, osd_sink_pad) != GST_PAD_LINK_OK) {
+  if (gst_pad_link (tee_source_pad1, osd_sink_pad) != GST_PAD_LINK_OK) {
     g_printerr ("Tee could not be linked to display sink.\n");
     gst_object_unref (pipeline);
     return -1;

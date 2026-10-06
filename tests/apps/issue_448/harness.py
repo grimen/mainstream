@@ -256,8 +256,10 @@ def cpu_check() -> None:
         raise RuntimeError("shipped nvinfer config was rewritten")
     if "issue-448-appsink-device-tee.patch" not in text:
         raise RuntimeError("in-file patch notice missing")
-    if "streammux, pgie, tee" not in text:
-        raise RuntimeError("discrete appsink tee is not on the nvinfer buffer")
+    if "streammux, pgie, nvvidconv2, tee, NULL" not in text:
+        raise RuntimeError("discrete graph is not NVIDIA nvvideoconvert-then-tee")
+    if "streammux, pgie, tee, NULL" in text:
+        raise RuntimeError("discrete appsink tee was re-linked ahead of nvvideoconvert")
     header = (HERE / "cuda_runtime_api.h").read_text()
     for symbol in ("cudaMalloc", "cudaMemcpy", "cudaFree", "cudaGetDevice", "cudaGetDeviceProperties"):
         if symbol not in header:

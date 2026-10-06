@@ -2,8 +2,11 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * nvdsosd — clean-room GstVideoFilter matching the DS 9.1 gst-nvdsosd
- * property names. v1 draws CPU rectangles in-place on video/x-raw
- * RGBA/NV12/BGRx from NvDsBatchMeta object/display meta.
+ * property names. v1 draws CPU rectangles on video/x-raw RGBA/NV12/BGRx
+ * from NvDsBatchMeta object/display meta.
+ * The filter is not in-place. A system-memory display peer must not force
+ * a tee'd infer branch off memory:NVMM: the sink can stay NVMM while the
+ * src is system memory. The frame is copied, then drawn on the output.
  * process-mode default is CPU (0); GPU (1) uses A3 HIP bbox kernels when
  * nvll_osd_hip_kernels is linked, else CPU fallback. Batch meta is not mutated.
  */
@@ -64,14 +67,15 @@ enum {
 #define DEFAULT_CLOCK_COLOR ((guint)G_MAXUINT)
 
 #define FORMATS "RGBA, NV12, BGRx"
-/* memory:NVMM is required by the unmodified opencv sample: its capsfilter
- * forces that feature into in-place dsexample, so the next element must
- * accept it. System-memory video/x-raw stays the CPU path. */
+/* memory:NVMM is listed first so a peer that accepts both fixates NVMM.
+ * The unmodified opencv sample forces that feature, and a tee after
+ * nvvideoconvert must be able to stay on it. System-memory video/x-raw
+ * stays accepted for the CPU path and for a display capsfilter. */
 #define OSD_CAPS                                                                                   \
-    "video/x-raw, format=(string){ " FORMATS " }, "                                                \
+    "video/x-raw(memory:NVMM), format=(string){ " FORMATS " }, "                                   \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
-    "video/x-raw(memory:NVMM), format=(string){ " FORMATS " }, "                                   \
+    "video/x-raw, format=(string){ " FORMATS " }, "                                                \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]"
 
@@ -659,6 +663,101 @@ static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, Gst
     return GST_FLOW_OK;
 }
 
+static void osd_append_memory(GstCaps *dest, GstStructure *fields, gboolean nvmm)
+{
+    GstCaps *one = gst_caps_new_full(fields, NULL);
+    if (nvmm)
+        gst_caps_set_features(one, 0, gst_caps_features_new("memory:NVMM", NULL));
+    else
+        gst_caps_set_features(one, 0, gst_caps_features_new_empty());
+    gst_caps_append(dest, one);
+}
+
+/* Sink caps stay memory:NVMM when the src peer is system memory, so a tee
+ * does not download every branch. Format and size still follow the other
+ * side. A system-memory-only filter on the sink query is widened so it
+ * cannot strip NVMM. */
+static GstCaps *gst_nvds_osd_transform_caps(GstBaseTransform *base, GstPadDirection direction,
+                                            GstCaps *caps, GstCaps *filter)
+{
+    GstCaps *tmpl;
+    GstCaps *out;
+    GstCaps *allowed;
+    gboolean nvmm_first = TRUE;
+
+    (void)base;
+    tmpl = gst_static_pad_template_get_caps(direction == GST_PAD_SRC ? &sink_tmpl : &src_tmpl);
+    out = gst_caps_new_empty();
+    if (!caps || gst_caps_is_empty(caps) || gst_caps_is_any(caps)) {
+        gst_caps_append(out, gst_caps_ref(tmpl));
+    }
+    else {
+        if (direction == GST_PAD_SINK) {
+            const GstCapsFeatures *feat = gst_caps_get_features(caps, 0);
+            gboolean in_nvmm = feat && gst_caps_features_contains(feat, "memory:NVMM");
+            gboolean filter_wants_nvmm = FALSE;
+            if (filter && !gst_caps_is_any(filter)) {
+                guint fn = gst_caps_get_size(filter);
+                for (guint i = 0; i < fn; i++) {
+                    const GstCapsFeatures *ff = gst_caps_get_features(filter, i);
+                    if (!ff || gst_caps_features_is_any(ff) ||
+                        gst_caps_features_contains(ff, "memory:NVMM")) {
+                        filter_wants_nvmm = TRUE;
+                        break;
+                    }
+                }
+            }
+            nvmm_first = in_nvmm || filter_wants_nvmm;
+        }
+        guint n = gst_caps_get_size(caps);
+        for (guint i = 0; i < n; i++) {
+            const GstStructure *src = gst_caps_get_structure(caps, i);
+            GstStructure *first;
+            GstStructure *second;
+            if (!src)
+                continue;
+            first = gst_structure_copy(src);
+            gst_structure_set_name(first, "video/x-raw");
+            second = gst_structure_copy(first);
+            if (nvmm_first) {
+                osd_append_memory(out, first, TRUE);
+                osd_append_memory(out, second, FALSE);
+            }
+            else {
+                osd_append_memory(out, first, FALSE);
+                osd_append_memory(out, second, TRUE);
+            }
+        }
+    }
+    allowed = gst_caps_intersect_full(out, tmpl, GST_CAPS_INTERSECT_FIRST);
+    gst_caps_unref(out);
+    gst_caps_unref(tmpl);
+    if (filter && direction == GST_PAD_SRC && !gst_caps_is_any(filter)) {
+        GstCaps *wide = gst_caps_copy(filter);
+        guint wn = gst_caps_get_size(wide);
+        for (guint i = 0; i < wn; i++)
+            gst_caps_set_features(wide, i, gst_caps_features_new_any());
+        GstCaps *filtered = gst_caps_intersect_full(allowed, wide, GST_CAPS_INTERSECT_FIRST);
+        gst_caps_unref(wide);
+        gst_caps_unref(allowed);
+        allowed = filtered;
+    }
+    else if (filter) {
+        GstCaps *filtered = gst_caps_intersect_full(allowed, filter, GST_CAPS_INTERSECT_FIRST);
+        gst_caps_unref(allowed);
+        allowed = filtered;
+    }
+    return allowed;
+}
+
+static GstFlowReturn gst_nvds_osd_transform_frame(GstVideoFilter *filter, GstVideoFrame *in_frame,
+                                                  GstVideoFrame *out_frame)
+{
+    if (in_frame->buffer != out_frame->buffer && !gst_video_frame_copy(out_frame, in_frame))
+        return GST_FLOW_ERROR;
+    return gst_nvds_osd_transform_frame_ip(filter, out_frame);
+}
+
 static gboolean gst_nvds_osd_set_info(GstVideoFilter *filter, GstCaps *incaps,
                                       GstVideoInfo *in_info, GstCaps *outcaps,
                                       GstVideoInfo *out_info)
@@ -666,8 +765,12 @@ static gboolean gst_nvds_osd_set_info(GstVideoFilter *filter, GstCaps *incaps,
     (void)filter;
     (void)incaps;
     (void)outcaps;
-    (void)out_info;
     GstVideoFormat fmt = GST_VIDEO_INFO_FORMAT(in_info);
+    if (fmt != GST_VIDEO_INFO_FORMAT(out_info))
+        return FALSE;
+    if (GST_VIDEO_INFO_WIDTH(in_info) != GST_VIDEO_INFO_WIDTH(out_info) ||
+        GST_VIDEO_INFO_HEIGHT(in_info) != GST_VIDEO_INFO_HEIGHT(out_info))
+        return FALSE;
     return fmt == GST_VIDEO_FORMAT_RGBA || fmt == GST_VIDEO_FORMAT_NV12 ||
            fmt == GST_VIDEO_FORMAT_BGRx;
 }
@@ -885,8 +988,10 @@ static void gst_nvds_osd_class_init(GstNvDsOsdClass *klass)
     gst_element_class_add_static_pad_template(element_class, &src_tmpl);
 
     trans->passthrough_on_same_caps = FALSE;
-    trans->transform_ip_on_passthrough = TRUE;
+    trans->transform_ip_on_passthrough = FALSE;
+    trans->transform_caps = GST_DEBUG_FUNCPTR(gst_nvds_osd_transform_caps);
     vfilter->set_info = GST_DEBUG_FUNCPTR(gst_nvds_osd_set_info);
+    vfilter->transform_frame = GST_DEBUG_FUNCPTR(gst_nvds_osd_transform_frame);
     vfilter->transform_frame_ip = GST_DEBUG_FUNCPTR(gst_nvds_osd_transform_frame_ip);
 }
 
@@ -906,8 +1011,11 @@ static void gst_nvds_osd_init(GstNvDsOsd *self)
     self->blur_gie_class_ids = NULL;
     self->blur_bbox = 0;
     self->gpu_fallback_warned = FALSE;
-    gst_base_transform_set_in_place(GST_BASE_TRANSFORM(self), TRUE);
+    gst_base_transform_set_in_place(GST_BASE_TRANSFORM(self), FALSE);
     gst_base_transform_set_passthrough(GST_BASE_TRANSFORM(self), FALSE);
+    /* Default prefer-passthrough puts the downstream system-memory caps
+     * ahead of memory:NVMM, so a tee downloads every branch. */
+    gst_base_transform_set_prefer_passthrough(GST_BASE_TRANSFORM(self), FALSE);
 }
 
 gboolean gst_nvds_osd_register(GstPlugin *plugin)

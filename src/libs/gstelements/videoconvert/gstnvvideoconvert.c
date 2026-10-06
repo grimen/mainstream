@@ -390,10 +390,14 @@ static GstCaps *gst_nvvideoconvert_transform_caps(GstBaseTransform *base, GstPad
             for (guint pass = 0; pass < 2; pass++) {
                 GstStructure *candidate = pass == 0 ? preferred : scalable;
                 for (guint j = 0; j < gst_caps_get_size(ret); j++) {
-                    /* Explicit conversions should keep a device input on the
-                     * device when downstream accepts either memory type. */
-                    guint k =
-                        direction == GST_PAD_SINK && self->disable_passthrough && j < 2 ? 1 - j : j;
+                    /* CUDA-device output (nvbuf-memory-type 2) and explicit
+                     * conversions list memory:NVMM before system memory so a
+                     * tee that accepts both fixates the device surface.
+                     * A video/x-raw capsfilter still selects system memory. */
+                    gboolean prefer_nvmm =
+                        direction == GST_PAD_SINK &&
+                        (self->disable_passthrough || self->nvbuf_memory_type == 2);
+                    guint k = prefer_nvmm && j < 2 ? 1 - j : j;
                     GstCaps *one = gst_caps_new_full(gst_structure_copy(candidate), NULL);
                     gst_caps_set_features(one, 0,
                                           gst_caps_features_copy(gst_caps_get_features(ret, k)));
@@ -409,7 +413,13 @@ static GstCaps *gst_nvvideoconvert_transform_caps(GstBaseTransform *base, GstPad
         ret = out;
     }
     if (filter) {
-        GstCaps *f = gst_caps_intersect(ret, filter);
+        GstCaps *f;
+        /* Keep the NVMM-first order built above. Zig-zag intersection can
+         * put a system-memory structure ahead of the device one. */
+        if (direction == GST_PAD_SINK && self->nvbuf_memory_type == 2)
+            f = gst_caps_intersect_full(ret, filter, GST_CAPS_INTERSECT_FIRST);
+        else
+            f = gst_caps_intersect(ret, filter);
         gst_caps_unref(ret);
         ret = f;
     }
