@@ -254,12 +254,14 @@ def cpu_check() -> None:
     shipped = SHIPPED_CFG.read_text()
     if "resnet18_trafficcamnet_pruned.onnx" not in shipped:
         raise RuntimeError("shipped nvinfer config was rewritten")
-    if "issue-448-appsink-device-tee.patch" not in text:
-        raise RuntimeError("in-file patch notice missing")
-    if "streammux, pgie, nvvidconv2, tee, NULL" not in text:
-        raise RuntimeError("discrete graph is not NVIDIA nvvideoconvert-then-tee")
-    if "streammux, pgie, tee, NULL" in text:
-        raise RuntimeError("discrete appsink tee was re-linked ahead of nvvideoconvert")
+    if "issue-448-appsink-device-tee.patch" in text or "appsink_eos" in text:
+        raise RuntimeError("appsrc paper-over is still present")
+    if "gst_element_link_many (streammux, pgie, nvvidconv2, tee, NULL)" not in text:
+        raise RuntimeError("NVIDIA discrete tee order is missing")
+    if "gst_element_link_many (streammux, pgie, tee, NULL)" in text:
+        raise RuntimeError("discrete tee still leaves the infer branch")
+    if (ROOT / "patches/issue-448-appsink-device-tee.patch").exists():
+        raise RuntimeError("appsrc tee patch is still shipped")
     header = (HERE / "cuda_runtime_api.h").read_text()
     for symbol in ("cudaMalloc", "cudaMemcpy", "cudaFree", "cudaGetDevice", "cudaGetDeviceProperties"):
         if symbol not in header:
@@ -267,8 +269,7 @@ def cpu_check() -> None:
     banned = "NvDsInferParse" + "Issue448Fixed"
     if banned in (HERE / "harness.py").read_text() or banned in text:
         raise RuntimeError("stand-in bbox parser is present")
-    run(["git", "-C", str(ROOT), "apply", "--reverse", "--check", "patches/issue-448-appsink-device-tee.patch"])
-    print("PASS: cpu contract, shipped config unchanged, patch reverses")
+    print("PASS: cpu contract, shipped config unchanged, NVIDIA tee order")
 
 
 def gpu_accept(build: Path) -> None:

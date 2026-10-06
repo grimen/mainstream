@@ -113,16 +113,6 @@ new_sample (GstElement * sink, gpointer * data)
   return GST_FLOW_ERROR;
 }
 
-/* mainstream change (#448): appsink EOS is not delivered as a new-sample.
- * Rebase record: patches/issue-448-appsink-device-tee.patch */
-static void
-appsink_eos (GstElement * sink, gpointer data)
-{
-  (void) data;
-  if (gst_app_sink_is_eos (GST_APP_SINK (sink)))
-    g_print ("EOS received in Appsink********\n");
-}
-
 static gboolean
 bus_call (GstBus * bus, GstMessage * msg, gpointer data)
 {
@@ -678,7 +668,6 @@ main (int argc, char *argv[])
   g_object_set (sink, "sync", FALSE, NULL);
   /* Callback to access buffer and object info. */
   g_signal_connect (appsink, "new-sample", G_CALLBACK (new_sample), NULL);
-  g_signal_connect (appsink, "eos", G_CALLBACK (appsink_eos), NULL);
   /* Set the pipeline to "playing" state */
   g_print ("Now playing: %s\n", input_stream);
   gst_element_set_state (pipeline, GST_STATE_PLAYING);
