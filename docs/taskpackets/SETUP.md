@@ -95,12 +95,12 @@ agent_done = "packet-pr.sh"     # read agent name → map to packet dir → gh p
 issue #N (packet)                ← created 2026-09-17, labeled lane/wave/blocked
   │ spawn-packet A1  →  self-assign "@me" + "▶ started" comment + worktree packet/a1
   ▼
-branch packet/a1  ──commits──►  PR → main(integration/v0.1)  [body: "Closes #N"]
+branch packet/a1  ──commits──►  PR → main  [body: "Closes #N"]
   │                                │
-  │                CI gates (units/linker-oracle/boundary) + cross-family review
+  │                local tests (units/linker-oracle/boundary) + cross-family review
   ▼                                ▼
-merge (squash → integration/v0.1)  → issue #N AUTO-CLOSES
-                                     integration → main fast-forwarded by A8
+merge (squash → main)             → issue #N closes
+                                     (main is the default branch, so Closes auto-closes)
 ```
 
 Rules that make it work:

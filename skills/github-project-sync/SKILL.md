@@ -20,8 +20,8 @@ Do not close #55 unless they say so.
 | Event | Issue | PR | Project Status |
 |---|---|---|---|
 | Start work | assign `@me`, `packet` label, start comment | — | **In progress** |
-| PR opened | comment with PR URL | body has `Closes #<N>` and `Refs #55`; base `integration/v0.1` | **In review** |
-| Squash-merged | PATCH `state=closed` (default branch is `main`, Closes will not auto-close) | merged | **Done** |
+| PR opened | comment with PR URL | body has `Closes #<N>` and `Refs #55`; base `main` | **In review** |
+| Squash-merged | confirm the issue closed (`main` is the default branch, so `Closes` auto-closes). If it stayed open, PATCH `state=closed`. Do not close #55. | merged | **Done** |
 | Blocked | comment why | — | **Halted** |
 | Parked / `Box=n` / P3 later | leave open | — | **Backlog** |
 

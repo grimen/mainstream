@@ -29,7 +29,7 @@ git -C "$fixture" config user.email lint-scope@example.invalid
 git -C "$fixture" config user.name 'Lint scope test'
 git -C "$fixture" add .
 git -C "$fixture" commit -qm baseline
-git -C "$fixture" branch integration/v0.1
+git -C "$fixture" branch -f main
 git -C "$fixture" checkout -qb packet/test
 
 printf '\nint vendor_added( void ){return 2;}\n' >> "$fixture/src/libs/vendor.c"
@@ -119,10 +119,10 @@ if sh "$fixture/tools/lint.sh" lint > "$fixture/bad.out" 2>&1; then
     echo 'lint accepted a malformed changed additive file' >&2
     exit 1
 fi
-git -C "$fixture" branch -D integration/v0.1 >/dev/null
+git -C "$fixture" branch -D main >/dev/null
 if sh "$fixture/tools/lint.sh" lint > "$fixture/no-base.out" 2>&1; then
-    echo 'lint accepted a checkout without an integration base' >&2
+    echo 'lint accepted a checkout without a main base' >&2
     exit 1
 fi
-grep -Fq 'lint needs integration/v0.1' "$fixture/no-base.out"
+grep -Fq 'lint needs main' "$fixture/no-base.out"
 echo 'lint scope contract: ok'

@@ -6,7 +6,7 @@ description: >
   changelog”, “feature checklist”, “what’s missing vs DeepStream”, “dump
   DeepStream docs”, or runs /deepstream-parity. Re-fetch versioned NVIDIA docs,
   diff against the last dump, restamp date/version tags, and rescore mainstream
-  from integration/v0.1 plus packet issues. Never vendor NVIDIA HTML into git;
+  from main plus packet issues. Never vendor NVIDIA HTML into git;
   never dump EULA binaries.
 ---
 
@@ -16,7 +16,7 @@ Living checklist: `docs/PARITY.md`. Catalog: `docs/parity/SOURCES.md`. Events: `
 
 New in-scope PARITY leaf → a **story** under the section epic (do not file one issue per tiny leaf; do not duplicate #154–#158). Every story: Effort, Box, AMD, **Priority (P0–P3)**, Parent epic, Refs #55. Priority is pipeline-unblock class on GitHub issues + `docs/parity/ISSUES.md`, not a RICE score and not a PARITY leaf column. Do not invent Reach/Impact numbers.
 
-Work in a worktree from `origin/integration/v0.1`. Do not edit `includes/` or the two seam headers. Do not implement missing features in the same turn unless the user asked.
+Work in a worktree from `origin/main`. Do not edit `includes/` or the two seam headers. Do not implement missing features in the same turn unless the user asked.
 
 ## Status vocabulary
 
@@ -44,7 +44,7 @@ Never write “use X instead” on a near-impossible row — that means the row 
 - OUT-v1 is only NVIDIA products/tools/removed APIs we are not wrapping (TAO the product, Graph Composer, RIVA ASR, sample-app zoos). Gst element names with a portable backend are `planned`.
 - **DeepStream Libraries** (section 12): the `deepstream_libraries-*.whl` CUDA meta-installer is not shipped. Map each module API: CV-CUDA (Apache-2.0) → HIP `cvcuda.*`; nvImageCodec (Apache-2.0) → turbojpeg/libtiff/OpenCV/VA (not CUDA nvJPEG extras); PyNvVideoCodec (MIT wrapper, Video Codec SDK underneath) → VCN/VA / `nvv4l2*` Python. Do not treat the bundle as a single out-v1 blob.
 - Evidence is a path, test, or issue. Empty evidence is not `done`.
-- Score from `integration/v0.1` + open packet issues, not from stale `docs/STATUS.md`.
+- Score from `main` + open packet issues, not from stale `docs/STATUS.md`.
 
 ## Dump (never commit the cache)
 
@@ -80,7 +80,7 @@ When NVIDIA ships 9.2 / 10.0: dump a **new** cache directory. Do not overwrite 9
 
 Walk, in order:
 
-1. `src/libs/` and `src/libs/gstelements/` on `origin/integration/v0.1`.
+1. `src/libs/` and `src/libs/gstelements/` on `origin/main`.
 2. `tests/` (unit + `tests/apps/*` live EOS).
 3. Open GitHub issues labeled `packet` (holes such as #154–#158).
 4. `docs/audit/BOUNDARY.md` GREEN/YELLOW/RED/OUT and `docs/audit/CLOSED-SET.md`.
@@ -90,7 +90,7 @@ Update lifecycle/completeness/evidence. Refresh the PARITY.md header stamps:
 ```
 NVIDIA baseline: DeepStream <ver>  (git tag, date)
 Docs dump:       YYYY-MM-DD  cache ~/.cache/mainstream/deepstream-docs/<ver>
-Mainstream tree: integration/v0.1 @ <short-sha>
+Mainstream tree: main @ <short-sha>
 Last scored:     YYYY-MM-DD
 ```
 

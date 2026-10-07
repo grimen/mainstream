@@ -1,4 +1,4 @@
-# Project Status — 2026-09-20
+# Project Status — 2026-10-07
 
 **One-page state of the world.** Read this first if you're landing on the repo cold.
 Maintained by A8. Update on every milestone.
@@ -7,9 +7,11 @@ Maintained by A8. Update on every milestone.
 
 ## Where we are
 
-**Phase: hardware week on this RX 7900 XT.** `integration/v0.1` is the merge bar
-(tip `a6d4222`). Local `cmake` / `ctest` on this AMD box is the pre-1.0 referee —
-GitHub `cpu-ci` is not.
+**Phase: hardware week on this RX 7900 XT.** `main` is the merge bar.
+On 2026-10-07 `integration/v0.1` was fast-forwarded onto `main` at `5c90e346`.
+New packet branches and pull requests target `main`. `integration/v0.1` stays
+at that commit and is not the pull-request base. Local `cmake` / `ctest` on
+this AMD box is the pre-1.0 referee — GitHub `cpu-ci` is not.
 
 Dev box: Minisforum UM890 Pro (Ryzen 9 8945HS, Radeon 780M gfx1103) + **XFX RX 7900 XT**
 eGPU on OCuLink/GPP (gfx1100). ROCm 7.2.4, HIP 7.2, Mesa 26.2.2, libva 1.24,
@@ -75,7 +77,7 @@ Do not edit `includes/`, `nvbufsurface_va.h`, or `provider.h`. Do not close #9 o
 | Fork-and-transplant (not clean-room, not translation layers) | SPEC §1 |
 | DS 9.1 API baseline | SPEC §2 |
 | ROCm-first, Intel-ready (VA-API core + provider interfaces) | SPEC §2 |
-| `integration/v0.1` is the merge bar on this 7900 XT | AGENTS.md |
+| `main` is the merge bar on this 7900 XT (was `integration/v0.1` through 2026-10-07) | AGENTS.md |
 | Local cmake/ctest is the pre-1.0 referee (not GitHub cpu-ci) | AGENTS.md session rules 5, 7 |
 | Frozen: `includes/`, `nvbufsurface_va.h`, `provider.h` | CODEOWNERS + #22 |
 | Project name: `mainstream` (pending legal) | SPEC §16 / ecosystem NOTES §3 |
@@ -90,8 +92,8 @@ If they matter for continuity, cut them into decision records (A8's call).
 ## Repository state
 
 ```
-main              = NVIDIA v9.1.0 (full history) + our commits (linear, replayable)
-integration/v0.1  = merge bar; 72 squash-merged PRs; tip a6d4222 (#128)
+main              = merge bar; former integration/v0.1 history through 5c90e346 (#785)
+integration/v0.1  = previous merge bar, same history through 5c90e346; do not open new PRs against it
 abi/              = 9 symbol goldens (128 symbols; linker-oracle). No nvbufsurface.sym yet.
 docs/             = spec, audit, research, packets, legal, plans, decision records
 tools/            = boundary-guard, linker-oracle, goldens, spawn-packet, generators, spike/interop
@@ -100,7 +102,7 @@ tools/            = boundary-guard, linker-oracle, goldens, spawn-packet, genera
 
 ## Scoreboard
 
-- **72 PRs** squash-merged onto `integration/v0.1` (hardware week on this **RX 7900 XT**)
+- **2026-09-20 snapshot:** 72 PRs had been squash-merged onto `integration/v0.1` (hardware week on this **RX 7900 XT**)
 - **1 open PR:** #88 test1-run (unmodified deepstream-test1 EOS) — parked until dummy EOS holds
 - Open tracking: #85 (test1-run), #33 + #55 (Claude-lane reviews), #7 (T4 goldens), #9 (A8 continuous)
 - Local cmake/ctest on this box is the pre-1.0 referee; do not wait on GitHub `cpu-ci`

@@ -11,14 +11,14 @@ case "${1:-lint}" in
     *) echo "usage: tools/lint.sh [fmt|lint]" >&2; exit 2 ;;
 esac
 
-# Compare the packet with its integration merge base. Include working-tree and
-# untracked files so local lint runs before a commit as well as after it.
-if git rev-parse --verify --quiet refs/remotes/origin/integration/v0.1 >/dev/null; then
-    base_ref=origin/integration/v0.1
-elif git rev-parse --verify --quiet refs/heads/integration/v0.1 >/dev/null; then
-    base_ref=integration/v0.1
+# Compare the packet with its pull-request base (main). Include working-tree
+# and untracked files so local lint runs before a commit as well as after it.
+if git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+    base_ref=origin/main
+elif git rev-parse --verify --quiet refs/heads/main >/dev/null; then
+    base_ref=main
 else
-    echo 'lint needs integration/v0.1 (local or origin tracking ref)' >&2
+    echo 'lint needs main (local or origin tracking ref)' >&2
     exit 2
 fi
 base_commit=$(git merge-base HEAD "$base_ref") || {

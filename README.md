@@ -8,12 +8,12 @@ NvMOT, pyds — on AMD ROCm first, Intel next.
 
 > ⚠️ **This is an experiment.** Tier-0 (CPU) and hardware-week v1 (VA/HIP surfaces,
 > convert, mux, encode, OSD, MIGraphX smoke, SORT/ByteTrack) are on
-> `integration/v0.1`. Full DeepStream sample apps are not drop-in yet.
+> `main`. Full DeepStream sample apps are not drop-in yet.
 > Expect churn, breaking changes, and course corrections.
 
 | | |
 |---|---|
-| **Status** | Hardware week v1 on `integration/v0.1` → [STATUS.md](docs/STATUS.md) |
+| **Status** | Hardware week v1 on `main` → [STATUS.md](docs/STATUS.md) |
 | **Approach** | fork-and-transplant: NVIDIA's Apache-2.0 sources (upstream history preserved, `v9.1.0`) + portable backends — VA-API/DMABUF memory, HIP compute, MIGraphX/ORT inference |
 | **Queue** | [task packets](docs/taskpackets/README.md) · [issues](../../issues) |
 

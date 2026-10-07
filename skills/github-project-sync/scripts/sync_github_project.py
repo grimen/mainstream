@@ -264,9 +264,9 @@ def children_from_body(body: str) -> list[int]:
 def open_review_issues(repo: str) -> set[int]:
     """Issue numbers an open PR is recorded as closing.
 
-    GitHub leaves closingIssuesReferences empty until the PR has targeted
-    the default branch at least once, so a PR onto integration/v0.1 does
-    not count until that link exists.
+    GitHub fills closingIssuesReferences when the PR targets the default
+    branch. New pull requests target main, so the link is present. A PR
+    that only ever targeted integration/v0.1 stays empty until retargeted.
     """
     prs = gh_json(
         [
