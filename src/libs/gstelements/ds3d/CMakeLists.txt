@@ -48,6 +48,22 @@ if(CMAKE_HIP_COMPILER)
     target_link_libraries(gstelements_ds3d PUBLIC hip::host)
     set_target_properties(gstelements_ds3d PROPERTIES LINKER_LANGUAGE CXX
                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+
+    # Stock deepstream-3d-lidar-sensor-fusion dlopens this name itself.
+    set(_lidar_loader
+        ${CMAKE_SOURCE_DIR}/../src/utils/ds3d/dataloader/lidarsource/lidar_file_source_impl.cpp)
+    add_library(nvds_lidarfileread SHARED ${_lidar_loader} lidar_cuda/lidar_cuda_hip.cpp)
+    target_compile_features(nvds_lidarfileread PRIVATE cxx_std_17)
+    target_compile_definitions(nvds_lidarfileread PRIVATE NDEBUG)
+    set_source_files_properties(${_lidar_loader} PROPERTIES COMPILE_OPTIONS "-w")
+    target_include_directories(nvds_lidarfileread BEFORE PRIVATE
+                               ${CMAKE_CURRENT_SOURCE_DIR}/lidar_cuda
+                               ${CMAKE_SOURCE_DIR}/../includes
+                               ${CMAKE_SOURCE_DIR}/../src/utils)
+    target_link_libraries(nvds_lidarfileread PRIVATE gstelements_ds3d hip::host)
+    set_target_properties(nvds_lidarfileread PROPERTIES
+                          LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib
+                          BUILD_RPATH "/opt/rocm/lib")
 endif()
 
 add_library(gstnvds3d MODULE plugin.c)
