@@ -1,7 +1,7 @@
 # Parity dump sources
 
 **NVIDIA baseline:** DeepStream 9.1.0 (`v9.1.0`, published 2026-07-14)
-**Dump fetched:** 2026-09-20T22:12:42Z
+**Dump fetched:** 2026-10-05T21:14:29Z
 **Cache (not in git):** `~/.cache/mainstream/deepstream-docs/9.1/`
 **Dump script:** `.grok/skills/deepstream-parity/scripts/dump-deepstream-docs.sh`
 **Result:** 54 ok / 0 fail

@@ -1,5 +1,38 @@
 # Parity dump / score changelog
 
+## 2026-10-06 — plug-and-play inventory is the three app trees
+
+Every program under `src/apps/sample_apps` (35), `src/apps/reference_apps` (11), and `src/apps/tao_apps` (8 C apps and 6 Python apps) is in the §9 inventory. `common/` is not an app. A row is `done · full` only when that NVIDIA source runs unchanged.
+
+- The grouped TAO row is now one row per program, each citing its NVIDIA source file. Both nvOCDR apps are `planned · none` (#769). The other TAO programs stay `progress · partial` from the #474 EOS runs (#770).
+- Depth, NVLink, lidar fusion, and the vLLM sample cite `deepstream-3d-depth-camera`, `deepstream-multigpu-nvlink-test`, `deepstream-3d-lidar-sensor-fusion`, and `deepstream-vllm-plugin`.
+- `reference_apps/pyservicemaker_sample_apps` is the analytics pair (#443) and the audio pair (#472), flow and pipeline. Service Maker rows #444 and #469 are `src/service-maker`, not that directory.
+- Counted element leaves are unchanged (122 / 11 / 6 / 1 / 5). The app table is outside that count.
+
+## 2026-10-05 — unmodified app bar
+
+An app is `done · full` only when the NVIDIA source runs unchanged against Mainstream. EOS ctests that patch `src/apps`, link a CUDA/TensorRT stub, or wrap the process do not meet that bar. Python samples in `deepstream_python_apps` are the same bar and come after the C apps.
+
+- Counted leaves: **122 `done · full`**, **11 `done · partial`**, **6 `progress · partial`** (test1 dummy, test1 YOLO, test2, test3, test4, test5/`deepstream-app`), **1 planned** (#7), **5 out-v1**, **145** leaves. Effort S 11, M 3, L 2, XL 2.
+- §9 app table is not in the 145. 41 EOS ctests stay recorded. None is an unmodified stock build. Lidar sensor-fusion (#762) and the vLLM sample (#763) moved from app-level out-v1 to `planned · none`. Section 13 still holds the product rows.
+- Stories, not implementation: #752 NVMM caps, #753 file-loop EOS, #754 tee residency, #755 jpegdec, #756 appsink EOS, #757 upstream deepstream-app/test5, #758 stock link, #759 revert eight app edits, #760 RealSense, #761 NVLink, #762 lidar app, #763 vLLM sample. Python epic #179 reopened: #764 no hook, #765 platform_info, #766 remaining samples, #767 CuPy.
+
+## 2026-10-05 — rescore against DeepStream 9.1 docs and source
+
+The same-day entry below scored from closed GitHub issues. This entry replaces that score. Comparison was the 9.1 plugin HTML in `~/.cache/mainstream/deepstream-docs/9.1/`, frozen `includes/`, Apache `src/gst-plugins`, and `src/libs` on `integration/v0.1` @ `4f6271da`. No new features were implemented. Closed stories were not reopened.
+
+- **128 `done · full`**, **11 `done · partial`**, **1 `planned · none`** ([#7](https://github.com/grimen/mainstream/issues/7) T4 goldens, Box=n), **5 `out-v1`**, **145** leaves. One new leaf: `NvBufSurfaceGetDeviceInfo` (returns unknown without probing).
+- Partial: old-mux Gst properties (also absent from Apache `gst-nvmultistream2`); new-mux FPS keys parsed and unused; tiler `square-seq-grid`; `nvv4l2decoder` SEI / full-frame / frame-type stored unread; NvDCF bbox unclipping and re-association; `nvmsgbroker` `comp-id` / `new-api` / `sleep-time`; DS3D custom libs not loaded; `nvinferserver` health-probe only; CV-CUDA outside `OPERATOR_CENSUS.md`; PyNvVideoCodec beyond H.264 host frames.
+- Kept full where the portable job matches the doc: buffer copy/map/transform (including `2Raw`, `MemSet`, `SyncObjFromFile`), nvinfer ONNX/MIGraphX (TensorRT loaders rejected as packaging), analytics' four groups, encoder property names, NvDeepSORT histogram/ONNX ReID, MaskTracker mask IoU. §9 app table is unchanged (41 accepted, #463, #475).
+- Spec gaps are listed in `docs/PARITY.md` and are not re-filed on this pass.
+
+## 2026-10-05 — rescore against integration/v0.1 @ 4f6271da
+
+- Docs dump refreshed (54/0). Baseline stays DeepStream 9.1.0. The `v9.1.0` release page also hosts develop-only 9.1.1 packages. Public release notes have no 9.1.1 feature list, and no new leaf was added for it.
+- Element leaves #300–#390, plus #279 MapNvmmBuffer, #280 UYVY, #281 mux NTP, #282/#534 test3, and #283 pyds, are closed. PARITY still had the 2026-09-21 scoreboard (40 full / 91 partial / 1 progress / 5 planned).
+- Rescored sections 1–13 from those closures and the tree: **138 `done · full`**, **1 `planned · none`** ([#7](https://github.com/grimen/mainstream/issues/7) T4 goldens, Box=n), **5 `out-v1`**, **144** leaves. `done · full` means the portable v1 contract on this AMD box. CV-CUDA and PyNvVideoCodec are the named subsets in `OPERATOR_CENSUS.md` and `pynvvideocodec`, not the whole upstream surface.
+- §9 records epic #427: 41 unmodified apps accepted on this box. Still open: #463 anomaly, #475 hardware-bound / out-v1 tracking. Those app rows are not in the 144.
+
 ## 2026-09-21 — one story per done · partial leaf (#299)
 
 - Board Ready (~30) did not match 91 `done · partial` leaves because remainders were 12 epic-grouped stories (#286–#297).

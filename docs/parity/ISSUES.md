@@ -29,36 +29,78 @@ P0 spine (#154 → #156 → #155 → #157) is **closed**. Target is `done · ful
 | [#169](https://github.com/grimen/mainstream/issues/169) | §1 Memory | P1 | #300–#315 (16) · #279 MapNvmm |
 | [#170](https://github.com/grimen/mainstream/issues/170) | §2 Metadata | P2 | #316–#320 (5) |
 | [#171](https://github.com/grimen/mainstream/issues/171) | §3 Inference | P1 | #321–#332 (12) |
-| [#172](https://github.com/grimen/mainstream/issues/172) | §4 Stream graph | P1 | #333–#345 (13) · #281 mux NTP |
-| [#173](https://github.com/grimen/mainstream/issues/173) | §5 Convert/OSD/analytics | P1 | #346–#359 (14) · #280 UYVY |
-| [#174](https://github.com/grimen/mainstream/issues/174) | §6 Codecs | P1 | #360–#365 (6) |
+| [#172](https://github.com/grimen/mainstream/issues/172) | §4 Stream graph | P0 | #333–#345 (13) · #281 mux NTP · #753 file-loop EOS |
+| [#173](https://github.com/grimen/mainstream/issues/173) | §5 Convert/OSD/analytics | P0 | #346–#359 (14) · #280 UYVY · #754 tee residency |
+| [#174](https://github.com/grimen/mainstream/issues/174) | §6 Codecs | P0 | #360–#365 (6) · #752 NVMM caps · #755 jpegdec |
 | [#175](https://github.com/grimen/mainstream/issues/175) | §7 Tracking | P2 | #366–#369 (4) |
 | [#176](https://github.com/grimen/mainstream/issues/176) | §8 Messaging | P2 | #370–#375 (6) |
 | [#177](https://github.com/grimen/mainstream/issues/177) | §9 Apps | P2 | #376–#379 (4) · #282 same-shape test3 · #534 unmodified test3 · #7 T4 |
 | [#178](https://github.com/grimen/mainstream/issues/178) | §10 REST/IoT | P2 | #380–#384 (5) |
-| [#179](https://github.com/grimen/mainstream/issues/179) | §11 Python | P2 | #385–#386 (2) · #283 official pyds |
+| [#179](https://github.com/grimen/mainstream/issues/179) | §11 Python | P1 | #385–#386 (2) · #283 official pyds · #764–#767 unmodified python apps |
 | [#180](https://github.com/grimen/mainstream/issues/180) | §12 DeepStream Libraries | P2 | #387–#390 (4) |
 
-## Open holes (reuse)
+## Open holes (2026-10-05)
 
 | Pri | Issue | Effort | Box | AMD |
 |---|---:|---|---|---|
 | P3 | [#7](https://github.com/grimen/mainstream/issues/7) T4 goldens | XL | **n** | not this PC |
+| P2 | [#463](https://github.com/grimen/mainstream/issues/463) anomaly app | M | gpu | unmodified `reference_apps/anomaly`; harness not merged |
+| P3 | [#475](https://github.com/grimen/mainstream/issues/475) hardware-bound tracking | — | **n** | children #760 #761 #762 #763 |
 
-Process (not PARITY leaves): [#9](https://github.com/grimen/mainstream/issues/9) A8 continuous · [#33](https://github.com/grimen/mainstream/issues/33) / [#55](https://github.com/grimen/mainstream/issues/55) Claude-lane deep review gate.
+## Unmodified app bar (2026-10-05)
 
-## Current `planned` / `progress` leaves
+Every program under `sample_apps`, `reference_apps`, and `tao_apps` runs unchanged, then `deepstream_python_apps` runs unchanged. Closed stories #431–#474 are not reopened. These are the new stories:
 
 | Pri | Issue | Parent | Effort | Box | Title |
 |---|---:|---:|---|---|---|
-| P2 | #280 | #173 | S | gpu | UYVY HIP convert (8-bit 4:2:2) |
-| P2 | #281 | #172 | M | cpu | mux adaptive-batching + sync-inputs NTP pacing |
+| P0 | #752 | #174 | M | gpu | `nvv4l2decoder` advertises `memory:NVMM` |
+| P0 | #753 | #172 | S | gpu | `nvurisrcbin` file-loop still emits EOS |
+| P0 | #754 | #173 | M | gpu | stock tee stays on NVMM |
+| P1 | #755 | #174 | S | gpu | `nvjpegdec` for the stock image-decode app |
+| P1 | #756 | #427 | S | cpu | appsink EOS matches the stock callback |
+| P1 | #757 | #427 | L | gpu | upstream `deepstream-app` and test5 |
+| P1 | #758 | #427 | L | cpu | stock app link, no per-test CUDA/TRT stub |
+| P1 | #759 | #427 | M | cpu | revert eight in-tree app edits (blocked on #752–#755) |
+| P3 | #760 | #427 | M | n | RealSense depth camera |
+| P3 | #761 | #427 | L | n | multi-GPU NVLink |
+| P3 | #762 | #427 | XL | gpu | lidar sensor-fusion app |
+| P3 | #763 | #427 | XL | n | vLLM plugin sample |
+| P1 | #764 | #179 | M | gpu | python samples, no caps hook (blocked on #752) |
+| P2 | #765 | #179 | S | cpu | `platform_info.py` CUDA query |
+| P2 | #766 | #179 | M | gpu | redaction, RTSP-in-out, segmask |
+| P3 | #767 | #179 | L | gpu | CuPy imagedata sample |
+| P1 | #770 | #427 | L | gpu | every `tao_apps` program, unmodified (blocked on #758, #769) |
+| P2 | #769 | #427 | M | gpu | nvOCDR C and Python apps |
 
-[#279](https://github.com/grimen/mainstream/issues/279), [#282](https://github.com/grimen/mainstream/issues/282), and [#283](https://github.com/grimen/mainstream/issues/283) are rescored `done · partial` in PARITY.md. #282 and #283 are closed at their accepted packet scope; #534 tracks test3’s remaining unmodified-app gap.
+#179 was reopened for #764–#767. #177 stays open for #7 and the test1–test5 progress rows.
+
+Process (not PARITY leaves): [#55](https://github.com/grimen/mainstream/issues/55) deep-review gate. #9 and #33 are closed. Epics open for this bar: #172 (#753), #173 (#754), #174 (#752, #755), #177 (#7), #179 (#764–#767), #427 (#463, #475, #756–#763, #769, #770).
+
+## Spec gaps after the 2026-10-05 docs/source rescore
+
+These leaves are `done · partial` in `docs/PARITY.md`. The closed stories are not reopened, and this pass did not file replacements. CV-CUDA exclusions stay unfiled as a set (`OPERATOR_CENSUS.md`), not one issue per operator.
+
+| Leaf | Effort | Box | Gap |
+|---|---|---|---|
+| `NvBufSurfaceGetDeviceInfo` | S | cpu | returns unknown driver/platform; no probe |
+| `nvstreammux` classic props | S | gpu | six old-mux Gst properties absent (also absent from Apache `gst-nvmultistream2`) |
+| New mux config FPS keys | S | cpu | parsed, not applied: overall max/min fps, max-fps-control, per-source fps |
+| `nvmultistreamtiler` | S | gpu | `square-seq-grid` not installed |
+| `nvv4l2decoder` | S | gpu | SEI type 5, `sei-uuid`, full-frame, frame-type stored unread |
+| NvDCF | M | gpu | bbox unclipping and target re-association absent |
+| `nvmsgbroker` | S | cpu | `comp-id`, `new-api`, `sleep-time` absent |
+| DS3D filter / bridge / mixer | L | gpu | alignment, depth2point, video databridge, multisensor mixer not loaded |
+| `nvinferserver` | M | gpu | local ONNX; `grpc.url` is a health probe |
+| CV-CUDA | XL | gpu | public operator index outside the HWC census |
+| PyNvVideoCodec | M | gpu | HEVC, AV1, device frames, ThreadedDecoder |
+
+## Current `planned` / `progress` leaves
+
+The only `planned` element leaf is T4 goldens in §9 ([#7](https://github.com/grimen/mainstream/issues/7)). Counted `progress · partial` leaves are test1 (both rows), test2, test3, test4, and test5 / `deepstream-app` (#757, #758). #279, #280, #281, #282, #283, #534, and #300–#390 stay closed. App-table gaps are #463, #752–#767, #769, and #770, recorded in PARITY §9 and not in the 145.
 
 ## Filed remainder story index (`done · partial` → `done · full`)
 
-This is the initial #300–#390 roster, not a list of currently open issues. #369, #381, and #383 now score `done · full`; #382, #384, #385, and #386 were reopened because their full acceptance remains unfinished. #279, #282, and #283 now have partial implementations; #534 tracks the unmodified test3 gap. #286–#297 closed as superseded.
+Historical roster from the 2026-09-21 split. The issues below are closed. The 2026-10-05 docs/source rescore moved some of those surfaces back to `done · partial` in PARITY without reopening them. #286–#297 stay closed as superseded. Do not treat this table as the open set.
 
 | Pri | Issue | Parent | Effort | Box | Title |
 |---|---:|---:|---|---|---|
