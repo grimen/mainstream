@@ -2,6 +2,7 @@
 add_subdirectory(ms_cudart)
 add_subdirectory(nvds_meta)
 add_subdirectory(nvdsgst_meta)
+add_subdirectory(nvocdr)
 add_subdirectory(gst_helper)
 add_subdirectory(bufferpool)
 add_subdirectory(tracker/iou)
