@@ -13,7 +13,7 @@ NvMOT, pyds — on AMD ROCm first, Intel next.
 
 | | |
 |---|---|
-| **Status** | Hardware week v1 on `main` → [STATUS.md](docs/STATUS.md) |
+| **Status** | Hardware week v1 on `main` → [STATUS.md](docs/STATUS.md). No release tag. |
 | **Approach** | fork-and-transplant: NVIDIA's Apache-2.0 sources (upstream history preserved, `v9.1.0`) + portable backends — VA-API/DMABUF memory, HIP compute, MIGraphX/ORT inference |
 | **Queue** | [task packets](docs/taskpackets/README.md) · [issues](../../issues) |
 
@@ -21,19 +21,18 @@ NvMOT, pyds — on AMD ROCm first, Intel next.
 
 ## Roadmap
 
-You are here: **Phase 0 done · hardware-week v1 on the UM890 Pro + 7900 XT eGPU.**
-Wall-clock target: Phase-2 PoC in ~6–8 weeks once the box exists. Full plan: [SPEC §11](docs/SPEC.md#11-implementation-phases).
+You are here: **hardware-week v1 on `main`.** Pull requests target `main`. Full plan: [SPEC §11](docs/SPEC.md#11-implementation-phases). Feature score: [PARITY.md](docs/PARITY.md).
 
 | Phase | Status | Goal / exit |
 |---|---|---|
 | **0 — De-risk & audit** | **done** | EULA boundary, spec, packets, CI skeleton |
-| **1 — Portable core** | **CPU done** · GPU half next | `libnvds_meta`, tracker, provider core, goldens, pyds-lite. Remaining: `NvBufSurface` over VA ([#34](https://github.com/grimen/mainstream/issues/34)) |
-| **2 — First end-to-end** | next (hardware-gated) | Decode → mux → nvinfer (MIGraphX) on AMD; metadata golden-diff vs NVIDIA T4 |
-| **3 — Parity** | later | Muxer parity, SORT/ByteTrack, ROI/secondary infer, OSD, broader pyds |
-| **4 — I/O, Intel, Savant** | later | Encode, msgbroker, OpenVINO, `deepstream-app`, Savant pipelines |
-| **5 — Hardening** | later | Stress, leaks, ROCm matrix, docs, production-ready |
+| **1 — Portable core** | **done on this box** | `libnvds_meta`, tracker, provider, `NvBufSurface` over VA, pyds-lite |
+| **2 — First end-to-end** | **landed here** | Decode → mux → nvinfer (MIGraphX) on the 7900 XT. NVIDIA golden-diff is still [#7](https://github.com/grimen/mainstream/issues/7) |
+| **3 — Parity** | **in progress** | 2026-10-05 score: 122 of 145 element leaves `done · full`. See [PARITY.md](docs/PARITY.md) |
+| **4 — I/O, Intel, Savant** | **partial** | Encode and msgbroker landed. Intel, Savant, and unmodified sample apps are not drop-in |
+| **5 — Hardening** | later | Stress, leaks, ROCm matrix, production-ready |
 
-**Critical path from here:** AMD box → [S: VA↔HIP spike](docs/taskpackets/S-interop-spike.md) → [B1 NvBufSurface](docs/taskpackets/B1-nvbufsurface-va.md) → B2–B6. Parked: Claude reviews ([#33](https://github.com/grimen/mainstream/issues/33)). Go-public: counsel L2-2/L2-3 ([DR-001](docs/GO-PUBLIC.md)).
+**Still open:** [#7](https://github.com/grimen/mainstream/issues/7) T4 goldens, [#55](https://github.com/grimen/mainstream/issues/55) review gate, app-verification leftovers [#760](https://github.com/grimen/mainstream/issues/760) / [#761](https://github.com/grimen/mainstream/issues/761) / [#763](https://github.com/grimen/mainstream/issues/763) under [#427](https://github.com/grimen/mainstream/issues/427), and tracking-only [#475](https://github.com/grimen/mainstream/issues/475). Go-public: counsel L2-2/L2-3 ([DR-001](docs/GO-PUBLIC.md)).
 
 ## Links
 

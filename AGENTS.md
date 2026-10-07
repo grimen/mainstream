@@ -5,7 +5,7 @@
 
 **What:** hardware-neutral DeepStream-compatible runtime (fork of NVIDIA's Apache-2.0
 DeepStream 9.1 sources + portable backends: VA-API/DMABUF, HIP, MIGraphX).
-**Status:** Tier-0 complete (CI green). B-wave waits on AMD hardware. See `docs/STATUS.md`.
+**Status:** hardware-week v1 is on `main`. Pull requests target `main`. See `docs/STATUS.md`.
 
 ## Your session rules
 

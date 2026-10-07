@@ -7,17 +7,18 @@ Maintained by A8. Update on every milestone.
 
 ## Where we are
 
-**Phase: hardware week on this RX 7900 XT.** `main` is the merge bar.
-On 2026-10-07 `integration/v0.1` was fast-forwarded onto `main` at `5c90e346`.
-New packet branches and pull requests target `main`. `integration/v0.1` stays
-at that commit and is not the pull-request base. Local `cmake` / `ctest` on
-this AMD box is the pre-1.0 referee — GitHub `cpu-ci` is not.
+**Phase: hardware week on this RX 7900 XT.** `main` is the only long-lived branch and the merge bar.
+On 2026-10-07 `integration/v0.1` was fast-forwarded onto `main` at `5c90e346` and the branch was deleted.
+New packet branches and pull requests target `main`. This repo has no git tag and no GitHub Release.
+Local `cmake` / `ctest` on this AMD box is the pre-1.0 referee — GitHub `cpu-ci` is not.
 
 Dev box: Minisforum UM890 Pro (Ryzen 9 8945HS, Radeon 780M gfx1103) + **XFX RX 7900 XT**
 eGPU on OCuLink/GPP (gfx1100). ROCm 7.2.4, HIP 7.2, Mesa 26.2.2, libva 1.24,
 MIGraphX 7.2.3. Dual render nodes (`renderD128` / `renderD129`).
 
 ## What's done
+
+The table below is the 2026-09-20 hardware-week snapshot. Later landings are scored in [`docs/PARITY.md`](PARITY.md).
 
 | Layer | State | PRs (SHA) |
 |---|---|---|
@@ -60,15 +61,16 @@ MIGraphX 7.2.3. Dual render nodes (`renderD128` / `renderD129`).
 
 ## What's next (and what blocks it)
 
-| Item | Blocked by | Issue |
+| Item | Notes | Issue |
 |---|---|---|
-| Unmodified `deepstream-test1` host EOS | skip until dummy EOS actually holds locally | PR **#88** / **#85** |
-| Claude-lane deep reviews (Tier-0 GLM PRs) | review lane; follow-ups tracked separately | **#33**, **#55** |
 | A6 T4 NVIDIA golden corpus | not this GPU; do not block AMD work | **#7** |
-| A8 architect / reviewer | continuous role | **#9** |
+| Follow-up deep-review findings | pre-release gate | **#55** |
+| App-verification leftovers | RealSense camera, two GPUs on xGMI, vLLM service | **#760**, **#761**, **#763** (epic **#427**) |
+| Hardware-bound and out-v1 apps | tracking only | **#475** |
+| Apps and bindings epic | stays open while **#7** is open | **#177** |
 | go-public flip | counsel L2-2 + L2-3 (DR-001) — **not claimed** | docs/GO-PUBLIC.md |
 
-Do not edit `includes/`, `nvbufsurface_va.h`, or `provider.h`. Do not close #9 or #55.
+#9, #33, #34, #85, and #88 are closed. No pull request is open. Do not edit `includes/`, `nvbufsurface_va.h`, or `provider.h`. Do not close #55.
 
 ## Key decisions (full trail in spec + decision records)
 
@@ -77,7 +79,7 @@ Do not edit `includes/`, `nvbufsurface_va.h`, or `provider.h`. Do not close #9 o
 | Fork-and-transplant (not clean-room, not translation layers) | SPEC §1 |
 | DS 9.1 API baseline | SPEC §2 |
 | ROCm-first, Intel-ready (VA-API core + provider interfaces) | SPEC §2 |
-| `main` is the merge bar on this 7900 XT (was `integration/v0.1` through 2026-10-07) | AGENTS.md |
+| `main` is the only long-lived branch. `integration/v0.1` was deleted after the 2026-10-07 fast-forward | AGENTS.md |
 | Local cmake/ctest is the pre-1.0 referee (not GitHub cpu-ci) | AGENTS.md session rules 5, 7 |
 | Frozen: `includes/`, `nvbufsurface_va.h`, `provider.h` | CODEOWNERS + #22 |
 | Project name: `mainstream` (pending legal) | SPEC §16 / ecosystem NOTES §3 |
@@ -92,8 +94,9 @@ If they matter for continuity, cut them into decision records (A8's call).
 ## Repository state
 
 ```
-main              = merge bar; former integration/v0.1 history through 5c90e346 (#785)
-integration/v0.1  = previous merge bar, same history through 5c90e346; do not open new PRs against it
+main              = merge bar. Former integration/v0.1 history is here through 5c90e346 (#785). That branch is deleted.
+packet/7          = unmerged goldens harness (#7)
+packet/475        = unmerged registry audit (#475)
 abi/              = 9 symbol goldens (128 symbols; linker-oracle). No nvbufsurface.sym yet.
 docs/             = spec, audit, research, packets, legal, plans, decision records
 tools/            = boundary-guard, linker-oracle, goldens, spawn-packet, generators, spike/interop
@@ -102,9 +105,10 @@ tools/            = boundary-guard, linker-oracle, goldens, spawn-packet, genera
 
 ## Scoreboard
 
-- **2026-09-20 snapshot:** 72 PRs had been squash-merged onto `integration/v0.1` (hardware week on this **RX 7900 XT**)
-- **1 open PR:** #88 test1-run (unmodified deepstream-test1 EOS) — parked until dummy EOS holds
-- Open tracking: #85 (test1-run), #33 + #55 (Claude-lane reviews), #7 (T4 goldens), #9 (A8 continuous)
+- **PARITY, scored 2026-10-05 at `4f6271da` (that commit is on `main`):** 122 element leaves `done · full`, 11 `done · partial`, 6 `progress`, 1 `planned · none` (#7), 5 out-v1. 145 element leaves. App-acceptance rows are separate and are not unmodified stock builds.
+- Landed after that score and not rescored: #783 nvOCDR, #784 CuPy, #785 lidar fusion (the launch still names missing DS3D libraries).
+- No open pull requests. No git tags. No GitHub Release.
+- Open issues: #7, #55, #177, #427, #475, #760, #761, #763.
 - Local cmake/ctest on this box is the pre-1.0 referee; do not wait on GitHub `cpu-ci`
 - HIP convert (RGBA+NV12), HIP OSD, roi-gather, nvinfer ROI+HIP gather+DBScan, yaml parser, nvmsgconv/broker/payload, pipeline-live, fdmap, logger, mem-allocator, surftransform, nvdsanalytics, pyds-lite live, test2-e2e, Nix/direnv — **landed**
 - Frozen: `includes/`, `nvbufsurface_va.h`, `provider.h`

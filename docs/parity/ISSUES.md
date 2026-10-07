@@ -18,9 +18,9 @@ Pipeline-unblock class on GitHub issues only — not a score on PARITY leaves. E
 | **P2** | Named DeepStream surface, not on the critical path. | When P0/P1 queue is empty or a CPU packet can run beside a GPU spine packet. |
 | **P3** | Later / parked / Phase 4 exit / huge new stack. | Do not spawn unless explicitly asked. |
 
-Within a class: hard blockers first, then smaller Effort. Epics are not labeled; they inherit the highest open child. #9 (A8) is a role. #33/#55 are a pre-release gate, not P0–P3.
+Within a class: hard blockers first, then smaller Effort. Epics are not labeled; they inherit the highest open child. #9 and #33 are closed. #55 stays open as the pre-release gate, not a P0–P3 story.
 
-P0 spine (#154 → #156 → #155 → #157) is **closed**. Target is `done · full` on this box. The initial split filed 91 remainder stories (#300–#390); later merges and the 2026-09-25 epic audit changed their open/closed states. Grouped remainders #286–#297 are closed (superseded).
+P0 spine (#154 → #156 → #155 → #157) is **closed**. #9 and #33 are closed. Target is `done · full` on this box. The initial split filed 91 remainder stories (#300–#390); later merges and the 2026-09-25 epic audit changed their open/closed states. Grouped remainders #286–#297 are closed (superseded). New packet branches come from `main`.
 
 ## Epics
 

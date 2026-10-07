@@ -8,7 +8,7 @@ GitHub epics/stories: [`docs/parity/ISSUES.md`](parity/ISSUES.md) (#169–#180 e
 |---|---|
 | NVIDIA baseline | DeepStream **9.1.0** (git tag `v9.1.0`, published 2026-07-14). The same tag also hosts develop-only 9.1.1 packages. Public release notes still have no 9.1.1 feature list. |
 | Docs dump | 2026-10-05T21:14:29Z · `~/.cache/mainstream/deepstream-docs/9.1/` (54 pages, not in git) |
-| Mainstream tree | `integration/v0.1` @ `4f6271da` |
+| Mainstream tree | scored at `4f6271da`, which is on `main`. Not rescored after #783, #784, or #785. |
 | Last scored | 2026-10-05 |
 
 `docs/STATUS.md` stays the A8 one-pager. Scores live here.
