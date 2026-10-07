@@ -565,10 +565,16 @@ NvBufSurface *shim_gst_buffer_to_nvbuf(void *p)
 {
     if (!p || !GST_IS_BUFFER(p))
         return NULL;
+    /* nvvideoconvert stores the surface as buffer qdata. Mapped bytes are the
+     * pixels, not the NvBufSurface, unless a test wrapped the struct itself. */
+    NvBufSurface *s = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(p),
+                                                g_quark_from_static_string("nvbufsurface"));
+    if (s)
+        return s;
     GstMapInfo map;
     if (!gst_buffer_map(GST_BUFFER(p), &map, GST_MAP_READ))
         return NULL;
-    NvBufSurface *s = (NvBufSurface *)map.data;
+    s = (map.size == sizeof(NvBufSurface)) ? (NvBufSurface *)map.data : NULL;
     gst_buffer_unmap(GST_BUFFER(p), &map);
     return s;
 }
@@ -601,10 +607,7 @@ typedef struct {
     char kind;
 } ShimField;
 
-#define SHIM_F(S, fld, k)                                                                          \
-    {                                                                                              \
-        #S, #fld, offsetof(S, fld), sizeof(((S *)0)->fld), k                                       \
-    }
+#define SHIM_F(S, fld, k) {#S, #fld, offsetof(S, fld), sizeof(((S *)0)->fld), k}
 
 static const ShimField shim_fields[] = {
     SHIM_F(NvDsBaseMeta, batch_meta, 'p'),
@@ -718,10 +721,7 @@ static const ShimField shim_fields[] = {
     SHIM_F(NvOSD_CircleParams, reserved, 'I'),
 };
 
-#define SHIM_S(S)                                                                                  \
-    {                                                                                              \
-        #S, sizeof(S)                                                                              \
-    }
+#define SHIM_S(S) {#S, sizeof(S)}
 static const struct {
     const char *st;
     size_t size;

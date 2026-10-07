@@ -1309,8 +1309,124 @@ def get_nvds_buf_surface(gst_buffer_or_surf, batch_id=0):
     return NvDsBufSurface(gst_buffer_or_surf, batch_id, 0, gpu=False)
 
 
+class _NvDsGpuSurfaceInfo(tuple):
+    """NVIDIA get_nvds_buf_surface_gpu result.
+
+    Unpacks as (dtype, shape, strides, PyCapsule, size) and still unmaps.
+    Array interfaces forward to the mapped view. SYSTEM memory raises
+    AttributeError for __cuda_array_interface__ so hasattr stays false.
+    """
+
+    def __new__(cls, view, items):
+        obj = tuple.__new__(cls, items)
+        obj._view = view
+        return obj
+
+    def unmap(self):
+        self._view.unmap()
+
+    @property
+    def __array_interface__(self):
+        return self._view.__array_interface__
+
+    @property
+    def __cuda_array_interface__(self):
+        try:
+            return self._view.__cuda_array_interface__
+        except AttributeError:
+            raise AttributeError("__cuda_array_interface__") from None
+
+
+class _UnmappedGpuSurface:
+    """Device pointer with no CPU map. NvBufSurfaceMap can fail on a VA surface."""
+
+    def __init__(self, addr, shape, strides):
+        self._cuda = {
+            "data": (int(addr), False),
+            "shape": shape,
+            "strides": strides,
+            "typestr": "|u1",
+            "version": 3,
+        }
+
+    def unmap(self):
+        return None
+
+    @property
+    def __cuda_array_interface__(self):
+        return self._cuda
+
+    @property
+    def __array_interface__(self):
+        raise AttributeError("__array_interface__")
+
+
+def _gpu_surface_capsule(addr):
+    """PyCapsule with a NULL name. The sample calls PyCapsule_GetPointer(cap, None)."""
+    new = ctypes.pythonapi.PyCapsule_New
+    new.restype = ctypes.py_object
+    new.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+    return new(ctypes.c_void_p(int(addr) if addr else 0), None, None)
+
+
+def _gpu_surface_tuple(holder, shape, strides, addr, size):
+    import numpy as np
+
+    return _NvDsGpuSurfaceInfo(
+        holder,
+        (np.dtype(np.uint8), shape, strides, _gpu_surface_capsule(addr), int(size)),
+    )
+
+
+def _gpu_surface_from_device(surf, batch_id, dev):
+    lib = _load()
+    width = int(lib.shim_nvbuf_width(surf, batch_id))
+    height = int(lib.shim_nvbuf_height(surf, batch_id))
+    pitch = int(lib.shim_nvbuf_pitch(surf, batch_id, 0))
+    channels = int(lib.shim_nvbuf_bpp(surf, batch_id, 0) or 0)
+    if channels not in (3, 4) or width < 1 or height < 1 or pitch < width * channels:
+        raise RuntimeError("get_nvds_buf_surface_gpu supports RGB and RGBA only")
+    shape = (height, width, channels)
+    strides = (pitch, channels, 1)
+    holder = _UnmappedGpuSurface(int(dev), shape, strides)
+    return _gpu_surface_tuple(holder, shape, strides, int(dev), pitch * height)
+
+
 def get_nvds_buf_surface_gpu(gst_buffer_or_surf, batch_id=0):
-    return NvDsBufSurface(gst_buffer_or_surf, batch_id, 0, gpu=True)
+    """RGB/RGBA surface as the CuPy sample unpacks it.
+
+    Shape is (height, width, channels), strides (pitch, channels, 1), and the
+    capsule points at the HIP device pointer when the surface is not SYSTEM.
+    A device pointer is returned without NvBufSurfaceMap. VA surfaces often
+    cannot map onto the CPU, and the sample only needs the device pointer.
+    """
+    lib = _load()
+    surf = _vp(_resolve_nvbuf(gst_buffer_or_surf))
+    batch_id = int(batch_id)
+    if surf and lib.shim_nvbuf_memtype(surf) != NVBUF_MEM_SYSTEM:
+        dev = lib.shim_nvbuf_device_addr(surf, batch_id, 0)
+        if dev:
+            return _gpu_surface_from_device(surf, batch_id, dev)
+    view = NvDsBufSurface(gst_buffer_or_surf, batch_id, 0, gpu=True)
+    iface = view.__array_interface__
+    shape = iface["shape"]
+    if len(shape) != 3 or int(shape[2]) not in (3, 4):
+        view.unmap()
+        raise RuntimeError("get_nvds_buf_surface_gpu supports RGB and RGBA only")
+    height, width, channels = int(shape[0]), int(shape[1]), int(shape[2])
+    pitch = int(iface["strides"][0])
+    try:
+        dev = view.__cuda_array_interface__["data"][0]
+    except AttributeError:
+        dev = None
+    addr = int(dev or iface["data"][0] or 0)
+    return _gpu_surface_tuple(
+        view,
+        (height, width, channels),
+        (pitch, channels, 1),
+        addr,
+        pitch * height,
+    )
 
 
 def unmap_nvds_buf_surface(hbuf_or_view, batch_id=0):
