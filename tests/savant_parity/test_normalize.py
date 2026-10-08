@@ -131,6 +131,39 @@ def test_missing_class_id() -> None:
     check(compare([frame()], [frame(objects=[broken])]) == 1, "missing class_id fails")
 
 
+def test_console_projection() -> None:
+    """Console Meta JSON becomes the schema the normalizer compares."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "console_json", REPO / "tools" / "savant_parity" / "console_json.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    text = """
+objects:
+  - class_id: 0
+    label: person
+  - class_id: 2
+    label: car
+"""
+    mapping = module.class_map_from_module(text)
+    check(mapping == {"person": 0, "car": 2}, f"module class map {mapping}")
+    raw = (
+        'Meta: {"objects":[{"namespace":"detector","label":"person",'
+        '"confidence":0.5,"detection_box":{"xc":10,"yc":20,"width":4,"height":6},'
+        '"pts":1,"id":9}],"pts":7}.\n'
+    )
+    rows = module.project_log(raw + raw, mapping, "detector")
+    check(len(rows) == 2, "two Meta blocks become two frames")
+    check(rows[0]["frame"] == 0 and rows[1]["frame"] == 1, "frame index follows emission order")
+    projected = rows[0]["objects"][0]
+    check(projected["class_id"] == 0, "person class id comes from the module")
+    check(projected["bbox"] == [8.0, 17.0, 4.0, 6.0], f"center box becomes left/top {projected['bbox']}")
+    check("pts" not in projected and "id" not in projected, "timestamps and ids are not copied")
+    check(compare(rows, module.project_log(raw + raw, mapping, "detector")) == 0, "repeat projection matches")
+
+
 def main() -> int:
     test_identical()
     test_perturbed_bbox()
@@ -144,6 +177,7 @@ def main() -> int:
     test_confidence_outside()
     test_extra_field()
     test_missing_class_id()
+    test_console_projection()
     if fails:
         print(f"{fails} failed", file=sys.stderr)
         return 1
