@@ -53,7 +53,12 @@ def extract_metas(text: str) -> list:
     return metas
 
 
-def project_records(metas: list, class_by_label: dict[str, int], namespace: str) -> list[dict]:
+def project_records(
+    metas: list,
+    class_by_label: dict[str, int],
+    namespace: str,
+    include_track_id: bool = False,
+) -> list[dict]:
     """Map console frames to JSONL records in emission order."""
     records = []
     for index, meta in enumerate(metas):
@@ -66,11 +71,12 @@ def project_records(metas: list, class_by_label: dict[str, int], namespace: str)
         for obj_index, obj in enumerate(raw_objects):
             if not isinstance(obj, dict):
                 raise ValueError(f"frame {index} object {obj_index}: not an object")
+            # Savant inserts a full-frame primary (namespace "auto", label
+            # "frame") so a secondary detector has something to operate on.
+            # The module's objects are the requested namespace.
             got_ns = obj.get("namespace")
             if got_ns != namespace:
-                raise ValueError(
-                    f"frame {index} object {obj_index}: namespace {got_ns!r} != {namespace!r}"
-                )
+                continue
             label = obj.get("label")
             if type(label) is not str or label not in class_by_label:
                 raise ValueError(f"frame {index} object {obj_index}: label {label!r} is not in the module")
@@ -79,17 +85,30 @@ def project_records(metas: list, class_by_label: dict[str, int], namespace: str)
                 raise ValueError(f"frame {index} object {obj_index}: detection_box missing")
             width = float(box["width"])
             height = float(box["height"])
-            objects.append(
-                {
-                    "class_id": class_by_label[label],
-                    "label": label,
-                    "bbox": [float(box["xc"]) - width / 2.0, float(box["yc"]) - height / 2.0, width, height],
-                    "confidence": float(obj["confidence"]),
-                }
-            )
+            projected = {
+                "class_id": class_by_label[label],
+                "label": label,
+                "bbox": [float(box["xc"]) - width / 2.0, float(box["yc"]) - height / 2.0, width, height],
+                "confidence": float(obj["confidence"]),
+            }
+            if include_track_id:
+                track_id = obj.get("track_id")
+                if type(track_id) is not int:
+                    raise ValueError(
+                        f"frame {index} object {obj_index}: track_id {track_id!r} is not an int"
+                    )
+                projected["track_id"] = track_id
+            objects.append(projected)
         records.append({"frame": index, "objects": objects})
     return records
 
 
-def project_log(text: str, class_by_label: dict[str, int], namespace: str) -> list[dict]:
-    return project_records(extract_metas(text), class_by_label, namespace)
+def project_log(
+    text: str,
+    class_by_label: dict[str, int],
+    namespace: str,
+    include_track_id: bool = False,
+) -> list[dict]:
+    return project_records(
+        extract_metas(text), class_by_label, namespace, include_track_id=include_track_id
+    )

@@ -11,3 +11,8 @@ add_test(NAME savant_parity_amd
 set_tests_properties(savant_parity_amd PROPERTIES
     SKIP_REGULAR_EXPRESSION "^SKIP"
     TIMEOUT 2400)
+add_test(NAME savant_tracker_amd
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_tracker_two_run.py --build ${CMAKE_BINARY_DIR})
+set_tests_properties(savant_tracker_amd PROPERTIES
+    SKIP_REGULAR_EXPRESSION "^SKIP"
+    TIMEOUT 2400)

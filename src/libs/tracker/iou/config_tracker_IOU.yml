@@ -1,0 +1,14 @@
+%YAML:1.0
+# ll-config-file for libnvds_nvmot_iou.so
+#
+# nvmot_iou reads minMatchingScore4Iou (or matchingThreshold),
+# maxShadowTrackingAge, and probationAge. Other lines are ignored.
+#
+# ll-lib-file=/path/to/libnvds_nvmot_iou.so
+
+TargetManagement:
+  maxShadowTrackingAge: 30
+  probationAge: 1
+
+DataAssociator:
+  minMatchingScore4Iou: 0.1

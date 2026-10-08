@@ -82,7 +82,7 @@ pipeline:
                   confidence_threshold: 0.25
                   min_width: 1
                   min_height: 1
-  sink:
+{tracker}  sink:
     - element: console_sink
       properties:
         json_mode: true
@@ -154,14 +154,29 @@ def build_helper(work: Path) -> Path:
     return out
 
 
-def write_module(work: Path, onnx: Path, clip: Path) -> tuple[Path, Path]:
+def tracker_block(lib: Path, cfg: Path) -> str:
+    return (
+        "    - element: nvtracker\n"
+        "      properties:\n"
+        f"        ll-lib-file: {lib}\n"
+        f"        ll-config-file: {cfg}\n"
+        "        tracker-width: 640\n"
+        "        tracker-height: 384\n"
+        "        display-tracking-id: 1\n"
+    )
+
+
+def write_module(work: Path, onnx: Path, clip: Path, tracker: str = "") -> tuple[Path, Path]:
     model_dir = work / "models" / "detector"
     model_dir.mkdir(parents=True)
     (work / "downloads").mkdir()
     link = model_dir / "yolo11n.onnx"
     link.symlink_to(onnx)
     module = work / "module.yml"
-    module.write_text(MODULE_YAML.format(uri=clip.resolve().as_uri()), encoding="utf-8")
+    module.write_text(
+        MODULE_YAML.format(uri=clip.resolve().as_uri(), tracker=tracker),
+        encoding="utf-8",
+    )
     return module, work / "models"
 
 
@@ -231,6 +246,41 @@ def capture(python: str, module: Path, env: dict[str, str], log_path: Path) -> s
     return proc.stdout
 
 
+def primary_track_ids(text: str, console) -> list:
+    """Track id of Savant's full-frame primary, one entry per frame that has one."""
+    found = []
+    for meta in console.extract_metas(text):
+        ids = [
+            obj.get("track_id")
+            for obj in meta.get("objects") or []
+            if isinstance(obj, dict) and obj.get("namespace") == "auto" and obj.get("label") == "frame"
+        ]
+        found.append(ids)
+    return found
+
+
+def ids_stable(rows: list[dict]) -> str:
+    """Same track id list on every frame, and one label per id."""
+    labels: dict[int, str] = {}
+    lists = []
+    for row in rows:
+        ids = []
+        for obj in row["objects"]:
+            tid = obj.get("track_id")
+            if type(tid) is not int or tid < 0:
+                return f"frame {row['frame']} has track_id {tid!r}"
+            if tid in labels and labels[tid] != obj["label"]:
+                return f"track {tid} changed from {labels[tid]} to {obj['label']}"
+            labels[tid] = obj["label"]
+            ids.append(tid)
+        lists.append(tuple(ids))
+    if not labels:
+        return "no track ids"
+    if len(set(lists)) != 1:
+        return f"track ids changed across frames: {lists}"
+    return ""
+
+
 def summarize(rows: list[dict]) -> str:
     parts = []
     labels: set[str] = set()
@@ -254,9 +304,26 @@ def main() -> int:
     if args.build is None:
         fail("--build is required when SAVANT_PARITY=1")
     build = args.build.resolve()
-    for name in ("gstnvinfer.so", "gstnvvideoconvert.so", "gstnvmultistream.so"):
+    tracking = os.environ.get("SAVANT_TRACKER") == "1"
+    plugins = ["gstnvinfer.so", "gstnvvideoconvert.so", "gstnvmultistream.so"]
+    if tracking:
+        plugins.append("gstnvtracker.so")
+    for name in plugins:
         if not (build / "gst-plugins" / name).is_file():
             fail(f"missing {build / 'gst-plugins' / name}")
+    tracker_yaml = ""
+    if tracking:
+        lib = build / "libs" / "libnvds_nvmot_iou.so"
+        cfg = REPO / "src" / "libs" / "tracker" / "iou" / "config_tracker_IOU.yml"
+        if not lib.is_file():
+            fail(f"missing {lib}")
+        if not cfg.is_file():
+            fail(f"missing {cfg}")
+        if "nvmultiobjecttracker" in lib.name:
+            fail(f"refusing closed tracker {lib.name}")
+        print(f"ll-lib-file={lib}")
+        print(f"ll-config-file={cfg}")
+        tracker_yaml = tracker_block(lib, cfg)
     render_node()
     checkout = Path(need("SAVANT_CHECKOUT"))
     python = need("SAVANT_PYTHON")
@@ -272,7 +339,7 @@ def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="savant-parity-"))
     ok = False
     try:
-        module, model_path = write_module(work, onnx, clip)
+        module, model_path = write_module(work, onnx, clip, tracker_yaml)
         class_by_label = console.class_map_from_module(module.read_text(encoding="utf-8"))
         if class_by_label != {"person": 0, "car": 2}:
             fail(f"module class map is {class_by_label}")
@@ -282,9 +349,22 @@ def main() -> int:
         logs = []
         for index in (1, 2):
             text = capture(python, module, env, work / f"run{index}.log")
-            rows = console.project_log(text, class_by_label, "detector")
+            rows = console.project_log(
+                text, class_by_label, "detector", include_track_id=tracking
+            )
             if not rows or sum(len(row["objects"]) for row in rows) == 0:
                 fail(f"run {index} projected no objects; see {work / f'run{index}.log'}")
+            if tracking:
+                unstable = ids_stable(rows)
+                if unstable:
+                    fail(f"run {index} id stability: {unstable}")
+                primary = primary_track_ids(text, console)
+                if not primary or any(ids != primary[0] or len(ids) != 1 for ids in primary):
+                    fail(f"run {index} primary frame track id changed: {primary}")
+                print(
+                    f"run {index} track ids stable: {[obj['track_id'] for obj in rows[0]['objects']]} "
+                    f"primary={primary[0][0]}"
+                )
             path = work / f"run{index}.jsonl"
             path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
             print(f"run {index}: {summarize(rows)}")

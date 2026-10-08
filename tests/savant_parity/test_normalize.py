@@ -162,6 +162,20 @@ objects:
     check(projected["bbox"] == [8.0, 17.0, 4.0, 6.0], f"center box becomes left/top {projected['bbox']}")
     check("pts" not in projected and "id" not in projected, "timestamps and ids are not copied")
     check(compare(rows, module.project_log(raw + raw, mapping, "detector")) == 0, "repeat projection matches")
+    tracked = raw.replace('"id":9', '"id":9,"track_id":7')
+    tracked_rows = module.project_log(tracked, mapping, "detector", include_track_id=True)
+    check(tracked_rows[0]["objects"][0]["track_id"] == 7, "track_id is kept when requested")
+    with_primary = (
+        'Meta: {"objects":['
+        '{"namespace":"auto","label":"frame","confidence":1.0,'
+        '"detection_box":{"xc":1,"yc":1,"width":2,"height":2},"track_id":1},'
+        '{"namespace":"detector","label":"person","confidence":0.5,'
+        '"detection_box":{"xc":10,"yc":20,"width":4,"height":6},"track_id":2}'
+        ']}.\n'
+    )
+    only_detector = module.project_log(with_primary, mapping, "detector", include_track_id=True)
+    check(len(only_detector[0]["objects"]) == 1, "full-frame primary is not a module object")
+    check(only_detector[0]["objects"][0]["track_id"] == 2, "detector track id remains")
 
 
 def main() -> int:
