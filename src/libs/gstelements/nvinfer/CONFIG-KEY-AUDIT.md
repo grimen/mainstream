@@ -11,8 +11,8 @@ This inventory concerns config-file behavior; GObject properties have their own 
 | Outcome | Count | Keys |
 | --- | ---: | --- |
 | Parsed into the portable configuration | 79 | `auto-inc-mem`, `batch-size`, `bg-color`, `border-color`, `classifier-async-mode`, `classifier-threshold`, `classifier-type`, `clip-object-outside-roi`, `cluster-mode`, `crop-objects-to-roi-boundary`, `custom-lib-path`, `dbscan-min-score`, `detected-max-h`, `detected-max-w`, `detected-min-h`, `detected-min-w`, `disable-output-host-copy`, `dump-input-tensor`, `dump-output-tensor`, `eps`, `filter-out-class-ids`, `gie-unique-id`, `gpu-id`, `group-threshold`, `infer-dims`, `infer-on-class-ids`, `infer-on-gie-id`, `input-object-max-height`, `input-object-max-width`, `input-object-min-height`, `input-object-min-width`, `input-tensor-from-meta`, `input-tensor-meta`, `int8-calib-file`, `interval`, `ip-tensor-file`, `labelfile-path`, `maintain-aspect-ratio`, `max-gpu-mem-per`, `mean-file`, `model-color-format`, `model-engine-file`, `net-scale-factor`, `network-input-order`, `network-mode`, `network-type`, `nms-iou-threshold`, `num-detected-classes`, `offsets`, `onnx-file`, `op-tensor-files`, `operate-on-class-ids`, `operate-on-gie-id`, `output-blob-names`, `output-instance-mask`, `output-tensor-meta`, `overwrite-input-tensor`, `overwrite-output-tensor`, `parse-bbox-func-name`, `parse-bbox-instance-mask-func-name`, `parse-classifier-func-name`, `parse-segmentation-func-name`, `post-cluster-threshold`, `pre-cluster-threshold`, `process-mode`, `raw-output-file-write`, `roi-bottom-offset`, `roi-top-offset`, `scaling-compute-hw`, `scaling-filter`, `secondary-reinfer-interval`, `segmentation-output-order`, `segmentation-threshold`, `stabilize-buffer-count`, `symmetric-padding`, `tensor-meta-pool-size`, `topk`, `unique-id`, `warmup-engine` |
-| Warned no-op | 23 | `all`, `class-attrs-`, `class-attrs-all`, `config-file-path`, `enable-dla`, `force-implicit-batch-dim`, `height`, `model-updated`, `nvinfer`, `nvinfer-input-queue-thread`, `nvinfer-output-thread`, `primary`, `property`, `raw-output-generated-callback`, `raw-output-generated-userdata`, `secondary`, `sink`, `src`, `strongly-typed`, `use-dla-core`, `w`, `width`, `workspace-size` |
-| Rejected as unsupported | 12 | `custom-network-config`, `dynamic-properties`, `engine-create-func-name`, `layer-device-precision`, `model-file`, `output-io-formats`, `proto-file`, `tlt-encoded-model`, `tlt-model-key`, `uff-file`, `uff-input-blob-name`, `uff-input-order` |
+| Warned no-op | 24 | `all`, `class-attrs-`, `class-attrs-all`, `config-file-path`, `enable-dla`, `force-implicit-batch-dim`, `height`, `model-updated`, `nvinfer`, `nvinfer-input-queue-thread`, `nvinfer-output-thread`, `primary`, `property`, `raw-output-generated-callback`, `raw-output-generated-userdata`, `secondary`, `sink`, `src`, `strongly-typed`, `uff-input-blob-name`, `use-dla-core`, `w`, `width`, `workspace-size` |
+| Rejected as unsupported | 11 | `custom-network-config`, `dynamic-properties`, `engine-create-func-name`, `layer-device-precision`, `model-file`, `output-io-formats`, `proto-file`, `tlt-encoded-model`, `tlt-model-key`, `uff-file`, `uff-input-order` |
 
 `int8-calib-file` is parsed but has no calibrator effect; the runtime warns and
 uses the separate MIGraphX quantization path. `model-engine-file` works as an
@@ -47,8 +47,8 @@ reject malformed or negative members instead of silently dropping them. The
 same validation applies to INI and YAML reloads.
 
 This makes unsupported config behavior visible and prevents a rejected reload
-from changing the last valid configuration. Twelve keys stay rejected on
-purpose: eight proprietary Caffe/UFF/TLT/TensorRT loaders, plus
+from changing the last valid configuration. Eleven keys stay rejected on
+purpose: seven proprietary Caffe/UFF/TLT/TensorRT loaders, plus
 `custom-network-config`, `engine-create-func-name`, `layer-device-precision`,
 and `output-io-formats` (TensorRT builder and tensor-format controls with no
 portable mapping). `nvinfer_migraphx_device` prints `migraphx_target=gpu` after
@@ -81,13 +81,20 @@ The key is ignored with a warning when `onnx-file` or an `.onnx`/`.mxr`
 `model-engine-file` is present. A file that sets `tlt-model-key` and no
 portable model is still rejected, and `tlt-encoded-model` stays rejected.
 
-These twelve keys stay explicit rejections. They are not parsed as no-ops:
+`uff-input-blob-name` is a warned no-op. Savant writes the ONNX input layer
+name on that key. The portable engine uses the ONNX graph input, so the name
+is not stored. `uff-file` and `uff-input-order` stay rejected.
+
+An empty `layer-device-precision` is ignored. Savant writes that when the
+precision list is empty. A non-empty value stays rejected.
+
+These eleven keys stay explicit rejections. They are not parsed as no-ops:
 
 | Runtime boundary | Keys | Why they stay rejected |
 | --- | --- | --- |
 | TensorRT engine create | `custom-network-config`, `engine-create-func-name` | The callback takes TensorRT `IBuilder` / `IRuntime` types |
-| TensorRT layer controls | `layer-device-precision`, `output-io-formats` | Per-layer precision and tensor IO formats have no portable mapping (`network-mode` selects FP32/FP16/INT8) |
-| Proprietary loaders | `dynamic-properties`, `model-file`, `proto-file`, `tlt-encoded-model`, `tlt-model-key`, `uff-file`, `uff-input-blob-name`, `uff-input-order` | Caffe, UFF, TLT, and TensorRT dynamic properties are not implemented |
+| TensorRT layer controls | `layer-device-precision`, `output-io-formats` | A non-empty `layer-device-precision` and tensor IO formats have no portable mapping (`network-mode` selects FP32/FP16/INT8). An empty `layer-device-precision` is ignored |
+| Proprietary loaders | `dynamic-properties`, `model-file`, `proto-file`, `tlt-encoded-model`, `tlt-model-key`, `uff-file`, `uff-input-order` | Caffe, UFF, TLT, and TensorRT dynamic properties are not implemented |
 
 The no-op bucket contains config section names, GObject-only pointer/signal
 names, and NVIDIA-specific DLA/TensorRT execution controls. They still warn if

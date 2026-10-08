@@ -43,3 +43,36 @@ void gst_nvevent_parse_stream_reset(GstEvent *event, guint *source_id)
     if (source_id)
         (void)gst_structure_get_uint(gst_event_get_structure(event), "source-id", source_id);
 }
+
+/* gst-nvevent.h stream-eos / stream-start. Savant dlopens these from
+ * libnvdsgst_helper.so and reads "source-id" off the event structure.
+ * The structure name matches Savant's own nv-stream-eos event. */
+GstEvent *gst_nvevent_new_stream_eos(guint source_id)
+{
+    return source_event((GstEventType)GST_NVEVENT_STREAM_EOS, "nv-stream-eos", source_id);
+}
+
+void gst_nvevent_parse_stream_eos(GstEvent *event, guint *source_id)
+{
+    if (source_id)
+        (void)gst_structure_get_uint(gst_event_get_structure(event), "source-id", source_id);
+}
+
+GstEvent *gst_nvevent_new_stream_start(guint source_id, gchar *stream_id)
+{
+    return gst_event_new_custom(
+        (GstEventType)GST_NVEVENT_STREAM_START,
+        gst_structure_new("nv-stream-start", "source-id", G_TYPE_UINT, source_id, "stream-id",
+                          G_TYPE_STRING, stream_id, NULL));
+}
+
+void gst_nvevent_parse_stream_start(GstEvent *event, guint *source_id, gchar **stream_id)
+{
+    const GstStructure *s = gst_event_get_structure(event);
+    if (source_id)
+        (void)gst_structure_get_uint(s, "source-id", source_id);
+    if (stream_id) {
+        const gchar *id = gst_structure_get_string(s, "stream-id");
+        *stream_id = id ? g_strdup(id) : NULL;
+    }
+}

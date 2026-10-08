@@ -464,6 +464,39 @@ static void test_unsupported_config_key_gate(void)
           "tlt-model-key without onnx-file is rejected");
     CHECK(cfg.batch_size == 9, "rejected tlt-model-key preserves the last config");
     g_clear_error(&err);
+    /* Savant writes the ONNX input layer on uff-input-blob-name and an empty
+     * layer-device-precision list, beside onnx-file and a generated .engine
+     * name. Those two keys must not reject the portable model. */
+    CHECK(g_file_set_contents(
+              path,
+              "[property]\n"
+              "onnx-file=resnet34_peoplenet.onnx\n"
+              "uff-input-blob-name=input_1:0\n"
+              "model-engine-file=resnet34_peoplenet.onnx_b1_gpu0_fp16.engine\n"
+              "layer-device-precision=\n"
+              "batch-size=1\n"
+              "workspace-size=6144\n"
+              "output-blob-names=output_bbox/BiasAdd:0;output_cov/Sigmoid:0\n"
+              "num-detected-classes=3\n",
+              -1, NULL),
+          "write Savant-shaped onnx config");
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && !err, "Savant-shaped onnx config parses");
+    CHECK(g_str_has_suffix(cfg.onnx_file, "resnet34_peoplenet.onnx"),
+          "onnx-file kept beside uff-input-blob-name");
+    CHECK(g_str_has_suffix(cfg.engine_file, "resnet34_peoplenet.onnx_b1_gpu0_fp16.engine"),
+          "generated engine name kept beside onnx-file");
+    CHECK(cfg.batch_size == 1, "batch-size applies on the Savant-shaped config");
+    CHECK(cfg.num_classes == 3, "num-detected-classes applies on the Savant-shaped config");
+    CHECK(cfg.n_output_blob_names == 2, "PeopleNet output-blob-names are kept");
+    CHECK(strcmp(cfg.output_blob_names[0], "output_bbox/BiasAdd:0") == 0, "bbox head name kept");
+    CHECK(strcmp(cfg.output_blob_names[1], "output_cov/Sigmoid:0") == 0, "coverage head name kept");
+    g_clear_error(&err);
+    cfg.batch_size = 9;
+    CHECK(g_file_set_contents(path, "[property]\nuff-input-order=0\nbatch-size=2\n", -1, NULL),
+          "write uff-input-order");
+    CHECK(!nvinfer_cfg_parse_ini(&cfg, path, &err) && err, "uff-input-order stays rejected");
+    CHECK(cfg.batch_size == 9, "rejected uff-input-order preserves the last config");
+    g_clear_error(&err);
     nvinfer_cfg_clear(&cfg);
     unlink(path);
     rmdir(dir);

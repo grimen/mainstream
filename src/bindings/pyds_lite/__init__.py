@@ -66,6 +66,18 @@ class NvDsMetaType(enum.IntEnum):
 
 globals().update(NvDsMetaType.__members__)
 
+
+class NvDsInferDataType(enum.IntEnum):
+    """includes/nvdsinfer.h NvDsInferDataType. Not exported at module level:
+    FLOAT would collide with ordinary names. Savant reads pyds.NvDsInferDataType.FLOAT."""
+
+    FLOAT = 0
+    HALF = 1
+    INT8 = 2
+    INT32 = 3
+    INT64 = 4
+    UINT8 = 5
+
 _lib = None
 
 

@@ -1009,10 +1009,16 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
         g_warning("nvinfer: config key 'tlt-model-key' ignored: TLT decryption is not implemented");
         return TRUE;
     }
+    else if (strcmp(key, "uff-input-blob-name") == 0) {
+        /* Savant writes the ONNX input layer name here for every format.
+         * It is not a UFF file. The portable engine uses the ONNX graph
+         * input, so the name is not stored. uff-file stays rejected. */
+        g_warning("nvinfer: config key 'uff-input-blob-name' ignored: the ONNX graph input is used");
+        return TRUE;
+    }
     else if (strcmp(key, "dynamic-properties") == 0 || strcmp(key, "model-file") == 0 ||
              strcmp(key, "proto-file") == 0 || strcmp(key, "tlt-encoded-model") == 0 ||
-             strcmp(key, "uff-file") == 0 ||
-             strcmp(key, "uff-input-blob-name") == 0 || strcmp(key, "uff-input-order") == 0) {
+             strcmp(key, "uff-file") == 0 || strcmp(key, "uff-input-order") == 0) {
         g_warning("nvinfer: config key '%s' rejected: proprietary Caffe/UFF/TLT/TensorRT loader "
                   "is not implemented",
                   key);
@@ -1026,6 +1032,12 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
         return FALSE;
     }
     else if (strcmp(key, "layer-device-precision") == 0) {
+        /* Savant writes the default empty list. A non-empty value is still a
+         * per-layer TensorRT precision request with no portable mapping. */
+        if (val[0] == '\0') {
+            g_warning("nvinfer: config key 'layer-device-precision' is empty; ignored");
+            return TRUE;
+        }
         g_warning("nvinfer: config key '%s' rejected: per-layer TensorRT precision has no "
                   "portable mapping (use network-mode)",
                   key);

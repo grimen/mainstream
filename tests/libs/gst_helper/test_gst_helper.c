@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /* A10 contract: gstnvdsbufferpool.h + nvdsgstutils.h + bus/NTP call sites. */
+#include "gst-nvevent.h"
 #include "gstnvdsbufferpool.h"
 #include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
@@ -236,9 +237,32 @@ static void check_pool_contract(void)
     gst_object_unref(pool);
 }
 
+/* gst-nvevent.h: stream-eos round trip. Savant reads source-id back. */
+static void check_stream_eos(void)
+{
+    GstEvent *ev = gst_nvevent_new_stream_eos(7);
+    guint source_id = 0;
+    CHECK(ev != NULL, "stream-eos event");
+    CHECK((guint)GST_EVENT_TYPE(ev) == (guint)GST_NVEVENT_STREAM_EOS, "stream-eos event type");
+    gst_nvevent_parse_stream_eos(ev, &source_id);
+    CHECK(source_id == 7, "stream-eos source-id");
+    gst_event_unref(ev);
+
+    ev = gst_nvevent_new_stream_start(3, "person-car");
+    gchar *stream_id = NULL;
+    source_id = 0;
+    CHECK(ev != NULL, "stream-start event");
+    gst_nvevent_parse_stream_start(ev, &source_id, &stream_id);
+    CHECK(source_id == 3, "stream-start source-id");
+    CHECK(stream_id && strcmp(stream_id, "person-car") == 0, "stream-start stream-id");
+    g_free(stream_id);
+    gst_event_unref(ev);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
+    check_stream_eos();
     check_pool_contract();
 
     GstBufferPool *pool = gst_nvds_buffer_pool_new();

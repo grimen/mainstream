@@ -123,6 +123,43 @@ def test_meta_type_enum():
     check(ns.NVDS_EVENT_MSG_META == hdr["NVDS_EVENT_MSG_META"], "enum compares to int")
 
 
+def _header_infer_data_types():
+    """includes/nvdsinfer.h NvDsInferDataType. Savant indexes this at import."""
+    text = (REPO / "includes/nvdsinfer.h").read_text()
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
+    body = re.search(r"typedef\s+enum\s*\{([^}]*)\}\s*NvDsInferDataType\s*;", text, re.S)
+    check(body is not None, "found NvDsInferDataType in includes/nvdsinfer.h")
+    values = {}
+    nxt = 0
+    for item in body.group(1).split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if "=" in item:
+            name, expr = (s.strip() for s in item.split("=", 1))
+            for k, v in values.items():
+                expr = re.sub(rf"\b{k}\b", str(v), expr)
+            val = int(eval(expr, {"__builtins__": {}}))
+        else:
+            name, val = item, nxt
+        values[name] = val
+        nxt = val + 1
+    return values
+
+
+def test_infer_data_type_enum():
+    hdr = _header_infer_data_types()
+    check(set(hdr) >= {"FLOAT", "HALF", "INT8", "INT32"}, f"header has the layer types ({sorted(hdr)})")
+    ns = getattr(pyds, "NvDsInferDataType", None)
+    check(ns is not None, "pyds.NvDsInferDataType exists")
+    if ns is None:
+        return
+    for name, val in hdr.items():
+        check(int(getattr(ns, name, -999)) == val, f"NvDsInferDataType.{name} == {val}")
+    check(int(ns.FLOAT) == 0, "FLOAT is the zero layer type")
+
+
 # --------------------------------------------------------------------------
 # deepstream_test_1 osd_sink_pad_buffer_probe shape.
 
@@ -622,6 +659,7 @@ def test_alloc_free_buffer():
 def main():
     for t in (
         test_meta_type_enum,
+        test_infer_data_type_enum,
         test_test1_probe_shape,
         test_font_name_bytes_and_str,
         test_ssd_parser_obj_shape,
