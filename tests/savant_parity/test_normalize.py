@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+"""Savant detector object JSON. Contract is issue #788, not normalize.py.
+
+JSONL, one frame per line. Required: frame (int); each object has class_id
+(int), label (str), bbox (four numbers), confidence (number). Timestamp keys
+are ignored. class_id, label, frame, and per-frame object count are exact.
+Object order is exact. bbox and confidence match within rel_tol 1e-4
+(abs_tol 1e-9). No Savant, pyds, or GStreamer.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+NORM = REPO / "tools" / "savant_parity" / "normalize.py"
+
+fails = 0
+
+
+def check(cond: bool, msg: str) -> None:
+    global fails
+    if not cond:
+        print(f"FAIL: {msg}", file=sys.stderr)
+        fails += 1
+
+
+def obj(**overrides) -> dict:
+    rec = {
+        "class_id": 0,
+        "label": "person",
+        "bbox": [10.0, 20.0, 30.0, 40.0],
+        "confidence": 0.5,
+    }
+    rec.update(overrides)
+    return rec
+
+
+def frame(index: int = 0, objects: list | None = None, **extra) -> dict:
+    rec = {"frame": index, "objects": [obj()] if objects is None else objects}
+    rec.update(extra)
+    return rec
+
+
+def compare(left: list[dict], right: list[dict]) -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="savant-json-"))
+    left_path = tmp / "left.jsonl"
+    right_path = tmp / "right.jsonl"
+    for path, rows in ((left_path, left), (right_path, right)):
+        path.write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+    proc = subprocess.run(
+        [sys.executable, str(NORM), str(left_path), str(right_path)],
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode
+
+
+def test_identical() -> None:
+    rows = [frame()]
+    check(compare(rows, rows) == 0, "identical inputs match")
+
+
+def test_perturbed_bbox() -> None:
+    left = [frame()]
+    right = [frame(objects=[obj(bbox=[900.0, 20.0, 30.0, 40.0])])]
+    check(compare(left, right) == 1, "perturbed bbox fails")
+
+
+def test_bbox_inside_tolerance() -> None:
+    left = [frame()]
+    right = [frame(objects=[obj(bbox=[10.0, 20.0, 30.0, 40.0 * (1 + 1e-5)])])]
+    check(compare(left, right) == 0, "bbox inside 1e-4 relative matches")
+
+
+def test_timestamp_only() -> None:
+    left = [frame(timestampNs=1, objects=[obj(pts=10)])]
+    right = [frame(timestampNs=2, objects=[obj(pts=99, ntpTimestamp=5)])]
+    check(compare(left, right) == 0, "timestamp-only difference matches")
+
+
+def test_class_id() -> None:
+    check(compare([frame()], [frame(objects=[obj(class_id=2)])]) == 1, "class_id change fails")
+
+
+def test_frame_index() -> None:
+    check(compare([frame(0)], [frame(1)]) == 1, "frame index change fails")
+
+
+def test_extra_object() -> None:
+    right = [frame(objects=[obj(), obj(class_id=2, label="face")])]
+    check(compare([frame()], right) == 1, "extra object fails")
+
+
+def test_reorder() -> None:
+    person = obj()
+    face = obj(class_id=2, label="face", confidence=0.2)
+    check(
+        compare([frame(objects=[person, face])], [frame(objects=[face, person])]) == 1,
+        "reordered objects fail",
+    )
+
+
+def test_confidence_inside() -> None:
+    right = [frame(objects=[obj(confidence=0.5 * (1 + 5e-5))])]
+    check(compare([frame()], right) == 0, "confidence inside tolerance matches")
+
+
+def test_confidence_outside() -> None:
+    right = [frame(objects=[obj(confidence=0.5 * (1 + 2e-3))])]
+    check(compare([frame()], right) == 1, "confidence outside tolerance fails")
+
+
+def test_extra_field() -> None:
+    check(
+        compare([frame(source_id="a")], [frame(source_id="b")]) == 1,
+        "non-timestamp field difference fails",
+    )
+
+
+def test_missing_class_id() -> None:
+    broken = obj()
+    del broken["class_id"]
+    check(compare([frame()], [frame(objects=[broken])]) == 1, "missing class_id fails")
+
+
+def main() -> int:
+    test_identical()
+    test_perturbed_bbox()
+    test_bbox_inside_tolerance()
+    test_timestamp_only()
+    test_class_id()
+    test_frame_index()
+    test_extra_object()
+    test_reorder()
+    test_confidence_inside()
+    test_confidence_outside()
+    test_extra_field()
+    test_missing_class_id()
+    if fails:
+        print(f"{fails} failed", file=sys.stderr)
+        return 1
+    print("savant object JSON tests passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
