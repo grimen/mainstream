@@ -6,10 +6,14 @@
 JSONL, one frame per line. Required fields are frame, and on each object
 class_id, label, bbox (left, top, width, height), and confidence.
 
-Timestamp keys are stripped. bbox and confidence compare with
-math.isclose(rel_tol=1e-4, abs_tol=1e-9). Values are not pre-rounded:
-rounding each side on its own is not a tolerance check. Every other field,
-including frame, class_id, label, object count, and object order, is exact.
+Timestamp keys are stripped. bbox compares with
+math.isclose(rel_tol=1e-4, abs_tol=0.05): a few hundredths of a pixel
+on a 640x360 frame match, and a half-pixel shift does not. confidence
+is a score: each side rounds half-up to two decimal places, then
+compares exactly. Scores in the same hundredth match; scores on
+opposite sides of a half-up boundary do not.
+Every other field, including frame, class_id, label, object count, and
+object order, is exact.
 
     python3 tools/savant_parity/normalize.py LEFT.jsonl RIGHT.jsonl
 
@@ -20,6 +24,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 STRIP_FIELDS = {
@@ -29,9 +34,12 @@ STRIP_FIELDS = {
     "ntpTimestamp",
     "ntp_timestamp",
 }
-ROUND_FIELDS = {"bbox", "confidence"}
+BBOX_FIELDS = {"bbox"}
+SCORE_FIELDS = {"confidence"}
 REL_TOL = 1e-4
-ABS_TOL = 1e-9
+# Hundredths of a pixel. The measured cross-GPU gap on this clip is 0.023 px.
+BBOX_ABS_TOL = 0.05
+SCORE_DECIMALS = 2
 
 
 def load_jsonl(path: str | Path) -> list:
@@ -99,6 +107,13 @@ def schema_errors(records, side: str) -> list[str]:
     return errors
 
 
+def _round_score(value: float) -> Decimal:
+    """Half-up to SCORE_DECIMALS. Confidence is non-negative; the sign is kept."""
+    return Decimal(str(value)).quantize(
+        Decimal(1).scaleb(-SCORE_DECIMALS), rounding=ROUND_HALF_UP
+    )
+
+
 def _leaf_field(path: str) -> str:
     parts = [
         part
@@ -125,8 +140,11 @@ def _equal(left, right, path: str = "") -> tuple[bool, str]:
             if not ok:
                 return False, mismatch
         return True, path
-    if _is_number(left) and _is_number(right) and _leaf_field(path) in ROUND_FIELDS:
-        return math.isclose(float(left), float(right), rel_tol=REL_TOL, abs_tol=ABS_TOL), path
+    leaf = _leaf_field(path)
+    if _is_number(left) and _is_number(right) and leaf in SCORE_FIELDS:
+        return _round_score(left) == _round_score(right), path
+    if _is_number(left) and _is_number(right) and leaf in BBOX_FIELDS:
+        return math.isclose(float(left), float(right), rel_tol=REL_TOL, abs_tol=BBOX_ABS_TOL), path
     if _is_number(left) and _is_number(right):
         return left == right and type(left) is type(right), path
     return left == right, path

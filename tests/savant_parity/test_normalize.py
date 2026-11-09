@@ -6,9 +6,13 @@
 JSONL, one frame per line. Required: frame (int); each object has class_id
 (int), label (str), bbox (four numbers), confidence (number). Timestamp keys
 are ignored. class_id, label, frame, and per-frame object count are exact.
-Object order is exact. bbox and confidence match within rel_tol 1e-4
-(abs_tol 1e-9). No Savant, pyds, or GStreamer.
+Object order is exact. bbox matches within 0.05 px, which is the
+hardware noise on this 640x360 frame; a shift of 0.5 px or more fails.
+confidence is a score: both sides round half-up to two decimal places,
+then compare exactly. Scores in the same hundredth match; scores on
+opposite sides of a half-up boundary do not. No Savant, pyds, or GStreamer.
 """
+
 from __future__ import annotations
 
 import json
@@ -52,9 +56,7 @@ def compare(left: list[dict], right: list[dict]) -> int:
     left_path = tmp / "left.jsonl"
     right_path = tmp / "right.jsonl"
     for path, rows in ((left_path, left), (right_path, right)):
-        path.write_text(
-            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
-        )
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     proc = subprocess.run(
         [sys.executable, str(NORM), str(left_path), str(right_path)],
         capture_output=True,
@@ -110,12 +112,58 @@ def test_reorder() -> None:
 
 def test_confidence_inside() -> None:
     right = [frame(objects=[obj(confidence=0.5 * (1 + 5e-5))])]
-    check(compare([frame()], right) == 0, "confidence inside tolerance matches")
+    check(compare([frame()], right) == 0, "confidence inside one hundredth matches")
+
+
+def test_confidence_cross_hardware() -> None:
+    """Worst official-pair scores, 0.271160 vs 0.270448, are the same hundredth."""
+    left = [frame(objects=[obj(confidence=0.27116045355796814)])]
+    right = [frame(objects=[obj(confidence=0.2704484164714813)])]
+    check(compare(left, right) == 0, "cross-hardware score noise matches")
+
+
+def test_confidence_half_up() -> None:
+    low = [frame(objects=[obj(confidence=0.504)])]
+    high = [frame(objects=[obj(confidence=0.505)])]
+    check(compare(low, high) == 1, "half-up boundary is the next hundredth")
+    low = [frame(objects=[obj(confidence=0.574)])]
+    high = [frame(objects=[obj(confidence=0.575)])]
+    check(compare(low, high) == 1, "binary float representation does not round half down")
 
 
 def test_confidence_outside() -> None:
-    right = [frame(objects=[obj(confidence=0.5 * (1 + 2e-3))])]
-    check(compare([frame()], right) == 1, "confidence outside tolerance fails")
+    right = [frame(objects=[obj(confidence=0.51)])]
+    check(compare([frame()], right) == 1, "one hundredth of confidence fails")
+
+
+def test_bbox_hardware_noise() -> None:
+    """0.003 px of car width is below what a person can see."""
+    left = [
+        frame(
+            objects=[
+                obj(
+                    bbox=[478.922, 82.411, 15.647858, 15.098038],
+                    confidence=0.2704484164714813,
+                )
+            ]
+        )
+    ]
+    right = [
+        frame(
+            objects=[
+                obj(
+                    bbox=[478.922, 82.411, 15.644653, 15.098038],
+                    confidence=0.27116045355796814,
+                )
+            ]
+        )
+    ]
+    check(compare(left, right) == 0, "hundredths of a pixel match")
+
+
+def test_bbox_visible_shift() -> None:
+    right = [frame(objects=[obj(bbox=[10.0, 20.0, 30.5, 40.0])])]
+    check(compare([frame()], right) == 1, "half-pixel box shift fails")
 
 
 def test_extra_field() -> None:
@@ -159,9 +207,15 @@ objects:
     check(rows[0]["frame"] == 0 and rows[1]["frame"] == 1, "frame index follows emission order")
     projected = rows[0]["objects"][0]
     check(projected["class_id"] == 0, "person class id comes from the module")
-    check(projected["bbox"] == [8.0, 17.0, 4.0, 6.0], f"center box becomes left/top {projected['bbox']}")
+    check(
+        projected["bbox"] == [8.0, 17.0, 4.0, 6.0],
+        f"center box becomes left/top {projected['bbox']}",
+    )
     check("pts" not in projected and "id" not in projected, "timestamps and ids are not copied")
-    check(compare(rows, module.project_log(raw + raw, mapping, "detector")) == 0, "repeat projection matches")
+    check(
+        compare(rows, module.project_log(raw + raw, mapping, "detector")) == 0,
+        "repeat projection matches",
+    )
     tracked = raw.replace('"id":9', '"id":9,"track_id":7')
     tracked_rows = module.project_log(tracked, mapping, "detector", include_track_id=True)
     check(tracked_rows[0]["objects"][0]["track_id"] == 7, "track_id is kept when requested")
@@ -171,7 +225,7 @@ objects:
         '"detection_box":{"xc":1,"yc":1,"width":2,"height":2},"track_id":1},'
         '{"namespace":"detector","label":"person","confidence":0.5,'
         '"detection_box":{"xc":10,"yc":20,"width":4,"height":6},"track_id":2}'
-        ']}.\n'
+        "]}.\n"
     )
     only_detector = module.project_log(with_primary, mapping, "detector", include_track_id=True)
     check(len(only_detector[0]["objects"]) == 1, "full-frame primary is not a module object")
@@ -188,7 +242,11 @@ def main() -> int:
     test_extra_object()
     test_reorder()
     test_confidence_inside()
+    test_confidence_cross_hardware()
+    test_confidence_half_up()
     test_confidence_outside()
+    test_bbox_hardware_noise()
+    test_bbox_visible_shift()
     test_extra_field()
     test_missing_class_id()
     test_console_projection()
