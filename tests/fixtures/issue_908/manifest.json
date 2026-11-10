@@ -1,0 +1,6 @@
+{
+  "model_path": "tests/fixtures/issue_908/yolov4_boxes_scores.onnx",
+  "model_sha256": "712b6b89acfcd8dea23304b95e40b942a91d9d38e0c7452a411c6d741b5af612",
+  "clip_path": "tests/apps/issue_462/sample_1080p_h264.mp4",
+  "clip_sha256": "3f9515452ebd038d56a35441c8a276dcd7eb746ba7ffc6df72012b3898cea298"
+}
