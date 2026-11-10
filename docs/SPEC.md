@@ -207,7 +207,7 @@ docker run --device=/dev/kfd --device=/dev/dri \
 
 ## 11. Implementation Phases
 
-Full detail in `~/.opencode/plan/deepstream-rocm-clone-plan.md`; summary:
+Summary:
 
 | Phase | Window | Goal | Exit criterion |
 |---|---|---|---|
@@ -279,7 +279,7 @@ WEEK 3–5 — integration; T4 goldens ⇄ AMD runs → automated parity report
 ## 13. Legal & Naming
 
 - **Fork license:** Apache-2.0 with NVIDIA NOTICE/attribution preserved; our contributions Apache-2.0.
-- **Closed set:** `deepstream-binaries-*` components (NVIDIA EULA) are never forked, linked, or copied. Reimplementation against public headers only, where needed — enumerated by the Phase 0 audit (`~/.opencode/plan/phase0-eula-boundary-audit.md`).
+- **Closed set:** `deepstream-binaries-*` components (NVIDIA EULA) are never forked, linked, or copied. Reimplementation against public headers only, where needed — enumerated by the Phase 0 audit ([`docs/audit/`](audit/BOUNDARY.md)).
 - **Trademark:** the project cannot be named "DeepStream" and must carry a "not affiliated with NVIDIA" notice. Keeping `nv*` element names as functional identifiers inside pipelines is defensible but requires legal sign-off.
 - **Naming collisions:** `amdinfer` is taken (AMD Inference Server).
 
@@ -344,7 +344,7 @@ The project's work is decomposed by the audit/research artifacts into task packe
 
 **Coordination substrate (unchanged): GitHub.** Issues = packet queue; CODEOWNERS = ownership enforcement; branch protection + the four CI gates = merge referee; merges belong to A8 only. Herdr's lack of auto-merge/isolation is a feature here, not a gap.
 
-**Deployment:** `spawn-packet` script maps each packet to its lane's agent kind (per §15.1/BUDGET.md), creates the worktree, and injects the packet file as the prompt. AMD box joined via `herdr machine add`. Optional done-event plugin: agent `done` → `gh pr create` → CI gates → A8 review.
+**Deployment:** `spawn-packet` script maps each packet to its lane's agent kind (per §15.1), creates the worktree, and injects the packet file as the prompt. AMD box joined via `herdr machine add`. Optional done-event plugin: agent `done` → `gh pr create` → CI gates → A8 review.
 
 **Caveats:** CLI is per-machine (automation runs on the box owning the agents until Herdr Cloud relay ships); agent-state detection is heuristic — CI gates, not sidebar states, decide merges. vibe-kanban may sit above Herdr for a visual backlog; not required at ~11 packets.
 
@@ -352,7 +352,7 @@ The project's work is decomposed by the audit/research artifacts into task packe
 
 ## 16. Open Questions
 
-1. **Project name** — **DECIDED 2026-09-17: `mainstream`** (repo: github.com/grimen/mainstream). Remaining: counsel L2-3 clearance + domain/handle reservation. Related decision records: [`docs/GO-PUBLIC.md`](GO-PUBLIC.md) (visibility + flip gate, DR-001), [`docs/legal/COUNSEL-BRIEF.md`](legal/COUNSEL-BRIEF.md) (L1–L3 workup).
+1. **Project name** — **DECIDED 2026-09-17: `mainstream`** (repo: github.com/grimen/mainstream). Remaining: counsel L2-3 clearance + domain/handle reservation.
 2. **EULA boundary extent** — how much of the inference backend / surface-transform / broker layer is closed? (Phase 0 audit; gates hybrid-strategy fallback.)
 3. **VA encode on Instinct** — vainfo matrix decides HW encode vs SW fallback (Phase 0).
 4. **MIGraphX batch policy** — compile-per-batch cache vs padding (Phase 2).

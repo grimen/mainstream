@@ -23,7 +23,7 @@
 
 | Doc | Item |
 |---|---|
-| `../taskpackets/S-interop-spike.md`, `B1-nvbufsurface-va.md`, `B2-nvvideoconvert.md`, `B3-muxer-parity.md`, `B4-migraphx-functional.md` | #1 B-wave packets cut |
+| S and B1–B4 packets (completed; in git history) | #1 B-wave packets cut |
 | `contracts/nvbufsurface_va.h`, `contracts/provider.h` | #2 proposed frozen headers (A8 ratifies) |
 | `PORTING-REBASE.md` | #3 fork-maintenance/rebase policy |
 | `TEST-ABI-SPEC.md` | #4 test tiers + ABI stability |
@@ -44,7 +44,7 @@
 | `contracts/META-MODEL.md` | E — metadata model semantics for A1/A9 |
 | `ELEMENTS.md` | F — generated 27-element inventory (via `../repo-skeleton/tools/gen-elements.py`) |
 | `PORTING-REBASE.md`… (prior round) | — |
-| `../taskpackets/B5-encode-elements.md`, `B6-osd-bringup.md`, `A11-trackers-sort-bytetrack.md` | B, C + Phase-3 tracker packets |
+| B5, B6 and A11 packets (completed; in git history) | B, C + Phase-3 tracker packets |
 | `../taskpackets/spikes/` | D — 4 compile-ready spike programs + common harness |
 | `../repo-skeleton/` | G — A0's day-one files: guard scripts, spawn-packet, CODEOWNERS, PR template, 3 CI workflows, elements generator |
 | `REVIEW-CHECKLISTS.md` | fast-pass/deep review templates + linker-oracle harness mechanics |

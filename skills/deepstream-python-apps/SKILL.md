@@ -13,9 +13,9 @@ ROCm. Install Python dependencies in the checkout's `.venv`. Use the available
 GPU hosts:
 
 - NVIDIA: local RTX host (`nvidia-smi` must succeed).
-- AMD RX 7900 XT: `amd-test-host` through
-  `tailscale ssh`. If Tailscale prints an additional-authentication URL, complete
-  that URL; it is an authentication check, not missing GPU hardware.
+- AMD RX 7900 XT: the project's AMD test host, reached over SSH. If the SSH
+  layer prints an additional-authentication URL, complete that URL; it is an
+  authentication check, not missing GPU hardware.
 
 ## Set up Python
 

@@ -68,7 +68,6 @@ The table below is the 2026-09-20 hardware-week snapshot. Later landings are sco
 | App-verification leftovers | RealSense camera, two GPUs on xGMI, vLLM service | **#760**, **#761**, **#763** (epic **#427**) |
 | Hardware-bound and out-v1 apps | tracking only | **#475** |
 | Apps and bindings epic | stays open while **#7** is open | **#177** |
-| go-public flip | counsel L2-2 + L2-3 (DR-001) — **not claimed** | docs/GO-PUBLIC.md |
 
 #9, #33, #34, #85, and #88 are closed. No pull request is open. Do not edit `includes/`, `nvbufsurface_va.h`, or `provider.h`. Do not close #55.
 
@@ -83,7 +82,6 @@ The table below is the 2026-09-20 hardware-week snapshot. Later landings are sco
 | Local cmake/ctest is the pre-1.0 referee (not GitHub cpu-ci) | AGENTS.md session rules 5, 7 |
 | Frozen: `includes/`, `nvbufsurface_va.h`, `provider.h` | CODEOWNERS + #22 |
 | Project name: `mainstream` (pending legal) | SPEC §16 / ecosystem NOTES §3 |
-| Private until DR-001 gate | docs/GO-PUBLIC.md |
 | BMAD assessed — not adopted (story-template borrowings noted) | conversation (not committed — see note) |
 | Herdr + GitHub fleet (§15.3) | SPEC + SETUP.md |
 | Cloud thinks, M5 verifies (no local inference) | conversation (not committed — see note) |
@@ -98,7 +96,7 @@ main              = merge bar. Former integration/v0.1 history is here through 5
 packet/7          = unmerged goldens harness (#7)
 packet/475        = unmerged registry audit (#475)
 abi/              = 9 symbol goldens (128 symbols; linker-oracle). No nvbufsurface.sym yet.
-docs/             = spec, audit, research, packets, legal, plans, decision records
+docs/             = spec, status, parity, audit, research, open packets
 tools/            = boundary-guard, linker-oracle, goldens, spawn-packet, generators, spike/interop
 .github/          = cpu-ci (not the pre-1.0 merge bar), nv-reference (manual until T4), CODEOWNERS
 ```

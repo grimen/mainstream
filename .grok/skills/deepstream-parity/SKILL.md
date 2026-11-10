@@ -59,7 +59,7 @@ Cache lands at `~/.cache/mainstream/deepstream-docs/<ver>/` with `MANIFEST.tsv` 
 
 Forbidden fetches: `deepstream-binaries-*.deb`, full SDK debs, NGC containers, closed `.so` files, anything under `docs/audit/CLOSED-SET.md` as a binary.
 
-License: GitHub `NVIDIA/DeepStream` docs are CC-BY-4.0; source is Apache-2.0. `docs.nvidia.com` website terms are unverified (`docs/legal/COMPLIANCE-AUDIT.md` Q-L3) — cache locally, quote short facts with URL, do not vendor HTML into git.
+License: GitHub `NVIDIA/DeepStream` docs are CC-BY-4.0; source is Apache-2.0. `docs.nvidia.com` website terms are unverified (counsel compliance audit` Q-L3) — cache locally, quote short facts with URL, do not vendor HTML into git.
 
 3. Refresh `docs/parity/SOURCES.md` from `MANIFEST.tsv`: URL, license, NVIDIA version, fetch date, HTTP status, cache path. Keep the repo-local contract list (SPEC, BOUNDARY, CLOSED-SET, ELEMENTS, PORTING-MATRIX) as path references, not copies.
 

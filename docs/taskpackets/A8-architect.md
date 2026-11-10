@@ -8,7 +8,7 @@ Hold the project's invariants. You own merges, the two new frozen headers, revie
 ## Ownership
 - `src/libs/surface/nvbufsurface_va.h` (frozen day 1–2) — NvBufSurface-over-VA backend interface
 - `src/libs/infer/providers/provider.h` (frozen day 1–2) — InferenceProvider interface
-- Merge log `docs/MERGELOG.md`, review ledger `docs/REVIEWS.md`; edit rights on `docs/**` specs/plans
+- Merge log `docs/MERGELOG.md`; edit rights on `docs/**` specs/plans
 
 ## Day-1 deliverables (block A4 and pre-structure B1–B3)
 1. **Freeze `provider.h`**: load/compile/run/error surface per `docs/research/inference/NOTES.md`; version macro; C ABI (no exceptions across).

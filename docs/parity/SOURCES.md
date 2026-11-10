@@ -8,7 +8,7 @@
 **Update skill:** `/deepstream-parity` (`.grok/skills/deepstream-parity/SKILL.md`)
 
 Do not commit the cache. Do not fetch EULA debs, NGC containers, or closed `.so` files.
-`docs.nvidia.com` website terms are unverified (`docs/legal/COMPLIANCE-AUDIT.md` Q-L3); GitHub `NVIDIA/DeepStream` docs are CC-BY-4.0, source Apache-2.0.
+`docs.nvidia.com` website terms are unverified; GitHub `NVIDIA/DeepStream` docs are CC-BY-4.0, source Apache-2.0.
 
 When NVIDIA ships a new version, dump a **new** cache directory (`~/.cache/mainstream/deepstream-docs/<ver>/`). Do not overwrite 9.1.
 

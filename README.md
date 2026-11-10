@@ -1,52 +1,589 @@
-# mainstream
+<p align="center">
+  <img src="docs/assets/brand/logotype.svg" alt="mainstream: DeepStream-compatible video analytics on AMD GPUs" width="520">
+</p>
 
-**DeepStream for mainstream hardware.**
+<p align="center">
+  <b>Run DeepStream apps on any GPU.</b><br>
+  Real-time video analytics, computer vision and AI inference with the<br>
+  NVIDIA DeepStream 9.1 API on open backends: AMD (ROCm) today, Intel next.
+</p>
 
-An experimental, hardware-neutral runtime implementing the NVIDIA DeepStream
-9.1 API surface — nv\* elements, NvDs metadata, NvBufSurface, nvinfer configs,
-NvMOT, pyds — on AMD ROCm first, Intel next.
-
-> ⚠️ **This is an experiment.** Tier-0 (CPU) and hardware-week v1 (VA/HIP surfaces,
-> convert, mux, encode, OSD, MIGraphX smoke, SORT/ByteTrack) are on
-> `main`. Full DeepStream sample apps are not drop-in yet.
-> Expect churn, breaking changes, and course corrections.
-
-| | |
-|---|---|
-| **Status** | Hardware week v1 on `main` → [STATUS.md](docs/STATUS.md). No release tag. |
-| **Approach** | fork-and-transplant: NVIDIA's Apache-2.0 sources (upstream history preserved, `v9.1.0`) + portable backends — VA-API/DMABUF memory, HIP compute, MIGraphX/ORT inference |
-| **Queue** | [task packets](docs/taskpackets/README.md) · [issues](../../issues) |
-
-**Dev loop:** `sh scripts/bootstrap-dev.sh`, then `sudo sh scripts/install-cpu-deps.sh` on a host that is missing GStreamer or Python packages (`gst-libav` / `avdec_h264`, `python-numpy`). Then `just test`. `just test` is serial when `/dev/kfd` exists. Style: `just fmt` / `just lint`. See [Justfile](Justfile). Roadbumps from the AMD bring-up, including the loader mistakes: [docs/devshell-rocm.md](docs/devshell-rocm.md).
-
-## Roadmap
-
-You are here: **hardware-week v1 on `main`.** Pull requests target `main`. Full plan: [SPEC §11](docs/SPEC.md#11-implementation-phases). Feature score: [PARITY.md](docs/PARITY.md).
-
-| Phase | Status | Goal / exit |
-|---|---|---|
-| **0 — De-risk & audit** | **done** | EULA boundary, spec, packets, CI skeleton |
-| **1 — Portable core** | **done on this box** | `libnvds_meta`, tracker, provider, `NvBufSurface` over VA, pyds-lite |
-| **2 — First end-to-end** | **landed here** | Decode → mux → nvinfer (MIGraphX) on the 7900 XT. NVIDIA golden-diff is still [#7](https://github.com/grimen/mainstream/issues/7) |
-| **3 — Parity** | **in progress** | 2026-10-05 score: 122 of 145 element leaves `done · full`. See [PARITY.md](docs/PARITY.md) |
-| **4 — I/O, Intel, Savant** | **partial** | Encode and msgbroker landed. Intel, Savant, and unmodified sample apps are not drop-in |
-| **5 — Hardening** | later | Stress, leaks, ROCm matrix, production-ready |
-
-**Still open:** [#7](https://github.com/grimen/mainstream/issues/7) T4 goldens, [#55](https://github.com/grimen/mainstream/issues/55) review gate, app-verification leftovers [#760](https://github.com/grimen/mainstream/issues/760) / [#761](https://github.com/grimen/mainstream/issues/761) / [#763](https://github.com/grimen/mainstream/issues/763) under [#427](https://github.com/grimen/mainstream/issues/427), and tracking-only [#475](https://github.com/grimen/mainstream/issues/475). Go-public: counsel L2-2/L2-3 ([DR-001](docs/GO-PUBLIC.md)).
-
-## Links
-
-| | |
-|---|---|
-| **Start** | [Specification](docs/SPEC.md) · [Status](docs/STATUS.md) · [Task packets](docs/taskpackets/README.md) · [Issues](https://github.com/grimen/mainstream/issues) |
-| **Audit / legal** | [Boundary](docs/audit/BOUNDARY.md) · [Closed set](docs/audit/CLOSED-SET.md) · [Counsel brief](docs/legal/COUNSEL-BRIEF.md) · [Go-public gate](docs/GO-PUBLIC.md) |
-| **Design** | [Research index](docs/research/README.md) · [VA↔HIP interop](docs/research/interop/DESIGN.md) · [ABI rules](docs/research/TEST-ABI-SPEC.md) · [Review ledger](docs/REVIEWS.md) |
-| **Ops** | [Agent guide](AGENTS.md) · [Justfile](Justfile) · [Fleet setup](docs/taskpackets/SETUP.md) · [AMD box](docs/research/AMD-BOX-SETUP.md) |
-| **Upstream** | [NVIDIA/DeepStream `v9.1.0`](https://github.com/NVIDIA/DeepStream/tree/v9.1.0) (Apache-2.0 fork base) · [ROCm](https://rocm.docs.amd.com/) · [libva](https://github.com/intel/libva) · [MIGraphX](https://rocm.docs.amd.com/projects/AMDMIGraphX/en/latest/) |
+<p align="center">
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-3f7dff"></a>
+  <img alt="DeepStream API 9.1" src="https://img.shields.io/badge/DeepStream_API-9.1-a6e000">
+  <img alt="ROCm 7.2" src="https://img.shields.io/badge/ROCm-7.2-ff2e3a">
+  <img alt="Status: pre-1.0" src="https://img.shields.io/badge/status-pre--1.0-00d6c4">
+</p>
 
 ---
 
-Apache-2.0 (see [NOTICE](NOTICE)). Contains NVIDIA DeepStream sources
-(Apache-2.0, © NVIDIA). **Not affiliated with or endorsed by NVIDIA** —
-"DeepStream" and "NVIDIA" are trademarks of NVIDIA Corporation; API
-compatibility is an engineering goal, not a relationship.
+**mainstream** runs the NVIDIA DeepStream API without NVIDIA's hardware. Use it to decode,
+detect, track and analyse objects across many live camera streams at once on an AMD GPU.
+The strategy is a **1:1 mapping of the DeepStream API**, so switching costs no code
+rewrite: the same `nv*` GStreamer elements and properties, NvDs metadata,
+`NvBufSurface`, nvinfer config files, NvMOT trackers and `pyds` Python bindings, with
+the same names and behaviour. Only the NVIDIA-only parts underneath are replaced with
+open ones:
+
+| DeepStream on NVIDIA | mainstream on AMD |
+|---|---|
+| CUDA memory (`NvBufSurface`) | the same `NvBufSurface` API over **VA-API / DMABUF**, mapped zero-copy into **HIP** |
+| CUDA kernels | **HIP** kernels (convert, scale, OSD, ROI crop) |
+| TensorRT | **MIGraphX**, loading the ONNX model named in your nvinfer config |
+| NVDEC / NVENC | **VA-API** decode and encode (VCN), with a software fallback |
+| closed tracker libraries | open IOU, SORT, ByteTrack, NvDCF and MaskTracker behind the NvMOT ABI |
+
+Your pipeline, your configs and your Python probes stay the same. You change the
+plugin path, not your application.
+
+> [!IMPORTANT]
+> mainstream is **pre-1.0**. Many DeepStream and Savant examples already pass on
+> an AMD Radeon RX 7900 XT. It has not been stress-tested or benchmarked for
+> production yet. See [What works today](#what-works-today).
+
+## Contents
+
+- [Why mainstream](#why-mainstream)
+- [What works today](#what-works-today)
+- [Select your GPU](#select-your-gpu)
+- [How it works](#how-it-works)
+- [Quickstart](#quickstart)
+- [Run DeepStream apps (vanilla)](#run-deepstream-apps-vanilla)
+- [Run Savant pipelines](#run-savant-pipelines)
+- [Porting notes](#porting-notes)
+- [Roadmap](#roadmap)
+- [FAQ](#faq)
+- [Repository map](#repository-map)
+- [Contributing](#contributing)
+- [License and trademarks](#license-and-trademarks)
+
+## Why mainstream
+
+**The problem.** DeepStream is the most complete toolkit for real-time video
+analytics: batching, multi-stream muxing, inference, tracking, on-screen display,
+message brokers and Python bindings in one GStreamer stack. It runs only on NVIDIA
+GPUs. Teams that build on it cannot use AMD or Intel hardware, even when that hardware
+is cheaper, already installed, or the only option available. Moving to another stack
+means rewriting every pipeline, every config and every metadata probe.
+
+**The opening.** In July 2026 NVIDIA published the DeepStream 9.1 sources under
+Apache-2.0. The parts that are hard to copy (muxer batching rules, metadata lifetimes,
+nvinfer config parsing, element properties) became readable source. Only the runtime
+binaries stayed closed.
+
+**The approach.** mainstream maps the DeepStream API 1:1 instead of inventing a new
+one, because a new API would mean a rewrite for every existing app. It forks those
+Apache-2.0 sources with history and keeps every public header, element name, property,
+config key and Python binding exactly as published. It replaces only the layers that
+need NVIDIA hardware. This
+is not a clean-room clone that guesses at behaviour, and it is not a CUDA translation
+layer. DeepStream's closed components sit below the CUDA API, so translation layers
+cannot reach them.
+
+**The goal.** A DeepStream application, written once, runs unmodified on the GPU you
+have. "Unmodified" is checked by tests: an example counts as passing only when the
+upstream source tree is untouched and its own output is verified. An EOS without that
+output is a failure.
+
+### Why it is worth your time
+
+- **Keep your code.** The same element names, properties, metadata structs and nvinfer
+  keys. Apps that pass today run from NVIDIA's own source trees.
+- **Keep your skills.** DeepStream documentation, forum answers and samples still apply.
+- **Open from top to bottom.** No EULA binaries are linked. Each backend is open source
+  (ROCm, Mesa, libva, MIGraphX, GStreamer).
+- **Zero-copy GPU video.** Decoded VA surfaces are imported into HIP once and reused,
+  without a host round trip. The interop spike measured 1.5 ms per 1080p frame on the
+  RX 7900 XT.
+- **Built to add vendors.** Memory goes through VA-API, which AMD and Intel share.
+  Compute and inference sit behind provider interfaces, so Intel is a new backend and
+  not a rewrite.
+
+## What works today
+
+Status on **2026-11-10**, measured on an AMD Radeon RX 7900 XT (gfx1100) with ROCm 7.2.
+The full scorecard is [docs/PARITY.md](docs/PARITY.md). The one-page status is
+[docs/STATUS.md](docs/STATUS.md).
+
+| Area | State |
+|---|---|
+| **DeepStream API surface** | 122 of 145 element features `done · full` against the DeepStream 9.1 docs and sources, last scored 2026-10-05 ([PARITY.md](docs/PARITY.md)) |
+| **[deepstream_python_apps](https://github.com/NVIDIA-AI-IOT/deepstream_python_apps)** | **All 18 apps pass**, unmodified: test1–test4, RTSP in/out, USB camera, analytics, preprocess, segmentation, optical flow, redaction, CuPy and more ([details](docs/parity/DEEPSTREAM-PYTHON-APPS.md)) |
+| **[yolo_deepstream](https://github.com/NVIDIA-AI-IOT/yolo_deepstream)** | Passes, unmodified: stock `deepstream-app` config with the upstream YOLOv4 parser on MIGraphX ([details](docs/parity/YOLO-DEEPSTREAM.md)) |
+| **DeepStream reference apps** | Anomaly, runtime source add/delete, custom tiling and dynamic source bin are tested against the upstream tree |
+| **DeepStream C sample apps** | Run to completion. A few still link a CUDA stub or carry a small edit, which is not yet the unmodified bar ([§9](docs/PARITY.md#9-apps-and-bindings)) |
+| **Savant** | Close to full parity with the upstream Savant examples ([#911](https://github.com/grimen/mainstream/issues/911)). A YOLO detector module, with and without `nvtracker`, matches a reference run after normalisation ([tests](tests/savant_parity)) |
+| **Core elements** | `nvv4l2decoder`, `nvstreammux`/`nvstreamdemux`, `nvinfer` (primary, secondary, ROI), `nvtracker`, `nvvideoconvert`, `nvdsosd`, `nvmultistreamtiler`, `nvdsanalytics`, `nvdspreprocess`, `nvmsgconv`/`nvmsgbroker`, `nvv4l2h264enc`/`h265enc` |
+| **Python** | `pyds` bindings, Service Maker (C++ and Python), CuPy on HIP |
+
+## Select your GPU
+
+```text
+╔════════════════════════════════════════════════════════════╗
+║ VER PRE-1.0       BASE DEEPSTREAM 9.1       LIC APACHE-2.0 ║
+║                                                            ║
+║    █▄ ▄█ ▄▀▀▄ ▀█▀ █▄ █ ▄▀▀▀ ▀▀█▀▀ █▀▀▄ █▀▀▀ ▄▀▀▄ █▄ ▄█     ║
+║    █ ▀ █ █▀▀█  █  █ ▀█  ▀▀▄   █   █▀█  █▀▀  █▀▀█ █ ▀ █     ║
+║    ▀   ▀ ▀  ▀ ▀▀▀ ▀  ▀ ▀▀▀    ▀   ▀  ▀ ▀▀▀▀ ▀  ▀ ▀   ▀     ║
+║    [██████████████████████████████████···············]     ║
+║                                                            ║
+║             DEEPSTREAM: CROSS-PLATFORM EDITION             ║
+║                                                            ║
+║                     SELECT  YOUR  GPU                      ║
+║                                                            ║
+║        ▶ AMD      REBEL   va-api · hip · migraphx          ║
+║          NVIDIA   CLASSIC cuda · nvdec · tensorrt          ║
+║          INTEL    SOON                                     ║
+║                                                            ║
+║                    ★  INSERT ANY GPU  ★                    ║
+╚════════════════════════════════════════════════════════════╝
+```
+
+| Vendor | Stack | State |
+|---|---|---|
+| **AMD Radeon RDNA3** (RX 7900 XT/XTX, gfx1100) | VA-API · HIP · MIGraphX | **Supported.** The development and test GPU |
+| AMD Radeon RDNA4 (RX 9070/9060, gfx1201/gfx1200) | VA-API · HIP · MIGraphX | Expected to work through the VA-API path. Not validated |
+| AMD Instinct (MI210/MI250, MI300X, MI350) | VA-API · HIP · MIGraphX | Primary data-centre target. Not validated yet; VCN encode on CDNA is unconfirmed, so a software encoder is the fallback |
+| AMD integrated (Radeon 780M, gfx1103) | VA-API · HIP · MIGraphX | **Pipeline passes** on the dev box's iGPU (Minisforum UM890 Pro): VA decode, HIP and MIGraphX inference all run on the 780M, with no ROCm override. Slower than the RX 7900 XT (8.8 ms vs 1.5 ms VA→HIP import per 1080p frame) and not in the regular test runs |
+| **Intel** Arc / Xe / Data Center GPU | VA-API · Level Zero/SYCL · OpenVINO | **Planned**, see [Roadmap](#roadmap). The VA-API memory layer already applies |
+| **NVIDIA** | CUDA · NVDEC · TensorRT | Use NVIDIA DeepStream itself. Your app runs there unchanged. mainstream has no NVIDIA backend |
+
+## How it works
+
+```text
+            your DeepStream app (C / C++ / Python / Service Maker / Savant)
+                                     │
+   ┌─────────────────────────────────▼─────────────────────────────────┐
+   │  DeepStream 9.1 API, unchanged                                     │
+   │  nv* GStreamer elements · NvDs metadata · NvBufSurface · nvinfer   │
+   │  configs · NvMOT · pyds                    (forked Apache-2.0 code) │
+   └───────┬──────────────────┬──────────────────┬──────────────────┬──┘
+           │ memory           │ compute          │ inference        │ codecs
+   ┌───────▼───────┐  ┌───────▼───────┐  ┌───────▼───────┐  ┌───────▼───────┐
+   │ VA-API/DMABUF │  │ HIP           │  │ MIGraphX      │  │ VA-API (VCN)  │
+   │ zero-copy HIP │  │ (SYCL / Level │  │ (OpenVINO for │  │ + software    │
+   │ import        │  │  Zero: Intel) │  │  Intel)       │  │   fallback    │
+   └───────────────┘  └───────────────┘  └───────────────┘  └───────────────┘
+              ROCm · Mesa · libva · GStreamer   (all open source)
+```
+
+Three rules keep it honest:
+
+1. **The API is frozen.** NVIDIA's public headers in [`includes/`](includes) are never
+   edited. The two new seams ([`nvbufsurface_va.h`, `provider.h`](docs/SPEC.md#2-architecture))
+   were frozen before any backend was written.
+2. **No closed code.** Nothing from NVIDIA's EULA binaries is linked, copied or derived.
+   A boundary guard ([`tools/check-link-edges.py`](tools/check-link-edges.py), `just boundary`)
+   rejects any link to the [closed set](docs/audit/CLOSED-SET.md), and the [linker oracle](abi) checks exported symbols against ABI goldens.
+3. **Tests come from the contract.** Each test is written from the DeepStream header,
+   docs or upstream app output, never copied from our own implementation.
+
+## Quickstart
+
+This walks from a fresh clone to a running pipeline. Each step says what it does and
+how to check it worked.
+
+### 0. What you need
+
+| | Requirement |
+|---|---|
+| OS | x86-64 Linux with `apt` or `pacman` (the dependency script supports both) |
+| GPU | An AMD Radeon RX 7900 series card for the full stack. Unit tests run on any Linux or macOS machine without a GPU |
+| Drivers | ROCm 7.2 in `/opt/rocm` (HIP, MIGraphX), Mesa with the `radeonsi` VA-API driver, libva ≥ 1.24 |
+| Tools | `git`, `cmake`, a C/C++ compiler, Python 3, GStreamer with `gst-plugins-bad` (`va`) and `gst-libav` |
+
+Check that the GPU is visible:
+
+```bash
+rocminfo | grep -m1 gfx
+```
+
+```bash
+vainfo --display drm --device /dev/dri/renderD128
+```
+
+`rocminfo` should print your GPU's `gfx` name (for example `gfx1100`). `vainfo` should
+list `VAProfileH264*` entries. If either fails, fix the driver first. The bring-up
+problems we hit are in [docs/devshell-rocm.md](docs/devshell-rocm.md).
+
+### 1. Clone
+
+```bash
+git clone --recurse-submodules https://github.com/grimen/mainstream.git
+```
+
+```bash
+cd mainstream
+```
+
+The submodules under [`examples/nvidia/`](examples/nvidia) hold NVIDIA's sample
+repositories at pinned revisions. They are only needed to run those examples.
+
+### 2. Install the build dependencies
+
+```bash
+sh scripts/bootstrap-dev.sh
+```
+
+```bash
+sudo sh scripts/install-cpu-deps.sh
+```
+
+`bootstrap-dev.sh` installs [`just`](https://github.com/casey/just) and an optional Nix
+dev shell. `install-cpu-deps.sh` installs host GStreamer, `gst-libav` and Python
+packages with your distribution's package manager. ROCm itself always comes from the
+host's `/opt/rocm`.
+
+### 3. Build and test
+
+```bash
+just test
+```
+
+This configures CMake in `build/`, compiles every library and GStreamer plugin, and
+runs the CTest suite. When `/dev/kfd` exists the tests run one at a time, because two
+HIP processes on one consumer GPU can fault each other. The full local gate (lint, ABI
+oracle, boundary guard, bindings) is `just gates`.
+
+### 4. Point GStreamer at mainstream
+
+```bash
+export GST_PLUGIN_PATH="$PWD/build/gst-plugins"
+```
+
+```bash
+gst-inspect-1.0 nvstreammux
+```
+
+`gst-inspect-1.0` should describe `nvstreammux` with its DeepStream properties
+(`batch-size`, `batched-push-timeout`, `width`, `height` and so on). This plugin path
+is the only switch between NVIDIA DeepStream and mainstream.
+
+### 5. Run a first pipeline
+
+Decode an H.264 clip on the GPU, batch it, draw the OSD, and encode it again:
+
+```bash
+gst-launch-1.0 filesrc location=tests/fixtures/issue_459/sample_1080p_h264.mp4 ! qtdemux ! h264parse ! nvv4l2decoder ! m.sink_0 nvstreammux name=m batch-size=1 width=1280 height=720 ! nvvideoconvert ! nvdsosd ! nvvideoconvert ! nvv4l2h264enc ! h264parse ! mp4mux ! filesink location=out.mp4
+```
+
+The output `out.mp4` is the clip scaled to 720p. To add detection, insert
+`nvinfer config-file-path=<your config>` after the muxer, exactly as on NVIDIA.
+
+### 6. Run a stock DeepStream Python app
+
+```bash
+sh skills/deepstream-python-apps/scripts/setup-python.sh
+```
+
+```bash
+cmake -B build -S src -DPython3_EXECUTABLE="$PWD/.venv/bin/python" && cmake --build build
+```
+
+```bash
+ctest --test-dir build --output-on-failure -j1 -R '^issue_907_'
+```
+
+This runs NVIDIA's `deepstream_python_apps` from the pinned submodule, without
+changes, and checks each app's own printed output (frame, object, vehicle and person
+counts). [docs/parity/DEEPSTREAM-PYTHON-APPS.md](docs/parity/DEEPSTREAM-PYTHON-APPS.md)
+shows how to run one app at a time.
+
+## Run DeepStream apps (vanilla)
+
+"Vanilla" means your existing DeepStream app with no framework on top.
+
+**GStreamer pipelines and `gst-launch-1.0`.** Set `GST_PLUGIN_PATH` to
+`build/gst-plugins`. Element names and properties are DeepStream 9.1's.
+
+**C and C++ apps.** Build against the headers in [`includes/`](includes) and link
+mainstream's libraries instead of NVIDIA's. Apps that call the CUDA
+runtime directly (`cudaMalloc`, `cudaGetDeviceProperties`, ...) link
+[`ms_cudart`](src/libs/ms_cudart), which implements those calls with HIP.
+CUDA *kernels* you wrote yourself must be ported to HIP; `hipify` does most of it.
+
+**Python apps.** mainstream provides `pyds` in [`src/bindings`](src/bindings). Put it
+on `PYTHONPATH`, set `GST_PLUGIN_PATH`, and run the script with `python3`. CuPy code
+runs on HIP through the ROCm build of CuPy.
+
+**`deepstream-app` configs.** The stock `deepstream-app` config format works.
+`yolo_deepstream` runs from its own unmodified config file.
+
+**Service Maker.** The C++ and Python Service Maker APIs are built from the forked
+sources in [`src/service-maker`](src/service-maker).
+
+**Models.** nvinfer reads your existing config file. Point `onnx-file` (or
+`model-engine-file`) at an ONNX model and MIGraphX compiles it. Set
+`MAINSTREAM_MXR_CACHE` to a directory to cache compiled models between runs. Custom
+bounding-box parser libraries (`custom-lib-path`, `parse-bbox-func-name`) work when
+they are plain C/C++, as with the YOLOv4 parser.
+
+## Run Savant pipelines
+
+[Savant](https://github.com/insight-platform/Savant) is a Python framework built on
+DeepStream. It needs nothing special from mainstream: it uses `nvstreammux`, `nvinfer`,
+`nvtracker`, `nvvideoconvert`, the encoders and `pyds`, which mainstream provides.
+
+Today it runs from a Savant source checkout with Savant's Python package installed,
+instead of Savant's NVIDIA Docker images:
+
+1. Build mainstream (Quickstart steps 1–3).
+2. Install Savant's Python package and build its GStreamer pieces (`gst_plugins/`,
+   `libgstsavantframemeta.so`, and the `gst-python` plugin).
+3. Put mainstream **first** on each search path:
+
+   ```bash
+   export GST_PLUGIN_PATH="$PWD/build/gst-plugins:<gst-python plugin dir>:<savant>/gst_plugins"
+   ```
+
+   ```bash
+   export PYTHONPATH="$PWD/src/bindings:<savant checkout>"
+   ```
+
+4. In your module YAML, set `model.format: onnx` for each `nvinfer@...` element.
+5. Run the module:
+
+   ```bash
+   python -m savant.entrypoint path/to/module.yml
+   ```
+
+[`tests/savant_parity/test_two_run.py`](tests/savant_parity/test_two_run.py) is a
+complete working launcher. It writes a YOLO11n detector module, sets every
+environment variable, runs it twice, and compares the object output. Run it with
+`SAVANT_PARITY=1`. Its docstring lists the inputs. Set `SAVANT_TRACKER=1` to add
+`nvtracker` with the open IOU tracker.
+
+Savant examples are close to full parity, and full parity is required before the
+first release. A one-command Savant setup and a flagship demo are on the
+[roadmap](#roadmap).
+
+## Porting notes
+
+What changes when you move a DeepStream app from NVIDIA to mainstream:
+
+| Topic | What to do |
+|---|---|
+| Plugin path | Set `GST_PLUGIN_PATH` to mainstream's `build/gst-plugins` |
+| TensorRT `.engine` files | Supply the ONNX model instead. Engines are NVIDIA-only binaries |
+| TAO encrypted models (`tlt-encoded-model`) | Not supported. Export to ONNX |
+| INT8 calibration files | Parsed, but MIGraphX quantises through its own path |
+| DLA (`enable-dla`) | Ignored with a warning. Jetson DLA hardware does not exist here |
+| Your own CUDA kernels | Port to HIP (`hipify-perl` / `hipify-clang`) |
+| `memory:NVMM` caps | Unchanged. mainstream uses the same caps feature |
+| GPU selection | `gpu-id` works. `HIP_VISIBLE_DEVICES` selects the device per process |
+
+The full list of nvinfer keys and how each is handled is in
+[CONFIG-KEY-AUDIT.md](src/libs/gstelements/nvinfer/CONFIG-KEY-AUDIT.md).
+
+## Roadmap
+
+```text
+ [████████████████████████████████████████··········]  phase 4 of 6
+```
+
+| Phase | State | Outcome |
+|---|---|---|
+| **0 — De-risk and audit** | ✅ done | EULA boundary audit, specification, frozen seam headers, CI skeleton |
+| **1 — Portable core** | ✅ done | NvDs metadata, `NvBufSurface` over VA-API, NvMOT trackers, `pyds`, MIGraphX provider, ABI goldens |
+| **2 — First end-to-end** | ✅ done | Decode → mux → nvinfer → OSD → encode on the RX 7900 XT |
+| **3 — Parity** | 🟢 nearly done | 122/145 element features complete. All `deepstream_python_apps` and `yolo_deepstream` pass unmodified |
+| **4 — I/O and Savant** | 🟢 nearly done | Encode and message brokers done. Savant examples close to full parity, which the first release requires |
+| **5 — Hardening and 1.0** | ⏳ next | Stress tests, leak hunting, benchmarks, packaging, first release |
+| **6 — Intel** | ⏳ after 1.0 | A second backend: OpenVINO inference, Level Zero/SYCL compute, Intel GPU validation |
+
+### Done
+
+- [x] Fork of DeepStream 9.1 with upstream history, API unchanged
+- [x] `NvBufSurface` on VA-API/DMABUF with zero-copy HIP import
+- [x] HIP kernels for convert, scale, OSD and ROI crop
+- [x] `nvinfer` on MIGraphX: primary, secondary, ROI, DBScan/NMS clustering, tensor metadata
+- [x] `nvtracker` with IOU, SORT, ByteTrack, NvDCF and MaskTracker
+- [x] VA-API decode and H.264/H.265 encode
+- [x] `nvmsgconv` / `nvmsgbroker` with JSON payloads, file and memory sinks, and optional Kafka and Redis
+- [x] `pyds` bindings, Service Maker, CuPy on HIP, `ms_cudart` CUDA-runtime shim
+- [x] All 18 `deepstream_python_apps` and `yolo_deepstream` pass unmodified
+- [x] Savant detector and tracker modules run with output matching a reference run
+
+### Now
+
+- [ ] Every DeepStream C sample app from the unmodified upstream source
+      ([#758](https://github.com/grimen/mainstream/issues/758),
+      [#757](https://github.com/grimen/mainstream/issues/757))
+- [ ] Golden-metadata comparison against NVIDIA hardware
+      ([#7](https://github.com/grimen/mainstream/issues/7))
+- [ ] Remaining hardware-bound apps: multi-GPU, RealSense depth, 3D lidar fusion,
+      vLLM plugin ([#427](https://github.com/grimen/mainstream/issues/427))
+- [ ] Full parity with the upstream Savant examples
+      ([#911](https://github.com/grimen/mainstream/issues/911)), a one-command Savant
+      setup and a flagship demo, all before the first release
+
+### Next (phase 5, toward 1.0)
+
+- [ ] Hardening: 100+ stream stress tests, leak hunting, ROCm version matrix
+- [ ] **AMD Instinct validation** on MI210/MI300X: VCN encode matrix, AV1, multi-GPU
+- [ ] RDNA4 (RX 9070/9060) validation
+- [ ] Published benchmarks (streams per GPU, latency) against DeepStream on comparable NVIDIA cards
+- [ ] Packages, container images and a migration guide from DeepStream on NVIDIA
+- [ ] 1.0 release
+
+### Later (phase 6 and beyond)
+
+- [ ] **Intel GPU support**: an OpenVINO inference provider, a Level Zero/SYCL
+      compute path for the HIP kernels, and validation on Intel Arc and Data Center
+      GPUs. This is a full second backend, not a port
+- [ ] TensorRT pass-through on NVIDIA as an optional backend, so one build targets all three vendors
+
+## FAQ
+
+<details>
+<summary><b>Is this affiliated with NVIDIA?</b></summary>
+
+No. mainstream is an independent project. It forks the DeepStream sources that NVIDIA
+published under Apache-2.0 and keeps NVIDIA's copyright notices. API compatibility is
+an engineering goal, not a partnership.
+</details>
+
+<details>
+<summary><b>Is it legal to reimplement DeepStream?</b></summary>
+
+The forked code is Apache-2.0, which allows this. NVIDIA's closed runtime binaries are
+never linked, copied or used as a reference; an automated boundary guard checks for
+links to them. The audit is in [docs/audit/](docs/audit). We are not lawyers, and this is not
+legal advice.
+</details>
+
+<details>
+<summary><b>Do I have to change my code?</b></summary>
+
+For apps that use the DeepStream API, usually not. You change the plugin path and
+supply ONNX models instead of TensorRT engines. You port your own CUDA kernels to HIP,
+if you have any. See [Porting notes](#porting-notes).
+</details>
+
+<details>
+<summary><b>Why not ZLUDA, SCALE or another CUDA translation layer?</b></summary>
+
+They translate the CUDA API. DeepStream's hard parts (TensorRT, NVDEC/NVENC, the closed
+runtime libraries) are not CUDA API calls, so translation cannot run them. mainstream
+replaces those layers with native open backends instead.
+</details>
+
+<details>
+<summary><b>Why not Intel DL Streamer or another framework?</b></summary>
+
+They are good frameworks with their own APIs. mainstream exists for teams that already
+have DeepStream code and want to keep it. Moving to another framework means a rewrite.
+</details>
+
+<details>
+<summary><b>Does it run on NVIDIA GPUs?</b></summary>
+
+Use NVIDIA DeepStream on NVIDIA GPUs. Because mainstream keeps the same API, the same
+app runs on both. A TensorRT pass-through backend is a later roadmap item.
+</details>
+
+<details>
+<summary><b>How fast is it?</b></summary>
+
+Not benchmarked yet. Benchmarks against DeepStream are a "Next" roadmap item. Measured
+so far on the RX 7900 XT: VA→HIP zero-copy import in about 1.5 ms per 1080p frame,
+and HIP NV12→RGBA conversion with scaling in about 5 ms per 1080p frame.
+</details>
+
+<details>
+<summary><b>Which AMD GPUs work?</b></summary>
+
+The RX 7900 XT (RDNA3, gfx1100) is the tested card. Other RDNA3 cards should work.
+RDNA4 and Instinct are targets that have not been validated. See
+[Select your GPU](#select-your-gpu).
+</details>
+
+<details>
+<summary><b>When is Intel supported?</b></summary>
+
+After 1.0, as phase 6. Intel is a full second backend and a large piece of work: an
+OpenVINO inference provider, a Level Zero/SYCL compute path for every HIP kernel, and
+hardware validation. Only the VA-API memory layer is shared with AMD today.
+</details>
+
+<details>
+<summary><b>Does it support Jetson?</b></summary>
+
+No. Jetson is NVIDIA hardware. Jetson-only blocks such as DLA and VIC have no
+counterpart here; `enable-dla` is ignored with a warning.
+</details>
+
+<details>
+<summary><b>What about TAO models?</b></summary>
+
+The TAO sample apps are in progress and need the model as ONNX. Encrypted `.etlt`
+models (`tlt-encoded-model`) are rejected. TAO, the NVIDIA training product, is out of
+scope.
+</details>
+
+<details>
+<summary><b>Is it production-ready?</b></summary>
+
+Not yet. It is pre-1.0 with no tagged release. Phase 5 (stress tests, leak hunting,
+benchmarks) comes before 1.0.
+</details>
+
+<details>
+<summary><b>Why does the project use the <code>nv*</code> element names?</b></summary>
+
+They are functional identifiers. Pipelines and configs refer to elements by name, so
+renaming them would break every existing app. The project itself is not called
+DeepStream.
+</details>
+
+<details>
+<summary><b>How is it developed?</b></summary>
+
+Most code is written by AI coding agents working on small, bounded
+[task packets](docs/taskpackets), each with a frozen contract and tests written before
+the implementation. Review is by a different model family from the one that wrote the
+code. Tests run on real AMD hardware. See [SPEC §15](docs/SPEC.md#15-ai-assisted-development-strategy).
+</details>
+
+## Repository map
+
+| Path | Contents |
+|---|---|
+| [`src/`](src) | The forked DeepStream sources with portable backends: `libs/`, `gst-plugins/`, `bindings/`, `service-maker/`, `apps/` |
+| [`includes/`](includes) | NVIDIA's public DeepStream headers, frozen |
+| [`tests/`](tests) | Unit tests, app acceptance tests, Savant parity, ABI and config fixtures |
+| [`examples/nvidia/`](examples/nvidia) | Pinned NVIDIA sample repositories (submodules) |
+| [`abi/`](abi) | Exported-symbol goldens for the linker oracle |
+| [`docs/`](docs) | [Spec](docs/SPEC.md), [status](docs/STATUS.md), [parity](docs/PARITY.md), [audit](docs/audit), [research](docs/research) |
+| [`patches/`](patches) | Changes made to upstream files, one entry per change |
+| [`tools/`](tools) | Boundary guard, linker oracle, goldens and fleet tooling |
+| [`skills/`](skills) | Agent skills for DeepStream work |
+
+## Contributing
+
+Contributions are welcome. Before you start:
+
+- Read [AGENTS.md](AGENTS.md). The rules apply to people and agents alike.
+- Never edit `includes/` or the two seam headers.
+- Changes to upstream NVIDIA files need an in-file change notice and a `patches/` entry.
+- Write tests from the DeepStream contract (header, docs or upstream output), not from
+  your implementation.
+- Run `just gates` locally before opening a pull request against `main`.
+- Never use NVIDIA's EULA binaries as a reference.
+
+Questions about the architecture go in an issue. See also
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and [SECURITY.md](SECURITY.md).
+
+## License and trademarks
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Third-party notices are in
+[THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
+
+mainstream contains NVIDIA DeepStream sources (Apache-2.0, © NVIDIA Corporation).
+**mainstream is not affiliated with or endorsed by NVIDIA.** NVIDIA and DeepStream are
+trademarks of NVIDIA Corporation. AMD, Radeon, Instinct and ROCm are trademarks of
+Advanced Micro Devices, Inc. Intel and Arc are trademarks of Intel Corporation.
+
+<p align="center">
+  <img src="docs/assets/brand/icon.svg" alt="" width="24">
+</p>

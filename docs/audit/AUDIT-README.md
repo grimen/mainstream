@@ -1,7 +1,7 @@
 # Phase 0 EULA Boundary Audit — Results
 
 **Date:** 2026-09-16 · **Subject:** NVIDIA/DeepStream v9.1.0 monorepo + official release debs
-**Parent plan:** `~/.opencode/plan/deepstream-rocm-clone-plan.md` · **Method:** `~/.opencode/plan/phase0-eula-boundary-audit.md`
+**Parent plan:** [SPEC.md](../SPEC.md)
 
 ## Verdict
 

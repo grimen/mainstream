@@ -16,7 +16,7 @@ All of fast-pass, plus:
 3. **Clean-room provenance**: HIDDEN-API entries cite call-site evidence; nothing smells like decompiled structure (field ordering intuitions that aren't in headers).
 4. **Interop** (B1/S): device/fd ownership on error paths; import-cache invalidation; sync semantics per spike findings; no implicit cross-device copies.
 5. **Concurrency**: meta-lock scope; stream/syncobj composition vs upstream transforms.
-6. Verdict must be written to `docs/REVIEWS.md` ledger (one line: PR, reviewer-model, tier, verdict, notes).
+6. Verdict must be written in the PR review (reviewer model, tier, verdict, notes).
 
 ## Linker-oracle harness (mechanics for A0 to implement, spec'd here)
 
