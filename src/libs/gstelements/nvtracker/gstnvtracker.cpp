@@ -335,26 +335,30 @@ static gboolean mot_open(GstNvTracker *self)
 
     if (self->ll_lib_file && self->ll_lib_file[0]) {
         self->ll_handle = dlopen(self->ll_lib_file, RTLD_NOW | RTLD_LOCAL);
+        if (self->ll_handle) {
+            self->api.Init = (decltype(self->api.Init))dlsym(self->ll_handle, "NvMOT_Init");
+            self->api.DeInit = (decltype(self->api.DeInit))dlsym(self->ll_handle, "NvMOT_DeInit");
+            self->api.Process =
+                (decltype(self->api.Process))dlsym(self->ll_handle, "NvMOT_Process");
+            self->api.Query = (decltype(self->api.Query))dlsym(self->ll_handle, "NvMOT_Query");
+            self->api.RemoveStreams =
+                (decltype(self->api.RemoveStreams))dlsym(self->ll_handle, "NvMOT_RemoveStreams");
+            self->api.UpdateParams =
+                (decltype(self->api.UpdateParams))dlsym(self->ll_handle, "NvMOT_UpdateParams");
+        }
+        // mainstream change (#905): NVIDIA-only library paths use built-in NvMOT.
         if (!self->ll_handle) {
-            GST_WARNING_OBJECT(self, "ll-lib-file dlopen failed (%s); dummy passthrough",
+            GST_WARNING_OBJECT(self, "ll-lib-file dlopen failed (%s); using built-in tracker",
                                dlerror());
-            self->dummy = TRUE;
-            return TRUE;
         }
-        self->api.Init = (decltype(self->api.Init))dlsym(self->ll_handle, "NvMOT_Init");
-        self->api.DeInit = (decltype(self->api.DeInit))dlsym(self->ll_handle, "NvMOT_DeInit");
-        self->api.Process = (decltype(self->api.Process))dlsym(self->ll_handle, "NvMOT_Process");
-        self->api.Query = (decltype(self->api.Query))dlsym(self->ll_handle, "NvMOT_Query");
-        self->api.RemoveStreams =
-            (decltype(self->api.RemoveStreams))dlsym(self->ll_handle, "NvMOT_RemoveStreams");
-        self->api.UpdateParams =
-            (decltype(self->api.UpdateParams))dlsym(self->ll_handle, "NvMOT_UpdateParams");
-        if (!self->api.Init || !self->api.DeInit || !self->api.Process) {
-            GST_WARNING_OBJECT(self, "ll-lib-file missing NvMOT_* symbols; dummy passthrough");
-            mot_close(self);
-            self->dummy = TRUE;
-            return TRUE;
+        else if (!self->api.Init || !self->api.DeInit || !self->api.Process) {
+            GST_WARNING_OBJECT(self, "ll-lib-file missing NvMOT_* symbols; using built-in tracker");
+            dlclose(self->ll_handle);
+            self->ll_handle = nullptr;
+            memset(&self->api, 0, sizeof self->api);
         }
+        if (!self->api.Init)
+            mot_api_builtin(&self->api);
     }
     else {
         mot_api_builtin(&self->api);

@@ -350,7 +350,7 @@ static void test_untracked_when_class_filtered(void)
     gst_object_unref(e);
 }
 
-static void test_dummy_ll_lib_leaves_untracked(void)
+static void test_missing_ll_lib_uses_builtin_tracker(void)
 {
     GstElement *e = make_tr();
     if (!e)
@@ -365,8 +365,8 @@ static void test_dummy_ll_lib_leaves_untracked(void)
         NvDsFrameMeta *frame =
             batch && batch->frame_meta_list ? batch->frame_meta_list->data : NULL;
         NvDsObjectMeta *o2 = frame && frame->obj_meta_list ? frame->obj_meta_list->data : NULL;
-        CHECK(o2 != NULL, "object remains when dummy");
-        CHECK(o2->object_id == UNTRACKED_OBJECT_ID, "dummy passthrough does not invent ids");
+        CHECK(o2 != NULL, "object remains when external tracker is absent");
+        CHECK(o2->object_id != UNTRACKED_OBJECT_ID, "built-in fallback assigns object_id");
         gst_buffer_unref(out);
     }
     gst_object_unref(e);
@@ -622,7 +622,7 @@ int main(int argc, char **argv)
     test_missing_ll_lib_still_eos();
     test_synthetic_bbox_gets_track_id();
     test_untracked_when_class_filtered();
-    test_dummy_ll_lib_leaves_untracked();
+    test_missing_ll_lib_uses_builtin_tracker();
     test_ll_lib_file_dlopen_iou();
     test_subbatch_static_contract();
     test_subbatch_dynamic_reload_contract();

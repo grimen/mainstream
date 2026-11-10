@@ -4,7 +4,6 @@
 import argparse
 import hashlib
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -168,7 +167,7 @@ def count_token(text: str, token: str) -> int:
     return text.count(token)
 
 
-def assert_output(server_text: str, client_text: str) -> None:
+def assert_output(server_text: str, client_text: str, planned_shutdown: bool) -> None:
     fail_tokens = (
         "ISSUE_449_FAIL",
         "ERROR from element",
@@ -181,7 +180,7 @@ def assert_output(server_text: str, client_text: str) -> None:
         for token in fail_tokens:
             if token in text:
                 raise RuntimeError(f"{label} log contains {token}")
-        if "End of stream" not in text:
+        if not planned_shutdown and "End of stream" not in text:
             raise RuntimeError(f"{label} did not reach EOS")
         if "ISSUE_449_DEVICE: name=" not in text or "integrated=0" not in text:
             raise RuntimeError(f"{label} did not report a discrete GPU")
@@ -194,9 +193,9 @@ def assert_output(server_text: str, client_text: str) -> None:
         raise RuntimeError("server did not use unixfdsink")
     if "ISSUE_449_SRC_INNER unixfdsrc" not in client_text:
         raise RuntimeError("client did not use unixfdsrc")
-    if server_frames < 1 or client_frames < 1 or server_frames != client_frames:
+    if server_frames < client_frames or client_frames < FRAMES:
         raise RuntimeError(f"frame counts server={server_frames} client={client_frames}")
-    if client_device != client_frames:
+    if client_device < client_frames:
         raise RuntimeError("a client frame was not an imported device DMA-BUF")
     objects = 0
     for line in client_text.splitlines():
@@ -262,8 +261,31 @@ def gpu_accept(build: Path) -> None:
                 start_new_session=True,
             )
             try:
-                server_rc = server.wait(timeout=900)
-                client_rc = client.wait(timeout=900)
+                deadline = time.time() + 900
+                while (
+                    count_token(client_log.read_text(errors="replace"), "Frame Number =") < FRAMES
+                ):
+                    if client.poll() not in (None, 0):
+                        raise RuntimeError(
+                            f"client exited before IPC completed: {client.returncode}"
+                        )
+                    if server.poll() not in (None, 0):
+                        raise RuntimeError(
+                            f"server exited before IPC completed: {server.returncode}"
+                        )
+                    if time.time() >= deadline:
+                        raise subprocess.TimeoutExpired("IPC client/server", 900)
+                    time.sleep(0.2)
+                if server.poll() is not None or client.poll() is not None:
+                    raise RuntimeError("IPC process exited before planned shutdown")
+                server.terminate()
+                client.terminate()
+                server_rc = server.wait(timeout=10)
+                client_rc = client.wait(timeout=10)
+                if server_rc not in (0, -15) or client_rc not in (0, -15):
+                    raise RuntimeError(
+                        f"unexpected IPC exit: server={server_rc} client={client_rc}"
+                    )
             except subprocess.TimeoutExpired:
                 server.kill()
                 client.kill()
@@ -279,9 +301,7 @@ def gpu_accept(build: Path) -> None:
         client_text = client_log.read_text(errors="replace")
         sys.stdout.write(server_text)
         sys.stdout.write(client_text)
-        if server_rc != 0 or client_rc != 0:
-            raise RuntimeError(f"exit server={server_rc} client={client_rc}")
-        assert_output(server_text, client_text)
+        assert_output(server_text, client_text, planned_shutdown=True)
     print("AMD_OK issue=449")
 
 

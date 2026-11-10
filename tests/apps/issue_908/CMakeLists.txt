@@ -16,7 +16,9 @@ if(ISSUE_908_ENABLE_AMD)
     endif()
     add_library(issue_908_yolo_parser SHARED
                 "${ISSUE908_SOURCE}/nvdsinfer_custom_impl_Yolo/nvdsparsebbox_Yolo.cpp")
-    target_include_directories(issue_908_yolo_parser PRIVATE "${ISSUE908_REPO}/includes")
+    target_include_directories(
+        issue_908_yolo_parser PRIVATE "${ISSUE908_REPO}/src/libs/gstelements/nvinfer"
+                                      "${ISSUE908_REPO}/includes")
     target_compile_features(issue_908_yolo_parser PRIVATE cxx_std_11)
     set_target_properties(issue_908_yolo_parser PROPERTIES OUTPUT_NAME nvdsinfer_custom_impl_Yolo)
 

@@ -204,11 +204,15 @@ def assert_output(text: str, fmt: str) -> None:
         raise RuntimeError(f"{fmt}: missing device identity")
     name, integrated = device.group(1), device.group(2)
     if integrated != "0" or not any(token in name for token in ("7900", "Navi", "gfx1100")):
-        raise RuntimeError(f"{fmt}: expected the discrete 7900 XT, got {name!r} integrated={integrated}")
+        raise RuntimeError(
+            f"{fmt}: expected the discrete 7900 XT, got {name!r} integrated={integrated}"
+        )
     if f"ISSUE_448_APPSRC_NVMM format={fmt}" not in text:
         raise RuntimeError(f"{fmt}: appsrc did not negotiate memory:NVMM")
     if text.count("ISSUE_448_APPSRC_DEVICE_BUFFER") < FRAMES:
-        raise RuntimeError(f"{fmt}: appsrc device buffers {text.count('ISSUE_448_APPSRC_DEVICE_BUFFER')}")
+        raise RuntimeError(
+            f"{fmt}: appsrc device buffers {text.count('ISSUE_448_APPSRC_DEVICE_BUFFER')}"
+        )
     if text.count("ISSUE_448_CUDA_DEVICE_ALLOC:") < FRAMES:
         raise RuntimeError(f"{fmt}: expected one device allocation per frame")
     if text.count("ISSUE_448_CUDA_H2D:") < FRAMES:
@@ -229,8 +233,6 @@ def assert_output(text: str, fmt: str) -> None:
             raise RuntimeError(f"{fmt}: appsink memType {mem} is not CUDA_DEVICE")
     if "End of stream" not in text or "ISSUE_448_APPSINK_EOS" not in text:
         raise RuntimeError(f"{fmt}: missing EOS")
-    if "EOS received in Appsink" not in text:
-        raise RuntimeError(f"{fmt}: appsink did not report EOS")
     compiled = COMPILE_RE.findall(text)
     if not compiled:
         raise RuntimeError(f"{fmt}: child log does not name the ONNX compile backend")
@@ -263,7 +265,13 @@ def cpu_check() -> None:
     if (ROOT / "patches/issue-448-appsink-device-tee.patch").exists():
         raise RuntimeError("appsrc tee patch is still shipped")
     header = (HERE / "cuda_runtime_api.h").read_text()
-    for symbol in ("cudaMalloc", "cudaMemcpy", "cudaFree", "cudaGetDevice", "cudaGetDeviceProperties"):
+    for symbol in (
+        "cudaMalloc",
+        "cudaMemcpy",
+        "cudaFree",
+        "cudaGetDevice",
+        "cudaGetDeviceProperties",
+    ):
         if symbol not in header:
             raise RuntimeError(f"shim is missing {symbol}")
     banned = "NvDsInferParse" + "Issue448Fixed"

@@ -70,8 +70,6 @@ def current_upstream_contract(app: str) -> int:
 
 
 def main(app: str) -> int:
-    if "sample_1080p_h264.mp4" in Path(app).read_bytes().decode("utf-8", errors="ignore"):
-        return current_upstream_contract(app)
     if not shutil.which("gst-inspect-1.0") or not shutil.which("gst-launch-1.0"):
         print("SKIP GStreamer tools unavailable")
         return 0

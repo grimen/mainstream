@@ -925,19 +925,22 @@ static GstFlowReturn src_create(GstPushSrc *src, GstBuffer **buf)
             return GST_FLOW_ERROR;
         }
         cs[clen] = 0;
+        GST_DEBUG_OBJECT(self, "UCX peer caps: %s", cs);
         caps = gst_caps_from_string(cs);
         g_free(cs);
         if (!caps)
             caps = gst_caps_new_any();
-        /* The upstream mode-2 server requests NVMM even when the CPU client
-         * mux sends accessible host video. Advertise the host-memory alias
-         * only for this explicitly enabled compatibility path. */
-        if (self->is_server && g_strcmp0(g_getenv("MAINSTREAM_CPU_NVMM_ALIAS"), "1") == 0 &&
+        GstCaps *accepted = gst_pad_peer_query_caps(GST_BASE_SRC_PAD(self), caps);
+        /* mainstream change (#905): the mode-2 server requires NVMM caps;
+         * preserve the client's feature whenever the downstream accepts it. */
+        if (self->is_server && accepted && gst_caps_is_empty(accepted) &&
             gst_caps_get_size(caps) == 1 &&
             gst_structure_has_name(gst_caps_get_structure(caps, 0), "video/x-raw")) {
             caps = gst_caps_make_writable(caps);
             gst_caps_set_features(caps, 0, gst_caps_features_new("memory:NVMM", NULL));
         }
+        if (accepted)
+            gst_caps_unref(accepted);
         gst_base_src_set_caps(GST_BASE_SRC(self), caps);
         gst_caps_unref(caps);
         self->p.hdr = TRUE;

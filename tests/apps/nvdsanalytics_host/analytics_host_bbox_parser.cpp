@@ -31,7 +31,7 @@ NvDsInferParseAnalyticsHostBoxes(const std::vector<NvDsInferLayerInfo> &outputLa
     vehicle.detectionConfidence = 0.95f;
     objectList.push_back(vehicle);
 
-    if (frame < 22) {
+    if (frame < 65) {
         for (unsigned i = 0; i < 4; ++i) {
             NvDsInferObjectDetectionInfo person{};
             person.classId = 2;

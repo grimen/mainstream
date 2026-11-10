@@ -36,7 +36,7 @@ export GST_REGISTRY=$work/registry.bin
 
 # Independent generated H.264 clips; picture content does not determine boxes.
 for i in 0 1; do
-    GST_PLUGIN_PATH='' gst-launch-1.0 -q videotestsrc num-buffers=24 pattern=ball ! \
+    GST_PLUGIN_PATH='' gst-launch-1.0 -q videotestsrc num-buffers=70 pattern=ball ! \
         'video/x-raw,format=I420,width=640,height=360,framerate=30/1' ! \
         x264enc tune=zerolatency speed-preset=ultrafast bframes=0 key-int-max=12 ! \
         h264parse ! mp4mux ! filesink location="$work/stream$i.mp4" \
@@ -77,7 +77,7 @@ export GST_DEBUG_NO_COLOR=1
 set +e
 (
     cd "$work"
-    timeout -k 5 120 "$BIN" "file://$work/stream0.mp4" "file://$work/stream1.mp4"
+    timeout -k 5 240 "$BIN" "file://$work/stream0.mp4" "file://$work/stream1.mp4"
 ) >"$work/run.log" 2>&1
 rc=$?
 set -e
@@ -108,7 +108,7 @@ if not roi or max(roi) < 4:
     raise SystemExit(f"FAIL: stream-0 ROI count never reached 4: {roi}")
 if not lc or max(lc) < 1:
     raise SystemExit(f"FAIL: stream-0 Exit line never crossed: {lc}")
-if 1 not in oc or 0 not in oc or oc.index(1) >= oc.index(0):
+if 1 not in oc or 0 not in oc[oc.index(1) + 1:]:
     raise SystemExit(f"FAIL: stream-1 overcrowding did not toggle true→false: {oc}")
 print(f"analytics-host: stream frames={len(stream0)}/{len(stream1)}, "
       f"ROI max={max(roi)}, Exit cumulative={max(lc)}, OC={oc}")

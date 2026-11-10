@@ -295,13 +295,12 @@ A row is `done · full` only on that bar. Shared blockers: [#752](https://github
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
-| `deepstream-test1` dummy EOS | `progress · partial` | S | cpu | upstream `.c`; CUDA stub still on the link line | `tests/apps/sample_test1` #136 #758 |
-| `deepstream-test1` YOLO objects>0 | `progress · partial` | S | gpu | MIGraphX YOLO on 7900 XT; same stub | #152 #758 |
+| `deepstream-test1` | `done · full` | — | gpu | Stock app and real YOLO detections on RX 7900 XT | #830 [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | test1 via yaml parser | `done · full` | — | cpu | same pipeline via yaml | `tests/apps/test1_yml` #122 |
-| `deepstream-test2` (PGIE+tracker+SGIE) | `progress · partial` | S | cpu | upstream `.c`; CUDA stub still on the link line | `tests/apps/test2_e2e` #86 #376 #758 |
-| `deepstream-test3` multi-URI | `progress · partial` | S | cpu | upstream app; `memory:NVMM` still not the stock pad | `tests/apps/test3_multiuri` #282 #534 #752 |
-| `deepstream-test4` IoT | `progress · partial` | S | cpu | upstream `.c` plus a link stub; not only the pipeline-live shape | `tests/apps/pipeline_live` #377 #758 |
-| `deepstream-test5` / `deepstream-app` | `progress · partial` | L | cpu | `mainstream_app`, not `deepstream_app_main.c` | `tests/apps/deepstream_app` #208 #378 #757 |
+| `deepstream-test2` (PGIE+tracker+SGIE) | `done · full` | — | gpu | Stock app and tracked YOLO detections on RX 7900 XT | #831 [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-test3` multi-URI | `done · full` | — | gpu | Real YOLO detections independently observed for source IDs 0 and 1 | #832 [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-test4` IoT | `done · full` | — | gpu | Stock app and detection messages on the file broker | #833 [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-test5` / `deepstream-app` | `done · full` | — | gpu | Stock NVIDIA mains, KITTI detections, and decodable rendered video | #809 #834 [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | `NvDsYamlParser` | `done · full` | — | cpu | YAML → GObject | `src/libs/yml_parser/` #92 #379 |
 | nvinfer e2e encode | `done · full` | — | gpu | x264/VA encode | `tests/apps/nvinfer_e2e` |
 | T4 NVIDIA golden corpus | `planned · none` | XL | n | not this GPU; NVIDIA host | #7 |
@@ -312,17 +311,17 @@ Not counted in the §0 element scoreboard. test1–test5 and `deepstream-app` ar
 
 | App | Status | Effort | Box | Evidence |
 |---|---|---|---|---|
-| `deepstream-testsr` | `progress · partial` | — | cpu | #431 EOS ctest; not an unmodified stock build |
-| `deepstream-appsrc-test` | `progress · partial` | — | cpu | #432 EOS ctest; not an unmodified stock build |
-| `deepstream-demuxer-static` | `progress · partial` | — | cpu | #433 EOS ctest; not an unmodified stock build |
-| `deepstream-demuxer-dynamic` | `progress · partial` | — | cpu | #434 EOS ctest; not an unmodified stock build |
-| `deepstream-dynamicsrcbin-test` | `progress · partial` | — | cpu | #435 EOS ctest; not an unmodified stock build |
-| `deepstream-gst-metadata-test` | `progress · partial` | — | cpu | #436 EOS ctest; not an unmodified stock build |
-| `deepstream-user-metadata-test` | `progress · partial` | — | cpu | #437 EOS ctest; not an unmodified stock build |
-| `deepstream-nvdsanalytics-test` | `progress · partial` | — | cpu | #438 source edited (`MAINSTREAM_HOST_MEMORY`); #759 |
-| `deepstream-server` | `progress · partial` | — | cpu | #439 EOS ctest; not an unmodified stock build |
-| `deepstream-nmos` | `progress · partial` | — | cpu | #440 EOS ctest; not an unmodified stock build |
-| `deepstream-ucx-test` | `progress · partial` | — | cpu | #441 EOS ctest; not an unmodified stock build |
+| `deepstream-testsr` | `done · full` | — | gpu | #835 finalized smart-record video; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-appsrc-test` | `done · full` | — | gpu | #811 eight ordered raw frames and appsink metadata; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-demuxer-static` | `done · full` | — | gpu | #814 both demux branches receive frames; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-demuxer-dynamic` | `done · full` | — | gpu | #813 REST add/remove branches and demuxed frames; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-dynamicsrcbin-test` | `done · full` | — | gpu | #816 ordered source changes and per-source frames; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-gst-metadata-test` | `done · full` | — | gpu | #817 parser and decoder metadata match on all frames; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-user-metadata-test` | `done · full` | — | gpu | #838 user metadata attached and released; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-nvdsanalytics-test` | `done · full` | — | gpu | #825 ROI, line crossing, and overcrowding transitions; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-server` | `done · full` | — | gpu | #829 REST-driven stream lifecycle; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-nmos` | `done · full` | — | gpu | #824 NMOS registry and connection management; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-ucx-test` | `done · full` | — | gpu | #837 all three UCX modes preserve media and metadata; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | `runtime_source_add_delete` | `progress · partial` | — | cpu | #442 EOS ctest; not an unmodified stock build |
 | `reference_apps` Service Maker analytics (flow + pipeline) | `progress · partial` | — | cpu | #443 both `pyservicemaker_sample_apps` analytics apps; EOS ctest, not an unmodified stock build |
 | Service Maker C++ samples | `progress · partial` | — | cpu | #444 `src/service-maker`, not `reference_apps`; EOS ctest, not an unmodified stock build |
@@ -330,19 +329,19 @@ Not counted in the §0 element scoreboard. test1–test5 and `deepstream-app` ar
 | `deepstream_python_apps` | `done · full` | L | gpu | #907 [all 18 apps pass on AMD; NVIDIA backend unsupported](parity/DEEPSTREAM-PYTHON-APPS.md); #764 #765 #766 #767 |
 | `yolo_deepstream` / `deepstream_yolo` | `done · full` | M | gpu | #908 #874 [AMD functional output passes; NVIDIA backend unsupported](parity/YOLO-DEEPSTREAM.md) |
 | `deepstream_tao_apps` | `done · partial` | L | gpu | #909 #875–#888 [11 apps pass AMD functional output; nvOCDR service and CUDA-only custom ROI conversion unsupported](parity/DEEPSTREAM-TAO-APPS.md) |
-| `deepstream-appsrc-cuda-test` | `progress · partial` | — | gpu | #448 #710 source re-linked and EOS signal added; #754 #756 #759 |
-| `deepstream-ipc-test` | `progress · partial` | — | gpu | #449 source forces `file-loop=false`; #753 #759 |
-| `deepstream-dewarper-test` | `progress · partial` | — | gpu | #450 source accepts `memory:VAMemory`; #752 #759 |
-| `deepstream-image-decode-test` | `progress · partial` | — | gpu | #451 source edited for system-memory jpeg; #755 #759 |
-| `deepstream-infer-tensor-meta-test` | `progress · partial` | — | gpu | #452 EOS ctest; not an unmodified stock build |
-| `deepstream-preprocess-test` | `progress · partial` | — | gpu | #453 EOS ctest; not an unmodified stock build |
-| `deepstream-nvof-test` | `progress · partial` | — | gpu | #454 EOS ctest; not an unmodified stock build |
-| `deepstream-opencv-test` | `progress · partial` | — | gpu | #455 EOS ctest; not an unmodified stock build |
-| `deepstream-can-orientation-app` | `progress · partial` | — | gpu | #456 EOS ctest; not an unmodified stock build |
-| `deepstream-3d-action-recognition` | `progress · partial` | — | gpu | #457 source edited for NVMM; #752 #759 |
-| `deepstream-lidar-inference-app` | `progress · partial` | — | gpu | #458 EOS ctest; not an unmodified stock build |
-| TritonBackendEnsemble | `progress · partial` | — | gpu | #459 local shim, not a Triton server |
-| TritonOnnxYolo | `progress · partial` | — | gpu | #460 local shim, not a Triton server |
+| `deepstream-appsrc-cuda-test` | `done · full` | — | gpu | #810 device-resident RGBA/NV12/I420 buffers and real detections; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-ipc-test` | `done · full` | — | gpu | #821 imported device DMA-BUFs and detections; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-dewarper-test` | `done · full` | — | gpu | #815 dewarped surfaces; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-image-decode-test` | `done · full` | — | gpu | #818 VA JPEG decode and detector objects; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-infer-tensor-meta-test` | `done · full` | — | gpu | #820 primary and secondary tensor metadata; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-preprocess-test` | `done · full` | — | gpu | #828 custom preprocessing and inference output; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-nvof-test` | `done · full` | — | gpu | #826 optical-flow vectors; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-opencv-test` | `done · full` | — | gpu | #827 OpenCV object blur with unchanged surrounding pixels; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-can-orientation-app` | `done · full` | — | gpu | #812 CAN orientation metadata; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-3d-action-recognition` | `done · full` | — | gpu | #806 sequence preprocessing and action tensors; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-lidar-inference-app` | `done · full` | — | gpu | #822 PointPillars lidar detections; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| TritonBackendEnsemble | `done · full` | — | gpu | #804 joined primary and secondary inference counts; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| TritonOnnxYolo | `done · full` | — | gpu | #805 matching YOLO detections through both inference frontends; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | `deepstream-custom-tile-config` | `progress · partial` | — | gpu | #461 EOS ctest; not an unmodified stock build |
 | `deepstream_parallel_inference_app` | `progress · partial` | — | gpu | #462 EOS ctest; not an unmodified stock build |
 | `deepstream-bodypose-3d` | `progress · partial` | — | gpu | #464 source edited for NVMM; #752 #759 |
@@ -351,8 +350,8 @@ Not counted in the §0 element scoreboard. test1–test5 and `deepstream-app` ar
 | `deepstream-tracker-3d` | `progress · partial` | — | gpu | #467 EOS ctest; not an unmodified stock build |
 | `deepstream-tracker-3d-multi-view` | `progress · partial` | — | gpu | #468 EOS ctest; not an unmodified stock build |
 | Service Maker 3d-action-recognition | `progress · partial` | — | gpu | #469 `src/service-maker`, not `reference_apps`; EOS ctest, not an unmodified stock build |
-| `deepstream-image-meta-test` | `progress · partial` | — | gpu | #470 EOS ctest; not an unmodified stock build |
-| `deepstream-transfer-learning-app` | `progress · partial` | — | gpu | #471 EOS ctest; not an unmodified stock build |
+| `deepstream-image-meta-test` | `done · full` | — | gpu | #819 encoded image metadata and JPEG output; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| `deepstream-transfer-learning-app` | `done · full` | — | gpu | #836 matching detection metadata and cropped JPEGs; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | `reference_apps` Service Maker audio (flow + pipeline) | `progress · partial` | — | gpu | #472 both `pyservicemaker_sample_apps` audio apps; EOS ctest, not an unmodified stock build |
 | TAO classifier (C) | `progress · partial` | — | gpu | #474 `tao_classifier/deepstream_clas_app.c`; EOS, not an unmodified stock build; #770 |
 | TAO detection (C) | `progress · partial` | — | gpu | #474 `tao_detection/deepstream_det_app.c`; #770 |
@@ -371,10 +370,10 @@ Not counted in the §0 element scoreboard. test1–test5 and `deepstream-app` ar
 | anomaly (`gst-dsdirection` + `nvof`) | `progress · partial` | M | gpu | #463 CPU harness drafted, not merged; bar is unmodified `reference_apps/anomaly` |
 | multi-GPU NVLink test | `planned · none` | L | n | #761 `sample_apps/deepstream-multigpu-nvlink-test`; needs two GPUs on xGMI |
 | RealSense depth camera | `planned · none` | M | n | #760 `sample_apps/deepstream-3d-depth-camera`; camera is not on this PC |
-| 3D lidar sensor-fusion | `planned · none` | XL | gpu | #762 `sample_apps/deepstream-3d-lidar-sensor-fusion`, or name the DS3D libs still missing |
+| 3D lidar sensor-fusion | `planned · none` | XL | n | #808 [unsupported: seven required DS3D libraries are unavailable](parity/DEEPSTREAM-SDK-APPS.md); not counted as verified |
 | vLLM plugin app | `planned · none` | XL | n | #763 `reference_apps/deepstream-vllm-plugin`; needs a vLLM service; the microservice product stays §13 |
 
-That table plus test1–test5 and `deepstream-app` is the plug-and-play inventory: all 35 `sample_apps`, all 11 `reference_apps`, and all 14 `tao_apps` programs. EOS ctests are not unmodified stock builds. Anomaly is in progress (#463). NVLink and RealSense are not this box. Lidar sensor-fusion, the vLLM sample, and both nvOCDR apps are planned. `deepstream_python_apps` is the next tree, after these three.
+That table plus test1–test5 and `deepstream-app` is the plug-and-play inventory: all 35 `sample_apps`, all 11 `reference_apps`, and all 14 `tao_apps` programs. #905 verifies 32 bundled SDK apps on the RX 7900 XT with app-specific output; #808 remains unsupported. EOS alone is not evidence. Anomaly is in progress (#463). NVLink and RealSense are not this box. Lidar sensor-fusion, the vLLM sample, and both nvOCDR apps are planned.
 
 ---
 

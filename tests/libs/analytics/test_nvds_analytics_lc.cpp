@@ -238,6 +238,15 @@ static void test_config_space_scaling(void)
     CHECK(r.first_lc_frame >= 22, "not counted before the scaled line is reached");
 }
 
+static void test_diagonal_stock_line(void)
+{
+    StreamInfo s = base_stream(1920, 1080);
+    s.linecrossing_info.push_back(
+        make_lc("Exit", {{789, 672}, {1084, 900}, {851, 773}, {1203, 732}}, false, eMode::loose));
+    Run r = run_vertical(s, "Exit", 930, 500, 18, 0, 24, nullptr, nullptr, 1920, 1080);
+    CHECK(r.last_cum == 1, "stock diagonal Exit line counts the downward vehicle crossing");
+}
+
 static void test_direction(void)
 {
     StreamInfo s = base_stream();
@@ -336,6 +345,7 @@ int main(void)
     test_class_filter();
     test_disabled_line();
     test_config_space_scaling();
+    test_diagonal_stock_line();
     test_direction();
     test_fill_frame_meta();
     test_fill_obj_info();

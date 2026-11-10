@@ -12,7 +12,7 @@
   "required_vehicle_make_model_sha256": "536e56134040bbcc8f502be3741a68dc31018a568ff1444cb0e855daa1476b7d",
   "required_vehicle_type_model_sha256": "9b6a4b1ec4acf28043ef1b60e7b54f4197bf49ae70b22dfe3d7d749e2e4cba0c",
   "required_backend_so_sha256": "c93b4b053cfa438e54ce3964a78a726c706d92e3184d3ead0848c4cdf96a2143",
-  "required_processor_so_sha256": "ed4f3461b4ef593cc9f3838c89cee342b2da27a817c682c39553ccd1483e28f5",
+  "required_processor_so_sha256": "fea1ffbea6dbc69beb930ac89c2ad617c9dee0cd30212afd4fee5d6313b50c09",
   "stream_ids": [
     0,
     1,

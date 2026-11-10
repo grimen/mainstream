@@ -1,8 +1,7 @@
 # Build the sample with its upstream Makefile, outside the source tree.
 find_program(DYNAMICSRCBIN_MAKE make REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-set(_sample_dir
-    ${CMAKE_SOURCE_DIR}/../examples/nvidia/deepstream_reference_apps/deepstream-dynamicsrcbin-test)
+set(_sample_dir ${CMAKE_SOURCE_DIR}/../src/apps/sample_apps/deepstream-dynamicsrcbin-test)
 set(_build_dir ${CMAKE_CURRENT_BINARY_DIR}/upstream)
 set(_app ${_build_dir}/deepstream-dynamicsrcbin-test)
 add_custom_command(
