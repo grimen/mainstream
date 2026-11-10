@@ -1,0 +1,203 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="792" height="480" viewBox="0 0 792 480" role="img" aria-labelledby="t">
+<title id="t">mainstream: DeepStream, cross-platform edition. AMD ready, NVIDIA classic, Intel soon.</title>
+<style>
+
+@keyframes rgb { to { filter: hue-rotate(-360deg); } }
+.blink { animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .rgb, .blink { animation: none; } }
+</style>
+<rect width="100%" height="100%" rx="12" fill="#000"/>
+<defs><linearGradient id="rgbgrad" gradientUnits="userSpaceOnUse" x1="72" y1="0" x2="990.0" y2="0" spreadMethod="repeat"><stop offset="0.0000" stop-color="#ff2828"/><stop offset="0.0417" stop-color="#f1602d"/><stop offset="0.0833" stop-color="#e17f31"/><stop offset="0.1250" stop-color="#d09735"/><stop offset="0.1667" stop-color="#bdab39"/><stop offset="0.2083" stop-color="#a7bc3d"/><stop offset="0.2500" stop-color="#8dcb40"/><stop offset="0.2917" stop-color="#6ad943"/><stop offset="0.3333" stop-color="#28e646"/><stop offset="0.3750" stop-color="#29db75"/><stop offset="0.4167" stop-color="#2bce94"/><stop offset="0.4583" stop-color="#2cc1ac"/><stop offset="0.5000" stop-color="#2db2c1"/><stop offset="0.5417" stop-color="#2fa2d3"/><stop offset="0.5833" stop-color="#308fe3"/><stop offset="0.6250" stop-color="#3178f1"/><stop offset="0.6667" stop-color="#325aff"/><stop offset="0.7083" stop-color="#6d56f1"/><stop offset="0.7500" stop-color="#8f51e1"/><stop offset="0.7917" stop-color="#a94cd0"/><stop offset="0.8333" stop-color="#be46bd"/><stop offset="0.8750" stop-color="#d140a7"/><stop offset="0.9167" stop-color="#e2398d"/><stop offset="0.9583" stop-color="#f1326a"/><stop offset="1" stop-color="#ff2828"/><animateTransform attributeName="gradientTransform" type="translate" from="0 0" to="-918.0 0" dur="5s" repeatCount="indefinite"/></linearGradient></defs>
+<g fill="#444">
+<rect x="26.0" y="32.0" width="740.0" height="2"/>
+<rect x="26.0" y="446.0" width="740.0" height="2"/>
+<rect x="26.0" y="32.0" width="2" height="416.0"/>
+<rect x="764.0" y="32.0" width="2" height="416.0"/>
+<rect x="32.0" y="38.0" width="728.0" height="2"/>
+<rect x="32.0" y="440.0" width="728.0" height="2"/>
+<rect x="32.0" y="38.0" width="2" height="404.0"/>
+<rect x="758.0" y="38.0" width="2" height="404.0"/>
+</g>
+<g class="rgb" shape-rendering="crispEdges">
+<rect x="84" y="96" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="96" y="108.0" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="120" y="108.0" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="132" y="96" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="156" y="108.0" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="168" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="180" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="192" y="108.0" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="216" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="228" y="96" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="240" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="264" y="96" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="276" y="108.0" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="300" y="96" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="324" y="108.0" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="336" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="348" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="360" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="384" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="396" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="408" y="96" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="420" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="432" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="456" y="96" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="468" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="480" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="492" y="108.0" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="516" y="96" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="528" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="540" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="552" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="576" y="108.0" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="588" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="600" y="96" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="612" y="108.0" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="636" y="96" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="648" y="108.0" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="672" y="108.0" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="684" y="96" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="84" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="108" y="120" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="132" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="156" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="168" y="120" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="180" y="120" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="192" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="228" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="264" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="288" y="120" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="300" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="336" y="120" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="348" y="120" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="360" y="132.0" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="408" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="456" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="468" y="120" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="480" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="516" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="528" y="120" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="540" y="120" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="576" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="588" y="120" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="600" y="120" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="612" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="636" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="660" y="120" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="684" y="120" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="84" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="132" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="156" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="192" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="216" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="228" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="240" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="264" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="300" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="324" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="336" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="348" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="408" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="456" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="492" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="516" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="528" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="540" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="552" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="576" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="612" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="636" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="684" y="144" width="12" height="12.0" fill="url(#rgbgrad)"/>
+<rect x="89.0" y="171" width="2" height="18" fill="url(#rgbgrad)"/>
+<rect x="89.0" y="171" width="6" height="2" fill="url(#rgbgrad)"/>
+<rect x="89.0" y="187" width="6" height="2" fill="url(#rgbgrad)"/>
+<rect x="96" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="108" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="120" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="132" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="144" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="156" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="168" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="180" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="192" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="204" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="216" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="228" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="240" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="252" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="264" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="276" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="288" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="300" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="312" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="324" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="336" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="348" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="360" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="372" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="384" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="396" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="408" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="420" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="432" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="444" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="456" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="468" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="480" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="492" y="168" width="12" height="24" fill="url(#rgbgrad)"/>
+<rect x="508.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="520.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="532.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="544.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="556.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="568.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="580.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="592.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="604.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="616.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="628.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="640.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="652.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="664.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="676.5" y="178.5" width="3" height="3" fill="url(#rgbgrad)"/>
+<rect x="689.0" y="171" width="2" height="18" fill="url(#rgbgrad)"/>
+<rect x="685.0" y="171" width="6" height="2" fill="url(#rgbgrad)"/>
+<rect x="685.0" y="187" width="6" height="2" fill="url(#rgbgrad)"/>
+</g>
+<g font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="19" font-weight="700">
+<g fill="#8a8f98">
+<text x="48" y="65.28" textLength="132" lengthAdjust="spacingAndGlyphs" xml:space="preserve">VER PRE-1.0</text>
+<text x="264" y="65.28" textLength="228" lengthAdjust="spacingAndGlyphs" xml:space="preserve">BASE DEEPSTREAM 9.1</text>
+<text x="576" y="65.28" textLength="168" lengthAdjust="spacingAndGlyphs" xml:space="preserve">LIC APACHE-2.0</text>
+</g>
+<g fill="#ffffff">
+<text x="192" y="233.28" textLength="408" lengthAdjust="spacingAndGlyphs" xml:space="preserve">DEEPSTREAM: CROSS-PLATFORM EDITION</text>
+</g>
+<g fill="#cfcfcf">
+<text x="288" y="281.28" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve">SELECT</text>
+<text x="384" y="281.28" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">YOUR</text>
+<text x="456" y="281.28" textLength="36" lengthAdjust="spacingAndGlyphs" xml:space="preserve">GPU</text>
+</g>
+<g fill="#ff2a2a">
+<polygon points="133,317.0 133,331.0 143,324.0"/>
+<text x="156" y="329.28" textLength="36" lengthAdjust="spacingAndGlyphs" xml:space="preserve">AMD</text>
+<text x="264" y="329.28" textLength="60" lengthAdjust="spacingAndGlyphs" xml:space="preserve">REBEL</text>
+<text x="360" y="329.28" textLength="276" lengthAdjust="spacingAndGlyphs" xml:space="preserve">va-api · hip · migraphx</text>
+</g>
+<g fill="#76b900">
+<text x="156" y="353.28" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve">NVIDIA</text>
+<text x="264" y="353.28" textLength="372" lengthAdjust="spacingAndGlyphs" xml:space="preserve">CLASSIC cuda · nvdec · tensorrt</text>
+</g>
+<g fill="#2f7dff">
+<text x="156" y="377.28" textLength="60" lengthAdjust="spacingAndGlyphs" xml:space="preserve">INTEL</text>
+<text x="264" y="377.28" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">SOON</text>
+</g>
+<g fill="#ffd400" class="blink">
+<polygon points="282.0,412.0 280.0,417.2 274.4,417.5 278.8,421.1 277.3,426.5 282.0,423.4 286.7,426.5 285.2,421.1 289.6,417.5 284.0,417.2"/>
+<text x="312" y="425.28" textLength="168" lengthAdjust="spacingAndGlyphs" xml:space="preserve">INSERT ANY GPU</text>
+<polygon points="510.0,412.0 508.0,417.2 502.4,417.5 506.8,421.1 505.3,426.5 510.0,423.4 514.7,426.5 513.2,421.1 517.6,417.5 512.0,417.2"/>
+</g>
+</g>
+</svg>

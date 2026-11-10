@@ -5,6 +5,7 @@ src/apps/sample_apps/deepstream-3d-lidar-sensor-fusion/data/nuscene.tar.gz filte
 * text=auto eol=lf
 *.png binary
 *.jpg binary
+*.gif binary
 *.mp4 binary
 *.onnx binary
 *.engine binary
