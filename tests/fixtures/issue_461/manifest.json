@@ -2,10 +2,9 @@
   "fixture_id": "issue-461-solid-colour-v1",
   "seed": 461,
   "sample": {
-    "path": "src/apps/reference_apps/deepstream-custom-tile-config",
-    "source_sha256": "710adef8570f3cf19fc68cfed0742ddbb5fe4106938bed0ec744de6ee9bd3b7a",
-    "layout_sha256": "cd4a68a49bccf786111a0d4b1ea408543394c408f197ebdb331a37aac30a6a03",
-    "header_sha256": "d33f60977939a90f9a91c95bab8ba4b71f2a2799f0e193eb17a700b74ae10b87"
+    "path": "examples/nvidia/deepstream_reference_apps/deepstream-custom-tile-config",
+    "source_sha256": "88a03ba9e2066a0b49e209a4738541d4994f6b4752490fe6409cf9486b190ed8",
+    "header_sha256": "93d6515e30f32be70d9121830e094e7aac0836dd3212a88993cfe23412ea6097"
   },
   "source_frame": {
     "width": 64,

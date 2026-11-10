@@ -26,9 +26,8 @@ def main() -> int:
     blocker = json.loads((fixture_root / "background-blocker.json").read_text())
     sample = root / manifest["sample"]["path"]
     source = sample / "custom_tiler_cfg.c"
-    layout = sample / "custom_tiler_layout.c"
     source_text = source.read_text()
-    layout_text = layout.read_text()
+    layout_text = source_text
 
     source_hash = digest(source)
     if source_hash != manifest["sample"]["source_sha256"]:
@@ -49,8 +48,8 @@ def main() -> int:
         re.search(pattern, layout_text, re.MULTILINE | re.DOTALL) for pattern in required_patterns
     ):
         raise AssertionError("hardcoded full-canvas coverage proof no longer matches the sample")
-    if "--tiles" not in source_text:
-        raise AssertionError("default-layout proof lost the --tiles gap opt-in")
+    if "--tiles" in source_text:
+        raise AssertionError("upstream source unexpectedly contains the old Mainstream gap patch")
 
     width, height = model["canvas"]
     uncovered = 0
@@ -67,7 +66,9 @@ def main() -> int:
     if uncovered != 0:
         raise AssertionError(f"model unexpectedly leaves {uncovered} background pixels")
 
-    print("PASS: default no-option layout covers the canvas; a no-tiles frame has no background pixel")
+    print(
+        "PASS: default no-option layout covers the canvas; a no-tiles frame has no background pixel"
+    )
     return 0
 
 

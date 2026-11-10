@@ -112,9 +112,9 @@ def peoplenet() -> None:
         f32("eps", np.array([[1e-3]], np.float32)),
         f32("ten", np.array([[float(BIN)]], np.float32)),
         f32("two", np.array([[2.0]], np.float32)),
-        f32("cy", np.array([[272.0]], np.float32)),
+        f32("cy", np.array([[252.0]], np.float32)),
         f32("bw", np.array([[80.0]], np.float32)),
-        f32("bh", np.array([[80.0]], np.float32)),
+        f32("bh", np.array([[100.8]], np.float32)),
         f32("score", np.array([[0.95]], np.float32)),
         f32("z", np.array([[0.0]], np.float32)),
         i64("axes0", [0]),
@@ -132,10 +132,19 @@ def peoplenet() -> None:
     engine = PEOPLE / "resnet34_peoplenet.onnx_b1_gpu0_fp16.engine"
     engine.write_bytes((PEOPLE / "resnet34_peoplenet.onnx").read_bytes())
     (PEOPLE / "labels.txt").write_text("person\nbag\nface\n")
-    print(f"labels  { (PEOPLE / 'labels.txt').relative_to(REPO) }")
+    print(f"labels  {(PEOPLE / 'labels.txt').relative_to(REPO)}")
 
 
-def gemm_model(path: Path, graph_name: str, in_name: str, in_n: int, out_name: str, out_shape: list[int], weight: np.ndarray, bias: np.ndarray) -> None:
+def gemm_model(
+    path: Path,
+    graph_name: str,
+    in_name: str,
+    in_n: int,
+    out_name: str,
+    out_shape: list[int],
+    weight: np.ndarray,
+    bias: np.ndarray,
+) -> None:
     nodes = [
         helper.make_node("Gemm", [in_name, "W"], ["gemm"]),
         helper.make_node("Add", ["gemm", "B"], ["flat"]),

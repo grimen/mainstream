@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck shell=bash
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 # SPDX-License-Identifier: Apache-2.0
 # Unmodified four-camera MV3DT through deepstream-test5-app and local Kafka.
@@ -101,7 +102,8 @@ labels="$sample/models/PeopleNetTransformer/detector_labels.txt"
 manifest="$repo/tests/fixtures/issue_468/manifest.json"
 kafka_home=/tmp/issue468-kafka/kafka_2.13-3.9.1
 java_home=/home/jonas/.local/share/jdk-17.0.20.1+1-jre
-scratch=${ISSUE468_SCRATCH:-/tmp/grok-goal-55bef65ca861/implementer}
+scratch=${ISSUE468_SCRATCH:-${TMPDIR:-/tmp}}
+mkdir -p "$scratch"
 run=$(mktemp -d "$scratch/issue468-run-XXXXXX")
 
 port_open() {

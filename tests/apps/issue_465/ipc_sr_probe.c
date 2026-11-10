@@ -83,8 +83,7 @@ GstElement *gst_element_factory_make(const gchar *factory, const gchar *name)
     else if (strcmp(factory, "nvunixfdsrc") == 0) {
         stage = "client";
     }
-    else if (strcmp(factory, "nvdsvideotemplate") == 0 && name &&
-             strcmp(name, "nvdsvideotemplate") == 0) {
+    else if (strcmp(factory, "nvdsosd") == 0) {
         stage = "sr";
     }
     if (!stage)

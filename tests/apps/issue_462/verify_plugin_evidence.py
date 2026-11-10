@@ -11,6 +11,7 @@ import os
 import pathlib
 import re
 import sys
+from typing import NoReturn
 
 # NVIDIA sample builds use libnvdsgst_*.so. This tree's gst-plugins are
 # gstnvds*.so / gstnvinfer.so. Either basename is the real factory library.
@@ -22,7 +23,7 @@ EXPECTED_LIBRARY_PREFIX = {
 }
 
 
-def fail(message: str) -> "NoReturn":
+def fail(message: str) -> NoReturn:
     raise SystemExit(f"plugin evidence rejected: {message}")
 
 
@@ -112,10 +113,10 @@ def check_trace(attestation: pathlib.Path, trace: pathlib.Path) -> int:
                 fail(f"malformed tap plugin identity: {fields[2]}")
             observed.add((match.group(1), match.group(2)))
     if not observed:
-        fail("metadata tap recorded no plugin identity")
+        fail("native OSD trace recorded no plugin identity")
     unattested = observed - attested
     if unattested:
-        fail(f"metadata tap observed unattested plugin identities: {sorted(unattested)}")
+        fail(f"native OSD trace observed unattested plugin identities: {sorted(unattested)}")
     print(f"PASS: {len(observed)} tap-observed plugin identities match binary attestations")
     return 0
 

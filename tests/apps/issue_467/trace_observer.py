@@ -17,7 +17,7 @@ from pathlib import Path
 
 from provenance import map_closed, snapshot
 
-CAPS_RE = re.compile(r"ISSUE467_STREAM caps=(?P<caps>.*) memory_type=(?P<mem>\S+)")
+CAPS_RE = re.compile(r"ISSUE656_CAPS (?P<caps>.*\(memory:(?P<mem>[^)]+)\).*)")
 
 
 def sha256(path: Path) -> str:
@@ -63,23 +63,28 @@ def identities(manifest: dict, sample_root: Path, app: Path, observer: Path) -> 
 
 
 def main() -> int:
-    if len(sys.argv) != 5:
-        raise SystemExit("usage: trace_observer.py app config sample-root metadata-tap")
+    if len(sys.argv) != 4:
+        raise SystemExit("usage: trace_observer.py app config sample-root")
     app = Path(sys.argv[1]).resolve()
     config = Path(sys.argv[2]).resolve()
     sample_root = Path(sys.argv[3]).resolve()
-    tap = Path(sys.argv[4]).resolve()
     here = Path(__file__).resolve().parent
     repo = here.parents[2]
     manifest = json.loads((repo / "tests/fixtures/issue_467/manifest.json").read_text())
     require_pin(manifest, "required_observer_sha256", Path(__file__).resolve())
-    require_pin(manifest, "required_peoplenet_onnx_sha256", sample_root / "models/PeopleNet/resnet34_peoplenet.onnx")
+    require_pin(
+        manifest,
+        "required_peoplenet_onnx_sha256",
+        sample_root / "models/PeopleNet/resnet34_peoplenet.onnx",
+    )
     require_pin(
         manifest,
         "required_peoplenet_engine_sha256",
         sample_root / "models/PeopleNet/resnet34_peoplenet.onnx_b1_gpu0_fp16.engine",
     )
-    require_pin(manifest, "required_peoplenet_labels_sha256", sample_root / "models/PeopleNet/labels.txt")
+    require_pin(
+        manifest, "required_peoplenet_labels_sha256", sample_root / "models/PeopleNet/labels.txt"
+    )
     mapped = identities(manifest, sample_root, app, Path(__file__).resolve())
     require_pin(manifest, "required_tracker_so_sha256", mapped["plugin:tracker_library"])
     require_pin(manifest, "required_reid_sha256", mapped["model:reid_tlt"])
@@ -97,7 +102,7 @@ def main() -> int:
 
     env = os.environ.copy()
     env["HIP_VISIBLE_DEVICES"] = "0"
-    env["LD_PRELOAD"] = str(tap) + (":" + env["LD_PRELOAD"] if env.get("LD_PRELOAD") else "")
+    env.pop("LD_PRELOAD", None)
     env.pop("DISPLAY", None)
     env.pop("WAYLAND_DISPLAY", None)
     start_ns = time.time_ns()

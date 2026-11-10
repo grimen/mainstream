@@ -1,5 +1,5 @@
 {
-  "provenance": "Open DeepStream MaskTracker sample/config and mainstream source; shipped clip and models absent from repository",
+  "provenance": "Pinned upstream MaskTracker app/config and pinned open synthetic detector, clip, and Mainstream tracker",
   "source_sha256": {
     "src/apps/reference_apps/deepstream-masktracker/configs/deepstream_app_source1.txt": "d879669c7ec87b70dfbcc412fcbad65af78204dba6a2a9122f5623cea508b781",
     "src/apps/reference_apps/deepstream-masktracker/configs/config_infer_primary.txt": "62f45067ccfab76c58fd65cee842a021c927e0b1913bc13bfa6bbacbc966ef59",
@@ -7,13 +7,13 @@
     "src/libs/tracker/masktracker/nvmot_masktracker.cpp": "75e9f68dc4f150e2d68e5ef2c11b77d165d07a8bc106058e31d5ad6ededb9c83",
     "src/libs/tracker/masktracker/config_tracker_MaskTracker.yml": "12fac021fab2441a6cbfef69e4fc88fd84872352c4524878daa8e0a383c164b5"
   },
-  "required_clip_sha256": "d080875b6f4af9618d6094d491246835dc1362efe9c925e0d17b0f206798ddb5",
-  "required_peoplenet_onnx_sha256": "73559bd89a367deb76749aede3b58d71b29ebb0773e9e934c45ab8602aefe85b",
+  "required_clip_sha256": "648aa5a93cd34f48703ba54c2cdc37ce3ca909696c7809966af12129c86d4c7e",
+  "required_peoplenet_onnx_sha256": "38280cc1f5932a9c66e5f5d1692074b7aadc965bb9883d7bdc11dd79f8d23bae",
   "required_sam2_image_encoder_onnx_sha256": "b7eb418e6ef59ccadc837452508ac715d7cccdbf2eaf8906ddd0ef486be112a5",
   "required_sam2_memory_onnx_sha256": "5d305b70b146bf8b9471a43062d39d734021cfbb62a64efd26c39ecf0f0a3690",
   "required_sam2_mask_decoder_onnx_sha256": "f2ca392750317166829d7226fa0a9f08120d590ec7abb3db11f51b7e1e3c5380",
-  "required_tracker_so_sha256": "1327a80c7335dc4efc167af8c9508fedc574892f224935dc093a239e9e47a95f",
-  "required_observer_sha256": "b1d7d3be5f4db4377629d1d9a5ee7d23f7b166416d62ec0402df6b1faacbcab2",
+  "required_tracker_so_sha256": "f7be9abbaff4a1f513af7333c0ea4fa0ac56030d2a881a621136bf77d093f6ea",
+  "required_observer_sha256": "3e53e5f40b820c20d57924a9958c6a8267ce2365b4f123d6783fc6b08f946b03",
   "clip_dimensions": "1920x1080",
   "clip_fps": 10,
   "seed": null,
@@ -21,6 +21,7 @@
   "min_id_span": 2,
   "min_center_shift_px": 1.0,
   "bbox_dimension_tolerance_px": 1.0,
+  "min_mask_coverage": 0.05,
   "min_sam2_memory_updates": 1,
-  "required_open_redirect_sha256": "c0e1bdd489ef9e579a8c5cb0a9a7477820029cd37a07281bf17734d8e224fc63"
+  "required_open_redirect_sha256": "a380f910ae361f36943fe6ef59a525dab62d106a2b0fa39c448467efe4834516"
 }

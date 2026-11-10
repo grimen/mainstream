@@ -20,7 +20,7 @@ class SourceProvenance(unittest.TestCase):
     def test_config_enables_mask_display_and_tracker(self):
         config = (
             ROOT
-            / "src/apps/reference_apps/deepstream-masktracker/configs/deepstream_app_source1.txt"
+            / "examples/nvidia/deepstream_reference_apps/deepstream-masktracker/configs/deepstream_app_source1.txt"
         ).read_text()
         self.assertIn("display-mask=1", config)
         self.assertIn("config_tracker_MaskTracker.yml", config)
@@ -29,3 +29,9 @@ class SourceProvenance(unittest.TestCase):
             config,
         )
         self.assertIn("kitti-track-output-dir=track_results", config)
+
+    def test_acceptance_does_not_inject_process_hooks(self):
+        observer = (ROOT / "tests/apps/issue_466/trace_observer.py").read_text()
+        cmake = (ROOT / "tests/apps/issue_466/CMakeLists.txt").read_text()
+        self.assertNotIn("LD_PRELOAD", observer)
+        self.assertNotIn("metadata_tap", cmake)

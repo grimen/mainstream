@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -101,7 +102,7 @@ def gpu_layout() -> tuple[str, str]:
                 "gfx1100",
                 "Chip ID: 0x744c",
                 f"server_HIP_VISIBLE_DEVICES={server_index}",
-                f"server_VA_RENDER=129",
+                "server_VA_RENDER=129",
                 f"display_device {display_device}",
                 gpus[0].strip(),
             ]
@@ -155,6 +156,8 @@ def main() -> int:
     parser.add_argument("--custom-lib", type=Path)
     parser.add_argument("--latency-lib", type=Path)
     parser.add_argument("--sgie-standin", type=Path)
+    parser.add_argument("--sr-model", type=Path)
+    parser.add_argument("--sr-data", type=Path)
     args = parser.parse_args()
     if os.environ.get("ISSUE465_AMD_ACCEPTANCE") != "1":
         print("SKIP: set ISSUE465_AMD_ACCEPTANCE=1 for serial real-runtime SR IPC acceptance")
@@ -167,7 +170,9 @@ def main() -> int:
         Path(os.environ["ISSUE465_REAL_APP"]) if os.environ.get("ISSUE465_REAL_APP") else None
     )
     plugin = args.unixfd or (
-        Path(os.environ["ISSUE465_UNIXFD_PLUGIN"]) if os.environ.get("ISSUE465_UNIXFD_PLUGIN") else None
+        Path(os.environ["ISSUE465_UNIXFD_PLUGIN"])
+        if os.environ.get("ISSUE465_UNIXFD_PLUGIN")
+        else None
     )
     plugin_dir = args.plugin_dir or (
         Path(os.environ["ISSUE465_PLUGIN_DIR"]) if os.environ.get("ISSUE465_PLUGIN_DIR") else None
@@ -192,8 +197,10 @@ def main() -> int:
     files = {
         "real_app": app,
         "sr_custom_lib": custom,
-        "super_resolution.onnx": source / "super_resolution.onnx",
-        "super_resolution.onnx.data": source / "super_resolution.onnx.data",
+        "super_resolution.onnx": (args.sr_model or source / "super_resolution.onnx").resolve(),
+        "super_resolution.onnx.data": (
+            args.sr_data or source / "super_resolution.onnx.data"
+        ).resolve(),
         "unixfd_plugin": plugin,
         "pgie_config": source / "dsipctest_pgie_config.yml",
         "sgie_config": source / "dsipctest_sgie_config.yml",
@@ -216,7 +223,9 @@ def main() -> int:
     client_hip, server_hip = gpu_layout()
     if kfd_busy():
         fail("a KFD process is already using the GPU")
-    with tempfile.TemporaryDirectory(prefix="issue465-", dir=os.environ.get("ISSUE465_TMP_ROOT")) as temp:
+    with tempfile.TemporaryDirectory(
+        prefix="issue465-", dir=os.environ.get("ISSUE465_TMP_ROOT")
+    ) as temp:
         root = Path(temp)
         work = root / "app"
         (work / "video_template_impl").mkdir(parents=True)
@@ -227,11 +236,17 @@ def main() -> int:
         )
         (work / "sgie_standin.onnx").write_bytes(standin.read_bytes())
         (work / "config_videotemplate.yml").write_bytes(files["sr_config"].read_bytes())
-        (work / "dsipctest_pgie_config.yml").write_text(rewrite_pgie(files["pgie_config"].read_text()))
-        (work / "dsipctest_sgie_config.yml").write_text(rewrite_sgie(files["sgie_config"].read_text()))
+        (work / "dsipctest_pgie_config.yml").write_text(
+            rewrite_pgie(files["pgie_config"].read_text())
+        )
+        (work / "dsipctest_sgie_config.yml").write_text(
+            rewrite_sgie(files["sgie_config"].read_text())
+        )
         (work / "video_template_impl/libnvds_vt_impl.so").write_bytes(custom.read_bytes())
         if latency is not None and latency.is_file():
-            (work / "latency_serialization/liblatency_serialization.so").write_bytes(latency.read_bytes())
+            (work / "latency_serialization/liblatency_serialization.so").write_bytes(
+                latency.read_bytes()
+            )
         socket = root / "sr.sock"
         env = os.environ.copy()
         env["IPC_SR_PERF_MODE"] = "1"
@@ -278,15 +293,27 @@ def main() -> int:
                     "server did not create isolated Unix socket\n" + server_log_path.read_text()
                 )
             with client_log_path.open("w") as client_handle:
-                client = subprocess.run(
+                client = subprocess.Popen(
                     client_command,
                     cwd=work,
                     env=client_env,
                     text=True,
                     stdout=client_handle,
                     stderr=subprocess.STDOUT,
-                    timeout=300,
                 )
+                try:
+                    for _ in range(300):
+                        if client.poll() is not None:
+                            break
+                        time.sleep(0.1)
+                        if "ISSUE465_CLIENT frame=7 " in client_log_path.read_text():
+                            client.send_signal(signal.SIGINT)
+                            break
+                    client.wait(timeout=30)
+                finally:
+                    if client.poll() is None:
+                        client.terminate()
+                        client.wait(timeout=5)
             try:
                 server.wait(timeout=60)
             except subprocess.TimeoutExpired:
@@ -303,7 +330,7 @@ def main() -> int:
                 f"client_command={' '.join(client_command)} "
                 f"HIP_VISIBLE_DEVICES={client_hip} exit={client.returncode}\n{client_log}"
             )
-            if server.returncode or client.returncode:
+            if client.returncode or server.returncode not in (0, -15):
                 raise RuntimeError("server or client failed")
             assert_run(server_log, client_log)
         finally:

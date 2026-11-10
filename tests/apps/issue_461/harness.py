@@ -17,14 +17,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-APP = ROOT / "src/apps/reference_apps/deepstream-custom-tile-config"
+APP = ROOT / "examples/nvidia/deepstream_reference_apps/deepstream-custom-tile-config"
 CANVAS_W = 1280
 CANVAS_H = 720
 TILES = (
-    (0, 0.05, 0.05, 0.40, 0.40),
-    (1, 0.55, 0.50, 0.35, 0.40),
+    (0, 0.00, 0.00, 0.66, 1.00),
+    (1, 0.66, 0.00, 0.34, 0.50),
+    (2, 0.66, 0.50, 0.34, 0.50),
 )
-TILE_SPEC = "0:0.05:0.05:0.40:0.40,1:0.55:0.50:0.35:0.40"
 GAP_WINDOWS = ((0, 0, 16, 16), (10, 400, 16, 16), (1000, 80, 16, 16), (1200, 680, 16, 16))
 MIN_BACKGROUND_FRACTION = 0.40
 MAX_BACKGROUND_FRACTION = 0.90
@@ -134,32 +134,29 @@ def gap_is_clear(frame):
 
 
 def prove_tiles(frames, sources):
-    """Each custom rectangle must show its source while the gap stays cleared.
-
-    File sources reach nvstreammux as a FIFO, so one output buffer may carry
-    two frames of the same source. A later buffer can carry the other source.
-    Either buffer proves that source's rectangle and the background gap.
-    """
+    """Each rectangle in the upstream three-source layout shows its source."""
     if len(sources) != len(TILES):
-        raise RuntimeError("source count does not match the tile spec")
-    if abs(sources[0][0] - sources[1][0]) < MIN_SOURCE_SEPARATION and abs(
-        sources[0][1] - sources[1][1]
-    ) < MIN_SOURCE_SEPARATION and abs(sources[0][2] - sources[1][2]) < MIN_SOURCE_SEPARATION:
+        raise RuntimeError("source count does not match the upstream layout")
+    if (
+        abs(sources[0][0] - sources[1][0]) < MIN_SOURCE_SEPARATION
+        and abs(sources[0][1] - sources[1][1]) < MIN_SOURCE_SEPARATION
+        and abs(sources[0][2] - sources[1][2]) < MIN_SOURCE_SEPARATION
+    ):
         raise RuntimeError("source colours are not separable")
-    found = [None, None]
+    found = [None] * len(sources)
     same = None
     for index, frame in enumerate(frames):
         if len(frame) != nv12_size(CANVAS_W, CANVAS_H):
             raise RuntimeError(f"frame {index} bytes {len(frame)} != NV12 {CANVAS_W}x{CANVAS_H}")
-        if not gap_is_clear(frame):
-            continue
-        hits = [tile for tile, source in enumerate(sources) if close_yuv(tile_mean(frame, tile), source)]
+        hits = [
+            tile for tile, source in enumerate(sources) if close_yuv(tile_mean(frame, tile), source)
+        ]
         for tile in hits:
             if found[tile] is None:
                 found[tile] = index
         if len(hits) == len(sources) and same is None:
             same = index
-    if found[0] is None or found[1] is None:
+    if any(frame is None for frame in found):
         raise RuntimeError(f"missing rectangle evidence frames={found}")
     return found, same
 
@@ -169,9 +166,11 @@ def assert_gap(frame, sources):
         raise RuntimeError(f"frame bytes {len(frame)} != NV12 {CANVAS_W}x{CANVAS_H}")
     if not default_grid_covers_full_canvas():
         raise RuntimeError("default 2-source grid no longer covers the canvas")
-    if abs(sources[0][0] - sources[1][0]) < MIN_SOURCE_SEPARATION and abs(
-        sources[0][1] - sources[1][1]
-    ) < MIN_SOURCE_SEPARATION and abs(sources[0][2] - sources[1][2]) < MIN_SOURCE_SEPARATION:
+    if (
+        abs(sources[0][0] - sources[1][0]) < MIN_SOURCE_SEPARATION
+        and abs(sources[0][1] - sources[1][1]) < MIN_SOURCE_SEPARATION
+        and abs(sources[0][2] - sources[1][2]) < MIN_SOURCE_SEPARATION
+    ):
         raise RuntimeError("source colours are not separable")
     fraction = background_fraction(frame, CANVAS_W, CANVAS_H)
     if not MIN_BACKGROUND_FRACTION <= fraction <= MAX_BACKGROUND_FRACTION:
@@ -187,7 +186,9 @@ def assert_gap(frame, sources):
     tile_means = []
     for norm, source in zip(TILES, sources):
         ox, oy, tw, th = tile_box(norm)
-        luma, u, v = window_mean(frame, CANVAS_W, CANVAS_H, ox + tw // 2 - 16, oy + th // 2 - 16, 32, 32)
+        luma, u, v = window_mean(
+            frame, CANVAS_W, CANVAS_H, ox + tw // 2 - 16, oy + th // 2 - 16, 32, 32
+        )
         tile_means.append((luma, u, v))
         if (
             abs(luma - source[0]) > TILE_Y_TOL
@@ -226,31 +227,26 @@ def paint_nv12(fills):
 
 def cpu_check():
     cfg = (APP / "custom_tiler_cfg.c").read_text()
-    layout = (APP / "custom_tiler_layout.c").read_text()
-    if "--tiles" not in cfg or "custom-tile-config" not in cfg or "End-of-stream" not in cfg:
+    if (
+        "build_custom_layout" not in cfg
+        or "custom-tile-config" not in cfg
+        or "End-of-stream" not in cfg
+    ):
         raise RuntimeError("shipped app lost the custom-tile entry point")
-    if "0.66f" not in layout or "0.34f" not in layout:
-        raise RuntimeError("shipped default tiles no longer describe the full-canvas split")
-    red = (81, 90, 240)
-    green = (145, 54, 34)
-    full = paint_nv12([(0, 0, CANVAS_W, CANVAS_H // 2, red), (0, CANVAS_H // 2, CANVAS_W, CANVAS_H // 2, green)])
-    try:
-        assert_gap(full, (red, green))
-    except RuntimeError:
-        pass
-    else:
-        raise RuntimeError("full-canvas paint satisfied the gap oracle")
+    if "0.66f" not in cfg or "0.34f" not in cfg:
+        raise RuntimeError("shipped default tiles no longer describe the upstream split")
+    if "--tiles" in cfg:
+        raise RuntimeError("upstream app unexpectedly contains the old Mainstream gap patch")
+    sources = ((81, 90, 240), (145, 54, 34), (32, 90, 180))
     boxes = []
-    for norm, colour in zip(TILES, (red, green)):
+    for norm, colour in zip(TILES, sources):
         ox, oy, tw, th = tile_box(norm)
         boxes.append((ox, oy, tw, th, colour))
-    gap = paint_nv12(boxes)
-    metrics = assert_gap(gap, (red, green))
-    print(
-        "CPU_OK issue=461 "
-        f"background_fraction={metrics['background_fraction']:.3f} tiles={TILE_SPEC}",
-        flush=True,
-    )
+    frame = paint_nv12(boxes)
+    found, same = prove_tiles([frame], sources)
+    if found != [0, 0, 0] or same != 0:
+        raise RuntimeError("synthetic upstream rectangles were not detected")
+    print("CPU_OK issue=461 upstream_three_source_layout", flush=True)
 
 
 def compile_app(work: Path) -> Path:
@@ -262,9 +258,11 @@ def compile_app(work: Path) -> Path:
     app = work / "deepstream-custom-tile-config"
     objects = []
     guard = work / "cuda_hip_guard.o"
-    run(["cc", "-O2", "-c", "-I/opt/rocm/include", str(HERE / "cuda_hip_guard.c"), "-o", str(guard)])
+    run(
+        ["cc", "-O2", "-c", "-I/opt/rocm/include", str(HERE / "cuda_hip_guard.c"), "-o", str(guard)]
+    )
     objects.append(guard)
-    for source in ("custom_tiler_cfg.c", "custom_tiler_layout.c"):
+    for source in ("custom_tiler_cfg.c",):
         obj = work / (source + ".o")
         run(
             [
@@ -398,7 +396,7 @@ def play(app: Path, probe: Path, clips, plugins: Path, frame_path: Path, tiles: 
     return text
 
 
-def assert_runtime(text: str, expect_layout: bool):
+def assert_runtime(text: str):
     for token in (
         "Decodebin did not pick NVMM",
         "Failed to link",
@@ -418,10 +416,6 @@ def assert_runtime(text: str, expect_layout: bool):
         raise RuntimeError("tiler did not publish a 1280x720 NV12 canvas")
     if "ISSUE_461_BUFFERS n=0" in text:
         raise RuntimeError("tiler produced no buffers")
-    if expect_layout and "LAYOUT_OK tiles=2" not in text:
-        raise RuntimeError("app did not install the two-tile gap layout")
-    if not expect_layout and "LAYOUT_OK" in text:
-        raise RuntimeError("default run installed a custom layout")
 
 
 def gpu_accept(build: Path) -> None:
@@ -442,53 +436,35 @@ def gpu_accept(build: Path) -> None:
         work = Path(temp_name)
         red = work / "red.mp4"
         lime = work / "lime.mp4"
+        blue = work / "blue.mp4"
         make_clip("red", red)
         make_clip("lime", lime)
-        print(f"ISSUE_461_MEDIA red sha256={sha256(red)}", flush=True)
-        print(f"ISSUE_461_MEDIA lime sha256={sha256(lime)}", flush=True)
-        sources = (source_yuv(red, work, "red"), source_yuv(lime, work, "lime"))
-        print(
-            "ISSUE_461_SOURCES "
-            f"red={sources[0][0]:.1f},{sources[0][1]:.1f},{sources[0][2]:.1f} "
-            f"lime={sources[1][0]:.1f},{sources[1][1]:.1f},{sources[1][2]:.1f}",
-            flush=True,
+        make_clip("blue", blue)
+        sources = (
+            source_yuv(red, work, "red"),
+            source_yuv(lime, work, "lime"),
+            source_yuv(blue, work, "blue"),
         )
+        print(f"ISSUE_461_SOURCES {sources}", flush=True)
         app = compile_app(work)
         probe = compile_probe(work)
         default_text = play(app, probe, (red, lime), plugins, work / "default", "")
-        assert_runtime(default_text, expect_layout=False)
+        assert_runtime(default_text)
         try:
-            prove_tiles(load_frames(work / "default"), sources)
+            prove_tiles(load_frames(work / "default"), sources[:2])
         except RuntimeError as exc:
             print(f"ISSUE_461_DEFAULT_REJECTED {exc}", flush=True)
         else:
-            raise RuntimeError("default grid satisfied the gap oracle")
-        gap_text = play(app, probe, (red, lime), plugins, work / "gap", TILE_SPEC)
-        assert_runtime(gap_text, expect_layout=True)
-        gap_frames = load_frames(work / "gap")
-        for index, frame in enumerate(gap_frames):
-            fraction = background_fraction(frame, CANVAS_W, CANVAS_H)
-            y0, _u0, _v0 = tile_mean(frame, 0)
-            y1, _u1, _v1 = tile_mean(frame, 1)
-            print(
-                f"ISSUE_461_SCAN i={index} background_fraction={fraction:.3f} "
-                f"tile0_y={y0:.1f} tile1_y={y1:.1f}",
-                flush=True,
-            )
-        found, same = prove_tiles(gap_frames, sources)
-        shown = gap_frames[same if same is not None else found[0]]
-        fraction = background_fraction(shown, CANVAS_W, CANVAS_H)
+            raise RuntimeError("default two-source run matched the upstream three-source oracle")
+        custom_text = play(app, probe, (red, lime, blue), plugins, work / "custom", "")
+        assert_runtime(custom_text)
+        frames = load_frames(work / "custom")
+        found, same = prove_tiles(frames, sources)
         print(
-            "ISSUE_461_PIXELS "
-            f"canvas={CANVAS_W}x{CANVAS_H} "
-            f"background_fraction={fraction:.3f} "
-            f"tile0_frame={found[0]} tile1_frame={found[1]} "
-            f"same_frame={same if same is not None else -1} "
-            f"tile0_y={tile_mean(gap_frames[found[0]], 0)[0]:.1f} "
-            f"tile1_y={tile_mean(gap_frames[found[1]], 1)[0]:.1f}",
+            f"ISSUE_461_PIXELS canvas={CANVAS_W}x{CANVAS_H} frames={found} same_frame={same}",
             flush=True,
         )
-    print("AMD_OK issue=461")
+    print("AMD_OK issue=461 upstream_three_source_layout")
 
 
 def main():

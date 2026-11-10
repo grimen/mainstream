@@ -25,6 +25,7 @@
  * NvDsAudioFrameMeta. NVMM audio input (another mux's batch) is re-batched
  * entry-wise. Extension: sink_audio_%u batches independently onto always-pad
  * src_audio so one element can carry video and audio.
+ * mainstream patch #845: accept -1 as infinite batched push timeout.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -608,8 +609,7 @@ static GstClockTime next_batch_pts(GstNvStreamMux *mux, GList *items)
         }
     }
     mux->cur_frame_pts += out_frame_duration(mux);
-    if (!mux->live_source && GST_CLOCK_TIME_IS_VALID(mux->prev_out_pts) &&
-        pts <= mux->prev_out_pts)
+    if (!mux->live_source && GST_CLOCK_TIME_IS_VALID(mux->prev_out_pts) && pts <= mux->prev_out_pts)
         pts = mux->prev_out_pts + (GST_MSECOND >> 2);
     mux->prev_out_pts = pts;
     return pts;
@@ -619,7 +619,8 @@ static GstClockTime next_batch_pts(GstNvStreamMux *mux, GList *items)
  * is batched-push-timeout here (overall-min-fps pacing is deferred). */
 static GstClockTime min_fps_duration(GstNvStreamMux *mux)
 {
-    return (GstClockTime)mux->timeout_usec * GST_USECOND;
+    return mux->timeout_usec < 0 ? GST_CLOCK_TIME_NONE
+                                 : (GstClockTime)mux->timeout_usec * GST_USECOND;
 }
 
 /* NvTimeSync upstreamLatency: max-latency, plus (live peer min latency +
@@ -884,8 +885,9 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
     /* Classic memory selector: default maps to the device/VA path here;
      * pinned and unified are requested from NvBufSurface, with SYSTEM as
      * the existing no-VA fallback. */
-    p.memType = mux->nvbuf_memory_type == NVBUF_MEM_DEFAULT ? NVBUF_MEM_CUDA_DEVICE :
-                (NvBufSurfaceMemType)mux->nvbuf_memory_type;
+    p.memType = mux->nvbuf_memory_type == NVBUF_MEM_DEFAULT
+                    ? NVBUF_MEM_CUDA_DEVICE
+                    : (NvBufSurfaceMemType)mux->nvbuf_memory_type;
     /* Device-only input can stay on the device through the mux. Imported
      * decoder buffers with host GstMemory retain their existing host path. */
     gboolean native_device_only = TRUE;
@@ -1297,6 +1299,8 @@ static gboolean queue_ready(GQueue *q, gint64 first_us, guint batch_size, gint t
         return FALSE;
     if (slots >= batch_size)
         return TRUE;
+    if (timeout_usec < 0)
+        return FALSE;
     return now >= first_us + (gint64)timeout_usec;
 }
 
@@ -1361,7 +1365,7 @@ static gboolean video_ready(GstNvStreamMux *mux, gint64 now)
         return FALSE;
     if (eos_due(mux))
         return TRUE;
-    timed_out = now >= mux->first_us + (gint64)mux->timeout_usec;
+    timed_out = mux->timeout_usec >= 0 && now >= mux->first_us + (gint64)mux->timeout_usec;
     if (mux->policy_active || video_seen_pads(mux) <= 1)
         return avail >= bs || timed_out;
     /* Several producers: emit once each of them has a frame, even below
@@ -1519,9 +1523,9 @@ static gpointer mux_loop(gpointer data)
             gboolean a_ready = audio_ready(mux, now);
             if (!v_ready && !a_ready) {
                 gint64 dl = mux->sync_wake_us;
-                if (queue_slots(mux->pending) > 0)
+                if (queue_slots(mux->pending) > 0 && mux->timeout_usec >= 0)
                     dl = MIN(dl, mux->first_us + (gint64)mux->timeout_usec);
-                if (!g_queue_is_empty(mux->pending_audio))
+                if (!g_queue_is_empty(mux->pending_audio) && mux->timeout_usec >= 0)
                     dl = MIN(dl, mux->first_audio_us + (gint64)mux->timeout_usec);
                 if (dl == G_MAXINT64)
                     g_cond_wait(&mux->cond, &mux->lock);
@@ -2290,7 +2294,7 @@ static void gst_nvstreammux_class_init(GstNvStreamMuxClass *klass)
                          "Timeout in microseconds to wait for batch formation i.e minimum FPS\n"
                          "\t\t\tto push the batch even if the complete batch is not formed.\n"
                          "\t\t\tSet to 33ms (33fps) by default",
-                         1, G_MAXINT, DEFAULT_BATCHED_PUSH_TIMEOUT,
+                         -1, G_MAXINT, DEFAULT_BATCHED_PUSH_TIMEOUT,
                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     g_object_class_install_property(
         gobject_class, PROP_NUM_SURFACES_PER_FRAME,
@@ -2372,8 +2376,8 @@ static void gst_nvstreammux_class_init(GstNvStreamMuxClass *klass)
                              DEFAULT_ENABLE_PADDING, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     g_object_class_install_property(
         gobject_class, PROP_GPU_ID,
-        g_param_spec_uint("gpu-id", "GPU ID", "Device for output surface allocation", 0,
-                          G_MAXUINT, DEFAULT_GPU_ID,
+        g_param_spec_uint("gpu-id", "GPU ID", "Device for output surface allocation", 0, G_MAXUINT,
+                          DEFAULT_GPU_ID,
                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | GST_PARAM_MUTABLE_READY));
     g_object_class_install_property(
         gobject_class, PROP_NVBUF_MEMORY_TYPE,

@@ -15,6 +15,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "gstnvdsmeta.h"
+
 #ifndef GST_PLUGIN_DIR
 #define GST_PLUGIN_DIR "."
 #endif
@@ -30,6 +32,28 @@ static int g_fail;
             g_fail++;                                                                              \
         }                                                                                          \
     } while (0)
+
+static guint g_analytics_frames;
+static guint g_bad_analytics_frames;
+
+static GstPadProbeReturn count_analytics_meta(GstPad *, GstPadProbeInfo *info, gpointer)
+{
+    NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(info->data);
+    for (NvDsMetaList *frame = batch ? batch->frame_meta_list : NULL; frame; frame = frame->next) {
+        NvDsFrameMeta *fm = frame->data;
+        guint count = 0;
+        for (NvDsMetaList *item = fm->frame_user_meta_list; item; item = item->next) {
+            NvDsUserMeta *um = item->data;
+            if (um && um->base_meta.meta_type == NVDS_FRAME_META_NVDSANALYTICS)
+                count++;
+        }
+        g_analytics_frames++;
+        NvDsUserMeta *first = fm->frame_user_meta_list ? fm->frame_user_meta_list->data : NULL;
+        if (count != 1 || !first || first->base_meta.meta_type != NVDS_FRAME_META_NVDSANALYTICS)
+            g_bad_analytics_frames++;
+    }
+    return GST_PAD_PROBE_OK;
+}
 
 static int try_load(const char *dir, const char *so)
 {
@@ -146,6 +170,14 @@ int main(int argc, char **argv)
         return 1;
     }
     configure_analytics(pipe, cfg);
+    GstElement *analytics = gst_bin_get_by_name(GST_BIN(pipe), "analytics");
+    GstPad *src = analytics ? gst_element_get_static_pad(analytics, "src") : NULL;
+    if (src) {
+        gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER, count_analytics_meta, NULL, NULL);
+        gst_object_unref(src);
+    }
+    if (analytics)
+        gst_object_unref(analytics);
 
     GstStateChangeReturn sr = gst_element_set_state(pipe, GST_STATE_PLAYING);
     CHECK(sr != GST_STATE_CHANGE_FAILURE, "PLAYING");
@@ -174,6 +206,9 @@ int main(int argc, char **argv)
     gst_object_unref(pipe);
     (void)unlink(cfg);
     (void)rmdir(dir);
+
+    CHECK(g_analytics_frames == 4, "four analytics frame results");
+    CHECK(g_bad_analytics_frames == 0, "exactly one current analytics user meta per frame");
 
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);

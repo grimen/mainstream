@@ -9,8 +9,69 @@ import sys
 import tempfile
 from pathlib import Path
 
+CURRENT_VIDEO = "/opt/nvidia/deepstream/deepstream/samples/streams/sample_1080p_h264.mp4"
+
+
+def current_upstream_contract(app: str) -> int:
+    if not Path(CURRENT_VIDEO).is_file():
+        print(f"SKIP upstream sample video unavailable: {CURRENT_VIDEO}")
+        return 0
+    try:
+        proc = subprocess.run([app], capture_output=True, text=True, timeout=30, check=False)
+    except subprocess.TimeoutExpired:
+        print("FAIL current upstream sample timed out before EOS")
+        return 1
+    output = proc.stdout + proc.stderr
+    print(output, end="")
+    if proc.returncode:
+        print(f"FAIL current upstream sample returned {proc.returncode}")
+        return 1
+    if "ERROR from element" in output or "Failed to" in output:
+        print("FAIL current upstream sample reported a pipeline error")
+        return 1
+    if re.findall(r"^Current ID: (\d+)$", output, re.M) != ["0", "1"]:
+        print("FAIL initial dynamic sources 0 and 1 were not added")
+        return 1
+    emitted = re.findall(r"^Thread: Emitted signal for ID: (\d+), File: (.+)$", output, re.M)
+    if emitted != [("0", CURRENT_VIDEO), ("1", CURRENT_VIDEO)]:
+        print(f"FAIL dynamic source signals {emitted!r}")
+        return 1
+    if re.findall(r"^Source change event received for source ID: (\d+)$", output, re.M) != [
+        "0",
+        "1",
+        "0",
+        "1",
+    ]:
+        print("FAIL dynamic source change events were not received in order")
+        return 1
+    frames = {0: [], 1: []}
+    sequence = []
+    for frame, source in re.findall(
+        r"^Frame Number: (\d+), Current Source ID: (-?\d+)$", output, re.M
+    ):
+        source_id = int(source)
+        if source_id not in frames:
+            print(f"FAIL unexpected frame source ID {source_id}")
+            return 1
+        sequence.append(source_id)
+        frames[source_id].append(int(frame))
+    if sequence != [0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1]:
+        print(f"FAIL source frame order changed: {sequence!r}")
+        return 1
+    for source_id, values in frames.items():
+        if values != [1, 2, 3, 4, 1, 2, 3, 4]:
+            print(f"FAIL non-monotonic frames for source {source_id}: {values!r}")
+            return 1
+    if "End of stream" not in output:
+        print("FAIL EOS missing")
+        return 1
+    print(f"PASS current upstream dynamic sources, frames {tuple(map(len, frames.values()))}, EOS")
+    return 0
+
 
 def main(app: str) -> int:
+    if "sample_1080p_h264.mp4" in Path(app).read_bytes().decode("utf-8", errors="ignore"):
+        return current_upstream_contract(app)
     if not shutil.which("gst-inspect-1.0") or not shutil.which("gst-launch-1.0"):
         print("SKIP GStreamer tools unavailable")
         return 0

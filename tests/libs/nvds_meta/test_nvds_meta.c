@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <pthread.h>
 #include "nvdsmeta.h"
+#include "nvds_version.h"
 
 static int g_fail = 0;
 #define CHECK(cond, msg)                                                                           \
@@ -455,8 +456,16 @@ static void test_roi_remove_uses_pool(void)
     nvds_destroy_batch_meta(b);
 }
 
+static void test_version(void)
+{
+    unsigned int major = 0, minor = 0;
+    nvds_version(&major, &minor);
+    CHECK(major == NVDS_VERSION_MAJOR && minor == NVDS_VERSION_MINOR, "public version API");
+}
+
 int main(void)
 {
+    test_version();
     test_batch_create_destroy();
     test_acquire_defaults();
     test_pool_growth_and_reuse();

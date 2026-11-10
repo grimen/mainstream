@@ -204,7 +204,9 @@ def parse_trace(text: str) -> dict:
             }
             for m in VISUAL_RE.finditer(text)
         ],
-        "nvof": [{"frame": int(m.group(1)), "mem": int(m.group(2))} for m in NVOF_RE.finditer(text)],
+        "nvof": [
+            {"frame": int(m.group(1)), "mem": int(m.group(2))} for m in NVOF_RE.finditer(text)
+        ],
         "hip": [
             {
                 "name": m.group(1).strip(),
@@ -214,7 +216,9 @@ def parse_trace(text: str) -> dict:
             }
             for m in HIP_RE.finditer(text)
         ],
-        "compile": [{"backend": m.group(1), "target": m.group(2)} for m in COMPILE_RE.finditer(text)],
+        "compile": [
+            {"backend": m.group(1), "target": m.group(2)} for m in COMPILE_RE.finditer(text)
+        ],
     }
 
 
@@ -241,13 +245,21 @@ def evaluate(text: str, motion: str, manifest: dict) -> dict:
     if "ISSUE_463_PARSER" not in text:
         raise RuntimeError(f"{motion}: custom parser did not run")
     trace = parse_trace(text)
-    if not trace["hip"] or any(row["arch"] != "gfx1100" or row["integrated"] != 0 or row["device"] != 0 for row in trace["hip"]):
+    if not trace["hip"] or any(
+        row["arch"] != "gfx1100" or row["integrated"] != 0 or row["device"] != 0
+        for row in trace["hip"]
+    ):
         raise RuntimeError(f"{motion}: HIP device is not gfx1100 device 0")
     if any("gfx1103" in row["arch"] for row in trace["hip"]):
         raise RuntimeError(f"{motion}: HIP selected the 780M")
-    if not trace["compile"] or any(row["backend"] != "migraphx" or row["target"] != "gpu" for row in trace["compile"]):
+    if not trace["compile"] or any(
+        row["backend"] != "migraphx" or row["target"] != "gpu" for row in trace["compile"]
+    ):
         raise RuntimeError(f"{motion}: ONNX compile was not migraphx/gpu")
-    if any(row["backend"] == "dummy" or row["target"] in {"ref", "unrecorded", "none"} for row in trace["compile"]):
+    if any(
+        row["backend"] == "dummy" or row["target"] in {"ref", "unrecorded", "none"}
+        for row in trace["compile"]
+    ):
         raise RuntimeError(f"{motion}: compile target is not the GPU")
 
     rows = sorted(trace["direction"], key=lambda row: row["frame"])
@@ -258,7 +270,9 @@ def evaluate(text: str, motion: str, manifest: dict) -> dict:
             continue
         started = True
         if row["glyph"] != glyph or glyph not in row["text"]:
-            raise RuntimeError(f"{motion}: frame {row['frame']} glyph {row['glyph']!r} text {row['text']!r}")
+            raise RuntimeError(
+                f"{motion}: frame {row['frame']} glyph {row['glyph']!r} text {row['text']!r}"
+            )
         if not flow_matches(motion, row["flowx"], row["flowy"], tol["flow_min"]):
             raise RuntimeError(f"{motion}: frame {row['frame']} flow {row['flowx']},{row['flowy']}")
         if not (
@@ -285,8 +299,12 @@ def evaluate(text: str, motion: str, manifest: dict) -> dict:
             raise RuntimeError(f"{motion}: visual {row['w']}x{row['h']} is not the mux size")
         if row["bg_n"] <= 0 or max(row["bg_r"], row["bg_g"], row["bg_b"]) > tol["background_max"]:
             raise RuntimeError(f"{motion}: frame {row['frame']} background is not static")
-        hit_ok = row["hit"] >= tol["hue_pixels_min"] and row["band_n"] > 0 and channel_matches(
-            motion, row["max_r"], row["max_g"], row["max_b"], tol["hue_channel_min"]
+        hit_ok = (
+            row["hit"] >= tol["hue_pixels_min"]
+            and row["band_n"] > 0
+            and channel_matches(
+                motion, row["max_r"], row["max_g"], row["max_b"], tol["hue_channel_min"]
+            )
         )
         if not visual_started and not hit_ok:
             continue
@@ -298,7 +316,9 @@ def evaluate(text: str, motion: str, manifest: dict) -> dict:
             )
         visual_good += 1
     if visual_good < tol["min_motion_frames"]:
-        raise RuntimeError(f"{motion}: {visual_good} visual frames, need {tol['min_motion_frames']}")
+        raise RuntimeError(
+            f"{motion}: {visual_good} visual frames, need {tol['min_motion_frames']}"
+        )
 
     if not trace["nvof"] or any(row["mem"] != 2 for row in trace["nvof"]):
         raise RuntimeError(f"{motion}: nvof did not stay on device memory (CUDA_DEVICE=2)")
@@ -313,11 +333,21 @@ def write_model(path: Path, manifest: dict) -> None:
     from onnx import TensorProto, helper
 
     net = manifest["network"]
-    weight = helper.make_tensor("W", TensorProto.FLOAT, [1, net["c"], 1, 1], np.zeros(net["c"], np.float32))
+    weight = helper.make_tensor(
+        "W", TensorProto.FLOAT, [1, net["c"], 1, 1], np.zeros(net["c"], np.float32)
+    )
     graph = helper.make_graph(
-        [helper.make_node("Conv", ["input", "W"], ["output"], kernel_shape=[1, 1], pads=[0, 0, 0, 0])],
+        [
+            helper.make_node(
+                "Conv", ["input", "W"], ["output"], kernel_shape=[1, 1], pads=[0, 0, 0, 0]
+            )
+        ],
         "anomaly_corridor",
-        [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, net["c"], net["h"], net["w"]])],
+        [
+            helper.make_tensor_value_info(
+                "input", TensorProto.FLOAT, [1, net["c"], net["h"], net["w"]]
+            )
+        ],
         [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 1, net["h"], net["w"]])],
         [weight],
     )
@@ -486,7 +516,7 @@ def compile_direction(build: Path, work: Path) -> Path:
             "-fPIC",
             "-O2",
             "-std=c++17",
-            "-DDS_VERSION=\"6.0.0\"",
+            '-DDS_VERSION="6.0.0"',
             f"-I{PLUGIN_DIR}",
             f"-I{ROOT / 'includes'}",
             *flags,
@@ -546,7 +576,9 @@ def compile_app(build: Path, work: Path) -> Path:
     return app
 
 
-def child_env(cache: Path, plugins: Path, direction_plugin: Path, manifest: dict, spec: dict) -> dict:
+def child_env(
+    cache: Path, plugins: Path, direction_plugin: Path, manifest: dict, spec: dict
+) -> dict:
     plugins = plugins.resolve()
     direction_plugin = direction_plugin.resolve()
     cache = cache.resolve()
@@ -603,7 +635,10 @@ def gpu_accept(build: Path) -> None:
     shipped = SHIPPED_CFG.read_text()
     if "resnet18_trafficcamnet_pruned.onnx" not in shipped:
         raise RuntimeError("shipped anomaly config no longer points at the NVIDIA ResNet18")
-    if "nveglglessink" not in APP_C.read_text() or 'PGIE_CONFIG_FILE  "dsanomaly_pgie_config.txt"' not in APP_C.read_text():
+    if (
+        "nveglglessink" not in APP_C.read_text()
+        or 'PGIE_CONFIG_FILE  "dsanomaly_pgie_config.txt"' not in APP_C.read_text()
+    ):
         raise RuntimeError("anomaly app source does not match the unmodified contract")
     identity = assert_host_gpu()
     build_plugins(build)
@@ -640,10 +675,19 @@ def gpu_accept(build: Path) -> None:
 
 
 def main() -> None:
+    global APP_C, SHIPPED_CFG, PLUGIN_DIR
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("gpu-accept",))
     parser.add_argument("--build", type=Path, required=True)
+    parser.add_argument("--reference-apps", type=Path)
     args = parser.parse_args()
+    if args.reference_apps:
+        anomaly = args.reference_apps.resolve() / "anomaly"
+        APP_C = (
+            anomaly / "apps/deepstream-anomaly-detection-test/deepstream_anomaly_detection_test.c"
+        )
+        SHIPPED_CFG = anomaly / "apps/deepstream-anomaly-detection-test/dsanomaly_pgie_config.txt"
+        PLUGIN_DIR = anomaly / "plugins/gst-dsdirection"
     if args.mode == "gpu-accept":
         gpu_accept(args.build)
 

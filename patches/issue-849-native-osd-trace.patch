@@ -1,0 +1,172 @@
+diff --git a/src/libs/gstelements/osd/gstnvdsosd.c b/src/libs/gstelements/osd/gstnvdsosd.c
+index 74fdb12e..962e6923 100644
+--- a/src/libs/gstelements/osd/gstnvdsosd.c
++++ b/src/libs/gstelements/osd/gstnvdsosd.c
+@@ -9,6 +9,7 @@
+  * src is system memory. The frame is copied, then drawn on the output.
+  * process-mode default is CPU (0); GPU (1) uses A3 HIP bbox kernels when
+  * nvll_osd_hip_kernels is linked, else CPU fallback. Batch meta is not mutated.
++ * mainstream patch #849: optional native metadata trace for upstream apps.
+  */
+ #ifdef HAVE_CONFIG_H
+ #include "config.h"
+@@ -22,6 +23,7 @@
+ #include "osd_gpu.h"
+ #endif
+ 
++#include <stdio.h>
+ #include <string.h>
+ 
+ struct _GstNvDsOsd {
+@@ -40,6 +42,7 @@ struct _GstNvDsOsd {
+     gchar *blur_gie_class_ids;
+     guint blur_bbox;
+     gboolean gpu_fallback_warned;
++    gboolean trace_runtime_recorded;
+ };
+ 
+ enum {
+@@ -626,6 +629,69 @@ static void draw_from_batch(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *b
+     }
+ }
+ 
++G_LOCK_DEFINE_STATIC(osd_trace);
++
++static void trace_batch(GstNvDsOsd *self, GstBuffer *buf, NvDsBatchMeta *batch)
++{
++    const char *path = g_getenv("ISSUE462_TRACE_PATH");
++    if (!path || !*path)
++        return;
++
++    G_LOCK(osd_trace);
++    FILE *out = fopen(path, "a");
++    if (!out) {
++        G_UNLOCK(osd_trace);
++        return;
++    }
++    if (!self->trace_runtime_recorded) {
++        fprintf(out, "OUTPUT\t%s\n", GST_OBJECT_NAME(self));
++        GstPad *sink = GST_BASE_TRANSFORM_SINK_PAD(self);
++        GstCaps *caps = gst_pad_get_current_caps(sink);
++        gchar *text = caps ? gst_caps_to_string(caps) : NULL;
++        fprintf(out, "RUNTIME\tCAPS\t%s\n", text ? text : "unknown");
++        g_free(text);
++        if (caps)
++            gst_caps_unref(caps);
++
++        GString *memory = g_string_new(NULL);
++        guint count = gst_buffer_n_memory(buf);
++        g_string_printf(memory, "blocks=%u", count);
++        for (guint i = 0; i < count; i++) {
++            GstMemory *block = gst_buffer_peek_memory(buf, i);
++            const char *allocator =
++                block && block->allocator ? GST_OBJECT_NAME(block->allocator) : "none";
++            g_string_append_printf(memory, ";allocator=%s", allocator ? allocator : "unnamed");
++        }
++        fprintf(out, "RUNTIME\tMEMORY\t%s\n", memory->str);
++        g_string_free(memory, TRUE);
++
++        GstElementFactory *factory = gst_element_get_factory(GST_ELEMENT(self));
++        const char *factory_name =
++            factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : NULL;
++        const char *plugin_name =
++            factory ? gst_plugin_feature_get_plugin_name(GST_PLUGIN_FEATURE(factory)) : NULL;
++        fprintf(out, "RUNTIME\tPLUGIN\t%s;plugin=%s\n", factory_name ? factory_name : "unknown",
++                plugin_name ? plugin_name : "unknown");
++        fprintf(out, "RUNTIME\tDEVICE_PROPERTY\t%u\n", self->gpu_id);
++        self->trace_runtime_recorded = TRUE;
++    }
++    for (NvDsMetaList *frame_node = batch->frame_meta_list; frame_node;
++         frame_node = frame_node->next) {
++        NvDsFrameMeta *frame = frame_node->data;
++        if (!frame)
++            continue;
++        for (NvDsMetaList *object_node = frame->obj_meta_list; object_node;
++             object_node = object_node->next) {
++            NvDsObjectMeta *object = object_node->data;
++            if (object)
++                fprintf(out, "OBJECT\t%u\t%u\t%d\n", frame->frame_num, frame->source_id,
++                        object->unique_component_id);
++        }
++    }
++    fclose(out);
++    G_UNLOCK(osd_trace);
++}
++
+ static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, GstVideoFrame *frame)
+ {
+     GstNvDsOsd *self = GST_NVDSOSD(filter);
+@@ -633,6 +699,7 @@ static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, Gst
+     NvDsBatchMeta *batch = buf ? gst_buffer_get_nvds_batch_meta(buf) : NULL;
+     if (!batch)
+         return GST_FLOW_OK;
++    trace_batch(self, buf, batch);
+ 
+ #ifdef HAVE_NVLL_OSD_HIP
+     if (self->process_mode == MODE_GPU && osd_gpu_available()) {
+diff --git a/tests/libs/gstelements/osd/test_nvdsosd.c b/tests/libs/gstelements/osd/test_nvdsosd.c
+index e931f20b..8d49b72a 100644
+--- a/tests/libs/gstelements/osd/test_nvdsosd.c
++++ b/tests/libs/gstelements/osd/test_nvdsosd.c
+@@ -12,6 +12,7 @@
+  */
+ #include <stdio.h>
+ #include <string.h>
++#include <unistd.h>
+ #include <gst/gst.h>
+ #include <gst/video/video.h>
+ #include <gst/check/gstharness.h>
+@@ -546,6 +547,45 @@ static void test_cpu_display_meta_label(void)
+     gst_object_unref(e);
+ }
+ 
++static void test_native_metadata_trace(void)
++{
++    GstElement *e = make_osd();
++    if (!e)
++        return;
++    g_object_set(e, "name", "nvosd0", "process-mode", 0, NULL);
++    char path[] = "/tmp/nvdsosd-trace-XXXXXX";
++    int fd = g_mkstemp(path);
++    CHECK(fd >= 0, "temporary trace");
++    if (fd >= 0)
++        close(fd);
++    unlink(path);
++    g_setenv("ISSUE462_TRACE_PATH", path, TRUE);
++    GstBuffer *in = alloc_frame(GST_VIDEO_FORMAT_RGBA, 64, 64, 0);
++    NvDsObjectMeta *obj = attach_obj_text(in, "TEST", 8, 8, 8, white_opaque());
++    obj->unique_component_id = 7;
++    NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(in);
++    NvDsFrameMeta *frame = batch->frame_meta_list->data;
++    frame->frame_num = 3;
++    frame->source_id = 2;
++    GstBuffer *out = push_frame(e, in, "RGBA", 64, 64);
++    if (out)
++        gst_buffer_unref(out);
++    g_unsetenv("ISSUE462_TRACE_PATH");
++    gchar *trace = NULL;
++    CHECK(g_file_get_contents(path, &trace, NULL, NULL), "read native trace");
++    if (trace) {
++        CHECK(strstr(trace, "OUTPUT\tnvosd0\n") != NULL, "native output marker");
++        CHECK(strstr(trace, "RUNTIME\tCAPS\tvideo/x-raw") != NULL, "native caps");
++        CHECK(strstr(trace, "RUNTIME\tMEMORY\tblocks=1") != NULL, "native memory");
++        CHECK(strstr(trace, "RUNTIME\tPLUGIN\tnvdsosd;plugin=") != NULL, "native plugin");
++        CHECK(strstr(trace, "RUNTIME\tDEVICE_PROPERTY\t0") != NULL, "native gpu id");
++        CHECK(strstr(trace, "OBJECT\t3\t2\t7\n") != NULL, "native object component");
++        g_free(trace);
++    }
++    unlink(path);
++    gst_object_unref(e);
++}
++
+ int main(int argc, char **argv)
+ {
+     gst_init(&argc, &argv);
+@@ -564,6 +604,7 @@ int main(int argc, char **argv)
+     test_cpu_object_text_draws();
+     test_cpu_display_text_false_is_identity();
+     test_cpu_display_meta_label();
++    test_native_metadata_trace();
+     if (g_fail) {
+         fprintf(stderr, "%d checks failed\n", g_fail);
+         return 1;

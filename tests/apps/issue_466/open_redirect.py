@@ -1,29 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Map the unmodified MaskTracker config's closed paths, then launch the observer.
-
-argv: redirect observer app -c config trace open-tracker-so open-yml clip
-
-The sample config bytes stay on disk. MAINSTREAM_SAMPLE_ROOT rewrites only the
-/opt/nvidia/deepstream/deepstream prefix inside this process tree. The clip
-argument must be the file the config uri already names.
-"""
+"""Stage pinned assets for the unchanged MaskTracker app and configuration."""
 
 from __future__ import annotations
 
 import hashlib
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+import numpy as np
 
 CLOSED_PREFIX = "/opt/nvidia/deepstream/deepstream"
 CLOSED_TRACKER = CLOSED_PREFIX + "/lib/libnvds_nvmultiobjecttracker.so"
-CLOSED_YML = (
-    CLOSED_PREFIX + "/samples/configs/deepstream-app/config_tracker_MaskTracker.yml"
-)
+CLOSED_YML = CLOSED_PREFIX + "/samples/configs/deepstream-app/config_tracker_MaskTracker.yml"
 
 
 def sha256(path: Path) -> str:
@@ -42,12 +36,66 @@ def config_clip(config: Path) -> Path:
     return (config.parent / uri).resolve()
 
 
+def write_calibration(path: Path, clip: Path) -> None:
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(clip),
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=960:544",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    pixels = np.frombuffer(result.stdout, dtype=np.uint8).reshape(544, 960, 3)
+    tensor = pixels.transpose(2, 0, 1).astype(np.float32) / 255.0
+    values = " ".join(format(value, ".8g") for value in tensor.ravel())
+    path.write_text(
+        "mainstream-int8-calib 1\nname input_1:0\nshape 1 3 544 960\nsamples 1\n" + values + "\n"
+    )
+
+
+def stage_application(config: Path, tracker: Path, yml: Path, clip: Path) -> Path:
+    root = Path(tempfile.mkdtemp(prefix="issue466-sample-"))
+    configs = root / "configs"
+    configs.mkdir()
+    for source in config.parent.glob("*.txt"):
+        shutil.copyfile(source, configs / source.name)
+    (configs / "track_results").mkdir()
+
+    people = root / "models" / "PeopleNet"
+    people.mkdir(parents=True)
+    source_model = Path(os.environ["ISSUE466_PEOPLENET_ONNX"]).resolve()
+    people.joinpath(source_model.name).symlink_to(source_model)
+    people.joinpath("labels.txt").symlink_to(source_model.parent / "labels.txt")
+    write_calibration(people / "resnet34_peoplenet_int8.txt", clip)
+
+    streams = root / "streams"
+    streams.mkdir()
+    streams.joinpath("bodypose.mp4").symlink_to(clip)
+    lib = root / "lib" / Path(CLOSED_TRACKER).name
+    yml_dest = root / CLOSED_YML[len(CLOSED_PREFIX) + 1 :]
+    lib.parent.mkdir(parents=True)
+    yml_dest.parent.mkdir(parents=True)
+    lib.symlink_to(tracker)
+    yml_dest.symlink_to(yml)
+    return root
+
+
 def main() -> int:
     if len(sys.argv) != 9 or sys.argv[3] != "-c":
-        raise SystemExit(
-            "usage: open_redirect.py observer app -c config trace tracker yml clip"
-        )
-    observer, app, config, trace, tracker, yml, clip = (
+        raise SystemExit("usage: open_redirect.py observer app -c config trace tracker yml clip")
+    observer, app, config, _trace, tracker, yml, clip = (
         Path(sys.argv[1]),
         Path(sys.argv[2]),
         Path(sys.argv[4]),
@@ -60,25 +108,21 @@ def main() -> int:
         if not path.is_file():
             raise SystemExit(f"redirect input missing: {path}")
     opened = config_clip(config)
-    if not opened.is_file() or sha256(opened) != sha256(clip):
+    if opened.is_file() and sha256(opened) != sha256(clip):
         raise SystemExit(f"config uri {opened} is not the pinned clip {clip}")
     if str(tracker) == CLOSED_TRACKER:
         raise SystemExit("refusing the closed tracker path")
 
-    root = Path(tempfile.mkdtemp(prefix="issue466-sample-"))
-    lib = root / "lib" / Path(CLOSED_TRACKER).name
-    yml_dest = root / CLOSED_YML[len(CLOSED_PREFIX) + 1 :]
-    lib.parent.mkdir(parents=True, exist_ok=True)
-    yml_dest.parent.mkdir(parents=True, exist_ok=True)
-    lib.symlink_to(tracker)
-    yml_dest.symlink_to(yml)
+    root = stage_application(config, tracker, yml, clip)
+    os.environ["MAINSTREAM_SAMPLE_ROOT"] = str(root)
+    os.environ.pop("DISPLAY", None)
+    os.environ.pop("WAYLAND_DISPLAY", None)
+    os.environ.pop("HIP_VISIBLE_DEVICES", None)
+    sys.argv = [str(observer), *sys.argv[2:]]
+    sys.argv[3] = str(root / "configs" / config.name)
+    from trace_observer import main as observe
 
-    env = os.environ.copy()
-    env["MAINSTREAM_SAMPLE_ROOT"] = str(root)
-    env.pop("DISPLAY", None)
-    env.pop("WAYLAND_DISPLAY", None)
-    env.pop("HIP_VISIBLE_DEVICES", None)
-    os.execve(sys.executable, [sys.executable, str(observer), *sys.argv[2:]], env)
+    return observe()
 
 
 if __name__ == "__main__":

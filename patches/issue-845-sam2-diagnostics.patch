@@ -1,0 +1,52 @@
+diff --git a/src/libs/tracker/masktracker/sam2_open.cpp b/src/libs/tracker/masktracker/sam2_open.cpp
+index b20e43b2..7905ca48 100644
+--- a/src/libs/tracker/masktracker/sam2_open.cpp
++++ b/src/libs/tracker/masktracker/sam2_open.cpp
+@@ -4,6 +4,7 @@
+  * The shipped yml stays segmenterType 0. These graphs run only when the
+  * acceptance pins ISSUE466_SAM2_*_ONNX. Each program is compiled once.
+  * The memory-update counter increments only after memory program_run succeeds.
++ * mainstream patch #845: report SAM2 model setup failures.
+  */
+ #include "sam2_open.h"
+ 
+@@ -103,7 +104,8 @@ bool load_api(void)
+         g_api.lib = dlopen(cands[i], RTLD_NOW | RTLD_LOCAL);
+     if (!g_api.lib)
+         return false;
+-#define BIND(field, name) g_api.field = reinterpret_cast<decltype(g_api.field)>(dlsym(g_api.lib, name))
++#define BIND(field, name)                                                                          \
++    g_api.field = reinterpret_cast<decltype(g_api.field)>(dlsym(g_api.lib, name))
+     BIND(parse, "migraphx_parse_onnx");
+     BIND(opts_create, "migraphx_onnx_options_create");
+     BIND(opts_destroy, "migraphx_onnx_options_destroy");
+@@ -167,6 +169,8 @@ done:
+         g_api.copts_destroy(copts);
+     if (opts && g_api.opts_destroy)
+         g_api.opts_destroy(opts);
++    if (!ok)
++        fprintf(stderr, "SAM2 model compilation failed: %s\n", path ? path : "(null)");
+     return ok;
+ }
+ 
+@@ -221,6 +225,8 @@ done:
+         g_api.arg_destroy(arg);
+     if (shape && g_api.shape_destroy)
+         g_api.shape_destroy(shape);
++    if (!ok)
++        fprintf(stderr, "SAM2 graph execution failed: %s\n", graph ? graph->input : "(null)");
+     return ok;
+ }
+ 
+@@ -363,8 +369,10 @@ int sam2_open_segment(float x, float y, float w, float h, float *mask, uint32_t
+         if (decoded[(size_t)i] > 0.5f)
+             positive++;
+     }
+-    if (positive <= 0)
++    if (positive <= 0) {
++        fprintf(stderr, "SAM2 decoder returned an empty mask\n");
+         return -1;
++    }
+     for (row = 0; row < height; ++row) {
+         uint32_t sy = row * (uint32_t)kMask / height;
+         if (sy >= (uint32_t)kMask)

@@ -15,7 +15,7 @@ from pathlib import Path
 def main() -> int:
     repo = Path(sys.argv[1])
     item = json.loads((repo / "tests/fixtures/issue_465/manifest.json").read_text())
-    app = repo / "src/apps/reference_apps/deepstream-ipc-test-sr"
+    app = repo / "examples/nvidia/deepstream_reference_apps/deepstream-ipc-test-sr"
     files = {
         "app_sha256": app / "deepstream_ipc_test_app.c",
         "sr_config_sha256": app / "config_videotemplate.yml",

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck shell=bash
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 # SPDX-License-Identifier: Apache-2.0
 # Unmodified deepstream-masktracker on the discrete GPU.
@@ -9,8 +10,8 @@ if [[ "${ISSUE_466_ENABLE_AMD:-}" != "1" ]]; then
   echo "SKIP: #466 AMD MaskTracker acceptance requires ISSUE_466_ENABLE_AMD=1"
   exit 0
 fi
-if [[ $# -ne 4 ]]; then
-  echo "usage: $0 APP METADATA_TAP TRACKER_SO PLUGIN_DIR" >&2
+if [[ $# -ne 3 ]]; then
+  echo "usage: $0 APP TRACKER_SO PLUGIN_DIR" >&2
   exit 2
 fi
 if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then
@@ -19,10 +20,9 @@ if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then
 fi
 
 app=$1
-metadata_tap=$2
-tracker_so=$3
-plugin_dir=$4
-for readable in "$app" "$metadata_tap" "$tracker_so"; do
+tracker_so=$2
+plugin_dir=$3
+for readable in "$app" "$tracker_so"; do
   [[ -r "$readable" ]] || { echo "required input is absent: $readable" >&2; exit 2; }
 done
 [[ -d "$plugin_dir" ]] || { echo "plugin directory is absent: $plugin_dir" >&2; exit 2; }
@@ -111,7 +111,6 @@ export ISSUE466_TRACE_OBSERVER="$observer"
 export ISSUE466_OPEN_REDIRECT="$redirect"
 export ISSUE466_DEEPSTREAM_APP="$app"
 export ISSUE466_TRACE_JSON="$trace"
-export ISSUE466_METADATA_TAP="$metadata_tap"
 unset HIP_VISIBLE_DEVICES
 
 python3 "$here/run_acceptance.py"

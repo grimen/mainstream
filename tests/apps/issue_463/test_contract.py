@@ -30,9 +30,29 @@ Agent 2
 """
 
 
-def synthetic(motion: str, *, glyph=None, flowx=64.0, flowy=0.0, left=None, top=None, width=None,
-              height=None, hit=20, max_r=128, max_g=0, max_b=0, bg=0, arch="gfx1100",
-              backend="migraphx", target="gpu", mem=2, eos=True, parser=True, frames=5):
+def synthetic(
+    motion: str,
+    *,
+    glyph=None,
+    flowx=64.0,
+    flowy=0.0,
+    left=None,
+    top=None,
+    width=None,
+    height=None,
+    hit=20,
+    max_r=128,
+    max_g=0,
+    max_b=0,
+    bg=0,
+    arch="gfx1100",
+    backend="migraphx",
+    target="gpu",
+    mem=2,
+    eos=True,
+    parser=True,
+    frames=5,
+):
     manifest = harness.load_manifest()
     spec = manifest["directions"][motion]
     glyph = spec["glyph"] if glyph is None else glyph
@@ -125,7 +145,9 @@ class AnomalyContract(unittest.TestCase):
     def test_rect_must_be_the_corridor(self):
         manifest = harness.load_manifest()
         with self.assertRaises(RuntimeError):
-            harness.evaluate(synthetic("right", left=10, top=10, width=20, height=20), "right", manifest)
+            harness.evaluate(
+                synthetic("right", left=10, top=10, width=20, height=20), "right", manifest
+            )
 
     def test_background_and_cpu_compile_fail(self):
         manifest = harness.load_manifest()
@@ -143,6 +165,19 @@ class AnomalyContract(unittest.TestCase):
     def test_shipped_app_and_config_stay_nvidia(self):
         source = harness.APP_C.read_text()
         config = harness.SHIPPED_CFG.read_text()
+        self.assertIn('PGIE_CONFIG_FILE  "dsanomaly_pgie_config.txt"', source)
+        self.assertIn("nveglglessink", source)
+        self.assertIn("resnet18_trafficcamnet_pruned.onnx", config)
+        self.assertNotIn("NvDsInferParseCustomAnomalyCorridor", config)
+
+    def test_upstream_submodule_app_and_config_stay_nvidia(self):
+        anomaly = harness.ROOT / "examples/nvidia/deepstream_reference_apps/anomaly"
+        source = (
+            anomaly / "apps/deepstream-anomaly-detection-test/deepstream_anomaly_detection_test.c"
+        ).read_text()
+        config = (
+            anomaly / "apps/deepstream-anomaly-detection-test/dsanomaly_pgie_config.txt"
+        ).read_text()
         self.assertIn('PGIE_CONFIG_FILE  "dsanomaly_pgie_config.txt"', source)
         self.assertIn("nveglglessink", source)
         self.assertIn("resnet18_trafficcamnet_pruned.onnx", config)

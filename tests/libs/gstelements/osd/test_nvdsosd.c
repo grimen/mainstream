@@ -12,6 +12,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 #include <gst/gst.h>
 #include <gst/video/video.h>
 #include <gst/check/gstharness.h>
@@ -546,6 +547,74 @@ static void test_cpu_display_meta_label(void)
     gst_object_unref(e);
 }
 
+static void test_cpu_instance_mask(void)
+{
+    GstElement *e = make_osd();
+    if (!e)
+        return;
+    g_object_set(e, "process-mode", 0, "display-bbox", FALSE, "display-text", FALSE, "display-mask",
+                 TRUE, NULL);
+    const int w = 64, h = 64;
+    GstBuffer *in = alloc_frame(GST_VIDEO_FORMAT_RGBA, w, h, 0);
+    NvDsObjectMeta *obj = attach_obj_bbox(in, 8, 8, 16, 16, 1, red_opaque());
+    float values[16];
+    for (int i = 0; i < 16; i++)
+        values[i] = 1.0f;
+    obj->mask_params.data = g_memdup2(values, sizeof(values));
+    obj->mask_params.size = sizeof(values);
+    obj->mask_params.width = 4;
+    obj->mask_params.height = 4;
+    obj->mask_params.threshold = 0.5f;
+    GstBuffer *out = push_frame(e, in, "RGBA", w, h);
+    if (out) {
+        CHECK(count_nonzero_rgb(out, GST_VIDEO_FORMAT_RGBA, w, h, 8, 8, 24, 24) > 0,
+              "instance mask pixels inside bbox");
+        CHECK(count_nonzero_rgb(out, GST_VIDEO_FORMAT_RGBA, w, h, 0, 0, 8, 8) == 0,
+              "instance mask stays inside bbox");
+        gst_buffer_unref(out);
+    }
+    gst_object_unref(e);
+}
+
+static void test_native_metadata_trace(void)
+{
+    GstElement *e = make_osd();
+    if (!e)
+        return;
+    g_object_set(e, "name", "nvosd0", "process-mode", 0, NULL);
+    char path[] = "/tmp/nvdsosd-trace-XXXXXX";
+    int fd = g_mkstemp(path);
+    CHECK(fd >= 0, "temporary trace");
+    if (fd >= 0)
+        close(fd);
+    unlink(path);
+    g_setenv("ISSUE462_TRACE_PATH", path, TRUE);
+    GstBuffer *in = alloc_frame(GST_VIDEO_FORMAT_RGBA, 64, 64, 0);
+    NvDsObjectMeta *obj = attach_obj_text(in, "TEST", 8, 8, 8, white_opaque());
+    obj->unique_component_id = 7;
+    NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(in);
+    NvDsFrameMeta *frame = batch->frame_meta_list->data;
+    frame->frame_num = 3;
+    frame->source_id = 2;
+    GstBuffer *out = push_frame(e, in, "RGBA", 64, 64);
+    if (out)
+        gst_buffer_unref(out);
+    g_unsetenv("ISSUE462_TRACE_PATH");
+    gchar *trace = NULL;
+    CHECK(g_file_get_contents(path, &trace, NULL, NULL), "read native trace");
+    if (trace) {
+        CHECK(strstr(trace, "OUTPUT\tnvosd0\n") != NULL, "native output marker");
+        CHECK(strstr(trace, "RUNTIME\tCAPS\tvideo/x-raw") != NULL, "native caps");
+        CHECK(strstr(trace, "RUNTIME\tMEMORY\tblocks=1") != NULL, "native memory");
+        CHECK(strstr(trace, "RUNTIME\tPLUGIN\tnvdsosd;plugin=") != NULL, "native plugin");
+        CHECK(strstr(trace, "RUNTIME\tDEVICE_PROPERTY\t0") != NULL, "native gpu id");
+        CHECK(strstr(trace, "OBJECT\t3\t2\t7\n") != NULL, "native object component");
+        g_free(trace);
+    }
+    unlink(path);
+    gst_object_unref(e);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -564,6 +633,8 @@ int main(int argc, char **argv)
     test_cpu_object_text_draws();
     test_cpu_display_text_false_is_identity();
     test_cpu_display_meta_label();
+    test_cpu_instance_mask();
+    test_native_metadata_trace();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

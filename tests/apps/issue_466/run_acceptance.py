@@ -3,10 +3,11 @@
 import hashlib
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
+from open_redirect import stage_application
+from trace_observer import main as observe_native
 from validate_capture import validate_capture
 
 
@@ -46,7 +47,6 @@ def main():
 
     app = os.environ.get("ISSUE466_DEEPSTREAM_APP")
     observer = os.environ["ISSUE466_TRACE_OBSERVER"]
-    redirect = os.environ["ISSUE466_OPEN_REDIRECT"]
     open_tracker = os.environ["ISSUE466_TRACKER_SO"]
     closed_tracker = "/opt/nvidia/deepstream/deepstream/lib/libnvds_nvmultiobjecttracker.so"
     if str(Path(open_tracker).resolve()) == closed_tracker:
@@ -58,38 +58,54 @@ def main():
     if Path(trace).exists():
         raise RuntimeError("trace path already exists; refuse stale capture")
 
-    config_dir = root / "src/apps/reference_apps/deepstream-masktracker/configs"
-    result = subprocess.run(
-        [
-            redirect,
-            observer,
-            app,
-            "-c",
-            str(config_dir / "deepstream_app_source1.txt"),
-            trace,
-            open_tracker,
-            str(root / "src/libs/tracker/masktracker/config_tracker_MaskTracker.yml"),
-            clip,
-        ],
-        cwd=config_dir,
-        text=True,
-        capture_output=True,
-        check=False,
+    config = (
+        root / "src/apps/reference_apps/deepstream-masktracker/configs/deepstream_app_source1.txt"
     )
-    if result.returncode:
-        raise RuntimeError(f"unmodified app failed: {result.returncode}\n{result.stderr}")
+    staged = stage_application(
+        config,
+        Path(open_tracker).resolve(),
+        root / "src/libs/tracker/masktracker/config_tracker_MaskTracker.yml",
+        Path(clip).resolve(),
+    )
+    if os.environ.get("ISSUE466_DEBUG_RAW") == "1":
+        infer = staged / "configs" / "config_infer_primary.txt"
+        infer.write_text(infer.read_text() + "\nraw-output-file-write=1\n")
+    os.environ["MAINSTREAM_SAMPLE_ROOT"] = str(staged)
+    os.environ.pop("DISPLAY", None)
+    os.environ.pop("WAYLAND_DISPLAY", None)
+    sys.argv = [
+        observer,
+        app,
+        "-c",
+        str(staged / "configs" / config.name),
+        trace,
+        open_tracker,
+        str(root / "src/libs/tracker/masktracker/config_tracker_MaskTracker.yml"),
+        clip,
+    ]
+    status_path = Path(f"{trace}.sam2")
+    if status_path.exists():
+        raise RuntimeError("SAM2 status path already exists; refuse stale capture")
+    os.environ["ISSUE466_SAM2_STATUS"] = str(status_path)
+    if observe_native() != 0:
+        raise RuntimeError("native MaskTracker observation failed")
     capture = json.loads(Path(trace).read_text())
     validate_capture(
         capture,
-        expected_tracker_sha256=manifest["required_tracker_so_sha256"],
-        expected_tracker_path=str(Path(open_tracker).resolve()),
         min_observed_frames=manifest["min_observed_frames"],
         min_id_span=manifest["min_id_span"],
         min_center_shift_px=manifest["min_center_shift_px"],
         bbox_dimension_tolerance_px=manifest["bbox_dimension_tolerance_px"],
-        min_sam2_memory_updates=manifest["min_sam2_memory_updates"],
+        min_mask_coverage=manifest["min_mask_coverage"],
     )
-    print("PASS: persistent moving IDs, in-bbox masks, SAM2 memory update, EOS")
+    status = json.loads(status_path.read_text())
+    if status.get("sam2_memory_updates", 0) < manifest["min_sam2_memory_updates"]:
+        raise RuntimeError("no SAM2 memory update observed")
+    if status.get("resolved_path") != str(Path(open_tracker).resolve()):
+        raise RuntimeError("loaded tracker path differs from pinned open tracker")
+    if status.get("sha256") != manifest["required_tracker_so_sha256"]:
+        raise RuntimeError("loaded tracker hash differs from pinned open tracker")
+    print("PASS: persistent moving IDs, rendered in-bbox masks, SAM2 memory update, EOS")
     return 0
 
 

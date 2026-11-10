@@ -29,20 +29,17 @@ def main() -> int:
     manifest = json.loads((fixture_root / "manifest.json").read_text())
     sample_root = root / manifest["sample"]["path"]
     source = sample_root / "custom_tiler_cfg.c"
-    layout = sample_root / "custom_tiler_layout.c"
     header = sample_root / "nvdstilerconfig.h"
 
     if digest(source) != manifest["sample"]["source_sha256"]:
         raise AssertionError("unmodified sample source hash changed; refresh contract deliberately")
-    if digest(layout) != manifest["sample"]["layout_sha256"]:
-        raise AssertionError("unmodified layout source hash changed; refresh contract deliberately")
     if digest(header) != manifest["sample"]["header_sha256"]:
         raise AssertionError(
             "unmodified custom-tile header hash changed; refresh contract deliberately"
         )
 
     text = source.read_text()
-    layout_text = layout.read_text()
+    layout_text = text
     require(
         r"tiles\[0\].*?x\s*=\s*0\.00f.*?y\s*=\s*0\.00f.*?width\s*=\s*\(n\s*>=\s*3\s*\?\s*0\.66f.*?height\s*=\s*1\.00f",
         layout_text,

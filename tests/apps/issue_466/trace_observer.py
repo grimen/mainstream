@@ -1,75 +1,112 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Launch the unchanged app and join tracker metadata with the SAM2 counter.
-
-argv: observer app -c config trace open-tracker-so open-yml clip
-
-The clip and yml are checked by the redirect. This process records object
-metadata from the nvtracker probe and the counter file the tracker writes
-after each successful memory-graph run.
-"""
+"""Validate MaskTracker through its native KITTI tracks and rendered MP4."""
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
-OBJ_RE = re.compile(
-    r"ISSUE466_OBJ frame=(?P<frame>\d+) id=(?P<id>\d+) "
-    r"left=(?P<left>-?\d+(?:\.\d+)?) top=(?P<top>-?\d+(?:\.\d+)?) "
-    r"width=(?P<width>-?\d+(?:\.\d+)?) height=(?P<height>-?\d+(?:\.\d+)?) "
-    r"mw=(?P<mw>\d+) mh=(?P<mh>\d+) positive=(?P<positive>-?\d+) "
-    r"b0=(?P<b0>-?\d+) b1=(?P<b1>-?\d+) b2=(?P<b2>-?\d+) b3=(?P<b3>-?\d+)"
-)
-FRAME_RE = re.compile(r"ISSUE466_FRAME frame=(\d+)")
+import numpy as np
 
 
-def parse_capture(text: str) -> list[dict]:
-    frames: dict[int, dict] = {}
-    order: list[int] = []
-    for line in text.splitlines():
-        obj = OBJ_RE.search(line)
-        if obj:
-            frame = int(obj.group("frame"))
-            if frame not in frames:
-                frames[frame] = {"frame": frame, "objects": []}
-                order.append(frame)
-            frames[frame]["objects"].append(
+def read_tracks(directory: Path) -> list[dict]:
+    frames = []
+    for path in sorted(directory.glob("*.txt")):
+        objects = []
+        for line in path.read_text().splitlines():
+            fields = line.split()
+            if len(fields) < 8:
+                continue
+            left, top, right, bottom = map(float, fields[5:9])
+            objects.append(
                 {
-                    "id": int(obj.group("id")),
-                    "bbox": [
-                        float(obj.group("left")),
-                        float(obj.group("top")),
-                        float(obj.group("width")),
-                        float(obj.group("height")),
-                    ],
-                    "mask": {
-                        "width": int(obj.group("mw")),
-                        "height": int(obj.group("mh")),
-                        "positive_pixels": int(obj.group("positive")),
-                        "active_bounds": [
-                            int(obj.group("b0")),
-                            int(obj.group("b1")),
-                            int(obj.group("b2")),
-                            int(obj.group("b3")),
-                        ],
-                    },
+                    "id": int(fields[1]),
+                    "bbox": [left, top, right - left, bottom - top],
                 }
             )
-            continue
-        mark = FRAME_RE.search(line)
-        if mark:
-            frame = int(mark.group(1))
-            if frame not in frames:
-                frames[frame] = {"frame": frame, "objects": []}
-                order.append(frame)
-    return [frames[n] for n in order]
+        frames.append({"frame": int(path.stem.rsplit("_", 1)[1]), "objects": objects})
+    return frames
+
+
+def video_size(path: Path) -> tuple[int, int]:
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0:s=x",
+            str(path),
+        ],
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    width, height = result.stdout.strip().split("x")
+    return int(width), int(height)
+
+
+def decode(path: Path, width: int, height: int, scale: bool) -> np.ndarray:
+    command = ["ffmpeg", "-v", "error", "-i", str(path)]
+    if scale:
+        command += ["-vf", f"scale={width}:{height}"]
+    command += ["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    result = subprocess.run(command, check=True, capture_output=True)
+    frame_size = width * height * 3
+    if not result.stdout or len(result.stdout) % frame_size:
+        raise RuntimeError("decoded video has missing or partial frames")
+    return np.frombuffer(result.stdout, dtype=np.uint8).reshape(-1, height, width, 3)
+
+
+def add_rendered_masks(frames: list[dict], source: np.ndarray, rendered: np.ndarray) -> None:
+    height, width = source.shape[1:3]
+    source_width, source_height = 1280, 720
+    sx, sy = width / source_width, height / source_height
+    for entry in frames:
+        index = entry["frame"]
+        if index >= len(source) or index >= len(rendered):
+            raise RuntimeError(f"track frame {index} is absent from rendered output")
+        for obj in entry["objects"]:
+            x, y, w, h = obj["bbox"]
+            x, y, w, h = x * sx, y * sy, w * sx, h * sy
+            obj["bbox"] = [x, y, w, h]
+            mask_width, mask_height = max(1, round(w)), max(1, round(h))
+            left = max(0, round(x) + 3)
+            top = max(0, round(y) + 3)
+            right = min(width, round(x + w) - 3)
+            bottom = min(height, round(y + h) - 3)
+            if left >= right or top >= bottom:
+                changed = np.zeros((0, 0), dtype=bool)
+                ys, xs = np.array([], dtype=int), np.array([], dtype=int)
+            else:
+                before = source[index, top:bottom, left:right].astype(np.int16)
+                after = rendered[index, top:bottom, left:right].astype(np.int16)
+                changed = np.max(np.abs(after - before), axis=2) > 40
+                ys, xs = np.nonzero(changed)
+            if len(xs):
+                bounds = [
+                    int(left + xs.min() - round(x)),
+                    int(top + ys.min() - round(y)),
+                    int(left + xs.max() - round(x)),
+                    int(top + ys.max() - round(y)),
+                ]
+            else:
+                bounds = [0, 0, 0, 0]
+            obj["mask"] = {
+                "width": mask_width,
+                "height": mask_height,
+                "positive_pixels": int(changed.sum()),
+                "active_bounds": bounds,
+            }
 
 
 def main() -> int:
@@ -78,18 +115,14 @@ def main() -> int:
     app = Path(sys.argv[1])
     config = Path(sys.argv[3])
     trace = Path(sys.argv[4])
-    tap = os.environ.get("ISSUE466_METADATA_TAP")
-    if not app.is_file() or not config.is_file() or not tap or not Path(tap).is_file():
-        raise SystemExit("observer missing app, config, or metadata tap")
+    clip = Path(sys.argv[7])
+    if not app.is_file() or not config.is_file() or not clip.is_file():
+        raise SystemExit("observer missing app, config, or pinned clip")
     if trace.exists():
         raise SystemExit("trace already exists")
 
-    status = Path(tempfile.mkstemp(prefix="issue466-sam2-", suffix=".json")[1])
-    status.unlink()
     env = os.environ.copy()
-    env["ISSUE466_SAM2_STATUS"] = str(status)
     env["HIP_VISIBLE_DEVICES"] = "0"
-    env["LD_PRELOAD"] = tap + (":" + env["LD_PRELOAD"] if env.get("LD_PRELOAD") else "")
     result = subprocess.run(
         [str(app), "-c", str(config)],
         cwd=str(config.parent),
@@ -104,25 +137,23 @@ def main() -> int:
         raise SystemExit(f"deepstream-app exited {result.returncode}")
     if "Received EOS" not in result.stdout and "Received EOS" not in result.stderr:
         raise SystemExit("deepstream-app did not report EOS")
-    if not status.is_file():
-        raise SystemExit("tracker did not write a SAM2 status file")
-    state = json.loads(status.read_text())
+
+    output = config.parent / "out.mp4"
+    if not output.is_file():
+        raise SystemExit("app did not produce its configured MP4 output")
+    width, height = video_size(output)
+    source = decode(clip, width, height, scale=True)
+    rendered = decode(output, width, height, scale=False)
+    frames = read_tracks(config.parent / "track_results")
+    add_rendered_masks(frames, source, rendered)
     capture = {
         "origin": "deepstream-app:deepstream-masktracker",
-        "backend": state.get("backend"),
-        "loaded_tracker": {
-            "resolved_path": state.get("resolved_path"),
-            "sha256": state.get("sha256"),
-        },
-        "sam2_memory_updates": state.get("sam2_memory_updates"),
-        "frames": parse_capture(result.stdout + "\n" + result.stderr),
+        "observation": "kitti+rendered-video",
+        "frames": frames,
         "eos": True,
     }
     trace.write_text(json.dumps(capture))
-    print(
-        f"observer: frames={len(capture['frames'])} "
-        f"updates={capture['sam2_memory_updates']} backend={capture['backend']}"
-    )
+    print(f"observer: frames={len(frames)} rendered={len(rendered)} size={width}x{height}")
     return 0
 
 

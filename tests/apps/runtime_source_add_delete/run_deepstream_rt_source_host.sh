@@ -41,10 +41,14 @@ cp "$nvmsg_source" "$work/"
 # gstnvdsmeta.h includes gst/video/video.h and gst/base/gstbasetransform.h.
 # gstreamer-1.0.pc does not pull those in. Host gcc does not add them either.
 gst_modules="gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0"
+hip_lib=
+if [ -f /opt/rocm/lib/libamdhip64.so ]; then
+    hip_lib=/opt/rocm/lib/libamdhip64.so
+fi
 # shellcheck disable=SC2086
 make -C "$work" CUDA_VER=stub \
     CFLAGS="-I$includes_dir -I$cudart_inc $(pkg-config --cflags $gst_modules)" \
-    LIBS="$nvdsgst_meta_lib $nvds_meta_lib $cudart_lib /opt/rocm/lib/libamdhip64.so $(pkg-config --libs $gst_modules) -lm" >"$work/build.log" 2>&1 || {
+    LIBS="$nvdsgst_meta_lib $nvds_meta_lib $cudart_lib $hip_lib $(pkg-config --libs $gst_modules) -lm" >"$work/build.log" 2>&1 || {
         cat "$work/build.log"
         fail "unmodified upstream Makefile build failed"
     }

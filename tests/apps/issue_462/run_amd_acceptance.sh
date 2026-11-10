@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck shell=bash
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 # SPDX-License-Identifier: Apache-2.0
 # Both parallel-inference variants, serially, on the discrete GPU.
@@ -9,8 +10,8 @@ if [[ "${ISSUE_462_ENABLE_AMD:-}" != "1" ]]; then
   echo "SKIP: #462 AMD parallel-inference acceptance requires ISSUE_462_ENABLE_AMD=1"
   exit 0
 fi
-if [[ $# -ne 5 ]]; then
-  echo "usage: $0 APP METADATA_TAP VERIFIER PARSER_SO PLUGIN_DIR" >&2
+if [[ $# -ne 4 ]]; then
+  echo "usage: $0 APP VERIFIER PARSER_SO PLUGIN_DIR" >&2
   exit 2
 fi
 if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then
@@ -19,16 +20,13 @@ if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then
 fi
 
 app=$1
-metadata_tap=$2
-verifier=$3
-parser_so=$4
-plugin_dir=$5
+verifier=$2
+parser_so=$3
+plugin_dir=$4
 for executable in "$app" "$verifier"; do
   [[ -x "$executable" ]] || { echo "required executable is absent: $executable" >&2; exit 2; }
 done
-for readable in "$metadata_tap" "$parser_so"; do
-  [[ -r "$readable" ]] || { echo "required input is absent: $readable" >&2; exit 2; }
-done
+[[ -r "$parser_so" ]] || { echo "required input is absent: $parser_so" >&2; exit 2; }
 [[ -d "$plugin_dir" ]] || { echo "plugin directory is absent: $plugin_dir" >&2; exit 2; }
 
 kfd_text=$(fuser /dev/kfd 2>&1 || true)
@@ -96,8 +94,14 @@ repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 sample="$repo/tests/apps/issue_462/sample_1080p_h264.mp4"
 [[ -r "$sample" ]] || { echo "pinned sample is absent: $sample" >&2; exit 2; }
 parser_dest="$repo/src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/gst-plugins/gst-nvinferserver/nvdsinfer_custom_impl_Yolo/libnvdsinfer_custom_impl_Yolo.so"
+client_engines=(
+  "$repo/src/apps/reference_apps/deepstream_parallel_inference_app/tritonserver/models/yolov4/1/yolov4_-1_3_416_416_dynamic.onnx.nms.onnx_b4_gpu0_fp16.engine"
+  "$repo/src/apps/reference_apps/deepstream_parallel_inference_app/tritonserver/models/bodypose2d/1/model.onnx_b4_gpu0_fp16.engine"
+)
+rm -f "${client_engines[@]}"
 mkdir -p "$(dirname "$parser_dest")"
 cp -f "$parser_so" "$parser_dest"
+trap 'rm -f "$parser_dest" "${client_engines[@]}"' EXIT
 
 export GST_PLUGIN_PATH="$plugin_dir${GST_PLUGIN_PATH:+:$GST_PLUGIN_PATH}"
 export LD_LIBRARY_PATH="/opt/rocm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -109,7 +113,7 @@ here=$(dirname "$0")
 client_config="$repo/src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/apps/bodypose_yolo/source4_1080p_dec_parallel_infer.yml"
 server_config="$repo/src/apps/reference_apps/deepstream_parallel_inference_app/tritonclient/sample/configs/apps/vehicle_lpr_analytic/source4_1080p_dec_parallel_infer.yml"
 "$here/run_hardware_acceptance.sh" tritonclient "$app" "$client_config" \
-  "$here/client.hardware.contract.tsv" "$repo" "$metadata_tap" "$verifier"
+  "$here/client.hardware.contract.tsv" "$repo" "$verifier"
 "$here/run_hardware_acceptance.sh" tritonserver "$app" "$server_config" \
-  "$here/server.hardware.contract.tsv" "$repo" "$metadata_tap" "$verifier"
+  "$here/server.hardware.contract.tsv" "$repo" "$verifier"
 echo "PASS: both parallel-inference variants reached EOS"

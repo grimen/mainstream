@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 """Launch the bodypose app and score its pose, overlay, broker payload, and EOS."""
+
 import hashlib
 import json
 import os
@@ -14,9 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verify import evaluate
 
-BROKER_LINE = re.compile(
-    r"^ISSUE464_BROKER frame=(-?\d+) object_id=(\d+) n=(\d+) pose3d=(.*)$"
-)
+BROKER_LINE = re.compile(r"^ISSUE464_BROKER frame=(-?\d+) object_id=(\d+) n=(\d+) pose3d=(.*)$")
 SKELETON_LINE = re.compile(r"^ISSUE464_SKELETON frame=(-?\d+) lines=(\d+)$")
 
 
@@ -107,7 +106,11 @@ def walk_pose(node, frame_num, records) -> None:
         number = node.get("frame_num", frame_num)
         if isinstance(node.get("pose3d"), list) and "object_id" in node:
             object_id = node["object_id"]
-            if isinstance(number, int) and isinstance(object_id, int) and not isinstance(object_id, bool):
+            if (
+                isinstance(number, int)
+                and isinstance(object_id, int)
+                and not isinstance(object_id, bool)
+            ):
                 records.append(
                     {
                         "frame_num": number,
@@ -189,7 +192,6 @@ def main() -> int:
     if not manifest.get("peoplenet_sha256") or not manifest.get("bodypose3dnet_sha256"):
         fail("pinned PeopleNet/BodyPose3DNet hashes are missing")
 
-    probe = Path(os.environ["ISSUE464_OSD_PROBE"])
     plugin_dir = Path(os.environ["ISSUE464_PLUGIN_DIR"])
     tracker_lib = Path(os.environ["ISSUE464_TRACKER_LIB"])
     tracker_cfg = Path(os.environ["ISSUE464_TRACKER_CONFIG"])
@@ -215,8 +217,8 @@ def main() -> int:
         if actual != manifest[key]:
             fail(f"{key} mismatch for {path}: {actual}")
         observed[key] = actual
-    if not probe.is_file() or not plugin_dir.is_dir() or not tracker_lib.is_file() or not app.is_file():
-        fail("built app, osd probe, tracker library, or plugin directory is missing")
+    if not plugin_dir.is_dir() or not tracker_lib.is_file() or not app.is_file():
+        fail("built app, tracker library, or plugin directory is missing")
     if not Path("/dev/dri/renderD128").exists() or not Path("/dev/kfd").exists():
         fail("RX 7900 XT render node or /dev/kfd is absent")
     if kfd_busy():
@@ -237,7 +239,9 @@ def main() -> int:
         broker.mkdir()
         (labels / "labels.txt").write_text("person\nbag\nface\n")
         (configs / "config_infer_primary_peoplenet.txt").write_text(
-            rewrite_config(pinned["peoplenet_config_sha256"].read_text(), peoplenet.resolve(), False)
+            rewrite_config(
+                pinned["peoplenet_config_sha256"].read_text(), peoplenet.resolve(), False
+            )
         )
         (configs / "config_infer_secondary_bodypose3dnet.txt").write_text(
             rewrite_config(pinned["bodypose_config_sha256"].read_text(), bodypose.resolve(), True)
@@ -272,7 +276,7 @@ def main() -> int:
         env["MAINSTREAM_BODYPOSE_TRACKER_CONFIG"] = str(tracker_cfg.resolve())
         env["GST_PLUGIN_PATH"] = str(plugin_dir.resolve())
         env["GST_REGISTRY"] = str(root / "registry.bin")
-        env["LD_PRELOAD"] = str(probe.resolve())
+        env["ISSUE464_TRACE_PATH"] = str(root / "native-pose.log")
         env["LC_ALL"] = "C"
         lib = "/opt/rocm/lib"
         previous = env.get("LD_LIBRARY_PATH", "")
@@ -288,6 +292,9 @@ def main() -> int:
             check=False,
         )
         log = proc.stdout or ""
+        native_log = root / "native-pose.log"
+        if native_log.is_file():
+            log += "\n" + native_log.read_text()
         print(f"app_command={' '.join(command)} exit={proc.returncode}", flush=True)
         print(log, flush=True)
         saved = parse_saved(pose_path) if pose_path.is_file() else []

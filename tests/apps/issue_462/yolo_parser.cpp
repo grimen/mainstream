@@ -9,10 +9,10 @@
 #include <cstring>
 #include <vector>
 
-extern "C" bool NvDsInferParseCustomYoloV4(
-    std::vector<NvDsInferLayerInfo> const &outputLayersInfo,
-    NvDsInferNetworkInfo const &networkInfo, NvDsInferParseDetectionParams const &detectionParams,
-    std::vector<NvDsInferObjectDetectionInfo> &objectList)
+extern "C" bool NvDsInferParseCustomYoloV4(std::vector<NvDsInferLayerInfo> const &outputLayersInfo,
+                                           NvDsInferNetworkInfo const &networkInfo,
+                                           NvDsInferParseDetectionParams const &detectionParams,
+                                           std::vector<NvDsInferObjectDetectionInfo> &objectList)
 {
     (void)networkInfo;
     (void)detectionParams;

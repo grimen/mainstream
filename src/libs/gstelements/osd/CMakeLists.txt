@@ -1,9 +1,10 @@
 # packet B6 — nvdsosd (+ GPU path when A3 HIP kernels exist)
+# mainstream patch #845: synchronize CPU overlay writes to device surfaces.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
 add_library(gstelements_osd STATIC gstnvdsosd.c osd_text.c)
 target_include_directories(gstelements_osd PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(gstelements_osd PUBLIC PkgConfig::GST nvdsgst_meta)
+target_link_libraries(gstelements_osd PUBLIC PkgConfig::GST nvdsgst_meta nvbufsurface)
 pkg_check_modules(FREETYPE IMPORTED_TARGET freetype2)
 pkg_check_modules(FONTCONFIG IMPORTED_TARGET fontconfig)
 if(TARGET PkgConfig::FREETYPE)

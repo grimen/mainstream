@@ -10,16 +10,20 @@ must agree on their observed maxima.
 
 import argparse
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 
 def check_factory(name, env):
-    return subprocess.run(["gst-inspect-1.0", name], env=env,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    return (
+        subprocess.run(
+            ["gst-inspect-1.0", name], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        ).returncode
+        == 0
+    )
 
 
 def parse_output(text):
@@ -62,23 +66,53 @@ def main():
             print(f"SKIP: optional {factory} unavailable")
             return
     env = dict(os.environ, GST_PLUGIN_PATH=args.plugin_dir)
-    for factory in ("nvstreammux", "nvinfer", "nvtracker", "nvdsanalytics",
-                    "nvmultistreamtiler", "nvdsosd", "nveglglessink"):
+    for factory in (
+        "nvstreammux",
+        "nvinfer",
+        "nvtracker",
+        "nvdsanalytics",
+        "nvmultistreamtiler",
+        "nvdsosd",
+        "nveglglessink",
+    ):
         if not check_factory(factory, env):
             raise AssertionError(f"mainstream {factory} unavailable")
     with tempfile.TemporaryDirectory(prefix="pyservicemaker-analytics-") as tmp:
         work = Path(tmp)
         for i in range(2):
             clip = work / f"stream{i}.mp4"
-            subprocess.run(["gst-launch-1.0", "-q", "videotestsrc", "num-buffers=24",
-                            "pattern=ball", "!",
-                            "video/x-raw,format=I420,width=640,height=360,framerate=30/1",
-                            "!", "x264enc", "tune=zerolatency", "speed-preset=ultrafast",
-                            "bframes=0", "key-int-max=12", "!", "h264parse", "!", "mp4mux",
-                            "!", "filesink", f"location={clip}"], env=clean, check=True,
-                           capture_output=True, text=True, timeout=45)
-        shutil.copyfile(Path(args.config_dir) / "config_nvdsanalytics.txt",
-                        work / "config_nvdsanalytics.txt")
+            subprocess.run(
+                [
+                    "gst-launch-1.0",
+                    "-q",
+                    "videotestsrc",
+                    "num-buffers=24",
+                    "pattern=ball",
+                    "!",
+                    "video/x-raw,format=I420,width=640,height=360,framerate=10/1",
+                    "!",
+                    "x264enc",
+                    "tune=zerolatency",
+                    "speed-preset=ultrafast",
+                    "bframes=0",
+                    "key-int-max=12",
+                    "!",
+                    "h264parse",
+                    "!",
+                    "mp4mux",
+                    "!",
+                    "filesink",
+                    f"location={clip}",
+                ],
+                env=clean,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+        shutil.copyfile(
+            Path(args.config_dir) / "config_nvdsanalytics.txt", work / "config_nvdsanalytics.txt"
+        )
         (work / "labels.txt").write_text("Car\nBicycle\nPerson\nRoadsign\n")
         (work / "nvdsanalytics_pgie_config.txt").write_text(f"""[property]
 gpu-id=0
@@ -101,24 +135,40 @@ pre-cluster-threshold=0.2
 topk=20
 nms-iou-threshold=0.5
 """)
-        env.update(PYTHONPATH=args.bindings, MAINSTREAM_SAMPLE_CONFIG_DIR=str(work),
-                   MAINSTREAM_TRACKER_LIB="builtin", GST_REGISTRY=str(work / "registry.bin"))
+        env.update(
+            PYTHONPATH=args.bindings,
+            MAINSTREAM_SAMPLE_CONFIG_DIR=str(work),
+            MAINSTREAM_TRACKER_LIB="builtin",
+            GST_REGISTRY=str(work / "registry.bin"),
+        )
         env.pop("DISPLAY", None)
         env.pop("WAYLAND_DISPLAY", None)
         uris = [(work / f"stream{i}.mp4").as_uri() for i in range(2)]
         results = {}
         for api in (args.api, "pipeline" if args.api == "flow" else "flow"):
-            script = Path(args.app_root) / f"{api}_api/deepstream_nvdsanalytics_test_app/deepstream_nvdsanalytics.py"
-            proc = subprocess.run(["python3", str(script), *uris], cwd=work, env=env,
-                                  capture_output=True, text=True, timeout=120)
+            script = (
+                Path(args.app_root)
+                / f"{api}_api/deepstream_nvdsanalytics_test_app/deepstream_nvdsanalytics.py"
+            )
+            proc = subprocess.run(
+                ["python3", str(script), *uris],
+                cwd=work,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
             frames = proc.stdout.count(" object count: ")
             print(f"{api}: status={proc.returncode}, frame lines={frames}", flush=True)
             if proc.returncode or "Traceback" in proc.stderr:
                 print(proc.stdout[-3000:] + proc.stderr[-3000:], flush=True)
-            if (proc.returncode or "Traceback" in proc.stderr
-                    or "ERROR from element" in proc.stderr):
+            if proc.returncode or "Traceback" in proc.stderr or "ERROR from element" in proc.stderr:
                 raise AssertionError(f"{api} sample failed")
-            results[api] = parse_output(proc.stdout)
+            try:
+                results[api] = parse_output(proc.stdout)
+            except AssertionError:
+                print(proc.stdout[-8000:] + proc.stderr[-2000:], flush=True)
+                raise
         if results["flow"] != results["pipeline"]:
             raise AssertionError(f"API analytics counts disagree: {results}")
         print(f"analytics sample parity: {results}")

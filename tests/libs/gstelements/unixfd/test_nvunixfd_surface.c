@@ -7,6 +7,7 @@
 
 #include <gst/allocators/gstdmabuf.h>
 #include <gst/gst.h>
+#include <gst/video/video.h>
 
 #include "nvbufsurface.h"
 
@@ -50,10 +51,23 @@ static GstPadProbeReturn check_import(GstPad *pad, GstPadProbeInfo *info, gpoint
     return GST_PAD_PROBE_OK;
 }
 
+static GstPadProbeReturn strip_video_metadata(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+    (void)pad;
+    (void)user;
+    if (buffer) {
+        GstVideoMeta *meta = gst_buffer_get_video_meta(buffer);
+        if (meta)
+            gst_buffer_remove_meta(buffer, (GstMeta *)meta);
+    }
+    return GST_PAD_PROBE_OK;
+}
+
 static gboolean reached_eos(GstElement *pipeline)
 {
-    GstMessage *message = gst_bus_timed_pop_filtered(
-        GST_ELEMENT_BUS(pipeline), 10 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    GstMessage *message = gst_bus_timed_pop_filtered(GST_ELEMENT_BUS(pipeline), 10 * GST_SECOND,
+                                                     GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
     gboolean eos = message && GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS;
     if (message)
         gst_message_unref(message);
@@ -81,12 +95,14 @@ int main(int argc, char **argv)
         return 1;
     close(temp_fd);
     unlink(socket_path);
-    producer_desc = g_strdup_printf(
-        "nvvideotestsrc num-buffers=12 ! "
-        "video/x-raw(memory:NVMM),format=NV12,width=640,height=640,framerate=6/1 ! "
-        "nvunixfdsink socket-path=%s sync=false", socket_path);
+    producer_desc =
+        g_strdup_printf("nvvideotestsrc num-buffers=12 ! "
+                        "video/x-raw(memory:NVMM),format=NV12,width=640,height=640,framerate=6/1 ! "
+                        "nvunixfdsink socket-path=%s sync=false",
+                        socket_path);
     consumer_desc = g_strdup_printf("nvunixfdsrc name=source socket-path=%s ! "
-                                    "fakesink sync=false", socket_path);
+                                    "fakesink sync=false",
+                                    socket_path);
     producer = gst_parse_launch(producer_desc, &error);
     if (error || !producer)
         goto done;
@@ -97,6 +113,7 @@ int main(int argc, char **argv)
     pad = source ? gst_element_get_static_pad(source, "src") : NULL;
     if (!pad)
         goto done;
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, strip_video_metadata, NULL, NULL);
     gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, check_import, &state, NULL);
     if (gst_element_set_state(producer, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE ||
         gst_element_set_state(consumer, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
@@ -105,13 +122,13 @@ int main(int argc, char **argv)
     consumer_eos = reached_eos(consumer);
     gst_element_set_state(consumer, GST_STATE_NULL);
     gst_element_set_state(producer, GST_STATE_NULL);
-    lifetime_ok = state.held && gst_buffer_n_memory(state.held) == 1 &&
-                  gst_dmabuf_memory_get_fd(gst_buffer_peek_memory(state.held, 0)) ==
-                      state.held_fd &&
-                  gst_mini_object_get_qdata(
-                      GST_MINI_OBJECT_CAST(state.held),
-                      g_quark_from_static_string("nvbufsurface")) == state.held_surface &&
-                  state.held_surface->surfaceList[0].width == 640;
+    lifetime_ok =
+        state.held && gst_buffer_n_memory(state.held) == 1 &&
+        gst_dmabuf_memory_get_fd(gst_buffer_peek_memory(state.held, 0)) == state.held_fd &&
+        gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(state.held),
+                                  g_quark_from_static_string("nvbufsurface")) ==
+            state.held_surface &&
+        state.held_surface->surfaceList[0].width == 640;
     fprintf(stdout, "frames=%u imported=%u producer_eos=%d consumer_eos=%d lifetime=%d\n",
             state.frames, state.imported, producer_eos, consumer_eos, lifetime_ok);
     rc = !(state.frames == 12 && state.imported == 12 && producer_eos && consumer_eos &&

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck shell=bash
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 # SPDX-License-Identifier: Apache-2.0
 # Unmodified deepstream-tracker-3d on the discrete GPU.
@@ -9,8 +10,8 @@ if [[ "${ISSUE_467_ENABLE_AMD:-}" != "1" ]]; then
   echo "SKIP: #467 AMD tracker-3d acceptance requires ISSUE_467_ENABLE_AMD=1"
   exit 0
 fi
-if [[ $# -ne 4 ]]; then
-  echo "usage: $0 APP METADATA_TAP TRACKER_SO PLUGIN_DIR" >&2
+if [[ $# -ne 3 ]]; then
+  echo "usage: $0 APP TRACKER_SO PLUGIN_DIR" >&2
   exit 2
 fi
 if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then
@@ -19,10 +20,9 @@ if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then
 fi
 
 app=$1
-metadata_tap=$2
-tracker_so=$3
-plugin_dir=$4
-for readable in "$app" "$metadata_tap" "$tracker_so"; do
+tracker_so=$2
+plugin_dir=$3
+for readable in "$app" "$tracker_so"; do
   [[ -r "$readable" ]] || { echo "required input is absent: $readable" >&2; exit 2; }
 done
 [[ -d "$plugin_dir" ]] || { echo "plugin directory is absent: $plugin_dir" >&2; exit 2; }
@@ -127,4 +127,4 @@ export ISSUE467_PROVENANCE="$prov"
 export ISSUE467_SV3DT_STATUS="$status"
 unset HIP_VISIBLE_DEVICES DISPLAY WAYLAND_DISPLAY
 
-python3 "$here/trace_observer.py" "$app" "$config" "$sample" "$metadata_tap"
+python3 "$here/trace_observer.py" "$app" "$config" "$sample"

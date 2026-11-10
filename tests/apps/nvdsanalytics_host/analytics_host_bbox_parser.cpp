@@ -3,8 +3,8 @@
 /*
  * Deterministic detector for the shipped analytics sample configuration:
  * one class-0 vehicle crosses stream-0's Exit line at x~970, while four
- * class-2 people inside stream-1's OC polygon disappear halfway through.
- * Coordinates are in the 1920x1080 infer input, identical to mux output.
+ * class-2 people inside stream-1's OC polygon disappear after the two-second
+ * overcrowding threshold. Coordinates match the 1920x1080 mux output.
  */
 #include "nvinfer_custom_parse_abi.h"
 
@@ -31,7 +31,7 @@ NvDsInferParseAnalyticsHostBoxes(const std::vector<NvDsInferLayerInfo> &outputLa
     vehicle.detectionConfidence = 0.95f;
     objectList.push_back(vehicle);
 
-    if (frame < 12) {
+    if (frame < 22) {
         for (unsigned i = 0; i < 4; ++i) {
             NvDsInferObjectDetectionInfo person{};
             person.classId = 2;

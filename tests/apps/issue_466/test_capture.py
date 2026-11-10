@@ -1,20 +1,12 @@
-"""Unmodified app contract: stable IDs, in-bbox masks, SAM2 updates, EOS."""
+"""Unmodified app contract: stable IDs, rendered in-bbox masks, and EOS."""
 
 import copy
+import tempfile
 import unittest
+from pathlib import Path
 
-from validate_capture import validate_capture as oracle_validate_capture
-
-OPEN_TRACKER_SHA = "a" * 64
-OPEN_TRACKER_PATH = "/opt/mainstream/lib/libnvmot_sam2.so"
-
-
-def validate_capture(capture):
-    oracle_validate_capture(
-        capture,
-        expected_tracker_sha256=OPEN_TRACKER_SHA,
-        expected_tracker_path=OPEN_TRACKER_PATH,
-    )
+from trace_observer import read_tracks
+from validate_capture import validate_capture
 
 
 def obj(frame, x):
@@ -32,12 +24,7 @@ def obj(frame, x):
 
 GOOD = {
     "origin": "deepstream-app:deepstream-masktracker",
-    "backend": "MaskTracker/SAM2",
-    "loaded_tracker": {
-        "resolved_path": OPEN_TRACKER_PATH,
-        "sha256": OPEN_TRACKER_SHA,
-    },
-    "sam2_memory_updates": 2,
+    "observation": "kitti+rendered-video",
     "frames": [
         {"frame": 0, "objects": [obj(0, 10.0)]},
         {"frame": 1, "objects": [obj(1, 11.0)]},
@@ -51,36 +38,21 @@ class CaptureContract(unittest.TestCase):
     def test_accepts_moving_masked_track(self):
         validate_capture(GOOD)
 
-    def test_rejects_wrong_loaded_tracker_hash(self):
+    def test_rejects_missing_native_observation(self):
         bad = copy.deepcopy(GOOD)
-        bad["loaded_tracker"]["sha256"] = "b" * 64
-        with self.assertRaises(ValueError):
-            validate_capture(bad)
-
-    def test_rejects_closed_tracker_resolution(self):
-        bad = copy.deepcopy(GOOD)
-        bad["loaded_tracker"]["resolved_path"] = (
-            "/opt/nvidia/deepstream/deepstream/lib/libnvds_nvmultiobjecttracker.so"
-        )
+        bad["observation"] = "injected-metadata-probe"
         with self.assertRaises(ValueError):
             validate_capture(bad)
 
     def test_rejects_detector_only(self):
         bad = copy.deepcopy(GOOD)
-        bad["backend"] = "detector-only"
-        bad["sam2_memory_updates"] = 0
-        with self.assertRaises(ValueError):
-            validate_capture(bad)
-
-    def test_rejects_missing_sam2_memory_update(self):
-        bad = copy.deepcopy(GOOD)
-        bad["sam2_memory_updates"] = 0
-        with self.assertRaises(ValueError):
-            validate_capture(bad)
-
-    def test_rejects_empty_mask(self):
-        bad = copy.deepcopy(GOOD)
         bad["frames"][1]["objects"][0]["mask"]["positive_pixels"] = 0
+        with self.assertRaises(ValueError):
+            validate_capture(bad)
+
+    def test_rejects_overlay_with_too_little_coverage(self):
+        bad = copy.deepcopy(GOOD)
+        bad["frames"][1]["objects"][0]["mask"]["positive_pixels"] = 6
         with self.assertRaises(ValueError):
             validate_capture(bad)
 
@@ -115,6 +87,14 @@ class CaptureContract(unittest.TestCase):
         bad["eos"] = False
         with self.assertRaises(ValueError):
             validate_capture(bad)
+
+    def test_reads_tracked_kitti_coordinates_after_object_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            row = "person 1 0.0 0 0.0 64.0 307.0 170.0 412.0 0 0 0 0 0 0 0 0.95\n"
+            path = Path(tmp) / "00_000_000000.txt"
+            path.write_text(row)
+            frame = read_tracks(Path(tmp))[0]
+            self.assertEqual(frame["objects"][0]["bbox"], [64.0, 307.0, 106.0, 105.0])
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # #443: run the unmodified Flow and Pipeline analytics samples on generated clips.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 get_filename_component(_analytics_repo "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
-set(_analytics_app ${_analytics_repo}/src/apps/reference_apps/pyservicemaker_sample_apps)
+set(_analytics_app ${_analytics_repo}/examples/nvidia/deepstream_reference_apps/pyservicemaker_sample_apps)
 set(_analytics_config ${_analytics_repo}/src/apps/sample_apps/deepstream-nvdsanalytics-test)
 foreach(_api flow pipeline)
     add_test(NAME pyservicemaker_analytics_${_api}
@@ -9,7 +9,7 @@ foreach(_api flow pipeline)
             --api ${_api}
             --app-root ${_analytics_app}
             --config-dir ${_analytics_config}
-            --parser $<TARGET_FILE:analytics_host_bbox_parser>
+            --parser $<TARGET_FILE:pyds_analytics_parser>
             --plugin-dir $<TARGET_FILE_DIR:gstnvvideoconvert>
             --bindings ${_analytics_repo}/src/bindings)
     set_tests_properties(pyservicemaker_analytics_${_api} PROPERTIES

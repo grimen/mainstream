@@ -9,6 +9,8 @@
  * src is system memory. The frame is copied, then drawn on the output.
  * process-mode default is CPU (0); GPU (1) uses A3 HIP bbox kernels when
  * nvll_osd_hip_kernels is linked, else CPU fallback. Batch meta is not mutated.
+ * mainstream patch #849: optional native metadata trace for upstream apps.
+ * mainstream patch #845: render instance masks from object metadata.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -17,11 +19,16 @@
 #include "gstnvdsosd.h"
 
 #include "gstnvdsmeta.h"
+#include "nvdsmeta_schema.h"
+#include "../mux/mux_surface_meta.h"
+#include "nvbufsurface.h"
 #include "osd_text.h"
 #ifdef HAVE_NVLL_OSD_HIP
 #include "osd_gpu.h"
+#include <hip/hip_runtime_api.h>
 #endif
 
+#include <stdio.h>
 #include <string.h>
 
 struct _GstNvDsOsd {
@@ -40,6 +47,7 @@ struct _GstNvDsOsd {
     gchar *blur_gie_class_ids;
     guint blur_bbox;
     gboolean gpu_fallback_warned;
+    gboolean trace_runtime_recorded;
 };
 
 enum {
@@ -600,6 +608,41 @@ static int draw_from_batch_gpu(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta
 }
 #endif
 
+static void draw_masks_from_batch(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *batch)
+{
+    if (!self->display_mask || !batch)
+        return;
+    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
+        NvDsFrameMeta *frame = fl->data;
+        if (!frame)
+            continue;
+        for (NvDsObjectMetaList *ol = frame->obj_meta_list; ol; ol = ol->next) {
+            NvDsObjectMeta *obj = ol->data;
+            if (!obj)
+                continue;
+            const NvOSD_MaskParams *mask = &obj->mask_params;
+            gint rw = (gint)obj->rect_params.width;
+            gint rh = (gint)obj->rect_params.height;
+            size_t count = (size_t)mask->width * mask->height;
+            if (!mask->data || !mask->width || !mask->height || rw <= 0 || rh <= 0 ||
+                mask->size / sizeof(float) < count)
+                continue;
+            NvOSD_ColorParams color = obj->rect_params.border_color;
+            color.alpha = 0.35;
+            float threshold = mask->threshold > 0.f ? mask->threshold : 0.5f;
+            for (gint y = 0; y < rh; y++) {
+                guint my = (guint)y * mask->height / (guint)rh;
+                for (gint x = 0; x < rw; x++) {
+                    guint mx = (guint)x * mask->width / (guint)rw;
+                    if (mask->data[my * mask->width + mx] > threshold)
+                        put_pixel(f, (gint)obj->rect_params.left + x,
+                                  (gint)obj->rect_params.top + y, &color);
+                }
+            }
+        }
+    }
+}
+
 static void draw_from_batch(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *batch)
 {
     if (!self->display_bbox || !batch)
@@ -626,6 +669,143 @@ static void draw_from_batch(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *b
     }
 }
 
+G_LOCK_DEFINE_STATIC(osd_trace);
+
+static void trace_batch(GstNvDsOsd *self, GstBuffer *buf, NvDsBatchMeta *batch)
+{
+    const char *path = g_getenv("ISSUE462_TRACE_PATH");
+    if (!path || !*path)
+        return;
+
+    G_LOCK(osd_trace);
+    FILE *out = fopen(path, "a");
+    if (!out) {
+        G_UNLOCK(osd_trace);
+        return;
+    }
+    if (!self->trace_runtime_recorded) {
+        fprintf(out, "OUTPUT\t%s\n", GST_OBJECT_NAME(self));
+        GstPad *sink = GST_BASE_TRANSFORM_SINK_PAD(self);
+        GstCaps *caps = gst_pad_get_current_caps(sink);
+        gchar *text = caps ? gst_caps_to_string(caps) : NULL;
+        fprintf(out, "RUNTIME\tCAPS\t%s\n", text ? text : "unknown");
+        g_free(text);
+        if (caps)
+            gst_caps_unref(caps);
+
+        GString *memory = g_string_new(NULL);
+        guint count = gst_buffer_n_memory(buf);
+        g_string_printf(memory, "blocks=%u", count);
+        for (guint i = 0; i < count; i++) {
+            GstMemory *block = gst_buffer_peek_memory(buf, i);
+            const char *allocator =
+                block && block->allocator ? GST_OBJECT_NAME(block->allocator) : "none";
+            g_string_append_printf(memory, ";allocator=%s", allocator ? allocator : "unnamed");
+        }
+        fprintf(out, "RUNTIME\tMEMORY\t%s\n", memory->str);
+        g_string_free(memory, TRUE);
+
+        GstElementFactory *factory = gst_element_get_factory(GST_ELEMENT(self));
+        const char *factory_name =
+            factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : NULL;
+        const char *plugin_name =
+            factory ? gst_plugin_feature_get_plugin_name(GST_PLUGIN_FEATURE(factory)) : NULL;
+        fprintf(out, "RUNTIME\tPLUGIN\t%s;plugin=%s\n", factory_name ? factory_name : "unknown",
+                plugin_name ? plugin_name : "unknown");
+        fprintf(out, "RUNTIME\tDEVICE_PROPERTY\t%u\n", self->gpu_id);
+        self->trace_runtime_recorded = TRUE;
+    }
+    for (NvDsMetaList *frame_node = batch->frame_meta_list; frame_node;
+         frame_node = frame_node->next) {
+        NvDsFrameMeta *frame = frame_node->data;
+        if (!frame)
+            continue;
+        for (NvDsMetaList *object_node = frame->obj_meta_list; object_node;
+             object_node = object_node->next) {
+            NvDsObjectMeta *object = object_node->data;
+            if (object)
+                fprintf(out, "OBJECT\t%u\t%u\t%d\n", frame->frame_num, frame->source_id,
+                        object->unique_component_id);
+        }
+    }
+    fclose(out);
+    G_UNLOCK(osd_trace);
+}
+
+static void trace_pose_batch(NvDsBatchMeta *batch)
+{
+    const char *path = g_getenv("ISSUE464_TRACE_PATH");
+    if (!path || !*path)
+        return;
+    FILE *out = fopen(path, "a");
+    if (!out)
+        return;
+    for (NvDsMetaList *frame_node = batch->frame_meta_list; frame_node;
+         frame_node = frame_node->next) {
+        NvDsFrameMeta *frame = frame_node->data;
+        if (!frame)
+            continue;
+        guint lines = 0;
+        for (NvDisplayMetaList *dl = frame->display_meta_list; dl; dl = dl->next) {
+            NvDsDisplayMeta *display = dl->data;
+            if (display)
+                lines += display->num_lines;
+        }
+        fprintf(out, "ISSUE464_SKELETON frame=%d lines=%u\n", frame->frame_num, lines);
+        for (NvDsUserMetaList *ul = frame->frame_user_meta_list; ul; ul = ul->next) {
+            NvDsUserMeta *user = ul->data;
+            if (!user || user->base_meta.meta_type != NVDS_EVENT_MSG_META)
+                continue;
+            NvDsEventMsgMeta *msg = user->user_meta_data;
+            if (!msg || !msg->pose.joints || msg->pose.num_joints <= 0)
+                continue;
+            fprintf(out, "ISSUE464_BROKER frame=%d object_id=%llu n=%d pose3d=", msg->frameId,
+                    (unsigned long long)msg->trackingId, msg->pose.num_joints);
+            for (int joint = 0; joint < msg->pose.num_joints; joint++) {
+                NvDsJoint *point = &msg->pose.joints[joint];
+                fprintf(out, "%s%.6f,%.6f,%.6f,%.6f", joint ? "," : "", point->x, point->y,
+                        point->z, point->confidence);
+            }
+            fprintf(out, "\n");
+        }
+    }
+    fclose(out);
+}
+
+static void sync_overlay_for_device(GstNvDsOsd *self, GstBuffer *buf)
+{
+    if (!self->display_mask || self->process_mode == MODE_CPU)
+        return;
+    NvBufSurface *surface = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                                      g_quark_from_static_string("nvbufsurface"));
+    if (!surface)
+        surface = gst_nv_mux_surface_meta_peek(buf);
+    if (surface && surface->memType != NVBUF_MEM_SYSTEM) {
+#ifdef HAVE_NVLL_OSD_HIP
+        if (NvBufSurfaceMapCudaBuffer(surface, 0) == 0) {
+            for (guint i = 0; i < surface->numFilled; i++) {
+                NvBufSurfaceParams *params = &surface->surfaceList[i];
+                for (guint p = 0; p < params->planeParams.num_planes; p++) {
+                    const guint8 *src = params->mappedAddr.addr[p];
+                    guint8 *dst =
+                        (guint8 *)params->mappedAddr.cudaPtr + params->planeParams.offset[p];
+                    guint bytes = params->planeParams.width[p] * params->planeParams.bytesPerPix[p];
+                    if (!src || !params->mappedAddr.cudaPtr)
+                        continue;
+                    for (guint y = 0; y < params->planeParams.height[p]; y++) {
+                        (void)hipMemcpy(dst + (size_t)y * params->planeParams.pitch[p],
+                                        src + (size_t)y * params->planeParams.pitch[p], bytes,
+                                        hipMemcpyHostToDevice);
+                    }
+                }
+            }
+            (void)NvBufSurfaceUnMapCudaBuffer(surface, 0);
+        }
+#endif
+        (void)NvBufSurfaceSyncForDevice(surface, 0, -1);
+    }
+}
+
 static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, GstVideoFrame *frame)
 {
     GstNvDsOsd *self = GST_NVDSOSD(filter);
@@ -633,6 +813,14 @@ static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, Gst
     NvDsBatchMeta *batch = buf ? gst_buffer_get_nvds_batch_meta(buf) : NULL;
     if (!batch)
         return GST_FLOW_OK;
+    trace_batch(self, buf, batch);
+    trace_pose_batch(batch);
+    draw_masks_from_batch(self, frame, batch);
+    if (self->display_mask && self->process_mode == MODE_CPU)
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf),
+                                  g_quark_from_static_string("nvbufsurface-host-copy"),
+                                  GINT_TO_POINTER(1), NULL);
+    sync_overlay_for_device(self, buf);
 
 #ifdef HAVE_NVLL_OSD_HIP
     if (self->process_mode == MODE_GPU && osd_gpu_available()) {
@@ -660,6 +848,7 @@ static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, Gst
 
     draw_from_batch(self, frame, batch);
     draw_texts_from_batch(self, frame, batch);
+    sync_overlay_for_device(self, buf);
     return GST_FLOW_OK;
 }
 
@@ -685,7 +874,7 @@ static GstCaps *gst_nvds_osd_transform_caps(GstBaseTransform *base, GstPadDirect
     GstCaps *allowed;
     gboolean nvmm_first = TRUE;
 
-    (void)base;
+    GstNvDsOsd *self = GST_NVDSOSD(base);
     tmpl = gst_static_pad_template_get_caps(direction == GST_PAD_SRC ? &sink_tmpl : &src_tmpl);
     out = gst_caps_new_empty();
     if (!caps || gst_caps_is_empty(caps) || gst_caps_is_any(caps)) {
@@ -707,7 +896,9 @@ static GstCaps *gst_nvds_osd_transform_caps(GstBaseTransform *base, GstPadDirect
                     }
                 }
             }
-            nvmm_first = in_nvmm || filter_wants_nvmm;
+            nvmm_first = self->display_mask && self->process_mode == MODE_CPU
+                             ? FALSE
+                             : in_nvmm || filter_wants_nvmm;
         }
         guint n = gst_caps_get_size(caps);
         for (guint i = 0; i < n; i++) {

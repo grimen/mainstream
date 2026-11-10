@@ -63,16 +63,9 @@ if(ISSUE_467_ENABLE_AMD)
   if(NOT TARGET deepstream-app OR NOT TARGET nvds_nvdcf)
     message(FATAL_ERROR "ISSUE_467_ENABLE_AMD requires the mainstream src build")
   endif()
-  find_package(PkgConfig REQUIRED)
-  pkg_check_modules(ISSUE467_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
-  add_library(issue467_metadata_tap SHARED "${CMAKE_CURRENT_SOURCE_DIR}/metadata_tap.c")
-  target_link_libraries(issue467_metadata_tap PRIVATE PkgConfig::ISSUE467_GST dl)
-  target_compile_options(issue467_metadata_tap PRIVATE -Wall -Wextra -Werror)
-  set_target_properties(issue467_metadata_tap PROPERTIES PREFIX "")
   add_test(NAME issue_467_amd_acceptance
     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/run_amd_acceptance.sh"
       "$<TARGET_FILE:deepstream-app>"
-      "$<TARGET_FILE:issue467_metadata_tap>"
       "$<TARGET_FILE:nvds_nvdcf>"
       "${CMAKE_BINARY_DIR}/gst-plugins")
   set_tests_properties(issue_467_amd_acceptance PROPERTIES

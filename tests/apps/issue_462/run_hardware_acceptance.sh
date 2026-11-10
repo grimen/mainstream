@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck shell=bash
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 # SPDX-License-Identifier: Apache-2.0
 
@@ -7,11 +8,11 @@ if [[ "${MAINSTREAM_ISSUE_462_HARDWARE_ACCEPTANCE:-}" != "I_UNDERSTAND_THIS_RUN_
   echo "SKIP-REFUSED: set MAINSTREAM_ISSUE_462_HARDWARE_ACCEPTANCE=I_UNDERSTAND_THIS_RUN_USES_HARDWARE for an authorized device run" >&2
   exit 77
 fi
-if [[ $# -ne 7 ]]; then
-  echo "usage: $0 VARIANT APP CONFIG CONTRACT ASSET_ROOT METADATA_TAP VERIFIER" >&2
+if [[ $# -ne 6 ]]; then
+  echo "usage: $0 VARIANT APP CONFIG CONTRACT ASSET_ROOT VERIFIER" >&2
   exit 2
 fi
-variant=$1; app=$2; config=$3; contract=$4; asset_root=$5; metadata_tap=$6; verifier=$7
+variant=$1; app=$2; config=$3; contract=$4; asset_root=$5; verifier=$6
 case "$variant" in tritonclient|tritonserver) ;; *) echo "invalid variant: $variant" >&2; exit 2 ;; esac
 [[ -r "$contract" ]] || { echo "contract is absent: $contract" >&2; exit 2; }
 grep -Fx $'variant\t'"$variant" "$contract" >/dev/null || { echo "variant does not match contract" >&2; exit 2; }
@@ -59,9 +60,7 @@ fi
 for executable in "$app" "$verifier"; do
   [[ -x "$executable" ]] || { echo "required executable is absent: $executable" >&2; exit 2; }
 done
-for readable in "$config" "$metadata_tap"; do
-  [[ -r "$readable" ]] || { echo "required input is absent: $readable" >&2; exit 2; }
-done
+[[ -r "$config" ]] || { echo "required input is absent: $config" >&2; exit 2; }
 for utility in sha256sum lspci gst-inspect-1.0 timeout; do
   command -v "$utility" >/dev/null || { echo "required evidence utility is absent: $utility" >&2; exit 2; }
 done
@@ -70,7 +69,6 @@ asset_root=$(realpath -e "$asset_root")
 repo_root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 config=$(realpath -e "$config")
 app=$(realpath -e "$app")
-metadata_tap=$(realpath -e "$metadata_tap")
 verifier=$(realpath -e "$verifier")
 contract=$(realpath -e "$contract")
 
@@ -106,10 +104,10 @@ if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then
   echo "refusing GPU run: HIP_VISIBLE_DEVICES is set on the acceptance parent" >&2
   exit 2
 fi
-printf 'HIP_VISIBLE_DEVICES=0 ISSUE462_TRACE_PATH=%q LD_PRELOAD=%q timeout 300 %q -c %q >%q 2>&1\n' \
-  "$trace" "$metadata_tap" "$app" "$config" "$log" >"$results_dir/exact-command.txt"
+printf 'HIP_VISIBLE_DEVICES=0 ISSUE462_TRACE_PATH=%q timeout 300 %q -c %q >%q 2>&1\n' \
+  "$trace" "$app" "$config" "$log" >"$results_dir/exact-command.txt"
 set +e
-HIP_VISIBLE_DEVICES=0 ISSUE462_TRACE_PATH="$trace" LD_PRELOAD="$metadata_tap" \
+HIP_VISIBLE_DEVICES=0 ISSUE462_TRACE_PATH="$trace" \
   timeout 300 "$app" -c "$config" >"$log" 2>&1
 status=$?
 set -e
@@ -119,20 +117,20 @@ grep -F 'App run successful' "$log" >/dev/null || { echo "app did not report suc
 if grep -F 'ERROR from element' "$log" >/dev/null; then echo "app log contains a pipeline error" >&2; exit 1; fi
 for observed in CAPS MEMORY PLUGIN DEVICE_PROPERTY; do
   grep -F $'RUNTIME\t'"$observed"$'\t' "$trace" >/dev/null || {
-    echo "metadata tap did not record runtime-observed $observed evidence" >&2; exit 1;
+    echo "native OSD trace did not record runtime-observed $observed evidence" >&2; exit 1;
   }
 done
 grep -E $'^RUNTIME\tCAPS\t(unknown)?$' "$trace" >/dev/null && {
-  echo "metadata tap did not observe negotiated caps" >&2; exit 1;
+  echo "native OSD trace did not observe negotiated caps" >&2; exit 1;
 }
 grep -E $'^RUNTIME\tMEMORY\tblocks=[1-9][0-9]*' "$trace" >/dev/null || {
-  echo "metadata tap did not observe buffer memory" >&2; exit 1;
+  echo "native OSD trace did not observe buffer memory" >&2; exit 1;
 }
 grep -E $'^RUNTIME\tPLUGIN\tunknown|;plugin=unknown$' "$trace" >/dev/null && {
-  echo "metadata tap did not resolve the merged-output plugin identity" >&2; exit 1;
+  echo "native OSD trace did not resolve the merged-output plugin identity" >&2; exit 1;
 }
 grep -E $'^RUNTIME\tDEVICE_PROPERTY\t[0-9]+$' "$trace" >/dev/null || {
-  echo "metadata tap did not observe the output device property" >&2; exit 1;
+  echo "native OSD trace did not observe the output device property" >&2; exit 1;
 }
 "$(dirname "$0")/verify_plugin_evidence.py" check-trace \
   "$results_dir/plugin-binaries.tsv" "$trace"
@@ -147,7 +145,7 @@ manifest="$results_dir/evidence-manifest.tsv"
   printf 'variant\t%s\n' "$variant"
   printf 'exit-status\t%s\n' "$status"
   cat "$results_dir/source-binding.tsv"
-  for artifact in "$app" "$config" "$contract" "$metadata_tap" "$verifier" \
+  for artifact in "$app" "$config" "$contract" "$verifier" \
       "$trace" "$log" "$results_dir/exact-command.txt" "$results_dir/pci.txt"; do
     printf 'sha256\t%s\t%s\n' "$(sha256sum "$artifact" | cut -d' ' -f1)" "$artifact"
   done

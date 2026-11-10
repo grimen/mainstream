@@ -1,0 +1,44 @@
+diff --git a/src/libs/nvds_meta/CMakeLists.txt b/src/libs/nvds_meta/CMakeLists.txt
+index 69b2f431..367053ae 100644
+--- a/src/libs/nvds_meta/CMakeLists.txt
++++ b/src/libs/nvds_meta/CMakeLists.txt
+@@ -1,7 +1,8 @@
+-# packet A1 — libnvds_meta (clean-room, contract: includes/nvdsmeta.h)
++# packet A1 — libnvds_meta (clean-room, contract: includes/nvdsmeta.h) mainstream patch #849:
++# provide the public version API alongside metadata.
+ find_package(PkgConfig REQUIRED)
+ pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0 gmodule-2.0)
+-add_library(nvds_meta STATIC nvds_meta.c)
++add_library(nvds_meta STATIC nvds_meta.c nvds_version.c)
+ set_target_properties(nvds_meta PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ target_include_directories(nvds_meta PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../../includes)
+ target_link_libraries(nvds_meta PUBLIC PkgConfig::GLIB)
+diff --git a/tests/libs/nvds_meta/test_nvds_meta.c b/tests/libs/nvds_meta/test_nvds_meta.c
+index 4f54ef8f..3e1643a8 100644
+--- a/tests/libs/nvds_meta/test_nvds_meta.c
++++ b/tests/libs/nvds_meta/test_nvds_meta.c
+@@ -8,6 +8,7 @@
+ #include <stdio.h>
+ #include <pthread.h>
+ #include "nvdsmeta.h"
++#include "nvds_version.h"
+ 
+ static int g_fail = 0;
+ #define CHECK(cond, msg)                                                                           \
+@@ -455,8 +456,16 @@ static void test_roi_remove_uses_pool(void)
+     nvds_destroy_batch_meta(b);
+ }
+ 
++static void test_version(void)
++{
++    unsigned int major = 0, minor = 0;
++    nvds_version(&major, &minor);
++    CHECK(major == NVDS_VERSION_MAJOR && minor == NVDS_VERSION_MINOR, "public version API");
++}
++
+ int main(void)
+ {
++    test_version();
+     test_batch_create_destroy();
+     test_acquire_defaults();
+     test_pool_growth_and_reuse();

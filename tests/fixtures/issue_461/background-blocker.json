@@ -1,9 +1,9 @@
 {
-  "requirement": "Pixels outside configured rectangles match the configured background.",
-  "status": "owner-blocked",
+  "requirement": "Upstream asymmetric rectangles show each configured source; no custom gap is required.",
+  "status": "upstream-contract",
   "evidence": {
-    "sample_source_sha256": "710adef8570f3cf19fc68cfed0742ddbb5fe4106938bed0ec744de6ee9bd3b7a",
-    "configuration_surface": "With no --tiles argument, build_custom_layout still installs the hardcoded full-canvas rectangles. --tiles is the opt-in gap.",
+    "sample_source_sha256": "88a03ba9e2066a0b49e209a4738541d4994f6b4752490fe6409cf9486b190ed8",
+    "configuration_surface": "Upstream build_custom_layout installs a 66% left tile and two 34% right tiles for N>=3. There is no --tiles option in the pinned source.",
     "coverage_proof": [
       "N=1: source 0 is full-screen.",
       "N=2: sources 0 and 1 are each full-screen and overlap.",
@@ -11,5 +11,5 @@
     ],
     "three_source_uncovered_pixels": 0
   },
-  "required_owner_action": "AMD acceptance must pass --tiles and must reject a frame from the default full-canvas layout."
+  "required_owner_action": "AMD acceptance must show all three upstream source rectangles and reject treating the two-source full-screen layout as the three-source custom layout."
 }

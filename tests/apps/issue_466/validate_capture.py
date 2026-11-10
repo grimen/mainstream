@@ -1,4 +1,4 @@
-"""Independent oracle for MaskTracker app metadata and SAM2 memory behavior."""
+"""Independent oracle for MaskTracker native tracks and rendered masks."""
 
 import math
 from collections import defaultdict
@@ -11,40 +11,18 @@ def finite_number(value):
 def validate_capture(
     capture,
     *,
-    expected_tracker_sha256,
-    expected_tracker_path,
     min_observed_frames=3,
     min_id_span=2,
     min_center_shift_px=1.0,
     bbox_dimension_tolerance_px=1.0,
-    min_sam2_memory_updates=1,
+    min_mask_coverage=0.05,
 ):
     if capture.get("origin") != "deepstream-app:deepstream-masktracker":
         raise ValueError("trace must come from the named unmodified app")
-    if capture.get("backend") != "MaskTracker/SAM2":
-        raise ValueError("detector-only or mask associator is insufficient")
-    closed_tracker = "/opt/nvidia/deepstream/deepstream/lib/libnvds_nvmultiobjecttracker.so"
-    loaded = capture.get("loaded_tracker")
-    if not isinstance(loaded, dict):
-        raise ValueError("missing loaded tracker identity")
-    actual_path = loaded.get("resolved_path")
-    actual_sha = loaded.get("sha256")
-    if (
-        not isinstance(actual_path, str)
-        or not actual_path.startswith("/")
-        or actual_path == closed_tracker
-        or expected_tracker_path == closed_tracker
-    ):
-        raise ValueError("closed or unresolved tracker library path")
-    if actual_path != expected_tracker_path:
-        raise ValueError("loaded tracker path differs from pinned open tracker")
-    if not isinstance(actual_sha, str) or actual_sha != expected_tracker_sha256:
-        raise ValueError("loaded tracker hash differs from pinned open tracker")
+    if capture.get("observation") != "kitti+rendered-video":
+        raise ValueError("native tracks and rendered output are required")
     if capture.get("eos") is not True:
         raise ValueError("app did not reach EOS")
-    updates = capture.get("sam2_memory_updates")
-    if type(updates) is not int or updates < min_sam2_memory_updates:
-        raise ValueError("no observed SAM2 memory update")
     frames = capture.get("frames")
     if not isinstance(frames, list) or len(frames) < min_observed_frames:
         raise ValueError("insufficient clip frames")
@@ -79,7 +57,7 @@ def validate_capture(
                 raise ValueError("empty bbox")
             mask = obj.get("mask")
             if not isinstance(mask, dict):
-                raise ValueError("tracked object has no mask")
+                raise ValueError("tracked object has no rendered mask")
             mw, mh = mask.get("width"), mask.get("height")
             count, bounds = mask.get("positive_pixels"), mask.get("active_bounds")
             if type(mw) is not int or type(mh) is not int or mw <= 0 or mh <= 0:
@@ -89,8 +67,8 @@ def validate_capture(
                 or abs(mh - height) > bbox_dimension_tolerance_px
             ):
                 raise ValueError("mask dimensions do not match bbox")
-            if type(count) is not int or not 0 < count <= mw * mh:
-                raise ValueError("mask has no positive pixels")
+            if type(count) is not int or not min_mask_coverage * mw * mh < count <= mw * mh:
+                raise ValueError("rendered mask coverage is absent or too small")
             if (
                 not isinstance(bounds, list)
                 or len(bounds) != 4

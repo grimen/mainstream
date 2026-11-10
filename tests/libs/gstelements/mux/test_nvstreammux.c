@@ -115,6 +115,9 @@ static void test_property_defaults(void)
     CHECK(drop_eos == FALSE, "drop-pipeline-eos default FALSE");
     CHECK(width == 1280, "width default 1280");
     CHECK(height == 720, "height default 720");
+    g_object_set(e, "batched-push-timeout", -1, NULL);
+    g_object_get(e, "batched-push-timeout", &timeout, NULL);
+    CHECK(timeout == -1, "batched-push-timeout accepts infinite wait");
     g_free(cfg);
     gst_object_unref(e);
 }
@@ -130,10 +133,9 @@ static void test_classic_property_defaults(void)
     if (!mux)
         return;
     if (g_object_class_find_property(G_OBJECT_GET_CLASS(mux), "nvbuf-memory-type")) {
-        g_object_get(mux, "live-source", &live, "enable-padding", &padding,
-                     "gpu-id", &gpu, "nvbuf-memory-type", &memory,
-                     "buffer-pool-size", &pool, "compute-hw", &compute,
-                     "interpolation-method", &interpolation, NULL);
+        g_object_get(mux, "live-source", &live, "enable-padding", &padding, "gpu-id", &gpu,
+                     "nvbuf-memory-type", &memory, "buffer-pool-size", &pool, "compute-hw",
+                     &compute, "interpolation-method", &interpolation, NULL);
         CHECK(!live, "classic live-source defaults false");
         CHECK(!padding, "classic enable-padding defaults false");
         CHECK(gpu == 0, "classic gpu-id defaults zero");
@@ -141,13 +143,12 @@ static void test_classic_property_defaults(void)
         CHECK(pool == 4, "classic buffer-pool-size defaults four");
         CHECK(compute == 0, "classic compute-hw defaults to automatic");
         CHECK(interpolation == 6, "classic interpolation-method defaults to default");
-        g_object_set(mux, "live-source", TRUE, "enable-padding", TRUE,
-                     "gpu-id", 0u, "nvbuf-memory-type", 1u, "buffer-pool-size", 2u,
-                     "compute-hw", 2u, "interpolation-method", 1u, NULL);
-        g_object_get(mux, "live-source", &live, "enable-padding", &padding,
-                     "gpu-id", &gpu, "nvbuf-memory-type", &memory,
-                     "buffer-pool-size", &pool, "compute-hw", &compute,
-                     "interpolation-method", &interpolation, NULL);
+        g_object_set(mux, "live-source", TRUE, "enable-padding", TRUE, "gpu-id", 0u,
+                     "nvbuf-memory-type", 1u, "buffer-pool-size", 2u, "compute-hw", 2u,
+                     "interpolation-method", 1u, NULL);
+        g_object_get(mux, "live-source", &live, "enable-padding", &padding, "gpu-id", &gpu,
+                     "nvbuf-memory-type", &memory, "buffer-pool-size", &pool, "compute-hw",
+                     &compute, "interpolation-method", &interpolation, NULL);
         CHECK(live && padding && gpu == 0 && memory == 1 && pool == 2 && compute == 2 &&
                   interpolation == 1,
               "classic properties round-trip");
@@ -300,9 +301,8 @@ static GstBuffer *run_classic_one(gboolean live, gboolean padding, guint gpu, gu
     GstBuffer *in, *out;
     if (!mux)
         return NULL;
-    g_object_set(mux, "batch-size", 1u, "width", 16u, "height", 16u,
-                 "live-source", live, "enable-padding", padding,
-                 "gpu-id", gpu, "nvbuf-memory-type", memory, NULL);
+    g_object_set(mux, "batch-size", 1u, "width", 16u, "height", 16u, "live-source", live,
+                 "enable-padding", padding, "gpu-id", gpu, "nvbuf-memory-type", memory, NULL);
     sink = gst_element_request_pad_simple(mux, "sink_0");
     msrc = gst_element_get_static_pad(mux, "src");
     ctx.q = g_async_queue_new();
@@ -351,13 +351,11 @@ static void test_classic_padding_and_memory(void)
     if (!out)
         return;
     gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, 16, 16);
-    CHECK(gst_video_frame_map(&frame, &info, out, GST_MAP_READ),
-          "padded output maps as video");
+    CHECK(gst_video_frame_map(&frame, &info, out, GST_MAP_READ), "padded output maps as video");
     if (frame.buffer) {
         guint8 *y = GST_VIDEO_FRAME_PLANE_DATA(&frame, 0);
         gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
-        CHECK(y[0] == 16 && y[15 * stride] == 16,
-              "top and bottom letterbox bars are black");
+        CHECK(y[0] == 16 && y[15 * stride] == 16, "top and bottom letterbox bars are black");
         CHECK(y[4 * stride] == 80 && y[11 * stride] == 80,
               "center keeps source pixels without stretch");
         gst_video_frame_unmap(&frame);
@@ -379,10 +377,8 @@ static void test_classic_padding_and_memory(void)
           "pillarboxed output maps as video");
     if (frame.buffer) {
         guint8 *y = GST_VIDEO_FRAME_PLANE_DATA(&frame, 0);
-        CHECK(y[0] == 16 && y[15] == 16,
-              "left and right pillarbox bars are black");
-        CHECK(y[4] == 80 && y[11] == 80,
-              "pillarbox center keeps source pixels");
+        CHECK(y[0] == 16 && y[15] == 16, "left and right pillarbox bars are black");
+        CHECK(y[4] == 80 && y[11] == 80, "pillarbox center keeps source pixels");
         gst_video_frame_unmap(&frame);
     }
     gst_buffer_unref(out);
@@ -556,8 +552,7 @@ static void test_classic_output_surface_reuse(void)
     GstElement *mux = make_mux();
     if (!mux)
         return;
-    g_object_set(mux, "batch-size", 1u, "width", 16u, "height", 16u, "buffer-pool-size", 1u,
-                 NULL);
+    g_object_set(mux, "batch-size", 1u, "width", 16u, "height", 16u, "buffer-pool-size", 1u, NULL);
     GstPad *sink = gst_element_request_pad_simple(mux, "sink_0");
     GstPad *msrc = gst_element_get_static_pad(mux, "src");
     RecvCtx ctx = {.q = g_async_queue_new()};
