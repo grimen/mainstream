@@ -10,6 +10,7 @@ The SSD parser is not part of this story.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import re
 import select
@@ -59,16 +60,16 @@ def assert_render_node() -> None:
         pci = int((device / "device").read_text().strip(), 16)
     except OSError as exc:
         fail(f"renderD128 is not the RX 7900 XT: {exc}")
-    if vendor != 0x1002 or pci != 0x744c:
+    if vendor != 0x1002 or pci != 0x744C:
         fail(f"renderD128 is {vendor:#x}:{pci:#x}, want 1002:744c")
 
 
-def resolve_apps(build: Path, explicit: str | None) -> Path:
+def resolve_apps(repo: Path, build: Path, explicit: str | None) -> Path:
     if explicit:
         root = Path(explicit).resolve()
     else:
         env = os.environ.get("DEEPSTREAM_PYTHON_APPS")
-        root = Path(env).resolve() if env else build / "deepstream_python_apps"
+        root = Path(env).resolve() if env else repo / "examples/nvidia/deepstream_python_apps"
     script = root / "apps/deepstream-test1/deepstream_test_1.py"
     if not script.is_file():
         fail(f"pinned deepstream_python_apps checkout missing: {script}")
@@ -111,8 +112,10 @@ def run(argv: list[str], cwd: Path, env: dict[str, str], timeout: int) -> str:
     return output
 
 
-def run_until(argv: list[str], cwd: Path, env: dict[str, str], timeout: int, pattern: re.Pattern[str]) -> str:
-    """Stop a live script once its probe has printed. v4l2src does not EOS."""
+def run_until(
+    argv: list[str], cwd: Path, env: dict[str, str], timeout: int, pattern: re.Pattern[str]
+) -> str:
+    """Stop a live script once its required functional probe has printed."""
     reject_hooks(argv, env)
     proc = subprocess.Popen(
         argv,
@@ -159,17 +162,17 @@ def run_until(argv: list[str], cwd: Path, env: dict[str, str], timeout: int, pat
             proc.wait(timeout=5)
     output = "".join(chunks)
     if not matched:
-        fail(f"{Path(argv[1]).name} produced no camera frames:\n{output[-2500:]}")
+        fail(f"{Path(argv[1]).name} produced no required functional output:\n{output[-2500:]}")
     return output
 
 
-def generate_clip(work: Path, env: dict[str, str], *, mp4: bool) -> Path:
-    path = work / ("clip.mp4" if mp4 else "clip.h264")
+def generate_clip(work: Path, env: dict[str, str], *, mp4: bool, frames: int = 32) -> Path:
+    path = work / (f"clip-{frames}.mp4" if mp4 else "clip.h264")
     argv = [
         "gst-launch-1.0",
         "-q",
         "videotestsrc",
-        "num-buffers=32",
+        f"num-buffers={frames}",
         "pattern=ball",
         "!",
         "video/x-raw,format=NV12,width=320,height=240,framerate=15/1",
@@ -199,11 +202,12 @@ def child_env(repo: Path, build: Path, apps: Path, work: Path) -> dict[str, str]
         "MAINSTREAM_CPU_NVMM_ALIAS",
         "DISPLAY",
         "WAYLAND_DISPLAY",
+        "LD_PRELOAD",
     ):
         env.pop(key, None)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
-    env["PYTHONPATH"] = os.pathsep.join((str(work), str(repo / "src/bindings"), str(apps)))
+    env["PYTHONPATH"] = os.pathsep.join((str(repo / "src/bindings"), str(apps)))
     env["GST_PLUGIN_PATH"] = os.pathsep.join(
         [str(build / "gst-plugins"), env.get("GST_PLUGIN_PATH", "")]
     )
@@ -238,13 +242,18 @@ def prepare(repo: Path, apps: Path, work: Path, build: Path) -> None:
         "dstest_sgie2_config.txt",
         "dstest_tracker_config.txt",
     ):
-        source = host / name if (host / name).is_file() else host / name.replace("dstest_", "dstest2_")
+        source = (
+            host / name if (host / name).is_file() else host / name.replace("dstest_", "dstest2_")
+        )
         if name.startswith("dstest_"):
-            source = host / {
-                "dstest_sgie1_config.txt": "dstest2_sgie1_config.txt",
-                "dstest_sgie2_config.txt": "dstest2_sgie2_config.txt",
-                "dstest_tracker_config.txt": "dstest2_tracker_config.txt",
-            }[name]
+            source = (
+                host
+                / {
+                    "dstest_sgie1_config.txt": "dstest2_sgie1_config.txt",
+                    "dstest_sgie2_config.txt": "dstest2_sgie2_config.txt",
+                    "dstest_tracker_config.txt": "dstest2_tracker_config.txt",
+                }[name]
+            )
         shutil.copyfile(source, work / name)
     for name in ("labels_sgie1.txt", "labels_sgie2.txt"):
         shutil.copyfile(host / name, work / name)
@@ -258,17 +267,53 @@ def prepare(repo: Path, apps: Path, work: Path, build: Path) -> None:
     (work / "dsnvanalytics_pgie_config.txt").write_text(template.replace("@PARSER@", str(parser)))
     shutil.copyfile(host / "dstest2_tracker_config.txt", work / "dsnvanalytics_tracker_config.txt")
     shutil.copyfile(
-        apps / "deepstream-nvdsanalytics/config_nvdsanalytics.txt", work / "config_nvdsanalytics.txt"
+        apps / "deepstream-nvdsanalytics/config_nvdsanalytics.txt",
+        work / "config_nvdsanalytics.txt",
     )
     shutil.copyfile(
         apps / "deepstream-preprocess-test/config_preprocess.txt", work / "config_preprocess.txt"
     )
-    shutil.copyfile(
-        repo / "tests/bindings/fixtures/segmentation_pgie_config.txt",
-        work / "segmentation_config.txt",
-    )
-    shutil.copyfile(repo / "tests/bindings/pyds_cv2_compat.py", work / "cv2.py")
     (work / "broker").mkdir()
+
+
+APP_PROBES = {
+    "deepstream-test1": (
+        r"Frame Number=\s*\d+ Number of Objects=\s*\d+ Vehicle_count=\s*\d+ Person_count=\s*\d+",
+    ),
+    "deepstream-test2": (
+        r"Frame Number=\s*\d+ Number of Objects=\s*\d+ Vehicle_count=\s*\d+ Person_count=\s*\d+",
+    ),
+    "deepstream-test3": (
+        r"Frame Number=\s*\d+ Number of Objects=\s*\d+ Vehicle_count=\s*\d+ Person_count=\s*\d+",
+    ),
+    "deepstream-test4": (r"Frame Number =\s*\d+ Vehicle Count =\s*\d+ Person Count =\s*\d+",),
+    "deepstream-test1-usbcam": (r"Frame Number=\s*\d+ Number of Objects=\s*\d+",),
+    "deepstream-test1-rtsp-out": (
+        r"Frame Number=\s*\d+ Number of Objects=\s*\d+ Vehicle_count=\s*\d+ Person_count=\s*\d+",
+        r"Launched RTSP Streaming at rtsp://localhost:8554/ds-test",
+    ),
+    "deepstream-imagedata-multistream": (
+        r"Frame Number=\s*\d+ Number of Objects=\s*\d+ Vehicle_count=\s*\d+ Person_count=\s*\d+",
+    ),
+    "deepstream-segmentation": (
+        r"Frame Number\s*=\s*\d+\s+Mask shape\s*=\s*\(\d+, \d+(?:, \d+)?\)",
+    ),
+    "deepstream-nvdsanalytics": (r"Frame Number=\s*\d+ stream id=\s*\d+ Number of Objects=\s*\d+",),
+    "deepstream-opticalflow": (r"Frame Number=\s*\d+",),
+    "deepstream-demux-multi-in-multi-out": (
+        r"Frame Number=\s*\d+ Number of Objects=\s*\d+ Vehicle_count=\s*\d+ Person_count=\s*\d+",
+    ),
+    "deepstream-preprocess-test": (
+        r"Frame Number=\s*\d+ Number of Objects=\s*\d+",
+        r"frame \d+ src \d+ roi \d+",
+    ),
+    "deepstream-custom-binding-test": (
+        r"custom meta structId::\s*\d+",
+        r"custom meta msg::\s*test message \d+",
+        r"custom meta sampleInt::\s*\d+",
+    ),
+    "runtime_source_add_delete": (r"source-bin-00", r"Calling Start \d+", r"Calling Stop \d+"),
+}
 
 
 def check_output(app: str, output: str) -> None:
@@ -285,22 +330,32 @@ def check_output(app: str, output: str) -> None:
             fail(f"{app} HIP line is not the 7900 XT:\n{output[-2000:]}")
         if "integrated=0" not in output:
             fail(f"{app} reported an integrated GPU:\n{output[-1500:]}")
-    if app == "deepstream-test1-usbcam":
-        if 'creating element "v4l2src"' not in output:
-            fail(f"{app} did not open v4l2src:\n{output[-2000:]}")
-        if not re.search(r"Frame Number=\d+ Number of Objects=\d+", output):
-            fail(f"{app} did not read a camera frame:\n{output[-2000:]}")
+    if app == "deepstream-test1-usbcam" and 'creating element "v4l2src"' not in output:
+        fail(f"{app} did not open v4l2src:\n{output[-2000:]}")
     if app in H264_APPS:
         if 'creating element "vah264dec"' not in output:
             fail(f"{app} did not decode with vah264dec:\n{output[-2000:]}")
         if re.search(r'creating element "(?:avdec_h264|openh264dec)"', output):
             fail(f"{app} fell back to a software H.264 decoder")
+    for pattern in APP_PROBES[app]:
+        if not re.search(pattern, output):
+            fail(f"{app} missing functional probe {pattern!r}:\n{output[-2500:]}")
+    if app == "deepstream-demux-multi-in-multi-out":
+        for frame in range(32):
+            count = len(re.findall(rf"Frame Number=\s*{frame}\b", output))
+            if count != 2:
+                fail(f"{app} frame {frame} appeared {count} times, want two demuxed streams")
+    if app == "runtime_source_add_delete":
+        for source in range(4):
+            actions = ("Stop",) if source == 0 else ("Start", "Stop")
+            for action in actions:
+                count = len(re.findall(rf"Calling {action} {source}\b", output))
+                if count != 1:
+                    fail(f"{app} source {source} {action} appeared {count} times, want one")
+        return
     if app == "deepstream-test1-usbcam":
         return
-    if app == "runtime_source_add_delete":
-        if "All sources stopped quitting" not in output and "End-of-stream" not in output:
-            fail(f"{app} did not finish:\n{output[-2000:]}")
-    elif "End-of-stream" not in output:
+    if "End-of-stream" not in output:
         fail(f"{app} did not reach EOS:\n{output[-2000:]}")
 
 
@@ -374,7 +429,7 @@ def main() -> int:
     if not (build / "gst-plugins").is_dir():
         fail(f"plugins missing: {build / 'gst-plugins'}")
     assert_render_node()
-    apps_root = resolve_apps(build, args.apps)
+    apps_root = resolve_apps(repo, build, args.apps)
     apps = apps_root / "apps"
     with tempfile.TemporaryDirectory(prefix="issue-764-") as name:
         work = Path(name)
@@ -382,6 +437,11 @@ def main() -> int:
         prepare(repo, apps, work, build)
         h264 = generate_clip(work, env, mp4=False)
         mp4 = generate_clip(work, env, mp4=True)
+        runtime_mp4 = (
+            generate_clip(work, env, mp4=True, frames=3600)
+            if args.only in (None, "runtime_source_add_delete")
+            else mp4
+        )
         jpeg = repo / "tests/apps/sample_test1/person_clip.jpg"
         if not jpeg.is_file():
             fail(f"segmentation image missing: {jpeg}")
@@ -391,31 +451,42 @@ def main() -> int:
             script = apps / relative
             if not script.is_file():
                 fail(f"missing upstream script {script}")
+            if app in CV2_APPS and importlib.util.find_spec("cv2") is None:
+                print(f"SKIP {app}: real OpenCV (cv2) is unavailable", flush=True)
+                continue
             argv = app_argv(app, work, h264, mp4)
+            if app == "runtime_source_add_delete":
+                argv = [runtime_mp4.as_uri()]
             if app == "deepstream-segmentation":
+                argv[0] = str(repo / "tests/fixtures/issue_474/configs/seg_pgie.txt")
                 argv[1] = str(jpeg)
             launch = dict(env)
             if app == "deepstream-test1-usbcam":
-                # No /dev/video node on this box, and vivid cannot be loaded.
-                # The stock script still opens v4l2src on the path it is given.
-                camera = build / "tests/apps/issue_764/libissue764_v4l2.so"
-                if not camera.is_file():
-                    fail(f"v4l2 capture helper missing: {camera}")
-                device = work / "camera"
-                launch.pop("GST_V4L2_USE_LIBV4L2", None)
-                preload = launch.get("LD_PRELOAD", "")
-                launch["LD_PRELOAD"] = str(camera) if not preload else f"{camera} {preload}"
-                launch["ISSUE_764_V4L2_DEVICE"] = str(device)
+                device = Path(os.environ.get("MAINSTREAM_V4L2_DEVICE", "/dev/video0"))
+                if not device.exists():
+                    print(f"SKIP {app}: real V4L2 camera unavailable at {device}", flush=True)
+                    continue
                 argv = [str(device)]
             command = [sys.executable, str(script), *argv]
             print(f"launch {' '.join(command)}", flush=True)
             if app == "runtime_source_add_delete":
-                timeout = 180
+                timeout = 240
             elif app == "deepstream-opticalflow":
                 timeout = 300
             else:
                 timeout = 90
-            if app == "deepstream-test1-usbcam":
+            if app == "runtime_source_add_delete":
+                output = run_until(
+                    command,
+                    work,
+                    launch,
+                    timeout,
+                    re.compile(
+                        r"(?s)(?=.*Calling Stop 0\b)(?=.*Calling Stop 1\b)"
+                        r"(?=.*Calling Stop 2\b)(?=.*Calling Stop 3\b)"
+                    ),
+                )
+            elif app == "deepstream-test1-usbcam":
                 output = run_until(
                     command,
                     work,
@@ -426,6 +497,13 @@ def main() -> int:
             else:
                 output = run(command, work, launch, timeout)
             check_output(app, output)
+            if app == "deepstream-segmentation":
+                masks = list((work / "masks").rglob("*.jpg"))
+                if not any(
+                    mask.stat().st_size > 2 and mask.read_bytes()[:2] == b"\xff\xd8"
+                    for mask in masks
+                ):
+                    fail(f"{app} wrote no segmentation mask JPEG:\n{output[-2000:]}")
             if app == "deepstream-opticalflow":
                 frames = list((work / "flow").rglob("*.jpg"))
                 if not frames:

@@ -27,6 +27,22 @@ plugins fail to load (`libstdc++.so.6: cannot open shared object file`).
 Clear that cache with `just clean` and run `just test` again outside the
 Nix shell.
 
+On the current um890pro (CMake 4.4, ROCm 7.2), an empty HIP compiler id followed
+by `unsupported CUDA gpu architecture: gfx1100` means the compiler-id link could
+not find `libamdhip64`. This host also needs `CPATH` for `hip/hip_runtime.h`.
+Configure with ROCm's include/library paths and explicit package root, using the
+host toolchain:
+
+```sh
+env -i HOME="$HOME" PATH=/opt/rocm/bin:/usr/local/bin:/usr/bin:/bin \
+  CPATH=/opt/rocm/include LIBRARY_PATH=/opt/rocm/lib \
+  LD_LIBRARY_PATH=/opt/rocm/lib \
+  cmake -B build -S src -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm
+```
+
+Do not set `HIPCXX=/opt/rocm/bin/hipcc` for this case; it makes CMake infer the
+wrong ROCm root. Confirm `CMAKE_HIP_COMPILER_ID` is `Clang` before building.
+
 ## Do not invent a second toolchain
 
 Host ROCm's `libamd_comgr.so.3` wants a newer glibc than the Nix shell.

@@ -27,10 +27,7 @@ HIP_LINE = (
     "pciDeviceID=0x744c integrated=0 device=0"
 )
 CLIP_BUFFERS = 8
-APP_REL = (
-    "apps/deepstream-imagedata-multistream-cupy/"
-    "deepstream_imagedata-multistream_cupy.py"
-)
+APP_REL = "apps/deepstream-imagedata-multistream-cupy/deepstream_imagedata-multistream_cupy.py"
 # The probe prints Frame Number only after this in-place CuPy write.
 CUPY_WRITE = "n_frame_gpu[:, :, 0] = 0.5 * n_frame_gpu[:, :, 0] + 0.5"
 
@@ -47,7 +44,7 @@ def assert_render_node() -> None:
         pci = int((device / "device").read_text().strip(), 16)
     except OSError as exc:
         fail(f"renderD128 is not the RX 7900 XT: {exc}")
-    if vendor != 0x1002 or pci != 0x744c:
+    if vendor != 0x1002 or pci != 0x744C:
         fail(f"renderD128 is {vendor:#x}:{pci:#x}, want 1002:744c")
 
 
@@ -63,34 +60,13 @@ def pin_ok(root: Path) -> bool:
 
 def ensure_apps(dest: Path) -> Path:
     script = dest / APP_REL
-    if script.is_file():
-        if not pin_ok(dest):
-            fail(f"python apps checkout is not {PIN}: {dest}")
-        return dest
-    if dest.exists():
-        fail(f"pinned deepstream_python_apps checkout missing: {script}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    cmd = ["git", "clone", "--filter=blob:none"]
-    reference = Path("/home/jonas/Dev/deepstream_python_apps-8ad0349")
-    if pin_ok(reference):
-        cmd.extend(["--reference", str(reference)])
-    cmd.extend(
-        [
-            "https://github.com/NVIDIA-AI-IOT/deepstream_python_apps.git",
-            str(dest),
-        ]
-    )
-    cloned = subprocess.run(cmd, text=True, capture_output=True, check=False)
-    if cloned.returncode:
-        fail(f"clone of deepstream_python_apps failed:\n{cloned.stderr[-1500:]}")
-    checked = subprocess.run(
-        ["git", "-C", str(dest), "checkout", PIN],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if checked.returncode or not script.is_file() or not pin_ok(dest):
-        fail(f"checkout {PIN} failed:\n{checked.stderr[-1500:]}")
+    if not script.is_file():
+        fail(
+            f"pinned deepstream_python_apps checkout missing: {script}; "
+            "run git submodule update --init examples/nvidia/deepstream_python_apps"
+        )
+    if not pin_ok(dest):
+        fail(f"python apps checkout is not {PIN}: {dest}")
     return dest
 
 
@@ -103,7 +79,8 @@ def assert_stock_script(script: Path) -> str:
         "cp.ndarray",
         "pyds.get_nvds_buf_surface_gpu",
         CUPY_WRITE,
-        'config-file-path', "dstest_imagedata_cupy_config.txt",
+        "config-file-path",
+        "dstest_imagedata_cupy_config.txt",
     )
     for needle in required:
         if needle not in text:
@@ -125,15 +102,14 @@ def child_env(repo: Path, build: Path, apps: Path, work: Path) -> dict[str, str]
         "MAINSTREAM_CPU_NVMM_ALIAS",
         "DISPLAY",
         "WAYLAND_DISPLAY",
+        "LD_PRELOAD",
         "HIP_VISIBLE_DEVICES",
         "MAINSTREAM_VA_RENDER_DEVICE",
     ):
         env.pop(key, None)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
-    env["PYTHONPATH"] = os.pathsep.join(
-        (str(work), str(repo / "src/bindings"), str(apps))
-    )
+    env["PYTHONPATH"] = os.pathsep.join((str(work), str(repo / "src/bindings"), str(apps)))
     env["GST_PLUGIN_PATH"] = os.pathsep.join(
         [str(build / "gst-plugins"), env.get("GST_PLUGIN_PATH", "")]
     )
@@ -298,7 +274,9 @@ def main() -> int:
     if not (build / "gst-plugins").is_dir():
         fail(f"plugins missing: {build / 'gst-plugins'}")
     assert_render_node()
-    apps_root = Path(args.apps).resolve() if args.apps else build / "deepstream_python_apps"
+    apps_root = (
+        Path(args.apps).resolve() if args.apps else repo / "examples/nvidia/deepstream_python_apps"
+    )
     apps_root = ensure_apps(apps_root)
     script = apps_root / APP_REL
     assert_stock_script(script)

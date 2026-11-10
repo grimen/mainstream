@@ -14,16 +14,18 @@ native shim. It is built offline without NVIDIA CUDA or TensorRT packages.
 The PEP 517 backend requires the shim to be built first, so a wheel that would
 import but fail on its first metadata call is rejected.
 
-For upstream sample verification, clone the Apache-2.0
-`NVIDIA-AI-IOT/deepstream_python_apps` repository separately, then run:
+For upstream sample verification, initialize the pinned Apache-2.0 submodule,
+then run:
 
 ```sh
-python3 tests/bindings/run_pyds_upstream_samples.py /path/to/deepstream_python_apps
+git submodule update --init examples/nvidia/deepstream_python_apps
+python3 tests/bindings/run_pyds_upstream_samples.py examples/nvidia/deepstream_python_apps
 ```
 
 The runner uses the upstream Python files without editing them and generates
 its own video. `--all` checks test1 through test4; `--sample N` runs one app
-for CTest. Set `DEEPSTREAM_PYTHON_APPS` to a checkout of the pinned upstream
-commit to enable those tests. The upstream shared `platform_info.py` imports
-CUDA bindings even on a CPU machine; the runner supplies a test-only answer
-to that platform query.
+for CTest. `DEEPSTREAM_PYTHON_APPS` can select another checkout of the same
+pinned commit. The upstream shared `platform_info.py` imports CUDA bindings
+even on a CPU machine; this CPU runner supplies a test-only answer to that
+platform query. The hardware conformance launchers in `tests/apps/issue_764`,
+`issue_766`, and `issue_767` do not use that hook.

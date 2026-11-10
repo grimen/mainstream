@@ -106,7 +106,7 @@ def check_flow():
     view = pyds.NvDsOpticalFlowMeta.cast(ctypes.addressof(meta))
     values = pyds.get_optical_flow_vectors(view)
     assert (view.rows, view.cols, view.frame_num) == (2, 2, 37)
-    assert isinstance(values, np.ndarray) and values.dtype == np.int16
+    assert isinstance(values, np.ndarray) and values.dtype == np.float32
     assert values.reshape(2, 2, 2).tolist() == [[[1, -2], [3, -4]], [[5, -6], [7, -8]]]
     meta.mv_size = 1
     try:

@@ -327,7 +327,7 @@ Not counted in the §0 element scoreboard. test1–test5 and `deepstream-app` ar
 | `reference_apps` Service Maker analytics (flow + pipeline) | `progress · partial` | — | cpu | #443 both `pyservicemaker_sample_apps` analytics apps; EOS ctest, not an unmodified stock build |
 | Service Maker C++ samples | `progress · partial` | — | cpu | #444 `src/service-maker`, not `reference_apps`; EOS ctest, not an unmodified stock build |
 | Service Maker Python flow / pipeline | `progress · partial` | — | cpu | #445 EOS ctest; not an unmodified stock build |
-| `deepstream_python_apps` | `progress · partial` | L | gpu | #446 harness injects a caps hook and a fake `cuda.bindings`; #764 #765 #766 #767 |
+| `deepstream_python_apps` | `done · full` | L | gpu | #907 [all 18 apps pass on AMD; NVIDIA backend unsupported](parity/DEEPSTREAM-PYTHON-APPS.md); #764 #765 #766 #767 |
 | `deepstream-appsrc-cuda-test` | `progress · partial` | — | gpu | #448 #710 source re-linked and EOS signal added; #754 #756 #759 |
 | `deepstream-ipc-test` | `progress · partial` | — | gpu | #449 source forces `file-loop=false`; #753 #759 |
 | `deepstream-dewarper-test` | `progress · partial` | — | gpu | #450 source accepts `memory:VAMemory`; #752 #759 |

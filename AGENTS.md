@@ -59,4 +59,7 @@ Spec `docs/SPEC.md` · boundary `docs/audit/CLOSED-SET.md` · meta model
 `docs/research/contracts/META-MODEL.md` · ABI rules `docs/research/TEST-ABI-SPEC.md`
 · review checklist `docs/research/REVIEW-CHECKLISTS.md` · ask-the-architect: open an
 issue labeled `a8` — do not improvise contract questions.
+Python app conformance: `skills/deepstream-python-apps` (RTX + Tailnet RX 7900 XT
+hosts, project-local OpenCV/CuPy setup, clean host environment). Do not park
+Python examples just because the login shell lacks these dependencies.
 Board sync: `skills/github-project-sync` · project [users/grimen/projects/4](https://github.com/users/grimen/projects/4).

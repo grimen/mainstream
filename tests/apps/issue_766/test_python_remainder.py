@@ -9,6 +9,7 @@ No caps hook and no bootstrap injector. Decode uses the RX 7900 XT.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import re
 import select
@@ -22,10 +23,7 @@ from pathlib import Path
 
 MARKER = "ISSUE_766_PYTHON_REMAINDER"
 PIN = "8ad0349ed7a496fae35ebb21c350641727070b89"
-HIP_LINE = (
-    "MAINSTREAM_HIP name=AMD Radeon RX 7900 XT arch=gfx1100 "
-    "pciDeviceID=0x744c integrated=0"
-)
+HIP_LINE = "MAINSTREAM_HIP name=AMD Radeon RX 7900 XT arch=gfx1100 pciDeviceID=0x744c integrated=0"
 RTSP_PORT = 18554
 CLIP_BUFFERS = 32
 
@@ -42,16 +40,16 @@ def assert_render_node() -> None:
         pci = int((device / "device").read_text().strip(), 16)
     except OSError as exc:
         fail(f"renderD128 is not the RX 7900 XT: {exc}")
-    if vendor != 0x1002 or pci != 0x744c:
+    if vendor != 0x1002 or pci != 0x744C:
         fail(f"renderD128 is {vendor:#x}:{pci:#x}, want 1002:744c")
 
 
-def resolve_apps(build: Path, explicit: str | None) -> Path:
+def resolve_apps(repo: Path, build: Path, explicit: str | None) -> Path:
     if explicit:
         root = Path(explicit).resolve()
     else:
         env = os.environ.get("DEEPSTREAM_PYTHON_APPS")
-        root = Path(env).resolve() if env else build / "deepstream_python_apps"
+        root = Path(env).resolve() if env else repo / "examples/nvidia/deepstream_python_apps"
     script = root / "apps/common/platform_info.py"
     if not script.is_file():
         fail(f"pinned deepstream_python_apps checkout missing: {script}")
@@ -75,11 +73,12 @@ def child_env(repo: Path, build: Path, apps: Path, work: Path) -> dict[str, str]
         "MAINSTREAM_CPU_NVMM_ALIAS",
         "DISPLAY",
         "WAYLAND_DISPLAY",
+        "LD_PRELOAD",
     ):
         env.pop(key, None)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
-    env["PYTHONPATH"] = os.pathsep.join((str(work), str(repo / "src/bindings"), str(apps)))
+    env["PYTHONPATH"] = os.pathsep.join((str(repo / "src/bindings"), str(apps)))
     env["GST_PLUGIN_PATH"] = os.pathsep.join(
         [str(build / "gst-plugins"), env.get("GST_PLUGIN_PATH", "")]
     )
@@ -187,19 +186,6 @@ def prepare(repo: Path, work: Path) -> None:
         "dstest1_pgie_config.txt",
     ):
         shutil.copyfile(fixture, work / name)
-    shutil.copyfile(repo / "tests/bindings/pyds_cv2_compat.py", work / "cv2.py")
-    with (work / "cv2.py").open("a", encoding="utf-8") as handle:
-        handle.write(
-            "\nINTER_LINEAR = 1\n"
-            "def resize(src, dsize, dst=None, fx=0, fy=0, interpolation=INTER_LINEAR):\n"
-            "    image = np.asarray(src)\n"
-            "    width, height = int(dsize[0]), int(dsize[1])\n"
-            "    if width < 1 or height < 1 or image.size == 0:\n"
-            "        raise ValueError('resize size')\n"
-            "    y = np.linspace(0, image.shape[0] - 1, height).astype(np.intp)\n"
-            "    x = np.linspace(0, image.shape[1] - 1, width).astype(np.intp)\n"
-            "    return np.ascontiguousarray(image[y][:, x])\n"
-        )
 
 
 def start_rtsp(mp4: Path, port: int) -> subprocess.Popen[str]:
@@ -264,7 +250,9 @@ def stop_rtsp(proc: subprocess.Popen[str] | None) -> None:
         proc.wait(timeout=5)
 
 
-def run_until(argv: list[str], cwd: Path, env: dict[str, str], timeout: int, pattern: re.Pattern[str]) -> str:
+def run_until(
+    argv: list[str], cwd: Path, env: dict[str, str], timeout: int, pattern: re.Pattern[str]
+) -> str:
     """Stop a live RTSP input once every clip frame has been probed.
 
     The stock app sets live-source for rtsp://. The finite media's EOS does
@@ -318,6 +306,18 @@ def run_until(argv: list[str], cwd: Path, env: dict[str, str], timeout: int, pat
     return output
 
 
+APP_PROBES = {
+    "redaction": (
+        r"Frame Number=\s*\d+ Number of Objects=\s*\d+ Face_count=\s*\d+ Person_count=\s*\d+",
+    ),
+    "segmask": (r"Frame Number=\s*\d+ Number of Objects=\s*\d+",),
+    "rtsp-in-rtsp-out": (
+        r"Launched RTSP Streaming",
+        rf"Frame Number=\s*{CLIP_BUFFERS - 1}\b",
+    ),
+}
+
+
 def check(name: str, output: str) -> None:
     if "pyds_va_caps_hook" in output or "MAINSTREAM_PYDS_BOOTSTRAP_HOOK" in output:
         fail(f"{name} output shows a caps hook or bootstrap hook")
@@ -333,16 +333,11 @@ def check(name: str, output: str) -> None:
         fail(f"{name} did not query the RX 7900 XT:\n{output[-2000:]}")
     if "integrated=1" in output.split("Is it Integrated GPU?")[-1][:80]:
         fail(f"{name} reported an integrated GPU:\n{output[-1500:]}")
-    if name == "rtsp-in-rtsp-out":
-        if "Launched RTSP Streaming" not in output:
-            fail(f"{name} did not start its RTSP server:\n{output[-2000:]}")
-        if not re.search(rf"Frame Number=\s*{CLIP_BUFFERS - 1}\b", output):
-            fail(f"{name} did not read the whole RTSP clip:\n{output[-2000:]}")
-    else:
-        if "End-of-stream" not in output:
-            fail(f"{name} did not reach EOS:\n{output[-2000:]}")
-        if not re.search(r"Frame Number=\s*\d+", output):
-            fail(f"{name} did not print a frame:\n{output[-2000:]}")
+    for pattern in APP_PROBES[name]:
+        if not re.search(pattern, output):
+            fail(f"{name} missing functional probe {pattern!r}:\n{output[-2500:]}")
+    if name != "rtsp-in-rtsp-out" and "End-of-stream" not in output:
+        fail(f"{name} did not reach EOS:\n{output[-2000:]}")
 
 
 def main() -> int:
@@ -357,11 +352,13 @@ def main() -> int:
     if not (build / "gst-plugins").is_dir():
         fail(f"plugins missing: {build / 'gst-plugins'}")
     assert_render_node()
-    apps = resolve_apps(build, args.apps) / "apps"
+    apps = resolve_apps(repo, build, args.apps) / "apps"
     scripts = {
-        "redaction": apps / "deepstream-imagedata-multistream-redaction/deepstream_imagedata-multistream_redaction.py",
+        "redaction": apps
+        / "deepstream-imagedata-multistream-redaction/deepstream_imagedata-multistream_redaction.py",
         "segmask": apps / "deepstream-segmask/deepstream_segmask.py",
-        "rtsp-in-rtsp-out": apps / "deepstream-rtsp-in-rtsp-out/deepstream_test1_rtsp_in_rtsp_out.py",
+        "rtsp-in-rtsp-out": apps
+        / "deepstream-rtsp-in-rtsp-out/deepstream_test1_rtsp_in_rtsp_out.py",
     }
     for name, script in scripts.items():
         if not script.is_file():
@@ -397,6 +394,9 @@ def main() -> int:
             }
             for app, argv in jobs.items():
                 if args.only and app != args.only:
+                    continue
+                if app in {"redaction", "segmask"} and importlib.util.find_spec("cv2") is None:
+                    print(f"SKIP {app}: real OpenCV (cv2) is unavailable", flush=True)
                     continue
                 if app == "rtsp-in-rtsp-out":
                     server = start_rtsp(clip, RTSP_PORT)

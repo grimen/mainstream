@@ -11,7 +11,6 @@ This is not a CUDA runtime.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import os
 import subprocess
 import sys
@@ -27,11 +26,11 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
-def find_apps(build: Path) -> Path:
+def find_apps(repo: Path, build: Path) -> Path:
     env = os.environ.get("DEEPSTREAM_PYTHON_APPS")
     if env and (Path(env) / "apps/common/platform_info.py").is_file():
         return Path(env)
-    linked = build / "deepstream_python_apps"
+    linked = repo / "examples/nvidia/deepstream_python_apps"
     if (linked / "apps/common/platform_info.py").is_file():
         return linked
     dest = build / "deepstream_python_apps"
@@ -93,7 +92,7 @@ def main() -> int:
     args = parser.parse_args()
     repo = args.repo.resolve()
     build = args.build.resolve()
-    apps = find_apps(build)
+    apps = find_apps(repo, build)
     discrete = ask(repo, apps, "0")
     integrated = ask(repo, apps, "1")
     if "integrated=0" not in discrete:

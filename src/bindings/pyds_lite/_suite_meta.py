@@ -153,7 +153,7 @@ class NvDsOpticalFlowMeta(_schema._View):
 
 
 def get_optical_flow_vectors(meta):
-    """Return the public NvOFFlowVector short-pair grid as a NumPy copy.
+    """Return the public NvOFFlowVector short-pair grid as float32 NumPy data.
 
     The stock optical-flow probe casts every frame user meta and only catches
     StopIteration. A parked GstBuffer wrapper is not a flow grid; stop the
@@ -177,7 +177,7 @@ def get_optical_flow_vectors(meta):
     ptr = _lib().schema_optical_flow_data(_impl.get_ptr(view))
     if n and not ptr:
         raise ValueError("optical-flow vector pointer is null")
-    return np.frombuffer(ctypes.string_at(ptr, n * 4), dtype=np.int16)
+    return np.frombuffer(ctypes.string_at(ptr, n * 4), dtype=np.int16).astype(np.float32)
 
 
 class NvDsFrameLatencyInfo:
