@@ -1,0 +1,32 @@
+{
+"source": "https://archive.docs.nvidia.com/metropolis/deepstream/9.1/sdk-api/",
+"symbols": {
+"NVDS_PAYLOAD_META": "group__metadata__structures.html#ggafe355a3b337b0ac13e25394dddf6a63fa5bdd1edac6057b19942beb9540620722",
+"NvBufSurfTransform": "group__ds__bbb.html#gab8e0c12fdf8f3e0215a17765b2eed4eb",
+"NvBufSurfTransformAsync": "group__ds__bbb.html#ga353825810bbfe2f54d45f97672c1b77a",
+"NvBufSurfTransformComposite": "group__ds__bbb.html#ga141f3691727f90a6505c23a675530442",
+"NvBufSurfTransformCompositeBlend": "group__ds__bbb.html#ga30737c04cf7ebf543ec4c10f9cb3b3ff",
+"NvBufSurfTransformSyncObjFromFile": "group__ds__bbb.html#gae3af15cfb08b0b8310bc3199f1d3e5ca",
+"NvBufSurfaceAllocate": "group__ds__aaa.html#ga2105527042adb68203fbcadf092db29d",
+"NvBufSurfaceCopy": "group__ds__aaa.html#gafa9ddac38bf79486810cdc0dc6db514c",
+"NvBufSurfaceCreate": "group__ds__aaa.html#ga6a53c9526dbc1588c5374988b11734a8",
+"NvBufSurfaceDestroy": "group__ds__aaa.html#ga86904db18ea24d82ac9ab41a66110637",
+"NvBufSurfaceFromFd": "group__ds__aaa.html#ga182eb800f7c75e0c864e0d9e891dd56a",
+"NvBufSurfaceGetDeviceInfo": "group__ds__aaa.html#gaeb17b87242a14299b288616ebe14a1e2",
+"NvBufSurfaceGetMapParams": "group__ds__aaa.html#ga032c4ad9d35517d88feeaaac4ca7c188",
+"NvBufSurfaceImport": "group__ds__aaa.html#gafce3e86b42c35243ac46fb3067f3e239",
+"NvBufSurfaceMap": "group__ds__aaa.html#ga2f8273f9e80034a976402324b7bfc791",
+"NvBufSurfaceMapCudaBuffer": "group__ds__aaa.html#ga4a84081831e98f96e54a6d1c0224848b",
+"NvBufSurfaceMapEglImage": "group__ds__aaa.html#ga79bc0ba2799c2c26f10e548e88c0e134",
+"NvBufSurfaceMapNvmmBuffer": "group__ds__aaa.html#ga2dc8e6d5993bc854acbadb65e67ed5ff",
+"NvBufSurfaceSyncForCpu": "group__ds__aaa.html#gaa9e60ba1b4b603e6878e2f4f2cb04e3b",
+"NvBufSurfaceSyncForDevice": "group__ds__aaa.html#gac6d2044c396c17d0db8a6ad10bc4fe58",
+"NvBufSurfaceSyncGpuL2CacheForDevice": "group__ds__aaa.html#ga06a510463838df98f22989e01f3ee6d4",
+"NvBufSurfaceUnMap": "group__ds__aaa.html#ga0b4d9a3ff3287a20499fcf82ee49c311",
+"NvDsAnalyticsFrameMeta": "structNvDsAnalyticsFrameMeta.html",
+"NvDsMemoryAllocator": "classNvDsMemoryAllocator.html",
+"NvDsObjectMeta": "group__metadata__structures.html#ga2a45f8035b9e93f4c115d9a665fd25c1",
+"gst_nvds_buffer_pool_get_type": "sources_2includes_2gstnvdsbufferpool_8h.html#a8f22a9db8a5b4522ab5a8486fe2e1617",
+"nvds_log": "group__ee__logging__group.html#ga46c1c121f61d8220cfb49358ef45e021"
+}
+}

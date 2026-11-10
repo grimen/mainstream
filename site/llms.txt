@@ -1,0 +1,130 @@
+# mainstream
+
+> mainstream is a DeepStream-compatible runtime for real-time video analytics, computer vision and AI inference on non-NVIDIA GPUs. It forks the Apache-2.0 DeepStream sources and keeps the API exactly as published (the same `nv*` GStreamer elements, NvDs metadata, `NvBufSurface`, nvinfer config files, NvMOT trackers and `pyds` Python bindings), replacing only the NVIDIA-only layers with open backends: VA-API/DMABUF, HIP and MIGraphX on AMD ROCm today, Intel after 1.0. Status: pre-1.0, Apache-2.0, not affiliated with NVIDIA.
+
+## What it replaces
+
+- CUDA memory → the same `NvBufSurface` API over VA-API / DMABUF, mapped zero-copy into HIP
+- CUDA kernels → HIP kernels (convert, scale, OSD, ROI crop)
+- TensorRT → MIGraphX, loading the ONNX model named in the nvinfer config
+- NVDEC / NVENC → VA-API decode and encode (VCN), with a software fallback
+- Closed tracker libraries → open IOU, SORT, ByteTrack, NvDCF and MaskTracker behind the NvMOT ABI
+
+## What works today (2026-11-10, AMD Radeon RX 7900 XT, gfx1100, ROCm 7.2)
+
+- deepstream_python_apps: all 18 apps pass, unmodified
+- yolo_deepstream: passes, unmodified (stock deepstream-app config, YOLOv4 parser on MIGraphX)
+- DeepStream API surface: 122 of 145 scored features done (84%); 133 of 145 (92%) including partial; 6 in progress, 1 planned, 5 not wrapping (PARITY.md, scored 2026-10-05)
+- NVIDIA sample apps (tracked separately): 2 of 60 done under the unmodified-source bar; 52 in progress, 6 planned
+- Savant: close to full parity with the upstream Savant examples (#911); a YOLO detector module runs with and without nvtracker and its detections match a reference run
+- DeepStream C sample apps: run to completion, but a few still link a CUDA stub, so they are not yet unmodified (#758)
+- Measured: VA→HIP zero-copy import about 1.5 ms per 1080p frame
+- Not yet stress-tested or benchmarked for production
+
+## GPU support
+
+- AMD Radeon RDNA3 (RX 7900 XT/XTX): supported, the test GPU
+- AMD Radeon 780M integrated GPU (gfx1103, Minisforum UM890 Pro): pipeline passes
+- AMD Radeon RDNA4 and AMD Instinct (MI210–MI350): targets, not validated
+- Intel Arc / Xe / Data Center: planned after 1.0 as roadmap phase 6, a full second backend (OpenVINO inference, Level Zero/SYCL compute); only the VA-API memory layer is shared with AMD today
+- NVIDIA: use NVIDIA DeepStream itself; the same app runs there unchanged
+
+## Roadmap
+
+- Levels 0–2 (audit, portable core, first end-to-end): done
+- Level 3, parity: nearly done (122/145 features, 84%)
+- Level 4, I/O and Savant: nearly done; full Savant example parity is required before the first release
+- Level 5, hardening and 1.0: stress tests, leak hunting, Instinct and RDNA4 validation, benchmarks, packages, migration guide, first release
+- Level 6, Intel: after 1.0
+
+## Quickstart
+
+```bash
+git clone --recurse-submodules https://github.com/grimen/mainstream.git && cd mainstream
+sh scripts/bootstrap-dev.sh && sudo sh scripts/install-cpu-deps.sh
+just test
+export GST_PLUGIN_PATH="$PWD/build/gst-plugins"
+```
+
+`GST_PLUGIN_PATH` is the only switch between NVIDIA DeepStream and mainstream.
+
+## Porting notes
+
+- Supply ONNX models instead of TensorRT `.engine` files
+- Port your own CUDA kernels to HIP (`hipify`)
+- TAO encrypted models are not supported; export to ONNX
+- `enable-dla` is ignored with a warning
+
+## Docs
+
+- [README](https://github.com/grimen/mainstream/blob/main/README.md): overview, quickstart, Savant usage, FAQ
+- [Status](https://github.com/grimen/mainstream/blob/main/docs/STATUS.md): one-page current status
+- [Parity scorecard](https://github.com/grimen/mainstream/blob/main/docs/PARITY.md): feature-by-feature parity with DeepStream 9.1
+- [Specification](https://github.com/grimen/mainstream/blob/main/docs/SPEC.md): architecture and seams
+- [License](https://github.com/grimen/mainstream/blob/main/LICENSE): Apache-2.0
+
+## References
+
+- NVIDIA DeepStream: https://github.com/NVIDIA/DeepStream
+- DeepStream: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/index.html
+- deepstream_python_apps: https://github.com/NVIDIA-AI-IOT/deepstream_python_apps
+- yolo_deepstream: https://github.com/NVIDIA-AI-IOT/yolo_deepstream
+- deepstream-app: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_ref_app_deepstream.html
+- pyds: https://github.com/NVIDIA-AI-IOT/deepstream_python_apps/tree/master/bindings
+- Service Maker: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_service_maker_intro.html
+- NvBufSurface: https://github.com/NVIDIA/DeepStream/blob/HEAD/includes/nvbufsurface.h
+- NvDs metadata: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_metadata.html
+- NvMOT: https://github.com/NVIDIA/DeepStream/blob/HEAD/includes/nvdstracker.h
+- NvDCF: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvtracker.html
+- MaskTracker: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvtracker.html
+- nvinfer: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvinfer.html
+- nvstreammux: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvstreammux.html
+- nvtracker: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvtracker.html
+- nvvideoconvert: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvvideoconvert.html
+- nvdsosd: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvdsosd.html
+- nvv4l2decoder: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvvideo4linux2.html
+- nvv4l2h264enc: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvvideo4linux2.html
+- nvmultistreamtiler: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvmultistreamtiler.html
+- nvdsanalytics: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvdsanalytics.html
+- nvmsgbroker: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvmsgbroker.html
+- CUDA: https://developer.nvidia.com/cuda/toolkit
+- TensorRT: https://developer.nvidia.com/tensorrt
+- Triton: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvinferserver.html
+- NVDEC: https://developer.nvidia.com/video-codec-sdk
+- NVENC: https://developer.nvidia.com/video-codec-sdk
+- NVIDIA: https://www.nvidia.com/
+- ROCm: https://rocm.docs.amd.com/
+- HIP: https://rocm.docs.amd.com/projects/HIP/en/latest/
+- MIGraphX: https://rocm.docs.amd.com/projects/AMDMIGraphX/en/latest/
+- hipify: https://github.com/ROCm/HIPIFY
+- VCN: https://en.wikipedia.org/wiki/Video_Core_Next
+- RX 7900 XT: https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7900xt.html
+- Instinct: https://www.amd.com/en/products/accelerators/instinct.html
+- RDNA3: https://en.wikipedia.org/wiki/RDNA_3
+- RDNA4: https://en.wikipedia.org/wiki/RDNA_4
+- gfx1100: https://llvm.org/docs/AMDGPUUsage.html#processors
+- Radeon 780M: https://www.amd.com/en/products/processors/laptop/ryzen/8000-series/amd-ryzen-9-8945hs.html
+- gfx1103: https://llvm.org/docs/AMDGPUUsage.html#processors
+- UM890 Pro: https://www.minisforum.com/products/minisforum-um890-pro
+- AMD: https://www.amd.com/en/products/graphics/desktops/radeon.html
+- OpenVINO: https://docs.openvino.ai/
+- Level Zero: https://oneapi-src.github.io/level-zero-spec/
+- SYCL: https://www.khronos.org/sycl/
+- Arc: https://www.intel.com/content/www/us/en/products/details/discrete-gpus/arc.html
+- Intel: https://www.intel.com/content/www/us/en/products/details/discrete-gpus/arc.html
+- VA-API: https://github.com/intel/libva
+- libva: https://github.com/intel/libva
+- DMABUF: https://docs.kernel.org/driver-api/dma-buf.html
+- Mesa: https://www.mesa3d.org/
+- GStreamer: https://gstreamer.freedesktop.org/
+- gst-libav: https://gstreamer.freedesktop.org/modules/gst-libav.html
+- ONNX: https://onnx.ai/
+- CuPy: https://docs.cupy.dev/en/stable/install.html#using-cupy-on-amd-gpu-experimental
+- ZLUDA: https://github.com/vosen/ZLUDA
+- Savant: https://github.com/insight-platform/Savant
+- CTest: https://cmake.org/cmake/help/latest/manual/ctest.1.html
+- Apache-2.0: https://www.apache.org/licenses/LICENSE-2.0
+- IOU: https://ieeexplore.ieee.org/document/8078516
+- SORT: https://arxiv.org/abs/1602.00763
+- ByteTrack: https://arxiv.org/abs/2110.06864
+- YOLOv4: https://arxiv.org/abs/2004.10934
