@@ -15,6 +15,9 @@
  *
  * IPlugin stand-in: same custom-lib-path, optional NvDsInferPluginFactoryRuntimeGet
  * (HIP vtable, not TensorRT) / NvDsInferHipPluginEnqueue / InitializeInputLayers.
+ *
+ * mainstream patch #909: propagate classifier labels to object display text.
+ * Rebase record: patches/issue-909-classifier-display-text.md.
  */
 #include "nvinfer_engine.h"
 
@@ -479,7 +482,8 @@ gboolean nvinfer_tensor_meta_fill(const NvInferCfg *cfg, NvInferTensorPool *pool
         }
         layer->dataType = FLOAT;
         layer->bindingIndex = i;
-        layer->layerName = g_strdup(layer_out->name && layer_out->name[0] ? layer_out->name : "output");
+        layer->layerName =
+            g_strdup(layer_out->name && layer_out->name[0] ? layer_out->name : "output");
         if (layer_out->device && cfg->disable_output_host_copy) {
 #ifdef MAINSTREAM_HAVE_HIP
             void *dev = NULL;
@@ -843,8 +847,8 @@ void nvinfer_engine_note_preprocess_consumption(const float *tensor, int device,
     if (device && tensor && nfloat) {
 #ifdef MAINSTREAM_HAVE_HIP
         hold = g_malloc(nfloat * sizeof(float));
-        if (!hold || hipMemcpy(hold, tensor, nfloat * sizeof(float), hipMemcpyDeviceToHost) !=
-                         hipSuccess) {
+        if (!hold ||
+            hipMemcpy(hold, tensor, nfloat * sizeof(float), hipMemcpyDeviceToHost) != hipSuccess) {
             g_free(hold);
             hold = NULL;
             hp = NULL;
@@ -870,7 +874,8 @@ void nvinfer_engine_note_preprocess_consumption(const float *tensor, int device,
              "\"shape\":\"%s\",\"source_id\":%u,\"frame_num\":%u,\"pts\":%" G_GUINT64_FORMAT ","
              "\"roi\":[%.2f,%.2f,%.2f,%.2f],\"slice_hash\":\"%016llx\",\"boxes\":[%s]}",
              gie_id, input_tensor_meta ? 1 : 0, tensor_name ? tensor_name : "", shape_s, source_id,
-             frame_num, pts, roi_left, roi_top, roi_width, roi_height, (unsigned long long)hash, boxes);
+             frame_num, pts, roi_left, roi_top, roi_width, roi_height, (unsigned long long)hash,
+             boxes);
     evidence_line(line);
 }
 
@@ -1762,8 +1767,8 @@ static void parse_custom(NvInferEngine *e, const ProviderTensor *outs, int32_t n
     net_h = e->cfg.infer_h > 0 ? (unsigned)e->cfg.infer_h : (unsigned)(frame_h > 0 ? frame_h : 0);
     net_c = e->cfg.infer_c > 0 ? (unsigned)e->cfg.infer_c : 3;
     int keep = 0;
-    gboolean parsed = nvinfer_custom_parse_bbox(e->parse_bbox_func, layers, n_layers, &e->cfg, net_w,
-                                                net_h, net_c, &objs, &nobj);
+    gboolean parsed = nvinfer_custom_parse_bbox(e->parse_bbox_func, layers, n_layers, &e->cfg,
+                                                net_w, net_h, net_c, &objs, &nobj);
     if (!parsed) {
         GST_ERROR("nvinfer: custom bbox parse failed; skip bbox decode (no built-in fallback)");
     }
@@ -1907,6 +1912,9 @@ static void attach_classifier_to_obj(NvInferEngine *e, NvDsObjectMeta *obj, NvDs
         g_snprintf(li->result_label, MAX_LABEL_SIZE, "%d", best);
     nvds_add_label_info_meta_to_classifier(cm, li);
     nvds_add_classifier_meta_to_object(obj, cm);
+    g_strlcpy(obj->obj_label, li->result_label, MAX_LABEL_SIZE);
+    g_free(obj->text_params.display_text);
+    obj->text_params.display_text = g_strdup(li->result_label);
 }
 
 static void parse_custom_classifier(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out,
@@ -1954,6 +1962,11 @@ static void parse_custom_classifier(NvInferEngine *e, const ProviderTensor *outs
                     nvds_add_label_info_meta_to_classifier(cm, li);
                 }
                 nvds_add_classifier_meta_to_object(target, cm);
+                if (attrs[0].label[0]) {
+                    g_strlcpy(target->obj_label, attrs[0].label, MAX_LABEL_SIZE);
+                    g_free(target->text_params.display_text);
+                    target->text_params.display_text = g_strdup(attrs[0].label);
+                }
             }
         }
         else if (frame) {
@@ -2059,8 +2072,10 @@ static gboolean run_preprocessed(NvInferEngine *e, float *inbuf, int in_device, 
     ProviderTensor ins[2];
     int64_t sh[8];
     const int S = e->bound_seq;
-    static const char *names4[] = {"images", "data", "input", "input.1", "input_1", "input_1:0", "A", NULL};
-    static const char *names5[] = {"input_rgb", "images", "data", "input", "input.1", "input_1", "input_1:0", "A", NULL};
+    static const char *names4[] = {"images",  "data",      "input", "input.1",
+                                   "input_1", "input_1:0", "A",     NULL};
+    static const char *names5[] = {"input_rgb", "images",    "data", "input", "input.1",
+                                   "input_1",   "input_1:0", "A",    NULL};
     const char **names = S > 0 ? names5 : names4;
     size_t elems;
 
@@ -2144,8 +2159,7 @@ static gboolean run_preprocessed(NvInferEngine *e, float *inbuf, int in_device, 
 write_raw_input:
     if (e->cfg.input_tensor_meta)
         g_preprocess_provider_runs++;
-    if (e->cfg.raw_output_file_write &&
-        !raw_output_layer(e, &ins[0], elems * sizeof(float))) {
+    if (e->cfg.raw_output_file_write && !raw_output_layer(e, &ins[0], elems * sizeof(float))) {
         if (*outs)
             provider_outputs_release(e->ctx, *outs);
         *outs = NULL;
@@ -2192,8 +2206,7 @@ static int nvinfer_write_engine_file(const NvInferEngine *e)
 static NvInferEngine *engine_finish_open(NvInferEngine *e, int C, int H, int W)
 {
     if (e->cfg.tensor_meta_pool_size > 0)
-        e->tensor_pool =
-            nvinfer_tensor_pool_new(e->cfg.tensor_meta_pool_size, e->cfg.auto_inc_mem);
+        e->tensor_pool = nvinfer_tensor_pool_new(e->cfg.tensor_meta_pool_size, e->cfg.auto_inc_mem);
     if (e->ctx && e->prog) {
         const char *tgt = provider_compile_target();
         if (tgt && tgt[0])
@@ -2504,8 +2517,8 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
      * mainstream change (#457): a rank-5 sequence input already has its
      * compile shape. Deferring it lands in the 4D first-tensor path and the
      * 5D run fails. Rebase record: patches/issue-457-nvinfer-sequence-compile.patch */
-    int defer_hw = e->cfg.input_tensor_meta && e->cfg.infer_h <= 0 && e->cfg.infer_w <= 0
-                   && e->shape_len != 5;
+    int defer_hw =
+        e->cfg.input_tensor_meta && e->cfg.infer_h <= 0 && e->cfg.infer_w <= 0 && e->shape_len != 5;
     if (e->cfg.infer_c <= 0)
         e->cfg.infer_c = C;
     if (!defer_hw) {
@@ -2807,7 +2820,8 @@ static void parse_segmentation(NvInferEngine *e, const ProviderTensor *outs, int
 }
 
 static void parse_instance_masks(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out,
-                                 int frame_w, int frame_h, NvDsFrameMeta *frame, NvDsBatchMeta *batch)
+                                 int frame_w, int frame_h, NvDsFrameMeta *frame,
+                                 NvDsBatchMeta *batch)
 {
     NvInferHostLayer *layers = NULL;
     void **holds = NULL;
@@ -2871,7 +2885,7 @@ static void parse_instance_masks(NvInferEngine *e, const ProviderTensor *outs, i
  * class in frame pixels. The MIGraphX provider renames outputs, so the gate
  * is the element count. Other type-100 models without that output are unchanged. */
 static void attach_type100_detections(NvInferEngine *e, const ProviderTensor *outs, int32_t n,
-                                     NvDsFrameMeta *frame, NvDsBatchMeta *batch)
+                                      NvDsFrameMeta *frame, NvDsBatchMeta *batch)
 {
     int i;
     if (!e || e->cfg.network_type != 100 || !outs || n <= 0 || !frame || !batch)
@@ -3014,11 +3028,12 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
             /* mainstream change (#460): fill image_shape even when the .so
              * exports no enqueue symbol. A false return fails the infer only
              * for a loaded enqueue plugin. */
-            init_ok = nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
-                                                 (unsigned)W, (unsigned)H, (unsigned)C);
+            init_ok =
+                nvinfer_plugin_init_inputs(e->plugin, e->cfg.batch_size ? e->cfg.batch_size : 1u,
+                                           (unsigned)W, (unsigned)H, (unsigned)C);
             if (nvinfer_plugin_loaded(e->plugin) &&
-                (!init_ok || !nvinfer_plugin_process_tensor(e->plugin, inbuf, in_dev, plugin_shape, 4,
-                                                            &plugin_input))) {
+                (!init_ok || !nvinfer_plugin_process_tensor(e->plugin, inbuf, in_dev, plugin_shape,
+                                                            4, &plugin_input))) {
                 if (!e->bound_tensor)
                     release_inbuf(inbuf, in_dev);
                 nvinfer_engine_set_fail_reason(e, "input plugin rejected the tensor");
@@ -3043,7 +3058,8 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
             return FALSE;
         }
         if (!nvinfer_cfg_select_outputs(&e->cfg, outs, n_out, &selected, &n_selected)) {
-            nvinfer_engine_set_fail_reason(e, "configured output-blob-names missing from model outputs");
+            nvinfer_engine_set_fail_reason(
+                e, "configured output-blob-names missing from model outputs");
             GST_ERROR("nvinfer: configured output-blob-names missing from model outputs");
             if (outs && e->ctx)
                 provider_outputs_release(e->ctx, outs);

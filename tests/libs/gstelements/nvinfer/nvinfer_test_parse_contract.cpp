@@ -110,3 +110,28 @@ extern "C" bool NvDsInferParseCustomMixed(std::vector<NvDsInferLayerInfo> const 
 CHECK_CUSTOM_PARSE_FUNC_PROTOTYPE(NvDsInferParseCustomRecord);
 CHECK_CUSTOM_PARSE_FUNC_PROTOTYPE(NvDsInferParseCustomNetBox);
 CHECK_CUSTOM_PARSE_FUNC_PROTOTYPE(NvDsInferParseCustomMixed);
+
+extern "C" bool NvDsInferClassiferParseCustomRecord(
+    std::vector<NvDsInferLayerInfo> const &outputLayersInfo,
+    NvDsInferNetworkInfo const &networkInfo, float classifierThreshold,
+    std::vector<NvDsInferAttribute> &attrList, std::string &descString)
+{
+    (void)classifierThreshold;
+    (void)attrList;
+    (void)descString;
+    g_rec.calls++;
+    g_rec.n_layers = (int)outputLayersInfo.size();
+    for (size_t i = 0; i < outputLayersInfo.size() && i < NVINFER_TEST_REC_MAX_LAYERS; i++) {
+        const auto &layer = outputLayersInfo[i];
+        NvInferTestParseLayer &r = g_rec.layers[i];
+        r.data_type = (int)layer.dataType;
+        r.first = layer.buffer ? (layer.dataType == INT32 ? (float)((const int *)layer.buffer)[0]
+                                                          : ((const float *)layer.buffer)[0])
+                               : -1.f;
+        strncpy(r.name, layer.layerName ? layer.layerName : "", sizeof r.name - 1);
+    }
+    g_rec.net_w = networkInfo.width;
+    g_rec.net_h = networkInfo.height;
+    g_rec.net_c = networkInfo.channels;
+    return true;
+}

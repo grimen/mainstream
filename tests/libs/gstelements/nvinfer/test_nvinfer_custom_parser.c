@@ -297,6 +297,8 @@ static void test_custom_classifier_parser(void)
         CHECK(li && li->result_class_id == 3 && near_f(li->result_prob, 0.9f) &&
                   strcmp(li->result_label, "sedan") == 0,
               "custom parser attribute reaches classifier label metadata");
+        CHECK(obj->text_params.display_text && strcmp(obj->text_params.display_text, "sedan") == 0,
+              "secondary classifier result reaches object display text");
         nvds_destroy_batch_meta(batch);
         nvinfer_engine_close(eng);
     }

@@ -456,6 +456,44 @@ static void test_gst_letterbox_config(void)
     rmdir(dir);
 }
 
+static void test_classifier_integer_tokens(void)
+{
+    void *h = NULL, *fn = NULL;
+    NvInferCfg cfg;
+    NvInferClassifierAttr *attrs = NULL;
+    int n = -1;
+    static float confidence[6] = {0.9f, 0.9f, 0.9f, 0.9f, 0.9f, 0.9f};
+    static float tokens[6] = {0.f, 1.f, 2.f, 3.f, 4.f, 5.f};
+    static float logits[6] = {0.f, 0.f, 0.f, 4.f, 0.f, 0.f};
+    static const int64_t shape[] = {1, 6};
+    NvInferHostLayer layers[3] = {
+        {"conf", confidence, shape, 2},
+        {"idx", tokens, shape, 2},
+        {"logits", logits, shape, 2},
+    };
+
+    CHECK(nvinfer_custom_parser_open(NVINFER_TEST_CONTRACT_LIB,
+                                     "NvDsInferClassiferParseCustomRecord", &h, &fn),
+          "open classifier record parser");
+    if (!fn)
+        return;
+    nvinfer_cfg_init(&cfg);
+    g_reset();
+    CHECK(nvinfer_custom_parse_classifier(fn, layers, 3, &cfg, 24, 16, 3, &attrs, &n),
+          "classifier parser returns TRUE");
+    const NvInferTestParseRecord *r = g_rec();
+    CHECK(r->calls == 1 && r->n_layers == 3, "classifier received all layers");
+    CHECK(r->layers[0].data_type == 0 && near_f(r->layers[0].first, 0.9f),
+          "confidence tensor remains FLOAT");
+    CHECK(r->layers[1].data_type == 3 && near_f(r->layers[1].first, 0.f),
+          "discrete token tensor is converted to INT32");
+    CHECK(r->layers[2].data_type == 0 && near_f(r->layers[2].first, 0.f),
+          "integer-valued logits remain FLOAT");
+    CHECK(n == 0 && attrs == NULL, "record parser returns no classifier attributes");
+    g_free(attrs);
+    nvinfer_custom_parser_close(h);
+}
+
 int main(int argc, char **argv)
 {
     void *h;
@@ -474,6 +512,7 @@ int main(int argc, char **argv)
         return 1;
 
     test_layer_dims_drop_batch();
+    test_classifier_integer_tokens();
     test_netbox_scaled_to_frame();
     test_mixed_output(4);
     test_mixed_output(2);

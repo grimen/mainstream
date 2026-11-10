@@ -1,0 +1,21 @@
+{
+  "source_pin": "b5363fa47b5539e5c768dcf61065426edd1478a9",
+  "input_root": "tests/fixtures/issue_474",
+  "variants": {
+    "c_classifier": {"issue": 875, "source": "apps/tao_classifier/deepstream_clas_app.c", "kind": "c_simple", "binary": "ds-tao-classifier", "config": "cls_pgie.txt", "oracle": "tensor", "tensor_layer": "scores", "expected_values": [0.05, 0.95], "labels": ["other", "vehicle"], "expected": "vehicle"},
+    "c_detection": {"issue": 876, "source": "apps/tao_detection/deepstream_det_app.c", "kind": "c_simple", "binary": "ds-tao-detection", "config": "det_pgie.txt", "oracle": "video", "artifact": "out.mp4"},
+    "c_segmentation": {"issue": 877, "source": "apps/tao_segmentation/deepstream_seg_app.c", "kind": "c_simple", "binary": "ds-tao-segmentation", "config": "seg_pgie.txt", "oracle": "video", "artifact": "out.mp4"},
+    "c_mdx": {"issue": 878, "source": "apps/tao_others/deepstream-mdx-perception-app/deepstream_mdx_perception_app.c", "kind": "c_mdx", "binary": "deepstream-mdx-perception-app", "config": "c_mdx.txt", "oracle": "kitti", "expected": "other"},
+    "c_nvocdr": {"issue": 879, "source": "apps/tao_others/deepstream-nvocdr-app/deepstream_nvocdr_app.cpp", "kind": "unsupported", "reason": "Requires the separate nvOCDR Triton model repository and running OCR inference service; no open standalone backend is shipped by this application."},
+    "c_pose": {"issue": 880, "source": "apps/tao_others/deepstream-pose-classification/deepstream_pose_classification_app.cpp", "kind": "c_pose", "binary": "deepstream-pose-classification-app", "config": "pose.yml", "oracle": "tensor", "tensor_layer": "logits", "tensor_batches": 1, "expected_values": [0.0, 0.0, 0.0, 4.0, 0.0, 0.0], "labels": ["sitting_down", "getting_up", "sitting", "standing", "walking", "jumping"], "expected": "standing"},
+    "c_preprocessing": {"issue": 881, "source": "apps/tao_others/deepstream_custom_preprocessing_app/nvdspreprocess_lib/nvdspreprocess_lib.cpp", "kind": "unsupported", "reason": "The canonical library builds roi_conversion.cu with nvcc and CUDA-only APIs. Mainstream has no HIP implementation of that custom ROI conversion library."},
+    "c_lpr": {"issue": 882, "source": "apps/tao_others/deepstream_lpr_app/deepstream_lpr_app.cpp", "kind": "c_lpr", "binary": "deepstream-lpr-app", "config": "c_lpr.yml", "oracle": "plate", "expected": "ABC123"},
+    "py_detection": {"issue": 883, "source": "pysm-apps/tao_detection/deepstream_det_app.py", "kind": "python", "config": "py_detection.yml", "oracle": "video", "artifact": "pysm_det_output.mp4"},
+    "py_instance": {"issue": 883, "source": "pysm-apps/tao_detection/deepstream_det_app.py", "kind": "python", "config": "py_instance.yml", "oracle": "video", "artifact": "pysm_det_output.mp4", "show_mask": true},
+    "py_segmentation": {"issue": 884, "source": "pysm-apps/tao_segmentation/deepstream_seg_app.py", "kind": "python", "config": "py_segmentation.yml", "oracle": "video", "artifact": "pysm_seg_output.mp4", "semantic": true},
+    "py_mdx": {"issue": 885, "source": "pysm-apps/tao_others/deepstream-mdx-perception-app/deepstream_mdx_perception_app.py", "kind": "python", "config": "py_mdx.yml", "oracle": "video", "artifact": "pysm_mdx_output.mp4"},
+    "py_nvocdr": {"issue": 886, "source": "pysm-apps/tao_others/deepstream-nvocdr-app/deepstream_nvocdr_app.py", "kind": "unsupported", "reason": "Requires the separate nvOCDR Triton model repository and running OCR inference service; no open standalone backend is shipped by this application."},
+    "py_pose": {"issue": 887, "source": "pysm-apps/tao_others/deepstream-pose-classification/deepstream_pose_classification_app.py", "kind": "python", "config": "pose.yml", "oracle": "tensor", "tensor_layer": "logits", "tensor_batches": 1, "expected_values": [0.0, 0.0, 0.0, 4.0, 0.0, 0.0], "labels": ["sitting_down", "getting_up", "sitting", "standing", "walking", "jumping"], "expected": "standing"},
+    "py_lpr": {"issue": 888, "source": "pysm-apps/tao_others/deepstream_lpr_app/deepstream_lpr_app.py", "kind": "python", "config": "py_lpr.yml", "oracle": "video", "artifact": "py_lpr.mp4"}
+  }
+}

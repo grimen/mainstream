@@ -11,6 +11,7 @@
 #include "nvinfer_custom_parse_abi.h"
 
 #include <dlfcn.h>
+#include <cmath>
 #include <cstdlib>
 #include <string.h>
 
@@ -146,6 +147,19 @@ gboolean nvinfer_custom_parse_bbox(void *func, const NvInferHostLayer *host, int
     return TRUE;
 }
 
+static gboolean classifier_integer_layer_name(const char *name)
+{
+    static const char *const names[] = {"idx",    "index", "indices", "token",
+                                        "tokens", "label", "labels",  "outputstr"};
+    if (!name)
+        return FALSE;
+    for (const char *candidate : names) {
+        if (g_ascii_strcasecmp(name, candidate) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
 gboolean nvinfer_custom_parse_classifier(void *func, const NvInferHostLayer *host, int n_layers,
                                          const NvInferCfg *cfg, unsigned net_w, unsigned net_h,
                                          unsigned net_c, NvInferClassifierAttr **out_attrs,
@@ -159,6 +173,7 @@ gboolean nvinfer_custom_parse_classifier(void *func, const NvInferHostLayer *hos
         return FALSE;
 
     std::vector<NvDsInferLayerInfo> layers((size_t)n_layers);
+    std::vector<std::vector<int>> integer_layers((size_t)n_layers);
     for (int i = 0; i < n_layers; i++) {
         NvDsInferLayerInfo &info = layers[(size_t)i];
         memset(&info, 0, sizeof info);
@@ -175,9 +190,8 @@ gboolean nvinfer_custom_parse_classifier(void *func, const NvInferHostLayer *hos
                 nsample = (int)NVDSINFER_MAX_DIMS;
             info.inferDims.numDims = (unsigned)nsample;
             for (int d = 0; d < nsample; d++) {
-                unsigned v = host[i].shape && host[i].shape[d + 1] > 0
-                                 ? (unsigned)host[i].shape[d + 1]
-                                 : 1;
+                unsigned v =
+                    host[i].shape && host[i].shape[d + 1] > 0 ? (unsigned)host[i].shape[d + 1] : 1;
                 info.inferDims.d[d] = v;
                 nelem *= v;
             }
@@ -186,6 +200,28 @@ gboolean nvinfer_custom_parse_classifier(void *func, const NvInferHostLayer *hos
         info.bindingIndex = i;
         info.layerName = host && host[i].name ? host[i].name : "output";
         info.buffer = host ? const_cast<void *>(host[i].data) : NULL;
+
+        if (info.buffer && nelem >= 3) {
+            const float *values = static_cast<const float *>(info.buffer);
+            bool discrete = false;
+            bool integral = true;
+            for (unsigned j = 0; j < nelem; j++) {
+                if (!std::isfinite(values[j]) ||
+                    std::fabs(values[j] - std::round(values[j])) > 1e-3f) {
+                    integral = false;
+                    break;
+                }
+                if (values[j] < 0.f || values[j] > 1.f)
+                    discrete = true;
+            }
+            if (integral && discrete && classifier_integer_layer_name(info.layerName)) {
+                integer_layers[(size_t)i].resize(nelem);
+                for (unsigned j = 0; j < nelem; j++)
+                    integer_layers[(size_t)i][j] = (int)std::lround(values[j]);
+                info.dataType = INT32;
+                info.buffer = integer_layers[(size_t)i].data();
+            }
+        }
     }
     NvDsInferNetworkInfo net{};
     net.width = net_w;
@@ -355,7 +391,7 @@ gboolean nvinfer_custom_parse_segmentation(void *func, const NvInferHostLayer *h
     classes = cfg->num_classes ? cfg->num_classes : 1;
     map_n = (size_t)net_w * (size_t)net_h;
     cmap = g_new0(int, map_n);
-    pmap = g_new0(float, map_n * (size_t)classes);
+    pmap = g_new0(float, map_n *(size_t)classes);
     pmap_owned = pmap;
     net.width = net_w;
     net.height = net_h;

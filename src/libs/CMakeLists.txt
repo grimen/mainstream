@@ -70,4 +70,6 @@ add_subdirectory(gstelements/modelmux)
 add_subdirectory(gstelements/nvreplay)
 add_subdirectory(gstelements/videotemplate)
 add_subdirectory(gstelements/dsexample)
+# mainstream patch #909: production encoder file sink; see patches/issue-909-nvvideoencfilesinkbin.md
+add_subdirectory(gstelements/nvvideoencfilesinkbin)
 
