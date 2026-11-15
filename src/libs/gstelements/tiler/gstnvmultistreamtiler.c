@@ -492,7 +492,14 @@ static gboolean gst_nvmultistreamtiler_get_unit_size(GstBaseTransform *base, Gst
 {
     GstVideoInfo info;
     (void)base;
-    if (!caps || !size || !gst_video_info_from_caps(&info, caps))
+    if (!caps || !size)
+        return FALSE;
+    GstCapsFeatures *features = gst_caps_get_features(caps, 0);
+    if (features && gst_caps_features_contains(features, "memory:NVMM")) {
+        *size = 1;
+        return TRUE;
+    }
+    if (!gst_video_info_from_caps(&info, caps))
         return FALSE;
     *size = GST_VIDEO_INFO_SIZE(&info);
     return TRUE;

@@ -366,14 +366,22 @@ gboolean gst_nv_buffer_surface_matches(GstBuffer *buf, guint batch, guint width,
            surf->surfaceList[0].colorFormat == color;
 }
 
-gboolean gst_nv_buffer_attach_surface(GstBuffer *buf, NvBufSurface *surf, GstVideoFormat fmt,
-                                      gboolean copy_host)
+static gboolean wrap_surface_memory(GstBuffer *buf, NvBufSurface *surf)
+{
+    GstMemory *memory =
+        gst_memory_new_wrapped(0, surf, sizeof(*surf), 0, sizeof(*surf), NULL, NULL);
+    if (!memory)
+        return FALSE;
+    gst_buffer_remove_all_memory(buf);
+    gst_buffer_append_memory(buf, memory);
+    return TRUE;
+}
+
+static gboolean attach_surface_metadata(GstBuffer *buf, NvBufSurface *surf, GstVideoFormat fmt)
 {
     if (!buf || !surf || !surf->surfaceList || !surf->numFilled || fmt == GST_VIDEO_FORMAT_UNKNOWN)
         return FALSE;
     NvBufSurfaceParams *sp = &surf->surfaceList[0];
-    GstVideoInfo info;
-    gst_video_info_set_format(&info, fmt, (gint)sp->width, (gint)sp->height);
     gpointer attached = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark());
     if (attached != surf)
         gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark(), surf, nvbuf_gst_free);
@@ -394,8 +402,23 @@ gboolean gst_nv_buffer_attach_surface(GstBuffer *buf, NvBufSurface *surf, GstVid
         video_meta->width = sp->width;
         video_meta->height = sp->height;
     }
-    if (!video_meta)
+    return video_meta != NULL;
+}
+
+gboolean gst_nv_buffer_attach_surface_metadata(GstBuffer *buf, NvBufSurface *surf,
+                                               GstVideoFormat fmt)
+{
+    return attach_surface_metadata(buf, surf, fmt);
+}
+
+gboolean gst_nv_buffer_attach_surface(GstBuffer *buf, NvBufSurface *surf, GstVideoFormat fmt,
+                                      gboolean copy_host)
+{
+    if (!attach_surface_metadata(buf, surf, fmt))
         return FALSE;
+    NvBufSurfaceParams *sp = &surf->surfaceList[0];
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, fmt, (gint)sp->width, (gint)sp->height);
     if (!copy_host)
         return TRUE;
     if (NvBufSurfaceMap(surf, 0, -1, NVBUF_MAP_READ) != 0)
@@ -424,6 +447,30 @@ gboolean gst_nv_buffer_attach_surface(GstBuffer *buf, NvBufSurface *surf, GstVid
     gst_video_frame_unmap(&dst);
     NvBufSurfaceUnMap(surf, 0, -1);
     return ok;
+}
+
+GstBuffer *gst_nv_buffer_surface_view(GstBuffer *buf)
+{
+    NvBufSurface *surf = gst_nv_buffer_peek_surface(buf);
+    if (!surf || nvbuf_surface_ref_internal(surf) != 0)
+        return NULL;
+    GstBuffer *view =
+        gst_buffer_new_wrapped_full(0, surf, sizeof(*surf), 0, sizeof(*surf), surf, nvbuf_gst_free);
+    if (!view) {
+        NvBufSurfaceDestroy(surf);
+        return NULL;
+    }
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(view), nvbuf_quark(), surf, NULL);
+    if (!gst_buffer_copy_into(view, buf, GST_BUFFER_COPY_METADATA, 0, -1)) {
+        gst_buffer_unref(view);
+        return NULL;
+    }
+    GstVideoMeta *video = gst_buffer_get_video_meta(buf);
+    if (video)
+        gst_buffer_add_video_meta_full(view, video->flags, video->format, video->width,
+                                       video->height, video->n_planes, video->offset,
+                                       video->stride);
+    return view;
 }
 
 GstBuffer *gst_nv_wrap_surface_as_video(NvBufSurface *surf, GstVideoFormat fmt)
@@ -460,6 +507,11 @@ GstBuffer *gst_nv_wrap_surface_as_video_copy(NvBufSurface *surf, GstVideoFormat 
         return NULL;
     }
     if (!copy_host) {
+        if (!wrap_surface_memory(out, surf)) {
+            gst_buffer_unref(out);
+            NvBufSurfaceDestroy(surf);
+            return NULL;
+        }
         gst_buffer_add_video_meta(out, GST_VIDEO_FRAME_FLAG_NONE, fmt, sp->width, sp->height);
         add_surface_meta(out, surf);
         gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(out), nvbuf_quark(), surf, nvbuf_gst_free);

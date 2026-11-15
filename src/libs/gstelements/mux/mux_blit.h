@@ -16,14 +16,17 @@ gboolean gst_nv_mux_blit_frame(const GstVideoFrame *src, NvBufSurface *dst, guin
  * GstVideoMeta). CUDA_DEVICE/VA surfaces stay on qdata key "nvbufsurface"
  * (same quark convert peeks). Takes ownership of surf on success. */
 GstBuffer *gst_nv_wrap_surface_as_video(NvBufSurface *surf, GstVideoFormat fmt);
-/* copy_host=FALSE: attach NvBufSurface qdata without mapping dest (HIP D2D). */
+/* copy_host=FALSE: GstBuffer mapping exposes the NvBufSurface (HIP D2D). */
 GstBuffer *gst_nv_wrap_surface_as_video_copy(NvBufSurface *surf, GstVideoFormat fmt,
                                              gboolean copy_host);
 NvBufSurface *gst_nv_buffer_peek_surface(GstBuffer *buf);
-/* Bind a mux surface to a pooled output buffer and refresh its host pixel view.
+gboolean gst_nv_buffer_attach_surface_metadata(GstBuffer *buf, NvBufSurface *surf,
+                                               GstVideoFormat fmt);
+/* Select the application-visible memory and refresh host pixels when requested.
  * The GstBuffer owns the surface until its final reference is released. */
 gboolean gst_nv_buffer_attach_surface(GstBuffer *buf, NvBufSurface *surf, GstVideoFormat fmt,
-                                     gboolean copy_host);
+                                      gboolean copy_host);
+GstBuffer *gst_nv_buffer_surface_view(GstBuffer *buf);
 gboolean gst_nv_buffer_surface_matches(GstBuffer *buf, guint batch, guint width, guint height,
                                        NvBufSurfaceColorFormat color, NvBufSurfaceMemType mem,
                                        guint gpu_id);

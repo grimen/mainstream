@@ -432,6 +432,31 @@ static void test_nvmm_sink_src_is_system_memory(void)
     g_free(text);
     if (cur)
         gst_caps_unref(cur);
+    guint8 y = 77;
+    GstBuffer *in = make_batch_nv12(32, 32, 1, &y, NVBUF_MEM_SYSTEM);
+    CHECK(in != NULL, "surface-backed NVMM tiler input");
+    if (in) {
+        NvBufSurface *surface = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(in), nvq());
+        GstMemory *memory =
+            gst_memory_new_wrapped(0, surface, sizeof(*surface), 0, sizeof(*surface), NULL, NULL);
+        CHECK(memory != NULL, "wrap NvBufSurface as NVMM input memory");
+        gst_buffer_remove_all_memory(in);
+        gst_buffer_append_memory(in, memory);
+        CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "surface-sized NVMM input accepted");
+        GstBuffer *out = wait_buf(ctx.q, 2000);
+        CHECK(out != NULL, "surface-sized NVMM input reaches tiler output");
+        if (out)
+            gst_buffer_unref(out);
+    }
+    in = make_batch_nv12(32, 32, 1, &y, NVBUF_MEM_SYSTEM);
+    CHECK(in != NULL, "raw-pixel NVMM tiler input");
+    if (in) {
+        CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "raw-pixel NVMM input accepted");
+        GstBuffer *out = wait_buf(ctx.q, 2000);
+        CHECK(out != NULL, "raw-pixel NVMM input reaches tiler output");
+        if (out)
+            gst_buffer_unref(out);
+    }
     teardown(push, recv, tiler, sink, src, caps, ctx.q);
 }
 

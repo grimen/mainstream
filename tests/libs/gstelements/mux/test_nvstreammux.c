@@ -519,22 +519,27 @@ static void test_mux_output_maps_as_video(void)
         GstVideoInfo info;
         GstVideoFrame f;
         gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, 16, 16);
-        if (gst_video_frame_map(&f, &info, out, GST_MAP_READ)) {
-            guint8 *y = GST_VIDEO_FRAME_PLANE_DATA(&f, 0);
+        NvBufSurface *s = gst_nv_buffer_peek_surface(out);
+        if (s && s->memType == NVBUF_MEM_CUDA_DEVICE) {
+            CHECK(NvBufSurfaceMap(s, 0, 0, NVBUF_MAP_READ) == 0,
+                  "CUDA_DEVICE mux output maps through NvBufSurface");
+            guint8 *y = (guint8 *)s->surfaceList[0].mappedAddr.addr[0];
             CHECK(y != NULL && y[0] == 77, "Y plane preserved through mux blit");
+            NvBufSurfaceUnMap(s, 0, 0);
+        }
+        else if (gst_video_frame_map(&f, &info, out, GST_MAP_READ)) {
+            guint8 *y = GST_VIDEO_FRAME_PLANE_DATA(&f, 0);
+            CHECK(y != NULL && y[0] == 77, "host Y plane preserved through mux blit");
             gst_video_frame_unmap(&f);
         }
         else {
-            CHECK(0, "mux output maps as GstVideoFrame");
+            CHECK(0, "host mux output maps as GstVideoFrame");
         }
         CHECK(gst_buffer_get_video_meta(out) != NULL, "GstVideoMeta on mux output");
-        {
-            NvBufSurface *s = gst_nv_buffer_peek_surface(out);
-            CHECK(s != NULL, "mux output carries NvBufSurface (qdata/meta)");
-            if (s && access("/dev/dri/renderD128", F_OK) == 0) {
-                CHECK(s->memType == NVBUF_MEM_CUDA_DEVICE,
-                      "mux allocates CUDA_DEVICE/VA when DRM is present");
-            }
+        CHECK(s != NULL, "mux output carries NvBufSurface (qdata/meta)");
+        if (s && access("/dev/dri/renderD128", F_OK) == 0) {
+            CHECK(s->memType == NVBUF_MEM_CUDA_DEVICE,
+                  "mux allocates CUDA_DEVICE/VA when DRM is present");
         }
         gst_buffer_unref(out);
     }

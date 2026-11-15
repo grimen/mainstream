@@ -918,7 +918,7 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
     if (surf->memType != NVBUF_MEM_CUDA_DEVICE)
         native_device_only = FALSE;
     surf->numFilled = n;
-    if (!gst_nv_buffer_attach_surface(out, surf, fmt, FALSE)) {
+    if (!gst_nv_buffer_attach_surface_metadata(out, surf, fmt)) {
         gst_buffer_unref(out);
         return NULL;
     }
@@ -1009,6 +1009,13 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
     GST_BUFFER_PTS(out) = batch_pts;
     if (GST_CLOCK_TIME_IS_VALID(dur))
         GST_BUFFER_DURATION(out) = dur;
+    if (surf->memType == NVBUF_MEM_CUDA_DEVICE) {
+        GstBuffer *view = gst_nv_buffer_surface_view(out);
+        gst_buffer_unref(out);
+        if (!view)
+            return NULL;
+        out = view;
+    }
     return out;
 }
 

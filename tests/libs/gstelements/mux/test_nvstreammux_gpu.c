@@ -555,6 +555,36 @@ static void test_device_inputs_d2d_no_h2d(void)
             continue;
         NvBufSurface *s = gst_nv_buffer_peek_surface(outs[i]);
         CHECK(s != NULL, "batched output carries NvBufSurface");
+        GstMapInfo map = GST_MAP_INFO_INIT;
+        NvBufSurface *app_surface = NULL;
+        if (gst_buffer_map(outs[i], &map, GST_MAP_READ)) {
+            app_surface = (NvBufSurface *)map.data;
+            CHECK(map.size == sizeof(NvBufSurface), "NVMM map size is NvBufSurface");
+            gst_buffer_unmap(outs[i], &map);
+        }
+        CHECK(app_surface == s, "stock app map/cast/unmap retains the actual NvBufSurface");
+        if (app_surface == s && s) {
+            CHECK(app_surface->numFilled == 1 && app_surface->surfaceList == s->surfaceList,
+                  "stock app surface remains usable after GstBuffer unmap");
+        }
+        GstBuffer *copy = gst_buffer_copy_region(outs[i], GST_BUFFER_COPY_ALL, 0, -1);
+        CHECK(copy != NULL, "deep-copy device NVMM buffer");
+        if (copy) {
+            app_surface = NULL;
+            memset(&map, 0, sizeof(map));
+            if (gst_buffer_map(copy, &map, GST_MAP_READ)) {
+                app_surface = (NvBufSurface *)map.data;
+                CHECK(map.size == sizeof(NvBufSurface), "copied NVMM map size is NvBufSurface");
+                gst_buffer_unmap(copy, &map);
+            }
+            CHECK(app_surface == s, "copied NVMM buffer maps the actual NvBufSurface");
+            if (app_surface == s && s) {
+                guint8 y = 0;
+                CHECK(read_dev_y(app_surface, 0, &y) && y == expect[i],
+                      "copied surface supports NvBufSurface APIs after unmap");
+            }
+            gst_buffer_unref(copy);
+        }
         if (s) {
             CHECK(s->memType == NVBUF_MEM_CUDA_DEVICE, "batched CUDA_DEVICE output");
             CHECK(NvBufSurfaceMapCudaBuffer(s, 0) == 0, "HIP acquire dest succeeds");
