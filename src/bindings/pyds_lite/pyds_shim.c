@@ -593,6 +593,21 @@ void *shim_test_gst_buffer_with_surface(unsigned w, unsigned h)
     return buf;
 }
 
+void *shim_test_gst_buffer_with_raw_surface(unsigned w, unsigned h)
+{
+    NvBufSurface *s = shim_nvbuf_create(w, h);
+    if (!s)
+        return NULL;
+    GstBuffer *buf = gst_buffer_new_allocate(NULL, (gsize)w * h * 4, NULL);
+    if (!buf) {
+        NvBufSurfaceDestroy(s);
+        return NULL;
+    }
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), g_quark_from_static_string("nvbufsurface"),
+                              s, nvbuf_destroy_notify);
+    return buf;
+}
+
 /* ---- #385: header field table ------------------------------------------
  * Offsets and sizes come from the compiler over the frozen headers, so the
  * Python side never hardcodes an offset. kind: i=int32 I=uint32 q=int64

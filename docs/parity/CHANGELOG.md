@@ -1,5 +1,10 @@
 # Parity dump / score changelog
 
+## 2026-11-15 — unchanged vLLM reference app
+
+- The stock `deepstream-vllm-plugin` app runs on the RX 7900 XT with AMD's ROCm vLLM stack and Qwen2.5-VL-3B-Instruct. Three consecutive final runs each processed eight frames, emitted a real `vlm-result` JSON payload, reached EOS, and shut down cleanly.
+- Service Maker `Buffer.extract` now exports NvBufSurface pixels through DLPack with correct Buffer/GstBuffer ownership, including unconsumed capsules and raw qdata-backed fixtures. The Python site and GStreamer Python plugin paths are derived from the selected runtime.
+
 ## 2026-11-15 — stock NVMM surface mapping
 
 - CUDA-device mux outputs expose the actual `NvBufSurface` through `gst_buffer_map`, including after unmap and buffer copies, while pooled raw storage remains reusable. The NVMM tiler accepts surface-sized input units.

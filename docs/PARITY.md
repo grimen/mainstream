@@ -372,9 +372,9 @@ Not counted in the §0 element scoreboard. test1–test5 and `deepstream-app` ar
 | multi-GPU NVLink test | `planned · none` | L | n | #761 `sample_apps/deepstream-multigpu-nvlink-test`; needs two GPUs on xGMI |
 | RealSense depth camera | `planned · none` | M | n | #760 `sample_apps/deepstream-3d-depth-camera`; camera is not on this PC |
 | 3D lidar sensor-fusion | `planned · none` | XL | n | #808 [unsupported: seven required DS3D libraries are unavailable](parity/DEEPSTREAM-SDK-APPS.md); not counted as verified |
-| vLLM plugin app | `planned · none` | XL | n | #763 `reference_apps/deepstream-vllm-plugin`; needs a vLLM service; the microservice product stays §13 |
+| vLLM plugin app | `done · full` | — | gpu | #763 unchanged `reference_apps/deepstream-vllm-plugin`; three Qwen2.5-VL runs with JSON/EOS on the RX 7900 XT; [setup and evidence](parity/VLLM-PLUGIN.md) |
 
-That table plus test1–test5 and `deepstream-app` is the plug-and-play inventory: all 35 `sample_apps`, all 11 `reference_apps`, and all 14 `tao_apps` programs. #905 verifies 32 bundled SDK apps on the RX 7900 XT with app-specific output; #808 remains unsupported. EOS alone is not evidence. Anomaly is in progress (#463). NVLink and RealSense are not this box. Lidar sensor-fusion, the vLLM sample, and both nvOCDR apps are planned.
+That table plus test1–test5 and `deepstream-app` is the plug-and-play inventory: all 35 `sample_apps`, all 11 `reference_apps`, and all 14 `tao_apps` programs. #905 verifies 32 bundled SDK apps on the RX 7900 XT with app-specific output; #808 remains unsupported. EOS alone is not evidence. Anomaly is in progress (#463). NVLink and RealSense are not this box. Lidar sensor-fusion and both nvOCDR apps are planned.
 
 ---
 

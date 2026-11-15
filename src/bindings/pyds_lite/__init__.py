@@ -78,6 +78,7 @@ class NvDsInferDataType(enum.IntEnum):
     INT64 = 4
     UINT8 = 5
 
+
 _lib = None
 
 
@@ -195,6 +196,7 @@ def _load():
         ("shim_nvbuf_memtype", ctypes.c_uint, [void_p]),
         ("shim_gst_buffer_to_nvbuf", void_p, [void_p]),
         ("shim_test_gst_buffer_with_surface", void_p, [ctypes.c_uint, ctypes.c_uint]),
+        ("shim_test_gst_buffer_with_raw_surface", void_p, [ctypes.c_uint, ctypes.c_uint]),
         ("shim_field_offset", ctypes.c_long, [ctypes.c_char_p, ctypes.c_char_p]),
         ("shim_field_size", ctypes.c_long, [ctypes.c_char_p, ctypes.c_char_p]),
         ("shim_field_kind", ctypes.c_int, [ctypes.c_char_p, ctypes.c_char_p]),
@@ -1237,6 +1239,10 @@ def _c_offsetof(struct_name, field):
 
 def _test_gst_buffer_with_surface(width, height):
     return _load().shim_test_gst_buffer_with_surface(width, height)
+
+
+def _test_gst_buffer_with_raw_surface(width, height):
+    return _load().shim_test_gst_buffer_with_raw_surface(width, height)
 
 
 def _alloc_segmentation_meta(width, height, classes=1):
