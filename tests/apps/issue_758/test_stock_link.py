@@ -12,6 +12,8 @@ HIP_VISIBLE_DEVICES=0 is set only on the app child.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -27,8 +29,6 @@ HIP_RE = re.compile(
 )
 DECODER_RE = re.compile(r"selected decoder backend (\S+)")
 
-# Hosts that compile a pristine src/apps file. issue_* packet stubs are not
-# these apps.
 AUDITED = (
     "tests/libs/gstelements/eglsink/CMakeLists.txt",
     "tests/libs/obj_encode/CMakeLists.txt",
@@ -49,6 +49,16 @@ AUDITED = (
     "tests/apps/demuxer_static/run_host.sh",
     "tests/apps/demuxer_dynamic/run_host.sh",
 )
+STRICT_TEST1_TO_4 = (
+    "tests/libs/gstelements/eglsink/CMakeLists.txt",
+    "tests/apps/test2_e2e/CMakeLists.txt",
+    "tests/apps/test2_e2e/run_deepstream_test2_host.sh",
+    "tests/apps/test3_multiuri/CMakeLists.txt",
+    "tests/apps/test3_multiuri/run_deepstream_test3_host.sh",
+    "tests/apps/pipeline_live/CMakeLists.txt",
+    "tests/apps/pipeline_live/run_deepstream_test4_host.sh",
+)
+FORBIDDEN_STRICT = ("stub", "standin", "stand-in", "shim", "LD_PRELOAD")
 
 
 def fail(message: str) -> None:
@@ -72,6 +82,20 @@ def assert_host_gpu() -> None:
         fail(f"renderD128 is {vendor}:{device}, want 0x1002:0x744c")
 
 
+def audit_sources() -> None:
+    manifest = json.loads((Path(__file__).with_name("stock_sources.json")).read_text())
+    if manifest["nvidia_revision"] != "0e05420b3d0e90471b70ac544c8e275f390eccec":
+        fail("stock-source manifest is not pinned to the NVIDIA 9.1 import")
+    for relative, expected in manifest["sha256"].items():
+        path = ROOT / relative
+        if not path.is_file():
+            fail(f"missing pristine source {relative}")
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual != expected:
+            fail(f"{relative}: SHA256 {actual}, want NVIDIA source {expected}")
+    print(f"SOURCE_AUDIT {len(manifest['sha256'])} NVIDIA source files match", flush=True)
+
+
 def audit_link_lines() -> None:
     offenders: list[str] = []
     for relative in AUDITED:
@@ -83,12 +107,16 @@ def audit_link_lines() -> None:
             offenders.append(f"{relative}: cuda_runtime_stub.c")
         if "NvInfer.h" in text:
             offenders.append(f"{relative}: NvInfer.h stand-in")
+    for relative in STRICT_TEST1_TO_4:
+        text = (ROOT / relative).read_text()
+        for token in FORBIDDEN_STRICT:
+            if token in text:
+                offenders.append(f"{relative}: forbidden strict-lane token {token}")
     if offenders:
-        print("per-test CUDA or TensorRT stub is still required to link", flush=True)
         for line in offenders:
-            print(f"STUB {line}", flush=True)
-        fail("pristine apps still link a per-test cuda_runtime_stub.c or NvInfer.h")
-    print("LINK_AUDIT no per-test cuda_runtime_stub.c or NvInfer.h", flush=True)
+            print(f"STANDIN {line}", flush=True)
+        fail("stock test1–test4 still use per-test compatibility components")
+    print("LINK_AUDIT test1–test4 use only production compatibility components", flush=True)
 
 
 def child_env(build: Path) -> dict[str, str]:
@@ -232,7 +260,6 @@ def run_test2(build: Path) -> None:
             str(ROOT / "tests/apps/test2_e2e/host"),
             str(ROOT / "src/apps/sample_apps/deepstream-test2"),
             str(ROOT),
-            str(build / "gst-plugins-test2-standin"),
         ],
         build,
         90,
@@ -251,7 +278,6 @@ def run_test3(build: Path) -> None:
             str(build / "gst-plugins"),
             str(executable(build, "tests", "apps", "test3_multiuri", "libtest3_fixed_bbox_parser.so")),
             str(ROOT / "src/apps/sample_apps/deepstream-test3"),
-            str(build / "gst-plugins-test3-standin"),
         ],
         build,
         90,
@@ -268,7 +294,6 @@ def run_test4(build: Path) -> None:
             str(executable(build, "tests", "apps", "pipeline_live", "deepstream_test4_host")),
             str(build / "gst-plugins"),
             str(executable(build, "tests", "apps", "pipeline_live", "libtest4_fixed_bbox_parser.so")),
-            str(build / "gst-plugins-stub"),
         ],
         build,
         90,
@@ -279,10 +304,15 @@ def run_test4(build: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", type=Path, required=True)
+    parser.add_argument("--audit-only", action="store_true")
     args = parser.parse_args()
     build = args.build.resolve()
-    assert_host_gpu()
+    audit_sources()
     audit_link_lines()
+    if args.audit_only:
+        print("ISSUE_949_STOCK_CONTRACT_AUDIT", flush=True)
+        return
+    assert_host_gpu()
     run_test1(build)
     run_test2(build)
     run_test3(build)

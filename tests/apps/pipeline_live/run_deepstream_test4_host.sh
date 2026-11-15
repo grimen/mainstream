@@ -4,7 +4,7 @@
 #
 # Drive the UNMODIFIED upstream deepstream-test4 app (deepstream_test4_app.c,
 # Apache-2.0) to EOS against this runtime and check what it publishes (#377).
-# Usage: run_deepstream_test4_host.sh BINARY PLUGIN_DIR PARSER_LIB [STUB_DIR]
+# Usage: run_deepstream_test4_host.sh BINARY PLUGIN_DIR PARSER_LIB
 #
 # Contract (DS 9.1 deepstream-test4 README + app source, not this runtime):
 #   filesrc → h264parse → nvv4l2decoder → nvstreammux → nvinfer → nvvideoconvert
@@ -29,15 +29,14 @@
 set -eu
 
 usage() {
-    echo "usage: $0 BINARY PLUGIN_DIR PARSER_LIB [STUB_DIR]" >&2
+    echo "usage: $0 BINARY PLUGIN_DIR PARSER_LIB" >&2
     exit 2
 }
 
-[ $# -ge 3 ] || usage
+[ $# -eq 3 ] || usage
 BIN=$1
 PLUGIN_DIR=$2
 PARSER_LIB=$3
-STUB_DIR=${4:-}
 
 # Box the fixed parser reports, in network pixels. nvinfer maps parser boxes
 # network -> frame (DS: parser output is network-input pixels); infer-dims below
@@ -186,8 +185,7 @@ cp "$(dirname "$0")/../../../src/apps/sample_apps/deepstream-test4/dstest4_msgco
 #     installs no proto-lib property (the parser skips unknown keys anyway).
 #   - sync: false/true instead of upstream 0/1: nvds_yml_parser rejects 0/1
 #     for boolean properties ("Error in parsing configuration file.").
-#   - dummy: false is a key only this runtime has: its nvmsgbroker defaults to
-#     publishing a 6-byte "dummy" stub instead of the payload meta.
+#   - dummy: false selects publication of the application's payload meta.
 mkdir -p "$work/broker"
 cat >"$work/dstest4_config.yml" <<EOF
 source:
@@ -222,18 +220,12 @@ EOF
 unset DISPLAY || true
 unset WAYLAND_DISPLAY || true
 
-# Same plugin-path rules as run_deepstream_test1_host.sh: keep the system
-# path (filesrc/tee/queue), prepend ours, add the h264parse stub only when
-# the system factory is absent.
+# Mainstream plugins precede the system path; h264parse is a host dependency.
 GST_PLUGIN_PATH=$PLUGIN_DIR
-if ! GST_PLUGIN_PATH='' gst-inspect-1.0 h264parse >/dev/null 2>&1; then
-    if [ -n "$STUB_DIR" ] && [ -d "$STUB_DIR" ]; then
-        GST_PLUGIN_PATH=$PLUGIN_DIR:$STUB_DIR
-        echo "test4-host: system h264parse missing; using stub in $STUB_DIR"
-    fi
-fi
+GST_PLUGIN_PATH='' gst-inspect-1.0 h264parse >/dev/null 2>&1 ||
+    fail "system h264parse is required"
 export GST_PLUGIN_PATH
-export GST_REGISTRY=$work/registry.bin
+export GST_REGISTRY="$work/registry.bin"
 
 runlog=$work/run.log
 set +e
@@ -270,7 +262,7 @@ echo "test4-host: frames through OSD probe = $frames_seen, max Vehicle Count = $
 payload_file=$work/broker/$TOPIC
 [ -s "$payload_file" ] || fail "nothing published to $payload_file (topic $TOPIC)"
 
-# Each published message must be a JSON object (not the broker's "dummy" stub).
+# Each published message must be a JSON object containing application metadata.
 # The schema serializer may pretty-print an object across several lines,
 # and at least one must carry the detector box the app copied into
 # NvDsEventMsgMeta.bbox. DS schema: object.bbox.{topleftx,toplefty,

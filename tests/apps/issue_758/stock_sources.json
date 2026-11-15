@@ -1,0 +1,11 @@
+{
+  "nvidia_revision": "0e05420b3d0e90471b70ac544c8e275f390eccec",
+  "sha256": {
+    "src/apps/sample_apps/deepstream-test1/deepstream_test1_app.c": "14ef50a651145674a6ad2c8de951fa62f725c48cd768d3e64e4ef2188222b787",
+    "src/apps/sample_apps/deepstream-test2/deepstream_test2_app.c": "1a2792e8be2740636a19b8e06acf0ef361b5db95172492063a46705ae76a8576",
+    "src/apps/sample_apps/deepstream-test3/deepstream_test3_app.c": "df71b2feecd6865e8d29f5c77e2542162da9a180e80285ebe0d65dfd88a0bc79",
+    "src/apps/sample_apps/deepstream-test4/deepstream_test4_app.c": "b291d84389c6b270c1f91a47bee05d5c54a5717352d27abdaa65241f8b1a42d4",
+    "src/apps/sample_apps/deepstream-test4/deepstream_test4_yml_parse.cpp": "51c1bc8e5acd8225bf0b11c4e0355ba649fdecc79a7bb99db5747d84e6ca46a6",
+    "src/apps/sample_apps/deepstream-test4/deepstream_test4_yml_parse.h": "e5c2b2b24d7726e1a2f60f0d8a007b4f1ea82786e7e88ad756b5ac5c9729f0fc"
+  }
+}

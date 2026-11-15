@@ -5,6 +5,10 @@
 - CUDA-device mux outputs expose the actual `NvBufSurface` through `gst_buffer_map`, including after unmap and buffer copies, while pooled raw storage remains reusable. The NVMM tiler accepts surface-sized input units.
 - On the RX 7900 XT, the #950 mux/demux/tiler/convert/decoder/object-encoder suite passes. Integrated with #949, pristine test1–test4 link production components and reach EOS with VA decoding; test4 publishes JSON containing the detector box.
 
+## 2026-11-15 — pristine test1–test4 production link
+
+Pinned NVIDIA source hashes are audited and test1–test4 link only production Mainstream libraries and system GStreamer plugins. On the RX 7900 XT with #950, all four reach EOS with VA decoding. Test3 checks all 24 frames and object counts; test4 uses the production object encoder and publishes three JSON payloads containing the detector box. No application source, per-test stand-in, or process hook is used.
+
 ## 2026-10-06 — plug-and-play inventory is the three app trees
 
 Every program under `src/apps/sample_apps` (35), `src/apps/reference_apps` (11), and `src/apps/tao_apps` (8 C apps and 6 Python apps) is in the §9 inventory. `common/` is not an app. A row is `done · full` only when that NVIDIA source runs unchanged.

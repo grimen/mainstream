@@ -9,7 +9,7 @@ add_test(NAME test3_nvmm_evidence_contract
 set_tests_properties(test3_nvmm_evidence_contract PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
-# Detector stand-in: DS custom bbox parser, one vehicle + one person per frame.
+# Deterministic DS custom bbox parser: one vehicle + one person per frame.
 add_library(test3_fixed_bbox_parser SHARED test3_fixed_bbox_parser.cpp)
 target_include_directories(test3_fixed_bbox_parser PRIVATE
                            ${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer
@@ -67,30 +67,18 @@ foreach(_render_device 128 129)
     endif()
 endforeach()
 
-# Unmodified upstream deepstream_test3_app.c (compiled as-is, -w: its warnings
-# are NVIDIA's). CUDA symbols come from ms_cudart. gst_nvmessage_standin.c
-# covers gst_nvmessage_* the runtime does not export. NvBufSurfaceGetDeviceInfo
-# comes from the real nvbufsurface.
+# Pristine upstream deepstream_test3_app.c, linked only to production
+# Mainstream libraries. nvdslogger comes from the production plugin directory.
 set(TEST3_APP ${TEST3_REPO_ROOT}/src/apps/sample_apps/deepstream-test3/deepstream_test3_app.c)
 set_source_files_properties(${TEST3_APP} PROPERTIES COMPILE_FLAGS "-w")
-set_source_files_properties(gst_nvmessage_standin.c PROPERTIES
-                            COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
-add_executable(deepstream_test3_host ${TEST3_APP} gst_nvmessage_standin.c)
+add_executable(deepstream_test3_host ${TEST3_APP})
 target_include_directories(deepstream_test3_host PRIVATE ${TEST3_REPO_ROOT}/includes)
 target_link_libraries(deepstream_test3_host PRIVATE ms_cudart nvds_yml_parser nvdsgst_meta nvds_meta
-                      nvbufsurface PkgConfig::TEST3_GST m)
-
-# nvdslogger stand-in, own dir; the wrapper adds it only when the factory is missing.
-pkg_check_modules(TEST3_GSTBASE REQUIRED IMPORTED_TARGET gstreamer-base-1.0)
-add_library(gsttest3nvdsloggerstandin MODULE nvdslogger_standin.c)
-target_link_libraries(gsttest3nvdsloggerstandin PRIVATE PkgConfig::TEST3_GSTBASE)
-target_compile_options(gsttest3nvdsloggerstandin PRIVATE -Wall -Wextra -Werror)
-set_target_properties(gsttest3nvdsloggerstandin PROPERTIES PREFIX ""
-                      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins-test3-standin)
+                      nvbufsurface gst_helper PkgConfig::TEST3_GST m)
 
 add_custom_target(deepstream_test3_host_run_deps ALL
-                  DEPENDS deepstream_test3_host test3_fixed_bbox_parser gsttest3nvdsloggerstandin
-                          gstnvvideoconvert gstnvmultistream gstnvinfer gstnvdsosd
+                  DEPENDS deepstream_test3_host test3_fixed_bbox_parser
+                          gstnvvideoconvert gstnvmultistream gstnvinfer gstnvdsosd gstnvdslogger
                           gstnvmultistreamtiler gstnvurisrcbin gstnvv4l2dec gstnveglglessink)
 
 set(_test3_host_wrapper ${CMAKE_CURRENT_SOURCE_DIR}/run_deepstream_test3_host.sh)
@@ -100,8 +88,7 @@ foreach(_mode uri yml perf)
                      $<TARGET_FILE:deepstream_test3_host>
                      $<TARGET_FILE_DIR:gstnvvideoconvert>
                      $<TARGET_FILE:test3_fixed_bbox_parser>
-                     ${TEST3_REPO_ROOT}/src/apps/sample_apps/deepstream-test3
-                     ${CMAKE_BINARY_DIR}/gst-plugins-test3-standin)
+                     ${TEST3_REPO_ROOT}/src/apps/sample_apps/deepstream-test3)
     set_tests_properties(deepstream_test3_host_${_mode} PROPERTIES
         TIMEOUT 120
         SKIP_REGULAR_EXPRESSION "(^|\n)SKIP: ")

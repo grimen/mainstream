@@ -4,7 +4,7 @@
 #
 # Drive unmodified deepstream_test3_host (upstream deepstream_test3_app.c)
 # with two generated clips on this runtime (#282).
-# Usage: run_deepstream_test3_host.sh MODE BINARY PLUGIN_DIR PARSER_LIB UPSTREAM_DIR [STANDIN_DIR]
+# Usage: run_deepstream_test3_host.sh MODE BINARY PLUGIN_DIR PARSER_LIB UPSTREAM_DIR
 #
 # MODE
 #   uri:  app argv = two file:// URIs (uridecodebin source bins, nvinfer
@@ -21,25 +21,20 @@
 # frame, so every probe line must read "Number of objects = 2 Vehicle Count
 # = 1 Person Count = 1".
 #
-# Known optional runtime gap reported as SKIP:
-#   - no nvdslogger factory and no stand-in dir (STANDIN_DIR adds
-#     nvdslogger_standin.c's module when the factory is missing).
-# Link-time: gst_nvmessage_* come from gst_nvmessage_standin.c, so "Got EOS
-# from stream N" is never printed (reported, not required).
+# nvdslogger and gst_nvmessage_* come from production Mainstream components.
 set -eu
 
 usage() {
-    echo "usage: $0 uri|yml|perf BINARY PLUGIN_DIR PARSER_LIB UPSTREAM_DIR [STANDIN_DIR]" >&2
+    echo "usage: $0 uri|yml|perf BINARY PLUGIN_DIR PARSER_LIB UPSTREAM_DIR" >&2
     exit 2
 }
 
-[ $# -ge 5 ] || usage
+[ $# -eq 5 ] || usage
 MODE=$1
 BIN=$2
 PLUGIN_DIR=$3
 PARSER_LIB=$4
 UPSTREAM_DIR=$5
-STANDIN_DIR=${6:-}
 
 fail() {
     echo "FAIL: $*" >&2
@@ -70,7 +65,7 @@ trap 'rm -rf "$work"' EXIT
 
 unset DISPLAY || true
 unset WAYLAND_DISPLAY || true
-export GST_REGISTRY=$work/registry.bin
+export GST_REGISTRY="$work/registry.bin"
 
 # Clips need system plugins only; generate before our plugins are on the path.
 for f in videotestsrc x264enc h264parse mp4mux qtdemux uridecodebin; do
@@ -108,12 +103,8 @@ URI0=file://$work/stream0.mp4
 URI1=file://$work/stream1.mp4
 
 GST_PLUGIN_PATH=$PLUGIN_DIR
-if ! GST_PLUGIN_PATH=$PLUGIN_DIR gst-inspect-1.0 nvdslogger >/dev/null 2>&1; then
-    if [ -n "$STANDIN_DIR" ] && [ -d "$STANDIN_DIR" ]; then
-        GST_PLUGIN_PATH=$PLUGIN_DIR:$STANDIN_DIR
-        echo "KNOWN-GAP: runtime has no nvdslogger; using the harness stand-in"
-    fi
-fi
+GST_PLUGIN_PATH=$PLUGIN_DIR gst-inspect-1.0 nvdslogger >/dev/null 2>&1 ||
+    fail "production nvdslogger plugin is missing"
 export GST_PLUGIN_PATH
 export GST_DEBUG=nvinfer:2,nvv4l2decoder:4
 export GST_DEBUG_NO_COLOR=1
@@ -192,11 +183,6 @@ cat "$runlog"
 if grep -q "Decodebin did not pick nvidia decoder plugin" "$runlog"; then
     fail "unmodified cb_newpad rejected decoder caps without memory:NVMM"
 fi
-if grep -q "One element could not be created" "$runlog" &&
-    ! gst-inspect-1.0 nvdslogger >/dev/null 2>&1; then
-    skip "KNOWN-GAP no nvdslogger factory (runtime) and no harness stand-in"
-fi
-
 ! grep -q "One element could not be created\|could not be created" "$runlog" ||
     fail "element factory missing (nvinfer/nvmultistreamtiler/... on GST_PLUGIN_PATH?)"
 ! grep -q "Error in parsing configuration file" "$runlog" || fail "nvds_yml_parser rejected $*"

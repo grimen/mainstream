@@ -4,7 +4,7 @@
 #
 # Drive unmodified deepstream_test2_host (upstream deepstream_test2_app.c,
 # PGIE + nvtracker + 2x SGIE) to EOS on this runtime (#376).
-# Usage: run_deepstream_test2_host.sh MODE BINARY PLUGIN_DIR HOST_DIR UPSTREAM_DIR REPO_ROOT [STANDIN_DIR]
+# Usage: run_deepstream_test2_host.sh MODE BINARY PLUGIN_DIR HOST_DIR UPSTREAM_DIR REPO_ROOT
 #
 # MODE
 #   dummy: harness configs (host/): onnx missing → nvinfer dummy passthrough
@@ -24,18 +24,17 @@
 set -eu
 
 usage() {
-    echo "usage: $0 dummy|stock|yml|yolo BINARY PLUGIN_DIR HOST_DIR UPSTREAM_DIR REPO_ROOT [STANDIN_DIR]" >&2
+    echo "usage: $0 dummy|stock|yml|yolo BINARY PLUGIN_DIR HOST_DIR UPSTREAM_DIR REPO_ROOT" >&2
     exit 2
 }
 
-[ $# -ge 6 ] || usage
+[ $# -eq 6 ] || usage
 MODE=$1
 BIN=$2
 PLUGIN_DIR=$3
 HOST_DIR=$4
 UPSTREAM_DIR=$5
 REPO_ROOT=$6
-STANDIN_DIR=${7:-}
 
 fail() {
     echo "FAIL: $*" >&2
@@ -203,21 +202,13 @@ trap 'rm -rf "$work"' EXIT
 unset DISPLAY || true
 unset WAYLAND_DISPLAY || true
 
-# Same plugin-path rules as the test1 wrapper: our plugins first, system
-# path kept (filesrc/h264parse live there), and the h264parse stand-in
-# (h264parse_standin.c) only when the system factory is absent, since
-# GST_PLUGIN_PATH is scanned first and would otherwise shadow the real one.
+# Mainstream plugins precede the system path; h264parse is a host dependency.
 GST_PLUGIN_PATH=$PLUGIN_DIR
+GST_PLUGIN_PATH='' gst-inspect-1.0 h264parse >/dev/null 2>&1 ||
+    fail "system h264parse is required"
 SYSTEM_H264PARSE=1
-if ! GST_PLUGIN_PATH='' gst-inspect-1.0 h264parse >/dev/null 2>&1; then
-    SYSTEM_H264PARSE=0
-    if [ -n "$STANDIN_DIR" ] && [ -d "$STANDIN_DIR" ]; then
-        GST_PLUGIN_PATH=$PLUGIN_DIR:$STANDIN_DIR
-        echo "test2-host: system h264parse missing; using stand-in in $STANDIN_DIR"
-    fi
-fi
 export GST_PLUGIN_PATH
-export GST_REGISTRY=$work/registry.bin
+export GST_REGISTRY="$work/registry.bin"
 
 # Stage configs under the exact names the unmodified app hardcodes.
 case "$MODE" in
