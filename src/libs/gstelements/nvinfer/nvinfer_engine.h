@@ -58,6 +58,8 @@ gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFr
                                      NvDsBatchMeta *batch, NvDsObjectMeta *obj);
 gboolean nvinfer_engine_infer_objects(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
                                       NvDsBatchMeta *batch);
+guint nvinfer_resnet_channel_offset(const ProviderTensor *tensor);
+const float *nvinfer_host_output_floats(const ProviderTensor *tensor, size_t *nelem, void **hold);
 
 /* How many secondary crops used nvds_roi_gather (HIP when a device exists). */
 int nvinfer_engine_roi_hip_hits(void);

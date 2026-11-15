@@ -74,6 +74,7 @@ typedef struct MgxRaw {
     int (*shape_create)(void **, int, size_t *, size_t);
     int (*shape_destroy)(void *);
     int (*shape_bytes)(size_t *, const void *);
+    int (*shape_type)(int *, const void *);
     int (*shape_lengths)(const size_t **, size_t *, const void *);
     int (*argument_create)(void **, const void *, void *);
     int (*argument_destroy)(void *);
@@ -172,6 +173,7 @@ static const struct {
     SYM(shape_create, "migraphx_shape_create"),
     SYM(shape_destroy, "migraphx_shape_destroy"),
     SYM(shape_bytes, "migraphx_shape_bytes"),
+    SYM(shape_type, "migraphx_shape_type"),
     SYM(shape_lengths, "migraphx_shape_lengths"),
     SYM(argument_create, "migraphx_argument_create"),
     SYM(argument_destroy, "migraphx_argument_destroy"),
@@ -278,8 +280,8 @@ static int real_parse_onnx(const char *path, int batch, const int64_t *shape, in
         if (nd >= 4 && batch > 0)
             dims[0] = (size_t)batch;
         /* mainstream change (#462): open parallel-infer graphs use these names. */
-        static const char *names[] = {"images", "input", "input_rgb", "data", "input_1",
-                                      "input_1:0", "image_input", "A", "B", NULL};
+        static const char *names[] = {"images",    "input",       "input_rgb", "data", "input_1",
+                                      "input_1:0", "image_input", "A",         "B",    NULL};
         for (int i = 0; names[i]; i++)
             (void)g_raw.onnx_options_set_input_parameter_shape(opts, names[i], dims, (size_t)nd);
     }
@@ -294,8 +296,35 @@ static int real_parse_onnx(const char *path, int batch, const int64_t *shape, in
     return 0;
 }
 
-/* migraphx_shape_float_type in migraphx.h (tuple, fp4x2, bool, half, float). */
-enum { MGX_SHAPE_FLOAT = 4 };
+/* migraphx_shape_datatype_t values from the public C header. */
+enum {
+    MGX_SHAPE_HALF = 3,
+    MGX_SHAPE_FLOAT = 4,
+    MGX_SHAPE_UINT8 = 6,
+    MGX_SHAPE_INT8 = 7,
+    MGX_SHAPE_INT32 = 10,
+    MGX_SHAPE_INT64 = 11,
+};
+
+static int provider_data_type(int mgx_type)
+{
+    switch (mgx_type) {
+        case MGX_SHAPE_HALF:
+            return NV_PROV_HALF;
+        case MGX_SHAPE_FLOAT:
+            return NV_PROV_FLOAT;
+        case MGX_SHAPE_UINT8:
+            return NV_PROV_UINT8;
+        case MGX_SHAPE_INT8:
+            return NV_PROV_DATA_INT8;
+        case MGX_SHAPE_INT32:
+            return NV_PROV_INT32;
+        case MGX_SHAPE_INT64:
+            return NV_PROV_INT64;
+        default:
+            return -1;
+    }
+}
 
 static int g_int8_calib_samples_used;
 
@@ -463,6 +492,13 @@ static int real_compile_with(void *prog, ProviderPrecision precision, int offloa
         return -1;
     }
     st = g_raw.program_compile(prog, tgt, copts);
+    if (st != 0 && access("/dev/kfd", F_OK) == 0 && !getenv("MAINSTREAM_MIGRAPHX_ALLOW_REF")) {
+        g_raw.target_destroy(tgt);
+        g_raw.compile_options_destroy(copts);
+        g_compile_target[0] = 0;
+        set_raw_err("MIGraphX GPU compile failed");
+        return -1;
+    }
     if (st != 0) {
         g_raw.target_destroy(tgt);
         tgt = NULL;
@@ -665,7 +701,8 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
                 g_raw.shape_bytes(&bytes, shp);
             if (bytes == 0 || k->n_extras >= 16 || g_hipMalloc(&buf, bytes) != 0 || !buf) {
                 int herr = -1;
-                int (*last)(void) = g_hip_h ? (int (*)(void))dlsym(g_hip_h, "hipGetLastError") : NULL;
+                int (*last)(void) =
+                    g_hip_h ? (int (*)(void))dlsym(g_hip_h, "hipGetLastError") : NULL;
                 if (last)
                     herr = last();
                 snprintf(g_raw_err, sizeof g_raw_err,
@@ -714,8 +751,15 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
     }
     /* MGX GPU kernels may run on a non-default stream; wait before the
      * caller hipMemcpy D2Hs outputs. */
-    if (any_dev && g_hipDeviceSynchronize)
-        (void)g_hipDeviceSynchronize();
+    if (any_dev && g_hipDeviceSynchronize) {
+        int sync_status = g_hipDeviceSynchronize();
+        if (sync_status != 0) {
+            (void)g_raw.arguments_destroy(outs);
+            set_raw_err("device synchronization failed after program_run");
+            real_run_release(k);
+            return -1;
+        }
+    }
     k->args = outs;
     size_t nout = 0;
     int out_dev = 0;
@@ -727,6 +771,7 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
         nout = (size_t)out_cap;
     if (nout > 8)
         nout = 8;
+    int type_fail = 0;
     for (size_t i = 0; i < nout; i++) {
         const void *oarg = NULL;
         g_raw.arguments_get(&oarg, outs, i);
@@ -748,6 +793,11 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
             snprintf(k->names[i], sizeof k->names[i], "output");
         else
             snprintf(k->names[i], sizeof k->names[i], "output%zu", i);
+        int mgx_type = -1;
+        if (!osh || g_raw.shape_type(&mgx_type, osh) != 0)
+            type_fail = 1;
+        else if ((out[i].data_type = provider_data_type(mgx_type)) < 0)
+            type_fail = 1;
         out[i].name = k->names[i];
         out[i].ptr = buf;
         out[i].shape = k->shapes[i];
@@ -755,6 +805,11 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
         out[i].strides = NULL;
         /* offload_copy=0 leaves outputs in device memory (same as inputs). */
         out[i].device = out_dev;
+    }
+    if (type_fail) {
+        set_raw_err("unsupported output tensor data type");
+        real_run_release(k);
+        return -1;
     }
     *n_out = (int32_t)nout;
     if (keep)

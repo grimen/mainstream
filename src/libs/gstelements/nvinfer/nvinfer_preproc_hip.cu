@@ -168,11 +168,11 @@ __global__ void nv12_preproc_kernel(const uint8_t *ypl, const uint8_t *uvpl, int
         ch2 = (float)b;
     }
     if (gray) {
-        store_px(dst, C, H, W, x, y, 1, nhwc, ((ch0 + ch1 + ch2) / 3.f) * scale - off0, 0.f, 0.f);
+        store_px(dst, C, H, W, x, y, 1, nhwc, ((ch0 + ch1 + ch2) / 3.f - off0) * scale, 0.f, 0.f);
         return;
     }
-    store_px(dst, C, H, W, x, y, 0, nhwc, ch0 * scale - off0, ch1 * scale - off1,
-             ch2 * scale - off2);
+    store_px(dst, C, H, W, x, y, 0, nhwc, (ch0 - off0) * scale, (ch1 - off1) * scale,
+             (ch2 - off2) * scale);
 }
 
 static uint64_t g_tensor_d2h_count;
@@ -292,12 +292,12 @@ extern "C" int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job)
             grid.x = 1;
         if (grid.y == 0)
             grid.y = 1;
-        hipLaunchKernelGGL(
-            nv12_preproc_kernel, grid, block, 0, 0, (const uint8_t *)dy, (const uint8_t *)duv,
-            job->y_pitch, job->uv_pitch, job->src_w, job->src_h, roi_x, roi_y, roi_w, roi_h,
-            (float *)dd, job->C, job->H, job->W, maintain, letter, pad_x, pad_y, job->scale,
-            job->off[0], job->off[1], job->off[2], job->bgr, job->gray, job->nhwc, job->src_format,
-            job->filter);
+        hipLaunchKernelGGL(nv12_preproc_kernel, grid, block, 0, 0, (const uint8_t *)dy,
+                           (const uint8_t *)duv, job->y_pitch, job->uv_pitch, job->src_w,
+                           job->src_h, roi_x, roi_y, roi_w, roi_h, (float *)dd, job->C, job->H,
+                           job->W, maintain, letter, pad_x, pad_y, job->scale, job->off[0],
+                           job->off[1], job->off[2], job->bgr, job->gray, job->nhwc,
+                           job->src_format, job->filter);
     }
     if (hipDeviceSynchronize() != hipSuccess)
         goto fail;

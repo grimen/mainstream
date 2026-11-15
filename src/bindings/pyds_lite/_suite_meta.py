@@ -67,11 +67,15 @@ def _lib():
                 ctypes.c_uint,
             ],
         ),
+        ("schema_tensor_unique_id", ctypes.c_uint, [ctypes.c_void_p]),
         ("schema_tensor_num_layers", ctypes.c_uint, [ctypes.c_void_p]),
+        ("schema_tensor_device_buffers", ctypes.c_void_p, [ctypes.c_void_p]),
         ("schema_tensor_layer", ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_uint]),
         ("schema_tensor_layer_host_buffer", ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_uint]),
         ("schema_layer_name", ctypes.c_char_p, [ctypes.c_void_p]),
         ("schema_layer_data_type", ctypes.c_int, [ctypes.c_void_p]),
+        ("schema_layer_is_input", ctypes.c_int, [ctypes.c_void_p]),
+        ("schema_layer_num_elements", ctypes.c_uint64, [ctypes.c_void_p]),
         ("schema_layer_num_dims", ctypes.c_uint, [ctypes.c_void_p]),
         ("schema_layer_dim", ctypes.c_uint, [ctypes.c_void_p, ctypes.c_uint]),
     )
@@ -282,8 +286,16 @@ class GstNvDsPreProcessBatchMeta(_schema._View):
 
 class NvDsInferTensorMeta(_schema._View):
     @property
+    def unique_id(self):
+        return _lib().schema_tensor_unique_id(_impl.get_ptr(self))
+
+    @property
     def num_output_layers(self):
         return _lib().schema_tensor_num_layers(_impl.get_ptr(self))
+
+    @property
+    def out_buf_ptrs_dev(self):
+        return _lib().schema_tensor_device_buffers(_impl.get_ptr(self))
 
 
 class _LayerInfo(_schema._View):
@@ -305,13 +317,25 @@ class _LayerInfo(_schema._View):
         return self._buffer
 
     @property
+    def isInput(self):
+        return bool(_lib().schema_layer_is_input(_impl.get_ptr(self)))
+
+    @property
     def inferDims(self):
         lib = _lib()
         ptr = _impl.get_ptr(self)
         n = lib.schema_layer_num_dims(ptr)
         if n > 8:
             raise ValueError("tensor layer has more than 8 dimensions")
-        return SimpleNamespace(numDims=n, d=[lib.schema_layer_dim(ptr, i) for i in range(n)])
+        return SimpleNamespace(
+            numDims=n,
+            d=[lib.schema_layer_dim(ptr, i) for i in range(n)],
+            numElements=lib.schema_layer_num_elements(ptr),
+        )
+
+    @property
+    def dims(self):
+        return self.inferDims
 
 
 NvDsInferLayerInfo = _LayerInfo

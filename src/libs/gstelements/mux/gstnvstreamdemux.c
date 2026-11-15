@@ -416,12 +416,16 @@ static GstFlowReturn gst_nvstreamdemux_chain(GstPad *pad, GstObject *parent, Gst
     guint nspf = demux->num_surfaces_per_frame ? demux->num_surfaces_per_frame : 1;
     GstFlowReturn ret = GST_FLOW_OK;
     gboolean failed = FALSE;
+    GST_LOG_OBJECT(demux, "input batch frames=%u", batch->num_frames_in_batch);
     /* Fork: every stream is pushed; the batch returns the last push's flow. */
     for (guint i = 0; i < batch->num_frames_in_batch; i += nspf) {
         NvDsFrameMeta *fm = nvds_get_nth_frame_meta(batch->frame_meta_list, i);
         if (!fm)
             continue;
         GstPad *src = lookup_src_ref(demux, fm->pad_index);
+        GST_LOG_OBJECT(demux, "demux batch frames=%u index=%u pad_index=%u linked=%d caps=%d",
+                       batch->num_frames_in_batch, i, fm->pad_index,
+                       src ? gst_pad_is_linked(src) : 0, src ? gst_pad_has_current_caps(src) : 0);
         if (!src)
             continue;
         if (!gst_pad_is_linked(src)) {

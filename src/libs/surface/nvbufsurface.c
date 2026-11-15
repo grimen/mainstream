@@ -626,8 +626,9 @@ static int imported_sync(int fd, int start)
 
 static int valid_index(const NvBufSurface *s, int index)
 {
-    return s && s->surfaceList && s->batchSize > 0 &&
-           (index == -1 || (index >= 0 && (uint32_t)index < s->batchSize));
+    /* mainstream patch #911: DeepStream also passes unbatched surfaces as batch 0. */
+    return s && s->surfaceList &&
+           (index == -1 || (index >= 0 && (uint32_t)index < (s->batchSize ? s->batchSize : 1)));
 }
 
 static int valid_map_range(const NvBufSurface *surf, int index, int plane)

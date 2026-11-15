@@ -63,10 +63,7 @@ static const char *k_md_encoder_props[] = {
 
 /* Packet B5 extras that the truncated md table still names in the brief, plus hw-encode. */
 static const char *k_extra_props[] = {
-    "idrinterval",
-    "qp-range",
-    "vbv-size",
-    "hw-encode",
+    "idrinterval", "qp-range", "vbv-size", "hw-encode", "profile",
 };
 
 /*
@@ -191,6 +188,11 @@ static void test_property_roundtrip(void)
     CHECK(insert == TRUE, "insert-sps-pps set true");
     CHECK(qp && strcmp(qp, "20,30:30,40:10,20") == 0, "qp-range roundtrip");
     CHECK(profile == 4, "Profile High");
+    g_object_get(e, "profile", &profile, NULL);
+    CHECK(profile == 4, "lowercase profile aliases Profile");
+    g_object_set(e, "profile", 2, NULL);
+    g_object_get(e, "Profile", &profile, NULL);
+    CHECK(profile == 2, "Profile reflects lowercase profile");
     g_free(qp);
     gst_object_unref(e);
 }

@@ -1,0 +1,59 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 306af8a..9dd6f2d 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -24,15 +24,15 @@ env_logger = "0.11"
+ parking_lot = "0.12"
+ 
+ [dependencies.ffmpeg-next]
+-version = "7"
++version = "9"
+ features = ["default"]
+ 
+ [dependencies.pyo3]
+-version = "0.22"
++version = "0.26"
+ features = ["extension-module"]
+ 
+ [build-dependencies]
+-pyo3-build-config = { version = "0.22" }
++pyo3-build-config = { version = "0.26" }
+ 
+ [profile.release]
+ opt-level = 3
+diff --git a/src/lib.rs b/src/lib.rs
+index 2a8f916..113fdd7 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -143,7 +143,7 @@ impl VideoFrameEnvelope {
+     }
+ 
+     fn payload_as_bytes(&self, py: Python) -> PyResult<PyObject> {
+-        let bytes = PyBytes::new_bound_with(py, self.payload.len(), |b: &mut [u8]| {
++        let bytes = PyBytes::new_with(py, self.payload.len(), |b: &mut [u8]| {
+             b.copy_from_slice(&self.payload);
+             Ok(())
+         })?;
+@@ -352,11 +352,11 @@ fn handle(params: HandleParams) -> anyhow::Result<()> {
+         let video_parameters = video_input.parameters();
+         let time_base = video_input.time_base();
+ 
+-        info!("Codec: {:?}", video_input.codec().id());
++        info!("Codec: {:?}", video_input.parameters().id());
+ 
+         let mut video_filters = Vec::new();
+ 
+-        let codec_name = video_input.codec().id().name();
++        let codec_name = video_input.parameters().id().name();
+         for f in &params.bsf_filters {
+             if f.codec != codec_name {
+                 info!(
+@@ -505,7 +505,7 @@ fn process_packet(
+         for p in &modified_packets {
+             let time_base_r = video_stream.time_base();
+ 
+-            let has_key_frames = match is_stream_key_framed(video_stream.codec().id()) {
++            let has_key_frames = match is_stream_key_framed(video_stream.parameters().id()) {
+                 Ok(res) => res,
+                 Err(e) => {
+                     bail!(

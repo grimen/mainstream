@@ -34,6 +34,14 @@ typedef enum {
 
 typedef enum { NV_PROV_FP32, NV_PROV_FP16, NV_PROV_INT8 } ProviderPrecision;
 typedef enum {
+    NV_PROV_FLOAT = 0,
+    NV_PROV_HALF = 1,
+    NV_PROV_DATA_INT8 = 2,
+    NV_PROV_INT32 = 3,
+    NV_PROV_INT64 = 4,
+    NV_PROV_UINT8 = 5,
+} ProviderDataType;
+typedef enum {
     NV_PROV_MIGRAPHX,         /* native                                    */
     NV_PROV_ORT_MGX_EP,       /* ONNX Runtime + MIGraphX EP fallback       */
     NV_PROV_OPENVINO = 16,    /* reserved (Intel wave)                     */
@@ -64,6 +72,7 @@ typedef struct {
     const int64_t *shape; int32_t shape_len;
     const int64_t *strides;      /* element strides; NULL = contiguous */
     int  device;
+    ProviderDataType data_type;    /* zero-initialized views default to float32 */
 } ProviderTensor;
 
 /* Lifecycle ---------------------------------------------------------------- */

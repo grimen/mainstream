@@ -133,13 +133,17 @@ def check_tensor():
     ptr = pyds_lite._test_alloc_tensor()
     try:
         meta = pyds_lite.NvDsInferTensorMeta.cast(ptr)
+        assert meta.unique_id == 3
         assert meta.num_output_layers == 1
+        assert pyds_lite.get_ptr(meta.out_buf_ptrs_dev) != 0
         layer = pyds_lite.get_nvds_LayerInfo(meta, 0)
         assert isinstance(layer, pyds_lite.NvDsInferLayerInfo)
         assert layer.layerName == "probe"
         assert layer.dataType == 0  # NvDsInferDataType FLOAT, written by the allocator
+        assert not layer.isInput
         assert layer.inferDims.numDims == 1
         assert list(layer.inferDims.d) == [3]
+        assert layer.dims.numElements == 3
         vals = [pyds_lite.get_detections(layer.buffer, i) for i in range(3)]
         assert [abs(v - e) < 1e-6 for v, e in zip(vals, (0.25, 0.5, 0.75))] == [True, True, True]
     finally:

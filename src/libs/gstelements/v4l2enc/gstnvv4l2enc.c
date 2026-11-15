@@ -324,6 +324,7 @@ enum {
     PROP_PRESET_ID,
     PROP_PRESET_LEVEL,
     PROP_PROFILE,
+    PROP_PROFILE_ALIAS,
     PROP_QP_RANGE,
     PROP_QUANT_B_FRAMES,
     PROP_QUANT_I_FRAMES,
@@ -1008,6 +1009,7 @@ static void gst_nv_v4l2_enc_set_property(GObject *obj, guint prop_id, const GVal
                 apply_encoder_props(self);
             break;
         case PROP_PROFILE:
+        case PROP_PROFILE_ALIAS:
             self->profile = g_value_get_enum(value);
             if (self->built) {
                 apply_encoder_props(self);
@@ -1170,6 +1172,7 @@ static void gst_nv_v4l2_enc_get_property(GObject *obj, guint prop_id, GValue *va
             g_value_set_enum(value, self->preset_level);
             break;
         case PROP_PROFILE:
+        case PROP_PROFILE_ALIAS:
             g_value_set_enum(value, self->profile);
             break;
         case PROP_QP_RANGE:
@@ -1333,6 +1336,11 @@ static void gst_nv_v4l2_enc_class_init(GstNvV4l2EncClass *klass)
     g_object_class_install_property(
         gobject_class, PROP_PROFILE,
         g_param_spec_enum("Profile", "Profile", "H.264/H.265 encoder profile", profile_get_type(),
+                          0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    /* mainstream patch #911: Savant uses the lowercase DeepStream profile alias. */
+    g_object_class_install_property(
+        gobject_class, PROP_PROFILE_ALIAS,
+        g_param_spec_enum("profile", "profile", "H.264/H.265 encoder profile", profile_get_type(),
                           0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     install_str(gobject_class, PROP_QP_RANGE, "qp-range", "QP range P,I,B");
     install_uint(gobject_class, PROP_QUANT_B_FRAMES, "quant-b-frames", "QP for B frames", 0,

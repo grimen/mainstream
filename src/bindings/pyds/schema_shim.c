@@ -287,9 +287,19 @@ unsigned schema_measure_buffer_latency(void *buffer, unsigned *source_id, unsign
     return n;
 }
 
+unsigned schema_tensor_unique_id(const NvDsInferTensorMeta *meta)
+{
+    return meta ? meta->unique_id : 0;
+}
+
 unsigned schema_tensor_num_layers(const NvDsInferTensorMeta *meta)
 {
     return meta ? meta->num_output_layers : 0;
+}
+
+void *schema_tensor_device_buffers(const NvDsInferTensorMeta *meta)
+{
+    return meta ? meta->out_buf_ptrs_dev : NULL;
 }
 
 const NvDsInferLayerInfo *schema_tensor_layer(const NvDsInferTensorMeta *meta, unsigned index)
@@ -314,6 +324,16 @@ const char *schema_layer_name(const NvDsInferLayerInfo *layer)
 int schema_layer_data_type(const NvDsInferLayerInfo *layer)
 {
     return layer ? (int)layer->dataType : -1;
+}
+
+int schema_layer_is_input(const NvDsInferLayerInfo *layer)
+{
+    return layer ? layer->isInput : 0;
+}
+
+guint64 schema_layer_num_elements(const NvDsInferLayerInfo *layer)
+{
+    return layer ? layer->inferDims.numElements : 0;
 }
 
 unsigned schema_layer_num_dims(const NvDsInferLayerInfo *layer)

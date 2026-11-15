@@ -15,6 +15,9 @@
 
 #include <gst/gst.h>
 #include <gst/video/video.h>
+#ifdef MAINSTREAM_HAVE_HIP
+#include <hip/hip_runtime_api.h>
+#endif
 
 #include "nvinfer_gst_infer.h"
 #include "nvdsmeta.h"
@@ -254,6 +257,61 @@ static void test_tensor_batch_squeeze_and_pool(void)
         g_free(meta);
     }
 
+    int64_t ids[6] = {2, 4, 6, 8, 10, 12};
+    layer.ptr = ids;
+    layer.data_type = NV_PROV_INT64;
+    meta = NULL;
+    CHECK(nvinfer_tensor_meta_fill(&cfg, NULL, &layer, 1, &meta), "INT64 tensor fill");
+    CHECK(meta && meta->output_layers_info[0].dataType == INT64 &&
+              meta->output_layers_info[0].inferDims.numElements == 6,
+          "INT64 type and element count retained");
+    CHECK(meta && meta->out_buf_ptrs_host && meta->out_buf_ptrs_host[0] &&
+              ((int64_t *)meta->out_buf_ptrs_host[0])[5] == 12,
+          "INT64 host copy preserves every value");
+    if (meta) {
+        g_free(meta->out_buf_ptrs_host[0]);
+        g_free((gpointer)meta->output_layers_info[0].layerName);
+        g_free(meta->output_layers_info);
+        g_free(meta->out_buf_ptrs_host);
+        g_free(meta->out_buf_ptrs_dev);
+        g_free(meta);
+    }
+
+#ifdef MAINSTREAM_HAVE_HIP
+    layer.data_type = NV_PROV_FLOAT;
+    void *device = NULL;
+    CHECK(hipMalloc(&device, sizeof squeezed) == hipSuccess, "allocate device tensor");
+    if (device) {
+        float copied[6] = {0};
+        CHECK(hipMemcpy(device, squeezed, sizeof squeezed, hipMemcpyHostToDevice) == hipSuccess,
+              "upload device tensor");
+        layer.ptr = device;
+        layer.device = 1;
+        meta = NULL;
+        CHECK(nvinfer_tensor_meta_fill(&cfg, NULL, &layer, 1, &meta),
+              "device tensor with host copies enabled");
+        CHECK(meta && meta->out_buf_ptrs_host && meta->out_buf_ptrs_host[0] &&
+                  meta->out_buf_ptrs_dev && meta->out_buf_ptrs_dev[0],
+              "NumPy and CuPy converters both receive output buffers");
+        if (meta && meta->out_buf_ptrs_dev && meta->out_buf_ptrs_dev[0]) {
+            CHECK(hipMemcpy(copied, meta->out_buf_ptrs_dev[0], sizeof copied,
+                            hipMemcpyDeviceToHost) == hipSuccess,
+                  "read owned device copy");
+            CHECK(copied[5] == 6.f, "device copy preserves tensor values");
+            hipFree(meta->out_buf_ptrs_dev[0]);
+        }
+        if (meta) {
+            g_free(meta->out_buf_ptrs_host[0]);
+            g_free((gpointer)meta->output_layers_info[0].layerName);
+            g_free(meta->output_layers_info);
+            g_free(meta->out_buf_ptrs_host);
+            g_free(meta->out_buf_ptrs_dev);
+            g_free(meta);
+        }
+    }
+    hipFree(device);
+#endif
+
     pool = nvinfer_tensor_pool_new(1, FALSE);
     a = nvinfer_tensor_pool_acquire(pool);
     b = nvinfer_tensor_pool_acquire(pool);
@@ -442,8 +500,8 @@ static void test_segmentation_transpose_and_meta(void *so)
     layer.data = nhwc;
     layer.shape = shape;
     layer.shape_len = 4;
-    CHECK(nvinfer_custom_parse_segmentation(func, &layer, 1, &cfg, 2, 2, 3, &cmap, &pmap,
-                                            &classes, &width, &height),
+    CHECK(nvinfer_custom_parse_segmentation(func, &layer, 1, &cfg, 2, 2, 3, &cmap, &pmap, &classes,
+                                            &width, &height),
           "segmentation parse");
     CHECK(classes == 1 && width == 2 && height == 2, "seg map size");
     CHECK(cmap && cmap[0] == 7 && cmap[3] == 3, "class map written");

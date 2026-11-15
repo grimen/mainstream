@@ -294,6 +294,28 @@ static void test_config_reload_and_invalid_numbers(void)
         }
         g_clear_error(&err);
     }
+    CHECK(g_file_set_contents(
+              path, "[property]\ninfer-dims=(3, 544, 960)\noffsets=(127.5, 116.28, 103.53)\n", -1,
+              NULL),
+          "write parenthesized lists");
+    GError *list_err = NULL;
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &list_err) && !list_err,
+          "Savant parenthesized lists accepted");
+    CHECK(cfg.infer_c == 3 && cfg.infer_h == 544 && cfg.infer_w == 960,
+          "parenthesized infer-dims applied");
+    CHECK(cfg.n_offsets == 3 && cfg.offsets[0] == 127.5f && cfg.offsets[1] == 116.28f &&
+              cfg.offsets[2] == 103.53f,
+          "parenthesized offsets applied");
+    CHECK(g_file_set_contents(path, "[property]\noffsets=(127.5,)\n", -1, NULL),
+          "write single-channel tuple offset");
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &list_err) && !list_err,
+          "Savant single-channel tuple offset accepted");
+    CHECK(cfg.n_offsets == 1 && cfg.offsets[0] == 127.5f, "single-channel tuple offset applied");
+    CHECK(g_file_set_contents(path, "[property]\noffsets=(127.5,,116.28)\n", -1, NULL),
+          "write offset with empty interior value");
+    CHECK(!nvinfer_cfg_parse_ini(&cfg, path, &list_err) && list_err,
+          "empty interior offset remains invalid");
+    g_clear_error(&list_err);
     nvinfer_cfg_clear(&cfg);
 
     /* The factory property must expose the same last-good config as runtime
@@ -425,7 +447,8 @@ static void test_unsupported_config_key_gate(void)
     CHECK(g_file_set_contents(path, "[property]\nbatch-size=4\noutput-instance-mask=true\n", -1,
                               NULL),
           "write instance-mask config");
-    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && cfg.output_instance_mask && cfg.batch_size == 4,
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && cfg.output_instance_mask &&
+              cfg.batch_size == 4,
           "output-instance-mask is accepted and keeps batch-size");
     g_clear_error(&err);
     CHECK(g_file_set_contents(path, "[property]\nbatch-size=4\ninput-tensor-meta=true\n", -1, NULL),
@@ -453,13 +476,15 @@ static void test_unsupported_config_key_gate(void)
                               "tlt-model-key=nvidia_tao\nbatch-size=4\n",
                               -1, NULL),
           "write onnx config that also carries tlt-model-key");
-    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && !err, "tlt-model-key does not reject onnx-file");
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && !err,
+          "tlt-model-key does not reject onnx-file");
     CHECK(g_str_has_suffix(cfg.onnx_file, "model.onnx"), "onnx-file kept beside tlt-model-key");
     CHECK(cfg.batch_size == 4, "onnx config fields apply beside tlt-model-key");
     g_clear_error(&err);
     cfg.batch_size = 9;
-    CHECK(g_file_set_contents(path, "[property]\ntlt-model-key=nvidia_tao\nbatch-size=2\n", -1, NULL),
-          "write tlt-model-key without a model");
+    CHECK(
+        g_file_set_contents(path, "[property]\ntlt-model-key=nvidia_tao\nbatch-size=2\n", -1, NULL),
+        "write tlt-model-key without a model");
     CHECK(!nvinfer_cfg_parse_ini(&cfg, path, &err) && err,
           "tlt-model-key without onnx-file is rejected");
     CHECK(cfg.batch_size == 9, "rejected tlt-model-key preserves the last config");
@@ -467,18 +492,17 @@ static void test_unsupported_config_key_gate(void)
     /* Savant writes the ONNX input layer on uff-input-blob-name and an empty
      * layer-device-precision list, beside onnx-file and a generated .engine
      * name. Those two keys must not reject the portable model. */
-    CHECK(g_file_set_contents(
-              path,
-              "[property]\n"
-              "onnx-file=resnet34_peoplenet.onnx\n"
-              "uff-input-blob-name=input_1:0\n"
-              "model-engine-file=resnet34_peoplenet.onnx_b1_gpu0_fp16.engine\n"
-              "layer-device-precision=\n"
-              "batch-size=1\n"
-              "workspace-size=6144\n"
-              "output-blob-names=output_bbox/BiasAdd:0;output_cov/Sigmoid:0\n"
-              "num-detected-classes=3\n",
-              -1, NULL),
+    CHECK(g_file_set_contents(path,
+                              "[property]\n"
+                              "onnx-file=resnet34_peoplenet.onnx\n"
+                              "uff-input-blob-name=input_1:0\n"
+                              "model-engine-file=resnet34_peoplenet.onnx_b1_gpu0_fp16.engine\n"
+                              "layer-device-precision=\n"
+                              "batch-size=1\n"
+                              "workspace-size=6144\n"
+                              "output-blob-names=output_bbox/BiasAdd:0;output_cov/Sigmoid:0\n"
+                              "num-detected-classes=3\n",
+                              -1, NULL),
           "write Savant-shaped onnx config");
     CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err) && !err, "Savant-shaped onnx config parses");
     CHECK(g_str_has_suffix(cfg.onnx_file, "resnet34_peoplenet.onnx"),
@@ -983,6 +1007,58 @@ static void test_output_tensor_requires_model(void)
     gst_object_unref(pipe);
 }
 
+static void test_host_output_float_conversion(void)
+{
+    int64_t shape[] = {3};
+    uint16_t half[] = {0x3d00, 0xc000, 0x4300};
+    int64_t int64_values[] = {8, 18, -2};
+    uint8_t uint8_values[] = {0, 127, 255};
+    ProviderTensor half_tensor = {
+        .ptr = half, .shape = shape, .shape_len = 1, .data_type = NV_PROV_HALF};
+    ProviderTensor int64_tensor = {
+        .ptr = int64_values, .shape = shape, .shape_len = 1, .data_type = NV_PROV_INT64};
+    ProviderTensor uint8_tensor = {
+        .ptr = uint8_values, .shape = shape, .shape_len = 1, .data_type = NV_PROV_UINT8};
+    size_t count = 0;
+    void *hold = NULL;
+    const float *values = nvinfer_host_output_floats(&half_tensor, &count, &hold);
+    CHECK(values && count == 3 && hold, "host FP16 detector output is converted");
+    if (values) {
+        CHECK(values[0] == 1.25f && values[1] == -2.f && values[2] == 3.5f,
+              "FP16 values preserve their numeric values");
+    }
+    g_free(hold);
+    hold = NULL;
+    values = nvinfer_host_output_floats(&int64_tensor, &count, &hold);
+    CHECK(values && count == 3 && hold, "host INT64 output is converted");
+    if (values)
+        CHECK(values[0] == 8.f && values[1] == 18.f && values[2] == -2.f, "INT64 values");
+    g_free(hold);
+    hold = NULL;
+    values = nvinfer_host_output_floats(&uint8_tensor, &count, &hold);
+    CHECK(values && count == 3 && hold, "host UINT8 output is converted");
+    if (values)
+        CHECK(values[0] == 0.f && values[1] == 127.f && values[2] == 255.f, "UINT8 values");
+    g_free(hold);
+}
+
+static void test_resnet_tensor_channel_offset(void)
+{
+    int64_t batch16_shape[] = {16, 1, 30, 40};
+    int64_t batch1_shape[] = {1, 1, 30, 40};
+    int64_t squeezed_shape[] = {1, 30, 40};
+    ProviderTensor batch16 = {.shape = batch16_shape, .shape_len = 4};
+    ProviderTensor batch1 = {.shape = batch1_shape, .shape_len = 4};
+    ProviderTensor squeezed = {.shape = squeezed_shape, .shape_len = 3};
+
+    CHECK(nvinfer_resnet_channel_offset(&batch16) == 1,
+          "rank-4 batch-16 outputs skip the batch dimension");
+    CHECK(nvinfer_resnet_channel_offset(&batch1) == 1,
+          "rank-4 batch-1 outputs skip the batch dimension");
+    CHECK(nvinfer_resnet_channel_offset(&squeezed) == 0,
+          "rank-3 outputs start at the channel dimension");
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -1000,6 +1076,8 @@ int main(int argc, char **argv)
     test_secondary_controls();
     test_config_enum_and_class_filter_validation();
     test_output_blob_selection();
+    test_host_output_float_conversion();
+    test_resnet_tensor_channel_offset();
     test_tensor_file_config();
     test_tensor_file_binary_io();
     test_detection_filter_config();

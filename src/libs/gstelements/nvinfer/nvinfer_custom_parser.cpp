@@ -87,7 +87,7 @@ gboolean nvinfer_custom_parse_bbox(void *func, const NvInferHostLayer *host, int
         int nd;
         unsigned nelem = 1;
         memset(&info, 0, sizeof info);
-        info.dataType = FLOAT;
+        info.dataType = host ? (NvDsInferDataType)host[i].data_type : FLOAT;
         nd = host ? host[i].shape_len : 0;
         if (nd < 0)
             nd = 0;
@@ -149,8 +149,8 @@ gboolean nvinfer_custom_parse_bbox(void *func, const NvInferHostLayer *host, int
 
 static gboolean classifier_integer_layer_name(const char *name)
 {
-    static const char *const names[] = {"idx",    "index", "indices", "token",
-                                        "tokens", "label", "labels",  "outputstr"};
+    static const char *const names[] = {"idx",   "index",  "indices",   "token",    "tokens",
+                                        "label", "labels", "outputstr", "output_id"};
     if (!name)
         return FALSE;
     for (const char *candidate : names) {
@@ -177,7 +177,7 @@ gboolean nvinfer_custom_parse_classifier(void *func, const NvInferHostLayer *hos
     for (int i = 0; i < n_layers; i++) {
         NvDsInferLayerInfo &info = layers[(size_t)i];
         memset(&info, 0, sizeof info);
-        info.dataType = FLOAT;
+        info.dataType = host ? (NvDsInferDataType)host[i].data_type : FLOAT;
         int nd = host ? host[i].shape_len : 0;
         unsigned nelem = 1;
         if (nd == 1) {
@@ -201,7 +201,7 @@ gboolean nvinfer_custom_parse_classifier(void *func, const NvInferHostLayer *hos
         info.layerName = host && host[i].name ? host[i].name : "output";
         info.buffer = host ? const_cast<void *>(host[i].data) : NULL;
 
-        if (info.buffer && nelem >= 3) {
+        if (info.buffer && nelem >= 3 && info.dataType == FLOAT) {
             const float *values = static_cast<const float *>(info.buffer);
             bool discrete = false;
             bool integral = true;
@@ -262,7 +262,7 @@ static void fill_one_layer(NvDsInferLayerInfo &info, const NvInferHostLayer *hos
     int nd;
     unsigned nelem = 1;
     memset(&info, 0, sizeof info);
-    info.dataType = FLOAT;
+    info.dataType = host ? (NvDsInferDataType)host->data_type : FLOAT;
     nd = host ? host->shape_len : 0;
     if (nd < 0)
         nd = 0;

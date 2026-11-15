@@ -347,11 +347,7 @@ static gboolean valid_numeric_value(const char *key, const char *val)
         "segmentation-output-order",
     };
     static const char *const int_keys[] = {
-        "group-threshold",
-        "operate-on-gie-id",
-        "infer-on-gie-id",
-        "topk",
-        "minBoxes",
+        "group-threshold", "operate-on-gie-id", "infer-on-gie-id", "topk", "minBoxes",
     };
     static const char *const float_keys[] = {
         "eps",
@@ -438,6 +434,8 @@ static gboolean valid_numeric_value(const char *key, const char *val)
     if (strcmp(key, "offsets") == 0) {
         gchar **parts = g_strsplit_set(val, ";,", -1);
         guint n = g_strv_length(parts);
+        if (n > 1 && parts[n - 1][0] == '\0')
+            n--;
         gboolean valid = n > 0 && n <= NVINFER_CFG_MAX_OFFSETS;
         for (guint i = 0; valid && i < n; i++)
             valid = parse_float(parts[i], &f);
@@ -768,7 +766,8 @@ static gboolean apply_class_key(NvInferClassAttrs *a, const char *key, const cha
         a->precluster = f;
         a->mask |= NVINFER_CLASS_PRECLUSTER;
         if (!warned) {
-            g_warning("nvinfer: class-attrs key 'threshold' is deprecated; use pre-cluster-threshold");
+            g_warning(
+                "nvinfer: class-attrs key 'threshold' is deprecated; use pre-cluster-threshold");
             warned = 1;
         }
     }
@@ -783,8 +782,8 @@ static gboolean apply_class_key(NvInferClassAttrs *a, const char *key, const cha
     return TRUE;
 }
 
-static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, const char *val,
-                         gboolean *saw_tlt_key)
+static gboolean apply_key_value(NvInferCfg *cfg, const char *dir, const char *key, const char *val,
+                                gboolean *saw_tlt_key)
 {
     if (!key_known(key)) {
         g_warning("nvinfer: unknown config key '%s' (not in nvinfer-config-keys.txt)", key);
@@ -1013,7 +1012,8 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
         /* Savant writes the ONNX input layer name here for every format.
          * It is not a UFF file. The portable engine uses the ONNX graph
          * input, so the name is not stored. uff-file stays rejected. */
-        g_warning("nvinfer: config key 'uff-input-blob-name' ignored: the ONNX graph input is used");
+        g_warning(
+            "nvinfer: config key 'uff-input-blob-name' ignored: the ONNX graph input is used");
         return TRUE;
     }
     else if (strcmp(key, "dynamic-properties") == 0 || strcmp(key, "model-file") == 0 ||
@@ -1054,6 +1054,29 @@ static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, con
         return FALSE;
     }
     return TRUE;
+}
+
+/* mainstream change (#911): Savant emits complete parenthesized numeric lists. */
+static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, const char *val,
+                          gboolean *saw_tlt_key)
+{
+    if (val && (strcmp(key, "infer-dims") == 0 || strcmp(key, "offsets") == 0 ||
+                strcmp(key, "border-color") == 0 || strcmp(key, "bg-color") == 0)) {
+        gchar *value = g_strdup(val);
+        gchar *inner = g_strstrip(value);
+        size_t n = strlen(inner);
+        if (n >= 2 && inner[0] == '(' && inner[n - 1] == ')') {
+            inner[n - 1] = '\0';
+            inner++;
+            gboolean ok = apply_key_value(cfg, dir, key, inner, saw_tlt_key);
+            g_free(value);
+            return ok;
+        }
+        gboolean ok = apply_key_value(cfg, dir, key, inner, saw_tlt_key);
+        g_free(value);
+        return ok;
+    }
+    return apply_key_value(cfg, dir, key, val, saw_tlt_key);
 }
 
 gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)

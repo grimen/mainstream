@@ -137,6 +137,10 @@ int main(int argc, char **argv)
     CHECK(current_device_is(caller));
     for (int i = 0; i < 3; i++)
         CHECK(surface->surfaceList[i].mappedAddr.cudaPtr == mapped[i]);
+    surface->batchSize = 0;
+    CHECK(NvBufSurfaceMapCudaBuffer(surface, 0) == 0);
+    CHECK(NvBufSurfaceUnMapCudaBuffer(surface, 0) == 0);
+    surface->batchSize = 3;
     CHECK(NvBufSurfaceDestroy(surface) == 0);
     CHECK(current_device_is(caller));
     return 0;

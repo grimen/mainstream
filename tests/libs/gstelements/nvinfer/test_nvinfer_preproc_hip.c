@@ -242,9 +242,78 @@ static void test_net_scale(void)
     job.scale = 0.5f;
     job.off[0] = 1.f;
     CHECK(nvinfer_preproc_nv12_hip(&job) == 0, "hip net-scale");
-    CHECK(nearf(dst[0], (float)er * 0.5f - 1.f), "scaled R");
+    CHECK(nearf(dst[0], ((float)er - 1.f) * 0.5f), "scaled R");
     gst_video_frame_unmap(&vf);
     gst_buffer_unref(buf);
+}
+
+static void test_gray_scale_and_offset(void)
+{
+    GstVideoInfo info;
+    GstVideoFrame vf;
+    GstBuffer *buf = map_nv12(&info, &vf, 16, 16);
+    CHECK(buf != NULL, "map nv12 grayscale scale");
+    if (!buf)
+        return;
+    fill_nv12(&vf, 128, 128, 128);
+    int er, eg, eb;
+    bt601_limited(128, 128, 128, &er, &eg, &eb);
+    float dst[4 * 4];
+    NvInferPreprocHipJob job;
+    job_from_frame(&job, &vf, dst, 1, 4, 4);
+    job.gray = 1;
+    job.scale = 1.f / 127.5f;
+    job.off[0] = 127.5f;
+    CHECK(nvinfer_preproc_nv12_hip(&job) == 0, "hip grayscale scale and offset");
+    float expected = (((float)er + (float)eg + (float)eb) / 3.f - 127.5f) / 127.5f;
+    CHECK(nearf(dst[0], expected), "grayscale offset applies before scale");
+    gst_video_frame_unmap(&vf);
+    gst_buffer_unref(buf);
+}
+
+static void test_real_ocr_roi(void)
+{
+    const char *path = getenv("NVINFER_TEST_NV12_FRAME");
+    if (!path)
+        return;
+    FILE *file = fopen(path, "rb");
+    CHECK(file != NULL, "open real NV12 frame");
+    if (!file)
+        return;
+    uint8_t *y = malloc(1280 * 720);
+    uint8_t *uv = malloc(1280 * 360);
+    CHECK(y && uv, "allocate NV12 frame");
+    CHECK(fread(y, 1, 1280 * 720, file) == 1280 * 720, "read luma");
+    CHECK(fread(uv, 1, 1280 * 360, file) == 1280 * 360, "read chroma");
+    fclose(file);
+    float dst[64 * 200];
+    memset(dst, 0x7f, sizeof dst);
+    NvInferPreprocHipJob job;
+    memset(&job, 0, sizeof job);
+    job.y = y;
+    job.y_pitch = 1280;
+    job.uv = uv;
+    job.uv_pitch = 1280;
+    job.uv_h = 360;
+    job.src_w = 1280;
+    job.src_h = 720;
+    job.roi_x = 257;
+    job.roi_y = 553;
+    job.roi_w = 156;
+    job.roi_h = 47;
+    job.dst = dst;
+    job.C = 1;
+    job.H = 64;
+    job.W = 200;
+    job.gray = 1;
+    job.filter = 1;
+    job.scale = 1.f / 127.5f;
+    job.off[0] = 127.5f;
+    CHECK(nvinfer_preproc_nv12_hip(&job) == 0, "real OCR ROI conversion");
+    for (int i = 0; i < 64 * 200; i++)
+        CHECK(dst[i] >= -1.01f && dst[i] <= 1.01f, "real OCR pixels are normalized");
+    free(y);
+    free(uv);
 }
 
 static NvInferEngine *open_tiny(void)
@@ -335,6 +404,8 @@ int main(int argc, char **argv)
     test_letterbox_symmetric();
     test_letterbox_topleft();
     test_net_scale();
+    test_gray_scale_and_offset();
+    test_real_ocr_roi();
     test_engine_nv12_hits();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);

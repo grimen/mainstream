@@ -4,16 +4,15 @@ add_executable(test_nvinfer_preprocess_meta test_nvinfer_preprocess_meta.cpp)
 target_link_libraries(test_nvinfer_preprocess_meta PRIVATE gstelements_nvinfer
                                                            gstelements_nvdspreprocess)
 target_compile_options(test_nvinfer_preprocess_meta PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_nvinfer_preprocess_meta PRIVATE
-                           "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""
-                           "NVINFER_MUX_PLUGIN=\"$<TARGET_FILE:gstnvmultistream>\""
-                           "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\"")
+target_compile_definitions(
+    test_nvinfer_preprocess_meta
+    PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""
+            "NVINFER_MUX_PLUGIN=\"$<TARGET_FILE:gstnvmultistream>\""
+            "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\"")
 add_dependencies(test_nvinfer_preprocess_meta gstnvmultistream nvinfer_test_parse_custom)
-set_target_properties(test_nvinfer_preprocess_meta PROPERTIES CXX_STANDARD 17
-                                                       LINKER_LANGUAGE CXX)
+set_target_properties(test_nvinfer_preprocess_meta PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
 add_test(NAME nvinfer_preprocess_meta COMMAND test_nvinfer_preprocess_meta)
-set_tests_properties(nvinfer_preprocess_meta PROPERTIES TIMEOUT 600
-                       SKIP_REGULAR_EXPRESSION "^SKIP")
+set_tests_properties(nvinfer_preprocess_meta PROPERTIES TIMEOUT 600 SKIP_REGULAR_EXPRESSION "^SKIP")
 
 add_executable(test_nvinfer test_nvinfer.c)
 target_link_libraries(test_nvinfer PRIVATE gstelements_nvinfer)
@@ -28,165 +27,175 @@ add_test(NAME nvinfer_cluster COMMAND test_nvinfer_cluster)
 add_executable(test_nvinfer_functional test_nvinfer_functional.c)
 target_link_libraries(test_nvinfer_functional PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_nvinfer_functional PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_nvinfer_functional PRIVATE
-    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
+target_compile_definitions(test_nvinfer_functional
+                           PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
 add_test(NAME nvinfer_functional COMMAND test_nvinfer_functional)
-set_tests_properties(nvinfer_functional PROPERTIES
-    TIMEOUT 600
-    SKIP_REGULAR_EXPRESSION "^SKIP")
+set_tests_properties(nvinfer_functional PROPERTIES TIMEOUT 600 SKIP_REGULAR_EXPRESSION "^SKIP")
 
 add_executable(test_nvinfer_roi test_nvinfer_roi.c)
 target_link_libraries(test_nvinfer_roi PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_nvinfer_roi PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_nvinfer_roi PRIVATE
-    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
+target_compile_definitions(test_nvinfer_roi PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
 add_test(NAME nvinfer_roi_dummy COMMAND test_nvinfer_roi dummy)
 set_tests_properties(nvinfer_roi_dummy PROPERTIES TIMEOUT 60)
 add_test(NAME nvinfer_roi_resnet COMMAND test_nvinfer_roi resnet)
-set_tests_properties(nvinfer_roi_resnet PROPERTIES
-    TIMEOUT 600
-    SKIP_REGULAR_EXPRESSION "^SKIP")
+set_tests_properties(nvinfer_roi_resnet PROPERTIES TIMEOUT 600 SKIP_REGULAR_EXPRESSION "^SKIP")
 
 add_executable(test_nvinfer_roi_hip test_nvinfer_roi_hip.c)
 target_link_libraries(test_nvinfer_roi_hip PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_nvinfer_roi_hip PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_nvinfer_roi_hip PRIVATE
-    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
+target_compile_definitions(test_nvinfer_roi_hip
+                           PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
 add_test(NAME nvinfer_roi_hip COMMAND test_nvinfer_roi_hip)
-set_tests_properties(nvinfer_roi_hip PROPERTIES
-    TIMEOUT 600
-    SKIP_REGULAR_EXPRESSION "^SKIP")
+set_tests_properties(nvinfer_roi_hip PROPERTIES TIMEOUT 600 SKIP_REGULAR_EXPRESSION "^SKIP")
 
 add_executable(test_nvinfer_preproc_hip test_nvinfer_preproc_hip.c)
 target_link_libraries(test_nvinfer_preproc_hip PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_nvinfer_preproc_hip PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_nvinfer_preproc_hip PRIVATE
-    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
+target_compile_definitions(test_nvinfer_preproc_hip
+                           PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
 add_test(NAME nvinfer_preproc_hip COMMAND test_nvinfer_preproc_hip)
-set_tests_properties(nvinfer_preproc_hip PROPERTIES
-    TIMEOUT 600
-    SKIP_REGULAR_EXPRESSION "^SKIP")
+set_tests_properties(nvinfer_preproc_hip PROPERTIES TIMEOUT 600 SKIP_REGULAR_EXPRESSION "^SKIP")
 
 add_executable(test_nvinfer_device_surface test_nvinfer_device_surface.c)
 target_link_libraries(test_nvinfer_device_surface PRIVATE gstelements_nvinfer gstelements_mux
-                                                         nvbufsurface)
+                                                          nvbufsurface)
 target_compile_options(test_nvinfer_device_surface PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvinfer_device_surface COMMAND test_nvinfer_device_surface)
 if(EXISTS "/dev/dri/renderD128")
-    set_tests_properties(nvinfer_device_surface PROPERTIES TIMEOUT 60
-                         ENVIRONMENT "MAINSTREAM_VA_RENDER_DEVICE=128;MAINSTREAM_545_HARDWARE=1")
+    set_tests_properties(
+        nvinfer_device_surface
+        PROPERTIES TIMEOUT 60 ENVIRONMENT
+                   "MAINSTREAM_VA_RENDER_DEVICE=128;MAINSTREAM_545_HARDWARE=1")
 else()
-    set_tests_properties(nvinfer_device_surface PROPERTIES TIMEOUT 60
-                         SKIP_REGULAR_EXPRESSION "^SKIP")
+    set_tests_properties(nvinfer_device_surface PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION
+                                                           "^SKIP")
 endif()
 
 add_executable(test_nvinfer_migraphx_device test_nvinfer_migraphx_device.c)
 target_link_libraries(test_nvinfer_migraphx_device PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_nvinfer_migraphx_device PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_nvinfer_migraphx_device PRIVATE
-    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
+target_compile_definitions(test_nvinfer_migraphx_device
+                           PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
 add_test(NAME nvinfer_migraphx_device COMMAND test_nvinfer_migraphx_device)
-set_tests_properties(nvinfer_migraphx_device PROPERTIES
-    TIMEOUT 600
-    SKIP_REGULAR_EXPRESSION "^SKIP")
+set_tests_properties(nvinfer_migraphx_device PROPERTIES TIMEOUT 600 SKIP_REGULAR_EXPRESSION "^SKIP")
 
 add_executable(test_nvinfer_int8 test_nvinfer_int8.c)
 target_link_libraries(test_nvinfer_int8 PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_nvinfer_int8 PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_nvinfer_int8 PRIVATE
-    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
+target_compile_definitions(test_nvinfer_int8 PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
 add_test(NAME nvinfer_int8 COMMAND test_nvinfer_int8)
 set_tests_properties(nvinfer_int8 PROPERTIES TIMEOUT 60)
 add_test(NAME nvinfer_int8_compile COMMAND test_nvinfer_int8 --compile)
-set_tests_properties(nvinfer_int8_compile PROPERTIES
-    TIMEOUT 600
-    SKIP_REGULAR_EXPRESSION "^SKIP")
+set_tests_properties(nvinfer_int8_compile PROPERTIES TIMEOUT 600 SKIP_REGULAR_EXPRESSION "^SKIP")
 
 add_executable(test_int8_calib test_int8_calib.c)
 target_link_libraries(test_int8_calib PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_int8_calib PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_int8_calib PRIVATE
-    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
+target_compile_definitions(test_int8_calib PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
 add_test(NAME nvinfer_int8_calib COMMAND test_int8_calib)
 set_tests_properties(nvinfer_int8_calib PROPERTIES TIMEOUT 60)
 add_test(NAME nvinfer_int8_calib_amd COMMAND test_int8_calib --amd)
-set_tests_properties(nvinfer_int8_calib_amd PROPERTIES
-    TIMEOUT 600
-    RUN_SERIAL TRUE
-    ENVIRONMENT "HIP_VISIBLE_DEVICES=0"
-    SKIP_REGULAR_EXPRESSION "^SKIP")
+set_tests_properties(
+    nvinfer_int8_calib_amd
+    PROPERTIES TIMEOUT
+               600
+               RUN_SERIAL
+               TRUE
+               ENVIRONMENT
+               "HIP_VISIBLE_DEVICES=0"
+               SKIP_REGULAR_EXPRESSION
+               "^SKIP")
 
 # Fixture NvDsInferParseCustomFunc .so — frozen prototype, one known bbox.
 add_library(nvinfer_test_parse_custom SHARED nvinfer_test_parse_custom.cpp)
-target_include_directories(nvinfer_test_parse_custom PRIVATE
-                           "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
-                           "${CMAKE_SOURCE_DIR}/../includes")
-target_compile_options(nvinfer_test_parse_custom PRIVATE -Wall -Wextra -Werror
-                           -Wno-missing-field-initializers -Wno-non-c-typedef-for-linkage)
-set_target_properties(nvinfer_test_parse_custom PROPERTIES CXX_STANDARD 17
-                      POSITION_INDEPENDENT_CODE ON
-                      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(
+    nvinfer_test_parse_custom PRIVATE "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
+                                      "${CMAKE_SOURCE_DIR}/../includes")
+target_compile_options(
+    nvinfer_test_parse_custom PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers
+                                      -Wno-non-c-typedef-for-linkage)
+set_target_properties(
+    nvinfer_test_parse_custom
+    PROPERTIES CXX_STANDARD 17
+               POSITION_INDEPENDENT_CODE ON
+               LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
 add_executable(test_nvinfer_custom_parser test_nvinfer_custom_parser.c)
 target_link_libraries(test_nvinfer_custom_parser PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_nvinfer_custom_parser PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_nvinfer_custom_parser PRIVATE
-    "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\"")
+target_compile_definitions(
+    test_nvinfer_custom_parser
+    PRIVATE "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\"")
 add_dependencies(test_nvinfer_custom_parser nvinfer_test_parse_custom)
 add_test(NAME nvinfer_custom_parser COMMAND test_nvinfer_custom_parser)
 set_tests_properties(nvinfer_custom_parser PROPERTIES TIMEOUT 60)
 
 # #326 contract fixture: records parser inputs, returns fixed object lists.
 add_library(nvinfer_test_parse_contract SHARED nvinfer_test_parse_contract.cpp)
-target_include_directories(nvinfer_test_parse_contract PRIVATE
-                           "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
-                           "${CMAKE_SOURCE_DIR}/../includes")
-target_compile_options(nvinfer_test_parse_contract PRIVATE -Wall -Wextra -Werror
-                           -Wno-missing-field-initializers -Wno-non-c-typedef-for-linkage)
-set_target_properties(nvinfer_test_parse_contract PROPERTIES CXX_STANDARD 17
-                      POSITION_INDEPENDENT_CODE ON
-                      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(
+    nvinfer_test_parse_contract PRIVATE "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
+                                        "${CMAKE_SOURCE_DIR}/../includes")
+target_compile_options(
+    nvinfer_test_parse_contract PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers
+                                        -Wno-non-c-typedef-for-linkage)
+set_target_properties(
+    nvinfer_test_parse_contract
+    PROPERTIES CXX_STANDARD 17
+               POSITION_INDEPENDENT_CODE ON
+               LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
 add_executable(test_nvinfer_custom_parser_contract test_nvinfer_custom_parser_contract.c)
 target_link_libraries(test_nvinfer_custom_parser_contract PRIVATE gstelements_nvinfer
-                      ${CMAKE_DL_LIBS} m)
+                                                                  ${CMAKE_DL_LIBS} m)
 target_compile_options(test_nvinfer_custom_parser_contract PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_nvinfer_custom_parser_contract PRIVATE
-    "NVINFER_TEST_CONTRACT_LIB=\"$<TARGET_FILE:nvinfer_test_parse_contract>\"")
+target_compile_definitions(
+    test_nvinfer_custom_parser_contract
+    PRIVATE "NVINFER_TEST_CONTRACT_LIB=\"$<TARGET_FILE:nvinfer_test_parse_contract>\"")
 add_dependencies(test_nvinfer_custom_parser_contract nvinfer_test_parse_contract)
 add_test(NAME nvinfer_custom_parser_contract COMMAND test_nvinfer_custom_parser_contract)
 set_tests_properties(nvinfer_custom_parser_contract PROPERTIES TIMEOUT 60)
 
 add_library(nvinfer_test_parse_remainder SHARED nvinfer_test_parse_remainder.cpp)
-target_include_directories(nvinfer_test_parse_remainder PRIVATE
-                           "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
-                           "${CMAKE_SOURCE_DIR}/../includes")
-target_compile_options(nvinfer_test_parse_remainder PRIVATE -Wall -Wextra -Werror
-                           -Wno-missing-field-initializers -Wno-non-c-typedef-for-linkage)
-set_target_properties(nvinfer_test_parse_remainder PROPERTIES CXX_STANDARD 17
-                      POSITION_INDEPENDENT_CODE ON
-                      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(
+    nvinfer_test_parse_remainder PRIVATE "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
+                                         "${CMAKE_SOURCE_DIR}/../includes")
+target_compile_options(
+    nvinfer_test_parse_remainder PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers
+                                         -Wno-non-c-typedef-for-linkage)
+set_target_properties(
+    nvinfer_test_parse_remainder
+    PROPERTIES CXX_STANDARD 17
+               POSITION_INDEPENDENT_CODE ON
+               LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
 add_executable(test_nvinfer_config_remainder test_nvinfer_config_remainder.c)
 target_link_libraries(test_nvinfer_config_remainder PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS} m)
 target_compile_options(test_nvinfer_config_remainder PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_nvinfer_config_remainder PRIVATE
-    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""
-    "NVINFER_TEST_REMAINDER_LIB=\"$<TARGET_FILE:nvinfer_test_parse_remainder>\"")
+if(TARGET gstelements_nvinfer_hip)
+    target_compile_definitions(test_nvinfer_config_remainder PRIVATE MAINSTREAM_HAVE_HIP=1)
+endif()
+target_compile_definitions(
+    test_nvinfer_config_remainder
+    PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""
+            "NVINFER_TEST_REMAINDER_LIB=\"$<TARGET_FILE:nvinfer_test_parse_remainder>\"")
 add_dependencies(test_nvinfer_config_remainder nvinfer_test_parse_remainder)
 add_test(NAME nvinfer_config_remainder COMMAND test_nvinfer_config_remainder)
 set_tests_properties(nvinfer_config_remainder PROPERTIES TIMEOUT 600)
 
 # Fixture NvDsInferPluginFactoryRuntimeGet .so — HIP vtable, not TensorRT.
 add_library(nvinfer_test_plugin SHARED nvinfer_test_plugin.cpp)
-target_include_directories(nvinfer_test_plugin PRIVATE
-                           "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
-                           "${CMAKE_SOURCE_DIR}/../includes")
-target_compile_options(nvinfer_test_plugin PRIVATE -Wall -Wextra -Werror
-                           -Wno-missing-field-initializers -Wno-non-c-typedef-for-linkage)
-set_target_properties(nvinfer_test_plugin PROPERTIES CXX_STANDARD 17
-                      POSITION_INDEPENDENT_CODE ON
-                      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(
+    nvinfer_test_plugin PRIVATE "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
+                                "${CMAKE_SOURCE_DIR}/../includes")
+target_compile_options(
+    nvinfer_test_plugin PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers
+                                -Wno-non-c-typedef-for-linkage)
+set_target_properties(
+    nvinfer_test_plugin
+    PROPERTIES CXX_STANDARD 17
+               POSITION_INDEPENDENT_CODE ON
+               LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 if(TARGET gstelements_nvinfer_hip)
     if(NOT CMAKE_HIP_COMPILER AND EXISTS /opt/rocm/lib/llvm/bin/clang++)
         set(CMAKE_HIP_COMPILER /opt/rocm/lib/llvm/bin/clang++)
@@ -201,31 +210,35 @@ if(TARGET gstelements_nvinfer_hip)
     add_library(nvinfer_test_plugin_hip OBJECT nvinfer_test_plugin_hip.cu)
     target_link_libraries(nvinfer_test_plugin_hip PRIVATE hip::device)
     target_compile_options(nvinfer_test_plugin_hip PRIVATE -Wno-deprecated-declarations)
-    set_target_properties(nvinfer_test_plugin_hip PROPERTIES POSITION_INDEPENDENT_CODE ON
-                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    set_target_properties(
+        nvinfer_test_plugin_hip PROPERTIES POSITION_INDEPENDENT_CODE ON
+                                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
     target_sources(nvinfer_test_plugin PRIVATE $<TARGET_OBJECTS:nvinfer_test_plugin_hip>)
     target_compile_definitions(nvinfer_test_plugin PRIVATE MAINSTREAM_HAVE_HIP=1)
     target_link_libraries(nvinfer_test_plugin PRIVATE hip::host)
-    set_target_properties(nvinfer_test_plugin PROPERTIES LINKER_LANGUAGE CXX
-                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    set_target_properties(
+        nvinfer_test_plugin PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES
+                                                           "${CMAKE_HIP_ARCHITECTURES}")
 endif()
 
 add_library(nvinfer_test_plugin_standalone SHARED nvinfer_test_plugin_standalone.c)
-target_include_directories(nvinfer_test_plugin_standalone PRIVATE
-                           "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
-                           "${CMAKE_SOURCE_DIR}/../includes")
+target_include_directories(
+    nvinfer_test_plugin_standalone PRIVATE "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
+                                           "${CMAKE_SOURCE_DIR}/../includes")
 target_compile_options(nvinfer_test_plugin_standalone PRIVATE -Wall -Wextra -Werror)
-set_target_properties(nvinfer_test_plugin_standalone PROPERTIES POSITION_INDEPENDENT_CODE ON
-                      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+set_target_properties(
+    nvinfer_test_plugin_standalone
+    PROPERTIES POSITION_INDEPENDENT_CODE ON LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
 add_executable(test_nvinfer_plugin test_nvinfer_plugin.c)
 target_link_libraries(test_nvinfer_plugin PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_nvinfer_plugin PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_nvinfer_plugin PRIVATE
-    "NVINFER_TEST_PLUGIN_LIB=\"$<TARGET_FILE:nvinfer_test_plugin>\""
-    "NVINFER_TEST_STANDALONE_LIB=\"$<TARGET_FILE:nvinfer_test_plugin_standalone>\""
-    "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\""
-    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
+target_compile_definitions(
+    test_nvinfer_plugin
+    PRIVATE "NVINFER_TEST_PLUGIN_LIB=\"$<TARGET_FILE:nvinfer_test_plugin>\""
+            "NVINFER_TEST_STANDALONE_LIB=\"$<TARGET_FILE:nvinfer_test_plugin_standalone>\""
+            "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\""
+            "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
 add_dependencies(test_nvinfer_plugin nvinfer_test_plugin nvinfer_test_plugin_standalone
                  nvinfer_test_parse_custom)
 add_test(NAME nvinfer_plugin COMMAND test_nvinfer_plugin)
@@ -237,34 +250,52 @@ target_compile_options(test_nvinfer_plugin_hip PRIVATE -Wall -Wextra -Werror)
 if(TARGET gstelements_nvinfer_hip)
     target_compile_definitions(test_nvinfer_plugin_hip PRIVATE MAINSTREAM_HAVE_HIP=1)
 endif()
-target_compile_definitions(test_nvinfer_plugin_hip PRIVATE
-    "NVINFER_TEST_PLUGIN_LIB=\"$<TARGET_FILE:nvinfer_test_plugin>\""
-    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
+target_compile_definitions(
+    test_nvinfer_plugin_hip PRIVATE "NVINFER_TEST_PLUGIN_LIB=\"$<TARGET_FILE:nvinfer_test_plugin>\""
+                                    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
 add_dependencies(test_nvinfer_plugin_hip nvinfer_test_plugin)
 add_test(NAME nvinfer_plugin_hip COMMAND test_nvinfer_plugin_hip)
-set_tests_properties(nvinfer_plugin_hip PROPERTIES
-    TIMEOUT 120
-    SKIP_REGULAR_EXPRESSION "^SKIP")
+set_tests_properties(nvinfer_plugin_hip PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP")
 
-set_target_properties(test_nvinfer test_nvinfer_cluster test_nvinfer_functional test_nvinfer_roi
-                      test_nvinfer_roi_hip test_nvinfer_preproc_hip test_nvinfer_device_surface
-                      test_nvinfer_migraphx_device test_nvinfer_int8 test_int8_calib
-                      test_nvinfer_custom_parser
-                      test_nvinfer_custom_parser_contract test_nvinfer_config_remainder
-                      test_nvinfer_plugin test_nvinfer_plugin_hip PROPERTIES
-                      LINKER_LANGUAGE CXX)
+set_target_properties(
+    test_nvinfer
+    test_nvinfer_cluster
+    test_nvinfer_functional
+    test_nvinfer_roi
+    test_nvinfer_roi_hip
+    test_nvinfer_preproc_hip
+    test_nvinfer_device_surface
+    test_nvinfer_migraphx_device
+    test_nvinfer_int8
+    test_int8_calib
+    test_nvinfer_custom_parser
+    test_nvinfer_custom_parser_contract
+    test_nvinfer_config_remainder
+    test_nvinfer_plugin
+    test_nvinfer_plugin_hip
+    PROPERTIES LINKER_LANGUAGE CXX)
 
 if(TARGET gstelements_nvinfer_hip OR TARGET nvds_roi_gather_hip)
     if(NOT CMAKE_HIP_ARCHITECTURES)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
-    set_target_properties(gstelements_nvinfer gstnvinfer test_nvinfer test_nvinfer_cluster
-                          test_nvinfer_functional test_nvinfer_roi test_nvinfer_roi_hip
-                          test_nvinfer_preproc_hip test_nvinfer_device_surface
-                          test_nvinfer_migraphx_device test_nvinfer_int8 test_int8_calib
-                          test_nvinfer_custom_parser test_nvinfer_custom_parser_contract
-                          test_nvinfer_config_remainder
-                          test_nvinfer_plugin test_nvinfer_plugin_hip
-                          PROPERTIES
-                          LINKER_LANGUAGE CXX HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    set_target_properties(
+        gstelements_nvinfer
+        gstnvinfer
+        test_nvinfer
+        test_nvinfer_cluster
+        test_nvinfer_functional
+        test_nvinfer_roi
+        test_nvinfer_roi_hip
+        test_nvinfer_preproc_hip
+        test_nvinfer_device_surface
+        test_nvinfer_migraphx_device
+        test_nvinfer_int8
+        test_int8_calib
+        test_nvinfer_custom_parser
+        test_nvinfer_custom_parser_contract
+        test_nvinfer_config_remainder
+        test_nvinfer_plugin
+        test_nvinfer_plugin_hip
+        PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()

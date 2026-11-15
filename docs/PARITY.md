@@ -329,6 +329,7 @@ Not counted in the §0 element scoreboard. test1–test5 and `deepstream-app` ar
 | `deepstream_python_apps` | `done · full` | L | gpu | #907 [all 18 apps pass on AMD; NVIDIA backend unsupported](parity/DEEPSTREAM-PYTHON-APPS.md); #764 #765 #766 #767 |
 | `yolo_deepstream` / `deepstream_yolo` | `done · full` | M | gpu | #908 #874 [AMD functional output passes; NVIDIA backend unsupported](parity/YOLO-DEEPSTREAM.md) |
 | `deepstream_tao_apps` | `done · partial` | L | gpu | #909 #875–#888 [11 apps pass AMD functional output; nvOCDR service and CUDA-only custom ROI conversion unsupported](parity/DEEPSTREAM-TAO-APPS.md) |
+| Savant sample applications | `done · partial` | XL | gpu | #911 and 42 child issues [39 supported apps pass on RX 7900 XT; full matrix plus failed-test rerun; AWS/GigE/TensorRT-only decoder unsupported](parity/SAVANT-APPS.md) |
 | `deepstream-appsrc-cuda-test` | `done · full` | — | gpu | #810 device-resident RGBA/NV12/I420 buffers and real detections; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | `deepstream-ipc-test` | `done · full` | — | gpu | #821 imported device DMA-BUFs and detections; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | `deepstream-dewarper-test` | `done · full` | — | gpu | #815 dewarped surfaces; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |

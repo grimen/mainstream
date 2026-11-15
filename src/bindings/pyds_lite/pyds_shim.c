@@ -894,6 +894,8 @@ void *shim_test_alloc_tensor(void)
     meta->output_layers_info[0].buffer = buf;
     meta->out_buf_ptrs_host = g_new(void *, 1);
     meta->out_buf_ptrs_host[0] = buf;
+    meta->out_buf_ptrs_dev = g_new(void *, 1);
+    meta->out_buf_ptrs_dev[0] = buf;
     return meta;
 }
 
@@ -909,6 +911,7 @@ void shim_test_free_tensor(void *p)
     if (meta->out_buf_ptrs_host)
         g_free(meta->out_buf_ptrs_host[0]);
     g_free(meta->out_buf_ptrs_host);
+    g_free(meta->out_buf_ptrs_dev);
     g_free(meta);
 }
 

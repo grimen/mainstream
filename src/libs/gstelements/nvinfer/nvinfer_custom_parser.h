@@ -18,6 +18,7 @@ G_BEGIN_DECLS
 typedef struct NvInferHostLayer {
     const char *name;
     const void *data;
+    ProviderDataType data_type;
     const int64_t *shape;
     int32_t shape_len;
 } NvInferHostLayer;

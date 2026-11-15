@@ -944,9 +944,20 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
                 NvDsObjectMeta *obj = g_ptr_array_index(candidates, i);
                 if (!obj)
                     continue;
-                if (!nvinfer_cfg_select_object(&self->cfg, obj->unique_component_id, obj->class_id,
-                                               obj->rect_params.width, obj->rect_params.height))
+                GST_LOG_OBJECT(self, "secondary candidate uid=%d class=%d rect=%.1fx%.1f",
+                               obj->unique_component_id, obj->class_id, obj->rect_params.width,
+                               obj->rect_params.height);
+                gboolean selected =
+                    nvinfer_cfg_select_object(&self->cfg, obj->unique_component_id, obj->class_id,
+                                              obj->rect_params.width, obj->rect_params.height);
+                GST_LOG_OBJECT(
+                    self, "select secondary uid=%d class=%d cfg-uid=%d cfg-classes=%u result=%d",
+                    obj->unique_component_id, obj->class_id, self->cfg.operate_on_gie_id,
+                    self->cfg.n_operate_on_class_ids, selected);
+                if (!selected)
                     continue;
+                GST_LOG_OBJECT(self, "selected secondary uid=%d class=%d async=%d",
+                               obj->unique_component_id, obj->class_id, self->async_worker != NULL);
                 gchar *key = NULL;
                 ObjectHistory *history = NULL;
                 if (obj->object_id != UNTRACKED_OBJECT_ID) {
@@ -1013,6 +1024,11 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
                     g_async_queue_push(self->async_tasks, task);
                     continue;
                 }
+                GST_LOG_OBJECT(self,
+                               "sync secondary uid=%d class=%d object=%" G_GUINT64_FORMAT
+                               " skip=%d history=%d interval=%u",
+                               obj->unique_component_id, obj->class_id, obj->object_id, skip_batch,
+                               history != NULL, self->cfg.secondary_reinfer_interval);
                 if (skip_batch) {
                     if (history)
                         history->last_seen_buffer = self->buffer_index;
@@ -1028,6 +1044,8 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
                     g_free(key);
                     continue;
                 }
+                GST_LOG_OBJECT(self, "calling infer object uid=%d class=%d",
+                               obj->unique_component_id, obj->class_id);
                 if (!nvinfer_engine_infer_object(self->engine, vfptr, fm, batch, obj)) {
                     flow = GST_FLOW_ERROR;
                     g_free(key);

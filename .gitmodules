@@ -24,3 +24,6 @@
 [submodule "examples/nvidia/deepstream_tao_apps"]
 	path = examples/nvidia/deepstream_tao_apps
 	url = https://github.com/NVIDIA-AI-IOT/deepstream_tao_apps.git
+[submodule "examples/savant"]
+	path = examples/savant
+	url = https://github.com/grimen/Savant.git
