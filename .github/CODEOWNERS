@@ -18,6 +18,8 @@
 /abi/                        @a8-architect
 
 # Packet ownership trees
+/tools/mainstream_cli/       @packet-mainstream-cli
+/tests/tools/mainstream_cli/ @packet-mainstream-cli
 /src/libs/nvds_meta/         @a1-owner
 /src/libs/nvdsgst_meta/      @a9-owner
 /src/libs/gst_helper/        @a10-owner

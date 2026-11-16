@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+"""Run the Mainstream CLI directly from a source checkout."""
+
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "tools" / "mainstream_cli"))
+
+from mainstream_cli.cli import main  # noqa: E402
+
+raise SystemExit(main())

@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mainstream-cli"
+version = "0.1.0"
+description = "Create, migrate, diagnose, run, and benchmark Mainstream/DeepStream projects"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = []
+
+[project.scripts]
+mainstream = "mainstream_cli.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "tools/mainstream_cli" }
+
+[tool.setuptools.packages.find]
+where = ["tools/mainstream_cli"]
+
+[tool.setuptools.package-data]
+mainstream_cli = [
+  "templates/*/*.toml",
+  "templates/*/*.txt",
+  "templates/*/README.md",
+  "templates/*/.gitignore",
+  "templates/*/assets/*.jpg",
+]

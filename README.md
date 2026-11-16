@@ -181,8 +181,41 @@ Three rules keep it honest:
 
 ## Quickstart
 
-This walks from a fresh clone to a running pipeline. Each step says what it does and
-how to check it worked.
+The easiest path is the user CLI. It selects a real YOLO/MIGraphX demo on a supported AMD
+host and a clearly labelled CPU video demo (no inference) elsewhere:
+
+```bash
+./mainstream setup --install-deps  # explicit host dependency installation
+./mainstream quickstart            # guided create → build → assets → run
+```
+
+For a non-interactive first run, use `./mainstream quickstart --yes`. Or choose a project
+explicitly:
+
+```bash
+./mainstream create detector --template detect
+./mainstream run detector
+./mainstream diagnose detector
+./mainstream benchmark detector
+```
+
+For an existing DeepStream or Savant project, start with a read-only framework/version report
+and opt into conservative changes only after reviewing it. Mainstream targets DeepStream 9.1;
+older versions are blocked, while unknown or newer versions require an explicit override:
+
+```bash
+./mainstream migrate /path/to/project
+./mainstream migrate /path/to/project --apply --sample-root /path/to/samples --ds-version 9.1
+./mainstream run /path/to/project
+```
+
+Savant applications remain Savant applications. The CLI detects their schema and writes an
+adoption manifest, but does not yet automate execution; it prints the unchanged Savant launch
+command and compatibility findings instead of treating Savant YAML as deepstream-app input.
+
+The CLI can also be installed with `pipx install .` or `python3 -m pip install --user .`.
+See [docs/CLI.md](docs/CLI.md) for templates, migration limits, support bundles, JSON output,
+and quick-versus-release benchmarks. The manual developer workflow below remains available.
 
 ### 0. What you need
 

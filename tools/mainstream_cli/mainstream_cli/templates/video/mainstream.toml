@@ -1,0 +1,4 @@
+[project]
+name = "mainstream-video"
+template = "video"
+config = "pipeline.txt"

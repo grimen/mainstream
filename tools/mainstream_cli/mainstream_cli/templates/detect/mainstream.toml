@@ -1,0 +1,4 @@
+[project]
+name = "mainstream-detector"
+template = "detect"
+config = "pipeline.txt"

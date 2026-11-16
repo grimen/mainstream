@@ -1,0 +1,7 @@
+models/
+assets/person.h264
+output.mp4
+kitti/
+benchmark-*.json
+.mainstream-*
+*.mxr

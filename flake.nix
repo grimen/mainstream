@@ -52,6 +52,7 @@
           pkgs.python3
           pkgs.python3Packages.pygobject3
           pkgs.python3Packages.numpy
+          pkgs.python3Packages.setuptools
           pkgs.binutils
           pkgs.just
           pkgs.git
@@ -62,6 +63,13 @@
           pkgs.statix
           pkgs.cmake-format
           pkgs.glib
+          pkgs.libsysprof-capture
+          pkgs.openssl
+          pkgs.pcre2
+          pkgs.libunwind
+          pkgs.elfutils
+          pkgs.util-linux
+          pkgs.orc
           pkgs.yaml-cpp
           pkgs.libjpeg_turbo
           pkgs.libtiff

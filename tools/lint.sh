@@ -68,7 +68,7 @@ list_py() {
         case "$f" in
             tools/*.py)
                 dir=$(dirname -- "$f")
-                case "$dir" in tools | tools/fleet | tools/goldens) ;; *) continue ;; esac
+                case "$dir" in tools | tools/fleet | tools/goldens | tools/mainstream_cli | tools/mainstream_cli/*) ;; *) continue ;; esac
                 ;;
             tests/* | src/bindings/* | src/apps/mainstream-app/*) ;;
             *) continue ;;

@@ -5,7 +5,11 @@ Weights live in `docs/research/inference/models/` and `tests/models/` (gitignore
 ```bash
 scripts/fetch-models.sh            # download + sha256
 scripts/fetch-models.sh --check    # verify present files; missing is OK (cpu-ci)
+# User CLI demo: one verified model, only in the project directory
+scripts/fetch-models.sh --only yolo11n --dest /path/to/project/models --dest-only
 ```
+
+`--only` accepts `yolo11n`, `yolo11n-seg`, `resnet50`, or `omz`. `--dest-only` requires `--dest` and suppresses writes to the runtime checkout. Omitting both options preserves the full-matrix behavior.
 
 B4 (`tests/libs/infer/providers/migraphx/functional/test_functional.c`) and nvinfer functional tests search `$MAINSTREAM_MODELS_DIR`, `tests/models/`, then `docs/research/inference/models/`. Do not `git add -f` `*.onnx` / `*.mxr`.
 

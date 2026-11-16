@@ -20,6 +20,8 @@ DOCS_DEST="$ROOT/docs/research/inference/models"
 TESTS_DEST="$ROOT/tests/models"
 EXTRA_DEST="${MAINSTREAM_MODELS_DIR:-}"
 CHECK_ONLY=0
+ONLY=
+DEST_ONLY=0
 
 YOLO11N_SHA256=634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b
 YOLO11N_SEG_SHA256=0bc32bc92e985b881141ef9bd2216e2a746f70519d0d24da9fc85decc4428cf4
@@ -41,8 +43,11 @@ fetch-models.sh — download the 4-model ONNX matrix (gitignored weights)
 
 Usage:
   scripts/fetch-models.sh [--dest DIR] [--check] [--help]
+  scripts/fetch-models.sh --only yolo11n --dest DIR --dest-only
 
   --dest DIR   extra install directory (also used if $MAINSTREAM_MODELS_DIR is set)
+  --dest-only  install only into --dest (requires --dest; no runtime checkout writes)
+  --only NAME  fetch/check one slot: yolo11n, yolo11n-seg, resnet50, omz
   --check      verify sha256 of files that are present; missing weights are OK
   --help       print this help (ctest / cpu-ci)
 
@@ -73,6 +78,18 @@ while [ $# -gt 0 ]; do
         EXTRA_DEST=$2
         shift 2
         ;;
+    --dest-only)
+        DEST_ONLY=1
+        shift
+        ;;
+    --only)
+        [ $# -ge 2 ] || {
+            echo "fetch-models.sh: --only needs a model name" >&2
+            exit 2
+        }
+        ONLY=$2
+        shift 2
+        ;;
     --check)
         CHECK_ONLY=1
         shift
@@ -88,6 +105,18 @@ while [ $# -gt 0 ]; do
         ;;
     esac
 done
+
+case "$ONLY" in
+"" | yolo11n | yolo11n-seg | resnet50 | omz) ;;
+*)
+    echo "fetch-models.sh: unknown --only model: $ONLY" >&2
+    exit 2
+    ;;
+esac
+if [ "$DEST_ONLY" -eq 1 ] && [ -z "$EXTRA_DEST" ]; then
+    echo "fetch-models.sh: --dest-only requires --dest DIR" >&2
+    exit 2
+fi
 
 need_cmd() {
     command -v "$1" >/dev/null 2>&1 || {
@@ -111,6 +140,9 @@ install_into() {
     name=$2
     dest=$3
     [ -n "$dest" ] || return 0
+    if [ "$DEST_ONLY" -eq 1 ] && [ "$dest" != "$EXTRA_DEST" ]; then
+        return 0
+    fi
     mkdir -p "$dest"
     if [ -f "$dest/$name" ] && [ "$(file_sha256 "$dest/$name")" = "$(file_sha256 "$src")" ]; then
         return 0
@@ -350,16 +382,26 @@ PY
 if [ "$CHECK_ONLY" -eq 1 ]; then
     need_cmd sha256sum
     fail=0
-    check_one yolo11n.onnx "$YOLO11N_SHA256" || fail=1
-    check_one yolo11n-seg.onnx "$YOLO11N_SEG_SHA256" || fail=1
-    check_one resnet50-v2-7.onnx "$RESNET50_SHA256" || fail=1
-    check_one person-detection-retail-0013.onnx "$OMZ_ONNX_SHA256" || fail=1
+    if [ -z "$ONLY" ] || [ "$ONLY" = yolo11n ]; then
+        check_one yolo11n.onnx "$YOLO11N_SHA256" || fail=1
+    fi
+    if [ -z "$ONLY" ] || [ "$ONLY" = yolo11n-seg ]; then
+        check_one yolo11n-seg.onnx "$YOLO11N_SEG_SHA256" || fail=1
+    fi
+    if [ -z "$ONLY" ] || [ "$ONLY" = resnet50 ]; then
+        check_one resnet50-v2-7.onnx "$RESNET50_SHA256" || fail=1
+    fi
+    if [ -z "$ONLY" ] || [ "$ONLY" = omz ]; then
+        check_one person-detection-retail-0013.onnx "$OMZ_ONNX_SHA256" || fail=1
+    fi
     exit "$fail"
 fi
 
 need_cmd curl
 need_cmd sha256sum
-mkdir -p "$DOCS_DEST" "$TESTS_DEST"
+if [ "$DEST_ONLY" -eq 0 ]; then
+    mkdir -p "$DOCS_DEST" "$TESTS_DEST"
+fi
 WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/fetch-models.XXXXXX")
 trap 'rm -rf "$WORKDIR"' EXIT
 
@@ -379,38 +421,50 @@ fetch_direct() {
     echo "ok $name"
 }
 
-fetch_direct yolo11n.onnx "$YOLO11N_SHA256" "$YOLO11N_URL" ""
-fetch_direct yolo11n-seg.onnx "$YOLO11N_SEG_SHA256" "$YOLO11N_SEG_URL" ""
-fetch_direct resnet50-v2-7.onnx "$RESNET50_SHA256" "$RESNET50_URL" "$RESNET50_URL_ALT"
+if [ -z "$ONLY" ] || [ "$ONLY" = yolo11n ]; then
+    fetch_direct yolo11n.onnx "$YOLO11N_SHA256" "$YOLO11N_URL" ""
+fi
+if [ -z "$ONLY" ] || [ "$ONLY" = yolo11n-seg ]; then
+    fetch_direct yolo11n-seg.onnx "$YOLO11N_SEG_SHA256" "$YOLO11N_SEG_URL" ""
+fi
+if [ -z "$ONLY" ] || [ "$ONLY" = resnet50 ]; then
+    fetch_direct resnet50-v2-7.onnx "$RESNET50_SHA256" "$RESNET50_URL" "$RESNET50_URL_ALT"
+fi
 
-omz_name=person-detection-retail-0013.onnx
-existing=$(find_existing "$omz_name" || true)
-if [ -n "$existing" ] && [ "$(file_sha256 "$existing")" = "$OMZ_ONNX_SHA256" ]; then
-    echo "have $omz_name"
-    install_model "$existing" "$omz_name"
-else
-    download_and_verify "$OMZ_XML_URL" "" "$WORKDIR/person-detection-retail-0013.xml" "$OMZ_XML_SHA256"
-    download_and_verify "$OMZ_BIN_URL" "" "$WORKDIR/person-detection-retail-0013.bin" "$OMZ_BIN_SHA256"
-    # Converter reads weights next to the XML.
-    convert_omz_ir "$WORKDIR/person-detection-retail-0013.xml" "$WORKDIR/$omz_name"
-    got=$(file_sha256 "$WORKDIR/$omz_name")
-    if [ "$got" != "$OMZ_ONNX_SHA256" ]; then
-        echo "fetch-models.sh: OMZ ONNX sha256 mismatch after IR convert" >&2
-        echo "  expected $OMZ_ONNX_SHA256" >&2
-        echo "  got      $got" >&2
-        echo "  pin openvino==2026.4.0 openvino2onnx==1.1.0 onnx==1.23.0 target_opset=13" >&2
-        exit 1
+if [ -z "$ONLY" ] || [ "$ONLY" = omz ]; then
+    omz_name=person-detection-retail-0013.onnx
+    existing=$(find_existing "$omz_name" || true)
+    if [ -n "$existing" ] && [ "$(file_sha256 "$existing")" = "$OMZ_ONNX_SHA256" ]; then
+        echo "have $omz_name"
+        install_model "$existing" "$omz_name"
+    else
+        download_and_verify "$OMZ_XML_URL" "" "$WORKDIR/person-detection-retail-0013.xml" "$OMZ_XML_SHA256"
+        download_and_verify "$OMZ_BIN_URL" "" "$WORKDIR/person-detection-retail-0013.bin" "$OMZ_BIN_SHA256"
+        # Converter reads weights next to the XML.
+        convert_omz_ir "$WORKDIR/person-detection-retail-0013.xml" "$WORKDIR/$omz_name"
+        got=$(file_sha256 "$WORKDIR/$omz_name")
+        if [ "$got" != "$OMZ_ONNX_SHA256" ]; then
+            echo "fetch-models.sh: OMZ ONNX sha256 mismatch after IR convert" >&2
+            echo "  expected $OMZ_ONNX_SHA256" >&2
+            echo "  got      $got" >&2
+            echo "  pin openvino==2026.4.0 openvino2onnx==1.1.0 onnx==1.23.0 target_opset=13" >&2
+            exit 1
+        fi
+        install_model "$WORKDIR/$omz_name" "$omz_name"
+        echo "ok $omz_name (OMZ IR → ONNX)"
     fi
-    install_model "$WORKDIR/$omz_name" "$omz_name"
-    echo "ok $omz_name (OMZ IR → ONNX)"
 fi
 
 echo
-echo "4-model matrix installed:"
-echo "  $DOCS_DEST"
-echo "  $TESTS_DEST"
-if [ -n "$EXTRA_DEST" ]; then
-    echo "  $EXTRA_DEST"
+if [ "$DEST_ONLY" -eq 1 ]; then
+    echo "Requested model installed: $EXTRA_DEST"
+else
+    echo "Model matrix installed:"
+    echo "  $DOCS_DEST"
+    echo "  $TESTS_DEST"
+    if [ -n "$EXTRA_DEST" ]; then
+        echo "  $EXTRA_DEST"
+    fi
 fi
 echo "Hashes: docs/models-info/README.md"
 echo "B4: ctest --test-dir build -R provider_migraphx_functional --output-on-failure"

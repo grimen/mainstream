@@ -51,6 +51,10 @@ test-asan:
 test-bindings: build
     python3 tests/bindings/test_pyds_lite.py
 
+# User CLI unit tests (also registered as mainstream_cli_unit in CTest)
+test-cli:
+    python3 -m unittest discover -s tests/tools/mainstream_cli -v
+
 # ABI symbol goldens (Tier-3 gate)
 oracle: build
     sh tools/linker-oracle.sh build

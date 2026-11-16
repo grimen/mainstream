@@ -31,6 +31,10 @@
 #       avdec_h264 software decode and avenc_mpeg4 for app MP4 sink tests
 #   yaml-cpp
 #       NvDsYamlParser (yml-parser packet)
+#   python3-setuptools / python-setuptools
+#       mainstream CLI wheel builds
+#   libssl-dev / openssl
+#       nvds_otel HTTPS support
 #   libjpeg-turbo
 #       nvimgcodec JPEG options and clean-room nvds_obj_encode JPEG fallback
 #   libtiff
@@ -92,10 +96,17 @@ libturbojpeg0-dev
 libtiff-dev
 librdkafka-dev
 libhiredis-dev
+libssl-dev
+libpcre2-dev
+libunwind-dev
+libdw-dev
+libmount-dev
+liborc-0.4-dev
 python3
 python3-pip
 python3-gi
 python3-numpy
+python3-setuptools
 binutils
 "
 
@@ -118,9 +129,16 @@ libjpeg-turbo
 libtiff
 librdkafka
 hiredis
+openssl
+pcre2
+libunwind
+elfutils
+util-linux
+orc
 python
 python-gobject
 python-numpy
+python-setuptools
 ruff
 binutils
 "
@@ -220,8 +238,16 @@ do_check() {
         echo "missing pkg-config: gstreamer-1.0" >&2
         fail=1
     fi
+    if ! pkg-config --exists glib-2.0; then
+        echo "missing pkg-config: glib-2.0 (including sysprof-capture/pcre2 dependencies)" >&2
+        fail=1
+    fi
     if ! pkg-config --exists yaml-cpp; then
         echo "missing pkg-config: yaml-cpp" >&2
+        fail=1
+    fi
+    if ! pkg-config --exists openssl; then
+        echo "missing pkg-config: openssl (libssl-dev / openssl)" >&2
         fail=1
     fi
     if ! pkg-config --exists libturbojpeg; then
