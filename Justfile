@@ -47,6 +47,14 @@ test-asan:
     cmake --build build -j$(sysctl -n hw.ncpu 2>/dev/null || nproc)
     ctest --test-dir build --output-on-failure -j$( [ -e /dev/kfd ] && echo 1 || (nproc 2>/dev/null || sysctl -n hw.ncpu) )
 
+# native CPU line coverage (HTML, text, and Codecov XML reports)
+coverage:
+    sh scripts/coverage-container.sh
+
+# standalone Linux CLI archive (no user Python/pip required)
+package-cli:
+    sh packaging/cli/build.sh
+
 # pyds_lite bindings test
 test-bindings: build
     python3 tests/bindings/test_pyds_lite.py

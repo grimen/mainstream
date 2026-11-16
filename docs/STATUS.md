@@ -52,10 +52,16 @@ no longer current. `square-seq-grid` is implemented and verified.
 
 See [PARITY.md](PARITY.md) for the ten remaining partial surfaces and exact evidence.
 
+## Packaging and releases
+
+The AMD/ROCm runtime container, container CI, local `pyds` wheel, and draft-first
+release-please flow are prepared in [`docs/PACKAGING.md`](PACKAGING.md). No Mainstream
+release or public container image has been published.
+
 ## What remains before 1.0
 
 - Close or explicitly accept the ten documented partial runtime surfaces.
-- Hardening: stress tests, leak hunting, ROCm version matrix, packages, and benchmarks.
+- Hardening: stress tests, leak hunting, ROCm version matrix, release validation, and benchmarks.
 - Validate RDNA4 and Instinct; Intel remains a separate post-1.0 backend.
 - Keep RealSense, multi-GPU NVLink, and DS3D sensor-fusion exceptions visible as
   special-hardware work rather than claiming them as passes.

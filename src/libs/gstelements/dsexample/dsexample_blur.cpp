@@ -73,8 +73,7 @@ static gboolean view_close(RgbaView *v, gboolean dirty)
         NvBufSurfaceParams *sp = &v->surf->surfaceList[v->surf_index];
         size_t bytes = (size_t)v->stride * (size_t)v->height;
         hip_resolve();
-        if (!hip_memcpy || !sp->dataPtr ||
-            hip_memcpy(sp->dataPtr, v->owned, bytes, HIP_H2D) != 0)
+        if (!hip_memcpy || !sp->dataPtr || hip_memcpy(sp->dataPtr, v->owned, bytes, HIP_H2D) != 0)
             ok = FALSE;
     }
     if (v->mapped_surf && NvBufSurfaceUnMap(v->surf, v->surf_index, -1) != 0)
@@ -211,7 +210,6 @@ static gboolean copy_packed(const RgbaView *v, guint8 **data, int *width, int *h
     return TRUE;
 }
 
-
 #if defined(DSEXAMPLE_HAVE_OPENCV)
 static void blur_roi(guint8 *base, int width, int height, int stride, int x0, int y0, int x1,
                      int y1)
@@ -238,12 +236,13 @@ static void blur_roi(guint8 *base, int width, int height, int stride, int x0, in
 }
 #endif
 
+#if defined(DSEXAMPLE_HAVE_OPENCV)
 static gboolean clip_rect(float left, float top, float width, float height, int lim_w, int lim_h,
                           int *x0, int *y0, int *x1, int *y1)
 {
     float r, b;
-    if (!isfinite(left) || !isfinite(top) || !isfinite(width) || !isfinite(height) || width <= 0.f ||
-        height <= 0.f)
+    if (!isfinite(left) || !isfinite(top) || !isfinite(width) || !isfinite(height) ||
+        width <= 0.f || height <= 0.f)
         return FALSE;
     r = left + width;
     b = top + height;
@@ -261,6 +260,7 @@ static gboolean clip_rect(float left, float top, float width, float height, int 
         *y1 = lim_h;
     return *x1 > *x0 && *y1 > *y0;
 }
+#endif
 
 extern "C" gboolean dsexample_opencv_enabled(void)
 {

@@ -685,9 +685,9 @@ static const char *const k_ignored_keys[] = {
 
 static gboolean apply_class_key(NvInferClassAttrs *a, const char *key, const char *val)
 {
-    guint u;
-    gint v;
-    gfloat f;
+    guint u = 0;
+    gint v = 0;
+    gfloat f = 0;
     if (!valid_numeric_value(key, val))
         return FALSE;
     if (strcmp(key, "pre-cluster-threshold") == 0) {

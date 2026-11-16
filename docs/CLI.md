@@ -1,17 +1,18 @@
 # Mainstream CLI
 
-The `mainstream` CLI provides one workflow for greenfield and brownfield DeepStream projects. It requires Python 3.11+ and has no third-party Python runtime dependencies.
+The `mainstream` CLI provides one workflow for greenfield and brownfield DeepStream projects. The standalone Linux x86-64 bundle includes Python and all CLI templates; no pip, pipx, or Python installation is required.
+
+After a release, download `mainstream-cli-linux-x86_64.tar.gz` and its `.sha256` from that release, then:
 
 ```bash
-# Source checkout
-./mainstream --help
-
-# Optional user installation
-python3 -m pip install --user .
-# or: pipx install .
+sha256sum -c mainstream-cli-linux-x86_64.tar.gz.sha256
+tar -xzf mainstream-cli-linux-x86_64.tar.gz
+./mainstream-cli-linux-x86_64/mainstream --help
 ```
 
-An installed CLI locates a checkout with `--runtime /path/to/mainstream` or `MAINSTREAM_ROOT`. The runtime itself is still built from source; a binary runtime installer is not included yet.
+From a source checkout, use `./mainstream --help` instead.
+
+The CLI locates a source runtime with `--runtime /path/to/mainstream` or `MAINSTREAM_ROOT`. It can build that runtime explicitly with `mainstream setup`; the AMD runtime container is the other distribution path. See `docs/PACKAGING.md`.
 
 ## First project
 

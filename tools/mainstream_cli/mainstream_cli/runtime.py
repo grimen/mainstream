@@ -58,14 +58,22 @@ def resolve_runtime(explicit: str | None = None, *, require_built: bool = False)
         raise CliError(
             "Cannot find a Mainstream source checkout. Pass --runtime ROOT or set MAINSTREAM_ROOT."
         )
-    build = root / "build"
-    app_candidates = [
-        build / "apps" / "mainstream-app" / "deepstream-app",
-        build / "deepstream-app",
-        build / "src" / "apps" / "mainstream-app" / "deepstream-app",
-    ]
-    app = next((path for path in app_candidates if path.is_file()), app_candidates[0])
-    runtime = Runtime(root, build, app, build / "gst-plugins")
+    installed_app = root / "bin" / "deepstream-app"
+    installed_plugins = root / "lib" / "gst-plugins"
+    if installed_app.is_file() and installed_plugins.is_dir():
+        build = root
+        app = installed_app
+        plugins = installed_plugins
+    else:
+        build = root / "build"
+        app_candidates = [
+            build / "apps" / "mainstream-app" / "deepstream-app",
+            build / "deepstream-app",
+            build / "src" / "apps" / "mainstream-app" / "deepstream-app",
+        ]
+        app = next((path for path in app_candidates if path.is_file()), app_candidates[0])
+        plugins = build / "gst-plugins"
+    runtime = Runtime(root, build, app, plugins)
     if require_built and not runtime.built:
         raise CliError(
             f"Mainstream runtime is not built at {build}. Run `mainstream setup --runtime {root}`."
@@ -97,8 +105,8 @@ def build_runtime(runtime: Runtime, jobs: int | None = None) -> None:
             ("LIBRARY_PATH", rocm / "lib"),
             ("LD_LIBRARY_PATH", rocm / "lib"),
         ):
-            if not env.get(name):
-                env[name] = str(value)
+            current = env.get(name)
+            env[name] = os.pathsep.join((str(value), current)) if current else str(value)
         configure_args.append(f"-DCMAKE_HIP_COMPILER_ROCM_ROOT={rocm}")
     configure = run_command(configure_args, cwd=runtime.root, env=env, timeout=300)
     if configure.returncode != 0:

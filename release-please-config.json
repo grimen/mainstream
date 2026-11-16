@@ -1,0 +1,29 @@
+{
+  "bootstrap-sha": "c1927d1ec22abaf62b79908c99ddb06787ceb1f4",
+  "release-type": "simple",
+  "package-name": "mainstream",
+  "include-v-in-tag": true,
+  "include-component-in-tag": false,
+  "bump-minor-pre-major": true,
+  "draft": true,
+  "force-tag-creation": true,
+  "pull-request-title-pattern": "chore: release ${version}",
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "package-name": "mainstream",
+      "changelog-path": "docs/RELEASES.md",
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "pyproject.toml",
+          "jsonpath": "$.project.version"
+        },
+        {
+          "type": "generic",
+          "path": "tools/mainstream_cli/mainstream_cli/__init__.py"
+        }
+      ]
+    }
+  }
+}

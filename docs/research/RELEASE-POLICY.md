@@ -1,32 +1,45 @@
-# Release, Packaging & Compatibility Policy
+# Release, packaging, and compatibility policy
 
-## 1. Versioning
+The executable workflow and commands are in [`docs/PACKAGING.md`](../PACKAGING.md).
+This document defines the policy those artifacts must follow.
 
-- `MAJOR.MINOR.PATCH`: MAJOR = ABI-breaking (never before 2.0; ABI goldens enforce), MINOR = additive elements/properties/functions, PATCH = fixes. Mirrors the ABI rules in TEST-ABI-SPEC §2.
-- Release cadence: v0.x monthly during bring-up; upstream-release-triggered release within 2 weeks of a taken DS rebase (PORTING-REBASE §3).
-- Compatibility claim string per release: `DS-9.1-compat (elements: X/54, properties: full for supported elements, pyds: lite-1.2)` — generated from the compat test suite, not hand-written.
+## Versioning and release approval
 
-## 2. Artifacts
+- Use semantic `MAJOR.MINOR.PATCH` versions and `vX.Y.Z` tags.
+- Before 1.0, additive and breaking changes use MINOR versions; fixes use PATCH.
+  Starting with 1.0, ABI-breaking changes require a MAJOR version and the ABI goldens
+  must be updated deliberately.
+- release-please proposes versions and release notes from Conventional Commit titles.
+  Maintainers review the release PR, then review the resulting draft before publishing.
+- A published compatibility claim must come from the current conformance matrix, not
+  from a hand-written count. Explicit unsupported paths belong in the release notes.
 
-| Artifact | Form |
+## Artifacts
+
+| Artifact | Current policy |
 |---|---|
-| Debian `.deb` (per supported Ubuntu LTS) | split: `runtime` (libs+plugins), `dev` (headers), `python3-pyds-lite`, `samples` |
-| Container images | `:X.Y-runtime-rocm7` (ROCm base), `:X.Y-dev`; tags pin ROCm major |
-| Source | tarball + git tag (Apache-2.0 + NOTICE; fork provenance in THIRD-PARTY) |
+| AMD runtime image | `ghcr.io/grimen/mainstream:vX.Y.Z` and `latest` after release publication; ROCm 7.2 / Ubuntu 24.04 initial target |
+| Standalone CLI | `mainstream-cli-linux-x86_64.tar.gz` plus SHA-256 attached to the release; no user Python/pip installation |
+| Python | Build `pyds` locally first; publish wheels only when their native runtime dependencies and supported Python versions are encoded and tested |
+| Source | Git tag and GitHub Release with Apache-2.0, NOTICE, and third-party attribution |
+| Debian packages and development image | Future artifacts, not currently published |
 
-Install layout mirrors NVIDIA's (`/opt/<name>/lib`, `/opt/<name>/lib/gst-plugins`) so `.pc` and plugin-path overrides in existing tooling keep working.
+The container install root is `/opt/mainstream`, with executables in `bin`, libraries
+in `lib`, GStreamer plugins in `lib/gst-plugins`, and Python sources in `python`. Images must not install
+NVIDIA's proprietary DeepStream artifacts.
 
-## 3. Supported matrix (per release, published)
+## Supported matrix
 
-ROCm (7.14.x / 10.x), GStreamer (≥1.24), Ubuntu LTS pair, GPUs (per spec §12; RDNA4 explicitly "VA-only, no rocDecode"), Python (cp310–cp312 per provider-wheel availability). Matrix cell = CI job exists for it.
+A release must state the exact validated host/container combinations rather than
+inheriting support from a ROCm version number. The initial validation target is an
+AMD RX 7900 XT with ROCm 7.2, Ubuntu 24.04 container userspace, GStreamer, VA-API,
+HIP, and MIGraphX. Other GPUs, ROCm versions, Python versions, and operating systems
+remain unvalidated until their own acceptance runs pass.
 
-## 4. Compat/deprecation policy
+## Compatibility and deprecation
 
-- Element/property removal: never within MAJOR; deprecated properties warn once, function for two MINORs.
-- nvinfer config keys: any key the fork's parser accepts stays accepted (A5 corpus locks this).
-- pyds-lite: additive only until full-pyds parity discussion (post-v1).
-- Closed-set exclusions (3D/audio/VPI etc.) listed as unsupported *in the release notes*, not discovered by users at runtime.
-
-## 5. Naming & legal per release
-
-Neutral project name (decision pending, ecosystem/NOTES §3 candidates) on every artifact + "not affiliated with NVIDIA" notice; NVIDIA Apache-2.0 attribution/NOTICE intact; no `nv`-prefixed *package* names (element names only, per legal sign-off).
+- Do not remove element properties or public functions within a stable MAJOR series.
+- Accepted nvinfer configuration keys remain accepted; the corpus locks this behavior.
+- Python bindings are additive within a stable MAJOR series.
+- Hardware-bound and software-bound exclusions are listed in release notes and never
+  represented as passing tests.

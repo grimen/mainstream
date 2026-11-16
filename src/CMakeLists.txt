@@ -1,6 +1,8 @@
 # mainstream Tier-1 scaffold (A0) — packet owners replace stubs; build system owned by A0/A8
 cmake_minimum_required(VERSION 3.16)
 project(mainstream_libs C CXX)
+# mainstream patch packaging: staged runtime install; see patches/packaging-mainstream-install.md
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # GCC < 15 defaults to C17: frozen includes/nvdsmeta_schema.h uses bool without <stdbool.h>.
 add_compile_options($<$<COMPILE_LANGUAGE:C>:-include$<SEMICOLON>stdbool.h>)
 enable_testing()
@@ -54,3 +56,5 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
     endfunction()
     mainstream_label_ci_tests("${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
+
+include(cmake/MainstreamInstall.cmake)

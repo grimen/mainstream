@@ -158,10 +158,45 @@ jobs:
         with:
           group: ci-cpu-parity
 
+  coverage:
+    name: CPU / Native Coverage
+    if: vars.MAINSTREAM_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    container: rocm/dev-ubuntu-24.04:7.2
+    env:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+    steps:
+      - name: Install Git
+        run: apt-get update -qq && apt-get install -y -qq git
+      - name: Check Out Source
+        uses: actions/checkout@v5
+      - name: Initialize Configure-Time Example Source
+        run: git submodule update --init examples/nvidia/deepstream_reference_apps
+      - name: Install Build and Runtime Dependencies
+        run: sh scripts/install-cpu-deps.sh
+      - name: Install AMD Build Dependencies
+        run: sh scripts/install-amd-build-deps.sh
+      - name: Install Coverage Collector
+        run: python3 -m pip install --break-system-packages 'gcovr==8.8'
+      - name: Run Native CPU Coverage
+        run: sh scripts/coverage.sh
+      - name: Upload Coverage Report
+        uses: actions/upload-artifact@v6
+        with:
+          name: native-cpu-coverage
+          path: build/coverage-report/
+      - name: Upload to Codecov
+        if: env.CODECOV_TOKEN != ''
+        uses: codecov/codecov-action@v7.1.1
+        with:
+          files: build/coverage-report/coverage.xml
+          flags: native-cpu
+          fail_ci_if_error: true
+
   required:
     name: CPU / Required Checks
     if: always() && vars.MAINSTREAM_CI_ENABLED == 'true'
-    needs: [lint, boundary, unit, conformance, native-samples, python-samples, service-maker-samples, bindings, parity]
+    needs: [lint, boundary, unit, conformance, native-samples, python-samples, service-maker-samples, bindings, parity, coverage]
     runs-on: ubuntu-24.04
     steps:
       - name: Verify Every CPU Check Passed
@@ -175,9 +210,10 @@ jobs:
           SERVICE_MAKER_SAMPLES: ${{ needs['service-maker-samples'].result }}
           BINDINGS: ${{ needs.bindings.result }}
           PARITY: ${{ needs.parity.result }}
+          COVERAGE: ${{ needs.coverage.result }}
         run: |
-          printf 'lint=%s boundary=%s unit=%s conformance=%s native=%s python=%s service-maker=%s bindings=%s parity=%s\n' \
-            "$LINT" "$BOUNDARY" "$UNIT" "$CONFORMANCE" "$NATIVE_SAMPLES" "$PYTHON_SAMPLES" "$SERVICE_MAKER_SAMPLES" "$BINDINGS" "$PARITY"
-          for result in "$LINT" "$BOUNDARY" "$UNIT" "$CONFORMANCE" "$NATIVE_SAMPLES" "$PYTHON_SAMPLES" "$SERVICE_MAKER_SAMPLES" "$BINDINGS" "$PARITY"; do
+          printf 'lint=%s boundary=%s unit=%s conformance=%s native=%s python=%s service-maker=%s bindings=%s parity=%s coverage=%s\n' \
+            "$LINT" "$BOUNDARY" "$UNIT" "$CONFORMANCE" "$NATIVE_SAMPLES" "$PYTHON_SAMPLES" "$SERVICE_MAKER_SAMPLES" "$BINDINGS" "$PARITY" "$COVERAGE"
+          for result in "$LINT" "$BOUNDARY" "$UNIT" "$CONFORMANCE" "$NATIVE_SAMPLES" "$PYTHON_SAMPLES" "$SERVICE_MAKER_SAMPLES" "$BINDINGS" "$PARITY" "$COVERAGE"; do
             test "$result" = success || exit 1
           done

@@ -157,10 +157,10 @@ static void test_layer_dims_drop_batch(void)
     static const int64_t sh_boxes[] = {1, 100, 4};
     static const int64_t sh_img[] = {1, 3, 4, 5};
     NvInferHostLayer layers[4] = {
-        {"output0", yolo, sh_yolo, 3},
-        {"num_detections", nboxes, sh_num, 1},
-        {"nmsed_boxes", boxes, sh_boxes, 3},
-        {"proto", img, sh_img, 4},
+        {"output0", yolo, NV_PROV_FLOAT, sh_yolo, 3},
+        {"num_detections", nboxes, NV_PROV_FLOAT, sh_num, 1},
+        {"nmsed_boxes", boxes, NV_PROV_FLOAT, sh_boxes, 3},
+        {"proto", img, NV_PROV_FLOAT, sh_img, 4},
     };
     const NvInferTestParseRecord *r;
 
@@ -467,9 +467,9 @@ static void test_classifier_integer_tokens(void)
     static float logits[6] = {0.f, 0.f, 0.f, 4.f, 0.f, 0.f};
     static const int64_t shape[] = {1, 6};
     NvInferHostLayer layers[3] = {
-        {"conf", confidence, shape, 2},
-        {"idx", tokens, shape, 2},
-        {"logits", logits, shape, 2},
+        {"conf", confidence, NV_PROV_FLOAT, shape, 2},
+        {"idx", tokens, NV_PROV_FLOAT, shape, 2},
+        {"logits", logits, NV_PROV_FLOAT, shape, 2},
     };
 
     CHECK(nvinfer_custom_parser_open(NVINFER_TEST_CONTRACT_LIB,

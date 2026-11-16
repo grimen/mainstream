@@ -17,7 +17,10 @@ static NvDsMemType resolve_type(NvDsMemType t)
     if (t != NVDS_MEM_DEFAULT)
         return t;
 #ifdef MAINSTREAM_HAVE_HIP
-    return NVDS_MEM_CUDA_DEVICE;
+    int devices = 0;
+    if (hipGetDeviceCount(&devices) == hipSuccess && devices > 0)
+        return NVDS_MEM_CUDA_DEVICE;
+    return NVDS_MEM_SYSTEM;
 #else
     return NVDS_MEM_SYSTEM;
 #endif

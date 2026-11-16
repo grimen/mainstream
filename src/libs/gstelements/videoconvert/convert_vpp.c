@@ -54,6 +54,7 @@ static int fourcc_of(GstVideoFormat fmt)
     }
 }
 
+#ifdef MAINSTREAM_HAVE_GSTVA
 static VASurfaceID copy_va_to_linear(VADisplay dpy, VASurfaceID src, guint width, guint height)
 {
     uint64_t modifier = DRM_FORMAT_MOD_LINEAR;
@@ -107,6 +108,7 @@ done:
     }
     return dst;
 }
+#endif
 
 /* Export the decoder's NV12 VA surface as a single DRM PRIME object and
  * import it into the HIP-compatible NvBufSurface. The imported allocation

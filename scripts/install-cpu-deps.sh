@@ -91,9 +91,12 @@ gstreamer1.0-libav
 gstreamer1.0-tools
 gir1.2-gst-rtsp-server-1.0
 libyaml-cpp-dev
+libgstrtspserver-1.0-dev
+libjson-glib-dev
 libjpeg-dev
 libturbojpeg0-dev
 libtiff-dev
+libssl-dev
 librdkafka-dev
 libhiredis-dev
 libssl-dev

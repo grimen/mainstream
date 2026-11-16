@@ -3,6 +3,7 @@
 #ifndef NVDSPREPROCESS_TENSOR_H
 #define NVDSPREPROCESS_TENSOR_H
 
+#include <stdint.h>
 #include <gst/gst.h>
 #include <gst/video/video.h>
 

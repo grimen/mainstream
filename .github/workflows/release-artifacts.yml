@@ -1,0 +1,41 @@
+name: Release Artifacts
+
+on:
+  pull_request:
+    paths:
+      - packaging/cli/**
+      - tools/mainstream_cli/**
+      - mainstream
+      - pyproject.toml
+      - .github/workflows/release-artifacts.yml
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  standalone-cli:
+    name: Standalone Linux CLI
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check Out Release
+        uses: actions/checkout@v5
+      - name: Build and Test Standalone CLI
+        run: sh packaging/cli/build.sh
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: mainstream-cli-linux-x86_64
+          path: |
+            build/cli/mainstream-cli-linux-x86_64.tar.gz
+            build/cli/mainstream-cli-linux-x86_64.tar.gz.sha256
+      - name: Attach to Release
+        if: github.event_name == 'release' && !github.event.repository.private
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release upload "$TAG" \
+            build/cli/mainstream-cli-linux-x86_64.tar.gz \
+            build/cli/mainstream-cli-linux-x86_64.tar.gz.sha256

@@ -9,7 +9,9 @@
 #ifdef __cplusplus
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#ifdef __clang__
 #pragma GCC diagnostic ignored "-Wnon-c-typedef-for-linkage"
+#endif
 #endif
 #include "gstnvdsinfer.h"
 #ifdef __cplusplus

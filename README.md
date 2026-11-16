@@ -10,8 +10,10 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-3f7dff"></a>
-  <img alt="DeepStream API 9.1" src="https://img.shields.io/badge/DeepStream_API-9.1-a6e000">
-  <img alt="ROCm 7.2" src="https://img.shields.io/badge/ROCm-7.2-ff2e3a">
+  <a href="https://github.com/grimen/mainstream/actions/workflows/cpu-ci.yml"><img alt="CPU CI" src="https://github.com/grimen/mainstream/actions/workflows/cpu-ci.yml/badge.svg?branch=main"></a>
+  <a href="https://codecov.io/gh/grimen/mainstream"><img alt="Native CPU coverage" src="https://codecov.io/gh/grimen/mainstream/branch/main/graph/badge.svg?flag=native-cpu"></a>
+  <a href="docs/PARITY.md"><img alt="DeepStream API 9.1 parity" src="https://img.shields.io/badge/DeepStream_API-9.1-a6e000"></a>
+  <a href="docs/PACKAGING.md"><img alt="ROCm 7.2" src="https://img.shields.io/badge/ROCm-7.2-ff2e3a"></a>
   <img alt="Status: pre-1.0" src="https://img.shields.io/badge/status-pre--1.0-00d6c4">
 </p>
 
@@ -48,6 +50,7 @@ plugin path, not your application.
 - [Select your GPU](#select-your-gpu)
 - [How it works](#how-it-works)
 - [Quickstart](#quickstart)
+- [Container image](#container-image-amd)
 - [Run DeepStream apps (vanilla)](#run-deepstream-apps-vanilla)
 - [Run Savant pipelines](#run-savant-pipelines)
 - [Porting notes](#porting-notes)
@@ -116,6 +119,7 @@ The full scorecard is [docs/PARITY.md](docs/PARITY.md). The one-page status is
 | **Savant** | **41 of 42** cataloged samples pass, including local Kinesis and raw/HEVC fake-camera GigE. NanoSAM remains unsupported because its mask decoder requires TensorRT/Torch-TensorRT ([details](docs/parity/SAVANT-APPS.md)) |
 | **Core elements** | `nvv4l2decoder`, `nvstreammux`/`nvstreamdemux`, `nvinfer` (primary, secondary, ROI), `nvtracker`, `nvvideoconvert`, `nvdsosd`, `nvmultistreamtiler`, `nvdsanalytics`, `nvdspreprocess`, `nvmsgconv`/`nvmsgbroker`, `nvv4l2h264enc`/`h265enc` |
 | **Python** | `pyds` bindings, Service Maker (C++ and Python), CuPy on HIP |
+| **Packaging** | AMD/ROCm runtime Dockerfile, local `pyds` wheel, container CI, and release-please automation. No release or public image has been published ([packaging](docs/PACKAGING.md)) |
 
 ## Select your GPU
 
@@ -213,9 +217,10 @@ Savant applications remain Savant applications. The CLI detects their schema and
 adoption manifest, but does not yet automate execution; it prints the unchanged Savant launch
 command and compatibility findings instead of treating Savant YAML as deepstream-app input.
 
-The CLI can also be installed with `pipx install .` or `python3 -m pip install --user .`.
-See [docs/CLI.md](docs/CLI.md) for templates, migration limits, support bundles, JSON output,
-and quick-versus-release benchmarks. The manual developer workflow below remains available.
+Releases provide a standalone Linux x86-64 CLI archive—no pip or Python installation
+is needed. From a source checkout, run `./mainstream` directly. See
+[docs/CLI.md](docs/CLI.md) for installation, templates, migration limits, support bundles,
+JSON output, and quick-versus-release benchmarks. The manual developer workflow below remains available.
 
 ### 0. What you need
 
@@ -322,6 +327,28 @@ This runs NVIDIA's `deepstream_python_apps` from the pinned submodule, without
 changes, and checks each app's own printed output (frame, object, vehicle and person
 counts). [docs/parity/DEEPSTREAM-PYTHON-APPS.md](docs/parity/DEEPSTREAM-PYTHON-APPS.md)
 shows how to run one app at a time.
+
+## Container image (AMD)
+
+Build the ROCm 7.2 runtime image without NVIDIA SDK artifacts:
+
+```bash
+podman build -f packaging/container/Dockerfile -t mainstream:dev .
+SMOKE_GPU=1 packaging/container/smoke.sh mainstream:dev
+```
+
+Use the CLI through the same image, with no host Python installation:
+
+```bash
+podman run --rm -v "$PWD:/work" mainstream:dev mainstream --help
+```
+
+The image sets `MAINSTREAM_ROOT=/opt/mainstream`, so the CLI discovers the installed
+runtime automatically. The smoke test checks plugin discovery, CLI project creation,
+`pyds` and Service Maker imports, and an eight-frame GPU conversion pipeline. See
+[docs/PACKAGING.md](docs/PACKAGING.md) for
+device access, image layout, and the draft-first release-please flow. No public
+Mainstream image is published yet.
 
 ## Run DeepStream apps (vanilla)
 
@@ -588,6 +615,7 @@ code. Tests run on real AMD hardware. See [SPEC §15](docs/SPEC.md#15-ai-assiste
 | [`src/`](src) | The forked DeepStream sources with portable backends: `libs/`, `gst-plugins/`, `bindings/`, `service-maker/`, `apps/` |
 | [`includes/`](includes) | NVIDIA's public DeepStream headers, frozen |
 | [`tests/`](tests) | Unit tests, app acceptance tests, Savant parity, ABI and config fixtures |
+| [`packaging/`](packaging) | AMD container and Python compatibility packages |
 | [`examples/nvidia/`](examples/nvidia) | Pinned NVIDIA sample repositories (submodules) |
 | [`abi/`](abi) | Exported-symbol goldens for the linker oracle |
 | [`docs/`](docs) | [Spec](docs/SPEC.md), [status](docs/STATUS.md), [parity](docs/PARITY.md), [audit](docs/audit), [research](docs/research) |
@@ -606,6 +634,14 @@ Contributions are welcome. Before you start:
   your implementation.
 - Run `just gates` locally before opening a pull request against `main`.
 - Never use NVIDIA's EULA binaries as a reference.
+
+Quality commands are defined in the [Justfile](Justfile): `just fmt`, `just lint`,
+`just test`, `just oracle`, `just boundary`, and `just test-bindings`, or the combined
+`just gates`. [CPU CI](https://github.com/grimen/mainstream/actions/workflows/cpu-ci.yml)
+partitions the hardware-independent tests. **GPU tests exist but do not currently run in
+GitHub CI**; AMD hardware acceptance remains local and explicit. Run `just coverage` for core native CPU line coverage and an HTML report
+under `build/coverage-report/`. CI uploads the same report as an artifact and to
+Codecov when `CODECOV_TOKEN` is configured. This does not claim GPU-path coverage.
 
 Questions about the architecture go in an issue. See also
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and [SECURITY.md](SECURITY.md).
