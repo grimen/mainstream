@@ -45,8 +45,6 @@ The Kinesis sample uses a local Kinesis Video Streams simulator with real
 CreateStream/DescribeStream/GetDataEndpoint, chunked PutMedia, fragment ACKs,
 and GetMedia. The stock exporter/importer and MongoDB metadata path run without
 AWS credentials; no Kinesis Data Streams simulator is involved.
-- **#915 Multiple GigE:** unsupported because the host has no pair of physical
-  GigE Vision cameras.
 - **#917 NanoSAM:** unsupported because the canonical mask decoder requires a
   TensorRT engine through Torch-TensorRT; Mainstream has no HIP implementation
   of that decoder.
@@ -105,13 +103,25 @@ no allocator failures, and clean stream shutdown. The producer wrapper exposes
 to release frame data once. See `docs/taskpackets/894-savant-kinesis-local.md`
 for the exact local SDK and adapter build commands.
 
+## Multiple GigE fake-camera result on 2026-11-16
+
+`multiple_gige` passed on the RX 7900 XT with the canonical application and stock
+GigE source adapters. Sequential Aravis fake cameras provided unambiguous raw
+RGBA and HEVC inputs; each adapter selected its expected camera serial. MediaMTX
+and Always-On-RTSP published independent `gige-raw` and `gige-encoded` outputs,
+and `ffprobe`/`ffmpeg` verified 1280×720 H.264 and decoded eight frames from each.
+Every decoded camera image differed substantially from its pre-input stub (mean
+absolute channel difference about 143/255). The retained evidence is
+`/tmp/issue911-multiple_gige-ml0xnvtk` on the AMD host.
+
 ## Results on 2026-11-14
 
 Final serial acceptance passed 42 of 44 checks, followed by `ctest --rerun-failed`
 for the remaining two. Intersection traffic metering and multi-RTSP then passed
 in 55.89 s and 33.43 s respectively. No test was skipped. The 44 checks comprise
 39 supported applications and five source/oracle/binding/interoperability tests.
-The three unsupported applications above are not registered as skipped tests.
+At that time, the three unsupported applications above were not registered as
+skipped tests; #915 subsequently passed as recorded above.
 
 | Issue | Application | AMD result | Required evidence |
 |---|---|---|---|
@@ -133,7 +143,7 @@ The three unsupported applications above are not registered as skipped tests.
 | #912 | license_plate_recognition | **PASS** | 32 frames, 1,086 objects, OCR attributes including `19A088` at 0.9885 confidence and JPEG output |
 | #913 | meta_merge | **PASS** | Canonical independent sink: all 10 frames matched expected boxes by IoU |
 | #914 | mjpeg_usb_cam | **PASS** | 12 frames and JPEG images from the physical Logitech BRIO `/dev/video0` |
-| #915 | multiple_gige | Unsupported | Two physical cameras unavailable |
+| #915 | multiple_gige | **PASS** | Correct raw/HEVC selection; eight non-stub RTSP images decoded from each output |
 | #916 | multiple_rtsp | **PASS** | 24 frames, 216 person detections across both RTSP source IDs and JPEG |
 | #917 | nanosam | Unsupported | TensorRT-only mask decoder |
 | #919 | opencv_cuda_bg_remover_mog2 | **PASS** | Real OpenCV/CuPy MOG2 output |

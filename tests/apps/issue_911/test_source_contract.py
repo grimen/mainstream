@@ -26,6 +26,7 @@ SUPPORTED_KINDS = {
     "key_value_api",
     "meta_merge",
     "mjpeg_usb_cam",
+    "multiple_gige",
     "multiple_rtsp",
     "original_resolution",
     "pipeline_watchdog",

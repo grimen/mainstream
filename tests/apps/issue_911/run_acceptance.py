@@ -1263,6 +1263,11 @@ def run_retina(spec, work, build):
 
 
 def run_module(spec, work, build):
+    if spec["kind"] == "multiple_gige":
+        sys.path.insert(0, str(ROOT / "tests/apps/issue_915"))
+        from gige_acceptance import run_gige
+
+        return run_gige(spec, work, build)
     if spec["kind"] == "retina_rtsp_rtcp_sr":
         return run_retina(spec, work, build)
     if spec["kind"] == "pipeline_watchdog":
