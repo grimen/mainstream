@@ -94,6 +94,13 @@ env -i HOME="$HOME" PATH="$PATH" LD_LIBRARY_PATH=/opt/rocm/lib \
   --variant area_object_counting --build build --keep
 ```
 
+## Current result on 2026-11-16
+
+**41 of 42 cataloged samples have functional AMD evidence.** Kinesis (#894) and
+multiple GigE (#915) are now supported and verified. NanoSAM (#917) is the only
+unsupported application; its TensorRT/Torch-TensorRT decoder requirement is described
+above. No unsupported entry is counted as a pass.
+
 ## Kinesis local-KVS result on 2026-11-16
 
 `issue_894_kvs_local` and the `issue894_frame_buffer` native regression passed.
@@ -114,7 +121,7 @@ Every decoded camera image differed substantially from its pre-input stub (mean
 absolute channel difference about 143/255). The retained evidence is
 `/tmp/issue911-multiple_gige-ml0xnvtk` on the AMD host.
 
-## Results on 2026-11-14
+## Historical serial result on 2026-11-14
 
 Final serial acceptance passed 42 of 44 checks, followed by `ctest --rerun-failed`
 for the remaining two. Intersection traffic metering and multi-RTSP then passed

@@ -33,7 +33,7 @@ NVIDIA_STACK = {
     "7": "closed NvMOT libraries",
     "8": "NVIDIA protocol adapters",
     "9": "CUDA · TensorRT",
-    "apps": "NVIDIA sample app",
+    "apps": "Canonical application",
     "10": "DeepStream REST / IoT",
     "11": "pyds · Service Maker",
     "12": None,  # per row, from the "NVIDIA path" column
@@ -123,7 +123,8 @@ def summary(groups) -> dict:
     return {
         "features": len(feat), "done": k(feat, "done"), "partial": k(feat, "partial"),
         "progress": k(feat, "progress"), "planned": k(feat, "planned"), "out": k(feat, "out"),
-        "apps": len(apps), "apps_done": k(apps, "done"), "apps_progress": k(apps, "progress"), "apps_planned": k(apps, "planned"),
+        "apps": len(apps), "apps_done": k(apps, "done"), "apps_partial": k(apps, "partial"),
+        "apps_progress": k(apps, "progress"), "apps_planned": k(apps, "planned"),
     }
 
 
@@ -177,7 +178,7 @@ def render(groups, stamp) -> str:
   <div class="wrap">
     <p class="stage"><i style="--c:var(--lime)" aria-hidden="true">■</i> Stage 04 · Parity</p>
     <h2 id="parity-h">Feature parity, row by row.</h2>
-    <p class="lede">Every DeepStream 9.1 feature we track, how NVIDIA does it, and how mainstream does it on AMD. Generated from <a href="{REPO}/blob/main/docs/PARITY.md">PARITY.md</a>, last scored <time datetime="{html.escape(stamp)}">{html.escape(stamp)}</time>. Sample apps count as done only when NVIDIA's source runs unmodified.</p>
+    <p class="lede">Every DeepStream 9.1 feature we track, how NVIDIA does it, and how mainstream does it on AMD. Generated from <a href="{REPO}/blob/main/docs/PARITY.md">PARITY.md</a>, last scored <time datetime="{html.escape(stamp)}">{html.escape(stamp)}</time>. Applications count as done only when the pinned canonical source runs without per-test runtime stand-ins and its functional output is verified.</p>
 
     <dl class="pm-sum">
       <div class="st-done"><dt>Done</dt><dd><b>{sm["done"]}/{sm["features"]}</b> features · {pct(sm["done"], sm["features"])}</dd></div>
@@ -185,7 +186,7 @@ def render(groups, stamp) -> str:
       <div class="st-progress"><dt>In progress</dt><dd><b>{sm["progress"]}</b> · {pct(sm["progress"], sm["features"])}</dd></div>
       <div class="st-planned"><dt>Planned</dt><dd><b>{sm["planned"]}</b> · {pct(sm["planned"], sm["features"])}</dd></div>
       <div class="st-out"><dt>Not wrapping</dt><dd><b>{sm["out"]}</b> · {pct(sm["out"], sm["features"])}</dd></div>
-      <div class="apps"><dt>Sample apps (separate)</dt><dd><b>{sm["apps_done"]}/{sm["apps"]}</b> done unmodified · {pct(sm["apps_done"], sm["apps"])}; {sm["apps_progress"]} in progress, {sm["apps_planned"]} planned</dd></div>
+      <div class="apps"><dt>Sample apps (separate)</dt><dd><b>{sm["apps_done"]}/{sm["apps"]}</b> done · {pct(sm["apps_done"], sm["apps"])}; {sm["apps_partial"]} partial, {sm["apps_progress"]} in progress, {sm["apps_planned"]} deferred</dd></div>
     </dl>
 
     <div class="pm-tools">

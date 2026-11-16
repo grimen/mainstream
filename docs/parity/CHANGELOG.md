@@ -1,5 +1,20 @@
 # Parity dump / score changelog
 
+## 2026-11-16 — application conformance and current matrix refresh
+
+- Stock test1–test5 and `deepstream-app` are `done · full`; the old CUDA/TensorRT
+  stand-in limitations are removed from current status. `square-seq-grid` is also
+  full after #842. The T4 golden-harness row is removed from the runtime-feature
+  matrix because it is a comparison tool, not a DeepStream surface.
+- Runtime matrix: **128 full**, **10 partial**, **0 progress**, **0 planned**,
+  **5 out-v1**, **143 leaves**. Application rows remain separate.
+- Application matrices now record 32/33 SDK apps, 18/18 Python apps, 11/14 TAO apps,
+  and 41/42 Savant samples. Supported reference, Service Maker, YOLO, vLLM, local
+  Kinesis, and raw/HEVC fake-camera GigE paths have functional AMD evidence.
+- Special-hardware and special-software exceptions remain visible in PARITY but are
+  not counted as passes. The obsolete historical open-hole map in `ISSUES.md` was
+  removed; project 4 is the current work queue.
+
 ## 2026-11-15 — unchanged vLLM reference app
 
 - The stock `deepstream-vllm-plugin` app runs on the RX 7900 XT with AMD's ROCm vLLM stack and Qwen2.5-VL-3B-Instruct. Three consecutive final runs each processed eight frames, emitted a real `vlm-result` JSON payload, reached EOS, and shut down cleanly.

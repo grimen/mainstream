@@ -10,14 +10,16 @@
 - NVDEC / NVENC → VA-API decode and encode (VCN), with a software fallback
 - Closed tracker libraries → open IOU, SORT, ByteTrack, NvDCF and MaskTracker behind the NvMOT ABI
 
-## What works today (2026-11-10, AMD Radeon RX 7900 XT, gfx1100, ROCm 7.2)
+## What works today (2026-11-16, AMD Radeon RX 7900 XT, gfx1100, ROCm 7.2)
 
+- DeepStream SDK apps: 32/33 pass with functional output; DS3D lidar sensor-fusion lacks seven required libraries
+- DeepStream reference apps: supported inventory passes, including anomaly, dynamic sources, custom tiling, 3D trackers, Service Maker, and vLLM; RealSense and NVLink need special hardware
 - deepstream_python_apps: all 18 apps pass, unmodified
+- deepstream_tao_apps: 11/14 pass; both nvOCDR apps need an external OCR service/model repository and custom ROI conversion remains CUDA-only
 - yolo_deepstream: passes, unmodified (stock deepstream-app config, YOLOv4 parser on MIGraphX)
-- DeepStream API surface: 122 of 145 scored features done (84%); 133 of 145 (92%) including partial; 6 in progress, 1 planned, 5 not wrapping (PARITY.md, scored 2026-10-05)
-- NVIDIA sample apps (tracked separately): 2 of 60 done under the unmodified-source bar; 52 in progress, 6 planned
-- Savant: close to full parity with the upstream Savant examples (#911); a YOLO detector module runs with and without nvtracker and its detections match a reference run
-- DeepStream C sample apps: run to completion, but a few still link a CUDA stub, so they are not yet unmodified (#758)
+- DeepStream API surface: 128 of 143 runtime features done (90%); 138 of 143 (97%) including partial; none in progress or planned, 5 not wrapping (PARITY.md, scored 2026-11-16)
+- Application matrix (tracked separately): 54 of 62 rows done, 2 partial suite rows, and 6 explicit special-hardware/software exceptions
+- Savant: 41/42 cataloged samples pass, including local Kinesis Video Streams and raw/HEVC fake-camera GigE; NanoSAM's TensorRT/Torch-TensorRT decoder is unsupported
 - Measured: VA→HIP zero-copy import about 1.5 ms per 1080p frame
 - Not yet stress-tested or benchmarked for production
 
@@ -32,8 +34,8 @@
 ## Roadmap
 
 - Levels 0–2 (audit, portable core, first end-to-end): done
-- Level 3, parity: nearly done (122/145 features, 84%)
-- Level 4, I/O and Savant: nearly done; full Savant example parity is required before the first release
+- Level 3, parity: nearly done (128/143 features, 90%); supported application suites have functional AMD evidence
+- Level 4, I/O and Savant: supported inventory done; 41/42 Savant samples pass, with NanoSAM explicitly unsupported
 - Level 5, hardening and 1.0: stress tests, leak hunting, Instinct and RDNA4 validation, benchmarks, packages, migration guide, first release
 - Level 6, Intel: after 1.0
 

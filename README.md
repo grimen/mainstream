@@ -101,18 +101,19 @@ output is a failure.
 
 ## What works today
 
-Status on **2026-11-10**, measured on an AMD Radeon RX 7900 XT (gfx1100) with ROCm 7.2.
+Status on **2026-11-16**, measured on an AMD Radeon RX 7900 XT (gfx1100) with ROCm 7.2.
 The full scorecard is [docs/PARITY.md](docs/PARITY.md). The one-page status is
 [docs/STATUS.md](docs/STATUS.md).
 
 | Area | State |
 |---|---|
-| **DeepStream API surface** | 122 of 145 element features `done · full` against the DeepStream 9.1 docs and sources, last scored 2026-10-05 ([PARITY.md](docs/PARITY.md)) |
+| **DeepStream API surface** | **128 of 143** runtime features `done · full`; 10 partial, none in progress or planned, 5 out of scope ([PARITY.md](docs/PARITY.md)) |
+| **DeepStream SDK apps** | **32 of 33** bundled programs pass with app-specific output. The DS3D lidar sensor-fusion app is unsupported because seven required DS3D libraries are unavailable ([details](docs/parity/DEEPSTREAM-SDK-APPS.md)) |
+| **DeepStream reference apps** | Supported apps pass from the canonical tree, including anomaly, dynamic sources, custom tiling, 3D trackers, Service Maker, and vLLM. RealSense and NVLink require special hardware ([§9](docs/PARITY.md#9-apps-and-bindings)) |
 | **[deepstream_python_apps](https://github.com/NVIDIA-AI-IOT/deepstream_python_apps)** | **All 18 apps pass**, unmodified: test1–test4, RTSP in/out, USB camera, analytics, preprocess, segmentation, optical flow, redaction, CuPy and more ([details](docs/parity/DEEPSTREAM-PYTHON-APPS.md)) |
+| **TAO apps** | **11 of 14** pass with native output. Both nvOCDR apps need an external OCR service/model repository; the custom ROI sample still has a CUDA-only kernel ([details](docs/parity/DEEPSTREAM-TAO-APPS.md)) |
 | **[yolo_deepstream](https://github.com/NVIDIA-AI-IOT/yolo_deepstream)** | Passes, unmodified: stock `deepstream-app` config with the upstream YOLOv4 parser on MIGraphX ([details](docs/parity/YOLO-DEEPSTREAM.md)) |
-| **DeepStream reference apps** | Anomaly, runtime source add/delete, custom tiling and dynamic source bin are tested against the upstream tree |
-| **DeepStream C sample apps** | Run to completion. A few still link a CUDA stub or carry a small edit, which is not yet the unmodified bar ([§9](docs/PARITY.md#9-apps-and-bindings)) |
-| **Savant** | Close to full parity with the upstream Savant examples ([#911](https://github.com/grimen/mainstream/issues/911)). A YOLO detector module, with and without `nvtracker`, matches a reference run after normalisation ([tests](tests/savant_parity)) |
+| **Savant** | **41 of 42** cataloged samples pass, including local Kinesis and raw/HEVC fake-camera GigE. NanoSAM remains unsupported because its mask decoder requires TensorRT/Torch-TensorRT ([details](docs/parity/SAVANT-APPS.md)) |
 | **Core elements** | `nvv4l2decoder`, `nvstreammux`/`nvstreamdemux`, `nvinfer` (primary, secondary, ROI), `nvtracker`, `nvvideoconvert`, `nvdsosd`, `nvmultistreamtiler`, `nvdsanalytics`, `nvdspreprocess`, `nvmsgconv`/`nvmsgbroker`, `nvv4l2h264enc`/`h265enc` |
 | **Python** | `pyds` bindings, Service Maker (C++ and Python), CuPy on HIP |
 
@@ -321,10 +322,13 @@ they are plain C/C++, as with the YOLOv4 parser.
 ## Run Savant pipelines
 
 [Savant](https://github.com/insight-platform/Savant) is a Python framework built on
-DeepStream. It needs nothing special from mainstream: it uses `nvstreammux`, `nvinfer`,
-`nvtracker`, `nvvideoconvert`, the encoders and `pyds`, which mainstream provides.
+DeepStream. It uses `nvstreammux`, `nvinfer`, `nvtracker`, `nvvideoconvert`, the
+encoders and `pyds`, which mainstream provides. Acceptance uses the pinned
+[`mainstream/amd` Savant fork](docs/parity/SAVANT-APPS.md); its framework compatibility
+fixes are explicit, and the harness uses no per-test CUDA/TensorRT stand-ins or
+process hooks.
 
-Today it runs from a Savant source checkout with Savant's Python package installed,
+Today it runs from that Savant source checkout with Savant's Python package installed,
 instead of Savant's NVIDIA Docker images:
 
 1. Build mainstream (Quickstart steps 1–3).
@@ -353,9 +357,11 @@ environment variable, runs it twice, and compares the object output. Run it with
 `SAVANT_PARITY=1`. Its docstring lists the inputs. Set `SAVANT_TRACKER=1` to add
 `nvtracker` with the open IOU tracker.
 
-Savant examples are close to full parity, and full parity is required before the
-first release. A one-command Savant setup and a flagship demo are on the
-[roadmap](#roadmap).
+The Savant catalog now has functional AMD evidence for **41 of 42 samples**, including
+local Kinesis Video Streams and both raw and encoded Aravis fake-camera GigE paths.
+NanoSAM is the sole unsupported sample because its canonical mask decoder requires
+TensorRT/Torch-TensorRT. See the [sample matrix and run commands](docs/parity/SAVANT-APPS.md).
+A one-command Savant setup and a flagship demo remain on the [roadmap](#roadmap).
 
 ## Porting notes
 
@@ -386,8 +392,8 @@ The full list of nvinfer keys and how each is handled is in
 | **0 — De-risk and audit** | ✅ done | EULA boundary audit, specification, frozen seam headers, CI skeleton |
 | **1 — Portable core** | ✅ done | NvDs metadata, `NvBufSurface` over VA-API, NvMOT trackers, `pyds`, MIGraphX provider, ABI goldens |
 | **2 — First end-to-end** | ✅ done | Decode → mux → nvinfer → OSD → encode on the RX 7900 XT |
-| **3 — Parity** | 🟢 nearly done | 122/145 element features complete. All `deepstream_python_apps` and `yolo_deepstream` pass unmodified |
-| **4 — I/O and Savant** | 🟢 nearly done | Encode and message brokers done. Savant examples close to full parity, which the first release requires |
+| **3 — Parity** | 🟢 nearly done | 128/143 runtime features complete; supported SDK, reference, Python, Service Maker, and YOLO apps have functional AMD evidence |
+| **4 — I/O and Savant** | ✅ supported inventory done | Encode and message brokers done; 41/42 Savant samples pass, with NanoSAM explicitly unsupported |
 | **5 — Hardening and 1.0** | ⏳ next | Stress tests, leak hunting, benchmarks, packaging, first release |
 | **6 — Intel** | ⏳ after 1.0 | A second backend: OpenVINO inference, Level Zero/SYCL compute, Intel GPU validation |
 
@@ -401,21 +407,16 @@ The full list of nvinfer keys and how each is handled is in
 - [x] VA-API decode and H.264/H.265 encode
 - [x] `nvmsgconv` / `nvmsgbroker` with JSON payloads, file and memory sinks, and optional Kafka and Redis
 - [x] `pyds` bindings, Service Maker, CuPy on HIP, `ms_cudart` CUDA-runtime shim
-- [x] All 18 `deepstream_python_apps` and `yolo_deepstream` pass unmodified
-- [x] Savant detector and tracker modules run with output matching a reference run
+- [x] 32 supported SDK apps, all 18 `deepstream_python_apps`, and `yolo_deepstream` pass with functional output
+- [x] Supported reference and Service Maker apps pass, including anomaly, 3D tracking, and vLLM
+- [x] 11 supported TAO apps and 41 supported Savant samples pass, including local Kinesis and fake-camera GigE
 
 ### Now
 
-- [ ] Every DeepStream C sample app from the unmodified upstream source
-      ([#758](https://github.com/grimen/mainstream/issues/758),
-      [#757](https://github.com/grimen/mainstream/issues/757))
-- [ ] Golden-metadata comparison against NVIDIA hardware
-      ([#7](https://github.com/grimen/mainstream/issues/7))
-- [ ] Remaining hardware-bound apps: multi-GPU, RealSense depth, 3D lidar fusion,
-      vLLM plugin ([#427](https://github.com/grimen/mainstream/issues/427))
-- [ ] Full parity with the upstream Savant examples
-      ([#911](https://github.com/grimen/mainstream/issues/911)), a one-command Savant
-      setup and a flagship demo, all before the first release
+- [ ] Close the ten documented partial runtime-feature rows ([PARITY.md](docs/PARITY.md))
+- [ ] Keep special-hardware exceptions explicit: multi-GPU NVLink, RealSense depth, and DS3D lidar fusion
+- [ ] Document or implement the remaining special-software paths: NanoSAM, nvOCDR, and TAO's custom CUDA ROI kernel
+- [ ] A one-command Savant setup and a flagship demo before the first release
 
 ### Next (phase 5, toward 1.0)
 
@@ -516,9 +517,11 @@ counterpart here; `enable-dla` is ignored with a warning.
 <details>
 <summary><b>What about TAO models?</b></summary>
 
-The TAO sample apps are in progress and need the model as ONNX. Encrypted `.etlt`
-models (`tlt-encoded-model`) are rejected. TAO, the NVIDIA training product, is out of
-scope.
+Eleven of the 14 TAO sample apps pass with native output on AMD. Models must be
+available as ONNX; encrypted `.etlt` models (`tlt-encoded-model`) are rejected. The
+exceptions are both nvOCDR apps and the custom preprocessing app with its CUDA-only
+ROI kernel. See the [TAO matrix](docs/parity/DEEPSTREAM-TAO-APPS.md). TAO, the NVIDIA
+training product, is out of scope.
 </details>
 
 <details>

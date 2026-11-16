@@ -1,113 +1,73 @@
-# Project Status — 2026-10-07
+# Project Status — 2026-11-16
 
-**One-page state of the world.** Read this first if you're landing on the repo cold.
-Maintained by A8. Update on every milestone.
-
-**Living DeepStream feature-parity checklist:** [`docs/PARITY.md`](PARITY.md) (dump/update via `/deepstream-parity`).
+**Current state of the project.** Read this first if you're landing on the repo cold.
+The detailed, row-by-row matrix is [`docs/PARITY.md`](PARITY.md); dated task packets,
+reviews, and changelog entries are historical records, not current status.
 
 ## Where we are
 
-**Phase: hardware week on this RX 7900 XT.** `main` is the only long-lived branch and the merge bar.
-On 2026-10-07 `integration/v0.1` was fast-forwarded onto `main` at `5c90e346` and the branch was deleted.
-New packet branches and pull requests target `main`. This repo has no git tag and no GitHub Release.
-Local `cmake` / `ctest` on this AMD box is the pre-1.0 referee — GitHub `cpu-ci` is not.
+Mainstream is a **pre-1.0**, hardware-neutral DeepStream 9.1-compatible runtime.
+The AMD/ROCm backend is the active implementation; Intel is planned after 1.0.
+There is no Mainstream NVIDIA backend: use NVIDIA DeepStream on NVIDIA hardware.
 
-Dev box: Minisforum UM890 Pro (Ryzen 9 8945HS, Radeon 780M gfx1103) + **XFX RX 7900 XT**
-eGPU on OCuLink/GPP (gfx1100). ROCm 7.2.4, HIP 7.2, Mesa 26.2.2, libva 1.24,
-MIGraphX 7.2.3. Dual render nodes (`renderD128` / `renderD129`).
+`main` is the only long-lived branch and the merge bar. Local `cmake`/`ctest` on the
+AMD host is the pre-1.0 referee; GitHub `cpu-ci` is not. There is no git tag or GitHub
+Release yet.
 
-## What's done
+Development host: Minisforum UM890 Pro (Ryzen 9 8945HS, Radeon 780M gfx1103) with an
+**XFX RX 7900 XT** eGPU (gfx1100), ROCm 7.2, Mesa, libva, and MIGraphX.
 
-The table below is the 2026-09-20 hardware-week snapshot. Later landings are scored in [`docs/PARITY.md`](PARITY.md).
+## Application conformance
 
-| Layer | State | PRs (SHA) |
+All results below are functional-output results on the RX 7900 XT, not EOS-only
+launches. Canonical sources and revisions are checked; unsupported entries are not
+counted as passes.
+
+| Suite | Current result | Evidence |
 |---|---|---|
-| Specification | v0.2 — architecture, phases, hardware matrix, AI-assisted strategy (§1–16) | docs/SPEC.md |
-| EULA boundary audit | Executed: fork-and-transplant confirmed, closed set bounded | docs/audit/ |
-| Research / packets / legal | contracts, porting matrix, 19 packets (A0–A11, S, B1–B6), Apache-2.0 workup | docs/ |
-| Seam headers frozen | `nvbufsurface_va.h` + `provider.h` (do not edit; `includes/` frozen) | #22 |
-| **Tier-0 CPU core** | `libnvds_meta`, `libnvdsgst_meta`, goldens core, NvMOT IOU, `pyds_lite`, MIGraphX provider, `gst_helper`, ABI oracle, cpu-ci, dotfiles | #20–#32, #35–#40 |
-| **nvinfer config corpus** | 142 fixtures + parser-execution harness (fork parsers unmodified) | #24, #54 |
-| Tier-0 follow-ups | A1/A9/A2/A4/A6/A7/A10 contract fixes | #57–#63 |
-| **S VA↔HIP spike** | zero-copy 1.497 ms/frame @1080p on 7900 XT; LINEAR; PCI guard; import-once | #41 |
-| **`libnvbufsurface`** | SYSTEM + VA/HIP device path | #42 |
-| **`nvvideoconvert`** | DS 9.1 properties + host convert + VA VPP + **HIP RGBA↔NV12/scale** (NV12→RGBA ≈5 ms, RGBA→NV12 ≈6 ms @1080p→720p on this 7900 XT) | #43, #64, **#108 `73841fd`** |
-| **SORT + ByteTrack** | NvMOT ABI | #44 |
-| **`nvdsosd`** | CPU in-place + **HIP bbox draw** `process-mode=1` + `HIP_ARCHITECTURES` hotfix | #45, #51, **#90 `f858504`**, **#120 `25d1685`** |
-| **`pyds_lite` p2** | NvBufSurface map views + gst plugin `.so` | #50 |
-| **mux + VA encode** | GstVideoMeta SYSTEM frames; `nvstreammux`/`demux`; `nvv4l2h264/h265enc` | #47, #48, #53 |
-| **MIGraphX functional** | tiny Add ONNX compile/cache/run on 7900 XT | #46 |
-| **`nvv4l2decoder`** | VA / avdec / dummy fallback | #70 |
-| **nvinfer** | MIGraphX dummy fallback; e2e mux/nvinfer/osd/enc; **secondary ROI**; **HIP `nvds_roi_gather` RGBA**; **DBScan cluster-mode 1/3** (mode 0/2 = NMS) | #72, #82, **#87 `34247b1`**, **#112 `26f3459`**, **#124 `7a3f285`** |
-| **inferutils** | `NvDsInfer` DBScan clustering | #77 |
-| **nvtracker element** | NvMOT IOU/SORT/ByteTrack + NvDCF + MaskTracker (`libnvds_masktracker.so`) | #78 #195 #197 |
-| **models fetch** | script + hashes for the 4-model matrix | #80 |
-| **roi-gather** | fused HIP crop/resize for secondary ROI | **#100 `67a2046`** |
-| **yml-parser** | `NvDsYamlParser` from frozen header | **#92 `ff73335`** |
-| **test1-yml** | deepstream-test1 shape via yaml parser (dummy EOS; YOLO SKIP without onnx/MGX) | **#122 `5031433`** |
-| **surftransform** | HIP/host `NvBufSurfTransform` (VIC/blend/normalize Unsupported) | **#94 `6aa6b9a`** |
-| **mem-allocator** | `NvDsMemoryAllocator` HIP/host | **#96 `5e4aba0`** |
-| **logger** | `nvds_log` syslog API | **#98 `2789587`** |
-| **fdmap** | DMABUF fd → `NvBufSurface` (VA/HIP) | **#110 `b36a393`** |
-| **nvdsanalytics** | GREEN CPU ROI/overcrowd + gst element | **#104 `066ed1b`** |
-| **nvmsgconv / broker** | minimal JSON + mem/file (optional kafka/redis); dummy-payload live EOS | **#114 `ce6576b`**, **#116 `e2edd56`**, #118 |
-| **nvmsg payload meta** | nvmsgconv attaches `NvDsPayload` as `NVDS_PAYLOAD_META`; broker `dummy=false` publishes those bytes; `dummy=true` still sends the stub `"dummy"` token | **#128 `a6d4222`** |
-| **pyds-lite live** | mux → nvinfer → osd probe on this 7900 XT | **#106 `d360946`** |
-| **test2-e2e** | nvinfer + nvtracker + osd | **#86 `e15a98d`** |
-| **pipeline-live** | HIP convert + secondary ROI + msgconv/broker (test-only dir) | **#126 `44cfd5e`** |
-| **Nix / direnv** | CPU flake + `install-cpu-deps`; HIP/ROCm stay on host `/opt/rocm` | **#102 `eb40360`** |
-| sample-app host compile | test1-shape e2e through mux/convert/osd/enc; CUDA stub + nveglglessink host fallback | #66, #79 |
-| ABI goldens + linker-oracle | 9 `abi/*.sym` goldens, 128 symbols | #32 + later packets |
+| DeepStream SDK bundled apps | **32/33 pass**. DS3D lidar sensor-fusion lacks seven required libraries | [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
+| DeepStream reference apps | Supported inventory passes, including anomaly, dynamic sources, custom tiling, 3D trackers, Service Maker, and vLLM | [PARITY §9](PARITY.md#9-apps-and-bindings) |
+| `deepstream_python_apps` | **18/18 pass**, unmodified, including OpenCV, CuPy, USB, and RTSP paths | [Python matrix](parity/DEEPSTREAM-PYTHON-APPS.md) |
+| `deepstream_tao_apps` | **11/14 pass**. Both nvOCDR apps require an external service/model repository; custom ROI conversion remains CUDA-only | [TAO matrix](parity/DEEPSTREAM-TAO-APPS.md) |
+| `yolo_deepstream` | Stock app/config and upstream YOLOv4 parser pass on MIGraphX | [YOLO evidence](parity/YOLO-DEEPSTREAM.md) |
+| Service Maker C++/Python | Stock C++, flow, pipeline, analytics, audio, and 3D-action samples pass | [PARITY §9](PARITY.md#9-apps-and-bindings) |
+| Savant samples | **41/42 pass**, including local Kinesis Video Streams and raw/HEVC Aravis fake-camera GigE. NanoSAM's TensorRT mask decoder is unsupported | [Savant matrix](parity/SAVANT-APPS.md) |
 
-## What's next (and what blocks it)
+The example-conformance epics #427 and #803 are closed. Special-hardware and deferred
+special-software issues are intentionally kept off the active board.
 
-| Item | Notes | Issue |
-|---|---|---|
-| A6 T4 NVIDIA golden corpus | not this GPU; do not block AMD work | **#7** |
-| Follow-up deep-review findings | pre-release gate | **#55** |
-| App-verification leftovers | RealSense camera, two GPUs on xGMI, vLLM service | **#760**, **#761**, **#763** (epic **#427**) |
-| Hardware-bound and out-v1 apps | tracking only | **#475** |
-| Apps and bindings epic | stays open while **#7** is open | **#177** |
+## Runtime feature parity
 
-#9, #33, #34, #85, and #88 are closed. No pull request is open. Do not edit `includes/`, `nvbufsurface_va.h`, or `provider.h`. Do not close #55.
+The current matrix has **143 runtime feature leaves**:
 
-## Key decisions (full trail in spec + decision records)
+- **128 `done · full`** (90%).
+- **10 `done · partial`**.
+- **0 in progress and 0 planned**.
+- **5 out of scope** (NVIDIA products/tools, not runtime features).
 
-| Decision | Where |
-|---|---|
-| Fork-and-transplant (not clean-room, not translation layers) | SPEC §1 |
-| DS 9.1 API baseline | SPEC §2 |
-| ROCm-first, Intel-ready (VA-API core + provider interfaces) | SPEC §2 |
-| `main` is the only long-lived branch. `integration/v0.1` was deleted after the 2026-10-07 fast-forward | AGENTS.md |
-| Local cmake/ctest is the pre-1.0 referee (not GitHub cpu-ci) | AGENTS.md session rules 5, 7 |
-| Frozen: `includes/`, `nvbufsurface_va.h`, `provider.h` | CODEOWNERS + #22 |
-| Project name: `mainstream` (pending legal) | SPEC §16 / ecosystem NOTES §3 |
-| BMAD assessed — not adopted (story-template borrowings noted) | conversation (not committed — see note) |
-| Herdr + GitHub fleet (§15.3) | SPEC + SETUP.md |
-| Cloud thinks, M5 verifies (no local inference) | conversation (not committed — see note) |
+The former T4 golden-harness row was removed from this count because a comparison
+harness is not a DeepStream runtime surface. Stock test1–test5 and `deepstream-app`
+now have functional AMD acceptance; the old CUDA/TensorRT stand-in limitations are
+no longer current. `square-seq-grid` is implemented and verified.
 
-**Note:** the last conversation-trail decisions are not in a committed doc.
-If they matter for continuity, cut them into decision records (A8's call).
+See [PARITY.md](PARITY.md) for the ten remaining partial surfaces and exact evidence.
 
-## Repository state
+## What remains before 1.0
 
-```
-main              = merge bar. Former integration/v0.1 history is here through 5c90e346 (#785). That branch is deleted.
-packet/7          = unmerged goldens harness (#7)
-packet/475        = unmerged registry audit (#475)
-abi/              = 9 symbol goldens (128 symbols; linker-oracle). No nvbufsurface.sym yet.
-docs/             = spec, status, parity, audit, research, open packets
-tools/            = boundary-guard, linker-oracle, goldens, spawn-packet, generators, spike/interop
-.github/          = cpu-ci (not the pre-1.0 merge bar), nv-reference (manual until T4), CODEOWNERS
-```
+- Close or explicitly accept the ten documented partial runtime surfaces.
+- Hardening: stress tests, leak hunting, ROCm version matrix, packages, and benchmarks.
+- Validate RDNA4 and Instinct; Intel remains a separate post-1.0 backend.
+- Keep RealSense, multi-GPU NVLink, and DS3D sensor-fusion exceptions visible as
+  special-hardware work rather than claiming them as passes.
+- NanoSAM needs a TensorRT/Torch-TensorRT-compatible AMD path (#954); nvOCDR and
+  TAO custom ROI conversion retain their documented software prerequisites.
+- The deep-review gate #55 remains open. Do not close it as a side effect of other work.
 
-## Scoreboard
+## Project invariants
 
-- **PARITY, scored 2026-10-05 at `4f6271da` (that commit is on `main`):** 122 element leaves `done · full`, 11 `done · partial`, 6 `progress`, 1 `planned · none` (#7), 5 out-v1. 145 element leaves. App-acceptance rows are separate and are not unmodified stock builds.
-- Landed after that score and not rescored: #783 nvOCDR, #784 CuPy, #785 lidar fusion (the launch still names missing DS3D libraries).
-- No open pull requests. No git tags. No GitHub Release.
-- Open issues: #7, #55, #177, #427, #475, #760, #761, #763.
-- Local cmake/ctest on this box is the pre-1.0 referee; do not wait on GitHub `cpu-ci`
-- HIP convert (RGBA+NV12), HIP OSD, roi-gather, nvinfer ROI+HIP gather+DBScan, yaml parser, nvmsgconv/broker/payload, pipeline-live, fdmap, logger, mem-allocator, surftransform, nvdsanalytics, pyds-lite live, test2-e2e, Nix/direnv — **landed**
-- Frozen: `includes/`, `nvbufsurface_va.h`, `provider.h`
-- **T4 goldens not captured. Go-public not flipped.**
+- Do not edit `includes/`, `nvbufsurface_va.h`, or `provider.h`.
+- Do not link or derive from EULA-closed binaries; `just boundary` checks link edges.
+- Upstream-file changes need an in-file notice and a `patches/` entry.
+- Application acceptance requires canonical source and functional output. EOS alone,
+  stale artifacts, and skipped tests are not passes.
+- Run `just gates` locally before opening a pull request against `main`.

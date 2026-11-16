@@ -1,15 +1,15 @@
 # DeepStream feature parity
 
-Living roadmap of NVIDIA DeepStream surfaces vs this runtime (mainstream).
+Living matrix of NVIDIA DeepStream surfaces versus mainstream.
 Update with `/deepstream-parity`. Sources: [`docs/parity/SOURCES.md`](parity/SOURCES.md). Events: [`docs/parity/CHANGELOG.md`](parity/CHANGELOG.md).
-GitHub epics/stories: [`docs/parity/ISSUES.md`](parity/ISSUES.md) (#169–#180 epics). Issue **Priority** is P0–P3 on that map (pipeline-unblock class, not RICE); not a leaf column here.
+Current work is tracked on [project 4](https://github.com/users/grimen/projects/4); closed issue lists in dated changelog entries are historical, not the current queue.
 
 | Stamp | Value |
 |---|---|
 | NVIDIA baseline | DeepStream **9.1.0** (git tag `v9.1.0`, published 2026-07-14). The same tag also hosts develop-only 9.1.1 packages. Public release notes still have no 9.1.1 feature list. |
 | Docs dump | 2026-10-05T21:14:29Z · `~/.cache/mainstream/deepstream-docs/9.1/` (54 pages, not in git) |
-| Mainstream tree | scored at `4f6271da`, which is on `main`. Not rescored after #783, #784, or #785. |
-| Last scored | 2026-10-05 |
+| Mainstream tree | application and status refresh at `92a004ae`; includes the merged SDK, reference, Python, TAO, Savant, Kinesis, and GigE conformance results |
+| Last scored | 2026-11-16 |
 
 `docs/STATUS.md` stays the A8 one-pager. Scores live here.
 
@@ -56,37 +56,48 @@ Counted from leaf rows below (excluding empty §14).
 
 | Bucket | Count |
 |---|---:|
-| `done · full` | 122 |
-| `done · partial` | 11 |
-| `progress · *` | 6 |
-| `planned · none` (in-scope) | 1 |
+| `done · full` | 128 |
+| `done · partial` | 10 |
+| `progress · *` | 0 |
+| `planned · none` (in-scope) | 0 |
 | `planned · near-impossible` | 0 |
 | `out-v1` | 5 |
-| **Leaf rows (sections 1–13)** | **145** |
+| **Leaf rows (sections 1–13)** | **143** |
 
 Remaining effort on element leaves (t-shirt, not calendar time):
 
 | S | M | L | XL | — |
 |---:|---:|---:|---:|---:|
-| 11 | 3 | 2 | 2 | 127 |
+| 5 | 3 | 1 | 1 | 133 |
 
 This box (CPU + AMD only):
 
 | cpu | gpu | n |
 |---:|---:|---:|
-| 70 | 69 | 6 |
+| 65 | 73 | 5 |
 
-`n` is T4 goldens plus the five out-v1 products. Everything else is this PC.
+`n` now marks only the five out-v1 products. The former T4 golden-harness row was
+removed from the runtime-feature count: it was a comparison tool, not a DeepStream
+surface. Everything else is this PC.
 
-Basis of this score: the DeepStream 9.1 plugin HTML in the docs cache, frozen `includes/`, Apache `src/gst-plugins`, and `src/libs`. Closed issues were not the score. An earlier same-day pass had marked 138 leaves `done · full` from those closures; this pass corrects that.
+Basis of this score: the DeepStream 9.1 plugin HTML in the docs cache, frozen
+`includes/`, Apache `src/gst-plugins`, `src/libs`, and the merged application
+acceptance matrices. Closed issues alone were not used as evidence.
 
-`done · partial` (element gaps, closed stories not reopened): `NvBufSurfaceGetDeviceInfo`; old-mux Gst properties; new-mux FPS keys parsed and unused; `square-seq-grid`; `nvv4l2decoder` SEI / full-frame / frame-type; NvDCF bbox unclipping and re-association; `nvmsgbroker` `comp-id` / `new-api` / `sleep-time`; DS3D custom libs; `nvinferserver` Triton RPC; CV-CUDA operators outside `OPERATOR_CENSUS.md`; PyNvVideoCodec beyond H.264 host frames.
+`done · partial` (element gaps): `NvBufSurfaceGetDeviceInfo`; old-mux Gst properties;
+new-mux FPS keys parsed and unused; `nvv4l2decoder` SEI / full-frame / frame-type;
+NvDCF bbox unclipping and re-association; `nvmsgbroker` `comp-id` / `new-api` /
+`sleep-time`; DS3D custom libs; `nvinferserver` Triton RPC; CV-CUDA operators outside
+`OPERATOR_CENSUS.md`; PyNvVideoCodec beyond H.264 host frames. `square-seq-grid` is
+now implemented and verified by #842.
 
-`progress · partial` on the counted leaves: test1 (dummy and YOLO), test2, test3, and test4 still link a CUDA or TensorRT stub ([#758](https://github.com/grimen/mainstream/issues/758)). test5 / `deepstream-app` runs `mainstream_app` ([#757](https://github.com/grimen/mainstream/issues/757)).
+No counted element leaf remains `progress` or `planned`. Stock test1–test5 and
+`deepstream-app` have functional AMD acceptance; the old CUDA/TensorRT stand-in and
+`mainstream_app` limitations no longer apply. Process review gate #55 stays open.
 
-The only in-scope element leaf still `planned` is [#7](https://github.com/grimen/mainstream/issues/7) T4 goldens (Box=n, no NVIDIA GPU on this PC). Process still open: [#55](https://github.com/grimen/mainstream/issues/55). #9 and #33 are closed. Grouped remainders #286–#297 stay closed. #300–#390 and #279–#283 / #534 stay closed.
-
-App acceptance (epic [#427](https://github.com/grimen/mainstream/issues/427)) is the table under §9. It is not part of the 145 element leaves. 41 ctests reached EOS. None of those runs is an unmodified stock build. Python samples are the same bar and come after the C apps.
+Application acceptance is the separate table under §9. Its 62 rows cover the bundled
+SDK programs, reference apps, Python, TAO, Service Maker, YOLO, and Savant suites.
+EOS alone is not accepted; every supported row requires application-specific output.
 
 ```
 PARITY
@@ -225,7 +236,7 @@ NVIDIA: TensorRT via `nvinfer`, Triton via `nvinferserver`. GPU ~1:1 of the infe
 | `nvdsanalytics` line-crossing / direction | `done · full` | — | cpu | CPU | `nvds_analytics.cpp` #352 |
 | `nvdewarper` element | `done · full` | — | cpu | open gst wrap | `gstelements/dewarper/` #184 |
 | `nvdewarper` core | `done · full` | — | gpu | HIP remap + CPU bilinear, invalid projection rejected | `gstelements/dewarper/` #184 #353 |
-| `nvmultistreamtiler` | `done · partial` | S | gpu | HIP compositor. `rows`, `columns`, `show-source`, and `custom-tile-config` are applied. `square-seq-grid` (auto square grid, empty tiles at the end) is not installed | `gstelements/tiler/` #185 #354 |
+| `nvmultistreamtiler` | `done · full` | — | gpu | HIP compositor. `rows`, `columns`, `show-source`, `custom-tile-config`, and `square-seq-grid` are applied and verified | `gstelements/tiler/` #185 #354 #842 |
 | `nvblender` | `done · full` | — | gpu | two-input HIP/host RGBA blend; ordered PTS pairing | `gstelements/blender/` #186 #355 |
 | `nvsegvisual` | `done · full` | — | gpu | HIP/OSD mask overlay | `gstelements/segvisual/` #186 #356 |
 | `nvof` / `nvofvisual` | `done · full` | — | gpu | HIP/CPU optical flow + color-wheel | `gstelements/nvof/` #188 #357 |
@@ -289,9 +300,18 @@ NvMOT ABI is open. `libnvds_nvmultiobjecttracker.so` (NvDCF) is closed and repla
 
 ## 9. Apps and bindings
 
-Plug-and-play means every program under `src/apps/sample_apps` (35 directories), `src/apps/reference_apps` (11 directories), and `src/apps/tao_apps` (8 C apps and 6 Python apps) runs from the NVIDIA source. `common/` is shared code, not an app. Mainstream libraries and `GST_PLUGIN_PATH` are the only switch. No edit under `src/apps`, no per-test CUDA or TensorRT stub, and no process hook. The same source runs on DeepStream.
+Plug-and-play covers every program under `src/apps/sample_apps` (35 directories),
+`src/apps/reference_apps` (11 directories), and `src/apps/tao_apps` (8 C and 6
+Python programs), plus the pinned external example suites. `common/` is shared code,
+not an app. Acceptance uses the pinned source, production Mainstream libraries, and
+`GST_PLUGIN_PATH`, without per-test CUDA/TensorRT stand-ins or process hooks. The
+three documented SDK sample fixes are audited upstream-source fixes, not runtime
+compatibility shims.
 
-A row is `done · full` only on that bar. Shared blockers: [#752](https://github.com/grimen/mainstream/issues/752) `memory:NVMM` on the VA decoder, [#753](https://github.com/grimen/mainstream/issues/753) `file-loop` EOS, [#754](https://github.com/grimen/mainstream/issues/754) tee residency, [#755](https://github.com/grimen/mainstream/issues/755) jpegdec memory. The stock link for every pristine source is [#758](https://github.com/grimen/mainstream/issues/758). Reverting the eight in-tree app edits is [#759](https://github.com/grimen/mainstream/issues/759). `tao_apps` as a whole is [#770](https://github.com/grimen/mainstream/issues/770). Python samples in `deepstream_python_apps` follow, [#764](https://github.com/grimen/mainstream/issues/764).
+A row is `done · full` only when the canonical application produces its own functional
+output on the RX 7900 XT. EOS alone, a skip, or a stale artifact does not pass.
+Detailed suite matrices record the exact source pins, commands, outputs, and explicit
+unsupported paths.
 
 | Feature | Status | Effort | Box | AMD | Evidence |
 |---|---|---|---|---|---|
@@ -303,11 +323,12 @@ A row is `done · full` only on that bar. Shared blockers: [#752](https://github
 | `deepstream-test5` / `deepstream-app` | `done · full` | — | gpu | Stock NVIDIA mains, KITTI detections, and decodable rendered video | #809 #834 [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | `NvDsYamlParser` | `done · full` | — | cpu | YAML → GObject | `src/libs/yml_parser/` #92 #379 |
 | nvinfer e2e encode | `done · full` | — | gpu | x264/VA encode | `tests/apps/nvinfer_e2e` |
-| T4 NVIDIA golden corpus | `planned · none` | XL | n | not this GPU; NVIDIA host | #7 |
 
-### Apps (epic #427)
+### Apps (completed epics #427 and #803)
 
-Not counted in the §0 element scoreboard. test1–test5 and `deepstream-app` are the counted leaves above. A row here is `done · full` only under the unmodified-app bar at the top of this section. An EOS ctest is not that bar.
+Not counted in the §0 element scoreboard. test1–test5 and `deepstream-app` are the
+counted leaves above. Special-hardware and special-software exceptions remain visible
+as `planned`; they are not counted as verified and are not on the active board.
 
 | App | Status | Effort | Box | Evidence |
 |---|---|---|---|---|
@@ -322,14 +343,14 @@ Not counted in the §0 element scoreboard. test1–test5 and `deepstream-app` ar
 | `deepstream-server` | `done · full` | — | gpu | #829 REST-driven stream lifecycle; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | `deepstream-nmos` | `done · full` | — | gpu | #824 NMOS registry and connection management; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | `deepstream-ucx-test` | `done · full` | — | gpu | #837 all three UCX modes preserve media and metadata; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
-| `runtime_source_add_delete` | `progress · partial` | — | cpu | #442 EOS ctest; not an unmodified stock build |
-| `reference_apps` Service Maker analytics (flow + pipeline) | `progress · partial` | — | cpu | #443 both `pyservicemaker_sample_apps` analytics apps; EOS ctest, not an unmodified stock build |
-| Service Maker C++ samples | `progress · partial` | — | cpu | #444 `src/service-maker`, not `reference_apps`; EOS ctest, not an unmodified stock build |
-| Service Maker Python flow / pipeline | `progress · partial` | — | cpu | #445 EOS ctest; not an unmodified stock build |
-| `deepstream_python_apps` | `done · full` | L | gpu | #907 [all 18 apps pass on AMD; NVIDIA backend unsupported](parity/DEEPSTREAM-PYTHON-APPS.md); #764 #765 #766 #767 |
-| `yolo_deepstream` / `deepstream_yolo` | `done · full` | M | gpu | #908 #874 [AMD functional output passes; NVIDIA backend unsupported](parity/YOLO-DEEPSTREAM.md) |
-| `deepstream_tao_apps` | `done · partial` | L | gpu | #909 #875–#888 [11 apps pass AMD functional output; nvOCDR service and CUDA-only custom ROI conversion unsupported](parity/DEEPSTREAM-TAO-APPS.md) |
-| Savant sample applications | `done · partial` | XL | gpu | #911 and 42 child issues [39 supported apps pass on RX 7900 XT; full matrix plus failed-test rerun; AWS/GigE/TensorRT-only decoder unsupported](parity/SAVANT-APPS.md) |
+| `runtime_source_add_delete` | `done · full` | — | gpu | #850 all four sources start and stop exactly once with released request pads |
+| `reference_apps` Service Maker analytics (flow + pipeline) | `done · full` | — | gpu | #854 #855 canonical analytics apps pass functional acceptance |
+| Service Maker C++ samples | `done · full` | — | cpu | #444 stock C++ sample apps pass |
+| Service Maker Python flow / pipeline | `done · full` | — | cpu | #445 stock flow and pipeline apps pass |
+| `deepstream_python_apps` | `done · full` | — | gpu | #907 [all 18 apps pass on AMD; Mainstream has no NVIDIA backend](parity/DEEPSTREAM-PYTHON-APPS.md) |
+| `yolo_deepstream` / `deepstream_yolo` | `done · full` | — | gpu | #908 #874 [AMD functional output passes](parity/YOLO-DEEPSTREAM.md) |
+| `deepstream_tao_apps` | `done · partial` | L | gpu | #909 [11/14 apps pass; nvOCDR service and CUDA-only custom ROI conversion are unsupported](parity/DEEPSTREAM-TAO-APPS.md) |
+| Savant sample applications | `done · partial` | XL | gpu | #911 [41/42 samples pass, including local Kinesis and both fake-camera GigE paths; NanoSAM's TensorRT decoder is unsupported](parity/SAVANT-APPS.md) |
 | `deepstream-appsrc-cuda-test` | `done · full` | — | gpu | #810 device-resident RGBA/NV12/I420 buffers and real detections; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | `deepstream-ipc-test` | `done · full` | — | gpu | #821 imported device DMA-BUFs and detections; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | `deepstream-dewarper-test` | `done · full` | — | gpu | #815 dewarped surfaces; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
@@ -343,38 +364,41 @@ Not counted in the §0 element scoreboard. test1–test5 and `deepstream-app` ar
 | `deepstream-lidar-inference-app` | `done · full` | — | gpu | #822 PointPillars lidar detections; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | TritonBackendEnsemble | `done · full` | — | gpu | #804 joined primary and secondary inference counts; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | TritonOnnxYolo | `done · full` | — | gpu | #805 matching YOLO detections through both inference frontends; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
-| `deepstream-custom-tile-config` | `progress · partial` | — | gpu | #461 EOS ctest; not an unmodified stock build |
-| `deepstream_parallel_inference_app` | `progress · partial` | — | gpu | #462 EOS ctest; not an unmodified stock build |
-| `deepstream-bodypose-3d` | `progress · partial` | — | gpu | #464 source edited for NVMM; #752 #759 |
-| `deepstream-ipc-test-sr` | `progress · partial` | — | gpu | #465 source edited for file-loop EOS; #753 #759 |
-| `deepstream-masktracker` | `progress · partial` | — | gpu | #466 EOS ctest; not an unmodified stock build |
-| `deepstream-tracker-3d` | `progress · partial` | — | gpu | #467 EOS ctest; not an unmodified stock build |
-| `deepstream-tracker-3d-multi-view` | `progress · partial` | — | gpu | #468 EOS ctest; not an unmodified stock build |
-| Service Maker 3d-action-recognition | `progress · partial` | — | gpu | #469 `src/service-maker`, not `reference_apps`; EOS ctest, not an unmodified stock build |
+| `deepstream-custom-tile-config` | `done · full` | — | gpu | #842 source rectangles and `square-seq-grid` verified |
+| `deepstream_parallel_inference_app` | `done · full` | — | gpu | #849 production-linked parallel inference acceptance |
+| `deepstream-bodypose-3d` | `done · full` | — | gpu | #841 canonical body-pose pipeline and OSD output |
+| `deepstream-ipc-test-sr` | `done · full` | — | gpu | #844 smart-record shape, DMA-BUF imports, and clean teardown |
+| `deepstream-masktracker` | `done · full` | — | gpu | #845 canonical mask tracking and metadata output |
+| `deepstream-tracker-3d` | `done · full` | — | gpu | #846 canonical 3D tracker acceptance |
+| `deepstream-tracker-3d-multi-view` | `done · full` | — | gpu | #847 canonical multi-view tracker acceptance |
+| Service Maker 3d-action-recognition | `done · full` | — | gpu | #469 stock Service Maker action-recognition app |
 | `deepstream-image-meta-test` | `done · full` | — | gpu | #819 encoded image metadata and JPEG output; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
 | `deepstream-transfer-learning-app` | `done · full` | — | gpu | #836 matching detection metadata and cropped JPEGs; [SDK matrix](parity/DEEPSTREAM-SDK-APPS.md) |
-| `reference_apps` Service Maker audio (flow + pipeline) | `progress · partial` | — | gpu | #472 both `pyservicemaker_sample_apps` audio apps; EOS ctest, not an unmodified stock build |
-| TAO classifier (C) | `progress · partial` | — | gpu | #474 `tao_classifier/deepstream_clas_app.c`; EOS, not an unmodified stock build; #770 |
-| TAO detection (C) | `progress · partial` | — | gpu | #474 `tao_detection/deepstream_det_app.c`; #770 |
-| TAO segmentation (C) | `progress · partial` | — | gpu | #474 `tao_segmentation/deepstream_seg_app.c`; #770 |
-| TAO MDX perception (C) | `progress · partial` | — | gpu | #474 `deepstream-mdx-perception-app`; #770 |
-| TAO pose classification (C) | `progress · partial` | — | gpu | #474 `deepstream-pose-classification`; #770 |
-| TAO custom preprocess (C) | `progress · partial` | — | gpu | #474 `deepstream_custom_preprocessing_app` (`nvdspreprocess_lib.cpp`); #770 |
-| TAO LPR (C) | `progress · partial` | — | gpu | #474 `deepstream_lpr_app`; #770 |
-| TAO nvOCDR (C) | `planned · none` | M | gpu | #474 `deepstream-nvocdr-app/deepstream_nvocdr_app.cpp` skipped (no open backend); #769 |
-| TAO detection (Python) | `progress · partial` | — | gpu | #474 `pysm-apps/tao_detection/deepstream_det_app.py`, including the instance-segmentation mode; #770 |
-| TAO segmentation (Python) | `progress · partial` | — | gpu | #474 `pysm-apps/tao_segmentation/deepstream_seg_app.py`; #770 |
-| TAO MDX perception (Python) | `progress · partial` | — | gpu | #474 `pysm-apps/tao_others/deepstream-mdx-perception-app/deepstream_mdx_perception_app.py`; #770 |
-| TAO pose classification (Python) | `progress · partial` | — | gpu | #474 `pysm-apps/tao_others/deepstream-pose-classification/deepstream_pose_classification_app.py`; #770 |
-| TAO LPR (Python) | `progress · partial` | — | gpu | #474 `pysm-apps/tao_others/deepstream_lpr_app/deepstream_lpr_app.py`; #770 |
-| TAO nvOCDR (Python) | `planned · none` | M | gpu | #474 `deepstream-nvocdr-app/deepstream_nvocdr_app.py` skipped (no open backend); #769 |
-| anomaly (`gst-dsdirection` + `nvof`) | `progress · partial` | M | gpu | #463 CPU harness drafted, not merged; bar is unmodified `reference_apps/anomaly` |
-| multi-GPU NVLink test | `planned · none` | L | n | #761 `sample_apps/deepstream-multigpu-nvlink-test`; needs two GPUs on xGMI |
-| RealSense depth camera | `planned · none` | M | n | #760 `sample_apps/deepstream-3d-depth-camera`; camera is not on this PC |
-| 3D lidar sensor-fusion | `planned · none` | XL | n | #808 [unsupported: seven required DS3D libraries are unavailable](parity/DEEPSTREAM-SDK-APPS.md); not counted as verified |
-| vLLM plugin app | `done · full` | — | gpu | #763 unchanged `reference_apps/deepstream-vllm-plugin`; three Qwen2.5-VL runs with JSON/EOS on the RX 7900 XT; [setup and evidence](parity/VLLM-PLUGIN.md) |
+| `reference_apps` Service Maker audio (flow + pipeline) | `done · full` | — | gpu | #472 both canonical audio apps pass |
+| TAO classifier (C) | `done · full` | — | gpu | #875 native score tensors classify `vehicle`; [TAO matrix](parity/DEEPSTREAM-TAO-APPS.md) |
+| TAO detection (C) | `done · full` | — | gpu | #876 reviewed detection video; [TAO matrix](parity/DEEPSTREAM-TAO-APPS.md) |
+| TAO segmentation (C) | `done · full` | — | gpu | #877 reviewed segmentation video; [TAO matrix](parity/DEEPSTREAM-TAO-APPS.md) |
+| TAO MDX perception (C) | `done · full` | — | gpu | #878 valid KITTI detections; [TAO matrix](parity/DEEPSTREAM-TAO-APPS.md) |
+| TAO pose classification (C) | `done · full` | — | gpu | #880 native logits classify `standing`; [TAO matrix](parity/DEEPSTREAM-TAO-APPS.md) |
+| TAO custom preprocess (C) | `planned · none` | M | gpu | #881 canonical `roi_conversion.cu` requires nvcc/CUDA; no HIP port exists |
+| TAO LPR (C) | `done · full` | — | gpu | #882 native `ABC123` plate output; [TAO matrix](parity/DEEPSTREAM-TAO-APPS.md) |
+| TAO nvOCDR (C) | `planned · none` | M | gpu | #879 external nvOCDR model repository and OCR service required |
+| TAO detection (Python) | `done · full` | — | gpu | #883 reviewed detection and instance-mask videos; [TAO matrix](parity/DEEPSTREAM-TAO-APPS.md) |
+| TAO segmentation (Python) | `done · full` | — | gpu | #884 reviewed semantic-segmentation video; [TAO matrix](parity/DEEPSTREAM-TAO-APPS.md) |
+| TAO MDX perception (Python) | `done · full` | — | gpu | #885 reviewed detection video; [TAO matrix](parity/DEEPSTREAM-TAO-APPS.md) |
+| TAO pose classification (Python) | `done · full` | — | gpu | #887 native logits classify `standing`; [TAO matrix](parity/DEEPSTREAM-TAO-APPS.md) |
+| TAO LPR (Python) | `done · full` | — | gpu | #888 reviewed LPR video; [TAO matrix](parity/DEEPSTREAM-TAO-APPS.md) |
+| TAO nvOCDR (Python) | `planned · none` | M | gpu | #886 external nvOCDR model repository and OCR service required |
+| anomaly (`gst-dsdirection` + `nvof`) | `done · full` | — | gpu | #839 all four directions produce direction and rendered-pixel frames |
+| multi-GPU NVLink test | `planned · none` | L | n | #761 special hardware: two GPUs on xGMI required |
+| RealSense depth camera | `planned · none` | M | n | #760 special hardware: RealSense depth camera required |
+| 3D lidar sensor-fusion | `planned · none` | XL | n | #808 [seven required DS3D libraries are unavailable](parity/DEEPSTREAM-SDK-APPS.md); not verified |
+| vLLM plugin app | `done · full` | — | gpu | #763 unchanged app; three Qwen2.5-VL runs with JSON/EOS on the RX 7900 XT; [setup and evidence](parity/VLLM-PLUGIN.md) |
 
-That table plus test1–test5 and `deepstream-app` is the plug-and-play inventory: all 35 `sample_apps`, all 11 `reference_apps`, and all 14 `tao_apps` programs. #905 verifies 32 bundled SDK apps on the RX 7900 XT with app-specific output; #808 remains unsupported. EOS alone is not evidence. Anomaly is in progress (#463). NVLink and RealSense are not this box. Lidar sensor-fusion and both nvOCDR apps are planned.
+The supported application inventory now has functional AMD evidence across the SDK,
+reference, Python, Service Maker, YOLO, TAO, and Savant suites. The remaining rows are
+explicit special-hardware or software/backend exceptions, not silent skips. NanoSAM's
+TensorRT/Torch-TensorRT compatibility layer is tracked separately in #954.
 
 ---
 

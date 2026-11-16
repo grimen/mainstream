@@ -85,8 +85,8 @@ When NVIDIA ships a new version, dump a **new** cache directory (`~/.cache/mains
 | `docs/research/contracts/nvinfer-config-keys.txt` | nvinfer INI/YAML keys |
 | `docs/research/contracts/nvv4l2-properties.md` | decoder/encoder property table |
 | `docs/research/contracts/META-MODEL.md` | metadata semantics |
-| `src/libs/` on `integration/v0.1` | what actually exists |
-| GitHub issues labeled `packet` | holes (#154–#158 and parked #7/#9/#33/#55) |
+| `src/libs/` on `main` | what actually exists |
+| [Project 4](https://github.com/users/grimen/projects/4) | current work; dated issue lists in the changelog are historical |
 | https://github.com/NVIDIA-AI-IOT/deepstream_libraries | DS 9.1 Python CV meta-repo (samples + wheel pin); licenses are the three modules |
 | https://github.com/CVCUDA/CV-CUDA | CV-CUDA Apache-2.0 |
 | https://github.com/NVIDIA/nvImageCodec | nvImageCodec Apache-2.0 (`LICENSE.txt`) |
