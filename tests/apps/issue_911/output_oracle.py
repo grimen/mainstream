@@ -74,6 +74,11 @@ def validate_result(spec, completed, app_output, evidence):
         failures.append("Python traceback")
     if "ERROR from element" in app_output:
         failures.append("GStreamer element error")
+    if any(
+        marker in app_output
+        for marker in ("double free", "free():", "heap corruption", "corruption (!")
+    ):
+        failures.append("native allocator error")
     if critical_lines:
         failures.extend(critical_lines)
     unexpected_error_lines = [
@@ -136,6 +141,11 @@ def validate_result(spec, completed, app_output, evidence):
         if not matches:
             raise AssertionError(f"missing or empty application artifact: {name}")
         artifacts.append(str(matches[0]))
+        if matches[0].suffix.lower() in (".jpeg", ".jpg", ".png"):
+            import cv2
+
+            if cv2.imread(str(matches[0])) is None:
+                raise AssertionError(f"image artifact does not decode: {matches[0]}")
         if matches[0].suffix == ".mov":
             probe = subprocess.run(
                 [

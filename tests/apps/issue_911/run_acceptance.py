@@ -1295,7 +1295,7 @@ def run_module(spec, work, build):
                 f"sub+connect:ipc://{work / 'sink.ipc'}"
                 if spec["kind"]
                 in {"buffer_adapter", "kafka_redis", "source_adapter_with_json_metadata"}
-                else f"router+connect:ipc://{work / 'sink.ipc'}"
+                else f"router+connect:ipc://{work / ('draw-sink.ipc' if spec['kind'] == 'aws_kinesis' else 'sink.ipc')}"
             ),
             SOURCE_ID="",
             DIR_LOCATION=str(work / "output/%source_id/%src_filename"),
@@ -1308,6 +1308,8 @@ def run_module(spec, work, build):
     sources = []
     services = []
     containers = []
+    kvs_server = None
+    kvs_api_port = None
     try:
         time.sleep(1)
         sample_name = spec.get("module_sample", spec.get("sample", spec["name"]))
@@ -1428,6 +1430,123 @@ def run_module(spec, work, build):
                     work / "service-kafka-redis-source.log",
                 )
             )
+        elif spec["kind"] == "aws_kinesis":
+            sys.path.insert(0, str(ROOT / "tests/apps/issue_894"))
+            from kvs_local import KvsLocalServer
+
+            kvs_server = KvsLocalServer()
+            kvs_server.start()
+            env["LD_LIBRARY_PATH"] = os.pathsep.join(
+                [
+                    "/home/jonas/Dev/mainstream-kvs-sdk/dist/lib",
+                    "/home/jonas/Dev/mainstream-kvs-deps/usr/lib",
+                    env["LD_LIBRARY_PATH"],
+                ]
+            )
+            env["PYTHONPATH"] = os.pathsep.join(
+                ["/home/jonas/Dev/mainstream-kvs-consumer", env["PYTHONPATH"]]
+            )
+            os.environ["KVS_CAPTURE_PATH"] = str(work / "upload.mkv")
+            kvs_api_port = free_port()
+            mongo_port = free_port()
+            start_container(
+                work,
+                env,
+                services,
+                containers,
+                "mongo",
+                "docker.io/library/mongo:7.0.8",
+                {
+                    "MONGO_INITDB_ROOT_USERNAME": "admin",
+                    "MONGO_INITDB_ROOT_PASSWORD": "admin",
+                },
+                arguments=["mongod", "--port", str(mongo_port), "--bind_ip_all"],
+            )
+            wait_port(mongo_port, services, timeout=120)
+            aws_env = {
+                "AWS_REGION": "us-east-1",
+                "AWS_ACCESS_KEY": "local",
+                "AWS_SECRET_KEY": "local",
+                "AWS_ENDPOINT_URL": kvs_server.endpoint,
+                "CONTROL_PLANE_URI": kvs_server.endpoint,
+            }
+            mongo_env = {
+                "MONGO_URI": f"mongodb://admin:admin@127.0.0.1:{mongo_port}",
+                "MONGO_DB": "kvs_sample",
+                "MONGO_COLLECTION": "kvs_sample",
+            }
+            env["USE_ABSOLUTE_TIMESTAMPS"] = "True"
+            module_env.update(
+                {
+                    **aws_env,
+                    **mongo_env,
+                    "CODEC": "copy",
+                    "ZMQ_SRC_ENDPOINT": f"router+bind:ipc://{work / 'source.ipc'}",
+                    "ZMQ_SINK_ENDPOINT": f"pub+bind:ipc://{work / 'sink.ipc'}",
+                }
+            )
+            draw_env = dict(
+                env,
+                **aws_env,
+                **mongo_env,
+                CODEC="jpeg",
+                ZMQ_SRC_ENDPOINT=f"sub+bind:ipc://{work / 'draw-source.ipc'}",
+                ZMQ_SINK_ENDPOINT=f"dealer+bind:ipc://{work / 'draw-sink.ipc'}",
+                SAVANT_STATUS_FILEPATH=str(work / "draw-status.txt"),
+                WEBSERVER_PORT=str(free_port()),
+            )
+            services.append(
+                launch(
+                    [
+                        sys.executable,
+                        "-m",
+                        "savant.entrypoint",
+                        str(SAVANT / "samples/aws_kinesis/draw_func.yml"),
+                    ],
+                    SAVANT,
+                    draw_env,
+                    work / "service-draw-func.log",
+                )
+            )
+            services.append(
+                launch(
+                    [sys.executable, str(SAVANT / "adapters/gst/sinks/multistream_kvs.py")],
+                    SAVANT,
+                    dict(
+                        env,
+                        **aws_env,
+                        ZMQ_ENDPOINT=f"sub+connect:ipc://{work / 'sink.ipc'}",
+                        STREAM_NAME_PREFIX="savant-sample-",
+                        ALLOW_CREATE_STREAM="True",
+                    ),
+                    work / "service-kvs-sink.log",
+                )
+            )
+            services.append(
+                launch(
+                    [sys.executable, "-m", "adapters.gst.sources.kvs"],
+                    SAVANT,
+                    dict(
+                        env,
+                        **aws_env,
+                        ZMQ_ENDPOINT=f"pub+connect:ipc://{work / 'draw-source.ipc'}",
+                        SOURCE_ID="video",
+                        STREAM_NAME="savant-sample-video",
+                        TIMESTAMP="-1m",
+                        PLAYING="False",
+                        SYNC_OUTPUT="True",
+                        API_PORT=str(kvs_api_port),
+                    ),
+                    work / "service-kvs-source.log",
+                )
+            )
+            input_specs = [
+                {
+                    "source_id": "video",
+                    "media": "Free_City_Street_Footage_60",
+                    "eos_on_file_end": "true",
+                }
+            ]
         elif spec["kind"] == "source_adapter_with_json_metadata":
             input_specs = [
                 {
@@ -1721,6 +1840,15 @@ def run_module(spec, work, build):
             elif spec["kind"] == "conditional" and elapsed >= 6 and "on" not in control:
                 etcd_put(f"savant/sources/{source_id}", "on")
                 control.add("on")
+            if spec["kind"] == "aws_kinesis" and "play" not in control:
+                wait_port(kvs_api_port, services, timeout=30)
+                request = urllib.request.Request(
+                    f"http://127.0.0.1:{kvs_api_port}/stream/play", method="PUT", data=b""
+                )
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    if response.status != 200:
+                        raise AssertionError("KVS source did not accept play control")
+                control.add("play")
             latest_pts = max((frame.get("pts") or 0 for frame in frames), default=0)
             if (
                 spec["kind"] == "scene_change"
@@ -1823,6 +1951,20 @@ def run_module(spec, work, build):
             if time.monotonic() >= deadline:
                 raise AssertionError("application did not produce its required output and EOS")
             time.sleep(0.5)
+        if spec["kind"] == "aws_kinesis":
+            for service in services:
+                stop_process(service)
+            service_output = "".join(read_log(path) for path in sorted(work.glob("service-*.log")))
+            if any(
+                marker in service_output
+                for marker in ("double free", "free():", "heap corruption", "corruption (!")
+            ):
+                raise AssertionError("KVS service shutdown reported a native allocator error")
+        if kvs_server is not None and (
+            kvs_server.media_size("savant-sample-video") == 0
+            or not kvs_server.put_finished("savant-sample-video")
+        ):
+            raise AssertionError("KVS producer did not complete its media upload")
         summary = validate_result(
             spec,
             True,
@@ -1841,6 +1983,8 @@ def run_module(spec, work, build):
             stop_process(process)
             if process is not None:
                 process._issue911_log.close()
+        if kvs_server is not None:
+            kvs_server.stop()
         if containers:
             subprocess.run(
                 [os.environ.get("ISSUE911_CONTAINER_CLI", "podman"), "rm", "-f", *containers],

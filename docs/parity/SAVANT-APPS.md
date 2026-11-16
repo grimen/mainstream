@@ -7,7 +7,7 @@ epic #803. The catalog contains all 42 child issues.
 
 - Repository: https://github.com/grimen/Savant
 - Branch: `mainstream/amd`
-- Revision: `0dc882bfc22e958ccefad7b5f68e0add6aa5a607`
+- Revision: `e8baaeb358996420f830eacb72ad66ab9f344719`
 - Submodule: `examples/savant`
 
 ```sh
@@ -41,8 +41,10 @@ source independently. Video artifacts are decoded with `ffprobe`. The metadata
 merge sample must pass its own independent IoU sink. Unsupported entries are
 not registered as skipped tests and are not counted as passes.
 
-- **#894 AWS Kinesis:** unsupported because no AWS account, credentials, or
-  provisioned Kinesis endpoint is available on the acceptance host.
+The Kinesis sample uses a local Kinesis Video Streams simulator with real
+CreateStream/DescribeStream/GetDataEndpoint, chunked PutMedia, fragment ACKs,
+and GetMedia. The stock exporter/importer and MongoDB metadata path run without
+AWS credentials; no Kinesis Data Streams simulator is involved.
 - **#915 Multiple GigE:** unsupported because the host has no pair of physical
   GigE Vision cameras.
 - **#917 NanoSAM:** unsupported because the canonical mask decoder requires a
@@ -94,6 +96,15 @@ env -i HOME="$HOME" PATH="$PATH" LD_LIBRARY_PATH=/opt/rocm/lib \
   --variant area_object_counting --build build --keep
 ```
 
+## Kinesis local-KVS result on 2026-11-16
+
+`issue_894_kvs_local` and the `issue894_frame_buffer` native regression passed.
+Two consecutive full stock-app runs passed with real media and Mongo metadata,
+no allocator failures, and clean stream shutdown. The producer wrapper exposes
+`CONTROL_PLANE_URI`; `FrameBuffer::clear()` relies on the `VideoFrame` destructor
+to release frame data once. See `docs/taskpackets/894-savant-kinesis-local.md`
+for the exact local SDK and adapter build commands.
+
 ## Results on 2026-11-14
 
 Final serial acceptance passed 42 of 44 checks, followed by `ctest --rerun-failed`
@@ -108,7 +119,7 @@ The three unsupported applications above are not registered as skipped tests.
 | #891 | animegan | **PASS** | 61 frames and 60 decoded frame pairs; transformed output differs from source (measured mean difference 126.4) |
 | #892 | area_object_counting | **PASS** | 20 frames, 260 person objects, zone attributes and JPEG |
 | #893 | auxiliary_streams | **PASS** | 227 flushed frames at 640×360, 856×480, and 1280×720 |
-| #894 | aws_kinesis | Unsupported | AWS account and streams unavailable |
+| #894 | aws_kinesis | **PASS** | Two local-KVS runs: 13/15 frames, 117/130 person objects, Mongo fragment metadata, play control, and decoded JPEG |
 | #895 | buffer_adapter | **PASS** | 890 frames, lag/pass transitions, buffer statistics and decodable video |
 | #896 | bypass_model | **PASS** | 93 frames across original and preprocessed streams |
 | #897 | conditional_video_processing | **PASS** | 61 frames, 182 person objects, live off/on controls and JPEG |

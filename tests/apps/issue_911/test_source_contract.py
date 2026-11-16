@@ -15,6 +15,7 @@ EXPECTED_ISSUES = {
     *range(920, 940),
 }
 SUPPORTED_KINDS = {
+    "aws_kinesis",
     "embedded",
     "external",
     "buffer_adapter",
