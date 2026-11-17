@@ -444,7 +444,7 @@ The full list of nvinfer keys and how each is handled is in
 ## Roadmap
 
 ```text
- [████████████████████████████████████████··········]  phase 4 of 6
+ [██████████████████████████████████████████········]  phase 5 of 6
 ```
 
 | Phase | State | Outcome |
@@ -454,7 +454,7 @@ The full list of nvinfer keys and how each is handled is in
 | **2 — First end-to-end** | ✅ done | Decode → mux → nvinfer → OSD → encode on the RX 7900 XT |
 | **3 — Parity** | 🟢 nearly done | 128/143 runtime features complete; supported SDK, reference, Python, Service Maker, and YOLO apps have functional AMD evidence |
 | **4 — I/O and Savant** | ✅ supported inventory done | Encode and message brokers done; 41/42 Savant samples pass, with NanoSAM explicitly unsupported |
-| **5 — Hardening and 1.0** | ⏳ next | Stress tests, leak hunting, benchmarks, packaging, first release |
+| **5 — Hardening and 1.0** | 🟡 started | Container, `pyds` wheel and release automation built. Stress tests, leak hunting, benchmarks and the first release remain |
 | **6 — Intel** | ⏳ after 1.0 | A second backend: OpenVINO inference, Level Zero/SYCL compute, Intel GPU validation |
 
 ### Done
@@ -470,6 +470,8 @@ The full list of nvinfer keys and how each is handled is in
 - [x] 32 supported SDK apps, all 18 `deepstream_python_apps`, and `yolo_deepstream` pass with functional output
 - [x] Supported reference and Service Maker apps pass, including anomaly, 3D tracking, and vLLM
 - [x] 11 supported TAO apps and 41 supported Savant samples pass, including local Kinesis and fake-camera GigE
+- [x] User CLI (`./mainstream`) for quickstart, migration, diagnosis and benchmarks
+- [x] AMD/ROCm container image, local `pyds` wheel and draft-first release automation
 
 ### Now
 
@@ -484,7 +486,8 @@ The full list of nvinfer keys and how each is handled is in
 - [ ] **AMD Instinct validation** on MI210/MI300X: VCN encode matrix, AV1, multi-GPU
 - [ ] RDNA4 (RX 9070/9060) validation
 - [ ] Published benchmarks (streams per GPU, latency) against DeepStream on comparable NVIDIA cards
-- [ ] Packages, container images and a migration guide from DeepStream on NVIDIA
+- [ ] Publish the first packages and container image (the AMD image, `pyds` wheel and release automation are built but nothing is published)
+- [ ] A migration guide from DeepStream on NVIDIA, building on `mainstream migrate`
 - [ ] 1.0 release
 
 ### Later (phase 6 and beyond)

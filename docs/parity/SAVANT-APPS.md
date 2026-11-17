@@ -107,8 +107,43 @@ above. No unsupported entry is counted as a pass.
 Two consecutive full stock-app runs passed with real media and Mongo metadata,
 no allocator failures, and clean stream shutdown. The producer wrapper exposes
 `CONTROL_PLANE_URI`; `FrameBuffer::clear()` relies on the `VideoFrame` destructor
-to release frame data once. See `docs/taskpackets/894-savant-kinesis-local.md`
-for the exact local SDK and adapter build commands.
+to release frame data once. The exact local SDK and adapter build commands follow.
+
+### Local Kinesis setup
+
+```sh
+export KVS_SDK_BASE_DIR=$HOME/mainstream-kvs-sdk
+export KVS_DEPS_DIR=$HOME/mainstream-kvs-deps
+mkdir -p "$KVS_DEPS_DIR"
+curl -fL "$(pacman -Sp log4cplus)" -o /tmp/log4cplus.pkg.tar.zst
+tar -xf /tmp/log4cplus.pkg.tar.zst -C "$KVS_DEPS_DIR"
+git clone --depth 1 --branch v3.4.1 \
+  https://github.com/awslabs/amazon-kinesis-video-streams-producer-sdk-cpp.git \
+  "$KVS_SDK_BASE_DIR"
+cmake -S "$KVS_SDK_BASE_DIR" -B "$KVS_SDK_BASE_DIR/build" \
+  -DBUILD_GSTREAMER_PLUGIN=OFF -DBUILD_DEPENDENCIES=OFF -DBUILD_JNI=OFF \
+  -DCMAKE_INSTALL_PREFIX="$KVS_SDK_BASE_DIR/dist" \
+  -DCMAKE_PREFIX_PATH="$KVS_DEPS_DIR/usr" \
+  -DCMAKE_INCLUDE_PATH="$KVS_DEPS_DIR/usr/include" \
+  -DCMAKE_LIBRARY_PATH="$KVS_DEPS_DIR/usr/lib" \
+  "-DCMAKE_C_FLAGS=-D_GNU_SOURCE -Wno-error=int-conversion -Wno-error=incompatible-pointer-types" \
+  -DCMAKE_CXX_FLAGS=-D_GNU_SOURCE
+cmake --build "$KVS_SDK_BASE_DIR/build" -j2
+cmake --install "$KVS_SDK_BASE_DIR/build"
+```
+
+The SDK's dependent shared libraries were copied from its build tree into `dist/lib`, matching Savant's Dockerfile. Savant's real `pykvssdk` wheel was built with `CPATH="$KVS_DEPS_DIR/usr/include"`, `LIBRARY_PATH="$KVS_SDK_BASE_DIR/dist/lib:$KVS_DEPS_DIR/usr/lib"`, and `-DKVS_SDK_BASE_DIR="$KVS_SDK_BASE_DIR"`. The consumer checkout is pinned at `c97c13029163fe83b6904b5a594d6d7f697bdcb8`; its code is added directly to `PYTHONPATH`. The Savant venv has `pymongo~=4.6.3`, current PyAV, imageio, and the wrapper's declared build requirements.
+
+`SAVANT_VENV` is the Savant virtualenv used for the #911 acceptance. Register the focused tests with `PKG_CONFIG_PATH="$KVS_DEPS_DIR/usr/lib/pkgconfig"` and the two variables above, then run:
+
+```sh
+cmake -B build -S src -DISSUE_911_ENABLE_AMD=ON \
+  -DPython3_EXECUTABLE="$SAVANT_VENV/bin/python"
+cmake --build build --target issue894_frame_buffer issue911_apps -j2
+ctest --test-dir build --output-on-failure -R '^issue_894_'
+"$SAVANT_VENV/bin/python" \
+  tests/apps/issue_911/run_acceptance.py --variant aws_kinesis --build build --keep
+```
 
 ## Multiple GigE fake-camera result on 2026-11-16
 

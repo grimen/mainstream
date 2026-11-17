@@ -93,7 +93,7 @@ now implemented and verified by #842.
 
 No counted element leaf remains `progress` or `planned`. Stock test1–test5 and
 `deepstream-app` have functional AMD acceptance; the old CUDA/TensorRT stand-in and
-`mainstream_app` limitations no longer apply. Process review gate #55 stays open.
+`mainstream_app` limitations no longer apply. The process review gate #55 is closed.
 
 Application acceptance is the separate table under §9. Its 62 rows cover the bundled
 SDK programs, reference apps, Python, TAO, Service Maker, YOLO, and Savant suites.

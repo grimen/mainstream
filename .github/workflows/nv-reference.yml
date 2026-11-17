@@ -2,7 +2,7 @@
 # Runs on GitHub-hosted GPU runners (T4, free for public repos). AMD jobs run self-hosted/rented (not in this file).
 name: NVIDIA Reference CI
 on:
-  workflow_dispatch:   # manual only until T4 runner label exists (GO-PUBLIC DR-001)
+  workflow_dispatch:   # manual only until a T4 runner label exists
 
 # Reference and AMD hardware runs share a single repo-wide GPU queue.
 concurrency:

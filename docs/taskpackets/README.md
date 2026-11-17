@@ -5,12 +5,12 @@ gate, done-criteria and forbidden actions. Give an agent its packet and nothing 
 `tools/fleet/spawn-packet.sh <id>` creates the worktree and starts an agent with the
 packet as its prompt. The fleet setup is in [SETUP.md](SETUP.md).
 
-Completed packets were removed from this directory. They remain in git history, and
-each one is linked from its GitHub issue.
+Remove a packet once its issue closes. Completed packets stay in git history, and
+each one is linked from its GitHub issue. Move any instructions that readers still
+need, such as setup commands, into the matching `docs/parity/` page first.
 
 | Packet | Work | Issue |
 |---|---|---|
-| [A6](A6-goldens-harness.md) | Golden-metadata capture and diff against NVIDIA hardware | [#7](https://github.com/grimen/mainstream/issues/7) |
 | [A8](A8-architect.md) | Architect and reviewer role (continuous) | — |
 
 `spikes/` holds the compile-ready VA↔HIP interop spike programs. CI builds them.

@@ -1,6 +1,6 @@
 # DeepStream-Compatible Runtime on ROCm: Technical Specification
 
-**Working title:** TBD (neutral project name required — see §13)
+**Project name:** mainstream (see §13 and §16)
 **Version:** 0.2-draft
 **Date:** September 2026
 **Status:** Architectural Specification

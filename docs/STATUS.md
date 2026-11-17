@@ -67,7 +67,6 @@ release or public container image has been published.
   special-hardware work rather than claiming them as passes.
 - NanoSAM needs a TensorRT/Torch-TensorRT-compatible AMD path (#954); nvOCDR and
   TAO custom ROI conversion retain their documented software prerequisites.
-- The deep-review gate #55 remains open. Do not close it as a side effect of other work.
 
 ## Project invariants
 

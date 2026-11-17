@@ -4,22 +4,22 @@ Issue: #763. Canonical sources are `src/apps/reference_apps/deepstream-vllm-plug
 
 ## Isolated AMD dependencies
 
-The host uses Python 3.14. Create `/home/jonas/Dev/mainstream-vllm-venv` with `python3 -m venv`, then follow AMD's RDNA wheel instructions:
+The host uses Python 3.14. Create `$HOME/mainstream-vllm-venv` with `python3 -m venv`, then follow AMD's RDNA wheel instructions:
 
 ```sh
 python -m pip install uv
-uv pip install --python /home/jonas/Dev/mainstream-vllm-venv/bin/python \
+uv pip install --python $HOME/mainstream-vllm-venv/bin/python \
   --index-url https://repo.amd.com/rocm/whl-multi-arch/ \
   'torch[device-gfx1100]==2.11.0+rocm7.14.1' \
   'torchvision[device-gfx1100]==0.26.0+rocm7.14.1' \
   'torchaudio==2.11.0+rocm7.14.1'
-/home/jonas/Dev/mainstream-vllm-venv/bin/python -m pip install \
+$HOME/mainstream-vllm-venv/bin/python -m pip install \
   https://rocm.frameworks.amd.com/whl-multi-arch/vllm-rdna/flash-attn/flash_attn-2.8.3-py3-none-any.whl
-uv pip install --python /home/jonas/Dev/mainstream-vllm-venv/bin/python \
+uv pip install --python $HOME/mainstream-vllm-venv/bin/python \
   https://rocm.frameworks.amd.com/whl-multi-arch/vllm-rdna/vllm/vllm-0.23.1.dev1%2Brocm7.14.1.g9ddef7117.d20260831-cp314-cp314-linux_x86_64.whl
-/home/jonas/Dev/mainstream-vllm-venv/bin/python -m pip install --upgrade 'tensorizer==2.12.1'
-/home/jonas/Dev/mainstream-vllm-venv/bin/uv pip install \
-  --python /home/jonas/Dev/mainstream-vllm-venv/bin/python 'transformers==4.57.6'
+$HOME/mainstream-vllm-venv/bin/python -m pip install --upgrade 'tensorizer==2.12.1'
+$HOME/mainstream-vllm-venv/bin/uv pip install \
+  --python $HOME/mainstream-vllm-venv/bin/python 'transformers==4.57.6'
 ```
 
 AMD's instructions: https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/inference/vllm.html
@@ -27,11 +27,11 @@ AMD's instructions: https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/in
 The custom Python element also requires `gst-python`. On the Arch host, extract the matching package without changing the host system:
 
 ```sh
-mkdir -p /home/jonas/Dev/mainstream-gst-python
+mkdir -p $HOME/mainstream-gst-python
 curl -fsSL https://archlinux.org/packages/extra/x86_64/gst-python/download/ \
   -o /tmp/gst-python.pkg.tar.zst
-bsdtar -xf /tmp/gst-python.pkg.tar.zst -C /home/jonas/Dev/mainstream-gst-python
-export GST_PYTHON_SITE=/home/jonas/Dev/mainstream-gst-python/usr/lib/python3.14/site-packages
+bsdtar -xf /tmp/gst-python.pkg.tar.zst -C $HOME/mainstream-gst-python
+export GST_PYTHON_SITE=$HOME/mainstream-gst-python/usr/lib/python3.14/site-packages
 ```
 
 ## Acceptance
@@ -42,10 +42,10 @@ Use `Qwen/Qwen2.5-VL-3B-Instruct` in image-only mode instead of the documented 4
 cmake -B build-rocm -S src \
   -DCMAKE_HIP_COMPILER=/opt/rocm/lib/llvm/bin/clang++ \
   -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm \
-  -DVLLM_VENV=/home/jonas/Dev/mainstream-vllm-venv
+  -DVLLM_VENV=$HOME/mainstream-vllm-venv
 cmake --build build-rocm --target vllm_plugin_run_deps -j2
 python3 tests/apps/vllm_plugin/run_stock_app.py \
-  --build build-rocm --venv /home/jonas/Dev/mainstream-vllm-venv
+  --build build-rocm --venv $HOME/mainstream-vllm-venv
 ```
 
 ## Verified result

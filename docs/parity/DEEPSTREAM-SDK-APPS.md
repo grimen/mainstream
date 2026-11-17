@@ -59,7 +59,7 @@ not inferred from AMD; an RTX reference run remains a separate matrix entry.
 
 ## Verified result
 
-On `amd-test-host` (RX 7900 XT, gfx1100), the exact
+On the AMD test host (RX 7900 XT, gfx1100), the exact
 PR source passed all **34/34 tests in 845.49 seconds**: 32 supported app
 acceptance cases plus the source and skip-oracle checks. The run used
 `HIP_VISIBLE_DEVICES=0`, `MAINSTREAM_VA_RENDER_DEVICE=128`, and the aggregate
