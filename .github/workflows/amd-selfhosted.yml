@@ -17,20 +17,20 @@ jobs:
         uses: actions/checkout@v5
       - name: Run Hardware Tests
         run: |
-          cmake -B build -S docs/taskpackets/spikes && cmake --build build
+          cmake -B build -S tools/spike/interop && cmake --build build
           ./build/spike_roundtrip && ./build/spike_modifiers && \
           ./build/spike_devmatch && ./build/spike_importcache
         env: { ROCM_PATH: /opt/rocm }
   goldens-amd:                # one leg of the parity pair; goldens-diff consumes
-    name: AMD / Capture Detector Metadata
+    name: AMD / Validate Detector Metadata Fixtures
     if: vars.MAINSTREAM_CI_ENABLED == 'true'
     needs: spikes
     runs-on: [self-hosted, amd-gpu]
     steps:
       - name: Check Out Source
         uses: actions/checkout@v5
-      - name: Capture Detector Metadata
-        run: tools/goldens/capture.sh --pipeline tests/goldens/ref-detector.yaml --out corpus-amd/
-      - name: Upload AMD Detector Metadata
+      - name: Validate Detector Metadata Fixtures
+        run: python3 tests/goldens/test_harness.py
+      - name: Upload AMD Detector Metadata Fixture
         uses: actions/upload-artifact@v6
-        with: {name: corpus-amd, path: corpus-amd/}
+        with: {name: corpus-amd, path: tests/goldens/fixtures/amd/}
