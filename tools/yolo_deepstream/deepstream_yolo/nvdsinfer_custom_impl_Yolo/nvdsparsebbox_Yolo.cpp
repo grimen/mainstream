@@ -13,6 +13,9 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * mainstream patch #1003: optional private GPU-decode capability query.
+ * CPU callback semantics unchanged. See patches/issue-1003-yolo-gpu.patch.
  */
 
 
@@ -24,6 +27,7 @@
 #include <iostream>
 #include <unordered_map>
 #include "nvdsinfer_custom_impl.h"
+#include "mainstream_yolo_gpu_abi.h"
 
 static const int NUM_CLASSES_YOLO = 80;
 
@@ -456,6 +460,16 @@ NvDsInferParseYoloV11(
 {
     return NvDsInferParseCustomYoloV11(
         outputLayersInfo, networkInfo, detectionParams, objectList);
+}
+
+/* Explicitly opt in only this callback; arbitrary custom callbacks still run on CPU.
+ * The runtime then decodes on the GPU and calls NvDsInferParseYoloV11 only for
+ * non-finite tensors. If that callback's decode is changed in any way, remove
+ * this export: otherwise the change silently has no effect. */
+extern "C" uint32_t mainstream_yolo_gpu_decode_abi(void *selected_callback)
+{
+    return selected_callback == reinterpret_cast<void *>(&NvDsInferParseYoloV11)
+        ? MAINSTREAM_YOLO_GPU_CHANNEL_MAJOR_V1 : 0;
 }
 
 /* Check that the custom function has been defined correctly */

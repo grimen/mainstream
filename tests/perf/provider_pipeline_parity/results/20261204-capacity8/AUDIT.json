@@ -1,0 +1,109 @@
+{
+  "archive_sha256": "0b5c27be24166f594cf6e217a5eddb8ca5abe82357b21c0b617aa4e64bf342ae",
+  "canonical_archive_sha256": "a24e93e6a5adc98b94a6854d3c51a27391ecfec70d8d12de131cdfeaebe75c52",
+  "every_member_hashed": true,
+  "actual_inference_capacity": 8,
+  "mux_batch": 16,
+  "sources": 16,
+  "summary": {
+    "status": "complete",
+    "sources": 16,
+    "mux_batch": 16,
+    "inference_capacity": 8,
+    "pipeline_fps": 1032.673333,
+    "pipeline_range": [
+      971.31,
+      1040.096667
+    ],
+    "provider_fps": 1445.695225,
+    "provider_range": [
+      1443.823205,
+      1446.356544
+    ],
+    "pipeline_provider_ratio": 0.7143091539228125
+  },
+  "checks": [
+    {
+      "kind": "warmup",
+      "run": 0,
+      "rate": 1161.633333,
+      "raw_verified": true
+    },
+    {
+      "kind": "provider_warmup",
+      "run": 0,
+      "rate": 1424.309885,
+      "raw_verified": true
+    },
+    {
+      "kind": "probe",
+      "run": 1,
+      "rate": 1044.4,
+      "raw_verified": true
+    },
+    {
+      "kind": "probe",
+      "run": 2,
+      "rate": 1115.35,
+      "raw_verified": true
+    },
+    {
+      "kind": "probe",
+      "run": 3,
+      "rate": 1087.3,
+      "raw_verified": true
+    },
+    {
+      "kind": "resources",
+      "run": 0,
+      "rate": 1132.766667,
+      "raw_verified": true
+    },
+    {
+      "kind": "latency",
+      "run": 0,
+      "rate": 479.6,
+      "raw_verified": true
+    },
+    {
+      "kind": "pipeline",
+      "run": 1,
+      "rate": 971.31,
+      "raw_verified": true
+    },
+    {
+      "kind": "provider",
+      "run": 1,
+      "rate": 1445.695225,
+      "raw_verified": true
+    },
+    {
+      "kind": "provider",
+      "run": 2,
+      "rate": 1446.356544,
+      "raw_verified": true
+    },
+    {
+      "kind": "pipeline",
+      "run": 2,
+      "rate": 1032.673333,
+      "raw_verified": true
+    },
+    {
+      "kind": "pipeline",
+      "run": 3,
+      "rate": 1040.096667,
+      "raw_verified": true
+    },
+    {
+      "kind": "provider",
+      "run": 3,
+      "rate": 1443.823205,
+      "raw_verified": true
+    }
+  ],
+  "limitations": [
+    "Latency and resource preflights are thirty-second observations.",
+    "Canonical runtime/source artifacts are retained in the linked canonical archive."
+  ]
+}

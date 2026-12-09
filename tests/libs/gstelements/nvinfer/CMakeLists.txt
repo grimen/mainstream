@@ -356,3 +356,47 @@ if(TARGET gstelements_nvinfer_hip)
 endif()
 add_test(NAME nvinfer_primary_staging COMMAND test_nvinfer_primary_staging)
 set_tests_properties(nvinfer_primary_staging PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP")
+
+# #1003: opt-in capability and equivalence to the open, unchanged CPU decoder.
+set(YOLO_REFERENCE_DIR "${NVINFER_REPO_ROOT}/tools/yolo_deepstream/deepstream_yolo/nvdsinfer_custom_impl_Yolo")
+add_library(nvinfer_yolo_reference SHARED "${YOLO_REFERENCE_DIR}/nvdsparsebbox_Yolo.cpp")
+target_include_directories(nvinfer_yolo_reference PRIVATE "${NVINFER_REPO_ROOT}/includes"
+    "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer")
+target_compile_options(nvinfer_yolo_reference PRIVATE -Wno-deprecated-declarations
+    -Wno-non-c-typedef-for-linkage -Wno-missing-field-initializers)
+foreach(kind reference layout gpu)
+    if(kind STREQUAL "layout")
+        add_executable(test_nvinfer_yolo_${kind} test_nvinfer_yolo_${kind}.c)
+    else()
+        add_executable(test_nvinfer_yolo_${kind} test_nvinfer_yolo_${kind}.cpp)
+    endif()
+    target_include_directories(test_nvinfer_yolo_${kind} PRIVATE "${YOLO_REFERENCE_DIR}")
+    target_link_libraries(test_nvinfer_yolo_${kind} PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
+    add_dependencies(test_nvinfer_yolo_${kind} nvinfer_yolo_reference)
+    target_compile_options(test_nvinfer_yolo_${kind} PRIVATE -Wall -Wextra -Werror
+        -Wno-missing-field-initializers $<$<COMPILE_LANGUAGE:CXX>:-Wno-non-c-typedef-for-linkage> -UNDEBUG)
+    set_target_properties(test_nvinfer_yolo_${kind} PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
+    add_test(NAME nvinfer_yolo_${kind} COMMAND test_nvinfer_yolo_${kind} $<TARGET_FILE:nvinfer_yolo_reference>)
+    set_tests_properties(nvinfer_yolo_${kind} PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP")
+endforeach()
+if(TARGET gstelements_nvinfer_hip)
+    target_compile_definitions(test_nvinfer_yolo_gpu PRIVATE MAINSTREAM_HAVE_HIP=1)
+    target_link_options(test_nvinfer_yolo_gpu PRIVATE -Wl,--wrap=hipMalloc -Wl,--wrap=hipHostMalloc
+        -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipStreamSynchronize)
+endif()
+
+add_executable(test_nvinfer_yolo_metadata test_nvinfer_yolo_metadata.c)
+target_link_libraries(test_nvinfer_yolo_metadata PRIVATE gstelements_nvinfer)
+target_compile_options(test_nvinfer_yolo_metadata PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+target_compile_definitions(test_nvinfer_yolo_metadata PRIVATE
+    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""
+    "NVINFER_YOLO_REFERENCE_LIB=\"$<TARGET_FILE:nvinfer_yolo_reference>\"")
+add_dependencies(test_nvinfer_yolo_metadata nvinfer_yolo_reference)
+set_target_properties(test_nvinfer_yolo_metadata PROPERTIES LINKER_LANGUAGE CXX)
+if(TARGET gstelements_nvinfer_hip)
+    target_compile_definitions(test_nvinfer_yolo_metadata PRIVATE MAINSTREAM_HAVE_HIP=1)
+    target_link_options(test_nvinfer_yolo_metadata PRIVATE -Wl,--wrap=provider_run
+        -Wl,--wrap=provider_outputs_release -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipMalloc)
+endif()
+add_test(NAME nvinfer_yolo_metadata COMMAND test_nvinfer_yolo_metadata)
+set_tests_properties(nvinfer_yolo_metadata PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP")

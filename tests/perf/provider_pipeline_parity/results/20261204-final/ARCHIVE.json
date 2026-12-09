@@ -1,0 +1,8 @@
+{
+  "archive": "final-evidence.tar.zst",
+  "sha256": "a24e93e6a5adc98b94a6854d3c51a27391ecfec70d8d12de131cdfeaebe75c52",
+  "bytes": 40602627,
+  "files": 4878,
+  "omitted_inputs": 68,
+  "runtime_commit": "8ce28c2b"
+}

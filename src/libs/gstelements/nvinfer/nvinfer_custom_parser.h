@@ -35,6 +35,10 @@ typedef struct NvInferClassifierAttr {
 gboolean nvinfer_custom_parser_open(const char *lib_path, const char *func_name, void **handle,
                                     void **func);
 void nvinfer_custom_parser_close(void *handle);
+/* Private opt-in, queried once. Identical callback names without this capability
+ * remain on the external CPU callback path. */
+__attribute__((visibility("hidden"))) gboolean nvinfer_custom_parser_yolo_gpu(void *handle,
+                                                                              void *func);
 
 /* Call NvDsInferParseCustomFunc. TRUE if the parser returned true.
  * *out_objs is g_new0 (caller g_free); may be NULL when n==0. */

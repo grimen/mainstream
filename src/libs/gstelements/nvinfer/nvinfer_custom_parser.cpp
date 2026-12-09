@@ -9,6 +9,7 @@
 #include "nvinfer_custom_parser.h"
 
 #include "nvinfer_custom_parse_abi.h"
+#include "mainstream_yolo_gpu_abi.h"
 
 #include <dlfcn.h>
 #include <cmath>
@@ -61,6 +62,22 @@ void nvinfer_custom_parser_close(void *handle)
 {
     if (handle)
         dlclose(handle);
+}
+
+gboolean nvinfer_custom_parser_yolo_gpu(void *handle, void *func)
+{
+    if (!handle || !func)
+        return FALSE;
+    auto query = reinterpret_cast<MainstreamYoloGpuAbiQuery>(
+        dlsym(handle, "mainstream_yolo_gpu_decode_abi"));
+    if (!query)
+        return FALSE;
+    try {
+        return query(func) == MAINSTREAM_YOLO_GPU_CHANNEL_MAJOR_V1;
+    }
+    catch (...) {
+        return FALSE;
+    }
 }
 
 gboolean nvinfer_custom_parse_bbox(void *func, const NvInferHostLayer *host, int n_layers,

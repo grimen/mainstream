@@ -1,0 +1,359 @@
+{
+  "protocol": "amd-provider-pipeline-final-v2",
+  "started_utc": "2026-12-03T21:11:48.133119+00:00",
+  "finished_utc": "2026-12-04T00:17:53.487410+00:00",
+  "complete": true,
+  "sustained": true,
+  "summary": [
+    {
+      "cell": "n1_b1_tracker0",
+      "effective_batch": 1,
+      "target_status": "met",
+      "gpu_fps": 686.306667,
+      "gpu_range": [
+        661.666667,
+        692.03
+      ],
+      "provider_fps": 665.36994,
+      "provider_range": [
+        662.700769,
+        682.268241
+      ],
+      "pipeline_provider_ratio": 1.0314662952762788,
+      "gap_fraction": -0.031466295276278755
+    },
+    {
+      "cell": "n4_b4_tracker0",
+      "effective_batch": 4,
+      "target_status": "residual_gap",
+      "gpu_fps": 1010.746667,
+      "gpu_range": [
+        995.14,
+        1013.233333
+      ],
+      "provider_fps": 1206.463336,
+      "provider_range": [
+        1187.187673,
+        1225.745046
+      ],
+      "pipeline_provider_ratio": 0.837776529829001,
+      "gap_fraction": 0.16222347017099903
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "effective_batch": 8,
+      "target_status": "residual_gap",
+      "gpu_fps": 1036.236667,
+      "gpu_range": [
+        1033.19,
+        1103.536667
+      ],
+      "provider_fps": 1456.204883,
+      "provider_range": [
+        1450.840741,
+        1460.860864
+      ],
+      "pipeline_provider_ratio": 0.7116008736800807,
+      "gap_fraction": 0.28839912631991926
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "effective_batch": 4,
+      "target_status": "residual_gap",
+      "gpu_fps": 951.006667,
+      "gpu_range": [
+        931.523333,
+        955.82
+      ],
+      "provider_fps": 1206.463336,
+      "provider_range": [
+        1187.187673,
+        1225.745046
+      ],
+      "pipeline_provider_ratio": 0.7882598986829054,
+      "gap_fraction": 0.21174010131709464
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "effective_batch": 4,
+      "target_status": "residual_gap",
+      "gpu_fps": 1026.46,
+      "gpu_range": [
+        967.476667,
+        1043.873333
+      ],
+      "provider_fps": 1206.463336,
+      "provider_range": [
+        1187.187673,
+        1225.745046
+      ],
+      "pipeline_provider_ratio": 0.8508008236729375,
+      "gap_fraction": 0.14919917632706248
+    }
+  ],
+  "latency": {
+    "n1_b1_tracker0": [
+      {
+        "valid": true,
+        "result": {
+          "status": "complete",
+          "sources": 1,
+          "measured_seconds": 300,
+          "offered_fps_per_source": 30.0,
+          "measured_frames": 8999,
+          "pending_frames": 0,
+          "identity_errors": 0,
+          "objects": 117309,
+          "payloads": 9301,
+          "invalid_metadata": 0,
+          "eos_count": 1,
+          "pipeline_fps": 29.996667,
+          "pipeline_latency_p50_us": 138600,
+          "pipeline_latency_p99_us": 239220,
+          "source_rates": [
+            29.996667
+          ],
+          "measurement_started_us": 231368711864,
+          "measurement_ended_us": 231668711864,
+          "stopped_us": 231668856578,
+          "source_max_gap_ms": [
+            143.373
+          ],
+          "device_input_frames": 9301,
+          "input_frames": 9301,
+          "hip_compositions": 9301,
+          "va_direct_imports": 9301,
+          "va_host_bridges": 0,
+          "zero_copy_ratio": 1
+        }
+      }
+    ],
+    "n4_b4_tracker0": [
+      {
+        "valid": true,
+        "result": {
+          "status": "complete",
+          "sources": 4,
+          "measured_seconds": 300,
+          "offered_fps_per_source": 30.0,
+          "measured_frames": 36004,
+          "pending_frames": 0,
+          "identity_errors": 0,
+          "objects": 469276,
+          "payloads": 37208,
+          "invalid_metadata": 0,
+          "eos_count": 1,
+          "pipeline_fps": 120.013333,
+          "pipeline_latency_p50_us": 143925,
+          "pipeline_latency_p99_us": 244217,
+          "source_rates": [
+            30.003333,
+            30.003333,
+            30.003333,
+            30.003333
+          ],
+          "measurement_started_us": 231682699878,
+          "measurement_ended_us": 231982699878,
+          "stopped_us": 231982831658,
+          "source_max_gap_ms": [
+            135.175,
+            135.175,
+            135.175,
+            135.175
+          ],
+          "device_input_frames": 37208,
+          "input_frames": 37208,
+          "hip_compositions": 37208,
+          "va_direct_imports": 37208,
+          "va_host_bridges": 0,
+          "zero_copy_ratio": 1
+        }
+      }
+    ],
+    "n8_b8_tracker0": [
+      {
+        "valid": true,
+        "result": {
+          "status": "complete",
+          "sources": 8,
+          "measured_seconds": 300,
+          "offered_fps_per_source": 30.0,
+          "measured_frames": 71967,
+          "pending_frames": 0,
+          "identity_errors": 0,
+          "objects": 937139,
+          "payloads": 74361,
+          "invalid_metadata": 0,
+          "eos_count": 1,
+          "pipeline_fps": 239.89,
+          "pipeline_latency_p50_us": 167521,
+          "pipeline_latency_p99_us": 264171,
+          "source_rates": [
+            29.986667,
+            29.983333,
+            29.986667,
+            29.993333,
+            29.986667,
+            29.983333,
+            29.983333,
+            29.986667
+          ],
+          "measurement_started_us": 231996871969,
+          "measurement_ended_us": 232296871969,
+          "stopped_us": 232297038249,
+          "source_max_gap_ms": [
+            141.566,
+            141.566,
+            141.566,
+            126.763,
+            141.566,
+            141.566,
+            141.566,
+            141.566
+          ],
+          "device_input_frames": 74361,
+          "input_frames": 74361,
+          "hip_compositions": 74361,
+          "va_direct_imports": 74361,
+          "va_host_bridges": 0,
+          "zero_copy_ratio": 1
+        }
+      }
+    ],
+    "n4_b4_tracker1": [
+      {
+        "valid": true,
+        "result": {
+          "status": "complete",
+          "sources": 4,
+          "measured_seconds": 300,
+          "offered_fps_per_source": 30.0,
+          "measured_frames": 36001,
+          "pending_frames": 0,
+          "identity_errors": 0,
+          "objects": 469256,
+          "payloads": 37206,
+          "invalid_metadata": 0,
+          "eos_count": 1,
+          "pipeline_fps": 120.003333,
+          "pipeline_latency_p50_us": 149800,
+          "pipeline_latency_p99_us": 248396,
+          "source_rates": [
+            30.003333,
+            30.0,
+            30.0,
+            30.0
+          ],
+          "measurement_started_us": 232310898177,
+          "measurement_ended_us": 232610898177,
+          "stopped_us": 232611030680,
+          "source_max_gap_ms": [
+            136.561,
+            136.561,
+            136.561,
+            136.561
+          ],
+          "device_input_frames": 37206,
+          "input_frames": 37206,
+          "hip_compositions": 37206,
+          "va_direct_imports": 37206,
+          "va_host_bridges": 0,
+          "zero_copy_ratio": 1
+        }
+      }
+    ],
+    "n16_b16_tracker0": [
+      {
+        "valid": true,
+        "result": {
+          "status": "complete",
+          "sources": 16,
+          "measured_seconds": 300,
+          "offered_fps_per_source": 30.0,
+          "measured_frames": 143641,
+          "pending_frames": 0,
+          "identity_errors": 0,
+          "objects": 1871386,
+          "payloads": 148275,
+          "invalid_metadata": 0,
+          "eos_count": 1,
+          "pipeline_fps": 478.803333,
+          "pipeline_latency_p50_us": 174370,
+          "pipeline_latency_p99_us": 283074,
+          "source_rates": [
+            29.913333,
+            29.916667,
+            29.926667,
+            29.936667,
+            29.923333,
+            29.923333,
+            29.95,
+            29.926667,
+            29.91,
+            29.92,
+            29.94,
+            29.92,
+            29.92,
+            29.916667,
+            29.933333,
+            29.926667
+          ],
+          "measurement_started_us": 232624784399,
+          "measurement_ended_us": 232924784399,
+          "stopped_us": 232924934671,
+          "source_max_gap_ms": [
+            148.367,
+            148.367,
+            160.431,
+            120.995,
+            138.131,
+            167.993,
+            150.283,
+            150.352,
+            148.229,
+            140.33,
+            126.059,
+            140.33,
+            140.33,
+            167.993,
+            129.508,
+            148.367
+          ],
+          "device_input_frames": 148275,
+          "input_frames": 148275,
+          "hip_compositions": 148275,
+          "va_direct_imports": 148275,
+          "va_host_bridges": 0,
+          "zero_copy_ratio": 1
+        }
+      }
+    ]
+  },
+  "performance_controls": {
+    "MAINSTREAM_MIGRAPHX_GRAPH": "1",
+    "MAINSTREAM_NVINFER_OVERLAP": "1",
+    "MAINSTREAM_NVINFER_TIMING": "1",
+    "HSA_ENABLE_SDMA": null,
+    "HSA_ENABLE_PEER_SDMA": null,
+    "HIP_HOST_COHERENT": null,
+    "HIP_VISIBLE_DEVICES": "0",
+    "MAINSTREAM_VA_RENDER_DEVICE": "128",
+    "MAINSTREAM_545_HARDWARE": "1",
+    "MAINSTREAM_NVINFER_YOLO_GPU": "1",
+    "MAINSTREAM_CONVERT_STREAM_WAIT": "1",
+    "MAINSTREAM_CONVERT_VA_READY": "1",
+    "MAINSTREAM_CONVERT_PRIVATE_STREAM": "1"
+  },
+  "launch_environment": {
+    "PATH": "/opt/rocm/bin:/usr/bin",
+    "LD_LIBRARY_PATH": "/opt/rocm/lib",
+    "HIP_PATH": "/opt/rocm",
+    "ROCM_PATH": "/opt/rocm",
+    "GST_PLUGIN_PATH": "/home/build/Dev/mainstream/.cache/benchmarks/provider-pipeline-final-1003/source/build/release/gst-plugins",
+    "GST_REGISTRY": "/home/build/Dev/mainstream/.cache/benchmarks/provider-pipeline-final-1003/sustained-r1/gst-registry.bin",
+    "MAINSTREAM_MXR_CACHE": "/home/build/Dev/mainstream/.cache/benchmarks/provider-pipeline-final-1003/sustained-r1/amd/mxr-cache"
+  },
+  "model_sha256": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7",
+  "source_manifest_sha256": "faabff093cbf460dc096b0ee10ae096bfc9348a6d8d571c0d59db15beccfe912",
+  "archive_sha256": "a24e93e6a5adc98b94a6854d3c51a27391ecfec70d8d12de131cdfeaebe75c52"
+}

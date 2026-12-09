@@ -1,0 +1,360 @@
+{
+  "archive_sha256": "a24e93e6a5adc98b94a6854d3c51a27391ecfec70d8d12de131cdfeaebe75c52",
+  "every_member_hashed": true,
+  "checks": [
+    {
+      "kind": "warmup_pipeline",
+      "cell": "n1_b1_tracker0",
+      "run": 0,
+      "rate": 694.3,
+      "raw_verified": true
+    },
+    {
+      "kind": "warmup_pipeline",
+      "cell": "n4_b4_tracker0",
+      "run": 0,
+      "rate": 1036.066667,
+      "raw_verified": true
+    },
+    {
+      "kind": "warmup_pipeline",
+      "cell": "n8_b8_tracker0",
+      "run": 0,
+      "rate": 1122.633333,
+      "raw_verified": true
+    },
+    {
+      "kind": "warmup_pipeline",
+      "cell": "n4_b4_tracker1",
+      "run": 0,
+      "rate": 966.766667,
+      "raw_verified": true
+    },
+    {
+      "kind": "warmup_pipeline",
+      "cell": "n16_b16_tracker0",
+      "run": 0,
+      "rate": 1097.333333,
+      "raw_verified": true
+    },
+    {
+      "kind": "warmup_provider",
+      "cell": 1,
+      "run": 0,
+      "rate": 666.146241,
+      "raw_verified": true
+    },
+    {
+      "kind": "warmup_provider",
+      "cell": 4,
+      "run": 0,
+      "rate": 1209.52395,
+      "raw_verified": true
+    },
+    {
+      "kind": "warmup_provider",
+      "cell": 8,
+      "run": 0,
+      "rate": 1446.89571,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n1_b1_tracker0",
+      "run": 1,
+      "rate": 686.306667,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n4_b4_tracker0",
+      "run": 1,
+      "rate": 995.14,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n8_b8_tracker0",
+      "run": 1,
+      "rate": 1103.536667,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n4_b4_tracker1",
+      "run": 1,
+      "rate": 955.82,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n16_b16_tracker0",
+      "run": 1,
+      "rate": 1026.46,
+      "raw_verified": true
+    },
+    {
+      "kind": "provider",
+      "cell": 1,
+      "run": 1,
+      "rate": 662.700769,
+      "raw_verified": true
+    },
+    {
+      "kind": "provider",
+      "cell": 4,
+      "run": 1,
+      "rate": 1206.463336,
+      "raw_verified": true
+    },
+    {
+      "kind": "provider",
+      "cell": 8,
+      "run": 1,
+      "rate": 1456.204883,
+      "raw_verified": true
+    },
+    {
+      "kind": "provider",
+      "cell": 8,
+      "run": 2,
+      "rate": 1450.840741,
+      "raw_verified": true
+    },
+    {
+      "kind": "provider",
+      "cell": 4,
+      "run": 2,
+      "rate": 1187.187673,
+      "raw_verified": true
+    },
+    {
+      "kind": "provider",
+      "cell": 1,
+      "run": 2,
+      "rate": 665.36994,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n16_b16_tracker0",
+      "run": 2,
+      "rate": 1043.873333,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n4_b4_tracker1",
+      "run": 2,
+      "rate": 931.523333,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n8_b8_tracker0",
+      "run": 2,
+      "rate": 1033.19,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n4_b4_tracker0",
+      "run": 2,
+      "rate": 1010.746667,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n1_b1_tracker0",
+      "run": 2,
+      "rate": 692.03,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n1_b1_tracker0",
+      "run": 3,
+      "rate": 661.666667,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n4_b4_tracker0",
+      "run": 3,
+      "rate": 1013.233333,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n8_b8_tracker0",
+      "run": 3,
+      "rate": 1036.236667,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n4_b4_tracker1",
+      "run": 3,
+      "rate": 951.006667,
+      "raw_verified": true
+    },
+    {
+      "kind": "gpu",
+      "cell": "n16_b16_tracker0",
+      "run": 3,
+      "rate": 967.476667,
+      "raw_verified": true
+    },
+    {
+      "kind": "provider",
+      "cell": 1,
+      "run": 3,
+      "rate": 682.268241,
+      "raw_verified": true
+    },
+    {
+      "kind": "provider",
+      "cell": 4,
+      "run": 3,
+      "rate": 1225.745046,
+      "raw_verified": true
+    },
+    {
+      "kind": "provider",
+      "cell": 8,
+      "run": 3,
+      "rate": 1460.860864,
+      "raw_verified": true
+    },
+    {
+      "kind": "latency",
+      "cell": "n1_b1_tracker0",
+      "run": 1,
+      "rate": 29.996667,
+      "raw_verified": true
+    },
+    {
+      "kind": "latency",
+      "cell": "n4_b4_tracker0",
+      "run": 1,
+      "rate": 120.013333,
+      "raw_verified": true
+    },
+    {
+      "kind": "latency",
+      "cell": "n8_b8_tracker0",
+      "run": 1,
+      "rate": 239.89,
+      "raw_verified": true
+    },
+    {
+      "kind": "latency",
+      "cell": "n4_b4_tracker1",
+      "run": 1,
+      "rate": 120.003333,
+      "raw_verified": true
+    },
+    {
+      "kind": "latency",
+      "cell": "n16_b16_tracker0",
+      "run": 1,
+      "rate": 478.803333,
+      "raw_verified": true
+    },
+    {
+      "kind": "resource",
+      "cell": "n8_b8_tracker0",
+      "run": 1,
+      "rate": 1065.604444,
+      "raw_verified": true
+    },
+    {
+      "kind": "resource",
+      "cell": "n16_b16_tracker0",
+      "run": 1,
+      "rate": 1037.84,
+      "raw_verified": true
+    },
+    {
+      "kind": "resource",
+      "cell": "n8_b8_tracker0",
+      "raw_verified": true
+    },
+    {
+      "kind": "resource",
+      "cell": "n16_b16_tracker0",
+      "raw_verified": true
+    },
+    {
+      "kind": "overlap",
+      "cell": "n8_b8_tracker0",
+      "raw_verified": true
+    },
+    {
+      "kind": "overlap",
+      "cell": "n8_b8_tracker0",
+      "raw_verified": true
+    },
+    {
+      "kind": "overlap",
+      "cell": "n8_b8_tracker0",
+      "raw_verified": true
+    },
+    {
+      "kind": "overlap",
+      "cell": "n8_b8_tracker0",
+      "raw_verified": true
+    },
+    {
+      "kind": "overlap",
+      "cell": "n8_b8_tracker0",
+      "raw_verified": true
+    },
+    {
+      "kind": "overlap",
+      "cell": "n8_b8_tracker0",
+      "raw_verified": true
+    },
+    {
+      "kind": "finite",
+      "cell": "n1_b1_tracker0",
+      "raw_verified": true
+    },
+    {
+      "kind": "finite",
+      "cell": "n4_b4_tracker0",
+      "raw_verified": true
+    },
+    {
+      "kind": "finite",
+      "cell": "n8_b8_tracker0",
+      "raw_verified": true
+    },
+    {
+      "kind": "finite",
+      "cell": "n4_b4_tracker1",
+      "raw_verified": true
+    },
+    {
+      "kind": "finite",
+      "cell": "n16_b16_tracker0",
+      "raw_verified": true
+    },
+    {
+      "kind": "loop",
+      "cell": "n8_b8_tracker0",
+      "raw_verified": true
+    },
+    {
+      "kind": "loop",
+      "cell": "n16_b16_tracker0",
+      "raw_verified": true
+    }
+  ],
+  "limitations": [
+    "One 300-second offered-load latency cohort per cell; FPS uses three runs.",
+    "Finite and looping checks use a separate two-second stream-copy clip.",
+    "Failed initial resource collection is retained and excluded.",
+    "Resource ranges establish observations, not an all-duration memory guarantee."
+  ]
+}

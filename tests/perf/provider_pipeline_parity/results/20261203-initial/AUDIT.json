@@ -1,0 +1,81 @@
+{
+  "archive": "initial-evidence.tar.zst",
+  "sha256": "98fd8774bc0686e75be153bc3dfdf5164b9685e578b3ab0ecdeb6e0e72c94539",
+  "bytes": 1718972,
+  "files": 177,
+  "every_member_hashed": true,
+  "runtime_source_commit": "6455fa25",
+  "checks": [
+    {
+      "series": "smoke-r1",
+      "kind": "cpu",
+      "rate": 944.0,
+      "hashes_and_raw_validation": true
+    },
+    {
+      "series": "smoke-r1",
+      "kind": "gpu",
+      "rate": 965.6,
+      "hashes_and_raw_validation": true
+    },
+    {
+      "series": "smoke-r1",
+      "kind": "provider",
+      "rate": 1479.312148,
+      "hashes_and_raw_validation": true
+    },
+    {
+      "series": "sync-profile-r1",
+      "kind": "gpu",
+      "rate": 964.75,
+      "hashes_and_raw_validation": true
+    },
+    {
+      "series": "sync-profile-r1",
+      "kind": "provider",
+      "rate": 1471.050159,
+      "hashes_and_raw_validation": true
+    },
+    {
+      "series": "frontend-r1",
+      "variant": "full",
+      "rate": 958.8,
+      "diagnostic_only": true,
+      "recorded_failures": []
+    },
+    {
+      "series": "frontend-r1",
+      "variant": "skip-inference",
+      "rate": 1718.35,
+      "diagnostic_only": true,
+      "recorded_failures": []
+    },
+    {
+      "series": "frontend-r1",
+      "variant": "skip-inference-no-messages",
+      "rate": 1792.35,
+      "diagnostic_only": true,
+      "recorded_failures": [
+        "incomplete_result",
+        "payloads",
+        "nonzero_exit"
+      ]
+    },
+    {
+      "series": "frontend-r1",
+      "variant": "full-no-messages",
+      "rate": 1008.8,
+      "diagnostic_only": true,
+      "recorded_failures": [
+        "incomplete_result",
+        "payloads",
+        "nonzero_exit"
+      ]
+    }
+  ],
+  "limitations": [
+    "Short diagnostics only; no sustained parity claim.",
+    "Inputs and compiled MXR caches omitted; their digests are retained.",
+    "Message ablations deliberately fail full-graph payload validation."
+  ]
+}

@@ -4,8 +4,10 @@ pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 
 pkg_check_modules(YAMLCPP REQUIRED IMPORTED_TARGET yaml-cpp)
 add_library(gstelements_nvinfer STATIC gstnvinfer.c nvinfer_cfg.c nvinfer_cfg_yaml.cpp nvinfer_engine.c
             nvinfer_overlap.c nvinfer_cluster.c nvinfer_custom_parser.cpp nvinfer_plugin.cpp
-            preprocess_meta_bridge.cpp)
+            preprocess_meta_bridge.cpp nvinfer_yolo_gpu.c)
 target_include_directories(gstelements_nvinfer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(gstelements_nvinfer PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/yolo_deepstream/deepstream_yolo/nvdsinfer_custom_impl_Yolo")
 target_link_libraries(gstelements_nvinfer PUBLIC PkgConfig::GST PkgConfig::YAMLCPP nvdsgst_meta nvds_meta
                                                  provider_migraphx nvds_roi_gather nvbufsurface
                                                  nvds_inferutils nvdsgst_customevent m
@@ -34,9 +36,11 @@ if(CMAKE_HIP_COMPILER)
     enable_language(HIP)
     list(APPEND CMAKE_PREFIX_PATH "/opt/rocm")
     find_package(hip REQUIRED)
-    set_source_files_properties(nvinfer_preproc_hip.cu PROPERTIES LANGUAGE HIP)
-    add_library(gstelements_nvinfer_hip OBJECT nvinfer_preproc_hip.cu)
-    target_include_directories(gstelements_nvinfer_hip PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    set_source_files_properties(nvinfer_preproc_hip.cu nvinfer_yolo_gpu.cu PROPERTIES LANGUAGE HIP)
+    set_source_files_properties(nvinfer_yolo_gpu.cu PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    add_library(gstelements_nvinfer_hip OBJECT nvinfer_preproc_hip.cu nvinfer_yolo_gpu.cu)
+    target_include_directories(gstelements_nvinfer_hip PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../infer/providers")
     target_link_libraries(gstelements_nvinfer_hip PRIVATE hip::device)
     target_compile_options(gstelements_nvinfer_hip PRIVATE -Wno-deprecated-declarations)
     set_target_properties(gstelements_nvinfer_hip PROPERTIES POSITION_INDEPENDENT_CODE ON

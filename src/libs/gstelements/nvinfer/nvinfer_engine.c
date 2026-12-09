@@ -33,6 +33,7 @@
 #include "nvinfer_custom_parser.h"
 #include "nvinfer_plugin.h"
 #include "nvinfer_preproc_hip.h"
+#include "nvinfer_yolo_gpu.h"
 #include "int8_calib.h"
 #include "provider.h"
 #include "mgx_api.h"
@@ -105,6 +106,10 @@ struct NvInferEngine {
 #endif
     void *custom_lib;
     void *parse_bbox_func;
+    gboolean yolo_gpu_enabled;
+    NvInferYoloGpu *yolo_gpu;
+    float *yolo_thresholds;
+    guint64 yolo_gpu_calls, yolo_gpu_samples, yolo_gpu_fallbacks;
     int custom_parse_wanted; /* both custom-lib-path and parse-bbox-func-name */
     void *classifier_lib;
     void *parse_classifier_func;
@@ -333,20 +338,17 @@ void nvinfer_tensor_pool_free(NvInferTensorPool *pool)
     g_free(pool);
 }
 
+#ifdef MAINSTREAM_HAVE_HIP
 static gboolean gpu_bytes_allowed(const NvInferCfg *cfg, size_t bytes)
 {
     if (!cfg || cfg->max_gpu_mem_per <= 0.f)
         return TRUE;
-#ifdef MAINSTREAM_HAVE_HIP
     size_t free_b = 0, total = 0;
     if (hipMemGetInfo(&free_b, &total) != hipSuccess || total == 0)
         return FALSE;
     return (double)bytes <= ((double)cfg->max_gpu_mem_per / 100.0) * (double)total;
-#else
-    (void)bytes;
-    return FALSE;
-#endif
 }
+#endif
 
 gboolean nvinfer_preproc_subtract_mean_file(float *dst, int device, int C, int H, int W, int nhwc,
                                             const char *path)
@@ -1963,6 +1965,26 @@ static void net_to_frame(const NvInferEngine *e, int frame_w, int frame_h, float
     }
 }
 
+static void attach_custom_boxes(NvInferEngine *e, NvDsInferObjectDetectionInfo *objs, int nobj,
+                                int frame_w, int frame_h, NvDsFrameMeta *frame,
+                                NvDsBatchMeta *batch)
+{
+    float sx, sy, ox, oy;
+    int keep = preclustering_threshold(&e->cfg, objs, nobj);
+    keep = nvinfer_cluster_objects(&e->cfg, objs, keep);
+    net_to_frame(e, frame_w, frame_h, &sx, &sy, &ox, &oy);
+    for (int i = 0; i < keep; i++) {
+        Det d = {.cls = (int)objs[i].classId,
+                 .conf = objs[i].detectionConfidence,
+                 .left = (objs[i].left - ox) / sx,
+                 .top = (objs[i].top - oy) / sy,
+                 .width = objs[i].width / sx,
+                 .height = objs[i].height / sy,
+                 .rot_rad = objs[i].rotation_angle};
+        attach_det(e, frame, batch, &d);
+    }
+}
+
 /* Custom parser output → pre-cluster filter → cluster (network pixels) →
  * frame pixels → attach. When custom-lib is set this replaces built-in YOLO
  * decode (never silent fallback). Missing symbol is GST_ERROR + skip attach. */
@@ -2001,28 +2023,13 @@ static void parse_custom(NvInferEngine *e, const ProviderTensor *outs, int32_t n
     net_w = e->cfg.infer_w > 0 ? (unsigned)e->cfg.infer_w : (unsigned)(frame_w > 0 ? frame_w : 0);
     net_h = e->cfg.infer_h > 0 ? (unsigned)e->cfg.infer_h : (unsigned)(frame_h > 0 ? frame_h : 0);
     net_c = e->cfg.infer_c > 0 ? (unsigned)e->cfg.infer_c : 3;
-    int keep = 0;
     gboolean parsed = nvinfer_custom_parse_bbox(e->parse_bbox_func, layers, n_layers, &e->cfg,
                                                 net_w, net_h, net_c, &objs, &nobj);
     if (!parsed) {
         GST_ERROR("nvinfer: custom bbox parse failed; skip bbox decode (no built-in fallback)");
     }
-    else {
-        float sx, sy, ox, oy;
-        keep = preclustering_threshold(&e->cfg, objs, nobj);
-        keep = nvinfer_cluster_objects(&e->cfg, objs, keep);
-        net_to_frame(e, frame_w, frame_h, &sx, &sy, &ox, &oy);
-        for (i = 0; i < keep; i++) {
-            Det d = {.cls = (int)objs[i].classId,
-                     .conf = objs[i].detectionConfidence,
-                     .left = (objs[i].left - ox) / sx,
-                     .top = (objs[i].top - oy) / sy,
-                     .width = objs[i].width / sx,
-                     .height = objs[i].height / sy,
-                     .rot_rad = objs[i].rotation_angle};
-            attach_det(e, frame, batch, &d);
-        }
-    }
+    else
+        attach_custom_boxes(e, objs, nobj, frame_w, frame_h, frame, batch);
     g_free(objs);
     if (holds) {
         for (i = 0; i < n_out; i++)
@@ -2330,7 +2337,9 @@ static gboolean run_image_shape(NvInferEngine *e, ProviderTensor *ins, int in_de
                                 const char **names, ProviderTensor **outs, int32_t *n_out)
 {
     float host[2];
+#ifdef MAINSTREAM_HAVE_HIP
     float *dev = NULL;
+#endif
     int64_t shape_sh[2];
     int i;
     static const char *first = "input_1";
@@ -2742,6 +2751,16 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
                       "(no built-in fallback while those keys are set)",
                       cfg->custom_lib_path, cfg->parse_bbox_func_name);
         }
+        /* custom_parse_wanted implies network-type 0, so the decoder never
+         * replaces the fixed six-value detection attach of network-type 100. */
+        e->yolo_gpu_enabled = !cfg->output_tensor_meta && cfg->num_classes > 0 &&
+                              g_strcmp0(g_getenv("MAINSTREAM_NVINFER_YOLO_GPU"), "0") != 0 &&
+                              nvinfer_custom_parser_yolo_gpu(e->custom_lib, e->parse_bbox_func);
+        if (e->yolo_gpu_enabled) {
+            e->yolo_thresholds = g_new(float, cfg->num_classes);
+            for (guint c = 0; c < cfg->num_classes; c++)
+                e->yolo_thresholds[c] = nvinfer_cfg_precluster_for_class(cfg, (gint)c);
+        }
     }
     else if (cfg->parse_bbox_func_name[0] && !cfg->custom_lib_path[0]) {
         GST_ERROR("nvinfer: parse-bbox-func-name=%s without custom-lib-path",
@@ -2963,6 +2982,11 @@ void nvinfer_engine_close(NvInferEngine *e)
 {
     if (!e)
         return;
+    /* Diagnostic summaries are opt-in: MAINSTREAM_NVINFER_TIMING=1. */
+    if (e->primary_timing && (e->yolo_gpu_calls || e->yolo_gpu_fallbacks))
+        g_printerr("mainstream-nvinfer-yolo-gpu: calls=%" G_GUINT64_FORMAT
+                   " samples=%" G_GUINT64_FORMAT " fallbacks=%" G_GUINT64_FORMAT "\n",
+                   e->yolo_gpu_calls, e->yolo_gpu_samples, e->yolo_gpu_fallbacks);
     if (e->primary_timing && e->primary_calls) {
         g_printerr("mainstream-nvinfer-primary: batch=%u calls=%" G_GUINT64_FORMAT
                    " samples=%" G_GUINT64_FORMAT " failures=%" G_GUINT64_FORMAT
@@ -2975,6 +2999,11 @@ void nvinfer_engine_close(NvInferEngine *e)
                    e->primary_us[PRIMARY_RELEASE]);
     }
 #ifdef MAINSTREAM_HAVE_HIP
+    if (nvinfer_yolo_gpu_destroy(e->yolo_gpu) != 0) {
+        GST_ERROR("nvinfer: YOLO stream cannot retire; retaining its referenced context");
+        return;
+    }
+    e->yolo_gpu = NULL;
     if (e->primary_output_stream) {
         /* Never release provider storage or pinned destinations while a failed
          * copy may still reference them. A poisoned context cannot run again. */
@@ -2983,13 +3012,14 @@ void nvinfer_engine_close(NvInferEngine *e)
             GST_ERROR("nvinfer: output stream cannot retire; retaining its referenced context");
             return;
         }
-        if (e->primary_output_held)
-            provider_outputs_release(e->ctx, e->primary_output_held);
         (void)hipStreamDestroy(e->primary_output_stream);
     }
     if (e->primary_output_host)
         (void)hipHostFree(e->primary_output_host);
+    if (e->primary_output_held)
+        provider_outputs_release(e->ctx, e->primary_output_held);
 #endif
+    g_free(e->yolo_thresholds);
     if (e->ctx)
         provider_destroy(e->ctx);
 #ifdef MAINSTREAM_HAVE_HIP
@@ -3629,6 +3659,30 @@ static gboolean ensure_primary_input(NvInferEngine *e, size_t bytes)
     e->hip_batch_cap = bytes;
     return TRUE;
 }
+
+static gboolean primary_yolo_layout(NvInferEngine *e, const ProviderTensor *selected, int32_t count,
+                                    guint actual, NvInferYoloGpuSpec *spec)
+{
+    return e->yolo_gpu_enabled && count == 1 &&
+           nvinfer_yolo_gpu_layout(selected, actual, e->cfg.num_classes, e->cfg.infer_w,
+                                   e->cfg.infer_h, spec);
+}
+
+/* The decoder is an optional accelerator. Losing its scratch allocation queues
+ * no work, so this engine keeps the unchanged CPU callback from then on. Only
+ * a decoder poisoned by a failed decode, whose stream may still reference the
+ * provider outputs, stays fatal. */
+static int primary_yolo_prepare(NvInferEngine *e, const NvInferYoloGpuSpec *spec)
+{
+    int ready = nvinfer_yolo_gpu_prepare(&e->yolo_gpu, spec, e->yolo_thresholds);
+    if (ready >= 0 || e->primary_output_broken || nvinfer_yolo_gpu_pending(e->yolo_gpu))
+        return ready;
+    GST_WARNING("nvinfer: GPU YOLO decode storage unavailable; using the CPU parser callback");
+    e->yolo_gpu_enabled = FALSE;
+    if (nvinfer_yolo_gpu_destroy(e->yolo_gpu) == 0)
+        e->yolo_gpu = NULL;
+    return 0;
+}
 #endif
 
 gboolean nvinfer_engine_prepare_primary(NvInferEngine *e, gboolean capture_startup)
@@ -3649,6 +3703,8 @@ gboolean nvinfer_engine_prepare_primary(NvInferEngine *e, gboolean capture_start
     gboolean admitted =
         graph && capture_startup && mgx_graph_capture_scope(e->ctx, 1) == NV_PROV_OK;
     gboolean ok = TRUE;
+    NvInferYoloGpuSpec gpu_spec = {0};
+    gboolean prepare_yolo = FALSE;
     /* The provider captures on the run after its warm runs, so one run fewer
      * would seal the scope with no graph and leave the context ordinary. */
     const guint runs = admitted ? MGX_GRAPH_WARM_RUNS + 1u : 1u;
@@ -3656,6 +3712,13 @@ gboolean nvinfer_engine_prepare_primary(NvInferEngine *e, gboolean capture_start
         ProviderTensor *outputs = NULL;
         int32_t count = 0;
         ok = run_preprocessed_n(e, e->hip_batch, 1, C, H, W, batch, &outputs, &count);
+        if (ok && e->yolo_gpu_enabled) {
+            ProviderTensor *selected = NULL;
+            int32_t selected_count = 0;
+            if (nvinfer_cfg_select_outputs(&e->cfg, outputs, count, &selected, &selected_count))
+                prepare_yolo = primary_yolo_layout(e, selected, selected_count, batch, &gpu_spec);
+            g_free(selected);
+        }
         if (outputs)
             provider_outputs_release(e->ctx, outputs);
         if (!ok)
@@ -3663,6 +3726,9 @@ gboolean nvinfer_engine_prepare_primary(NvInferEngine *e, gboolean capture_start
     }
     if (graph)
         (void)mgx_graph_capture_scope(e->ctx, 0);
+    /* No HIP allocation/copy on another stream while provider graph capture is admitted. */
+    if (ok && prepare_yolo)
+        ok = primary_yolo_prepare(e, &gpu_spec) >= 0;
     e->primary_prepared = ok;
     return ok;
 #else
@@ -3774,6 +3840,49 @@ static NvInferPrimaryResult infer_primary_chunk(NvInferEngine *e, NvDsBatchMeta 
             goto done;
         }
     }
+    NvInferYoloGpuSpec gpu_spec;
+    if (primary_yolo_layout(e, selected, n_selected, n, &gpu_spec)) {
+        const NvInferYoloGpuBox *boxes = NULL;
+        const uint32_t *counts = NULL;
+        int decoded = primary_yolo_prepare(e, &gpu_spec);
+        if (decoded == 1)
+            decoded =
+                nvinfer_yolo_gpu_decode(e->yolo_gpu, selected[0].ptr, &gpu_spec, &boxes, &counts);
+        if (decoded < 0) {
+            e->primary_output_broken = TRUE;
+            stage = "GPU YOLO output processing";
+            goto done;
+        }
+        if (decoded == 1) {
+            e->yolo_gpu_calls++;
+            e->yolo_gpu_samples += n;
+            slot = 0;
+            for (NvDsFrameMetaList *l = first; slot < n; l = l->next, slot++) {
+                NvDsFrameMeta *fm = l->data;
+                int fw = (int)surf->surfaceList[fm->batch_id].width;
+                int fh = (int)surf->surfaceList[fm->batch_id].height;
+                e->crop_x = e->crop_y = 0;
+                e->crop_w = e->frame_w = fw;
+                e->crop_h = e->frame_h = fh;
+                guint count = counts[slot];
+                NvDsInferObjectDetectionInfo *objs = g_new0(NvDsInferObjectDetectionInfo, count);
+                for (guint i = 0; i < count; i++) {
+                    const NvInferYoloGpuBox *box = &boxes[(size_t)slot * gpu_spec.anchors + i];
+                    objs[i] = (NvDsInferObjectDetectionInfo){.classId = box->class_id,
+                                                             .detectionConfidence = box->confidence,
+                                                             .left = box->left,
+                                                             .top = box->top,
+                                                             .width = box->width,
+                                                             .height = box->height};
+                }
+                attach_custom_boxes(e, objs, (int)count, fw, fh, fm, batch);
+                g_free(objs);
+            }
+            result = NVINFER_PRIMARY_SUCCEEDED;
+            goto done;
+        }
+        e->yolo_gpu_fallbacks++;
+    }
     host = g_try_new0(ProviderTensor, n_selected);
     if (!host)
         goto done;
@@ -3878,7 +3987,7 @@ done:
     g_free(host);
     g_free(selected);
     if (outs) {
-        if (e->primary_output_pending)
+        if (e->primary_output_pending || nvinfer_yolo_gpu_pending(e->yolo_gpu))
             e->primary_output_held = outs;
         else
             provider_outputs_release(e->ctx, outs);

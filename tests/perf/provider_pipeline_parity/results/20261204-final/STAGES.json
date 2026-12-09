@@ -1,0 +1,257 @@
+[
+  {
+    "cell": "n1_b1_tracker0",
+    "run": 1,
+    "log_sha256": "3c54c551a202e29fc69b704ae902b1e3845a15b465d4349130ccc46253bf18f0",
+    "contexts": 2,
+    "calls": 213061,
+    "executed_samples": 213061,
+    "inference_slot_fill": 1.0,
+    "ms_per_sample": {
+      "preproc": 0.003964174579111146,
+      "preproc-wait": 0.03726068121336143,
+      "provider": 2.115363750287476,
+      "metadata": 0.09329855769005121,
+      "release": 0.0002213685282618593
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n4_b4_tracker0",
+    "run": 1,
+    "log_sha256": "b1f8d5846362aee41e817c0d5f438665b283135b82797e6a869ef5300cf6183a",
+    "contexts": 2,
+    "calls": 77057,
+    "executed_samples": 308092,
+    "inference_slot_fill": 0.9995587681845907,
+    "ms_per_sample": {
+      "preproc": 0.0031466737208366334,
+      "preproc-wait": 0.02219258857743791,
+      "provider": 1.1123131694428936,
+      "metadata": 0.052113443387040236,
+      "release": 9.446853537255105e-05
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n8_b8_tracker0",
+    "run": 1,
+    "log_sha256": "5c398f60240220a670a6356ffdd011566bd9690c1c5c956f0e9d5dd00187cd78",
+    "contexts": 2,
+    "calls": 42831,
+    "executed_samples": 342381,
+    "inference_slot_fill": 0.9992207746725502,
+    "ms_per_sample": {
+      "preproc": 0.00261420464336514,
+      "preproc-wait": 0.014848753289464077,
+      "provider": 0.7583386607317578,
+      "metadata": 0.033277819154684404,
+      "release": 6.010847564555276e-05
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n4_b4_tracker1",
+    "run": 1,
+    "log_sha256": "7f5d225615e32c3065e16e7086cf464bfca379e6c8cb2ddb32bc57838449e8dc",
+    "contexts": 2,
+    "calls": 74074,
+    "executed_samples": 296259,
+    "inference_slot_fill": 0.9998751248751249,
+    "ms_per_sample": {
+      "preproc": 0.0032142922240337005,
+      "preproc-wait": 0.020086110464154674,
+      "provider": 0.9855536608170554,
+      "metadata": 0.049364988067873046,
+      "release": 9.927799661782427e-05
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n16_b16_tracker0",
+    "run": 1,
+    "log_sha256": "968fe7ac306806315eb879e2629f2f032b6bfee2c3d00e37430dbdb8745100ad",
+    "contexts": 2,
+    "calls": 79655,
+    "executed_samples": 317837,
+    "inference_slot_fill": 0.9975425271483271,
+    "ms_per_sample": {
+      "preproc": 0.0025410446235019837,
+      "preproc-wait": 0.024286052284661637,
+      "provider": 1.1402043877836752,
+      "metadata": 0.05135886633714766,
+      "release": 9.574404490351973e-05
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n16_b16_tracker0",
+    "run": 2,
+    "log_sha256": "e52287eef5404915ee9a7ba0db339533a9d2cccc4135533688b34e5c2ee90f81",
+    "contexts": 2,
+    "calls": 80924,
+    "executed_samples": 323086,
+    "inference_slot_fill": 0.9981155157925955,
+    "ms_per_sample": {
+      "preproc": 0.002510170666633652,
+      "preproc-wait": 0.024833276588895836,
+      "provider": 1.1183892523971946,
+      "metadata": 0.04822665791770612,
+      "release": 9.055174164154435e-05
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n4_b4_tracker1",
+    "run": 2,
+    "log_sha256": "63137b149370d40ca4e17843360d7223c25bae511f277bdeee02cc8459463c59",
+    "contexts": 2,
+    "calls": 72280,
+    "executed_samples": 289115,
+    "inference_slot_fill": 0.9999827061427781,
+    "ms_per_sample": {
+      "preproc": 0.003073164657662176,
+      "preproc-wait": 0.0188473029763243,
+      "provider": 0.9331766874773014,
+      "metadata": 0.0447560693841551,
+      "release": 8.746000726354565e-05
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n8_b8_tracker0",
+    "run": 2,
+    "log_sha256": "77c42c72cfc804f0f1f95cdf19d122e39f6ec2d9fe336c41c329ade7f3549005",
+    "contexts": 2,
+    "calls": 40185,
+    "executed_samples": 321363,
+    "inference_slot_fill": 0.9996360582306831,
+    "ms_per_sample": {
+      "preproc": 0.0024563655430152194,
+      "preproc-wait": 0.01516753639964775,
+      "provider": 0.748707869294225,
+      "metadata": 0.030762788497742426,
+      "release": 5.004932117263033e-05
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n4_b4_tracker0",
+    "run": 2,
+    "log_sha256": "9bd0165b042ce40f2938f85e82423f5d5cdcbda2260759968e9a2b606ec46127",
+    "contexts": 2,
+    "calls": 78320,
+    "executed_samples": 313209,
+    "inference_slot_fill": 0.9997733656792646,
+    "ms_per_sample": {
+      "preproc": 0.0029358894540067494,
+      "preproc-wait": 0.022695123703341858,
+      "provider": 1.1111564035516222,
+      "metadata": 0.05038525712862657,
+      "release": 8.123329789373869e-05
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n1_b1_tracker0",
+    "run": 2,
+    "log_sha256": "33ac6fb13bffc276425ace2c1128020e055c531afefab28beec9428367716746",
+    "contexts": 2,
+    "calls": 214492,
+    "executed_samples": 214492,
+    "inference_slot_fill": 1.0,
+    "ms_per_sample": {
+      "preproc": 0.003489514760457266,
+      "preproc-wait": 0.035945275348264735,
+      "provider": 2.112403739999627,
+      "metadata": 0.09073804151203774,
+      "release": 0.0001846642299013483
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n1_b1_tracker0",
+    "run": 3,
+    "log_sha256": "4de19ac7a4a4b0ad45367c9af10d9cb397f8bf1b734c2b3224143af8d281b95c",
+    "contexts": 2,
+    "calls": 205300,
+    "executed_samples": 205300,
+    "inference_slot_fill": 1.0,
+    "ms_per_sample": {
+      "preproc": 0.0034561471018022404,
+      "preproc-wait": 0.03671875791524598,
+      "provider": 2.1323170092547494,
+      "metadata": 0.09402867510959571,
+      "release": 0.0001738967364831953
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n4_b4_tracker0",
+    "run": 3,
+    "log_sha256": "364ca6a87d9f78374002d2ec3c76e175ffac9758b652a08437f3332787fa8ad9",
+    "contexts": 2,
+    "calls": 78560,
+    "executed_samples": 314177,
+    "inference_slot_fill": 0.999799516293279,
+    "ms_per_sample": {
+      "preproc": 0.0029147996193228656,
+      "preproc-wait": 0.02292516957001945,
+      "provider": 1.1030556055981182,
+      "metadata": 0.04463286936981383,
+      "release": 8.166097454619529e-05
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n8_b8_tracker0",
+    "run": 3,
+    "log_sha256": "fb40ae4761a2672506f1901b848fd8b54bf9e2b986583e6017a1229674cc2a0c",
+    "contexts": 2,
+    "calls": 40238,
+    "executed_samples": 321772,
+    "inference_slot_fill": 0.9995899398578458,
+    "ms_per_sample": {
+      "preproc": 0.00241498638787713,
+      "preproc-wait": 0.015162789179916213,
+      "provider": 0.7533996463334287,
+      "metadata": 0.030816469425555982,
+      "release": 4.8251557003095356e-05
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n4_b4_tracker1",
+    "run": 3,
+    "log_sha256": "0923fe3509054dcd05d172c404c679e386ebd7ca0d372a84e00d50bc770cb971",
+    "contexts": 2,
+    "calls": 73684,
+    "executed_samples": 294721,
+    "inference_slot_fill": 0.9999491069974485,
+    "ms_per_sample": {
+      "preproc": 0.0030653227968146144,
+      "preproc-wait": 0.017899376020032505,
+      "provider": 0.9260313109686789,
+      "metadata": 0.04578105733897483,
+      "release": 8.47954506126133e-05
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  },
+  {
+    "cell": "n16_b16_tracker0",
+    "run": 3,
+    "log_sha256": "30e51cda05678f9d044bfed728c563cd7402734ae6cec1d63f56578115422e1b",
+    "contexts": 2,
+    "calls": 75087,
+    "executed_samples": 300268,
+    "inference_slot_fill": 0.9997336423082558,
+    "ms_per_sample": {
+      "preproc": 0.0024751355455792825,
+      "preproc-wait": 0.021910340096180748,
+      "provider": 1.00545060412698,
+      "metadata": 0.04670101709139835,
+      "release": 8.10809010617182e-05
+    },
+    "scope": "Whole-process cumulative costs, including startup/discard/drain; concurrent costs overlap."
+  }
+]

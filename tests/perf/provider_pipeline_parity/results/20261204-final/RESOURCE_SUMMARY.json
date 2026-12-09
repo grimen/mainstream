@@ -1,0 +1,1396 @@
+{
+  "n8_b8_tracker0": {
+    "source_evidence_sha256": "14c301c065e8f4d15438bff3c6115698cac35d977f72676e752cd90930fe2798",
+    "source_resources_sha256": "3a01329555890ab78ac6541ebdb16af5cd2bb3a073b486df9663661988e39563",
+    "source_api_sha256": "fdebd128a1201e44f1be1f4a63524d612feea8822bff73ebf398585cc09b4634",
+    "measurement_seconds": 900,
+    "resource_summary": {
+      "samples": 900,
+      "coverage_complete": true,
+      "max_interval_us": 1047842,
+      "internal_import_event_buffer_counts": "unmeasured",
+      "rss_kib": {
+        "min": 1220476,
+        "max": 1273924,
+        "first_quintile_median": 1256288.0,
+        "last_quintile_median": 1273632.0
+      },
+      "vsz_kib": {
+        "min": 18786268,
+        "max": 18921436,
+        "first_quintile_median": 18847708.0,
+        "last_quintile_median": 18819036.0
+      },
+      "pinned_kib": {
+        "min": 0,
+        "max": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0
+      },
+      "locked_kib": {
+        "min": 0,
+        "max": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0
+      },
+      "fds": {
+        "min": 364,
+        "max": 364,
+        "first_quintile_median": 364.0,
+        "last_quintile_median": 364.0
+      },
+      "threads": {
+        "min": 410,
+        "max": 417,
+        "first_quintile_median": 410.0,
+        "last_quintile_median": 410.0
+      }
+    },
+    "bins": [
+      {
+        "start_seconds": 0,
+        "end_seconds": 100,
+        "rss_mib_median": 1218.916015625,
+        "samples": 100
+      },
+      {
+        "start_seconds": 100,
+        "end_seconds": 200,
+        "rss_mib_median": 1227.837890625,
+        "samples": 100
+      },
+      {
+        "start_seconds": 200,
+        "end_seconds": 300,
+        "rss_mib_median": 1237.5390625,
+        "samples": 100
+      },
+      {
+        "start_seconds": 300,
+        "end_seconds": 400,
+        "rss_mib_median": 1238.35546875,
+        "samples": 100
+      },
+      {
+        "start_seconds": 400,
+        "end_seconds": 500,
+        "rss_mib_median": 1238.7890625,
+        "samples": 100
+      },
+      {
+        "start_seconds": 500,
+        "end_seconds": 600,
+        "rss_mib_median": 1240.984375,
+        "samples": 100
+      },
+      {
+        "start_seconds": 600,
+        "end_seconds": 700,
+        "rss_mib_median": 1241.33984375,
+        "samples": 100
+      },
+      {
+        "start_seconds": 700,
+        "end_seconds": 800,
+        "rss_mib_median": 1243.6640625,
+        "samples": 100
+      },
+      {
+        "start_seconds": 800,
+        "end_seconds": 900,
+        "rss_mib_median": 1244.0234375,
+        "samples": 100
+      }
+    ],
+    "api_metrics": {
+      "glibc_heap.arena_bytes": {
+        "min": 686764032,
+        "max": 743510016,
+        "first": 686764032,
+        "last": 743510016,
+        "first_quintile_median": 736829440.0,
+        "last_quintile_median": 743510016.0,
+        "quintile_median_change": 6680576.0
+      },
+      "glibc_heap.free_bytes": {
+        "min": 237818928,
+        "max": 502311200,
+        "first": 270236656,
+        "last": 483881136,
+        "first_quintile_median": 341098016.0,
+        "last_quintile_median": 452684704.0,
+        "quintile_median_change": 111586688.0
+      },
+      "glibc_heap.in_use_bytes": {
+        "min": 240864096,
+        "max": 502520784,
+        "first": 416527376,
+        "last": 259628880,
+        "first_quintile_median": 390178112.0,
+        "last_quintile_median": 290788448.0,
+        "quintile_median_change": -99389664.0
+      },
+      "glibc_heap.mmap_bytes": {
+        "min": 72953856,
+        "max": 72953856,
+        "first": 72953856,
+        "last": 72953856,
+        "first_quintile_median": 72953856.0,
+        "last_quintile_median": 72953856.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_device.created": {
+        "min": 2418,
+        "max": 180766,
+        "first": 2418,
+        "last": 180766,
+        "first_quintile_median": 23488.5,
+        "last_quintile_median": 167226.0,
+        "quintile_median_change": 143737.5
+      },
+      "hip_device.live": {
+        "min": 603,
+        "max": 635,
+        "first": 612,
+        "last": 604,
+        "first_quintile_median": 613.0,
+        "last_quintile_median": 605.0,
+        "quintile_median_change": -8.0
+      },
+      "hip_device.released": {
+        "min": 1806,
+        "max": 180162,
+        "first": 1806,
+        "last": 180162,
+        "first_quintile_median": 22876.0,
+        "last_quintile_median": 166620.5,
+        "quintile_median_change": 143744.5
+      },
+      "hip_device.units": {
+        "min": 1143110732,
+        "max": 1273747532,
+        "first": 1202208332,
+        "last": 1155552332,
+        "first_quintile_median": 1199097932.0,
+        "last_quintile_median": 1180435532.0,
+        "quintile_median_change": -18662400.0
+      },
+      "hip_events.created": {
+        "min": 10,
+        "max": 10,
+        "first": 10,
+        "last": 10,
+        "first_quintile_median": 10.0,
+        "last_quintile_median": 10.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_events.live": {
+        "min": 10,
+        "max": 10,
+        "first": 10,
+        "last": 10,
+        "first_quintile_median": 10.0,
+        "last_quintile_median": 10.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_events.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_events.units": {
+        "min": 10,
+        "max": 10,
+        "first": 10,
+        "last": 10,
+        "first_quintile_median": 10.0,
+        "last_quintile_median": 10.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_execs.created": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_execs.live": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_execs.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_execs.units": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_external.created": {
+        "min": 80,
+        "max": 80,
+        "first": 80,
+        "last": 80,
+        "first_quintile_median": 80.0,
+        "last_quintile_median": 80.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_external.live": {
+        "min": 80,
+        "max": 80,
+        "first": 80,
+        "last": 80,
+        "first_quintile_median": 80.0,
+        "last_quintile_median": 80.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_external.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_external.units": {
+        "min": 80,
+        "max": 80,
+        "first": 80,
+        "last": 80,
+        "first_quintile_median": 80.0,
+        "last_quintile_median": 80.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_graphs.created": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_graphs.live": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_graphs.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_graphs.units": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_host.created": {
+        "min": 4,
+        "max": 4,
+        "first": 4,
+        "last": 4,
+        "first_quintile_median": 4.0,
+        "last_quintile_median": 4.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_host.live": {
+        "min": 4,
+        "max": 4,
+        "first": 4,
+        "last": 4,
+        "first_quintile_median": 4.0,
+        "last_quintile_median": 4.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_host.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_host.units": {
+        "min": 3763272,
+        "max": 3763272,
+        "first": 3763272,
+        "last": 3763272,
+        "first_quintile_median": 3763272.0,
+        "last_quintile_median": 3763272.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_mappings.created": {
+        "min": 160,
+        "max": 160,
+        "first": 160,
+        "last": 160,
+        "first_quintile_median": 160.0,
+        "last_quintile_median": 160.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_mappings.live": {
+        "min": 160,
+        "max": 160,
+        "first": 160,
+        "last": 160,
+        "first_quintile_median": 160.0,
+        "last_quintile_median": 160.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_mappings.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_mappings.units": {
+        "min": 160,
+        "max": 160,
+        "first": 160,
+        "last": 160,
+        "first_quintile_median": 160.0,
+        "last_quintile_median": 160.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_registered_host.created": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_registered_host.live": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_registered_host.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_registered_host.units": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_streams.created": {
+        "min": 12,
+        "max": 12,
+        "first": 12,
+        "last": 12,
+        "first_quintile_median": 12.0,
+        "last_quintile_median": 12.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_streams.live": {
+        "min": 12,
+        "max": 12,
+        "first": 12,
+        "last": 12,
+        "first_quintile_median": 12.0,
+        "last_quintile_median": 12.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_streams.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_streams.units": {
+        "min": 12,
+        "max": 12,
+        "first": 12,
+        "last": 12,
+        "first_quintile_median": 12.0,
+        "last_quintile_median": 12.0,
+        "quintile_median_change": 0.0
+      },
+      "va_buffers.created": {
+        "min": 47264,
+        "max": 3880264,
+        "first": 47264,
+        "last": 3880264,
+        "first_quintile_median": 420534.0,
+        "last_quintile_median": 3482052.0,
+        "quintile_median_change": 3061518.0
+      },
+      "va_buffers.live": {
+        "min": 8,
+        "max": 24,
+        "first": 8,
+        "last": 8,
+        "first_quintile_median": 8.0,
+        "last_quintile_median": 8.0,
+        "quintile_median_change": 0.0
+      },
+      "va_buffers.released": {
+        "min": 47256,
+        "max": 3880256,
+        "first": 47256,
+        "last": 3880256,
+        "first_quintile_median": 420522.0,
+        "last_quintile_median": 3482032.0,
+        "quintile_median_change": 3061510.0
+      },
+      "va_buffers.units": {
+        "min": 1792,
+        "max": 141359,
+        "first": 1792,
+        "last": 1792,
+        "first_quintile_median": 1792.0,
+        "last_quintile_median": 1792.0,
+        "quintile_median_change": 0.0
+      },
+      "va_configs.created": {
+        "min": 95,
+        "max": 95,
+        "first": 95,
+        "last": 95,
+        "first_quintile_median": 95.0,
+        "last_quintile_median": 95.0,
+        "quintile_median_change": 0.0
+      },
+      "va_configs.live": {
+        "min": 16,
+        "max": 16,
+        "first": 16,
+        "last": 16,
+        "first_quintile_median": 16.0,
+        "last_quintile_median": 16.0,
+        "quintile_median_change": 0.0
+      },
+      "va_configs.released": {
+        "min": 79,
+        "max": 79,
+        "first": 79,
+        "last": 79,
+        "first_quintile_median": 79.0,
+        "last_quintile_median": 79.0,
+        "quintile_median_change": 0.0
+      },
+      "va_configs.units": {
+        "min": 16,
+        "max": 16,
+        "first": 16,
+        "last": 16,
+        "first_quintile_median": 16.0,
+        "last_quintile_median": 16.0,
+        "quintile_median_change": 0.0
+      },
+      "va_contexts.created": {
+        "min": 18,
+        "max": 18,
+        "first": 18,
+        "last": 18,
+        "first_quintile_median": 18.0,
+        "last_quintile_median": 18.0,
+        "quintile_median_change": 0.0
+      },
+      "va_contexts.live": {
+        "min": 16,
+        "max": 16,
+        "first": 16,
+        "last": 16,
+        "first_quintile_median": 16.0,
+        "last_quintile_median": 16.0,
+        "quintile_median_change": 0.0
+      },
+      "va_contexts.released": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "va_contexts.units": {
+        "min": 16,
+        "max": 16,
+        "first": 16,
+        "last": 16,
+        "first_quintile_median": 16.0,
+        "last_quintile_median": 16.0,
+        "quintile_median_change": 0.0
+      },
+      "va_surfaces.created": {
+        "min": 394,
+        "max": 394,
+        "first": 394,
+        "last": 394,
+        "first_quintile_median": 394.0,
+        "last_quintile_median": 394.0,
+        "quintile_median_change": 0.0
+      },
+      "va_surfaces.live": {
+        "min": 160,
+        "max": 160,
+        "first": 160,
+        "last": 160,
+        "first_quintile_median": 160.0,
+        "last_quintile_median": 160.0,
+        "quintile_median_change": 0.0
+      },
+      "va_surfaces.released": {
+        "min": 234,
+        "max": 234,
+        "first": 234,
+        "last": 234,
+        "first_quintile_median": 234.0,
+        "last_quintile_median": 234.0,
+        "quintile_median_change": 0.0
+      },
+      "va_surfaces.units": {
+        "min": 160,
+        "max": 160,
+        "first": 160,
+        "last": 160,
+        "first_quintile_median": 160.0,
+        "last_quintile_median": 160.0,
+        "quintile_median_change": 0.0
+      }
+    },
+    "final_api_counts": {
+      "hip_device": {
+        "created": 180799,
+        "released": 180799,
+        "live": 0,
+        "units": 0
+      },
+      "hip_host": {
+        "created": 4,
+        "released": 4,
+        "live": 0,
+        "units": 0
+      },
+      "hip_events": {
+        "created": 10,
+        "released": 10,
+        "live": 0,
+        "units": 0
+      },
+      "hip_streams": {
+        "created": 12,
+        "released": 12,
+        "live": 0,
+        "units": 0
+      },
+      "hip_graphs": {
+        "created": 2,
+        "released": 2,
+        "live": 0,
+        "units": 0
+      },
+      "hip_execs": {
+        "created": 2,
+        "released": 2,
+        "live": 0,
+        "units": 0
+      },
+      "hip_external": {
+        "created": 80,
+        "released": 80,
+        "live": 0,
+        "units": 0
+      },
+      "hip_mappings": {
+        "created": 160,
+        "released": 160,
+        "live": 0,
+        "units": 0
+      },
+      "surfaces": {
+        "created": 0,
+        "released": 0,
+        "live": 0,
+        "units": 0
+      },
+      "va_surfaces": {
+        "created": 394,
+        "released": 394,
+        "live": 0,
+        "units": 0
+      },
+      "va_contexts": {
+        "created": 18,
+        "released": 18,
+        "live": 0,
+        "units": 0
+      },
+      "va_configs": {
+        "created": 95,
+        "released": 95,
+        "live": 0,
+        "units": 0
+      },
+      "va_buffers": {
+        "created": 3884892,
+        "released": 3884892,
+        "live": 0,
+        "units": 0
+      },
+      "hip_registered_host": {
+        "created": 0,
+        "released": 0,
+        "live": 0,
+        "units": 0
+      }
+    },
+    "interpretation": "Visible handles and private pinned storage stay constant; process RSS rises slowly within the observed window."
+  },
+  "n16_b16_tracker0": {
+    "source_evidence_sha256": "754cd2a29edcba68215fd31a3bae51315e4ca586aa01cb614fe62e631bd6faed",
+    "source_resources_sha256": "d46fa7c32b7a62e35285be05420263cb922526f1b96211c97f4bec495c7e1754",
+    "source_api_sha256": "03c3f9f5ec66ab947300208a4b4debf9cd1968e1286bf8833ad0d29b0eb0cdc3",
+    "measurement_seconds": 900,
+    "resource_summary": {
+      "samples": 900,
+      "coverage_complete": true,
+      "max_interval_us": 1122622,
+      "internal_import_event_buffer_counts": "unmeasured",
+      "rss_kib": {
+        "min": 1310680,
+        "max": 1505948,
+        "first_quintile_median": 1347914.0,
+        "last_quintile_median": 1431412.0
+      },
+      "vsz_kib": {
+        "min": 22288448,
+        "max": 24532700,
+        "first_quintile_median": 22429760.0,
+        "last_quintile_median": 23106414.0
+      },
+      "pinned_kib": {
+        "min": 0,
+        "max": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0
+      },
+      "locked_kib": {
+        "min": 0,
+        "max": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0
+      },
+      "fds": {
+        "min": 716,
+        "max": 716,
+        "first_quintile_median": 716.0,
+        "last_quintile_median": 716.0
+      },
+      "threads": {
+        "min": 817,
+        "max": 824,
+        "first_quintile_median": 817.0,
+        "last_quintile_median": 817.0
+      }
+    },
+    "bins": [
+      {
+        "start_seconds": 0,
+        "end_seconds": 100,
+        "rss_mib_median": 1309.408203125,
+        "samples": 100
+      },
+      {
+        "start_seconds": 100,
+        "end_seconds": 200,
+        "rss_mib_median": 1321.658203125,
+        "samples": 100
+      },
+      {
+        "start_seconds": 200,
+        "end_seconds": 300,
+        "rss_mib_median": 1329.43359375,
+        "samples": 100
+      },
+      {
+        "start_seconds": 300,
+        "end_seconds": 400,
+        "rss_mib_median": 1330.15625,
+        "samples": 100
+      },
+      {
+        "start_seconds": 400,
+        "end_seconds": 500,
+        "rss_mib_median": 1334.265625,
+        "samples": 100
+      },
+      {
+        "start_seconds": 500,
+        "end_seconds": 600,
+        "rss_mib_median": 1337.23828125,
+        "samples": 100
+      },
+      {
+        "start_seconds": 600,
+        "end_seconds": 700,
+        "rss_mib_median": 1354.091796875,
+        "samples": 100
+      },
+      {
+        "start_seconds": 700,
+        "end_seconds": 800,
+        "rss_mib_median": 1370.45703125,
+        "samples": 100
+      },
+      {
+        "start_seconds": 800,
+        "end_seconds": 900,
+        "rss_mib_median": 1459.8046875,
+        "samples": 100
+      }
+    ],
+    "api_metrics": {
+      "glibc_heap.arena_bytes": {
+        "min": 651608064,
+        "max": 1548292096,
+        "first": 651608064,
+        "last": 1542549504,
+        "first_quintile_median": 762150912.0,
+        "last_quintile_median": 1120161792.0,
+        "quintile_median_change": 358010880.0
+      },
+      "glibc_heap.free_bytes": {
+        "min": 182920448,
+        "max": 576482000,
+        "first": 322227456,
+        "last": 218436016,
+        "first_quintile_median": 371833952.0,
+        "last_quintile_median": 298456424.0,
+        "quintile_median_change": -73377528.0
+      },
+      "glibc_heap.in_use_bytes": {
+        "min": 306354480,
+        "max": 1352956672,
+        "first": 329380608,
+        "last": 1324113488,
+        "first_quintile_median": 362868400.0,
+        "last_quintile_median": 881033256.0,
+        "quintile_median_change": 518164856.0
+      },
+      "glibc_heap.mmap_bytes": {
+        "min": 73150464,
+        "max": 73150464,
+        "first": 73150464,
+        "last": 73150464,
+        "first_quintile_median": 73150464.0,
+        "last_quintile_median": 73150464.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_device.created": {
+        "min": 1231,
+        "max": 120179,
+        "first": 1231,
+        "last": 120179,
+        "first_quintile_median": 7499.0,
+        "last_quintile_median": 60992.0,
+        "quintile_median_change": 53493.0
+      },
+      "hip_device.live": {
+        "min": 594,
+        "max": 886,
+        "first": 594,
+        "last": 880,
+        "first_quintile_median": 626.0,
+        "last_quintile_median": 737.0,
+        "quintile_median_change": 111.0
+      },
+      "hip_device.released": {
+        "min": 637,
+        "max": 119299,
+        "first": 637,
+        "last": 119299,
+        "first_quintile_median": 6873.5,
+        "last_quintile_median": 60255.0,
+        "quintile_median_change": 53381.5
+      },
+      "hip_device.units": {
+        "min": 812243500,
+        "max": 1767136300,
+        "first": 858899500,
+        "last": 1748473900,
+        "first_quintile_median": 921107500.0,
+        "last_quintile_median": 1303686700.0,
+        "quintile_median_change": 382579200.0
+      },
+      "hip_events.created": {
+        "min": 10,
+        "max": 10,
+        "first": 10,
+        "last": 10,
+        "first_quintile_median": 10.0,
+        "last_quintile_median": 10.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_events.live": {
+        "min": 10,
+        "max": 10,
+        "first": 10,
+        "last": 10,
+        "first_quintile_median": 10.0,
+        "last_quintile_median": 10.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_events.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_events.units": {
+        "min": 10,
+        "max": 10,
+        "first": 10,
+        "last": 10,
+        "first_quintile_median": 10.0,
+        "last_quintile_median": 10.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_execs.created": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_execs.live": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_execs.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_execs.units": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_external.created": {
+        "min": 160,
+        "max": 160,
+        "first": 160,
+        "last": 160,
+        "first_quintile_median": 160.0,
+        "last_quintile_median": 160.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_external.live": {
+        "min": 160,
+        "max": 160,
+        "first": 160,
+        "last": 160,
+        "first_quintile_median": 160.0,
+        "last_quintile_median": 160.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_external.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_external.units": {
+        "min": 160,
+        "max": 160,
+        "first": 160,
+        "last": 160,
+        "first_quintile_median": 160.0,
+        "last_quintile_median": 160.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_graphs.created": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_graphs.live": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_graphs.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_graphs.units": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_host.created": {
+        "min": 4,
+        "max": 4,
+        "first": 4,
+        "last": 4,
+        "first_quintile_median": 4.0,
+        "last_quintile_median": 4.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_host.live": {
+        "min": 4,
+        "max": 4,
+        "first": 4,
+        "last": 4,
+        "first_quintile_median": 4.0,
+        "last_quintile_median": 4.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_host.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_host.units": {
+        "min": 1881640,
+        "max": 1881640,
+        "first": 1881640,
+        "last": 1881640,
+        "first_quintile_median": 1881640.0,
+        "last_quintile_median": 1881640.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_mappings.created": {
+        "min": 320,
+        "max": 320,
+        "first": 320,
+        "last": 320,
+        "first_quintile_median": 320.0,
+        "last_quintile_median": 320.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_mappings.live": {
+        "min": 320,
+        "max": 320,
+        "first": 320,
+        "last": 320,
+        "first_quintile_median": 320.0,
+        "last_quintile_median": 320.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_mappings.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_mappings.units": {
+        "min": 320,
+        "max": 320,
+        "first": 320,
+        "last": 320,
+        "first_quintile_median": 320.0,
+        "last_quintile_median": 320.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_registered_host.created": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_registered_host.live": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_registered_host.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_registered_host.units": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_streams.created": {
+        "min": 20,
+        "max": 20,
+        "first": 20,
+        "last": 20,
+        "first_quintile_median": 20.0,
+        "last_quintile_median": 20.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_streams.live": {
+        "min": 20,
+        "max": 20,
+        "first": 20,
+        "last": 20,
+        "first_quintile_median": 20.0,
+        "last_quintile_median": 20.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_streams.released": {
+        "min": 0,
+        "max": 0,
+        "first": 0,
+        "last": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0,
+        "quintile_median_change": 0.0
+      },
+      "hip_streams.units": {
+        "min": 20,
+        "max": 20,
+        "first": 20,
+        "last": 20,
+        "first_quintile_median": 20.0,
+        "last_quintile_median": 20.0,
+        "quintile_median_change": 0.0
+      },
+      "va_buffers.created": {
+        "min": 40352,
+        "max": 3775160,
+        "first": 40352,
+        "last": 3775160,
+        "first_quintile_median": 421710.0,
+        "last_quintile_median": 3427946.0,
+        "quintile_median_change": 3006236.0
+      },
+      "va_buffers.live": {
+        "min": 16,
+        "max": 39,
+        "first": 20,
+        "last": 16,
+        "first_quintile_median": 16.0,
+        "last_quintile_median": 16.0,
+        "quintile_median_change": 0.0
+      },
+      "va_buffers.released": {
+        "min": 40332,
+        "max": 3775144,
+        "first": 40332,
+        "last": 3775144,
+        "first_quintile_median": 421692.0,
+        "last_quintile_median": 3427928.0,
+        "quintile_median_change": 3006236.0
+      },
+      "va_buffers.units": {
+        "min": 3584,
+        "max": 179262,
+        "first": 40429,
+        "last": 3584,
+        "first_quintile_median": 3584.0,
+        "last_quintile_median": 3584.0,
+        "quintile_median_change": 0.0
+      },
+      "va_configs.created": {
+        "min": 111,
+        "max": 111,
+        "first": 111,
+        "last": 111,
+        "first_quintile_median": 111.0,
+        "last_quintile_median": 111.0,
+        "quintile_median_change": 0.0
+      },
+      "va_configs.live": {
+        "min": 32,
+        "max": 32,
+        "first": 32,
+        "last": 32,
+        "first_quintile_median": 32.0,
+        "last_quintile_median": 32.0,
+        "quintile_median_change": 0.0
+      },
+      "va_configs.released": {
+        "min": 79,
+        "max": 79,
+        "first": 79,
+        "last": 79,
+        "first_quintile_median": 79.0,
+        "last_quintile_median": 79.0,
+        "quintile_median_change": 0.0
+      },
+      "va_configs.units": {
+        "min": 32,
+        "max": 32,
+        "first": 32,
+        "last": 32,
+        "first_quintile_median": 32.0,
+        "last_quintile_median": 32.0,
+        "quintile_median_change": 0.0
+      },
+      "va_contexts.created": {
+        "min": 34,
+        "max": 34,
+        "first": 34,
+        "last": 34,
+        "first_quintile_median": 34.0,
+        "last_quintile_median": 34.0,
+        "quintile_median_change": 0.0
+      },
+      "va_contexts.live": {
+        "min": 32,
+        "max": 32,
+        "first": 32,
+        "last": 32,
+        "first_quintile_median": 32.0,
+        "last_quintile_median": 32.0,
+        "quintile_median_change": 0.0
+      },
+      "va_contexts.released": {
+        "min": 2,
+        "max": 2,
+        "first": 2,
+        "last": 2,
+        "first_quintile_median": 2.0,
+        "last_quintile_median": 2.0,
+        "quintile_median_change": 0.0
+      },
+      "va_contexts.units": {
+        "min": 32,
+        "max": 32,
+        "first": 32,
+        "last": 32,
+        "first_quintile_median": 32.0,
+        "last_quintile_median": 32.0,
+        "quintile_median_change": 0.0
+      },
+      "va_surfaces.created": {
+        "min": 642,
+        "max": 642,
+        "first": 642,
+        "last": 642,
+        "first_quintile_median": 642.0,
+        "last_quintile_median": 642.0,
+        "quintile_median_change": 0.0
+      },
+      "va_surfaces.live": {
+        "min": 320,
+        "max": 320,
+        "first": 320,
+        "last": 320,
+        "first_quintile_median": 320.0,
+        "last_quintile_median": 320.0,
+        "quintile_median_change": 0.0
+      },
+      "va_surfaces.released": {
+        "min": 322,
+        "max": 322,
+        "first": 322,
+        "last": 322,
+        "first_quintile_median": 322.0,
+        "last_quintile_median": 322.0,
+        "quintile_median_change": 0.0
+      },
+      "va_surfaces.units": {
+        "min": 320,
+        "max": 320,
+        "first": 320,
+        "last": 320,
+        "first_quintile_median": 320.0,
+        "last_quintile_median": 320.0,
+        "quintile_median_change": 0.0
+      }
+    },
+    "final_api_counts": {
+      "hip_device": {
+        "created": 120455,
+        "released": 120455,
+        "live": 0,
+        "units": 0
+      },
+      "hip_host": {
+        "created": 4,
+        "released": 4,
+        "live": 0,
+        "units": 0
+      },
+      "hip_events": {
+        "created": 10,
+        "released": 10,
+        "live": 0,
+        "units": 0
+      },
+      "hip_streams": {
+        "created": 20,
+        "released": 20,
+        "live": 0,
+        "units": 0
+      },
+      "hip_graphs": {
+        "created": 2,
+        "released": 2,
+        "live": 0,
+        "units": 0
+      },
+      "hip_execs": {
+        "created": 2,
+        "released": 2,
+        "live": 0,
+        "units": 0
+      },
+      "hip_external": {
+        "created": 160,
+        "released": 160,
+        "live": 0,
+        "units": 0
+      },
+      "hip_mappings": {
+        "created": 320,
+        "released": 320,
+        "live": 0,
+        "units": 0
+      },
+      "surfaces": {
+        "created": 0,
+        "released": 0,
+        "live": 0,
+        "units": 0
+      },
+      "va_surfaces": {
+        "created": 642,
+        "released": 642,
+        "live": 0,
+        "units": 0
+      },
+      "va_contexts": {
+        "created": 34,
+        "released": 34,
+        "live": 0,
+        "units": 0
+      },
+      "va_configs": {
+        "created": 111,
+        "released": 111,
+        "live": 0,
+        "units": 0
+      },
+      "va_buffers": {
+        "created": 3778256,
+        "released": 3778256,
+        "live": 0,
+        "units": 0
+      },
+      "hip_registered_host": {
+        "created": 0,
+        "released": 0,
+        "live": 0,
+        "units": 0
+      }
+    },
+    "interpretation": "Balanced teardown and constant private pinned/stream/import scopes. Total N16 device allocations and RSS still grow late; a streaming bound is unproven."
+  }
+}
