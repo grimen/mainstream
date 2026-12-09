@@ -1,0 +1,68 @@
+{
+  "kind": "short diagnostics; sustained parity acceptance incomplete",
+  "pipeline_runs": [
+    {
+      "cell": "n4_b4_tracker0",
+      "mode": "b4_overlap",
+      "fps": 704.375,
+      "valid": true,
+      "stable_samples": 32
+    },
+    {
+      "cell": "n4_b4_tracker0",
+      "mode": "b4_sync",
+      "fps": 519.7647058823529,
+      "valid": true,
+      "stable_samples": 34
+    },
+    {
+      "cell": "n1_b1_tracker0",
+      "mode": "b1_overlap",
+      "fps": 339.42424242424244,
+      "valid": true,
+      "stable_samples": 33
+    },
+    {
+      "cell": "n1_b1_tracker0",
+      "mode": "b1_sync",
+      "fps": 263.5882352941176,
+      "valid": true,
+      "stable_samples": 34
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "mode": "b8_sync",
+      "fps": 483.29411764705884,
+      "valid": true,
+      "stable_samples": 34
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "mode": "b4_iou_overlap",
+      "fps": 717.939393939394,
+      "valid": true,
+      "stable_samples": 33
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "mode": "n16_full_mux",
+      "fps": 146.8235294117647,
+      "valid": true,
+      "stable_samples": 34
+    }
+  ],
+  "b8_comparison": {
+    "0": {
+      "fps": 493.1764705882353,
+      "min": 480.47058823529414,
+      "max": 503.29411764705884,
+      "valid_runs": 3
+    },
+    "1": {
+      "fps": 584.7272727272727,
+      "min": 580.8484848484849,
+      "max": 599.5151515151515,
+      "valid_runs": 3
+    }
+  }
+}

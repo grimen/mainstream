@@ -1,0 +1,97 @@
+[
+  {
+    "path": "resource-observer-native-smoke/api-resources.jsonl",
+    "bytes": 10084,
+    "sha256": "351807998ab20adfa64af2e4f749d690d1abb7e0bdeceded5626af728be08b4f"
+  },
+  {
+    "path": "resource-observer-native-smoke/pgie.txt",
+    "bytes": 905,
+    "sha256": "19f84d5a4a02a313f409a66cda4b99263ecc246b7c85c512b1f3fcb16d59ad93"
+  },
+  {
+    "path": "resource-observer-native-smoke/run.log",
+    "bytes": 1050,
+    "sha256": "85f23ab6fa0b390ec071abf586449c723d834832d4315dc9d3ce96c3c8d8d3ab"
+  },
+  {
+    "path": "resource-observer-native-smoke/smoke.json",
+    "bytes": 3789,
+    "sha256": "8b7478ecbf5105eca316152937188669211c3723c9686efac40a08a56df6805f"
+  },
+  {
+    "path": "sources/resource_observer_eb010ab8.c",
+    "bytes": 22123,
+    "sha256": "fa3a839cc02d06e46f2e145aec8b3027465a1e81ebb90e12f79554e56e3d0cea"
+  },
+  {
+    "path": "drivers/resource_observer_smoke.py",
+    "bytes": 3247,
+    "sha256": "cd1d91e0a740aafd08ce42bbf4be349a25565eb792264f93e9899cb9c0f48535"
+  },
+  {
+    "path": "resource-observer-native-smoke-r2/api-resources.jsonl",
+    "bytes": 3244,
+    "sha256": "062a295695d9753ddf9c7a0126b7a55153041e49cc24ad3bfaf7e97969770c2d"
+  },
+  {
+    "path": "resource-observer-native-smoke-r2/pgie.txt",
+    "bytes": 908,
+    "sha256": "edac15624613d5fce2fef860860405adeb7eb130817f7e6e66da240b97b10f13"
+  },
+  {
+    "path": "resource-observer-native-smoke-r2/run.log",
+    "bytes": 884,
+    "sha256": "7c2d50b51753f667ce11040dbf58c99f3c5dcb90edfc2b555364450a7d2b10e2"
+  },
+  {
+    "path": "resource-observer-native-smoke-r2/smoke.json",
+    "bytes": 3747,
+    "sha256": "70d7eb31187a8f06056275d6ed54ad997ca1ed422f296d5965d51b545d0d4f61"
+  },
+  {
+    "path": "sources/resource_observer_fba6882d.c",
+    "bytes": 24447,
+    "sha256": "caef6912cfb92aea668861c001165ae54f265c7d72bc0a65e36d549cf5550d8c"
+  },
+  {
+    "path": "drivers/resource_observer_smoke_r2.py",
+    "bytes": 3250,
+    "sha256": "d8d1189924ffd19d7b368bca2cd0ee182ad1aa7cbdbdaf2238a5af2aa451e363"
+  },
+  {
+    "path": "resource-observer-native-smoke-r3/api-resources.jsonl",
+    "bytes": 17147,
+    "sha256": "336f1b2f1a6ec9d41c76041ab9b29f80930529c253d1b5037a56f5eae332ddec"
+  },
+  {
+    "path": "resource-observer-native-smoke-r3/pgie.txt",
+    "bytes": 908,
+    "sha256": "55fe1942a0a3ccc50a4d272455cb7b9ef54feed4a71fa13dc5badcc8eec01348"
+  },
+  {
+    "path": "resource-observer-native-smoke-r3/run.csv",
+    "bytes": 57220,
+    "sha256": "c6d8d3311fbaba35ae05ea5644dbafa38524c785f7774c470267a15dddcb75b9"
+  },
+  {
+    "path": "resource-observer-native-smoke-r3/run.log",
+    "bytes": 2226,
+    "sha256": "83a4d9e2e1b1440e1fb1bf0e24ba0ccf91ac2b5059b82969417d08bbfc1d6903"
+  },
+  {
+    "path": "resource-observer-native-smoke-r3/smoke.json",
+    "bytes": 4513,
+    "sha256": "5aa11021365082fba985802b5d3a68871a0d2d6ac3fb3b1d0bc7c7653dc2fad6"
+  },
+  {
+    "path": "sources/resource_observer_452c1bb8.c",
+    "bytes": 24868,
+    "sha256": "39b4cf6523f72e5a1ff17337708d38bcb2a3a3d2b4920895e0dc51cf0e442890"
+  },
+  {
+    "path": "drivers/resource_observer_smoke_r3.py",
+    "bytes": 3446,
+    "sha256": "2b7635a8d8ae1a6e0be51ef26b81436528d62d286de301f65ecca9e3eb071023"
+  }
+]

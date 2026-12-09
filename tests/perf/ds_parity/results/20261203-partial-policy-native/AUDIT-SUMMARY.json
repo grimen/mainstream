@@ -1,0 +1,59 @@
+{
+  "valid": true,
+  "failures": [],
+  "formal_infer_fps": null,
+  "scope": "Separate actual-size versus padded capacity-four diagnostic; no production policy change or formal parity metric",
+  "summary": {
+    "1": {
+      "actual_batch": {
+        "median_useful_fps": 658.301007,
+        "min_useful_fps": 657.134762,
+        "max_useful_fps": 667.601703
+      },
+      "fixed_capacity": {
+        "median_useful_fps": 310.947574,
+        "min_useful_fps": 308.591919,
+        "max_useful_fps": 312.245336
+      }
+    },
+    "2": {
+      "actual_batch": {
+        "median_useful_fps": 996.148401,
+        "min_useful_fps": 992.403107,
+        "max_useful_fps": 1012.389879
+      },
+      "fixed_capacity": {
+        "median_useful_fps": 611.32866,
+        "min_useful_fps": 611.225326,
+        "max_useful_fps": 617.0289
+      }
+    },
+    "3": {
+      "actual_batch": {
+        "median_useful_fps": 1185.833071,
+        "min_useful_fps": 1175.552732,
+        "max_useful_fps": 1187.394844
+      },
+      "fixed_capacity": {
+        "median_useful_fps": 928.815136,
+        "min_useful_fps": 924.360237,
+        "max_useful_fps": 933.421506
+      }
+    },
+    "4": {
+      "actual_batch": {
+        "median_useful_fps": 1259.320462,
+        "min_useful_fps": 1248.056089,
+        "max_useful_fps": 1259.963179
+      },
+      "fixed_capacity": {
+        "median_useful_fps": 1255.098982,
+        "min_useful_fps": 1248.929921,
+        "max_useful_fps": 1256.631179
+      }
+    }
+  },
+  "diagnostic_sha256": "1e1cbd6fa29a34501e96e0ef5aa0add1f3af4d050995c24110a1639290d53dd0",
+  "package_sha256": "c8a0b0678a61e8bcc61cc761d1743756546c3418baabdff0d0da4ced9e4a6722",
+  "audit_source_sha256": "3bf9dc7893d7aae09e79749f6ff0e7c72a41aa8eba65a98c5aba663bde68d22c"
+}

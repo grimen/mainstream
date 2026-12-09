@@ -1,0 +1,267 @@
+[
+  {
+    "path": "nvidia/build.log",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "nvidia/diagnostic.json",
+    "bytes": 103177,
+    "sha256": "e776ff54a825616739f0d3c93f232371a3a3685b4f164789c6292bde0b4db078"
+  },
+  {
+    "path": "nvidia/nvidia/n16_b16_tracker0/finite.execution.json",
+    "bytes": 2907,
+    "sha256": "aa658c92d01721f4a88dee5b4f8b9de8d5f16c9501db8439da774931fdfd2742"
+  },
+  {
+    "path": "nvidia/nvidia/n16_b16_tracker0/finite.log",
+    "bytes": 33359,
+    "sha256": "8d0f2f7ff60084d5dc7eb6eb84dbbaa2fdaed36f9eaca7ec54554da4f331f837"
+  },
+  {
+    "path": "nvidia/nvidia/n16_b16_tracker0/finite.resources.jsonl",
+    "bytes": 1155,
+    "sha256": "9e260e8f50b9c49e9c96f48958cd0833b47e3865c6abe6ae9d949cf4497a3214"
+  },
+  {
+    "path": "nvidia/nvidia/n16_b16_tracker0/finite.telemetry.jsonl",
+    "bytes": 1759,
+    "sha256": "0a9cda45439e8056e31351ddfbeeb66a7b5aff945061357731ed0c3c1defcf62"
+  },
+  {
+    "path": "nvidia/nvidia/n16_b16_tracker0/pgie.txt",
+    "bytes": 612,
+    "sha256": "c5d2521c76d6a17d73a937d71ff134a73d3f0997dbef27c9d1d63ddbb916c5e4"
+  },
+  {
+    "path": "nvidia/nvidia/n1_b1_tracker0/finite.execution.json",
+    "bytes": 2894,
+    "sha256": "be5a1a7c67709cbc27fa1981d817a3843d892bac92f67eaff8cf4d809cdfe366"
+  },
+  {
+    "path": "nvidia/nvidia/n1_b1_tracker0/finite.log",
+    "bytes": 8212,
+    "sha256": "9009b21edc6b8e9cb690fb22848a902b0270371345ad60f0f8e3d27d4b55963e"
+  },
+  {
+    "path": "nvidia/nvidia/n1_b1_tracker0/finite.resources.jsonl",
+    "bytes": 923,
+    "sha256": "3a4c56a5374343bc3645abf554ef78613824545a57ade1cc69dc74fcef2a6536"
+  },
+  {
+    "path": "nvidia/nvidia/n1_b1_tracker0/finite.telemetry.jsonl",
+    "bytes": 1400,
+    "sha256": "9454135a22f6b1c47842d2c33f033ab6fb59938f779bdd0122df7d21937b4eb6"
+  },
+  {
+    "path": "nvidia/nvidia/n1_b1_tracker0/pgie.txt",
+    "bytes": 609,
+    "sha256": "48268479d5d1395326fdd625f0d0c523d1b17112d52c5560522cd509af754b5d"
+  },
+  {
+    "path": "nvidia/nvidia/n4_b4_tracker0/finite.execution.json",
+    "bytes": 2894,
+    "sha256": "ee89dacae846ba7da7eca249b63320e026ddd2faae5af9a7a836fbbb305fdb40"
+  },
+  {
+    "path": "nvidia/nvidia/n4_b4_tracker0/finite.log",
+    "bytes": 11144,
+    "sha256": "77b5aa6e6bbb885b9d30fe965a51dd92260be020759cdf99f5211248e24b44f9"
+  },
+  {
+    "path": "nvidia/nvidia/n4_b4_tracker0/finite.resources.jsonl",
+    "bytes": 691,
+    "sha256": "76b268a8bc290692f8aa8f64805d6e7e6b9662ba758bb7fbd5af8eaf260a233a"
+  },
+  {
+    "path": "nvidia/nvidia/n4_b4_tracker0/finite.telemetry.jsonl",
+    "bytes": 1049,
+    "sha256": "a2defb6ce89fba7d713213cf4412ee19d9cc116dad3537dcea25b71f2cb94186"
+  },
+  {
+    "path": "nvidia/nvidia/n4_b4_tracker0/pgie.txt",
+    "bytes": 609,
+    "sha256": "ba2b2c66649c2103ba37dda055449f23ae719751f9eb53ed7db366e2065b7e4c"
+  },
+  {
+    "path": "nvidia/nvidia/n4_b4_tracker1/finite.execution.json",
+    "bytes": 2894,
+    "sha256": "f55557288d7261cb216f4773e67c1cb0ccbae362828964fb224653d4a3bcd874"
+  },
+  {
+    "path": "nvidia/nvidia/n4_b4_tracker1/finite.log",
+    "bytes": 11569,
+    "sha256": "06ba03acb277e24f612f36a7f901a37c52938e28c5cfb3f8f97baa6908c7cfa5"
+  },
+  {
+    "path": "nvidia/nvidia/n4_b4_tracker1/finite.resources.jsonl",
+    "bytes": 691,
+    "sha256": "9b469b62b4637abc7b5707f2fdbcfbfa237ae68c4c39bc368e238465cc78f683"
+  },
+  {
+    "path": "nvidia/nvidia/n4_b4_tracker1/finite.telemetry.jsonl",
+    "bytes": 1052,
+    "sha256": "0b4a712cb2cb47b459edaf60a38db36f4209d58d420e28e0aca4d81cf1a120e7"
+  },
+  {
+    "path": "nvidia/nvidia/n4_b4_tracker1/pgie.txt",
+    "bytes": 609,
+    "sha256": "a3462f3b499131719da918dd74ff220e4509293487c670cc32e1c1a3c44d16a9"
+  },
+  {
+    "path": "nvidia/nvidia/n8_b8_tracker0/finite.execution.json",
+    "bytes": 2895,
+    "sha256": "796bb032be7bde92575359b8f27722d046771219cfd95aa7b63200d9027f4d02"
+  },
+  {
+    "path": "nvidia/nvidia/n8_b8_tracker0/finite.log",
+    "bytes": 18528,
+    "sha256": "7e72fa085a65ff2e625a658bc82ad90c4b80261980e162e3fc29205212660cfa"
+  },
+  {
+    "path": "nvidia/nvidia/n8_b8_tracker0/finite.resources.jsonl",
+    "bytes": 691,
+    "sha256": "8f7a131d87da7eebb885d740016323659c87987ea487b2fc66c61f44a817a84d"
+  },
+  {
+    "path": "nvidia/nvidia/n8_b8_tracker0/finite.telemetry.jsonl",
+    "bytes": 1052,
+    "sha256": "46142088d03933213c4731cb12104df57ec200b999074e5081414993428cd548"
+  },
+  {
+    "path": "nvidia/nvidia/n8_b8_tracker0/pgie.txt",
+    "bytes": 609,
+    "sha256": "323c5f2da94a5c219e286bf619dc2fc49b2ec6df1f54694fb615cc2f0874ecc5"
+  },
+  {
+    "path": "controller-and-cpu/stage-receipts-collector-container.log",
+    "bytes": 490,
+    "sha256": "9cfc1b922a27049530f376bf8f3e2ac587be5f64ee8d3131cde5cb9a2c552c5e"
+  },
+  {
+    "path": "controller-and-cpu/stage-receipts-full-container.log",
+    "bytes": 9001,
+    "sha256": "72d41fed7008e6798b182f66cd1287d2f3f00177e1d8210c996d666d9b995774"
+  },
+  {
+    "path": "controller-and-cpu/stage-receipts-full-host.log",
+    "bytes": 9309,
+    "sha256": "4272d2d702407846c86fe4322fe125514901999d1d940ebfef3e8d18f3da29e9"
+  },
+  {
+    "path": "controller-and-cpu/stage-receipts-green-container.log",
+    "bytes": 490,
+    "sha256": "f4bc0be06f911ab5a12e518de83e9b086acadee208547ddbf7efa163c7ad8574"
+  },
+  {
+    "path": "controller-and-cpu/stage-receipts-green-host-r2.log",
+    "bytes": 548,
+    "sha256": "faa0d277b68f5e8f74217f1b0f30106f85bbc31d0415f556f8899a1fb9317869"
+  },
+  {
+    "path": "controller-and-cpu/stage-receipts-green-host.log",
+    "bytes": 548,
+    "sha256": "55b5213793a0b72454abc8395a50f6f5bbdb1c3334da33d753f8e81f67af0292"
+  },
+  {
+    "path": "controller-and-cpu/stage-receipts-malformed-red.log",
+    "bytes": 1357,
+    "sha256": "0fd33bf5357f20e568027ef9bca502f4c12caed95808cd035c56a1eec3b8533b"
+  },
+  {
+    "path": "controller-and-cpu/stage-receipts-nvidia-r1.log",
+    "bytes": 284,
+    "sha256": "1b04603329fe09f3022cced0ccf19800f321aa5226b872e23e574aad68cae35b"
+  },
+  {
+    "path": "controller-and-cpu/stage-receipts-red.log",
+    "bytes": 874,
+    "sha256": "15292983495819db2f48f411aca5058b3e22ecc317e8ab19bcdf74eb6b199efd"
+  },
+  {
+    "path": "package/package.json",
+    "bytes": 544,
+    "sha256": "b88f578a99f42a92267ca671dfff0fc8260300e4320c5ed94fdd958c17e58589"
+  },
+  {
+    "path": "package/plan.json",
+    "bytes": 2171,
+    "sha256": "17a77584b7bdda854f374e7349dc288c648591bc51c7681be83a6dcdf7c79bb0"
+  },
+  {
+    "path": "package/stage_receipts.h",
+    "bytes": 4316,
+    "sha256": "2cd83730db61f0796bddb68c9c8755e81ec8a7c2dcb0b2b345b4b03992d137d8"
+  },
+  {
+    "path": "package/stage_receipts.py",
+    "bytes": 5270,
+    "sha256": "209490f5b8f6db23f5b84bea9596d7eb8ec5c9b6b57870a254983a77a0811c5f"
+  },
+  {
+    "path": "package/stage_receipts_bench.c",
+    "bytes": 10577,
+    "sha256": "55a87bb3359ee0ec15cddf256ad0dd558de78c64dac961b9d14755fbd4f28aba"
+  },
+  {
+    "path": "drivers-and-audit/stage_receipts_nvidia_r1.py",
+    "bytes": 5458,
+    "sha256": "473e1f39146420dd1839400196c8cad73b640dfb23e7788c68d5e171e8ca2fd9"
+  },
+  {
+    "path": "drivers-and-audit/stage_receipts_amd_r1.py",
+    "bytes": 6511,
+    "sha256": "cf4459889ba41959e7f2c112fa9f4242dc457fb9f709e67d0724298b9d1ba156"
+  },
+  {
+    "path": "drivers-and-audit/stage_receipts_after_b16_r1.py",
+    "bytes": 3962,
+    "sha256": "af34b13f9abe230a666054f9b1d05f14b700d9df1d95d916aa7541c792cd1af5"
+  },
+  {
+    "path": "drivers-and-audit/prepare_stage_receipts_package_r1.py",
+    "bytes": 2074,
+    "sha256": "2869b60685da92da58cb5ae011e8fff2400ad747264ace597595dc4fa28fb966"
+  },
+  {
+    "path": "drivers-and-audit/audit_stage_receipts.py",
+    "bytes": 4033,
+    "sha256": "f0103911ffb643a9b7475e81140b1b7a0ef14c0e30e1bd75e2e364cc101b635d"
+  },
+  {
+    "path": "drivers-and-audit/audit_stage_receipts_r2.py",
+    "bytes": 5194,
+    "sha256": "6f4fcb9a1a3aee25b2996a283142ace27736a6000b1c5f93a47ef67047f31ee0"
+  },
+  {
+    "path": "audit-and-controller/stage-receipts-nvidia-r1-audit.json",
+    "bytes": 16739,
+    "sha256": "475cb78093f7b8d966ef1edd272a587b54a81fde70950077113d3153b8bb1e17"
+  },
+  {
+    "path": "audit-and-controller/stage-receipts-nvidia-r1-audit-r2.json",
+    "bytes": 16739,
+    "sha256": "1d0c2389fb2a19e8bd60bbbde79492846a561cfdfe461b7e7e81692870c747b4"
+  },
+  {
+    "path": "audit-and-controller/stage-receipts-amd-controller-r1.json",
+    "bytes": 301,
+    "sha256": "fc46cd9cb43f2a7c9423987759f834f64e2b1b68d121ff49ca86986978f82a36"
+  },
+  {
+    "path": "cpu-contract/test_stage_receipts.py",
+    "bytes": 4779,
+    "sha256": "878abf914999840fe6de11a9d73e99544536627b81f7d9be8c36b854a1c57127"
+  },
+  {
+    "path": "cpu-contract/fixtures/stage_receipts_test.c",
+    "bytes": 1825,
+    "sha256": "ed5852f74769858515bb0e50b5f04cd47b4ebe239cddada8a1fad2ec5dcc87aa"
+  },
+  {
+    "path": "reference/nvidia-e2e-manifest.json",
+    "bytes": 246357,
+    "sha256": "89e7f1653426aec848b9a2aed8f4c8a299ffaa657c3fa9f923a963de9e75a8b8"
+  }
+]

@@ -1,0 +1,807 @@
+[
+  {
+    "path": "amd/direct-results.json",
+    "bytes": 91773,
+    "sha256": "5f8a48b63565560cf55863660b2147e1722c4406777e9b9d8a516728e65a773c"
+  },
+  {
+    "path": "amd/n16_b16_tracker0/direct1.command.txt",
+    "bytes": 253,
+    "sha256": "0515cfb05af3f16bac1aaabbd49b4d006aa3601cbcddbc12f160f019043a90e3"
+  },
+  {
+    "path": "amd/n16_b16_tracker0/direct1.log",
+    "bytes": 50884,
+    "sha256": "cf7532634cb421cbd3e2e5b9c29fdcaba3ed9bc601fecc91e8a2983ab4347cce"
+  },
+  {
+    "path": "amd/n16_b16_tracker0/direct2.command.txt",
+    "bytes": 253,
+    "sha256": "0515cfb05af3f16bac1aaabbd49b4d006aa3601cbcddbc12f160f019043a90e3"
+  },
+  {
+    "path": "amd/n16_b16_tracker0/direct2.log",
+    "bytes": 50863,
+    "sha256": "4526b7cb2894bbd7d6b004600ce0d2f8befa2e8daa64eefdebb60f8741db45f3"
+  },
+  {
+    "path": "amd/n16_b16_tracker0/direct3.command.txt",
+    "bytes": 253,
+    "sha256": "0515cfb05af3f16bac1aaabbd49b4d006aa3601cbcddbc12f160f019043a90e3"
+  },
+  {
+    "path": "amd/n16_b16_tracker0/direct3.log",
+    "bytes": 50889,
+    "sha256": "e5973f988144bc699b6f364f06636e382fa9a0d5d1e5b61d18c12872f4ba6884"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/direct1.command.txt",
+    "bytes": 253,
+    "sha256": "51a08b7ef6434c16fbc09ba87cbc4daae07afb7af49807cfbbf9a9e358ff959c"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/direct1.log",
+    "bytes": 50556,
+    "sha256": "f9947d2a4f85b172778072d3b03f6e16f1045c2e0ca0fd875cab84df566272cd"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/direct2.command.txt",
+    "bytes": 253,
+    "sha256": "51a08b7ef6434c16fbc09ba87cbc4daae07afb7af49807cfbbf9a9e358ff959c"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/direct2.log",
+    "bytes": 50563,
+    "sha256": "cafc4151da8511ec58cd8b1918f1e9abc6d864063ad588027551f2cb2887c375"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/direct3.command.txt",
+    "bytes": 253,
+    "sha256": "51a08b7ef6434c16fbc09ba87cbc4daae07afb7af49807cfbbf9a9e358ff959c"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/direct3.log",
+    "bytes": 50568,
+    "sha256": "38ae70546f662073145be595b98f521be07084f390bd4498395c75b48acfc3aa"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider0.execution.json",
+    "bytes": 1804,
+    "sha256": "717a4ae17d0cf2ce46cd3794c1098ebebe90518c24bb026ba6fe21dae523c2a1"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider0.log",
+    "bytes": 333,
+    "sha256": "eba6866b722746a830e151514efc24bb1238ba2d5ba37567c22c561c704e825c"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider0.resources.jsonl",
+    "bytes": 75091,
+    "sha256": "4258671b990f7f42ad9ee8301dc118b20af6312c99e5487619ce896a7f818471"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider0.telemetry.jsonl",
+    "bytes": 33543,
+    "sha256": "e7155c71041fa7b8935decf5ff52b114d6db019c4572d17be2e51a2c305f972c"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider1.execution.json",
+    "bytes": 1805,
+    "sha256": "d215f4b2be2d6495c9c21e168620b0f575c21863c92c8af7d5b2e2e54fc64bfd"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider1.log",
+    "bytes": 336,
+    "sha256": "a78ee5fcd448dd7e043f8f0a1dc8df515a747fe43c50be10e358fc933953a8f7"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider1.resources.jsonl",
+    "bytes": 727141,
+    "sha256": "92ecbae9bdbf041a1e0e0a776f9a6a001088e6b907dd5504c095313eb4397bb1"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider1.telemetry.jsonl",
+    "bytes": 316677,
+    "sha256": "d079f3189c8ba6d4b249f89ee76f75d177dff81108613c090b9c033ffdf6961e"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider2.execution.json",
+    "bytes": 1805,
+    "sha256": "e47a31e0afab453db646f430c15a10ddb9923b505bf5972317a916b57da52872"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider2.log",
+    "bytes": 336,
+    "sha256": "01af56c47b4b24cd71705e1bd3173ec1ec7cf96afcac05765877cbf8ee2bd5ea"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider2.resources.jsonl",
+    "bytes": 728041,
+    "sha256": "a7db784ec09192dde02e1204ff88bda3b004f21f1bb6234224031ddd9d6432c2"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider2.telemetry.jsonl",
+    "bytes": 316666,
+    "sha256": "afe62519827a279de9791d8a366fb11de3339620d43a70844ecaa1700a2fab9f"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider3.execution.json",
+    "bytes": 1806,
+    "sha256": "4aef9bd0ae69b12f1a0fea4be874003ec6e159f18eb766ec3eb937ada1e2f5cc"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider3.log",
+    "bytes": 336,
+    "sha256": "46f5d4ebcfde81cbaf72129cff716ddbed4b569daaa564cc3b9d8c93f9b873d3"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider3.resources.jsonl",
+    "bytes": 727141,
+    "sha256": "e3cdada29d5a10742feca98b5e41d59951ce88f8ac57eba4296f888234a0a06e"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/provider3.telemetry.jsonl",
+    "bytes": 316596,
+    "sha256": "fceaf2bac70b7b2038531d3528ca02741cd5b06dac3df42a5967962cb05a076d"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/providerpreflight-r2.execution.json",
+    "bytes": 1836,
+    "sha256": "c3d0e7e330637175a553b1c04a0b4039b68e5086332868027f0b56166b0ccc4a"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/providerpreflight-r2.log",
+    "bytes": 330,
+    "sha256": "6b1361c8b85ef3cb9f411932fe8be9529916927bfb1608b0899b3fcf50de8d49"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/providerpreflight-r2.resources.jsonl",
+    "bytes": 7471,
+    "sha256": "e7c87c70fe4bc0df27cabef6ee378831c5e89f3d43f1b348722149f09541e6cb"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/providerpreflight-r2.telemetry.jsonl",
+    "bytes": 4180,
+    "sha256": "872a630d1ff04829b08815dde9a0697276f65a5a44a4bf17a620353fd36df707"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/providerpreflight.execution.json",
+    "bytes": 1826,
+    "sha256": "d22b534959344d26dcf361262bbfc06b2fcc223869f88a234f532453dff8bc86"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/providerpreflight.log",
+    "bytes": 38,
+    "sha256": "68a2fb6614bad7949370d82be3f574889d935214ece4e1c1004ab9718a985042"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/providerpreflight.resources.jsonl",
+    "bytes": 226,
+    "sha256": "1b97178997532f6f5f6406ebc1fddc2a7ccb931bd02919b53f066dbe9a0934af"
+  },
+  {
+    "path": "amd/n1_b1_tracker0/providerpreflight.telemetry.jsonl",
+    "bytes": 1041,
+    "sha256": "aca234d8eaf244c11634b8e25efc0b7843f11dfdd8aa66a0393fd91f4ebdd64d"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/direct1.command.txt",
+    "bytes": 253,
+    "sha256": "0515cfb05af3f16bac1aaabbd49b4d006aa3601cbcddbc12f160f019043a90e3"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/direct1.log",
+    "bytes": 50872,
+    "sha256": "50260aa2983b7ada687382d94ebaf885c359b843fc395891d1daf2ed6ace4f3e"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/direct2.command.txt",
+    "bytes": 253,
+    "sha256": "0515cfb05af3f16bac1aaabbd49b4d006aa3601cbcddbc12f160f019043a90e3"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/direct2.log",
+    "bytes": 50871,
+    "sha256": "39939a2d8a5240a07b9584318cce619673cd8ef3a5c6daa9972538350a49c8e4"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/direct3.command.txt",
+    "bytes": 253,
+    "sha256": "0515cfb05af3f16bac1aaabbd49b4d006aa3601cbcddbc12f160f019043a90e3"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/direct3.log",
+    "bytes": 50885,
+    "sha256": "b753d30b9e0b6ed87b31953bcc35bcf09edebbf6d11ea093c1745a3d89951861"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider0.execution.json",
+    "bytes": 1805,
+    "sha256": "58c19de8b0a7744799ebd260f22b29a9c2a4499f56240a476a5c8e7ac1ce88fd"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider0.log",
+    "bytes": 333,
+    "sha256": "a7dc125f14e1af9df74fc8e3ddff82ae03a818b8de96aa5e5a06a3654d341daf"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider0.resources.jsonl",
+    "bytes": 75091,
+    "sha256": "8fbca2b3bd08e7112cdc51540070f8520069c482be84c39ee57c4c0fa92a1b8e"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider0.telemetry.jsonl",
+    "bytes": 33614,
+    "sha256": "d2cfd6357667f71a91f7908c9bf592871b92d19675b14333750c441cc17865d8"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider1.execution.json",
+    "bytes": 1805,
+    "sha256": "fe94cd4fd96133a4c7942498ef0d915ad64ae2f175ef914c1a0cc01102d32c0c"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider1.log",
+    "bytes": 336,
+    "sha256": "9486577e29a16fc8e1aa510b6f8bf764bbd8ab08b9c74e05f9044cc5d3653de9"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider1.resources.jsonl",
+    "bytes": 727141,
+    "sha256": "4c1f218e00761073a4de4d3bd1305b3ccc0de96e01fab53bb03a378ed2e4fcbe"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider1.telemetry.jsonl",
+    "bytes": 317334,
+    "sha256": "d6786080bf72e72ba382d16ef8a2debc3ef114d06062f6ad3bd37acb0c810377"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider2.execution.json",
+    "bytes": 1806,
+    "sha256": "7208fd977853a01e5485fe3eada4025556b1fd01975fcce85f6d427dac51129e"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider2.log",
+    "bytes": 336,
+    "sha256": "2e3fed842c49d28084c99c5d4ad3587de3b3819b1baa82f4851b73de08710f24"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider2.resources.jsonl",
+    "bytes": 727141,
+    "sha256": "72bae3b66c9b8e9ae740578345c17a7d3355d3a2b078c10f7c80a66362073c47"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider2.telemetry.jsonl",
+    "bytes": 317340,
+    "sha256": "75081b9f098528396568616326fa83e6482b807f85e59b7dcf3df8041cea7721"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider3.execution.json",
+    "bytes": 1806,
+    "sha256": "06addf0225d6495a0c689291005ee720d3ef0c72aeb531ecfec12ee786627ec2"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider3.log",
+    "bytes": 336,
+    "sha256": "0293a12eef3d64e1fb95e3c57f59919e7229551e470174a10264e4c97e931e95"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider3.resources.jsonl",
+    "bytes": 728041,
+    "sha256": "b21306e1bf3813c8154016cf5968aa14fcdb19175e98b6855e773f6e4a8f9fdd"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/provider3.telemetry.jsonl",
+    "bytes": 317338,
+    "sha256": "798f60eedf39427ef188f4dda452fa70ec20e6e5aa719a514ace37d041ac5e14"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/providerpreflight-r2.execution.json",
+    "bytes": 1836,
+    "sha256": "c44f3c13d6e03cd0f13f62c62bc34e9556457e93492c29736b943db5a8583de0"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/providerpreflight-r2.log",
+    "bytes": 330,
+    "sha256": "b22e087d47963a49c3f9b773ed3139b094f3903c375b8a18d6f329ba58d3aef9"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/providerpreflight-r2.resources.jsonl",
+    "bytes": 7480,
+    "sha256": "3e2b24c2e1ebc7b15d1797cff30b56bdb95b4e46dcb12e97b79a243321487925"
+  },
+  {
+    "path": "amd/n4_b4_tracker0/providerpreflight-r2.telemetry.jsonl",
+    "bytes": 4190,
+    "sha256": "f7a154f62f17f74c1cc8f0630fd73569d0effd7ce752be40f4c33d75e5d68b63"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/direct1.command.txt",
+    "bytes": 253,
+    "sha256": "0515cfb05af3f16bac1aaabbd49b4d006aa3601cbcddbc12f160f019043a90e3"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/direct1.log",
+    "bytes": 50871,
+    "sha256": "476a594780aabac988dba4310b7b1ef989d26520cc76d332147f8277aa46f663"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/direct2.command.txt",
+    "bytes": 253,
+    "sha256": "0515cfb05af3f16bac1aaabbd49b4d006aa3601cbcddbc12f160f019043a90e3"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/direct2.log",
+    "bytes": 50878,
+    "sha256": "eff7fec4b483d09e7127bdd2b283251b41c8cce852c89053ad46c35371cdabfe"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/direct3.command.txt",
+    "bytes": 253,
+    "sha256": "0515cfb05af3f16bac1aaabbd49b4d006aa3601cbcddbc12f160f019043a90e3"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/direct3.log",
+    "bytes": 50882,
+    "sha256": "4e5e48e6d85f448400211c909cae1b450e7771e4421f889f7739f6b5b795d5ef"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider0.execution.json",
+    "bytes": 1804,
+    "sha256": "bd7e7cdf3555b39bc5fe6bd8b20e5bc2bd54775756fca1b0ee556e4c1b665d2e"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider0.log",
+    "bytes": 333,
+    "sha256": "58ba1313aba1b25cd5082a2aadd52dfe86b1e95f846fd0adeb242cc01cb627ea"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider0.resources.jsonl",
+    "bytes": 75091,
+    "sha256": "632144f3102537985dc87d941c660bc2b0c3f9185d17607c05bdb801d85778f4"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider0.telemetry.jsonl",
+    "bytes": 33613,
+    "sha256": "8021f7d40368cb4590532fa5849942afcf27c92324917f381dcd6117705c0f6f"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider1.execution.json",
+    "bytes": 1806,
+    "sha256": "d2eae8094c4c53503ee2d6345b9e6f7e2041e19d31398713ee7d67995a811e61"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider1.log",
+    "bytes": 336,
+    "sha256": "21085c3bc182a8589ffee6b9586fb0bcdc420245757af736d30e4662c79dbf0f"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider1.resources.jsonl",
+    "bytes": 727142,
+    "sha256": "c1af6c03ffa7d0e39e9206d9389d844ebd06f2dfcc65f6f25f48412faf104d4e"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider1.telemetry.jsonl",
+    "bytes": 317278,
+    "sha256": "7dfb5ffa8df95f1e3b96441f703c0db7980802735a3d3ebda040f973fc440488"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider2.execution.json",
+    "bytes": 1806,
+    "sha256": "ce056a2e90d41083f00469998778e970ba1da0845cf25f178eceb9b4075f89e2"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider2.log",
+    "bytes": 336,
+    "sha256": "5b65c1f0b66851784bfd78189d8c2f77cdf332395438bd75026bfbb65f61ca37"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider2.resources.jsonl",
+    "bytes": 728041,
+    "sha256": "c3e7545e140ddda0b8772662e6dca0d2d8dfc24cf70aac491faba60e6dbeee21"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider2.telemetry.jsonl",
+    "bytes": 317343,
+    "sha256": "0884adffe50859ac5a3f61bd8c334fc1bb6d140069c4421a3ed352a4b25aed98"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider3.execution.json",
+    "bytes": 1805,
+    "sha256": "344aa03023158128bbac65ccb558e0262c435d47c882e8c3b4aa549d47db36d9"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider3.log",
+    "bytes": 336,
+    "sha256": "12fb1e2c32daf29a99d0446157640c345b783ec355056d385a66efa77d058739"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider3.resources.jsonl",
+    "bytes": 727142,
+    "sha256": "a50b5ad206a632206164020a64a3940aea854d2307636703bf5ba922b5e0ce8d"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/provider3.telemetry.jsonl",
+    "bytes": 317345,
+    "sha256": "d497a16ab86f9e07e234e71596a798fd4741774a8fcc34f17115d8cc2dfb472b"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/providerpreflight-r2.execution.json",
+    "bytes": 1836,
+    "sha256": "bfc891750b2c6e74683d1c46fd53246b916c1fb882ff83d595f2302193bb127f"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/providerpreflight-r2.log",
+    "bytes": 330,
+    "sha256": "311e09aac5e39731361697a00c0d485252a919ea3931f0790b1f70683d402065"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/providerpreflight-r2.resources.jsonl",
+    "bytes": 7471,
+    "sha256": "153f55549021dea04a95e6da5eaf5060f3b01b8ac4b77ab5d2d8c287f40d62a3"
+  },
+  {
+    "path": "amd/n4_b4_tracker1/providerpreflight-r2.telemetry.jsonl",
+    "bytes": 4191,
+    "sha256": "b7e0dde36d0ff0728df9b97f5839136f5b1c223dc0ca522f5199d8a2955e610f"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/direct1.command.txt",
+    "bytes": 253,
+    "sha256": "258e227454ad8b8b8f06d367d95a482bd88e3461147e3aec05408e14a2ed4024"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/direct1.log",
+    "bytes": 50904,
+    "sha256": "7be5e9d9d8cedc1477a908406931a921cc0c37f6f9440d1ca36e0b3417c9a883"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/direct2.command.txt",
+    "bytes": 253,
+    "sha256": "258e227454ad8b8b8f06d367d95a482bd88e3461147e3aec05408e14a2ed4024"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/direct2.log",
+    "bytes": 50902,
+    "sha256": "9df4eb443fca1d255e40d466b030e08d657031c20ca497a654279fa361c6b2d9"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/direct3.command.txt",
+    "bytes": 253,
+    "sha256": "258e227454ad8b8b8f06d367d95a482bd88e3461147e3aec05408e14a2ed4024"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/direct3.log",
+    "bytes": 50907,
+    "sha256": "29a0f0025cc88921c5bc93c8362c8ec84f8cd45011b52804368b8dfd7e04953a"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider0.execution.json",
+    "bytes": 1805,
+    "sha256": "6b7aae283d58e325f61f5d2cfc62a9d63040718e70c790ae118b120240c19129"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider0.log",
+    "bytes": 333,
+    "sha256": "51b04c6c2d51231486858a3cb8068be7376bd5c9a53116bc436b37af5a32a9e0"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider0.resources.jsonl",
+    "bytes": 75091,
+    "sha256": "ddf04a7c4ce5946887e3b2d43fd94da8029083e869c78ae6353f3e751352616d"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider0.telemetry.jsonl",
+    "bytes": 33608,
+    "sha256": "afa13b7db6044c288b7bab0bec2a475c495d57aaa0a081ae6e775a6bb956ee65"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider1.execution.json",
+    "bytes": 1806,
+    "sha256": "b314b6955715f1bdda34f7fbeb20daf44097fc9e8b79bd96453645295e88e081"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider1.log",
+    "bytes": 336,
+    "sha256": "2a4697accc3330658c2f7c6a0cfe63f3acd78b2a225f24a21f351907a1adc689"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider1.resources.jsonl",
+    "bytes": 727141,
+    "sha256": "015e8172dfb3af058a9f0a28b27dfb19af844e618cd9b70e6b9a282987945841"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider1.telemetry.jsonl",
+    "bytes": 317330,
+    "sha256": "a725eb6de24257b15f17051175a9eb3e861d52fe80e2e05d59111e1382e940c6"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider2.execution.json",
+    "bytes": 1805,
+    "sha256": "6d4f74d6112b4ac855b0e2b037187a35353e8d6d20daa61fa8bc93f68908f018"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider2.log",
+    "bytes": 336,
+    "sha256": "879b314a15ca7635e3efefad211c44979122150f0dd7ffab1790921447a2360d"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider2.resources.jsonl",
+    "bytes": 727141,
+    "sha256": "b2750ee8b4563266678929088aae9ea0444500a6683cd24f2081bbb2afb7d40d"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider2.telemetry.jsonl",
+    "bytes": 317337,
+    "sha256": "68177c962e86227245c9a11165deb483f23b4eba554ecd55ca01600aaad62fff"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider3.execution.json",
+    "bytes": 1806,
+    "sha256": "b4dd8280440a3756b0470b78d0263f106d36279d3e67678c3965b98a93c082ea"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider3.log",
+    "bytes": 336,
+    "sha256": "2d183a442ccbc57a56e38eaa383e76df5cc1de8e2be04ffbcd127591ea4341d3"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider3.resources.jsonl",
+    "bytes": 727141,
+    "sha256": "f941d814d26e402c5a7da766c4c927899aab0a0cf16fd3b38ec8131ba04ffada"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/provider3.telemetry.jsonl",
+    "bytes": 317335,
+    "sha256": "ad49266cc6ffb11a8137baeecd009280443e0b58602e5dbd9e76b77e700ec773"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/providerpreflight-r2.execution.json",
+    "bytes": 1836,
+    "sha256": "33ac53f97010c99df39aa8b66da1ba4d95fffdfc272fd731d6e26a47038a8219"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/providerpreflight-r2.log",
+    "bytes": 330,
+    "sha256": "8fca7bbc30719e732d8c04dfe69224e58ed1fdecd5950cc80e753d45e867434b"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/providerpreflight-r2.resources.jsonl",
+    "bytes": 7477,
+    "sha256": "464172be22e76776749016f5d6c6a1c3d9c79ac384933735928589bf05133b42"
+  },
+  {
+    "path": "amd/n8_b8_tracker0/providerpreflight-r2.telemetry.jsonl",
+    "bytes": 4193,
+    "sha256": "39b8a47e85ea5583f4d7cf8332867da56c80e02a081490719e88bbf4e366c59d"
+  },
+  {
+    "path": "provider-preflight-r2.json",
+    "bytes": 2815,
+    "sha256": "dae8a3304402ea70caedb00f4420ea46acd163a17e738519e50fcdfe019d4b44"
+  },
+  {
+    "path": "provider-preflight.json",
+    "bytes": 1648,
+    "sha256": "4b9a52ce8307f28002619f1808cc6e244b23bd2fc254898928c0d256f2731b0e"
+  },
+  {
+    "path": "provider-sustained-command-r2.json",
+    "bytes": 774,
+    "sha256": "f3993f28ca0464855f0d62c43f3dd8e781b02d145d38b84e604135dd92ba245f"
+  },
+  {
+    "path": "amd/e2e-manifest.json",
+    "bytes": 423724,
+    "sha256": "9eb39e8f65791df27172e52e5e00e417412c79d0a754ab3856e61533b984fa26"
+  },
+  {
+    "path": "harness/acceptance.py",
+    "bytes": 6559,
+    "sha256": "c5cc5fea89630c2ec07ffcdf7f709f84c351fd9295120f065e68b5a35f5b6b72"
+  },
+  {
+    "path": "harness/amd_cell.sh",
+    "bytes": 2193,
+    "sha256": "f89839a2fa2b6cf7013ab25354c066e191cc1a93811e8d5424f92a5e6c033865"
+  },
+  {
+    "path": "harness/compare_e2e.py",
+    "bytes": 12221,
+    "sha256": "f9277edb64b52d12ec84fe7d9ba652aba81fbb257bb9dda2ee024b2f9d270184"
+  },
+  {
+    "path": "harness/compare_results.py",
+    "bytes": 8076,
+    "sha256": "07d733cd7ebd463233b1acefaa2d3cb7e206e8d0b688164fc6810fb1e727b15b"
+  },
+  {
+    "path": "harness/direct_amd.sh",
+    "bytes": 907,
+    "sha256": "0cdb4b2ce878e2f40dafb9033892ac521b69565e499f409e2fb4f9481a736823"
+  },
+  {
+    "path": "harness/direct_audit.py",
+    "bytes": 8540,
+    "sha256": "4d3e587f45343bb28b21a1e7f9e9dcb21013b241d723f67456568e6de14bc5a5"
+  },
+  {
+    "path": "harness/direct_metrics.py",
+    "bytes": 16242,
+    "sha256": "0f18448e6c483ee02e317e4cf2ea09fe0ff9e6e64fbf9d5923f4f119db717fc2"
+  },
+  {
+    "path": "harness/direct_nvidia.sh",
+    "bytes": 1152,
+    "sha256": "c1cae1efb065dd26131e76de02a71f64c267fefe12edd7a946e850ffa974f5b6"
+  },
+  {
+    "path": "harness/e2e_bench.c",
+    "bytes": 22311,
+    "sha256": "48cb42cd5b04ed3c3fe3166dcfa06d4dbc755e4f24f668563f8c64f10c41c22a"
+  },
+  {
+    "path": "harness/environment.py",
+    "bytes": 3941,
+    "sha256": "4fe80bba0ca12c569aa4bb365f08977c1fbf981ce554d8fe4020aa36fd1268d2"
+  },
+  {
+    "path": "harness/generate_configs.py",
+    "bytes": 3103,
+    "sha256": "09e08f51d804dbdc6d3c6e1064206a03dc922853cf08fb1637625bb9a8ca7ebd"
+  },
+  {
+    "path": "harness/latency_state.h",
+    "bytes": 6105,
+    "sha256": "af2fa0af111f17f3d775ad6d598169dc527cf6a93afcc0a4092e1436916aaa60"
+  },
+  {
+    "path": "harness/metadata_check.py",
+    "bytes": 2137,
+    "sha256": "8773d6839fbecb8c5a1a1678f4457c43cd458a11bc1b772312147c4d8d1fc5c9"
+  },
+  {
+    "path": "harness/nvidia_cell.sh",
+    "bytes": 1342,
+    "sha256": "a1b58f100f164b277646cfa34ba1ca77f97971a9d8e3e5c7ff4ddad981d32b5d"
+  },
+  {
+    "path": "harness/observed.py",
+    "bytes": 3638,
+    "sha256": "60c848988909ba972fbb597b65df84cc52f8c4683cc91339233941ae680d1321"
+  },
+  {
+    "path": "harness/provider_amd.sh",
+    "bytes": 1377,
+    "sha256": "4f60243ee86f43d542be816a6b02b1ccec30a963d3d589a8eee889890f1897c4"
+  },
+  {
+    "path": "harness/provider_bench.c",
+    "bytes": 6004,
+    "sha256": "92c80fb4035f2a749ca6cc587872f450c53fe7b890ca298272608c9cee346475"
+  },
+  {
+    "path": "harness/resource_observer.c",
+    "bytes": 24868,
+    "sha256": "39b4cf6523f72e5a1ff17337708d38bcb2a3a3d2b4920895e0dc51cf0e442890"
+  },
+  {
+    "path": "harness/resources.py",
+    "bytes": 2055,
+    "sha256": "d0bbb3b2854f09627a7efb5b1e777eff413a63abd5a9941d5846e5a54b7e762f"
+  },
+  {
+    "path": "harness/run_benchmark.py",
+    "bytes": 9344,
+    "sha256": "dbb42619b7d3151f6638bd0511336bddb97ddcbc94d5e0de9c0cd66d1eafdde3"
+  },
+  {
+    "path": "harness/run_e2e.py",
+    "bytes": 19845,
+    "sha256": "e6754d9da1a5160bf1bac110fee0a8f67629c077c9369c46f83ecd741ef94bb5"
+  },
+  {
+    "path": "harness/stage_bench.c",
+    "bytes": 6140,
+    "sha256": "e6f60ec0e5e0f534fb2e3ceea8f3e6d67706610c201024c24d8915a51ab72ef3"
+  },
+  {
+    "path": "harness/test_acceptance.py",
+    "bytes": 18288,
+    "sha256": "3f86ef8dc890917ecbc0e63ae1e97193683908b372365262690a71d6b683875e"
+  },
+  {
+    "path": "harness/test_direct_audit.py",
+    "bytes": 10085,
+    "sha256": "a910ed7c0fa664e78ea2d973ab8f402ffa0ad63464b7cd7fd85d92beb8be472a"
+  },
+  {
+    "path": "harness/test_e2e.py",
+    "bytes": 6540,
+    "sha256": "cc2900c3f02dcc6688b347944dbcbe957239b5359241371bd4019bacb954737d"
+  },
+  {
+    "path": "harness/test_e2e_compare.py",
+    "bytes": 2307,
+    "sha256": "385f642d42b50718b1326d83524d900b8eb8f61b4a26a342613c90a1cc287e10"
+  },
+  {
+    "path": "harness/test_latency_state.c",
+    "bytes": 3772,
+    "sha256": "29ac9fcb3fe15c9f16010b5450f5bb21380066c59d776fb526b437612c391af3"
+  },
+  {
+    "path": "harness/test_observed.py",
+    "bytes": 1790,
+    "sha256": "131fe64ea9c669295a32ddbc48ba9ec352eb3800247dcbc78415e2b6783d0364"
+  },
+  {
+    "path": "harness/test_provider_metrics.py",
+    "bytes": 2631,
+    "sha256": "b3201e6097a2c8175402ac5adba57256b4e04a11f270f0641dedcac12cd5d5b8"
+  },
+  {
+    "path": "harness/test_resource_observer.py",
+    "bytes": 9869,
+    "sha256": "f2c7e820773239ec10f11c0bf4a5c92cbbaec37b59019d9cfeac747cf141bfd4"
+  },
+  {
+    "path": "drivers/provider_after_final_pipeline.py",
+    "bytes": 2251,
+    "sha256": "897c6e845e8c83168968665031ef217cd4d7394edc950f4bb6177506457c430e"
+  },
+  {
+    "path": "drivers/provider_after_final_pipeline_r2.py",
+    "bytes": 2618,
+    "sha256": "a38b3a62fee039a2cc9c406e9470e5c9dea7df9302af39d07386547fd3048be4"
+  },
+  {
+    "path": "controllers/provider-after-final-queued.log",
+    "bytes": 2097,
+    "sha256": "fa6fc845db51dce35b0566335427be7dbf5e94ecababdde52bcd65e2dddb722f"
+  },
+  {
+    "path": "controllers/provider-after-final-r2.log",
+    "bytes": 1752,
+    "sha256": "21848b9aa639fd3e8ce8072287c380695c938ba02f3727f122c75e06539e58a9"
+  },
+  {
+    "path": "audit/amd-direct-audit.json",
+    "bytes": 10937,
+    "sha256": "63bf06b2b79e8321c5aeae7a3176c7ca4e328e4d46bd8afc208320ea0060e24c"
+  },
+  {
+    "path": "audit/merged-direct.json",
+    "bytes": 21327,
+    "sha256": "5f261e050a345e07b98228f7dc20b6b64db6a56c1b8e87da4767f01afd37833f"
+  },
+  {
+    "path": "transport/EXPORT-VERIFICATION.json",
+    "bytes": 367,
+    "sha256": "b6bf0b54fb835c7e3f1c8e4260fc0430dd75b61357e685bfbb4b9da1ea7a3acb"
+  },
+  {
+    "path": "transport/EXPORT-MANIFEST.json",
+    "bytes": 119774,
+    "sha256": "02fe0bddb82c9bc6368594df189c11bbe393c2e348b586c96d3639d5edc3c780"
+  },
+  {
+    "path": "post-audit/direct_audit.py",
+    "bytes": 8540,
+    "sha256": "4d3e587f45343bb28b21a1e7f9e9dcb21013b241d723f67456568e6de14bc5a5"
+  },
+  {
+    "path": "post-audit/direct_metrics.py",
+    "bytes": 16242,
+    "sha256": "0f18448e6c483ee02e317e4cf2ea09fe0ff9e6e64fbf9d5923f4f119db717fc2"
+  },
+  {
+    "path": "post-audit/run_e2e.py",
+    "bytes": 19845,
+    "sha256": "e6754d9da1a5160bf1bac110fee0a8f67629c077c9369c46f83ecd741ef94bb5"
+  },
+  {
+    "path": "post-audit/environment.py",
+    "bytes": 3941,
+    "sha256": "4fe80bba0ca12c569aa4bb365f08977c1fbf981ce554d8fe4020aa36fd1268d2"
+  }
+]

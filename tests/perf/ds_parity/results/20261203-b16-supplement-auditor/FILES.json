@@ -1,0 +1,32 @@
+[
+  {
+    "path": "harness/b16_audit.py",
+    "bytes": 16686,
+    "sha256": "ab6e5f60f5aeb6330b7b29af24c068f077c234e4d7f4fdf1a674f0b4382edceb"
+  },
+  {
+    "path": "harness/test_b16_audit.py",
+    "bytes": 11904,
+    "sha256": "50a88250cca7dc5eed64565f35d410ac080f1960a53e604dcab3a3d12ecd226e"
+  },
+  {
+    "path": "controller-and-tests/b16-audit-full-container.log",
+    "bytes": 9735,
+    "sha256": "35b47b9ab789c5aa8c860d155306d58d3bfae584b47bae19cc5f273b7d809061"
+  },
+  {
+    "path": "controller-and-tests/b16-audit-full-host.log",
+    "bytes": 10111,
+    "sha256": "f3e89cd64af7f7d373570392ee96a3892a820aa2ebb8827db8ac125c7f50262d"
+  },
+  {
+    "path": "controller-and-tests/b16-supplement-audit-plan-r1.json",
+    "bytes": 1714,
+    "sha256": "8187e65076b31781f5ae6b60638adce05e821818bc009503d7d4c96d5030e203"
+  },
+  {
+    "path": "controller-and-tests/audit_b16_after_export_r1.py",
+    "bytes": 1613,
+    "sha256": "d3d73516147e032adefd9efaca554ed1a707bfacc1f0f5f8848c1134b2498632"
+  }
+]

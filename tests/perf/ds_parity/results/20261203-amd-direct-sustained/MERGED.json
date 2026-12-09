@@ -1,0 +1,424 @@
+{
+  "_series": {
+    "model": "yolov8s.onnx",
+    "model_sha256": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7",
+    "audited_seconds": 300,
+    "source_results_sha256": {
+      "amd": "5f8a48b63565560cf55863660b2147e1722c4406777e9b9d8a516728e65a773c",
+      "nvidia": "7196a69ce0439abd955c4f24552a0adb7fba23656624f9486aa8557db51c9999"
+    },
+    "performance_controls": {
+      "amd": {
+        "MAINSTREAM_MIGRAPHX_GRAPH": "1",
+        "MAINSTREAM_NVINFER_OVERLAP": "1",
+        "MAINSTREAM_NVINFER_TIMING": "1"
+      },
+      "nvidia": {
+        "MAINSTREAM_MIGRAPHX_GRAPH": null,
+        "MAINSTREAM_NVINFER_OVERLAP": null,
+        "MAINSTREAM_NVINFER_TIMING": null
+      }
+    }
+  },
+  "_audit": {
+    "amd": {
+      "errors": [],
+      "cells": {
+        "n1_b1_tracker0": {
+          "infer_fps": 679.41009,
+          "failures": [],
+          "warmup": {
+            "infer_fps": 680.676621,
+            "failures": [],
+            "execution_sha256": "717a4ae17d0cf2ce46cd3794c1098ebebe90518c24bb026ba6fe21dae523c2a1",
+            "artifacts_sha256": {
+              "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+              "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+            }
+          },
+          "runs": [
+            {
+              "infer_fps": 688.972643,
+              "failures": [],
+              "execution_sha256": "d215f4b2be2d6495c9c21e168620b0f575c21863c92c8af7d5b2e2e54fc64bfd",
+              "artifacts_sha256": {
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+              }
+            },
+            {
+              "infer_fps": 679.41009,
+              "failures": [],
+              "execution_sha256": "e47a31e0afab453db646f430c15a10ddb9923b505bf5972317a916b57da52872",
+              "artifacts_sha256": {
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+              }
+            },
+            {
+              "infer_fps": 672.474686,
+              "failures": [],
+              "execution_sha256": "4aef9bd0ae69b12f1a0fea4be874003ec6e159f18eb766ec3eb937ada1e2f5cc",
+              "artifacts_sha256": {
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+              }
+            }
+          ]
+        },
+        "n4_b4_tracker0": {
+          "infer_fps": 1207.006361,
+          "failures": [],
+          "warmup": {
+            "infer_fps": 1230.831191,
+            "failures": [],
+            "execution_sha256": "58c19de8b0a7744799ebd260f22b29a9c2a4499f56240a476a5c8e7ac1ce88fd",
+            "artifacts_sha256": {
+              "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+              "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+            }
+          },
+          "runs": [
+            {
+              "infer_fps": 1214.501221,
+              "failures": [],
+              "execution_sha256": "fe94cd4fd96133a4c7942498ef0d915ad64ae2f175ef914c1a0cc01102d32c0c",
+              "artifacts_sha256": {
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+              }
+            },
+            {
+              "infer_fps": 1201.709571,
+              "failures": [],
+              "execution_sha256": "7208fd977853a01e5485fe3eada4025556b1fd01975fcce85f6d427dac51129e",
+              "artifacts_sha256": {
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+              }
+            },
+            {
+              "infer_fps": 1207.006361,
+              "failures": [],
+              "execution_sha256": "06addf0225d6495a0c689291005ee720d3ef0c72aeb531ecfec12ee786627ec2",
+              "artifacts_sha256": {
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+              }
+            }
+          ]
+        },
+        "n8_b8_tracker0": {
+          "infer_fps": 1444.460955,
+          "failures": [],
+          "warmup": {
+            "infer_fps": 1467.612193,
+            "failures": [],
+            "execution_sha256": "6b7aae283d58e325f61f5d2cfc62a9d63040718e70c790ae118b120240c19129",
+            "artifacts_sha256": {
+              "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+              "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+            }
+          },
+          "runs": [
+            {
+              "infer_fps": 1445.79175,
+              "failures": [],
+              "execution_sha256": "b314b6955715f1bdda34f7fbeb20daf44097fc9e8b79bd96453645295e88e081",
+              "artifacts_sha256": {
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+              }
+            },
+            {
+              "infer_fps": 1444.460955,
+              "failures": [],
+              "execution_sha256": "6d4f74d6112b4ac855b0e2b037187a35353e8d6d20daa61fa8bc93f68908f018",
+              "artifacts_sha256": {
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+              }
+            },
+            {
+              "infer_fps": 1442.172839,
+              "failures": [],
+              "execution_sha256": "b4dd8280440a3756b0470b78d0263f106d36279d3e67678c3965b98a93c082ea",
+              "artifacts_sha256": {
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+              }
+            }
+          ]
+        },
+        "n4_b4_tracker1": {
+          "infer_fps": 1204.701943,
+          "failures": [],
+          "warmup": {
+            "infer_fps": 1234.879192,
+            "failures": [],
+            "execution_sha256": "bd7e7cdf3555b39bc5fe6bd8b20e5bc2bd54775756fca1b0ee556e4c1b665d2e",
+            "artifacts_sha256": {
+              "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+              "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+            }
+          },
+          "runs": [
+            {
+              "infer_fps": 1211.057831,
+              "failures": [],
+              "execution_sha256": "d2eae8094c4c53503ee2d6345b9e6f7e2041e19d31398713ee7d67995a811e61",
+              "artifacts_sha256": {
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+              }
+            },
+            {
+              "infer_fps": 1203.125134,
+              "failures": [],
+              "execution_sha256": "ce056a2e90d41083f00469998778e970ba1da0845cf25f178eceb9b4075f89e2",
+              "artifacts_sha256": {
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+              }
+            },
+            {
+              "infer_fps": 1204.701943,
+              "failures": [],
+              "execution_sha256": "344aa03023158128bbac65ccb558e0262c435d47c882e8c3b4aa549d47db36d9",
+              "artifacts_sha256": {
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+                "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+              }
+            }
+          ]
+        },
+        "n16_b16_tracker0": {
+          "infer_fps": null,
+          "failures": [
+            "same_shape_B16_unavailable"
+          ]
+        }
+      },
+      "sha256": "5f8a48b63565560cf55863660b2147e1722c4406777e9b9d8a516728e65a773c",
+      "seconds": 300
+    },
+    "nvidia": {
+      "errors": [],
+      "cells": {
+        "n1_b1_tracker0": {
+          "infer_fps": 607.79,
+          "failures": [],
+          "warmup": {
+            "infer_fps": 615.135,
+            "failures": [],
+            "execution_sha256": "81797830b503a8b31d7cbd9aca417d417048bbf64403ca6a9d35eba506d6b290",
+            "artifacts_sha256": {
+              "/benchmark/nvidia/n1_b1_tracker0/model.engine": "36085b01a2d31b5a7f6a29ba600e005c6a64f03862f0ffebca7fd100e6ebfddf"
+            }
+          },
+          "runs": [
+            {
+              "infer_fps": 609.094,
+              "failures": [],
+              "execution_sha256": "9f283dd3cd75ba31045f67bcb3e19dd55d2cf1d9d711523ee44035ee8a93f417",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n1_b1_tracker0/model.engine": "36085b01a2d31b5a7f6a29ba600e005c6a64f03862f0ffebca7fd100e6ebfddf"
+              }
+            },
+            {
+              "infer_fps": 606.923,
+              "failures": [],
+              "execution_sha256": "87122194658ad422c6ebb5175a490558bb73d234e2ca1887cf642821764c356f",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n1_b1_tracker0/model.engine": "36085b01a2d31b5a7f6a29ba600e005c6a64f03862f0ffebca7fd100e6ebfddf"
+              }
+            },
+            {
+              "infer_fps": 607.79,
+              "failures": [],
+              "execution_sha256": "4aa70dd063e7bea3f7353f15ecfde3ac8ed6227414fb5efbe0034130e4ca9ecc",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n1_b1_tracker0/model.engine": "36085b01a2d31b5a7f6a29ba600e005c6a64f03862f0ffebca7fd100e6ebfddf"
+              }
+            }
+          ]
+        },
+        "n4_b4_tracker0": {
+          "infer_fps": 748.604,
+          "failures": [],
+          "warmup": {
+            "infer_fps": 744.392,
+            "failures": [],
+            "execution_sha256": "34ebe1926b4829e332f9cba530fb3b157b89bc08229d70f98c0a69ce6fd0d9dd",
+            "artifacts_sha256": {
+              "/benchmark/nvidia/n4_b4_tracker0/model.engine": "639490d97a9bdfd81801a88a05df3df2f571aafa66752ef7007a6867b41c593e"
+            }
+          },
+          "runs": [
+            {
+              "infer_fps": 746.516,
+              "failures": [],
+              "execution_sha256": "d4401a28f69cc18b21264486b3bbb79471e97aa25f7ced34927765b4077c0dcc",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n4_b4_tracker0/model.engine": "639490d97a9bdfd81801a88a05df3df2f571aafa66752ef7007a6867b41c593e"
+              }
+            },
+            {
+              "infer_fps": 748.604,
+              "failures": [],
+              "execution_sha256": "9c625169cb4ecb8d32580c2f0d1892ae6584ff9fb10281072ffe52659055e207",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n4_b4_tracker0/model.engine": "639490d97a9bdfd81801a88a05df3df2f571aafa66752ef7007a6867b41c593e"
+              }
+            },
+            {
+              "infer_fps": 749.616,
+              "failures": [],
+              "execution_sha256": "550084a345e5c53a1ef170e201189971cc4e348f37d10bea9d26ccd04ecbb247",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n4_b4_tracker0/model.engine": "639490d97a9bdfd81801a88a05df3df2f571aafa66752ef7007a6867b41c593e"
+              }
+            }
+          ]
+        },
+        "n8_b8_tracker0": {
+          "infer_fps": 743.168,
+          "failures": [],
+          "warmup": {
+            "infer_fps": 742.7592,
+            "failures": [],
+            "execution_sha256": "ad137370d9434927de677474519ba06e4a8d072b78f84f87f37a3b72ae75aab4",
+            "artifacts_sha256": {
+              "/benchmark/nvidia/n8_b8_tracker0/model.engine": "85fbb114782e726b16bbb0725c6c6aa30313fd0ce8ed279fe12dd5fb58492eb5"
+            }
+          },
+          "runs": [
+            {
+              "infer_fps": 743.2536,
+              "failures": [],
+              "execution_sha256": "5ff92c3a192a89888588c061069d3e81c5bd8740745755c14acfa27a5d01c91a",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n8_b8_tracker0/model.engine": "85fbb114782e726b16bbb0725c6c6aa30313fd0ce8ed279fe12dd5fb58492eb5"
+              }
+            },
+            {
+              "infer_fps": 743.064,
+              "failures": [],
+              "execution_sha256": "e004a205f726545de3b2966baa434719c395b83ded3c2b9be568418f4b66cbaa",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n8_b8_tracker0/model.engine": "85fbb114782e726b16bbb0725c6c6aa30313fd0ce8ed279fe12dd5fb58492eb5"
+              }
+            },
+            {
+              "infer_fps": 743.168,
+              "failures": [],
+              "execution_sha256": "087b4d2277c874280b81352a2b88e767c6c16fda144d0720207bd9895148b8de",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n8_b8_tracker0/model.engine": "85fbb114782e726b16bbb0725c6c6aa30313fd0ce8ed279fe12dd5fb58492eb5"
+              }
+            }
+          ]
+        },
+        "n4_b4_tracker1": {
+          "infer_fps": 750.288,
+          "failures": [],
+          "warmup": {
+            "infer_fps": 750.972,
+            "failures": [],
+            "execution_sha256": "d1d63bc0b873625054a78d8483ab944e142a390a89d4cf5de9307f053bc9fb43",
+            "artifacts_sha256": {
+              "/benchmark/nvidia/n4_b4_tracker1/model.engine": "639490d97a9bdfd81801a88a05df3df2f571aafa66752ef7007a6867b41c593e"
+            }
+          },
+          "runs": [
+            {
+              "infer_fps": 750.288,
+              "failures": [],
+              "execution_sha256": "a74ce4f0b0bdb35d5b8ec5d855b02c81cc4b94a5df7ab94c21e0d3f74bf54a10",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n4_b4_tracker1/model.engine": "639490d97a9bdfd81801a88a05df3df2f571aafa66752ef7007a6867b41c593e"
+              }
+            },
+            {
+              "infer_fps": 750.796,
+              "failures": [],
+              "execution_sha256": "0ed55908de8edb9fba580e4104e0e869b49258a6833f1c0fb9cf887353389d5f",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n4_b4_tracker1/model.engine": "639490d97a9bdfd81801a88a05df3df2f571aafa66752ef7007a6867b41c593e"
+              }
+            },
+            {
+              "infer_fps": 750.04,
+              "failures": [],
+              "execution_sha256": "492bba694d78ffa68a87463392a57b0c022003696cfcf6a9ca027baf120c709e",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n4_b4_tracker1/model.engine": "639490d97a9bdfd81801a88a05df3df2f571aafa66752ef7007a6867b41c593e"
+              }
+            }
+          ]
+        },
+        "n16_b16_tracker0": {
+          "infer_fps": 718.448,
+          "failures": [],
+          "warmup": {
+            "infer_fps": 719.0592,
+            "failures": [],
+            "execution_sha256": "9d9ccda76382cc32e6a407312e939ba92ea46f42b5f4df33efe8b71cc1742b4d",
+            "artifacts_sha256": {
+              "/benchmark/nvidia/n16_b16_tracker0/model.engine": "231a618055a8e1f9ea578a21caf68ed2cd8db4d4302d6e9e6ad515e5b6b4f9fc"
+            }
+          },
+          "runs": [
+            {
+              "infer_fps": 718.6928,
+              "failures": [],
+              "execution_sha256": "a744129f191439ee576aecc902626bd5af163ba2d958457531fe2c05da3009c7",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n16_b16_tracker0/model.engine": "231a618055a8e1f9ea578a21caf68ed2cd8db4d4302d6e9e6ad515e5b6b4f9fc"
+              }
+            },
+            {
+              "infer_fps": 718.448,
+              "failures": [],
+              "execution_sha256": "9bd96f4f6285f12f025fece69b287946cc7f67c37866391b88e97c1d3f51b8b7",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n16_b16_tracker0/model.engine": "231a618055a8e1f9ea578a21caf68ed2cd8db4d4302d6e9e6ad515e5b6b4f9fc"
+              }
+            },
+            {
+              "infer_fps": 718.1808,
+              "failures": [],
+              "execution_sha256": "712f04ba5c13ea76a27e8abdd3856a898f90de7bc7bd2910a461c5ff5ef242ca",
+              "artifacts_sha256": {
+                "/benchmark/nvidia/n16_b16_tracker0/model.engine": "231a618055a8e1f9ea578a21caf68ed2cd8db4d4302d6e9e6ad515e5b6b4f9fc"
+              }
+            }
+          ]
+        }
+      },
+      "sha256": "7196a69ce0439abd955c4f24552a0adb7fba23656624f9486aa8557db51c9999",
+      "seconds": 300
+    }
+  },
+  "n1_b1_tracker0": {
+    "amd_infer": 679.41009,
+    "nvidia_infer": 607.79
+  },
+  "n4_b4_tracker0": {
+    "amd_infer": 1207.006361,
+    "nvidia_infer": 748.604
+  },
+  "n8_b8_tracker0": {
+    "amd_infer": 1444.460955,
+    "nvidia_infer": 743.168
+  },
+  "n4_b4_tracker1": {
+    "amd_infer": 1204.701943,
+    "nvidia_infer": 750.288
+  },
+  "n16_b16_tracker0": {
+    "amd_infer": null,
+    "nvidia_infer": 718.448,
+    "note": "AMD uses inference capacity four; same-shape B16 direct comparison is unavailable"
+  }
+}

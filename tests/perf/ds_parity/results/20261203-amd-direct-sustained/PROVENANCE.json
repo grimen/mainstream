@@ -1,0 +1,31 @@
+{
+  "runtime_revision": "25c439e1c82987090ccc1a8e9a11cab854b97b52",
+  "collector_package_revision": "452c1bb8",
+  "post_audit_revision": "809c02bf",
+  "model": "yolov8s.onnx",
+  "model_sha256": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7",
+  "performance_controls": {
+    "MAINSTREAM_MIGRAPHX_GRAPH": "1",
+    "MAINSTREAM_NVINFER_OVERLAP": "1",
+    "MAINSTREAM_NVINFER_TIMING": "1"
+  },
+  "provider_seconds": 300,
+  "warmup_seconds": 30,
+  "hardware": "RX 7900 XT vs RTX 4060 Laptop; different hardware classes",
+  "nvidia_protocol": "CUDA Graph disabled, noDataTransfers, explicit batch",
+  "amd_protocol": "public provider_run with graph enabled, device input/output, output release",
+  "native_transport": {
+    "archive_sha256": "6f6067f48a9153eb8dab835373c60b9b4fb19607ebd21ee4e94a37f8c4bb7ff7",
+    "archive_bytes": 35086195,
+    "manifest_sha256": "02fe0bddb82c9bc6368594df189c11bbe393c2e348b586c96d3639d5edc3c780",
+    "payload_files": 635,
+    "every_member_reverified": true,
+    "uncompressed_bytes": 1065373395,
+    "native_run_returncode": null,
+    "resources_finished": true
+  },
+  "timed_artifacts_sha256": {
+    "provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+    "yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+  }
+}

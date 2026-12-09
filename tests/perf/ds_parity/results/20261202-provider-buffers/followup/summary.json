@@ -1,0 +1,54 @@
+{
+  "kind": "matched follow-up after early spatial-shape validation",
+  "before_revision": "77c6cee696ddae466b986755606ec0c8babaf905",
+  "after_revision": "bebd458677793fdac80388401c7dd7a60eaf68bc",
+  "batches": {
+    "1": {
+      "before": {
+        "median_fps": 435.975,
+        "min_fps": 431.81,
+        "max_fps": 442.326,
+        "valid_runs": 3
+      },
+      "after": {
+        "median_fps": 455.614,
+        "min_fps": 447.144,
+        "max_fps": 461.343,
+        "valid_runs": 3
+      },
+      "speedup": 1.0450461609037214
+    },
+    "4": {
+      "before": {
+        "median_fps": 1429.769,
+        "min_fps": 1424.927,
+        "max_fps": 1445.06,
+        "valid_runs": 3
+      },
+      "after": {
+        "median_fps": 1470.74,
+        "min_fps": 1467.09,
+        "max_fps": 1483.839,
+        "valid_runs": 3
+      },
+      "speedup": 1.0286556779451785
+    },
+    "8": {
+      "before": {
+        "median_fps": 2195.193,
+        "min_fps": 2186.628,
+        "max_fps": 2198.801,
+        "valid_runs": 3
+      },
+      "after": {
+        "median_fps": 2282.506,
+        "min_fps": 2252.466,
+        "max_fps": 2292.552,
+        "valid_runs": 3
+      },
+      "speedup": 1.039774634849874
+    }
+  },
+  "native_tests": "6/6 pass, 19.79 seconds",
+  "overall_parity": "not established"
+}

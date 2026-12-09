@@ -1,0 +1,127 @@
+{
+  "round1_errors": [],
+  "round1_cases": {
+    "default": {
+      "median": 763.233333,
+      "min": 733.333333,
+      "max": 763.4,
+      "values": [
+        733.333333,
+        763.4,
+        763.233333
+      ]
+    },
+    "noncoherent": {
+      "median": 787.966667,
+      "min": 764.333333,
+      "max": 793.533333,
+      "values": [
+        793.533333,
+        787.966667,
+        764.333333
+      ]
+    },
+    "chunks": {
+      "median": 777.666667,
+      "min": 773.2,
+      "max": 803.3,
+      "values": [
+        803.3,
+        773.2,
+        777.666667
+      ]
+    },
+    "chunks-sync": {
+      "median": 770.233333,
+      "min": 748.333333,
+      "max": 790.0,
+      "values": [
+        748.333333,
+        770.233333,
+        790.0
+      ]
+    }
+  },
+  "round2_complete": false,
+  "round2_cases": {
+    "dma-default": {
+      "controls": {
+        "policy": "default",
+        "sdma": "1"
+      },
+      "complete": true,
+      "median": 750.566667,
+      "values": [
+        786.5,
+        741.466667,
+        750.566667
+      ]
+    },
+    "kernel-default": {
+      "controls": {
+        "policy": "default",
+        "sdma": "0"
+      },
+      "complete": false,
+      "median": null,
+      "values": [
+        762.166667,
+        696.966667
+      ]
+    },
+    "dma-ncchunks": {
+      "controls": {
+        "policy": "noncoherent-chunks",
+        "sdma": "1"
+      },
+      "complete": false,
+      "median": null,
+      "values": [
+        745.3,
+        748.866667
+      ]
+    },
+    "kernel-ncchunks": {
+      "controls": {
+        "policy": "noncoherent-chunks",
+        "sdma": "0"
+      },
+      "complete": false,
+      "median": null,
+      "values": [
+        768.133333,
+        760.966667
+      ]
+    }
+  },
+  "round2_errors": [
+    {
+      "case": "kernel-default",
+      "tag": "throughput-3",
+      "failures": [
+        "clock_window",
+        "csv_path_or_hash_mismatch",
+        "graph_replay_not_confirmed",
+        "identity_errors",
+        "incomplete_result",
+        "invalid_metadata",
+        "measured_frames",
+        "measured_seconds",
+        "nonzero_exit",
+        "objects",
+        "offered_fps_per_source",
+        "payloads",
+        "pending_frames",
+        "pipeline_fps",
+        "resource_sampling_incomplete",
+        "source_progress",
+        "source_starvation",
+        "sources"
+      ]
+    }
+  ],
+  "full_audits": [
+    "audit/round1.json",
+    "audit/round2.json"
+  ]
+}

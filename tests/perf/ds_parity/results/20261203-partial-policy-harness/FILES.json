@@ -1,0 +1,67 @@
+[
+  {
+    "path": "cpu-gates/partial-policy-full-container.log",
+    "bytes": 8416,
+    "sha256": "cb8b846a30c4c3ca526b7a8772537567251b61bf5f09c48e641dbbb811e108b7"
+  },
+  {
+    "path": "cpu-gates/partial-policy-full-host.log",
+    "bytes": 8678,
+    "sha256": "9dea9e4daab9bb78e7697573f1cee9f042c8dd78c12fd7d6a8ddc9eb934bb21d"
+  },
+  {
+    "path": "cpu-gates/partial-policy-harness-green.log",
+    "bytes": 246,
+    "sha256": "ccf937fa703bcdc9854a694203832b1c85f601e3c37b1ab9cf8ef7aa29ceb063"
+  },
+  {
+    "path": "cpu-gates/partial-policy-harness-red.log",
+    "bytes": 7909,
+    "sha256": "a37f480c52ade65d4e646ca196473f0b6d05fd432537c9ed01520ed6a7a5aa7f"
+  },
+  {
+    "path": "package/package.json",
+    "bytes": 368,
+    "sha256": "c8a0b0678a61e8bcc61cc761d1743756546c3418baabdff0d0da4ced9e4a6722"
+  },
+  {
+    "path": "package/plan.json",
+    "bytes": 1718,
+    "sha256": "537395b2678ca8e53cca174a1c6251fa7201a628b5a35b91ea5bb2de8c795bb8"
+  },
+  {
+    "path": "package/prepare_partial_policy_plan.py",
+    "bytes": 2718,
+    "sha256": "b1628da368c421e4e87ecfcdb7e6a6966fe0285400b0f05808cb6e1fe3de3076"
+  },
+  {
+    "path": "package/provider_bench.c",
+    "bytes": 6802,
+    "sha256": "f7104babd5ee696e83fc5efbf593176aac02f84a466755fafcb1fa4bd005f2e9"
+  },
+  {
+    "path": "queued-drivers/partial_policy_final_abi_r1.py",
+    "bytes": 6739,
+    "sha256": "2e3016a35cfc4c1dd677a69ab50e4fc229a8ccb84ec37594e1b18b9841079bc0"
+  },
+  {
+    "path": "queued-drivers/partial_policy_after_resources_r1.py",
+    "bytes": 3401,
+    "sha256": "a44deb5a668bdfea8cd46cdd7e891c35460a2e4f8612be47f6125740f0f2c8c8"
+  },
+  {
+    "path": "controllers/queued-diagnostic.json",
+    "bytes": 298,
+    "sha256": "bc3e618c9311fb26e34a1973b8829dbd7c3d04906038631cee77c2e33c6a6719"
+  },
+  {
+    "path": "cpu-contract/test_acceptance.py",
+    "bytes": 20866,
+    "sha256": "804327a34a79374b0aea787554285072774a970ec2d137af74fa2c8fe40861ff"
+  },
+  {
+    "path": "cpu-contract/fixtures/provider_bench_stub.c",
+    "bytes": 2839,
+    "sha256": "73499b505d180c34ff7e6ec3d66cef990c02bf943c1e0cc3891a9a11a0c66a0d"
+  }
+]

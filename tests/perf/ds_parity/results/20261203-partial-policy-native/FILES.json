@@ -1,0 +1,717 @@
+[
+  {
+    "path": "native/EXPORT-VERIFICATION.json",
+    "bytes": 22170,
+    "sha256": "95465b562bdc828a54787a62cd63f3ef1b1079f5b3d4ad988f961dd450fabef6"
+  },
+  {
+    "path": "native/b1-actual_batch-preflight.execution.json",
+    "bytes": 2296,
+    "sha256": "e05f3c4a620a4870d8cc1603213eebb07f251c8f932185f2cb3f4c635272d80c"
+  },
+  {
+    "path": "native/b1-actual_batch-preflight.log",
+    "bytes": 379,
+    "sha256": "eff965f422ad09f9fa1aa90a8eb5b891670f4651275592396d1596073f0cf61e"
+  },
+  {
+    "path": "native/b1-actual_batch-preflight.resources.jsonl",
+    "bytes": 288220,
+    "sha256": "8f8845fb369da16a788f366800272583a960121a7aa6c433b81bf2c490de6282"
+  },
+  {
+    "path": "native/b1-actual_batch-preflight.telemetry.jsonl",
+    "bytes": 129368,
+    "sha256": "bdd815590d5849e511631dce048a42c73e741f1053d7f99b2ab3a034173a046d"
+  },
+  {
+    "path": "native/b1-actual_batch-run1.execution.json",
+    "bytes": 2281,
+    "sha256": "7238be496e940747ef4571eabbffb4e004370ba32555bf158a9e1708a3821396"
+  },
+  {
+    "path": "native/b1-actual_batch-run1.log",
+    "bytes": 382,
+    "sha256": "9222167dd9ceb3fefafb2a409db5544460a3a38899368fc5051728b6145079e6"
+  },
+  {
+    "path": "native/b1-actual_batch-run1.resources.jsonl",
+    "bytes": 75089,
+    "sha256": "3022a94f037efad52f3bc727da30e12467703bac039471d4bcc177e659a833f2"
+  },
+  {
+    "path": "native/b1-actual_batch-run1.telemetry.jsonl",
+    "bytes": 33547,
+    "sha256": "cb3be7308a5b7c9efddf609655d3c6b6172bfa60ad1269f888e80e965ce7d985"
+  },
+  {
+    "path": "native/b1-actual_batch-run2.execution.json",
+    "bytes": 2282,
+    "sha256": "17b01d113b026e77eedb288bbc74af90301c6a29cdf3a30cbc84cf6b0fe7832e"
+  },
+  {
+    "path": "native/b1-actual_batch-run2.log",
+    "bytes": 382,
+    "sha256": "74e8f31e39b6eb16685387fbff48e0578af583cf814d89d4f09791062256c13d"
+  },
+  {
+    "path": "native/b1-actual_batch-run2.resources.jsonl",
+    "bytes": 75089,
+    "sha256": "8478deaf9b9e5f3ed66d11062a38e08a232a72efd3fb01a497cd07a8f9989b4b"
+  },
+  {
+    "path": "native/b1-actual_batch-run2.telemetry.jsonl",
+    "bytes": 33550,
+    "sha256": "26da781cc2610970eb3ebba4bd1c19a4af1a29f05aa90ac91726361c13181944"
+  },
+  {
+    "path": "native/b1-actual_batch-run3.execution.json",
+    "bytes": 2280,
+    "sha256": "4710d6c320bf46355320f2d524f6b10a81d1c5b54150560a1a1ea7f35e273ca5"
+  },
+  {
+    "path": "native/b1-actual_batch-run3.log",
+    "bytes": 382,
+    "sha256": "e3ee0d690b623b5b277c7acf5f6f68c4121fab8a4c015bc17f5c47e8db7bbefb"
+  },
+  {
+    "path": "native/b1-actual_batch-run3.resources.jsonl",
+    "bytes": 75179,
+    "sha256": "6e25397dbb5fc0dca5d10a85982de1edf1b35f0ba53e4073ce5914137594819a"
+  },
+  {
+    "path": "native/b1-actual_batch-run3.telemetry.jsonl",
+    "bytes": 33544,
+    "sha256": "2b224fa29412103d8ef28eb6e3a26464223b04b2318008544323f30eae1c76a9"
+  },
+  {
+    "path": "native/b1-fixed_capacity-preflight.execution.json",
+    "bytes": 2311,
+    "sha256": "9d6ee6c60fa4298b0fd9fe250ce1f0ed9077ab8460cfad55065727f1d3122335"
+  },
+  {
+    "path": "native/b1-fixed_capacity-preflight.log",
+    "bytes": 400,
+    "sha256": "4c64e1242e97201a7068d2c820a09c33a381010b4718424d4e30b9cd2ecbbdeb"
+  },
+  {
+    "path": "native/b1-fixed_capacity-preflight.resources.jsonl",
+    "bytes": 438037,
+    "sha256": "6f22f6de806abe21e2d833d172b34efa0076019f46824d32462f171d012c9bcb"
+  },
+  {
+    "path": "native/b1-fixed_capacity-preflight.telemetry.jsonl",
+    "bytes": 194237,
+    "sha256": "3f5a56d707d03cb40346ecf9629b19f0f99ca7f8ca98326efc580c40e7c6b230"
+  },
+  {
+    "path": "native/b1-fixed_capacity-run1.execution.json",
+    "bytes": 2296,
+    "sha256": "e26ad5dc7fbc743678e56115045b3ad6c235719aec98de599d9f5466b74e5135"
+  },
+  {
+    "path": "native/b1-fixed_capacity-run1.log",
+    "bytes": 401,
+    "sha256": "fb40b8f9be0ccab1a5cd27255f1650b13b85fa87e44f6b246761751d452cfbb4"
+  },
+  {
+    "path": "native/b1-fixed_capacity-run1.resources.jsonl",
+    "bytes": 75089,
+    "sha256": "ca09233999e5ee548591c295c5169d5f982986a2f57c037634fa107d1b27125d"
+  },
+  {
+    "path": "native/b1-fixed_capacity-run1.telemetry.jsonl",
+    "bytes": 33609,
+    "sha256": "5d1ee5f6f1165d5115332f43acdbe5731232e46db6ccbdd643920cf92ea04d79"
+  },
+  {
+    "path": "native/b1-fixed_capacity-run2.execution.json",
+    "bytes": 2297,
+    "sha256": "7b2074fc5b038fc54ad0514009abfb21af1a3192e526ed629149480dbe52efa7"
+  },
+  {
+    "path": "native/b1-fixed_capacity-run2.log",
+    "bytes": 401,
+    "sha256": "f64ba9a0f007a3584c16c8cc4dbbdf8a7ab2d3b4d98ffe1b5d9c2ded7565fc41"
+  },
+  {
+    "path": "native/b1-fixed_capacity-run2.resources.jsonl",
+    "bytes": 75179,
+    "sha256": "a0e4cd58783997f622cdccfd69bb9b4575cd1a07826d5891c506d44f6e1daf9c"
+  },
+  {
+    "path": "native/b1-fixed_capacity-run2.telemetry.jsonl",
+    "bytes": 33608,
+    "sha256": "e05e97d9f47514f6967ed8a09a3755ee2b04b3dbc4dc6f38b22a6b51fbe4f639"
+  },
+  {
+    "path": "native/b1-fixed_capacity-run3.execution.json",
+    "bytes": 2296,
+    "sha256": "5b99e77bdb678711cf70124f32f0345a8828be6dfa917bad0e21363400f0c420"
+  },
+  {
+    "path": "native/b1-fixed_capacity-run3.log",
+    "bytes": 401,
+    "sha256": "e168c0c90100ff0539c24d3c39fcdf5e4c9df3ced7eb9a5866de7a5a3d1974c3"
+  },
+  {
+    "path": "native/b1-fixed_capacity-run3.resources.jsonl",
+    "bytes": 75179,
+    "sha256": "ea4d027a1ecf3696083cae971f208358d0237059f23965c6b41c882d26a4eacc"
+  },
+  {
+    "path": "native/b1-fixed_capacity-run3.telemetry.jsonl",
+    "bytes": 33603,
+    "sha256": "a13173bb0ec0e217398222fcfd34ebaf6933fa829b2b69656b8f5542fd08aedf"
+  },
+  {
+    "path": "native/b2-actual_batch-preflight.execution.json",
+    "bytes": 2296,
+    "sha256": "9e3da41fce63d59d54deafb922218dce1434268110690ed2b35d77ee62251480"
+  },
+  {
+    "path": "native/b2-actual_batch-preflight.log",
+    "bytes": 379,
+    "sha256": "2241c60a5e16c68a7db21d187e732e46b60e7bff71db979295d7f9764a40e3af"
+  },
+  {
+    "path": "native/b2-actual_batch-preflight.resources.jsonl",
+    "bytes": 334071,
+    "sha256": "48a38521e301c1b9b56ebfb38930dca0fa4a8b2c30772b26d6a85a043f47308a"
+  },
+  {
+    "path": "native/b2-actual_batch-preflight.telemetry.jsonl",
+    "bytes": 149281,
+    "sha256": "916d263bcef7d056f6aa917a70bebd9c402b079ec431ead349efd372bd736262"
+  },
+  {
+    "path": "native/b2-actual_batch-run1.execution.json",
+    "bytes": 2281,
+    "sha256": "f5362385ee59fedd3758dd18d15d104ef5e1ad4dede045374f1e10a98921207b"
+  },
+  {
+    "path": "native/b2-actual_batch-run1.log",
+    "bytes": 382,
+    "sha256": "8ac0dffb8bfeec6427d3443becf606cb9f038052e29e81f80cbb5da9414a104a"
+  },
+  {
+    "path": "native/b2-actual_batch-run1.resources.jsonl",
+    "bytes": 75088,
+    "sha256": "b662715d17c0e1fa18668edf0e62c349a3956a71ff564602250b3c22cab43664"
+  },
+  {
+    "path": "native/b2-actual_batch-run1.telemetry.jsonl",
+    "bytes": 33593,
+    "sha256": "9c30ade9875af444e7ac6fe3525e552784b3946848339ae1213da9edcc3f1be3"
+  },
+  {
+    "path": "native/b2-actual_batch-run2.execution.json",
+    "bytes": 2282,
+    "sha256": "2bb3da61860a8a4b26746561da2f598eb33d2aff86bdc7fd904960c599a6eb2b"
+  },
+  {
+    "path": "native/b2-actual_batch-run2.log",
+    "bytes": 384,
+    "sha256": "a4b3cd119821f9e00af07e514ff165d94742d43f9ab4c135f001f24d99053421"
+  },
+  {
+    "path": "native/b2-actual_batch-run2.resources.jsonl",
+    "bytes": 75089,
+    "sha256": "310a80f418c2d449ff27c5c4d851d56d989e8a238f546ebf92f3119a928bfa60"
+  },
+  {
+    "path": "native/b2-actual_batch-run2.telemetry.jsonl",
+    "bytes": 33599,
+    "sha256": "56e11b5fa3824ebcf2405c9c99ce797ce7f5a6a4b1a31e47cf2e4b9087b4c02c"
+  },
+  {
+    "path": "native/b2-actual_batch-run3.execution.json",
+    "bytes": 2281,
+    "sha256": "d64f34a1cebab9df76beba14054871a26ace2e2d12c00da5b549eee3c4410913"
+  },
+  {
+    "path": "native/b2-actual_batch-run3.log",
+    "bytes": 382,
+    "sha256": "f4620f0125af4e7f70e77c00484b4fe8894dab6891be64b787ddc1da4a6088ff"
+  },
+  {
+    "path": "native/b2-actual_batch-run3.resources.jsonl",
+    "bytes": 75088,
+    "sha256": "bcf5ae8e9a78c458f73b828eb35d05235aed3c5b068ed37ca20dba7fe01e6617"
+  },
+  {
+    "path": "native/b2-actual_batch-run3.telemetry.jsonl",
+    "bytes": 33596,
+    "sha256": "cefbbbe0fe3e10bb4a505eef9a7f44204bc29fc6b62a2cf5a269476a42ae19a5"
+  },
+  {
+    "path": "native/b2-fixed_capacity-preflight.execution.json",
+    "bytes": 2310,
+    "sha256": "70fdf4fd7e670cade9a56604dbd442cdcffe051ccaa18d5e1877bf4db2c92116"
+  },
+  {
+    "path": "native/b2-fixed_capacity-preflight.log",
+    "bytes": 400,
+    "sha256": "b02e22dd31556afe571fb86b1dd04748a2b4a91beaa6a5ed3d59026e3ff32647"
+  },
+  {
+    "path": "native/b2-fixed_capacity-preflight.resources.jsonl",
+    "bytes": 14713,
+    "sha256": "865daae96bc2a5876335be68d595eb086b6214c2cc15b45bdfe3ae8eb4091cc6"
+  },
+  {
+    "path": "native/b2-fixed_capacity-preflight.telemetry.jsonl",
+    "bytes": 7336,
+    "sha256": "868cf605e26b6dfbcd0db22fd2e4e1a2a82d90d8346b70c6a42e5baf318ab10a"
+  },
+  {
+    "path": "native/b2-fixed_capacity-run1.execution.json",
+    "bytes": 2297,
+    "sha256": "26e37b91c8285ec2e2d276fe714b40b4dedbf8a032858459cfefc73b8f0ef71c"
+  },
+  {
+    "path": "native/b2-fixed_capacity-run1.log",
+    "bytes": 401,
+    "sha256": "f695bc35bbf6c29eefdf194e9d1807ca2c19cc06474e1e66c082263374e313fb"
+  },
+  {
+    "path": "native/b2-fixed_capacity-run1.resources.jsonl",
+    "bytes": 75089,
+    "sha256": "63c0290a476fc0fa79f172ed73564d61d0790e7958f2f7e48f1b17ebcd0fee81"
+  },
+  {
+    "path": "native/b2-fixed_capacity-run1.telemetry.jsonl",
+    "bytes": 33608,
+    "sha256": "8b2ee640c9ee370d3a6938008ad2773398d51a8335749b94cd5e0c9206e71bcc"
+  },
+  {
+    "path": "native/b2-fixed_capacity-run2.execution.json",
+    "bytes": 2296,
+    "sha256": "cc65b7005f5d2c1968ce80c9083c4fd77bf1bd5fbce19616a07d246abc6822af"
+  },
+  {
+    "path": "native/b2-fixed_capacity-run2.log",
+    "bytes": 401,
+    "sha256": "8a5cbfe6d46dd6d6b3fc0dfc88d7d5d30de6fb5e1f8b1ad6c93127728557a6a8"
+  },
+  {
+    "path": "native/b2-fixed_capacity-run2.resources.jsonl",
+    "bytes": 75179,
+    "sha256": "646376a7a8e608cdeed0b2aa1ada0fcbfa6dbfe6eee92ec938d6f516dbb7e343"
+  },
+  {
+    "path": "native/b2-fixed_capacity-run2.telemetry.jsonl",
+    "bytes": 33610,
+    "sha256": "fc2677a13b73068a4743a9528f5d50130d662b303bafe6eede41478c7d984ef6"
+  },
+  {
+    "path": "native/b2-fixed_capacity-run3.execution.json",
+    "bytes": 2296,
+    "sha256": "63027aab002e0e5b6b1e6bdd3e94628df247be0f968cbeebafcbc9efeaf02d1b"
+  },
+  {
+    "path": "native/b2-fixed_capacity-run3.log",
+    "bytes": 401,
+    "sha256": "44df86641ec2e64bf62f8b07f3ff368c5facb221c043089ae2ed8f42c08720de"
+  },
+  {
+    "path": "native/b2-fixed_capacity-run3.resources.jsonl",
+    "bytes": 75089,
+    "sha256": "1ff3c611dc5fcfad1841352a640cf207c3632b429763196d7b023c6040935692"
+  },
+  {
+    "path": "native/b2-fixed_capacity-run3.telemetry.jsonl",
+    "bytes": 33609,
+    "sha256": "81fa63140dc614486e82d73eeb6f50f8f52ebd97a591534097c4df80b54045ee"
+  },
+  {
+    "path": "native/b3-actual_batch-preflight.execution.json",
+    "bytes": 2296,
+    "sha256": "c9f9fc20de0e46eb2011d735b0b0770412d457b47d89702d5cb0c39eb6e3c4e8"
+  },
+  {
+    "path": "native/b3-actual_batch-preflight.log",
+    "bytes": 381,
+    "sha256": "89d2080cf0567298ab05dc22f9a2d9360af6d3d6fa6159fed9032064ddd41193"
+  },
+  {
+    "path": "native/b3-actual_batch-preflight.resources.jsonl",
+    "bytes": 389645,
+    "sha256": "edc4ad02f8508fd05de6a5670cd00286e2cbc31f5ed0b84bc0922026541a9588"
+  },
+  {
+    "path": "native/b3-actual_batch-preflight.telemetry.jsonl",
+    "bytes": 173347,
+    "sha256": "482d83591a9a67961ff437c6ad70ab4f01dc4653dfd2679d103984390961f40f"
+  },
+  {
+    "path": "native/b3-actual_batch-run1.execution.json",
+    "bytes": 2281,
+    "sha256": "98e2633529627dcaa76f4ac8396379e2d5e3fffccf3bef343613282a99989dce"
+  },
+  {
+    "path": "native/b3-actual_batch-run1.log",
+    "bytes": 384,
+    "sha256": "5c27a2245412598c72f2b9cbb0ad513de9066b1b1ad850a14d8395b4bdaeab37"
+  },
+  {
+    "path": "native/b3-actual_batch-run1.resources.jsonl",
+    "bytes": 75179,
+    "sha256": "cd48852a81b455be5b214a1a74c2ac8bd3dc3fdf5fa10263632ce7bc74e152ab"
+  },
+  {
+    "path": "native/b3-actual_batch-run1.telemetry.jsonl",
+    "bytes": 33606,
+    "sha256": "c02375d64d27e33f4c03d556ea0cfe088de618386fcdab053b168ea2a411dfed"
+  },
+  {
+    "path": "native/b3-actual_batch-run2.execution.json",
+    "bytes": 2281,
+    "sha256": "24f6033f9712dbde3e31d19553c52ec9993a5da3ec88f2cc93a37b123ae450f2"
+  },
+  {
+    "path": "native/b3-actual_batch-run2.log",
+    "bytes": 384,
+    "sha256": "9b0d01de451112c002a3d2d5b68a3863b42ed011e7f614c5fd4ffc6fb7470191"
+  },
+  {
+    "path": "native/b3-actual_batch-run2.resources.jsonl",
+    "bytes": 75179,
+    "sha256": "12c8f4d92300d1cd0e7f94353d24ea57d7f17960d375a82c5fe413b81e3355fe"
+  },
+  {
+    "path": "native/b3-actual_batch-run2.telemetry.jsonl",
+    "bytes": 33612,
+    "sha256": "daa9fb86445575b7b70df13dae1b02e831bac2043ac63b004318d7294974823f"
+  },
+  {
+    "path": "native/b3-actual_batch-run3.execution.json",
+    "bytes": 2281,
+    "sha256": "14707fb3b5db2526bf1fe860ed1352bde742de81720c8942cb792020db121fb3"
+  },
+  {
+    "path": "native/b3-actual_batch-run3.log",
+    "bytes": 384,
+    "sha256": "bb61e0e2eefb615080ac5074a15a0f799f8c82b5da062384c116b5ab098036bb"
+  },
+  {
+    "path": "native/b3-actual_batch-run3.resources.jsonl",
+    "bytes": 75089,
+    "sha256": "201866cc8f05c88b78145f4eeea9cc774662079329a95985e419589b7771a4d4"
+  },
+  {
+    "path": "native/b3-actual_batch-run3.telemetry.jsonl",
+    "bytes": 33609,
+    "sha256": "96544d2c02566c1b3e7f247b4faa9210d168467a6376b10f8973fd877545b769"
+  },
+  {
+    "path": "native/b3-fixed_capacity-preflight.execution.json",
+    "bytes": 2310,
+    "sha256": "3124d0903c8372fb66abee13408f1444426cbf3d5f74a0558cb41e1b8053a3d7"
+  },
+  {
+    "path": "native/b3-fixed_capacity-preflight.log",
+    "bytes": 400,
+    "sha256": "e549c5d759baf5a6f0220df0592f57ab36c1a7b3f70ef3ebc950d05fbf504240"
+  },
+  {
+    "path": "native/b3-fixed_capacity-preflight.resources.jsonl",
+    "bytes": 14714,
+    "sha256": "c3f46170d036b664ee3220de02d17e5bf25bf4df90f23c9df0a5b702dae5ca65"
+  },
+  {
+    "path": "native/b3-fixed_capacity-preflight.telemetry.jsonl",
+    "bytes": 7337,
+    "sha256": "7d9bd3bcd0190fed8b857bcdfab3fff1250160a79cd75e06a34a1ee2c85a4e5e"
+  },
+  {
+    "path": "native/b3-fixed_capacity-run1.execution.json",
+    "bytes": 2297,
+    "sha256": "eb416305ac11e5001a94e461790399036593232d7dfd9af1aeecf8ef7fd80f9f"
+  },
+  {
+    "path": "native/b3-fixed_capacity-run1.log",
+    "bytes": 401,
+    "sha256": "bdfab3fae9785082c33470316fe4f55557a4f84827906e7e3acd34f4938a8bd2"
+  },
+  {
+    "path": "native/b3-fixed_capacity-run1.resources.jsonl",
+    "bytes": 75178,
+    "sha256": "2331b83606ee7c3b54f18895a82bd0a964912264aba6986709ef2f91e24fe358"
+  },
+  {
+    "path": "native/b3-fixed_capacity-run1.telemetry.jsonl",
+    "bytes": 33612,
+    "sha256": "8db79e84288c7e71b5f143a8e4949c636e38ade29bde2b4a9199a2d05443fbe2"
+  },
+  {
+    "path": "native/b3-fixed_capacity-run2.execution.json",
+    "bytes": 2297,
+    "sha256": "f20d5ca34f7f2a991da7d3390cc66a5f5ec11ac751710d82998867d88f72ffd5"
+  },
+  {
+    "path": "native/b3-fixed_capacity-run2.log",
+    "bytes": 401,
+    "sha256": "26d9af1e0629a8ac00bb0c3a5cb3ab5e829c46663feb9b4bc6199f2f19ec1ac9"
+  },
+  {
+    "path": "native/b3-fixed_capacity-run2.resources.jsonl",
+    "bytes": 75088,
+    "sha256": "98a2ac2515497ba3f1506b79f94fe731364d36468802ec12e8a0dd96f525cd24"
+  },
+  {
+    "path": "native/b3-fixed_capacity-run2.telemetry.jsonl",
+    "bytes": 33612,
+    "sha256": "69d46ef64fac0d3bfaa690e386d201b70edb8b63b29289aef561cfb8ac042b97"
+  },
+  {
+    "path": "native/b3-fixed_capacity-run3.execution.json",
+    "bytes": 2296,
+    "sha256": "8a22e8313cca98f1b928b6e42b99df52adce362c36a8907621c8f4f0d847f46c"
+  },
+  {
+    "path": "native/b3-fixed_capacity-run3.log",
+    "bytes": 401,
+    "sha256": "7d85d7c777c520c7343c98178b05f377fee19fad742d32d541a748d0e0be8884"
+  },
+  {
+    "path": "native/b3-fixed_capacity-run3.resources.jsonl",
+    "bytes": 75089,
+    "sha256": "dcf84a8cc1d90913c55278992cccbdcdac138f0a4df3b403d010e90159a14a31"
+  },
+  {
+    "path": "native/b3-fixed_capacity-run3.telemetry.jsonl",
+    "bytes": 33607,
+    "sha256": "6656c10b8ba591572c40c6137298658036747ea4d92bd26bf7fbceca3b19afa0"
+  },
+  {
+    "path": "native/b4-actual_batch-preflight.execution.json",
+    "bytes": 2295,
+    "sha256": "12c964161d278324e67dcfbae369416d2c50786b5820a0ddf57059c12cebd470"
+  },
+  {
+    "path": "native/b4-actual_batch-preflight.log",
+    "bytes": 381,
+    "sha256": "efae3cd5291d769a0fe4ac4c3be488efc675a454f3bc22823c5cf1bb59aac630"
+  },
+  {
+    "path": "native/b4-actual_batch-preflight.resources.jsonl",
+    "bytes": 14714,
+    "sha256": "0589959b7a4ffffce18022ce7be42af3760e0df29f421768f616f024f5107df4"
+  },
+  {
+    "path": "native/b4-actual_batch-preflight.telemetry.jsonl",
+    "bytes": 7337,
+    "sha256": "ecaffedf227faca3513143fba504e3d7a410c8c437115bd50f82969f3ab16cbf"
+  },
+  {
+    "path": "native/b4-actual_batch-run1.execution.json",
+    "bytes": 2281,
+    "sha256": "abe55fbf8397a9e1c1dcedf4cf50e4e15d3032d6a147357608ce00aea6c2f076"
+  },
+  {
+    "path": "native/b4-actual_batch-run1.log",
+    "bytes": 382,
+    "sha256": "d4c2a9e924e6455d293ac169f20bfdf4f4e56196c2af8088f67f39c107f57034"
+  },
+  {
+    "path": "native/b4-actual_batch-run1.resources.jsonl",
+    "bytes": 75088,
+    "sha256": "0ce7b755defe014f7032a21816775888ef0eaeab4fbadb11c407dcc83701a35a"
+  },
+  {
+    "path": "native/b4-actual_batch-run1.telemetry.jsonl",
+    "bytes": 33612,
+    "sha256": "a1ef38ee5e00aeadc186e8931aced7cdd1690bdcdc58cd59d279e82c5792c4fb"
+  },
+  {
+    "path": "native/b4-actual_batch-run2.execution.json",
+    "bytes": 2282,
+    "sha256": "373b0f059217610f74d331495d6133198aaa5f85fd74635b205de6321c0c248e"
+  },
+  {
+    "path": "native/b4-actual_batch-run2.log",
+    "bytes": 382,
+    "sha256": "58cbc7789c01826c2b79ae53a785904d6b52a3863ec6d55e1ac84a2ef0933050"
+  },
+  {
+    "path": "native/b4-actual_batch-run2.resources.jsonl",
+    "bytes": 75089,
+    "sha256": "b06f2adb35d9bf2c3fb07e9bcc42733bede8c0aae4d4c4d043499aed211247bc"
+  },
+  {
+    "path": "native/b4-actual_batch-run2.telemetry.jsonl",
+    "bytes": 33610,
+    "sha256": "9a0d1ee63b0260c919cd142ebb25df5ad9ca8810680482e068f88632c5f1a04c"
+  },
+  {
+    "path": "native/b4-actual_batch-run3.execution.json",
+    "bytes": 2282,
+    "sha256": "f7f95ea10383073f5569b71e16216a880db9ee497ca944fa2e6b68b294f0bbd1"
+  },
+  {
+    "path": "native/b4-actual_batch-run3.log",
+    "bytes": 382,
+    "sha256": "5c2ee08e4f579217d76efbd673b54d003054b61b1e9b3f01d37f17d45cc842e2"
+  },
+  {
+    "path": "native/b4-actual_batch-run3.resources.jsonl",
+    "bytes": 75179,
+    "sha256": "d0d7f094664986f5152d1c3b472127da9fc4157159ac8206eb74a8bfd38da682"
+  },
+  {
+    "path": "native/b4-actual_batch-run3.telemetry.jsonl",
+    "bytes": 33611,
+    "sha256": "dfdc790130abf8a23a4ad82aeba847f119b0bd3cb07d634cd51550a975c26cc9"
+  },
+  {
+    "path": "native/b4-fixed_capacity-preflight.execution.json",
+    "bytes": 2310,
+    "sha256": "558037e614293c0f9551f868b17028c36c063962b0ec6db074a15468f9dac094"
+  },
+  {
+    "path": "native/b4-fixed_capacity-preflight.log",
+    "bytes": 402,
+    "sha256": "bb9cd07be4ff68ff1816691bfc96fc71d15d9d8d69fb39988b497ee94f382aaa"
+  },
+  {
+    "path": "native/b4-fixed_capacity-preflight.resources.jsonl",
+    "bytes": 14714,
+    "sha256": "452576c7c25fcae698089c675100a0590b7496a7532511eda5cf25d0266b728e"
+  },
+  {
+    "path": "native/b4-fixed_capacity-preflight.telemetry.jsonl",
+    "bytes": 7338,
+    "sha256": "b254bcbcf078148d3166394097310d79168c7356a0adfc647914db7ef43bb3f5"
+  },
+  {
+    "path": "native/b4-fixed_capacity-run1.execution.json",
+    "bytes": 2296,
+    "sha256": "86044d9637a9edec8f4c0cb2faca272b652c71ff8b45c8bac5aef1313973c732"
+  },
+  {
+    "path": "native/b4-fixed_capacity-run1.log",
+    "bytes": 403,
+    "sha256": "b0c5ff1aa5fb18565817986597ed82a6f168a4ac1654f927593b773f85e4bcc0"
+  },
+  {
+    "path": "native/b4-fixed_capacity-run1.resources.jsonl",
+    "bytes": 75088,
+    "sha256": "b6683ed6eb844da57010598210066a4071db75a9f1039da3930d67e0dc2043c0"
+  },
+  {
+    "path": "native/b4-fixed_capacity-run1.telemetry.jsonl",
+    "bytes": 33612,
+    "sha256": "5123c67612f0019b615378f4f6a82dbde24343b45740ad01879361f769020171"
+  },
+  {
+    "path": "native/b4-fixed_capacity-run2.execution.json",
+    "bytes": 2297,
+    "sha256": "c90d9bbf3048ec3efd7442cc202c0da32a5dec5a1c98e3bd11ad9bbf694ee52f"
+  },
+  {
+    "path": "native/b4-fixed_capacity-run2.log",
+    "bytes": 403,
+    "sha256": "5c9682f31d4dfd0d3e390558cf83c6db437be5513202a9e672760800d1c7f268"
+  },
+  {
+    "path": "native/b4-fixed_capacity-run2.resources.jsonl",
+    "bytes": 75089,
+    "sha256": "84f898b2b68e9ab8238fab2eda39963f28a5067a3910b69a5ba2b7b250a182ff"
+  },
+  {
+    "path": "native/b4-fixed_capacity-run2.telemetry.jsonl",
+    "bytes": 33611,
+    "sha256": "8d74de8132077a6caf8b880dc2a800f115db2039f58e9662dafb878f032a92e2"
+  },
+  {
+    "path": "native/b4-fixed_capacity-run3.execution.json",
+    "bytes": 2297,
+    "sha256": "95710b6b4c5e8c1d21081618ebf64fa3dc6b0217a1616b9d98eb8f38b01e5cd6"
+  },
+  {
+    "path": "native/b4-fixed_capacity-run3.log",
+    "bytes": 403,
+    "sha256": "8386bfc34296b6420a3285227ed740e87ded784224089512b4d0447f1f6ce8a0"
+  },
+  {
+    "path": "native/b4-fixed_capacity-run3.resources.jsonl",
+    "bytes": 75089,
+    "sha256": "eac05ffb27cea0143ecd646ffcc8f89ae02a7857eb9d7a0beb6f96fdcb97093d"
+  },
+  {
+    "path": "native/b4-fixed_capacity-run3.telemetry.jsonl",
+    "bytes": 33611,
+    "sha256": "a575d4f2e91c8451294b2945c3df6511ae9d7a8e83cee3d8cb15a90534a3ecb3"
+  },
+  {
+    "path": "native/build.log",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "native/diagnostic.json",
+    "bytes": 188011,
+    "sha256": "1e1cbd6fa29a34501e96e0ef5aa0add1f3af4d050995c24110a1639290d53dd0"
+  },
+  {
+    "path": "package/package.json",
+    "bytes": 368,
+    "sha256": "c8a0b0678a61e8bcc61cc761d1743756546c3418baabdff0d0da4ced9e4a6722"
+  },
+  {
+    "path": "package/plan.json",
+    "bytes": 1718,
+    "sha256": "537395b2678ca8e53cca174a1c6251fa7201a628b5a35b91ea5bb2de8c795bb8"
+  },
+  {
+    "path": "package/prepare_partial_policy_plan.py",
+    "bytes": 2718,
+    "sha256": "b1628da368c421e4e87ecfcdb7e6a6966fe0285400b0f05808cb6e1fe3de3076"
+  },
+  {
+    "path": "package/provider_bench.c",
+    "bytes": 6802,
+    "sha256": "f7104babd5ee696e83fc5efbf593176aac02f84a466755fafcb1fa4bd005f2e9"
+  },
+  {
+    "path": "tools/partial_policy_final_abi_r1.py",
+    "bytes": 6739,
+    "sha256": "2e3016a35cfc4c1dd677a69ab50e4fc229a8ccb84ec37594e1b18b9841079bc0"
+  },
+  {
+    "path": "tools/partial_policy_after_resources_r2.py",
+    "bytes": 3404,
+    "sha256": "82843773480cc082f8217a5a278ea728b0e12290acb714e4114304580101d34a"
+  },
+  {
+    "path": "tools/audit_partial_policy_r1.py",
+    "bytes": 8043,
+    "sha256": "3bf9dc7893d7aae09e79749f6ff0e7c72a41aa8eba65a98c5aba663bde68d22c"
+  },
+  {
+    "path": "tools/check_partial_audit_rejections_r1.py",
+    "bytes": 2466,
+    "sha256": "39d84c01a82442ac8f2a89331525c2e776862ab3136f18cf196fc649fba3c2fd"
+  },
+  {
+    "path": "audit/partial-policy-final-abi-r1-raw-audit.json",
+    "bytes": 20824,
+    "sha256": "d84d9bc13c79aea26f1655bd475c0ad67701906dcca8ed67c75b5b53664a5371"
+  },
+  {
+    "path": "audit/partial-policy-audit-rejections-r1.json",
+    "bytes": 1008,
+    "sha256": "6af5d195c19c389f83ff503c2cb73d39b08379a8a8b7c556ade7020edba13f8f"
+  },
+  {
+    "path": "audit/partial-policy-final-abi-r1.log",
+    "bytes": 2162,
+    "sha256": "a8dde381c80ef0e0144cd5453f865aeaa6b39355c79a271d3a64d84b4c8efeed"
+  },
+  {
+    "path": "audit/partial-policy-queue-r2.log",
+    "bytes": 360,
+    "sha256": "c4fb2cba688ef5524f6d25e6924aafe191f0aaddf41e4ac53236b38a5cd8999f"
+  }
+]

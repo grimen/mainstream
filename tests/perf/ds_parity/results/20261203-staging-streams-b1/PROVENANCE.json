@@ -1,0 +1,22 @@
+{
+  "auditor_revision": "cc8a9fe1459ef72d8d5275f20ed19bcb61e618b5",
+  "raw_audit": "audit.json",
+  "driver_sha256": "060920d5579d037191adf07f6af7fd2f98cc4d98b5ce41df357dc3e3045bccc1",
+  "model": "yolov8s.onnx",
+  "model_sha256": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7",
+  "runtime_revisions": {
+    "baseline": "e1dd2d56199b3d90dce98649f532bfe0af9a9c29",
+    "staging": "f4c57311e07a9cb6c61d40b14c5976535bcfefd0",
+    "combined": "dcb6b72458b11a7de6b3a03d80381558c7b17353"
+  },
+  "performance_controls": {
+    "MAINSTREAM_MIGRAPHX_GRAPH": "1",
+    "MAINSTREAM_NVINFER_OVERLAP": "1",
+    "MAINSTREAM_NVINFER_TIMING": "1"
+  },
+  "diagnostic_only": true,
+  "measured_seconds": 30,
+  "warmup_seconds": 30,
+  "discard_seconds": 10,
+  "measured_runs_per_case_and_mode": 3
+}

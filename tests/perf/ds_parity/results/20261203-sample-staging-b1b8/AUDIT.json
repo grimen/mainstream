@@ -1,0 +1,79 @@
+{
+  "errors": [],
+  "observations": 24,
+  "diagnostic_sha256": "95b74f6e5fdfd08fbc508892a0dc8ce80f2907bc366c45b7224fff319ad25ac7",
+  "audit_script_sha256": "de4551916c1239db9c0baa71a006c2bb8f207e9799f82d613f68eaf3966166c3",
+  "post_audit_sources_sha256": {
+    "compare_e2e.py": "5273ec5783d43662e4008c07adcb693d5581c85c26eead57e24d70d023a69f69",
+    "run_e2e.py": "e6754d9da1a5160bf1bac110fee0a8f67629c077c9369c46f83ecd741ef94bb5"
+  },
+  "cases": {
+    "baseline": {
+      "n1_b1_tracker0": {
+        "median": 377.666667,
+        "min": 354.4,
+        "max": 382.166667,
+        "values": [
+          382.166667,
+          377.666667,
+          354.4
+        ]
+      },
+      "n8_b8_tracker0": {
+        "median": 884.2,
+        "min": 875.133333,
+        "max": 955.833333,
+        "values": [
+          875.133333,
+          955.833333,
+          884.2
+        ]
+      }
+    },
+    "whole": {
+      "n1_b1_tracker0": {
+        "median": 475.466667,
+        "min": 461.766667,
+        "max": 478.4,
+        "values": [
+          478.4,
+          475.466667,
+          461.766667
+        ]
+      },
+      "n8_b8_tracker0": {
+        "median": 767.466667,
+        "min": 754.333333,
+        "max": 799.866667,
+        "values": [
+          799.866667,
+          767.466667,
+          754.333333
+        ]
+      }
+    },
+    "sample": {
+      "n1_b1_tracker0": {
+        "median": 477.566667,
+        "min": 468.566667,
+        "max": 480.733333,
+        "values": [
+          477.566667,
+          480.733333,
+          468.566667
+        ]
+      },
+      "n8_b8_tracker0": {
+        "median": 942.2,
+        "min": 923.1,
+        "max": 992.3,
+        "values": [
+          992.3,
+          942.2,
+          923.1
+        ]
+      }
+    }
+  },
+  "full_audit_member": "audit/post-audit.json"
+}

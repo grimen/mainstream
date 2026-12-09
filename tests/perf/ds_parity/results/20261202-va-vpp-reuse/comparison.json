@@ -1,0 +1,298 @@
+{
+  "schema": 1,
+  "kind": "single_source_decode_conversion_diagnostic",
+  "gpu": "AMD RX 7900 XT",
+  "acceptance": "not_evaluated",
+  "before": {
+    "kind": "VA_processing_state_baseline",
+    "repo_revision": "33b6a8a2e8196f677cb831ca4b72b0c4dad6c23c",
+    "converter_source_sha256": "332d0b93ea838083fda345e40f83319692153ce49cbf90e4187b1142d29e6193",
+    "build_configuration": {
+      "cache_sha256": "1bcef8cded653f3c7d3672201d1572e830b446ac4b229b64c8dd9cbbc1d1801c",
+      "settings": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "-Wno-error=non-c-typedef-for-linkage",
+        "CMAKE_CXX_FLAGS_DEBUG": "-g",
+        "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+        "CMAKE_C_COMPILER": "/usr/bin/cc",
+        "CMAKE_C_FLAGS": "",
+        "CMAKE_C_FLAGS_DEBUG": "-g",
+        "CMAKE_C_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+        "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+        "CMAKE_HIP_FLAGS": "",
+        "CMAKE_HIP_FLAGS_DEBUG": "-g -g",
+        "CMAKE_HIP_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+        "CMAKE_HIP_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_HIP_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+        "CMAKE_CXX_FLAGS-ADVANCED": "1",
+        "CMAKE_CXX_FLAGS_DEBUG-ADVANCED": "1",
+        "CMAKE_CXX_FLAGS_MINSIZEREL-ADVANCED": "1",
+        "CMAKE_CXX_FLAGS_RELEASE-ADVANCED": "1",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO-ADVANCED": "1",
+        "CMAKE_C_FLAGS-ADVANCED": "1",
+        "CMAKE_C_FLAGS_DEBUG-ADVANCED": "1",
+        "CMAKE_C_FLAGS_MINSIZEREL-ADVANCED": "1",
+        "CMAKE_C_FLAGS_RELEASE-ADVANCED": "1",
+        "CMAKE_C_FLAGS_RELWITHDEBINFO-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS_DEBUG-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS_MINSIZEREL-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS_RELEASE-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS_RELWITHDEBINFO-ADVANCED": "1"
+      }
+    },
+    "stage_source_sha256": "e6f60ec0e5e0f534fb2e3ceea8f3e6d67706610c201024c24d8915a51ab72ef3",
+    "stage_compile_command": [
+      "/usr/bin/cc",
+      "-std=c11",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_stage/stage_bench.c",
+      "-o",
+      "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/stage_bench_v2",
+      "-I/usr/include/gstreamer-1.0",
+      "-I/usr/include/glib-2.0",
+      "-I/usr/lib/glib-2.0/include",
+      "-I/usr/include/sysprof-6",
+      "-pthread",
+      "-lgstreamer-1.0",
+      "-lgobject-2.0",
+      "-lglib-2.0"
+    ],
+    "stage_binary_sha256": "7aad417604df931eadf2481853eb95c0f8974d8163652148234a291f3cd584a0",
+    "clip_sha256": "d012ae1eaf432025c70a7d4542292bb28f55949078595824d8cdfa5a3215f581",
+    "plugins": {
+      "gstnvv4l2enc.so": "9b981bbd68f3e7e433166d1dd4e53589d20564c43220887809d7595b8462c5b2",
+      "gstnveglglessink.so": "446c2c0ba4839a9c520baa1c25514f949f11111697f833105eadd2f824a8513e",
+      "gstnvurisrcbin.so": "2e0eb775acf239a00d887bb35f0125aa31dbd9383c4321dc0ff05f4732e6d2ef",
+      "gstnvvideoconvert.so": "7dc0efbb18eee6d93b3879eba7f3699eb6011b07a0207dc6a96bb41c40fe6b76",
+      "gstnvtracker.so": "36ee5faf926aa6ae7bcff5b8a86b12e27c811ddf25b23bd79f35b1c400f06c72",
+      "gstnvv4l2dec.so": "ef4ff01627f96ac8d9494e3f093d0f5176159e5fddd77dc75bbf37f545a755df",
+      "gstnvmultistream.so": "24b7f75af82319d89495ddd390a1fb02104cb347a00f024fba0a7b706fc1dcf7",
+      "gstnvmultistreamtiler.so": "dec8fc0cf559f77ec1e453ba713a2ea060760678a5514b634d07b6db782e2e07",
+      "gstnvinferserver.so": "71e2010cbaa7ae39a6e66b014d2b699a38e12ca142845ff722ad685fc5fa138c",
+      "gstnvdsosd.so": "d116fc7dd11ab76478fdccfc62ded35a388c6d22a2f365fcf83d61e15e7e433a",
+      "gstnvinfer.so": "d8cebd66e0f92c7e5b9adcd9a9b7316577459e1f6e85586a4be7aa4f6528f68c"
+    },
+    "runs": [
+      {
+        "command": [
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/stage_bench_v2",
+          "30",
+          "10",
+          "1",
+          "filesrc location=\"/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/assets/sample_1080p_h264_x8.mp4\" ! qtdemux ! h264parse ! nvv4l2decoder hw-decode=true va-memory=true ! nvvideoconvert nvbuf-memory-type=2 ! video/x-raw(memory:NVMM),format=NV12 ! identity name=measure ! fakesink sync=false"
+        ],
+        "returncode": 0,
+        "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/vpp-before/run1.log",
+        "log_sha256": "e13446376c026e37b905db665eb73d5d3cdedb32d44f5838548f109d7e54d93c",
+        "summary": {
+          "status": "complete",
+          "buffers": 9369,
+          "stable_buffers": 7076,
+          "stable_seconds": 30.028997,
+          "buffers_per_second": 235.638906,
+          "stable_zero_intervals": 0,
+          "eos_count": 0
+        }
+      },
+      {
+        "command": [
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/stage_bench_v2",
+          "30",
+          "10",
+          "1",
+          "filesrc location=\"/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/assets/sample_1080p_h264_x8.mp4\" ! qtdemux ! h264parse ! nvv4l2decoder hw-decode=true va-memory=true ! nvvideoconvert nvbuf-memory-type=2 ! video/x-raw(memory:NVMM),format=NV12 ! identity name=measure ! fakesink sync=false"
+        ],
+        "returncode": 0,
+        "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/vpp-before/run2.log",
+        "log_sha256": "5466cc1dab55b3fcd7cf8ce4b6a9ad0a6463451eb5f326094cc8f03d558f6894",
+        "summary": {
+          "status": "complete",
+          "buffers": 9458,
+          "stable_buffers": 7149,
+          "stable_seconds": 30.030002,
+          "buffers_per_second": 238.061922,
+          "stable_zero_intervals": 0,
+          "eos_count": 0
+        }
+      },
+      {
+        "command": [
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/stage_bench_v2",
+          "30",
+          "10",
+          "1",
+          "filesrc location=\"/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/assets/sample_1080p_h264_x8.mp4\" ! qtdemux ! h264parse ! nvv4l2decoder hw-decode=true va-memory=true ! nvvideoconvert nvbuf-memory-type=2 ! video/x-raw(memory:NVMM),format=NV12 ! identity name=measure ! fakesink sync=false"
+        ],
+        "returncode": 0,
+        "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/vpp-before/run3.log",
+        "log_sha256": "b74d8f7efe8103bb3813e3ed490ba3a091c23f779ba6ce3e7cfad95dc0c0508f",
+        "summary": {
+          "status": "complete",
+          "buffers": 9186,
+          "stable_buffers": 6905,
+          "stable_seconds": 30.03009,
+          "buffers_per_second": 229.936041,
+          "stable_zero_intervals": 0,
+          "eos_count": 0
+        }
+      }
+    ]
+  },
+  "after": {
+    "kind": "VA_processing_state_reuse",
+    "repo_revision": "0a1f5afc3d180378f3f0059b6ed8dcfd6a269cf9",
+    "converter_source_sha256": "aab3a8204341f9ee58b53c64cf7530d9318a0b938edd9196465f6e6f4b060b61",
+    "build_configuration": {
+      "cache_sha256": "1bcef8cded653f3c7d3672201d1572e830b446ac4b229b64c8dd9cbbc1d1801c",
+      "settings": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "-Wno-error=non-c-typedef-for-linkage",
+        "CMAKE_CXX_FLAGS_DEBUG": "-g",
+        "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+        "CMAKE_C_COMPILER": "/usr/bin/cc",
+        "CMAKE_C_FLAGS": "",
+        "CMAKE_C_FLAGS_DEBUG": "-g",
+        "CMAKE_C_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+        "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+        "CMAKE_HIP_FLAGS": "",
+        "CMAKE_HIP_FLAGS_DEBUG": "-g -g",
+        "CMAKE_HIP_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+        "CMAKE_HIP_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_HIP_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+        "CMAKE_CXX_FLAGS-ADVANCED": "1",
+        "CMAKE_CXX_FLAGS_DEBUG-ADVANCED": "1",
+        "CMAKE_CXX_FLAGS_MINSIZEREL-ADVANCED": "1",
+        "CMAKE_CXX_FLAGS_RELEASE-ADVANCED": "1",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO-ADVANCED": "1",
+        "CMAKE_C_FLAGS-ADVANCED": "1",
+        "CMAKE_C_FLAGS_DEBUG-ADVANCED": "1",
+        "CMAKE_C_FLAGS_MINSIZEREL-ADVANCED": "1",
+        "CMAKE_C_FLAGS_RELEASE-ADVANCED": "1",
+        "CMAKE_C_FLAGS_RELWITHDEBINFO-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS_DEBUG-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS_MINSIZEREL-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS_RELEASE-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS_RELWITHDEBINFO-ADVANCED": "1"
+      }
+    },
+    "stage_source_sha256": "e6f60ec0e5e0f534fb2e3ceea8f3e6d67706610c201024c24d8915a51ab72ef3",
+    "stage_compile_command": [
+      "/usr/bin/cc",
+      "-std=c11",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_stage/stage_bench.c",
+      "-o",
+      "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/stage_bench_v2",
+      "-I/usr/include/gstreamer-1.0",
+      "-I/usr/include/glib-2.0",
+      "-I/usr/lib/glib-2.0/include",
+      "-I/usr/include/sysprof-6",
+      "-pthread",
+      "-lgstreamer-1.0",
+      "-lgobject-2.0",
+      "-lglib-2.0"
+    ],
+    "stage_binary_sha256": "7aad417604df931eadf2481853eb95c0f8974d8163652148234a291f3cd584a0",
+    "clip_sha256": "d012ae1eaf432025c70a7d4542292bb28f55949078595824d8cdfa5a3215f581",
+    "plugins": {
+      "gstnvv4l2enc.so": "9b981bbd68f3e7e433166d1dd4e53589d20564c43220887809d7595b8462c5b2",
+      "gstnveglglessink.so": "446c2c0ba4839a9c520baa1c25514f949f11111697f833105eadd2f824a8513e",
+      "gstnvurisrcbin.so": "2e0eb775acf239a00d887bb35f0125aa31dbd9383c4321dc0ff05f4732e6d2ef",
+      "gstnvvideoconvert.so": "7d5f3e3d9595a1e859c5b0098e91905b708cc62f1223b3627017354e37eff828",
+      "gstnvtracker.so": "36ee5faf926aa6ae7bcff5b8a86b12e27c811ddf25b23bd79f35b1c400f06c72",
+      "gstnvv4l2dec.so": "ef4ff01627f96ac8d9494e3f093d0f5176159e5fddd77dc75bbf37f545a755df",
+      "gstnvmultistream.so": "24b7f75af82319d89495ddd390a1fb02104cb347a00f024fba0a7b706fc1dcf7",
+      "gstnvmultistreamtiler.so": "dec8fc0cf559f77ec1e453ba713a2ea060760678a5514b634d07b6db782e2e07",
+      "gstnvinferserver.so": "71e2010cbaa7ae39a6e66b014d2b699a38e12ca142845ff722ad685fc5fa138c",
+      "gstnvdsosd.so": "d116fc7dd11ab76478fdccfc62ded35a388c6d22a2f365fcf83d61e15e7e433a",
+      "gstnvinfer.so": "d8cebd66e0f92c7e5b9adcd9a9b7316577459e1f6e85586a4be7aa4f6528f68c"
+    },
+    "runs": [
+      {
+        "command": [
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/stage_bench_v2",
+          "30",
+          "10",
+          "1",
+          "filesrc location=\"/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/assets/sample_1080p_h264_x8.mp4\" ! qtdemux ! h264parse ! nvv4l2decoder hw-decode=true va-memory=true ! nvvideoconvert nvbuf-memory-type=2 ! video/x-raw(memory:NVMM),format=NV12 ! identity name=measure ! fakesink sync=false"
+        ],
+        "returncode": 0,
+        "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/vpp-after/run1.log",
+        "log_sha256": "58f41bc8c0715ae9a2d5d3ea90df91b0f564a5697e966b783001c9fac1fa08dc",
+        "summary": {
+          "status": "complete",
+          "buffers": 45793,
+          "stable_buffers": 34509,
+          "stable_seconds": 30.026999,
+          "buffers_per_second": 1149.265699,
+          "stable_zero_intervals": 0,
+          "eos_count": 3
+        }
+      },
+      {
+        "command": [
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/stage_bench_v2",
+          "30",
+          "10",
+          "1",
+          "filesrc location=\"/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/assets/sample_1080p_h264_x8.mp4\" ! qtdemux ! h264parse ! nvv4l2decoder hw-decode=true va-memory=true ! nvvideoconvert nvbuf-memory-type=2 ! video/x-raw(memory:NVMM),format=NV12 ! identity name=measure ! fakesink sync=false"
+        ],
+        "returncode": 0,
+        "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/vpp-after/run2.log",
+        "log_sha256": "329fb5a2278eb1075bbe947acbbea7f76e81d9cca6414d978d29af638d653740",
+        "summary": {
+          "status": "complete",
+          "buffers": 46122,
+          "stable_buffers": 34754,
+          "stable_seconds": 30.027699,
+          "buffers_per_second": 1157.398041,
+          "stable_zero_intervals": 0,
+          "eos_count": 3
+        }
+      },
+      {
+        "command": [
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/stage_bench_v2",
+          "30",
+          "10",
+          "1",
+          "filesrc location=\"/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/assets/sample_1080p_h264_x8.mp4\" ! qtdemux ! h264parse ! nvv4l2decoder hw-decode=true va-memory=true ! nvvideoconvert nvbuf-memory-type=2 ! video/x-raw(memory:NVMM),format=NV12 ! identity name=measure ! fakesink sync=false"
+        ],
+        "returncode": 0,
+        "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/vpp-after/run3.log",
+        "log_sha256": "da551df4d628dff1b3cd2308fa78859e689f561222ef520ab24a65b6f73650a2",
+        "summary": {
+          "status": "complete",
+          "buffers": 45988,
+          "stable_buffers": 34702,
+          "stable_seconds": 30.027017,
+          "buffers_per_second": 1155.692555,
+          "stable_zero_intervals": 0,
+          "eos_count": 3
+        }
+      }
+    ]
+  },
+  "before_median_buffers_per_second": 235.638906,
+  "after_median_buffers_per_second": 1155.692555,
+  "median_speedup": 4.9045065376428125,
+  "changed_plugins": [
+    "gstnvvideoconvert.so"
+  ]
+}

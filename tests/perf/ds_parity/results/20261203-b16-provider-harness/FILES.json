@@ -1,0 +1,127 @@
+[
+  {
+    "path": "cpu-gates/b16-final-container.log",
+    "bytes": 8609,
+    "sha256": "bca82871ee8f564b98af2b6e566db6ce03892a6ab13000b937506f26110df7b8"
+  },
+  {
+    "path": "cpu-gates/b16-final-host.log",
+    "bytes": 8871,
+    "sha256": "dbf77cb80a0c13e034e501f546b1b2ed38c17bd07bf011eb5fef0b718a664712"
+  },
+  {
+    "path": "cpu-gates/b16-full-container.log",
+    "bytes": 8609,
+    "sha256": "fbff3be66cedf539f2feeda0b723ef3311a34edeeba384114b8f6fba7a6e8065"
+  },
+  {
+    "path": "cpu-gates/b16-full-host.log",
+    "bytes": 8871,
+    "sha256": "9a55049218e01ff24e42346f64c23ffda76d0f82e7af7abc2a1ce64c1474ef56"
+  },
+  {
+    "path": "cpu-gates/b16-numeric-green.log",
+    "bytes": 290,
+    "sha256": "9189b1285a5cd1a6bdc9fdd05fcf68e113dcdbc7c8ae6b9e2a598b7c61e0b0fa"
+  },
+  {
+    "path": "cpu-gates/b16-numeric-red.log",
+    "bytes": 2280,
+    "sha256": "598044ac8550fe49d7b3d48884286592dc91f8b3c6da91699c026676d425aa9f"
+  },
+  {
+    "path": "cpu-gates/b16-output-metadata-green-r2.log",
+    "bytes": 290,
+    "sha256": "18694c31a13afeeaef2dc918590e6a6825a43cec7fa6c7228b585b1ceecbaf8f"
+  },
+  {
+    "path": "cpu-gates/b16-output-metadata-green.log",
+    "bytes": 1823,
+    "sha256": "a6a8fbf560f446557e28e8eb16cabc7b8b5216a1ed22af65e3c7bce6aac280c7"
+  },
+  {
+    "path": "cpu-gates/b16-output-metadata-red.log",
+    "bytes": 1022,
+    "sha256": "6a15c7755a02325e9e4773070a759df9a82e91ed1348ea9a6ead98ab6fa9649e"
+  },
+  {
+    "path": "cpu-gates/b16-output-shape-green.log",
+    "bytes": 246,
+    "sha256": "2e6150b289390bf07a66f263a13ef63e3fc256afacbf9be5012e0d4bcb325a79"
+  },
+  {
+    "path": "cpu-gates/b16-output-shape-red.log",
+    "bytes": 1947,
+    "sha256": "97afc8eda607071a19257bd05ce6495771fed22860e6257a2b252dc08f96b7d7"
+  },
+  {
+    "path": "cpu-gates/b16-provider-harness-green.log",
+    "bytes": 246,
+    "sha256": "1a5f8b34750ab87d42e5632436ba70e92940a588366e91c694e2e44de294010a"
+  },
+  {
+    "path": "cpu-gates/b16-provider-harness-red.log",
+    "bytes": 3813,
+    "sha256": "5b9e6b4b4fa6022e7930acd5244f4cebc54f4d36c0b85cffe8150fd693eb5911"
+  },
+  {
+    "path": "package/package.json",
+    "bytes": 470,
+    "sha256": "de02a2eec98869ec992fefbbc5a31b7ba520bc4c74c16569aeb154bd02dde6d2"
+  },
+  {
+    "path": "package/plan.json",
+    "bytes": 1916,
+    "sha256": "6199a9474854a5c4e776e7d308345082e9bf52d16f2b38411d576bf9147292cb"
+  },
+  {
+    "path": "package/prepare_b16_provider_package_r2.py",
+    "bytes": 1860,
+    "sha256": "7a4e5a971ff3bce8cecbd9728c55bc9edaf3009b329a72c0432d738f6856189b"
+  },
+  {
+    "path": "package/provider_b16_numeric.c",
+    "bytes": 8242,
+    "sha256": "6ff479eff791bc79792e77110479a2dad038ef4b9eba7060a7bc5a4f5d6e3713"
+  },
+  {
+    "path": "package/provider_bench.c",
+    "bytes": 6950,
+    "sha256": "0f1d2c31fa8e1c6349f6f7b3ded553bca970dc450a81b1f8dd0caff8df8c62ee"
+  },
+  {
+    "path": "queued-drivers/b16_provider_final_abi_r2.py",
+    "bytes": 7216,
+    "sha256": "c487f536bd793919509b26c86441460e7ef90a62ca7570efcbc23165855a3b83"
+  },
+  {
+    "path": "queued-drivers/b16_provider_after_partial_r2.py",
+    "bytes": 3813,
+    "sha256": "bca820435d8824815b29140c84a09f6eb26bc8e7e584f9144e62b2b101c5b760"
+  },
+  {
+    "path": "controllers/queued-probe.json",
+    "bytes": 324,
+    "sha256": "878b0d07cb84e9d1fb5b791f7a8e9b5010f0830f6cb7d06d5cf643cd868ed24f"
+  },
+  {
+    "path": "cpu-contract/test_acceptance.py",
+    "bytes": 22883,
+    "sha256": "d39d42de435df053d0dd1636e1bef6064f12b6c51caef6100c2abfcf6d14e9d3"
+  },
+  {
+    "path": "cpu-contract/test_provider_b16_numeric.py",
+    "bytes": 2891,
+    "sha256": "65890f29a6589ba129c667da71d5d9cfaf734be385abbbe1e0fbb8de86804a0b"
+  },
+  {
+    "path": "cpu-contract/fixtures/provider_bench_stub.c",
+    "bytes": 3453,
+    "sha256": "974ea32e84cd575003fa8b63184020fe8ac9e4bba37d5093be4b2b98ca7175aa"
+  },
+  {
+    "path": "cpu-contract/fixtures/hip/hip_runtime_api.h",
+    "bytes": 510,
+    "sha256": "b5ae8e4480cae826930902583d0637cf26c32aa5c84493a488abce7ea6643312"
+  }
+]

@@ -1,0 +1,107 @@
+[
+  {
+    "path": "rejected-native-extended/amd/n16_b16_tracker0/extended-resources.api.3752979.jsonl",
+    "bytes": 2042921,
+    "sha256": "f580801f18900cebb1a7fd56a508c1a7db4e8db8997080ae17205744fee91207"
+  },
+  {
+    "path": "rejected-native-extended/amd/n16_b16_tracker0/extended-resources.csv",
+    "bytes": 21458969,
+    "sha256": "b22870e8c3672ad9d98fe95bac9ed2a43600536a3559cd285f3ec7e8289901ae"
+  },
+  {
+    "path": "rejected-native-extended/amd/n16_b16_tracker0/extended-resources.execution.json",
+    "bytes": 3034,
+    "sha256": "060aa159ae76cc3ed14be46e24188f2785c4a65fefc0fee77320e9a15abe51e0"
+  },
+  {
+    "path": "rejected-native-extended/amd/n16_b16_tracker0/extended-resources.log",
+    "bytes": 971105,
+    "sha256": "10b10c462a87dc96a37d6adc871bd9b841909aef3abfd00a350369526315f865"
+  },
+  {
+    "path": "rejected-native-extended/amd/n16_b16_tracker0/extended-resources.resources.jsonl",
+    "bytes": 162104629,
+    "sha256": "60f7e987ba6ee01fcbaf545b7e5d4c5d421f31b37690295574627c611e8dc0c9"
+  },
+  {
+    "path": "rejected-native-extended/amd/n16_b16_tracker0/extended-resources.telemetry.jsonl",
+    "bytes": 961097,
+    "sha256": "958a53b7af4d02dd6be9ecf359c3fee3d40892900bcc8cc66b81bb136428d8f7"
+  },
+  {
+    "path": "rejected-native-extended/amd/n16_b16_tracker0/pgie.txt",
+    "bytes": 942,
+    "sha256": "c27d2ce8549675adf1fc7abe7fec2e9631d4874a868c0119b21c940513ed4cf9"
+  },
+  {
+    "path": "rejected-native-extended/diagnostic.json",
+    "bytes": 98513,
+    "sha256": "d01cfe2758ca5af7039798661114f482776aa287874e43f580acabd626f9ca23"
+  },
+  {
+    "path": "tests/observer-release-reuse-red.log",
+    "bytes": 3911,
+    "sha256": "df97d07128d359c5143891ead44716190c0f1b3db296fc6d517bfccfe24dc49f"
+  },
+  {
+    "path": "tests/observer-release-reuse-green.log",
+    "bytes": 907,
+    "sha256": "298f30eadf25e265992b1565ea7da5d7efd07c255af1071ffff3b49a76be4981"
+  },
+  {
+    "path": "tests/observer-release-reuse-green-r2.log",
+    "bytes": 907,
+    "sha256": "d74cb87b6853a37431f988a70a76e6d5ef49090cdeba28b13e7ef70070288eaa"
+  },
+  {
+    "path": "tests/observer-release-reuse-full-host.log",
+    "bytes": 10293,
+    "sha256": "1b07b77394352f019f0531a2f18fa7f9cfc2a6cba2d06bc69ce4cc3dd374ea17"
+  },
+  {
+    "path": "tests/observer-release-reuse-full-container.log",
+    "bytes": 9917,
+    "sha256": "dc9c0abd8a56087af4d415649e182efd4fc800032610dca275ff82b87485e1fb"
+  },
+  {
+    "path": "audits/MAIN-RESOURCE-AUDIT.json",
+    "bytes": 1523208,
+    "sha256": "422c60191014c3ef1fb68df77d256fb5e97762065570d566f177e9193261e664"
+  },
+  {
+    "path": "audits/REJECTED-EXTENDED-AUDIT.json",
+    "bytes": 55451,
+    "sha256": "1f2ec335f8895e88752c2d2f8bf9833ec83fb721014c88a1e2f3d9f4e718f8ee"
+  },
+  {
+    "path": "before/resource_observer.c",
+    "bytes": 34944,
+    "sha256": "0d7c927c258692abd8f4b5ddfe8fec4c0b6b10499c33765bc08e5b550ff6710d"
+  },
+  {
+    "path": "after/resource_observer.c",
+    "bytes": 40350,
+    "sha256": "a5c0e2c0be0cddc2b970fb18db8227d60924e76465b5e8abbaf635138ec66ded"
+  },
+  {
+    "path": "after/fixtures/observer_reuse_race.c",
+    "bytes": 5060,
+    "sha256": "99c35c987d22470b0cf1f292d2e6c4b39e5bd218ef1fe1b79c2f47d40b1e42a8"
+  },
+  {
+    "path": "after/test_observer_reuse.py",
+    "bytes": 4537,
+    "sha256": "0b968b0c1e3d7d0080e96b82bd7846ab8b6d1bda6e2c4e7ba9e5fd72911f407f"
+  },
+  {
+    "path": "drivers/resource_n16_final_abi_r2.py",
+    "bytes": 10088,
+    "sha256": "08ada05a4f2541dc3f1758121a9b0eaf42d5247a843c66952ecf132f18fb6526"
+  },
+  {
+    "path": "drivers/resource_n16_final_abi_r3.py",
+    "bytes": 10951,
+    "sha256": "a8e10439d058825d8bbecc96d4b5b0962abf7f1141952cd7cc4d2e61eeff0708"
+  }
+]

@@ -1,0 +1,272 @@
+{
+  "raw_evidence_valid": true,
+  "identity_matches_final_core": true,
+  "observer_errors": 0,
+  "resource_interpretation": "RSS approaches a stable band around1161MiB over900seconds; finite scope only",
+  "steady_rss_bins": [
+    {
+      "start_seconds": 0.0,
+      "end_seconds": 100.0,
+      "rss_mib": {
+        "min": 1137.7109375,
+        "max": 1151.74609375,
+        "first": 1137.7109375,
+        "last": 1150.1875,
+        "first_quintile_median": 1138.857421875,
+        "last_quintile_median": 1150.080078125,
+        "quintile_median_change": 11.22265625,
+        "median": 1147.453125
+      }
+    },
+    {
+      "start_seconds": 100.0,
+      "end_seconds": 200.0,
+      "rss_mib": {
+        "min": 1150.1875,
+        "max": 1160.99609375,
+        "first": 1150.1875,
+        "last": 1160.99609375,
+        "first_quintile_median": 1150.84765625,
+        "last_quintile_median": 1160.9140625,
+        "quintile_median_change": 10.06640625,
+        "median": 1160.4609375
+      }
+    },
+    {
+      "start_seconds": 200.0,
+      "end_seconds": 300.0,
+      "rss_mib": {
+        "min": 1152.43359375,
+        "max": 1161.17578125,
+        "first": 1160.99609375,
+        "last": 1157.23828125,
+        "first_quintile_median": 1161.1484375,
+        "last_quintile_median": 1157.23828125,
+        "quintile_median_change": -3.91015625,
+        "median": 1155.0
+      }
+    },
+    {
+      "start_seconds": 300.0,
+      "end_seconds": 400.0,
+      "rss_mib": {
+        "min": 1157.23828125,
+        "max": 1161.91015625,
+        "first": 1157.23828125,
+        "last": 1159.87109375,
+        "first_quintile_median": 1157.23828125,
+        "last_quintile_median": 1159.87109375,
+        "quintile_median_change": 2.6328125,
+        "median": 1159.796875
+      }
+    },
+    {
+      "start_seconds": 400.0,
+      "end_seconds": 500.0,
+      "rss_mib": {
+        "min": 1159.87890625,
+        "max": 1162.80859375,
+        "first": 1159.87890625,
+        "last": 1160.8046875,
+        "first_quintile_median": 1159.888671875,
+        "last_quintile_median": 1160.79296875,
+        "quintile_median_change": 0.904296875,
+        "median": 1160.7421875
+      }
+    },
+    {
+      "start_seconds": 500.0,
+      "end_seconds": 600.0,
+      "rss_mib": {
+        "min": 1160.8046875,
+        "max": 1167.1484375,
+        "first": 1160.8046875,
+        "last": 1162.87109375,
+        "first_quintile_median": 1160.80859375,
+        "last_quintile_median": 1160.85546875,
+        "quintile_median_change": 0.046875,
+        "median": 1160.81640625
+      }
+    },
+    {
+      "start_seconds": 600.0,
+      "end_seconds": 700.0,
+      "rss_mib": {
+        "min": 1160.86328125,
+        "max": 1163.2421875,
+        "first": 1162.87109375,
+        "last": 1161.21484375,
+        "first_quintile_median": 1160.875,
+        "last_quintile_median": 1161.20703125,
+        "quintile_median_change": 0.33203125,
+        "median": 1161.0078125
+      }
+    },
+    {
+      "start_seconds": 700.0,
+      "end_seconds": 800.0,
+      "rss_mib": {
+        "min": 1161.21484375,
+        "max": 1163.3046875,
+        "first": 1161.21484375,
+        "last": 1161.26171875,
+        "first_quintile_median": 1161.21484375,
+        "last_quintile_median": 1161.26171875,
+        "quintile_median_change": 0.046875,
+        "median": 1161.22265625
+      }
+    },
+    {
+      "start_seconds": 800.0,
+      "end_seconds": 900.0,
+      "rss_mib": {
+        "min": 1161.26171875,
+        "max": 1163.39453125,
+        "first": 1161.26171875,
+        "last": 1161.35546875,
+        "first_quintile_median": 1161.26953125,
+        "last_quintile_median": 1161.35546875,
+        "quintile_median_change": 0.0859375,
+        "median": 1161.28125
+      }
+    }
+  ],
+  "process_resources": {
+    "samples": 900,
+    "coverage_complete": true,
+    "max_interval_us": 1024484,
+    "internal_import_event_buffer_counts": "unmeasured",
+    "rss_kib": {
+      "min": 1165016,
+      "max": 1195160,
+      "first_quintile_median": 1177682.0,
+      "last_quintile_median": 1189140.0
+    },
+    "vsz_kib": {
+      "min": 18715136,
+      "max": 18995712,
+      "first_quintile_median": 18774528.0,
+      "last_quintile_median": 18758144.0
+    },
+    "pinned_kib": {
+      "min": 0,
+      "max": 0,
+      "first_quintile_median": 0.0,
+      "last_quintile_median": 0.0
+    },
+    "locked_kib": {
+      "min": 0,
+      "max": 0,
+      "first_quintile_median": 0.0,
+      "last_quintile_median": 0.0
+    },
+    "fds": {
+      "min": 364,
+      "max": 364,
+      "first_quintile_median": 364.0,
+      "last_quintile_median": 364.0
+    },
+    "threads": {
+      "min": 410,
+      "max": 414,
+      "first_quintile_median": 410.0,
+      "last_quintile_median": 410.0
+    }
+  },
+  "gpu_memory": {
+    "0000:03:00.0.drm-memory-gtt": {
+      "min": 205996032,
+      "max": 210190336,
+      "first": 205996032,
+      "last": 205996032,
+      "first_quintile_median": 205996032.0,
+      "last_quintile_median": 205996032.0,
+      "quintile_median_change": 0.0
+    },
+    "0000:03:00.0.drm-memory-vram": {
+      "min": 3036971008,
+      "max": 3246686208,
+      "first": 3070529536,
+      "last": 3070525440,
+      "first_quintile_median": 3074719744.0,
+      "last_quintile_median": 3070525440.0,
+      "quintile_median_change": -4194304.0
+    }
+  },
+  "api_metrics": {
+    "hip_device.live": {
+      "min": 598,
+      "max": 635,
+      "first": 599,
+      "last": 599,
+      "first_quintile_median": 601,
+      "last_quintile_median": 599,
+      "quintile_median_change": -2
+    },
+    "hip_device.units": {
+      "min": 1151788420,
+      "max": 1288646020,
+      "first": 1176671620,
+      "last": 1176671620,
+      "first_quintile_median": 1179782020,
+      "last_quintile_median": 1176671620,
+      "quintile_median_change": -3110400
+    },
+    "hip_events.live": {
+      "min": 10,
+      "max": 10,
+      "first": 10,
+      "last": 10,
+      "first_quintile_median": 10,
+      "last_quintile_median": 10,
+      "quintile_median_change": 0
+    },
+    "hip_external.live": {
+      "min": 80,
+      "max": 80,
+      "first": 80,
+      "last": 80,
+      "first_quintile_median": 80,
+      "last_quintile_median": 80,
+      "quintile_median_change": 0
+    },
+    "hip_host.units": {
+      "min": 5644800,
+      "max": 5644800,
+      "first": 5644800,
+      "last": 5644800,
+      "first_quintile_median": 5644800,
+      "last_quintile_median": 5644800,
+      "quintile_median_change": 0
+    },
+    "hip_mappings.live": {
+      "min": 160,
+      "max": 160,
+      "first": 160,
+      "last": 160,
+      "first_quintile_median": 160,
+      "last_quintile_median": 160,
+      "quintile_median_change": 0
+    },
+    "hip_streams.live": {
+      "min": 4,
+      "max": 4,
+      "first": 4,
+      "last": 4,
+      "first_quintile_median": 4,
+      "last_quintile_median": 4,
+      "quintile_median_change": 0
+    },
+    "va_surfaces.live": {
+      "min": 160,
+      "max": 160,
+      "first": 160,
+      "last": 160,
+      "first_quintile_median": 160,
+      "last_quintile_median": 160,
+      "quintile_median_change": 0
+    }
+  },
+  "full_raw_audit_archive_member": "audit/resource-b8-extended-r1-raw-audit.json",
+  "full_windows_archive_member": "audit/resource-b8-extended-r1-windows.json"
+}

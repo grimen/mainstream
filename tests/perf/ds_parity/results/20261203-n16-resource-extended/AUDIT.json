@@ -1,0 +1,53 @@
+{
+  "valid": true,
+  "failures": [],
+  "bounds_verdict": "unassessed",
+  "full_audit_member": "audit/post-audit.json",
+  "process_resources": {
+    "samples": 900,
+    "coverage_complete": true,
+    "max_interval_us": 1049768,
+    "internal_import_event_buffer_counts": "unmeasured",
+    "rss_kib": {
+      "min": 1250756,
+      "max": 1488916,
+      "first_quintile_median": 1367936.0,
+      "last_quintile_median": 1432632.0
+    },
+    "vsz_kib": {
+      "min": 22665344,
+      "max": 24367608,
+      "first_quintile_median": 22829216.0,
+      "last_quintile_median": 22870004.0
+    },
+    "pinned_kib": {
+      "min": 0,
+      "max": 0,
+      "first_quintile_median": 0.0,
+      "last_quintile_median": 0.0
+    },
+    "locked_kib": {
+      "min": 0,
+      "max": 0,
+      "first_quintile_median": 0.0,
+      "last_quintile_median": 0.0
+    },
+    "fds": {
+      "min": 716,
+      "max": 716,
+      "first_quintile_median": 716.0,
+      "last_quintile_median": 716.0
+    },
+    "threads": {
+      "min": 814,
+      "max": 821,
+      "first_quintile_median": 814.0,
+      "last_quintile_median": 814.0
+    }
+  },
+  "api_coverage": {
+    "surface_objects": "unmeasured",
+    "buffer_pid": "execution_stdout"
+  },
+  "drm_memory_coverage": "observed"
+}

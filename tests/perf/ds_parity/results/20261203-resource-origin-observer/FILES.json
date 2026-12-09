@@ -1,0 +1,317 @@
+[
+  {
+    "path": "cpu-gates/observer-origin-audit-red.log",
+    "bytes": 2907,
+    "sha256": "79085334e27f45fb7f91c4c8fe30ae0bd56c542b28463fb5a23b7d099fc46c34"
+  },
+  {
+    "path": "cpu-gates/observer-origin-final-container.log",
+    "bytes": 8416,
+    "sha256": "c373dd2d76d98091d3915e8b641e4263bae6abf0858c8fdfd3c62ff2e1c7d549"
+  },
+  {
+    "path": "cpu-gates/observer-origin-full-container.log",
+    "bytes": 8416,
+    "sha256": "71374c999e67349a0524daf9ad42fae17a17a1b01a3cbf81100d21e9453f7af0"
+  },
+  {
+    "path": "cpu-gates/observer-origin-full-host.log",
+    "bytes": 8678,
+    "sha256": "40c2066884035a5d72b57aaff36dc0032e855b0fbe2358762f3d6ed3b197c900"
+  },
+  {
+    "path": "cpu-gates/observer-origin-green-container-r2.log",
+    "bytes": 486,
+    "sha256": "0098f416bcbbb939dad0aa3ca513859f0da0c724dac6332aa234a20b6d668b1b"
+  },
+  {
+    "path": "cpu-gates/observer-origin-green-container.log",
+    "bytes": 2062,
+    "sha256": "d25ebc40e2ed8df80d8df03c0ba62ca37992341a54932cef0964567bc59b7415"
+  },
+  {
+    "path": "cpu-gates/observer-origin-green-host-r2.log",
+    "bytes": 544,
+    "sha256": "c2107f12c50d49692c0705224b16bcaea88350e4ebaa12d20b6a38b1ea68c765"
+  },
+  {
+    "path": "cpu-gates/observer-origin-green-host.log",
+    "bytes": 1564,
+    "sha256": "921807d5111309a62ace80321b5be5c9b202ef3e51d24f1845edb9de63af0b93"
+  },
+  {
+    "path": "cpu-gates/observer-origin-red-container.log",
+    "bytes": 1944,
+    "sha256": "d9cd7b5373e5cee72ec134636d34d0be403dd0fca9392121d27c456ff57598b8"
+  },
+  {
+    "path": "cpu-gates/observer-origin-red-host.log",
+    "bytes": 1510,
+    "sha256": "bfdca43e84bde281bb6a21cfc8e93d0a01b8e2297a17bb792c21ec925603b403"
+  },
+  {
+    "path": "harness/acceptance.py",
+    "bytes": 6559,
+    "sha256": "c5cc5fea89630c2ec07ffcdf7f709f84c351fd9295120f065e68b5a35f5b6b72"
+  },
+  {
+    "path": "harness/amd_cell.sh",
+    "bytes": 2193,
+    "sha256": "f89839a2fa2b6cf7013ab25354c066e191cc1a93811e8d5424f92a5e6c033865"
+  },
+  {
+    "path": "harness/buffer_stats.h",
+    "bytes": 5877,
+    "sha256": "30db27d2a3e266187bbaa344da4543d03166fe62c2908bd9ff2b79eb93973725"
+  },
+  {
+    "path": "harness/compare_e2e.py",
+    "bytes": 13601,
+    "sha256": "5273ec5783d43662e4008c07adcb693d5581c85c26eead57e24d70d023a69f69"
+  },
+  {
+    "path": "harness/compare_results.py",
+    "bytes": 8266,
+    "sha256": "b1559ab4444d8178bbc53669b2ec6d45ae0b992e51badcc81ba8c77f3c6b0a86"
+  },
+  {
+    "path": "harness/direct_amd.sh",
+    "bytes": 907,
+    "sha256": "0cdb4b2ce878e2f40dafb9033892ac521b69565e499f409e2fb4f9481a736823"
+  },
+  {
+    "path": "harness/direct_audit.py",
+    "bytes": 8540,
+    "sha256": "4d3e587f45343bb28b21a1e7f9e9dcb21013b241d723f67456568e6de14bc5a5"
+  },
+  {
+    "path": "harness/direct_metrics.py",
+    "bytes": 16242,
+    "sha256": "0f18448e6c483ee02e317e4cf2ea09fe0ff9e6e64fbf9d5923f4f119db717fc2"
+  },
+  {
+    "path": "harness/direct_nvidia.sh",
+    "bytes": 1152,
+    "sha256": "c1cae1efb065dd26131e76de02a71f64c267fefe12edd7a946e850ffa974f5b6"
+  },
+  {
+    "path": "harness/e2e_bench.c",
+    "bytes": 24477,
+    "sha256": "cef04ade6c29d4a1f5b701b290aedb217d24ae7039a9d91ed8d56a9839b409df"
+  },
+  {
+    "path": "harness/environment.py",
+    "bytes": 3941,
+    "sha256": "4fe80bba0ca12c569aa4bb365f08977c1fbf981ce554d8fe4020aa36fd1268d2"
+  },
+  {
+    "path": "harness/fixtures/buffer_stats_test.c",
+    "bytes": 5687,
+    "sha256": "adf5f58475609f4f1156e5126389794e352c6d1febf956e146eb94517ddbf6e3"
+  },
+  {
+    "path": "harness/fixtures/e2e_process_stub.py",
+    "bytes": 1140,
+    "sha256": "8b41548d63739c4c4e2e22a695e6750041fbefbf427449c750fa0771ada37087"
+  },
+  {
+    "path": "harness/fixtures/hip/hip_runtime_api.h",
+    "bytes": 382,
+    "sha256": "20aff72b34c47141352b445b727bd40899099b043b4dfffe2be54b0a1613be33"
+  },
+  {
+    "path": "harness/fixtures/observer_origin.c",
+    "bytes": 4503,
+    "sha256": "90b4cbb504d1d286d42f21e09c71305c8a95d2c0a52e417004f331cae47294cd"
+  },
+  {
+    "path": "harness/fixtures/provider_bench_stub.c",
+    "bytes": 2405,
+    "sha256": "45499bf96fd409436d4864598b8877b726006e14c02a5ccd9784fddf39c99126"
+  },
+  {
+    "path": "harness/fixtures/resource_observer_local.c",
+    "bytes": 1346,
+    "sha256": "b81f9af461a9d75bd28426aa07deeffe31b7b66c40e9f0a87c7cc769ef3c7238"
+  },
+  {
+    "path": "harness/fixtures/resource_observer_process.c",
+    "bytes": 6943,
+    "sha256": "3fd4568eb4fe533aab252df5e0f998fcceb6062b08aa2332a247f054d5b1fee8"
+  },
+  {
+    "path": "harness/fixtures/resource_observer_stub.c",
+    "bytes": 5064,
+    "sha256": "78864e8a0b3a41482c185e0821f09247a197745fc049e86288e1fc9afb73b399"
+  },
+  {
+    "path": "harness/generate_configs.py",
+    "bytes": 3103,
+    "sha256": "09e08f51d804dbdc6d3c6e1064206a03dc922853cf08fb1637625bb9a8ca7ebd"
+  },
+  {
+    "path": "harness/latency_state.h",
+    "bytes": 6105,
+    "sha256": "af2fa0af111f17f3d775ad6d598169dc527cf6a93afcc0a4092e1436916aaa60"
+  },
+  {
+    "path": "harness/metadata_check.py",
+    "bytes": 2137,
+    "sha256": "8773d6839fbecb8c5a1a1678f4457c43cd458a11bc1b772312147c4d8d1fc5c9"
+  },
+  {
+    "path": "harness/nvidia_cell.sh",
+    "bytes": 1342,
+    "sha256": "a1b58f100f164b277646cfa34ba1ca77f97971a9d8e3e5c7ff4ddad981d32b5d"
+  },
+  {
+    "path": "harness/observed.py",
+    "bytes": 3638,
+    "sha256": "60c848988909ba972fbb597b65df84cc52f8c4683cc91339233941ae680d1321"
+  },
+  {
+    "path": "harness/package.json",
+    "bytes": 4294,
+    "sha256": "1f605640d60a9c88c4f8c792d03689444f4a672bddc116cd1a110b788a124679"
+  },
+  {
+    "path": "harness/provider_amd.sh",
+    "bytes": 1377,
+    "sha256": "4f60243ee86f43d542be816a6b02b1ccec30a963d3d589a8eee889890f1897c4"
+  },
+  {
+    "path": "harness/provider_bench.c",
+    "bytes": 6004,
+    "sha256": "92c80fb4035f2a749ca6cc587872f450c53fe7b890ca298272608c9cee346475"
+  },
+  {
+    "path": "harness/resource_audit.py",
+    "bytes": 25832,
+    "sha256": "52cf2f0a30246426368f3bad13d2400bc5b3ab182dacecaa7eb1010b5b915ef3"
+  },
+  {
+    "path": "harness/resource_observer.c",
+    "bytes": 34944,
+    "sha256": "0d7c927c258692abd8f4b5ddfe8fec4c0b6b10499c33765bc08e5b550ff6710d"
+  },
+  {
+    "path": "harness/resources.py",
+    "bytes": 2055,
+    "sha256": "d0bbb3b2854f09627a7efb5b1e777eff413a63abd5a9941d5846e5a54b7e762f"
+  },
+  {
+    "path": "harness/run_benchmark.py",
+    "bytes": 9445,
+    "sha256": "deb6e0ed6b9b96df47a65d5671973c7088a71e94608dee3716c313e3ce427b5b"
+  },
+  {
+    "path": "harness/run_e2e.py",
+    "bytes": 19845,
+    "sha256": "e6754d9da1a5160bf1bac110fee0a8f67629c077c9369c46f83ecd741ef94bb5"
+  },
+  {
+    "path": "harness/stage_bench.c",
+    "bytes": 6140,
+    "sha256": "e6f60ec0e5e0f534fb2e3ceea8f3e6d67706610c201024c24d8915a51ab72ef3"
+  },
+  {
+    "path": "harness/test_acceptance.py",
+    "bytes": 18893,
+    "sha256": "2aedb8be5c6a2593dc714b40a3ff6d7acc0ef9a73f3efcaf5605028f21547a48"
+  },
+  {
+    "path": "harness/test_buffer_stats.py",
+    "bytes": 4861,
+    "sha256": "6e0211e289364041f3f27ef44dca9588e2510d94fac00e331804d84c8437493d"
+  },
+  {
+    "path": "harness/test_direct_audit.py",
+    "bytes": 10085,
+    "sha256": "a910ed7c0fa664e78ea2d973ab8f402ffa0ad63464b7cd7fd85d92beb8be472a"
+  },
+  {
+    "path": "harness/test_e2e.py",
+    "bytes": 9151,
+    "sha256": "7191dbfd1979a015f7b4e60208aa9db5c5105460d6be99102661fd0192010da4"
+  },
+  {
+    "path": "harness/test_e2e_compare.py",
+    "bytes": 2307,
+    "sha256": "385f642d42b50718b1326d83524d900b8eb8f61b4a26a342613c90a1cc287e10"
+  },
+  {
+    "path": "harness/test_latency_state.c",
+    "bytes": 3772,
+    "sha256": "29ac9fcb3fe15c9f16010b5450f5bb21380066c59d776fb526b437612c391af3"
+  },
+  {
+    "path": "harness/test_observed.py",
+    "bytes": 1790,
+    "sha256": "131fe64ea9c669295a32ddbc48ba9ec352eb3800247dcbc78415e2b6783d0364"
+  },
+  {
+    "path": "harness/test_observer_origin.py",
+    "bytes": 5936,
+    "sha256": "bf49e38a5adaaeea52018a1c10337427631141cd2d499636f8101041a9df8cfe"
+  },
+  {
+    "path": "harness/test_provider_metrics.py",
+    "bytes": 2631,
+    "sha256": "b3201e6097a2c8175402ac5adba57256b4e04a11f270f0641dedcac12cd5d5b8"
+  },
+  {
+    "path": "harness/test_resource_audit.py",
+    "bytes": 16748,
+    "sha256": "92e5f7574c9b30acfe47789d6a00556d7ac8641e8dd26a0ddd757444f7bc2fe2"
+  },
+  {
+    "path": "harness/test_resource_observer.py",
+    "bytes": 10251,
+    "sha256": "5a7a351d9ff0aa61cdae7735d1aaab33c4fe46b57074da7c1d9e00ce252f7378"
+  },
+  {
+    "path": "queued-drivers/prepare_origin_resource_queue_r2.py",
+    "bytes": 4320,
+    "sha256": "503814c9392a6c3594d60def9bdd4e782ca13ba3d7369b683fa0baf6ffacbe7b"
+  },
+  {
+    "path": "queued-drivers/resources_final_abi_r2.py",
+    "bytes": 14203,
+    "sha256": "6927af79e665d8a7529bddd4909bbadf23581c537854cde66b273bfd0beb9cd8"
+  },
+  {
+    "path": "queued-drivers/resource_n16_final_abi_r2.py",
+    "bytes": 10088,
+    "sha256": "08ada05a4f2541dc3f1758121a9b0eaf42d5247a843c66952ecf132f18fb6526"
+  },
+  {
+    "path": "queued-drivers/export_final_abi_r2.py",
+    "bytes": 7996,
+    "sha256": "279708336218982f8439fe5854a2ad1bb748ae7a42481416be84b53a45a1b510"
+  },
+  {
+    "path": "queued-drivers/post_final_abi_after_export_r2.py",
+    "bytes": 2240,
+    "sha256": "b71e89399de9d88a47bb28d7e9a3a2e2087d9a0a751cfa348a3da0bb246bc93f"
+  },
+  {
+    "path": "queued-drivers/audit_final_abi_export_r2.py",
+    "bytes": 14462,
+    "sha256": "06e50b6805340a7dcedf4ae6ea07822f32d56cb4d3398bb106e2c439d3048f17"
+  },
+  {
+    "path": "controllers/final-abi-r1-observer-replacement.json",
+    "bytes": 609,
+    "sha256": "e75ab90701904317210f3bea760abae5f835792a0f0ede3558da09fa256a5662"
+  },
+  {
+    "path": "controllers/final-abi-r1-post-replacement.json",
+    "bytes": 280,
+    "sha256": "b8fb0e9e47094d3a320437f87c70d18f1d85d3abf87930502201fd39b7a61335"
+  },
+  {
+    "path": "controllers/final-abi-local-post-controller-r2.json",
+    "bytes": 457,
+    "sha256": "1316554e31d4c85aa1ac546ee22dd8d8ad6953e938b08018a002fc176539c3ec"
+  }
+]

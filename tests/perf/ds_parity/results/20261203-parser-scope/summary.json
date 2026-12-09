@@ -1,0 +1,82 @@
+{
+  "parser-scope-r1": {
+    "kind": "matched short B1 parser lock comparison plus single-cell regressions; no sustained parity claim",
+    "summary": {
+      "yolo11n": {
+        "before": {
+          "median_fps": 446.8787878787879,
+          "min_fps": 423.6969696969697,
+          "max_fps": 462.75,
+          "runs": 3
+        },
+        "after": {
+          "median_fps": 441.6969696969697,
+          "min_fps": 429.75757575757575,
+          "max_fps": 449.72727272727275,
+          "runs": 3
+        },
+        "speedup": 0.9884044212382179
+      },
+      "yolov8s": {
+        "before": {
+          "median_fps": 373.15625,
+          "min_fps": 365.8125,
+          "max_fps": 373.25,
+          "runs": 3
+        },
+        "after": {
+          "median_fps": 380.9375,
+          "min_fps": 352.5,
+          "max_fps": 383.21875,
+          "runs": 3
+        },
+        "speedup": 1.0208525249141613
+      }
+    },
+    "runs": 20,
+    "snapshots": {
+      "before": "6b83637a274aa177a5d96b6864d3bcdd28033e01",
+      "after": "e1dd2d56199b3d90dce98649f532bfe0af9a9c29"
+    }
+  },
+  "parser-scope-r2": {
+    "kind": "matched short B1 parser lock comparison plus single-cell regressions; no sustained parity claim",
+    "summary": {
+      "yolo11n": {
+        "before": {
+          "median_fps": 743.3939393939394,
+          "min_fps": 730.4242424242424,
+          "max_fps": 780.125,
+          "runs": 3
+        },
+        "after": {
+          "median_fps": 1022.1818181818181,
+          "min_fps": 1010.3030303030303,
+          "max_fps": 1022.5151515151515,
+          "runs": 3
+        },
+        "speedup": 1.375020381542475
+      },
+      "yolov8s": {
+        "before": {
+          "median_fps": 735.25,
+          "min_fps": 726.5,
+          "max_fps": 763.5,
+          "runs": 3
+        },
+        "after": {
+          "median_fps": 768.28125,
+          "min_fps": 752.09375,
+          "max_fps": 772.71875,
+          "runs": 3
+        },
+        "speedup": 1.0449251955117307
+      }
+    },
+    "runs": 12,
+    "snapshots": {
+      "before": "6b83637a274aa177a5d96b6864d3bcdd28033e01",
+      "after": "e1dd2d56199b3d90dce98649f532bfe0af9a9c29"
+    }
+  }
+}

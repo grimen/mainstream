@@ -1,0 +1,58 @@
+{
+  "valid": true,
+  "runtime_revision": "90810df3a6cb23ea28148f5d19ac96e2fe580b15",
+  "measured_seconds": 300,
+  "measured_runs": 12,
+  "warmups": 4,
+  "full_audit_member": "AUDIT-r2.json",
+  "full_audit_sha256": "f9335bd6ab85038db69b3ffb420d0143f9205e3015f989ad0cbea59bd42d0df8",
+  "scope": "Separate provider result against available RTX 4060 Laptop reference; different hardware classes. AMD Graph1 and NVIDIA Graph disabled, both device I/O; no formal same-class or resource-bound acceptance. B16 supplement remains pending.",
+  "cells": [
+    {
+      "cell": "n1_b1_tracker0",
+      "amd_infer_fps": 679.954413,
+      "nvidia_infer_fps": 607.79,
+      "ratio": 1.1187324783231052,
+      "amd_min": 677.571199,
+      "amd_max": 689.689997,
+      "reference_threshold_status": "pass"
+    },
+    {
+      "cell": "n4_b4_tracker0",
+      "amd_infer_fps": 1211.679752,
+      "nvidia_infer_fps": 748.604,
+      "ratio": 1.6185857302392186,
+      "amd_min": 1209.965958,
+      "amd_max": 1223.992896,
+      "reference_threshold_status": "pass"
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "amd_infer_fps": 1447.606425,
+      "nvidia_infer_fps": 743.168,
+      "ratio": 1.947885841424819,
+      "amd_min": 1441.892105,
+      "amd_max": 1461.373224,
+      "reference_threshold_status": "pass"
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "amd_infer_fps": 1221.820499,
+      "nvidia_infer_fps": 750.288,
+      "ratio": 1.6284686666986543,
+      "amd_min": 1207.316548,
+      "amd_max": 1221.998437,
+      "reference_threshold_status": "pass"
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "amd_infer_fps": null,
+      "nvidia_infer_fps": 718.448,
+      "ratio": null,
+      "amd_min": null,
+      "amd_max": null,
+      "reference_threshold_status": "unmeasured"
+    }
+  ],
+  "rejected": "The initial local audit ran before rsync finished. Its incomplete-copy failures are preserved as rejected-premature-local-audit/AUDIT.json. AUDIT-r2.json rehashes/reparses the completed copy."
+}

@@ -1,0 +1,54 @@
+{
+  "before_overlap0": {
+    "median_fps": 150.11764705882354,
+    "minimum_fps": 148.7058823529412,
+    "maximum_fps": 154.1818181818182,
+    "valid_runs": 3
+  },
+  "after_overlap0": {
+    "median_fps": 378.8235294117647,
+    "minimum_fps": 373.6470588235294,
+    "maximum_fps": 386.8235294117647,
+    "valid_runs": 3
+  },
+  "after_overlap1": {
+    "median_fps": 494.54545454545456,
+    "minimum_fps": 488.72727272727275,
+    "maximum_fps": 514.9090909090909,
+    "valid_runs": 3
+  },
+  "regression_cells": [
+    {
+      "cell": "n1_b1_tracker0",
+      "fps": 315.8787878787879,
+      "valid": true
+    },
+    {
+      "cell": "n4_b4_tracker0",
+      "fps": 676.0,
+      "valid": true
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "fps": 496.0,
+      "valid": true
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "fps": 687.030303030303,
+      "valid": true
+    }
+  ],
+  "source_files_changed": [
+    "src/libs/gstelements/nvinfer/gstnvinfer.c",
+    "src/libs/gstelements/nvinfer/nvinfer_engine.c",
+    "src/libs/gstelements/nvinfer/nvinfer_engine.h"
+  ],
+  "limitations": [
+    "30-second diagnostics, not sustained acceptance",
+    "GPU clocks not pinned",
+    "CPU builds overlapped part of the session",
+    "four regression cells have one run each",
+    "matched-load p99 and all-cell metadata/resources/looping still open"
+  ]
+}

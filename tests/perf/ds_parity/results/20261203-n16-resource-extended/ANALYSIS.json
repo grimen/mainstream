@@ -1,0 +1,170 @@
+{
+  "runtime_revision": "25c439e1c82987090ccc1a8e9a11cab854b97b52",
+  "measured_seconds": 900,
+  "discard_seconds": 10,
+  "structural_audit_valid": true,
+  "raw_audit_bounds_verdict": "unassessed",
+  "assessment": "Observed RSS plateau after approximately 300 seconds; no continuing increase across the remaining 600 seconds. This is finite-run evidence, not an all-duration memory guarantee.",
+  "rss_100_second_bins": [
+    {
+      "start_seconds": 0,
+      "rss_mib_median": 1335.875,
+      "rss_mib_min": 1221.44140625,
+      "rss_mib_max": 1387.5703125
+    },
+    {
+      "start_seconds": 100,
+      "rss_mib_median": 1335.296875,
+      "rss_mib_min": 1292.75390625,
+      "rss_mib_max": 1390.4453125
+    },
+    {
+      "start_seconds": 200,
+      "rss_mib_median": 1366.484375,
+      "rss_mib_min": 1336.1875,
+      "rss_mib_max": 1431.3984375
+    },
+    {
+      "start_seconds": 300,
+      "rss_mib_median": 1393.236328125,
+      "rss_mib_min": 1334.171875,
+      "rss_mib_max": 1454.01953125
+    },
+    {
+      "start_seconds": 400,
+      "rss_mib_median": 1393.7265625,
+      "rss_mib_min": 1336.484375,
+      "rss_mib_max": 1435.1328125
+    },
+    {
+      "start_seconds": 500,
+      "rss_mib_median": 1398.837890625,
+      "rss_mib_min": 1355.984375,
+      "rss_mib_max": 1443.25390625
+    },
+    {
+      "start_seconds": 600,
+      "rss_mib_median": 1373.5234375,
+      "rss_mib_min": 1352.484375,
+      "rss_mib_max": 1422.8125
+    },
+    {
+      "start_seconds": 700,
+      "rss_mib_median": 1401.7265625,
+      "rss_mib_min": 1374.4921875,
+      "rss_mib_max": 1421.9375
+    },
+    {
+      "start_seconds": 800,
+      "rss_mib_median": 1399.04296875,
+      "rss_mib_min": 1375.3203125,
+      "rss_mib_max": 1425.79296875
+    }
+  ],
+  "rss_kib": {
+    "min": 1250756,
+    "max": 1488916,
+    "first_quintile_median": 1367936.0,
+    "last_quintile_median": 1432632.0
+  },
+  "fds": {
+    "min": 716,
+    "max": 716,
+    "first_quintile_median": 716.0,
+    "last_quintile_median": 716.0
+  },
+  "api_metrics": {
+    "hip_events.live": {
+      "min": 10,
+      "max": 10,
+      "first": 10,
+      "last": 10,
+      "first_quintile_median": 10.0,
+      "last_quintile_median": 10.0,
+      "quintile_median_change": 0.0
+    },
+    "hip_external.live": {
+      "min": 160,
+      "max": 160,
+      "first": 160,
+      "last": 160,
+      "first_quintile_median": 160.0,
+      "last_quintile_median": 160.0,
+      "quintile_median_change": 0.0
+    },
+    "hip_host.units": {
+      "min": 22579200,
+      "max": 22579200,
+      "first": 22579200,
+      "last": 22579200,
+      "first_quintile_median": 22579200.0,
+      "last_quintile_median": 22579200.0,
+      "quintile_median_change": 0.0
+    },
+    "hip_mappings.live": {
+      "min": 320,
+      "max": 320,
+      "first": 320,
+      "last": 320,
+      "first_quintile_median": 320.0,
+      "last_quintile_median": 320.0,
+      "quintile_median_change": 0.0
+    },
+    "hip_streams.live": {
+      "min": 4,
+      "max": 4,
+      "first": 4,
+      "last": 4,
+      "first_quintile_median": 4.0,
+      "last_quintile_median": 4.0,
+      "quintile_median_change": 0.0
+    },
+    "va_surfaces.live": {
+      "min": 320,
+      "max": 320,
+      "first": 320,
+      "last": 320,
+      "first_quintile_median": 320.0,
+      "last_quintile_median": 320.0,
+      "quintile_median_change": 0.0
+    }
+  },
+  "visible_buffer_peak": {
+    "min": 306,
+    "max": 306,
+    "first": 306,
+    "last": 306,
+    "first_quintile_median": 306,
+    "last_quintile_median": 306,
+    "quintile_median_change": 0
+  },
+  "drm_memory": {
+    "0000:03:00.0.drm-memory-cpu": {
+      "min": 0,
+      "max": 0,
+      "first": 0,
+      "last": 0,
+      "first_quintile_median": 0.0,
+      "last_quintile_median": 0.0,
+      "quintile_median_change": 0.0
+    },
+    "0000:03:00.0.drm-memory-gtt": {
+      "min": 401424384,
+      "max": 411910144,
+      "first": 401424384,
+      "last": 403521536,
+      "first_quintile_median": 407715840.0,
+      "last_quintile_median": 403521536.0,
+      "quintile_median_change": -4194304.0
+    },
+    "0000:03:00.0.drm-memory-vram": {
+      "min": 4595560448,
+      "max": 5535084544,
+      "first": 4639600640,
+      "last": 5241483264,
+      "first_quintile_median": 4686786560.0,
+      "last_quintile_median": 4704612352.0,
+      "quintile_median_change": 17825792.0
+    }
+  }
+}

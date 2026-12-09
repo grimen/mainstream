@@ -1,0 +1,27 @@
+{
+  "_series": {
+    "model": "yolo11n.onnx",
+    "model_sha256": "634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b"
+  },
+  "n1_b1_tracker0": {
+    "amd_infer": 435.451,
+    "nvidia_infer": 1066.07
+  },
+  "n4_b4_tracker0": {
+    "amd_infer": 1458.098,
+    "nvidia_infer": 1557.44
+  },
+  "n8_b8_tracker0": {
+    "amd_infer": 2225.681,
+    "nvidia_infer": 1515.184
+  },
+  "n4_b4_tracker1": {
+    "amd_infer": 1446.799,
+    "nvidia_infer": 1558.808
+  },
+  "n16_b16_tracker0": {
+    "amd_infer": null,
+    "nvidia_infer": 1456.0464,
+    "note": "AMD uses inference capacity four; same-shape B16 direct comparison is unavailable"
+  }
+}

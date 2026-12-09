@@ -1,0 +1,8 @@
+{
+  "archive": "evidence.tar.zst",
+  "sha256": "8654a49b69f2ee1c8ad1bb460bf369a6a481381250a0e0a48fa0bd8fe25ee575",
+  "bytes": 41324587,
+  "files": 735,
+  "uncompressed_bytes": 1282890482,
+  "every_member_reverified": true
+}

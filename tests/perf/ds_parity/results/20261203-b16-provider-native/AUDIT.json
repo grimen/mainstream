@@ -1,0 +1,208 @@
+{
+  "valid": true,
+  "failures": [],
+  "infer_fps": 1490.699749,
+  "valid_run_count": 3,
+  "source_sha256": "185a26dffd9e23fb5657907f431f9d0a54bd365849117d8f6300a494bfda3006",
+  "scope": "Separate B16 wrapper binary and numerical/sustained evidence; core series unchanged",
+  "min": 1484.13789,
+  "max": 1491.087217,
+  "runs": [
+    {
+      "tag": "numerical",
+      "files_sha256": {
+        "numerical.log": "911631b86c26bfafc76ea136cb9832feb7d82a72e670906a0fbd3260cecba20f",
+        "numerical.execution.json": "6f2fc2b655aac1e266ed20d086a8019b4aa43ace5f4ed96a659c45a426a6125e",
+        "numerical.resources.jsonl": "c0dfc09ec1bfc441a5131d1f5a254fb5bcd98bc29036bade07a7180be2fff118",
+        "numerical.telemetry.jsonl": "fa1591698a1ca2a40e2ebd7504aa10430b0edb1e9792d4d2b90a888d081ce73d"
+      },
+      "result": {
+        "status": "complete",
+        "reference_batch": 1,
+        "batch": 16,
+        "samples": 16,
+        "compared_values": 11289600,
+        "mismatched_values": 0,
+        "nonfinite_values": 0,
+        "absolute_tolerance": 0.02,
+        "relative_tolerance": 0.02,
+        "max_absolute_error": 0.0,
+        "max_tolerance_ratio": 0.0,
+        "graph_requested": true,
+        "output_shape": [
+          16,
+          84,
+          8400
+        ]
+      }
+    },
+    {
+      "tag": "preflight",
+      "files_sha256": {
+        "preflight.log": "3012ba80e1f9a1374bb066a89baf57b5debac8ad465653ea6108f4a96fcbd58d",
+        "preflight.execution.json": "6fa28514562e268df8c0cf6eb9860514bb42895913f9eac7a9ea6a47eaabec05",
+        "preflight.resources.jsonl": "8430536e47012c8c10cd3661128bca8247848102b0dd77dacfea11f7ccc1a86f",
+        "preflight.telemetry.jsonl": "c552dc114ad3656fd387db2f53ee6a5a81b219d3ff2a75d76ad234dd42696513"
+      },
+      "result": {
+        "status": "complete",
+        "batch": 16,
+        "compiled_batch": 16,
+        "batch_policy": "actual_batch",
+        "warmup_calls": 10,
+        "completed_calls": 475,
+        "measured_seconds": 5.009146574,
+        "infer_fps": 1517.224519,
+        "graph_requested": true,
+        "input_device": true,
+        "output_device": true,
+        "output_batch_verified": true
+      }
+    },
+    {
+      "tag": "warmup",
+      "files_sha256": {
+        "warmup.log": "efaaaddf8c4a984e30c419a2e39c334877d45d00063fd3557eff4fa859b16f85",
+        "warmup.execution.json": "245cef49be2709c210fb8b3fc23b1521ebe53c2408702dd9c1d3b567209319ca",
+        "warmup.resources.jsonl": "f672de9daec241f6eabc1e4f8deb0a9f32b7b1435fe6afd99a74308784788c12",
+        "warmup.telemetry.jsonl": "95d717e5620904210c92e65bf4d71951bac7fcf4439675abf5e43555992323ab"
+      },
+      "result": {
+        "status": "complete",
+        "batch": 16,
+        "compiled_batch": 16,
+        "batch_policy": "actual_batch",
+        "warmup_calls": 10,
+        "completed_calls": 2783,
+        "measured_seconds": 30.003681263,
+        "infer_fps": 1484.084556,
+        "graph_requested": true,
+        "input_device": true,
+        "output_device": true,
+        "output_batch_verified": true
+      }
+    },
+    {
+      "tag": "run1",
+      "files_sha256": {
+        "run1.log": "1fc88410d5640e4bcd88f5afd0337d1162955e42666efcce48396fac28ab7581",
+        "run1.execution.json": "b373ab5d668e8170924712a7509c76d7e59aebef4cd1f30bf598445e199e3d89",
+        "run1.resources.jsonl": "99f41b50691439d8d74b461d35383ddefe52b9019eecc3e44750c0773390b594",
+        "run1.telemetry.jsonl": "a6b00961f16eac3b977997f0f9a78535b45b325b7f52ed9666491615b62a526d"
+      },
+      "result": {
+        "status": "complete",
+        "batch": 16,
+        "compiled_batch": 16,
+        "batch_policy": "actual_batch",
+        "warmup_calls": 10,
+        "completed_calls": 27828,
+        "measured_seconds": 300.004469358,
+        "infer_fps": 1484.13789,
+        "graph_requested": true,
+        "input_device": true,
+        "output_device": true,
+        "output_batch_verified": true
+      }
+    },
+    {
+      "tag": "run2",
+      "files_sha256": {
+        "run2.log": "03fa6b7c063b89a38481ae3921866db1e81b3617827cc14af9ed11e7769f4104",
+        "run2.execution.json": "ad3fd82671568b166637c705d20fdaa12f23a9e1e57e5f89bbd8070ed3d2296d",
+        "run2.resources.jsonl": "0626e984c359edb164bc99c767bc7414c7f18100ce83a700aa3c226725c13f82",
+        "run2.telemetry.jsonl": "c0a5122eccb82fd306ccaeda414f7662bb6d491dcce4df36a7bd2128d8b3d8eb"
+      },
+      "result": {
+        "status": "complete",
+        "batch": 16,
+        "compiled_batch": 16,
+        "batch_policy": "actual_batch",
+        "warmup_calls": 10,
+        "completed_calls": 27951,
+        "measured_seconds": 300.004075398,
+        "infer_fps": 1490.699749,
+        "graph_requested": true,
+        "input_device": true,
+        "output_device": true,
+        "output_batch_verified": true
+      }
+    },
+    {
+      "tag": "run3",
+      "files_sha256": {
+        "run3.log": "0afaf5f48db844b74d5b5cdeb58d7445a37f6113219eb3ed29cab2a7b45308a5",
+        "run3.execution.json": "0c3dc4b454e1930cda78d393971274c18cae0b0526dfddfd6ead9d1db3d30159",
+        "run3.resources.jsonl": "31c30ff2a187ce2f71694e65122510b1d9f96b5c67f3369cd50cc38238d09eb6",
+        "run3.telemetry.jsonl": "f483d476164f08b209de778c9061c6f9799021394fe173b7afdfaa7c12089e6c"
+      },
+      "result": {
+        "status": "complete",
+        "batch": 16,
+        "compiled_batch": 16,
+        "batch_policy": "actual_batch",
+        "warmup_calls": 10,
+        "completed_calls": 27958,
+        "measured_seconds": 300.001230643,
+        "infer_fps": 1491.087217,
+        "graph_requested": true,
+        "input_device": true,
+        "output_device": true,
+        "output_batch_verified": true
+      }
+    }
+  ],
+  "runtime_revision": "90810df3a6cb23ea28148f5d19ac96e2fe580b15",
+  "model_sha256": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7",
+  "provider_library_sha256": "9d51c8eadee92d2d3617bbc583824fd3f0f9bb8249605f7c2344635b13455f17",
+  "supplemental_binary_sha256": {
+    "provider_bench": "77d5478ae5270811a70889cf5db09c4273fdabcc9598c2170f868c50653b955d",
+    "provider_b16_numeric": "c2dcb4863af3809dd144181ff96e0b0a66a6f523272cdd111d8b4e708cb8c6b4"
+  },
+  "core_provider_artifacts": {
+    "repo_revision": "90810df3a6cb23ea28148f5d19ac96e2fe580b15",
+    "provider_source_sha256": "ca19d9a9061224b7b1204ccd0dad8673174ac537a4ecc7476664fed3db987cf9",
+    "library_sha256": "9d51c8eadee92d2d3617bbc583824fd3f0f9bb8249605f7c2344635b13455f17",
+    "build_configuration": {
+      "cache_sha256": "dfb76abc7cd6a63e25ba9bf7459a148d31b86991d9e2d7031091d13622b7996a",
+      "settings": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "-Wno-error=non-c-typedef-for-linkage",
+        "CMAKE_CXX_FLAGS_DEBUG": "-g",
+        "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+        "CMAKE_C_COMPILER": "/usr/bin/cc",
+        "CMAKE_C_FLAGS": "",
+        "CMAKE_C_FLAGS_DEBUG": "-g",
+        "CMAKE_C_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+        "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+        "CMAKE_HIP_FLAGS": "",
+        "CMAKE_HIP_FLAGS_DEBUG": "-g -g",
+        "CMAKE_HIP_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+        "CMAKE_HIP_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_HIP_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+        "CMAKE_CXX_FLAGS-ADVANCED": "1",
+        "CMAKE_CXX_FLAGS_DEBUG-ADVANCED": "1",
+        "CMAKE_CXX_FLAGS_MINSIZEREL-ADVANCED": "1",
+        "CMAKE_CXX_FLAGS_RELEASE-ADVANCED": "1",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO-ADVANCED": "1",
+        "CMAKE_C_FLAGS-ADVANCED": "1",
+        "CMAKE_C_FLAGS_DEBUG-ADVANCED": "1",
+        "CMAKE_C_FLAGS_MINSIZEREL-ADVANCED": "1",
+        "CMAKE_C_FLAGS_RELEASE-ADVANCED": "1",
+        "CMAKE_C_FLAGS_RELWITHDEBINFO-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS_DEBUG-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS_MINSIZEREL-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS_RELEASE-ADVANCED": "1",
+        "CMAKE_HIP_FLAGS_RELWITHDEBINFO-ADVANCED": "1"
+      }
+    }
+  },
+  "package_revision": "da0bb8280498ad12dbb77f05c7692a9d52fc57e3",
+  "core_direct_sha256": "6bebc6902ee94c57e378a8af55033689bf5f1088ad31d514dec3f3dddc9abd91",
+  "core_pipeline_sha256": "214ae11e0b050eebe865a40af0b2fae3cd234d2fd7947910aeca7c844951895b"
+}

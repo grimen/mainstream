@@ -1,0 +1,23 @@
+{
+  "runtime_revision": "90810df3a6cb23ea28148f5d19ac96e2fe580b15",
+  "rejected_native_run": {
+    "application_returncode": 0,
+    "pipeline_fps": 778.123333,
+    "collector_valid": false,
+    "failures": [
+      "api_coverage_invalid",
+      "api_raw_counter_audit"
+    ],
+    "untracked_releases": 2
+  },
+  "regression_revision": "2164c58c",
+  "fix_revision": "8a3d1382",
+  "tests": {
+    "total": 61,
+    "container": "all pass",
+    "host": "pass; seven dependency skips"
+  },
+  "replacement_extended_observation": "pending; native compatibility passes",
+  "runtime_changes": false,
+  "bounds_verdict": "unassessed"
+}

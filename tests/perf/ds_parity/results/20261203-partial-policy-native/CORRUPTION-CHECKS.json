@@ -1,0 +1,49 @@
+{
+  "baseline_valid": true,
+  "original_unchanged": true,
+  "scope": "Temporary-copy corruption checks; no FPS target asserted",
+  "cases": [
+    {
+      "mutation": "missing_run",
+      "rejected": true,
+      "failures": [
+        "ordered_32_run_inventory"
+      ]
+    },
+    {
+      "mutation": "changed_library",
+      "rejected": true,
+      "failures": [
+        "library_and_build"
+      ]
+    },
+    {
+      "mutation": "changed_log",
+      "rejected": true,
+      "failures": [
+        "raw_files:b1-actual_batch-run1"
+      ]
+    },
+    {
+      "mutation": "short_window",
+      "rejected": true,
+      "failures": [
+        "raw_recomputed_useful_rate:b1-actual_batch-run1"
+      ]
+    },
+    {
+      "mutation": "inflated_rate",
+      "rejected": true,
+      "failures": [
+        "raw_recomputed_useful_rate:b1-actual_batch-run1"
+      ]
+    },
+    {
+      "mutation": "boolean_calls",
+      "rejected": true,
+      "failures": [
+        "policy_shape:b1-actual_batch-run1"
+      ]
+    }
+  ]
+}

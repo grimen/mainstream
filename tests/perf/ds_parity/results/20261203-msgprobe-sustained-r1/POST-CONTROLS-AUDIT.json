@@ -1,0 +1,233 @@
+{
+  "amd": {
+    "errors": [],
+    "entries": [
+      {
+        "cell": "n1_b1_tracker0",
+        "mode": "throughput",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n1_b1_tracker0",
+        "mode": "latency",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n4_b4_tracker0",
+        "mode": "throughput",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n4_b4_tracker0",
+        "mode": "latency",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n8_b8_tracker0",
+        "mode": "throughput",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n8_b8_tracker0",
+        "mode": "latency",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n4_b4_tracker1",
+        "mode": "throughput",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n4_b4_tracker1",
+        "mode": "latency",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n16_b16_tracker0",
+        "mode": "throughput",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n16_b16_tracker0",
+        "mode": "latency",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      }
+    ]
+  },
+  "nvidia": {
+    "errors": [],
+    "entries": [
+      {
+        "cell": "n1_b1_tracker0",
+        "mode": "throughput",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n1_b1_tracker0",
+        "mode": "latency",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n4_b4_tracker0",
+        "mode": "throughput",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n4_b4_tracker0",
+        "mode": "latency",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n8_b8_tracker0",
+        "mode": "throughput",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n8_b8_tracker0",
+        "mode": "latency",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n4_b4_tracker1",
+        "mode": "throughput",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n4_b4_tracker1",
+        "mode": "latency",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n16_b16_tracker0",
+        "mode": "throughput",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      },
+      {
+        "cell": "n16_b16_tracker0",
+        "mode": "latency",
+        "valid": true,
+        "warmup_valid": true,
+        "run_failures": [
+          [],
+          [],
+          []
+        ]
+      }
+    ]
+  },
+  "alternating_errors": []
+}

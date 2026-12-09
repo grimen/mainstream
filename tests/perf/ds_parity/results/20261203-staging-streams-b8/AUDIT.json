@@ -1,0 +1,25 @@
+{
+  "errors": [],
+  "observations": 12,
+  "cases": {
+    "baseline": {
+      "runtime_revision": "e1dd2d56199b3d90dce98649f532bfe0af9a9c29",
+      "median": 886.033333,
+      "min": 872.333333,
+      "max": 889.1
+    },
+    "staging": {
+      "runtime_revision": "f4c57311e07a9cb6c61d40b14c5976535bcfefd0",
+      "median": 699.9,
+      "min": 694.0,
+      "max": 763.266667
+    },
+    "combined": {
+      "runtime_revision": "25c439e1c82987090ccc1a8e9a11cab854b97b52",
+      "median": 728.333333,
+      "min": 722.033333,
+      "max": 782.733333
+    }
+  },
+  "full_audit_member": "audit/post-audit.json"
+}

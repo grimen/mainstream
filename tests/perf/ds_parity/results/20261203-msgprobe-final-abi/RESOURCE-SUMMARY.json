@@ -1,0 +1,1270 @@
+{
+  "raw_evidence_valid": true,
+  "full_detail_archive_member": "resource-analysis/RESOURCE-WINDOWS.json",
+  "scope": "Compact derivative of archived full audited bins; no duration-independent or flat-RSS claim",
+  "profiles": [
+    {
+      "cell": "n1_b1_tracker0",
+      "seconds": 300,
+      "rss_bin_medians_mib": [
+        1056.9375,
+        1057.021484375,
+        1057.044921875,
+        1057.0546875,
+        1057.0703125
+      ],
+      "process": {
+        "samples": 300,
+        "coverage_complete": true,
+        "max_interval_us": 1031421,
+        "internal_import_event_buffer_counts": "unmeasured",
+        "rss_kib": {
+          "min": 1082152,
+          "max": 1082452,
+          "first_quintile_median": 1082304.0,
+          "last_quintile_median": 1082440.0
+        },
+        "vsz_kib": {
+          "min": 14550936,
+          "max": 14557084,
+          "first_quintile_median": 14555032.0,
+          "last_quintile_median": 14555032.0
+        },
+        "pinned_kib": {
+          "min": 0,
+          "max": 0,
+          "first_quintile_median": 0.0,
+          "last_quintile_median": 0.0
+        },
+        "locked_kib": {
+          "min": 0,
+          "max": 0,
+          "first_quintile_median": 0.0,
+          "last_quintile_median": 0.0
+        },
+        "fds": {
+          "min": 56,
+          "max": 56,
+          "first_quintile_median": 56.0,
+          "last_quintile_median": 56.0
+        },
+        "threads": {
+          "min": 60,
+          "max": 63,
+          "first_quintile_median": 61.0,
+          "last_quintile_median": 61.0
+        }
+      },
+      "gpu_memory": {
+        "0000:03:00.0.drm-memory-gtt": {
+          "min": 37879808,
+          "max": 39976960,
+          "first": 39976960,
+          "last": 37879808,
+          "first_quintile_median": 37879808.0,
+          "last_quintile_median": 37879808.0,
+          "quintile_median_change": 0.0
+        },
+        "0000:03:00.0.drm-memory-vram": {
+          "min": 720556032,
+          "max": 724750336,
+          "first": 724750336,
+          "last": 724750336,
+          "first_quintile_median": 724750336.0,
+          "last_quintile_median": 724750336.0,
+          "quintile_median_change": 0.0
+        }
+      },
+      "fixed_or_variable_api": {
+        "hip_device.live": {
+          "min": 539,
+          "max": 540,
+          "first": 540,
+          "last": 540,
+          "first_quintile_median": 540.0,
+          "last_quintile_median": 540.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_device.units": {
+          "min": 313900420,
+          "max": 317010820,
+          "first": 317010820,
+          "last": 317010820,
+          "first_quintile_median": 317010820.0,
+          "last_quintile_median": 317010820.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_events.live": {
+          "min": 10,
+          "max": 10,
+          "first": 10,
+          "last": 10,
+          "first_quintile_median": 10.0,
+          "last_quintile_median": 10.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_external.live": {
+          "min": 10,
+          "max": 10,
+          "first": 10,
+          "last": 10,
+          "first_quintile_median": 10.0,
+          "last_quintile_median": 10.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_host.units": {
+          "min": 5644800,
+          "max": 5644800,
+          "first": 5644800,
+          "last": 5644800,
+          "first_quintile_median": 5644800.0,
+          "last_quintile_median": 5644800.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_mappings.live": {
+          "min": 20,
+          "max": 20,
+          "first": 20,
+          "last": 20,
+          "first_quintile_median": 20.0,
+          "last_quintile_median": 20.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_streams.live": {
+          "min": 4,
+          "max": 4,
+          "first": 4,
+          "last": 4,
+          "first_quintile_median": 4.0,
+          "last_quintile_median": 4.0,
+          "quintile_median_change": 0.0
+        },
+        "va_surfaces.live": {
+          "min": 20,
+          "max": 20,
+          "first": 20,
+          "last": 20,
+          "first_quintile_median": 20.0,
+          "last_quintile_median": 20.0,
+          "quintile_median_change": 0.0
+        }
+      },
+      "counter_deltas": {
+        "gst_pool": {
+          "calls": 276010,
+          "dontwait": 138006,
+          "elapsed_ns": 61697793,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 276010
+        },
+        "gst_pool_mux": {
+          "calls": 138006,
+          "dontwait": 138006,
+          "elapsed_ns": 40323455,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 138006
+        },
+        "gst_pool_other": {
+          "calls": 138004,
+          "dontwait": 0,
+          "elapsed_ns": 21374338,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 138004
+        },
+        "gst_pool_unknown": {
+          "calls": 0,
+          "dontwait": 0,
+          "elapsed_ns": 0,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 0
+        },
+        "surface_creations": {
+          "mux_slots": 138006,
+          "mux_success": 138006,
+          "null_outputs": 0,
+          "other_slots": 0,
+          "other_success": 0,
+          "slots": 138006,
+          "success": 138006,
+          "unknown_slots": 0,
+          "unknown_success": 0
+        }
+      },
+      "counter_delta_scope": "First-to-last observed steady sample; excludes boundary gaps, is not the exact full measured count. Creation requests are not a private-fallback or live-ownership count."
+    },
+    {
+      "cell": "n4_b4_tracker0",
+      "seconds": 300,
+      "rss_bin_medians_mib": [
+        1092.880859375,
+        1093.16015625,
+        1093.16796875,
+        1093.24609375,
+        1093.2890625
+      ],
+      "process": {
+        "samples": 300,
+        "coverage_complete": true,
+        "max_interval_us": 1008015,
+        "internal_import_event_buffer_counts": "unmeasured",
+        "rss_kib": {
+          "min": 1118640,
+          "max": 1119536,
+          "first_quintile_median": 1119110.0,
+          "last_quintile_median": 1119528.0
+        },
+        "vsz_kib": {
+          "min": 16349240,
+          "max": 16373816,
+          "first_quintile_median": 16361528.0,
+          "last_quintile_median": 16361528.0
+        },
+        "pinned_kib": {
+          "min": 0,
+          "max": 0,
+          "first_quintile_median": 0.0,
+          "last_quintile_median": 0.0
+        },
+        "locked_kib": {
+          "min": 0,
+          "max": 0,
+          "first_quintile_median": 0.0,
+          "last_quintile_median": 0.0
+        },
+        "fds": {
+          "min": 188,
+          "max": 188,
+          "first_quintile_median": 188.0,
+          "last_quintile_median": 188.0
+        },
+        "threads": {
+          "min": 211,
+          "max": 217,
+          "first_quintile_median": 211.0,
+          "last_quintile_median": 211.0
+        }
+      },
+      "gpu_memory": {
+        "0000:03:00.0.drm-memory-gtt": {
+          "min": 109330432,
+          "max": 111427584,
+          "first": 111427584,
+          "last": 109330432,
+          "first_quintile_median": 109330432.0,
+          "last_quintile_median": 109330432.0,
+          "quintile_median_change": 0.0
+        },
+        "0000:03:00.0.drm-memory-vram": {
+          "min": 1680764928,
+          "max": 1726902272,
+          "first": 1680764928,
+          "last": 1714319360,
+          "first_quintile_median": 1714319360.0,
+          "last_quintile_median": 1714319360.0,
+          "quintile_median_change": 0.0
+        }
+      },
+      "fixed_or_variable_api": {
+        "hip_device.live": {
+          "min": 566,
+          "max": 570,
+          "first": 566,
+          "last": 567,
+          "first_quintile_median": 567.0,
+          "last_quintile_median": 567.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_device.units": {
+          "min": 660063620,
+          "max": 689055620,
+          "first": 660063620,
+          "last": 679724420,
+          "first_quintile_median": 679724420.0,
+          "last_quintile_median": 679724420.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_events.live": {
+          "min": 10,
+          "max": 10,
+          "first": 10,
+          "last": 10,
+          "first_quintile_median": 10.0,
+          "last_quintile_median": 10.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_external.live": {
+          "min": 40,
+          "max": 40,
+          "first": 40,
+          "last": 40,
+          "first_quintile_median": 40.0,
+          "last_quintile_median": 40.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_host.units": {
+          "min": 5644800,
+          "max": 5644800,
+          "first": 5644800,
+          "last": 5644800,
+          "first_quintile_median": 5644800.0,
+          "last_quintile_median": 5644800.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_mappings.live": {
+          "min": 80,
+          "max": 80,
+          "first": 80,
+          "last": 80,
+          "first_quintile_median": 80.0,
+          "last_quintile_median": 80.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_streams.live": {
+          "min": 4,
+          "max": 4,
+          "first": 4,
+          "last": 4,
+          "first_quintile_median": 4.0,
+          "last_quintile_median": 4.0,
+          "quintile_median_change": 0.0
+        },
+        "va_surfaces.live": {
+          "min": 80,
+          "max": 80,
+          "first": 80,
+          "last": 80,
+          "first_quintile_median": 80.0,
+          "last_quintile_median": 80.0,
+          "quintile_median_change": 0.0
+        }
+      },
+      "counter_deltas": {
+        "gst_pool": {
+          "calls": 317702,
+          "dontwait": 63575,
+          "elapsed_ns": 76530833,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 317702
+        },
+        "gst_pool_mux": {
+          "calls": 63575,
+          "dontwait": 63575,
+          "elapsed_ns": 26579117,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 63575
+        },
+        "gst_pool_other": {
+          "calls": 254127,
+          "dontwait": 0,
+          "elapsed_ns": 49951716,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 254127
+        },
+        "gst_pool_unknown": {
+          "calls": 0,
+          "dontwait": 0,
+          "elapsed_ns": 0,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 0
+        },
+        "surface_creations": {
+          "mux_slots": 254130,
+          "mux_success": 63575,
+          "null_outputs": 0,
+          "other_slots": 732,
+          "other_success": 732,
+          "slots": 254862,
+          "success": 64307,
+          "unknown_slots": 0,
+          "unknown_success": 0
+        }
+      },
+      "counter_delta_scope": "First-to-last observed steady sample; excludes boundary gaps, is not the exact full measured count. Creation requests are not a private-fallback or live-ownership count."
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "seconds": 300,
+      "rss_bin_medians_mib": [
+        1187.73046875,
+        1208.771484375,
+        1215.046875,
+        1215.7265625,
+        1222.408203125
+      ],
+      "process": {
+        "samples": 300,
+        "coverage_complete": true,
+        "max_interval_us": 1002956,
+        "internal_import_event_buffer_counts": "unmeasured",
+        "rss_kib": {
+          "min": 1191108,
+          "max": 1251896,
+          "first_quintile_median": 1216236.0,
+          "last_quintile_median": 1251746.0
+        },
+        "vsz_kib": {
+          "min": 18733532,
+          "max": 18880988,
+          "first_quintile_median": 18774492.0,
+          "last_quintile_median": 18770396.0
+        },
+        "pinned_kib": {
+          "min": 0,
+          "max": 0,
+          "first_quintile_median": 0.0,
+          "last_quintile_median": 0.0
+        },
+        "locked_kib": {
+          "min": 0,
+          "max": 0,
+          "first_quintile_median": 0.0,
+          "last_quintile_median": 0.0
+        },
+        "fds": {
+          "min": 364,
+          "max": 364,
+          "first_quintile_median": 364.0,
+          "last_quintile_median": 364.0
+        },
+        "threads": {
+          "min": 410,
+          "max": 416,
+          "first_quintile_median": 410.0,
+          "last_quintile_median": 410.0
+        }
+      },
+      "gpu_memory": {
+        "0000:03:00.0.drm-memory-gtt": {
+          "min": 205996032,
+          "max": 210190336,
+          "first": 205996032,
+          "last": 205996032,
+          "first_quintile_median": 205996032.0,
+          "last_quintile_median": 205996032.0,
+          "quintile_median_change": 0.0
+        },
+        "0000:03:00.0.drm-memory-vram": {
+          "min": 3043262464,
+          "max": 3194257408,
+          "first": 3068436480,
+          "last": 3085205504,
+          "first_quintile_median": 3081015296.0,
+          "last_quintile_median": 3081011200.0,
+          "quintile_median_change": -4096.0
+        }
+      },
+      "fixed_or_variable_api": {
+        "hip_device.live": {
+          "min": 598,
+          "max": 623,
+          "first": 599,
+          "last": 601,
+          "first_quintile_median": 603.0,
+          "last_quintile_median": 602.0,
+          "quintile_median_change": -1.0
+        },
+        "hip_device.units": {
+          "min": 1148678020,
+          "max": 1251321220,
+          "first": 1176671620,
+          "last": 1161119620,
+          "first_quintile_median": 1187558020.0,
+          "last_quintile_median": 1182892420.0,
+          "quintile_median_change": -4665600.0
+        },
+        "hip_events.live": {
+          "min": 10,
+          "max": 10,
+          "first": 10,
+          "last": 10,
+          "first_quintile_median": 10.0,
+          "last_quintile_median": 10.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_external.live": {
+          "min": 80,
+          "max": 80,
+          "first": 80,
+          "last": 80,
+          "first_quintile_median": 80.0,
+          "last_quintile_median": 80.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_host.units": {
+          "min": 5644800,
+          "max": 5644800,
+          "first": 5644800,
+          "last": 5644800,
+          "first_quintile_median": 5644800.0,
+          "last_quintile_median": 5644800.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_mappings.live": {
+          "min": 160,
+          "max": 160,
+          "first": 160,
+          "last": 160,
+          "first_quintile_median": 160.0,
+          "last_quintile_median": 160.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_streams.live": {
+          "min": 4,
+          "max": 4,
+          "first": 4,
+          "last": 4,
+          "first_quintile_median": 4.0,
+          "last_quintile_median": 4.0,
+          "quintile_median_change": 0.0
+        },
+        "va_surfaces.live": {
+          "min": 160,
+          "max": 160,
+          "first": 160,
+          "last": 160,
+          "first_quintile_median": 160.0,
+          "last_quintile_median": 160.0,
+          "quintile_median_change": 0.0
+        }
+      },
+      "counter_deltas": {
+        "gst_pool": {
+          "calls": 306221,
+          "dontwait": 34067,
+          "elapsed_ns": 68343315,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 306221
+        },
+        "gst_pool_mux": {
+          "calls": 34067,
+          "dontwait": 34067,
+          "elapsed_ns": 12740549,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 34067
+        },
+        "gst_pool_other": {
+          "calls": 272154,
+          "dontwait": 0,
+          "elapsed_ns": 55602766,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 272154
+        },
+        "gst_pool_unknown": {
+          "calls": 0,
+          "dontwait": 0,
+          "elapsed_ns": 0,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 0
+        },
+        "surface_creations": {
+          "mux_slots": 272132,
+          "mux_success": 34067,
+          "null_outputs": 0,
+          "other_slots": 13025,
+          "other_success": 13025,
+          "slots": 285157,
+          "success": 47092,
+          "unknown_slots": 0,
+          "unknown_success": 0
+        }
+      },
+      "counter_delta_scope": "First-to-last observed steady sample; excludes boundary gaps, is not the exact full measured count. Creation requests are not a private-fallback or live-ownership count."
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "seconds": 300,
+      "rss_bin_medians_mib": [
+        1105.923828125,
+        1106.671875,
+        1107.08984375,
+        1107.140625,
+        1107.3359375
+      ],
+      "process": {
+        "samples": 300,
+        "coverage_complete": true,
+        "max_interval_us": 1015705,
+        "internal_import_event_buffer_counts": "unmeasured",
+        "rss_kib": {
+          "min": 1129112,
+          "max": 1133924,
+          "first_quintile_median": 1132466.0,
+          "last_quintile_median": 1133912.0
+        },
+        "vsz_kib": {
+          "min": 16341816,
+          "max": 16370496,
+          "first_quintile_median": 16354104.0,
+          "last_quintile_median": 16354104.0
+        },
+        "pinned_kib": {
+          "min": 0,
+          "max": 0,
+          "first_quintile_median": 0.0,
+          "last_quintile_median": 0.0
+        },
+        "locked_kib": {
+          "min": 0,
+          "max": 0,
+          "first_quintile_median": 0.0,
+          "last_quintile_median": 0.0
+        },
+        "fds": {
+          "min": 188,
+          "max": 188,
+          "first_quintile_median": 188.0,
+          "last_quintile_median": 188.0
+        },
+        "threads": {
+          "min": 210,
+          "max": 216,
+          "first_quintile_median": 210.0,
+          "last_quintile_median": 210.0
+        }
+      },
+      "gpu_memory": {
+        "0000:03:00.0.drm-memory-gtt": {
+          "min": 109330432,
+          "max": 109330432,
+          "first": 109330432,
+          "last": 109330432,
+          "first_quintile_median": 109330432.0,
+          "last_quintile_median": 109330432.0,
+          "quintile_median_change": 0.0
+        },
+        "0000:03:00.0.drm-memory-vram": {
+          "min": 1703829504,
+          "max": 1733189632,
+          "first": 1716408320,
+          "last": 1716412416,
+          "first_quintile_median": 1716412416.0,
+          "last_quintile_median": 1716412416.0,
+          "quintile_median_change": 0.0
+        }
+      },
+      "fixed_or_variable_api": {
+        "hip_device.live": {
+          "min": 566,
+          "max": 571,
+          "first": 567,
+          "last": 567,
+          "first_quintile_median": 567.0,
+          "last_quintile_median": 567.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_device.units": {
+          "min": 667282820,
+          "max": 692166020,
+          "first": 679724420,
+          "last": 679724420,
+          "first_quintile_median": 679724420.0,
+          "last_quintile_median": 679724420.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_events.live": {
+          "min": 10,
+          "max": 10,
+          "first": 10,
+          "last": 10,
+          "first_quintile_median": 10.0,
+          "last_quintile_median": 10.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_external.live": {
+          "min": 40,
+          "max": 40,
+          "first": 40,
+          "last": 40,
+          "first_quintile_median": 40.0,
+          "last_quintile_median": 40.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_host.units": {
+          "min": 5644800,
+          "max": 5644800,
+          "first": 5644800,
+          "last": 5644800,
+          "first_quintile_median": 5644800.0,
+          "last_quintile_median": 5644800.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_mappings.live": {
+          "min": 80,
+          "max": 80,
+          "first": 80,
+          "last": 80,
+          "first_quintile_median": 80.0,
+          "last_quintile_median": 80.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_streams.live": {
+          "min": 4,
+          "max": 4,
+          "first": 4,
+          "last": 4,
+          "first_quintile_median": 4.0,
+          "last_quintile_median": 4.0,
+          "quintile_median_change": 0.0
+        },
+        "va_surfaces.live": {
+          "min": 80,
+          "max": 80,
+          "first": 80,
+          "last": 80,
+          "first_quintile_median": 80.0,
+          "last_quintile_median": 80.0,
+          "quintile_median_change": 0.0
+        }
+      },
+      "counter_deltas": {
+        "gst_pool": {
+          "calls": 317476,
+          "dontwait": 63522,
+          "elapsed_ns": 69714601,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 317476
+        },
+        "gst_pool_mux": {
+          "calls": 63522,
+          "dontwait": 63522,
+          "elapsed_ns": 21652859,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 63522
+        },
+        "gst_pool_other": {
+          "calls": 253954,
+          "dontwait": 0,
+          "elapsed_ns": 48061742,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 253954
+        },
+        "gst_pool_unknown": {
+          "calls": 0,
+          "dontwait": 0,
+          "elapsed_ns": 0,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 0
+        },
+        "surface_creations": {
+          "mux_slots": 253951,
+          "mux_success": 63522,
+          "null_outputs": 0,
+          "other_slots": 1410,
+          "other_success": 1410,
+          "slots": 255361,
+          "success": 64932,
+          "unknown_slots": 0,
+          "unknown_success": 0
+        }
+      },
+      "counter_delta_scope": "First-to-last observed steady sample; excludes boundary gaps, is not the exact full measured count. Creation requests are not a private-fallback or live-ownership count."
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "seconds": 300,
+      "rss_bin_medians_mib": [
+        1301.6015625,
+        1342.607421875,
+        1380.173828125,
+        1364.57421875,
+        1365.234375
+      ],
+      "process": {
+        "samples": 300,
+        "coverage_complete": true,
+        "max_interval_us": 1027730,
+        "internal_import_event_buffer_counts": "unmeasured",
+        "rss_kib": {
+          "min": 1251744,
+          "max": 1443172,
+          "first_quintile_median": 1332840.0,
+          "last_quintile_median": 1398000.0
+        },
+        "vsz_kib": {
+          "min": 22670996,
+          "max": 24200852,
+          "first_quintile_median": 22879892.0,
+          "last_quintile_median": 22809108.0
+        },
+        "pinned_kib": {
+          "min": 0,
+          "max": 0,
+          "first_quintile_median": 0.0,
+          "last_quintile_median": 0.0
+        },
+        "locked_kib": {
+          "min": 0,
+          "max": 0,
+          "first_quintile_median": 0.0,
+          "last_quintile_median": 0.0
+        },
+        "fds": {
+          "min": 716,
+          "max": 716,
+          "first_quintile_median": 716.0,
+          "last_quintile_median": 716.0
+        },
+        "threads": {
+          "min": 812,
+          "max": 819,
+          "first_quintile_median": 812.0,
+          "last_quintile_median": 812.0
+        }
+      },
+      "gpu_memory": {
+        "0000:03:00.0.drm-memory-gtt": {
+          "min": 401424384,
+          "max": 409812992,
+          "first": 401424384,
+          "last": 403521536,
+          "first_quintile_median": 403521536.0,
+          "last_quintile_median": 403521536.0,
+          "quintile_median_change": 0.0
+        },
+        "0000:03:00.0.drm-memory-vram": {
+          "min": 4576665600,
+          "max": 5484732416,
+          "first": 5205827584,
+          "last": 4889141248,
+          "first_quintile_median": 4786395136.0,
+          "last_quintile_median": 4712980480.0,
+          "quintile_median_change": -73414656.0
+        }
+      },
+      "fixed_or_variable_api": {
+        "hip_device.live": {
+          "min": 663,
+          "max": 854,
+          "first": 805,
+          "last": 730,
+          "first_quintile_median": 698.0,
+          "last_quintile_median": 679.5,
+          "quintile_median_change": -18.5
+        },
+        "hip_device.units": {
+          "min": 1049862020,
+          "max": 1684383620,
+          "first": 1531974020,
+          "last": 1298694020,
+          "first_quintile_median": 1197606020.0,
+          "last_quintile_median": 1141618820.0,
+          "quintile_median_change": -55987200.0
+        },
+        "hip_events.live": {
+          "min": 10,
+          "max": 10,
+          "first": 10,
+          "last": 10,
+          "first_quintile_median": 10.0,
+          "last_quintile_median": 10.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_external.live": {
+          "min": 160,
+          "max": 160,
+          "first": 160,
+          "last": 160,
+          "first_quintile_median": 160.0,
+          "last_quintile_median": 160.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_host.units": {
+          "min": 5644800,
+          "max": 5644800,
+          "first": 5644800,
+          "last": 5644800,
+          "first_quintile_median": 5644800.0,
+          "last_quintile_median": 5644800.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_mappings.live": {
+          "min": 320,
+          "max": 320,
+          "first": 320,
+          "last": 320,
+          "first_quintile_median": 320.0,
+          "last_quintile_median": 320.0,
+          "quintile_median_change": 0.0
+        },
+        "hip_streams.live": {
+          "min": 4,
+          "max": 4,
+          "first": 4,
+          "last": 4,
+          "first_quintile_median": 4.0,
+          "last_quintile_median": 4.0,
+          "quintile_median_change": 0.0
+        },
+        "va_surfaces.live": {
+          "min": 320,
+          "max": 320,
+          "first": 320,
+          "last": 320,
+          "first_quintile_median": 320.0,
+          "last_quintile_median": 320.0,
+          "quintile_median_change": 0.0
+        }
+      },
+      "counter_deltas": {
+        "gst_pool": {
+          "calls": 251047,
+          "dontwait": 14781,
+          "elapsed_ns": 59933105,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 251047
+        },
+        "gst_pool_mux": {
+          "calls": 14781,
+          "dontwait": 14781,
+          "elapsed_ns": 8969825,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 14781
+        },
+        "gst_pool_other": {
+          "calls": 236266,
+          "dontwait": 0,
+          "elapsed_ns": 50963280,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 236266
+        },
+        "gst_pool_unknown": {
+          "calls": 0,
+          "dontwait": 0,
+          "elapsed_ns": 0,
+          "empty_misses": 0,
+          "flushing": 0,
+          "other": 0,
+          "success": 0
+        },
+        "surface_creations": {
+          "mux_slots": 236336,
+          "mux_success": 14781,
+          "null_outputs": 0,
+          "other_slots": 36875,
+          "other_success": 36875,
+          "slots": 273211,
+          "success": 51656,
+          "unknown_slots": 0,
+          "unknown_success": 0
+        }
+      },
+      "counter_delta_scope": "First-to-last observed steady sample; excludes boundary gaps, is not the exact full measured count. Creation requests are not a private-fallback or live-ownership count."
+    }
+  ],
+  "extended": {
+    "cell": "n16_b16_tracker0",
+    "seconds": 900,
+    "rss_bin_medians_mib": [
+      1309.525390625,
+      1324.2734375,
+      1314.08984375,
+      1316.09375,
+      1331.3359375,
+      1328.8359375,
+      1330.39453125,
+      1283.19140625,
+      1320.33984375
+    ],
+    "process": {
+      "samples": 900,
+      "coverage_complete": true,
+      "max_interval_us": 1014964,
+      "internal_import_event_buffer_counts": "unmeasured",
+      "rss_kib": {
+        "min": 1265152,
+        "max": 1416620,
+        "first_quintile_median": 1340550.0,
+        "last_quintile_median": 1341046.0
+      },
+      "vsz_kib": {
+        "min": 22646924,
+        "max": 24221224,
+        "first_quintile_median": 23134210.0,
+        "last_quintile_median": 22938728.0
+      },
+      "pinned_kib": {
+        "min": 0,
+        "max": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0
+      },
+      "locked_kib": {
+        "min": 0,
+        "max": 0,
+        "first_quintile_median": 0.0,
+        "last_quintile_median": 0.0
+      },
+      "fds": {
+        "min": 716,
+        "max": 716,
+        "first_quintile_median": 716.0,
+        "last_quintile_median": 716.0
+      },
+      "threads": {
+        "min": 813,
+        "max": 819,
+        "first_quintile_median": 813.0,
+        "last_quintile_median": 813.0
+      }
+    },
+    "gpu_memory": {
+      "0000:03:00.0.drm-memory-gtt": {
+        "min": 403521536,
+        "max": 409812992,
+        "first": 403521536,
+        "last": 403521536,
+        "first_quintile_median": 403521536.0,
+        "last_quintile_median": 403521536.0,
+        "quintile_median_change": 0.0
+      },
+      "0000:03:00.0.drm-memory-vram": {
+        "min": 4597649408,
+        "max": 5528784896,
+        "first": 5396660224,
+        "last": 4939485184,
+        "first_quintile_median": 4916416512.0,
+        "last_quintile_median": 4815753216.0,
+        "quintile_median_change": -100663296.0
+      }
+    },
+    "fixed_or_variable_api": {
+      "hip_device.live": {
+        "min": 662,
+        "max": 862,
+        "first": 848,
+        "last": 734,
+        "first_quintile_median": 728,
+        "last_quintile_median": 706,
+        "quintile_median_change": -22
+      },
+      "hip_device.units": {
+        "min": 1040530820,
+        "max": 1709266820,
+        "first": 1665721220,
+        "last": 1311135620,
+        "first_quintile_median": 1292473220,
+        "last_quintile_median": 1224044420,
+        "quintile_median_change": -68428800
+      },
+      "hip_events.live": {
+        "min": 10,
+        "max": 10,
+        "first": 10,
+        "last": 10,
+        "first_quintile_median": 10,
+        "last_quintile_median": 10,
+        "quintile_median_change": 0
+      },
+      "hip_external.live": {
+        "min": 160,
+        "max": 160,
+        "first": 160,
+        "last": 160,
+        "first_quintile_median": 160,
+        "last_quintile_median": 160,
+        "quintile_median_change": 0
+      },
+      "hip_host.units": {
+        "min": 5644800,
+        "max": 5644800,
+        "first": 5644800,
+        "last": 5644800,
+        "first_quintile_median": 5644800,
+        "last_quintile_median": 5644800,
+        "quintile_median_change": 0
+      },
+      "hip_mappings.live": {
+        "min": 320,
+        "max": 320,
+        "first": 320,
+        "last": 320,
+        "first_quintile_median": 320,
+        "last_quintile_median": 320,
+        "quintile_median_change": 0
+      },
+      "hip_streams.live": {
+        "min": 4,
+        "max": 4,
+        "first": 4,
+        "last": 4,
+        "first_quintile_median": 4,
+        "last_quintile_median": 4,
+        "quintile_median_change": 0
+      },
+      "va_surfaces.live": {
+        "min": 320,
+        "max": 320,
+        "first": 320,
+        "last": 320,
+        "first_quintile_median": 320,
+        "last_quintile_median": 320,
+        "quintile_median_change": 0
+      }
+    },
+    "counter_deltas": {
+      "gst_pool": {
+        "calls": 747829,
+        "dontwait": 44012,
+        "elapsed_ns": 172183274,
+        "empty_misses": 0,
+        "flushing": 0,
+        "other": 0,
+        "success": 747829
+      },
+      "gst_pool_mux": {
+        "calls": 44012,
+        "dontwait": 44012,
+        "elapsed_ns": 25264785,
+        "empty_misses": 0,
+        "flushing": 0,
+        "other": 0,
+        "success": 44012
+      },
+      "gst_pool_other": {
+        "calls": 703817,
+        "dontwait": 0,
+        "elapsed_ns": 146918489,
+        "empty_misses": 0,
+        "flushing": 0,
+        "other": 0,
+        "success": 703817
+      },
+      "gst_pool_unknown": {
+        "calls": 0,
+        "dontwait": 0,
+        "elapsed_ns": 0,
+        "empty_misses": 0,
+        "flushing": 0,
+        "other": 0,
+        "success": 0
+      },
+      "surface_creations": {
+        "mux_slots": 703961,
+        "mux_success": 44012,
+        "null_outputs": 0,
+        "other_slots": 186370,
+        "other_success": 186370,
+        "slots": 890331,
+        "success": 230382,
+        "unknown_slots": 0,
+        "unknown_success": 0
+      }
+    },
+    "counter_delta_scope": "First-to-last observed steady sample; excludes boundary gaps, is not the exact full measured count. Creation requests are not a private-fallback or live-ownership count."
+  },
+  "overhead": {
+    "n1_b1_tracker0": {
+      "normal": {
+        "median": 456.766667,
+        "min": 456.166667,
+        "max": 474.433333
+      },
+      "buffers": {
+        "median": 473.333333,
+        "min": 458.4,
+        "max": 481.6
+      },
+      "both": {
+        "median": 469.166667,
+        "min": 452.466667,
+        "max": 475.833333
+      }
+    },
+    "n8_b8_tracker0": {
+      "normal": {
+        "median": 948.333333,
+        "min": 916.566667,
+        "max": 955.866667
+      },
+      "buffers": {
+        "median": 970.366667,
+        "min": 927.5,
+        "max": 997.7
+      },
+      "both": {
+        "median": 969.666667,
+        "min": 952.266667,
+        "max": 985.233333
+      }
+    }
+  },
+  "short_loops": [
+    {
+      "cell": "n1_b1_tracker0",
+      "valid": true,
+      "measured_clip_lengths_per_source": [
+        222.0
+      ]
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "valid": true,
+      "measured_clip_lengths_per_source": [
+        99.66129048387096,
+        99.64516112903226,
+        99.66129048387096,
+        99.64516112903226
+      ]
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "valid": true,
+      "measured_clip_lengths_per_source": [
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387,
+        20.88709693548387
+      ]
+    }
+  ]
+}

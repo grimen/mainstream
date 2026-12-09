@@ -1,0 +1,742 @@
+[
+  {
+    "path": "EXPORT-MANIFEST.json",
+    "bytes": 25274,
+    "sha256": "1c9a4ccce3f5259ba9fc61c01fab30bed21da416ee07528cabb18736b4466e41"
+  },
+  {
+    "path": "EXPORT-VERIFICATION.json",
+    "bytes": 361,
+    "sha256": "417c5081dfa18120507cfa098a54c5e663af04d23eb90097d065c46743979d0b"
+  },
+  {
+    "path": "controllers/parser-fair-gate-b1b8-r1.log",
+    "bytes": 1337,
+    "sha256": "88cad7c632004a6f93deb165bc892cc1b621cce51454d3b4528b89a1a8aeae47"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/pgie.txt",
+    "bytes": 939,
+    "sha256": "edbba51c7193fae16a71e81cbee8db8fc563f18a7f24811c5e906b07551e461c"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-1.csv",
+    "bytes": 434592,
+    "sha256": "dca255011e98ef24d5a4527ea20a1c13622eb3c5bc7632cfcc90ca1e04101957"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-1.json",
+    "bytes": 6821,
+    "sha256": "9b1f59c9817fe3043f2f19475ed3d89d1f441556bdded15736c191e805176bc6"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-1.log",
+    "bytes": 3192,
+    "sha256": "9ec230591f351d4fe5a206b1f7b5db207723f854ff38edb67eee1b54c00b4552"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-1.resources.jsonl",
+    "bytes": 548224,
+    "sha256": "fa19fe19bc603b37e7eb1e69733c6c30d2833ee2d1ebbb9547c60196cc62683f"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-1.telemetry.jsonl",
+    "bytes": 46164,
+    "sha256": "63c39dec2cc7477f1995a00b908b225a753de311ed256cdd7bee39becf2edf15"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-2.csv",
+    "bytes": 426792,
+    "sha256": "19c68c824154edc720a1206813997904dac59fd590bf0269dea739c575df521b"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-2.json",
+    "bytes": 6821,
+    "sha256": "3f6ef7e422efd1a0c87d73baf86c0ddcd08fbd32b0bade06ab8861ff2ed42ba1"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-2.log",
+    "bytes": 3192,
+    "sha256": "b4751aa0416165a847d01da8850372b5d70e3577d0292b5b94334530e97d5d3a"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-2.resources.jsonl",
+    "bytes": 545688,
+    "sha256": "924dc9d17700fcac027b698eb7a25cf69ac57f7d7f2ab5afab3e2a9901486fff"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-2.telemetry.jsonl",
+    "bytes": 45132,
+    "sha256": "a3b2e0fd3037e0465c3bb223f37d02f8d74a59a566c0970e4bc92f91703cb45c"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-3.csv",
+    "bytes": 425952,
+    "sha256": "aba4e06be5d9177272ba52be5b7c5be8a548056bff29bef1f1f1f0d8a88168bf"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-3.json",
+    "bytes": 6821,
+    "sha256": "147d44530b6631c8c9d179fc3fc411df1fff2506caabfc98a16ad98ce9dbfcb0"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-3.log",
+    "bytes": 3192,
+    "sha256": "740a186b90032507831c91c9b5014255d37592196304a5a60bbde13779a23609"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-3.resources.jsonl",
+    "bytes": 559204,
+    "sha256": "2dfdead623bc6fb5850bcb12107b477b5c82a8630ea96f1c8be0188a4d5f1793"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-3.telemetry.jsonl",
+    "bytes": 46173,
+    "sha256": "0b3a5d1652f3e5291b0508725d3f9365e367f404fcf9cd886a40c6b5e35984e5"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-warmup.csv",
+    "bytes": 436092,
+    "sha256": "c2fa0e3cd3636bb202e8f64d7d91d9f577f21a76ca600c2b02b5c32eb86556dd"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-warmup.json",
+    "bytes": 6835,
+    "sha256": "a136395afdcde8c9c99cf25628be3b631c240e056c940bfe13a1d3c589b54a9f"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-warmup.log",
+    "bytes": 3192,
+    "sha256": "724cd370d7405326dcf6e507c035ca71a4294d695b2a059dd321fcdafadb5b5e"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-warmup.resources.jsonl",
+    "bytes": 545690,
+    "sha256": "d45f9a52b5c00adc744a4944b50c2bf21615bcded310779b61ba71676da22add"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n1_b1_tracker0/throughput-warmup.telemetry.jsonl",
+    "bytes": 45133,
+    "sha256": "00d0110acc8d673f06b27f4ef8b57e844b3c93aaa3a8b50abc635dc71c892fe3"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/pgie.txt",
+    "bytes": 939,
+    "sha256": "461eab4979bcb0c19cf66f756c932484c7fc9b5c5023f2c11ec35758ab4bbb13"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-1.csv",
+    "bytes": 682965,
+    "sha256": "b59d5e3bffe62c55183ca30b35eb55221a65b70eb78bc7fca34ce86d18d4188a"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-1.json",
+    "bytes": 7025,
+    "sha256": "b5e02fedeca12485e57e2bde861b7dcaba06bb1c22d50379ab29b43db1bbb446"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-1.log",
+    "bytes": 10615,
+    "sha256": "569dc0935b40526bd5a8e60b34b5733665ac62beac0c7e7acbd749a572826463"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-1.resources.jsonl",
+    "bytes": 3706709,
+    "sha256": "be075f442fed486ed83f0bf188b8b575d6250fc30773b6a67d5e09aa3b4c5025"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-1.telemetry.jsonl",
+    "bytes": 46233,
+    "sha256": "54795cfdd5c2f600fd6acccde353fd113a585dd27903e6296837e0cbe4b7c879"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-2.csv",
+    "bytes": 695493,
+    "sha256": "55bac40652eeb2d9783e0752c278964bb6c7b9b2a89c31264d40cea199030140"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-2.json",
+    "bytes": 7020,
+    "sha256": "dcccc410ebeef312b10816203f3c93088fec26cc15b8a5b0e6e7b941ab6cb649"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-2.log",
+    "bytes": 10625,
+    "sha256": "eaf0d22b65882aa82f40faee64b261569f18f99685eb8e9a367144db36965d23"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-2.resources.jsonl",
+    "bytes": 3706707,
+    "sha256": "7205a1bb65e369dcbff88c65f7f88865fdbd95b681829beb74ae8e063a108ab8"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-2.telemetry.jsonl",
+    "bytes": 46222,
+    "sha256": "81b811db5798c3d92b53a3f40cdf12476a60af7f6a952a7a64e211e32f3d92dd"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-3.csv",
+    "bytes": 649083,
+    "sha256": "1b00eb830d7c0f4e55e3f31c1d36f8a3762c48ad53d773a8da5b469227ce891a"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-3.json",
+    "bytes": 7035,
+    "sha256": "a52894d01c59bdcd79c84f728ca4abe1ff1472212b83398b50eddbeeec121ff3"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-3.log",
+    "bytes": 10496,
+    "sha256": "469baaf76397da0ba394925f1bd5253e5786523c697697a59777dc4cf9d54fc6"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-3.resources.jsonl",
+    "bytes": 3706706,
+    "sha256": "3388ae6faabf785b3ee6b139c3d1719be52806ac9b859a503fdc56d91e2547e8"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-3.telemetry.jsonl",
+    "bytes": 46214,
+    "sha256": "c9d73024cdd3b66f21210f7649f6add6a89036497689619c7f6f6e6852689f48"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-warmup.csv",
+    "bytes": 711403,
+    "sha256": "3424155e5ad14e9cddc849921a1171cfbca19f00b5398216382e4aefa9f098a0"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-warmup.json",
+    "bytes": 7058,
+    "sha256": "8dbc0aa804e956bd69e05ce64c10cab59dca22a25985e745d167c7bccc93c9ce"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-warmup.log",
+    "bytes": 10745,
+    "sha256": "95a2d43a48f9f5b47a552654b414466688e9c64bfa987d2bd1a82299b7978335"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-warmup.resources.jsonl",
+    "bytes": 3616654,
+    "sha256": "831a55653e3b7c521286888c4f946df54d5d881a09376c7cdf1b35c6056beaec"
+  },
+  {
+    "path": "diagnostic/baseline/amd/n8_b8_tracker0/throughput-warmup.telemetry.jsonl",
+    "bytes": 46233,
+    "sha256": "139d0d27e999059018b7380bc0274d572c3786005606cf451052d2e3ea81147e"
+  },
+  {
+    "path": "diagnostic/baseline/nvinfer-plugin.txt",
+    "bytes": 6542,
+    "sha256": "f811b0bb44dc1599847def5c409010a434e98b2f6c09acf30c7b409ba242b892"
+  },
+  {
+    "path": "diagnostic/diagnostic.json",
+    "bytes": 304758,
+    "sha256": "7ef3d331d92c78ab40bbd38c7e3b1625242548ae8bf28082d75cc9b8f077a2ee"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/pgie.txt",
+    "bytes": 923,
+    "sha256": "f43fd74bb31b0eb30e623a20c7a137b397f8ccd2b84f817718880284521a56e3"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-1.csv",
+    "bytes": 433542,
+    "sha256": "442b66979da541f8e82f78c7bbc5c43856abef1d036860f6f6fb05d84f2caedb"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-1.json",
+    "bytes": 6805,
+    "sha256": "1ef59d0041f6be6882deee35f2bc15911bbc712bb274ebe6bb086af6ad4090a9"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-1.log",
+    "bytes": 3180,
+    "sha256": "c03810ee0a33704777ec34439e6b323bae2c5329fcb0be36931599fdb1e22e89"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-1.resources.jsonl",
+    "bytes": 548201,
+    "sha256": "41011da2494b8cf269d669ba1b5de321ad0b3f46c822dbd6f8c9ce9645e1efb9"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-1.telemetry.jsonl",
+    "bytes": 46175,
+    "sha256": "e69c7c0b8cc297e7304237a507e9b68ef432bd126346753501b13fd497bfd67c"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-2.csv",
+    "bytes": 430962,
+    "sha256": "2a784e0def2f55de0c1ba098dfdc586637cb713981e364d164ec409183dc12e2"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-2.json",
+    "bytes": 6795,
+    "sha256": "2b2e46b8e37d663defce9749e6634f353e6c579bb685aa673a3a94668c589dee"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-2.log",
+    "bytes": 3180,
+    "sha256": "6e811f14fc1504e90f6a158c1541c46cc5726540d133f3faa5cc4f0b06d39284"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-2.resources.jsonl",
+    "bytes": 545689,
+    "sha256": "dc1a5ee06a6cdea864d1b086b665f166617e55c302ce7b568c2181756901fc11"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-2.telemetry.jsonl",
+    "bytes": 45131,
+    "sha256": "6504de64da539a7281dc6fb7f2da674a03633ba9b0bbc88c74fe70d5e0bab17b"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-3.csv",
+    "bytes": 430032,
+    "sha256": "7396f25411ca4f1837bd8263335adfb0901f2e304413a2ca01c53cf0db342b3f"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-3.json",
+    "bytes": 6805,
+    "sha256": "d9a4386239e1a13bda96f89cb7bb096f3a1cc0943031a2d16b8ba492679314d7"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-3.log",
+    "bytes": 3181,
+    "sha256": "3d543d27d67dbc7a58a8425b7956475e7f589963380c1771d5b6ac7a2c693072"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-3.resources.jsonl",
+    "bytes": 545921,
+    "sha256": "fc5dc6ff122eeaa7f27f59560d82f6596ede0ff071e805df6330ac3ff85bce92"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-3.telemetry.jsonl",
+    "bytes": 46175,
+    "sha256": "b2915b5dbb4c8d1e86c2bc6315c36aa55754cd430112bbd0751b808435840554"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-warmup.csv",
+    "bytes": 436812,
+    "sha256": "99f33b2b105127e5569d41bb92bc6f4a62a9ca5b65e5374baaf5ebe5c0840d55"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-warmup.json",
+    "bytes": 6820,
+    "sha256": "88d43b3d0dc59affde4d87ec4e852022a7ca70ef0cd1008f501c9258be49ec20"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-warmup.log",
+    "bytes": 3180,
+    "sha256": "e9d01ed0d6862973a35afe90396a55939bf55da2db9ec025035eeafc2a93ac80"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-warmup.resources.jsonl",
+    "bytes": 556782,
+    "sha256": "0d50f65a7f661e56d002b890129c249d787104479473949494787d2bba92ce91"
+  },
+  {
+    "path": "diagnostic/fair/amd/n1_b1_tracker0/throughput-warmup.telemetry.jsonl",
+    "bytes": 45134,
+    "sha256": "d72feffa3db58722074fc802491e5a8c21b841545e32f2acfbf0b965e17256c0"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/pgie.txt",
+    "bytes": 923,
+    "sha256": "a87edc37568dc8b34457de0adef08803c2b89d9f2582feabecee38ceaf10cd45"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-1.csv",
+    "bytes": 662094,
+    "sha256": "ab29e7ca1f1cae4dc70490a87c7e96476edfa980975f64c80f73be0d7cf71425"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-1.json",
+    "bytes": 7014,
+    "sha256": "7568d0230aa0e192dcb4cba39728209058c6d409bb9c57812420fdb88026f1c4"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-1.log",
+    "bytes": 10471,
+    "sha256": "999fd79ad1782adf64044f156aa6d926280c433c17bea2a69a85e4d645f9a247"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-1.resources.jsonl",
+    "bytes": 3706708,
+    "sha256": "72487624264f57748c28ce67ae982167392f034f482a941be16f1c711d650f04"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-1.telemetry.jsonl",
+    "bytes": 46231,
+    "sha256": "e8042c3bb1c4d47adc46e23da93900fba5ab8dbe3a6be724a500555d555f6e03"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-2.csv",
+    "bytes": 665485,
+    "sha256": "11e43a5cd6724849d886578afa7bc62e3a83a1cb3835f744aeea1919d58a9373"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-2.json",
+    "bytes": 7024,
+    "sha256": "09fa4a273ea4f5b738a6a6bf6bddedecda03cbff6b3236aba23fcbd898feecc2"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-2.log",
+    "bytes": 10447,
+    "sha256": "557043c92cdaabd5921ee40ce943938b91d5f9471e262ab770e52bc954a6cc52"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-2.resources.jsonl",
+    "bytes": 3619954,
+    "sha256": "707c2583aa74a3d8cd9d494838c2d1a793fdf203e8a3614ed1accf057c3a2b48"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-2.telemetry.jsonl",
+    "bytes": 46225,
+    "sha256": "e4398b33803992521c55cfeca754bacf702f0a2aa59e6af72e35b41b2a8c03c3"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-3.csv",
+    "bytes": 666500,
+    "sha256": "54037ca52c7cc9d648093326a0c61f5c2fa51129d8621bdaa31073d6460c74b1"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-3.json",
+    "bytes": 6994,
+    "sha256": "86c7c5227d7673a15b774a6fbdf0cd8b1ed72d84b965085e4b17be76ca23b808"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-3.log",
+    "bytes": 10488,
+    "sha256": "781bf81107186821fced74583556a4b93dd7ddac4c28a1b905e58ff20060b3f8"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-3.resources.jsonl",
+    "bytes": 3706709,
+    "sha256": "fee15ccceb0a4568c98fb65569980b55c963878e4adbf8adab5d0be00fb5d7e0"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-3.telemetry.jsonl",
+    "bytes": 46229,
+    "sha256": "fddc36a7159dbbc881907a4e8561a282b6f3627ab2534df62601f2f42c4a9058"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-warmup.csv",
+    "bytes": 672731,
+    "sha256": "8a4d87beef01e3dde6ad0d7c602d8ea69672aebffa9e25c73e91a1fb4b24d4a2"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-warmup.json",
+    "bytes": 7049,
+    "sha256": "85b1f8c882bf76a6fc735798c31acba38a8b4037ed053c31b302012d98c117f8"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-warmup.log",
+    "bytes": 10511,
+    "sha256": "e55c846a30054dca7d6d7980c530b13be458cbcd01fa570ed3f330ad35cbef9a"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-warmup.resources.jsonl",
+    "bytes": 3706710,
+    "sha256": "c6608f6df01950a2fe09072966be7cfdf0cb3fc386db0d9a9c8c88411036077f"
+  },
+  {
+    "path": "diagnostic/fair/amd/n8_b8_tracker0/throughput-warmup.telemetry.jsonl",
+    "bytes": 46222,
+    "sha256": "2502f2b026aa0cece48e88eac4a5e63ea3a7eda4f2f49faf311580f684307424"
+  },
+  {
+    "path": "diagnostic/fair/nvinfer-plugin.txt",
+    "bytes": 6546,
+    "sha256": "0fa4f74641898cf32adc5c07479fb782c8a09d9bef97240917b388feacddd5b2"
+  },
+  {
+    "path": "drivers/export_parser_fair_gate_b1b8_r1.py",
+    "bytes": 4060,
+    "sha256": "a18659edccca2aaa23deb845675edb4d069265bfc7bfa61c70758fe2a2d84a8d"
+  },
+  {
+    "path": "drivers/parser_fair_gate_b1b8_r1.py",
+    "bytes": 5626,
+    "sha256": "1c0e3ac751505faf1f0a570f09825269af07082d21d6cc4051fdfe85a3af12c4"
+  },
+  {
+    "path": "harness/acceptance.py",
+    "bytes": 6559,
+    "sha256": "c5cc5fea89630c2ec07ffcdf7f709f84c351fd9295120f065e68b5a35f5b6b72"
+  },
+  {
+    "path": "harness/amd_cell.sh",
+    "bytes": 2193,
+    "sha256": "f89839a2fa2b6cf7013ab25354c066e191cc1a93811e8d5424f92a5e6c033865"
+  },
+  {
+    "path": "harness/buffer_stats.h",
+    "bytes": 5877,
+    "sha256": "30db27d2a3e266187bbaa344da4543d03166fe62c2908bd9ff2b79eb93973725"
+  },
+  {
+    "path": "harness/compare_e2e.py",
+    "bytes": 13601,
+    "sha256": "5273ec5783d43662e4008c07adcb693d5581c85c26eead57e24d70d023a69f69"
+  },
+  {
+    "path": "harness/compare_results.py",
+    "bytes": 8266,
+    "sha256": "b1559ab4444d8178bbc53669b2ec6d45ae0b992e51badcc81ba8c77f3c6b0a86"
+  },
+  {
+    "path": "harness/direct_amd.sh",
+    "bytes": 907,
+    "sha256": "0cdb4b2ce878e2f40dafb9033892ac521b69565e499f409e2fb4f9481a736823"
+  },
+  {
+    "path": "harness/direct_audit.py",
+    "bytes": 8540,
+    "sha256": "4d3e587f45343bb28b21a1e7f9e9dcb21013b241d723f67456568e6de14bc5a5"
+  },
+  {
+    "path": "harness/direct_metrics.py",
+    "bytes": 16242,
+    "sha256": "0f18448e6c483ee02e317e4cf2ea09fe0ff9e6e64fbf9d5923f4f119db717fc2"
+  },
+  {
+    "path": "harness/direct_nvidia.sh",
+    "bytes": 1152,
+    "sha256": "c1cae1efb065dd26131e76de02a71f64c267fefe12edd7a946e850ffa974f5b6"
+  },
+  {
+    "path": "harness/e2e_bench.c",
+    "bytes": 24477,
+    "sha256": "cef04ade6c29d4a1f5b701b290aedb217d24ae7039a9d91ed8d56a9839b409df"
+  },
+  {
+    "path": "harness/environment.py",
+    "bytes": 3941,
+    "sha256": "4fe80bba0ca12c569aa4bb365f08977c1fbf981ce554d8fe4020aa36fd1268d2"
+  },
+  {
+    "path": "harness/generate_configs.py",
+    "bytes": 3103,
+    "sha256": "09e08f51d804dbdc6d3c6e1064206a03dc922853cf08fb1637625bb9a8ca7ebd"
+  },
+  {
+    "path": "harness/latency_state.h",
+    "bytes": 6105,
+    "sha256": "af2fa0af111f17f3d775ad6d598169dc527cf6a93afcc0a4092e1436916aaa60"
+  },
+  {
+    "path": "harness/metadata_check.py",
+    "bytes": 2137,
+    "sha256": "8773d6839fbecb8c5a1a1678f4457c43cd458a11bc1b772312147c4d8d1fc5c9"
+  },
+  {
+    "path": "harness/nvidia_cell.sh",
+    "bytes": 1342,
+    "sha256": "a1b58f100f164b277646cfa34ba1ca77f97971a9d8e3e5c7ff4ddad981d32b5d"
+  },
+  {
+    "path": "harness/observed.py",
+    "bytes": 3638,
+    "sha256": "60c848988909ba972fbb597b65df84cc52f8c4683cc91339233941ae680d1321"
+  },
+  {
+    "path": "harness/package.json",
+    "bytes": 3182,
+    "sha256": "7606cab2fc72e6eb9e7df8605b4fa28699e42fdd7c911c442e9cb27da7c2ea4f"
+  },
+  {
+    "path": "harness/provider_amd.sh",
+    "bytes": 1377,
+    "sha256": "4f60243ee86f43d542be816a6b02b1ccec30a963d3d589a8eee889890f1897c4"
+  },
+  {
+    "path": "harness/provider_bench.c",
+    "bytes": 6004,
+    "sha256": "92c80fb4035f2a749ca6cc587872f450c53fe7b890ca298272608c9cee346475"
+  },
+  {
+    "path": "harness/resource_audit.py",
+    "bytes": 22486,
+    "sha256": "b36468a277c64878fceda8dae19ab6ee0630a9299807433f00ea63ba10df9978"
+  },
+  {
+    "path": "harness/resource_observer.c",
+    "bytes": 30476,
+    "sha256": "f5d2d5e99d4252b2639b2cc3ac0ad76cb8817121177f74680d610127860f762b"
+  },
+  {
+    "path": "harness/resources.py",
+    "bytes": 2055,
+    "sha256": "d0bbb3b2854f09627a7efb5b1e777eff413a63abd5a9941d5846e5a54b7e762f"
+  },
+  {
+    "path": "harness/run_benchmark.py",
+    "bytes": 9445,
+    "sha256": "deb6e0ed6b9b96df47a65d5671973c7088a71e94608dee3716c313e3ce427b5b"
+  },
+  {
+    "path": "harness/run_e2e.py",
+    "bytes": 19845,
+    "sha256": "e6754d9da1a5160bf1bac110fee0a8f67629c077c9369c46f83ecd741ef94bb5"
+  },
+  {
+    "path": "harness/stage_bench.c",
+    "bytes": 6140,
+    "sha256": "e6f60ec0e5e0f534fb2e3ceea8f3e6d67706610c201024c24d8915a51ab72ef3"
+  },
+  {
+    "path": "harness/test_acceptance.py",
+    "bytes": 18893,
+    "sha256": "2aedb8be5c6a2593dc714b40a3ff6d7acc0ef9a73f3efcaf5605028f21547a48"
+  },
+  {
+    "path": "harness/test_buffer_stats.py",
+    "bytes": 4861,
+    "sha256": "6e0211e289364041f3f27ef44dca9588e2510d94fac00e331804d84c8437493d"
+  },
+  {
+    "path": "harness/test_direct_audit.py",
+    "bytes": 10085,
+    "sha256": "a910ed7c0fa664e78ea2d973ab8f402ffa0ad63464b7cd7fd85d92beb8be472a"
+  },
+  {
+    "path": "harness/test_e2e.py",
+    "bytes": 9151,
+    "sha256": "7191dbfd1979a015f7b4e60208aa9db5c5105460d6be99102661fd0192010da4"
+  },
+  {
+    "path": "harness/test_e2e_compare.py",
+    "bytes": 2307,
+    "sha256": "385f642d42b50718b1326d83524d900b8eb8f61b4a26a342613c90a1cc287e10"
+  },
+  {
+    "path": "harness/test_latency_state.c",
+    "bytes": 3772,
+    "sha256": "29ac9fcb3fe15c9f16010b5450f5bb21380066c59d776fb526b437612c391af3"
+  },
+  {
+    "path": "harness/test_observed.py",
+    "bytes": 1790,
+    "sha256": "131fe64ea9c669295a32ddbc48ba9ec352eb3800247dcbc78415e2b6783d0364"
+  },
+  {
+    "path": "harness/test_provider_metrics.py",
+    "bytes": 2631,
+    "sha256": "b3201e6097a2c8175402ac5adba57256b4e04a11f270f0641dedcac12cd5d5b8"
+  },
+  {
+    "path": "harness/test_resource_audit.py",
+    "bytes": 14857,
+    "sha256": "7f875119e75a3f0ad9234a01371cb70577cfd6b9c86f8c454b7dedda0e64287a"
+  },
+  {
+    "path": "harness/test_resource_observer.py",
+    "bytes": 10251,
+    "sha256": "5a7a351d9ff0aa61cdae7735d1aaab33c4fe46b57074da7c1d9e00ce252f7378"
+  },
+  {
+    "path": "source-baseline/nvinfer_custom_parser.cpp",
+    "bytes": 16853,
+    "sha256": "95ec38bbf72b776623b71ba758ac087343811e5ee150e6dd812b9a63be389473"
+  },
+  {
+    "path": "source-fair/nvinfer_callback_gate.h",
+    "bytes": 2621,
+    "sha256": "4bc68f8282c975bffeb1b24af621de843028afd8b9ccf45f08851e2c3cd38c93"
+  },
+  {
+    "path": "source-fair/nvinfer_custom_parser.cpp",
+    "bytes": 16875,
+    "sha256": "bbf99b2d58b18b66c0ff853575e926afbcf0093922b8a6f6e1a4f575d7969322"
+  },
+  {
+    "path": "unit-gates/build.log",
+    "bytes": 21431,
+    "sha256": "97c713ac4c5a851f339869311e0fe0096c05e5cec22eebea6eef830b966e6971"
+  },
+  {
+    "path": "unit-gates/configure.log",
+    "bytes": 17291,
+    "sha256": "bc8d67a3790f5c88eac140f432742387978c47e1ad21b86199e31c7bbf0b63ab"
+  },
+  {
+    "path": "unit-gates/fetch.log",
+    "bytes": 220,
+    "sha256": "b31802416e163a9a984df7d03be0b7db0f62c437549b0b06c2b5de739ad7cf1f"
+  },
+  {
+    "path": "unit-gates/green.log",
+    "bytes": 938,
+    "sha256": "6c5e66148fd0782e9831ecd8745c7e91c972655898ef12cc2b0d22ae2d90f80e"
+  },
+  {
+    "path": "unit-gates/implementation-pick.log",
+    "bytes": 294,
+    "sha256": "b36ce4c1a77aba69bffc67c06096a123f5395830a120ae631624dcadab78f331"
+  },
+  {
+    "path": "unit-gates/red.log",
+    "bytes": 989,
+    "sha256": "de096789f3db9d67324c959884c245d6ba2ea7449d134868cdac55b41d1f8f6d"
+  },
+  {
+    "path": "unit-gates/result.json",
+    "bytes": 239,
+    "sha256": "293ea357f239c2a7b765a2fcd471b3be205f5c753807ce24960e2c676c0cde51"
+  },
+  {
+    "path": "unit-gates/submodule.log",
+    "bytes": 260,
+    "sha256": "17b0e839c43768a6e34e62348c598454a56be5e65e1467b1d3991f1d6aa34f91"
+  },
+  {
+    "path": "unit-gates/symbols.log",
+    "bytes": 1,
+    "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+  },
+  {
+    "path": "unit-gates/tests-only-pick.log",
+    "bytes": 356,
+    "sha256": "96ec39950227666ea64e055b83d18deedae12ebdb9ea7765db81761f29c06aea"
+  },
+  {
+    "path": "unit-gates/worktree.log",
+    "bytes": 121,
+    "sha256": "0d77b3c50af47b7dff5e1708210e3e88145febec7b89d8afc8a9143b7bd9101a"
+  },
+  {
+    "path": "audit/post-audit.json",
+    "bytes": 62822,
+    "sha256": "b87973dc87682e25f21ff1baa37080b7024c676200de2a17d3abcc379a368e7f"
+  },
+  {
+    "path": "cpu-gates/callback-gate-red.json",
+    "bytes": 346,
+    "sha256": "3a4b5f1f19574ab5611d6eda27e3fe404b3a9e62930a2492953c5d8e062b6aef"
+  },
+  {
+    "path": "cpu-gates/callback-gate-red.log",
+    "bytes": 242,
+    "sha256": "65d7816e66a268495c3c109e9ee65c38ff07386525f4866d3f6df4b1aa897d3f"
+  },
+  {
+    "path": "cpu-gates/callback-gate-green.json",
+    "bytes": 130,
+    "sha256": "d687d293e7fdc022eacbd55c1cbe828d8cf39173af6f2841e0dc2e062378de2d"
+  },
+  {
+    "path": "cpu-gates/callback-gate-green.log",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "post-audit/compare_e2e.py",
+    "bytes": 13601,
+    "sha256": "5273ec5783d43662e4008c07adcb693d5581c85c26eead57e24d70d023a69f69"
+  },
+  {
+    "path": "post-audit/run_e2e.py",
+    "bytes": 19845,
+    "sha256": "e6754d9da1a5160bf1bac110fee0a8f67629c077c9369c46f83ecd741ef94bb5"
+  }
+]

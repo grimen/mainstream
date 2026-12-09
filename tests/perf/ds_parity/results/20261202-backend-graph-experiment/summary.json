@@ -1,0 +1,32 @@
+{
+  "kind": "standalone MIGraphX/HIP graph experiment; not provider acceptance",
+  "model": "yolo11n.onnx",
+  "model_sha256": "634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b",
+  "graph_nodes": 120,
+  "full_output_values_checked": 705600,
+  "distinct_input_patterns": 2,
+  "raw_median_calls_per_second": 465.606,
+  "graph_median_calls_per_second": 1053.415,
+  "runs": [
+    {
+      "raw_calls_per_second": 464.697,
+      "graph_calls_per_second": 1055.399
+    },
+    {
+      "raw_calls_per_second": 465.606,
+      "graph_calls_per_second": 1053.415
+    },
+    {
+      "raw_calls_per_second": 467.165,
+      "graph_calls_per_second": 1052.785
+    }
+  ],
+  "provider_acceptance": "unmeasured; standalone backend experiment only",
+  "limitations": [
+    "Stable input/output addresses only",
+    "Two input-content patterns and full tensor checks precede timing",
+    "Graph backend calls are not public provider wrapper measurements",
+    "GPU clocks not pinned; short experiment"
+  ],
+  "median_speedup": 2.2624601057546507
+}

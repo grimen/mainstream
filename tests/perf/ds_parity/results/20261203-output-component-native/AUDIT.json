@@ -1,0 +1,44 @@
+{
+  "valid": true,
+  "timing_units": "milliseconds",
+  "normal_mode_phase_costs": "unmeasured",
+  "scope": "Synthetic one-sample [1,84,8400] output; per-sample milliseconds, no provider/model inference or pipeline FPS",
+  "summary": {
+    "plain": {
+      "total_ms": {
+        "median": 1.0781057269999998,
+        "min": 1.069100168,
+        "max": 1.1588010039999999
+      }
+    },
+    "observed": {
+      "staging_ms": {
+        "median": 0.655735799,
+        "min": 0.6227897680000001,
+        "max": 0.659639081
+      },
+      "custom_parse_ms": {
+        "median": 0.449611391,
+        "min": 0.44864407500000003,
+        "max": 0.4549976
+      },
+      "attachment_ms": {
+        "median": 0.002777322,
+        "min": 0.00259559,
+        "max": 0.002835829
+      },
+      "other_ms": {
+        "median": 1.7182e-05,
+        "min": 1.6876000000000002e-05,
+        "max": 1.7212e-05
+      },
+      "total_ms": {
+        "median": 1.107959656,
+        "min": 1.080640409,
+        "max": 1.1110776599999999
+      }
+    }
+  },
+  "manifest_sha256": "924b95152d528242a038a24810e2e078fd77fdce97c978f6fb60110f0fa82f29",
+  "audit_source_sha256": "2204bcc6d82e765850a7785a127f7a1d16c64d289871560547806f57f7326197"
+}

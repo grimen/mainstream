@@ -1,0 +1,280 @@
+{
+  "schema": 1,
+  "runtime": "nvidia",
+  "model": "yolo11n.onnx",
+  "model_sha256": "634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b",
+  "iterations": null,
+  "seconds": 30,
+  "cells": [
+    {
+      "cell": "n1_b1_tracker0",
+      "runs": [
+        {
+          "run": 1,
+          "returncode": 0,
+          "infer_fps": 1066.33,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n1_b1_tracker0/direct1.log",
+          "log_sha256": "645454d8852ff07a2007216d762f4af0a2688eac6935194c939600ddcd5d3bd7",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n1_b1_tracker0",
+            "30",
+            "1"
+          ]
+        },
+        {
+          "run": 2,
+          "returncode": 0,
+          "infer_fps": 1065.71,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n1_b1_tracker0/direct2.log",
+          "log_sha256": "ad858de391e53b0b958ae067b563d280ec10fb52cec4c2c3430484931a1d1e2a",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n1_b1_tracker0",
+            "30",
+            "2"
+          ]
+        },
+        {
+          "run": 3,
+          "returncode": 0,
+          "infer_fps": 1066.07,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n1_b1_tracker0/direct3.log",
+          "log_sha256": "7d197fe24c1bc8d18950f0c09e2fa4f6a8197f5d9c193597cf55eb6ada75a591",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n1_b1_tracker0",
+            "30",
+            "3"
+          ]
+        }
+      ],
+      "valid_run_count": 3,
+      "infer_fps": 1066.07,
+      "backend_infer_fps": 1066.07,
+      "provider_valid_run_count": null,
+      "provider_runs": [],
+      "run_fps_min": 1065.71,
+      "run_fps_max": 1066.33
+    },
+    {
+      "cell": "n4_b4_tracker0",
+      "runs": [
+        {
+          "run": 1,
+          "returncode": 0,
+          "infer_fps": 1558.028,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n4_b4_tracker0/direct1.log",
+          "log_sha256": "deec56fe8ad1c227d2e495bd1122ed0579cabb31fc2c47db19cbfd20047f9d6f",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n4_b4_tracker0",
+            "30",
+            "1"
+          ]
+        },
+        {
+          "run": 2,
+          "returncode": 0,
+          "infer_fps": 1557.44,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n4_b4_tracker0/direct2.log",
+          "log_sha256": "ae7cb1c21c34fd7d1cee06f7b48fee372ba5c35af6c7dc050c7f54323e032bd7",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n4_b4_tracker0",
+            "30",
+            "2"
+          ]
+        },
+        {
+          "run": 3,
+          "returncode": 0,
+          "infer_fps": 1557.26,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n4_b4_tracker0/direct3.log",
+          "log_sha256": "5f7401279f4d027a103ed6bb0f85a0617b6caa23d9e2fc4896ea189da19871a5",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n4_b4_tracker0",
+            "30",
+            "3"
+          ]
+        }
+      ],
+      "valid_run_count": 3,
+      "infer_fps": 1557.44,
+      "backend_infer_fps": 1557.44,
+      "provider_valid_run_count": null,
+      "provider_runs": [],
+      "run_fps_min": 1557.26,
+      "run_fps_max": 1558.028
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "runs": [
+        {
+          "run": 1,
+          "returncode": 0,
+          "infer_fps": 1514.12,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n8_b8_tracker0/direct1.log",
+          "log_sha256": "0558d5d66d226cb62bda66ebc23f55aa577a180ce707f83e3bddc4b04672c251",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n8_b8_tracker0",
+            "30",
+            "1"
+          ]
+        },
+        {
+          "run": 2,
+          "returncode": 0,
+          "infer_fps": 1515.184,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n8_b8_tracker0/direct2.log",
+          "log_sha256": "227d8988cfe00514927ebf3683fb651526f209abd6b8d202ca68591d58429190",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n8_b8_tracker0",
+            "30",
+            "2"
+          ]
+        },
+        {
+          "run": 3,
+          "returncode": 0,
+          "infer_fps": 1515.752,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n8_b8_tracker0/direct3.log",
+          "log_sha256": "b9a151c616ce92ad52aa03be5a4401c2b2c0892fb70ad323aca88430690b25e1",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n8_b8_tracker0",
+            "30",
+            "3"
+          ]
+        }
+      ],
+      "valid_run_count": 3,
+      "infer_fps": 1515.184,
+      "backend_infer_fps": 1515.184,
+      "provider_valid_run_count": null,
+      "provider_runs": [],
+      "run_fps_min": 1514.12,
+      "run_fps_max": 1515.752
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "runs": [
+        {
+          "run": 1,
+          "returncode": 0,
+          "infer_fps": 1559.128,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n4_b4_tracker1/direct1.log",
+          "log_sha256": "f85ee54a96a9529bff36f5f09cbd2a6c4631e22ac2903f6316255cb92e772001",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n4_b4_tracker1",
+            "30",
+            "1"
+          ]
+        },
+        {
+          "run": 2,
+          "returncode": 0,
+          "infer_fps": 1558.808,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n4_b4_tracker1/direct2.log",
+          "log_sha256": "9ce3e125424c564d5094f0b8667b6d480e4a1a0d5cbfe8616c685134ee07c2ef",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n4_b4_tracker1",
+            "30",
+            "2"
+          ]
+        },
+        {
+          "run": 3,
+          "returncode": 0,
+          "infer_fps": 1557.652,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n4_b4_tracker1/direct3.log",
+          "log_sha256": "e912c3191cc770ca3a51980c671d89d95ad003fd92c4831d462cbcf3acbce6c9",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n4_b4_tracker1",
+            "30",
+            "3"
+          ]
+        }
+      ],
+      "valid_run_count": 3,
+      "infer_fps": 1558.808,
+      "backend_infer_fps": 1558.808,
+      "provider_valid_run_count": null,
+      "provider_runs": [],
+      "run_fps_min": 1557.652,
+      "run_fps_max": 1559.128
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "runs": [
+        {
+          "run": 1,
+          "returncode": 0,
+          "infer_fps": 1455.9024,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n16_b16_tracker0/direct1.log",
+          "log_sha256": "7c026c61505693c007a563c7e36b0e0e35200975ec0029b2f07ee7b1f2fc0592",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n16_b16_tracker0",
+            "30",
+            "1"
+          ]
+        },
+        {
+          "run": 2,
+          "returncode": 0,
+          "infer_fps": 1456.0464,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n16_b16_tracker0/direct2.log",
+          "log_sha256": "e2e3b068b84c26d600f27ad0164c69ae61ccf8d8dc96304eb2e9781f9878219e",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n16_b16_tracker0",
+            "30",
+            "2"
+          ]
+        },
+        {
+          "run": 3,
+          "returncode": 0,
+          "infer_fps": 1457.2704,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n16_b16_tracker0/direct3.log",
+          "log_sha256": "a9ef773494eae8b6db2289fb1c65a552dd37b310c8028bc53acfb1b5cc8b12b1",
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/direct_nvidia.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n16_b16_tracker0",
+            "30",
+            "3"
+          ]
+        }
+      ],
+      "valid_run_count": 3,
+      "infer_fps": 1456.0464,
+      "backend_infer_fps": 1456.0464,
+      "provider_valid_run_count": null,
+      "provider_runs": [],
+      "run_fps_min": 1455.9024,
+      "run_fps_max": 1457.2704
+    }
+  ]
+}

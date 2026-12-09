@@ -1,0 +1,542 @@
+{
+  "series": "msgconv-probe-v1",
+  "model": "yolov8s.onnx",
+  "model_sha256": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7",
+  "hardware": "RX 7900 XT vs RTX 4060 Laptop; different hardware classes",
+  "errors": [],
+  "cells": [
+    {
+      "cell": "n1_b1_tracker0",
+      "amd": {
+        "throughput": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 468.936667,
+          "pipeline_fps_range": [
+            463.593333,
+            471.153333
+          ],
+          "pipeline_latency_p50_us": null,
+          "pipeline_latency_p50_us_range": null,
+          "pipeline_latency_p99_us": null,
+          "pipeline_latency_p99_us_range": null,
+          "zero_copy_ratio": 1,
+          "zero_copy_ratio_range": [
+            1,
+            1
+          ]
+        },
+        "latency": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 30.0,
+          "pipeline_fps_range": [
+            30.0,
+            30.003333
+          ],
+          "pipeline_latency_p50_us": 139574,
+          "pipeline_latency_p50_us_range": [
+            139568,
+            139575
+          ],
+          "pipeline_latency_p99_us": 240522,
+          "pipeline_latency_p99_us_range": [
+            240513,
+            240522
+          ],
+          "zero_copy_ratio": 1,
+          "zero_copy_ratio_range": [
+            1,
+            1
+          ]
+        }
+      },
+      "nvidia": {
+        "throughput": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 479.24,
+          "pipeline_fps_range": [
+            476.236667,
+            483.55
+          ],
+          "pipeline_latency_p50_us": null,
+          "pipeline_latency_p50_us_range": null,
+          "pipeline_latency_p99_us": null,
+          "pipeline_latency_p99_us_range": null,
+          "zero_copy_ratio": null,
+          "zero_copy_ratio_range": null
+        },
+        "latency": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 30.0,
+          "pipeline_fps_range": [
+            30.0,
+            30.0
+          ],
+          "pipeline_latency_p50_us": 107365,
+          "pipeline_latency_p50_us_range": [
+            107354,
+            107365
+          ],
+          "pipeline_latency_p99_us": 207637,
+          "pipeline_latency_p99_us_range": [
+            207573,
+            207648
+          ],
+          "zero_copy_ratio": null,
+          "zero_copy_ratio_range": null
+        }
+      },
+      "pipeline_fps_ratio": 0.9785006823303564,
+      "gates": {
+        "infer_fps": {
+          "status": "unmeasured",
+          "actual": null,
+          "reference": null
+        },
+        "pipeline_latency_p99": {
+          "status": "pass",
+          "actual": 240522,
+          "reference": 207637,
+          "ratio": 1.1583773604897007,
+          "maximum_ratio": 1.5
+        },
+        "zero_copy_ratio": {
+          "status": "pass",
+          "actual": 1,
+          "minimum_ratio": 0.95
+        }
+      }
+    },
+    {
+      "cell": "n4_b4_tracker0",
+      "amd": {
+        "throughput": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 737.046667,
+          "pipeline_fps_range": [
+            724.54,
+            741.546667
+          ],
+          "pipeline_latency_p50_us": null,
+          "pipeline_latency_p50_us_range": null,
+          "pipeline_latency_p99_us": null,
+          "pipeline_latency_p99_us_range": null,
+          "zero_copy_ratio": 1,
+          "zero_copy_ratio_range": [
+            1,
+            1
+          ]
+        },
+        "latency": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 120.003333,
+          "pipeline_fps_range": [
+            119.996667,
+            120.006667
+          ],
+          "pipeline_latency_p50_us": 159337,
+          "pipeline_latency_p50_us_range": [
+            155377,
+            165410
+          ],
+          "pipeline_latency_p99_us": 260132,
+          "pipeline_latency_p99_us_range": [
+            254704,
+            265478
+          ],
+          "zero_copy_ratio": 1,
+          "zero_copy_ratio_range": [
+            1,
+            1
+          ]
+        }
+      },
+      "nvidia": {
+        "throughput": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 594.146667,
+          "pipeline_fps_range": [
+            587.746667,
+            601.893333
+          ],
+          "pipeline_latency_p50_us": null,
+          "pipeline_latency_p50_us_range": null,
+          "pipeline_latency_p99_us": null,
+          "pipeline_latency_p99_us_range": null,
+          "zero_copy_ratio": null,
+          "zero_copy_ratio_range": null
+        },
+        "latency": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 120.0,
+          "pipeline_fps_range": [
+            120.0,
+            120.0
+          ],
+          "pipeline_latency_p50_us": 123299,
+          "pipeline_latency_p50_us_range": [
+            121613,
+            127019
+          ],
+          "pipeline_latency_p99_us": 224567,
+          "pipeline_latency_p99_us_range": [
+            223214,
+            230717
+          ],
+          "zero_copy_ratio": null,
+          "zero_copy_ratio_range": null
+        }
+      },
+      "pipeline_fps_ratio": 1.240513004510383,
+      "gates": {
+        "infer_fps": {
+          "status": "unmeasured",
+          "actual": null,
+          "reference": null
+        },
+        "pipeline_latency_p99": {
+          "status": "pass",
+          "actual": 260132,
+          "reference": 224567,
+          "ratio": 1.1583714437116763,
+          "maximum_ratio": 1.5
+        },
+        "zero_copy_ratio": {
+          "status": "pass",
+          "actual": 1,
+          "minimum_ratio": 0.95
+        }
+      }
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "amd": {
+        "throughput": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 754.043333,
+          "pipeline_fps_range": [
+            748.16,
+            763.956667
+          ],
+          "pipeline_latency_p50_us": null,
+          "pipeline_latency_p50_us_range": null,
+          "pipeline_latency_p99_us": null,
+          "pipeline_latency_p99_us_range": null,
+          "zero_copy_ratio": 1,
+          "zero_copy_ratio_range": [
+            1,
+            1
+          ]
+        },
+        "latency": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 239.833333,
+          "pipeline_fps_range": [
+            239.663333,
+            239.843333
+          ],
+          "pipeline_latency_p50_us": 168936,
+          "pipeline_latency_p50_us_range": [
+            168675,
+            170613
+          ],
+          "pipeline_latency_p99_us": 270294,
+          "pipeline_latency_p99_us_range": [
+            268173,
+            275309
+          ],
+          "zero_copy_ratio": 1,
+          "zero_copy_ratio_range": [
+            1,
+            1
+          ]
+        }
+      },
+      "nvidia": {
+        "throughput": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 571.386667,
+          "pipeline_fps_range": [
+            571.013333,
+            578.826667
+          ],
+          "pipeline_latency_p50_us": null,
+          "pipeline_latency_p50_us_range": null,
+          "pipeline_latency_p99_us": null,
+          "pipeline_latency_p99_us_range": null,
+          "zero_copy_ratio": null,
+          "zero_copy_ratio_range": null
+        },
+        "latency": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 240.006667,
+          "pipeline_fps_range": [
+            240.0,
+            240.006667
+          ],
+          "pipeline_latency_p50_us": 145704,
+          "pipeline_latency_p50_us_range": [
+            143961,
+            147860
+          ],
+          "pipeline_latency_p99_us": 258784,
+          "pipeline_latency_p99_us_range": [
+            254252,
+            259109
+          ],
+          "zero_copy_ratio": null,
+          "zero_copy_ratio_range": null
+        }
+      },
+      "pipeline_fps_ratio": 1.3196726079714423,
+      "gates": {
+        "infer_fps": {
+          "status": "unmeasured",
+          "actual": null,
+          "reference": null
+        },
+        "pipeline_latency_p99": {
+          "status": "pass",
+          "actual": 270294,
+          "reference": 258784,
+          "ratio": 1.0444772474341535,
+          "maximum_ratio": 1.5
+        },
+        "zero_copy_ratio": {
+          "status": "pass",
+          "actual": 1,
+          "minimum_ratio": 0.95
+        }
+      }
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "amd": {
+        "throughput": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 722.0,
+          "pipeline_fps_range": [
+            719.673333,
+            733.64
+          ],
+          "pipeline_latency_p50_us": null,
+          "pipeline_latency_p50_us_range": null,
+          "pipeline_latency_p99_us": null,
+          "pipeline_latency_p99_us_range": null,
+          "zero_copy_ratio": 1,
+          "zero_copy_ratio_range": [
+            1,
+            1
+          ]
+        },
+        "latency": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 120.003333,
+          "pipeline_fps_range": [
+            120.003333,
+            120.003333
+          ],
+          "pipeline_latency_p50_us": 153334,
+          "pipeline_latency_p50_us_range": [
+            149442,
+            162344
+          ],
+          "pipeline_latency_p99_us": 251310,
+          "pipeline_latency_p99_us_range": [
+            249352,
+            262933
+          ],
+          "zero_copy_ratio": 1,
+          "zero_copy_ratio_range": [
+            1,
+            1
+          ]
+        }
+      },
+      "nvidia": {
+        "throughput": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 587.92,
+          "pipeline_fps_range": [
+            578.973333,
+            588.573333
+          ],
+          "pipeline_latency_p50_us": null,
+          "pipeline_latency_p50_us_range": null,
+          "pipeline_latency_p99_us": null,
+          "pipeline_latency_p99_us_range": null,
+          "zero_copy_ratio": null,
+          "zero_copy_ratio_range": null
+        },
+        "latency": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 120.0,
+          "pipeline_fps_range": [
+            120.0,
+            120.013333
+          ],
+          "pipeline_latency_p50_us": 121218,
+          "pipeline_latency_p50_us_range": [
+            121190,
+            121313
+          ],
+          "pipeline_latency_p99_us": 221787,
+          "pipeline_latency_p99_us_range": [
+            221710,
+            221808
+          ],
+          "zero_copy_ratio": null,
+          "zero_copy_ratio_range": null
+        }
+      },
+      "pipeline_fps_ratio": 1.22805823921622,
+      "gates": {
+        "infer_fps": {
+          "status": "unmeasured",
+          "actual": null,
+          "reference": null
+        },
+        "pipeline_latency_p99": {
+          "status": "pass",
+          "actual": 251310,
+          "reference": 221787,
+          "ratio": 1.1331142041688647,
+          "maximum_ratio": 1.5
+        },
+        "zero_copy_ratio": {
+          "status": "pass",
+          "actual": 1,
+          "minimum_ratio": 0.95
+        }
+      }
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "amd": {
+        "throughput": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 739.33,
+          "pipeline_fps_range": [
+            720.446667,
+            767.776667
+          ],
+          "pipeline_latency_p50_us": null,
+          "pipeline_latency_p50_us_range": null,
+          "pipeline_latency_p99_us": null,
+          "pipeline_latency_p99_us_range": null,
+          "zero_copy_ratio": 1,
+          "zero_copy_ratio_range": [
+            1,
+            1
+          ]
+        },
+        "latency": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 479.8,
+          "pipeline_fps_range": [
+            479.79,
+            479.97
+          ],
+          "pipeline_latency_p50_us": 176045,
+          "pipeline_latency_p50_us_range": [
+            174977,
+            177792
+          ],
+          "pipeline_latency_p99_us": 283835,
+          "pipeline_latency_p99_us_range": [
+            279346,
+            287145
+          ],
+          "zero_copy_ratio": 1,
+          "zero_copy_ratio_range": [
+            1,
+            1
+          ]
+        }
+      },
+      "nvidia": {
+        "throughput": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 563.946667,
+          "pipeline_fps_range": [
+            556.853333,
+            565.653333
+          ],
+          "pipeline_latency_p50_us": null,
+          "pipeline_latency_p50_us_range": null,
+          "pipeline_latency_p99_us": null,
+          "pipeline_latency_p99_us_range": null,
+          "zero_copy_ratio": null,
+          "zero_copy_ratio_range": null
+        },
+        "latency": {
+          "valid": true,
+          "valid_run_count": 3,
+          "pipeline_fps": 479.946667,
+          "pipeline_fps_range": [
+            479.936667,
+            480.02
+          ],
+          "pipeline_latency_p50_us": 172735,
+          "pipeline_latency_p50_us_range": [
+            172608,
+            177867
+          ],
+          "pipeline_latency_p99_us": 312881,
+          "pipeline_latency_p99_us_range": [
+            304318,
+            327478
+          ],
+          "zero_copy_ratio": null,
+          "zero_copy_ratio_range": null
+        }
+      },
+      "pipeline_fps_ratio": 1.31099276449842,
+      "gates": {
+        "infer_fps": {
+          "status": "unmeasured",
+          "actual": null,
+          "reference": null
+        },
+        "pipeline_latency_p99": {
+          "status": "pass",
+          "actual": 283835,
+          "reference": 312881,
+          "ratio": 0.907165983233242,
+          "maximum_ratio": 1.5
+        },
+        "zero_copy_ratio": {
+          "status": "pass",
+          "actual": 1,
+          "minimum_ratio": 0.95
+        }
+      }
+    }
+  ],
+  "internal_resource_counts": "unmeasured",
+  "evidence_complete": true,
+  "measured_gates": "incomplete",
+  "acceptance": "incomplete",
+  "manifest_sha256": {
+    "amd": "9eb39e8f65791df27172e52e5e00e417412c79d0a754ab3856e61533b984fa26",
+    "nvidia": "89e7f1653426aec848b9a2aed8f4c8a299ffaa657c3fa9f923a963de9e75a8b8"
+  }
+}

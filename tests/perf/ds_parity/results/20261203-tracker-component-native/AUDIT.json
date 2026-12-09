@@ -1,0 +1,108 @@
+{
+  "valid": true,
+  "timing_units": "milliseconds",
+  "normal_mode_phase_costs": "unmeasured",
+  "scope": "Three-frame CPU IOU component; per-frame milliseconds, no pipeline FPS or GPU inference",
+  "summary": {
+    "before": {
+      "plain": {
+        "total_ms": {
+          "median": 88.53847233333333,
+          "min": 88.25152866666667,
+          "max": 93.10624933333332
+        }
+      },
+      "observed": {
+        "preparation_ms": {
+          "median": 84.98357633333333,
+          "min": 83.578231,
+          "max": 88.505381
+        },
+        "process_ms": {
+          "median": 0.007360333333333333,
+          "min": 0.007056666666666667,
+          "max": 0.007734
+        },
+        "attachment_cleanup_ms": {
+          "median": 4.46386,
+          "min": 4.458423,
+          "max": 4.473681333333333
+        },
+        "observer_ms": {
+          "median": 0.002067,
+          "min": 0.0020306666666666667,
+          "max": 0.0021573333333333336
+        },
+        "total_ms": {
+          "median": 89.451764,
+          "min": 88.05121466666667,
+          "max": 92.98858
+        }
+      }
+    },
+    "after": {
+      "plain": {
+        "total_ms": {
+          "median": 0.038054333333333336,
+          "min": 0.03681533333333334,
+          "max": 0.041113666666666666
+        }
+      },
+      "observed": {
+        "preparation_ms": {
+          "median": 0.033773333333333336,
+          "min": 0.03375966666666667,
+          "max": 0.03512266666666666
+        },
+        "process_ms": {
+          "median": 0.002605,
+          "min": 0.0025846666666666665,
+          "max": 0.0026783333333333333
+        },
+        "attachment_cleanup_ms": {
+          "median": 0.00024766666666666665,
+          "min": 0.00024733333333333335,
+          "max": 0.000267
+        },
+        "observer_ms": {
+          "median": 0.0004673333333333333,
+          "min": 0.0004606666666666667,
+          "max": 0.000481
+        },
+        "total_ms": {
+          "median": 0.037106,
+          "min": 0.037073,
+          "max": 0.03851566666666666
+        }
+      }
+    }
+  },
+  "inputs": {
+    "before": {
+      "revision": "4cdc3522cdf68b52c69f4e6caa4760b8aca9aa5b",
+      "source_sha256": {
+        "src/libs/gstelements/nvtracker/gstnvtracker.cpp": "b03d0d495dc16e54601545dae204c48f2225b5c0a9e035784d4bc7afc86d049a",
+        "src/libs/gstelements/nvtracker/gstnvtracker.h": "08a2d245b79ac9d2f6edf39ebc92299418fb599a4a1ff9d66cc9fdaff18b881e",
+        "src/libs/nvds_meta/nvds_meta.c": "00b5ab4c7fdb9e6b0fd6fdba300adefc31b2d29bc5f2dc628a12a23ae87d71b9",
+        "src/libs/nvdsgst_meta/nvdsgst_meta.c": "24986962de6526ebeeaad4aeca5da4c02279708663733a7f248903d5c19e11a5",
+        "src/libs/nvds_rest_server/nvds_reload_events.c": "065095111ff858a789e6782e30d3353df6ff04f86d09b112cc0f4c0aa6688a19",
+        "src/libs/tracker/iou/nvmot_iou.cpp": "cd3338d715083d600b844ba23c60cdb6c502af0119be9c9c9dbbcd71b0b357c8"
+      },
+      "binary_sha256": "60997f8a377b737c07740d96627f0faf8a7626aa21fcec9ad8e189aee6bf263b"
+    },
+    "after": {
+      "revision": "cb5ba6489b3dcb0f4424f61e82ec51a96b496c7f",
+      "source_sha256": {
+        "src/libs/gstelements/nvtracker/gstnvtracker.cpp": "108c9d44f1831c9f184b41763d6d170f6fd930424f84c12d3cae8f8c623e5e68",
+        "src/libs/gstelements/nvtracker/gstnvtracker.h": "08a2d245b79ac9d2f6edf39ebc92299418fb599a4a1ff9d66cc9fdaff18b881e",
+        "src/libs/nvds_meta/nvds_meta.c": "00b5ab4c7fdb9e6b0fd6fdba300adefc31b2d29bc5f2dc628a12a23ae87d71b9",
+        "src/libs/nvdsgst_meta/nvdsgst_meta.c": "24986962de6526ebeeaad4aeca5da4c02279708663733a7f248903d5c19e11a5",
+        "src/libs/nvds_rest_server/nvds_reload_events.c": "065095111ff858a789e6782e30d3353df6ff04f86d09b112cc0f4c0aa6688a19",
+        "src/libs/tracker/iou/nvmot_iou.cpp": "cd3338d715083d600b844ba23c60cdb6c502af0119be9c9c9dbbcd71b0b357c8"
+      },
+      "binary_sha256": "ad39dcbb6281c86e7c77b9493e991d81f271c29c9a1c8b8dfb1296785db797fa"
+    }
+  },
+  "manifest_sha256": "7bb8f0cd093a3e3f65334970fd6487900109ebf60ff581f9a0b4930d38c28e0d",
+  "audit_source_sha256": "2204bcc6d82e765850a7785a127f7a1d16c64d289871560547806f57f7326197"
+}

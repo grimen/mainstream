@@ -1,0 +1,31 @@
+{
+  "kind": "AMD YOLOv8s public provider wrapper diagnostic; sustained/latency acceptance incomplete",
+  "model_sha256": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7",
+  "batches": {
+    "1": {
+      "median_infer_fps": 418.651,
+      "min_infer_fps": 387.006,
+      "max_infer_fps": 434.82,
+      "valid_runs": 3,
+      "nvidia_reference_infer_fps": 624.764,
+      "reference_ratio": 0.6700946277314314
+    },
+    "4": {
+      "median_infer_fps": 1022.292,
+      "min_infer_fps": 1006.658,
+      "max_infer_fps": 1043.658,
+      "valid_runs": 3,
+      "nvidia_reference_infer_fps": 751.9,
+      "reference_ratio": 1.359611650485437
+    },
+    "8": {
+      "median_infer_fps": 1257.811,
+      "min_infer_fps": 1234.22,
+      "max_infer_fps": 1315.064,
+      "valid_runs": 3,
+      "nvidia_reference_infer_fps": 743.916,
+      "reference_ratio": 1.690797079240129
+    }
+  },
+  "overall_parity": "not established"
+}

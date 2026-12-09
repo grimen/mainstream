@@ -1,0 +1,8 @@
+{
+  "archive": "raw-evidence.tar.zst",
+  "sha256": "ec5ef5c2e9a994e8d7a1ef161aa942de762ba523551d0f57f33bbbb0c7a79aca",
+  "bytes": 27031073,
+  "files": 338,
+  "uncompressed_bytes": 829503160,
+  "every_member_verified": true
+}

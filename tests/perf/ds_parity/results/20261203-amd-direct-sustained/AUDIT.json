@@ -1,0 +1,181 @@
+{
+  "errors": [],
+  "cells": {
+    "n1_b1_tracker0": {
+      "infer_fps": 679.41009,
+      "failures": [],
+      "warmup": {
+        "infer_fps": 680.676621,
+        "failures": [],
+        "execution_sha256": "717a4ae17d0cf2ce46cd3794c1098ebebe90518c24bb026ba6fe21dae523c2a1",
+        "artifacts_sha256": {
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+        }
+      },
+      "runs": [
+        {
+          "infer_fps": 688.972643,
+          "failures": [],
+          "execution_sha256": "d215f4b2be2d6495c9c21e168620b0f575c21863c92c8af7d5b2e2e54fc64bfd",
+          "artifacts_sha256": {
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+          }
+        },
+        {
+          "infer_fps": 679.41009,
+          "failures": [],
+          "execution_sha256": "e47a31e0afab453db646f430c15a10ddb9923b505bf5972317a916b57da52872",
+          "artifacts_sha256": {
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+          }
+        },
+        {
+          "infer_fps": 672.474686,
+          "failures": [],
+          "execution_sha256": "4aef9bd0ae69b12f1a0fea4be874003ec6e159f18eb766ec3eb937ada1e2f5cc",
+          "artifacts_sha256": {
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+          }
+        }
+      ]
+    },
+    "n4_b4_tracker0": {
+      "infer_fps": 1207.006361,
+      "failures": [],
+      "warmup": {
+        "infer_fps": 1230.831191,
+        "failures": [],
+        "execution_sha256": "58c19de8b0a7744799ebd260f22b29a9c2a4499f56240a476a5c8e7ac1ce88fd",
+        "artifacts_sha256": {
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+        }
+      },
+      "runs": [
+        {
+          "infer_fps": 1214.501221,
+          "failures": [],
+          "execution_sha256": "fe94cd4fd96133a4c7942498ef0d915ad64ae2f175ef914c1a0cc01102d32c0c",
+          "artifacts_sha256": {
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+          }
+        },
+        {
+          "infer_fps": 1201.709571,
+          "failures": [],
+          "execution_sha256": "7208fd977853a01e5485fe3eada4025556b1fd01975fcce85f6d427dac51129e",
+          "artifacts_sha256": {
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+          }
+        },
+        {
+          "infer_fps": 1207.006361,
+          "failures": [],
+          "execution_sha256": "06addf0225d6495a0c689291005ee720d3ef0c72aeb531ecfec12ee786627ec2",
+          "artifacts_sha256": {
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+          }
+        }
+      ]
+    },
+    "n8_b8_tracker0": {
+      "infer_fps": 1444.460955,
+      "failures": [],
+      "warmup": {
+        "infer_fps": 1467.612193,
+        "failures": [],
+        "execution_sha256": "6b7aae283d58e325f61f5d2cfc62a9d63040718e70c790ae118b120240c19129",
+        "artifacts_sha256": {
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+        }
+      },
+      "runs": [
+        {
+          "infer_fps": 1445.79175,
+          "failures": [],
+          "execution_sha256": "b314b6955715f1bdda34f7fbeb20daf44097fc9e8b79bd96453645295e88e081",
+          "artifacts_sha256": {
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+          }
+        },
+        {
+          "infer_fps": 1444.460955,
+          "failures": [],
+          "execution_sha256": "6d4f74d6112b4ac855b0e2b037187a35353e8d6d20daa61fa8bc93f68908f018",
+          "artifacts_sha256": {
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+          }
+        },
+        {
+          "infer_fps": 1442.172839,
+          "failures": [],
+          "execution_sha256": "b4dd8280440a3756b0470b78d0263f106d36279d3e67678c3965b98a93c082ea",
+          "artifacts_sha256": {
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+          }
+        }
+      ]
+    },
+    "n4_b4_tracker1": {
+      "infer_fps": 1204.701943,
+      "failures": [],
+      "warmup": {
+        "infer_fps": 1234.879192,
+        "failures": [],
+        "execution_sha256": "bd7e7cdf3555b39bc5fe6bd8b20e5bc2bd54775756fca1b0ee556e4c1b665d2e",
+        "artifacts_sha256": {
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+          "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+        }
+      },
+      "runs": [
+        {
+          "infer_fps": 1211.057831,
+          "failures": [],
+          "execution_sha256": "d2eae8094c4c53503ee2d6345b9e6f7e2041e19d31398713ee7d67995a811e61",
+          "artifacts_sha256": {
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+          }
+        },
+        {
+          "infer_fps": 1203.125134,
+          "failures": [],
+          "execution_sha256": "ce056a2e90d41083f00469998778e970ba1da0845cf25f178eceb9b4075f89e2",
+          "artifacts_sha256": {
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+          }
+        },
+        {
+          "infer_fps": 1204.701943,
+          "failures": [],
+          "execution_sha256": "344aa03023158128bbac65ccb558e0262c435d47c882e8c3b4aa549d47db36d9",
+          "artifacts_sha256": {
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/bin/provider_bench": "9176e0a032e80b8382a698ca5c1fa7a78f2253d8897a65514513b7ae68dc2de5",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/msgprobe-sustained-r2-staging-streams/yolov8s/assets/yolov8s.onnx": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7"
+          }
+        }
+      ]
+    },
+    "n16_b16_tracker0": {
+      "infer_fps": null,
+      "failures": [
+        "same_shape_B16_unavailable"
+      ]
+    }
+  },
+  "sha256": "5f8a48b63565560cf55863660b2147e1722c4406777e9b9d8a516728e65a773c",
+  "seconds": 300
+}

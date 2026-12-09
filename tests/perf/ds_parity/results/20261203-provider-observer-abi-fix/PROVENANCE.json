@@ -1,0 +1,9 @@
+{
+  "tests_only_commit": "8d0294ab",
+  "implementation_commit": "d00ecb5c",
+  "baseline_revision": "4cdc3522cdf68b52c69f4e6caa4760b8aca9aa5b",
+  "native_revision": "90810df3a6cb23ea28148f5d19ac96e2fe580b15",
+  "stack_branch": "packet/perf-stream-waits",
+  "stack_revision": "cb5ba6489b3dcb0f4424f61e82ec51a96b496c7f",
+  "symbol_scope": "All defined global provider_ symbols in the complete static archive compared with clean main. Existing golden discrepancies are not approved or changed."
+}

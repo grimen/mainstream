@@ -1,0 +1,139 @@
+{
+  "valid": true,
+  "runs": 12,
+  "groups": {
+    "before-plain": {
+      "total_ns_per_frame": {
+        "median": 629873914.0,
+        "min": 629004024.3333334,
+        "max": 715742513.6666666
+      },
+      "preparation_ns_per_frame": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "process_ns_per_frame": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "attachment_cleanup_ns_per_frame": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "observer_ns_per_frame": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "mask_capacity_bytes_per_frame": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      }
+    },
+    "after-plain": {
+      "total_ns_per_frame": {
+        "median": 186890.66666666666,
+        "min": 173133.66666666666,
+        "max": 235580.66666666666
+      },
+      "preparation_ns_per_frame": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "process_ns_per_frame": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "attachment_cleanup_ns_per_frame": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "observer_ns_per_frame": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "mask_capacity_bytes_per_frame": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      }
+    },
+    "before-observed": {
+      "total_ns_per_frame": {
+        "median": 593590220.3333334,
+        "min": 590254461.0,
+        "max": 645107502.3333334
+      },
+      "preparation_ns_per_frame": {
+        "median": 504825399.3333333,
+        "min": 502050467.0,
+        "max": 555734387.0
+      },
+      "process_ns_per_frame": {
+        "median": 10696.666666666666,
+        "min": 10342.0,
+        "max": 11716.0
+      },
+      "attachment_cleanup_ns_per_frame": {
+        "median": 88751223.0,
+        "min": 88191331.0,
+        "max": 89361134.33333333
+      },
+      "observer_ns_per_frame": {
+        "median": 1882.0,
+        "min": 1639.0,
+        "max": 1966.3333333333333
+      },
+      "mask_capacity_bytes_per_frame": {
+        "median": 2139095040.0,
+        "min": 2139095040.0,
+        "max": 2139095040.0
+      }
+    },
+    "after-observed": {
+      "total_ns_per_frame": {
+        "median": 191228.66666666666,
+        "min": 179741.66666666666,
+        "max": 204946.0
+      },
+      "preparation_ns_per_frame": {
+        "median": 176702.0,
+        "min": 165682.0,
+        "max": 188310.33333333334
+      },
+      "process_ns_per_frame": {
+        "median": 10681.666666666666,
+        "min": 10530.333333333334,
+        "max": 12661.666666666666
+      },
+      "attachment_cleanup_ns_per_frame": {
+        "median": 1536.0,
+        "min": 1486.3333333333333,
+        "max": 1901.6666666666667
+      },
+      "observer_ns_per_frame": {
+        "median": 2072.3333333333335,
+        "min": 2043.0,
+        "max": 2309.0
+      },
+      "mask_capacity_bytes_per_frame": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      }
+    }
+  },
+  "scope": "CPU component process_group, one source, 20 detections/frame, one warmup plus three measured frames per run; each mode/case repeated three times. No GPU or end-to-end throughput conclusion.",
+  "attachment_scope": "Includes wrapper output attachment and temporary-vector destruction.",
+  "observer_overhead": "Observed and plain total-time ranges overlap within each source version. Observer scan/clock interval is separately counted. No zero-overhead claim.",
+  "mask_capacity_scope": "Sum of public non-null output mask slot allocatedSize before Process, measured in float bytes. Not RSS or unique allocator ownership.",
+  "independent_change": "Only tracker wrapper cpp differs; metadata, event and IOU backend source hashes match."
+}

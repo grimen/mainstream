@@ -1,0 +1,60 @@
+{
+  "kind": "matched warm provider wrapper diagnostic; no pipeline parity claim",
+  "model": "yolo11n.onnx",
+  "model_sha256": "634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b",
+  "before_revision": "77c6cee696ddae466b986755606ec0c8babaf905",
+  "after_revision": "cd11a65e1af2d6a0dd324befc13f6110f86f8bfb",
+  "source_files_changed": [
+    "src/libs/infer/providers/migraphx/provider_migraphx.c"
+  ],
+  "batches": {
+    "1": {
+      "before": {
+        "median_fps": 430.713,
+        "min_fps": 429.164,
+        "max_fps": 430.776,
+        "valid_runs": 3
+      },
+      "after": {
+        "median_fps": 466.556,
+        "min_fps": 461.433,
+        "max_fps": 477.88,
+        "valid_runs": 3
+      },
+      "speedup": 1.083217827184227
+    },
+    "4": {
+      "before": {
+        "median_fps": 1433.7,
+        "min_fps": 1375.1,
+        "max_fps": 1442.438,
+        "valid_runs": 3
+      },
+      "after": {
+        "median_fps": 1499.957,
+        "min_fps": 1290.586,
+        "max_fps": 1517.268,
+        "valid_runs": 3
+      },
+      "speedup": 1.0462139917695474
+    },
+    "8": {
+      "before": {
+        "median_fps": 2111.935,
+        "min_fps": 2105.384,
+        "max_fps": 2148.621,
+        "valid_runs": 3
+      },
+      "after": {
+        "median_fps": 2266.462,
+        "min_fps": 2066.516,
+        "max_fps": 2268.46,
+        "valid_runs": 3
+      },
+      "speedup": 1.073168445051576
+    }
+  },
+  "warm_allocation_gate": "pass; zero warm application HIP allocation/free/parameter queries",
+  "native_tests": "6/6 pass, 20.21 seconds",
+  "overall_parity": "not established"
+}

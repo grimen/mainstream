@@ -1,0 +1,137 @@
+{
+  "valid": true,
+  "failures": [],
+  "runtime": "nvidia",
+  "frames_per_source": 62,
+  "input_manifest_sha256": "e776ff54a825616739f0d3c93f232371a3a3685b4f164789c6292bde0b4db078",
+  "audit_script_sha256": "6f4fcb9a1a3aee25b2996a283142ace27736a6000b1c5f93a47ef67047f31ee0",
+  "validator_sha256": "209490f5b8f6db23f5b84bea9596d7eb8ec5c9b6b57870a254983a77a0811c5f",
+  "scope": "Finite EOS/frame and primary-call conservation; no FPS or application resource-bound claim",
+  "full_audit": {
+    "archive": "evidence.tar.zst",
+    "member": "audit-and-controller/stage-receipts-nvidia-r1-audit-r2.json",
+    "sha256": "1d0c2389fb2a19e8bd60bbbde79492846a561cfdfe461b7e7e81692870c747b4"
+  },
+  "runs": [
+    {
+      "cell": "n1_b1_tracker0",
+      "valid": true,
+      "failures": [],
+      "frame_count": 62,
+      "provider_calls": null,
+      "expected_provider_calls": 62,
+      "stage_frames": {
+        "source": 62,
+        "decode": 62,
+        "convert": 62,
+        "mux": 62,
+        "infer": 62,
+        "sink": 62
+      },
+      "stage_buffers": {
+        "source": 62,
+        "decode": 62,
+        "convert": 62,
+        "mux": 62,
+        "infer": 62,
+        "sink": 62
+      }
+    },
+    {
+      "cell": "n4_b4_tracker0",
+      "valid": true,
+      "failures": [],
+      "frame_count": 248,
+      "provider_calls": null,
+      "expected_provider_calls": 62,
+      "stage_frames": {
+        "source": 248,
+        "decode": 248,
+        "convert": 248,
+        "mux": 248,
+        "infer": 248,
+        "sink": 248
+      },
+      "stage_buffers": {
+        "source": 248,
+        "decode": 248,
+        "convert": 248,
+        "mux": 62,
+        "infer": 62,
+        "sink": 62
+      }
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "valid": true,
+      "failures": [],
+      "frame_count": 496,
+      "provider_calls": null,
+      "expected_provider_calls": 63,
+      "stage_frames": {
+        "source": 496,
+        "decode": 496,
+        "convert": 496,
+        "mux": 496,
+        "infer": 496,
+        "sink": 496
+      },
+      "stage_buffers": {
+        "source": 496,
+        "decode": 496,
+        "convert": 496,
+        "mux": 63,
+        "infer": 63,
+        "sink": 63
+      }
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "valid": true,
+      "failures": [],
+      "frame_count": 248,
+      "provider_calls": null,
+      "expected_provider_calls": 62,
+      "stage_frames": {
+        "source": 248,
+        "decode": 248,
+        "convert": 248,
+        "mux": 248,
+        "infer": 248,
+        "sink": 248
+      },
+      "stage_buffers": {
+        "source": 248,
+        "decode": 248,
+        "convert": 248,
+        "mux": 62,
+        "infer": 62,
+        "sink": 62
+      }
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "valid": true,
+      "failures": [],
+      "frame_count": 992,
+      "provider_calls": null,
+      "expected_provider_calls": 64,
+      "stage_frames": {
+        "source": 992,
+        "decode": 992,
+        "convert": 992,
+        "mux": 992,
+        "infer": 992,
+        "sink": 992
+      },
+      "stage_buffers": {
+        "source": 992,
+        "decode": 992,
+        "convert": 992,
+        "mux": 64,
+        "infer": 64,
+        "sink": 64
+      }
+    }
+  ]
+}

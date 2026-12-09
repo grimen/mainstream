@@ -1,0 +1,31 @@
+{
+  "kind": "instrumented trace diagnosis; not uninstrumented bottleneck fractions",
+  "gpu": "RX 7900 XT gfx1100",
+  "inference_runs": 100,
+  "discarded_warmups": 10,
+  "model_kernels_per_run": 120,
+  "grouping": "HIP launch correlation IDs grouped between host stream-synchronization calls",
+  "post_warmup_medians_ns": {
+    "active_ns": 804607.0,
+    "span_ns": 1271910.0,
+    "launch_api_ns": 356982.0,
+    "sync_ns": 708181.0,
+    "cycle_ns": 2463036.5
+  },
+  "post_warmup_hip_calls": {
+    "hipStreamIsCapturing": 180,
+    "hipStreamQuery": 90,
+    "hipGetDevicePropertiesR0600": 180,
+    "hipExtModuleLaunchKernel": 10800,
+    "hipSetDevice": 540,
+    "hipStreamSynchronize": 90
+  },
+  "profiled_infer_fps": 398.42,
+  "unprofiled_reference_median_fps": 466.556,
+  "limitations": [
+    "Profiler overhead changes host submission and GPU gaps",
+    "Kernel active-time sums are not pipeline latency",
+    "Startup module loading and memory transfers excluded from post-warmup groups",
+    "An unprofiled graph experiment is required before selecting a runtime implementation"
+  ]
+}

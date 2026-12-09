@@ -1,0 +1,51 @@
+{
+  "symbol_red": {
+    "baseline_revision": "4cdc3522",
+    "candidate_revision": "fdfc5398",
+    "extra": [
+      "provider_migraphx_model_digest_reads",
+      "provider_migraphx_output_name_reads"
+    ],
+    "removed": [],
+    "passed": false
+  },
+  "symbol_green": {
+    "baseline_revision": "4cdc3522",
+    "extra": [],
+    "removed": [],
+    "passed": true
+  },
+  "io_contract_red": {
+    "baseline_revision": "4cdc3522",
+    "returncode": 1,
+    "failures": [
+      "FAIL /mnt/extended/Dev/mainstream/build/worktrees/perf-provider-1/tests/libs/infer/providers/migraphx/test_provider.c:448: warmed device run performs no model-file reads for identity or output names"
+    ],
+    "warm_io_contract_failed": true
+  },
+  "native": {
+    "runtime_revision": "90810df3a6cb23ea28148f5d19ac96e2fe580b15",
+    "base": "0645bb53c0a512c91eb8d4345899f44a185e4715",
+    "applied_local_commits": [
+      "8d0294ab",
+      "d00ecb5c"
+    ],
+    "merge_resolution": "Preserve existing thread-local RawError state; remove only test counters/getters/increments.",
+    "default_returncode": 0,
+    "graph1_returncode": 0,
+    "test_observer_exports_absent": true
+  },
+  "native_sources_match_stacked_pr": true,
+  "native_public_symbols_match_main": true,
+  "stopped_series_accepted": false,
+  "stopped_transport": {
+    "archive_sha256": "e9fcca7bda1c50fc0d82d4c6d75a23be2368793d0a9a73762dfb0dd5b7b499a3",
+    "archive_bytes": 2814751,
+    "manifest_sha256": "838341601d09e62e4601e43167e2d9324f6accf5574001ac40f6e238eca98753",
+    "payload_files": 170,
+    "every_member_reverified": true,
+    "uncompressed_bytes": 35789129,
+    "native_run_returncode": null,
+    "resources_finished": false
+  }
+}

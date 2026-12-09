@@ -1,0 +1,424 @@
+{
+  "valid": true,
+  "bounds_verdict": "unassessed",
+  "manifest_sha256": "6833b30feabca6a4a35082e3412af36fe452f26203f8c3aafe60f3296e32032f",
+  "failures": [],
+  "overhead_fps": {
+    "n1_b1_tracker0": {
+      "normal": 474.133333,
+      "buffers": 472.7,
+      "both": 471.733333
+    },
+    "n8_b8_tracker0": {
+      "normal": 733.766667,
+      "buffers": 751.2,
+      "both": 781.4
+    }
+  },
+  "full_counter_audit": {
+    "archive": "evidence.tar.zst",
+    "path": "audit/resource-audit.json",
+    "bytes": 1343974,
+    "sha256": "60d5d1702da7ba95ef427a75b79bfc4752477851ab6f8e798f9f3a2d8ffa6a92"
+  },
+  "runs": [
+    {
+      "cell": "n1_b1_tracker0",
+      "tag": "compatibility",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n4_b4_tracker0",
+      "tag": "compatibility",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "tag": "compatibility",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "tag": "compatibility",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "tag": "compatibility",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n1_b1_tracker0",
+      "tag": "overhead-normal-1",
+      "mode": "normal",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": null,
+      "buffer_counters_valid": null
+    },
+    {
+      "cell": "n1_b1_tracker0",
+      "tag": "overhead-buffers-1",
+      "mode": "buffers",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": null,
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n1_b1_tracker0",
+      "tag": "overhead-both-1",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n1_b1_tracker0",
+      "tag": "overhead-both-2",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n1_b1_tracker0",
+      "tag": "overhead-buffers-2",
+      "mode": "buffers",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": null,
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n1_b1_tracker0",
+      "tag": "overhead-normal-2",
+      "mode": "normal",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": null,
+      "buffer_counters_valid": null
+    },
+    {
+      "cell": "n1_b1_tracker0",
+      "tag": "overhead-normal-3",
+      "mode": "normal",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": null,
+      "buffer_counters_valid": null
+    },
+    {
+      "cell": "n1_b1_tracker0",
+      "tag": "overhead-buffers-3",
+      "mode": "buffers",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": null,
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n1_b1_tracker0",
+      "tag": "overhead-both-3",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "tag": "overhead-normal-1",
+      "mode": "normal",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": null,
+      "buffer_counters_valid": null
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "tag": "overhead-buffers-1",
+      "mode": "buffers",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": null,
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "tag": "overhead-both-1",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "tag": "overhead-both-2",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "tag": "overhead-buffers-2",
+      "mode": "buffers",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": null,
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "tag": "overhead-normal-2",
+      "mode": "normal",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": null,
+      "buffer_counters_valid": null
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "tag": "overhead-normal-3",
+      "mode": "normal",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": null,
+      "buffer_counters_valid": null
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "tag": "overhead-buffers-3",
+      "mode": "buffers",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": null,
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "tag": "overhead-both-3",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n1_b1_tracker0",
+      "tag": "sustained-resources",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n4_b4_tracker0",
+      "tag": "sustained-resources",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "tag": "sustained-resources",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "tag": "sustained-resources",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "tag": "sustained-resources",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n1_b1_tracker0",
+      "tag": "short-loop",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "tag": "short-loop",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "tag": "short-loop",
+      "mode": "both",
+      "valid": true,
+      "failures": [],
+      "resource_clock_coverage": true,
+      "drm_memory_coverage": "observed",
+      "api_coverage": {
+        "surface_objects": "unmeasured",
+        "buffer_pid": "execution_stdout"
+      },
+      "buffer_counters_valid": true
+    }
+  ]
+}

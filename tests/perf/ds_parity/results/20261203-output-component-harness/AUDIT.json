@@ -1,0 +1,13 @@
+{
+  "cpu_contract_passed": true,
+  "harness_tests": 58,
+  "native_device_profile_complete": false,
+  "runtime_unchanged": true,
+  "scope": "CPU parser bridge and metadata contracts; no device staging or performance claim until native diagnostic succeeds",
+  "test_gate_member": "controller-and-tests/output-profile-full-tests-r2.log",
+  "native_driver_sha256": "fc63f0ee9c97efcfe438eb847a65163baac410a5fbb75acd326fb971918ff16e",
+  "queued_after": {
+    "pid": 2861102,
+    "birth": "214697106"
+  }
+}

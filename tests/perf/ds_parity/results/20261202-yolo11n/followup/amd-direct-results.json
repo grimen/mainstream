@@ -1,0 +1,464 @@
+{
+  "schema": 1,
+  "runtime": "amd",
+  "model": "yolo11n.onnx",
+  "model_sha256": "634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b",
+  "iterations": 1000,
+  "seconds": null,
+  "cells": [
+    {
+      "cell": "n1_b1_tracker0",
+      "runs": [
+        {
+          "run": 1,
+          "returncode": 0,
+          "infer_fps": 467.28,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n1_b1_tracker0/direct1.log",
+          "log_sha256": "3001767512d68a146fc79f7c9dc045303006a320e9fce2edcd32447bb8bf50c7",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n1_b1_tracker0",
+            "1000",
+            "1"
+          ]
+        },
+        {
+          "run": 2,
+          "returncode": 0,
+          "infer_fps": 467.245,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n1_b1_tracker0/direct2.log",
+          "log_sha256": "cdfa9beae0e3dbd79f5d5a504f7a7a547c7d683ce9707cd6f0227819c10a1480",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n1_b1_tracker0",
+            "1000",
+            "2"
+          ]
+        },
+        {
+          "run": 3,
+          "returncode": 0,
+          "infer_fps": 467.162,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n1_b1_tracker0/direct3.log",
+          "log_sha256": "9f23c74a805bb1c69481f93f3a5e30a23a2d51b399bb5bb2bf1b65640ed43047",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n1_b1_tracker0",
+            "1000",
+            "3"
+          ]
+        }
+      ],
+      "valid_run_count": 3,
+      "infer_fps": 435.451,
+      "backend_infer_fps": 467.245,
+      "provider_valid_run_count": 3,
+      "provider_runs": [
+        {
+          "returncode": 0,
+          "infer_fps": 436.927,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n1_b1_tracker0/provider1.log",
+          "log_sha256": "cd4134284349764950f0c6bba97505cc2ed50168dca349e650b827f89f3df7f9",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/provider_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap/build/overlap-host",
+            "1000",
+            "1",
+            "yolo11n.onnx"
+          ]
+        },
+        {
+          "returncode": 0,
+          "infer_fps": 435.451,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n1_b1_tracker0/provider2.log",
+          "log_sha256": "8c01ebc3dd64b836d1e3c57854f90de6e7d3cd148efff4a0db889074d25ac89c",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/provider_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap/build/overlap-host",
+            "1000",
+            "2",
+            "yolo11n.onnx"
+          ]
+        },
+        {
+          "returncode": 0,
+          "infer_fps": 428.35,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n1_b1_tracker0/provider3.log",
+          "log_sha256": "0ad54839e6fba9b393ec1a1a37796624b226c8bd3a273eda317f4b952086f07f",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/provider_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap/build/overlap-host",
+            "1000",
+            "3",
+            "yolo11n.onnx"
+          ]
+        }
+      ],
+      "run_fps_min": 467.162,
+      "run_fps_max": 467.28
+    },
+    {
+      "cell": "n4_b4_tracker0",
+      "runs": [
+        {
+          "run": 1,
+          "returncode": 0,
+          "infer_fps": 1531.78,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n4_b4_tracker0/direct1.log",
+          "log_sha256": "5492b89a77156ab41b7a3fc9cd3109d4670797558065d5f66d5c73ad248fc4f2",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n4_b4_tracker0",
+            "1000",
+            "1"
+          ]
+        },
+        {
+          "run": 2,
+          "returncode": 0,
+          "infer_fps": 1528.51,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n4_b4_tracker0/direct2.log",
+          "log_sha256": "b35a8d8160fd40c140745b91203760ffa2007401e1619a1ea1eb62ebee2ab4a8",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n4_b4_tracker0",
+            "1000",
+            "2"
+          ]
+        },
+        {
+          "run": 3,
+          "returncode": 0,
+          "infer_fps": 1509.04,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n4_b4_tracker0/direct3.log",
+          "log_sha256": "fabfcaa99d87ea1c1c024e324d316681f68f32efcddc2beda3a35ffe0bf202d4",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n4_b4_tracker0",
+            "1000",
+            "3"
+          ]
+        }
+      ],
+      "valid_run_count": 3,
+      "infer_fps": 1458.098,
+      "backend_infer_fps": 1528.51,
+      "provider_valid_run_count": 3,
+      "provider_runs": [
+        {
+          "returncode": 0,
+          "infer_fps": 1458.098,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n4_b4_tracker0/provider1.log",
+          "log_sha256": "9a8d40a674047239645a90e1e21afd44b82133519c501fcc0621a5c8defc932c",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/provider_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap/build/overlap-host",
+            "1000",
+            "1",
+            "yolo11n.onnx"
+          ]
+        },
+        {
+          "returncode": 0,
+          "infer_fps": 1464.404,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n4_b4_tracker0/provider2.log",
+          "log_sha256": "a9aae3b9559ae53d310fba8fb5ffa4b77a31219d901d89bbd6b54d3db28e7c4f",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/provider_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap/build/overlap-host",
+            "1000",
+            "2",
+            "yolo11n.onnx"
+          ]
+        },
+        {
+          "returncode": 0,
+          "infer_fps": 1429.533,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n4_b4_tracker0/provider3.log",
+          "log_sha256": "e6070784a05e339c5f33197f030f341cfd6fd850009ba2fdc4f48cb2e0f702a4",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/provider_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap/build/overlap-host",
+            "1000",
+            "3",
+            "yolo11n.onnx"
+          ]
+        }
+      ],
+      "run_fps_min": 1509.04,
+      "run_fps_max": 1531.78
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "runs": [
+        {
+          "run": 1,
+          "returncode": 0,
+          "infer_fps": 2283.06,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n8_b8_tracker0/direct1.log",
+          "log_sha256": "babb716a11451d1813ddfdc5ac236d15696fa2bfd2e4b825265fabe86010be49",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n8_b8_tracker0",
+            "1000",
+            "1"
+          ]
+        },
+        {
+          "run": 2,
+          "returncode": 0,
+          "infer_fps": 2286.62,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n8_b8_tracker0/direct2.log",
+          "log_sha256": "30ba26cb920d69c54ce3bc8c434344c5e4b8c0d36f82e51a212060672adacc35",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n8_b8_tracker0",
+            "1000",
+            "2"
+          ]
+        },
+        {
+          "run": 3,
+          "returncode": 0,
+          "infer_fps": 2272.47,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n8_b8_tracker0/direct3.log",
+          "log_sha256": "c52538056c8d83819aa04113487f572c887bd36c55ee8a2152b7923c2e6785d3",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n8_b8_tracker0",
+            "1000",
+            "3"
+          ]
+        }
+      ],
+      "valid_run_count": 3,
+      "infer_fps": 2225.681,
+      "backend_infer_fps": 2283.06,
+      "provider_valid_run_count": 3,
+      "provider_runs": [
+        {
+          "returncode": 0,
+          "infer_fps": 2225.681,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n8_b8_tracker0/provider1.log",
+          "log_sha256": "f79bd3efc4b26a0ae3bea0272ff7d29d34d7660c2b5bcad0483cb75997e12394",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/provider_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap/build/overlap-host",
+            "1000",
+            "1",
+            "yolo11n.onnx"
+          ]
+        },
+        {
+          "returncode": 0,
+          "infer_fps": 2229.631,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n8_b8_tracker0/provider2.log",
+          "log_sha256": "08d85afb692ca370967fbfff7235be279fe8abbe7c2a874daa3c1c13be0f0bda",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/provider_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap/build/overlap-host",
+            "1000",
+            "2",
+            "yolo11n.onnx"
+          ]
+        },
+        {
+          "returncode": 0,
+          "infer_fps": 2203.484,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n8_b8_tracker0/provider3.log",
+          "log_sha256": "5a91a292f45a5a4cdafb220664531c0cd093538b049f1ad54b30f2a7ca00f9c6",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/provider_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap/build/overlap-host",
+            "1000",
+            "3",
+            "yolo11n.onnx"
+          ]
+        }
+      ],
+      "run_fps_min": 2272.47,
+      "run_fps_max": 2286.62
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "runs": [
+        {
+          "run": 1,
+          "returncode": 0,
+          "infer_fps": 1385.59,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n4_b4_tracker1/direct1.log",
+          "log_sha256": "71f04334adf207f5bb897797294087617e3e515fb90735cda7fc4b72bcd26a61",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n4_b4_tracker1",
+            "1000",
+            "1"
+          ]
+        },
+        {
+          "run": 2,
+          "returncode": 0,
+          "infer_fps": 1395.02,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n4_b4_tracker1/direct2.log",
+          "log_sha256": "e5128ef43b03fdbc36266b07799cc2ab7db61ba79b080c470a2556a214f21fc9",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n4_b4_tracker1",
+            "1000",
+            "2"
+          ]
+        },
+        {
+          "run": 3,
+          "returncode": 0,
+          "infer_fps": 1514.3,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n4_b4_tracker1/direct3.log",
+          "log_sha256": "e390c0edbaae5c955e4093332c7c3102dc0752525fb677f5d2bd46272625b287",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n4_b4_tracker1",
+            "1000",
+            "3"
+          ]
+        }
+      ],
+      "valid_run_count": 3,
+      "infer_fps": 1446.799,
+      "backend_infer_fps": 1395.02,
+      "provider_valid_run_count": 3,
+      "provider_runs": [
+        {
+          "returncode": 0,
+          "infer_fps": 1446.799,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n4_b4_tracker1/provider1.log",
+          "log_sha256": "d8e3496cebc4ab1f238dc5b70fb4b3e34d4d098333cd04da129d19eadfa029f6",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/provider_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap/build/overlap-host",
+            "1000",
+            "1",
+            "yolo11n.onnx"
+          ]
+        },
+        {
+          "returncode": 0,
+          "infer_fps": 1416.327,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n4_b4_tracker1/provider2.log",
+          "log_sha256": "9224a2324803c85e94459f1fd85520e239ca486c5f18c127d58f2ef5d2db340e",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/provider_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap/build/overlap-host",
+            "1000",
+            "2",
+            "yolo11n.onnx"
+          ]
+        },
+        {
+          "returncode": 0,
+          "infer_fps": 1448.833,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n4_b4_tracker1/provider3.log",
+          "log_sha256": "23f19fd3314dceebe3d25eafcacb07a6490a89fe22cc6082e6e4145589f04779",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/provider_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/source-overlap/build/overlap-host",
+            "1000",
+            "3",
+            "yolo11n.onnx"
+          ]
+        }
+      ],
+      "run_fps_min": 1385.59,
+      "run_fps_max": 1514.3
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "runs": [
+        {
+          "run": 1,
+          "returncode": 0,
+          "infer_fps": 1405.38,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n16_b16_tracker0/direct1.log",
+          "log_sha256": "8911d61cb9f46eb6188a969667be7846fc5b0525369ddc23202464143b9eea90",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n16_b16_tracker0",
+            "1000",
+            "1"
+          ]
+        },
+        {
+          "run": 2,
+          "returncode": 0,
+          "infer_fps": 1536.27,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n16_b16_tracker0/direct2.log",
+          "log_sha256": "e67b7b5e215d254a95b2e0f1c2058ec0c3b98cd607fe8b9876c9653c61a501d0",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n16_b16_tracker0",
+            "1000",
+            "2"
+          ]
+        },
+        {
+          "run": 3,
+          "returncode": 0,
+          "infer_fps": 1533.72,
+          "log": "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/amd/n16_b16_tracker0/direct3.log",
+          "log_sha256": "d21957277ada47b1dcb39d510b78f83cf0ad271afafda6659ef4c976a9beb61d",
+          "command": [
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128/bin/ds_parity_takeover/direct_amd.sh",
+            "/home/build/Dev/mainstream/.cache/benchmarks/20261202-040128",
+            "n16_b16_tracker0",
+            "1000",
+            "3"
+          ]
+        }
+      ],
+      "valid_run_count": 3,
+      "infer_fps": null,
+      "backend_infer_fps": 1533.72,
+      "provider_valid_run_count": 0,
+      "provider_runs": [],
+      "run_fps_min": 1405.38,
+      "run_fps_max": 1536.27
+    }
+  ]
+}

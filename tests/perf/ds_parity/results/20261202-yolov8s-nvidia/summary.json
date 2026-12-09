@@ -1,0 +1,72 @@
+{
+  "kind": "NVIDIA YOLOv8s reference; overall acceptance incomplete",
+  "model": "yolov8s.onnx",
+  "model_sha256": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7",
+  "cells": [
+    {
+      "cell": "n1_b1_tracker0",
+      "valid_runs": 3,
+      "stable_samples": [
+        304,
+        304,
+        304
+      ],
+      "pipeline_fps": 480.4111842105263,
+      "run_fps_min": 478.8717105263158,
+      "run_fps_max": 483.38157894736844,
+      "direct_infer_fps": 624.764
+    },
+    {
+      "cell": "n4_b4_tracker0",
+      "valid_runs": 3,
+      "stable_samples": [
+        304,
+        304,
+        304
+      ],
+      "pipeline_fps": 611.3157894736842,
+      "run_fps_min": 611.2631578947369,
+      "run_fps_max": 619.1184210526316,
+      "direct_infer_fps": 751.9
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "valid_runs": 3,
+      "stable_samples": [
+        304,
+        304,
+        304
+      ],
+      "pipeline_fps": 607.5263157894736,
+      "run_fps_min": 606.8157894736842,
+      "run_fps_max": 608.078947368421,
+      "direct_infer_fps": 743.916
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "valid_runs": 3,
+      "stable_samples": [
+        304,
+        304,
+        304
+      ],
+      "pipeline_fps": 606.6315789473684,
+      "run_fps_min": 586.25,
+      "run_fps_max": 621.9078947368421,
+      "direct_infer_fps": 751.1
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "valid_runs": 3,
+      "stable_samples": [
+        304,
+        304,
+        304
+      ],
+      "pipeline_fps": 609.8355263157895,
+      "run_fps_min": 607.5690789473684,
+      "run_fps_max": 610.9967105263158,
+      "direct_infer_fps": 719.1696
+    }
+  ]
+}

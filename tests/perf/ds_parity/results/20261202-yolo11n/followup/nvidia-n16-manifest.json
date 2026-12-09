@@ -1,0 +1,118 @@
+{
+  "schema": 1,
+  "runtime": "nvidia",
+  "model": "yolo11n.onnx",
+  "precision_requested": "fp16",
+  "measured_seconds": 300,
+  "warmup_seconds": 30,
+  "required_valid_runs": 3,
+  "started_utc": "2026-12-02T18:32:21.223442+00:00",
+  "environment": {
+    "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.43",
+    "python": "3.14.4",
+    "repo_revision": null,
+    "app_sha256": null,
+    "harness_revision": "4f1b9482eff20c551451c086fedebf9c3a8d26ae",
+    "probes": [
+      {
+        "command": [
+          "nvidia-smi",
+          "--query-gpu=name,driver_version",
+          "--format=csv,noheader"
+        ],
+        "returncode": 0,
+        "stdout": "NVIDIA GeForce RTX 4060 Laptop GPU, 580.196.07",
+        "stderr": ""
+      },
+      {
+        "command": [
+          "docker",
+          "image",
+          "inspect",
+          "nvcr.io/nvidia/deepstream:9.1-triton-multiarch",
+          "--format",
+          "{{json .RepoDigests}}"
+        ],
+        "returncode": 0,
+        "stdout": "[\"nvcr.io/nvidia/deepstream@sha256:fd31f5b44ababdbdee8cd397a375e888191b49e402ac237254a4cdc239130f5b\"]",
+        "stderr": ""
+      }
+    ],
+    "model_sha256": "634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b",
+    "source_clip_sha256": "d012ae1eaf432025c70a7d4542292bb28f55949078595824d8cdfa5a3215f581",
+    "custom_parser_sha256": "e762be3a9f454cdd64b66cac452949ed3c5a77bfedb0ce9f416b440ddf5aee12"
+  },
+  "cells": [
+    {
+      "cell": "n16_b16_tracker0",
+      "sources": 16,
+      "warmup": {
+        "command": [
+          "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/nvidia_cell.sh",
+          "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+          "n16_b16_tracker0",
+          "30",
+          "0"
+        ],
+        "started_utc": "2026-12-02T18:32:23.516980+00:00",
+        "finished_utc": "2026-12-02T18:33:11.463245+00:00",
+        "returncode": 0
+      },
+      "runs": [
+        {
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/nvidia_cell.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n16_b16_tracker0",
+            "300",
+            "1"
+          ],
+          "started_utc": "2026-12-02T18:33:11.479899+00:00",
+          "finished_utc": "2026-12-02T18:38:29.390070+00:00",
+          "returncode": 0,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n16_b16_tracker0/run1.log",
+          "log_sha256": "5c15a4491dbd7dcb09165767d922273a04907c58c51956e0b9bf741a124510d4",
+          "app_config_sha256": "c8c0e5ca30a5e33d8c28d7db8e95a781b034c2934608c6431cc2508bcefecbe7",
+          "pgie_config_sha256": "82a9487dc8667a25abbe59213ed9526c00366d1e5ccb54d4407ee0b058e484ba",
+          "engine_sha256": "b3e7b60377f1779a26efe3ccccb964cc7cb63f8ab3d671dcd43a261c011fa2e7"
+        },
+        {
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/nvidia_cell.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n16_b16_tracker0",
+            "300",
+            "2"
+          ],
+          "started_utc": "2026-12-02T18:38:29.408357+00:00",
+          "finished_utc": "2026-12-02T18:43:47.236117+00:00",
+          "returncode": 0,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n16_b16_tracker0/run2.log",
+          "log_sha256": "cbcf42d7b3ac691ea05400b09f42d41b00a1a3b08d3c02f4823398cab5d08b38",
+          "app_config_sha256": "c8c0e5ca30a5e33d8c28d7db8e95a781b034c2934608c6431cc2508bcefecbe7",
+          "pgie_config_sha256": "82a9487dc8667a25abbe59213ed9526c00366d1e5ccb54d4407ee0b058e484ba",
+          "engine_sha256": "b3e7b60377f1779a26efe3ccccb964cc7cb63f8ab3d671dcd43a261c011fa2e7"
+        },
+        {
+          "command": [
+            "/mnt/extended/Dev/mainstream/build/worktrees/perf-parity-acceptance/tests/perf/ds_parity/nvidia_cell.sh",
+            "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n",
+            "n16_b16_tracker0",
+            "300",
+            "3"
+          ],
+          "started_utc": "2026-12-02T18:43:47.252732+00:00",
+          "finished_utc": "2026-12-02T18:49:05.212047+00:00",
+          "returncode": 0,
+          "log": "/mnt/extended/Dev/mainstream/.cache/benchmarks/20261202-040128/recovery-yolo11n/nvidia/n16_b16_tracker0/run3.log",
+          "log_sha256": "aac0c85eac786d595cb13b9f9ed94dbd73cb5789f530927da07f23afabd7f544",
+          "app_config_sha256": "c8c0e5ca30a5e33d8c28d7db8e95a781b034c2934608c6431cc2508bcefecbe7",
+          "pgie_config_sha256": "82a9487dc8667a25abbe59213ed9526c00366d1e5ccb54d4407ee0b058e484ba",
+          "engine_sha256": "b3e7b60377f1779a26efe3ccccb964cc7cb63f8ab3d671dcd43a261c011fa2e7"
+        }
+      ],
+      "engine_sha256": "b3e7b60377f1779a26efe3ccccb964cc7cb63f8ab3d671dcd43a261c011fa2e7"
+    }
+  ],
+  "finished_utc": "2026-12-02T18:49:05.229095+00:00"
+}

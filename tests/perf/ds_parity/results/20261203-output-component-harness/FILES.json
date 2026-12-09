@@ -1,0 +1,67 @@
+[
+  {
+    "path": "harness/fixtures/output_profile_parser.cpp",
+    "bytes": 1465,
+    "sha256": "82030f56bdccc5ab302f4d348b5cc9d46f66d0e1669f061890ddb734c3823b60"
+  },
+  {
+    "path": "harness/output_component_bench.c",
+    "bytes": 7351,
+    "sha256": "cf31f08eb158678934d833189c9666ce6d00777cc043c0b225f599a901275f1d"
+  },
+  {
+    "path": "harness/package.json",
+    "bytes": 1985,
+    "sha256": "50e6b14021c15c7d633d38e231c63b114fa9d78ecf230f4630f328b90d144c08"
+  },
+  {
+    "path": "harness/test_output_profile.py",
+    "bytes": 6627,
+    "sha256": "250a63560374894b5cdd84653ce08b870ed59c607d9c3e3b3700debb6e0d7062"
+  },
+  {
+    "path": "controller-and-tests/output_component_native_r1.py",
+    "bytes": 6385,
+    "sha256": "fc63f0ee9c97efcfe438eb847a65163baac410a5fbb75acd326fb971918ff16e"
+  },
+  {
+    "path": "controller-and-tests/output_component_after_tracker_r1.py",
+    "bytes": 3385,
+    "sha256": "b77dcb928e932b129e928d2c17c31326eed5d3997fccdd031d74d98a148b4ebe"
+  },
+  {
+    "path": "controller-and-tests/output-component-native-controller-r1.json",
+    "bytes": 303,
+    "sha256": "a300caec5ee724ffdbece8882f417c0970ff4981e97feff5e53f32f08f272d6f"
+  },
+  {
+    "path": "controller-and-tests/output-profile-red.log",
+    "bytes": 1870,
+    "sha256": "b5ff9495627e8201250cd373f121c31d73c7550d531d1340c09ecf8b808e2080"
+  },
+  {
+    "path": "controller-and-tests/output-profile-green-attempt1.log",
+    "bytes": 1870,
+    "sha256": "c69c4be1218914b5c6ca2fbf7bc477a507fc47698a1f7f247d83fb3cad19fbb7"
+  },
+  {
+    "path": "controller-and-tests/output-profile-green-attempt2.log",
+    "bytes": 307,
+    "sha256": "3b6bb346017a4b9dd351609fdbf9fe2f4f1225f1fd0ced1c5608546e5361bae4"
+  },
+  {
+    "path": "controller-and-tests/output-profile-green-attempt3.log",
+    "bytes": 307,
+    "sha256": "2d757fca3eb91a7879344a4691b3d9c31f6c092a717dbac0d382e77dacf9506e"
+  },
+  {
+    "path": "controller-and-tests/output-profile-full-tests.log",
+    "bytes": 10812,
+    "sha256": "62501ccf4e8ceb9f93c3413c6cdf790bc4896f3d20ee6be2794fffbf9a7fa459"
+  },
+  {
+    "path": "controller-and-tests/output-profile-full-tests-r2.log",
+    "bytes": 9395,
+    "sha256": "93df9ff36471d8f17338076f2c2639bbd2334ce38296e1094bef40ff9bad4c08"
+  }
+]

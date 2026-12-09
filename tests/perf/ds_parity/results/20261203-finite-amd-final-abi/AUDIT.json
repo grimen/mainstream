@@ -1,0 +1,980 @@
+{
+  "valid": true,
+  "failures": [],
+  "runtime": "amd",
+  "frames_per_source": 62,
+  "runs": [
+    {
+      "cell": "n1_b1_tracker0",
+      "valid": true,
+      "failures": [],
+      "frame_count": 62,
+      "provider_calls": 62,
+      "expected_provider_calls": 62,
+      "stages": {
+        "source": {
+          "buffers": 62,
+          "frames": 62,
+          "per_source": [
+            62
+          ],
+          "batch_histogram": [
+            62,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "decode": {
+          "buffers": 62,
+          "frames": 62,
+          "per_source": [
+            62
+          ],
+          "batch_histogram": [
+            62,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "convert": {
+          "buffers": 62,
+          "frames": 62,
+          "per_source": [
+            62
+          ],
+          "batch_histogram": [
+            62,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "mux": {
+          "buffers": 62,
+          "frames": 62,
+          "per_source": [
+            62
+          ],
+          "batch_histogram": [
+            62,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "infer": {
+          "buffers": 62,
+          "frames": 62,
+          "per_source": [
+            62
+          ],
+          "batch_histogram": [
+            62,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "sink": {
+          "buffers": 62,
+          "frames": 62,
+          "per_source": [
+            62
+          ],
+          "batch_histogram": [
+            62,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "cell": "n4_b4_tracker0",
+      "valid": true,
+      "failures": [],
+      "frame_count": 248,
+      "provider_calls": 63,
+      "expected_provider_calls": 63,
+      "stages": {
+        "source": {
+          "buffers": 248,
+          "frames": 248,
+          "per_source": [
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            248,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "decode": {
+          "buffers": 248,
+          "frames": 248,
+          "per_source": [
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            248,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "convert": {
+          "buffers": 248,
+          "frames": 248,
+          "per_source": [
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            248,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "mux": {
+          "buffers": 63,
+          "frames": 248,
+          "per_source": [
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            0,
+            2,
+            0,
+            61,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "infer": {
+          "buffers": 63,
+          "frames": 248,
+          "per_source": [
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            0,
+            2,
+            0,
+            61,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "sink": {
+          "buffers": 63,
+          "frames": 248,
+          "per_source": [
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            0,
+            2,
+            0,
+            61,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "cell": "n8_b8_tracker0",
+      "valid": true,
+      "failures": [],
+      "frame_count": 496,
+      "provider_calls": 65,
+      "expected_provider_calls": 65,
+      "stages": {
+        "source": {
+          "buffers": 496,
+          "frames": 496,
+          "per_source": [
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            496,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "decode": {
+          "buffers": 496,
+          "frames": 496,
+          "per_source": [
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            496,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "convert": {
+          "buffers": 496,
+          "frames": 496,
+          "per_source": [
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            496,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "mux": {
+          "buffers": 65,
+          "frames": 496,
+          "per_source": [
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            0,
+            1,
+            2,
+            1,
+            0,
+            2,
+            0,
+            59,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "infer": {
+          "buffers": 65,
+          "frames": 496,
+          "per_source": [
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            0,
+            1,
+            2,
+            1,
+            0,
+            2,
+            0,
+            59,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "sink": {
+          "buffers": 65,
+          "frames": 496,
+          "per_source": [
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            0,
+            1,
+            2,
+            1,
+            0,
+            2,
+            0,
+            59,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "cell": "n4_b4_tracker1",
+      "valid": true,
+      "failures": [],
+      "frame_count": 248,
+      "provider_calls": 63,
+      "expected_provider_calls": 63,
+      "stages": {
+        "source": {
+          "buffers": 248,
+          "frames": 248,
+          "per_source": [
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            248,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "decode": {
+          "buffers": 248,
+          "frames": 248,
+          "per_source": [
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            248,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "convert": {
+          "buffers": 248,
+          "frames": 248,
+          "per_source": [
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            248,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "mux": {
+          "buffers": 63,
+          "frames": 248,
+          "per_source": [
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            0,
+            2,
+            0,
+            61,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "infer": {
+          "buffers": 63,
+          "frames": 248,
+          "per_source": [
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            0,
+            2,
+            0,
+            61,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "sink": {
+          "buffers": 63,
+          "frames": 248,
+          "per_source": [
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            0,
+            2,
+            0,
+            61,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "cell": "n16_b16_tracker0",
+      "valid": true,
+      "failures": [],
+      "frame_count": 992,
+      "provider_calls": 257,
+      "expected_provider_calls": 257,
+      "stages": {
+        "source": {
+          "buffers": 992,
+          "frames": 992,
+          "per_source": [
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            992,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "decode": {
+          "buffers": 992,
+          "frames": 992,
+          "per_source": [
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            992,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "convert": {
+          "buffers": 992,
+          "frames": 992,
+          "per_source": [
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            992,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "mux": {
+          "buffers": 77,
+          "frames": 992,
+          "per_source": [
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            0,
+            2,
+            2,
+            1,
+            2,
+            6,
+            9,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            52
+          ]
+        },
+        "infer": {
+          "buffers": 77,
+          "frames": 992,
+          "per_source": [
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            0,
+            2,
+            2,
+            1,
+            2,
+            6,
+            9,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            52
+          ]
+        },
+        "sink": {
+          "buffers": 77,
+          "frames": 992,
+          "per_source": [
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62,
+            62
+          ],
+          "batch_histogram": [
+            0,
+            2,
+            2,
+            1,
+            2,
+            6,
+            9,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            52
+          ]
+        }
+      }
+    }
+  ],
+  "input_manifest_sha256": "bc5135b5b753f4641928fdb686fe4afc0f42dfe087649fc6faaca46aa5e67e29",
+  "audit_script_sha256": "6f4fcb9a1a3aee25b2996a283142ace27736a6000b1c5f93a47ef67047f31ee0",
+  "validator_sha256": "209490f5b8f6db23f5b84bea9596d7eb8ec5c9b6b57870a254983a77a0811c5f",
+  "scope": "Finite EOS/frame and primary-call conservation; no FPS or application resource-bound claim"
+}

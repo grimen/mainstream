@@ -1,0 +1,61 @@
+{
+  "runtime_revision": "90810df3a6cb23ea28148f5d19ac96e2fe580b15",
+  "raw_evidence_valid": true,
+  "raw_errors": [],
+  "formal_acceptance": "incomplete",
+  "reference_hardware": "RX 7900 XT vs RTX 4060 Laptop; different hardware classes",
+  "provider_fps": [
+    679.954413,
+    1211.679752,
+    1447.606425,
+    1221.820499,
+    null
+  ],
+  "pipeline_fps": [
+    474.026667,
+    860.093333,
+    943.936667,
+    858.31,
+    795.746667
+  ],
+  "latency_gates": [
+    "pass",
+    "pass",
+    "pass",
+    "pass",
+    "pass"
+  ],
+  "zero_copy_gates": [
+    "pass",
+    "pass",
+    "pass",
+    "pass",
+    "pass"
+  ],
+  "resource_interpretation": "All latest finite resource audits pass; N16 and B8 900-second repeats approach bounded observed RSS bands with constant descriptors/imports/events/pinned capacity and retired ownership. No all-duration bound or zero-overhead claim.",
+  "extended_rss_100s_medians_mib": [
+    1309.525390625,
+    1324.2734375,
+    1314.08984375,
+    1316.09375,
+    1331.3359375,
+    1328.8359375,
+    1330.39453125,
+    1283.19140625,
+    1320.33984375
+  ],
+  "pending": [
+    "Same-class reference/definition decision",
+    "Independent cross-family review"
+  ],
+  "supplemental_B16": {
+    "raw_valid": true,
+    "infer_fps": 1490.699749,
+    "range": [
+      1484.13789,
+      1491.087217
+    ],
+    "report": "../20261203-b16-provider-native/REPORT.md",
+    "historical_core_manifest_unchanged": true
+  }
+}

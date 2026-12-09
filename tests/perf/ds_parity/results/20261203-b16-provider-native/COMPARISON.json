@@ -1,0 +1,21 @@
+{
+  "model_sha256": "b35a053ce4c2eefe2d6ca47f982a5f5f4a50a47c077c3ee12b2a1fffffe9a5b7",
+  "batch": 16,
+  "amd_supplemental_infer_fps": 1490.699749,
+  "amd_range": [
+    1484.13789,
+    1491.087217
+  ],
+  "nvidia_infer_fps": 718.448,
+  "available_reference_ratio": 2.0748888562568206,
+  "numeric_0_8_reference_check": "pass",
+  "formal_same_class_inference_gate": "unmeasured",
+  "reason": "RX7900XT desktop and RTX4060Laptop are different hardware classes; AMD graph replay and NVIDIA CUDA Graph disabled remain declared separately",
+  "core_direct_sha256_preserved": "6bebc6902ee94c57e378a8af55033689bf5f1088ad31d514dec3f3dddc9abd91",
+  "supplemental_binary_sha256": {
+    "provider_bench": "77d5478ae5270811a70889cf5db09c4273fdabcc9598c2170f868c50653b955d",
+    "provider_b16_numeric": "c2dcb4863af3809dd144181ff96e0b0a66a6f523272cdd111d8b4e708cb8c6b4"
+  },
+  "provider_library_sha256": "9d51c8eadee92d2d3617bbc583824fd3f0f9bb8249605f7c2344635b13455f17",
+  "nvidia_raw_direct_sha256": "7196a69ce0439abd955c4f24552a0adb7fba23656624f9486aa8557db51c9999"
+}
