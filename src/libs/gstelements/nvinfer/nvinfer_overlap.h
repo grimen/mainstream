@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SPDX-FileCopyrightText: 2026 mainstream contributors */
+#ifndef NVINFER_OVERLAP_H
+#define NVINFER_OVERLAP_H
+
+#include <gst/gst.h>
+
+G_BEGIN_DECLS
+
+/*
+ * Two-slot ordered overlap scheduler.
+ *
+ * process() runs on one of two slot threads (slot 0 or 1), at most one job per
+ * slot. publish() runs on a dedicated publisher thread, never concurrently,
+ * oldest job first, as soon as that job and every older one finished: a
+ * finished job does not wait for further input, a drain, or an event.
+ * free() runs exactly once for every job handed to submit, after publish()
+ * when the job was published.
+ *
+ * At most two jobs are admitted. A job stays admitted until its publish()
+ * returned, so a blocked downstream holds admission.
+ *
+ * A failed process() or a non-OK publish() flow is latched: later jobs are
+ * released unpublished, and submit and drain return that flow until stop.
+ */
+typedef struct NvInferOverlap NvInferOverlap;
+typedef gboolean (*NvInferOverlapProcess)(gpointer job, guint slot, gpointer user_data);
+typedef GstFlowReturn (*NvInferOverlapPublish)(gpointer job, gpointer user_data);
+typedef void (*NvInferOverlapFree)(gpointer job, gpointer user_data);
+
+NvInferOverlap *nvinfer_overlap_new(NvInferOverlapProcess process, NvInferOverlapPublish publish,
+                                    NvInferOverlapFree free_job, gpointer user_data);
+gboolean nvinfer_overlap_start(NvInferOverlap *overlap);
+/* Takes ownership of job on every path. Admitting a second job blocks until
+ * the older one was published or released. */
+GstFlowReturn nvinfer_overlap_submit(NvInferOverlap *overlap, gpointer job);
+/* Blocks until every admitted job was published or released. Returns the
+ * latched flow, or FLUSHING when interrupted by flush or stop. */
+GstFlowReturn nvinfer_overlap_drain(NvInferOverlap *overlap);
+/* Wakes blocked submit/drain calls and publishes nothing further until
+ * stop and start. */
+void nvinfer_overlap_flush(NvInferOverlap *overlap);
+/* Waits for a publish() in progress, joins all threads, releases unpublished
+ * jobs and clears the latched flow. Idempotent. */
+void nvinfer_overlap_stop(NvInferOverlap *overlap);
+void nvinfer_overlap_free(NvInferOverlap *overlap);
+guint nvinfer_overlap_inflight(NvInferOverlap *overlap);
+
+G_END_DECLS
+
+#endif

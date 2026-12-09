@@ -19,6 +19,12 @@ target_link_libraries(test_nvinfer PRIVATE gstelements_nvinfer)
 target_compile_options(test_nvinfer PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvinfer COMMAND test_nvinfer)
 
+add_executable(test_nvinfer_overlap test_nvinfer_overlap.c)
+target_link_libraries(test_nvinfer_overlap PRIVATE gstelements_nvinfer)
+target_compile_options(test_nvinfer_overlap PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvinfer_overlap COMMAND test_nvinfer_overlap)
+set_tests_properties(nvinfer_overlap PROPERTIES TIMEOUT 30)
+
 add_executable(test_nvinfer_cluster test_nvinfer_cluster.c)
 target_link_libraries(test_nvinfer_cluster PRIVATE gstelements_nvinfer)
 target_compile_options(test_nvinfer_cluster PRIVATE -Wall -Wextra -Werror)
@@ -120,6 +126,26 @@ set_target_properties(
     PROPERTIES CXX_STANDARD 17
                POSITION_INDEPENDENT_CODE ON
                LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_definitions(test_nvinfer_migraphx_device PRIVATE
+    "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\"")
+add_dependencies(test_nvinfer_migraphx_device nvinfer_test_parse_custom)
+
+# Fixture bbox parser that records the output slice each call was given.
+add_library(nvinfer_test_parse_slice SHARED nvinfer_test_parse_slice.cpp)
+target_include_directories(
+    nvinfer_test_parse_slice PRIVATE "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
+                                     "${CMAKE_SOURCE_DIR}/../includes")
+target_compile_options(
+    nvinfer_test_parse_slice PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers
+                                     -Wno-non-c-typedef-for-linkage)
+set_target_properties(
+    nvinfer_test_parse_slice
+    PROPERTIES CXX_STANDARD 17
+               POSITION_INDEPENDENT_CODE ON
+               LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_definitions(test_nvinfer_migraphx_device PRIVATE
+    "NVINFER_TEST_SLICE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_slice>\"")
+add_dependencies(test_nvinfer_migraphx_device nvinfer_test_parse_slice)
 
 add_executable(test_nvinfer_custom_parser test_nvinfer_custom_parser.c)
 target_link_libraries(test_nvinfer_custom_parser PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})

@@ -17,6 +17,7 @@
 
 #include "nvinfer_cfg.h"
 #include "nvinfer_engine.h"
+#include "nvinfer_overlap.h"
 #include "preprocess_meta_bridge.h"
 
 #include "gst-nvdscustomevent.h"
@@ -87,6 +88,11 @@ struct _GstNvInfer {
     GstBaseTransform parent;
     NvInferCfg cfg;
     NvInferEngine *engine;
+    NvInferEngine *overlap_engine;
+    NvInferOverlap *primary_overlap;
+    gboolean overlap_tried;    /* second engine attempted for the current engine */
+    gpointer overlap_pending;  /* PrimaryJob prepared by transform_ip for this buffer */
+    gint overlap_error_posted; /* atomic: one element error per overlap run */
     GstVideoInfo vinfo;
     gboolean have_vinfo;
     gchar *config_path;
@@ -147,6 +153,109 @@ typedef struct {
     NvDsBatchMeta *batch;
     NvDsObjectMeta *obj;
 } AsyncResult;
+
+typedef struct {
+    GstBuffer *buffer;
+    NvDsBatchMeta *batch;
+    NvBufSurface *surface;
+    gboolean published;
+} PrimaryJob;
+
+static gboolean process_primary_job(gpointer data, guint slot, gpointer user_data)
+{
+    PrimaryJob *job = data;
+    GstNvInfer *self = user_data;
+    NvInferEngine *engine = slot == 0 ? self->engine : self->overlap_engine;
+    if (nvinfer_engine_infer_primary_batch(engine, job->batch, job->surface))
+        return TRUE;
+    /* Same recovery as the synchronous path: a batch the batched path gives
+     * up on is inferred frame by frame on this slot's own engine. */
+    GST_WARNING_OBJECT(self,
+                       "slot %u: batched primary inference unavailable (%s); "
+                       "using per-frame fallback",
+                       slot, nvinfer_engine_fail_reason(engine));
+    NvBufSurface *surf = job->surface;
+    gboolean ok = TRUE;
+    for (NvDsFrameMetaList *fl = job->batch->frame_meta_list; fl; fl = fl->next) {
+        NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
+        if (!fm)
+            continue;
+        if (!surf->surfaceList || fm->batch_id >= surf->numFilled ||
+            fm->batch_id >= surf->batchSize) {
+            ok = FALSE;
+            break;
+        }
+        nvinfer_engine_bind_surface(engine, surf, fm->batch_id);
+        if (!nvinfer_engine_infer_frame(engine, NULL, fm, job->batch))
+            ok = FALSE;
+    }
+    nvinfer_engine_bind_surface(engine, NULL, 0);
+    if (!ok && g_atomic_int_compare_and_exchange(&self->overlap_error_posted, 0, 1)) {
+        GST_ELEMENT_ERROR(self, STREAM, FAILED, ("primary inference failed"),
+                          ("slot %u: %s", slot, nvinfer_engine_fail_reason(engine)));
+    }
+    return ok;
+}
+
+static GstFlowReturn publish_primary_job(gpointer data, gpointer user_data)
+{
+    PrimaryJob *job = data;
+    GstNvInfer *self = user_data;
+    job->published = TRUE;
+    return gst_pad_push(GST_BASE_TRANSFORM_SRC_PAD(self), job->buffer);
+}
+
+static void free_primary_job(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    PrimaryJob *job = data;
+    if (!job->published)
+        gst_buffer_unref(job->buffer);
+    g_free(job);
+}
+
+static void stop_primary_overlap(GstNvInfer *self)
+{
+    if (self->primary_overlap) {
+        nvinfer_overlap_free(self->primary_overlap);
+        self->primary_overlap = NULL;
+    }
+    nvinfer_engine_close(self->overlap_engine);
+    self->overlap_engine = NULL;
+    self->overlap_tried = FALSE;
+    g_clear_pointer(&self->overlap_pending, g_free);
+}
+
+/* Called for the first device-resident buffer, not at start(): a pipeline that
+ * only ever delivers host memory never opens or warms the second engine. */
+static void start_primary_overlap(GstNvInfer *self)
+{
+    /* Keep a diagnostic control for comparisons with the same model/batch and
+     * the synchronous primary path, without changing output metadata work. */
+    const gchar *control = g_getenv("MAINSTREAM_NVINFER_OVERLAP");
+    if (g_strcmp0(control, "0") == 0)
+        return;
+    if (self->primary_overlap || self->cfg.process_mode != PROCESS_MODEL_FULL_FRAME ||
+        self->cfg.batch_size > 8 ||
+        (self->cfg.batch_size == 8 && g_strcmp0(control, "1") != 0) ||
+        (self->cfg.output_tensor_meta && self->cfg.tensor_meta_pool_size > 0) ||
+        !nvinfer_engine_ready(self->engine))
+        return;
+    g_atomic_int_set(&self->overlap_error_posted, 0);
+    if (!nvinfer_engine_prepare_primary(self->engine))
+        return;
+    self->overlap_engine = nvinfer_engine_open(&self->cfg);
+    if (!nvinfer_engine_ready(self->overlap_engine) ||
+        !nvinfer_engine_prepare_primary(self->overlap_engine)) {
+        nvinfer_engine_close(self->overlap_engine);
+        self->overlap_engine = NULL;
+        return;
+    }
+    self->primary_overlap =
+        nvinfer_overlap_new(process_primary_job, publish_primary_job, free_primary_job, self);
+    if (!self->primary_overlap || !nvinfer_overlap_start(self->primary_overlap))
+        stop_primary_overlap(self);
+}
 
 #define MAX_ASYNC_OUTSTANDING 8u
 #define REINFER_AREA_FACTOR 1.2f
@@ -481,6 +590,7 @@ static GType gst_nvinfer_process_mode_get_type(void)
 
 static void reopen_engine(GstNvInfer *self)
 {
+    stop_primary_overlap(self);
     stop_async_worker(self);
     nvinfer_engine_close(self->engine);
     self->engine = NULL;
@@ -721,6 +831,7 @@ static gboolean gst_nvinfer_start(GstBaseTransform *trans)
 static gboolean gst_nvinfer_stop(GstBaseTransform *trans)
 {
     GstNvInfer *self = GST_NVINFER(trans);
+    stop_primary_overlap(self);
     stop_async_worker(self);
     nvinfer_engine_close(self->engine);
     self->engine = NULL;
@@ -842,14 +953,33 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
     /* GstBuffer copies drop qdata. Restore the leased device surface before
      * any inference skip so downstream HIP elements still receive it. */
     surf = gst_nvinfer_peek_surface(buf);
+    if (!self->primary_overlap && !self->overlap_tried && surf &&
+        surf->memType == NVBUF_MEM_CUDA_DEVICE) {
+        start_primary_overlap(self);
+        self->overlap_tried = TRUE;
+    }
+    /* buf is already writable here: this element is in-place and not
+     * passthrough, so GstBaseTransform copied a shared input before the call.
+     * It must not be replaced: the base class keeps its own pointer to it. */
     batch = ensure_batch(buf, w, h, self->buffer_index);
-    if (!batch)
+    if (!batch) {
+        if (self->primary_overlap)
+            return nvinfer_overlap_drain(self->primary_overlap);
         return GST_FLOW_OK;
+    }
+    /* Only a batch the batched path can take is overlapped. Any other buffer
+     * (more frames than batch-size, no frames, a frame outside the filled
+     * surface entries) keeps the synchronous path and its per-frame fallback. */
+    gboolean overlap_candidate =
+        self->primary_overlap && nvinfer_engine_primary_batch_eligible(self->engine, batch, surf);
 
     ++self->buffer_index;
     collect_async_results(self);
-    if (!nvinfer_cfg_buffer_stabilized(&self->cfg, self->buffer_index))
+    if (!nvinfer_cfg_buffer_stabilized(&self->cfg, self->buffer_index)) {
+        if (self->primary_overlap)
+            return nvinfer_overlap_drain(self->primary_overlap);
         return GST_FLOW_OK;
+    }
 
     gboolean skip_batch = FALSE;
     if (self->cfg.interval > 0) {
@@ -860,8 +990,29 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
         else
             self->skip_left = self->cfg.interval;
     }
-    if (skip_batch && self->cfg.process_mode != PROCESS_MODEL_OBJECTS)
+    if (skip_batch && self->cfg.process_mode != PROCESS_MODEL_OBJECTS) {
+        if (self->primary_overlap)
+            return nvinfer_overlap_drain(self->primary_overlap);
         return GST_FLOW_OK;
+    }
+
+    if (overlap_candidate) {
+        /* generate_output submits this once it holds the only reference to
+         * buf, so the publisher never pushes a buffer the base class shares. */
+        PrimaryJob *job = g_new0(PrimaryJob, 1);
+        job->batch = batch;
+        job->surface = surf;
+        g_free(self->overlap_pending);
+        self->overlap_pending = job;
+        return GST_BASE_TRANSFORM_FLOW_DROPPED;
+    }
+    /* Older overlapped buffers go downstream first; this also reports a flow
+     * their publication latched after the last submission. */
+    if (self->primary_overlap) {
+        GstFlowReturn drained = nvinfer_overlap_drain(self->primary_overlap);
+        if (drained != GST_FLOW_OK)
+            return drained;
+    }
 
     /* Same qdata quark as mux wrap / convert peek. Dummy still reads device. */
     if (!self->async_worker && surf && surf->memType == NVBUF_MEM_CUDA_DEVICE) {
@@ -1090,6 +1241,31 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
     return flow;
 }
 
+/* transform_ip only prepares an overlapped buffer. The hand-off happens here,
+ * where the base class has released its input reference: the job takes the
+ * remaining one, so the buffer is writable for whoever receives it even when
+ * the publisher pushes it before this call returns. Reporting "no output now"
+ * instead of FLOW_DROPPED also keeps GstBaseTransform from counting a drop and
+ * marking the next buffer it pushes itself as DISCONT. */
+static GstFlowReturn gst_nvinfer_generate_output(GstBaseTransform *trans, GstBuffer **outbuf)
+{
+    GstNvInfer *self = GST_NVINFER(trans);
+    g_clear_pointer(&self->overlap_pending, g_free);
+    GstFlowReturn flow =
+        GST_BASE_TRANSFORM_CLASS(gst_nvinfer_parent_class)->generate_output(trans, outbuf);
+    PrimaryJob *job = self->overlap_pending;
+    self->overlap_pending = NULL;
+    if (!job)
+        return flow;
+    if (flow != GST_BASE_TRANSFORM_FLOW_DROPPED || !*outbuf || !self->primary_overlap) {
+        g_free(job);
+        return flow;
+    }
+    job->buffer = *outbuf;
+    *outbuf = NULL;
+    return nvinfer_overlap_submit(self->primary_overlap, job);
+}
+
 /* REST /api/v1/infer/set-interval (#381): DS gst_nvinfer_sink_event sets the
  * element interval from GST_NVEVENT_INFER_INTERVAL_UPDATE, whatever stream
  * sent it. Serialized, so this runs between buffers on the streaming thread. */
@@ -1116,12 +1292,40 @@ static gboolean gst_nvinfer_sink_event(GstBaseTransform *trans, GstEvent *event)
         if (s && gst_structure_get_uint(s, "source-id", &source_id))
             invalidate_source(self, source_id);
     }
+    if (self->primary_overlap) {
+        GstEventType type = GST_EVENT_TYPE(event);
+        if (type == GST_EVENT_FLUSH_START) {
+            nvinfer_overlap_flush(self->primary_overlap);
+        }
+        else if (type == GST_EVENT_FLUSH_STOP) {
+            nvinfer_overlap_stop(self->primary_overlap);
+            g_atomic_int_set(&self->overlap_error_posted, 0);
+            nvinfer_overlap_start(self->primary_overlap);
+        }
+        else if (GST_EVENT_IS_SERIALIZED(event)) {
+            GstFlowReturn drained = nvinfer_overlap_drain(self->primary_overlap);
+            /* The drain reports the flow latched by any earlier push, so only
+             * a fatal one stops the event: downstream EOS or flushing is not
+             * an error and the event still has to travel. */
+            if (drained == GST_FLOW_NOT_LINKED || drained < GST_FLOW_EOS) {
+                /* One error per failure: a failed slot already posted its own. */
+                if (g_atomic_int_compare_and_exchange(&self->overlap_error_posted, 0, 1)) {
+                    GST_ELEMENT_ERROR(self, STREAM, FAILED, ("failed to drain primary inference"),
+                                      ("%s: buffer/event ordering could not be preserved",
+                                       gst_flow_get_name(drained)));
+                }
+                gst_event_unref(event);
+                return FALSE;
+            }
+        }
+    }
     return GST_BASE_TRANSFORM_CLASS(gst_nvinfer_parent_class)->sink_event(trans, event);
 }
 
 static void gst_nvinfer_finalize(GObject *obj)
 {
     GstNvInfer *self = GST_NVINFER(obj);
+    stop_primary_overlap(self);
     stop_async_worker(self);
     nvinfer_engine_close(self->engine);
     self->engine = NULL;
@@ -1259,6 +1463,7 @@ static void gst_nvinfer_class_init(GstNvInferClass *klass)
     bt->stop = gst_nvinfer_stop;
     bt->set_caps = gst_nvinfer_set_caps;
     bt->transform_ip = gst_nvinfer_transform_ip;
+    bt->generate_output = gst_nvinfer_generate_output;
     bt->sink_event = gst_nvinfer_sink_event;
 }
 

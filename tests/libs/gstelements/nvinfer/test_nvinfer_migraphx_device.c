@@ -14,10 +14,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <gst/gst.h>
 #include <gst/video/video.h>
 
+#include "gstnvdsmeta.h"
+#include "gstnvinfer.h"
 #include "nvinfer_cfg.h"
 #include "nvinfer_engine.h"
 #include "nvinfer_preproc_hip.h"
@@ -36,7 +39,7 @@ static int g_fail;
     do {                                                                                           \
         if (!(cond)) {                                                                             \
             fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, (msg));                        \
-            g_fail++;                                                                              \
+            g_atomic_int_inc(&g_fail);                                                             \
         }                                                                                          \
     } while (0)
 
@@ -292,6 +295,330 @@ static gboolean check_primary_batch(NvInferEngine *eng, NvDsBatchMeta *batch, Nv
     return ok;
 }
 
+typedef struct {
+    GMutex lock;
+    GCond cond;
+    guint ready;
+    gboolean go;
+} InferenceGate;
+
+typedef struct {
+    NvInferEngine *engine;
+    NvBufSurface *surface;
+    InferenceGate *gate;
+    float expected;
+    gboolean legacy;
+} IndependentContext;
+
+static float infer_context_value(IndependentContext *context)
+{
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    frame->batch_id = 0;
+    frame->source_frame_width = frame->source_frame_height = 32;
+    nvds_add_frame_meta_to_batch(batch, frame);
+    if (context->legacy) {
+        nvinfer_engine_bind_surface(context->engine, context->surface, 0);
+        CHECK(nvinfer_engine_infer_frame(context->engine, NULL, frame, batch),
+              "legacy context completes device inference alongside primary work");
+        nvinfer_engine_bind_surface(context->engine, NULL, 0);
+    }
+    else {
+        CHECK(check_primary_batch(context->engine, batch, context->surface),
+              "independent context completes device inference");
+    }
+    NvDsInferTensorMeta *tensor = frame_tensor_meta(frame);
+    float value = NAN;
+    CHECK(tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0],
+          "independent context owns its numerical output");
+    if (tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0])
+        value = ((float *)tensor->out_buf_ptrs_host[0])[0];
+    nvds_destroy_batch_meta(batch);
+    return value;
+}
+
+static gpointer run_independent_context(gpointer data)
+{
+    IndependentContext *context = data;
+    g_mutex_lock(&context->gate->lock);
+    context->gate->ready++;
+    g_cond_broadcast(&context->gate->cond);
+    while (!context->gate->go)
+        g_cond_wait(&context->gate->cond, &context->gate->lock);
+    g_mutex_unlock(&context->gate->lock);
+    for (guint i = 0; i < 32; i++) {
+        float value = infer_context_value(context);
+        CHECK(isfinite(value) && fabsf(value - context->expected) < 1e-5f,
+              "parallel contexts retain their own input and output values");
+    }
+    return NULL;
+}
+
+static void test_independent_contexts_preserve_numerical_outputs(gboolean mixed_legacy,
+                                                               guint capacity)
+{
+    InferenceGate gate = {0};
+    g_mutex_init(&gate.lock);
+    g_cond_init(&gate.cond);
+    IndependentContext contexts[2] = {{0}, {0}};
+    gboolean ready = TRUE;
+    NvBufSurfaceCreateParams params = {0};
+    params.width = params.height = 32;
+    params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_CUDA_DEVICE;
+    for (guint i = 0; i < 2; i++) {
+        contexts[i].gate = &gate;
+        contexts[i].legacy = mixed_legacy && i == 1;
+        contexts[i].engine = open_tiny_batch(TRUE, capacity);
+        CHECK(NvBufSurfaceCreate(&contexts[i].surface, 1, &params) == 0,
+              "independently owned context surface");
+        ready = ready && contexts[i].engine && contexts[i].surface;
+        if (contexts[i].engine && contexts[i].surface) {
+            CHECK(nvinfer_engine_prepare_primary(contexts[i].engine),
+                  "prepare independent device programs before worker admission");
+            contexts[i].surface->numFilled = 1;
+            CHECK(NvBufSurfaceMemSet(contexts[i].surface, 0, 0, 30 + 60 * i) == 0,
+                  "different numerical inputs per context");
+            CHECK(NvBufSurfaceMemSet(contexts[i].surface, 0, 1, 128) == 0,
+                  "neutral context chroma");
+            contexts[i].expected = infer_context_value(&contexts[i]);
+        }
+    }
+    if (ready) {
+        CHECK(isfinite(contexts[0].expected) && isfinite(contexts[1].expected) &&
+                  fabsf(contexts[0].expected - contexts[1].expected) > 1e-5f,
+              "distinct single-context numerical references");
+        GThread *threads[2];
+        uint64_t before = nvinfer_engine_provider_call_count();
+        for (guint i = 0; i < 2; i++)
+            threads[i] = g_thread_new("independent-infer", run_independent_context, &contexts[i]);
+        g_mutex_lock(&gate.lock);
+        while (gate.ready != 2)
+            g_cond_wait(&gate.cond, &gate.lock);
+        gate.go = TRUE;
+        g_cond_broadcast(&gate.cond);
+        g_mutex_unlock(&gate.lock);
+        for (guint i = 0; i < 2; i++)
+            g_thread_join(threads[i]);
+        CHECK(nvinfer_engine_provider_call_count() == before + 64,
+              "concurrent batch accounting includes every provider call");
+        CHECK(nvinfer_engine_last_input_device() == 1,
+              "concurrent contexts keep device input accounting");
+    }
+    for (guint i = 0; i < 2; i++) {
+        if (contexts[i].surface)
+            NvBufSurfaceDestroy(contexts[i].surface);
+        nvinfer_engine_close(contexts[i].engine);
+    }
+    g_cond_clear(&gate.cond);
+    g_mutex_clear(&gate.lock);
+}
+
+/* A timeout or EOS may leave fewer eligible samples than the fixed capacity.
+ * The custom bbox parser must be given each actual frame's own output sample,
+ * once per frame in frame-list order, and never the padded tail. The fixture
+ * parser records the first output value of every call; a reference engine
+ * without a parser gives the value each surface entry must produce. */
+static void test_custom_parser_partial_primary_batches(void)
+{
+    void *lib = dlopen(NVINFER_TEST_SLICE_LIB, RTLD_NOW | RTLD_GLOBAL);
+    void (*slice_reset)(void) = lib ? dlsym(lib, "NvDsInferTestSliceReset") : NULL;
+    int (*slice_calls)(void) = lib ? dlsym(lib, "NvDsInferTestSliceCalls") : NULL;
+    float (*slice_value)(int) = lib ? dlsym(lib, "NvDsInferTestSliceValue") : NULL;
+    CHECK(slice_reset && slice_calls && slice_value, "slice-recording parser fixture loads");
+    if (!slice_reset || !slice_calls || !slice_value)
+        return;
+    NvInferCfg cfg;
+    nvinfer_cfg_init(&cfg);
+    snprintf(cfg.onnx_file, sizeof cfg.onnx_file, "%s/tests/models/tiny_conv.onnx",
+             NVINFER_REPO_ROOT);
+    cfg.network_type = 100;
+    cfg.process_mode = 1;
+    cfg.batch_size = 1;
+    cfg.infer_c = 3;
+    cfg.infer_h = cfg.infer_w = 64;
+    cfg.net_scale = 1.f;
+    cfg.output_tensor_meta = TRUE;
+    NvInferEngine *reference = nvinfer_engine_open(&cfg);
+    CHECK(reference && nvinfer_engine_ready(reference), "parser-free reference engine opens");
+    g_strlcpy(cfg.custom_lib_path, NVINFER_TEST_SLICE_LIB, sizeof cfg.custom_lib_path);
+    g_strlcpy(cfg.parse_bbox_func_name, "NvDsInferParseSliceTest", sizeof cfg.parse_bbox_func_name);
+    cfg.network_type = 0;
+    cfg.num_classes = 80;
+    cfg.cluster_mode = 4;
+    cfg.batch_size = 4;
+    NvInferEngine *eng = nvinfer_engine_open(&cfg);
+    CHECK(eng && nvinfer_engine_ready(eng), "custom parser real engine opens");
+    NvBufSurfaceCreateParams params = {0};
+    params.width = params.height = 64;
+    params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *surf = NULL;
+    CHECK(NvBufSurfaceCreate(&surf, 4, &params) == 0 && surf, "partial parser device batch");
+    if (!eng || !reference || !surf) {
+        if (surf)
+            NvBufSurfaceDestroy(surf);
+        nvinfer_engine_close(eng);
+        nvinfer_engine_close(reference);
+        return;
+    }
+    surf->numFilled = 4;
+    float expected[4] = {NAN, NAN, NAN, NAN};
+    for (guint i = 0; i < 4; i++) {
+        CHECK(NvBufSurfaceMemSet(surf, i, 0, 20 + i * 50) == 0, "distinct luma samples");
+        CHECK(NvBufSurfaceMemSet(surf, i, 1, 128) == 0, "neutral chroma");
+        NvDsBatchMeta *single = nvds_create_batch_meta(1);
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(single);
+        frame->batch_id = i;
+        frame->source_frame_width = frame->source_frame_height = 64;
+        nvds_add_frame_meta_to_batch(single, frame);
+        nvinfer_engine_bind_surface(reference, surf, i);
+        CHECK(nvinfer_engine_infer_frame(reference, NULL, frame, single) == TRUE,
+              "independent single-frame reference inference");
+        nvinfer_engine_bind_surface(reference, NULL, 0);
+        NvDsInferTensorMeta *tensor = frame_tensor_meta(frame);
+        if (tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0])
+            expected[i] = ((float *)tensor->out_buf_ptrs_host[0])[0];
+        CHECK(isfinite(expected[i]), "finite single-frame reference output");
+        nvds_destroy_batch_meta(single);
+    }
+    for (guint i = 0; i < 4; i++)
+        for (guint j = i + 1; j < 4; j++)
+            CHECK(fabsf(expected[i] - expected[j]) > 1e-3f,
+                  "surface entries produce distinguishable outputs");
+    /* Surface entry used by each frame, in frame-list order. Entries differ
+     * from the frame's position so a slice taken by entry index, by a stale
+     * position, or from the padded tail yields another entry's value. */
+    static const guint entries[][4] = {{3, 2, 1, 0}, {3, 1}, {2}, {0, 1, 2, 3}, {1}};
+    static const guint sizes[] = {4, 2, 1, 4, 1};
+    for (guint s = 0; s < G_N_ELEMENTS(sizes); s++) {
+        guint n = sizes[s];
+        NvDsBatchMeta *batch = nvds_create_batch_meta(4);
+        for (guint i = 0; i < n; i++) {
+            NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+            frame->batch_id = entries[s][i];
+            frame->source_id = 20 + i;
+            frame->source_frame_width = frame->source_frame_height = 64;
+            nvds_add_frame_meta_to_batch(batch, frame);
+        }
+        slice_reset();
+        uint64_t before = nvinfer_engine_provider_call_count();
+        CHECK(check_primary_batch(eng, batch, surf),
+              "custom parser accepts full and partial batches");
+        CHECK(nvinfer_engine_provider_call_count() == before + 1,
+              "one provider call for every nonempty partial batch");
+        CHECK(g_list_length(batch->frame_meta_list) == n, "no metadata for padded samples");
+        CHECK(slice_calls() == (int)n, "parser runs once per actual frame, never for padding");
+        guint position = 0;
+        for (NvDsFrameMetaList *l = batch->frame_meta_list; l; l = l->next, position++) {
+            NvDsFrameMeta *frame = l->data;
+            float want = expected[frame->batch_id];
+            CHECK(fabsf(slice_value((int)position) - want) <= 1e-5f,
+                  "parser is given the output sample of its own frame");
+            CHECK(g_list_length(frame->obj_meta_list) == 1,
+                  "one parsed detection per actual frame");
+            if (frame->obj_meta_list) {
+                NvDsObjectMeta *object = frame->obj_meta_list->data;
+                CHECK(object->class_id == 7 && fabsf(object->confidence - 0.91f) < 0.001f,
+                      "partial sample preserves parser class and confidence");
+            }
+            NvDsInferTensorMeta *tensor = frame_tensor_meta(frame);
+            CHECK(tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0],
+                  "partial sample owns output tensor metadata");
+            if (tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0])
+                CHECK(fabsf(((float *)tensor->out_buf_ptrs_host[0])[0] - want) <= 1e-5f,
+                      "tensor metadata holds the output sample of its own frame");
+        }
+        nvds_destroy_batch_meta(batch);
+    }
+    NvBufSurfaceDestroy(surf);
+    nvinfer_engine_close(eng);
+    nvinfer_engine_close(reference);
+}
+
+/* A buffer the batched path cannot take is not an error: the caller is told
+ * before any work starts, a refusal never reports an older call's reason, and
+ * per-frame inference still completes every frame. */
+static void test_batch_that_does_not_fit_is_refused_for_per_frame_inference(void)
+{
+    NvInferEngine *eng = open_tiny_batch(TRUE, 2);
+    if (!eng)
+        return;
+    NvBufSurfaceCreateParams params = {0};
+    params.width = params.height = 32;
+    params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *surf = NULL;
+    CHECK(NvBufSurfaceCreate(&surf, 4, &params) == 0 && surf, "four-entry device surface");
+    if (!surf) {
+        nvinfer_engine_close(eng);
+        return;
+    }
+    surf->numFilled = 4;
+    for (guint i = 0; i < 4; i++) {
+        CHECK(NvBufSurfaceMemSet(surf, i, 0, 40 + 20 * i) == 0, "initialize luma");
+        CHECK(NvBufSurfaceMemSet(surf, i, 1, 128) == 0, "initialize chroma");
+    }
+    NvDsBatchMeta *fits = nvds_create_batch_meta(4);
+    NvDsBatchMeta *oversized = nvds_create_batch_meta(4);
+    NvDsBatchMeta *empty = nvds_create_batch_meta(4);
+    NvDsBatchMeta *unfilled = nvds_create_batch_meta(4);
+    for (guint i = 0; i < 4; i++) {
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(oversized);
+        frame->batch_id = i;
+        frame->source_frame_width = frame->source_frame_height = 32;
+        nvds_add_frame_meta_to_batch(oversized, frame);
+        if (i < 2) {
+            frame = nvds_acquire_frame_meta_from_pool(fits);
+            frame->batch_id = i;
+            frame->source_frame_width = frame->source_frame_height = 32;
+            nvds_add_frame_meta_to_batch(fits, frame);
+        }
+    }
+    NvDsFrameMeta *outside = nvds_acquire_frame_meta_from_pool(unfilled);
+    outside->batch_id = 4;
+    outside->source_frame_width = outside->source_frame_height = 32;
+    nvds_add_frame_meta_to_batch(unfilled, outside);
+
+    CHECK(nvinfer_engine_primary_batch_eligible(eng, fits, surf), "fitting batch is eligible");
+    CHECK(!nvinfer_engine_primary_batch_eligible(eng, oversized, surf),
+          "more frames than batch-size is not eligible");
+    CHECK(!nvinfer_engine_primary_batch_eligible(eng, empty, surf),
+          "empty frame list is not eligible");
+    CHECK(!nvinfer_engine_primary_batch_eligible(eng, unfilled, surf),
+          "frame outside the filled surface entries is not eligible");
+    CHECK(!nvinfer_engine_primary_batch_eligible(eng, fits, NULL), "no surface is not eligible");
+
+    uint64_t before = nvinfer_engine_provider_call_count();
+    nvinfer_engine_set_fail_reason(eng, "reason of an earlier call");
+    CHECK(!nvinfer_engine_infer_primary_batch(eng, oversized, surf),
+          "oversized batch is refused by the batched path");
+    CHECK(nvinfer_engine_provider_call_count() == before, "refusal runs no provider call");
+    CHECK(strcmp(nvinfer_engine_fail_reason(eng), "reason of an earlier call") != 0,
+          "refusal does not report a stale failure reason");
+    for (NvDsFrameMetaList *l = oversized->frame_meta_list; l; l = l->next) {
+        NvDsFrameMeta *frame = l->data;
+        nvinfer_engine_bind_surface(eng, surf, frame->batch_id);
+        CHECK(nvinfer_engine_infer_frame(eng, NULL, frame, oversized) == TRUE,
+              "per-frame inference completes a refused batch");
+        CHECK(frame_tensor_meta(frame) != NULL, "per-frame inference attaches frame output");
+    }
+    nvinfer_engine_bind_surface(eng, NULL, 0);
+    nvinfer_engine_set_fail_reason(eng, "reason of an earlier call");
+    CHECK(check_primary_batch(eng, fits, surf), "fitting batch still runs batched");
+    CHECK(nvinfer_engine_fail_reason(eng)[0] == '\0', "success leaves no failure reason");
+
+    nvds_destroy_batch_meta(unfilled);
+    nvds_destroy_batch_meta(empty);
+    nvds_destroy_batch_meta(oversized);
+    nvds_destroy_batch_meta(fits);
+    NvBufSurfaceDestroy(surf);
+    nvinfer_engine_close(eng);
+}
+
 static void test_primary_batch_single_provider_run(void)
 {
     NvBufSurfaceCreateParams params = {0};
@@ -349,8 +676,7 @@ static void test_primary_batch_single_provider_run(void)
 
     nvinfer_engine_close(reference);
     uint64_t calls = nvinfer_engine_provider_call_count();
-    CHECK(check_primary_batch(eng, batch, surf) == TRUE,
-          "primary device batch inference");
+    CHECK(check_primary_batch(eng, batch, surf) == TRUE, "primary device batch inference");
     CHECK(nvinfer_engine_provider_call_count() == calls + 1,
           "two eligible frames cause one provider call");
     CHECK(nvinfer_engine_last_provider_batch() == 2, "provider receives actual batch two");
@@ -385,8 +711,7 @@ static void test_primary_batch_single_provider_run(void)
         nvds_add_frame_meta_to_batch(batch, frame);
     }
     CHECK(check_primary_batch(eng, batch, surf) == TRUE, "reversed frame-list inference");
-    CHECK(nvinfer_engine_provider_call_count() == calls + 2,
-          "reversed frame list executes once");
+    CHECK(nvinfer_engine_provider_call_count() == calls + 2, "reversed frame list executes once");
     for (NvDsFrameMetaList *l = batch->frame_meta_list; l; l = l->next) {
         NvDsFrameMeta *frame = l->data;
         NvDsInferTensorMeta *tensor = frame_tensor_meta(frame);
@@ -405,10 +730,8 @@ static void test_primary_batch_single_provider_run(void)
     fm->source_frame_width = 32;
     fm->source_frame_height = 32;
     nvds_add_frame_meta_to_batch(batch, fm);
-    CHECK(check_primary_batch(eng, batch, surf) == TRUE,
-          "partial batch inference");
-    CHECK(nvinfer_engine_provider_call_count() == calls + 3,
-          "partial batch executes once");
+    CHECK(check_primary_batch(eng, batch, surf) == TRUE, "partial batch inference");
+    CHECK(nvinfer_engine_provider_call_count() == calls + 3, "partial batch executes once");
     CHECK(nvinfer_engine_last_provider_batch() == 1, "provider receives actual partial batch");
     nvds_destroy_batch_meta(batch);
     NvBufSurfaceDestroy(surf);
@@ -591,6 +914,422 @@ done:
         dlclose(hip);
 }
 
+/*
+ * Element-level overlap contract, through the real nvinfer element and its
+ * pads: buffers leave in input order with their own complete metadata; a
+ * finished buffer leaves without further input; a buffer the batched path
+ * cannot take is inferred per frame instead of failing the stream; serialized
+ * events and flushes keep their place; every buffer is released exactly once.
+ * Buffers taken by an overlap slot arrive downstream on the publisher thread,
+ * all others on the pushing thread, which is how the tests tell the paths apart.
+ */
+#define RIG_MAX_BUFFERS 16
+#define RIG_MAX_FRAMES 4
+
+typedef struct {
+    GMutex lock;
+    GCond cond;
+    GstElement *element;
+    GstPad *src;
+    GstPad *sink;
+    GstBus *bus;
+    GThread *pusher;
+    guint n_buffers;
+    guint64 pts[RIG_MAX_BUFFERS];
+    gboolean discont[RIG_MAX_BUFFERS];
+    gboolean off_thread[RIG_MAX_BUFFERS];
+    guint frames[RIG_MAX_BUFFERS];
+    gboolean has_value[RIG_MAX_BUFFERS][RIG_MAX_FRAMES];
+    float value[RIG_MAX_BUFFERS][RIG_MAX_FRAMES];
+    gboolean eos;
+    guint buffers_at_eos;
+} ElementRig;
+
+static gint g_rig_surfaces_created;
+static gint g_rig_surfaces_destroyed;
+
+static void rig_destroy_surface(gpointer data)
+{
+    NvBufSurfaceDestroy(data);
+    g_atomic_int_inc(&g_rig_surfaces_destroyed);
+}
+
+static GstFlowReturn rig_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
+{
+    (void)parent;
+    ElementRig *rig = gst_pad_get_element_private(pad);
+    NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(buf);
+    g_mutex_lock(&rig->lock);
+    guint index = rig->n_buffers;
+    if (index < RIG_MAX_BUFFERS) {
+        rig->pts[index] = GST_BUFFER_PTS(buf);
+        rig->discont[index] = GST_BUFFER_IS_DISCONT(buf);
+        rig->off_thread[index] = g_thread_self() != rig->pusher;
+        guint frame_index = 0;
+        for (NvDsFrameMetaList *l = batch ? batch->frame_meta_list : NULL;
+             l && frame_index < RIG_MAX_FRAMES; l = l->next, frame_index++) {
+            NvDsInferTensorMeta *tensor = frame_tensor_meta(l->data);
+            if (tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0]) {
+                rig->has_value[index][frame_index] = TRUE;
+                rig->value[index][frame_index] = ((float *)tensor->out_buf_ptrs_host[0])[0];
+            }
+        }
+        rig->frames[index] = batch ? g_list_length(batch->frame_meta_list) : 0;
+    }
+    rig->n_buffers++;
+    g_cond_broadcast(&rig->cond);
+    g_mutex_unlock(&rig->lock);
+    gst_buffer_unref(buf);
+    return GST_FLOW_OK;
+}
+
+static gboolean rig_sink_event(GstPad *pad, GstObject *parent, GstEvent *event)
+{
+    (void)parent;
+    ElementRig *rig = gst_pad_get_element_private(pad);
+    if (GST_EVENT_TYPE(event) == GST_EVENT_EOS) {
+        g_mutex_lock(&rig->lock);
+        rig->eos = TRUE;
+        rig->buffers_at_eos = rig->n_buffers;
+        g_mutex_unlock(&rig->lock);
+    }
+    gst_event_unref(event);
+    return TRUE;
+}
+
+static void rig_push_segment(ElementRig *rig)
+{
+    GstSegment segment;
+    gst_segment_init(&segment, GST_FORMAT_TIME);
+    CHECK(gst_pad_push_event(rig->src, gst_event_new_segment(&segment)), "segment accepted");
+}
+
+static gboolean rig_start(ElementRig *rig, guint batch_size, guint interval)
+{
+    memset(rig, 0, sizeof *rig);
+    g_mutex_init(&rig->lock);
+    g_cond_init(&rig->cond);
+    rig->pusher = g_thread_self();
+    char dir[] = "/tmp/nvinfer-overlap-XXXXXX";
+    char path[256];
+    CHECK(mkdtemp(dir) != NULL, "temporary config directory");
+    snprintf(path, sizeof path, "%s/overlap.txt", dir);
+    FILE *file = fopen(path, "w");
+    CHECK(file != NULL, "write element config");
+    if (!file)
+        return FALSE;
+    fprintf(file,
+            "[property]\n"
+            "gpu-id=0\n"
+            "onnx-file=%s/tests/models/tiny_conv.onnx\n"
+            "batch-size=%u\n"
+            "network-mode=0\n"
+            "network-type=100\n"
+            "process-mode=1\n"
+            "infer-dims=3;8;8\n"
+            "net-scale-factor=1\n"
+            "gie-unique-id=1\n"
+            "output-tensor-meta=1\n"
+            "interval=%u\n",
+            NVINFER_REPO_ROOT, batch_size, interval);
+    fclose(file);
+    rig->element = gst_element_factory_make("nvinfer", NULL);
+    CHECK(rig->element != NULL, "nvinfer element");
+    if (!rig->element)
+        return FALSE;
+    g_object_set(rig->element, "config-file-path", path, NULL);
+    rig->bus = gst_bus_new();
+    gst_element_set_bus(rig->element, rig->bus);
+    rig->src = gst_pad_new("upstream", GST_PAD_SRC);
+    rig->sink = gst_pad_new("downstream", GST_PAD_SINK);
+    gst_pad_set_element_private(rig->sink, rig);
+    gst_pad_set_chain_function(rig->sink, rig_chain);
+    gst_pad_set_event_function(rig->sink, rig_sink_event);
+    GstPad *element_sink = gst_element_get_static_pad(rig->element, "sink");
+    GstPad *element_src = gst_element_get_static_pad(rig->element, "src");
+    CHECK(gst_pad_link(rig->src, element_sink) == GST_PAD_LINK_OK, "link upstream");
+    CHECK(gst_pad_link(element_src, rig->sink) == GST_PAD_LINK_OK, "link downstream");
+    gst_object_unref(element_sink);
+    gst_object_unref(element_src);
+    gst_pad_set_active(rig->sink, TRUE);
+    gst_pad_set_active(rig->src, TRUE);
+    CHECK(gst_element_set_state(rig->element, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "element reaches PLAYING");
+    CHECK(gst_pad_push_event(rig->src, gst_event_new_stream_start("overlap-test")),
+          "stream-start accepted");
+    GstCaps *caps =
+        gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12", "width", G_TYPE_INT, 32,
+                            "height", G_TYPE_INT, 32, "framerate", GST_TYPE_FRACTION, 30, 1, NULL);
+    CHECK(gst_pad_push_event(rig->src, gst_event_new_caps(caps)), "caps accepted");
+    gst_caps_unref(caps);
+    rig_push_segment(rig);
+    return TRUE;
+}
+
+/* One device surface per buffer with `frames` filled entries; entry i has
+ * luma `luma + 10 * i`. `frames` 0 gives a batch with an empty frame list. */
+static GstFlowReturn rig_push(ElementRig *rig, guint frames, guint8 luma, guint64 pts)
+{
+    NvBufSurfaceCreateParams params = {0};
+    params.width = params.height = 32;
+    params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_CUDA_DEVICE;
+    guint entries = frames ? frames : 1;
+    NvBufSurface *surf = NULL;
+    CHECK(NvBufSurfaceCreate(&surf, entries, &params) == 0 && surf, "element test surface");
+    if (!surf)
+        return GST_FLOW_ERROR;
+    g_atomic_int_inc(&g_rig_surfaces_created);
+    surf->numFilled = entries;
+    for (guint i = 0; i < entries; i++) {
+        CHECK(NvBufSurfaceMemSet(surf, i, 0, (guint8)(luma + 10 * i)) == 0, "element test luma");
+        CHECK(NvBufSurfaceMemSet(surf, i, 1, 128) == 0, "element test chroma");
+    }
+    GstBuffer *buf = gst_buffer_new();
+    GST_BUFFER_PTS(buf) = pts;
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), g_quark_from_static_string("nvbufsurface"),
+                              surf, rig_destroy_surface);
+    NvDsBatchMeta *batch = nvds_create_batch_meta(entries);
+    for (guint i = 0; i < frames; i++) {
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+        frame->batch_id = i;
+        frame->source_frame_width = frame->source_frame_height = 32;
+        nvds_add_frame_meta_to_batch(batch, frame);
+    }
+    NvDsMeta *meta = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                              nvds_batch_meta_release_func);
+    CHECK(meta != NULL, "attach batch metadata");
+    if (meta)
+        meta->meta_type = NVDS_BATCH_GST_META;
+    return gst_pad_push(rig->src, buf);
+}
+
+/* Bounded so a held buffer fails the test instead of hanging it. */
+static gboolean rig_wait_buffers(ElementRig *rig, guint count)
+{
+    gint64 deadline = g_get_monotonic_time() + 60 * G_TIME_SPAN_SECOND;
+    gboolean in_time = TRUE;
+    g_mutex_lock(&rig->lock);
+    while (rig->n_buffers < count && in_time)
+        in_time = g_cond_wait_until(&rig->cond, &rig->lock, deadline);
+    gboolean reached = rig->n_buffers >= count;
+    g_mutex_unlock(&rig->lock);
+    return reached;
+}
+
+static gboolean rig_posted_error(ElementRig *rig)
+{
+    GstMessage *message = gst_bus_pop_filtered(rig->bus, GST_MESSAGE_ERROR);
+    if (!message)
+        return FALSE;
+    GError *error = NULL;
+    gchar *debug = NULL;
+    gst_message_parse_error(message, &error, &debug);
+    fprintf(stderr, "element error: %s (%s)\n", error ? error->message : "?", debug ? debug : "");
+    g_clear_error(&error);
+    g_free(debug);
+    gst_message_unref(message);
+    return TRUE;
+}
+
+static void rig_stop(ElementRig *rig)
+{
+    if (rig->element) {
+        gst_element_set_state(rig->element, GST_STATE_NULL);
+        gst_pad_set_active(rig->src, FALSE);
+        gst_pad_set_active(rig->sink, FALSE);
+        gst_element_set_bus(rig->element, NULL);
+        gst_object_unref(rig->src);
+        gst_object_unref(rig->sink);
+        gst_object_unref(rig->bus);
+        gst_object_unref(rig->element);
+    }
+    CHECK(g_atomic_int_get(&g_rig_surfaces_created) == g_atomic_int_get(&g_rig_surfaces_destroyed),
+          "every pushed buffer and its surface is released exactly once");
+    g_cond_clear(&rig->cond);
+    g_mutex_clear(&rig->lock);
+}
+
+/* Output of an independent single-frame engine for a 32x32 surface of `luma`. */
+static float rig_reference(NvInferEngine *reference, guint8 luma)
+{
+    NvBufSurfaceCreateParams params = {0};
+    params.width = params.height = 32;
+    params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *surf = NULL;
+    float value = NAN;
+    if (!reference || NvBufSurfaceCreate(&surf, 1, &params) != 0 || !surf)
+        return value;
+    surf->numFilled = 1;
+    (void)NvBufSurfaceMemSet(surf, 0, 0, luma);
+    (void)NvBufSurfaceMemSet(surf, 0, 1, 128);
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    frame->source_frame_width = frame->source_frame_height = 32;
+    nvds_add_frame_meta_to_batch(batch, frame);
+    nvinfer_engine_bind_surface(reference, surf, 0);
+    if (nvinfer_engine_infer_frame(reference, NULL, frame, batch)) {
+        NvDsInferTensorMeta *tensor = frame_tensor_meta(frame);
+        if (tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0])
+            value = ((float *)tensor->out_buf_ptrs_host[0])[0];
+    }
+    nvinfer_engine_bind_surface(reference, NULL, 0);
+    nvds_destroy_batch_meta(batch);
+    NvBufSurfaceDestroy(surf);
+    return value;
+}
+
+static gboolean rig_value_is(ElementRig *rig, guint buffer, guint frame, float want)
+{
+    return rig->has_value[buffer][frame] && isfinite(want) &&
+           fabsf(rig->value[buffer][frame] - want) <= 1e-5f;
+}
+
+static void test_element_overlap_publishes_in_order_without_further_input(void)
+{
+    static const guint8 lumas[] = {30, 60, 90, 120, 150, 180};
+    NvInferEngine *reference = open_tiny_batch(TRUE, 1);
+    float expected[G_N_ELEMENTS(lumas)];
+    for (guint i = 0; i < G_N_ELEMENTS(lumas); i++)
+        expected[i] = rig_reference(reference, lumas[i]);
+    nvinfer_engine_close(reference);
+    CHECK(fabsf(expected[0] - expected[1]) > 1e-5f, "inputs produce distinguishable outputs");
+    ElementRig rig;
+    if (!rig_start(&rig, 1, 0)) {
+        rig_stop(&rig);
+        return;
+    }
+    CHECK(rig_push(&rig, 1, lumas[0], 0) == GST_FLOW_OK, "first buffer accepted");
+    CHECK(rig_wait_buffers(&rig, 1), "a finished buffer leaves without further input");
+    for (guint i = 1; i < G_N_ELEMENTS(lumas); i++)
+        CHECK(rig_push(&rig, 1, lumas[i], i) == GST_FLOW_OK, "buffer accepted");
+    CHECK(rig_wait_buffers(&rig, G_N_ELEMENTS(lumas)),
+          "the last buffer leaves without EOS or further input");
+    CHECK(gst_pad_push_event(rig.src, gst_event_new_eos()), "EOS accepted");
+    CHECK(rig.eos && rig.buffers_at_eos == G_N_ELEMENTS(lumas),
+          "EOS follows every buffer downstream");
+    CHECK(rig.n_buffers == G_N_ELEMENTS(lumas), "each buffer is delivered exactly once");
+    for (guint i = 0; i < G_N_ELEMENTS(lumas) && i < rig.n_buffers; i++) {
+        CHECK(rig.pts[i] == i, "buffers leave in input order");
+        CHECK(rig.frames[i] == 1 && rig_value_is(&rig, i, 0, expected[i]),
+              "each buffer carries the complete output of its own input");
+        CHECK(rig.off_thread[i], "fitting device batches take an overlap slot");
+        CHECK(!rig.discont[i], "an overlapped buffer is not marked as a discontinuity");
+    }
+    CHECK(!rig_posted_error(&rig), "no element error");
+    rig_stop(&rig);
+}
+
+/* nvstreammux batch-size above nvinfer batch-size, and a batch with no frames:
+ * both were inferred per frame before overlap existed and must still be. */
+static void test_element_batch_that_does_not_fit_uses_per_frame_fallback(void)
+{
+    NvInferEngine *reference = open_tiny_batch(TRUE, 1);
+    float first = rig_reference(reference, 60);
+    float second = rig_reference(reference, 70);
+    float fitting = rig_reference(reference, 150);
+    nvinfer_engine_close(reference);
+    ElementRig rig;
+    if (!rig_start(&rig, 1, 0)) {
+        rig_stop(&rig);
+        return;
+    }
+    CHECK(rig_push(&rig, 1, 150, 0) == GST_FLOW_OK, "fitting buffer accepted");
+    CHECK(rig_push(&rig, 2, 60, 1) == GST_FLOW_OK, "two-frame buffer accepted at batch-size 1");
+    CHECK(rig_push(&rig, 0, 90, 2) == GST_FLOW_OK, "buffer with no frames accepted");
+    CHECK(rig_push(&rig, 1, 150, 3) == GST_FLOW_OK, "fitting buffer accepted after fallback");
+    CHECK(rig_wait_buffers(&rig, 4), "all four buffers reach downstream");
+    CHECK(!rig_posted_error(&rig), "a batch that does not fit is not a stream error");
+    if (rig.n_buffers >= 4) {
+        for (guint i = 0; i < 4; i++) {
+            CHECK(rig.pts[i] == i, "overlapped and fallback buffers keep input order");
+            CHECK(!rig.discont[i], "no buffer is marked as a discontinuity");
+        }
+        CHECK(rig.off_thread[0] && rig.off_thread[3], "fitting batches take an overlap slot");
+        CHECK(!rig.off_thread[1] && !rig.off_thread[2],
+              "batches that do not fit stay on the synchronous path");
+        CHECK(rig.frames[1] == 2 && rig_value_is(&rig, 1, 0, first) &&
+                  rig_value_is(&rig, 1, 1, second),
+              "every frame of the oversized batch is inferred per frame");
+        CHECK(rig.frames[2] == 0, "empty batch passes through unchanged");
+        CHECK(rig_value_is(&rig, 0, 0, fitting) && rig_value_is(&rig, 3, 0, fitting),
+              "fitting batches keep their own output");
+    }
+    CHECK(gst_pad_push_event(rig.src, gst_event_new_eos()), "EOS accepted");
+    CHECK(rig.eos && rig.buffers_at_eos == 4, "EOS follows every buffer downstream");
+    rig_stop(&rig);
+}
+
+/* interval=1 infers every other batch. A skipped buffer is pushed by the base
+ * class right behind a buffer that an overlap slot still owns. */
+static void test_element_interval_skip_keeps_order(void)
+{
+    NvInferEngine *reference = open_tiny_batch(TRUE, 1);
+    float expected = rig_reference(reference, 100);
+    nvinfer_engine_close(reference);
+    ElementRig rig;
+    if (!rig_start(&rig, 1, 1)) {
+        rig_stop(&rig);
+        return;
+    }
+    for (guint i = 0; i < 6; i++)
+        CHECK(rig_push(&rig, 1, 100, i) == GST_FLOW_OK, "buffer accepted");
+    CHECK(rig_wait_buffers(&rig, 6), "inferred and skipped buffers all reach downstream");
+    for (guint i = 0; i < 6 && i < rig.n_buffers; i++) {
+        CHECK(rig.pts[i] == i, "skipped buffers do not overtake inferred ones");
+        CHECK(!rig.discont[i], "a skipped buffer is not marked as a discontinuity");
+        if (i % 2 == 0)
+            CHECK(rig.off_thread[i] && rig_value_is(&rig, i, 0, expected),
+                  "inferred buffer carries its output");
+        else
+            CHECK(!rig.off_thread[i] && !rig.has_value[i][0],
+                  "skipped buffer passes through without inference");
+    }
+    CHECK(!rig_posted_error(&rig), "no element error");
+    rig_stop(&rig);
+}
+
+static void test_element_flush_restarts_overlap(void)
+{
+    NvInferEngine *reference = open_tiny_batch(TRUE, 1);
+    float expected = rig_reference(reference, 140);
+    nvinfer_engine_close(reference);
+    ElementRig rig;
+    if (!rig_start(&rig, 1, 0)) {
+        rig_stop(&rig);
+        return;
+    }
+    CHECK(rig_push(&rig, 1, 40, 0) == GST_FLOW_OK, "buffer accepted before flush");
+    CHECK(rig_push(&rig, 1, 40, 1) == GST_FLOW_OK, "buffer accepted before flush");
+    CHECK(gst_pad_push_event(rig.src, gst_event_new_flush_start()), "flush-start accepted");
+    CHECK(gst_pad_push_event(rig.src, gst_event_new_flush_stop(TRUE)), "flush-stop accepted");
+    g_mutex_lock(&rig.lock);
+    guint before = rig.n_buffers;
+    g_mutex_unlock(&rig.lock);
+    CHECK(before <= 2, "flush delivers no buffer twice");
+    rig_push_segment(&rig);
+    CHECK(rig_push(&rig, 1, 140, 10) == GST_FLOW_OK, "buffer accepted after flush");
+    CHECK(rig_push(&rig, 1, 140, 11) == GST_FLOW_OK, "buffer accepted after flush");
+    CHECK(rig_wait_buffers(&rig, before + 2), "overlap resumes after flush");
+    g_mutex_lock(&rig.lock);
+    CHECK(rig.n_buffers == before + 2, "no pre-flush buffer is published after the flush");
+    if (rig.n_buffers == before + 2) {
+        CHECK(rig.pts[before] == 10 && rig.pts[before + 1] == 11, "post-flush order is kept");
+        CHECK(rig_value_is(&rig, before, 0, expected) &&
+                  rig_value_is(&rig, before + 1, 0, expected),
+              "post-flush buffers carry their own output");
+        CHECK(rig.off_thread[before] && rig.off_thread[before + 1],
+              "post-flush buffers take an overlap slot again");
+    }
+    g_mutex_unlock(&rig.lock);
+    CHECK(!rig_posted_error(&rig), "a flush is not a stream error");
+    CHECK(gst_pad_push_event(rig.src, gst_event_new_eos()), "EOS accepted after flush");
+    rig_stop(&rig);
+}
+
 int main(int argc, char **argv)
 {
     char tiny[512];
@@ -617,7 +1356,17 @@ int main(int argc, char **argv)
     test_engine_nv12_device_no_d2h();
     test_engine_surface_device_no_d2h();
     test_primary_batch_single_provider_run();
+    test_independent_contexts_preserve_numerical_outputs(FALSE, 1);
+    test_independent_contexts_preserve_numerical_outputs(TRUE, 1);
+    test_independent_contexts_preserve_numerical_outputs(FALSE, 8);
+    test_custom_parser_partial_primary_batches();
+    test_batch_that_does_not_fit_is_refused_for_per_frame_inference();
     test_large_config_uses_safe_fallback();
+    CHECK(gst_nvinfer_register(NULL) == TRUE, "register nvinfer element");
+    test_element_overlap_publishes_in_order_without_further_input();
+    test_element_batch_that_does_not_fit_uses_per_frame_fallback();
+    test_element_interval_skip_keeps_order();
+    test_element_flush_restarts_overlap();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

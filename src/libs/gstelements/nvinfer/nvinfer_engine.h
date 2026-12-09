@@ -53,6 +53,13 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
 
 /* Device-resident primary batches: one provider execution per eligible chunk. */
 gboolean nvinfer_engine_primary_batch_supported(NvInferEngine *e, NvBufSurface *surf);
+/* TRUE when one batched execution can take this buffer: supported config and
+ * surface, a non-empty frame list no longer than the configured batch size,
+ * and every frame naming a filled surface entry. FALSE means the caller must
+ * use per-frame inference, exactly as when infer_primary_batch returns FALSE. */
+gboolean nvinfer_engine_primary_batch_eligible(NvInferEngine *e, NvDsBatchMeta *batch,
+                                               NvBufSurface *surf);
+gboolean nvinfer_engine_prepare_primary(NvInferEngine *e);
 gboolean nvinfer_engine_infer_primary_batch(NvInferEngine *e, NvDsBatchMeta *batch,
                                             NvBufSurface *surf);
 uint64_t nvinfer_engine_provider_call_count(void);

@@ -52,6 +52,17 @@
 #include <hip/hip_runtime_api.h>
 #endif
 
+static GMutex custom_parse_lock;
+
+typedef enum {
+    PRIMARY_PREPROC,
+    PRIMARY_PREPROC_WAIT,
+    PRIMARY_PROVIDER,
+    PRIMARY_METADATA,
+    PRIMARY_RELEASE,
+    PRIMARY_STAGE_COUNT
+} PrimaryStage;
+
 struct NvInferEngine {
     NvInferCfg cfg;
     ProviderCtx *ctx;
@@ -68,6 +79,10 @@ struct NvInferEngine {
     gchar backend[32];
     gchar migraphx_target[8];
     int warmup_done;
+    gboolean primary_prepared;
+    gboolean primary_timing;
+    guint64 primary_calls, primary_samples, primary_failures;
+    gint64 primary_us[PRIMARY_STAGE_COUNT];
     NvInferTensorPool *tensor_pool;
     NvBufSurface *preproc_surf;
     guint preproc_idx;
@@ -706,12 +721,12 @@ int nvinfer_engine_last_provider_batch(void)
 
 int nvinfer_engine_roi_hip_hits(void)
 {
-    return g_roi_hip_hits;
+    return __atomic_load_n(&g_roi_hip_hits, __ATOMIC_RELAXED);
 }
 
 int nvinfer_engine_preproc_hip_hits(void)
 {
-    return g_preproc_hip_hits;
+    return __atomic_load_n(&g_preproc_hip_hits, __ATOMIC_RELAXED);
 }
 
 int nvinfer_engine_hip_available(void)
@@ -725,12 +740,12 @@ int nvinfer_engine_hip_available(void)
 
 int nvinfer_engine_device_surface_reads(void)
 {
-    return g_device_surface_reads;
+    return __atomic_load_n(&g_device_surface_reads, __ATOMIC_RELAXED);
 }
 
 int nvinfer_engine_last_input_device(void)
 {
-    return g_last_input_device;
+    return __atomic_load_n(&g_last_input_device, __ATOMIC_RELAXED);
 }
 
 void nvinfer_engine_set_fail_reason(NvInferEngine *e, const char *msg)
@@ -747,7 +762,7 @@ const char *nvinfer_engine_fail_reason(const NvInferEngine *e)
 
 uint64_t nvinfer_engine_preprocess_provider_runs(void)
 {
-    return g_preprocess_provider_runs;
+    return __atomic_load_n(&g_preprocess_provider_runs, __ATOMIC_RELAXED);
 }
 
 uint64_t nvinfer_engine_input_tensor_d2h_count(void)
@@ -773,7 +788,7 @@ int nvinfer_engine_note_device_surface(NvBufSurface *surf, guint idx)
         NvBufSurfaceUnMapCudaBuffer(surf, (int)idx);
     }
     if (ok)
-        g_device_surface_reads++;
+        __atomic_fetch_add(&g_device_surface_reads, 1, __ATOMIC_RELAXED);
     return ok;
 }
 
@@ -1130,7 +1145,7 @@ static float *try_roi_gather(const NvInferEngine *e, const GstVideoFrame *f, int
         NvBufSurfaceDestroy(dst);
         return NULL;
     }
-    g_roi_hip_hits++;
+    __atomic_fetch_add(&g_roi_hip_hits, 1, __ATOMIC_RELAXED);
     float *out = floats_from_rgba_surface(e, dst, 0, C, H, W);
     NvBufSurfaceDestroy(src);
     NvBufSurfaceDestroy(dst);
@@ -1220,7 +1235,7 @@ static float *try_frame_hip(NvInferEngine *e, const GstVideoFrame *f, int roi_x,
 #endif
     if (preproc_hip_dst(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W, src_device, dst, 0) != 0)
         return NULL;
-    g_preproc_hip_hits++;
+    __atomic_fetch_add(&g_preproc_hip_hits, 1, __ATOMIC_RELAXED);
     if (out_device)
         *out_device = 1;
     return dst;
@@ -1919,8 +1934,9 @@ static void net_to_frame(const NvInferEngine *e, int frame_w, int frame_h, float
 /* Custom parser output → pre-cluster filter → cluster (network pixels) →
  * frame pixels → attach. When custom-lib is set this replaces built-in YOLO
  * decode (never silent fallback). Missing symbol is GST_ERROR + skip attach. */
-static void parse_custom(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out, int frame_w,
-                         int frame_h, NvDsFrameMeta *frame, NvDsBatchMeta *batch)
+static void parse_custom_unlocked(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out,
+                                  int frame_w, int frame_h, NvDsFrameMeta *frame,
+                                  NvDsBatchMeta *batch)
 {
     NvInferHostLayer *layers = NULL;
     void **holds = NULL;
@@ -1983,6 +1999,14 @@ static void parse_custom(NvInferEngine *e, const ProviderTensor *outs, int32_t n
     }
     g_free(holds);
     g_free(layers);
+}
+
+static void parse_custom(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out, int frame_w,
+                         int frame_h, NvDsFrameMeta *frame, NvDsBatchMeta *batch)
+{
+    g_mutex_lock(&custom_parse_lock);
+    parse_custom_unlocked(e, outs, n_out, frame_w, frame_h, frame, batch);
+    g_mutex_unlock(&custom_parse_lock);
 }
 
 static void parse_classifier(NvInferEngine *e, const float *out, size_t n, NvDsFrameMeta *frame,
@@ -2384,7 +2408,7 @@ static gboolean run_preprocessed_n(NvInferEngine *e, float *inbuf, int in_device
     ins[0].shape_len = S > 0 ? 5 : 4;
     ins[0].device = in_device ? 1 : 0;
     ins[1] = ins[0];
-    g_last_input_device = ins[0].device;
+    __atomic_store_n(&g_last_input_device, ins[0].device, __ATOMIC_RELAXED);
     *outs = NULL;
     *n_out = 0;
     if ((e->cfg.dump_input_tensor || e->cfg.overwrite_input_tensor) &&
@@ -2434,7 +2458,7 @@ static gboolean run_preprocessed_n(NvInferEngine *e, float *inbuf, int in_device
 
 write_raw_input:
     if (e->cfg.input_tensor_meta)
-        g_preprocess_provider_runs++;
+        __atomic_fetch_add(&g_preprocess_provider_runs, 1, __ATOMIC_RELAXED);
     if (e->cfg.raw_output_file_write && !raw_output_layer(e, &ins[0], elems * sizeof(float))) {
         if (*outs)
             provider_outputs_release(e->ctx, *outs);
@@ -2658,6 +2682,7 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
         return NULL;
 
     e = g_new0(NvInferEngine, 1);
+    e->primary_timing = g_strcmp0(g_getenv("MAINSTREAM_NVINFER_TIMING"), "1") == 0;
     e->cfg = *cfg;
     e->cfg.labels = NULL;
     e->cfg.n_labels = 0;
@@ -2915,6 +2940,17 @@ void nvinfer_engine_close(NvInferEngine *e)
 {
     if (!e)
         return;
+    if (e->primary_timing && e->primary_calls) {
+        g_printerr("mainstream-nvinfer-primary: batch=%u calls=%" G_GUINT64_FORMAT
+                   " samples=%" G_GUINT64_FORMAT " failures=%" G_GUINT64_FORMAT
+                   " preproc-us=%" G_GINT64_FORMAT " preproc-wait-us=%" G_GINT64_FORMAT
+                   " provider-us=%" G_GINT64_FORMAT " metadata-us=%" G_GINT64_FORMAT
+                   " release-us=%" G_GINT64_FORMAT "\n",
+                   e->cfg.batch_size, e->primary_calls, e->primary_samples, e->primary_failures,
+                   e->primary_us[PRIMARY_PREPROC], e->primary_us[PRIMARY_PREPROC_WAIT],
+                   e->primary_us[PRIMARY_PROVIDER], e->primary_us[PRIMARY_METADATA],
+                   e->primary_us[PRIMARY_RELEASE]);
+    }
     if (e->ctx)
         provider_destroy(e->ctx);
 #ifdef MAINSTREAM_HAVE_HIP
@@ -3199,7 +3235,9 @@ static void attach_type100_detections(NvInferEngine *e, const ProviderTensor *ou
     }
 }
 
-static GMutex g_infer_run_lock;
+/* Independent primary slots may run together. Legacy frame/object work stays
+ * exclusive, including callbacks that may share state with a primary parser. */
+static GRWLock g_infer_run_lock;
 
 static gboolean infer_frame_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
                                    NvDsBatchMeta *batch)
@@ -3431,21 +3469,21 @@ static gboolean infer_frame_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFram
 gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
                                     NvDsBatchMeta *batch)
 {
-    g_mutex_lock(&g_infer_run_lock);
+    g_rw_lock_writer_lock(&g_infer_run_lock);
     gboolean ok = infer_frame_locked(e, vf, frame, batch);
-    g_mutex_unlock(&g_infer_run_lock);
+    g_rw_lock_writer_unlock(&g_infer_run_lock);
     return ok;
 }
 
-gboolean nvinfer_engine_primary_batch_supported(NvInferEngine *e, NvBufSurface *surf)
+static gboolean primary_config_supported(NvInferEngine *e)
 {
-    if (!e || !e->ctx || !e->prog || !surf || surf->memType != NVBUF_MEM_CUDA_DEVICE)
+    if (!e || !e->ctx || !e->prog)
         return FALSE;
     if (e->cfg.batch_size > 8)
         return FALSE;
     if (e->cfg.process_mode != 1 || e->cfg.input_tensor_meta || e->bound_tensor ||
-        e->bound_seq > 0 || nvinfer_plugin_loaded(e->plugin) || e->custom_seg_wanted || e->custom_mask_wanted ||
-        e->custom_classifier_wanted || e->cfg.mean_file[0])
+        e->bound_seq > 0 || nvinfer_plugin_loaded(e->plugin) || e->custom_seg_wanted ||
+        e->custom_mask_wanted || e->custom_classifier_wanted || e->cfg.mean_file[0])
         return FALSE;
     if (e->cfg.dump_input_tensor || e->cfg.overwrite_input_tensor || e->cfg.dump_output_tensor ||
         e->cfg.overwrite_output_tensor || e->cfg.raw_output_file_write)
@@ -3453,45 +3491,113 @@ gboolean nvinfer_engine_primary_batch_supported(NvInferEngine *e, NvBufSurface *
     return TRUE;
 }
 
-static gboolean infer_primary_batch_locked(NvInferEngine *e, NvDsBatchMeta *batch,
-                                            NvBufSurface *surf)
+gboolean nvinfer_engine_primary_batch_supported(NvInferEngine *e, NvBufSurface *surf)
+{
+    return primary_config_supported(e) && surf && surf->memType == NVBUF_MEM_CUDA_DEVICE;
+}
+
+#ifdef MAINSTREAM_HAVE_HIP
+static void primary_timing_add(NvInferEngine *e, PrimaryStage stage, gint64 *last)
+{
+    if (e->primary_timing) {
+        gint64 now = g_get_monotonic_time();
+        e->primary_us[stage] += now - *last;
+        *last = now;
+    }
+}
+
+static gboolean ensure_primary_input(NvInferEngine *e, size_t bytes)
+{
+    if (bytes <= e->hip_batch_cap)
+        return TRUE;
+    if ((e->hip_batch_cap > 0 && !e->cfg.auto_inc_mem) || !gpu_bytes_allowed(&e->cfg, bytes))
+        return FALSE;
+    if (e->hip_batch)
+        (void)hipFree(e->hip_batch);
+    e->hip_batch = NULL;
+    e->hip_batch_cap = 0;
+    if (hipMalloc(&e->hip_batch, bytes) != hipSuccess)
+        return FALSE;
+    e->hip_batch_cap = bytes;
+    return TRUE;
+}
+#endif
+
+gboolean nvinfer_engine_prepare_primary(NvInferEngine *e)
+{
+    if (!primary_config_supported(e))
+        return FALSE;
+    if (e->primary_prepared)
+        return TRUE;
+#ifdef MAINSTREAM_HAVE_HIP
+    int C = e->cfg.infer_c, H = e->cfg.infer_h, W = e->cfg.infer_w;
+    int batch = e->cfg.batch_size ? (int)e->cfg.batch_size : 1;
+    if (C <= 0 || H <= 0 || W <= 0)
+        return FALSE;
+    size_t bytes = (size_t)batch * C * H * W * sizeof(float);
+    if (!ensure_primary_input(e, bytes) || hipMemset(e->hip_batch, 0, bytes) != hipSuccess)
+        return FALSE;
+    ProviderTensor *outputs = NULL;
+    int32_t count = 0;
+    gboolean ok = run_preprocessed_n(e, e->hip_batch, 1, C, H, W, batch, &outputs, &count);
+    if (outputs)
+        provider_outputs_release(e->ctx, outputs);
+    e->primary_prepared = ok;
+    return ok;
+#else
+    return FALSE;
+#endif
+}
+
+gboolean nvinfer_engine_primary_batch_eligible(NvInferEngine *e, NvDsBatchMeta *batch,
+                                               NvBufSurface *surf)
 {
     if (!nvinfer_engine_primary_batch_supported(e, surf) || !batch || !batch->frame_meta_list)
         return FALSE;
+    if (e->cfg.infer_c <= 0 || e->cfg.infer_h <= 0 || e->cfg.infer_w <= 0)
+        return FALSE;
+    guint configured = e->cfg.batch_size ? e->cfg.batch_size : 1;
+    guint n = 0;
+    for (NvDsFrameMetaList *l = batch->frame_meta_list; l; l = l->next, n++) {
+        NvDsFrameMeta *fm = l->data;
+        if (n >= configured || !fm || fm->batch_id >= surf->numFilled)
+            return FALSE;
+    }
+    return n <= surf->numFilled;
+}
+
+static gboolean infer_primary_batch(NvInferEngine *e, NvDsBatchMeta *batch, NvBufSurface *surf)
+{
+    /* A refusal must not report the reason of an earlier call. */
+    if (e)
+        e->fail_reason[0] = '\0';
+    if (!nvinfer_engine_primary_batch_eligible(e, batch, surf)) {
+        if (e)
+            nvinfer_engine_set_fail_reason(e, "batch is not eligible for batched inference");
+        return FALSE;
+    }
+#ifdef MAINSTREAM_HAVE_HIP
     guint n = g_list_length(batch->frame_meta_list);
     guint configured = e->cfg.batch_size ? e->cfg.batch_size : 1;
-    if (!n || n > configured || n > surf->numFilled)
-        return FALSE;
-    e->fail_reason[0] = '\0';
     int C = e->cfg.infer_c;
     int H = e->cfg.infer_h;
     int W = e->cfg.infer_w;
-    if (C <= 0 || H <= 0 || W <= 0)
-        return FALSE;
-#ifdef MAINSTREAM_HAVE_HIP
     const char *stage = "batch allocation";
     size_t sample_bytes = (size_t)C * (size_t)H * (size_t)W * sizeof(float);
     size_t bytes = sample_bytes * (size_t)configured;
     gboolean ok = FALSE;
     gboolean preproc_done = FALSE;
+    if (!ensure_primary_input(e, bytes)) {
+        nvinfer_engine_set_fail_reason(e, stage);
+        return FALSE;
+    }
+    gint64 last = e->primary_timing ? g_get_monotonic_time() : 0;
+    PrimaryStage active_stage = PRIMARY_PREPROC;
     gboolean *mapped = g_new0(gboolean, n);
     ProviderTensor *outs = NULL;
     ProviderTensor *selected = NULL;
     int32_t n_out = 0;
     int32_t n_selected = 0;
-    if (bytes > e->hip_batch_cap) {
-        if (e->hip_batch_cap > 0 && !e->cfg.auto_inc_mem)
-            return FALSE;
-        if (!gpu_bytes_allowed(&e->cfg, bytes))
-            return FALSE;
-        if (e->hip_batch)
-            (void)hipFree(e->hip_batch);
-        e->hip_batch = NULL;
-        e->hip_batch_cap = 0;
-        if (hipMalloc(&e->hip_batch, bytes) != hipSuccess)
-            return FALSE;
-        e->hip_batch_cap = bytes;
-    }
     stage = "batch preprocessing";
     guint slot = 0;
     for (NvDsFrameMetaList *l = batch->frame_meta_list; l; l = l->next, slot++) {
@@ -3508,13 +3614,22 @@ static gboolean infer_primary_batch_locked(NvInferEngine *e, NvDsBatchMeta *batc
         if (rc != 0)
             goto done;
     }
+    primary_timing_add(e, active_stage, &last);
+    active_stage = PRIMARY_PREPROC_WAIT;
     stage = "batch preprocessing synchronization";
+    /* This waits for the whole device, not only this batch's kernels: with a
+     * second context active the wait (and its timing counter) can include
+     * that context's provider execution. */
     if (nvinfer_preproc_hip_synchronize() != 0)
         goto done;
     preproc_done = TRUE;
+    primary_timing_add(e, active_stage, &last);
+    active_stage = PRIMARY_PROVIDER;
     stage = "batch provider execution";
     if (!run_preprocessed_n(e, (float *)e->hip_batch, 1, C, H, W, (int)n, &outs, &n_out))
         goto done;
+    primary_timing_add(e, active_stage, &last);
+    active_stage = PRIMARY_METADATA;
     if (!nvinfer_cfg_select_outputs(&e->cfg, outs, n_out, &selected, &n_selected))
         goto done;
     stage = "batch output processing";
@@ -3526,20 +3641,19 @@ static gboolean infer_primary_batch_locked(NvInferEngine *e, NvDsBatchMeta *batc
         gboolean sample_ok = sample && shapes;
         for (int32_t i = 0; sample_ok && i < n_selected; i++) {
             const ProviderTensor *out = &selected[i];
-            gboolean squeezed = n == 1 && out->shape && out->shape_len > 0 &&
-                                out->shape[0] != (int64_t)n &&
-                                out->shape[0] != (int64_t)configured;
+            /* A padded fixed-B output still has its batch axis when only one
+             * sample is eligible. Slice that axis; squeeze only B1 programs. */
+            gboolean squeezed = configured == 1 && n == 1 && out->shape && out->shape_len > 0 &&
+                                out->shape[0] != (int64_t)n && out->shape[0] != (int64_t)configured;
             if (!out->ptr || !out->shape || out->shape_len <= 0 ||
-                (n == 1 && configured > 1 && out->shape[0] == (int64_t)configured &&
-                 (e->cfg.network_type == 1 || e->custom_parse_wanted)) ||
                 (!squeezed && out->shape[0] != (int64_t)n &&
                  out->shape[0] != (int64_t)configured)) {
                 sample_ok = FALSE;
                 break;
             }
             size_t total = output_bytes(out);
-            if (!total || (!squeezed && (out->shape[0] <= 0 ||
-                                        total % (size_t)out->shape[0] != 0))) {
+            if (!total ||
+                (!squeezed && (out->shape[0] <= 0 || total % (size_t)out->shape[0] != 0))) {
                 sample_ok = FALSE;
                 break;
             }
@@ -3592,6 +3706,7 @@ static gboolean infer_primary_batch_locked(NvInferEngine *e, NvDsBatchMeta *batc
     }
     ok = TRUE;
 done:
+    primary_timing_add(e, active_stage, &last);
     if (!preproc_done)
         (void)nvinfer_preproc_hip_synchronize();
     slot = 0;
@@ -3607,6 +3722,12 @@ done:
     if (outs)
         provider_outputs_release(e->ctx, outs);
     nvinfer_engine_bind_surface(e, NULL, 0);
+    primary_timing_add(e, PRIMARY_RELEASE, &last);
+    if (e->primary_timing) {
+        e->primary_calls++;
+        e->primary_samples += n;
+        e->primary_failures += !ok;
+    }
     return ok;
 #else
     return FALSE;
@@ -3616,9 +3737,11 @@ done:
 gboolean nvinfer_engine_infer_primary_batch(NvInferEngine *e, NvDsBatchMeta *batch,
                                             NvBufSurface *surf)
 {
-    g_mutex_lock(&g_infer_run_lock);
-    gboolean ok = infer_primary_batch_locked(e, batch, surf);
-    g_mutex_unlock(&g_infer_run_lock);
+    /* Each overlap slot owns this context and all its scratch/output state.
+     * Shared custom parser entry points keep their own serialization. */
+    g_rw_lock_reader_lock(&g_infer_run_lock);
+    gboolean ok = infer_primary_batch(e, batch, surf);
+    g_rw_lock_reader_unlock(&g_infer_run_lock);
     return ok;
 }
 
@@ -3828,9 +3951,9 @@ static gboolean infer_object_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
 gboolean nvinfer_engine_infer_object(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
                                      NvDsBatchMeta *batch, NvDsObjectMeta *obj)
 {
-    g_mutex_lock(&g_infer_run_lock);
+    g_rw_lock_writer_lock(&g_infer_run_lock);
     gboolean ok = infer_object_locked(e, vf, frame, batch, obj);
-    g_mutex_unlock(&g_infer_run_lock);
+    g_rw_lock_writer_unlock(&g_infer_run_lock);
     return ok;
 }
 
