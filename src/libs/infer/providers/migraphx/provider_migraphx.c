@@ -965,7 +965,7 @@ static int real_async_run(RealBindings *b, void **outputs, int *borrowed, RealSt
     }
     int available = owner->graph_compatible;
     if (b->graph_enabled && b->graph_capture_allowed && !b->graph_disabled && available &&
-        !b->graph_exec && b->graph_warm_runs >= 2) {
+        !b->graph_exec && b->graph_warm_runs >= MGX_GRAPH_WARM_RUNS) {
         b->graph_attempts++;
         int begin = g_hipStreamBeginCapture(stream, 1); /* hipStreamCaptureModeThreadLocal */
         int capture = -1, end = -1;

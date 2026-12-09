@@ -35,6 +35,7 @@
 #include "nvinfer_preproc_hip.h"
 #include "int8_calib.h"
 #include "provider.h"
+#include "mgx_api.h"
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -3529,7 +3530,7 @@ static gboolean ensure_primary_input(NvInferEngine *e, size_t bytes)
 }
 #endif
 
-gboolean nvinfer_engine_prepare_primary(NvInferEngine *e)
+gboolean nvinfer_engine_prepare_primary(NvInferEngine *e, gboolean capture_startup)
 {
     if (!primary_config_supported(e))
         return FALSE;
@@ -3543,14 +3544,28 @@ gboolean nvinfer_engine_prepare_primary(NvInferEngine *e)
     size_t bytes = (size_t)batch * C * H * W * sizeof(float);
     if (!ensure_primary_input(e, bytes) || hipMemset(e->hip_batch, 0, bytes) != hipSuccess)
         return FALSE;
-    ProviderTensor *outputs = NULL;
-    int32_t count = 0;
-    gboolean ok = run_preprocessed_n(e, e->hip_batch, 1, C, H, W, batch, &outputs, &count);
-    if (outputs)
-        provider_outputs_release(e->ctx, outputs);
+    gboolean graph = g_strcmp0(g_getenv("MAINSTREAM_MIGRAPHX_GRAPH"), "1") == 0;
+    gboolean admitted =
+        graph && capture_startup && mgx_graph_capture_scope(e->ctx, 1) == NV_PROV_OK;
+    gboolean ok = TRUE;
+    /* The provider captures on the run after its warm runs, so one run fewer
+     * would seal the scope with no graph and leave the context ordinary. */
+    const guint runs = admitted ? MGX_GRAPH_WARM_RUNS + 1u : 1u;
+    for (guint warm = 0; warm < runs; warm++) {
+        ProviderTensor *outputs = NULL;
+        int32_t count = 0;
+        ok = run_preprocessed_n(e, e->hip_batch, 1, C, H, W, batch, &outputs, &count);
+        if (outputs)
+            provider_outputs_release(e->ctx, outputs);
+        if (!ok)
+            break;
+    }
+    if (graph)
+        (void)mgx_graph_capture_scope(e->ctx, 0);
     e->primary_prepared = ok;
     return ok;
 #else
+    (void)capture_startup;
     return FALSE;
 #endif
 }

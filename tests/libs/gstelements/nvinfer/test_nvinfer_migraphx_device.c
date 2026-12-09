@@ -26,6 +26,7 @@
 #include "nvinfer_preproc_hip.h"
 #include "nvdsmeta.h"
 #include "provider.h"
+#include "mgx_api.h"
 
 #ifndef NVINFER_REPO_ROOT
 #define NVINFER_REPO_ROOT "."
@@ -42,6 +43,80 @@ static int g_fail;
             g_atomic_int_inc(&g_fail);                                                             \
         }                                                                                          \
     } while (0)
+
+static gint capture_calls, replay_calls, scope_opens, scope_closes, scope_depth;
+static gboolean reject_startup_runs;
+static ProviderCtx *last_scope_context;
+static int (*real_capture_begin)(void *, int);
+static int (*real_graph_launch)(void *, void *);
+
+void *__real_dlsym(void *handle, const char *name);
+ProviderStatus __real_mgx_graph_capture_scope(ProviderCtx *ctx, int enabled);
+ProviderStatus __real_provider_run(ProviderCtx *ctx, ProviderProgram *prog,
+                                   const ProviderTensor *in, int32_t n_in, ProviderTensor **out,
+                                   int32_t *n_out);
+
+static int observe_capture(void *stream, int mode)
+{
+    CHECK(g_atomic_int_get(&scope_depth) > 0, "HIP capture occurs only during startup admission");
+    g_atomic_int_inc(&capture_calls);
+    return real_capture_begin(stream, mode);
+}
+
+static int observe_replay(void *exec, void *stream)
+{
+    g_atomic_int_inc(&replay_calls);
+    return real_graph_launch(exec, stream);
+}
+
+void *__wrap_dlsym(void *handle, const char *name)
+{
+    void *symbol = __real_dlsym(handle, name);
+    if (symbol && !strcmp(name, "hipStreamBeginCapture")) {
+        real_capture_begin = (int (*)(void *, int))symbol;
+        return (void *)observe_capture;
+    }
+    if (symbol && !strcmp(name, "hipGraphLaunch")) {
+        real_graph_launch = (int (*)(void *, void *))symbol;
+        return (void *)observe_replay;
+    }
+    return symbol;
+}
+
+ProviderStatus __wrap_mgx_graph_capture_scope(ProviderCtx *ctx, int enabled)
+{
+    ProviderStatus status = __real_mgx_graph_capture_scope(ctx, enabled);
+    if (status == NV_PROV_OK) {
+        last_scope_context = ctx;
+        if (enabled) {
+            g_atomic_int_inc(&scope_opens);
+            g_atomic_int_inc(&scope_depth);
+        }
+        else {
+            g_atomic_int_inc(&scope_closes);
+            if (g_atomic_int_get(&scope_depth) > 0)
+                g_atomic_int_add(&scope_depth, -1);
+        }
+    }
+    return status;
+}
+
+ProviderStatus __wrap_provider_run(ProviderCtx *ctx, ProviderProgram *prog,
+                                   const ProviderTensor *in, int32_t n_in, ProviderTensor **out,
+                                   int32_t *n_out)
+{
+    if (reject_startup_runs && g_atomic_int_get(&scope_depth)) {
+        *out = NULL;
+        *n_out = 0;
+        return NV_PROV_ERR_RUN;
+    }
+    return __real_provider_run(ctx, prog, in, n_in, out, n_out);
+}
+
+static gboolean graph_requested(void)
+{
+    return g_strcmp0(g_getenv("MAINSTREAM_MIGRAPHX_GRAPH"), "1") == 0;
+}
 
 static int file_exists(const char *p)
 {
@@ -375,8 +450,24 @@ static void test_independent_contexts_preserve_numerical_outputs(gboolean mixed_
               "independently owned context surface");
         ready = ready && contexts[i].engine && contexts[i].surface;
         if (contexts[i].engine && contexts[i].surface) {
-            CHECK(nvinfer_engine_prepare_primary(contexts[i].engine),
+            gint before_capture = g_atomic_int_get(&capture_calls);
+            gint before_open = g_atomic_int_get(&scope_opens);
+            gint before_close = g_atomic_int_get(&scope_closes);
+            CHECK(nvinfer_engine_prepare_primary(contexts[i].engine, TRUE),
                   "prepare independent device programs before worker admission");
+            if (graph_requested()) {
+                CHECK(g_atomic_int_get(&capture_calls) > before_capture,
+                      "primary preparation actually captures before streaming");
+                CHECK(g_atomic_int_get(&scope_opens) == before_open + 1 &&
+                          g_atomic_int_get(&scope_closes) == before_close + 1 &&
+                          !g_atomic_int_get(&scope_depth),
+                      "primary preparation opens and seals one quiescent scope");
+            }
+            uint64_t prepared_calls = nvinfer_engine_provider_call_count();
+            CHECK(nvinfer_engine_prepare_primary(contexts[i].engine, TRUE),
+                  "preparation is idempotent");
+            CHECK(nvinfer_engine_provider_call_count() == prepared_calls,
+                  "repeated preparation performs no warm runs");
             contexts[i].surface->numFilled = 1;
             CHECK(NvBufSurfaceMemSet(contexts[i].surface, 0, 0, 30 + 60 * i) == 0,
                   "different numerical inputs per context");
@@ -386,6 +477,9 @@ static void test_independent_contexts_preserve_numerical_outputs(gboolean mixed_
         }
     }
     if (ready) {
+        gint prepared_captures = g_atomic_int_get(&capture_calls);
+        gint prepared_replays = g_atomic_int_get(&replay_calls);
+        gint prepared_opens = g_atomic_int_get(&scope_opens);
         CHECK(isfinite(contexts[0].expected) && isfinite(contexts[1].expected) &&
                   fabsf(contexts[0].expected - contexts[1].expected) > 1e-5f,
               "distinct single-context numerical references");
@@ -405,6 +499,12 @@ static void test_independent_contexts_preserve_numerical_outputs(gboolean mixed_
               "concurrent batch accounting includes every provider call");
         CHECK(nvinfer_engine_last_input_device() == 1,
               "concurrent contexts keep device input accounting");
+        CHECK(g_atomic_int_get(&capture_calls) == prepared_captures &&
+                  g_atomic_int_get(&scope_opens) == prepared_opens,
+              "workers never admit or create late capture");
+        if (graph_requested())
+            CHECK(g_atomic_int_get(&replay_calls) >= prepared_replays + 64,
+                  "worker numerical inference uses prepared graphs for all calls");
     }
     for (guint i = 0; i < 2; i++) {
         if (contexts[i].surface)
@@ -413,6 +513,50 @@ static void test_independent_contexts_preserve_numerical_outputs(gboolean mixed_
     }
     g_cond_clear(&gate.cond);
     g_mutex_clear(&gate.lock);
+}
+
+static void test_graph_startup_failure_seals_capture(void)
+{
+    if (!graph_requested()) {
+        /* Not at the start of a line: CTest's "^SKIP" pattern would otherwise
+         * report the whole default run as skipped. */
+        printf("graph startup sealing: SKIP, needs MAINSTREAM_MIGRAPHX_GRAPH=1 "
+               "(CTest nvinfer_migraphx_device_graph)\n");
+        return;
+    }
+    NvInferEngine *engine = open_tiny_with_meta(TRUE);
+    if (!engine)
+        return;
+    gint opens = g_atomic_int_get(&scope_opens), closes = g_atomic_int_get(&scope_closes);
+    last_scope_context = NULL;
+    reject_startup_runs = TRUE;
+    CHECK(!nvinfer_engine_prepare_primary(engine, TRUE), "failed startup inference propagates");
+    reject_startup_runs = FALSE;
+    CHECK(g_atomic_int_get(&scope_opens) == opens + 1 &&
+              g_atomic_int_get(&scope_closes) == closes + 1 && !g_atomic_int_get(&scope_depth),
+          "failed primary warm-up still seals its startup scope");
+    CHECK(last_scope_context &&
+              __real_mgx_graph_capture_scope(last_scope_context, 1) == NV_PROV_ERR_BAD_ARG,
+          "failed startup cannot reopen capture admission");
+    CHECK(nvinfer_engine_prepare_primary(engine, TRUE),
+          "ordinary preparation can retry after failure");
+    CHECK(g_atomic_int_get(&scope_opens) == opens + 1,
+          "preparation retry keeps capture admission sealed");
+    nvinfer_engine_close(engine);
+    engine = open_tiny_with_meta(TRUE);
+    if (!engine)
+        return;
+    opens = g_atomic_int_get(&scope_opens);
+    gint captures = g_atomic_int_get(&capture_calls);
+    last_scope_context = NULL;
+    CHECK(nvinfer_engine_prepare_primary(engine, FALSE),
+          "engine created during streaming prepares through ordinary execution");
+    CHECK(g_atomic_int_get(&scope_opens) == opens && g_atomic_int_get(&capture_calls) == captures,
+          "dynamic preparation never admits or creates graph capture");
+    CHECK(last_scope_context &&
+              __real_mgx_graph_capture_scope(last_scope_context, 1) == NV_PROV_ERR_BAD_ARG,
+          "dynamic preparation permanently seals capture admission");
+    nvinfer_engine_close(engine);
 }
 
 /* A timeout or EOS may leave fewer eligible samples than the fixed capacity.
@@ -822,7 +966,7 @@ static void test_large_config_chunks_at_safe_capacity(void)
         nvinfer_engine_close(reference);
         return;
     }
-    CHECK(nvinfer_engine_prepare_primary(eng), "prepare conservative capacity-four program");
+    CHECK(nvinfer_engine_prepare_primary(eng, TRUE), "prepare conservative capacity-four program");
     void *hip = dlopen("libamdhip64.so", RTLD_NOW | RTLD_LOCAL);
     int (*copy)(void *, const void *, size_t, int) = hip ? dlsym(hip, "hipMemcpy") : NULL;
     CHECK(copy, "HIP tensor metadata readback");
@@ -1568,6 +1712,7 @@ int main(int argc, char **argv)
     test_independent_contexts_preserve_numerical_outputs(FALSE, 1);
     test_independent_contexts_preserve_numerical_outputs(TRUE, 1);
     test_independent_contexts_preserve_numerical_outputs(FALSE, 8);
+    test_graph_startup_failure_seals_capture();
     test_custom_parser_partial_primary_batches();
     test_batch_that_does_not_fit_is_not_overlapped();
     test_large_config_chunks_at_safe_capacity();

@@ -68,7 +68,9 @@ gboolean nvinfer_engine_primary_batch_supported(NvInferEngine *e, NvBufSurface *
 gboolean nvinfer_engine_primary_batch_eligible(NvInferEngine *e, NvDsBatchMeta *batch,
                                                NvBufSurface *surf);
 guint nvinfer_engine_primary_capacity(const NvInferEngine *e);
-gboolean nvinfer_engine_prepare_primary(NvInferEngine *e);
+/* Capture startup requires quiescence of all other HIP work. Dynamic reload
+ * and preparation after worker admission must pass FALSE. */
+gboolean nvinfer_engine_prepare_primary(NvInferEngine *e, gboolean capture_startup);
 /* Only UNSUPPORTED permits a caller to retry through the legacy path: it is
  * returned when the path does not apply, and for any chunk failure that occurs
  * before metadata could have been attached to a frame of this batch. FAILED

@@ -79,12 +79,20 @@ else()
 endif()
 
 add_executable(test_nvinfer_migraphx_device test_nvinfer_migraphx_device.c)
+target_link_options(test_nvinfer_migraphx_device PRIVATE -Wl,--wrap=dlsym
+    -Wl,--wrap=mgx_graph_capture_scope -Wl,--wrap=provider_run)
 target_link_libraries(test_nvinfer_migraphx_device PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_nvinfer_migraphx_device PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(test_nvinfer_migraphx_device
                            PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
 add_test(NAME nvinfer_migraphx_device COMMAND test_nvinfer_migraphx_device)
 set_tests_properties(nvinfer_migraphx_device PROPERTIES TIMEOUT 600 SKIP_REGULAR_EXPRESSION "^SKIP")
+# Same binary with graph capture requested: only this registration runs the
+# startup-capture, sealing and replay assertions.
+add_test(NAME nvinfer_migraphx_device_graph COMMAND test_nvinfer_migraphx_device)
+set_tests_properties(
+    nvinfer_migraphx_device_graph PROPERTIES TIMEOUT 600 ENVIRONMENT "MAINSTREAM_MIGRAPHX_GRAPH=1"
+                                             SKIP_REGULAR_EXPRESSION "^SKIP")
 
 add_executable(test_nvinfer_int8 test_nvinfer_int8.c)
 target_link_libraries(test_nvinfer_int8 PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})

@@ -8,6 +8,15 @@
  * libmigraphx_c or the ONNX is absent (CPU CI). process-mode=2 crops
  * NvDsObjectMeta ROIs on CPU and attaches NvDsClassifierMeta. No TensorRT,
  * no libnvdsgst_inferbase, no invented config keys.
+ *
+ * Environment: MAINSTREAM_MIGRAPHX_GRAPH=1 (opt-in, default off) captures a
+ * HIP graph for the primary model while the element starts (READY->PAUSED)
+ * and replays it while streaming. Capture is only safe while no other HIP
+ * work runs in the process, and the element cannot check that. The
+ * application must start every nvinfer before any pipeline in the process
+ * streams, and must not restart one nvinfer, add another, or start a second
+ * pipeline while other elements are doing HIP work. A model reloaded while
+ * streaming is never captured and runs without graph replay.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -237,9 +246,11 @@ static void stop_primary_overlap(GstNvInfer *self)
     g_clear_pointer(&self->overlap_pending, g_free);
 }
 
-/* Called for the first device-resident buffer, not at start(): a pipeline that
- * only ever delivers host memory never opens or warms the second engine. */
-static void start_primary_overlap(GstNvInfer *self)
+/* Without graph capture this runs for the first device-resident buffer, not at
+ * start(): a pipeline that only ever delivers host memory never opens or warms
+ * the second engine. Graph capture needs quiescent startup, so with
+ * MAINSTREAM_MIGRAPHX_GRAPH=1 start() calls it with capture_startup TRUE. */
+static void start_primary_overlap(GstNvInfer *self, gboolean capture_startup)
 {
     /* Keep a diagnostic control for comparisons with the same model/batch and
      * the synchronous primary path, without changing output metadata work. */
@@ -253,11 +264,11 @@ static void start_primary_overlap(GstNvInfer *self)
         !nvinfer_engine_ready(self->engine))
         return;
     g_atomic_int_set(&self->overlap_error_posted, 0);
-    if (!nvinfer_engine_prepare_primary(self->engine))
+    if (!nvinfer_engine_prepare_primary(self->engine, capture_startup))
         return;
     self->overlap_engine = nvinfer_engine_open(&self->cfg);
     if (!nvinfer_engine_ready(self->overlap_engine) ||
-        !nvinfer_engine_prepare_primary(self->overlap_engine)) {
+        !nvinfer_engine_prepare_primary(self->overlap_engine, capture_startup)) {
         nvinfer_engine_close(self->overlap_engine);
         self->overlap_engine = NULL;
         return;
@@ -614,8 +625,13 @@ static void reopen_engine(GstNvInfer *self)
         self->dummy_warned = TRUE;
     }
     log_compile_backend(self);
-    if (GST_STATE(GST_ELEMENT(self)) >= GST_STATE_PAUSED)
+    if (GST_STATE(GST_ELEMENT(self)) >= GST_STATE_PAUSED) {
+        if (self->engine && g_strcmp0(g_getenv("MAINSTREAM_MIGRAPHX_GRAPH"), "1") == 0)
+            GST_INFO_OBJECT(self, "model reloaded while streaming: graph capture is admitted "
+                                  "only at element start, so MAINSTREAM_MIGRAPHX_GRAPH replay "
+                                  "is off for this model until the element restarts");
         start_async_worker(self);
+    }
 }
 
 static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *value,
@@ -835,7 +851,15 @@ static gboolean gst_nvinfer_start(GstBaseTransform *trans)
     self->skip_left = 0;
     self->buffer_index = 0;
     clear_object_history(self);
+    /* Every start is treated as quiescent and nothing here verifies it; see
+     * the MAINSTREAM_MIGRAPHX_GRAPH note at the top of this file. */
+    if (g_strcmp0(g_getenv("MAINSTREAM_MIGRAPHX_GRAPH"), "1") == 0 && self->engine)
+        (void)nvinfer_engine_prepare_primary(self->engine, TRUE);
     start_async_worker(self);
+    /* Graph capture is an explicit opt-in and must happen before streaming
+     * admits other HIP work, so that mode opens both contexts here. */
+    if (g_strcmp0(g_getenv("MAINSTREAM_MIGRAPHX_GRAPH"), "1") == 0)
+        start_primary_overlap(self, TRUE);
     return TRUE;
 }
 
@@ -966,7 +990,7 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
     surf = gst_nvinfer_peek_surface(buf);
     if (!self->primary_overlap && !self->overlap_tried && surf &&
         surf->memType == NVBUF_MEM_CUDA_DEVICE) {
-        start_primary_overlap(self);
+        start_primary_overlap(self, FALSE);
         self->overlap_tried = TRUE;
     }
     /* buf is already writable here: this element is in-place and not

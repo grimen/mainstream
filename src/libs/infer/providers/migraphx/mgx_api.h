@@ -50,6 +50,10 @@ typedef struct MgxAsyncApi {
 int mgx_program_run_sync(void **out, void *prog, void *params, void *stream,
                          const MgxAsyncApi *api);
 void mgx_set_api(const MgxApi *api);
+/* Ordinary runs a program must complete inside an open capture scope before
+ * its next run captures the graph. A startup caller that wants a graph before
+ * it closes the scope therefore runs this many times plus once more. */
+#define MGX_GRAPH_WARM_RUNS 2u
 /* Private startup integration. Caller guarantees other HIP work is quiescent
  * while enabled. Closing admission permits replay, but never new capture. */
 __attribute__((visibility("hidden"))) ProviderStatus
