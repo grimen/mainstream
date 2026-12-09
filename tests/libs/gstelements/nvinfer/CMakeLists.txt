@@ -79,6 +79,10 @@ else()
 endif()
 
 add_executable(test_nvinfer_migraphx_device test_nvinfer_migraphx_device.c)
+if(TARGET gstelements_nvinfer_hip)
+    target_link_options(test_nvinfer_migraphx_device PRIVATE -Wl,--wrap=hipMemcpy)
+    target_compile_definitions(test_nvinfer_migraphx_device PRIVATE MAINSTREAM_TEST_WRAP_HIP=1)
+endif()
 target_link_options(test_nvinfer_migraphx_device PRIVATE -Wl,--wrap=dlsym
     -Wl,--wrap=mgx_graph_capture_scope -Wl,--wrap=provider_run)
 target_link_libraries(test_nvinfer_migraphx_device PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})

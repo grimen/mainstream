@@ -13,11 +13,16 @@
 #include <dlfcn.h>
 #include <cmath>
 #include <cstdlib>
+#include <mutex>
 #include <string.h>
 
 #include <gst/gst.h>
 
 #include <vector>
+
+/* External callbacks may use shared parser state. Layer construction, output
+ * staging and metadata processing remain independently owned by each engine. */
+static std::mutex bbox_callback_mutex;
 
 gboolean nvinfer_custom_parser_open(const char *lib_path, const char *func_name, void **handle,
                                     void **func)
@@ -129,6 +134,7 @@ gboolean nvinfer_custom_parse_bbox(void *func, const NvInferHostLayer *host, int
     det.perClassPostclusterThreshold.assign(ncls, 0.f);
 
     try {
+        std::lock_guard<std::mutex> callback_lock(bbox_callback_mutex);
         ok = parse(layers, net, det, objs);
     }
     catch (...) {

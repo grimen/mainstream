@@ -53,8 +53,6 @@
 #include <hip/hip_runtime_api.h>
 #endif
 
-static GMutex custom_parse_lock;
-
 typedef enum {
     PRIMARY_PREPROC,
     PRIMARY_PREPROC_WAIT,
@@ -850,16 +848,21 @@ void nvinfer_engine_bind_tensor_transform(NvInferEngine *e, float scale_x, float
 
 static int ev_arm;
 static GString *ev_boxes;
+/* Engines attach detections from independent threads, so the shared diagnostic
+ * box list has its own lock. It is taken only while evidence is armed. */
+static GMutex ev_lock;
 
 void nvinfer_evidence_arm_boxes(gboolean on)
 {
-    ev_arm = on ? 1 : 0;
-    if (!on)
-        return;
-    if (!ev_boxes)
-        ev_boxes = g_string_new("");
-    else
-        g_string_truncate(ev_boxes, 0);
+    g_mutex_lock(&ev_lock);
+    g_atomic_int_set(&ev_arm, on ? 1 : 0);
+    if (on) {
+        if (!ev_boxes)
+            ev_boxes = g_string_new("");
+        else
+            g_string_truncate(ev_boxes, 0);
+    }
+    g_mutex_unlock(&ev_lock);
 }
 
 static void evidence_line(const char *line)
@@ -923,6 +926,7 @@ void nvinfer_engine_note_preprocess_consumption(const float *tensor, int device,
         snprintf(piece, sizeof piece, "%s%d", i ? ";" : "", shape[i]);
         g_strlcat(shape_s, piece, sizeof shape_s);
     }
+    g_mutex_lock(&ev_lock);
     boxes = ev_boxes && ev_boxes->len ? ev_boxes->str : "";
     snprintf(line, sizeof line,
              "{\"kind\":\"consumed\",\"gie_id\":%u,\"input_tensor_meta\":%d,\"tensor_name\":\"%s\","
@@ -931,6 +935,7 @@ void nvinfer_engine_note_preprocess_consumption(const float *tensor, int device,
              gie_id, input_tensor_meta ? 1 : 0, tensor_name ? tensor_name : "", shape_s, source_id,
              frame_num, pts, roi_left, roi_top, roi_width, roi_height, (unsigned long long)hash,
              boxes);
+    g_mutex_unlock(&ev_lock);
     evidence_line(line);
 }
 
@@ -1630,13 +1635,18 @@ static NvDsObjectMeta *attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBa
     obj->text_params.font_params.font_color.blue = 1;
     obj->text_params.font_params.font_color.alpha = 1;
     nvds_add_obj_meta_to_frame(frame, obj, e->active_parent);
-    if (ev_arm && ev_boxes && frame) {
-        if (ev_boxes->len)
-            g_string_append_c(ev_boxes, ',');
-        g_string_append_printf(ev_boxes,
-                               "{\"source_id\":%u,\"class_id\":%d,\"confidence\":%.4f,"
-                               "\"left\":%.2f,\"top\":%.2f,\"width\":%.2f,\"height\":%.2f}",
-                               frame->source_id, d.cls, d.conf, d.left, d.top, d.width, d.height);
+    if (g_atomic_int_get(&ev_arm) && frame) {
+        g_mutex_lock(&ev_lock);
+        if (ev_arm && ev_boxes) {
+            if (ev_boxes->len)
+                g_string_append_c(ev_boxes, ',');
+            g_string_append_printf(ev_boxes,
+                                   "{\"source_id\":%u,\"class_id\":%d,\"confidence\":%.4f,"
+                                   "\"left\":%.2f,\"top\":%.2f,\"width\":%.2f,\"height\":%.2f}",
+                                   frame->source_id, d.cls, d.conf, d.left, d.top, d.width,
+                                   d.height);
+        }
+        g_mutex_unlock(&ev_lock);
     }
     return obj;
 }
@@ -1935,9 +1945,8 @@ static void net_to_frame(const NvInferEngine *e, int frame_w, int frame_h, float
 /* Custom parser output → pre-cluster filter → cluster (network pixels) →
  * frame pixels → attach. When custom-lib is set this replaces built-in YOLO
  * decode (never silent fallback). Missing symbol is GST_ERROR + skip attach. */
-static void parse_custom_unlocked(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out,
-                                  int frame_w, int frame_h, NvDsFrameMeta *frame,
-                                  NvDsBatchMeta *batch)
+static void parse_custom(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out, int frame_w,
+                         int frame_h, NvDsFrameMeta *frame, NvDsBatchMeta *batch)
 {
     NvInferHostLayer *layers = NULL;
     void **holds = NULL;
@@ -2000,14 +2009,6 @@ static void parse_custom_unlocked(NvInferEngine *e, const ProviderTensor *outs, 
     }
     g_free(holds);
     g_free(layers);
-}
-
-static void parse_custom(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out, int frame_w,
-                         int frame_h, NvDsFrameMeta *frame, NvDsBatchMeta *batch)
-{
-    g_mutex_lock(&custom_parse_lock);
-    parse_custom_unlocked(e, outs, n_out, frame_w, frame_h, frame, batch);
-    g_mutex_unlock(&custom_parse_lock);
 }
 
 static void parse_classifier(NvInferEngine *e, const float *out, size_t n, NvDsFrameMeta *frame,

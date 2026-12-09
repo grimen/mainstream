@@ -24,6 +24,11 @@ static int classifier_gate_release_through = INT_MAX;
 static int classifier_gate_entered;
 static int classifier_gate_completed;
 static int detection_class_id = NVINFER_TEST_PARSE_CLASS_ID;
+static void (*bbox_hook)(int);
+extern "C" void NvDsInferTestBboxHook(void (*hook)(int))
+{
+    bbox_hook = hook;
+}
 extern "C" void NvDsInferTestDetectionClass(int class_id)
 {
     detection_class_id = class_id;
@@ -78,6 +83,8 @@ extern "C" bool NvDsInferParseCustomTest(std::vector<NvDsInferLayerInfo> const &
                                          NvDsInferParseDetectionParams const &detectionParams,
                                          std::vector<NvDsInferObjectDetectionInfo> &objectList)
 {
+    if (bbox_hook)
+        bbox_hook(1);
     (void)outputLayersInfo;
     (void)networkInfo;
     (void)detectionParams;
@@ -89,6 +96,8 @@ extern "C" bool NvDsInferParseCustomTest(std::vector<NvDsInferLayerInfo> const &
     o.height = NVINFER_TEST_PARSE_HEIGHT;
     o.detectionConfidence = NVINFER_TEST_PARSE_CONF;
     objectList.push_back(o);
+    if (bbox_hook)
+        bbox_hook(0);
     return true;
 }
 

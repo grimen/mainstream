@@ -27,6 +27,7 @@
 #include "nvdsmeta.h"
 #include "provider.h"
 #include "mgx_api.h"
+#include "nvinfer_test_parse_expect.h"
 
 #ifndef NVINFER_REPO_ROOT
 #define NVINFER_REPO_ROOT "."
@@ -101,6 +102,10 @@ ProviderStatus __wrap_mgx_graph_capture_scope(ProviderCtx *ctx, int enabled)
     return status;
 }
 
+#ifdef MAINSTREAM_TEST_WRAP_HIP
+static void parser_note_provider_outputs(const ProviderTensor *outputs, int32_t count);
+#endif
+
 ProviderStatus __wrap_provider_run(ProviderCtx *ctx, ProviderProgram *prog,
                                    const ProviderTensor *in, int32_t n_in, ProviderTensor **out,
                                    int32_t *n_out)
@@ -110,13 +115,136 @@ ProviderStatus __wrap_provider_run(ProviderCtx *ctx, ProviderProgram *prog,
         *n_out = 0;
         return NV_PROV_ERR_RUN;
     }
-    return __real_provider_run(ctx, prog, in, n_in, out, n_out);
+    ProviderStatus status = __real_provider_run(ctx, prog, in, n_in, out, n_out);
+#ifdef MAINSTREAM_TEST_WRAP_HIP
+    if (status == NV_PROV_OK)
+        parser_note_provider_outputs(*out, *n_out);
+#endif
+    return status;
 }
 
 static gboolean graph_requested(void)
 {
     return g_strcmp0(g_getenv("MAINSTREAM_MIGRAPHX_GRAPH"), "1") == 0;
 }
+
+#ifdef MAINSTREAM_TEST_WRAP_HIP
+#define PARSER_GATE_OUTPUTS 8
+
+typedef struct {
+    GMutex lock;
+    GCond cond;
+    gboolean first_entered, second_staged, release_first;
+    guint entries, active, peak;
+    /* Device outputs of the second context's inference that still await readback. */
+    const void *second_outputs[PARSER_GATE_OUTPUTS];
+    guint second_pending;
+    gboolean second_inferred;
+} ParserGate;
+
+static ParserGate *parser_gate;
+static GPrivate parser_worker = G_PRIVATE_INIT(NULL);
+int __real_hipMemcpy(void *dst, const void *src, size_t bytes, int kind);
+
+/* Remember which device tensors the second context's inference produced, so
+ * that only their readback counts as output staging. Device-to-host copies made
+ * before inference returns (host preprocessing, diagnostics) never qualify. */
+static void parser_note_provider_outputs(const ProviderTensor *outputs, int32_t count)
+{
+    ParserGate *gate = parser_gate;
+    if (!gate || GPOINTER_TO_INT(g_private_get(&parser_worker)) != 2)
+        return;
+    g_mutex_lock(&gate->lock);
+    gate->second_inferred = TRUE;
+    gate->second_pending = 0;
+    for (int32_t i = 0; outputs && i < count; i++) {
+        if (!outputs[i].device || !outputs[i].ptr)
+            continue;
+        if (gate->second_pending < PARSER_GATE_OUTPUTS)
+            gate->second_outputs[gate->second_pending] = outputs[i].ptr;
+        gate->second_pending++;
+    }
+    g_mutex_unlock(&gate->lock);
+}
+
+int __wrap_hipMemcpy(void *dst, const void *src, size_t bytes, int kind)
+{
+    int status = __real_hipMemcpy(dst, src, bytes, kind);
+    ParserGate *gate = parser_gate;
+    if (!status && kind == 2 && bytes && gate &&
+        GPOINTER_TO_INT(g_private_get(&parser_worker)) == 2) {
+        g_mutex_lock(&gate->lock);
+        guint tracked = MIN(gate->second_pending, (guint)PARSER_GATE_OUTPUTS);
+        for (guint i = 0; i < tracked; i++) {
+            if (gate->second_outputs[i] != src)
+                continue;
+            gate->second_outputs[i] = gate->second_outputs[tracked - 1];
+            gate->second_pending--;
+            /* Staged once every device output of that inference is on the host. */
+            if (!gate->second_pending) {
+                gate->second_staged = TRUE;
+                g_cond_broadcast(&gate->cond);
+            }
+            break;
+        }
+        g_mutex_unlock(&gate->lock);
+    }
+    return status;
+}
+
+/* Kernel id of the calling thread, 0 when proc(5) is unavailable. */
+static gint parser_thread_id(void)
+{
+    gint tid = 0;
+    FILE *file = fopen("/proc/thread-self/stat", "r");
+    if (!file)
+        return 0;
+    if (fscanf(file, "%d", &tid) != 1)
+        tid = 0;
+    fclose(file);
+    return tid;
+}
+
+/* Scheduler state of one thread of this process, from proc(5): 'R' while it is
+ * running or runnable, 'S' or 'D' while it is blocked, 0 once it has exited. */
+static char parser_thread_state(gint tid)
+{
+    char path[64], line[256], state = 0;
+    snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
+    FILE *file = fopen(path, "r");
+    if (!file)
+        return 0;
+    if (fgets(line, sizeof line, file)) {
+        const char *name_end = strrchr(line, ')');
+        if (name_end && name_end[1] == ' ')
+            state = name_end[2];
+    }
+    fclose(file);
+    return state;
+}
+
+static void parser_callback_hook(int entering)
+{
+    ParserGate *gate = parser_gate;
+    g_mutex_lock(&gate->lock);
+    if (entering) {
+        gate->entries++;
+        gate->active++;
+        gate->peak = MAX(gate->peak, gate->active);
+        if (gate->entries == 1) {
+            gate->first_entered = TRUE;
+            g_cond_broadcast(&gate->cond);
+            while (!gate->release_first)
+                g_cond_wait(&gate->cond, &gate->lock);
+        }
+    }
+    else {
+        gate->active--;
+    }
+    g_cond_broadcast(&gate->cond);
+    g_mutex_unlock(&gate->lock);
+}
+#endif
 
 static int file_exists(const char *p)
 {
@@ -558,6 +686,156 @@ static void test_graph_startup_failure_seals_capture(void)
           "dynamic preparation permanently seals capture admission");
     nvinfer_engine_close(engine);
 }
+
+#ifdef MAINSTREAM_TEST_WRAP_HIP
+typedef struct {
+    NvInferEngine *engine;
+    NvBufSurface *surface;
+    gint worker;
+    gint tid;
+} ParserContext;
+
+static gpointer infer_parser_context(gpointer data)
+{
+    ParserContext *context = data;
+    g_private_set(&parser_worker, GINT_TO_POINTER(context->worker));
+    g_atomic_int_set(&context->tid, parser_thread_id());
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    frame->batch_id = 0;
+    frame->source_id = (guint)context->worker;
+    frame->source_frame_width = frame->source_frame_height = 64;
+    nvds_add_frame_meta_to_batch(batch, frame);
+    CHECK(check_primary_batch(context->engine, batch, context->surface),
+          "independent custom parser inference completes");
+    CHECK(g_list_length(frame->obj_meta_list) == 1, "each parser context owns one detection");
+    if (frame->obj_meta_list) {
+        NvDsObjectMeta *object = frame->obj_meta_list->data;
+        CHECK(object && object->class_id == (gint)NVINFER_TEST_PARSE_CLASS_ID &&
+                  fabsf(object->confidence - NVINFER_TEST_PARSE_CONF) < 1e-5f &&
+                  fabsf(object->rect_params.left - NVINFER_TEST_PARSE_LEFT) < 1e-5f &&
+                  fabsf(object->rect_params.top - NVINFER_TEST_PARSE_TOP) < 1e-5f &&
+                  fabsf(object->rect_params.width - NVINFER_TEST_PARSE_WIDTH) < 1e-5f &&
+                  fabsf(object->rect_params.height - NVINFER_TEST_PARSE_HEIGHT) < 1e-5f,
+              "serialized parser callbacks preserve class, confidence and coordinates");
+    }
+    nvds_destroy_batch_meta(batch);
+    g_private_set(&parser_worker, NULL);
+    return NULL;
+}
+
+static void test_output_staging_outside_parser_callback_lock(void)
+{
+    void *fixture = dlopen(NVINFER_TEST_PARSE_LIB, RTLD_NOW | RTLD_LOCAL);
+    void (*set_hook)(void (*)(int)) = fixture ? dlsym(fixture, "NvDsInferTestBboxHook") : NULL;
+    CHECK(set_hook, "load controlled bbox callback observer");
+    if (!set_hook) {
+        if (fixture)
+            dlclose(fixture);
+        return;
+    }
+    ParserGate gate = {0};
+    g_mutex_init(&gate.lock);
+    g_cond_init(&gate.cond);
+    ParserContext contexts[2] = {{0}, {0}};
+    gboolean ready = TRUE;
+    for (guint i = 0; i < 2; i++) {
+        NvInferCfg cfg;
+        nvinfer_cfg_init(&cfg);
+        snprintf(cfg.onnx_file, sizeof cfg.onnx_file, "%s/tests/models/tiny_conv.onnx",
+                 NVINFER_REPO_ROOT);
+        g_strlcpy(cfg.custom_lib_path, NVINFER_TEST_PARSE_LIB, sizeof cfg.custom_lib_path);
+        g_strlcpy(cfg.parse_bbox_func_name, NVINFER_TEST_PARSE_FUNC_NAME,
+                  sizeof cfg.parse_bbox_func_name);
+        cfg.network_type = 0;
+        cfg.num_classes = 80;
+        cfg.cluster_mode = 4;
+        cfg.process_mode = 1;
+        cfg.batch_size = 1;
+        cfg.infer_c = 3;
+        cfg.infer_h = cfg.infer_w = 64;
+        cfg.net_scale = 1.f;
+        contexts[i].engine = nvinfer_engine_open(&cfg);
+        CHECK(contexts[i].engine && nvinfer_engine_ready(contexts[i].engine),
+              "custom parser context opens a real engine");
+        contexts[i].worker = (gint)i + 1;
+        NvBufSurfaceCreateParams params = {0};
+        params.width = params.height = 64;
+        params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+        params.layout = NVBUF_LAYOUT_PITCH;
+        params.memType = NVBUF_MEM_CUDA_DEVICE;
+        CHECK(NvBufSurfaceCreate(&contexts[i].surface, 1, &params) == 0,
+              "create independent parser surface");
+        ready = ready && contexts[i].engine && nvinfer_engine_ready(contexts[i].engine) &&
+                contexts[i].surface;
+        if (contexts[i].engine && contexts[i].surface) {
+            CHECK(nvinfer_engine_prepare_primary(contexts[i].engine, TRUE),
+                  "prepare parser contexts before concurrent work");
+            contexts[i].surface->numFilled = 1;
+            CHECK(NvBufSurfaceMemSet(contexts[i].surface, 0, 0, 30 + 60 * i) == 0 &&
+                      NvBufSurfaceMemSet(contexts[i].surface, 0, 1, 128) == 0,
+                  "initialize independent parser inputs");
+        }
+    }
+    CHECK(ready, "both parser contexts are ready for the concurrent gate");
+    if (ready) {
+        parser_gate = &gate;
+        set_hook(parser_callback_hook);
+        GThread *first = g_thread_new("parser-first", infer_parser_context, &contexts[0]);
+        g_mutex_lock(&gate.lock);
+        gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+        while (!gate.first_entered && g_cond_wait_until(&gate.cond, &gate.lock, deadline)) {
+        }
+        CHECK(gate.first_entered, "first external parser callback is held");
+        g_mutex_unlock(&gate.lock);
+        GThread *second = g_thread_new("parser-second", infer_parser_context, &contexts[1]);
+        g_mutex_lock(&gate.lock);
+        deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+        while (!gate.second_staged && g_cond_wait_until(&gate.cond, &gate.lock, deadline)) {
+        }
+        CHECK(gate.second_inferred, "second context infers while another callback is held");
+        CHECK(gate.second_staged, "independent output D2H finishes while another callback is held");
+        /* A context that is merely slow must not pass for one that waits: keep
+         * the first callback held until the second thread has stayed blocked
+         * for the whole window without entering its own callback. */
+        gint second_tid = g_atomic_int_get(&contexts[1].tid);
+        gint64 blocked_since = 0;
+        gboolean second_blocked = FALSE;
+        deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+        while (gate.entries < 2 && !second_blocked && g_get_monotonic_time() < deadline) {
+            g_cond_wait_until(&gate.cond, &gate.lock, g_get_monotonic_time() + 5000);
+            gint64 now = g_get_monotonic_time();
+            char state = second_tid ? parser_thread_state(second_tid) : 0;
+            if (state != 'S' && state != 'D')
+                blocked_since = 0;
+            else if (!blocked_since)
+                blocked_since = now;
+            else
+                second_blocked = now - blocked_since >= 150000;
+        }
+        CHECK(gate.entries == 1, "second external callback waits for the serialized parser");
+        CHECK(second_blocked, "second context blocks at the serialized callback while it waits");
+        gate.release_first = TRUE;
+        g_cond_broadcast(&gate.cond);
+        g_mutex_unlock(&gate.lock);
+        g_thread_join(first);
+        g_thread_join(second);
+        CHECK(gate.entries == 2 && gate.peak == 1 && gate.active == 0,
+              "external parser callbacks never overlap");
+        set_hook(NULL);
+        parser_gate = NULL;
+    }
+    for (guint i = 0; i < 2; i++) {
+        if (contexts[i].surface)
+            NvBufSurfaceDestroy(contexts[i].surface);
+        nvinfer_engine_close(contexts[i].engine);
+    }
+    g_cond_clear(&gate.cond);
+    g_mutex_clear(&gate.lock);
+    dlclose(fixture);
+}
+#endif
+
 
 /* A timeout or EOS may leave fewer eligible samples than the fixed capacity.
  * The custom bbox parser must be given each actual frame's own output sample,
@@ -1713,6 +1991,9 @@ int main(int argc, char **argv)
     test_independent_contexts_preserve_numerical_outputs(TRUE, 1);
     test_independent_contexts_preserve_numerical_outputs(FALSE, 8);
     test_graph_startup_failure_seals_capture();
+#ifdef MAINSTREAM_TEST_WRAP_HIP
+    test_output_staging_outside_parser_callback_lock();
+#endif
     test_custom_parser_partial_primary_batches();
     test_batch_that_does_not_fit_is_not_overlapped();
     test_large_config_chunks_at_safe_capacity();
