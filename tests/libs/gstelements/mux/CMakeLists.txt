@@ -103,3 +103,36 @@ if(TARGET gstelements_mux_hip)
 endif()
 add_test(NAME nvstreammux_adaptive_sync COMMAND test_nvstreammux_adaptive_sync)
 set_tests_properties(nvstreammux_adaptive_sync PROPERTIES TIMEOUT 120)
+
+# #1000: bounded stream ordering, not a performance assertion.
+if(TARGET gstelements_mux_hip AND TARGET gstelements_nvinfer_hip)
+    if(NOT CMAKE_HIP_COMPILER AND EXISTS /opt/rocm/lib/llvm/bin/clang++)
+        set(CMAKE_HIP_COMPILER /opt/rocm/lib/llvm/bin/clang++)
+    endif()
+    if(NOT CMAKE_HIP_ARCHITECTURES)
+        set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
+    endif()
+    enable_language(HIP)
+    list(APPEND CMAKE_PREFIX_PATH "/opt/rocm")
+    find_package(hip REQUIRED)
+    set_source_files_properties(stream_wait_kernels.cu PROPERTIES LANGUAGE HIP)
+    add_library(test_stream_wait_kernels OBJECT stream_wait_kernels.cu)
+    target_link_libraries(test_stream_wait_kernels PRIVATE hip::device)
+    target_compile_options(test_stream_wait_kernels PRIVATE -Wall -Wextra -Werror)
+    set_target_properties(test_stream_wait_kernels PROPERTIES
+        HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    add_executable(test_stream_waits test_stream_waits.cpp
+        $<TARGET_OBJECTS:test_stream_wait_kernels>)
+    target_include_directories(test_stream_waits PRIVATE
+        "${CMAKE_SOURCE_DIR}/libs/gstelements/mux"
+        "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer")
+    target_link_libraries(test_stream_waits PRIVATE gstelements_mux gstelements_nvinfer hip::host)
+    target_compile_options(test_stream_waits PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(test_stream_waits PRIVATE __HIP_PLATFORM_AMD__=1)
+    set_target_properties(test_stream_waits PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX
+        HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    add_test(NAME stream_waits COMMAND test_stream_waits)
+    # The skip exit status holds even when a library printed before the SKIP line.
+    set_tests_properties(stream_waits PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP"
+        SKIP_RETURN_CODE 77)
+endif()

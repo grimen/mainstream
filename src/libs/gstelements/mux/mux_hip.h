@@ -24,6 +24,9 @@ NvBufSurface *gst_nv_mux_buffer_device_surface(GstBuffer *buf);
 gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoInfo *in_info, NvBufSurface *dst,
                                       guint index, gboolean enable_padding,
                                       guint interpolation_method);
+/* Device composition submits to the HIP legacy default stream. Synchronous
+ * calls and the deferred completion helper finish those writes; unrelated
+ * nonblocking inference streams are not part of that completion contract. */
 gboolean gst_nv_mux_hip_compose_frame_async(GstBuffer *in, const GstVideoInfo *in_info,
                                             NvBufSurface *dst, guint index,
                                             gboolean enable_padding, guint interpolation_method);

@@ -368,15 +368,20 @@ static gboolean copy_or_scale_plane(const uint8_t *src, int spitch, int sw, int 
     if (sw == dw && sh == dh) {
         if ((size_t)spitch < row || (size_t)dpitch < row)
             return FALSE;
-        if (counted_memcpy2d(dst, (size_t)dpitch, src, (size_t)spitch, row, (size_t)sh, kind) ==
+        if (kind != hipMemcpyDeviceToDevice)
+            return counted_memcpy2d(dst, (size_t)dpitch, src, (size_t)spitch, row, (size_t)sh,
+                                    kind) == hipSuccess;
+        /* Device composition has one explicit completion boundary. Synchronous
+         * copy APIs would reintroduce a wait inside the deferred producer. */
+        if (hipMemcpy2DAsync(dst, (size_t)dpitch, src, (size_t)spitch, row, (size_t)sh, kind, 0) ==
             hipSuccess)
             return TRUE;
-        if (kind != hipMemcpyDeviceToDevice)
-            return FALSE;
         for (int y = 0; y < sh; y++) {
-            if (hipMemcpy(dst + (size_t)y * dpitch, src + (size_t)y * spitch, row,
-                          hipMemcpyDeviceToDevice) != hipSuccess)
+            if (hipMemcpyAsync(dst + (size_t)y * dpitch, src + (size_t)y * spitch, row, kind, 0) !=
+                hipSuccess) {
+                (void)hipStreamSynchronize(0);
                 return FALSE;
+            }
         }
         return TRUE;
     }
@@ -462,7 +467,7 @@ static gboolean launch_convert(void *const sptrs[3], const NvBufSurfaceParams *s
 static gboolean synchronize_composition(void)
 {
     __atomic_fetch_add(&g_batch_sync, 1, __ATOMIC_RELAXED);
-    return hipDeviceSynchronize() == hipSuccess;
+    return hipStreamSynchronize(0) == hipSuccess;
 }
 
 static gboolean compose_device(NvBufSurface *src, guint src_idx, NvBufSurface *dst, guint dst_idx,
@@ -498,8 +503,13 @@ static gboolean compose_device(NvBufSurface *src, guint src_idx, NvBufSurface *d
         int bpp = (int)ss->planeParams.bytesPerPix[p];
         if (bpp <= 0)
             bpp = 1;
-        if (!sptrs[p] || !dptrs[p])
+        /* Earlier planes of this frame may already be queued on stream 0.
+         * Drain them before reporting failure, so the caller can reuse or
+         * release source and destination as soon as it sees FALSE. */
+        if (!sptrs[p] || !dptrs[p]) {
+            (void)hipStreamSynchronize(0);
             return FALSE;
+        }
         gboolean ok =
             padding
                 ? launch_pad_plane((const uint8_t *)sptrs[p], (int)ss->planeParams.pitch[p],
@@ -513,8 +523,10 @@ static gboolean compose_device(NvBufSurface *src, guint src_idx, NvBufSurface *d
                                       (uint8_t *)dptrs[p], (int)ds->planeParams.pitch[p],
                                       (int)ds->planeParams.width[p], (int)ds->planeParams.height[p],
                                       bpp, hipMemcpyDeviceToDevice, (int)method);
-        if (!ok)
+        if (!ok) {
+            (void)hipStreamSynchronize(0);
             return FALSE;
+        }
     }
     return !synchronize || synchronize_composition();
 }

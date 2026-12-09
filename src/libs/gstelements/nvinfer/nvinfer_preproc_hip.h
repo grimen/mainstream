@@ -51,7 +51,9 @@ int nvinfer_preproc_hip_pointer_device(const void *ptr, int *gpu_id);
 /* NV12 (or device RGBA) ROI → CxHxW float on GPU. Letterbox uses maintain-aspect-ratio /
  * symmetric-padding (pad = 0.f). BT.601 limited YUV→RGB. 0 = ok, -1 = fail. */
 int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job);
-/* Device-source/device-destination variant: queue without a per-frame wait. */
+/* Device-source/device-destination variant: queue on the HIP legacy default
+ * stream without a per-frame wait. The completion helper finishes these writes
+ * without waiting on unrelated nonblocking inference streams. */
 int nvinfer_preproc_nv12_hip_async(const NvInferPreprocHipJob *job);
 int nvinfer_preproc_hip_synchronize(void);
 

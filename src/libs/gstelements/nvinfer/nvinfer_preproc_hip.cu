@@ -302,7 +302,7 @@ static int preproc_nv12_hip_ex(const NvInferPreprocHipJob *job, int synchronize)
                            job->off[1], job->off[2], job->bgr, job->gray, job->nhwc,
                            job->src_format, job->filter);
     }
-    if (synchronize && hipDeviceSynchronize() != hipSuccess)
+    if (synchronize && hipStreamSynchronize(0) != hipSuccess)
         goto fail;
     if (!job->dst_device) {
         if (hipMemcpy(job->dst, dd, dst_bytes, hipMemcpyDeviceToHost) != hipSuccess)
@@ -340,7 +340,7 @@ extern "C" int nvinfer_preproc_nv12_hip_async(const NvInferPreprocHipJob *job)
 
 extern "C" int nvinfer_preproc_hip_synchronize(void)
 {
-    return hipDeviceSynchronize() == hipSuccess ? 0 : -1;
+    return hipStreamSynchronize(0) == hipSuccess ? 0 : -1;
 }
 
 __global__ void subtract_mean_kernel(float *dst, const float *mean, int C, int H, int W, int nhwc)
