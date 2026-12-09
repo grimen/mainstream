@@ -593,7 +593,8 @@ static gboolean gst_nvvideoconvert_output_matches(GstNvVideoConvert *self,
            surface->gpuId == self->gpu_id && surface->memType == NVBUF_MEM_CUDA_DEVICE &&
            surface->surfaceList[0].width == (guint)GST_VIDEO_INFO_WIDTH(&self->out_info) &&
            surface->surfaceList[0].height == (guint)GST_VIDEO_INFO_HEIGHT(&self->out_info) &&
-           surface->surfaceList[0].colorFormat == format;
+           surface->surfaceList[0].colorFormat == format &&
+           (!self->out_dmabuf_caps || surface->surfaceList[0].bufferDesc != 0);
 }
 
 static gboolean gst_nvvideoconvert_output_is_pooled(GstNvVideoConvert *self,
@@ -653,6 +654,7 @@ static GstFlowReturn gst_nvvideoconvert_upload_device_output(GstNvVideoConvert *
     p.height = (uint32_t)GST_VIDEO_INFO_HEIGHT(&self->out_info);
     p.layout = NVBUF_LAYOUT_PITCH;
     p.memType = NVBUF_MEM_CUDA_DEVICE;
+    p.isContiguous = !self->out_dmabuf_caps;
     p.colorFormat = nv_fmt_from_gst(GST_VIDEO_INFO_FORMAT(&self->out_info));
     if (p.colorFormat == NVBUF_COLOR_FORMAT_INVALID)
         return GST_FLOW_ERROR;
@@ -693,6 +695,7 @@ static GstFlowReturn gst_nvvideoconvert_transform_device(GstNvVideoConvert *self
     p.height = (uint32_t)GST_VIDEO_INFO_HEIGHT(&self->out_info);
     p.layout = NVBUF_LAYOUT_PITCH;
     p.memType = NVBUF_MEM_CUDA_DEVICE;
+    p.isContiguous = !self->out_dmabuf_caps;
     p.colorFormat = nv_fmt_from_gst(GST_VIDEO_INFO_FORMAT(&self->out_info));
     if (p.colorFormat == NVBUF_COLOR_FORMAT_INVALID)
         return GST_FLOW_ERROR;

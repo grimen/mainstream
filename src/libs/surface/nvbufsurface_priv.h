@@ -19,6 +19,9 @@ typedef struct NvBufItem {
     bool device_only;
     bool imported_mmap;
     int imported_fd;
+    void *cpu_shadow[NVBUF_MAX_PLANES];
+    size_t cpu_shadow_cap[NVBUF_MAX_PLANES];
+    uint32_t cpu_shadow_flags[NVBUF_MAX_PLANES];
     int cpu_mapped;
     uint32_t cpu_plane_refs[NVBUF_MAX_PLANES];
     int dev_mapped;
@@ -44,6 +47,7 @@ typedef struct NvBufBatch {
 NvBufBatch *nvbuf_batch_from_pub(NvBufSurface *s);
 int nvbuf_surface_ref_internal(NvBufSurface *s);
 int nvbuf_surface_unique_internal(NvBufSurface *s);
+uint32_t nvbuf_surface_live_count(void);
 
 int nvbuf_format_planes(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h, uint32_t align,
                         NvBufSurfacePlaneParams *pp);

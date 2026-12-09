@@ -267,16 +267,10 @@ static void test_device_path_or_skip(void)
     }
     CHECK(s->memType == NVBUF_MEM_CUDA_DEVICE || s->memType == NVBUF_MEM_DEFAULT, "dGPU default");
     CHECK(s->surfaceList[0].layout == NVBUF_LAYOUT_PITCH, "PL (linear policy)");
-#ifdef HAVE_SURFACE_VA
     CHECK(NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_READ_WRITE) == 0, "cpu map device surf");
     CHECK(s->surfaceList[0].mappedAddr.addr[0] != NULL, "Y mmap");
     CHECK(NvBufSurfaceMemSet(s, 0, 0, 0x7E) == 0, "memset device");
     CHECK(((unsigned char *)s->surfaceList[0].mappedAddr.addr[0])[0] == 0x7E, "saw fill");
-#else
-    CHECK(NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_READ_WRITE) == -1,
-          "HIP-only device memory has no CPU map");
-    CHECK(s->surfaceList[0].mappedAddr.addr[0] == NULL, "no CPU pointer to device memory");
-#endif
     CHECK(NvBufSurfaceMapCudaBuffer(s, 0) == 0, "HIP acquire");
     CHECK(s->surfaceList[0].mappedAddr.cudaPtr != NULL, "cudaPtr");
     CHECK(NvBufSurfaceUnMapCudaBuffer(s, 0) == 0, "HIP release");
@@ -285,9 +279,7 @@ static void test_device_path_or_skip(void)
     CHECK(s->surfaceList[0].mappedAddr.cudaPtr != NULL, "NVMM alias exposes HIP pointer");
     CHECK(NvBufSurfaceUnMapNvmmBuffer(s, 0) == 0, "NVMM alias HIP release");
     CHECK(s->surfaceList[0].mappedAddr.cudaPtr == NULL, "cudaPtr cleared by NVMM release");
-#ifdef HAVE_SURFACE_VA
     CHECK(NvBufSurfaceUnMap(s, 0, -1) == 0, "unmap");
-#endif
     CHECK(NvBufSurfaceDestroy(s) == 0, "destroy device");
 }
 
@@ -366,6 +358,13 @@ static NvBufSurface *make_device_surf(NvBufSurfaceColorFormat fmt, uint32_t w, u
  */
 static void test_device_dmabuf_import(void)
 {
+#ifndef HAVE_SURFACE_VA
+    if (getenv("MAINSTREAM_REQUIRE_AMD"))
+        CHECK(false, "AMD DMA buffer import gate requires the VA backend");
+    else
+        printf("SKIP device DMA buffer import (VA backend disabled)\n");
+    return;
+#endif
     const NvBufSurfaceColorFormat formats[] = {NVBUF_COLOR_FORMAT_RGBA, NVBUF_COLOR_FORMAT_NV12};
     const int require_amd = getenv("MAINSTREAM_REQUIRE_AMD") != NULL;
     const char *device = getenv("MAINSTREAM_GPU_ID");
@@ -556,6 +555,90 @@ static void test_map_egl_device_or_skip(void)
     CHECK(NvBufSurfaceDestroy(s) == 0, "destroy RGBA");
 }
 
+static void test_device_shadow_mapping(void)
+{
+    NvBufSurfaceCreateParams params = {0};
+    params.width = 16;
+    params.height = 16;
+    params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_CUDA_DEVICE;
+    params.isContiguous = true;
+    NvBufSurface *surf = NULL;
+    if (NvBufSurfaceCreate(&surf, 2, &params) != 0 || !surf) {
+        printf("SKIP native shadow mapping without device surfaces\n");
+        return;
+    }
+    params.memType = NVBUF_MEM_SYSTEM;
+    NvBufSurface *host = NULL;
+    if (NvBufSurfaceCreate(&host, 2, &params) != 0 || !host) {
+        CHECK(false, "create host shadow-test source");
+        NvBufSurfaceDestroy(surf);
+        return;
+    }
+    CHECK(NvBufSurfaceMap(surf, 0, 0, NVBUF_MAP_WRITE) == 0, "native Y write map");
+    memset(surf->surfaceList[0].mappedAddr.addr[0], 10, 16);
+    CHECK(NvBufSurfaceMap(surf, 0, 1, NVBUF_MAP_WRITE) == 0, "native UV write map");
+    memset(surf->surfaceList[0].mappedAddr.addr[1], 128, 8);
+    CHECK(((uint8_t *)surf->surfaceList[0].mappedAddr.addr[0])[0] == 10,
+          "UV mapping leaves Y pixels intact");
+    CHECK(NvBufSurfaceMap(surf, 0, 0, NVBUF_MAP_READ) == 0, "nested read map");
+    CHECK(NvBufSurfaceMap(surf, 0, 0, NVBUF_MAP_WRITE) == 0, "nested write map");
+    ((uint8_t *)surf->surfaceList[0].mappedAddr.addr[0])[0] = 12;
+    CHECK(NvBufSurfaceSyncForDevice(surf, 0, 0) == 0, "sync native edit to device");
+    CHECK(NvBufSurfaceSyncForCpu(surf, 0, 0) == 0, "sync native shadow to CPU");
+    CHECK(((uint8_t *)surf->surfaceList[0].mappedAddr.addr[0])[0] == 12,
+          "sync refreshes native shadow");
+    CHECK(NvBufSurfaceUnMap(surf, 0, 0) == 0, "unmap native plane");
+    CHECK(NvBufSurfaceUnMap(surf, 0, 0) == 0, "unmap nested plane");
+    CHECK(NvBufSurfaceUnMap(surf, 0, 0) == 0, "unmap original Y plane");
+    CHECK(NvBufSurfaceUnMap(surf, 0, 1) == 0, "unmap native UV");
+    CHECK(NvBufSurfaceMap(surf, 0, 0, NVBUF_MAP_WRITE) == 0, "write map before device update");
+    CHECK(NvBufSurfaceMap(host, 0, 0, NVBUF_MAP_WRITE) == 0, "map host source");
+    memset(host->surfaceList[0].mappedAddr.addr[0], 44, 16);
+    CHECK(NvBufSurfaceUnMap(host, 0, 0) == 0, "unmap host source");
+    CHECK(NvBufSurfaceCopy(host, surf) == 0, "device update while write mapped");
+    CHECK(NvBufSurfaceSyncForCpu(surf, 0, 0) == 0, "refresh write-mapped shadow");
+    CHECK(((uint8_t *)surf->surfaceList[0].mappedAddr.addr[0])[0] == 44,
+          "sync for CPU observes device update on write map");
+    CHECK(NvBufSurfaceSyncForDevice(surf, 0, 0) == 0, "sync refreshed shadow back");
+    CHECK(NvBufSurfaceMap(host, 0, 0, NVBUF_MAP_WRITE) == 0, "remap host source");
+    memset(host->surfaceList[0].mappedAddr.addr[0], 55, 16);
+    CHECK(NvBufSurfaceUnMap(host, 0, 0) == 0, "unmap updated host source");
+    CHECK(NvBufSurfaceCopy(host, surf) == 0, "newer device update before unmap");
+    CHECK(NvBufSurfaceUnMap(surf, 0, 0) == 0, "unmap refreshed write map");
+    CHECK(NvBufSurfaceMap(surf, 0, 0, NVBUF_MAP_READ) == 0, "read newer device pixels");
+    CHECK(((uint8_t *)surf->surfaceList[0].mappedAddr.addr[0])[0] == 55,
+          "unmap does not overwrite newer device pixels");
+    CHECK(NvBufSurfaceUnMap(surf, 0, 0) == 0, "unmap newer device pixels");
+    CHECK(NvBufSurfaceMap(surf, 0, 0, NVBUF_MAP_WRITE) == 0, "map before batch rollback");
+    ((uint8_t *)surf->surfaceList[0].mappedAddr.addr[0])[0] = 77;
+    uint32_t saved_offset = surf->surfaceList[1].planeParams.offset[0];
+    surf->surfaceList[1].planeParams.offset[0] = UINT32_MAX;
+    CHECK(NvBufSurfaceMap(surf, -1, 0, NVBUF_MAP_READ) != 0, "failed later map rolls back batch");
+    surf->surfaceList[1].planeParams.offset[0] = saved_offset;
+    CHECK(NvBufSurfaceUnMap(surf, 0, 0) == 0, "unmap original map after rollback");
+    CHECK(NvBufSurfaceMap(surf, 0, 0, NVBUF_MAP_READ) == 0, "read native result");
+    CHECK(((uint8_t *)surf->surfaceList[0].mappedAddr.addr[0])[0] == 77,
+          "rollback preserves original nested write");
+    uint8_t raw[16 * 16];
+    memset(raw, 66, sizeof(raw));
+    CHECK(Raw2NvBufSurface(raw, 0, 0, 16, 16, surf) == 0, "upload into read-mapped native plane");
+    CHECK(((uint8_t *)surf->surfaceList[0].mappedAddr.addr[0])[0] == 66,
+          "raw upload updates mapped shadow");
+    CHECK(NvBufSurfaceSyncForDevice(surf, 0, 0) == 0, "commit raw upload to device");
+    CHECK(NvBufSurfaceUnMap(surf, 0, 0) == 0, "unmap raw upload");
+    CHECK(NvBufSurfaceMap(surf, 0, 0, NVBUF_MAP_READ) == 0, "read committed raw upload");
+    CHECK(((uint8_t *)surf->surfaceList[0].mappedAddr.addr[0])[0] == 66,
+          "raw upload survives read-mapped upload");
+    CHECK(NvBufSurfaceUnMap(surf, 0, 0) == 0, "unmap committed raw upload");
+    CHECK(NvBufSurfaceMap(surf, 1, 0, NVBUF_MAP_WRITE) == 0,
+          "map borrowed contiguous item before destroy");
+    ((uint8_t *)surf->surfaceList[1].mappedAddr.addr[0])[0] = 99;
+    CHECK(NvBufSurfaceDestroy(host) == 0, "destroy host shadow-test source");
+    CHECK(NvBufSurfaceDestroy(surf) == 0, "destroy mapped native batch");
+}
+
 int main(void)
 {
     if (getenv("MAINSTREAM_REQUIRE_AMD")) {
@@ -576,6 +659,7 @@ int main(void)
     test_sync_argument_contract();
     test_rgba_and_gray();
     test_device_path_or_skip();
+    test_device_shadow_mapping();
     test_device_dmabuf_import();
     test_map_egl_device_or_skip();
     if (g_fail) {

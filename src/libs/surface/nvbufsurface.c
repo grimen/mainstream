@@ -28,6 +28,11 @@
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static NvBufBatch *g_live;
+static uint32_t g_live_count;
+static uint32_t g_create_count;
+
+#define CPU_SHADOW_PENDING UINT32_C(0x80000000)
+#define CPU_SHADOW_MODE(flags) ((flags) & ~CPU_SHADOW_PENDING)
 
 static int destroy_owned(NvBufSurface *surf);
 
@@ -202,11 +207,23 @@ NvVaFormat nvbuf_to_va_format(NvBufSurfaceColorFormat fmt)
 }
 #endif
 
+uint32_t nvbuf_surface_live_count(void)
+{
+    pthread_mutex_lock(&g_mu);
+    uint32_t count = g_live_count;
+    pthread_mutex_unlock(&g_mu);
+    return count;
+}
+
 static void live_add(NvBufBatch *b)
 {
     pthread_mutex_lock(&g_mu);
     b->next = g_live;
     g_live = b;
+    g_live_count++;
+    g_create_count++;
+    if (getenv("MAINSTREAM_DEBUG_SURFACE_LIVE") && g_create_count % 100 == 0)
+        fprintf(stderr, "SURFACE_LIVE count=%u created=%u\n", g_live_count, g_create_count);
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -217,6 +234,7 @@ static void live_del(NvBufBatch *b)
     while (*pp) {
         if (*pp == b) {
             *pp = b->next;
+            g_live_count--;
             break;
         }
         pp = &(*pp)->next;
@@ -564,11 +582,16 @@ static int destroy_owned(NvBufSurface *surf)
             while (it->cpu_plane_refs[p])
                 (void)NvBufSurfaceUnMap(surf, (int)i, (int)p);
         }
+    }
+    for (uint32_t i = 0; i < b->nitem; i++) {
+        NvBufItem *it = &b->items[i];
         free(b->pub.surfaceList[i].paramex);
 #ifdef MAINSTREAM_HAVE_VA
         if (it->va)
             nv_va_surface_unref(it->va);
 #endif
+        for (uint32_t p = 0; p < NVBUF_MAX_PLANES; p++)
+            free(it->cpu_shadow[p]);
         if (it->borrowed)
             continue;
 #ifdef MAINSTREAM_HAVE_HIP
@@ -660,11 +683,14 @@ static int sync_linear_hip(const NvBufSurface *surf)
 }
 #endif
 
-static int map_plane(NvBufItem *it, NvBufSurfaceParams *sp, uint32_t p)
+static int map_plane(NvBufItem *it, NvBufSurfaceParams *sp, uint32_t p,
+                     NvBufSurfaceMemMapFlags type)
 {
     if (it->cpu_mapped == INT_MAX || it->cpu_plane_refs[p] == UINT32_MAX)
         return -1;
     if (it->cpu_plane_refs[p]) {
+        if (type != NVBUF_MAP_READ)
+            it->cpu_shadow_flags[p] = NVBUF_MAP_READ_WRITE | CPU_SHADOW_PENDING;
         it->cpu_plane_refs[p]++;
         it->cpu_mapped++;
         return 0;
@@ -679,18 +705,43 @@ static int map_plane(NvBufItem *it, NvBufSurfaceParams *sp, uint32_t p)
     else
 #endif
     {
-        if (!it->sys || it->device_only || sp->planeParams.offset[p] >= it->sys_size)
+        if (!it->sys || sp->planeParams.offset[p] >= it->sys_size)
             return -1;
-        if (it->imported_mmap && it->cpu_mapped == 0 && imported_sync(it->imported_fd, 1) != 0)
+        if (it->device_only) {
+#ifdef MAINSTREAM_HAVE_HIP
+            size_t bytes = sp->planeParams.psize[p];
+            if (bytes > it->sys_size - sp->planeParams.offset[p])
+                return -1;
+            if (it->cpu_shadow_cap[p] < bytes) {
+                void *shadow = realloc(it->cpu_shadow[p], bytes);
+                if (!shadow)
+                    return -1;
+                it->cpu_shadow[p] = shadow;
+                it->cpu_shadow_cap[p] = bytes;
+            }
+            if (type != NVBUF_MAP_WRITE &&
+                hipMemcpy(it->cpu_shadow[p], (uint8_t *)it->sys + sp->planeParams.offset[p], bytes,
+                          hipMemcpyDeviceToHost) != hipSuccess)
+                return -1;
+            it->cpu_shadow_flags[p] = type == NVBUF_MAP_READ ? type : type | CPU_SHADOW_PENDING;
+            sp->mappedAddr.addr[p] = it->cpu_shadow[p];
+#else
+            (void)type;
             return -1;
-        sp->mappedAddr.addr[p] = (uint8_t *)it->sys + sp->planeParams.offset[p];
+#endif
+        }
+        else {
+            if (it->imported_mmap && it->cpu_mapped == 0 && imported_sync(it->imported_fd, 1) != 0)
+                return -1;
+            sp->mappedAddr.addr[p] = (uint8_t *)it->sys + sp->planeParams.offset[p];
+        }
     }
     it->cpu_plane_refs[p] = 1;
     it->cpu_mapped++;
     return 0;
 }
 
-static int unmap_plane(NvBufItem *it, NvBufSurfaceParams *sp, uint32_t p)
+static int unmap_plane(NvBufItem *it, NvBufSurfaceParams *sp, uint32_t p, bool commit)
 {
     if (!it->cpu_plane_refs[p])
         return -1;
@@ -706,6 +757,17 @@ static int unmap_plane(NvBufItem *it, NvBufSurfaceParams *sp, uint32_t p)
     }
 #endif
     int rc = 0;
+#ifdef MAINSTREAM_HAVE_HIP
+    if (commit && it->device_only && (it->cpu_shadow_flags[p] & CPU_SHADOW_PENDING)) {
+        size_t bytes = sp->planeParams.psize[p];
+        if (hipMemcpy((uint8_t *)it->sys + sp->planeParams.offset[p], it->cpu_shadow[p], bytes,
+                      hipMemcpyHostToDevice) != hipSuccess)
+            rc = -1;
+    }
+    it->cpu_shadow_flags[p] = 0;
+#else
+    (void)commit;
+#endif
     if (it->imported_mmap && it->cpu_mapped == 0)
         rc = imported_sync(it->imported_fd, 0);
     sp->mappedAddr.addr[p] = NULL;
@@ -722,26 +784,45 @@ int NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMap
         return -1;
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
+    uint32_t previous_one[NVBUF_MAX_PLANES];
+    uint32_t *previous_flags = previous_one;
+    if (hi - lo > 1) {
+        previous_flags = calloc((size_t)(hi - lo) * NVBUF_MAX_PLANES, sizeof(*previous_flags));
+        if (!previous_flags)
+            return -1;
+    }
     for (uint32_t i = lo; i < hi; i++) {
         NvBufSurfaceParams *sp = &surf->surfaceList[i];
         NvBufItem *it = &b->items[i];
         uint32_t plo = (plane == -1) ? 0 : (uint32_t)plane;
         uint32_t phi = (plane == -1) ? sp->planeParams.num_planes : (uint32_t)plane + 1;
+        uint32_t *previous = previous_flags + (size_t)(i - lo) * NVBUF_MAX_PLANES;
+        for (uint32_t p = plo; p < phi; p++)
+            previous[p] = it->cpu_shadow_flags[p];
         for (uint32_t p = plo; p < phi; p++) {
-            if (map_plane(it, sp, p) != 0) {
-                for (uint32_t q = plo; q < p; q++)
-                    (void)unmap_plane(it, sp, q);
+            if (map_plane(it, sp, p, type) != 0) {
+                for (uint32_t q = plo; q < p; q++) {
+                    (void)unmap_plane(it, sp, q, false);
+                    it->cpu_shadow_flags[q] = previous[q];
+                }
                 for (uint32_t j = lo; j < i; j++) {
                     NvBufSurfaceParams *prev = &surf->surfaceList[j];
+                    uint32_t *saved = previous_flags + (size_t)(j - lo) * NVBUF_MAX_PLANES;
                     uint32_t first = (plane == -1) ? 0 : (uint32_t)plane;
                     uint32_t last = (plane == -1) ? prev->planeParams.num_planes : first + 1;
-                    for (uint32_t q = first; q < last; q++)
-                        (void)unmap_plane(&b->items[j], prev, q);
+                    for (uint32_t q = first; q < last; q++) {
+                        (void)unmap_plane(&b->items[j], prev, q, false);
+                        b->items[j].cpu_shadow_flags[q] = saved[q];
+                    }
                 }
+                if (previous_flags != previous_one)
+                    free(previous_flags);
                 return -1;
             }
         }
     }
+    if (previous_flags != previous_one)
+        free(previous_flags);
     return 0;
 }
 
@@ -764,7 +845,7 @@ int NvBufSurfaceUnMap(NvBufSurface *surf, int index, int plane)
         for (uint32_t p = plo; p < phi; p++) {
             if (it->cpu_plane_refs[p]) {
                 any = 1;
-                if (unmap_plane(it, sp, p) != 0)
+                if (unmap_plane(it, sp, p, true) != 0)
                     failed = 1;
             }
         }
@@ -925,8 +1006,7 @@ int Raw2NvBufSurface(unsigned char *ptr, unsigned int index, unsigned int plane,
     NvBufSurfaceParams *sp = &Surf->surfaceList[index];
     if (plane >= sp->planeParams.num_planes)
         return -1;
-    int mapped = (sp->mappedAddr.addr[plane] != NULL);
-    if (!mapped && NvBufSurfaceMap(Surf, (int)index, (int)plane, NVBUF_MAP_WRITE) != 0)
+    if (NvBufSurfaceMap(Surf, (int)index, (int)plane, NVBUF_MAP_WRITE) != 0)
         return -1;
     uint32_t bpp = sp->planeParams.bytesPerPix[plane];
     uint32_t w = in_width < sp->planeParams.width[plane] ? in_width : sp->planeParams.width[plane];
@@ -935,9 +1015,7 @@ int Raw2NvBufSurface(unsigned char *ptr, unsigned int index, unsigned int plane,
     uint8_t *dst = (uint8_t *)sp->mappedAddr.addr[plane];
     for (uint32_t y = 0; y < h; y++)
         memcpy(dst + y * sp->planeParams.pitch[plane], ptr + y * in_width * bpp, w * bpp);
-    if (!mapped)
-        NvBufSurfaceUnMap(Surf, (int)index, (int)plane);
-    return 0;
+    return NvBufSurfaceUnMap(Surf, (int)index, (int)plane);
 }
 
 int NvBufSurfaceSyncForCpu(NvBufSurface *surf, int index, int plane)
@@ -961,6 +1039,24 @@ int NvBufSurfaceSyncForCpu(NvBufSurface *surf, int index, int plane)
     }
 #endif
     for (uint32_t i = lo; i < hi; i++) {
+#ifdef MAINSTREAM_HAVE_HIP
+        if (b->items[i].device_only) {
+            NvBufSurfaceParams *sp = &surf->surfaceList[i];
+            for (uint32_t p = 0; p < sp->planeParams.num_planes; p++) {
+                if ((plane >= 0 && (uint32_t)plane != p) || !b->items[i].cpu_plane_refs[p])
+                    continue;
+                size_t bytes = sp->planeParams.psize[p];
+                if (hipMemcpy(b->items[i].cpu_shadow[p],
+                              (uint8_t *)b->items[i].sys + sp->planeParams.offset[p], bytes,
+                              hipMemcpyDeviceToHost) != hipSuccess)
+                    return -1;
+                if (CPU_SHADOW_MODE(b->items[i].cpu_shadow_flags[p]) == NVBUF_MAP_READ)
+                    b->items[i].cpu_shadow_flags[p] &= ~CPU_SHADOW_PENDING;
+                else
+                    b->items[i].cpu_shadow_flags[p] |= CPU_SHADOW_PENDING;
+            }
+        }
+#endif
 #ifdef MAINSTREAM_HAVE_VA
         if (b->items[i].va) {
             if (nv_va_surface_sync_for_cpu(b->items[i].va) != NV_VA_OK)
@@ -994,6 +1090,22 @@ int NvBufSurfaceSyncForDevice(NvBufSurface *surf, int index, int plane)
     }
 #endif
     for (uint32_t i = lo; i < hi; i++) {
+#ifdef MAINSTREAM_HAVE_HIP
+        if (b->items[i].device_only) {
+            NvBufSurfaceParams *sp = &surf->surfaceList[i];
+            for (uint32_t p = 0; p < sp->planeParams.num_planes; p++) {
+                if ((plane >= 0 && (uint32_t)plane != p) || !b->items[i].cpu_plane_refs[p] ||
+                    CPU_SHADOW_MODE(b->items[i].cpu_shadow_flags[p]) == NVBUF_MAP_READ)
+                    continue;
+                size_t bytes = sp->planeParams.psize[p];
+                if (hipMemcpy((uint8_t *)b->items[i].sys + sp->planeParams.offset[p],
+                              b->items[i].cpu_shadow[p], bytes,
+                              hipMemcpyHostToDevice) != hipSuccess)
+                    return -1;
+                b->items[i].cpu_shadow_flags[p] &= ~CPU_SHADOW_PENDING;
+            }
+        }
+#endif
 #ifdef MAINSTREAM_HAVE_VA
         if (b->items[i].va) {
             if (nv_va_surface_sync_for_device(b->items[i].va) != NV_VA_OK)
