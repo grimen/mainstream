@@ -42,6 +42,13 @@ typedef struct MgxApi {
     const char *(*last_error)(void);
 } MgxApi;
 
+typedef struct MgxAsyncApi {
+    int (*run_async)(void **out, void *prog, void *params, void *stream, const char *name);
+    int (*synchronize)(void *stream);
+} MgxAsyncApi;
+
+int mgx_program_run_sync(void **out, void *prog, void *params, void *stream,
+                         const MgxAsyncApi *api);
 void mgx_set_api(const MgxApi *api);
 /* dlsym names the production wrappers bind. Tests check these against migraphx.h. */
 const char *const *mgx_required_symbols(size_t *n);

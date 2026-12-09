@@ -84,6 +84,7 @@ typedef struct MgxRaw {
     int (*program_parameters_destroy)(void *);
     int (*program_parameters_add)(void *, const char *, const void *);
     int (*program_run)(void **, void *, void *);
+    int (*program_run_async)(void **, void *, void *, void *, const char *);
     int (*arguments_destroy)(void *);
     int (*arguments_size)(size_t *, void *);
     int (*arguments_get)(const void **, void *, size_t);
@@ -91,7 +92,33 @@ typedef struct MgxRaw {
 
 static MgxRaw g_raw;
 static void *g_mgx_h;
-static char g_raw_err[256];
+typedef struct RawError {
+    char text[256];
+} RawError;
+static pthread_key_t g_raw_err_key;
+static pthread_once_t g_raw_err_once = PTHREAD_ONCE_INIT;
+static RawError g_raw_err_fallback;
+
+static void raw_err_key_create(void)
+{
+    (void)pthread_key_create(&g_raw_err_key, free);
+}
+
+static RawError *raw_err(void)
+{
+    (void)pthread_once(&g_raw_err_once, raw_err_key_create);
+    RawError *err = pthread_getspecific(g_raw_err_key);
+    if (!err) {
+        err = calloc(1, sizeof *err);
+        if (err && pthread_setspecific(g_raw_err_key, err) != 0) {
+            free(err);
+            err = NULL;
+        }
+    }
+    return err ? err : &g_raw_err_fallback;
+}
+
+#define g_raw_err (raw_err()->text)
 static size_t contig_bytes(const ProviderTensor *t);
 
 /* HIP is dlopen-only (cpu-ci has no libamdhip64). Used to bind extra GPU
@@ -102,6 +129,20 @@ static int (*g_hipFree)(void *);
 static int (*g_hipDeviceSynchronize)(void);
 static int (*g_hipMemcpy)(void *, const void *, size_t, int);
 static int (*g_hipMemset)(void *, int, size_t);
+static int (*g_hipStreamCreate)(void **);
+static int (*g_hipStreamSynchronize)(void *);
+static int (*g_hipStreamDestroy)(void *);
+static pthread_mutex_t g_hip_bind_lock = PTHREAD_MUTEX_INITIALIZER;
+
+typedef struct RealStream {
+    void *prog;
+    void *stream;
+    pthread_mutex_t lock;
+    struct RealStream *next;
+} RealStream;
+
+static RealStream *g_streams;
+static pthread_mutex_t g_streams_lock = PTHREAD_MUTEX_INITIALIZER;
 
 #ifndef HIP_MEMCPY_HOST_TO_DEVICE
 #define HIP_MEMCPY_HOST_TO_DEVICE 1
@@ -110,7 +151,7 @@ static int (*g_hipMemset)(void *, int, size_t);
 #define HIP_MEMCPY_DEVICE_TO_DEVICE 3
 #endif
 
-static int bind_hip(void)
+static int bind_hip_unlocked(void)
 {
     static const char *cands[] = {"libamdhip64.so", "/opt/rocm/lib/libamdhip64.so", NULL};
     if (g_hipMalloc && g_hipFree && g_hipMemcpy)
@@ -128,9 +169,20 @@ static int bind_hip(void)
     g_hipDeviceSynchronize = (int (*)(void))dlsym(g_hip_h, "hipDeviceSynchronize");
     g_hipMemcpy = (int (*)(void *, const void *, size_t, int))dlsym(g_hip_h, "hipMemcpy");
     g_hipMemset = (int (*)(void *, int, size_t))dlsym(g_hip_h, "hipMemset");
+    g_hipStreamCreate = (int (*)(void **))dlsym(g_hip_h, "hipStreamCreate");
+    g_hipStreamSynchronize = (int (*)(void *))dlsym(g_hip_h, "hipStreamSynchronize");
+    g_hipStreamDestroy = (int (*)(void *))dlsym(g_hip_h, "hipStreamDestroy");
     if (!g_hipMalloc || !g_hipFree || !g_hipMemcpy)
         return -1;
     return 0;
+}
+
+static int bind_hip(void)
+{
+    pthread_mutex_lock(&g_hip_bind_lock);
+    int rc = bind_hip_unlocked();
+    pthread_mutex_unlock(&g_hip_bind_lock);
+    return rc;
 }
 
 /* Ubuntu CI and local ROCm dev shells use different clang-format versions. */
@@ -183,6 +235,7 @@ static const struct {
     SYM(program_parameters_destroy, "migraphx_program_parameters_destroy"),
     SYM(program_parameters_add, "migraphx_program_parameters_add"),
     SYM(program_run, "migraphx_program_run"),
+    SYM(program_run_async, "migraphx_program_run_async"),
     SYM(arguments_destroy, "migraphx_arguments_destroy"),
     SYM(arguments_size, "migraphx_arguments_size"),
     SYM(arguments_get, "migraphx_arguments_get"),
@@ -246,6 +299,7 @@ static int bind_raw(void)
                 strcmp(k_symtab[i].name, "migraphx_onnx_options_set_input_parameter_shape") == 0 ||
                 strcmp(k_symtab[i].name, "migraphx_shape_create") == 0 ||
                 strcmp(k_symtab[i].name, "migraphx_shape_destroy") == 0 ||
+                strcmp(k_symtab[i].name, "migraphx_program_run_async") == 0 ||
                 strstr(k_symtab[i].name, "quantize_int8") != NULL)
                 continue;
             snprintf(g_raw_err, sizeof g_raw_err, "missing %s", k_symtab[i].name);
@@ -570,8 +624,74 @@ static int real_load(const char *path, void **out_prog)
     return 0;
 }
 
+static RealStream *real_stream_acquire(void *prog)
+{
+    pthread_mutex_lock(&g_streams_lock);
+    for (RealStream *s = g_streams; s; s = s->next) {
+        if (s->prog == prog) {
+            pthread_mutex_unlock(&g_streams_lock);
+            return s;
+        }
+    }
+    RealStream *s = calloc(1, sizeof *s);
+    if (!s) {
+        pthread_mutex_unlock(&g_streams_lock);
+        return NULL;
+    }
+    s->prog = prog;
+    if (pthread_mutex_init(&s->lock, NULL) != 0) {
+        free(s);
+        pthread_mutex_unlock(&g_streams_lock);
+        return NULL;
+    }
+    if (!g_hipStreamCreate || g_hipStreamCreate(&s->stream) != 0 || !s->stream) {
+        if (s->stream && g_hipStreamDestroy)
+            (void)g_hipStreamDestroy(s->stream);
+        pthread_mutex_destroy(&s->lock);
+        free(s);
+        pthread_mutex_unlock(&g_streams_lock);
+        return NULL;
+    }
+    s->next = g_streams;
+    g_streams = s;
+    pthread_mutex_unlock(&g_streams_lock);
+    return s;
+}
+
+static void real_stream_release(void *prog)
+{
+    pthread_mutex_lock(&g_streams_lock);
+    RealStream **pp = &g_streams;
+    while (*pp && (*pp)->prog != prog)
+        pp = &(*pp)->next;
+    RealStream *s = *pp;
+    if (s)
+        *pp = s->next;
+    pthread_mutex_unlock(&g_streams_lock);
+    if (!s)
+        return;
+    pthread_mutex_lock(&s->lock);
+    if (s->stream && g_hipStreamDestroy)
+        (void)g_hipStreamDestroy(s->stream);
+    pthread_mutex_unlock(&s->lock);
+    pthread_mutex_destroy(&s->lock);
+    free(s);
+}
+
+int mgx_program_run_sync(void **out, void *prog, void *params, void *stream, const MgxAsyncApi *api)
+{
+    if (!out || !prog || !params || !stream || !api || !api->run_async || !api->synchronize)
+        return -1;
+    *out = NULL;
+    int st = api->run_async(out, prog, params, stream, "ihipStream_t");
+    if (st != 0 || !*out)
+        return st != 0 ? st : -1;
+    return api->synchronize(stream);
+}
+
 static void real_destroy(void *prog)
 {
+    real_stream_release(prog);
     if (prog && g_raw.program_destroy)
         g_raw.program_destroy(prog);
 }
@@ -739,28 +859,41 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
     }
 
     void *outs = NULL;
-    int st = g_raw.program_run(&outs, prog, params);
+    int async_used = g_raw.program_run_async != NULL && any_dev;
+    int st = -1;
+    if (async_used && bind_hip() == 0) {
+        RealStream *stream = real_stream_acquire(prog);
+        if (stream) {
+            MgxAsyncApi api = {.run_async = g_raw.program_run_async,
+                               .synchronize = g_hipStreamSynchronize};
+            pthread_mutex_lock(&stream->lock);
+            st = mgx_program_run_sync(&outs, prog, params, stream->stream, &api);
+            pthread_mutex_unlock(&stream->lock);
+        }
+    }
+    else if (!async_used) {
+        st = g_raw.program_run(&outs, prog, params);
+    }
     g_raw.program_parameters_destroy(params);
     for (size_t i = 0; i < npar; i++)
         if (in_args[i])
             g_raw.argument_destroy(in_args[i]);
+    k->args = outs;
     if (st != 0 || !outs) {
-        set_raw_err("program_run failed");
+        set_raw_err(async_used ? "program_run_async or stream synchronization failed"
+                               : "program_run failed");
         real_run_release(k);
         return -1;
     }
-    /* MGX GPU kernels may run on a non-default stream; wait before the
-     * caller hipMemcpy D2Hs outputs. */
-    if (any_dev && g_hipDeviceSynchronize) {
+    /* Legacy execution still needs checked completion before output staging. */
+    if (!async_used && any_dev && g_hipDeviceSynchronize) {
         int sync_status = g_hipDeviceSynchronize();
         if (sync_status != 0) {
-            (void)g_raw.arguments_destroy(outs);
             set_raw_err("device synchronization failed after program_run");
             real_run_release(k);
             return -1;
         }
     }
-    k->args = outs;
     size_t nout = 0;
     int out_dev = 0;
     for (int j = 0; j < n_in; j++)

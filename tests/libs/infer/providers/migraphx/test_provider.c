@@ -58,6 +58,33 @@ static const float *g_expected_host_prefix;
 static size_t g_expected_host_count;
 static int g_host_prefix_matches;
 
+static int g_async_run_status;
+static int g_async_sync_status;
+static int g_async_run_calls;
+static int g_async_sync_calls;
+static void *g_async_run_stream;
+static void *g_async_sync_stream;
+static char g_async_name[32];
+
+static int t_run_async(void **out, void *prog, void *params, void *stream, const char *name)
+{
+    (void)prog;
+    (void)params;
+    g_async_run_calls++;
+    g_async_run_stream = stream;
+    snprintf(g_async_name, sizeof g_async_name, "%s", name ? name : "");
+    if (g_async_run_status == 0)
+        *out = (void *)(uintptr_t)1;
+    return g_async_run_status;
+}
+
+static int t_stream_synchronize(void *stream)
+{
+    g_async_sync_calls++;
+    g_async_sync_stream = stream;
+    return g_async_sync_status;
+}
+
 static int g_fail;
 #define CHECK(c, m)                                                                                \
     do {                                                                                           \
@@ -238,6 +265,41 @@ static int table_has(const char *const *syms, size_t n, const char *want)
     return 0;
 }
 
+static void test_async_completion_contract(void)
+{
+    MgxAsyncApi api = {.run_async = t_run_async, .synchronize = t_stream_synchronize};
+    void *stream = (void *)(uintptr_t)0x5678;
+    void *out = NULL;
+    g_async_run_status = 0;
+    g_async_sync_status = 0;
+    g_async_run_calls = 0;
+    g_async_sync_calls = 0;
+    g_async_run_stream = NULL;
+    g_async_sync_stream = NULL;
+    CHECK(mgx_program_run_sync(&out, (void *)(uintptr_t)0x1234, (void *)(uintptr_t)0x2345, stream,
+                               &api) == 0,
+          "async run and same-stream wait succeed");
+    CHECK(out == (void *)(uintptr_t)1, "async output returned after completion");
+    CHECK(g_async_run_calls == 1 && g_async_sync_calls == 1, "one async run and one wait");
+    CHECK(g_async_run_stream == stream && g_async_sync_stream == stream,
+          "async run and wait use the identical stream");
+    CHECK(strcmp(g_async_name, "ihipStream_t") == 0, "deployed HIP stream selector");
+
+    out = (void *)(uintptr_t)1;
+    g_async_run_status = 7;
+    CHECK(mgx_program_run_sync(&out, (void *)(uintptr_t)0x1234, (void *)(uintptr_t)0x2345, stream,
+                               &api) == 7,
+          "async invocation failure propagates");
+    CHECK(out == NULL && g_async_sync_calls == 1, "failed invocation has no output or wait");
+
+    g_async_run_status = 0;
+    g_async_sync_status = 9;
+    CHECK(mgx_program_run_sync(&out, (void *)(uintptr_t)0x1234, (void *)(uintptr_t)0x2345, stream,
+                               &api) == 9,
+          "same-stream wait failure propagates");
+    CHECK(g_async_sync_calls == 2, "successful invocation waits once");
+}
+
 static void test_dlsym_names(void)
 {
     size_t n = 0;
@@ -249,6 +311,7 @@ static void test_dlsym_names(void)
     CHECK(table_has(syms, n, "migraphx_load"), "load name");
     CHECK(table_has(syms, n, "migraphx_program_destroy"), "program_destroy name");
     CHECK(table_has(syms, n, "migraphx_program_run"), "program_run name");
+    CHECK(table_has(syms, n, "migraphx_program_run_async"), "program_run_async name");
     CHECK(table_has(syms, n, "migraphx_quantize_fp16"), "quantize_fp16 name");
     CHECK(table_has(syms, n, "migraphx_quantize_int8"), "quantize_int8 name");
     CHECK(table_has(syms, n, "migraphx_quantize_int8_options_create"), "int8 options create");
@@ -670,6 +733,7 @@ int main(void)
     CHECK(mkdir(cache_err, 0755) == 0, "mkdir err cache");
 
     test_dlsym_names();
+    test_async_completion_contract();
     test_lifecycle_and_cache(model, model2, cache);
     test_content_replacement(cache);
     test_run_host_device_two_input(model, cache);
