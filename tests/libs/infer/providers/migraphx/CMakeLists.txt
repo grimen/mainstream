@@ -7,4 +7,14 @@ target_compile_definitions(test_provider PRIVATE
     "A4_MGX_HEADER=\"${A4_REPO_ROOT}/docs/research/inference/migraphx.h\""
     "A4_REPO_ROOT=\"${A4_REPO_ROOT}\"")
 add_test(NAME provider_migraphx COMMAND test_provider)
+
+# Observe only HIP allocation calls resolved by the provider's loader. Internal
+# MIGraphX allocator behavior is outside the application-managed allocation gate.
+add_executable(test_provider_buffers test_buffers.c)
+target_link_libraries(test_provider_buffers PRIVATE provider_migraphx ${CMAKE_DL_LIBS} m)
+target_link_options(test_provider_buffers PRIVATE -Wl,--wrap=dlsym)
+target_compile_options(test_provider_buffers PRIVATE -Wall -Wextra -Werror)
+add_test(NAME provider_migraphx_buffers COMMAND test_provider_buffers)
+set_tests_properties(provider_migraphx_buffers PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE
+    SKIP_REGULAR_EXPRESSION "^SKIP")
 add_subdirectory(functional)

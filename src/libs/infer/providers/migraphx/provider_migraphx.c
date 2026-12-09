@@ -689,19 +689,104 @@ int mgx_program_run_sync(void **out, void *prog, void *params, void *stream, con
     return api->synchronize(stream);
 }
 
+static void real_bindings_release(void *prog);
+
 static void real_destroy(void *prog)
 {
     real_stream_release(prog);
+    real_bindings_release(prog);
     if (prog && g_raw.program_destroy)
         g_raw.program_destroy(prog);
+}
+
+/* Each raw program belongs to one provider context. Its run mutex protects
+ * these reusable bindings; the registry lock protects lookup and destruction. */
+typedef struct RealBindings {
+    void *prog, *parameter_shapes, *params;
+    size_t count;
+    const char *names[16];
+    const void *shapes[16];
+    const size_t *dims[16];
+    size_t ranks[16], bytes[16];
+    void *args[16], *pointers[16], *storage[16];
+    struct RealBindings *next;
+} RealBindings;
+
+static RealBindings *g_bindings;
+static pthread_mutex_t g_bindings_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void real_bindings_free(RealBindings *b)
+{
+    if (!b)
+        return;
+    if (b->params)
+        g_raw.program_parameters_destroy(b->params);
+    for (size_t i = 0; i < 16; i++) {
+        if (b->args[i])
+            g_raw.argument_destroy(b->args[i]);
+        if (b->storage[i] && g_hipFree)
+            (void)g_hipFree(b->storage[i]);
+    }
+    if (b->parameter_shapes)
+        g_raw.program_parameter_shapes_destroy(b->parameter_shapes);
+    free(b);
+}
+
+static RealBindings *real_bindings_acquire(void *prog)
+{
+    pthread_mutex_lock(&g_bindings_lock);
+    for (RealBindings *b = g_bindings; b; b = b->next) {
+        if (b->prog == prog) {
+            pthread_mutex_unlock(&g_bindings_lock);
+            return b;
+        }
+    }
+    RealBindings *b = calloc(1, sizeof *b);
+    if (!b)
+        goto fail;
+    b->prog = prog;
+    if (g_raw.program_get_parameter_shapes(&b->parameter_shapes, prog) != 0 ||
+        !b->parameter_shapes ||
+        g_raw.program_parameter_shapes_size(&b->count, b->parameter_shapes) != 0 || b->count == 0 ||
+        b->count > 16 || g_raw.program_parameter_shapes_names(b->names, b->parameter_shapes) != 0 ||
+        g_raw.program_parameters_create(&b->params) != 0 || !b->params)
+        goto fail;
+    for (size_t i = 0; i < b->count; i++) {
+        if (!b->names[i] ||
+            g_raw.program_parameter_shapes_get(&b->shapes[i], b->parameter_shapes, b->names[i]) !=
+                0 ||
+            !b->shapes[i] || g_raw.shape_lengths(&b->dims[i], &b->ranks[i], b->shapes[i]) != 0 ||
+            !b->dims[i] || g_raw.shape_bytes(&b->bytes[i], b->shapes[i]) != 0 || !b->bytes[i])
+            goto fail;
+    }
+    b->next = g_bindings;
+    g_bindings = b;
+    pthread_mutex_unlock(&g_bindings_lock);
+    return b;
+fail:
+    real_bindings_free(b);
+    pthread_mutex_unlock(&g_bindings_lock);
+    set_raw_err("compiled parameter metadata unavailable");
+    return NULL;
+}
+
+static void real_bindings_release(void *prog)
+{
+    pthread_mutex_lock(&g_bindings_lock);
+    RealBindings **link = &g_bindings;
+    while (*link && (*link)->prog != prog)
+        link = &(*link)->next;
+    RealBindings *b = *link;
+    if (b)
+        *link = b->next;
+    pthread_mutex_unlock(&g_bindings_lock);
+    real_bindings_free(b);
 }
 
 typedef struct RealKeep {
     void *args;
     int64_t shapes[8][8];
     char names[8][64];
-    void *extras[16];
-    int n_extras;
 } RealKeep;
 
 static void real_run_release(void *keep)
@@ -711,11 +796,6 @@ static void real_run_release(void *keep)
         return;
     if (k->args && g_raw.arguments_destroy)
         g_raw.arguments_destroy(k->args);
-    if (g_hipFree) {
-        for (int i = 0; i < k->n_extras; i++)
-            if (k->extras[i])
-                (void)g_hipFree(k->extras[i]);
-    }
     free(k);
 }
 
@@ -731,133 +811,93 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
     if (!k)
         return -1;
 
-    void *pshapes = NULL;
-    if (g_raw.program_get_parameter_shapes(&pshapes, prog) != 0 || !pshapes) {
-        set_raw_err("parameter_shapes failed");
+    RealBindings *bindings = real_bindings_acquire(prog);
+    if (!bindings) {
+        /* real_bindings_acquire recorded the reason. */
         free(k);
         return -1;
     }
-    size_t npar = 0;
+    if (bindings->count < (size_t)n_in) {
+        snprintf(g_raw_err, sizeof g_raw_err, "n_inputs=%d npar=%zu", n_in, bindings->count);
+        free(k);
+        return -1;
+    }
+    size_t npar = bindings->count;
     int any_dev = 0;
-    int counts_equal;
-    g_raw.program_parameter_shapes_size(&npar, pshapes);
     for (int j = 0; j < n_in; j++)
-        if (in[j].device)
-            any_dev = 1;
-    /* offload_copy=0 adds GPU output (and sometimes scratch) parameters. */
-    if (npar == 0 || npar > 16 || (int32_t)npar < n_in) {
-        snprintf(g_raw_err, sizeof g_raw_err, "n_inputs=%d npar=%zu", n_in, npar);
-        g_raw.program_parameter_shapes_destroy(pshapes);
+        any_dev |= in[j].device != 0;
+    int counts_equal = (int32_t)npar == n_in;
+    if ((!counts_equal || any_dev) && bind_hip() != 0) {
+        set_raw_err("HIP unavailable for device parameters");
         free(k);
         return -1;
     }
-    counts_equal = (int32_t)npar == n_in;
-    if (!counts_equal || any_dev) {
-        if (bind_hip() != 0) {
-            set_raw_err("hipMalloc not bound for device outputs");
-            g_raw.program_parameter_shapes_destroy(pshapes);
-            free(k);
-            return -1;
-        }
-    }
-    const char *names[16] = {0};
-    g_raw.program_parameter_shapes_names(names, pshapes);
-
-    void *params = NULL;
-    void *in_args[16] = {0};
-    int fail = 0;
     int n_bound = 0;
     char bound[8] = {0};
-    if (g_raw.program_parameters_create(&params) != 0 || !params)
-        fail = 1;
-    for (size_t i = 0; !fail && i < npar; i++) {
-        const char *nm = names[i];
+    for (size_t i = 0; i < npar; i++) {
         const ProviderTensor *t = NULL;
-        const void *shp = NULL;
-        void *buf = NULL;
         int which = -1;
         for (int j = 0; j < n_in; j++) {
-            if (in[j].name && nm && strcmp(in[j].name, nm) == 0) {
+            if (in[j].name && strcmp(in[j].name, bindings->names[i]) == 0) {
                 t = &in[j];
                 which = j;
                 break;
             }
         }
-        if (!t && counts_equal && (int)i < n_in) {
+        if (!t && counts_equal) {
             t = &in[i];
             which = (int)i;
         }
-        if (g_raw.program_parameter_shapes_get(&shp, pshapes, nm) != 0 || !shp) {
-            fail = 1;
-            break;
-        }
+        void *buf = NULL;
         if (t && t->ptr) {
-            const size_t *dims = NULL;
-            size_t nd = 0, bytes = 0;
-            if (g_raw.shape_lengths(&dims, &nd, shp) != 0 || !dims || nd != (size_t)t->shape_len ||
-                g_raw.shape_bytes(&bytes, shp) != 0 || bytes != contig_bytes(t)) {
+            if (bindings->ranks[i] != (size_t)t->shape_len ||
+                bindings->bytes[i] != contig_bytes(t)) {
                 set_raw_err("input shape or float32 size differs from compiled program");
-                fail = 1;
-                break;
+                goto bind_fail;
             }
-            for (size_t d = 0; d < nd; d++) {
-                if (dims[d] != (size_t)t->shape[d]) {
+            for (size_t d = 0; d < bindings->ranks[i]; d++) {
+                if (bindings->dims[i][d] != (size_t)t->shape[d]) {
                     set_raw_err("input shape differs from compiled program");
-                    fail = 1;
-                    break;
+                    goto bind_fail;
                 }
             }
-            if (fail)
-                break;
             buf = (void *)(uintptr_t)t->ptr;
-            if (which >= 0 && which < 8 && !bound[which]) {
+            if (!bound[which]) {
                 bound[which] = 1;
                 n_bound++;
             }
         }
-        else if (g_hipMalloc) {
-            size_t bytes = 0;
-            if (g_raw.shape_bytes)
-                g_raw.shape_bytes(&bytes, shp);
-            if (bytes == 0 || k->n_extras >= 16 || g_hipMalloc(&buf, bytes) != 0 || !buf) {
-                int herr = -1;
-                int (*last)(void) =
-                    g_hip_h ? (int (*)(void))dlsym(g_hip_h, "hipGetLastError") : NULL;
-                if (last)
-                    herr = last();
-                snprintf(g_raw_err, sizeof g_raw_err,
-                         "device parameter alloc failed bytes=%zu extras=%d hip=%d", bytes,
-                         k->n_extras, herr);
-                fail = 1;
-                break;
-            }
-            k->extras[k->n_extras++] = buf;
-        }
         else {
-            fail = 1;
-            break;
+            if (!bindings->storage[i]) {
+                void *storage = NULL;
+                if (!g_hipMalloc || g_hipMalloc(&storage, bindings->bytes[i]) != 0 || !storage) {
+                    set_raw_err("device parameter capacity allocation failed");
+                    goto bind_fail;
+                }
+                bindings->storage[i] = storage;
+            }
+            buf = bindings->storage[i];
         }
-        if (g_raw.argument_create(&in_args[i], shp, buf) != 0) {
-            fail = 1;
-            break;
+        if (bindings->pointers[i] != buf || !bindings->args[i]) {
+            void *arg = NULL;
+            if (g_raw.argument_create(&arg, bindings->shapes[i], buf) != 0 || !arg ||
+                g_raw.program_parameters_add(bindings->params, bindings->names[i], arg) != 0) {
+                if (arg)
+                    g_raw.argument_destroy(arg);
+                set_raw_err("argument binding update failed");
+                goto bind_fail;
+            }
+            if (bindings->args[i])
+                g_raw.argument_destroy(bindings->args[i]);
+            bindings->args[i] = arg;
+            bindings->pointers[i] = buf;
         }
-        g_raw.program_parameters_add(params, nm, in_args[i]);
     }
-    if (!fail && n_bound != n_in)
-        fail = 1;
-    g_raw.program_parameter_shapes_destroy(pshapes);
-    if (fail) {
-        if (!g_raw_err[0])
-            set_raw_err("argument bind failed");
-        if (params)
-            g_raw.program_parameters_destroy(params);
-        for (size_t i = 0; i < 16; i++)
-            if (in_args[i])
-                g_raw.argument_destroy(in_args[i]);
-        real_run_release(k);
-        return -1;
+    if (n_bound != n_in) {
+        set_raw_err("input names do not match compiled parameters");
+        goto bind_fail;
     }
-
+    void *params = bindings->params;
     void *outs = NULL;
     int async_used = g_raw.program_run_async != NULL && any_dev;
     int st = -1;
@@ -874,10 +914,6 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
     else if (!async_used) {
         st = g_raw.program_run(&outs, prog, params);
     }
-    g_raw.program_parameters_destroy(params);
-    for (size_t i = 0; i < npar; i++)
-        if (in_args[i])
-            g_raw.argument_destroy(in_args[i]);
     k->args = outs;
     if (st != 0 || !outs) {
         set_raw_err(async_used ? "program_run_async or stream synchronization failed"
@@ -950,6 +986,9 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
     else
         real_run_release(k);
     return 0;
+bind_fail:
+    real_run_release(k);
+    return -1;
 }
 
 static const char *real_last_error(void)
@@ -984,6 +1023,8 @@ typedef struct Prog {
     int32_t shape_len;
     int64_t shape[8];
     struct Prog *device_variant;
+    void *host_pad[8], *stage[8];
+    size_t host_pad_capacity[8], stage_capacity[8];
     char output_names[8][64];
     uint32_t output_names_valid;
     struct Prog *next;
@@ -995,10 +1036,6 @@ typedef struct OutHold {
     int64_t strides[8][8];
     char names[8][64];
     void *keep;
-    /* MIGraphX may return a view of an input (for example, Identity). Keep
-     * both host padding and HIP staging alive for the output-view lifetime. */
-    void *pads[8];
-    void *stage[8];
     int n;
 } OutHold;
 
@@ -1012,6 +1049,7 @@ struct ProviderCtx {
     NvInt8Calib calib;
     int has_calib;
     pthread_mutex_t lock;
+    pthread_mutex_t run_lock;
 };
 
 static void set_err(ProviderCtx *c, const char *msg)
@@ -1102,11 +1140,6 @@ static void release_out_locked(ProviderCtx *c)
 {
     if (c->out.keep && g_api->run_release)
         g_api->run_release(c->out.keep);
-    for (int i = 0; i < 8; i++) {
-        free(c->out.pads[i]);
-        if (c->out.stage[i] && g_hipFree)
-            (void)g_hipFree(c->out.stage[i]);
-    }
     memset(&c->out, 0, sizeof c->out);
 }
 
@@ -1188,6 +1221,7 @@ ProviderStatus provider_create(const ProviderConfig *cfg, ProviderKind kind, Pro
         c->cfg.cache_dir = c->cache_dir;
     }
     pthread_mutex_init(&c->lock, NULL);
+    pthread_mutex_init(&c->run_lock, NULL);
     (void)bind_raw(); /* best-effort; tests inject a mock */
     *out = c;
     return NV_PROV_OK;
@@ -1501,8 +1535,82 @@ static int onnx_graph_output_name(const char *path, int index, char *dst, size_t
     return ok;
 }
 
-ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const ProviderTensor *in,
-                            int32_t n_in, ProviderTensor **out, int32_t *n_out)
+/* Program-owned input staging also retains Identity output aliases until the
+ * next run. Reserve replacement storage before releasing an older capacity. */
+static int reserve_input_capacity(void **buffer, size_t *capacity, size_t bytes, int device)
+{
+    if (*buffer && *capacity >= bytes)
+        return 0;
+    void *replacement = NULL;
+    if (device) {
+        if (!g_hipMalloc || g_hipMalloc(&replacement, bytes) != 0 || !replacement)
+            return -1;
+    }
+    else
+        replacement = malloc(bytes);
+    if (!replacement)
+        return -1;
+    if (*buffer) {
+        if (device)
+            (void)g_hipFree(*buffer);
+        else
+            free(*buffer);
+    }
+    *buffer = replacement;
+    *capacity = bytes;
+    return 0;
+}
+
+/* Check model input descriptors before reserving any persistent staging. A
+ * rejected spatial shape must not raise the program's retained high-water mark. */
+static ProviderStatus validate_real_inputs(ProviderCtx *c, Prog *p, const ProviderTensor *inputs,
+                                           int32_t count)
+{
+    RealBindings *bindings = real_bindings_acquire(p->prog);
+    if (!bindings) {
+        set_err_api(c, "compiled input metadata unavailable");
+        return NV_PROV_ERR_RUN;
+    }
+    unsigned seen = 0;
+    for (int32_t j = 0; j < count; j++) {
+        const ProviderTensor *input = &inputs[j];
+        size_t index = bindings->count;
+        for (size_t i = 0; i < bindings->count; i++) {
+            if (input->name && strcmp(input->name, bindings->names[i]) == 0) {
+                index = i;
+                break;
+            }
+        }
+        if (index == bindings->count && bindings->count == (size_t)count)
+            index = (size_t)j;
+        if (index == bindings->count || (seen & (1u << index)) ||
+            bindings->ranks[index] != (size_t)input->shape_len) {
+            set_err(c, "input names or ranks differ from compiled program");
+            return NV_PROV_ERR_BAD_ARG;
+        }
+        seen |= 1u << index;
+        for (int32_t d = 0; d < input->shape_len; d++) {
+            size_t actual = (size_t)input->shape[d];
+            size_t expected = bindings->dims[index][d];
+            if (actual != expected && !(d == 0 && c->cfg.batch_mode == 1 && actual < expected)) {
+                set_err(c, "input dimensions differ from compiled program");
+                return NV_PROV_ERR_BAD_ARG;
+            }
+        }
+        size_t sample = contig_bytes(input) / (size_t)input->shape[0];
+        size_t capacity = bindings->dims[index][0];
+        if (!capacity || sample > SIZE_MAX / capacity ||
+            sample * capacity != bindings->bytes[index]) {
+            set_err(c, "input byte size differs from compiled float32 program");
+            return NV_PROV_ERR_BAD_ARG;
+        }
+    }
+    return NV_PROV_OK;
+}
+
+static ProviderStatus provider_run_locked(ProviderCtx *c, ProviderProgram *prog,
+                                          const ProviderTensor *in, int32_t n_in,
+                                          ProviderTensor **out, int32_t *n_out)
 {
     if (!c || !prog || !in || n_in <= 0 || n_in > 8 || !out || !n_out)
         return NV_PROV_ERR_BAD_ARG;
@@ -1513,8 +1621,6 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
     Prog *p = (Prog *)prog;
     ProviderTensor local[8];
     int64_t sh[8][8];
-    void *pads[8] = {0};
-    void *stage[8] = {0};
     int saw_host = 0, saw_dev = 0;
     memcpy(local, in, (size_t)n_in * sizeof *local);
     for (int i = 0; i < n_in; i++) {
@@ -1536,6 +1642,13 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
         set_err(c, "mixed host/device inputs");
         return NV_PROV_ERR_BAD_ARG;
     }
+    /* The previous output views are replaced only once this run has produced
+     * new ones (below), so a run that fails keeps them allocated and a caller
+     * may pass a previous output as an input. A run rejected before staging
+     * (bad arguments, compile or shape validation failure) also leaves their
+     * contents intact. Once staging starts, retained program capacity is
+     * reused: the earlier contents are then unspecified even if the run fails,
+     * and a device output fed back as an input is computed in place. */
     const int64_t *cshape = p->shape_len > 0 ? p->shape : local[0].shape;
     int32_t clen = p->shape_len > 0 ? p->shape_len : local[0].shape_len;
     int cbatch = p->batch > 0 ? p->batch : 1;
@@ -1563,81 +1676,59 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
         p = device_variant;
     }
 
+    if (g_api == &g_real_api) {
+        ProviderStatus status = validate_real_inputs(c, p, local, n_in);
+        if (status != NV_PROV_OK)
+            return status;
+    }
     int want_batch = p->batch;
     if (c->cfg.batch_mode == 1 && want_batch > 0) {
         for (int i = 0; i < n_in; i++) {
-            if (!local[i].shape || local[i].shape_len <= 0)
-                continue;
             int64_t have = local[i].shape[0];
-            if (have >= want_batch || have <= 0)
+            if (have >= want_batch)
                 continue;
             size_t src = contig_bytes(&local[i]);
             size_t per_batch = src / (size_t)have;
             if (per_batch > SIZE_MAX / (size_t)want_batch) {
                 set_err(c, "pad size");
-                for (int j = 0; j < i; j++) {
-                    free(pads[j]);
-                    if (stage[j] && g_hipFree)
-                        (void)g_hipFree(stage[j]);
-                }
                 return NV_PROV_ERR_RUN;
             }
             size_t dst = per_batch * (size_t)want_batch;
             if (local[i].device) {
-                if (!local[i].ptr || bind_hip() != 0 || !g_hipMemset ||
-                    g_hipMalloc(&stage[i], dst) != 0 || !stage[i] ||
-                    g_hipMemset(stage[i], 0, dst) != 0 ||
-                    g_hipMemcpy(stage[i], local[i].ptr, src, HIP_MEMCPY_DEVICE_TO_DEVICE) != 0) {
+                if (bind_hip() != 0 || !g_hipMemset ||
+                    reserve_input_capacity(&p->stage[i], &p->stage_capacity[i], dst, 1) != 0 ||
+                    g_hipMemset(p->stage[i], 0, dst) != 0 ||
+                    g_hipMemcpy(p->stage[i], local[i].ptr, src, HIP_MEMCPY_DEVICE_TO_DEVICE) != 0) {
                     set_err(c, "device pad failed");
-                    for (int j = 0; j <= i; j++) {
-                        if (stage[j] && g_hipFree)
-                            (void)g_hipFree(stage[j]);
-                        free(pads[j]);
-                    }
                     return NV_PROV_ERR_DEVICE;
                 }
-                local[i].ptr = stage[i];
+                local[i].ptr = p->stage[i];
             }
             else {
-                pads[i] = calloc(1, dst);
-                if (!pads[i]) {
-                    set_err(c, "pad alloc");
-                    for (int j = 0; j < i; j++)
-                        free(pads[j]);
+                if (reserve_input_capacity(&p->host_pad[i], &p->host_pad_capacity[i], dst, 0) !=
+                    0) {
+                    set_err(c, "host pad capacity allocation failed");
                     return NV_PROV_ERR_DEVICE;
                 }
-                if (local[i].ptr)
-                    memcpy(pads[i], local[i].ptr, src);
-                local[i].ptr = pads[i];
+                memset(p->host_pad[i], 0, dst);
+                memcpy(p->host_pad[i], local[i].ptr, src);
+                local[i].ptr = p->host_pad[i];
             }
-            int nd = local[i].shape_len;
-            if (nd > 8)
-                nd = 8;
-            for (int d = 0; d < nd; d++)
-                sh[i][d] = local[i].shape[d];
+            memcpy(sh[i], local[i].shape, (size_t)local[i].shape_len * sizeof sh[i][0]);
             sh[i][0] = want_batch;
             local[i].shape = sh[i];
-            local[i].shape_len = nd;
             local[i].strides = NULL;
         }
     }
-
     if (use_oc0 && !saw_dev) {
         for (int i = 0; i < n_in; i++) {
-            size_t n = contig_bytes(&local[i]);
-            if (n == 0 || !local[i].ptr || g_hipMalloc(&stage[i], n) != 0 || !stage[i] ||
-                g_hipMemcpy(stage[i], local[i].ptr, n, HIP_MEMCPY_HOST_TO_DEVICE) != 0) {
+            size_t bytes = contig_bytes(&local[i]);
+            if (reserve_input_capacity(&p->stage[i], &p->stage_capacity[i], bytes, 1) != 0 ||
+                g_hipMemcpy(p->stage[i], local[i].ptr, bytes, HIP_MEMCPY_HOST_TO_DEVICE) != 0) {
                 set_err(c, "host tensor H2D staging failed");
-                for (int j = 0; j <= i; j++) {
-                    if (stage[j] && g_hipFree)
-                        (void)g_hipFree(stage[j]);
-                    free(pads[j]);
-                }
-                for (int j = i + 1; j < n_in; j++)
-                    free(pads[j]);
                 return NV_PROV_ERR_DEVICE;
             }
-            local[i].ptr = stage[i];
+            local[i].ptr = p->stage[i];
             local[i].device = 1;
             local[i].strides = NULL;
         }
@@ -1652,11 +1743,6 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
         set_err_api(c, "run failed");
         if (keep && g_api->run_release)
             g_api->run_release(keep);
-        for (int i = 0; i < n_in; i++) {
-            free(pads[i]);
-            if (stage[i] && g_hipFree)
-                (void)g_hipFree(stage[i]);
-        }
         return NV_PROV_ERR_RUN;
     }
 
@@ -1664,10 +1750,6 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
     release_out_locked(c);
     c->out.keep = keep;
     c->out.n = ntmp;
-    for (int i = 0; i < n_in; i++) {
-        c->out.pads[i] = pads[i];
-        c->out.stage[i] = stage[i];
-    }
     for (int i = 0; i < ntmp; i++) {
         int nd = tmp[i].shape_len;
         if (nd > 8)
@@ -1716,14 +1798,27 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
     return NV_PROV_OK;
 }
 
+ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const ProviderTensor *in,
+                            int32_t n_in, ProviderTensor **out, int32_t *n_out)
+{
+    if (!c)
+        return NV_PROV_ERR_BAD_ARG;
+    pthread_mutex_lock(&c->run_lock);
+    ProviderStatus status = provider_run_locked(c, prog, in, n_in, out, n_out);
+    pthread_mutex_unlock(&c->run_lock);
+    return status;
+}
+
 ProviderStatus provider_outputs_release(ProviderCtx *c, ProviderTensor *outputs)
 {
     (void)outputs;
     if (!c)
         return NV_PROV_ERR_BAD_ARG;
+    pthread_mutex_lock(&c->run_lock);
     pthread_mutex_lock(&c->lock);
     release_out_locked(c);
     pthread_mutex_unlock(&c->lock);
+    pthread_mutex_unlock(&c->run_lock);
     return NV_PROV_OK;
 }
 
@@ -1736,11 +1831,17 @@ ProviderStatus provider_destroy(ProviderCtx *c)
         Prog *n = p->next;
         if (g_api->destroy && p->prog)
             g_api->destroy(p->prog);
+        for (int i = 0; i < 8; i++) {
+            free(p->host_pad[i]);
+            if (p->stage[i] && g_hipFree)
+                (void)g_hipFree(p->stage[i]);
+        }
         free(p);
         p = n;
     }
     nv_int8_calib_free(&c->calib);
     pthread_mutex_destroy(&c->lock);
+    pthread_mutex_destroy(&c->run_lock);
     free(c);
     return NV_PROV_OK;
 }
