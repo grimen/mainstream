@@ -1,0 +1,12 @@
+{
+  "archive": "converter-evidence.tar.zst",
+  "sha256": "3e1f514d39b555575922e33a0b7cee1a15a59d73a823b8269440bed8476bf7a0",
+  "bytes": 4477014,
+  "files": 378,
+  "omitted_inputs": 87,
+  "runtime_commit": "45ff0961",
+  "historical_checkpoints": {
+    "stream-only-checkpoint": "163ac07a",
+    "ready-shared-checkpoint": "e07072b4"
+  }
+}

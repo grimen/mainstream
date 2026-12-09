@@ -1,0 +1,276 @@
+{
+  "archive_sha256": "3e1f514d39b555575922e33a0b7cee1a15a59d73a823b8269440bed8476bf7a0",
+  "every_member_hashed": true,
+  "raw_rates_and_csv_windows": true,
+  "checks": [
+    {
+      "series": "private-repeat-r1",
+      "mode": "device",
+      "run": 1,
+      "valid": true,
+      "rate": 997.2,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "private-repeat-r1",
+      "mode": "private",
+      "run": 1,
+      "valid": true,
+      "rate": 1062.8,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "private-repeat-r1",
+      "mode": "private",
+      "run": 2,
+      "valid": true,
+      "rate": 1068.75,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "private-repeat-r1",
+      "mode": "device",
+      "run": 2,
+      "valid": true,
+      "rate": 979.45,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "private-repeat-r1",
+      "mode": "device",
+      "run": 3,
+      "valid": true,
+      "rate": 974.35,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "private-repeat-r1",
+      "mode": "private",
+      "run": 3,
+      "valid": true,
+      "rate": 1096.2,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "private-smoke-r1",
+      "mode": "device",
+      "run": 1,
+      "valid": true,
+      "rate": 977.6,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "private-smoke-r1",
+      "mode": "stream",
+      "run": 1,
+      "valid": true,
+      "rate": 980.8,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "private-smoke-r1",
+      "mode": "ready",
+      "run": 1,
+      "valid": true,
+      "rate": 1160.8,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "private-smoke-r1",
+      "mode": "private",
+      "run": 1,
+      "valid": true,
+      "rate": 1166.4,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "ready-smoke-r1",
+      "mode": "device",
+      "run": 1,
+      "valid": true,
+      "rate": 959.1,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "ready-smoke-r1",
+      "mode": "stream",
+      "run": 1,
+      "valid": true,
+      "rate": 1132.7,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "ready-smoke-r1",
+      "mode": "ready",
+      "run": 1,
+      "valid": true,
+      "rate": 1135.2,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "waits-diagnostics-r1",
+      "mode": "device",
+      "run": 1,
+      "valid": true,
+      "rate": 1006.35,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "waits-diagnostics-r1",
+      "mode": "stream",
+      "run": 1,
+      "valid": true,
+      "rate": 1019.55,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "waits-diagnostics-r1",
+      "mode": "stream",
+      "run": 2,
+      "valid": true,
+      "rate": 1031.2,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "waits-diagnostics-r1",
+      "mode": "device",
+      "run": 2,
+      "valid": true,
+      "rate": 991.8,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "waits-diagnostics-r1",
+      "mode": "device",
+      "run": 3,
+      "valid": true,
+      "rate": 1009.8,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "waits-diagnostics-r1",
+      "mode": "stream",
+      "run": 3,
+      "valid": true,
+      "rate": 982.6,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "waits-smoke-r1",
+      "mode": "device",
+      "run": 1,
+      "valid": false,
+      "rate": null,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": false
+      }
+    },
+    {
+      "series": "waits-smoke-r2",
+      "mode": "device",
+      "run": 1,
+      "valid": true,
+      "rate": 919.2,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    },
+    {
+      "series": "waits-smoke-r2",
+      "mode": "stream",
+      "run": 1,
+      "valid": true,
+      "rate": 1019.2,
+      "bindings": {
+        "plugins": true,
+        "binaries": true,
+        "controller": true
+      }
+    }
+  ],
+  "limitations": [
+    "Short diagnostics only; no sustained parity claim.",
+    "Large inputs and compiled caches represented by digests.",
+    "Rejected observer/setup attempts remain labelled evidence."
+  ]
+}

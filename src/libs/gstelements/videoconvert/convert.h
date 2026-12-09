@@ -31,6 +31,13 @@ GstNvConvertVaCache *gst_nv_convert_va_cache_new(void);
 void gst_nv_convert_va_cache_free(GstNvConvertVaCache *cache);
 NvBufSurface *gst_nv_convert_import_va_buffer(GstNvConvertVaCache *cache, GstBuffer *inbuf,
                                               const GstVideoInfo *in_info, guint gpu_id);
+/* Private handoff: *ready is reset on every call and is true only after the
+ * current VA producer and an internally owned linear copy have completed.
+ * It is valid solely for the caller's current read-only borrow, while the
+ * import cache remains serialized and the returned surface stays retained. */
+__attribute__((visibility("hidden"))) NvBufSurface *
+gst_nv_convert_import_va_buffer_ready(GstNvConvertVaCache *cache, GstBuffer *inbuf,
+                                      const GstVideoInfo *in_info, guint gpu_id, gboolean *ready);
 
 /* HIP path (optional). FALSE → VPP then host.
  * RGBA↔RGBA, RGBA→NV12, NV12→RGBA/RGB, NV12↔NV12, I420→RGBA, RGBA→I420,
@@ -72,6 +79,12 @@ gboolean gst_nv_convert_surface_hip_scratch(GstNvHipScratch *scratch, NvBufSurfa
                                             guint in_idx, NvBufSurface *out, guint out_idx,
                                             const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
                                             gint interpolation, gint flip, gboolean allow_odd);
+/* Only the immediately completed, read-only private VA import above may use
+ * this path. Arbitrary device/DMABUF surfaces must use the generic entry. */
+__attribute__((visibility("hidden"))) gboolean gst_nv_convert_va_ready_hip_scratch(
+    GstNvHipScratch *scratch, NvBufSurface *in, guint in_idx, NvBufSurface *out, guint out_idx,
+    const GstNvCrop *src_crop, const GstNvCrop *dst_crop, gint interpolation, gint flip,
+    gboolean allow_odd);
 
 /* Carry NvBufSurface on a GstBuffer (qdata "nvbufsurface"). Attach takes
  * ownership of surf (Destroy on buffer free). Peek does not ref. */

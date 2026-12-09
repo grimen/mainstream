@@ -32,6 +32,16 @@ static guint va_configs_created, va_configs_destroyed;
 static guint va_contexts_created, va_contexts_destroyed;
 static guint va_buffers_created, va_buffers_destroyed;
 static gboolean fail_va_context, fail_va_buffer, fail_va_render;
+static gboolean fail_va_sync;
+VAStatus __real_vaSyncSurface(VADisplay, VASurfaceID);
+VAStatus __wrap_vaSyncSurface(VADisplay display, VASurfaceID surface)
+{
+    if (fail_va_sync) {
+        fail_va_sync = FALSE;
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+    return __real_vaSyncSurface(display, surface);
+}
 
 VAStatus __real_vaCreateConfig(VADisplay, VAProfile, VAEntrypoint, VAConfigAttrib *, int,
                                VAConfigID *);
@@ -1452,18 +1462,19 @@ static void va_test_handoff(GstElement *sink, GstBuffer *buffer, GstPad *pad, gp
 }
 
 /* With `shared`, the fixture's encoder and decoder run on that VA display
- * instead of opening their own. */
-static VaTestInput va_test_input(guint width, guint height, guint frames, const char *pattern,
-                                 GstVaDisplay *shared)
+ * instead of opening their own. With `paced`, the sink runs at the stream's
+ * frame rate so the decoder recycles its surfaces while frames are held. */
+static VaTestInput va_test_input_mode(guint width, guint height, guint frames, const char *pattern,
+                                      GstVaDisplay *shared, gboolean paced)
 {
     VaTestInput input = {0};
-    gchar *graph =
-        g_strdup_printf("videotestsrc num-buffers=%u pattern=%s ! "
-                        "video/x-raw,format=NV12,width=%u,height=%u,framerate=30/1 ! "
-                        "vah264enc ! h264parse ! vah264dec ! "
-                        "video/x-raw(memory:VAMemory),format=NV12 ! "
-        "fakesink name=va_input signal-handoffs=true sync=false enable-last-sample=false",
-                        frames, pattern, width, height);
+    gchar *graph = g_strdup_printf(
+        "videotestsrc num-buffers=%u pattern=%s ! "
+        "video/x-raw,format=NV12,width=%u,height=%u,framerate=30/1 ! "
+        "vah264enc ! h264parse ! vah264dec ! "
+        "video/x-raw(memory:VAMemory),format=NV12 ! "
+        "fakesink name=va_input signal-handoffs=true sync=%s enable-last-sample=false",
+        frames, pattern, width, height, paced ? "true" : "false");
     GError *error = NULL;
     input.pipeline = gst_parse_launch(graph, &error);
     g_free(graph);
@@ -1488,6 +1499,12 @@ static VaTestInput va_test_input(guint width, guint height, guint frames, const 
               "start VA input fixture");
     }
     return input;
+}
+
+static VaTestInput va_test_input(guint width, guint height, guint frames, const char *pattern,
+                                 GstVaDisplay *shared)
+{
+    return va_test_input_mode(width, height, frames, pattern, shared, FALSE);
 }
 
 static void va_test_input_close(VaTestInput *input)
@@ -1730,7 +1747,8 @@ static gboolean test_va_import_state_lifetime(void)
         NvBufSurface *surface = va_test_import(NULL, last);
         CHECK(surface, "uncached VA linearization remains supported");
         if (surface) {
-            CHECK(va_test_luma(surface) == last_y, "uncached linearization completes correct pixels");
+            CHECK(va_test_luma(surface) == last_y,
+                  "uncached linearization completes correct pixels");
             NvBufSurfaceDestroy(surface);
         }
         CHECK(va_live_configs() == configs_live && va_live_contexts() == contexts_live &&
@@ -1742,7 +1760,171 @@ static gboolean test_va_import_state_lifetime(void)
 #endif
 }
 
+/* Returns FALSE when the handoff could not be exercised at all, so the caller
+ * can report a skip instead of a pass. A missing decoded frame is a failure. */
+static gboolean test_va_import_completion_handoff(void)
+{
+#ifdef MAINSTREAM_TEST_VA_LIFECYCLE
+    const char *names[] = {"vah264enc", "h264parse", "vah264dec", NULL};
+    for (unsigned i = 0; names[i]; ++i) {
+        GstElementFactory *factory = gst_element_factory_find(names[i]);
+        if (!factory) {
+            printf("VA handoff not exercised: element %s is not available\n", names[i]);
+            return FALSE;
+        }
+        gst_object_unref(factory);
+    }
+    VaTestInput input = va_test_input(320, 240, 2, "white", NULL);
+    GstSample *sample = va_test_pull(&input);
+    if (!sample) {
+        va_test_input_close(&input);
+        return TRUE;
+    }
+    GstVideoInfo info;
+    CHECK(gst_video_info_from_caps(&info, gst_sample_get_caps(sample)), "VA handoff caps");
+    GstBuffer *buffer = gst_sample_get_buffer(sample);
+    GstNvConvertVaCache *cache = gst_nv_convert_va_cache_new();
+    gboolean ready = TRUE;
+    NvBufSurface *surface = gst_nv_convert_import_va_buffer_ready(cache, buffer, &info, 0, &ready);
+    CHECK(surface && ready, "producer and private linearization completed for this borrow");
+    if (surface && ready) {
+        guint8 expected = va_test_luma(surface);
+        NvBufSurface *out = make_dev_surf(NVBUF_COLOR_FORMAT_NV12, 320, 240);
+        GstNvCrop unset = {0};
+        CHECK(out && gst_nv_convert_va_ready_hip_scratch(NULL, surface, 0, out, 0, &unset, &unset,
+                                                         0, 0, TRUE),
+              "completed private import converts synchronously");
+        if (out) {
+            CHECK(va_test_luma(out) == expected && expected > 200,
+                  "private handoff preserves current decoded pixels");
+            NvBufSurfaceDestroy(out);
+        }
+        NvBufSurfaceDestroy(surface);
+    }
+    /* A prior successful completion cannot label a failed or unsupported import. */
+    fail_va_sync = TRUE;
+    ready = TRUE;
+    surface = gst_nv_convert_import_va_buffer_ready(cache, buffer, &info, 0, &ready);
+    CHECK(!surface && !ready && !fail_va_sync, "failed current producer clears completion");
+    fail_va_render = TRUE;
+    ready = TRUE;
+    surface = gst_nv_convert_import_va_buffer_ready(cache, buffer, &info, 0, &ready);
+    CHECK(!surface && !ready && !fail_va_render, "failed private copy clears completion");
+    ready = TRUE;
+    CHECK(!gst_nv_convert_import_va_buffer_ready(cache, NULL, &info, 0, &ready) && !ready,
+          "missing producer clears completion");
+    ready = TRUE;
+    surface = gst_nv_convert_import_va_buffer_ready(NULL, buffer, &info, 0, &ready);
+    CHECK(surface && !ready, "uncached imports retain generic input coherence");
+    if (surface)
+        NvBufSurfaceDestroy(surface);
+    ready = FALSE;
+    surface = gst_nv_convert_import_va_buffer_ready(cache, buffer, &info, 0, &ready);
+    CHECK(surface && ready, "retry refreshes and completes this cached frame");
+    if (surface)
+        NvBufSurfaceDestroy(surface);
+    gst_nv_convert_va_cache_free(cache);
+    gst_sample_unref(sample);
+    va_test_input_close(&input);
+    return TRUE;
+#else
+    printf("VA handoff not exercised: built without the VA test libraries\n");
+    return FALSE;
+#endif
+}
+
 /* VA decoder output should reach VPP without a host→HIP→host round trip. */
+static void test_va_ready_recycled_pixels(void)
+{
+#ifdef MAINSTREAM_TEST_VA_LIFECYCLE
+    const char *names[] = {"vah264enc", "h264parse", "vah264dec", NULL};
+    for (unsigned i = 0; names[i]; ++i) {
+        GstElementFactory *factory = gst_element_factory_find(names[i]);
+        if (!factory) {
+            printf("VA pixel handoff unavailable: %s\n", names[i]);
+            return;
+        }
+        gst_object_unref(factory);
+    }
+    enum { W = 320, H = 240, FRAMES = 24 };
+    VaTestInput input = va_test_input_mode(W, H, FRAMES, "ball", NULL, TRUE);
+    GstNvConvertVaCache *cache = gst_nv_convert_va_cache_new();
+    GstNvHipScratch *scratch = gst_nv_hip_scratch_new();
+    NvBufSurface *out = make_dev_surf(NVBUF_COLOR_FORMAT_NV12, W, H);
+    guint8 *expected = g_malloc(W * H * 3 / 2), *actual = g_malloc(W * H * 3 / 2);
+    NvBufSurface *seen[FRAMES] = {0};
+    guint unique = 0, recycled = 0, completed = 0;
+    guint64 previous = 0;
+    gboolean changes = FALSE;
+    GstNvCrop unset = {0};
+    CHECK(cache && scratch && out, "pixel handoff setup");
+    for (unsigned frame = 0; cache && scratch && out && frame < FRAMES; ++frame) {
+        GstSample *sample = va_test_pull(&input);
+        if (!sample)
+            break;
+        GstVideoInfo info;
+        CHECK(gst_video_info_from_caps(&info, gst_sample_get_caps(sample)), "pixel handoff caps");
+        gboolean ready = FALSE;
+        NvBufSurface *surface = gst_nv_convert_import_va_buffer_ready(
+            cache, gst_sample_get_buffer(sample), &info, 0, &ready);
+        CHECK(surface && ready, "each current VA copy completes before its HIP reader");
+        if (!surface || !ready) {
+            if (surface)
+                NvBufSurfaceDestroy(surface);
+            gst_sample_unref(sample);
+            break;
+        }
+        unsigned index;
+        for (index = 0; index < unique && seen[index] != surface; ++index) {
+        }
+        if (index < unique)
+            recycled++;
+        else
+            seen[unique++] = surface;
+        CHECK(gst_nv_convert_va_ready_hip_scratch(scratch, surface, 0, out, 0, &unset, &unset, 0, 0,
+                                                  TRUE),
+              "private reader completes current identity conversion");
+        NvBufSurfaceParams *src = &surface->surfaceList[0], *dst = &out->surfaceList[0];
+        const guint8 *src_ptr = src->mappedAddr.cudaPtr ? src->mappedAddr.cudaPtr : src->dataPtr;
+        const guint8 *dst_ptr = dst->mappedAddr.cudaPtr ? dst->mappedAddr.cudaPtr : dst->dataPtr;
+        CHECK(src_ptr && dst_ptr, "pixel handoff device pointers");
+        if (src_ptr && dst_ptr) {
+            for (unsigned plane = 0; plane < 2; ++plane) {
+                unsigned rows = plane ? H / 2 : H, offset = plane ? W * H : 0;
+                CHECK(hipMemcpy2D(expected + offset, W, src_ptr + src->planeParams.offset[plane],
+                                  src->planeParams.pitch[plane], W, rows,
+                                  hipMemcpyDeviceToHost) == hipSuccess,
+                      "independent completed-producer readback");
+                CHECK(hipMemcpy2D(actual + offset, W, dst_ptr + dst->planeParams.offset[plane],
+                                  dst->planeParams.pitch[plane], W, rows,
+                                  hipMemcpyDeviceToHost) == hipSuccess,
+                      "published consumer readback");
+            }
+            CHECK(memcmp(expected, actual, W * H * 3 / 2) == 0,
+                  "all current NV12 pixels match after private-stream publication");
+            guint64 hash = 1469598103934665603ULL;
+            for (unsigned i = 0; i < W * H; ++i)
+                hash = (hash ^ expected[i]) * 1099511628211ULL;
+            if (completed && hash != previous)
+                changes = TRUE;
+            previous = hash;
+            completed++;
+        }
+        NvBufSurfaceDestroy(surface);
+        gst_sample_unref(sample);
+    }
+    CHECK(completed == FRAMES && recycled > 0 && changes,
+          "changing frames and recycled cache entries have positive coverage");
+    if (out)
+        NvBufSurfaceDestroy(out);
+    gst_nv_hip_scratch_free(scratch);
+    gst_nv_convert_va_cache_free(cache);
+    va_test_input_close(&input);
+    g_free(expected);
+    g_free(actual);
+#endif
+}
+
 static void test_va_decoder_to_converter(void)
 {
     const gchar *required[] = {"vah264enc", "h264parse", "vah264dec", NULL};
@@ -2367,8 +2549,7 @@ static void test_element_device_resident_three_frames(void)
     if (last) {
         NvBufSurface *ds = gst_nv_convert_peek_surface(last);
         guint8 r = 0, g = 0, b = 0, a = 0;
-        CHECK(ds != NULL && read_dev_rgba_px(ds, 0, 0, &r, &g, &b, &a),
-              "read third device frame");
+        CHECK(ds != NULL && read_dev_rgba_px(ds, 0, 0, &r, &g, &b, &a), "read third device frame");
         CHECK(r > 150 && g < 50 && a == 255, "third device frame stays red-ish");
         gst_buffer_unref(last);
     }
@@ -2595,18 +2776,24 @@ int main(int argc, char **argv)
      * unavailable fixture is reported as skipped, not as a pass. */
     gboolean va_state_lifetime_only = argc > 1 && strcmp(argv[1], "va-state-lifetime") == 0;
     gst_init(&argc, &argv);
+    /* Run alone, the VA handoff reports through the exit status whether it was
+     * exercised: 77 is registered with CTest as this test's skip code. */
+    gboolean handoff_only = argc == 2 && strcmp(argv[1], "--va-handoff") == 0;
     if (hip_n() <= 0) {
         printf("SKIP no HIP device\n");
-        return va_state_lifetime_only ? 77 : 0;
+        return va_state_lifetime_only || handoff_only ? 77 : 0;
     }
-    if (va_state_lifetime_only) {
-        if (!test_va_import_state_lifetime())
+    if (va_state_lifetime_only || handoff_only) {
+        gboolean ran = va_state_lifetime_only ? test_va_import_state_lifetime()
+                                              : test_va_import_completion_handoff();
+        if (!ran)
             return 77;
         if (g_fail) {
             fprintf(stderr, "%d FAIL\n", g_fail);
             return 1;
         }
-        printf("nvvideoconvert gpu VA state lifetime: ok\n");
+        printf(va_state_lifetime_only ? "nvvideoconvert gpu VA state lifetime: ok\n"
+                                      : "nvvideoconvert va handoff: ok\n");
         return 0;
     }
 #ifdef __HIP_PLATFORM_AMD__
@@ -2622,6 +2809,8 @@ int main(int argc, char **argv)
     test_hip_device_resident_1080p();
     test_hip_device_nv12_to_rgba_throughput();
     test_va_decoder_to_converter();
+    (void)test_va_import_completion_handoff();
+    test_va_ready_recycled_pixels();
     test_va_dmabuf_converter();
     test_hip_device_nv12_to_rgb();
     test_hip_device_matches_host();

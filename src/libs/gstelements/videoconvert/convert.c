@@ -424,6 +424,14 @@ gboolean gst_nv_convert_surface_hip_scratch(GstNvHipScratch *scratch, NvBufSurfa
     (void)allow_odd;
     return FALSE;
 }
+gboolean gst_nv_convert_va_ready_hip_scratch(GstNvHipScratch *scratch, NvBufSurface *in,
+                                             guint in_idx, NvBufSurface *out, guint out_idx,
+                                             const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
+                                             gint interpolation, gint flip, gboolean allow_odd)
+{
+    return gst_nv_convert_surface_hip_scratch(scratch, in, in_idx, out, out_idx, src_crop, dst_crop,
+                                              interpolation, flip, allow_odd);
+}
 #endif
 
 #ifndef MAINSTREAM_HAVE_VA
@@ -476,6 +484,15 @@ NvBufSurface *gst_nv_convert_import_va_buffer(GstNvConvertVaCache *cache, GstBuf
     (void)in_info;
     (void)gpu_id;
     return NULL;
+}
+
+NvBufSurface *gst_nv_convert_import_va_buffer_ready(GstNvConvertVaCache *cache, GstBuffer *inbuf,
+                                                    const GstVideoInfo *info, guint gpu_id,
+                                                    gboolean *ready)
+{
+    if (ready)
+        *ready = FALSE;
+    return gst_nv_convert_import_va_buffer(cache, inbuf, info, gpu_id);
 }
 #endif
 

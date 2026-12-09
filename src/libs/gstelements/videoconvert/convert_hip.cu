@@ -141,21 +141,61 @@ struct GstNvHipScratch {
     void *ptr[GST_NV_HIP_SCRATCH_SLOTS];
     size_t cap[GST_NV_HIP_SCRATCH_SLOTS];
     int next;
+    hipStream_t stream;
+    int stream_device;
+    /* Set only on the process-wide default scratch, which any thread may use. */
+    gboolean process_shared;
+    /* Diagnostic modes, read from the environment once at creation:
+     * MAINSTREAM_CONVERT_STREAM_WAIT=0 waits device-wide for completion, and
+     * MAINSTREAM_CONVERT_PRIVATE_STREAM=0 queues on the legacy default stream. */
+    gboolean device_wide_wait;
+    gboolean legacy_default_stream;
 };
 
 static guint64 g_hip_malloc_count;
 static guint64 g_hip_h2d_count;
 static guint64 g_hip_d2h_count;
 
+static gboolean retire_convert_stream(GstNvHipScratch *scratch)
+{
+    if (!scratch->stream)
+        return TRUE;
+    int previous;
+    if (hipGetDevice(&previous) != hipSuccess ||
+        (previous != scratch->stream_device && hipSetDevice(scratch->stream_device) != hipSuccess))
+        return FALSE;
+    gboolean retired = hipStreamSynchronize(scratch->stream) == hipSuccess &&
+                       hipStreamDestroy(scratch->stream) == hipSuccess;
+    if (retired)
+        scratch->stream = NULL;
+    if (previous != scratch->stream_device && hipSetDevice(previous) != hipSuccess)
+        return FALSE;
+    return retired;
+}
+
 GstNvHipScratch *gst_nv_hip_scratch_new(void)
 {
-    return (GstNvHipScratch *)calloc(1, sizeof(GstNvHipScratch));
+    GstNvHipScratch *scratch = (GstNvHipScratch *)calloc(1, sizeof(GstNvHipScratch));
+    if (scratch) {
+        scratch->device_wide_wait = g_strcmp0(g_getenv("MAINSTREAM_CONVERT_STREAM_WAIT"), "0") == 0;
+        scratch->legacy_default_stream =
+            g_strcmp0(g_getenv("MAINSTREAM_CONVERT_PRIVATE_STREAM"), "0") == 0;
+    }
+    return scratch;
 }
 
 void gst_nv_hip_scratch_free(GstNvHipScratch *scratch)
 {
     if (!scratch)
         return;
+    if (!retire_convert_stream(scratch)) {
+        /* A kernel may still be queued on a stream that could not be drained
+         * and destroyed. Keep its buffers alive instead of freeing memory it
+         * can touch, and say so: this leaks the scratch. */
+        g_warning("nvvideoconvert: HIP conversion stream could not be retired; "
+                  "leaking its scratch buffers instead of freeing memory in use");
+        return;
+    }
     for (int i = 0; i < GST_NV_HIP_SCRATCH_SLOTS; i++) {
         if (scratch->ptr[i])
             (void)hipFree(scratch->ptr[i]);
@@ -222,6 +262,8 @@ static GstNvHipScratch *default_hip_scratch(void)
     static gsize once = 0;
     if (g_once_init_enter(&once)) {
         s = gst_nv_hip_scratch_new();
+        if (s)
+            s->process_shared = TRUE;
         g_once_init_leave(&once, 1);
     }
     return s;
@@ -1042,12 +1084,57 @@ static gboolean hip_acquire_planes(NvBufSurface *surf, guint idx, void **p0, voi
     return TRUE;
 }
 
+/* Finish only this owner's queued conversion. Diagnostic opt-outs preserve
+ * legacy queue/completion modes for matched same-build comparisons. */
+static gboolean complete_owned_conversion(hipStream_t stream, gboolean device_wide_wait)
+{
+    if (device_wide_wait)
+        return hipDeviceSynchronize() == hipSuccess;
+    hipError_t launch_status = hipGetLastError();
+    hipError_t wait_status = hipStreamSynchronize(stream);
+    if (wait_status != hipSuccess) {
+        /* Do not publish a rejected operation. Drain a transient wait failure
+         * before the caller can retry or release its owned surface/scratch. */
+        (void)hipStreamSynchronize(stream);
+        return FALSE;
+    }
+    return launch_status == hipSuccess;
+}
+
+/* The default scratch has no single owner: its lazily created stream is
+ * created, used and retired under this lock. A scratch owned by one element
+ * is used by one streaming thread at a time and takes no lock. */
+static GMutex g_default_stream_lock;
+
+/* The caller holds g_default_stream_lock when scratch is the default one. */
+static gboolean conversion_stream(GstNvHipScratch *scratch, hipStream_t *stream)
+{
+    *stream = NULL;
+    if (scratch->legacy_default_stream)
+        return TRUE;
+    int device;
+    if (hipGetDevice(&device) != hipSuccess)
+        return FALSE;
+    if (scratch->stream && scratch->stream_device != device && !retire_convert_stream(scratch))
+        return FALSE;
+    if (!scratch->stream) {
+        hipStream_t created = NULL;
+        if (hipStreamCreateWithFlags(&created, hipStreamNonBlocking) != hipSuccess)
+            return FALSE;
+        scratch->stream = created;
+        scratch->stream_device = device;
+    }
+    *stream = scratch->stream;
+    return TRUE;
+}
+
 static gboolean hip_launch_convert(GstVideoFormat inf, GstVideoFormat outf, int src_w, int src_h,
                                    int dst_w, int dst_h, int crop_l, int crop_t, int crop_w,
                                    int crop_h, int dst_l, int dst_t, int dst_cw, int dst_ch,
                                    int nearest, int flip, const uint8_t *s0, const uint8_t *s1,
                                    const uint8_t *s2, int sp0, int sp1, int sp2, uint8_t *d0,
-                                   uint8_t *d1, uint8_t *d2, int dp0, int dp1, int dp2)
+                                   uint8_t *d1, uint8_t *d2, int dp0, int dp1, int dp2,
+                                   hipStream_t stream, gboolean device_wide_wait)
 {
     int rgba_rgba = (inf == GST_VIDEO_FORMAT_RGBA && outf == GST_VIDEO_FORMAT_RGBA);
     int rgba_nv12 = (inf == GST_VIDEO_FORMAT_RGBA && outf == GST_VIDEO_FORMAT_NV12);
@@ -1081,11 +1168,15 @@ static gboolean hip_launch_convert(GstVideoFormat inf, GstVideoFormat outf, int 
         grid.x = 1;
     if (grid.y == 0)
         grid.y = 1;
+    /* A recoverable error from an earlier HIP API call on this thread must
+     * not make this frame's kernel launch appear to fail. Exactly one launch
+     * follows, and complete_owned_conversion reads its status. */
+    (void)hipGetLastError();
     if (rgba_rgba) {
-        hipLaunchKernelGGL(conv_rgba_kernel, grid, block, 0, 0, s0, sp0, src_w, src_h, crop_l,
+        hipLaunchKernelGGL(conv_rgba_kernel, grid, block, 0, stream, s0, sp0, src_w, src_h, crop_l,
                            crop_t, crop_w, crop_h, d0, dp0, dst_w, dst_h, dst_l, dst_t, dst_cw,
                            dst_ch, nearest, flip);
-        return hipDeviceSynchronize() == hipSuccess;
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     if (packed) {
         int src_bpp = (in_pk == HIP_PK_GRAY)                         ? 1
@@ -1094,110 +1185,110 @@ static gboolean hip_launch_convert(GstVideoFormat inf, GstVideoFormat outf, int 
         int dst_bpp = (out_pk == HIP_PK_GRAY)                          ? 1
                       : (out_pk == HIP_PK_RGB || out_pk == HIP_PK_BGR) ? 3
                                                                        : 4;
-        hipLaunchKernelGGL(conv_packed_kernel, grid, block, 0, 0, s0, sp0, src_bpp, in_pk, src_w,
-                           src_h, crop_l, crop_t, crop_w, crop_h, d0, dp0, dst_bpp, out_pk, dst_l,
-                           dst_t, dst_cw, dst_ch, nearest, flip);
-        return hipDeviceSynchronize() == hipSuccess;
+        hipLaunchKernelGGL(conv_packed_kernel, grid, block, 0, stream, s0, sp0, src_bpp, in_pk,
+                           src_w, src_h, crop_l, crop_t, crop_w, crop_h, d0, dp0, dst_bpp, out_pk,
+                           dst_l, dst_t, dst_cw, dst_ch, nearest, flip);
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     if (rgba_nv12) {
         if (!d1)
             return FALSE;
-        hipLaunchKernelGGL(conv_rgba_to_nv12_kernel, grid, block, 0, 0, s0, sp0, src_w, src_h,
+        hipLaunchKernelGGL(conv_rgba_to_nv12_kernel, grid, block, 0, stream, s0, sp0, src_w, src_h,
                            crop_l, crop_t, crop_w, crop_h, d0, d1, dp0, dp1, dst_l, dst_t, dst_cw,
                            dst_ch, nearest, flip);
-        return hipDeviceSynchronize() == hipSuccess;
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     if (rgba_i420) {
         if (!d1 || !d2)
             return FALSE;
-        hipLaunchKernelGGL(conv_rgba_to_i420_kernel, grid, block, 0, 0, s0, sp0, src_w, src_h,
+        hipLaunchKernelGGL(conv_rgba_to_i420_kernel, grid, block, 0, stream, s0, sp0, src_w, src_h,
                            crop_l, crop_t, crop_w, crop_h, d0, d1, d2, dp0, dp1, dp2, dst_l, dst_t,
                            dst_cw, dst_ch, nearest, flip);
-        return hipDeviceSynchronize() == hipSuccess;
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     if (i420_rgba) {
         if (!s1 || !s2)
             return FALSE;
-        hipLaunchKernelGGL(conv_i420_to_rgba_kernel, grid, block, 0, 0, s0, s1, s2, sp0, sp1, sp2,
-                           src_w, src_h, crop_l, crop_t, crop_w, crop_h, d0, dp0, dst_l, dst_t,
+        hipLaunchKernelGGL(conv_i420_to_rgba_kernel, grid, block, 0, stream, s0, s1, s2, sp0, sp1,
+                           sp2, src_w, src_h, crop_l, crop_t, crop_w, crop_h, d0, dp0, dst_l, dst_t,
                            dst_cw, dst_ch, nearest, flip);
-        return hipDeviceSynchronize() == hipSuccess;
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     if (i420_nv12) {
         if (!s1 || !s2 || !d1)
             return FALSE;
-        hipLaunchKernelGGL(conv_i420_to_nv12_kernel, grid, block, 0, 0, s0, s1, s2, sp0, sp1, sp2,
-                           src_w, src_h, crop_l, crop_t, crop_w, crop_h, d0, d1, dp0, dp1, dst_l,
-                           dst_t, dst_cw, dst_ch, nearest, flip);
-        return hipDeviceSynchronize() == hipSuccess;
+        hipLaunchKernelGGL(conv_i420_to_nv12_kernel, grid, block, 0, stream, s0, s1, s2, sp0, sp1,
+                           sp2, src_w, src_h, crop_l, crop_t, crop_w, crop_h, d0, d1, dp0, dp1,
+                           dst_l, dst_t, dst_cw, dst_ch, nearest, flip);
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     if (i420_i420) {
         if (!s1 || !s2 || !d1 || !d2)
             return FALSE;
-        hipLaunchKernelGGL(conv_i420_scale_kernel, grid, block, 0, 0, s0, s1, s2, sp0, sp1, sp2,
-                           src_w, src_h, crop_l, crop_t, crop_w, crop_h, d0, d1, d2, dp0, dp1, dp2,
-                           dst_l, dst_t, dst_cw, dst_ch, nearest, flip);
-        return hipDeviceSynchronize() == hipSuccess;
+        hipLaunchKernelGGL(conv_i420_scale_kernel, grid, block, 0, stream, s0, s1, s2, sp0, sp1,
+                           sp2, src_w, src_h, crop_l, crop_t, crop_w, crop_h, d0, d1, d2, dp0, dp1,
+                           dp2, dst_l, dst_t, dst_cw, dst_ch, nearest, flip);
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     if (nv12_i420) {
         if (!s1 || !d1 || !d2)
             return FALSE;
-        hipLaunchKernelGGL(conv_nv12_to_i420_kernel, grid, block, 0, 0, s0, s1, sp0, sp1, src_w,
-                           src_h, crop_l, crop_t, crop_w, crop_h, d0, d1, d2, dp0, dp1, dp2, dst_l,
-                           dst_t, dst_cw, dst_ch, nearest, flip);
-        return hipDeviceSynchronize() == hipSuccess;
+        hipLaunchKernelGGL(conv_nv12_to_i420_kernel, grid, block, 0, stream, s0, s1, sp0, sp1,
+                           src_w, src_h, crop_l, crop_t, crop_w, crop_h, d0, d1, d2, dp0, dp1, dp2,
+                           dst_l, dst_t, dst_cw, dst_ch, nearest, flip);
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     if (nv12_rgba || nv12_rgb) {
         if (!s1)
             return FALSE;
-        hipLaunchKernelGGL(conv_nv12_to_rgb_kernel, grid, block, 0, 0, s0, s1, sp0, sp1, src_w,
+        hipLaunchKernelGGL(conv_nv12_to_rgb_kernel, grid, block, 0, stream, s0, s1, sp0, sp1, src_w,
                            src_h, crop_l, crop_t, crop_w, crop_h, d0, dp0, dst_l, dst_t, dst_cw,
                            dst_ch, nearest, flip, nv12_rgb ? 3 : 4);
-        return hipDeviceSynchronize() == hipSuccess;
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     if (nv12_nv12) {
         if (!s1 || !d1)
             return FALSE;
-        hipLaunchKernelGGL(conv_nv12_scale_kernel, grid, block, 0, 0, s0, s1, sp0, sp1, src_w,
+        hipLaunchKernelGGL(conv_nv12_scale_kernel, grid, block, 0, stream, s0, s1, sp0, sp1, src_w,
                            src_h, crop_l, crop_t, crop_w, crop_h, d0, d1, dp0, dp1, dst_cw, dst_ch,
                            nearest, flip);
-        return hipDeviceSynchronize() == hipSuccess;
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     if (uyvy_rgba) {
-        hipLaunchKernelGGL(conv_uyvy_to_rgba_kernel, grid, block, 0, 0, s0, sp0, src_w, src_h,
+        hipLaunchKernelGGL(conv_uyvy_to_rgba_kernel, grid, block, 0, stream, s0, sp0, src_w, src_h,
                            crop_l, crop_t, crop_w, crop_h, d0, dp0, dst_l, dst_t, dst_cw, dst_ch,
                            nearest, flip);
-        return hipDeviceSynchronize() == hipSuccess;
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     if (uyvy_nv12) {
         if (!d1)
             return FALSE;
-        hipLaunchKernelGGL(conv_uyvy_to_nv12_kernel, grid, block, 0, 0, s0, sp0, src_w, src_h,
+        hipLaunchKernelGGL(conv_uyvy_to_nv12_kernel, grid, block, 0, stream, s0, sp0, src_w, src_h,
                            crop_l, crop_t, crop_w, crop_h, d0, d1, dp0, dp1, dst_l, dst_t, dst_cw,
                            dst_ch, nearest, flip);
-        return hipDeviceSynchronize() == hipSuccess;
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     if (rgba_uyvy) {
-        hipLaunchKernelGGL(conv_rgba_to_uyvy_kernel, grid, block, 0, 0, s0, sp0, src_w, src_h,
+        hipLaunchKernelGGL(conv_rgba_to_uyvy_kernel, grid, block, 0, stream, s0, sp0, src_w, src_h,
                            crop_l, crop_t, crop_w, crop_h, d0, dp0, dst_l, dst_t, dst_cw, dst_ch,
                            nearest, flip);
-        return hipDeviceSynchronize() == hipSuccess;
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     if (nv12_uyvy) {
         if (!s1)
             return FALSE;
-        hipLaunchKernelGGL(conv_nv12_to_uyvy_kernel, grid, block, 0, 0, s0, s1, sp0, sp1, src_w,
-                           src_h, crop_l, crop_t, crop_w, crop_h, d0, dp0, dst_l, dst_t, dst_cw,
-                           dst_ch, nearest, flip);
-        return hipDeviceSynchronize() == hipSuccess;
+        hipLaunchKernelGGL(conv_nv12_to_uyvy_kernel, grid, block, 0, stream, s0, s1, sp0, sp1,
+                           src_w, src_h, crop_l, crop_t, crop_w, crop_h, d0, dp0, dst_l, dst_t,
+                           dst_cw, dst_ch, nearest, flip);
+        return complete_owned_conversion(stream, device_wide_wait);
     }
     return FALSE;
 }
 
-static gboolean hip_convert_surfaces(NvBufSurface *in, guint in_idx, NvBufSurface *out,
-                                     guint out_idx, const GstNvCrop *src_crop,
+static gboolean hip_convert_surfaces(GstNvHipScratch *scratch, NvBufSurface *in, guint in_idx,
+                                     NvBufSurface *out, guint out_idx, const GstNvCrop *src_crop,
                                      const GstNvCrop *dst_crop, gint interpolation, gint flip,
-                                     gboolean allow_odd)
+                                     gboolean allow_odd, gboolean input_ready)
 {
     NvBufSurfaceParams *isp, *osp;
     GstVideoFormat inf, outf;
@@ -1241,16 +1332,32 @@ static gboolean hip_convert_surfaces(NvBufSurface *in, guint in_idx, NvBufSurfac
     if (crop_w <= 0 || crop_h <= 0 || dst_cw <= 0 || dst_ch <= 0)
         return FALSE;
     nearest = (interpolation == 0 || interpolation == 6);
-    NvBufSurfaceSyncForDevice(in, (int)in_idx, -1);
-    if (!hip_launch_convert(inf, outf, src_w, src_h, dst_w, dst_h, crop_l, crop_t, crop_w, crop_h,
-                            dst_l, dst_t, dst_cw, dst_ch, nearest, flip, (const uint8_t *)s0,
-                            (const uint8_t *)s1, (const uint8_t *)s2,
-                            (int)isp->planeParams.pitch[0], (int)isp->planeParams.pitch[1],
-                            (int)isp->planeParams.pitch[2], (uint8_t *)d0, (uint8_t *)d1,
-                            (uint8_t *)d2, (int)osp->planeParams.pitch[0],
-                            (int)osp->planeParams.pitch[1], (int)osp->planeParams.pitch[2]))
+    if (!input_ready && NvBufSurfaceSyncForDevice(in, (int)in_idx, -1) != 0)
         return FALSE;
-    return TRUE;
+    /* Callers without a scratch of their own borrow the default one. Hold its
+     * lock from stream selection until this conversion has completed, so a
+     * concurrent caller can neither create a second stream nor retire the one
+     * this kernel is queued on. */
+    GstNvHipScratch *owner = scratch ? scratch : default_hip_scratch();
+    if (!owner)
+        return FALSE;
+    gboolean shared = owner->process_shared;
+    if (shared)
+        g_mutex_lock(&g_default_stream_lock);
+    hipStream_t stream = NULL;
+    gboolean ok =
+        conversion_stream(owner, &stream) &&
+        hip_launch_convert(inf, outf, src_w, src_h, dst_w, dst_h, crop_l, crop_t, crop_w, crop_h,
+                           dst_l, dst_t, dst_cw, dst_ch, nearest, flip, (const uint8_t *)s0,
+                           (const uint8_t *)s1, (const uint8_t *)s2,
+                           (int)isp->planeParams.pitch[0], (int)isp->planeParams.pitch[1],
+                           (int)isp->planeParams.pitch[2], (uint8_t *)d0, (uint8_t *)d1,
+                           (uint8_t *)d2, (int)osp->planeParams.pitch[0],
+                           (int)osp->planeParams.pitch[1], (int)osp->planeParams.pitch[2], stream,
+                           owner->device_wide_wait);
+    if (shared)
+        g_mutex_unlock(&g_default_stream_lock);
+    return ok;
 }
 
 gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
@@ -1315,7 +1422,8 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
         NvBufSurface *os = out->buffer ? gst_nv_convert_peek_surface(out->buffer) : NULL;
         if (is && os && is->memType == NVBUF_MEM_CUDA_DEVICE &&
             os->memType == NVBUF_MEM_CUDA_DEVICE)
-            return hip_convert_surfaces(is, 0, os, 0, &sc, &dc, interpolation, flip, allow_odd);
+            return hip_convert_surfaces(scratch, is, 0, os, 0, &sc, &dc, interpolation, flip,
+                                        allow_odd, FALSE);
     }
     int nearest = (interpolation == 0 || interpolation == 6);
     dim3 block(16, 16);
@@ -1752,6 +1860,17 @@ gboolean gst_nv_convert_surface_hip_scratch(GstNvHipScratch *scratch, NvBufSurfa
 {
     if (scratch)
         scratch->next = 0;
-    return hip_convert_surfaces(in, in_idx, out, out_idx, src_crop, dst_crop, interpolation, flip,
-                                allow_odd);
+    return hip_convert_surfaces(scratch, in, in_idx, out, out_idx, src_crop, dst_crop,
+                                interpolation, flip, allow_odd, FALSE);
+}
+
+gboolean gst_nv_convert_va_ready_hip_scratch(GstNvHipScratch *scratch, NvBufSurface *in,
+                                             guint in_idx, NvBufSurface *out, guint out_idx,
+                                             const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
+                                             gint interpolation, gint flip, gboolean allow_odd)
+{
+    if (scratch)
+        scratch->next = 0;
+    return hip_convert_surfaces(scratch, in, in_idx, out, out_idx, src_crop, dst_crop,
+                                interpolation, flip, allow_odd, TRUE);
 }

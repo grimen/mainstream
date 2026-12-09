@@ -231,6 +231,15 @@ void gst_nv_convert_va_cache_free(GstNvConvertVaCache *cache)
 NvBufSurface *gst_nv_convert_import_va_buffer(GstNvConvertVaCache *cache, GstBuffer *inbuf,
                                               const GstVideoInfo *in_info, guint gpu_id)
 {
+    return gst_nv_convert_import_va_buffer_ready(cache, inbuf, in_info, gpu_id, NULL);
+}
+
+NvBufSurface *gst_nv_convert_import_va_buffer_ready(GstNvConvertVaCache *cache, GstBuffer *inbuf,
+                                                    const GstVideoInfo *in_info, guint gpu_id,
+                                                    gboolean *ready)
+{
+    if (ready)
+        *ready = FALSE;
 #ifndef MAINSTREAM_HAVE_GSTVA
     (void)cache;
     (void)inbuf;
@@ -260,6 +269,8 @@ NvBufSurface *gst_nv_convert_import_va_buffer(GstNvConvertVaCache *cache, GstBuf
                 return NULL;
             if (nvbuf_surface_ref_internal(entry->surface) != 0)
                 return NULL;
+            if (ready)
+                *ready = entry->linear != VA_INVALID_ID;
             return entry->surface;
         }
     }
@@ -339,6 +350,8 @@ NvBufSurface *gst_nv_convert_import_va_buffer(GstNvConvertVaCache *cache, GstBuf
         entry->height = height;
         entry->surface = surface;
         entry->display = gst_object_ref(display);
+        if (ready)
+            *ready = linear != VA_INVALID_ID;
         linear = VA_INVALID_ID;
     }
     if (linear != VA_INVALID_ID)
