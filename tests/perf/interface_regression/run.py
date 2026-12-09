@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from collect_pair import validate_selection
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -16,7 +18,17 @@ def main():
     p.add_argument("--image", default="nvcr.io/nvidia/deepstream:9.1-triton-multiarch")
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--cpu", type=int)
+    p.add_argument("--only", action="append", default=[])
     args = p.parse_args()
+    validate_selection(
+        args.only,
+        {
+            i["id"]
+            for i in json.loads(
+                (ROOT / "tests/perf/interface_regression/inventory.json").read_text()
+            )["interfaces"]
+        },
+    )
     output = args.output.resolve()
     if output.exists():
         p.error("choose a fresh output directory")
@@ -77,6 +89,8 @@ def main():
         "--image-id",
         image_id,
     ]
+    for interface in args.only:
+        command += ["--only", interface]
     if args.cpu is not None:
         command += ["--cpu", str(args.cpu)]
     with (output / "collection.log").open("w") as log:

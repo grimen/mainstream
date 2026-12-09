@@ -37,6 +37,12 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def validate_selection(requested, known):
+    unknown = set(requested) - set(known)
+    if unknown:
+        raise ValueError("unknown interface selection: " + ", ".join(sorted(unknown)))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--repo", required=True, type=Path)
@@ -46,6 +52,12 @@ def main():
     p.add_argument("--repetitions", type=int, default=11)
     p.add_argument("--batch", type=int, default=256)
     p.add_argument("--cpu", type=int)
+    p.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        help="qualified interface; omitted entries remain unmeasured",
+    )
     args = p.parse_args()
     if args.repetitions < 11 or not 1 <= args.batch <= 4096:
         p.error("at least 11 repetitions and batch 1..4096 required")
@@ -61,6 +73,9 @@ def main():
         p.error("CPU outside allowed affinity")
     os.sched_setaffinity(0, {cpu})
     src = args.repo / "tests/perf/interface_regression"
+    validate_selection(
+        args.only, {i["id"] for i in json.loads((src / "inventory.json").read_text())["interfaces"]}
+    )
     workload_paths = sorted(
         path for path in src.iterdir() if path.suffix in (".c", ".cpp", ".h", ".py", ".json", ".sh")
     )
@@ -113,15 +128,17 @@ def main():
         compiler_cpp=subprocess.check_output(["c++", "--version"], text=True).splitlines()[0],
         compiler_cpp_flags="-D_GNU_SOURCE -std=c++17 -O2 -g -fPIC -UNDEBUG -fno-instrument-functions",
         batch=args.batch,
+        selection=sorted(args.only),
         repetitions=args.repetitions,
         warmups=3,
+        cpu_warmup_ns=250000000,
         clients=clients,
         dependencies=subprocess.check_output(
             ["pkg-config", "--modversion", "glib-2.0", "gstreamer-1.0"], text=True
         ).splitlines(),
         governor=governor.read_text().strip() if governor.exists() else "unavailable",
         instrumentation="off",
-        profile="small populated contexts; metadata acquisition uses a recycled pool entry",
+        profile="small populated contexts; recycled metadata pool entry; 250ms CPU warm-up and timer calibration",
         runtime="nvidia",
         workload_memory="timed calls use host metadata/SYSTEM buffers; NvDCF query context setup may use the device outside timing",
         gpu_identity=subprocess.check_output(
@@ -182,6 +199,8 @@ def main():
             [str(args.artifacts / "reference" / driver), "--list"], env=envs["reference"], text=True
         ).splitlines()
         for name in names:
+            if args.only and library + "::" + name not in args.only:
+                continue
             samples = {v: [] for v in records}
             attempts = {v: [] for v in records}
             errors = {v: [] for v in records}

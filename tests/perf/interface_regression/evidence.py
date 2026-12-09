@@ -128,6 +128,16 @@ def audit_record(path, implementation):
                     raise ValueError(name + ": candidate did not report its loaded modules")
                 if vendor_modules(modules, module_root):
                     raise ValueError(name + ": candidate loaded vendor libraries")
+            # The warm-up is recorded, never subtracted. A serial client must
+            # also carry the clock-pair calibration checked above, because the
+            # gate compares the two sides' calibrations.
+            if controls.get("cpu_warmup_ns") and (
+                type(raw.get("cpu_warmup_ns")) is not int
+                or raw["cpu_warmup_ns"] < controls["cpu_warmup_ns"]
+                or type(raw.get("serial")) is not bool
+                or (raw["serial"] and not positive(raw.get("timer_overhead_ns")))
+            ):
+                raise ValueError(name + ": missing CPU warm-up/calibration")
             if raw.get("symbol") != name.split("::", 1)[1]:
                 raise ValueError(name + ": wrong workload symbol")
             module = Path(posixpath.normpath(raw.get("module", "")))

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import unittest
 
-from gate import classify, compare, describe
+from gate import classify, compare, describe, required_interfaces
 
 
 class GateTests(unittest.TestCase):
@@ -114,6 +114,35 @@ class GateTests(unittest.TestCase):
                 self.assertEqual(result["interfaces"][0]["output_difference"], expected)
                 self.assertEqual(result["output_differences"], [])
 
+    def test_serial_clock_calibration_cannot_hide_a_failure(self):
+        row = dict(
+            valid=True,
+            repetitions=11,
+            calls=2560,
+            mean_ns=100,
+            samples=[dict(serial=True, timer_overhead_ns=12)],
+        )
+        base = dict(
+            schema=1,
+            host={"cpu": "test"},
+            controls={"cpu_warmup_ns": 250000000},
+            workloads={"case": "hash"},
+            interfaces={"a": row},
+        )
+        candidate = dict(base, interfaces={"a": dict(row, mean_ns=120)})
+        self.assertEqual(compare(base, candidate, {"a"})["interfaces"][0]["status"], "fail")
+        # Within 10% the calibrations are comparable and timing decides.
+        candidate["interfaces"]["a"]["samples"] = [dict(serial=True, timer_overhead_ns=13)]
+        self.assertEqual(compare(base, candidate, {"a"})["interfaces"][0]["status"], "fail")
+        candidate["interfaces"]["a"]["samples"] = [dict(serial=True, timer_overhead_ns=24)]
+        self.assertEqual(compare(base, candidate, {"a"})["interfaces"][0]["status"], "invalid")
+        candidate["interfaces"]["a"]["samples"] = [dict(serial=True)]
+        self.assertEqual(compare(base, candidate, {"a"})["interfaces"][0]["status"], "invalid")
+        # A missing calibration on the reference side is just as invalid.
+        candidate["interfaces"]["a"]["samples"] = [dict(serial=True, timer_overhead_ns=12)]
+        reference = dict(base, interfaces={"a": dict(row, samples=[dict(serial=True)])})
+        self.assertEqual(compare(reference, candidate, {"a"})["interfaces"][0]["status"], "invalid")
+
     def test_missing_measurement_is_unmeasured_whatever_any_export_map_says(self):
         # Required-ness comes from the public-header inventory; no NVIDIA
         # export table decides whether a missing candidate measurement fails.
@@ -176,6 +205,27 @@ class GateTests(unittest.TestCase):
         result = compare(base, candidate, {"a"})
         self.assertEqual(result["status"], "incomplete")
         self.assertEqual(result["interfaces"][0]["status"], "invalid")
+
+
+class SelectionTests(unittest.TestCase):
+    inventory = dict(
+        interfaces=[
+            dict(id="meta::copy", scope="cpu"),
+            dict(id="meta::acquire", scope="cpu"),
+            dict(id="surface::map", scope="gpu"),
+        ]
+    )
+
+    def test_default_requires_every_cpu_interface(self):
+        self.assertEqual(required_interfaces(self.inventory, []), {"meta::copy", "meta::acquire"})
+
+    def test_focused_selection_requires_only_named_interfaces(self):
+        self.assertEqual(required_interfaces(self.inventory, ["meta::copy"]), {"meta::copy"})
+
+    def test_selection_outside_cpu_inventory_is_rejected(self):
+        for wrong in (["meta::meta::copy"], ["surface::map"]):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "not a CPU"):
+                required_interfaces(self.inventory, wrong)
 
 
 if __name__ == "__main__":

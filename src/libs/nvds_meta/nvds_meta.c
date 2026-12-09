@@ -9,7 +9,8 @@
  * Design notes (call-site derived semantics):
  *  - One NvDsMetaPool per meta type, owned by the batch. empty_list holds
  *    idle elements; full_list mirrors in-use elements. Counters track both.
- *  - acquire: reuse idle element (memset) or g_new0 (pool grows unbounded —
+ *  - acquire: reuse idle element (memset; display metas are cleared on
+ *    release instead, for speed) or g_new0 (pool grows unbounded —
  *    META-MODEL §2.1 "never fails after batch creation").
  *  - base_meta.batch_meta is set at acquire: removal APIs resolve the owning
  *    pool through it (e.g. nvds_remove_obj_meta_from_frame gets no batch arg).
@@ -30,6 +31,12 @@
  */
 #include <string.h>
 #include "nvdsmeta.h"
+
+/* Large metadata blocks use libc's CPU-dispatched bulk operations. GCC's
+ * baseline rep-stos/movs expansion is substantially slower for these blocks.
+ * The volatile dispatch preserves libc selection without requiring ISA flags. */
+static void *(*volatile meta_clear)(void *, int, size_t) = memset;
+static void *(*volatile meta_copy)(void *, const void *, size_t) = memcpy;
 
 /* ---------------------------------------------------------------- pools -- */
 
@@ -65,17 +72,25 @@ static gpointer pool_acquire(NvDsMetaPool *pool, guint element_size)
     gpointer el;
     if (pool->empty_list) {
         el = pool->empty_list->data;
-        pool->empty_list = g_list_delete_link(pool->empty_list, pool->empty_list);
+        GList *node = pool->empty_list;
+        pool->empty_list = g_list_remove_link(pool->empty_list, node);
+        node->next = pool->full_list;
+        if (node->next)
+            node->next->prev = node;
+        pool->full_list = node;
         g_assert(pool->num_empty_elements > 0);
         pool->num_empty_elements--;
-        memset(el, 0, element_size);
+        /* Display records are fully reset on return, when their storage is
+         * already hot from text cleanup. All other pools reset on acquire. */
+        if (pool->meta_type != NVDS_DISPLAY_META)
+            memset(el, 0, element_size);
     }
     else {
         el = g_malloc0(element_size);
         if (pool->max_elements_in_pool < G_MAXUINT)
             pool->max_elements_in_pool++; /* grew beyond initial */
+        pool->full_list = g_list_prepend(pool->full_list, el);
     }
-    pool->full_list = g_list_prepend(pool->full_list, el);
     pool->num_full_elements++;
     return el;
 }
@@ -83,10 +98,17 @@ static gpointer pool_acquire(NvDsMetaPool *pool, guint element_size)
 /* Return element to pool (unlink from full tracking). */
 static void pool_release(NvDsMetaPool *pool, gpointer el)
 {
-    pool->full_list = g_list_remove(pool->full_list, el);
-    if (pool->num_full_elements > 0)
-        pool->num_full_elements--;
-    pool->empty_list = g_list_prepend(pool->empty_list, el);
+    GList *node = g_list_find(pool->full_list, el);
+    if (!node)
+        return;
+    if (pool->meta_type == NVDS_DISPLAY_META)
+        meta_clear(el, 0, pool->element_size);
+    pool->full_list = g_list_remove_link(pool->full_list, node);
+    pool->num_full_elements--;
+    node->next = pool->empty_list;
+    if (node->next)
+        node->next->prev = node;
+    pool->empty_list = node;
     pool->num_empty_elements++;
 }
 
@@ -196,7 +218,8 @@ NvDsBatchMeta *nvds_create_batch_meta(guint max_batch_size)
     b->frame_meta_pool = pool_new(NVDS_FRAME_META, max_batch_size, sizeof(NvDsFrameMeta));
     b->obj_meta_pool = pool_new(NVDS_OBJ_META, 0, sizeof(NvDsObjectMeta));
     b->classifier_meta_pool = pool_new(NVDS_CLASSIFIER_META, 0, sizeof(NvDsClassifierMeta));
-    b->display_meta_pool = pool_new(NVDS_DISPLAY_META, 0, sizeof(NvDsDisplayMeta));
+    b->display_meta_pool = pool_new(NVDS_DISPLAY_META, MIN(max_batch_size, G_MAXUINT / 2) * 2,
+                                    sizeof(NvDsDisplayMeta));
     b->user_meta_pool = pool_new(NVDS_USER_META, 0, sizeof(NvDsUserMeta));
     b->label_info_meta_pool = pool_new(NVDS_LABEL_INFO_META, 0, sizeof(NvDsLabelInfo));
     g_rec_mutex_init(&b->meta_mutex);
@@ -605,7 +628,7 @@ void nvds_copy_classifier_meta(NvDsClassifierMeta *src, NvDsClassifierMeta *dst)
 void nvds_copy_display_meta(NvDsDisplayMeta *src, NvDsDisplayMeta *dst)
 {
     NvDsBaseMeta db = dst->base_meta;
-    *dst = *src;
+    meta_copy(dst, src, sizeof(*dst));
     dst->base_meta = db;
     copy_text_params(dst->text_params, src->text_params, MAX_ELEMENTS_IN_DISPLAY_META);
 }
@@ -639,7 +662,13 @@ void nvds_copy_frame_meta(NvDsFrameMeta *src, NvDsFrameMeta *dst)
     NvDsBatchMeta *b = dst->base_meta.batch_meta;
 
     /* objects: copy all first (keep old->new map), then remap parents */
-    GHashTable *map = g_hash_table_new(NULL, NULL);
+    gboolean has_parents = FALSE;
+    for (GList *l = src->obj_meta_list; l; l = l->next)
+        if (((NvDsObjectMeta *)l->data)->parent) {
+            has_parents = TRUE;
+            break;
+        }
+    GHashTable *map = has_parents ? g_hash_table_new(NULL, NULL) : NULL;
     for (GList *l = src->obj_meta_list; l; l = l->next) {
         NvDsObjectMeta *so = l->data;
         NvDsObjectMeta *do_ = nvds_acquire_obj_meta_from_pool(b);
@@ -647,7 +676,8 @@ void nvds_copy_frame_meta(NvDsFrameMeta *src, NvDsFrameMeta *dst)
         do_->obj_user_meta_list = NULL;
         do_->classifier_meta_list = NULL;
         dst->obj_meta_list = g_list_append(dst->obj_meta_list, do_);
-        g_hash_table_insert(map, so, do_);
+        if (map)
+            g_hash_table_insert(map, so, do_);
         /* classifier chain */
         for (GList *cl = so->classifier_meta_list; cl; cl = cl->next) {
             NvDsClassifierMeta *sc = cl->data;
@@ -669,10 +699,11 @@ void nvds_copy_frame_meta(NvDsFrameMeta *src, NvDsFrameMeta *dst)
     }
     for (GList *l = dst->obj_meta_list; l; l = l->next) {
         NvDsObjectMeta *o = l->data;
-        if (o->parent)
+        if (o->parent && map)
             o->parent = g_hash_table_lookup(map, o->parent);
     }
-    g_hash_table_destroy(map);
+    if (map)
+        g_hash_table_destroy(map);
 
     /* display metas */
     for (GList *l = src->display_meta_list; l; l = l->next) {
@@ -728,7 +759,13 @@ void nvds_copy_frame_meta_list(NvDsFrameMetaList *src, NvDsBatchMeta *dst_batch)
 void nvds_copy_obj_meta_list(NvDsObjectMetaList *src, NvDsFrameMeta *dst)
 {
     NvDsBatchMeta *b = dst->base_meta.batch_meta;
-    GHashTable *map = g_hash_table_new(NULL, NULL);
+    gboolean has_parents = FALSE;
+    for (GList *l = src; l; l = l->next)
+        if (((NvDsObjectMeta *)l->data)->parent) {
+            has_parents = TRUE;
+            break;
+        }
+    GHashTable *map = has_parents ? g_hash_table_new(NULL, NULL) : NULL;
     GList *copied = NULL;
     for (GList *l = src; l; l = l->next) {
         NvDsObjectMeta *so = l->data;
@@ -738,7 +775,8 @@ void nvds_copy_obj_meta_list(NvDsObjectMetaList *src, NvDsFrameMeta *dst)
         do_->classifier_meta_list = NULL;
         dst->obj_meta_list = g_list_append(dst->obj_meta_list, do_);
         dst->num_obj_meta++;
-        g_hash_table_insert(map, so, do_);
+        if (map)
+            g_hash_table_insert(map, so, do_);
         copied = g_list_prepend(copied, do_);
         for (GList *cl = so->classifier_meta_list; cl; cl = cl->next) {
             NvDsClassifierMeta *sc = cl->data;
@@ -754,11 +792,12 @@ void nvds_copy_obj_meta_list(NvDsObjectMetaList *src, NvDsFrameMeta *dst)
     }
     for (GList *l = copied; l; l = l->next) {
         NvDsObjectMeta *o = l->data;
-        if (o->parent)
+        if (o->parent && map)
             o->parent = g_hash_table_lookup(map, o->parent);
     }
     g_list_free(copied);
-    g_hash_table_destroy(map);
+    if (map)
+        g_hash_table_destroy(map);
 }
 void nvds_copy_classification_list(NvDsClassifierMetaList *src, NvDsObjectMeta *dst)
 {

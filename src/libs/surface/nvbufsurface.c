@@ -219,6 +219,9 @@ static void live_add(NvBufBatch *b)
 {
     pthread_mutex_lock(&g_mu);
     b->next = g_live;
+    b->prev = NULL;
+    if (g_live)
+        g_live->prev = b;
     g_live = b;
     g_live_count++;
     g_create_count++;
@@ -230,15 +233,18 @@ static void live_add(NvBufBatch *b)
 static void live_del(NvBufBatch *b)
 {
     pthread_mutex_lock(&g_mu);
-    NvBufBatch **pp = &g_live;
-    while (*pp) {
-        if (*pp == b) {
-            *pp = b->next;
-            g_live_count--;
-            break;
-        }
-        pp = &(*pp)->next;
+    if (b->prev)
+        b->prev->next = b->next;
+    else if (g_live == b)
+        g_live = b->next;
+    else {
+        /* Construction can fail before the batch joins the registry. */
+        pthread_mutex_unlock(&g_mu);
+        return;
     }
+    if (b->next)
+        b->next->prev = b->prev;
+    g_live_count--;
     pthread_mutex_unlock(&g_mu);
 }
 

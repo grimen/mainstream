@@ -87,12 +87,34 @@ static NvBufSurfTransform_Error syncobj_new_complete(NvBufSurfTransformSyncObj_t
     return NvBufSurfTransformError_Success;
 }
 
-static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
-static NvBufSurfTransformConfigParams g_session = {
-    .compute_mode = NvBufSurfTransformCompute_Default,
-    .gpu_id = 0,
-    .cuda_stream = NULL,
-};
+/* Apache nvinfer configures conversions executed in the calling thread.
+ * Selecting a configuration pointer makes reset constant-time and keeps
+ * independent threads' transform parameters separate. A session set on one
+ * thread does not apply to another: set it on the thread that transforms, as
+ * every in-tree caller does. */
+static const NvBufSurfTransformConfigParams default_session = {
+    .compute_mode = NvBufSurfTransformCompute_Default, .gpu_id = 0, .cuda_stream = NULL};
+static _Thread_local NvBufSurfTransformConfigParams thread_session;
+/* Only this one-pointer cache requires a static TLS slot (not the whole
+ * configuration). It avoids a resolver call on every hot getter/reset. */
+#if defined(__GNUC__) && defined(__ELF__)
+#define SESSION_POINTER_TLS __attribute__((tls_model("initial-exec")))
+#else
+#define SESSION_POINTER_TLS
+#endif
+static _Thread_local const NvBufSurfTransformConfigParams *current_session SESSION_POINTER_TLS =
+    &default_session;
+
+static NvBufSurfTransformConfigParams session_get(void)
+{
+    return *current_session;
+}
+
+static void session_set(const NvBufSurfTransformConfigParams *params)
+{
+    thread_session = *params;
+    current_session = &thread_session;
+}
 
 static int clampi(int v, int lo, int hi)
 {
@@ -713,9 +735,7 @@ static NvBufSurfTransform_Error transform_impl(NvBufSurface *src, NvBufSurface *
     if (src->batchSize == 0 || dst->batchSize == 0)
         return NvBufSurfTransformError_Invalid_Params;
 
-    pthread_mutex_lock(&g_mu);
-    ses = g_session;
-    pthread_mutex_unlock(&g_mu);
+    ses = session_get();
     if (ses.compute_mode == NvBufSurfTransformCompute_VIC)
         return NvBufSurfTransformError_Unsupported;
     if (tp->transform_flag & ~allowed)
@@ -812,9 +832,7 @@ NvBufSurfTransformSetSessionParams(NvBufSurfTransformConfigParams *config_params
         config_params->compute_mode != NvBufSurfTransformCompute_GPU &&
         config_params->compute_mode != NvBufSurfTransformCompute_VIC)
         return NvBufSurfTransformError_Invalid_Params;
-    pthread_mutex_lock(&g_mu);
-    g_session = *config_params;
-    pthread_mutex_unlock(&g_mu);
+    session_set(config_params);
     return NvBufSurfTransformError_Success;
 }
 
@@ -823,18 +841,13 @@ NvBufSurfTransformGetSessionParams(NvBufSurfTransformConfigParams *config_params
 {
     if (!config_params)
         return NvBufSurfTransformError_Invalid_Params;
-    pthread_mutex_lock(&g_mu);
-    *config_params = g_session;
-    pthread_mutex_unlock(&g_mu);
+    *config_params = *current_session;
     return NvBufSurfTransformError_Success;
 }
 
 NvBufSurfTransform_Error NvBufSurfTransformSetDefaultSession(void)
 {
-    pthread_mutex_lock(&g_mu);
-    memset(&g_session, 0, sizeof(g_session));
-    g_session.compute_mode = NvBufSurfTransformCompute_Default;
-    pthread_mutex_unlock(&g_mu);
+    current_session = &default_session;
     return NvBufSurfTransformError_Success;
 }
 
@@ -1153,9 +1166,7 @@ NvBufSurfTransformCompositeBlend(NvBufSurface *src0, NvBufSurface *src1, NvBufSu
         filter = NvBufSurfTransformInter_Default;
     nearest = is_nearest((NvBufSurfTransform_Inter)filter);
 
-    pthread_mutex_lock(&g_mu);
-    ses = g_session;
-    pthread_mutex_unlock(&g_mu);
+    ses = session_get();
     if (ses.compute_mode == NvBufSurfTransformCompute_VIC)
         return NvBufSurfTransformError_Unsupported;
     if (ses.gpu_id < 0)

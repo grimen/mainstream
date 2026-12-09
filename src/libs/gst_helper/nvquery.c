@@ -19,18 +19,48 @@ gboolean gst_nvquery_is_batch_size(GstQuery *query)
     return custom_query_is(query, "nv-batch-size");
 }
 
+/* Quarks avoid repeatedly hashing fixed field names on the streaming path. */
+static void batch_quarks(GQuark *name, GQuark *field)
+{
+    static gsize ready;
+    static GQuark query_name, field_name;
+    if (g_once_init_enter(&ready)) {
+        query_name = g_quark_from_static_string("nv-batch-size");
+        field_name = g_quark_from_static_string("batch-size");
+        g_once_init_leave(&ready, 1);
+    }
+    *name = query_name;
+    *field = field_name;
+}
+
 void gst_nvquery_batch_size_set(GstQuery *query, guint batch_size)
 {
-    if (!gst_nvquery_is_batch_size(query))
+    if (!query || GST_QUERY_TYPE(query) != GST_QUERY_CUSTOM)
         return;
-    gst_structure_set(gst_query_writable_structure(query), "batch-size", G_TYPE_UINT, batch_size,
-                      NULL);
+    GQuark name, field;
+    batch_quarks(&name, &field);
+    /* Check the name read-only first: another element's custom query may be
+     * shared (not writable) or carry no structure, and must be left alone. */
+    const GstStructure *current = gst_query_get_structure(query);
+    if (!current || gst_structure_get_name_id(current) != name)
+        return;
+    gst_structure_id_set(gst_query_writable_structure(query), field, G_TYPE_UINT, batch_size, NULL);
 }
 
 gboolean gst_nvquery_batch_size_parse(GstQuery *query, guint *batch_size)
 {
-    return batch_size && gst_nvquery_is_batch_size(query) &&
-           gst_structure_get_uint(gst_query_get_structure(query), "batch-size", batch_size);
+    if (!batch_size || !query || GST_QUERY_TYPE(query) != GST_QUERY_CUSTOM)
+        return FALSE;
+    GQuark name, field;
+    batch_quarks(&name, &field);
+    const GstStructure *s = gst_query_get_structure(query);
+    if (!s || gst_structure_get_name_id(s) != name)
+        return FALSE;
+    const GValue *value = gst_structure_id_get_value(s, field);
+    if (!value || !G_VALUE_HOLDS_UINT(value))
+        return FALSE;
+    *batch_size = g_value_get_uint(value);
+    return TRUE;
 }
 
 GstQuery *gst_nvquery_ntp_sync_new(void)

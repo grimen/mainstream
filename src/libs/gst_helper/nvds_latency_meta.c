@@ -9,8 +9,8 @@
  *  - Timestamps are wall-clock milliseconds as gdouble: the header gives
  *    NvDsFrameLatencyInfo.latency in ms, and it is a difference of these
  *    timestamps.
- *  - Env switches are "exported" checks (header wording) and are read on every
- *    call, so they can be toggled at runtime.
+ *  - Env switches are process configuration, sampled once when the latency
+ *    API is first used, matching exported-switch usage in Apache call sites.
  *  - A component entry is one NvDsUserMeta (NVDS_LATENCY_MEASUREMENT_META)
  *    on batch_user_meta_list holding a heap NvDsMetaCompLatency. copy/release
  *    get the NvDsUserMeta * (A1 user-meta convention; demux copy_user_meta).
@@ -37,25 +37,36 @@
  * fields, not the name. */
 #define REF_CAPS_NAME "timestamp/x-nvds-latency"
 
+static guint latency_flags(void)
+{
+    static gsize flags;
+    if (g_once_init_enter(&flags)) {
+        guint enabled = g_getenv(ENV_ENABLE) != NULL;
+        guint silent = g_getenv(ENV_SILENT) != NULL;
+        guint component = g_getenv(ENV_COMPONENT) != NULL;
+        g_once_init_leave(&flags, 1 + (enabled | (silent << 1) | (component << 2)));
+    }
+    return (guint)flags - 1;
+}
+
 gboolean nvds_get_enable_latency_measurement(void)
 {
-    return g_getenv(ENV_ENABLE) != NULL;
+    return (latency_flags() & 1) != 0;
 }
 
 gboolean nvds_get_latency_measurement_silent(void)
 {
-    return g_getenv(ENV_SILENT) != NULL;
+    return (latency_flags() & 2) != 0;
 }
 
 gboolean nvds_get_enable_per_component_latency_measurement(void)
 {
-    return g_getenv(ENV_COMPONENT) != NULL;
+    return (latency_flags() & 4) != 0;
 }
 
 static gboolean latency_active(void)
 {
-    return nvds_get_enable_latency_measurement() || nvds_get_latency_measurement_silent() ||
-           nvds_get_enable_per_component_latency_measurement();
+    return latency_flags() != 0;
 }
 
 gdouble nvds_get_current_system_timestamp(void)
@@ -242,6 +253,22 @@ static void ref_meta_set(GstCaps **caps, gdouble out_ts, guint frame_id)
     *caps = c;
 }
 
+/* These field names are fixed for every decoder stamp. Intern them once,
+ * rather than hashing all four strings for every buffer. */
+static const GQuark *ref_field_ids(void)
+{
+    static gsize ready;
+    static GQuark ids[4];
+    if (g_once_init_enter(&ready)) {
+        ids[0] = g_quark_from_static_string("component_name");
+        ids[1] = g_quark_from_static_string("frame_num");
+        ids[2] = g_quark_from_static_string("in_timestamp");
+        ids[3] = g_quark_from_static_string("out_timestamp");
+        g_once_init_leave(&ready, 1);
+    }
+    return ids;
+}
+
 void nvds_add_reference_timestamp_meta(GstBuffer *buffer, gchar *element_name, guint frame_id)
 {
     /* Same gate as nvds_set_input_system_timestamp: decoders may call this
@@ -270,10 +297,11 @@ void nvds_add_reference_timestamp_meta(GstBuffer *buffer, gchar *element_name, g
         return;
     }
 
-    GstCaps *caps =
-        gst_caps_new_simple(REF_CAPS_NAME, "component_name", G_TYPE_STRING, name, "frame_num",
-                            G_TYPE_INT, (gint)frame_id, "in_timestamp", G_TYPE_DOUBLE, now,
-                            "out_timestamp", G_TYPE_DOUBLE, now, NULL);
+    const GQuark *ids = ref_field_ids();
+    GstCaps *caps = gst_caps_new_empty_simple(REF_CAPS_NAME);
+    gst_structure_id_set(gst_caps_get_structure(caps, 0), ids[0], G_TYPE_STRING, name, ids[1],
+                         G_TYPE_INT, (gint)frame_id, ids[2], G_TYPE_DOUBLE, now, ids[3],
+                         G_TYPE_DOUBLE, now, NULL);
     gst_buffer_add_reference_timestamp_meta(buffer, caps, (GstClockTime)(now * GST_MSECOND),
                                             GST_CLOCK_TIME_NONE);
     gst_caps_unref(caps);

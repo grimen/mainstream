@@ -19,7 +19,7 @@ All lists are GSList-of-`NvDsBaseMeta*`-style nodes (exact list type per header)
 
 ## 2. Pool & lifetime rules (the part implementers get wrong)
 
-1. **Every meta type has a pool** owned by the batch (`NvDsMetaPool`): `nvds_acquire_*_from_pool` never fails after batch creation (pool grows); metas are **zeroed on acquire** then default-filled (parity: fork call sites assume fresh defaults).
+1. **Every meta type has a pool** owned by the batch (`NvDsMetaPool`): `nvds_acquire_*_from_pool` never fails after batch creation (pool grows); metas are **zeroed before reuse** then default-filled (parity: fork call sites assume fresh defaults). Display metas are cleared when they return to the pool rather than on acquire, for speed: their storage is already hot from text cleanup. Every in-library return path goes through the pool, so an acquired meta is still zero; a write through a pointer kept after removal is not wiped, so do not keep display meta pointers after removing them.
 2. **Ownership direction:** pool → acquire → attach (`nvds_add_*`). Remove (`nvds_remove_*`) returns to pool. **Never `free()`** a pool meta; `nvds_clear_*_list` returns whole lists.
 3. **Copy chains** (`nvds_copy_frame_meta` / `_obj_meta` / `_classifier_meta` / `_display_meta` / user lists): deep copies of lists; **user metas copied via their registered `copy_func`** (pyds `register_user_copyfunc` surface) — unset copy_func ⇒ shallow pointer copy with refcount implications (call-site derived; preserve exactly).
 4. **Batch-level copy/release entry points** (`nvds_batch_meta_copy_func`/`_release_func`): what muxer/demuxer call when buffers are duplicated or dropped — the entire graph cascades through these; a leak here compounds per stream.

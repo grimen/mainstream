@@ -58,6 +58,15 @@ def describe(row):
     return " ".join(words)
 
 
+def required_interfaces(inventory, only):
+    """CPU interfaces the gate decides on: all of them, or a named focus set."""
+    cpu = {r["id"] for r in inventory["interfaces"] if r["scope"] == "cpu"}
+    unknown = set(only) - cpu
+    if unknown:
+        raise ValueError("not a CPU inventory interface: " + ", ".join(sorted(unknown)))
+    return set(only) or cpu
+
+
 def compare(baseline, candidate, required):
     for key in ("schema", "host", "controls", "workloads"):
         if baseline.get(key) != candidate.get(key) or not baseline.get(key):
@@ -91,6 +100,30 @@ def compare(baseline, candidate, required):
                 )
             )
             continue
+        if any(s.get("serial") is True for row in (left, right) for s in row.get("samples", [])):
+            # Serial clients subtract their own clock-pair calibration
+            # (timer_overhead_ns). The ratio is only fair when both sides
+            # removed about the same cost, so a missing calibration or one
+            # that differs by 10% or more makes the row invalid.
+            calibrations = [
+                [s.get("timer_overhead_ns") for s in row.get("samples", [])]
+                for row in (left, right)
+            ]
+            valid_timers = all(
+                values
+                and all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in values)
+                for values in calibrations
+            )
+            means = [sum(v) / len(v) for v in calibrations] if valid_timers else []
+            if not means or max(means) / min(means) >= 1.10:
+                rows.append(
+                    dict(
+                        interface=interface,
+                        status="invalid",
+                        reasons=["serial timer calibration differs or is missing"],
+                    )
+                )
+                continue
         a, b = left["mean_ns"], right["mean_ns"]
         try:
             decision = classify(a, b)
@@ -144,11 +177,23 @@ def main():
     p.add_argument("candidate", type=Path)
     p.add_argument("--inventory", required=True, type=Path)
     p.add_argument("--output", required=True, type=Path)
+    p.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        help="decide only this CPU interface (repeatable); the report records the selection",
+    )
+    p.add_argument("--scope", help="free-text description of a focused selection")
     args = p.parse_args()
+    if args.scope and not args.only:
+        p.error("--scope describes a focused run; give --only")
     inventory = json.loads(args.inventory.read_text())
     if inventory != generate():
         p.error("inventory is stale; regenerate from current public contracts")
-    required = {r["id"] for r in inventory["interfaces"] if r["scope"] == "cpu"}
+    try:
+        required = required_interfaces(inventory, args.only)
+    except ValueError as exc:
+        p.error(str(exc))
     try:
         baseline = audit_record(args.baseline, "NVIDIA DeepStream 9.1")
         candidate = audit_record(args.candidate, "MainStream")
@@ -163,6 +208,11 @@ def main():
         p.error("collection inventory differs from the requested inventory")
     result = compare(baseline, candidate, required)
     result["source_verified"] = True
+    if args.only:
+        # A focused decision is never full-inventory acceptance.
+        result["selection"] = sorted(required)
+        if args.scope:
+            result["scope"] = args.scope
     result["evidence"] = dict(
         baseline_sha256=hashlib.sha256(args.baseline.read_bytes()).hexdigest(),
         candidate_sha256=hashlib.sha256(args.candidate.read_bytes()).hexdigest(),

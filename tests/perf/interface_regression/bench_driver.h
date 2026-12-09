@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "cpu_warm.h"
 #include "loaded_modules.h"
 static uint64_t perf_now(void)
 {
@@ -56,6 +57,9 @@ int main(int argc, char **argv)
     perf_invoke(&warm, which);
     perf_check(&warm, which);
     perf_cleanup(&warm, which);
+    /* Warm the CPU first so the clock-pair calibration and the timed window
+     * both run at the same settled frequency. */
+    const uint64_t warmed_ns = cpu_warm();
     const uint64_t timer_overhead = perf_timer_overhead();
     uint64_t elapsed = 0, timer_pairs = 0;
     if (perf_serial) {
@@ -110,6 +114,8 @@ int main(int argc, char **argv)
 #ifdef PERF_HAS_DIGEST
     printf(",\"check_digest\":\"%016llx\"", (unsigned long long)perf_output_digest);
 #endif
+    printf(",\"serial\":%s,\"cpu_warmup_ns\":%llu", perf_serial ? "true" : "false",
+           (unsigned long long)warmed_ns);
     puts("}");
 
     return 0;

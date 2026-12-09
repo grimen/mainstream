@@ -72,6 +72,13 @@ class EvidenceTests(unittest.TestCase):
         path.write_text(json.dumps(self.record))
         return audit_record(path, "NVIDIA DeepStream 9.1")
 
+    def test_claimed_cpu_warmup_requires_raw_calibration(self):
+        self.record["controls"]["cpu_warmup_ns"] = 250000000
+        path = self.root / "record.json"
+        path.write_text(json.dumps(self.record))
+        with self.assertRaisesRegex(ValueError, "CPU warm-up/calibration"):
+            audit_record(path, "NVIDIA DeepStream 9.1")
+
     def test_valid_matched_raw_observations(self):
         self.assertEqual(self.audit()["interfaces"]["cpu::fn"]["mean_ns"], 100)
 
@@ -143,6 +150,31 @@ class EvidenceTests(unittest.TestCase):
     def test_uncorrected_window_cannot_claim_calibration(self):
         self._rewrite_samples(raw_elapsed_ns=25600, timer_pairs=256, timer_overhead_ns=20)
         with self.assertRaisesRegex(ValueError, "timer"):
+            self.audit()
+
+    def _warmed(self, **fields):
+        self.record["controls"]["cpu_warmup_ns"] = 250000000
+        self._rewrite_samples(cpu_warmup_ns=250000000, **fields)
+
+    def test_warmed_serial_sample_carries_the_subtracted_calibration(self):
+        self._warmed(
+            serial=True, raw_elapsed_ns=25600 + 256 * 20, timer_pairs=256, timer_overhead_ns=20
+        )
+        self.assertEqual(self.audit()["interfaces"]["cpu::fn"]["mean_ns"], 100)
+
+    def test_warmed_serial_sample_without_calibration_is_rejected(self):
+        self._warmed(serial=True)
+        with self.assertRaisesRegex(ValueError, "CPU warm-up/calibration"):
+            self.audit()
+
+    def test_warmed_batch_sample_needs_no_clock_pair_calibration(self):
+        self._warmed(serial=False)
+        self.assertEqual(self.audit()["interfaces"]["cpu::fn"]["mean_ns"], 100)
+
+    def test_short_cpu_warmup_is_rejected(self):
+        self._warmed(serial=False)
+        self.record["controls"]["cpu_warmup_ns"] = 250000001
+        with self.assertRaisesRegex(ValueError, "CPU warm-up/calibration"):
             self.audit()
 
     def _candidate(self, modules):

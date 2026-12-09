@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "cpu_warm.h"
 #include "nvdsmeta.h"
 #include <gst/gst.h>
 #include "nvbufsurface.h"
@@ -823,6 +824,9 @@ int main(int argc, char **argv)
             e = entries + i;
     if (!e)
         return 2;
+    /* Batch timing uses one clock pair per window, so no overhead is
+     * subtracted here; only the equal CPU warm-up is recorded. */
+    const uint64_t warmed_ns = cpu_warm();
     struct fixture *f = calloc(n, sizeof(*f));
     assert(f);
     for (size_t i = 0; i < n; ++i)
@@ -840,8 +844,9 @@ int main(int argc, char **argv)
     dladdr(dlsym(RTLD_DEFAULT, e->name), &binding);
     printf("BENCHMARK_JSON "
            "{\"symbol\":\"%s\",\"operations\":%lu,\"elapsed_ns\":%llu,\"valid\":true,\"module\":\"%"
-           "s\"",
-           e->name, n, (unsigned long long)elapsed, binding.dli_fname ? binding.dli_fname : "");
+           "s\",\"serial\":false,\"cpu_warmup_ns\":%llu",
+           e->name, n, (unsigned long long)elapsed, binding.dli_fname ? binding.dli_fname : "",
+           (unsigned long long)warmed_ns);
     perf_print_loaded_modules();
     puts("}");
     return 0;

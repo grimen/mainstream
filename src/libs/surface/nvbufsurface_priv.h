@@ -42,6 +42,7 @@ typedef struct NvBufBatch {
     NvVaBackend *va_backend;
 #endif
     struct NvBufBatch *next;
+    struct NvBufBatch *prev; /* constant-time live-registry removal */
 } NvBufBatch;
 
 NvBufBatch *nvbuf_batch_from_pub(NvBufSurface *s);
