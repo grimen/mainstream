@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: Apache-2.0
+cmake_minimum_required(VERSION 3.16)
+# Inside the main test tree register only the contract tests: they check the
+# gate, evidence and inventory logic and need no docker, image or GPU. The
+# standalone project below builds the timing clients.
+if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME interface_contracts
+             COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}
+                     -p "test_*.py")
+    set_tests_properties(interface_contracts PROPERTIES ENVIRONMENT PYTHONDONTWRITEBYTECODE=1)
+    return()
+endif()
+project(cpu_interface_performance C CXX)
+enable_testing()
+add_compile_definitions(_GNU_SOURCE)
+link_libraries(${CMAKE_DL_LIBS})
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../../includes)
+get_filename_component(REPO "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+# A profiling build changes the metric, so this harness builds uninstrumented libraries.
+add_compile_options(-include stdbool.h -fno-instrument-functions -UNDEBUG)
+add_subdirectory(${REPO}/src/libs/nvds_meta ${CMAKE_BINARY_DIR}/nvds_meta)
+add_executable(interface_metadata metadata.c)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(PERF_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
+target_link_libraries(interface_metadata PRIVATE nvds_meta PkgConfig::PERF_GST)
+target_compile_options(interface_metadata PRIVATE -Wall -Wextra -Werror)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME interface_contracts COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR} -p "test_*.py")
+add_subdirectory(${REPO}/src/libs/inferutils ${CMAKE_BINARY_DIR}/inferutils)
+add_executable(interface_inferutils inferutils.c)
+target_link_libraries(interface_inferutils PRIVATE nvds_inferutils)
+target_compile_options(interface_inferutils PRIVATE -Wall -Wextra -Werror)
+
+add_subdirectory(${REPO}/src/libs/nvds_logger ${CMAKE_BINARY_DIR}/logger)
+add_executable(interface_logger logger.c)
+target_link_libraries(interface_logger PRIVATE nvds_logger)
+target_compile_options(interface_logger PRIVATE -Wall -Wextra -Werror)
+
+add_subdirectory(${REPO}/src/libs/nvdsgst_meta ${CMAKE_BINARY_DIR}/gstmeta)
+pkg_check_modules(PERF_VIDEO REQUIRED IMPORTED_TARGET gstreamer-video-1.0)
+target_link_libraries(nvdsgst_meta PUBLIC PkgConfig::PERF_VIDEO)
+add_executable(interface_gstmeta gstmeta.c)
+target_link_libraries(interface_gstmeta PRIVATE nvdsgst_meta)
+target_compile_options(interface_gstmeta PRIVATE -Wall -Wextra -Werror)
+
+add_subdirectory(${REPO}/src/libs/yml_parser ${CMAKE_BINARY_DIR}/yaml)
+add_executable(interface_yaml yaml.c)
+target_link_libraries(interface_yaml PRIVATE nvds_yml_parser)
+target_compile_options(interface_yaml PRIVATE -Wall -Wextra -Werror)
+
+add_library(perf_helper SHARED ${REPO}/src/libs/gst_helper/nvmessage.c ${REPO}/src/libs/gst_helper/nvds_latency_meta.c)
+target_link_libraries(perf_helper PUBLIC nvdsgst_meta PkgConfig::PERF_GST)
+add_executable(interface_helper helper.c)
+target_link_libraries(interface_helper PRIVATE perf_helper)
+target_compile_options(interface_helper PRIVATE -Wall -Wextra -Werror)
+
+target_sources(perf_helper PRIVATE ${REPO}/src/libs/gst_helper/nvevent.c ${REPO}/src/libs/gst_helper/nvquery.c)
+add_executable(interface_eventquery eventquery.c)
+target_link_libraries(interface_eventquery PRIVATE perf_helper)
+target_compile_options(interface_eventquery PRIVATE -Wall -Wextra -Werror)
+
+target_link_options(interface_eventquery PRIVATE -Wl,--no-as-needed)
+
+add_executable(interface_audio audio.c)
+target_link_libraries(interface_audio PRIVATE nvds_meta PkgConfig::PERF_GST)
+target_link_options(interface_audio PRIVATE -Wl,--no-as-needed)
+target_compile_options(interface_audio PRIVATE -Wall -Wextra -Werror)
+
+add_library(perf_surface SHARED ${REPO}/src/libs/surface/nvbufsurface.c)
+find_package(Threads REQUIRED)
+target_link_libraries(perf_surface PRIVATE Threads::Threads)
+add_executable(interface_surface surface.c)
+target_link_libraries(interface_surface PRIVATE perf_surface)
+target_compile_options(interface_surface PRIVATE -Wall -Wextra -Werror)
+
+target_sources(perf_helper PRIVATE ${REPO}/src/libs/gst_helper/nvdsgst_helper.c)
+target_link_libraries(perf_helper PUBLIC perf_surface)
+
+add_library(perf_iou SHARED ${REPO}/src/libs/tracker/iou/nvmot_iou.cpp)
+set_target_properties(perf_iou PROPERTIES CXX_STANDARD 17)
+add_executable(interface_iou iou.cpp)
+set_target_properties(interface_iou PROPERTIES CXX_STANDARD 17)
+target_link_libraries(interface_iou PRIVATE perf_iou)
+target_compile_options(interface_iou PRIVATE -Wall -Wextra -Werror)
+
+add_library(perf_transform SHARED ${REPO}/src/libs/surftransform/nvbufsurftransform.c ${REPO}/src/libs/surftransform/composite.c)
+target_link_libraries(perf_transform PRIVATE perf_surface Threads::Threads m)
+add_executable(interface_session session.c)
+target_link_libraries(interface_session PRIVATE perf_transform)
+target_compile_options(interface_session PRIVATE -Wall -Wextra -Werror)
+
+add_library(perf_nvdcf SHARED ${REPO}/src/libs/tracker/nvdcf/nvmot_nvdcf.cpp ${REPO}/src/libs/tracker/nvdcf/dcf.cpp ${REPO}/src/libs/tracker/nvdcf/dcf_hip.c ${REPO}/src/libs/tracker/nvdcf/sv3dt.cpp)
+set_target_properties(perf_nvdcf PROPERTIES CXX_STANDARD 17)
+target_link_libraries(perf_nvdcf PRIVATE m ${CMAKE_DL_LIBS})
+add_executable(interface_nvdcf_query nvdcf_query.cpp)
+set_target_properties(interface_nvdcf_query PROPERTIES CXX_STANDARD 17)
+target_link_libraries(interface_nvdcf_query PRIVATE perf_nvdcf)
+target_compile_options(interface_nvdcf_query PRIVATE -Wall -Wextra -Werror)
+
+add_library(perf_sei SHARED ${REPO}/src/libs/gstelements/metautils/gstnvdsseimeta.c)
+target_link_libraries(perf_sei PRIVATE PkgConfig::PERF_GST)
+add_executable(interface_sei sei.cpp)
+set_target_properties(interface_sei PROPERTIES CXX_STANDARD 17)
+target_link_libraries(interface_sei PRIVATE perf_sei PkgConfig::PERF_GST)
+target_compile_options(interface_sei PRIVATE -Wall -Wextra -Werror)
+target_link_options(interface_sei PRIVATE -Wl,--no-as-needed)
+
+add_library(perf_reload SHARED ${REPO}/src/libs/nvds_rest_server/nvds_reload_events.c)
+target_link_libraries(perf_reload PRIVATE PkgConfig::PERF_GST)
+add_executable(interface_reload reload.c)
+target_link_libraries(interface_reload PRIVATE perf_reload PkgConfig::PERF_GST)
+target_compile_options(interface_reload PRIVATE -Wall -Wextra -Werror)

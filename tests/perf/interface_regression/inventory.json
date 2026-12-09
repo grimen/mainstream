@@ -1,0 +1,1935 @@
+{
+  "schema": 1,
+  "sources": {
+    "abi/gst_helper.sym": "f424eee75717659fd39f0b231621b182ba4748150e2805d24e98f2f199aae1f4",
+    "abi/nvbufsurftransform.sym": "ebd883ec0e870764adcdc042b9d5b769fd8b6203b6184a4a4a19c7964068739b",
+    "abi/nvds_batch_jpegenc.sym": "f241d8effabfc4fc40cda8288268d81506010edcad89e219ddd236ac7c97e6e6",
+    "abi/nvds_inferutils.sym": "b4527bbb0ae17afcb3d8fa1b4371fefce3811445d7069dc3fd79757def542ff6",
+    "abi/nvds_logger.sym": "79f5579bcc630290810f5294e7e31760eecac1ed145345c95918f5c0a85025ec",
+    "abi/nvds_meta.sym": "a8fe39be9697703f0068fc4d4232d2dd4208b22261a23cd4bf049a7a56dbc495",
+    "abi/nvds_yml_parser.sym": "0f44dadafb0605fe03c4fc39fce5f35bf19026dbc7e0b538b60e0eb0916c7ebb",
+    "abi/nvdsgst_meta.sym": "71760cdf93b46385ec11165c849842e517f4439767384a51e748a6dd2cc3c5e9",
+    "abi/nvmot_iou.sym": "9c90d78fedcaebf8d548e140f6c1677ac8feecc6c5d96f0c951e333581c70aa2",
+    "abi/nvmot_nvdcf.sym": "9c90d78fedcaebf8d548e140f6c1677ac8feecc6c5d96f0c951e333581c70aa2",
+    "abi/provider_migraphx.sym": "a11f243a56422c308489fab8fee89372129c0b56cb81a88d611a0d76bc7789d0",
+    "includes/nvbufsurface.h": "6e9b1fc099f4f17de91f492356d8e376d849d2740af662005ee10e465e6fef9d",
+    "includes/nvds_version.h": "70baea831f6c8036b003fd31ef51743d30f15691b98f2b058a0a60f3e4c15ca9",
+    "includes/gstnvdsseimeta.h": "ca3c89401a67d42d2f64acbc91a204e0d1e4b37cf33915448daea4127696d55b",
+    "includes/nvdsmeta.h": "908acc0e3bfb18488509a1b9935d91fe3b068f3784394433769acd5417b77c89",
+    "includes/nvds_audio_meta.h": "44b342b903c3afa2fc556035e61195dc75899584507b80bcef2ea56f6fffa22c",
+    "includes/nvds_roi_meta.h": "400e12d5b5726d54e135be2aeb200669326c257cc81fd58a5cbf33f98d5ec183",
+    "includes/gstnvdsmeta.h": "972c6b5792f719ee155049056948c42d6434d1d4054ec8e354216aa0b3f46e95",
+    "includes/nvds_latency_meta.h": "24319282ad431926cf9a3caeae1516409e913f6d666df229ecfa13e6edacb612",
+    "includes/nvds_latency_meta_internal.h": "a22fbde9cfc02f3bf040ebda2d6ba2cf8e3981e07cdc10be765dc8d57281c944",
+    "includes/gst-nvmessage.h": "739738e8061c6a3eb13c66e73bfa5de85ff35b8d7477ef5f57e5c475b9cce676",
+    "includes/gst-nvdscustommessage.h": "1b745b94d288a04788a77fbd33e2347825e9f2eab8b2cb4398560ce393c2f695",
+    "includes/gst-nvevent.h": "5cc4c23d702e687747c6b9aa85e2b2bf245e6b63097ddb8741c53357c1d49217",
+    "includes/gst-nvcustomevent.h": "959c9d24c19e357b1b0e0d7452cedd022421c0fb8181955d54cd57a5bbee6334",
+    "includes/gst-nvdscustomevent.h": "ca10d44146b1b56fc4b6a04264bf9f035fe538f38fd069789f74140380423d76",
+    "includes/gst-nvquery.h": "f721995e7caa52035dc92f39bb1daabafc502661e1f618295e338616bb1cc089",
+    "includes/gst-nvquery-internal.h": "8f74cd24c4adc0b72d39d13f668ac2cd87a70bcf46ceaacfabb365e013314eaa"
+  },
+  "interfaces": [
+    {
+      "id": "gst_helper::gst_nvds_buffer_pool_get_type",
+      "library": "gst_helper",
+      "symbol": "gst_nvds_buffer_pool_get_type",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvds_buffer_pool_new",
+      "library": "gst_helper",
+      "symbol": "gst_nvds_buffer_pool_new",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_analytics_reload_config_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_analytics_reload_config_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_dec_drop_frame_interval_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_dec_drop_frame_interval_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_dec_enable_low_latency_mode",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_dec_enable_low_latency_mode",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_dec_skip_frame_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_dec_skip_frame_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_enc_bitrate_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_enc_bitrate_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_enc_force_idr",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_enc_force_idr",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_enc_force_intra",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_enc_force_intra",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_enc_iframeinterval_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_enc_iframeinterval_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_infer_interval_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_infer_interval_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_new_pad_added",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_new_pad_added",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_new_pad_deleted",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_new_pad_deleted",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_new_roi_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_new_roi_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_new_stream_eos",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_new_stream_eos",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_new_stream_reset",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_new_stream_reset",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_new_stream_segment",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_new_stream_segment",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_new_stream_start",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_new_stream_start",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_new_update_caps",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_new_update_caps",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_nvtracker_config_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_nvtracker_config_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_osd_process_mode_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_osd_process_mode_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_analytics_reload_config_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_analytics_reload_config_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_dec_drop_frame_interval_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_dec_drop_frame_interval_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_dec_enable_low_latency_mode",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_dec_enable_low_latency_mode",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_dec_skip_frame_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_dec_skip_frame_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_enc_bitrate_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_enc_bitrate_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_enc_force_idr",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_enc_force_idr",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_enc_force_intra",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_enc_force_intra",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_enc_iframeinterval_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_enc_iframeinterval_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_infer_interval_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_infer_interval_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_nvtracker_config_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_nvtracker_config_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_osd_process_mode_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_osd_process_mode_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_pad_added",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_pad_added",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_pad_deleted",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_pad_deleted",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_roi_update",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_roi_update",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_stream_eos",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_stream_eos",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_stream_reset",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_stream_reset",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_stream_segment",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_stream_segment",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvevent_parse_stream_start",
+      "library": "gst_helper",
+      "symbol": "gst_nvevent_parse_stream_start",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_force_pipeline_eos",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_force_pipeline_eos",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_is_force_pipeline_eos",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_is_force_pipeline_eos",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_is_reconnect_attempt_exceeded",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_is_reconnect_attempt_exceeded",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_is_stream_add",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_is_stream_add",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_is_stream_eos",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_is_stream_eos",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_is_stream_remove",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_is_stream_remove",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_new_stream_add",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_new_stream_add",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_new_stream_eos",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_new_stream_eos",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_new_stream_remove",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_new_stream_remove",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_parse_force_pipeline_eos",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_parse_force_pipeline_eos",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_parse_fps_stream_add",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_parse_fps_stream_add",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_parse_fps_stream_remove",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_parse_fps_stream_remove",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_parse_reconnect_attempt_exceeded",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_parse_reconnect_attempt_exceeded",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_parse_stream_add",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_parse_stream_add",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_parse_stream_eos",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_parse_stream_eos",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_parse_stream_remove",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_parse_stream_remove",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvmessage_reconnect_attempt_exceeded",
+      "library": "gst_helper",
+      "symbol": "gst_nvmessage_reconnect_attempt_exceeded",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_batch_size_new",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_batch_size_new",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_batch_size_parse",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_batch_size_parse",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_batch_size_set",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_batch_size_set",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_image_embedding_new",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_image_embedding_new",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_image_embedding_parse",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_image_embedding_parse",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_image_embedding_parse_request",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_image_embedding_parse_request",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_image_embedding_set",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_image_embedding_set",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_is_batch_size",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_is_batch_size",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_is_image_embedding",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_is_image_embedding",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_is_nppstream",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_is_nppstream",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_is_ntp_sync",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_is_ntp_sync",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_is_numStreams_size",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_is_numStreams_size",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_is_num_surfaces_per_buffer",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_is_num_surfaces_per_buffer",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_is_preprocess_poolsize",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_is_preprocess_poolsize",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_is_resolution",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_is_resolution",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_is_sourceid",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_is_sourceid",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_is_stream_caps",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_is_stream_caps",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_is_text_embedding",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_is_text_embedding",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_is_update_caps",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_is_update_caps",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_is_uri_from_streamid",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_is_uri_from_streamid",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_nppstream_new",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_nppstream_new",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_nppstream_parse",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_nppstream_parse",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_nppstream_set",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_nppstream_set",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_ntp_sync_new",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_ntp_sync_new",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_ntp_sync_parse",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_ntp_sync_parse",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_ntp_sync_set",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_ntp_sync_set",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_numStreams_size_new",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_numStreams_size_new",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_numStreams_size_parse",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_numStreams_size_parse",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_numStreams_size_set",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_numStreams_size_set",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_num_surfaces_per_buffer_new",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_num_surfaces_per_buffer_new",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_num_surfaces_per_buffer_parse",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_num_surfaces_per_buffer_parse",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_num_surfaces_per_buffer_set",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_num_surfaces_per_buffer_set",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_parse_update_caps",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_parse_update_caps",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_preprocess_poolsize_gieid_parse",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_preprocess_poolsize_gieid_parse",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_preprocess_poolsize_new",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_preprocess_poolsize_new",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_preprocess_poolsize_parse",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_preprocess_poolsize_parse",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_preprocess_poolsize_set",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_preprocess_poolsize_set",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_resolution_new",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_resolution_new",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_resolution_parse",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_resolution_parse",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_resolution_set",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_resolution_set",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_sourceid_new",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_sourceid_new",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_sourceid_parse",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_sourceid_parse",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_sourceid_set",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_sourceid_set",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_stream_caps_new",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_stream_caps_new",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_stream_caps_parse",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_stream_caps_parse",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_stream_caps_parse_streamid",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_stream_caps_parse_streamid",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_stream_caps_set",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_stream_caps_set",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_text_embedding_new",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_text_embedding_new",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_text_embedding_parse",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_text_embedding_parse",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_text_embedding_parse_request",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_text_embedding_parse_request",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_text_embedding_set",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_text_embedding_set",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_update_caps_peer_query",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_update_caps_peer_query",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_uri_from_streamid_new",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_uri_from_streamid_new",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_uri_from_streamid_parse",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_uri_from_streamid_parse",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_uri_from_streamid_parse_streamid",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_uri_from_streamid_parse_streamid",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::gst_nvquery_uri_from_streamid_set",
+      "library": "gst_helper",
+      "symbol": "gst_nvquery_uri_from_streamid_set",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::nvds_add_reference_timestamp_meta",
+      "library": "gst_helper",
+      "symbol": "nvds_add_reference_timestamp_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::nvds_bin_bus_handler",
+      "library": "gst_helper",
+      "symbol": "nvds_bin_bus_handler",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::nvds_copy_latency_meta",
+      "library": "gst_helper",
+      "symbol": "nvds_copy_latency_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::nvds_get_current_system_timestamp",
+      "library": "gst_helper",
+      "symbol": "nvds_get_current_system_timestamp",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::nvds_get_current_utc_time",
+      "library": "gst_helper",
+      "symbol": "nvds_get_current_utc_time",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::nvds_get_enable_latency_measurement",
+      "library": "gst_helper",
+      "symbol": "nvds_get_enable_latency_measurement",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::nvds_get_enable_per_component_latency_measurement",
+      "library": "gst_helper",
+      "symbol": "nvds_get_enable_per_component_latency_measurement",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::nvds_get_latency_measurement_silent",
+      "library": "gst_helper",
+      "symbol": "nvds_get_latency_measurement_silent",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::nvds_measure_buffer_latency",
+      "library": "gst_helper",
+      "symbol": "nvds_measure_buffer_latency",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::nvds_release_latency_meta",
+      "library": "gst_helper",
+      "symbol": "nvds_release_latency_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::nvds_set_input_system_timestamp",
+      "library": "gst_helper",
+      "symbol": "nvds_set_input_system_timestamp",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::nvds_set_latency_metadata_ptr",
+      "library": "gst_helper",
+      "symbol": "nvds_set_latency_metadata_ptr",
+      "scope": "cpu"
+    },
+    {
+      "id": "gst_helper::nvds_set_output_system_timestamp",
+      "library": "gst_helper",
+      "symbol": "nvds_set_output_system_timestamp",
+      "scope": "cpu"
+    },
+    {
+      "id": "gstnvdsseimeta::gst_buffer_add_video_sei_meta",
+      "library": "gstnvdsseimeta",
+      "symbol": "gst_buffer_add_video_sei_meta",
+      "scope": "cpu",
+      "abi_symbol": "_Z29gst_buffer_add_video_sei_metaP10_GstBuffer"
+    },
+    {
+      "id": "gstnvdsseimeta::gst_buffer_get_video_sei_meta",
+      "library": "gstnvdsseimeta",
+      "symbol": "gst_buffer_get_video_sei_meta",
+      "scope": "cpu",
+      "abi_symbol": "_Z29gst_buffer_get_video_sei_metaP10_GstBuffer"
+    },
+    {
+      "id": "gstnvdsseimeta::gst_video_sei_meta_api_get_type",
+      "library": "gstnvdsseimeta",
+      "symbol": "gst_video_sei_meta_api_get_type",
+      "scope": "cpu"
+    },
+    {
+      "id": "gstnvdsseimeta::gst_video_sei_meta_get_info",
+      "library": "gstnvdsseimeta",
+      "symbol": "gst_video_sei_meta_get_info",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurface2Raw",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurface2Raw",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceAllocate",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceAllocate",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceCopy",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceCopy",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceCreate",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceCreate",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceDestroy",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceDestroy",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceFromFd",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceFromFd",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceGetDeviceInfo",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceGetDeviceInfo",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceGetMapParams",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceGetMapParams",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceImport",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceImport",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceMap",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceMap",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceMapCudaBuffer",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceMapCudaBuffer",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceMapEglImage",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceMapEglImage",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceMapNvmmBuffer",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceMapNvmmBuffer",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceMemSet",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceMemSet",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceSyncForCpu",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceSyncForCpu",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceSyncForDevice",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceSyncForDevice",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceSyncGpuL2CacheForDevice",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceSyncGpuL2CacheForDevice",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceUnMap",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceUnMap",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceUnMapCudaBuffer",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceUnMapCudaBuffer",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceUnMapEglImage",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceUnMapEglImage",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::NvBufSurfaceUnMapNvmmBuffer",
+      "library": "nvbufsurface",
+      "symbol": "NvBufSurfaceUnMapNvmmBuffer",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurface::Raw2NvBufSurface",
+      "library": "nvbufsurface",
+      "symbol": "Raw2NvBufSurface",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvbufsurftransform::NvBufSurfTransform",
+      "library": "nvbufsurftransform",
+      "symbol": "NvBufSurfTransform",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurftransform::NvBufSurfTransformAsync",
+      "library": "nvbufsurftransform",
+      "symbol": "NvBufSurfTransformAsync",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurftransform::NvBufSurfTransformComposite",
+      "library": "nvbufsurftransform",
+      "symbol": "NvBufSurfTransformComposite",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurftransform::NvBufSurfTransformCompositeAsync",
+      "library": "nvbufsurftransform",
+      "symbol": "NvBufSurfTransformCompositeAsync",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurftransform::NvBufSurfTransformCompositeBlend",
+      "library": "nvbufsurftransform",
+      "symbol": "NvBufSurfTransformCompositeBlend",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurftransform::NvBufSurfTransformGetSessionParams",
+      "library": "nvbufsurftransform",
+      "symbol": "NvBufSurfTransformGetSessionParams",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvbufsurftransform::NvBufSurfTransformMultiInputBufCompositeBlend",
+      "library": "nvbufsurftransform",
+      "symbol": "NvBufSurfTransformMultiInputBufCompositeBlend",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurftransform::NvBufSurfTransformMultiInputBufCompositeBlendAsync",
+      "library": "nvbufsurftransform",
+      "symbol": "NvBufSurfTransformMultiInputBufCompositeBlendAsync",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurftransform::NvBufSurfTransformSetDefaultSession",
+      "library": "nvbufsurftransform",
+      "symbol": "NvBufSurfTransformSetDefaultSession",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvbufsurftransform::NvBufSurfTransformSetSessionParams",
+      "library": "nvbufsurftransform",
+      "symbol": "NvBufSurfTransformSetSessionParams",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvbufsurftransform::NvBufSurfTransformSyncObjDestroy",
+      "library": "nvbufsurftransform",
+      "symbol": "NvBufSurfTransformSyncObjDestroy",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurftransform::NvBufSurfTransformSyncObjFromFile",
+      "library": "nvbufsurftransform",
+      "symbol": "NvBufSurfTransformSyncObjFromFile",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvbufsurftransform::NvBufSurfTransformSyncObjWait",
+      "library": "nvbufsurftransform",
+      "symbol": "NvBufSurfTransformSyncObjWait",
+      "scope": "gpu"
+    },
+    {
+      "id": "nvds_batch_jpegenc::nvds_obj_enc_create_context",
+      "library": "nvds_batch_jpegenc",
+      "symbol": "nvds_obj_enc_create_context",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_batch_jpegenc::nvds_obj_enc_destroy_context",
+      "library": "nvds_batch_jpegenc",
+      "symbol": "nvds_obj_enc_destroy_context",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_batch_jpegenc::nvds_obj_enc_finish",
+      "library": "nvds_batch_jpegenc",
+      "symbol": "nvds_obj_enc_finish",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_batch_jpegenc::nvds_obj_enc_process",
+      "library": "nvds_batch_jpegenc",
+      "symbol": "nvds_obj_enc_process",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_inferutils::NvDsInferDBScanCluster",
+      "library": "nvds_inferutils",
+      "symbol": "NvDsInferDBScanCluster",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_inferutils::NvDsInferDBScanClusterHybrid",
+      "library": "nvds_inferutils",
+      "symbol": "NvDsInferDBScanClusterHybrid",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_inferutils::NvDsInferDBScanCreate",
+      "library": "nvds_inferutils",
+      "symbol": "NvDsInferDBScanCreate",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_inferutils::NvDsInferDBScanDestroy",
+      "library": "nvds_inferutils",
+      "symbol": "NvDsInferDBScanDestroy",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_logger::nvds_log",
+      "library": "nvds_logger",
+      "symbol": "nvds_log",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_logger::nvds_log_close",
+      "library": "nvds_logger",
+      "symbol": "nvds_log_close",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_logger::nvds_log_open",
+      "library": "nvds_logger",
+      "symbol": "nvds_log_open",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_acquire_audio_frame_meta_from_pool",
+      "library": "nvds_meta",
+      "symbol": "nvds_acquire_audio_frame_meta_from_pool",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_acquire_classifier_meta_from_pool",
+      "library": "nvds_meta",
+      "symbol": "nvds_acquire_classifier_meta_from_pool",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_acquire_display_meta_from_pool",
+      "library": "nvds_meta",
+      "symbol": "nvds_acquire_display_meta_from_pool",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_acquire_frame_meta_from_pool",
+      "library": "nvds_meta",
+      "symbol": "nvds_acquire_frame_meta_from_pool",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_acquire_label_info_meta_from_pool",
+      "library": "nvds_meta",
+      "symbol": "nvds_acquire_label_info_meta_from_pool",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_acquire_meta_lock",
+      "library": "nvds_meta",
+      "symbol": "nvds_acquire_meta_lock",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_acquire_obj_meta_from_pool",
+      "library": "nvds_meta",
+      "symbol": "nvds_acquire_obj_meta_from_pool",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_acquire_user_meta_from_pool",
+      "library": "nvds_meta",
+      "symbol": "nvds_acquire_user_meta_from_pool",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_audio_frame_meta_to_audio_batch",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_audio_frame_meta_to_audio_batch",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_classifier_meta_to_audio_frame",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_classifier_meta_to_audio_frame",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_classifier_meta_to_object",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_classifier_meta_to_object",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_classifier_meta_to_roi",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_classifier_meta_to_roi",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_display_meta_to_frame",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_display_meta_to_frame",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_frame_meta_to_batch",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_frame_meta_to_batch",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_label_info_meta_to_classifier",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_label_info_meta_to_classifier",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_obj_meta_to_frame",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_obj_meta_to_frame",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_user_meta_to_audio_batch",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_user_meta_to_audio_batch",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_user_meta_to_audio_frame",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_user_meta_to_audio_frame",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_user_meta_to_batch",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_user_meta_to_batch",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_user_meta_to_frame",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_user_meta_to_frame",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_user_meta_to_obj",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_user_meta_to_obj",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_add_user_meta_to_roi",
+      "library": "nvds_meta",
+      "symbol": "nvds_add_user_meta_to_roi",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_audio_batch_meta_copy_func",
+      "library": "nvds_meta",
+      "symbol": "nvds_audio_batch_meta_copy_func",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_audio_batch_meta_release_func",
+      "library": "nvds_meta",
+      "symbol": "nvds_audio_batch_meta_release_func",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_batch_meta_copy_func",
+      "library": "nvds_meta",
+      "symbol": "nvds_batch_meta_copy_func",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_batch_meta_release_func",
+      "library": "nvds_meta",
+      "symbol": "nvds_batch_meta_release_func",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_clear_audio_batch_user_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_clear_audio_batch_user_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_clear_audio_classifier_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_clear_audio_classifier_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_clear_audio_frame_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_clear_audio_frame_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_clear_audio_frame_user_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_clear_audio_frame_user_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_clear_batch_user_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_clear_batch_user_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_clear_classifier_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_clear_classifier_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_clear_display_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_clear_display_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_clear_frame_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_clear_frame_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_clear_frame_user_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_clear_frame_user_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_clear_label_info_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_clear_label_info_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_clear_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_clear_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_clear_obj_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_clear_obj_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_clear_obj_user_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_clear_obj_user_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_audio_batch_user_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_audio_batch_user_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_audio_classification_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_audio_classification_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_audio_frame_meta",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_audio_frame_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_audio_frame_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_audio_frame_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_audio_frame_user_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_audio_frame_user_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_batch_user_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_batch_user_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_classification_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_classification_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_classifier_meta",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_classifier_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_display_meta",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_display_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_display_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_display_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_frame_meta",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_frame_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_frame_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_frame_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_frame_user_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_frame_user_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_label_info_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_label_info_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_label_info_meta",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_label_info_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_obj_meta",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_obj_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_obj_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_obj_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_copy_obj_user_meta_list",
+      "library": "nvds_meta",
+      "symbol": "nvds_copy_obj_user_meta_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_create_audio_batch_meta",
+      "library": "nvds_meta",
+      "symbol": "nvds_create_audio_batch_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_create_batch_meta",
+      "library": "nvds_meta",
+      "symbol": "nvds_create_batch_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_dependencies_version_print",
+      "library": "nvds_meta",
+      "symbol": "nvds_dependencies_version_print",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_destroy_audio_batch_meta",
+      "library": "nvds_meta",
+      "symbol": "nvds_destroy_audio_batch_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_destroy_batch_meta",
+      "library": "nvds_meta",
+      "symbol": "nvds_destroy_batch_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_get_current_metadata_info",
+      "library": "nvds_meta",
+      "symbol": "nvds_get_current_metadata_info",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_get_nth_audio_frame_meta",
+      "library": "nvds_meta",
+      "symbol": "nvds_get_nth_audio_frame_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_get_nth_frame_meta",
+      "library": "nvds_meta",
+      "symbol": "nvds_get_nth_frame_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_get_user_meta_type",
+      "library": "nvds_meta",
+      "symbol": "nvds_get_user_meta_type",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_release_meta_lock",
+      "library": "nvds_meta",
+      "symbol": "nvds_release_meta_lock",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_audio_frame_meta_from_audio_batch",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_audio_frame_meta_from_audio_batch",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_classifier_meta_from_audio_frame",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_classifier_meta_from_audio_frame",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_classifier_meta_from_obj",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_classifier_meta_from_obj",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_classifier_meta_from_roi",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_classifier_meta_from_roi",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_display_meta_from_frame",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_display_meta_from_frame",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_frame_meta_from_batch",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_frame_meta_from_batch",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_label_info_meta_from_classifier",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_label_info_meta_from_classifier",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_obj_meta_from_frame",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_obj_meta_from_frame",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_user_meta_from_audio_batch",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_user_meta_from_audio_batch",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_user_meta_from_audio_frame",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_user_meta_from_audio_frame",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_user_meta_from_batch",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_user_meta_from_batch",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_user_meta_from_frame",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_user_meta_from_frame",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_user_meta_from_object",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_user_meta_from_object",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_remove_user_meta_from_roi",
+      "library": "nvds_meta",
+      "symbol": "nvds_remove_user_meta_from_roi",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_version",
+      "library": "nvds_meta",
+      "symbol": "nvds_version",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_meta::nvds_version_print",
+      "library": "nvds_meta",
+      "symbol": "nvds_version_print",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_3d_sink",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_3d_sink",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_alsasrc",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_alsasrc",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_codec_status",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_codec_status",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_egl_sink",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_egl_sink",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_fake_sink",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_fake_sink",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_file_sink",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_file_sink",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_file_source",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_file_source",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_gie",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_gie",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_gie_type",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_gie_type",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_msgbroker",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_msgbroker",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_msgconv",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_msgconv",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_multifilesrc",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_multifilesrc",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_multiurisrcbin",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_multiurisrcbin",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_nvarguscamerasrc",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_nvarguscamerasrc",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_nvdsanalytics",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_nvdsanalytics",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_nvv4l2h264enc",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_nvv4l2h264enc",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_nvv4l2h265enc",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_nvv4l2h265enc",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_nvxfer",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_nvxfer",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_nvxfer_position",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_nvxfer_position",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_osd",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_osd",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_rtsp_source",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_rtsp_source",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_source_list",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_source_list",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_streammux",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_streammux",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_tiler",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_tiler",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_tracker",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_tracker",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_uridecodebin",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_uridecodebin",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvds_yml_parser::nvds_parse_v4l2src",
+      "library": "nvds_yml_parser",
+      "symbol": "nvds_parse_v4l2src",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvdsgst_meta::gst_buffer_add_nvds_meta",
+      "library": "nvdsgst_meta",
+      "symbol": "gst_buffer_add_nvds_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvdsgst_meta::gst_buffer_get_nvds_batch_meta",
+      "library": "nvdsgst_meta",
+      "symbol": "gst_buffer_get_nvds_batch_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvdsgst_meta::gst_buffer_get_nvds_meta",
+      "library": "nvdsgst_meta",
+      "symbol": "gst_buffer_get_nvds_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvdsgst_meta::nvds_copy_gst_meta_to_audio_frame_meta",
+      "library": "nvdsgst_meta",
+      "symbol": "nvds_copy_gst_meta_to_audio_frame_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvdsgst_meta::nvds_copy_gst_meta_to_frame_meta",
+      "library": "nvdsgst_meta",
+      "symbol": "nvds_copy_gst_meta_to_frame_meta",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvdsgst_meta::nvds_meta_api_get_type",
+      "library": "nvdsgst_meta",
+      "symbol": "nvds_meta_api_get_type",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvdsgst_meta::nvds_meta_get_info",
+      "library": "nvdsgst_meta",
+      "symbol": "nvds_meta_get_info",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_iou::NvMOT_DeInit",
+      "library": "nvmot_iou",
+      "symbol": "NvMOT_DeInit",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_iou::NvMOT_Init",
+      "library": "nvmot_iou",
+      "symbol": "NvMOT_Init",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_iou::NvMOT_Process",
+      "library": "nvmot_iou",
+      "symbol": "NvMOT_Process",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_iou::NvMOT_Query",
+      "library": "nvmot_iou",
+      "symbol": "NvMOT_Query",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_iou::NvMOT_RemoveStreams",
+      "library": "nvmot_iou",
+      "symbol": "NvMOT_RemoveStreams",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_iou::NvMOT_RetrieveMiscData",
+      "library": "nvmot_iou",
+      "symbol": "NvMOT_RetrieveMiscData",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_iou::NvMOT_UpdateParams",
+      "library": "nvmot_iou",
+      "symbol": "NvMOT_UpdateParams",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_nvdcf::NvMOT_DeInit",
+      "library": "nvmot_nvdcf",
+      "symbol": "NvMOT_DeInit",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_nvdcf::NvMOT_Init",
+      "library": "nvmot_nvdcf",
+      "symbol": "NvMOT_Init",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_nvdcf::NvMOT_Process",
+      "library": "nvmot_nvdcf",
+      "symbol": "NvMOT_Process",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_nvdcf::NvMOT_Query",
+      "library": "nvmot_nvdcf",
+      "symbol": "NvMOT_Query",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_nvdcf::NvMOT_RemoveStreams",
+      "library": "nvmot_nvdcf",
+      "symbol": "NvMOT_RemoveStreams",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_nvdcf::NvMOT_RetrieveMiscData",
+      "library": "nvmot_nvdcf",
+      "symbol": "NvMOT_RetrieveMiscData",
+      "scope": "cpu"
+    },
+    {
+      "id": "nvmot_nvdcf::NvMOT_UpdateParams",
+      "library": "nvmot_nvdcf",
+      "symbol": "NvMOT_UpdateParams",
+      "scope": "cpu"
+    },
+    {
+      "id": "provider_migraphx::provider_api_version",
+      "library": "provider_migraphx",
+      "symbol": "provider_api_version",
+      "scope": "internal"
+    },
+    {
+      "id": "provider_migraphx::provider_compile_target",
+      "library": "provider_migraphx",
+      "symbol": "provider_compile_target",
+      "scope": "internal"
+    },
+    {
+      "id": "provider_migraphx::provider_create",
+      "library": "provider_migraphx",
+      "symbol": "provider_create",
+      "scope": "internal"
+    },
+    {
+      "id": "provider_migraphx::provider_destroy",
+      "library": "provider_migraphx",
+      "symbol": "provider_destroy",
+      "scope": "internal"
+    },
+    {
+      "id": "provider_migraphx::provider_error_string",
+      "library": "provider_migraphx",
+      "symbol": "provider_error_string",
+      "scope": "internal"
+    },
+    {
+      "id": "provider_migraphx::provider_outputs_release",
+      "library": "provider_migraphx",
+      "symbol": "provider_outputs_release",
+      "scope": "internal"
+    },
+    {
+      "id": "provider_migraphx::provider_probe",
+      "library": "provider_migraphx",
+      "symbol": "provider_probe",
+      "scope": "internal"
+    },
+    {
+      "id": "provider_migraphx::provider_program_get",
+      "library": "provider_migraphx",
+      "symbol": "provider_program_get",
+      "scope": "internal"
+    },
+    {
+      "id": "provider_migraphx::provider_run",
+      "library": "provider_migraphx",
+      "symbol": "provider_run",
+      "scope": "internal"
+    },
+    {
+      "id": "provider_migraphx::provider_status_string",
+      "library": "provider_migraphx",
+      "symbol": "provider_status_string",
+      "scope": "internal"
+    }
+  ],
+  "limitations": [
+    "Public metadata, surface and GStreamer helper C declarations plus frozen ABI; C++ methods, plugin properties, network services and bindings still require inventory expansion. Missing CPU measurements block coverage completion."
+  ]
+}
