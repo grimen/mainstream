@@ -929,26 +929,50 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
     gboolean hip = gst_nv_mux_hip_available() && surf->memType == NVBUF_MEM_CUDA_DEVICE;
     gboolean all_dev = TRUE;
     gboolean all_hip = TRUE;
+    gboolean batch_hip_pending = FALSE;
     for (GList *l = items; l; l = l->next, bi++) {
         GstNvMuxItem *it = l->data;
         GstVideoInfo *vi = it->mpad->have_info ? &it->mpad->info : &mux->out_info;
         gboolean composed = FALSE;
-        if (!gst_nv_mux_buffer_device_surface(it->buf))
+        gboolean device_input = gst_nv_mux_buffer_device_surface(it->buf) != NULL;
+        if (!device_input)
             all_dev = FALSE;
-        if (hip)
+        if (hip && device_input) {
+            batch_hip_pending = TRUE;
+            composed = gst_nv_mux_hip_compose_frame_async(it->buf, vi, surf, bi,
+                                                          mux->enable_padding,
+                                                          mux->interpolation_method);
+        }
+        else if (hip) {
             composed = gst_nv_mux_hip_compose_frame(it->buf, vi, surf, bi, mux->enable_padding,
                                                     mux->interpolation_method);
+            if (composed)
+                batch_hip_pending = FALSE;
+        }
         if (mux->compute_hw == 1 && !hip) {
             GST_ERROR_OBJECT(mux, "compute-hw=GPU requested but HIP is unavailable");
+            if (batch_hip_pending)
+                (void)gst_nv_mux_hip_synchronize(NULL);
             gst_buffer_unref(out);
             nvds_destroy_batch_meta(batch);
             return NULL;
         }
         if (!composed && native_device_only) {
             GST_ERROR_OBJECT(mux, "device-only frame composition failed");
+            if (batch_hip_pending)
+                (void)gst_nv_mux_hip_synchronize(NULL);
             gst_buffer_unref(out);
             nvds_destroy_batch_meta(batch);
             return NULL;
+        }
+        if (!composed && batch_hip_pending) {
+            gboolean drained = gst_nv_mux_hip_synchronize(NULL);
+            batch_hip_pending = FALSE;
+            if (!drained) {
+                gst_buffer_unref(out);
+                nvds_destroy_batch_meta(batch);
+                return NULL;
+            }
         }
         if (!composed) {
             GstVideoFrame vf;
@@ -961,6 +985,8 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
             if (!composed) {
                 /* A device-only input with padding may need a future HIP
                  * path; never emit an uninitialized batch slot. */
+                if (batch_hip_pending)
+                    (void)gst_nv_mux_hip_synchronize(NULL);
                 gst_buffer_unref(out);
                 nvds_destroy_batch_meta(batch);
                 return NULL;
@@ -983,11 +1009,18 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
         if (GST_BUFFER_DURATION_IS_VALID(it->buf) && !GST_CLOCK_TIME_IS_VALID(dur))
             dur = GST_BUFFER_DURATION(it->buf);
     }
+    gboolean batch_hip_completed = batch_hip_pending;
+    if (batch_hip_pending && !gst_nv_mux_hip_synchronize(surf)) {
+        GST_ERROR_OBJECT(mux, "batched HIP composition synchronization failed");
+        gst_buffer_unref(out);
+        nvds_destroy_batch_meta(batch);
+        return NULL;
+    }
     gboolean copy_host = !(hip && all_hip && all_dev);
     if (surf->memType == NVBUF_MEM_CUDA_DEVICE) {
         if (copy_host)
             NvBufSurfaceSyncForCpu(surf, -1, -1);
-        else
+        else if (!batch_hip_completed)
             NvBufSurfaceSyncForDevice(surf, -1, -1);
     }
 

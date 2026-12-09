@@ -342,6 +342,51 @@ static GstBuffer *make_device_nv12_buf(guint w, guint h, guint8 yval)
     return buf;
 }
 
+static void test_async_batch_single_completion(void)
+{
+    NvBufSurfaceCreateParams params = {0};
+    params.width = 16;
+    params.height = 16;
+    params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *dst = NULL;
+    CHECK(NvBufSurfaceCreate(&dst, 2, &params) == 0 && dst != NULL,
+          "create two-slot async batch");
+    GstBuffer *first = make_device_nv12_buf(16, 16, 40);
+    GstBuffer *second = make_device_nv12_buf(16, 16, 200);
+    if (!dst || !first || !second) {
+        CHECK(FALSE, "async batch fixtures");
+        goto done;
+    }
+    dst->numFilled = 2;
+    uint64_t completions = gst_nv_mux_hip_batch_sync_count();
+    CHECK(gst_nv_mux_hip_compose_frame_async(first, NULL, dst, 0, FALSE, 0),
+          "queue first device frame");
+    CHECK(gst_nv_mux_hip_compose_frame_async(second, NULL, dst, 1, FALSE, 0),
+          "queue second device frame");
+    CHECK(gst_nv_mux_hip_batch_sync_count() == completions,
+          "queueing does not synchronize per frame");
+    CHECK(gst_nv_mux_hip_synchronize(dst), "complete queued batch");
+    CHECK(gst_nv_mux_hip_batch_sync_count() == completions + 1,
+          "two queued frames complete once");
+    CHECK(NvBufSurfaceMap(dst, -1, -1, NVBUF_MAP_READ) == 0, "map completed async batch");
+    for (guint i = 0; i < 2; i++) {
+        NvBufSurfaceParams *sp = &dst->surfaceList[i];
+        guint8 expected = i == 0 ? 40 : 200;
+        CHECK(sp->mappedAddr.addr[0] && ((guint8 *)sp->mappedAddr.addr[0])[0] == expected,
+              "async batch preserves per-slot pixels");
+    }
+    NvBufSurfaceUnMap(dst, -1, -1);
+done:
+    if (first)
+        gst_buffer_unref(first);
+    if (second)
+        gst_buffer_unref(second);
+    if (dst)
+        NvBufSurfaceDestroy(dst);
+}
+
 /* #305: exercise the public DMA-BUF export/import contract with no host
  * GstMemory on the input. A host-frame fallback cannot preserve these pixels. */
 static GstBuffer *make_imported_device_nv12_buf(guint w, guint h, guint8 yval)
@@ -633,10 +678,13 @@ static void test_two_imported_sources_device_only(void)
     if (in[0] && in[1]) {
         guint64 h2d_before = gst_nv_mux_hip_h2d_count();
         guint64 d2h_before = gst_nv_mux_hip_d2h_count();
+        guint64 sync_before = gst_nv_mux_hip_batch_sync_count();
         CHECK(gst_pad_push(pushes[0], in[0]) == GST_FLOW_OK, "push imported source 0");
         CHECK(gst_pad_push(pushes[1], in[1]) == GST_FLOW_OK, "push imported source 1");
         GstBuffer *out = wait_buf(ctx.q, 2000);
         CHECK(out != NULL, "imported batch emitted");
+        CHECK(gst_nv_mux_hip_batch_sync_count() == sync_before + 1,
+              "two-source mux batch completes GPU work once");
         CHECK(gst_nv_mux_hip_h2d_count() == h2d_before, "imported inputs avoid host upload");
         CHECK(gst_nv_mux_hip_d2h_count() == d2h_before, "imported batch avoids host download");
         if (out) {
@@ -829,6 +877,7 @@ int main(int argc, char **argv)
     test_two_source_mixed_format_batch();
     test_device_compose_padding_and_format();
     test_odd_nv12_edge_chroma();
+    test_async_batch_single_completion();
     test_device_compose_clears_stale_hip_error();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

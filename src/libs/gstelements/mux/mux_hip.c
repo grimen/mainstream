@@ -32,6 +32,11 @@ guint64 gst_nv_mux_hip_compose_gpu0_count(void)
     return 0;
 }
 
+guint64 gst_nv_mux_hip_batch_sync_count(void)
+{
+    return 0;
+}
+
 gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoInfo *in_info, NvBufSurface *dst,
                                       guint index, gboolean enable_padding,
                                       guint interpolation_method)
@@ -42,6 +47,20 @@ gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoInfo *in_info
     (void)index;
     (void)enable_padding;
     (void)interpolation_method;
+    return FALSE;
+}
+
+gboolean gst_nv_mux_hip_compose_frame_async(GstBuffer *in, const GstVideoInfo *in_info,
+                                            NvBufSurface *dst, guint index,
+                                            gboolean enable_padding, guint interpolation_method)
+{
+    return gst_nv_mux_hip_compose_frame(in, in_info, dst, index, enable_padding,
+                                        interpolation_method);
+}
+
+gboolean gst_nv_mux_hip_synchronize(NvBufSurface *dst)
+{
+    (void)dst;
     return FALSE;
 }
 #endif

@@ -10,8 +10,13 @@
 #include "../../surftransform/composite_pixel.h"
 
 #include <hip/hip_runtime.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#ifdef __linux__
+#include <linux/dma-buf.h>
+#endif
 
 #ifdef MAINSTREAM_HAVE_VA
 #ifdef __cplusplus
@@ -26,6 +31,7 @@ extern "C" {
 static guint64 g_h2d;
 static guint64 g_d2h;
 static guint64 g_gpu0_compose;
+static guint64 g_batch_sync;
 
 extern "C" guint64 gst_nv_mux_hip_h2d_count(void)
 {
@@ -40,6 +46,11 @@ extern "C" guint64 gst_nv_mux_hip_d2h_count(void)
 extern "C" guint64 gst_nv_mux_hip_compose_gpu0_count(void)
 {
     return __atomic_load_n(&g_gpu0_compose, __ATOMIC_RELAXED);
+}
+
+extern "C" guint64 gst_nv_mux_hip_batch_sync_count(void)
+{
+    return __atomic_load_n(&g_batch_sync, __ATOMIC_RELAXED);
 }
 
 extern "C" gboolean gst_nv_mux_hip_available(void)
@@ -448,8 +459,14 @@ static gboolean launch_convert(void *const sptrs[3], const NvBufSurfaceParams *s
     return hipGetLastError() == hipSuccess;
 }
 
+static gboolean synchronize_composition(void)
+{
+    __atomic_fetch_add(&g_batch_sync, 1, __ATOMIC_RELAXED);
+    return hipDeviceSynchronize() == hipSuccess;
+}
+
 static gboolean compose_device(NvBufSurface *src, guint src_idx, NvBufSurface *dst, guint dst_idx,
-                               gboolean padding, guint method)
+                               gboolean padding, guint method, gboolean synchronize)
 {
     NvBufSurfaceParams *ss, *ds;
     void *s0 = NULL, *s1 = NULL, *s2 = NULL;
@@ -470,7 +487,7 @@ static gboolean compose_device(NvBufSurface *src, guint src_idx, NvBufSurface *d
     if (gst_fmt_from_nv(ss->colorFormat) != gst_fmt_from_nv(ds->colorFormat)) {
         if (!launch_convert(sptrs, ss, dptrs, ds, padding, method))
             return FALSE;
-        return hipDeviceSynchronize() == hipSuccess;
+        return !synchronize || synchronize_composition();
     }
     guint fit_w = ds->width, fit_h = ds->height, left = 0, top = 0;
     gboolean yuv =
@@ -499,7 +516,7 @@ static gboolean compose_device(NvBufSurface *src, guint src_idx, NvBufSurface *d
         if (!ok)
             return FALSE;
     }
-    return hipDeviceSynchronize() == hipSuccess;
+    return !synchronize || synchronize_composition();
 }
 
 static void host_plane_geom(const GstVideoFrame *vf, guint p, int *sw, int *sh)
@@ -633,7 +650,7 @@ extern "C" gboolean gst_nv_mux_hip_compose_frame(GstBuffer *in, const GstVideoIn
         GstVideoFormat sfmt = gst_fmt_from_nv(src->surfaceList[0].colorFormat);
         if (dfmt == GST_VIDEO_FORMAT_UNKNOWN || sfmt == GST_VIDEO_FORMAT_UNKNOWN)
             return FALSE;
-        ok = compose_device(src, 0, dst, index, enable_padding, interpolation_method);
+        ok = compose_device(src, 0, dst, index, enable_padding, interpolation_method, TRUE);
         goto composed;
     }
     if (in_info)
@@ -660,4 +677,63 @@ composed:
     if (ok && dst->gpuId == 0 && hipGetDevice(&active_device) == hipSuccess && active_device == 0)
         __atomic_fetch_add(&g_gpu0_compose, 1, __ATOMIC_RELAXED);
     return ok;
+}
+
+extern "C" gboolean gst_nv_mux_hip_compose_frame_async(GstBuffer *in, const GstVideoInfo *in_info,
+                                                       NvBufSurface *dst, guint index,
+                                                       gboolean enable_padding,
+                                                       guint interpolation_method)
+{
+    NvBufSurface *src = gst_nv_mux_buffer_device_surface(in);
+    if (!src || (src->isImportedBuf && gst_buffer_get_size(in) != 0))
+        return gst_nv_mux_hip_compose_frame(in, in_info, dst, index, enable_padding,
+                                            interpolation_method);
+    if (!dst || dst->memType != NVBUF_MEM_CUDA_DEVICE || index >= dst->batchSize ||
+        !gst_nv_mux_hip_available())
+        return FALSE;
+    (void)hipGetLastError();
+    GstVideoFormat dfmt = gst_fmt_from_nv(dst->surfaceList[index].colorFormat);
+    GstVideoFormat sfmt = gst_fmt_from_nv(src->surfaceList[0].colorFormat);
+    if (dfmt == GST_VIDEO_FORMAT_UNKNOWN || sfmt == GST_VIDEO_FORMAT_UNKNOWN)
+        return FALSE;
+    gboolean ok = compose_device(src, 0, dst, index, enable_padding, interpolation_method, FALSE);
+    if (ok)
+        (void)hipGetLastError();
+    int active_device = -1;
+    if (ok && dst->gpuId == 0 && hipGetDevice(&active_device) == hipSuccess && active_device == 0)
+        __atomic_fetch_add(&g_gpu0_compose, 1, __ATOMIC_RELAXED);
+    return ok;
+}
+
+extern "C" gboolean gst_nv_mux_hip_synchronize(NvBufSurface *dst)
+{
+    if (!synchronize_composition())
+        return FALSE;
+#if defined(MAINSTREAM_HAVE_VA) && defined(DMA_BUF_IOCTL_SYNC)
+    NvBufBatch *batch = dst ? nvbuf_batch_from_pub(dst) : NULL;
+    if (batch) {
+        for (guint i = 0; i < dst->numFilled && i < batch->nitem; i++) {
+            if (!batch->items[i].va)
+                continue;
+            NvVaSurfaceDesc desc;
+            int exported_fd = -1;
+            if (nv_va_surface_export(batch->items[i].va, &exported_fd, &desc) != NV_VA_OK)
+                return FALSE;
+            for (guint p = 0; p < desc.plane_count; p++) {
+                int fd = desc.planes[p].dmabuf_fd;
+                gboolean seen = FALSE;
+                for (guint earlier = 0; earlier < p; earlier++)
+                    seen |= desc.planes[earlier].dmabuf_fd == fd;
+                if (seen || fd < 0)
+                    continue;
+                struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW};
+                if (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) != 0 && errno != ENOTTY)
+                    return FALSE;
+            }
+        }
+    }
+#else
+    (void)dst;
+#endif
+    return TRUE;
 }
