@@ -27,3 +27,9 @@ target_include_directories(test_nvquery PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../.
 target_link_libraries(test_nvquery PRIVATE gst_helper PkgConfig::DEPS)
 target_compile_options(test_nvquery PRIVATE -Wall -Wextra -Werror)
 add_test(NAME gst_helper_nvquery COMMAND test_nvquery)
+
+add_executable(test_nvevent test_nvevent.c)
+target_include_directories(test_nvevent PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../includes)
+target_link_libraries(test_nvevent PRIVATE gst_helper PkgConfig::DEPS)
+target_compile_options(test_nvevent PRIVATE -Wall -Wextra -Werror)
+add_test(NAME gst_helper_nvevent COMMAND test_nvevent)

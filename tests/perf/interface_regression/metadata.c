@@ -9,6 +9,8 @@
 #include <string.h>
 #include <time.h>
 #include "cpu_warm.h"
+#include "sampling.h"
+#include "memory_probe.h"
 #include "nvdsmeta.h"
 #include <gst/gst.h>
 #include "nvbufsurface.h"
@@ -812,7 +814,7 @@ int main(int argc, char **argv)
             puts(entries[i].name);
         return 0;
     }
-    if (argc != 3)
+    if (argc != 3 && !perf_memory_requested(argc, argv))
         return 2;
     char *end;
     unsigned long n = strtoul(argv[2], &end, 10);
@@ -824,16 +826,47 @@ int main(int argc, char **argv)
             e = entries + i;
     if (!e)
         return 2;
-    /* Batch timing uses one clock pair per window, so no overhead is
-     * subtracted here; only the equal CPU warm-up is recorded. */
-    const uint64_t warmed_ns = cpu_warm();
+    if (perf_memory_requested(argc, argv)) {
+        PERF_MEMORY_PROFILE(e->name, n, dlsym(RTLD_DEFAULT, e->name), {
+            struct fixture fixture;
+            setup(&fixture, e->name);
+            e->run(&fixture);
+            validate(&fixture, e->name);
+            cleanup(&fixture);
+        });
+        return 0;
+    }
+    struct fixture warm;
+    setup(&warm, e->name);
+    e->run(&warm);
+    validate(&warm, e->name);
+    cleanup(&warm);
+    unsigned long repeats = perf_sampling_repeats(e->name);
     struct fixture *f = calloc(n, sizeof(*f));
     assert(f);
     for (size_t i = 0; i < n; ++i)
         setup(f + i, e->name);
+    /* Batch timing uses one clock pair per window, so no overhead is
+     * subtracted here; only the equal CPU warm-up is recorded. */
+    const uint64_t warmed_ns = cpu_warm();
     uint64_t start = now();
-    for (size_t i = 0; i < n; ++i)
-        e->run(f + i);
+    if (repeats > 1) {
+        if (!strcmp(e->name, "nvds_version")) {
+            for (size_t i = 0; i < n; ++i)
+                for (unsigned long r = 0; r < repeats; ++r)
+                    nvds_version(&f[i].major, &f[i].minor);
+        }
+        else {
+            assert(!strcmp(e->name, "nvds_get_nth_frame_meta"));
+            for (size_t i = 0; i < n; ++i)
+                for (unsigned long r = 0; r < repeats; ++r)
+                    f[i].acquired = nvds_get_nth_frame_meta(f[i].b->frame_meta_list, 0);
+        }
+    }
+    else {
+        for (size_t i = 0; i < n; ++i)
+            e->run(f + i);
+    }
     uint64_t elapsed = now() - start;
     for (size_t i = 0; i < n; ++i) {
         validate(f + i, e->name);
@@ -845,8 +878,8 @@ int main(int argc, char **argv)
     printf("BENCHMARK_JSON "
            "{\"symbol\":\"%s\",\"operations\":%lu,\"elapsed_ns\":%llu,\"valid\":true,\"module\":\"%"
            "s\",\"serial\":false,\"cpu_warmup_ns\":%llu",
-           e->name, n, (unsigned long long)elapsed, binding.dli_fname ? binding.dli_fname : "",
-           (unsigned long long)warmed_ns);
+           e->name, n * repeats, (unsigned long long)elapsed,
+           binding.dli_fname ? binding.dli_fname : "", (unsigned long long)warmed_ns);
     perf_print_loaded_modules();
     puts("}");
     return 0;

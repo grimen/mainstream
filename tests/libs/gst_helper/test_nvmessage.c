@@ -58,6 +58,18 @@ int main(void)
         GstObject *obj = g_object_new(GST_TYPE_BIN, NULL);
         GstMessage *msg = gst_nvmessage_new_stream_eos(obj, 4);
         CHECK(!gst_nvmessage_parse_stream_eos(msg, NULL), "null out pointer");
+        GstStructure *s = gst_message_writable_structure(msg);
+        const gchar *field = gst_structure_nth_field_name(s, 0);
+        CHECK(field != NULL, "constructor supplies stream field");
+        if (field) {
+            gst_structure_set(s, field, G_TYPE_STRING, "wrong type", NULL);
+            scratch = 123;
+            CHECK(!gst_nvmessage_parse_stream_eos(msg, &scratch), "reject wrong field type");
+            CHECK(scratch == 123, "invalid field preserves output");
+        }
+        gst_structure_remove_all_fields(s);
+        CHECK(!gst_nvmessage_parse_stream_eos(msg, &scratch), "reject missing field");
+        CHECK(scratch == 123, "missing field preserves output");
         gst_message_unref(msg);
         gst_object_unref(obj);
     }

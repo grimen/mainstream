@@ -109,6 +109,7 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle contextHandle, NvMOTProcessParams *
         return NvMOTStatus_Error;
     for (uint32_t f = 0; f < pParams->numFrames; ++f) {
         NvMOTFrame *frame = &pParams->frameList[f];
+        pTrackedObjectsBatch->list[f].valid = true;
         StreamState &s = c->streams[frame->streamID];
         if (frame->reset) {
             s.tracks.clear();

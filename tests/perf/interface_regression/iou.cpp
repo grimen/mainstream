@@ -44,7 +44,7 @@ struct perf_fixture {
 static void perf_prepare(int argc, char **argv)
 {
     (void)argv;
-    if (argc != 3)
+    if (argc != 3 && argc != 4)
         return;
     int fd = mkstemp(config_path);
     assert(fd >= 0);

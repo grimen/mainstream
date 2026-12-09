@@ -8,6 +8,8 @@ import posixpath
 import re
 from pathlib import Path
 
+from sampling import fixture_count, observation_count, operation_count
+
 
 def positive(value):
     return type(value) in (int, float) and math.isfinite(value) and value > 0
@@ -39,6 +41,11 @@ def vendor_modules(modules, candidate_root):
         ):
             found.append(module)
     return found
+
+
+def reject_critical_output(text):
+    if "-CRITICAL **" in text:
+        raise ValueError("critical runtime assertion")
 
 
 def audit_record(path, implementation):
@@ -76,8 +83,13 @@ def audit_record(path, implementation):
                 or hashlib.sha256(log.read_bytes()).hexdigest() != attempt.get("log_sha256")
             ):
                 raise ValueError(name + ": attempt log digest mismatch")
+            if row.get("valid") and controls.get("glib_criticals") == "fatal":
+                reject_critical_output(log.read_text())
         if row.get("valid") is True:
-            expected_runs = set(range(-controls["warmups"], controls["repetitions"]))
+            expected = observation_count(
+                name, controls["repetitions"], controls.get("observation_repetitions", {})
+            )
+            expected_runs = set(range(-controls["warmups"], expected))
             if (
                 len(attempts) != len(expected_runs)
                 or {a.get("run") for a in attempts} != expected_runs
@@ -112,7 +124,12 @@ def audit_record(path, implementation):
             raw = observations[0]
             if (
                 raw.get("valid") is not True
-                or raw.get("operations") != controls["batch"]
+                or raw.get("operations")
+                != operation_count(
+                    name,
+                    fixture_count(name, controls["batch"], controls.get("family_batch_limits", {})),
+                    controls.get("operation_repeats", {}),
+                )
                 or not positive(raw.get("elapsed_ns"))
             ):
                 raise ValueError(name + ": invalid raw observation")
@@ -155,9 +172,7 @@ def audit_record(path, implementation):
             mean, row["mean_ns"], rel_tol=1e-12
         ):
             raise ValueError(name + ": mean differs from raw observations")
-        if row.get("valid") is True and (
-            row.get("errors") or len(samples) != controls["repetitions"]
-        ):
+        if row.get("valid") is True and (row.get("errors") or len(samples) != expected):
             raise ValueError(name + ": invalid successful collection")
     return record
 

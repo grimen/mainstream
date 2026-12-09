@@ -18,8 +18,11 @@ def main():
     p.add_argument("--image", default="nvcr.io/nvidia/deepstream:9.1-triton-multiarch")
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--cpu", type=int)
+    p.add_argument("--batch", type=int, default=256)
     p.add_argument("--only", action="append", default=[])
     args = p.parse_args()
+    if not 1 <= args.batch <= 4096:
+        p.error("batch must be 1..4096")
     validate_selection(
         args.only,
         {
@@ -51,6 +54,8 @@ def main():
         "--gpus",
         "all",
         "--network=none",
+        "--ulimit",
+        "core=0",
         "--hostname",
         "interface-perf",
         "-v",
@@ -89,6 +94,7 @@ def main():
         "--image-id",
         image_id,
     ]
+    command += ["--batch", str(args.batch)]
     for interface in args.only:
         command += ["--only", interface]
     if args.cpu is not None:

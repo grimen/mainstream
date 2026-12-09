@@ -79,6 +79,54 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CPU warm-up/calibration"):
             audit_record(path, "NVIDIA DeepStream 9.1")
 
+    def test_undeclared_operation_multipliers_are_rejected(self):
+        self.record["controls"]["operation_repeats"] = {"cpu::fn": 256}
+        with self.assertRaisesRegex(ValueError, "repeat controls"):
+            self.audit()
+
+    def test_longer_observations_require_complete_raw_attempt_coverage(self):
+        from sampling import LONG_OBSERVATIONS
+
+        self.record["controls"]["observation_repetitions"] = LONG_OBSERVATIONS
+        self.record["interfaces"]["nvds_meta::nvds_remove_display_meta_from_frame"] = self.record[
+            "interfaces"
+        ].pop("cpu::fn")
+        with self.assertRaisesRegex(ValueError, "attempt coverage"):
+            self.audit()
+
+    def test_declared_long_collection_is_accepted_when_all_logs_are_present(self):
+        from sampling import LONG_OBSERVATIONS
+
+        identity = "nvds_meta::nvds_remove_display_meta_from_frame"
+        self.record["controls"]["observation_repetitions"] = LONG_OBSERVATIONS
+        samples, attempts = [], []
+        for run in range(-3, 201):
+            raw = dict(
+                symbol=identity.split("::")[1],
+                operations=256,
+                elapsed_ns=25600,
+                valid=True,
+                module="/sdk/lib/libcpu.so",
+            )
+            log = self.root / f"long-{run}.log"
+            log.write_text("BENCHMARK_JSON " + json.dumps(raw) + "\nSTDERR\n")
+            hashed = hashlib.sha256(log.read_bytes()).hexdigest()
+            attempts.append(dict(run=run, returncode=0, log=log.name, log_sha256=hashed))
+            if run >= 0:
+                samples.append(dict(raw, log=log.name, log_sha256=hashed))
+        self.record["interfaces"] = {
+            identity: dict(
+                valid=True,
+                errors=[],
+                repetitions=201,
+                calls=201 * 256,
+                mean_ns=100,
+                samples=samples,
+                attempts=attempts,
+            )
+        }
+        self.assertEqual(self.audit()["interfaces"][identity]["repetitions"], 201)
+
     def test_valid_matched_raw_observations(self):
         self.assertEqual(self.audit()["interfaces"]["cpu::fn"]["mean_ns"], 100)
 

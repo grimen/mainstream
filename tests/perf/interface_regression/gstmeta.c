@@ -43,6 +43,8 @@ static void perf_prepare(int argc, char **argv)
 static void perf_setup(struct perf_fixture *f, size_t which)
 {
     memset(f, 0, sizeof(*f));
+    if (which < 2)
+        return;
     f->buffer = gst_buffer_new();
     assert(f->buffer);
     NvDsMeta *meta = gst_buffer_add_nvds_meta(f->buffer, (gpointer)decoder_payload, NULL,
@@ -140,6 +142,8 @@ static void perf_check(struct perf_fixture *f, size_t which)
 }
 static void perf_cleanup(struct perf_fixture *f, size_t which)
 {
+    if (which < 2)
+        return;
     gst_buffer_unref(f->buffer);
     if (which == 3) {
         gboolean (*destroy)(NvDsBatchMeta *) = dlsym(RTLD_DEFAULT, "nvds_destroy_audio_batch_meta");
@@ -149,4 +153,17 @@ static void perf_cleanup(struct perf_fixture *f, size_t which)
     else
         assert(nvds_destroy_batch_meta(f->batch));
 }
+static void perf_repeat_invoke(struct perf_fixture *f, size_t which, unsigned long repeats)
+{
+    assert(which < 2);
+    if (which == 0) {
+        for (unsigned long j = 0; j < repeats; ++j)
+            f->type = nvds_meta_api_get_type();
+    }
+    else {
+        for (unsigned long j = 0; j < repeats; ++j)
+            f->info = nvds_meta_get_info();
+    }
+}
+#define PERF_REPEAT_INVOKE perf_repeat_invoke
 #include "bench_driver.h"

@@ -12,14 +12,27 @@
 
 GType nvds_meta_api_get_type(void)
 {
-    static GType type = 0;
+    static gsize type;
     static const gchar *tags[] = {NULL};
-    if (!type) {
+    gsize value = (gsize)g_atomic_pointer_get(&type);
+    if (G_LIKELY(value))
+        return value;
+    if (g_once_init_enter(&type)) {
+        GType registered;
         /* MODULE plugins each link this static lib; reuse the process-wide
          * registration so mux/osd share one GstMetaInfo. */
-        type = g_type_from_name("NvDsMetaApi");
-        if (!type)
-            type = gst_meta_api_type_register("NvDsMetaApi", tags);
+        registered = g_type_from_name("NvDsMetaApi");
+        if (!registered)
+            registered = gst_meta_api_type_register("NvDsMetaApi", tags);
+        /* Another module's copy of this library can register the name
+         * between the lookup and the registration above. */
+        if (!registered)
+            registered = g_type_from_name("NvDsMetaApi");
+        /* g_once_init_leave() rejects 0 and would leave every later caller
+         * blocked in g_once_init_enter(). */
+        if (!registered)
+            g_error("NvDsMetaApi: GstMeta API type registration failed");
+        g_once_init_leave(&type, registered);
     }
     return type;
 }
@@ -76,14 +89,23 @@ static gboolean nvds_meta_transform(GstBuffer *dest, GstMeta *meta, GstBuffer *s
 
 const GstMetaInfo *nvds_meta_get_info(void)
 {
-    static const GstMetaInfo *info = NULL;
-    if (!info) {
-        info = gst_meta_get_info("NvDsMeta");
+    static gsize cached;
+    gsize value = (gsize)g_atomic_pointer_get(&cached);
+    if (G_LIKELY(value))
+        return (const GstMetaInfo *)value;
+    if (g_once_init_enter(&cached)) {
+        const GstMetaInfo *info = gst_meta_get_info("NvDsMeta");
         if (!info)
             info = gst_meta_register(nvds_meta_api_get_type(), "NvDsMeta", sizeof(NvDsMeta),
                                      nvds_meta_init, nvds_meta_free, nvds_meta_transform);
+        /* Same race and same g_once_init_leave() rule as the API type. */
+        if (!info)
+            info = gst_meta_get_info("NvDsMeta");
+        if (!info)
+            g_error("NvDsMeta: GstMeta registration failed");
+        g_once_init_leave(&cached, (gsize)info);
     }
-    return info;
+    return (const GstMetaInfo *)cached;
 }
 
 /* ---- attach / extract API ---------------------------------------------- */

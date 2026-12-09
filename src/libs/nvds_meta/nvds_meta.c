@@ -9,9 +9,10 @@
  * Design notes (call-site derived semantics):
  *  - One NvDsMetaPool per meta type, owned by the batch. empty_list holds
  *    idle elements; full_list mirrors in-use elements. Counters track both.
- *  - acquire: reuse idle element (memset; display metas are cleared on
- *    release instead, for speed) or g_new0 (pool grows unbounded —
- *    META-MODEL §2.1 "never fails after batch creation").
+ *  - acquire: relink an idle element or g_new0 (pool grows unbounded —
+ *    META-MODEL §2.1 "never fails after batch creation"). Records of every
+ *    pool are cleared when they return to the pool, after their nested
+ *    resources are released, so an idle element is already zero.
  *  - base_meta.batch_meta is set at acquire: removal APIs resolve the owning
  *    pool through it (e.g. nvds_remove_obj_meta_from_frame gets no batch arg).
  *  - Defaults on acquire: memset(0) + object_id=UNTRACKED_OBJECT_ID for object
@@ -31,12 +32,17 @@
  */
 #include <string.h>
 #include "nvdsmeta.h"
+#include "nvds_audio_meta.h"
 
 /* Large metadata blocks use libc's CPU-dispatched bulk operations. GCC's
  * baseline rep-stos/movs expansion is substantially slower for these blocks.
  * The volatile dispatch preserves libc selection without requiring ISA flags. */
 static void *(*volatile meta_clear)(void *, int, size_t) = memset;
 static void *(*volatile meta_copy)(void *, const void *, size_t) = memcpy;
+
+/* Internal display bookkeeping uses fields explicitly reserved by the header.
+ * Old/external records without this tag retain the ordinary list-search path. */
+#define DISPLAY_POOL_TAG G_GINT64_CONSTANT(0x4d5344495350)
 
 /* ---------------------------------------------------------------- pools -- */
 
@@ -80,10 +86,10 @@ static gpointer pool_acquire(NvDsMetaPool *pool, guint element_size)
         pool->full_list = node;
         g_assert(pool->num_empty_elements > 0);
         pool->num_empty_elements--;
-        /* Display records are fully reset on return, when their storage is
-         * already hot from text cleanup. All other pools reset on acquire. */
-        if (pool->meta_type != NVDS_DISPLAY_META)
-            memset(el, 0, element_size);
+        /* Returned records were reset after their nested resources were
+         * released. Fresh records also start zeroed, so acquire only relinks.
+         * Consequence: a write through a stale pointer to a record after its
+         * removal is no longer scrubbed here and reaches the next acquirer. */
     }
     else {
         el = g_malloc0(element_size);
@@ -95,21 +101,35 @@ static gpointer pool_acquire(NvDsMetaPool *pool, guint element_size)
     return el;
 }
 
-/* Return element to pool (unlink from full tracking). */
-static void pool_release(NvDsMetaPool *pool, gpointer el)
+/* Return a tracked record after all owned resources have been released. */
+static inline GList *pool_full_node(NvDsMetaPool *pool, gpointer el)
 {
-    GList *node = g_list_find(pool->full_list, el);
-    if (!node)
-        return;
-    if (pool->meta_type == NVDS_DISPLAY_META)
-        meta_clear(el, 0, pool->element_size);
-    pool->full_list = g_list_remove_link(pool->full_list, node);
+    GList *node = pool->full_list;
+    return node && node->data == el ? node : g_list_find(node, el);
+}
+static inline void pool_return_node(NvDsMetaPool *pool, GList *node)
+{
+    if (node->prev)
+        node->prev->next = node->next;
+    else
+        pool->full_list = node->next;
+    if (node->next)
+        node->next->prev = node->prev;
+    node->prev = NULL;
     pool->num_full_elements--;
     node->next = pool->empty_list;
     if (node->next)
         node->next->prev = node;
     pool->empty_list = node;
     pool->num_empty_elements++;
+}
+static void pool_release(NvDsMetaPool *pool, gpointer el)
+{
+    GList *node = pool_full_node(pool, el);
+    if (!node)
+        return;
+    meta_clear(el, 0, pool->element_size);
+    pool_return_node(pool, node);
 }
 
 /* A copy callback creates a separately owned payload.  Without one, copies
@@ -129,7 +149,8 @@ static void shared_user_payload_add(NvDsUserMeta *src, NvDsUserMeta *dst)
 {
     G_LOCK(shared_user_payloads);
     if (!shared_user_payloads)
-        shared_user_payloads = g_hash_table_new(g_direct_hash, g_direct_equal);
+        g_atomic_pointer_set(&shared_user_payloads,
+                             g_hash_table_new(g_direct_hash, g_direct_equal));
     SharedUserPayload *shared = g_hash_table_lookup(shared_user_payloads, src);
     if (!shared) {
         shared = g_new0(SharedUserPayload, 1);
@@ -146,6 +167,10 @@ static void shared_user_payload_add(NvDsUserMeta *src, NvDsUserMeta *dst)
 
 static gboolean shared_user_payload_retire(NvDsUserMeta *um)
 {
+    /* No table means there are no shallow copies to coordinate. Only inspect
+     * the published pointer here; table contents remain protected by the lock. */
+    if (!g_atomic_pointer_get(&shared_user_payloads))
+        return FALSE;
     SharedUserPayload *shared;
     gboolean last = FALSE;
     G_LOCK(shared_user_payloads);
@@ -154,8 +179,9 @@ static gboolean shared_user_payload_retire(NvDsUserMeta *um)
         g_hash_table_remove(shared_user_payloads, um);
         last = --shared->refs == 0;
         if (g_hash_table_size(shared_user_payloads) == 0) {
-            g_hash_table_destroy(shared_user_payloads);
-            shared_user_payloads = NULL;
+            GHashTable *empty = shared_user_payloads;
+            g_atomic_pointer_set(&shared_user_payloads, NULL);
+            g_hash_table_destroy(empty);
         }
     }
     G_UNLOCK(shared_user_payloads);
@@ -194,11 +220,46 @@ static void obj_meta_retire(NvDsBatchMeta *b, NvDsObjectMeta *o)
 
 static void display_meta_retire(NvDsBatchMeta *b, NvDsDisplayMeta *d)
 {
-    for (guint i = 0; i < MAX_ELEMENTS_IN_DISPLAY_META; i++) {
-        g_free(d->text_params[i].display_text);
-        d->text_params[i].display_text = NULL;
+    NvDsMetaPool *pool = b->display_meta_pool;
+    GList *node = NULL;
+    if (d->reserved[1] == DISPLAY_POOL_TAG && d->reserved[2] == (gintptr)pool)
+        node = (GList *)(gintptr)d->reserved[0];
+    if (!node)
+        node = pool_full_node(pool, d);
+    if (!node) {
+        /* Not tracked by this batch's pool (a record of another batch, or a
+         * caller-owned one): there is nothing to return to the pool, but the
+         * text strings are still released, as for a tracked record. */
+        for (guint i = 0; i < MAX_ELEMENTS_IN_DISPLAY_META; ++i) {
+            g_free(d->text_params[i].display_text);
+            d->text_params[i].display_text = NULL;
+        }
+        return;
     }
-    pool_release(b->display_meta_pool, d);
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(node, 1, 3);
+    __builtin_prefetch((const char *)node + sizeof(*node) - 1, 1, 3);
+    __builtin_prefetch(pool, 1, 3);
+#endif
+    gchar *texts[MAX_ELEMENTS_IN_DISPLAY_META];
+/* GCC-only pragma: clang does not implement it and rejects it under
+ * -Wunknown-pragmas -Werror. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 16
+#endif
+    for (guint i = 0; i < MAX_ELEMENTS_IN_DISPLAY_META; ++i)
+        texts[i] = d->text_params[i].display_text;
+    /* Separate cold record reads from the conditional frees. The record stays
+     * tracked until its complete reset and all nested releases are finished. */
+    meta_clear(d, 0, sizeof(*d));
+    for (guint i = 0; i < MAX_ELEMENTS_IN_DISPLAY_META; ++i)
+        if (texts[i])
+            g_free(texts[i]);
+    /* A legacy copier may have copied another record's internal words. */
+    if (node->data != d)
+        node = pool_full_node(pool, d);
+    if (node)
+        pool_return_node(pool, node);
 }
 
 static void label_info_retire(NvDsBatchMeta *b, NvDsLabelInfo *li)
@@ -210,20 +271,33 @@ static void label_info_retire(NvDsBatchMeta *b, NvDsLabelInfo *li)
 
 /* ------------------------------------------------------- batch lifecycle -- */
 
-NvDsBatchMeta *nvds_create_batch_meta(guint max_batch_size)
+static NvDsBatchMeta *batch_new(guint max_batch_size, gboolean audio)
 {
     NvDsBatchMeta *b = g_new0(NvDsBatchMeta, 1);
-    b->base_meta.meta_type = NVDS_BATCH_META;
-    b->max_frames_in_batch = max_batch_size;
-    b->frame_meta_pool = pool_new(NVDS_FRAME_META, max_batch_size, sizeof(NvDsFrameMeta));
-    b->obj_meta_pool = pool_new(NVDS_OBJ_META, 0, sizeof(NvDsObjectMeta));
-    b->classifier_meta_pool = pool_new(NVDS_CLASSIFIER_META, 0, sizeof(NvDsClassifierMeta));
-    b->display_meta_pool = pool_new(NVDS_DISPLAY_META, MIN(max_batch_size, G_MAXUINT / 2) * 2,
-                                    sizeof(NvDsDisplayMeta));
-    b->user_meta_pool = pool_new(NVDS_USER_META, 0, sizeof(NvDsUserMeta));
-    b->label_info_meta_pool = pool_new(NVDS_LABEL_INFO_META, 0, sizeof(NvDsLabelInfo));
     g_rec_mutex_init(&b->meta_mutex);
+    b->base_meta.meta_type = audio ? NVDS_AUDIO_BATCH_META : NVDS_BATCH_META;
+    b->max_frames_in_batch = max_batch_size;
+    b->frame_meta_pool = pool_new(audio ? NVDS_AUDIO_FRAME_META : NVDS_FRAME_META, max_batch_size,
+                                  audio ? sizeof(NvDsAudioFrameMeta) : sizeof(NvDsFrameMeta));
+    /* Reserve one common child of each kind per frame, bounded independently
+     * of unusually large requested batches. Exhaustion still grows the pool.
+     * Only measured at batch sizes 2 and 4; the cost at 16-64 (up to 64 extra
+     * allocations per batch meta) is unmeasured, see
+     * docs/perf/cpu-api-completion.md. */
+    guint children = MIN(max_batch_size, 16u);
+    b->obj_meta_pool = pool_new(NVDS_OBJ_META, children, sizeof(NvDsObjectMeta));
+    b->classifier_meta_pool = pool_new(NVDS_CLASSIFIER_META, children, sizeof(NvDsClassifierMeta));
+    b->display_meta_pool =
+        pool_new(NVDS_DISPLAY_META, audio ? 0 : MIN(max_batch_size, G_MAXUINT / 2) * 2,
+                 sizeof(NvDsDisplayMeta));
+    b->user_meta_pool = pool_new(NVDS_USER_META, children, sizeof(NvDsUserMeta));
+    b->label_info_meta_pool = pool_new(NVDS_LABEL_INFO_META, children, sizeof(NvDsLabelInfo));
     return b;
+}
+
+NvDsBatchMeta *nvds_create_batch_meta(guint max_batch_size)
+{
+    return batch_new(max_batch_size, FALSE);
 }
 
 gboolean nvds_destroy_batch_meta(NvDsBatchMeta *batch_meta)
@@ -289,6 +363,9 @@ NvDsDisplayMeta *nvds_acquire_display_meta_from_pool(NvDsBatchMeta *batch_meta)
     NvDsDisplayMeta *m = pool_acquire(batch_meta->display_meta_pool, sizeof(NvDsDisplayMeta));
     m->base_meta.meta_type = NVDS_DISPLAY_META;
     m->base_meta.batch_meta = batch_meta;
+    m->reserved[0] = (gintptr)batch_meta->display_meta_pool->full_list;
+    m->reserved[1] = DISPLAY_POOL_TAG;
+    m->reserved[2] = (gintptr)batch_meta->display_meta_pool;
     return m;
 }
 
@@ -383,6 +460,21 @@ void nvds_remove_classifier_meta_from_roi(NvDsRoiMeta *roi_meta,
         pool_release(classifier_meta->base_meta.batch_meta->classifier_meta_pool, classifier_meta);
 }
 
+/* Queue independent text-pointer reads before walking the frame list. */
+static inline void display_text_prefetch(const NvDsDisplayMeta *display)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(display->reserved, 0, 3);
+#if !defined(__clang__)
+#pragma GCC unroll 16
+#endif
+    for (guint i = 0; i < MAX_ELEMENTS_IN_DISPLAY_META; ++i)
+        __builtin_prefetch(&display->text_params[i].display_text, 0, 3);
+#else
+    (void)display;
+#endif
+}
+
 void nvds_add_display_meta_to_frame(NvDsFrameMeta *frame_meta, NvDsDisplayMeta *display_meta)
 {
     frame_meta->display_meta_list = g_list_append(frame_meta->display_meta_list, display_meta);
@@ -390,6 +482,7 @@ void nvds_add_display_meta_to_frame(NvDsFrameMeta *frame_meta, NvDsDisplayMeta *
 
 void nvds_remove_display_meta_from_frame(NvDsFrameMeta *frame_meta, NvDsDisplayMeta *display_meta)
 {
+    display_text_prefetch(display_meta);
     NvDsBatchMeta *b = frame_meta->base_meta.batch_meta;
     frame_meta->display_meta_list = g_list_remove(frame_meta->display_meta_list, display_meta);
     display_meta_retire(b, display_meta);
@@ -622,14 +715,22 @@ void nvds_copy_classifier_meta(NvDsClassifierMeta *src, NvDsClassifierMeta *dst)
     NvDsLabelInfoList *dl = dst->label_info_list;
     *dst = *src;
     dst->base_meta = db;
-    dst->label_info_list = dl; /* lists copied by list-level APIs */
+    dst->label_info_list = dl;
+    /* Labels are appended to dst from its batch's pool. A destination that
+     * belongs to no batch has no pool: it receives the record only and keeps
+     * its own list. Callers must not copy the label list a second time. */
+    if (dst->base_meta.batch_meta)
+        nvds_copy_label_info_list(src->label_info_list, dst);
 }
 
 void nvds_copy_display_meta(NvDsDisplayMeta *src, NvDsDisplayMeta *dst)
 {
     NvDsBaseMeta db = dst->base_meta;
+    gint64 internal[MAX_RESERVED_FIELDS];
+    memcpy(internal, dst->reserved, sizeof(internal));
     meta_copy(dst, src, sizeof(*dst));
     dst->base_meta = db;
+    memcpy(dst->reserved, internal, sizeof(internal));
     copy_text_params(dst->text_params, src->text_params, MAX_ELEMENTS_IN_DISPLAY_META);
 }
 
@@ -640,8 +741,14 @@ void nvds_copy_obj_meta(NvDsObjectMeta *src, NvDsObjectMeta *dst)
     NvDsUserMetaList *ul = dst->obj_user_meta_list;
     *dst = *src; /* scalars + embedded POD structs + src->parent */
     dst->base_meta = db;
-    dst->classifier_meta_list = cl; /* lists copied separately (list-level APIs) */
+    dst->classifier_meta_list = cl;
     dst->obj_user_meta_list = ul;
+    /* Children come from dst's batch pools; see nvds_copy_classifier_meta
+     * for a destination that belongs to no batch. */
+    if (dst->base_meta.batch_meta) {
+        nvds_copy_classification_list(src->classifier_meta_list, dst);
+        nvds_copy_obj_user_meta_list(src->obj_user_meta_list, dst);
+    }
     /* parent: src pointer retained; frame-level copy remaps it to the copied instance */
     copy_text_params(&dst->text_params, &src->text_params, 1);
     copy_mask_params(&dst->mask_params, &src->mask_params);
@@ -673,29 +780,9 @@ void nvds_copy_frame_meta(NvDsFrameMeta *src, NvDsFrameMeta *dst)
         NvDsObjectMeta *so = l->data;
         NvDsObjectMeta *do_ = nvds_acquire_obj_meta_from_pool(b);
         nvds_copy_obj_meta(so, do_);
-        do_->obj_user_meta_list = NULL;
-        do_->classifier_meta_list = NULL;
         dst->obj_meta_list = g_list_append(dst->obj_meta_list, do_);
         if (map)
             g_hash_table_insert(map, so, do_);
-        /* classifier chain */
-        for (GList *cl = so->classifier_meta_list; cl; cl = cl->next) {
-            NvDsClassifierMeta *sc = cl->data;
-            NvDsClassifierMeta *dc = nvds_acquire_classifier_meta_from_pool(b);
-            nvds_copy_classifier_meta(sc, dc);
-            dc->label_info_list = NULL;
-            do_->classifier_meta_list = g_list_append(do_->classifier_meta_list, dc);
-            for (GList *ll = sc->label_info_list; ll; ll = ll->next) {
-                NvDsLabelInfo *sl = ll->data;
-                NvDsLabelInfo *dli = nvds_acquire_label_info_meta_from_pool(b);
-                nvds_copy_label_info_meta(sl, dli);
-                dc->label_info_list = g_list_append(dc->label_info_list, dli);
-            }
-        }
-        /* object user metas */
-        for (GList *ul2 = so->obj_user_meta_list; ul2; ul2 = ul2->next)
-            do_->obj_user_meta_list =
-                g_list_append(do_->obj_user_meta_list, copy_user_meta(ul2->data, b));
     }
     for (GList *l = dst->obj_meta_list; l; l = l->next) {
         NvDsObjectMeta *o = l->data;
@@ -771,24 +858,11 @@ void nvds_copy_obj_meta_list(NvDsObjectMetaList *src, NvDsFrameMeta *dst)
         NvDsObjectMeta *so = l->data;
         NvDsObjectMeta *do_ = nvds_acquire_obj_meta_from_pool(b);
         nvds_copy_obj_meta(so, do_);
-        do_->obj_user_meta_list = NULL;
-        do_->classifier_meta_list = NULL;
         dst->obj_meta_list = g_list_append(dst->obj_meta_list, do_);
         dst->num_obj_meta++;
         if (map)
             g_hash_table_insert(map, so, do_);
         copied = g_list_prepend(copied, do_);
-        for (GList *cl = so->classifier_meta_list; cl; cl = cl->next) {
-            NvDsClassifierMeta *sc = cl->data;
-            NvDsClassifierMeta *dc = nvds_acquire_classifier_meta_from_pool(b);
-            nvds_copy_classifier_meta(sc, dc);
-            dc->label_info_list = NULL;
-            do_->classifier_meta_list = g_list_append(do_->classifier_meta_list, dc);
-            nvds_copy_label_info_list(sc->label_info_list, dc);
-        }
-        for (GList *ul = so->obj_user_meta_list; ul; ul = ul->next)
-            do_->obj_user_meta_list =
-                g_list_append(do_->obj_user_meta_list, copy_user_meta(ul->data, b));
     }
     for (GList *l = copied; l; l = l->next) {
         NvDsObjectMeta *o = l->data;
@@ -806,9 +880,7 @@ void nvds_copy_classification_list(NvDsClassifierMetaList *src, NvDsObjectMeta *
         NvDsClassifierMeta *sc = l->data;
         NvDsClassifierMeta *c = nvds_acquire_classifier_meta_from_pool(b);
         nvds_copy_classifier_meta(sc, c);
-        c->label_info_list = NULL;
         dst->classifier_meta_list = g_list_append(dst->classifier_meta_list, c);
-        nvds_copy_label_info_list(sc->label_info_list, c);
     }
 }
 void nvds_copy_label_info_list(NvDsLabelInfoList *src, NvDsClassifierMeta *dst)
@@ -845,18 +917,28 @@ void nvds_batch_meta_release_func(gpointer data, gpointer user_data)
 
 /* ------------------------------------------------------------ misc API --- */
 
+static inline gpointer frame_at(GList *list, guint index)
+{
+    while (list && index) {
+        list = list->next;
+        --index;
+    }
+    return list ? list->data : NULL;
+}
+
 NvDsFrameMeta *nvds_get_nth_frame_meta(NvDsFrameMetaList *frame_meta_list, guint index)
 {
-    return (NvDsFrameMeta *)g_list_nth_data(frame_meta_list, index);
+    return frame_at(frame_meta_list, index);
 }
 
 NvDsMetaType nvds_get_user_meta_type(gchar *meta_descriptor)
 {
-    static GRecMutex reg_lock;
+    /* No callbacks or recursive registry operations run under this lock. */
+    static GMutex reg_lock;
     static GHashTable *registry = NULL;
     static NvDsMetaType next_type = NVDS_START_USER_META;
     static gboolean reg_init = FALSE;
-    g_rec_mutex_lock(&reg_lock);
+    g_mutex_lock(&reg_lock);
     if (!reg_init) {
         registry = g_hash_table_new(g_str_hash, g_str_equal);
         reg_init = TRUE;
@@ -870,7 +952,7 @@ NvDsMetaType nvds_get_user_meta_type(gchar *meta_descriptor)
     else {
         t = (NvDsMetaType)GPOINTER_TO_INT(val);
     }
-    g_rec_mutex_unlock(&reg_lock);
+    g_mutex_unlock(&reg_lock);
     return t;
 }
 
@@ -886,4 +968,163 @@ gboolean nvds_get_current_metadata_info(NvDsBatchMeta *batch_meta)
                 f->num_obj_meta);
     }
     return TRUE;
+}
+
+/* Audio batches share the public batch/pool header, but frame records have a
+ * distinct layout. Never route them through video frame destruction/copy. */
+NvDsBatchMeta *nvds_create_audio_batch_meta(guint capacity)
+{
+    return batch_new(capacity, TRUE);
+}
+NvDsAudioFrameMeta *nvds_acquire_audio_frame_meta_from_pool(NvDsBatchMeta *b)
+{
+    NvDsAudioFrameMeta *f = pool_acquire(b->frame_meta_pool, sizeof(NvDsAudioFrameMeta));
+    f->base_meta.meta_type = NVDS_AUDIO_FRAME_META;
+    f->base_meta.batch_meta = b;
+    return f;
+}
+void nvds_add_audio_frame_meta_to_audio_batch(NvDsBatchMeta *b, NvDsAudioFrameMeta *f)
+{
+    b->frame_meta_list = g_list_append(b->frame_meta_list, f);
+    b->num_frames_in_batch++;
+}
+void nvds_add_classifier_meta_to_audio_frame(NvDsAudioFrameMeta *f, NvDsClassifierMeta *c)
+{
+    f->classifier_meta_list = g_list_append(f->classifier_meta_list, c);
+}
+void nvds_add_user_meta_to_audio_batch(NvDsBatchMeta *b, NvDsUserMeta *u)
+{
+    nvds_add_user_meta_to_batch(b, u);
+}
+void nvds_add_user_meta_to_audio_frame(NvDsAudioFrameMeta *f, NvDsUserMeta *u)
+{
+    f->frame_user_meta_list = g_list_append(f->frame_user_meta_list, u);
+}
+void nvds_remove_user_meta_from_audio_batch(NvDsBatchMeta *b, NvDsUserMeta *u)
+{
+    nvds_remove_user_meta_from_batch(b, u);
+}
+void nvds_remove_user_meta_from_audio_frame(NvDsAudioFrameMeta *f, NvDsUserMeta *u)
+{
+    f->frame_user_meta_list = g_list_remove(f->frame_user_meta_list, u);
+    user_meta_retire(f->base_meta.batch_meta, u);
+}
+static void audio_classifier_retire(NvDsBatchMeta *b, NvDsClassifierMeta *c)
+{
+    nvds_clear_label_info_meta_list(c, c->label_info_list);
+    c->label_info_list = NULL;
+    pool_release(b->classifier_meta_pool, c);
+}
+void nvds_remove_classifier_meta_from_audio_frame(NvDsAudioFrameMeta *f, NvDsClassifierMeta *c)
+{
+    f->classifier_meta_list = g_list_remove(f->classifier_meta_list, c);
+    audio_classifier_retire(f->base_meta.batch_meta, c);
+}
+void nvds_clear_audio_classifier_meta_list(NvDsAudioFrameMeta *f, NvDsClassifierMetaList *list)
+{
+    if (f->classifier_meta_list == list)
+        f->classifier_meta_list = NULL;
+    for (GList *l = list; l; l = l->next)
+        audio_classifier_retire(f->base_meta.batch_meta, l->data);
+    g_list_free(list);
+}
+void nvds_clear_audio_frame_user_meta_list(NvDsAudioFrameMeta *f, NvDsUserMetaList *list)
+{
+    if (f->frame_user_meta_list == list)
+        f->frame_user_meta_list = NULL;
+    for (GList *l = list; l; l = l->next)
+        user_meta_retire(f->base_meta.batch_meta, l->data);
+    g_list_free(list);
+}
+void nvds_clear_audio_batch_user_meta_list(NvDsBatchMeta *b, NvDsUserMetaList *list)
+{
+    nvds_clear_batch_user_meta_list(b, list);
+}
+static void audio_frame_retire(NvDsBatchMeta *b, NvDsAudioFrameMeta *f)
+{
+    nvds_clear_audio_classifier_meta_list(f, f->classifier_meta_list);
+    nvds_clear_audio_frame_user_meta_list(f, f->frame_user_meta_list);
+    pool_release(b->frame_meta_pool, f);
+}
+void nvds_remove_audio_frame_meta_from_audio_batch(NvDsBatchMeta *b, NvDsAudioFrameMeta *f)
+{
+    b->frame_meta_list = g_list_remove(b->frame_meta_list, f);
+    audio_frame_retire(b, f);
+    if (b->num_frames_in_batch)
+        b->num_frames_in_batch--;
+}
+void nvds_clear_audio_frame_meta_list(NvDsBatchMeta *b, NvDsFrameMetaList *list)
+{
+    if (b->frame_meta_list == list)
+        b->frame_meta_list = NULL;
+    for (GList *l = list; l; l = l->next) {
+        audio_frame_retire(b, l->data);
+        if (b->num_frames_in_batch)
+            b->num_frames_in_batch--;
+    }
+    g_list_free(list);
+}
+gboolean nvds_destroy_audio_batch_meta(NvDsBatchMeta *b)
+{
+    if (!b)
+        return FALSE;
+    nvds_clear_audio_frame_meta_list(b, b->frame_meta_list);
+    return nvds_destroy_batch_meta(b);
+}
+NvDsAudioFrameMeta *nvds_get_nth_audio_frame_meta(NvDsFrameMetaList *list, guint index)
+{
+    return frame_at(list, index);
+}
+void nvds_copy_audio_batch_user_meta_list(NvDsUserMetaList *list, NvDsBatchMeta *b)
+{
+    nvds_copy_batch_user_meta_list(list, b);
+}
+void nvds_copy_audio_frame_user_meta_list(NvDsUserMetaList *list, NvDsAudioFrameMeta *f)
+{
+    for (GList *l = list; l; l = l->next)
+        f->frame_user_meta_list = g_list_append(f->frame_user_meta_list,
+                                                copy_user_meta(l->data, f->base_meta.batch_meta));
+}
+void nvds_copy_audio_classification_list(NvDsClassifierMetaList *list, NvDsAudioFrameMeta *f)
+{
+    NvDsBatchMeta *b = f->base_meta.batch_meta;
+    for (GList *l = list; l; l = l->next) {
+        NvDsClassifierMeta *c = nvds_acquire_classifier_meta_from_pool(b);
+        nvds_copy_classifier_meta(l->data, c);
+        f->classifier_meta_list = g_list_append(f->classifier_meta_list, c);
+    }
+}
+void nvds_copy_audio_frame_meta(NvDsAudioFrameMeta *src, NvDsAudioFrameMeta *dst)
+{
+    NvDsBaseMeta base = dst->base_meta;
+    NvDsClassifierMetaList *classes = dst->classifier_meta_list;
+    NvDsUserMetaList *users = dst->frame_user_meta_list;
+    *dst = *src;
+    dst->base_meta = base;
+    dst->classifier_meta_list = classes;
+    dst->frame_user_meta_list = users;
+    nvds_copy_audio_classification_list(src->classifier_meta_list, dst);
+    nvds_copy_audio_frame_user_meta_list(src->frame_user_meta_list, dst);
+}
+void nvds_copy_audio_frame_meta_list(NvDsFrameMetaList *list, NvDsBatchMeta *b)
+{
+    for (GList *l = list; l; l = l->next) {
+        NvDsAudioFrameMeta *f = nvds_acquire_audio_frame_meta_from_pool(b);
+        nvds_copy_audio_frame_meta(l->data, f);
+        nvds_add_audio_frame_meta_to_audio_batch(b, f);
+    }
+}
+gpointer nvds_audio_batch_meta_copy_func(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsBatchMeta *src = data, *dst = nvds_create_audio_batch_meta(src->max_frames_in_batch);
+    memcpy(dst->misc_batch_info, src->misc_batch_info, sizeof(dst->misc_batch_info));
+    nvds_copy_audio_frame_meta_list(src->frame_meta_list, dst);
+    nvds_copy_audio_batch_user_meta_list(src->batch_user_meta_list, dst);
+    return dst;
+}
+void nvds_audio_batch_meta_release_func(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    nvds_destroy_audio_batch_meta(data);
 }

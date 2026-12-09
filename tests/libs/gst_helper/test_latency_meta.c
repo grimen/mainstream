@@ -151,6 +151,7 @@ static void test_metadata_ptr_copy_release(void)
     um2.user_meta_data = c;
     nvds_release_latency_meta(&um2, NULL); /* frees the copy (ASan/valgrind) */
     nvds_release_latency_meta(&um, NULL);  /* frees the original */
+    CHECK(!um2.user_meta_data && !um.user_meta_data, "released latency payload pointers cleared");
 }
 
 static void test_input_output_timestamp(void)
@@ -189,6 +190,27 @@ static void test_input_output_timestamp(void)
     gchar other[] = "not-an-attached-component";
     CHECK(!nvds_set_output_system_timestamp(buf, other), "set_output FALSE for unknown component");
 
+    NvDsUserMeta *older = nvds_set_input_system_timestamp(buf, name);
+    NvDsUserMeta *newer = nvds_set_input_system_timestamp(buf, name);
+    CHECK(older && newer, "repeated component input stamps attached");
+    if (older && newer) {
+        NvDsMetaCompLatency *a = older->user_meta_data;
+        NvDsMetaCompLatency *z = newer->user_meta_data;
+        a->in_system_timestamp = after + 100.0;
+        z->in_system_timestamp = after + 200.0;
+        /* Applications may already hold the public recursive batch lock. */
+        nvds_acquire_meta_lock(b);
+        CHECK(nvds_set_output_system_timestamp(buf, name), "output accepts held batch lock");
+        nvds_release_meta_lock(b);
+        CHECK(a->out_system_timestamp == 0.0 && z->out_system_timestamp > 0.0,
+              "latest open component stamp selected");
+        CHECK(nvds_set_output_system_timestamp(buf, name), "older open stamp remains available");
+        CHECK(a->out_system_timestamp > 0.0, "remaining open component stamp selected");
+        z->out_system_timestamp = 1.0;
+        CHECK(nvds_set_output_system_timestamp(buf, name), "closed component can be restamped");
+        CHECK(z->out_system_timestamp > 1.0, "latest closed component stamp selected");
+    }
+
     /* Names longer than MAX_COMPONENT_LEN are truncated and terminated. */
     gchar longname[MAX_COMPONENT_LEN * 2];
     memset(longname, 'a', sizeof longname - 1);
@@ -199,6 +221,8 @@ static void test_input_output_timestamp(void)
         NvDsMetaCompLatency *l = (NvDsMetaCompLatency *)uml->user_meta_data;
         CHECK(strlen(l->component_name) == MAX_COMPONENT_LEN - 1, "long name truncated + NUL");
         CHECK(!strncmp(l->component_name, longname, MAX_COMPONENT_LEN - 1), "long name prefix");
+        CHECK(nvds_set_output_system_timestamp(buf, longname), "output matches truncated name");
+        CHECK(l->out_system_timestamp > 0, "truncated component receives output stamp");
     }
 
     /* Buffers without NvDsBatchMeta: nothing to attach to. */

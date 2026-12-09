@@ -365,4 +365,11 @@ static void perf_cleanup(struct perf_fixture *f, size_t which)
     if (f->dst)
         F(nvds_destroy_audio_batch_meta)(f->dst);
 }
+static void perf_repeat(struct perf_fixture *f, size_t which, unsigned long repeats)
+{
+    assert(!strcmp(perf_names[which], "nvds_get_nth_audio_frame_meta"));
+    for (unsigned long r = 0; r < repeats; ++r)
+        f->acquired = F(nvds_get_nth_audio_frame_meta)(f->src->frame_meta_list, 0);
+}
+#define PERF_REPEAT_INVOKE perf_repeat
 #include "bench_driver.h"

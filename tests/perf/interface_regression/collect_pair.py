@@ -12,7 +12,15 @@ import subprocess
 import time
 from pathlib import Path
 
-from evidence import vendor_modules
+from evidence import reject_critical_output, vendor_modules
+from sampling import (
+    FAMILY_BATCH_LIMITS,
+    LONG_OBSERVATIONS,
+    READ_ONLY_REPEATS,
+    fixture_count,
+    observation_count,
+    operation_count,
+)
 
 DRIVERS = [
     ("nvds_meta", "interface_metadata"),
@@ -24,7 +32,13 @@ DRIVERS = [
     ("nvds_yml_parser", "interface_yaml"),
     ("gst_helper", "interface_helper"),
     ("gst_helper", "interface_eventquery"),
+    ("gst_helper", "interface_extra_query"),
+    ("gst_helper", "interface_update_query"),
+    ("gst_helper", "interface_caps_event"),
+    ("gst_helper", "interface_pool"),
+    ("gst_helper", "interface_extension"),
     ("gst_helper", "interface_reload"),
+    ("gst_helper", "interface_control"),
     ("nvbufsurface", "interface_surface"),
     ("nvmot_iou", "interface_iou"),
     ("nvmot_nvdcf", "interface_nvdcf_query"),
@@ -91,7 +105,9 @@ def main():
 
     def library_path(variant, family, driver):
         root = DS / "lib" if variant == "reference" else args.artifacts / "candidate"
-        if driver == "interface_reload":
+        if driver == "interface_pool" and variant == "reference":
+            return root / "libnvdsbufferpool.so"
+        if driver in ("interface_reload", "interface_control"):
             return root / "libnvdsgst_customhelper.so"
         if family in ("nvmot_iou", "nvmot_nvdcf"):
             return root / (
@@ -128,9 +144,13 @@ def main():
         compiler_cpp=subprocess.check_output(["c++", "--version"], text=True).splitlines()[0],
         compiler_cpp_flags="-D_GNU_SOURCE -std=c++17 -O2 -g -fPIC -UNDEBUG -fno-instrument-functions",
         batch=args.batch,
+        family_batch_limits=FAMILY_BATCH_LIMITS,
+        operation_repeats=READ_ONLY_REPEATS,
         selection=sorted(args.only),
         repetitions=args.repetitions,
+        observation_repetitions=LONG_OBSERVATIONS,
         warmups=3,
+        yaml_fixture_variant="extended" if os.environ.get("PERF_YAML_EXTENDED") else "common",
         cpu_warmup_ns=250000000,
         clients=clients,
         dependencies=subprocess.check_output(
@@ -138,6 +158,7 @@ def main():
         ).splitlines(),
         governor=governor.read_text().strip() if governor.exists() else "unavailable",
         instrumentation="off",
+        glib_criticals="fatal",
         profile="small populated contexts; recycled metadata pool entry; 250ms CPU warm-up and timer calibration",
         runtime="nvidia",
         workload_memory="timed calls use host metadata/SYSTEM buffers; NvDCF query context setup may use the device outside timing",
@@ -175,6 +196,7 @@ def main():
         envs = {
             v: dict(
                 os.environ,
+                G_DEBUG="fatal-criticals",
                 # Candidate processes search only MainStream builds; NVIDIA and
                 # CUDA directories are on the reference path alone.
                 LD_LIBRARY_PATH=(
@@ -204,14 +226,16 @@ def main():
             samples = {v: [] for v in records}
             attempts = {v: [] for v in records}
             errors = {v: [] for v in records}
-            for run in range(-3, args.repetitions):
+            repetitions = observation_count(library + "::" + name, args.repetitions)
+            batch = fixture_count(library + "::" + name, args.batch)
+            for run in range(-3, repetitions):
                 for variant in (
                     ("reference", "candidate") if run % 2 else ("candidate", "reference")
                 ):
                     log = args.output / f"{library}-{name}-{variant}-{run}.log"
                     try:
                         done = subprocess.run(
-                            [str(args.artifacts / variant / driver), name, str(args.batch)],
+                            [str(args.artifacts / variant / driver), name, str(batch)],
                             env=envs[variant],
                             capture_output=True,
                             text=True,
@@ -228,6 +252,7 @@ def main():
                         )
                         if done.returncode:
                             raise ValueError(f"exit {done.returncode}")
+                        reject_critical_output(done.stdout + "\n" + done.stderr)
                         line = next(
                             line
                             for line in reversed(done.stdout.splitlines())
@@ -236,7 +261,7 @@ def main():
                         data = json.loads(line[len("BENCHMARK_JSON ") :])
                         if (
                             data["valid"] is not True
-                            or data["operations"] != args.batch
+                            or data["operations"] != operation_count(library + "::" + name, batch)
                             or data["elapsed_ns"] <= 0
                         ):
                             raise ValueError("invalid observation")
@@ -291,7 +316,7 @@ def main():
                 calls = sum(r["operations"] for r in rows)
                 means = [r["elapsed_ns"] / r["operations"] for r in rows]
                 records[variant]["interfaces"][library + "::" + name] = dict(
-                    valid=not errors[variant] and len(rows) == args.repetitions,
+                    valid=not errors[variant] and len(rows) == repetitions,
                     errors=errors[variant],
                     repetitions=len(rows),
                     calls=calls,

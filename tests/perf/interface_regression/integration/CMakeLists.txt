@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+cmake_minimum_required(VERSION 3.16)
+project(cpu_api_production_packaging C CXX)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_compile_options(-include stdbool.h -UNDEBUG)
+get_filename_component(REPO "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
+set(MAINSTREAM_SURFACE_ENABLE_HIP OFF CACHE BOOL "Host-only integration" FORCE)
+set(MAINSTREAM_SURFACE_ENABLE_VA OFF CACHE BOOL "Host-only integration" FORCE)
+add_subdirectory(${REPO}/src/libs/nvds_meta ${CMAKE_BINARY_DIR}/meta)
+add_subdirectory(${REPO}/src/libs/nvdsgst_meta ${CMAKE_BINARY_DIR}/gstmeta)
+add_subdirectory(${REPO}/src/libs/surface ${CMAKE_BINARY_DIR}/surface)
+add_subdirectory(${REPO}/src/libs/gst_helper ${CMAKE_BINARY_DIR}/helper)
+add_subdirectory(${REPO}/src/libs/gstelements/metautils ${CMAKE_BINARY_DIR}/metautils)
+
+enable_testing()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME sdk_loader_names COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_loader_names.py $<TARGET_FILE_DIR:nvdsgst_helper>)

@@ -26,9 +26,18 @@ static std::string dirname_of(const char *path)
     return std::string(path, slash);
 }
 
+/* scheme://… only. A bare "scheme:" prefix is also what a relative file name
+ * with a colon in it looks like (model:v2.onnx), and that stays a path. */
+static bool is_uri(const std::string &val)
+{
+    if (!gst_uri_is_valid(val.c_str()))
+        return false;
+    return val.compare(val.find(':'), 3, "://") == 0;
+}
+
 static std::string resolve_path(const char *cfg, const std::string &val)
 {
-    if (val.empty() || val[0] == '/')
+    if (val.empty() || val[0] == '/' || is_uri(val))
         return val;
     return dirname_of(cfg) + "/" + val;
 }

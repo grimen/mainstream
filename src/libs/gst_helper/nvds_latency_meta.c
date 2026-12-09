@@ -37,31 +37,64 @@
  * fields, not the name. */
 #define REF_CAPS_NAME "timestamp/x-nvds-latency"
 
-static guint latency_flags(void)
+static gsize latency_flags_ready;
+/* FALSE is a cached result too. A negative sentinel keeps each public getter
+ * to one atomic load after all switches are captured by the same initializer. */
+static gint latency_switches[3] = {-1, -1, -1};
+#if defined(__GNUC__)
+__attribute__((noinline, cold))
+#endif
+static guint latency_flags_initialize(void)
 {
-    static gsize flags;
-    if (g_once_init_enter(&flags)) {
+    if (g_once_init_enter(&latency_flags_ready)) {
         guint enabled = g_getenv(ENV_ENABLE) != NULL;
         guint silent = g_getenv(ENV_SILENT) != NULL;
         guint component = g_getenv(ENV_COMPONENT) != NULL;
-        g_once_init_leave(&flags, 1 + (enabled | (silent << 1) | (component << 2)));
+        g_atomic_int_set(&latency_switches[0], (gint)enabled);
+        g_atomic_int_set(&latency_switches[1], (gint)component);
+        g_atomic_int_set(&latency_switches[2], (gint)silent);
+        g_once_init_leave(&latency_flags_ready, 1 + (enabled | (silent << 1) | (component << 2)));
     }
-    return (guint)flags - 1;
+    return (guint)(gsize)g_atomic_pointer_get(&latency_flags_ready) - 1;
 }
-
+static inline guint latency_flags(void)
+{
+    gsize value = (gsize)g_atomic_pointer_get(&latency_flags_ready);
+    return G_LIKELY(value) ? (guint)value - 1 : latency_flags_initialize();
+}
+#if defined(__GNUC__)
+__attribute__((noinline, cold))
+#endif
+static gboolean latency_switch_initialize(unsigned index)
+{
+    latency_flags_initialize();
+    return g_atomic_int_get(&latency_switches[index]);
+}
+static inline gboolean latency_switch(unsigned index)
+{
+    gint value = g_atomic_int_get(&latency_switches[index]);
+    return G_LIKELY(value >= 0) ? value : latency_switch_initialize(index);
+}
+#if defined(__GNUC__)
+__attribute__((aligned(32)))
+#endif
 gboolean nvds_get_enable_latency_measurement(void)
 {
-    return (latency_flags() & 1) != 0;
+    return latency_switch(0);
 }
-
+#if defined(__GNUC__)
+__attribute__((aligned(32)))
+#endif
 gboolean nvds_get_latency_measurement_silent(void)
 {
-    return (latency_flags() & 2) != 0;
+    return latency_switch(2);
 }
-
+#if defined(__GNUC__)
+__attribute__((aligned(32)))
+#endif
 gboolean nvds_get_enable_per_component_latency_measurement(void)
 {
-    return (latency_flags() & 4) != 0;
+    return latency_switch(1);
 }
 
 static gboolean latency_active(void)
@@ -69,9 +102,14 @@ static gboolean latency_active(void)
     return latency_flags() != 0;
 }
 
-gdouble nvds_get_current_system_timestamp(void)
+static inline gdouble system_timestamp(void)
 {
     return (gdouble)g_get_real_time() / 1000.0;
+}
+
+gdouble nvds_get_current_system_timestamp(void)
+{
+    return system_timestamp();
 }
 
 void *nvds_set_latency_metadata_ptr(void)
@@ -85,9 +123,8 @@ gpointer nvds_copy_latency_meta(gpointer data, gpointer user_data)
     NvDsUserMeta *um = (NvDsUserMeta *)data;
     if (!um || !um->user_meta_data)
         return NULL;
-    NvDsMetaCompLatency *dst = g_new(NvDsMetaCompLatency, 1);
-    memcpy(dst, um->user_meta_data, sizeof *dst);
-    return dst;
+    /* Keep bulk copying in GLib/libc's CPU-dispatched implementation. */
+    return g_memdup2(um->user_meta_data, sizeof(NvDsMetaCompLatency));
 }
 
 void nvds_release_latency_meta(gpointer data, gpointer user_data)
@@ -96,8 +133,9 @@ void nvds_release_latency_meta(gpointer data, gpointer user_data)
     NvDsUserMeta *um = (NvDsUserMeta *)data;
     if (!um)
         return;
-    g_free(um->user_meta_data);
+    gpointer payload = um->user_meta_data;
     um->user_meta_data = NULL;
+    g_free(payload);
 }
 
 static NvDsMetaCompLatency *latency_of(NvDsUserMeta *um)
@@ -146,13 +184,25 @@ gboolean nvds_set_output_system_timestamp(GstBuffer *buffer, gchar *element_name
     /* Match the input stamp of this component (name as stored, i.e.
      * truncated): prefer the latest entry with no output time yet, else
      * re-stamp the latest entry. */
-    gchar key[MAX_COMPONENT_LEN];
-    g_strlcpy(key, element_name, sizeof key);
     NvDsMetaCompLatency *open = NULL, *any = NULL;
-    nvds_acquire_meta_lock(batch);
+    /* Use the same recursive mutex as the public lock API directly, avoiding
+     * an exported wrapper call on each side of this small critical section. */
+    g_rec_mutex_lock(&batch->meta_mutex);
+    NvDsUserMetaList *first = batch->batch_user_meta_list;
+    if (first && !first->next) {
+        /* One entry has no ordering or open/closed choice to resolve. Avoid
+         * fetching its old timestamp before writing the new timestamp. */
+        NvDsMetaCompLatency *only = latency_of((NvDsUserMeta *)first->data);
+        gboolean matched =
+            only && strncmp(only->component_name, element_name, MAX_COMPONENT_LEN - 1) == 0;
+        if (matched)
+            only->out_system_timestamp = system_timestamp();
+        g_rec_mutex_unlock(&batch->meta_mutex);
+        return matched;
+    }
     for (NvDsUserMetaList *n = batch->batch_user_meta_list; n; n = n->next) {
         NvDsMetaCompLatency *l = latency_of((NvDsUserMeta *)n->data);
-        if (!l || strcmp(l->component_name, key) != 0)
+        if (!l || strncmp(l->component_name, element_name, MAX_COMPONENT_LEN - 1) != 0)
             continue;
         if (!any || l->in_system_timestamp >= any->in_system_timestamp)
             any = l;
@@ -162,8 +212,8 @@ gboolean nvds_set_output_system_timestamp(GstBuffer *buffer, gchar *element_name
     }
     NvDsMetaCompLatency *hit = open ? open : any;
     if (hit)
-        hit->out_system_timestamp = nvds_get_current_system_timestamp();
-    nvds_release_meta_lock(batch);
+        hit->out_system_timestamp = system_timestamp();
+    g_rec_mutex_unlock(&batch->meta_mutex);
     return hit != NULL;
 }
 

@@ -134,4 +134,19 @@ static void perf_cleanup(struct perf_fixture *f, size_t which)
     if (f->buffer)
         gst_buffer_unref(f->buffer);
 }
+static void perf_repeat_invoke(struct perf_fixture *f, size_t which, unsigned long repeats)
+{
+    assert(which < 2);
+    if (which == 0) {
+        auto fn = get_type;
+        for (unsigned long j = 0; j < repeats; ++j)
+            f->type = fn();
+    }
+    else {
+        auto fn = get_info;
+        for (unsigned long j = 0; j < repeats; ++j)
+            f->info = fn();
+    }
+}
+#define PERF_REPEAT_INVOKE perf_repeat_invoke
 #include "bench_driver.h"

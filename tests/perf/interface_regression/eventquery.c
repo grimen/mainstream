@@ -337,13 +337,52 @@ static void perf_check(struct perf_fixture *f, size_t which)
             break;
     }
 }
+/* A parsed segment is either the event's own boxed value or a copy handed to
+ * the caller. Only a copy is released here; the event releases its own. */
+static gboolean segment_owned_by_event(GstEvent *event, const GstSegment *segment)
+{
+    const GstStructure *s = event ? gst_event_get_structure(event) : NULL;
+    for (gint i = 0; s && i < gst_structure_n_fields(s); i++) {
+        const GValue *v = gst_structure_get_value(s, gst_structure_nth_field_name(s, i));
+        if (v && G_VALUE_HOLDS(v, GST_TYPE_SEGMENT) && g_value_get_boxed(v) == segment)
+            return TRUE;
+    }
+    return FALSE;
+}
 static void perf_cleanup(struct perf_fixture *f, size_t which)
 {
     (void)which;
     g_free(f->stream);
+    if (f->parsed_segment && !segment_owned_by_event(f->event, f->parsed_segment))
+        gst_segment_free(f->parsed_segment);
     if (f->event)
         gst_event_unref(f->event);
     if (f->query)
         gst_query_unref(f->query);
 }
+/* Keep dispatch outside short read-only observation loops. */
+static void perf_repeat(struct perf_fixture *f, size_t which, unsigned long repeats)
+{
+    switch (which) {
+        case 13:
+            for (unsigned long r = 0; r < repeats; ++r)
+                f->ok = F(gst_nvquery_is_batch_size)(f->query);
+            break;
+        case 17:
+            for (unsigned long r = 0; r < repeats; ++r)
+                f->ok = F(gst_nvquery_is_numStreams_size)(f->query);
+            break;
+        case 21:
+            for (unsigned long r = 0; r < repeats; ++r)
+                f->ok = F(gst_nvquery_is_preprocess_poolsize)(f->query);
+            break;
+        case 26:
+            for (unsigned long r = 0; r < repeats; ++r)
+                f->ok = F(gst_nvquery_is_ntp_sync)(f->query);
+            break;
+        default:
+            assert(!"not a declared read-only call");
+    }
+}
+#define PERF_REPEAT_INVOKE perf_repeat
 #include "bench_driver.h"

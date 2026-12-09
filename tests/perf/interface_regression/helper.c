@@ -48,7 +48,9 @@ static void perf_setup(struct perf_fixture *f, size_t which)
 {
     memset(f, 0, sizeof(*f));
     if (which < 3) {
-        f->owner = gst_pipeline_new("cpu-message-owner");
+        /* Any GstObject can own an element message. A bin needs no unused
+         * pipeline bus/poll descriptors for each prepared CPU fixture. */
+        f->owner = gst_bin_new("cpu-message-owner");
         assert(f->owner);
         if (which != 0)
             f->message = gst_nvmessage_new_stream_eos(GST_OBJECT(f->owner), 7);
@@ -62,7 +64,9 @@ static void perf_setup(struct perf_fixture *f, size_t which)
     f->user.base_meta.meta_type = NVDS_LATENCY_MEASUREMENT_META;
     f->user.user_meta_data = &f->payload;
     if (which == 10) {
-        f->user.user_meta_data = nvds_set_latency_metadata_ptr();
+        /* Release accepts the public heap-owned payload. Use identical input
+         * allocation in both roles, independently of their factory policies. */
+        f->user.user_meta_data = g_malloc0(sizeof(NvDsMetaCompLatency));
         assert(f->user.user_meta_data);
     }
     if (which == 3 || (which >= 6 && which <= 9) || which == 11 || which == 13) {
@@ -88,6 +92,13 @@ static void perf_setup(struct perf_fixture *f, size_t which)
             p->source_id = 7;
             p->frame_num = 42;
             assert(nvds_set_output_system_timestamp(f->buffer, "nvv4l2decoder"));
+            NvDsUserMeta *mux = nvds_set_input_system_timestamp(f->buffer, "nvstreammux-cpu");
+            assert(mux);
+            NvDsMetaCompLatency *mp = mux->user_meta_data;
+            mp->source_id = 7;
+            mp->frame_num = 42;
+            mp->pad_index = 0;
+            assert(nvds_set_output_system_timestamp(f->buffer, "nvstreammux-cpu"));
         }
         if (which == 13 || (which >= 6 && which <= 8)) {
             f->stamp = nvds_set_input_system_timestamp(f->buffer, "cpu-component");
@@ -203,4 +214,46 @@ static void perf_cleanup(struct perf_fixture *f, size_t which)
     if (f->owner)
         gst_object_unref(f->owner);
 }
+/* Use one call site for the three equal-signature switches. Keep the final
+ * return in a register so fixture writes do not become part of each API call. */
+static void perf_repeat(struct perf_fixture *f, size_t which, unsigned long repeats)
+{
+    if (which == 1) {
+        gboolean last = FALSE;
+        GstMessage *message = f->message;
+        for (unsigned long r = 0; r < repeats; ++r)
+            last = gst_nvmessage_is_stream_eos(message);
+        f->ok = last;
+        return;
+    }
+    if (which == 2) {
+        gboolean last = FALSE;
+        guint stream = 0;
+        for (unsigned long r = 0; r < repeats; ++r)
+            last = gst_nvmessage_parse_stream_eos(f->message, &stream);
+        f->ok = last;
+        f->stream = stream;
+        return;
+    }
+    gboolean (*getter)(void) = NULL;
+    switch (which) {
+        case 6:
+            getter = nvds_get_enable_latency_measurement;
+            break;
+        case 7:
+            getter = nvds_get_enable_per_component_latency_measurement;
+            break;
+        case 8:
+            getter = nvds_get_latency_measurement_silent;
+            break;
+        default:
+            assert(!"not a declared read-only call");
+            return;
+    }
+    gboolean last = FALSE;
+    for (unsigned long r = 0; r < repeats; ++r)
+        last = getter();
+    f->ok = last;
+}
+#define PERF_REPEAT_INVOKE perf_repeat
 #include "bench_driver.h"

@@ -25,8 +25,11 @@ int main(int argc, char **argv)
     snprintf(path, sizeof path, "%s/app.yml", dir);
     FILE *f = fopen(path, "w");
     CHECK(f != NULL, "write yml");
-    fprintf(f, "source:\n"
+    fprintf(f, "rtsp:\n  location: rtsp://127.0.0.1/stream\n"
+               "source:\n"
                "  location: clip.h264\n"
+               "colon-source:\n"
+               "  location: take:2.h264\n"
                "streammux:\n"
                "  batch-size: 2\n"
                "  batched-push-timeout: 40000\n"
@@ -49,6 +52,18 @@ int main(int argc, char **argv)
     gchar *loc = NULL;
     g_object_get(src, "location", &loc, NULL);
     CHECK(loc && strstr(loc, "clip.h264"), "location resolved");
+    g_free(loc);
+    /* a colon in a relative file name does not make it a URI */
+    CHECK(nvds_parse_file_source(src, path, "colon-source") == NVDS_YAML_PARSER_SUCCESS,
+          "file_source with a colon in its name");
+    g_object_get(src, "location", &loc, NULL);
+    gchar *want = g_strdup_printf("%s/take:2.h264", dir);
+    CHECK(loc && !strcmp(loc, want), "colon file name resolved against the config directory");
+    g_free(want);
+    g_free(loc);
+    CHECK(nvds_parse_rtsp_source(src, path, "rtsp") == NVDS_YAML_PARSER_SUCCESS, "rtsp source");
+    g_object_get(src, "location", &loc, NULL);
+    CHECK(loc && !strcmp(loc, "rtsp://127.0.0.1/stream"), "URI is not a relative path");
     g_free(loc);
     gst_object_unref(src);
 

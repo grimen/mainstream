@@ -214,6 +214,19 @@ static const char *documents[] = {
     "enable-batch-process: 1\n",
     "perf:\n  enable: 1\n  uri: \"file:///tmp/input.mp4\"\n",
     "perf:\n  enable: 1\n  device: \"/dev/video0\"\n"};
+/* Keep the original extended configurations above reproducible. NVIDIA 9.1
+ * explicitly reports these extra keys as unknown; the primary CPU timing
+ * workload uses its supported keys and still hashes every output property. */
+static const char *common_documents[27] = {
+    [11] = "perf:\n  enable: 1\n  location: \"/tmp/frame%05d.jpg\"\n",
+    [12] = "perf:\n  enable: 1\n  uri-list: \"file:///tmp/a.mp4,file:///tmp/b.mp4\"\n"
+           "  width: 640\n  height: 480\n  max-batch-size: 4\n",
+    [15] = "perf:\n  enable: 1\n  bitrate: 4000000\n  iframeinterval: 30\n",
+    [16] = "perf:\n  enable: 1\n  bitrate: 4000000\n  iframeinterval: 30\n",
+    [24] = "perf:\n  enable: 1\n  tracker-width: 640\n  tracker-height: 384\n"
+           "  ll-lib-file: \"/tmp/libtracker.so\"\n  ll-config-file: \"/tmp/tracker.yml\"\n  "
+           "gpu-id: 1\n",
+};
 static char directory[] = "/tmp/interface-yaml-XXXXXX";
 static char paths[27][256];
 static const int perf_serial = 0;
@@ -247,7 +260,11 @@ static void perf_prepare(int argc, char **argv)
         snprintf(paths[i], sizeof(paths[i]), "%s/%s.yml", directory, perf_names[i]);
         FILE *f = fopen(paths[i], "w");
         assert(f);
-        fputs(documents[i], f);
+        const char *extended = getenv("PERF_YAML_EXTENDED");
+        const char *document = extended && extended[0] ? documents[i]
+                               : common_documents[i]   ? common_documents[i]
+                                                       : documents[i];
+        fputs(document, f);
         assert(!fclose(f));
     }
 }
@@ -352,6 +369,12 @@ static uint64_t perf_digest(struct perf_fixture *f, size_t which);
 static void perf_check(struct perf_fixture *f, size_t which)
 {
     assert(f->status == NVDS_YAML_PARSER_SUCCESS);
+    if (which == 1) {
+        gchar *device = NULL;
+        g_object_get(f->element, "device", &device, NULL);
+        assert(device && !strcmp(device, "default"));
+        g_free(device);
+    }
     if (which == 21) {
         assert(g_list_length(f->list) == 2);
     }
@@ -387,6 +410,8 @@ static uint64_t perf_digest(struct perf_fixture *f, size_t which)
     uint64_t h = 1469598103934665603ULL;
     for (guint i = 1; i <= NPROPS; ++i) {
         gchar *value = gst_value_serialize(f->element->values + i);
+        if (getenv("PERF_DUMP_PROPERTIES"))
+            fprintf(stderr, "PROPERTY %s=%s\n", properties[i - 1].name, value ? value : "<null>");
         h = hash_bytes(h, properties[i - 1].name);
         h = hash_bytes(h, value ? value : "<null>");
         g_free(value);

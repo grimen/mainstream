@@ -258,6 +258,48 @@ static void test_shared_user_payload_lifetime(void)
     CHECK(g_shared_release_calls == 1, "source releases payload after copy-first retirement");
 }
 
+static gint concurrent_releases;
+static void release_concurrent_payload(gpointer data, gpointer user_data)
+{
+    (void)user_data;
+    NvDsUserMeta *um = data;
+    g_free(um->user_meta_data);
+    g_atomic_int_inc(&concurrent_releases);
+}
+static void *concurrent_payload_worker(void *unused)
+{
+    (void)unused;
+    for (unsigned i = 0; i < 128; ++i) {
+        NvDsBatchMeta *src = nvds_create_batch_meta(1);
+        NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(src);
+        um->user_meta_data = g_strdup("concurrent shared payload");
+        um->base_meta.release_func = release_concurrent_payload;
+        nvds_add_user_meta_to_batch(src, um);
+        NvDsBatchMeta *copy = nvds_batch_meta_copy_func(src, NULL);
+        g_assert(copy);
+        if (i & 1) {
+            nvds_destroy_batch_meta(copy);
+            nvds_destroy_batch_meta(src);
+        }
+        else {
+            nvds_destroy_batch_meta(src);
+            nvds_destroy_batch_meta(copy);
+        }
+    }
+    return NULL;
+}
+static void test_concurrent_payload_lifetime(void)
+{
+    pthread_t workers[8];
+    concurrent_releases = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        CHECK(pthread_create(&workers[i], NULL, concurrent_payload_worker, NULL) == 0,
+              "create concurrent payload worker");
+    for (unsigned i = 0; i < 8; ++i)
+        CHECK(pthread_join(workers[i], NULL) == 0, "join concurrent payload worker");
+    CHECK(concurrent_releases == 8 * 128, "concurrent shared payloads released exactly once");
+}
+
 /* ---- T8 user meta type registry ---- */
 static void test_user_meta_type(void)
 {
@@ -267,6 +309,35 @@ static void test_user_meta_type(void)
     CHECK(a >= NVDS_START_USER_META, "user types start at NVDS_START_USER_META");
     CHECK(a == a2, "same descriptor -> same type");
     CHECK(a != b2, "different descriptor -> unique type");
+}
+
+static NvDsMetaType concurrent_types[8][32];
+static void *registry_worker(void *arg)
+{
+    NvDsMetaType *types = arg;
+    gchar descriptor[64];
+    for (unsigned i = 0; i < 32; ++i) {
+        g_snprintf(descriptor, sizeof descriptor, "ACME.CONCURRENT.TYPE%u", i);
+        types[i] = nvds_get_user_meta_type(descriptor);
+    }
+    return NULL;
+}
+static void test_concurrent_user_meta_types(void)
+{
+    pthread_t workers[8];
+    for (unsigned i = 0; i < 8; ++i)
+        CHECK(pthread_create(&workers[i], NULL, registry_worker, concurrent_types[i]) == 0,
+              "create concurrent registry worker");
+    for (unsigned i = 0; i < 8; ++i)
+        CHECK(pthread_join(workers[i], NULL) == 0, "join concurrent registry worker");
+    for (unsigned n = 0; n < 32; ++n) {
+        CHECK(concurrent_types[0][n] >= NVDS_START_USER_META, "concurrent type is user metadata");
+        for (unsigned i = 1; i < 8; ++i)
+            CHECK(concurrent_types[i][n] == concurrent_types[0][n],
+                  "independent mutable descriptors resolve to the same type");
+        if (n)
+            CHECK(concurrent_types[0][n] != concurrent_types[0][n - 1], "distinct registry types");
+    }
 }
 
 /* ---- T9 clear families return to pools ---- */
@@ -429,6 +500,188 @@ static void test_copy_classification_list(void)
     nvds_destroy_batch_meta(b);
 }
 
+/* ---- T16 nvds_copy_classifier_meta: header says "deep copy" ---- */
+static void test_copy_classifier_meta_deep(void)
+{
+    NvDsBatchMeta *srcb = nvds_create_batch_meta(1);
+    NvDsClassifierMeta *sc = nvds_acquire_classifier_meta_from_pool(srcb);
+    sc->unique_component_id = 11;
+    const gchar *names[2] = {"sedan", "a label longer than the inline buffer is heap owned"};
+    for (guint i = 0; i < 2; i++) {
+        NvDsLabelInfo *li = nvds_acquire_label_info_meta_from_pool(srcb);
+        g_strlcpy(li->result_label, names[i], MAX_LABEL_SIZE);
+        li->pResult_label = g_strdup(names[i]);
+        li->label_id = 40 + i;
+        nvds_add_label_info_meta_to_classifier(sc, li);
+    }
+
+    NvDsBatchMeta *dstb = nvds_create_batch_meta(1);
+    NvDsClassifierMeta *dc = nvds_acquire_classifier_meta_from_pool(dstb);
+    nvds_copy_classifier_meta(sc, dc);
+
+    CHECK(dc->unique_component_id == 11, "classifier fields copied");
+    CHECK(dc->base_meta.batch_meta == dstb, "destination keeps its own batch");
+    CHECK(dc->num_labels == 2, "label count follows the copied list");
+    CHECK(g_list_length(dc->label_info_list) == 2, "each label copied exactly once");
+    CHECK(dstb->label_info_meta_pool->num_full_elements == 2,
+          "no label record acquired beyond the copied list");
+    CHECK(srcb->label_info_meta_pool->num_full_elements == 2, "source labels untouched");
+    GList *sl = sc->label_info_list, *dl = dc->label_info_list;
+    for (guint i = 0; i < 2 && sl && dl; i++, sl = sl->next, dl = dl->next) {
+        NvDsLabelInfo *s = sl->data, *d = dl->data;
+        CHECK(d != s, "label is a new instance");
+        CHECK(d->label_id == 40 + i, "label order and fields preserved");
+        CHECK(d->base_meta.batch_meta == dstb, "copied label belongs to destination batch");
+        CHECK(d->pResult_label && d->pResult_label != s->pResult_label,
+              "label string independently owned");
+    }
+    /* The copy must stay valid after its source is gone (sanitizers see a
+     * shared string here as a use-after-free or a double free). */
+    nvds_clear_label_info_meta_list(sc, sc->label_info_list);
+    nvds_destroy_batch_meta(srcb);
+    dl = dc->label_info_list;
+    for (guint i = 0; i < 2 && dl; i++, dl = dl->next) {
+        NvDsLabelInfo *d = dl->data;
+        CHECK(g_strcmp0(d->pResult_label, names[i]) == 0, "label string survives source");
+        CHECK(g_strcmp0(d->result_label, names[i]) == 0 || i == 1, "inline label copied");
+    }
+    nvds_clear_label_info_meta_list(dc, dc->label_info_list);
+    CHECK(dstb->label_info_meta_pool->num_full_elements == 0, "all copied labels returned");
+    nvds_destroy_batch_meta(dstb);
+}
+
+/* ---- T17 nvds_copy_obj_meta: children once, owned resources independent ---- */
+static void test_copy_obj_meta_deep(void)
+{
+    NvDsBatchMeta *srcb = build_graph();
+    NvDsFrameMeta *sf = nvds_get_nth_frame_meta(srcb->frame_meta_list, 0);
+    NvDsObjectMeta *so = (NvDsObjectMeta *)sf->obj_meta_list->data;
+    NvDsClassifierMeta *sc = (NvDsClassifierMeta *)so->classifier_meta_list->data;
+    NvDsLabelInfo *sli = (NvDsLabelInfo *)sc->label_info_list->data;
+    sli->pResult_label = g_strdup("pedestrian");
+    so->class_id = 3;
+    so->text_params.display_text = g_strdup("person 0.91");
+    NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(srcb);
+    um->user_meta_data = (void *)g_strdup("obj-payload");
+    um->base_meta.copy_func = track_copy;
+    um->base_meta.release_func = track_release;
+    nvds_add_user_meta_to_obj(so, um);
+
+    NvDsBatchMeta *dstb = nvds_create_batch_meta(2);
+    NvDsFrameMeta *df = nvds_acquire_frame_meta_from_pool(dstb);
+    nvds_add_frame_meta_to_batch(dstb, df);
+    NvDsObjectMeta *dobj = nvds_acquire_obj_meta_from_pool(dstb);
+    g_copy_calls = 0;
+    g_release_calls = 0;
+    nvds_copy_obj_meta(so, dobj);
+    nvds_add_obj_meta_to_frame(df, dobj, NULL);
+
+    CHECK(dobj->class_id == 3 && dobj->base_meta.batch_meta == dstb, "object fields copied");
+    CHECK(dobj->text_params.display_text &&
+              dobj->text_params.display_text != so->text_params.display_text,
+          "display text independently owned");
+    CHECK(g_list_length(dobj->classifier_meta_list) == 1, "classifier copied exactly once");
+    CHECK(dstb->classifier_meta_pool->num_full_elements == 1,
+          "no classifier record acquired beyond the copied list");
+    CHECK(g_list_length(dobj->obj_user_meta_list) == 1, "user meta copied exactly once");
+    CHECK(dstb->user_meta_pool->num_full_elements == 1,
+          "no user record acquired beyond the copied list");
+    CHECK(g_copy_calls == 1, "user copy callback ran exactly once");
+    NvDsClassifierMeta *dc =
+        dobj->classifier_meta_list ? (NvDsClassifierMeta *)dobj->classifier_meta_list->data : NULL;
+    CHECK(dc && dc != sc && dc->unique_component_id == 5, "classifier is a new instance");
+    CHECK(dc && g_list_length(dc->label_info_list) == 1 && dc->num_labels == 1,
+          "label copied exactly once");
+    CHECK(dstb->label_info_meta_pool->num_full_elements == 1,
+          "no label record acquired beyond the copied list");
+    NvDsLabelInfo *dli =
+        dc && dc->label_info_list ? (NvDsLabelInfo *)dc->label_info_list->data : NULL;
+    CHECK(dli && dli != sli && dli->pResult_label && dli->pResult_label != sli->pResult_label,
+          "label string independently owned");
+    NvDsUserMeta *dum =
+        dobj->obj_user_meta_list ? (NvDsUserMeta *)dobj->obj_user_meta_list->data : NULL;
+    CHECK(dum && dum != um && dum->user_meta_data != um->user_meta_data,
+          "user payload independently owned");
+
+    nvds_destroy_batch_meta(srcb);
+    CHECK(g_release_calls == 1, "source payload released once");
+    CHECK(g_strcmp0(dobj->text_params.display_text, "person 0.91") == 0,
+          "display text survives source");
+    CHECK(dli && g_strcmp0(dli->pResult_label, "pedestrian") == 0, "label string survives source");
+    CHECK(dli && g_strcmp0(dli->result_label, "person") == 0, "inline label copied");
+    CHECK(dum && g_strcmp0((gchar *)dum->user_meta_data, "obj-payload") == 0,
+          "user payload survives source");
+    nvds_destroy_batch_meta(dstb);
+    CHECK(g_release_calls == 2, "copied payload released once");
+}
+
+/* ---- T18 a destination outside any batch gets the record, not children ---- */
+static void test_copy_into_unpooled_destination(void)
+{
+    NvDsBatchMeta *srcb = build_graph();
+    NvDsFrameMeta *sf = nvds_get_nth_frame_meta(srcb->frame_meta_list, 0);
+    NvDsObjectMeta *so = (NvDsObjectMeta *)sf->obj_meta_list->data;
+    NvDsClassifierMeta *sc = (NvDsClassifierMeta *)so->classifier_meta_list->data;
+    so->class_id = 6;
+    so->text_params.display_text = g_strdup("label");
+    NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(srcb);
+    um->user_meta_data = (void *)g_strdup("obj-payload");
+    um->base_meta.copy_func = track_copy;
+    um->base_meta.release_func = track_release;
+    nvds_add_user_meta_to_obj(so, um);
+
+    /* There is no pool to draw child records from, so the child lists of the
+     * destination stay as the caller left them. */
+    NvDsClassifierMeta dc;
+    memset(&dc, 0, sizeof(dc));
+    nvds_copy_classifier_meta(sc, &dc);
+    CHECK(dc.unique_component_id == 5, "classifier fields copied without a batch");
+    CHECK(dc.base_meta.batch_meta == NULL && dc.label_info_list == NULL,
+          "unpooled classifier keeps its own (empty) label list");
+
+    NvDsObjectMeta dobj;
+    memset(&dobj, 0, sizeof(dobj));
+    g_copy_calls = 0;
+    nvds_copy_obj_meta(so, &dobj);
+    CHECK(dobj.class_id == 6, "object fields copied without a batch");
+    CHECK(dobj.base_meta.batch_meta == NULL && dobj.classifier_meta_list == NULL &&
+              dobj.obj_user_meta_list == NULL,
+          "unpooled object keeps its own (empty) child lists");
+    CHECK(g_copy_calls == 0, "no user payload copied without a destination batch");
+    CHECK(dobj.text_params.display_text &&
+              dobj.text_params.display_text != so->text_params.display_text,
+          "display text still independently owned");
+    g_free(dobj.text_params.display_text);
+    nvds_destroy_batch_meta(srcb);
+}
+
+/* ---- T19 removing a display meta this batch does not track still frees its text ---- */
+static void test_untracked_display_meta_text_released(void)
+{
+    NvDsBatchMeta *owner = nvds_create_batch_meta(1);
+    NvDsBatchMeta *other = nvds_create_batch_meta(1);
+    NvDsFrameMeta *f = nvds_acquire_frame_meta_from_pool(other);
+    nvds_add_frame_meta_to_batch(other, f);
+    NvDsDisplayMeta *d = nvds_acquire_display_meta_from_pool(owner);
+    d->num_labels = 2;
+    d->text_params[0].display_text = g_strdup("first");
+    d->text_params[MAX_ELEMENTS_IN_DISPLAY_META - 1].display_text = g_strdup("last");
+    nvds_add_display_meta_to_frame(f, d);
+    guint in_use = other->display_meta_pool->num_full_elements;
+    nvds_remove_display_meta_from_frame(f, d);
+    CHECK(f->display_meta_list == NULL, "display meta unlinked from the frame");
+    CHECK(d->text_params[0].display_text == NULL &&
+              d->text_params[MAX_ELEMENTS_IN_DISPLAY_META - 1].display_text == NULL,
+          "text of an untracked display meta released (LeakSanitizer sees it otherwise)");
+    CHECK(other->display_meta_pool->num_full_elements == in_use,
+          "foreign record not returned to this batch's pool");
+    CHECK(owner->display_meta_pool->num_full_elements == 1, "record stays with its own batch");
+    /* a second removal of the same record is harmless */
+    nvds_remove_display_meta_from_frame(f, d);
+    nvds_destroy_batch_meta(other);
+    nvds_destroy_batch_meta(owner);
+}
+
 /* ---- T15 ROI remove returns to pool, never g_free ---- */
 static void test_roi_remove_uses_pool(void)
 {
@@ -473,13 +726,19 @@ int main(void)
     test_copy_frame_meta();
     test_batch_copy_func();
     test_shared_user_payload_lifetime();
+    test_concurrent_payload_lifetime();
     test_user_meta_type();
+    test_concurrent_user_meta_types();
     test_clear_lists();
     test_locks();
     test_user_release_on_remove();
     test_nested_heap_on_retire();
     test_copy_obj_meta_list_deep();
     test_copy_classification_list();
+    test_copy_classifier_meta_deep();
+    test_copy_obj_meta_deep();
+    test_copy_into_unpooled_destination();
+    test_untracked_display_meta_text_released();
     test_roi_remove_uses_pool();
     if (g_fail) {
         fprintf(stderr, "\n%d FAILURES\n", g_fail);

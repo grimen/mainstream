@@ -9,6 +9,8 @@
 #include <time.h>
 #include "cpu_warm.h"
 #include "loaded_modules.h"
+#include "memory_probe.h"
+#include "sampling.h"
 static uint64_t perf_now(void)
 {
     struct timespec t;
@@ -40,7 +42,7 @@ int main(int argc, char **argv)
             puts(perf_names[i]);
         return 0;
     }
-    if (argc != 3)
+    if (argc != 3 && !perf_memory_requested(argc, argv))
         return 2;
     char *end;
     unsigned long n = strtoul(argv[2], &end, 10);
@@ -52,17 +54,37 @@ int main(int argc, char **argv)
             which = i;
     if (which == count)
         return 2;
+    if (perf_memory_requested(argc, argv)) {
+#ifdef PERF_BINDING_POINTER
+        void *binding = PERF_BINDING_POINTER(which);
+#else
+        void *binding = dlsym(RTLD_DEFAULT, perf_names[which]);
+#endif
+        PERF_MEMORY_PROFILE(perf_names[which], n, binding, {
+            struct perf_fixture fixture;
+            perf_setup(&fixture, which);
+            perf_invoke(&fixture, which);
+            perf_check(&fixture, which);
+#ifdef PERF_HAS_DIGEST
+            perf_memory_output_digest = perf_output_digest;
+#endif
+            perf_cleanup(&fixture, which);
+        });
+        return 0;
+    }
     struct perf_fixture warm;
     perf_setup(&warm, which);
     perf_invoke(&warm, which);
     perf_check(&warm, which);
     perf_cleanup(&warm, which);
-    /* Warm the CPU first so the clock-pair calibration and the timed window
-     * both run at the same settled frequency. */
-    const uint64_t warmed_ns = cpu_warm();
-    const uint64_t timer_overhead = perf_timer_overhead();
+    /* Warm the CPU right before each timed window so the clock-pair
+     * calibration and that window run at the same settled frequency. */
+    uint64_t warmed_ns, timer_overhead;
+    unsigned long repeats = perf_sampling_repeats(perf_names[which]);
     uint64_t elapsed = 0, timer_pairs = 0;
     if (perf_serial) {
+        warmed_ns = cpu_warm();
+        timer_overhead = perf_timer_overhead();
         for (size_t i = 0; i < n; ++i) {
             struct perf_fixture f;
             perf_setup(&f, which);
@@ -79,9 +101,22 @@ int main(int argc, char **argv)
         assert(f);
         for (size_t i = 0; i < n; ++i)
             perf_setup(f + i, which);
+        warmed_ns = cpu_warm();
+        timer_overhead = perf_timer_overhead();
         uint64_t start = perf_now();
-        for (size_t i = 0; i < n; ++i)
-            perf_invoke(f + i, which);
+        if (repeats == 1) {
+            for (size_t i = 0; i < n; ++i)
+                perf_invoke(f + i, which);
+        }
+        else {
+            for (size_t i = 0; i < n; ++i) {
+#ifdef PERF_REPEAT_INVOKE
+                PERF_REPEAT_INVOKE(f + i, which, repeats);
+#else
+                assert(!"constant getters require a typed repeat adapter");
+#endif
+            }
+        }
         elapsed = perf_now() - start;
         timer_pairs = 1;
         for (size_t i = 0; i < n; ++i) {
@@ -105,7 +140,7 @@ int main(int argc, char **argv)
     printf("BENCHMARK_JSON "
            "{\"symbol\":\"%s\",\"operations\":%lu,\"elapsed_ns\":%llu,\"valid\":true,\"module\":\"%"
            "s\"",
-           perf_names[which], n, (unsigned long long)corrected,
+           perf_names[which], n * repeats, (unsigned long long)corrected,
            binding.dli_fname ? binding.dli_fname : "");
     printf(",\"raw_elapsed_ns\":%llu,\"timer_pairs\":%llu,\"timer_overhead_ns\":%llu",
            (unsigned long long)elapsed, (unsigned long long)timer_pairs,

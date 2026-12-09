@@ -62,9 +62,8 @@ static void copy_classifier_list(NvDsClassifierMetaList *src, NvDsAudioFrameMeta
     for (GList *l = src; l && b; l = l->next) {
         NvDsClassifierMeta *sc = l->data;
         NvDsClassifierMeta *c = nvds_acquire_classifier_meta_from_pool(b);
+        /* Deep copy: the labels (and their strings) are copied with it. */
         nvds_copy_classifier_meta(sc, c);
-        c->label_info_list = NULL;
-        nvds_copy_label_info_list(sc->label_info_list, c);
         dst->classifier_meta_list = g_list_append(dst->classifier_meta_list, c);
     }
 }
