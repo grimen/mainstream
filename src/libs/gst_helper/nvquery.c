@@ -391,6 +391,11 @@ gboolean gst_nvquery_stream_caps_parse(GstQuery *q, GstStructure **out)
     if (!out || !gst_nvquery_is_stream_caps(q))
         return FALSE;
     const GstStructure *s = gst_query_get_structure(q);
+    /* Like every other parse here, fail when the value was never set: a mux
+     * answering for a stream without caps leaves the query unchanged. */
+    const GValue *caps = s ? NVQ_GET_VALUE(s, query_key(KEY_CAPS)) : NULL;
+    if (!caps || !G_VALUE_HOLDS(caps, GST_TYPE_CAPS))
+        return FALSE;
     *out = (GstStructure *)s;
     return TRUE;
 }
