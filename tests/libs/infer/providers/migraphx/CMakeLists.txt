@@ -17,4 +17,11 @@ target_compile_options(test_provider_buffers PRIVATE -Wall -Wextra -Werror)
 add_test(NAME provider_migraphx_buffers COMMAND test_provider_buffers)
 set_tests_properties(provider_migraphx_buffers PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE
     SKIP_REGULAR_EXPRESSION "^SKIP")
+add_test(NAME provider_migraphx_graph COMMAND test_provider_buffers)
+set_tests_properties(provider_migraphx_graph PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE
+    ENVIRONMENT "MAINSTREAM_MIGRAPHX_GRAPH=1" SKIP_REGULAR_EXPRESSION "^SKIP")
+add_test(NAME provider_migraphx_graph_unavailable COMMAND test_provider_buffers)
+set_tests_properties(provider_migraphx_graph_unavailable PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE
+    ENVIRONMENT "MAINSTREAM_MIGRAPHX_GRAPH=1;MAINSTREAM_TEST_HIDE_GRAPH=1"
+    SKIP_REGULAR_EXPRESSION "^SKIP")
 add_subdirectory(functional)

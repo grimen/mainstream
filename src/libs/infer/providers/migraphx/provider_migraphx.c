@@ -130,13 +130,28 @@ static int (*g_hipDeviceSynchronize)(void);
 static int (*g_hipMemcpy)(void *, const void *, size_t, int);
 static int (*g_hipMemset)(void *, int, size_t);
 static int (*g_hipStreamCreate)(void **);
+static int (*g_hipStreamCreateWithFlags)(void **, unsigned);
 static int (*g_hipStreamSynchronize)(void *);
 static int (*g_hipStreamDestroy)(void *);
+static int (*g_hipEventCreateWithFlags)(void **, unsigned);
+static int (*g_hipEventRecord)(void *, void *);
+static int (*g_hipStreamWaitEvent)(void *, void *, unsigned);
+static int (*g_hipEventDestroy)(void *);
+/* Optional HIP graph APIs. Missing symbols keep ordinary synchronous execution. */
+static int (*g_hipStreamBeginCapture)(void *, int);
+static int (*g_hipStreamEndCapture)(void *, void **);
+static int (*g_hipStreamIsCapturing)(void *, int *);
+static int (*g_hipGraphInstantiate)(void **, void *, void **, char *, size_t);
+static int (*g_hipGraphLaunch)(void *, void *);
+static int (*g_hipGraphExecDestroy)(void *);
+static int (*g_hipGraphDestroy)(void *);
 static pthread_mutex_t g_hip_bind_lock = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct RealStream {
     void *prog;
     void *stream;
+    void *ready_event;
+    int graph_compatible;
     pthread_mutex_t lock;
     struct RealStream *next;
 } RealStream;
@@ -170,8 +185,23 @@ static int bind_hip_unlocked(void)
     g_hipMemcpy = (int (*)(void *, const void *, size_t, int))dlsym(g_hip_h, "hipMemcpy");
     g_hipMemset = (int (*)(void *, int, size_t))dlsym(g_hip_h, "hipMemset");
     g_hipStreamCreate = (int (*)(void **))dlsym(g_hip_h, "hipStreamCreate");
+    g_hipStreamCreateWithFlags =
+        (int (*)(void **, unsigned))dlsym(g_hip_h, "hipStreamCreateWithFlags");
     g_hipStreamSynchronize = (int (*)(void *))dlsym(g_hip_h, "hipStreamSynchronize");
     g_hipStreamDestroy = (int (*)(void *))dlsym(g_hip_h, "hipStreamDestroy");
+    g_hipEventCreateWithFlags =
+        (int (*)(void **, unsigned))dlsym(g_hip_h, "hipEventCreateWithFlags");
+    g_hipEventRecord = (int (*)(void *, void *))dlsym(g_hip_h, "hipEventRecord");
+    g_hipStreamWaitEvent = (int (*)(void *, void *, unsigned))dlsym(g_hip_h, "hipStreamWaitEvent");
+    g_hipEventDestroy = (int (*)(void *))dlsym(g_hip_h, "hipEventDestroy");
+    g_hipStreamBeginCapture = (int (*)(void *, int))dlsym(g_hip_h, "hipStreamBeginCapture");
+    g_hipStreamEndCapture = (int (*)(void *, void **))dlsym(g_hip_h, "hipStreamEndCapture");
+    g_hipStreamIsCapturing = (int (*)(void *, int *))dlsym(g_hip_h, "hipStreamIsCapturing");
+    g_hipGraphInstantiate =
+        (int (*)(void **, void *, void **, char *, size_t))dlsym(g_hip_h, "hipGraphInstantiate");
+    g_hipGraphLaunch = (int (*)(void *, void *))dlsym(g_hip_h, "hipGraphLaunch");
+    g_hipGraphExecDestroy = (int (*)(void *))dlsym(g_hip_h, "hipGraphExecDestroy");
+    g_hipGraphDestroy = (int (*)(void *))dlsym(g_hip_h, "hipGraphDestroy");
     if (!g_hipMalloc || !g_hipFree || !g_hipMemcpy)
         return -1;
     return 0;
@@ -279,7 +309,9 @@ static void *load_mgx(void)
     return NULL;
 }
 
-static int bind_raw(void)
+static pthread_mutex_t g_raw_bind_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int bind_raw_unlocked(void)
 {
     if (g_raw.parse_onnx || g_mgx_h)
         return g_raw.parse_onnx ? 0 : -1;
@@ -308,6 +340,15 @@ static int bind_raw(void)
         }
     }
     return 0;
+}
+
+static int bind_raw(void)
+{
+    /* Publish the complete API table before another context can use it. */
+    pthread_mutex_lock(&g_raw_bind_lock);
+    int status = bind_raw_unlocked();
+    pthread_mutex_unlock(&g_raw_bind_lock);
+    return status;
 }
 
 static int real_parse_onnx(const char *path, int batch, const int64_t *shape, int32_t n_dim,
@@ -498,11 +539,12 @@ static int real_quantize_int8(void *prog, void *tgt, const NvInt8Calib *calib)
     return 0;
 }
 
-static char g_compile_target[8];
+static int g_compile_target;
 
 const char *provider_compile_target(void)
 {
-    return g_compile_target;
+    int target = __atomic_load_n(&g_compile_target, __ATOMIC_RELAXED);
+    return target == 1 ? "gpu" : target == 2 ? "ref" : "";
 }
 
 static int real_compile_with(void *prog, ProviderPrecision precision, int offload_copy,
@@ -549,7 +591,7 @@ static int real_compile_with(void *prog, ProviderPrecision precision, int offloa
     if (st != 0 && access("/dev/kfd", F_OK) == 0 && !getenv("MAINSTREAM_MIGRAPHX_ALLOW_REF")) {
         g_raw.target_destroy(tgt);
         g_raw.compile_options_destroy(copts);
-        g_compile_target[0] = 0;
+        __atomic_store_n(&g_compile_target, 0, __ATOMIC_RELAXED);
         set_raw_err("MIGraphX GPU compile failed");
         return -1;
     }
@@ -567,13 +609,13 @@ static int real_compile_with(void *prog, ProviderPrecision precision, int offloa
     if (tgt)
         g_raw.target_destroy(tgt);
     if (st != 0) {
-        g_compile_target[0] = 0;
+        __atomic_store_n(&g_compile_target, 0, __ATOMIC_RELAXED);
         set_raw_err(precision == NV_PROV_INT8
                         ? (calib ? "calibrated INT8 compile failed" : "INT8 compile failed")
                         : "compile failed");
         return -1;
     }
-    snprintf(g_compile_target, sizeof g_compile_target, "%s", used_ref ? "ref" : "gpu");
+    __atomic_store_n(&g_compile_target, used_ref ? 2 : 1, __ATOMIC_RELAXED);
     return 0;
 }
 
@@ -624,7 +666,7 @@ static int real_load(const char *path, void **out_prog)
     return 0;
 }
 
-static RealStream *real_stream_acquire(void *prog)
+static RealStream *real_stream_acquire(void *prog, int capture_requested)
 {
     pthread_mutex_lock(&g_streams_lock);
     for (RealStream *s = g_streams; s; s = s->next) {
@@ -644,7 +686,37 @@ static RealStream *real_stream_acquire(void *prog)
         pthread_mutex_unlock(&g_streams_lock);
         return NULL;
     }
-    if (!g_hipStreamCreate || g_hipStreamCreate(&s->stream) != 0 || !s->stream) {
+    int can_capture = capture_requested && g_hipStreamCreateWithFlags && g_hipStreamSynchronize &&
+                      g_hipStreamDestroy && g_hipEventCreateWithFlags && g_hipEventRecord &&
+                      g_hipStreamWaitEvent && g_hipEventDestroy && g_hipStreamBeginCapture &&
+                      g_hipStreamEndCapture && g_hipStreamIsCapturing && g_hipGraphInstantiate &&
+                      g_hipGraphLaunch && g_hipGraphExecDestroy && g_hipGraphDestroy;
+    /* A capturing stream must not participate in legacy default-stream
+     * dependencies from another context's preprocessing or metadata copies.
+     * The caller completes input production before this synchronous run. */
+    int status = can_capture ? g_hipStreamCreateWithFlags(&s->stream, 1u) /* hipStreamNonBlocking */
+                 : g_hipStreamCreate ? g_hipStreamCreate(&s->stream)
+                                     : -1;
+    s->graph_compatible = can_capture;
+    if (can_capture && (status != 0 || !s->stream)) {
+        if (s->stream)
+            (void)g_hipStreamDestroy(s->stream);
+        s->stream = NULL;
+        s->graph_compatible = 0;
+        status = g_hipStreamCreate ? g_hipStreamCreate(&s->stream) : -1;
+    }
+    if (status == 0 && s->stream && s->graph_compatible &&
+        (g_hipEventCreateWithFlags(&s->ready_event, 2u) != 0 || !s->ready_event)) {
+        /* Optional graph setup can fall back before any model commands run. */
+        if (s->ready_event)
+            (void)g_hipEventDestroy(s->ready_event);
+        s->ready_event = NULL;
+        (void)g_hipStreamDestroy(s->stream);
+        s->stream = NULL;
+        s->graph_compatible = 0;
+        status = g_hipStreamCreate ? g_hipStreamCreate(&s->stream) : -1;
+    }
+    if (status != 0 || !s->stream) {
         if (s->stream && g_hipStreamDestroy)
             (void)g_hipStreamDestroy(s->stream);
         pthread_mutex_destroy(&s->lock);
@@ -671,6 +743,14 @@ static void real_stream_release(void *prog)
     if (!s)
         return;
     pthread_mutex_lock(&s->lock);
+    /* Include consumer copies queued on the default stream after the last
+     * provider return before releasing borrowed program output storage. */
+    if (s->ready_event && g_hipEventRecord(s->ready_event, NULL) == 0)
+        (void)g_hipStreamWaitEvent(s->stream, s->ready_event, 0);
+    if (s->stream && g_hipStreamSynchronize)
+        (void)g_hipStreamSynchronize(s->stream);
+    if (s->ready_event && g_hipEventDestroy)
+        (void)g_hipEventDestroy(s->ready_event);
     if (s->stream && g_hipStreamDestroy)
         (void)g_hipStreamDestroy(s->stream);
     pthread_mutex_unlock(&s->lock);
@@ -709,16 +789,57 @@ typedef struct RealBindings {
     const size_t *dims[16];
     size_t ranks[16], bytes[16];
     void *args[16], *pointers[16], *storage[16];
+    void *graph, *graph_exec, *graph_outputs, *graph_stream;
+    unsigned graph_warm_runs;
+    unsigned long long graph_attempts, graph_replays, ordinary_runs, graph_fallbacks;
+    int graph_enabled, graph_capture_allowed, graph_disabled, graph_needs_drain;
     struct RealBindings *next;
 } RealBindings;
 
 static RealBindings *g_bindings;
 static pthread_mutex_t g_bindings_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* A graph borrows the program's parameter storage. Previous output views have
+ * already expired before any binding update reaches this private state. */
+static void real_graph_clear(RealBindings *b)
+{
+    if (b->graph_exec)
+        (void)g_hipGraphExecDestroy(b->graph_exec);
+    if (b->graph)
+        (void)g_hipGraphDestroy(b->graph);
+    if (b->graph_outputs)
+        g_raw.arguments_destroy(b->graph_outputs);
+    b->graph_exec = b->graph = b->graph_outputs = NULL;
+    b->graph_warm_runs = 0;
+}
+
+static int real_graph_ensure_idle(RealBindings *b)
+{
+    if (!b->graph_needs_drain)
+        return 0;
+    if (!b->graph_stream || !g_hipStreamSynchronize ||
+        g_hipStreamSynchronize(b->graph_stream) != 0) {
+        set_raw_err("program stream is not ready after execution failure");
+        return -1;
+    }
+    b->graph_needs_drain = 0;
+    b->graph_disabled = 1;
+    real_graph_clear(b);
+    return 0;
+}
+
 static void real_bindings_free(RealBindings *b)
 {
     if (!b)
         return;
+    const char *timing = getenv("MAINSTREAM_NVINFER_TIMING");
+    if (b->graph_enabled && timing && strcmp(timing, "1") == 0)
+        fprintf(stderr,
+                "mainstream-migraphx-graph: captures=%llu replays=%llu ordinary=%llu "
+                "fallbacks=%llu disabled=%d\n",
+                b->graph_attempts, b->graph_replays, b->ordinary_runs, b->graph_fallbacks,
+                b->graph_disabled);
+    real_graph_clear(b);
     if (b->params)
         g_raw.program_parameters_destroy(b->params);
     for (size_t i = 0; i < 16; i++) {
@@ -745,6 +866,8 @@ static RealBindings *real_bindings_acquire(void *prog)
     if (!b)
         goto fail;
     b->prog = prog;
+    const char *graph_control = getenv("MAINSTREAM_MIGRAPHX_GRAPH");
+    b->graph_enabled = graph_control && strcmp(graph_control, "1") == 0;
     if (g_raw.program_get_parameter_shapes(&b->parameter_shapes, prog) != 0 ||
         !b->parameter_shapes ||
         g_raw.program_parameter_shapes_size(&b->count, b->parameter_shapes) != 0 || b->count == 0 ||
@@ -785,6 +908,7 @@ static void real_bindings_release(void *prog)
 
 typedef struct RealKeep {
     void *args;
+    int borrowed_args;
     int64_t shapes[8][8];
     char names[8][64];
 } RealKeep;
@@ -794,9 +918,122 @@ static void real_run_release(void *keep)
     RealKeep *k = keep;
     if (!k)
         return;
-    if (k->args && g_raw.arguments_destroy)
+    if (k->args && !k->borrowed_args && g_raw.arguments_destroy)
         g_raw.arguments_destroy(k->args);
     free(k);
+}
+
+/* ROCm can leave an invalidated stream marked as capturing after EndCapture.
+ * Retrying EndCapture can fail or access already released capture state. Retire
+ * that stream instead; capture commands never ran and prior runs completed.
+ * A stream whose destruction fails is abandoned, never reused or destroyed
+ * again: it holds no pending work, and keeping it would make every later
+ * completion wait fail on a stream that still reports capturing. */
+static int real_capture_ended(RealStream *owner)
+{
+    int status = -1;
+    if (g_hipStreamIsCapturing(owner->stream, &status) == 0 && status == 0)
+        return 1;
+    (void)g_hipStreamDestroy(owner->stream);
+    owner->stream = NULL;
+    owner->graph_compatible = 0;
+    return g_hipStreamCreate && g_hipStreamCreate(&owner->stream) == 0 && owner->stream;
+}
+
+/* Runs under both the context run lock and the program stream lock. Captured
+ * output arguments belong to the graph state, not an individual result view. */
+static int real_async_run(RealBindings *b, void **outputs, int *borrowed, RealStream *owner)
+{
+    void *stream = owner->stream;
+    *outputs = NULL;
+    *borrowed = 0;
+    if (!stream &&
+        (!g_hipStreamCreate || g_hipStreamCreate(&owner->stream) != 0 || !owner->stream)) {
+        set_raw_err("program fallback stream creation failed");
+        return -1;
+    }
+    stream = owner->stream;
+    b->graph_stream = stream;
+    /* Preserve legacy producer ordering explicitly on the nonblocking stream.
+     * The event is recorded after padding/H2D/D2D work on the default stream,
+     * before capture begins or a cached graph is launched. */
+    if (owner->ready_event && (g_hipEventRecord(owner->ready_event, NULL) != 0 ||
+                               g_hipStreamWaitEvent(stream, owner->ready_event, 0) != 0)) {
+        b->graph_needs_drain = 1;
+        set_raw_err("program input readiness event failed");
+        return -1;
+    }
+    int available = owner->graph_compatible;
+    if (b->graph_enabled && b->graph_capture_allowed && !b->graph_disabled && available &&
+        !b->graph_exec && b->graph_warm_runs >= 2) {
+        b->graph_attempts++;
+        int begin = g_hipStreamBeginCapture(stream, 1); /* hipStreamCaptureModeThreadLocal */
+        int capture = -1, end = -1;
+        if (begin == 0) {
+            capture = g_raw.program_run_async(&b->graph_outputs, b->prog, b->params, stream,
+                                              "ihipStream_t");
+            end = g_hipStreamEndCapture(stream, &b->graph);
+        }
+        if (!real_capture_ended(owner)) {
+            b->graph_disabled = 1;
+            b->graph_needs_drain = owner->stream != NULL;
+            b->graph_stream = owner->stream;
+            if (!owner->stream)
+                real_graph_clear(b);
+            set_raw_err("failed to retire invalidated program capture stream");
+            return -1;
+        }
+        if (!owner->graph_compatible) {
+            stream = owner->stream;
+            b->graph_stream = stream;
+            b->graph_disabled = 1;
+            if (owner->ready_event && (g_hipEventRecord(owner->ready_event, NULL) != 0 ||
+                                       g_hipStreamWaitEvent(stream, owner->ready_event, 0) != 0)) {
+                b->graph_needs_drain = 1;
+                set_raw_err("program fallback input readiness event failed");
+                return -1;
+            }
+        }
+        if (!owner->graph_compatible || begin != 0 || capture != 0 || end != 0 || !b->graph ||
+            !b->graph_outputs ||
+            g_hipGraphInstantiate(&b->graph_exec, b->graph, NULL, NULL, 0) != 0 || !b->graph_exec) {
+            /* Capture never executed its commands. Discard its views/resources
+             * and complete this invocation through the ordinary path. */
+            real_graph_clear(b);
+            b->graph_disabled = 1;
+            b->graph_fallbacks++;
+        }
+    }
+    if (b->graph_exec) {
+        int launch = g_hipGraphLaunch(b->graph_exec, stream);
+        int sync = g_hipStreamSynchronize(stream);
+        if (launch != 0 || sync != 0) {
+            b->graph_disabled = 1;
+            if (sync != 0)
+                b->graph_needs_drain = 1;
+            else
+                real_graph_clear(b);
+            set_raw_err(launch ? "program graph launch failed" : "program graph wait failed");
+            return -1;
+        }
+        *outputs = b->graph_outputs;
+        *borrowed = 1;
+        b->graph_replays++;
+        return 0;
+    }
+    MgxAsyncApi api = {.run_async = g_raw.program_run_async, .synchronize = g_hipStreamSynchronize};
+    int status = mgx_program_run_sync(outputs, b->prog, b->params, stream, &api);
+    if (status == 0)
+        b->ordinary_runs++;
+    if (status != 0) {
+        /* Without the graph switch a failed run keeps the plain retry: the
+         * next run goes straight to execution, with no drain before it. */
+        if (b->graph_enabled)
+            b->graph_needs_drain = 1;
+    }
+    else if (b->graph_enabled && b->graph_capture_allowed && !b->graph_disabled && available)
+        b->graph_warm_runs++;
+    return status;
 }
 
 static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, ProviderTensor *out,
@@ -822,6 +1059,10 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
         free(k);
         return -1;
     }
+    if (real_graph_ensure_idle(bindings) != 0) {
+        free(k);
+        return -1;
+    }
     size_t npar = bindings->count;
     int any_dev = 0;
     for (int j = 0; j < n_in; j++)
@@ -831,6 +1072,21 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
         set_raw_err("HIP unavailable for device parameters");
         free(k);
         return -1;
+    }
+    /* Program-owned input staging exists only to keep captured addresses
+     * stable. It is paid only while replay is possible: the switch is on, no
+     * failure disabled it, the program stream can capture, and capture is
+     * admitted now or a graph is already captured. */
+    int stage_inputs = 0;
+    if (bindings->graph_enabled && !bindings->graph_disabled &&
+        (bindings->graph_capture_allowed || bindings->graph_exec) && any_dev &&
+        g_raw.program_run_async) {
+        RealStream *graph_stream = real_stream_acquire(prog, 1);
+        if (graph_stream) {
+            pthread_mutex_lock(&graph_stream->lock);
+            stage_inputs = graph_stream->graph_compatible;
+            pthread_mutex_unlock(&graph_stream->lock);
+        }
     }
     int n_bound = 0;
     char bound[8] = {0};
@@ -862,6 +1118,23 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
                 }
             }
             buf = (void *)(uintptr_t)t->ptr;
+            if (stage_inputs && t->device) {
+                /* Capture only program-owned addresses. Full and padded
+                 * caller inputs may alternate after startup is sealed. A
+                 * bounded D2D copy keeps replay valid without late capture. */
+                if (!bindings->storage[i] &&
+                    (!g_hipMalloc || g_hipMalloc(&bindings->storage[i], bindings->bytes[i]) != 0 ||
+                     !bindings->storage[i])) {
+                    set_raw_err("graph input capacity allocation failed");
+                    goto bind_fail;
+                }
+                if (g_hipMemcpy(bindings->storage[i], t->ptr, bindings->bytes[i],
+                                HIP_MEMCPY_DEVICE_TO_DEVICE) != 0) {
+                    set_raw_err("graph input staging copy failed");
+                    goto bind_fail;
+                }
+                buf = bindings->storage[i];
+            }
             if (!bound[which]) {
                 bound[which] = 1;
                 n_bound++;
@@ -879,6 +1152,9 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
             buf = bindings->storage[i];
         }
         if (bindings->pointers[i] != buf || !bindings->args[i]) {
+            /* Kernel parameters captured by an older graph must never refer to
+             * a previous caller input address after a binding update. */
+            real_graph_clear(bindings);
             void *arg = NULL;
             if (g_raw.argument_create(&arg, bindings->shapes[i], buf) != 0 || !arg ||
                 g_raw.program_parameters_add(bindings->params, bindings->names[i], arg) != 0) {
@@ -890,6 +1166,15 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
             if (bindings->args[i])
                 g_raw.argument_destroy(bindings->args[i]);
             bindings->args[i] = arg;
+            if (bindings->graph_enabled && bindings->storage[i] && buf != bindings->storage[i] &&
+                bindings->pointers[i] == bindings->storage[i]) {
+                /* Staging that replay no longer needs is not retained: the
+                 * parameter now refers to the caller input again, no graph
+                 * holds the old address, and earlier runs have completed. */
+                if (g_hipFree)
+                    (void)g_hipFree(bindings->storage[i]);
+                bindings->storage[i] = NULL;
+            }
             bindings->pointers[i] = buf;
         }
     }
@@ -902,12 +1187,10 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
     int async_used = g_raw.program_run_async != NULL && any_dev;
     int st = -1;
     if (async_used && bind_hip() == 0) {
-        RealStream *stream = real_stream_acquire(prog);
+        RealStream *stream = real_stream_acquire(prog, bindings->graph_enabled);
         if (stream) {
-            MgxAsyncApi api = {.run_async = g_raw.program_run_async,
-                               .synchronize = g_hipStreamSynchronize};
             pthread_mutex_lock(&stream->lock);
-            st = mgx_program_run_sync(&outs, prog, params, stream->stream, &api);
+            st = real_async_run(bindings, &outs, &k->borrowed_args, stream);
             pthread_mutex_unlock(&stream->lock);
         }
     }
@@ -916,8 +1199,9 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
     }
     k->args = outs;
     if (st != 0 || !outs) {
-        set_raw_err(async_used ? "program_run_async or stream synchronization failed"
-                               : "program_run failed");
+        if (!g_raw_err[0])
+            set_raw_err(async_used ? "program_run_async or stream synchronization failed"
+                                   : "program_run failed");
         real_run_release(k);
         return -1;
     }
@@ -1048,6 +1332,7 @@ struct ProviderCtx {
     OutHold out;
     NvInt8Calib calib;
     int has_calib;
+    int graph_capture_state; /* 0 unadmitted, 1 quiescent startup, 2 permanently sealed */
     pthread_mutex_t lock;
     pthread_mutex_t run_lock;
 };
@@ -1571,6 +1856,10 @@ static ProviderStatus validate_real_inputs(ProviderCtx *c, Prog *p, const Provid
         set_err_api(c, "compiled input metadata unavailable");
         return NV_PROV_ERR_RUN;
     }
+    if (real_graph_ensure_idle(bindings) != 0) {
+        set_err_api(c, "program stream completion failed");
+        return NV_PROV_ERR_RUN;
+    }
     unsigned seen = 0;
     for (int32_t j = 0; j < count; j++) {
         const ProviderTensor *input = &inputs[j];
@@ -1738,6 +2027,14 @@ static ProviderStatus provider_run_locked(ProviderCtx *c, ProviderProgram *prog,
     memset(tmp, 0, sizeof tmp);
     int32_t ntmp = 0;
     void *keep = NULL;
+    if (g_api == &g_real_api) {
+        RealBindings *bindings = real_bindings_acquire(p->prog);
+        if (!bindings) {
+            set_err_api(c, "run failed");
+            return NV_PROV_ERR_RUN;
+        }
+        bindings->graph_capture_allowed = c->graph_capture_state == 1;
+    }
     int st = g_api->run(p->prog, local, n_in, tmp, &ntmp, 8, &keep);
     if (st != 0 || ntmp < 0 || ntmp > 8) {
         set_err_api(c, "run failed");
@@ -1807,6 +2104,20 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
     ProviderStatus status = provider_run_locked(c, prog, in, n_in, out, n_out);
     pthread_mutex_unlock(&c->run_lock);
     return status;
+}
+
+ProviderStatus mgx_graph_capture_scope(ProviderCtx *c, int enabled)
+{
+    if (!c || (enabled != 0 && enabled != 1))
+        return NV_PROV_ERR_BAD_ARG;
+    pthread_mutex_lock(&c->run_lock);
+    if (enabled && c->graph_capture_state == 2) {
+        pthread_mutex_unlock(&c->run_lock);
+        return NV_PROV_ERR_BAD_ARG;
+    }
+    c->graph_capture_state = enabled ? 1 : 2;
+    pthread_mutex_unlock(&c->run_lock);
+    return NV_PROV_OK;
 }
 
 ProviderStatus provider_outputs_release(ProviderCtx *c, ProviderTensor *outputs)
