@@ -140,11 +140,17 @@ typedef struct {
     const void *second_outputs[PARSER_GATE_OUTPUTS];
     guint second_pending;
     gboolean second_inferred;
+    /* Second-context readbacks queued on a stream that has not synchronized. */
+    const void *second_queued[PARSER_GATE_OUTPUTS];
+    guint second_queued_n;
 } ParserGate;
 
 static ParserGate *parser_gate;
 static GPrivate parser_worker = G_PRIVATE_INIT(NULL);
+static GPrivate parser_copy_stream = G_PRIVATE_INIT(NULL);
 int __real_hipMemcpy(void *dst, const void *src, size_t bytes, int kind);
+int __real_hipMemcpyAsync(void *dst, const void *src, size_t bytes, int kind, void *stream);
+int __real_hipStreamSynchronize(void *stream);
 
 /* Remember which device tensors the second context's inference produced, so
  * that only their readback counts as output staging. Device-to-host copies made
@@ -167,27 +173,66 @@ static void parser_note_provider_outputs(const ProviderTensor *outputs, int32_t 
     g_mutex_unlock(&gate->lock);
 }
 
+/* One device output of the second context's inference is now on the host. The
+ * gate counts as staged once every output of that inference has been read back
+ * and the copy has completed. */
+static void parser_output_copied(const void *src)
+{
+    ParserGate *gate = parser_gate;
+    if (!gate || GPOINTER_TO_INT(g_private_get(&parser_worker)) != 2)
+        return;
+    g_mutex_lock(&gate->lock);
+    guint tracked = MIN(gate->second_pending, (guint)PARSER_GATE_OUTPUTS);
+    for (guint i = 0; i < tracked; i++) {
+        if (gate->second_outputs[i] != src)
+            continue;
+        gate->second_outputs[i] = gate->second_outputs[tracked - 1];
+        gate->second_pending--;
+        if (!gate->second_pending) {
+            gate->second_staged = TRUE;
+            g_cond_broadcast(&gate->cond);
+        }
+        break;
+    }
+    g_mutex_unlock(&gate->lock);
+}
 int __wrap_hipMemcpy(void *dst, const void *src, size_t bytes, int kind)
 {
     int status = __real_hipMemcpy(dst, src, bytes, kind);
+    if (!status && kind == 2 && bytes)
+        parser_output_copied(src);
+    return status;
+}
+/* An asynchronous readback is complete only after its stream synchronizes, so
+ * remember the queued sources per thread and count them at that point. */
+int __wrap_hipMemcpyAsync(void *dst, const void *src, size_t bytes, int kind, void *stream)
+{
+    int status = __real_hipMemcpyAsync(dst, src, bytes, kind, stream);
     ParserGate *gate = parser_gate;
     if (!status && kind == 2 && bytes && gate &&
         GPOINTER_TO_INT(g_private_get(&parser_worker)) == 2) {
+        g_private_set(&parser_copy_stream, stream);
         g_mutex_lock(&gate->lock);
-        guint tracked = MIN(gate->second_pending, (guint)PARSER_GATE_OUTPUTS);
-        for (guint i = 0; i < tracked; i++) {
-            if (gate->second_outputs[i] != src)
-                continue;
-            gate->second_outputs[i] = gate->second_outputs[tracked - 1];
-            gate->second_pending--;
-            /* Staged once every device output of that inference is on the host. */
-            if (!gate->second_pending) {
-                gate->second_staged = TRUE;
-                g_cond_broadcast(&gate->cond);
-            }
-            break;
-        }
+        if (gate->second_queued_n < PARSER_GATE_OUTPUTS)
+            gate->second_queued[gate->second_queued_n++] = src;
         g_mutex_unlock(&gate->lock);
+    }
+    return status;
+}
+int __wrap_hipStreamSynchronize(void *stream)
+{
+    int status = __real_hipStreamSynchronize(stream);
+    ParserGate *gate = parser_gate;
+    if (!status && gate && stream && stream == g_private_get(&parser_copy_stream)) {
+        const void *queued[PARSER_GATE_OUTPUTS];
+        g_private_set(&parser_copy_stream, NULL);
+        g_mutex_lock(&gate->lock);
+        guint n = gate->second_queued_n;
+        memcpy(queued, gate->second_queued, n * sizeof queued[0]);
+        gate->second_queued_n = 0;
+        g_mutex_unlock(&gate->lock);
+        for (guint i = 0; i < n; i++)
+            parser_output_copied(queued[i]);
     }
     return status;
 }

@@ -80,7 +80,8 @@ endif()
 
 add_executable(test_nvinfer_migraphx_device test_nvinfer_migraphx_device.c)
 if(TARGET gstelements_nvinfer_hip)
-    target_link_options(test_nvinfer_migraphx_device PRIVATE -Wl,--wrap=hipMemcpy)
+    target_link_options(test_nvinfer_migraphx_device PRIVATE -Wl,--wrap=hipMemcpy
+        -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipStreamSynchronize)
     target_compile_definitions(test_nvinfer_migraphx_device PRIVATE MAINSTREAM_TEST_WRAP_HIP=1)
 endif()
 target_link_options(test_nvinfer_migraphx_device PRIVATE -Wl,--wrap=dlsym
@@ -337,3 +338,21 @@ if(TARGET gstelements_nvinfer_hip OR TARGET nvds_roi_gather_hip)
         test_nvinfer_plugin_hip
         PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()
+
+# Primary output staging: public numerical/parser contract plus owned HIP resource observers.
+add_executable(test_nvinfer_primary_staging test_nvinfer_primary_staging.c)
+target_link_libraries(test_nvinfer_primary_staging PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
+target_compile_options(test_nvinfer_primary_staging PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvinfer_primary_staging PRIVATE
+    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""
+    "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\"")
+add_dependencies(test_nvinfer_primary_staging nvinfer_test_parse_custom)
+set_target_properties(test_nvinfer_primary_staging PROPERTIES LINKER_LANGUAGE CXX)
+if(TARGET gstelements_nvinfer_hip)
+    target_compile_definitions(test_nvinfer_primary_staging PRIVATE MAINSTREAM_TEST_WRAP_HIP=1)
+    target_link_options(test_nvinfer_primary_staging PRIVATE
+        -Wl,--wrap=hipHostMalloc -Wl,--wrap=hipHostFree -Wl,--wrap=hipMemcpy -Wl,--wrap=hipMemcpyAsync
+        -Wl,--wrap=hipStreamCreateWithFlags -Wl,--wrap=hipStreamDestroy -Wl,--wrap=hipStreamSynchronize)
+endif()
+add_test(NAME nvinfer_primary_staging COMMAND test_nvinfer_primary_staging)
+set_tests_properties(nvinfer_primary_staging PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP")

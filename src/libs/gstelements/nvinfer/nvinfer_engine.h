@@ -74,8 +74,9 @@ gboolean nvinfer_engine_prepare_primary(NvInferEngine *e, gboolean capture_start
 /* Only UNSUPPORTED permits a caller to retry through the legacy path: it is
  * returned when the path does not apply, and for any chunk failure that occurs
  * before metadata could have been attached to a frame of this batch. FAILED
- * means an invalid frame selection, or a failure after metadata may have been
- * attached; the caller must stop the buffer instead of retrying. */
+ * means an invalid frame selection, a failure after metadata may have been
+ * attached, or a context stopped because its output readback could not be
+ * confirmed; the caller must stop the buffer instead of retrying. */
 NvInferPrimaryResult nvinfer_engine_process_primary_batch(NvInferEngine *e, NvDsBatchMeta *batch,
                                                           NvBufSurface *surf);
 gboolean nvinfer_engine_infer_primary_batch(NvInferEngine *e, NvDsBatchMeta *batch,

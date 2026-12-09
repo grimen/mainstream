@@ -96,6 +96,13 @@ struct NvInferEngine {
     size_t hip_in_cap;
     void *hip_batch;
     size_t hip_batch_cap;
+#ifdef MAINSTREAM_HAVE_HIP
+    void *primary_output_host;
+    size_t primary_output_cap;
+    hipStream_t primary_output_stream;
+    gboolean primary_output_pending, primary_output_broken;
+    ProviderTensor *primary_output_held;
+#endif
     void *custom_lib;
     void *parse_bbox_func;
     int custom_parse_wanted; /* both custom-lib-path and parse-bbox-func-name */
@@ -484,9 +491,12 @@ static gboolean tensor_dims_from_shape(const NvInferCfg *cfg, const ProviderTens
     return TRUE;
 }
 
-gboolean nvinfer_tensor_meta_fill(const NvInferCfg *cfg, NvInferTensorPool *pool,
-                                  const ProviderTensor *outputs, int32_t count,
-                                  NvDsInferTensorMeta **out)
+/* staged, when set, parallels outputs: an entry that is already a host view of
+ * the same device output supplies the host copy, so those bytes are not
+ * downloaded a second time. The metadata still owns its own buffers. */
+static gboolean tensor_meta_fill_staged(const NvInferCfg *cfg, NvInferTensorPool *pool,
+                                        const ProviderTensor *outputs, const ProviderTensor *staged,
+                                        int32_t count, NvDsInferTensorMeta **out)
 {
     NvDsInferTensorMeta *tensor;
     if (out)
@@ -553,7 +563,10 @@ gboolean nvinfer_tensor_meta_fill(const NvInferCfg *cfg, NvInferTensorPool *pool
                     tensor_meta_free(tensor);
                 return FALSE;
             }
-            if (layer_out->device) {
+            const void *host_bytes = !layer_out->device            ? layer_out->ptr
+                                     : staged && !staged[i].device ? staged[i].ptr
+                                                                   : NULL;
+            if (!host_bytes) {
 #ifdef MAINSTREAM_HAVE_HIP
                 if (hipMemcpy(tensor->out_buf_ptrs_host[i], layer_out->ptr, bytes,
                               hipMemcpyDeviceToHost) != hipSuccess) {
@@ -572,16 +585,24 @@ gboolean nvinfer_tensor_meta_fill(const NvInferCfg *cfg, NvInferTensorPool *pool
 #endif
             }
             else
-                memcpy(tensor->out_buf_ptrs_host[i], layer_out->ptr, bytes);
+                memcpy(tensor->out_buf_ptrs_host[i], host_bytes, bytes);
         }
     }
     *out = tensor;
     return TRUE;
 }
 
-static gboolean attach_tensor_meta(NvInferEngine *e, const ProviderTensor *outputs, int32_t count,
-                                   guint c, guint h, guint w, NvDsBatchMeta *batch,
-                                   NvDsFrameMeta *frame, NvDsObjectMeta *obj, gboolean sample_view)
+gboolean nvinfer_tensor_meta_fill(const NvInferCfg *cfg, NvInferTensorPool *pool,
+                                  const ProviderTensor *outputs, int32_t count,
+                                  NvDsInferTensorMeta **out)
+{
+    return tensor_meta_fill_staged(cfg, pool, outputs, NULL, count, out);
+}
+
+static gboolean attach_tensor_meta(NvInferEngine *e, const ProviderTensor *outputs,
+                                   const ProviderTensor *staged, int32_t count, guint c, guint h,
+                                   guint w, NvDsBatchMeta *batch, NvDsFrameMeta *frame,
+                                   NvDsObjectMeta *obj, gboolean sample_view)
 {
     if (!e->cfg.output_tensor_meta)
         return TRUE;
@@ -591,7 +612,7 @@ static gboolean attach_tensor_meta(NvInferEngine *e, const ProviderTensor *outpu
     NvInferCfg fill_cfg = e->cfg;
     if (sample_view)
         fill_cfg.batch_size = 1;
-    if (!nvinfer_tensor_meta_fill(&fill_cfg, e->tensor_pool, outputs, count, &tensor)) {
+    if (!tensor_meta_fill_staged(&fill_cfg, e->tensor_pool, outputs, staged, count, &tensor)) {
         nvinfer_engine_set_fail_reason(e, "tensor meta fill failed");
         return FALSE;
     }
@@ -2291,9 +2312,8 @@ static gboolean provider_run_failed(NvInferEngine *e)
 }
 
 static ProviderStatus provider_run_counted(ProviderCtx *ctx, ProviderProgram *prog,
-                                           const ProviderTensor *inputs,
-                                           int32_t n_inputs, ProviderTensor **outputs,
-                                           int32_t *n_outputs)
+                                           const ProviderTensor *inputs, int32_t n_inputs,
+                                           ProviderTensor **outputs, int32_t *n_outputs)
 {
     __atomic_fetch_add(&g_provider_calls, 1, __ATOMIC_RELAXED);
     int batch = inputs && n_inputs > 0 && inputs[0].shape && inputs[0].shape_len > 0
@@ -2954,6 +2974,22 @@ void nvinfer_engine_close(NvInferEngine *e)
                    e->primary_us[PRIMARY_PROVIDER], e->primary_us[PRIMARY_METADATA],
                    e->primary_us[PRIMARY_RELEASE]);
     }
+#ifdef MAINSTREAM_HAVE_HIP
+    if (e->primary_output_stream) {
+        /* Never release provider storage or pinned destinations while a failed
+         * copy may still reference them. A poisoned context cannot run again. */
+        if (e->primary_output_pending &&
+            hipStreamSynchronize(e->primary_output_stream) != hipSuccess) {
+            GST_ERROR("nvinfer: output stream cannot retire; retaining its referenced context");
+            return;
+        }
+        if (e->primary_output_held)
+            provider_outputs_release(e->ctx, e->primary_output_held);
+        (void)hipStreamDestroy(e->primary_output_stream);
+    }
+    if (e->primary_output_host)
+        (void)hipHostFree(e->primary_output_host);
+#endif
     if (e->ctx)
         provider_destroy(e->ctx);
 #ifdef MAINSTREAM_HAVE_HIP
@@ -3454,8 +3490,8 @@ static gboolean infer_frame_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFram
         /* Other / seg: pixels unchanged; output tensors can be consumed downstream. */
     }
     attach_type100_detections(e, selected, n_selected, frame, batch);
-    gboolean meta_ok = attach_tensor_meta(e, selected, n_selected, (guint)C, (guint)H, (guint)W,
-                                          batch, frame, NULL, FALSE);
+    gboolean meta_ok = attach_tensor_meta(e, selected, NULL, n_selected, (guint)C, (guint)H,
+                                          (guint)W, batch, frame, NULL, FALSE);
     if (!meta_ok) {
         if (!e->fail_reason[0])
             nvinfer_engine_set_fail_reason(e, "output tensor metadata attachment failed");
@@ -3512,6 +3548,70 @@ static void primary_timing_add(NvInferEngine *e, PrimaryStage stage, gint64 *las
         e->primary_us[stage] += now - *last;
         *last = now;
     }
+}
+
+/* Provider execution is synchronous. Borrow retained host views only through
+ * parsing and the tensor metadata fill, which copies them into buffers the
+ * attached metadata owns independently. */
+static gboolean stage_primary_outputs(NvInferEngine *e, const ProviderTensor *outputs,
+                                      int32_t count, ProviderTensor *host)
+{
+    if (e->primary_output_broken)
+        return FALSE;
+    size_t total = 0;
+    for (int32_t i = 0; i < count; i++) {
+        host[i] = outputs[i];
+        if (!outputs[i].device)
+            continue;
+        size_t bytes = output_bytes(&outputs[i]);
+        size_t padding = (64 - (total & 63)) & 63;
+        if (!bytes || total > SIZE_MAX - padding || bytes > SIZE_MAX - total - padding)
+            return FALSE;
+        total += padding + bytes;
+    }
+    if (!total)
+        return TRUE;
+    if (total > e->primary_output_cap) {
+        void *storage = NULL;
+        if (hipHostMalloc(&storage, total, hipHostMallocDefault) != hipSuccess)
+            return FALSE;
+        if (e->primary_output_host && hipHostFree(e->primary_output_host) != hipSuccess) {
+            (void)hipHostFree(storage);
+            e->primary_output_broken = TRUE;
+            return FALSE;
+        }
+        e->primary_output_host = storage;
+        e->primary_output_cap = total;
+    }
+    if (!e->primary_output_stream &&
+        hipStreamCreateWithFlags(&e->primary_output_stream, hipStreamNonBlocking) != hipSuccess)
+        return FALSE;
+    size_t offset = 0;
+    for (int32_t i = 0; i < count; i++) {
+        if (!outputs[i].device)
+            continue;
+        offset += (64 - (offset & 63)) & 63;
+        size_t bytes = output_bytes(&outputs[i]);
+        host[i].ptr = (uint8_t *)e->primary_output_host + offset;
+        host[i].device = 0;
+        e->primary_output_pending = TRUE;
+        if (hipMemcpyAsync((void *)host[i].ptr, outputs[i].ptr, bytes, hipMemcpyDeviceToHost,
+                           e->primary_output_stream) != hipSuccess)
+            goto failed;
+        offset += bytes;
+    }
+    if (hipStreamSynchronize(e->primary_output_stream) != hipSuccess)
+        goto failed;
+    e->primary_output_pending = FALSE;
+    return TRUE;
+failed:
+    /* A rejected copy or wait must not expose stale bytes. Drain any earlier
+     * copies before releasing provider outputs or permitting a clean retry. */
+    if (hipStreamSynchronize(e->primary_output_stream) == hipSuccess)
+        e->primary_output_pending = FALSE;
+    else
+        e->primary_output_broken = TRUE;
+    return FALSE;
 }
 
 static gboolean ensure_primary_input(NvInferEngine *e, size_t bytes)
@@ -3606,6 +3706,12 @@ static NvInferPrimaryResult infer_primary_chunk(NvInferEngine *e, NvDsBatchMeta 
     size_t bytes = sample_bytes * (size_t)configured;
     NvInferPrimaryResult result = NVINFER_PRIMARY_FAILED;
     gboolean preproc_done = FALSE;
+    if (e->primary_output_broken) {
+        /* The first failure named its stage; later buffers must not reach the
+         * element with an empty reason. */
+        nvinfer_engine_set_fail_reason(e, "primary output readback unconfirmed; context stopped");
+        return NVINFER_PRIMARY_FAILED;
+    }
     if (!ensure_primary_input(e, bytes)) {
         nvinfer_engine_set_fail_reason(e, stage);
         return NVINFER_PRIMARY_FAILED;
@@ -3615,6 +3721,7 @@ static NvInferPrimaryResult infer_primary_chunk(NvInferEngine *e, NvDsBatchMeta 
     gboolean *mapped = g_new0(gboolean, n);
     ProviderTensor *outs = NULL;
     ProviderTensor *selected = NULL;
+    ProviderTensor *host = NULL;
     int32_t n_out = 0;
     int32_t n_selected = 0;
     stage = "batch preprocessing";
@@ -3667,6 +3774,17 @@ static NvInferPrimaryResult infer_primary_chunk(NvInferEngine *e, NvDsBatchMeta 
             goto done;
         }
     }
+    host = g_try_new0(ProviderTensor, n_selected);
+    if (!host)
+        goto done;
+    /* Read back only what this configuration consumes on the host. A custom
+     * parser, the type-100 scan and tensor metadata host copies read every
+     * selected output; the built-in parsers read the first one only. */
+    int32_t n_staged = e->custom_parse_wanted || e->cfg.network_type == 100 ||
+                               (e->cfg.output_tensor_meta && !e->cfg.disable_output_host_copy)
+                           ? n_selected
+                           : MIN(n_selected, 1);
+    stage = "batch output processing";
     slot = 0;
     for (NvDsFrameMetaList *l = first; slot < n; l = l->next, slot++) {
         NvDsFrameMeta *fm = l->data;
@@ -3694,7 +3812,19 @@ static NvInferPrimaryResult infer_primary_chunk(NvInferEngine *e, NvDsBatchMeta 
             sample[i].ptr = (const uint8_t *)out->ptr + (size_t)slot * stride;
             sample[i].shape = shapes[i];
         }
+        /* Read back only this actual sample. Reusing the retained host region
+         * lets independent engines interleave downloads with CPU parsing, and
+         * never transfers padded rows from a fixed-capacity provider output. */
         if (sample_ok) {
+            stage = "sample output staging";
+            sample_ok = stage_primary_outputs(e, sample, n_staged, host);
+            /* Outputs left on the device keep their device view, so nothing
+             * can mistake an unstaged entry for host bytes. */
+            for (int32_t i = n_staged; i < n_selected; i++)
+                host[i] = sample[i];
+        }
+        if (sample_ok) {
+            stage = "batch output processing";
             *attached = TRUE;
             int fw = (int)surf->surfaceList[fm->batch_id].width;
             int fh = (int)surf->surfaceList[fm->batch_id].height;
@@ -3705,11 +3835,11 @@ static NvInferPrimaryResult infer_primary_chunk(NvInferEngine *e, NvDsBatchMeta 
             e->frame_w = fw;
             e->frame_h = fh;
             if (e->custom_parse_wanted)
-                parse_custom(e, sample, n_selected, fw, fh, fm, batch);
+                parse_custom(e, host, n_selected, fw, fh, fm, batch);
             else if (n_selected > 0 && sample[0].ptr) {
                 size_t nelem = 0;
                 void *hold = NULL;
-                const float *hp = nvinfer_host_output_floats(&sample[0], &nelem, &hold);
+                const float *hp = nvinfer_host_output_floats(&host[0], &nelem, &hold);
                 if (hp) {
                     if (e->cfg.network_type == 1)
                         parse_classifier(e, hp, nelem, fm, batch, fw, fh);
@@ -3718,8 +3848,11 @@ static NvInferPrimaryResult infer_primary_chunk(NvInferEngine *e, NvDsBatchMeta 
                 }
                 g_free(hold);
             }
-            attach_type100_detections(e, sample, n_selected, fm, batch);
-            sample_ok = attach_tensor_meta(e, sample, n_selected, C, H, W, batch, fm, NULL, TRUE);
+            attach_type100_detections(e, host, n_selected, fm, batch);
+            /* The device view still feeds the metadata's device copy; its
+             * host copy comes from the bytes staged above. */
+            sample_ok =
+                attach_tensor_meta(e, sample, host, n_selected, C, H, W, batch, fm, NULL, TRUE);
         }
         for (int32_t i = 0; i < n_selected; i++)
             g_free(shapes ? shapes[i] : NULL);
@@ -3742,9 +3875,14 @@ done:
     g_free(mapped);
     if (result != NVINFER_PRIMARY_SUCCEEDED && !e->fail_reason[0])
         nvinfer_engine_set_fail_reason(e, stage);
+    g_free(host);
     g_free(selected);
-    if (outs)
-        provider_outputs_release(e->ctx, outs);
+    if (outs) {
+        if (e->primary_output_pending)
+            e->primary_output_held = outs;
+        else
+            provider_outputs_release(e->ctx, outs);
+    }
     nvinfer_engine_bind_surface(e, NULL, 0);
     primary_timing_add(e, PRIMARY_RELEASE, &last);
     if (e->primary_timing) {
@@ -3801,9 +3939,16 @@ static NvInferPrimaryResult infer_primary_batch(NvInferEngine *e, NvDsBatchMeta 
         NvInferPrimaryResult result = infer_primary_chunk(e, batch, surf, first, n, &attached);
         /* Until some frame may own metadata from this call, any chunk failure
          * leaves the buffer untouched and the caller may retry it per frame.
-         * After that a retry would infer completed frames twice. */
-        if (result != NVINFER_PRIMARY_SUCCEEDED)
+         * After that a retry would infer completed frames twice. A context
+         * whose output readback is unconfirmed is stopped: pending device work
+         * may still own its outputs, so it never permits a retry. */
+        if (result != NVINFER_PRIMARY_SUCCEEDED) {
+#ifdef MAINSTREAM_HAVE_HIP
+            if (e->primary_output_broken)
+                return NVINFER_PRIMARY_FAILED;
+#endif
             return attached ? NVINFER_PRIMARY_FAILED : NVINFER_PRIMARY_UNSUPPORTED;
+        }
         for (guint i = 0; i < n; i++)
             first = first->next;
         done += n;
@@ -4019,8 +4164,8 @@ static gboolean infer_object_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
             g_free(hold);
         }
     }
-    gboolean meta_ok = attach_tensor_meta(e, selected, n_selected, (guint)C, (guint)H, (guint)W,
-                                          batch, frame, obj, FALSE);
+    gboolean meta_ok = attach_tensor_meta(e, selected, NULL, n_selected, (guint)C, (guint)H,
+                                          (guint)W, batch, frame, obj, FALSE);
     if (!meta_ok)
         GST_ERROR("nvinfer: output tensor metadata attachment failed for object");
     g_free(selected);
