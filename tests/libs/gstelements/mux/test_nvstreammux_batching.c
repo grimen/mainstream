@@ -174,7 +174,7 @@ static gboolean harness_start(Harness *h, guint n_in)
     return harness_start_pads(h, ids, n_in);
 }
 
-static void harness_stop(Harness *h)
+static void harness_clear(Harness *h)
 {
     GstBuffer *b;
     gate_open(&h->ctx);
@@ -183,7 +183,7 @@ static void harness_stop(Harness *h)
         gst_pad_set_active(h->push[i], FALSE);
         gst_object_unref(h->push[i]);
         if (h->sinks[i])
-            gst_object_unref(h->sinks[i]);
+            gst_element_release_request_pad(h->mux, h->sinks[i]);
     }
     gst_pad_set_active(h->recv, FALSE);
     gst_object_unref(h->recv);
@@ -193,6 +193,11 @@ static void harness_stop(Harness *h)
     g_async_queue_unref(h->ctx.q);
     g_mutex_clear(&h->ctx.lock);
     g_cond_clear(&h->ctx.cond);
+}
+
+static void harness_stop(Harness *h)
+{
+    harness_clear(h);
     gst_object_unref(h->mux);
 }
 
@@ -485,6 +490,46 @@ static void test_no_config_file_balances_gap_pads(void)
     harness_stop(&h);
 }
 
+static void test_no_config_rotates_when_sources_exceed_batch(void)
+{
+    Harness h;
+    const guint expected[3][2] = {{0, 1}, {2, 0}, {1, 2}};
+    memset(&h, 0, sizeof(h));
+    h.mux = gst_element_factory_make("nvstreammux", NULL);
+    g_object_set(h.mux, "batch-size", 2, "width", W, "height", H, "batched-push-timeout", 3000000,
+                 NULL);
+    CHECK(harness_start(&h, 3), "start rotating sources");
+    for (guint batch = 0; batch < 3; batch++) {
+        gate_close(&h.ctx);
+        for (guint src = 0; src < 3; src++)
+            CHECK(push_frame(&h, src), "queue continuously ready source");
+        CHECK(gate_wait_blocked(&h.ctx, 2000), "wait for rotating batch");
+        gate_open(&h.ctx);
+        GstBuffer *out = g_async_queue_timeout_pop(h.ctx.q, 2000 * 1000);
+        guint counts[MAX_IN];
+        CHECK(batch_counts(out, counts, NULL) == 2, "full rotating batch");
+        CHECK(counts[expected[batch][0]] == 1 && counts[expected[batch][1]] == 1,
+              "batch rotates past previously served sources");
+        if (out)
+            gst_buffer_unref(out);
+    }
+    harness_clear(&h);
+    Harness restarted = {.mux = h.mux};
+    CHECK(harness_start(&restarted, 3), "restart same mux element");
+    gate_close(&restarted.ctx);
+    for (guint src = 0; src < 3; src++)
+        CHECK(push_frame(&restarted, src), "queue source after restart");
+    CHECK(gate_wait_blocked(&restarted.ctx, 2000), "wait for restarted batch");
+    gate_open(&restarted.ctx);
+    GstBuffer *out = g_async_queue_timeout_pop(restarted.ctx.q, 2000 * 1000);
+    guint counts[MAX_IN];
+    CHECK(batch_counts(out, counts, NULL) == 2 && counts[0] == 1 && counts[1] == 1,
+          "restart resets balanced scheduling state");
+    if (out)
+        gst_buffer_unref(out);
+    harness_stop(&restarted);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -498,6 +543,7 @@ int main(int argc, char **argv)
     test_no_config_file_keeps_fifo();
     test_no_config_file_balances_queued_sources();
     test_no_config_file_balances_gap_pads();
+    test_no_config_rotates_when_sources_exceed_batch();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

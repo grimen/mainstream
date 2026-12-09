@@ -415,6 +415,50 @@ static void test_primary_batch_single_provider_run(void)
     nvinfer_engine_close(eng);
 }
 
+static void test_large_config_uses_safe_fallback(void)
+{
+    NvInferEngine *eng = open_tiny_batch(FALSE, 16);
+    if (!eng)
+        return;
+    NvBufSurfaceCreateParams params = {0};
+    params.width = 32;
+    params.height = 32;
+    params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *surf = NULL;
+    CHECK(NvBufSurfaceCreate(&surf, 16, &params) == 0 && surf,
+          "create large-config fallback surface");
+    if (surf) {
+        surf->numFilled = 16;
+        CHECK(NvBufSurfaceMemSet(surf, 0, 0, 128) == 0, "initialize fallback luma");
+        CHECK(NvBufSurfaceMemSet(surf, 0, 1, 128) == 0, "initialize fallback chroma");
+        NvDsBatchMeta *oversized = nvds_create_batch_meta(16);
+        for (guint i = 0; i < 16; i++) {
+            NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(oversized);
+            frame->batch_id = i;
+            frame->source_frame_width = 32;
+            frame->source_frame_height = 32;
+            nvds_add_frame_meta_to_batch(oversized, frame);
+        }
+        CHECK(!nvinfer_engine_infer_primary_batch(eng, oversized, surf),
+              "oversized mux batch uses per-frame fallback");
+        nvds_destroy_batch_meta(oversized);
+        NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+        frame->source_frame_width = 32;
+        frame->source_frame_height = 32;
+        nvds_add_frame_meta_to_batch(batch, frame);
+        nvinfer_engine_bind_surface(eng, surf, 0);
+        CHECK(nvinfer_engine_infer_frame(eng, NULL, frame, batch) == TRUE,
+              "large config completes per-frame inference");
+        nvinfer_engine_bind_surface(eng, NULL, 0);
+        nvds_destroy_batch_meta(batch);
+        NvBufSurfaceDestroy(surf);
+    }
+    nvinfer_engine_close(eng);
+}
+
 /* Host tensors still compile/run (offload_copy=1 fallback) via public provider.h. */
 static void test_provider_host_fallback(const char *onnx)
 {
@@ -573,6 +617,7 @@ int main(int argc, char **argv)
     test_engine_nv12_device_no_d2h();
     test_engine_surface_device_no_d2h();
     test_primary_batch_single_provider_run();
+    test_large_config_uses_safe_fallback();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

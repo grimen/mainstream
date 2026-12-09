@@ -194,6 +194,8 @@ struct _GstNvStreamMux {
     GstNvMuxParsedConfig cfg;
     guint rr_last_source;
     gboolean rr_have_last;
+    guint balanced_last_source;
+    gboolean balanced_have_last;
     GstVideoInfo out_info;
     gint64 first_us;
     gint64 first_audio_us;
@@ -318,6 +320,7 @@ static gboolean apply_config_file(GstNvStreamMux *mux)
     gst_nv_mux_config_clear(&mux->cfg);
     mux->policy_active = ok;
     mux->rr_have_last = FALSE;
+    mux->balanced_have_last = FALSE;
     if (ok) {
         mux->cfg = p;
         mux->batch_size = p.batch_size;
@@ -1291,8 +1294,21 @@ static GList *queue_take_balanced(GstNvStreamMux *mux, guint batch_size)
             g_ptr_array_add(pads, p);
     }
     g_ptr_array_sort(pads, cmp_mux_pad_index);
-    for (guint i = 0; i < pads->len; i++) {
-        GstNvMuxPad *p = g_ptr_array_index(pads, i);
+    guint start = 0;
+    if (mux->balanced_have_last) {
+        start = pads->len;
+        for (guint i = 0; i < pads->len; i++) {
+            GstNvMuxPad *p = g_ptr_array_index(pads, i);
+            if (p->index > mux->balanced_last_source) {
+                start = i;
+                break;
+            }
+        }
+        if (start == pads->len)
+            start = 0;
+    }
+    for (guint count = 0; count < pads->len; count++) {
+        GstNvMuxPad *p = g_ptr_array_index(pads, (start + count) % pads->len);
         GList *l = mux->pending->head;
         while (l) {
             GList *next = l->next;
@@ -1302,6 +1318,8 @@ static GList *queue_take_balanced(GstNvStreamMux *mux, guint batch_size)
                     goto done;
                 used += it->slots;
                 batch = g_list_append(batch, it);
+                mux->balanced_last_source = p->index;
+                mux->balanced_have_last = TRUE;
                 g_queue_delete_link(mux->pending, l);
                 break;
             }
@@ -2056,6 +2074,7 @@ static GstStateChangeReturn gst_nvstreammux_change_state(GstElement *element, Gs
         }
         g_mutex_lock(&mux->lock);
         mux->rr_have_last = FALSE;
+        mux->balanced_have_last = FALSE;
         mux->stop = FALSE;
         mux->flushing = FALSE;
         mux->all_eos_sent = FALSE;

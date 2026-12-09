@@ -2729,7 +2729,10 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     /* Tensor metadata is consumed one ROI at a time, so the provider must
      * compile the matching per-unit input shape. A rank-5 ONNX input such as
      * input_rgb[batch,3,32,224,224] must not be rewritten to 640x640. */
-    B = e->cfg.input_tensor_meta ? 1 : (e->cfg.batch_size > 0 ? (int)e->cfg.batch_size : 1);
+    B = e->cfg.input_tensor_meta
+            ? 1
+            : (e->cfg.batch_size > 8 ? 4 : (e->cfg.batch_size > 0 ? (int)e->cfg.batch_size : 1));
+    e->cfg.batch_size = (guint)B;
     int64_t onnx_dims[8];
     int onnx_rank = 0;
     int sequence_input = 0;
@@ -2758,7 +2761,7 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     else if (model && infer_hw_unset && !e->cfg.input_tensor_meta &&
              onnx_first_input_dims(model, onnx_dims, &onnx_rank) && onnx_rank == 4 &&
              onnx_dims[0] > 0 && onnx_dims[1] > 0 && onnx_dims[2] > 0 && onnx_dims[3] > 0) {
-        B = (int)onnx_dims[0];
+        B = (int)onnx_dims[0] > 8 ? 4 : (int)onnx_dims[0];
         C = (int)onnx_dims[1];
         H = (int)onnx_dims[2];
         W = (int)onnx_dims[3];
@@ -2813,10 +2816,10 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     if (model) {
         ProviderConfig pc;
         nvinfer_cfg_to_provider(&e->cfg, &pc);
-        /* run_preprocessed binds one frame. The config batch is the compiled
-         * program; the provider pads that single frame up to it. */
+        /* run_preprocessed binds one frame. Cap the compiled program at the
+         * verified MIGraphX capacity and let larger mux batches fall back. */
         pc.batch_mode = 1;
-        pc.batch_fixed = B > 0 ? B : 1;
+        pc.batch_fixed = B > 8 ? 4 : (B > 0 ? B : 1);
         /* mainstream change (#460): YOLOv3 frame boxes are float32 constants
          * compared with net_to_frame outside the network. network-mode=2
          * would quantize that twin. Compile this parser's graph in FP32. */
@@ -3437,6 +3440,8 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
 gboolean nvinfer_engine_primary_batch_supported(NvInferEngine *e, NvBufSurface *surf)
 {
     if (!e || !e->ctx || !e->prog || !surf || surf->memType != NVBUF_MEM_CUDA_DEVICE)
+        return FALSE;
+    if (e->cfg.batch_size > 8)
         return FALSE;
     if (e->cfg.process_mode != 1 || e->cfg.input_tensor_meta || e->bound_tensor ||
         e->bound_seq > 0 || nvinfer_plugin_loaded(e->plugin) || e->custom_seg_wanted || e->custom_mask_wanted ||
