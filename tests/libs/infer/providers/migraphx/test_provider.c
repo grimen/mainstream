@@ -28,6 +28,16 @@
 #define A4_MGX_HEADER "docs/research/inference/migraphx.h"
 #endif
 
+static const char *watched_model;
+static unsigned model_reads;
+FILE *__real_fopen(const char *path, const char *mode);
+FILE *__wrap_fopen(const char *path, const char *mode)
+{
+    if (watched_model && mode[0] == 'r' && strcmp(path, watched_model) == 0)
+        model_reads++;
+    return __real_fopen(path, mode);
+}
+
 static int g_parse_calls, g_compile_calls, g_load_calls, g_save_calls, g_run_calls;
 static int g_parse_fail, g_compile_fail, g_save_fail;
 static int g_compile_fail_unless_fp16;
@@ -180,6 +190,30 @@ static int write_bytes(const char *path, const char *s)
     return 0;
 }
 
+static int copy_file(const char *src, const char *dst)
+{
+    FILE *in = fopen(src, "rb");
+    FILE *out = fopen(dst, "wb");
+    if (!in || !out) {
+        if (in)
+            fclose(in);
+        if (out)
+            fclose(out);
+        return -1;
+    }
+    char buf[4096];
+    size_t n;
+    int rc = 0;
+    while ((n = fread(buf, 1, sizeof buf, in)) != 0)
+        if (fwrite(buf, 1, n, out) != n) {
+            rc = -1;
+            break;
+        }
+    if (fclose(in) != 0 || fclose(out) != 0)
+        rc = -1;
+    return rc;
+}
+
 static int count_mxr(const char *dir)
 {
     DIR *d = opendir(dir);
@@ -325,6 +359,27 @@ static void test_lifecycle_and_cache(const char *model, const char *model2, cons
     CHECK(provider_destroy(NULL) == NV_PROV_ERR_BAD_ARG, "null destroy");
 }
 
+static void test_content_replacement(const char *cache)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/replaced.onnx", cache);
+    CHECK(write_bytes(path, "first-model-content") == 0, "write replaceable model");
+    ProviderConfig cfg = base_cfg(path, cache);
+    ProviderCtx *ctx = NULL;
+    CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx) == NV_PROV_OK, "replacement create");
+    int64_t shape[3] = {3, 8, 8};
+    ProviderProgram *p = NULL;
+    CHECK(provider_program_get(ctx, shape, 3, 1, &p) == NV_PROV_OK, "replacement first get");
+    char first_key[256];
+    snprintf(first_key, sizeof first_key, "%s", g_last_save_path);
+    CHECK(write_bytes(path, "second-model-content") == 0, "replace model content");
+    CHECK(provider_program_get(ctx, shape, 3, 1, &p) == NV_PROV_OK,
+          "replacement cold get with identical shape and batch");
+    CHECK(strcmp(first_key, g_last_save_path) != 0,
+          "cold resolution validates replaced model content");
+    CHECK(provider_destroy(ctx) == NV_PROV_OK, "replacement destroy");
+}
+
 static void test_run_host_device_two_input(const char *model, const char *cache)
 {
     ProviderConfig cfg = base_cfg(model, cache);
@@ -384,8 +439,16 @@ static void test_run_host_device_two_input(const char *model, const char *cache)
     CHECK(g_last_ptr[0] == (void *)(uintptr_t)0x1000, "device ptr forwarded");
     CHECK(g_compile_calls == compile_host + 1, "device compile on miss");
     CHECK(g_last_offload_copy == 0, "device compile offload_copy=0");
+    CHECK(outD && n_out == 1 && strcmp(outD[0].name, "C") == 0,
+          "successful output-name recovery returns the real ONNX name");
+    CHECK(model_reads > 0, "file observer sees cold model reads");
+    unsigned reads_warm = model_reads;
     CHECK(provider_run(a, pa, &dev, 1, &outD, &n_out) == NV_PROV_OK, "device run hit");
     CHECK(g_compile_calls == compile_host + 1, "device in-memory hit");
+    CHECK(model_reads == reads_warm,
+          "warmed device run performs no model-file reads for identity or output names");
+    CHECK(outD && n_out == 1 && strcmp(outD[0].name, "C") == 0,
+          "cached output name remains valid after the warmed run");
     CHECK(strstr(g_last_save_path, "oc0") != NULL, "device cache key includes oc0");
 
     /* Second run without release replaces the view (header: valid until next run). */
@@ -456,22 +519,19 @@ static void test_fp16_host_padding_and_strides(const char *model, const char *ca
     float pixels[12];
     for (int i = 0; i < 12; i++)
         pixels[i] = (float)(i + 1);
-    ProviderTensor in = {
-        .name = "A", .ptr = pixels, .shape = dims, .shape_len = 4, .device = 0};
+    ProviderTensor in = {.name = "A", .ptr = pixels, .shape = dims, .shape_len = 4, .device = 0};
     g_expected_host_prefix = pixels;
     g_expected_host_count = 12;
     g_host_prefix_matches = 0;
     ProviderTensor *out = NULL;
     int32_t n_out = 0;
-    CHECK(provider_run(ctx, p, &in, 1, &out, &n_out) == NV_PROV_OK,
-          "FP16 host padded run");
+    CHECK(provider_run(ctx, p, &in, 1, &out, &n_out) == NV_PROV_OK, "FP16 host padded run");
     CHECK(g_last_batch[0] == 2 && g_host_prefix_matches,
           "all float32 input values survive FP16 fixed-batch padding");
     CHECK(out && out[0].ptr, "FP16 padded output view exists");
     if (out && out[0].ptr) {
         const float *values = out[0].ptr;
-        CHECK(values[0] == 1.f && values[11] == 12.f && values[12] == 0.f &&
-                  values[23] == 0.f,
+        CHECK(values[0] == 1.f && values[11] == 12.f && values[12] == 0.f && values[23] == 0.f,
               "FP16 host output view retains float32 input and zero padding");
     }
     g_expected_host_prefix = NULL;
@@ -598,8 +658,11 @@ int main(void)
     snprintf(model2, sizeof model2, "%s/other.onnx", tdir);
     snprintf(cache, sizeof cache, "%s/cache", tdir);
     CHECK(mkdir(cache, 0755) == 0, "mkdir cache");
-    CHECK(write_bytes(model, "fake-onnx-bytes") == 0, "write model");
-    CHECK(write_bytes(model2, "fake-onnx-bytes") == 0, "write alias model");
+    CHECK(copy_file(A4_REPO_ROOT "/tests/models/tiny_add.onnx", model) == 0,
+          "copy valid model fixture");
+    CHECK(copy_file(A4_REPO_ROOT "/tests/models/tiny_add.onnx", model2) == 0,
+          "copy valid alias fixture");
+    watched_model = model;
 
     mgx_set_api(&mock);
     char cache_err[256];
@@ -608,6 +671,7 @@ int main(void)
 
     test_dlsym_names();
     test_lifecycle_and_cache(model, model2, cache);
+    test_content_replacement(cache);
     test_run_host_device_two_input(model, cache);
     test_pad_at_run(model, cache);
     test_fp16_host_padding_and_strides(model, cache);

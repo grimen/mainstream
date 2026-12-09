@@ -31,6 +31,14 @@
 #ifndef NVMOT_IOU_SO
 #define NVMOT_IOU_SO ""
 #endif
+#ifndef NVMOT_MASKTRACKER_SO
+#define NVMOT_MASKTRACKER_SO ""
+#endif
+#ifndef NVMOT_MASK_CONSUMER_SO
+#define NVMOT_MASK_CONSUMER_SO ""
+#endif
+
+uint64_t nvtracker_mask_alloc_bytes(void);
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -380,6 +388,7 @@ static void test_ll_lib_file_dlopen_iou(void)
     if (!e)
         return;
     g_object_set(e, "ll-lib-file", NVMOT_IOU_SO, "tracker-width", 64, "tracker-height", 64, NULL);
+    uint64_t mask_bytes = nvtracker_mask_alloc_bytes();
     GstBuffer *in = alloc_frame(GST_VIDEO_FORMAT_RGBA, 64, 64, 0);
     attach_obj(in, 0, 10.f, 10.f, 12.f, 12.f);
     GstBuffer *out = push_frame(e, in, "RGBA", 64, 64);
@@ -390,6 +399,60 @@ static void test_ll_lib_file_dlopen_iou(void)
         NvDsObjectMeta *o2 = frame && frame->obj_meta_list ? frame->obj_meta_list->data : NULL;
         CHECK(o2 != NULL, "dlopen iou object present");
         CHECK(o2->object_id != UNTRACKED_OBJECT_ID, "ll-lib-file iou assigned object_id");
+        gst_buffer_unref(out);
+    }
+    CHECK(nvtracker_mask_alloc_bytes() == mask_bytes, "IOU allocates no mask storage");
+    gst_object_unref(e);
+}
+
+static void test_masktracker_allocates_mask_slots(void)
+{
+    if (!NVMOT_MASKTRACKER_SO[0])
+        return;
+    GstElement *e = make_tr();
+    if (!e)
+        return;
+    g_object_set(e, "ll-lib-file", NVMOT_MASKTRACKER_SO, "tracker-width", 64, "tracker-height", 64,
+                 NULL);
+    uint64_t mask_bytes = nvtracker_mask_alloc_bytes();
+    GstBuffer *in = alloc_frame(GST_VIDEO_FORMAT_RGBA, 64, 64, 0);
+    attach_obj(in, 0, 10.f, 10.f, 12.f, 12.f);
+    GstBuffer *out = push_frame(e, in, "RGBA", 64, 64);
+    CHECK(out != NULL, "MaskTracker output frame");
+    if (out)
+        gst_buffer_unref(out);
+    CHECK(nvtracker_mask_alloc_bytes() > mask_bytes,
+          "MaskTracker receives mask-capable output slots");
+    gst_object_unref(e);
+}
+
+static void test_mask_consumer_receives_usable_slots(void)
+{
+    if (!NVMOT_MASK_CONSUMER_SO[0])
+        return;
+    GstElement *e = make_tr();
+    if (!e)
+        return;
+    g_object_set(e, "ll-lib-file", NVMOT_MASK_CONSUMER_SO, "tracker-width", 64, "tracker-height",
+                 64, NULL);
+    GstBuffer *in = alloc_frame(GST_VIDEO_FORMAT_RGBA, 64, 64, 0);
+    attach_obj(in, 0, 10.f, 10.f, 12.f, 12.f);
+    GstBuffer *out = push_frame(e, in, "RGBA", 64, 64);
+    CHECK(out != NULL, "mask consumer output frame");
+    if (out) {
+        NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(out);
+        NvDsFrameMeta *frame =
+            batch && batch->frame_meta_list ? batch->frame_meta_list->data : NULL;
+        NvDsObjectMeta *obj = frame && frame->obj_meta_list ? frame->obj_meta_list->data : NULL;
+        CHECK(obj != NULL, "mask consumer object");
+        if (obj) {
+            CHECK(obj->mask_params.width == 2 && obj->mask_params.height == 2,
+                  "consumer writes mask dimensions");
+            CHECK(obj->mask_params.size == 4 * sizeof(float), "consumer mask byte size");
+            CHECK(obj->mask_params.data != NULL && obj->mask_params.data[0] == 1.f &&
+                      obj->mask_params.data[3] == 4.f,
+                  "consumer mask values reach object metadata");
+        }
         gst_buffer_unref(out);
     }
     gst_object_unref(e);
@@ -624,6 +687,8 @@ int main(int argc, char **argv)
     test_untracked_when_class_filtered();
     test_missing_ll_lib_uses_builtin_tracker();
     test_ll_lib_file_dlopen_iou();
+    test_masktracker_allocates_mask_slots();
+    test_mask_consumer_receives_usable_slots();
     test_subbatch_static_contract();
     test_subbatch_dynamic_reload_contract();
     test_default_sequence_stays_stable();

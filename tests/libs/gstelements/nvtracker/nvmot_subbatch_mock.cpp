@@ -78,11 +78,21 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *in, NvMOTTra
             return NvMOTStatus_Error;
         for (uint32_t j = 0; j < list.numFilled; ++j) {
             auto &o = list.list[j];
+            NvMOTMask mask = o.mask;
             o = {};
+            o.mask = mask;
             o.associatedObjectIn = &f.objectsIn.list[j];
             o.bbox = o.associatedObjectIn->bbox;
             o.trackingId = c->id * 100 + f.seq_index + c->updates * 10000;
             o.confidence = 1.0f;
+#ifdef NVMOT_MOCK_CONSUME_MASK
+            if (!o.mask.data || o.mask.allocatedSize < 4)
+                return NvMOTStatus_Error;
+            for (uint32_t k = 0; k < 4; ++k)
+                o.mask.data[k] = (float)(k + 1);
+            o.mask.width = 2;
+            o.mask.height = 2;
+#endif
         }
     }
     return NvMOTStatus_OK;

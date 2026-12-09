@@ -40,6 +40,13 @@
 #define DEFAULT_TRACK_ID_RESET_MODE 1 /* TrackingIdResetMode_NewIdAfterStreamReset */
 #define TRACK_ID_RESET_MODE_MAX 3
 
+static guint64 g_mask_alloc_bytes;
+
+extern "C" uint64_t nvtracker_mask_alloc_bytes(void)
+{
+    return __atomic_load_n(&g_mask_alloc_bytes, __ATOMIC_RELAXED);
+}
+
 #define FORMATS "I420, NV12, RGBA"
 
 static GstStaticPadTemplate sink_tmpl = GST_STATIC_PAD_TEMPLATE(
@@ -123,6 +130,7 @@ struct _GstNvTracker {
     MotApi api;
     NvMOTContextHandle ctx;
     uint32_t max_targets;
+    gboolean mask_output_required;
     std::vector<SubBatch> *batches;
     /* Default-context slots also need tenure-stable sequence indices. */
     std::vector<guint> *default_sources;
@@ -328,6 +336,7 @@ static gboolean mot_open(GstNvTracker *self)
 {
     mot_close(self);
     self->dummy = FALSE;
+    self->mask_output_required = FALSE;
     if (!parse_sub_batches(self->sub_batches, self->batches, &self->dynamic_sub_batches)) {
         GST_WARNING_OBJECT(self, "invalid sub-batches; processing without sub-batches");
         self->batches->clear();
@@ -359,6 +368,11 @@ static gboolean mot_open(GstNvTracker *self)
         }
         if (!self->api.Init)
             mot_api_builtin(&self->api);
+        if (self->ll_handle) {
+            gchar *tracker_name = g_path_get_basename(self->ll_lib_file);
+            self->mask_output_required = strcmp(tracker_name, "libnvds_nvmot_iou.so") != 0;
+            g_free(tracker_name);
+        }
     }
     else {
         mot_api_builtin(&self->api);
@@ -791,6 +805,7 @@ static void prepare_mask_slots(std::vector<NvMOTTrackedObj> *outs, std::vector<f
     if (!outs || !storage || elems == 0 || outs->empty())
         return;
     storage->assign((size_t)outs->size() * elems, 0.f);
+    __atomic_fetch_add(&g_mask_alloc_bytes, storage->size() * sizeof(float), __ATOMIC_RELAXED);
     for (size_t i = 0; i < outs->size(); i++) {
         NvMOTMask &mask = (*outs)[i].mask;
         mask.data = storage->data() + i * elems;
@@ -955,9 +970,10 @@ static void process_group(GstNvTracker *self, const std::vector<NvDsFrameMeta *>
         }
 
         outs[f].resize(cap);
-        prepare_mask_slots(&outs[f], &mask_storage[f],
-                           self->tracker_width ? self->tracker_width : fw,
-                           self->tracker_height ? self->tracker_height : fh);
+        if (self->mask_output_required)
+            prepare_mask_slots(&outs[f], &mask_storage[f],
+                               self->tracker_width ? self->tracker_width : fw,
+                               self->tracker_height ? self->tracker_height : fh);
         mot_frames[f] = {};
         mot_frames[f].streamID = fm->source_id;
         mot_frames[f].seq_index = seq_indices[f];

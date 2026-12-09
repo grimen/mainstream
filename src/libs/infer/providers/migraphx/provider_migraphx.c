@@ -850,6 +850,9 @@ typedef struct Prog {
     int offload_copy;
     int32_t shape_len;
     int64_t shape[8];
+    struct Prog *device_variant;
+    char output_names[8][64];
+    uint32_t output_names_valid;
     struct Prog *next;
 } Prog;
 
@@ -1410,11 +1413,21 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
     if (!use_oc0 && g_api == &g_real_api && bind_hip() == 0)
         use_oc0 = 1;
     if (use_oc0) {
-        ProviderProgram *dp = NULL;
-        ProviderStatus gst = program_get_oc(c, cshape, clen, cbatch, 0, &dp);
-        if (gst != NV_PROV_OK || !dp)
-            return gst != NV_PROV_OK ? gst : NV_PROV_ERR_COMPILE;
-        p = (Prog *)dp;
+        pthread_mutex_lock(&c->lock);
+        Prog *device_variant = p->device_variant;
+        pthread_mutex_unlock(&c->lock);
+        if (!device_variant) {
+            ProviderProgram *dp = NULL;
+            ProviderStatus gst = program_get_oc(c, cshape, clen, cbatch, 0, &dp);
+            if (gst != NV_PROV_OK || !dp)
+                return gst != NV_PROV_OK ? gst : NV_PROV_ERR_COMPILE;
+            pthread_mutex_lock(&c->lock);
+            if (!p->device_variant)
+                p->device_variant = (Prog *)dp;
+            device_variant = p->device_variant;
+            pthread_mutex_unlock(&c->lock);
+        }
+        p = device_variant;
     }
 
     int want_batch = p->batch;
@@ -1537,19 +1550,27 @@ ProviderStatus provider_run(ProviderCtx *c, ProviderProgram *prog, const Provide
                 c->out.strides[i][d] = tmp[i].strides[d];
         }
         const char *chosen = tmp[i].name ? tmp[i].name : "output";
-        int synthetic = 0;
-        char recovered[64];
-        if (i == 0)
-            synthetic = strcmp(chosen, "output") == 0;
-        else {
-            char placeholder[32];
-            snprintf(placeholder, sizeof placeholder, "output%d", i);
-            synthetic = strcmp(chosen, placeholder) == 0;
+        if (p->output_names_valid & (1u << i)) {
+            chosen = p->output_names[i];
         }
-        if (synthetic && c->cfg.model_path &&
-            onnx_graph_output_name(c->cfg.model_path, i, recovered, sizeof recovered))
-            chosen = recovered;
-        snprintf(c->out.names[i], sizeof c->out.names[i], "%s", chosen);
+        else {
+            int synthetic = 0;
+            char recovered[64];
+            if (i == 0)
+                synthetic = strcmp(chosen, "output") == 0;
+            else {
+                char placeholder[32];
+                snprintf(placeholder, sizeof placeholder, "output%d", i);
+                synthetic = strcmp(chosen, placeholder) == 0;
+            }
+            if (synthetic && c->cfg.model_path) {
+                if (onnx_graph_output_name(c->cfg.model_path, i, recovered, sizeof recovered))
+                    chosen = recovered;
+            }
+            snprintf(p->output_names[i], sizeof p->output_names[i], "%s", chosen);
+            p->output_names_valid |= 1u << i;
+        }
+        snprintf(c->out.names[i], sizeof c->out.names[i], "%s", p->output_names[i]);
         c->out.views[i] = tmp[i];
         c->out.views[i].name = c->out.names[i];
         c->out.views[i].shape = c->out.shapes[i];
