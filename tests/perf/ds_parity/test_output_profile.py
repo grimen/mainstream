@@ -36,6 +36,9 @@ class OutputProfileTests(unittest.TestCase):
                 f"-I{repo / 'src/libs/infer/providers'}",
                 f"-I{repo / 'src/libs/infer/providers/migraphx'}",
                 f"-I{repo / 'src/libs/roi_gather'}",
+                # nvinfer_custom_parser.cpp includes the YOLO GPU decode ABI
+                # header, as src/libs/gstelements/nvinfer/CMakeLists.txt does.
+                f"-I{repo / 'tools/yolo_deepstream/deepstream_yolo/nvdsinfer_custom_impl_Yolo'}",
             ]
             common = [
                 "-O2",
