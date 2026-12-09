@@ -12,6 +12,7 @@
 
 #include "gstnvvideoconvert.h"
 #include "convert.h"
+#include "../../surface/nvbufsurface_priv.h"
 
 #include <string.h>
 #include <unistd.h>
@@ -46,6 +47,9 @@ struct _GstNvVideoConvert {
     gboolean in_dmabuf_caps;
     gboolean in_dmabuf_linear;
     GstNvHipScratch *hip_scratch;
+    GstNvConvertVaCache *va_cache;
+    NvBufSurface *output_surfaces[8];
+    guint output_surface_count;
 };
 
 static guint64 g_va_direct_imports;
@@ -262,6 +266,11 @@ static void gst_nvvideoconvert_finalize(GObject *obj)
     g_free(self->dest_crop);
     gst_nv_hip_scratch_free(self->hip_scratch);
     self->hip_scratch = NULL;
+    gst_nv_convert_va_cache_free(self->va_cache);
+    self->va_cache = NULL;
+    for (guint i = 0; i < self->output_surface_count; i++)
+        NvBufSurfaceDestroy(self->output_surfaces[i]);
+    self->output_surface_count = 0;
     G_OBJECT_CLASS(gst_nvvideoconvert_parent_class)->finalize(obj);
 }
 
@@ -567,11 +576,71 @@ static GstFlowReturn gst_nvvideoconvert_finish_device_output(GstNvVideoConvert *
             NvBufSurfaceDestroy(out_s);
             return GST_FLOW_ERROR;
         }
+        gst_nv_convert_attach_surface_memory(memory, out_s);
     }
     gst_nv_convert_attach_surface(outbuf, out_s);
     gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(outbuf),
                               g_quark_from_static_string("nvbufsurface-host-copy"), NULL, NULL);
     return GST_FLOW_OK;
+}
+
+static gboolean gst_nvvideoconvert_output_matches(GstNvVideoConvert *self,
+                                                  const NvBufSurface *surface, guint batch,
+                                                  const NvBufSurface *input)
+{
+    NvBufSurfaceColorFormat format = nv_fmt_from_gst(GST_VIDEO_INFO_FORMAT(&self->out_info));
+    return surface && surface != input && surface->surfaceList && surface->batchSize >= batch &&
+           surface->gpuId == self->gpu_id && surface->memType == NVBUF_MEM_CUDA_DEVICE &&
+           surface->surfaceList[0].width == (guint)GST_VIDEO_INFO_WIDTH(&self->out_info) &&
+           surface->surfaceList[0].height == (guint)GST_VIDEO_INFO_HEIGHT(&self->out_info) &&
+           surface->surfaceList[0].colorFormat == format;
+}
+
+static gboolean gst_nvvideoconvert_output_is_pooled(GstNvVideoConvert *self,
+                                                    const NvBufSurface *surface)
+{
+    for (guint i = 0; i < self->output_surface_count; i++)
+        if (self->output_surfaces[i] == surface)
+            return TRUE;
+    return FALSE;
+}
+
+static NvBufSurface *gst_nvvideoconvert_reuse_device_output(GstNvVideoConvert *self,
+                                                            GstBuffer *outbuf, guint batch,
+                                                            const NvBufSurface *input)
+{
+    NvBufSurface *surface = gst_nv_convert_peek_surface(outbuf);
+    if (gst_nvvideoconvert_output_matches(self, surface, batch, input)) {
+        NvBufBatch *b = nvbuf_batch_from_pub(surface);
+        if (b && (b->refs == 1 || (b->refs == 2 &&
+                                   gst_nvvideoconvert_output_is_pooled(self, surface)))) {
+            if (nvbuf_surface_ref_internal(surface) != 0)
+                return NULL;
+            surface->numFilled = batch;
+            return surface;
+        }
+    }
+    for (guint i = 0; i < self->output_surface_count; i++) {
+        surface = self->output_surfaces[i];
+        NvBufBatch *b = nvbuf_batch_from_pub(surface);
+        if (b && b->refs == 1 && gst_nvvideoconvert_output_matches(self, surface, batch, input)) {
+            if (nvbuf_surface_ref_internal(surface) != 0)
+                return NULL;
+            surface->numFilled = batch;
+            return surface;
+        }
+    }
+    return NULL;
+}
+
+static void gst_nvvideoconvert_register_device_output(GstNvVideoConvert *self,
+                                                      NvBufSurface *surface)
+{
+    if (self->output_surface_count >= G_N_ELEMENTS(self->output_surfaces) ||
+        gst_nvvideoconvert_output_is_pooled(self, surface))
+        return;
+    if (nvbuf_surface_ref_internal(surface) == 0)
+        self->output_surfaces[self->output_surface_count++] = surface;
 }
 
 static GstFlowReturn gst_nvvideoconvert_upload_device_output(GstNvVideoConvert *self,
@@ -587,7 +656,10 @@ static GstFlowReturn gst_nvvideoconvert_upload_device_output(GstNvVideoConvert *
     p.colorFormat = nv_fmt_from_gst(GST_VIDEO_INFO_FORMAT(&self->out_info));
     if (p.colorFormat == NVBUF_COLOR_FORMAT_INVALID)
         return GST_FLOW_ERROR;
-    if (NvBufSurfaceCreate(&out_s, 1, &p) != 0) {
+    out_s = gst_nvvideoconvert_reuse_device_output(self, outbuf, 1, NULL);
+    gboolean reused = out_s != NULL;
+    gboolean attached = reused && gst_nv_convert_peek_surface(outbuf) == out_s;
+    if (!out_s && NvBufSurfaceCreate(&out_s, 1, &p) != 0) {
         /* CPU CI can explicitly opt into a host-backed NVMM alias. Keep the
          * device allocation as the first choice when AMD hardware exists. */
         if (self->out_dmabuf_caps || g_strcmp0(g_getenv("MAINSTREAM_CPU_NVMM_ALIAS"), "1") != 0)
@@ -601,7 +673,12 @@ static GstFlowReturn gst_nvvideoconvert_upload_device_output(GstNvVideoConvert *
         return GST_FLOW_ERROR;
     }
     out_s->numFilled = 1;
-    return gst_nvvideoconvert_finish_device_output(self, outbuf, out_s);
+    GstFlowReturn flow = gst_nvvideoconvert_finish_device_output(self, outbuf, out_s);
+    if (!reused && flow == GST_FLOW_OK && out_s->memType == NVBUF_MEM_CUDA_DEVICE)
+        gst_nvvideoconvert_register_device_output(self, out_s);
+    if (attached && flow == GST_FLOW_OK)
+        NvBufSurfaceDestroy(out_s);
+    return flow;
 }
 
 static GstFlowReturn gst_nvvideoconvert_transform_device(GstNvVideoConvert *self,
@@ -617,8 +694,12 @@ static GstFlowReturn gst_nvvideoconvert_transform_device(GstNvVideoConvert *self
     p.layout = NVBUF_LAYOUT_PITCH;
     p.memType = NVBUF_MEM_CUDA_DEVICE;
     p.colorFormat = nv_fmt_from_gst(GST_VIDEO_INFO_FORMAT(&self->out_info));
-    if (p.colorFormat == NVBUF_COLOR_FORMAT_INVALID ||
-        NvBufSurfaceCreate(&out_s, in_s->batchSize, &p) != 0)
+    if (p.colorFormat == NVBUF_COLOR_FORMAT_INVALID)
+        return GST_FLOW_ERROR;
+    out_s = gst_nvvideoconvert_reuse_device_output(self, outbuf, in_s->batchSize, in_s);
+    gboolean reused = out_s != NULL;
+    gboolean attached = reused && gst_nv_convert_peek_surface(outbuf) == out_s;
+    if (!out_s && NvBufSurfaceCreate(&out_s, in_s->batchSize, &p) != 0)
         return GST_FLOW_ERROR;
     /* A distinct destination also makes flips safe when BaseTransform
      * supplies the same GstBuffer for input and output. Attach only after
@@ -640,7 +721,12 @@ static GstFlowReturn gst_nvvideoconvert_transform_device(GstNvVideoConvert *self
         NvBufSurfaceDestroy(out_s);
         return ok ? GST_FLOW_OK : GST_FLOW_ERROR;
     }
-    return gst_nvvideoconvert_finish_device_output(self, outbuf, out_s);
+    GstFlowReturn flow = gst_nvvideoconvert_finish_device_output(self, outbuf, out_s);
+    if (!reused && flow == GST_FLOW_OK)
+        gst_nvvideoconvert_register_device_output(self, out_s);
+    if (attached && flow == GST_FLOW_OK)
+        NvBufSurfaceDestroy(out_s);
+    return flow;
 }
 
 /* Import a linear, single-fd DMABuf when the producer did not attach our
@@ -710,7 +796,8 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
     if (va_locked)
         g_mutex_lock(&g_va_hip_lock);
     if (!in_s && self->in_va_caps && self->out_device_caps) {
-        va_imported = gst_nv_convert_import_va_buffer(inbuf, &self->in_info, self->gpu_id);
+        va_imported = gst_nv_convert_import_va_buffer(self->va_cache, inbuf, &self->in_info,
+                                                      self->gpu_id);
         if (!va_imported && g_strcmp0(g_getenv("MAINSTREAM_545_HARDWARE"), "1") == 0) {
             g_mutex_unlock(&g_va_hip_lock);
             return GST_FLOW_ERROR;
@@ -979,6 +1066,7 @@ static void gst_nvvideoconvert_init(GstNvVideoConvert *self)
     gst_video_info_init(&self->in_info);
     gst_video_info_init(&self->out_info);
     self->hip_scratch = gst_nv_hip_scratch_new();
+    self->va_cache = gst_nv_convert_va_cache_new();
 }
 
 gboolean gst_nvvideoconvert_register(GstPlugin *plugin)

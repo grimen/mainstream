@@ -1318,6 +1318,31 @@ static void check_dma_sink_handoff(GstElement *sink, GstBuffer *buffer, GstPad *
         gst_buffer_n_memory(buffer) == 1 && gst_is_dmabuf_memory(gst_buffer_peek_memory(buffer, 0));
 }
 
+typedef struct {
+    guint seen;
+    guint64 checksum;
+    gboolean varies;
+} RawSinkCheck;
+
+static void check_raw_sink_handoff(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                                   gpointer user_data)
+{
+    (void)sink;
+    (void)pad;
+    RawSinkCheck *check = user_data;
+    GstMapInfo map = GST_MAP_INFO_INIT;
+    if (!gst_buffer_map(buffer, &map, GST_MAP_READ))
+        return;
+    guint64 checksum = 0;
+    for (gsize i = 0; i < map.size; i += 97)
+        checksum = checksum * 131 + map.data[i];
+    gst_buffer_unmap(buffer, &map);
+    if (check->seen && checksum != check->checksum)
+        check->varies = TRUE;
+    check->checksum = checksum;
+    check->seen++;
+}
+
 /* VA decoder output should reach VPP without a host→HIP→host round trip. */
 static void test_va_decoder_to_converter(void)
 {
@@ -1335,10 +1360,11 @@ static void test_va_decoder_to_converter(void)
     for (guint i = 0; i < G_N_ELEMENTS(memory_caps); i++) {
         GError *error = NULL;
         gchar *pipeline =
-            g_strdup_printf("videotestsrc num-buffers=10 pattern=black ! "
+            g_strdup_printf("videotestsrc num-buffers=10 pattern=ball ! "
                             "video/x-raw,format=NV12,width=320,height=240,framerate=30/1 ! "
                             "vah264enc ! h264parse ! vah264dec ! %s ! nvvideoconvert ! "
-                            "video/x-raw,format=RGBA,width=160,height=120 ! fakesink sync=false",
+                            "video/x-raw,format=RGBA,width=160,height=120 ! "
+                            "fakesink name=raw_sink signal-handoffs=true sync=false",
                             memory_caps[i]);
         GstElement *pipe = gst_parse_launch(pipeline, &error);
         g_free(pipeline);
@@ -1348,6 +1374,13 @@ static void test_va_decoder_to_converter(void)
                 gst_object_unref(pipe);
             g_clear_error(&error);
             continue;
+        }
+        RawSinkCheck raw_check = {0};
+        GstElement *raw_sink = gst_bin_get_by_name(GST_BIN(pipe), "raw_sink");
+        CHECK(raw_sink != NULL, "find changing-pixel VA sink");
+        if (raw_sink) {
+            g_signal_connect(raw_sink, "handoff", G_CALLBACK(check_raw_sink_handoff), &raw_check);
+            gst_object_unref(raw_sink);
         }
         guint64 h0 = gst_nv_hip_h2d_count(), d0 = gst_nv_hip_d2h_count();
         GstBus *bus = gst_element_get_bus(pipe);
@@ -1366,6 +1399,8 @@ static void test_va_decoder_to_converter(void)
         }
         CHECK(msg != NULL && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS,
               "VA decoder converter reaches EOS");
+        CHECK(raw_check.seen == 10 && raw_check.varies,
+              "recycled VA surfaces deliver refreshed changing pixels");
         CHECK(gst_nv_hip_h2d_count() == h0 && gst_nv_hip_d2h_count() == d0,
               "VA decoder path avoids host HIP transfers");
         printf("VA decoder %s: H2D delta=%llu D2H delta=%llu\n", memory_caps[i],
@@ -1609,8 +1644,18 @@ static void test_va_dmabuf_converter(void)
             printf("plain DMABuf device converter: H2D delta=%llu D2H delta=%llu\n",
                    (unsigned long long)(gst_nv_hip_h2d_count() - resident_h0),
                    (unsigned long long)(gst_nv_hip_d2h_count() - resident_d0));
+            GstMemory *retained_memory = gst_buffer_get_memory(plain_dma_out, 0);
+            CHECK(retained_memory != NULL, "retain exported DMABuf memory");
             gst_buffer_unref(plain_dma_out);
             CHECK(klass->set_caps(base, incaps, outcaps), "set plain DMABuf to NVMM caps");
+            GstBuffer *retained_probe = gst_buffer_new_allocate(NULL, out_info.size, NULL);
+            CHECK(klass->transform(base, plain_dmabuf, retained_probe) == GST_FLOW_OK,
+                  "convert while exported DMABuf memory is retained");
+            CHECK(gst_nv_convert_peek_surface(retained_probe) != plain_device,
+                  "retained DMABuf memory prevents output surface reuse");
+            gst_buffer_unref(retained_probe);
+            if (retained_memory)
+                gst_memory_unref(retained_memory);
             resident_h0 = gst_nv_hip_h2d_count();
             resident_d0 = gst_nv_hip_d2h_count();
             for (int frame = 0; frame < 3; frame++) {
@@ -1881,6 +1926,25 @@ static void test_element_device_resident_three_frames(void)
     CHECK(setup_surface != NULL && setup_surface->memType == NVBUF_MEM_CUDA_DEVICE,
           "setup output is CUDA_DEVICE");
     gst_buffer_unref(setup);
+
+    GstBuffer *recycled = gst_buffer_new_allocate(NULL, out_info.size, NULL);
+    CHECK(klass->transform(GST_BASE_TRANSFORM(conv), inb, recycled) == GST_FLOW_OK,
+          "first recyclable device output");
+    NvBufSurface *recycled_surface = gst_nv_convert_peek_surface(recycled);
+    CHECK(recycled_surface != NULL, "recyclable output surface");
+    CHECK(fill_dev_rgba(src, 10, 200, 30), "update recycled input pixels");
+    CHECK(klass->transform(GST_BASE_TRANSFORM(conv), inb, recycled) == GST_FLOW_OK,
+          "reuse output buffer with changed pixels");
+    NvBufSurface *current_recycled = gst_nv_convert_peek_surface(recycled);
+    CHECK(current_recycled == recycled_surface, "compatible unique output surface is reused");
+    if (current_recycled) {
+        guint8 r = 0, g = 0, b = 0, a = 0;
+        CHECK(read_dev_rgba_px(current_recycled, 0, 0, &r, &g, &b, &a),
+              "read refreshed recycled output");
+        CHECK(g > 150 && r < 50 && a == 255, "reused output contains new pixels");
+    }
+    gst_buffer_unref(recycled);
+    CHECK(fill_dev_rgba(src, 200, 16, 32), "restore device input fixture");
 
     guint64 h0 = gst_nv_hip_h2d_count();
     guint64 d0 = gst_nv_hip_d2h_count();

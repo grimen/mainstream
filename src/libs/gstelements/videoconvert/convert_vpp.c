@@ -5,6 +5,7 @@
  * cpu-ci has no libva: this file is only compiled when MAINSTREAM_HAVE_VA.
  */
 #include "convert.h"
+#include "../../surface/nvbufsurface_priv.h"
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -55,32 +56,14 @@ static int fourcc_of(GstVideoFormat fmt)
 }
 
 #ifdef MAINSTREAM_HAVE_GSTVA
-static VASurfaceID copy_va_to_linear(VADisplay dpy, VASurfaceID src, guint width, guint height)
+static gboolean copy_va_to_linear_dst(VADisplay dpy, VASurfaceID src, VASurfaceID dst,
+                                      guint width, guint height)
 {
-    uint64_t modifier = DRM_FORMAT_MOD_LINEAR;
-    VADRMFormatModifierList modifiers = {.num_modifiers = 1, .modifiers = &modifier};
-    VASurfaceAttrib attrs[3] = {0};
-    attrs[0].type = VASurfaceAttribPixelFormat;
-    attrs[0].flags = VA_SURFACE_ATTRIB_SETTABLE;
-    attrs[0].value.type = VAGenericValueTypeInteger;
-    attrs[0].value.value.i = VA_FOURCC_NV12;
-    attrs[1].type = VASurfaceAttribMemoryType;
-    attrs[1].flags = VA_SURFACE_ATTRIB_SETTABLE;
-    attrs[1].value.type = VAGenericValueTypeInteger;
-    attrs[1].value.value.i = VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
-    attrs[2].type = VASurfaceAttribDRMFormatModifiers;
-    attrs[2].flags = VA_SURFACE_ATTRIB_SETTABLE;
-    attrs[2].value.type = VAGenericValueTypePointer;
-    attrs[2].value.value.p = &modifiers;
-
-    VASurfaceID dst = VA_INVALID_ID;
     VAConfigID cfg = VA_INVALID_ID;
     VAContextID ctx = VA_INVALID_ID;
     VABufferID params = VA_INVALID_ID;
     gboolean ok = FALSE;
-    if (vaCreateSurfaces(dpy, VA_RT_FORMAT_YUV420, width, height, &dst, 1, attrs, 3) !=
-            VA_STATUS_SUCCESS ||
-        vaCreateConfig(dpy, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &cfg) !=
+    if (vaCreateConfig(dpy, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &cfg) !=
             VA_STATUS_SUCCESS ||
         vaCreateContext(dpy, cfg, (int)width, (int)height, VA_PROGRESSIVE, &dst, 1, &ctx) !=
             VA_STATUS_SUCCESS)
@@ -102,21 +85,95 @@ done:
         vaDestroyContext(dpy, ctx);
     if (cfg != VA_INVALID_ID)
         vaDestroyConfig(dpy, cfg);
-    if (!ok && dst != VA_INVALID_ID) {
+    return ok;
+}
+
+static VASurfaceID copy_va_to_linear(VADisplay dpy, VASurfaceID src, guint width, guint height)
+{
+    uint64_t modifier = DRM_FORMAT_MOD_LINEAR;
+    VADRMFormatModifierList modifiers = {.num_modifiers = 1, .modifiers = &modifier};
+    VASurfaceAttrib attrs[3] = {0};
+    attrs[0].type = VASurfaceAttribPixelFormat;
+    attrs[0].flags = VA_SURFACE_ATTRIB_SETTABLE;
+    attrs[0].value.type = VAGenericValueTypeInteger;
+    attrs[0].value.value.i = VA_FOURCC_NV12;
+    attrs[1].type = VASurfaceAttribMemoryType;
+    attrs[1].flags = VA_SURFACE_ATTRIB_SETTABLE;
+    attrs[1].value.type = VAGenericValueTypeInteger;
+    attrs[1].value.value.i = VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
+    attrs[2].type = VASurfaceAttribDRMFormatModifiers;
+    attrs[2].flags = VA_SURFACE_ATTRIB_SETTABLE;
+    attrs[2].value.type = VAGenericValueTypePointer;
+    attrs[2].value.value.p = &modifiers;
+
+    VASurfaceID dst = VA_INVALID_ID;
+    if (vaCreateSurfaces(dpy, VA_RT_FORMAT_YUV420, width, height, &dst, 1, attrs, 3) !=
+        VA_STATUS_SUCCESS)
+        return VA_INVALID_ID;
+    if (!copy_va_to_linear_dst(dpy, src, dst, width, height)) {
         vaDestroySurfaces(dpy, &dst, 1);
-        dst = VA_INVALID_ID;
+        return VA_INVALID_ID;
     }
     return dst;
 }
 #endif
 
+#define VA_CACHE_CAPACITY 32
+
+typedef struct {
+    VADisplay dpy;
+    VASurfaceID source;
+    VASurfaceID linear;
+    guint gpu_id;
+    guint width;
+    guint height;
+    NvBufSurface *surface;
+#ifdef MAINSTREAM_HAVE_GSTVA
+    GstVaDisplay *display;
+#endif
+} VaCacheEntry;
+
+struct GstNvConvertVaCache {
+    VaCacheEntry entries[VA_CACHE_CAPACITY];
+    guint count;
+};
+
+GstNvConvertVaCache *gst_nv_convert_va_cache_new(void)
+{
+    return calloc(1, sizeof(GstNvConvertVaCache));
+}
+
+static void va_cache_entry_clear(VaCacheEntry *entry)
+{
+#ifdef MAINSTREAM_HAVE_GSTVA
+    if (entry->surface)
+        NvBufSurfaceDestroy(entry->surface);
+    if (entry->linear != VA_INVALID_ID)
+        vaDestroySurfaces(entry->dpy, &entry->linear, 1);
+    if (entry->display)
+        gst_object_unref(entry->display);
+#else
+    (void)entry;
+#endif
+}
+
+void gst_nv_convert_va_cache_free(GstNvConvertVaCache *cache)
+{
+    if (!cache)
+        return;
+    for (guint i = 0; i < cache->count; i++)
+        va_cache_entry_clear(&cache->entries[i]);
+    free(cache);
+}
+
 /* Export the decoder's NV12 VA surface as a single DRM PRIME object and
  * import it into the HIP-compatible NvBufSurface. The imported allocation
  * retains its own fd/VA lifetime after the decoder releases its buffer. */
-NvBufSurface *gst_nv_convert_import_va_buffer(GstBuffer *inbuf, const GstVideoInfo *in_info,
-                                              guint gpu_id)
+NvBufSurface *gst_nv_convert_import_va_buffer(GstNvConvertVaCache *cache, GstBuffer *inbuf,
+                                              const GstVideoInfo *in_info, guint gpu_id)
 {
 #ifndef MAINSTREAM_HAVE_GSTVA
+    (void)cache;
     (void)inbuf;
     (void)in_info;
     (void)gpu_id;
@@ -131,6 +188,33 @@ NvBufSurface *gst_nv_convert_import_va_buffer(GstBuffer *inbuf, const GstVideoIn
     VADisplay dpy = (VADisplay)gst_va_display_get_va_dpy(display);
     if (!dpy || vaSyncSurface(dpy, id) != VA_STATUS_SUCCESS)
         return NULL;
+    guint width = GST_VIDEO_INFO_WIDTH(in_info), height = GST_VIDEO_INFO_HEIGHT(in_info);
+    if (cache) {
+        for (guint i = 0; i < cache->count; i++) {
+            VaCacheEntry *entry = &cache->entries[i];
+            if (entry->dpy != dpy || entry->source != id || entry->gpu_id != gpu_id ||
+                entry->width != width || entry->height != height)
+                continue;
+            if (entry->linear != VA_INVALID_ID &&
+                !copy_va_to_linear_dst(dpy, id, entry->linear, width, height))
+                return NULL;
+            if (nvbuf_surface_ref_internal(entry->surface) != 0)
+                return NULL;
+            return entry->surface;
+        }
+    }
+    if (cache && cache->count >= VA_CACHE_CAPACITY) {
+        for (guint i = 0; i < cache->count; i++) {
+            if (!nvbuf_surface_unique_internal(cache->entries[i].surface))
+                continue;
+            va_cache_entry_clear(&cache->entries[i]);
+            memmove(&cache->entries[i], &cache->entries[i + 1],
+                    (cache->count - i - 1) * sizeof(cache->entries[0]));
+            memset(&cache->entries[cache->count - 1], 0, sizeof(cache->entries[0]));
+            cache->count--;
+            break;
+        }
+    }
     VADRMPRIMESurfaceDescriptor desc;
     memset(&desc, 0, sizeof desc);
     if (vaExportSurfaceHandle(dpy, id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
@@ -138,9 +222,9 @@ NvBufSurface *gst_nv_convert_import_va_buffer(GstBuffer *inbuf, const GstVideoIn
                               &desc) != VA_STATUS_SUCCESS)
         return NULL;
     NvBufSurface *surface = NULL;
-    guint width = GST_VIDEO_INFO_WIDTH(in_info), height = GST_VIDEO_INFO_HEIGHT(in_info);
     VASurfaceID linear = VA_INVALID_ID;
-    if (desc.num_objects != 1 || desc.objects[0].drm_format_modifier != DRM_FORMAT_MOD_LINEAR) {
+    if ((cache && cache->count < VA_CACHE_CAPACITY) || desc.num_objects != 1 ||
+        desc.objects[0].drm_format_modifier != DRM_FORMAT_MOD_LINEAR) {
         for (uint32_t i = 0; i < desc.num_objects; i++)
             close(desc.objects[i].fd);
         linear = copy_va_to_linear(dpy, id, width, height);
@@ -184,6 +268,19 @@ NvBufSurface *gst_nv_convert_import_va_buffer(GstBuffer *inbuf, const GstVideoIn
     }
     for (uint32_t i = 0; i < desc.num_objects; i++)
         close(desc.objects[i].fd);
+    if (surface && cache && cache->count < VA_CACHE_CAPACITY &&
+        nvbuf_surface_ref_internal(surface) == 0) {
+        VaCacheEntry *entry = &cache->entries[cache->count++];
+        entry->dpy = dpy;
+        entry->source = id;
+        entry->linear = linear;
+        entry->gpu_id = gpu_id;
+        entry->width = width;
+        entry->height = height;
+        entry->surface = surface;
+        entry->display = gst_object_ref(display);
+        linear = VA_INVALID_ID;
+    }
     if (linear != VA_INVALID_ID)
         vaDestroySurfaces(dpy, &linear, 1);
     return surface;

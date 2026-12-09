@@ -6,6 +6,7 @@
  * Flip-method numbering from DS 9.1 gst-nvvideoconvert docs.
  */
 #include "convert.h"
+#include "../../surface/nvbufsurface_priv.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -47,10 +48,17 @@ NvBufSurface *gst_nv_convert_peek_surface(GstBuffer *buf)
 
 void gst_nv_convert_attach_surface(GstBuffer *buf, NvBufSurface *surf)
 {
-    if (!buf)
+    if (!buf || gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark()) == surf)
         return;
     gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark(), surf,
                               surf ? nvbuf_qdata_free : NULL);
+}
+
+void gst_nv_convert_attach_surface_memory(GstMemory *memory, NvBufSurface *surf)
+{
+    if (!memory || !surf || nvbuf_surface_ref_internal(surf) != 0)
+        return;
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(memory), nvbuf_quark(), surf, nvbuf_qdata_free);
 }
 
 static gint clampi(gint v, gint lo, gint hi)
@@ -452,9 +460,18 @@ gboolean gst_nv_convert_va_buffer_vpp(GstBuffer *inbuf, const GstVideoInfo *in_i
     (void)allow_odd;
     return FALSE;
 }
-NvBufSurface *gst_nv_convert_import_va_buffer(GstBuffer *inbuf, const GstVideoInfo *in_info,
-                                              guint gpu_id)
+GstNvConvertVaCache *gst_nv_convert_va_cache_new(void)
 {
+    return NULL;
+}
+void gst_nv_convert_va_cache_free(GstNvConvertVaCache *cache)
+{
+    (void)cache;
+}
+NvBufSurface *gst_nv_convert_import_va_buffer(GstNvConvertVaCache *cache, GstBuffer *inbuf,
+                                              const GstVideoInfo *in_info, guint gpu_id)
+{
+    (void)cache;
     (void)inbuf;
     (void)in_info;
     (void)gpu_id;
