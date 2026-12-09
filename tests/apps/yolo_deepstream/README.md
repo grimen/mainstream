@@ -1,6 +1,4 @@
-# NVIDIA yolo_deepstream conformance
-
-Issues: #908 and #874, under the example-conformance epic #803.
+# NVIDIA yolo_deepstream
 
 ## Canonical source
 
@@ -53,14 +51,4 @@ ctest --test-dir build --output-on-failure -j1 -R '^yolo_deepstream_'
 
 The AMD acceptance requires ROCm, an AMD GPU as render device 0, `ffprobe`, and
 the Mainstream GStreamer plugins from the same build. It runs serially with
-`HIP_VISIBLE_DEVICES=0`. NVIDIA is currently unsupported because Mainstream has
-no NVIDIA inference/video backend for this application; that is not a PASS or a
-hardware SKIP.
-
-## Results
-
-On 2026-11-10, the full Mainstream build passed on the um890pro with ROCm 7.2
-and an AMD Radeon RX 7900 XT. `yolo_deepstream_source`, `yolo_deepstream_oracle`, and
-`yolo_deepstream_amd_acceptance` all passed through CTest. The direct acceptance run
-produced 16 detections across all eight input frames, including person and car
-objects, and `ffprobe` decoded all eight frames of the rendered MP4.
+`HIP_VISIBLE_DEVICES=0`.

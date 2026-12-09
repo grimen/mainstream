@@ -59,5 +59,5 @@ ctest --test-dir build --output-on-failure -j1 -R '^cupy_multistream_cupy$'
 
 Build and run serially on the RX 7900 XT. Record AMD and NVIDIA results
 separately. SKIP, historical runs, EOS-only output, process fixtures, and
-caps/bootstrap hooks are not PASS. The matrix and current evidence live in
-`docs/parity/DEEPSTREAM-PYTHON-APPS.md`.
+caps/bootstrap hooks are not PASS. The oracles and commands are in
+`tests/apps/python_app_launchers/README.md`; results come from `just parity`.

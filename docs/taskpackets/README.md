@@ -7,7 +7,7 @@ packet as its prompt. The fleet setup is in [SETUP.md](SETUP.md).
 
 Remove a packet once its issue closes. Completed packets stay in git history, and
 each one is linked from its GitHub issue. Move any instructions that readers still
-need, such as setup commands, into the matching `docs/parity/` page first.
+need, such as setup commands, into the README of the matching test directory first.
 
 | Packet | Work | Issue |
 |---|---|---|

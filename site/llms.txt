@@ -10,17 +10,10 @@
 - NVDEC / NVENC → VA-API decode and encode (VCN), with a software fallback
 - Closed tracker libraries → open IOU, SORT, ByteTrack, NvDCF and MaskTracker behind the NvMOT ABI
 
-## What works today (2026-11-16, AMD Radeon RX 7900 XT, gfx1100, ROCm 7.2)
+## What works today
 
-- DeepStream SDK apps: 32/33 pass with functional output; DS3D lidar sensor-fusion lacks seven required libraries
-- DeepStream reference apps: supported inventory passes, including anomaly, dynamic sources, custom tiling, 3D trackers, Service Maker, and vLLM; RealSense and NVLink need special hardware
-- deepstream_python_apps: all 18 apps pass, unmodified
-- deepstream_tao_apps: 11/14 pass; both nvOCDR apps need an external OCR service/model repository and custom ROI conversion remains CUDA-only
-- yolo_deepstream: passes, unmodified (stock deepstream-app config, YOLOv4 parser on MIGraphX)
-- DeepStream API surface: 128 of 143 runtime features done (90%); 138 of 143 (97%) including partial; none in progress or planned, 5 not wrapping (PARITY.md, scored 2026-11-16)
-- Application matrix (tracked separately): 54 of 62 rows done, 2 partial suite rows, and 6 explicit special-hardware/software exceptions
-- Savant: 41/42 cataloged samples pass, including local Kinesis Video Streams and raw/HEVC fake-camera GigE; NanoSAM's TensorRT/Torch-TensorRT decoder is unsupported
-- Measured: VA→HIP zero-copy import about 1.5 ms per 1080p frame
+- Parity is measured, not recorded: `just parity` runs the test suite and reports every page of the DeepStream 9.1 documentation and every upstream DeepStream app (SDK, reference, Python, Service Maker, TAO, yolo_deepstream) and every Savant sample as pass, fail, not proven or no test. The map is tests/parity/features.tsv; this file holds no results.
+- Measured: VA→HIP zero-copy import about 1.5 ms per 1080p frame (2026-11-16, AMD Radeon RX 7900 XT, gfx1100, ROCm 7.2)
 - Not yet stress-tested or benchmarked for production
 
 ## GPU support
@@ -34,8 +27,8 @@
 ## Roadmap
 
 - Levels 0–2 (audit, portable core, first end-to-end): done
-- Level 3, parity: nearly done (128/143 features, 90%); supported application suites have functional AMD evidence
-- Level 4, I/O and Savant: supported inventory done; 41/42 Savant samples pass, with NanoSAM explicitly unsupported
+- Level 3, parity: measured per run by `just parity`
+- Level 4, I/O and Savant: encode and message brokers done; every Savant sample is a parity row
 - Level 5, hardening and 1.0: stress tests, leak hunting, Instinct and RDNA4 validation, benchmarks, packages, migration guide, first release
 - Level 6, Intel: after 1.0
 
@@ -60,8 +53,7 @@ export GST_PLUGIN_PATH="$PWD/build/gst-plugins"
 ## Docs
 
 - [README](https://github.com/grimen/mainstream/blob/main/README.md): overview, quickstart, Savant usage, FAQ
-- [Status](https://github.com/grimen/mainstream/blob/main/docs/STATUS.md): one-page current status
-- [Parity scorecard](https://github.com/grimen/mainstream/blob/main/docs/PARITY.md): feature-by-feature parity with DeepStream 9.1
+- [Parity map](https://github.com/grimen/mainstream/blob/main/tests/parity/features.tsv): DeepStream 9.1 doc pages and apps mapped to the tests that prove them; `just parity` reports results
 - [Specification](https://github.com/grimen/mainstream/blob/main/docs/SPEC.md): architecture and seams
 - [License](https://github.com/grimen/mainstream/blob/main/LICENSE): Apache-2.0
 

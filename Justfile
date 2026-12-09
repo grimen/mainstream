@@ -39,6 +39,13 @@ build:
 test: build
     ctest --test-dir build --output-on-failure -j$( [ -e /dev/kfd ] && echo 1 || (nproc 2>/dev/null || sysctl -n hw.ncpu) )
 
+# DeepStream feature parity: run the suite, then report every DeepStream 9.1 doc
+# page and upstream app (tests/parity/features.tsv) as pass / fail / not proven /
+# no test. Writes build/parity.md and build/parity.json (input for site/build_parity.py).
+parity: build
+    -ctest --test-dir build --output-junit parity-junit.xml --output-on-failure -j$( [ -e /dev/kfd ] && echo 1 || (nproc 2>/dev/null || sysctl -n hw.ncpu) )
+    python3 tools/parity/report.py --build build --junit build/parity-junit.xml --out build/parity.md --json build/parity.json
+
 # run tests under sanitizers (what CI runs)
 test-asan:
     cmake -B build -S src -DCMAKE_BUILD_TYPE=Debug \

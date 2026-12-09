@@ -2,7 +2,7 @@
 """Link technical terms on the mainstream website to their reference pages.
 
 Run from anywhere:  python3 site/link_refs.py
-(build_parity.py runs it too, after regenerating the parity table.)
+(build_parity.py runs it too, after regenerating the parity section.)
 
 - Links every mention of each term in refs.REFS.
 - Skips headings, buttons, form controls, code commands, the ASCII title

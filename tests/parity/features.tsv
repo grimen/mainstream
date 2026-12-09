@@ -1,0 +1,313 @@
+# DeepStream 9.1 feature parity map: DeepStream feature -> CTest names that prove it.
+#
+# The features are DeepStream's own. Every page of the official DeepStream 9.1
+# documentation (tests/parity/ds-docs-9.1.tsv) and every app directory in the
+# pinned upstream app trees (UPSTREAM_APPS in tools/parity/report.py: the
+# NVIDIA app repos and the Savant samples) needs a row; the parity_map CTest
+# fails otherwise. app:<tree> rows hold tests that cover a whole tree. A page with several separately
+# documented features has one row per feature.
+#
+# This file holds no status. `just parity` runs the suite and reports each
+# feature as pass, fail, not proven (a matching test skipped or did not run),
+# or no test (empty pattern).
+#
+# Columns (tab-separated):
+#   source   docs:<page>[#<section title>], app:<upstream app directory> or app:<tree>
+#   feature  what the row covers
+#   tests    Python regex, full match against CTest names. Empty = no test yet.
+#   scope    in = must match DeepStream; out = cannot run here (reason in the
+#            feature text); info = doc page with no runtime feature.
+source	feature	tests	scope
+docs:DS_Release_notes.html	DeepStream SDK 9.1 for NVIDIA dGPU/X86 and Jetson		info
+docs:DS_Overview.html	Welcome to the DeepStream Documentation		info
+docs:DS_Migration_guide.html	Migration Guide		info
+docs:DS_Installation.html	Installation		info
+docs:DS_Quickstart.html	Quickstart Guide		info
+docs:DS_docker_containers.html	Docker Containers		info
+docs:DS_C_Sample_Apps.html	C/C++ sample apps build and link unmodified	stock_app_link_.*|nvidia_sources_.*|app_test5_mains_.*|sdk_apps_(source|oracle)	in
+docs:DS_Python_Sample_Apps.html	Python bindings (pyds)	pyds_.*|deepstream_python_deepstream-ssd-parser	in
+docs:DS_Python_Sample_Apps.html	Python sample app launchers	python_app_launchers_.*|python_samples_.*	in
+docs:DS_ref_app_deepstream.html	deepstream-app reference application	deepstream_app_.*|sdk_apps_deepstream_app	in
+docs:DS_ref_app_test5.html	deepstream-test5 reference application	sdk_apps_deepstream_test5|app_test5_mains_.*	in
+docs:DS_ref_app_nmos.html	deepstream-nmos reference application	deepstream_nmos_loopback|sdk_apps_deepstream_nmos	in
+docs:DS_ref_app_vllm_plugin.html	deepstream-vllm-plugin	vllm_.*	in
+docs:DS_ref_app_github.html	DeepStream Reference Application on GitHub		info
+docs:DS_sample_configs_streams.html	Sample Configurations and Streams		info
+docs:DS_sample_custom_gstream.html	Custom GStreamer plugin with OpenCV (dsexample)	dsexample|opencv_dsexample_.*	in
+docs:DS_TAO_integration.html	TAO models in DeepStream	tao_app_suite_contract|tao_apps_catalog_(source|oracle)|tao_apps_stock_.*	in
+docs:DS_3D_Custom_Manual.html	DeepStream-3D custom apps and libs	nvds3d.*|ds3d_enum_assert_.*	in
+docs:DS_Performance.html	Performance measurement	deepstream_test3_host_perf	in
+docs:DS_Accuracy.html	Accuracy tuning tools		in
+docs:Pipetuner-guide.html	PipeTuner		in
+docs:DS_using_custom_model.html	Custom model: bbox parser, IPlugin, custom output	nvinfer_custom_parser.*|nvinfer_plugin.*	in
+docs:DS_MV3DT.html	Multi-view 3D tracking	tracker_3d_multi_view_.*	in
+docs:DS_3D_MultiModal_Lidar_Sensor_Fusion.html	Lidar + camera sensor fusion	lidar_fusion_.*	in
+docs:DS_3D_MultiModal_Lidar_Camera_BEVFusion.html	BEVFusion setup		in
+docs:DS_3D_MultiModal_Lidar_Camera_V2XFusion.html	V2XFusion setup		in
+docs:DS_Smart_video.html	Smart video record	nvdssr.*|deepstream_testsr_record	in
+docs:DS_IoT.html	IoT pipeline (msgconv + msgbroker)	pipeline_live_.*|nvmsg_live|nvmsg_payload_live|deepstream_test4_host_file_broker	in
+docs:DS_on_the_fly_model.html	On-the-fly model update		in
+docs:DS_NTP_Timestamp.html	NTP timestamps (attach-sys-ts / sync-inputs)	nvstreammux_adaptive_sync	in
+docs:DS_RestServer.html	REST API server	nvds_rest_server|deepstream_server_host_rest|nvds_reload_events	in
+docs:DS_RestServer.html	REST metrics (Prometheus)	nvds_rest_metrics	in
+docs:DS_OpenTelemetry.html	OpenTelemetry	nvds_otel.*|nvds_rest_metrics_otel	in
+docs:DS_3D_Action.html	3D action recognition app	action_recognition_3d_.*|action_tensor_evidence_.*	in
+docs:DS_3D_Depth_Camera.html	3D depth camera app (needs an Intel RealSense camera)		out
+docs:DS_3D_Lidar_Inference.html	Lidar inference app	lidar_inference_.*	in
+docs:DS_library_nvdsnmos.html	NvDsNmos library	nvdsnmos.*	in
+docs:DS_Can_Orientation.html	Can orientation app	can_orientation_.*	in
+docs:DS_Application_migration.html	Application Migration to DeepStream 9.1 from DeepStream 9.0		info
+docs:DS_plugin_metadata.html	NvDsBatchMeta and meta lists	nvds_meta	in
+docs:DS_plugin_metadata.html	GstBuffer meta attach / extract	nvdsgst_meta	in
+docs:DS_plugin_metadata.html	User / custom metadata	pyds_custom_meta|sdk_apps_deepstream_user_metadata_test|deepstream_user_metadata_host_eos	in
+docs:DS_plugin_metadata.html	Metadata upstream of nvstreammux	deepstream_gst_metadata_host	in
+docs:DS_plugin_gst-nvdspreprocess.html	Gst-nvdspreprocess	nvdspreprocess.*|nvinfer_preprocess_meta|roi_preprocess_.*	in
+docs:DS_plugin_gst-nvinfer.html	Gst-nvinfer element and config file	nvinfer|nvinfer_config_.*|nvinfer_functional|provider_migraphx.*	in
+docs:DS_plugin_gst-nvinfer.html	Secondary inference on objects	nvinfer_roi_.*|nvds_roi_gather.*	in
+docs:DS_plugin_gst-nvinfer.html	INT8 calibration	nvinfer_int8.*	in
+docs:DS_plugin_gst-nvinfer.html	Device-resident input	nvinfer_migraphx_device|nvinfer_device_surface|nvinfer_preproc_hip	in
+docs:DS_plugin_gst-nvinfer.html	Detector to encoded output end to end	nvinfer_e2e_.*	in
+docs:DS_plugin_gst-nvinfer.html#Tensor Metadata	Tensor metadata output	infer_tensor_meta_.*	in
+docs:DS_plugin_gst-nvinfer.html#Segmentation Metadata	Segmentation metadata	nvsegvisual	in
+docs:DS_plugin_gst-nvinfer.html#cluster-mode = 0 | GroupRectangles	cluster-mode 0 GroupRectangles	nvinfer_cluster	in
+docs:DS_plugin_gst-nvinfer.html#cluster-mode = 1 | DBSCAN	cluster-mode 1 DBSCAN	nvinfer_cluster|inferutils	in
+docs:DS_plugin_gst-nvinfer.html#cluster-mode = 2 | NMS	cluster-mode 2 NMS	nvinfer_cluster	in
+docs:DS_plugin_gst-nvinfer.html#cluster-mode = 3 | Hybrid	cluster-mode 3 Hybrid	nvinfer_cluster	in
+docs:DS_plugin_gst-nvinfer.html#cluster-mode=4 | No clustering	cluster-mode 4 none	nvinfer_cluster	in
+docs:DS_plugin_gst-nvinferserver.html	Gst-nvinferserver	nvinferserver|nvinferserver_live|nvinferserver_ort_ep.*	in
+docs:DS_plugin_gst-nvinferserver.html#DeepStream Triton samples	Triton samples	nvinferserver_triton|triton_yolo_.*	in
+docs:DS_plugin_gst-nvinferserver.html#Triton Ensemble Models	Triton ensemble models	triton_ensemble_.*|ensemble_join_count_.*	in
+docs:DS_plugin_gst-nvtracker.html	Gst-nvtracker and NvMOT API	nvtracker|nvtracker_mux	in
+docs:DS_plugin_gst-nvtracker.html#Dynamic Runtime Configuration	Dynamic runtime config / REST	nvds_reload_events	in
+docs:DS_plugin_gst-nvtracker.html#IOU Tracker	IOU tracker	nvmot_iou	in
+docs:DS_plugin_gst-nvtracker.html#NvSORT Tracker	NvSORT tracker	nvmot_sort|nvmot_bytetrack	in
+docs:DS_plugin_gst-nvtracker.html#NvDeepSORT Tracker	NvDeepSORT tracker	nvmot_deepsort|deepsort_.*	in
+docs:DS_plugin_gst-nvtracker.html#NvDCF Tracker	NvDCF tracker	nvmot_nvdcf.*	in
+docs:DS_plugin_gst-nvtracker.html#MaskTracker (Developer Preview)	MaskTracker	nvmot_masktracker.*|masktracker_.*	in
+docs:DS_plugin_gst-nvtracker.html#Single-View 3D Tracking	Single-view 3D tracking	tracker_3d_(?!multi_view_).*	in
+docs:DS_plugin_gst-nvstreammux.html	Gst-nvstreammux	nvstreammux|nvstreammux_multisource|nvstreammux_gpu	in
+docs:DS_plugin_gst-nvstreammux2.html	New nvstreammux and mux config file	nvstreammux_config|nvstreammux_batching	in
+docs:DS_plugin_gst-nvstreammux2.html#Adaptive Batching	Adaptive batching	nvstreammux_adaptive_sync	in
+docs:DS_plugin_gst-nvstreammux2.html#Video and Audio muxing Use cases	Video and audio muxing	nvstreammux_audio.*|nvinferaudio_contract	in
+docs:DS_plugin_gst-nvstreamdemux.html	Gst-nvstreamdemux	nvstreamdemux|deepstream_demuxer_.*	in
+docs:DS_plugin_gst-nvmultistreamtiler.html	Gst-nvmultistreamtiler	nvmultistreamtiler.*	in
+docs:DS_plugin_gst-nvdsosd.html	Gst-nvdsosd	nvdsosd.*|osd_text|osd_gpu_text	in
+docs:DS_plugin_gst-nvdsmetautils.html	Gst-nvdsmetainsert / nvdsmetaextract	nvdsmetautils	in
+docs:DS_plugin_gst-nvdsmetamux.html	Gst-nvdsmetamux	nvdsmetamux	in
+docs:DS_plugin_gst-nvdsvideotemplate.html	Gst-nvdsvideotemplate	nvdsvideotemplate.*|videotemplate_cxx_amd	in
+docs:DS_plugin_gst-nvvideoconvert.html	Gst-nvvideoconvert	nvvideoconvert.*|nvbufsurftransform.*|scale_convert_contract|composite_.*|multi_composite_.*	in
+docs:DS_plugin_gst-nvdewarper.html	Gst-nvdewarper	nvdewarper.*|dewarper_.*	in
+docs:DS_plugin_gst-nvof.html	Gst-nvof	nvof|nvof_gpu|optical_flow_.*	in
+docs:DS_plugin_gst-nvofvisual.html	Gst-nvofvisual	nvof_gpu	in
+docs:DS_plugin_gst-nvsegvisual.html	Gst-nvsegvisual	nvsegvisual.*	in
+docs:DS_plugin_gst-nvvideo4linux2.html#Decoder	Decoder	nvv4l2dec.*|nvmm_decoder_caps|nvmm_cb_newpad	in
+docs:DS_plugin_gst-nvvideo4linux2.html#Encoder	Encoder	nvv4l2enc.*	in
+docs:DS_plugin_gst-nvjpegdec.html	Gst-nvjpegdec	nvjpeg|nvjpeg_va	in
+docs:DS_plugin_gst-nvimagedec.html	Gst-nvimagedec	nvimage|image_decode_.*	in
+docs:DS_plugin_gst-nvjpegenc.html	Gst-nvjpegenc and object encoding	nvjpeg|obj_encode.*	in
+docs:DS_plugin_gst-nvimageenc.html	Gst-nvimageenc	nvimage	in
+docs:DS_plugin_gst-nvmsgconv.html	Gst-nvmsgconv	gst_nvmsgconv.*	in
+docs:DS_plugin_gst-nvmsgconv.html#Schema Customization	Schemas and custom payloads	nvmsgconv.*	in
+docs:DS_plugin_gst-nvmsgbroker.html	Gst-nvmsgbroker and nv_msgbroker API	gst_nvmsgbroker.*|nvmsgbroker	in
+docs:DS_plugin_gst-nvmsgbroker.html#nvds_kafka_proto: Kafka Protocol Adapter	Kafka adapter	nvmsgbroker_kafka.*	in
+docs:DS_plugin_gst-nvmsgbroker.html#Azure MQTT Protocol Adapter Libraries	Azure MQTT adapter	nvmsgbroker_azure.*	in
+docs:DS_plugin_gst-nvmsgbroker.html#AMQP Protocol Adapter	AMQP adapter	nvmsgbroker_amqp.*	in
+docs:DS_plugin_gst-nvmsgbroker.html#REDIS Protocol Adapter	REDIS adapter	nvmsgbroker_redis_live	in
+docs:DS_plugin_gst-nvmsgbroker.html#MQTT Protocol Adapter	MQTT adapter	nvmsgbroker_mqtt.*	in
+docs:DS_plugin_gst-nvmsgbroker.html#nvds_logger: Logging Framework	nvds_logger	nvds_logger	in
+docs:DS_plugin_gst-nvdsanalytics.html	Gst-nvdsanalytics	nvds_analytics.*|gst_nvdsanalytics|nvdsanalytics_.*|analytics_live|deepstream_nvdsanalytics_host	in
+docs:DS_plugin_gst-nvdsdynamicsrcbin.html	Gst-nvdsdynamicsrcbin	nvdynamicsrcbin.*|deepstream_dynamicsrcbin_app	in
+docs:DS_plugin_gst-nvdsudpsrc.html	Gst-nvdsudpsrc	nvdsudp	in
+docs:DS_plugin_gst-nvdsudpsink.html	Gst-nvdsudpsink	nvdsudp	in
+docs:DS_plugin_gst-nvdspostprocess.html	Gst-nvdspostprocess	nvdspostprocess	in
+docs:DS_plugin_gst-nvds3dfilter.html	Gst-nvds3dfilter	nvds3d|nvds3d_gpu	in
+docs:DS_plugin_gst-nvds3dbridge.html	Gst-nvds3dbridge	nvds3d|nvds3d_gpu	in
+docs:DS_plugin_gst-nvds3dmixer.html	Gst-nvds3dmixer	nvds3d|nvds3d_gpu	in
+docs:DS_plugin_gst-nvdsucx.html	Gst-NvDsUcx	nvdsucx.*|deepstream_ucx_test_mode.*	in
+docs:DS_plugin_gst-nvdsxfer.html	Gst-nvdsxfer	nvdsxfer.*	in
+docs:DS_plugin_gst-nvvideotestsrc.html	Gst-nvvideotestsrc	nvvideotestsrc.*	in
+docs:DS_plugin_gst-nvmultiurisrcbin.html	Gst-nvmultiurisrcbin	nvmultiurisrcbin.*|test3_multiuri_multiurisrcbin	in
+docs:DS_plugin_gst-nvreplay.html	Gst-nvreplay	nvreplay|nvreplaysrc.*	in
+docs:DS_plugin_gst-nvurisrcbin.html	Gst-nvurisrcbin	nvurisrcbin.*|nvmm_urisrcbin|test3_multiuri_urisrcbin.*	in
+docs:DS_plugin_gst-nvunixfd.html	Gst-nvunixfdsink / nvunixfdsrc	nvunixfd.*|ipc_dmabuf_.*	in
+docs:DS_troubleshooting.html	Troubleshooting		info
+docs:DS_FAQ.html	Frequently Asked Questions		info
+docs:DS_Monorepo_FAQ.html	FAQ for DeepStream GitHub Mono-repo		info
+docs:DS_on_WSL2.html	DeepStream On WSL		info
+docs:DS_WSL2_FAQ.html	FAQ for DeepStream On WSL		info
+docs:DS_API_Guide.html	NvBufSurface API	nvbufsurface.*|nvbuf_fdmap|fdmap_live|surface_.*|map_egl_rollback|gst_va_dmabuf_.*	in
+docs:DS_API_Guide.html	NvDsMemoryAllocator / buffer pool	nvds_mem_allocator.*|gst_helper.*	in
+docs:DS_API_Guide.html	NvDsYamlParser	yml_parser.*|test1_yml_.*	in
+docs:DS_API_Guide.html	Device and platform info	platform_info_.*	in
+docs:DS_service_maker_intro.html	What is Deepstream Service Maker		info
+docs:DS_service_maker_cpp.html	Service Maker C++ API	service_maker_.*_contract|service_maker_cpp_.*	in
+docs:DS_service_maker_python.html	Service Maker Python API	pyservicemaker|pyservicemaker_api|pyservicemaker_(sample_config|publish|sr_action|remainder)	in
+docs:DS_service_maker_python_quick_start.html	Quick start samples	pyservicemaker_sample_(flow|pipeline)1	in
+docs:DS_service_maker_python_intro_to_flow_api.html	Flow API	pyservicemaker_sample_flow.*	in
+docs:DS_service_maker_python_intro_to_pipeline_api.html	Pipeline API	pyservicemaker_sample_pipeline.*	in
+docs:DS_service_maker_python_advanced_features.html	Advanced features	pyservicemaker_analytics_.*|servicemaker_audio_amd	in
+docs:DS_service_maker_traditional_app_migration.html	Migrating apps to Service Maker	servicemaker_action_3d_agreement	in
+docs:DS_service_maker_plugin.html	Service Maker plugins		in
+docs:DS_Inference_Builder.html	Inference Builder		in
+docs:DS_AI_Agent.html	DeepStream coding agent		in
+docs:DS_AI_Agent_MCP.html	Inference Builder MCP		in
+docs:DS_AutoMagicCalib.html	AutoMagicCalib		in
+docs:DS_Libraries.html	CV-CUDA	cvcuda.*	in
+docs:DS_Libraries.html	nvImageCodec	nvimgcodec.*	in
+docs:DS_Libraries.html	PyNvVideoCodec	pynvvideocodec.*	in
+docs:DS_Libraries.html	deepstream_libraries wheel	deepstream_libraries_wheel	in
+docs:DS_Legal.html	DeepStream End User License Agreement		info
+docs:DeepStream_Main_Feedback_Form.html	Feedback form		info
+app:src/apps/sample_apps/TritonBackendEnsemble	TritonBackendEnsemble	sdk_apps_triton_backend_ensemble|triton_ensemble_acceptance	in
+app:src/apps/sample_apps/TritonOnnxYolo	TritonOnnxYolo	sdk_apps_triton_onnx_yolo|triton_yolo_compare_acceptance|yolo_two_variant_.*	in
+app:src/apps/sample_apps/deepstream-3d-action-recognition	deepstream-3d-action-recognition	sdk_apps_deepstream_3d_action_recognition|action_recognition_3d_amd_acceptance	in
+app:src/apps/sample_apps/deepstream-3d-depth-camera	deepstream-3d-depth-camera (needs a RealSense depth camera)		out
+app:src/apps/sample_apps/deepstream-3d-lidar-sensor-fusion	deepstream-3d-lidar-sensor-fusion		in
+app:src/apps/sample_apps/deepstream-app	deepstream-app	sdk_apps_deepstream_app	in
+app:src/apps/sample_apps/deepstream-appsrc-cuda-test	deepstream-appsrc-cuda-test	sdk_apps_deepstream_appsrc_cuda_test|appsrc_cuda_amd_accept|appsrc_cuda_.*	in
+app:src/apps/sample_apps/deepstream-appsrc-test	deepstream-appsrc-test	sdk_apps_deepstream_appsrc_test|deepstream_appsrc_test_host_eos|appsink_stock_eos	in
+app:src/apps/sample_apps/deepstream-can-orientation-app	deepstream-can-orientation-app	sdk_apps_deepstream_can_orientation_app|can_orientation_acceptance	in
+app:src/apps/sample_apps/deepstream-demuxer-dynamic	deepstream-demuxer-dynamic	sdk_apps_deepstream_demuxer_dynamic|deepstream_demuxer_dynamic_host	in
+app:src/apps/sample_apps/deepstream-demuxer-static	deepstream-demuxer-static	sdk_apps_deepstream_demuxer_static|deepstream_demuxer_static_host	in
+app:src/apps/sample_apps/deepstream-dewarper-test	deepstream-dewarper-test	sdk_apps_deepstream_dewarper_test|dewarper_amd_accept	in
+app:src/apps/sample_apps/deepstream-dynamicsrcbin-test	deepstream-dynamicsrcbin-test	sdk_apps_deepstream_dynamicsrcbin_test|deepstream_dynamicsrcbin_app	in
+app:src/apps/sample_apps/deepstream-gst-metadata-test	deepstream-gst-metadata-test	sdk_apps_deepstream_gst_metadata_test|deepstream_gst_metadata_host	in
+app:src/apps/sample_apps/deepstream-image-decode-test	deepstream-image-decode-test	sdk_apps_deepstream_image_decode_test|image_decode_stock_nvmm	in
+app:src/apps/sample_apps/deepstream-image-meta-test	deepstream-image-meta-test	sdk_apps_deepstream_image_meta_test|image_meta_amd|image_meta_amd	in
+app:src/apps/sample_apps/deepstream-infer-tensor-meta-test	deepstream-infer-tensor-meta-test	sdk_apps_deepstream_infer_tensor_meta_test|infer_tensor_meta_acceptance	in
+app:src/apps/sample_apps/deepstream-ipc-test	deepstream-ipc-test	sdk_apps_deepstream_ipc_test|ipc_dmabuf_amd_accept	in
+app:src/apps/sample_apps/deepstream-lidar-inference-app	deepstream-lidar-inference-app	sdk_apps_deepstream_lidar_inference_app|lidar_inference_amd_acceptance	in
+app:src/apps/sample_apps/deepstream-multigpu-nvlink-test	deepstream-multigpu-nvlink-test (NVLink is NVIDIA-only hardware)		out
+app:src/apps/sample_apps/deepstream-nmos	deepstream-nmos	sdk_apps_deepstream_nmos|deepstream_nmos_loopback	in
+app:src/apps/sample_apps/deepstream-nvdsanalytics-test	deepstream-nvdsanalytics-test	sdk_apps_deepstream_nvdsanalytics_test|deepstream_nvdsanalytics_host	in
+app:src/apps/sample_apps/deepstream-nvof-test	deepstream-nvof-test	sdk_apps_deepstream_nvof_test|optical_flow_amd_accept	in
+app:src/apps/sample_apps/deepstream-opencv-test	deepstream-opencv-test	sdk_apps_deepstream_opencv_test|opencv_dsexample_amd_acceptance|opencv_blur_probe_.*	in
+app:src/apps/sample_apps/deepstream-preprocess-test	deepstream-preprocess-test	sdk_apps_deepstream_preprocess_test|roi_preprocess_amd_acceptance|preprocess_consumption_.*	in
+app:src/apps/sample_apps/deepstream-server	deepstream-server	sdk_apps_deepstream_server|deepstream_server_host_rest	in
+app:src/apps/sample_apps/deepstream-test1	deepstream-test1	sdk_apps_deepstream_test1|deepstream_test1_host_yolo|deepstream_test1_host.*|sample_test1_e2e|test1_yml_.*	in
+app:src/apps/sample_apps/deepstream-test2	deepstream-test2	sdk_apps_deepstream_test2|deepstream_test2_host_yolo|deepstream_test2_host_.*|test2_e2e_.*	in
+app:src/apps/sample_apps/deepstream-test3	deepstream-test3	sdk_apps_deepstream_test3|deepstream_test3_host_.*|test3_.*	in
+app:src/apps/sample_apps/deepstream-test4	deepstream-test4	sdk_apps_deepstream_test4|deepstream_test4_host_file_broker|deepstream_test4_host_file_broker	in
+app:src/apps/sample_apps/deepstream-test5	deepstream-test5	sdk_apps_deepstream_test5	in
+app:src/apps/sample_apps/deepstream-testsr	deepstream-testsr	sdk_apps_deepstream_testsr|deepstream_testsr_record	in
+app:src/apps/sample_apps/deepstream-transfer-learning-app	deepstream-transfer-learning-app	sdk_apps_deepstream_transfer_learning_app|transfer_learning_amd|transfer_learning_amd	in
+app:src/apps/sample_apps/deepstream-ucx-test	deepstream-ucx-test	sdk_apps_deepstream_ucx_test|deepstream_ucx_test_mode1|deepstream_ucx_test_mode2|deepstream_ucx_test_mode3	in
+app:src/apps/sample_apps/deepstream-user-metadata-test	deepstream-user-metadata-test	sdk_apps_deepstream_user_metadata_test|deepstream_user_metadata_host_eos	in
+app:src/service-maker/sources/apps/cpp/deepstream_3d_action_recognition_app	cpp/deepstream_3d_action_recognition_app	servicemaker_action_3d_(cpp|contract_oracle|hash_pins|manifest)	in
+app:src/service-maker/sources/apps/cpp/deepstream_appsrc_test_app	cpp/deepstream_appsrc_test_app	service_maker_cpp_appsrc.*	in
+app:src/service-maker/sources/apps/cpp/deepstream_sr_test_app	cpp/deepstream_sr_test_app	service_maker_cpp_sr	in
+app:src/service-maker/sources/apps/cpp/deepstream_test1_app	cpp/deepstream_test1_app	service_maker_cpp_test1	in
+app:src/service-maker/sources/apps/cpp/deepstream_test2_app	cpp/deepstream_test2_app	service_maker_cpp_test2	in
+app:src/service-maker/sources/apps/cpp/deepstream_test3_app	cpp/deepstream_test3_app	service_maker_cpp_test3	in
+app:src/service-maker/sources/apps/cpp/deepstream_test4_app	cpp/deepstream_test4_app	service_maker_cpp_test4	in
+app:src/service-maker/sources/apps/cpp/deepstream_test5_app	cpp/deepstream_test5_app	service_maker_cpp_test5.*	in
+app:src/service-maker/sources/apps/python/flow_api/deepstream_3d_action_recognition_app	flow_api/deepstream_3d_action_recognition_app	servicemaker_action_3d_flow	in
+app:src/service-maker/sources/apps/python/flow_api/deepstream_appsrc_test_app	flow_api/deepstream_appsrc_test_app	pyservicemaker_sample_flow_appsrc	in
+app:src/service-maker/sources/apps/python/flow_api/deepstream_sr_test_app	flow_api/deepstream_sr_test_app	pyservicemaker_sample_flow_sr.*	in
+app:src/service-maker/sources/apps/python/flow_api/deepstream_test1_app	flow_api/deepstream_test1_app	pyservicemaker_sample_flow1	in
+app:src/service-maker/sources/apps/python/flow_api/deepstream_test2_app	flow_api/deepstream_test2_app	pyservicemaker_sample_flow2	in
+app:src/service-maker/sources/apps/python/flow_api/deepstream_test3_app	flow_api/deepstream_test3_app	pyservicemaker_sample_flow3	in
+app:src/service-maker/sources/apps/python/flow_api/deepstream_test4_app	flow_api/deepstream_test4_app	pyservicemaker_sample_flow4	in
+app:src/service-maker/sources/apps/python/flow_api/deepstream_test5_app	flow_api/deepstream_test5_app	pyservicemaker_sample_flow5	in
+app:src/service-maker/sources/apps/python/pipeline_api/deepstream_3d_action_recognition_app	pipeline_api/deepstream_3d_action_recognition_app	servicemaker_action_3d_pipeline	in
+app:src/service-maker/sources/apps/python/pipeline_api/deepstream_appsrc_test_app	pipeline_api/deepstream_appsrc_test_app	pyservicemaker_sample_pipeline_appsrc	in
+app:src/service-maker/sources/apps/python/pipeline_api/deepstream_kafka_test_app	pipeline_api/deepstream_kafka_test_app	pyservicemaker_sample_pipeline_kafka	in
+app:src/service-maker/sources/apps/python/pipeline_api/deepstream_sr_test_app	pipeline_api/deepstream_sr_test_app	pyservicemaker_sample_pipeline_sr.*	in
+app:src/service-maker/sources/apps/python/pipeline_api/deepstream_test1_app	pipeline_api/deepstream_test1_app	pyservicemaker_sample_pipeline1	in
+app:src/service-maker/sources/apps/python/pipeline_api/deepstream_test2_app	pipeline_api/deepstream_test2_app	pyservicemaker_sample_pipeline2	in
+app:src/service-maker/sources/apps/python/pipeline_api/deepstream_test3_app	pipeline_api/deepstream_test3_app	pyservicemaker_sample_pipeline3	in
+app:src/service-maker/sources/apps/python/pipeline_api/deepstream_test4_app	pipeline_api/deepstream_test4_app	pyservicemaker_sample_pipeline4	in
+app:src/service-maker/sources/apps/python/pipeline_api/deepstream_test5_app	pipeline_api/deepstream_test5_app	pyservicemaker_sample_pipeline5	in
+app:examples/nvidia/deepstream_reference_apps/anomaly	anomaly	flow_anomaly_.*|anomaly_reference_.*	in
+app:examples/nvidia/deepstream_reference_apps/deepstream-3d-sensor-fusion	deepstream-3d-sensor-fusion	lidar_fusion_.*	in
+app:examples/nvidia/deepstream_reference_apps/deepstream-bodypose-3d	deepstream-bodypose-3d	bodypose_3d_.*|bodypose_payload_schema_.*	in
+app:examples/nvidia/deepstream_reference_apps/deepstream-custom-tile-config	deepstream-custom-tile-config	custom_tile_.*	in
+app:examples/nvidia/deepstream_reference_apps/deepstream-dynamicsrcbin-test	deepstream-dynamicsrcbin-test	deepstream_dynamicsrcbin_app	in
+app:examples/nvidia/deepstream_reference_apps/deepstream-ipc-test-sr	deepstream-ipc-test-sr	ipc_super_resolution_.*	in
+app:examples/nvidia/deepstream_reference_apps/deepstream-masktracker	deepstream-masktracker	masktracker_.*	in
+app:examples/nvidia/deepstream_reference_apps/deepstream-tracker-3d	deepstream-tracker-3d	tracker_3d_(?!multi_view_).*	in
+app:examples/nvidia/deepstream_reference_apps/deepstream-tracker-3d-multi-view	deepstream-tracker-3d-multi-view	tracker_3d_multi_view_.*	in
+app:examples/nvidia/deepstream_reference_apps/deepstream-vllm-plugin	deepstream-vllm-plugin	vllm_.*	in
+app:examples/nvidia/deepstream_reference_apps/deepstream_parallel_inference_app	deepstream_parallel_inference_app	parallel_inference(\..*|_amd_acceptance)	in
+app:examples/nvidia/deepstream_reference_apps/pyservicemaker_sample_apps	pyservicemaker_sample_apps	pyservicemaker_analytics_.*	in
+app:examples/nvidia/deepstream_reference_apps/runtime_source_add_delete	runtime_source_add_delete	deepstream_rt_source_host	in
+app:examples/nvidia/deepstream_reference_apps/legacy_apps/back-to-back-detectors	back-to-back-detectors	back_to_back_detectors_.*	in
+app:examples/nvidia/deepstream_reference_apps/legacy_apps/deepstream-occupancy-analytics	deepstream-occupancy-analytics	occupancy_analytics_.*	in
+app:examples/nvidia/deepstream_reference_apps/legacy_apps/deepstream-retail-analytics	deepstream-retail-analytics	retail_basket_.*	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-custom-binding-test	deepstream-custom-binding-test	deepstream_python_deepstream-custom-binding-test	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-demux-multi-in-multi-out	deepstream-demux-multi-in-multi-out	deepstream_python_deepstream-demux-multi-in-multi-out	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-imagedata-multistream	deepstream-imagedata-multistream	deepstream_python_deepstream-imagedata-multistream	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-imagedata-multistream-cupy	deepstream-imagedata-multistream-cupy	cupy_multistream_cupy	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-imagedata-multistream-redaction	deepstream-imagedata-multistream-redaction	python_remainder_python_remainder	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-nvdsanalytics	deepstream-nvdsanalytics	deepstream_python_deepstream-nvdsanalytics	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-opticalflow	deepstream-opticalflow	deepstream_python_deepstream-opticalflow	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-preprocess-test	deepstream-preprocess-test	deepstream_python_deepstream-preprocess-test	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-rtsp-in-rtsp-out	deepstream-rtsp-in-rtsp-out	python_remainder_python_remainder	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-segmask	deepstream-segmask	python_remainder_python_remainder	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-segmentation	deepstream-segmentation	deepstream_python_deepstream-segmentation	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-test1	deepstream-test1	deepstream_python_test1	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-test1-rtsp-out	deepstream-test1-rtsp-out	deepstream_python_deepstream-test1-rtsp-out	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-test1-usbcam	deepstream-test1-usbcam	deepstream_python_deepstream-test1-usbcam	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-test2	deepstream-test2	deepstream_python_test2	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-test3	deepstream-test3	deepstream_python_test3	in
+app:examples/nvidia/deepstream_python_apps/apps/deepstream-test4	deepstream-test4	deepstream_python_test4	in
+app:examples/nvidia/deepstream_python_apps/apps/runtime_source_add_delete	runtime_source_add_delete	deepstream_python_runtime_source_add_delete	in
+app:src/apps/tao_apps/apps/tao_classifier	C tao_classifier	tao_app_suite_c_classifier|tao_apps_catalog_c_classifier	in
+app:src/apps/tao_apps/apps/tao_detection	C tao_detection	tao_app_suite_c_detection|tao_apps_catalog_c_detection	in
+app:src/apps/tao_apps/apps/tao_segmentation	C tao_segmentation	tao_app_suite_c_segmentation|tao_apps_catalog_c_segmentation	in
+app:src/apps/tao_apps/apps/tao_others/deepstream-mdx-perception-app	C deepstream-mdx-perception-app	tao_app_suite_c_mdx|tao_apps_catalog_c_mdx	in
+app:src/apps/tao_apps/apps/tao_others/deepstream-nvocdr-app	C deepstream-nvocdr-app	tao_app_suite_c_nvocdr|nvocdr_apps_nvocdr	in
+app:src/apps/tao_apps/apps/tao_others/deepstream-pose-classification	C deepstream-pose-classification	tao_app_suite_c_pose|tao_apps_catalog_c_pose	in
+app:src/apps/tao_apps/apps/tao_others/deepstream_custom_preprocessing_app	C deepstream_custom_preprocessing_app	tao_app_suite_c_preprocessing	in
+app:src/apps/tao_apps/apps/tao_others/deepstream_lpr_app	C deepstream_lpr_app	tao_app_suite_c_lpr|tao_apps_catalog_c_lpr	in
+app:src/apps/tao_apps/pysm-apps/tao_detection	Python tao_detection	tao_app_suite_py_(detection|instance_segmentation)|tao_apps_catalog_py_(detection|instance)	in
+app:src/apps/tao_apps/pysm-apps/tao_segmentation	Python tao_segmentation	tao_app_suite_py_segmentation|tao_apps_catalog_py_segmentation	in
+app:src/apps/tao_apps/pysm-apps/tao_others/deepstream-mdx-perception-app	Python deepstream-mdx-perception-app	tao_app_suite_py_mdx|tao_apps_catalog_py_mdx	in
+app:src/apps/tao_apps/pysm-apps/tao_others/deepstream-nvocdr-app	Python deepstream-nvocdr-app	tao_app_suite_py_nvocdr|nvocdr_apps_nvocdr	in
+app:src/apps/tao_apps/pysm-apps/tao_others/deepstream-pose-classification	Python deepstream-pose-classification	tao_app_suite_py_pose|tao_apps_catalog_py_pose	in
+app:src/apps/tao_apps/pysm-apps/tao_others/deepstream_lpr_app	Python deepstream_lpr_app	tao_app_suite_py_lpr|tao_apps_catalog_py_lpr	in
+app:examples/nvidia/yolo_deepstream/deepstream_yolo	deepstream_yolo	yolo_deepstream_.*	in
+app:examples/savant/samples/age_gender_recognition	age_gender_recognition	savant_compat_age_gender_recognition	in
+app:examples/savant/samples/animegan	animegan	savant_compat_animegan	in
+app:examples/savant/samples/area_object_counting	area_object_counting	savant_compat_area_object_counting	in
+app:examples/savant/samples/auxiliary_streams	auxiliary_streams	savant_compat_auxiliary_streams	in
+app:examples/savant/samples/aws_kinesis	aws_kinesis	savant_compat_aws_kinesis|kvs_local_.*	in
+app:examples/savant/samples/buffer_adapter	buffer_adapter	savant_compat_buffer_adapter	in
+app:examples/savant/samples/bypass_model	bypass_model	savant_compat_bypass_model	in
+app:examples/savant/samples/conditional_video_processing	conditional_video_processing	savant_compat_conditional_video_processing	in
+app:examples/savant/samples/face_reid	face_reid	savant_compat_face_reid	in
+app:examples/savant/samples/file_processing	file_processing	savant_compat_file_processing	in
+app:examples/savant/samples/fisheye_line_crossing	fisheye_line_crossing	savant_compat_fisheye_line_crossing	in
+app:examples/savant/samples/intersection_traffic_meter	intersection_traffic_meter	savant_compat_intersection_traffic_meter	in
+app:examples/savant/samples/kafka_redis_adapter	kafka_redis_adapter	savant_compat_kafka_redis_adapter	in
+app:examples/savant/samples/key_value_api	key_value_api	savant_compat_key_value_api	in
+app:examples/savant/samples/keypoint_detection	keypoint_detection	savant_compat_keypoint_detection	in
+app:examples/savant/samples/license_plate_recognition	license_plate_recognition	savant_compat_license_plate_recognition	in
+app:examples/savant/samples/meta_merge	meta_merge	savant_compat_meta_merge	in
+app:examples/savant/samples/mjpeg_usb_cam	mjpeg_usb_cam	savant_compat_mjpeg_usb_cam	in
+app:examples/savant/samples/multiple_gige	multiple_gige	savant_compat_multiple_gige	in
+app:examples/savant/samples/multiple_rtsp	multiple_rtsp	savant_compat_multiple_rtsp	in
+app:examples/savant/samples/nanosam	nanosam		in
+app:examples/savant/samples/nvarguscamerasrc	nvarguscamerasrc (needs a Jetson CSI camera)		out
+app:examples/savant/samples/opencv_cuda_bg_remover_mog2	opencv_cuda_bg_remover_mog2	savant_compat_opencv_cuda_bg_remover_mog2	in
+app:examples/savant/samples/original_resolution_processing	original_resolution_processing	savant_compat_original_resolution_processing	in
+app:examples/savant/samples/output_converter_metadata	output_converter_metadata	savant_compat_output_converter_metadata	in
+app:examples/savant/samples/panoptic_driving_perception	panoptic_driving_perception	savant_compat_panoptic_driving_perception	in
+app:examples/savant/samples/pass_through_processing	pass_through_processing	savant_compat_pass_through_processing	in
+app:examples/savant/samples/peoplenet_detector	peoplenet_detector	savant_compat_peoplenet_detector	in
+app:examples/savant/samples/pipeline_watchdog	pipeline_watchdog	savant_compat_pipeline_watchdog	in
+app:examples/savant/samples/pygroup	pygroup	savant_compat_pygroup	in
+app:examples/savant/samples/retina_rtsp_rtcp_sr	retina_rtsp_rtcp_sr	savant_compat_retina_rtsp_rtcp_sr	in
+app:examples/savant/samples/router	router	savant_compat_router	in
+app:examples/savant/samples/rtdetr	rtdetr	savant_compat_rtdetr	in
+app:examples/savant/samples/rtsp_cam_compatibility_test	rtsp_cam_compatibility_test	savant_compat_rtsp_cam_compatibility_test	in
+app:examples/savant/samples/scene_change	scene_change	savant_compat_scene_change	in
+app:examples/savant/samples/source_adapter_with_json_metadata	source_adapter_with_json_metadata	savant_compat_source_adapter_with_json_metadata	in
+app:examples/savant/samples/source_shaper_sample	source_shaper_sample	savant_compat_source_shaper_sample	in
+app:examples/savant/samples/super_resolution	super_resolution	savant_compat_super_resolution	in
+app:examples/savant/samples/telemetry	telemetry	savant_compat_telemetry	in
+app:examples/savant/samples/template	template	savant_compat_template	in
+app:examples/savant/samples/traffic_meter	traffic_meter	savant_compat_traffic_meter	in
+app:examples/savant/samples/uridecodebin	uridecodebin	savant_compat_uridecodebin	in
+app:examples/savant/samples/yolov11_seg	yolov11_seg	savant_compat_yolov11_seg	in
+app:examples/savant	Savant framework on mainstream: bindings, detector and tracker runs	savant_compat_(source|oracle|pysavantboost|savant_compat|opencv)|savant_(object_json|parity_amd|tracker_amd)	in

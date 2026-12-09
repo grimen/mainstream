@@ -1,6 +1,6 @@
 # vLLM reference app on AMD
 
-Issue: #763. Canonical sources are `src/apps/reference_apps/deepstream-vllm-plugin`; the acceptance harness audits the app, plugin, and config-loader hashes before running. No NVIDIA source edit or process hook is used.
+Canonical sources are `src/apps/reference_apps/deepstream-vllm-plugin`; the acceptance harness audits the app, plugin, and config-loader hashes before running. No NVIDIA source edit or process hook is used.
 
 ## Isolated AMD dependencies
 
@@ -47,7 +47,3 @@ cmake --build build-rocm --target vllm_plugin_run_deps -j2
 python3 tests/apps/vllm_plugin/run_stock_app.py \
   --build build-rocm --venv $HOME/mainstream-vllm-venv
 ```
-
-## Verified result
-
-Three consecutive final runs on the RX 7900 XT passed on 2026-11-15. Each audited all three NVIDIA source hashes, processed eight frames, emitted one valid `vlm-result` dry-run JSON payload containing Qwen's real text result, reached EOS, and shut down the engine without leaving a GPU process. `vllm_buffer_dlpack` also passes with real ROCm Torch, covering wrapped and raw qdata surfaces, GI and host-only Buffer inputs, native buffer retention, tensor ownership release, and unconsumed DLPack capsules.

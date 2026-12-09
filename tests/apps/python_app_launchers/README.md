@@ -1,6 +1,4 @@
-# NVIDIA deepstream_python_apps conformance
-
-Issue: #907 (children #856–#873), under the example-conformance epic #803.
+# NVIDIA deepstream_python_apps
 
 ## Canonical source
 
@@ -60,42 +58,9 @@ ctest --test-dir build --output-on-failure -j1 -R '^cupy_multistream_cupy$'
 ```
 
 The three hardware launchers also accept `--only <app>` (or the names
-`redaction`, `segmask`, and `rtsp-in-rtsp-out` for #766) when invoked as Python
+`redaction`, `segmask`, and `rtsp-in-rtsp-out` for `python_remainder`) when invoked as Python
 scripts. OpenCV applications require the real `cv2` package, not the historical
 `pyds_cv2_compat.py` import shadow. The USB application requires a real camera
 at `MAINSTREAM_V4L2_DEVICE` (default `/dev/video0`); the former `LD_PRELOAD`
 fixture is not used. RTSP tests use loopback only. Missing prerequisites print
 an application-specific SKIP, and no SKIP is counted as a pass.
-
-## Results
-
-Historical AMD results are evidence inputs, not a substitute for rerunning the
-strengthened oracles: #764 launched 14 applications on an AMD Radeon RX 7900 XT
-(PR #779), #766 launched the remaining three non-CuPy applications on that host
-(PR #782), and #767 passed the unmodified CuPy application on that host (PR
-#784). The historical OpenCV import shadow and USB process fixture do not meet
-#907's stricter launch bar and are not counted as current passes. NVIDIA
-results were not recorded by those tests.
-
-On 2026-11-10, the full Mainstream build passed on the um890pro with ROCm 7.2
-and an AMD Radeon RX 7900 XT. `python_app_launchers_python_apps_source`,
-`python_app_launchers_python_apps_no_eos_only`, and
-`python_app_launchers_python_apps_probe_representatives` passed through CTest. All 18
-applications then passed their strengthened oracles individually, including the
-real `/dev/video0` camera and the open ONNX segmentation model. The final
-aggregate CTest run also passed: #764 in 398.24 seconds, #766 in 29.93 seconds,
-and #767 in 3.92 seconds.
-
-A local RTX 4060 also passed the OpenCV/CuPy setup and a real CUDA operation.
-That is dependency evidence only: Mainstream's current CUDA-runtime shim links
-ROCm/HIP and there is no NVIDIA backend for these applications. NVIDIA is
-therefore explicitly unsupported for this collection, not PASS and not merely
-untested hardware.
-
-| Applications | AMD RX 7900 XT | NVIDIA |
-|---|---|---|
-| deepstream-test1, test2, test3, test4, test1-rtsp-out, nvdsanalytics, demux-multi-in-multi-out, preprocess-test, custom-binding-test, runtime_source_add_delete | PASS (individual and aggregate) | Unsupported: no Mainstream NVIDIA backend |
-| rtsp-in-rtsp-out | PASS (individual and aggregate) | Unsupported: no Mainstream NVIDIA backend |
-| imagedata-multistream, segmentation, opticalflow, imagedata-multistream-redaction, segmask | Individual PASS with real OpenCV | Unsupported: no Mainstream NVIDIA backend |
-| deepstream-test1-usbcam | Individual PASS with real `/dev/video0` | Unsupported: no Mainstream NVIDIA backend |
-| imagedata-multistream-cupy | PASS (individual and aggregate) | Unsupported: no Mainstream NVIDIA backend |

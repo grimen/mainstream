@@ -1,0 +1,104 @@
+# DeepStream 9.1 documentation pages, in table-of-contents order.
+# Source: the sidebar of https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_Overview.html
+# Page names and titles only. Refresh with the deepstream-parity skill when NVIDIA
+# publishes a new version. tests/parity/features.tsv needs a row for every page.
+page	title
+DS_Release_notes.html	DeepStream SDK 9.1 for NVIDIA dGPU/X86 and Jetson
+DS_Overview.html	Welcome to the DeepStream Documentation
+DS_Migration_guide.html	Migration Guide
+DS_Installation.html	Installation
+DS_Quickstart.html	Quickstart Guide
+DS_docker_containers.html	Docker Containers
+DS_C_Sample_Apps.html	C/C++ Sample Apps Source Details
+DS_Python_Sample_Apps.html	Python Sample Apps and Bindings Source Details (Deprecated)
+DS_ref_app_deepstream.html	DeepStream Reference Application - deepstream-app
+DS_ref_app_test5.html	DeepStream Reference Application - deepstream-test5 app
+DS_ref_app_nmos.html	DeepStream Reference Application - deepstream-nmos app
+DS_ref_app_vllm_plugin.html	DeepStream Reference Application - deepstream-vllm-plugin
+DS_ref_app_github.html	DeepStream Reference Application on GitHub
+DS_sample_configs_streams.html	Sample Configurations and Streams
+DS_sample_custom_gstream.html	Implementing a Custom GStreamer Plugin with OpenCV Integration Example
+DS_TAO_integration.html	TAO Toolkit Integration with DeepStream
+DS_3D_Custom_Manual.html	DeepStream-3D Custom Apps and Libs Tutorials
+DS_Performance.html	Performance
+DS_Accuracy.html	Accuracy Tuning Tools
+Pipetuner-guide.html	PipeTuner Guide
+DS_using_custom_model.html	Using a Custom Model with DeepStream
+DS_MV3DT.html	Multi-View 3D Tracking
+DS_3D_MultiModal_Lidar_Sensor_Fusion.html	DeepStream-3D Sensor Fusion Multi-Modal Application and Framework
+DS_3D_MultiModal_Lidar_Camera_BEVFusion.html	DeepStream-3D Multi-Modal BEVFusion Setup
+DS_3D_MultiModal_Lidar_Camera_V2XFusion.html	DeepStream-3D Multi-Modal V2XFusion Setup
+DS_Smart_video.html	Smart Video Record
+DS_IoT.html	IoT
+DS_on_the_fly_model.html	On the Fly Model Update
+DS_NTP_Timestamp.html	NTP Timestamp in DeepStream
+DS_RestServer.html	DeepStream With REST API Server
+DS_OpenTelemetry.html	DeepStream OpenTelemetry Support
+DS_3D_Action.html	DeepStream 3D Action Recognition App
+DS_3D_Depth_Camera.html	DeepStream 3D Depth Camera App
+DS_3D_Lidar_Inference.html	DeepStream 3D Lidar Inference App
+DS_library_nvdsnmos.html	Networked Media Open Specifications (NMOS) in DeepStream
+DS_Can_Orientation.html	DeepStream Can Orientation App
+DS_Application_migration.html	Application Migration to DeepStream 9.1 from DeepStream 9.0
+DS_plugin_metadata.html	MetaData in the DeepStream SDK
+DS_plugin_gst-nvdspreprocess.html	Gst-nvdspreprocess
+DS_plugin_gst-nvinfer.html	Gst-nvinfer
+DS_plugin_gst-nvinferserver.html	Gst-nvinferserver
+DS_plugin_gst-nvtracker.html	Gst-nvtracker
+DS_plugin_gst-nvstreammux.html	Gst-nvstreammux
+DS_plugin_gst-nvstreammux2.html	Gst-nvstreammux New
+DS_plugin_gst-nvstreamdemux.html	Gst-nvstreamdemux
+DS_plugin_gst-nvmultistreamtiler.html	Gst-nvmultistreamtiler
+DS_plugin_gst-nvdsosd.html	Gst-nvdsosd
+DS_plugin_gst-nvdsmetautils.html	Gst-nvdsmetautils
+DS_plugin_gst-nvdsmetamux.html	Gst-nvdsmetamux
+DS_plugin_gst-nvdsvideotemplate.html	Gst-nvdsvideotemplate
+DS_plugin_gst-nvvideoconvert.html	Gst-nvvideoconvert
+DS_plugin_gst-nvdewarper.html	Gst-nvdewarper
+DS_plugin_gst-nvof.html	Gst-nvof
+DS_plugin_gst-nvofvisual.html	Gst-nvofvisual
+DS_plugin_gst-nvsegvisual.html	Gst-nvsegvisual
+DS_plugin_gst-nvvideo4linux2.html	Gst-nvvideo4linux2
+DS_plugin_gst-nvjpegdec.html	Gst-nvjpegdec
+DS_plugin_gst-nvimagedec.html	Gst-nvimagedec
+DS_plugin_gst-nvjpegenc.html	Gst-nvjpegenc
+DS_plugin_gst-nvimageenc.html	Gst-nvimageenc
+DS_plugin_gst-nvmsgconv.html	Gst-nvmsgconv
+DS_plugin_gst-nvmsgbroker.html	Gst-nvmsgbroker
+DS_plugin_gst-nvdsanalytics.html	Gst-nvdsanalytics
+DS_plugin_gst-nvdsdynamicsrcbin.html	Gst-nvdsdynamicsrcbin (developer preview)
+DS_plugin_gst-nvdsudpsrc.html	Gst-nvdsudpsrc
+DS_plugin_gst-nvdsudpsink.html	Gst-nvdsudpsink
+DS_plugin_gst-nvdspostprocess.html	Gst-nvdspostprocess
+DS_plugin_gst-nvds3dfilter.html	Gst-nvds3dfilter
+DS_plugin_gst-nvds3dbridge.html	Gst-nvds3dbridge
+DS_plugin_gst-nvds3dmixer.html	Gst-nvds3dmixer
+DS_plugin_gst-nvdsucx.html	Gst-NvDsUcx
+DS_plugin_gst-nvdsxfer.html	Gst-nvdsxfer
+DS_plugin_gst-nvvideotestsrc.html	Gst-nvvideotestsrc
+DS_plugin_gst-nvmultiurisrcbin.html	Gst-nvmultiurisrcbin
+DS_plugin_gst-nvreplay.html	Gst-nvreplay
+DS_plugin_gst-nvurisrcbin.html	Gst-nvurisrcbin
+DS_plugin_gst-nvunixfd.html	Gst-nvunixfd
+DS_troubleshooting.html	Troubleshooting
+DS_FAQ.html	Frequently Asked Questions
+DS_Monorepo_FAQ.html	FAQ for DeepStream GitHub Mono-repo
+DS_on_WSL2.html	DeepStream On WSL
+DS_WSL2_FAQ.html	FAQ for DeepStream On WSL
+DS_API_Guide.html	DeepStream API Guides
+DS_service_maker_intro.html	What is Deepstream Service Maker
+DS_service_maker_cpp.html	Service Maker for C/C++ Developers
+DS_service_maker_python.html	Service Maker for Python Developers
+DS_service_maker_python_quick_start.html	Quick Start Guide
+DS_service_maker_python_intro_to_flow_api.html	Introduction to Flow APIs
+DS_service_maker_python_intro_to_pipeline_api.html	Introduction to Pipeline APIs
+DS_service_maker_python_advanced_features.html	Advanced Features
+DS_service_maker_traditional_app_migration.html	Migrating Traditional DeepStream Apps to Service Maker Apps in Python
+DS_service_maker_plugin.html	What is a DeepStream Service Maker Plugin
+DS_Inference_Builder.html	Inference Builder Overview
+DS_AI_Agent.html	DeepStream Coding Agent
+DS_AI_Agent_MCP.html	Inference Builder MCP
+DS_AutoMagicCalib.html	AutoMagicCalib
+DS_Libraries.html	DeepStream Libraries
+DS_Legal.html	DeepStream End User License Agreement
+DeepStream_Main_Feedback_Form.html	Feedback form

@@ -2,12 +2,15 @@
 
 The website is a static, dependency-free site in this directory. `.nojekyll`
 disables Jekyll processing. `build_parity.py` regenerates the parity table in
-`index.html` from `docs/PARITY.md` and refreshes tracked reference links.
+`index.html` from a parity report (`just parity` writes `build/parity.json`) and
+refreshes tracked reference links. Without a report it writes a placeholder, so the
+committed page never carries a stale result.
 
 Run locally from the repository root:
 
 ```sh
-python3 site/build_parity.py
+python3 site/build_parity.py                             # placeholder
+python3 site/build_parity.py --report build/parity.json  # from a run
 python3 -m http.server --directory site 8000
 ```
 

@@ -1,131 +1,66 @@
 #!/usr/bin/env python3
-"""Render docs/PARITY.md into the parity section of site/index.html.
+"""Render a parity report into the parity section of site/index.html.
 
-Run from anywhere:  python3 site/build_parity.py
+    just parity                                            # writes build/parity.json
+    python3 site/build_parity.py --report build/parity.json
+
 It replaces everything between <!-- parity:start --> and <!-- parity:end -->
 with a static HTML table, so search engines and agents read every row
 without JavaScript. The page script adds the filter on top.
+
+Parity is what the test suite proves on the machine that ran it, so the table
+is only ever built from a report of a real run (tools/parity/report.py
+--json). Without --report the section says how to produce one and shows no
+numbers: the committed page never carries a stale result.
 Standard library only.
 """
+
 from __future__ import annotations
 
+import argparse
 import html
-import re
+import json
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "site"))
-import nvidia_docs  # noqa: E402
-PARITY = ROOT / "docs" / "PARITY.md"
 PAGE = ROOT / "site" / "index.html"
 REPO = "https://github.com/grimen/mainstream"
+DOCS = "https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_Overview.html"
 START, END = "<!-- parity:start -->", "<!-- parity:end -->"
 
-# How NVIDIA DeepStream itself implements each section (public DeepStream docs).
-NVIDIA_STACK = {
-    "1": "CUDA memory",
-    "2": "NvDs metadata (host)",
-    "3": "TensorRT · Triton",
-    "4": "CUDA batching",
-    "5": "CUDA · VIC",
-    "6": "NVDEC · NVENC",
-    "7": "closed NvMOT libraries",
-    "8": "NVIDIA protocol adapters",
-    "9": "CUDA · TensorRT",
-    "apps": "Canonical application",
-    "10": "DeepStream REST / IoT",
-    "11": "pyds · Service Maker",
-    "12": None,  # per row, from the "NVIDIA path" column
-    "13": "NVIDIA product",
+# Report verdict -> (css key, label, glyph)
+STATE = {
+    "pass": ("done", "pass", "●"),
+    "not proven": ("progress", "not proven", "◐"),
+    "fail": ("fail", "fail", "✕"),
+    "no test": ("planned", "no test", "○"),
 }
-
-# Lifecycle/completeness -> (css key, short label, glyph)
-STATUS = {
-    "done · full": ("done", "done", "●"),
-    "done · partial": ("partial", "partial", "◑"),
-    "progress · partial": ("progress", "in progress", "◐"),
-    "progress · full": ("progress", "in progress", "◐"),
-    "planned · none": ("planned", "planned", "○"),
-    "planned": ("planned", "planned", "○"),
-    "out-v1": ("out", "not wrapping", "✕"),
-}
+OUT = ("out", "out of scope", "–")
 
 
-def inline(md: str) -> str:
-    """Tiny Markdown-to-HTML for table cells: code, links, bold, issue refs."""
-    out = []
-    for i, part in enumerate(re.split(r"(`[^`]*`)", md)):
-        if i % 2:  # code span
-            out.append(f"<code>{html.escape(part[1:-1])}</code>")
-            continue
-        t = html.escape(part, quote=False)
-        t = re.sub(r"\*\*(.+?)\*\*", r"\1", t)
-        t = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r'<a href="\2">\1</a>', t)
-        t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)  # repo-relative links: keep the text
-        out.append(t)
-    return "".join(out).strip()
+def esc(text: str) -> str:
+    return html.escape(str(text), quote=True)
 
 
-def cells(line: str) -> list[str]:
-    return [c.strip() for c in line.strip().strip("|").split("|")]
+def head(intro: str) -> str:
+    return f"""<section id="parity" aria-labelledby="parity-h">
+  <div class="wrap">
+    <p class="stage"><i style="--c:var(--lime)" aria-hidden="true">■</i> Stage 04 · Parity</p>
+    <h2 id="parity-h">Feature parity, row by row.</h2>
+    <p class="lede">{intro}</p>"""
 
 
-def parse(md: str):
-    groups, cur, header, stamp = [], None, None, ""
-    for line in md.splitlines():
-        m = re.match(r"^## (\d+)\. (.+)", line)
-        if m:
-            key, title = m.group(1), m.group(2).strip()
-            cur = None
-            if 1 <= int(key) <= 13:
-                cur = {"key": key, "title": title, "rows": []}
-                groups.append(cur)
-            header = None
-            continue
-        if line.startswith("### Apps") and cur:
-            cur = {"key": "apps", "title": "Sample apps", "rows": []}
-            groups.append(cur)
-            header = None
-            continue
-        if line.startswith("| Last scored |"):
-            stamp = cells(line)[1]
-        if not cur or not line.startswith("|"):
-            continue
-        row = cells(line)
-        if header is None:
-            header = [h.lower() for h in row]
-            continue
-        if set(line) <= set("|-: "):
-            continue
-        r = dict(zip(header, row))
-        name = r.get("feature") or r.get("app") or r.get("module") or ""
-        status = r.get("status", "").strip("`")
-        if status not in STATUS:
-            continue
-        cur["rows"].append({
-            "name": name,
-            "status": status,
-            "effort": r.get("effort", "—"),
-            "amd": r.get("amd", ""),
-            "evidence": r.get("evidence") or r.get("why not a wrap") or "",
-            "nvidia": r.get("nvidia path", ""),
-        })
-    return [g for g in groups if g["rows"]], stamp
-
-
-def summary(groups) -> dict:
-    """Counts behind the headline numbers. Features = PARITY.md sections 1-13 (its scoreboard);
-    sample apps are tracked separately, as in PARITY.md."""
-    feat = [r for g in groups if g["key"] != "apps" for r in g["rows"]]
-    apps = [r for g in groups if g["key"] == "apps" for r in g["rows"]]
-    k = lambda rows, key: sum(1 for r in rows if STATUS[r["status"]][0] == key)  # noqa: E731
-    return {
-        "features": len(feat), "done": k(feat, "done"), "partial": k(feat, "partial"),
-        "progress": k(feat, "progress"), "planned": k(feat, "planned"), "out": k(feat, "out"),
-        "apps": len(apps), "apps_done": k(apps, "done"), "apps_partial": k(apps, "partial"),
-        "apps_progress": k(apps, "progress"), "apps_planned": k(apps, "planned"),
-    }
+def placeholder() -> str:
+    intro = (
+        f'Every page of the <a href="{DOCS}">DeepStream 9.1 documentation</a> and every upstream '
+        "DeepStream app and Savant sample, mapped to the tests that prove it on AMD "
+        f'(<a href="{REPO}/blob/main/tests/parity/features.tsv">tests/parity/features.tsv</a>). '
+        "Results come only from a test run: run <code>just parity</code> on the hardware in question "
+        "and read <code>build/parity.md</code>. No run has been published here yet."
+    )
+    return f"{START}\n{head(intro)}\n  </div>\n</section>\n{END}"
 
 
 def pct(n: int, d: int) -> str:
@@ -133,85 +68,100 @@ def pct(n: int, d: int) -> str:
     return "&lt;1%" if 0 < v < 1 else f"{round(v)}%"
 
 
-def render(groups, stamp) -> str:
-    sm = summary(groups)
-    counts = {}
-    for g in groups:
+def summary(label: str, c: dict) -> str:
+    return (
+        f'<div class="st-done"><dt>{label}</dt><dd><b>{c["pass"]}/{c["total"]}</b> pass · '
+        f"{pct(c['pass'], c['total'])}; {c['fail']} fail, {c['not proven']} not proven, "
+        f"{c['no test']} no test</dd></div>"
+    )
+
+
+def render(data: dict) -> str:
+    m = data["machine"]
+    intro = (
+        f'Every page of the <a href="{DOCS}">DeepStream 9.1 documentation</a> and every upstream '
+        "DeepStream app and Savant sample, judged by the tests mapped to it in "
+        f'<a href="{REPO}/blob/main/tests/parity/features.tsv">tests/parity/features.tsv</a>. '
+        "A feature passes only when every mapped test ran and passed; a skip proves nothing. "
+        f"Run on {esc(m.get('GPU', 'unknown GPU'))} (ROCm {esc(m.get('ROCm', '?'))}) at commit "
+        f"<code>{esc(m.get('Commit', '?')[:12])}</code>, {esc(m.get('Date', ''))}."
+    )
+    counts: dict[str, int] = {}
+    bodies = []
+    for i, g in enumerate(data["groups"]):
+        rows = []
         for r in g["rows"]:
-            k = STATUS[r["status"]][0]
+            k, label, glyph = STATE[r["state"]]
             counts[k] = counts.get(k, 0) + 1
-    total = sum(counts.values())
+            tests = ", ".join(
+                f"<code>{esc(t['name'])}</code> {esc(t['state'])}" for t in r["tests"]
+            )
+            rows.append(
+                f'<tr data-status="{k}"><th scope="row" class="f">{esc(r["feature"])}</th>'
+                f'<td class="nv">{esc(g["title"])}</td>'
+                f'<td class="amd"><span class="st st-{k}"><span aria-hidden="true">{glyph}</span> {label}</span>'
+                + (f'<span class="ev">{tests}</span>' if tests else "")
+                + "</td></tr>"
+            )
+        title = f'<a href="{esc(g["url"])}">{esc(g["title"])}</a>' if g["url"] else esc(g["title"])
+        bodies.append(
+            f'<tbody data-group="g{i}"><tr class="grp"><th colspan="3" scope="rowgroup">'
+            f'{title} <span class="n">{len(g["rows"])}</span></th></tr>\n'
+            + "\n".join(rows)
+            + "\n</tbody>"
+        )
+    if data["out"]:
+        k, label, glyph = OUT
+        counts[k] = len(data["out"])
+        rows = [
+            f'<tr data-status="{k}"><th scope="row" class="f">{esc(n)}</th><td class="nv"></td>'
+            f'<td class="amd"><span class="st st-{k}"><span aria-hidden="true">{glyph}</span> {label}</span></td></tr>'
+            for n in data["out"]
+        ]
+        bodies.append(
+            f'<tbody data-group="out"><tr class="grp"><th colspan="3" scope="rowgroup">Out of scope '
+            f'<span class="n">{len(rows)}</span></th></tr>\n' + "\n".join(rows) + "\n</tbody>"
+        )
     chips = "".join(
         f'<button type="button" class="chip st-{k}" aria-pressed="false" data-status="{k}">'
         f'<span aria-hidden="true">{g}</span> {lbl} <span class="n">{counts.get(k, 0)}</span></button>'
-        for k, lbl, g in [("done", "done", "●"), ("partial", "partial", "◑"), ("progress", "in progress", "◐"),
-                          ("planned", "planned", "○"), ("out", "not wrapping", "✕")]
+        for k, lbl, g in [*STATE.values(), OUT]
     )
-    opts = "".join(f'<option value="{g["key"]}">{html.escape(g["title"])}</option>' for g in groups)
-    bodies = []
-    for g in groups:
-        rows = []
-        for r in g["rows"]:
-            k, lbl, glyph = STATUS[r["status"]]
-            nv = r["nvidia"] if g["key"] == "12" else NVIDIA_STACK.get(g["key"], "")
-            nv_html = inline(nv) if nv else ""
-            how = inline(r["amd"]) if r["amd"] and r["amd"] not in ("n/a",) else ""
-            ev = inline(r["evidence"])
-            eff = r["effort"] if r["effort"] not in ("—", "-", "") else ""
-            rows.append(
-                f'<tr data-status="{k}">'
-                f'<th scope="row" class="f">{nvidia_docs.feature_html(r["name"], g["key"], inline)}</th>'
-                f'<td class="nv">{nv_html}</td>'
-                f'<td class="amd"><span class="st st-{k}"><span aria-hidden="true">{glyph}</span> {lbl}</span>'
-                + (f' <span class="eff" title="Remaining effort">effort {html.escape(eff)}</span>' if eff else "")
-                + (f'<span class="how">{how}</span>' if how else "")
-                + (f'<span class="ev">{ev}</span>' if ev else "")
-                + '</td></tr>'
-            )
-        bodies.append(
-            f'<tbody data-group="{g["key"]}"><tr class="grp"><th colspan="3" scope="rowgroup">'
-            f'{html.escape(g["title"])} <span class="n">{len(g["rows"])}</span></th></tr>\n'
-            + "\n".join(rows) + "\n</tbody>"
-        )
+    opts = "".join(
+        f'<option value="g{i}">{esc(g["title"])}</option>' for i, g in enumerate(data["groups"])
+    )
+    total = sum(len(g["rows"]) for g in data["groups"])
     return f"""{START}
-<section id="parity" aria-labelledby="parity-h">
-  <div class="wrap">
-    <p class="stage"><i style="--c:var(--lime)" aria-hidden="true">■</i> Stage 04 · Parity</p>
-    <h2 id="parity-h">Feature parity, row by row.</h2>
-    <p class="lede">Every DeepStream 9.1 feature we track, how NVIDIA does it, and how mainstream does it on AMD. Generated from <a href="{REPO}/blob/main/docs/PARITY.md">PARITY.md</a>, last scored <time datetime="{html.escape(stamp)}">{html.escape(stamp)}</time>. Applications count as done only when the pinned canonical source runs without per-test runtime stand-ins and its functional output is verified.</p>
+{head(intro)}
 
     <dl class="pm-sum">
-      <div class="st-done"><dt>Done</dt><dd><b>{sm["done"]}/{sm["features"]}</b> features · {pct(sm["done"], sm["features"])}</dd></div>
-      <div class="st-partial"><dt>Done, incl. partial</dt><dd><b>{sm["done"] + sm["partial"]}/{sm["features"]}</b> · {pct(sm["done"] + sm["partial"], sm["features"])}</dd></div>
-      <div class="st-progress"><dt>In progress</dt><dd><b>{sm["progress"]}</b> · {pct(sm["progress"], sm["features"])}</dd></div>
-      <div class="st-planned"><dt>Planned</dt><dd><b>{sm["planned"]}</b> · {pct(sm["planned"], sm["features"])}</dd></div>
-      <div class="st-out"><dt>Not wrapping</dt><dd><b>{sm["out"]}</b> · {pct(sm["out"], sm["features"])}</dd></div>
-      <div class="apps"><dt>Sample apps (separate)</dt><dd><b>{sm["apps_done"]}/{sm["apps"]}</b> done · {pct(sm["apps_done"], sm["apps"])}; {sm["apps_partial"]} partial, {sm["apps_progress"]} in progress, {sm["apps_planned"]} deferred</dd></div>
+      {summary("Documented features", data["counts"]["docs"])}
+      {summary("DeepStream apps", data["counts"]["apps"])}
     </dl>
 
     <div class="pm-tools">
       <label class="pm-search"><span class="sr-only">Filter features</span>
-        <input type="search" id="pm-q" placeholder="Filter: nvinfer onnx, tracker, h265 …" autocomplete="off" spellcheck="false">
+        <input type="search" id="pm-q" placeholder="Filter: nvinfer, tracker, deepstream-test3 …" autocomplete="off" spellcheck="false">
         <kbd aria-hidden="true">/</kbd>
       </label>
       <label class="pm-group"><span class="sr-only">Section</span>
         <select id="pm-g"><option value="">All sections</option>{opts}</select>
       </label>
-      <div class="chips" role="group" aria-label="Filter by mainstream status">{chips}</div>
+      <div class="chips" role="group" aria-label="Filter by result">{chips}</div>
     </div>
-    <p class="pm-count" id="pm-count" aria-live="polite">{sm["features"]} features · {sm["apps"]} sample apps</p>
+    <p class="pm-count" id="pm-count" aria-live="polite">{total} features and apps</p>
 
     <div class="pm-scroll">
       <table class="pm" id="pm">
-        <caption class="sr-only">DeepStream 9.1 features: NVIDIA DeepStream versus mainstream on AMD</caption>
+        <caption class="sr-only">DeepStream 9.1 features and apps: test results for mainstream on AMD</caption>
         <thead><tr>
           <th scope="col" class="f">Feature</th>
-          <th scope="col" class="nv">NVIDIA DeepStream 9.1</th>
+          <th scope="col" class="nv">DeepStream 9.1 source</th>
           <th scope="col" class="amd">mainstream · AMD</th>
         </tr></thead>
 {chr(10).join(bodies)}
       </table>
-      <p class="pm-empty" id="pm-empty" hidden>No feature matches. Try fewer letters, or clear the status filter.</p>
+      <p class="pm-empty" id="pm-empty" hidden>No feature matches. Try fewer letters, or clear the result filter.</p>
     </div>
   </div>
 </section>
@@ -219,13 +169,26 @@ def render(groups, stamp) -> str:
 
 
 def main() -> None:
-    groups, stamp = parse(PARITY.read_text(encoding="utf-8"))
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument("--report", type=Path, help="JSON from tools/parity/report.py --json")
+    args = ap.parse_args()
+    section = (
+        render(json.loads(args.report.read_text(encoding="utf-8")))
+        if args.report
+        else placeholder()
+    )
     page = PAGE.read_text(encoding="utf-8")
     i, j = page.index(START), page.index(END) + len(END)
-    PAGE.write_text(page[:i] + render(groups, stamp) + page[j:], encoding="utf-8")
-    n = sum(len(g["rows"]) for g in groups)
-    print(f"wrote {n} rows in {len(groups)} groups, scored {stamp}")
-    import link_refs  # link terms in the fresh table (and the rest of the page)
+    PAGE.write_text(page[:i] + section + page[j:], encoding="utf-8")
+    print(
+        f"wrote parity section from {args.report}"
+        if args.report
+        else "wrote parity placeholder (no report)"
+    )
+    import link_refs  # link terms in the page
+
     link_refs.main()
 
 

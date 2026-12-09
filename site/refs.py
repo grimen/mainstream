@@ -4,7 +4,7 @@ Each entry: (term, url). A term is matched as a whole word, case-sensitive,
 longest terms first, so "NVIDIA DeepStream" wins over "NVIDIA".
 Prefer the project's own documentation; fall back to the original paper or
 a neutral overview when there is no official page.
-Used by link_refs.py (page text) and build_parity.py (parity table).
+Used by link_refs.py.
 """
 
 DS91 = "https://archive.docs.nvidia.com/metropolis/deepstream/9.1"  # mainstream targets DeepStream 9.1

@@ -5,7 +5,7 @@
 
 **What:** hardware-neutral DeepStream-compatible runtime (fork of NVIDIA's Apache-2.0
 DeepStream 9.1 sources + portable backends: VA-API/DMABUF, HIP, MIGraphX).
-**Status:** pre-1.0 AMD runtime and application-conformance results are on `main`. Pull requests target `main`. See `docs/STATUS.md`.
+**Status:** pre-1.0; pull requests target `main`. Parity is measured, not recorded: `just parity` (map in `tests/parity/features.tsv`).
 
 ## Your session rules
 

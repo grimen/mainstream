@@ -3,7 +3,7 @@
 """deepstream_libraries meta-wheel contract.
 
 What DS 9.1 users do (public README of NVIDIA-AI-IOT/deepstream_libraries and
-docs/PARITY.md section 12):
+the DeepStream Libraries page of the DeepStream 9.1 docs):
 
   pip3 install deepstream_libraries-1.4-*.whl
   import cvcuda                   # CV-CUDA

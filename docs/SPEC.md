@@ -77,7 +77,7 @@ This is **not** a Savant port. Existing DeepStream applications, ISV tools, and 
 
 **Conformance suite:** unmodified `src/apps/` sample apps and `deepstream_python_apps` from the fork, golden-diffed (metadata equality) against native DeepStream on a CUDA reference host. `deepstream-app` full-config compatibility is a Phase 4 exit criterion.
 
-Living feature-parity checklist (status vs this tree): [`docs/PARITY.md`](PARITY.md).
+Feature parity is measured by the test suite: `just parity` reports every DeepStream 9.1 doc page and upstream app mapped in [`tests/parity/features.tsv`](../tests/parity/features.tsv).
 
 ---
 

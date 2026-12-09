@@ -32,8 +32,6 @@ goldens/corpus/
 .DS_Store
 .env
 
-# NVIDIA doc dumps (never vendor HTML; cache lives in ~/.cache/mainstream/deepstream-docs/)
-docs/parity/dump/
 .justfile
 
 # nix / direnv
