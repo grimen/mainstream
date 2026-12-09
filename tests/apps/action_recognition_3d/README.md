@@ -14,7 +14,7 @@ cmake --build build/host --target action_recognition_3d_action_app action_recogn
 ctest --test-dir build/host -R '^action_recognition_3d_' -V --output-on-failure -j1
 ```
 
-The runner stages copies of the committed configs. Those copies point at four `file://` URIs of `walk-40f.mp4`, the pinned ONNX, the built custom library, FP32, and `fakesink=1`. The committed config bytes stay hashed. Two source patches are recorded: `patches/action-recognition-3d-amd-source.patch` links uridecodebin through nvvideoconvert, and `patches/nvinfer-sequence-compile.patch` compiles the rank-5 ONNX at engine open.
+The runner stages copies of the committed configs. Those copies point at four `file://` URIs of `walk-40f.mp4`, the pinned ONNX, the built custom library, FP32, and `fakesink=1`. The committed config bytes stay hashed. The app source is unchanged from NVIDIA's. One runtime patch applies: `patches/nvinfer-sequence-compile.patch` compiles the rank-5 ONNX at engine open.
 
 On 2026-10-05, `action_recognition_3d_contract`, `action_recognition_3d_fixture`, and `action_recognition_3d_amd_acceptance` passed on renderD128 (`0000:03:00.0`, `1002:744c`, gfx1100, Chip ID `0x744c`). The acceptance test was run again, serially, and passed. The child alone had `HIP_VISIBLE_DEVICES=0`. Each run reached `End of stream` with exit 0, tensor `input_rgb` shape `[4, 3, 32, 224, 224]` at frame 31, and `walk` on sources 0–3. `fuser /dev/kfd` was idle before each run. Full-suite ctest, linker-oracle, `just boundary`, and `just lint` were not run.
 

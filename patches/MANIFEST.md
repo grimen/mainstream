@@ -19,6 +19,25 @@
 | `mv3dt.patch` | #468 | Run the unmodified four-camera MV3DT sample: ignore `tlt-model-key` beside an ONNX file, pad nvinfer's one-frame run up to the compiled batch, fuse cross-camera feet, and publish `schema_pb2.Frame` on local Kafka. Replay with `git apply patches/mv3dt.patch`. |
 | `servicemaker-3d-action.patch` | #469 | Run the unmodified Service Maker 3D action apps. Service Maker gains the ROI, classifier, and display metadata the C++ sample calls, and the three variants share one pinned open sequence library and ONNX graph. Replay with `git apply patches/servicemaker-3d-action.patch`. |
 | `yolo-gpu.patch` | #1003 | Let the open reference YOLO parser library advertise, through one optional export, that `NvDsInferParseYoloV11` has the canonical decode nvinfer may run on the GPU. The CPU callbacks stay the same. The patched file includes the additive header `mainstream_yolo_gpu_abi.h` from the same directory, which this patch does not carry: keep that header when refreshing the upstream tree. Replay with `git apply patches/yolo-gpu.patch`. |
+| `0003-dynamicsrcbin-sample.md` | #435 | Notes for the dynamicsrcbin sample change: accept generated clip paths, queue each source once, and report the active path from the bin's stream-start event. The diff is `0003-dynamicsrcbin-sample.patch`. |
+| `rest-metrics-snapshots.patch` | #501 | Release REST metrics snapshots after building the JSON response. Replay with `git apply patches/rest-metrics-snapshots.patch`. |
+| `analytics-frame-order.patch` | #940 | Replace stale analytics frame metadata and put the current result first, before latency and other custom frame metadata. Replay with `git apply patches/analytics-frame-order.patch`. |
+| `batched-push-timeout.patch` | #940 | Accept -1 as an infinite `batched-push-timeout` in nvstreammux. Replay with `git apply patches/batched-push-timeout.patch`. |
+| `kitti-track-output.patch` | #940 | Write tracked KITTI output for the upstream config key. Replay with `git apply patches/kitti-track-output.patch`. |
+| `native-osd-trace.patch` | #940 | Optional native metadata trace in nvdsosd for upstream apps. Replay with `git apply patches/native-osd-trace.patch`. |
+| `nvds-version.patch` | #940 | Provide the public DeepStream version API alongside the metadata library. Replay with `git apply patches/nvds-version.patch`. |
+| `osd-instance-mask.patch` | #940 | Synchronize CPU overlay writes to device surfaces when drawing instance masks. Replay with `git apply patches/osd-instance-mask.patch`. |
+| `osd-pose-trace.patch` | #940 | Simplify the body-pose OSD trace signature. Replay with `git apply patches/osd-pose-trace.patch`. |
+| `sam2-diagnostics.patch` | #940 | Report SAM2 model setup failures in MaskTracker. Replay with `git apply patches/sam2-diagnostics.patch`. |
+| `tiler-square-seq-grid.patch` | #940 | Expose and honor `square-seq-grid` in the tiler for upstream apps. Replay with `git apply patches/tiler-square-seq-grid.patch`. |
+| `unixfd-video-layout.patch` | #940 | Derive the imported video layout from pad caps when `GstVideoMeta` is absent, matching upstream IPC buffers. Replay with `git apply patches/unixfd-video-layout.patch`. |
+| `kvs-local-endpoint.md` | #894 | Notes for the KVS adapter: pass the producer SDK's `CONTROL_PLANE_URI` through, and fix a double free in `FrameBuffer::clear()`. |
+| `tracker-builtin-fallback.md` | #905 | Notes for nvtracker selecting the built-in NvMOT tracker when a hardcoded external tracker library cannot be loaded. |
+| `ucx-nvmm-caps.md` | #905 | Notes for the UCX server advertising `memory:NVMM` only when downstream rejects the original caps. |
+| `classifier-display-text.md` | #909 | Notes for nvinfer propagating classifier labels to `obj_label` and the OSD display text. |
+| `nvvideoencfilesinkbin.md` | #909 | Notes for the production `nvvideoencfilesinkbin` element used by the TAO pose-classification app. |
+| `savant-portable-binding.md` | #911 | Notes for the optional portable Savant binding added to `src/CMakeLists.txt`. |
+| `packaging-mainstream-install.md` | #961 | Notes for the staged runtime install module included from `src/CMakeLists.txt`. |
 
 The appsrc patch is a zero-context diff to keep the patch inventory whitespace-clean. Replay it with `git apply --unidiff-zero patches/0002-appsrc-appsink-eos.patch` after refreshing the upstream source tree.
 

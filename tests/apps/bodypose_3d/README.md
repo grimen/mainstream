@@ -6,4 +6,4 @@ The verifier requires a real unchanged `deepstream-bodypose-3d` run with EOS, on
 
 The local Ninja target compiles the unchanged BodyPose3DNet input-layer C++ source against declaration-only test headers. It is a CPU compile check, not a substitute for building or running the full app. The full app also requires Eigen on this host.
 
-A0 registration handoff: `add_subdirectory(apps/bodypose_3d)` in `tests/CMakeLists.txt`. This packet leaves that shared file untouched. Exact deferred AMD commands are in `docs/taskpackets/464-bodypose-3d.md`.
+`add_subdirectory(apps/bodypose_3d)` is registered in `tests/CMakeLists.txt`.

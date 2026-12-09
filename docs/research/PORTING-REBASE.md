@@ -26,7 +26,7 @@ upstream/<tag>        NVIDIA tags, read-only remote
 
 ## 3. Upstream release procedure (per DS release; assume quarterly)
 
-1. **Import tag**, run the audit delta: re-download new `deepstream-binaries` + full SDK debs; diff lib manifests vs `docs/deliverables/CLOSED-SET.md` — new closed libs or newly-opened sources **update the boundary map first** (a component we clean-roomed may become open upstream — adopt it and retire our copy).
+1. **Import tag**, run the audit delta: re-download new `deepstream-binaries` + full SDK debs; diff lib manifests vs `docs/audit/CLOSED-SET.md` — new closed libs or newly-opened sources **update the boundary map first** (a component we clean-roomed may become open upstream — adopt it and retire our copy).
 2. Rebase `seams` series; triage: applies-clean / needs-adapt / obsolete (upstream fixed it — drop + record).
 3. Rebase `main`; CI: boundary-guard, linker-oracle, unit suite — all green before anyone looks at parity.
 4. **Re-baseline goldens**: T4 reference job regenerates the corpus on the *new* DS version; parity is then re-asserted AMD ⇄ new-reference. (Parity vs stale goldens is meaningless.)
