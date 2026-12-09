@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Portable CV-CUDA job API (packet #209).
+ * Portable CV-CUDA job API.
  *
  * Public Python surface (DeepStream Libraries / CV-CUDA v0.16 docs):
  *   import cvcuda

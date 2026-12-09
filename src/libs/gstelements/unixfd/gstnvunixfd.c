@@ -6,7 +6,7 @@
  * libgstnvunixfd.so is CLOSED-SET; this does not read that binary.
  * gpu-id / buffer-copy / compute-hw / meta-(de)serialization-lib are
  * accepted no-ops. connection-* wait for the control socket path.
- * mainstream patch #844: derive imported video layout from pad caps when
+ * mainstream patch (patches/unixfd-video-layout.patch): derive imported video layout from pad caps when
  * GstVideoMeta is absent, matching upstream IPC buffers.
  */
 #ifdef HAVE_CONFIG_H
@@ -36,7 +36,7 @@ GST_DEBUG_CATEGORY_STATIC(gst_nv_unixfd_debug);
 #define DEFAULT_CONNECTION_ATTEMPTS -1
 #define DEFAULT_CONNECTION_INTERVAL G_GUINT64_CONSTANT(1000000)
 
-/* #465 probe counters. Import increments only after a DMA-BUF becomes a
+/* Probe counters. Import increments only after a DMA-BUF becomes a
  * device surface. Host-copy increments only when export falls through to the
  * shm allocator. A successful DMA-BUF export does not increment either. */
 static guint64 gst_nv_unixfd_import_hit_count;

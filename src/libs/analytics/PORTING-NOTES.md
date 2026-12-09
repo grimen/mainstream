@@ -3,7 +3,7 @@
 Copied from Apache-2.0 `src/utils/nvds_analytics/{nvds_analytics.cpp,h}`.
 CPU-only geometry on object boxes (no CUDA/HIP).
 
-Additions (mainstream, #352):
+Additions (mainstream):
 
 - `nvds_analytics_config.{h,cpp}`: GKeyFile parser for `[property]`,
   `[line-crossing-stream-N]` and `[direction-detection-stream-N]`. Key names
@@ -14,7 +14,7 @@ Additions (mainstream, #352):
   `config-width/height <= 0` are errors (upstream reads past a short list or
   divides by zero).
 
-Additions (mainstream, #351):
+Additions (mainstream):
 
 - `[roi-filtering-stream-N]` and `[overcrowding-stream-N]` now parse named
   polygons, enable/class filters, inverse ROI, and the OC object/time thresholds.
@@ -32,7 +32,7 @@ Additions (mainstream, #351):
   DS element fills them. Every enabled line appears in `objLCCurrCnt` /
   `objLCCumCnt`, with 0 until it is crossed.
 
-Additions (mainstream, #317):
+Additions (mainstream):
 
 - `[property] osd-mode` (0..2, default 2; anything else is an error),
   `display-font-size` (default 12, 0 keeps 12, negative is an error) and

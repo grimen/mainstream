@@ -9,8 +9,8 @@
  * src is system memory. The frame is copied, then drawn on the output.
  * process-mode default is CPU (0); GPU (1) uses A3 HIP bbox kernels when
  * nvll_osd_hip_kernels is linked, else CPU fallback. Batch meta is not mutated.
- * mainstream patch #849: optional native metadata trace for upstream apps.
- * mainstream patch #845: render instance masks from object metadata.
+ * mainstream patch (patches/native-osd-trace.patch): optional native metadata trace for upstream apps.
+ * mainstream patch (patches/osd-instance-mask.patch): render instance masks from object metadata.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -673,7 +673,7 @@ G_LOCK_DEFINE_STATIC(osd_trace);
 
 static void trace_batch(GstNvDsOsd *self, GstBuffer *buf, NvDsBatchMeta *batch)
 {
-    const char *path = g_getenv("ISSUE462_TRACE_PATH");
+    const char *path = g_getenv("PARALLEL_INFERENCE_TRACE_PATH");
     if (!path || !*path)
         return;
 
@@ -734,7 +734,7 @@ static void trace_batch(GstNvDsOsd *self, GstBuffer *buf, NvDsBatchMeta *batch)
 
 static void trace_pose_batch(NvDsBatchMeta *batch)
 {
-    const char *path = g_getenv("ISSUE464_TRACE_PATH");
+    const char *path = g_getenv("BODYPOSE_3D_TRACE_PATH");
     if (!path || !*path)
         return;
     FILE *out = fopen(path, "a");
@@ -751,7 +751,7 @@ static void trace_pose_batch(NvDsBatchMeta *batch)
             if (display)
                 lines += display->num_lines;
         }
-        fprintf(out, "ISSUE464_SKELETON frame=%d lines=%u\n", frame->frame_num, lines);
+        fprintf(out, "BODYPOSE_3D_SKELETON frame=%d lines=%u\n", frame->frame_num, lines);
         for (NvDsUserMetaList *ul = frame->frame_user_meta_list; ul; ul = ul->next) {
             NvDsUserMeta *user = ul->data;
             if (!user || user->base_meta.meta_type != NVDS_EVENT_MSG_META)
@@ -759,7 +759,7 @@ static void trace_pose_batch(NvDsBatchMeta *batch)
             NvDsEventMsgMeta *msg = user->user_meta_data;
             if (!msg || !msg->pose.joints || msg->pose.num_joints <= 0)
                 continue;
-            fprintf(out, "ISSUE464_BROKER frame=%d object_id=%llu n=%d pose3d=", msg->frameId,
+            fprintf(out, "BODYPOSE_3D_BROKER frame=%d object_id=%llu n=%d pose3d=", msg->frameId,
                     (unsigned long long)msg->trackingId, msg->pose.num_joints);
             for (int joint = 0; joint < msg->pose.num_joints; joint++) {
                 NvDsJoint *point = &msg->pose.joints[joint];

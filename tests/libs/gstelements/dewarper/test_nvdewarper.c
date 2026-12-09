@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvdewarper (packet #184).
+ * Contract tests for nvdewarper.
  *
  * Derived BEFORE implementation from:
  *   DS 9.1 Gst-nvdewarper docs (gpu-id, config-file, source-id,

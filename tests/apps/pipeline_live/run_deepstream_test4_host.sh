@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 #
 # Drive the UNMODIFIED upstream deepstream-test4 app (deepstream_test4_app.c,
-# Apache-2.0) to EOS against this runtime and check what it publishes (#377).
+# Apache-2.0) to EOS against this runtime and check what it publishes.
 # Usage: run_deepstream_test4_host.sh BINARY PLUGIN_DIR PARSER_LIB
 #
 # Contract (DS 9.1 deepstream-test4 README + app source, not this runtime):
@@ -179,8 +179,8 @@ EOF
 cp "$(dirname "$0")/../../../src/apps/sample_apps/deepstream-test4/dstest4_msgconv_config.yml" \
     "$work/" 2>/dev/null || true
 
-# Upstream dstest4_config.yml keys, with three documented departures (#377
-# follow-ups; drop each once the runtime is fixed):
+# Upstream dstest4_config.yml keys, with three documented departures
+# (drop each once the runtime is fixed):
 #   - proto-lib omitted: no dlopen-able adapter .so exists and nvmsgbroker
 #     installs no proto-lib property (the parser skips unknown keys anyway).
 #   - sync: false/true instead of upstream 0/1: nvds_yml_parser rejects 0/1

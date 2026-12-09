@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
-/* mainstream change (#466): open SAM2 image / memory / mask-decoder ONNX.
+/* mainstream change: open SAM2 image / memory / mask-decoder ONNX.
  * The shipped yml stays segmenterType 0. These graphs run only when the
- * acceptance pins ISSUE466_SAM2_*_ONNX. Each program is compiled once.
+ * acceptance pins MASKTRACKER_SAM2_*_ONNX. Each program is compiled once.
  * The memory-update counter increments only after memory program_run succeeds.
- * mainstream patch #845: report SAM2 model setup failures.
+ * mainstream patch (patches/sam2-diagnostics.patch): report SAM2 model setup failures.
  */
 #include "sam2_open.h"
 
@@ -256,7 +256,7 @@ void identity_of_this_library(void)
 
 void write_status(void)
 {
-    const char *path = g_getenv("ISSUE466_SAM2_STATUS");
+    const char *path = g_getenv("MASKTRACKER_SAM2_STATUS");
     FILE *f;
     if (!path || !path[0] || g_path.empty() || g_sha.empty())
         return;
@@ -289,9 +289,9 @@ int sam2_open_prepare(void)
         return 0;
     if (g_state < 0)
         return -1;
-    image = env_or_empty("ISSUE466_SAM2_IMAGE_ONNX");
-    memory = env_or_empty("ISSUE466_SAM2_MEMORY_ONNX");
-    decoder = env_or_empty("ISSUE466_SAM2_DECODER_ONNX");
+    image = env_or_empty("MASKTRACKER_SAM2_IMAGE_ONNX");
+    memory = env_or_empty("MASKTRACKER_SAM2_MEMORY_ONNX");
+    decoder = env_or_empty("MASKTRACKER_SAM2_DECODER_ONNX");
     if (!image[0] && !memory[0] && !decoder[0]) {
         g_state = 1;
         return 0;

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""pyservicemaker remainder contract tests (issue #386 / PARITY §11).
+"""pyservicemaker remainder contract tests (PARITY §11).
 
 Derived from the GREEN DS 9.1 Service Maker Python samples and their YAML
 configs (``src/service-maker/sources/apps/python/**``), the open

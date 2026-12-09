@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * #425 multi-source EOS / PTS contract for nvstreammux (and through nvstreamdemux).
+ * Multi-source EOS / PTS contract for nvstreammux (and through nvstreamdemux).
  *
  * Written before the fix. Expected behaviour comes from the issue's DS 9.1 contract and
  * the Apache-2.0 fork (read as a contract, not copied):
@@ -23,7 +23,7 @@
  *    possibly partial batch at once, without waiting for batched-push-timeout.
  *  - per-pad backpressure (fork NvStreamMux::add_buffer -> SinkPad::wait_if_queue_full,
  *    max_buffer_count = batch size): while downstream holds the mux, a source can
- *    queue only about a batch of frames before its chain blocks (#282 finding: a
+ *    queue only about a batch of frames before its chain blocks (observed: a
  *    looping file source queued ~6000 frames).
  *  - releasing the sink pad of a source that reached EOS first lets its queued frames
  *    be batched (fork NvStreamMux::remove_pad waits, bounded, for the pad queue to

@@ -38,7 +38,7 @@ if(TARGET gstelements_mux_hip)
                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()
 
-# #334: config-file-path wrapper (every MuxConfigParser key) + batching keys applied.
+# Config-file-path wrapper (every MuxConfigParser key) + batching keys applied.
 add_executable(test_nvstreammux_config test_nvstreammux_config.c)
 target_link_libraries(test_nvstreammux_config PRIVATE gstelements_mux)
 target_compile_options(test_nvstreammux_config PRIVATE -Wall -Wextra -Werror)
@@ -56,7 +56,7 @@ set_target_properties(test_nvstreammux_batching PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME nvstreammux_batching COMMAND test_nvstreammux_batching)
 set_tests_properties(nvstreammux_batching PROPERTIES TIMEOUT 60)
 
-# #337: nvstreamdemux DS 9.1 parity (audio split, per-pad stream-start/caps, update-caps,
+# Nvstreamdemux DS 9.1 parity (audio split, per-pad stream-start/caps, update-caps,
 # num-surfaces-per-frame, GstMeta + latency meta, flow per stream).
 add_executable(test_nvstreamdemux test_nvstreamdemux.c)
 target_link_libraries(test_nvstreamdemux PRIVATE gstelements_mux)
@@ -69,7 +69,7 @@ endif()
 add_test(NAME nvstreamdemux COMMAND test_nvstreamdemux)
 set_tests_properties(nvstreamdemux PROPERTIES TIMEOUT 60)
 
-# #336: DS 9.1 audio mux contract (sink_%u audio -> src, audio batch meta, NVMM re-batch).
+# DS 9.1 audio mux contract (sink_%u audio -> src, audio batch meta, NVMM re-batch).
 add_executable(test_nvstreammux_audio_ds test_nvstreammux_audio_ds.c)
 target_link_libraries(test_nvstreammux_audio_ds PRIVATE gstelements_mux)
 target_compile_options(test_nvstreammux_audio_ds PRIVATE -Wall -Wextra -Werror)
@@ -77,7 +77,7 @@ set_target_properties(test_nvstreammux_audio_ds PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME nvstreammux_audio_ds COMMAND test_nvstreammux_audio_ds)
 set_tests_properties(nvstreammux_audio_ds PROPERTIES TIMEOUT 60)
 
-# #425: multi-source EOS flush + monotonic batch PTS (mux and through demux).
+# Multi-source EOS flush + monotonic batch PTS (mux and through demux).
 add_executable(test_nvstreammux_multisource test_nvstreammux_multisource.c)
 target_link_libraries(test_nvstreammux_multisource PRIVATE gstelements_mux)
 target_compile_options(test_nvstreammux_multisource PRIVATE -Wall -Wextra -Werror)
@@ -89,7 +89,7 @@ endif()
 add_test(NAME nvstreammux_multisource COMMAND test_nvstreammux_multisource)
 set_tests_properties(nvstreammux_multisource PROPERTIES TIMEOUT 120)
 
-# #281: adaptive-batching + sync-inputs pacing (early/late, upstream latency, batch PTS)
+# Adaptive-batching + sync-inputs pacing (early/late, upstream latency, batch PTS)
 # + NTP stamped on arrival.
 add_executable(test_nvstreammux_adaptive_sync test_nvstreammux_adaptive_sync.c)
 target_link_libraries(test_nvstreammux_adaptive_sync PRIVATE gstelements_mux)

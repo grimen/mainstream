@@ -42,7 +42,7 @@ endif()
 # CustomTensorPreparation. Placed on GST_PLUGIN_PATH so that path still works
 # when /opt/nvidia is not installed.
 add_library(custom2d_preprocess MODULE
-            ${CMAKE_SOURCE_DIR}/../tests/apps/issue_453/libcustom2d_preprocess.c)
+            ${CMAKE_SOURCE_DIR}/../tests/apps/roi_preprocess/libcustom2d_preprocess.c)
 target_include_directories(custom2d_preprocess PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(custom2d_preprocess PRIVATE -Wall -Wextra -Werror)
 set_target_properties(custom2d_preprocess PROPERTIES

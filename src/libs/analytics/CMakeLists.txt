@@ -1,5 +1,5 @@
-# packet nvdsanalytics — GREEN port of src/utils/nvds_analytics (CPU)
-# + #352: key-file config (LC / DIR groups) and user-meta fill helpers.
+# nvdsanalytics — GREEN port of src/utils/nvds_analytics (CPU)
+# + key-file config (LC / DIR groups) and user-meta fill helpers.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(ANALYTICS_DEPS REQUIRED IMPORTED_TARGET glib-2.0 gstreamer-1.0)
 add_library(nvds_analytics STATIC nvds_analytics.cpp nvds_analytics_config.cpp

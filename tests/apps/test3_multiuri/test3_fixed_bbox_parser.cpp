@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * deepstream-test3 harness detector (#282): a DS custom bbox parser
+ * deepstream-test3 harness detector: a DS custom bbox parser
  * (NvDsInferParseCustomFunc, loaded by nvinfer via custom-lib-path +
  * parse-bbox-func-name) that reports one PGIE_CLASS_ID_VEHICLE (0) and one
  * PGIE_CLASS_ID_PERSON (2) box per frame, standing in for

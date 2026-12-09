@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Portable nvImageCodec Python surface (packets #210 and #389).
+"""Portable nvImageCodec Python surface.
 
 Matches the public job in https://docs.nvidia.com/cuda/nvimagecodec/ :
   Decoder().read(path) / decode(bytes) → Image with width/height

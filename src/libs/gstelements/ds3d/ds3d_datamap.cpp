@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
-/* mainstream change (#458): open datamap plus the appsrc loader bridge the
+/* mainstream change: open datamap plus the appsrc loader bridge the
  * lidar sample calls. The closed libnvdsgst_3d_gst is not on this machine. */
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>

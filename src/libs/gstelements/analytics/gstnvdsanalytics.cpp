@@ -4,9 +4,9 @@
  * Slim nvdsanalytics element: in-place video transform + unique-id.
  * Core ROI/line/overcrowd lives in libnvds_analytics (GREEN port).
  *
- * With config-file set (#352): one NvDsAnalyticCtx per pad_index. The
+ * With config-file set: one NvDsAnalyticCtx per pad_index. The
  * results go into NVDS_USER_OBJ_META_NVDSANALYTICS / NVDS_USER_FRAME_META_NVDSANALYTICS
- * user meta the way DS 9.1 attaches them. #317: osd-mode / display-obj-cnt /
+ * user meta the way DS 9.1 attaches them. osd-mode / display-obj-cnt /
  * display-font-size add NvDsDisplayMeta labels and lines to the frame and, for
  * osd-mode=2, the analytics status to the object text.
  * Without config-file, or on buffers without batch meta, buffers pass through
@@ -177,7 +177,7 @@ static gboolean gst_nvdsanalytics_set_caps(GstBaseTransform *trans, GstCaps *inc
 }
 
 /*
- * REST /api/v1/analytics/reload-config (#381): GST_NVEVENT_ANALYTICS_RELOAD_CONFIG_UPDATE.
+ * REST /api/v1/analytics/reload-config: GST_NVEVENT_ANALYTICS_RELOAD_CONFIG_UPDATE.
  * DS gst_nvdsanalytics_sink_event flags a reload of its config-file before the
  * next batch and drops the per-stream contexts once the parse succeeds. Here
  * the event's config_file_path is loaded (empty: the current config-file) and
@@ -383,7 +383,7 @@ static void process_frame(GstNvDsAnalytics *self, NvDsBatchMeta *bm, NvDsFrameMe
         nvds_analytics_fill_obj_osd(o, osd, om->text_params, om->rect_params);
     }
 
-    /* mainstream change (#852): replace stale analytics and put the current
+    /* mainstream change: replace stale analytics and put the current
      * result first, before latency and other custom frame metadata. */
     for (NvDsMetaList *l = fm->frame_user_meta_list; l;) {
         NvDsMetaList *next = l->next;

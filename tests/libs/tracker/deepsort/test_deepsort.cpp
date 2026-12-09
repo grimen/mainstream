@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
 //
-// NvDeepSORT contract tests (#196) — derived from includes/nvdstracker.h,
+// NvDeepSORT contract tests — derived from includes/nvdstracker.h,
 // public gst-nvtracker DeepSORT config keys, and the DeepSORT paper's
 // appearance+IOU assignment (arXiv:1703.07402). Not mirrored from the impl.
 //

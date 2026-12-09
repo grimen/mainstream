@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * test2 e2e — deepstream-test2 shape (packet test2-e2e / #83).
+ * test2 e2e — deepstream-test2 shape (packet test2-e2e).
  *
  * Contract, written before the app (not a pad-probe PGIE stand-in, not
  * unmodified deepstream_test2_app.c, not ROI/secondary):

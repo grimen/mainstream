@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Live file:// + REST add for nvmultiurisrcbin (issue #183), written from
+ * Live file:// + REST add for nvmultiurisrcbin, written from
  * the packet contract BEFORE implementation:
  *
  *   SKIP without nvmultiurisrcbin, nvurisrcbin, nvstreammux, uridecodebin,
@@ -42,7 +42,7 @@ typedef struct {
     guint buffers;
     guint batches;
     guint max_frames;
-    /* #339: frame_meta->sensorInfo_meta filled from the source table
+    /* Frame_meta->sensorInfo_meta filled from the source table
      * (creator s_nvmultiurisrcbincreator_probe_func_add_sensorInfo). */
     const char *uri;
     guint sensor_ok;
@@ -260,7 +260,7 @@ static void test_uri_list(const char *uri, int nsrc)
         gst_pad_add_probe(sinkpad, GST_PAD_PROBE_TYPE_BUFFER, count_buffers, &st, NULL);
 
     bus = gst_element_get_bus(pipe);
-    /* DS 9.1 removes a source once it reaches EOS (#339), so the inner
+    /* DS 9.1 removes a source once it reaches EOS, so the inner
      * graph is counted when the uri-list sources exist (NULL->READY). */
     CHECK(gst_element_set_state(pipe, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
           "uri-list READY");
@@ -417,7 +417,7 @@ static void test_rest_add(const char *uri)
     printf("REST add response: %.200s\n", resp);
     CHECK(strstr(resp, "STREAM_ADD_SUCCESS") != NULL, "POST /api/v1/stream/add success");
     added = strstr(resp, "STREAM_ADD_SUCCESS") != NULL;
-    /* Counted now: the clip ends and DS removes the source at EOS (#339). */
+    /* Counted now: the clip ends and DS removes the source at EOS. */
     nuri_added = src ? count_factory(GST_BIN(src), "nvurisrcbin") : 0;
 
     deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
@@ -461,7 +461,7 @@ rest_done:
     gst_object_unref(pipe);
 }
 
-/* #339: a non-looping source that reaches EOS is removed from the bin and a
+/* A non-looping source that reaches EOS is removed from the bin and a
  * "stream-remove" message is posted (creator EOS probe + removal thread).
  * drop-pipeline-eos keeps the pipeline alive so only the removal is seen. */
 static void test_eos_removal(const char *uri)

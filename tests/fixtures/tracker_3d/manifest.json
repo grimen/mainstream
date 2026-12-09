@@ -1,0 +1,61 @@
+{
+  "fixture_id": "tracker-3d-sv3dt-contract-v1",
+  "seed": 467,
+  "sample_path": "src/apps/reference_apps/deepstream-tracker-3d",
+  "input_sha256": {
+    "README.md": "37d89648b54570a1b54f69566973ad6d0a0630c2ccc152d9d26936ea9ca117ba",
+    "configs/camInfo.yml": "064e4f6d4393e3a02057021214047a7ce0fbb1d56245332c542817045ab5b607",
+    "configs/config_infer_primary.txt": "5aa0be322086713396cb9119db450bf7ab0177975ac49f392b7a7dfee451b115",
+    "configs/config_tracker_NvDCF_accuracy_3D.yml": "84164a344cb019599030fe23124dc61b83054727f84b1543bcd71f34c8fa8e82",
+    "configs/deepstream_app_source1_3d_tracking.txt": "94cc945812ee66dc7942776964101f38e3674d741e305802f75199f2412f5fe4",
+    "streams/Retail02_short.mp4": "f5b4726f0eff528c210fffc3b4270e236664e290edf2edbc1b2375ffb47ce20f"
+  },
+  "clip": {
+    "codec": "hevc",
+    "width": 1920,
+    "height": 1080,
+    "frame_rate": "30/1",
+    "frames": 603,
+    "duration_seconds": 20.1,
+    "bytes": 3766817
+  },
+  "oracle": {
+    "minimum_track_frames": 3,
+    "minimum_convex_hull_points": 3,
+    "numeric_rule": "All bbox, confidence, visibility, foot-world, and foot-image values must be finite; no numeric tolerance is applied to the structural contract."
+  },
+  "oracle_fixtures": {
+    "accept": "valid-track-dump.txt",
+    "reject-2d": "invalid-2d-only.txt",
+    "reject-ephemeral": "invalid-ephemeral-ids.txt",
+    "reject-nonfinite": "invalid-nonfinite.txt"
+  },
+  "oracle_fixture_sha256": {
+    "valid-track-dump.txt": "cffe6df729e7521ae9a3d0b66eee978f3248bfa1b5f91399d4e1ff5cf2173a3a",
+    "invalid-2d-only.txt": "2c32e6f8a3cbfcb4435778ca0b2165058e88fbf1e9d869265108fb3b205fe84c",
+    "invalid-ephemeral-ids.txt": "07d0097ca6d097bca5cd7cd92dcf8363fb4d3cc3cc896e2d74405f0a1e274e16",
+    "invalid-nonfinite.txt": "ec5f3cfbdc48daef4f1ee11b8cfd1b8468e481a5ef52efe13a8e246846bf4588"
+  },
+  "required_models": {
+    "peoplenet_onnx": "../models/PeopleNet/resnet34_peoplenet.onnx",
+    "peoplenet_engine": "../models/PeopleNet/resnet34_peoplenet.onnx_b1_gpu0_fp16.engine",
+    "peoplenet_labels": "../models/PeopleNet/labels.txt",
+    "reid_tlt": "/opt/nvidia/deepstream/deepstream/samples/models/Tracker/resnet50_market1501.etlt",
+    "reid_engine": "/opt/nvidia/deepstream/deepstream/samples/models/Tracker/resnet50_market1501.etlt_b100_gpu0_fp16.engine",
+    "bodypose3dnet_onnx": "/opt/nvidia/deepstream/deepstream/samples/models/Tracker/bodypose3dnet_accuracy.onnx",
+    "bodypose3dnet_engine": "/opt/nvidia/deepstream/deepstream/samples/models/Tracker/bodypose3dnet_accuracy.onnx_b1_gpu0_fp16.engine"
+  },
+  "runtime_paths": {
+    "tracker_library": "/opt/nvidia/deepstream/deepstream/lib/libnvds_nvmultiobjecttracker.so",
+    "camera_calibration": "/opt/nvidia/deepstream/deepstream/sources/apps/sample_apps/deepstream-tracker-3d/configs/camInfo.yml"
+  },
+  "required_peoplenet_onnx_sha256": "4136043e7397a1670a52917cc442f29617e7498a734e7bc5986064653a067d16",
+  "required_peoplenet_engine_sha256": "4136043e7397a1670a52917cc442f29617e7498a734e7bc5986064653a067d16",
+  "required_peoplenet_labels_sha256": "4b704bf9460d3990a6579f7a61134ad275e119d69c9da4ffe2ac1c4c472bb4bf",
+  "required_pose_sha256": "addf44175032b42f92c697a7d56009c22ec41ae31d115d705c4d13226b2cc1f4",
+  "required_pose_engine_sha256": "addf44175032b42f92c697a7d56009c22ec41ae31d115d705c4d13226b2cc1f4",
+  "required_reid_sha256": "984352dd739a29752d647f395cbf4a11087675c7ff4e92072019a56f159dc6f6",
+  "required_reid_engine_sha256": "984352dd739a29752d647f395cbf4a11087675c7ff4e92072019a56f159dc6f6",
+  "required_tracker_so_sha256": "87d833e39404127cccabaff73a9ddcf89774fed2680db308d8a19ae1db6bd805",
+  "required_observer_sha256": "1f53eedf39f3e5a2b387b3cef127def1a9d393eaf1ead1dd5b51217e3f94f904"
+}

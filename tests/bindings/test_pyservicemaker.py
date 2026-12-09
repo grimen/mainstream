@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""pyservicemaker contract tests (issue #207 / PARITY §11).
+"""pyservicemaker contract tests (PARITY §11).
 
 Derived from the GREEN Service Maker surface — `src/service-maker/includes/pipeline.hpp`
 and public DS 9.1 Pipeline/Flow docs — not from this tree's implementation:

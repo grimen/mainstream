@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * AMQP adapter config / connection-string / connection-signature contract (#373).
+ * AMQP adapter config / connection-string / connection-signature contract.
  * Derived from the DS 9.1 AMQP protocol adaptor docs (Apache):
  * src/utils/nvds_msgapi/amqp_protocol_adaptor/{README,cfg_amqp.txt} and
  * includes/nvds_msgapi.h (nvds_msgapi_connection_signature). No broker needed.

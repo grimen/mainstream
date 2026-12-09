@@ -14,7 +14,7 @@ G_BEGIN_DECLS
  * the existing single-output engine. */
 gboolean nvinferserver_ensemble_handles(const NvInferServerCfg *cfg);
 
-/* mainstream change (#459): schedule the unmodified ensemble. Detector boxes
+/* mainstream change: schedule the unmodified ensemble. Detector boxes
  * come from output_cov/Sigmoid:0 and output_bbox/BiasAdd:0. Secondary runs
  * the custom processor, the recommended.cc count backend, then both
  * classifiers. Returns FALSE when that path fails. */

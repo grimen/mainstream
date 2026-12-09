@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 #
 # Drive unmodified deepstream_test2_host (upstream deepstream_test2_app.c,
-# PGIE + nvtracker + 2x SGIE) to EOS on this runtime (#376).
+# PGIE + nvtracker + 2x SGIE) to EOS on this runtime.
 # Usage: run_deepstream_test2_host.sh MODE BINARY PLUGIN_DIR HOST_DIR UPSTREAM_DIR REPO_ROOT
 #
 # MODE

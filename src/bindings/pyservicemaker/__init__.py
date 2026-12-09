@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""pyservicemaker — Pipeline/Flow over mainstream gst factories (#207).
+"""pyservicemaker — Pipeline/Flow over mainstream gst factories.
 
 NVIDIA: ``from pyservicemaker import Pipeline, Flow``
 GREEN ``src/service-maker/**`` is the read-only contract. This package does not
@@ -8,7 +8,7 @@ compile NVIDIA CUDA service-maker apps or lidar modules.
 
 v1: Pipeline.add/link/start/wait and Flow.batch_capture/inject/infer/render
 using nvstreammux, nvvideoconvert, nvinfer, nvdsosd, nvv4l2decoder.
-#386: Flow.fork (tee fan-out), YAML list/pad-qualified edges, and the
+Flow.fork (tee fan-out), YAML list/pad-qualified edges, and the
 BatchMetadataOperator write surface (acquire_object_meta, append, add_rect/…).
 """
 

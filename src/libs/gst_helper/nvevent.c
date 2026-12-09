@@ -59,7 +59,7 @@ GstEvent *gst_nvevent_new_pad_deleted(guint source_id)
     return source_event((GstEventType)GST_NVEVENT_PAD_DELETED, "nv-pad-deleted", source_id);
 }
 
-/* mainstream change (#462): the parallel-infer sample emits stream-reset
+/* mainstream change: the parallel-infer sample emits stream-reset
  * when a source restarts. */
 GstEvent *gst_nvevent_new_stream_reset(guint source_id)
 {

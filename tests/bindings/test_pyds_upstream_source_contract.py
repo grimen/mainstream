@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Issue #446 source and binding inventory from the two pinned upstream SHAs."""
+"""Source and binding inventory from the two pinned upstream SHAs."""
 
 import ast
 import os

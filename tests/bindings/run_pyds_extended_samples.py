@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Run the remaining #446 apps directly from pinned, unchanged upstream trees.
+"""Run the remaining pyds sample apps directly from pinned, unchanged upstream trees.
 
 The DS 9.1 pin is DEEPSTREAM_PYTHON_APPS. The SSD parser was removed before
 that pin; DEEPSTREAM_PYTHON_APPS_SSD points to its last upstream revision.

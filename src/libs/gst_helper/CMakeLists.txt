@@ -5,7 +5,7 @@ target_include_directories(gst_helper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../.
 target_link_libraries(gst_helper PUBLIC PkgConfig::DEPS nvdsgst_meta nvbufsurface)
 target_compile_options(gst_helper PRIVATE -Wall -Wextra -Werror)
 
-# mainstream patch #911: shared helper for native Savant and pyds consumers.
+# mainstream patch (patches/savant-portable-binding.md): shared helper for native Savant and pyds consumers.
 add_library(nvdsgst_helper SHARED nvdsgst_helper.c nvds_latency_meta.c nvevent.c nvmessage.c
                                   nvquery.c)
 target_include_directories(nvdsgst_helper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../../includes)

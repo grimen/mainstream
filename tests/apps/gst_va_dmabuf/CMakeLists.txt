@@ -11,7 +11,7 @@ add_dependencies(test_gst_va_dmabuf gstnvvideoconvert gstnvmultistream gstnvinfe
 add_test(NAME gst_va_dmabuf_live COMMAND test_gst_va_dmabuf)
 set_tests_properties(gst_va_dmabuf_live PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP")
 
-# Explicit #305 hardware gate. No SKIP rule: unavailable hardware is a failure.
+# Explicit hardware gate. No SKIP rule: unavailable hardware is a failure.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET gstelements_nvinfer_hip)
     find_package(hip REQUIRED HINTS /opt/rocm)
     pkg_check_modules(GSTAPP REQUIRED IMPORTED_TARGET gstreamer-app-1.0)

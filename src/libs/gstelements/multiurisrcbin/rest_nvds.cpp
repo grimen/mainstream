@@ -4,7 +4,7 @@
  * nvmultiurisrcbin REST backend on nvds_rest_server (includes/nvds_rest_server.h,
  * src/libs/nvds_rest_server). Mirrors the DS 9.1 rest_api_server_start()
  * callback set of gstdsnvmultiurisrcbin.cpp: stream, get_request, appinstance,
- * mux, dec, conv, and the infer / nvtracker / analytics reload routes (#381),
+ * mux, dec, conv, and the infer / nvtracker / analytics reload routes,
  * which push the gst-nvdscustomevent.h events out of the bin src pad. The
  * roi / inferserver / enc / osd / embedding callbacks are not registered
  * (the server answers 501).

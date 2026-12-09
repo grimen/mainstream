@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
-/* mainstream change (#467): single-view 3D mapping for the unmodified tracker
+/* mainstream change: single-view 3D mapping for the unmodified tracker
  * config. The pinned YAML keeps outputConvexHull: 0 and the CUDA/VPI keys.
  * stateEstimatorType 3 still writes cylindrical convex hulls. Absolute
  * /opt/nvidia/deepstream/deepstream paths rewrite through MAINSTREAM_SAMPLE_ROOT.
@@ -28,7 +28,7 @@ void sv3dt_observe(Sv3dt *sv, uint32_t stream_id, uint32_t frame_num, const uint
                    int ntargets);
 void sv3dt_close(Sv3dt *sv);
 
-/* mainstream change (#468): ground-plane foot of one box. stream_id selects
+/* mainstream change: ground-plane foot of one box. stream_id selects
  * the cameraModelFilepath entry. False when this config has no camera. */
 bool sv3dt_project(const Sv3dt *sv, uint32_t stream_id, float x, float y, float w, float h,
                    double *world_x, double *world_y);

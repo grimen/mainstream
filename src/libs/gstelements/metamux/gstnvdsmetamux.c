@@ -345,7 +345,7 @@ static gboolean frame_matches_target(NvDsFrameMeta *f, guint source_id, GstClock
     return f->buf_pts >= target;
 }
 
-/* mainstream change (#462): every active frame must be satisfied by the
+/* mainstream change: every active frame must be satisfied by the
  * buffers already held. A real frame of that source wins over omission, and
  * omission applies only to a source this branch has never carried. */
 static gboolean branch_reached(GstNvDsMetaMuxPad *p, GstBuffer *active_buf)

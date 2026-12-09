@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Views used by the pinned Apache-2.0 Python sample suite (#446).
+"""Views used by the pinned Apache-2.0 Python sample suite.
 
 Native offsets and array bounds are read from the C shim compiled against the
 open DeepStream headers. These views do not own the underlying user metadata.

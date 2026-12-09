@@ -35,7 +35,7 @@ typedef struct {
  * stats may be NULL. */
 int mainstream_app_run_opts(const MainstreamAppOptions *opts, MainstreamAppStats *stats);
 
-/* Non-interactive shorthand (packet #208 callers). */
+/* Non-interactive shorthand (legacy callers). */
 int mainstream_app_run(const char *cfg_file_path, MainstreamAppStats *stats);
 
 G_END_DECLS

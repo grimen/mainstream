@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* #1003: primary integration, partial source mapping, clustering and tensor fallback. */
+/* YOLO GPU decode: primary integration, partial source mapping, clustering and tensor fallback. */
 #include "nvinfer_engine.h"
 #include <assert.h>
 #include <math.h>

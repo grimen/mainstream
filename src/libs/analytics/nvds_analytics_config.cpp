@@ -129,7 +129,7 @@ struct Parser {
                 return fail("[property] obj-cnt-win-in-ms must be >= 1");
             cfg.obj_cnt_win_in_ms = (uint32_t)v;
         }
-        /* Display keys (#317). DS: osd-mode must be 0..2 (default 2), a
+        /* Display keys. DS: osd-mode must be 0..2 (default 2), a
          * display-font-size of 0 keeps 12. A negative font size is an error
          * here (DS stores it into a guint). */
         if (g_key_file_has_key(kf, kProperty, "osd-mode", nullptr)) {

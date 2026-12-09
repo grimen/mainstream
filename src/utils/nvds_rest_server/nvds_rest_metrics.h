@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 
-// mainstream change (#501): all getters return caller-owned GLib snapshots.
-// Rebase record: patches/issue-501-rest-metrics-snapshots.patch.
+// mainstream change: all getters return caller-owned GLib snapshots.
+// Rebase record: patches/rest-metrics-snapshots.patch.
 #ifndef _NVDS_REST_METRICS_H_
 #define _NVDS_REST_METRICS_H_
 

@@ -2,7 +2,7 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * MIGraphX InferenceProvider (packet A4).
- * Contract: src/libs/infer/providers/provider.h (frozen, PR #22).
+ * Contract: src/libs/infer/providers/provider.h (frozen).
  *
  * Production path dlopens libmigraphx_c and wraps the public C API
  * (migraphx_parse_onnx, migraphx_program_compile, migraphx_save/load,
@@ -374,7 +374,7 @@ static int real_parse_onnx(const char *path, int batch, const int64_t *shape, in
          * must be parsed at their compiled batch, not that view's batch. */
         if (nd >= 4 && batch > 0)
             dims[0] = (size_t)batch;
-        /* mainstream change (#462): open parallel-infer graphs use these names. */
+        /* mainstream change: open parallel-infer graphs use these names. */
         static const char *names[] = {"images",    "input",       "input_rgb", "data", "input_1",
                                       "input_1:0", "image_input", "A",         "B",    NULL};
         for (int i = 0; names[i]; i++)

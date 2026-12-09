@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Independent landmark oracle for nvdewarper (#353).
+ * Independent landmark oracle for nvdewarper.
  *
  * Public inputs: NvDsSurfaceType names in nvds_dewarper_meta.h (source model
  * to destination model) and the standard camera projections those names

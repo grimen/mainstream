@@ -1,4 +1,4 @@
-# NvDeepSORT provenance (#196)
+# NvDeepSORT provenance
 
 | Element | Source |
 | --- | --- |

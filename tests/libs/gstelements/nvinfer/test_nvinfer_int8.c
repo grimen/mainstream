@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract (#193): nvinfer INI network-mode=1 (INT8) maps to
+ * Contract: nvinfer INI network-mode=1 (INT8) maps to
  * ProviderConfig.precision = NV_PROV_INT8. MIGraphX compile must request
  * INT8 (quantize_int8). int8-calib-file is accepted and unused (no TRT
  * calibrator). Derived from frozen provider.h + DS network-mode table,

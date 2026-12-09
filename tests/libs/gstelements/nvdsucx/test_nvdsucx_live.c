@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Live UCX (or documented host TCP) roundtrip for nvdsucx (#213).
+ * Live UCX (or documented host TCP) roundtrip for nvdsucx.
  * serversink starts first; clientsrc connects. ≥1 raw buffer 127.0.0.1.
  * SKIP without UCX (do not sudo-install). InfiniBand is not required;
  * UCX_TLS tcp,sm,self is enough. CTest SKIP_REGULAR_EXPRESSION ^SKIP.

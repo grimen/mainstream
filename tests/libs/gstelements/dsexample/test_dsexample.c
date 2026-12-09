@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for dsexample (issue #269).
+ * Contract tests for dsexample.
  *
  * Derived BEFORE implementation from:
- *   - GitHub #269 / PARITY §5: factory dsexample loads a custom-lib process
+ *   - / PARITY §5: factory dsexample loads a custom-lib process
  *     callback. CPU identity required; HIP optional. GREEN CUDA
  *     (gst-dsexample-cuda) not compiled.
  *   - ELEMENTS.md: factory dsexample, GST_RANK_PRIMARY, properties

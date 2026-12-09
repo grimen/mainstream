@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract (#158): kafka:// and redis:// live roundtrip via nvds_msgapi.
+ * Contract: kafka:// and redis:// live roundtrip via nvds_msgapi.
  *
  * One handle: connect, subscribe, nvds_msgapi_send, then subscribe/poll
  * (nvds_msgapi_do_work) must deliver the same payload bytes.
@@ -16,13 +16,13 @@
  * roundtrip when mock support is built. The external test uses 127.0.0.1:9092
  * and must pass if it accepts TCP; otherwise it skips.
  *
- * AMQP (#200): amqp://127.0.0.1:5672 roundtrip if a broker is listening.
+ * AMQP: amqp://127.0.0.1:5672 roundtrip if a broker is listening.
  * Do not start RabbitMQ. SKIP without listener or librabbitmq.
  *
- * MQTT (#200): start user-space mosquitto on 127.0.0.1/ephemeral when the
+ * MQTT: start user-space mosquitto on 127.0.0.1/ephemeral when the
  * binary is found; else use 1883 if up; else SKIP. Must PASS when started.
  *
- * Azure (#375): a real IoT hub is only used when MAINSTREAM_AZURE_CONN_STR holds a
+ * Azure: a real IoT hub is only used when MAINSTREAM_AZURE_CONN_STR holds a
  * device connection string (optional MAINSTREAM_AZURE_CFG = cfg_azure.txt path):
  * connect, sync send, async send completed through do_work, disconnect must PASS.
  * Otherwise SKIP (the fake-hub contract lives in test_nvmsgbroker_azure).

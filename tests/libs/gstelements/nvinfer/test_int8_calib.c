@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Issue #328: portable FP32 calibration corpus reaches
+ * Portable FP32 calibration corpus reaches
  * migraphx_quantize_int8_options_add_calibration_data, and the quantized
  * model runs. Default mode is the CPU contract (parser + mock compile hook).
  * --amd drives nvinfer_engine_open / provider_program_get on HIP device 0.

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * mainstream change (#460)
+ * mainstream change
  *
  * yolov3-10_onnx is not the single-output engine and not the 32x32 dummy
  * box. This file dlopens the unmodified custom processor, lets
@@ -262,16 +262,16 @@ bool ensure_session(const char *model_path)
     config.gpu_id = 0;
     config.cache_dir = getenv("MAINSTREAM_MXR_CACHE");
     if (provider_create(&config, NV_PROV_MIGRAPHX, &g_session.ctx) != NV_PROV_OK || !g_session.ctx) {
-        g_printerr("ISSUE460_COMPILE fail open %s\n", model_path ? model_path : "?");
+        g_printerr("TRITON_YOLO_COMPILE fail open %s\n", model_path ? model_path : "?");
         return false;
     }
     int64_t shape[4] = {1, 3, 320, 320};
     if (provider_program_get(g_session.ctx, shape, 4, 1, &g_session.prog) != NV_PROV_OK) {
-        g_printerr("ISSUE460_COMPILE fail %s (%s)\n", model_path, provider_error_string(g_session.ctx));
+        g_printerr("TRITON_YOLO_COMPILE fail %s (%s)\n", model_path, provider_error_string(g_session.ctx));
         return false;
     }
     g_session.path = model_path;
-    g_print("ISSUE460_COMPILE ok %s target=%s\n", model_path,
+    g_print("TRITON_YOLO_COMPILE ok %s target=%s\n", model_path,
             provider_compile_target() ? provider_compile_target() : "?");
     return true;
 }
@@ -282,18 +282,18 @@ bool ensure_processor(const char *so_path)
         return true;
     g_processor.so = dlopen(so_path, RTLD_NOW | RTLD_LOCAL);
     if (!g_processor.so) {
-        g_printerr("ISSUE460 processor dlopen %s (%s)\n", so_path, dlerror());
+        g_printerr("TRITON_YOLO processor dlopen %s (%s)\n", so_path, dlerror());
         return false;
     }
     auto create = reinterpret_cast<nvdsinferserver::IInferCustomProcessor *(*)(const char *, uint32_t)>(
         dlsym(g_processor.so, "CreateInferServerCustomProcess"));
     if (!create) {
-        g_printerr("ISSUE460 processor missing CreateInferServerCustomProcess\n");
+        g_printerr("TRITON_YOLO processor missing CreateInferServerCustomProcess\n");
         return false;
     }
     g_processor.proc = create("", 0);
     if (!g_processor.proc) {
-        g_printerr("ISSUE460 processor create failed\n");
+        g_printerr("TRITON_YOLO processor create failed\n");
         return false;
     }
     g_processor.path = so_path;
@@ -357,9 +357,9 @@ bool run_frame(nvdsinferserver::IInferCustomProcessor *proc, GstBuffer *buf, NvD
     options.set_int(OPTION_NVDS_UNIQUE_ID, unique_id);
     options.set_ptrs(OPTION_NVDS_BUF_SURFACE_PARAMS_LIST, surfaces);
     options.set_obj(OPTION_NVDS_GST_BUFFER, buf);
-    g_print("ISSUE460_SHAPE h=%u w=%u\n", params->height, params->width);
+    g_print("TRITON_YOLO_SHAPE h=%u w=%u\n", params->height, params->width);
     if (proc->extraInputProcess(primary, extra, &options) != NVDSINFER_SUCCESS) {
-        g_printerr("ISSUE460 extraInputProcess failed\n");
+        g_printerr("TRITON_YOLO extraInputProcess failed\n");
         return false;
     }
     int64_t image_sh[4] = {1, 3, 320, 320};
@@ -377,7 +377,7 @@ bool run_frame(nvdsinferserver::IInferCustomProcessor *proc, GstBuffer *buf, NvD
     ProviderTensor *raw = nullptr;
     int32_t n_out = 0;
     if (provider_run(g_session.ctx, g_session.prog, inputs, 2, &raw, &n_out) != NV_PROV_OK || !raw) {
-        g_printerr("ISSUE460_RUN fail (%s)\n", provider_error_string(g_session.ctx));
+        g_printerr("TRITON_YOLO_RUN fail (%s)\n", provider_error_string(g_session.ctx));
         return false;
     }
     std::vector<HostOut> outs;
@@ -385,7 +385,7 @@ bool run_frame(nvdsinferserver::IInferCustomProcessor *proc, GstBuffer *buf, NvD
         HostOut host;
         if (!copy_output(raw[i], &host)) {
             provider_outputs_release(g_session.ctx, raw);
-            g_printerr("ISSUE460_RUN output copy failed\n");
+            g_printerr("TRITON_YOLO_RUN output copy failed\n");
             return false;
         }
         outs.push_back(std::move(host));
@@ -396,7 +396,7 @@ bool run_frame(nvdsinferserver::IInferCustomProcessor *proc, GstBuffer *buf, NvD
     const HostOut *indices = find_out(outs, "yolonms_layer_1/concat_2:0");
     if (!boxes || !scores || !indices || boxes->shape.size() != 3 || scores->shape.size() != 3 ||
         indices->shape.size() != 2) {
-        g_printerr("ISSUE460_RUN missing yolonms outputs\n");
+        g_printerr("TRITON_YOLO_RUN missing yolonms outputs\n");
         return false;
     }
     int box_dims[3] = {static_cast<int>(boxes->shape[0]), static_cast<int>(boxes->shape[1]),
@@ -417,7 +417,7 @@ bool run_frame(nvdsinferserver::IInferCustomProcessor *proc, GstBuffer *buf, NvD
     };
     YoloArray array(std::move(buffers));
     if (proc->inferenceDone(&array, &options) != NVDSINFER_SUCCESS) {
-        g_printerr("ISSUE460 inferenceDone failed\n");
+        g_printerr("TRITON_YOLO inferenceDone failed\n");
         return false;
     }
     return true;

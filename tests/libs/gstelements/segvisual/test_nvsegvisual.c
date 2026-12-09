@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvsegvisual (packet #186).
+ * Contract tests for nvsegvisual.
  *
  * Derived from the public DS 9.1 gst-nvsegvisual table
  * (gpu-id / width / height) plus deepstream_segvisual_bin.c

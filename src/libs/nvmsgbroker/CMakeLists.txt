@@ -48,7 +48,7 @@ if(MOSQUITTO_FOUND)
 else()
     message(STATUS "nvmsgbroker: MQTT skipped (libmosquitto not found)")
 endif()
-# Azure IoT Hub (#375): native MQTT 3.1.1 over GIO TLS sockets; no Azure IoT SDK needed.
+# Azure IoT Hub: native MQTT 3.1.1 over GIO TLS sockets; no Azure IoT SDK needed.
 if(GIO_FOUND)
     message(STATUS "nvmsgbroker: Azure IoT Hub (MQTT/TLS over GIO) enabled")
     target_compile_definitions(nvds_msgbroker PRIVATE MAINSTREAM_HAVE_GIO=1)

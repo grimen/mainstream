@@ -1,9 +1,0 @@
-find_package(Python3 COMPONENTS Interpreter REQUIRED)
-add_test(NAME issue_762_lidar_fusion
-    COMMAND ${CMAKE_COMMAND} -E env PYTHONUNBUFFERED=1 ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/test_lidar_fusion.py
-            --repo ${CMAKE_SOURCE_DIR}/..
-            --build ${CMAKE_BINARY_DIR})
-set_tests_properties(issue_762_lidar_fusion PROPERTIES
-    TIMEOUT 300
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..)

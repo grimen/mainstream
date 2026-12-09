@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * GPU contract for nvdsxfer (#213).
+ * GPU contract for nvdsxfer.
  * Fill Y=99 on gpu0 CUDA_DEVICE, xfer, HIP acquire dest, Y=99.
  * Same-device D2D always (when HIP + CUDA_DEVICE Create work).
  * Peer (gpu0 → gpu1 via hipMemcpyPeer) only if hipGetDeviceCount >= 2;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
-// NvMOT DeepSORT (#196). SORT Kalman + Hungarian, plus appearance ReID.
+// NvMOT DeepSORT. SORT Kalman + Hungarian, plus appearance ReID.
 //
 // ReID stand-in: HSV-hue histogram on the bbox crop (CPU). Swap in a ReID
 // ONNX with config key onnxFile= (MIGraphX via InferenceProvider). Missing

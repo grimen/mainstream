@@ -8,7 +8,7 @@
 
 G_BEGIN_DECLS
 
-/* DS 9.1: 0=smpte, 1=mandelbrot, 2=gradient. Packet #259 adds snow/black. */
+/* DS 9.1: 0=smpte, 1=mandelbrot, 2=gradient. This build also has snow/black. */
 enum {
     GST_NV_VIDEO_TEST_SRC_SMPTE = 0,
     GST_NV_VIDEO_TEST_SRC_MANDELBROT = 1,

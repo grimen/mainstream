@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * IPlugin / PluginFactory stand-in contract (issue #190).
+ * IPlugin / PluginFactory stand-in contract.
  *
  * Frozen includes/nvdsinfer_custom_impl.h names NvDsInferPluginFactoryRuntimeGet
  * with nvinfer1::IPluginFactory — TensorRT types cannot exist here. Custom-lib

@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvds_rest_server (issue #203), written from
+ * Contract tests for nvds_rest_server, written from
  * includes/nvds_rest_server.h, DS_RestServer /api/v1 paths, and the
- * stream JSON used by nvmultiurisrcbin (#183) BEFORE implementation:
+ * stream JSON used by nvmultiurisrcbin BEFORE implementation:
  *
  *   nvds_rest_server_start(NvDsServerConfig*, NvDsServerCallbacks*, void*)
  *   binds ip:port and dispatches JSON into the callback structs.
@@ -11,7 +11,7 @@
  *   GET /live or /ready → HTTP 200. get-stream-info uses get_request_cb.
  *   nvds_rest_server_stop tears the listener down. No sudo.
  *
- * Do not require OTel/Prometheus (#204) or nvmultiurisrcbin (#183).
+ * Do not require OTel/Prometheus or nvmultiurisrcbin.
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -357,7 +357,7 @@ static void test_live_ready_without_get_cb(void)
 }
 
 /*
- * Property routes (issue #380). Contract: includes/nvds_rest_server.h callback
+ * Property routes. Contract: includes/nvds_rest_server.h callback
  * structs + the DS 9.1 /api/v1 request shapes documented for DS_RestServer:
  *   {"stream": {"stream_id": "0", "<property>": <value>}}
  * Each route fills its Info struct (uri, <x>_flag, stream_id, value) and
@@ -851,7 +851,7 @@ static void test_version_404_query_413(void)
 }
 
 /*
- * Reload routes (issue #381). Contract: includes/nvds_rest_server.h
+ * Reload routes. Contract: includes/nvds_rest_server.h
  * (NvDsServerInferInfo / NvDsServerNvTrackerInfo / NvDsServerAnalyticsInfo,
  * infer_cb / nvTracker_cb / analytics_cb) and the DS 9.1 Apache parsers in
  * src/utils/nvds_rest_server/nvds_{infer,nvtracker,analytics}_parse.cpp:
@@ -861,7 +861,7 @@ static void test_version_404_query_413(void)
  *        {"stream": {"stream_id": "0", "config_path": "<file>"}}
  *   POST /api/v1/analytics/reload-config
  *        {"stream": {"config_file_path": "<file>"}}
- * Same flow as the #380 property routes: 400 "<NAME>_FAIL, ..." without a
+ * Same flow as the property routes: 400 "<NAME>_FAIL, ..." without a
  * callback call on a bad body, 501 when no callback is registered, else the
  * callback's err_info.code and log.
  */

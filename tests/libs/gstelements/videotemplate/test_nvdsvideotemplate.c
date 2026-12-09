@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvdsvideotemplate (issue #269).
+ * Contract tests for nvdsvideotemplate.
  *
  * Derived BEFORE implementation from:
- *   - GitHub #269 / PARITY §5: factories nvdsvideotemplate + dsexample load a
+ *   - / PARITY §5: factories nvdsvideotemplate + dsexample load a
  *     custom-lib process callback (GREEN in-tree). HIP optional; CPU identity
  *     required. In: customlib-name / customlib-props DS names. Test: identity
  *     custom-lib passes frames. GREEN CUDA not compiled. Out: includes/.

@@ -1,4 +1,4 @@
-# nvinfer e2e — deepstream-test1 shape with real nvinfer (issue #81)
+# nvinfer e2e — deepstream-test1 shape with real nvinfer
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GSTAPP REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0
                   gstreamer-video-1.0)

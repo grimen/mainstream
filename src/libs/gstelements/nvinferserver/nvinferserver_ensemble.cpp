@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * mainstream change (#459)
+ * mainstream change
  *
  * The built nvinferserver element is a single-model runner. This file is the
  * ensemble scheduler for the two model names in the unmodified Triton sample.
@@ -125,18 +125,18 @@ bool open_session(Session *session, const char *path, int height, int width)
     config.gpu_id = 0;
     config.cache_dir = getenv("MAINSTREAM_MXR_CACHE");
     if (provider_create(&config, NV_PROV_MIGRAPHX, &session->ctx) != NV_PROV_OK || !session->ctx) {
-        g_printerr("ISSUE459_COMPILE fail open %s\n", path ? path : "?");
+        g_printerr("TRITON_ENSEMBLE_COMPILE fail open %s\n", path ? path : "?");
         return false;
     }
     int64_t shape[4] = {1, 3, height, width};
     if (provider_program_get(session->ctx, shape, 4, 1, &session->prog) != NV_PROV_OK) {
-        g_printerr("ISSUE459_COMPILE fail %s (%s)\n", path, provider_error_string(session->ctx));
+        g_printerr("TRITON_ENSEMBLE_COMPILE fail %s (%s)\n", path, provider_error_string(session->ctx));
         return false;
     }
     session->channels = 3;
     session->height = height;
     session->width = width;
-    g_print("ISSUE459_COMPILE ok %s target=%s\n", path,
+    g_print("TRITON_ENSEMBLE_COMPILE ok %s target=%s\n", path,
             provider_compile_target() ? provider_compile_target() : "?");
     return true;
 }
@@ -155,7 +155,7 @@ bool run_session(Session *session, const std::vector<float> &input, std::vector<
     int32_t n_out = 0;
     ProviderStatus status = provider_run(session->ctx, session->prog, &in, 1, &raw, &n_out);
     if (status != NV_PROV_OK || !raw || n_out <= 0) {
-        g_printerr("ISSUE459_RUN fail (%s)\n",
+        g_printerr("TRITON_ENSEMBLE_RUN fail (%s)\n",
                    session->ctx ? provider_error_string(session->ctx) : "no session");
         return false;
     }
@@ -264,7 +264,7 @@ void attach_box(NvDsFrameMeta *frame, NvDsBatchMeta *batch, guint unique_id, con
     obj->text_params.font_params.font_size = 10;
     obj->text_params.font_params.font_color.alpha = 1.f;
     nvds_add_obj_meta_to_frame(frame, obj, nullptr);
-    g_print("ISSUE459_DETECT stream=%u class=%d score=%.6f left=%.1f top=%.1f width=%.1f "
+    g_print("TRITON_ENSEMBLE_DETECT stream=%u class=%d score=%.6f left=%.1f top=%.1f width=%.1f "
             "height=%.1f\n",
             frame->source_id, box.class_id, box.score, box.left, box.top, box.width, box.height);
     fflush(stdout);
@@ -273,9 +273,9 @@ void attach_box(NvDsFrameMeta *frame, NvDsBatchMeta *batch, guint unique_id, con
 bool detect_frame(const NvInferServerCfg *cfg, NvDsFrameMeta *frame, NvDsBatchMeta *batch, int fw,
                   int fh)
 {
-    const char *path = getenv("ISSUE459_PRIMARY_MODEL");
+    const char *path = getenv("TRITON_ENSEMBLE_PRIMARY_MODEL");
     if (!path || !path[0]) {
-        g_printerr("ISSUE459_PRIMARY_MODEL is required\n");
+        g_printerr("TRITON_ENSEMBLE_PRIMARY_MODEL is required\n");
         return false;
     }
     if (!open_session(&g_primary, path, PRIMARY_H, PRIMARY_W))
@@ -287,7 +287,7 @@ bool detect_frame(const NvInferServerCfg *cfg, NvDsFrameMeta *frame, NvDsBatchMe
     const HostTensor *cov = find_named(outs, "output_cov/Sigmoid:0", 4);
     const HostTensor *bbox = find_named(outs, "output_bbox/BiasAdd:0", 16);
     if (!cov || !bbox) {
-        g_printerr("ISSUE459_DETECT missing cov/bbox tensors\n");
+        g_printerr("TRITON_ENSEMBLE_DETECT missing cov/bbox tensors\n");
         return false;
     }
     int cov_b = 1, cov_c = 1, gh = 1, gw = 1;
@@ -297,7 +297,7 @@ bool detect_frame(const NvInferServerCfg *cfg, NvDsFrameMeta *frame, NvDsBatchMe
     (void)cov_b;
     (void)box_b;
     if (gh != bgh || gw != bgw || gh <= 0 || gw <= 0) {
-        g_printerr("ISSUE459_DETECT grid mismatch\n");
+        g_printerr("TRITON_ENSEMBLE_DETECT grid mismatch\n");
         return false;
     }
     float threshold = cfg->pre_threshold > 0.f ? cfg->pre_threshold : 0.4f;
@@ -539,9 +539,9 @@ bool ensure_triton(const char *config_path)
 {
     if (g_triton.ready)
         return true;
-    const char *so = getenv("ISSUE459_BACKEND_SO");
+    const char *so = getenv("TRITON_ENSEMBLE_BACKEND_SO");
     if (!so || !so[0]) {
-        g_printerr("ISSUE459_BACKEND_SO is required\n");
+        g_printerr("TRITON_ENSEMBLE_BACKEND_SO is required\n");
         return false;
     }
     gchar *dir = config_path ? g_path_get_dirname(config_path) : g_strdup(".");
@@ -549,14 +549,14 @@ bool ensure_triton(const char *config_path)
                                     "config.pbtxt", nullptr);
     g_free(dir);
     if (!pbtxt_matches(pbtxt)) {
-        g_printerr("ISSUE459 backend config missing at %s\n", pbtxt ? pbtxt : "?");
+        g_printerr("TRITON_ENSEMBLE backend config missing at %s\n", pbtxt ? pbtxt : "?");
         g_free(pbtxt);
         return false;
     }
     g_free(pbtxt);
     g_triton.so = dlopen(so, RTLD_NOW | RTLD_LOCAL);
     if (!g_triton.so) {
-        g_printerr("ISSUE459 backend dlopen %s (%s)\n", so, dlerror());
+        g_printerr("TRITON_ENSEMBLE backend dlopen %s (%s)\n", so, dlerror());
         return false;
     }
     g_triton.initialize = reinterpret_cast<TRITONSERVER_Error *(*)(TRITONBACKEND_Backend *)>(
@@ -571,7 +571,7 @@ bool ensure_triton(const char *config_path)
         dlsym(g_triton.so, "TRITONBACKEND_ModelInstanceExecute"));
     if (!g_triton.initialize || !g_triton.model_initialize || !g_triton.instance_initialize ||
         !g_triton.execute) {
-        g_printerr("ISSUE459 backend is missing TRITONBACKEND entry points\n");
+        g_printerr("TRITON_ENSEMBLE backend is missing TRITONBACKEND entry points\n");
         return false;
     }
     g_triton.backend.name = "recommended";
@@ -590,7 +590,7 @@ bool ensure_triton(const char *config_path)
     if (!error)
         error = g_triton.instance_initialize(&g_triton.instance);
     if (error) {
-        g_printerr("ISSUE459 backend init failed\n");
+        g_printerr("TRITON_ENSEMBLE backend init failed\n");
         return false;
     }
     g_triton.ready = true;
@@ -601,21 +601,21 @@ bool ensure_processor()
 {
     if (g_processor.proc)
         return true;
-    const char *so = getenv("ISSUE459_PROCESSOR_SO");
+    const char *so = getenv("TRITON_ENSEMBLE_PROCESSOR_SO");
     if (!so || !so[0]) {
-        g_printerr("ISSUE459_PROCESSOR_SO is required\n");
+        g_printerr("TRITON_ENSEMBLE_PROCESSOR_SO is required\n");
         return false;
     }
     g_processor.so = dlopen(so, RTLD_NOW | RTLD_LOCAL);
     if (!g_processor.so) {
-        g_printerr("ISSUE459 processor dlopen %s (%s)\n", so, dlerror());
+        g_printerr("TRITON_ENSEMBLE processor dlopen %s (%s)\n", so, dlerror());
         return false;
     }
     auto *create = reinterpret_cast<nvdsinferserver::IInferCustomProcessor *(*)(const char *,
                                                                                uint32_t)>(
         dlsym(g_processor.so, "CreateInferServerCustomProcess"));
     if (!create) {
-        g_printerr("ISSUE459 processor is missing CreateInferServerCustomProcess\n");
+        g_printerr("TRITON_ENSEMBLE processor is missing CreateInferServerCustomProcess\n");
         return false;
     }
     g_processor.proc = create("", 0);
@@ -643,10 +643,10 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
 {
     if (!ensure_processor() || !ensure_triton(config_path))
         return false;
-    const char *make_path = getenv("ISSUE459_VEHICLE_MAKE_MODEL");
-    const char *type_path = getenv("ISSUE459_VEHICLE_TYPE_MODEL");
+    const char *make_path = getenv("TRITON_ENSEMBLE_VEHICLE_MAKE_MODEL");
+    const char *type_path = getenv("TRITON_ENSEMBLE_VEHICLE_TYPE_MODEL");
     if (!make_path || !type_path) {
-        g_printerr("ISSUE459 classifier models are required\n");
+        g_printerr("TRITON_ENSEMBLE classifier models are required\n");
         return false;
     }
     if (!open_session(&g_make, make_path, CLASS_H, CLASS_W) ||
@@ -716,7 +716,7 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
     std::vector<nvdsinferserver::IBatchBuffer *> primary{object.get()};
     std::vector<nvdsinferserver::IBatchBuffer *> extra{stream.get()};
     if (g_processor.proc->extraInputProcess(primary, extra, &options) != NVDSINFER_SUCCESS) {
-        g_printerr("ISSUE459 extraInputProcess failed\n");
+        g_printerr("TRITON_ENSEMBLE extraInputProcess failed\n");
         return false;
     }
     std::vector<TRITONBACKEND_Request *> requests(static_cast<size_t>(n));
@@ -733,13 +733,13 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
     TRITONSERVER_Error *error =
         g_triton.execute(&g_triton.instance, requests.data(), static_cast<uint32_t>(n));
     if (error) {
-        g_printerr("ISSUE459 ModelInstanceExecute failed\n");
+        g_printerr("TRITON_ENSEMBLE ModelInstanceExecute failed\n");
         return false;
     }
     std::vector<int32_t> counts(static_cast<size_t>(n), 0);
     for (int i = 0; i < n; i++) {
         if (storage[static_cast<size_t>(i)].output_i32.size() != 1) {
-            g_printerr("ISSUE459 backend count output missing\n");
+            g_printerr("TRITON_ENSEMBLE backend count output missing\n");
             return false;
         }
         counts[static_cast<size_t>(i)] = storage[static_cast<size_t>(i)].output_i32[0];
@@ -756,7 +756,7 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
         const HostTensor *make = find_named(mout, "predictions/Softmax:0", 20);
         const HostTensor *type = find_named(tout, "predictions/Softmax:0", 6);
         if (!make || !type || make->values.size() < 20 || type->values.size() < 6) {
-            g_printerr("ISSUE459 classifier output missing\n");
+            g_printerr("TRITON_ENSEMBLE classifier output missing\n");
             return false;
         }
         memcpy(makes.data() + static_cast<size_t>(i) * 20, make->values.data(), 20 * sizeof(float));
@@ -771,10 +771,10 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
     OutArray outputs;
     outputs.bufs = {count_buf, make_buf_out, type_buf_out};
     if (g_processor.proc->inferenceDone(&outputs, &options) != NVDSINFER_SUCCESS) {
-        g_printerr("ISSUE459 inferenceDone failed\n");
+        g_printerr("TRITON_ENSEMBLE inferenceDone failed\n");
         return false;
     }
-    /* #653: join the stream-id array already copied from OPTION_NVDS_SREAM_IDS
+    /* Join the stream-id array already copied from OPTION_NVDS_SREAM_IDS
      * with the backend INFERENCE_COUNT tensor. A length mismatch or a repeated
      * stream id in this batch is a hard error. The print below uses the joined
      * records, not the optional ENABLE_DEBUG line and not the backend log. */
@@ -786,10 +786,10 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
     int joined_status = ensemble_join(1, 0, join_ids.data(), join_ids.size(), counts.data(),
                                       counts.size(), joined.data(), joined.size(), &n_joined);
     if (joined_status != ENSEMBLE_JOIN_OK || n_joined != static_cast<size_t>(n)) {
-        g_printerr("ISSUE653_JOIN_ERROR %d\n", joined_status);
+        g_printerr("ENSEMBLE_JOIN_COUNT_JOIN_ERROR %d\n", joined_status);
         return false;
     }
-    g_print("ISSUE459_BATCH\n");
+    g_print("TRITON_ENSEMBLE_BATCH\n");
     for (int i = 0; i < n; i++) {
         const char *make_label = "";
         const char *type_label = "";
@@ -814,7 +814,7 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
                 }
             }
         }
-        g_print("ISSUE459_JOIN stream=%d count=%d vehicle_make=%s vehicle_make_score=%.8g "
+        g_print("TRITON_ENSEMBLE_JOIN stream=%d count=%d vehicle_make=%s vehicle_make_score=%.8g "
                 "vehicle_type=%s vehicle_type_score=%.8g\n",
                 static_cast<int>(joined[static_cast<size_t>(i)].stream_id),
                 joined[static_cast<size_t>(i)].inference_count, make_label, make_score, type_label,

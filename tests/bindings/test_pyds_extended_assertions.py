@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Issue #446 probe oracles for the remaining unmodified upstream apps."""
+"""Probe oracles for the remaining unmodified upstream apps."""
 
 import pathlib
 

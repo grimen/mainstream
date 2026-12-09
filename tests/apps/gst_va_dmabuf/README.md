@@ -1,10 +1,10 @@
-# Issue #305: device-resident batches
+# Device-resident batches
 
-The `gst_va_dmabuf_resident*` tests cover the remaining native surface path in
-#305. Two distinct NV12 VA/DMABUF sources feed mux → convert → real MIGraphX
+The `gst_va_dmabuf_resident*` tests cover the remaining native surface path.
+Two distinct NV12 VA/DMABUF sources feed mux → convert → real MIGraphX
 inference. Four batches each contain both sources. Input GstBuffers have no host
 pixel storage. The mux may use linear HIP output, as selected by the existing
-#542 implementation; device residency does not require every intermediate to
+implementation; device residency does not require every intermediate to
 have a DMA-BUF descriptor.
 
 Assertions check actual DMA-BUF descriptors on inputs, each output slot's HIP
@@ -53,7 +53,7 @@ Full project build, header-derived linker oracle, changed-file clang-format and
 `git diff --check` pass. The boundary guard reports zero violations but scans zero
 CMake files; direct `readelf -d` checks of mux, converter and inference modules
 show only open GStreamer/GLib, HIP, VA/DRM/EGL/GBM and system dependencies.
-Repository lint still reports pre-existing files covered by the separate #556
+Repository lint still reports pre-existing files covered separately
 cleanup; this patch does not restyle them.
 
 The final combined local CTest accounting is **215 passed, 44 skipped, zero
@@ -98,8 +98,8 @@ HIP_VISIBLE_DEVICES=1 ctest --test-dir build --output-on-failure -R '^gst_va_dma
 
 These imported cases have only been compiled so far. The AMD hardware runs
 must confirm pixels, model results, zero host maps and stable repeated use
-before #305 can be marked done/full. Integration #542's imported decoder
-mitigation remains; #559 and #545 own decoder lifetime and file-loop validation.
+before these tests can count as parity. The imported decoder mitigation
+remains; decoder lifetime and file-loop validation are not covered here.
 
 ## Model provenance
 

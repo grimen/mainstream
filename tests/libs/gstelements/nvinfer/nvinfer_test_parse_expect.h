@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract bbox for the nvinfer custom-parser fixture .so (issue #192).
+ * Contract bbox for the nvinfer custom-parser fixture .so.
  * Written from NvDsInferParseCustomFunc / NvDsInferObjectDetectionInfo
  * before the engine caller existed. The test .so returns this box regardless
  * of tensors; nvinfer must attach the same class/left/top/width/height.

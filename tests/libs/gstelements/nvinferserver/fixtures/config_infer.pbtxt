@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Subset of nvdsinferserver_plugin.proto PluginControl (packet #194).
+# Subset of nvdsinferserver_plugin.proto PluginControl.
 infer_config {
   unique_id: 1
   gpu_ids: [0]

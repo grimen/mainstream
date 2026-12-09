@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
 //
-// NvDCF contract tests (#195) — derived from includes/nvdstracker.h,
+// NvDCF contract tests — derived from includes/nvdstracker.h,
 // public gst-nvtracker NvDCF docs (DCF + bbox proximity association,
 // RGBA/NV12 visual input, NvMOTBatchMode_Batch), and MOSSE/NCC/HOG/color
 // appearance (Bolme CVPR 2010; Dalal-Triggs HOG). Not mirrored from the impl.

@@ -1,6 +1,6 @@
 # Hidden helper symbols (packet A10)
 
-Frozen in `abi/gst_helper.sym` (#32). New symbols need an A8 abi-bump.
+Frozen in `abi/gst_helper.sym`. New symbols need an A8 abi-bump.
 
 | Symbol | Signature | Semantics | Evidence |
 |---|---|---|---|
@@ -10,7 +10,7 @@ Frozen in `abi/gst_helper.sym` (#32). New symbols need an A8 abi-bump.
 | `nvds_get_current_utc_time` | `gint64(void)` | UTC milliseconds (`g_get_real_time()/1000`) | already in `gst_helper.sym`; in-tree `deepstream_c2d_msg_util.c` has a *static* `time_t` namesake — different type, not this export |
 | `nvds_bin_bus_handler` | `guint(GstElement *, GMainLoop *)` | bus watch; EOS/ERROR quits loop | already in `gst_helper.sym`; in-tree `gst-nvdssr.c` has a *static* `GstBusSyncReply` namesake — different type |
 
-## Latency meta family (#316)
+## Latency meta family
 
 Declared in open headers (`includes/nvds_latency_meta.h`, `includes/nvds_latency_meta_internal.h`), so these are not hidden symbols. The headers leave some behaviour open. The table records what the Apache call sites pin down. Each consumer Makefile links `-lnvds_meta -lnvdsgst_meta -lnvdsgst_helper`, so any of the three satisfies the linker. PARITY places the family here. Added to `abi/gst_helper.sym` as an additive abi-bump (TEST-ABI-SPEC §2.1).
 
@@ -24,7 +24,7 @@ Declared in open headers (`includes/nvds_latency_meta.h`, `includes/nvds_latency
 | `nvds_measure_buffer_latency` | One entry per frame (`NVDS_FRAME_META` / `NVDS_AUDIO_FRAME_META`) that has matching `(source_id, frame_num)` latency metas. `comp_in_timestamp` is the earliest `in_system_timestamp` among them (the decoder stamp when present). `latency` is now minus that value, in ms. At most `max_frames_in_batch` entries. Prints `Comp name = …` lines when component measurement is on and silent is off. | header; `deepstream_app.c` `latency_measurement_buf_prob`; demux keeps per-stream metas by `(source_id, frame_num)` |
 | `nvds_add_reference_timestamp_meta` | Does nothing when every switch is off, like `set_input`. Otherwise attaches a `GstReferenceTimestampMeta` with reference caps `timestamp/x-nvds-latency, component_name=(string), frame_num=(int), in_timestamp=(double), out_timestamp=(double)`. If the buffer already carries a stamp for the same component, the call keeps `in_timestamp` and updates `out_timestamp` and `frame_num`. This covers input metas copied to the output by `GstVideoDecoder`. | field names and types: `gstnvstreammux_pads.cpp:220-243`. Caps name is ours; the consumer matches the meta API only |
 
-## Stream EOS messages (#640)
+## Stream EOS messages
 
 Declared in `includes/gst-nvmessage.h`. Additive abi-bump on `abi/gst_helper.sym`. The element-message structure name is `nv-stream-eos` and the field is `stream-id`, matching the `nv-pad-*` / `source-id` shape in `nvevent.c`. Callers use only the three functions.
 
@@ -36,4 +36,4 @@ Declared in `includes/gst-nvmessage.h`. Additive abi-bump on `abi/gst_helper.sym
 
 ## Not in this library
 
-Latency shared-memory family (`nvds_init/get/update/cleanup_shared_*`, FPS pair) is Apache-2.0 in `src/utils/nvds_rest_server/nvds_rest_metrics.*` and must not be duplicated here (PR-31).
+Latency shared-memory family (`nvds_init/get/update/cleanup_shared_*`, FPS pair) is Apache-2.0 in `src/utils/nvds_rest_server/nvds_rest_metrics.*` and must not be duplicated here.

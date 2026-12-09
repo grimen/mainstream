@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 #
 # Drive unmodified deepstream_test3_host (upstream deepstream_test3_app.c)
-# with two generated clips on this runtime (#282).
+# with two generated clips on this runtime.
 # Usage: run_deepstream_test3_host.sh MODE BINARY PLUGIN_DIR PARSER_LIB UPSTREAM_DIR
 #
 # MODE

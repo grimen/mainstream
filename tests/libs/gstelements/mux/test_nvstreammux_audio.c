@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvstreammux audio pads (issue #268).
+ * Contract tests for nvstreammux audio pads.
  *
  * Derived BEFORE implementation from:
- *   - GitHub #268 / PARITY §4 Audio mux: at least one audio sink pad
+ *   - / PARITY §4 Audio mux: at least one audio sink pad
  *     (documented name sink_audio_%u) that accepts audio/x-raw; muxes into
  *     the output without dropping video. Fork gstnvstreammux_audio.cpp is
  *     the read-only contract (NvBufAudio batch wrap, S16LE/F32LE
- *     interleaved). Do not rewrite HIP video compose (#181).
+ *     interleaved). Do not rewrite HIP video compose.
  *   - NVIDIA pad templates in gstnvstreammux.cpp: audio/x-raw
  *     format={S16LE,F32LE} layout=interleaved; src audio is
  *     audio/x-raw(memory:NVMM) wrapping NvBufAudio.

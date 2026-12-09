@@ -15,7 +15,7 @@ add_test(NAME nvdynamicsrcbin_live COMMAND test_nvdynamicsrcbin_live)
 set_tests_properties(nvdynamicsrcbin_live PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP"
                      ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 
-# #340: DS 9.1 parity — source meta on buffers + custom event sequence (CPU)
+# DS 9.1 parity — source meta on buffers + custom event sequence (CPU)
 add_executable(test_nvdynamicsrcbin_parity test_nvdynamicsrcbin_parity.c)
 target_link_libraries(test_nvdynamicsrcbin_parity PRIVATE PkgConfig::GST nvdsgst_meta)
 target_compile_options(test_nvdynamicsrcbin_parity PRIVATE -Wall -Wextra -Werror)

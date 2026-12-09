@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for gst-nvdssr (issue #261).
+ * Contract tests for gst-nvdssr.
  *
  * Derived from frozen includes/gst-nvdssr.h (NvDsSRCreate/Start/Stop/Destroy,
  * NvDsSRContainerType MP4/MKV, cacheSize) and the public nvurisrcbin

@@ -19,7 +19,7 @@ set_tests_properties(
     pipeline_live_resnet PROPERTIES TIMEOUT 600 SKIP_REGULAR_EXPRESSION "^SKIP" ENVIRONMENT
                                     "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 
-# #377: pristine upstream deepstream-test4 (IoT) app → EOS + JSON on the file
+# Pristine upstream deepstream-test4 (IoT) app → EOS + JSON on the file
 # broker, linked only to production Mainstream libraries and system plugins.
 pkg_check_modules(TEST4_YAML REQUIRED IMPORTED_TARGET yaml-cpp)
 set(TEST4_APP_DIR ${PIPELINE_LIVE_REPO_ROOT}/src/apps/sample_apps/deepstream-test4)

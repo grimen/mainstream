@@ -1,5 +1,5 @@
-# nvreplay — DS 9.1 MOT-label replay transform (#342) + nvreplaysrc, the
-# #260 nvurisrcbin/filesrc file-URI loop source (mainstream-only factory)
+# nvreplay — DS 9.1 MOT-label replay transform + nvreplaysrc, the
+# Nvurisrcbin/filesrc file-URI loop source (mainstream-only factory)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
 add_library(gstelements_nvreplay STATIC gstnvreplay.c gstnvreplaysrc.c)

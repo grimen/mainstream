@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvdsframeselector (issue #262).
+ * Contract tests for nvdsframeselector.
  *
  * Derived from PARITY §4 ("identity + interval"), CLOSED-SET factory name
  * nvdsframeselector, and the packet In: keep every Nth buffer. interval=1 is

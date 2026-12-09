@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract (#156): when a CUDA_DEVICE NvBufSurface is attached on the GstBuffer
+ * Contract: when a CUDA_DEVICE NvBufSurface is attached on the GstBuffer
  * (qdata "nvbufsurface"), nvinfer must read device memory even if the engine is
  * dummy (no ONNX / no MIGraphX). SKIP without a VA/HIP CUDA_DEVICE alloc.
  */

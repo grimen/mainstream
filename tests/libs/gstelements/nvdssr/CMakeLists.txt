@@ -7,7 +7,7 @@ target_compile_options(test_nvdssr PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvdssr COMMAND test_nvdssr)
 set_tests_properties(nvdssr PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP")
 
-# #343: startTime history, key-frame start, callback info, A/V, re-arm.
+# StartTime history, key-frame start, callback info, A/V, re-arm.
 add_executable(test_nvdssr_history test_nvdssr_history.c)
 target_link_libraries(test_nvdssr_history PRIVATE gstelements_nvdssr)
 target_compile_options(test_nvdssr_history PRIVATE -Wall -Wextra -Werror)

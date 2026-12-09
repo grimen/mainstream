@@ -18,15 +18,15 @@ CUDA line-by-line port.
   `DEFAULT_WIDTH` / `DEFAULT_HEIGHT` fields). Not installed as GObject
   properties on nvmultistream2; Savant and `deepstream_streammux.c` still set
   them. Installed here so CPU pipelines can scale at the mux surface.
-- Classic mux properties (#333): `live-source` takes the last batched input
+- Classic mux properties: `live-source` takes the last batched input
   PTS when true; `enable-padding` keeps the input aspect ratio and paints black
   bands on the host blit path; `gpu-id` is passed to NvBufSurface allocation;
   `nvbuf-memory-type` selects default/device/pinned/unified memory, with the
   existing SYSTEM fallback when VA is unavailable. Defaults are false, false,
-  0, and 0. HIP padding on a device output is verified on RX 7900 XT (#335).
+  0, and 0. HIP padding on a device output is verified on RX 7900 XT.
 - Request sink pads `sink_%u`, always-present `src`. Demux: always `sink`,
   request `src_%u`.
-- Audio, DS 9.1 shape (#336, fork `gstnvstreammux.cpp` +
+- Audio, DS 9.1 shape (fork `gstnvstreammux.cpp` +
   `gstnvstreammux_audio.cpp`): the `sink_%u` template also takes
   `audio/x-raw` S16LE/F32LE interleaved (raw or `memory:NVMM`), and `src` also
   carries `audio/x-raw(memory:NVMM)`. The first audio caps on a `sink_%u` flip
@@ -54,14 +54,14 @@ CUDA line-by-line port.
 - Batching policy (v1 subset of the fork push loop): emit when `batch-size`
   buffers have arrived **or** `batched-push-timeout` microseconds after the
   first buffer of the current batch. `batch-size=0` does not form batches.
-- EOS (#425, fork `NvStreamMux::push_loop` / `push_events`): once every sink
+- EOS (fork `NvStreamMux::push_loop` / `push_events`): once every sink
   pad is at EOS, the batching thread sends the queued frames out at once as
   final batches (the last one may be partial, with no wait for
   `batched-push-timeout`). It then pushes EOS on `src` / `src_audio` itself,
   so EOS can never overtake a batch that is still being composed or pushed.
   The sink-pad EOS handler waits for that, as before. If the thread has
   stopped on a flow error, the handler sends EOS itself.
-- Video batch PTS (#425, fork `GstBatchBufferWrapper::push`,
+- Video batch PTS (fork `GstBatchBufferWrapper::push`,
   `NvStreamMux::push_batch`): the mux's own timeline,
   `pts_offset + cur_frame_pts`. `cur_frame_pts` steps by the src caps frame
   duration (30/1 when the caps have none). `pts_offset` is 0 for the run's
@@ -88,7 +88,7 @@ CUDA line-by-line port.
   qdata `"nvbufsurface"` without D2H; host-input batches still copy slot 0
   for GstVideoFilter. The worker loop starts at READY→PAUSED so preroll can
   drain before EOS.
-- Imported CUDA_DEVICE surfaces on an empty input GstBuffer (#305) compose
+- Imported CUDA_DEVICE surfaces on an empty input GstBuffer compose
   directly through their HIP device mapping; there are no host pixels to
   upload. The mux allocates a device-only batch and fails if that compose
   fails, rather than emitting an uninitialized slot. Imported decoder
@@ -102,18 +102,18 @@ CUDA line-by-line port.
   source plane and convert on HIP. The RX 7900 XT test covers device NV12 to
   RGBA, host RGBA to padded NV12/I420, odd-size chroma edges, black-band
   luma/chroma, and two unlike sink pads in one batch. Host HIP scratch use is
-  serialized through completion across mux instances (#335).
+  serialized through completion across mux instances.
 - `NvDsBatchMeta` via libnvds_meta + libnvdsgst_meta: `frame-num` (per-pad
   counter from 0), `source-id` / `pad_index` from `sink_%u`.
 - `nvstreamdemux` splits a batch by `pad_index` onto `src_%u`, copying one
-  surface + frame meta per output. See "nvstreamdemux (#337)" below.
+  surface + frame meta per output. See "nvstreamdemux" below.
 
 ## Config file
 
 - `config-file-path` is parsed via the forked `MuxConfigParser` (YAML `.yml`/
   `.yaml` or INI) behind `mux_config.cpp`. The wrapper exposes every key
   (`[property]` incl. `max-fps-control`, any `[source-config-N]`); common keys
-  missing from the file carry the `MuxConfigParser.h` defaults (#334).
+  missing from the file carry the `MuxConfigParser.h` defaults.
 - `batch-size` in the file overrides the property regardless of set order: the
   file is re-applied at READY→PAUSED like `configure_module`. Without the key
   the property wins.
@@ -123,7 +123,7 @@ CUDA line-by-line port.
   the public docs say `min(max-same-source-frames, max-num-frames-per-batch)`);
   sources in ascending `priority` value, round-robin within a priority for
   `algorithm-type=1`. Partial batches still flush on `batched-push-timeout`.
-- `adaptive-batching` (#281, `BatchPolicy::get_batch_size` /
+- `adaptive-batching` (`BatchPolicy::get_batch_size` /
   `get_config_batch_size`; the parser default is on): a batch holds as many
   frames as there are `sink_%u` pads still producing. A pad at EOS stops
   counting once its queued frames are batched. The `batch-size` property
@@ -131,7 +131,7 @@ CUDA line-by-line port.
   buffer is one batch entry, so `num-surfaces-per-frame` is not multiplied in.
 - Without a config file, v1 FIFO batching is unchanged (no adaptive batching).
 
-## sync-inputs (#281)
+## sync-inputs
 
 Fork `BatchPolicy::synchronize_buffers_in_pad`, `NvTimeSync::get_synch_info`
 (`gstnvtimesynch.cpp`), and `gst_nvstreammux_get_latency_unlocked`:
@@ -163,8 +163,8 @@ Fork `BatchPolicy::synchronize_buffers_in_pad`, `NvTimeSync::get_synch_info`
 - DS applies parser defaults (`max-same-source-frames=1`) even without a config
   file; here file-less batching stays FIFO.
 - `NvDsAudioFrameMeta` on demux audio outputs. The mux attaches a mux-private
-  audio batch meta (#336), but `nvds_create_audio_batch_meta` lives in
-  nvds_meta, not this packet. The audio split itself is done (#337).
+  audio batch meta, but `nvds_create_audio_batch_meta` lives in
+  nvds_meta, not this packet. The audio split itself is done.
 - Zero-copy audio batching: the fork points `dataPtr` into the input buffer
   and keeps that buffer alive. Here the PCM is copied into the batch.
 - Component latency meta on audio batches (`add_component_latency_metadata`).
@@ -187,11 +187,10 @@ Fork `BatchPolicy::synchronize_buffers_in_pad`, `NvTimeSync::get_synch_info`
   accepted and mapped to HIP when available or the host fallback otherwise.
 - `num-surfaces-per-frame` > 1 field-weaved compose.
 - `dropped` signal.
-- Shared-memory wrap of batched NVMM surfaces (demux currently copies; see
-  #337 notes).
+- Shared-memory wrap of batched NVMM surfaces (demux currently copies).
 - Goldens / T4 statistical multi-source soak (A6).
 
-## nvstreamdemux (#337)
+## nvstreamdemux
 
 The contract is the Apache `gst-nvmultistream2/gstnvstreamdemux.cpp`. Tests are in
 `tests/libs/gstelements/mux/test_nvstreamdemux.c`.

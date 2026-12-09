@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvurisrcbin (issue #182).
+ * Contract tests for nvurisrcbin.
  *
  * Derived from docs/research/ELEMENTS.md (factory nvurisrcbin, GST_RANK_PRIMARY)
  * and the NVIDIA DS 9.1 gst-nvurisrcbin GObject table in
@@ -297,7 +297,7 @@ static void test_pad_templates(void)
     gst_object_unref(e);
 }
 
-/* #650: ipc:// is a raw-frame Unix socket source, not a media URI decoder. */
+/* Ipc:// is a raw-frame Unix socket source, not a media URI decoder. */
 static void test_ipc_uri_routes_to_unixfd(void)
 {
     GstElement *e = make_bin();
@@ -307,7 +307,7 @@ static void test_ipc_uri_routes_to_unixfd(void)
 
     if (!e)
         return;
-    g_object_set(e, "uri", "ipc:///tmp/issue-650.sock", NULL);
+    g_object_set(e, "uri", "ipc:///tmp/urisrcbin-ipc.sock", NULL);
     CHECK(gst_element_set_state(e, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
           "ipc source enters READY");
     child = gst_bin_get_by_name(GST_BIN(e), "nvurisrc_bin_src_elem");
@@ -318,7 +318,7 @@ static void test_ipc_uri_routes_to_unixfd(void)
                                 "nvunixfdsrc") == 0,
               "ipc:// uses nvunixfdsrc");
         g_object_get(child, "socket-path", &path, NULL);
-        CHECK(path && strcmp(path, "/tmp/issue-650.sock") == 0,
+        CHECK(path && strcmp(path, "/tmp/urisrcbin-ipc.sock") == 0,
               "ipc socket path passed to source");
         g_free(path);
         gst_object_unref(child);
@@ -335,7 +335,7 @@ static void test_file_uri_still_uses_decodebin(void)
 
     if (!e)
         return;
-    g_object_set(e, "uri", "file:///tmp/issue-650.mp4", NULL);
+    g_object_set(e, "uri", "file:///tmp/urisrcbin-ipc.mp4", NULL);
     CHECK(gst_element_set_state(e, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
           "file source enters READY");
     child = gst_bin_get_by_name(GST_BIN(e), "nvurisrc_bin_src_elem");

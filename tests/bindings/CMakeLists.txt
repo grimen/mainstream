@@ -1,4 +1,4 @@
-# packet #387 — deepstream_libraries meta-wheel (packaging/deepstream_libraries)
+# deepstream_libraries meta-wheel (packaging/deepstream_libraries)
 find_package(Python3 COMPONENTS Interpreter)
 if(NOT Python3_EXECUTABLE)
     return()
@@ -14,7 +14,7 @@ set_tests_properties(
     deepstream_libraries_wheel PROPERTIES ENVIRONMENT "DSLIBS_EXPECT_SHIMS=${_dsl_expect}" TIMEOUT
                                           120 SKIP_REGULAR_EXPRESSION "^SKIP")
 
-# #428: unmodified Python sample import, NULL GList, event copy, and wheel gates.
+# Unmodified Python sample import, NULL GList, event copy, and wheel gates.
 foreach(_pyds_case import empty_lists event wheel)
     add_test(NAME pyds_${_pyds_case} COMMAND ${Python3_EXECUTABLE}
                                              ${_dsl_repo}/tests/bindings/test_pyds_${_pyds_case}.py)
@@ -22,7 +22,7 @@ foreach(_pyds_case import empty_lists event wheel)
                          PROPERTIES ENVIRONMENT "PYTHONPATH=${_dsl_repo}/src/bindings" TIMEOUT 60)
 endforeach()
 
-# #446: unchanged custom-binding sample's user-meta payload and copy contract.
+# Unchanged custom-binding sample's user-meta payload and copy contract.
 add_test(NAME pyds_custom_meta COMMAND ${Python3_EXECUTABLE}
                                        ${_dsl_repo}/tests/bindings/test_pyds_custom_meta.py)
 set_tests_properties(pyds_custom_meta PROPERTIES ENVIRONMENT "PYTHONPATH=${_dsl_repo}/src/bindings"

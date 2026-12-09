@@ -1,0 +1,247 @@
+diff --git i/src/apps/reference_apps/deepstream-bodypose-3d/sources/deepstream-sdk/eventmsg_payload.cpp w/src/apps/reference_apps/deepstream-bodypose-3d/sources/deepstream-sdk/eventmsg_payload.cpp
+index ff92263f..ac9854ef 100644
+--- i/src/apps/reference_apps/deepstream-bodypose-3d/sources/deepstream-sdk/eventmsg_payload.cpp
++++ w/src/apps/reference_apps/deepstream-bodypose-3d/sources/deepstream-sdk/eventmsg_payload.cpp
+@@ -15,6 +15,14 @@
+  * limitations under the License.
+  */
+ 
++// mainstream change (#659): private pose structs no longer use NvDsJoint or
++// NvDsJoints, so this file can include the open schema header. Public
++// NvDsEventMsgMeta::pose is serialized with the sample pose_type
++// (0 pose2D, 1 pose25D, 2 pose3D). The private extMsg path keeps its key map
++// and confidence-first layout. When MAINSTREAM_PAYLOAD_CAPTURE_DIR is set,
++// the returned message bytes are also written for the file broker.
++// Rebase record: patches/bodypose-payload-schema.patch
++
+ #include <json-glib/json-glib.h>
+ #include <uuid.h>
+ #include <stdlib.h>
+@@ -22,8 +30,60 @@
+ #include <sstream>
+ #include <cstring>
+ #include <vector>
++#include <atomic>
++#include <cerrno>
++#include <fcntl.h>
++#include <unistd.h>
+ #include "deepstream_schema.h"
+ 
++// Copies the serializer return into an exclusive file. Unset env leaves the
++// message untouched. A set env that cannot record the bytes fails the call.
++static bool
++capture_serialized_payload (const gchar *message)
++{
++  const char *directory = std::getenv ("MAINSTREAM_PAYLOAD_CAPTURE_DIR");
++  if (!directory)
++    return true;
++  const char *run_env = std::getenv ("MAINSTREAM_PAYLOAD_RUN_ID");
++  const std::string run = run_env ? run_env : "";
++  if (!message || !*directory || run.empty () || run.size () > 128 ||
++      run.find_first_not_of ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
++    return false;
++  const int dir = open (directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++  if (dir < 0)
++    return false;
++  static std::atomic<unsigned long long> sequence{0};
++  const std::string name = run + "-" + std::to_string ((long) getpid ()) + "-" +
++      std::to_string (sequence.fetch_add (1)) + ".json";
++  const int file = openat (dir, name.c_str (),
++      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
++  if (file < 0) {
++    close (dir);
++    return false;
++  }
++  const size_t size = std::strlen (message);
++  size_t written = 0;
++  bool okay = true;
++  while (written < size) {
++    const ssize_t amount = write (file, message + written, size - written);
++    if (amount < 0 && errno == EINTR)
++      continue;
++    if (amount <= 0) {
++      okay = false;
++      break;
++    }
++    written += static_cast<size_t> (amount);
++  }
++  if (okay && fsync (file) != 0)
++    okay = false;
++  if (close (file) != 0)
++    okay = false;
++  if (!okay)
++    unlinkat (dir, name.c_str (), 0);
++  close (dir);
++  return okay;
++}
++
+ constexpr int NVDS_OBJECT_TYPE_PERSON_EXT_POSE = 0x103; //NVDS_OBJECT_TYPE_UNKNOWN = 102
+ static std::vector<std::vector<std::string>> _joint_maps = {
+   {// Type 0 - pose2D
+@@ -120,25 +180,23 @@ static std::vector<std::vector<std::string>> _joint_maps = {
+   }
+ };
+ 
+-typedef struct NvDsJoint {
++typedef struct BodyPosePayloadJoint {
+   gdouble confidence;
+   gdouble x;
+   gdouble y;
+   gdouble z;
+-}NvDsJoint;
+-
+-typedef struct NvDsJoints {
++} BodyPosePayloadJoint;
+ 
++typedef struct BodyPosePayloadJoints {
+   gint pose_type;
+   gint num_joints;
+-  NvDsJoint *joints;
+-
+-}NvDsJoints;
++  BodyPosePayloadJoint *joints;
++} BodyPosePayloadJoints;
+ 
+ typedef struct NvDsPersonPoseExt {
+   gint num_poses;
+-  NvDsJoints *poses;
+-}NvDsPersonPoseExt;
++  BodyPosePayloadJoints *poses;
++} NvDsPersonPoseExt;
+ 
+ static JsonObject*
+ generate_place_object (void *privData, NvDsEventMsgMeta *meta)
+@@ -392,6 +450,72 @@ generate_event_object (void *privData, NvDsEventMsgMeta *meta)
+   return eventObj;
+ }
+ 
++static const gchar *
++public_pose_key (gint pose_type)
++{
++  // Sample build_msg_meta: 0 is 2D, 1 is 2.5D, 2 is lifted 3D.
++  if (pose_type == 0)
++    return "pose2D";
++  if (pose_type == 1)
++    return "pose25D";
++  if (pose_type == 2)
++    return "pose3D";
++  return NULL;
++}
++
++static bool
++public_pose_in_range (const NvDsJoints *pose)
++{
++  if (!pose || !pose->joints || pose->num_joints <= 0)
++    return false;
++  if (pose->pose_type < 0 || pose->pose_type >= (gint) _joint_maps.size ())
++    return false;
++  return pose->num_joints <= (gint) _joint_maps[pose->pose_type].size ();
++}
++
++static void
++append_public_pose_json (JsonObject *objectObj, const NvDsJoints *pose)
++{
++  const gchar *key = public_pose_key (pose->pose_type);
++  if (!key || !public_pose_in_range (pose))
++    return;
++  JsonObject *pobject = json_object_new ();
++  for (gint i = 0; i < pose->num_joints; i++) {
++    const NvDsJoint &joint = pose->joints[i];
++    if (!(joint.confidence > 0.0f))
++      continue;
++    JsonObject *jobject = json_object_new ();
++    json_object_set_double_member (jobject, "x", joint.x);
++    json_object_set_double_member (jobject, "y", joint.y);
++    if (pose->pose_type != 0)
++      json_object_set_double_member (jobject, "z", joint.z);
++    json_object_set_double_member (jobject, "confidence", joint.confidence);
++    json_object_set_object_member (pobject,
++        _joint_maps[pose->pose_type][i].c_str (), jobject);
++  }
++  json_object_set_object_member (objectObj, key, pobject);
++}
++
++static void
++append_public_pose_minimal (std::stringstream &ss, const NvDsJoints *pose)
++{
++  const gchar *key = public_pose_key (pose->pose_type);
++  if (!key || !public_pose_in_range (pose))
++    return;
++  ss << "|#|" << key << "|";
++  for (gint i = 0; i < pose->num_joints; i++) {
++    const NvDsJoint &joint = pose->joints[i];
++    if (!(joint.confidence > 0.0f))
++      continue;
++    ss << _joint_maps[pose->pose_type][i]
++        << "," << std::to_string ((double) joint.x)
++        << "," << std::to_string ((double) joint.y);
++    if (pose->pose_type != 0)
++      ss << "," << std::to_string ((double) joint.z);
++    ss << "," << std::to_string ((double) joint.confidence) << "|";
++  }
++}
++
+ static JsonObject*
+ generate_object_object (void *privData, NvDsEventMsgMeta *meta)
+ {
+@@ -654,6 +778,10 @@ generate_object_object (void *privData, NvDsEventMsgMeta *meta)
+       break;
+   }
+ 
++  if (!json_object_has_member (objectObj, "pose2D") &&
++      !json_object_has_member (objectObj, "pose3D") &&
++      !json_object_has_member (objectObj, "pose25D"))
++    append_public_pose_json (objectObj, &meta->pose);
+ 
+   if (objectMask) {
+     GList *l;
+@@ -757,6 +885,11 @@ gchar* generate_event_message (void *privData, NvDsEventMsgMeta *meta)
+   json_node_free (rootNode);
+   json_object_unref (rootObj);
+ 
++  if (!capture_serialized_payload (message)) {
++    g_warning ("payload file capture failed");
++    g_free (message);
++    return NULL;
++  }
+   return message;
+ }
+ 
+@@ -882,6 +1015,7 @@ gchar* generate_event_message_minimal (void *privData, NvDsEvent *events, guint
+ 
+   for (i = 0; i < size; i++) {
+     GList *objectMask = NULL;
++    bool wrote_private_pose = false;
+ 
+     ss.str("");
+     ss.clear();
+@@ -904,6 +1038,7 @@ gchar* generate_event_message_minimal (void *privData, NvDsEvent *events, guint
+         }
+           break;
+         case (NvDsObjectType)NVDS_OBJECT_TYPE_PERSON_EXT_POSE: {
++          wrote_private_pose = true;
+           NvDsPersonPoseExt *pose_meta = (NvDsPersonPoseExt *) meta->extMsg;
+           if (pose_meta) {
+             // STUB person
+@@ -1010,6 +1145,9 @@ gchar* generate_event_message_minimal (void *privData, NvDsEvent *events, guint
+       }
+     }
+ 
++    if (!wrote_private_pose)
++      append_public_pose_minimal (ss, &meta->pose);
++
+     if (objectMask) {
+       if (maskArray == NULL)
+         maskArray = json_array_new ();
+@@ -1046,6 +1184,11 @@ gchar* generate_event_message_minimal (void *privData, NvDsEvent *events, guint
+   json_node_free (rootNode);
+   json_object_unref (jobject);
+ 
++  if (!capture_serialized_payload (message)) {
++    g_warning ("payload file capture failed");
++    g_free (message);
++    return NULL;
++  }
+   return message;
+ }
+ 

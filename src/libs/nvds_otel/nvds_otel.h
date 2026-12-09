@@ -46,7 +46,7 @@
  * return before an endpoint was resolved, which also left export off.
  *
  * C stand-in for DS GET_OPENTELEMETRY / GET_PROMETHEUS. Does not start
- * nvds_rest_server or serve /api/v1 (that is packet #203).
+ * nvds_rest_server or serve /api/v1 (that is nvds_rest_server's job).
  */
 #ifndef NVDS_OTEL_H
 #define NVDS_OTEL_H

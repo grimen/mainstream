@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * REST reload, element side (issue #381). Written BEFORE implementation from:
+ * REST reload, element side. Written BEFORE implementation from:
  *
  *   includes/gst-nvdscustomevent.h
  *     GST_NVEVENT_INFER_INTERVAL_UPDATE / _NVTRACKER_CONFIG_UPDATE /
@@ -200,7 +200,7 @@ static void test_nvtracker_config_update(void)
               "nvtracker forwards tracker-config-update downstream");
 
         /* Unreadable file: refused, so nvmultiurisrcbin answers 500 "event not
-         * pushed". (DS only logs GST_ERROR here and still forwards; see #381.) */
+         * pushed". (DS only logs GST_ERROR here and still forwards.) */
         CHECK(!gst_harness_push_event(h, ev_tracker("0", "/nonexistent/ms381/tracker.yml")),
               "missing tracker config -> event not handled");
         CHECK(count() == 1, "no UpdateParams for a missing file");

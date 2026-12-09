@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * #754, from the issue Done line, before the element change:
+ * From the issue Done line, before the element change:
  *   NVIDIA order is nvvideoconvert, then tee. The infer branch stays
  *   memory:NVMM on the RX 7900 XT. The display branch is the one that
  *   converts to system memory for the sink.

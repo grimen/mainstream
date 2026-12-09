@@ -51,7 +51,7 @@ set_tests_properties(
     nvmsgbroker_kafka_live nvmsgbroker_kafka_local nvmsgbroker_redis_live nvmsgbroker_amqp_live nvmsgbroker_mqtt_live
     nvmsgbroker_azure_live PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP" TIMEOUT 45)
 
-# AMQP adapter config / connection-string / signature contract (#373); no broker needed.
+# AMQP adapter config / connection-string / signature contract; no broker needed.
 add_executable(test_nvmsgbroker_amqp test_nvmsgbroker_amqp.c)
 target_include_directories(test_nvmsgbroker_amqp PRIVATE ${CMAKE_SOURCE_DIR}/libs/nvmsgbroker)
 target_link_libraries(test_nvmsgbroker_amqp PRIVATE nvds_msgbroker)
@@ -61,14 +61,14 @@ if(RABBITMQ_FOUND)
 endif()
 add_test(NAME nvmsgbroker_amqp COMMAND test_nvmsgbroker_amqp)
 
-# MQTT adapter config / connection-string / signature contract (#374); no broker needed.
+# MQTT adapter config / connection-string / signature contract; no broker needed.
 add_executable(test_nvmsgbroker_mqtt test_nvmsgbroker_mqtt.c)
 target_include_directories(test_nvmsgbroker_mqtt PRIVATE ${CMAKE_SOURCE_DIR}/libs/nvmsgbroker)
 target_link_libraries(test_nvmsgbroker_mqtt PRIVATE nvds_msgbroker)
 target_compile_options(test_nvmsgbroker_mqtt PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvmsgbroker_mqtt COMMAND test_nvmsgbroker_mqtt)
 
-# MQTT adapter behaviour through the public nvds_msgapi API (#374). The live run starts
+# MQTT adapter behaviour through the public nvds_msgapi API. The live run starts
 # user-space mosquitto brokers and SKIPs without libmosquitto or a mosquitto binary.
 add_executable(test_nvmsgbroker_mqtt_api test_nvmsgbroker_mqtt_api.c)
 target_link_libraries(test_nvmsgbroker_mqtt_api PRIVATE nvds_msgbroker)
@@ -81,7 +81,7 @@ add_test(NAME nvmsgbroker_mqtt_api_live COMMAND test_nvmsgbroker_mqtt_api live)
 set_tests_properties(nvmsgbroker_mqtt_api_live PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP"
                                                           TIMEOUT 120)
 
-# Azure IoT Hub adapter contract (#375): config, connection string, properties, signature,
+# Azure IoT Hub adapter contract: config, connection string, properties, signature,
 # SAS token; transport against an in-process fake IoT Hub MQTT endpoint. No hub needed.
 pkg_check_modules(GIO QUIET gio-2.0)
 add_executable(test_nvmsgbroker_azure test_nvmsgbroker_azure.c)
@@ -95,7 +95,7 @@ endif()
 add_test(NAME nvmsgbroker_azure COMMAND test_nvmsgbroker_azure)
 set_tests_properties(nvmsgbroker_azure PROPERTIES TIMEOUT 120)
 
-# Kafka adapter contract (#383): config / proto-cfg / partition key / signature need no
+# Kafka adapter contract: config / proto-cfg / partition key / signature need no
 # broker; the transport part uses the in-process librdkafka mock cluster.
 add_executable(test_nvmsgbroker_kafka test_nvmsgbroker_kafka.c)
 target_include_directories(test_nvmsgbroker_kafka PRIVATE ${CMAKE_SOURCE_DIR}/libs/nvmsgbroker)

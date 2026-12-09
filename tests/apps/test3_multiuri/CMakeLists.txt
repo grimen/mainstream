@@ -1,4 +1,4 @@
-# deepstream-test3 multi-URI (#282): same-shape graph, N URIs -> nvstreammux ->
+# deepstream-test3 multi-URI: same-shape graph, N URIs -> nvstreammux ->
 # nvinfer (batch-size N, fixed-box parser) -> tiler -> convert -> osd -> sink.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(TEST3_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
@@ -37,7 +37,7 @@ foreach(_mode urisrcbin uridecodebin yml multiurisrcbin fileloop)
         SKIP_REGULAR_EXPRESSION "(^|\n)SKIP: "
         ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 endforeach()
-# Issue #545 acceptance runs on the primary RX 7900 XT, with strict hardware evidence.
+# Acceptance runs on the primary RX 7900 XT, with strict hardware evidence.
 if(EXISTS "/dev/dri/renderD128")
     set_property(TEST test3_multiuri_fileloop APPEND PROPERTY ENVIRONMENT
                  "MAINSTREAM_VA_RENDER_DEVICE=128" "MAINSTREAM_545_HARDWARE=1")

@@ -2,7 +2,7 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * nvvideotestsrc — clean-room GstPushSrc matching the DS 9.1 factory /
- * property contract (public plugin doc + #259). Host SMPTE/snow/black
+ * property contract (public plugin doc). Host SMPTE/snow/black
  * (videotestsrc-like); when HIP is present, NV12/RGBA CUDA_DEVICE
  * NvBufSurface on qdata "nvbufsurface". Do not clone NVIDIA CUDA kernels.
  */

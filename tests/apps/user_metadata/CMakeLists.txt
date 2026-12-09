@@ -1,4 +1,4 @@
-# #437: unmodified upstream user-metadata app, observed at the link boundary.
+# Unmodified upstream user-metadata app, observed at the link boundary.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(USER_METADATA_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 get_filename_component(USER_METADATA_REPO_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)

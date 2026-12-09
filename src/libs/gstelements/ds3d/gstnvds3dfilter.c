@@ -5,7 +5,7 @@
  * transform. Frozen includes/ds3d is read-only; this does not compile
  * NVIDIA CUDA lidar fusion or cuda_utils.h. v1 is identity/passthrough
  * plus scale. Bridge is a thin alias. The mixer is a separate element.
- * mainstream change (#458): an onnx_file runs PointPillars on a DS3D datamap
+ * mainstream change: an onnx_file runs PointPillars on a DS3D datamap
  * instead of treating the buffer as raw XYZ.
  */
 #ifdef HAVE_CONFIG_H
@@ -132,7 +132,7 @@ static GstFlowReturn gst_nvds3dfilter_transform_ip(GstBaseTransform *base, GstBu
     float *xyz;
     gboolean hip_ok = FALSE;
 
-    /* mainstream change (#458) */
+    /* mainstream change */
     if (self->cfg.onnx_file[0]) {
         if (!gst_nvds3d_lidar_infer(buf, &self->cfg))
             return GST_FLOW_ERROR;

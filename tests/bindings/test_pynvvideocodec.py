@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""PyNvVideoCodec contract tests (issue #211 / PARITY §12).
+"""PyNvVideoCodec contract tests (PARITY §12).
 
 Derived from public PyNvVideoCodec 2.1 names (SimpleDecoder / PyNvDecoder /
 CreateEncoder) and the packet contract — not from this tree's implementation:

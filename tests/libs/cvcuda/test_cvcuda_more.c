@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Packet #388 — flip, rotate90, threshold, erode, dilate, pad.
+ * Flip, rotate90, threshold, erode, dilate, pad.
  *
  * Oracle pixels are the cvcuda.h formulas (not a second call into the op).
  * Hand literals below are counted from a 3×4 ramp, so a constant image or a

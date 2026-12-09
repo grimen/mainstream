@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvarguscamerasrc (issue #198).
+ * Contract tests for nvarguscamerasrc.
  *
  * Derived BEFORE implementation from:
- *   - packet #198: factory nvarguscamerasrc, rank PRIMARY, GstBin/GstElement
+ *   - factory nvarguscamerasrc, rank PRIMARY, GstBin/GstElement
  *     wrap of v4l2src; accept DS names (sensor-id, bufapi-version, silent, …);
  *     map sensor-id / device → v4l2src device=/dev/videoN; other ISP keys no-op;
  *     caps NV12/I420/UYVY as v4l2src allows; factory+properties without a camera.
@@ -14,7 +14,7 @@
  *     tnr/ee/ae, aelock, awblock, maxperf, GstBaseSrc num-buffers/do-timestamp/
  *     blocksize) with published defaults.
  *   - later public DS/Jetson usage: sensor-mode, bufapi-version.
- *   - #365: public Jetson usage `nvarguscamerasrc sensor-id=<n>
+ *   - Public Jetson usage `nvarguscamerasrc sensor-id=<n>
  *     sensor-mode=<m> aeregion="x1 y1 x2 y2 1.0"` (AE ROI + weight, string).
  *
  * CPU CI / this box may have no /dev/video* — do not PLAYING here.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
 //
-// HIP extra for NvDCF (#195). CTest SKIP_REGULAR_EXPRESSION is ^SKIP.
+// HIP extra for NvDCF. CTest SKIP_REGULAR_EXPRESSION is ^SKIP.
 // Appearance fixture: IoU prefers the wrong box; DCF/color must keep the id.
 #include "nvdstracker.h"
 #include "dcf_hip.h"

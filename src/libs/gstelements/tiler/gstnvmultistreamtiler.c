@@ -7,7 +7,7 @@
  * compute-hw 0 defers to nvbuf-memory-type (0/2 HIP when the input is
  * CUDA_DEVICE, else host). compute-hw 1 is HIP for a CUDA_DEVICE input and
  * does not fall back. compute-hw 2 (VIC) is the host blit: no VIC here.
- * mainstream patch #842: expose and honor square-seq-grid for upstream apps.
+ * mainstream patch (patches/tiler-square-seq-grid.patch): expose and honor square-seq-grid for upstream apps.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"

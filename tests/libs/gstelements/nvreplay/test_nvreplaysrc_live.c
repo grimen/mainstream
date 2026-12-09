@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Live file:// loop for nvreplaysrc (issue #260; the #260 loop source was
- * renamed from nvreplay in #342), written from the packet
+ * Live file:// loop for nvreplaysrc (the loop source was
+ * formerly named nvreplay), written from the packet
  * contract BEFORE implementation:
  *
  *   SKIP without nvreplaysrc, without a decoder, or without a generated clip.

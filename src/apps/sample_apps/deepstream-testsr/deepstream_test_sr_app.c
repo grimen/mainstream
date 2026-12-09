@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-/* mainstream patches #431/#558: stop live RTSP after recording finalizes.
+/* mainstream patch (patches/0004-testsr-graceful-eos.patch): stop live RTSP after recording finalizes.
  * Rebase record: patches/0004-testsr-graceful-eos.patch. */
 
 #include <gst/gst.h>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
-// NvMOT NvDCF-class visual tracker (#195). MOSSE/NCC + color/HOG on a patch,
+// NvMOT NvDCF-class visual tracker. MOSSE/NCC + color/HOG on a patch,
 // Kalman motion, Hungarian on combined score. HIP crop+NCC when available.
 // Public DS semantics (gst-nvtracker NvDCF): correlation response + bbox
 // proximity. Not a port of libnvds_nvmultiobjecttracker.so.
@@ -60,7 +60,7 @@ struct Ctx {
     uint32_t gpuId = 0;
     Sv3dt *sv3dt = nullptr;
     std::unordered_map<NvMOTStreamId, StreamState> streams;
-    /* mainstream change (#468): persisted cross-view id for (stream, local id). */
+    /* mainstream change: persisted cross-view id for (stream, local id). */
     std::map<std::pair<uint32_t, uint64_t>, uint64_t> fused_id;
     uint64_t next_fused = 1;
 };
@@ -386,7 +386,7 @@ void emit(NvMOTTrackedObjList *out, const NvMOTFrame *frame, StreamState *s, Ctx
     out->numFilled = n;
 }
 
-/* mainstream change (#468): one global id for confirmed people whose ground
+/* mainstream change: one global id for confirmed people whose ground
  * feet are within maxPeerToPredDistance4Fusion. Absent key leaves local ids. */
 void fuse_mv3dt(Ctx *c, NvMOTProcessParams *pParams)
 {

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * GPU extra for nvds3dfilter (#189). YAML mem_type=gpu must take the HIP
+ * GPU extra for nvds3dfilter. YAML mem_type=gpu must take the HIP
  * scale kernel (hits > 0). SKIP without HIP. CTest SKIP_REGULAR_EXPRESSION ^SKIP.
  */
 #include <stdio.h>

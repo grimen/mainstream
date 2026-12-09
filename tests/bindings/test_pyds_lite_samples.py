@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""pyds_lite sample-shape conformance (#385).
+"""pyds_lite sample-shape conformance.
 
 Contract sources, in this order:
   * includes/nvdsmeta.h, includes/nvll_osd_struct.h: field names, enum values,

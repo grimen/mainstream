@@ -1,0 +1,162 @@
+{
+  "road_traffic": {
+    "path": "data/road_traffic.mp4",
+    "url": "https://eu-central-1.linodeobjects.com/savant-data/demo/road_traffic.mp4",
+    "sha256": "b1978467358a4d9148188d3fadc61a6b3b2fee0b66ca79f7fe41f27c77e01616"
+  },
+  "road_traffic_12": {
+    "path": "tests/fixtures/savant_compat/media/road_traffic_12.mp4",
+    "derived_from": "road_traffic",
+    "command": "ffmpeg -i road_traffic.mp4 -frames:v 12 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an road_traffic_12.mp4",
+    "sha256": "f608ea42754a4e161bded6571be525bfcb738ac106ddb55bdc89eb247e67960e"
+  },
+  "road_traffic_300": {
+    "path": "tests/fixtures/savant_compat/media/road_traffic_300.mp4",
+    "derived_from": "road_traffic",
+    "command": "ffmpeg -i road_traffic.mp4 -frames:v 300 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an road_traffic_300.mp4",
+    "sha256": "1f62fe5ce6a69cbef6bb0f1df711aab2a802f429b1596fa1150e1a2155908dcb"
+  },
+  "scene_change_cam_rotation_yaw": {
+    "path": "data/scene_change_cam_rotation_yaw.mp4",
+    "url": "https://eu-central-1.linodeobjects.com/savant-data/demo/scene_change_cam_rotation_yaw.mp4",
+    "sha256": "fbb022a6f22ae1f783c75d2cc2dfdde1b1c1c1938b706abcbbc19e067008159d"
+  },
+  "scene_change_cam_rotation_yaw_h264": {
+    "path": "tests/fixtures/savant_compat/media/scene_change_cam_rotation_yaw_h264.mp4",
+    "derived_from": "scene_change_cam_rotation_yaw",
+    "command": "ffmpeg -i scene_change_cam_rotation_yaw.mp4 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an scene_change_cam_rotation_yaw_h264.mp4",
+    "sha256": "b2f882f0cd81e89a14a01f86e72cf97155658baf419e85661026356af0b8da12"
+  },
+  "scene_change_300": {
+    "path": "tests/fixtures/savant_compat/media/scene_change_300.mp4",
+    "derived_from": ["road_traffic_300", "Free_City_Street_Footage_300"],
+    "command": "ffmpeg -i road_traffic_300.mp4 -i Free_City_Street_Footage_300.mp4 -filter_complex '[0:v]trim=start_frame=0:end_frame=150,setpts=PTS-STARTPTS,fps=30,scale=1280:720,format=yuv420p[a];[1:v]trim=start=5:end=10,setpts=PTS-STARTPTS,fps=30,scale=1280:720,format=yuv420p[b];[a][b]concat=n=2:v=1:a=0[v]' -map '[v]' -c:v libx264 -preset medium -crf 18 -an scene_change_300.mp4",
+    "sha256": "616e8890fc34a7b46fcc7ba09c350577e0b3a777fb335116193611e350717e29"
+  },
+  "road_traffic_60": {
+    "path": "tests/fixtures/savant_compat/media/road_traffic_60.mp4",
+    "derived_from": "road_traffic",
+    "command": "ffmpeg -i road_traffic.mp4 -frames:v 60 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an road_traffic_60.mp4",
+    "sha256": "199d9618c0d558208cd7cf057673a4a5cbc372b7921006aad9f6c03db8b69566"
+  },
+  "road_traffic_1080_60": {
+    "path": "tests/fixtures/savant_compat/media/road_traffic_1080_60.mp4",
+    "derived_from": "road_traffic_60",
+    "command": "ffmpeg -i road_traffic_60.mp4 -vf scale=1920:1080 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an road_traffic_1080_60.mp4",
+    "sha256": "b3013f1c8a8c9e50f30625df1a609329426f244d16c99fb4365932b774f17ea5"
+  },
+  "shuffle_dance": {
+    "path": "data/shuffle_dance.mp4",
+    "url": "https://eu-central-1.linodeobjects.com/savant-data/demo/shuffle_dance.mp4",
+    "sha256": "6348762e1031444b4df08cf8140b84fb5a48b05c9eebb34ae174209a24118a29"
+  },
+  "shuffle_dance_300": {
+    "path": "tests/fixtures/savant_compat/media/shuffle_dance_300.mp4",
+    "derived_from": "shuffle_dance",
+    "command": "ffmpeg -i shuffle_dance.mp4 -frames:v 300 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an shuffle_dance_300.mp4",
+    "sha256": "952983bfb63a3037a5c35aaeff3c2338faa0ce7f88fdcd74e1432bb8a0a3c191"
+  },
+  "shuffle_dance_60": {
+    "path": "tests/fixtures/savant_compat/media/shuffle_dance_60.mp4",
+    "derived_from": "shuffle_dance",
+    "command": "ffmpeg -i shuffle_dance.mp4 -frames:v 60 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an shuffle_dance_60.mp4",
+    "sha256": "ec4cc4afbc3fd447ea61cb62bfba064d975bad9e81bcc4059592a510cf97b908"
+  },
+  "AVG-TownCentre": {
+    "path": "data/AVG-TownCentre.mp4",
+    "url": "https://eu-central-1.linodeobjects.com/savant-data/demo/AVG-TownCentre.mp4",
+    "sha256": "1ecc31ba155e20b3d6b457c37ccdc640028e44172557218ea80abfe2a47d5b31"
+  },
+  "AVG-TownCentre_60": {
+    "path": "tests/fixtures/savant_compat/media/AVG-TownCentre_60.mp4",
+    "derived_from": "AVG-TownCentre",
+    "command": "ffmpeg -i AVG-TownCentre.mp4 -frames:v 60 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an AVG-TownCentre_60.mp4",
+    "sha256": "d575f7254234a56bb1d2a184e7f3b693df4c4412d08a1109d76ee628c5e06f76"
+  },
+  "Free_City_Street_Footage": {
+    "path": "data/Free_City_Street_Footage.mp4",
+    "url": "https://eu-central-1.linodeobjects.com/savant-data/demo/Free_City_Street_Footage.mp4",
+    "sha256": "55ece1a6d6616fe4268982740a2c2d8ac1dbbb9fe9f25e023b879d3859d64f9a"
+  },
+  "Free_City_Street_Footage_60": {
+    "path": "tests/fixtures/savant_compat/media/Free_City_Street_Footage_60.mp4",
+    "derived_from": "Free_City_Street_Footage",
+    "command": "ffmpeg -i Free_City_Street_Footage.mp4 -frames:v 60 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an Free_City_Street_Footage_60.mp4",
+    "sha256": "c434b53da25b138075548b2c278f59381c9904444408b2cea495a43daa36c211"
+  },
+  "Free_City_Street_Footage_720_60": {
+    "path": "tests/fixtures/savant_compat/media/Free_City_Street_Footage_720_60.mp4",
+    "derived_from": "Free_City_Street_Footage_60",
+    "command": "ffmpeg -i Free_City_Street_Footage_60.mp4 -vf scale=1280:720 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an Free_City_Street_Footage_720_60.mp4",
+    "sha256": "2797e07284ce03d80b09013e8609ebab192db158d4c24cb69c63383e835be8b2"
+  },
+  "Free_City_Street_Footage_300": {
+    "path": "tests/fixtures/savant_compat/media/Free_City_Street_Footage_300.mp4",
+    "derived_from": "Free_City_Street_Footage",
+    "command": "ffmpeg -i Free_City_Street_Footage.mp4 -frames:v 300 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an Free_City_Street_Footage_300.mp4",
+    "sha256": "a973d318d3716e90c5b1a82b528cd9c5fa16b0c3388915ea088e0e990d8c907e"
+  },
+  "Free_City_Street_Footage_720_300": {
+    "path": "tests/fixtures/savant_compat/media/Free_City_Street_Footage_720_300.mp4",
+    "derived_from": "Free_City_Street_Footage_300",
+    "command": "ffmpeg -i Free_City_Street_Footage_300.mp4 -vf scale=1280:720 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an Free_City_Street_Footage_720_300.mp4",
+    "sha256": "04bd34258888a99f5c7daaf9a5d4c862d8525f087de620cd4744a7e115630361"
+  },
+  "leeds_1080p": {
+    "path": "data/leeds_1080p.mp4",
+    "url": "https://eu-central-1.linodeobjects.com/savant-data/demo/leeds_1080p.mp4",
+    "sha256": "c86d23058ec21fe8816ee44cfcb9362b77129599d8255f8c9771a493b3e5818b"
+  },
+  "leeds_1080p_60": {
+    "path": "tests/fixtures/savant_compat/media/leeds_1080p_60.mp4",
+    "derived_from": "leeds_1080p",
+    "command": "ffmpeg -i leeds_1080p.mp4 -frames:v 60 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an leeds_1080p_60.mp4",
+    "sha256": "ef7a67bab97eb057f375659c3da1696c7bc4025677f3bb0142b94410e211ee9b"
+  },
+  "ny_city_center": {
+    "path": "data/ny_city_center.mov",
+    "url": "https://eu-central-1.linodeobjects.com/savant-data/demo/ny_city_center.mov",
+    "sha256": "f00dd9f069269e43eeb85c347d7c88cebee6aeb82bbfe6f2cd64cd61179675fa"
+  },
+  "ny_city_center_300": {
+    "path": "tests/fixtures/savant_compat/media/ny_city_center_300.mp4",
+    "derived_from": "ny_city_center",
+    "command": "ffmpeg -i ny_city_center.mov -frames:v 300 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an ny_city_center_300.mp4",
+    "sha256": "bfe73afd98994edad0633165b4881420caafa2a5b3fcace98cd5bfbd12c508d4"
+  },
+  "ny_city_center_60": {
+    "path": "tests/fixtures/savant_compat/media/ny_city_center_60.mp4",
+    "derived_from": "ny_city_center",
+    "command": "ffmpeg -i ny_city_center.mov -frames:v 60 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an ny_city_center_60.mp4",
+    "sha256": "7df8c4327dfd345a5e06db507a2f926dce09c3a0ced027a74ec72202379b33a6"
+  },
+  "lpr_test_1080p": {
+    "path": "data/lpr_test_1080p_60.mp4",
+    "derived_from": "lpr_test_1080p",
+    "command": "ffmpeg -i lpr_test_1080p_h264.mp4 -frames:v 60 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an lpr_test_1080p_60.mp4",
+    "sha256": "7eb3ad38b3e78e26091a362f20666cadd6c11b799dee520f282fa0c0ff4ab518"
+  },
+  "template_image": {
+    "path": "examples/savant/samples/template/assets/test_data/test_img.jpeg",
+    "sha256": "21f2f37bd7088b2700f101b408bf9cf296121c035a52d0b42427e75b1f6f72fb"
+  },
+  "lab1": {
+    "path": "data/lab1.mp4",
+    "url": "https://eu-central-1.linodeobjects.com/savant-data/demo/lab1.mp4",
+    "sha256": "a5bbe3b11f4ba4dcca5dfb93fa0ce73c4b7da362b6b2ef5dbd59a51138f07d77"
+  },
+  "lab1_60": {
+    "path": "tests/fixtures/savant_compat/media/lab1_60.mp4",
+    "derived_from": "lab1",
+    "command": "ffmpeg -i lab1.mp4 -frames:v 60 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an lab1_60.mp4",
+    "sha256": "695ddd83994aeaee965629ffead6066661f845525187ddd34992746c5ca0d0a5"
+  },
+  "json_metadata": {
+    "path": "data/source_adapter_with_json_metadata",
+    "sha256_manifest": "tests/fixtures/savant_compat/json_metadata.json"
+  },
+  "tao474": {
+    "path": "tests/fixtures/tao_app_suite/media/tao474.mp4",
+    "sha256_manifest": "tests/fixtures/tao_app_suite/manifest.json"
+  }
+}

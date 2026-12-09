@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Issue #752, written from the Done text before the pad change:
+ * Written from the Done text before the pad change:
  *
  *   The VA/DMABUF decode pad advertises memory:NVMM. The buffer stays
  *   VA/DMABUF. nvurisrcbin presents that feature when the app does not set

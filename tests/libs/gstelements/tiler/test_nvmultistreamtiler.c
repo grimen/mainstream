@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvmultistreamtiler (packet #185).
+ * Contract tests for nvmultistreamtiler.
  * Derived from DS 9.1 gst-nvmultistreamtiler docs (rows/columns/width/height/
  * gpu-id/show-source/nvbuf-memory-type), nvds_parse_tiler YAML keys, and the
  * packet gate: a 2-slot NvDsBatchMeta + NvBufSurface batch composites into a

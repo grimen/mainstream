@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-/* mainstream patch #432: observe appsink's EOS signal separately from samples.
+/* mainstream patch (patches/0002-appsrc-appsink-eos.patch): observe appsink's EOS signal separately from samples.
  * Rebase record: patches/0002-appsrc-appsink-eos.patch. */
 
 #include <gst/gst.h>

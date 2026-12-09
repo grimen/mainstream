@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Kafka adapter contract (#383): bidirectional produce/consume, SASL/TLS proto-cfg,
+ * Kafka adapter contract: bidirectional produce/consume, SASL/TLS proto-cfg,
  * partition key, connection signature. Derived from the DS 9.1 Kafka protocol
  * adaptor docs and call sites (Apache): src/utils/nvds_msgapi/kafka_protocol_adaptor/
  * {README,cfg_kafka.txt,Security_Setup.md}, the gst-nvmsgbroker / nvmsgbroker

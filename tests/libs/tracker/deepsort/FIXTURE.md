@@ -1,6 +1,6 @@
 # Analytic ReID fixture
 
-`tiny_reid.onnx` is the original repository fixture from #196 (commit
+`tiny_reid.onnx` is the original repository fixture (commit
 `2e0824c4`), not a trained model or NVIDIA artifact. It reduces each input
 RGB channel over its spatial axes: float32 `[1,3,32,16]` named `input` to
 float32 `[1,3]` named `output`. It has no learned weights. The tracker

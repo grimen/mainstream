@@ -1,4 +1,4 @@
-# sample-app e2e — deepstream-test1 shape (issue #65)
+# sample-app e2e — deepstream-test1 shape
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GSTAPP REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0
                   gstreamer-base-1.0 gstreamer-video-1.0)
@@ -12,7 +12,7 @@ target_compile_definitions(test_sample_test1_e2e PRIVATE
 add_dependencies(test_sample_test1_e2e gstnvvideoconvert gstnvmultistream gstnvdsosd gstnvv4l2enc)
 add_test(NAME sample_test1_e2e COMMAND test_sample_test1_e2e)
 
-# #85/#136: unmodified deepstream_test1_host EOS. #141: yolo objects>0 on person clip.
+# Unmodified deepstream_test1_host EOS. Yolo objects>0 on person clip.
 get_filename_component(TEST1_RUN_REPO_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
 add_library(gsth264parse_stub MODULE gsth264parse_stub.c)
 target_link_libraries(gsth264parse_stub PRIVATE PkgConfig::GSTAPP)

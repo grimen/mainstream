@@ -13,7 +13,7 @@ G_BEGIN_DECLS
 /* yolov3-10_onnx. Other models stay on the ensemble or single-output path. */
 gboolean nvinferserver_yolo_handles(const NvInferServerCfg *cfg);
 
-/* mainstream change (#460): run the unmodified YOLO custom processor.
+/* mainstream change: run the unmodified YOLO custom processor.
  * extraInputProcess fills image_shape, MIGraphX runs input_1 plus that
  * tensor, and inferenceDone attaches the boxes. Returns FALSE on failure. */
 gboolean nvinferserver_yolo_transform(const NvInferServerCfg *cfg, const gchar *config_path,

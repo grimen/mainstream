@@ -4,7 +4,7 @@
  * Optional Triton HTTP client. Do not start a Triton server.
  * SKIP unless TRITON_URL is set and /v2/health/ready returns 200.
  *
- * Contract: packet #194 — Triton HTTP client optional; SKIP live without a
+ * Contract: Triton HTTP client optional; SKIP live without a
  * Triton server. gRPC url in config is parsed; HTTP is the portable client.
  */
 #include <stdio.h>

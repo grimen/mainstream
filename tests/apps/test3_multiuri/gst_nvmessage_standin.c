@@ -2,7 +2,7 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * Link-time stand-in for the three stream-EOS helpers declared in
- * includes/gst-nvmessage.h, linked only into deepstream_test3_host (#282).
+ * includes/gst-nvmessage.h, linked only into deepstream_test3_host.
  * The runtime does not provide gst_nvmessage_* yet (DS ships them in the
  * closed libnvdsgst_helper; see src/libs/gstelements/mux/PORTING-NOTES.md),
  * so unmodified deepstream_test3_app.c, whose bus_call() prints "Got EOS

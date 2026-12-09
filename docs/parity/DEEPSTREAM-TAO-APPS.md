@@ -19,7 +19,7 @@ The runner never sets `LD_PRELOAD` and does not replace Python process behavior.
 
 ## Functional acceptance
 
-The open ONNX/media fixtures and SHA-256 manifest in `tests/fixtures/issue_474`
+The open ONNX/media fixtures and SHA-256 manifest in `tests/fixtures/tao_app_suite`
 are reused as pinned inputs. Temporary configurations give every model a fresh
 engine path and every app an isolated output directory. The application-specific
 oracle is:
@@ -59,11 +59,11 @@ sh skills/deepstream-python-apps/scripts/setup-python.sh
 export CPATH="$PWD/src/libs/gstelements/nvinfer:/opt/rocm/include${CPATH:+:$CPATH}"
 export LIBRARY_PATH="/opt/rocm/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
 export LD_LIBRARY_PATH="/opt/rocm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-cmake -B build -S src -DISSUE_909_ENABLE_AMD=ON \
+cmake -B build -S src -DTAO_APPS_CATALOG_ENABLE_AMD=ON \
   -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm \
   -DPython3_EXECUTABLE="$PWD/.venv/bin/python"
 cmake --build build -j8
-ctest --test-dir build --output-on-failure -j1 -R '^issue_909_'
+ctest --test-dir build --output-on-failure -j1 -R '^tao_apps_catalog_'
 ```
 
 The hardware tests require ROCm, an AMD GPU as render device 0, FFmpeg/ffprobe,
@@ -76,7 +76,7 @@ backend for these applications. That is unsupported, not a hardware SKIP.
 On 2026-11-10, the full Mainstream build succeeded on the um890pro with ROCm
 7.2 and an AMD Radeon RX 7900 XT. The no-capture CTest run passed all 13 tests:
 the output-oracle unit test and 12 hardware variants covering the 11 supported
-applications. `issue_909_source` separately verified all 14 canonical application
+applications. `tao_apps_catalog_source` separately verified all 14 canonical application
 paths and the exact submodule pin. C classifier produced `vehicle`; C and Python
 pose produced `standing`; C MDX produced eight valid KITTI detections; C LPR
 printed `ABC123` on all eight frames. Every video oracle decoded all eight frames.

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Issue #446: each app's probe must print its own metadata, not just EOS."""
+"""Each app's probe must print its own metadata, not just EOS."""
 
 from run_pyds_upstream_samples import assert_probe_output
 

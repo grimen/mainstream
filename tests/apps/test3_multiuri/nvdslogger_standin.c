@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Stand-in "nvdslogger" for run_deepstream_test3_host.sh only (#282). The
+ * Stand-in "nvdslogger" for run_deepstream_test3_host.sh only. The
  * runtime has no nvdslogger element yet, and unmodified deepstream-test3
  * exits ("One element could not be created") without it. The wrapper puts
  * this module on GST_PLUGIN_PATH only when no real nvdslogger factory is

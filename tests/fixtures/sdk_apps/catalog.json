@@ -1,0 +1,43 @@
+{
+  "source_revision": "0e05420b3d0e90471b70ac544c8e275f390eccec",
+  "source_root": "src/apps/sample_apps",
+  "applications": [
+    {"id": "triton_backend_ensemble", "name": "TritonBackendEnsemble", "tests": ["triton_ensemble_acceptance"], "evidence": "joined primary and secondary inference counts"},
+    {"id": "triton_onnx_yolo", "name": "TritonOnnxYolo", "tests": ["triton_yolo_compare_acceptance"], "evidence": "matching YOLO detections through both inference frontends"},
+    {"id": "deepstream_3d_action_recognition", "name": "deepstream-3d-action-recognition", "tests": ["action_recognition_3d_amd_acceptance"], "evidence": "sequence preprocessing and action tensors"},
+    {"id": "deepstream_3d_lidar_sensor_fusion", "name": "deepstream-3d-lidar-sensor-fusion", "tests": [], "evidence": "unsupported on AMD; not counted as verified", "unsupported_reason": "The stock app aborts before Play: required libnvds_3d_video_databridge.so, libnvds_3d_lidar_preprocess_datafilter.so, libnvds_3d_multisensor_mixer.so, libnvds_3d_alignment_datafilter.so, libnvds_tritoninferfilter.so, libnvds_3d_v2x_infer_custom_preprocess.so, and libnvds_3d_gles_ensemble_render.so are unavailable."},
+    {"id": "deepstream_app", "name": "deepstream-app", "tests": [], "evidence": "KITTI person/car detections and decodable rendered video"},
+    {"id": "deepstream_appsrc_cuda_test", "name": "deepstream-appsrc-cuda-test", "tests": ["appsrc_cuda_amd_accept"], "evidence": "appsrc memory ingestion and detector objects"},
+    {"id": "deepstream_appsrc_test", "name": "deepstream-appsrc-test", "tests": ["deepstream_appsrc_test_host_eos"], "evidence": "eight ordered raw frames and metadata received by appsink"},
+    {"id": "deepstream_can_orientation_app", "name": "deepstream-can-orientation-app", "tests": ["can_orientation_acceptance"], "evidence": "CAN orientation metadata"},
+    {"id": "deepstream_demuxer_dynamic", "name": "deepstream-demuxer-dynamic", "tests": ["deepstream_demuxer_dynamic_host"], "evidence": "dynamic source branches and demuxed frames"},
+    {"id": "deepstream_demuxer_static", "name": "deepstream-demuxer-static", "tests": ["deepstream_demuxer_static_host"], "evidence": "both static demuxer branches receive frames"},
+    {"id": "deepstream_dewarper_test", "name": "deepstream-dewarper-test", "tests": ["dewarper_amd_accept"], "evidence": "dewarped output surfaces"},
+    {"id": "deepstream_dynamicsrcbin_test", "name": "deepstream-dynamicsrcbin-test", "tests": ["deepstream_dynamicsrcbin_app"], "evidence": "ordered source switches and per-source frame sequences"},
+    {"id": "deepstream_gst_metadata_test", "name": "deepstream-gst-metadata-test", "tests": ["deepstream_gst_metadata_host"], "evidence": "batch metadata observed through the pipeline"},
+    {"id": "deepstream_image_decode_test", "name": "deepstream-image-decode-test", "tests": ["image_decode_stock_nvmm"], "evidence": "decoded JPEG and detector objects"},
+    {"id": "deepstream_image_meta_test", "name": "deepstream-image-meta-test", "tests": ["image_meta_amd"], "evidence": "encoded image metadata and JPEG output"},
+    {"id": "deepstream_infer_tensor_meta_test", "name": "deepstream-infer-tensor-meta-test", "tests": ["infer_tensor_meta_acceptance"], "evidence": "primary and secondary tensor metadata"},
+    {"id": "deepstream_ipc_test", "name": "deepstream-ipc-test", "tests": ["ipc_dmabuf_amd_accept"], "evidence": "frames transferred between client and server"},
+    {"id": "deepstream_lidar_inference_app", "name": "deepstream-lidar-inference-app", "tests": ["lidar_inference_amd_acceptance"], "evidence": "PointPillars lidar detections"},
+    {"id": "deepstream_nmos", "name": "deepstream-nmos", "tests": ["deepstream_nmos_loopback"], "evidence": "NMOS registry and connection management"},
+    {"id": "deepstream_nvdsanalytics_test", "name": "deepstream-nvdsanalytics-test", "tests": ["deepstream_nvdsanalytics_host"], "evidence": "analytics counts from detected objects"},
+    {"id": "deepstream_nvof_test", "name": "deepstream-nvof-test", "tests": ["optical_flow_amd_accept"], "evidence": "optical-flow vectors"},
+    {"id": "deepstream_opencv_test", "name": "deepstream-opencv-test", "tests": ["opencv_dsexample_amd_acceptance"], "evidence": "OpenCV blur inside detection boxes with unchanged surrounding pixels"},
+    {"id": "deepstream_preprocess_test", "name": "deepstream-preprocess-test", "tests": ["roi_preprocess_amd_acceptance"], "evidence": "custom preprocessing and inference output"},
+    {"id": "deepstream_server", "name": "deepstream-server", "tests": ["deepstream_server_host_rest"], "evidence": "REST-driven stream lifecycle"},
+    {"id": "deepstream_test1", "name": "deepstream-test1", "tests": ["deepstream_test1_host_yolo"], "evidence": "per-frame vehicle and person detections"},
+    {"id": "deepstream_test2", "name": "deepstream-test2", "tests": ["deepstream_test2_host_yolo"], "evidence": "tracked primary and secondary detections"},
+    {"id": "deepstream_test3", "name": "deepstream-test3", "tests": [], "evidence": "real YOLO detections from two URI sources"},
+    {"id": "deepstream_test4", "name": "deepstream-test4", "tests": ["deepstream_test4_host_file_broker"], "evidence": "detection messages published to the file broker"},
+    {"id": "deepstream_test5", "name": "deepstream-test5", "tests": [], "evidence": "KITTI person/car detections and decodable rendered video"},
+    {"id": "deepstream_testsr", "name": "deepstream-testsr", "tests": ["deepstream_testsr_record"], "evidence": "finalized smart-record video"},
+    {"id": "deepstream_transfer_learning_app", "name": "deepstream-transfer-learning-app", "tests": ["transfer_learning_amd"], "evidence": "matching detection metadata and cropped JPEGs"},
+    {"id": "deepstream_ucx_test", "name": "deepstream-ucx-test", "tests": ["deepstream_ucx_test_mode1", "deepstream_ucx_test_mode2", "deepstream_ucx_test_mode3"], "evidence": "all three UCX payload modes over loopback"},
+    {"id": "deepstream_user_metadata_test", "name": "deepstream-user-metadata-test", "tests": ["deepstream_user_metadata_host_eos"], "evidence": "user metadata attached and released"}
+  ],
+  "excluded": {
+    "deepstream-3d-depth-camera": "needs a RealSense depth camera",
+    "deepstream-multigpu-nvlink-test": "NVLink is NVIDIA-only hardware"
+  }
+}

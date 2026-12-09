@@ -1,4 +1,4 @@
-# Unmodified Python Service Maker sample runtime checks (#445).
+# Unmodified Python Service Maker sample runtime checks.
 find_package(Python3 COMPONENTS Interpreter)
 if(NOT Python3_EXECUTABLE)
     return()

@@ -1,4 +1,4 @@
-# #443: run the unmodified Flow and Pipeline analytics samples on generated clips.
+# Run the unmodified Flow and Pipeline analytics samples on generated clips.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 get_filename_component(_analytics_repo "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
 set(_analytics_app ${_analytics_repo}/examples/nvidia/deepstream_reference_apps/pyservicemaker_sample_apps)

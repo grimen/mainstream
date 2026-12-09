@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Contract checks for unmodified upstream C++ Service Maker apps (#444)."""
+"""Contract checks for unmodified upstream C++ Service Maker apps."""
 
 from __future__ import annotations
 

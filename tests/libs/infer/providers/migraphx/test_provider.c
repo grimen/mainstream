@@ -2,7 +2,7 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * A4 conformance — derived from frozen provider.h + docs/research/inference/migraphx.h
- * BEFORE the impl rewrite (PR-27 follow-up). Mocks the MIGraphX C-API boundary,
+ * BEFORE the impl rewrite. Mocks the MIGraphX C-API boundary,
  * never the provider contract.
  *
  * Contract points:

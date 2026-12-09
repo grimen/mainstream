@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvof / nvofvisual (packet #188).
+ * Contract tests for nvof / nvofvisual.
  *
  * Derived BEFORE implementation from:
  *   DS 9.1 Gst-nvof docs (gpu-id, dump-of-meta, preset-level, pool-size,

@@ -2,13 +2,13 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * POSIX HTTP/1.1 + jsoncpp implementation of frozen includes/nvds_rest_server.h.
- * No civetweb or CUDA. GET /api/v1/metrics (#382) reconfigures libnvds_otel
+ * No civetweb or CUDA. GET /api/v1/metrics reconfigures libnvds_otel
  * from X-Refresh-Period / X-OTLP-URL and fills metrics-info from the shared
  * fps and frame-latency tables, plus nvmultiurisrcbin sensor rows when the
  * server ctx is that element. Other routes stay as they were; /api/v1/metadata
  * is still 501.
  *
- * Property routes (#380) and the reload routes (#381) follow the DS 9.1 /api/v1 request shape
+ * Property routes and the reload routes follow the DS 9.1 /api/v1 request shape
  * {"<key>": {"stream_id": "<id>", "<property>": <value>}} and value ranges;
  * the HTTP status line always equals the JSON "status" field.
  */
@@ -963,7 +963,7 @@ static RestReply handle_inferserver(NvDsRestServer *srv, const std::string &path
                     });
 }
 
-/* ---- reload routes (#381): nvds_{infer,nvtracker,analytics}_parse.cpp ---- */
+/* ---- reload routes: nvds_{infer,nvtracker,analytics}_parse.cpp ---- */
 
 /* A non-empty JSON string member; anything else is a parse failure. */
 static std::string need_path(const Json::Value &sub, const char *key, std::string *out)

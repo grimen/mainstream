@@ -51,10 +51,10 @@ git submodule update --init examples/nvidia/deepstream_python_apps \
   examples/nvidia/deepstream_reference_apps
 cmake -B build -S src -DPython3_EXECUTABLE="$PWD/.venv/bin/python"
 cmake --build build
-ctest --test-dir build --output-on-failure -j1 -R '^issue_907_'
-ctest --test-dir build --output-on-failure -j1 -R '^issue_764_python_samples$'
-ctest --test-dir build --output-on-failure -j1 -R '^issue_766_python_remainder$'
-ctest --test-dir build --output-on-failure -j1 -R '^issue_767_cupy$'
+ctest --test-dir build --output-on-failure -j1 -R '^python_app_launchers_'
+ctest --test-dir build --output-on-failure -j1 -R '^python_samples_python_samples$'
+ctest --test-dir build --output-on-failure -j1 -R '^python_remainder_python_remainder$'
+ctest --test-dir build --output-on-failure -j1 -R '^cupy_multistream_cupy$'
 ```
 
 Build and run serially on the RX 7900 XT. Record AMD and NVIDIA results

@@ -19,7 +19,7 @@ contains framework compatibility fixes, per-crop batch sizes, FP32 LPD/OCRNet
 configurations, an OCR crop inset, and gallery completion handling required for
 correct ROCm inference. Mainstream supplies the plugins and portable bindings;
 there are no per-test CUDA/TensorRT substitutes, `LD_PRELOAD` hooks, or process
-hooks. `tests/apps/issue_911/test_source_contract.py` verifies the exact pin,
+hooks. `tests/apps/savant_compat/test_source_contract.py` verifies the exact pin,
 clean checkout, complete issue catalog, launcher, and concrete oracle for every
 application. The 300-frame `shuffle_dance` fixture preserves the canonical
 media's fade-in and subsequent people; the initial 60-frame excerpt was mostly
@@ -64,15 +64,15 @@ its GPU work.
 ## Commands
 
 ```sh
-sh tests/apps/issue_911/setup_savant.sh
+sh tests/apps/savant_compat/setup_savant.sh
 export PATH="$HOME/.local/bin:/opt/rocm/bin:/usr/local/bin:/usr/bin:/bin"
 export CPATH=/opt/rocm/include
 export LIBRARY_PATH=/opt/rocm/lib
 export LD_LIBRARY_PATH=/opt/rocm/lib
 cmake -B build -S src -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm \
-  -DPython3_EXECUTABLE="$PWD/.venv/bin/python" -DISSUE_911_ENABLE_AMD=ON
-cmake --build build --target issue911_apps -j8
-ctest --test-dir build --output-on-failure -j1 -R '^issue_911_'
+  -DPython3_EXECUTABLE="$PWD/.venv/bin/python" -DSAVANT_COMPAT_ENABLE_AMD=ON
+cmake --build build --target savant_compat_apps -j8
+ctest --test-dir build --output-on-failure -j1 -R '^savant_compat_'
 ```
 
 The setup pins OpenCV, CuPy, and PyTorch to ROCm 7.0 and creates build-local
@@ -90,7 +90,7 @@ Run one application with logs and retained evidence:
 
 ```sh
 env -i HOME="$HOME" PATH="$PATH" LD_LIBRARY_PATH=/opt/rocm/lib \
-  .venv/bin/python tests/apps/issue_911/run_acceptance.py \
+  .venv/bin/python tests/apps/savant_compat/run_acceptance.py \
   --variant area_object_counting --build build --keep
 ```
 
@@ -103,7 +103,7 @@ above. No unsupported entry is counted as a pass.
 
 ## Kinesis local-KVS result on 2026-11-16
 
-`issue_894_kvs_local` and the `issue894_frame_buffer` native regression passed.
+`kvs_local_kvs_local` and the `kvs_local_frame_buffer` native regression passed.
 Two consecutive full stock-app runs passed with real media and Mongo metadata,
 no allocator failures, and clean stream shutdown. The producer wrapper exposes
 `CONTROL_PLANE_URI`; `FrameBuffer::clear()` relies on the `VideoFrame` destructor
@@ -137,12 +137,12 @@ The SDK's dependent shared libraries were copied from its build tree into `dist/
 `SAVANT_VENV` is the Savant virtualenv used for the #911 acceptance. Register the focused tests with `PKG_CONFIG_PATH="$KVS_DEPS_DIR/usr/lib/pkgconfig"` and the two variables above, then run:
 
 ```sh
-cmake -B build -S src -DISSUE_911_ENABLE_AMD=ON \
+cmake -B build -S src -DSAVANT_COMPAT_ENABLE_AMD=ON \
   -DPython3_EXECUTABLE="$SAVANT_VENV/bin/python"
-cmake --build build --target issue894_frame_buffer issue911_apps -j2
-ctest --test-dir build --output-on-failure -R '^issue_894_'
+cmake --build build --target kvs_local_frame_buffer savant_compat_apps -j2
+ctest --test-dir build --output-on-failure -R '^kvs_local_'
 "$SAVANT_VENV/bin/python" \
-  tests/apps/issue_911/run_acceptance.py --variant aws_kinesis --build build --keep
+  tests/apps/savant_compat/run_acceptance.py --variant aws_kinesis --build build --keep
 ```
 
 ## Multiple GigE fake-camera result on 2026-11-16
@@ -154,7 +154,7 @@ and Always-On-RTSP published independent `gige-raw` and `gige-encoded` outputs,
 and `ffprobe`/`ffmpeg` verified 1280×720 H.264 and decoded eight frames from each.
 Every decoded camera image differed substantially from its pre-input stub (mean
 absolute channel difference about 143/255). The retained evidence is
-`/tmp/issue911-multiple_gige-ml0xnvtk` on the AMD host.
+`/tmp/savant_compat-multiple_gige-ml0xnvtk` on the AMD host.
 
 ## Historical serial result on 2026-11-14
 

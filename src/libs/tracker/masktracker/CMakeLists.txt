@@ -1,4 +1,4 @@
-# packet masktracker (#197) — NvMOT instance-mask associator (CPU mask IoU; HIP optional)
+# packet masktracker — NvMOT instance-mask associator (CPU mask IoU; HIP optional)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0 gmodule-2.0)
 

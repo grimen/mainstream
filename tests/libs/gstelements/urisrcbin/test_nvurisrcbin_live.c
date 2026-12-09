@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Live file:// decode for nvurisrcbin (issue #182), written from the packet
+ * Live file:// decode for nvurisrcbin, written from the packet
  * contract BEFORE implementation:
  *
  *   SKIP without uridecodebin, nvv4l2decoder, or a generated H.264 clip.

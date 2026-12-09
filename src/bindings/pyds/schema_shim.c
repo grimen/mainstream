@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
-/* #428: event-message fields used by the Apache-2.0 deepstream-test4 app.
+/* Event-message fields used by the Apache-2.0 deepstream-test4 app.
  * Layouts come from includes/nvdsmeta_schema.h; this is original glue, not
  * a copy of the upstream pybind11 bindings. */
 #include <stdbool.h>
@@ -21,7 +21,7 @@ typedef struct {
     size_t offset;
 } SchemaField;
 
-/* #446: public custom-binding sample payload, owned by NvDsUserMeta. */
+/* Public custom-binding sample payload, owned by NvDsUserMeta. */
 typedef struct {
     int structId;
     char *message;

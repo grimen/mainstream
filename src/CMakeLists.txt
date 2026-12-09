@@ -18,7 +18,7 @@ endif()
 add_subdirectory(utils/nvll_osd_hip)
 add_subdirectory(libs)
 add_subdirectory(bindings/pyds_lite)
-# mainstream patch #911: optional portable Savant support binding.
+# mainstream patch (patches/savant-portable-binding.md): optional portable Savant support binding.
 add_subdirectory(bindings/pysavantboost)
 add_subdirectory(bindings/pynvbufsurfacegenerator)
 add_subdirectory(bindings/cuda)

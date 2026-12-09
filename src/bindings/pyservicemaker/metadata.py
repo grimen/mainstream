@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Batch/Frame/Object/Display metadata views for BatchMetadataOperator (#386).
+"""Batch/Frame/Object/Display metadata views for BatchMetadataOperator.
 
 The surface follows the DS 9.1 Service Maker Python samples and docs:
 ``batch_meta.frame_items`` / ``n_frames`` / ``acquire_object_meta()`` /

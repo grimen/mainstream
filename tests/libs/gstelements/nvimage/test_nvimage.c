@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvimagedec / nvimageenc (issue #199).
+ * Contract tests for nvimagedec / nvimageenc.
  * DS 9.1 Gst-nvimagedec: gpu-id, needs-pool. Gst-nvimageenc: gpu-id.
  * GREEN gstnvimageenc also quality + encoded-size. Packet: JPEG or PNG file → raw;
  * raw → JPEG/PNG. No display. SKIP PNG if pngdec/pngenc missing.

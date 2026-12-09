@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvinfer e2e — deepstream-test1 shape (packet nvinfer-e2e / #81).
+ * nvinfer e2e — deepstream-test1 shape (packet nvinfer-e2e).
  *
  * Contract, written before the app (not a pad-probe PGIE stand-in, not
  * unmodified deepstream_test1_app.c):
@@ -292,7 +292,7 @@ static GstElement *make_pipe(const char *cfg, int w, int h)
 {
     char launch[2048];
     /* Profile=7 is High444: nvv4l2h264enc then omits option-string
-     * profile=baseline, which this tree's x264enc rejects (#66 not merged). */
+     * profile=baseline, which this tree's x264enc rejects. */
     snprintf(launch, sizeof launch,
              "appsrc name=src format=time is-live=false block=true ! "
              "video/x-raw,format=NV12,width=%d,height=%d,framerate=30/1 ! "

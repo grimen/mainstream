@@ -154,7 +154,7 @@ static int key_known(const char *k)
     return 0;
 }
 
-/* mainstream change (#468): frozen configs name /opt and /workspace. The
+/* mainstream change: frozen configs name /opt and /workspace. The
  * config bytes stay unchanged; open paths follow the two environment roots. */
 static void rewrite_closed_prefix(char *dst, size_t n)
 {
@@ -1056,7 +1056,7 @@ static gboolean apply_key_value(NvInferCfg *cfg, const char *dir, const char *ke
     return TRUE;
 }
 
-/* mainstream change (#911): Savant emits complete parenthesized numeric lists. */
+/* mainstream change: Savant emits complete parenthesized numeric lists. */
 static gboolean apply_key(NvInferCfg *cfg, const char *dir, const char *key, const char *val,
                           gboolean *saw_tlt_key)
 {

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * deepstream-app / test5-shaped YAML graph (packet #208).
+ * deepstream-app / test5-shaped YAML graph.
  *
  * Contract, written before the app (not a mirror of NVIDIA CUDA
  * deepstream-app, not unmodified deepstream_test5_app_main.c):

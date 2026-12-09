@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 #
-# deepstream_libraries meta-wheel (#387, docs/PARITY.md section 12).
+# deepstream_libraries meta-wheel (docs/PARITY.md section 12).
 #
 # DS 9.1 ships deepstream_libraries-1.4 as a pip meta-installer that pins
 # CV-CUDA, nvImageCodec and PyNvVideoCodec to CUDA 13.2. This package installs

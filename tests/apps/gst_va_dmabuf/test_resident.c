@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
-/* #305 contract: two distinct VA/DMABUF inputs survive mux -> convert -> real
+/* Contract: two distinct VA/DMABUF inputs survive mux -> convert -> real
  * inference, including every batch slot, without mapping host video/surfaces.
  * Fixtures may upload, and assertions may download; the streaming path may not.
  * Run with HIP_VISIBLE_DEVICES=0 and =1 to test each render node independently.

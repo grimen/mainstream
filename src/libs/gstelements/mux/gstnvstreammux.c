@@ -25,7 +25,7 @@
  * NvDsAudioFrameMeta. NVMM audio input (another mux's batch) is re-batched
  * entry-wise. Extension: sink_audio_%u batches independently onto always-pad
  * src_audio so one element can carry video and audio.
- * mainstream patch #845: accept -1 as infinite batched push timeout.
+ * mainstream patch (patches/batched-push-timeout.patch): accept -1 as infinite batched push timeout.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -1280,7 +1280,7 @@ static gint cmp_mux_pad_index(gconstpointer a, gconstpointer b)
     return 0;
 }
 
-/* mainstream change (#462): one non-held frame from each pad that has one,
+/* mainstream change: one non-held frame from each pad that has one,
  * sink-index order, up to batch_size. Called with mux->lock held. */
 static GList *queue_take_balanced(GstNvStreamMux *mux, guint batch_size)
 {

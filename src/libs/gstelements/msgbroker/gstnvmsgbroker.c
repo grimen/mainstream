@@ -93,7 +93,7 @@ static gboolean gst_nvmsgbroker_start(GstBaseSink *sink)
     /* The in-tree nvds_msgapi dispatches by conn-str scheme.  Keep the
      * DeepStream adapter path as a round-trippable compatibility property;
      * an external adapter is not loaded by this built-in transport.
-     * mainstream change (#468): libnvds_kafka_proto uses host;port;topic.
+     * mainstream change: libnvds_kafka_proto uses host;port;topic.
      * That form has no URI scheme, so prefix kafka: when the proto-lib name
      * is the Kafka adapter. MQTT keeps its own host;port strings. */
     conn = g_strdup(self->conn_str ? self->conn_str : "");

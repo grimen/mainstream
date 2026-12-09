@@ -1,0 +1,213 @@
+diff --git a/src/gst-plugins/gst-nvmultiurisrcbin/gstdsnvmultiurisrcbin.cpp b/src/gst-plugins/gst-nvmultiurisrcbin/gstdsnvmultiurisrcbin.cpp
+index 302da12..7fda7b7 100644
+--- a/src/gst-plugins/gst-nvmultiurisrcbin/gstdsnvmultiurisrcbin.cpp
++++ b/src/gst-plugins/gst-nvmultiurisrcbin/gstdsnvmultiurisrcbin.cpp
+@@ -15,6 +15,9 @@
+  * limitations under the License.
+  */
+ 
++// mainstream change: release REST metrics snapshots after building JSON.
++// Rebase record: patches/rest-metrics-snapshots.patch.
++
+ #include <gst/audio/audio.h>
+ #include "gstdsnvmultiurisrcbin.h"
+ #include "nvdsgstutils.h"
+@@ -3633,6 +3636,9 @@ s_get_request_api_impl (NvDsServerGetRequestInfo * get_request_info, void *ctx)
+             get_request_info->get_request_log = "GET_METRICS_INFO_SUCCESS - No data available";
+         }
+ 
++        // The getter arrays are independent snapshots owned by this request.
++        g_free(current_latency_data);
++        g_free(current_fps_data);
+         if (stream_info_list) {
+             g_list_free_full(stream_info_list, (GDestroyNotify)free_sensor_info);
+             stream_info_list = NULL;
+diff --git a/src/utils/nvds_rest_server/nvds_rest_metrics.cpp b/src/utils/nvds_rest_server/nvds_rest_metrics.cpp
+index 3e75872..612a823 100644
+--- a/src/utils/nvds_rest_server/nvds_rest_metrics.cpp
++++ b/src/utils/nvds_rest_server/nvds_rest_metrics.cpp
+@@ -15,14 +15,29 @@
+  * limitations under the License.
+  */
+ 
++// mainstream change: getters return owned snapshots, and cleanup retains
++// mutexes so concurrent readers/updaters can safely observe an empty store.
++// Rebase record: patches/rest-metrics-snapshots.patch.
+ #include "nvds_rest_metrics.h"
+ #include <string.h>
+ 
+ // ============================================================================
+ // Global shared data instances
+ // ============================================================================
+-NvDsFrameLatencySharedData g_shared_frame_latency_data = {0};
+-NvDsCompLatencySharedData g_shared_comp_latency_data = {0};
++NvDsFrameLatencySharedData g_shared_frame_latency_data = {};
++NvDsCompLatencySharedData g_shared_comp_latency_data = {};
++
++// Copy while the caller holds the corresponding shared-data mutex. Readers own
++// the returned allocation, so updates and cleanup can replace the stored array.
++template <typename T>
++static T* nvds_copy_metrics(const T* data, guint count)
++{
++    T* snapshot = static_cast<T*>(g_try_malloc_n(count, sizeof(T)));
++    if (snapshot) {
++        memcpy(snapshot, data, sizeof(T) * count);
++    }
++    return snapshot;
++}
+ 
+ // ============================================================================
+ // Frame Latency Functions
+@@ -71,9 +86,8 @@ void nvds_cleanup_shared_frame_latency_data(void)
+ 
+     g_mutex_unlock(&g_shared_frame_latency_data.mutex);
+ 
+-    // Properly clear both mutexes
+-    g_mutex_clear(&g_shared_frame_latency_data.mutex);
+-    g_mutex_clear(&g_shared_frame_latency_data.frame_metrics_mutex);
++    // These process-lifetime mutexes may still be used by concurrent callbacks.
++    // Cleanup clears values, not synchronization primitives.
+ }
+ 
+ /**
+@@ -121,16 +135,19 @@ NvDsMetricsFrameLatency* nvds_get_shared_frame_latency_data(guint* count)
+ 
+     g_mutex_lock(&g_shared_frame_latency_data.mutex);
+ 
++    NvDsMetricsFrameLatency* snapshot = NULL;
++    *count = 0;
+     if (g_shared_frame_latency_data.frame_latency_available &&
+-        g_shared_frame_latency_data.frame_latency_data) {
+-        *count = g_shared_frame_latency_data.frame_latency_count;
+-        g_mutex_unlock(&g_shared_frame_latency_data.mutex);
+-        return g_shared_frame_latency_data.frame_latency_data;
+-    } else {
+-        *count = 0;
+-        g_mutex_unlock(&g_shared_frame_latency_data.mutex);
+-        return NULL;
++        g_shared_frame_latency_data.frame_latency_data &&
++        g_shared_frame_latency_data.frame_latency_count) {
++        snapshot = nvds_copy_metrics(g_shared_frame_latency_data.frame_latency_data,
++                                     g_shared_frame_latency_data.frame_latency_count);
++        if (snapshot) {
++            *count = g_shared_frame_latency_data.frame_latency_count;
++        }
+     }
++    g_mutex_unlock(&g_shared_frame_latency_data.mutex);
++    return snapshot;
+ }
+ 
+ // ============================================================================
+@@ -168,9 +185,8 @@ void nvds_cleanup_shared_comp_latency_data(void)
+ 
+     g_mutex_unlock(&g_shared_comp_latency_data.mutex);
+ 
+-    // Properly clear both mutexes
+-    g_mutex_clear(&g_shared_comp_latency_data.mutex);
+-    g_mutex_clear(&g_shared_comp_latency_data.comp_metrics_mutex);
++    // These process-lifetime mutexes may still be used by concurrent callbacks.
++    // Cleanup clears values, not synchronization primitives.
+ }
+ 
+ /**
+@@ -218,16 +234,19 @@ NvDsMetricsCompLatency* nvds_get_shared_comp_latency_data(guint* count)
+ 
+     g_mutex_lock(&g_shared_comp_latency_data.mutex);
+ 
++    NvDsMetricsCompLatency* snapshot = NULL;
++    *count = 0;
+     if (g_shared_comp_latency_data.comp_latency_available &&
+-        g_shared_comp_latency_data.comp_latency_data) {
+-        *count = g_shared_comp_latency_data.comp_latency_count;
+-        g_mutex_unlock(&g_shared_comp_latency_data.mutex);
+-        return g_shared_comp_latency_data.comp_latency_data;
+-    } else {
+-        *count = 0;
+-        g_mutex_unlock(&g_shared_comp_latency_data.mutex);
+-        return NULL;
++        g_shared_comp_latency_data.comp_latency_data &&
++        g_shared_comp_latency_data.comp_latency_count) {
++        snapshot = nvds_copy_metrics(g_shared_comp_latency_data.comp_latency_data,
++                                     g_shared_comp_latency_data.comp_latency_count);
++        if (snapshot) {
++            *count = g_shared_comp_latency_data.comp_latency_count;
++        }
+     }
++    g_mutex_unlock(&g_shared_comp_latency_data.mutex);
++    return snapshot;
+ }
+ 
+ // ============================================================================
+@@ -279,14 +298,17 @@ NvDsMetricsFpsData* nvds_get_shared_fps_data(guint* count)
+ 
+     g_mutex_lock(&g_shared_frame_latency_data.mutex);
+ 
++    NvDsMetricsFpsData* snapshot = NULL;
++    *count = 0;
+     if (g_shared_frame_latency_data.fps_data_available &&
+-        g_shared_frame_latency_data.fps_data) {
+-        *count = g_shared_frame_latency_data.fps_count;
+-        g_mutex_unlock(&g_shared_frame_latency_data.mutex);
+-        return g_shared_frame_latency_data.fps_data;
+-    } else {
+-        *count = 0;
+-        g_mutex_unlock(&g_shared_frame_latency_data.mutex);
+-        return NULL;
++        g_shared_frame_latency_data.fps_data &&
++        g_shared_frame_latency_data.fps_count) {
++        snapshot = nvds_copy_metrics(g_shared_frame_latency_data.fps_data,
++                                     g_shared_frame_latency_data.fps_count);
++        if (snapshot) {
++            *count = g_shared_frame_latency_data.fps_count;
++        }
+     }
++    g_mutex_unlock(&g_shared_frame_latency_data.mutex);
++    return snapshot;
+ }
+diff --git a/src/utils/nvds_rest_server/nvds_rest_metrics.h b/src/utils/nvds_rest_server/nvds_rest_metrics.h
+index 8bcb8b0..4e4b8d4 100644
+--- a/src/utils/nvds_rest_server/nvds_rest_metrics.h
++++ b/src/utils/nvds_rest_server/nvds_rest_metrics.h
+@@ -15,6 +15,8 @@
+  * limitations under the License.
+  */
+ 
++// mainstream change: all getters return caller-owned GLib snapshots.
++// Rebase record: patches/rest-metrics-snapshots.patch.
+ #ifndef _NVDS_REST_METRICS_H_
+ #define _NVDS_REST_METRICS_H_
+ 
+@@ -105,6 +107,10 @@ extern NvDsCompLatencySharedData g_shared_comp_latency_data;
+ // API Functions
+ // -----------------------------------------------------------------------------
+ 
++// Getter contract for all three families: each non-NULL return is an
++// independent snapshot allocated by GLib. The caller must g_free() it, even
++// if an update or cleanup runs in parallel. NULL sets *count to zero.
++// Cleanup clears stored values but keeps process-lifetime mutexes valid.
+ // Frame Latency APIs
+ void nvds_init_shared_frame_latency_data(void);
+ void nvds_cleanup_shared_frame_latency_data(void);
+diff --git a/src/utils/nvds_rest_server/opentelemetry_client.cpp b/src/utils/nvds_rest_server/opentelemetry_client.cpp
+index 3765fec..7cac398 100644
+--- a/src/utils/nvds_rest_server/opentelemetry_client.cpp
++++ b/src/utils/nvds_rest_server/opentelemetry_client.cpp
+@@ -16,6 +16,8 @@
+  */
+ 
+ #include "opentelemetry_client.h"
++// mainstream change: release owned REST metrics snapshots after use.
++// Rebase record: patches/rest-metrics-snapshots.patch.
+ #include "nvds_rest_metrics.h"
+ #include "gst-nvmultiurisrcbincreator.h"
+ #include <iostream>
+@@ -397,6 +399,9 @@ void OpenTelemetryClient::updateSourceMetrics()
+     }
+ 
+ 
++    g_free(latency_data);
++    g_free(fps_data);
++
+     std::lock_guard<std::mutex> lock(m_source_metrics_mutex);
+     m_source_metrics = std::move(merged_metrics);
+     m_previous_source_metrics = std::move(current_active_metrics);

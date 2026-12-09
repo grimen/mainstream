@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * GPU compose contract for nvmultistreamtiler (#185).
+ * GPU compose contract for nvmultistreamtiler.
  * HIP D2D when the input NvBufSurface is CUDA_DEVICE. Dummy host pixels are
  * zeros, so a host GstVideoFrame blit cannot match the device fill. SKIP
  * without HIP / without CUDA_DEVICE Create. CTest SKIP_REGULAR_EXPRESSION ^SKIP.

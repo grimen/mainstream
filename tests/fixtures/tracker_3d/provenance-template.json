@@ -1,0 +1,20 @@
+{
+  "schema": "tracker-3d-observer-v1",
+  "run_id": "REPLACE_WITH_FRESH_UUID",
+  "start_time_ns": 0,
+  "end_time_ns": 0,
+  "exit_code": null,
+  "eos_observed": false,
+  "device_identity": {
+    "vendor": "",
+    "device": "",
+    "driver": "",
+    "bus": ""
+  },
+  "caps": "",
+  "memory_type": "",
+  "argv": [],
+  "cwd": "",
+  "identities": {},
+  "track_dump": {}
+}

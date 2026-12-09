@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * GPU extra for nvdsvideotemplate (#269). Identity custom-lib must not be
+ * GPU extra for nvdsvideotemplate. Identity custom-lib must not be
  * enough: dummy host GstBuffer pixels stay zeros so a host-only fill cannot
  * satisfy the device-pixel checks. HIP fill writes CUDA_DEVICE RGBA.
  *

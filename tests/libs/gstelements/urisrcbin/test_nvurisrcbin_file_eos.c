@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * #753, written from the issue Done line before the change:
+ * Written from the issue Done line before the change:
  *   - NVIDIA file-loop defaults FALSE ("Loop file sources after EOS").
  *   - A finite file played through nvurisrcbin with that property left unset
  *     must post EOS, and the decode must be the VA decoder (vah264dec) on

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * MQTT adapter behaviour through the public nvds_msgapi_* entry points (#374).
+ * MQTT adapter behaviour through the public nvds_msgapi_* entry points.
  * Contract: DS 9.1 MQTT protocol adaptor (Apache README, cfg_mqtt.txt,
  * nvds_mqtt_proto.cpp under src/utils/nvds_msgapi/mqtt_protocol_adaptor/) and
  * includes/nvds_msgapi.h. Uses only the public API, so it builds on any base.

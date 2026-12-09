@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for the mux config-file wrapper (mux_config.h, #334).
+ * Contract tests for the mux config-file wrapper (mux_config.h).
  * Expected values come from the fixture files and the key list / defaults in
  * the forked Apache-2.0 MuxConfigParser (utils/nvstreammux/MuxConfigParser.cpp
  * + include/MuxConfigParser.h) and MUX-CONTRACT.md: every key of the

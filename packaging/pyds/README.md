@@ -27,5 +27,5 @@ its own video. `--all` checks test1 through test4; `--sample N` runs one app
 for CTest. `DEEPSTREAM_PYTHON_APPS` can select another checkout of the same
 pinned commit. The upstream shared `platform_info.py` imports CUDA bindings
 even on a CPU machine; this CPU runner supplies a test-only answer to that
-platform query. The hardware conformance launchers in `tests/apps/issue_764`,
-`issue_766`, and `issue_767` do not use that hook.
+platform query. The hardware conformance launchers in `tests/apps/python_samples`,
+`python_remainder`, and `cupy_multistream` do not use that hook.

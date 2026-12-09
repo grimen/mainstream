@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * #646 ABI contract. Explicit C vs C++ selection, the GObject* constructor,
+ * ABI contract. Explicit C vs C++ selection, the GObject* constructor,
  * caps ownership, events, result codes, repeated load, and in-flight unref.
  * Cross-loading the other ABI must fail before CreateCustomAlgoCtx is called.
  */

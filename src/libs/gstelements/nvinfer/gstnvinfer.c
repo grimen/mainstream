@@ -1309,7 +1309,7 @@ static GstFlowReturn gst_nvinfer_generate_output(GstBaseTransform *trans, GstBuf
     return nvinfer_overlap_submit(self->primary_overlap, job);
 }
 
-/* REST /api/v1/infer/set-interval (#381): DS gst_nvinfer_sink_event sets the
+/* REST /api/v1/infer/set-interval: DS gst_nvinfer_sink_event sets the
  * element interval from GST_NVEVENT_INFER_INTERVAL_UPDATE, whatever stream
  * sent it. Serialized, so this runs between buffers on the streaming thread. */
 static gboolean gst_nvinfer_sink_event(GstBaseTransform *trans, GstEvent *event)

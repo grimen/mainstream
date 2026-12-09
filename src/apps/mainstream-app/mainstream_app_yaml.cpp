@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * deepstream-app YAML → GKeyFile (issue #378).
+ * deepstream-app YAML → GKeyFile.
  *
  * deepstream-app YAML configs (deepstream_app_config_parser_yaml.cpp) hold
  * the same groups and keys as the INI .txt configs, as a two-level

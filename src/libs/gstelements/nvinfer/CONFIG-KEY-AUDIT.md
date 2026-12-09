@@ -1,4 +1,4 @@
-# nvinfer config-key audit (#321)
+# nvinfer config-key audit
 
 Source of names: `docs/research/contracts/nvinfer-config-keys.txt`, the A2
 union of the open DeepStream INI and YAML parsers (114 names). The portable
@@ -68,11 +68,11 @@ Before interpreting a GPU test result, run `tools/gpu-access-preflight.sh` in
 the same execution context. Exit 2 means that context could not verify GPU
 access; it does not establish that the host lacks a GPU.
 
-[#324](https://github.com/grimen/mainstream/issues/324) implements the six secondary
+nvinfer implements the six secondary
 object/ROI keys: tracked-result history, async classifier attachment, secondary
 detector children, and ROI bounds.
 
-Issue #330 provides `input-tensor-from-meta` and `input-tensor-meta` through the
+nvinfer provides `input-tensor-from-meta` and `input-tensor-meta` through the
 `nvdspreprocess` FP32 tensor metadata path on the portable backend.
 
 `tlt-model-key` is the exception inside that proprietary group. Shipped ONNX

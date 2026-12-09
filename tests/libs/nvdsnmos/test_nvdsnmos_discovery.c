@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Issue #384 G8–G11, against the frozen includes/nvdsnmos.h (no registry
+ * G8–G11, against the frozen includes/nvdsnmos.h (no registry
  * address on NvDsNmosNodeConfig):
  *
  *   G8  DNS-SD browse finds this process's _nmos-register._tcp advertisement,

@@ -4,7 +4,7 @@ target_compile_options(test_nvdsnmos PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvdsnmos COMMAND test_nvdsnmos)
 set_tests_properties(nvdsnmos PROPERTIES TIMEOUT 30)
 
-# #384: IS-05 Connection API + IS-04 shape/activation contract (loopback only)
+# IS-05 Connection API + IS-04 shape/activation contract (loopback only)
 add_executable(test_nvdsnmos_is05 test_nvdsnmos_is05.c)
 target_link_libraries(test_nvdsnmos_is05 PRIVATE nvdsnmos)
 target_compile_options(test_nvdsnmos_is05 PRIVATE -Wall -Wextra -Werror)

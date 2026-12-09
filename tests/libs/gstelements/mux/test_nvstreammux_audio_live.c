@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Live gate for nvstreammux audio pads (issue #268), written from the
+ * Live gate for nvstreammux audio pads, written from the
  * packet contract BEFORE implementation:
  *
  *   SKIP without audiotestsrc.

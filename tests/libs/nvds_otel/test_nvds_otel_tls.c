@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * #382 G10–G11. Expectations from the OTLP exporter spec and DS's
+ * G10–G11. Expectations from the OTLP exporter spec and DS's
  * X-Refresh-Period follow-up, not from the implementation:
  *   - https:// performs a TLS handshake. Trust is
  *     OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE, else

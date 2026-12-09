@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Primary nvinfer NV12 preprocess on HIP (packet nvinfer-preproc-hip / #145).
+ * Primary nvinfer NV12 preprocess on HIP (packet nvinfer-preproc-hip).
  *
  * Contract (before impl): mux/nvinfer push NV12; when a HIP device exists the
  * full-frame path must convert/scale/letterbox to the infer CxHxW float tensor

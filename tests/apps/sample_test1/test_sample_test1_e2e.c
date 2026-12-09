@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * deepstream-test1-shaped e2e (packet sample-app e2e / #65).
+ * deepstream-test1-shaped e2e (packet sample-app e2e).
  *
  * Contract (STATUS + B2/B3/B5/B6 done-means), written BEFORE glue fixes:
  *   filesrc/h264parse/nvv4l2decoder/nvinfer/nveglglessink are out of scope

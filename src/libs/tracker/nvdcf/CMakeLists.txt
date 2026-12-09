@@ -1,4 +1,4 @@
-# packet nvdcf (#195) — NvMOT DCF visual tracker (CPU MOSSE/NCC/color/HOG; HIP NCC)
+# packet nvdcf — NvMOT DCF visual tracker (CPU MOSSE/NCC/color/HOG; HIP NCC)
 set(NVDCF_SRCS nvmot_nvdcf.cpp dcf.cpp dcf_hip.c sv3dt.cpp)
 
 add_library(nvmot_nvdcf STATIC ${NVDCF_SRCS})

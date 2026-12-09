@@ -252,7 +252,7 @@ static void attach_classifier_result(NvInferServerEngine *e, NvDsFrameMeta *fram
     nvds_add_classifier_meta_to_object(obj, cm);
 }
 
-/* mainstream change (#462): a detector's 6 floats are left, top, width,
+/* mainstream change: a detector's 6 floats are left, top, width,
  * height, score, class from the compiled graph. The 32x32 dummy box is not
  * used once the program ran. Classifiers and other widths are unchanged. */
 static void attach_detector_box(NvInferServerEngine *e, NvDsFrameMeta *frame, NvDsBatchMeta *batch,
@@ -402,7 +402,7 @@ NvInferServerEngine *nvinferserver_engine_open(const NvInferServerCfg *cfg)
     C = e->cfg.infer_c > 0 ? e->cfg.infer_c : 3;
     H = e->cfg.infer_h > 0 ? e->cfg.infer_h : 8;
     W = e->cfg.infer_w > 0 ? e->cfg.infer_w : 8;
-    /* mainstream change (#462): infer_frame binds one frame. max_batch_size
+    /* mainstream change: infer_frame binds one frame. max_batch_size
      * from the pbtxt would compile a different batch and provider_run rejects it. */
     B = 1;
     e->shape[0] = B;

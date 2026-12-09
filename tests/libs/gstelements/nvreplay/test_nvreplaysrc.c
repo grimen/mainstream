@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvreplaysrc (issue #260; factory renamed in #342).
+ * Contract tests for nvreplaysrc (factory formerly named nvreplay).
  *
  * Derived BEFORE implementation from:
- *   - GitHub #260 / PARITY §4: loop a file URI (filesrc / nvurisrcbin wrap).
+ *   - / PARITY §4: loop a file URI (filesrc / nvurisrcbin wrap).
  *     Properties `uri` and `file-loop`. Do not rewrite nvurisrcbin except
  *     factory_make. Out: includes/.
- *   - #342: DS 9.1 `nvreplay` is the MOT-label replay transform
- *     (src/gst-plugins/gst-nvreplay, test_nvreplay.c). The #260 loop source
+ *   - DS 9.1 `nvreplay` is the MOT-label replay transform
+ *     (src/gst-plugins/gst-nvreplay, test_nvreplay.c). The loop source
  *     keeps working under the mainstream-only factory `nvreplaysrc`, same
  *     plugin, same rank.
  *   - Packet brief: GstBin source; inner is nvurisrcbin else filesrc.
@@ -107,7 +107,7 @@ static void test_factory_gtype_rank(void)
         const gchar *name = gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(f));
         CHECK(name && strcmp(name, "nvreplaysrc") == 0, "factory name nvreplaysrc");
         rank = gst_plugin_feature_get_rank(GST_PLUGIN_FEATURE(f));
-        CHECK(rank == GST_RANK_PRIMARY, "rank PRIMARY (as shipped in #260)");
+        CHECK(rank == GST_RANK_PRIMARY, "rank PRIMARY");
     }
     klass = GST_ELEMENT_GET_CLASS(e);
     klass_str = gst_element_class_get_metadata(klass, GST_ELEMENT_METADATA_KLASS);

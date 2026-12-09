@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * #337 nvstreamdemux contract tests (DS 9.1 parity remainder).
+ * Nvstreamdemux contract tests (DS 9.1 parity remainder).
  *
  * Written before the implementation. The expected behaviour comes from the Apache-2.0 fork
  * source src/gst-plugins/gst-nvmultistream2/gstnvstreamdemux.cpp (read as a contract, not

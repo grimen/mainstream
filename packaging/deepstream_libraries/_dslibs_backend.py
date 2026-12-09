@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""In-tree PEP 517 backend for the deepstream_libraries meta-wheel (#387).
+"""In-tree PEP 517 backend for the deepstream_libraries meta-wheel.
 
 Uses only the stdlib, so `pip install --no-index` works offline with no build
 requirements. It packages the existing src/bindings modules as they are and never

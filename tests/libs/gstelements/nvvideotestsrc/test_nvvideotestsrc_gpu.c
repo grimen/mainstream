@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * GPU extra for nvvideotestsrc (#259). When HIP is present the source
+ * GPU extra for nvvideotestsrc. When HIP is present the source
  * must emit CUDA_DEVICE NvBufSurface on qdata "nvbufsurface" so convert
  * can D2D. Dummy host GstBuffer pixels are zeros so a host-only fill
  * cannot satisfy the device-pixel checks.

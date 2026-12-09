@@ -355,7 +355,7 @@ static gboolean mot_open(GstNvTracker *self)
             self->api.UpdateParams =
                 (decltype(self->api.UpdateParams))dlsym(self->ll_handle, "NvMOT_UpdateParams");
         }
-        // mainstream change (#905): NVIDIA-only library paths use built-in NvMOT.
+        // mainstream change: NVIDIA-only library paths use built-in NvMOT.
         if (!self->ll_handle) {
             GST_WARNING_OBJECT(self, "ll-lib-file dlopen failed (%s); using built-in tracker",
                                dlerror());
@@ -620,7 +620,7 @@ static gboolean gst_nv_tracker_stop(GstBaseTransform *trans)
 }
 
 /*
- * REST /api/v1/nvtracker/config-path (#381). DS gst_nv_tracker_sink_event reads
+ * REST /api/v1/nvtracker/config-path. DS gst_nv_tracker_sink_event reads
  * the file named by GST_NVEVENT_NVTRACKER_CONFIG_UPDATE and hands its text to
  * the optional NvMOT_UpdateParams (all streams; stream_id only picks a
  * sub-batch). Serialized event: runs between batches, so the low-level
@@ -794,7 +794,7 @@ static gboolean clip_bbox(float fw, float fh, float *left, float *top, float *wi
     return *width > 0.f && *height > 0.f;
 }
 
-/* mainstream change (#466): MaskTracker writes the SAM2 mask into the
+/* mainstream change: MaskTracker writes the SAM2 mask into the
  * NvMOT buffer the plugin allocated. Copy that bbox-sized mask onto the
  * object the probe and nvdsosd read. A null buffer makes Process fail closed
  * and the detector id stays untracked. */
@@ -837,7 +837,7 @@ static void attach_mask(NvDsObjectMeta *om, const NvMOTTrackedObj &to)
     om->mask_params.threshold = 0.5f;
 }
 
-/* mainstream change (#468): copy_func is invoked with the NvDsUserMeta and
+/* mainstream change: copy_func is invoked with the NvDsUserMeta and
  * returns a new payload. release_func receives the user meta, not the bytes. */
 static gpointer copy_user_float2(gpointer data, gpointer user)
 {
@@ -916,7 +916,7 @@ static void apply_display_id(NvDsObjectMeta *om)
     g_free(old);
 }
 
-/* mainstream change (#467): the open 3D tracker crops the mux surface for pose
+/* mainstream change: the open 3D tracker crops the mux surface for pose
  * and ReID. batch_id is the surfaceList slot the mux already documents. */
 static NvBufSurface *peek_nvbuf(GstBuffer *buf)
 {

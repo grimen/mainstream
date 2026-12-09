@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvjpegdec / nvjpegenc (issue #199, Refs #55).
+ * Contract tests for nvjpegdec / nvjpegenc.
  *
  * Derived from DS 9.1 Gst-nvjpegdec / Gst-nvjpegenc public property tables
  * BEFORE implementation:

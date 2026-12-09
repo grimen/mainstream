@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract for the nvinfer IPlugin stand-in fixture (issue #190).
+ * Contract for the nvinfer IPlugin stand-in fixture.
  * Derived from includes/nvdsinfer_custom_impl.h
  * NvDsInferPluginFactoryRuntimeGet / NvDsInferInitializeInputLayers and
  * nvinfer-config-keys.txt custom-lib-path BEFORE the engine caller existed.

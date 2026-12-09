@@ -3,7 +3,7 @@
 /*
  * Fill the public nvdsanalytics user-meta structs from NvDsAnalyticCtx results.
  * Mirrors what DS 9.1 attach_metadata_object / attach_framemeta_analytics_metadata
- * (Apache gstnvdsanalytics.cpp) copy, plus (#317) the display items those
+ * (Apache gstnvdsanalytics.cpp) copy, plus the display items those
  * functions add for osd-mode / display-obj-cnt.
  */
 #include "nvds_analytics_meta_fill.h"
@@ -61,7 +61,7 @@ void nvds_analytics_fill_frame_meta(const StreamInfo &info, const NvDsAnalyticPr
     }
 }
 
-/* ------------------------------------------------------------ display (#317) */
+/* ------------------------------------------------------------ display */
 
 namespace {
 

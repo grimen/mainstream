@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract (#155): after HIP NV12 preprocess, provider_run must see a HIP
+ * Contract: after HIP NV12 preprocess, provider_run must see a HIP
  * device pointer (ProviderTensor.device==1) and the input CxHxW float tensor
  * must not be downloaded (0 D2H of that tensor). Dummy engine is not this
  * path. CPU/host fallback remains when HIP is absent.

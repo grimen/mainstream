@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvv4l2decoder (decode packet, Refs #55).
+ * Contract tests for nvv4l2decoder (decode packet).
  *
  * Derived from NVIDIA DS 9.1 gst-nvvideo4linux2 public decoder table
  * (https://docs.nvidia.com/metropolis/deepstream/dev-guide/text/DS_plugin_gst-nvvideo4linux2.html)

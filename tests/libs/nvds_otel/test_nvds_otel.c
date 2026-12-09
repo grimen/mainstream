@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for libnvds_otel from DS_OpenTelemetry.html + packet #204:
+ * Contract tests for libnvds_otel from DS_OpenTelemetry.html:
  * Prometheus GET /metrics on 127.0.0.1:ephemeral must show an incremented
  * DeepStream-named counter without a remote collector. /api/v1 is rest_server.
  */

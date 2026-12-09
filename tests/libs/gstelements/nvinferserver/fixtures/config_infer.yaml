@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# YAML subset: infer_config / onnx / batch (packet #194).
+# YAML subset: infer_config / onnx / batch.
 infer_config:
   unique_id: 1
   gpu_ids: [0]

@@ -1,4 +1,4 @@
-# Unmodified DeepStream gst-metadata sample, exercised with generated H.264 (#436).
+# Unmodified DeepStream gst-metadata sample, exercised with generated H.264.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST_METADATA REQUIRED IMPORTED_TARGET gstreamer-1.0)
 get_filename_component(GST_METADATA_REPO_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)

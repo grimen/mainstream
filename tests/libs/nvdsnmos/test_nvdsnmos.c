@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for libnvdsnmos from frozen includes/nvdsnmos.h (issue #205):
+ * Contract tests for libnvdsnmos from frozen includes/nvdsnmos.h:
  *
  *   create_nmos_node_server / destroy_nmos_node_server
  *   bind HTTP on 127.0.0.1:<ephemeral http_port>

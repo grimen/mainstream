@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvinfer secondary ROI contract (packet nvinfer-roi / #84).
+ * nvinfer secondary ROI contract (packet nvinfer-roi).
  *
  * From ROI-SECONDARY-DESIGN.md + nvinfer-config-keys.txt, written before
  * the crop/classify path:

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Azure IoT Hub adapter contract (#375). Derived from the DS 9.1 Azure adaptors
+ * Azure IoT Hub adapter contract. Derived from the DS 9.1 Azure adaptors
  * (Apache): src/utils/nvds_msgapi/azure_protocol_adaptor/{device_client,module_client}
  * (README, cfg_azure.txt, connection-string / custom_msg_properties / signature rules),
  * common_src/nvds_utils.cpp (share-connection lookup, SHA-256 signature),

@@ -1,4 +1,4 @@
-# Unmodified upstream UCX sample, exercised over loopback in CPU CI (#441).
+# Unmodified upstream UCX sample, exercised over loopback in CPU CI.
 find_package(PkgConfig REQUIRED)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 pkg_check_modules(UCX_SAMPLE_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
-/* Open SAM2 ONNX segmenter for MaskTracker (#466). */
+/* Open SAM2 ONNX segmenter for MaskTracker. */
 #ifndef MAINSTREAM_MASKTRACKER_SAM2_OPEN_H
 #define MAINSTREAM_MASKTRACKER_SAM2_OPEN_H
 

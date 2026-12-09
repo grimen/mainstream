@@ -1,4 +1,4 @@
-# packet #209 — Python cvcuda (ctypes over libcvcuda; like pyds_lite / nvimgcodec)
+# Python cvcuda (ctypes over libcvcuda; like pyds_lite / nvimgcodec)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_EXECUTABLE)
     get_filename_component(_cvc_repo "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)

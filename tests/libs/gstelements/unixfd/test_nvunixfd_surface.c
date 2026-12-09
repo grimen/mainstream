@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
-/* #654: receiving DMA-BUF memory must also create a usable device surface. */
+/* Receiving DMA-BUF memory must also create a usable device surface. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -85,8 +85,8 @@ int main(int argc, char **argv)
     gboolean producer_eos, consumer_eos, lifetime_ok;
     int temp_fd, rc = 1;
 
-    if (g_strcmp0(g_getenv("ISSUE654_ENABLE_HARDWARE"), "1") != 0) {
-        puts("SKIP: #654 surface import test requires explicit hardware opt-in");
+    if (g_strcmp0(g_getenv("UNIXFD_DMABUF_ENABLE_HARDWARE"), "1") != 0) {
+        puts("SKIP: surface import test requires explicit hardware opt-in");
         return 0;
     }
     gst_init(&argc, &argv);

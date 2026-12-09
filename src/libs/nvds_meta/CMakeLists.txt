@@ -1,4 +1,4 @@
-# packet A1 — libnvds_meta (clean-room, contract: includes/nvdsmeta.h) mainstream patch #849:
+# libnvds_meta (clean-room, contract: includes/nvdsmeta.h). mainstream patch (patches/nvds-version.patch):
 # provide the public version API alongside metadata.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0 gmodule-2.0)

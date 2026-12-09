@@ -1,4 +1,4 @@
-# Portable native Service Maker library for the upstream C++ samples (#444).
+# Portable native Service Maker library for the upstream C++ samples.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SM_GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0)
 find_package(yaml-cpp REQUIRED)

@@ -1,4 +1,4 @@
-# Surface allocation contract tests (#300)
+# Surface allocation contract tests
 
 Build just this ownership tree (no full fork or HIP kernels):
 

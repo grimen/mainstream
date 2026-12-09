@@ -370,7 +370,7 @@ static void parse_line_kvs(NvInferServerCfg *cfg, const char *dir, const char *l
     }
 }
 
-/* mainstream change (#462): model_repo/<model>/config.pbtxt names the plan
+/* mainstream change: model_repo/<model>/config.pbtxt names the plan
  * file. The bytes at model_repo/<model>/1/<default_model_filename> are ONNX
  * even when the filename ends in .engine. */
 static void resolve_model_repo(NvInferServerCfg *cfg)

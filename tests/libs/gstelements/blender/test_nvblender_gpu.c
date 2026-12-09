@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * GPU extra for nvblender (#186). Dummy host pixels are zeros so a host
+ * GPU extra for nvblender. Dummy host pixels are zeros so a host
  * GstVideoFrame mix cannot produce mixed red/blue. SKIP without HIP /
  * without CUDA_DEVICE Create. CTest SKIP_REGULAR_EXPRESSION ^SKIP.
  */

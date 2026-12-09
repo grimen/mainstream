@@ -1,4 +1,4 @@
-# pyservicemaker — Pipeline/Flow over nvstreammux/convert/osd/nvinfer (#207)
+# pyservicemaker — Pipeline/Flow over nvstreammux/convert/osd/nvinfer
 find_package(Python3 COMPONENTS Interpreter)
 if(NOT Python3_EXECUTABLE)
     return()
@@ -20,7 +20,7 @@ endforeach()
 if(_psm_deps)
     add_custom_target(pyservicemaker_plugins ALL DEPENDS ${_psm_deps})
 endif()
-# Remainder surface (#386): Flow.fork, YAML edges, metadata write API.
+# Remainder surface: Flow.fork, YAML edges, metadata write API.
 add_test(NAME pyservicemaker_api COMMAND ${Python3_EXECUTABLE}
          ${_psm_repo}/tests/bindings/test_pyservicemaker_api.py)
 set_tests_properties(
@@ -28,7 +28,7 @@ set_tests_properties(
     ENVIRONMENT
     "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;PYTHONPATH=${_psm_repo}/src/bindings")
 
-# #443: C++ analytics user-meta fields cannot be read by a ctypes struct.
+# C++ analytics user-meta fields cannot be read by a ctypes struct.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(ANALYTICS_BRIDGE_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 add_library(analytics_meta_bridge SHARED analytics_bridge.cpp)
@@ -40,7 +40,7 @@ target_include_directories(analytics_meta_bridge PRIVATE ${CMAKE_SOURCE_DIR}/../
 target_link_libraries(analytics_meta_bridge PRIVATE PkgConfig::ANALYTICS_BRIDGE_GST)
 target_compile_options(analytics_meta_bridge PRIVATE -Wall -Wextra -Werror)
 
-# Upstream Python sample support contracts (#445).
+# Upstream Python sample support contracts.
 foreach(_case sample_config publish sr_action remainder)
     add_test(NAME pyservicemaker_${_case} COMMAND ${Python3_EXECUTABLE}
              ${_psm_repo}/tests/bindings/test_pyservicemaker_${_case}.py)

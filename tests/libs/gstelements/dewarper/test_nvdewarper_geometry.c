@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * #353: perspective keeps a landmark; fisheye, pushbroom, vertical cylinder,
+ * Perspective keeps a landmark; fisheye, pushbroom, vertical cylinder,
  * equirectangular, and horizontal cylindrical move it. Invalid projection
  * ids and malformed configs fail the shipped element instead of emitting a
  * perspective image. Expected samples come from dewarper_oracle.h.

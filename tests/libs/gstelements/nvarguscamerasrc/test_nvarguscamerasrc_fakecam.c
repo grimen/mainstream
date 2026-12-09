@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvarguscamerasrc with an injected fake camera (issue #365).
+ * nvarguscamerasrc with an injected fake camera.
  *
  * CPU CI has no /dev/video*. This test registers a live GstPushSrc under the
  * factory name "v4l2src" (the backend the wrap is documented to use), so the
  * real bin graph runs end to end without a device.
  *
- * Contract sources (written BEFORE the #365 implementation):
+ * Contract sources (written BEFORE the implementation):
  *   - public gst-inspect dump of nvarguscamerasrc: src template is
  *     video/x-raw(memory:NVMM), format NV12; `timeout` = "timeout to capture
  *     in seconds (Either specify timeout or num-buffers, not both)", 0 = off;
@@ -18,7 +18,7 @@
  *     `nvarguscamerasrc sensor-id=N ! capsfilter
  *     caps="video/x-raw(memory:NVMM), format=NV12, width, height, framerate"`
  *     and require gst_element_link to succeed.
- *   - packet #198: sensor-id N maps to v4l2src device=/dev/videoN.
+ *   - sensor-id N maps to v4l2src device=/dev/videoN.
  */
 #include <stdio.h>
 #include <string.h>

@@ -2,13 +2,13 @@
 
 The 33 programs are the bundled DeepStream SDK 9.1 sources under
 `src/apps/sample_apps`. The source snapshot is pinned to
-`0e05420b3d0e90471b70ac544c8e275f390eccec`. `tests/apps/issue_905/test_source_contract.py`
+`0e05420b3d0e90471b70ac544c8e275f390eccec`. `tests/apps/sdk_apps/test_source_contract.py`
 rejects any other application-source change. The only recorded deltas are the
 upstream sample fixes in patches 0002 (appsink EOS), 0003 (dynamic source bin),
 and 0004 (smart-record finalization); these are source-level sample fixes, not
 CUDA/TensorRT process hooks.
 
-`tests/fixtures/issue_905/catalog.json` maps every child issue (#804–#806,
+`tests/fixtures/sdk_apps/catalog.json` maps every child issue (#804–#806,
 #808–#822, #824–#838) to its app-specific functional oracle. The collection
 runner rejects CTest skips and missing tests. EOS alone is not an oracle:
 outputs include detections, KITTI and image crops, tensor metadata, optical-flow
@@ -41,16 +41,16 @@ cmake -S src -B build \
   -DCMAKE_HIP_COMPILER=/opt/rocm/lib/llvm/bin/clang++ \
   -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm \
   -DCMAKE_HIP_FLAGS=--rocm-path=/opt/rocm \
-  -DISSUE_448_ENABLE_AMD=ON -DISSUE_449_ENABLE_AMD=ON \
-  -DISSUE_450_ENABLE_AMD=ON -DISSUE_451_ENABLE_AMD=ON \
-  -DISSUE_452_ENABLE_AMD=ON -DISSUE_453_ENABLE_AMD=ON \
-  -DISSUE_454_ENABLE_AMD=ON -DISSUE_455_ENABLE_AMD=ON \
-  -DISSUE_456_ENABLE_AMD=ON -DISSUE_457_ENABLE_AMD=ON \
-  -DISSUE_458_ENABLE_AMD=ON -DISSUE_470_ENABLE_AMD=ON \
-  -DISSUE_471_ENABLE_AMD=ON -DISSUE_908_ENABLE_AMD=ON \
-  -DISSUE_905_ENABLE_AMD=ON
-cmake --build build -j8 --target issue905_apps
-ctest --test-dir build --output-on-failure -j1 -R '^issue_905_'
+  -DAPPSRC_CUDA_ENABLE_AMD=ON -DIPC_DMABUF_ENABLE_AMD=ON \
+  -DDEWARPER_ENABLE_AMD=ON -DIMAGE_DECODE_ENABLE_AMD=ON \
+  -DINFER_TENSOR_META_ENABLE_AMD=ON -DROI_PREPROCESS_ENABLE_AMD=ON \
+  -DOPTICAL_FLOW_ENABLE_AMD=ON -DOPENCV_DSEXAMPLE_ENABLE_AMD=ON \
+  -DCAN_ORIENTATION_ENABLE_AMD=ON -DACTION_RECOGNITION_3D_ENABLE_AMD=ON \
+  -DLIDAR_INFERENCE_ENABLE_AMD=ON -DIMAGE_META_ENABLE_AMD=ON \
+  -DTRANSFER_LEARNING_ENABLE_AMD=ON -DYOLO_DEEPSTREAM_ENABLE_AMD=ON \
+  -DSDK_APPS_ENABLE_AMD=ON
+cmake --build build -j8 --target sdk_apps_apps
+ctest --test-dir build --output-on-failure -j1 -R '^sdk_apps_'
 ```
 
 Each delegated test retains its own exact command in CTest's verbose output.
@@ -63,5 +63,5 @@ On the AMD test host (RX 7900 XT, gfx1100), the exact
 PR source passed all **34/34 tests in 845.49 seconds**: 32 supported app
 acceptance cases plus the source and skip-oracle checks. The run used
 `HIP_VISIBLE_DEVICES=0`, `MAINSTREAM_VA_RENDER_DEVICE=128`, and the aggregate
-`issue905_apps` target. #808 is the sole unsupported catalog entry and is not
+`sdk_apps_apps` target. #808 is the sole unsupported catalog entry and is not
 included in that pass count. No NVIDIA result is claimed.

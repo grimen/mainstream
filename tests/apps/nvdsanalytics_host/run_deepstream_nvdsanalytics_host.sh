@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 #
-# End-to-end contract from #438 and the shipped config_nvdsanalytics.txt.
+# End-to-end contract from the shipped config_nvdsanalytics.txt.
 # Source is NVIDIA's sample with tracked CPU-only host patch 0005.
 set -eu
 [ "$#" -eq 4 ] || { echo "usage: $0 BINARY PLUGIN_DIR PARSER_LIB APP_DIR" >&2; exit 2; }

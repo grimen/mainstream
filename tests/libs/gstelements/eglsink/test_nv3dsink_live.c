@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Live PLAYING for nv3dsink (issue #270), written from the packet
+ * Live PLAYING for nv3dsink, written from the packet
  * contract BEFORE implementation:
  *
  *   SKIP without a display (no WAYLAND_DISPLAY / DISPLAY) — cpu-ci has

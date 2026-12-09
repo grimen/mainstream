@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-# Issue #431: build the smart-record sample with only the tracked EOS patch.
+# Build the smart-record sample with only the tracked EOS patch.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(TESTSR_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)

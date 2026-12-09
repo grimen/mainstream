@@ -16,7 +16,7 @@ target_include_directories(
     gstelements_nvinferserver
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
     PRIVATE ${CMAKE_SOURCE_DIR}/../includes/nvdsinferserver
-            ${CMAKE_SOURCE_DIR}/../tests/apps/issue_459/triton_shim)
+            ${CMAKE_SOURCE_DIR}/../tests/apps/triton_ensemble/triton_shim)
 target_link_libraries(gstelements_nvinferserver PUBLIC PkgConfig::GST nvdsgst_meta nvds_meta
                                                        provider_migraphx stdc++ ${CMAKE_DL_LIBS})
 target_compile_features(gstelements_nvinferserver PRIVATE cxx_std_17)

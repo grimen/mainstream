@@ -7,7 +7,7 @@
  * (default false) and config_body.timeout (milliseconds, default 33).
  * Unknown keys warn+continue. custom_lib_path is ignored (built-in
  * identity/scale; no NVIDIA CUDA custom libs).
- * mainstream change (#458): onnx_file, config_path, and
+ * mainstream change: onnx_file, config_path, and
  * postprocess_score_thresh select the portable lidar ONNX path.
  */
 #include "ds3d_cfg.h"

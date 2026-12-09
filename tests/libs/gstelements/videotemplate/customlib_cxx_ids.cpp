@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Open IDSCustomLibrary used by the #646 ABI tests and the #456-shaped AMD
+ * Open IDSCustomLibrary used by the video-template ABI tests and the can-orientation-shaped AMD
  * gate. It is not the closed libnvds_vpicanmatch.so and does not read it.
  *
  * CreateCustomAlgoCtx takes the GObject* the factory passes (the element).

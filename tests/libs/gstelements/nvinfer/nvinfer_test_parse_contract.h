@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Shared constants + call record for the #326 custom-parser contract
+ * Shared constants + call record for the custom-parser contract
  * fixture (nvinfer_test_parse_contract.cpp). Plain C so the C test reads it.
  */
 #ifndef NVINFER_TEST_PARSE_CONTRACT_H

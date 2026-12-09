@@ -3,7 +3,7 @@ find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 
-# REST reload events (#381, includes/gst-nvdscustomevent.h). GStreamer only,
+# REST reload events (includes/gst-nvdscustomevent.h). GStreamer only,
 # so nvinfer / nvtracker / nvdsanalytics link it with or without jsoncpp.
 add_library(nvdsgst_customevent STATIC nvds_reload_events.c)
 target_include_directories(nvdsgst_customevent PUBLIC ${CMAKE_SOURCE_DIR}/../includes)

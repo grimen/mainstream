@@ -1,4 +1,4 @@
-# User CLI contract tests (issue #955)
+# User CLI contract tests
 find_package(
     Python3
     COMPONENTS Interpreter

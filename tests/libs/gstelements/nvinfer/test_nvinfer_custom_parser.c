@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Custom bbox parser contract (issue #192 / nvinfer-custom-parser).
+ * Custom bbox parser contract (nvinfer-custom-parser).
  *
  * Derived from includes/nvdsinfer_custom_impl.h NvDsInferParseCustomFunc
  * and nvinfer-config-keys.txt (custom-lib-path, parse-bbox-func-name)
@@ -59,7 +59,7 @@ static void write_ini(const char *path, const char *lib, const char *func, int c
             "network-type=0\n"
             "num-detected-classes=80\n"
             "gie-unique-id=1\n"
-            /* network == 160x120 test frame: parser boxes are network pixels (#326) */
+            /* network == 160x120 test frame: parser boxes are network pixels */
             "infer-dims=3;120;160\n"
             "cluster-mode=%d\n"
             "custom-lib-path=%s\n"

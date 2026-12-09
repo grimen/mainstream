@@ -14,8 +14,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  *
- * mainstream patch #1003: optional private GPU-decode capability query.
- * CPU callback semantics unchanged. See patches/issue-1003-yolo-gpu.patch.
+ * mainstream patch (patches/yolo-gpu.patch): optional private GPU-decode capability query.
+ * CPU callback semantics unchanged.
  */
 
 

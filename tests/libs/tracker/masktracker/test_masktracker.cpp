@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
 //
-// MaskTracker contract tests (#197) — derived from includes/nvdstracker.h,
+// MaskTracker contract tests — derived from includes/nvdstracker.h,
 // NvOSD_MaskParams / NvDsInferSegmentationMeta / NvMOTMask, and public
 // gst-nvtracker MaskTracker notes (instance-mask association + bbox IoU;
 // tracker_confidence 1.0; NvMOTBatchMode_Batch). Not mirrored from the impl.

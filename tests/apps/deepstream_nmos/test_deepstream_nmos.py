@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live sender/receiver contract for the unmodified DeepStream NMOS sample (#440)."""
+"""Live sender/receiver contract for the unmodified DeepStream NMOS sample."""
 import json
 import os
 from pathlib import Path

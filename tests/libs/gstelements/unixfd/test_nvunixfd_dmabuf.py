@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""#654 AMD IPC contract: every frame crosses as DMA-BUF, without host staging."""
+"""AMD IPC contract: every frame crosses as DMA-BUF, without host staging."""
 
 import os
 import tempfile
@@ -7,8 +7,8 @@ from pathlib import Path
 
 
 def main():
-    if os.environ.get("ISSUE654_ENABLE_HARDWARE") != "1":
-        print("SKIP: #654 DMA-BUF test requires explicit hardware opt-in")
+    if os.environ.get("UNIXFD_DMABUF_ENABLE_HARDWARE") != "1":
+        print("SKIP: DMA-BUF test requires explicit hardware opt-in")
         return
     import gi
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
 //
-// HIP extra for MaskTracker (#197). CTest SKIP_REGULAR_EXPRESSION is ^SKIP.
+// HIP extra for MaskTracker. CTest SKIP_REGULAR_EXPRESSION is ^SKIP.
 // Overlapping boxes: IoU prefers the wrong track; mask overlap must keep the id.
 #include "mask.h"
 #include "mask_hip.h"

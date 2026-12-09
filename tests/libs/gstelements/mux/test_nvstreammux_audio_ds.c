@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for the DS 9.1 audio mux (issue #336). Written BEFORE the
+ * Contract tests for the DS 9.1 audio mux. Written BEFORE the
  * implementation. Sources (read-only Apache-2.0 fork + open headers only):
  *
  *   - gst-nvmultistream2/gstnvstreammux.cpp pad templates: the ONE request

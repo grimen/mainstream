@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Audio batch meta for nvstreammux (#336). Shape from includes/nvds_audio_meta.h
+ * Audio batch meta for nvstreammux. Shape from includes/nvds_audio_meta.h
  * and the fork's audio batch path (gstnvstreammux.cpp: batch meta attached as
  * NVDS_BATCH_GST_META, max_frames_in_batch = batch size; frame metas listed in
  * frame_meta_list). Only public nvdsmeta.h / gstnvdsmeta.h calls are used:

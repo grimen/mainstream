@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvreplaysrc — clean-room GstBin from issue #260: loop a file URI.
- * Shipped as `nvreplay` in #260; renamed in #342, which gives the DS 9.1
+ * nvreplaysrc — clean-room GstBin: loop a file URI.
+ * Formerly named `nvreplay`; renamed to give the DS 9.1
  * factory name back to the MOT-label replay transform (gstnvreplay.c).
  * mainstream-only factory, not part of the DS 9.1 surface. Inner graph is
  * factory_make("nvurisrcbin") when that factory exists, else filesrc (+ decodebin when present).

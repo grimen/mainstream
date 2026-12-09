@@ -1,4 +1,4 @@
-# Unmodified upstream deepstream-server app (#439), exercised through its
+# Unmodified upstream deepstream-server app, exercised through its
 # nvmultiurisrcbin-owned REST mode.
 if(NOT TARGET nvds_rest_server)
     message(STATUS "deepstream_server_host skipped (jsoncpp/REST server unavailable)")

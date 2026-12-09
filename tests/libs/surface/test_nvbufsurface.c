@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Conformance tests for libnvbufsurface (packet B1 + #214 MapEglImage + #279 NVMM alias).
+ * Conformance tests for libnvbufsurface (MapEglImage and NVMM alias).
  * Derived from includes/nvbufsurface.h (not from the implementation).
  * CPU CI covers SYSTEM + NS-v1 rows; VA/HIP/EGL rows skip when
  * NvBufSurfaceCreate(CUDA_DEVICE) fails or GBM/EGL dma-buf is unavailable.

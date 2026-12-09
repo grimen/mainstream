@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * DS 9.1 parity tests for nvmultiurisrcbin (issue #339), written from the
+ * DS 9.1 parity tests for nvmultiurisrcbin, written from the
  * Apache call sites BEFORE implementation:
  *
  *   gst-plugins/gst-nvmultiurisrcbin/gstdsnvmultiurisrcbin.cpp

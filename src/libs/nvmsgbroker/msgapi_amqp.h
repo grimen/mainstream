@@ -2,7 +2,7 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * AMQP adapter: connection-string / [message-broker] config resolution and
- * connection signature (#373). Always compiled (GLib only), so it is testable
+ * connection signature. Always compiled (GLib only), so it is testable
  * without librabbitmq; the transport in msgapi_amqp.c needs librabbitmq.
  *
  * Contract (DS 9.1 AMQP protocol adaptor, Apache README + cfg_amqp.txt):

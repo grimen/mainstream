@@ -9,7 +9,7 @@ Issue: #907 (children #856–#873), under the example-conformance epic #803.
 - Submodule: `examples/nvidia/deepstream_python_apps`
 - Application root: `apps/` in that submodule
 
-The application sources are unmodified. `issue_907_python_apps_source` checks the
+The application sources are unmodified. `python_app_launchers_python_apps_source` checks the
 revision, all 18 scripts, and a clean submodule worktree. Initialize it with:
 
 ```sh
@@ -20,9 +20,9 @@ git submodule update --init examples/nvidia/deepstream_python_apps
 
 The launchers invoke the stock scripts directly with `python3`. They reject
 caps/bootstrap hooks and per-test CUDA/TensorRT stand-ins. EOS without the
-listed application output is a failure; `issue_907_python_apps_no_eos_only`
+listed application output is a failure; `python_app_launchers_python_apps_no_eos_only`
 covers this rule for all 18 applications. The complementary
-`issue_907_python_apps_probe_representatives` test checks each oracle against
+`python_app_launchers_python_apps_probe_representatives` test checks each oracle against
 the exact output shape printed by its upstream callback.
 
 | Application | Required application-specific evidence |
@@ -53,10 +53,10 @@ git submodule update --init examples/nvidia/deepstream_reference_apps
 sh skills/deepstream-python-apps/scripts/setup-python.sh
 cmake -B build -S src -DPython3_EXECUTABLE="$PWD/.venv/bin/python"
 cmake --build build
-ctest --test-dir build --output-on-failure -j1 -R '^issue_907_'
-ctest --test-dir build --output-on-failure -j1 -R '^issue_764_python_samples$'
-ctest --test-dir build --output-on-failure -j1 -R '^issue_766_python_remainder$'
-ctest --test-dir build --output-on-failure -j1 -R '^issue_767_cupy$'
+ctest --test-dir build --output-on-failure -j1 -R '^python_app_launchers_'
+ctest --test-dir build --output-on-failure -j1 -R '^python_samples_python_samples$'
+ctest --test-dir build --output-on-failure -j1 -R '^python_remainder_python_remainder$'
+ctest --test-dir build --output-on-failure -j1 -R '^cupy_multistream_cupy$'
 ```
 
 The three hardware launchers also accept `--only <app>` (or the names
@@ -78,9 +78,9 @@ strengthened oracles: #764 launched 14 applications on an AMD Radeon RX 7900 XT
 results were not recorded by those tests.
 
 On 2026-11-10, the full Mainstream build passed on the um890pro with ROCm 7.2
-and an AMD Radeon RX 7900 XT. `issue_907_python_apps_source`,
-`issue_907_python_apps_no_eos_only`, and
-`issue_907_python_apps_probe_representatives` passed through CTest. All 18
+and an AMD Radeon RX 7900 XT. `python_app_launchers_python_apps_source`,
+`python_app_launchers_python_apps_no_eos_only`, and
+`python_app_launchers_python_apps_probe_representatives` passed through CTest. All 18
 applications then passed their strengthened oracles individually, including the
 real `/dev/video0` camera and the open ONNX segmentation model. The final
 aggregate CTest run also passed: #764 in 398.24 seconds, #766 in 29.93 seconds,

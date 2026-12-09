@@ -1,4 +1,4 @@
-# packet nvdeepsort (#196) — NvMOT DeepSORT (CPU histogram ReID; optional MGX)
+# packet nvdeepsort — NvMOT DeepSORT (CPU histogram ReID; optional MGX)
 set(DS_SRCS nvmot_deepsort.cpp reid_migraphx.cpp)
 
 add_library(nvmot_deepsort STATIC ${DS_SRCS})

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""deepstream_libraries meta-wheel contract (#387).
+"""deepstream_libraries meta-wheel contract.
 
 What DS 9.1 users do (public README of NVIDIA-AI-IOT/deepstream_libraries and
 docs/PARITY.md section 12):

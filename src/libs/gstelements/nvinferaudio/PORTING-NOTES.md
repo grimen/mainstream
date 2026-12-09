@@ -1,4 +1,4 @@
-# nvinferaudio (#430)
+# nvinferaudio
 
 This is a clean-room host audio classifier built from the open `nvbufaudio.h` and
 `nvds_audio_meta.h` contracts, the Apache-2.0 PyServiceMaker samples, and public

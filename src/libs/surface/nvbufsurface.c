@@ -655,7 +655,7 @@ static int imported_sync(int fd, int start)
 
 static int valid_index(const NvBufSurface *s, int index)
 {
-    /* mainstream patch #911: DeepStream also passes unbatched surfaces as batch 0. */
+    /* mainstream patch (patches/savant-portable-binding.md): DeepStream also passes unbatched surfaces as batch 0. */
     return s && s->surfaceList &&
            (index == -1 || (index >= 0 && (uint32_t)index < (s->batchSize ? s->batchSize : 1)));
 }

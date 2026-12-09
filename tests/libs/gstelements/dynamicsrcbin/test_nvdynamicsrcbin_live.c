@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Live add/remove for nvdynamicsrcbin (issue #258), written from the
+ * Live add/remove for nvdynamicsrcbin, written from the
  * packet contract BEFORE implementation:
  *
  *   SKIP without videotestsrc (or a generated H.264 clip for file://).

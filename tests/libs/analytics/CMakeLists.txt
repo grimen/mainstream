@@ -4,7 +4,7 @@ target_compile_options(test_nvds_analytics PRIVATE -Wall -Wextra -Werror)
 set_target_properties(test_nvds_analytics PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME nvds_analytics COMMAND test_nvds_analytics)
 
-# #352 — line crossing / direction: config groups, ctx results, meta fill.
+# Line crossing / direction: config groups, ctx results, meta fill.
 add_executable(test_nvds_analytics_config test_nvds_analytics_config.cpp)
 target_link_libraries(test_nvds_analytics_config PRIVATE nvds_analytics)
 target_compile_definitions(test_nvds_analytics_config PRIVATE
@@ -38,7 +38,7 @@ set_tests_properties(
     nvdsanalytics_lc_element PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP" ENVIRONMENT
                                         "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 
-# #317 — display meta (osd-mode / display-font-size / display-obj-cnt) and objCnt.
+# Display meta (osd-mode / display-font-size / display-obj-cnt) and objCnt.
 add_executable(test_nvds_analytics_osd test_nvds_analytics_osd.cpp)
 target_link_libraries(test_nvds_analytics_osd PRIVATE nvds_analytics)
 target_compile_options(test_nvds_analytics_osd PRIVATE -Wall -Wextra -Werror)

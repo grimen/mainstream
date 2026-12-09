@@ -3,7 +3,7 @@
 /*
  * libnvdsgst_helper (packet A10).
  * Pool type is in this archive because abi/gst_helper.sym froze
- * gst_nvds_buffer_pool_{new,get_type} here (#32).
+ * gst_nvds_buffer_pool_{new,get_type} here.
  *
  * Latency shared-memory family is NOT here: it lives in
  * src/utils/nvds_rest_server/nvds_rest_metrics.* (see HIDDEN-API.md).

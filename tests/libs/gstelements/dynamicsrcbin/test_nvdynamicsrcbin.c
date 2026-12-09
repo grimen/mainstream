@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvdynamicsrcbin (issue #258).
+ * Contract tests for nvdynamicsrcbin.
  *
  * Derived from the public DS 9.1 Gst-nvdsdynamicsrcbin table
  *   DS_plugin_gst-nvdsdynamicsrcbin.html

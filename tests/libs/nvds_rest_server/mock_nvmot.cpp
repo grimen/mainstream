@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Recording NvMOT low-level library for the #381 tracker reload test.
+ * Recording NvMOT low-level library for the tracker reload test.
  * Implements the includes/nvdstracker.h entry points nvtracker resolves from
  * ll-lib-file, and records every NvMOT_UpdateParams call. The test dlopens
  * the same file and reads the record through the mock_nvmot_* accessors.

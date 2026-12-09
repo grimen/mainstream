@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvdsmetamux (issue #212).
+ * Contract tests for nvdsmetamux.
  *
  * Derived from GREEN gstnvdsmetamux.h / gstnvdsmetamux.cpp property installs
  * (active-pad, pts-tolerance, config-file), README pad names sink_%u, and
@@ -240,7 +240,7 @@ static void test_two_source_merge(void)
     gst_object_unref(pipe);
 }
 
-/* ---- #318: remainder vs DS 9.1 gst-nvdsmetamux (Apache sources, README) ----
+/* ---- Remainder vs DS 9.1 gst-nvdsmetamux (Apache sources, README) ----
  *
  * README: "nvdsmetamux will try to find the nearest frame PTS of the same
  * source. There is PTS diff tolerance ... Application also can configure to

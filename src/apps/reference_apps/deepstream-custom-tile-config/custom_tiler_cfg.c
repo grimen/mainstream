@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-/* mainstream patch #661: --tiles installs an opt-in layout that leaves a
+/* mainstream patch (patches/0006-custom-tile-gap.patch): --tiles installs an opt-in layout that leaves a
  * canvas gap. The no-option rectangles are unchanged. Rebase record:
  * patches/0006-custom-tile-gap.patch. */
 

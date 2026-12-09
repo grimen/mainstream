@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Savant detector object JSON. Contract is issue #788, not normalize.py.
+"""Savant detector object JSON. The contract is the Savant object JSON, not normalize.py.
 
 JSONL, one frame per line. Required: frame (int); each object has class_id
 (int), label (str), bbox (four numbers), confidence (number). Timestamp keys

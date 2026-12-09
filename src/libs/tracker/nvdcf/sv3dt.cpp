@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
-/* mainstream change (#467): open single-view 3D tracker mapping.
+/* mainstream change: open single-view 3D tracker mapping.
  * The pinned config keeps outputConvexHull: 0, visualTrackerType 2 (NvDCF_VPI),
  * vpiBackend4DcfTracker 1 (CUDA), and useVPICropScaler 1. This file does not
  * edit those bytes and does not call CUDA or VPI. stateEstimatorType 3 projects
  * the camera cylinder and writes the terminated-track dump. Model and camera
  * paths under /opt/nvidia/deepstream/deepstream follow MAINSTREAM_SAMPLE_ROOT.
- * mainstream change (#468): /workspace follows MAINSTREAM_WORKSPACE, a pose-only
+ * mainstream change: /workspace follows MAINSTREAM_WORKSPACE, a pose-only
  * modelEngineFile is the pose engine, and every cameraModelFilepath entry loads.
  * Each MIGraphX program is compiled once.
  */
@@ -616,7 +616,7 @@ bool sv3dt_open(const char *config_path, Sv3dt **out)
         else if (key == "onnxFile")
             pose_model = value;
         else if (key == "modelEngineFile") {
-            /* #467 lists the ReID engine, then the pose engine. A pose-only
+            /* Lists the ReID engine, then the pose engine. A pose-only
              * MV3DT file has no tltEncodedModel, so its one engine is pose. */
             if (!reid_model.empty() && reid_engine.empty())
                 reid_engine = value;
@@ -891,7 +891,7 @@ void sv3dt_close(Sv3dt *sv)
             std::fclose(f);
         }
     }
-    const char *status_path = std::getenv("ISSUE467_SV3DT_STATUS");
+    const char *status_path = std::getenv("TRACKER_3D_SV3DT_STATUS");
     if (status_path && status_path[0]) {
         FILE *f = std::fopen(status_path, "w");
         if (f) {

@@ -1,4 +1,4 @@
-# Unmodified test3 portable NVMM acceptance (#534)
+# Unmodified test3 portable NVMM acceptance
 
 The existing `deepstream_test3_host_{uri,yml,perf}` CTests compile the upstream
 `deepstream_test3_app.c` unchanged. Their generated H.264 MP4 fixtures use

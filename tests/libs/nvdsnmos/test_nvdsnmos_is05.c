@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for libnvdsnmos, remainder story #384. Derived from:
+ * Contract tests for libnvdsnmos. Derived from:
  *
  *   includes/nvdsnmos.h: nmos_connection_rtp_activation_callback (IS-05
  *     activation → (id = x-nvds-id, sdp | NULL); "new data only updates the

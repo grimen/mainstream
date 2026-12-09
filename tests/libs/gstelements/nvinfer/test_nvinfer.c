@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvinfer (packet nvinfer, Refs #55).
+ * Contract tests for nvinfer (packet nvinfer).
  *
  * Derived from the DS 9.1 gst-nvinfer GObject table (open gstnvinfer.cpp)
  * and nvinfer-config-keys.txt BEFORE implementation.

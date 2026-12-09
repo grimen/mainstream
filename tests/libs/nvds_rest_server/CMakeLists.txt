@@ -1,6 +1,6 @@
 find_package(PkgConfig REQUIRED)
 
-# #501: this GLib-only contract runs even without the full REST server.
+# This GLib-only contract runs even without the full REST server.
 pkg_check_modules(METRICS_GLIB REQUIRED IMPORTED_TARGET glib-2.0)
 add_executable(test_nvds_rest_metrics test_nvds_rest_metrics.cpp
                ${CMAKE_SOURCE_DIR}/../src/utils/nvds_rest_server/nvds_rest_metrics.cpp)
@@ -12,7 +12,7 @@ set_target_properties(test_nvds_rest_metrics PROPERTIES CXX_STANDARD 17 CXX_STAN
 add_test(NAME nvds_rest_metrics COMMAND test_nvds_rest_metrics)
 set_tests_properties(nvds_rest_metrics PROPERTIES TIMEOUT 30)
 
-# #381 element-side reload events (nvinfer / nvtracker / nvdsanalytics). Does
+# Element-side reload events (nvinfer / nvtracker / nvdsanalytics). Does
 # not need jsoncpp; the nvmultiurisrcbin REST part is compiled in when
 # nvds_rest_server is built.
 pkg_check_modules(RELOAD_GST QUIET IMPORTED_TARGET gstreamer-1.0 gstreamer-check-1.0)
@@ -56,7 +56,7 @@ set_target_properties(test_nvds_rest_server PROPERTIES CXX_STANDARD 17 CXX_STAND
 add_test(NAME nvds_rest_server COMMAND test_nvds_rest_server)
 set_tests_properties(nvds_rest_server PROPERTIES TIMEOUT 30)
 
-# #382 G12: /api/v1/metrics reconfigure + shared fps/latency auto-source.
+# G12: /api/v1/metrics reconfigure + shared fps/latency auto-source.
 if(TARGET nvds_otel)
     add_executable(test_nvds_rest_metrics_otel test_nvds_rest_metrics_otel.cpp)
     target_include_directories(test_nvds_rest_metrics_otel PRIVATE

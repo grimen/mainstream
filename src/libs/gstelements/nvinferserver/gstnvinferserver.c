@@ -322,7 +322,7 @@ static GstFlowReturn gst_nvinferserver_transform_ip(GstBaseTransform *trans, Gst
         self->skip_left = self->cfg.interval;
     }
 
-    /* mainstream change (#459): Primary_Detector and the Triton ensemble are
+    /* mainstream change: Primary_Detector and the Triton ensemble are
      * not the single-output engine and not the 32x32 dummy box. */
     if (nvinferserver_ensemble_handles(&self->cfg)) {
         if (!nvinferserver_ensemble_transform(&self->cfg, self->config_path, buf, batch, w, h)) {
@@ -332,7 +332,7 @@ static GstFlowReturn gst_nvinferserver_transform_ip(GstBaseTransform *trans, Gst
         return GST_FLOW_OK;
     }
 
-    /* mainstream change (#460): yolov3-10_onnx uses the unmodified custom
+    /* mainstream change: yolov3-10_onnx uses the unmodified custom
      * processor. A single-output engine or the 32x32 dummy box is not it. */
     if (nvinferserver_yolo_handles(&self->cfg)) {
         if (!nvinferserver_yolo_transform(&self->cfg, self->config_path, buf, batch, w, h)) {

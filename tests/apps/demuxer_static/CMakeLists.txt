@@ -1,4 +1,4 @@
-# #433: unmodified deepstream-demuxer-static with two generated URI sources.
+# Unmodified deepstream-demuxer-static with two generated URI sources.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(DEMUX_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 get_filename_component(DEMUX_REPO_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)

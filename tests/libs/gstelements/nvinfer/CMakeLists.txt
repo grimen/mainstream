@@ -170,7 +170,7 @@ add_dependencies(test_nvinfer_custom_parser nvinfer_test_parse_custom)
 add_test(NAME nvinfer_custom_parser COMMAND test_nvinfer_custom_parser)
 set_tests_properties(nvinfer_custom_parser PROPERTIES TIMEOUT 60)
 
-# #326 contract fixture: records parser inputs, returns fixed object lists.
+# Contract fixture: records parser inputs, returns fixed object lists.
 add_library(nvinfer_test_parse_contract SHARED nvinfer_test_parse_contract.cpp)
 target_include_directories(
     nvinfer_test_parse_contract PRIVATE "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
@@ -357,7 +357,7 @@ endif()
 add_test(NAME nvinfer_primary_staging COMMAND test_nvinfer_primary_staging)
 set_tests_properties(nvinfer_primary_staging PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP")
 
-# #1003: opt-in capability and equivalence to the open, unchanged CPU decoder.
+# YOLO GPU decode: opt-in capability and equivalence to the open, unchanged CPU decoder.
 set(YOLO_REFERENCE_DIR "${NVINFER_REPO_ROOT}/tools/yolo_deepstream/deepstream_yolo/nvdsinfer_custom_impl_Yolo")
 add_library(nvinfer_yolo_reference SHARED "${YOLO_REFERENCE_DIR}/nvdsparsebbox_Yolo.cpp")
 target_include_directories(nvinfer_yolo_reference PRIVATE "${NVINFER_REPO_ROOT}/includes"

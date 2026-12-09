@@ -1,4 +1,4 @@
-# test2 e2e — deepstream-test2 shape with nvinfer + nvtracker (issue #83)
+# test2 e2e — deepstream-test2 shape with nvinfer + nvtracker
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GSTAPP REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0
                   gstreamer-video-1.0)
@@ -21,7 +21,7 @@ set_tests_properties(test2_e2e_yolo PROPERTIES
     TIMEOUT 600
     SKIP_REGULAR_EXPRESSION "^SKIP")
 
-# #376: pristine upstream deepstream_test2_app.c (PGIE + nvtracker + 2x SGIE),
+# Pristine upstream deepstream_test2_app.c (PGIE + nvtracker + 2x SGIE),
 # linked only to production Mainstream libraries and system GStreamer plugins.
 set(TEST2_APP ${TEST2_E2E_REPO_ROOT}/src/apps/sample_apps/deepstream-test2/deepstream_test2_app.c)
 set_source_files_properties(${TEST2_APP} PROPERTIES COMPILE_FLAGS "-w")

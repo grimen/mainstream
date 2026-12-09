@@ -2,7 +2,7 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * nvarguscamerasrc — clean-room GstBin matching the DS nvarguscamerasrc
- * factory / pad / property contract (public gst-inspect + #198 + #365).
+ * factory / pad / property contract (public gst-inspect).
  * Inner graph: v4l2src (libcamerasrc if v4l2src is absent) ! videoconvert
  * (when installed) ! internal NVMM caps tag. The tag advertises
  * video/x-raw(memory:NVMM) NV12 like the DS template, so the DS CSI source

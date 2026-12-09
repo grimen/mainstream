@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Black-box contract tests for the user CLI, derived from packet #955."""
+"""Black-box contract tests for the user CLI, derived from its documented contract."""
 
 from __future__ import annotations
 

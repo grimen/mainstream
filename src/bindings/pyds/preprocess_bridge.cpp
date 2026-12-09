@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
-// #446: read-only bridge for the public C++ ROI vector in preprocess user meta.
+// Read-only bridge for the public C++ ROI vector in preprocess user meta.
 #include "nvdsmeta.h"
 #include "nvdspreprocess_meta.h"
 

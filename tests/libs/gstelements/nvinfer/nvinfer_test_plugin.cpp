@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Fixture custom-lib for IPlugin stand-in (issue #190). Exports
+ * Fixture custom-lib for IPlugin stand-in. Exports
  * NvDsInferPluginFactoryRuntimeGet with a HIP vtable (not TensorRT),
  * NvDsInferHipPluginEnqueue, NvDsInferInitializeInputLayers, and registers
  * MIGraphX experimental custom op nvinfer_iplugin (dlopen libmigraphx_c).

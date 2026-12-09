@@ -15,7 +15,7 @@ add_test(NAME nvmultiurisrcbin_live COMMAND test_nvmultiurisrcbin_live)
 set_tests_properties(nvmultiurisrcbin_live PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP"
                      ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 
-# DS 9.1 parity (#339): bus messages, source ids, REST rules, error/EOS removal.
+# DS 9.1 parity: bus messages, source ids, REST rules, error/EOS removal.
 add_executable(test_nvmultiurisrcbin_parity test_nvmultiurisrcbin_parity.c)
 target_link_libraries(test_nvmultiurisrcbin_parity PRIVATE PkgConfig::GST)
 target_compile_options(test_nvmultiurisrcbin_parity PRIVATE -Wall -Wextra -Werror)

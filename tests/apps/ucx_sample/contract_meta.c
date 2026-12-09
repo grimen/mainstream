@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
-/* End-to-end marker for the UCX sample's nvdsmetainsert/extract path (#441). */
+/* End-to-end marker for the UCX sample's nvdsmetainsert/extract path. */
 #include <gst/gst.h>
 #include <stdio.h>
 #include <stdlib.h>

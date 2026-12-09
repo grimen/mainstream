@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * deepstream-test4 harness detector (#377): a DS custom bbox parser
+ * deepstream-test4 harness detector: a DS custom bbox parser
  * (NvDsInferParseCustomFunc, loaded by nvinfer via custom-lib-path +
  * parse-bbox-func-name) that reports one class-0 box per frame. It stands in
  * for resnet18_trafficcamnet on a box with no weights. The prototype comes from

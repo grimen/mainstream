@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvvideotestsrc (issue #259), written BEFORE
+ * Contract tests for nvvideotestsrc, written BEFORE
  * implementation from:
  *
- *   - packet #259: factory nvvideotestsrc; NV12/RGBA; SMPTE / snow / black;
+ *   - factory nvvideotestsrc; NV12/RGBA; SMPTE / snow / black;
  *     videotestsrc-like host fallback; PLAYING ≥1 buffer.
  *   - public DS 9.1 plugin doc (DS_plugin_gst-nvvideotestsrc.html):
  *     GstPushSrc, rank PRIMARY, klass Source/Video, pad src ALWAYS,

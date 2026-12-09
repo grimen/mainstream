@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * GPU identity remap for nvdewarper (#184).
+ * GPU identity remap for nvdewarper.
  * HIP D2D when the input NvBufSurface is CUDA_DEVICE. Dummy host pixels are
  * zeros, so a GstVideoFrame-only remap cannot match the device fill. SKIP
  * without HIP / without CUDA_DEVICE Create. CTest SKIP_REGULAR_EXPRESSION ^SKIP.

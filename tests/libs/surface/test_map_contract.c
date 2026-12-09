@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * #302: public NvBufSurface map/unmap and map descriptor contract.
+ * Public NvBufSurface map/unmap and map descriptor contract.
  * The header promises plane-selective mapping, a matching unmap, and a
  * descriptor query that can be used independently of CPU mapping state.
  */

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvtracker (packet nvtracker, Closes #74, Refs #55).
+ * Contract tests for nvtracker .
  *
  * Derived from NVIDIA DS 9.1 open gst-nvtracker/gstnvtracker.cpp GObject
  * table and includes/nvdsmeta.h (object_id / tracker_bbox_info /

@@ -2,14 +2,14 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-app-1.0)
 pkg_check_modules(YAML REQUIRED IMPORTED_TARGET yaml-cpp)
-# mainstream change (#458): datamap, PointPillars ONNX infer, and the open postprocess TU.
+# mainstream change: datamap, PointPillars ONNX infer, and the open postprocess TU.
 add_library(gstelements_ds3d STATIC gstnvds3dfilter.c gstnvds3dmixer.c ds3d_pc.c ds3d_cfg.cpp ds3d_hip.c
     ds3d_datamap.cpp ds3d_lidar_infer.cpp
     ${CMAKE_SOURCE_DIR}/../src/apps/sample_apps/deepstream-lidar-inference-app/custom_postprocess_impl/lidar_postprocess.cpp)
 target_include_directories(gstelements_ds3d PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/../includes)
 target_include_directories(gstelements_ds3d PRIVATE
-    ${CMAKE_SOURCE_DIR}/../tests/apps/issue_458/cuda_shim
+    ${CMAKE_SOURCE_DIR}/../tests/apps/lidar_inference/cuda_shim
     ${CMAKE_SOURCE_DIR}/../src/apps/sample_apps/deepstream-lidar-inference-app/custom_postprocess_impl
     /opt/rocm/include)
 set_source_files_properties(ds3d_datamap.cpp ds3d_lidar_infer.cpp

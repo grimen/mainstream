@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
-// NvMOT MaskTracker-class associator (#197). Instance-mask IoU + bbox IoU.
+// NvMOT MaskTracker-class associator. Instance-mask IoU + bbox IoU.
 // Consumes NvOSD_MaskParams / NvDsInferSegmentationMeta / MaskTrackerMask
 // via NvMOTObjToTrack.pPreservedData (gst-nvtracker stores NvDsObjectMeta*).
 // Not a port of closed libnvds_nvmultiobjecttracker.so.
-// mainstream change (#466): when ISSUE466_SAM2_*_ONNX is set, also run the
+// mainstream change: when MASKTRACKER_SAM2_*_ONNX is set, also run the
 // pinned open SAM2 image, memory, and mask-decoder graphs and attach that mask.
 // CPU path required; HIP pairwise mask IoU when computeConfig allows.
 // ll-lib-file=libnvds_masktracker.so. Existing IOU remains nvtracker default.

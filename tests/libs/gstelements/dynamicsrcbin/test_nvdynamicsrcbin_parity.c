@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * DS 9.1 parity for nvdynamicsrcbin (issue #340). Written from the contract
+ * DS 9.1 parity for nvdynamicsrcbin. Written from the contract
  * BEFORE the implementation:
  *
  *   - public DS_plugin_gst-nvdsdynamicsrcbin.html: "Custom Metadata —

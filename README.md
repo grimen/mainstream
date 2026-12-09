@@ -305,7 +305,7 @@ is the only switch between NVIDIA DeepStream and mainstream.
 Decode an H.264 clip on the GPU, batch it, draw the OSD, and encode it again:
 
 ```bash
-gst-launch-1.0 filesrc location=tests/fixtures/issue_459/sample_1080p_h264.mp4 ! qtdemux ! h264parse ! nvv4l2decoder ! m.sink_0 nvstreammux name=m batch-size=1 width=1280 height=720 ! nvvideoconvert ! nvdsosd ! nvvideoconvert ! nvv4l2h264enc ! h264parse ! mp4mux ! filesink location=out.mp4
+gst-launch-1.0 filesrc location=tests/fixtures/triton_ensemble/sample_1080p_h264.mp4 ! qtdemux ! h264parse ! nvv4l2decoder ! m.sink_0 nvstreammux name=m batch-size=1 width=1280 height=720 ! nvvideoconvert ! nvdsosd ! nvvideoconvert ! nvv4l2h264enc ! h264parse ! mp4mux ! filesink location=out.mp4
 ```
 
 The output `out.mp4` is the clip scaled to 720p. To add detection, insert
@@ -322,7 +322,7 @@ cmake -B build -S src -DPython3_EXECUTABLE="$PWD/.venv/bin/python" && cmake --bu
 ```
 
 ```bash
-ctest --test-dir build --output-on-failure -j1 -R '^issue_907_'
+ctest --test-dir build --output-on-failure -j1 -R '^python_app_launchers_'
 ```
 
 This runs NVIDIA's `deepstream_python_apps` from the pinned submodule, without

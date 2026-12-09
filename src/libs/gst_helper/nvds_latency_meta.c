@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Latency measurement API (#316): includes/nvds_latency_meta.h and
+ * Latency measurement API: includes/nvds_latency_meta.h and
  * includes/nvds_latency_meta_internal.h. Clean-room from the open headers and
  * Apache call sites only; see HIDDEN-API.md "Latency meta family" for the
  * call-site evidence behind each choice below.

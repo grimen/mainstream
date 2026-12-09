@@ -2,7 +2,7 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * MQTT adapter: connection-string / [message-broker] config resolution and
- * connection signature (#374). Always compiled (GLib only), so it is testable
+ * connection signature. Always compiled (GLib only), so it is testable
  * without libmosquitto; the transport in msgapi_mqtt.c needs libmosquitto.
  *
  * Contract (DS 9.1 MQTT protocol adaptor, Apache README + cfg_mqtt.txt +

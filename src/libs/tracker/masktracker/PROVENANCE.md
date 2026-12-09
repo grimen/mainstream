@@ -1,4 +1,4 @@
-# MaskTracker provenance (#197)
+# MaskTracker provenance
 
 Open instance-mask associator behind NvMOT. `libnvds_nvmultiobjecttracker.so` is
 CLOSED-SET and is replaced, not ported. SAM2 / TensorRT segmenter weights are

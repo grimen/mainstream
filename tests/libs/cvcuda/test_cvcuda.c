@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for portable CV-CUDA (#209) from public docs, not the impl:
+ * Contract tests for portable CV-CUDA from public docs, not the impl:
  *   https://docs.nvidia.com/metropolis/deepstream/dev-guide/text/DS_Libraries.html
  *   https://cvcuda.github.io/CV-CUDA/modules/python/operators.html
  *

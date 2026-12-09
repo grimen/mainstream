@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * deepstream-test3 multi-URI (#282), same-shape graph.
+ * deepstream-test3 multi-URI, same-shape graph.
  *
  * Contract (from src/apps/sample_apps/deepstream-test3/deepstream_test3_app.c,
  * its README and dstest3_config.yml; not from any runtime element code):

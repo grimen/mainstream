@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvdsanalytics element, display meta and object count end to end (#317).
+ * nvdsanalytics element, display meta and object count end to end.
  *
  *   videotestsrc -> nvstreammux -> [probe: add moving tracked objects]
  *     -> nvdsanalytics config-file=<LC+DIR cfg> -> [probe: read meta] -> fakesink

@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * VA live decode for nvv4l2decoder (issue #157), written from the packet
+ * VA live decode for nvv4l2decoder, written from the packet
  * contract BEFORE the VA-surface implementation:
  *
  *   SKIP without vah264dec or H.264 VLD on /dev/dri/renderD128.
  *   Else: dummy annex-B clip → PLAYING → EOS, ≥1 raw buffer, inner factory
  *   vah264dec (not dummy / not host-only), src is VAMemory or DMABuf.
- *   Issue #431 adds RTSP-style H.264 caps with codec data but no dimensions.
+ *   Adds RTSP-style H.264 caps with codec data but no dimensions.
  *
  * CPU CI has no VA — this binary must SKIP (CTest ^SKIP), not FAIL.
  * Property/caps tests stay in test_nvv4l2dec.c and must not require VA.

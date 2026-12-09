@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for portable nvImageCodec (#210) from public docs, not the impl:
+ * Contract tests for portable nvImageCodec from public docs, not the impl:
  *   https://docs.nvidia.com/cuda/nvimagecodec/
  *   Decoder().read(path) / decode(bytes) → Image with width/height
  *   JPEG in/out via turbojpeg and/or VA vajpegdec (not CUDA nvJPEG extras)

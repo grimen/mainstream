@@ -16,8 +16,8 @@
  * IPlugin stand-in: same custom-lib-path, optional NvDsInferPluginFactoryRuntimeGet
  * (HIP vtable, not TensorRT) / NvDsInferHipPluginEnqueue / InitializeInputLayers.
  *
- * mainstream patch #909: propagate classifier labels to object display text.
- * Rebase record: patches/issue-909-classifier-display-text.md.
+ * mainstream patch (patches/classifier-display-text.md): propagate classifier labels to object display text.
+ * Rebase record: patches/classifier-display-text.md.
  */
 #include "nvinfer_engine.h"
 
@@ -1795,7 +1795,7 @@ guint nvinfer_resnet_channel_offset(const ProviderTensor *tensor)
     return tensor && tensor->shape_len == 4 ? 1 : 0;
 }
 
-/* mainstream change (#911): decode the public ResNet coverage/bbox grid pair
+/* mainstream change: decode the public ResNet coverage/bbox grid pair
  * using the same contract as nvdspostprocess/postprocess_parse.cpp. */
 static gboolean parse_resnet_pair(NvInferEngine *e, const ProviderTensor *selected,
                                   int32_t n_selected, int frame_w, int frame_h,
@@ -2330,7 +2330,7 @@ static ProviderStatus provider_run_counted(ProviderCtx *ctx, ProviderProgram *pr
     return provider_run(ctx, prog, inputs, n_inputs, outputs, n_outputs);
 }
 
-/* mainstream change (#460): bind image_shape with the image and do not cache
+/* mainstream change: bind image_shape with the image and do not cache
  * n_in. The 1-input path would leave image_shape uninitialized, and the A/B
  * path names the second input "B". */
 static gboolean run_image_shape(NvInferEngine *e, ProviderTensor *ins, int in_device,
@@ -2523,7 +2523,7 @@ static int try_ort_migraphx(const char *onnx)
     return sym != NULL;
 }
 
-/* mainstream change (#462): model-engine-file is absent until MIGraphX accepts
+/* mainstream change: model-engine-file is absent until MIGraphX accepts
  * the ONNX. The written bytes are that ONNX, so the digest is fixed by the
  * model pin and not by a later GPU log. */
 static int nvinfer_write_engine_file(const NvInferEngine *e)
@@ -2819,7 +2819,7 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
         GST_INFO("nvinfer: ONNX sequence input rank 5 shape 1x%dx%dx%dx%d", C, (int)onnx_dims[2], H,
                  W);
     }
-    /* mainstream change (#462): run_preprocessed binds batch 1. Unset infer
+    /* mainstream change: run_preprocessed binds batch 1. Unset infer
      * dims must compile the ONNX static NCHW, including that batch, instead
      * of 640 and the app batch property. Rank-5 sequence inputs stay above.
      * batch_size is set to that static batch so tensor meta drops it and the
@@ -2865,9 +2865,9 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     /* Shipped preprocess configs omit infer-dims. Filling 640 here makes
      * input-tensor-meta reject the tensor (544x960 on the preprocess sample).
      * Leave H/W unset and compile that tensor's shape on first use.
-     * mainstream change (#457): a rank-5 sequence input already has its
+     * mainstream change: a rank-5 sequence input already has its
      * compile shape. Deferring it lands in the 4D first-tensor path and the
-     * 5D run fails. Rebase record: patches/issue-457-nvinfer-sequence-compile.patch */
+     * 5D run fails. Rebase record: patches/nvinfer-sequence-compile.patch */
     int defer_hw =
         e->cfg.input_tensor_meta && e->cfg.infer_h <= 0 && e->cfg.infer_w <= 0 && e->shape_len != 5;
     if (e->cfg.infer_c <= 0)
@@ -2887,7 +2887,7 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
          * chunks of that capacity. */
         pc.batch_mode = 1;
         pc.batch_fixed = B > 8 ? 4 : (B > 0 ? B : 1);
-        /* mainstream change (#460): YOLOv3 frame boxes are float32 constants
+        /* mainstream change: YOLOv3 frame boxes are float32 constants
          * compared with net_to_frame outside the network. network-mode=2
          * would quantize that twin. Compile this parser's graph in FP32. */
         if (strcmp(e->cfg.parse_bbox_func_name, "NvDsInferParseCustomYoloOriginal") == 0)
@@ -2924,7 +2924,7 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
                 e->npar = 1;
                 return engine_finish_open(e, C, H, W);
             }
-            /* mainstream change (#462): network-mode=2 asks for FP16. A failed
+            /* mainstream change: network-mode=2 asks for FP16. A failed
              * FP16 compile is retried in FP32 on a fresh program. The provider
              * must not compile the same parsed program twice. */
             if (pc.precision == NV_PROV_FP16) {
@@ -3272,7 +3272,7 @@ static void parse_instance_masks(NvInferEngine *e, const ProviderTensor *outs, i
     free_host_layers(layers, holds, n_out);
 }
 
-/* mainstream change (#462): network-type 100 keeps tensor outputs for the
+/* mainstream change: network-type 100 keeps tensor outputs for the
  * unmodified pose probe. A 6-float output is left, top, width, height, score,
  * class in frame pixels. The MIGraphX provider renames outputs, so the gate
  * is the element count. Other type-100 models without that output are unchanged. */
@@ -3421,7 +3421,7 @@ static gboolean infer_frame_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFram
                 plugin_shape[2] = H;
                 plugin_shape[3] = W;
             }
-            /* mainstream change (#460): fill image_shape even when the .so
+            /* mainstream change: fill image_shape even when the .so
              * exports no enqueue symbol. A false return fails the infer only
              * for a loaded enqueue plugin. */
             init_ok =
@@ -3497,7 +3497,7 @@ static gboolean infer_frame_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFram
         parse_custom_classifier(e, selected, n_selected, frame, batch, NULL, fw, fh);
     else if (e->custom_parse_wanted) {
         /* Replace built-in bbox decode. Output tensors are D2H'd for CPU parse
-         * (not the #155 device-input hole). Dummy: empty layer list. */
+         *. Dummy: empty layer list. */
         parse_custom(e, selected, n_selected, fw, fh, frame, batch);
     }
     else if (selected && n_selected > 0 && selected[0].ptr) {

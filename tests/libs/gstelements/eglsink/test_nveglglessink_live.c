@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Live display contract for PARITY #350. A connected Wayland or X11 display
+ * Live display contract. A connected Wayland or X11 display
  * must select a graphical backend and consume a finite NV12 video stream.
  * MAINSTREAM_REQUIRE_AMD=1 enables this exclusive hardware gate. Missing
  * display/backend is then a failure; CPU CI skips this test.

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvdsmetainsert / nvdsmetaextract (issue #212).
+ * Contract tests for nvdsmetainsert / nvdsmetaextract.
  *
  * Derived from GREEN gstnvdsmetainsert.h / gstnvdsmetaextract.h property
  * names (serialize-lib, deserialize-lib) and the public DS metautils
@@ -208,7 +208,7 @@ static void test_insert_extract_roundtrip(void)
     gst_object_unref(pipe);
 }
 
-/* ---- #318: remainder vs DS 9.1 gst-nvdsmetautils (Apache sources) ----
+/* ---- Remainder vs DS 9.1 gst-nvdsmetautils (Apache sources) ----
  *
  * Caps: DS pad templates are GST_VIDEO_CAPS_MAKE_WITH_FEATURES("memory:NVMM",
  * GST_VIDEO_FORMATS_ALL) plus audio/x-raw(memory:NVMM) GST_AUDIO_FORMATS_ALL

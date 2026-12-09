@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Live capture for nvarguscamerasrc (issue #198), written from the packet
+ * Live capture for nvarguscamerasrc, written from the packet
  * contract BEFORE implementation:
  *
  *   SKIP without /dev/video* (or without v4l2src/libcamerasrc).

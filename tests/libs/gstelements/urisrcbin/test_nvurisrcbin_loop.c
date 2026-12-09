@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvurisrcbin file-loop + decoded-format coverage (issue #338), written from
+ * nvurisrcbin file-loop + decoded-format coverage, written from
  * the contract BEFORE implementation:
  *
  *   - DS 9.1 "file-loop": "Loop file sources after EOS". A looping file://

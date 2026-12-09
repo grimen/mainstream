@@ -6,7 +6,7 @@
  * ghost mux src. REST v1 on ip-address:port when port != "0" (rest.h).
  *
  * Source life cycle follows the Apache gst-nvmultiurisrcbincreator.cpp and
- * gstdsnvmultiurisrcbin.cpp call sites (#339):
+ * gstdsnvmultiurisrcbin.cpp call sites:
  *  - source-id: round-robin over [0, max-batch-size) skipping ids in use
  *    (s_get_source_id); sensorID-padID-mapping takes the number inside the
  *    sensor id.
@@ -1902,7 +1902,7 @@ static void gst_nv_multi_uri_src_bin_class_init(GstNvMultiUriSrcBinClass *klass)
                             DEFAULT_HTTP_IP, PFLAGS_R));
     g_object_class_install_property(gobject_class, PROP_HTTP_IP,
                                     g_param_spec_string("http-ip", "REST listen address",
-                                                        "Alias of ip-address (packet #183)",
+                                                        "Alias of ip-address",
                                                         DEFAULT_HTTP_IP, PFLAGS_R));
     g_object_class_install_property(
         gobject_class, PROP_DISABLE_PASSTHROUGH,

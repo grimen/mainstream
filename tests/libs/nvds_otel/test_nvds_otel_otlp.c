@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * OTLP/HTTP JSON contract tests for libnvds_otel (#382).
+ * OTLP/HTTP JSON contract tests for libnvds_otel.
  *
  * Expectations come from:
  *  - DS 9.1 Apache-2.0 OpenTelemetryClient (src/utils/nvds_rest_server/

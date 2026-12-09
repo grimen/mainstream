@@ -1,4 +1,4 @@
-# Issue #434: run the unmodified dynamic demuxer sample with REST source changes.
+# Run the unmodified dynamic demuxer sample with REST source changes.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(DEMUX_DYNAMIC_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 get_filename_component(DEMUX_DYNAMIC_REPO_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)

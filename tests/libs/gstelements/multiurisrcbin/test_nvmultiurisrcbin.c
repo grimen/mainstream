@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvmultiurisrcbin (issue #183).
+ * Contract tests for nvmultiurisrcbin.
  *
  * Derived from NVIDIA DS 9.1 gstdsnvmultiurisrcbin.cpp g_param_spec_* names,
  * pad template "src" (ALWAYS, mux src ghost), ELEMENTS.md rank PRIMARY,
@@ -277,7 +277,7 @@ static void test_pad_templates(void)
 
 /* DS 9.1 gstdsnvmultiurisrcbin.cpp installs these as g_param_spec_enum with
  * the GEnumValue tables of gst_nvdsurisrc_* / gst_video_cudadec_mem_type /
- * gst_nvmultiurisrcbin_mode (issue #339). gst-launch nick strings must work. */
+ * gst_nvmultiurisrcbin_mode. gst-launch nick strings must work. */
 typedef struct {
     const char *prop;
     const char *type_name;

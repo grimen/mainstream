@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvdsanalytics display meta (#317): the [property] display keys and the
+ * nvdsanalytics display meta: the [property] display keys and the
  * NvDsDisplayMeta / NvDsObjectMeta text the element produces from them.
  *
  * Contract sources (Apache-2.0 / public only):

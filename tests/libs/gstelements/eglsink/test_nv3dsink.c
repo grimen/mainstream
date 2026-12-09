@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nv3dsink (issue #270), written BEFORE implementation
+ * Contract tests for nv3dsink, written BEFORE implementation
  * from:
  *
- *   - GitHub #270 / PARITY §5: factory `nv3dsink` is an alias of the
+ *   - / PARITY §5: factory `nv3dsink` is an alias of the
  *     existing `nveglglessink` bin (apps pick by name). Same klass/rank.
  *   - Packet gate: gst_element_factory_make("nv3dsink"); factory + caps.
  *     Live PLAYING is test_nv3dsink_live.c (SKIP without display, ^SKIP).
@@ -13,7 +13,7 @@
  *     "nv3dsink" negotiate the host fallback. Sink pad ALWAYS; video/x-raw
  *     NV12 must intersect (same template as nveglglessink). Rank PRIMARY.
  *
- * Out of scope: MapEglImage (#214), includes/, surface/.
+ * Out of scope: MapEglImage, includes/, surface/.
  */
 #include <stdio.h>
 #include <string.h>

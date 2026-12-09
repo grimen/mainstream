@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Portable nvImageCodec job API (packet #210).
+ * Portable nvImageCodec job API.
  *
  * Public Python surface (docs.nvidia.com/cuda/nvimagecodec): Decoder.read /
  * decode and Encoder.write / encode. JPEG via libjpeg-turbo and/or GStreamer

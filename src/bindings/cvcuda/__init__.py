@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Portable CV-CUDA Python surface (packet #209).
+"""Portable CV-CUDA Python surface.
 
 Matches DeepStream Libraries / CV-CUDA docs:
   t = cvcuda.as_tensor(image, "HWC")

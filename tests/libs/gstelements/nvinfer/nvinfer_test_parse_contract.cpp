@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Fixture NvDsInferParseCustomFunc .so for the #326 contract test. Frozen
+ * Fixture NvDsInferParseCustomFunc .so for the custom-parser contract test. Frozen
  * prototype (includes/nvdsinfer_custom_impl.h) via nvinfer_custom_parse_abi.h,
  * no TensorRT. Each parser returns a fixed object list; every call records
  * what nvinfer handed in so the test can check the layer/params contract.

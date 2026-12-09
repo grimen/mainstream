@@ -116,7 +116,7 @@ static void expect_kafka_connect_fail(const char *body, const char *why)
 }
 
 /*
- * Contract (#271 / Security_Setup.md / cfg_kafka.txt):
+ * Contract (Security_Setup.md / cfg_kafka.txt):
  * nvds_msgapi_connect(..., config_path) reads [message-broker] proto-cfg and
  * applies security.protocol, sasl.*, ssl.ca.location via rd_kafka_conf_set.
  * Invalid values must fail connect (config_path is not ignored).

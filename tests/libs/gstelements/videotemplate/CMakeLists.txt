@@ -65,18 +65,18 @@ add_dependencies(test_customlib_abi nvdscustom_cxx_ids nvdscustom_null_factory n
 add_test(NAME nvdsvideotemplate_abi COMMAND test_customlib_abi)
 set_tests_properties(nvdsvideotemplate_abi PROPERTIES TIMEOUT 60)
 
-add_executable(test_issue_646_amd test_issue_646_amd.c)
-target_include_directories(test_issue_646_amd PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
-target_link_libraries(test_issue_646_amd PRIVATE nvdsgst_meta PkgConfig::GST ${CMAKE_DL_LIBS})
-target_compile_options(test_issue_646_amd PRIVATE -Wall -Wextra -Werror)
-set_target_properties(test_issue_646_amd PROPERTIES LINKER_LANGUAGE CXX)
-add_dependencies(test_issue_646_amd nvdscustom_cxx_ids gstnvdsvideotemplate gstnvvideoconvert
+add_executable(test_videotemplate_cxx_amd test_videotemplate_cxx_amd.c)
+target_include_directories(test_videotemplate_cxx_amd PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
+target_link_libraries(test_videotemplate_cxx_amd PRIVATE nvdsgst_meta PkgConfig::GST ${CMAKE_DL_LIBS})
+target_compile_options(test_videotemplate_cxx_amd PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_videotemplate_cxx_amd PROPERTIES LINKER_LANGUAGE CXX)
+add_dependencies(test_videotemplate_cxx_amd nvdscustom_cxx_ids gstnvdsvideotemplate gstnvvideoconvert
                  gstnvmultistream)
-add_test(NAME issue_646_amd
-         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_amd.sh $<TARGET_FILE:test_issue_646_amd>
+add_test(NAME videotemplate_cxx_amd
+         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_amd.sh $<TARGET_FILE:test_videotemplate_cxx_amd>
                  ${CMAKE_BINARY_DIR}/gst-plugins ${CMAKE_SOURCE_DIR}/..
                  $<TARGET_FILE:nvdscustom_cxx_ids>)
-set_tests_properties(issue_646_amd PROPERTIES RUN_SERIAL TRUE TIMEOUT 300
+set_tests_properties(videotemplate_cxx_amd PROPERTIES RUN_SERIAL TRUE TIMEOUT 300
                      ENVIRONMENT "HIP_VISIBLE_DEVICES=0" SKIP_REGULAR_EXPRESSION "^SKIP")
 
 if(TARGET gstelements_videotemplate_hip)

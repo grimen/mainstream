@@ -2,7 +2,7 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * Contract tests: nvstreammux applies the batching keys of config-file-path
- * (#334). Derived from the DS 9.1 new-nvstreammux public docs (mux config
+ *. Derived from the DS 9.1 new-nvstreammux public docs (mux config
  * file table) and the Apache-2.0 fork (utils/nvstreammux/nvstreammux_batch.cpp
  * BatchPolicy::form_batch / update_with_source, gstnvstreammux.cpp
  * configure_module):
@@ -12,7 +12,7 @@
  *  - algorithm-type 1: round-robin across sources of equal priority.
  *  - algorithm-type 2 / priority: higher-priority (lower value) sources are
  *    batched first.
- * All GObject-level, so these build and run against the pre-#334 element.
+ * All GObject-level, so these build and run against the earlier element.
  */
 #include <stdio.h>
 #include <string.h>

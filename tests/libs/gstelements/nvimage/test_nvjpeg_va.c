@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * VA live decode for nvjpegdec (issue #199). SKIP without vajpegdec.
+ * VA live decode for nvjpegdec. SKIP without vajpegdec.
  * JPEG appsrc → nvjpegdec hw-decode=true → fakesink, ≥1 RGB buffer, inner
  * factory vajpegdec. No display.
  */

@@ -588,7 +588,7 @@ static void test_native_metadata_trace(void)
     if (fd >= 0)
         close(fd);
     unlink(path);
-    g_setenv("ISSUE462_TRACE_PATH", path, TRUE);
+    g_setenv("PARALLEL_INFERENCE_TRACE_PATH", path, TRUE);
     GstBuffer *in = alloc_frame(GST_VIDEO_FORMAT_RGBA, 64, 64, 0);
     NvDsObjectMeta *obj = attach_obj_text(in, "TEST", 8, 8, 8, white_opaque());
     obj->unique_component_id = 7;
@@ -599,7 +599,7 @@ static void test_native_metadata_trace(void)
     GstBuffer *out = push_frame(e, in, "RGBA", 64, 64);
     if (out)
         gst_buffer_unref(out);
-    g_unsetenv("ISSUE462_TRACE_PATH");
+    g_unsetenv("PARALLEL_INFERENCE_TRACE_PATH");
     gchar *trace = NULL;
     CHECK(g_file_get_contents(path, &trace, NULL, NULL), "read native trace");
     if (trace) {

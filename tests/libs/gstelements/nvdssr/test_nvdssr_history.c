@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for gst-nvdssr recording history (issue #343).
+ * Contract tests for gst-nvdssr recording history.
  *
  * Derived from frozen includes/gst-nvdssr.h:
  *  - NvDsSRStart: "startTime specifies the seconds before the current time

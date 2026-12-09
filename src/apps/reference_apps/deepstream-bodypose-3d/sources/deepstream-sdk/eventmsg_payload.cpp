@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 
-// mainstream change (#659): private pose structs no longer use NvDsJoint or
+// mainstream change: private pose structs no longer use NvDsJoint or
 // NvDsJoints, so this file can include the open schema header. Public
 // NvDsEventMsgMeta::pose is serialized with the sample pose_type
 // (0 pose2D, 1 pose25D, 2 pose3D). The private extMsg path keeps its key map
 // and confidence-first layout. When MAINSTREAM_PAYLOAD_CAPTURE_DIR is set,
 // the returned message bytes are also written for the file broker.
-// Rebase record: patches/issue-659-bodypose-payload-schema.patch
+// Rebase record: patches/bodypose-payload-schema.patch
 
 #include <json-glib/json-glib.h>
 #include <uuid.h>

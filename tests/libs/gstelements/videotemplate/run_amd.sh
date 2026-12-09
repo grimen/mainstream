@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-# Double-run the #646 can-orientation shaped pipeline on the discrete GPU.
+# Double-run the can-orientation shaped pipeline on the discrete GPU.
 # The sample yaml names libnvds_vpicanmatch.so. That closed blob is not
 # opened. A user namespace hides /opt, keeps /opt/rocm, and places the open
 # IDSCustomLibrary at the yaml's absolute path.

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvdspreprocess (packet nvds-pre-postprocess / #191).
+ * Contract tests for nvdspreprocess (packet nvds-pre-postprocess).
  *
  * Derived BEFORE implementation from:
  *   includes/nvdspreprocess_meta.h (GstNvDsPreProcessBatchMeta /

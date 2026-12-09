@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * GPU enqueue contract (issue #190): on a HIP box the custom-lib enqueue
+ * GPU enqueue contract: on a HIP box the custom-lib enqueue
  * must run at infer time (hits >= 1). SKIP without HIP. Does not require a
  * TensorRT engine. MIGraphX custom op nvinfer_iplugin is invoked when
  * libmigraphx_c can compile the stand-in 1-op program.

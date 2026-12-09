@@ -1,4 +1,4 @@
-# packet #210 — Python nvimgcodec (ctypes over libnvimgcodec; like pyds_lite)
+# Python nvimgcodec (ctypes over libnvimgcodec; like pyds_lite)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_EXECUTABLE)
     get_filename_component(_nvc_repo "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * GPU extra for nvof (#188). Dummy host pixels are zeros so a host
+ * GPU extra for nvof. Dummy host pixels are zeros so a host
  * GstVideoFrame Farneback/block-match cannot produce non-zero flow.
  * SKIP without HIP / without CUDA_DEVICE Create. CTest SKIP_REGULAR_EXPRESSION ^SKIP.
  */

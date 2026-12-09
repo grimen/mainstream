@@ -1,4 +1,4 @@
-# #438: run the NVIDIA analytics sample with tracked CPU-only host patch 0005.
+# Run the NVIDIA analytics sample with tracked CPU-only host patch 0005.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(ANALYTICS_HOST_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 get_filename_component(ANALYTICS_HOST_REPO_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)

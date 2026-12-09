@@ -1,4 +1,4 @@
-# #432: run the shipped app with its upstream Makefile against mainstream libs.
+# Run the shipped app with its upstream Makefile against mainstream libs.
 get_filename_component(APPSRC_REPO_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
 add_custom_target(deepstream_appsrc_test_host_run_deps ALL
                   DEPENDS ms_cudart nvdsgst_meta nvds_meta gstnvvideoconvert

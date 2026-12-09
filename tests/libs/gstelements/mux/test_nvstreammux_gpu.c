@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * GPU compose contract for nvstreammux (packet mux-hip-compose / #181).
+ * GPU compose contract for nvstreammux (packet mux-hip-compose).
  * Derived from MUX-CONTRACT.md §4 compose and the issue: HIP D2D into a
  * CUDA_DEVICE batch; no dest Map-memcpy; device inputs do not H2D after
  * setup. SKIP without HIP / without CUDA_DEVICE Create.
@@ -387,7 +387,7 @@ done:
         NvBufSurfaceDestroy(dst);
 }
 
-/* #305: exercise the public DMA-BUF export/import contract with no host
+/* Exercise the public DMA-BUF export/import contract with no host
  * GstMemory on the input. A host-frame fallback cannot preserve these pixels. */
 static GstBuffer *make_imported_device_nv12_buf(guint w, guint h, guint8 yval)
 {

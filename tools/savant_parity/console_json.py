@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""Project Savant console-sink frames onto the #788 object JSON.
+"""Project Savant console-sink frames onto the object JSON.
 
 The console sink prints one pretty-printed video frame after ``Meta: ``.
 That object carries ``detection_box`` as a center point plus size, a label,

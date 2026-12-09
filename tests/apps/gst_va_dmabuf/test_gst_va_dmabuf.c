@@ -4,7 +4,7 @@
  * Live: carry a real VA/DMABUF NvBufSurface through
  *   videotestsrc → nvstreammux → nvvideoconvert → nvinfer (dummy) → fakesink
  *
- * Contract (issue #156), written before the gst glue:
+ * Contract, written before the gst glue:
  *   - SKIP without /dev/dri/renderD128 (or equivalent DRM render node).
  *   - Else PLAYING → EOS.
  *   - Probe at least one buffer whose NvBufSurface is CUDA_DEVICE with a

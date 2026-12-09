@@ -15,7 +15,7 @@ through `import pyds` and checks that a C-side GstBuffer copy retains its writes
 The wider pyds-lite sample suite covers test1, test2, test3 and selected test4
 shapes.
 
-Issue #446 adds the public sample-specific metadata views used by the pinned
+The bindings add the public sample-specific metadata views used by the pinned
 `deepstream_python_apps` suite: tracker history, analytics, optical flow,
 preprocess ROIs, SSD tensor output, and custom user metadata. The SSD parser
 source was removed from the DS 9.1 upstream pin, so its parser contract uses

@@ -1,4 +1,4 @@
-# CV-CUDA operator census (packet #388)
+# CV-CUDA operator census
 
 Source: public CV-CUDA 0.18 index
 <https://cvcuda.github.io/CV-CUDA/> (operator table, retrieved 2026-10-02).

@@ -580,7 +580,7 @@ gboolean nvinfer_plugin_init_inputs(NvInferPlugin *p, unsigned max_batch, unsign
     net.width = net_w;
     net.height = net_h;
     net.channels = net_c;
-    /* mainstream change (#460): enqueue plugins keep the empty layer list.
+    /* mainstream change: enqueue plugins keep the empty layer list.
      * A parser-only .so has no enqueue symbol, so pass image_shape and keep
      * a false return from failing the infer. */
     pass_shape = !nvinfer_plugin_loaded(p);

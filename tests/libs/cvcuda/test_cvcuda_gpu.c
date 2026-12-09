@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * HIP extra for CV-CUDA (#209). Same contract as test_cvcuda.c on device
+ * HIP extra for CV-CUDA. Same contract as test_cvcuda.c on device
  * tensors: resize 32×24 RGB → 16×12, RGB→GRAY, normalize, crop.
  * SKIP without HIP. CTest SKIP_REGULAR_EXPRESSION ^SKIP.
  */

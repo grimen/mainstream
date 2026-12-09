@@ -1,4 +1,4 @@
-# packet #210 — portable nvImageCodec (turbojpeg / VA jpeg; not CUDA nvJPEG)
+# portable nvImageCodec (turbojpeg / VA jpeg; not CUDA nvJPEG)
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
 

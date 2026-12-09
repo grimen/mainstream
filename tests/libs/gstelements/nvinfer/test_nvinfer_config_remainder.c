@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * #321 remainder: portable keys that used to be atomic rejections, per-class
+ * Remainder: portable keys that used to be atomic rejections, per-class
  * threshold/minBoxes, tensor-meta batch/squeeze/pool, mean-file, scaling
  * filter, segmentation transpose, and instance-mask attachment.
  * Calls the shipped parser, cluster, tensor fill, and HIP preprocess.

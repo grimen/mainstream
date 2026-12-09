@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Azure IoT Hub adapter (#375): connection-string / [message-broker] config
+ * Azure IoT Hub adapter: connection-string / [message-broker] config
  * resolution, message properties, connection signature and SAS token. This part
  * needs only GLib, so it is always compiled and testable without a hub. The
  * transport (MQTT 3.1.1 over TLS to IoT Hub, GIO sockets) needs MAINSTREAM_HAVE_GIO.

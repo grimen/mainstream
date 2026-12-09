@@ -1,5 +1,4 @@
 {
-  "issue": 534,
   "app_source": "src/apps/sample_apps/deepstream-test3/deepstream_test3_app.c",
   "fixture_generator": "run_deepstream_test3_host.sh; GStreamer videotestsrc to H.264 MP4",
   "random_seed": null,

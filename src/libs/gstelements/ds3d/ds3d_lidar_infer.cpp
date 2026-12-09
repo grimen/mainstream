@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
-/* mainstream change (#458): run the pinned PointPillars ONNX on the datamap
+/* mainstream change: run the pinned PointPillars ONNX on the datamap
  * the lidar loader attached, then keep boxes with the sample's 9-float rule
  * (score - threshold > 1e-6) and ParseCustomBatchedNMS. */
 #include <dlfcn.h>
@@ -206,7 +206,7 @@ bool attach_boxes(ds3d::GuardDataMap &map, const float *rows, int count, float s
         [bytes](void *) { delete[] bytes; });
     if (!ds3d::isGood(map.setGuardData(ds3d::kLidar3DBboxRawData, frame)))
         return false;
-    std::printf("ISSUE458_INFER boxes=%d first_score=%.3f\n", n, kept[0].score);
+    std::printf("LIDAR_INFERENCE_INFER boxes=%d first_score=%.3f\n", n, kept[0].score);
     std::fflush(stdout);
     return true;
 }

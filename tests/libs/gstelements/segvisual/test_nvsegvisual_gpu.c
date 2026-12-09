@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * GPU extra for nvsegvisual (#186). Dummy host pixels are zeros so a host
+ * GPU extra for nvsegvisual. Dummy host pixels are zeros so a host
  * GstVideoFrame overlay cannot paint the CUDA_DEVICE surface. SKIP without
  * HIP / without CUDA_DEVICE Create. CTest SKIP_REGULAR_EXPRESSION ^SKIP.
  */

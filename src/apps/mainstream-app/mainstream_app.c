@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * deepstream-app compatible runtime (packets #208, #378).
+ * deepstream-app compatible runtime.
  *
  * Reads the deepstream-app config (INI .txt, or YAML with the same groups)
  * and builds the deepstream-app graph from OUR gst factories:
@@ -17,12 +17,12 @@
  * URIs and model/config paths resolve against the config file's
  * directory, and a config error fails the run instead of being ignored.
  *
- * Legacy (#208) YAML shape: a config with no [sourceN] groups and no
+ * Legacy YAML shape: a config with no [sourceN] groups and no
  * csv-file-path (test1-style `source: uri:` / `source-list: list:` or
- * no source at all) keeps the #208 behaviour: groups count as enabled
+ * no source at all) keeps the legacy test5-shaped behaviour: groups count as enabled
  * without an `enable` key, tracker/tiler/osd/pgie are always built, and
  * a generated videotestsrc clip is used when there is no source uri.
- * mainstream patch #845: write tracked KITTI output for the upstream key.
+ * mainstream patch (patches/kitti-track-output.patch): write tracked KITTI output for the upstream key.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -159,7 +159,7 @@ static gint kf_int(GKeyFile *kf, const char *g, const char *k, gint def)
     return (gint)n;
 }
 
-/* deepstream-app: a group is built only with enable=1. Legacy #208 YAML:
+/* deepstream-app: a group is built only with enable=1. Legacy YAML:
  * a present group without an enable key counts as enabled. */
 static gboolean group_enabled(const MsConfig *c, const char *g)
 {
@@ -170,7 +170,7 @@ static gboolean group_enabled(const MsConfig *c, const char *g)
     return kf_int(c->kf, g, "enable", 0) != 0;
 }
 
-/* Legacy: a missing group keeps the #208 test5-shaped element. */
+/* Legacy: a missing group keeps the legacy test5-shaped element. */
 static gboolean stage_enabled(const MsConfig *c, const char *g)
 {
     if (c->legacy && !g_key_file_has_group(c->kf, g))
@@ -194,7 +194,7 @@ static gboolean is_indexed_group(const char *g, const char *prefix, gboolean all
     return TRUE;
 }
 
-/* mainstream change (#459, #468): frozen configs name
+/* mainstream change: frozen configs name
  * /opt/nvidia/deepstream/deepstream and /workspace. MAINSTREAM_SAMPLE_ROOT and
  * MAINSTREAM_WORKSPACE rewrite those prefixes. The config bytes stay unchanged. */
 static gchar *rewrite_one_prefix(gchar *path, const char *prefix, const char *env)
@@ -1152,7 +1152,7 @@ static GstElement *build_sink(const MsConfig *c, const MsSink *s, guint idx, GEr
                 g_object_set(sink, "sync", sync, "async", FALSE, "enable-last-sample", FALSE, NULL);
             break;
         case SINK_RENDER_EGL: {
-            /* mainstream change (#459): type=2 stays EGL when a display exists.
+            /* mainstream change: type=2 stays EGL when a display exists.
              * Headless acceptance has neither DISPLAY nor WAYLAND_DISPLAY. */
             const char *display = g_getenv("DISPLAY");
             const char *wayland = g_getenv("WAYLAND_DISPLAY");
@@ -1263,7 +1263,7 @@ static void note_kitti_caps(GstBuffer *buf)
     if (!surface)
         return;
     mem = surface->memType == NVBUF_MEM_CUDA_DEVICE ? "memory:NVMM" : "memory:system";
-    g_print("ISSUE656_CAPS video/x-raw(%s)\n", mem);
+    g_print("YOLO_TWO_VARIANT_CAPS video/x-raw(%s)\n", mem);
     noted = 1;
 }
 
@@ -1281,9 +1281,9 @@ static GstPadProbeReturn on_tee_buffer(GstPad *pad, GstPadProbeInfo *info, gpoin
         app->stats->batch_meta++;
     note_kitti_caps(buf);
     write_kitti_output(app, batch);
-    /* mainstream change (#460): one post-gie probe. nvinfer labels are class
+    /* mainstream change: one post-gie probe. nvinfer labels are class
      * id strings; the collector maps class_id with the processor's COCO order. */
-    if (g_getenv("ISSUE460_TRACE")) {
+    if (g_getenv("TRITON_YOLO_TRACE")) {
         NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(buf);
         for (NvDsMetaList *l = bm ? bm->frame_meta_list : NULL; l; l = l->next) {
             NvDsFrameMeta *fm = (NvDsFrameMeta *)l->data;
@@ -1293,7 +1293,7 @@ static GstPadProbeReturn on_tee_buffer(GstPad *pad, GstPadProbeInfo *info, gpoin
                 NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
                 if (!obj)
                     continue;
-                g_print("ISSUE460_DET frame=%d class_id=%d label=%s left=%.9g top=%.9g "
+                g_print("TRITON_YOLO_DET frame=%d class_id=%d label=%s left=%.9g top=%.9g "
                         "width=%.9g height=%.9g\n",
                         fm->frame_num, obj->class_id, obj->obj_label, obj->rect_params.left,
                         obj->rect_params.top, obj->rect_params.width, obj->rect_params.height);

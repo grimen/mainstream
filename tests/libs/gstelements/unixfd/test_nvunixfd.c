@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvunixfdsrc / nvunixfdsink (issue #202).
+ * Contract tests for nvunixfdsrc / nvunixfdsink.
  *
  * Derived from the public DS 9.1 gst-nvunixfd table
  * (https://docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvunixfd.html)

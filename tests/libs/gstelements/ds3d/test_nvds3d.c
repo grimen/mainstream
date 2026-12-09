@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvds3dfilter / nvds3dbridge / nvds3dmixer (#189).
+ * Contract tests for nvds3dfilter / nvds3dbridge / nvds3dmixer.
  *
  * Derived BEFORE implementation from:
  *   includes/ds3d/gst/nvds3d_pipeline_context.h
@@ -13,7 +13,7 @@
  *   includes/ds3d/common/idatatype.h FrameType::kPointXYZ (XYZ float)
  *   Packet gate: dummy XYZ cloud, CPU identity/passthrough + scale;
  *     no RealSense/lidar hardware; custom_lib_path is not required.
- *   Packet #359: nvds3dmixer is not the filter. Request sinks are
+ *   Nvds3dmixer is not the filter. Request sinks are
  *     sink_%u (caps ds3d/datamap, not NVMM). force_sync waits until
  *     every requested sink has a buffer, then the src buffer is the
  *     XYZ floats in sink-index order, scaled when YAML says so.

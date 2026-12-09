@@ -1,0 +1,32 @@
+{
+  "contract": "grimen/mainstream#454",
+  "fixture": {
+    "path": "translated_pattern.mp4",
+    "sha256": "efb4aed66ad2a3be4830d93f9d70faa6bb7ff4e3640bf74c7756d6e812b532e4",
+    "source": "tests/fixtures/optical_flow/gen_fixture.py",
+    "seed": 454,
+    "width": 1280,
+    "height": 720,
+    "codec": "h264",
+    "frames": 8,
+    "frame_rate": "8/1",
+    "translation_pixels_per_frame": {"x": 2, "y": 0},
+    "texture_tile_pixels": 8,
+    "encoder": "ffmpeg libx264 ultrafast CRF 12, no B-frames, GOP 8"
+  },
+  "model": null,
+  "oracle": {
+    "frame_count_tolerance": 0,
+    "mean_flow_x_pixels": 2.0,
+    "mean_flow_y_pixels": 0.0,
+    "flow_x_tolerance_pixels": 1.0,
+    "flow_y_tolerance_pixels": 0.75,
+    "motion_vector_scale": "S10.5 / 32",
+    "central_roi_fraction": 0.5,
+    "minimum_flow_samples_per_frame": 100,
+    "visual_width": 1280,
+    "visual_height": 720,
+    "eos_count": 1,
+    "hip_path": "CUDA_DEVICE surface and monotonically increasing nvof HIP hit counter"
+  }
+}

@@ -1,4 +1,4 @@
-# packet deepstream-app / test5 (Phase 4, #208 #378) — deepstream-app config → graph of OUR elements
+# deepstream-app / test5 — deepstream-app config → graph of OUR elements
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-video-1.0)
 pkg_check_modules(YAMLCPP REQUIRED IMPORTED_TARGET yaml-cpp)

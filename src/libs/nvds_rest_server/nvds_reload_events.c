@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * REST reload events from the open includes/gst-nvdscustomevent.h (#381):
+ * REST reload events from the open includes/gst-nvdscustomevent.h:
  * nv-infer-interval-update, nv-tracker-config-update and
  * nv-analytics-reload_config-update. The structure names and fields follow
  * the Apache-2.0 gst-utils/gstnvdscustomhelper/gst-nvdscustomevent.c, so

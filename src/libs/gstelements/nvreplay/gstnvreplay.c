@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * nvreplay — DS 9.1 MOT-label replay transform (issue #342, PARITY §4).
+ * nvreplay — DS 9.1 MOT-label replay transform (PARITY §4).
  *
  * Contract: the Apache-2.0 plugin source in tree
  * (src/gst-plugins/gst-nvreplay), its call site deepstream_replay_bin.c and

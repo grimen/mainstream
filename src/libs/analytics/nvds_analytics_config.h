@@ -5,7 +5,7 @@
  *
  * Same key/group names and defaults as the Apache DS 9.1 parser
  * (src/gst-plugins/gst-nvdsanalytics/nvdsanalytics_property_parser.cpp) and
- * the sample config_nvdsanalytics.txt. Only [property] (including the #317
+ * the sample config_nvdsanalytics.txt. Only [property] (including the
  * display keys osd-mode / display-font-size / display-obj-cnt),
  * [roi-filtering-stream-N], [overcrowding-stream-N], [line-crossing-stream-N]
  * and [direction-detection-stream-N] are parsed here. Other groups are ignored.

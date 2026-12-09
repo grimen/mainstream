@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvreplay (issue #342), written BEFORE the implementation.
+ * Contract tests for nvreplay, written BEFORE the implementation.
  *
  * Derived from the DS 9.1 contract only:
  *   - Apache-2.0 source in tree: src/gst-plugins/gst-nvreplay/gstnvreplay.cpp,

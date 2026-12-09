@@ -1,4 +1,4 @@
-# Composite contract and AMD gate (#310)
+# Composite contract and AMD gate
 
 The contract comes from the frozen `includes/nvbufsurftransform.h` and
 `docs/research/contracts/PORTING-MATRIX.md` (batch scatter/scale on HIP).
@@ -108,8 +108,8 @@ a clean GPU LeakSanitizer claim. The separate CPU sanitizer gate enables leaks.
   Across the full run and serial retries, 232 tests pass and 28 are skipped,
   with no remaining failures. Two analytics timing failures pass serially.
   With the cached `libgstlibav.so` also loaded, the app-config MP4 encode case
-  initially aborted with an amdgpu context-loss/hard-recovery error while #308
-  was running another AMD suite. After waiting for that CTest process to exit,
+  initially aborted with an amdgpu context-loss/hard-recovery error while
+  another AMD suite was running. After waiting for that CTest process to exit,
   `deepstream_app_config` passed alone in 9.06 seconds with the same plugin path.
   This is consistent with contention; no driver root cause is claimed. The
   earlier failure is retained here rather than being silently discarded.

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * deepstream-app CLI (packets #208, #378). The option set, runtime keys
+ * deepstream-app CLI. The option set, runtime keys
  * and exit messages follow the Apache deepstream_app_main.c:
  *   -c/--cfg-file, -i/--input-uri, -t/--tiledtext, -v/--version,
  *   --version-all; runtime h/p/r/q on stdin, SIGINT quits;

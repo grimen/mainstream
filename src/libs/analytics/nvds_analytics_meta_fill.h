@@ -6,7 +6,7 @@
  * nvdsanalytics element fills them (attach_metadata_object /
  * attach_framemeta_analytics_metadata in the Apache gstnvdsanalytics.cpp).
  *
- * #317: the display side of those functions as well (frame NvDsDisplayMeta
+ * The display side of those functions as well (frame NvDsDisplayMeta
  * items and the osd-mode=2 object text), kept free of the batch-meta pools so
  * the element only has to copy the items into NvDsDisplayMeta.
  */

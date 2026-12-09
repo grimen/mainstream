@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvdspostprocess (packet nvds-pre-postprocess / #191).
+ * Contract tests for nvdspostprocess (packet nvds-pre-postprocess).
  *
  * Derived BEFORE implementation from:
  *   DS 9.1 gst-nvdspostprocess GObject table (gpu-id, postprocesslib-name,

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
-"""AMD VA/VCN round-trip for the shipped PyNvVideoCodec subset (#390).
+"""AMD VA/VCN round-trip for the shipped PyNvVideoCodec subset.
 
 The pattern is built in memory (four solid quadrants, each with a short
 vertical ramp). It is encoded with CreateEncoder / nvv4l2h264enc and decoded

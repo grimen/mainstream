@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * #382 G12. GET /api/v1/metrics:
+ * G12. GET /api/v1/metrics:
  *   - X-Refresh-Period (milliseconds; -1 disables) and X-OTLP-URL reconfigure
  *     the OTLP exporter, matching nvds_rest_server.cpp's metrics branch.
  *   - The JSON body and the export that follows are filled from

@@ -3,7 +3,7 @@
 /*
  * Kafka adapter: connection-string / [message-broker] config resolution, the
  * librdkafka properties applied to the producer and consumer, the partition key
- * taken from a JSON payload, and the connection signature (#383). Always compiled
+ * taken from a JSON payload, and the connection signature. Always compiled
  * (GLib only), so it is testable without librdkafka. The transport in msgapi_kafka.c
  * needs librdkafka.
  *

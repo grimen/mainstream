@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
-/* HIP glyph blend into a device-resident RGBA surface. See packet 349. */
+/* HIP glyph blend into a device-resident RGBA surface. */
 #include "osd_gpu.h"
 #include "osd_text.h"
 

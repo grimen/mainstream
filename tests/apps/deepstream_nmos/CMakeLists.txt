@@ -1,4 +1,4 @@
-# DeepStream NMOS sample live loopback (issue #440). Build the upstream source and Makefile
+# DeepStream NMOS sample live loopback. Build the upstream source and Makefile
 # unchanged in the binary tree, with mainstream's NMOS and CPU CUDA compatibility libraries supplied
 # at the Make command line.
 find_package(

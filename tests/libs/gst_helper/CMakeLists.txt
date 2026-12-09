@@ -6,7 +6,7 @@ target_link_libraries(test_gst_helper PRIVATE gst_helper PkgConfig::DEPS)
 target_compile_options(test_gst_helper PRIVATE -Wall -Wextra -Werror)
 add_test(NAME gst_helper COMMAND test_gst_helper)
 
-# Latency family (#316): one process per environment mode.
+# Latency family: one process per environment mode.
 add_executable(test_latency_meta test_latency_meta.c)
 target_include_directories(test_latency_meta
                            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../includes)

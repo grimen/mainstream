@@ -16,8 +16,8 @@
  */
 
 #include "opentelemetry_client.h"
-// mainstream change (#501): release owned REST metrics snapshots after use.
-// Rebase record: patches/issue-501-rest-metrics-snapshots.patch.
+// mainstream change: release owned REST metrics snapshots after use.
+// Rebase record: patches/rest-metrics-snapshots.patch.
 #include "nvds_rest_metrics.h"
 #include "gst-nvmultiurisrcbincreator.h"
 #include <iostream>

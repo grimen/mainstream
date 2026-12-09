@@ -1,0 +1,36 @@
+{
+  "provenance": "Open NVIDIA sample configs; shipped models/media absent from source tree",
+  "source_config_sha256": {
+    "deepstream_app_config_triton_backend_ensemble.txt": "efbf14360fec1604bb9233ebf546d1ba5bebed6775ca703598f86a172e39eeea",
+    "config_infer_primary.txt": "17db9f41f9143d7299c14ba5e3a6c180ced5f49c8022b361752301f03e4419ff",
+    "config_infer_secondary_ensemble.txt": "cf6869c954af84ee818ee40bfc21a8e43121ce1886365e03707af15f84bd72f5",
+    "triton_custom_backend_ensemble/config.pbtxt": "fac7c5fe78a03f3901d4d5105b93bc395eb08c0071b5a1e9ccc2266b10750630",
+    "deepstream_triton_custom_cpp_backend/config.pbtxt": "50cb975255084fdf366df2d371026b3294a3bdc6d2d950c053e3cf632cfe3583"
+  },
+  "required_media_sha256": "4ddc24fc9692847cee74aa9d14127509a7c1ba69d1443b7ff3b9b9f5885c7c68",
+  "required_primary_model_sha256": "7ad3a4b697c62eefa507460a22df8a192ed69f3c16106d7947e0ca341774f0bd",
+  "required_vehicle_make_model_sha256": "536e56134040bbcc8f502be3741a68dc31018a568ff1444cb0e855daa1476b7d",
+  "required_vehicle_type_model_sha256": "9b6a4b1ec4acf28043ef1b60e7b54f4197bf49ae70b22dfe3d7d749e2e4cba0c",
+  "required_backend_so_sha256": "c93b4b053cfa438e54ce3964a78a726c706d92e3184d3ead0848c4cdf96a2143",
+  "required_processor_so_sha256": "fea1ffbea6dbc69beb930ac89c2ad617c9dee0cd30212afd4fee5d6313b50c09",
+  "stream_ids": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "min_distinct_counts_per_stream": 2,
+  "count_tolerance": 0,
+  "ensemble_input_dimensions": [
+    3,
+    224,
+    224
+  ],
+  "classification_score_tolerance": 0.0,
+  "seed": null,
+  "source_impl_sha256": {
+    "nvdsinferserver_custom_impl_ensemble/nvdsinferserver_custom_process_ensemble.cpp": "a0bc3c1cc91a2aa6828070eb67f4b9e058b51a8f8c6e8babbaaae1784efe0513",
+    "nvds_triton_cpp_custom_backend/src/recommended.cc": "a40ba04eff44c02d371364e97bc09a7784b87c6a89910fa128d99262f64b186a"
+  },
+  "required_observer_sha256": "a37c0cc325ea0887b83d4507c13c4e5fc2b5e95f81f8587b6ecbb2d7eee8d69d"
+}

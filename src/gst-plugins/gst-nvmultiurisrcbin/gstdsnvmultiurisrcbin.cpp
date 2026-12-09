@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 
-// mainstream change (#501): release REST metrics snapshots after building JSON.
-// Rebase record: patches/issue-501-rest-metrics-snapshots.patch.
+// mainstream change: release REST metrics snapshots after building JSON.
+// Rebase record: patches/rest-metrics-snapshots.patch.
 
 #include <gst/audio/audio.h>
 #include "gstdsnvmultiurisrcbin.h"

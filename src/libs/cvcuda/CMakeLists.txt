@@ -1,4 +1,4 @@
-# packet #209 — portable CV-CUDA (HIP operators + CPU fallback; not NVIDIA CUDA)
+# portable CV-CUDA (HIP operators + CPU fallback; not NVIDIA CUDA)
 find_package(Threads REQUIRED)
 
 set(_cvc_shim "${CMAKE_SOURCE_DIR}/bindings/cvcuda/_shim")

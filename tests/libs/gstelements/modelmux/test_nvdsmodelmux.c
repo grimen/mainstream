@@ -1,16 +1,16 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvdsmodelmux (issue #262).
+ * Contract tests for nvdsmodelmux.
  *
  * Derived from PARITY §4 ("metadata join"), CLOSED-SET factory name
  * nvdsmodelmux, and the packet In: two sink pads carrying NvDsBatchMeta
  * produce one buffer whose object list is the union of both models
- * (inference-oriented; not a rewrite of nvdsmetamux #212). Written before
+ * (inference-oriented; not a rewrite of nvdsmetamux). Written before
  * the CPU implementation.
  *
- * Issue #344 (remainder), written before the fix. nvdsmodelmux has no public
- * DS page; the contract is #262's "join inference metadata from N pads" read
+ * (remainder), written before the fix. nvdsmodelmux has no public
+ * DS page; the contract is "join inference metadata from N pads" read
  * against the public Gst-nvdsmetamux merge rule (the nearest documented
  * DeepStream metadata join): the output buffer is the primary (sink_0)
  * buffer; for each source id, meta of the *same frame* (same PTS) on the
@@ -195,7 +195,7 @@ static void test_two_sink_combined_objects(void)
     gst_object_unref(pipe);
 }
 
-/* ---- #344: frame matching, frame-level meta, EOS ---------------------- */
+/* ---- Frame matching, frame-level meta, EOS ---------------------- */
 
 #define FRAME_NS (GST_SECOND / 30)
 #define TEST_USER_META_TYPE ((NvDsMetaType)(NVDS_START_USER_META + 344))

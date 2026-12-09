@@ -608,7 +608,7 @@ void *shim_test_gst_buffer_with_raw_surface(unsigned w, unsigned h)
     return buf;
 }
 
-/* ---- #385: header field table ------------------------------------------
+/* ---- Header field table ------------------------------------------
  * Offsets and sizes come from the compiler over the frozen headers, so the
  * Python side never hardcodes an offset. kind: i=int32 I=uint32 q=int64
  * Q=uint64 f=float d=double p=pointer s=nested struct. size is the whole
@@ -782,7 +782,7 @@ long shim_struct_size(const char *st)
     return -1;
 }
 
-/* ---- #385: strings, buffers, module functions --------------------------- */
+/* ---- Strings, buffers, module functions --------------------------- */
 
 /* NvOSD_TextParams.display_text is g_free'd by the meta engine on pool
  * return (display and object metas), so it is g_strdup'd here. */

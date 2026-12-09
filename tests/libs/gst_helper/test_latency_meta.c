@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Latency family contract (#316): includes/nvds_latency_meta.h +
+ * Latency family contract: includes/nvds_latency_meta.h +
  * includes/nvds_latency_meta_internal.h, plus the Apache call sites that pin
  * the parts the headers leave open:
  *  - gstnvstreammux_pads.cpp add_component_latency_metadata: the NvDsUserMeta

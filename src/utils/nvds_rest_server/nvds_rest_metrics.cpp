@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 
-// mainstream change (#501): getters return owned snapshots, and cleanup retains
+// mainstream change: getters return owned snapshots, and cleanup retains
 // mutexes so concurrent readers/updaters can safely observe an empty store.
-// Rebase record: patches/issue-501-rest-metrics-snapshots.patch.
+// Rebase record: patches/rest-metrics-snapshots.patch.
 #include "nvds_rest_metrics.h"
 #include <string.h>
 

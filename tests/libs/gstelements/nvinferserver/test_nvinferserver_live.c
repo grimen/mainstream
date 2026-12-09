@@ -3,7 +3,7 @@
 /*
  * Live ONNX path for nvinferserver.
  *
- * Contract: packet #194 — ONNX Runtime if pkg-config finds it, else
+ * Contract: ONNX Runtime if pkg-config finds it, else
  * InferenceProvider MIGraphX (dlopen libmigraphx_c, never link it).
  * Not TensorRT. SKIP without ORT and without libmigraphx_c.
  *

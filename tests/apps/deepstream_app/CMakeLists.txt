@@ -1,4 +1,4 @@
-# deepstream-app / test5-shaped YAML e2e (issue #208)
+# deepstream-app / test5-shaped YAML e2e
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 add_executable(test_deepstream_app test_deepstream_app.c)
@@ -26,7 +26,7 @@ set_tests_properties(
     deepstream_app_dummy PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP" ENVIRONMENT
                                     "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 
-# deepstream-app full-config conformance via the CLI (issue #378) Fail before tests if the active
+# deepstream-app full-config conformance via the CLI. Fail before tests if the active
 # GStreamer environment lacks a codec or muxer exercised by this config contract. In particular,
 # codec=3 needs gst-libav.
 find_program(GST_INSPECT_EXECUTABLE gst-inspect-1.0)

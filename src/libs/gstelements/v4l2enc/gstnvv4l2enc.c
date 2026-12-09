@@ -1337,7 +1337,7 @@ static void gst_nv_v4l2_enc_class_init(GstNvV4l2EncClass *klass)
         gobject_class, PROP_PROFILE,
         g_param_spec_enum("Profile", "Profile", "H.264/H.265 encoder profile", profile_get_type(),
                           0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
-    /* mainstream patch #911: Savant uses the lowercase DeepStream profile alias. */
+    /* mainstream patch (patches/savant-portable-binding.md): Savant uses the lowercase DeepStream profile alias. */
     g_object_class_install_property(
         gobject_class, PROP_PROFILE_ALIAS,
         g_param_spec_enum("profile", "profile", "H.264/H.265 encoder profile", profile_get_type(),

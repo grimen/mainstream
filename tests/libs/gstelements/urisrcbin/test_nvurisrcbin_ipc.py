@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""#650 contract: ipc:// reaches the raw Unix FD source and delivers EOS."""
+"""Contract: ipc:// reaches the raw Unix FD source and delivers EOS."""
 
 import tempfile
 from pathlib import Path

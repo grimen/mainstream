@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * #281 contract tests: nvstreammux adaptive-batching and sync-inputs pacing.
+ * Contract tests: nvstreammux adaptive-batching and sync-inputs pacing.
  *
  * Written before the implementation. Expected behaviour comes from the Apache-2.0 fork
  * (read as a contract, not copied):

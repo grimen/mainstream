@@ -33,7 +33,7 @@ static cudaError_t failed(hipError_t error)
 {
     if (error == hipSuccess)
         return cudaSuccess;
-    fprintf(stderr, "ISSUE_758_HIP_FAIL: %s\n", hipGetErrorString(error));
+    fprintf(stderr, "STOCK_APP_LINK_HIP_FAIL: %s\n", hipGetErrorString(error));
     fprintf(stderr, "MAINSTREAM_HIP_FAIL: %s\n", hipGetErrorString(error));
     return cudaErrorUnknown;
 }
@@ -93,7 +93,7 @@ cudaError_t cudaGetDeviceProperties(struct cudaDeviceProp *prop, int device)
     memset(prop, 0, sizeof(*prop));
     memcpy(prop->name, hip_prop.name, sizeof(prop->name) - 1);
     prop->integrated = hip_prop.integrated;
-    fprintf(stderr, "ISSUE_758_HIP name=%s arch=%s pciDeviceID=%#x integrated=%d device=%d\n",
+    fprintf(stderr, "STOCK_APP_LINK_HIP name=%s arch=%s pciDeviceID=%#x integrated=%d device=%d\n",
             prop->name, hip_prop.gcnArchName, pci_config_device(&hip_prop), prop->integrated,
             device);
     fprintf(stderr, "MAINSTREAM_HIP name=%s arch=%s pciDeviceID=%#x integrated=%d device=%d\n",

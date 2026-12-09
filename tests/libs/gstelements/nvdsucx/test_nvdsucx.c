@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvdsucx (issue #213).
+ * Contract tests for nvdsucx.
  *
  * Derived from the public DS 9.1 Gst-NvDsUcx table
  * (https://docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvdsucx.html)

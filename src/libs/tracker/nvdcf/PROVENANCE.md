@@ -1,4 +1,4 @@
-# NvDCF provenance (#195)
+# NvDCF provenance
 
 Open DCF-class stand-in behind NvMOT. `libnvds_nvmultiobjecttracker.so` is CLOSED-SET
 and is replaced, not ported. No NVIDIA tracker blob or EULA binary was read.

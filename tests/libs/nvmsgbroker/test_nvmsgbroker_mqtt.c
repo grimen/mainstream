@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * MQTT adapter config / connection-string / connection-signature contract (#374).
+ * MQTT adapter config / connection-string / connection-signature contract.
  * Derived from the DS 9.1 MQTT protocol adaptor (Apache):
  * src/utils/nvds_msgapi/mqtt_protocol_adaptor/{README,cfg_mqtt.txt,nvds_mqtt_proto.cpp}
  * and includes/nvds_msgapi.h (nvds_msgapi_connection_signature). No broker needed.

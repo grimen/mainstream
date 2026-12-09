@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Custom bbox parser: remaining DS behavior (issue #326).
+ * Custom bbox parser: remaining DS behavior.
  *
  * Written before the fix, from the Apache DS 9.1 call sites and the open
  * headers, not from nvinfer_engine.c:

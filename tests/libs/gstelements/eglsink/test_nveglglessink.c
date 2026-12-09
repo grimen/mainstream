@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nveglglessink (packet test1-host, #75).
+ * Contract tests for nveglglessink (packet test1-host).
  *
  * Derived from the public DeepStream sink table (NVIDIA skills
  * gstreamer_plugins.md "Sink Plugins / nveglglessink" Key Properties)

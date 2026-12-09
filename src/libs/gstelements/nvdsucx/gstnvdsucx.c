@@ -931,7 +931,7 @@ static GstFlowReturn src_create(GstPushSrc *src, GstBuffer **buf)
         if (!caps)
             caps = gst_caps_new_any();
         GstCaps *accepted = gst_pad_peer_query_caps(GST_BASE_SRC_PAD(self), caps);
-        /* mainstream change (#905): the mode-2 server requires NVMM caps;
+        /* mainstream change: the mode-2 server requires NVMM caps;
          * preserve the client's feature whenever the downstream accepts it. */
         if (self->is_server && accepted && gst_caps_is_empty(accepted) &&
             gst_caps_get_size(caps) == 1 &&

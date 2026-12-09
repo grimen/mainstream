@@ -27,7 +27,7 @@ Ownership:
 - tests/libs/gstelements/nvinfer/**
 - tests/perf/provider_pipeline_parity/**
 - docs/perf/amd-provider-pipeline-parity.md
-- `docs/taskpackets/1003-provider-pipeline-parity.md` and `patches/issue-1003-yolo-gpu.patch`.
+- `docs/taskpackets/1003-provider-pipeline-parity.md` and `patches/yolo-gpu.patch`.
 
 Dependencies: existing runtime stack through #1002 and maintained baseline/evidence #985, consumed unchanged in an isolated worktree created from main. Do not edit other packets or historical evidence.
 

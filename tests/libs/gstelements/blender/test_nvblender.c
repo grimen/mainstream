@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Contract tests for nvblender (packet #186).
+ * Contract tests for nvblender.
  *
  * Derived from PARITY §5 (HIP blend / compositor stand-in for CLOSED-SET
  * nvblender), NvBufSurfTransformCompositeBlend docs (src0/src1 alpha mix),

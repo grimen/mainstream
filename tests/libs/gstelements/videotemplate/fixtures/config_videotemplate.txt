@@ -1,4 +1,4 @@
-# Contract fixture for nvdsvideotemplate config-file (issue #269 / DS 9.1 names).
+# Contract fixture for nvdsvideotemplate config-file (DS 9.1 names).
 # Takes precedence over individual properties.
 gpu-id=3
 dummy-meta-insert=1
