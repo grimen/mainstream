@@ -266,7 +266,11 @@ static void gst_nvvideoconvert_finalize(GObject *obj)
     g_free(self->dest_crop);
     gst_nv_hip_scratch_free(self->hip_scratch);
     self->hip_scratch = NULL;
+    /* Releasing the cache destroys VA processing state and surfaces on a
+     * display another converter may be using inside its locked transform. */
+    g_mutex_lock(&g_va_hip_lock);
     gst_nv_convert_va_cache_free(self->va_cache);
+    g_mutex_unlock(&g_va_hip_lock);
     self->va_cache = NULL;
     for (guint i = 0; i < self->output_surface_count; i++)
         NvBufSurfaceDestroy(self->output_surfaces[i]);

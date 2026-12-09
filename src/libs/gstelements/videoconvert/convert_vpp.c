@@ -56,39 +56,90 @@ static int fourcc_of(GstVideoFormat fmt)
 }
 
 #ifdef MAINSTREAM_HAVE_GSTVA
-static gboolean copy_va_to_linear_dst(VADisplay dpy, VASurfaceID src, VASurfaceID dst,
-                                      guint width, guint height)
+typedef struct {
+    GstVaDisplay *display;
+    VADisplay dpy;
+    VAConfigID config;
+    VAContextID context;
+    VABufferID params;
+    guint width, height;
+} CopyVppState;
+
+static void copy_vpp_clear(CopyVppState *state)
 {
-    VAConfigID cfg = VA_INVALID_ID;
-    VAContextID ctx = VA_INVALID_ID;
-    VABufferID params = VA_INVALID_ID;
+    if (state->dpy) {
+        if (state->params != VA_INVALID_ID)
+            vaDestroyBuffer(state->dpy, state->params);
+        if (state->context != VA_INVALID_ID)
+            vaDestroyContext(state->dpy, state->context);
+        if (state->config != VA_INVALID_ID)
+            vaDestroyConfig(state->dpy, state->config);
+    }
+    if (state->display)
+        gst_object_unref(state->display);
+    memset(state, 0, sizeof *state);
+    state->config = state->context = state->params = VA_INVALID_ID;
+}
+
+static gboolean copy_vpp_prepare(CopyVppState *state, GstVaDisplay *display, VADisplay dpy,
+                                 guint width, guint height)
+{
+    if (state->dpy == dpy && state->width == width && state->height == height &&
+        state->params != VA_INVALID_ID)
+        return TRUE;
+    copy_vpp_clear(state);
+    state->display = gst_object_ref(display);
+    state->dpy = dpy;
+    state->width = width;
+    state->height = height;
+    /* Render targets are a VA context creation hint. Each submission supplies
+     * its actual destination to vaBeginPicture, including recycled surfaces.
+     * This assumes the driver accepts a context created without render
+     * targets; only Mesa radeonsi has been exercised. A driver that refuses
+     * fails the import here and the caller leaves the direct path. */
+    if (vaCreateConfig(dpy, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &state->config) !=
+            VA_STATUS_SUCCESS ||
+        vaCreateContext(dpy, state->config, (int)width, (int)height, VA_PROGRESSIVE, NULL, 0,
+                        &state->context) != VA_STATUS_SUCCESS ||
+        vaCreateBuffer(dpy, state->context, VAProcPipelineParameterBufferType,
+                       sizeof(VAProcPipelineParameterBuffer), 1, NULL,
+                       &state->params) != VA_STATUS_SUCCESS) {
+        copy_vpp_clear(state);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean copy_va_to_linear_dst(CopyVppState *state, GstVaDisplay *display, VADisplay dpy,
+                                      VASurfaceID src, VASurfaceID dst, guint width, guint height)
+{
+    CopyVppState local = {0};
+    gboolean transient = state == NULL;
+    if (transient)
+        state = &local;
     gboolean ok = FALSE;
-    if (vaCreateConfig(dpy, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &cfg) !=
-            VA_STATUS_SUCCESS ||
-        vaCreateContext(dpy, cfg, (int)width, (int)height, VA_PROGRESSIVE, &dst, 1, &ctx) !=
-            VA_STATUS_SUCCESS)
+    if (!copy_vpp_prepare(state, display, dpy, width, height))
+        return FALSE;
+    VAProcPipelineParameterBuffer *params = NULL;
+    if (vaMapBuffer(dpy, state->params, (void **)&params) != VA_STATUS_SUCCESS || !params)
         goto done;
-    VAProcPipelineParameterBuffer p = {0};
-    p.surface = src;
-    if (vaCreateBuffer(dpy, ctx, VAProcPipelineParameterBufferType, sizeof p, 1, &p, &params) !=
-            VA_STATUS_SUCCESS ||
-        vaBeginPicture(dpy, ctx, dst) != VA_STATUS_SUCCESS)
+    memset(params, 0, sizeof *params);
+    params->surface = src;
+    if (vaUnmapBuffer(dpy, state->params) != VA_STATUS_SUCCESS ||
+        vaBeginPicture(dpy, state->context, dst) != VA_STATUS_SUCCESS)
         goto done;
-    VAStatus render = vaRenderPicture(dpy, ctx, &params, 1);
-    VAStatus end = vaEndPicture(dpy, ctx);
+    VAStatus render = vaRenderPicture(dpy, state->context, &state->params, 1);
+    VAStatus end = vaEndPicture(dpy, state->context);
     ok = render == VA_STATUS_SUCCESS && end == VA_STATUS_SUCCESS &&
          vaSyncSurface(dpy, dst) == VA_STATUS_SUCCESS;
 done:
-    if (params != VA_INVALID_ID)
-        vaDestroyBuffer(dpy, params);
-    if (ctx != VA_INVALID_ID)
-        vaDestroyContext(dpy, ctx);
-    if (cfg != VA_INVALID_ID)
-        vaDestroyConfig(dpy, cfg);
+    if (!ok || transient)
+        copy_vpp_clear(state);
     return ok;
 }
 
-static VASurfaceID copy_va_to_linear(VADisplay dpy, VASurfaceID src, guint width, guint height)
+static VASurfaceID copy_va_to_linear(CopyVppState *state, GstVaDisplay *display, VADisplay dpy,
+                                     VASurfaceID src, guint width, guint height)
 {
     uint64_t modifier = DRM_FORMAT_MOD_LINEAR;
     VADRMFormatModifierList modifiers = {.num_modifiers = 1, .modifiers = &modifier};
@@ -110,7 +161,7 @@ static VASurfaceID copy_va_to_linear(VADisplay dpy, VASurfaceID src, guint width
     if (vaCreateSurfaces(dpy, VA_RT_FORMAT_YUV420, width, height, &dst, 1, attrs, 3) !=
         VA_STATUS_SUCCESS)
         return VA_INVALID_ID;
-    if (!copy_va_to_linear_dst(dpy, src, dst, width, height)) {
+    if (!copy_va_to_linear_dst(state, display, dpy, src, dst, width, height)) {
         vaDestroySurfaces(dpy, &dst, 1);
         return VA_INVALID_ID;
     }
@@ -136,6 +187,9 @@ typedef struct {
 struct GstNvConvertVaCache {
     VaCacheEntry entries[VA_CACHE_CAPACITY];
     guint count;
+#ifdef MAINSTREAM_HAVE_GSTVA
+    CopyVppState copy;
+#endif
 };
 
 GstNvConvertVaCache *gst_nv_convert_va_cache_new(void)
@@ -157,10 +211,15 @@ static void va_cache_entry_clear(VaCacheEntry *entry)
 #endif
 }
 
+/* Issues VA destroy calls; the element serializes this with its VA/HIP
+ * transform section. */
 void gst_nv_convert_va_cache_free(GstNvConvertVaCache *cache)
 {
     if (!cache)
         return;
+#ifdef MAINSTREAM_HAVE_GSTVA
+    copy_vpp_clear(&cache->copy);
+#endif
     for (guint i = 0; i < cache->count; i++)
         va_cache_entry_clear(&cache->entries[i]);
     free(cache);
@@ -196,7 +255,8 @@ NvBufSurface *gst_nv_convert_import_va_buffer(GstNvConvertVaCache *cache, GstBuf
                 entry->width != width || entry->height != height)
                 continue;
             if (entry->linear != VA_INVALID_ID &&
-                !copy_va_to_linear_dst(dpy, id, entry->linear, width, height))
+                !copy_va_to_linear_dst(&cache->copy, display, dpy, id, entry->linear, width,
+                                       height))
                 return NULL;
             if (nvbuf_surface_ref_internal(entry->surface) != 0)
                 return NULL;
@@ -227,7 +287,7 @@ NvBufSurface *gst_nv_convert_import_va_buffer(GstNvConvertVaCache *cache, GstBuf
         desc.objects[0].drm_format_modifier != DRM_FORMAT_MOD_LINEAR) {
         for (uint32_t i = 0; i < desc.num_objects; i++)
             close(desc.objects[i].fd);
-        linear = copy_va_to_linear(dpy, id, width, height);
+        linear = copy_va_to_linear(cache ? &cache->copy : NULL, display, dpy, id, width, height);
         if (linear == VA_INVALID_ID)
             return NULL;
         memset(&desc, 0, sizeof desc);

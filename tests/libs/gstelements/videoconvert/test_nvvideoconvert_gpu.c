@@ -23,6 +23,97 @@
 #include "convert.h"
 #include "nvbufsurface.h"
 
+#ifdef MAINSTREAM_TEST_VA_LIFECYCLE
+#include <va/va.h>
+#define GST_USE_UNSTABLE_API
+#include <gst/va/gstva.h>
+
+static guint va_configs_created, va_configs_destroyed;
+static guint va_contexts_created, va_contexts_destroyed;
+static guint va_buffers_created, va_buffers_destroyed;
+static gboolean fail_va_context, fail_va_buffer, fail_va_render;
+
+VAStatus __real_vaCreateConfig(VADisplay, VAProfile, VAEntrypoint, VAConfigAttrib *, int,
+                               VAConfigID *);
+VAStatus __real_vaDestroyConfig(VADisplay, VAConfigID);
+VAStatus __real_vaCreateContext(VADisplay, VAConfigID, int, int, int, VASurfaceID *, int,
+                                VAContextID *);
+VAStatus __real_vaDestroyContext(VADisplay, VAContextID);
+VAStatus __real_vaCreateBuffer(VADisplay, VAContextID, VABufferType, unsigned int, unsigned int,
+                               void *, VABufferID *);
+VAStatus __real_vaDestroyBuffer(VADisplay, VABufferID);
+VAStatus __real_vaRenderPicture(VADisplay, VAContextID, VABufferID *, int);
+
+VAStatus __wrap_vaCreateConfig(VADisplay dpy, VAProfile profile, VAEntrypoint entrypoint,
+                               VAConfigAttrib *attribs, int n, VAConfigID *config)
+{
+    VAStatus status = __real_vaCreateConfig(dpy, profile, entrypoint, attribs, n, config);
+    if (status == VA_STATUS_SUCCESS)
+        __atomic_fetch_add(&va_configs_created, 1, __ATOMIC_RELAXED);
+    return status;
+}
+
+VAStatus __wrap_vaDestroyConfig(VADisplay dpy, VAConfigID config)
+{
+    VAStatus status = __real_vaDestroyConfig(dpy, config);
+    if (status == VA_STATUS_SUCCESS)
+        __atomic_fetch_add(&va_configs_destroyed, 1, __ATOMIC_RELAXED);
+    return status;
+}
+
+VAStatus __wrap_vaCreateContext(VADisplay dpy, VAConfigID config, int width, int height, int flags,
+                                VASurfaceID *targets, int n, VAContextID *context)
+{
+    if (fail_va_context) {
+        fail_va_context = FALSE;
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+    VAStatus status =
+        __real_vaCreateContext(dpy, config, width, height, flags, targets, n, context);
+    if (status == VA_STATUS_SUCCESS)
+        __atomic_fetch_add(&va_contexts_created, 1, __ATOMIC_RELAXED);
+    return status;
+}
+
+VAStatus __wrap_vaDestroyContext(VADisplay dpy, VAContextID context)
+{
+    VAStatus status = __real_vaDestroyContext(dpy, context);
+    if (status == VA_STATUS_SUCCESS)
+        __atomic_fetch_add(&va_contexts_destroyed, 1, __ATOMIC_RELAXED);
+    return status;
+}
+
+VAStatus __wrap_vaCreateBuffer(VADisplay dpy, VAContextID context, VABufferType type,
+                               unsigned int size, unsigned int n, void *data, VABufferID *buffer)
+{
+    if (fail_va_buffer && type == VAProcPipelineParameterBufferType) {
+        fail_va_buffer = FALSE;
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+    VAStatus status = __real_vaCreateBuffer(dpy, context, type, size, n, data, buffer);
+    if (status == VA_STATUS_SUCCESS)
+        __atomic_fetch_add(&va_buffers_created, 1, __ATOMIC_RELAXED);
+    return status;
+}
+
+VAStatus __wrap_vaDestroyBuffer(VADisplay dpy, VABufferID buffer)
+{
+    VAStatus status = __real_vaDestroyBuffer(dpy, buffer);
+    if (status == VA_STATUS_SUCCESS)
+        __atomic_fetch_add(&va_buffers_destroyed, 1, __ATOMIC_RELAXED);
+    return status;
+}
+
+VAStatus __wrap_vaRenderPicture(VADisplay dpy, VAContextID context, VABufferID *buffers, int n)
+{
+    if (fail_va_render) {
+        fail_va_render = FALSE;
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+    return __real_vaRenderPicture(dpy, context, buffers, n);
+}
+#endif
+
 #ifdef __HIP_PLATFORM_AMD__
 #include <hip/hip_runtime_api.h>
 #endif
@@ -1343,6 +1434,314 @@ static void check_raw_sink_handoff(GstElement *sink, GstBuffer *buffer, GstPad *
     check->seen++;
 }
 
+#ifdef MAINSTREAM_TEST_VA_LIFECYCLE
+typedef struct {
+    GstElement *pipeline;
+    GstElement *sink;
+    GAsyncQueue *samples;
+} VaTestInput;
+
+static void va_test_handoff(GstElement *sink, GstBuffer *buffer, GstPad *pad, gpointer data)
+{
+    (void)sink;
+    GstCaps *caps = gst_pad_get_current_caps(pad);
+    GstSample *sample = gst_sample_new(buffer, caps, NULL, NULL);
+    if (caps)
+        gst_caps_unref(caps);
+    g_async_queue_push(data, sample);
+}
+
+/* With `shared`, the fixture's encoder and decoder run on that VA display
+ * instead of opening their own. */
+static VaTestInput va_test_input(guint width, guint height, guint frames, const char *pattern,
+                                 GstVaDisplay *shared)
+{
+    VaTestInput input = {0};
+    gchar *graph =
+        g_strdup_printf("videotestsrc num-buffers=%u pattern=%s ! "
+                        "video/x-raw,format=NV12,width=%u,height=%u,framerate=30/1 ! "
+                        "vah264enc ! h264parse ! vah264dec ! "
+                        "video/x-raw(memory:VAMemory),format=NV12 ! "
+        "fakesink name=va_input signal-handoffs=true sync=false enable-last-sample=false",
+                        frames, pattern, width, height);
+    GError *error = NULL;
+    input.pipeline = gst_parse_launch(graph, &error);
+    g_free(graph);
+    CHECK(input.pipeline && !error, "create VA input fixture");
+    if (error) {
+        g_printerr("VA fixture: %s\n", error->message);
+        g_clear_error(&error);
+    }
+    if (input.pipeline) {
+        input.sink = gst_bin_get_by_name(GST_BIN(input.pipeline), "va_input");
+        input.samples = g_async_queue_new();
+        CHECK(input.sink, "VA fixture exposes decoded samples");
+        if (input.sink)
+            g_signal_connect(input.sink, "handoff", G_CALLBACK(va_test_handoff), input.samples);
+        if (shared) {
+            GstContext *context = gst_context_new(GST_VA_DISPLAY_HANDLE_CONTEXT_TYPE_STR, TRUE);
+            gst_context_set_va_display(context, shared);
+            gst_element_set_context(input.pipeline, context);
+            gst_context_unref(context);
+        }
+        CHECK(gst_element_set_state(input.pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+              "start VA input fixture");
+    }
+    return input;
+}
+
+static void va_test_input_close(VaTestInput *input)
+{
+    if (input->pipeline)
+        gst_element_set_state(input->pipeline, GST_STATE_NULL);
+    gst_clear_object(&input->sink);
+    gst_clear_object(&input->pipeline);
+    if (input->samples) {
+        GstSample *sample;
+        while ((sample = g_async_queue_try_pop(input->samples)))
+            gst_sample_unref(sample);
+        g_async_queue_unref(input->samples);
+        input->samples = NULL;
+    }
+}
+
+static GstSample *va_test_pull(VaTestInput *input)
+{
+    GstSample *sample = NULL;
+    if (input->samples)
+        sample = g_async_queue_timeout_pop(input->samples, 5 * G_USEC_PER_SEC);
+    CHECK(sample, "receive a decoded VA frame");
+    return sample;
+}
+
+static NvBufSurface *va_test_import(GstNvConvertVaCache *cache, GstSample *sample)
+{
+    GstVideoInfo info;
+    if (!sample || !gst_video_info_from_caps(&info, gst_sample_get_caps(sample)))
+        return NULL;
+    return gst_nv_convert_import_va_buffer(cache, gst_sample_get_buffer(sample), &info, 0);
+}
+
+static guint8 va_test_luma(NvBufSurface *surface)
+{
+    guint8 value = 0;
+    CHECK(surface && NvBufSurfaceMapCudaBuffer(surface, 0) == 0, "map imported VA pixels");
+    if (!surface)
+        return value;
+    NvBufSurfaceParams *sp = &surface->surfaceList[0];
+    if (sp->mappedAddr.cudaPtr) {
+        CHECK(hipMemcpy(&value, (const guint8 *)sp->mappedAddr.cudaPtr + sp->planeParams.offset[0],
+                        sizeof value, hipMemcpyDeviceToHost) == hipSuccess,
+              "read completed VA linearization through HIP");
+        CHECK(NvBufSurfaceUnMapCudaBuffer(surface, 0) == 0, "unmap imported VA pixels");
+    }
+    return value;
+}
+
+static VADisplay va_test_sample_dpy(GstSample *sample)
+{
+    GstVaDisplay *display = gst_va_buffer_peek_display(gst_sample_get_buffer(sample));
+    return display ? (VADisplay)gst_va_display_get_va_dpy(display) : NULL;
+}
+
+static guint va_live_configs(void)
+{
+    return __atomic_load_n(&va_configs_created, __ATOMIC_RELAXED) -
+           __atomic_load_n(&va_configs_destroyed, __ATOMIC_RELAXED);
+}
+
+static guint va_live_contexts(void)
+{
+    return __atomic_load_n(&va_contexts_created, __ATOMIC_RELAXED) -
+           __atomic_load_n(&va_contexts_destroyed, __ATOMIC_RELAXED);
+}
+
+static guint va_live_buffers(void)
+{
+    return __atomic_load_n(&va_buffers_created, __ATOMIC_RELAXED) -
+           __atomic_load_n(&va_buffers_destroyed, __ATOMIC_RELAXED);
+}
+
+/* Imports one 640x360 frame that differs from the retained processing state
+ * in exactly one key field: decoded on `shared` it changes only the geometry;
+ * decoded on its own display (`shared` NULL) it changes only the display. */
+static void va_test_single_key_change(GstNvConvertVaCache *cache, GstVaDisplay *shared,
+                                      VADisplay original, gboolean bright, guint configs_live,
+                                      guint contexts_live, guint buffers_live)
+{
+    VaTestInput input = va_test_input(640, 360, 2, bright ? "white" : "black", shared);
+    GstSample *sample = va_test_pull(&input);
+    if (sample) {
+        VADisplay dpy = va_test_sample_dpy(sample);
+        CHECK(dpy && (dpy == original) == (shared != NULL),
+              shared ? "geometry-only fixture decodes on the original VA display"
+                     : "display-only fixture decodes on a separate VA display");
+        NvBufSurface *surface = va_test_import(cache, sample);
+        CHECK(surface && surface->surfaceList[0].width == 640 &&
+                  surface->surfaceList[0].height == 360,
+              shared ? "VA state handles a geometry-only change"
+                     : "VA state handles a display-only change");
+        if (surface) {
+            CHECK((va_test_luma(surface) > 128) == bright,
+                  "single-field change reads the new source pixels");
+            NvBufSurfaceDestroy(surface);
+            CHECK(va_live_configs() == configs_live + 1 &&
+                      va_live_contexts() == contexts_live + 1 &&
+                      va_live_buffers() == buffers_live + 1,
+                  "single-field change replaces the retained processing state");
+        }
+        gst_sample_unref(sample);
+    }
+    va_test_input_close(&input);
+}
+#endif
+
+/* Returns FALSE, after printing a SKIP line, when the fixture cannot run. A
+ * host that cannot exercise the lifecycle must not report it as covered. */
+static gboolean test_va_import_state_lifetime(void)
+{
+#ifndef MAINSTREAM_TEST_VA_LIFECYCLE
+    printf("SKIP VA state lifetime: built without libva, libva-drm and gstreamer-va-1.0 "
+           "development packages\n");
+    return FALSE;
+#else
+    const gchar *required[] = {"vah264enc", "h264parse", "vah264dec", NULL};
+    for (guint i = 0; required[i]; i++) {
+        GstElementFactory *factory = gst_element_factory_find(required[i]);
+        if (!factory) {
+            printf("SKIP VA state lifetime: GStreamer element %s is unavailable\n", required[i]);
+            return FALSE;
+        }
+        gst_object_unref(factory);
+    }
+    guint configs_live = va_live_configs(), contexts_live = va_live_contexts();
+    guint buffers_live = va_live_buffers();
+    GstNvConvertVaCache *cache = gst_nv_convert_va_cache_new();
+    CHECK(cache, "allocate bounded VA import cache");
+    VaTestInput input = va_test_input(320, 240, 80, "blink", NULL);
+    GstSample *last = NULL;
+    guint8 last_y = 0;
+    guint changes = 0, warm_configs = 0, warm_contexts = 0, warm_buffers = 0;
+    for (guint i = 0; i < 80; i++) {
+        GstSample *sample = va_test_pull(&input);
+        if (!sample)
+            break;
+        NvBufSurface *surface = va_test_import(cache, sample);
+        CHECK(surface, "linearize changing decoded VA frame");
+        if (surface) {
+            guint8 y = va_test_luma(surface);
+            CHECK(y < 24 || y > 224, "black/white fixture retains NV12 luma range");
+            if (i && y != last_y)
+                changes++;
+            last_y = y;
+            NvBufSurfaceDestroy(surface);
+        }
+        if (i == 15) {
+            warm_configs = __atomic_load_n(&va_configs_created, __ATOMIC_RELAXED);
+            warm_contexts = __atomic_load_n(&va_contexts_created, __ATOMIC_RELAXED);
+            warm_buffers = __atomic_load_n(&va_buffers_created, __ATOMIC_RELAXED);
+        }
+        gst_clear_sample(&last);
+        last = sample;
+    }
+    CHECK(changes >= 64, "recycled decoder surfaces refresh changing pixels");
+    CHECK(__atomic_load_n(&va_configs_created, __ATOMIC_RELAXED) == warm_configs,
+          "warm fixed-geometry linearization creates no VA configs");
+    CHECK(__atomic_load_n(&va_contexts_created, __ATOMIC_RELAXED) == warm_contexts,
+          "warm fixed-geometry linearization creates no VA contexts");
+    CHECK(__atomic_load_n(&va_buffers_created, __ATOMIC_RELAXED) == warm_buffers,
+          "warm fixed-geometry linearization creates no VA parameter buffers");
+    va_test_input_close(&input);
+
+    /* A separate decoder/display and geometry must not reuse stale VPP state. */
+    VaTestInput other = va_test_input(640, 360, 2, last_y < 128 ? "white" : "black", NULL);
+    GstSample *changed = va_test_pull(&other);
+    if (changed) {
+        NvBufSurface *surface = va_test_import(cache, changed);
+        CHECK(surface && surface->surfaceList[0].width == 640 &&
+                  surface->surfaceList[0].height == 360,
+              "VA state handles changed display/geometry");
+        if (surface) {
+            guint8 y = va_test_luma(surface);
+            CHECK((y > 128) != (last_y > 128), "changed state reads the new source pixels");
+            NvBufSurfaceDestroy(surface);
+        }
+        gst_sample_unref(changed);
+    }
+    va_test_input_close(&other);
+    if (last) {
+        NvBufSurface *surface = va_test_import(cache, last);
+        CHECK(surface, "return to original display/geometry");
+        if (surface) {
+            CHECK(va_test_luma(surface) == last_y, "returning state retains original pixels");
+            NvBufSurfaceDestroy(surface);
+        }
+        /* The case above changes display and geometry together. Change each
+         * alone: 640x360 on the original display, then 640x360 on a new one. */
+        GstVaDisplay *original = gst_va_buffer_peek_display(gst_sample_get_buffer(last));
+        CHECK(original, "decoded VA frame exposes its display");
+        if (original) {
+            VADisplay original_dpy = (VADisplay)gst_va_display_get_va_dpy(original);
+            gboolean bright = last_y < 128;
+            va_test_single_key_change(cache, original, original_dpy, bright, configs_live,
+                                      contexts_live, buffers_live);
+            va_test_single_key_change(cache, NULL, original_dpy, !bright, configs_live,
+                                      contexts_live, buffers_live);
+            surface = va_test_import(cache, last);
+            CHECK(surface, "return to original display/geometry after single-field changes");
+            if (surface) {
+                CHECK(va_test_luma(surface) == last_y,
+                      "returning after single-field changes retains original pixels");
+                NvBufSurfaceDestroy(surface);
+            }
+        }
+    }
+    gst_nv_convert_va_cache_free(cache);
+    CHECK(va_live_configs() == configs_live && va_live_contexts() == contexts_live &&
+              va_live_buffers() == buffers_live,
+          "cache teardown releases all VA processing state");
+
+    gboolean *faults[] = {&fail_va_context, &fail_va_buffer, &fail_va_render};
+    for (guint i = 0; last && i < G_N_ELEMENTS(faults); i++) {
+        cache = gst_nv_convert_va_cache_new();
+        if (faults[i] == &fail_va_render) {
+            NvBufSurface *warm = va_test_import(cache, last);
+            CHECK(warm, "prepare cached destination before a processing failure");
+            if (warm)
+                NvBufSurfaceDestroy(warm);
+        }
+        *faults[i] = TRUE;
+        NvBufSurface *surface = va_test_import(cache, last);
+        CHECK(!*faults[i] && !surface, "VA failure is reached and propagated");
+        if (surface)
+            NvBufSurfaceDestroy(surface);
+        surface = va_test_import(cache, last);
+        CHECK(surface, "VA processing recovers after failure");
+        if (surface) {
+            CHECK(va_test_luma(surface) == last_y, "recovery delivers complete correct pixels");
+            NvBufSurfaceDestroy(surface);
+        }
+        gst_nv_convert_va_cache_free(cache);
+        CHECK(va_live_configs() == configs_live && va_live_contexts() == contexts_live &&
+                  va_live_buffers() == buffers_live,
+              "failure/retry teardown releases all VA processing state");
+    }
+    if (last) {
+        NvBufSurface *surface = va_test_import(NULL, last);
+        CHECK(surface, "uncached VA linearization remains supported");
+        if (surface) {
+            CHECK(va_test_luma(surface) == last_y, "uncached linearization completes correct pixels");
+            NvBufSurfaceDestroy(surface);
+        }
+        CHECK(va_live_configs() == configs_live && va_live_contexts() == contexts_live &&
+                  va_live_buffers() == buffers_live,
+              "uncached linearization releases transient processing state");
+    }
+    gst_clear_sample(&last);
+    return TRUE;
+#endif
+}
+
 /* VA decoder output should reach VPP without a host→HIP→host round trip. */
 static void test_va_decoder_to_converter(void)
 {
@@ -2192,9 +2591,22 @@ int main(int argc, char **argv)
 {
     /* Device 0 on this box is the RX 7900 XT. Hide the 780M (device 1). */
     setenv("HIP_VISIBLE_DEVICES", "0", 1);
+    /* The VA state lifetime checks run as their own CTest case so that an
+     * unavailable fixture is reported as skipped, not as a pass. */
+    gboolean va_state_lifetime_only = argc > 1 && strcmp(argv[1], "va-state-lifetime") == 0;
     gst_init(&argc, &argv);
     if (hip_n() <= 0) {
         printf("SKIP no HIP device\n");
+        return va_state_lifetime_only ? 77 : 0;
+    }
+    if (va_state_lifetime_only) {
+        if (!test_va_import_state_lifetime())
+            return 77;
+        if (g_fail) {
+            fprintf(stderr, "%d FAIL\n", g_fail);
+            return 1;
+        }
+        printf("nvvideoconvert gpu VA state lifetime: ok\n");
         return 0;
     }
 #ifdef __HIP_PLATFORM_AMD__
