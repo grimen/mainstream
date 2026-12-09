@@ -166,10 +166,21 @@ static gboolean process_primary_job(gpointer data, guint slot, gpointer user_dat
     PrimaryJob *job = data;
     GstNvInfer *self = user_data;
     NvInferEngine *engine = slot == 0 ? self->engine : self->overlap_engine;
-    if (nvinfer_engine_infer_primary_batch(engine, job->batch, job->surface))
+    NvInferPrimaryResult result =
+        nvinfer_engine_process_primary_batch(engine, job->batch, job->surface);
+    if (result == NVINFER_PRIMARY_SUCCEEDED)
         return TRUE;
-    /* Same recovery as the synchronous path: a batch the batched path gives
-     * up on is inferred frame by frame on this slot's own engine. */
+    if (result == NVINFER_PRIMARY_FAILED) {
+        /* Same rule as the synchronous path: metadata may already be attached,
+         * so a per-frame retry would infer completed frames twice. */
+        if (g_atomic_int_compare_and_exchange(&self->overlap_error_posted, 0, 1)) {
+            GST_ELEMENT_ERROR(self, STREAM, FAILED, ("primary batch inference failed"),
+                              ("slot %u: %s", slot, nvinfer_engine_fail_reason(engine)));
+        }
+        return FALSE;
+    }
+    /* Same recovery as the synchronous path: a batch the batched path does
+     * not take is inferred frame by frame on this slot's own engine. */
     GST_WARNING_OBJECT(self,
                        "slot %u: batched primary inference unavailable (%s); "
                        "using per-frame fallback",
@@ -236,8 +247,8 @@ static void start_primary_overlap(GstNvInfer *self)
     if (g_strcmp0(control, "0") == 0)
         return;
     if (self->primary_overlap || self->cfg.process_mode != PROCESS_MODEL_FULL_FRAME ||
-        self->cfg.batch_size > 8 ||
-        (self->cfg.batch_size == 8 && g_strcmp0(control, "1") != 0) ||
+        nvinfer_engine_primary_capacity(self->engine) > 8 ||
+        (self->cfg.batch_size >= 8 && g_strcmp0(control, "1") != 0) ||
         (self->cfg.output_tensor_meta && self->cfg.tensor_meta_pool_size > 0) ||
         !nvinfer_engine_ready(self->engine))
         return;
@@ -1073,9 +1084,17 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
 
     if (!host_mapped && !self->async_worker &&
         nvinfer_engine_primary_batch_supported(self->engine, surf)) {
-        if (nvinfer_engine_infer_primary_batch(self->engine, batch, surf)) {
+        NvInferPrimaryResult result =
+            nvinfer_engine_process_primary_batch(self->engine, batch, surf);
+        if (result == NVINFER_PRIMARY_SUCCEEDED) {
             nvinfer_engine_bind_surface(self->engine, NULL, 0);
             return GST_FLOW_OK;
+        }
+        if (result == NVINFER_PRIMARY_FAILED) {
+            GST_ELEMENT_ERROR(self, STREAM, FAILED, ("primary batch inference failed"),
+                              ("%s", nvinfer_engine_fail_reason(self->engine)));
+            nvinfer_engine_bind_surface(self->engine, NULL, 0);
+            return GST_FLOW_ERROR;
         }
         GST_WARNING_OBJECT(self, "batched primary inference unavailable; using per-frame fallback");
     }

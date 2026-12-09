@@ -541,7 +541,7 @@ static void test_custom_parser_partial_primary_batches(void)
 /* A buffer the batched path cannot take is not an error: the caller is told
  * before any work starts, a refusal never reports an older call's reason, and
  * per-frame inference still completes every frame. */
-static void test_batch_that_does_not_fit_is_refused_for_per_frame_inference(void)
+static void test_batch_that_does_not_fit_is_not_overlapped(void)
 {
     NvInferEngine *eng = open_tiny_batch(TRUE, 2);
     if (!eng)
@@ -592,20 +592,25 @@ static void test_batch_that_does_not_fit_is_refused_for_per_frame_inference(void
           "frame outside the filled surface entries is not eligible");
     CHECK(!nvinfer_engine_primary_batch_eligible(eng, fits, NULL), "no surface is not eligible");
 
+    /* Not overlapping a buffer is not the same as refusing it: the synchronous
+     * path refuses an invalid selection and chunks an oversized one. */
     uint64_t before = nvinfer_engine_provider_call_count();
     nvinfer_engine_set_fail_reason(eng, "reason of an earlier call");
-    CHECK(!nvinfer_engine_infer_primary_batch(eng, oversized, surf),
-          "oversized batch is refused by the batched path");
+    CHECK(nvinfer_engine_process_primary_batch(eng, unfilled, surf) == NVINFER_PRIMARY_FAILED,
+          "frame outside the filled surface entries is refused by the batched path");
     CHECK(nvinfer_engine_provider_call_count() == before, "refusal runs no provider call");
     CHECK(strcmp(nvinfer_engine_fail_reason(eng), "reason of an earlier call") != 0,
           "refusal does not report a stale failure reason");
-    for (NvDsFrameMetaList *l = oversized->frame_meta_list; l; l = l->next) {
-        NvDsFrameMeta *frame = l->data;
-        nvinfer_engine_bind_surface(eng, surf, frame->batch_id);
-        CHECK(nvinfer_engine_infer_frame(eng, NULL, frame, oversized) == TRUE,
-              "per-frame inference completes a refused batch");
-        CHECK(frame_tensor_meta(frame) != NULL, "per-frame inference attaches frame output");
-    }
+    CHECK(frame_tensor_meta(outside) == NULL, "refusal attaches no output");
+
+    before = nvinfer_engine_provider_call_count();
+    CHECK(nvinfer_engine_process_primary_batch(eng, oversized, surf) == NVINFER_PRIMARY_SUCCEEDED,
+          "oversized batch runs on the synchronous batched path");
+    CHECK(nvinfer_engine_provider_call_count() == before + 2,
+          "four frames run as two chunks of the batch-size-2 program");
+    for (NvDsFrameMetaList *l = oversized->frame_meta_list; l; l = l->next)
+        CHECK(frame_tensor_meta((NvDsFrameMeta *)l->data) != NULL,
+              "every frame of the oversized batch gets its output");
     nvinfer_engine_bind_surface(eng, NULL, 0);
     nvinfer_engine_set_fail_reason(eng, "reason of an earlier call");
     CHECK(check_primary_batch(eng, fits, surf), "fitting batch still runs batched");
@@ -738,11 +743,89 @@ static void test_primary_batch_single_provider_run(void)
     nvinfer_engine_close(eng);
 }
 
-static void test_large_config_uses_safe_fallback(void)
+static void capture_single_sample_references(NvInferEngine *reference, NvBufSurface *surface,
+                                              float expected[16])
 {
-    NvInferEngine *eng = open_tiny_batch(FALSE, 16);
-    if (!eng)
+    for (guint i = 0; i < 16; i++) {
+        expected[i] = NAN;
+        NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+        frame->batch_id = i;
+        frame->source_frame_width = frame->source_frame_height = 32;
+        nvds_add_frame_meta_to_batch(batch, frame);
+        nvinfer_engine_bind_surface(reference, surface, i);
+        CHECK(nvinfer_engine_infer_frame(reference, NULL, frame, batch),
+              "independent single-sample chunk reference");
+        NvDsInferTensorMeta *tensor = frame_tensor_meta(frame);
+        CHECK(tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0],
+              "reference owns numerical output");
+        if (tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0])
+            expected[i] = ((float *)tensor->out_buf_ptrs_host[0])[0];
+        nvds_destroy_batch_meta(batch);
+    }
+    nvinfer_engine_bind_surface(reference, NULL, 0);
+}
+
+/* The mapping and retention checks compare one float per frame, so they only
+ * discriminate while every frame has its own reference value. */
+static void check_references_distinct(const float values[16], const char *msg)
+{
+    for (guint i = 0; i < 16; i++)
+        for (guint j = i + 1; j < 16; j++)
+            CHECK(isfinite(values[i]) && isfinite(values[j]) &&
+                      fabsf(values[i] - values[j]) > 1e-4f,
+                  msg);
+}
+
+static void check_chunk_tensor_values(NvDsBatchMeta *batch, const float expected[16],
+                                      int (*copy)(void *, const void *, size_t, int))
+{
+    for (NvDsFrameMetaList *l = batch->frame_meta_list; l; l = l->next) {
+        NvDsFrameMeta *frame = l->data;
+        CHECK(frame && frame->batch_id < 16, "chunk preserves valid surface association");
+        if (!frame || frame->batch_id >= 16)
+            continue;
+        CHECK(frame->source_id == 100 + 5 * frame->batch_id,
+              "source IDs remain independent of tensor slots");
+        guint count = 0;
+        for (NvDsUserMetaList *u = frame->frame_user_meta_list; u; u = u->next) {
+            NvDsUserMeta *meta = u->data;
+            if (meta && meta->base_meta.meta_type == NVDSINFER_TENSOR_OUTPUT_META)
+                count++;
+        }
+        CHECK(count == 1, "exactly one tensor meta per actual frame");
+        NvDsInferTensorMeta *tensor = frame_tensor_meta(frame);
+        CHECK(tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0],
+              "chunk frame owns host tensor output");
+        if (!tensor || !tensor->out_buf_ptrs_host || !tensor->out_buf_ptrs_host[0])
+            continue;
+        float value = ((float *)tensor->out_buf_ptrs_host[0])[0];
+        CHECK(isfinite(value) && fabsf(value - expected[frame->batch_id]) < 1e-5f,
+              "chunk value matches independent frame reference");
+        if (tensor->out_buf_ptrs_dev && tensor->out_buf_ptrs_dev[0]) {
+            float device_value = NAN;
+            CHECK(copy &&
+                      copy(&device_value, tensor->out_buf_ptrs_dev[0], sizeof device_value, 2) == 0,
+                  "read retained device tensor metadata");
+            CHECK(isfinite(device_value) && fabsf(device_value - value) < 1e-5f,
+                  "device metadata survives later chunks and runs");
+        }
+    }
+}
+
+static void test_large_config_chunks_at_safe_capacity(void)
+{
+    NvInferEngine *eng = open_tiny_batch(TRUE, 16);
+    NvInferEngine *reference = open_tiny_batch(TRUE, 1);
+    if (!eng || !reference) {
+        nvinfer_engine_close(eng);
+        nvinfer_engine_close(reference);
         return;
+    }
+    CHECK(nvinfer_engine_prepare_primary(eng), "prepare conservative capacity-four program");
+    void *hip = dlopen("libamdhip64.so", RTLD_NOW | RTLD_LOCAL);
+    int (*copy)(void *, const void *, size_t, int) = hip ? dlsym(hip, "hipMemcpy") : NULL;
+    CHECK(copy, "HIP tensor metadata readback");
     NvBufSurfaceCreateParams params = {0};
     params.width = 32;
     params.height = 32;
@@ -751,35 +834,161 @@ static void test_large_config_uses_safe_fallback(void)
     params.memType = NVBUF_MEM_CUDA_DEVICE;
     NvBufSurface *surf = NULL;
     CHECK(NvBufSurfaceCreate(&surf, 16, &params) == 0 && surf,
-          "create large-config fallback surface");
+          "create sixteen-sample device input");
     if (surf) {
         surf->numFilled = 16;
-        CHECK(NvBufSurfaceMemSet(surf, 0, 0, 128) == 0, "initialize fallback luma");
-        CHECK(NvBufSurfaceMemSet(surf, 0, 1, 128) == 0, "initialize fallback chroma");
-        NvDsBatchMeta *oversized = nvds_create_batch_meta(16);
         for (guint i = 0; i < 16; i++) {
-            NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(oversized);
-            frame->batch_id = i;
-            frame->source_frame_width = 32;
-            frame->source_frame_height = 32;
-            nvds_add_frame_meta_to_batch(oversized, frame);
+            CHECK(NvBufSurfaceMemSet(surf, i, 0, 20 + 7 * i) == 0, "distinct chunk input luma");
+            CHECK(NvBufSurfaceMemSet(surf, i, 1, 128) == 0, "neutral chunk input chroma");
         }
-        CHECK(!nvinfer_engine_infer_primary_batch(eng, oversized, surf),
-              "oversized mux batch uses per-frame fallback");
-        nvds_destroy_batch_meta(oversized);
-        NvDsBatchMeta *batch = nvds_create_batch_meta(1);
-        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
-        frame->source_frame_width = 32;
-        frame->source_frame_height = 32;
-        nvds_add_frame_meta_to_batch(batch, frame);
-        nvinfer_engine_bind_surface(eng, surf, 0);
-        CHECK(nvinfer_engine_infer_frame(eng, NULL, frame, batch) == TRUE,
-              "large config completes per-frame inference");
+        float expected[16], retained_expected[16];
+        capture_single_sample_references(reference, surf, expected);
+        check_references_distinct(expected, "every frame has a distinct reference output");
+        memcpy(retained_expected, expected, sizeof expected);
+        NvDsBatchMeta *retained = NULL;
+        const guint sizes[] = {16, 13, 5, 1, 0};
+        for (guint s = 0; s < G_N_ELEMENTS(sizes); s++) {
+            guint n = sizes[s];
+            NvDsBatchMeta *batch = nvds_create_batch_meta(16);
+            for (guint i = 0; i < n; i++) {
+                NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+                frame->batch_id = 15 - i;
+                frame->source_id = 100 + 5 * frame->batch_id;
+                frame->source_frame_width = frame->source_frame_height = 32;
+                nvds_add_frame_meta_to_batch(batch, frame);
+            }
+            uint64_t before = nvinfer_engine_provider_call_count();
+            gboolean ok = check_primary_batch(eng, batch, surf);
+            CHECK(ok, "full, partial, reordered, and empty batches accept chunking");
+            CHECK(nvinfer_engine_provider_call_count() == before + (n + 3) / 4,
+                  "one provider call per nonempty capacity-four chunk");
+            if (!ok) {
+                nvds_destroy_batch_meta(batch);
+                break;
+            }
+            CHECK(g_list_length(batch->frame_meta_list) == n, "no metadata for padded samples");
+            check_chunk_tensor_values(batch, expected, copy);
+            if (s == 0) {
+                retained = batch;
+                for (guint i = 0; i < 16; i++)
+                    CHECK(NvBufSurfaceMemSet(surf, i, 0, 200 - 3 * i) == 0,
+                          "change inputs before reusing chunk scratch");
+                capture_single_sample_references(reference, surf, expected);
+                check_references_distinct(expected,
+                                          "every changed frame has a distinct reference output");
+                for (guint i = 0; i < 16; i++)
+                    CHECK(fabsf(expected[i] - retained_expected[i]) > 1e-4f,
+                          "changed inputs change every frame's reference output");
+            }
+            else
+                nvds_destroy_batch_meta(batch);
+            if (retained)
+                check_chunk_tensor_values(retained, retained_expected, copy);
+        }
+        if (retained)
+            nvds_destroy_batch_meta(retained);
+
+        NvDsBatchMeta *invalid = nvds_create_batch_meta(16);
+        for (guint i = 0; i < 16; i++) {
+            NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(invalid);
+            frame->batch_id = i == 15 ? surf->numFilled : i;
+            nvds_add_frame_meta_to_batch(invalid, frame);
+        }
+        uint64_t before = nvinfer_engine_provider_call_count();
+        CHECK(nvinfer_engine_process_primary_batch(eng, invalid, surf) == NVINFER_PRIMARY_FAILED,
+              "invalid final surface index is an execution error");
+        CHECK(nvinfer_engine_provider_call_count() == before,
+              "validate the entire selection before executing an earlier chunk");
+        for (NvDsFrameMetaList *l = invalid->frame_meta_list; l; l = l->next)
+            CHECK(frame_tensor_meta(l->data) == NULL, "invalid selection attaches no output");
+        nvds_destroy_batch_meta(invalid);
+
+        NvDsBatchMeta *failing = nvds_create_batch_meta(8);
+        for (guint i = 0; i < 8; i++) {
+            NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(failing);
+            frame->batch_id = i;
+            nvds_add_frame_meta_to_batch(failing, frame);
+        }
+        NvBufSurfaceColorFormat saved_format = surf->surfaceList[4].colorFormat;
+        surf->surfaceList[4].colorFormat = NVBUF_COLOR_FORMAT_INVALID;
+        before = nvinfer_engine_provider_call_count();
+        CHECK(nvinfer_engine_process_primary_batch(eng, failing, surf) == NVINFER_PRIMARY_FAILED,
+              "a later chunk failure must not permit legacy retry");
+        CHECK(nvinfer_engine_provider_call_count() == before + 1,
+              "stop at the failed chunk without executing remaining samples");
+        for (NvDsFrameMetaList *l = failing->frame_meta_list; l; l = l->next) {
+            NvDsFrameMeta *frame = l->data;
+            CHECK((frame_tensor_meta(frame) != NULL) == (frame->batch_id < 4),
+                  "only successfully completed chunk frames own output metadata");
+        }
+        surf->surfaceList[4].colorFormat = saved_format;
+        nvds_destroy_batch_meta(failing);
+
+        /* The other side of the retry rule: a failure in the first chunk,
+         * before any frame owns metadata, leaves the buffer untouched and
+         * lets the caller run the per-frame path instead. Surface 1 fails
+         * after surface 0 has already been mapped and preprocessed. */
+        NvDsBatchMeta *retried = nvds_create_batch_meta(8);
+        for (guint i = 0; i < 8; i++) {
+            NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(retried);
+            frame->batch_id = i;
+            frame->source_id = 100 + 5 * i;
+            frame->source_frame_width = frame->source_frame_height = 32;
+            nvds_add_frame_meta_to_batch(retried, frame);
+        }
+        saved_format = surf->surfaceList[1].colorFormat;
+        surf->surfaceList[1].colorFormat = NVBUF_COLOR_FORMAT_INVALID;
+        before = nvinfer_engine_provider_call_count();
+        CHECK(nvinfer_engine_process_primary_batch(eng, retried, surf) ==
+                  NVINFER_PRIMARY_UNSUPPORTED,
+              "a first-chunk failure before any metadata permits legacy retry");
+        CHECK(nvinfer_engine_provider_call_count() == before,
+              "a failed first chunk executes no provider call");
+        for (NvDsFrameMetaList *l = retried->frame_meta_list; l; l = l->next) {
+            NvDsFrameMeta *frame = l->data;
+            CHECK(frame_tensor_meta(frame) == NULL && frame->obj_meta_list == NULL,
+                  "a retryable failure leaves every frame without metadata");
+        }
+        surf->surfaceList[1].colorFormat = saved_format;
+        /* The legacy path the caller retries through works on the same
+         * capacity-four engine and attaches each frame's output once. */
+        for (NvDsFrameMetaList *l = retried->frame_meta_list; l; l = l->next) {
+            NvDsFrameMeta *frame = l->data;
+            nvinfer_engine_bind_surface(eng, surf, frame->batch_id);
+            CHECK(nvinfer_engine_infer_frame(eng, NULL, frame, retried) == TRUE,
+                  "legacy per-frame inference after a retryable primary failure");
+            guint count = 0;
+            for (NvDsUserMetaList *u = frame->frame_user_meta_list; u; u = u->next) {
+                NvDsUserMeta *meta = u->data;
+                if (meta && meta->base_meta.meta_type == NVDSINFER_TENSOR_OUTPUT_META)
+                    count++;
+            }
+            CHECK(count == 1, "legacy retry attaches exactly one tensor meta per frame");
+        }
         nvinfer_engine_bind_surface(eng, NULL, 0);
-        nvds_destroy_batch_meta(batch);
+        nvds_destroy_batch_meta(retried);
+        /* Nothing from the abandoned chunk (mapped surfaces, bound surface,
+         * scratch input) may disturb the next chunked run. */
+        NvDsBatchMeta *after = nvds_create_batch_meta(8);
+        for (guint i = 0; i < 8; i++) {
+            NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(after);
+            frame->batch_id = 7 - i;
+            frame->source_id = 100 + 5 * frame->batch_id;
+            frame->source_frame_width = frame->source_frame_height = 32;
+            nvds_add_frame_meta_to_batch(after, frame);
+        }
+        before = nvinfer_engine_provider_call_count();
+        CHECK(check_primary_batch(eng, after, surf), "chunked inference after a retried buffer");
+        CHECK(nvinfer_engine_provider_call_count() == before + 2,
+              "two capacity-four chunks after a retried buffer");
+        check_chunk_tensor_values(after, expected, copy);
+        nvds_destroy_batch_meta(after);
         NvBufSurfaceDestroy(surf);
     }
     nvinfer_engine_close(eng);
+    nvinfer_engine_close(reference);
+    if (hip)
+        dlclose(hip);
 }
 
 /* Host tensors still compile/run (offload_copy=1 fallback) via public provider.h. */
@@ -1360,8 +1569,8 @@ int main(int argc, char **argv)
     test_independent_contexts_preserve_numerical_outputs(TRUE, 1);
     test_independent_contexts_preserve_numerical_outputs(FALSE, 8);
     test_custom_parser_partial_primary_batches();
-    test_batch_that_does_not_fit_is_refused_for_per_frame_inference();
-    test_large_config_uses_safe_fallback();
+    test_batch_that_does_not_fit_is_not_overlapped();
+    test_large_config_chunks_at_safe_capacity();
     CHECK(gst_nvinfer_register(NULL) == TRUE, "register nvinfer element");
     test_element_overlap_publishes_in_order_without_further_input();
     test_element_batch_that_does_not_fit_uses_per_frame_fallback();

@@ -52,14 +52,30 @@ gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
                                     NvDsBatchMeta *batch);
 
 /* Device-resident primary batches: one provider execution per eligible chunk. */
+typedef enum {
+    NVINFER_PRIMARY_UNSUPPORTED,
+    NVINFER_PRIMARY_SUCCEEDED,
+    NVINFER_PRIMARY_FAILED
+} NvInferPrimaryResult;
+
 gboolean nvinfer_engine_primary_batch_supported(NvInferEngine *e, NvBufSurface *surf);
 /* TRUE when one batched execution can take this buffer: supported config and
  * surface, a non-empty frame list no longer than the configured batch size,
- * and every frame naming a filled surface entry. FALSE means the caller must
- * use per-frame inference, exactly as when infer_primary_batch returns FALSE. */
+ * and every frame naming a filled surface entry. Only an eligible buffer may be
+ * overlapped. FALSE sends the buffer to the synchronous path,
+ * nvinfer_engine_process_primary_batch, which runs larger batches as ordered
+ * chunks of the program capacity and refuses an invalid selection. */
 gboolean nvinfer_engine_primary_batch_eligible(NvInferEngine *e, NvDsBatchMeta *batch,
                                                NvBufSurface *surf);
+guint nvinfer_engine_primary_capacity(const NvInferEngine *e);
 gboolean nvinfer_engine_prepare_primary(NvInferEngine *e);
+/* Only UNSUPPORTED permits a caller to retry through the legacy path: it is
+ * returned when the path does not apply, and for any chunk failure that occurs
+ * before metadata could have been attached to a frame of this batch. FAILED
+ * means an invalid frame selection, or a failure after metadata may have been
+ * attached; the caller must stop the buffer instead of retrying. */
+NvInferPrimaryResult nvinfer_engine_process_primary_batch(NvInferEngine *e, NvDsBatchMeta *batch,
+                                                          NvBufSurface *surf);
 gboolean nvinfer_engine_infer_primary_batch(NvInferEngine *e, NvDsBatchMeta *batch,
                                             NvBufSurface *surf);
 uint64_t nvinfer_engine_provider_call_count(void);
