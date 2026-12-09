@@ -25,6 +25,7 @@ Fast-pass reviewers: sections 1-3. Deep reviewers (Tier-1/interop): all sections
 
 ## Clean-room discipline (only for A1/A9/A10/B1)
 - [ ] Inputs were only: open headers, Apache-2.0 call sites, public docs — nothing EULA-derived
+- [ ] NVIDIA reference runs (if any) are black-box measurements only; no NVIDIA output is a test's expected result
 - [ ] HIDDEN-API.md updated if new call-site-derived symbols implemented
 
 ## Review routing

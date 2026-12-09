@@ -32,9 +32,17 @@ DeepStream 9.1 sources + portable backends: VA-API/DMABUF, HIP, MIGraphX).
    (generator ≠ reviewer). Style: `just fmt` / `just lint` (additive paths only —
    never NVIDIA trees). See `Justfile`.
 6. **Never:** edit files in `includes/` or the two seam headers; link anything from
-   `docs/audit/CLOSED-SET.md`; modify upstream files without an in-file change
-   notice + `patches/` entry; read/derive anything from EULA binaries
-   (clean-room inputs only: open headers, Apache call sites, public docs).
+   `docs/audit/CLOSED-SET.md` into mainstream; modify upstream files without an
+   in-file change notice + `patches/` entry; read/derive anything from EULA
+   binaries: no disassembly, symbol or export tables, ABI probing, or behaviour
+   adopted because NVIDIA's binary does it (clean-room inputs only: open headers,
+   Apache call sites, public docs).
+   **NVIDIA reference runs are allowed.** On an NVIDIA host, NVIDIA's DeepStream
+   (closed libraries and its container included) may be run as a black box,
+   through documented pipelines and API calls, to measure throughput, latency
+   and resources and to report output differences. Commit only the measurements
+   and their evidence. A difference from NVIDIA's output is reported; it never
+   becomes the expected result of a mainstream test.
 7. **Native dev loop:** `cmake -B build -S src && cmake --build build &&
    ctest --test-dir build --output-on-failure -j1` when `/dev/kfd` exists
    (`just test` does this). Host packages, including `gst-libav` (`avdec_h264`)

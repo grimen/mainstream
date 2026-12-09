@@ -178,6 +178,8 @@ Three rules keep it honest:
    edited. The two new seams ([`nvbufsurface_va.h`, `provider.h`](docs/SPEC.md#2-architecture))
    were frozen before any backend was written.
 2. **No closed code.** Nothing from NVIDIA's EULA binaries is linked, copied or derived.
+   NVIDIA's own DeepStream is only run as a black-box performance reference on NVIDIA
+   hardware ([AGENTS.md](AGENTS.md), rule 6).
    A boundary guard ([`tools/check-link-edges.py`](tools/check-link-edges.py), `just boundary`)
    rejects any link to the [closed set](docs/audit/CLOSED-SET.md), and the [linker oracle](abi) checks exported symbols against ABI goldens.
 3. **Tests come from the contract.** Each test is written from the DeepStream header,
@@ -636,7 +638,8 @@ Contributions are welcome. Before you start:
 - Write tests from the DeepStream contract (header, docs or upstream output), not from
   your implementation.
 - Run `just gates` locally before opening a pull request against `main`.
-- Never use NVIDIA's EULA binaries as a reference.
+- Never derive anything from NVIDIA's EULA binaries. They may only be run as a
+  black-box performance reference on NVIDIA hardware (AGENTS.md, rule 6).
 
 Quality commands are defined in the [Justfile](Justfile): `just fmt`, `just lint`,
 `just test`, `just oracle`, `just boundary`, and `just test-bindings`, or the combined
