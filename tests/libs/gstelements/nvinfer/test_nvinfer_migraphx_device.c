@@ -28,6 +28,9 @@
 #define NVINFER_REPO_ROOT "."
 #endif
 
+uint64_t nvinfer_engine_provider_call_count(void);
+int nvinfer_engine_last_provider_batch(void);
+
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
     do {                                                                                           \
@@ -94,23 +97,26 @@ static void fill_nv12(GstVideoFrame *vf, guint8 Y, guint8 U, guint8 V)
     }
 }
 
-static NvInferEngine *open_tiny(void)
+static NvInferEngine *open_tiny_batch(gboolean output_tensor_meta, guint batch_size)
 {
     char onnx[512];
     NvInferCfg cfg;
     NvInferEngine *eng;
-    snprintf(onnx, sizeof onnx, "%s/tests/models/tiny_add.onnx", NVINFER_REPO_ROOT);
-    CHECK(file_exists(onnx), "tiny_add.onnx in-tree");
+    snprintf(onnx, sizeof onnx, "%s/tests/models/%s", NVINFER_REPO_ROOT,
+             output_tensor_meta ? "tiny_conv.onnx" : "tiny_add.onnx");
+    CHECK(file_exists(onnx), "tiny ONNX model in-tree");
     if (!file_exists(onnx))
         return NULL;
     nvinfer_cfg_init(&cfg);
     g_strlcpy(cfg.onnx_file, onnx, sizeof cfg.onnx_file);
     cfg.network_type = 100;
+    cfg.process_mode = 1;
     cfg.infer_c = 3;
     cfg.infer_h = 8;
     cfg.infer_w = 8;
-    cfg.batch_size = 1;
+    cfg.batch_size = batch_size;
     cfg.net_scale = 1.f;
+    cfg.output_tensor_meta = output_tensor_meta;
     eng = nvinfer_engine_open(&cfg);
     CHECK(eng && nvinfer_engine_ready(eng), "engine ready (not dummy)");
     CHECK(nvinfer_engine_backend(eng) && strcmp(nvinfer_engine_backend(eng), "migraphx") == 0,
@@ -121,6 +127,16 @@ static NvInferEngine *open_tiny(void)
         CHECK(tgt && strcmp(tgt, "gpu") == 0, "migraphx_target=gpu");
     }
     return eng;
+}
+
+static NvInferEngine *open_tiny_with_meta(gboolean output_tensor_meta)
+{
+    return open_tiny_batch(output_tensor_meta, output_tensor_meta ? 2 : 1);
+}
+
+static NvInferEngine *open_tiny(void)
+{
+    return open_tiny_with_meta(FALSE);
 }
 
 /* Counter must be live: host-dst kernel path still D2Hs (legacy unit API). */
@@ -258,6 +274,147 @@ static void test_engine_surface_device_no_d2h(void)
     nvinfer_engine_close(eng);
 }
 
+static NvDsInferTensorMeta *frame_tensor_meta(NvDsFrameMeta *frame)
+{
+    for (NvDsUserMetaList *l = frame ? frame->frame_user_meta_list : NULL; l; l = l->next) {
+        NvDsUserMeta *user = l->data;
+        if (user && user->base_meta.meta_type == NVDSINFER_TENSOR_OUTPUT_META)
+            return user->user_meta_data;
+    }
+    return NULL;
+}
+
+static gboolean check_primary_batch(NvInferEngine *eng, NvDsBatchMeta *batch, NvBufSurface *surf)
+{
+    gboolean ok = nvinfer_engine_infer_primary_batch(eng, batch, surf);
+    if (!ok)
+        fprintf(stderr, "batch failure stage: %s\n", nvinfer_engine_fail_reason(eng));
+    return ok;
+}
+
+static void test_primary_batch_single_provider_run(void)
+{
+    NvBufSurfaceCreateParams params = {0};
+    NvBufSurface *surf = NULL;
+    NvInferEngine *eng = NULL;
+    params.width = 32;
+    params.height = 32;
+    params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_CUDA_DEVICE;
+    CHECK(NvBufSurfaceCreate(&surf, 2, &params) == 0 && surf, "create two-frame device batch");
+    if (!surf) {
+        nvinfer_engine_close(eng);
+        return;
+    }
+    eng = open_tiny_with_meta(TRUE);
+    if (!eng) {
+        NvBufSurfaceDestroy(surf);
+        return;
+    }
+    surf->numFilled = 2;
+    for (guint i = 0; i < 2; i++) {
+        CHECK(NvBufSurfaceMemSet(surf, i, 0, 10 + 10 * i) == 0, "initialize batch luma");
+        CHECK(NvBufSurfaceMemSet(surf, i, 1, 128) == 0, "initialize batch chroma");
+    }
+    NvDsBatchMeta *batch = nvds_create_batch_meta(2);
+    for (guint i = 0; i < 2; i++) {
+        NvDsFrameMeta *fm = nvds_acquire_frame_meta_from_pool(batch);
+        fm->batch_id = i;
+        fm->source_frame_width = 32;
+        fm->source_frame_height = 32;
+        nvds_add_frame_meta_to_batch(batch, fm);
+    }
+    float expected[2] = {0.f, 0.f};
+    NvInferEngine *reference = open_tiny_batch(TRUE, 1);
+    CHECK(reference != NULL, "independent batch-one reference engine");
+    for (guint i = 0; reference && i < 2; i++) {
+        NvDsBatchMeta *single = nvds_create_batch_meta(1);
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(single);
+        frame->batch_id = i;
+        frame->source_frame_width = 32;
+        frame->source_frame_height = 32;
+        nvds_add_frame_meta_to_batch(single, frame);
+        nvinfer_engine_bind_surface(reference, surf, i);
+        CHECK(nvinfer_engine_infer_frame(reference, NULL, frame, single) == TRUE,
+              "independent single-frame inference");
+        nvinfer_engine_bind_surface(reference, NULL, 0);
+        NvDsInferTensorMeta *tensor = frame_tensor_meta(frame);
+        CHECK(tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0],
+              "independent single-frame output");
+        if (tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0])
+            expected[i] = ((float *)tensor->out_buf_ptrs_host[0])[0];
+        nvds_destroy_batch_meta(single);
+    }
+
+    nvinfer_engine_close(reference);
+    uint64_t calls = nvinfer_engine_provider_call_count();
+    CHECK(check_primary_batch(eng, batch, surf) == TRUE,
+          "primary device batch inference");
+    CHECK(nvinfer_engine_provider_call_count() == calls + 1,
+          "two eligible frames cause one provider call");
+    CHECK(nvinfer_engine_last_provider_batch() == 2, "provider receives actual batch two");
+    float *values[2] = {NULL, NULL};
+    for (NvDsFrameMetaList *l = batch->frame_meta_list; l; l = l->next) {
+        NvDsFrameMeta *fm = l->data;
+        NvDsInferTensorMeta *tensor = frame_tensor_meta(fm);
+        CHECK(tensor != NULL, "per-sample output tensor metadata");
+        if (tensor && tensor->num_output_layers > 0) {
+            values[fm->batch_id] = tensor->out_buf_ptrs_host[0];
+            CHECK(values[fm->batch_id] != NULL, "host output copy for sample");
+            NvDsInferLayerInfo *layer = &tensor->output_layers_info[0];
+            CHECK(layer->inferDims.numDims == 3 && layer->inferDims.d[0] == 4 &&
+                      layer->inferDims.d[1] == 8 && layer->inferDims.d[2] == 8,
+                  "per-sample metadata drops the batch dimension");
+        }
+    }
+    if (values[0] && values[1]) {
+        CHECK(isfinite(values[0][0]) && isfinite(values[1][0]), "finite per-sample outputs");
+        CHECK(fabsf(values[0][0] - expected[0]) <= 1e-5f &&
+                  fabsf(values[1][0] - expected[1]) <= 1e-5f,
+              "batched outputs match independent single-frame results");
+    }
+    nvds_destroy_batch_meta(batch);
+
+    batch = nvds_create_batch_meta(2);
+    for (guint i = 0; i < 2; i++) {
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+        frame->batch_id = 1 - i;
+        frame->source_frame_width = 32;
+        frame->source_frame_height = 32;
+        nvds_add_frame_meta_to_batch(batch, frame);
+    }
+    CHECK(check_primary_batch(eng, batch, surf) == TRUE, "reversed frame-list inference");
+    CHECK(nvinfer_engine_provider_call_count() == calls + 2,
+          "reversed frame list executes once");
+    for (NvDsFrameMetaList *l = batch->frame_meta_list; l; l = l->next) {
+        NvDsFrameMeta *frame = l->data;
+        NvDsInferTensorMeta *tensor = frame_tensor_meta(frame);
+        CHECK(tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0],
+              "reversed frame output copy");
+        if (tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0])
+            CHECK(fabsf(((float *)tensor->out_buf_ptrs_host[0])[0] - expected[frame->batch_id]) <=
+                      1e-5f,
+                  "reversed frame list preserves tensor-slot mapping");
+    }
+    nvds_destroy_batch_meta(batch);
+
+    batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *fm = nvds_acquire_frame_meta_from_pool(batch);
+    fm->batch_id = 0;
+    fm->source_frame_width = 32;
+    fm->source_frame_height = 32;
+    nvds_add_frame_meta_to_batch(batch, fm);
+    CHECK(check_primary_batch(eng, batch, surf) == TRUE,
+          "partial batch inference");
+    CHECK(nvinfer_engine_provider_call_count() == calls + 3,
+          "partial batch executes once");
+    CHECK(nvinfer_engine_last_provider_batch() == 1, "provider receives actual partial batch");
+    nvds_destroy_batch_meta(batch);
+    NvBufSurfaceDestroy(surf);
+    nvinfer_engine_close(eng);
+}
+
 /* Host tensors still compile/run (offload_copy=1 fallback) via public provider.h. */
 static void test_provider_host_fallback(const char *onnx)
 {
@@ -306,13 +463,13 @@ static void test_provider_device_fixed_batch(const char *onnx)
     ProviderTensor *outputs = NULL;
     int32_t n_out = 0;
     int64_t shape[4] = {1, 3, 8, 8};
-    float a[192], b[192], result[384];
+    float a[384], b[384], result[384];
     void *da = NULL, *db = NULL;
     if (!hip_malloc || !hip_free || !hip_copy) {
         CHECK(0, "HIP runtime functions for device tensor test");
         goto done;
     }
-    for (size_t i = 0; i < 192; i++) {
+    for (size_t i = 0; i < 384; i++) {
         a[i] = 1.f;
         b[i] = 2.f;
     }
@@ -361,6 +518,22 @@ static void test_provider_device_fixed_batch(const char *onnx)
             }
         }
     }
+
+    int64_t full_shape[4] = {2, 3, 8, 8};
+    inputs[0].shape = full_shape;
+    inputs[1].shape = full_shape;
+    CHECK(provider_run(ctx, prog, inputs, 2, &outputs, &n_out) == NV_PROV_OK,
+          "provider full-batch Add run");
+    if (outputs && n_out > 0 && outputs[0].ptr && outputs[0].device) {
+        CHECK(hip_copy(result, outputs[0].ptr, sizeof result, 2) == 0,
+              "copy full-batch Add output");
+        for (size_t i = 0; i < 384; i++) {
+            if (result[i] != 3.f) {
+                CHECK(0, "full-batch Add output value");
+                break;
+            }
+        }
+    }
 done:
     if (outputs && ctx)
         (void)provider_outputs_release(ctx, outputs);
@@ -399,6 +572,7 @@ int main(int argc, char **argv)
     test_provider_device_fixed_batch(tiny);
     test_engine_nv12_device_no_d2h();
     test_engine_surface_device_no_d2h();
+    test_primary_batch_single_provider_run();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

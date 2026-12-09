@@ -920,6 +920,15 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
         return GST_FLOW_OK;
     }
 
+    if (!host_mapped && !self->async_worker &&
+        nvinfer_engine_primary_batch_supported(self->engine, surf)) {
+        if (nvinfer_engine_infer_primary_batch(self->engine, batch, surf)) {
+            nvinfer_engine_bind_surface(self->engine, NULL, 0);
+            return GST_FLOW_OK;
+        }
+        GST_WARNING_OBJECT(self, "batched primary inference unavailable; using per-frame fallback");
+    }
+
     for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
         NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
         GstVideoFrame *vfptr = host_mapped ? &vf : NULL;

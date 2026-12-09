@@ -51,6 +51,13 @@ gboolean nvinfer_tensor_meta_fill(const NvInferCfg *cfg, NvInferTensorPool *pool
 gboolean nvinfer_engine_infer_frame(NvInferEngine *e, GstVideoFrame *vf, NvDsFrameMeta *frame,
                                     NvDsBatchMeta *batch);
 
+/* Device-resident primary batches: one provider execution per eligible chunk. */
+gboolean nvinfer_engine_primary_batch_supported(NvInferEngine *e, NvBufSurface *surf);
+gboolean nvinfer_engine_infer_primary_batch(NvInferEngine *e, NvDsBatchMeta *batch,
+                                            NvBufSurface *surf);
+uint64_t nvinfer_engine_provider_call_count(void);
+int nvinfer_engine_last_provider_batch(void);
+
 /* Secondary: crop obj->rect_params and resize to infer-dims. Classifiers
  * attach NvDsClassifierMeta/LabelInfo; detectors attach child objects in
  * frame coordinates with parent set to the source object. */

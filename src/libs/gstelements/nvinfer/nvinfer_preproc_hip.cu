@@ -190,7 +190,7 @@ extern "C" int nvinfer_preproc_hip_available(void)
     return 1;
 }
 
-extern "C" int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job)
+static int preproc_nv12_hip_ex(const NvInferPreprocHipJob *job, int synchronize)
 {
     int n = 0;
     if (!job || !job->y || !job->dst || job->src_format < 0 || job->src_format > 1)
@@ -204,6 +204,9 @@ extern "C" int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job)
     if (job->y_pitch <= 0)
         return -1;
     if (hipGetDeviceCount(&n) != hipSuccess || n <= 0)
+        return -1;
+    (void)hipGetLastError();
+    if (!synchronize && (!job->src_device || !job->dst_device))
         return -1;
 
     int roi_x = job->roi_x;
@@ -299,7 +302,7 @@ extern "C" int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job)
                            job->off[1], job->off[2], job->bgr, job->gray, job->nhwc,
                            job->src_format, job->filter);
     }
-    if (hipDeviceSynchronize() != hipSuccess)
+    if (synchronize && hipDeviceSynchronize() != hipSuccess)
         goto fail;
     if (!job->dst_device) {
         if (hipMemcpy(job->dst, dd, dst_bytes, hipMemcpyDeviceToHost) != hipSuccess)
@@ -323,6 +326,21 @@ fail:
     if (own_dst && dd)
         (void)hipFree(dd);
     return -1;
+}
+
+extern "C" int nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *job)
+{
+    return preproc_nv12_hip_ex(job, 1);
+}
+
+extern "C" int nvinfer_preproc_nv12_hip_async(const NvInferPreprocHipJob *job)
+{
+    return preproc_nv12_hip_ex(job, 0);
+}
+
+extern "C" int nvinfer_preproc_hip_synchronize(void)
+{
+    return hipDeviceSynchronize() == hipSuccess ? 0 : -1;
 }
 
 __global__ void subtract_mean_kernel(float *dst, const float *mean, int C, int H, int W, int nhwc)
