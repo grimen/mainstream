@@ -66,7 +66,7 @@
   "src/libs/roi_gather": 82.9,
   "src/libs/surface": 53.53,
   "src/libs/surftransform": 73.96,
-  "src/libs/tracker": 57.03,
+  "src/libs/tracker": 84.02,
   "src/libs/yml_parser": 72.37,
   "src/service-maker": 84.66
  }

@@ -17,9 +17,12 @@
 #include "nvll_osd_struct.h"
 
 #include <dlfcn.h>
+#include <unistd.h>
+
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -523,6 +526,251 @@ static void out_of_frame_mask_uses_box_fallback()
     NvMOT_DeInit(ctx);
 }
 
+static std::string write_cfg(const std::string &text)
+{
+    char path[] = "/tmp/masktracker_cfg_XXXXXX";
+    int fd = mkstemp(path);
+    if (fd < 0)
+        return "";
+    CHECK(write(fd, text.data(), text.size()) == (ssize_t)text.size(), "write config");
+    close(fd);
+    return path;
+}
+
+static NvMOTStatus init_file(const std::string &path, NvMOTContextHandle *ctx,
+                             NvMOTConfigResponse *resp)
+{
+    NvMOTConfig cfg{};
+    cfg.computeConfig = NVMOTCOMP_CPU;
+    cfg.customConfigFilePath = const_cast<char *>(path.c_str());
+    cfg.customConfigFilePathSize = (uint16_t)(path.size() + 1);
+    *ctx = nullptr;
+    return NvMOT_Init(&cfg, ctx, resp);
+}
+
+/* ll-config-file YAML: section headings (also with trailing blanks or CRLF
+ * line ends) are accepted; malformed files are rejected at Init with an
+ * Invalid custom-config status. */
+static void yaml_config_files()
+{
+    const std::string body = "%YAML:1.0\n"
+                             "BaseConfig:   \n"
+                             "  minDetectorConfidence: 0.5\n"
+                             "TargetManagement:\n"
+                             "  maxShadowTrackingAge: 1\n"
+                             "  probationAge: 1\n"
+                             "  maxTargetsPerStream: 150\n"
+                             "DataAssociator:\n"
+                             "  matchingThreshold: 0.3\n"
+                             "  minMatchingScore4Iou: 0.1\n"
+                             "  checkClassMatch: 1\n"
+                             "Segmenter:\n"
+                             "  segmenterType: 0\n";
+    std::string crlf;
+    for (char ch : body)
+        crlf += ch == '\n' ? std::string("\r\n") : std::string(1, ch);
+    for (const std::string &text : {body, crlf}) {
+        std::string path = write_cfg(text);
+        NvMOTContextHandle ctx = nullptr;
+        NvMOTConfigResponse resp{};
+        CHECK(init_file(path, &ctx, &resp) == NvMOTStatus_OK && ctx, "YAML config accepted");
+        unlink(path.c_str());
+        if (!ctx)
+            continue;
+        Batch b;
+        b.alloc(1);
+        DetFrame g;
+        g.set(1, 1, {{0, {10.f, 10.f, 20.f, 20.f}, 0.3f}});
+        NvMOTProcessParams p{1, &g.f};
+        NvMOT_Process(ctx, &p, &b.b);
+        CHECK(b.lists[0].numFilled == 0, "minDetectorConfidence 0.5 drops a 0.3 detection");
+        g.set(1, 2, {{0, {10.f, 10.f, 20.f, 20.f}, 0.9f}});
+        p.frameList = &g.f;
+        NvMOT_Process(ctx, &p, &b.b);
+        CHECK(b.lists[0].numFilled == 1, "confident detection tracked");
+        int reported = 0;
+        for (int fn = 3; fn <= 5; fn++) {
+            g.set(1, (NvMOTFrameNum)fn, {});
+            p.frameList = &g.f;
+            NvMOT_Process(ctx, &p, &b.b);
+            reported += (int)b.lists[0].numFilled;
+        }
+        CHECK(reported == 1, "maxShadowTrackingAge 1: one shadow frame, then terminated");
+        NvMOT_DeInit(ctx);
+    }
+
+    const char *bad[] = {"Tracker:\n  probationAge: 1\n", "maxShadowTrackingAge: nan\n",
+                         "DataAssociator:\n  matchingThreshold: \r\n"};
+    for (const char *text : bad) {
+        std::string path = write_cfg(text);
+        NvMOTContextHandle ctx = nullptr;
+        NvMOTConfigResponse resp{};
+        CHECK(init_file(path, &ctx, &resp) == NvMOTStatus_Error, "malformed config fails Init");
+        CHECK(resp.customConfigStatus == NvMOTConfigStatus_Invalid &&
+                  resp.summaryStatus == NvMOTConfigStatus_Invalid,
+              "malformed config reports Invalid");
+        unlink(path.c_str());
+    }
+    NvMOTContextHandle ctx = nullptr;
+    NvMOTConfigResponse resp{};
+    CHECK(init_file("/nonexistent/masktracker.yml", &ctx, &resp) == NvMOTStatus_Error,
+          "missing config file fails Init");
+}
+
+/* Lifecycle and association edges through NvMOT_Process. */
+static void association_edges()
+{
+    NvMOTContextHandle ctx = cpu_init();
+    Batch b;
+    b.alloc(1);
+    TaggedMask left, right;
+    left.pattern(8, 8, 1);
+    right.pattern(8, 8, 0);
+    const NvMOTRect r{20.f, 10.f, 40.f, 40.f};
+
+    /* checkClassMatch 1: a class-1 detection with the same mask never takes
+     * the class-0 id, with or without masks. */
+    NvMOT_UpdateParams(ctx, "minIouDiff4NewTarget=1\n");
+    DetFrame g;
+    g.set(1, 1, {{0, r, 0.9f}});
+    g.dets[0].pPreservedData = &left.view;
+    NvMOTProcessParams p{1, &g.f};
+    NvMOT_Process(ctx, &p, &b.b);
+    uint64_t id = id_of(b.lists[0], &g.dets[0]);
+    g.set(1, 2, {{1, r, 0.9f}});
+    g.dets[0].pPreservedData = &left.view;
+    p.frameList = &g.f;
+    NvMOT_Process(ctx, &p, &b.b);
+    uint64_t other = id_of(b.lists[0], &g.dets[0]);
+    CHECK(other != 0 && other != id, "mask path: another class never takes the id");
+    g.set(1, 3, {{2, r, 0.9f}});
+    p.frameList = &g.f;
+    NvMOT_Process(ctx, &p, &b.b);
+    uint64_t third = id_of(b.lists[0], &g.dets[0]);
+    CHECK(third != 0 && third != id && third != other, "box path: another class is a new target");
+
+    /* reset clears the stream. */
+    g.set(1, 4, {{0, r, 0.9f}});
+    g.f.reset = true;
+    p.frameList = &g.f;
+    CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK && b.lists[0].numFilled == 0,
+          "reset empties the output");
+    NvMOT_DeInit(ctx);
+
+    /* With masks on the track but not on a far detection, box IoU below the
+     * threshold never associates. A new detection overlapping a target by
+     * more than minIouDiff4NewTarget does not start a target. */
+    ctx = cpu_init();
+    g.set(1, 1, {{0, r, 0.9f}});
+    g.dets[0].pPreservedData = &left.view;
+    p.frameList = &g.f;
+    NvMOT_Process(ctx, &p, &b.b);
+    id = id_of(b.lists[0], &g.dets[0]);
+    g.set(1, 2, {{0, {200.f, 10.f, 40.f, 40.f}, 0.9f}, {0, {22.f, 10.f, 40.f, 40.f}, 0.9f}});
+    g.dets[1].pPreservedData = &right.view;
+    p.frameList = &g.f;
+    NvMOT_Process(ctx, &p, &b.b);
+    uint64_t far = id_of(b.lists[0], &g.dets[0]);
+    CHECK(far != 0 && far != id, "far maskless detection is a new target");
+    CHECK(id_of(b.lists[0], &g.dets[1]) == 0,
+          "overlapping detection with another mask starts no target (minIouDiff4NewTarget)");
+    NvMOT_DeInit(ctx);
+
+    NvMOTConfig cfg{};
+    cfg.computeConfig = 0;
+    NvMOTConfigResponse resp{};
+    CHECK(NvMOT_Init(&cfg, &ctx, &resp) == NvMOTStatus_OK, "init without compute target");
+    CHECK(resp.computeStatus == NvMOTConfigStatus_Unsupported, "no compute target unsupported");
+    NvMOTTrackerMiscData misc;
+    CHECK(NvMOT_RetrieveMiscData(ctx, &p, &misc) == NvMOTStatus_OK, "misc ok");
+    CHECK(NvMOT_Process(ctx, nullptr, &b.b) == NvMOTStatus_Error, "process null");
+    CHECK(NvMOT_Query(0, nullptr, nullptr) == NvMOTStatus_Error, "query null");
+    CHECK(NvMOT_RemoveStreams(nullptr, 1) == NvMOTStatus_Error, "remove null ctx");
+    CHECK(NvMOT_UpdateParams(nullptr, "") == NvMOTStatus_Error, "update null ctx");
+    NvMOT_DeInit(ctx);
+}
+
+/* mask.h sources: NvMOTMask, NvDsObjectMeta user segmentation meta, tagged
+ * class maps; empty or null inputs give no mask. */
+static void more_mask_sources()
+{
+    std::vector<float> px(64, 0.f);
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 4; x++)
+            px[(size_t)y * 8 + (size_t)x] = 0.9f;
+    NvMOTMask mot{};
+    mot.data = px.data();
+    mot.width = mot.height = 8;
+    mot.allocatedSize = 64;
+    NvMOTObjToTrack det{};
+    det.pPreservedData = &mot;
+    MaskSrc src{};
+    CHECK(masktracker_extract(&det, &src) && src.valid, "NvMOTMask accepted");
+    float feat[MASKTRACKER_FEAT * MASKTRACKER_FEAT];
+    NvMOTRect box{0.f, 0.f, 8.f, 8.f};
+    masktracker_to_feat(&src, &box, 8, 8, feat);
+    float sum = 0.f;
+    for (float v : feat)
+        sum += v;
+    CHECK(sum == MASKTRACKER_FEAT * MASKTRACKER_FEAT / 2, "NvMOTMask left half");
+    mot.allocatedSize = 63;
+    CHECK(!masktracker_extract(&det, &src), "undersized NvMOTMask rejected");
+    CHECK(!masktracker_extract(&det, nullptr), "null output rejected");
+    CHECK(!masktracker_extract(nullptr, &src), "null detection rejected");
+    masktracker_to_feat(&src, &box, 8, 8, nullptr);
+
+    /* NvDsObjectMeta without mask_params: NVDSINFER_SEGMENTATION_META user
+     * meta supplies the mask; other user meta and malformed segmentation
+     * meta are skipped. */
+    std::vector<int> map(64, 0);
+    for (int y = 0; y < 8; y++)
+        for (int x = 4; x < 8; x++)
+            map[(size_t)y * 8 + (size_t)x] = 3;
+    MaskTrackerSegMeta seg{};
+    seg.classes = 4;
+    seg.width = seg.height = 8;
+    seg.class_map = map.data();
+    MaskTrackerSegMeta broken{};
+    NvDsUserMeta um_other{}, um_broken{}, um_seg{};
+    um_other.base_meta.meta_type = NVDS_USER_META;
+    um_broken.base_meta.meta_type = NVDSINFER_SEGMENTATION_META;
+    um_broken.user_meta_data = &broken;
+    um_seg.base_meta.meta_type = NVDSINFER_SEGMENTATION_META;
+    um_seg.user_meta_data = &seg;
+    GList l3{&um_seg, nullptr, nullptr};
+    GList l2{&um_broken, &l3, nullptr};
+    GList l1{&um_other, &l2, nullptr};
+    GList l0{nullptr, &l1, nullptr};
+    NvDsObjectMeta om{};
+    om.base_meta.meta_type = NVDS_OBJ_META;
+    om.obj_user_meta_list = &l0;
+    det.pPreservedData = &om;
+    det.classId = 3;
+    CHECK(masktracker_extract(&det, &src) && src.valid, "object segmentation meta accepted");
+    masktracker_to_feat(&src, &box, 8, 8, feat);
+    CHECK(feat[0] == 0.f && feat[MASKTRACKER_FEAT - 1] == 1.f, "class 3 is the right half");
+    det.classId = 7;
+    CHECK(!masktracker_extract(&det, &src), "class outside the segmentation classes: no mask");
+
+    /* Tagged integer class map. */
+    MaskTrackerMask tag{};
+    tag.magic = MASKTRACKER_MASK_MAGIC;
+    tag.class_map = map.data();
+    tag.width = tag.height = 8;
+    tag.size_bytes = 64 * sizeof(int);
+    det.pPreservedData = &tag;
+    det.classId = 3;
+    CHECK(masktracker_extract(&det, &src) && src.valid, "tagged class map accepted");
+    masktracker_to_feat(&src, &box, 8, 8, feat);
+    CHECK(feat[0] == 0.f && feat[MASKTRACKER_FEAT - 1] == 1.f, "tagged class map selects class");
+    tag.size_bytes = 63 * sizeof(int);
+    CHECK(!masktracker_extract(&det, &src), "truncated class map rejected");
+
+    float empty[4] = {0.f, 0.f, 0.f, 0.f};
+    CHECK(masktracker_iou(empty, empty, 4) == 0.f, "two empty masks have IoU 0");
+    CHECK(masktracker_iou(nullptr, empty, 4) == 0.f, "null mask IoU 0");
+}
+
 int main()
 {
     segmentation_class_planes();
@@ -530,6 +778,9 @@ int main()
     invalid_config_rejected();
     streams_caps_and_missing_mask();
     out_of_frame_mask_uses_box_fallback();
+    yaml_config_files();
+    association_edges();
+    more_mask_sources();
     NvMOTQuery q;
     CHECK(NvMOT_Query(0, nullptr, &q) == NvMOTStatus_OK, "query ok");
     CHECK(q.computeConfig & NVMOTCOMP_CPU, "CPU advertised");

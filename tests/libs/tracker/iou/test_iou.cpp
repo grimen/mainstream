@@ -4,6 +4,7 @@
 #include "nvdstracker.h"
 #include <cstdio>
 #include <cstring>
+#include <unistd.h>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -77,6 +78,106 @@ static NvMOTContextHandle cpu_init(void)
     CHECK(resp.summaryStatus == NvMOTConfigStatus_OK, "cpu config accepted");
     CHECK(ctx != nullptr, "context");
     return ctx;
+}
+
+static uint32_t run1(NvMOTContextHandle ctx, Batch *b, DetFrame *g)
+{
+    NvMOTProcessParams p{1, &g->f};
+    CHECK(NvMOT_Process(ctx, &p, &b->b) == NvMOTStatus_OK, "process");
+    return b->lists[0].numFilled;
+}
+
+/* YAML ll-config-file: probationAge 3 keeps a new target tentative (not
+ * reported) until its third associated frame; a tentative target that
+ * misses a frame is dropped. maxShadowTrackingAge 1 terminates a confirmed
+ * target after its second unseen frame. */
+static void yaml_config_probation_and_shadow()
+{
+    char path[] = "/tmp/nvmot_iou_XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0, "mkstemp");
+    const char *text = "%YAML:1.0\nBaseConfig:\n  minDetectorConfidence: 0\n"
+                       "TargetManagement:\n  probationAge: 3\n  maxShadowTrackingAge: 1\n"
+                       "DataAssociator:\n  minMatchingScore4Iou: 0.5\n";
+    CHECK(write(fd, text, strlen(text)) == (ssize_t)strlen(text), "write config");
+    close(fd);
+    NvMOTConfig cfg{};
+    cfg.computeConfig = NVMOTCOMP_CPU;
+    cfg.customConfigFilePath = path;
+    cfg.customConfigFilePathSize = (uint16_t)(strlen(path) + 1);
+    NvMOTContextHandle ctx = nullptr;
+    NvMOTConfigResponse resp{};
+    CHECK(NvMOT_Init(&cfg, &ctx, &resp) == NvMOTStatus_OK, "init with YAML");
+    unlink(path);
+    Batch b;
+    b.alloc(1);
+    DetFrame g;
+    const NvMOTRect r{100, 100, 50, 60};
+    g.set(1, 1, {{0, r, 0.9f}});
+    CHECK(run1(ctx, &b, &g) == 0, "probation frame 1 not reported");
+    g.set(1, 2, {{0, r, 0.9f}});
+    CHECK(run1(ctx, &b, &g) == 0, "probation frame 2 not reported");
+    g.set(1, 3, {{0, r, 0.9f}});
+    CHECK(run1(ctx, &b, &g) == 1, "confirmed on frame 3");
+    uint64_t id = b.lists[0].list[0].trackingId;
+    g.set(1, 4, {});
+    CHECK(run1(ctx, &b, &g) == 1 && b.lists[0].list[0].trackingId == id, "one unseen frame");
+    g.set(1, 5, {});
+    CHECK(run1(ctx, &b, &g) == 0, "terminated after maxShadowTrackingAge 1");
+
+    g.set(1, 6, {{0, {300, 100, 50, 60}, 0.9f}});
+    run1(ctx, &b, &g);
+    g.set(1, 7, {});
+    run1(ctx, &b, &g);
+    for (int fn = 8; fn <= 10; fn++) {
+        g.set(1, (NvMOTFrameNum)fn, {{0, {300, 100, 50, 60}, 0.9f}});
+        run1(ctx, &b, &g);
+    }
+    CHECK(b.lists[0].numFilled == 1 && b.lists[0].list[0].age == 3,
+          "tentative target that missed a frame restarts its probation");
+    NvMOT_DeInit(ctx);
+}
+
+/* Two identical detections compete for one target: exactly one keeps the id.
+ * Detections with doTracking false are neither matched nor started. */
+static void duplicates_and_skipped_detections()
+{
+    NvMOTContextHandle ctx = cpu_init();
+    Batch b;
+    b.alloc(1);
+    DetFrame g;
+    const NvMOTRect r{100, 100, 50, 60};
+    g.set(1, 1, {{0, r, 0.9f}});
+    run1(ctx, &b, &g);
+    uint64_t id = b.lists[0].list[0].trackingId;
+    g.set(1, 2, {{0, r, 0.9f}, {0, r, 0.8f}});
+    CHECK(run1(ctx, &b, &g) == 2, "duplicate starts a second target");
+    uint64_t a = 0, c = 0;
+    for (uint32_t i = 0; i < b.lists[0].numFilled; i++) {
+        if (b.lists[0].list[i].associatedObjectIn == &g.dets[0])
+            a = b.lists[0].list[i].trackingId;
+        if (b.lists[0].list[i].associatedObjectIn == &g.dets[1])
+            c = b.lists[0].list[i].trackingId;
+    }
+    CHECK((a == id) != (c == id) && a && c, "exactly one duplicate keeps the id");
+    g.set(1, 3, {{0, r, 0.9f}, {0, {300, 300, 20, 20}, 0.9f}});
+    g.dets[0].doTracking = false;
+    g.dets[1].doTracking = false;
+    run1(ctx, &b, &g);
+    bool none = true;
+    for (uint32_t i = 0; i < b.lists[0].numFilled; i++)
+        none = none && b.lists[0].list[i].associatedObjectIn == nullptr;
+    CHECK(none, "doTracking false detections are not associated");
+    CHECK(b.lists[0].numFilled == 2, "no target started from doTracking false");
+
+    NvMOTTrackerMiscData misc;
+    NvMOTProcessParams pp{0, nullptr};
+    CHECK(NvMOT_RetrieveMiscData(ctx, &pp, &misc) == NvMOTStatus_OK, "misc ok");
+    CHECK(NvMOT_Process(nullptr, &pp, &b.b) == NvMOTStatus_Error, "process null ctx");
+    CHECK(NvMOT_RemoveStreams(nullptr, 1) == NvMOTStatus_Error, "remove null ctx");
+    CHECK(NvMOT_UpdateParams(nullptr, "") == NvMOTStatus_Error, "update null ctx");
+    CHECK(NvMOT_Query(0, nullptr, nullptr) == NvMOTStatus_Error, "query null");
+    NvMOT_DeInit(ctx);
 }
 
 int main()
@@ -291,6 +392,8 @@ int main()
     }
 #endif
 
+    yaml_config_probation_and_shadow();
+    duplicates_and_skipped_detections();
     if (g_fail) {
         fprintf(stderr, "\n%d FAILURES\n", g_fail);
         return 1;

@@ -128,6 +128,16 @@ void trim(char *s)
         memmove(s, p, strlen(p) + 1);
 }
 
+bool known_heading(const char *line)
+{
+    std::string heading(line);
+    while (!heading.empty() &&
+           (heading.back() == ' ' || heading.back() == '\t' || heading.back() == '\r'))
+        heading.pop_back();
+    return heading == "BaseConfig:" || heading == "TargetManagement:" ||
+           heading == "DataAssociator:" || heading == "Segmenter:";
+}
+
 bool parseLine(Ctx *c, const char *line)
 {
     while (*line == ' ' || *line == '\t')
@@ -135,17 +145,12 @@ bool parseLine(Ctx *c, const char *line)
     if (!*line || *line == '#' || *line == '%')
         return true;
     char key[128], rest[512];
-    if (sscanf(line, " %127[^:= \t]%*[: = \t]%511[^\n#]", key, rest) != 2) {
-        std::string heading(line);
-        while (!heading.empty() &&
-               (heading.back() == ' ' || heading.back() == '\t' || heading.back() == '\r'))
-            heading.pop_back();
-        return heading == "BaseConfig:" || heading == "TargetManagement:" ||
-               heading == "DataAssociator:" || heading == "Segmenter:";
-    }
+    if (sscanf(line, " %127[^:= \t]%*[: = \t]%511[^\n#]", key, rest) != 2)
+        return known_heading(line);
     trim(rest);
+    /* mainstream change: a CRLF heading leaves only "\r" after the colon. */
     if (!rest[0])
-        return false;
+        return known_heading(line);
     char *end = nullptr;
     errno = 0;
     float v = strtof(rest, &end);

@@ -3,6 +3,7 @@
 // NvMOT ByteTrack (packet A11). Two-stage high/low-confidence association.
 // Config: track_high_thresh (0.6), track_low_thresh (0.1), match_thresh (0.8),
 //         buffer_size (30), min_box_area (10), probationAge (1).
+// Lines are YAML "key: value" (ll-config-file) or "key=value".
 #include "../mot_common.h"
 #include <cstdio>
 #include <string>
@@ -61,7 +62,7 @@ void parseFile(Ctx *c, const char *path)
     char line[512], key[128];
     float v;
     while (fgets(line, sizeof line, f))
-        if (sscanf(line, " %127[^= \t] = %f", key, &v) == 2)
+        if (sscanf(line, " %127[^:= \t]%*[: = \t]%f", key, &v) == 2)
             parseKV(c, key, v);
     fclose(f);
 }
@@ -270,7 +271,7 @@ NvMOTStatus NvMOT_UpdateParams(NvMOTContextHandle h, const std::string &configSt
         std::string line =
             configStr.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
         pos = eol == std::string::npos ? configStr.size() : eol + 1;
-        if (sscanf(line.c_str(), " %127[^= \t] = %f", key, &v) == 2)
+        if (sscanf(line.c_str(), " %127[^:= \t]%*[: = \t]%f", key, &v) == 2)
             parseKV(c, key, v);
     }
     return NvMOTStatus_OK;

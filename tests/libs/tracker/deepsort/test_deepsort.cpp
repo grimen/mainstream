@@ -11,12 +11,16 @@
 #include "nvdstracker.h"
 #include "reid_migraphx.h"
 #include "provider.h"
+#include "reid_crop.h"
 
 #include <dlfcn.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <tuple>
 #include <vector>
 
@@ -499,6 +503,320 @@ static void isolation_and_config_case()
     NvMOT_DeInit(ctx);
 }
 
+/* NvDeepSORT ll-config-file: YAML keys and list values load at Init; a
+ * missing or malformed file fails Init with an Invalid custom-config status. */
+static void config_file_case()
+{
+    char path[] = "/tmp/deepsort_cfg_XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0, "mkstemp");
+    const char *text = "%YAML:1.0\n"
+                       "BaseConfig:\n"
+                       "  minDetectorConfidence: 0.5\n"
+                       "TargetManagement:\n"
+                       "  maxTargetsPerStream: 150\n"
+                       "  minIouDiff4NewTarget: 0.5\n"
+                       "  probationAge: 1\n"
+                       "  maxShadowTrackingAge: 1\n"
+                       "DataAssociator:\n"
+                       "  minMatchingScore4Overall: 0.0\n"
+                       "  minMatchingScore4Iou: 0.3\n"
+                       "  matchingScoreWeight4SizeSimilarity: 0.1\n"
+                       "  thresholdMahalanobis: 9.4877\n"
+                       "ReID:\n"
+                       "  reidFeatureSize: 8\n"
+                       "  reidHistorySize: 50\n"
+                       "  inferDims: [3, 256, 128]\n"
+                       "  netScaleFactor: 1.0\n"
+                       "  offsets: [0.0, 0.0, 0.0]\n";
+    CHECK(write(fd, text, strlen(text)) == (ssize_t)strlen(text), "write config");
+    close(fd);
+    NvMOTContextHandle ctx = cpu_init(path);
+    unlink(path);
+    if (ctx) {
+        Batch b;
+        b.alloc(1);
+        const NvMOTRect box{20.f, 10.f, 40.f, 40.f};
+        DetFrame g;
+        g.set(1, 1, {{0, box, 0.3f}});
+        NvMOTProcessParams p{1, &g.f};
+        NvMOT_Process(ctx, &p, &b.b);
+        CHECK(b.lists[0].numFilled == 0, "minDetectorConfidence 0.5 drops a 0.3 detection");
+        g.set(1, 2, {{0, box, 0.9f}});
+        NvMOT_Process(ctx, &p, &b.b);
+        CHECK(b.lists[0].numFilled == 1, "confident detection tracked");
+        int reported = 0;
+        for (int fn = 3; fn <= 5; fn++) {
+            g.set(1, (NvMOTFrameNum)fn, {});
+            NvMOT_Process(ctx, &p, &b.b);
+            reported += (int)b.lists[0].numFilled;
+        }
+        CHECK(reported == 1, "maxShadowTrackingAge 1: one shadow frame, then terminated");
+        g.set(1, 6, {{0, box, 0.9f}});
+        g.f.reset = true;
+        NvMOT_Process(ctx, &p, &b.b);
+        CHECK(b.lists[0].numFilled == 0, "reset empties the output");
+        NvMOT_DeInit(ctx);
+    }
+
+    NvMOTConfig cfg{};
+    cfg.computeConfig = NVMOTCOMP_CPU;
+    cfg.customConfigFilePath = const_cast<char *>("/nonexistent/deepsort.yml");
+    cfg.customConfigFilePathSize = (uint16_t)(strlen(cfg.customConfigFilePath) + 1);
+    NvMOTConfigResponse resp{};
+    ctx = reinterpret_cast<NvMOTContextHandle>(&cfg);
+    CHECK(NvMOT_Init(&cfg, &ctx, &resp) == NvMOTStatus_Error, "missing config fails Init");
+    CHECK(ctx == nullptr, "failed Init returns no context");
+    CHECK(resp.customConfigStatus == NvMOTConfigStatus_Invalid &&
+              resp.summaryStatus == NvMOTConfigStatus_Invalid,
+          "missing config is Invalid");
+}
+
+/* Value validation for ReID / association keys. */
+static void config_values_case()
+{
+    NvMOTContextHandle ctx = cpu_init();
+    const char *bad[] = {"probationAge=0\n",
+                         "matchingScoreWeight4ReidSimilarity=101\n",
+                         "netScaleFactor=-1\n",
+                         "inferDims: [5, 256, 128]\n",
+                         "inferDims=3,0,128\n",
+                         "offsets: [nan, 0, 0]\n",
+                         "onnxFile: \"/no/such/reid.onnx\"\n",
+                         "onnx_file: '/no/such/reid.onnx'\n"};
+    for (const char *text : bad)
+        CHECK(NvMOT_UpdateParams(ctx, text) == NvMOTStatus_Error, text);
+    const char *good[] = {"inferDims: [3, 128, 64]\n", "inferDims=3 , 64 , 32\n",
+                          "offsets=1.0,2.0,3.0\n",     "offsets: \"[0.5 , 0.5 , 0.5]\"\n",
+                          "netScaleFactor: 0.5\n",     "reidFeatureSize: 16\n",
+                          "# comment only\n\n   \n",   "unknownKey: 1\n"};
+    for (const char *text : good)
+        CHECK(NvMOT_UpdateParams(ctx, text) == NvMOTStatus_OK, text);
+    NvMOT_DeInit(ctx);
+}
+
+/* Lowering limits at run time applies to live targets: at most
+ * maxTargetsPerStream remain, and ReID history is trimmed to reidHistorySize. */
+static void runtime_limits_case()
+{
+    NvMOTContextHandle ctx = cpu_init();
+    Batch b;
+    b.alloc(1);
+    RgbaBuf img;
+    img.alloc(320, 80);
+    const NvMOTRect r0{10.f, 10.f, 40.f, 40.f}, r1{110.f, 10.f, 40.f, 40.f},
+        r2{210.f, 10.f, 40.f, 40.f};
+    img.fill(r0, 220, 20, 20);
+    img.fill(r1, 20, 220, 20);
+    img.fill(r2, 20, 20, 220);
+    for (int fn = 1; fn <= 3; fn++) {
+        DetFrame g;
+        g.set(1, (NvMOTFrameNum)fn, {{0, r0, 0.9f}, {0, r1, 0.9f}, {0, r2, 0.9f}});
+        g.attach(&img);
+        NvMOTProcessParams p{1, &g.f};
+        NvMOT_Process(ctx, &p, &b.b);
+    }
+    CHECK(b.lists[0].numFilled == 3, "three targets");
+    CHECK(NvMOT_UpdateParams(ctx, "maxTargetsPerStream=1\nreidHistorySize=1\n") == NvMOTStatus_OK,
+          "lower limits");
+    DetFrame none;
+    none.set(1, 4, {});
+    NvMOTProcessParams p{1, &none.f};
+    NvMOT_Process(ctx, &p, &b.b);
+    CHECK(b.lists[0].numFilled == 1, "lowered maxTargetsPerStream keeps one target");
+
+    /* reidHistorySize 0 keeps no appearance: association is by geometry. */
+    CHECK(NvMOT_UpdateParams(ctx, "reidHistorySize=0\nmaxTargetsPerStream=150\n") == NvMOTStatus_OK,
+          "history 0");
+    DetFrame g;
+    g.set(1, 5, {{0, r2, 0.9f}});
+    g.attach(&img);
+    p.frameList = &g.f;
+    CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK && b.lists[0].numFilled >= 1,
+          "tracks without ReID history");
+    NvMOT_DeInit(ctx);
+}
+
+/* thresholdMahalanobis gates candidate pairs by (normalized) center distance;
+ * a new detection overlapping a same-class target by more than
+ * minIouDiff4NewTarget does not start a target; class gates ReID pairs. */
+static void gating_case()
+{
+    for (int strict = 0; strict < 2; strict++) {
+        NvMOTContextHandle ctx = cpu_init();
+        NvMOT_UpdateParams(ctx, strict ? "thresholdMahalanobis=0.1\nminIouDiff4NewTarget=1\n"
+                                       : "thresholdMahalanobis=1.0\nminIouDiff4NewTarget=1\n");
+        Batch b;
+        b.alloc(1);
+        uint64_t a = observe_one(ctx, b, 1, 1, {20.f, 10.f, 40.f, 40.f}, 220, 20);
+        observe_one(ctx, b, 1, 2, {20.f, 10.f, 40.f, 40.f}, 220, 20);
+        uint64_t moved = observe_one(ctx, b, 1, 3, {40.f, 10.f, 40.f, 40.f}, 220, 20);
+        CHECK(a != 0 && (moved == a) == (strict == 0),
+              "center distance beyond thresholdMahalanobis rejects the pair");
+        NvMOT_DeInit(ctx);
+    }
+
+    NvMOTContextHandle ctx = cpu_init();
+    Batch b;
+    b.alloc(1);
+    RgbaBuf img;
+    img.alloc(320, 80);
+    const NvMOTRect r{20.f, 10.f, 40.f, 40.f};
+    img.fill(r, 220, 20, 20);
+    DetFrame g;
+    g.set(1, 1, {{0, r, 0.9f}});
+    g.attach(&img);
+    NvMOTProcessParams p{1, &g.f};
+    NvMOT_Process(ctx, &p, &b.b);
+    uint64_t id = id_of(b.lists[0], &g.dets[0]);
+    g.set(1, 2, {{0, r, 0.9f}, {0, {22.f, 10.f, 40.f, 40.f}, 0.9f}, {1, r, 0.9f}});
+    g.attach(&img);
+    NvMOT_Process(ctx, &p, &b.b);
+    CHECK(id_of(b.lists[0], &g.dets[0]) == id, "target keeps its id");
+    CHECK(id_of(b.lists[0], &g.dets[1]) == 0, "same-class overlap starts no target");
+    uint64_t other = id_of(b.lists[0], &g.dets[2]);
+    CHECK(other != 0 && other != id, "other class on the same spot is its own target");
+    NvMOT_DeInit(ctx);
+}
+
+static void api_edges_case()
+{
+    NvMOTContextHandle ctx = cpu_init();
+    Batch b;
+    b.alloc(1);
+    DetFrame g;
+    g.set(1, 1, {});
+    NvMOTFrame two[2] = {g.f, g.f};
+    NvMOTProcessParams p{2, two};
+    CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_Error, "more frames than output lists");
+    NvMOTProcessParams nolist{1, nullptr};
+    CHECK(NvMOT_Process(ctx, &nolist, &b.b) == NvMOTStatus_Error, "frames without a list");
+    NvMOTTrackerMiscData misc;
+    CHECK(NvMOT_RetrieveMiscData(ctx, &p, &misc) == NvMOTStatus_OK, "misc ok");
+    CHECK(NvMOT_Query(0, nullptr, nullptr) == NvMOTStatus_Error, "query null");
+    CHECK(NvMOT_RemoveStreams(nullptr, 1) == NvMOTStatus_Error, "remove null ctx");
+    CHECK(NvMOT_UpdateParams(nullptr, "") == NvMOTStatus_Error, "update null ctx");
+    NvMOT_DeInit(ctx);
+    NvMOT_DeInit(nullptr);
+}
+
+/* reid_crop.h: every documented host layout yields the same colour for a
+ * solid crop; NV12 converts through BT.601; layouts whose declared extent
+ * exceeds the buffer give no sample. */
+static void crop_layouts_case()
+{
+    const int W = 8, H = 4;
+    NvBufSurfaceParams p{};
+    p.width = W;
+    p.height = H;
+    NvBufSurfaceParams *slot = &p;
+    NvMOTFrame f{};
+    f.numBuffers = 1;
+    f.bufferList = &slot;
+    float r = 0, g = 0, b = 0;
+    struct Fmt {
+        NvBufSurfaceColorFormat fmt;
+        unsigned ch;
+        uint8_t px[4];
+    } fmts[] = {{NVBUF_COLOR_FORMAT_RGBA, 4, {200, 50, 10, 255}},
+                {NVBUF_COLOR_FORMAT_BGRx, 4, {10, 50, 200, 0}},
+                {NVBUF_COLOR_FORMAT_RGB, 3, {200, 50, 10, 0}},
+                {NVBUF_COLOR_FORMAT_BGR, 3, {10, 50, 200, 0}}};
+    for (const Fmt &fm : fmts) {
+        std::vector<uint8_t> buf((size_t)W * H * fm.ch);
+        for (size_t i = 0; i < buf.size(); i++)
+            buf[i] = fm.px[i % fm.ch];
+        p.colorFormat = fm.fmt;
+        p.pitch = 0;
+        p.planeParams = {};
+        p.dataPtr = buf.data();
+        p.dataSize = (uint32_t)buf.size();
+        p.mappedAddr = {};
+        CHECK(reid_sample_rgb(&p, 3, 2, &r, &g, &b) && r == 200 && g == 50 && b == 10,
+              "packed layout gives RGB");
+        float out[3 * 2 * 2];
+        float off[3] = {100.f, 0.f, 0.f};
+        CHECK(reid_chw_extract(&f, {0.f, 0.f, 8.f, 4.f}, 3, 2, 2, 0.5f, off, out) &&
+                  out[0] == 50.f && out[4] == 25.f,
+              "CHW crop scales and offsets channels");
+        float hist[REID_HIST_DIM];
+        CHECK(reid_hist_extract(&f, {0.f, 0.f, 8.f, 4.f}, hist), "histogram from packed crop");
+        p.dataSize -= 1;
+        CHECK(!reid_sample_rgb(&p, 0, 0, &r, &g, &b), "short buffer gives no sample");
+        /* The same bytes reached through a mapped plane. */
+        p.dataPtr = nullptr;
+        p.dataSize = 0;
+        p.mappedAddr.addr[0] = buf.data();
+        p.planeParams.psize[0] = (uint32_t)buf.size();
+        CHECK(reid_sample_rgb(&p, 7, 3, &r, &g, &b) && r == 200, "mapped plane");
+        p.planeParams.psize[0] -= 1;
+        CHECK(!reid_sample_rgb(&p, 7, 3, &r, &g, &b), "short mapped plane gives no sample");
+    }
+
+    /* GRAY8 and NV12 (Y then interleaved UV), contiguous and mapped. */
+    std::vector<uint8_t> nv((size_t)W * H + (size_t)W * H / 2, 0);
+    std::fill(nv.begin(), nv.begin() + W * H, (uint8_t)100);
+    for (size_t i = (size_t)W * H; i < nv.size(); i += 2) {
+        nv[i] = 128;
+        nv[i + 1] = 178;
+    }
+    p = {};
+    p.width = W;
+    p.height = H;
+    p.colorFormat = NVBUF_COLOR_FORMAT_GRAY8;
+    p.dataPtr = nv.data();
+    p.dataSize = (uint32_t)nv.size();
+    CHECK(reid_sample_rgb(&p, 1, 1, &r, &g, &b) && r == 100 && g == 100 && b == 100, "GRAY8");
+    p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    CHECK(reid_sample_rgb(&p, 1, 1, &r, &g, &b) && std::fabs(r - 170.1f) < 0.5f &&
+              std::fabs(g - 64.3f) < 0.5f && b == 100.f,
+          "NV12 BT.601 conversion");
+    p.dataSize = (uint32_t)(W * H + 1);
+    CHECK(!reid_sample_rgb(&p, 1, 1, &r, &g, &b), "NV12 without a whole UV plane");
+    p.dataPtr = nullptr;
+    p.dataSize = 0;
+    p.colorFormat = NVBUF_COLOR_FORMAT_NV12_ER;
+    p.planeParams.num_planes = 2;
+    p.mappedAddr.addr[0] = nv.data();
+    p.mappedAddr.addr[1] = nv.data() + W * H;
+    p.planeParams.psize[0] = W * H;
+    p.planeParams.psize[1] = W * H / 2;
+    p.planeParams.pitch[0] = p.planeParams.pitch[1] = W;
+    CHECK(reid_sample_rgb(&p, 6, 3, &r, &g, &b) && std::fabs(r - 170.1f) < 0.5f, "mapped NV12");
+    p.mappedAddr.addr[1] = nullptr;
+    CHECK(!reid_sample_rgb(&p, 6, 3, &r, &g, &b), "no contiguous UV behind mapped Y");
+
+    p.colorFormat = NVBUF_COLOR_FORMAT_YUV420;
+    CHECK(!reid_sample_rgb(&p, 0, 0, &r, &g, &b), "unsupported format");
+    CHECK(!reid_sample_rgb(&p, -1, 0, &r, &g, &b) && !reid_sample_rgb(&p, W, 0, &r, &g, &b),
+          "outside the frame");
+    p.colorFormat = NVBUF_COLOR_FORMAT_GRAY8;
+    p.planeParams.pitch[0] = 4;
+    CHECK(!reid_sample_rgb(&p, 0, 0, &r, &g, &b), "pitch below the row width");
+
+    /* Crop clipping and degenerate inputs. */
+    int x0, y0, x1, y1;
+    CHECK(reid_clip(&p, {-5.f, -5.f, 100.f, 100.f}, &x0, &y0, &x1, &y1) && x0 == 0 && y0 == 0 &&
+              x1 == W && y1 == H,
+          "box clipped to the frame");
+    CHECK(!reid_clip(&p, {1.f, 1.f, 0.f, 2.f}, &x0, &y0, &x1, &y1), "empty box");
+    CHECK(!reid_clip(&p, {NAN, 1.f, 2.f, 2.f}, &x0, &y0, &x1, &y1), "non-finite box");
+    CHECK(!reid_clip(&p, {20.f, 1.f, 2.f, 2.f}, &x0, &y0, &x1, &y1), "box outside the frame");
+    CHECK(reid_first_buf(nullptr) == nullptr && reid_base(nullptr) == nullptr, "null frame");
+    float out[4];
+    CHECK(!reid_chw_extract(&f, {0.f, 0.f, 8.f, 4.f}, 0, 2, 2, 1.f, nullptr, out), "zero channels");
+    p.colorFormat = NVBUF_COLOR_FORMAT_YUV420;
+    float hist[REID_HIST_DIM];
+    CHECK(!reid_hist_extract(&f, {0.f, 0.f, 8.f, 4.f}, hist), "no readable pixel, no histogram");
+    CHECK(!reid_chw_extract(&f, {0.f, 0.f, 8.f, 4.f}, 1, 1, 1, 1.f, nullptr, out),
+          "no readable pixel, no CHW crop");
+    CHECK(reid_hue_bin(10.f, 10.f, 10.f) == 0, "grey has hue bin 0");
+    CHECK(reid_hue_bin(10.f, 200.f, 10.f) != reid_hue_bin(10.f, 10.f, 200.f), "green vs blue");
+    float zero[2] = {0.f, 0.f};
+    reid_l2norm(zero, 2);
+    CHECK(zero[0] == 0.f, "zero vector stays zero");
+}
+
 int main()
 {
     NvMOTQuery q;
@@ -577,6 +895,12 @@ int main()
     max_streams_case();
     missing_crop_case();
     isolation_and_config_case();
+    config_file_case();
+    config_values_case();
+    runtime_limits_case();
+    gating_case();
+    api_edges_case();
+    crop_layouts_case();
 
     CHECK(NvMOT_RetrieveMiscData(ctx, &p, nullptr) == NvMOTStatus_Error, "misc null -> Error");
     NvMOT_DeInit(ctx);

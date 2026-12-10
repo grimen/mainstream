@@ -291,8 +291,8 @@ std::string trim(std::string s)
 
 std::string unquote(std::string s)
 {
-    if (s.size() >= 2 && ((s.front() == '"' && s.back() == '"') ||
-                          (s.front() == '\'' && s.back() == '\'')))
+    if (s.size() >= 2 &&
+        ((s.front() == '"' && s.back() == '"') || (s.front() == '\'' && s.back() == '\'')))
         return s.substr(1, s.size() - 2);
     return s;
 }
@@ -403,9 +403,8 @@ double cross(Pt o, Pt a, Pt b)
 
 std::vector<Pt> convex_hull(std::vector<Pt> points)
 {
-    std::sort(points.begin(), points.end(), [](const Pt &a, const Pt &b) {
-        return a.x < b.x || (a.x == b.x && a.y < b.y);
-    });
+    std::sort(points.begin(), points.end(),
+              [](const Pt &a, const Pt &b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
     points.erase(std::unique(points.begin(), points.end(),
                              [](const Pt &a, const Pt &b) { return a.x == b.x && a.y == b.y; }),
                  points.end());
@@ -430,7 +429,7 @@ std::vector<Pt> convex_hull(std::vector<Pt> points)
 }
 
 float sample_channel(const uint8_t *pixels, int pitch, int fw, int fh, int format, int x, int y,
-                      int channel)
+                     int channel)
 {
     if (x < 0)
         x = 0;
@@ -479,8 +478,8 @@ float sample_channel(const uint8_t *pixels, int pitch, int fw, int fh, int forma
 }
 
 void sample_nchw(const uint8_t *pixels, int pitch, int fw, int fh, int format, float x, float y,
-                  float w, float h, const float offsets[3], float scale, int out_h, int out_w,
-                  float *dst)
+                 float w, float h, const float offsets[3], float scale, int out_h, int out_w,
+                 float *dst)
 {
     const int plane = out_h * out_w;
     if (!(w > 1.f) || !(h > 1.f))
@@ -735,14 +734,20 @@ bool sv3dt_open(const char *config_path, Sv3dt **out)
     return true;
 }
 
+/* mainstream change: cameraModelFilepath lists one camera per stream. */
+static const double *camera_of(const Sv3dt *sv, uint32_t stream_id)
+{
+    if (sv->cams.empty())
+        return sv->P;
+    return sv->cams[stream_id < sv->cams.size() ? stream_id : 0].P;
+}
+
 bool sv3dt_project(const Sv3dt *sv, uint32_t stream_id, float x, float y, float w, float h,
                    double *world_x, double *world_y)
 {
     if (!sv || !world_x || !world_y)
         return false;
-    const double *P = sv->P;
-    if (!sv->cams.empty())
-        P = sv->cams[stream_id < sv->cams.size() ? stream_id : 0].P;
+    const double *P = camera_of(sv, stream_id);
     const double foot_u = (double)x + 0.5 * (double)w;
     const double foot_v = (double)y + (double)h;
     return solve_ground(P, foot_u, foot_v, world_x, world_y);
@@ -764,6 +769,7 @@ void sv3dt_observe(Sv3dt *sv, uint32_t stream_id, uint32_t frame_num, const uint
     const uint32_t frame_out = frame_num + 1u;
     if (frame_out == 0)
         return;
+    const double *P = camera_of(sv, stream_id);
     for (int i = 0; i < ntargets; i++) {
         const Sv3dtTarget &box = targets[i];
         if (box.class_id != 0 || !(box.w > 0.f) || !(box.h > 0.f))
@@ -810,7 +816,7 @@ void sv3dt_observe(Sv3dt *sv, uint32_t stream_id, uint32_t frame_num, const uint
         const double foot_u = (double)box.x + 0.5 * (double)box.w;
         const double foot_v = (double)box.y + (double)box.h;
         double world_x = 0, world_y = 0;
-        if (!solve_ground(sv->P, foot_u, foot_v, &world_x, &world_y))
+        if (!solve_ground(P, foot_u, foot_v, &world_x, &world_y))
             continue;
         const double cyl_h = sv->model_height * live.height_scale;
         std::vector<Pt> projected;
@@ -821,7 +827,7 @@ void sv3dt_observe(Sv3dt *sv, uint32_t stream_id, uint32_t frame_num, const uint
             const double cy = world_y + sv->model_radius * std::sin(ang);
             for (int zsel = 0; zsel < 2; zsel++) {
                 double u = 0, v = 0;
-                if (!project_point(sv->P, cx, cy, zsel ? cyl_h : 0.0, &u, &v))
+                if (!project_point(P, cx, cy, zsel ? cyl_h : 0.0, &u, &v))
                     continue;
                 projected.push_back(Pt{u, v});
             }
@@ -850,7 +856,8 @@ void sv3dt_observe(Sv3dt *sv, uint32_t stream_id, uint32_t frame_num, const uint
         }
         row.visibility = 1.f - hide;
         for (const Pt &p : hull) {
-            row.hull.emplace_back((int)std::lround(p.x - center_x), (int)std::lround(p.y - center_y));
+            row.hull.emplace_back((int)std::lround(p.x - center_x),
+                                  (int)std::lround(p.y - center_y));
         }
         if (row.hull.size() < 3)
             continue;
@@ -877,7 +884,8 @@ void sv3dt_close(Sv3dt *sv)
                 continue;
             }
             for (const Row &row : kv.second) {
-                std::fprintf(f, "%u,%llu,%.3f,%.3f,%.3f,%.3f,%.4f,%.3f,%.3f,-1,0,%d,%.4f,%.3f,%.3f,",
+                std::fprintf(f,
+                             "%u,%llu,%.3f,%.3f,%.3f,%.3f,%.4f,%.3f,%.3f,-1,0,%d,%.4f,%.3f,%.3f,",
                              row.frame, (unsigned long long)row.id, row.x, row.y, row.w, row.h,
                              row.confidence, row.world_x, row.world_y, row.state, row.visibility,
                              row.image_x, row.image_y);

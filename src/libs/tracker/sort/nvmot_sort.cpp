@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 mainstream contributors
 // NvMOT SORT tracker (packet A11). Kalman constant-velocity + Hungarian IOU.
 // Config keys: matchingThreshold (0.3), maxShadowTrackingAge (30), probationAge (3).
+// Lines are YAML "key: value" (ll-config-file) or "key=value".
 #include "../mot_common.h"
 #include <cstdio>
 #include <string>
@@ -50,7 +51,7 @@ void parseFile(Ctx *c, const char *path)
     char line[512], key[128];
     float v;
     while (fgets(line, sizeof line, f))
-        if (sscanf(line, " %127[^= \t] = %f", key, &v) == 2)
+        if (sscanf(line, " %127[^:= \t]%*[: = \t]%f", key, &v) == 2)
             parseKV(c, key, v);
     fclose(f);
 }
@@ -223,7 +224,7 @@ NvMOTStatus NvMOT_UpdateParams(NvMOTContextHandle h, const std::string &configSt
         std::string line =
             configStr.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
         pos = eol == std::string::npos ? configStr.size() : eol + 1;
-        if (sscanf(line.c_str(), " %127[^= \t] = %f", key, &v) == 2)
+        if (sscanf(line.c_str(), " %127[^:= \t]%*[: = \t]%f", key, &v) == 2)
             parseKV(c, key, v);
     }
     return NvMOTStatus_OK;

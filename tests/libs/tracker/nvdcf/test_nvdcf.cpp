@@ -12,7 +12,12 @@
 #include "nvdstracker.h"
 
 #include <dlfcn.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <tuple>
@@ -95,6 +100,101 @@ struct RgbaBuf {
     }
 };
 
+/* One surface in any of the layouts nvbufsurface.h defines for the NvDCF
+ * visual input. fill() writes the same RGB color in that layout. */
+struct Surf {
+    std::vector<uint8_t> px;
+    NvBufSurfaceParams params{};
+    NvBufSurfaceParams *slot = nullptr;
+    uint32_t w = 0, h = 0, pitch = 0;
+    NvBufSurfaceColorFormat fmt = NVBUF_COLOR_FORMAT_RGBA;
+    int bpp = 4;
+    void alloc(uint32_t W, uint32_t H, NvBufSurfaceColorFormat f, bool mapped = false)
+    {
+        w = W;
+        h = H;
+        fmt = f;
+        bpp = 4;
+        if (f == NVBUF_COLOR_FORMAT_RGB || f == NVBUF_COLOR_FORMAT_BGR)
+            bpp = 3;
+        else if (f == NVBUF_COLOR_FORMAT_GRAY8 || f == NVBUF_COLOR_FORMAT_NV12 ||
+                 f == NVBUF_COLOR_FORMAT_NV12_ER)
+            bpp = 1;
+        pitch = W * (uint32_t)bpp;
+        size_t bytes = (size_t)pitch * H;
+        if (bpp == 1 && f != NVBUF_COLOR_FORMAT_GRAY8)
+            bytes += (size_t)pitch * (H / 2);
+        px.assign(bytes, 0);
+        if (bpp == 1 && f != NVBUF_COLOR_FORMAT_GRAY8)
+            std::memset(px.data() + (size_t)pitch * H, 128, (size_t)pitch * (H / 2));
+        params = {};
+        params.width = W;
+        params.height = H;
+        params.pitch = pitch;
+        params.colorFormat = f;
+        params.dataSize = (uint32_t)bytes;
+        params.planeParams.num_planes = 1;
+        params.planeParams.width[0] = W;
+        params.planeParams.height[0] = H;
+        params.planeParams.bytesPerPix[0] = (uint32_t)bpp;
+        if (mapped) {
+            /* CPU mapping (NvBufSurfaceMap): pitch only on the surface, UV
+             * plane through mappedAddr.addr[1]. */
+            params.mappedAddr.addr[0] = px.data();
+            if (bpp == 1 && f != NVBUF_COLOR_FORMAT_GRAY8)
+                params.mappedAddr.addr[1] = px.data() + (size_t)pitch * H;
+        }
+        else {
+            params.dataPtr = px.data();
+            params.planeParams.pitch[0] = pitch;
+        }
+        slot = &params;
+    }
+    void fill(const NvMOTRect &r, uint8_t R, uint8_t G, uint8_t B)
+    {
+        int x0 = r.x > 0.f ? (int)r.x : 0;
+        int y0 = r.y > 0.f ? (int)r.y : 0;
+        int x1 = std::min((int)(r.x + r.width), (int)w);
+        int y1 = std::min((int)(r.y + r.height), (int)h);
+        const float Y = 0.299f * R + 0.587f * G + 0.114f * B;
+        for (int y = y0; y < y1; y++) {
+            for (int x = x0; x < x1; x++) {
+                uint8_t *p = &px[(size_t)y * pitch + (size_t)x * (size_t)bpp];
+                switch (fmt) {
+                    case NVBUF_COLOR_FORMAT_BGRA:
+                    case NVBUF_COLOR_FORMAT_BGRx:
+                    case NVBUF_COLOR_FORMAT_BGR:
+                        p[0] = B;
+                        p[1] = G;
+                        p[2] = R;
+                        break;
+                    case NVBUF_COLOR_FORMAT_GRAY8:
+                    case NVBUF_COLOR_FORMAT_NV12:
+                    case NVBUF_COLOR_FORMAT_NV12_ER:
+                        p[0] = (uint8_t)std::lround(Y);
+                        break;
+                    default:
+                        p[0] = R;
+                        p[1] = G;
+                        p[2] = B;
+                        break;
+                }
+            }
+        }
+        if (fmt == NVBUF_COLOR_FORMAT_NV12 || fmt == NVBUF_COLOR_FORMAT_NV12_ER) {
+            const float U = (B - Y) / 1.772f + 128.f;
+            const float V = (R - Y) / 1.402f + 128.f;
+            uint8_t *uv = px.data() + (size_t)pitch * h;
+            for (int y = y0 / 2; y < (y1 + 1) / 2; y++) {
+                for (int x = x0 / 2; x < (x1 + 1) / 2; x++) {
+                    uv[(size_t)y * pitch + (size_t)x * 2] = (uint8_t)std::lround(U);
+                    uv[(size_t)y * pitch + (size_t)x * 2 + 1] = (uint8_t)std::lround(V);
+                }
+            }
+        }
+    }
+};
+
 struct DetFrame {
     std::vector<NvMOTObjToTrack> dets;
     NvMOTFrame f{};
@@ -123,6 +223,13 @@ struct DetFrame {
         f.objectsIn.detectionDone = true;
     }
     void attach(RgbaBuf *img)
+    {
+        f.numBuffers = 1;
+        f.bufferList = &img->slot;
+        f.srcFrameWidth = img->w;
+        f.srcFrameHeight = img->h;
+    }
+    void attach(Surf *img)
     {
         f.numBuffers = 1;
         f.bufferList = &img->slot;
@@ -294,6 +401,358 @@ static void feature_img_size_level()
     CHECK(same_keep(l3, lother), "unspecified levels keep the full detector box");
 }
 
+static const char *kVisualCfg = "probationAge=1\nuseColorNames=1\nuseHog=1\n"
+                                "matchingScoreWeight4Iou=0.3\n"
+                                "matchingScoreWeight4Visual=0.7\n"
+                                "minMatchingScore4Iou=0.0\n";
+
+/* appearance_case on any visual-input layout: the same scene must keep the
+ * red id whether the frame is RGBA, BGRx, RGB, NV12, GRAY8, ... */
+static bool appearance_on(NvBufSurfaceColorFormat fmt, bool mapped)
+{
+    NvMOTContextHandle ctx = cpu_init();
+    if (!ctx)
+        return false;
+    NvMOT_UpdateParams(ctx, kVisualCfg);
+    const NvMOTRect red0{10.f, 10.f, 50.f, 50.f};
+    const NvMOTRect blue0{70.f, 10.f, 50.f, 50.f};
+    const NvMOTRect red1{55.f, 10.f, 50.f, 50.f};
+    Batch b;
+    b.alloc(1);
+    Surf img;
+    uint64_t red_id = 0, blue_id = 0;
+    for (int fn = 1; fn <= 3; fn++) {
+        img.alloc(320, 80, fmt, mapped);
+        img.fill(red0, 220, 20, 20);
+        img.fill(blue0, 20, 20, 220);
+        DetFrame g;
+        g.set(1, (NvMOTFrameNum)fn, {{0, red0, 0.9f}, {0, blue0, 0.9f}});
+        g.attach(&img);
+        NvMOTProcessParams pp{1, &g.f};
+        NvMOT_Process(ctx, &pp, &b.b);
+        red_id = id_of(b.lists[0], &g.dets[0]);
+        blue_id = id_of(b.lists[0], &g.dets[1]);
+    }
+    img.alloc(320, 80, fmt, mapped);
+    img.fill(red1, 220, 20, 20);
+    DetFrame h;
+    h.set(1, 4, {{0, red1, 0.9f}});
+    h.attach(&img);
+    NvMOTProcessParams ph{1, &h.f};
+    NvMOT_Process(ctx, &ph, &b.b);
+    uint64_t matched = id_of(b.lists[0], &h.dets[0]);
+    NvMOT_DeInit(ctx);
+    return red_id && blue_id && red_id != blue_id && matched == red_id;
+}
+
+static void visual_input_layouts()
+{
+    CHECK(appearance_on(NVBUF_COLOR_FORMAT_RGBA, true), "RGBA through mappedAddr");
+    CHECK(appearance_on(NVBUF_COLOR_FORMAT_RGBx, false), "RGBx");
+    CHECK(appearance_on(NVBUF_COLOR_FORMAT_BGRA, false), "BGRA");
+    CHECK(appearance_on(NVBUF_COLOR_FORMAT_BGRx, true), "BGRx through mappedAddr");
+    CHECK(appearance_on(NVBUF_COLOR_FORMAT_RGB, false), "RGB");
+    CHECK(appearance_on(NVBUF_COLOR_FORMAT_BGR, false), "BGR");
+    CHECK(appearance_on(NVBUF_COLOR_FORMAT_NV12, false), "NV12 (UV plane after Y)");
+    CHECK(appearance_on(NVBUF_COLOR_FORMAT_NV12_ER, true), "NV12_ER (UV plane mapped)");
+    CHECK(appearance_on(NVBUF_COLOR_FORMAT_GRAY8, false), "GRAY8 luma");
+}
+
+/* A non-periodic 2D pattern gives the patch gradients (HOG) and a single
+ * correlation peak (DCF). */
+static void draw_textured(Surf *img, const NvMOTRect &r)
+{
+    img->fill(r, 230, 200, 40);
+    img->fill({r.x + 4.f, r.y + 4.f, r.width / 3.f, r.height / 3.f}, 30, 60, 200);
+    img->fill({r.x + r.width / 2.f, r.y + 2.f * r.height / 3.f, r.width / 2.f - 4.f, 5.f}, 20, 20,
+              20);
+    img->fill({r.x + 3.f * r.width / 4.f, r.y + 6.f, 4.f, r.height / 2.f}, 200, 30, 30);
+}
+
+/* The Apache sample ll-config (config_tracker_NvDCF.yml) tracks a textured
+ * object moving at constant velocity under one id. */
+static void sample_config_keeps_id()
+{
+#ifdef NVDCF_SAMPLE_CONFIG
+    NvMOTContextHandle ctx = cpu_init(NVDCF_SAMPLE_CONFIG);
+    Batch b;
+    b.alloc(1);
+    uint64_t id = 0;
+    bool stable = true;
+    for (int fn = 0; fn < 12; fn++) {
+        Surf img;
+        img.alloc(200, 120, NVBUF_COLOR_FORMAT_RGBA);
+        const NvMOTRect r{20.f + 3.f * (float)fn, 30.f, 40.f, 48.f};
+        draw_textured(&img, r);
+        DetFrame g;
+        g.set(2, (NvMOTFrameNum)fn, {{0, r, 0.8f}});
+        g.attach(&img);
+        NvMOTProcessParams pp{1, &g.f};
+        CHECK(NvMOT_Process(ctx, &pp, &b.b) == NvMOTStatus_OK, "sample config process");
+        uint64_t now = id_of(b.lists[0], &g.dets[0]);
+        if (fn == 0)
+            id = now;
+        stable = stable && now == id && now != 0;
+    }
+    CHECK(stable, "sample config keeps one id under constant velocity");
+    NvMOT_DeInit(ctx);
+#endif
+}
+
+/* NvDCF: a target that misses its detection is localized by the visual
+ * tracker while it is still in the image; once it leaves, it is terminated
+ * after maxShadowTrackingAge unseen frames. */
+static void visual_tracker_bridges_missed_detections()
+{
+    NvMOTContextHandle ctx = cpu_init();
+    CHECK(NvMOT_UpdateParams(ctx, "probationAge=1\nmaxShadowTrackingAge=2\n"
+                                  "searchRegionPaddingScale=0.01\n"
+                                  "minMatchingScore4Visual=0.3\n") == NvMOTStatus_OK,
+          "bridge config");
+    Batch b;
+    b.alloc(1);
+    const NvMOTRect r{40.f, 20.f, 48.f, 48.f};
+    uint64_t id = 0;
+    for (int fn = 0; fn < 4; fn++) {
+        Surf img;
+        img.alloc(160, 100, NVBUF_COLOR_FORMAT_RGBA);
+        draw_textured(&img, r);
+        DetFrame g;
+        g.set(3, (NvMOTFrameNum)fn, {{0, r, 0.9f}});
+        g.attach(&img);
+        NvMOTProcessParams pp{1, &g.f};
+        NvMOT_Process(ctx, &pp, &b.b);
+        id = id_of(b.lists[0], &g.dets[0]);
+    }
+    CHECK(id != 0, "target established");
+    for (int fn = 4; fn < 8; fn++) {
+        Surf img;
+        img.alloc(160, 100, NVBUF_COLOR_FORMAT_RGBA);
+        draw_textured(&img, r);
+        DetFrame g;
+        g.set(3, (NvMOTFrameNum)fn, {});
+        g.attach(&img);
+        NvMOTProcessParams pp{1, &g.f};
+        NvMOT_Process(ctx, &pp, &b.b);
+        const NvMOTTrackedObjList &L = b.lists[0];
+        bool seen = L.numFilled == 1 && L.list[0].trackingId == id &&
+                    L.list[0].associatedObjectIn == nullptr &&
+                    std::fabs(L.list[0].bbox.x - r.x) < 3.f &&
+                    std::fabs(L.list[0].bbox.y - r.y) < 3.f;
+        CHECK(seen, "visual tracker keeps the target without a detection");
+    }
+    int reported = 0;
+    for (int fn = 8; fn < 12; fn++) {
+        Surf img;
+        img.alloc(160, 100, NVBUF_COLOR_FORMAT_RGBA);
+        DetFrame g;
+        g.set(3, (NvMOTFrameNum)fn, {});
+        g.attach(&img);
+        NvMOTProcessParams pp{1, &g.f};
+        NvMOT_Process(ctx, &pp, &b.b);
+        reported += (int)b.lists[0].numFilled;
+    }
+    CHECK(reported == 2, "gone target is shadow-tracked for maxShadowTrackingAge frames");
+    NvMOT_DeInit(ctx);
+}
+
+/* Single-frame helper without pixels. Returns the output list. */
+static const NvMOTTrackedObjList &step(NvMOTContextHandle ctx, Batch *b, DetFrame *g)
+{
+    NvMOTProcessParams pp{1, &g->f};
+    CHECK(NvMOT_Process(ctx, &pp, &b->b) == NvMOTStatus_OK, "process step");
+    return b->lists[0];
+}
+
+/* Gst-nvtracker TargetManagement / BaseConfig keys without pixels. */
+static void target_management()
+{
+    Batch b;
+    b.alloc(1);
+    const NvMOTRect a{10.f, 10.f, 40.f, 40.f};
+
+    NvMOTContextHandle ctx = cpu_init();
+    NvMOT_UpdateParams(ctx, "maxShadowTrackingAge: 1\n");
+    DetFrame g;
+    g.set(1, 1, {{0, a, 0.9f}});
+    CHECK(step(ctx, &b, &g).numFilled == 1, "target created");
+    g.set(1, 2, {});
+    const NvMOTTrackedObjList &l2 = step(ctx, &b, &g);
+    CHECK(l2.numFilled == 1 && l2.list[0].associatedObjectIn == nullptr,
+          "unseen target shadow-tracked for one frame");
+    g.set(1, 3, {});
+    CHECK(step(ctx, &b, &g).numFilled == 0, "terminated after maxShadowTrackingAge");
+    NvMOT_DeInit(ctx);
+
+    /* IoU(a, a2) = 0.6: a new detection that close to a target is dropped. */
+    const NvMOTRect a2{10.f, 10.f, 40.f, 24.f};
+    for (int loose = 0; loose < 2; loose++) {
+        ctx = cpu_init();
+        NvMOT_UpdateParams(ctx,
+                           loose ? "minIouDiff4NewTarget: 0.9\n" : "minIouDiff4NewTarget: 0.5\n");
+        g.set(1, 1, {{0, a, 0.9f}});
+        step(ctx, &b, &g);
+        g.set(1, 2, {{0, a, 0.9f}, {0, a2, 0.9f}});
+        uint32_t n = step(ctx, &b, &g).numFilled;
+        CHECK(n == (loose ? 2u : 1u), "minIouDiff4NewTarget gates new targets");
+        NvMOT_DeInit(ctx);
+    }
+
+    ctx = cpu_init();
+    NvMOT_UpdateParams(ctx, "maxTargetsPerStream: 2\n");
+    g.set(
+        1, 1,
+        {{0, a, 0.9f}, {0, {100.f, 10.f, 40.f, 40.f}, 0.9f}, {0, {200.f, 10.f, 40.f, 40.f}, 0.9f}});
+    CHECK(step(ctx, &b, &g).numFilled == 2, "maxTargetsPerStream caps targets");
+    NvMOT_DeInit(ctx);
+
+    ctx = cpu_init();
+    NvMOT_UpdateParams(ctx, "minDetectorConfidence: 0.5\n");
+    g.set(1, 1, {{0, a, 0.3f}});
+    CHECK(step(ctx, &b, &g).numFilled == 0, "low-confidence detection is not tracked");
+    g.set(1, 2, {{0, a, 0.6f}});
+    CHECK(step(ctx, &b, &g).numFilled == 1, "confident detection is tracked");
+    NvMOT_DeInit(ctx);
+
+    /* reset clears the stream; class gates association. */
+    ctx = cpu_init();
+    NvMOT_UpdateParams(ctx, "minIouDiff4NewTarget: 1\n");
+    g.set(1, 1, {{0, a, 0.9f}});
+    uint64_t id = id_of(step(ctx, &b, &g), &g.dets[0]);
+    g.set(1, 2, {{0, a, 0.9f}});
+    g.f.reset = true;
+    CHECK(step(ctx, &b, &g).numFilled == 0, "reset frame empties the output");
+    g.set(1, 3, {{0, a, 0.9f}});
+    uint64_t id2 = id_of(step(ctx, &b, &g), &g.dets[0]);
+    CHECK(id2 != 0 && id2 != id, "after reset the object is a new target");
+    g.set(1, 4, {{1, a, 0.9f}});
+    uint64_t id3 = id_of(step(ctx, &b, &g), &g.dets[0]);
+    CHECK(id3 != 0 && id3 != id2, "another class never takes the id");
+    NvMOT_DeInit(ctx);
+
+    /* RemoveStreams(mask): streams whose id contains every mask bit go. */
+    ctx = cpu_init();
+    Batch two;
+    two.alloc(2);
+    for (int fn = 1; fn <= 3; fn++) {
+        if (fn == 3)
+            CHECK(NvMOT_RemoveStreams(ctx, 3) == NvMOTStatus_OK, "remove streams");
+        DetFrame s1, s3;
+        s1.set(1, (NvMOTFrameNum)fn, {{0, a, 0.9f}});
+        s3.set(3, (NvMOTFrameNum)fn, {{0, a, 0.9f}});
+        NvMOTFrame fr[2] = {s1.f, s3.f};
+        NvMOTProcessParams pp{2, fr};
+        NvMOT_Process(ctx, &pp, &two.b);
+    }
+    CHECK(two.lists[0].numFilled == 1 && two.lists[0].list[0].age >= 3, "stream 1 continues");
+    CHECK(two.lists[1].numFilled == 1 && two.lists[1].list[0].age == 1, "stream 3 restarted");
+    NvMOT_DeInit(ctx);
+}
+
+/* A class-1 detection on a class-0 target's spot with the same appearance is
+ * still a new target (visual association is per class). */
+static void class_gate_with_appearance()
+{
+    NvMOTContextHandle ctx = cpu_init();
+    NvMOT_UpdateParams(ctx, kVisualCfg);
+    NvMOT_UpdateParams(ctx, "minIouDiff4NewTarget: 1\n");
+    Batch b;
+    b.alloc(1);
+    const NvMOTRect r{20.f, 10.f, 40.f, 40.f};
+    uint64_t id = 0;
+    for (int fn = 1; fn <= 3; fn++) {
+        Surf img;
+        img.alloc(160, 80, NVBUF_COLOR_FORMAT_RGBA);
+        draw_textured(&img, r);
+        DetFrame g;
+        g.set(1, (NvMOTFrameNum)fn, {{fn == 3 ? 1u : 0u, r, 0.9f}});
+        g.attach(&img);
+        NvMOTProcessParams pp{1, &g.f};
+        NvMOT_Process(ctx, &pp, &b.b);
+        uint64_t now = id_of(b.lists[0], &g.dets[0]);
+        if (fn == 2)
+            id = now;
+        if (fn == 3)
+            CHECK(now != 0 && now != id, "class 1 detection does not take the class 0 id");
+    }
+    NvMOT_DeInit(ctx);
+}
+
+/* dcf.h: a surface that is not a CPU-readable span is never sampled; the
+ * tracker still tracks the detection boxes. */
+static void unreadable_surfaces_track_by_box()
+{
+    struct Case {
+        const char *what;
+        uint32_t w, h, pitch;
+        NvBufSurfaceColorFormat fmt;
+        bool bogus;
+    } cases[] = {
+        {"unmapped pointer", 64, 64, 256, NVBUF_COLOR_FORMAT_RGBA, true},
+        {"pitch below the row", 64, 64, 100, NVBUF_COLOR_FORMAT_RGBA, false},
+        {"pitch beyond 64 KiB", 64, 64, 70000, NVBUF_COLOR_FORMAT_RGB, false},
+        {"width beyond 16384", 20000, 4, 0, NVBUF_COLOR_FORMAT_GRAY8, false},
+        {"unsupported layout", 64, 64, 256, NVBUF_COLOR_FORMAT_YUV420, false},
+        {"empty surface", 0, 0, 0, NVBUF_COLOR_FORMAT_RGBA, false},
+    };
+    static uint8_t small[64 * 64 * 4];
+    for (const Case &c : cases) {
+        NvMOTContextHandle ctx = cpu_init();
+        NvMOT_UpdateParams(ctx, kVisualCfg);
+        NvBufSurfaceParams sp{};
+        sp.width = c.w;
+        sp.height = c.h;
+        sp.pitch = c.pitch;
+        sp.colorFormat = c.fmt;
+        sp.dataPtr = c.bogus ? reinterpret_cast<void *>(uintptr_t(0x1000)) : small;
+        NvBufSurfaceParams *slot = &sp;
+        Batch b;
+        b.alloc(1);
+        uint64_t id = 0;
+        bool stable = true;
+        for (int fn = 1; fn <= 3; fn++) {
+            DetFrame g;
+            g.set(1, (NvMOTFrameNum)fn, {{0, {8.f + fn, 8.f, 30.f, 30.f}, 0.9f}});
+            g.f.numBuffers = 1;
+            g.f.bufferList = &slot;
+            NvMOTProcessParams pp{1, &g.f};
+            CHECK(NvMOT_Process(ctx, &pp, &b.b) == NvMOTStatus_OK, c.what);
+            uint64_t now = id_of(b.lists[0], &g.dets[0]);
+            if (fn == 1)
+                id = now;
+            stable = stable && now && now == id;
+        }
+        CHECK(stable, c.what);
+        NvMOT_DeInit(ctx);
+    }
+}
+
+static void api_edges()
+{
+    CHECK(NvMOT_Query(0, nullptr, nullptr) == NvMOTStatus_Error, "query null -> Error");
+    NvMOTConfig cfg{};
+    cfg.computeConfig = 0;
+    NvMOTContextHandle ctx = nullptr;
+    NvMOTConfigResponse resp{};
+    CHECK(NvMOT_Init(&cfg, &ctx, &resp) == NvMOTStatus_OK, "init without compute target");
+    CHECK(resp.computeStatus == NvMOTConfigStatus_Unsupported &&
+              resp.summaryStatus == NvMOTConfigStatus_Unsupported,
+          "no compute target is unsupported");
+    NvMOTTrackerMiscData misc;
+    NvMOTProcessParams pp{0, nullptr};
+    CHECK(NvMOT_RetrieveMiscData(ctx, &pp, &misc) == NvMOTStatus_OK, "misc data ok");
+    CHECK(misc.pPastFrameObjBatch == nullptr, "no past-frame data (supportPastFrame false)");
+    Batch b;
+    b.alloc(1);
+    CHECK(NvMOT_Process(nullptr, &pp, &b.b) == NvMOTStatus_Error, "process null ctx -> Error");
+    CHECK(NvMOT_Process(ctx, nullptr, &b.b) == NvMOTStatus_Error, "process null params -> Error");
+    CHECK(NvMOT_RemoveStreams(nullptr, 1) == NvMOTStatus_Error, "remove null ctx -> Error");
+    CHECK(NvMOT_UpdateParams(nullptr, "probationAge=1") == NvMOTStatus_Error,
+          "update null ctx -> Error");
+    NvMOT_DeInit(ctx);
+    NvMOT_DeInit(nullptr);
+}
+
 int main()
 {
     NvMOTQuery q;
@@ -356,6 +815,13 @@ int main()
     NvMOT_DeInit(ctx);
 
     feature_img_size_level();
+    visual_input_layouts();
+    sample_config_keeps_id();
+    visual_tracker_bridges_missed_detections();
+    target_management();
+    class_gate_with_appearance();
+    unreadable_surfaces_track_by_box();
+    api_edges();
 
     ctx = cpu_init();
     CHECK(NvMOT_RetrieveMiscData(ctx, &p, nullptr) == NvMOTStatus_Error, "misc null -> Error");

@@ -3,15 +3,20 @@ target_include_directories(test_nvdcf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../
 target_link_libraries(test_nvdcf PRIVATE nvmot_nvdcf ${CMAKE_DL_LIBS})
 set_target_properties(test_nvdcf PROPERTIES CXX_STANDARD 17)
 target_compile_options(test_nvdcf PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_nvdcf PRIVATE NVMOT_NVDCF_SO="$<TARGET_FILE:nvds_nvdcf>")
+target_compile_definitions(
+    test_nvdcf
+    PRIVATE
+        NVMOT_NVDCF_SO="$<TARGET_FILE:nvds_nvdcf>"
+        NVDCF_SAMPLE_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/libs/tracker/nvdcf/config_tracker_NvDCF.yml"
+)
 add_dependencies(test_nvdcf nvds_nvdcf)
 add_test(NAME nvmot_nvdcf COMMAND test_nvdcf)
 
 if(TARGET nvmot_nvdcf_hip)
     add_executable(test_nvdcf_gpu test_nvdcf_gpu.cpp)
     target_include_directories(
-      test_nvdcf_gpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes
-      ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../src/libs/tracker/nvdcf)
+        test_nvdcf_gpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes
+                               ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../src/libs/tracker/nvdcf)
     target_link_libraries(test_nvdcf_gpu PRIVATE nvmot_nvdcf)
     target_compile_definitions(test_nvdcf_gpu PRIVATE __HIP_PLATFORM_AMD__)
     target_compile_options(test_nvdcf_gpu PRIVATE -Wall -Wextra -Werror)
@@ -19,8 +24,17 @@ if(TARGET nvmot_nvdcf_hip)
     if(NOT CMAKE_HIP_ARCHITECTURES)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
-    set_target_properties(test_nvdcf test_nvdcf_gpu PROPERTIES LINKER_LANGUAGE CXX
-                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    set_target_properties(
+        test_nvdcf test_nvdcf_gpu PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES
+                                                                 "${CMAKE_HIP_ARCHITECTURES}")
     add_test(NAME nvmot_nvdcf_gpu COMMAND test_nvdcf_gpu)
     set_tests_properties(nvmot_nvdcf_gpu PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP")
 endif()
+
+add_executable(test_nvdcf_sv3dt test_nvdcf_sv3dt.cpp)
+target_include_directories(test_nvdcf_sv3dt
+                           PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes)
+target_link_libraries(test_nvdcf_sv3dt PRIVATE nvmot_nvdcf ${CMAKE_DL_LIBS})
+set_target_properties(test_nvdcf_sv3dt PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
+target_compile_options(test_nvdcf_sv3dt PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvmot_nvdcf_sv3dt COMMAND test_nvdcf_sv3dt)
