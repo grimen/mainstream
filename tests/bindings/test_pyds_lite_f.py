@@ -274,7 +274,6 @@ def check_latency_empty():
 
 
 def check_latency_measured():
-    os.environ["NVDS_ENABLE_LATENCY_MEASUREMENT"] = "1"
     buffer = pyds_lite._test_gst_buffer_with_batch(1)
     try:
         batch = pyds_lite.gst_buffer_get_nvds_batch_meta(buffer)
@@ -320,6 +319,9 @@ def check_ntp():
 
 
 def main():
+    # Latency switches are read once, at the first latency call, and cached
+    # (src/libs/gst_helper/HIDDEN-API.md), so enable measurement up front.
+    os.environ["NVDS_ENABLE_LATENCY_MEASUREMENT"] = "1"
     check_names()
     pyds_lite._schema._check_layout()
     check_event("vehicle")

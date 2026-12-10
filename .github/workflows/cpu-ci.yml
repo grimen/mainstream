@@ -170,6 +170,8 @@ jobs:
         run: apt-get update -qq && apt-get install -y -qq git
       - name: Check Out Source
         uses: actions/checkout@v5
+      - name: Trust Workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Initialize Configure-Time Example Source
         run: git submodule update --init examples/nvidia/deepstream_reference_apps
       - name: Install Build and Runtime Dependencies

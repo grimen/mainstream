@@ -26,9 +26,12 @@ if [ -x /opt/rocm/lib/llvm/bin/clang++ ]; then
 fi
 cmake -G Ninja -B "$BUILD_DIR" -S "$ROOT/src" "$@"
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
-core_tests='^(nvds_meta|nvdsgst_meta|nvmot_iou|nvmot_sort|nvmot_bytetrack|nvmot_deepsort|nvmot_nvdcf|nvmot_masktracker|provider_migraphx|gst_helper|gst_helper_latency_off|gst_helper_latency_on|gst_helper_latency_silent|nvds_mem_allocator|nvds_roi_gather|nvds_logger|nvbuf_fdmap|pyds_lite|pyds_import|pyds_lite_samples|pyds_lite_f|nvimgcodec_python|nvimgcodec_remainder|mainstream_cli_unit)$'
-ctest --test-dir "$BUILD_DIR" --output-on-failure --timeout 300 -j"${COVERAGE_TEST_JOBS:-1}" \
-    -R "${COVERAGE_TESTS:-$core_tests}"
+# Every test counts toward coverage. A failing test lowers coverage, which the
+# ratchet below reports; the unit jobs are where test failures fail the build.
+if ! ctest --test-dir "$BUILD_DIR" --output-on-failure --timeout 300 -j"${COVERAGE_TEST_JOBS:-1}" \
+    -R "${COVERAGE_TESTS:-.}"; then
+    echo "coverage: some tests failed; their lines count as uncovered" >&2
+fi
 
 mkdir -p "$REPORT_DIR"
 gcovr --root "$ROOT" --object-dir "$BUILD_DIR" \
@@ -42,3 +45,13 @@ gcovr --root "$ROOT" --object-dir "$BUILD_DIR" \
     --txt "$REPORT_DIR/summary.txt" \
     --html-details "$REPORT_DIR/index.html" \
     --xml "$REPORT_DIR/coverage.xml"
+
+# Line coverage may only rise, per area (tools/coverage/README.md).
+# COVERAGE_RATCHET=update raises the baseline; COVERAGE_RATCHET=off skips it.
+case "${COVERAGE_RATCHET:-check}" in
+    off) ;;
+    update) python3 "$ROOT/tools/coverage/ratchet.py" --xml "$REPORT_DIR/coverage.xml" \
+        --baseline "$ROOT/tests/coverage/baseline.json" --update ;;
+    *) python3 "$ROOT/tools/coverage/ratchet.py" --xml "$REPORT_DIR/coverage.xml" \
+        --baseline "$ROOT/tests/coverage/baseline.json" ;;
+esac
