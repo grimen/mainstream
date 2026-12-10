@@ -1246,11 +1246,14 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
             snprintf(k->names[i], sizeof k->names[i], "output");
         else
             snprintf(k->names[i], sizeof k->names[i], "output%zu", i);
-        int mgx_type = -1;
-        if (!osh || g_raw.shape_type(&mgx_type, osh) != 0)
+        /* ProviderDataType has no negative member, so its enum type may be
+         * unsigned: test the mapped value before storing it. */
+        int mgx_type = -1, data_type = -1;
+        if (!osh || g_raw.shape_type(&mgx_type, osh) != 0 ||
+            (data_type = provider_data_type(mgx_type)) < 0)
             type_fail = 1;
-        else if ((out[i].data_type = provider_data_type(mgx_type)) < 0)
-            type_fail = 1;
+        else
+            out[i].data_type = (ProviderDataType)data_type;
         out[i].name = k->names[i];
         out[i].ptr = buf;
         out[i].shape = k->shapes[i];
