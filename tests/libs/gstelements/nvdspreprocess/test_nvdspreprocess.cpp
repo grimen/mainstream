@@ -21,6 +21,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <string>
+#include <vector>
+
 #include "gstnvdsmeta.h"
 #include "gstnvdspreprocess.h"
 #include "nvdsmeta.h"
@@ -28,12 +31,16 @@
 #include "preprocess_cfg.h"
 #include "preprocess_tensor.h"
 #include "preprocess_hip.h"
+#include "preprocess_sequence.h"
 
 #ifndef PREPROCESS_FIXTURE_DIR
 #define PREPROCESS_FIXTURE_DIR "."
 #endif
 #ifndef MUX_PLUGIN_PATH
 #define MUX_PLUGIN_PATH ""
+#endif
+#ifndef PREPROCESS_PLUGIN_PATH
+#define PREPROCESS_PLUGIN_PATH ""
 #endif
 
 static int g_fail;
@@ -283,7 +290,8 @@ static void test_sequence_tensor_config_accepted(void)
     fputs("[property]\nnetwork-input-shape=4;3;32;224;224\nnetwork-input-order=2\n", out);
     fclose(out);
     NvDsPreprocessCfg rejected;
-    CHECK(!nvdspreprocess_cfg_parse(&rejected, bad), "rank-5 without the sequence function rejects");
+    CHECK(!nvdspreprocess_cfg_parse(&rejected, bad),
+          "rank-5 without the sequence function rejects");
     unlink(bad);
 }
 
@@ -1322,9 +1330,941 @@ static void test_invalid_gpu_id_rejected(void)
     gst_buffer_unref(buf);
 }
 
+/* ---- Config-file contract: DS Gst-nvdspreprocess [property], [user-configs],
+ * [group-N] keys, open custom-lib ABI, and sequence (3D) configuration. ---- */
+
+static std::string write_temp_config(const char *suffix, const char *content)
+{
+    std::string templ = std::string("/tmp/nvdspreprocess-cfg-XXXXXX") + suffix;
+    std::vector<char> path(templ.begin(), templ.end());
+    path.push_back('\0');
+    int fd = mkstemps(path.data(), (int)strlen(suffix));
+    CHECK(fd >= 0, "create temporary config");
+    if (fd < 0)
+        return std::string();
+    FILE *out = fdopen(fd, "w");
+    fputs(content, out);
+    fclose(out);
+    return std::string(path.data());
+}
+
+static void test_config_ini_full_key_set(void)
+{
+    std::string path = write_temp_config(".txt", "[property]\n"
+                                                 "enable=0\n"
+                                                 "unique-id=21\n"
+                                                 "gpu-id=0\n"
+                                                 "process-on-frame=0\n"
+                                                 "operate-on-gie-id=3\n"
+                                                 "target-unique-ids=4;5;6\n"
+                                                 "maintain-aspect-ratio=1\n"
+                                                 "symmetric-padding=1\n"
+                                                 "network-input-order=1\n"
+                                                 "network-input-shape=2;24;40;3\n"
+                                                 "network-color-format=1\n"
+                                                 "tensor-data-type=5\n"
+                                                 "tensor-name=nhwc_in\n"
+                                                 "offsets=1.5;2.5;3.5\n"
+                                                 "scaling-filter=1\n"
+                                                 "tensor-buf-pool-size=4\n"
+                                                 "[user-configs]\n"
+                                                 "custom-key=hello\n"
+                                                 "pixel-normalization-factor=0.25\n"
+                                                 "[group-0]\n"
+                                                 "src-ids=1;2\n"
+                                                 "operate-on-class-ids=0;2\n"
+                                                 "input-object-min-width=8\n"
+                                                 "input-object-min-height=9\n"
+                                                 "input-object-max-width=100\n"
+                                                 "input-object-max-height=110\n"
+                                                 "process-on-all-objects=0\n"
+                                                 "roi-params-src-1=0;0;10;10;5;5;20;20\n"
+                                                 "draw-roi=1\n"
+                                                 "[group-1]\n"
+                                                 "src-ids=-1\n"
+                                                 "process-on-roi=1\n");
+    NvDsPreprocessCfg cfg;
+    CHECK(nvdspreprocess_cfg_parse(&cfg, path.c_str()), "full DS key set parses");
+    CHECK(cfg.enable == FALSE, "enable=0 disables");
+    CHECK(cfg.unique_id == 21, "unique-id");
+    CHECK(cfg.process_on_frame == FALSE, "process-on-frame=0 selects object mode");
+    CHECK(cfg.operate_on_gie_id == 3, "operate-on-gie-id");
+    CHECK(cfg.target_unique_ids == std::vector<guint64>({4, 5, 6}),
+          "target-unique-ids is a semicolon list");
+    CHECK(cfg.maintain_aspect_ratio && cfg.symmetric_padding, "aspect and padding flags");
+    CHECK(cfg.network_input_order == 1, "network-input-order=1 is NHWC");
+    CHECK(cfg.network_input_shape == std::vector<int>({2, 24, 40, 3}), "NHWC shape list");
+    CHECK(cfg.network_color_format == 1, "network-color-format=1 is BGR");
+    CHECK(cfg.tensor_data_type == 5, "tensor-data-type");
+    CHECK(cfg.tensor_name == "nhwc_in", "tensor-name");
+    CHECK(cfg.offsets[0] == 1.5f && cfg.offsets[1] == 2.5f && cfg.offsets[2] == 3.5f,
+          "offsets are per-channel");
+    CHECK(cfg.pixel_norm == 0.25f, "pixel-normalization-factor from [user-configs]");
+    bool custom_key = false;
+    for (const auto &kv : cfg.user_configs)
+        custom_key |= kv.first == "custom-key" && kv.second == "hello";
+    CHECK(custom_key, "free-form [user-configs] keys are kept for the custom library");
+    CHECK(cfg.groups.size() == 2, "two [group-N] sections");
+    if (cfg.groups.size() == 2) {
+        const NvDsPreprocessGroup &g = cfg.groups[0];
+        CHECK(g.src_ids == std::vector<int>({1, 2}), "group src-ids");
+        CHECK(g.operate_on_class_ids == std::vector<int>({0, 2}), "operate-on-class-ids");
+        CHECK(g.input_object_min_width == 8 && g.input_object_min_height == 9 &&
+                  g.input_object_max_width == 100 && g.input_object_max_height == 110,
+              "input-object min/max bounds");
+        CHECK(g.process_on_all_objects == FALSE, "process-on-all-objects=0");
+        CHECK(g.rois.size() == 1 && g.rois[0].first == 1 && g.rois[0].second.size() == 2,
+              "roi-params-src-1 holds two left;top;width;height boxes");
+        if (g.rois.size() == 1 && g.rois[0].second.size() == 2)
+            CHECK(g.rois[0].second[1].left == 5 && g.rois[0].second[1].top == 5 &&
+                      g.rois[0].second[1].width == 20 && g.rois[0].second[1].height == 20,
+                  "second ROI box");
+        CHECK(cfg.groups[1].src_ids == std::vector<int>({-1}) && cfg.groups[1].process_on_roi,
+              "src-ids=-1 wildcard group");
+    }
+    unlink(path.c_str());
+}
+
+static void expect_config_rejected(const char *content, const char *tag)
+{
+    std::string path = write_temp_config(".txt", content);
+    NvDsPreprocessCfg cfg;
+    CHECK(!nvdspreprocess_cfg_parse(&cfg, path.c_str()) && !cfg.error_reason.empty(), tag);
+    unlink(path.c_str());
+}
+
+static void test_config_out_of_range_rejected(void)
+{
+    NvDsPreprocessCfg cfg;
+    CHECK(!nvdspreprocess_cfg_parse(&cfg, NULL), "NULL config path rejected");
+    CHECK(!nvdspreprocess_cfg_parse(&cfg, ""), "empty config path rejected");
+    expect_config_rejected("[property]\nnetwork-input-order=2\nnetwork-input-shape=1;3;4;4\n",
+                           "NCDHW order without a sequence library rejected");
+    expect_config_rejected("[property]\nnetwork-color-format=3\n",
+                           "color format outside RGB/BGR/GRAY rejected");
+    expect_config_rejected("[property]\ntensor-data-type=8\n", "unknown NvDsDataType rejected");
+    expect_config_rejected("[property]\nnetwork-input-shape=3;4\n", "rank-2 tensor shape rejected");
+    expect_config_rejected("[property]\nnetwork-input-shape=1;3;4;4\n"
+                           "custom-tensor-preparation-function=CustomTensorPreparation\n",
+                           "tensor preparation function without custom-lib-path rejected");
+    expect_config_rejected("[property]\nnetwork-input-shape=1;3;4;4\n"
+                           "custom-lib-path=" CUSTOM2D_LIB "\n"
+                           "custom-tensor-preparation-function=CustomTensorPreparation\n"
+                           "[group-0]\ncustom-input-transformation-function=SomethingElse\n",
+                           "unknown input transformation function rejected");
+    expect_config_rejected("[property]\nnetwork-input-shape=1;3;4;4\n"
+                           "custom-lib-path=/nonexistent-dir/libnot-there.so\n"
+                           "custom-tensor-preparation-function=CustomTensorPreparation\n",
+                           "missing custom library rejected");
+    expect_config_rejected("[property]\nnetwork-input-shape=1;3;32;4;4\n"
+                           "custom-lib-path=/nonexistent-dir/libseq.so\n"
+                           "custom-tensor-preparation-function=CustomSequenceTensorPreparation\n"
+                           "network-input-order=2\n"
+                           "[group-0]\ncustom-input-transformation-function=X\n",
+                           "sequence library with a transform function is the CUDA ABI");
+    expect_config_rejected("[property]\nnetwork-input-shape=1;3;4;4\n"
+                           "custom-lib-path=/nonexistent-dir/libseq.so\n"
+                           "custom-tensor-preparation-function=CustomSequenceTensorPreparation\n",
+                           "sequence library requires a five-dimension shape");
+    expect_config_rejected("[property]\nnetwork-input-shape=1;3;4;4\n"
+                           "[group-0]\ncustom-input-transformation-function="
+                           "CustomAsyncTransformation\n",
+                           "input transformation function without a library is the CUDA ABI");
+}
+
+static void test_config_yaml_syntax(void)
+{
+    std::string path = write_temp_config(".yaml", "%YAML 1.2\n"
+                                                  "# DS preprocess YAML\n"
+                                                  "property:\n"
+                                                  "  tensor-name: \"quoted name\"\n"
+                                                  "  unique-id: 9 # trailing comment \t\r\n"
+                                                  "  a line without a key separator\n"
+                                                  "  target-unique-ids: 3;4\n"
+                                                  "\n"
+                                                  "group-0:\n"
+                                                  "  src-ids: 0\n"
+                                                  "  process-on-roi: 1\n"
+                                                  "  roi-params-src-0: 1;2;3;4\n");
+    NvDsPreprocessCfg cfg;
+    CHECK(nvdspreprocess_cfg_parse(&cfg, path.c_str()), ".yaml extension is YAML");
+    CHECK(cfg.tensor_name == "quoted name", "YAML double-quoted scalar");
+    CHECK(cfg.unique_id == 9, "YAML trailing comment ignored");
+    CHECK(cfg.target_unique_ids == std::vector<guint64>({3, 4}), "YAML list value");
+    CHECK(cfg.groups.size() == 1 && cfg.groups[0].rois.size() == 1 &&
+              cfg.groups[0].rois[0].second.size() == 1 &&
+              cfg.groups[0].rois[0].second[0].left == 1 &&
+              cfg.groups[0].rois[0].second[0].height == 4,
+          "YAML group ROI");
+    unlink(path.c_str());
+    std::string missing = path + "-missing.yml";
+    CHECK(!nvdspreprocess_cfg_parse(&cfg, missing.c_str()) &&
+              cfg.error_reason.find("cannot open") != std::string::npos,
+          "missing YAML config reports why");
+}
+
+static std::string dir_of(const char *file)
+{
+    std::string s(file);
+    return s.substr(0, s.rfind('/'));
+}
+
+static void test_custom_lib_path_resolution(void)
+{
+    /* Relative custom-lib-path resolves next to the config file. */
+    char dir[] = "/tmp/nvdspreprocess-rel-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "make relative-lib dir");
+    std::string link = std::string(dir) + "/libmine.so";
+    CHECK(symlink(CUSTOM2D_LIB, link.c_str()) == 0, "place relative custom lib");
+    std::string cfg_path = std::string(dir) + "/config.txt";
+    FILE *out = fopen(cfg_path.c_str(), "w");
+    fputs("[property]\nnetwork-input-shape=1;3;4;4\ncustom-lib-path=libmine.so\n"
+          "custom-tensor-preparation-function=CustomTensorPreparation\n",
+          out);
+    fclose(out);
+    NvDsPreprocessCfg cfg;
+    CHECK(nvdspreprocess_cfg_parse(&cfg, cfg_path.c_str()) && cfg.custom_lib_path == link,
+          "relative custom-lib-path resolves against the config directory");
+    unlink(cfg_path.c_str());
+    unlink(link.c_str());
+    rmdir(dir);
+
+    /* Stock configs name NVIDIA's install path. Without it, the same basename
+     * on GST_PLUGIN_PATH is used. */
+    const char *stock =
+        "/opt/nvidia/deepstream/deepstream/lib/gst-plugins/libcustom2d_preprocess.so";
+    if (access(stock, R_OK) == 0)
+        return;
+    std::string conf = write_temp_config(
+        ".txt", "[property]\nnetwork-input-shape=1;3;4;4\n"
+                "custom-lib-path=/opt/nvidia/deepstream/deepstream/lib/gst-plugins/"
+                "libcustom2d_preprocess.so\n"
+                "custom-tensor-preparation-function=CustomTensorPreparation\n");
+    gchar *saved = g_strdup(g_getenv("GST_PLUGIN_PATH"));
+    std::string plugin_path = std::string(":/nonexistent-plugin-dir:") + dir_of(CUSTOM2D_LIB);
+    g_setenv("GST_PLUGIN_PATH", plugin_path.c_str(), TRUE);
+    NvDsPreprocessCfg stock_cfg;
+    CHECK(nvdspreprocess_cfg_parse(&stock_cfg, conf.c_str()) &&
+              stock_cfg.custom_lib_path == CUSTOM2D_LIB,
+          "stock libcustom2d_preprocess.so found on GST_PLUGIN_PATH");
+    g_setenv("GST_PLUGIN_PATH", "/nonexistent-plugin-dir", TRUE);
+    NvDsPreprocessCfg absent_cfg;
+    CHECK(!nvdspreprocess_cfg_parse(&absent_cfg, conf.c_str()) &&
+              absent_cfg.error_reason.find("custom library missing") != std::string::npos,
+          "stock library absent from GST_PLUGIN_PATH is reported missing");
+    if (saved)
+        g_setenv("GST_PLUGIN_PATH", saved, TRUE);
+    else
+        g_unsetenv("GST_PLUGIN_PATH");
+    g_free(saved);
+    unlink(conf.c_str());
+}
+
+static GstNvDsPreProcessBatchMeta *first_preprocess_meta(NvDsBatchMeta *batch)
+{
+    if (!batch || !batch->batch_user_meta_list)
+        return NULL;
+    return (GstNvDsPreProcessBatchMeta *)((NvDsUserMeta *)batch->batch_user_meta_list->data)
+        ->user_meta_data;
+}
+
+/* One RGBA frame with every pixel set to (r, g, b, 255). */
+struct RgbaFrame {
+    GstVideoInfo info;
+    GstBuffer *buf = nullptr;
+    GstVideoFrame vf;
+    NvDsBatchMeta *batch = nullptr;
+    NvDsFrameMeta *frame = nullptr;
+
+    RgbaFrame(int w, int h, guint8 r, guint8 g, guint8 b, bool with_frame_meta = true)
+    {
+        gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, w, h);
+        buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+        CHECK(gst_video_frame_map(&vf, &info, buf, GST_MAP_READWRITE), "map RGBA frame");
+        for (int y = 0; y < h; y++) {
+            guint8 *row = (guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&vf, 0) +
+                          (size_t)y * GST_VIDEO_FRAME_PLANE_STRIDE(&vf, 0);
+            for (int x = 0; x < w; x++) {
+                row[x * 4 + 0] = r;
+                row[x * 4 + 1] = g;
+                row[x * 4 + 2] = b;
+                row[x * 4 + 3] = 255;
+            }
+        }
+        batch = nvds_create_batch_meta(1);
+        if (with_frame_meta) {
+            frame = nvds_acquire_frame_meta_from_pool(batch);
+            nvds_add_frame_meta_to_batch(batch, frame);
+        }
+    }
+    ~RgbaFrame()
+    {
+        gst_video_frame_unmap(&vf);
+        nvds_destroy_batch_meta(batch);
+        gst_buffer_unref(buf);
+    }
+};
+
+static void test_open_custom_lib_normalizes_and_fills_batch(void)
+{
+    std::string path = write_temp_config(".txt", "[property]\n"
+                                                 "unique-id=6\n"
+                                                 "target-unique-ids=1;2\n"
+                                                 "network-input-shape=2;3;2;2\n"
+                                                 "tensor-name=custom_in\n"
+                                                 "custom-lib-path=" CUSTOM2D_LIB "\n"
+                                                 "custom-tensor-preparation-function="
+                                                 "CustomTensorPreparation\n"
+                                                 "[user-configs]\n"
+                                                 "pixel-normalization-factor=0.5\n"
+                                                 "[group-0]\n"
+                                                 "src-ids=0\n"
+                                                 "custom-input-transformation-function="
+                                                 "CustomAsyncTransformation\n"
+                                                 "process-on-roi=0\n");
+    NvDsPreprocessCfg cfg;
+    CHECK(nvdspreprocess_cfg_parse(&cfg, path.c_str()), "open custom-lib config parses");
+    std::string evidence = write_temp_config(".jsonl", "");
+    g_setenv("MAINSTREAM_643_EVIDENCE", evidence.c_str(), TRUE);
+    RgbaFrame f(2, 2, 100, 60, 20);
+    f.frame->frame_num = 12;
+    guint meta_id = 0;
+    nvdspreprocess_hip_reset_hits();
+    CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+          "custom-lib tensor prepared");
+    g_unsetenv("MAINSTREAM_643_EVIDENCE");
+    GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
+    CHECK(pm != NULL, "custom-lib tensor attached");
+    if (pm) {
+        CHECK(pm->tensor_meta->tensor_shape == std::vector<int>({2, 3, 2, 2}),
+              "network-input-shape batch is published even with one ROI");
+        CHECK(pm->roi_vector.size() == 2, "ROI count matches the tensor batch");
+        CHECK(pm->tensor_meta->tensor_name == "custom_in", "tensor-name");
+        CHECK(pm->target_unique_ids == std::vector<guint64>({1, 2}), "target-unique-ids");
+        bool ok = true;
+        for (int n = 0; n < 2; n++) {
+            for (int c = 0; c < 3; c++) {
+                const float want = (c == 0 ? 100.f : c == 1 ? 60.f : 20.f) * 0.5f;
+                for (int i = 0; i < 4; i++)
+                    ok &= tensor_float_at(pm->tensor_meta, (size_t)((n * 3 + c) * 4 + i)) == want;
+            }
+        }
+        CHECK(ok, "custom library applies pixel-normalization-factor to every batch slot");
+    }
+    gchar *lines = NULL;
+    CHECK(g_file_get_contents(evidence.c_str(), &lines, NULL, NULL), "read evidence");
+    CHECK(lines && strstr(lines, "\"kind\":\"prepared\"") && strstr(lines, "\"producer_id\":6") &&
+              strstr(lines, "\"targets\":\"1;2\"") && strstr(lines, "\"shape\":\"2;3;2;2\"") &&
+              strstr(lines, "\"tensor_name\":\"custom_in\"") && strstr(lines, "\"frame_num\":12"),
+          "prepared tensor evidence names producer, targets, shape and frame");
+    g_free(lines);
+
+    /* Evidence is a no-op unless MAINSTREAM_643_EVIDENCE names a writable
+     * file; the tensor is prepared either way. */
+    gsize before = 0, after = 0;
+    gchar *snapshot = NULL;
+    g_file_get_contents(evidence.c_str(), &snapshot, &before, NULL);
+    g_free(snapshot);
+    g_setenv("MAINSTREAM_643_EVIDENCE", "/nonexistent-dir/evidence.jsonl", TRUE);
+    RgbaFrame unwritable(2, 2, 1, 1, 1);
+    CHECK(nvdspreprocess_attach_tensor(unwritable.buf, unwritable.batch, &unwritable.vf, &cfg, 0,
+                                       &meta_id) &&
+              unwritable.batch->batch_user_meta_list != NULL,
+          "unwritable evidence path does not fail the tensor");
+    g_unsetenv("MAINSTREAM_643_EVIDENCE");
+    RgbaFrame unset(2, 2, 1, 1, 1);
+    CHECK(nvdspreprocess_attach_tensor(unset.buf, unset.batch, &unset.vf, &cfg, 0, &meta_id) &&
+              unset.batch->batch_user_meta_list != NULL,
+          "custom-lib tensor without evidence prepared");
+    g_file_get_contents(evidence.c_str(), &snapshot, &after, NULL);
+    g_free(snapshot);
+    CHECK(before == after, "no evidence written when MAINSTREAM_643_EVIDENCE is unset");
+    unlink(evidence.c_str());
+    unlink(path.c_str());
+
+    /* A configured batch whose element count overflows is rejected. */
+    NvDsPreprocessCfg huge;
+    huge.network_input_shape = {INT_MAX, 3, INT_MAX, INT_MAX};
+    huge.custom_lib_path = CUSTOM2D_LIB;
+    huge.custom_tensor_function = "CustomTensorPreparation";
+    RgbaFrame big(2, 2, 1, 1, 1);
+    CHECK(!nvdspreprocess_attach_tensor(big.buf, big.batch, &big.vf, &huge, 0, &meta_id) &&
+              big.batch->batch_user_meta_list == NULL,
+          "overflowing configured tensor size rejected before allocation");
+}
+
+static void test_custom_lib_failures_reject_tensor(void)
+{
+    const char *libs[] = {FAIL_LIB_1, FAIL_LIB_2, FAIL_LIB_3, FAIL_LIB_4,
+                          "/nonexistent-dir/libmissing.so"};
+    const char *tags[] = {"library without CustomTensorPreparation fails the tensor",
+                          "initLib returning NULL fails the tensor",
+                          "CustomAsyncTransformation failure fails the tensor",
+                          "CustomTensorPreparation failure fails the tensor",
+                          "unloadable custom library fails the tensor"};
+    for (size_t i = 0; i < G_N_ELEMENTS(libs); i++) {
+        NvDsPreprocessCfg cfg;
+        cfg.network_input_shape = {1, 3, 2, 2};
+        cfg.custom_lib_path = libs[i];
+        cfg.custom_tensor_function = "CustomTensorPreparation";
+        RgbaFrame f(2, 2, 1, 2, 3);
+        guint meta_id = 4;
+        CHECK(!nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id), tags[i]);
+        CHECK(f.batch->batch_user_meta_list == NULL && meta_id == 4,
+              "failed custom preparation publishes no tensor");
+    }
+}
+
+static void test_bgr_and_gray_color_formats(void)
+{
+    {
+        NvDsPreprocessCfg cfg;
+        cfg.network_input_shape = {1, 3, 1, 1};
+        cfg.network_color_format = 1;
+        RgbaFrame f(1, 1, 10, 20, 30);
+        guint meta_id = 0;
+        nvdspreprocess_hip_reset_hits();
+        CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+              "BGR tensor prepared");
+        GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
+        if (pm)
+            CHECK(tensor_float_at(pm->tensor_meta, 0) == 30.f &&
+                      tensor_float_at(pm->tensor_meta, 1) == 20.f &&
+                      tensor_float_at(pm->tensor_meta, 2) == 10.f,
+                  "network-color-format=1 orders planes B,G,R");
+    }
+    {
+        NvDsPreprocessCfg cfg;
+        cfg.network_input_shape = {1, 1, 1, 1};
+        cfg.network_color_format = 2;
+        RgbaFrame f(1, 1, 10, 20, 30);
+        guint meta_id = 0;
+        nvdspreprocess_hip_reset_hits();
+        CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+              "GRAY tensor prepared");
+        GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
+        if (pm) {
+            CHECK(pm->tensor_meta->tensor_shape == std::vector<int>({1, 1, 1, 1}),
+                  "GRAY tensor has one channel");
+            /* BT.601 luma: 0.299 R + 0.587 G + 0.114 B = 18.15 */
+            float v = tensor_float_at(pm->tensor_meta, 0);
+            CHECK(v > 18.f && v < 18.3f, "network-color-format=2 is BT.601 luma");
+        }
+    }
+    {
+        NvDsPreprocessCfg cfg;
+        cfg.network_input_shape = {1, 3, 1, 1};
+        cfg.network_color_format = 2;
+        RgbaFrame f(1, 1, 10, 20, 30);
+        guint meta_id = 0;
+        CHECK(!nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+              "GRAY with three channels in the shape is rejected");
+    }
+}
+
+static void test_nv12_frame_converts_bt601(void)
+{
+    /* 2x2 NV12, Y=81 U=90 V=240: BT.601 limited-range red; blue falls below zero. */
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, 2, 2);
+    GstBuffer *buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    GstVideoFrame vf;
+    CHECK(gst_video_frame_map(&vf, &info, buf, GST_MAP_READWRITE), "map NV12 frame");
+    guint8 *y = (guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&vf, 0);
+    guint8 *uv = (guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&vf, 1);
+    int ys = GST_VIDEO_FRAME_PLANE_STRIDE(&vf, 0);
+    y[0] = y[1] = y[ys] = y[ys + 1] = 81;
+    uv[0] = 90;
+    uv[1] = 240;
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    nvds_add_frame_meta_to_batch(batch, frame);
+    NvDsPreprocessCfg cfg;
+    cfg.network_input_shape = {1, 3, 2, 2};
+    cfg.maintain_aspect_ratio = TRUE;
+    guint meta_id = 0;
+    nvdspreprocess_hip_reset_hits();
+    CHECK(nvdspreprocess_attach_tensor(buf, batch, &vf, &cfg, 0, &meta_id), "NV12 tensor prepared");
+    GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(batch);
+    if (pm) {
+        float r = tensor_float_at(pm->tensor_meta, 0);
+        float g = tensor_float_at(pm->tensor_meta, 4);
+        float b = tensor_float_at(pm->tensor_meta, 8);
+        CHECK(r == 255.f && g <= 2.f && b == 0.f, "NV12 BT.601 red clamps to the 0..255 range");
+    }
+    gst_video_frame_unmap(&vf);
+    nvds_destroy_batch_meta(batch);
+    gst_buffer_unref(buf);
+}
+
+/* An NvBufSurface on the buffer is the batched input (one surface per
+ * frame batch_id), as nvstreammux provides it. */
+static void test_nv12_system_surface_input(void)
+{
+    NvBufSurfaceCreateParams params = {};
+    params.width = 2;
+    params.height = 2;
+    params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_SYSTEM;
+    NvBufSurface *surface = NULL;
+    CHECK(NvBufSurfaceCreate(&surface, 1, &params) == 0, "create NV12 system surface");
+    if (!surface)
+        return;
+    surface->numFilled = 1;
+    CHECK(NvBufSurfaceMap(surface, 0, -1, NVBUF_MAP_WRITE) == 0, "map NV12 surface");
+    NvBufSurfaceParams *sp = &surface->surfaceList[0];
+    guint8 *y = (guint8 *)sp->mappedAddr.addr[0];
+    guint8 *uv = (guint8 *)sp->mappedAddr.addr[1];
+    if (y && uv) {
+        const size_t ys = sp->planeParams.pitch[0];
+        y[0] = y[1] = y[ys] = y[ys + 1] = 82;
+        uv[0] = 90;
+        uv[1] = 240;
+    }
+    NvBufSurfaceUnMap(surface, 0, -1);
+    GstBuffer *buf = gst_buffer_new();
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), g_quark_from_static_string("nvbufsurface"),
+                              surface, destroy_test_surface);
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    nvds_add_frame_meta_to_batch(batch, frame);
+    NvDsPreprocessCfg cfg;
+    cfg.network_input_shape = {1, 3, 2, 2};
+    guint meta_id = 0;
+    nvdspreprocess_hip_reset_hits();
+    CHECK(nvdspreprocess_attach_tensor(buf, batch, NULL, &cfg, 0, &meta_id),
+          "NV12 surface tensor prepared without a mapped GstVideoFrame");
+    GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(batch);
+    if (pm)
+        CHECK(tensor_float_at(pm->tensor_meta, 0) == 255.f &&
+                  tensor_float_at(pm->tensor_meta, 4) <= 2.f &&
+                  tensor_float_at(pm->tensor_meta, 8) <= 2.f,
+              "NV12 surface pixels convert to RGB");
+    nvds_destroy_batch_meta(batch);
+    gst_buffer_unref(buf);
+}
+
+static void test_batch_without_frame_meta_uses_whole_frame(void)
+{
+    NvDsPreprocessCfg cfg;
+    cfg.network_input_shape = {1, 3, 2, 2};
+    RgbaFrame f(4, 2, 7, 7, 7, false);
+    guint meta_id = 0;
+    CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+          "frame-less batch tensor prepared");
+    GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
+    CHECK(pm && pm->roi_vector.size() == 1 && pm->roi_vector[0].frame_meta == NULL &&
+              pm->roi_vector[0].roi.width == 4 && pm->roi_vector[0].roi.height == 2,
+          "without frame meta the whole input frame is one ROI");
+
+    /* Object mode needs frame metadata carrying objects. */
+    NvDsPreprocessCfg objects;
+    objects.process_on_frame = FALSE;
+    objects.network_input_shape = {1, 3, 2, 2};
+    RgbaFrame g(4, 2, 7, 7, 7, false);
+    CHECK(nvdspreprocess_attach_tensor(g.buf, g.batch, &g.vf, &objects, 0, &meta_id) &&
+              g.batch->batch_user_meta_list == NULL,
+          "object mode without frame meta prepares nothing");
+
+    /* Zero-area objects are not cropped. */
+    RgbaFrame h(4, 2, 7, 7, 7);
+    add_object(h.batch, h.frame, 1, 0, 1, 1, 0, 1);
+    CHECK(nvdspreprocess_attach_tensor(h.buf, h.batch, &h.vf, &objects, 0, &meta_id) &&
+              h.batch->batch_user_meta_list == NULL,
+          "zero-width object is skipped");
+}
+
+static void test_attach_tensor_rejects_invalid_requests(void)
+{
+    NvDsPreprocessCfg cfg;
+    cfg.network_input_shape = {1, 3, 1, 1};
+    RgbaFrame f(1, 1, 1, 1, 1);
+    guint meta_id = 0;
+    CHECK(!nvdspreprocess_attach_tensor(NULL, f.batch, &f.vf, &cfg, 0, &meta_id), "NULL buffer");
+    CHECK(!nvdspreprocess_attach_tensor(f.buf, NULL, &f.vf, &cfg, 0, &meta_id), "NULL batch");
+    CHECK(!nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, NULL, 0, &meta_id), "NULL config");
+    NvDsPreprocessCfg bad = cfg;
+    bad.unsupported_custom_callback = TRUE;
+    CHECK(!nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &bad, 0, &meta_id),
+          "CUDA custom callback config rejected");
+    bad = cfg;
+    bad.network_input_order = 2;
+    CHECK(!nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &bad, 0, &meta_id),
+          "five-dimension order rejected on the 2D path");
+    bad = cfg;
+    bad.network_color_format = 3;
+    CHECK(!nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &bad, 0, &meta_id),
+          "unknown color format rejected");
+    bad = cfg;
+    bad.network_input_shape = {1, 3, 1, 1, 1};
+    CHECK(!nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &bad, 0, &meta_id),
+          "rank-5 shape rejected on the 2D path");
+    bad = cfg;
+    bad.network_input_shape = {1, 3, 0, 1};
+    CHECK(!nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &bad, 0, &meta_id),
+          "zero dimension rejected");
+    bad = cfg;
+    bad.tensor_data_type = 42;
+    CHECK(!nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &bad, 0, &meta_id),
+          "unknown data type rejected");
+    CHECK(!nvdspreprocess_attach_tensor(f.buf, f.batch, NULL, &cfg, 0, &meta_id),
+          "no mapped frame and no surface rejected");
+    f.frame->batch_id = 3;
+    CHECK(!nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+          "frame batch_id beyond the input batch rejected");
+    CHECK(f.batch->batch_user_meta_list == NULL, "rejected requests attach nothing");
+    CHECK(!nvdspreprocess_publish_device_tensor(NULL, NULL, 0, NULL, 0, &cfg, 0, NULL, 0, NULL),
+          "publish without a batch or tensor rejected");
+}
+
+static void test_unsupported_surface_format_rejected(void)
+{
+    NvBufSurfaceCreateParams params = {};
+    params.width = 2;
+    params.height = 2;
+    params.colorFormat = NVBUF_COLOR_FORMAT_GRAY8;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_SYSTEM;
+    NvBufSurface *surface = NULL;
+    CHECK(NvBufSurfaceCreate(&surface, 1, &params) == 0, "create GRAY8 surface");
+    if (!surface)
+        return;
+    surface->numFilled = 1;
+    GstBuffer *buf = gst_buffer_new();
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), g_quark_from_static_string("nvbufsurface"),
+                              surface, destroy_test_surface);
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    nvds_add_frame_meta_to_batch(batch, frame);
+    NvDsPreprocessCfg cfg;
+    cfg.network_input_shape = {1, 3, 2, 2};
+    guint meta_id = 0;
+    CHECK(!nvdspreprocess_attach_tensor(buf, batch, NULL, &cfg, 0, &meta_id),
+          "surface outside the NV12/RGBA caps is rejected");
+    nvds_destroy_batch_meta(batch);
+    gst_buffer_unref(buf);
+}
+
+static void test_copy_shares_frame_and_object_snapshots(void)
+{
+    NvDsPreprocessCfg cfg;
+    cfg.process_on_frame = FALSE;
+    cfg.network_input_shape = {2, 3, 1, 1};
+    RgbaFrame f(4, 4, 9, 9, 9);
+    f.frame->source_id = 3;
+    NvDsObjectMeta *a = add_object(f.batch, f.frame, 1, 0, 0, 0, 2, 2);
+    NvDsObjectMeta *b = add_object(f.batch, f.frame, 1, 0, 2, 2, 2, 2);
+    /* Two groups select the same object twice. */
+    NvDsPreprocessGroup g;
+    cfg.groups.push_back(g);
+    cfg.groups.push_back(g);
+    cfg.network_input_shape = {4, 3, 1, 1};
+    guint meta_id = 0;
+    CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+          "object tensor prepared");
+    NvDsBatchMeta *copy = (NvDsBatchMeta *)nvds_batch_meta_copy_func(f.batch, NULL);
+    GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(copy);
+    CHECK(pm && pm->roi_vector.size() == 4, "copied ROIs");
+    if (pm && pm->roi_vector.size() == 4) {
+        CHECK(pm->roi_vector[0].frame_meta == pm->roi_vector[1].frame_meta &&
+                  pm->roi_vector[0].frame_meta->source_id == 3,
+              "ROIs of one frame share one copied frame");
+        CHECK(pm->roi_vector[0].object_meta == pm->roi_vector[2].object_meta &&
+                  pm->roi_vector[0].object_meta != a && pm->roi_vector[1].object_meta != b,
+              "the same object selected twice shares one copied object");
+    }
+    nvds_destroy_batch_meta(copy);
+}
+
+static void test_sequence_api_without_device(void)
+{
+    CHECK(nvdspreprocess_sequence_open(NULL, NULL, 0) == NULL, "sequence open without config");
+    NvDsPreprocessCfg plain;
+    CHECK(nvdspreprocess_sequence_open(&plain, NULL, 0) == NULL,
+          "non-sequence config opens no sequence session");
+    NvDsPreprocessCfg four;
+    four.sequence_custom = TRUE;
+    four.custom_lib_path = "/nonexistent-dir/libseq.so";
+    four.network_input_shape = {1, 3, 4, 4};
+    CHECK(nvdspreprocess_sequence_open(&four, NULL, 0) == NULL &&
+              four.error_reason.find("five dimensions") != std::string::npos,
+          "sequence session needs an N,C,S,H,W shape");
+    NvDsPreprocessCfg five = four;
+    five.error_reason.clear();
+    five.network_input_shape = {1, 3, 2, 4, 4};
+    void *session = nvdspreprocess_sequence_open(&five, NULL, 0);
+    CHECK(session == NULL && !five.error_reason.empty(),
+          "sequence session without a device or library reports why");
+    nvdspreprocess_sequence_close(session);
+    nvdspreprocess_sequence_close(NULL);
+    RgbaFrame f(1, 1, 1, 1, 1);
+    guint meta_id = 0;
+    CHECK(!nvdspreprocess_sequence_push(NULL, f.buf, f.batch, &f.vf, &five, 0, &meta_id),
+          "push without a session fails");
+}
+
+static GstMessage *run_until_message(GstElement *pipe)
+{
+    GstBus *bus = gst_element_get_bus(pipe);
+    gst_element_set_state(pipe, GST_STATE_PLAYING);
+    GstMessage *msg = gst_bus_timed_pop_filtered(
+        bus, 10 * GST_SECOND, (GstMessageType)(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    return msg;
+}
+
+static std::string error_text(GstMessage *msg)
+{
+    std::string text;
+    if (msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+        GError *e = NULL;
+        gchar *dbg = NULL;
+        gst_message_parse_error(msg, &e, &dbg);
+        text = e ? e->message : "";
+        g_clear_error(&e);
+        g_free(dbg);
+    }
+    return text;
+}
+
+static void test_sequence_config_on_element_without_device(void)
+{
+    if (nvdspreprocess_hip_available())
+        return;
+    std::string path = write_temp_config(".txt", "[property]\n"
+                                                 "network-input-shape=1;3;2;4;4\n"
+                                                 "network-input-order=2\n"
+                                                 "custom-lib-path=/nonexistent-dir/libseq.so\n"
+                                                 "custom-tensor-preparation-function="
+                                                 "CustomSequenceTensorPreparation\n");
+    gchar *launch = g_strdup_printf("videotestsrc num-buffers=1 ! "
+                                    "video/x-raw,format=RGBA,width=4,height=4,framerate=1/1 ! "
+                                    "nvdspreprocess config-file=%s ! fakesink sync=false",
+                                    path.c_str());
+    GstElement *pipe = gst_parse_launch(launch, NULL);
+    CHECK(pipe != NULL, "parse sequence pipeline");
+    if (pipe) {
+        GstMessage *msg = run_until_message(pipe);
+        std::string text = error_text(msg);
+        CHECK(text.find("nvdspreprocess config invalid") == 0 &&
+                  text.find("HIP device") != std::string::npos,
+              "sequence preprocessing without a device fails the pipeline with the reason");
+        if (msg)
+            gst_message_unref(msg);
+        gst_object_unref(pipe);
+    }
+    g_free(launch);
+    unlink(path.c_str());
+}
+
+static GstPadProbeReturn count_preprocess_meta(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    (void)pad;
+    int *count = (int *)user;
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    NvDsBatchMeta *batch = buf ? gst_buffer_get_nvds_batch_meta(buf) : NULL;
+    if (!batch)
+        return GST_PAD_PROBE_OK;
+    for (GList *l = batch->batch_user_meta_list; l; l = l->next) {
+        auto *um = (NvDsUserMeta *)l->data;
+        if (um && um->base_meta.meta_type == NVDS_PREPROCESS_BATCH_META)
+            (*count)++;
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+static void test_disabled_element_passes_through(void)
+{
+    GstElement *pipe =
+        gst_parse_launch("videotestsrc num-buffers=2 ! "
+                         "video/x-raw,format=RGBA,width=4,height=4,framerate=1/1 ! "
+                         "nvdspreprocess name=pre enable=false ! fakesink sync=false",
+                         NULL);
+    CHECK(pipe != NULL, "parse disabled pipeline");
+    if (!pipe)
+        return;
+    GstElement *pre = gst_bin_get_by_name(GST_BIN(pipe), "pre");
+    GstPad *src = gst_element_get_static_pad(pre, "src");
+    int count = 0;
+    gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER, count_preprocess_meta, &count, NULL);
+    wait_eos(pipe, "disabled preprocess EOS", 10 * GST_SECOND);
+    CHECK(count == 0, "enable=false attaches no preprocess tensor");
+    gst_object_unref(src);
+    gst_object_unref(pre);
+    gst_object_unref(pipe);
+}
+
+static GstPadProbeReturn swap_config_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    (void)info;
+    GstElement *pre = gst_pad_get_parent_element(pad);
+    g_object_set(pre, "config-file", (const char *)user, NULL);
+    gst_object_unref(pre);
+    return GST_PAD_PROBE_REMOVE;
+}
+
+static void test_invalid_config_set_while_streaming_fails(void)
+{
+    char missing[256];
+    snprintf(missing, sizeof missing, "/tmp/nvdspreprocess-gone-%ld.txt", (long)getpid());
+    unlink(missing);
+    GstElement *pipe = gst_parse_launch("videotestsrc num-buffers=3 ! "
+                                        "video/x-raw,format=RGBA,width=4,height=4,framerate=1/1 ! "
+                                        "nvdspreprocess name=pre ! fakesink sync=false",
+                                        NULL);
+    CHECK(pipe != NULL, "parse streaming config pipeline");
+    if (!pipe)
+        return;
+    GstElement *pre = gst_bin_get_by_name(GST_BIN(pipe), "pre");
+    GstPad *sink = gst_element_get_static_pad(pre, "sink");
+    gst_pad_add_probe(sink, GST_PAD_PROBE_TYPE_BUFFER, swap_config_probe, missing, NULL);
+    GstMessage *msg = run_until_message(pipe);
+    std::string text = error_text(msg);
+    CHECK(text.find("nvdspreprocess config invalid") == 0 &&
+              text.find("No such file or directory") != std::string::npos,
+          "a config-file that fails to load stops the stream with the loader error");
+    if (msg)
+        gst_message_unref(msg);
+    gst_object_unref(sink);
+    gst_object_unref(pre);
+    gst_object_unref(pipe);
+}
+
+static void test_roi_clipped_to_frame(void)
+{
+    NvDsPreprocessCfg cfg;
+    cfg.network_input_shape = {3, 3, 1, 1};
+    NvDsPreprocessGroup group;
+    group.process_on_roi = TRUE;
+    group.rois.push_back(
+        {0, {{-2.f, -2.f, 10.f, 10.f}, {6.f, 5.f, 3.f, 3.f}, {1.f, 1.f, 0.5f, 0.5f}}});
+    cfg.groups.push_back(group);
+    RgbaFrame f(4, 4, 50, 50, 50);
+    guint meta_id = 0;
+    CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+          "out-of-frame ROI tensor prepared");
+    GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
+    CHECK(pm && pm->roi_vector.size() == 3, "every ROI kept");
+    if (pm && pm->roi_vector.size() == 3) {
+        const NvDsRoiMeta &a = pm->roi_vector[0];
+        const NvDsRoiMeta &b = pm->roi_vector[1];
+        const NvDsRoiMeta &c = pm->roi_vector[2];
+        CHECK(a.roi.left == 0 && a.roi.top == 0 && a.roi.width == 4 && a.roi.height == 4,
+              "ROI larger than the frame is clipped to the frame");
+        CHECK(b.roi.left == 3 && b.roi.top == 3 && b.roi.width == 1 && b.roi.height == 1,
+              "ROI starting past the frame keeps one edge pixel");
+        CHECK(c.roi.left == 1 && c.roi.top == 1 && c.roi.width == 1 && c.roi.height == 1,
+              "sub-pixel ROI samples one whole pixel");
+        CHECK(tensor_float_at(pm->tensor_meta, 3) == 50.f, "clipped ROI samples frame pixels");
+    }
+}
+
+static void test_shape_layouts(void)
+{
+    {
+        NvDsPreprocessCfg cfg;
+        cfg.network_input_order = 1;
+        cfg.network_input_shape = {1, 2, 2, 3};
+        RgbaFrame f(2, 2, 1, 2, 3);
+        guint meta_id = 0;
+        CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+              "NHWC 4D tensor prepared");
+        GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
+        CHECK(pm && pm->tensor_meta->tensor_shape == std::vector<int>({1, 2, 2, 3}),
+              "network-input-shape N;H;W;C published for NHWC");
+        if (pm)
+            CHECK(tensor_float_at(pm->tensor_meta, 0) == 1.f &&
+                      tensor_float_at(pm->tensor_meta, 1) == 2.f &&
+                      tensor_float_at(pm->tensor_meta, 2) == 3.f,
+                  "NHWC interleaves channels per pixel");
+    }
+    {
+        NvDsPreprocessCfg cfg;
+        cfg.network_input_shape = {3, 2, 2};
+        RgbaFrame f(2, 2, 1, 2, 3);
+        guint meta_id = 0;
+        CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+              "NCHW 3D tensor prepared");
+        GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
+        CHECK(pm && pm->tensor_meta->tensor_shape == std::vector<int>({1, 3, 2, 2}),
+              "C;H;W shape gains the batch dimension");
+        if (pm)
+            CHECK(tensor_float_at(pm->tensor_meta, 0) == 1.f &&
+                      tensor_float_at(pm->tensor_meta, 4) == 2.f &&
+                      tensor_float_at(pm->tensor_meta, 8) == 3.f,
+                  "NCHW stores one plane per channel");
+    }
+}
+
+static void test_roi_gather_extent_bounds(void)
+{
+    CHECK(!nvdspreprocess_roi_gather_safe_extents(0, 1, 1, 1), "zero-width source rejected");
+    CHECK(!nvdspreprocess_roi_gather_safe_extents(1, 1, 1, 0), "zero-height destination rejected");
+    CHECK(!nvdspreprocess_roi_gather_safe_extents(0x40000000u, 1, 1, 1),
+          "row pitch past 32 bits rejected");
+}
+
+static void test_tensor_failure_fails_stream(void)
+{
+    std::string path = write_temp_config(".txt", "[property]\n"
+                                                 "network-input-shape=1;3;4;4\n"
+                                                 "custom-lib-path=" FAIL_LIB_4 "\n"
+                                                 "custom-tensor-preparation-function="
+                                                 "CustomTensorPreparation\n");
+    gchar *launch = g_strdup_printf("videotestsrc num-buffers=1 ! "
+                                    "video/x-raw,format=RGBA,width=4,height=4,framerate=1/1 ! "
+                                    "nvdspreprocess config-file=%s ! fakesink sync=false",
+                                    path.c_str());
+    GstElement *pipe = gst_parse_launch(launch, NULL);
+    CHECK(pipe != NULL, "parse failing custom-lib pipeline");
+    if (pipe) {
+        GstMessage *msg = run_until_message(pipe);
+        CHECK(error_text(msg) == "nvdspreprocess tensor preparation failed",
+              "a failing custom library stops the stream");
+        if (msg)
+            gst_message_unref(msg);
+        gst_object_unref(pipe);
+    }
+    g_free(launch);
+    unlink(path.c_str());
+}
+
+/* The plugin file registers the DeepStream element name. Runs in its own
+ * process so the static registration in main() does not clash. */
+static int run_plugin_mode(void)
+{
+    GError *err = NULL;
+    GstPlugin *plugin = gst_plugin_load_file(PREPROCESS_PLUGIN_PATH, &err);
+    CHECK(plugin != NULL, "load nvdspreprocess plugin file");
+    g_clear_error(&err);
+    if (plugin) {
+        CHECK(strcmp(gst_plugin_get_name(plugin), "nvdspreprocess") == 0, "plugin name");
+        gst_object_unref(plugin);
+    }
+    GstElementFactory *factory = gst_element_factory_find("nvdspreprocess");
+    CHECK(factory != NULL, "plugin provides the nvdspreprocess element");
+    if (factory) {
+        GstElement *e = gst_element_factory_create(factory, NULL);
+        CHECK(e != NULL, "create element from plugin");
+        if (e)
+            gst_object_unref(e);
+        gst_object_unref(factory);
+    }
+    if (g_fail) {
+        fprintf(stderr, "%d checks failed\n", g_fail);
+        return 1;
+    }
+    printf("nvdspreprocess plugin: all checks passed\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
+    if (argc > 1 && strcmp(argv[1], "plugin") == 0)
+        return run_plugin_mode();
     CHECK(gst_nvdspreprocess_register(NULL), "register");
     int gpu_only = argc > 1 && strcmp(argv[1], "gpu") == 0;
     if (gpu_only) {
@@ -1370,6 +2310,27 @@ int main(int argc, char **argv)
     test_later_chunk_failure_rolls_back_metadata();
     test_mux_batch_sources();
     test_later_mux_source_matches();
+    test_config_ini_full_key_set();
+    test_config_out_of_range_rejected();
+    test_config_yaml_syntax();
+    test_custom_lib_path_resolution();
+    test_open_custom_lib_normalizes_and_fills_batch();
+    test_custom_lib_failures_reject_tensor();
+    test_bgr_and_gray_color_formats();
+    test_nv12_frame_converts_bt601();
+    test_nv12_system_surface_input();
+    test_batch_without_frame_meta_uses_whole_frame();
+    test_attach_tensor_rejects_invalid_requests();
+    test_unsupported_surface_format_rejected();
+    test_copy_shares_frame_and_object_snapshots();
+    test_roi_clipped_to_frame();
+    test_shape_layouts();
+    test_roi_gather_extent_bounds();
+    test_sequence_api_without_device();
+    test_sequence_config_on_element_without_device();
+    test_disabled_element_passes_through();
+    test_invalid_config_set_while_streaming_fails();
+    test_tensor_failure_fails_stream();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
