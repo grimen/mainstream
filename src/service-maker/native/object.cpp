@@ -15,6 +15,39 @@ template <typename F> GValue *make_value(GType type, F setter)
     setter(value);
     return value;
 }
+// Reads a value as another fundamental type through the GLib transforms, which
+// cover every numeric, boolean, enum and flags pairing. Strings parse as numbers.
+template <typename T, typename Get, typename Parse>
+T cast_value(const GValue *value, GType type, Get get, Parse parse)
+{
+    if (G_VALUE_HOLDS_STRING(value))
+        return static_cast<T>(parse(g_value_get_string(value) ?: ""));
+    GValue target{};
+    g_value_init(&target, type);
+    const T result = g_value_transform(value, &target) ? static_cast<T>(get(&target)) : T{};
+    g_value_unset(&target);
+    return result;
+}
+long parse_long(const char *text)
+{
+    return std::stol(text);
+}
+unsigned long parse_ulong(const char *text)
+{
+    return std::stoul(text);
+}
+double parse_double(const char *text)
+{
+    return std::stod(text);
+}
+bool parse_bool(const char *text)
+{
+    if (!g_ascii_strcasecmp(text, "true") || !g_ascii_strcasecmp(text, "yes"))
+        return true;
+    if (!g_ascii_strcasecmp(text, "false") || !g_ascii_strcasecmp(text, "no"))
+        return false;
+    return std::stol(text) != 0;
+}
 }  // namespace
 
 Object::Value::Value()
@@ -63,35 +96,27 @@ Object::Value &Object::Value::operator=(const Value &other)
 }
 Object::Value::operator char() const
 {
-    return static_cast<char>(static_cast<int>(*this));
+    return cast_value<gchar>(value_, G_TYPE_CHAR, g_value_get_schar, parse_long);
 }
 Object::Value::operator unsigned char() const
 {
-    return static_cast<unsigned char>(static_cast<unsigned int>(*this));
+    return cast_value<guchar>(value_, G_TYPE_UCHAR, g_value_get_uchar, parse_ulong);
 }
 Object::Value::operator int() const
 {
-    if (G_VALUE_HOLDS_INT(value_))
-        return g_value_get_int(value_);
-    if (G_VALUE_HOLDS_UINT(value_))
-        return static_cast<int>(g_value_get_uint(value_));
-    if (G_VALUE_HOLDS_BOOLEAN(value_))
-        return g_value_get_boolean(value_);
-    if (G_VALUE_HOLDS_STRING(value_))
-        return std::stoi(g_value_get_string(value_));
-    return 0;
+    return cast_value<gint>(value_, G_TYPE_INT, g_value_get_int, parse_long);
 }
 Object::Value::operator unsigned int() const
 {
-    return static_cast<unsigned int>(static_cast<int>(*this));
+    return cast_value<guint>(value_, G_TYPE_UINT, g_value_get_uint, parse_ulong);
 }
 Object::Value::operator long() const
 {
-    return static_cast<long>(static_cast<int>(*this));
+    return cast_value<glong>(value_, G_TYPE_LONG, g_value_get_long, parse_long);
 }
 Object::Value::operator unsigned long() const
 {
-    return static_cast<unsigned long>(static_cast<unsigned int>(*this));
+    return cast_value<gulong>(value_, G_TYPE_ULONG, g_value_get_ulong, parse_ulong);
 }
 Object::Value::operator float() const
 {
@@ -99,11 +124,7 @@ Object::Value::operator float() const
 }
 Object::Value::operator double() const
 {
-    if (G_VALUE_HOLDS_DOUBLE(value_))
-        return g_value_get_double(value_);
-    if (G_VALUE_HOLDS_FLOAT(value_))
-        return g_value_get_float(value_);
-    return static_cast<int>(*this);
+    return cast_value<gdouble>(value_, G_TYPE_DOUBLE, g_value_get_double, parse_double);
 }
 Object::Value::operator std::string() const
 {
@@ -123,9 +144,7 @@ Object::Value::operator const char *() const
 }
 Object::Value::operator bool() const
 {
-    if (G_VALUE_HOLDS_BOOLEAN(value_))
-        return g_value_get_boolean(value_);
-    return static_cast<int>(*this) != 0;
+    return cast_value<bool>(value_, G_TYPE_BOOLEAN, g_value_get_boolean, parse_bool);
 }
 bool Object::Value::isChar() const
 {
@@ -208,7 +227,10 @@ Object &Object::take(GstObject *object)
 {
     if (object_)
         gst_object_unref(object_);
-    object_ = object ? GST_OBJECT(gst_object_ref_sink(object)) : nullptr;
+    // Taking ownership sinks a floating reference and adopts an owned one as is.
+    if (object && g_object_is_floating(object))
+        gst_object_ref_sink(object);
+    object_ = object;
     return *this;
 }
 Object &Object::seize(GstObject *object)
@@ -255,6 +277,15 @@ void Object::set_(const std::string &name, const Value &value)
         g_value_take_boxed(&dst, caps);
         converted = true;
     }
+    else if (G_VALUE_TYPE(&dst) == G_VALUE_TYPE(value.value_)) {
+        g_value_copy(value.value_, &dst);
+        converted = true;
+    }
+    else if (value.isString()) {
+        // YAML scalars arrive as strings: parse them as gst-launch does, which
+        // accepts enum nicks, flags, 64-bit integers and doubles.
+        converted = gst_value_deserialize(&dst, static_cast<std::string>(value).c_str());
+    }
     else if (G_VALUE_HOLDS_ENUM(&dst)) {
         g_value_set_enum(&dst, static_cast<int>(value));
         converted = true;
@@ -263,27 +294,8 @@ void Object::set_(const std::string &name, const Value &value)
         g_value_set_flags(&dst, static_cast<unsigned int>(value));
         converted = true;
     }
-    else if (G_VALUE_TYPE(&dst) == G_VALUE_TYPE(value.value_)) {
-        g_value_copy(value.value_, &dst);
-        converted = true;
-    }
     else {
         converted = g_value_transform(value.value_, &dst);
-        if (!converted && value.isString()) {
-            const auto string = static_cast<std::string>(value);
-            if (G_VALUE_HOLDS_BOOLEAN(&dst)) {
-                g_value_set_boolean(&dst, string == "true" || string == "1");
-                converted = true;
-            }
-            else if (G_VALUE_HOLDS_INT(&dst)) {
-                g_value_set_int(&dst, std::stoi(string));
-                converted = true;
-            }
-            else if (G_VALUE_HOLDS_UINT(&dst)) {
-                g_value_set_uint(&dst, std::stoul(string));
-                converted = true;
-            }
-        }
     }
     if (!converted) {
         g_value_unset(&dst);

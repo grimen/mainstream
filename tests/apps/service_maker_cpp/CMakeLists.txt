@@ -26,9 +26,26 @@ target_link_libraries(service_maker_source_config_contract PRIVATE nvds_service_
 add_test(NAME service_maker_source_config_contract
          COMMAND service_maker_source_config_contract
                  ${_sm_repo}/src/service-maker/sources/apps/cpp/deepstream_test5_app/camera_list.yaml
-                 ${_sm_repo}/src/service-maker/sources/apps/cpp/deepstream_test5_app/source_list_dynamic.yaml)
+                 ${_sm_repo}/src/service-maker/sources/apps/cpp/deepstream_test5_app/source_list_dynamic.yaml
+                 ${_sm_repo}/src/service-maker/sources/apps/cpp/deepstream_test5_app/source_list_static.yaml)
 
 add_executable(service_maker_event_meta_contract event_meta_contract.cpp)
 target_link_libraries(service_maker_event_meta_contract PRIVATE nvds_service_maker)
 add_test(NAME service_maker_event_meta_contract
          COMMAND service_maker_event_meta_contract)
+
+# Public C++ API contracts (metadata.hpp, object.hpp, element.hpp, pipeline.hpp)
+# on CPU-only GStreamer pipelines.
+add_executable(service_maker_metadata_contract metadata_contract.cpp)
+target_link_libraries(service_maker_metadata_contract PRIVATE nvds_service_maker)
+add_test(NAME service_maker_metadata_contract COMMAND service_maker_metadata_contract)
+
+add_executable(service_maker_object_contract object_contract.cpp)
+target_link_libraries(service_maker_object_contract PRIVATE nvds_service_maker)
+add_test(NAME service_maker_object_contract COMMAND service_maker_object_contract)
+
+add_executable(service_maker_pipeline_contract pipeline_contract.cpp)
+target_link_libraries(service_maker_pipeline_contract PRIVATE nvds_service_maker
+                      nvdsgst_customhelper)
+add_test(NAME service_maker_pipeline_contract COMMAND service_maker_pipeline_contract)
+set_tests_properties(service_maker_pipeline_contract PROPERTIES TIMEOUT 120)
