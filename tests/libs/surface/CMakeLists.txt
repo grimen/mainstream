@@ -160,6 +160,22 @@ if(Python3_Interpreter_FOUND AND CMAKE_NM)
         $<TARGET_FILE:nvbufsurface> ${CMAKE_NM})
 endif()
 
+add_executable(test_surface_host_contract test_surface_host_contract.c)
+target_link_libraries(test_surface_host_contract PRIVATE nvbufsurface)
+target_compile_options(test_surface_host_contract PRIVATE -Wall -Wextra -Werror)
+add_test(NAME surface_host_contract COMMAND test_surface_host_contract)
+
+if("MAINSTREAM_HAVE_VA=1" IN_LIST SURFACE_DEFINITIONS)
+    # VA seam argument/status contract: the same results with or without a GPU,
+    # so the test name avoids the hardware-group "va" token.
+    add_executable(test_va_seam_contract test_va_seam_contract.c)
+    target_include_directories(test_va_seam_contract PRIVATE
+                               ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/libs/surface)
+    target_link_libraries(test_va_seam_contract PRIVATE nvbufsurface)
+    target_compile_options(test_va_seam_contract PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME surface_backend_seam_contract COMMAND test_va_seam_contract)
+endif()
+
 add_executable(test_foreign_surface test_foreign_surface.c)
 target_link_libraries(test_foreign_surface PRIVATE nvbufsurface)
 target_compile_options(test_foreign_surface PRIVATE -Wall -Wextra -Werror)

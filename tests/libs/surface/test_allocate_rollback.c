@@ -7,6 +7,9 @@
 #include <stdlib.h>
 
 static int step, fail_at, count, registered, device;
+/* Set once the scenarios finish: exit-time runtime code (for example gcov's
+ * counter dump) may free memory this test never saw allocated. */
+static int finished;
 static void *owned[128];
 static void remember(void *p)
 {
@@ -20,7 +23,7 @@ static void forget(void *p)
             owned[i] = owned[--count];
             return;
         }
-    if (p)
+    if (p && !finished)
         abort();
 }
 static int fail(void)
@@ -99,7 +102,7 @@ hipError_t __wrap_hipHostUnregister(void *p)
     registered--;
     return hipSuccess;
 }
-int main(void)
+static int run(void)
 {
     const NvBufSurfaceMemType types[] = {NVBUF_MEM_SYSTEM, NVBUF_MEM_CUDA_PINNED,
                                          NVBUF_MEM_CUDA_DEVICE, NVBUF_MEM_CUDA_UNIFIED};
@@ -131,4 +134,11 @@ int main(void)
                     }
                 }
     return 0;
+}
+
+int main(void)
+{
+    int rc = run();
+    finished = 1;
+    return rc;
 }
