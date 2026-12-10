@@ -18,7 +18,6 @@ GST_DEBUG_CATEGORY_STATIC(gst_nvdssr_mux_debug);
 typedef struct {
     guint32 size;
     guint32 flags;
-    guint64 pts_ms;
 } SrSample;
 
 typedef struct {
@@ -129,26 +128,17 @@ static void ebml_id(GByteArray *b, guint32 id)
         ba_u8(b, (guint8)id);
 }
 
+/* EBML variable-size integer: 1..8 bytes; all value bits set means "unknown". */
 static void ebml_size(GByteArray *b, guint64 size)
 {
-    if (size < 0x7Fu)
-        ba_u8(b, (guint8)(0x80u | size));
-    else if (size < 0x3FFFu)
-        ba_u16(b, (guint16)(0x4000u | size));
-    else if (size < 0x1FFFFFu) {
-        ba_u8(b, (guint8)(0x20u | (size >> 16)));
-        ba_u16(b, (guint16)size);
-    }
-    else {
-        ba_u8(b, 0x01);
-        ba_u8(b, 0xFF);
-        ba_u8(b, 0xFF);
-        ba_u8(b, 0xFF);
-        ba_u8(b, 0xFF);
-        ba_u8(b, 0xFF);
-        ba_u8(b, 0xFF);
-        ba_u8(b, 0xFF);
-        (void)size;
+    guint len = 1;
+    while (len < 8 && size >= (G_GUINT64_CONSTANT(1) << (7 * len)) - 1)
+        len++;
+    for (guint i = 0; i < len; i++) {
+        guint8 v = (guint8)(size >> (8 * (len - 1 - i)));
+        if (i == 0)
+            v |= (guint8)(0x80u >> (len - 1));
+        ba_u8(b, v);
     }
 }
 
@@ -173,18 +163,24 @@ static void ebml_elem_u(GByteArray *b, guint32 id, guint64 v)
     ebml_elem_bytes(b, id, tmp, n);
 }
 
-static void sr_mux_reset(SrMux *self)
+/* Drop queued samples; a flush keeps the negotiated caps. */
+static void sr_mux_drop_samples(SrMux *self)
 {
     if (self->samples)
         g_array_set_size(self->samples, 0);
     if (self->mdat)
         g_byte_array_set_size(self->mdat, 0);
+    self->sent_file = FALSE;
+}
+
+static void sr_mux_reset(SrMux *self)
+{
+    sr_mux_drop_samples(self);
     if (self->codec_data) {
         gst_buffer_unref(self->codec_data);
         self->codec_data = NULL;
     }
     self->got_caps = FALSE;
-    self->sent_file = FALSE;
     self->width = 0;
     self->height = 0;
     self->fps_n = 30;
@@ -326,6 +322,12 @@ static void mp4_put_avc1(GByteArray *b, SrMux *self)
     ba_box_size(b, off);
 }
 
+/* Presentation time of sample i in ms: frames are 1/framerate apart. */
+static guint64 sample_ms(SrMux *self, guint64 i)
+{
+    return gst_util_uint64_scale_round(i * self->fps_d, 1000, self->fps_n);
+}
+
 static GByteArray *build_mp4(SrMux *self)
 {
     GByteArray *b = g_byte_array_new();
@@ -333,20 +335,14 @@ static GByteArray *build_mp4(SrMux *self)
     guint stbl, stsd, stts, stsc, stsz, stco, stss;
     guint32 n = self->samples->len;
     guint32 i;
-    guint32 duration_ms = 0;
-    guint32 default_dur;
+    /* Media timescale = framerate numerator, so each sample lasts exactly
+     * fps_d ticks; the movie timescale is ms. */
+    guint32 duration_ms = (guint32)sample_ms(self, n);
+    guint32 media_duration = n * self->fps_d;
     guint32 ftyp_size;
     guint32 mdat_off;
     guint32 chunk_off;
     guint32 key_count = 0;
-
-    default_dur = self->fps_n ? (1000 * self->fps_d / self->fps_n) : 33;
-    if (!default_dur)
-        default_dur = 33;
-    if (n) {
-        SrSample *last = &g_array_index(self->samples, SrSample, n - 1);
-        duration_ms = (guint32)(last->pts_ms + default_dur);
-    }
 
     mp4_put_ftyp(b);
     ftyp_size = b->len;
@@ -418,8 +414,8 @@ static GByteArray *build_mp4(SrMux *self)
     ba_u32(b, 0);
     ba_u32(b, 0);
     ba_u32(b, 0);
-    ba_u32(b, 1000);
-    ba_u32(b, duration_ms);
+    ba_u32(b, self->fps_n);
+    ba_u32(b, media_duration);
     ba_u32(b, 0x55c40000);
     ba_box_size(b, mdhd);
 
@@ -463,7 +459,7 @@ static GByteArray *build_mp4(SrMux *self)
     ba_u32(b, 0);
     ba_u32(b, 1);
     ba_u32(b, n);
-    ba_u32(b, default_dur);
+    ba_u32(b, self->fps_d);
     ba_box_size(b, stts);
 
     stsc = ba_box_begin(b, "stsc");
@@ -516,13 +512,21 @@ static GByteArray *build_mp4(SrMux *self)
     return b;
 }
 
+static void mkv_put_cluster(GByteArray *b, guint64 timecode, GByteArray *blocks)
+{
+    GByteArray *cluster = g_byte_array_new();
+    ebml_elem_u(cluster, 0xE7, timecode);
+    ba_bytes(cluster, blocks->data, blocks->len);
+    ebml_elem_bytes(b, 0x1F43B675, cluster->data, cluster->len);
+    g_byte_array_unref(cluster);
+}
+
 static GByteArray *build_mkv(SrMux *self)
 {
     GByteArray *b = g_byte_array_new();
-    GByteArray *info, *tracks, *entry, *video, *cluster, *priv;
+    GByteArray *info, *tracks, *entry, *video, *blocks, *priv;
     guint32 n = self->samples->len;
     guint32 i;
-    guint32 default_dur = self->fps_n ? (1000 * self->fps_d / self->fps_n) : 33;
     guint8 codec[] = "V_MPEG4/ISO/AVC";
     GstMapInfo map;
 
@@ -549,12 +553,10 @@ static GByteArray *build_mkv(SrMux *self)
     info = g_byte_array_new();
     ebml_elem_u(info, 0x2AD7B1, 1000000);
     {
-        gfloat dur = n ? (gfloat)(n * default_dur) : 0;
+        /* Duration: big-endian IEEE 754 float, in TimecodeScale (ms) units. */
+        gfloat dur = (gfloat)gst_util_uint64_scale(n * self->fps_d, 1000000, self->fps_n) / 1000.0f;
         guint32 bits;
         memcpy(&bits, &dur, 4);
-#if G_BYTE_ORDER == G_LITTLE_ENDIAN
-        bits = GUINT32_SWAP_LE_BE(bits);
-#endif
         {
             guint8 d[4] = {(guint8)(bits >> 24), (guint8)(bits >> 16), (guint8)(bits >> 8),
                            (guint8)bits};
@@ -588,27 +590,38 @@ static GByteArray *build_mkv(SrMux *self)
     ebml_elem_bytes(b, 0x1654AE6B, tracks->data, tracks->len);
     g_byte_array_unref(tracks);
 
-    cluster = g_byte_array_new();
-    ebml_elem_u(cluster, 0xE7, 0);
+    /* SimpleBlock timecodes are signed 16-bit offsets from their Cluster's
+     * Timecode: start a new Cluster before the offset would overflow. */
+    blocks = g_byte_array_new();
     {
         guint32 off = 0;
+        guint64 cluster_tc = 0;
         for (i = 0; i < n; i++) {
             SrSample *s = &g_array_index(self->samples, SrSample, i);
+            guint64 t = sample_ms(self, i);
             GByteArray *blk = g_byte_array_new();
-            gint16 rel = (gint16)MIN((guint)i * default_dur, 32767);
+            gint16 rel;
             guint8 flags = (s->flags & GST_BUFFER_FLAG_DELTA_UNIT) ? 0x00 : 0x80;
+            if (blocks->len && t - cluster_tc > G_MAXINT16) {
+                mkv_put_cluster(b, cluster_tc, blocks);
+                g_byte_array_set_size(blocks, 0);
+            }
+            if (!blocks->len)
+                cluster_tc = t;
+            rel = (gint16)(t - cluster_tc);
             ba_u8(blk, 0x81);
             ba_u8(blk, (guint8)(rel >> 8));
             ba_u8(blk, (guint8)rel);
             ba_u8(blk, flags);
             ba_bytes(blk, self->mdat->data + off, s->size);
-            ebml_elem_bytes(cluster, 0xA3, blk->data, blk->len);
+            ebml_elem_bytes(blocks, 0xA3, blk->data, blk->len);
             g_byte_array_unref(blk);
             off += s->size;
         }
+        if (blocks->len)
+            mkv_put_cluster(b, cluster_tc, blocks);
     }
-    ebml_elem_bytes(b, 0x1F43B675, cluster->data, cluster->len);
-    g_byte_array_unref(cluster);
+    g_byte_array_unref(blocks);
     return b;
 }
 
@@ -658,10 +671,6 @@ static GstFlowReturn sr_mux_chain(GstPad *pad, GstObject *parent, GstBuffer *buf
     }
     sample.size = (guint32)map.size;
     sample.flags = GST_BUFFER_FLAGS(avc);
-    if (GST_BUFFER_PTS_IS_VALID(avc))
-        sample.pts_ms = GST_BUFFER_PTS(avc) / GST_MSECOND;
-    else
-        sample.pts_ms = self->samples->len * 33;
     g_byte_array_append(self->mdat, map.data, (guint)map.size);
     gst_buffer_unmap(avc, &map);
     g_array_append_val(self->samples, sample);
@@ -675,6 +684,15 @@ static GstFlowReturn sr_mux_audio_chain(GstPad *pad, GstObject *parent, GstBuffe
     (void)parent;
     gst_buffer_unref(buf);
     return GST_FLOW_OK;
+}
+
+/* Audio is not written; its events must not reach the file stream either. */
+static gboolean sr_mux_audio_event(GstPad *pad, GstObject *parent, GstEvent *event)
+{
+    (void)pad;
+    (void)parent;
+    gst_event_unref(event);
+    return TRUE;
 }
 
 static gboolean sr_mux_sink_event(GstPad *pad, GstObject *parent, GstEvent *event)
@@ -709,15 +727,14 @@ static gboolean sr_mux_sink_event(GstPad *pad, GstObject *parent, GstEvent *even
             break;
         }
         case GST_EVENT_EOS:
+            /* Always forwarded, also with nothing recorded: the recorder
+             * waits for the filesink EOS to reset, and a pipeline for its
+             * sinks' EOS. */
             gst_event_unref(event);
-            if (!self->samples->len) {
-                GST_INFO_OBJECT(self, "ignore EOS with 0 samples");
-                return TRUE;
-            }
             GST_INFO_OBJECT(self, "EOS emit samples=%u", self->samples->len);
             return sr_mux_emit(self) != GST_FLOW_ERROR;
         case GST_EVENT_FLUSH_STOP:
-            sr_mux_reset(self);
+            sr_mux_drop_samples(self);
             break;
         default:
             break;
@@ -743,9 +760,14 @@ static gboolean sr_mux_sink_query(GstPad *pad, GstObject *parent, GstQuery *quer
             gst_caps_unref(result);
             return TRUE;
         }
-        case GST_QUERY_ACCEPT_CAPS:
-            gst_query_set_accept_caps_result(query, TRUE);
+        case GST_QUERY_ACCEPT_CAPS: {
+            GstCaps *caps = NULL;
+            GstCaps *templ = gst_pad_get_pad_template_caps(pad);
+            gst_query_parse_accept_caps(query, &caps);
+            gst_query_set_accept_caps_result(query, caps && gst_caps_is_subset(caps, templ));
+            gst_caps_unref(templ);
             return TRUE;
+        }
         default:
             return gst_pad_query_default(pad, parent, query);
     }
@@ -774,6 +796,7 @@ static GstPad *sr_mux_request_new_pad(GstElement *element, GstPadTemplate *templ
     }
     pad = gst_pad_new_from_template(templ, name ? name : "audio_0");
     gst_pad_set_chain_function(pad, sr_mux_audio_chain);
+    gst_pad_set_event_function(pad, sr_mux_audio_event);
     gst_element_add_pad(element, pad);
     return pad;
 }

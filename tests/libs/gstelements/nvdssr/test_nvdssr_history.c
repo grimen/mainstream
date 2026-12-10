@@ -483,15 +483,17 @@ static void test_history_bounded_by_cache(const char *dir)
     rig_close(&r);
 }
 
-static void test_callback_info(const char *dir)
+static void test_callback_info(NvDsSRContainerType container, const char *dir)
 {
-    const char *what = "callback";
+    const gboolean mkv = container == NVDSSR_CONTAINER_MKV;
+    const char *what = mkv ? "callback/mkv" : "callback/mp4";
+    const char *ext = mkv ? ".mkv" : ".mp4";
     Rig r;
     NvDsSRSessionId sid = 12345;
     Clip c;
     double span;
 
-    if (!rig_open(&r, NVDSSR_CONTAINER_MKV, 5, 30, dir, FALSE))
+    if (!rig_open(&r, container, 5, 30, dir, FALSE))
         return;
     feed(&r, 60);
     CHECK(NvDsSRStart(r.ctx, &sid, 1, 30, &r.cb) == NVDSSR_STATUS_OK, "%s: Start", what);
@@ -507,11 +509,11 @@ static void test_callback_info(const char *dir)
     CHECK(r.cb.info.ctx == r.ctx, "%s: info.ctx", what);
     CHECK(r.cb.info.sessionId == sid, "%s: info.sessionId (%u) == Start sessionId (%u)", what,
           r.cb.info.sessionId, sid);
-    CHECK(r.cb.info.containerType == NVDSSR_CONTAINER_MKV, "%s: info.containerType", what);
+    CHECK(r.cb.info.containerType == container, "%s: info.containerType", what);
     CHECK(r.cb.dirpath && strcmp(r.cb.dirpath, dir) == 0, "%s: info.dirpath", what);
     CHECK(r.cb.filename && !strchr(r.cb.filename, '/') && g_str_has_prefix(r.cb.filename, "hist") &&
-              g_str_has_suffix(r.cb.filename, ".mkv"),
-          "%s: info.filename is <prefix>...mkv without dir (%s)", what,
+              g_str_has_suffix(r.cb.filename, ext),
+          "%s: info.filename is <prefix>...%s without dir (%s)", what, ext,
           r.cb.filename ? r.cb.filename : "(null)");
     CHECK(r.cb.info.width == 160 && r.cb.info.height == 120, "%s: info width/height %ux%u", what,
           r.cb.info.width, r.cb.info.height);
@@ -616,15 +618,39 @@ static void test_rearm_and_default_duration(const char *dir)
     rig_close(&r);
 }
 
+/*
+ * --no-plugin-muxers: run the same contract as on a host without the
+ * gst-plugins-good muxers (qtmux / mp4mux / matroskamux). Their registry
+ * features are removed; the demuxers that inspect the clip stay.
+ */
+static void hide_factory(const char *name)
+{
+    GstPluginFeature *f = gst_registry_lookup_feature(gst_registry_get(), name);
+    GstPluginFeature *loaded;
+    if (!f)
+        return;
+    /* Load the plugin now: loading it later (for its demuxer) would
+     * register the feature again. */
+    loaded = gst_plugin_feature_load(f);
+    if (loaded) {
+        gst_object_unref(f);
+        f = loaded;
+    }
+    gst_registry_remove_feature(gst_registry_get(), f);
+    gst_object_unref(f);
+}
+
 int main(int argc, char **argv)
 {
     gchar *dir, *vdesc;
     gboolean audio;
+    gboolean no_plugin_muxers;
 
     gst_init(&argc, &argv);
+    no_plugin_muxers = argc > 1 && strcmp(argv[1], "--no-plugin-muxers") == 0;
     if (!have_factory("x264enc") || !have_factory("h264parse") || !have_factory("videotestsrc") ||
         !have_factory("appsrc") || !have_factory("qtdemux") || !have_factory("matroskademux") ||
-        !have_factory("qtmux") || !have_factory("matroskamux")) {
+        (!no_plugin_muxers && (!have_factory("qtmux") || !have_factory("matroskamux")))) {
         printf("SKIP missing x264enc/h264parse/videotestsrc/appsrc/qtmux/matroskamux/demuxers\n");
         return 0;
     }
@@ -646,6 +672,14 @@ int main(int argc, char **argv)
                    "fakesink name=out",
                    &g_audio);
 
+    if (no_plugin_muxers) {
+        hide_factory("qtmux");
+        hide_factory("mp4mux");
+        hide_factory("matroskamux");
+        CHECK(!have_factory("qtmux") && !have_factory("mp4mux") && !have_factory("matroskamux"),
+              "plugin muxers hidden from the registry");
+    }
+
     dir = g_dir_make_tmp("nvdssr-hist-XXXXXX", NULL);
     if (!dir) {
         fprintf(stderr, "FAIL tmpdir\n");
@@ -654,8 +688,11 @@ int main(int argc, char **argv)
     test_start_in_past(NVDSSR_CONTAINER_MP4, dir);
     test_start_in_past(NVDSSR_CONTAINER_MKV, dir);
     test_history_bounded_by_cache(dir);
-    test_callback_info(dir);
-    if (audio)
+    test_callback_info(NVDSSR_CONTAINER_MKV, dir);
+    test_callback_info(NVDSSR_CONTAINER_MP4, dir);
+    if (audio && no_plugin_muxers)
+        printf("note: the H.264-only fallback writer has no audio track, A/V not checked\n");
+    else if (audio)
         test_audio_video_history(dir);
     else
         printf("note: opusenc/opusparse missing, audio+video history not checked\n");

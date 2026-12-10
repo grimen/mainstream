@@ -13,3 +13,26 @@ target_link_libraries(test_nvdssr_history PRIVATE gstelements_nvdssr)
 target_compile_options(test_nvdssr_history PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvdssr_history COMMAND test_nvdssr_history)
 set_tests_properties(nvdssr_history PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP")
+
+# Same contract with the gst-plugins-good muxers hidden: the in-tree
+# MP4/MKV writer (sr_mux.c) must produce equivalent clips.
+add_test(NAME nvdssr_history_fallback_mux COMMAND test_nvdssr_history --no-plugin-muxers)
+set_tests_properties(nvdssr_history_fallback_mux PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION
+                                                            "^SKIP")
+
+# In-tree MP4/MKV writer (sr_mux.c) on its own, plugin muxers hidden.
+add_executable(test_nvdssr_mux test_nvdssr_mux.c)
+target_link_libraries(test_nvdssr_mux PRIVATE gstelements_nvdssr)
+target_compile_options(test_nvdssr_mux PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdssr_mux COMMAND test_nvdssr_mux)
+set_tests_properties(nvdssr_mux PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP")
+
+# Life-cycle edges: Stop before any frame, stream EOS, default dir, Destroy.
+add_executable(test_nvdssr_lifecycle test_nvdssr_lifecycle.c)
+target_link_libraries(test_nvdssr_lifecycle PRIVATE gstelements_nvdssr)
+target_compile_options(test_nvdssr_lifecycle PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdssr_lifecycle COMMAND test_nvdssr_lifecycle)
+set_tests_properties(nvdssr_lifecycle PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP")
+add_test(NAME nvdssr_lifecycle_fallback_mux COMMAND test_nvdssr_lifecycle --no-plugin-muxers)
+set_tests_properties(nvdssr_lifecycle_fallback_mux PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION
+                                                              "^SKIP")
