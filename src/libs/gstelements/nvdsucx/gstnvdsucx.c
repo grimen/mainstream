@@ -653,6 +653,20 @@ static gboolean sink_stop(GstBaseSink *sink)
     return TRUE;
 }
 
+/* A blocked accept/send/recv (no client yet, an idle peer, a missing EOS
+ * acknowledgement) must not keep a state change to READY from completing. */
+static gboolean sink_unlock(GstBaseSink *sink)
+{
+    nvds_ucx_io_interrupt(((GstNvDsUcxSink *)sink)->p.io);
+    return TRUE;
+}
+
+static gboolean sink_unlock_stop(GstBaseSink *sink)
+{
+    nvds_ucx_io_resume(((GstNvDsUcxSink *)sink)->p.io);
+    return TRUE;
+}
+
 static gboolean sink_send_caps(GstNvDsUcxSink *self)
 {
     GstPad *pad = GST_BASE_SINK_PAD(self);
@@ -670,7 +684,7 @@ static gboolean sink_send_caps(GstNvDsUcxSink *self)
     return ok;
 }
 
-static GstFlowReturn sink_render(GstBaseSink *sink, GstBuffer *buf)
+static GstFlowReturn sink_send(GstBaseSink *sink, GstBuffer *buf)
 {
     GstNvDsUcxSink *self = (GstNvDsUcxSink *)sink;
     GstMapInfo map = GST_MAP_INFO_INIT;
@@ -747,6 +761,14 @@ static GstFlowReturn sink_render(GstBaseSink *sink, GstBuffer *buf)
     return ok ? GST_FLOW_OK : GST_FLOW_ERROR;
 }
 
+static GstFlowReturn sink_render(GstBaseSink *sink, GstBuffer *buf)
+{
+    GstFlowReturn ret = sink_send(sink, buf);
+    if (ret == GST_FLOW_ERROR && nvds_ucx_io_interrupted(((GstNvDsUcxSink *)sink)->p.io))
+        return GST_FLOW_FLUSHING;
+    return ret;
+}
+
 static gboolean sink_event(GstBaseSink *sink, GstEvent *event)
 {
     GstNvDsUcxSink *self = (GstNvDsUcxSink *)sink;
@@ -786,6 +808,8 @@ static void gst_nvdsucx_server_sink_class_init(GstNvDsUcxServerSinkClass *klass)
     sink_class->stop = GST_DEBUG_FUNCPTR(sink_stop);
     sink_class->render = GST_DEBUG_FUNCPTR(sink_render);
     sink_class->event = GST_DEBUG_FUNCPTR(sink_event);
+    sink_class->unlock = GST_DEBUG_FUNCPTR(sink_unlock);
+    sink_class->unlock_stop = GST_DEBUG_FUNCPTR(sink_unlock_stop);
 }
 
 static void gst_nvdsucx_server_sink_init(GstNvDsUcxServerSink *self)
@@ -812,6 +836,8 @@ static void gst_nvdsucx_client_sink_class_init(GstNvDsUcxClientSinkClass *klass)
     sink_class->stop = GST_DEBUG_FUNCPTR(sink_stop);
     sink_class->render = GST_DEBUG_FUNCPTR(sink_render);
     sink_class->event = GST_DEBUG_FUNCPTR(sink_event);
+    sink_class->unlock = GST_DEBUG_FUNCPTR(sink_unlock);
+    sink_class->unlock_stop = GST_DEBUG_FUNCPTR(sink_unlock_stop);
 }
 
 static void gst_nvdsucx_client_sink_init(GstNvDsUcxClientSink *self)
@@ -903,7 +929,24 @@ static gboolean src_stop(GstBaseSrc *src)
     return TRUE;
 }
 
-static GstFlowReturn src_create(GstPushSrc *src, GstBuffer **buf)
+/* Shutdown must not wait for the peer's next frame. A live PLAYING -> PAUSED
+ * does not wait for create() and is not followed by unlock_stop, so leave the
+ * stream intact there; the frame then arrives after PLAYING resumes. */
+static gboolean src_unlock(GstBaseSrc *src)
+{
+    if (GST_STATE(src) == GST_STATE_PLAYING && GST_STATE_NEXT(src) == GST_STATE_PAUSED)
+        return TRUE;
+    nvds_ucx_io_interrupt(((GstNvDsUcxSrc *)src)->p.io);
+    return TRUE;
+}
+
+static gboolean src_unlock_stop(GstBaseSrc *src)
+{
+    nvds_ucx_io_resume(((GstNvDsUcxSrc *)src)->p.io);
+    return TRUE;
+}
+
+static GstFlowReturn src_receive(GstPushSrc *src, GstBuffer **buf)
 {
     GstNvDsUcxSrc *self = (GstNvDsUcxSrc *)src;
     guint64 pts = 0, dur = 0;
@@ -1034,6 +1077,14 @@ static GstFlowReturn src_create(GstPushSrc *src, GstBuffer **buf)
     return GST_FLOW_OK;
 }
 
+static GstFlowReturn src_create(GstPushSrc *src, GstBuffer **buf)
+{
+    GstFlowReturn ret = src_receive(src, buf);
+    if (ret == GST_FLOW_ERROR && nvds_ucx_io_interrupted(((GstNvDsUcxSrc *)src)->p.io))
+        return GST_FLOW_FLUSHING;
+    return ret;
+}
+
 static void gst_nvdsucx_server_src_class_init(GstNvDsUcxServerSrcClass *klass)
 {
     GObjectClass *gobject_class = G_OBJECT_CLASS(klass);
@@ -1050,6 +1101,8 @@ static void gst_nvdsucx_server_src_class_init(GstNvDsUcxServerSrcClass *klass)
     gst_element_class_add_static_pad_template(element_class, &src_pad);
     base->start = GST_DEBUG_FUNCPTR(src_start);
     base->stop = GST_DEBUG_FUNCPTR(src_stop);
+    base->unlock = GST_DEBUG_FUNCPTR(src_unlock);
+    base->unlock_stop = GST_DEBUG_FUNCPTR(src_unlock_stop);
     push->create = GST_DEBUG_FUNCPTR(src_create);
 }
 
@@ -1077,6 +1130,8 @@ static void gst_nvdsucx_client_src_class_init(GstNvDsUcxClientSrcClass *klass)
     gst_element_class_add_static_pad_template(element_class, &src_pad);
     base->start = GST_DEBUG_FUNCPTR(src_start);
     base->stop = GST_DEBUG_FUNCPTR(src_stop);
+    base->unlock = GST_DEBUG_FUNCPTR(src_unlock);
+    base->unlock_stop = GST_DEBUG_FUNCPTR(src_unlock_stop);
     push->create = GST_DEBUG_FUNCPTR(src_create);
 }
 

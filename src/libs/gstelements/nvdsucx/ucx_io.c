@@ -29,6 +29,8 @@ struct NvDsUcxIO {
     GCond cv;
     GError *err;
     GThread *progress;
+    /* Cancelled by element unlock so blocked waits return during shutdown. */
+    GCancellable *cancel;
 #ifdef MAINSTREAM_HAVE_UCX
     ucp_context_h ctx;
     ucp_worker_h worker;
@@ -63,6 +65,7 @@ static NvDsUcxIO *io_new(gboolean server, const char *addr, guint port)
     NvDsUcxIO *io = g_new0(NvDsUcxIO, 1);
     g_mutex_init(&io->mu);
     g_cond_init(&io->cv);
+    io->cancel = g_cancellable_new();
     io->is_server = server;
     io->num_conns = 1;
 #ifdef MAINSTREAM_HAVE_UCX
@@ -107,7 +110,10 @@ static ucs_status_t wait_req(NvDsUcxIO *io, ucs_status_ptr_t req)
     do {
         ucp_worker_progress(io->worker);
         s = ucp_request_check_status(req);
-    } while (s == UCS_INPROGRESS && !g_atomic_int_get(&io->stop));
+    } while (s == UCS_INPROGRESS && !g_atomic_int_get(&io->stop) &&
+             !g_cancellable_is_cancelled(io->cancel));
+    if (s == UCS_INPROGRESS)
+        ucp_request_cancel(io->worker, req);
     ucp_request_free(req);
     return s;
 }
@@ -223,7 +229,8 @@ static gboolean ucx_accept(NvDsUcxIO *io, GError **err)
         ucp_conn_request_h request;
         ucp_ep_h *slot = io->n_connected == 0 ? &io->ep : &io->extra_ep[io->n_connected - 1];
         g_mutex_lock(&io->mu);
-        while (g_queue_is_empty(&io->requests) && !g_atomic_int_get(&io->stop)) {
+        while (g_queue_is_empty(&io->requests) && !g_atomic_int_get(&io->stop) &&
+               !g_cancellable_is_cancelled(io->cancel)) {
             if (!g_cond_wait_until(&io->cv, &io->mu, end)) {
                 g_mutex_unlock(&io->mu);
                 io_fail(io, err, "UCX accept timeout");
@@ -367,23 +374,29 @@ static void ucx_close(NvDsUcxIO *io)
 }
 #endif
 
-static GSocketAddress *make_addr(const char *addr, guint port)
+/* addr is an IPv4 address; anything else is an error, not the loopback. */
+static GSocketAddress *make_addr(const char *addr, guint port, GError **err)
 {
     GInetAddress *ia;
     GSocketAddress *sa;
     ia = g_inet_address_new_from_string(addr ? addr : "127.0.0.1");
-    if (!ia)
-        ia = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+    if (!ia || g_inet_address_get_family(ia) != G_SOCKET_FAMILY_IPV4) {
+        g_set_error(err, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "addr '%s' is not an IPv4 address", addr);
+        if (ia)
+            g_object_unref(ia);
+        return NULL;
+    }
     sa = g_inet_socket_address_new(ia, (guint16)port);
     g_object_unref(ia);
     return sa;
 }
 
-static gboolean tcp_send_all(GSocket *s, const void *buf, gsize n, GError **err)
+static gboolean tcp_send_all(NvDsUcxIO *io, GSocket *s, const void *buf, gsize n, GError **err)
 {
     const guint8 *p = buf;
     while (n) {
-        gssize w = g_socket_send(s, (const gchar *)p, n, NULL, err);
+        gssize w = g_socket_send(s, (const gchar *)p, n, io->cancel, err);
         if (w <= 0)
             return FALSE;
         p += w;
@@ -392,11 +405,11 @@ static gboolean tcp_send_all(GSocket *s, const void *buf, gsize n, GError **err)
     return TRUE;
 }
 
-static gboolean tcp_recv_all(GSocket *s, void *buf, gsize n, GError **err)
+static gboolean tcp_recv_all(NvDsUcxIO *io, GSocket *s, void *buf, gsize n, GError **err)
 {
     guint8 *p = buf;
     while (n) {
-        gssize r = g_socket_receive(s, (gchar *)p, n, NULL, err);
+        gssize r = g_socket_receive(s, (gchar *)p, n, io->cancel, err);
         if (r <= 0)
             return FALSE;
         p += r;
@@ -416,7 +429,9 @@ static gboolean tcp_listen(NvDsUcxIO *io, GError **err)
         return FALSE;
     }
     g_socket_set_blocking(io->listen_sock, TRUE);
-    sa = make_addr(g_strcmp0(io->addr, "0.0.0.0") == 0 ? "0.0.0.0" : io->addr, io->port);
+    sa = make_addr(io->addr, io->port, err);
+    if (!sa)
+        return FALSE;
     if (!g_socket_bind(io->listen_sock, sa, TRUE, &e)) {
         g_object_unref(sa);
         g_propagate_error(err, e);
@@ -436,7 +451,7 @@ static gboolean tcp_accept(NvDsUcxIO *io, GError **err)
     GError *e = NULL;
     for (guint i = 0; i < io->num_conns; i++) {
         GSocket **slot = i == 0 ? &io->sock : &io->extra_sock[i - 1];
-        *slot = g_socket_accept(io->listen_sock, NULL, &e);
+        *slot = g_socket_accept(io->listen_sock, io->cancel, &e);
         if (!*slot) {
             g_propagate_error(err, e);
             return FALSE;
@@ -457,7 +472,9 @@ static gboolean tcp_connect(NvDsUcxIO *io, GError **err)
         g_propagate_error(err, e);
         return FALSE;
     }
-    sa = make_addr(io->addr, io->port);
+    sa = make_addr(io->addr, io->port, err);
+    if (!sa)
+        return FALSE;
     for (tries = 0; tries < 80; tries++) {
         g_clear_error(&e);
         if (g_socket_connect(io->sock, sa, NULL, &e)) {
@@ -569,7 +586,7 @@ gboolean nvds_ucx_io_send(NvDsUcxIO *io, const void *buf, gsize n, GError **err)
 #endif
     for (guint i = 0; i < io->n_connected; i++) {
         GSocket *sock = i == 0 ? io->sock : io->extra_sock[i - 1];
-        if (!tcp_send_all(sock, buf, n, err))
+        if (!tcp_send_all(io, sock, buf, n, err))
             return FALSE;
     }
     return TRUE;
@@ -601,7 +618,8 @@ gboolean nvds_ucx_io_recv(NvDsUcxIO *io, void *buf, gsize n, GError **err)
     for (guint i = 0; i < io->n_connected; i++) {
         GSocket *sock = i == 0 ? io->sock : io->extra_sock[i - 1];
         void *target = i == 0 ? buf : g_malloc(n);
-        gboolean ok = tcp_recv_all(sock, target, n, err) && (i == 0 || memcmp(target, buf, n) == 0);
+        gboolean ok =
+            tcp_recv_all(io, sock, target, n, err) && (i == 0 || memcmp(target, buf, n) == 0);
         if (i != 0)
             g_free(target);
         if (!ok) {
@@ -610,6 +628,27 @@ gboolean nvds_ucx_io_recv(NvDsUcxIO *io, void *buf, gsize n, GError **err)
         }
     }
     return TRUE;
+}
+
+void nvds_ucx_io_interrupt(NvDsUcxIO *io)
+{
+    if (!io)
+        return;
+    g_cancellable_cancel(io->cancel);
+    g_mutex_lock(&io->mu);
+    g_cond_broadcast(&io->cv);
+    g_mutex_unlock(&io->mu);
+}
+
+void nvds_ucx_io_resume(NvDsUcxIO *io)
+{
+    if (io)
+        g_cancellable_reset(io->cancel);
+}
+
+gboolean nvds_ucx_io_interrupted(NvDsUcxIO *io)
+{
+    return io && g_cancellable_is_cancelled(io->cancel);
 }
 
 void nvds_ucx_io_close(NvDsUcxIO *io)
@@ -642,6 +681,7 @@ void nvds_ucx_io_close(NvDsUcxIO *io)
         io->listen_sock = NULL;
     }
     g_clear_error(&io->err);
+    g_clear_object(&io->cancel);
     g_free(io->addr);
     g_mutex_clear(&io->mu);
     g_cond_clear(&io->cv);

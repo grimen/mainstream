@@ -166,6 +166,39 @@ static void test_property_defaults_and_roundtrip(void)
     gst_object_unref(e);
 }
 
+/* Every factory reports the DS defaults and keeps what is set, sources too. */
+static void test_every_factory_defaults_and_roundtrip(void)
+{
+    static const char *names[] = {"nvdsucxserversink", "nvdsucxclientsink", "nvdsucxserversrc",
+                                  "nvdsucxclientsrc"};
+    for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
+        GstElement *e = make_named(names[i]);
+        gchar *addr = NULL;
+        guint port = 0, gpu = 99, raw = 0, nnv = 0, batch = 0;
+        gint buf_type = -1, mem = -1;
+        if (!e)
+            continue;
+        g_object_get(e, "addr", &addr, "port", &port, "buf-type", &buf_type, "gpu-id", &gpu,
+                     "raw-buf-size", &raw, "nvbuf-memory-type", &mem, "num-nvbuf", &nnv,
+                     "nvbuf-batch-size", &batch, NULL);
+        CHECK(addr && strcmp(addr, "127.0.0.1") == 0 && port == 7174 && buf_type == 0 && gpu == 0 &&
+                  raw == 8192 && mem == 3 && nnv == 4 && batch == 1,
+              names[i]);
+        g_free(addr);
+        g_object_set(e, "addr", "10.0.0.2", "port", 9000u, "buf-type", 1, "gpu-id", 2u,
+                     "raw-buf-size", 512u, "nvbuf-memory-type", 1, "num-nvbuf", 2u,
+                     "nvbuf-batch-size", 3u, NULL);
+        g_object_get(e, "addr", &addr, "port", &port, "buf-type", &buf_type, "gpu-id", &gpu,
+                     "raw-buf-size", &raw, "nvbuf-memory-type", &mem, "num-nvbuf", &nnv,
+                     "nvbuf-batch-size", &batch, NULL);
+        CHECK(addr && strcmp(addr, "10.0.0.2") == 0 && port == 9000 && buf_type == 1 && gpu == 2 &&
+                  raw == 512 && mem == 1 && nnv == 2 && batch == 3,
+              names[i]);
+        g_free(addr);
+        gst_object_unref(e);
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -173,6 +206,7 @@ int main(int argc, char **argv)
     test_factories();
     test_ds_property_names();
     test_property_defaults_and_roundtrip();
+    test_every_factory_defaults_and_roundtrip();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

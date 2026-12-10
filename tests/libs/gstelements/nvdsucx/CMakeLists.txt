@@ -25,3 +25,36 @@ target_link_libraries(test_nvdsucx_multi PRIVATE gstelements_nvdsucx)
 target_compile_options(test_nvdsucx_multi PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvdsucx_multi COMMAND test_nvdsucx_multi)
 set_tests_properties(nvdsucx_multi PROPERTIES TIMEOUT 10 SKIP_REGULAR_EXPRESSION "^SKIP")
+
+add_executable(test_nvdsucx_transport test_nvdsucx_transport.c)
+target_link_libraries(test_nvdsucx_transport PRIVATE gstelements_nvdsucx nvbufsurface
+                                                     PkgConfig::GST_APP)
+target_compile_options(test_nvdsucx_transport PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsucx_transport COMMAND test_nvdsucx_transport)
+set_tests_properties(nvdsucx_transport PROPERTIES TIMEOUT 120)
+
+add_executable(test_nvdsucx_stop test_nvdsucx_stop.c)
+target_link_libraries(test_nvdsucx_stop PRIVATE gstelements_nvdsucx PkgConfig::GST_APP)
+target_compile_options(test_nvdsucx_stop PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsucx_stop COMMAND test_nvdsucx_stop)
+set_tests_properties(nvdsucx_stop PROPERTIES TIMEOUT 60)
+
+add_executable(test_nvdsucx_errors test_nvdsucx_errors.c)
+target_link_libraries(test_nvdsucx_errors PRIVATE gstelements_nvdsucx nvbufsurface
+                                                  PkgConfig::GST_APP)
+target_compile_options(test_nvdsucx_errors PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsucx_errors COMMAND test_nvdsucx_errors)
+set_tests_properties(nvdsucx_errors PROPERTIES TIMEOUT 120)
+
+add_executable(test_nvdsucx_io test_nvdsucx_io.c)
+target_link_libraries(test_nvdsucx_io PRIVATE gstelements_nvdsucx)
+target_compile_options(test_nvdsucx_io PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsucx_io COMMAND test_nvdsucx_io)
+set_tests_properties(nvdsucx_io PROPERTIES TIMEOUT 60)
+
+# Loads the module itself, so it must not link the static element library.
+add_executable(test_nvdsucx_plugin test_nvdsucx_plugin.c)
+target_link_libraries(test_nvdsucx_plugin PRIVATE PkgConfig::GST)
+target_compile_options(test_nvdsucx_plugin PRIVATE -Wall -Wextra -Werror)
+add_dependencies(test_nvdsucx_plugin gstnvdsucx)
+add_test(NAME nvdsucx_plugin COMMAND test_nvdsucx_plugin $<TARGET_FILE:gstnvdsucx>)
