@@ -64,3 +64,76 @@ set_tests_properties(nvinferserver_ort_ep_amd PROPERTIES
     TIMEOUT 600
     SKIP_REGULAR_EXPRESSION "^SKIP"
     ENVIRONMENT "${_ort_ep_env}")
+
+# The unmodified Triton sample processors and the recommended.cc count
+# backend, built from the same open sources as tests/apps.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(NVINFERSERVER_TEST_GST REQUIRED IMPORTED_TARGET gstreamer-1.0 glib-2.0)
+set(NVINFERSERVER_SAMPLES "${NVINFERSERVER_REPO_ROOT}/src/apps/sample_apps")
+add_library(nvinferserver_test_yolo_processor SHARED
+            "${NVINFERSERVER_SAMPLES}/TritonOnnxYolo/nvdsinferserver_custom_impl_yolo/nvdsinferserver_custom_process_yolo.cpp")
+add_library(
+    nvinferserver_test_ensemble_processor SHARED
+    "${NVINFERSERVER_SAMPLES}/TritonBackendEnsemble/nvdsinferserver_custom_impl_ensemble/nvdsinferserver_custom_process_ensemble.cpp"
+)
+foreach(target nvinferserver_test_yolo_processor nvinferserver_test_ensemble_processor)
+    target_compile_features(${target} PRIVATE cxx_std_17)
+    target_include_directories(${target} PRIVATE "${NVINFERSERVER_REPO_ROOT}/includes"
+                                                 "${NVINFERSERVER_REPO_ROOT}/includes/nvdsinferserver")
+    target_link_libraries(${target} PRIVATE nvds_meta PkgConfig::NVINFERSERVER_TEST_GST)
+    target_compile_options(${target} PRIVATE -w)
+endforeach()
+set(NVINFERSERVER_TRITON_SHIM "${NVINFERSERVER_REPO_ROOT}/tests/apps/triton_ensemble/triton_shim")
+add_library(
+    nvinferserver_test_ensemble_backend SHARED
+    "${NVINFERSERVER_SAMPLES}/TritonBackendEnsemble/nvds_triton_cpp_custom_backend/src/recommended.cc"
+    "${NVINFERSERVER_TRITON_SHIM}/shim_runtime.cc")
+target_compile_features(nvinferserver_test_ensemble_backend PRIVATE cxx_std_17)
+target_include_directories(nvinferserver_test_ensemble_backend BEFORE PRIVATE "${NVINFERSERVER_TRITON_SHIM}")
+target_compile_options(nvinferserver_test_ensemble_backend PRIVATE -w)
+
+add_executable(test_nvinferserver_triton_samples test_nvinferserver_triton_samples.c mock_mgx.c)
+target_link_libraries(test_nvinferserver_triton_samples PRIVATE gstelements_nvinferserver m
+                                                                ${CMAKE_DL_LIBS})
+target_compile_options(test_nvinferserver_triton_samples PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(
+    test_nvinferserver_triton_samples
+    PRIVATE "NVINFERSERVER_REPO_ROOT=\"${NVINFERSERVER_REPO_ROOT}\""
+            "NVINFERSERVER_YOLO_PROCESSOR=\"$<TARGET_FILE:nvinferserver_test_yolo_processor>\""
+            "NVINFERSERVER_ENSEMBLE_PROCESSOR=\"$<TARGET_FILE:nvinferserver_test_ensemble_processor>\""
+            "NVINFERSERVER_ENSEMBLE_BACKEND=\"$<TARGET_FILE:nvinferserver_test_ensemble_backend>\"")
+add_dependencies(test_nvinferserver_triton_samples nvinferserver_test_yolo_processor
+                 nvinferserver_test_ensemble_processor nvinferserver_test_ensemble_backend)
+add_test(NAME nvinferserver_triton_samples COMMAND test_nvinferserver_triton_samples)
+set_tests_properties(nvinferserver_triton_samples PROPERTIES TIMEOUT 120)
+
+add_executable(test_nvinferserver_engine test_nvinferserver_engine.c mock_mgx.c)
+target_link_libraries(test_nvinferserver_engine PRIVATE gstelements_nvinferserver m)
+target_compile_options(test_nvinferserver_engine PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvinferserver_engine
+                           PRIVATE "NVINFERSERVER_REPO_ROOT=\"${NVINFERSERVER_REPO_ROOT}\"")
+add_test(NAME nvinferserver_engine COMMAND test_nvinferserver_engine)
+set_tests_properties(nvinferserver_engine PROPERTIES TIMEOUT 120)
+
+find_package(Threads REQUIRED)
+add_executable(test_nvinferserver_triton_http test_nvinferserver_triton_http.c)
+target_link_libraries(test_nvinferserver_triton_http PRIVATE gstelements_nvinferserver Threads::Threads)
+target_compile_options(test_nvinferserver_triton_http PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvinferserver_triton_http COMMAND test_nvinferserver_triton_http)
+set_tests_properties(nvinferserver_triton_http PROPERTIES TIMEOUT 60)
+
+add_executable(test_nvinferserver_ensemble_join test_nvinferserver_ensemble_join.cpp)
+target_link_libraries(test_nvinferserver_ensemble_join PRIVATE gstelements_nvinferserver)
+target_compile_features(test_nvinferserver_ensemble_join PRIVATE cxx_std_17)
+target_compile_options(test_nvinferserver_ensemble_join PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvinferserver_ensemble_join COMMAND test_nvinferserver_ensemble_join)
+set_tests_properties(nvinferserver_ensemble_join PROPERTIES TIMEOUT 30)
+
+add_executable(test_nvinferserver_plugin test_nvinferserver_plugin.c)
+target_link_libraries(test_nvinferserver_plugin PRIVATE PkgConfig::NVINFERSERVER_TEST_GST)
+target_compile_options(test_nvinferserver_plugin PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvinferserver_plugin
+                           PRIVATE "NVINFERSERVER_PLUGIN=\"$<TARGET_FILE:gstnvinferserver>\"")
+add_dependencies(test_nvinferserver_plugin gstnvinferserver)
+add_test(NAME nvinferserver_plugin COMMAND test_nvinferserver_plugin)
+set_tests_properties(nvinferserver_plugin PROPERTIES TIMEOUT 30)

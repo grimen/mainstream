@@ -315,6 +315,145 @@ static void test_cfg_labelfile_and_class_count(void)
     nvinferserver_cfg_clear(&cfg);
 }
 
+static void write_text(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL, path);
+    if (!f)
+        return;
+    fputs(text, f);
+    fclose(f);
+}
+
+/* infer_config.backend.triton.model_repo: the model is
+ * <root>/<model_name>/1/<default_model_filename> from the Triton
+ * config.pbtxt, whose first input gives the tensor name and CHW dims. */
+static void test_cfg_triton_model_repo(void)
+{
+    char dir[] = "/tmp/nvinferserver-repo-XXXXXX";
+    char path[512], want[512];
+    NvInferServerCfg cfg;
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp repo");
+    snprintf(path, sizeof path, "%s/repo/det/1", dir);
+    g_mkdir_with_parents(path, 0755);
+    snprintf(path, sizeof path, "%s/repo/det/config.pbtxt", dir);
+    write_text(path, "name: \"det\"\n"
+                     "platform: \"onnxruntime_onnx\"\n"
+                     "max_batch_size: 4\n"
+                     "default_model_filename: \"model.plan\" # bytes are ONNX\n"
+                     "input [\n"
+                     "  {\n"
+                     "    name: \"images\"\n"
+                     "    data_type: TYPE_FP32\n"
+                     "    dims: [\n"
+                     "      3,\n"
+                     "      16, 24 ]\n"
+                     "  }\n"
+                     "]\n");
+    snprintf(path, sizeof path, "%s/pgie.txt", dir);
+    write_text(path, "infer_config {\n"
+                     "  backend {\n"
+                     "    triton {\n"
+                     "      model_name: \"det\"\n"
+                     "      model_repo { root: \"./repo\" }\n"
+                     "    }\n"
+                     "  }\n"
+                     "}\n");
+    nvinferserver_cfg_init(&cfg);
+    CHECK(nvinferserver_cfg_parse(&cfg, path, NULL), "parse model_repo config");
+    snprintf(want, sizeof want, "%s/./repo/det/1/model.plan", dir);
+    CHECK(strcmp(cfg.onnx_file, want) == 0, "model path from default_model_filename");
+    CHECK(strcmp(cfg.in_name, "images") == 0, "input name from config.pbtxt");
+    CHECK(cfg.infer_c == 3 && cfg.infer_h == 16 && cfg.infer_w == 24,
+          "input dims from config.pbtxt");
+
+    /* No default_model_filename: no model path. */
+    snprintf(path, sizeof path, "%s/repo/det/config.pbtxt", dir);
+    write_text(path, "name: \"det\"\ninput [ { name: \"x\" dims: [ 1, 2, 3 ] } ]\n");
+    snprintf(path, sizeof path, "%s/pgie.txt", dir);
+    nvinferserver_cfg_init(&cfg);
+    CHECK(nvinferserver_cfg_parse(&cfg, path, NULL), "parse without default_model_filename");
+    CHECK(cfg.onnx_file[0] == 0, "no default_model_filename, no model");
+
+    /* An explicit onnx and explicit dims win over the repository. */
+    snprintf(path, sizeof path, "%s/repo/det/config.pbtxt", dir);
+    write_text(path, "default_model_filename: \"model.onnx\"\n"
+                     "input [ { name: \"x\" dims: [ 3, 9, 9 ] } ]\n");
+    snprintf(path, sizeof path, "%s/explicit.yaml", dir);
+    write_text(path, "infer_config:\n"
+                     "  onnx: /abs/model.onnx\n"
+                     "  model_name: det\n"
+                     "  root: repo\n");
+    nvinferserver_cfg_init(&cfg);
+    CHECK(nvinferserver_cfg_parse(&cfg, path, NULL), "parse explicit onnx");
+    CHECK(strcmp(cfg.onnx_file, "/abs/model.onnx") == 0, "absolute onnx path kept");
+    snprintf(path, sizeof path, "%s/dims.yaml", dir);
+    write_text(path, "infer_config:\n"
+                     "  model_name: det\n"
+                     "  root: repo\n"
+                     "  inputs:\n"
+                     "    - name: data\n"
+                     "      dims: [1, 3, 32, 48]\n");
+    nvinferserver_cfg_init(&cfg);
+    CHECK(nvinferserver_cfg_parse(&cfg, path, NULL), "parse NCHW dims");
+    CHECK(cfg.infer_c == 3 && cfg.infer_h == 32 && cfg.infer_w == 48, "NCHW dims drop the batch");
+    CHECK(strcmp(cfg.in_name, "data") == 0, "configured input name kept");
+    CHECK(g_str_has_suffix(cfg.onnx_file, "/repo/det/1/model.onnx"), "repo model with dims");
+}
+
+static void test_cfg_values(void)
+{
+    char dir[] = "/tmp/nvinferserver-vals-XXXXXX";
+    char path[256];
+    NvInferServerCfg cfg;
+    GError *err = NULL;
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp values");
+    snprintf(path, sizeof path, "%s/v.yaml", dir);
+    write_text(path, "infer_config:\n"
+                     "  unique_id: abc\n"
+                     "  gpu_ids: [-1]\n"
+                     "  onnx: ''\n"
+                     "  tensor_name:\n"
+                     "  postprocess:\n"
+                     "    segmentation {\n"
+                     "input_control:\n"
+                     "  process_mode: PROCESS_MODE_UNKNOWN\n"
+                     "  operate_on_gie_id: x\n"
+                     "  operate_on_class_ids: [1, , 3]\n"
+                     "output_control:\n"
+                     "  output_tensor_meta: maybe\n");
+    nvinferserver_cfg_init(&cfg);
+    cfg.unique_id = 7;
+    cfg.gpu_id = 2;
+    cfg.output_tensor_meta = TRUE;
+    CHECK(nvinferserver_cfg_parse(&cfg, path, NULL), "parse odd values");
+    CHECK(cfg.unique_id == 7, "non-numeric unique_id is ignored");
+    CHECK(cfg.gpu_id == 2, "negative gpu id is ignored");
+    CHECK(cfg.onnx_file[0] == 0, "empty onnx is no model");
+    CHECK(cfg.in_name[0] == 0, "empty tensor_name is no name");
+    CHECK(cfg.network_type == NVINFERSERVER_NET_SEGMENTATION, "segmentation network");
+    CHECK(cfg.process_mode == NVINFERSERVER_PROCESS_NONE, "unknown process_mode is none");
+    CHECK(cfg.operate_on_gie_id == -1, "non-numeric operate_on_gie_id is ignored");
+    CHECK(cfg.n_operate_on_class_ids == 2 && cfg.operate_on_class_ids[1] == 3, "class id list");
+    CHECK(cfg.output_tensor_meta == TRUE, "non-boolean output_tensor_meta is ignored");
+
+    nvinferserver_cfg_parse_class_ids(&cfg, "");
+    CHECK(cfg.n_operate_on_class_ids == 0, "empty class ids");
+    nvinferserver_cfg_parse_class_ids(&cfg, "4;x;6");
+    CHECK(cfg.n_operate_on_class_ids == 2 && cfg.operate_on_class_ids[1] == 6, "non-numeric id");
+    nvinferserver_cfg_parse_class_ids(NULL, "1");
+    nvinferserver_cfg_init(NULL);
+    nvinferserver_cfg_clear(NULL);
+
+    CHECK(!nvinferserver_cfg_parse(NULL, path, &err) && err, "NULL cfg is an error");
+    g_clear_error(&err);
+    CHECK(!nvinferserver_cfg_parse(&cfg, NULL, &err) && err, "NULL path is an error");
+    g_clear_error(&err);
+    CHECK(!nvinferserver_cfg_parse(&cfg, "/no/such/config.txt", &err) && err,
+          "unreadable config is an error");
+    g_clear_error(&err);
+}
+
 static void wait_eos(GstElement *pipe, const char *tag, GstClockTime to)
 {
     GstBus *bus = gst_element_get_bus(pipe);
@@ -458,6 +597,8 @@ int main(int argc, char **argv)
     test_cfg_pbtxt_subset();
     test_cfg_yaml_subset();
     test_cfg_labelfile_and_class_count();
+    test_cfg_triton_model_repo();
+    test_cfg_values();
     test_dummy_passthrough_attaches_object_meta();
     test_dummy_secondary_eos();
     test_no_closed_link_edges(argv[0]);
