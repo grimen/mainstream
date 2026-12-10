@@ -41,6 +41,7 @@ gcovr --root "$ROOT" --object-dir "$BUILD_DIR" \
     --exclude '.*CompilerId.*' \
     --gcov-ignore-errors=source_not_found \
     --gcov-ignore-errors=no_working_dir_found \
+    --gcov-ignore-parse-errors=suspicious_hits.warn_once_per_file \
     --print-summary \
     --txt "$REPORT_DIR/summary.txt" \
     --html-details "$REPORT_DIR/index.html" \

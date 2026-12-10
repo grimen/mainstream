@@ -15,6 +15,7 @@
 #   cmake ninja pkg-config python3 binutils
 #       configure, .pc files, pyds tests, linker-oracle (nm)
 #   python3-numpy / python-numpy
+#   python3-yaml / python-yaml          — Python test harnesses read YAML configs
 #       pyds suite, probe hooks, and the SONYC audio frontend
 #   ruff
 #       required Python formatter and linter for tools/lint.sh
@@ -109,6 +110,7 @@ python3
 python3-pip
 python3-gi
 python3-numpy
+python3-yaml
 python3-setuptools
 binutils
 "
@@ -141,6 +143,7 @@ orc
 python
 python-gobject
 python-numpy
+python-yaml
 python-setuptools
 ruff
 binutils
@@ -304,6 +307,10 @@ do_check() {
     fi
     if ! python3 -c 'import numpy' >/dev/null 2>&1; then
         echo "missing Python numpy (python3-numpy / python-numpy)" >&2
+        fail=1
+    fi
+    if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+        echo "missing Python yaml (python3-yaml / python-yaml)" >&2
         fail=1
     fi
     if ! python3 -c 'import gi; gi.require_version("GstRtspServer", "1.0"); from gi.repository import GstRtspServer' >/dev/null 2>&1; then

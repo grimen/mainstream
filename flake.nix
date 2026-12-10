@@ -52,6 +52,7 @@
           pkgs.python3
           pkgs.python3Packages.pygobject3
           pkgs.python3Packages.numpy
+          pkgs.python3Packages.pyyaml
           pkgs.python3Packages.setuptools
           pkgs.binutils
           pkgs.just

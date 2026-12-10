@@ -172,14 +172,17 @@ jobs:
         uses: actions/checkout@v5
       - name: Trust Workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - name: Initialize Configure-Time Example Source
-        run: git submodule update --init examples/nvidia/deepstream_reference_apps
+      - name: Initialize Example Sources
+        run: |
+          git submodule update --init examples/nvidia/deepstream_reference_apps \
+            examples/nvidia/deepstream_python_apps examples/nvidia/yolo_deepstream \
+            examples/nvidia/deepstream_tao_apps examples/savant
       - name: Install Build and Runtime Dependencies
         run: sh scripts/install-cpu-deps.sh
       - name: Install AMD Build Dependencies
         run: sh scripts/install-amd-build-deps.sh
       - name: Install Coverage Collector
-        run: python3 -m pip install --break-system-packages 'gcovr==8.8'
+        run: python3 -m pip install --break-system-packages 'gcovr==8.8' 'onnx==1.23.0' 'numpy<2'
       - name: Run Native CPU Coverage
         run: sh scripts/coverage.sh
       - name: Upload Coverage Report
