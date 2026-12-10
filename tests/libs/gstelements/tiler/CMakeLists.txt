@@ -4,6 +4,16 @@ target_compile_options(test_nvmultistreamtiler PRIVATE -Wall -Wextra -Werror)
 set_target_properties(test_nvmultistreamtiler PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME nvmultistreamtiler COMMAND test_nvmultistreamtiler)
 
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(TILER_PLUGIN_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
+add_executable(test_nvmultistreamtiler_plugin test_nvmultistreamtiler_plugin.c)
+target_link_libraries(test_nvmultistreamtiler_plugin PRIVATE PkgConfig::TILER_PLUGIN_GST)
+target_compile_options(test_nvmultistreamtiler_plugin PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvmultistreamtiler_plugin
+                           PRIVATE TILER_PLUGIN_PATH="$<TARGET_FILE:gstnvmultistreamtiler>")
+add_dependencies(test_nvmultistreamtiler_plugin gstnvmultistreamtiler)
+add_test(NAME nvmultistreamtiler_plugin COMMAND test_nvmultistreamtiler_plugin)
+
 if(TARGET gstelements_tiler_hip)
     add_executable(test_nvmultistreamtiler_gpu test_nvmultistreamtiler_gpu.c)
     target_link_libraries(test_nvmultistreamtiler_gpu PRIVATE gstelements_tiler nvbufsurface)

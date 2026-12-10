@@ -7,7 +7,8 @@
  * compute-hw 0 defers to nvbuf-memory-type (0/2 HIP when the input is
  * CUDA_DEVICE, else host). compute-hw 1 is HIP for a CUDA_DEVICE input and
  * does not fall back. compute-hw 2 (VIC) is the host blit: no VIC here.
- * mainstream patch (patches/tiler-square-seq-grid.patch): expose and honor square-seq-grid for upstream apps.
+ * mainstream patch (patches/tiler-square-seq-grid.patch): expose and honor square-seq-grid for
+ * upstream apps.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -487,21 +488,23 @@ static gboolean gst_nvmultistreamtiler_set_caps(GstBaseTransform *base, GstCaps 
     return TRUE;
 }
 
-static gboolean gst_nvmultistreamtiler_get_unit_size(GstBaseTransform *base, GstCaps *caps,
-                                                     gsize *size)
+/* One input batch buffer yields exactly one output frame, so the output size
+ * is one frame of othercaps whatever the input buffer holds. Unit sizes would
+ * scale it by the input size: a memory:NVMM unit of 1 byte turned a 1080p
+ * raw-pixel batch into a 4.3 TB allocation. */
+static gboolean gst_nvmultistreamtiler_transform_size(GstBaseTransform *base,
+                                                      GstPadDirection direction, GstCaps *caps,
+                                                      gsize size, GstCaps *othercaps,
+                                                      gsize *othersize)
 {
     GstVideoInfo info;
     (void)base;
-    if (!caps || !size)
+    (void)direction;
+    (void)caps;
+    (void)size;
+    if (!gst_video_info_from_caps(&info, othercaps))
         return FALSE;
-    GstCapsFeatures *features = gst_caps_get_features(caps, 0);
-    if (features && gst_caps_features_contains(features, "memory:NVMM")) {
-        *size = 1;
-        return TRUE;
-    }
-    if (!gst_video_info_from_caps(&info, caps))
-        return FALSE;
-    *size = GST_VIDEO_INFO_SIZE(&info);
+    *othersize = GST_VIDEO_INFO_SIZE(&info);
     return TRUE;
 }
 
@@ -674,7 +677,7 @@ static void gst_nvmultistreamtiler_class_init(GstNvMultiStreamTilerClass *klass)
     trans->set_caps = GST_DEBUG_FUNCPTR(gst_nvmultistreamtiler_set_caps);
     trans->transform_caps = GST_DEBUG_FUNCPTR(gst_nvmultistreamtiler_transform_caps);
     trans->transform = GST_DEBUG_FUNCPTR(gst_nvmultistreamtiler_transform);
-    trans->get_unit_size = GST_DEBUG_FUNCPTR(gst_nvmultistreamtiler_get_unit_size);
+    trans->transform_size = GST_DEBUG_FUNCPTR(gst_nvmultistreamtiler_transform_size);
     trans->passthrough_on_same_caps = FALSE;
 }
 
