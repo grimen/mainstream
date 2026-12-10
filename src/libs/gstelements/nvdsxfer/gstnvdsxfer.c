@@ -211,13 +211,21 @@ static gboolean gst_nvdsxfer_set_caps(GstBaseTransform *base, GstCaps *incaps, G
     return TRUE;
 }
 
-static gboolean gst_nvdsxfer_get_unit_size(GstBaseTransform *base, GstCaps *caps, gsize *size)
+/* One buffer in, one frame out. The input is either a raw frame or a DS
+ * batch whose memory is the NvBufSurface itself (sizeof(NvBufSurface), as
+ * nvstreammux emits), so the output size must not scale with the input. */
+static gboolean gst_nvdsxfer_transform_size(GstBaseTransform *base, GstPadDirection direction,
+                                            GstCaps *caps, gsize size, GstCaps *othercaps,
+                                            gsize *othersize)
 {
     GstVideoInfo info;
     (void)base;
-    if (!caps || !size || !gst_video_info_from_caps(&info, caps))
+    (void)direction;
+    (void)caps;
+    (void)size;
+    if (!othercaps || !othersize || !gst_video_info_from_caps(&info, othercaps))
         return FALSE;
-    *size = GST_VIDEO_INFO_SIZE(&info);
+    *othersize = GST_VIDEO_INFO_SIZE(&info);
     return TRUE;
 }
 
@@ -360,7 +368,7 @@ static void gst_nvdsxfer_class_init(GstNvDsXferClass *klass)
     trans->set_caps = GST_DEBUG_FUNCPTR(gst_nvdsxfer_set_caps);
     trans->transform_caps = GST_DEBUG_FUNCPTR(gst_nvdsxfer_transform_caps);
     trans->transform = GST_DEBUG_FUNCPTR(gst_nvdsxfer_transform);
-    trans->get_unit_size = GST_DEBUG_FUNCPTR(gst_nvdsxfer_get_unit_size);
+    trans->transform_size = GST_DEBUG_FUNCPTR(gst_nvdsxfer_transform_size);
     trans->passthrough_on_same_caps = FALSE;
 }
 

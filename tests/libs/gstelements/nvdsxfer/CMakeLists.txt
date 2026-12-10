@@ -3,6 +3,19 @@ target_link_libraries(test_nvdsxfer PRIVATE gstelements_nvdsxfer nvbufsurface nv
 target_compile_options(test_nvdsxfer PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvdsxfer COMMAND test_nvdsxfer)
 
+add_executable(test_nvdsxfer_contract test_nvdsxfer_contract.c)
+target_link_libraries(test_nvdsxfer_contract PRIVATE gstelements_nvdsxfer nvbufsurface nvdsgst_meta)
+target_compile_options(test_nvdsxfer_contract PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsxfer_contract COMMAND test_nvdsxfer_contract)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(TEST_XFER_GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0)
+add_executable(test_nvdsxfer_plugin test_nvdsxfer_plugin.c)
+target_link_libraries(test_nvdsxfer_plugin PRIVATE PkgConfig::TEST_XFER_GST)
+target_compile_options(test_nvdsxfer_plugin PRIVATE -Wall -Wextra -Werror)
+add_dependencies(test_nvdsxfer_plugin gstnvdsxfer)
+add_test(NAME nvdsxfer_plugin COMMAND test_nvdsxfer_plugin "$<TARGET_FILE:gstnvdsxfer>")
+
 find_path(HIP_INCLUDE_DIR hip/hip_runtime_api.h HINTS /opt/rocm/include)
 find_library(HIP_LIBRARY amdhip64 HINTS /opt/rocm/lib)
 if(HIP_INCLUDE_DIR AND HIP_LIBRARY)
