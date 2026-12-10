@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "msgapi_internal.h"
 #include "msgapi_kafka.h"
 #include "nvds_msgapi.h"
 
@@ -363,6 +364,73 @@ static void test_partition_key(void)
     CHECK(msgapi_kafka_partition_key(deep->str, deep->len, "k") == NULL,
           "deeply nested input is rejected, not a crash");
     g_string_free(deep, TRUE);
+}
+
+/* RFC 8259 grammar for the partition-key document: what is JSON yields the key,
+ * anything that is not JSON yields none. */
+static void test_partition_key_rfc8259(void)
+{
+    CHECK(key_is("{\"k\":\"\\b\\f\\r\\t\"}", "k", "\b\f\r\t"), "escapes \\b \\f \\r \\t");
+    CHECK(key_is("{\"e\":{},\"a\":[],\"f\":false,\"n\":[0,-0.5,1e+5,2E-2,3e7],\"k\":\"v\"}", "k",
+                 "v"),
+          "empty object / array, false, number forms");
+    CHECK(key_is("{\"o\":{\"k\":\"inner\"},\"k\":\"outer\"}", "k", "outer"),
+          "a nested member of the same name is not the top-level member");
+
+    /* Not JSON -> no key. */
+    CHECK(key_is("{\"k\":\"a\x01z\"}", "k", NULL), "raw control character in a string");
+    CHECK(key_is("{\"k\":\"a\\", "k", NULL), "input ends inside an escape");
+    CHECK(key_is("{\"k\":\"abc", "k", NULL), "unterminated string");
+    CHECK(key_is("{\"k\":\"\\u12", "k", NULL), "\\u escape cut short by the end of input");
+    CHECK(key_is("{\"k\":\"\\u12zz\"}", "k", NULL), "non-hex \\u escape");
+    CHECK(key_is("{\"k\":\"\\udc00\"}", "k", NULL), "lone low surrogate");
+    CHECK(key_is("{\"k\":\"\\ud83dx\"}", "k", NULL), "high surrogate without a low one");
+    CHECK(key_is("{\"k\":\"\\ud83d\\u0041\"}", "k", NULL), "high surrogate + non-surrogate");
+    CHECK(key_is("{\"n\":-,\"k\":\"v\"}", "k", NULL), "minus without digits");
+    CHECK(key_is("{\"n\":1.,\"k\":\"v\"}", "k", NULL), "fraction without digits");
+    CHECK(key_is("{\"n\":1e,\"k\":\"v\"}", "k", NULL), "exponent without digits");
+    CHECK(key_is("{\"n\":1e+,\"k\":\"v\"}", "k", NULL), "signed exponent without digits");
+    CHECK(key_is("{\"n\":01,\"k\":\"v\"}", "k", NULL), "leading zero");
+    CHECK(key_is("{\"b\":tru,\"k\":\"v\"}", "k", NULL), "truncated literal");
+    CHECK(key_is("{\"a\":[1 2],\"k\":\"v\"}", "k", NULL), "array without a comma");
+    CHECK(key_is("{\"a\":[x],\"k\":\"v\"}", "k", NULL), "array with a bad element");
+    CHECK(key_is("{\"k\":", "k", NULL), "missing value");
+    CHECK(key_is("{\"k\" \"v\"}", "k", NULL), "missing colon");
+
+    /* A document nested deeper than the reader allows is rejected, not a crash. */
+    GString *deep = g_string_new("{\"a\":");
+    for (int i = 0; i < 1000; i++)
+        g_string_append_c(deep, '[');
+    for (int i = 0; i < 1000; i++)
+        g_string_append_c(deep, ']');
+    g_string_append(deep, ",\"k\":\"v\"}");
+    CHECK(msgapi_kafka_partition_key(deep->str, deep->len, "k") == NULL,
+          "1000-deep array inside an object is rejected");
+    g_string_free(deep, TRUE);
+}
+
+/* Entry points with NULL arguments and config-file values that cannot be used. */
+static void test_null_and_bad_values(void)
+{
+    MsgapiKafkaConfig c;
+    CHECK(msgapi_kafka_parse_config("h;9092", NULL, NULL) != 0, "NULL output is an error");
+    CHECK(msgapi_kafka_conf_pairs(NULL, 0) == NULL, "conf pairs of NULL config");
+    CHECK(parse("::1;9092", NULL, &c) == 0 && strcmp(c.brokers, "[::1]:9092") == 0,
+          "DS host;port with an IPv6 host gives a bracketed bootstrap address");
+    expect_cfg_error("utf8.cfg", "[message-broker]\nconsumer-group-id = bad\xff\xfe\n",
+                     "a value that is not UTF-8 is an error");
+
+    GString *s = g_string_new("[message-broker]\nshare-connection = ");
+    for (int i = 0; i < MSGAPI_KAFKA_MAX_FIELD_LEN; i++)
+        g_string_append_c(s, '1');
+    g_string_append_c(s, '\n');
+    gchar *p = write_cfg("longshare.cfg", s->str);
+    char out[80];
+    CHECK(msgapi_kafka_connection_signature((char *)"h;9092", p, out, sizeof out) ==
+              NVDS_MSGAPI_ERR,
+          "signature: over-long share-connection is an error");
+    g_free(p);
+    g_string_free(s, TRUE);
 }
 
 /* ---- connection signature -------------------------------------------------------- */
@@ -735,6 +803,17 @@ static void test_transport_mock(void)
     /* -- sync send reports the delivery result -- */
     CHECK(nvds_msgapi_send(h, (char *)"ms-unknown", hi, 2) == NVDS_MSGAPI_UNKNOWN_TOPIC,
           "sync send to an unknown topic -> NVDS_MSGAPI_UNKNOWN_TOPIC");
+    /* librdkafka message.max.bytes (default 1000000) bounds a message. */
+    gsize big_n = 1100000;
+    uint8_t *big = g_malloc0(big_n);
+    memset(&tx, 0, sizeof tx);
+    CHECK(nvds_msgapi_send(h, (char *)"ms-a", big, big_n) == NVDS_MSGAPI_ERR,
+          "sync send above message.max.bytes -> NVDS_MSGAPI_ERR");
+    CHECK(nvds_msgapi_send_async(h, (char *)"ms-a", big, big_n, on_tx, &tx) == NVDS_MSGAPI_ERR,
+          "send_async above message.max.bytes -> NVDS_MSGAPI_ERR");
+    nvds_msgapi_do_work(h);
+    CHECK(tx.calls == 0, "refused send_async does not call back");
+    g_free(big);
 
     /* -- async send: completion from the delivery report, via do_work -- */
     memset(&tx, 0, sizeof tx);
@@ -952,6 +1031,67 @@ static void test_security_cfg(void)
     g_free(conn);
     close(lfd);
 }
+/* bootstrap.servers list forms (librdkafka CONFIGURATION.md): [proto://]host[:port],
+ * IPv6 as [addr]:port, port 9092 by default. Connect succeeds when any entry accepts
+ * TCP and fails when none does. */
+static void test_bootstrap_forms(void)
+{
+    int port = 0, down = closed_port();
+    int lfd = open_listener(&port);
+    CHECK(lfd >= 0, "bootstrap: listener");
+    if (lfd < 0)
+        return;
+    struct {
+        gchar *conn;
+        int up;
+        const char *what;
+    } cases[] = {
+        {g_strdup_printf("kafka:PLAINTEXT://127.0.0.1:%d", port), 1, "proto:// prefix"},
+        {g_strdup_printf("kafka:, ,127.0.0.1:%d", port), 1, "empty entries are skipped"},
+        {g_strdup_printf("kafka:[::1:%d,127.0.0.1:%d", down, port), 1,
+         "unterminated [ entry skipped"},
+        {g_strdup_printf("kafka:[::1]:%d,127.0.0.1:%d", down, port), 1,
+         "bracketed IPv6 entry, then a reachable one"},
+        {g_strdup_printf("kafka:[127.0.0.1],127.0.0.1:%d", port), 1, "[host] without a port"},
+        {g_strdup_printf("kafka:127.0.0.1,127.0.0.1:%d", port), 1, "host without a port"},
+        {g_strdup_printf("kafka:127.0.0.1:%d,127.0.0.1:%d", down, down), 0,
+         "no entry reachable: connect fails"},
+        {g_strdup("kafka:no-such-host.invalid:9092"), -1, "unresolvable host"},
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_evt = -1;
+        NvDsMsgApiHandle h = nvds_msgapi_connect(cases[i].conn, on_connect, NULL);
+        if (cases[i].up == 1)
+            CHECK(h != NULL && g_evt == NVDS_MSGAPI_EVT_SUCCESS, cases[i].what);
+        else if (cases[i].up == 0)
+            CHECK(h == NULL && g_evt == NVDS_MSGAPI_EVT_SERVICE_DOWN, cases[i].what);
+        else /* resolver-dependent (no DNS in a sandbox): only one outcome event */
+            CHECK((h == NULL && g_evt == NVDS_MSGAPI_EVT_SERVICE_DOWN) ||
+                      (h != NULL && g_evt == NVDS_MSGAPI_EVT_SUCCESS),
+                  cases[i].what);
+        if (h)
+            nvds_msgapi_disconnect(h);
+        g_free(cases[i].conn);
+    }
+    CHECK(msgapi_kafka_disconnect(NULL) == NVDS_MSGAPI_ERR, "disconnect(NULL) is an error");
+
+    /* librdkafka: a topic starting with '^' is a regex; an invalid one is refused. */
+    gchar *conn = g_strdup_printf("kafka:127.0.0.1;%d", port);
+    NvDsMsgApiHandle h = nvds_msgapi_connect(conn, NULL, NULL);
+    CHECK(h != NULL, "regex: connect");
+    if (h) {
+        char *bad[] = {(char *)"^(unclosed"};
+        CHECK(nvds_msgapi_subscribe(h, bad, 1, on_ignore, NULL) == NVDS_MSGAPI_ERR,
+              "invalid topic regex: subscribe fails");
+        char *good[] = {g_sub_topic};
+        CHECK(nvds_msgapi_subscribe(h, good, 1, on_ignore, NULL) == NVDS_MSGAPI_OK,
+              "a valid subscribe still works afterwards");
+        nvds_msgapi_disconnect(h);
+    }
+    g_free(conn);
+    close(lfd);
+}
+
 #endif /* MAINSTREAM_HAVE_RDKAFKA */
 
 int main(void)
@@ -967,10 +1107,13 @@ int main(void)
     test_cfg_errors();
     test_conf_pairs();
     test_partition_key();
+    test_partition_key_rfc8259();
+    test_null_and_bad_values();
     test_signature();
 #ifdef MAINSTREAM_HAVE_RDKAFKA
     test_connect_errors();
     test_security_cfg();
+    test_bootstrap_forms();
 #ifdef KAFKA_TEST_HAVE_MOCK
     test_transport_mock();
     printf("kafka transport: mock cluster roundtrip checked\n");

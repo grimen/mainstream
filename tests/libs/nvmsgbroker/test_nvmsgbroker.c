@@ -184,6 +184,106 @@ static void test_kafka_sasl(void)
 }
 #endif
 
+static int g_any;
+static void on_any(NvDsMsgApiErrorType flag, void *msg, int msg_len, char *topic, void *user)
+{
+    (void)flag;
+    (void)msg;
+    (void)msg_len;
+    (void)topic;
+    (void)user;
+    g_any++;
+}
+
+static int g_conn_ok;
+static void on_broker_connect(NvMsgBrokerClientHandle h, NvMsgBrokerErrorType st)
+{
+    if (h && st == NV_MSGBROKER_API_OK)
+        g_conn_ok++;
+}
+
+static int g_sent_ok;
+static void on_broker_sent(void *user, NvMsgBrokerErrorType st)
+{
+    CHECK(user == (void *)&g_sent_ok, "send_async callback gets its user_ctx");
+    if (st == NV_MSGBROKER_API_OK)
+        g_sent_ok++;
+}
+
+/* Built-in mem / file adapter and nv_msgbroker_* through the public headers. */
+static void test_api_contract(void)
+{
+    /* subscribe filters by topic; bad arguments and handles are errors. */
+    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)"mem:", NULL, NULL);
+    CHECK(h != NULL, "mem connect");
+    char *topics[] = {(char *)"wanted"};
+    CHECK(nvds_msgapi_subscribe(h, topics, 1, NULL, NULL) == NVDS_MSGAPI_ERR,
+          "subscribe without a callback is an error");
+    g_any = 0;
+    CHECK(nvds_msgapi_subscribe(h, topics, 1, on_any, NULL) == NVDS_MSGAPI_OK, "mem subscribe");
+    CHECK(nvds_msgapi_send(h, (char *)"other", (const uint8_t *)"x", 1) == NVDS_MSGAPI_OK,
+          "mem send to an unsubscribed topic");
+    nvds_msgapi_do_work(h);
+    CHECK(g_any == 0, "a topic outside the subscription is not delivered");
+    CHECK(nvds_msgapi_disconnect(h) == NVDS_MSGAPI_OK, "mem disconnect");
+    nvds_msgapi_do_work(NULL);
+    CHECK(nvds_msgapi_disconnect(NULL) == NVDS_MSGAPI_ERR, "disconnect(NULL) is an error");
+
+    /* file://dir appends each payload + newline to <dir>/<topic>. */
+    char dir[] = "/tmp/nvmsg-file-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp");
+    char conn[64], path[96];
+    snprintf(conn, sizeof conn, "file://%s", dir);
+    h = nvds_msgapi_connect(conn, NULL, NULL);
+    CHECK(h != NULL, "file:// connect");
+    if (h) {
+        CHECK(nvds_msgapi_send(h, (char *)"ftopic", (const uint8_t *)"abc", 3) == NVDS_MSGAPI_OK,
+              "file send");
+        nvds_msgapi_disconnect(h);
+    }
+    snprintf(path, sizeof path, "%s/ftopic", dir);
+    FILE *fp = fopen(path, "rb");
+    char got[16] = {0};
+    size_t n = fp ? fread(got, 1, sizeof got - 1, fp) : 0;
+    if (fp)
+        fclose(fp);
+    CHECK(n == 4 && memcmp(got, "abc\n", 4) == 0, "file:// writes payload + newline per topic");
+    unlink(path);
+    rmdir(dir);
+
+    /* Signature: a broker without share-connection gives OK + empty output. */
+    char sig[80] = "garbage";
+    CHECK(nvds_msgapi_connection_signature((char *)"mem:", NULL, sig, sizeof sig) ==
+                  NVDS_MSGAPI_OK &&
+              sig[0] == '\0',
+          "signature without sharing is OK + empty");
+    CHECK(nvds_msgapi_connection_signature((char *)"mem:", NULL, NULL, 65) == NVDS_MSGAPI_ERR,
+          "signature into a NULL buffer is an error");
+
+    /* nv_msgbroker_*: connect_cb, send_async callback, failures. */
+    g_conn_ok = 0;
+    NvMsgBrokerClientHandle bh =
+        nv_msgbroker_connect((char *)"mem:", NULL, on_broker_connect, NULL);
+    CHECK(bh != NULL && g_conn_ok == 1, "nv_msgbroker connect_cb reports OK with the handle");
+    NvMsgBrokerClientMsg m = {.topic = (char *)"t", .payload = (void *)"p", .payload_len = 1};
+    g_sent_ok = 0;
+    CHECK(nv_msgbroker_send_async(bh, m, on_broker_sent, &g_sent_ok) == NV_MSGBROKER_API_OK &&
+              g_sent_ok == 1,
+          "nv_msgbroker send_async callback once with OK");
+    CHECK(nv_msgbroker_subscribe(bh, topics, 1, NULL, NULL) == NV_MSGBROKER_API_ERR,
+          "nv_msgbroker subscribe without a callback is an error");
+    CHECK(nv_msgbroker_disconnect(bh) == NV_MSGBROKER_API_OK, "nv_msgbroker disconnect");
+    CHECK(nv_msgbroker_send_async(NULL, m, NULL, NULL) == NV_MSGBROKER_API_ERR,
+          "nv_msgbroker send_async on a NULL handle is an error");
+    CHECK(nv_msgbroker_disconnect(NULL) == NV_MSGBROKER_API_ERR,
+          "nv_msgbroker disconnect(NULL) is an error");
+    g_conn_ok = 0;
+    CHECK(nv_msgbroker_connect((char *)"mqtt://127.0.0.1:1", NULL, on_broker_connect, NULL) ==
+                  NULL &&
+              g_conn_ok == 0,
+          "nv_msgbroker connect to an unreachable broker fails without an OK event");
+}
+
 int main(void)
 {
     CHECK(strcmp(nvds_msgapi_getversion(), "1.0") == 0, "version");
@@ -209,6 +309,7 @@ int main(void)
     CHECK(nv_msgbroker_disconnect(bh) == NV_MSGBROKER_API_OK, "bdisc");
     CHECK(g_got == 1, "broker loopback on disconnect drain");
     CHECK(strcmp(nv_msgbroker_version(), "2.0") == 0, "broker version");
+    test_api_contract();
 
 #ifdef MAINSTREAM_HAVE_RDKAFKA
     {

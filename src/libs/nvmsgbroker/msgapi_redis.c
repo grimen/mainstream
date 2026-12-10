@@ -127,12 +127,17 @@ void msgapi_redis_do_work(NvDsMsgApiHandle h)
     if (!r || !r->sub || !r->subscribed)
         return;
     for (;;) {
-        struct pollfd pfd = {.fd = r->sub->fd, .events = POLLIN};
-        if (r->sub->fd < 0 || poll(&pfd, 1, 0) <= 0)
-            break;
         redisReply *rep = NULL;
-        if (redisGetReply(r->sub, (void **)&rep) != REDIS_OK || !rep)
+        /* replies hiredis has already buffered are invisible to poll() */
+        if (redisReaderGetReply(r->sub->reader, (void **)&rep) != REDIS_OK)
             break;
+        if (!rep) {
+            struct pollfd pfd = {.fd = r->sub->fd, .events = POLLIN};
+            if (r->sub->fd < 0 || poll(&pfd, 1, 0) <= 0)
+                break;
+            if (redisGetReply(r->sub, (void **)&rep) != REDIS_OK || !rep)
+                break;
+        }
         if (rep->type == REDIS_REPLY_ARRAY && rep->elements >= 3 && r->sub_cb && rep->element[0] &&
             rep->element[0]->str && strcmp(rep->element[0]->str, "message") == 0 &&
             rep->element[2]) {

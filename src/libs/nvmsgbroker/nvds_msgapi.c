@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "msgapi_amqp.h"
 #include "msgapi_azure.h"
 #include "msgapi_internal.h"
 #include "msgapi_kafka.h"
@@ -85,7 +86,7 @@ NvDsMsgApiHandle nvds_msgapi_connect(char *connection_str, nvds_msgapi_connect_c
     }
     if (has_scheme(connection_str, "amqp")) {
 #ifdef MAINSTREAM_HAVE_RABBITMQ
-        return msgapi_amqp_connect(connection_str, connect_cb);
+        return msgapi_amqp_connect_config(connection_str, connect_cb, config_path);
 #else
         return down(connect_cb);
 #endif
@@ -337,6 +338,8 @@ NvDsMsgApiErrorType nvds_msgapi_connection_signature(char *broker_str, char *cfg
         return msgapi_kafka_connection_signature(broker_str, cfg, output_str, max_len);
     if (has_scheme(broker_str, "mqtt"))
         return msgapi_mqtt_connection_signature(broker_str, cfg, output_str, max_len);
+    if (has_scheme(broker_str, "amqp"))
+        return msgapi_amqp_connection_signature(broker_str, cfg, output_str, max_len);
     if (msgapi_azure_claims(broker_str, cfg))
         return msgapi_azure_connection_signature(broker_str, cfg, output_str, max_len);
     if (!output_str || max_len <= 0)

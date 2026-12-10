@@ -91,7 +91,18 @@ done:
     return rc;
 }
 
-/* mainstream extension: [user[:pass]@]host[:port][/vhost] (after the amqp:// prefix). */
+/* Percent-decode a URI component into a MSGAPI_AMQP_MAX_LEN field (RabbitMQ AMQP URI spec). */
+static int set_decoded(char *dst, const char *src)
+{
+    gchar *d = g_uri_unescape_string(src, NULL);
+    int bad = !d || set_field(dst, d);
+    g_free(d);
+    return bad ? -1 : 0;
+}
+
+/* mainstream extension: [user[:pass]@]host[:port][/vhost] (after the amqp:// prefix).
+ * RabbitMQ AMQP URI spec: userinfo and vhost are percent-decoded; the vhost is the path
+ * without its leading '/', so "/%2f" is the default vhost "/". */
 static int parse_uri(const char *s, MsgapiAmqpConfig *out)
 {
     gchar *buf = g_strdup(s);
@@ -104,21 +115,16 @@ static int parse_uri(const char *s, MsgapiAmqpConfig *out)
         char *colon = strchr(buf, ':');
         if (colon) {
             *colon = '\0';
-            if (set_field(out->password, colon + 1))
+            if (set_decoded(out->password, colon + 1))
                 goto done;
         }
-        if (set_field(out->username, buf))
+        if (set_decoded(out->username, buf))
             goto done;
     }
     char *slash = strchr(rest, '/');
     if (slash) {
-        if (slash[1]) {
-            gchar *vh = g_strconcat("/", slash + 1, NULL);
-            int bad = set_field(out->vhost, vh);
-            g_free(vh);
-            if (bad)
-                goto done;
-        }
+        if (slash[1] && set_decoded(out->vhost, slash + 1))
+            goto done;
         *slash = '\0';
     }
     char *colon = strrchr(rest, ':');

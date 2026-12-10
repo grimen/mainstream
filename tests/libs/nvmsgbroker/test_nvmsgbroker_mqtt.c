@@ -122,6 +122,22 @@ static void test_uri_extension(void)
           "uri user without password");
     CHECK(parse("mqtt://broker:bad", NULL, &c) == -1, "uri bad port rejected");
     CHECK(parse("mqtt://broker:0", NULL, &c) == -1, "uri port 0 rejected");
+    CHECK(parse("mqtt://broker:1884/any/path", NULL, &c) == 0 && strcmp(c.host, "broker") == 0 &&
+              c.port == 1884,
+          "uri [/...] suffix is ignored");
+    CHECK(parse("mqtt://:1884", NULL, &c) == -1, "uri empty host rejected");
+    CHECK(parse("mqtt://u:p@", NULL, &c) == -1, "uri userinfo without host rejected");
+    gchar *big = repeat_char('u', MSGAPI_MQTT_MAX_LEN);
+    gchar *s = g_strdup_printf("mqtt://%s@broker", big);
+    CHECK(parse(s, NULL, &c) == -1, "uri over-long user rejected (never truncated)");
+    g_free(s);
+    s = g_strdup_printf("mqtt://u:%s@broker", big);
+    CHECK(parse(s, NULL, &c) == -1, "uri over-long password rejected");
+    g_free(s);
+    s = g_strdup_printf("mqtt://%s", big);
+    CHECK(parse(s, NULL, &c) == -1, "uri over-long host rejected");
+    g_free(s);
+    g_free(big);
 }
 
 static void test_cfg_keys(void)

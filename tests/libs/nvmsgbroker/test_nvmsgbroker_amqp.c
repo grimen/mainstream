@@ -209,6 +209,11 @@ static void test_cfg_errors(void)
     CHECK(parse("h;5672", biguser, &c) != 0, "cfg username >= 512 bytes is an error");
     gchar *conn = g_strdup_printf("h;5672;u;%s", big);
     CHECK(parse(conn, NULL, &c) != 0, "string password >= 512 bytes is an error");
+    gchar *conn3 = g_strdup_printf("h;5672;%s", big);
+    g_setenv("PASSWORD_AMQP", "p", TRUE);
+    CHECK(parse(conn3, NULL, &c) != 0, "3-field string username >= 512 bytes is an error");
+    clear_env();
+    g_free(conn3);
 
     /* 200-byte credentials are within the DS limit and must survive intact */
     char mid[201];

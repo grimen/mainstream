@@ -510,6 +510,11 @@ typedef struct FakeHub {
     int puback;             /* 0: never PUBACK */
     int drop_on_pub;        /* close the connection on the next PUBLISH (once) */
     int drop_after_connack; /* close right after the next CONNACK (once) */
+    int c2d_after_connack;  /* send a QoS 1 cloud-to-device PUBLISH after CONNACK (once) */
+    int bad_after_connack;  /* send a packet with a 5-byte remaining length (once) */
+    int bad_on_pub;         /* answer the next PUBLISH with a malformed packet (once) */
+    int client_puback_pid;  /* packet id of the last PUBACK the client sent */
+    int rst_after_connack;  /* reset (RST) the connection after CONNACK (once) */
     /* observed */
     int connects;
     int proto_level;
@@ -583,7 +588,7 @@ static void hub_serve(FakeHub *f, int fd)
     size_t len;
     if (read_packet(fd, &type, &b, &len, 3000))
         return;
-    if ((type >> 4) != 1) {
+    if (type != 0x10) { /* CONNECT (fixed-header flags 0), not e.g. a TLS ClientHello */
         g_free(b);
         return;
     }
@@ -617,6 +622,40 @@ static void hub_serve(FakeHub *f, int fd)
     g_mutex_unlock(&f->mu);
     if (drop_now)
         return;
+    g_mutex_lock(&f->mu);
+    int c2d = f->c2d_after_connack, bad = f->bad_after_connack, rst = f->rst_after_connack;
+    f->c2d_after_connack = f->bad_after_connack = f->rst_after_connack = 0;
+    g_mutex_unlock(&f->mu);
+    if (rst) {
+        struct linger lg = {1, 0};
+        setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);
+        return; /* close() now sends RST */
+    }
+    if (c2d) {
+        /* QoS 1 PUBLISH, 300-byte payload (2-byte remaining length), in two writes. */
+        const char *t = "devices/dev1/messages/devicebound/%24.mid=1";
+        size_t tl = strlen(t), rem = 2 + tl + 2 + 300;
+        GByteArray *pk = g_byte_array_new();
+        uint8_t h0[3] = {0x32, (uint8_t)(0x80 | (rem & 0x7f)), (uint8_t)(rem >> 7)};
+        g_byte_array_append(pk, h0, 3);
+        uint8_t l[2] = {(uint8_t)(tl >> 8), (uint8_t)tl};
+        g_byte_array_append(pk, l, 2);
+        g_byte_array_append(pk, (const uint8_t *)t, (guint)tl);
+        uint8_t pid[2] = {0x12, 0x34};
+        g_byte_array_append(pk, pid, 2);
+        for (int i = 0; i < 300; i++)
+            g_byte_array_append(pk, (const uint8_t *)"c", 1);
+        send(fd, pk->data, 2, MSG_NOSIGNAL); /* inside the remaining length */
+        g_usleep(50000);
+        send(fd, pk->data + 2, 6, MSG_NOSIGNAL); /* inside the body */
+        g_usleep(50000);
+        send(fd, pk->data + 8, pk->len - 8, MSG_NOSIGNAL);
+        g_byte_array_free(pk, TRUE);
+    }
+    if (bad) {
+        uint8_t junk[6] = {0x30, 0xff, 0xff, 0xff, 0xff, 0x7f};
+        send(fd, junk, sizeof junk, MSG_NOSIGNAL);
+    }
 
     while (!f->stop) {
         if (read_packet(fd, &type, &b, &len, 100)) {
@@ -646,16 +685,28 @@ static void hub_serve(FakeHub *f, int fd)
             g_ptr_array_add(f->pubs, pb);
             int drop = f->drop_on_pub;
             f->drop_on_pub = 0;
+            int junk_now = f->bad_on_pub;
+            f->bad_on_pub = 0;
             int ack_it = f->puback;
             g_mutex_unlock(&f->mu);
             g_free(b);
             if (drop)
                 return;
+            if (junk_now) {
+                uint8_t junk[6] = {0x40, 0x80, 0x80, 0x80, 0x80, 0x01};
+                send(fd, junk, sizeof junk, MSG_NOSIGNAL);
+                continue;
+            }
             if (qos == 1 && ack_it) {
                 uint8_t pa[4] = {0x40, 0x02, (uint8_t)(pid >> 8), (uint8_t)pid};
                 send(fd, pa, 4, MSG_NOSIGNAL);
             }
             continue;
+        }
+        if (kind == 4 && len >= 2) { /* PUBACK from the client */
+            g_mutex_lock(&f->mu);
+            f->client_puback_pid = (b[0] << 8) | b[1];
+            g_mutex_unlock(&f->mu);
         }
         g_free(b);
         if (kind == 12) { /* PINGREQ */
@@ -1070,6 +1121,191 @@ static void test_null_payload(void)
     g_free(cfg);
 }
 
+/* MQTT 3.1.1 section 4.3.2: a QoS 1 PUBLISH from the hub (cloud-to-device) is
+ * acknowledged with a PUBACK carrying its packet id, even without a subscription. */
+static void test_c2d_puback(void)
+{
+    FakeHub *f = hub_start(0);
+    f->c2d_after_connack = 1;
+    gchar *cfg = hub_cfg(f, "c2d.txt", NULL);
+    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)LOCAL_CONN, NULL, cfg);
+    CHECK(h != NULL, "c2d: connect");
+    if (h) {
+        for (int i = 0; i < 200; i++) {
+            nvds_msgapi_do_work(h);
+            g_mutex_lock(&f->mu);
+            int pid = f->client_puback_pid;
+            g_mutex_unlock(&f->mu);
+            if (pid)
+                break;
+            g_usleep(10000);
+        }
+        g_mutex_lock(&f->mu);
+        CHECK(f->client_puback_pid == 0x1234, "c2d: PUBACK with the PUBLISH packet id");
+        g_mutex_unlock(&f->mu);
+        CHECK(nvds_msgapi_send(h, NULL, (const uint8_t *)"after", 5) == NVDS_MSGAPI_OK,
+              "c2d: the session stays usable");
+        nvds_msgapi_disconnect(h);
+    }
+    hub_stop(f);
+    g_free(cfg);
+}
+
+/* MQTT 3.1.1 section 2.2.3: a remaining length longer than 4 bytes is malformed; the
+ * client treats it as a lost connection (DS: DISCONNECT) and reconnects on the next send. */
+static void test_malformed_from_hub(void)
+{
+    FakeHub *f = hub_start(0);
+    f->bad_after_connack = 1;
+    gchar *cfg = hub_cfg(f, "bad.txt", NULL);
+    reset_conn_events();
+    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)LOCAL_CONN, on_connect, cfg);
+    CHECK(h != NULL, "malformed: connect");
+    if (h) {
+        for (int i = 0; i < 200 && g_conn_events[NVDS_MSGAPI_EVT_DISCONNECT] == 0; i++) {
+            nvds_msgapi_do_work(h);
+            g_usleep(10000);
+        }
+        CHECK(g_conn_events[NVDS_MSGAPI_EVT_DISCONNECT] == 1,
+              "malformed: DISCONNECT reported from do_work");
+        CHECK(nvds_msgapi_disconnect(h) == NVDS_MSGAPI_OK, "malformed: disconnect after the loss");
+    }
+
+    /* Malformed answer while a sync send waits for its PUBACK. */
+    reset_conn_events();
+    h = nvds_msgapi_connect((char *)LOCAL_CONN, on_connect, cfg);
+    CHECK(h != NULL, "malformed ack: connect");
+    if (h) {
+        g_mutex_lock(&f->mu);
+        f->bad_on_pub = 1;
+        g_mutex_unlock(&f->mu);
+        CHECK(nvds_msgapi_send(h, NULL, (const uint8_t *)"x", 1) == NVDS_MSGAPI_ERR,
+              "malformed ack: sync send ERR");
+        CHECK(g_conn_events[NVDS_MSGAPI_EVT_DISCONNECT] == 1, "malformed ack: DISCONNECT");
+
+        /* The hub now refuses the reconnect: sends fail, nothing is faked. */
+        g_mutex_lock(&f->mu);
+        f->connack_rc = 5;
+        g_mutex_unlock(&f->mu);
+        CHECK(nvds_msgapi_send(h, NULL, (const uint8_t *)"y", 1) == NVDS_MSGAPI_ERR,
+              "refused reconnect: sync send ERR");
+        SendCb s = {0, NVDS_MSGAPI_OK};
+        CHECK(nvds_msgapi_send_async(h, NULL, (const uint8_t *)"z", 1, on_sent, &s) ==
+                      NVDS_MSGAPI_ERR &&
+                  s.calls == 0,
+              "refused reconnect: send_async ERR without a callback");
+        nvds_msgapi_disconnect(h);
+    }
+    hub_stop(f);
+    g_free(cfg);
+}
+
+/* DS: a send without confirmation within the send timeout is discarded with ERR. */
+static void test_send_timeout(void)
+{
+    FakeHub *f = hub_start(0);
+    f->puback = 0;
+    gchar *cfg = hub_cfg(f, "timeout.txt", "cleanup-timeout = 0\n");
+    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)LOCAL_CONN, NULL, cfg);
+    CHECK(h != NULL, "timeout: connect");
+    if (h) {
+        gint64 t0 = g_get_monotonic_time();
+        CHECK(nvds_msgapi_send(h, NULL, (const uint8_t *)"x", 1) == NVDS_MSGAPI_ERR,
+              "timeout: unacknowledged sync send ERR");
+        gint64 ms = (g_get_monotonic_time() - t0) / 1000;
+        CHECK(ms >= MSGAPI_AZURE_SEND_TIMEOUT_MS - 100 && ms < MSGAPI_AZURE_SEND_TIMEOUT_MS + 2000,
+              "timeout: after the send timeout");
+        /* A NULL send_async callback is allowed. */
+        CHECK(nvds_msgapi_send_async(h, NULL, (const uint8_t *)"n", 1, NULL, NULL) ==
+                  NVDS_MSGAPI_OK,
+              "send_async with a NULL callback");
+        nvds_msgapi_disconnect(h);
+    }
+    hub_stop(f);
+    g_free(cfg);
+}
+
+/* A connection reset by the hub is a lost connection (DS: DISCONNECT). */
+static void test_reset_by_hub(void)
+{
+    FakeHub *f = hub_start(0);
+    f->rst_after_connack = 1;
+    gchar *cfg = hub_cfg(f, "rst.txt", NULL);
+    reset_conn_events();
+    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)LOCAL_CONN, on_connect, cfg);
+    CHECK(h != NULL, "reset: connect");
+    if (h) {
+        for (int i = 0; i < 200 && g_conn_events[NVDS_MSGAPI_EVT_DISCONNECT] == 0; i++) {
+            nvds_msgapi_do_work(h);
+            g_usleep(10000);
+        }
+        CHECK(g_conn_events[NVDS_MSGAPI_EVT_DISCONNECT] == 1, "reset: DISCONNECT reported");
+        nvds_msgapi_disconnect(h);
+    }
+    hub_stop(f);
+    g_free(cfg);
+}
+
+/* A self-signed CA (certificate only; key discarded), valid PEM for a TLS trust store. */
+static const char k_edge_ca[] = "-----BEGIN CERTIFICATE-----\n"
+                                "MIIBnDCCAUGgAwIBAgIUV6BiAeiX3pZXCP5L7Mhv/cI51OMwCgYIKoZIzj0EAwIw\n"
+                                "IzEhMB8GA1UEAwwYbWFpbnN0cmVhbS1rYWZrYS10ZXN0LWNhMB4XDTI2MDkyNDAx\n"
+                                "NTgwNFoXDTM2MDkyMTAxNTgwNFowIzEhMB8GA1UEAwwYbWFpbnN0cmVhbS1rYWZr\n"
+                                "YS10ZXN0LWNhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdM2GSwXLaHHL3cMM\n"
+                                "4DORv5NlkWR2mJRhQhOd5SU7c8qVDKf9qYHXRAqQRiXZHWGKgisvhWBSwwH4aTTo\n"
+                                "j4HcNKNTMFEwHQYDVR0OBBYEFNv5EcZileq2FQO5E2PUJC+eSEfMMB8GA1UdIwQY\n"
+                                "MBaAFNv5EcZileq2FQO5E2PUJC+eSEfMMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZI\n"
+                                "zj0EAwIDSQAwRgIhAPxXSa/PpL1LUvC4398AE+0jT4OcH+vZDzxj9Pzl8bV4AiEA\n"
+                                "pNlOa9cdVKsxs0u5taVjK+OeJKwzuxbW+NOTl7lG3Sc=\n"
+                                "-----END CERTIFICATE-----\n";
+
+/* IoT Edge (DS module client): with azure-tls on, EdgeModuleCACertificateFile is the
+ * trust root for the gateway. The client only ever speaks TLS: a plain-MQTT endpoint
+ * never sees a CONNECT and connect fails with DISCONNECT. */
+static void test_edge_ca_tls(void)
+{
+    FakeHub *f = hub_start(0);
+    gchar *ca = write_cfg("edge-ca.pem", k_edge_ca);
+    gchar *extra = g_strdup_printf("azure-tls = 1\n");
+    gchar *cfg = hub_cfg(f, "edge.txt", extra);
+    g_setenv(MSGAPI_AZURE_ENV_EDGE_CA, ca, TRUE);
+    reset_conn_events();
+    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)LOCAL_CONN, on_connect, cfg);
+    CHECK(h == NULL, "edge CA: TLS to a plain endpoint fails");
+    CHECK(g_conn_events[NVDS_MSGAPI_EVT_DISCONNECT] == 1, "edge CA: DISCONNECT reported");
+    g_mutex_lock(&f->mu);
+    CHECK(f->connects == 0, "edge CA: no plain-text MQTT CONNECT reached the endpoint");
+    g_mutex_unlock(&f->mu);
+    if (h)
+        nvds_msgapi_disconnect(h);
+    g_unsetenv(MSGAPI_AZURE_ENV_EDGE_CA);
+    hub_stop(f);
+    g_free(cfg);
+    g_free(extra);
+    g_free(ca);
+}
+
+static void test_transport_args(void)
+{
+    CHECK(msgapi_azure_send_async(NULL, NULL, (const uint8_t *)"x", 1, NULL, NULL) ==
+              NVDS_MSGAPI_ERR,
+          "send_async NULL handle: ERR");
+    msgapi_azure_do_work(NULL);
+    CHECK(msgapi_azure_disconnect(NULL) == NVDS_MSGAPI_ERR, "disconnect(NULL): ERR");
+}
+
+static void test_cfg_edge_values(void)
+{
+    MsgapiAzureConfig c;
+    gchar *p = write_cfg("tls2.txt", "[message-broker]\nazure-tls = 2\n");
+    CHECK(msgapi_azure_parse_config((char *)LOCAL_CONN, p, &c) != 0,
+          "azure-tls other than 0 / 1 is an error");
+    msgapi_azure_config_clear(&c);
+    g_free(p);
+    CHECK(msgapi_azure_parse_config((char *)LOCAL_CONN, NULL, NULL) != 0, "NULL output: error");
+    msgapi_azure_config_clear(NULL);
+}
+
 int main(void)
 {
     g_dir = g_dir_make_tmp("azure-XXXXXX", NULL);
@@ -1084,6 +1320,7 @@ int main(void)
     test_identity_strings();
     test_signature();
     test_claims();
+    test_cfg_edge_values();
 #ifdef MAINSTREAM_HAVE_GIO
     test_device_roundtrip();
     test_module_output();
@@ -1093,6 +1330,12 @@ int main(void)
     test_idle_close();
     test_disconnect_pending();
     test_null_payload();
+    test_c2d_puback();
+    test_malformed_from_hub();
+    test_send_timeout();
+    test_transport_args();
+    test_reset_by_hub();
+    test_edge_ca_tls();
 #else
     printf("note: Azure transport not built (no gio-2.0); fake-hub tests not run\n");
 #endif

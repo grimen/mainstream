@@ -14,7 +14,8 @@
  *                      NULL/empty: everything from cfg (credentials default to
  *                      guest/guest when cfg has none).
  *                      mainstream extension: amqp://[user[:pass]@]host[:port][/vhost]
- *                      (credentials default to guest/guest).
+ *                      (credentials default to guest/guest; RabbitMQ AMQP URI spec:
+ *                      userinfo and vhost are percent-decoded, "/%2f" is vhost "/").
  *   env                USER_AMQP / PASSWORD_AMQP override every other source.
  *   [message-broker]   hostname port username password exchange topic
  *                      amqp-framesize amqp-heartbeat share-connection
