@@ -510,10 +510,12 @@ static void apply_mux_props(GstNvMultiUriSrcBin *self)
         set_if(mux, "sync-inputs-ntp", self->sync_inputs_ntp, NULL);
     if (self->drop_backward_sei)
         set_if(mux, "drop-backward-sei", self->drop_backward_sei, NULL);
+    /* nvstreammux's max-latency and frame-duration are guint64: widen the
+     * varargs, sign-extending frame-duration so -1 stays "disabled". */
     if (self->max_latency)
-        set_if(mux, "max-latency", self->max_latency, NULL);
+        set_if(mux, "max-latency", (guint64)self->max_latency, NULL);
     if (self->frame_duration)
-        set_if(mux, "frame-duration", self->frame_duration, NULL);
+        set_if(mux, "frame-duration", (guint64)(gint64)self->frame_duration, NULL);
 }
 
 static void apply_src_props(GstNvMultiUriSrcBin *self, GstElement *uribin, const gchar *uri,
@@ -1902,8 +1904,8 @@ static void gst_nv_multi_uri_src_bin_class_init(GstNvMultiUriSrcBinClass *klass)
                             DEFAULT_HTTP_IP, PFLAGS_R));
     g_object_class_install_property(gobject_class, PROP_HTTP_IP,
                                     g_param_spec_string("http-ip", "REST listen address",
-                                                        "Alias of ip-address",
-                                                        DEFAULT_HTTP_IP, PFLAGS_R));
+                                                        "Alias of ip-address", DEFAULT_HTTP_IP,
+                                                        PFLAGS_R));
     g_object_class_install_property(
         gobject_class, PROP_DISABLE_PASSTHROUGH,
         g_param_spec_boolean("disable-passthrough", "disable-passthrough",

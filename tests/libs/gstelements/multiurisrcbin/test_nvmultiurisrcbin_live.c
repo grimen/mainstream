@@ -529,6 +529,403 @@ static void test_eos_removal(const char *uri)
     gst_object_unref(pipe);
 }
 
+#ifdef MS_TEST_NVDS_REST
+#include "gst-nvdscustomevent.h"
+
+/* Any HTTP method; returns the whole response or NULL. */
+static gchar *http_req(guint port, const char *method, const char *path, const char *body)
+{
+    int fd;
+    struct sockaddr_in addr;
+    struct timeval tv = {5, 0};
+    gchar *req;
+    GString *resp;
+    char buf[4096];
+    ssize_t n;
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return NULL;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((guint16)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return NULL;
+    }
+    req = g_strdup_printf("%s %s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                          "Content-Type: application/json\r\nContent-Length: %zu\r\n"
+                          "Connection: close\r\n\r\n%s",
+                          method, path, port, body ? strlen(body) : 0, body ? body : "");
+    n = send(fd, req, strlen(req), 0);
+    g_free(req);
+    if (n <= 0) {
+        close(fd);
+        return NULL;
+    }
+    resp = g_string_new(NULL);
+    while ((n = recv(fd, buf, sizeof(buf), 0)) > 0)
+        g_string_append_len(resp, buf, n);
+    close(fd);
+    if (resp->len == 0) {
+        g_string_free(resp, TRUE);
+        return NULL;
+    }
+    return g_string_free(resp, FALSE);
+}
+
+static guint free_port(void)
+{
+    struct sockaddr_in addr;
+    socklen_t alen = sizeof(addr);
+    guint port = 0;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    if (fd < 0)
+        return 0;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 &&
+        getsockname(fd, (struct sockaddr *)&addr, &alen) == 0)
+        port = ntohs(addr.sin_port);
+    close(fd);
+    return port;
+}
+
+static gboolean reply_has(guint port, const char *method, const char *path, const char *body,
+                          const char *status, const char *needle)
+{
+    gchar *r = http_req(port, method, path, body);
+    gboolean ok = r && g_str_has_prefix(r, status) && strstr(r, needle) != NULL;
+
+    if (!ok)
+        fprintf(stderr, "  %s %s -> %.300s\n", method, path, r ? r : "(no reply)");
+    g_free(r);
+    return ok;
+}
+
+typedef struct {
+    GMutex lock;
+    guint buffers;
+    guint infer_events;
+    gchar *infer_stream;
+    guint infer_interval;
+    guint tracker_events;
+    gchar *tracker_stream;
+    gchar *tracker_config;
+    guint analytics_events;
+    gchar *analytics_config;
+} EventStats;
+
+static GstPadProbeReturn sink_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    EventStats *st = user;
+
+    (void)pad;
+    g_mutex_lock(&st->lock);
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+        st->buffers++;
+    }
+    else if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+        GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
+        switch ((guint)GST_EVENT_TYPE(ev)) {
+            case GST_NVEVENT_INFER_INTERVAL_UPDATE:
+                st->infer_events++;
+                g_free(st->infer_stream);
+                st->infer_stream = NULL;
+                gst_nvevent_parse_infer_interval_update(ev, &st->infer_stream, &st->infer_interval);
+                st->infer_stream = g_strdup(st->infer_stream);
+                break;
+            case GST_NVEVENT_NVTRACKER_CONFIG_UPDATE:
+                st->tracker_events++;
+                g_free(st->tracker_stream);
+                g_free(st->tracker_config);
+                st->tracker_stream = st->tracker_config = NULL;
+                gst_nvevent_parse_nvtracker_config_update(ev, &st->tracker_stream,
+                                                          &st->tracker_config);
+                st->tracker_stream = g_strdup(st->tracker_stream);
+                st->tracker_config = g_strdup(st->tracker_config);
+                break;
+            case GST_NVEVENT_ANALYTICS_RELOAD_CONFIG_UPDATE:
+                st->analytics_events++;
+                g_free(st->analytics_config);
+                st->analytics_config = NULL;
+                gst_nvevent_parse_analytics_reload_config_update(ev, &st->analytics_config);
+                st->analytics_config = g_strdup(st->analytics_config);
+                break;
+            default:
+                break;
+        }
+    }
+    g_mutex_unlock(&st->lock);
+    return GST_PAD_PROBE_OK;
+}
+
+static GstElement *find_inner(GstBin *bin, const char *factory)
+{
+    GstIterator *it = gst_bin_iterate_recurse(bin);
+    GValue v = G_VALUE_INIT;
+    GstElement *found = NULL;
+
+    while (!found && gst_iterator_next(it, &v) == GST_ITERATOR_OK) {
+        GstElement *e = g_value_get_object(&v);
+        GstElementFactory *f = gst_element_get_factory(e);
+        if (f && g_strcmp0(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(f)), factory) == 0)
+            found = gst_object_ref(e);
+        g_value_reset(&v);
+    }
+    g_value_unset(&v);
+    gst_iterator_free(it);
+    return found;
+}
+
+/* DS REST API on a running pipeline (DS 9.1 REST docs, s_*_api_impl call
+ * sites): health routes report the pipeline up, infer / nvtracker /
+ * analytics requests reach downstream elements as the gst-nvdscustomevent.h
+ * events, dec / conv requests change the source's decoder / converter, and
+ * a streaming source can be removed. */
+static void test_rest_playing(const char *uri)
+{
+    EventStats st;
+    GError *err = NULL;
+    GstElement *pipe, *src, *sink, *dec, *conv;
+    GstPad *sinkpad = NULL;
+    GstBus *bus;
+    guint port = free_port();
+    gchar *desc;
+    gint64 deadline;
+    guint n;
+
+    memset(&st, 0, sizeof(st));
+    g_mutex_init(&st.lock);
+    desc = g_strdup_printf("nvmultiurisrcbin name=src uri-list=\"%s\" sensor-id-list=camL "
+                           "sensor-name-list=nameL file-loop=true max-batch-size=2 width=%d "
+                           "height=%d batched-push-timeout=33000 live-source=true "
+                           "drop-pipeline-eos=true ip-address=127.0.0.1 port=%u ! "
+                           "fakesink name=sink sync=false async=false",
+                           uri, FRAME_W, FRAME_H, port);
+    pipe = gst_parse_launch(desc, &err);
+    g_free(desc);
+    CHECK(pipe != NULL, "parse REST playing pipeline");
+    if (!pipe) {
+        g_clear_error(&err);
+        return;
+    }
+    g_object_set(pipe, "auto-flush-bus", FALSE, NULL);
+    src = gst_bin_get_by_name(GST_BIN(pipe), "src");
+    sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
+    sinkpad = gst_element_get_static_pad(sink, "sink");
+    gst_pad_add_probe(sinkpad, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                      sink_probe, &st, NULL);
+    bus = gst_element_get_bus(pipe);
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "REST playing pipeline PLAYING");
+    deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+    do {
+        g_usleep(20 * 1000);
+        g_mutex_lock(&st.lock);
+        n = st.buffers;
+        g_mutex_unlock(&st.lock);
+    } while (n < 2 && g_get_monotonic_time() < deadline);
+    CHECK(n >= 2, "looping source streams");
+    gst_element_get_state(pipe, NULL, NULL, 5 * GST_SECOND);
+    {
+        gchar *probe = http_req(port, "GET", "/api/v1/live", NULL);
+        if (!probe) {
+            printf("note: REST cannot connect 127.0.0.1:%u; running-pipeline REST skipped\n", port);
+            goto out;
+        }
+        g_free(probe);
+    }
+
+    CHECK(reply_has(port, "GET", "/api/v1/health/get-dsready-state", NULL, "HTTP/1.1 200", "YES"),
+          "ds-ready YES while PLAYING");
+    CHECK(reply_has(port, "GET", "/api/v1/live", NULL, "HTTP/1.1 200", "YES"),
+          "ds-liveness YES while PLAYING");
+    CHECK(reply_has(port, "GET", "/api/v1/startup", NULL, "HTTP/1.1 200", "YES"),
+          "ds-startup YES while PLAYING");
+
+    CHECK(reply_has(port, "POST", "/api/v1/infer/set-interval",
+                    "{\"stream\":{\"stream_id\":\"0\",\"interval\":3}}", "HTTP/1.1 200",
+                    "INFER_INTERVAL_UPDATE_SUCCESS"),
+          "infer set-interval on source 0");
+    CHECK(reply_has(port, "POST", "/api/v1/nvtracker/config-path",
+                    "{\"stream\":{\"stream_id\":\"0\",\"config_path\":\"/tmp/ms_tracker.yml\"}}",
+                    "HTTP/1.1 200", "NVTRACKER_CONFIG_UPDATE_SUCCESS"),
+          "nvtracker config-path on source 0");
+    CHECK(reply_has(port, "POST", "/api/v1/analytics/reload-config",
+                    "{\"stream\":{\"config_file_path\":\"/tmp/ms_analytics.txt\"}}", "HTTP/1.1 200",
+                    "RELOAD_CONFIG_UPDATE_SUCCESS"),
+          "analytics reload-config");
+    deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    for (;;) {
+        gboolean all;
+        g_mutex_lock(&st.lock);
+        all = st.infer_events && st.tracker_events && st.analytics_events;
+        g_mutex_unlock(&st.lock);
+        if (all || g_get_monotonic_time() >= deadline)
+            break;
+        g_usleep(20 * 1000);
+    }
+    g_mutex_lock(&st.lock);
+    CHECK(st.infer_events == 1 && g_strcmp0(st.infer_stream, "0") == 0 && st.infer_interval == 3,
+          "infer interval event downstream (stream 0, interval 3)");
+    CHECK(st.tracker_events == 1 && g_strcmp0(st.tracker_stream, "0") == 0 &&
+              g_strcmp0(st.tracker_config, "/tmp/ms_tracker.yml") == 0,
+          "nvtracker config event downstream");
+    CHECK(st.analytics_events == 1 && g_strcmp0(st.analytics_config, "/tmp/ms_analytics.txt") == 0,
+          "analytics reload event downstream");
+    g_mutex_unlock(&st.lock);
+
+    /* dec / conv requests reach the running source's decoder / converter. */
+    CHECK(reply_has(port, "POST", "/api/v1/dec/drop-frame-interval",
+                    "{\"stream\":{\"stream_id\":\"0\",\"drop_frame_interval\":2}}", "HTTP/1.1 200",
+                    "DROP_FRAME_INTERVAL_UPDATE_SUCCESS"),
+          "dec drop-frame-interval on running source");
+    dec = find_inner(GST_BIN(src), "nvv4l2decoder");
+    if (dec && g_object_class_find_property(G_OBJECT_GET_CLASS(dec), "drop-frame-interval")) {
+        guint dfi = 0;
+        g_object_get(dec, "drop-frame-interval", &dfi, NULL);
+        CHECK(dfi == 2, "decoder drop-frame-interval updated");
+    }
+    else {
+        printf("note: no nvv4l2decoder with drop-frame-interval in the source\n");
+    }
+    if (dec)
+        gst_object_unref(dec);
+    CHECK(reply_has(port, "POST", "/api/v1/conv/srccrop",
+                    "{\"stream\":{\"stream_id\":\"0\",\"src_crop\":\"0:0:64:64\"}}", "HTTP/1.1 200",
+                    "SRC_CROP_UPDATE_SUCCESS"),
+          "conv srccrop on running source");
+    conv = find_inner(GST_BIN(src), "nvvideoconvert");
+    CHECK(conv != NULL, "running source has an nvvideoconvert");
+    if (conv) {
+        gchar *crop = NULL;
+        g_object_get(conv, "src-crop", &crop, NULL);
+        CHECK(g_strcmp0(crop, "0:0:64:64") == 0, "converter src-crop updated");
+        g_free(crop);
+        gst_object_unref(conv);
+    }
+
+    /* Remove the streaming source over REST. */
+    {
+        gchar *body = g_strdup_printf("{\"key\":\"sensor\",\"value\":{\"camera_id\":\"camL\","
+                                      "\"camera_url\":\"%s\",\"change\":\"camera_remove\"}}",
+                                      uri);
+        CHECK(reply_has(port, "POST", "/api/v1/stream/remove", body, "HTTP/1.1 200",
+                        "STREAM_REMOVE_SUCCESS"),
+              "remove a streaming source");
+        g_free(body);
+    }
+    CHECK(count_factory(GST_BIN(src), "nvurisrcbin") == 0, "streaming source removed");
+    {
+        gchar *r = http_req(port, "GET", "/api/v1/stream/get-stream-info", NULL);
+        CHECK(r && strstr(r, "stream-count") && !strstr(r, "camL"),
+              "stream-info no longer lists the removed source");
+        g_free(r);
+    }
+
+    printf("REST playing: infer=%u tracker=%u analytics=%u events\n", st.infer_events,
+           st.tracker_events, st.analytics_events);
+out:
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    gst_object_unref(sinkpad);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_object_unref(pipe);
+    g_free(st.infer_stream);
+    g_free(st.tracker_stream);
+    g_free(st.tracker_config);
+    g_free(st.analytics_config);
+    g_mutex_clear(&st.lock);
+}
+#endif
+
+/* mode "Video-only" (default): "Video streams are muxed together; audio
+ * streams are ignored". A clip with an audio track, with disable-audio=false,
+ * still yields only video batches carrying the source's sensor info, and
+ * reaches EOS without an error. */
+static void test_audio_ignored(const char *dir)
+{
+    const char *aenc = have_factory("avenc_aac")    ? "avenc_aac"
+                       : have_factory("voaacenc")   ? "voaacenc"
+                       : have_factory("lamemp3enc") ? "lamemp3enc"
+                                                    : NULL;
+    gchar *path, *desc, *uri;
+    ProbeStats st = {0, 0, 0, NULL, 0, 0};
+
+    if (!aenc || !have_factory("audiotestsrc") || !have_factory("x264enc") ||
+        !(have_factory("qtmux") || have_factory("mp4mux"))) {
+        printf("note: no audio encoder / x264enc / mp4 muxer; audio-ignored case skipped\n");
+        return;
+    }
+    path = g_build_filename(dir, "av.mp4", NULL);
+    desc = g_strdup_printf(
+        "%s name=m ! filesink location=%s "
+        "videotestsrc num-buffers=%d ! video/x-raw,format=I420,width=%d,height=%d,"
+        "framerate=30/1 ! x264enc tune=zerolatency speed-preset=ultrafast bframes=0 ! "
+        "h264parse ! m. "
+        "audiotestsrc num-buffers=20 ! audioconvert ! %s ! %sm.",
+        have_factory("qtmux") ? "qtmux" : "mp4mux", path, NUM_BUFFERS, FRAME_W, FRAME_H, aenc,
+        have_factory("aacparse") && strstr(aenc, "aac") ? "aacparse ! " : "");
+    if (!run_pipeline_eos(desc, "av clip generate")) {
+        printf("note: cannot produce an audio+video clip; audio-ignored case skipped\n");
+        g_free(desc);
+        unlink(path);
+        g_free(path);
+        return;
+    }
+    g_free(desc);
+    uri = gst_filename_to_uri(path, NULL);
+    st.uri = uri;
+    {
+        GError *err = NULL;
+        GstElement *pipe, *sink;
+        GstPad *pad;
+        GstBus *bus;
+        GstMessage *msg;
+
+        desc = g_strdup_printf("nvmultiurisrcbin uri-list=\"%s\" sensor-id-list=cam0 "
+                               "sensor-name-list=name0 mode=0 disable-audio=false "
+                               "max-batch-size=1 width=%d height=%d batched-push-timeout=33000 "
+                               "port=0 ! fakesink name=sink sync=false async=false",
+                               uri, FRAME_W, FRAME_H);
+        pipe = gst_parse_launch(desc, &err);
+        g_free(desc);
+        CHECK(pipe != NULL, "parse audio-ignored pipeline");
+        if (pipe) {
+            sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
+            pad = gst_element_get_static_pad(sink, "sink");
+            gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, count_buffers, &st, NULL);
+            bus = gst_element_get_bus(pipe);
+            gst_element_set_state(pipe, GST_STATE_PLAYING);
+            msg = gst_bus_timed_pop_filtered(bus, 25 * GST_SECOND,
+                                             GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+            CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "audio+video clip reaches EOS");
+            if (msg)
+                gst_message_unref(msg);
+            printf("audio-ignored: batches=%u max_frames=%u sensor ok=%u bad=%u\n", st.batches,
+                   st.max_frames, st.sensor_ok, st.sensor_bad);
+            CHECK(st.batches >= 1 && st.max_frames == 1, "video batches of one frame");
+            CHECK(st.sensor_ok >= 1 && st.sensor_bad == 0, "video frames carry the sensor info");
+            gst_element_set_state(pipe, GST_STATE_NULL);
+            gst_object_unref(bus);
+            gst_object_unref(pad);
+            gst_object_unref(sink);
+            gst_object_unref(pipe);
+        }
+        g_clear_error(&err);
+    }
+    unlink(path);
+    g_free(path);
+    g_free(uri);
+}
+
 int main(int argc, char **argv)
 {
     gchar *tmpdir = NULL;
@@ -589,6 +986,10 @@ int main(int argc, char **argv)
     test_uri_list(uri, 2);
     test_rest_add(uri);
     test_eos_removal(uri);
+    test_audio_ignored(tmpdir);
+#ifdef MS_TEST_NVDS_REST
+    test_rest_playing(uri);
+#endif
 
     unlink(clip);
     rmdir(tmpdir);

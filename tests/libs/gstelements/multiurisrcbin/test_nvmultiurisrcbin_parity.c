@@ -522,6 +522,30 @@ static void test_source_error_removed(void)
     fixture_down(&f);
 }
 
+static gint int_prop(GstElement *e, const char *prop)
+{
+    GValue v = G_VALUE_INIT;
+    GParamSpec *ps = e ? g_object_class_find_property(G_OBJECT_GET_CLASS(e), prop) : NULL;
+    gint out = G_MININT;
+
+    if (!ps)
+        return out;
+    g_value_init(&v, ps->value_type);
+    g_object_get_property(G_OBJECT(e), prop, &v);
+    if (G_VALUE_HOLDS_ENUM(&v))
+        out = g_value_get_enum(&v);
+    else if (G_VALUE_HOLDS_INT(&v))
+        out = g_value_get_int(&v);
+    else if (G_VALUE_HOLDS_UINT(&v))
+        out = (gint)g_value_get_uint(&v);
+    else if (G_VALUE_HOLDS_UINT64(&v))
+        out = (gint)g_value_get_uint64(&v);
+    else if (G_VALUE_HOLDS_BOOLEAN(&v))
+        out = g_value_get_boolean(&v);
+    g_value_unset(&v);
+    return out;
+}
+
 #ifdef MS_TEST_NVDS_REST
 /* Routes served when nvmultiurisrcbin runs on nvds_rest_server. */
 static void test_nvds_rest_routes(void)
@@ -594,7 +618,355 @@ static void test_nvds_rest_routes(void)
     gst_element_get_state(f.pipe, NULL, NULL, 5 * GST_SECOND);
     fixture_down(&f);
 }
+
+static void check_reply(guint port, const char *method, const char *path, const char *body,
+                        int code, const char *needle, const char *what)
+{
+    gchar *r = http_req(port, method, path, body);
+
+    CHECK(status_is(r, code) && has(r, needle), what);
+    if (!(status_is(r, code) && has(r, needle)))
+        fprintf(stderr, "  %s %s -> %.300s\n", method, path, r ? r : "(no reply)");
+    g_free(r);
+}
+
+/* The remaining DS REST routes served by nvmultiurisrcbin (DS 9.1 REST API
+ * docs + s_get_request_api_impl, s_dec_api_impl, s_conv_api_impl,
+ * s_mux_api_impl, s_infer_api_impl, s_nvtracker_api_impl,
+ * s_analytics_api_impl, s_appinstance_api_impl). Sources stay in READY. */
+static void test_nvds_rest_property_routes(void)
+{
+    Fixture f;
+    GstElement *mux, *uribin;
+    gint bpt_before;
+
+    if (!fixture_up(&f,
+                    "drop-pipeline-eos=true uri-list=" URI_A " sensor-id-list=camA "
+                    "sensor-name-list=nameA",
+                    GST_STATE_READY)) {
+        CHECK(FALSE, "property-routes pipeline READY");
+        fixture_down(&f);
+        return;
+    }
+    {
+        gchar *probe = http_req(f.port, "GET", "/api/v1/live", NULL);
+        if (!probe) {
+            printf("SKIP REST server not reachable on 127.0.0.1:%u\n", f.port);
+            fixture_down(&f);
+            return;
+        }
+        g_free(probe);
+    }
+    mux = first_child(f.src, "nvstreammux");
+    uribin = first_child(f.src, "nvurisrcbin");
+
+    /* Health routes: not up while the pipeline is only READY. */
+    check_reply(f.port, "GET", "/api/v1/startup", NULL, 200, "\"ds-startup\"", "startup route");
+    check_reply(f.port, "GET", "/api/v1/startup", NULL, 200, "NO", "ds-startup NO at READY");
+    check_reply(f.port, "GET", "/api/v1/ready", NULL, 200, "\"ds-ready\"", "ready route");
+    check_reply(f.port, "GET", "/api/v1/metrics", NULL, 200, "\"metrics-info\"", "metrics route");
+    check_reply(f.port, "GET", "/api/v1/metadata", NULL, 501, "", "metadata not served");
+
+    /* Decoder routes: stream_id is the source id. */
+    check_reply(f.port, "POST", "/api/v1/dec/skip-frames",
+                "{\"stream\":{\"stream_id\":\"0\",\"skip_frames\":2}}", 200,
+                "SKIP_FRAMES_UPDATE_SUCCESS", "dec skip-frames on source 0");
+    CHECK(int_prop(uribin, "dec-skip-frames") == 2, "skip-frames reached the source");
+    check_reply(f.port, "POST", "/api/v1/dec/low-latency-mode",
+                "{\"stream\":{\"stream_id\":\"0\",\"low_latency_mode\":true}}", 200,
+                "LOW_LATENCY_MODE_UPDATE_SUCCESS", "dec low-latency-mode on source 0");
+    CHECK(int_prop(uribin, "low-latency-mode") == TRUE, "low-latency-mode reached the source");
+    check_reply(f.port, "POST", "/api/v1/dec/skip-frames",
+                "{\"stream\":{\"stream_id\":\"5\",\"skip_frames\":1}}", 500,
+                "SKIP_FRAMES_UPDATE_FAIL", "dec skip-frames unknown stream");
+    check_reply(f.port, "POST", "/api/v1/dec/low-latency-mode",
+                "{\"stream\":{\"stream_id\":\"cam\",\"low_latency_mode\":true}}", 500,
+                "LOW_LATENCY_MODE_UPDATE_FAIL", "dec low-latency-mode non-numeric stream");
+
+    /* Converter routes. */
+    check_reply(f.port, "POST", "/api/v1/conv/srccrop",
+                "{\"stream\":{\"stream_id\":\"0\",\"src_crop\":\"0:0:32:32\"}}", 200,
+                "SRC_CROP_UPDATE_SUCCESS", "conv srccrop");
+    check_reply(f.port, "POST", "/api/v1/conv/destcrop",
+                "{\"stream\":{\"stream_id\":\"0\",\"dest_crop\":\"0:0:32:32\"}}", 200,
+                "DEST_CROP_UPDATE_SUCCESS", "conv destcrop");
+    check_reply(f.port, "POST", "/api/v1/conv/flip-method",
+                "{\"stream\":{\"stream_id\":\"0\",\"flip_method\":1}}", 200,
+                "FLIP_METHOD_UPDATE_SUCCESS", "conv flip-method");
+    check_reply(f.port, "POST", "/api/v1/conv/interpolation-method",
+                "{\"stream\":{\"stream_id\":\"0\",\"interpolation_method\":2}}", 200,
+                "INTERPOLATION_METHOD_UPDATE_SUCCESS", "conv interpolation-method");
+    check_reply(f.port, "POST", "/api/v1/conv/srccrop",
+                "{\"stream\":{\"stream_id\":\"4\",\"src_crop\":\"0:0:32:32\"}}", 500,
+                "SRC_CROP_UPDATE_FAIL", "conv srccrop unknown stream");
+    check_reply(f.port, "POST", "/api/v1/conv/destcrop",
+                "{\"stream\":{\"stream_id\":\"4\",\"dest_crop\":\"0:0:32:32\"}}", 500,
+                "DEST_CROP_UPDATE_FAIL", "conv destcrop unknown stream");
+    check_reply(f.port, "POST", "/api/v1/conv/flip-method",
+                "{\"stream\":{\"stream_id\":\"4\",\"flip_method\":1}}", 500,
+                "FLIP_METHOD_UPDATE_FAIL", "conv flip-method unknown stream");
+    check_reply(f.port, "POST", "/api/v1/conv/interpolation-method",
+                "{\"stream\":{\"stream_id\":\"4\",\"interpolation_method\":2}}", 500,
+                "INTERPOLATION_METHOD_UPDATE_FAIL", "conv interpolation-method unknown stream");
+
+    /* Mux routes. */
+    check_reply(f.port, "POST", "/api/v1/mux/max-latency", "{\"stream\":{\"max_latency\":1234}}",
+                200, "MAX_LATENCY_UPDATE_SUCCESS", "mux max-latency");
+    CHECK(int_prop(mux, "max-latency") == 1234, "mux max-latency applied");
+    /* The new nvstreammux has no batched-push-timeout: DS only answers. */
+    bpt_before = int_prop(mux, "batched-push-timeout");
+    g_setenv("USE_NEW_NVSTREAMMUX", "yes", TRUE);
+    check_reply(f.port, "POST", "/api/v1/mux/batched-push-timeout",
+                "{\"stream\":{\"batched_push_timeout\":45000}}", 200,
+                "BATCHED_PUSH_TIMEOUT_UPDATE_SUCCESS", "bpt with USE_NEW_NVSTREAMMUX=yes");
+    g_unsetenv("USE_NEW_NVSTREAMMUX");
+    CHECK(int_prop(mux, "batched-push-timeout") == bpt_before,
+          "USE_NEW_NVSTREAMMUX=yes leaves the mux timeout alone");
+
+    /* Reload routes: unknown stream ids are refused before any event. */
+    check_reply(f.port, "POST", "/api/v1/infer/set-interval",
+                "{\"stream\":{\"stream_id\":\"8\",\"interval\":2}}", 500,
+                "INFER_INTERVAL_UPDATE_FAIL", "infer interval unknown stream");
+    check_reply(f.port, "POST", "/api/v1/infer/set-interval",
+                "{\"stream\":{\"stream_id\":\"x8\",\"interval\":2}}", 500,
+                "INFER_INTERVAL_UPDATE_FAIL", "infer interval non-numeric stream");
+    check_reply(f.port, "POST", "/api/v1/nvtracker/config-path",
+                "{\"stream\":{\"stream_id\":\"8\",\"config_path\":\"/tmp/t.yml\"}}", 500,
+                "NVTRACKER_CONFIG_UPDATE_FAIL", "nvtracker config unknown stream");
+    /* READY: the bin src pad is flushing, the event cannot go downstream. */
+    check_reply(f.port, "POST", "/api/v1/infer/set-interval",
+                "{\"stream\":{\"stream_id\":\"0\",\"interval\":2}}", 500,
+                "INFER_INTERVAL_UPDATE_FAIL", "infer interval not pushed at READY");
+    check_reply(f.port, "POST", "/api/v1/analytics/reload-config",
+                "{\"stream\":{\"config_file_path\":\"/tmp/a.txt\"}}", 500,
+                "RELOAD_CONFIG_UPDATE_FAIL", "analytics reload not pushed at READY");
+
+    /* app/quit without app_quit: DS still re-enables pipeline EOS on the mux
+     * (s_force_eos_handle) but posts no force-pipeline-eos. */
+    check_reply(f.port, "POST", "/api/v1/app/quit", "{\"stream\":{\"app_quit\":false}}", 200,
+                "QUIT_SUCCESS", "app/quit app_quit=false");
+    CHECK(int_prop(mux, "drop-pipeline-eos") == FALSE, "app/quit re-enables pipeline EOS");
+    {
+        GstStructure *s = wait_element(f.bus, "force-pipeline-eos", 300 * GST_MSECOND, NULL, NULL);
+        CHECK(s == NULL, "no force-pipeline-eos without app_quit");
+        if (s)
+            gst_structure_free(s);
+    }
+
+    if (mux)
+        gst_object_unref(mux);
+    if (uribin)
+        gst_object_unref(uribin);
+    fixture_down(&f);
+}
 #endif
+
+/* gst_ds_nvmultiurisrc_bin_handle_message, other branches: a WARNING from a
+ * source's "src" element puts rtsp-reconnect-interval back to
+ * init-rtsp-reconnect-interval; ERRORs that are not source-open failures
+ * (or that do not come from a source) stay ERRORs and remove nothing;
+ * "attempt-exceeded" with attempt_exceeded=FALSE removes nothing; an
+ * "source" element's "GStreamer error:" is a source failure. */
+static void test_message_branches(void)
+{
+    Fixture f;
+    GstElement *uribin, *mux, *fake_src, *fake_source;
+    GstStructure *s;
+    guint errors = 0, warnings = 0;
+    GError *err;
+
+    if (!fixture_up(&f,
+                    "port=0 init-rtsp-reconnect-interval=3 rtsp-reconnect-interval=30 "
+                    "uri-list=" URI_A " sensor-id-list=camA",
+                    GST_STATE_READY)) {
+        CHECK(FALSE, "message pipeline READY");
+        fixture_down(&f);
+        return;
+    }
+    s = wait_element(f.bus, "stream-add", 2 * GST_SECOND, NULL, NULL);
+    if (s)
+        gst_structure_free(s);
+    uribin = first_child(f.src, "nvurisrcbin");
+    mux = first_child(f.src, "nvstreammux");
+    CHECK(uribin != NULL && mux != NULL, "inner nvurisrcbin + nvstreammux");
+    if (!uribin || !mux)
+        goto out;
+    /* Stand-ins for the source elements nvurisrcbin creates on open. */
+    fake_src = gst_element_factory_make("fakesrc", "src");
+    fake_source = gst_element_factory_make("fakesrc", "source");
+    gst_bin_add_many(GST_BIN(uribin), fake_src, fake_source, NULL);
+    CHECK(int_prop(uribin, "rtsp-reconnect-interval") == 30, "rtsp-reconnect-interval 30");
+
+    err = g_error_new_literal(GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_READ, "connection lost");
+    gst_element_post_message(fake_src, gst_message_new_warning(GST_OBJECT(fake_src), err, NULL));
+    g_error_free(err);
+    s = wait_element(f.bus, "none", 500 * GST_MSECOND, &errors, &warnings);
+    CHECK(s == NULL && warnings == 1 && errors == 0, "source WARNING passes through");
+    CHECK(int_prop(uribin, "rtsp-reconnect-interval") == 3,
+          "source WARNING resets rtsp-reconnect-interval to init-rtsp-reconnect-interval");
+
+    /* A WARNING from a non-source element leaves the sources alone. */
+    errors = warnings = 0;
+    g_object_set(uribin, "rtsp-reconnect-interval", 30u, NULL);
+    err = g_error_new_literal(GST_CORE_ERROR, GST_CORE_ERROR_FAILED, "mux warning");
+    gst_element_post_message(mux, gst_message_new_warning(GST_OBJECT(mux), err, NULL));
+    g_error_free(err);
+    s = wait_element(f.bus, "none", 500 * GST_MSECOND, &errors, &warnings);
+    CHECK(warnings == 1 && int_prop(uribin, "rtsp-reconnect-interval") == 30,
+          "mux WARNING passes through, source untouched");
+
+    errors = warnings = 0;
+    err = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_DECODE, "decoder failed");
+    gst_element_post_message(fake_src, gst_message_new_error(GST_OBJECT(fake_src), err, NULL));
+    g_error_free(err);
+    err = g_error_new_literal(GST_CORE_ERROR, GST_CORE_ERROR_FAILED, "mux failed");
+    gst_element_post_message(mux, gst_message_new_error(GST_OBJECT(mux), err, NULL));
+    g_error_free(err);
+    gst_element_post_message(
+        uribin, gst_message_new_element(GST_OBJECT(uribin),
+                                        gst_structure_new("attempt-exceeded", "source-id",
+                                                          G_TYPE_UINT, 0u, "attempt_exceeded",
+                                                          G_TYPE_BOOLEAN, FALSE, NULL)));
+    s = wait_element(f.bus, "stream-remove", 700 * GST_MSECOND, &errors, &warnings);
+    CHECK(s == NULL, "non-source errors / attempt_exceeded=FALSE remove nothing");
+    if (s)
+        gst_structure_free(s);
+    CHECK(errors == 2 && warnings == 0, "non-source errors stay ERROR");
+    CHECK(count_children(f.src, "nvurisrcbin") == 1, "source kept");
+
+    errors = warnings = 0;
+    err = g_error_new_literal(GST_CORE_ERROR, GST_CORE_ERROR_STATE_CHANGE,
+                              "GStreamer error: state change failed");
+    gst_element_post_message(fake_source,
+                             gst_message_new_error(GST_OBJECT(fake_source), err, NULL));
+    g_error_free(err);
+    s = wait_element(f.bus, "stream-remove", 3 * GST_SECOND, &errors, &warnings);
+    check_sensor_msg(s, 0, "camA", NULL, URI_A, "source element failure removes the source");
+    if (s)
+        gst_structure_free(s);
+    CHECK(errors == 0 && warnings == 1, "source element failure reported as WARNING");
+out:
+    if (uribin)
+        gst_object_unref(uribin);
+    if (mux)
+        gst_object_unref(mux);
+    fixture_down(&f);
+}
+
+/* REST add failures besides duplicates / max-batch-size: an add without a
+ * camera_url (a bad request), and with sensorID-padID-mapping a sensor id
+ * whose number is already a source id, are refused with STREAM_ADD_FAIL. */
+static void test_rest_add_failures(void)
+{
+    Fixture f;
+    gchar *r;
+
+    if (!fixture_up(&f, "sensorID-padID-mapping=true uri-list=" URI_A " sensor-id-list=cam4",
+                    GST_STATE_READY)) {
+        CHECK(FALSE, "add-failures pipeline READY");
+        fixture_down(&f);
+        return;
+    }
+    r = stream_req(f.port, TRUE, "camera_add", "other4", URI_B);
+    if (!r) {
+        printf("SKIP REST server not reachable on 127.0.0.1:%u\n", f.port);
+        fixture_down(&f);
+        return;
+    }
+    CHECK(status_is(r, 500) && has(r, "STREAM_ADD_FAIL"), "mapped id 4 already in use -> 500");
+    g_free(r);
+    r = stream_req(f.port, TRUE, "camera_add", "cam6", "");
+    CHECK(status_is(r, 400) && has(r, "STREAM_ADD_FAIL"), "add without camera_url -> 400");
+    g_free(r);
+    CHECK(count_children(f.src, "nvurisrcbin") == 1, "failed adds created no source");
+    r = stream_req(f.port, TRUE, "camera_add", "cam6", URI_B);
+    CHECK(status_is(r, 200) && has(r, "STREAM_ADD_SUCCESS"), "mapped id 6 added");
+    g_free(r);
+    fixture_down(&f);
+}
+
+/* s_get_source_id: ids go round robin over [0, max-batch-size) and skip
+ * ids still in use. With 0 and 1 taken and 1 then freed, the next adds get
+ * 2 (continuing after the last id), then 1 (0 is still in use). */
+static void test_round_robin_skips_busy_ids(void)
+{
+    Fixture f;
+    GstStructure *s;
+    gchar *r;
+
+    if (!fixture_up(&f, "max-batch-size=3 uri-list=" URI_A "," URI_B " sensor-id-list=camA,camB",
+                    GST_STATE_READY)) {
+        CHECK(FALSE, "round-robin pipeline READY");
+        fixture_down(&f);
+        return;
+    }
+    r = stream_req(f.port, FALSE, "camera_remove", "camB", URI_B);
+    if (!r) {
+        printf("SKIP REST server not reachable on 127.0.0.1:%u\n", f.port);
+        fixture_down(&f);
+        return;
+    }
+    CHECK(status_is(r, 200), "remove camB (source 1)");
+    g_free(r);
+    while ((s = wait_element(f.bus, "stream-add", 200 * GST_MSECOND, NULL, NULL)))
+        gst_structure_free(s);
+    r = stream_req(f.port, TRUE, "camera_add", "camC", URI_C);
+    g_free(r);
+    s = wait_element(f.bus, "stream-add", 2 * GST_SECOND, NULL, NULL);
+    check_sensor_msg(s, 2, "camC", NULL, NULL, "next id after the last one: 2");
+    if (s)
+        gst_structure_free(s);
+    r = stream_req(f.port, TRUE, "camera_add", "camD", URI_B);
+    g_free(r);
+    s = wait_element(f.bus, "stream-add", 2 * GST_SECOND, NULL, NULL);
+    check_sensor_msg(s, 1, "camD", NULL, NULL, "wraps, skips busy 0, takes free 1");
+    if (s)
+        gst_structure_free(s);
+    fixture_down(&f);
+}
+
+/* A REST port that is already taken does not stop the element: it still
+ * reaches READY and creates its uri-list sources. */
+static void test_rest_port_busy(void)
+{
+    struct sockaddr_in addr;
+    socklen_t alen = sizeof(addr);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    GError *err = NULL;
+    GstElement *pipe, *src;
+    gchar *desc;
+    guint port = 0;
+
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 1) != 0 ||
+        getsockname(fd, (struct sockaddr *)&addr, &alen) != 0) {
+        if (fd >= 0)
+            close(fd);
+        printf("note: cannot hold a loopback port; busy-port case skipped\n");
+        return;
+    }
+    port = ntohs(addr.sin_port);
+    desc = g_strdup_printf("nvmultiurisrcbin name=src ip-address=127.0.0.1 port=%u uri-list=" URI_A
+                           " ! fakesink async=false",
+                           port);
+    pipe = gst_parse_launch(desc, &err);
+    g_free(desc);
+    CHECK(pipe != NULL, "busy-port pipeline parse");
+    if (pipe) {
+        CHECK(gst_element_set_state(pipe, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
+              "busy REST port: element still READY");
+        src = gst_bin_get_by_name(GST_BIN(pipe), "src");
+        CHECK(src && count_children(src, "nvurisrcbin") == 1, "busy REST port: source created");
+        if (src)
+            gst_object_unref(src);
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        gst_object_unref(pipe);
+    }
+    g_clear_error(&err);
+    close(fd);
+}
 
 int main(int argc, char **argv)
 {
@@ -613,8 +985,13 @@ int main(int argc, char **argv)
     test_rest_stream_rules();
     test_attempt_exceeded();
     test_source_error_removed();
+    test_message_branches();
+    test_rest_add_failures();
+    test_rest_port_busy();
+    test_round_robin_skips_busy_ids();
 #ifdef MS_TEST_NVDS_REST
     test_nvds_rest_routes();
+    test_nvds_rest_property_routes();
 #else
     printf("note: built without jsoncpp; nvds_rest_server routes not exercised\n");
 #endif

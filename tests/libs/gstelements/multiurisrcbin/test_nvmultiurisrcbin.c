@@ -326,6 +326,27 @@ static void test_enum_properties(void)
     gst_object_unref(e);
 }
 
+/* The bin batches through nvstreammux; where that element is not installed
+ * the bin cannot start, and says so by failing NULL -> READY. */
+static void test_ready_needs_nvstreammux(void)
+{
+    GstElementFactory *f = gst_element_factory_find("nvstreammux");
+    GstElement *e;
+
+    if (f) {
+        gst_object_unref(f);
+        printf("note: nvstreammux registered; missing-mux case not exercised\n");
+        return;
+    }
+    e = make_bin();
+    if (!e)
+        return;
+    CHECK(gst_element_set_state(e, GST_STATE_READY) == GST_STATE_CHANGE_FAILURE,
+          "READY fails without nvstreammux");
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_object_unref(e);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -336,6 +357,7 @@ int main(int argc, char **argv)
     test_property_roundtrip();
     test_pad_templates();
     test_enum_properties();
+    test_ready_needs_nvstreammux();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
