@@ -400,3 +400,30 @@ if(TARGET gstelements_nvinfer_hip)
 endif()
 add_test(NAME nvinfer_yolo_metadata COMMAND test_nvinfer_yolo_metadata)
 set_tests_properties(nvinfer_yolo_metadata PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP")
+
+# Engine and parsers end to end on the CPU: stand-in MgxApi through mgx_set_api().
+add_executable(test_nvinfer_mock_provider test_nvinfer_mock_provider.c nvinfer_mock_mgx.c)
+target_link_libraries(test_nvinfer_mock_provider PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS} m)
+target_compile_options(test_nvinfer_mock_provider PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(
+    test_nvinfer_mock_provider
+    PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""
+            "NVINFER_TEST_CONTRACT_LIB=\"$<TARGET_FILE:nvinfer_test_parse_contract>\""
+            "NVINFER_TEST_REMAINDER_LIB=\"$<TARGET_FILE:nvinfer_test_parse_remainder>\"")
+add_dependencies(test_nvinfer_mock_provider nvinfer_test_parse_contract
+                 nvinfer_test_parse_remainder)
+set_target_properties(test_nvinfer_mock_provider PROPERTIES LINKER_LANGUAGE CXX)
+if(TARGET gstelements_nvinfer_hip)
+    set_target_properties(test_nvinfer_mock_provider PROPERTIES HIP_ARCHITECTURES
+                                                                "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_test(NAME nvinfer_mock_provider COMMAND test_nvinfer_mock_provider)
+set_tests_properties(nvinfer_mock_provider PROPERTIES TIMEOUT 120)
+
+# input-tensor-from-meta through the element on the stand-in MgxApi.
+add_executable(test_nvinfer_mock_preprocess test_nvinfer_mock_preprocess.cpp nvinfer_mock_mgx.c)
+target_link_libraries(test_nvinfer_mock_preprocess PRIVATE gstelements_nvinfer)
+target_compile_options(test_nvinfer_mock_preprocess PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_nvinfer_mock_preprocess PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
+add_test(NAME nvinfer_mock_preprocess COMMAND test_nvinfer_mock_preprocess)
+set_tests_properties(nvinfer_mock_preprocess PROPERTIES TIMEOUT 120)

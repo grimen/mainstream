@@ -1400,7 +1400,11 @@ static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int ro
     if (out_device)
         *out_device = 0;
     if (e->cfg.scaling_compute_hw != 2) {
-        float *hip = src_device ? NULL : try_roi_gather(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W);
+        /* The ROI gather only stretches; maintain-aspect-ratio needs the
+         * letterboxing paths below. */
+        float *hip = src_device || e->cfg.maintain_aspect
+                         ? NULL
+                         : try_roi_gather(e, f, roi_x, roi_y, roi_w, roi_h, C, H, W);
         if (hip) {
             hip = finish_preproc(e, hip, 0, C, H, W);
             if (!hip)
@@ -1461,8 +1465,18 @@ static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int ro
                 float fx = ((float)x - pad_x) / letter;
                 float fy = ((float)y - pad_y) / letter;
                 if (fx < 0 || fy < 0 || fx >= src_w || fy >= src_h) {
-                    for (int c = 0; c < C; c++)
-                        dst[(c * H + y) * W + x] = 0.f;
+                    /* DS pads with black pixels before normalization, so
+                     * padding is net-scale-factor * (0 - offset). */
+                    if (C == 1)
+                        dst[y * W + x] = -off[0] * scale;
+                    else if (e->cfg.network_input_order == 1) {
+                        for (int c = 0; c < C; c++)
+                            dst[(y * W + x) * C + c] = c < 3 ? -off[c] * scale : 0.f;
+                    }
+                    else {
+                        for (int c = 0; c < C; c++)
+                            dst[(c * H + y) * W + x] = c < 3 ? -off[c] * scale : 0.f;
+                    }
                     continue;
                 }
                 sx = (int)fx;
@@ -1559,13 +1573,14 @@ static NvDsObjectMeta *attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBa
                               : e->cfg.roi_bottom_offset;
     float frame_w = (float)e->frame_w;
     float frame_h = (float)e->frame_h;
+    float scale_x = 1.f, scale_y = 1.f;
     if (e->active_parent || e->bound_tensor) {
         d.left += (float)e->crop_x;
         d.top += (float)e->crop_y;
     }
     if (e->active_parent && frame->source_frame_width > 0 && frame->source_frame_height > 0) {
-        float scale_x = (float)frame->source_frame_width / frame_w;
-        float scale_y = (float)frame->source_frame_height / frame_h;
+        scale_x = (float)frame->source_frame_width / frame_w;
+        scale_y = (float)frame->source_frame_height / frame_h;
         d.left *= scale_x;
         d.top *= scale_y;
         d.width *= scale_x;
@@ -1582,7 +1597,18 @@ static NvDsObjectMeta *attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBa
         return NULL;
     if (frame_h > 0 && (d.top + d.height <= roi_top || d.top >= roi_bottom))
         return NULL;
-    if (e->active_parent && e->cfg.clip_object_outside_roi) {
+    if (e->bound_tensor && e->cfg.clip_object_outside_roi) {
+        /* DS attach_metadata_detector: with input-tensor-from-meta, clip to
+         * the nvdspreprocess ROI the tensor was made from. */
+        float roi_l = (float)e->crop_x * scale_x, roi_t = (float)e->crop_y * scale_y;
+        float right = fminf(d.left + d.width, roi_l + (float)e->crop_w * scale_x);
+        float bottom = fminf(d.top + d.height, roi_t + (float)e->crop_h * scale_y);
+        d.left = fmaxf(d.left, roi_l);
+        d.top = fmaxf(d.top, roi_t);
+        d.width = fmaxf(right - d.left, 0.f);
+        d.height = fmaxf(bottom - d.top, 0.f);
+    }
+    else if (e->active_parent && e->cfg.clip_object_outside_roi) {
         float right = fminf(d.left + d.width, e->active_parent->rect_params.left +
                                                   e->active_parent->rect_params.width);
         float bottom = fminf(d.top + d.height, e->active_parent->rect_params.top +
@@ -2039,6 +2065,9 @@ static void parse_custom(NvInferEngine *e, const ProviderTensor *outs, int32_t n
     g_free(layers);
 }
 
+static void attach_classifier_to_obj(NvInferEngine *e, NvDsObjectMeta *obj, NvDsBatchMeta *batch,
+                                     const float *out, size_t n);
+
 static void parse_classifier(NvInferEngine *e, const float *out, size_t n, NvDsFrameMeta *frame,
                              NvDsBatchMeta *batch, int frame_w, int frame_h)
 {
@@ -2052,15 +2081,23 @@ static void parse_classifier(NvInferEngine *e, const float *out, size_t n, NvDsF
             best = (int)i;
         }
     }
+    /* DS parseAttributesFromSoftmaxLayers: a label needs a probability
+     * greater than classifier-threshold; without one nothing is attached. */
+    if (e->cfg.classifier_threshold > 0.f && !(bests > e->cfg.classifier_threshold))
+        return;
     Det d = {.cls = best,
              .conf = bests,
              .left = 0,
              .top = 0,
              .width = (float)frame_w,
              .height = (float)frame_h};
-    attach_det(e, frame, batch, &d);
-    if (!e->classifier_roi)
+    NvDsObjectMeta *obj = attach_det(e, frame, batch, &d);
+    if (!e->classifier_roi) {
+        /* DS attach_metadata_classifier: the full-frame object carries the
+         * classifier meta. */
+        attach_classifier_to_obj(e, obj, batch, out, n);
         return;
+    }
     NvDsClassifierMeta *cm = nvds_acquire_classifier_meta_from_pool(batch);
     NvDsLabelInfo *li;
     if (!cm)
@@ -2207,7 +2244,7 @@ static void attach_classifier_to_obj(NvInferEngine *e, NvDsObjectMeta *obj, NvDs
             best = (int)i;
         }
     }
-    if (e->cfg.classifier_threshold > 0.f && bests < e->cfg.classifier_threshold)
+    if (e->cfg.classifier_threshold > 0.f && !(bests > e->cfg.classifier_threshold))
         return;
     cm = nvds_acquire_classifier_meta_from_pool(batch);
     if (!cm)

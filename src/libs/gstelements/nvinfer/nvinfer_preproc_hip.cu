@@ -113,7 +113,8 @@ __global__ void nv12_preproc_kernel(const uint8_t *ypl, const uint8_t *uvpl, int
         fx = ((float)x - pad_x) / letter;
         fy = ((float)y - pad_y) / letter;
         if (fx < 0.f || fy < 0.f || fx >= (float)roi_w || fy >= (float)roi_h) {
-            store_px(dst, C, H, W, x, y, gray, nhwc, 0.f, 0.f, 0.f);
+            /* Black padding, normalized like any other pixel (DS). */
+            store_px(dst, C, H, W, x, y, gray, nhwc, -off0 * scale, -off1 * scale, -off2 * scale);
             return;
         }
         sx = (int)fx;
