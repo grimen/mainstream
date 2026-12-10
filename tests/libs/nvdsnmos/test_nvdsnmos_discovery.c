@@ -586,7 +586,7 @@ int main(void)
                  id, blen, put_body);
     }
     CHECK(http_exchange(g_node_port, req, resp, sizeof resp) == 0, "PUT target connects");
-    CHECK(strstr(resp, " 200 ") != NULL, "PUT target 200");
+    CHECK(strstr(resp, " 202 ") != NULL, "PUT target 202 Accepted (IS-04 Node API RAML)");
     CHECK(g_manifest_gets >= 1, "PUT target fetched manifest_href");
     CHECK(g_act_n >= 1 && strcmp(g_act_id, "source-0") == 0, "activation id is x-nvds-id");
     CHECK(strstr(g_act_sdp, "fetched-sender") != NULL, "activation SDP is the fetched manifest");

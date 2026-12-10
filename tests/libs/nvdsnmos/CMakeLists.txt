@@ -23,3 +23,19 @@ if(AVAHI_CLIENT_FOUND)
   add_test(NAME nvdsnmos_discovery COMMAND test_nvdsnmos_discovery)
   set_tests_properties(nvdsnmos_discovery PROPERTIES TIMEOUT 30)
 endif()
+
+# IS-04 registration, heartbeats, IS-09 and the deprecated /target. The
+# executable answers the library's unicast DNS-SD (res_search/res_query)
+# itself; registry, System API and manifest host are a loopback HTTP server.
+add_executable(test_nvdsnmos_registration test_nvdsnmos_registration.c)
+target_link_libraries(test_nvdsnmos_registration PRIVATE nvdsnmos)
+target_compile_options(test_nvdsnmos_registration PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsnmos_registration COMMAND test_nvdsnmos_registration)
+set_tests_properties(nvdsnmos_registration PROPERTIES TIMEOUT 90)
+
+# Configuration, logging, IS-04 shapes, IS-05 validation, HTTP robustness.
+add_executable(test_nvdsnmos_api test_nvdsnmos_api.c)
+target_link_libraries(test_nvdsnmos_api PRIVATE nvdsnmos)
+target_compile_options(test_nvdsnmos_api PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsnmos_api COMMAND test_nvdsnmos_api)
+set_tests_properties(nvdsnmos_api PROPERTIES TIMEOUT 60)

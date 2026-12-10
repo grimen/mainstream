@@ -2125,6 +2125,7 @@ static int activate_locked(struct NmosImpl *im, struct NmosResource **rp, int mo
     if (next->master_enable)
         copy_str(r->sdp, sizeof r->sdp, sdp);
     nmos_version_now(r->version, sizeof r->version);
+    im->gen++; /* IS-04: the changed subscription is POSTed to the registry again */
 reset:
     r->staged.mode = ACT_NONE;
     r->staged.requested_time[0] = 0;
@@ -2783,40 +2784,6 @@ static int json_key_value(const char *body, const char *key, const char **val)
     return 1;
 }
 
-static int json_field_str(const char *body, const char *key, char *out, size_t n)
-{
-    const char *v, *end;
-    size_t len;
-
-    if (!json_key_value(body, key, &v) || *v != '"')
-        return 0;
-    v++;
-    end = strchr(v, '"');
-    if (!end)
-        return 0;
-    len = (size_t)(end - v);
-    if (len == 0 || len + 1 > n)
-        return 0;
-    memcpy(out, v, len);
-    out[len] = 0;
-    return 1;
-}
-
-static int json_field_id(const char *body, char *out, size_t n, int *is_null)
-{
-    const char *v;
-
-    *is_null = 0;
-    if (!json_key_value(body, "id", &v))
-        return 0;
-    if (!strncmp(v, "null", 4)) {
-        *is_null = 1;
-        out[0] = 0;
-        return 1;
-    }
-    return json_field_str(body, "id", out, n);
-}
-
 static int json_field_int(const char *body, const char *key, int *out)
 {
     const char *v;
@@ -2948,46 +2915,65 @@ static int http_get_url(const char *url, char *body, size_t cap)
     return 0;
 }
 
-/* Deprecated IS-04 PUT /receivers/{id}/target. Fetches manifest_href, then the
- * same activation path as nmos_connection_rtp_activate. */
-static void handle_put_target(struct NmosImpl *im, int fd, const char *uuid, const char *body)
+/*
+ * Deprecated IS-04 PUT /receivers/{id}/target (Node API RAML,
+ * nodeapi-receiver-target.json): the body is a sender (subscribe: fetch its
+ * manifest_href, then the same activation path as nmos_connection_rtp_activate)
+ * or {} (unsubscribe). 202 echoes the body; 400 malformed; 404 unknown receiver.
+ */
+static void handle_put_target(struct NmosImpl *im, int fd, const char *uuid, const char *body,
+                              size_t body_len)
 {
-    char sender[40], href[512], sdp[NMOS_SDP_SZ], nvds_id[80], resp[160];
-    int id_null = 0, ok = 1;
+    char sender[40], href[512], sdp[NMOS_SDP_SZ], nvds_id[80];
+    struct JDoc *doc = malloc(sizeof *doc);
+    int root, subscribe, idn, hrefn, ok = 1;
     struct NmosResource *r;
     nmos_connection_rtp_activation_callback cb;
-    struct Buf b = {resp, sizeof resp, 0, 0};
 
-    if (!json_field_id(body, sender, sizeof sender, &id_null)) {
-        http_error(fd, 400, "target id is missing", 0);
+    if (!doc) {
+        http_error(fd, 500, "out of memory", 0);
         return;
     }
-    sdp[0] = 0;
-    if (!id_null) {
-        if (!json_field_str(body, "manifest_href", href, sizeof href) ||
-            http_get_url(href, sdp, sizeof sdp) != 0 || !strstr(sdp, "v=0")) {
-            http_error(fd, 502, "manifest_href fetch failed", 0);
-            return;
+    root = j_parse(doc, body, body_len);
+    if (root < 0 || doc->n[root].type != J_OBJ) {
+        http_error(fd, 400, "target must be a sender object or {}", 0);
+        goto done;
+    }
+    subscribe = doc->n[root].child >= 0;
+    sender[0] = href[0] = sdp[0] = 0;
+    if (subscribe) {
+        idn = j_get(doc, root, "id");
+        hrefn = j_get(doc, root, "manifest_href");
+        if (idn < 0 || doc->n[idn].type != J_STR || !is_uuid(doc->n[idn].s) || hrefn < 0 ||
+            doc->n[hrefn].type != J_STR) {
+            http_error(fd, 400, "target sender needs a UUID id and a manifest_href", 0);
+            goto done;
         }
+        copy_str(sender, sizeof sender, doc->n[idn].s);
+        copy_str(href, sizeof href, doc->n[hrefn].s);
     }
     pthread_mutex_lock(&im->mu);
     r = find_uuid(im, RES_RECEIVER, uuid);
-    if (!r) {
-        pthread_mutex_unlock(&im->mu);
-        http_error(fd, 404, "receiver not found", 0);
-        return;
-    }
-    copy_str(nvds_id, sizeof nvds_id, r->nvds_id);
+    if (r)
+        copy_str(nvds_id, sizeof nvds_id, r->nvds_id);
     cb = im->rtp_cb;
     pthread_mutex_unlock(&im->mu);
+    if (!r) {
+        http_error(fd, 404, "receiver not found", 0);
+        goto done;
+    }
+    if (subscribe && (http_get_url(href, sdp, sizeof sdp) != 0 || !strstr(sdp, "v=0"))) {
+        http_error(fd, 502, "manifest_href fetch failed", 0);
+        goto done;
+    }
 
     if (cb)
-        ok = cb(im->owner, nvds_id, id_null ? NULL : sdp) ? 1 : 0;
+        ok = cb(im->owner, nvds_id, subscribe ? sdp : NULL) ? 1 : 0;
 
     pthread_mutex_lock(&im->mu);
     r = find_uuid(im, RES_RECEIVER, uuid);
     if (ok && r) {
-        if (!id_null) {
+        if (subscribe) {
             copy_str(r->sdp, sizeof r->sdp, sdp);
             legs_from_own_sdp(im, r, &r->active);
             r->active.master_enable = 1;
@@ -3004,13 +2990,15 @@ static void handle_put_target(struct NmosImpl *im, int fd, const char *uuid, con
         nmos_version_now(r->version, sizeof r->version);
         nmos_version_now(im->version, sizeof im->version);
         im->gen++;
-        json_target(&b, r);
     }
     pthread_mutex_unlock(&im->mu);
     if (!ok || !r)
         http_error(fd, 500, "activation rejected", 0);
     else
-        http_reply(fd, 200, "application/json", resp, 0);
+        http_reply(fd, 202, "application/json", subscribe ? body : "{}", 0);
+done:
+    free(doc->pool);
+    free(doc);
 }
 
 static void handle_conn(struct NmosImpl *im, int fd)
@@ -3048,7 +3036,7 @@ static void handle_conn(struct NmosImpl *im, int fd)
     {
         char target_id[40];
         if (strcmp(method, "PUT") == 0 && parse_target_path(path, target_id)) {
-            handle_put_target(im, fd, target_id, body ? body : "");
+            handle_put_target(im, fd, target_id, body ? body : "", body_len);
             goto done;
         }
     }
@@ -3119,12 +3107,14 @@ static struct NmosResource *slot_for(struct NmosResource *arr, int maxn, const c
 
 static int add_resource(struct NmosImpl *im, int kind, const char *sdp)
 {
-    char nvds_id[80];
+    char nvds_id[sizeof((struct NmosResource *)0)->nvds_id + 1];
     int maxn;
     struct NmosResource *arr = res_array(im, kind, &maxn);
     struct NmosResource *r;
 
-    if (!sdp_get(sdp, "x-nvds-id", nvds_id, sizeof nvds_id) || !nvds_id[0])
+    /* An identifier that would be truncated could not be found again by it. */
+    if (!sdp_get(sdp, "x-nvds-id", nvds_id, sizeof nvds_id) || !nvds_id[0] ||
+        strlen(nvds_id) >= sizeof nvds_id - 1)
         return 0;
     if (strlen(sdp) >= NMOS_SDP_SZ)
         return 0;
@@ -3642,6 +3632,23 @@ static void reg_maintain(struct NmosImpl *im)
     }
 }
 
+/* Unicast DNS-SD every 3 s until a registry is known (with or without Avahi). */
+static void unicast_discover(struct NmosImpl *im, struct timespec *last_dns)
+{
+    char host[64];
+    unsigned port = 0;
+
+    if (im->have_reg || since_ms(last_dns) < 3000)
+        return;
+    clock_gettime(CLOCK_MONOTONIC, last_dns);
+    if (dns_find("_nmos-register._tcp", host, sizeof host, &port) ||
+        dns_find("_nmos-registration._tcp", host, sizeof host, &port))
+        consider_peer(im, 0, 100, host, port);
+    port = 0;
+    if (!im->have_sys && dns_find("_nmos-system._tcp", host, sizeof host, &port))
+        consider_peer(im, 1, 100, host, port);
+}
+
 static void *reg_thread(void *arg)
 {
     struct NmosImpl *im = arg;
@@ -3672,17 +3679,7 @@ static void *reg_thread(void *arg)
                 poll(NULL, 0, 200);
             if (im->stop)
                 break;
-            if (!im->have_reg && since_ms(&last_dns) >= 3000) {
-                char host[64];
-                unsigned port = 0;
-                clock_gettime(CLOCK_MONOTONIC, &last_dns);
-                if (dns_find("_nmos-register._tcp", host, sizeof host, &port) ||
-                    dns_find("_nmos-registration._tcp", host, sizeof host, &port))
-                    consider_peer(im, 0, 100, host, port);
-                port = 0;
-                if (!im->have_sys && dns_find("_nmos-system._tcp", host, sizeof host, &port))
-                    consider_peer(im, 1, 100, host, port);
-            }
+            unicast_discover(im, &last_dns);
             reg_maintain(im);
         }
         /* avahi_client_free releases browsers and the entry group. */
@@ -3701,14 +3698,7 @@ static void *reg_thread(void *arg)
         poll(NULL, 0, 200);
         if (im->stop)
             break;
-        if (!im->have_reg && since_ms(&last_dns) >= 3000) {
-            char host[64];
-            unsigned port = 0;
-            clock_gettime(CLOCK_MONOTONIC, &last_dns);
-            if (dns_find("_nmos-register._tcp", host, sizeof host, &port) ||
-                dns_find("_nmos-registration._tcp", host, sizeof host, &port))
-                consider_peer(im, 0, 100, host, port);
-        }
+        unicast_discover(im, &last_dns);
         reg_maintain(im);
     }
 #endif
@@ -4023,6 +4013,7 @@ bool nmos_connection_rtp_activate(NvDsNmosNodeServer *server, const char *id, co
         memcpy(r->staged.legs, r->active.legs, sizeof r->staged.legs);
         r->staged.master_enable = r->active.master_enable;
         nmos_version_now(r->version, sizeof r->version);
+        im->gen++;
     }
     pthread_mutex_unlock(&im->mu);
     return ok && r;
