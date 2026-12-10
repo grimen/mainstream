@@ -13,14 +13,13 @@ void audio_classifier_attach(NvDsBatchMeta *batch, NvDsAudioFrameMeta *frame, gu
     for (gsize i = 0; i < n; ++i)
         if (isfinite(scores[i]) && (best == G_MAXSIZE || scores[i] > scores[best]))
             best = i;
-    if (best == G_MAXSIZE || scores[best] < threshold)
+    if (best == G_MAXSIZE || scores[best] <= threshold)
         return;
     NvDsClassifierMeta *c = nvds_acquire_classifier_meta_from_pool(batch);
     NvDsLabelInfo *l = nvds_acquire_label_info_meta_from_pool(batch);
     if (!c || !l)
         return;
     c->unique_component_id = unique_id;
-    c->num_labels = 1;
     l->result_class_id = (guint)best;
     l->num_classes = (guint)MIN(n, G_MAXUINT);
     l->result_prob = scores[best];
