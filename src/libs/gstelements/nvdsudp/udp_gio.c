@@ -177,7 +177,6 @@ static GstFlowReturn gst_nv_dsudp_gio_src_create(GstPushSrc *psrc, GstBuffer **b
     GstMapInfo map;
     GError *err = NULL;
     gssize n;
-    guint timeout_us;
 
     if (!self->socket)
         return GST_FLOW_ERROR;
@@ -188,12 +187,23 @@ static GstFlowReturn gst_nv_dsudp_gio_src_create(GstPushSrc *psrc, GstBuffer **b
         gst_buffer_unref(buffer);
         return GST_FLOW_ERROR;
     }
-    timeout_us = 0;
-    if (self->timeout > 0)
-        timeout_us = (guint)MIN(self->timeout / 1000, G_MAXUINT);
-    if (timeout_us)
-        g_socket_set_timeout(self->socket, (guint)((self->timeout / GST_SECOND) + 1));
-    n = g_socket_receive(self->socket, (gchar *)map.data, map.size, self->cancellable, &err);
+    /* udpsrc "timeout" contract: post a GstUDPSrcTimeout element message
+     * each time no packet arrived for `timeout` ns, then keep waiting. */
+    while (self->timeout > 0 &&
+           !g_socket_condition_timed_wait(self->socket, G_IO_IN,
+                                          (gint64)MIN(self->timeout / 1000, G_MAXINT64),
+                                          self->cancellable, &err)) {
+        if (!g_error_matches(err, G_IO_ERROR, G_IO_ERROR_TIMED_OUT))
+            break;
+        g_clear_error(&err);
+        gst_element_post_message(
+            GST_ELEMENT(self),
+            gst_message_new_element(GST_OBJECT(self),
+                                    gst_structure_new("GstUDPSrcTimeout", "timeout", G_TYPE_UINT64,
+                                                      self->timeout, NULL)));
+    }
+    n = err ? -1
+            : g_socket_receive(self->socket, (gchar *)map.data, map.size, self->cancellable, &err);
     gst_buffer_unmap(buffer, &map);
     if (n < 0) {
         gst_buffer_unref(buffer);

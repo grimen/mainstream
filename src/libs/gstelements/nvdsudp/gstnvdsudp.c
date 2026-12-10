@@ -325,15 +325,20 @@ static void gst_nv_dsudpsrc_set_property(GObject *obj, guint id, const GValue *v
         case SRC_PROP_URI: {
             gchar *host = NULL;
             gint port = self->port;
-            g_free(self->uri);
-            self->uri = g_value_dup_string(value);
-            if (parse_udp_uri(self->uri, &host, &port)) {
-                g_free(self->address);
-                self->address = host;
-                self->port = port;
-                apply_if(self->inner, "address", self->address, NULL);
-                apply_if(self->inner, "port", self->port, NULL);
+            const gchar *uri = g_value_get_string(value);
+            /* Like upstream gst_nvdsudpsrc_set_uri: a non-udp:// URI is
+             * rejected and the current endpoint is kept. */
+            if (!parse_udp_uri(uri, &host, &port)) {
+                GST_WARNING_OBJECT(self, "rejecting non-udp uri %s", uri ? uri : "(null)");
+                break;
             }
+            g_free(self->uri);
+            self->uri = g_strdup(uri);
+            g_free(self->address);
+            self->address = host;
+            self->port = port;
+            apply_if(self->inner, "address", self->address, NULL);
+            apply_if(self->inner, "port", self->port, NULL);
             apply_if(self->inner, "uri", self->uri, NULL);
             break;
         }
@@ -683,6 +688,7 @@ typedef struct _GstNvDsUdpSinkWrap {
     gboolean auto_multicast;
     gboolean close_socket;
     gboolean loop;
+    GSocket *socket;
     gchar *host;
     gint port;
     gchar *local_iface_ip;
@@ -751,6 +757,8 @@ static void gst_nv_dsudpsink_apply(GstNvDsUdpSinkWrap *self)
     apply_if(in, "auto-multicast", self->auto_multicast, NULL);
     apply_if(in, "loop", self->loop, NULL);
     apply_if(in, "close-socket", self->close_socket, NULL);
+    if (self->socket)
+        apply_if(in, "socket", self->socket, NULL);
     apply_if(in, "sync", self->sync, NULL);
     apply_if(in, "qos", self->qos, NULL);
     apply_if(in, "async", self->async, NULL);
@@ -813,7 +821,11 @@ static void gst_nv_dsudpsink_set_property(GObject *obj, guint id, const GValue *
             apply_if(self->inner, "auto-multicast", self->auto_multicast, NULL);
             break;
         case SINK_PROP_SOCKET:
-            apply_if(self->inner, "socket", g_value_get_object(value), NULL);
+            /* Kept on the wrap: a socket set in NULL (before the inner sink
+             * exists) must still be the one used once the sink starts. */
+            g_clear_object(&self->socket);
+            self->socket = g_value_dup_object(value);
+            apply_if(self->inner, "socket", self->socket, NULL);
             break;
         case SINK_PROP_CLOSE_SOCKET:
             self->close_socket = g_value_get_boolean(value);
@@ -908,13 +920,9 @@ static void gst_nv_dsudpsink_get_property(GObject *obj, guint id, GValue *value,
         case SINK_PROP_AUTO_MULTICAST:
             g_value_set_boolean(value, self->auto_multicast);
             break;
-        case SINK_PROP_SOCKET: {
-            GSocket *sock = NULL;
-            if (self->inner && have_prop(self->inner, "socket"))
-                g_object_get(self->inner, "socket", &sock, NULL);
-            g_value_take_object(value, sock);
+        case SINK_PROP_SOCKET:
+            g_value_set_object(value, self->socket);
             break;
-        }
         case SINK_PROP_CLOSE_SOCKET:
             g_value_set_boolean(value, self->close_socket);
             break;
@@ -980,6 +988,7 @@ static void gst_nv_dsudpsink_get_property(GObject *obj, guint id, GValue *value,
 static void gst_nv_dsudpsink_finalize(GObject *obj)
 {
     GstNvDsUdpSinkWrap *self = GST_NV_DSUDPSINK(obj);
+    g_clear_object(&self->socket);
     g_free(self->host);
     g_free(self->local_iface_ip);
     g_free(self->sdp_file);
