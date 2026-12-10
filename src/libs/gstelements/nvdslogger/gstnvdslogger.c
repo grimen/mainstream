@@ -118,7 +118,7 @@ static void gst_nvds_logger_class_init(GstNvDsLoggerClass *klass)
     g_object_class_install_property(
         object_class, PROP_INTERVAL,
         g_param_spec_uint("fps-measurement-interval-sec", "FPS measurement interval",
-                          "Seconds between FPS reports", 1, G_MAXUINT, 5,
+                          "Seconds between FPS reports", 0, G_MAXUINT, 5,
                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     g_object_class_install_property(
         object_class, PROP_SHOW_FPS,
