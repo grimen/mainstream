@@ -29,6 +29,11 @@ target_link_libraries(test_osd_text PRIVATE gstelements_osd)
 target_compile_options(test_osd_text PRIVATE -Wall -Wextra -Werror)
 add_test(NAME osd_text COMMAND test_osd_text)
 
+add_executable(test_nvdsosd_cpu_draw test_nvdsosd_cpu_draw.c)
+target_link_libraries(test_nvdsosd_cpu_draw PRIVATE gstelements_osd PkgConfig::GSTCHECK)
+target_compile_options(test_nvdsosd_cpu_draw PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsosd_cpu_draw COMMAND test_nvdsosd_cpu_draw)
+
 if(TARGET nvll_osd_hip_kernels)
     add_executable(test_nvdsosd_gpu test_nvdsosd_gpu.c)
     target_link_libraries(test_nvdsosd_gpu PRIVATE gstelements_osd PkgConfig::GSTCHECK)
@@ -54,4 +59,13 @@ if(TARGET nvll_osd_hip_kernels)
     add_test(NAME osd_gpu_text COMMAND test_osd_gpu_text)
     set_tests_properties(osd_gpu_text PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP"
                           ENVIRONMENT "HIP_VISIBLE_DEVICES=0")
+
+    add_executable(test_osd_gpu_host test_osd_gpu_host.c)
+    target_link_libraries(test_osd_gpu_host PRIVATE gstelements_osd)
+    target_compile_options(test_osd_gpu_host PRIVATE -Wall -Wextra -Werror)
+    if(CMAKE_HIP_ARCHITECTURES)
+        set_target_properties(test_osd_gpu_host PROPERTIES LINKER_LANGUAGE CXX
+                              HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    endif()
+    add_test(NAME osd_gpu_host COMMAND test_osd_gpu_host)
 endif()

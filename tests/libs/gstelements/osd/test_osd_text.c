@@ -4,7 +4,9 @@
 #include "osd_text.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int g_fail;
 
@@ -289,11 +291,309 @@ static void test_reuse(void)
     printf("osd_text: atlas rasters flat on second draw\n");
 }
 
+/* The 8x8 built-in atlas: 95 printable ASCII glyphs in a 16-column grid. */
+static void test_builtin_grid(void)
+{
+    unsigned char a8[OSD_ATLAS_WIDTH * OSD_ATLAS_HEIGHT];
+    int w = 0, h = 0, sx = -1, sy = -1, qx = -1, qy = -1;
+    osd_text_atlas_a8(NULL, &w, &h);
+    CHECK(w == OSD_ATLAS_WIDTH && h == OSD_ATLAS_HEIGHT, "size query without a buffer");
+    osd_text_atlas_a8(a8, NULL, NULL);
+    CHECK(osd_text_glyph_src(' ', &sx, &sy) == 1 && sx == 0 && sy == 0, "space is slot 0");
+    CHECK(osd_text_glyph_src('0', &sx, &sy) == 1 && sx == 0 && sy == OSD_GLYPH_CELL,
+          "'0' starts the second row");
+    CHECK(osd_text_glyph_src('~', &sx, &sy) == 1 && sx == 14 * OSD_GLYPH_CELL &&
+              sy == 5 * OSD_GLYPH_CELL,
+          "'~' is the last glyph");
+    CHECK(osd_text_glyph_src('?', &qx, &qy) == 1, "'?' slot");
+    CHECK(osd_text_glyph_src('\n', &sx, &sy) == 1 && sx == qx && sy == qy,
+          "non-printable maps to the '?' slot");
+    CHECK(osd_text_glyph_src('A', NULL, NULL) == 1, "slot query tolerates NULL outputs");
+    {
+        int ink = 0, blank = 0;
+        osd_text_glyph_src(' ', &sx, &sy);
+        for (int y = 0; y < OSD_GLYPH_CELL; y++)
+            for (int x = 0; x < OSD_GLYPH_CELL; x++)
+                blank += a8[(sy + y) * w + sx + x] != 0;
+        osd_text_glyph_src('#', &sx, &sy);
+        for (int y = 0; y < OSD_GLYPH_CELL; y++)
+            for (int x = 0; x < OSD_GLYPH_CELL; x++) {
+                unsigned char v = a8[(sy + y) * w + sx + x];
+                CHECK(v == 0 || v == 255, "built-in atlas is binary coverage");
+                ink += v != 0;
+            }
+        CHECK(blank == 0, "space has no ink");
+        CHECK(ink > 0, "'#' has ink");
+    }
+}
+
+/* Bounds: [x, y] .. [x + nchars * cell, y + cell]; size 0 is the 8px cell. */
+static void test_bounds_and_layout_api(void)
+{
+    OsdTextSpec spec;
+    OsdTextBlit blits[4];
+    const OsdTextAtlas *atlas;
+    int x0, y0, x1, y1, iw = -1, ih = -1;
+    memset(&spec, 0, sizeof(spec));
+    spec.x = 5;
+    spec.y = 7;
+    spec.text = "abc";
+    spec.font_size = 0;
+    osd_text_bounds(&spec, &x0, &y0, &x1, &y1);
+    CHECK(x0 == 5 && y0 == 7 && x1 == 5 + 3 * 8 && y1 == 7 + 8, "bounds at size 0");
+    spec.font_size = 20;
+    osd_text_bounds(&spec, NULL, NULL, &x1, &y1);
+    CHECK(x1 == 5 + 3 * 20 && y1 == 7 + 20, "bounds follow the size");
+    osd_text_bounds(NULL, &x0, &y0, &x1, &y1);
+    CHECK(x0 == 0 && y0 == 0 && x1 == 0 && y1 == 8, "NULL spec is an empty box at the origin");
+    CHECK(osd_text_nchars(NULL) == 0 && osd_text_nchars("") == 0 && osd_text_nchars("xyz") == 3,
+          "nchars");
+
+    osd_text_cache_reset();
+    spec.font_name = "builtin";
+    spec.a = 1.f;
+    spec.text = "ab";
+    CHECK(osd_text_layout(NULL, blits, 4) == -1, "layout rejects NULL spec");
+    CHECK(osd_text_layout(&spec, blits, 4) == 2, "cached layout");
+    CHECK(blits[0].dst_x == 5 && blits[1].dst_x == 25 && blits[0].dst_y == 7, "cached pen");
+    CHECK(blits[0].dst_w == 20 && blits[0].dst_h == 20, "cached layout uses the size");
+    CHECK(osd_text_layout(&spec, NULL, 0) == 0, "zero capacity emits nothing");
+    atlas = osd_text_atlas_acquire(20, "builtin");
+    CHECK(osd_text_layout_atlas(atlas, &spec, NULL, 4) == 2, "count without output");
+    CHECK(osd_text_layout_atlas(atlas, &spec, blits, 1) == 1, "capacity caps blits");
+    spec.a = 0.f;
+    CHECK(osd_text_layout_atlas(atlas, &spec, blits, 4) == 0, "invisible text emits nothing");
+    spec.a = 1.f;
+    CHECK(osd_text_layout_atlas(NULL, &spec, blits, 4) == -1, "NULL atlas");
+    CHECK(osd_text_layout_atlas(atlas, NULL, blits, 4) == -1, "NULL spec");
+
+    CHECK(osd_text_glyph_ink(atlas, ' ', &iw, &ih) == 0 && iw == 0 && ih == 0, "space has no ink");
+    CHECK(osd_text_glyph_ink(atlas, 0x7f, &iw, &ih) == -1, "DEL is not a glyph");
+    CHECK(osd_text_glyph_ink(atlas, 'A', NULL, &ih) == -1, "ink needs outputs");
+    CHECK(osd_text_glyph_ink(NULL, 'A', &iw, &ih) == -1, "ink needs an atlas");
+
+    CHECK(osd_text_atlas_build(8, NULL, NULL) == -1, "build needs an output");
+    osd_text_atlas_free(NULL);
+}
+
+static void fill_rgba(unsigned char *buf, int n, unsigned char r, unsigned char g, unsigned char b)
+{
+    for (int i = 0; i < n; i += 4) {
+        buf[i] = r;
+        buf[i + 1] = g;
+        buf[i + 2] = b;
+        buf[i + 3] = 255;
+    }
+}
+
+static void test_draw_background_and_clip(void)
+{
+    enum { W = 40, H = 20, STRIDE = W * 4 };
+    unsigned char buf[H * STRIDE];
+    unsigned char saved[H * STRIDE];
+    OsdTextSpec t;
+    unsigned char *px;
+    osd_text_cache_reset();
+    memset(&t, 0, sizeof(t));
+    memset(buf, 0, sizeof(buf));
+    CHECK(osd_text_draw_rgba(NULL, W, H, STRIDE, &t, 1) == -1, "NULL frame");
+    CHECK(osd_text_draw_rgba(buf, 0, H, STRIDE, &t, 1) == -1, "zero width");
+    CHECK(osd_text_draw_rgba(buf, W, H, W * 4 - 1, &t, 1) == -1, "stride below a row");
+    CHECK(osd_text_draw_rgba(buf, W, H, STRIDE, NULL, 1) == -1, "texts missing");
+    CHECK(osd_text_draw_rgba(buf, W, H, STRIDE, &t, -1) == -1, "negative count");
+    CHECK(osd_text_draw_rgba(buf, W, H, STRIDE, NULL, 0) == 0, "nothing to draw");
+    memcpy(saved, buf, sizeof(buf));
+    CHECK(osd_text_draw_rgba(buf, W, H, STRIDE, &t, 1) == -1, "NULL text rejected");
+    CHECK(memcmp(buf, saved, sizeof(buf)) == 0, "rejected text leaves pixels");
+
+    /* Half-transparent background over grey: the box is blended, outside is not. */
+    fill_rgba(buf, (int)sizeof(buf), 100, 100, 100);
+    t.text = "  ";
+    t.font_size = 8;
+    t.font_name = "builtin";
+    t.x = 4;
+    t.y = 2;
+    t.a = 1.f;
+    t.has_bg = 1;
+    t.bb = 255;
+    t.ba = 0.5f;
+    CHECK(osd_text_draw_rgba(buf, W, H, STRIDE, &t, 1) == 0, "background draw");
+    px = buf + 2 * STRIDE + 4 * 4;
+    CHECK(px[0] == blend_u8(100, 0, 0.5f) && px[2] == blend_u8(100, 255, 0.5f),
+          "background top-left blended");
+    px = buf + 9 * STRIDE + 19 * 4;
+    CHECK(px[2] == blend_u8(100, 255, 0.5f), "background bottom-right blended");
+    px = buf + 10 * STRIDE + 19 * 4;
+    CHECK(px[0] == 100 && px[2] == 100, "below the box untouched");
+    px = buf + 2 * STRIDE + 20 * 4;
+    CHECK(px[0] == 100 && px[2] == 100, "right of the box untouched");
+    px = buf + 2 * STRIDE + 3 * 4;
+    CHECK(px[2] == 100, "left of the box untouched");
+
+    /* A background partly off-frame is clipped; alpha above 1 is opaque. */
+    fill_rgba(buf, (int)sizeof(buf), 0, 0, 0);
+    t.x = -4;
+    t.y = -4;
+    t.text = "     ";
+    t.ba = 2.0f;
+    t.bb = 0;
+    t.bg = 200;
+    CHECK(osd_text_draw_rgba(buf, W, H, STRIDE, &t, 1) == 0, "clipped background");
+    CHECK(buf[1] == 200, "visible corner painted opaque");
+    px = buf + 3 * STRIDE + 35 * 4;
+    CHECK(px[1] == 200, "visible tail painted");
+    px = buf + 4 * STRIDE;
+    CHECK(px[1] == 0, "row below the box clear");
+    t.x = W - 8;
+    t.y = H - 4;
+    t.text = "  ";
+    CHECK(osd_text_draw_rgba(buf, W, H, STRIDE, &t, 1) == 0, "bottom-right clipped background");
+    px = buf + (H - 1) * STRIDE + (W - 1) * 4;
+    CHECK(px[1] == 200, "bottom-right corner painted");
+
+    /* Text with zero alpha and no background draws nothing. */
+    fill_rgba(buf, (int)sizeof(buf), 9, 9, 9);
+    memcpy(saved, buf, sizeof(buf));
+    t.x = 2;
+    t.y = 2;
+    t.text = "##";
+    t.has_bg = 0;
+    t.a = 0.f;
+    CHECK(osd_text_draw_rgba(buf, W, H, STRIDE, &t, 1) == 0, "invisible text");
+    CHECK(memcmp(buf, saved, sizeof(buf)) == 0, "invisible text leaves pixels");
+
+    /* Glyphs partly above and below the frame keep only the visible rows. */
+    t.a = 1.f;
+    t.r = 255;
+    t.y = -4;
+    CHECK(osd_text_draw_rgba(buf, W, H, STRIDE, &t, 1) == 0, "top clip");
+    t.y = H - 4;
+    CHECK(osd_text_draw_rgba(buf, W, H, STRIDE, &t, 1) == 0, "bottom clip");
+    {
+        int top = 0, bottom = 0, middle = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+                if (buf[y * STRIDE + x * 4] == 255) {
+                    if (y < 4)
+                        top++;
+                    else if (y >= H - 4)
+                        bottom++;
+                    else
+                        middle++;
+                }
+        CHECK(top > 0 && bottom > 0, "visible rows of clipped glyphs painted");
+        CHECK(middle == 0, "clipped glyphs stay in their rows");
+    }
+}
+
+/* More strings than the on-stack table still all draw. */
+static void test_draw_many(void)
+{
+    enum { N = 70, W = N * 8, H = 8, STRIDE = W * 4 };
+    static unsigned char buf[H * STRIDE];
+    static OsdTextSpec ts[N];
+    const OsdTextAtlas *atlas;
+    int lx = 0, ly = 0;
+    osd_text_cache_reset();
+    memset(buf, 0, sizeof(buf));
+    memset(ts, 0, sizeof(ts));
+    for (int i = 0; i < N; i++) {
+        ts[i].text = "#";
+        ts[i].font_size = 8;
+        ts[i].font_name = "builtin";
+        ts[i].x = i * 8;
+        ts[i].g = 255;
+        ts[i].a = 1.f;
+    }
+    CHECK(osd_text_draw_rgba(buf, W, H, STRIDE, ts, N) == 0, "70 strings");
+    atlas = osd_text_atlas_acquire(8, "builtin");
+    CHECK(find_cov(atlas, '#', 0, 7, 1, &lx, &ly), "solid #");
+    for (int i = 0; i < N; i++)
+        CHECK(buf[ly * STRIDE + (i * 8 + lx) * 4 + 1] == 255, "every string drawn");
+    ts[N - 1].text = "\x01";
+    CHECK(osd_text_draw_rgba(buf, W, H, STRIDE, ts, N) == -1, "one bad string rejects the batch");
+}
+
+/* osd_text.h: an acquired atlas is NULL only on allocation failure, so a
+ * program using many sizes still gets every one. */
+static void test_many_sizes(void)
+{
+    const OsdTextAtlas *first;
+    osd_text_cache_reset();
+    first = osd_text_atlas_acquire(1, "builtin");
+    CHECK(first != NULL, "first size");
+    for (unsigned s = 2; s <= 40; s++) {
+        const OsdTextAtlas *a = osd_text_atlas_acquire(s, "builtin");
+        CHECK(a != NULL, "every distinct size gets an atlas");
+        if (a)
+            CHECK(a->cell == osd_text_cell(s), "atlas cell matches its size");
+    }
+    CHECK(osd_text_atlas_acquire(1, "builtin") == first, "earlier atlas stays cached and stable");
+    CHECK(osd_text_atlas_acquire(40, "builtin") == osd_text_atlas_acquire(40, NULL),
+          "NULL font name is the builtin atlas");
+    CHECK(osd_text_atlas_rasters() == 40, "each size rasterized once");
+    {
+        enum { W = 64, H = 64, STRIDE = W * 4 };
+        unsigned char buf[H * STRIDE];
+        OsdTextSpec t;
+        int lit = 0;
+        memset(buf, 0, sizeof(buf));
+        memset(&t, 0, sizeof(t));
+        t.text = "#";
+        t.font_size = 41;
+        t.font_name = "builtin";
+        t.r = 255;
+        t.a = 1.f;
+        CHECK(osd_text_draw_rgba(buf, W, H, STRIDE, &t, 1) == 0, "draw at a 41st size");
+        for (int i = 0; i < H * STRIDE; i += 4)
+            lit += buf[i] == 255;
+        CHECK(lit > 0, "41st size paints");
+    }
+    osd_text_cache_reset();
+    CHECK(osd_text_atlas_rasters() == 0, "reset clears the cache");
+}
+
+/* A font request always yields an atlas at the requested size: FreeType when the
+ * name resolves to a usable face, else the built-in glyphs. */
+static void test_font_fallbacks(void)
+{
+    char path[] = "/tmp/osd-text-notafont-XXXXXX";
+    int fd = mkstemp(path);
+    OsdTextAtlas a;
+    int iw = 0, ih = 0;
+    CHECK(fd >= 0, "temp file");
+    if (fd >= 0) {
+        CHECK(write(fd, "not a font\n", 11) == 11, "write temp file");
+        close(fd);
+        CHECK(osd_text_atlas_build(12, path, &a) == 0, "non-font file builds");
+        CHECK(a.raster == 0 && a.cell == 12, "non-font file falls back to builtin");
+        osd_text_atlas_free(&a);
+        unlink(path);
+    }
+    CHECK(osd_text_atlas_build(12, "/nonexistent/dir/font.ttf", &a) == 0, "missing file builds");
+    CHECK(a.raster == 0 && a.cell == 12, "missing file falls back to builtin");
+    osd_text_atlas_free(&a);
+    static const char *names[] = {"NoSuchMono349", "NoSuchSerif349", "Monospace", "sans-serif",
+                                  "Serif:bold"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        CHECK(osd_text_atlas_build(14, names[i], &a) == 0, names[i]);
+        CHECK(a.cell == 14, "font request honors the size");
+        CHECK(osd_text_glyph_ink(&a, 'H', &iw, &ih) == 1 && ih > 0, "font request has ink");
+        osd_text_atlas_free(&a);
+    }
+}
+
 int main(void)
 {
     test_sizes();
     test_draw();
     test_reuse();
+    test_builtin_grid();
+    test_bounds_and_layout_api();
+    test_draw_background_and_clip();
+    test_draw_many();
+    test_many_sizes();
+    test_font_fallbacks();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

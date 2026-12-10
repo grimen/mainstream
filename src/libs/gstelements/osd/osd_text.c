@@ -473,9 +473,13 @@ struct OsdAtlasCacheEntry {
     unsigned font_size;
     uint64_t stamp;
     OsdTextAtlas atlas;
+    struct OsdAtlasCacheEntry *next; /* overflow list only */
 };
 
+/* Fixed slots first. Further (font, size) pairs go to heap entries that are
+ * never moved, so an acquired atlas stays valid until osd_text_cache_reset. */
 static struct OsdAtlasCacheEntry g_cache[OSD_ATLAS_CACHE];
+static struct OsdAtlasCacheEntry *g_overflow;
 static uint64_t g_rasters;
 static uint64_t g_cache_stamp;
 
@@ -491,31 +495,51 @@ void osd_text_cache_reset(void)
             osd_text_atlas_free(&g_cache[i].atlas);
         memset(&g_cache[i], 0, sizeof(g_cache[i]));
     }
+    while (g_overflow) {
+        struct OsdAtlasCacheEntry *next = g_overflow->next;
+        osd_text_atlas_free(&g_overflow->atlas);
+        free(g_overflow);
+        g_overflow = next;
+    }
     g_rasters = 0;
 }
 
 const OsdTextAtlas *osd_text_atlas_acquire(unsigned font_size, const char *font_name)
 {
     char key[160];
-    int slot = -1;
+    struct OsdAtlasCacheEntry *entry = NULL;
     font_key(key, sizeof(key), font_name);
     for (int i = 0; i < OSD_ATLAS_CACHE; i++) {
         if (g_cache[i].live && g_cache[i].font_size == font_size &&
             strcmp(g_cache[i].key, key) == 0)
             return &g_cache[i].atlas;
-        if (!g_cache[i].live && slot < 0)
-            slot = i;
+        if (!g_cache[i].live && !entry)
+            entry = &g_cache[i];
     }
-    if (slot < 0)
+    for (struct OsdAtlasCacheEntry *e = g_overflow; e; e = e->next) {
+        if (e->font_size == font_size && strcmp(e->key, key) == 0)
+            return &e->atlas;
+    }
+    if (!entry) {
+        entry = (struct OsdAtlasCacheEntry *)calloc(1, sizeof(*entry));
+        if (!entry)
+            return NULL;
+        if (osd_text_atlas_build(font_size, font_name, &entry->atlas) != 0) {
+            free(entry);
+            return NULL;
+        }
+        entry->next = g_overflow;
+        g_overflow = entry;
+    }
+    else if (osd_text_atlas_build(font_size, font_name, &entry->atlas) != 0) {
         return NULL;
-    if (osd_text_atlas_build(font_size, font_name, &g_cache[slot].atlas) != 0)
-        return NULL;
-    g_cache[slot].live = 1;
-    g_cache[slot].font_size = font_size;
-    g_cache[slot].stamp = ++g_cache_stamp;
-    snprintf(g_cache[slot].key, sizeof(g_cache[slot].key), "%s", key);
+    }
+    entry->live = 1;
+    entry->font_size = font_size;
+    entry->stamp = ++g_cache_stamp;
+    snprintf(entry->key, sizeof(entry->key), "%s", key);
     g_rasters++;
-    return &g_cache[slot].atlas;
+    return &entry->atlas;
 }
 
 int osd_text_glyph_ink(const OsdTextAtlas *atlas, unsigned char ch, int *ink_w, int *ink_h)
