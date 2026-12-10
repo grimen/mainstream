@@ -47,3 +47,23 @@ if(TARGET gstelements_videoconvert_hip)
     add_test(NAME nvvideoconvert_va_handoff COMMAND test_nvvideoconvert_gpu --va-handoff)
     set_tests_properties(nvvideoconvert_va_handoff PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
 endif()
+
+# Host (CPU) contract tests: colour, geometry, caps, NVMM/DMABuf/VA host paths.
+pkg_check_modules(VCONV_GSTCHECK REQUIRED IMPORTED_TARGET gstreamer-check-1.0)
+pkg_check_modules(VCONV_GSTALLOC REQUIRED IMPORTED_TARGET gstreamer-allocators-1.0)
+add_executable(test_nvvideoconvert_host test_nvvideoconvert_host.c)
+target_link_libraries(test_nvvideoconvert_host PRIVATE gstelements_videoconvert nvbufsurface
+                                                       PkgConfig::VCONV_GSTCHECK
+                                                       PkgConfig::VCONV_GSTALLOC m)
+target_compile_options(test_nvvideoconvert_host PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvvideoconvert_host COMMAND test_nvvideoconvert_host)
+set_tests_properties(nvvideoconvert_host PROPERTIES TIMEOUT 60)
+
+# The loadable plugin module, as gst-inspect / GST_PLUGIN_PATH users see it.
+add_executable(test_nvvideoconvert_plugin test_nvvideoconvert_plugin.c)
+target_link_libraries(test_nvvideoconvert_plugin PRIVATE PkgConfig::VCONV_GSTCHECK)
+target_compile_options(test_nvvideoconvert_plugin PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvvideoconvert_plugin
+                           PRIVATE NVVIDEOCONVERT_PLUGIN="$<TARGET_FILE:gstnvvideoconvert>")
+add_dependencies(test_nvvideoconvert_plugin gstnvvideoconvert)
+add_test(NAME nvvideoconvert_plugin COMMAND test_nvvideoconvert_plugin)

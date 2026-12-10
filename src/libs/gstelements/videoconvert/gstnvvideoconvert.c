@@ -43,6 +43,7 @@ struct _GstNvVideoConvert {
     gboolean caps_match;
     gboolean out_device_caps;
     gboolean out_dmabuf_caps;
+    gboolean in_nvmm_caps;
     gboolean in_va_caps;
     gboolean in_dmabuf_caps;
     gboolean in_dmabuf_linear;
@@ -324,6 +325,7 @@ static gboolean gst_nvvideoconvert_set_caps(GstBaseTransform *base, GstCaps *inc
         return FALSE;
     self->caps_match = gst_caps_is_equal(incaps, outcaps);
     const GstCapsFeatures *in_features = gst_caps_get_features(incaps, 0);
+    self->in_nvmm_caps = in_features && gst_caps_features_contains(in_features, "memory:NVMM");
     self->in_va_caps = in_features && gst_caps_features_contains(in_features, "memory:VAMemory");
     self->in_dmabuf_caps = in_features && gst_caps_features_contains(in_features, "memory:DMABuf");
     self->in_dmabuf_linear = TRUE;
@@ -810,6 +812,13 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
     GstNvVideoConvert *self = GST_NVVIDEOCONVERT(base);
     GstVideoFrame in_f, out_f;
     NvBufSurface *in_s = gst_nv_convert_peek_surface(inbuf);
+    /* Only NVMM caps make the buffer memory an NvBufSurface descriptor. Under
+     * other caps a frame of the same byte size is pixel data; a surface
+     * attached as qdata still applies. */
+    if (in_s && !self->in_nvmm_caps &&
+        gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(inbuf),
+                                  g_quark_from_static_string("nvbufsurface")) != in_s)
+        in_s = NULL;
     NvBufSurface *va_imported = NULL;
     gboolean va_ready = FALSE;
     NvBufSurface *dmabuf_imported = NULL;

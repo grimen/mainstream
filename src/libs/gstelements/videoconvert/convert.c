@@ -8,6 +8,7 @@
 #include "convert.h"
 #include "../../surface/nvbufsurface_priv.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -262,43 +263,52 @@ static void store_rgb(GstVideoFrame *f, gint x, gint y, guint8 r, guint8 g, guin
     }
 }
 
-/* Map dest (dx,dy) to source coordinates given flip-method (DS 9.1 table). */
+/* Map dest (dx,dy) to source coordinates given flip-method (DS 9.1 table).
+ * The result lies in the source region before scaling: dw x dh, or dh x dw
+ * for the quarter turns and diagonals (see flip_swaps_axes). Orientation names
+ * follow the Gst-nvvideoconvert flip-method documentation. */
 static void map_flip(gint dx, gint dy, gint dw, gint dh, gint flip, gint *sx, gint *sy)
 {
     switch (flip) {
-        case 1: /* CCW 90: dest w=src h, h=src w */
-            *sx = dy;
-            *sy = dw - 1 - dx;
+        case 1: /* counterclockwise 90: the right column becomes the top row */
+            *sx = dh - 1 - dy;
+            *sy = dx;
             return;
         case 2: /* 180 */
             *sx = dw - 1 - dx;
             *sy = dh - 1 - dy;
             return;
-        case 3: /* CW 90 */
-            *sx = dh - 1 - dy;
-            *sy = dx;
+        case 3: /* clockwise 90: the left column becomes the top row */
+            *sx = dy;
+            *sy = dw - 1 - dx;
             return;
         case 4: /* horizontal */
             *sx = dw - 1 - dx;
             *sy = dy;
             return;
         case 5: /* upper-right / lower-left diagonal */
-            *sx = dy;
-            *sy = dx;
+            *sx = dh - 1 - dy;
+            *sy = dw - 1 - dx;
             return;
         case 6: /* vertical */
             *sx = dx;
             *sy = dh - 1 - dy;
             return;
-        case 7: /* upper-left / lower-right diagonal */
-            *sx = dh - 1 - dy;
-            *sy = dw - 1 - dx;
+        case 7: /* upper-left / lower-right diagonal (transpose) */
+            *sx = dy;
+            *sy = dx;
             return;
         default:
             *sx = dx;
             *sy = dy;
             return;
     }
+}
+
+/* Quarter turns and diagonal flips exchange the output width and height. */
+static gboolean flip_swaps_axes(gint flip)
+{
+    return flip == 1 || flip == 3 || flip == 5 || flip == 7;
 }
 
 void gst_nv_clamp_crop(GstNvCrop *c, gint img_w, gint img_h, gboolean allow_odd)
@@ -518,6 +528,9 @@ gboolean gst_nv_convert_frame(const GstVideoFrame *in, GstVideoFrame *out,
     }
 
     gint nearest = (interpolation == 0 || interpolation == 6);
+    /* Size of the dest-crop seen in source orientation: scale factors. */
+    gint vw = flip_swaps_axes(flip) ? dc.height : dc.width;
+    gint vh = flip_swaps_axes(flip) ? dc.width : dc.height;
     for (gint oy = 0; oy < dc.height; oy++) {
         for (gint ox = 0; ox < dc.width; ox++) {
             gint dx = dc.left + ox;
@@ -526,17 +539,19 @@ gboolean gst_nv_convert_frame(const GstVideoFrame *in, GstVideoFrame *out,
             map_flip(ox, oy, dc.width, dc.height, flip, &mx, &my);
             /* map flipped dest-crop pixel into src-crop */
             if (nearest) {
-                gint sx = sc.left + (mx * sc.width) / (dc.width > 0 ? dc.width : 1);
-                gint sy = sc.top + (my * sc.height) / (dc.height > 0 ? dc.height : 1);
+                gint sx = sc.left + (mx * sc.width) / (vw > 0 ? vw : 1);
+                gint sy = sc.top + (my * sc.height) / (vh > 0 ? vh : 1);
                 guint8 r, g, b, a;
                 sample_rgb(in, sx, sy, &r, &g, &b, &a);
                 store_rgb(out, dx, dy, r, g, b, a);
             }
             else {
-                float fx = sc.left + ((float)mx + 0.5f) * sc.width / (float)dc.width - 0.5f;
-                float fy = sc.top + ((float)my + 0.5f) * sc.height / (float)dc.height - 0.5f;
-                gint x0 = (gint)fx;
-                gint y0 = (gint)fy;
+                float fx = sc.left + ((float)mx + 0.5f) * sc.width / (float)vw - 0.5f;
+                float fy = sc.top + ((float)my + 0.5f) * sc.height / (float)vh - 0.5f;
+                /* floor, not truncation: at the top/left edge fx is in
+                 * (-0.5, 0) and must weight the clamped edge sample. */
+                gint x0 = (gint)floorf(fx);
+                gint y0 = (gint)floorf(fy);
                 float tx = fx - (float)x0;
                 float ty = fy - (float)y0;
                 guint8 r00, g00, b00, a00, r10, g10, b10, a10, r01, g01, b01, a01, r11, g11, b11,

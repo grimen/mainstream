@@ -25,43 +25,50 @@ static __device__ inline uint8_t clampu8(int v)
     return (uint8_t)v;
 }
 
-/* Same geometry as host convert.c map_flip (DS 9.1 table). Dest size swaps for 90°. */
+/* Same geometry as host convert.c map_flip (DS 9.1 table). Dest size swaps for 90°.
+ * Results lie in the source region before scaling: dw x dh, or dh x dw when
+ * flip_swaps_axes(flip). */
 static __device__ void map_flip(int dx, int dy, int dw, int dh, int flip, int *sx, int *sy)
 {
     switch (flip) {
         case 1: /* CCW 90 */
-            *sx = dy;
-            *sy = dw - 1 - dx;
+            *sx = dh - 1 - dy;
+            *sy = dx;
             return;
         case 2: /* 180 */
             *sx = dw - 1 - dx;
             *sy = dh - 1 - dy;
             return;
         case 3: /* CW 90 */
-            *sx = dh - 1 - dy;
-            *sy = dx;
+            *sx = dy;
+            *sy = dw - 1 - dx;
             return;
         case 4: /* horizontal */
             *sx = dw - 1 - dx;
             *sy = dy;
             return;
         case 5: /* upper-right / lower-left diagonal */
-            *sx = dy;
-            *sy = dx;
+            *sx = dh - 1 - dy;
+            *sy = dw - 1 - dx;
             return;
         case 6: /* vertical */
             *sx = dx;
             *sy = dh - 1 - dy;
             return;
-        case 7: /* upper-left / lower-right diagonal */
-            *sx = dh - 1 - dy;
-            *sy = dw - 1 - dx;
+        case 7: /* upper-left / lower-right diagonal (transpose) */
+            *sx = dy;
+            *sy = dx;
             return;
         default:
             *sx = dx;
             *sy = dy;
             return;
     }
+}
+
+static __device__ inline bool flip_swaps_axes(int flip)
+{
+    return flip == 1 || flip == 3 || flip == 5 || flip == 7;
 }
 
 __global__ void conv_rgba_kernel(const uint8_t *src, int src_pitch, int src_w, int src_h,
@@ -76,9 +83,11 @@ __global__ void conv_rgba_kernel(const uint8_t *src, int src_pitch, int src_w, i
     uint8_t *px = dst + (dst_t + y) * dst_pitch + (dst_l + x) * 4;
     int mx, my;
     map_flip(x, y, dst_cw, dst_ch, flip, &mx, &my);
+    const int vw = flip_swaps_axes(flip) ? dst_ch : dst_cw;
+    const int vh = flip_swaps_axes(flip) ? dst_cw : dst_ch;
     if (nearest) {
-        int sx = crop_l + (mx * crop_w) / (dst_cw > 0 ? dst_cw : 1);
-        int sy = crop_t + (my * crop_h) / (dst_ch > 0 ? dst_ch : 1);
+        int sx = crop_l + (mx * crop_w) / (vw > 0 ? vw : 1);
+        int sy = crop_t + (my * crop_h) / (vh > 0 ? vh : 1);
         if (sx < 0)
             sx = 0;
         if (sy < 0)
@@ -94,11 +103,9 @@ __global__ void conv_rgba_kernel(const uint8_t *src, int src_pitch, int src_w, i
         px[3] = s[3];
         return;
     }
-    float fx = (float)crop_l +
-               ((float)mx + 0.5f) * (float)crop_w / (float)(dst_cw > 0 ? dst_cw : 1) - 0.5f;
-    float fy = (float)crop_t +
-               ((float)my + 0.5f) * (float)crop_h / (float)(dst_ch > 0 ? dst_ch : 1) - 0.5f;
-    int x0 = (int)fx, y0 = (int)fy;
+    float fx = (float)crop_l + ((float)mx + 0.5f) * (float)crop_w / (float)(vw > 0 ? vw : 1) - 0.5f;
+    float fy = (float)crop_t + ((float)my + 0.5f) * (float)crop_h / (float)(vh > 0 ? vh : 1) - 0.5f;
+    int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
     float tx = fx - (float)x0, ty = fy - (float)y0;
     int x1 = x0 + 1, y1 = y0 + 1;
     if (x0 < 0)
@@ -306,15 +313,17 @@ __global__ void conv_nv12_to_rgb_kernel(const uint8_t *ypl, const uint8_t *uvpl,
     uint8_t *px = dst + (dst_t + y) * dst_pitch + (dst_l + x) * dst_bpp;
     int mx, my, sx, sy;
     map_flip(x, y, dst_cw, dst_ch, flip, &mx, &my);
+    const int vw = flip_swaps_axes(flip) ? dst_ch : dst_cw;
+    const int vh = flip_swaps_axes(flip) ? dst_cw : dst_ch;
     if (nearest) {
-        sx = crop_l + (mx * crop_w) / (dst_cw > 0 ? dst_cw : 1);
-        sy = crop_t + (my * crop_h) / (dst_ch > 0 ? dst_ch : 1);
+        sx = crop_l + (mx * crop_w) / (vw > 0 ? vw : 1);
+        sy = crop_t + (my * crop_h) / (vh > 0 ? vh : 1);
     }
     else {
-        float fx = (float)crop_l +
-                   ((float)mx + 0.5f) * (float)crop_w / (float)(dst_cw > 0 ? dst_cw : 1) - 0.5f;
-        float fy = (float)crop_t +
-                   ((float)my + 0.5f) * (float)crop_h / (float)(dst_ch > 0 ? dst_ch : 1) - 0.5f;
+        float fx =
+            (float)crop_l + ((float)mx + 0.5f) * (float)crop_w / (float)(vw > 0 ? vw : 1) - 0.5f;
+        float fy =
+            (float)crop_t + ((float)my + 0.5f) * (float)crop_h / (float)(vh > 0 ? vh : 1) - 0.5f;
         sx = (int)(fx + 0.5f);
         sy = (int)(fy + 0.5f);
     }
@@ -363,18 +372,20 @@ __global__ void conv_i420_to_rgba_kernel(const uint8_t *ypl, const uint8_t *upl,
     uint8_t *px = dst + (dst_t + y) * dst_pitch + (dst_l + x) * 4;
     int mx, my;
     map_flip(x, y, dst_cw, dst_ch, flip, &mx, &my);
+    const int vw = flip_swaps_axes(flip) ? dst_ch : dst_cw;
+    const int vh = flip_swaps_axes(flip) ? dst_cw : dst_ch;
     uint8_t r, g, b;
     if (nearest) {
-        int sx = crop_l + (mx * crop_w) / (dst_cw > 0 ? dst_cw : 1);
-        int sy = crop_t + (my * crop_h) / (dst_ch > 0 ? dst_ch : 1);
+        int sx = crop_l + (mx * crop_w) / (vw > 0 ? vw : 1);
+        int sy = crop_t + (my * crop_h) / (vh > 0 ? vh : 1);
         sample_i420(ypl, upl, vpl, ypitch, upitch, vpitch, src_w, src_h, sx, sy, &r, &g, &b);
     }
     else {
-        float fx = (float)crop_l +
-                   ((float)mx + 0.5f) * (float)crop_w / (float)(dst_cw > 0 ? dst_cw : 1) - 0.5f;
-        float fy = (float)crop_t +
-                   ((float)my + 0.5f) * (float)crop_h / (float)(dst_ch > 0 ? dst_ch : 1) - 0.5f;
-        int x0 = (int)fx, y0 = (int)fy;
+        float fx =
+            (float)crop_l + ((float)mx + 0.5f) * (float)crop_w / (float)(vw > 0 ? vw : 1) - 0.5f;
+        float fy =
+            (float)crop_t + ((float)my + 0.5f) * (float)crop_h / (float)(vh > 0 ? vh : 1) - 0.5f;
+        int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
         float tx = fx - (float)x0, ty = fy - (float)y0;
         uint8_t r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
         sample_i420(ypl, upl, vpl, ypitch, upitch, vpitch, src_w, src_h, x0, y0, &r00, &g00, &b00);
@@ -408,13 +419,15 @@ __global__ void conv_nv12_scale_kernel(const uint8_t *sypl, const uint8_t *suv, 
         return;
     int mx, my;
     map_flip(x, y, dst_w, dst_h, flip, &mx, &my);
-    int sx = crop_l + (mx * crop_w) / (dst_w > 0 ? dst_w : 1);
-    int sy = crop_t + (my * crop_h) / (dst_h > 0 ? dst_h : 1);
+    const int vw = flip_swaps_axes(flip) ? dst_h : dst_w;
+    const int vh = flip_swaps_axes(flip) ? dst_w : dst_h;
+    int sx = crop_l + (mx * crop_w) / (vw > 0 ? vw : 1);
+    int sy = crop_t + (my * crop_h) / (vh > 0 ? vh : 1);
     if (!nearest) {
-        float fx = (float)crop_l +
-                   ((float)mx + 0.5f) * (float)crop_w / (float)(dst_w > 0 ? dst_w : 1) - 0.5f;
-        float fy = (float)crop_t +
-                   ((float)my + 0.5f) * (float)crop_h / (float)(dst_h > 0 ? dst_h : 1) - 0.5f;
+        float fx =
+            (float)crop_l + ((float)mx + 0.5f) * (float)crop_w / (float)(vw > 0 ? vw : 1) - 0.5f;
+        float fy =
+            (float)crop_t + ((float)my + 0.5f) * (float)crop_h / (float)(vh > 0 ? vh : 1) - 0.5f;
         sx = (int)(fx + 0.5f);
         sy = (int)(fy + 0.5f);
     }
@@ -471,18 +484,20 @@ __global__ void conv_rgba_to_nv12_kernel(const uint8_t *src, int src_pitch, int 
     int dy = dst_t + y;
     int mx, my;
     map_flip(x, y, dst_cw, dst_ch, flip, &mx, &my);
+    const int vw = flip_swaps_axes(flip) ? dst_ch : dst_cw;
+    const int vh = flip_swaps_axes(flip) ? dst_cw : dst_ch;
     uint8_t r, g, b;
     if (nearest) {
-        int sx = crop_l + (mx * crop_w) / (dst_cw > 0 ? dst_cw : 1);
-        int sy = crop_t + (my * crop_h) / (dst_ch > 0 ? dst_ch : 1);
+        int sx = crop_l + (mx * crop_w) / (vw > 0 ? vw : 1);
+        int sy = crop_t + (my * crop_h) / (vh > 0 ? vh : 1);
         sample_rgba(src, src_pitch, src_w, src_h, sx, sy, &r, &g, &b);
     }
     else {
-        float fx = (float)crop_l +
-                   ((float)mx + 0.5f) * (float)crop_w / (float)(dst_cw > 0 ? dst_cw : 1) - 0.5f;
-        float fy = (float)crop_t +
-                   ((float)my + 0.5f) * (float)crop_h / (float)(dst_ch > 0 ? dst_ch : 1) - 0.5f;
-        int x0 = (int)fx, y0 = (int)fy;
+        float fx =
+            (float)crop_l + ((float)mx + 0.5f) * (float)crop_w / (float)(vw > 0 ? vw : 1) - 0.5f;
+        float fy =
+            (float)crop_t + ((float)my + 0.5f) * (float)crop_h / (float)(vh > 0 ? vh : 1) - 0.5f;
+        int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
         float tx = fx - (float)x0, ty = fy - (float)y0;
         uint8_t r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
         sample_rgba(src, src_pitch, src_w, src_h, x0, y0, &r00, &g00, &b00);
@@ -519,18 +534,20 @@ __global__ void conv_rgba_to_i420_kernel(const uint8_t *src, int src_pitch, int 
     int dy = dst_t + y;
     int mx, my;
     map_flip(x, y, dst_cw, dst_ch, flip, &mx, &my);
+    const int vw = flip_swaps_axes(flip) ? dst_ch : dst_cw;
+    const int vh = flip_swaps_axes(flip) ? dst_cw : dst_ch;
     uint8_t r, g, b;
     if (nearest) {
-        int sx = crop_l + (mx * crop_w) / (dst_cw > 0 ? dst_cw : 1);
-        int sy = crop_t + (my * crop_h) / (dst_ch > 0 ? dst_ch : 1);
+        int sx = crop_l + (mx * crop_w) / (vw > 0 ? vw : 1);
+        int sy = crop_t + (my * crop_h) / (vh > 0 ? vh : 1);
         sample_rgba(src, src_pitch, src_w, src_h, sx, sy, &r, &g, &b);
     }
     else {
-        float fx = (float)crop_l +
-                   ((float)mx + 0.5f) * (float)crop_w / (float)(dst_cw > 0 ? dst_cw : 1) - 0.5f;
-        float fy = (float)crop_t +
-                   ((float)my + 0.5f) * (float)crop_h / (float)(dst_ch > 0 ? dst_ch : 1) - 0.5f;
-        int x0 = (int)fx, y0 = (int)fy;
+        float fx =
+            (float)crop_l + ((float)mx + 0.5f) * (float)crop_w / (float)(vw > 0 ? vw : 1) - 0.5f;
+        float fy =
+            (float)crop_t + ((float)my + 0.5f) * (float)crop_h / (float)(vh > 0 ? vh : 1) - 0.5f;
+        int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
         float tx = fx - (float)x0, ty = fy - (float)y0;
         uint8_t r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
         sample_rgba(src, src_pitch, src_w, src_h, x0, y0, &r00, &g00, &b00);
@@ -559,13 +576,15 @@ static __device__ void map_src_xy(int x, int y, int dst_cw, int dst_ch, int crop
 {
     int mx, my;
     map_flip(x, y, dst_cw, dst_ch, flip, &mx, &my);
-    int ssx = crop_l + (mx * crop_w) / (dst_cw > 0 ? dst_cw : 1);
-    int ssy = crop_t + (my * crop_h) / (dst_ch > 0 ? dst_ch : 1);
+    const int vw = flip_swaps_axes(flip) ? dst_ch : dst_cw;
+    const int vh = flip_swaps_axes(flip) ? dst_cw : dst_ch;
+    int ssx = crop_l + (mx * crop_w) / (vw > 0 ? vw : 1);
+    int ssy = crop_t + (my * crop_h) / (vh > 0 ? vh : 1);
     if (!nearest) {
-        float fx = (float)crop_l +
-                   ((float)mx + 0.5f) * (float)crop_w / (float)(dst_cw > 0 ? dst_cw : 1) - 0.5f;
-        float fy = (float)crop_t +
-                   ((float)my + 0.5f) * (float)crop_h / (float)(dst_ch > 0 ? dst_ch : 1) - 0.5f;
+        float fx =
+            (float)crop_l + ((float)mx + 0.5f) * (float)crop_w / (float)(vw > 0 ? vw : 1) - 0.5f;
+        float fy =
+            (float)crop_t + ((float)my + 0.5f) * (float)crop_h / (float)(vh > 0 ? vh : 1) - 0.5f;
         ssx = (int)(fx + 0.5f);
         ssy = (int)(fy + 0.5f);
     }
@@ -701,18 +720,20 @@ __global__ void conv_uyvy_to_rgba_kernel(const uint8_t *src, int src_pitch, int 
     uint8_t *px = dst + (dst_t + y) * dst_pitch + (dst_l + x) * 4;
     int mx, my;
     map_flip(x, y, dst_cw, dst_ch, flip, &mx, &my);
+    const int vw = flip_swaps_axes(flip) ? dst_ch : dst_cw;
+    const int vh = flip_swaps_axes(flip) ? dst_cw : dst_ch;
     uint8_t r, g, b;
     if (nearest) {
-        int sx = crop_l + (mx * crop_w) / (dst_cw > 0 ? dst_cw : 1);
-        int sy = crop_t + (my * crop_h) / (dst_ch > 0 ? dst_ch : 1);
+        int sx = crop_l + (mx * crop_w) / (vw > 0 ? vw : 1);
+        int sy = crop_t + (my * crop_h) / (vh > 0 ? vh : 1);
         sample_uyvy(src, src_pitch, src_w, src_h, sx, sy, &r, &g, &b);
     }
     else {
-        float fx = (float)crop_l +
-                   ((float)mx + 0.5f) * (float)crop_w / (float)(dst_cw > 0 ? dst_cw : 1) - 0.5f;
-        float fy = (float)crop_t +
-                   ((float)my + 0.5f) * (float)crop_h / (float)(dst_ch > 0 ? dst_ch : 1) - 0.5f;
-        int x0 = (int)fx, y0 = (int)fy;
+        float fx =
+            (float)crop_l + ((float)mx + 0.5f) * (float)crop_w / (float)(vw > 0 ? vw : 1) - 0.5f;
+        float fy =
+            (float)crop_t + ((float)my + 0.5f) * (float)crop_h / (float)(vh > 0 ? vh : 1) - 0.5f;
+        int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
         float tx = fx - (float)x0, ty = fy - (float)y0;
         uint8_t r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
         sample_uyvy(src, src_pitch, src_w, src_h, x0, y0, &r00, &g00, &b00);
@@ -745,18 +766,20 @@ __global__ void conv_uyvy_to_nv12_kernel(const uint8_t *src, int src_pitch, int 
     int dy = dst_t + y;
     int mx, my;
     map_flip(x, y, dst_cw, dst_ch, flip, &mx, &my);
+    const int vw = flip_swaps_axes(flip) ? dst_ch : dst_cw;
+    const int vh = flip_swaps_axes(flip) ? dst_cw : dst_ch;
     uint8_t r, g, b;
     if (nearest) {
-        int sx = crop_l + (mx * crop_w) / (dst_cw > 0 ? dst_cw : 1);
-        int sy = crop_t + (my * crop_h) / (dst_ch > 0 ? dst_ch : 1);
+        int sx = crop_l + (mx * crop_w) / (vw > 0 ? vw : 1);
+        int sy = crop_t + (my * crop_h) / (vh > 0 ? vh : 1);
         sample_uyvy(src, src_pitch, src_w, src_h, sx, sy, &r, &g, &b);
     }
     else {
-        float fx = (float)crop_l +
-                   ((float)mx + 0.5f) * (float)crop_w / (float)(dst_cw > 0 ? dst_cw : 1) - 0.5f;
-        float fy = (float)crop_t +
-                   ((float)my + 0.5f) * (float)crop_h / (float)(dst_ch > 0 ? dst_ch : 1) - 0.5f;
-        int x0 = (int)fx, y0 = (int)fy;
+        float fx =
+            (float)crop_l + ((float)mx + 0.5f) * (float)crop_w / (float)(vw > 0 ? vw : 1) - 0.5f;
+        float fy =
+            (float)crop_t + ((float)my + 0.5f) * (float)crop_h / (float)(vh > 0 ? vh : 1) - 0.5f;
+        int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
         float tx = fx - (float)x0, ty = fy - (float)y0;
         uint8_t r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
         sample_uyvy(src, src_pitch, src_w, src_h, x0, y0, &r00, &g00, &b00);
@@ -792,18 +815,20 @@ __global__ void conv_rgba_to_uyvy_kernel(const uint8_t *src, int src_pitch, int 
     int dy = dst_t + y;
     int mx, my;
     map_flip(x, y, dst_cw, dst_ch, flip, &mx, &my);
+    const int vw = flip_swaps_axes(flip) ? dst_ch : dst_cw;
+    const int vh = flip_swaps_axes(flip) ? dst_cw : dst_ch;
     uint8_t r, g, b;
     if (nearest) {
-        int sx = crop_l + (mx * crop_w) / (dst_cw > 0 ? dst_cw : 1);
-        int sy = crop_t + (my * crop_h) / (dst_ch > 0 ? dst_ch : 1);
+        int sx = crop_l + (mx * crop_w) / (vw > 0 ? vw : 1);
+        int sy = crop_t + (my * crop_h) / (vh > 0 ? vh : 1);
         sample_rgba(src, src_pitch, src_w, src_h, sx, sy, &r, &g, &b);
     }
     else {
-        float fx = (float)crop_l +
-                   ((float)mx + 0.5f) * (float)crop_w / (float)(dst_cw > 0 ? dst_cw : 1) - 0.5f;
-        float fy = (float)crop_t +
-                   ((float)my + 0.5f) * (float)crop_h / (float)(dst_ch > 0 ? dst_ch : 1) - 0.5f;
-        int x0 = (int)fx, y0 = (int)fy;
+        float fx =
+            (float)crop_l + ((float)mx + 0.5f) * (float)crop_w / (float)(vw > 0 ? vw : 1) - 0.5f;
+        float fy =
+            (float)crop_t + ((float)my + 0.5f) * (float)crop_h / (float)(vh > 0 ? vh : 1) - 0.5f;
+        int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
         float tx = fx - (float)x0, ty = fy - (float)y0;
         uint8_t r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
         sample_rgba(src, src_pitch, src_w, src_h, x0, y0, &r00, &g00, &b00);
@@ -836,18 +861,20 @@ __global__ void conv_nv12_to_uyvy_kernel(const uint8_t *ypl, const uint8_t *uvpl
     int dy = dst_t + y;
     int mx, my;
     map_flip(x, y, dst_cw, dst_ch, flip, &mx, &my);
+    const int vw = flip_swaps_axes(flip) ? dst_ch : dst_cw;
+    const int vh = flip_swaps_axes(flip) ? dst_cw : dst_ch;
     uint8_t r, g, b;
     if (nearest) {
-        int sx = crop_l + (mx * crop_w) / (dst_cw > 0 ? dst_cw : 1);
-        int sy = crop_t + (my * crop_h) / (dst_ch > 0 ? dst_ch : 1);
+        int sx = crop_l + (mx * crop_w) / (vw > 0 ? vw : 1);
+        int sy = crop_t + (my * crop_h) / (vh > 0 ? vh : 1);
         sample_nv12(ypl, uvpl, ypitch, uvpitch, src_w, src_h, sx, sy, &r, &g, &b);
     }
     else {
-        float fx = (float)crop_l +
-                   ((float)mx + 0.5f) * (float)crop_w / (float)(dst_cw > 0 ? dst_cw : 1) - 0.5f;
-        float fy = (float)crop_t +
-                   ((float)my + 0.5f) * (float)crop_h / (float)(dst_ch > 0 ? dst_ch : 1) - 0.5f;
-        int x0 = (int)fx, y0 = (int)fy;
+        float fx =
+            (float)crop_l + ((float)mx + 0.5f) * (float)crop_w / (float)(vw > 0 ? vw : 1) - 0.5f;
+        float fy =
+            (float)crop_t + ((float)my + 0.5f) * (float)crop_h / (float)(vh > 0 ? vh : 1) - 0.5f;
+        int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
         float tx = fx - (float)x0, ty = fy - (float)y0;
         uint8_t r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
         sample_nv12(ypl, uvpl, ypitch, uvpitch, src_w, src_h, x0, y0, &r00, &g00, &b00);
@@ -979,18 +1006,20 @@ __global__ void conv_packed_kernel(const uint8_t *src, int src_pitch, int src_bp
         return;
     int mx, my;
     map_flip(x, y, dst_cw, dst_ch, flip, &mx, &my);
+    const int vw = flip_swaps_axes(flip) ? dst_ch : dst_cw;
+    const int vh = flip_swaps_axes(flip) ? dst_cw : dst_ch;
     uint8_t r, g, b, a;
     if (nearest) {
-        int sx = crop_l + (mx * crop_w) / (dst_cw > 0 ? dst_cw : 1);
-        int sy = crop_t + (my * crop_h) / (dst_ch > 0 ? dst_ch : 1);
+        int sx = crop_l + (mx * crop_w) / (vw > 0 ? vw : 1);
+        int sy = crop_t + (my * crop_h) / (vh > 0 ? vh : 1);
         sample_packed(src, src_pitch, src_bpp, src_kind, src_w, src_h, sx, sy, &r, &g, &b, &a);
     }
     else {
-        float fx = (float)crop_l +
-                   ((float)mx + 0.5f) * (float)crop_w / (float)(dst_cw > 0 ? dst_cw : 1) - 0.5f;
-        float fy = (float)crop_t +
-                   ((float)my + 0.5f) * (float)crop_h / (float)(dst_ch > 0 ? dst_ch : 1) - 0.5f;
-        int x0 = (int)fx, y0 = (int)fy;
+        float fx =
+            (float)crop_l + ((float)mx + 0.5f) * (float)crop_w / (float)(vw > 0 ? vw : 1) - 0.5f;
+        float fy =
+            (float)crop_t + ((float)my + 0.5f) * (float)crop_h / (float)(vh > 0 ? vh : 1) - 0.5f;
+        int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
         float tx = fx - (float)x0, ty = fy - (float)y0;
         uint8_t r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11, ign;
         sample_packed(src, src_pitch, src_bpp, src_kind, src_w, src_h, x0, y0, &r00, &g00, &b00,
