@@ -16,10 +16,9 @@
 #include <string>
 #include <vector>
 
+/* path is the config file find_group() just loaded: never NULL or empty. */
 static std::string dirname_of(const char *path)
 {
-    if (!path || !path[0])
-        return ".";
     const char *slash = strrchr(path, '/');
     if (!slash)
         return ".";

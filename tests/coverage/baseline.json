@@ -67,7 +67,7 @@
   "src/libs/surface": 59.91,
   "src/libs/surftransform": 73.96,
   "src/libs/tracker": 84.28,
-  "src/libs/yml_parser": 73.15,
+  "src/libs/yml_parser": 100.0,
   "src/service-maker": 84.66
  }
 }
