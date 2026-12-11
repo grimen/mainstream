@@ -139,6 +139,17 @@ typedef struct NvInferCfg {
     NvInferClassAttrs class_attrs[NVINFER_CFG_MAX_CLASS_IDS];
     gchar **labels;
     guint n_labels;
+    /* labels[label_rows[i]] starts line i of the labels file; a classifier's
+     * output layer i takes its class labels from line i (DS parseLabelsFile). */
+    guint *label_rows;
+    guint n_label_rows;
+    /* raw-output-generated-callback / -userdata (gstnvdsinfer.h). Not config
+     * keys: a config reload keeps them. */
+    gpointer raw_output_cb;
+    gpointer raw_output_cb_ud;
+    /* Set by nvinferaudio, whose [class-attrs-*] threshold is its classifier
+     * threshold rather than the deprecated pre-cluster-threshold alias. */
+    gboolean class_threshold_is_classifier;
 } NvInferCfg;
 
 void nvinfer_cfg_init(NvInferCfg *cfg);

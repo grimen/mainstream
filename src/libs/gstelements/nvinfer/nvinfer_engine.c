@@ -124,6 +124,7 @@ struct NvInferEngine {
     FILE *overwrite_input_file;
     FILE *overwrite_output_files[NVINFER_CFG_MAX_OUTPUT_NAMES];
     guint64 file_write_batch_num;
+    GstBuffer *cur_inbuf; /* input buffer of the inference in progress */
 };
 
 gboolean nvinfer_engine_tensor_file_io(const void *tensor, size_t bytes, gboolean device,
@@ -656,15 +657,61 @@ static gboolean raw_output_layer(NvInferEngine *e, const ProviderTensor *tensor,
     return ok;
 }
 
-static gboolean raw_output_batch(NvInferEngine *e, const ProviderTensor *outputs, int32_t count)
+static const void *host_out_raw(const ProviderTensor *tensor, size_t *bytes, void **hold);
+
+typedef void (*RawOutputCallback)(GstBuffer *buf, NvDsInferNetworkInfo *network_info,
+                                  NvDsInferLayerInfo *layers_info, guint num_layers,
+                                  guint batch_size, gpointer user_data);
+
+/* gstnvinfer.cpp calls raw-output-generated-callback after each inferred
+ * batch with the input buffer, the network info, every output layer in host
+ * memory and the batch size. This path infers one frame or object at a time,
+ * so the batch size is 1 and each layer's dims are per sample. */
+static gboolean raw_output_callback(NvInferEngine *e, const ProviderTensor *outputs, int32_t count,
+                                    int C, int H, int W)
 {
-    if (!e->cfg.raw_output_file_write)
-        return TRUE;
+    NvDsInferLayerInfo *layers = g_new0(NvDsInferLayerInfo, (guint)MAX(count, 1));
+    void **holds = g_new0(void *, (guint)MAX(count, 1));
+    gboolean ok = TRUE;
+    for (int32_t i = 0; i < count && ok; i++) {
+        const ProviderTensor *t = &outputs[i];
+        size_t bytes = 0;
+        NvDsInferLayerInfo *layer = &layers[i];
+        layer->dataType = (NvDsInferDataType)t->data_type;
+        layer->bindingIndex = i;
+        layer->layerName = t->name;
+        layer->buffer = (void *)host_out_raw(t, &bytes, &holds[i]);
+        size_t item = tensor_data_type_size(t->data_type);
+        ok = layer->buffer && item && t->shape && t->shape_len > 0;
+        int32_t first = t->shape_len > 1 ? 1 : 0;
+        for (int32_t d = first; ok && d < t->shape_len && d - first < NVDSINFER_MAX_DIMS; d++)
+            layer->inferDims.d[layer->inferDims.numDims++] = (unsigned int)t->shape[d];
+        if (ok)
+            layer->inferDims.numElements = (unsigned int)(bytes / item);
+    }
+    if (ok) {
+        NvDsInferNetworkInfo net = {
+            .width = (unsigned)W, .height = (unsigned)H, .channels = (unsigned)C};
+        ((RawOutputCallback)e->cfg.raw_output_cb)(e->cur_inbuf, &net, layers, (guint)count, 1,
+                                                  e->cfg.raw_output_cb_ud);
+    }
     for (int32_t i = 0; i < count; i++)
-        if (!raw_output_layer(e, &outputs[i], output_bytes(&outputs[i])))
-            return FALSE;
-    e->file_write_batch_num++;
-    return TRUE;
+        g_free(holds[i]);
+    g_free(holds);
+    g_free(layers);
+    return ok;
+}
+
+static gboolean raw_output_batch(NvInferEngine *e, const ProviderTensor *outputs, int32_t count,
+                                 int C, int H, int W)
+{
+    if (e->cfg.raw_output_file_write) {
+        for (int32_t i = 0; i < count; i++)
+            if (!raw_output_layer(e, &outputs[i], output_bytes(&outputs[i])))
+                return FALSE;
+        e->file_write_batch_num++;
+    }
+    return !e->cfg.raw_output_cb || raw_output_callback(e, outputs, count, C, H, W);
 }
 
 static gboolean input_tensor_io(NvInferEngine *e, float *tensor, gboolean device, size_t bytes)
@@ -849,6 +896,14 @@ void nvinfer_engine_bind_sequence(NvInferEngine *e, int sequence)
     if (!e)
         return;
     e->bound_seq = sequence > 0 ? sequence : 0;
+}
+
+void nvinfer_engine_set_raw_output_callback(NvInferEngine *e, gpointer callback, gpointer user_data)
+{
+    if (!e)
+        return;
+    e->cfg.raw_output_cb = callback;
+    e->cfg.raw_output_cb_ud = user_data;
 }
 
 void nvinfer_engine_bind_classifier_roi(NvInferEngine *e, void *roi)
@@ -1077,6 +1132,40 @@ static void sample_rgb_bilinear(const GstVideoFrame *f, float fx, float fy, guin
     *b = (guint8)bf;
 }
 
+/* model-color-format=2: DS converts the frame to NVBUF_COLOR_FORMAT_GRAY8
+ * (gstnvinfer.cpp) and normalizes that one channel. For NV12 the gray
+ * value is the luma plane itself; RGB input is reduced to BT.601 luma. */
+static guint8 rgb_luma(guint8 r, guint8 g, guint8 b)
+{
+    return (guint8)((77 * (int)r + 150 * (int)g + 29 * (int)b + 128) >> 8);
+}
+
+static guint8 sample_gray(const GstVideoFrame *f, int x, int y)
+{
+    guint8 r, g, b;
+    if (GST_VIDEO_FRAME_FORMAT(f) == GST_VIDEO_FORMAT_NV12) {
+        x = clampi(x, 0, (int)GST_VIDEO_FRAME_WIDTH(f) - 1);
+        y = clampi(y, 0, (int)GST_VIDEO_FRAME_HEIGHT(f) - 1);
+        const guint8 *yp = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+        return yp[y * (int)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0) + x];
+    }
+    sample_rgb(f, x, y, &r, &g, &b);
+    return rgb_luma(r, g, b);
+}
+
+static guint8 sample_gray_bilinear(const GstVideoFrame *f, float fx, float fy)
+{
+    int x0 = (int)floorf(fx);
+    int y0 = (int)floorf(fy);
+    float tx = fx - (float)x0;
+    float ty = fy - (float)y0;
+    float v = (1.f - tx) * (1.f - ty) * (float)sample_gray(f, x0, y0) +
+              tx * (1.f - ty) * (float)sample_gray(f, x0 + 1, y0) +
+              (1.f - tx) * ty * (float)sample_gray(f, x0, y0 + 1) +
+              tx * ty * (float)sample_gray(f, x0 + 1, y0 + 1);
+    return (guint8)v;
+}
+
 static float *floats_from_rgba_surface(const NvInferEngine *e, NvBufSurface *s, uint32_t idx, int C,
                                        int H, int W)
 {
@@ -1113,7 +1202,7 @@ static float *floats_from_rgba_surface(const NvInferEngine *e, NvBufSurface *s, 
                 ch[2] = (float)px[2];
             }
             if (C == 1)
-                dst[y * W + x] = (((ch[0] + ch[1] + ch[2]) / 3.f) - off[0]) * scale;
+                dst[y * W + x] = ((float)rgb_luma(px[0], px[1], px[2]) - off[0]) * scale;
             else if (e->cfg.network_input_order == 1) {
                 for (int c = 0; c < C && c < 3; c++)
                     dst[(y * W + x) * C + c] = (ch[c] - off[c]) * scale;
@@ -1169,7 +1258,9 @@ static float *try_roi_gather(const NvInferEngine *e, const GstVideoFrame *f, int
     box.top = (uint32_t)roi_y;
     box.width = (uint32_t)roi_w;
     box.height = (uint32_t)roi_h;
-    if (nvds_roi_gather(src, 0, &box, 1, dst, 1) != 0) {
+    /* scaling-filter picks the interpolation here as on every other scaling
+     * path (1 bilinear, otherwise nearest). */
+    if (nvds_roi_gather(src, 0, &box, 1, dst, e->cfg.scaling_filter == 1) != 0) {
         NvBufSurfaceDestroy(src);
         NvBufSurfaceDestroy(dst);
         return NULL;
@@ -1487,6 +1578,18 @@ static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int ro
                 sy = src_h > 0 ? y * src_h / H : 0;
             }
             guint8 r, g, b;
+            if (C == 1) {
+                guint8 v;
+                if (!e->cfg.maintain_aspect && e->cfg.scaling_filter == 1) {
+                    float fx = W > 0 ? ((float)x + 0.5f) * (float)src_w / (float)W - 0.5f : 0.f;
+                    float fy = H > 0 ? ((float)y + 0.5f) * (float)src_h / (float)H - 0.5f : 0.f;
+                    v = sample_gray_bilinear(f, (float)roi_x + fx, (float)roi_y + fy);
+                }
+                else
+                    v = sample_gray(f, roi_x + sx, roi_y + sy);
+                dst[y * W + x] = ((float)v - off[0]) * scale;
+                continue;
+            }
             if (!e->cfg.maintain_aspect && e->cfg.scaling_filter == 1) {
                 float fx = W > 0 ? ((float)x + 0.5f) * (float)src_w / (float)W - 0.5f : 0.f;
                 float fy = H > 0 ? ((float)y + 0.5f) * (float)src_h / (float)H - 0.5f : 0.f;
@@ -1505,10 +1608,7 @@ static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int ro
                 ch[1] = (float)g;
                 ch[2] = (float)b;
             }
-            if (C == 1) {
-                dst[y * W + x] = (((ch[0] + ch[1] + ch[2]) / 3.f) - off[0]) * scale;
-            }
-            else if (e->cfg.network_input_order == 1) {
+            if (e->cfg.network_input_order == 1) {
                 /* NHWC */
                 for (int c = 0; c < C && c < 3; c++)
                     dst[(y * W + x) * C + c] = (ch[c] - off[c]) * scale;
@@ -1608,16 +1708,8 @@ static NvDsObjectMeta *attach_det(NvInferEngine *e, NvDsFrameMeta *frame, NvDsBa
         d.width = fmaxf(right - d.left, 0.f);
         d.height = fmaxf(bottom - d.top, 0.f);
     }
-    else if (e->active_parent && e->cfg.clip_object_outside_roi) {
-        float right = fminf(d.left + d.width, e->active_parent->rect_params.left +
-                                                  e->active_parent->rect_params.width);
-        float bottom = fminf(d.top + d.height, e->active_parent->rect_params.top +
-                                                   e->active_parent->rect_params.height);
-        d.left = fmaxf(d.left, e->active_parent->rect_params.left);
-        d.top = fmaxf(d.top, e->active_parent->rect_params.top);
-        d.width = right - d.left;
-        d.height = bottom - d.top;
-    }
+    /* A secondary detector's boxes are only offset by the parent's position;
+     * DS does not clip them to the parent rectangle. */
     if (e->cfg.crop_objects_to_roi_boundary && frame_w > 0 && frame_h > 0) {
         float right = fminf(d.left + d.width, frame_w);
         float bottom = fminf(d.top + d.height, roi_bottom);
@@ -2065,60 +2157,178 @@ static void parse_custom(NvInferEngine *e, const ProviderTensor *outs, int32_t n
     g_free(layers);
 }
 
-static void attach_classifier_to_obj(NvInferEngine *e, NvDsObjectMeta *obj, NvDsBatchMeta *batch,
-                                     const float *out, size_t n);
+typedef struct {
+    guint layer;       /* output layer index: NvDsLabelInfo.label_id */
+    guint value;       /* best class in that layer */
+    guint num_classes; /* classes in that layer */
+    float prob;
+} ClassifierAttr;
 
-static void parse_classifier(NvInferEngine *e, const float *out, size_t n, NvDsFrameMeta *frame,
-                             NvDsBatchMeta *batch, int frame_w, int frame_h)
+/* DS ClassifyPostprocessor::parseAttributesFromSoftmaxLayers: every output
+ * layer is one attribute. Its value is the class with the highest
+ * probability that is greater than classifier-threshold; the running
+ * maximum starts at 0, so a probability must also be greater than 0. A
+ * layer with no such class adds no attribute. attrs has room for n_out. */
+static guint classifier_attributes(const NvInferEngine *e, const ProviderTensor *outs,
+                                   int32_t n_out, ClassifierAttr *attrs)
 {
-    int best = 0;
-    float bests = -1e30f;
-    if (n == 0)
-        return;
-    for (size_t i = 0; i < n; i++) {
-        if (out[i] > bests) {
-            bests = out[i];
-            best = (int)i;
+    guint found = 0;
+    for (int32_t l = 0; l < n_out; l++) {
+        void *hold = NULL;
+        size_t n = 0;
+        const float *p = nvinfer_host_output_floats(&outs[l], &n, &hold);
+        float max_prob = 0.f;
+        gboolean have = FALSE;
+        guint best = 0;
+        for (size_t c = 0; p && c < n; c++) {
+            if (p[c] > e->cfg.classifier_threshold && p[c] > max_prob) {
+                max_prob = p[c];
+                best = (guint)c;
+                have = TRUE;
+            }
         }
+        g_free(hold);
+        if (have)
+            attrs[found++] = (ClassifierAttr){
+                .layer = (guint)l, .value = best, .num_classes = (guint)n, .prob = max_prob};
     }
-    /* DS parseAttributesFromSoftmaxLayers: a label needs a probability
-     * greater than classifier-threshold; without one nothing is attached. */
-    if (e->cfg.classifier_threshold > 0.f && !(bests > e->cfg.classifier_threshold))
-        return;
-    Det d = {.cls = best,
-             .conf = bests,
-             .left = 0,
-             .top = 0,
-             .width = (float)frame_w,
-             .height = (float)frame_h};
-    NvDsObjectMeta *obj = attach_det(e, frame, batch, &d);
-    if (!e->classifier_roi) {
-        /* DS attach_metadata_classifier: the full-frame object carries the
-         * classifier meta. */
-        attach_classifier_to_obj(e, obj, batch, out, n);
-        return;
+    return found;
+}
+
+/* DS labels: line l of the labels file holds layer l's classes
+ * (parseLabelsFile splits each line at ';'). A single-layer classifier
+ * also accepts one label per line. Without a label the class index is the
+ * label, so the object still shows its result. */
+static void classifier_label(const NvInferCfg *cfg, guint layer, guint value, guint n_layers,
+                             gchar out[MAX_LABEL_SIZE])
+{
+    const gchar *label = NULL;
+    if (layer < cfg->n_label_rows) {
+        guint start = cfg->label_rows[layer];
+        guint end = layer + 1 < cfg->n_label_rows ? cfg->label_rows[layer + 1] : cfg->n_labels;
+        if (value < end - start)
+            label = cfg->labels[start + value];
     }
+    if (!label && n_layers == 1 && value < cfg->n_labels)
+        label = cfg->labels[value];
+    if (label)
+        g_strlcpy(out, label, MAX_LABEL_SIZE);
+    else
+        g_snprintf(out, MAX_LABEL_SIZE, "%u", value);
+}
+
+/* Returns a classifier meta and its labels, not yet attached, to their
+ * pools. */
+static void classifier_meta_give_back(NvDsBatchMeta *batch, NvDsClassifierMeta *cm)
+{
+    nvds_clear_label_info_meta_list(cm, cm->label_info_list);
+    cm->num_labels = 0;
+    g_list_free(nvds_clear_meta_list(batch, g_list_prepend(NULL, cm), batch->classifier_meta_pool));
+}
+
+/* nvdsmeta.h does not promise that a pool acquire succeeds: on an empty
+ * pool everything acquired here goes back and NULL is returned. */
+static NvDsClassifierMeta *classifier_meta(NvInferEngine *e, NvDsBatchMeta *batch,
+                                           const ClassifierAttr *attrs, guint n_attrs,
+                                           guint n_layers)
+{
     NvDsClassifierMeta *cm = nvds_acquire_classifier_meta_from_pool(batch);
-    NvDsLabelInfo *li;
     if (!cm)
-        return;
+        return NULL;
     cm->unique_component_id = (gint)e->cfg.unique_id;
     if (e->cfg.classifier_type[0])
         cm->classifier_type = g_intern_string(e->cfg.classifier_type);
-    li = nvds_acquire_label_info_meta_from_pool(batch);
-    if (!li)
+    for (guint i = 0; i < n_attrs; i++) {
+        NvDsLabelInfo *li = nvds_acquire_label_info_meta_from_pool(batch);
+        if (!li) {
+            classifier_meta_give_back(batch, cm);
+            return NULL;
+        }
+        li->num_classes = attrs[i].num_classes;
+        li->label_id = attrs[i].layer;
+        li->result_class_id = attrs[i].value;
+        li->result_prob = attrs[i].prob;
+        li->pResult_label = NULL;
+        classifier_label(&e->cfg, attrs[i].layer, attrs[i].value, n_layers, li->result_label);
+        nvds_add_label_info_meta_to_classifier(cm, li);
+    }
+    return cm;
+}
+
+/* Labels the object with the classifier meta. The labels, space separated,
+ * become the object's text (patches/classifier-display-text.md). */
+static void classifier_meta_to_obj(NvDsObjectMeta *obj, NvDsClassifierMeta *cm)
+{
+    GString *text = g_string_new(NULL);
+    nvds_add_classifier_meta_to_object(obj, cm);
+    for (GList *l = cm->label_info_list; l; l = l->next) {
+        const NvDsLabelInfo *li = l->data;
+        if (text->len)
+            g_string_append_c(text, ' ');
+        g_string_append(text, li->result_label);
+    }
+    if (cm->label_info_list)
+        g_strlcpy(obj->obj_label, ((NvDsLabelInfo *)cm->label_info_list->data)->result_label,
+                  MAX_LABEL_SIZE);
+    g_free(obj->text_params.display_text);
+    obj->text_params.display_text = g_string_free(text, FALSE);
+}
+
+/* Secondary classifier on one object. */
+static void attach_classifier_to_obj(NvInferEngine *e, NvDsObjectMeta *obj, NvDsBatchMeta *batch,
+                                     const ProviderTensor *outs, int32_t n_out)
+{
+    ClassifierAttr *attrs = g_new0(ClassifierAttr, (guint)n_out);
+    guint n = classifier_attributes(e, outs, n_out, attrs);
+    NvDsClassifierMeta *cm = n ? classifier_meta(e, batch, attrs, n, (guint)n_out) : NULL;
+    if (cm)
+        classifier_meta_to_obj(obj, cm);
+    g_free(attrs);
+}
+
+/* Primary classifier. DS attach_metadata_classifier: with no attribute
+ * nothing is attached. On a full frame a new object covering the frame
+ * carries the result; it is not a detection, so its class_id is -1 and no
+ * detection filter applies. With an nvdspreprocess ROI the result goes to
+ * the ROI meta and no object is made. */
+static void parse_classifier(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out,
+                             NvDsFrameMeta *frame, NvDsBatchMeta *batch, int frame_w, int frame_h)
+{
+    ClassifierAttr *attrs = g_new0(ClassifierAttr, (guint)n_out);
+    guint n = classifier_attributes(e, outs, n_out, attrs);
+    NvDsClassifierMeta *cm = n ? classifier_meta(e, batch, attrs, n, (guint)n_out) : NULL;
+    g_free(attrs);
+    if (!cm)
         return;
-    li->num_classes = (guint)n;
-    li->result_class_id = (guint)best;
-    li->result_prob = bests;
-    li->label_id = 0;
-    li->pResult_label = NULL;
-    if ((guint)best < e->cfg.n_labels && e->cfg.labels[best])
-        g_strlcpy(li->result_label, e->cfg.labels[best], MAX_LABEL_SIZE);
-    else
-        g_snprintf(li->result_label, MAX_LABEL_SIZE, "%d", best);
-    nvds_add_label_info_meta_to_classifier(cm, li);
-    nvds_add_classifier_meta_to_roi(e->classifier_roi, cm);
+    if (e->classifier_roi) {
+        nvds_add_classifier_meta_to_roi(e->classifier_roi, cm);
+        return;
+    }
+    NvDsObjectMeta *obj = nvds_acquire_obj_meta_from_pool(batch);
+    if (!obj) {
+        classifier_meta_give_back(batch, cm);
+        return;
+    }
+    obj->unique_component_id = (gint)e->cfg.unique_id;
+    obj->object_id = UNTRACKED_OBJECT_ID;
+    obj->class_id = -1;
+    obj->rect_params.left = 0;
+    obj->rect_params.top = 0;
+    obj->rect_params.width = (float)frame_w;
+    obj->rect_params.height = (float)frame_h;
+    obj->rect_params.has_bg_color = 0;
+    obj->rect_params.bg_color = (NvOSD_ColorParams){1, 1, 0, 0.4};
+    obj->rect_params.border_width = 6;
+    obj->rect_params.border_color = (NvOSD_ColorParams){1, 0, 0, 1};
+    obj->text_params.x_offset = 0;
+    obj->text_params.y_offset = 0;
+    obj->text_params.set_bg_clr = 1;
+    obj->text_params.text_bg_clr = (NvOSD_ColorParams){0, 0, 0, 1};
+    obj->text_params.font_params.font_name = (char *)"Serif";
+    obj->text_params.font_params.font_size = 11;
+    obj->text_params.font_params.font_color = (NvOSD_ColorParams){1, 1, 1, 1};
+    classifier_meta_to_obj(obj, cm);
+    nvds_add_obj_meta_to_frame(frame, obj, NULL);
 }
 
 static float nvinfer_half_to_float(uint16_t bits)
@@ -2227,47 +2437,6 @@ static void release_inbuf(float *inbuf, int in_device)
     if (!inbuf || in_device)
         return;
     g_free(inbuf);
-}
-
-static void attach_classifier_to_obj(NvInferEngine *e, NvDsObjectMeta *obj, NvDsBatchMeta *batch,
-                                     const float *out, size_t n)
-{
-    int best = 0;
-    float bests = -1e30f;
-    NvDsClassifierMeta *cm;
-    NvDsLabelInfo *li;
-    if (!e || !obj || !batch || !out || n == 0)
-        return;
-    for (size_t i = 0; i < n; i++) {
-        if (out[i] > bests) {
-            bests = out[i];
-            best = (int)i;
-        }
-    }
-    if (e->cfg.classifier_threshold > 0.f && !(bests > e->cfg.classifier_threshold))
-        return;
-    cm = nvds_acquire_classifier_meta_from_pool(batch);
-    if (!cm)
-        return;
-    cm->unique_component_id = (gint)e->cfg.unique_id;
-    if (e->cfg.classifier_type[0])
-        cm->classifier_type = g_intern_string(e->cfg.classifier_type);
-    li = nvds_acquire_label_info_meta_from_pool(batch);
-    if (!li)
-        return;
-    li->num_classes = (guint)n;
-    li->result_class_id = (guint)best;
-    li->result_prob = bests;
-    li->label_id = 0;
-    if ((guint)best < e->cfg.n_labels && e->cfg.labels[best])
-        g_strlcpy(li->result_label, e->cfg.labels[best], MAX_LABEL_SIZE);
-    else
-        g_snprintf(li->result_label, MAX_LABEL_SIZE, "%d", best);
-    nvds_add_label_info_meta_to_classifier(cm, li);
-    nvds_add_classifier_meta_to_object(obj, cm);
-    g_strlcpy(obj->obj_label, li->result_label, MAX_LABEL_SIZE);
-    g_free(obj->text_params.display_text);
-    obj->text_params.display_text = g_strdup(li->result_label);
 }
 
 static void parse_custom_classifier(NvInferEngine *e, const ProviderTensor *outs, int32_t n_out,
@@ -2780,6 +2949,9 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     e->cfg = *cfg;
     e->cfg.labels = NULL;
     e->cfg.n_labels = 0;
+    e->cfg.label_rows =
+        cfg->n_label_rows ? g_memdup2(cfg->label_rows, cfg->n_label_rows * sizeof(guint)) : NULL;
+    e->cfg.n_label_rows = e->cfg.label_rows ? cfg->n_label_rows : 0;
     e->cfg.op_tensor_files = g_strdupv(cfg->op_tensor_files);
     /* Deep-copy labels so cfg clear doesn't free ours. */
     if (cfg->n_labels && cfg->labels) {
@@ -3397,6 +3569,7 @@ static gboolean infer_frame_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFram
 
     if (!e || !frame || !batch)
         return FALSE;
+    e->cur_inbuf = vf ? vf->buffer : NULL;
     e->fail_reason[0] = '\0';
     have_prog = e->ctx && e->prog;
     if (!have_prog && !(e->compile_on_tensor && e->ctx) && !e->custom_parse_wanted &&
@@ -3516,7 +3689,7 @@ static gboolean infer_frame_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFram
                 nvinfer_engine_set_fail_reason(e, "preprocessed inference failed");
             return FALSE;
         }
-        if (!raw_output_batch(e, outs, n_out)) {
+        if (!raw_output_batch(e, outs, n_out, C, H, W)) {
             nvinfer_engine_set_fail_reason(e, "raw output tensor file write failed");
             GST_ERROR("nvinfer: raw output tensor file write failed");
             if (outs && e->ctx)
@@ -3573,20 +3746,17 @@ static gboolean infer_frame_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFram
         parse_custom(e, selected, n_selected, fw, fh, frame, batch);
     }
     else if (selected && n_selected > 0 && selected[0].ptr) {
-        if (e->cfg.network_type == 0 &&
-            parse_resnet_pair(e, selected, n_selected, fw, fh, frame, batch)) {
+        if (e->cfg.network_type == 1)
+            parse_classifier(e, selected, n_selected, frame, batch, fw, fh);
+        else if (e->cfg.network_type == 0 &&
+                 parse_resnet_pair(e, selected, n_selected, fw, fh, frame, batch)) {
         }
-        else {
+        else if (e->cfg.network_type == 0) {
             void *hold = NULL;
             size_t nelem = 0;
             const float *hp = nvinfer_host_output_floats(&selected[0], &nelem, &hold);
-            if (hp) {
-                if (e->cfg.network_type == 1)
-                    parse_classifier(e, hp, nelem, frame, batch, fw, fh);
-                else if (e->cfg.network_type == 0)
-                    parse_yolo(e, hp, selected[0].shape, selected[0].shape_len, fw, fh, frame,
-                               batch);
-            }
+            if (hp)
+                parse_yolo(e, hp, selected[0].shape, selected[0].shape_len, fw, fh, frame, batch);
             g_free(hold);
         }
         /* Other / seg: pixels unchanged; output tensors can be consumed downstream. */
@@ -3628,6 +3798,11 @@ static gboolean primary_config_supported(NvInferEngine *e)
         return FALSE;
     if (e->cfg.dump_input_tensor || e->cfg.overwrite_input_tensor || e->cfg.dump_output_tensor ||
         e->cfg.overwrite_output_tensor || e->cfg.raw_output_file_write)
+        return FALSE;
+    /* raw-output-generated-callback reads host copies of each frame's
+     * outputs, which the batched path does not make; DS also copies to host
+     * for it. Only a configured callback leaves the batched path. */
+    if (e->cfg.raw_output_cb)
         return FALSE;
     return TRUE;
 }
@@ -3961,7 +4136,10 @@ static NvInferPrimaryResult infer_primary_chunk(NvInferEngine *e, NvDsBatchMeta 
     /* Read back only what this configuration consumes on the host. A custom
      * parser, the type-100 scan and tensor metadata host copies read every
      * selected output; the built-in parsers read the first one only. */
+    /* A classifier reads every output layer (one attribute each), so all are
+     * staged through the pinned region rather than copied one by one. */
     int32_t n_staged = e->custom_parse_wanted || e->cfg.network_type == 100 ||
+                               e->cfg.network_type == 1 ||
                                (e->cfg.output_tensor_meta && !e->cfg.disable_output_host_copy)
                            ? n_selected
                            : MIN(n_selected, 1);
@@ -4017,16 +4195,14 @@ static NvInferPrimaryResult infer_primary_chunk(NvInferEngine *e, NvDsBatchMeta 
             e->frame_h = fh;
             if (e->custom_parse_wanted)
                 parse_custom(e, host, n_selected, fw, fh, fm, batch);
-            else if (n_selected > 0 && sample[0].ptr) {
+            else if (n_selected > 0 && sample[0].ptr && e->cfg.network_type == 1)
+                parse_classifier(e, host, n_selected, fm, batch, fw, fh);
+            else if (n_selected > 0 && sample[0].ptr && e->cfg.network_type == 0) {
                 size_t nelem = 0;
                 void *hold = NULL;
                 const float *hp = nvinfer_host_output_floats(&host[0], &nelem, &hold);
-                if (hp) {
-                    if (e->cfg.network_type == 1)
-                        parse_classifier(e, hp, nelem, fm, batch, fw, fh);
-                    else if (e->cfg.network_type == 0)
-                        parse_yolo(e, hp, sample[0].shape, sample[0].shape_len, fw, fh, fm, batch);
-                }
+                if (hp)
+                    parse_yolo(e, hp, sample[0].shape, sample[0].shape_len, fw, fh, fm, batch);
                 g_free(hold);
             }
             attach_type100_detections(e, host, n_selected, fm, batch);
@@ -4171,6 +4347,7 @@ static gboolean infer_object_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
     GST_LOG("nvinfer: infer object enter ready=%d", nvinfer_engine_ready(e));
     if (!nvinfer_engine_ready(e) || !frame || !batch || !obj)
         return FALSE;
+    e->cur_inbuf = vf ? vf->buffer : NULL;
     GST_LOG("nvinfer: infer object uid=%d class=%d", obj->unique_component_id, obj->class_id);
     e->active_parent = NULL;
     if ((!e->ctx || !e->prog) && e->custom_classifier_wanted) {
@@ -4286,7 +4463,7 @@ static gboolean infer_object_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
         return FALSE;
     }
     GST_LOG("nvinfer: secondary run produced %d outputs", n_out);
-    if (!raw_output_batch(e, outs, n_out)) {
+    if (!raw_output_batch(e, outs, n_out, C, H, W)) {
         GST_ERROR("nvinfer: raw output tensor file write failed");
         if (outs && e->ctx)
             provider_outputs_release(e->ctx, outs);
@@ -4328,20 +4505,17 @@ static gboolean infer_object_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFra
     }
     else if (selected && n_selected > 0 && selected[0].ptr) {
         e->active_parent = obj;
-        if (e->cfg.network_type == 0 &&
-            parse_resnet_pair(e, selected, n_selected, rw, rh, frame, batch)) {
+        if (e->cfg.network_type == 1)
+            attach_classifier_to_obj(e, obj, batch, selected, n_selected);
+        else if (e->cfg.network_type == 0 &&
+                 parse_resnet_pair(e, selected, n_selected, rw, rh, frame, batch)) {
         }
-        else {
+        else if (e->cfg.network_type == 0) {
             void *hold = NULL;
             size_t nelem = 0;
             const float *hp = nvinfer_host_output_floats(&selected[0], &nelem, &hold);
-            if (hp) {
-                if (e->cfg.network_type == 1)
-                    attach_classifier_to_obj(e, obj, batch, hp, nelem);
-                else if (e->cfg.network_type == 0)
-                    parse_yolo(e, hp, selected[0].shape, selected[0].shape_len, rw, rh, frame,
-                               batch);
-            }
+            if (hp)
+                parse_yolo(e, hp, selected[0].shape, selected[0].shape_len, rw, rh, frame, batch);
             g_free(hold);
         }
     }

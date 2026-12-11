@@ -220,7 +220,7 @@ target_compile_definitions(
             "NVINFER_TEST_REMAINDER_LIB=\"$<TARGET_FILE:nvinfer_test_parse_remainder>\"")
 add_dependencies(test_nvinfer_config_remainder nvinfer_test_parse_remainder)
 add_test(NAME nvinfer_config_remainder COMMAND test_nvinfer_config_remainder)
-set_tests_properties(nvinfer_config_remainder PROPERTIES TIMEOUT 600)
+set_tests_properties(nvinfer_config_remainder PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
 
 # Fixture NvDsInferPluginFactoryRuntimeGet .so — HIP vtable, not TensorRT.
 add_library(nvinfer_test_plugin SHARED nvinfer_test_plugin.cpp)
@@ -405,6 +405,12 @@ set_tests_properties(nvinfer_yolo_metadata PROPERTIES TIMEOUT 120 SKIP_REGULAR_E
 add_executable(test_nvinfer_mock_provider test_nvinfer_mock_provider.c nvinfer_mock_mgx.c)
 target_link_libraries(test_nvinfer_mock_provider PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS} m)
 target_compile_options(test_nvinfer_mock_provider PRIVATE -Wall -Wextra -Werror)
+# Empty meta pools for the classifier paths (nvdsmeta.h does not promise an
+# acquire succeeds).
+target_link_options(
+    test_nvinfer_mock_provider PRIVATE -Wl,--wrap=nvds_acquire_obj_meta_from_pool
+    -Wl,--wrap=nvds_acquire_classifier_meta_from_pool
+    -Wl,--wrap=nvds_acquire_label_info_meta_from_pool)
 target_compile_definitions(
     test_nvinfer_mock_provider
     PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""

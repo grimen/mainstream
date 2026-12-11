@@ -445,6 +445,16 @@ int main(int argc, char **argv)
         return 0;
     }
     dlclose(h);
+    /* MIGraphX's gpu target needs an AMD GPU (/dev/kfd); without one this is
+     * a skip like a missing MIGraphX, not a failure. */
+    if (access("/dev/kfd", R_OK | W_OK) != 0) {
+        if (strict) {
+            fprintf(stderr, "FAIL: no AMD GPU (/dev/kfd) for strict nvinfer gate\n");
+            return 1;
+        }
+        printf("SKIP: no AMD GPU (/dev/kfd) for MIGraphX\n");
+        return 0;
+    }
 
     CHECK(gst_nvinfer_register(NULL), "register");
 

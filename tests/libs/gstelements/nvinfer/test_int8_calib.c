@@ -302,6 +302,10 @@ static int test_amd(void)
         return 0;
     }
     dlclose(h);
+    if (access("/dev/kfd", R_OK | W_OK) != 0) {
+        printf("SKIP: no AMD GPU (/dev/kfd) for MIGraphX\n");
+        return 0;
+    }
 
     char model[512];
     snprintf(model, sizeof model, "%s/tests/models/tiny_conv.onnx", NVINFER_REPO_ROOT);

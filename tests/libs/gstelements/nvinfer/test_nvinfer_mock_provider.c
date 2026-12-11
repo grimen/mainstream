@@ -1096,11 +1096,12 @@ static void test_gray_bilinear_bgrx(void)
         Frame fr;
         NvDsBatchMeta *batch = nvds_create_batch_meta(1);
         NvDsFrameMeta *fm = new_frame_meta(batch, 8, 8);
-        /* BGRx bytes b=30, g=60, r=90: gray (r+g+b)/3 = 60. */
+        /* BGRx bytes b=30, g=60, r=90: GRAY8 BT.601 luma
+         * (77 r + 150 g + 29 b + 128) >> 8 = 66. */
         CHECK(frame_make(&fr, GST_VIDEO_FORMAT_BGRx, 8, 8, 30, 60, 90), "bgrx frame");
         CHECK(nvinfer_engine_infer_frame(e, &fr.vf, fm, batch), "gray infer");
         CHECK(g_mock.in_count == 16 && g_mock.in_shape[1] == 1, "one channel input");
-        CHECK(g_mock.in_data && near_f(g_mock.in_data[5], 60.f), "uniform gray value");
+        CHECK(g_mock.in_data && near_f(g_mock.in_data[5], 66.f), "uniform gray value");
         frame_free(&fr);
         nvds_destroy_batch_meta(batch);
         nvinfer_engine_close(e);
@@ -1180,6 +1181,494 @@ static void test_secondary_detector(void)
     frame_free(&fr);
     nvds_destroy_batch_meta(batch);
     nvinfer_engine_close(e);
+}
+
+/* ---- meta pools (linked with --wrap) ------------------------------------- */
+
+/* Each budget is how many more acquires succeed; -1 is unlimited. */
+static int g_obj_budget = -1, g_cm_budget = -1, g_li_budget = -1;
+
+static gboolean spend(int *budget)
+{
+    if (*budget < 0)
+        return TRUE;
+    if (*budget == 0)
+        return FALSE;
+    (*budget)--;
+    return TRUE;
+}
+
+NvDsObjectMeta *__real_nvds_acquire_obj_meta_from_pool(NvDsBatchMeta *b);
+NvDsObjectMeta *__wrap_nvds_acquire_obj_meta_from_pool(NvDsBatchMeta *b);
+NvDsObjectMeta *__wrap_nvds_acquire_obj_meta_from_pool(NvDsBatchMeta *b)
+{
+    return spend(&g_obj_budget) ? __real_nvds_acquire_obj_meta_from_pool(b) : NULL;
+}
+NvDsClassifierMeta *__real_nvds_acquire_classifier_meta_from_pool(NvDsBatchMeta *b);
+NvDsClassifierMeta *__wrap_nvds_acquire_classifier_meta_from_pool(NvDsBatchMeta *b);
+NvDsClassifierMeta *__wrap_nvds_acquire_classifier_meta_from_pool(NvDsBatchMeta *b)
+{
+    return spend(&g_cm_budget) ? __real_nvds_acquire_classifier_meta_from_pool(b) : NULL;
+}
+NvDsLabelInfo *__real_nvds_acquire_label_info_meta_from_pool(NvDsBatchMeta *b);
+NvDsLabelInfo *__wrap_nvds_acquire_label_info_meta_from_pool(NvDsBatchMeta *b);
+NvDsLabelInfo *__wrap_nvds_acquire_label_info_meta_from_pool(NvDsBatchMeta *b)
+{
+    return spend(&g_li_budget) ? __real_nvds_acquire_label_info_meta_from_pool(b) : NULL;
+}
+
+static guint pools_in_use(const NvDsBatchMeta *b)
+{
+    return b->obj_meta_pool->num_full_elements + b->classifier_meta_pool->num_full_elements +
+           b->label_info_meta_pool->num_full_elements;
+}
+
+/* ---- DS classifier, preprocessing and placement parity ------------------- */
+
+/* classifier-threshold=0 still needs a probability greater than 0, and a
+ * probability equal to the threshold is not enough (DS
+ * parseAttributesFromSoftmaxLayers: probability > threshold and greater
+ * than the running maximum, which starts at 0). */
+static void test_classifier_threshold_zero(void)
+{
+    gchar *labels = write_file("labels.txt", "cat;dog;bird\n");
+    gchar *props =
+        g_strdup_printf("network-type=1\nprocess-mode=2\ninfer-dims=3;8;8\ngie-unique-id=4\n"
+                        "classifier-threshold=0\nlabelfile-path=%s\n",
+                        labels);
+    const float cases[2][3] = {{0.f, 0.f, 0.f}, {-0.5f, -0.1f, -0.2f}};
+    for (int k = 0; k < 2; k++) {
+        mock_reset();
+        classifier_output(cases[k][0], cases[k][1], cases[k][2]);
+        NvInferEngine *e = open_engine(props);
+        if (!e)
+            break;
+        Frame fr;
+        NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+        NvDsFrameMeta *fm = new_frame_meta(batch, 64, 64);
+        NvDsObjectMeta *car = new_object(batch, fm, 1, 0, 8, 8, 16, 16);
+        CHECK(frame_make(&fr, GST_VIDEO_FORMAT_NV12, 64, 64, 128, 128, 128), "frame");
+        CHECK(nvinfer_engine_infer_objects(e, &fr.vf, fm, batch), "secondary classifier runs");
+        CHECK(first_label(car) == NULL,
+              "classifier-threshold=0 attaches nothing without a positive probability");
+        frame_free(&fr);
+        nvds_destroy_batch_meta(batch);
+        nvinfer_engine_close(e);
+    }
+    g_free(props);
+    g_free(labels);
+}
+
+/* A classifier with several output layers reports one attribute per layer:
+ * label_id is the layer index, result_class_id the best class in it, and the
+ * label comes from that layer's line of the labels file (DS
+ * parseAttributesFromSoftmaxLayers and parseLabelsFile). A layer with no
+ * class above the threshold contributes nothing. */
+static void test_multi_head_classifier(void)
+{
+    gchar *labels = write_file("labels.txt", "red;green;blue\ncar;truck\nnew;old\n");
+    gchar *props =
+        g_strdup_printf("network-type=1\nprocess-mode=2\ninfer-dims=3;8;8\ngie-unique-id=4\n"
+                        "classifier-threshold=0.5\nlabelfile-path=%s\n",
+                        labels);
+    float color[3] = {0.1f, 0.2f, 0.7f}, type[2] = {0.9f, 0.1f}, age[2] = {0.5f, 0.5f};
+    int64_t s3[2] = {1, 3}, s2[2] = {1, 2};
+    mock_reset();
+    mock_output("color", s3, 2, color, sizeof color, NV_PROV_FLOAT);
+    mock_output("type", s2, 2, type, sizeof type, NV_PROV_FLOAT);
+    mock_output("age", s2, 2, age, sizeof age, NV_PROV_FLOAT);
+    NvInferEngine *e = open_engine(props);
+    if (e) {
+        Frame fr;
+        NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+        NvDsFrameMeta *fm = new_frame_meta(batch, 64, 64);
+        NvDsObjectMeta *car = new_object(batch, fm, 1, 0, 8, 8, 16, 16);
+        CHECK(frame_make(&fr, GST_VIDEO_FORMAT_NV12, 64, 64, 128, 128, 128), "frame");
+        CHECK(nvinfer_engine_infer_objects(e, &fr.vf, fm, batch), "multi-head classifier runs");
+        NvDsClassifierMeta *cm = car->classifier_meta_list ? car->classifier_meta_list->data : NULL;
+        CHECK(cm && g_list_length(car->classifier_meta_list) == 1 && cm->num_labels == 2,
+              "one classifier meta with one label per layer above the threshold");
+        NvDsLabelInfo *a = cm && cm->label_info_list ? cm->label_info_list->data : NULL;
+        NvDsLabelInfo *b = cm && cm->label_info_list && cm->label_info_list->next
+                               ? cm->label_info_list->next->data
+                               : NULL;
+        CHECK(a && a->label_id == 0 && a->result_class_id == 2 && near_f(a->result_prob, 0.7f) &&
+                  strcmp(a->result_label, "blue") == 0,
+              "first layer: its best class and label");
+        CHECK(b && b->label_id == 1 && b->result_class_id == 0 && near_f(b->result_prob, 0.9f) &&
+                  strcmp(b->result_label, "car") == 0,
+              "second layer: its best class and label from its own labels line");
+        frame_free(&fr);
+        nvds_destroy_batch_meta(batch);
+        nvinfer_engine_close(e);
+    }
+    g_free(props);
+    g_free(labels);
+}
+
+/* The full-frame object of a primary classifier is not a detection: DS
+ * attach_metadata_classifier gives it class_id -1 and no tracking id, and
+ * no detection filter (pre-cluster-threshold, roi offsets) applies to it. */
+static void test_primary_classifier_object(void)
+{
+    gchar *labels = write_file("labels.txt", "cat;dog;bird\n");
+    gchar *props =
+        g_strdup_printf("network-type=1\nprocess-mode=1\ninfer-dims=3;8;8\ngie-unique-id=5\n"
+                        "classifier-threshold=0.5\nlabelfile-path=%s\n"
+                        "[class-attrs-all]\npre-cluster-threshold=0.9\nroi-top-offset=4\n",
+                        labels);
+    Run r;
+    mock_reset();
+    classifier_output(0.1f, 0.2f, 0.7f);
+    CHECK(run_frame(&r, props, 32, 16), "primary classifier infers");
+    NvDsObjectMeta *o = first_object(r.fm, 5);
+    CHECK(o && count_objects(r.fm, 5) == 1, "one full-frame object despite detection filters");
+    if (o) {
+        CHECK(o->class_id == -1, "full-frame classifier object has class_id -1");
+        CHECK(o->object_id == UNTRACKED_OBJECT_ID, "full-frame object is untracked");
+        CHECK(o->parent == NULL, "full-frame object has no parent");
+        NvDsLabelInfo *li = first_label(o);
+        CHECK(li && li->result_class_id == 2, "label on the full-frame object");
+    }
+    run_free(&r);
+    g_free(props);
+    g_free(labels);
+
+    /* A single-layer classifier also takes one label per line; with no
+     * labels file the class index is the label. */
+    labels = write_file("labels.txt", "cat\ndog\nbird\n");
+    props = g_strdup_printf("network-type=1\nprocess-mode=1\ninfer-dims=3;8;8\ngie-unique-id=5\n"
+                            "labelfile-path=%s\n",
+                            labels);
+    mock_reset();
+    classifier_output(0.1f, 0.2f, 0.7f);
+    CHECK(run_frame(&r, props, 32, 16), "line-per-label classifier infers");
+    NvDsLabelInfo *li = first_label(first_object(r.fm, 5));
+    CHECK(li && strcmp(li->result_label, "bird") == 0, "label from the class's line");
+    run_free(&r);
+    g_free(props);
+    g_free(labels);
+    mock_reset();
+    classifier_output(0.1f, 0.2f, 0.7f);
+    CHECK(run_frame(&r, "network-type=1\nprocess-mode=1\ninfer-dims=3;8;8\ngie-unique-id=5\n", 32,
+                    16),
+          "unlabelled classifier infers");
+    li = first_label(first_object(r.fm, 5));
+    CHECK(li && strcmp(li->result_label, "2") == 0, "class index without a labels file");
+    run_free(&r);
+}
+
+typedef struct {
+    int calls;
+    GstBuffer *buf;
+    guint num_layers, batch_size;
+    NvDsInferNetworkInfo net;
+    gchar name[32];
+    float first;
+    gboolean ud_ok;
+} RawSeen;
+
+static void on_raw_output(GstBuffer *buf, NvDsInferNetworkInfo *network_info,
+                          NvDsInferLayerInfo *layers_info, guint num_layers, guint batch_size,
+                          gpointer user_data)
+{
+    RawSeen *s = user_data;
+    s->calls++;
+    s->buf = buf;
+    s->num_layers = num_layers;
+    s->batch_size = batch_size;
+    s->ud_ok = TRUE;
+    if (network_info)
+        s->net = *network_info;
+    if (num_layers > 0 && layers_info) {
+        g_strlcpy(s->name, layers_info[0].layerName ? layers_info[0].layerName : "",
+                  sizeof s->name);
+        s->first = layers_info[0].buffer ? ((const float *)layers_info[0].buffer)[0] : NAN;
+    }
+}
+
+/* raw-output-generated-callback (gstnvdsinfer.h
+ * gst_nvinfer_raw_output_generated_callback) is called once per inferred
+ * batch with the input buffer, the network info, every output layer in host
+ * memory, the batch size and the userdata (gstnvinfer.cpp). */
+static void test_raw_output_callback(void)
+{
+    static const float data[2] = {3.5f, 4.5f};
+    int64_t sh[2] = {1, 2};
+    NvInferCfg cfg;
+    RawSeen seen;
+    memset(&seen, 0, sizeof seen);
+    mock_reset();
+    mock_output("scores", sh, 2, data, sizeof data, NV_PROV_FLOAT);
+    if (!load_cfg(&cfg, "network-type=100\ninfer-dims=3;8;6\n")) {
+        CHECK(0, "config parses");
+        nvinfer_cfg_clear(&cfg);
+        return;
+    }
+    cfg.raw_output_cb = (gpointer)on_raw_output;
+    cfg.raw_output_cb_ud = &seen;
+    NvInferEngine *e = nvinfer_engine_open(&cfg);
+    nvinfer_cfg_clear(&cfg);
+    CHECK(e != NULL, "engine opens");
+    if (!e)
+        return;
+    Frame fr;
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *fm = new_frame_meta(batch, 16, 16);
+    CHECK(frame_make(&fr, GST_VIDEO_FORMAT_NV12, 16, 16, 128, 128, 128), "frame");
+    CHECK(nvinfer_engine_infer_frame(e, &fr.vf, fm, batch), "infer with callback");
+    CHECK(seen.calls == 1, "callback called once per inferred batch");
+    CHECK(seen.ud_ok && seen.buf == fr.buf, "callback gets the input buffer and userdata");
+    CHECK(seen.num_layers == 1 && seen.batch_size == 1, "one layer, batch of one");
+    CHECK(strcmp(seen.name, "scores") == 0 && near_f(seen.first, 3.5f),
+          "layer name and host buffer");
+    CHECK(seen.net.width == 6 && seen.net.height == 8 && seen.net.channels == 3,
+          "network info from infer-dims");
+    NvDsObjectMeta *car = new_object(batch, fm, 1, 0, 2, 2, 8, 8);
+    CHECK(nvinfer_engine_infer_object(e, &fr.vf, fm, batch, car), "secondary infer");
+    CHECK(seen.calls == 2, "callback also fires for secondary inference");
+    /* Host copies are what the callback needs, so a configured callback
+     * keeps primary inference off the batched device path. */
+    NvBufSurface dev_surf;
+    memset(&dev_surf, 0, sizeof dev_surf);
+    dev_surf.memType = NVBUF_MEM_CUDA_DEVICE;
+    CHECK(!nvinfer_engine_primary_batch_supported(e, &dev_surf),
+          "callback keeps the per-frame path");
+    nvinfer_engine_set_raw_output_callback(e, NULL, NULL);
+    CHECK(nvinfer_engine_primary_batch_supported(e, &dev_surf),
+          "without a callback the batched path is open");
+    CHECK(nvinfer_engine_infer_frame(e, &fr.vf, fm, batch), "infer without callback");
+    CHECK(seen.calls == 2, "callback removed");
+    frame_free(&fr);
+    nvds_destroy_batch_meta(batch);
+    nvinfer_engine_close(e);
+
+    /* An output that cannot be handed over in host memory fails the run. */
+    mock_reset();
+    int64_t none[1] = {0};
+    mock_output("empty", none, 0, data, 0, NV_PROV_FLOAT);
+    if (!load_cfg(&cfg, "network-type=100\ninfer-dims=3;8;6\n")) {
+        nvinfer_cfg_clear(&cfg);
+        return;
+    }
+    cfg.raw_output_cb = (gpointer)on_raw_output;
+    cfg.raw_output_cb_ud = &seen;
+    e = nvinfer_engine_open(&cfg);
+    nvinfer_cfg_clear(&cfg);
+    if (!e)
+        return;
+    batch = nvds_create_batch_meta(1);
+    fm = new_frame_meta(batch, 16, 16);
+    CHECK(frame_make(&fr, GST_VIDEO_FORMAT_NV12, 16, 16, 128, 128, 128), "frame");
+    CHECK(!nvinfer_engine_infer_frame(e, &fr.vf, fm, batch), "unreadable output fails the run");
+    CHECK(seen.calls == 2, "callback not called with an unreadable layer");
+    frame_free(&fr);
+    nvds_destroy_batch_meta(batch);
+    nvinfer_engine_close(e);
+}
+
+/* model-color-format=2: the network sees a GRAY8 frame (gstnvinfer.cpp
+ * converts to NVBUF_COLOR_FORMAT_GRAY8). For NV12 that is the luma plane,
+ * not an average of converted R, G and B; for RGB input it is BT.601 luma. */
+static void test_gray_is_luma(void)
+{
+    float zero = 0.f;
+    int64_t sh[2] = {1, 1};
+    mock_reset();
+    mock_output("out", sh, 2, &zero, sizeof zero, NV_PROV_FLOAT);
+    NvInferEngine *e = open_engine("network-type=100\ninfer-dims=1;4;4\nmodel-color-format=2\n"
+                                   "scaling-compute-hw=2\n");
+    if (!e)
+        return;
+    Frame fr;
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *fm = new_frame_meta(batch, 8, 8);
+    CHECK(frame_make(&fr, GST_VIDEO_FORMAT_NV12, 8, 8, 100, 90, 200), "nv12 frame");
+    CHECK(nvinfer_engine_infer_frame(e, &fr.vf, fm, batch), "gray infer");
+    CHECK(g_mock.in_data && near_f(g_mock.in_data[5], 100.f), "NV12 gray is the Y plane");
+    frame_free(&fr);
+    nvds_destroy_batch_meta(batch);
+    nvinfer_engine_close(e);
+
+    /* RGBA through the ROI gather: BT.601 luma of r=90, g=60, b=30. */
+    mock_reset();
+    mock_output("out", sh, 2, &zero, sizeof zero, NV_PROV_FLOAT);
+    e = open_engine("network-type=100\ninfer-dims=1;4;4\nmodel-color-format=2\n");
+    if (!e)
+        return;
+    batch = nvds_create_batch_meta(1);
+    fm = new_frame_meta(batch, 8, 8);
+    CHECK(frame_make(&fr, GST_VIDEO_FORMAT_RGBA, 8, 8, 90, 60, 30), "rgba frame");
+    int hits = nvinfer_engine_roi_hip_hits();
+    CHECK(nvinfer_engine_infer_frame(e, &fr.vf, fm, batch), "rgba gray infer");
+    CHECK(nvinfer_engine_roi_hip_hits() == hits + 1, "ROI gather path taken");
+    CHECK(g_mock.in_data && near_f(g_mock.in_data[5], 66.f), "RGBA gray is BT.601 luma");
+    frame_free(&fr);
+    nvds_destroy_batch_meta(batch);
+    nvinfer_engine_close(e);
+}
+
+/* scaling-filter selects the interpolation for every scaling path, the
+ * RGBA ROI gather included (DS passes it to NvBufSurfTransform). */
+static void test_roi_gather_scaling_filter(void)
+{
+    float zero = 0.f;
+    int64_t sh[2] = {1, 1};
+    for (int filter = 0; filter < 2; filter++) {
+        mock_reset();
+        mock_output("out", sh, 2, &zero, sizeof zero, NV_PROV_FLOAT);
+        gchar *props =
+            g_strdup_printf("network-type=100\ninfer-dims=3;1;2\nscaling-filter=%d\n", filter);
+        NvInferEngine *e = open_engine(props);
+        g_free(props);
+        if (!e)
+            return;
+        Frame fr;
+        NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+        NvDsFrameMeta *fm = new_frame_meta(batch, 4, 1);
+        CHECK(frame_make(&fr, GST_VIDEO_FORMAT_RGBA, 4, 1, 0, 0, 0), "rgba frame");
+        guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(&fr.vf, 0);
+        for (int x = 0; x < 4; x++)
+            p[x * 4] = (guint8)(40 * x);
+        int hits = nvinfer_engine_roi_hip_hits();
+        CHECK(nvinfer_engine_infer_frame(e, &fr.vf, fm, batch), "rgba infer");
+        CHECK(nvinfer_engine_roi_hip_hits() == hits + 1, "ROI gather path taken");
+        const float *in = g_mock.in_data;
+        if (filter == 0)
+            CHECK(in && near_f(in[0], 0.f) && near_f(in[1], 80.f), "nearest: source pixels 0, 2");
+        else
+            CHECK(in && near_f(in[0], 20.f) && near_f(in[1], 100.f),
+                  "bilinear: centres between source pixels");
+        frame_free(&fr);
+        nvds_destroy_batch_meta(batch);
+        nvinfer_engine_close(e);
+    }
+}
+
+/* A secondary detector's boxes are offset by the parent's position and
+ * not clipped to it (DS attach_metadata_detector clips only to an
+ * nvdspreprocess ROI when input-tensor-from-meta is set). */
+static void test_secondary_detector_not_clipped(void)
+{
+    /* Network box x 10..18 of 16 -> crop 20..36 of 32 -> frame 36..52,
+     * past the parent's right edge at 48. */
+    static const float rows[] = {14, 8, 8, 8, 0.9f, 0.f};
+    int64_t sh[3] = {1, 1, 6};
+    mock_reset();
+    mock_output("dets", sh, 3, rows, sizeof rows, NV_PROV_FLOAT);
+    NvInferEngine *e = open_engine("network-type=0\nprocess-mode=2\nnum-detected-classes=2\n"
+                                   "infer-dims=3;16;16\ngie-unique-id=8\ncluster-mode=4\n"
+                                   "[class-attrs-all]\npre-cluster-threshold=0.5\n");
+    if (!e)
+        return;
+    Frame fr;
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *fm = new_frame_meta(batch, 64, 64);
+    NvDsObjectMeta *car = new_object(batch, fm, 1, 0, 16, 8, 32, 32);
+    CHECK(frame_make(&fr, GST_VIDEO_FORMAT_NV12, 64, 64, 128, 128, 128), "frame");
+    CHECK(nvinfer_engine_infer_object(e, &fr.vf, fm, batch, car), "secondary detector infers");
+    NvDsObjectMeta *child = first_object(fm, 8);
+    CHECK(child != NULL, "child attached");
+    if (child)
+        CHECK(near_f(child->rect_params.left, 36.f) && near_f(child->rect_params.width, 16.f),
+              "box past the parent keeps its width");
+    frame_free(&fr);
+    nvds_destroy_batch_meta(batch);
+    nvinfer_engine_close(e);
+}
+
+static guint g_threshold_warnings;
+
+static void count_threshold_warning(const gchar *domain, GLogLevelFlags level, const gchar *msg,
+                                    gpointer data)
+{
+    (void)domain;
+    (void)level;
+    (void)data;
+    if (msg && strstr(msg, "'threshold' is deprecated"))
+        g_threshold_warnings++;
+}
+
+/* nvinferaudio reads [class-attrs-all] threshold as its classifier
+ * threshold (the SONYC sample), so the shared parser does not call it a
+ * deprecated pre-cluster-threshold alias there; nvinfer still does
+ * (gstnvinfer_property_parser.cpp warns that 'threshold' is deprecated). */
+static void test_class_threshold_warning(void)
+{
+    NvInferCfg cfg;
+    GError *err = NULL;
+    guint id = g_log_set_handler(NULL, G_LOG_LEVEL_WARNING, count_threshold_warning, NULL);
+    gchar *path = write_file("audio.txt", "[property]\nnetwork-type=1\n"
+                                          "[class-attrs-all]\nthreshold=0.4\n");
+    nvinfer_cfg_init(&cfg);
+    cfg.class_threshold_is_classifier = TRUE;
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err), "audio config parses");
+    g_clear_error(&err);
+    CHECK(cfg.class_threshold_is_classifier, "classifier-threshold reading kept across parse");
+    CHECK(g_threshold_warnings == 0, "no deprecation warning for an audio classifier threshold");
+    nvinfer_cfg_clear(&cfg);
+    nvinfer_cfg_init(&cfg);
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err), "nvinfer config parses");
+    g_clear_error(&err);
+    CHECK(g_threshold_warnings == 1, "nvinfer still warns that threshold is deprecated");
+    nvinfer_cfg_clear(&cfg);
+    g_log_remove_handler(NULL, id);
+    g_free(path);
+}
+
+/* nvdsmeta.h does not promise a pool acquire succeeds. With an empty
+ * object, classifier or label pool (also after the first of two labels)
+ * nothing is attached, every meta already acquired goes back to its pool,
+ * and the next frame is classified again. */
+static void test_classifier_empty_meta_pool(void)
+{
+    gchar *labels = write_file("labels.txt", "red;green;blue\ncar;truck\n");
+    float color[3] = {0.1f, 0.2f, 0.7f}, type[2] = {0.9f, 0.1f};
+    int64_t s3[2] = {1, 3}, s2[2] = {1, 2};
+    int *budget[] = {&g_obj_budget, &g_cm_budget, &g_li_budget, &g_li_budget};
+    const int allow[] = {0, 0, 0, 1};
+    for (int mode = 1; mode <= 2; mode++) {
+        gchar *props =
+            g_strdup_printf("network-type=1\nprocess-mode=%d\ninfer-dims=3;8;8\ngie-unique-id=5\n"
+                            "classifier-threshold=0.5\nlabelfile-path=%s\n",
+                            mode, labels);
+        for (guint k = 0; k < G_N_ELEMENTS(budget); k++) {
+            if (mode == 2 && budget[k] == &g_obj_budget)
+                continue; /* a secondary classifier makes no object */
+            mock_reset();
+            mock_output("color", s3, 2, color, sizeof color, NV_PROV_FLOAT);
+            mock_output("type", s2, 2, type, sizeof type, NV_PROV_FLOAT);
+            NvInferEngine *e = open_engine(props);
+            if (!e)
+                break;
+            Frame fr;
+            NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+            NvDsFrameMeta *fm = new_frame_meta(batch, 32, 16);
+            NvDsObjectMeta *car = new_object(batch, fm, 1, 0, 2, 2, 8, 8);
+            CHECK(frame_make(&fr, GST_VIDEO_FORMAT_NV12, 32, 16, 128, 128, 128), "frame");
+            guint before = pools_in_use(batch);
+            *budget[k] = allow[k];
+            CHECK(mode == 1 ? nvinfer_engine_infer_frame(e, &fr.vf, fm, batch)
+                            : nvinfer_engine_infer_object(e, &fr.vf, fm, batch, car),
+                  "classifier runs with an empty meta pool");
+            *budget[k] = -1;
+            CHECK(count_objects(fm, 5) == 0 && car->classifier_meta_list == NULL,
+                  "empty meta pool attaches nothing");
+            CHECK(pools_in_use(batch) == before, "acquired metas go back to their pools");
+            CHECK(mode == 1 ? nvinfer_engine_infer_frame(e, &fr.vf, fm, batch)
+                            : nvinfer_engine_infer_object(e, &fr.vf, fm, batch, car),
+                  "next frame");
+            NvDsObjectMeta *o = mode == 1 ? first_object(fm, 5) : car;
+            NvDsClassifierMeta *cm =
+                o && o->classifier_meta_list ? o->classifier_meta_list->data : NULL;
+            CHECK(cm && cm->num_labels == 2, "the next frame is classified");
+            frame_free(&fr);
+            nvds_destroy_batch_meta(batch);
+            nvinfer_engine_close(e);
+        }
+        g_free(props);
+    }
+    g_free(labels);
 }
 
 /* ---- custom parser libraries on model output ---------------------------- */
@@ -1528,6 +2017,42 @@ static void test_element_interval(void)
     g_free(pgie);
 }
 
+/* The element's raw-output-generated-callback and -userdata properties
+ * reach inference: the callback sees each inferred buffer. */
+static void test_element_raw_output_callback(void)
+{
+    int64_t sh[3] = {1, 1, 6};
+    RawSeen seen;
+    memset(&seen, 0, sizeof seen);
+    mock_reset();
+    mock_output("dets", sh, 3, k_one_box, sizeof k_one_box, NV_PROV_FLOAT);
+    gchar *pgie = pgie_config("");
+    gchar *desc = g_strdup_printf(
+        "appsrc name=src format=time caps=video/x-raw,format=NV12,width=64,height=64,"
+        "framerate=30/1 ! nvinfer name=infer config-file-path=%s ! fakesink sync=false",
+        pgie);
+    GError *err = NULL;
+    GstElement *pipe = gst_parse_launch(desc, &err);
+    g_clear_error(&err);
+    CHECK(pipe != NULL, "callback pipeline parses");
+    if (pipe) {
+        GstElement *infer = gst_bin_get_by_name(GST_BIN(pipe), "infer");
+        g_object_set(infer, "raw-output-generated-callback", (gpointer)on_raw_output,
+                     "raw-output-generated-userdata", &seen, NULL);
+        gst_object_unref(infer);
+        Pipe p = {.pipe = pipe, .src = gst_bin_get_by_name(GST_BIN(pipe), "src")};
+        CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+              "callback pipeline plays");
+        pipe_push(&p, 0);
+        pipe_push(&p, 1);
+        CHECK(pipe_finish(&p), "callback pipeline EOS");
+        CHECK(seen.calls == 2, "callback once per inferred buffer");
+        CHECK(strcmp(seen.name, "dets") == 0 && seen.num_layers == 1, "callback sees the output");
+    }
+    g_free(desc);
+    g_free(pgie);
+}
+
 /* Secondary classifier behind a detector and a tracker: the object is
  * classified once (secondary-reinfer-interval unset) and its label is
  * re-attached on later frames; infer-on-class-ids excludes other classes. */
@@ -1675,6 +2200,15 @@ int main(int argc, char **argv)
     test_other_network_six_values();
     test_secondary_classifier();
     test_primary_classifier();
+    test_classifier_threshold_zero();
+    test_multi_head_classifier();
+    test_primary_classifier_object();
+    test_raw_output_callback();
+    test_gray_is_luma();
+    test_roi_gather_scaling_filter();
+    test_secondary_detector_not_clipped();
+    test_class_threshold_warning();
+    test_classifier_empty_meta_pool();
     test_output_tensor_meta();
     test_output_blob_names();
     test_fp16_fallback_and_engine_file();
@@ -1694,6 +2228,7 @@ int main(int argc, char **argv)
     test_custom_segmentation_on_model();
     test_yaml_shapes();
     test_element_interval();
+    test_element_raw_output_callback();
     test_element_secondary_classifier(FALSE);
     test_element_secondary_classifier(TRUE);
     test_element_secondary_selection();

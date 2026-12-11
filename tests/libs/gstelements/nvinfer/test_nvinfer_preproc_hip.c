@@ -265,7 +265,12 @@ static void test_gray_scale_and_offset(void)
     job.scale = 1.f / 127.5f;
     job.off[0] = 127.5f;
     CHECK(nvinfer_preproc_nv12_hip(&job) == 0, "hip grayscale scale and offset");
-    float expected = (((float)er + (float)eg + (float)eb) / 3.f - 127.5f) / 127.5f;
+    /* GRAY8 from NV12 is the luma plane (DS converts to
+     * NVBUF_COLOR_FORMAT_GRAY8), not an average of converted R, G, B. */
+    (void)er;
+    (void)eg;
+    (void)eb;
+    float expected = (128.f - 127.5f) / 127.5f;
     CHECK(nearf(dst[0], expected), "grayscale offset applies before scale");
     gst_video_frame_unmap(&vf);
     gst_buffer_unref(buf);

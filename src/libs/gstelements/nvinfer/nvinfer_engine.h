@@ -126,6 +126,11 @@ void nvinfer_engine_bind_sequence(NvInferEngine *e, int sequence);
 /* Live preprocess ROI that should receive classifier metadata. Null keeps the
  * frame/object attachment used by 4D classifiers. */
 void nvinfer_engine_bind_classifier_roi(NvInferEngine *e, void *roi);
+/* raw-output-generated-callback (gst_nvinfer_raw_output_generated_callback)
+ * and its userdata; NULL callback turns it off. Set before streaming starts:
+ * a primary engine already admitted to batched inference keeps that path. */
+void nvinfer_engine_set_raw_output_callback(NvInferEngine *e, gpointer callback,
+                                            gpointer user_data);
 void nvinfer_engine_bind_tensor_transform(NvInferEngine *e, float scale_x, float scale_y,
                                           float pad_x, float pad_y);
 /* Collect boxes attached while the next infer_frame/infer_object runs. */

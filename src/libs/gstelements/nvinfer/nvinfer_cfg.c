@@ -454,6 +454,9 @@ static void load_labels(NvInferCfg *cfg)
     g_free(cfg->labels);
     cfg->labels = NULL;
     cfg->n_labels = 0;
+    g_free(cfg->label_rows);
+    cfg->label_rows = NULL;
+    cfg->n_label_rows = 0;
     if (!cfg->label_path[0])
         return;
     if (!g_file_get_contents(cfg->label_path, &text, &n, NULL) || !text)
@@ -461,10 +464,12 @@ static void load_labels(NvInferCfg *cfg)
     gchar **lines = g_strsplit(text, "\n", -1);
     g_free(text);
     guint cap = 0;
+    cfg->label_rows = g_new0(guint, g_strv_length(lines) + 1);
     for (gchar **p = lines; *p; p++) {
         g_strstrip(*p);
         if (!(*p)[0])
             continue;
+        cfg->label_rows[cfg->n_label_rows++] = cfg->n_labels;
         /* The action sample ships one semicolon-separated class line. */
         gchar **parts = g_strsplit(*p, ";", -1);
         for (gchar **q = parts; q && *q; q++) {
@@ -537,6 +542,9 @@ void nvinfer_cfg_clear(NvInferCfg *cfg)
     g_free(cfg->labels);
     cfg->labels = NULL;
     cfg->n_labels = 0;
+    g_free(cfg->label_rows);
+    cfg->label_rows = NULL;
+    cfg->n_label_rows = 0;
     g_strfreev(cfg->op_tensor_files);
     cfg->op_tensor_files = NULL;
     cfg->n_op_tensor_files = 0;
@@ -683,7 +691,8 @@ static const char *const k_ignored_keys[] = {
     "workspace-size",
 };
 
-static gboolean apply_class_key(NvInferClassAttrs *a, const char *key, const char *val)
+static gboolean apply_class_key(NvInferClassAttrs *a, const char *key, const char *val,
+                                gboolean threshold_is_classifier)
 {
     guint u = 0;
     gint v = 0;
@@ -765,7 +774,7 @@ static gboolean apply_class_key(NvInferClassAttrs *a, const char *key, const cha
         parse_float(val, &f);
         a->precluster = f;
         a->mask |= NVINFER_CLASS_PRECLUSTER;
-        if (!warned) {
+        if (!warned && !threshold_is_classifier) {
             g_warning(
                 "nvinfer: class-attrs key 'threshold' is deprecated; use pre-cluster-threshold");
             warned = 1;
@@ -930,7 +939,7 @@ static gboolean apply_key_value(NvInferCfg *cfg, const char *dir, const char *ke
     else if (strcmp(key, "threshold") == 0) {
         static int warned;
         parse_float(val, &cfg->precluster);
-        if (!warned) {
+        if (!warned && !cfg->class_threshold_is_classifier) {
             g_warning("nvinfer: property key 'threshold' is deprecated; use pre-cluster-threshold");
             warned = 1;
         }
@@ -1099,6 +1108,7 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
         return FALSE;
     }
     nvinfer_cfg_init(&next);
+    next.class_threshold_is_classifier = cfg->class_threshold_is_classifier;
     gboolean saw_tlt_key = FALSE;
     dir = g_path_get_dirname(path);
     groups = g_key_file_get_groups(kf, &ng);
@@ -1132,7 +1142,8 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
                 saw_input_tensor_meta = TRUE;
             if (val) {
                 g_strstrip(val);
-                if (!(class_attrs ? apply_class_key(class_attrs, keys[i], val)
+                if (!(class_attrs ? apply_class_key(class_attrs, keys[i], val,
+                                                    cfg->class_threshold_is_classifier)
                                   : apply_key(&next, dir, keys[i], val, &saw_tlt_key))) {
                     g_set_error(err, g_quark_from_static_string("nvinfer-config-error"), 1,
                                 "Invalid value or unsupported key for [%s] %s: '%s'", grp, keys[i],
@@ -1194,6 +1205,8 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
      * key must not clear the property; an explicit key still wins. */
     if (!saw_input_tensor_meta)
         next.input_tensor_meta = cfg->input_tensor_meta;
+    next.raw_output_cb = cfg->raw_output_cb;
+    next.raw_output_cb_ud = cfg->raw_output_cb_ud;
     nvinfer_cfg_clear(cfg);
     *cfg = next;
     return TRUE;

@@ -35,6 +35,23 @@
 #endif
 
 static int g_fail;
+static int g_skipped;
+
+/* The HIP parts need an AMD GPU. Without one they are skipped (exit 77,
+ * after every CPU part ran) unless NVINFER_STRICT_HARDWARE asks for it. */
+static int have_gpu(const char *part)
+{
+    if (nvinfer_preproc_hip_available())
+        return 1;
+    if (getenv("NVINFER_STRICT_HARDWARE")) {
+        fprintf(stderr, "FAIL: %s needs a HIP device\n", part);
+        g_fail++;
+        return 0;
+    }
+    printf("SKIP: %s needs a HIP device\n", part);
+    g_skipped++;
+    return 0;
+}
 #define CHECK(cond, msg)                                                                           \
     do {                                                                                           \
         if (!(cond)) {                                                                             \
@@ -280,7 +297,8 @@ static void test_tensor_batch_squeeze_and_pool(void)
 #ifdef MAINSTREAM_HAVE_HIP
     layer.data_type = NV_PROV_FLOAT;
     void *device = NULL;
-    CHECK(hipMalloc(&device, sizeof squeezed) == hipSuccess, "allocate device tensor");
+    if (have_gpu("device tensor meta"))
+        CHECK(hipMalloc(&device, sizeof squeezed) == hipSuccess, "allocate device tensor");
     if (device) {
         float copied[6] = {0};
         CHECK(hipMemcpy(device, squeezed, sizeof squeezed, hipMemcpyHostToDevice) == hipSuccess,
@@ -385,8 +403,7 @@ static void test_scaling_filter(void)
     float a[3 * 1 * 2], b[3 * 1 * 2], u[3 * 1 * 2], v[3 * 1 * 2];
     int y, x;
     int differ = 0;
-    CHECK(nvinfer_preproc_hip_available(), "HIP device for scaling-filter");
-    if (!nvinfer_preproc_hip_available())
+    if (!have_gpu("scaling-filter on HIP"))
         return;
     buf = map_nv12(&info, &vf, 4, 2);
     CHECK(buf != NULL, "nv12 map");
@@ -618,7 +635,8 @@ static void test_warmup_target_and_mem_cap(void)
     NvDsBatchMeta *batch;
     NvDsFrameMeta *fm;
     const char *tgt;
-    CHECK(nvinfer_preproc_hip_available(), "HIP for warmup");
+    if (!have_gpu("warmup on MIGraphX"))
+        return;
     nvinfer_cfg_init(&cfg);
     cfg.warmup_engine = TRUE;
     cfg.network_type = 100;
@@ -681,6 +699,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "%d failure(s)\n", g_fail);
         return 1;
     }
+    if (g_skipped)
+        return 77;
     printf("nvinfer config remainder: ok\n");
     return 0;
 }

@@ -732,9 +732,13 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
             break;
         case PROP_OUTPUT_CALLBACK:
             self->raw_cb = g_value_get_pointer(value);
+            self->cfg.raw_output_cb = self->raw_cb;
+            nvinfer_engine_set_raw_output_callback(self->engine, self->raw_cb, self->raw_cb_ud);
             break;
         case PROP_OUTPUT_CALLBACK_USERDATA:
             self->raw_cb_ud = g_value_get_pointer(value);
+            self->cfg.raw_output_cb_ud = self->raw_cb_ud;
+            nvinfer_engine_set_raw_output_callback(self->engine, self->raw_cb, self->raw_cb_ud);
             break;
         case PROP_OUTPUT_TENSOR_META:
             self->cfg.output_tensor_meta = g_value_get_boolean(value);

@@ -67,6 +67,21 @@ static __device__ void sample_nv12(const uint8_t *ypl, const uint8_t *uvpl, int 
     *b = clampu8((298 * c + 516 * d + 128) >> 8);
 }
 
+/* GRAY8 as DS feeds it (gstnvinfer.cpp converts to NVBUF_COLOR_FORMAT_GRAY8):
+ * the luma plane of NV12, BT.601 luma of RGBA. */
+static __device__ float sample_gray(const uint8_t *ypl, const uint8_t *uvpl, int ypitch,
+                                    int uvpitch, int src_w, int src_h, int sx, int sy, int format)
+{
+    if (format == 1) {
+        uint8_t r, g, b;
+        sample_nv12(ypl, uvpl, ypitch, uvpitch, src_w, src_h, sx, sy, &r, &g, &b, format);
+        return (float)((77 * (int)r + 150 * (int)g + 29 * (int)b + 128) >> 8);
+    }
+    sx = clampi(sx, 0, src_w > 0 ? src_w - 1 : 0);
+    sy = clampi(sy, 0, src_h > 0 ? src_h - 1 : 0);
+    return (float)ypl[sy * ypitch + sx];
+}
+
 static __device__ void store_px(float *dst, int C, int H, int W, int x, int y, int gray, int nhwc,
                                 float v0, float v1, float v2)
 {
@@ -132,6 +147,32 @@ __global__ void nv12_preproc_kernel(const uint8_t *ypl, const uint8_t *uvpl, int
         sx = W > 0 ? x * roi_w / W : 0;
         sy = H > 0 ? y * roi_h / H : 0;
     }
+    if (gray) {
+        float v;
+        if (filter == 1) {
+            int x0 = (int)floorf(fx);
+            int y0 = (int)floorf(fy);
+            float tx = fx - (float)x0;
+            float ty = fy - (float)y0;
+            v = (float)(uint8_t)((1.f - tx) * (1.f - ty) *
+                                     sample_gray(ypl, uvpl, ypitch, uvpitch, src_w, src_h,
+                                                 roi_x + x0, roi_y + y0, format) +
+                                 tx * (1.f - ty) *
+                                     sample_gray(ypl, uvpl, ypitch, uvpitch, src_w, src_h,
+                                                 roi_x + x0 + 1, roi_y + y0, format) +
+                                 (1.f - tx) * ty *
+                                     sample_gray(ypl, uvpl, ypitch, uvpitch, src_w, src_h,
+                                                 roi_x + x0, roi_y + y0 + 1, format) +
+                                 tx * ty *
+                                     sample_gray(ypl, uvpl, ypitch, uvpitch, src_w, src_h,
+                                                 roi_x + x0 + 1, roi_y + y0 + 1, format));
+        }
+        else
+            v = sample_gray(ypl, uvpl, ypitch, uvpitch, src_w, src_h, roi_x + sx, roi_y + sy,
+                            format);
+        store_px(dst, C, H, W, x, y, 1, nhwc, (v - off0) * scale, 0.f, 0.f);
+        return;
+    }
     uint8_t r, g, b;
     if (filter == 1) {
         int x0 = (int)floorf(fx);
@@ -167,10 +208,6 @@ __global__ void nv12_preproc_kernel(const uint8_t *ypl, const uint8_t *uvpl, int
         ch0 = (float)r;
         ch1 = (float)g;
         ch2 = (float)b;
-    }
-    if (gray) {
-        store_px(dst, C, H, W, x, y, 1, nhwc, ((ch0 + ch1 + ch2) / 3.f - off0) * scale, 0.f, 0.f);
-        return;
     }
     store_px(dst, C, H, W, x, y, 0, nhwc, (ch0 - off0) * scale, (ch1 - off1) * scale,
              (ch2 - off2) * scale);

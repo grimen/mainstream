@@ -107,6 +107,9 @@ static gboolean start(GstBaseTransform *t)
 {
     GstNvInferAudio *s = GST_NVINFERAUDIO(t);
     GError *err = NULL;
+    /* [class-attrs-all] threshold is this element's classifier threshold
+     * (read below), so the shared parser must not call it deprecated. */
+    s->cfg.class_threshold_is_classifier = TRUE;
     if (!s->config_path || !nvinfer_cfg_parse_ini(&s->cfg, s->config_path, &err)) {
         GST_ELEMENT_ERROR(s, RESOURCE, SETTINGS, ("nvinferaudio config could not be read"),
                           ("%s", err ? err->message : "config-file-path is required"));
