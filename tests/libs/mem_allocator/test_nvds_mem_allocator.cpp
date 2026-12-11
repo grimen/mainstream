@@ -125,6 +125,18 @@ static void test_cuda_types_without_device(void)
     }
 }
 
+/* NvDsMemType names five memory types; a value outside the enum names no
+ * memory, so Allocate hands out nothing whether or not a GPU is present. */
+static void test_unknown_type_allocates_nothing(void)
+{
+    const int bogus[] = {5, 99, -1};
+    for (int v : bogus) {
+        NvDsMemoryAllocator a(0, static_cast<NvDsMemType>(v));
+        CHECK(a.Allocate(64) == nullptr, "unknown type -> NULL");
+        a.Deallocate(nullptr);
+    }
+}
+
 int main(void)
 {
     test_enum_values();
@@ -133,6 +145,7 @@ int main(void)
     test_device_without_runtime_returns_null_or_ptr();
     test_system_is_malloc_memory();
     test_cuda_types_without_device();
+    test_unknown_type_allocates_nothing();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

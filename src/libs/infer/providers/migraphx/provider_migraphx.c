@@ -471,13 +471,8 @@ static int real_quantize_int8(void *prog, void *tgt, const NvInt8Calib *calib)
                 g_raw.quantize_int8_options_destroy(i8opts);
             return -1;
         }
-        if (calib->nsamples <= 0 || calib->nsamples > 64 || !calib->data || !calib->name[0] ||
-            calib->ndim <= 0 || calib->numel == 0) {
-            set_raw_err("INT8 calibration corpus is empty");
-            if (g_raw.quantize_int8_options_destroy)
-                g_raw.quantize_int8_options_destroy(i8opts);
-            return -1;
-        }
+        /* nv_int8_calib_load accepted this corpus: 1..64 samples, a name, a
+         * shape and its data. An empty corpus is never attached. */
         size_t dims[NV_INT8_CALIB_MAX_DIM];
         for (int d = 0; d < calib->ndim; d++)
             dims[d] = (size_t)calib->shape[d];
@@ -550,8 +545,6 @@ const char *provider_compile_target(void)
 static int real_compile_with(void *prog, ProviderPrecision precision, int offload_copy,
                              const NvInt8Calib *calib)
 {
-    if (!g_raw.program_compile || !prog)
-        return -1;
     if (precision == NV_PROV_FP16) {
         if (!g_raw.quantize_fp16 || g_raw.quantize_fp16(prog) != 0) {
             set_raw_err("quantize_fp16 failed");
@@ -568,9 +561,8 @@ static int real_compile_with(void *prog, ProviderPrecision precision, int offloa
         g_raw.compile_options_set_compile_mode(copts, (int8_t)50); /* balanced */
     int used_ref = 0;
     int st = g_raw.target_create(&tgt, "gpu");
+    /* migraphx_target_create stores the handle only on success. */
     if (st != 0) {
-        if (tgt)
-            g_raw.target_destroy(tgt);
         tgt = NULL;
         st = g_raw.target_create(&tgt, "ref");
         used_ref = 1;
@@ -578,8 +570,6 @@ static int real_compile_with(void *prog, ProviderPrecision precision, int offloa
     if (st != 0 || !tgt) {
         set_raw_err("target_create failed");
         g_raw.compile_options_destroy(copts);
-        if (tgt)
-            g_raw.target_destroy(tgt);
         return -1;
     }
     if (precision == NV_PROV_INT8 && real_quantize_int8(prog, tgt, calib) != 0) {
@@ -627,17 +617,11 @@ static int real_compile(void *prog, ProviderPrecision precision, int offload_cop
 static int real_compile_calibrated(void *prog, ProviderPrecision precision, int offload_copy,
                                    const NvInt8Calib *calib)
 {
-    if (!calib) {
-        set_raw_err("INT8 calibration corpus missing");
-        return -1;
-    }
     return real_compile_with(prog, precision, offload_copy, calib);
 }
 
 static int real_save(void *prog, const char *path)
 {
-    if (!g_raw.save || !prog || !path)
-        return -1;
     void *fopts = NULL;
     if (g_raw.file_options_create(&fopts) != 0 || !fopts)
         return -1;
@@ -652,8 +636,6 @@ static int real_save(void *prog, const char *path)
 
 static int real_load(const char *path, void **out_prog)
 {
-    if (!g_raw.load || !path || !out_prog)
-        return -1;
     void *fopts = NULL;
     if (g_raw.file_options_create(&fopts) != 0 || !fopts)
         return -1;
@@ -698,9 +680,8 @@ static RealStream *real_stream_acquire(void *prog, int capture_requested)
                  : g_hipStreamCreate ? g_hipStreamCreate(&s->stream)
                                      : -1;
     s->graph_compatible = can_capture;
+    /* HIP stores a stream or event handle only when it creates one. */
     if (can_capture && (status != 0 || !s->stream)) {
-        if (s->stream)
-            (void)g_hipStreamDestroy(s->stream);
         s->stream = NULL;
         s->graph_compatible = 0;
         status = g_hipStreamCreate ? g_hipStreamCreate(&s->stream) : -1;
@@ -708,8 +689,6 @@ static RealStream *real_stream_acquire(void *prog, int capture_requested)
     if (status == 0 && s->stream && s->graph_compatible &&
         (g_hipEventCreateWithFlags(&s->ready_event, 2u) != 0 || !s->ready_event)) {
         /* Optional graph setup can fall back before any model commands run. */
-        if (s->ready_event)
-            (void)g_hipEventDestroy(s->ready_event);
         s->ready_event = NULL;
         (void)g_hipStreamDestroy(s->stream);
         s->stream = NULL;
@@ -717,8 +696,6 @@ static RealStream *real_stream_acquire(void *prog, int capture_requested)
         status = g_hipStreamCreate ? g_hipStreamCreate(&s->stream) : -1;
     }
     if (status != 0 || !s->stream) {
-        if (s->stream && g_hipStreamDestroy)
-            (void)g_hipStreamDestroy(s->stream);
         pthread_mutex_destroy(&s->lock);
         free(s);
         pthread_mutex_unlock(&g_streams_lock);
@@ -916,8 +893,6 @@ typedef struct RealKeep {
 static void real_run_release(void *keep)
 {
     RealKeep *k = keep;
-    if (!k)
-        return;
     if (k->args && !k->borrowed_args && g_raw.arguments_destroy)
         g_raw.arguments_destroy(k->args);
     free(k);
@@ -1039,30 +1014,18 @@ static int real_async_run(RealBindings *b, void **outputs, int *borrowed, RealSt
 static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, ProviderTensor *out,
                     int32_t *n_out, int32_t out_cap, void **keep)
 {
-    if (keep)
-        *keep = NULL;
-    if (!g_raw.program_run || !prog || !in || n_in <= 0 || !out || !n_out || out_cap < 1)
-        return -1;
+    /* provider_run_locked is the only caller. It passes a bound program, at
+     * least one input, eight output slots and a keep pointer, and before this
+     * call validate_real_inputs registered the program's bindings, drained a
+     * failed graph run, and mapped every input to its own parameter with the
+     * compiled rank, dimensions and float32 size. */
+    *keep = NULL;
     set_raw_err("");
     RealKeep *k = calloc(1, sizeof *k);
     if (!k)
         return -1;
 
     RealBindings *bindings = real_bindings_acquire(prog);
-    if (!bindings) {
-        /* real_bindings_acquire recorded the reason. */
-        free(k);
-        return -1;
-    }
-    if (bindings->count < (size_t)n_in) {
-        snprintf(g_raw_err, sizeof g_raw_err, "n_inputs=%d npar=%zu", n_in, bindings->count);
-        free(k);
-        return -1;
-    }
-    if (real_graph_ensure_idle(bindings) != 0) {
-        free(k);
-        return -1;
-    }
     size_t npar = bindings->count;
     int any_dev = 0;
     for (int j = 0; j < n_in; j++)
@@ -1088,34 +1051,23 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
             pthread_mutex_unlock(&graph_stream->lock);
         }
     }
-    int n_bound = 0;
-    char bound[8] = {0};
     for (size_t i = 0; i < npar; i++) {
         const ProviderTensor *t = NULL;
-        int which = -1;
         for (int j = 0; j < n_in; j++) {
             if (in[j].name && strcmp(in[j].name, bindings->names[i]) == 0) {
                 t = &in[j];
-                which = j;
                 break;
             }
         }
-        if (!t && counts_equal) {
+        if (!t && counts_equal)
             t = &in[i];
-            which = (int)i;
-        }
         void *buf = NULL;
         if (t && t->ptr) {
-            if (bindings->ranks[i] != (size_t)t->shape_len ||
-                bindings->bytes[i] != contig_bytes(t)) {
+            /* Validated dimensions; padding can change only the batch, so equal
+             * float32 sizes mean the batch equals the compiled one too. */
+            if (bindings->bytes[i] != contig_bytes(t)) {
                 set_raw_err("input shape or float32 size differs from compiled program");
                 goto bind_fail;
-            }
-            for (size_t d = 0; d < bindings->ranks[i]; d++) {
-                if (bindings->dims[i][d] != (size_t)t->shape[d]) {
-                    set_raw_err("input shape differs from compiled program");
-                    goto bind_fail;
-                }
             }
             buf = (void *)(uintptr_t)t->ptr;
             if (stage_inputs && t->device) {
@@ -1134,10 +1086,6 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
                     goto bind_fail;
                 }
                 buf = bindings->storage[i];
-            }
-            if (!bound[which]) {
-                bound[which] = 1;
-                n_bound++;
             }
         }
         else {
@@ -1177,10 +1125,6 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
             }
             bindings->pointers[i] = buf;
         }
-    }
-    if (n_bound != n_in) {
-        set_raw_err("input names do not match compiled parameters");
-        goto bind_fail;
     }
     void *params = bindings->params;
     void *outs = NULL;
@@ -1222,8 +1166,6 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
     g_raw.arguments_size(&nout, outs);
     if (nout > (size_t)out_cap)
         nout = (size_t)out_cap;
-    if (nout > 8)
-        nout = 8;
     int type_fail = 0;
     for (size_t i = 0; i < nout; i++) {
         const void *oarg = NULL;
@@ -1238,8 +1180,12 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
         size_t nd = 0;
         if (osh)
             g_raw.shape_lengths(&lens, &nd, osh);
-        if (nd > 8)
-            nd = 8;
+        if (nd > 8) {
+            /* A view holds eight dimensions; dropping one misreports the tensor. */
+            set_raw_err("output tensor rank exceeds 8");
+            real_run_release(k);
+            return -1;
+        }
         for (size_t d = 0; d < nd; d++)
             k->shapes[i][d] = lens ? (int64_t)lens[d] : 0;
         if (i == 0)
@@ -1268,10 +1214,7 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
         return -1;
     }
     *n_out = (int32_t)nout;
-    if (keep)
-        *keep = k;
-    else
-        real_run_release(k);
+    *keep = k;
     return 0;
 bind_fail:
     real_run_release(k);
@@ -1798,8 +1741,6 @@ static int onnx_graph_output_name(const char *path, int index, char *dst, size_t
     const unsigned char *graph = NULL, *info = NULL;
     size_t n = 0, graph_n = 0, info_n = 0;
     int ok = 0;
-    if (!path || !dst || dst_n < 2 || index < 0)
-        return 0;
     dst[0] = 0;
     f = fopen(path, "rb");
     if (!f)
@@ -2030,14 +1971,9 @@ static ProviderStatus provider_run_locked(ProviderCtx *c, ProviderProgram *prog,
     memset(tmp, 0, sizeof tmp);
     int32_t ntmp = 0;
     void *keep = NULL;
-    if (g_api == &g_real_api) {
-        RealBindings *bindings = real_bindings_acquire(p->prog);
-        if (!bindings) {
-            set_err_api(c, "run failed");
-            return NV_PROV_ERR_RUN;
-        }
-        bindings->graph_capture_allowed = c->graph_capture_state == 1;
-    }
+    /* validate_real_inputs registered these bindings above. */
+    if (g_api == &g_real_api)
+        real_bindings_acquire(p->prog)->graph_capture_allowed = c->graph_capture_state == 1;
     int st = g_api->run(p->prog, local, n_in, tmp, &ntmp, 8, &keep);
     if (st != 0 || ntmp < 0 || ntmp > 8) {
         set_err_api(c, "run failed");

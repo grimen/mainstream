@@ -63,18 +63,37 @@ int cudaGetDeviceCount(int *count)
     return cudaSuccess;
 }
 
+/* CUDA Runtime API reference: cudaGetErrorName returns the enum name and
+ * cudaGetErrorString the description; both return "unrecognized error code"
+ * for a code they do not recognize. Descriptions are the cudaError enum text. */
+static const char unrecognized[] = "unrecognized error code";
+
 const char *cudaGetErrorName(cudaError_t error)
 {
-    if (error == cudaSuccess)
-        return "cudaSuccess";
-    if (error == cudaErrorInvalidValue)
-        return "cudaErrorInvalidValue";
-    return "cudaErrorUnknown";
+    switch (error) {
+        case cudaSuccess:
+            return "cudaSuccess";
+        case cudaErrorInvalidValue:
+            return "cudaErrorInvalidValue";
+        case cudaErrorUnknown:
+            return "cudaErrorUnknown";
+    }
+    return unrecognized;
 }
 
 const char *cudaGetErrorString(cudaError_t error)
 {
-    return cudaGetErrorName(error);
+    switch (error) {
+        case cudaSuccess:
+            return "The API call returned with no errors.";
+        case cudaErrorInvalidValue:
+            return "This indicates that one or more of the parameters passed to the API call is "
+                   "not "
+                   "within an acceptable range of values.";
+        case cudaErrorUnknown:
+            return "This indicates that an unknown internal error has occurred.";
+    }
+    return unrecognized;
 }
 
 cudaError_t cudaGetLastError(void)

@@ -38,6 +38,7 @@ typedef struct FakeMgxCtl {
     size_t param_dims[FAKE_MGX_MAX_PARAMS][8];
     int param_type[FAKE_MGX_MAX_PARAMS]; /* 0 = float */
     int n_outputs;                       /* 0 = one output */
+    int output_rank; /* 0 = the first parameter's rank; otherwise outputs gain unit dims */
     int output_type[FAKE_MGX_MAX_OUTPUTS];
 
     /* Failure injection: a non-zero field makes that call fail. */
@@ -51,7 +52,7 @@ typedef struct FakeMgxCtl {
 
     /* Observations. */
     int parse_calls, compile_calls, save_calls, load_calls, run_calls, fp16_calls, int8_calls,
-        argument_create_calls, shape_create_calls;
+        argument_create_calls, shape_create_calls, run_async_calls;
     size_t default_dim;
     int n_input_shapes;
     char input_shape_names[16][32];

@@ -22,7 +22,11 @@
  *
  * The HIP runtime is hidden from this process (dlopen of libamdhip64 fails), the
  * state of a host without ROCm's HIP library. Paths that need HIP memory report an
- * error here and are exercised on GPU hosts by test_buffers.c.
+ * error here and are exercised on GPU hosts by test_buffers.c. The hip_nodevice
+ * mode instead lets ROCm's own HIP runtime load on a host where it reports no GPU
+ * device (it skips when a device is present or the runtime is not installed): every
+ * HIP allocation, stream and synchronization then fails, and the provider must
+ * report that as an error.
  *
  * Modes (argv[1]), each a separate process because the binding is process-wide:
  *   full     stand-in exporting the full API
@@ -30,6 +34,7 @@
  *   noint8   without the optional quantize_int8 symbols
  *   nosave   without the required migraphx_save symbol
  *   absent   no MIGraphX library at all
+ *   hip_nodevice  HIP runtime visible, no GPU device (MIGRAPHX_LIB: full or minimal)
  */
 #define _POSIX_C_SOURCE 200809L
 #include "fake_migraphx_c.h"
@@ -40,6 +45,9 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,10 +59,11 @@
 #endif
 
 static int g_hide_system_mgx;
+static int g_hide_hip = 1;
 void *__real_dlopen(const char *path, int flags);
 void *__wrap_dlopen(const char *path, int flags)
 {
-    if (path && strstr(path, "libamdhip64"))
+    if (path && g_hide_hip && strstr(path, "libamdhip64"))
         return NULL;
     if (path && g_hide_system_mgx && strstr(path, "libmigraphx_c"))
         return NULL;
@@ -69,6 +78,68 @@ static int g_fail;
             g_fail++;                                                                              \
         }                                                                                          \
     } while (0)
+
+/* Failure injection for the provider's heap and pthread calls (linked with
+ * --wrap). g_fail_at[k] = n fails the n-th call after arming; 0 = never. */
+enum { W_MALLOC, W_CALLOC, W_SETSPECIFIC, W_MUTEX_INIT, W_N };
+static int g_armed, g_calls[W_N], g_fail_at[W_N];
+static long g_live; /* heap blocks from the wrapped allocators not yet freed */
+
+static void arm(int which, int at)
+{
+    memset(g_calls, 0, sizeof g_calls);
+    memset(g_fail_at, 0, sizeof g_fail_at);
+    g_fail_at[which] = at;
+    g_armed = 1;
+}
+
+/* A negative g_fail_at fails every call while armed. */
+static int inject(int k)
+{
+    if (!g_armed)
+        return 0;
+    int n = __atomic_add_fetch(&g_calls[k], 1, __ATOMIC_RELAXED);
+    return g_fail_at[k] < 0 || n == g_fail_at[k];
+}
+
+void *__real_malloc(size_t n);
+void *__real_calloc(size_t n, size_t size);
+void __real_free(void *p);
+int __real_pthread_setspecific(pthread_key_t key, const void *value);
+int __real_pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a);
+
+void *__wrap_malloc(size_t n)
+{
+    void *p = inject(W_MALLOC) ? NULL : __real_malloc(n);
+    if (p)
+        __atomic_add_fetch(&g_live, 1, __ATOMIC_RELAXED);
+    return p;
+}
+
+void *__wrap_calloc(size_t n, size_t size)
+{
+    void *p = inject(W_CALLOC) ? NULL : __real_calloc(n, size);
+    if (p)
+        __atomic_add_fetch(&g_live, 1, __ATOMIC_RELAXED);
+    return p;
+}
+
+void __wrap_free(void *p)
+{
+    if (p)
+        __atomic_sub_fetch(&g_live, 1, __ATOMIC_RELAXED);
+    __real_free(p);
+}
+
+int __wrap_pthread_setspecific(pthread_key_t key, const void *value)
+{
+    return inject(W_SETSPECIFIC) ? ENOMEM : __real_pthread_setspecific(key, value);
+}
+
+int __wrap_pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a)
+{
+    return inject(W_MUTEX_INIT) ? ENOMEM : __real_pthread_mutex_init(m, a);
+}
 
 static FakeMgxCtl *C;
 static char g_dir[64];
@@ -850,6 +921,329 @@ static void test_unusable_library(const char *needle)
     provider_destroy(ctx);
 }
 
+/* ---- resource failures ----------------------------------------------------------- */
+typedef ProviderStatus (*Scenario)(void);
+
+static ProviderStatus compile_and_run(const ProviderConfig *cfg, const ProviderTensor *in)
+{
+    ProviderCtx *ctx = NULL;
+    ProviderStatus st = provider_create(cfg, NV_PROV_MIGRAPHX, &ctx);
+    if (st != NV_PROV_OK)
+        return st;
+    ProviderProgram *prog = NULL;
+    st = provider_program_get(ctx, in->shape, in->shape_len, (int)in->shape[0], &prog);
+    ProviderTensor *out = NULL;
+    int32_t n_out = 0;
+    if (st == NV_PROV_OK)
+        st = provider_run(ctx, prog, in, 1, &out, &n_out);
+    if (st == NV_PROV_OK && (n_out != 1 || !out[0].ptr ||
+                             ((const float *)out[0].ptr)[0] != ((const float *)in->ptr)[0]))
+        st = NV_PROV_ERR_RUN;
+    provider_destroy(ctx);
+    return st;
+}
+
+static float g_scn_data[12] = {4.0f, 5.0f};
+static char g_scn_cache[300];
+
+static ProviderStatus scn_host_run(void)
+{
+    ProviderConfig cfg = cfg_for(NV_PROV_FP32, NULL);
+    ProviderTensor in = host_tensor("A", g_scn_data, k_shape);
+    return compile_and_run(&cfg, &in);
+}
+
+static ProviderStatus scn_cached_run(void)
+{
+    ProviderConfig cfg = cfg_for(NV_PROV_FP32, g_scn_cache);
+    ProviderTensor in = host_tensor("A", g_scn_data, k_shape);
+    return compile_and_run(&cfg, &in);
+}
+
+static ProviderStatus scn_padded_run(void)
+{
+    ProviderConfig cfg = cfg_for(NV_PROV_FP32, NULL);
+    cfg.batch_mode = 1;
+    cfg.batch_fixed = 2;
+    ProviderTensor in = host_tensor("A", g_scn_data, k_shape);
+    return compile_and_run(&cfg, &in);
+}
+
+static ProviderStatus scn_device_run(void)
+{
+    ProviderConfig cfg = cfg_for(NV_PROV_FP32, NULL);
+    ProviderTensor in = host_tensor("A", g_scn_data, k_shape);
+    in.device = 1;
+    return compile_and_run(&cfg, &in);
+}
+
+/* Fails each allocation of the scenario in turn. A failure is reported as an error
+ * status or tolerated, never crashes, and leaks neither heap blocks nor MIGraphX
+ * handles (provider.h: all calls return ProviderStatus). */
+static void sweep(int which, Scenario fn, ProviderStatus clean, const char *what)
+{
+    int injected_any = 0;
+    for (int n = 1; n < 400; n++) {
+        long live = g_live;
+        arm(which, n);
+        ProviderStatus st = fn();
+        int injected = g_calls[which] >= n;
+        g_armed = 0;
+        if (g_live != live)
+            fprintf(stderr, "  %s: allocation %d leaked %ld block(s)\n", what, n, g_live - live);
+        CHECK(g_live == live, "an allocation failure leaks nothing");
+        no_live_handles(what);
+        if (!injected) {
+            CHECK(st == clean, "the scenario completes when nothing fails");
+            break;
+        }
+        injected_any = 1;
+        (void)st;
+    }
+    CHECK(injected_any, "the scenario allocates");
+}
+
+static void test_allocation_failures(void)
+{
+    model1("A", 0, 3, 2, 2);
+    snprintf(g_scn_cache, sizeof g_scn_cache, "%s/cache-alloc", g_dir);
+    CHECK(scn_cached_run() == NV_PROV_OK, "populate the cache");
+    for (int which = W_MALLOC; which <= W_CALLOC; which++) {
+        sweep(which, scn_host_run, NV_PROV_OK, "host run");
+        sweep(which, scn_cached_run, NV_PROV_OK, "cache-hit run");
+        sweep(which, scn_padded_run, NV_PROV_OK, "padded run");
+    }
+    /* The failure statuses the sweeps reach are the documented ones. */
+    arm(W_CALLOC, 1);
+    ProviderCtx *ctx = (ProviderCtx *)&ctx;
+    ProviderConfig cfg = cfg_for(NV_PROV_FP32, NULL);
+    ProviderStatus st = provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx);
+    g_armed = 0;
+    CHECK(st != NV_PROV_OK, "provider_create without memory fails");
+    CHECK(ctx == (ProviderCtx *)&ctx, "a failed provider_create returns no context");
+    no_live_handles("allocation failures released every handle");
+}
+
+/* The MIGraphX error text survives a thread whose thread-specific storage cannot be
+ * set: provider_error_string still explains the failure. */
+static ProviderCtx *g_thread_ctx;
+static ProviderProgram *g_thread_prog;
+static ProviderStatus g_thread_status;
+
+static void *run_in_thread(void *arg)
+{
+    (void)arg;
+    float a[12] = {1};
+    ProviderTensor in = host_tensor("A", a, k_shape);
+    ProviderTensor *out = NULL;
+    int32_t n_out = 0;
+    arm(W_SETSPECIFIC, -1);
+    g_thread_status = provider_run(g_thread_ctx, g_thread_prog, &in, 1, &out, &n_out);
+    g_armed = 0;
+    return NULL;
+}
+
+static void test_error_text_without_thread_storage(void)
+{
+    model1("A", 1, 3, 2, 2);
+    ProviderConfig cfg = cfg_for(NV_PROV_FP32, NULL);
+    g_thread_ctx = make_ctx(&cfg);
+    CHECK(provider_program_get(g_thread_ctx, k_shape, 4, 1, &g_thread_prog) == NV_PROV_OK,
+          "program");
+    C->fail_run = 1;
+    pthread_t t;
+    CHECK(pthread_create(&t, NULL, run_in_thread, NULL) == 0, "thread");
+    pthread_join(t, NULL);
+    CHECK(g_calls[W_SETSPECIFIC] > 0, "thread storage was refused");
+    CHECK(g_thread_status == NV_PROV_ERR_RUN, "run failure reported");
+    CHECK(contains_ci(provider_error_string(g_thread_ctx), "program_run"),
+          "run failure explained without thread storage");
+    C->fail_run = 0;
+    provider_destroy(g_thread_ctx);
+    no_live_handles("thread storage case released every handle");
+}
+
+/* ---- shapes the provider cannot honour --------------------------------------------- */
+static void test_calibration_shape_mismatch(void)
+{
+    snprintf(g_corpus, sizeof g_corpus, "%s/calib-shape.txt", g_dir);
+    write_corpus("A", 1); /* shape 1 3 2 2 */
+    model1("A", 1, 3, 4, 4);
+    ProviderConfig int8 = cfg_for(NV_PROV_INT8, NULL);
+    ProviderCtx *ctx = make_ctx(&int8);
+    CHECK(provider_set_int8_calibration(ctx, g_corpus) == NV_PROV_OK, "attach corpus");
+    ProviderProgram *prog = NULL;
+    const int64_t other[4] = {1, 3, 4, 4};
+    CHECK(provider_program_get(ctx, other, 4, 1, &prog) == NV_PROV_ERR_BAD_ARG,
+          "corpus of another input shape rejected");
+    CHECK(contains_ci(provider_error_string(ctx), "shape"), "shape mismatch explained");
+    CHECK(C->parse_calls == 0, "nothing compiled for a mismatched corpus");
+    provider_destroy(ctx);
+    no_live_handles("calibration shape released every handle");
+}
+
+/* Pad-to-fixed cannot run a model whose declared batch is smaller than batch_fixed
+ * (provider.h: shape/batch values must match the model's declared inputs). */
+static void test_fixed_batch_above_declared_batch(void)
+{
+    model1("x", 1, 3, 2, 2); /* static batch 1; the provider names no "x" input shape */
+    ProviderConfig fixed = cfg_for(NV_PROV_FP32, NULL);
+    fixed.batch_mode = 1;
+    fixed.batch_fixed = 4;
+    float a[12] = {1};
+    ProviderTensor in = host_tensor("x", a, k_shape);
+    ProviderCtx *ctx = NULL;
+    ProviderStatus st = run_once(&fixed, &in, 1, &ctx);
+    CHECK(C->compiled_dims[0] == 1, "model keeps its declared batch");
+    CHECK(st != NV_PROV_OK, "padding beyond the declared batch is an error");
+    CHECK(provider_error_string(ctx)[0] != 0, "padding failure explained");
+    CHECK(C->run_calls == 0, "the padded tensor never reaches MIGraphX");
+    provider_destroy(ctx);
+    no_live_handles("fixed batch released every handle");
+}
+
+static void test_output_limits(void)
+{
+    model1("A", 1, 3, 2, 2);
+    ProviderConfig cfg = cfg_for(NV_PROV_FP32, NULL);
+    ProviderCtx *ctx = make_ctx(&cfg);
+    ProviderProgram *prog = NULL;
+    CHECK(provider_program_get(ctx, k_shape, 4, 1, &prog) == NV_PROV_OK, "program");
+    float a[12] = {9};
+    ProviderTensor in = host_tensor("A", a, k_shape);
+    ProviderTensor *out = NULL;
+    int32_t n_out = 0;
+
+    /* The provider returns at most eight output views. */
+    C->n_outputs = 10;
+    CHECK(provider_run(ctx, prog, &in, 1, &out, &n_out) == NV_PROV_OK, "ten outputs");
+    CHECK(n_out == 8, "eight output views");
+    for (int i = 0; i < n_out; i++)
+        CHECK(out[i].ptr && out[i].shape_len == 4 && out[i].data_type == NV_PROV_FLOAT,
+              "each returned view is complete");
+    C->n_outputs = 0;
+
+    /* An output view describes the whole tensor or the run fails: a ninth
+     * dimension cannot be dropped from the reported shape. */
+    C->output_rank = 9;
+    CHECK(provider_run(ctx, prog, &in, 1, &out, &n_out) == NV_PROV_ERR_RUN,
+          "output of rank nine is a run error");
+    CHECK(contains_ci(provider_error_string(ctx), "rank"), "output rank explained");
+    C->output_rank = 8;
+    CHECK(provider_run(ctx, prog, &in, 1, &out, &n_out) == NV_PROV_OK, "output of rank eight");
+    CHECK(n_out == 1 && out[0].shape_len == 8 && out[0].shape[1] == 3 && out[0].shape[7] == 1,
+          "rank-eight output shape");
+    C->output_rank = 0;
+    provider_destroy(ctx);
+    no_live_handles("output limits released every handle");
+}
+
+/* HIP_LIB names the HIP runtime. One that does not load, or that lacks the HIP
+ * memory API, leaves device tensors without HIP, as when none is installed. */
+static void test_hip_lib_switch(const char *mgx_lib)
+{
+    const char *libs[] = {"/nonexistent/libhip-none.so", mgx_lib};
+    for (size_t i = 0; i < sizeof libs / sizeof libs[0]; i++) {
+        setenv("HIP_LIB", libs[i], 1);
+        model1("A", 1, 3, 2, 2);
+        ProviderConfig cfg = cfg_for(NV_PROV_FP32, NULL);
+        float a[12] = {1};
+        ProviderTensor t = host_tensor("A", a, k_shape);
+        t.device = 1;
+        ProviderCtx *ctx = NULL;
+        CHECK(run_once(&cfg, &t, 1, &ctx) == NV_PROV_ERR_RUN, "device tensor without HIP");
+        CHECK(contains_ci(provider_error_string(ctx), "hip"), "missing HIP runtime explained");
+        CHECK(C->run_calls == 0, "device tensor never reaches MIGraphX without HIP");
+        provider_destroy(ctx);
+    }
+    unsetenv("HIP_LIB");
+    no_live_handles("HIP_LIB cases released every handle");
+}
+
+/* ---- HIP runtime present, no GPU device ------------------------------------------- */
+static int hip_reports_no_device(void)
+{
+    void *h = __real_dlopen("libamdhip64.so", RTLD_LAZY | RTLD_LOCAL);
+    if (!h)
+        h = __real_dlopen("/opt/rocm/lib/libamdhip64.so", RTLD_LAZY | RTLD_LOCAL);
+    if (!h) {
+        printf("SKIP: the HIP runtime is not installed\n");
+        return 0;
+    }
+    int (*count)(int *) = (int (*)(int *))dlsym(h, "hipGetDeviceCount");
+    int n = 0;
+    if (count && count(&n) == 0 && n > 0) {
+        printf("SKIP: a GPU device is present (test_buffers.c covers it)\n");
+        return 0;
+    }
+    return 1;
+}
+
+static void test_hip_without_device(int has_async)
+{
+    ProviderConfig cfg = cfg_for(NV_PROV_FP32, NULL);
+    float a[24] = {6};
+    ProviderTensor dev = host_tensor("A", a, k_shape);
+    dev.device = 1;
+    ProviderCtx *ctx = NULL;
+
+    /* A device tensor cannot complete: no stream, or no device synchronization. */
+    model1("A", 1, 3, 2, 2);
+    CHECK(run_once(&cfg, &dev, 1, &ctx) == NV_PROV_ERR_RUN, "device run without a device");
+    CHECK(provider_error_string(ctx)[0] != 0, "device run failure explained");
+    CHECK(C->offload_copy == 0, "device program compiled without offload_copy");
+    if (has_async)
+        CHECK(C->run_async_calls == 0 && C->run_calls == 0, "no run without a program stream");
+    else
+        CHECK(contains_ci(provider_error_string(ctx), "synchron"),
+              "failed device synchronization explained");
+    provider_destroy(ctx);
+    CHECK(C->live_results == 0, "a failed run releases its outputs");
+
+    /* The graph opt-in with an open capture scope falls back to the same error. */
+    setenv("MAINSTREAM_MIGRAPHX_GRAPH", "1", 1);
+    model1("A", 1, 3, 2, 2);
+    ctx = make_ctx(&cfg);
+    ProviderProgram *prog = NULL;
+    CHECK(provider_program_get(ctx, k_shape, 4, 1, &prog) == NV_PROV_OK, "graph program");
+    CHECK(mgx_graph_capture_scope(ctx, 1) == NV_PROV_OK, "open capture scope");
+    ProviderTensor *out = NULL;
+    int32_t n_out = 0;
+    CHECK(provider_run(ctx, prog, &dev, 1, &out, &n_out) == NV_PROV_ERR_RUN,
+          "graph device run without a device");
+    provider_destroy(ctx);
+    unsetenv("MAINSTREAM_MIGRAPHX_GRAPH");
+
+    /* A program parameter the caller does not supply needs device storage. */
+    model1("A", 1, 3, 2, 2);
+    add_param("B", 0);
+    CHECK(run_once(&cfg, &dev, 1, &ctx) == NV_PROV_ERR_RUN, "missing parameter without a device");
+    CHECK(contains_ci(provider_error_string(ctx), "alloc"), "storage failure explained");
+    CHECK(C->run_calls == 0, "never runs without the parameter");
+    provider_destroy(ctx);
+
+    /* Padding a device tensor needs device memory. */
+    model1("A", 0, 3, 2, 2);
+    ProviderConfig fixed = cfg;
+    fixed.batch_mode = 1;
+    fixed.batch_fixed = 2;
+    CHECK(run_once(&fixed, &dev, 1, &ctx) == NV_PROV_ERR_DEVICE, "device pad without a device");
+    CHECK(contains_ci(provider_error_string(ctx), "pad"), "device pad failure explained");
+    provider_destroy(ctx);
+
+    /* Host tensors are staged to the device for the HIP runtime's offload_copy=0 program. */
+    model1("A", 1, 3, 2, 2);
+    ProviderTensor host = host_tensor("A", a, k_shape);
+    CHECK(run_once(&cfg, &host, 1, &ctx) == NV_PROV_ERR_DEVICE, "host staging without a device");
+    provider_destroy(ctx);
+
+    /* Resource failures on the device path leak nothing. */
+    model1("A", 1, 3, 2, 2);
+    sweep(W_CALLOC, scn_device_run, NV_PROV_ERR_RUN, "device run");
+    sweep(W_MUTEX_INIT, scn_device_run, NV_PROV_ERR_RUN, "device run stream lock");
+    no_live_handles("HIP without a device released every handle");
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "full";
@@ -885,6 +1279,12 @@ int main(int argc, char **argv)
             test_independent_contexts();
             test_graph_opt_in_without_hip();
             test_probe();
+            test_allocation_failures();
+            test_error_text_without_thread_storage();
+            test_calibration_shape_mismatch();
+            test_fixed_batch_above_declared_batch();
+            test_output_limits();
+            test_hip_lib_switch(lib);
         }
         else if (strcmp(mode, "minimal") == 0)
             test_minimal();
@@ -892,6 +1292,12 @@ int main(int argc, char **argv)
             test_noint8();
         else if (strcmp(mode, "nosave") == 0)
             test_unusable_library("migraphx_save");
+        else if (strcmp(mode, "hip_nodevice") == 0) {
+            g_hide_hip = 0;
+            if (!hip_reports_no_device())
+                return 0;
+            test_hip_without_device(dlsym(h, "migraphx_program_run_async") != NULL);
+        }
         else {
             fprintf(stderr, "FAIL: unknown mode %s\n", mode);
             return 1;

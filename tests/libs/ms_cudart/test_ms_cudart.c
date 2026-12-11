@@ -34,10 +34,32 @@ static void test_error_names(void)
     CHECK(strcmp(cudaGetErrorName(cudaErrorInvalidValue), "cudaErrorInvalidValue") == 0,
           "name invalid value");
     CHECK(strcmp(cudaGetErrorName(cudaErrorUnknown), "cudaErrorUnknown") == 0, "name unknown");
-    const cudaError_t codes[] = {cudaSuccess, cudaErrorInvalidValue, cudaErrorUnknown};
+}
+
+/* CUDA Runtime API reference, 6.13 Error Handling: cudaGetErrorString "Returns
+ * the description string for an error code"; both it and cudaGetErrorName
+ * return "unrecognized error code" for a code they do not recognize. The
+ * descriptions are the cudaError enum entries in 7.x Data types. */
+static void test_error_strings(void)
+{
+    CHECK(strcmp(cudaGetErrorString(cudaSuccess), "The API call returned with no errors.") == 0,
+          "string success");
+    CHECK(strcmp(cudaGetErrorString(cudaErrorInvalidValue),
+                 "This indicates that one or more of the parameters passed to the API call is "
+                 "not within an acceptable range of values.") == 0,
+          "string invalid value");
+    CHECK(strcmp(cudaGetErrorString(cudaErrorUnknown),
+                 "This indicates that an unknown internal error has occurred.") == 0,
+          "string unknown");
+}
+
+static void test_unrecognized_codes(void)
+{
+    const int codes[] = {2, 998, 1000, -1};
     for (size_t i = 0; i < sizeof codes / sizeof codes[0]; i++) {
-        const char *s = cudaGetErrorString(codes[i]);
-        CHECK(s != NULL && s[0] != '\0', "error string is a non-empty description");
+        cudaError_t e = (cudaError_t)codes[i];
+        CHECK(strcmp(cudaGetErrorName(e), "unrecognized error code") == 0, "name unrecognized");
+        CHECK(strcmp(cudaGetErrorString(e), "unrecognized error code") == 0, "string unrecognized");
     }
 }
 
@@ -150,6 +172,8 @@ static void test_devices(void)
 int main(void)
 {
     test_error_names();
+    test_error_strings();
+    test_unrecognized_codes();
     test_null_outputs();
     test_last_error_is_sticky_until_read();
     test_last_error_is_per_thread();

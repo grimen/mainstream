@@ -8,8 +8,8 @@
  * first input parameter. See fake_migraphx_c.h for the control block.
  *
  * Build variants:
- *   FAKE_MGX_MINIMAL  no compile_mode setter, input-shape option or shape_create
- *                     (optional symbols an older libmigraphx_c lacks)
+ *   FAKE_MGX_MINIMAL  no compile_mode setter, input-shape option, shape_create or
+ *                     program_run_async (optional symbols an older libmigraphx_c lacks)
  *   FAKE_MGX_NO_INT8  no quantize_int8* (optional)
  *   FAKE_MGX_NO_SAVE  no migraphx_save (a required symbol)
  */
@@ -33,7 +33,7 @@ __attribute__((visibility("default"))) FakeMgxCtl fake_mgx_ctl;
 typedef struct Shape {
     int type;
     size_t rank;
-    size_t lens[8];
+    size_t lens[16];
 } Shape;
 
 typedef struct Program {
@@ -588,6 +588,11 @@ int migraphx_program_run(void **out, void *p, void *params)
     for (size_t k = 0; k < r->n; k++) {
         Argument *o = &r->args[k];
         o->shape = prog->shapes[0];
+        if (C.output_rank > 0 && C.output_rank <= 16) {
+            for (size_t d = o->shape.rank; d < (size_t)C.output_rank; d++)
+                o->shape.lens[d] = 1;
+            o->shape.rank = (size_t)C.output_rank;
+        }
         o->shape.type = C.output_type[k] ? C.output_type[k] : FAKE_MGX_FLOAT;
         size_t bytes = shape_bytes(&o->shape);
         o->owned = calloc(1, bytes);
@@ -599,6 +604,17 @@ int migraphx_program_run(void **out, void *p, void *params)
     C.live_results++;
     return OK;
 }
+
+#ifndef FAKE_MGX_MINIMAL
+/* The stand-in has no device queue: an asynchronous run completes before it returns. */
+int migraphx_program_run_async(void **out, void *p, void *params, void *stream, const char *name)
+{
+    (void)stream;
+    (void)name;
+    C.run_async_calls++;
+    return migraphx_program_run(out, p, params);
+}
+#endif
 
 int migraphx_arguments_destroy(void *r)
 {

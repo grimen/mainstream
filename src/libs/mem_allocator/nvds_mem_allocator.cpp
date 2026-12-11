@@ -39,18 +39,18 @@ void *NvDsMemoryAllocator::Allocate(uint32_t size)
     if (t == NVDS_MEM_SYSTEM)
         return std::malloc(size);
 #ifdef MAINSTREAM_HAVE_HIP
+    if (t != NVDS_MEM_CUDA_DEVICE && t != NVDS_MEM_CUDA_PINNED && t != NVDS_MEM_CUDA_UNIFIED)
+        return nullptr;
     if (hipSetDevice(static_cast<int>(gpuId)) != hipSuccess)
         return nullptr;
     void *p = nullptr;
-    hipError_t e = hipErrorUnknown;
+    hipError_t e;
     if (t == NVDS_MEM_CUDA_DEVICE)
         e = hipMalloc(&p, size);
     else if (t == NVDS_MEM_CUDA_PINNED)
         e = hipHostMalloc(&p, size, hipHostMallocDefault);
-    else if (t == NVDS_MEM_CUDA_UNIFIED)
-        e = hipMallocManaged(&p, size);
     else
-        return nullptr;
+        e = hipMallocManaged(&p, size);
     if (e != hipSuccess)
         return nullptr;
     return p;

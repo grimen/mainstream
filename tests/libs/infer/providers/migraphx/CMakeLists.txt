@@ -35,6 +35,8 @@ add_test(NAME provider_migraphx_contract COMMAND test_provider_contract)
 
 add_executable(test_int8_calib_corpus test_int8_calib_corpus.c)
 target_link_libraries(test_int8_calib_corpus PRIVATE provider_migraphx)
+target_link_options(test_int8_calib_corpus PRIVATE -Wl,--wrap=fseek -Wl,--wrap=fread
+                    -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=free)
 target_compile_options(test_int8_calib_corpus PRIVATE -Wall -Wextra -Werror)
 add_test(NAME provider_migraphx_int8_calib_corpus COMMAND test_int8_calib_corpus)
 
@@ -48,7 +50,8 @@ target_compile_definitions(fake_mgx_noint8 PRIVATE FAKE_MGX_NO_INT8)
 target_compile_definitions(fake_mgx_nosave PRIVATE FAKE_MGX_NO_SAVE)
 add_executable(test_provider_raw test_provider_raw.c)
 target_link_libraries(test_provider_raw PRIVATE provider_migraphx ${CMAKE_DL_LIBS})
-target_link_options(test_provider_raw PRIVATE -Wl,--wrap=dlopen)
+target_link_options(test_provider_raw PRIVATE -Wl,--wrap=dlopen -Wl,--wrap=malloc -Wl,--wrap=calloc
+                    -Wl,--wrap=free -Wl,--wrap=pthread_setspecific -Wl,--wrap=pthread_mutex_init)
 target_compile_options(test_provider_raw PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(test_provider_raw PRIVATE "A4_REPO_ROOT=\"${A4_REPO_ROOT}\"")
 foreach(variant full minimal noint8 nosave)
@@ -58,3 +61,11 @@ foreach(variant full minimal noint8 nosave)
         ENVIRONMENT "MIGRAPHX_LIB=$<TARGET_FILE:fake_mgx_${variant}>")
 endforeach()
 add_test(NAME provider_migraphx_raw_absent COMMAND test_provider_raw absent)
+# ROCm's HIP runtime on a host where it reports no GPU device; skips otherwise.
+foreach(variant full minimal)
+    add_test(NAME provider_migraphx_raw_hip_nodevice_${variant}
+             COMMAND test_provider_raw hip_nodevice)
+    set_tests_properties(provider_migraphx_raw_hip_nodevice_${variant} PROPERTIES
+        ENVIRONMENT "MIGRAPHX_LIB=$<TARGET_FILE:fake_mgx_${variant}>"
+        SKIP_REGULAR_EXPRESSION "^SKIP")
+endforeach()

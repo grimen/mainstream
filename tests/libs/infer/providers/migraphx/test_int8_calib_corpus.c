@@ -228,6 +228,98 @@ static void test_rejects_samples(void)
                   "data after the last sample");
 }
 
+/* Failure injection for the loader's stdio and heap calls (linked with --wrap).
+ * fail_at[k] = n fails the n-th call of that function after arming; 0 = never. */
+enum { W_FSEEK, W_FREAD, W_MALLOC, W_CALLOC, W_N };
+static int g_armed, g_calls[W_N], g_fail_at[W_N];
+static long g_live; /* heap blocks from the wrapped allocators not yet freed */
+
+static int inject(int k)
+{
+    return g_armed && ++g_calls[k] == g_fail_at[k];
+}
+
+int __real_fseek(FILE *f, long off, int whence);
+size_t __real_fread(void *p, size_t size, size_t n, FILE *f);
+void *__real_malloc(size_t n);
+void *__real_calloc(size_t n, size_t size);
+void __real_free(void *p);
+
+int __wrap_fseek(FILE *f, long off, int whence)
+{
+    return inject(W_FSEEK) ? -1 : __real_fseek(f, off, whence);
+}
+
+size_t __wrap_fread(void *p, size_t size, size_t n, FILE *f)
+{
+    if (inject(W_FREAD))
+        return 0;
+    return __real_fread(p, size, n, f);
+}
+
+void *__wrap_malloc(size_t n)
+{
+    void *p = inject(W_MALLOC) ? NULL : __real_malloc(n);
+    if (p)
+        g_live++;
+    return p;
+}
+
+void *__wrap_calloc(size_t n, size_t size)
+{
+    void *p = inject(W_CALLOC) ? NULL : __real_calloc(n, size);
+    if (p)
+        g_live++;
+    return p;
+}
+
+void __wrap_free(void *p)
+{
+    if (p)
+        g_live--;
+    __real_free(p);
+}
+
+/* A file that cannot be positioned, read or held in memory is rejected with a
+ * reason, leaves the output cleared, and leaks nothing (int8_calib.h: 0 = ok,
+ * missing/empty/malformed files are rejected). */
+static void test_io_and_memory_failures(void)
+{
+    put("mainstream-int8-calib 1\nname x\nshape 2\nsamples 1\n1 2\n");
+    static const struct {
+        int which, at;
+        const char *what;
+    } cases[] = {
+        {W_FSEEK, 1, "seek to the end fails"},
+        {W_FSEEK, 2, "seek back to the start fails"},
+        {W_FREAD, 1, "read fails"},
+        {W_MALLOC, 1, "file buffer not allocated"},
+        {W_CALLOC, 1, "sample data not allocated"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        NvInt8Calib c;
+        char err[256] = "";
+        long live = g_live;
+        memset(g_calls, 0, sizeof g_calls);
+        memset(g_fail_at, 0, sizeof g_fail_at);
+        g_fail_at[cases[i].which] = cases[i].at;
+        g_armed = 1;
+        int rc = load(&c, err, sizeof err);
+        g_armed = 0;
+        CHECK(g_calls[cases[i].which] >= cases[i].at, "the failure was injected");
+        CHECK(rc != 0, cases[i].what);
+        CHECK(err[0] != 0, "the failure carries a reason");
+        CHECK(is_cleared(&c), "a failed load leaves the output cleared");
+        nv_int8_calib_free(&c);
+        CHECK(g_live == live, "a failed load leaks nothing");
+    }
+    /* The same file loads once nothing fails. */
+    NvInt8Calib c;
+    char err[256] = "";
+    CHECK(load(&c, err, sizeof err) == 0 && c.nsamples == 1, "load without injected failures");
+    nv_int8_calib_free(&c);
+}
+
 int main(void)
 {
     snprintf(g_dir, sizeof g_dir, "/tmp/a4-calib-XXXXXX");
@@ -237,6 +329,7 @@ int main(void)
     test_rejects_files();
     test_rejects_header();
     test_rejects_samples();
+    test_io_and_memory_failures();
     remove(g_path);
     rmdir(g_dir);
     if (g_fail) {
