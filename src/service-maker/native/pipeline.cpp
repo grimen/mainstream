@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
+#include <map>
 #include <vector>
 #include <stdexcept>
 #include <mutex>
@@ -8,6 +9,7 @@
 #include "pipeline.hpp"
 #include "common_factory.hpp"
 #include "custom_factory.hpp"
+#include "custom_object.hpp"
 #include "runtime_internal.hpp"
 #include "source_config.hpp"
 #include "lib/perf_monitor.hpp"
@@ -175,17 +177,44 @@ Pipeline::Pipeline(const char *name)
 Pipeline::Pipeline(const char *name, const std::string &config_file) : Pipeline(name)
 {
     const auto graph = YAML::LoadFile(config_file)["deepstream"];
+    // Nodes typed "<module>.<factory>" are custom objects (the Service Maker
+    // sample YAMLs: "type: sample_video_probe.sample_video_probe").
+    std::map<std::string, YAML::Node> custom_nodes;
     for (const auto &node : graph["nodes"]) {
         if (node["enable"] && !node["enable"].as<bool>())
             continue;
         const auto type = node["type"].as<std::string>();
-        if (custom_node(type))
-            continue;
         const auto node_name = node["name"].as<std::string>();
+        if (custom_node(type)) {
+            custom_nodes.emplace(node_name, node);
+            continue;
+        }
         add(type, node_name);
         if (node["properties"])
             elements_.at(node_name).set(node["properties"]);
     }
+    // An edge from an element (and pad) to a custom node attaches the object
+    // there, "nvvideoconvert.src: [nvdsosd, samplevideoprobe]"; to an element
+    // it links the two.
+    const auto connect = [&](const std::pair<std::string, std::string> &source,
+                             const std::string &value) {
+        const auto target = endpoint(value);
+        if (find(target.first)) {
+            link({source.first, target.first}, {source.second, target.second});
+            return;
+        }
+        const auto custom = custom_nodes.find(target.first);
+        if (custom == custom_nodes.end())
+            return;
+        const auto type = endpoint(custom->second["type"].as<std::string>());
+        auto object = create_module_object(type.first, type.second, custom->first);
+        if (!object)
+            throw std::runtime_error("unknown custom node type " +
+                                     custom->second["type"].as<std::string>());
+        if (custom->second["properties"])
+            object->set(custom->second["properties"]);
+        attach(source.first, object.release(), source.second);
+    };
     const auto edges = graph["edges"];
     if (edges.IsMap())
         for (const auto &edge : edges) {
@@ -194,17 +223,11 @@ Pipeline::Pipeline(const char *name, const std::string &config_file) : Pipeline(
                 continue;
             const auto targets = edge.second;
             if (targets.IsSequence()) {
-                for (const auto &item : targets) {
-                    const auto target = endpoint(item.as<std::string>());
-                    if (find(target.first))
-                        link({source.first, target.first}, {source.second, target.second});
-                }
+                for (const auto &item : targets)
+                    connect(source, item.as<std::string>());
             }
-            else if (targets.IsScalar()) {
-                const auto target = endpoint(targets.as<std::string>());
-                if (find(target.first))
-                    link({source.first, target.first}, {source.second, target.second});
-            }
+            else if (targets.IsScalar())
+                connect(source, targets.as<std::string>());
         }
 }
 Pipeline::~Pipeline()
@@ -289,19 +312,13 @@ Pipeline &Pipeline::attach(const std::string &element_name, CustomObject *object
 Pipeline &Pipeline::attach(const std::string &element_name, const std::string &plugin,
                            const std::string &name, const std::string tip)
 {
-    auto *element = find(element_name);
-    if (!element)
+    if (!find(element_name))
         throw std::runtime_error("unknown attach target " + element_name);
-    // A registered factory decides by what it makes; the built-in sample
-    // modules are signal handlers or probes by name.
-    if (auto *factory = CommonFactory::getInstance().getCustomFactory(plugin.c_str()))
-        return attach(element_name, factory->createObject(name), tip);
-    if (plugin == "sample_video_feeder" || plugin == "sample_video_receiver" ||
-        plugin == "smart_recording_signal")
-        element->connectSignal(plugin, name, tip);
-    else
-        element->addProbe(plugin, name, tip);
-    return *this;
+    // pipeline.hpp: "The custom object will be created through factory".
+    auto object = CommonFactory::getInstance().createObject(plugin, name);
+    if (!object)
+        throw std::runtime_error("unknown plugin " + plugin + " for " + element_name);
+    return attach(element_name, object.release(), tip);
 }
 // pipeline.hpp: "Intialize the pipeline". The open reference apps initialise
 // a pipeline by setting it to PAUSED and report a refused change as -1

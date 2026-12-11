@@ -156,3 +156,21 @@ cudaError_t cudaMemcpy(void *dst, const void *src, size_t count, cudaMemcpyKind 
     memcpy(dst, src, count);
     return cudaSuccess;
 }
+
+/* CUDA Runtime API: cudaMalloc allocates size bytes of device memory;
+ * cudaFree releases it, and a null pointer is no operation. */
+cudaError_t cudaMalloc(void **devPtr, size_t size)
+{
+    if (!devPtr)
+        return record(cudaErrorInvalidValue);
+    *devPtr = NULL;
+    (void)hipInit(0);
+    return failed(hipMalloc(devPtr, size));
+}
+
+cudaError_t cudaFree(void *devPtr)
+{
+    if (!devPtr)
+        return cudaSuccess;
+    return failed(hipFree(devPtr));
+}

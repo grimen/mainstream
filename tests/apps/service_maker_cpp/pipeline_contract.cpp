@@ -610,9 +610,11 @@ void feeder_streams_a_raw_file(const std::string &directory)
         const std::string frame(16 * 16 * 3 / 2, '\x40');
         for (int i = 0; i < 3; ++i)
             out << frame;
-        out << std::string(10, '\x40');  // trailing partial frame is not delivered
+        out << std::string(10, '\x40');
     }
-    CHECK(feed(path, 16) == 3);
+    // sample_video_feeder.hpp pushes whatever fread filled, so the trailing
+    // partial frame is delivered too.
+    CHECK(feed(path, 16) == 4);
     CHECK(feed(directory + "/missing.i420", 16) == 0);
     CHECK(feed(path, 0) == 0);
     std::remove(path.c_str());

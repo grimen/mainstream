@@ -193,9 +193,12 @@ void ObjectMetadata::setLabel(std::string value)
     if (data_)
         g_strlcpy(static_cast<NvDsObjectMeta *>(data_)->obj_label, value.c_str(), MAX_LABEL_SIZE);
 }
+// The tracker's box: kitti_dump_probe writes nvBboxInfo() with
+// trackerConfidence() for its tracker output, as deepstream-app's
+// write_kitti_track_output writes tracker_bbox_info with tracker_confidence.
 NvBbox_Coords &ObjectMetadata::nvBboxInfo() const
 {
-    return static_cast<NvDsObjectMeta *>(data_)->detector_bbox_info.org_bbox_coords;
+    return static_cast<NvDsObjectMeta *>(data_)->tracker_bbox_info.org_bbox_coords;
 }
 void ObjectMetadata::setNvBboxInfo(const NvBbox_Coords &value)
 {
@@ -486,5 +489,128 @@ void EventMessageUserMetadata::generate(const ObjectMetadata &object, const Fram
     g_date_time_unref(now);
     setMetaType(NVDS_EVENT_MSG_META);
     setUserData(event, copy_event, release_event);
+}
+
+// UserMetadataTemplate::get() and its copy/free hooks read the user data of
+// the NvDsUserMeta through get_().
+void UserMetadata::get_(void *&data)
+{
+    data = userData();
+}
+
+namespace {
+template <typename F> unsigned int iterate_user(GList *list, int meta_type, const F &fn)
+{
+    unsigned int count = 0;
+    for (GList *item = list; item; item = item->next) {
+        auto *user = static_cast<NvDsUserMeta *>(item->data);
+        if (!user || user->base_meta.meta_type != meta_type)
+            continue;
+        fn(UserMetadata(user));
+        ++count;
+    }
+    return count;
+}
+}  // namespace
+
+unsigned int ObjectMetadata::iterate(const std::function<void(const UserMetadata &)> &fn,
+                                     int meta_type) const
+{
+    return data_ ? iterate_user(static_cast<NvDsObjectMeta *>(data_)->obj_user_meta_list, meta_type,
+                                fn)
+                 : 0;
+}
+unsigned int FrameMetadata::iterate(const std::function<void(const UserMetadata &)> &fn,
+                                    int meta_type) const
+{
+    return data_ ? iterate_user(static_cast<NvDsFrameMeta *>(data_)->frame_user_meta_list,
+                                meta_type, fn)
+                 : 0;
+}
+bool BatchMetadata::acquire(ObjectMetadata &value)
+{
+    if (!data_)
+        return false;
+    value = ObjectMetadata(nvds_acquire_obj_meta_from_pool(static_cast<NvDsBatchMeta *>(data_)));
+    return static_cast<bool>(value);
+}
+void FrameMetadata::append(const ObjectMetadata &value)
+{
+    if (data_ && value.data_)
+        nvds_add_obj_meta_to_frame(static_cast<NvDsFrameMeta *>(data_),
+                                   static_cast<NvDsObjectMeta *>(value.data_), nullptr);
+}
+// acquire(UserMetadataTemplate&): a pool user meta of the given type holding
+// `data`; copy and free get the NvDsUserMeta, as NvDsMetaCopyFunc and
+// NvDsMetaReleaseFunc do (nvdsmeta.h). Without a batch the data is freed
+// through a stand-in meta, as the template allocated it.
+UserMetadata BatchMetadata::acquireUserMetadata_(void *data, unsigned int type,
+                                                 void *(*copy)(void *, void *),
+                                                 void (*free)(void *, void *))
+{
+    NvDsUserMeta *user =
+        data_ ? nvds_acquire_user_meta_from_pool(static_cast<NvDsBatchMeta *>(data_)) : nullptr;
+    if (!user) {
+        NvDsUserMeta stand_in{};
+        stand_in.user_meta_data = data;
+        free(&stand_in, nullptr);
+        return UserMetadata(nullptr);
+    }
+    user->user_meta_data = data;
+    user->base_meta.meta_type = static_cast<NvDsMetaType>(type);
+    user->base_meta.copy_func = copy;
+    user->base_meta.release_func = free;
+    return UserMetadata(user);
+}
+
+// Tracker user metadata, read as deepstream-app's KITTI tracker dump reads it
+// (write_kitti_track_output in src/apps/sample_apps/deepstream-app/
+// deepstream_app.c): NVDS_OBJ_VISIBILITY holds a float, NVDS_OBJ_IMAGE_FOOT_
+// LOCATION two floats, NVDS_TRACKER_PAST_FRAME_META an NvDsTargetMiscDataBatch.
+// Metadata of another type reads as absent: -1 there, as that dump prints.
+ObjectVisibilityUserMetadata::ObjectVisibilityUserMetadata(void *data) : UserMetadata(data)
+{
+}
+ObjectVisibilityUserMetadata::ObjectVisibilityUserMetadata(const UserMetadata &user)
+    : UserMetadata(user)
+{
+    if (metaType() != NVDS_OBJ_VISIBILITY)
+        data_ = nullptr;
+}
+ObjectVisibilityUserMetadata::~ObjectVisibilityUserMetadata() = default;
+float ObjectVisibilityUserMetadata::getVisibility() const
+{
+    const auto *value = static_cast<const float *>(userData());
+    return value ? value[0] : -1.0f;
+}
+ObjectImageFootLocationUserMetadata::ObjectImageFootLocationUserMetadata(void *data)
+    : UserMetadata(data)
+{
+}
+ObjectImageFootLocationUserMetadata::ObjectImageFootLocationUserMetadata(const UserMetadata &user)
+    : UserMetadata(user)
+{
+    if (metaType() != NVDS_OBJ_IMAGE_FOOT_LOCATION)
+        data_ = nullptr;
+}
+ObjectImageFootLocationUserMetadata::~ObjectImageFootLocationUserMetadata() = default;
+std::pair<float, float> ObjectImageFootLocationUserMetadata::getImageFootLocation() const
+{
+    const auto *value = static_cast<const float *>(userData());
+    return value ? std::make_pair(value[0], value[1]) : std::make_pair(-1.0f, -1.0f);
+}
+TrackerPastFrameUserMetadata::TrackerPastFrameUserMetadata(void *data) : UserMetadata(data)
+{
+}
+TrackerPastFrameUserMetadata::TrackerPastFrameUserMetadata(const UserMetadata &user)
+    : UserMetadata(user)
+{
+    if (metaType() != NVDS_TRACKER_PAST_FRAME_META)
+        data_ = nullptr;
+}
+TrackerPastFrameUserMetadata::~TrackerPastFrameUserMetadata() = default;
+NvDsTargetMiscDataBatch *TrackerPastFrameUserMetadata::getTrackerMiscDataBatch() const
+{
+    return static_cast<NvDsTargetMiscDataBatch *>(userData());
 }
 }  // namespace deepstream

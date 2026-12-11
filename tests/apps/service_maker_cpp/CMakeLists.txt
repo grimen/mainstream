@@ -85,3 +85,65 @@ endif()
 set_target_properties(service_maker_runtime_contract PROPERTIES ENABLE_EXPORTS ON)
 add_test(NAME service_maker_runtime_contract COMMAND service_maker_runtime_contract)
 set_tests_properties(service_maker_runtime_contract PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+
+# The open plugin modules loaded through CommonFactory, Buffer / VideoBuffer,
+# buffer probe handlers and DataFeeder / DataReceiver.
+# Modules that exercise the loader: a plugin without a factory and unusual
+# parameter specs, found through GST_PLUGIN_PATH.
+set(_sm_test_modules ${CMAKE_CURRENT_BINARY_DIR}/test_modules)
+foreach(_module IN ITEMS sm_test_plugin_only sm_test_params sm_test_badspec)
+    add_library(${_module} SHARED test_modules/${_module}.cpp)
+    target_link_libraries(${_module} PRIVATE nvds_service_maker)
+    set_target_properties(${_module} PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${_sm_test_modules})
+endforeach()
+add_executable(service_maker_modules_contract modules_contract.cpp)
+target_link_libraries(service_maker_modules_contract PRIVATE nvds_service_maker dl)
+set_target_properties(service_maker_modules_contract PROPERTIES ENABLE_EXPORTS ON)
+target_compile_definitions(service_maker_modules_contract PRIVATE
+                           SM_TEST_MODULE_DIR="${_sm_test_modules}")
+add_dependencies(service_maker_modules_contract sm_test_plugin_only sm_test_params
+                 sm_test_badspec)
+add_test(NAME service_maker_modules_contract COMMAND service_maker_modules_contract)
+set_tests_properties(service_maker_modules_contract PROPERTIES TIMEOUT 120)
+
+# Cloud2DeviceReceiver and smart_recording_action. The test replaces
+# nv_msgbroker_subscribe, so its definitions must be exported.
+add_executable(service_maker_c2d_contract c2d_contract.cpp)
+target_link_libraries(service_maker_c2d_contract PRIVATE nvds_service_maker)
+set_target_properties(service_maker_c2d_contract PROPERTIES ENABLE_EXPORTS ON)
+add_test(NAME service_maker_c2d_contract COMMAND service_maker_c2d_contract)
+set_tests_properties(service_maker_c2d_contract PROPERTIES TIMEOUT 60)
+
+# Tensor and Buffer::extract / wrap, from tensor.hpp, buffer.hpp and the
+# appsrc sample's extract(0).clone() / wrap round trip.
+add_executable(service_maker_tensor_contract tensor_contract.cpp)
+target_link_libraries(service_maker_tensor_contract PRIVATE nvds_service_maker)
+add_test(NAME service_maker_tensor_contract COMMAND service_maker_tensor_contract)
+set_tests_properties(service_maker_tensor_contract PROPERTIES TIMEOUT 60)
+
+# lidar_feeder and ensemble_render with DS3D datamaps: the open lidar file
+# loader feeds, a counting ds3d::datarender library renders.
+if(TARGET gstelements_ds3d AND TARGET nvds_lidarfileread)
+    add_library(sm_test_ds3d_render SHARED test_modules/sm_test_ds3d_render.cpp)
+    target_include_directories(sm_test_ds3d_render PRIVATE ${_sm_repo}/includes)
+    target_compile_features(sm_test_ds3d_render PRIVATE cxx_std_17)
+    target_link_options(sm_test_ds3d_render PRIVATE -Wl,--no-undefined)
+    add_executable(service_maker_ds3d_modules_contract ds3d_modules_contract.cpp)
+    target_link_libraries(service_maker_ds3d_modules_contract PRIVATE nvds_service_maker dl)
+    target_compile_definitions(service_maker_ds3d_modules_contract PRIVATE
+        SM_TEST_DS3D_RENDER="$<TARGET_FILE:sm_test_ds3d_render>"
+        SM_TEST_LIDAR_LOADER="$<TARGET_FILE:nvds_lidarfileread>")
+    add_dependencies(service_maker_ds3d_modules_contract sm_test_ds3d_render nvds_lidarfileread
+                     lidar_feeder ensemble_render)
+    add_test(NAME service_maker_ds3d_modules_contract COMMAND service_maker_ds3d_modules_contract)
+    set_tests_properties(service_maker_ds3d_modules_contract PROPERTIES TIMEOUT 60)
+endif()
+
+# measure_fps_probe's EOS reporting and smart_recording_action before it is
+# attached, through the classes their module headers define.
+add_executable(service_maker_module_units_contract module_units_contract.cpp)
+target_include_directories(service_maker_module_units_contract PRIVATE
+                           ${_sm_repo}/src/service-maker/sources/modules)
+target_link_libraries(service_maker_module_units_contract PRIVATE nvds_service_maker)
+add_test(NAME service_maker_module_units_contract COMMAND service_maker_module_units_contract)
+set_tests_properties(service_maker_module_units_contract PROPERTIES TIMEOUT 60)

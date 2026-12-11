@@ -6,22 +6,17 @@
 #include <mutex>
 #include <vector>
 #include <stdexcept>
-#include <fstream>
-#include <iostream>
 #include <cstring>
 #include <cstdio>
 #include <gst/gst.h>
-#include <gst/app/gstappsrc.h>
-#include <gst/app/gstappsink.h>
 #include "gstnvdsmeta.h"
-#include "gst-nvdssr.h"
-#include "nvbufsurface.h"
 #include "element.hpp"
 #include "pipeline.hpp"
 #include "common_factory.hpp"
 #include "signal_emitter.hpp"
 #include "custom_factory.hpp"
 #include "runtime_internal.hpp"
+#include <yaml-cpp/yaml.h>
 
 namespace deepstream {
 namespace {
@@ -60,230 +55,89 @@ void free_pending(gpointer raw, GClosure *)
     gst_object_unref(pending->sink);
     delete pending;
 }
-GstPadProbeReturn on_buffer(GstPad *, GstPadProbeInfo *info, gpointer raw)
+// The handler a pad probe calls, chosen once when the probe is attached so
+// that no buffer pays for finding it.
+struct ProbeHook {
+    BufferProbe *probe;
+    BufferProbe::IHandler *handler;
+};
+probeReturn batch_observer(ProbeHook *hook, BatchMetadata &batch)
 {
-    auto *probe = static_cast<BufferProbe *>(raw);
-    auto *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
-    auto *batch = buffer ? gst_buffer_get_nvds_batch_meta(buffer) : nullptr;
+    return static_cast<BufferProbe::IBatchMetadataObserver *>(hook->handler)
+        ->handleData(*hook->probe, batch);
+}
+probeReturn batch_operator(ProbeHook *hook, BatchMetadata &batch)
+{
+    return static_cast<BufferProbe::IBatchMetadataOperator *>(hook->handler)
+        ->handleData(*hook->probe, batch);
+}
+template <probeReturn (*Handle)(ProbeHook *, BatchMetadata &)>
+GstPadProbeReturn on_batch(GstPad *, GstPadProbeInfo *info, gpointer raw)
+{
+    auto *batch = gst_buffer_get_nvds_batch_meta(GST_PAD_PROBE_INFO_BUFFER(info));
     if (!batch)
         return GST_PAD_PROBE_OK;
     BatchMetadata metadata(batch);
-    BufferProbe::IBatchMetadataObserver *observer = nullptr;
-    BufferProbe::IBatchMetadataOperator *operation = nullptr;
-    probeReturn result = probeReturn::Probe_Ok;
-    if (probe->query(operation))
-        result = operation->handleData(*probe, metadata);
-    else if (probe->query(observer))
-        result = observer->handleData(*probe, metadata);
+    return Handle(static_cast<ProbeHook *>(raw), metadata) == probeReturn::Probe_Drop
+               ? GST_PAD_PROBE_DROP
+               : GST_PAD_PROBE_OK;
+}
+// The pad's buffer seen through Buffer without a reference of its own: the
+// probe info keeps holding it, and a buffer an operator writes stays
+// writable without a copy.
+class PadBuffer final : public Buffer {
+  public:
+    explicit PadBuffer(GstBuffer *buffer)
+    {
+        buffer_ = buffer;
+    }
+};
+GstPadProbeReturn on_buffer_observer(GstPad *, GstPadProbeInfo *info, gpointer raw)
+{
+    auto *hook = static_cast<ProbeHook *>(raw);
+    PadBuffer buffer(GST_PAD_PROBE_INFO_BUFFER(info));
+    const probeReturn result = static_cast<BufferProbe::IBufferObserver *>(hook->handler)
+                                   ->handleBuffer(*hook->probe, buffer);
+    buffer.give();
     return result == probeReturn::Probe_Drop ? GST_PAD_PROBE_DROP : GST_PAD_PROBE_OK;
 }
-class NoopProbe final : public BufferProbe::IBatchMetadataObserver {
-  public:
-    probeReturn handleData(BufferProbe &, const BatchMetadata &) override
-    {
-        return probeReturn::Probe_Ok;
-    }
-};
-class NoopOwner final : public SignalEmitter::IActionOwner {
-  public:
-    std::vector<std::string> list() override
-    {
-        return {"start-sr", "stop-sr"};
-    }
-    void onAttached(SignalEmitter *, const std::string &, const std::string &) override
-    {
-    }
-};
-struct FeedState {
-    SignalHandler *handler;
-    std::ifstream file;
-    uint64_t frame = 0;
-    bool ended = false;
-};
-GstBuffer *device_frame(const std::vector<uint8_t> &frame, int width, int height,
-                        const std::string &format)
+GstPadProbeReturn on_buffer_operator(GstPad *, GstPadProbeInfo *info, gpointer raw)
 {
-    NvBufSurfaceCreateParams params{};
-    params.width = width;
-    params.height = height;
-    params.layout = NVBUF_LAYOUT_PITCH;
-    params.colorFormat = format == "RGBA"   ? NVBUF_COLOR_FORMAT_RGBA
-                         : format == "NV12" ? NVBUF_COLOR_FORMAT_NV12
-                                            : NVBUF_COLOR_FORMAT_YUV420;
-    params.memType = NVBUF_MEM_SYSTEM;
-    NvBufSurface *host = nullptr;
-    if (NvBufSurfaceCreate(&host, 1, &params) != 0)
-        return nullptr;
-    bool copied = NvBufSurfaceMap(host, 0, -1, NVBUF_MAP_WRITE) == 0;
-    if (copied) {
-        const auto &planes = host->surfaceList[0].planeParams;
-        size_t offset = 0;
-        for (uint32_t plane = 0; plane < planes.num_planes && copied; ++plane) {
-            const size_t row_bytes =
-                static_cast<size_t>(planes.width[plane]) * planes.bytesPerPix[plane];
-            auto *target = static_cast<uint8_t *>(host->surfaceList[0].mappedAddr.addr[plane]);
-            if (!target)
-                copied = false;
-            for (uint32_t row = 0; row < planes.height[plane] && copied; ++row) {
-                if (offset + row_bytes > frame.size()) {
-                    copied = false;
-                    break;
-                }
-                std::memcpy(target + static_cast<size_t>(row) * planes.pitch[plane],
-                            frame.data() + offset, row_bytes);
-                offset += row_bytes;
-            }
-        }
-        copied = NvBufSurfaceUnMap(host, 0, -1) == 0 && copied && offset == frame.size();
-    }
-    params.memType = NVBUF_MEM_CUDA_DEVICE;
-    NvBufSurface *device = nullptr;
-    if (!copied || NvBufSurfaceCreate(&device, 1, &params) != 0 ||
-        NvBufSurfaceCopy(host, device) != 0) {
-        if (device)
-            NvBufSurfaceDestroy(device);
-        NvBufSurfaceDestroy(host);
-        return nullptr;
-    }
-    NvBufSurfaceDestroy(host);
-    return gst_buffer_new_wrapped_full(
-        GST_MEMORY_FLAG_READONLY, device, sizeof(*device), 0, sizeof(*device), device,
-        [](gpointer raw) { NvBufSurfaceDestroy(static_cast<NvBufSurface *>(raw)); });
+    auto *hook = static_cast<ProbeHook *>(raw);
+    PadBuffer buffer(gst_buffer_make_writable(GST_PAD_PROBE_INFO_BUFFER(info)));
+    const probeReturn result = static_cast<BufferProbe::IBufferOperator *>(hook->handler)
+                                   ->handleBuffer(*hook->probe, buffer);
+    // The operator may have put another buffer in place, or none.
+    GstBuffer *out = buffer.give();
+    GST_PAD_PROBE_INFO_DATA(info) = out;
+    if (!out)
+        return GST_PAD_PROBE_HANDLED;
+    return result == probeReturn::Probe_Drop ? GST_PAD_PROBE_DROP : GST_PAD_PROBE_OK;
 }
-// sample_video_feeder "need-data": one frame of the file per request. The
-// handler keeps the open file and frame count with its object.
-void on_need_data(GstElement *appsrc, guint, gpointer raw)
+GstPadProbeCallback probe_callback(const BufferProbe &probe, BufferProbe::IHandler *&handler)
 {
-    auto *handler = static_cast<SignalHandler *>(raw);
-    auto *holder = G_OBJECT(handler->getGObject());
-    auto *state = static_cast<FeedState *>(g_object_get_data(holder, "mainstream-sm-feed"));
-    if (!state) {
-        state = new FeedState{handler};
-        g_object_set_data_full(holder, "mainstream-sm-feed", state,
-                               [](gpointer p) { delete static_cast<FeedState *>(p); });
+    BufferProbe::IBufferOperator *buffer_operator = nullptr;
+    BufferProbe::IBufferObserver *buffer_observer = nullptr;
+    BufferProbe::IBatchMetadataOperator *batch_op = nullptr;
+    BufferProbe::IBatchMetadataObserver *batch_obs = nullptr;
+    if (probe.query(buffer_operator)) {
+        handler = buffer_operator;
+        return on_buffer_operator;
     }
-    if (state->ended)
-        return;
-    std::string location;
-    int width = 0, height = 0;
-    bool use_gpu_memory = false;
-    std::string format;
-    state->handler->getProperty("location", location)
-        .getProperty("frame-width", width)
-        .getProperty("frame-height", height)
-        .getProperty("format", format)
-        .getProperty("use-gpu-memory", use_gpu_memory);
-    if (!state->file.is_open())
-        state->file.open(location, std::ios::binary);
-    if (!state->file || width <= 0 || height <= 0) {
-        state->ended = true;
-        gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
-        return;
+    if (probe.query(buffer_observer)) {
+        handler = buffer_observer;
+        return on_buffer_observer;
     }
-    size_t frame_size = static_cast<size_t>(width) * height * (format == "RGBA" ? 4 : 3) /
-                        (format == "RGBA" ? 1 : 2);
-    std::vector<uint8_t> frame(frame_size);
-    state->file.read(reinterpret_cast<char *>(frame.data()), frame_size);
-    const auto received = state->file.gcount();
-    if (received != static_cast<std::streamsize>(frame_size)) {
-        state->ended = true;
-        gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
-        return;
+    if (probe.query(batch_op)) {
+        handler = batch_op;
+        return on_batch<batch_operator>;
     }
-    auto *buffer = use_gpu_memory ? device_frame(frame, width, height, format)
-                                  : gst_buffer_new_allocate(nullptr, frame_size, nullptr);
-    if (!buffer) {
-        state->ended = true;
-        gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
-        return;
+    if (probe.query(batch_obs)) {
+        handler = batch_obs;
+        return on_batch<batch_observer>;
     }
-    if (!use_gpu_memory)
-        gst_buffer_fill(buffer, 0, frame.data(), frame_size);
-    guint64 duration = GST_SECOND / 30;
-    GstCaps *caps = gst_app_src_get_caps(GST_APP_SRC(appsrc));
-    if (caps) {
-        gint numerator = 0, denominator = 1;
-        if (gst_structure_get_fraction(gst_caps_get_structure(caps, 0), "framerate", &numerator,
-                                       &denominator) &&
-            numerator > 0 && denominator > 0)
-            duration = gst_util_uint64_scale(GST_SECOND, denominator, numerator);
-        gst_caps_unref(caps);
-    }
-    GST_BUFFER_PTS(buffer) = state->frame * duration;
-    GST_BUFFER_DURATION(buffer) = duration;
-    ++state->frame;
-    if (gst_app_src_push_buffer(GST_APP_SRC(appsrc), buffer) != GST_FLOW_OK)
-        state->ended = true;
-}
-GstFlowReturn on_new_sample(GstElement *appsink, gpointer)
-{
-    GstSample *sample = gst_app_sink_pull_sample(GST_APP_SINK(appsink));
-    if (!sample)
-        return GST_FLOW_ERROR;
-    auto *batch = gst_buffer_get_nvds_batch_meta(gst_sample_get_buffer(sample));
-    if (batch) {
-        BatchMetadata metadata(batch);
-        metadata.iterate([](const FrameMetadata &frame) {
-            int vehicle = 0, person = 0;
-            frame.iterate([&](const ObjectMetadata &object) {
-                if (object.classId() == 0)
-                    ++vehicle;
-                if (object.classId() == 2)
-                    ++person;
-            });
-            std::cout << "Object Counter: Pad Idx = " << frame.padIndex()
-                      << " Frame Number = " << frame.frameNum() << " Vehicle Count = " << vehicle
-                      << " Person Count = " << person << std::endl;
-        });
-    }
-    gst_sample_unref(sample);
-    return GST_FLOW_OK;
-}
-// sample_video_feeder "enough-data": frames are pushed only on need-data,
-// one per request, so there is no feeding to hold back.
-void on_enough_data(GstElement *, gpointer)
-{
-}
-// smart_recording_signal "sr-done", as its open module reports it
-// (src/service-maker/sources/modules/smart_recording_signal/
-// smart_recording_signal.cpp).
-void on_sr_done(GstElement *, NvDsSRRecordingInfo *info, gpointer, gpointer)
-{
-    printf("Source recorded at %s/%s. Duration %.2f sec", info->dirpath, info->filename,
-           info->duration / 1000.0);
-}
-const SignalHandler::Callback kFeederCallbacks[] = {
-    {"need-data", (void *)on_need_data}, {"enough-data", (void *)on_enough_data}, {"", nullptr}};
-const SignalHandler::Callback kReceiverCallbacks[] = {{"new-sample", (void *)on_new_sample},
-                                                      {"", nullptr}};
-const SignalHandler::Callback kSmartRecordingCallbacks[] = {{"sr-done", (void *)on_sr_done},
-                                                            {"", nullptr}};
-class BuiltinProvider final : public SignalHandler::IActionProvider {
-  public:
-    explicit BuiltinProvider(const SignalHandler::Callback *callbacks) : callbacks_(callbacks)
-    {
-    }
-    const SignalHandler::Callback *getCallbacks() override
-    {
-        return callbacks_;
-    }
-
-  private:
-    const SignalHandler::Callback *callbacks_;
-};
-// The signal handler modules the samples name. Native Service Maker loads no
-// module files, so their open callbacks are built in here.
-const SignalHandler::Callback *builtin_callbacks(const std::string &factory)
-{
-    if (factory == "sample_video_feeder")
-        return kFeederCallbacks;
-    if (factory == "sample_video_receiver")
-        return kReceiverCallbacks;
-    if (factory == "smart_recording_signal")
-        return kSmartRecordingCallbacks;
     return nullptr;
 }
-// Calls fn with each of the '/'-separated signal names.
 template <typename F> void for_each_signal(const std::string &names, F &&fn)
 {
     size_t begin = 0;
@@ -294,16 +148,56 @@ template <typename F> void for_each_signal(const std::string &names, F &&fn)
     }
     fn(names.substr(begin));
 }
+// plugin.h: DS_CUSTOM_FACTORY_DEFINE_PARAM lists each parameter as
+// {name: N, type: T, brief: "..", description: "..", default_value: V}, in a
+// flow sequence. A new object starts with every parameter at its default.
+void apply_defaults(CustomObject &object, const std::string &spec)
+{
+    YAML::Node params;
+    try {
+        params = YAML::Load(spec);
+    }
+    catch (const YAML::Exception &) {
+        return;
+    }
+    for (const auto &param : params) {
+        if (!param.IsMap() || !param["name"] || !param["default_value"])
+            continue;
+        const auto name = param["name"].as<std::string>();
+        const auto type = param["type"] ? param["type"].as<std::string>() : std::string();
+        const YAML::Node value = param["default_value"];
+        int integer = 0;
+        bool boolean = false;
+        double real = 0;
+        if (type == "integer" && YAML::convert<int>::decode(value, integer))
+            object.set(name, Object::Value(integer));
+        else if (type == "boolean" && YAML::convert<bool>::decode(value, boolean))
+            object.set(name, Object::Value(boolean));
+        else if ((type == "float" || type == "double") &&
+                 YAML::convert<double>::decode(value, real))
+            object.set(name, Object::Value(real));
+        else if (type != "integer" && type != "boolean" && type != "float" && type != "double" &&
+                 value.IsScalar())
+            object.set(name, Object::Value(value.as<std::string>()));
+    }
+}
 class Factory final : public CommonFactory {
   public:
     std::unique_ptr<CustomObject> createObject(const std::string &key,
                                                const std::string &name) override
     {
-        if (auto *factory = getCustomFactory(key.c_str()))
-            return std::unique_ptr<CustomObject>(factory->createObject(name));
-        if (key == "smart_recording_action")
-            return std::make_unique<SignalEmitter>(name, new NoopOwner);
-        return std::make_unique<BufferProbe>(name, new NoopProbe);
+        // common_factory.hpp: objects come from registered factories; a key
+        // with no factory names a module to load. No module, no object: the
+        // samples report a null object as a failure.
+        CustomFactory *factory = getCustomFactory(key.c_str());
+        if (!factory && _load(key))
+            factory = getCustomFactory(key.c_str());
+        if (!factory)
+            return nullptr;
+        std::unique_ptr<CustomObject> object(factory->createObject(name));
+        if (object)
+            apply_defaults(*object, module_param_spec(key));
+        return object;
     }
     /* The registry owns every factory it is given; a key keeps its first
      * factory, as a later registration under the same key is refused. */
@@ -322,6 +216,11 @@ class Factory final : public CommonFactory {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = factories_.find(key);
         return it == factories_.end() ? nullptr : it->second.get();
+    }
+
+    static bool load(const std::string &module)
+    {
+        return _load(module);
     }
 
   private:
@@ -406,9 +305,12 @@ Element &Element::addProbe(const std::string &factory, const std::string &name,
                            const std::string tip)
 {
     auto object = CommonFactory::getInstance().createObject(factory, name);
-    auto *probe = dynamic_cast<BufferProbe *>(object.release());
+    if (!object)
+        throw std::runtime_error("unknown probe factory: " + factory);
+    auto *probe = dynamic_cast<BufferProbe *>(object.get());
     if (!probe)
         throw std::runtime_error("factory did not create a probe: " + factory);
+    object.release();
     return addProbe(probe, tip);
 }
 Element &Element::addProbe(BufferProbe *probe, const std::string tip)
@@ -444,21 +346,13 @@ Element &Element::connectSignal(const std::string &signal_names, SignalHandler *
 Element &Element::connectSignal(const std::string &factory, const std::string &name,
                                 const std::string &signal_names)
 {
-    SignalHandler *handler = nullptr;
-    if (auto *custom = CommonFactory::getInstance().getCustomFactory(factory.c_str())) {
-        CustomObject *made = custom->createObject(name);
-        handler = dynamic_cast<SignalHandler *>(made);
-        if (!handler) {
-            delete made;
-            throw std::runtime_error("factory did not create a signal handler: " + factory);
-        }
-    }
-    else if (const auto *callbacks = builtin_callbacks(factory)) {
-        handler = new SignalHandler(name, factory.c_str(), new BuiltinProvider(callbacks));
-    }
-    else {
+    auto object = CommonFactory::getInstance().createObject(factory, name);
+    if (!object)
         throw std::runtime_error("unknown signal handler factory: " + factory);
-    }
+    auto *handler = dynamic_cast<SignalHandler *>(object.get());
+    if (!handler)
+        throw std::runtime_error("factory did not create a signal handler: " + factory);
+    object.release();
     return connectSignal(signal_names, handler);
 }
 bool Element::setState(Element::State state)
@@ -492,10 +386,14 @@ BufferProbe &BufferProbe::attach(Element *target, Pad pad)
     pad_ = std::move(pad);
     auto *element = GST_ELEMENT(target->getGObject());
     auto *target_pad = gst_element_get_static_pad(element, pad_.getName().c_str());
-    if (target_pad) {
-        gst_pad_add_probe(target_pad, GST_PAD_PROBE_TYPE_BUFFER, on_buffer, this, nullptr);
+    IHandler *handler = nullptr;
+    GstPadProbeCallback callback = probe_callback(*this, handler);
+    if (target_pad && callback)
+        gst_pad_add_probe(target_pad, GST_PAD_PROBE_TYPE_BUFFER, callback,
+                          new ProbeHook{this, handler},
+                          [](gpointer hook) { delete static_cast<ProbeHook *>(hook); });
+    if (target_pad)
         gst_object_unref(target_pad);
-    }
     return *this;
 }
 
@@ -584,10 +482,14 @@ CommonFactory &CommonFactory::getInstance()
     static Factory instance;
     return instance;
 }
-bool CommonFactory::_load(const std::string &plugin_name)
+std::unique_ptr<CustomObject>
+create_module_object(const std::string &module, const std::string &factory, const std::string &name)
 {
-    /* Native Service Maker has no plugin modules to open: a name loads when
-     * a factory is registered under it. */
-    return getInstance().getCustomFactory(plugin_name.c_str()) != nullptr;
+    if (module.empty() || factory.empty())
+        return nullptr;
+    auto &common = CommonFactory::getInstance();
+    if (!common.getCustomFactory(factory.c_str()))
+        Factory::load(module);
+    return common.createObject(factory, name);
 }
 }  // namespace deepstream

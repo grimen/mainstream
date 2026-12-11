@@ -63,8 +63,13 @@ template <typename F> GValue *make_value(GType type, F setter)
 template <typename T, typename Get, typename Parse>
 T cast_value(const GValue *value, GType type, Get get, Parse parse)
 {
-    if (G_VALUE_HOLDS_STRING(value))
-        return static_cast<T>(parse(g_value_get_string(value) ?: ""));
+    // An empty string, which is also what an unset custom object property
+    // reads as, is zero: the open modules read parameters nobody set
+    // (sample_video_feeder's "gpu-id").
+    if (G_VALUE_HOLDS_STRING(value)) {
+        const char *text = g_value_get_string(value);
+        return text && *text ? static_cast<T>(parse(text)) : T{};
+    }
     GValue target{};
     g_value_init(&target, type);
     const T result = g_value_transform(value, &target) ? static_cast<T>(get(&target)) : T{};

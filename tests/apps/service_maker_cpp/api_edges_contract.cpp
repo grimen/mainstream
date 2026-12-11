@@ -10,7 +10,7 @@
 //
 // The only stand-ins are at library and GStreamer boundaries: a recorder
 // element with the nvurisrcbin smart-record signals, a muxer pad probe that
-// attaches NvDsBatchMeta, and NvBufSurface/operator new failure injection.
+// attaches NvDsBatchMeta, and operator new failure injection.
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -18,7 +18,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dlfcn.h>
 #include <fstream>
 #include <memory>
 #include <new>
@@ -44,9 +43,6 @@
 // --- failure injection at library boundaries --------------------------------
 // Each counter fails the Nth following call (1 = the next one); 0 disarms.
 static std::atomic<int> g_fail_new{0};
-static std::atomic<int> g_fail_surface_create{0};
-static std::atomic<int> g_fail_surface_unmap{0};
-static std::atomic<bool> g_null_mapped_addr{false};
 
 static bool fire(std::atomic<int> &counter)
 {
@@ -71,32 +67,6 @@ void operator delete(void *p) noexcept
 void operator delete(void *p, std::size_t) noexcept
 {
     std::free(p);
-}
-
-template <typename F> static F real(const char *name)
-{
-    return reinterpret_cast<F>(dlsym(RTLD_NEXT, name));
-}
-extern "C" int NvBufSurfaceCreate(NvBufSurface **surf, uint32_t batch,
-                                  NvBufSurfaceCreateParams *params)
-{
-    if (fire(g_fail_surface_create))
-        return -1;
-    return real<int (*)(NvBufSurface **, uint32_t, NvBufSurfaceCreateParams *)>(
-        "NvBufSurfaceCreate")(surf, batch, params);
-}
-extern "C" int NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags t)
-{
-    int r = real<int (*)(NvBufSurface *, int, int, NvBufSurfaceMemMapFlags)>("NvBufSurfaceMap")(
-        surf, index, plane, t);
-    if (r == 0 && g_null_mapped_addr)
-        surf->surfaceList[0].mappedAddr.addr[0] = nullptr;
-    return r;
-}
-extern "C" int NvBufSurfaceUnMap(NvBufSurface *surf, int index, int plane)
-{
-    int r = real<int (*)(NvBufSurface *, int, int)>("NvBufSurfaceUnMap")(surf, index, plane);
-    return fire(g_fail_surface_unmap) ? -1 : r;
 }
 
 namespace {
@@ -339,8 +309,10 @@ void signal_emitter_actions()
     auto *sr = dynamic_cast<SignalEmitter *>(made.get());
     CHECK(sr != nullptr);
     if (sr) {
-        sr->attach("start-sr", identity);  // attaching runs the owner's set-up
-        emit_through(identity, "start-sr");
+        // smart_recording_action reads the camera number from "name_N".
+        Element source("identity", "quiet_0");
+        sr->attach("start-sr", source);  // attaching runs the owner's set-up
+        emit_through(source, "start-sr");
     }
 }
 
@@ -516,8 +488,9 @@ void write_frames(const std::string &path, size_t frame_bytes, int frames)
 
 void feeder_device_memory(const std::string &directory)
 {
-    // use-gpu-memory copies each frame into device memory; without a device
-    // the copy cannot be made and the stream ends without frames.
+    // sample_video_feeder: use-gpu-memory writes each frame into a device
+    // VideoBuffer with cudaMemcpy; without a device there is no such buffer
+    // and the stream ends without frames.
     const int expect = device_memory_available() ? 3 : 0;
     const std::string i420 = directory + "/i420.raw";
     write_frames(i420, 16 * 16 * 3 / 2, 3);
@@ -525,22 +498,11 @@ void feeder_device_memory(const std::string &directory)
     const std::string rgba = directory + "/rgba.raw";
     write_frames(rgba, 16 * 16 * 4, 3);
     CHECK(feed(rgba, 16, "RGBA", true) == expect);
-    // NV12 with an odd width: the chroma rows need more bytes than a frame of
-    // width*height*3/2 holds, so no frame is complete.
+    // NV12 with an odd width: the frame the feeder reads (width*height*3/2)
+    // is not the size of the device frame, so it writes nothing.
     const std::string nv12 = directory + "/nv12.raw";
     write_frames(nv12, 15 * 16 * 3 / 2, 3);
     CHECK(feed(nv12, 15, "NV12", true) == 0);
-
-    // Host staging failures end the stream.
-    g_fail_surface_create = 1;
-    CHECK(feed(i420, 16, "I420", true) == 0);
-    g_fail_surface_create = 0;
-    g_fail_surface_unmap = 1;
-    CHECK(feed(i420, 16, "I420", true) == 0);
-    g_fail_surface_unmap = 0;
-    g_null_mapped_addr = true;
-    CHECK(feed(i420, 16, "I420", true) == 0);
-    g_null_mapped_addr = false;
     std::remove(i420.c_str());
     std::remove(rgba.c_str());
     std::remove(nv12.c_str());
@@ -565,12 +527,12 @@ void handlers_outside_a_running_pipeline(const std::string &directory)
     CHECK(gst_app_src_get_current_level_bytes(GST_APP_SRC(appsrc)) == 0);
     std::remove(path.c_str());
 
-    // new-sample without a sample to pull reports an error.
+    // new-sample with no sample to pull: the appsink is not running.
     Element sink("appsink", "receiver");
     sink.connectSignal("sample_video_receiver", "receiver", "new-sample");
     GstFlowReturn result = GST_FLOW_OK;
     g_signal_emit_by_name(sink.getGObject(), "new-sample", &result);
-    CHECK(result == GST_FLOW_ERROR);
+    CHECK(result == GST_FLOW_FLUSHING);
 }
 
 // --- smart record with a recorder stand-in ----------------------------------
