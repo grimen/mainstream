@@ -159,8 +159,6 @@ static void props_set(NvDsUcxProps *p, guint prop_id, const GValue *value)
             if (p->num_conns < 1)
                 p->num_conns = 1;
             break;
-        default:
-            break;
     }
 }
 
@@ -193,8 +191,6 @@ static void props_get(NvDsUcxProps *p, guint prop_id, GValue *value)
             break;
         case PROP_NUM_CONNS:
             g_value_set_uint(value, p->num_conns);
-            break;
-        default:
             break;
     }
 }
@@ -355,8 +351,6 @@ done:
 static void audio_batch_free(gpointer data)
 {
     NvBufAudio *batch = data;
-    if (!batch)
-        return;
     for (guint i = 0; i < batch->numFilled; i++)
         g_free(batch->audioBuffers[i].dataPtr);
     g_free(batch->audioBuffers);
@@ -626,10 +620,7 @@ static gboolean sink_start(GstBaseSink *sink)
     GError *err = NULL;
     self->p.hdr = FALSE;
     self->p.eos_sent = FALSE;
-    if (self->p.io) {
-        nvds_ucx_io_close(self->p.io);
-        self->p.io = NULL;
-    }
+    /* stop() closed the previous connection. */
     if (self->is_server)
         self->p.io = nvds_ucx_io_listen(self->p.addr, self->p.port, self->p.num_conns, &err);
     else
@@ -696,8 +687,6 @@ static GstFlowReturn sink_send(GstBaseSink *sink, GstBuffer *buf)
     gsize size;
     const guint8 *data;
     gboolean ok;
-    if (!self->p.io)
-        return GST_FLOW_ERROR;
     if (!self->p.hdr) {
         if (!sink_send_caps(self))
             return GST_FLOW_ERROR;
@@ -902,10 +891,7 @@ static gboolean src_start(GstBaseSrc *src)
     GstNvDsUcxSrc *self = (GstNvDsUcxSrc *)src;
     GError *err = NULL;
     self->p.hdr = FALSE;
-    if (self->p.io) {
-        nvds_ucx_io_close(self->p.io);
-        self->p.io = NULL;
-    }
+    /* stop() closed the previous connection. */
     if (self->is_server)
         self->p.io = nvds_ucx_io_listen(self->p.addr, self->p.port, 1, &err);
     else
@@ -954,8 +940,6 @@ static GstFlowReturn src_receive(GstPushSrc *src, GstBuffer **buf)
     GstBuffer *b;
     GstMapInfo map;
 
-    if (!self->p.io)
-        return GST_FLOW_ERROR;
     if (!self->p.hdr) {
         guint32 clen = 0;
         gchar *cs;

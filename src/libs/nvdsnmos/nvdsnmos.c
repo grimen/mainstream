@@ -196,15 +196,8 @@ struct NmosImpl {
 
 static void copy_str(char *dst, size_t n, const char *src)
 {
-    size_t len;
+    size_t len = strlen(src);
 
-    if (!dst || n == 0)
-        return;
-    if (!src) {
-        dst[0] = 0;
-        return;
-    }
-    len = strlen(src);
     if (len >= n)
         len = n - 1;
     memmove(dst, src, len);
@@ -213,8 +206,6 @@ static void copy_str(char *dst, size_t n, const char *src)
 
 static void copy_n(char *dst, size_t n, const char *src, size_t len)
 {
-    if (n == 0)
-        return;
     if (len >= n)
         len = n - 1;
     memcpy(dst, src, len);
@@ -282,7 +273,8 @@ static int is_uuid(const char *s)
     return 1;
 }
 
-static void random_seed(char *out, size_t n)
+/* 32 hex digits and a NUL into out. */
+static void random_seed(char out[33])
 {
     unsigned char b[16];
     FILE *f = fopen("/dev/urandom", "rb");
@@ -301,8 +293,6 @@ static void random_seed(char *out, size_t n)
         b[8] ^= (unsigned char)(getpid() & 0xff);
         b[9] ^= (unsigned char)((getpid() >> 8) & 0xff);
     }
-    if (n < 33)
-        return;
     for (i = 0; i < 16; i++)
         snprintf(out + i * 2, 3, "%02x", b[i]);
 }
@@ -414,8 +404,6 @@ static void bputc(struct Buf *b, char c)
 
 static void bputs(struct Buf *b, const char *s)
 {
-    if (!s)
-        return;
     while (*s)
         bputc(b, *s++);
 }
@@ -431,17 +419,9 @@ static void bprintf(struct Buf *b, const char *fmt, ...)
     va_list ap;
     int n;
 
-    if (b->i >= b->n) {
-        b->overflow = 1;
-        return;
-    }
     va_start(ap, fmt);
     n = vsnprintf(b->p + b->i, b->n - b->i, fmt, ap);
     va_end(ap);
-    if (n < 0) {
-        b->overflow = 1;
-        return;
-    }
     if ((size_t)n >= b->n - b->i) {
         b->overflow = 1;
         b->i = b->n ? b->n - 1 : 0;
@@ -514,8 +494,6 @@ static int sdp_get(const char *sdp, const char *key, char *out, size_t n)
     const char *p;
     size_t plen, len;
 
-    if (!sdp || !key || !out || n == 0)
-        return 0;
     snprintf(prefix, sizeof prefix, "a=%s:", key);
     plen = strlen(prefix);
     for (p = sdp; p && *p; p = line_next(p)) {
@@ -534,8 +512,6 @@ static int sdp_media_is(const char *sdp, const char *media)
     const char *p;
     size_t n;
 
-    if (!sdp || !media)
-        return 0;
     n = strlen(media);
     for (p = sdp; p && *p; p = line_next(p)) {
         if (p[0] == 'm' && p[1] == '=' && strncmp(p + 2, media, n) == 0)
@@ -1009,8 +985,9 @@ static void json_receiver_caps(struct Buf *b, const struct NmosResource *r, cons
         json_enum_str(b, "urn:x-nmos:cap:format:interlace_mode",
                       mi.interlace ? "interlaced_tff" : "progressive");
         if (mi.rate_num > 0 && mi.rate_den > 0) {
-            bprintf(b, ",\"urn:x-nmos:cap:format:grain_rate\":{\"enum\":[{\"numerator\":%ld,"
-                       "\"denominator\":%ld}]}",
+            bprintf(b,
+                    ",\"urn:x-nmos:cap:format:grain_rate\":{\"enum\":[{\"numerator\":%ld,"
+                    "\"denominator\":%ld}]}",
                     mi.rate_num, mi.rate_den);
         }
         if (mi.sampling[0]) {
@@ -1036,8 +1013,9 @@ static void json_receiver_caps(struct Buf *b, const struct NmosResource *r, cons
             json_enum_int(b, "urn:x-nmos:cap:format:channel_count", mi.channels);
         }
         if (mi.clock > 0) {
-            bprintf(b, ",\"urn:x-nmos:cap:format:sample_rate\":{\"enum\":[{\"numerator\":%ld,"
-                       "\"denominator\":1}]}",
+            bprintf(b,
+                    ",\"urn:x-nmos:cap:format:sample_rate\":{\"enum\":[{\"numerator\":%ld,"
+                    "\"denominator\":1}]}",
                     mi.clock);
         }
     }
@@ -1313,8 +1291,6 @@ static struct NmosResource *find_res(struct NmosResource *arr, int maxn, const c
 {
     int i;
 
-    if (!id)
-        return NULL;
     for (i = 0; i < maxn; i++) {
         if (arr[i].used && (strcmp(arr[i].nvds_id, id) == 0 || strcasecmp(arr[i].uuid, id) == 0))
             return &arr[i];
@@ -1539,25 +1515,37 @@ static void j_ws(struct JDoc *d)
         d->p++;
 }
 
-static int j_put(struct JDoc *d, unsigned c)
+/*
+ * The pool has room for len + 16 bytes (j_parse). Every string takes k + 2
+ * input bytes (k between the quotes) and stores at most k + 1: a plain byte
+ * stores one, a two-byte escape one, a "\uXXXX" escape at most three and a
+ * surrogate pair of two escapes four, plus the terminating NUL. Strings do not
+ * overlap, so at most len bytes are ever stored.
+ */
+static void j_put(struct JDoc *d, unsigned c)
 {
-    if (d->pool_i + 1 >= d->pool_n)
-        return 0;
     d->pool[d->pool_i++] = (char)c;
-    return 1;
 }
 
-static int j_utf8(struct JDoc *d, unsigned cp)
+static void j_utf8(struct JDoc *d, unsigned cp)
 {
     if (cp < 0x80)
-        return j_put(d, cp);
-    if (cp < 0x800)
-        return j_put(d, 0xc0 | (cp >> 6)) && j_put(d, 0x80 | (cp & 0x3f));
-    if (cp < 0x10000)
-        return j_put(d, 0xe0 | (cp >> 12)) && j_put(d, 0x80 | ((cp >> 6) & 0x3f)) &&
-               j_put(d, 0x80 | (cp & 0x3f));
-    return j_put(d, 0xf0 | (cp >> 18)) && j_put(d, 0x80 | ((cp >> 12) & 0x3f)) &&
-           j_put(d, 0x80 | ((cp >> 6) & 0x3f)) && j_put(d, 0x80 | (cp & 0x3f));
+        j_put(d, cp);
+    else if (cp < 0x800) {
+        j_put(d, 0xc0 | (cp >> 6));
+        j_put(d, 0x80 | (cp & 0x3f));
+    }
+    else if (cp < 0x10000) {
+        j_put(d, 0xe0 | (cp >> 12));
+        j_put(d, 0x80 | ((cp >> 6) & 0x3f));
+        j_put(d, 0x80 | (cp & 0x3f));
+    }
+    else {
+        j_put(d, 0xf0 | (cp >> 18));
+        j_put(d, 0x80 | ((cp >> 12) & 0x3f));
+        j_put(d, 0x80 | ((cp >> 6) & 0x3f));
+        j_put(d, 0x80 | (cp & 0x3f));
+    }
 }
 
 static int j_hex4(const char *p, unsigned *out)
@@ -1631,18 +1619,15 @@ static const char *j_string(struct JDoc *d)
                 default:
                     return NULL;
             }
-            if (!j_utf8(d, cp))
-                return NULL;
+            j_utf8(d, cp);
             d->p++;
             continue;
         }
-        if (!j_put(d, c))
-            return NULL;
+        j_put(d, c);
         d->p++;
     }
     d->p++;
-    if (!j_put(d, 0))
-        return NULL;
+    j_put(d, 0);
     return start;
 }
 
@@ -1760,7 +1745,7 @@ static int j_value(struct JDoc *d, int depth)
     return j_number(d, nd) ? idx : -1;
 }
 
-/* Parses NUL-terminated text; returns the root index or -1. */
+/* Parses NUL-terminated text; returns the root index or -1 (pool NULL: out of memory). */
 static int j_parse(struct JDoc *d, const char *text, size_t len)
 {
     int root;
@@ -2301,9 +2286,14 @@ static void http_reply(int fd, int code, const char *ctype, const char *body, in
         send_all(fd, body, blen);
 }
 
+/*
+ * msg is at most 191 bytes (struct Err) or an HTTP reason phrase. JSON escaping
+ * writes a control byte as six characters, so the body is at most
+ * 20 + 2 + 191 * 6 + 14 = 1182 bytes: an error is never sent as truncated JSON.
+ */
 static void http_error(int fd, int code, const char *msg, int head_only)
 {
-    char body[512];
+    char body[1280];
     struct Buf b = {body, sizeof body, 0, 0};
 
     bprintf(&b, "{\"code\":%d,\"error\":", code);
@@ -2317,8 +2307,6 @@ static void normalize_path(char *path)
     char *q;
     size_t n;
 
-    if (!path)
-        return;
     q = strchr(path, '?');
     if (q)
         *q = 0;
@@ -2521,16 +2509,6 @@ static int parse_target_path(const char *path, char uuid[40])
     return 1;
 }
 
-static void json_target(struct Buf *b, const struct NmosResource *r)
-{
-    bputs(b, "{\"id\":");
-    if (r->active.master_enable && r->active.peer_id[0])
-        bjson_str(b, r->active.peer_id);
-    else
-        bputs(b, "null");
-    bputs(b, ",\"type\":\"sender\"}");
-}
-
 /* GET routing (lock held). Returns the status; *ctype may be set to non-JSON. */
 static int route_get(struct NmosImpl *im, const char *path, struct Buf *b, const char **ctype)
 {
@@ -2549,13 +2527,9 @@ static int route_get(struct NmosImpl *im, const char *path, struct Buf *b, const
     *ctype = "application/json";
     {
         char target_id[40];
-        if (parse_target_path(path, target_id)) {
-            struct NmosResource *tr = find_uuid(im, RES_RECEIVER, target_id);
-            if (!tr)
-                return 404;
-            json_target(b, tr);
-            return 200;
-        }
+        /* Node API RAML: /receivers/{receiverId}/target only has PUT. */
+        if (parse_target_path(path, target_id))
+            return find_uuid(im, RES_RECEIVER, target_id) ? 405 : 404;
     }
     for (i = 0; i < sizeof ones / sizeof ones[0]; i++)
         if ((rest = after_prefix(path, ones[i].prefix)))
@@ -2600,8 +2574,11 @@ static int route_get(struct NmosImpl *im, const char *path, struct Buf *b, const
     return 200;
 }
 
-/* Reads one request into buf (cap bytes). Returns 0, or an HTTP error status. */
-static int read_request(int fd, char *buf, size_t cap, char **method, char **path, char **body,
+/*
+ * Reads one request into buf, which holds NMOS_REQ_HDR_MAX + NMOS_REQ_BODY_MAX + 1
+ * bytes. Returns 0, or an HTTP error status.
+ */
+static int read_request(int fd, char *buf, char **method, char **path, char **body,
                         size_t *body_len)
 {
     size_t have = 0, hdr_len, need;
@@ -2635,9 +2612,8 @@ static int read_request(int fd, char *buf, size_t cap, char **method, char **pat
     }
     if (clen > NMOS_REQ_BODY_MAX)
         return 413;
+    /* hdr_len <= NMOS_REQ_HDR_MAX and clen <= NMOS_REQ_BODY_MAX: buf holds need + 1. */
     need = hdr_len + (size_t)clen;
-    if (need >= cap)
-        return 413;
     while (have < need) {
         n = recv(fd, buf + have, need - have, 0);
         if (n <= 0) {
@@ -2738,7 +2714,10 @@ static void handle_write(struct NmosImpl *im, int fd, const struct ConnPath *cp,
     }
     root = j_parse(doc, body, body_len);
     if (root < 0) {
-        http_error(fd, 400, "request body is not valid JSON", 0);
+        if (!doc->pool)
+            http_error(fd, 500, "out of memory", 0);
+        else
+            http_error(fd, 400, "request body is not valid JSON", 0);
         free(doc->pool);
         free(doc);
         return;
@@ -2771,8 +2750,6 @@ static int json_key_value(const char *body, const char *key, const char **val)
     char pat[80];
     const char *p;
 
-    if (!body)
-        return 0;
     snprintf(pat, sizeof pat, "\"%s\"", key);
     p = strstr(body, pat);
     if (!p)
@@ -2799,8 +2776,9 @@ static int json_field_int(const char *body, const char *key, int *out)
     return 1;
 }
 
-static int parse_http_url(const char *url, char *host, size_t host_n, unsigned *port, char *path,
-                          size_t path_n)
+/* url is shorter than 512 bytes (href[512], raw_url[160]), so its path fits path[512]. */
+static int parse_http_url(const char *url, char *host, size_t host_n, unsigned *port,
+                          char path[512])
 {
     const char *p, *slash, *colon;
     size_t hlen, plen;
@@ -2824,11 +2802,7 @@ static int parse_http_url(const char *url, char *host, size_t host_n, unsigned *
         return 0;
     memcpy(host, p, hlen);
     host[hlen] = 0;
-    if (strchr(host, ':'))
-        return 0;
     plen = strlen(slash);
-    if (plen + 1 > path_n)
-        return 0;
     memcpy(path, slash, plen + 1);
     return 1;
 }
@@ -2843,8 +2817,6 @@ static int http_call(const char *host, unsigned port, const char *method, const 
     size_t have = 0, blen = req_body ? strlen(req_body) : 0;
     struct timeval tv;
 
-    if (!host || !host[0] || !path || !resp || resp_cap < 16 || !port)
-        return -1;
     snprintf(portstr, sizeof portstr, "%u", port);
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_INET;
@@ -2866,15 +2838,12 @@ static int http_call(const char *host, unsigned port, const char *method, const 
         return -1;
     }
     freeaddrinfo(res);
+    /* 72 fixed bytes + method 4 + path 511 + host 127 + port 5 + length 20 + 34 < 1024. */
     hn = snprintf(hdr, sizeof hdr,
                   "%s %s HTTP/1.1\r\nHost: %s:%u\r\nAccept: */*\r\nConnection: close\r\n"
                   "Content-Length: %zu\r\n%s",
                   method, path, host, port, blen,
                   blen ? "Content-Type: application/json\r\n\r\n" : "\r\n");
-    if (hn < 0 || (size_t)hn >= sizeof hdr) {
-        close(fd);
-        return -1;
-    }
     send_all(fd, hdr, (size_t)hn);
     if (blen)
         send_all(fd, req_body, blen);
@@ -2900,7 +2869,7 @@ static int http_get_url(const char *url, char *body, size_t cap)
     int st;
     char *b;
 
-    if (!parse_http_url(url, host, sizeof host, &port, path, sizeof path))
+    if (!parse_http_url(url, host, sizeof host, &port, path))
         return -1;
     st = http_call(host, port, "GET", path, NULL, raw, sizeof raw);
     if (st < 200 || st >= 300)
@@ -2935,6 +2904,10 @@ static void handle_put_target(struct NmosImpl *im, int fd, const char *uuid, con
         return;
     }
     root = j_parse(doc, body, body_len);
+    if (root < 0 && !doc->pool) {
+        http_error(fd, 500, "out of memory", 0);
+        goto done;
+    }
     if (root < 0 || doc->n[root].type != J_OBJ) {
         http_error(fd, 400, "target must be a sender object or {}", 0);
         goto done;
@@ -2947,6 +2920,11 @@ static void handle_put_target(struct NmosImpl *im, int fd, const char *uuid, con
         if (idn < 0 || doc->n[idn].type != J_STR || !is_uuid(doc->n[idn].s) || hrefn < 0 ||
             doc->n[hrefn].type != J_STR) {
             http_error(fd, 400, "target sender needs a UUID id and a manifest_href", 0);
+            goto done;
+        }
+        /* A shortened manifest_href would name another resource. */
+        if (strlen(doc->n[hrefn].s) >= sizeof href) {
+            http_error(fd, 502, "manifest_href too long to fetch", 0);
             goto done;
         }
         copy_str(sender, sizeof sender, doc->n[idn].s);
@@ -3023,7 +3001,7 @@ static void handle_conn(struct NmosImpl *im, int fd)
         goto done;
     }
     json[0] = 0;
-    code = read_request(fd, req, cap, &method, &path, &body, &body_len);
+    code = read_request(fd, req, &method, &path, &body, &body_len);
     if (code) {
         http_error(fd, code, NULL, 0);
         goto done;
@@ -3167,7 +3145,8 @@ static long since_ms(const struct timespec *then)
     struct timespec now;
 
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return (long)(now.tv_sec - then->tv_sec) * 1000L + (long)(now.tv_nsec - then->tv_nsec) / 1000000L;
+    return (long)(now.tv_sec - then->tv_sec) * 1000L +
+           (long)(now.tv_nsec - then->tv_nsec) / 1000000L;
 }
 
 static int csv_has(const char *list, const char *tok)
@@ -3175,8 +3154,6 @@ static int csv_has(const char *list, const char *tok)
     size_t n;
     const char *p;
 
-    if (!list || !list[0] || !tok)
-        return 0;
     n = strlen(tok);
     for (p = list; *p;) {
         if (!strncmp(p, tok, n) && (p[n] == 0 || p[n] == ','))
@@ -3269,12 +3246,13 @@ static void publish_services(struct NmosImpl *im, AvahiClient *client)
     conn = avahi_string_list_add_pair(conn, "api_auth", "false");
     conn = avahi_string_list_add_pair(conn, "api_ver", "v1.1");
     conn = avahi_string_list_add_pair(conn, "api_proto", "http");
-    err = avahi_entry_group_add_service_strlst(group, AVAHI_IF_UNSPEC, AVAHI_PROTO_INET, 0, im->adv_name,
-                                              "_nmos-node._tcp", NULL, NULL, (uint16_t)im->port, node);
+    err = avahi_entry_group_add_service_strlst(group, AVAHI_IF_UNSPEC, AVAHI_PROTO_INET, 0,
+                                               im->adv_name, "_nmos-node._tcp", NULL, NULL,
+                                               (uint16_t)im->port, node);
     if (!err)
         err = avahi_entry_group_add_service_strlst(group, AVAHI_IF_UNSPEC, AVAHI_PROTO_INET, 0,
-                                                  im->adv_name, "_nmos-connection._tcp", NULL, NULL,
-                                                  (uint16_t)im->port, conn);
+                                                   im->adv_name, "_nmos-connection._tcp", NULL,
+                                                   NULL, (uint16_t)im->port, conn);
     avahi_string_list_free(node);
     avahi_string_list_free(conn);
     if (err == AVAHI_ERR_COLLISION) {
@@ -3346,7 +3324,8 @@ static void browse_cb(AvahiServiceBrowser *b, AvahiIfIndex interface, AvahiProto
 static void client_cb(AvahiClient *c, AvahiClientState state, void *userdata)
 {
     struct NmosImpl *im = userdata;
-    static const char *types[] = {"_nmos-register._tcp", "_nmos-registration._tcp", "_nmos-system._tcp"};
+    static const char *types[] = {"_nmos-register._tcp", "_nmos-registration._tcp",
+                                  "_nmos-system._tcp"};
     int i;
 
     if (state != AVAHI_CLIENT_S_RUNNING)
@@ -3355,8 +3334,8 @@ static void client_cb(AvahiClient *c, AvahiClientState state, void *userdata)
     if (im->browsers_up)
         return;
     for (i = 0; i < 3; i++)
-        im->avahi_browsers[i] = avahi_service_browser_new(c, AVAHI_IF_UNSPEC, AVAHI_PROTO_INET, types[i],
-                                                         NULL, 0, browse_cb, im);
+        im->avahi_browsers[i] = avahi_service_browser_new(c, AVAHI_IF_UNSPEC, AVAHI_PROTO_INET,
+                                                          types[i], NULL, 0, browse_cb, im);
     im->browsers_up = 1;
 }
 #endif /* NVDSNMOS_HAVE_AVAHI */
@@ -3427,12 +3406,16 @@ struct RegPost {
     char *json;
 };
 
+/*
+ * b is the 128 KiB build_posts scratch holding one resource, each below 16 KiB: the
+ * largest, the node, has JSON escaping at most sextuple three 255-byte host names,
+ * the asset tags (3 * 127 + 8 * 63 bytes), eight 63-byte host addresses and
+ * fixed text stay below 16 KiB. b never overflows and b->i < b->n.
+ */
 static char *dup_buf(struct Buf *b)
 {
     char *s;
 
-    if (!b->p || b->overflow || b->i >= b->n)
-        return NULL;
     b->p[b->i] = 0;
     s = malloc(b->i + 1);
     if (!s)
@@ -3554,7 +3537,8 @@ static void fetch_system(struct NmosImpl *im)
     char raw_url[160], body[4096];
     int hb = 5, domain = -1;
 
-    snprintf(raw_url, sizeof raw_url, "http://%s:%u/x-nmos/system/v1.0/global", im->sys_host, im->sys_port);
+    snprintf(raw_url, sizeof raw_url, "http://%s:%u/x-nmos/system/v1.0/global", im->sys_host,
+             im->sys_port);
     if (http_get_url(raw_url, body, sizeof body) != 0)
         return;
     if (json_field_int(body, "heartbeat_interval", &hb)) {
@@ -3667,8 +3651,8 @@ static void *reg_thread(void *arg)
         int err = 0;
         im->apoll = sp;
         if (sp) {
-            im->avahi_client = avahi_client_new(avahi_simple_poll_get(sp), AVAHI_CLIENT_NO_FAIL, client_cb, im,
-                                                &err);
+            im->avahi_client = avahi_client_new(avahi_simple_poll_get(sp), AVAHI_CLIENT_NO_FAIL,
+                                                client_cb, im, &err);
             if (!im->avahi_client)
                 nmos_log(im, NVDSNMOS_LOG_WARNING, "Avahi client failed: %s", avahi_strerror(err));
         }
@@ -3705,11 +3689,8 @@ static void *reg_thread(void *arg)
     return NULL;
 }
 
-
 static void impl_free(struct NmosImpl *im, int join_thread)
 {
-    if (!im)
-        return;
     im->stop = 1;
     if (im->listen_fd >= 0)
         shutdown(im->listen_fd, SHUT_RDWR);
@@ -3738,7 +3719,7 @@ static int copy_config(struct NmosImpl *im, const NvDsNmosNodeConfig *cfg)
     if (cfg->seed && cfg->seed[0])
         copy_str(im->seed, sizeof im->seed, cfg->seed);
     else
-        random_seed(im->seed, sizeof im->seed);
+        random_seed(im->seed);
 
     if (cfg->num_host_addresses && !cfg->host_addresses)
         return 0;
@@ -3849,11 +3830,8 @@ bool create_nmos_node_server(const NvDsNmosNodeConfig *config, NvDsNmosNodeServe
     }
 
     port = config->http_port ? config->http_port : NMOS_DEFAULT_PORT;
+    /* copy_config accepted every host address with parse_ip. */
     bind_ip = parse_ip(primary_host(im), &ok);
-    if (!ok) {
-        impl_free(im, 0);
-        return false;
-    }
     im->listen_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (im->listen_fd < 0) {
         impl_free(im, 0);

@@ -497,6 +497,14 @@ static void test_config_validation(void)
     CHECK(!create_nmos_node_server(&cfg, &s), "receiver without SDP → false");
     rx.sdp = no_id_sdp;
     CHECK(!create_nmos_node_server(&cfg, &s), "receiver SDP without x-nvds-id → false");
+    memset(&cfg, 0, sizeof cfg);
+    {
+        NvDsNmosSenderConfig tx = {0};
+        tx.sdp = no_id_sdp;
+        cfg.senders = &tx;
+        cfg.num_senders = 1;
+        CHECK(!create_nmos_node_server(&cfg, &s), "sender SDP without x-nvds-id → false");
+    }
     CHECK(s.impl == NULL, "failed create leaves the server uninitialised");
 }
 
@@ -585,6 +593,20 @@ static void test_log_filtering(void)
     CHECK(start(&cfg, &s), "create, the library's category");
     CHECK(destroy_nmos_node_server(&s), "destroy");
     CHECK(g_log_n > 0, "messages in log_categories are delivered");
+
+    /* Nine topics, the library's last: either all are honoured or the create fails. */
+    {
+        const char *nine[9] = {"t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", cat};
+        g_log_n = 0;
+        cfg.log_categories = nine;
+        cfg.num_log_categories = 9;
+        if (start(&cfg, &s)) {
+            CHECK(destroy_nmos_node_server(&s), "destroy");
+            CHECK(g_log_n > 0, "ninth log category honoured");
+        }
+        else
+            CHECK(s.impl == NULL, "nine log categories refused → server left uninitialised");
+    }
 
     /* A refused activation is an error-level message. */
     cfg.log_categories = NULL;
@@ -1282,9 +1304,321 @@ static void test_http_layer(void)
     CHECK(http("GET", NODE "/self", NULL) == 200, "server keeps serving");
 }
 
+/* -------------------------------------------------- host address spellings --- */
+
+/* "localhost" and the IPv4 wildcard are host addresses the node is reachable on. */
+static void test_host_address_spellings(void)
+{
+    static const char *spellings[] = {"localhost", "0.0.0.0"};
+    size_t i;
+
+    for (i = 0; i < sizeof spellings / sizeof spellings[0]; i++) {
+        NvDsNmosNodeConfig cfg = {0};
+        NvDsNmosNodeServer s;
+        char msg[96];
+
+        cfg.host_addresses = &spellings[i];
+        cfg.num_host_addresses = 1;
+        cfg.seed = "spelling";
+        snprintf(msg, sizeof msg, "create with host address %s", spellings[i]);
+        CHECK(start(&cfg, &s), msg);
+        snprintf(msg, sizeof msg, "host address %s → served on loopback", spellings[i]);
+        CHECK(http("GET", NODE "/self", NULL) == 200 && json_valid(body_of()), msg);
+        CHECK(destroy_nmos_node_server(&s), "destroy");
+    }
+}
+
+/* Configuration arrays are taken whole or the create fails; nothing is dropped. */
+static void test_config_arrays_whole(void)
+{
+    static const char *hosts[9] = {"127.0.0.1", "127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5",
+                                   "127.0.0.6", "127.0.0.7", "127.0.0.8", "127.0.0.9"};
+    static const char *fns[9] = {"F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9"};
+    NvDsNmosNodeConfig cfg = {0};
+    NvDsNmosNodeServer s;
+    NvDsNmosAssetConfig asset = {0};
+    size_t i;
+
+    cfg.host_addresses = hosts;
+    cfg.num_host_addresses = 9;
+    cfg.seed = "arrays";
+    if (start(&cfg, &s)) {
+        int all = http("GET", NODE "/self", NULL) == 200;
+        for (i = 0; i < 9 && all; i++) {
+            char needle[64];
+            snprintf(needle, sizeof needle, "{\"host\":\"%s\"", hosts[i]);
+            all = has(compact(body_of()), needle);
+        }
+        CHECK(all, "nine host addresses accepted → nine api.endpoints");
+        CHECK(destroy_nmos_node_server(&s), "destroy");
+    }
+    else
+        CHECK(s.impl == NULL, "nine host addresses refused → server left uninitialised");
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host_addresses = hosts;
+    cfg.num_host_addresses = 1;
+    cfg.seed = "arrays";
+    asset.manufacturer = "Acme";
+    asset.product = "Widget";
+    asset.instance_id = "1";
+    asset.functions = fns;
+    asset.num_functions = 9;
+    cfg.asset_tags = &asset;
+    if (start(&cfg, &s)) {
+        CHECK(http("GET", NODE "/self", NULL) == 200 && has(compact(body_of()), "\"F9\""),
+              "nine asset functions accepted → all nine tagged");
+        CHECK(destroy_nmos_node_server(&s), "destroy");
+    }
+    else
+        CHECK(s.impl == NULL, "nine asset functions refused → server left uninitialised");
+}
+
+/* --------------------------------------------------------- SDP edge cases --- */
+
+static void test_sdp_edge_cases(void)
+{
+    NvDsNmosNodeConfig cfg = {0};
+    NvDsNmosNodeServer s;
+    NvDsNmosReceiverConfig rx[3];
+    NvDsNmosSenderConfig tx[3];
+    const char *loop = "127.0.0.1";
+    static char f[RESP_SZ];
+    char id[64], path[200];
+    const char *c;
+    int i;
+
+    /* RFC 4570 source-filter that names no source address (trailing blank). */
+    rx[0].sdp = "v=0\na=x-nvds-id:edge-nosrc\nm=video 5000 RTP/AVP 96\n"
+                "c=IN IP4 239.5.5.5/32\na=source-filter: incl IN IP4 239.5.5.5 \n";
+    /* No media section at all. */
+    rx[1].sdp = "v=0\na=x-nvds-id:edge-nomedia\n";
+    /* RFC 4566: blank lines are not SDP lines; an activation must not produce one. */
+    rx[2].sdp = "v=0\na=x-nvds-id:edge-blank\n\nm=video 5002 RTP/AVP 96\nc=IN IP4 239.6.6.6/32\n";
+    /* ST 2110-20 exactframerate with a zero denominator; an fmtp without parameters. */
+    tx[0].sdp = TX("edge-rate", "52100", "width=1280; height=720; exactframerate=25/0");
+    tx[1].sdp = "v=0\na=x-nvds-id:edge-fmtp\nm=video 52102 RTP/AVP 96\n"
+                "c=IN IP4 239.7.7.7/32\na=rtpmap:96 raw/90000\na=fmtp:96\n";
+    tx[2].sdp = TX("edge-ok", "52104", "width=640; height=480");
+    cfg.host_addresses = &loop;
+    cfg.num_host_addresses = 1;
+    cfg.seed = "sdp-edges";
+    cfg.receivers = rx;
+    cfg.num_receivers = 3;
+    cfg.senders = tx;
+    cfg.num_senders = 3;
+    cfg.rtp_connection_activated = on_activate;
+    CHECK(start(&cfg, &s), "create with SDP edge cases");
+
+    CHECK(id_for("receivers", "edge-nosrc", id), "edge-nosrc id");
+    snprintf(path, sizeof path, CONN "/single/receivers/%s/active", id);
+    CHECK(http("GET", path, NULL) == 200 && json_valid(body_of()), "edge-nosrc active");
+    c = compact(body_of());
+    CHECK(has(c, "\"source_ip\":null") && has(c, "\"multicast_ip\":\"239.5.5.5\""),
+          "source-filter without a source address → IS-05 source_ip null");
+
+    CHECK(id_for("receivers", "edge-nomedia", id), "edge-nomedia id");
+    snprintf(path, sizeof path, CONN "/single/receivers/%s/active", id);
+    CHECK(http("GET", path, NULL) == 200 && json_valid(body_of()), "edge-nomedia active");
+    c = compact(body_of());
+    {
+        const char *tp = strstr(c, "\"transport_params\":[{");
+        CHECK(tp && strstr(tp, "\"destination_port\":") && !strstr(tp, "},{"),
+              "SDP without m= → one IS-05 leg");
+    }
+
+    CHECK(id_for("receivers", "edge-blank", id), "edge-blank id");
+    snprintf(path, sizeof path, CONN "/single/receivers/%s/staged", id);
+    reset_cb();
+    CHECK(http("PATCH", path,
+               "{\"master_enable\":true,\"activation\":{\"mode\":\"activate_immediate\"}}") == 200,
+          "activate edge-blank");
+    CHECK(g_act_n == 1 && g_act_sdp[0] && !strstr(g_act_sdp, "\n\n") &&
+              !strstr(g_act_sdp, "\r\n\r\n"),
+          "activated SDP has no blank line");
+
+    CHECK(flow_of("edge-rate", f, sizeof f), "edge-rate flow");
+    CHECK(has(f, "\"frame_width\":1280") && !has(f, "\"denominator\":0"),
+          "exactframerate x/0 never yields an IS-04 rational with denominator 0");
+    CHECK(flow_of("edge-fmtp", f, sizeof f), "edge-fmtp flow");
+    CHECK(has(f, "\"frame_width\":") && has(f, "\"components\":["),
+          "fmtp without parameters → a complete flow_video_raw");
+
+    /* IS-05 scheduled relative activation shorter than any polling interval. */
+    CHECK(id_for("receivers", "edge-nosrc", id), "edge-nosrc id");
+    snprintf(path, sizeof path, CONN "/single/receivers/%s/staged", id);
+    reset_cb();
+    CHECK(http("PATCH", path,
+               "{\"activation\":{\"mode\":\"activate_scheduled_relative\","
+               "\"requested_time\":\"0:50000000\"}}") == 202,
+          "relative activation in 50 ms → 202");
+    for (i = 0; i < 100 && g_act_n == 0; i++)
+        usleep(10 * 1000);
+    CHECK(g_act_n == 1, "relative activation in 50 ms fires");
+
+    /* RFC 8259 allows \u0000, but no IS-05 UUID or address contains NUL. */
+    reset_cb();
+    CHECK(http("PATCH", path, "{\"sender_id\":\"\\u0000\"}") == 400, "sender_id \"\\u0000\" → 400");
+    CHECK(g_act_n == 0, "rejected PATCH does not activate");
+    CHECK(destroy_nmos_node_server(&s), "destroy");
+}
+
+/* IS-05: an activation that cannot be applied is a 500, and /active stays as it was. */
+static void test_activation_sdp_too_large(void)
+{
+    NvDsNmosNodeConfig cfg = {0};
+    NvDsNmosNodeServer s;
+    NvDsNmosReceiverConfig rx = {0};
+    const char *loop = "127.0.0.1";
+    static char sdp[4096];
+    char id[64], path[200];
+    size_t o;
+    int st;
+
+    o = (size_t)snprintf(sdp, sizeof sdp,
+                         "v=0\na=x-nvds-id:edge-full\nm=video 5004 RTP/AVP 96\nc=IN IP4 "
+                         "127.0.0.1\n");
+    while (o + 21 < sizeof sdp - 8)
+        o += (size_t)snprintf(sdp + o, sizeof sdp - o, "a=x-padding:%07d\n", 0);
+    rx.sdp = sdp;
+    cfg.host_addresses = &loop;
+    cfg.num_host_addresses = 1;
+    cfg.seed = "sdp-full";
+    cfg.receivers = &rx;
+    cfg.num_receivers = 1;
+    cfg.rtp_connection_activated = on_activate;
+    CHECK(start(&cfg, &s), "create with an SDP just under 4 KiB");
+    CHECK(id_for("receivers", "edge-full", id), "edge-full id");
+    snprintf(path, sizeof path, CONN "/single/receivers/%s/staged", id);
+    reset_cb();
+    st = http(
+        "PATCH", path,
+        "{\"master_enable\":true,\"transport_params\":[{\"multicast_ip\":\"239.200.200.200\","
+        "\"source_ip\":\"192.168.100.100\"}],\"activation\":{\"mode\":\"activate_immediate\"}}");
+    if (st == 200)
+        CHECK(g_act_n == 1 && strstr(g_act_sdp, "239.200.200.200"),
+              "activation accepted → the application gets the whole SDP");
+    else {
+        CHECK(st == 500 && json_valid(body_of()), "activation that does not fit → 500 error JSON");
+        CHECK(g_act_n == 0, "application not called with a truncated SDP");
+        snprintf(path, sizeof path, CONN "/single/receivers/%s/active", id);
+        CHECK(http("GET", path, NULL) == 200 && !has(compact(body_of()), "239.200.200.200"),
+              "failed activation leaves /active unchanged");
+    }
+    CHECK(destroy_nmos_node_server(&s), "destroy");
+}
+
+/* IS-04 v1.3 Node API RAML: /receivers/{receiverId}/target only has PUT. */
+static void test_target_methods(void)
+{
+    char path[256];
+
+    snprintf(path, sizeof path, NODE "/receivers/%s/target", g_rx_a);
+    CHECK(http("GET", path, NULL) == 405, "GET target of a known receiver → 405");
+    CHECK(http("DELETE", path, NULL) == 405, "DELETE target → 405");
+    CHECK(http("GET", NODE "/receivers/0badc0de-0000-4000-8000-000000000000/target", NULL) == 404,
+          "GET target of an unknown receiver → 404");
+    CHECK(http("PUT", NODE "/receivers/0badc0de-0000-4000-8000-000000000000-and-more/target",
+               "{}") == 404,
+          "PUT target with an over-long receiver id → 404");
+}
+
+/* A response that does not fit is a 5xx error, never a truncated 200. */
+static void test_oversized_responses(void)
+{
+    static NvDsNmosReceiverConfig rx[32];
+    static char sdps[32][512], ctl[128], body[RESP_SZ - 1024];
+    static const char *fns[8];
+    NvDsNmosNodeConfig cfg = {0};
+    NvDsNmosNodeServer s;
+    NvDsNmosAssetConfig asset = {0};
+    const char *loop = "127.0.0.1";
+    char id[64];
+    size_t o;
+    int i, st;
+
+    memset(ctl, 0x01, sizeof ctl - 1);
+    for (i = 0; i < 8; i++)
+        fns[i] = ctl + 64;
+    for (i = 0; i < 32; i++) {
+        snprintf(sdps[i], sizeof sdps[i],
+                 "v=0\na=x-nvds-id:big-%d\na=x-nvds-group-hint:%s\nm=video %d RTP/AVP 96\n", i, ctl,
+                 30000 + 2 * i);
+        rx[i].sdp = sdps[i];
+    }
+    asset.manufacturer = ctl;
+    asset.product = ctl;
+    asset.instance_id = ctl;
+    asset.functions = fns;
+    asset.num_functions = 8;
+    cfg.host_addresses = &loop;
+    cfg.num_host_addresses = 1;
+    cfg.seed = "oversized";
+    cfg.asset_tags = &asset;
+    cfg.receivers = rx;
+    cfg.num_receivers = 32;
+    CHECK(start(&cfg, &s), "create 32 receivers with control-character tags");
+    st = http("GET", NODE "/receivers", NULL);
+    CHECK(json_valid(body_of()) && (st == 200 || st == 500),
+          "receivers list → valid JSON: whole (200) or an error (500)");
+
+    if (st == 200)
+        CHECK(id_for("receivers", "big-31", id), "a whole list names every receiver");
+    /* Bulk: every item is answered with an error naming the type it refused. */
+    {
+        char rid[64] = "";
+        char path[200];
+        snprintf(path, sizeof path, CONN "/single/receivers");
+        if (http("GET", path, NULL) == 200) {
+            const char *p = strchr(body_of(), '"');
+            if (p)
+                snprintf(rid, sizeof rid, "%.36s", p + 1);
+        }
+        CHECK(rid[0], "a receiver id from the Connection API");
+        /* An error that quotes the client's control characters is still JSON. */
+        {
+            char one[256];
+            int k;
+            snprintf(path, sizeof path, CONN "/single/receivers/%s/staged", rid);
+            o = (size_t)snprintf(body, sizeof body,
+                                 "{\"transport_file\":{\"data\":\"v=0\",\"type\":\"");
+            for (k = 0; k < 159; k++)
+                o += (size_t)snprintf(body + o, sizeof body - o, "\\u0001");
+            snprintf(body + o, sizeof body - o, "\"}}");
+            st = http("PATCH", path, body);
+            snprintf(one, sizeof one, "unsupported transport_file type → 400 (got %d) with JSON",
+                     st);
+            CHECK(st == 400 && json_valid(body_of()), one);
+        }
+        o = (size_t)snprintf(body, sizeof body, "[");
+        for (i = 0; i < 130 && o + 1200 < sizeof body; i++) {
+            int k;
+            o += (size_t)snprintf(
+                body + o, sizeof body - o,
+                "%s{\"id\":\"%s\",\"params\":{\"transport_file\":{\"data\":\"v=0\","
+                "\"type\":\"",
+                i ? "," : "", rid);
+            for (k = 0; k < 159; k++)
+                o += (size_t)snprintf(body + o, sizeof body - o, "\\u0001");
+            o += (size_t)snprintf(body + o, sizeof body - o, "\"}}}");
+        }
+        snprintf(body + o, sizeof body - o, "]");
+        st = http("POST", CONN "/bulk/receivers", body);
+        CHECK(json_valid(body_of()) && (st == 200 || st == 500),
+              "bulk response → valid JSON: whole (200) or an error (500)");
+    }
+    CHECK(http("GET", NODE "/self", NULL) == 200, "server keeps serving");
+    CHECK(destroy_nmos_node_server(&s), "destroy");
+}
+
 int main(void)
 {
     test_config_validation();
+    test_host_address_spellings();
+    test_config_arrays_whole();
+    test_sdp_edge_cases();
+    test_activation_sdp_too_large();
+    test_oversized_responses();
     test_port_in_use_and_reinit();
     test_defaults_host_name_and_seed();
     test_log_filtering();
@@ -1314,6 +1648,7 @@ int main(void)
     test_http_layer();
     test_readd_updates();
     test_callback_removes_resource();
+    test_target_methods();
 
     CHECK(destroy_nmos_node_server(&g_server), "destroy");
     if (g_fail) {

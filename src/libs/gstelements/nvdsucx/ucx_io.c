@@ -560,12 +560,11 @@ gboolean nvds_ucx_io_wait_connected(NvDsUcxIO *io, gint timeout_ms, GError **err
     if (g_atomic_int_get(&io->connected))
         return TRUE;
 #ifdef MAINSTREAM_HAVE_UCX
-    if (io->use_ucx && io->is_server)
-        return ucx_accept(io, err);
+    if (io->use_ucx)
+        return io->is_server && ucx_accept(io, err);
 #endif
-    if (!io->use_ucx && io->is_server)
-        return tcp_accept(io, err);
-    return g_atomic_int_get(&io->connected);
+    /* A TCP client is connected from creation on, so only a server waits here. */
+    return io->is_server && tcp_accept(io, err);
 }
 
 gboolean nvds_ucx_io_send(NvDsUcxIO *io, const void *buf, gsize n, GError **err)

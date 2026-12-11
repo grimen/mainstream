@@ -88,7 +88,8 @@ public:
     void set_uints(const std::string &key, std::vector<uint64_t> value)
     {
         Entry entry;
-        entry.type = nvdsinferserver::OptionType::oUint;
+        entry.type = nvdsinferserver::OptionType::oArray;
+        entry.elem = nvdsinferserver::OptionType::oUint;
         entry.uints = std::move(value);
         entries[key] = std::move(entry);
     }
@@ -96,7 +97,8 @@ public:
     void set_ptrs(const std::string &key, std::vector<void *> value)
     {
         Entry entry;
-        entry.type = nvdsinferserver::OptionType::oObject;
+        entry.type = nvdsinferserver::OptionType::oArray;
+        entry.elem = nvdsinferserver::OptionType::oObject;
         entry.ptrs = std::move(value);
         entries[key] = std::move(entry);
     }
@@ -133,8 +135,6 @@ protected:
             return NVDSINFER_CUSTOM_LIB_FAILED;
         if (type == nvdsinferserver::OptionType::oInt)
             ptr = const_cast<int64_t *>(&found->second.i);
-        else if (type == nvdsinferserver::OptionType::oUint)
-            ptr = const_cast<uint64_t *>(&found->second.u);
         else if (type == nvdsinferserver::OptionType::oObject)
             ptr = const_cast<void **>(&found->second.obj);
         else
@@ -145,9 +145,9 @@ protected:
     NvDsInferStatus getArraySize(const std::string &key, uint32_t &size) const override
     {
         auto found = entries.find(key);
-        if (found == entries.end())
+        if (found == entries.end() || found->second.type != nvdsinferserver::OptionType::oArray)
             return NVDSINFER_CUSTOM_LIB_FAILED;
-        if (!found->second.uints.empty() || found->second.type == nvdsinferserver::OptionType::oUint)
+        if (found->second.elem == nvdsinferserver::OptionType::oUint)
             size = static_cast<uint32_t>(found->second.uints.size());
         else
             size = static_cast<uint32_t>(found->second.ptrs.size());
@@ -158,7 +158,11 @@ protected:
                                    void **ptr_base, uint32_t size) const override
     {
         auto found = entries.find(name);
-        if (found == entries.end() || !ptr_base)
+        if (found == entries.end() || found->second.type != nvdsinferserver::OptionType::oArray ||
+            !ptr_base)
+            return NVDSINFER_CUSTOM_LIB_FAILED;
+        /* The element type must match, as in the reference BufOptions. */
+        if (type != found->second.elem)
             return NVDSINFER_CUSTOM_LIB_FAILED;
         if (type == nvdsinferserver::OptionType::oUint) {
             if (found->second.uints.size() < size)
@@ -167,21 +171,20 @@ protected:
                 ptr_base[i] = const_cast<uint64_t *>(&found->second.uints[i]);
             return NVDSINFER_SUCCESS;
         }
-        if (type == nvdsinferserver::OptionType::oObject) {
-            if (found->second.ptrs.size() < size)
-                return NVDSINFER_CUSTOM_LIB_FAILED;
-            for (uint32_t i = 0; i < size; i++)
-                ptr_base[i] = const_cast<void **>(&found->second.ptrs[i]);
-            return NVDSINFER_SUCCESS;
-        }
-        return NVDSINFER_CUSTOM_LIB_FAILED;
+        if (found->second.ptrs.size() < size)
+            return NVDSINFER_CUSTOM_LIB_FAILED;
+        for (uint32_t i = 0; i < size; i++)
+            ptr_base[i] = const_cast<void **>(&found->second.ptrs[i]);
+        return NVDSINFER_SUCCESS;
     }
 
 private:
+    /* An array option has type oArray (infer_options.h BufOptions); elem is
+     * the type of its entries. A scalar query on an array fails. */
     struct Entry {
         nvdsinferserver::OptionType type = nvdsinferserver::OptionType::oNone;
+        nvdsinferserver::OptionType elem = nvdsinferserver::OptionType::oNone;
         int64_t i = 0;
-        uint64_t u = 0;
         void *obj = nullptr;
         std::vector<uint64_t> uints;
         std::vector<void *> ptrs;
@@ -219,16 +222,23 @@ public:
     {
         return index < bufs.size() ? bufs[index].get() : nullptr;
     }
-    const nvdsinferserver::IOptions *getOptions() const override { return nullptr; }
+    const nvdsinferserver::IOptions *getOptions() const override
+    {
+        return opts.get();
+    }
     nvdsinferserver::SharedIBatchBuffer getSafeBuf(uint32_t index) const override
     {
         return index < bufs.size() ? bufs[index] : nvdsinferserver::SharedIBatchBuffer();
     }
     void appendIBatchBuf(nvdsinferserver::SharedIBatchBuffer buf) override { bufs.push_back(std::move(buf)); }
-    void setIOptions(nvdsinferserver::SharedIOptions) override {}
+    void setIOptions(nvdsinferserver::SharedIOptions o) override
+    {
+        opts = std::move(o);
+    }
 
 private:
     std::vector<nvdsinferserver::SharedIBatchBuffer> bufs;
+    nvdsinferserver::SharedIOptions opts;
 };
 
 nvdsinferserver::InferBufferDescription describe(const char *name, const int *dims, unsigned n_dims,
@@ -423,20 +433,9 @@ bool run_frame(nvdsinferserver::IInferCustomProcessor *proc, GstBuffer *buf, NvD
     return true;
 }
 
-}  // namespace
-
-gboolean nvinferserver_yolo_handles(const NvInferServerCfg *cfg)
+gboolean transform(const NvInferServerCfg *cfg, const gchar *config_path, GstBuffer *buf,
+                   NvDsBatchMeta *batch, gint frame_w, gint frame_h)
 {
-    if (!cfg || !cfg->triton_model[0])
-        return FALSE;
-    return g_strcmp0(cfg->triton_model, "yolov3-10_onnx") == 0;
-}
-
-gboolean nvinferserver_yolo_transform(const NvInferServerCfg *cfg, const gchar *config_path,
-                                      GstBuffer *buf, NvDsBatchMeta *batch, gint frame_w, gint frame_h)
-{
-    if (!cfg || !config_path || !config_path[0] || !buf || !batch)
-        return FALSE;
     gchar *dir = g_path_get_dirname(config_path);
     gchar *model = g_build_filename(dir, "triton_model_repo", "yolov3-10_onnx", "1", "yolov3-10.onnx", NULL);
     gchar *so = g_build_filename(dir, "nvdsinferserver_custom_impl_yolo", "libnvdstriton_custom_impl_yolo.so",
@@ -478,4 +477,30 @@ gboolean nvinferserver_yolo_transform(const NvInferServerCfg *cfg, const gchar *
         }
     }
     return ok;
+}
+
+}  // namespace
+
+gboolean nvinferserver_yolo_handles(const NvInferServerCfg *cfg)
+{
+    if (!cfg || !cfg->triton_model[0])
+        return FALSE;
+    return g_strcmp0(cfg->triton_model, "yolov3-10_onnx") == 0;
+}
+
+gboolean nvinferserver_yolo_transform(const NvInferServerCfg *cfg, const gchar *config_path,
+                                      GstBuffer *buf, NvDsBatchMeta *batch, gint frame_w,
+                                      gint frame_h)
+{
+    if (!cfg || !config_path || !config_path[0] || !buf || !batch)
+        return FALSE;
+    /* The caller is C: an exception from the custom processor or an allocation
+     * fails this batch instead of unwinding into the element. */
+    try {
+        return transform(cfg, config_path, buf, batch, frame_w, frame_h);
+    }
+    catch (...) {
+        g_printerr("TRITON_YOLO batch failed: exception\n");
+        return FALSE;
+    }
 }

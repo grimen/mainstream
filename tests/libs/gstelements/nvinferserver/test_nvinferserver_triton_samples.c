@@ -43,6 +43,15 @@
 #endif
 
 static int g_fail;
+
+/* includes/nvdsmeta.h does not promise an object meta (-Wl,--wrap). */
+static int g_no_obj_meta;
+NvDsObjectMeta *__real_nvds_acquire_obj_meta_from_pool(NvDsBatchMeta *b);
+NvDsObjectMeta *__wrap_nvds_acquire_obj_meta_from_pool(NvDsBatchMeta *b);
+NvDsObjectMeta *__wrap_nvds_acquire_obj_meta_from_pool(NvDsBatchMeta *b)
+{
+    return g_no_obj_meta ? NULL : __real_nvds_acquire_obj_meta_from_pool(b);
+}
 #define CHECK(cond, msg)                                                                           \
     do {                                                                                           \
         if (!(cond)) {                                                                             \
@@ -364,6 +373,20 @@ static void test_primary_detector(void)
         CHECK(near(obj->rect_params.width, 960.f) && near(obj->rect_params.height, 540.f),
               "box size is w,h in frame pixels");
     }
+    nvds_destroy_batch_meta(batch);
+
+    /* An empty object pool drops the detections; the next batch has them. */
+    batch = batch_with_frames(1, 1920, 1080);
+    g_no_obj_meta = 1;
+    CHECK(nvinferserver_ensemble_transform(&cfg, cfg_path, buf, batch, 0, 0),
+          "primary with an empty object pool");
+    g_no_obj_meta = 0;
+    CHECK(obj_count(frame_at(batch, 0)) == 0, "empty object pool attaches no detection");
+    nvds_destroy_batch_meta(batch);
+    batch = batch_with_frames(1, 1920, 1080);
+    CHECK(nvinferserver_ensemble_transform(&cfg, cfg_path, buf, batch, 0, 0) &&
+              obj_count(frame_at(batch, 0)) == 1,
+          "the next batch gets its detection");
     nvds_destroy_batch_meta(batch);
 
     /* Without pipeline size the caller's size, then the source size, scales. */

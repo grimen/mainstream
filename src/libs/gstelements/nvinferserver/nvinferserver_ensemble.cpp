@@ -130,7 +130,8 @@ bool open_session(Session *session, const char *path, int height, int width)
     }
     int64_t shape[4] = {1, 3, height, width};
     if (provider_program_get(session->ctx, shape, 4, 1, &session->prog) != NV_PROV_OK) {
-        g_printerr("TRITON_ENSEMBLE_COMPILE fail %s (%s)\n", path, provider_error_string(session->ctx));
+        g_printerr("TRITON_ENSEMBLE_COMPILE fail %s (%s)\n", path,
+                   provider_error_string(session->ctx));
         return false;
     }
     session->channels = 3;
@@ -244,6 +245,8 @@ float iou(const Box &a, const Box &b)
 void attach_box(NvDsFrameMeta *frame, NvDsBatchMeta *batch, guint unique_id, const Box &box)
 {
     NvDsObjectMeta *obj = nvds_acquire_obj_meta_from_pool(batch);
+    if (!obj)
+        return; /* includes/nvdsmeta.h does not promise an object meta */
     obj->unique_component_id = static_cast<gint>(unique_id);
     obj->class_id = box.class_id;
     obj->confidence = box.score;
@@ -352,14 +355,23 @@ class BatchBuf : public nvdsinferserver::IBatchBuffer {
     nvdsinferserver::InferBufferDescription desc{};
     std::vector<uint8_t> storage;
 
-    const nvdsinferserver::InferBufferDescription &getBufDesc() const override { return desc; }
+    const nvdsinferserver::InferBufferDescription &getBufDesc() const override
+    {
+        return desc;
+    }
     void *getBufPtr(uint32_t batchIdx) const override
     {
         (void)batchIdx;
         return const_cast<uint8_t *>(storage.data());
     }
-    uint32_t getBatchSize() const override { return 0; }
-    uint64_t getTotalBytes() const override { return storage.size(); }
+    uint32_t getBatchSize() const override
+    {
+        return 0;
+    }
+    uint64_t getTotalBytes() const override
+    {
+        return storage.size();
+    }
     size_t getBufOffset(uint32_t batchIdx) const override
     {
         (void)batchIdx;
@@ -387,27 +399,33 @@ class OptTable : public nvdsinferserver::IOptions {
                key == OPTION_NVDS_GST_BUFFER || key == OPTION_NVDS_BUF_SURFACE ||
                key == OPTION_NVDS_BUF_SURFACE_PARAMS_LIST || key == OPTION_NVDS_UNIQUE_ID;
     }
+    /* The four lists are arrays (oArray, as in infer_options.h BufOptions):
+     * stream ids hold oUint entries, the others oObject entries. */
     nvdsinferserver::OptionType getType(const std::string &name) const override
     {
-        if (name == OPTION_NVDS_SREAM_IDS)
-            return nvdsinferserver::OptionType::oUint;
+        if (name == OPTION_NVDS_SREAM_IDS || name == OPTION_NVDS_FRAME_META_LIST ||
+            name == OPTION_NVDS_OBJ_META_LIST || name == OPTION_NVDS_BUF_SURFACE_PARAMS_LIST)
+            return nvdsinferserver::OptionType::oArray;
         if (name == OPTION_NVDS_UNIQUE_ID)
             return nvdsinferserver::OptionType::oInt;
-        if (name == OPTION_NVDS_FRAME_META_LIST || name == OPTION_NVDS_OBJ_META_LIST ||
-            name == OPTION_NVDS_BUF_SURFACE_PARAMS_LIST)
-            return nvdsinferserver::OptionType::oObject;
         if (hasValue(name))
             return nvdsinferserver::OptionType::oObject;
         return nvdsinferserver::OptionType::oNone;
     }
-    uint32_t getCount() const override { return 8; }
+    uint32_t getCount() const override
+    {
+        return 8;
+    }
     std::string getKey(uint32_t idx) const override
     {
-        static const char *keys[] = {
-            OPTION_NVDS_SREAM_IDS,           OPTION_NVDS_FRAME_META_LIST,
-            OPTION_NVDS_OBJ_META_LIST,       OPTION_NVDS_BATCH_META,
-            OPTION_NVDS_GST_BUFFER,          OPTION_NVDS_BUF_SURFACE,
-            OPTION_NVDS_BUF_SURFACE_PARAMS_LIST, OPTION_NVDS_UNIQUE_ID};
+        static const char *keys[] = {OPTION_NVDS_SREAM_IDS,
+                                     OPTION_NVDS_FRAME_META_LIST,
+                                     OPTION_NVDS_OBJ_META_LIST,
+                                     OPTION_NVDS_BATCH_META,
+                                     OPTION_NVDS_GST_BUFFER,
+                                     OPTION_NVDS_BUF_SURFACE,
+                                     OPTION_NVDS_BUF_SURFACE_PARAMS_LIST,
+                                     OPTION_NVDS_UNIQUE_ID};
         return idx < 8 ? keys[idx] : "";
     }
 
@@ -424,7 +442,8 @@ class OptTable : public nvdsinferserver::IOptions {
             return NVDSINFER_SUCCESS;
         }
         if (name == OPTION_NVDS_BUF_SURFACE && type == nvdsinferserver::OptionType::oObject) {
-            ptr = const_cast<NvBufSurface **>(reinterpret_cast<NvBufSurface *const *>(&surface_ptr));
+            ptr =
+                const_cast<NvBufSurface **>(reinterpret_cast<NvBufSurface *const *>(&surface_ptr));
             return NVDSINFER_SUCCESS;
         }
         if (name == OPTION_NVDS_UNIQUE_ID && type == nvdsinferserver::OptionType::oInt) {
@@ -450,50 +469,67 @@ class OptTable : public nvdsinferserver::IOptions {
     NvDsInferStatus getRawPtrArray(const std::string &name, nvdsinferserver::OptionType type,
                                    void **ptrBase, uint32_t size) const override
     {
-        (void)type;
         if (!ptrBase)
             return NVDSINFER_CUSTOM_LIB_FAILED;
-        if (name == OPTION_NVDS_SREAM_IDS) {
-            if (size != stream_ids.size())
-                return NVDSINFER_CUSTOM_LIB_FAILED;
-            for (uint32_t i = 0; i < size; i++)
-                ptrBase[i] = const_cast<uint64_t *>(&stream_ids[i]);
-            return NVDSINFER_SUCCESS;
-        }
-        if (name == OPTION_NVDS_FRAME_META_LIST) {
-            for (uint32_t i = 0; i < size && i < frames.size(); i++)
-                ptrBase[i] = const_cast<NvDsFrameMeta **>(&frames[i]);
-            return NVDSINFER_SUCCESS;
-        }
-        if (name == OPTION_NVDS_OBJ_META_LIST) {
-            for (uint32_t i = 0; i < size && i < objects.size(); i++)
-                ptrBase[i] = const_cast<NvDsObjectMeta **>(&objects[i]);
-            return NVDSINFER_SUCCESS;
-        }
-        if (name == OPTION_NVDS_BUF_SURFACE_PARAMS_LIST) {
-            for (uint32_t i = 0; i < size && i < param_ptrs.size(); i++)
-                ptrBase[i] = const_cast<NvBufSurfaceParams **>(&param_ptrs[i]);
-            return NVDSINFER_SUCCESS;
-        }
+        /* The element type must match, as in the reference BufOptions. */
+        if (name == OPTION_NVDS_SREAM_IDS)
+            return type == nvdsinferserver::OptionType::oUint ? fill(stream_ids, ptrBase, size)
+                                                              : NVDSINFER_CUSTOM_LIB_FAILED;
+        if (type != nvdsinferserver::OptionType::oObject)
+            return NVDSINFER_CUSTOM_LIB_FAILED;
+        if (name == OPTION_NVDS_FRAME_META_LIST)
+            return fill(frames, ptrBase, size);
+        if (name == OPTION_NVDS_OBJ_META_LIST)
+            return fill(objects, ptrBase, size);
+        if (name == OPTION_NVDS_BUF_SURFACE_PARAMS_LIST)
+            return fill(param_ptrs, ptrBase, size);
         return NVDSINFER_CUSTOM_LIB_FAILED;
+    }
+
+  private:
+    /* Point ptrBase[0..size) at the first size entries; asking for more
+     * entries than the array holds fails. */
+    template <typename T>
+    static NvDsInferStatus fill(const std::vector<T> &values, void **ptrBase, uint32_t size)
+    {
+        if (size > values.size())
+            return NVDSINFER_CUSTOM_LIB_FAILED;
+        for (uint32_t i = 0; i < size; i++)
+            ptrBase[i] = const_cast<T *>(&values[i]);
+        return NVDSINFER_SUCCESS;
     }
 };
 
 class OutArray : public nvdsinferserver::IBatchArray {
   public:
     std::vector<std::shared_ptr<nvdsinferserver::IBatchBuffer>> bufs;
-    uint32_t getSize() const override { return static_cast<uint32_t>(bufs.size()); }
+    uint32_t getSize() const override
+    {
+        return static_cast<uint32_t>(bufs.size());
+    }
     const nvdsinferserver::IBatchBuffer *getBuffer(uint32_t arrayIdx) const override
     {
-        return bufs[arrayIdx].get();
+        return arrayIdx < bufs.size() ? bufs[arrayIdx].get() : nullptr;
     }
-    const nvdsinferserver::IOptions *getOptions() const override { return nullptr; }
+    const nvdsinferserver::IOptions *getOptions() const override
+    {
+        return opts.get();
+    }
     nvdsinferserver::SharedIBatchBuffer getSafeBuf(uint32_t arrayIdx) const override
     {
-        return bufs[arrayIdx];
+        return arrayIdx < bufs.size() ? bufs[arrayIdx] : nvdsinferserver::SharedIBatchBuffer();
     }
-    void appendIBatchBuf(nvdsinferserver::SharedIBatchBuffer buf) override { bufs.push_back(buf); }
-    void setIOptions(nvdsinferserver::SharedIOptions) override {}
+    void appendIBatchBuf(nvdsinferserver::SharedIBatchBuffer buf) override
+    {
+        bufs.push_back(buf);
+    }
+    void setIOptions(nvdsinferserver::SharedIOptions o) override
+    {
+        opts = std::move(o);
+    }
+
+  private:
+    nvdsinferserver::SharedIOptions opts;
 };
 
 void fill_desc(nvdsinferserver::InferBufferDescription *desc, const char *name,
@@ -506,8 +542,8 @@ void fill_desc(nvdsinferserver::InferBufferDescription *desc, const char *name,
     desc->dims.d[0] = batch;
     desc->dims.d[1] = dim1;
     desc->dims.numElements = static_cast<unsigned>(batch * dim1);
-    desc->elementSize = type == nvdsinferserver::InferDataType::kInt32 ? sizeof(int32_t)
-                                                                       : sizeof(float);
+    desc->elementSize =
+        type == nvdsinferserver::InferDataType::kInt32 ? sizeof(int32_t) : sizeof(float);
     desc->name = name;
     desc->isInput = false;
 }
@@ -545,8 +581,8 @@ bool ensure_triton(const char *config_path)
         return false;
     }
     gchar *dir = config_path ? g_path_get_dirname(config_path) : g_strdup(".");
-    gchar *pbtxt = g_build_filename(dir, "triton_model_repo", "deepstream_triton_custom_cpp_backend",
-                                    "config.pbtxt", nullptr);
+    gchar *pbtxt = g_build_filename(
+        dir, "triton_model_repo", "deepstream_triton_custom_cpp_backend", "config.pbtxt", nullptr);
     g_free(dir);
     if (!pbtxt_matches(pbtxt)) {
         g_printerr("TRITON_ENSEMBLE backend config missing at %s\n", pbtxt ? pbtxt : "?");
@@ -566,9 +602,10 @@ bool ensure_triton(const char *config_path)
     g_triton.instance_initialize =
         reinterpret_cast<TRITONSERVER_Error *(*)(TRITONBACKEND_ModelInstance *)>(
             dlsym(g_triton.so, "TRITONBACKEND_ModelInstanceInitialize"));
-    g_triton.execute = reinterpret_cast<TRITONSERVER_Error *(*)(
-        TRITONBACKEND_ModelInstance *, TRITONBACKEND_Request **, uint32_t)>(
-        dlsym(g_triton.so, "TRITONBACKEND_ModelInstanceExecute"));
+    g_triton.execute =
+        reinterpret_cast<TRITONSERVER_Error *(*)(TRITONBACKEND_ModelInstance *,
+                                                 TRITONBACKEND_Request **, uint32_t)>(
+            dlsym(g_triton.so, "TRITONBACKEND_ModelInstanceExecute"));
     if (!g_triton.initialize || !g_triton.model_initialize || !g_triton.instance_initialize ||
         !g_triton.execute) {
         g_printerr("TRITON_ENSEMBLE backend is missing TRITONBACKEND entry points\n");
@@ -611,9 +648,9 @@ bool ensure_processor()
         g_printerr("TRITON_ENSEMBLE processor dlopen %s (%s)\n", so, dlerror());
         return false;
     }
-    auto *create = reinterpret_cast<nvdsinferserver::IInferCustomProcessor *(*)(const char *,
-                                                                               uint32_t)>(
-        dlsym(g_processor.so, "CreateInferServerCustomProcess"));
+    auto *create =
+        reinterpret_cast<nvdsinferserver::IInferCustomProcessor *(*)(const char *, uint32_t)>(
+            dlsym(g_processor.so, "CreateInferServerCustomProcess"));
     if (!create) {
         g_printerr("TRITON_ENSEMBLE processor is missing CreateInferServerCustomProcess\n");
         return false;
@@ -688,7 +725,8 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
         options.stream_ids.push_back(items[i].frame->source_id);
         options.frames.push_back(items[i].frame);
         options.objects.push_back(items[i].obj);
-        options.params[i].width = fw > 0 ? static_cast<uint32_t>(fw) : items[i].frame->pipeline_width;
+        options.params[i].width =
+            fw > 0 ? static_cast<uint32_t>(fw) : items[i].frame->pipeline_width;
         options.params[i].height =
             fh > 0 ? static_cast<uint32_t>(fh) : items[i].frame->pipeline_height;
         options.param_ptrs.push_back(&options.params[i]);
@@ -824,24 +862,9 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
     return true;
 }
 
-}  // namespace
-
-extern "C" {
-
-gboolean nvinferserver_ensemble_handles(const NvInferServerCfg *cfg)
+gboolean transform(const NvInferServerCfg *cfg, const gchar *config_path, GstBuffer *buf,
+                   NvDsBatchMeta *batch, gint frame_w, gint frame_h)
 {
-    if (!cfg || !cfg->triton_model[0])
-        return FALSE;
-    return g_strcmp0(cfg->triton_model, "Primary_Detector") == 0 ||
-           g_strcmp0(cfg->triton_model, "triton_custom_backend_ensemble") == 0;
-}
-
-gboolean nvinferserver_ensemble_transform(const NvInferServerCfg *cfg, const gchar *config_path,
-                                          GstBuffer *buf, NvDsBatchMeta *batch, gint frame_w,
-                                          gint frame_h)
-{
-    if (!cfg || !buf || !batch)
-        return FALSE;
     if (g_strcmp0(cfg->triton_model, "Primary_Detector") == 0) {
         for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
             auto *frame = static_cast<NvDsFrameMeta *>(fl->data);
@@ -867,6 +890,35 @@ gboolean nvinferserver_ensemble_transform(const NvInferServerCfg *cfg, const gch
     if (first && first->pipeline_height)
         fh = static_cast<int>(first->pipeline_height);
     return classify_batch(cfg, config_path, buf, batch, fw, fh) ? TRUE : FALSE;
+}
+
+}  // namespace
+
+extern "C" {
+
+gboolean nvinferserver_ensemble_handles(const NvInferServerCfg *cfg)
+{
+    if (!cfg || !cfg->triton_model[0])
+        return FALSE;
+    return g_strcmp0(cfg->triton_model, "Primary_Detector") == 0 ||
+           g_strcmp0(cfg->triton_model, "triton_custom_backend_ensemble") == 0;
+}
+
+gboolean nvinferserver_ensemble_transform(const NvInferServerCfg *cfg, const gchar *config_path,
+                                          GstBuffer *buf, NvDsBatchMeta *batch, gint frame_w,
+                                          gint frame_h)
+{
+    if (!cfg || !buf || !batch)
+        return FALSE;
+    /* The caller is C: an exception from the custom processor, the backend or
+     * an allocation fails this batch instead of unwinding into the element. */
+    try {
+        return transform(cfg, config_path, buf, batch, frame_w, frame_h);
+    }
+    catch (...) {
+        g_printerr("TRITON_ENSEMBLE batch failed: exception\n");
+        return FALSE;
+    }
 }
 
 }  // extern "C"

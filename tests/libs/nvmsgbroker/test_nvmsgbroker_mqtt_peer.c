@@ -56,6 +56,33 @@ static gchar *write_cfg(const char *name, const char *body)
 }
 
 #ifdef MAINSTREAM_HAVE_MOSQUITTO
+#include <mosquitto.h>
+
+/* --------------------------------------------- libmosquitto boundary (linked with --wrap) */
+/* A non-zero knob makes the call return that libmosquitto error; 0 passes it through. */
+static int g_fake_publish_rc;
+static int g_fake_subscribe_rc;
+
+int __real_mosquitto_publish(struct mosquitto *mosq, int *mid, const char *topic, int payloadlen,
+                             const void *payload, int qos, bool retain);
+int __wrap_mosquitto_publish(struct mosquitto *mosq, int *mid, const char *topic, int payloadlen,
+                             const void *payload, int qos, bool retain);
+int __wrap_mosquitto_publish(struct mosquitto *mosq, int *mid, const char *topic, int payloadlen,
+                             const void *payload, int qos, bool retain)
+{
+    if (g_fake_publish_rc)
+        return g_fake_publish_rc;
+    return __real_mosquitto_publish(mosq, mid, topic, payloadlen, payload, qos, retain);
+}
+
+int __real_mosquitto_subscribe(struct mosquitto *mosq, int *mid, const char *sub, int qos);
+int __wrap_mosquitto_subscribe(struct mosquitto *mosq, int *mid, const char *sub, int qos);
+int __wrap_mosquitto_subscribe(struct mosquitto *mosq, int *mid, const char *sub, int qos)
+{
+    if (g_fake_subscribe_rc)
+        return g_fake_subscribe_rc;
+    return __real_mosquitto_subscribe(mosq, mid, sub, qos);
+}
 /* ---------------------------------------------------------------- MQTT 3.1.1 test peer */
 
 typedef struct Pub {
@@ -919,6 +946,51 @@ static void test_args(void)
     g_free(conn);
     peer_stop(p);
 }
+
+/* libmosquitto reports the connection gone (MOSQ_ERR_NO_CONN / MOSQ_ERR_CONN_LOST) before
+ * the network loop noticed: the call fails and connect_cb gets SERVICE_DOWN once
+ * (nvds_msgapi.h). Any other library error only fails the call. */
+static void test_library_faults(void)
+{
+    Peer *p = peer_start();
+    gchar *conn = peer_conn(p);
+    g_nev = 0;
+    NvDsMsgApiHandle h = nvds_msgapi_connect(conn, on_connect, NULL);
+    CHECK(h != NULL, "faults: connect");
+    if (h) {
+        Got g;
+        memset(&g, 0, sizeof g);
+        char *topics[] = {(char *)"peer/f"};
+        g_fake_publish_rc = MOSQ_ERR_NOMEM;
+        CHECK(nvds_msgapi_send(h, (char *)"peer/f", k_payload, sizeof k_payload) == NVDS_MSGAPI_ERR,
+              "faults: publish refused by the library");
+        g_fake_publish_rc = 0;
+        g_fake_subscribe_rc = MOSQ_ERR_NOMEM;
+        CHECK(nvds_msgapi_subscribe(h, topics, 1, on_msg, &g) == NVDS_MSGAPI_ERR,
+              "faults: subscribe refused by the library");
+        CHECK(count_ev(h, NVDS_MSGAPI_EVT_SERVICE_DOWN) == 0,
+              "faults: a refused call is not SERVICE_DOWN");
+        g_fake_subscribe_rc = MOSQ_ERR_NO_CONN;
+        CHECK(nvds_msgapi_subscribe(h, topics, 1, on_msg, &g) == NVDS_MSGAPI_ERR,
+              "faults: subscribe without a connection");
+        CHECK(count_ev(h, NVDS_MSGAPI_EVT_SERVICE_DOWN) == 1, "faults: SERVICE_DOWN on subscribe");
+        g_fake_subscribe_rc = 0;
+        nvds_msgapi_disconnect(h);
+    }
+    g_nev = 0;
+    h = nvds_msgapi_connect(conn, on_connect, NULL);
+    CHECK(h != NULL, "faults: second connect");
+    if (h) {
+        g_fake_publish_rc = MOSQ_ERR_CONN_LOST;
+        CHECK(nvds_msgapi_send(h, (char *)"peer/f", k_payload, sizeof k_payload) == NVDS_MSGAPI_ERR,
+              "faults: publish on a lost connection");
+        CHECK(count_ev(h, NVDS_MSGAPI_EVT_SERVICE_DOWN) == 1, "faults: SERVICE_DOWN on publish");
+        g_fake_publish_rc = 0;
+        nvds_msgapi_disconnect(h);
+    }
+    g_free(conn);
+    peer_stop(p);
+}
 #endif /* MAINSTREAM_HAVE_MOSQUITTO */
 
 int main(void)
@@ -942,6 +1014,7 @@ int main(void)
     test_tls_no_plaintext();
     test_pending_at_disconnect();
     test_args();
+    test_library_faults();
 #else
     (void)write_cfg;
     printf("SKIP mqtt peer transport (libmosquitto not in this build)\n");

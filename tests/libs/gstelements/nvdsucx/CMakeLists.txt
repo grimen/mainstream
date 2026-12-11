@@ -49,12 +49,32 @@ set_tests_properties(nvdsucx_errors PROPERTIES TIMEOUT 120)
 add_executable(test_nvdsucx_io test_nvdsucx_io.c)
 target_link_libraries(test_nvdsucx_io PRIVATE gstelements_nvdsucx)
 target_compile_options(test_nvdsucx_io PRIVATE -Wall -Wextra -Werror)
+target_link_options(test_nvdsucx_io PRIVATE -Wl,--wrap=g_socket_new,--wrap=g_socket_listen)
 add_test(NAME nvdsucx_io COMMAND test_nvdsucx_io)
 set_tests_properties(nvdsucx_io PROPERTIES TIMEOUT 60)
 
 # Loads the module itself, so it must not link the static element library.
 add_executable(test_nvdsucx_plugin test_nvdsucx_plugin.c)
-target_link_libraries(test_nvdsucx_plugin PRIVATE PkgConfig::GST)
+target_link_libraries(test_nvdsucx_plugin PRIVATE PkgConfig::GST ${CMAKE_DL_LIBS})
 target_compile_options(test_nvdsucx_plugin PRIVATE -Wall -Wextra -Werror)
 add_dependencies(test_nvdsucx_plugin gstnvdsucx)
 add_test(NAME nvdsucx_plugin COMMAND test_nvdsucx_plugin $<TARGET_FILE:gstnvdsucx>)
+add_test(NAME nvdsucx_plugin_static COMMAND test_nvdsucx_plugin $<TARGET_FILE:gstnvdsucx> static)
+set_tests_properties(nvdsucx_plugin_static PROPERTIES ENVIRONMENT "GST_PLUGIN_PATH=;GST_PLUGIN_SYSTEM_PATH=")
+
+# Damaged streams replayed to a server source (record + truncate/change every byte).
+add_executable(test_nvdsucx_wire test_nvdsucx_wire.c)
+target_link_libraries(test_nvdsucx_wire PRIVATE gstelements_nvdsucx nvbufsurface PkgConfig::GST_APP)
+target_compile_options(test_nvdsucx_wire PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvdsucx_wire COMMAND test_nvdsucx_wire)
+set_tests_properties(nvdsucx_wire PROPERTIES TIMEOUT 300)
+
+# Registration, property and sender failures; gst_element_register is wrapped.
+add_executable(test_nvdsucx_faults test_nvdsucx_faults.c)
+target_link_libraries(test_nvdsucx_faults PRIVATE gstelements_nvdsucx nvbufsurface PkgConfig::GST_APP)
+target_compile_options(test_nvdsucx_faults PRIVATE -Wall -Wextra -Werror)
+target_link_options(test_nvdsucx_faults PRIVATE -Wl,--wrap=gst_element_register
+                    -Wl,--wrap=gst_buffer_new_allocate,--wrap=gst_buffer_map
+                    -Wl,--wrap=gst_mini_object_copy,--wrap=gst_buffer_add_video_sei_meta)
+add_test(NAME nvdsucx_faults COMMAND test_nvdsucx_faults)
+set_tests_properties(nvdsucx_faults PROPERTIES TIMEOUT 120)

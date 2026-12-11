@@ -4,7 +4,10 @@
  * The built gst-plugins/gstnvinferserver.so is a GStreamer plugin named
  * nvinferserver that registers the nvinferserver element (DS 9.1 plugin
  * and element name). Only GStreamer is linked here, not the element code.
+ * With "static", an application that links the plugin registers it through
+ * GST_PLUGIN_DEFINE's gst_plugin_nvinferserver_register().
  */
+#include <dlfcn.h>
 #include <gst/gst.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,6 +19,30 @@ int main(int argc, char **argv)
     GstElement *e;
     int fail = 0;
     gst_init(&argc, &argv);
+    if (argc > 1 && strcmp(argv[1], "static") == 0) {
+        void *dl = dlopen(NVINFERSERVER_PLUGIN, RTLD_NOW | RTLD_LOCAL);
+        void (*reg)(void) =
+            dl ? (void (*)(void))dlsym(dl, "gst_plugin_nvinferserver_register") : NULL;
+        GstElementFactory *f;
+        if (!reg) {
+            fprintf(stderr, "FAIL gst_plugin_nvinferserver_register not exported\n");
+            return 1;
+        }
+        reg();
+        plugin = gst_registry_find_plugin(gst_registry_get(), "nvinferserver");
+        f = gst_element_factory_find("nvinferserver");
+        if (!plugin || gst_plugin_get_filename(plugin) != NULL || !f) {
+            fprintf(stderr, "FAIL static registration\n");
+            fail++;
+        }
+        if (plugin)
+            gst_object_unref(plugin);
+        if (f)
+            gst_object_unref(f);
+        if (!fail)
+            printf("nvinferserver_plugin static: ok\n");
+        return fail ? 1 : 0;
+    }
     plugin = gst_plugin_load_file(NVINFERSERVER_PLUGIN, &err);
     if (!plugin) {
         fprintf(stderr, "FAIL load %s: %s\n", NVINFERSERVER_PLUGIN, err ? err->message : "?");

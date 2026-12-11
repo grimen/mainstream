@@ -57,8 +57,6 @@ static const char *k_keys[] = {
 static char *norm_key(const char *k, char *buf, size_t n)
 {
     size_t i = 0;
-    if (!k)
-        return NULL;
     for (; k[0] && i + 1 < n; k++) {
         if (*k == '-')
             buf[i++] = '_';
@@ -69,23 +67,9 @@ static char *norm_key(const char *k, char *buf, size_t n)
     return buf;
 }
 
-static int key_known(const char *k)
-{
-    char nk[64];
-    if (!norm_key(k, nk, sizeof nk))
-        return 0;
-    for (size_t i = 0; i < G_N_ELEMENTS(k_keys); i++) {
-        if (strcmp(nk, k_keys[i]) == 0)
-            return 1;
-    }
-    return 0;
-}
-
 static gchar *strip_quotes(gchar *s)
 {
     size_t n;
-    if (!s)
-        return s;
     g_strstrip(s);
     n = strlen(s);
     if (n >= 2 && ((s[0] == '"' && s[n - 1] == '"') || (s[0] == '\'' && s[n - 1] == '\''))) {
@@ -113,8 +97,6 @@ static int parse_uint(const char *s, guint *out)
 {
     char *end = NULL;
     unsigned long v;
-    if (!s || !out)
-        return 0;
     v = strtoul(s, &end, 10);
     if (!end || end == s)
         return 0;
@@ -126,8 +108,6 @@ static int parse_int(const char *s, gint *out)
 {
     char *end = NULL;
     long v;
-    if (!s || !out)
-        return 0;
     v = strtol(s, &end, 10);
     if (!end || end == s)
         return 0;
@@ -137,8 +117,6 @@ static int parse_int(const char *s, gint *out)
 
 static int parse_bool(const char *s, gboolean *out)
 {
-    if (!s || !out)
-        return 0;
     if (!g_ascii_strcasecmp(s, "true") || strcmp(s, "1") == 0) {
         *out = TRUE;
         return 1;
@@ -153,8 +131,6 @@ static int parse_bool(const char *s, gboolean *out)
 static guint parse_process_mode(const char *s)
 {
     char nk[64];
-    if (!s)
-        return 0;
     if (g_ascii_isdigit((guchar)s[0])) {
         guint v = 0;
         parse_uint(s, &v);
@@ -192,8 +168,6 @@ static void parse_int_list(const char *s, gint *out, guint *n, guint cap)
 {
     gchar **parts;
     *n = 0;
-    if (!s)
-        return;
     parts = g_strsplit_set(s, ";,:[] \t", -1);
     for (gchar **p = parts; *p && *n < cap; p++) {
         gint v;
@@ -208,14 +182,8 @@ static void parse_int_list(const char *s, gint *out, guint *n, guint cap)
 static void apply_key(NvInferServerCfg *cfg, const char *dir, const char *key, const char *val)
 {
     char nk[64];
-    if (!key_known(key)) {
-        if (key && key[0])
-            g_warning("nvinferserver: unknown config key '%s'", key);
-        return;
-    }
+    /* Both callers pass a k_keys entry and a value string. */
     norm_key(key, nk, sizeof nk);
-    if (!val)
-        val = "";
     if (strcmp(nk, "unique_id") == 0)
         parse_uint(val, &cfg->unique_id);
     else if (strcmp(nk, "gpu_ids") == 0 || strcmp(nk, "gpu_id") == 0) {

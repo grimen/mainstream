@@ -458,6 +458,63 @@ static void test_ep_log_and_providers(void)
           "NULL session accessors");
 }
 
+/* What the runtime reports is kept, bounded: every available provider in
+ * order (cut at the 511-byte field), MIGraphX log lines up to the 8 KiB log,
+ * a session with no or many inputs, and output ranks above the 8 dims the
+ * caller's shape array holds. */
+static void test_runtime_reports(void)
+{
+    static const float a[6] = {1, 2, 3, 4, 5, 6};
+    static const int64_t shape[2] = {1, 6};
+    NvInferServerOrt *s = NULL;
+    float *out = NULL;
+    int64_t oshape[8];
+    int32_t olen = 0;
+    size_t n = 0;
+    char *many;
+
+    use_fake("ok");
+    setenv("MAINSTREAM_ORT_FAKE_PROVIDERS", "MIGraphXExecutionProvider,CPUExecutionProvider", 1);
+    setenv("MAINSTREAM_ORT_FAKE_INPUTS", "0", 1);
+    setenv("MAINSTREAM_ORT_FAKE_LOG", "null", 1);
+    CHECK(open_with(NULL, NULL, 0, &s) == NVINFERSERVER_ORT_EP_OK, "session without inputs");
+    CHECK(s && strcmp(nvinferserver_ort_ep_providers(s),
+                      "MIGraphXExecutionProvider CPUExecutionProvider") == 0,
+          "providers are space-separated in runtime order");
+    CHECK(s && strstr(nvinferserver_ort_ep_log(s), "[MIGraphX EP] appended") != NULL,
+          "a NULL runtime log message is ignored");
+    nvinferserver_ort_close(s);
+    s = NULL;
+
+    many = g_strnfill(300, 'P');
+    {
+        gchar *list = g_strdup_printf("%s,%s,Tail", many, many);
+        setenv("MAINSTREAM_ORT_FAKE_PROVIDERS", list, 1);
+        g_free(list);
+    }
+    setenv("MAINSTREAM_ORT_FAKE_INPUTS", "6", 1);
+    setenv("MAINSTREAM_ORT_FAKE_LOG", "long", 1);
+    setenv("MAINSTREAM_ORT_FAKE_OUT_NDIM", "9", 1);
+    CHECK(open_with(NULL, NULL, 0, &s) == NVINFERSERVER_ORT_EP_OK, "session with six inputs");
+    CHECK(s && strcmp(nvinferserver_ort_ep_providers(s), many) == 0,
+          "a provider that does not fit ends the list");
+    CHECK(s && strlen(nvinferserver_ort_ep_log(s)) < 8192 &&
+              strstr(nvinferserver_ort_ep_log(s), "after the log is full") == NULL,
+          "the EP log stays bounded");
+    if (s) {
+        CHECK(nvinferserver_ort_run(s, a, shape, 2, "A", &out, oshape, &olen, &n) && out,
+              "Run with a rank-9 output");
+        CHECK(olen == 8, "output rank is cut to the 8 dims the caller holds");
+        g_free(out);
+    }
+    nvinferserver_ort_close(s);
+    g_free(many);
+    unsetenv("MAINSTREAM_ORT_FAKE_PROVIDERS");
+    unsetenv("MAINSTREAM_ORT_FAKE_INPUTS");
+    unsetenv("MAINSTREAM_ORT_FAKE_LOG");
+    unsetenv("MAINSTREAM_ORT_FAKE_OUT_NDIM");
+}
+
 static void test_run(void)
 {
     static const float a[6] = {1, 2, 3, 4, 5, 6};
@@ -575,7 +632,8 @@ static void test_legacy_open(void)
     s = nvinferserver_ort_open(k_missing);
     CHECK(s != NULL && nvinferserver_ort_ep_device_id(s) == 3, "MAINSTREAM_ORT_DEVICE");
     nvinferserver_ort_close(s);
-    use_fake("fail");
+    use_fake("fail"); /* resets the provider choice */
+    setenv("MAINSTREAM_INFER_PROVIDER", "ort-migraphx", 1);
     CHECK(nvinferserver_ort_open(k_missing) == NULL, "legacy open never returns a failed EP");
     unsetenv("MAINSTREAM_ORT_DEVICE");
     unsetenv("MAINSTREAM_INFER_PROVIDER");
@@ -664,6 +722,7 @@ int main(int argc, char **argv)
     test_session_setup_failures();
     test_ep_log_and_providers();
     test_run();
+    test_runtime_reports();
     test_legacy_open();
     test_engine_ort_infer();
     if (g_fail) {

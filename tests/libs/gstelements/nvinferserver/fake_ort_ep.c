@@ -6,6 +6,11 @@
  * MAINSTREAM_ORT_FAKE_DROP=<slot>[,<slot>...] leaves those C API slots NULL.
  * MAINSTREAM_ORT_FAKE_FAIL=<slot>[,<slot>...] makes those calls return a status.
  * MAINSTREAM_ORT_FAKE_API=none|nobase|noversion breaks GetApi / the base.
+ * MAINSTREAM_ORT_FAKE_PROVIDERS=<a>,<b>,... replaces the provider list.
+ * MAINSTREAM_ORT_FAKE_INPUTS=<n> is the session input count (default 2).
+ * MAINSTREAM_ORT_FAKE_OUT_NDIM=<n> reports outputs with n dimensions (1-padded).
+ * MAINSTREAM_ORT_FAKE_LOG=null|long adds a NULL or a 16 KiB MIGraphX log line.
+ * Built with FAKE_ORT_LEGACY it also exports the pre-V2 MIGraphX append symbol.
  * The session "model" is Add: the output is the element-wise sum of the
  * inputs, shaped like the first input. Trace lines go to
  * MAINSTREAM_ORT_FAKE_TRACE.
@@ -59,7 +64,7 @@ static int g_env_obj;
 static int g_opts_obj;
 static int g_sess_obj;
 static char g_prov_storage[] = "FakeEP";
-static char *g_prov_list[1];
+static char *g_prov_list[8];
 
 static const char *fake_mode(void)
 {
@@ -150,11 +155,23 @@ static void *fake_append_mx(void *opts, const MsOrtMxOpts *mx)
 {
     char line[64];
     int id = mx ? mx->device_id : -1;
+    const char *log = getenv("MAINSTREAM_ORT_FAKE_LOG");
     (void)opts;
     snprintf(line, sizeof line, "append device_id=%d", id);
     fake_trace(line);
     fake_log("[MIGraphX EP] appended");
     fake_log("graph optimizer: unrelated line");
+    if (log && strcmp(log, "null") == 0)
+        fake_log(NULL);
+    if (log && strcmp(log, "long") == 0) {
+        char *big = malloc(16384);
+        memset(big, 'x', 16383);
+        memcpy(big, "[MIGraphX EP] ", 14);
+        big[16383] = 0;
+        fake_log(big);
+        fake_log("[MIGraphX EP] after the log is full");
+        free(big);
+    }
     if (strcmp(fake_mode(), "fail") == 0)
         return (void *)(intptr_t)1;
     return NULL;
@@ -194,7 +211,8 @@ static void *fake_input_count(const void *sess, size_t *n)
     (void)sess;
     if (fail_status(MS_ORT_SessionGetInputCount))
         return fail_status(MS_ORT_SessionGetInputCount);
-    *n = 2;
+    *n = getenv("MAINSTREAM_ORT_FAKE_INPUTS") ? (size_t)atoi(getenv("MAINSTREAM_ORT_FAKE_INPUTS"))
+                                              : 2;
     return NULL;
 }
 
@@ -324,13 +342,16 @@ static void *fake_shape_info(const void *v, void **out)
 
 static void *fake_dim_count(const void *info, size_t *n)
 {
-    *n = ((const FakeInfo *)info)->nd;
+    const char *nd = getenv("MAINSTREAM_ORT_FAKE_OUT_NDIM");
+    *n = nd ? (size_t)atoi(nd) : ((const FakeInfo *)info)->nd;
     return NULL;
 }
 
 static void *fake_dims(const void *info, int64_t *dims, size_t n)
 {
-    memcpy(dims, ((const FakeInfo *)info)->shape, n * sizeof dims[0]);
+    const FakeInfo *fi = info;
+    for (size_t i = 0; i < n; i++)
+        dims[i] = i < fi->nd && i < 8 ? fi->shape[i] : 1;
     return NULL;
 }
 
@@ -343,11 +364,21 @@ static void *fake_providers(char ***out, int *n)
 {
     if (fail_status(MS_ORT_GetAvailableProviders))
         return fail_status(MS_ORT_GetAvailableProviders);
+    const char *env = getenv("MAINSTREAM_ORT_FAKE_PROVIDERS");
+    int count = 1;
     g_prov_list[0] = g_prov_storage;
+    if (env) {
+        static char buf[1024];
+        char *save = NULL;
+        snprintf(buf, sizeof buf, "%s", env);
+        count = 0;
+        for (char *t = strtok_r(buf, ",", &save); t && count < 8; t = strtok_r(NULL, ",", &save))
+            g_prov_list[count++] = t;
+    }
     if (out)
         *out = g_prov_list;
     if (n)
-        *n = 1;
+        *n = count;
     return NULL;
 }
 
@@ -421,3 +452,16 @@ FakeApiBase *OrtGetApiBase(void)
         return &g_no_version;
     return &g_base;
 }
+
+#ifdef FAKE_ORT_LEGACY
+/* The pre-V2 entry point some ONNX Runtime builds export instead of the API slot. */
+void *OrtSessionOptionsAppendExecutionProvider_MIGraphX(void *opts, int device_id);
+void *OrtSessionOptionsAppendExecutionProvider_MIGraphX(void *opts, int device_id)
+{
+    char line[64];
+    (void)opts;
+    snprintf(line, sizeof line, "legacy append device_id=%d", device_id);
+    fake_trace(line);
+    return strcmp(fake_mode(), "fail") == 0 ? (void *)&g_status_obj : NULL;
+}
+#endif

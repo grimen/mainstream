@@ -32,9 +32,7 @@ static gboolean probe(const char *url)
 {
     CURL *c;
     long code = 0;
-    CURLcode rc;
-    if (!url || !url[0])
-        return FALSE;
+    CURLcode rc; /* url is the "http://..." fill_ready_url built */
     c = curl_easy_init();
     if (!c)
         return FALSE;

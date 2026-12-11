@@ -66,8 +66,7 @@ static void set_err(const char *fmt, ...)
 static int load_fn(int idx, void *dst)
 {
     void *fn = NULL;
-    if (!g_api || !dst || idx < 0 || idx >= MS_ORT_API_SLOTS)
-        return -1;
+    /* Every caller runs after ensure_ort bound g_api and passes an MS_ORT_* slot. */
     memcpy(&fn, (const char *)g_api + (size_t)idx * sizeof fn, sizeof fn);
     if (!fn)
         return -1;
@@ -117,7 +116,8 @@ static void note_log(const char *msg)
     size_t room;
     if (!msg)
         return;
-    if (!strstr(msg, "MIGraphX") && !strstr(msg, "migraphx") && !strstr(msg, "disable_cpu_ep_fallback"))
+    if (!strstr(msg, "MIGraphX") && !strstr(msg, "migraphx") &&
+        !strstr(msg, "disable_cpu_ep_fallback"))
         return;
     init_log_mu();
     g_mutex_lock(&g_log_mu);
@@ -275,10 +275,11 @@ static void fill_providers(NvInferServerOrt *s)
     s->providers[0] = 0;
     for (i = 0; i < n && provs && provs[i]; i++) {
         size_t len = strlen(provs[i]);
-        if (used && used + 1 < sizeof s->providers)
-            s->providers[used++] = ' ';
-        if (used + len >= sizeof s->providers)
+        size_t sep = used ? 1 : 0;
+        if (used + sep + len >= sizeof s->providers)
             break;
+        if (sep)
+            s->providers[used++] = ' ';
         memcpy(s->providers + used, provs[i], len);
         used += len;
         s->providers[used] = 0;
@@ -412,7 +413,8 @@ NvInferServerOrtEpResult nvinferserver_ort_open_ep(const NvInferServerOrtEpOpts 
     else {
         void *sym = dlsym(g_lib, "OrtSessionOptionsAppendExecutionProvider_MIGraphX");
         if (!sym) {
-            set_err("ORT MIGraphX EP symbol missing (SessionOptionsAppendExecutionProvider_MIGraphX)");
+            set_err(
+                "ORT MIGraphX EP symbol missing (SessionOptionsAppendExecutionProvider_MIGraphX)");
             g_cpu_sessions += 0;
             return fail_ep(s, out, fallback, NVINFERSERVER_ORT_EP_MISSING);
         }
@@ -632,12 +634,7 @@ static gboolean run_named(NvInferServerOrt *s, const char *const *names, const f
             release_status(st);
         }
     }
-    dst = g_malloc(n * sizeof(float));
-    if (!dst) {
-        if (rel_val)
-            rel_val(output);
-        return FALSE;
-    }
+    dst = g_malloc(n * sizeof(float)); /* n >= 1: a product of factors >= 1 */
     memcpy(dst, src, n * sizeof(float));
     if (rel_val)
         rel_val(output);

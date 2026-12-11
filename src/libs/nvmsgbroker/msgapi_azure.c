@@ -33,8 +33,6 @@ static int set_field(char *dst, const char *src)
 /* Strict decimal integer in [lo, hi], surrounding whitespace allowed. */
 static int parse_int(const char *s, gint64 lo, gint64 hi, int *out)
 {
-    if (!s)
-        return -1;
     gchar *t = g_strstrip(g_strdup(s));
     gint64 v = 0;
     gboolean ok = t[0] && g_ascii_string_to_signed(t, 10, lo, hi, &v, NULL);
@@ -257,12 +255,8 @@ static guchar *b64_decode_strict(const char *s, gsize *n)
             continue;
         return NULL;
     }
-    guchar *out = g_base64_decode(s, n);
-    if (!out || *n == 0) {
-        g_free(out);
-        return NULL;
-    }
-    return out;
+    /* At least one quantum with at most two '=': one byte or more. */
+    return g_base64_decode(s, n);
 }
 
 char *msgapi_azure_sas_token(const char *resource_uri, const char *key_b64, const char *key_name,
@@ -522,11 +516,9 @@ static int az_write(AzureConn *a, GByteArray *pkt)
 /* Read what is available, waiting up to wait_ms for the socket. 1 data, 0 none, -1 lost. */
 static int az_fill(AzureConn *a, int wait_ms)
 {
-    if (!a->conn)
-        return -1;
     GInputStream *is = g_io_stream_get_input_stream(G_IO_STREAM(a->conn));
     GSocket *sock = g_socket_connection_get_socket(a->conn);
-    for (int attempt = 0; attempt < 2; attempt++) {
+    for (int attempt = 0;; attempt++) {
         guint8 buf[4096];
         GError *err = NULL;
         gssize n = g_pollable_input_stream_read_nonblocking(G_POLLABLE_INPUT_STREAM(is), buf,
@@ -546,7 +538,6 @@ static int az_fill(AzureConn *a, int wait_ms)
         if (!g_socket_condition_timed_wait(sock, G_IO_IN, (gint64)wait_ms * 1000, NULL, NULL))
             return 0;
     }
-    return 0;
 }
 
 /* Handle every complete packet in rx. *acked set when want_pid is PUBACKed. */

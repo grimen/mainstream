@@ -124,6 +124,42 @@ static int engine_graph(const char *model, const ProviderTensor *in, int32_t n_i
     return -1;
 }
 
+/* ---- Meta pools (linked with --wrap) --------------------------------------
+ * includes/nvdsmeta.h does not promise the acquire calls never return NULL. */
+static int g_no_obj_meta, g_no_classifier_meta, g_no_label_meta;
+NvDsObjectMeta *__real_nvds_acquire_obj_meta_from_pool(NvDsBatchMeta *b);
+NvDsObjectMeta *__wrap_nvds_acquire_obj_meta_from_pool(NvDsBatchMeta *b);
+NvDsObjectMeta *__wrap_nvds_acquire_obj_meta_from_pool(NvDsBatchMeta *b)
+{
+    return g_no_obj_meta ? NULL : __real_nvds_acquire_obj_meta_from_pool(b);
+}
+NvDsClassifierMeta *__real_nvds_acquire_classifier_meta_from_pool(NvDsBatchMeta *b);
+NvDsClassifierMeta *__wrap_nvds_acquire_classifier_meta_from_pool(NvDsBatchMeta *b);
+NvDsClassifierMeta *__wrap_nvds_acquire_classifier_meta_from_pool(NvDsBatchMeta *b)
+{
+    return g_no_classifier_meta ? NULL : __real_nvds_acquire_classifier_meta_from_pool(b);
+}
+NvDsLabelInfo *__real_nvds_acquire_label_info_meta_from_pool(NvDsBatchMeta *b);
+NvDsLabelInfo *__wrap_nvds_acquire_label_info_meta_from_pool(NvDsBatchMeta *b);
+NvDsLabelInfo *__wrap_nvds_acquire_label_info_meta_from_pool(NvDsBatchMeta *b)
+{
+    return g_no_label_meta ? NULL : __real_nvds_acquire_label_info_meta_from_pool(b);
+}
+
+static int g_no_user_meta;
+NvDsUserMeta *__real_nvds_acquire_user_meta_from_pool(NvDsBatchMeta *b);
+NvDsUserMeta *__wrap_nvds_acquire_user_meta_from_pool(NvDsBatchMeta *b);
+NvDsUserMeta *__wrap_nvds_acquire_user_meta_from_pool(NvDsBatchMeta *b)
+{
+    return g_no_user_meta ? NULL : __real_nvds_acquire_user_meta_from_pool(b);
+}
+
+static guint pools_in_use(const NvDsBatchMeta *b)
+{
+    return b->obj_meta_pool->num_full_elements + b->classifier_meta_pool->num_full_elements +
+           b->label_info_meta_pool->num_full_elements;
+}
+
 /* ---- Helpers ------------------------------------------------------------ */
 
 static char *write_file(const char *name, const char *text)
@@ -319,7 +355,76 @@ static void test_tensor_meta_and_preprocess(void)
         }
         nvds_destroy_batch_meta(dst);
     }
+    /* The release and copy functions are public NvDsUserMeta fields: a user
+     * meta without (or already stripped of) its tensor meta is a no-op. */
+    {
+        NvDsUserMeta *um = NULL;
+        for (GList *u = f.fm->frame_user_meta_list; u; u = u->next)
+            if (((NvDsUserMeta *)u->data)->base_meta.meta_type == NVDSINFER_TENSOR_OUTPUT_META)
+                um = u->data;
+        CHECK(um && um->base_meta.release_func && um->base_meta.copy_func, "tensor meta funcs");
+        if (um) {
+            NvDsUserMeta empty;
+            memset(&empty, 0, sizeof empty);
+            um->base_meta.release_func(NULL, NULL);
+            um->base_meta.release_func(&empty, NULL);
+            CHECK(empty.user_meta_data == NULL, "release of an empty user meta");
+            CHECK(um->base_meta.copy_func(NULL, NULL) == NULL, "copy of no user meta");
+            CHECK(um->base_meta.copy_func(&empty, NULL) == NULL, "copy of an empty user meta");
+            /* A layer without a host buffer copies as a layer without one. */
+            {
+                NvDsInferTensorMeta *t = um->user_meta_data, *c;
+                void *host = t->out_buf_ptrs_host[0];
+                t->out_buf_ptrs_host[0] = NULL;
+                c = um->base_meta.copy_func(um, NULL);
+                t->out_buf_ptrs_host[0] = host;
+                CHECK(c && c->out_buf_ptrs_host[0] == NULL &&
+                          c->output_layers_info[0].buffer == NULL,
+                      "copy of a layer without a host buffer");
+                if (c) {
+                    NvDsUserMeta holder;
+                    memset(&holder, 0, sizeof holder);
+                    holder.user_meta_data = c;
+                    um->base_meta.release_func(&holder, NULL);
+                }
+            }
+        }
+    }
     frame_clear(&f);
+
+    /* An empty user meta pool: no tensor meta, and the next frame gets one. */
+    g_no_user_meta = 1;
+    frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 1, 1, 1);
+    CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "empty user meta pool");
+    tensor_meta(f.fm, &n);
+    CHECK(n == 0, "empty user meta pool attaches no tensor meta");
+    frame_clear(&f);
+    g_no_user_meta = 0;
+    frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 1, 1, 1);
+    CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "next tensor frame");
+    tensor_meta(f.fm, &n);
+    CHECK(n == 1, "the next frame gets its tensor meta");
+    frame_clear(&f);
+
+    /* A format the element does not negotiate reads as black, like RGBA 0,0,0. */
+    frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 0, 0, 0);
+    CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "infer black RGBA");
+    frame_clear(&f);
+    {
+        float black[3 * 8 * 8];
+        memcpy(black, g_last_in, sizeof black);
+        gst_video_info_init(&f.info);
+        gst_video_info_set_format(&f.info, GST_VIDEO_FORMAT_GRAY8, 8, 8);
+        f.buf = gst_buffer_new_allocate(NULL, GST_VIDEO_INFO_SIZE(&f.info), NULL);
+        gst_buffer_memset(f.buf, 0, 0xff, GST_VIDEO_INFO_SIZE(&f.info));
+        gst_video_frame_map(&f.vf, &f.info, f.buf, GST_MAP_READ);
+        f.batch = nvds_create_batch_meta(1);
+        f.fm = nvds_acquire_frame_meta_from_pool(f.batch);
+        nvds_add_frame_meta_to_batch(f.batch, f.fm);
+        CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "infer GRAY8");
+        CHECK(memcmp(black, g_last_in, sizeof black) == 0, "GRAY8 is sampled as black");
+        frame_clear(&f);
+    }
 
     /* NV12 BT.601: Y 81, U 90, V 240 is pure red. */
     frame_init(&f, GST_VIDEO_FORMAT_NV12, 8, 8, 81, 90, 240);
@@ -415,6 +520,30 @@ static void test_classifier(void)
     obj = f.fm->obj_meta_list ? (NvDsObjectMeta *)f.fm->obj_meta_list->data : NULL;
     CHECK(obj && strcmp(obj->obj_label, "fish") == 0, "second frame label");
     frame_clear(&f);
+
+    /* An empty meta pool: nothing is attached, every meta already acquired
+     * goes back to its pool, and the next frame is classified again. */
+    {
+        int *which[] = {&g_no_obj_meta, &g_no_classifier_meta, &g_no_label_meta};
+        for (guint i = 0; i < G_N_ELEMENTS(which); i++) {
+            guint before;
+            frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 0, 0, 0);
+            before = pools_in_use(f.batch);
+            *which[i] = 1;
+            CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch),
+                  "classifier with an empty meta pool");
+            *which[i] = 0;
+            CHECK(f.fm->obj_meta_list == NULL, "empty meta pool attaches nothing");
+            CHECK(pools_in_use(f.batch) == before, "acquired metas go back to their pools");
+            frame_clear(&f);
+            frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 0, 0, 0);
+            CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "next frame");
+            obj = f.fm->obj_meta_list ? (NvDsObjectMeta *)f.fm->obj_meta_list->data : NULL;
+            CHECK(obj && strcmp(obj->obj_label, "fish") == 0 && obj->classifier_meta_list,
+                  "the next frame is classified");
+            frame_clear(&f);
+        }
+    }
 
     /* A single-input graph is re-bound by its name after the first run. */
     g_run_fails = 1;
@@ -514,7 +643,32 @@ static void test_detector(void)
     }
     frame_clear(&f);
 
+    /* An empty object pool: no box, and the next frame still gets one. */
+    g_no_obj_meta = 1;
+    frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 0, 0, 0);
+    CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "detector, empty pool");
+    CHECK(f.fm->obj_meta_list == NULL, "empty object pool attaches no box");
+    frame_clear(&f);
+    g_no_obj_meta = 0;
+    frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 0, 0, 0);
+    CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch) && f.fm->obj_meta_list,
+          "the next detector frame gets its box");
+    frame_clear(&f);
+
     /* A zero score is no detection. */
+    g_det[4] = 0.8f;
+    {
+        char other[512];
+        NvInferServerEngine *o;
+        snprintf(other, sizeof other, "infer_config:\n  unique_id: 7\n  onnx: %s\n", model);
+        o = open_yaml("det-other.yaml", other);
+        CHECK(o != NULL, "six-output model without detection opens");
+        frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 0, 0, 0);
+        CHECK(o && nvinferserver_engine_infer_frame(o, &f.vf, f.fm, f.batch), "infer other");
+        CHECK(f.fm->obj_meta_list == NULL, "six floats are a box only for a detector");
+        frame_clear(&f);
+        nvinferserver_engine_close(o);
+    }
     g_det[4] = 0.f;
     frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 0, 0, 0);
     CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "zero score");
@@ -522,6 +676,34 @@ static void test_detector(void)
     frame_clear(&f);
     nvinferserver_engine_close(e);
     g_free(model);
+}
+
+/* HIP_LIB names the HIP runtime used to copy device outputs. A library without
+ * hipMemcpy leaves a device output uncopyable: nothing is attached, the buffer
+ * still flows. Runs in its own process (the runtime is resolved once). */
+static void test_no_hip_runtime(void)
+{
+    char yaml[512];
+    NvInferServerEngine *e;
+    Frame f;
+    int n;
+    setenv("HIP_LIB", "libm.so.6", 1);
+    snprintf(yaml, sizeof yaml,
+             "infer_config:\n  unique_id: 3\n  onnx: %s\noutput_control:\n"
+             "  output_tensor_meta: true\n",
+             TINY_ADD);
+    e = open_yaml("nohip.yaml", yaml);
+    CHECK(e != NULL, "tiny_add opens");
+    if (!e)
+        return;
+    g_device_out = 1;
+    frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 1, 1, 1);
+    CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "device output, no HIP");
+    tensor_meta(f.fm, &n);
+    CHECK(n == 0, "a device output without hipMemcpy attaches nothing");
+    frame_clear(&f);
+    g_device_out = 0;
+    nvinferserver_engine_close(e);
 }
 
 /* ---- Element ------------------------------------------------------------ */
@@ -679,6 +861,13 @@ int main(int argc, char **argv)
     }
     mock_mgx_install(engine_graph);
     CHECK(gst_nvinferserver_register(NULL), "register");
+    if (argc > 1 && strcmp(argv[1], "nohip") == 0) {
+        test_no_hip_runtime();
+        if (g_fail)
+            return 1;
+        printf("nvinferserver_engine nohip: all checks passed\n");
+        return 0;
+    }
     test_open_close();
     test_tensor_meta_and_preprocess();
     test_classifier();

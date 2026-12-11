@@ -29,8 +29,6 @@ static int set_field(char *dst, const char *src)
 /* Strict decimal integer in [lo, hi], surrounding whitespace allowed. */
 static int parse_int(const char *s, gint64 lo, gint64 hi, int *out)
 {
-    if (!s)
-        return -1;
     gchar *t = g_strstrip(g_strdup(s));
     gint64 v = 0;
     gboolean ok = t[0] && g_ascii_string_to_signed(t, 10, lo, hi, &v, NULL);
@@ -167,8 +165,9 @@ static int parse_ds_conn(const char *s, const CfgCreds *cr, MsgapiAmqpConfig *ou
     else {
         if ((!cr->pass[0] || !cr->user[0]) && (!env_pass || !env_user))
             goto done;
-        if (set_field(out->username, cr->user) || set_field(out->password, cr->pass))
-            goto done;
+        /* load_cfg stored both through set_field, so they fit. */
+        g_strlcpy(out->username, cr->user, sizeof out->username);
+        g_strlcpy(out->password, cr->pass, sizeof out->password);
     }
     rc = 0;
 done:
@@ -267,8 +266,6 @@ NvDsMsgApiErrorType msgapi_amqp_connection_signature(char *broker_str, char *cfg
     gchar *id = g_strdup_printf("%s;%d;%s;%s;%s", c.host, c.port, c.username, c.password, c.vhost);
     gchar *hex = g_compute_checksum_for_string(G_CHECKSUM_SHA256, id, -1);
     g_free(id);
-    if (!hex)
-        return NVDS_MSGAPI_ERR;
     g_strlcpy(output_str, hex, (gsize)max_len);
     g_free(hex);
     return NVDS_MSGAPI_OK;
@@ -310,8 +307,6 @@ static int rpc_ok(amqp_connection_state_t conn)
 
 static void amqp_drop(amqp_connection_state_t conn)
 {
-    if (!conn)
-        return;
     amqp_channel_close(conn, 1, AMQP_REPLY_SUCCESS);
     amqp_connection_close(conn, AMQP_REPLY_SUCCESS);
     amqp_destroy_connection(conn);

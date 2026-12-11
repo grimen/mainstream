@@ -245,10 +245,13 @@ static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h)
     NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(buf);
     if (batch)
         return batch;
-    batch = nvds_create_batch_meta(1);
-    if (!batch)
-        return NULL;
+    batch = nvds_create_batch_meta(1); /* g_new0 */
     NvDsFrameMeta *fm = nvds_acquire_frame_meta_from_pool(batch);
+    if (!fm) {
+        /* includes/nvdsmeta.h does not promise a frame meta: no batch meta. */
+        nvds_destroy_batch_meta(batch);
+        return NULL;
+    }
     fm->source_frame_width = w;
     fm->source_frame_height = h;
     fm->pipeline_width = (guint)w;
@@ -265,12 +268,12 @@ static void attach_dummy_object(GstNvInferServer *self, NvDsFrameMeta *frame, Nv
                                 int w, int h)
 {
     NvDsObjectMeta *obj;
-    float bw, bh;
-    if (!frame || !batch)
-        return;
+    float bw, bh; /* the caller skipped NULL frames; batch came from ensure_batch */
     if (self->cfg.process_mode == NVINFERSERVER_PROCESS_OBJECTS)
         return;
     obj = nvds_acquire_obj_meta_from_pool(batch);
+    if (!obj)
+        return;
     obj->unique_component_id = (gint)self->cfg.unique_id;
     obj->class_id = 0;
     obj->confidence = 1.f;
@@ -312,7 +315,7 @@ static GstFlowReturn gst_nvinferserver_transform_ip(GstBaseTransform *trans, Gst
     }
     batch = ensure_batch(buf, w, h);
     if (!batch)
-        return GST_FLOW_OK;
+        return GST_FLOW_OK; /* the frame passes without metadata */
 
     if (self->cfg.interval > 0) {
         if (self->skip_left > 0) {

@@ -26,6 +26,34 @@ static int g_fail;
         }                                                                                          \
     } while (0)
 
+/* ---- GIO boundary (linked with --wrap): fail socket creation or listen(2). ---- */
+#include <gio/gio.h>
+static int g_fake_socket_new_fails;
+static int g_fake_listen_fails;
+GSocket *__real_g_socket_new(GSocketFamily family, GSocketType type, GSocketProtocol protocol,
+                             GError **error);
+GSocket *__wrap_g_socket_new(GSocketFamily family, GSocketType type, GSocketProtocol protocol,
+                             GError **error);
+GSocket *__wrap_g_socket_new(GSocketFamily family, GSocketType type, GSocketProtocol protocol,
+                             GError **error)
+{
+    if (g_fake_socket_new_fails) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TOO_MANY_OPEN_FILES, "no sockets");
+        return NULL;
+    }
+    return __real_g_socket_new(family, type, protocol, error);
+}
+gboolean __real_g_socket_listen(GSocket *socket, GError **error);
+gboolean __wrap_g_socket_listen(GSocket *socket, GError **error);
+gboolean __wrap_g_socket_listen(GSocket *socket, GError **error)
+{
+    if (g_fake_listen_fails) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "listen refused");
+        return FALSE;
+    }
+    return __real_g_socket_listen(socket, error);
+}
+
 static guint16 free_port(void)
 {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -65,6 +93,28 @@ static void test_num_conns_range(void)
     io = nvds_ucx_io_listen("127.0.0.1", free_port(), 5, &err);
     CHECK(io == NULL && err != NULL, "num-conns 5 is rejected with an error");
     g_clear_error(&err);
+}
+
+/* The host TCP backend reports a socket it cannot create or a listen that fails. */
+static void test_socket_failures(void)
+{
+    GError *err = NULL;
+    NvDsUcxIO *io;
+    if (nvds_ucx_have_ucx())
+        return; /* these are host-TCP failures; UCX builds take another path */
+    g_fake_socket_new_fails = 1;
+    io = nvds_ucx_io_listen("127.0.0.1", free_port(), 1, &err);
+    CHECK(io == NULL && err != NULL, "listen without a socket fails with an error");
+    g_clear_error(&err);
+    io = nvds_ucx_io_connect("127.0.0.1", free_port(), &err);
+    CHECK(io == NULL && err != NULL, "connect without a socket fails with an error");
+    g_clear_error(&err);
+    g_fake_socket_new_fails = 0;
+    g_fake_listen_fails = 1;
+    io = nvds_ucx_io_listen("127.0.0.1", free_port(), 1, &err);
+    CHECK(io == NULL && err != NULL, "a refused listen fails with an error");
+    g_clear_error(&err);
+    g_fake_listen_fails = 0;
 }
 
 typedef struct {
@@ -200,6 +250,7 @@ int main(void)
     g_setenv("UCX_TLS", "tcp,sm,self", FALSE);
     test_null_handles();
     test_num_conns_range();
+    test_socket_failures();
     test_default_addresses();
     test_disagreeing_clients();
     test_interrupt();

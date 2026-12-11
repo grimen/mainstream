@@ -37,6 +37,21 @@ static int g_fail;
     } while (0)
 
 #ifdef MAINSTREAM_HAVE_HIREDIS
+#include <hiredis/hiredis.h>
+
+/* ------------------------------------------------ hiredis boundary (linked with --wrap) */
+/* g_fail_connect_at = n makes the n-th redisConnectWithTimeout from now return NULL (hiredis:
+ * the context could not be allocated). 0 passes every call through. */
+static int g_fail_connect_at;
+redisContext *__real_redisConnectWithTimeout(const char *ip, int port, const struct timeval tv);
+redisContext *__wrap_redisConnectWithTimeout(const char *ip, int port, const struct timeval tv);
+redisContext *__wrap_redisConnectWithTimeout(const char *ip, int port, const struct timeval tv)
+{
+    if (g_fail_connect_at > 0 && --g_fail_connect_at == 0)
+        return NULL;
+    return __real_redisConnectWithTimeout(ip, port, tv);
+}
+
 /* ---------------------------------------------------------------- RESP test peer */
 
 #define MAX_CLIENTS 8
@@ -464,6 +479,25 @@ static void test_errors(void)
     msgapi_redis_do_work(NULL);
     CHECK(msgapi_redis_disconnect(NULL) == NVDS_MSGAPI_ERR, "args: disconnect NULL");
 }
+
+/* The adapter needs a publish and a subscribe connection. Either one failing fails connect
+ * with SERVICE_DOWN and a NULL handle (nvds_msgapi.h connect_cb). */
+static void test_second_connection_fails(void)
+{
+    Peer *p = peer_start();
+    gchar *conn = g_strdup_printf("redis://127.0.0.1:%d", p->port);
+    for (int which = 1; which <= 2; which++) {
+        g_nev = 0;
+        g_fail_connect_at = which;
+        NvDsMsgApiHandle h = nvds_msgapi_connect(conn, on_connect, NULL);
+        CHECK(h == NULL, "connections: connect fails when one connection cannot be made");
+        CHECK(g_nev == 1 && g_ev_h[0] == NULL && g_ev[0] == NVDS_MSGAPI_EVT_SERVICE_DOWN,
+              "connections: SERVICE_DOWN with a NULL handle");
+        g_fail_connect_at = 0;
+    }
+    g_free(conn);
+    peer_stop(p);
+}
 #endif /* MAINSTREAM_HAVE_HIREDIS */
 
 int main(void)
@@ -472,6 +506,7 @@ int main(void)
 #ifdef MAINSTREAM_HAVE_HIREDIS
     test_roundtrip();
     test_errors();
+    test_second_connection_fails();
 #else
     printf("SKIP redis peer transport (hiredis not in this build)\n");
 #endif

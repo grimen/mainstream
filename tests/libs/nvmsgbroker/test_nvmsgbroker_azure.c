@@ -312,6 +312,10 @@ static void test_sas_token(void)
     CHECK(msgapi_azure_sas_token(HUB "/devices/dev1", "", NULL, 1) == NULL, "empty key rejected");
     CHECK(msgapi_azure_sas_token(HUB "/devices/dev1", "not base64!", NULL, 1) == NULL,
           "invalid base64 alphabet rejected");
+    CHECK(msgapi_azure_sas_token(HUB "/devices/dev1", "ab!d", NULL, 1) == NULL,
+          "invalid base64 character in a whole quantum rejected");
+    CHECK(msgapi_azure_sas_token(HUB "/devices/dev1", "A=BC", NULL, 1) == NULL,
+          "'=' before the end is not padding");
 }
 
 /* Parse "k=v&k2=v2" (URL-encoded) into a hash table. */
@@ -497,7 +501,51 @@ typedef struct Pub {
     char *topic;
     GBytes *payload;
     int qos;
+    int pid;
 } Pub;
+
+#ifdef MAINSTREAM_HAVE_GIO
+#include <gio/gio.h>
+
+/* ----------------------------------------------- GLib boundary (linked with --wrap) */
+/* g_fail_write_at = n fails the adapter's n-th stream write from now (a broken
+ * connection); the clock offsets move the adapter's notion of time forward. */
+static int g_fail_write_at;
+static gint64 g_mono_offset_us;
+static gint64 g_real_offset_us;
+
+gboolean __real_g_output_stream_write_all(GOutputStream *stream, const void *buffer, gsize count,
+                                          gsize *bytes_written, GCancellable *cancellable,
+                                          GError **error);
+gboolean __wrap_g_output_stream_write_all(GOutputStream *stream, const void *buffer, gsize count,
+                                          gsize *bytes_written, GCancellable *cancellable,
+                                          GError **error);
+gboolean __wrap_g_output_stream_write_all(GOutputStream *stream, const void *buffer, gsize count,
+                                          gsize *bytes_written, GCancellable *cancellable,
+                                          GError **error)
+{
+    if (g_fail_write_at > 0 && --g_fail_write_at == 0) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_BROKEN_PIPE, "broken pipe");
+        return FALSE;
+    }
+    return __real_g_output_stream_write_all(stream, buffer, count, bytes_written, cancellable,
+                                            error);
+}
+
+gint64 __real_g_get_monotonic_time(void);
+gint64 __wrap_g_get_monotonic_time(void);
+gint64 __wrap_g_get_monotonic_time(void)
+{
+    return __real_g_get_monotonic_time() + g_mono_offset_us;
+}
+
+gint64 __real_g_get_real_time(void);
+gint64 __wrap_g_get_real_time(void);
+gint64 __wrap_g_get_real_time(void)
+{
+    return __real_g_get_real_time() + g_real_offset_us;
+}
+#endif
 
 typedef struct FakeHub {
     int lfd;
@@ -680,6 +728,7 @@ static void hub_serve(FakeHub *f, int fd)
             Pub *pb = g_new0(Pub, 1);
             pb->topic = topic;
             pb->qos = qos;
+            pb->pid = pid;
             pb->payload = g_bytes_new(b + off, len - off);
             g_mutex_lock(&f->mu);
             g_ptr_array_add(f->pubs, pb);
@@ -1306,6 +1355,178 @@ static void test_cfg_edge_values(void)
     msgapi_azure_config_clear(NULL);
 }
 
+#ifdef MAINSTREAM_HAVE_GIO
+/* A broken connection while writing: the CONNECT (connect fails with DISCONNECT, as for any
+ * connect failure), a PUBLISH (the send fails, DISCONNECT, the next send reconnects) and the
+ * PUBACK for a cloud-to-device message (DISCONNECT from do_work). nvds_msgapi.h: a failed
+ * send is NVDS_MSGAPI_ERR; connect_cb reports the connection state. */
+static void test_write_failures(void)
+{
+    FakeHub *f = hub_start(0);
+    gchar *cfg = hub_cfg(f, "wfail.txt", NULL);
+    reset_conn_events();
+    g_fail_write_at = 1;
+    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)LOCAL_CONN, on_connect, cfg);
+    g_fail_write_at = 0;
+    CHECK(h == NULL && g_conn_events[NVDS_MSGAPI_EVT_DISCONNECT] == 1,
+          "CONNECT cannot be written: connect fails with DISCONNECT");
+    if (h)
+        nvds_msgapi_disconnect(h);
+
+    reset_conn_events();
+    h = nvds_msgapi_connect((char *)LOCAL_CONN, on_connect, cfg);
+    CHECK(h != NULL, "connect");
+    if (h) {
+        g_fail_write_at = 1;
+        CHECK(nvds_msgapi_send(h, NULL, (const uint8_t *)"w", 1) == NVDS_MSGAPI_ERR,
+              "PUBLISH cannot be written: send fails");
+        g_fail_write_at = 0;
+        CHECK(g_conn_events[NVDS_MSGAPI_EVT_DISCONNECT] == 1, "... and DISCONNECT is reported");
+        CHECK(nvds_msgapi_send(h, NULL, (const uint8_t *)"w", 1) == NVDS_MSGAPI_OK,
+              "the next send reconnects");
+        nvds_msgapi_disconnect(h);
+    }
+    hub_stop(f);
+
+    f = hub_start(0);
+    g_free(cfg);
+    cfg = hub_cfg(f, "wfail2.txt", NULL);
+    f->c2d_after_connack = 1;
+    reset_conn_events();
+    h = nvds_msgapi_connect((char *)LOCAL_CONN, on_connect, cfg);
+    CHECK(h != NULL, "c2d connect");
+    if (h) {
+        g_fail_write_at = 1;
+        for (int i = 0; i < 200 && !g_conn_events[NVDS_MSGAPI_EVT_DISCONNECT]; i++) {
+            nvds_msgapi_do_work(h);
+            g_usleep(10000);
+        }
+        g_fail_write_at = 0;
+        CHECK(g_conn_events[NVDS_MSGAPI_EVT_DISCONNECT] == 1,
+              "PUBACK cannot be written: DISCONNECT from do_work");
+        nvds_msgapi_disconnect(h);
+    }
+    hub_stop(f);
+    g_free(cfg);
+}
+
+/* MQTT 3.1.1 section 3.1.2.10: the client sends PINGREQ when it was idle for the keep-alive
+ * period. A PINGREQ that cannot be written is a lost connection, from do_work and before a
+ * send (which then fails; the one after reconnects). */
+static void test_keepalive_failure(void)
+{
+    FakeHub *f = hub_start(0);
+    gchar *cfg = hub_cfg(f, "ka.txt", NULL);
+    reset_conn_events();
+    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)LOCAL_CONN, on_connect, cfg);
+    CHECK(h != NULL, "keep-alive: connect");
+    if (h) {
+        g_mono_offset_us += 241 * G_USEC_PER_SEC;
+        g_fail_write_at = 1;
+        nvds_msgapi_do_work(h);
+        g_fail_write_at = 0;
+        CHECK(g_conn_events[NVDS_MSGAPI_EVT_DISCONNECT] == 1,
+              "keep-alive: PINGREQ cannot be written -> DISCONNECT");
+        CHECK(nvds_msgapi_send(h, NULL, (const uint8_t *)"k", 1) == NVDS_MSGAPI_OK,
+              "keep-alive: send reconnects");
+        g_mono_offset_us += 241 * G_USEC_PER_SEC;
+        g_fail_write_at = 1;
+        CHECK(nvds_msgapi_send(h, NULL, (const uint8_t *)"k", 1) == NVDS_MSGAPI_ERR,
+              "keep-alive: a send whose PINGREQ cannot be written fails");
+        g_fail_write_at = 0;
+        CHECK(g_conn_events[NVDS_MSGAPI_EVT_DISCONNECT] == 2, "keep-alive: DISCONNECT again");
+        CHECK(nvds_msgapi_send(h, NULL, (const uint8_t *)"k", 1) == NVDS_MSGAPI_OK,
+              "keep-alive: and the next send reconnects");
+        nvds_msgapi_disconnect(h);
+    }
+    g_mono_offset_us = 0;
+    hub_stop(f);
+    g_free(cfg);
+}
+
+/* The SAS token lives MSGAPI_AZURE_SAS_TTL seconds. A send close to its expiry first
+ * replaces the session (DISCONNECT, then CONNECT with a fresh token) and is delivered. */
+static void test_token_refresh(void)
+{
+    FakeHub *f = hub_start(0);
+    gchar *cfg = hub_cfg(f, "sas.txt", NULL);
+    reset_conn_events();
+    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)LOCAL_CONN, on_connect, cfg);
+    CHECK(h != NULL, "token: connect");
+    if (h) {
+        g_mutex_lock(&f->mu);
+        gchar *first = g_strdup(f->password);
+        g_mutex_unlock(&f->mu);
+        g_real_offset_us = (gint64)MSGAPI_AZURE_SAS_TTL * G_USEC_PER_SEC;
+        CHECK(nvds_msgapi_send(h, NULL, (const uint8_t *)"t", 1) == NVDS_MSGAPI_OK,
+              "token: send near expiry delivered");
+        g_real_offset_us = 0;
+        CHECK(hub_wait(f, &f->disconnects, 1, 2000), "token: old session ended with DISCONNECT");
+        g_mutex_lock(&f->mu);
+        CHECK(f->connects == 2, "token: second CONNECT");
+        CHECK(first && f->password && strcmp(first, f->password) != 0,
+              "token: the new CONNECT carries a new SAS token");
+        g_mutex_unlock(&f->mu);
+        g_free(first);
+        nvds_msgapi_disconnect(h);
+    }
+    hub_stop(f);
+    g_free(cfg);
+}
+
+/* MQTT 3.1.1 section 2.3.1: a QoS 1 PUBLISH carries a non-zero 16-bit packet identifier. */
+static void test_packet_id_wraps(void)
+{
+    FakeHub *f = hub_start(0);
+    gchar *cfg = hub_cfg(f, "pid.txt", NULL);
+    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)LOCAL_CONN, NULL, cfg);
+    CHECK(h != NULL, "pid: connect");
+    int ok = 1;
+    for (int i = 0; h && i < 65536 && ok; i++)
+        ok = nvds_msgapi_send(h, NULL, (const uint8_t *)"p", 1) == NVDS_MSGAPI_OK;
+    CHECK(ok, "pid: 65536 acknowledged sends");
+    g_mutex_lock(&f->mu);
+    int zero = 0, n = (int)f->pubs->len;
+    for (int i = 0; i < n; i++)
+        zero += ((Pub *)g_ptr_array_index(f->pubs, i))->pid == 0;
+    CHECK(n == 65536 && zero == 0, "pid: packet identifier never 0");
+    CHECK(n == 65536 && ((Pub *)g_ptr_array_index(f->pubs, n - 1))->pid == 1 &&
+              ((Pub *)g_ptr_array_index(f->pubs, n - 2))->pid == 65535,
+          "pid: 65535 is followed by 1");
+    g_mutex_unlock(&f->mu);
+    if (h)
+        nvds_msgapi_disconnect(h);
+    hub_stop(f);
+    g_free(cfg);
+}
+
+/* A malformed packet while disconnect waits for outstanding acknowledgements ends the wait;
+ * the unconfirmed send completes with ERR. */
+static void test_disconnect_malformed(void)
+{
+    FakeHub *f = hub_start(0);
+    f->puback = 0;
+    f->bad_on_pub = 1;
+    gchar *cfg = hub_cfg(f, "dbad.txt", "cleanup-timeout = 5\n");
+    NvDsMsgApiHandle h = nvds_msgapi_connect((char *)LOCAL_CONN, NULL, cfg);
+    CHECK(h != NULL, "disconnect-malformed: connect");
+    if (h) {
+        SendCb s = {0, NVDS_MSGAPI_OK};
+        CHECK(nvds_msgapi_send_async(h, NULL, (const uint8_t *)"m", 1, on_sent, &s) ==
+                  NVDS_MSGAPI_OK,
+              "disconnect-malformed: send_async");
+        gint64 t0 = g_get_monotonic_time();
+        CHECK(nvds_msgapi_disconnect(h) == NVDS_MSGAPI_OK, "disconnect-malformed: disconnect");
+        CHECK(g_get_monotonic_time() - t0 < 4 * G_USEC_PER_SEC,
+              "disconnect-malformed: no wait for the cleanup-timeout");
+        CHECK(s.calls == 1 && s.status == NVDS_MSGAPI_ERR,
+              "disconnect-malformed: the send completes with ERR");
+    }
+    hub_stop(f);
+    g_free(cfg);
+}
+#endif
+
 int main(void)
 {
     g_dir = g_dir_make_tmp("azure-XXXXXX", NULL);
@@ -1336,6 +1557,11 @@ int main(void)
     test_transport_args();
     test_reset_by_hub();
     test_edge_ca_tls();
+    test_write_failures();
+    test_keepalive_failure();
+    test_token_refresh();
+    test_disconnect_malformed();
+    test_packet_id_wraps();
 #else
     printf("note: Azure transport not built (no gio-2.0); fake-hub tests not run\n");
 #endif

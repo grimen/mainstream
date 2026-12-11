@@ -31,6 +31,22 @@
 #include "nvinferserver_cfg.h"
 
 static int g_fail;
+
+/* includes/nvdsmeta.h does not promise the acquire calls never return NULL;
+ * -Wl,--wrap lets a test make them come back empty. */
+static int g_no_frame_meta, g_no_obj_meta;
+NvDsFrameMeta *__real_nvds_acquire_frame_meta_from_pool(NvDsBatchMeta *b);
+NvDsFrameMeta *__wrap_nvds_acquire_frame_meta_from_pool(NvDsBatchMeta *b);
+NvDsFrameMeta *__wrap_nvds_acquire_frame_meta_from_pool(NvDsBatchMeta *b)
+{
+    return g_no_frame_meta ? NULL : __real_nvds_acquire_frame_meta_from_pool(b);
+}
+NvDsObjectMeta *__real_nvds_acquire_obj_meta_from_pool(NvDsBatchMeta *b);
+NvDsObjectMeta *__wrap_nvds_acquire_obj_meta_from_pool(NvDsBatchMeta *b);
+NvDsObjectMeta *__wrap_nvds_acquire_obj_meta_from_pool(NvDsBatchMeta *b)
+{
+    return g_no_obj_meta ? NULL : __real_nvds_acquire_obj_meta_from_pool(b);
+}
 #define CHECK(cond, msg)                                                                           \
     do {                                                                                           \
         if (!(cond)) {                                                                             \
@@ -399,6 +415,15 @@ static void test_cfg_triton_model_repo(void)
     CHECK(cfg.infer_c == 3 && cfg.infer_h == 32 && cfg.infer_w == 48, "NCHW dims drop the batch");
     CHECK(strcmp(cfg.in_name, "data") == 0, "configured input name kept");
     CHECK(g_str_has_suffix(cfg.onnx_file, "/repo/det/1/model.onnx"), "repo model with dims");
+
+    /* A dims entry that is not a number ends the dims: no input size. */
+    snprintf(path, sizeof path, "%s/repo/det/config.pbtxt", dir);
+    write_text(path, "default_model_filename: \"model.onnx\"\n"
+                     "input [ { name: \"x\" dims: [ 3, -x, 9 ] } ]\n");
+    snprintf(path, sizeof path, "%s/pgie.txt", dir);
+    nvinferserver_cfg_init(&cfg);
+    CHECK(nvinferserver_cfg_parse(&cfg, path, NULL), "parse malformed repository dims");
+    CHECK(cfg.infer_h <= 0 && cfg.infer_w <= 0, "malformed dims give no input size");
 }
 
 static void test_cfg_values(void)
@@ -444,6 +469,13 @@ static void test_cfg_values(void)
     nvinferserver_cfg_parse_class_ids(NULL, "1");
     nvinferserver_cfg_init(NULL);
     nvinferserver_cfg_clear(NULL);
+
+    /* DS spells the mode PROCESS_MODE_FULL_FRAME; '-' and '_' are the same. */
+    snprintf(path, sizeof path, "%s/mode.yaml", dir);
+    write_text(path, "input_control:\n  process_mode: process-mode-clip-objects\n");
+    nvinferserver_cfg_init(&cfg);
+    CHECK(nvinferserver_cfg_parse(&cfg, path, NULL), "parse hyphenated process_mode");
+    CHECK(cfg.process_mode == NVINFERSERVER_PROCESS_OBJECTS, "hyphenated clip-objects mode");
 
     CHECK(!nvinferserver_cfg_parse(NULL, path, &err) && err, "NULL cfg is an error");
     g_clear_error(&err);
@@ -542,6 +574,135 @@ static void test_dummy_passthrough_attaches_object_meta(void)
     gst_object_unref(pipe);
 }
 
+/* An unknown property id is the standard GObject warning. */
+static int g_invalid_ids;
+static void count_invalid(const gchar *d, GLogLevelFlags l, const gchar *m, gpointer u)
+{
+    (void)d;
+    (void)l;
+    (void)u;
+    if (m && strstr(m, "invalid property id"))
+        g_invalid_ids++;
+}
+
+static void test_invalid_property_id(void)
+{
+    GstElement *e = make_inf();
+    GObjectClass *k = G_OBJECT_GET_CLASS(e);
+    GParamSpec *ps = g_object_class_find_property(k, "unique-id");
+    GValue v = G_VALUE_INIT;
+    guint h = g_log_set_handler("GLib-GObject", G_LOG_LEVEL_WARNING, count_invalid, NULL);
+    guint h2 = g_log_set_handler(NULL, G_LOG_LEVEL_WARNING, count_invalid, NULL);
+    g_value_init(&v, G_TYPE_UINT);
+    k->set_property(G_OBJECT(e), 999, &v, ps);
+    k->get_property(G_OBJECT(e), 999, &v, ps);
+    CHECK(g_invalid_ids == 2, "unknown property id warns on set and get");
+    g_value_unset(&v);
+    g_log_remove_handler("GLib-GObject", h);
+    g_log_remove_handler(NULL, h2);
+    gst_object_unref(e);
+}
+
+/* Batch meta arrives from upstream: a NULL frame entry is skipped, the real
+ * frame still gets its result. The NULL node is removed again downstream so
+ * the batch release only sees frames. */
+static GstPadProbeReturn add_null_frame(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GstBuffer *buf = gst_buffer_make_writable(GST_PAD_PROBE_INFO_BUFFER(info));
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *fm = nvds_acquire_frame_meta_from_pool(batch);
+    NvDsMeta *m;
+    (void)pad;
+    (void)user;
+    fm->source_frame_width = 64;
+    fm->source_frame_height = 48;
+    nvds_add_frame_meta_to_batch(batch, fm);
+    batch->frame_meta_list = g_list_prepend(batch->frame_meta_list, NULL);
+    m = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                 nvds_batch_meta_release_func);
+    m->meta_type = NVDS_BATCH_GST_META;
+    GST_PAD_PROBE_INFO_DATA(info) = buf;
+    return GST_PAD_PROBE_OK;
+}
+
+static GstPadProbeReturn drop_null_frame(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(GST_PAD_PROBE_INFO_BUFFER(info));
+    (void)pad;
+    (void)user;
+    if (batch)
+        batch->frame_meta_list = g_list_remove_all(batch->frame_meta_list, NULL);
+    return GST_PAD_PROBE_OK;
+}
+
+static void test_null_frame_entry(void)
+{
+    GstElement *pipe = gst_parse_launch(
+        "videotestsrc num-buffers=1 ! video/x-raw,format=RGBA,width=64,height=48 ! "
+        "identity name=up ! nvinferserver unique-id=1 process-mode=1 ! fakesink name=sink "
+        "sync=false",
+        NULL);
+    GstElement *up, *sink;
+    GstPad *src, *in;
+    MetaAcc acc = {0, 0, 0};
+    CHECK(pipe != NULL, "parse NULL-frame pipeline");
+    if (!pipe)
+        return;
+    up = gst_bin_get_by_name(GST_BIN(pipe), "up");
+    sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
+    src = gst_element_get_static_pad(up, "src");
+    in = gst_element_get_static_pad(sink, "sink");
+    gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER, add_null_frame, NULL, NULL);
+    gst_pad_add_probe(in, GST_PAD_PROBE_TYPE_BUFFER, count_meta, &acc, NULL);
+    gst_pad_add_probe(in, GST_PAD_PROBE_TYPE_BUFFER, drop_null_frame, NULL, NULL);
+    wait_eos(pipe, "NULL frame entry EOS", 15 * GST_SECOND);
+    CHECK(acc.frames == 1 && acc.objs == 1, "the real frame still gets its object");
+    gst_object_unref(src);
+    gst_object_unref(in);
+    gst_object_unref(up);
+    gst_object_unref(sink);
+    gst_object_unref(pipe);
+}
+
+/* Empty meta pools: frames still flow to EOS, without a batch meta (no frame
+ * meta) or without the dummy object (no object meta). */
+static void run_dummy(MetaAcc *acc)
+{
+    GstElement *pipe = gst_parse_launch(
+        "videotestsrc num-buffers=2 ! video/x-raw,format=NV12,width=64,height=48 ! "
+        "nvinferserver unique-id=1 process-mode=1 ! fakesink name=sink sync=false",
+        NULL);
+    GstElement *sink;
+    GstPad *pad;
+    memset(acc, 0, sizeof *acc);
+    CHECK(pipe != NULL, "parse dummy pipeline");
+    if (!pipe)
+        return;
+    sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
+    pad = gst_element_get_static_pad(sink, "sink");
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, count_meta, acc, NULL);
+    wait_eos(pipe, "dummy pipeline EOS", 15 * GST_SECOND);
+    gst_object_unref(pad);
+    gst_object_unref(sink);
+    gst_object_unref(pipe);
+}
+
+static void test_empty_meta_pools(void)
+{
+    MetaAcc acc;
+    g_no_frame_meta = 1;
+    run_dummy(&acc);
+    g_no_frame_meta = 0;
+    CHECK(acc.batches == 0, "no frame meta: frames pass without batch meta");
+    g_no_obj_meta = 1;
+    run_dummy(&acc);
+    g_no_obj_meta = 0;
+    CHECK(acc.batches == 2 && acc.frames == 2 && acc.objs == 0,
+          "no object meta: frames keep their batch meta without the object");
+    run_dummy(&acc);
+    CHECK(acc.objs == 2, "with meta again every frame gets its object");
+}
+
 static void test_dummy_secondary_eos(void)
 {
     GError *err = NULL;
@@ -601,6 +762,9 @@ int main(int argc, char **argv)
     test_cfg_values();
     test_dummy_passthrough_attaches_object_meta();
     test_dummy_secondary_eos();
+    test_invalid_property_id();
+    test_null_frame_entry();
+    test_empty_meta_pools();
     test_no_closed_link_edges(argv[0]);
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

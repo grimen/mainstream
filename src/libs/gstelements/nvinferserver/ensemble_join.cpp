@@ -9,9 +9,7 @@ namespace {
 
 int append_text(char *dst, size_t cap, size_t *used, const char *text)
 {
-    size_t n;
-    if (!dst || !used || !text)
-        return -1;
+    size_t n; /* ensemble_observe checked dst and made nonce and label non-NULL */
     n = strlen(text);
     if (*used + n + 1 > cap)
         return -1;
@@ -27,8 +25,6 @@ int append_json(char *dst, size_t cap, size_t *used, const char *text)
     char hex[8];
     if (append_text(dst, cap, used, "\"") != 0)
         return -1;
-    if (!text)
-        text = "";
     for (p = reinterpret_cast<const unsigned char *>(text); *p; ++p) {
         if (*p == '"' || *p == '\\') {
             hex[0] = '\\';
@@ -94,8 +90,8 @@ int ensemble_observe(uint64_t run_id, uint64_t batch_id, int64_t pid, const char
     size_t used = 0;
     if (n_streams > 64)
         return ENSEMBLE_JOIN_NOSPACE;
-    int status = ensemble_join(run_id, batch_id, stream_ids, n_streams, counts, n_counts, recs, 64,
-                               &n);
+    int status =
+        ensemble_join(run_id, batch_id, stream_ids, n_streams, counts, n_counts, recs, 64, &n);
     if (status != ENSEMBLE_JOIN_OK)
         return status;
     if (!dst || dst_cap == 0)
@@ -106,23 +102,20 @@ int ensemble_observe(uint64_t run_id, uint64_t batch_id, int64_t pid, const char
     for (size_t i = 0; i < n; ++i) {
         char line[768];
         const char *label = (labels && labels[i]) ? labels[i] : "";
-        int wrote = snprintf(line, sizeof line, "{\"kind\":\"joined\",\"pid\":%lld,\"nonce\":",
-                             static_cast<long long>(pid));
-        if (wrote < 0 || static_cast<size_t>(wrote) >= sizeof line)
-            return ENSEMBLE_JOIN_NOSPACE;
+        /* Both lines fit: 32 literal bytes + 20 digits, and 72 literal bytes +
+         * 3 x 20 + 10 + 11 digits = 153, against 768. */
+        snprintf(line, sizeof line,
+                 "{\"kind\":\"joined\",\"pid\":%lld,\"nonce\":", static_cast<long long>(pid));
         if (append_text(dst, dst_cap, &used, line) != 0)
             return ENSEMBLE_JOIN_NOSPACE;
         if (append_json(dst, dst_cap, &used, nonce) != 0)
             return ENSEMBLE_JOIN_NOSPACE;
-        wrote = snprintf(line, sizeof line,
-                         ",\"run_id\":%llu,\"batch_id\":%llu,\"index\":%u,\"stream_id\":%llu,"
-                         "\"inference_count\":%d,\"label\":",
-                         static_cast<unsigned long long>(recs[i].run_id),
-                         static_cast<unsigned long long>(recs[i].batch_id), recs[i].index,
-                         static_cast<unsigned long long>(recs[i].stream_id),
-                         recs[i].inference_count);
-        if (wrote < 0 || static_cast<size_t>(wrote) >= sizeof line)
-            return ENSEMBLE_JOIN_NOSPACE;
+        snprintf(line, sizeof line,
+                 ",\"run_id\":%llu,\"batch_id\":%llu,\"index\":%u,\"stream_id\":%llu,"
+                 "\"inference_count\":%d,\"label\":",
+                 static_cast<unsigned long long>(recs[i].run_id),
+                 static_cast<unsigned long long>(recs[i].batch_id), recs[i].index,
+                 static_cast<unsigned long long>(recs[i].stream_id), recs[i].inference_count);
         if (append_text(dst, dst_cap, &used, line) != 0)
             return ENSEMBLE_JOIN_NOSPACE;
         if (append_json(dst, dst_cap, &used, label) != 0)

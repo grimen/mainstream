@@ -542,6 +542,65 @@ static void test_signature(void)
 }
 
 #ifdef MAINSTREAM_HAVE_RDKAFKA
+/* ---- system / GLib boundary (linked with --wrap) ------------------------------------ */
+/* Knobs make the adapter's own calls fail the way POSIX / GLib document; 0 passes them
+ * through. librdkafka's sockets live in the shared library and are not affected. */
+#include <errno.h>
+#include <poll.h>
+
+static int g_fake_socket_errno;
+static int g_fake_connect_errno; /* -1: report an immediate success */
+static int g_fake_poll_errno;
+static int g_fake_thread_fails;
+
+int __real_socket(int domain, int type, int protocol);
+int __wrap_socket(int domain, int type, int protocol);
+int __wrap_socket(int domain, int type, int protocol)
+{
+    if (g_fake_socket_errno) {
+        errno = g_fake_socket_errno;
+        return -1;
+    }
+    return __real_socket(domain, type, protocol);
+}
+
+int __real_connect(int fd, const struct sockaddr *addr, socklen_t len);
+int __wrap_connect(int fd, const struct sockaddr *addr, socklen_t len);
+int __wrap_connect(int fd, const struct sockaddr *addr, socklen_t len)
+{
+    if (g_fake_connect_errno == -1)
+        return 0;
+    if (g_fake_connect_errno) {
+        errno = g_fake_connect_errno;
+        return -1;
+    }
+    return __real_connect(fd, addr, len);
+}
+
+int __real_poll(struct pollfd *fds, nfds_t n, int timeout);
+int __wrap_poll(struct pollfd *fds, nfds_t n, int timeout);
+int __wrap_poll(struct pollfd *fds, nfds_t n, int timeout)
+{
+    if (g_fake_poll_errno) {
+        errno = g_fake_poll_errno;
+        return -1;
+    }
+    return __real_poll(fds, n, timeout);
+}
+
+GThread *__real_g_thread_try_new(const gchar *name, GThreadFunc func, gpointer data,
+                                 GError **error);
+GThread *__wrap_g_thread_try_new(const gchar *name, GThreadFunc func, gpointer data,
+                                 GError **error);
+GThread *__wrap_g_thread_try_new(const gchar *name, GThreadFunc func, gpointer data, GError **error)
+{
+    if (g_fake_thread_fails) {
+        g_set_error_literal(error, G_THREAD_ERROR, G_THREAD_ERROR_AGAIN, "no threads");
+        return NULL;
+    }
+    return __real_g_thread_try_new(name, func, data, error);
+}
+
 /* ---- transport ---------------------------------------------------------------------- */
 
 static int g_evt = -1;
@@ -1092,6 +1151,56 @@ static void test_bootstrap_forms(void)
     close(lfd);
 }
 
+/* DS nvds_kafka_proto fails connect only for an endpoint that is down. When the adapter
+ * cannot tell (no socket, an unexpected connect error, poll failing), or the endpoint
+ * accepts at once, connect goes ahead and librdkafka owns the connection. */
+static void test_endpoint_probe_undecided(void)
+{
+    int port = 0, down = closed_port();
+    int lfd = open_listener(&port);
+    CHECK(lfd >= 0, "probe: listener");
+    if (lfd < 0)
+        return;
+    gchar *up = g_strdup_printf("kafka:127.0.0.1;%d", port);
+    gchar *gone = g_strdup_printf("kafka:127.0.0.1;%d", down);
+    struct {
+        int *knob;
+        int value;
+        const char *conn;
+        const char *what;
+    } cases[] = {
+        {&g_fake_socket_errno, EMFILE, gone, "probe: no socket for the check"},
+        {&g_fake_connect_errno, -1, gone, "probe: connect completes at once"},
+        {&g_fake_connect_errno, EACCES, gone, "probe: connect refused by local policy"},
+        {&g_fake_poll_errno, EINTR, up, "probe: poll fails while connecting"},
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_evt = -1;
+        *cases[i].knob = cases[i].value;
+        NvDsMsgApiHandle h = nvds_msgapi_connect((char *)cases[i].conn, on_connect, NULL);
+        *cases[i].knob = 0;
+        CHECK(h != NULL && g_evt == NVDS_MSGAPI_EVT_SUCCESS, cases[i].what);
+        if (h)
+            nvds_msgapi_disconnect(h);
+    }
+
+    /* The consumer needs its delivery thread; without it subscribe fails cleanly. */
+    NvDsMsgApiHandle h = nvds_msgapi_connect(up, NULL, NULL);
+    CHECK(h != NULL, "consumer thread: connect");
+    if (h) {
+        char *t[] = {g_sub_topic};
+        g_fake_thread_fails = 1;
+        CHECK(nvds_msgapi_subscribe(h, t, 1, on_ignore, NULL) == NVDS_MSGAPI_ERR,
+              "consumer thread: subscribe fails when the thread cannot start");
+        g_fake_thread_fails = 0;
+        CHECK(nvds_msgapi_subscribe(h, t, 1, on_ignore, NULL) == NVDS_MSGAPI_OK,
+              "consumer thread: a later subscribe works");
+        nvds_msgapi_disconnect(h);
+    }
+    g_free(up);
+    g_free(gone);
+    close(lfd);
+}
 #endif /* MAINSTREAM_HAVE_RDKAFKA */
 
 int main(void)
@@ -1114,6 +1223,7 @@ int main(void)
     test_connect_errors();
     test_security_cfg();
     test_bootstrap_forms();
+    test_endpoint_probe_undecided();
 #ifdef KAFKA_TEST_HAVE_MOCK
     test_transport_mock();
     printf("kafka transport: mock cluster roundtrip checked\n");

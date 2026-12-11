@@ -145,6 +145,60 @@ static void test_uri_vhost(void)
 }
 
 #ifdef MAINSTREAM_HAVE_RABBITMQ
+#if defined(__has_include)
+#if __has_include(<rabbitmq-c/amqp.h>)
+#include <rabbitmq-c/amqp.h>
+#define TEST_AMQP_HEADER 1
+#endif
+#endif
+#ifndef TEST_AMQP_HEADER
+#include <amqp.h>
+#endif
+
+/* ------------------------------------------- librabbitmq boundary (linked with --wrap) */
+/* Each knob makes the named librabbitmq call fail the way the library documents;
+ * 0 passes the call through to the real library. */
+static int g_fake_publish_status;
+static int g_fake_dup_fails;
+static int g_fake_no_sockfd;
+
+int __real_amqp_basic_publish(amqp_connection_state_t state, amqp_channel_t channel,
+                              amqp_bytes_t exchange, amqp_bytes_t routing_key,
+                              amqp_boolean_t mandatory, amqp_boolean_t immediate,
+                              struct amqp_basic_properties_t_ const *properties, amqp_bytes_t body);
+int __wrap_amqp_basic_publish(amqp_connection_state_t state, amqp_channel_t channel,
+                              amqp_bytes_t exchange, amqp_bytes_t routing_key,
+                              amqp_boolean_t mandatory, amqp_boolean_t immediate,
+                              struct amqp_basic_properties_t_ const *properties, amqp_bytes_t body);
+int __wrap_amqp_basic_publish(amqp_connection_state_t state, amqp_channel_t channel,
+                              amqp_bytes_t exchange, amqp_bytes_t routing_key,
+                              amqp_boolean_t mandatory, amqp_boolean_t immediate,
+                              struct amqp_basic_properties_t_ const *properties, amqp_bytes_t body)
+{
+    if (g_fake_publish_status)
+        return g_fake_publish_status;
+    return __real_amqp_basic_publish(state, channel, exchange, routing_key, mandatory, immediate,
+                                     properties, body);
+}
+
+amqp_bytes_t __real_amqp_bytes_malloc_dup(amqp_bytes_t src);
+amqp_bytes_t __wrap_amqp_bytes_malloc_dup(amqp_bytes_t src);
+amqp_bytes_t __wrap_amqp_bytes_malloc_dup(amqp_bytes_t src)
+{
+    if (g_fake_dup_fails) { /* out of memory: {0, NULL} */
+        amqp_bytes_t none = {0, NULL};
+        return none;
+    }
+    return __real_amqp_bytes_malloc_dup(src);
+}
+
+int __real_amqp_get_sockfd(amqp_connection_state_t state);
+int __wrap_amqp_get_sockfd(amqp_connection_state_t state);
+int __wrap_amqp_get_sockfd(amqp_connection_state_t state)
+{
+    return g_fake_no_sockfd ? -1 : __real_amqp_get_sockfd(state);
+}
+
 /* ---------------------------------------------------------------- AMQP 0-9-1 test peer */
 
 typedef struct Msg {
@@ -1027,6 +1081,66 @@ static void test_args(void)
     g_free(conn);
     peer_stop(p);
 }
+
+/* librabbitmq failures. nvds_msgapi.h: a lost broker connection is reported through
+ * connect_cb as NVDS_MSGAPI_EVT_SERVICE_DOWN; any failed call returns NVDS_MSGAPI_ERR. */
+static void test_library_faults(void)
+{
+    static const int lost[] = {AMQP_STATUS_SOCKET_CLOSED, AMQP_STATUS_HEARTBEAT_TIMEOUT,
+                               AMQP_STATUS_CONNECTION_CLOSED, AMQP_STATUS_SOCKET_ERROR};
+    Peer *p = peer_start();
+    p->preload = 1;
+    clear_env();
+    gchar *conn = g_strdup_printf("amqp:127.0.0.1;%d;u;p", p->port);
+    g_nev = 0;
+    NvDsMsgApiHandle h = nvds_msgapi_connect(conn, on_connect, NULL);
+    CHECK(h != NULL, "faults: connect");
+    if (h) {
+        for (size_t i = 0; i < G_N_ELEMENTS(lost); i++) {
+            g_fake_publish_status = lost[i];
+            CHECK(nvds_msgapi_send(h, (char *)"peer.f", k_body, sizeof k_body) == NVDS_MSGAPI_ERR,
+                  "faults: send on a lost connection fails");
+            CHECK(count_ev(h, NVDS_MSGAPI_EVT_SERVICE_DOWN) == (int)i + 1,
+                  "faults: each lost-connection status reports SERVICE_DOWN");
+        }
+        g_fake_publish_status = AMQP_STATUS_TABLE_TOO_BIG;
+        CHECK(nvds_msgapi_send(h, (char *)"peer.f", k_body, sizeof k_body) == NVDS_MSGAPI_ERR,
+              "faults: a publish refused for another reason fails");
+        CHECK(count_ev(h, NVDS_MSGAPI_EVT_SERVICE_DOWN) == (int)G_N_ELEMENTS(lost),
+              "faults: ... without reporting the service down");
+        g_fake_publish_status = 0;
+        CHECK(nvds_msgapi_send(h, (char *)"peer.f", k_body, sizeof k_body) == NVDS_MSGAPI_OK,
+              "faults: the connection is usable again");
+
+        Got g;
+        memset(&g, 0, sizeof g);
+        char *topics[] = {(char *)"peer.preload"};
+        g_fake_dup_fails = 1;
+        CHECK(nvds_msgapi_subscribe(h, topics, 1, on_msg, &g) == NVDS_MSGAPI_ERR,
+              "faults: subscribe fails when the queue name cannot be copied");
+        g_fake_dup_fails = 0;
+        nvds_msgapi_disconnect(h);
+    }
+
+    h = nvds_msgapi_connect(conn, NULL, NULL);
+    CHECK(h != NULL, "faults: second connect");
+    if (h) {
+        Got g;
+        memset(&g, 0, sizeof g);
+        char *topics[] = {(char *)"peer.preload"};
+        CHECK(nvds_msgapi_subscribe(h, topics, 1, on_msg, &g) == NVDS_MSGAPI_OK,
+              "faults: subscribe");
+        g_fake_no_sockfd = 1;
+        pump_until(h, NULL, 0, 100);
+        CHECK(g.n == 0, "faults: do_work without a socket returns without callbacks");
+        g_fake_no_sockfd = 0;
+        pump_until(h, &g.n, 1, 2000);
+        CHECK(g.n == 1, "faults: the buffered delivery arrives once the socket is back");
+        nvds_msgapi_disconnect(h);
+    }
+    g_free(conn);
+    peer_stop(p);
+}
 #endif /* MAINSTREAM_HAVE_RABBITMQ */
 
 int main(void)
@@ -1046,6 +1160,7 @@ int main(void)
     test_broker_loss();
     test_burst();
     test_args();
+    test_library_faults();
 #else
     printf("SKIP amqp peer transport (librabbitmq not in this build)\n");
 #endif

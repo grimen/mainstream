@@ -127,7 +127,11 @@ static void attach_tensor_meta(NvInferServerEngine *e, NvDsFrameMeta *frame, NvD
     NvDsInferTensorMeta *tm;
     NvDsUserMeta *um;
     guint i;
-    if (!e || !frame || !batch || !data || nelem == 0)
+    /* publish_output: data non-NULL and nelem >= 1 (a product of factors >= 1).
+     * includes/nvdsmeta.h does not promise a user meta: take it before building
+     * the tensor meta so a missing one leaves nothing to undo. */
+    um = nvds_acquire_user_meta_from_pool(batch);
+    if (!um)
         return;
     tm = g_new0(NvDsInferTensorMeta, 1);
     tm->unique_id = e->cfg.unique_id;
@@ -147,7 +151,6 @@ static void attach_tensor_meta(NvInferServerEngine *e, NvDsFrameMeta *frame, NvD
     tm->out_buf_ptrs_host = g_new0(void *, 1);
     tm->out_buf_ptrs_host[0] = dup_bytes(data, nelem * sizeof(float));
     tm->output_layers_info[0].buffer = tm->out_buf_ptrs_host[0];
-    um = nvds_acquire_user_meta_from_pool(batch);
     um->user_meta_data = tm;
     um->base_meta.meta_type = (NvDsMetaType)NVDSINFER_TENSOR_OUTPUT_META;
     um->base_meta.release_func = tensor_meta_release;
@@ -162,9 +165,7 @@ static void load_labels(NvInferServerEngine *e)
     gchar **lines;
     if (!e || e->labels_loaded)
         return;
-    e->labels_loaded = TRUE;
-    if (!e->cfg.labelfile_path[0])
-        return;
+    e->labels_loaded = TRUE; /* the caller checked labelfile_path */
     if (!g_file_get_contents(e->cfg.labelfile_path, &text, &len, NULL) || !text)
         return;
     if (len && text[len - 1] == '\n') {
@@ -175,8 +176,6 @@ static void load_labels(NvInferServerEngine *e)
     lines = g_strsplit(text, "\n", -1);
     g_free(text);
     e->labels = lines;
-    if (!lines)
-        return;
     for (guint i = 0; lines[i]; i++) {
         g_strstrip(lines[i]);
         e->n_labels++;
@@ -186,9 +185,7 @@ static void load_labels(NvInferServerEngine *e)
 static int argmax_f(const float *v, size_t n, float *score)
 {
     size_t best = 0;
-    float bests;
-    if (!v || n == 0)
-        return -1;
+    float bests; /* the caller checked v and n >= 1 */
     bests = v[0];
     for (size_t i = 1; i < n; i++) {
         if (v[i] > bests) {
@@ -199,6 +196,12 @@ static int argmax_f(const float *v, size_t n, float *score)
     if (score)
         *score = bests;
     return (int)best;
+}
+
+/* Return one acquired, still unattached meta to its pool. */
+static void give_back(NvDsBatchMeta *batch, gpointer meta, NvDsMetaPool *pool)
+{
+    g_list_free(nvds_clear_meta_list(batch, g_list_prepend(NULL, meta), pool));
 }
 
 /* Full-frame classification: one object plus NvDsClassifierMeta. The label is
@@ -221,9 +224,20 @@ static void attach_classifier_result(NvInferServerEngine *e, NvDsFrameMeta *fram
     if (best < 0 || !e->labels || (guint)best >= e->n_labels || !e->labels[best])
         return;
     label = e->labels[best];
+    /* includes/nvdsmeta.h does not promise the pools always hand out a meta:
+     * acquire all three first and give back whatever was acquired. */
     obj = nvds_acquire_obj_meta_from_pool(batch);
-    if (!obj)
+    cm = nvds_acquire_classifier_meta_from_pool(batch);
+    li = nvds_acquire_label_info_meta_from_pool(batch);
+    if (!obj || !cm || !li) {
+        if (obj)
+            give_back(batch, obj, batch->obj_meta_pool);
+        if (cm)
+            give_back(batch, cm, batch->classifier_meta_pool);
+        if (li)
+            give_back(batch, li, batch->label_info_meta_pool);
         return;
+    }
     obj->unique_component_id = (gint)e->cfg.unique_id;
     obj->class_id = best;
     obj->confidence = score;
@@ -236,13 +250,7 @@ static void attach_classifier_result(NvInferServerEngine *e, NvDsFrameMeta *fram
     obj->text_params.font_params.font_name = (char *)"Serif";
     obj->text_params.font_params.font_size = 11;
     nvds_add_obj_meta_to_frame(frame, obj, NULL);
-    cm = nvds_acquire_classifier_meta_from_pool(batch);
-    if (!cm)
-        return;
     cm->unique_component_id = (gint)e->cfg.unique_id;
-    li = nvds_acquire_label_info_meta_from_pool(batch);
-    if (!li)
-        return;
     li->num_classes = e->n_labels;
     li->result_class_id = (guint)best;
     li->result_prob = score;
@@ -260,8 +268,6 @@ static void attach_detector_box(NvInferServerEngine *e, NvDsFrameMeta *frame, Nv
 {
     NvDsObjectMeta *obj;
     float left, top, width, height, score;
-    if (!e || !frame || !batch || !data)
-        return;
     if (e->cfg.network_type != NVINFERSERVER_NET_DETECTOR)
         return;
     left = data[0];
@@ -293,8 +299,7 @@ static void publish_output(NvInferServerEngine *e, NvDsFrameMeta *frame, NvDsBat
                            const float *data, size_t nelem, const int64_t *shape, int32_t nd,
                            const char *name)
 {
-    if (!data || nelem == 0)
-        return;
+    /* Both callers pass a non-NULL buffer of nelem >= 1 floats. */
     if (e->cfg.output_tensor_meta)
         attach_tensor_meta(e, frame, batch, data, nelem, shape, nd, name);
     attach_classifier_result(e, frame, batch, data, nelem);
@@ -366,8 +371,6 @@ static float *preproc(NvInferServerEngine *e, const GstVideoFrame *f, int *out_c
     int src_h = (int)GST_VIDEO_FRAME_HEIGHT(f);
     float scale = e->cfg.net_scale != 0.f ? e->cfg.net_scale : 1.f;
     float *dst = g_malloc(sizeof(float) * (size_t)C * (size_t)H * (size_t)W);
-    if (!dst)
-        return NULL;
     for (int y = 0; y < H; y++) {
         for (int x = 0; x < W; x++) {
             guint8 r, g, b;
@@ -416,8 +419,8 @@ NvInferServerEngine *nvinferserver_engine_open(const NvInferServerCfg *cfg)
     if (cfg->in_name[0])
         g_strlcpy(e->in_name, cfg->in_name, sizeof e->in_name);
 
-    if (model && nvinferserver_provider_resolve(e->cfg.infer_provider) ==
-                     NVINFERSERVER_PROV_ORT_MIGRAPHX) {
+    if (model &&
+        nvinferserver_provider_resolve(e->cfg.infer_provider) == NVINFERSERVER_PROV_ORT_MIGRAPHX) {
         NvInferServerOrtEpOpts o;
         NvInferServerOrtEpResult res;
         memset(&o, 0, sizeof o);
@@ -529,8 +532,8 @@ static gboolean run_migraphx(NvInferServerEngine *e, float *inbuf, int C, int H,
 {
     ProviderTensor ins[2];
     int64_t sh[4] = {1, C, H, W};
-    static const char *names[] = {"images", "data", "input", "input.1", "input_1", "input_1:0",
-                                  "image_input", "A", NULL};
+    static const char *names[] = {"images",    "data",        "input", "input.1", "input_1",
+                                  "input_1:0", "image_input", "A",     NULL};
     memset(ins, 0, sizeof ins);
     ins[0].ptr = inbuf;
     ins[0].shape = sh;
@@ -580,11 +583,8 @@ gboolean nvinferserver_engine_infer_frame(NvInferServerEngine *e, GstVideoFrame 
     float *inbuf;
     if (!e || !vf || !frame || !batch)
         return FALSE;
-    if (!nvinferserver_engine_ready(e))
-        return FALSE;
+    /* nvinferserver_engine_open only returns ready engines; preproc uses g_malloc. */
     inbuf = preproc(e, vf, &C, &H, &W);
-    if (!inbuf)
-        return FALSE;
     if (e->ort) {
         float *out = NULL;
         int64_t osh[8];

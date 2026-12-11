@@ -258,6 +258,7 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static const char *g_reg_service = "_nmos-register._tcp"; /* the one the "zone" has */
 static unsigned g_reg_port;
 static int g_q_register, g_q_registration, g_q_system, g_q_dead_srv;
+static int g_dns_malformed; /* answers carry records a resolver must skip */
 
 static int put_name(unsigned char *p, size_t cap, const char *name)
 {
@@ -289,8 +290,10 @@ static void put16(unsigned char *p, unsigned v)
 
 struct Rr {
     int type;
-    const char *target; /* PTR / SRV target name */
-    unsigned port;      /* SRV only */
+    const char *target;       /* PTR / SRV target name */
+    unsigned port;            /* SRV only */
+    const unsigned char *raw; /* when set, the RDATA verbatim */
+    size_t raw_len;
 };
 
 /* A DNS response message: one question, the given answers. */
@@ -325,6 +328,14 @@ static int dns_message(const char *qname, int qtype, const struct Rr *rr, int n,
         put16(buf + o + 6, 120);
         rdlen_at = o + 8;
         o += 10;
+        if (rr[i].raw) {
+            if (o + rr[i].raw_len > (size_t)cap)
+                return -1;
+            memcpy(buf + o, rr[i].raw, rr[i].raw_len);
+            o += rr[i].raw_len;
+            put16(buf + rdlen_at, (unsigned)rr[i].raw_len);
+            continue;
+        }
         if (rr[i].type == ns_t_srv) {
             if (o + 6 > (size_t)cap)
                 return -1;
@@ -344,9 +355,18 @@ static int dns_message(const char *qname, int qtype, const struct Rr *rr, int n,
 
 static int fake_dns(const char *name, int type, unsigned char *answer, int anslen)
 {
+    /* RDATA a resolver cannot use: a name whose compression pointer leaves the
+     * message (RFC 1035 4.1.4), and an SRV shorter than priority, weight, port
+     * and a target (RFC 2782). */
+    static const unsigned char bad_name[] = {0xc0, 0xff};
+    static const unsigned char short_srv[] = {0, 0, 0, 0};
+    static const unsigned char srv_bad_target[] = {0, 0, 0, 0, 0x1f, 0x90, 0xc0, 0xff};
+    static const unsigned char a_rdata[] = {127, 0, 0, 1};
     char inst[128];
-    struct Rr rr[2];
+    struct Rr rr[4];
     const char *svc = NULL;
+
+    memset(rr, 0, sizeof rr);
 
     pthread_mutex_lock(&g_mu);
     if (strcmp(name, "_nmos-register._tcp") == 0)
@@ -371,6 +391,16 @@ static int fake_dns(const char *name, int type, unsigned char *answer, int ansle
             svc = "_nmos-system._tcp";
         if (!svc)
             return -1;
+        if (g_dns_malformed) {
+            /* A PTR whose instance name cannot be read, then the good one. */
+            rr[0].type = ns_t_ptr;
+            rr[0].raw = bad_name;
+            rr[0].raw_len = sizeof bad_name;
+            rr[1].type = ns_t_ptr;
+            rr[1].target = strcmp(svc, "_nmos-system._tcp") == 0 ? "sys._nmos-system._tcp.example"
+                                                                 : "reg.registry.example";
+            return dns_message(name, type, rr, 2, answer, anslen);
+        }
         /* An advertised instance whose SRV does not resolve, then a good one. */
         snprintf(inst, sizeof inst, "dead.%s.example", svc);
         rr[0].type = ns_t_ptr;
@@ -392,6 +422,23 @@ static int fake_dns(const char *name, int type, unsigned char *answer, int ansle
         if (strcmp(name, "reg.registry.example") != 0 &&
             strcmp(name, "sys._nmos-system._tcp.example") != 0)
             return -1;
+        if (g_dns_malformed) {
+            /* An A record, a truncated SRV and an SRV whose target cannot be
+             * read precede the usable SRV. */
+            rr[0].type = ns_t_a;
+            rr[0].raw = a_rdata;
+            rr[0].raw_len = sizeof a_rdata;
+            rr[1].type = ns_t_srv;
+            rr[1].raw = short_srv;
+            rr[1].raw_len = sizeof short_srv;
+            rr[2].type = ns_t_srv;
+            rr[2].raw = srv_bad_target;
+            rr[2].raw_len = sizeof srv_bad_target;
+            rr[3].type = ns_t_srv;
+            rr[3].target = "localhost";
+            rr[3].port = g_reg_port;
+            return dns_message(name, type, rr, 4, answer, anslen);
+        }
         rr[0].type = ns_t_srv;
         rr[0].target = "localhost";
         rr[0].port = g_reg_port;
@@ -430,6 +477,7 @@ static int g_log_n;
 static int g_fail_device_posts; /* answer this many device POSTs with 500 */
 static int g_hb_404;            /* answer this many heartbeats with 404 */
 static int g_sys_down;          /* System API answers 503 */
+static const char *g_sys_body;  /* System API /global body, NULL: the default */
 static int g_listen = -1;
 static pthread_t g_srv_th;
 
@@ -535,6 +583,10 @@ static void handle(int fd)
             reply(fd, 503, "application/json", "{}");
             return;
         }
+        if (g_sys_body) {
+            reply(fd, 200, "application/json", g_sys_body);
+            return;
+        }
         reply(fd, 200, "application/json",
               "{\"id\":\"9e4c2a1d-0000-4000-8000-000000000009\",\"version\":\"1:0\","
               "\"label\":\"sys\",\"description\":\"\",\"tags\":{},"
@@ -543,10 +595,14 @@ static void handle(int fd)
         return;
     }
     if (!strcmp(method, "GET") && !strncmp(path, "/manifest/", 10)) {
-        if ((e = log_add("manifest")) != NULL)
+        if ((e = log_add("manifest")) != NULL) {
+            /* The whole request-target's length (path[] holds at most 511). */
+            const char *t = strchr(req, ' ');
+            e->code = t ? (int)strcspn(t + 1, " \r\n") : 0;
             g_log_n++;
+        }
         pthread_mutex_unlock(&g_mu);
-        if (!strcmp(path, "/manifest/good.sdp"))
+        if (!strcmp(path, "/manifest/good.sdp") || !strncmp(path, "/manifest/long-", 15))
             reply(fd, 200, "application/sdp", k_manifest);
         else if (!strcmp(path, "/manifest/huge.sdp")) {
             static char huge[12000];
@@ -557,6 +613,14 @@ static void handle(int fd)
         }
         else if (!strcmp(path, "/manifest/not-sdp"))
             reply(fd, 200, "text/plain", "hello");
+        else if (!strcmp(path, "/manifest/not-http")) {
+            static const char junk[] = "hello there\r\n\r\nv=0\r\n";
+            send(fd, junk, sizeof junk - 1, MSG_NOSIGNAL);
+        }
+        else if (!strcmp(path, "/manifest/no-body")) {
+            static const char head[] = "HTTP/1.1 200 OK\r\nContent-Type: application/sdp\r\n";
+            send(fd, head, sizeof head - 1, MSG_NOSIGNAL);
+        }
         else
             reply(fd, 404, "application/json", "{}");
         return;
@@ -1008,7 +1072,8 @@ static void test_put_target(void)
         static const char *with_port[] = {
             "http://127.0.0.1:%u/manifest/missing.sdp", "http://127.0.0.1:%u/manifest/not-sdp",
             "https://127.0.0.1:%u/manifest/good.sdp",   "http://:%u/manifest/good.sdp",
-            "http://[::1]:%u/manifest/good.sdp",        "http://127.0.0.1:%u/manifest/huge.sdp"};
+            "http://[::1]:%u/manifest/good.sdp",        "http://127.0.0.1:%u/manifest/huge.sdp",
+            "http://127.0.0.1:%u/manifest/not-http",    "http://127.0.0.1:%u/manifest/no-body"};
         static const char *literal[] = {
             "http://127.0.0.1:0/manifest/good.sdp", "http://127.0.0.1:70000/manifest/good.sdp",
             "http://127.0.0.1", "http://127.0.0.1/manifest/default-port.sdp"};
@@ -1037,6 +1102,31 @@ static void test_put_target(void)
             put_target(body);
             CHECK(status_of() >= 400, "manifest_href that refuses the connection → error");
         }
+        /* A 1 KiB manifest_href: the node fetches exactly that URL or reports an
+         * error; it never fetches a shortened URL (here one that also serves SDP). */
+        {
+            static char href[1200], big[1400];
+            int m, from_m = log_count(), got;
+            size_t o = (size_t)snprintf(href, sizeof href, "http://127.0.0.1:%u/manifest/long-",
+                                        g_reg_port);
+            size_t path_len;
+            while (o + 2 < sizeof href)
+                href[o++] = 'a';
+            href[o] = 0;
+            path_len = strlen(strchr(href + 7, '/'));
+            snprintf(big, sizeof big, "{\"id\":\"%s\",\"manifest_href\":\"%s\"}", k_sender_uuid,
+                     href);
+            put_target(big);
+            got = status_of();
+            m = find_entry(from_m, "manifest", NULL, NULL, NULL);
+            if (got == 202)
+                CHECK(m >= 0 && (size_t)g_log[m].code == path_len,
+                      "1 KiB manifest_href accepted → that exact URL was fetched");
+            else
+                CHECK(got >= 400 && (m < 0 || (size_t)g_log[m].code == path_len),
+                      "1 KiB manifest_href refused → no other URL fetched");
+            reset_act();
+        }
         snprintf(body, sizeof body, "{\"id\":\"%s\"}", k_sender_uuid);
         put_target(body);
         CHECK(status_of() >= 400, "subscribe without manifest_href → error");
@@ -1057,6 +1147,70 @@ static void test_put_target(void)
     compact_into(body_of(), c, sizeof c);
     CHECK(strstr(c, "\"active\":false") != NULL, "refused target leaves the receiver inactive");
     g_cb_ok = 1;
+}
+
+/* A node whose System API answers `sys_body`: it registers, and its first
+ * heartbeat index is returned (-1 if none). The node is left running. */
+static int start_with_system(NvDsNmosNodeServer *node, const char *seed, const char *sys_body)
+{
+    NvDsNmosReceiverConfig rx = {0};
+    int from = log_count();
+
+    pthread_mutex_lock(&g_mu);
+    g_sys_body = sys_body;
+    pthread_mutex_unlock(&g_mu);
+    rx.sdp = k_rx;
+    if (!start_node(node, seed, &rx, 1, NULL, 0))
+        return -1;
+    return wait_entry(12000, from, "hb", NULL, NULL, NULL);
+}
+
+/* IS-09 is04.heartbeat_interval below the minimum of 1 s, read with JSON
+ * whitespace around the colon, and a domain_number that is not a number; the
+ * registry is found through DNS answers that carry records to skip. */
+static void test_system_heartbeat_floor_and_dns_skips(void)
+{
+    NvDsNmosNodeServer node;
+    int hb, hb2;
+    long t;
+
+    g_reg_service = "_nmos-register._tcp";
+    g_dns_malformed = 1;
+    hb = start_with_system(
+        &node, "system-floor",
+        "{\"is04\":{\"heartbeat_interval\" :  0},\"ptp\":{\"domain_number\":\"x\"}}");
+    CHECK(hb >= 0, "registry found past unusable PTR, A and SRV records (RFC 2782, RFC 6763)");
+    if (hb >= 0) {
+        t = now_ms();
+        hb2 = wait_entry(3500, hb + 1, "hb", NULL, g_log[hb].id, NULL);
+        CHECK(hb2 > hb && now_ms() - t < 3500,
+              "heartbeat_interval 0 → heartbeats at the 1 s minimum, not the 5 s default");
+    }
+    CHECK(destroy_nmos_node_server(&node), "destroy");
+    g_dns_malformed = 0;
+}
+
+/* A heartbeat_interval far above the default is not shortened to it; an
+ * IS-09 document with neither field, or with a key and no value, leaves the
+ * defaults and registration goes ahead. */
+static void test_system_heartbeat_ceiling_and_missing_fields(void)
+{
+    NvDsNmosNodeServer node;
+    int hb;
+
+    hb =
+        start_with_system(&node, "system-ceiling",
+                          "{\"is04\":{\"heartbeat_interval\":1000},\"comment\":\"domain_number\"}");
+    CHECK(hb >= 0, "registers with a long heartbeat_interval");
+    if (hb >= 0)
+        CHECK(wait_entry(6000, hb + 1, "hb", NULL, g_log[hb].id, NULL) < 0,
+              "heartbeat_interval 1000 → no heartbeat at the 5 s default");
+    CHECK(destroy_nmos_node_server(&node), "destroy");
+
+    hb = start_with_system(&node, "system-empty", "{}");
+    CHECK(hb >= 0, "registers with an IS-09 document without is04/ptp");
+    CHECK(destroy_nmos_node_server(&node), "destroy");
+    g_sys_body = NULL;
 }
 
 int main(void)
@@ -1089,6 +1243,9 @@ int main(void)
     CHECK(hb >= 0, "registry advertised as _nmos-registration._tcp is used");
     CHECK(g_q_registration > 0, "legacy service name browsed");
     CHECK(destroy_nmos_node_server(&legacy), "destroy second node");
+    g_sys_down = 0;
+    test_system_heartbeat_floor_and_dns_skips();
+    test_system_heartbeat_ceiling_and_missing_fields();
 
     stop_registry();
     if (g_fail) {

@@ -36,14 +36,28 @@ typedef struct {
     int port;
     volatile int ready_code;
     volatile int requests;
+    const char *volatile body;
 } Stub;
+
+#ifdef MAINSTREAM_HAVE_CURL
+/* libcurl boundary (linked with --wrap): a handle libcurl cannot create. */
+#include <curl/curl.h>
+static int g_no_curl_handle;
+CURL *__real_curl_easy_init(void);
+CURL *__wrap_curl_easy_init(void);
+CURL *__wrap_curl_easy_init(void)
+{
+    return g_no_curl_handle ? NULL : __real_curl_easy_init();
+}
+#endif
 
 static void *serve(void *arg)
 {
     Stub *stub = (Stub *)arg;
     for (;;) {
         char req[1024];
-        char resp[256];
+        char resp[512];
+        const char *body = stub->body ? stub->body : "";
         ssize_t n;
         int code;
         int c = accept(stub->fd, NULL, NULL);
@@ -54,7 +68,8 @@ static void *serve(void *arg)
         stub->requests++;
         code = strncmp(req, "GET /v2/health/ready ", 21) == 0 ? stub->ready_code : 404;
         snprintf(resp, sizeof resp,
-                 "HTTP/1.1 %d X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", code);
+                 "HTTP/1.1 %d X\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s", code,
+                 strlen(body), body);
         if (send(c, resp, strlen(resp), 0) < 0)
             perror("send");
         close(c);
@@ -120,6 +135,14 @@ int main(void)
     CHECK(nvinferserver_triton_http_ready(url), "http base url ready");
     snprintf(url, sizeof url, "http://127.0.0.1:%d/v2/health/ready", stub.port);
     CHECK(nvinferserver_triton_http_ready(url), "full health url ready");
+    /* A ready answer may carry a body; only the status counts. */
+    stub.body = "{\"ready\":true}";
+    snprintf(url, sizeof url, "127.0.0.1:%d", stub.port);
+    CHECK(nvinferserver_triton_http_ready(url), "ready with a response body");
+    stub.body = NULL;
+    g_no_curl_handle = 1;
+    CHECK(!nvinferserver_triton_http_ready(url), "no curl handle is not ready");
+    g_no_curl_handle = 0;
     stub.ready_code = 503;
     snprintf(url, sizeof url, "127.0.0.1:%d", stub.port);
     CHECK(!nvinferserver_triton_http_ready(url), "503 is not ready");

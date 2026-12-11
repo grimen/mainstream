@@ -605,9 +605,7 @@ static void dr_msg_cb(rd_kafka_t *rk, const rd_kafka_message_t *m, void *opaque)
 {
     (void)rk;
     (void)opaque;
-    SendCompl *sc = (SendCompl *)m->_private;
-    if (!sc)
-        return;
+    SendCompl *sc = (SendCompl *)m->_private; /* every produce() passes one */
     NvDsMsgApiErrorType err = map_err(m->err);
     if (sc->sync) {
         /* The waiter owns sc (its stack); do not touch it after done is set. */
@@ -703,9 +701,8 @@ static int brokers_reachable(const char *brokers)
 static rd_kafka_conf_t *new_conf(const MsgapiKafkaConfig *c, int consumer)
 {
     char errstr[512];
+    /* msgapi_kafka_parse_config built both pair lists from this config already. */
     gchar **kv = msgapi_kafka_conf_pairs(c, consumer);
-    if (!kv)
-        return NULL;
     rd_kafka_conf_t *conf = rd_kafka_conf_new();
     for (gchar **p = kv; p[0] && p[1]; p += 2) {
         if (rd_kafka_conf_set(conf, p[0], p[1], errstr, sizeof errstr) != RD_KAFKA_CONF_OK) {

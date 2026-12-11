@@ -225,6 +225,19 @@ static void test_api_contract(void)
           "mem send to an unsubscribed topic");
     nvds_msgapi_do_work(h);
     CHECK(g_any == 0, "a topic outside the subscription is not delivered");
+    /* Like every broker adapter: no topic list, or an empty one, is an error. */
+    CHECK(nvds_msgapi_subscribe(h, NULL, 1, on_any, NULL) == NVDS_MSGAPI_ERR,
+          "subscribe without a topic list is an error");
+    CHECK(nvds_msgapi_subscribe(h, topics, 0, on_any, NULL) == NVDS_MSGAPI_ERR,
+          "subscribe to zero topics is an error");
+    /* A later subscribe replaces the topic list. */
+    char *other[] = {(char *)"other"};
+    CHECK(nvds_msgapi_subscribe(h, other, 1, on_any, NULL) == NVDS_MSGAPI_OK, "mem resubscribe");
+    CHECK(nvds_msgapi_send(h, (char *)"other", (const uint8_t *)"x", 1) == NVDS_MSGAPI_OK &&
+              nvds_msgapi_send(h, (char *)"wanted", (const uint8_t *)"x", 1) == NVDS_MSGAPI_OK,
+          "mem send to the new and the old topic");
+    nvds_msgapi_do_work(h);
+    CHECK(g_any == 1, "after resubscribing only the new topic is delivered");
     CHECK(nvds_msgapi_disconnect(h) == NVDS_MSGAPI_OK, "mem disconnect");
     nvds_msgapi_do_work(NULL);
     CHECK(nvds_msgapi_disconnect(NULL) == NVDS_MSGAPI_ERR, "disconnect(NULL) is an error");

@@ -36,10 +36,9 @@ typedef struct Conn {
     GQueue *q;
 } Conn;
 
+/* Only called with a subscription, which has at least one topic. */
 static int topic_wanted(Conn *c, const char *topic)
 {
-    if (c->ntopics <= 0)
-        return 1;
     for (int i = 0; i < c->ntopics; i++)
         if (c->topics[i] && topic && strcmp(c->topics[i], topic) == 0)
             return 1;
@@ -226,12 +225,12 @@ NvDsMsgApiErrorType nvds_msgapi_subscribe(NvDsMsgApiHandle h_ptr, char **topics,
         return msgapi_azure_subscribe(h_ptr, topics, num_topics, cb, user_ctx);
 #endif
     Conn *c = (Conn *)h_ptr;
-    if (!c || !cb)
+    if (!c || !cb || !topics || num_topics <= 0)
         return NVDS_MSGAPI_ERR;
     for (int i = 0; i < c->ntopics; i++)
         g_free(c->topics[i]);
     g_free(c->topics);
-    c->ntopics = num_topics > 0 ? num_topics : 0;
+    c->ntopics = num_topics;
     c->topics = g_new0(char *, (size_t)c->ntopics + 1);
     for (int i = 0; i < c->ntopics; i++)
         c->topics[i] = g_strdup(topics[i]);
