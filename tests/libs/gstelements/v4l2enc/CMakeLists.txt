@@ -8,3 +8,21 @@ target_link_libraries(test_nvv4l2enc_va PRIVATE gstelements_v4l2enc)
 target_compile_options(test_nvv4l2enc_va PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvv4l2enc_va COMMAND test_nvv4l2enc_va)
 set_tests_properties(nvv4l2enc_va PROPERTIES TIMEOUT 180 SKIP_REGULAR_EXPRESSION "^SKIP")
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GSTAPP REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0
+                  gstreamer-video-1.0)
+
+add_executable(test_nvv4l2enc_stream test_nvv4l2enc_stream.c)
+target_link_libraries(test_nvv4l2enc_stream PRIVATE gstelements_v4l2enc PkgConfig::GSTAPP)
+target_compile_options(test_nvv4l2enc_stream PRIVATE -Wall -Wextra -Werror)
+add_dependencies(test_nvv4l2enc_stream gstnvvideoconvert)
+add_test(NAME nvv4l2enc_stream
+         COMMAND test_nvv4l2enc_stream $<TARGET_FILE:gstnvvideoconvert>)
+set_tests_properties(nvv4l2enc_stream PROPERTIES TIMEOUT 300 SKIP_REGULAR_EXPRESSION "^SKIP")
+
+add_executable(test_nvv4l2enc_fallback test_nvv4l2enc_fallback.c)
+target_link_libraries(test_nvv4l2enc_fallback PRIVATE PkgConfig::GSTAPP)
+target_compile_options(test_nvv4l2enc_fallback PRIVATE -Wall -Wextra -Werror)
+add_dependencies(test_nvv4l2enc_fallback gstnvv4l2enc)
+add_test(NAME nvv4l2enc_fallback COMMAND test_nvv4l2enc_fallback $<TARGET_FILE:gstnvv4l2enc>)

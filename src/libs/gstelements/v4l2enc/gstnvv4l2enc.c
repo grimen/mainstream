@@ -582,19 +582,24 @@ static void apply_encoder_props(GstNvV4l2Enc *self)
 
     const char *fname = factory_name(enc);
     gboolean va = fname && g_str_has_prefix(fname, "va");
-    gboolean kbps = va || g_strcmp0(fname, "x264enc") == 0 || g_strcmp0(fname, "x265enc") == 0;
+    gboolean x264 = g_strcmp0(fname, "x264enc") == 0;
+    gboolean x265 = g_strcmp0(fname, "x265enc") == 0;
+    gboolean kbps = va || x264 || x265;
+    guint kbit = MAX(self->bitrate / 1000u, 1u);
 
     if (have_prop(enc, "bitrate")) {
         guint br = self->bitrate;
-        if (kbps) {
-            br = self->bitrate / 1000u;
-            if (br < 1)
-                br = 1;
-        }
+        if (kbps)
+            br = kbit;
         g_object_set(enc, "bitrate", br, NULL);
     }
-    if (have_prop(enc, "key-int-max"))
-        g_object_set(enc, "key-int-max", (gint)self->iframeinterval, NULL);
+    if (have_prop(enc, "key-int-max")) {
+        /* An IDR at least every idrinterval frames, an intra frame every iframeinterval. */
+        guint keyint = self->iframeinterval;
+        if (self->idrinterval && (!keyint || self->idrinterval < keyint))
+            keyint = self->idrinterval;
+        g_object_set(enc, "key-int-max", (gint)keyint, NULL);
+    }
     if (have_prop(enc, "byte-stream"))
         g_object_set(enc, "byte-stream", TRUE, NULL);
     if (have_prop(enc, "aud"))
@@ -658,15 +663,43 @@ static void apply_encoder_props(GstNvV4l2Enc *self)
         if (prof)
             g_object_set(enc, "profile", prof, NULL);
     }
-    if (kbps && have_prop(enc, "option-string") && self->insert_sps_pps)
-        g_object_set(enc, "option-string", "repeat-headers=1", NULL);
+    /* H.264 Profile=High: x264 signals profile_idc 100 only once a High tool is on. */
+    if (x264 && have_prop(enc, "dct8x8"))
+        g_object_set(enc, "dct8x8", self->profile == 4, NULL);
 
-    if (self->control_rate == 2 && have_prop(enc, "quantizer") && self->constqp &&
-        self->constqp[0]) {
-        gint q = g_ascii_strtoll(self->constqp, NULL, 10);
-        if (q > 0)
-            g_object_set(enc, "quantizer", q, NULL);
+    gint q = 0;
+    if (self->control_rate == 2 && self->constqp && self->constqp[0])
+        q = g_ascii_strtoll(self->constqp, NULL, 10);
+    gboolean cqp = q > 0;
+
+    if (kbps && have_prop(enc, "option-string")) {
+        GString *opts = g_string_new(NULL);
+        if (self->insert_sps_pps)
+            g_string_append(opts, "repeat-headers=1:");
+        if (x265) {
+            /* Closed GOP: x265 keyframes are IDR (as x264's), so idrinterval and
+             * force-idr yield IDR pictures rather than CRA. */
+            g_string_append(opts, "open-gop=0:");
+            /* x265enc has no aud property. */
+            if (self->insert_aud)
+                g_string_append(opts, "aud=1:");
+            /* control-rate=constant_bitrate: cap the rate with a one-second VBV. */
+            if (!cqp && self->control_rate == 1)
+                g_string_append_printf(opts, "vbv-maxrate=%u:vbv-bufsize=%u:", kbit, kbit);
+        }
+        if (opts->len)
+            g_string_truncate(opts, opts->len - 1);
+        g_object_set(enc, "option-string", opts->str, NULL);
+        g_string_free(opts, TRUE);
     }
+
+    /* control-rate=constantQP: x264 needs pass=quant for quantizer to apply; x265 takes qp. */
+    if (cqp && have_prop(enc, "quantizer"))
+        g_object_set(enc, "quantizer", q, NULL);
+    if (x264 && have_prop(enc, "pass"))
+        g_object_set(enc, "pass", cqp ? 4 /* quant */ : 0 /* cbr */, NULL);
+    if (x265 && have_prop(enc, "qp"))
+        g_object_set(enc, "qp", cqp ? q : -1, NULL);
 
     log_noop_once(self, 0, "unmapped-nvidia-props");
 }
@@ -675,7 +708,8 @@ static void push_force_key(GstNvV4l2Enc *self)
 {
     if (!self->encoder || self->dummy)
         return;
-    GstPad *p = gst_element_get_static_pad(self->encoder, "sink");
+    /* An upstream event travels from the encoder's src pad; a sink pad rejects it. */
+    GstPad *p = gst_element_get_static_pad(self->encoder, "src");
     if (!p)
         return;
     gst_pad_send_event(p,
@@ -949,6 +983,8 @@ static void gst_nv_v4l2_enc_set_property(GObject *obj, guint prop_id, const GVal
             break;
         case PROP_IDRINTERVAL:
             self->idrinterval = g_value_get_uint(value);
+            if (self->built)
+                apply_encoder_props(self);
             break;
         case PROP_IFRAMEINTERVAL:
             self->iframeinterval = g_value_get_uint(value);
