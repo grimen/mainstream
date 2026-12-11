@@ -271,16 +271,27 @@ bool ensure_session(const char *model_path)
     config.batch_mode = 0;
     config.gpu_id = 0;
     config.cache_dir = getenv("MAINSTREAM_MXR_CACHE");
-    if (provider_create(&config, NV_PROV_MIGRAPHX, &g_session.ctx) != NV_PROV_OK || !g_session.ctx) {
+    /* As gst-nvinfer's runtime model load (DsNvInferImpl::loadModel): build
+     * the new model aside. If it fails, free it and keep the loaded one; if
+     * it loads, it replaces the old one, which is freed. */
+    std::string path = model_path; /* may throw: before anything is created */
+    ProviderCtx *ctx = nullptr;
+    ProviderProgram *prog = nullptr;
+    if (provider_create(&config, NV_PROV_MIGRAPHX, &ctx) != NV_PROV_OK || !ctx) {
         g_printerr("TRITON_YOLO_COMPILE fail open %s\n", model_path ? model_path : "?");
         return false;
     }
     int64_t shape[4] = {1, 3, 320, 320};
-    if (provider_program_get(g_session.ctx, shape, 4, 1, &g_session.prog) != NV_PROV_OK) {
-        g_printerr("TRITON_YOLO_COMPILE fail %s (%s)\n", model_path, provider_error_string(g_session.ctx));
+    if (provider_program_get(ctx, shape, 4, 1, &prog) != NV_PROV_OK || !prog) {
+        g_printerr("TRITON_YOLO_COMPILE fail %s (%s)\n", model_path, provider_error_string(ctx));
+        provider_destroy(ctx);
         return false;
     }
-    g_session.path = model_path;
+    if (g_session.ctx)
+        provider_destroy(g_session.ctx);
+    g_session.ctx = ctx;
+    g_session.prog = prog;
+    g_session.path = std::move(path);
     g_print("TRITON_YOLO_COMPILE ok %s target=%s\n", model_path,
             provider_compile_target() ? provider_compile_target() : "?");
     return true;
@@ -290,23 +301,36 @@ bool ensure_processor(const char *so_path)
 {
     if (g_processor.proc && g_processor.path == so_path)
         return true;
-    g_processor.so = dlopen(so_path, RTLD_NOW | RTLD_LOCAL);
-    if (!g_processor.so) {
+    /* As ensure_session, and nvdsinferserver initCustomProcessor: build the
+     * new processor aside. A library that does not yield one is closed again
+     * and the loaded processor stays; on success the old processor is deleted
+     * before its library is closed. */
+    std::string path = so_path; /* may throw: before anything is opened */
+    void *lib = dlopen(so_path, RTLD_NOW | RTLD_LOCAL);
+    if (!lib) {
         g_printerr("TRITON_YOLO processor dlopen %s (%s)\n", so_path, dlerror());
         return false;
     }
-    auto create = reinterpret_cast<nvdsinferserver::IInferCustomProcessor *(*)(const char *, uint32_t)>(
-        dlsym(g_processor.so, "CreateInferServerCustomProcess"));
+    auto create =
+        reinterpret_cast<nvdsinferserver::IInferCustomProcessor *(*)(const char *, uint32_t)>(
+            dlsym(lib, "CreateInferServerCustomProcess"));
     if (!create) {
         g_printerr("TRITON_YOLO processor missing CreateInferServerCustomProcess\n");
+        dlclose(lib);
         return false;
     }
-    g_processor.proc = create("", 0);
-    if (!g_processor.proc) {
+    nvdsinferserver::IInferCustomProcessor *proc = create("", 0);
+    if (!proc) {
         g_printerr("TRITON_YOLO processor create failed\n");
+        dlclose(lib);
         return false;
     }
-    g_processor.path = so_path;
+    delete g_processor.proc;
+    if (g_processor.so)
+        dlclose(g_processor.so);
+    g_processor.so = lib;
+    g_processor.proc = proc;
+    g_processor.path = std::move(path);
     return true;
 }
 
@@ -357,7 +381,8 @@ bool run_frame(nvdsinferserver::IInferCustomProcessor *proc, GstBuffer *buf, NvD
     std::vector<nvdsinferserver::IBatchBuffer *> primary{image_buf.get()};
     std::vector<nvdsinferserver::IBatchBuffer *> extra{shape_buf.get()};
     YoloOptions options;
-    std::vector<uint64_t> stream_ids{0};
+    /* gst-nvinferserver addBatchOptions: the frame's pad_index. */
+    std::vector<uint64_t> stream_ids{frame->pad_index};
     std::vector<void *> frames{frame};
     std::vector<void *> surfaces{params};
     options.set_uints(OPTION_NVDS_SREAM_IDS, stream_ids);

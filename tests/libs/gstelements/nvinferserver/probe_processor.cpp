@@ -20,6 +20,8 @@
  *   PROBE_EXTRA=throw   extraInputProcess throws std::runtime_error
  *   PROBE_DONE=fail     inferenceDone returns NVDSINFER_CUSTOM_LIB_FAILED
  *   PROBE_STREAM=dup    every STREAM_ID slot gets the first stream id
+ * extraInputProcess also reports "STREAM_IDS a,b,..." (OPTION_NVDS_SREAM_IDS),
+ * and probe_live_processors() counts processors created and not yet deleted.
  */
 #include "infer_custom_process.h"
 #include "infer_datatypes.h"
@@ -337,8 +339,18 @@ void check_array(const dsis::IBatchArray *outputs)
     expect(outputs->getOptions() == opts.get(), "setIOptions is what getOptions returns");
 }
 
+int g_live_processors;
+
 class ProbeProcessor final : public dsis::IInferCustomProcessor {
   public:
+    ProbeProcessor()
+    {
+        g_live_processors++;
+    }
+    ~ProbeProcessor() override
+    {
+        g_live_processors--;
+    }
     NvDsInferStatus extraInputProcess(const std::vector<dsis::IBatchBuffer *> &primaryInputs,
                                       std::vector<dsis::IBatchBuffer *> &extraInputs,
                                       const dsis::IOptions *options) override
@@ -352,6 +364,12 @@ class ProbeProcessor final : public dsis::IInferCustomProcessor {
         std::vector<uint64_t> ids;
         if (options)
             options->getValueArray(OPTION_NVDS_SREAM_IDS, ids);
+        {
+            std::string line = "STREAM_IDS ";
+            for (size_t i = 0; i < ids.size(); i++)
+                line += (i ? "," : "") + std::to_string(ids[i]);
+            report(line.c_str());
+        }
         for (dsis::IBatchBuffer *buf : extraInputs) {
             if (buf->getBufDesc().name != "STREAM_ID")
                 continue;
@@ -379,6 +397,11 @@ class ProbeProcessor final : public dsis::IInferCustomProcessor {
 };
 
 }  // namespace
+
+extern "C" int probe_live_processors(void)
+{
+    return g_live_processors;
+}
 
 extern "C" dsis::IInferCustomProcessor *CreateInferServerCustomProcess(const char *, uint32_t)
 {

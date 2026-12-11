@@ -15,7 +15,23 @@
  *     IOptions, IBatchBuffer and IBatchArray handed to it and reports each
  *     broken rule.
  *   - The TRITONBACKEND entry points: an error from initialize or execute, or
- *     a request left without its count, fails the batch.
+ *     a request left without its count, fails the batch. The caller owns a
+ *     returned TRITONSERVER_Error and releases it with TRITONSERVER_ErrorDelete
+ *     (tritonserver.h; nvdsinferserver CHECK_TRTIS_ERR_W_ACTION).
+ *   - Secondary mode batches every object; objects of one frame repeat that
+ *     frame's stream id (gstnvinferserver_impl.cpp addBatchOptions). The
+ *     processor's STREAM_ID tensor goes to the backend as is.
+ *   - A model that fails to load leaves the loaded one in use and frees what
+ *     the failed load created (gstnvinfer_impl.cpp DsNvInferImpl::loadModel);
+ *     a replaced model is freed. provider_create/provider_destroy are
+ *     wrapped to count live contexts. A custom processor library that does
+ *     not load, or whose CreateInferServerCustomProcess fails, is closed
+ *     again; a replaced processor is deleted and its library closed
+ *     (nvdsinferserver infer_extra_processor.cpp initCustomProcessor deletes
+ *     the processor before its DlLibHandle dlcloses; infer_utils.cpp
+ *     DlLibHandle). dlopen/dlclose are wrapped to count library references.
+ *   - OPTION_NVDS_SREAM_IDS holds each entry's frameMeta->pad_index
+ *     (gstnvinferserver_impl.cpp addBatchOptions), not source_id.
  *   - NvDsBatchMeta lists arrive from upstream elements and may hold NULL
  *     entries; a NULL entry is skipped, the rest of the batch still runs.
  *   - provider.h: provider_create rejects a model path or cache dir of 512
@@ -37,6 +53,7 @@
 #include <unistd.h>
 
 #include "alloc_fault.h"
+#include "join_fault.h"
 #include "gstnvdsmeta.h"
 #include "mock_mgx.h"
 #include "nvdsmeta.h"
@@ -60,15 +77,116 @@ static int g_fail;
 /* ---- dlopen: hide the HIP runtime on request ----------------------------- */
 
 void *__real_dlopen(const char *file, int mode);
+int __real_dlclose(void *handle);
 void *__wrap_dlopen(const char *file, int mode);
 
 static int g_hide_hip;
 
+/* ---- provider contexts: count the live ones ------------------------------ */
+
+ProviderStatus __real_provider_create(const ProviderConfig *cfg, ProviderKind kind,
+                                      ProviderCtx **out);
+ProviderStatus __wrap_provider_create(const ProviderConfig *cfg, ProviderKind kind,
+                                      ProviderCtx **out);
+ProviderStatus __real_provider_destroy(ProviderCtx *ctx);
+ProviderStatus __wrap_provider_destroy(ProviderCtx *ctx);
+
+static int g_live_ctx;
+
+ProviderStatus __wrap_provider_create(const ProviderConfig *cfg, ProviderKind kind,
+                                      ProviderCtx **out)
+{
+    ProviderStatus st = __real_provider_create(cfg, kind, out);
+    if (st == NV_PROV_OK && out && *out)
+        g_live_ctx++;
+    return st;
+}
+
+ProviderStatus __wrap_provider_destroy(ProviderCtx *ctx)
+{
+    ProviderStatus st = __real_provider_destroy(ctx);
+    if (st == NV_PROV_OK)
+        g_live_ctx--;
+    return st;
+}
+
+/* TRITONSERVER_Error objects the stand-in backend handed out and nobody
+ * deleted yet. */
+static int standin_live_errors(void)
+{
+    void *so = __real_dlopen(NVINFERSERVER_STANDIN_BACKEND, RTLD_NOW | RTLD_NOLOAD);
+    int (*live)(void) = so ? (int (*)(void))dlsym(so, "standin_live_errors") : NULL;
+    int n = live ? live() : -1;
+    if (so)
+        __real_dlclose(so);
+    return n;
+}
+
+int __wrap_dlclose(void *handle);
+
+/* References opened through the wrapped dlopen and not closed yet. */
+static struct {
+    void *handle;
+    int refs;
+} g_dl[32];
+
 void *__wrap_dlopen(const char *file, int mode)
 {
+    void *h;
     if (g_hide_hip && file && strstr(file, "libamdhip64"))
         return NULL;
-    return __real_dlopen(file, mode);
+    h = __real_dlopen(file, mode);
+    if (h && !(mode & RTLD_NOLOAD)) {
+        size_t i, free_slot = G_N_ELEMENTS(g_dl);
+        for (i = 0; i < G_N_ELEMENTS(g_dl); i++) {
+            if (g_dl[i].handle == h)
+                break;
+            if (!g_dl[i].handle && free_slot == G_N_ELEMENTS(g_dl))
+                free_slot = i;
+        }
+        if (i == G_N_ELEMENTS(g_dl))
+            i = free_slot;
+        if (i < G_N_ELEMENTS(g_dl)) {
+            g_dl[i].handle = h;
+            g_dl[i].refs++;
+        }
+    }
+    return h;
+}
+
+int __wrap_dlclose(void *handle)
+{
+    for (size_t i = 0; i < G_N_ELEMENTS(g_dl); i++) {
+        if (handle && g_dl[i].handle == handle)
+            g_dl[i].refs--;
+    }
+    return __real_dlclose(handle);
+}
+
+/* Open references to the library at path (0 if it is not loaded). */
+static int dl_refs(const char *path)
+{
+    void *h = __real_dlopen(path, RTLD_NOW | RTLD_NOLOAD);
+    int refs = 0;
+    if (!h)
+        return 0;
+    for (size_t i = 0; i < G_N_ELEMENTS(g_dl); i++) {
+        if (g_dl[i].handle == h)
+            refs = g_dl[i].refs;
+    }
+    __real_dlclose(h);
+    return refs;
+}
+
+/* Probe processors created and not yet deleted. */
+static int live_processors(void)
+{
+    void *h = __real_dlopen(NVINFERSERVER_PROBE_PROCESSOR, RTLD_NOW | RTLD_NOLOAD);
+    int (*live)(void) = h ? (int (*)(void))dlsym(h, "probe_live_processors") : NULL;
+    int n = live ? live() : 0;
+    if (h)
+        __real_dlclose(h);
+    return n;
 }
 
 /* ---- Graphs behind the MIGraphX boundary -------------------------------- */
@@ -364,6 +482,122 @@ static void test_yolo(void)
     g_hide_hip = 0;
 }
 
+static void make_yolo_dir(char *dir, const char *model_target, const char *processor)
+{
+    char p[512];
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp");
+    snprintf(p, 512, "%s/triton_model_repo/yolov3-10_onnx/1", dir);
+    g_mkdir_with_parents(p, 0755);
+    snprintf(p, 512, "%s/triton_model_repo/yolov3-10_onnx/1/yolov3-10.onnx", dir);
+    CHECK(symlink(model_target, p) == 0, "link model");
+    snprintf(p, 512, "%s/nvdsinferserver_custom_impl_yolo", dir);
+    g_mkdir_with_parents(p, 0755);
+    snprintf(p, 512, "%s/nvdsinferserver_custom_impl_yolo/libnvdstriton_custom_impl_yolo.so", dir);
+    CHECK(symlink(processor, p) == 0, "link processor");
+}
+
+/* The text of the probe report, or "" (static). */
+static const char *report_text(void)
+{
+    static char text[4096];
+    gchar *got = NULL;
+    text[0] = 0;
+    if (g_file_get_contents(g_report, &got, NULL, NULL))
+        g_strlcpy(text, got, sizeof text);
+    g_free(got);
+    return text;
+}
+
+/* Switching models: a model that does not load leaves the loaded one in use
+ * and frees its own context; a model that loads replaces and frees the old. */
+static void test_yolo_switch(void)
+{
+    char good[] = "/tmp/nvinferserver-probe-yolo-good-XXXXXX";
+    char bad[] = "/tmp/nvinferserver-probe-yolo-bad-XXXXXX";
+    char other[] = "/tmp/nvinferserver-probe-yolo-other-XXXXXX";
+    char good_cfg[512], bad_cfg[512], other_cfg[512];
+    NvInferServerCfg cfg;
+    int live;
+
+    CHECK(parse_cfg(&cfg, YOLO_DIR "/config_triton_inferserver_primary_yolov3_onnx_custom.txt"),
+          "parse upstream yolov3 config");
+    make_yolo_dir(good, FIXTURES "/triton_yolo/yolov3-10.onnx", NVINFERSERVER_PROBE_PROCESSOR);
+    make_yolo_dir(bad, "/no/such/yolov3-10.onnx", NVINFERSERVER_PROBE_PROCESSOR);
+    make_yolo_dir(other, FIXTURES "/triton_yolo/yolov3-10.onnx", NVINFERSERVER_PROBE_PROCESSOR);
+    snprintf(good_cfg, sizeof good_cfg, "%s/config.txt", good);
+    snprintf(bad_cfg, sizeof bad_cfg, "%s/config.txt", bad);
+    snprintf(other_cfg, sizeof other_cfg, "%s/config.txt", other);
+
+    CHECK(yolo_run(&cfg, good_cfg, M_OK), "yolo loads the first model");
+    live = g_live_ctx;
+    CHECK(!yolo_run(&cfg, bad_cfg, M_OK), "yolo: a model that does not compile fails");
+    CHECK(g_live_ctx == live, "the failed model's context is destroyed");
+    CHECK(yolo_run(&cfg, good_cfg, M_OK), "the loaded model still runs after a failed switch");
+    CHECK(g_live_ctx == live, "the loaded model is not reloaded");
+    CHECK(yolo_run(&cfg, other_cfg, M_OK), "yolo switches to another model");
+    CHECK(g_live_ctx == live, "the replaced model's context is destroyed");
+}
+
+/* Switching processor libraries: one that does not load is closed again and
+ * the loaded processor stays in use; one that loads replaces the old
+ * processor, which is deleted and its library closed. */
+static void test_yolo_processor_switch(void)
+{
+    char good[] = "/tmp/nvinferserver-probe-yproc-good-XXXXXX";
+    char nosym[] = "/tmp/nvinferserver-probe-yproc-nosym-XXXXXX";
+    char null[] = "/tmp/nvinferserver-probe-yproc-null-XXXXXX";
+    char other[] = "/tmp/nvinferserver-probe-yproc-other-XXXXXX";
+    char good_cfg[512], nosym_cfg[512], null_cfg[512], other_cfg[512];
+    const char *model = FIXTURES "/triton_yolo/yolov3-10.onnx";
+    NvInferServerCfg cfg;
+    int procs, probe_refs, standin_refs;
+
+    CHECK(parse_cfg(&cfg, YOLO_DIR "/config_triton_inferserver_primary_yolov3_onnx_custom.txt"),
+          "parse upstream yolov3 config");
+    make_yolo_dir(good, model, NVINFERSERVER_PROBE_PROCESSOR);
+    make_yolo_dir(nosym, model, NVINFERSERVER_STANDIN_BACKEND);
+    make_yolo_dir(null, model, NVINFERSERVER_PROBE_PROCESSOR);
+    make_yolo_dir(other, model, NVINFERSERVER_PROBE_PROCESSOR);
+    snprintf(good_cfg, sizeof good_cfg, "%s/config.txt", good);
+    snprintf(nosym_cfg, sizeof nosym_cfg, "%s/config.txt", nosym);
+    snprintf(null_cfg, sizeof null_cfg, "%s/config.txt", null);
+    snprintf(other_cfg, sizeof other_cfg, "%s/config.txt", other);
+
+    CHECK(yolo_run(&cfg, good_cfg, M_OK), "yolo loads the first processor");
+    procs = live_processors();
+    probe_refs = dl_refs(NVINFERSERVER_PROBE_PROCESSOR);
+    standin_refs = dl_refs(NVINFERSERVER_STANDIN_BACKEND);
+    CHECK(procs == 1 && probe_refs == 1, "one processor, one library reference");
+    CHECK(!yolo_run(&cfg, nosym_cfg, M_OK),
+          "yolo: a library without CreateInferServerCustomProcess fails");
+    CHECK(dl_refs(NVINFERSERVER_STANDIN_BACKEND) == standin_refs,
+          "the library without the factory is closed again");
+    CHECK(yolo_run(&cfg, good_cfg, M_OK), "the loaded processor still runs");
+    setenv("PROBE_CREATE", "null", 1);
+    CHECK(!yolo_run(&cfg, null_cfg, M_OK), "yolo: a factory that returns NULL fails");
+    unsetenv("PROBE_CREATE");
+    CHECK(dl_refs(NVINFERSERVER_PROBE_PROCESSOR) == probe_refs,
+          "the library whose factory failed is closed again");
+    CHECK(live_processors() == procs, "the loaded processor is kept");
+    CHECK(yolo_run(&cfg, other_cfg, M_OK), "yolo switches to another processor");
+    CHECK(live_processors() == procs, "the replaced processor is deleted");
+    CHECK(dl_refs(NVINFERSERVER_PROBE_PROCESSOR) == probe_refs,
+          "the replaced processor's library reference is closed");
+
+    /* OPTION_NVDS_SREAM_IDS is the frame's pad_index. */
+    {
+        GstBuffer *buf = gst_buffer_new();
+        NvDsBatchMeta *batch = batch_with_frames(1, 640, 480);
+        frame_at(batch, 0)->pad_index = 5;
+        report_reset();
+        CHECK(nvinferserver_yolo_transform(&cfg, other_cfg, buf, batch, 640, 480), "yolo runs");
+        CHECK(strstr(report_text(), "STREAM_IDS 5\n") != NULL,
+              "yolo: stream id is the frame's pad_index");
+        nvds_destroy_batch_meta(batch);
+        gst_buffer_unref(buf);
+    }
+}
+
 /* ---- Ensemble: Primary_Detector ---------------------------------------- */
 
 static gboolean primary_run(const NvInferServerCfg *cfg, int mode, guint *objs)
@@ -395,7 +629,15 @@ static void test_primary(void)
     long_model[sizeof long_model - 1] = '\0';
     setenv("TRITON_ENSEMBLE_PRIMARY_MODEL", long_model, 1);
     CHECK(!primary_run(&cfg, M_OK, NULL), "primary with a model path the provider rejects fails");
-    setenv("TRITON_ENSEMBLE_PRIMARY_MODEL", FIXTURES "/triton_ensemble/primary.onnx", 1);
+    {
+        int live = g_live_ctx;
+        setenv("TRITON_ENSEMBLE_PRIMARY_MODEL", "/no/such/primary.onnx", 1);
+        CHECK(!primary_run(&cfg, M_OK, NULL), "primary with a model that does not compile fails");
+        CHECK(g_live_ctx == live, "the failed primary context is destroyed");
+        setenv("TRITON_ENSEMBLE_PRIMARY_MODEL", FIXTURES "/triton_ensemble/primary.onnx", 1);
+        CHECK(primary_run(&cfg, M_OK, NULL), "primary loads after a failed load");
+        CHECK(g_live_ctx == live + 1, "one primary context");
+    }
 
     {
         GstBuffer *buf = gst_buffer_new();
@@ -471,9 +713,31 @@ static void test_secondary(void)
     setenv("TRITON_ENSEMBLE_VEHICLE_MAKE_MODEL", FIXTURES "/triton_ensemble/vehicle_make.onnx", 1);
     setenv("TRITON_ENSEMBLE_VEHICLE_TYPE_MODEL", FIXTURES "/triton_ensemble/vehicle_type.onnx", 1);
 
-    setenv("STANDIN_BACKEND", "init_fail", 1);
-    CHECK(!secondary_run(&cfg, 1, 1), "backend initialize error fails");
-    unsetenv("STANDIN_BACKEND");
+    /* A processor whose factory fails is closed again. */
+    {
+        int refs = dl_refs(NVINFERSERVER_PROBE_PROCESSOR);
+        setenv("PROBE_CREATE", "null", 1);
+        CHECK(!secondary_run(&cfg, 1, 1), "ensemble: a factory that returns NULL fails");
+        unsetenv("PROBE_CREATE");
+        CHECK(dl_refs(NVINFERSERVER_PROBE_PROCESSOR) == refs,
+              "ensemble: the library whose factory failed is closed again");
+    }
+
+    {
+        /* Keep the stand-in loaded (uncounted) so its error count survives
+         * the element closing it. */
+        void *keep = __real_dlopen(NVINFERSERVER_STANDIN_BACKEND, RTLD_NOW | RTLD_LOCAL);
+        int refs = dl_refs(NVINFERSERVER_STANDIN_BACKEND);
+        setenv("STANDIN_BACKEND", "init_fail", 1);
+        CHECK(!secondary_run(&cfg, 1, 1), "backend initialize error fails");
+        CHECK(!secondary_run(&cfg, 1, 1), "backend initialize error fails again");
+        CHECK(standin_live_errors() == 0, "the initialize error is deleted");
+        CHECK(dl_refs(NVINFERSERVER_STANDIN_BACKEND) == refs,
+              "a backend that fails to initialize is closed again");
+        unsetenv("STANDIN_BACKEND");
+        if (keep)
+            __real_dlclose(keep);
+    }
 
     setenv("PROBE_EXTRA", "fail", 1);
     CHECK(!secondary_run(&cfg, 1, 1), "ensemble: extraInputProcess failure fails");
@@ -484,16 +748,44 @@ static void test_secondary(void)
     sweep_allocations("ensemble allocation sweep", secondary_ok_run);
     setenv("STANDIN_BACKEND", "exec_fail", 1);
     CHECK(!secondary_run(&cfg, 1, 1), "backend execute error fails");
+    CHECK(standin_live_errors() == 0, "the execute error is deleted");
     setenv("STANDIN_BACKEND", "no_output", 1);
     CHECK(!secondary_run(&cfg, 1, 1), "backend request without a count fails");
     unsetenv("STANDIN_BACKEND");
     setenv("PROBE_DONE", "fail", 1);
     CHECK(!secondary_run(&cfg, 1, 1), "ensemble: inferenceDone failure fails");
     unsetenv("PROBE_DONE");
-    /* The processor's STREAM_ID tensor repeats a stream id across the batch. */
+    /* Two objects of one frame: one batch, the stream id repeats. */
+    report_reset();
+    CHECK(secondary_run(&cfg, 1, 2), "two objects of one frame are one batch");
+    expect_clean_report("ensemble, two objects of one frame");
+    /* Each entry's stream id is its frame's pad_index, not its source_id. */
+    {
+        GstBuffer *buf = gst_buffer_new();
+        NvDsBatchMeta *batch = batch_with_frames(2, 1920, 1080);
+        frame_at(batch, 0)->pad_index = 7;
+        frame_at(batch, 1)->pad_index = 3;
+        add_obj(batch, frame_at(batch, 0), 1, 0, 400.f, 400.f);
+        add_obj(batch, frame_at(batch, 0), 1, 0, 400.f, 400.f);
+        add_obj(batch, frame_at(batch, 1), 1, 0, 400.f, 400.f);
+        report_reset();
+        CHECK(nvinferserver_ensemble_transform(&cfg, cfg_path, buf, batch, 1920, 1080),
+              "ensemble runs");
+        CHECK(strstr(report_text(), "STREAM_IDS 7,7,3\n") != NULL,
+              "ensemble: stream ids are each object's frame pad_index");
+        nvds_destroy_batch_meta(batch);
+        gst_buffer_unref(buf);
+    }
+    CHECK(secondary_run(&cfg, 2, 3), "three objects in each of two frames");
+    /* The processor's STREAM_ID tensor repeats a stream id across the batch:
+     * the backend gets it as written, nothing joins on it. */
     setenv("PROBE_STREAM", "dup", 1);
-    CHECK(!secondary_run(&cfg, 2, 1), "STREAM_ID that does not join the batch fails");
+    CHECK(secondary_run(&cfg, 2, 1), "a repeated STREAM_ID value is not an error");
     unsetenv("PROBE_STREAM");
+    /* A join that does not cover the batch fails it. */
+    join_fault_arm(1);
+    CHECK(!secondary_run(&cfg, 1, 1), "a failed stream-id/count join fails the batch");
+    join_fault_arm(0);
 
     /* NULL entries in frame, object, classifier and label lists are skipped. */
     {
@@ -542,6 +834,8 @@ int main(int argc, char **argv)
     }
     else {
         test_yolo();
+        test_yolo_switch();
+        test_yolo_processor_switch();
         test_primary();
         test_secondary();
     }

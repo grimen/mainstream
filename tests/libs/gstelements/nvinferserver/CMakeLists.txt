@@ -198,9 +198,12 @@ target_include_directories(nvinferserver_test_standin_backend BEFORE PRIVATE "${
 target_compile_options(nvinferserver_test_standin_backend PRIVATE -Wall -Wextra -Werror)
 
 add_executable(test_nvinferserver_processor_probe test_nvinferserver_processor_probe.c mock_mgx.c
-                                                  alloc_fault.cpp)
+                                                  alloc_fault.cpp join_fault.cpp)
 target_link_libraries(test_nvinferserver_processor_probe PRIVATE gstelements_nvinferserver m ${CMAKE_DL_LIBS})
-target_link_options(test_nvinferserver_processor_probe PRIVATE "-Wl,--wrap=dlopen")
+target_link_options(test_nvinferserver_processor_probe PRIVATE "-Wl,--wrap=dlopen"
+                    "-Wl,--wrap=dlclose"
+                    "-Wl,--wrap=provider_create" "-Wl,--wrap=provider_destroy"
+                    "-Wl,--wrap=_Z13ensemble_joinmmPKmmPKimP18EnsembleJoinRecordmPm")
 target_compile_options(test_nvinferserver_processor_probe PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(
     test_nvinferserver_processor_probe

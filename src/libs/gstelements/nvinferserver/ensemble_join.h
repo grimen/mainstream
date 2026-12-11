@@ -11,7 +11,7 @@ enum EnsembleJoinStatus {
     ENSEMBLE_JOIN_OK = 0,
     ENSEMBLE_JOIN_ABSENT = 1,
     ENSEMBLE_JOIN_LENGTH = 2,
-    ENSEMBLE_JOIN_NOT_UNIQUE = 3,
+    /* 3 was "stream id not unique": object mode repeats stream ids. */
     ENSEMBLE_JOIN_NOSPACE = 4
 };
 

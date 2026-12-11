@@ -89,20 +89,24 @@ def validate_evidence(path: pathlib.Path, *, nonce: str, pid: int, started_ns: i
             raise EvidenceError(f"unexpected event {kind}")
     if not joined or bus_at != len(events) - 1:
         raise EvidenceError("missing joined results or bus EOS")
-    by_batch: dict[int, list[dict]] = {}
+    # Secondary mode batches every object, so a frame with several objects
+    # repeats its stream id in one batch (gstnvinferserver_impl.cpp
+    # addBatchOptions). The recommended.cc backend counts every request of the
+    # batch before it answers, so those objects share one count; across
+    # batches a stream's count advances.
+    per_stream: dict[int, dict[int, set[int]]] = {}
     for event in joined:
-        by_batch.setdefault(event["batch_id"], []).append(event)
-    for batch in by_batch.values():
-        ids = [event["stream_id"] for event in batch]
-        if len(ids) != len(set(ids)):
-            raise EvidenceError("stream id is not unique in the batch")
-    per_stream: dict[int, list[dict]] = {}
-    for event in sorted(joined, key=lambda item: (item["batch_id"], item["index"])):
-        per_stream.setdefault(event["stream_id"], []).append(event)
+        per_stream.setdefault(event["stream_id"], {}).setdefault(event["batch_id"], set()).add(
+            event["inference_count"]
+        )
     if len(per_stream) < 1:
         raise EvidenceError("no stream")
-    for stream_id, seq in per_stream.items():
-        counts = [event["inference_count"] for event in seq]
+    for stream_id, batches in per_stream.items():
+        counts = []
+        for batch_id in sorted(batches):
+            if len(batches[batch_id]) != 1:
+                raise EvidenceError(f"stream {stream_id} has two counts in batch {batch_id}")
+            counts.append(next(iter(batches[batch_id])))
         if any(counts[i] <= counts[i - 1] for i in range(1, len(counts))):
             raise EvidenceError(f"stream {stream_id} count did not advance independently")
     return joined
@@ -114,7 +118,10 @@ class JoinContract(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         rows = records(done.stdout)
         self.assertEqual(
-            [(row["stream_id"], row["inference_count"], row["label"], row["index"]) for row in rows],
+            [
+                (row["stream_id"], row["inference_count"], row["label"], row["index"])
+                for row in rows
+            ],
             [(7, 3, "coupe", 0), (9, 8, "sedan", 1)],
         )
         self.assertEqual({row["batch_id"] for row in rows}, {0})
@@ -136,10 +143,45 @@ class JoinContract(unittest.TestCase):
         self.assertEqual(by_stream[1], [1, 2])
         self.assertEqual(by_stream[2], [5, 6])
 
-    def test_duplicate_stream_is_not_unique(self):
-        done = observe(["batch 0 streams 4,4 counts 1,2 labels a;b"])
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("JOIN_ERROR 3", done.stderr)
+    def test_objects_of_one_stream_each_keep_their_result(self):
+        done = observe(["batch 0 streams 4,4,5 counts 2,2,1 labels a;b;c"])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        rows = records(done.stdout)
+        self.assertEqual(
+            [
+                (row["stream_id"], row["inference_count"], row["label"], row["index"])
+                for row in rows
+            ],
+            [(4, 2, "a", 0), (4, 2, "b", 1), (5, 1, "c", 2)],
+        )
+
+    def test_evidence_accepts_objects_of_one_stream_in_a_batch(self):
+        done = observe(
+            [
+                "batch 0 run 7 nonce amd streams 1,1 counts 2,2 labels audi;bmw",
+                "batch 1 run 7 nonce amd streams 1 counts 3 labels audi",
+            ]
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "trace.jsonl"
+            path.write_text(done.stdout + '{"kind":"bus","message":"eos"}\n', encoding="utf-8")
+            joined = validate_evidence(path, nonce="amd", pid=99)
+        self.assertEqual(len(joined), 3)
+
+    def test_two_counts_for_one_stream_in_a_batch_rejected(self):
+        body = "\n".join(
+            [
+                '{"kind":"joined","pid":99,"nonce":"amd","run_id":7,"batch_id":0,"index":0,"stream_id":1,"inference_count":1,"label":"audi"}',
+                '{"kind":"joined","pid":99,"nonce":"amd","run_id":7,"batch_id":0,"index":1,"stream_id":1,"inference_count":2,"label":"audi"}',
+                '{"kind":"bus","message":"eos"}',
+            ]
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "trace.jsonl"
+            path.write_text(body + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(EvidenceError, "two counts"):
+                validate_evidence(path, nonce="amd", pid=99)
 
     def test_length_mismatch(self):
         done = observe(["batch 0 streams 4,5 counts 1 labels a;b"])

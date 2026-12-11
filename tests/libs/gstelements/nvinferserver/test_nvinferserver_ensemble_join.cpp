@@ -37,8 +37,16 @@ static void test_join()
     CHECK(ensemble_join(1, 2, ids, 3, nullptr, 3, out, 3, &n) == ENSEMBLE_JOIN_ABSENT, "no counts");
     CHECK(ensemble_join(1, 2, ids, 0, counts, 0, out, 3, &n) == ENSEMBLE_JOIN_ABSENT, "empty");
     CHECK(ensemble_join(1, 2, ids, 3, counts, 2, out, 3, &n) == ENSEMBLE_JOIN_LENGTH, "length");
-    CHECK(ensemble_join(1, 2, dup, 3, counts, 3, out, 3, &n) == ENSEMBLE_JOIN_NOT_UNIQUE,
-          "repeated stream id");
+    /* gst-nvinferserver in object mode puts one entry per object in
+     * OPTION_NVDS_SREAM_IDS (gstnvinferserver_impl.cpp addBatchOptions), so a
+     * frame with two objects repeats its stream id. The join is positional:
+     * every entry keeps its own count. */
+    CHECK(ensemble_join(1, 2, dup, 3, counts, 3, out, 3, &n) == ENSEMBLE_JOIN_OK && n == 3,
+          "repeated stream id joins");
+    for (uint32_t i = 0; i < 3; i++)
+        CHECK(out[i].index == i && out[i].stream_id == dup[i] &&
+                  out[i].inference_count == counts[i],
+              "each object of a repeated stream keeps its own count");
     CHECK(ensemble_join(1, 2, ids, 3, counts, 3, out, 2, &n) == ENSEMBLE_JOIN_NOSPACE, "capacity");
     CHECK(ensemble_join(1, 2, ids, 3, counts, 3, nullptr, 3, &n) == ENSEMBLE_JOIN_NOSPACE,
           "no output");
@@ -84,6 +92,13 @@ static void test_observe()
     CHECK(ensemble_observe(1, 2, 7, "x", ids, 2, counts, 1, labels, dst.data(), dst.size(), &n) ==
               ENSEMBLE_JOIN_LENGTH,
           "join status is returned");
+    {
+        const uint64_t same[2] = {5, 5};
+        CHECK(ensemble_observe(1, 2, 7, "x", same, 2, counts, 2, labels, dst.data(), dst.size(),
+                               &n) == ENSEMBLE_JOIN_OK &&
+                  n == 2,
+              "two objects of one stream are both observed");
+    }
 
     /* No nonce and no labels render empty strings. */
     CHECK(ensemble_observe(0, 0, -1, nullptr, ids, 1, counts, 1, nullptr, dst.data(), dst.size(),

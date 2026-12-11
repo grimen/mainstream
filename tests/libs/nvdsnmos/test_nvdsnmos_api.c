@@ -1508,19 +1508,118 @@ static void test_activation_sdp_too_large(void)
     CHECK(destroy_nmos_node_server(&s), "destroy");
 }
 
-/* IS-04 v1.3 Node API RAML: /receivers/{receiverId}/target only has PUT. */
+/* The value of response header `name` (case-insensitive), or "" if absent. */
+static const char *header_value(const char *name)
+{
+    static char val[256];
+    const char *end = strstr(g_resp, "\r\n\r\n");
+    const char *p = strstr(g_resp, "\r\n");
+    size_t n = strlen(name);
+
+    val[0] = 0;
+    while (p && end && p < end) {
+        const char *line = p + 2;
+        const char *eol = strstr(line, "\r\n");
+        if (!eol)
+            break;
+        if ((size_t)(eol - line) > n && strncasecmp(line, name, n) == 0 && line[n] == ':') {
+            const char *v = line + n + 1;
+            size_t len;
+            while (*v == ' ')
+                v++;
+            len = (size_t)(eol - v);
+            if (len >= sizeof val)
+                len = sizeof val - 1;
+            memcpy(val, v, len);
+            val[len] = 0;
+            return val;
+        }
+        p = eol;
+    }
+    return val;
+}
+
+/*
+ * IS-04 v1.3 Node API RAML: /receivers/{receiverId}/target only has PUT.
+ * nmos-cpp registers only PUT on /receivers/{resourceId}/target (node_api.cpp);
+ * its api_router answers any other method on a UUID-shaped id with 405 and
+ * "Allow: PUT, OPTIONS" plus the standard NMOS error body, whether or not the
+ * receiver exists (api_router.cpp handle_method_not_allowed, api_utils.cpp
+ * make_api_finally_handler). An id that is not UUID-shaped matches no route:
+ * 404. HEAD is handled as GET without a body.
+ */
 static void test_target_methods(void)
 {
+    static const char *k_405 = "{\"code\":405,\"error\":\"Method Not Allowed\",\"debug\":null}";
     char path[256];
 
     snprintf(path, sizeof path, NODE "/receivers/%s/target", g_rx_a);
     CHECK(http("GET", path, NULL) == 405, "GET target of a known receiver → 405");
+    CHECK(strcmp(header_value("Allow"), "PUT, OPTIONS") == 0, "GET target: Allow: PUT, OPTIONS");
+    CHECK(strcmp(compact(body_of()), k_405) == 0, "GET target: NMOS error body");
+    CHECK(http("HEAD", path, NULL) == 405, "HEAD target → 405");
+    CHECK(strcmp(header_value("Allow"), "PUT, OPTIONS") == 0, "HEAD target: Allow header");
+    CHECK(body_of()[0] == 0, "HEAD target: no body");
     CHECK(http("DELETE", path, NULL) == 405, "DELETE target → 405");
-    CHECK(http("GET", NODE "/receivers/0badc0de-0000-4000-8000-000000000000/target", NULL) == 404,
-          "GET target of an unknown receiver → 404");
+    CHECK(strcmp(header_value("Allow"), "PUT, OPTIONS") == 0, "DELETE target: Allow header");
+    CHECK(strcmp(compact(body_of()), k_405) == 0, "DELETE target: NMOS error body");
+    CHECK(http("GET", NODE "/receivers/0badc0de-0000-4000-8000-000000000000/target", NULL) == 405,
+          "GET target of an unknown UUID receiver → 405 (method checked before the id)");
+    CHECK(strcmp(header_value("Allow"), "PUT, OPTIONS") == 0, "unknown receiver: Allow header");
+    CHECK(http("GET", NODE "/receivers/not-a-uuid/target", NULL) == 404,
+          "GET target of a non-UUID id → 404");
+    CHECK(header_value("Allow")[0] == 0, "404 has no Allow header");
     CHECK(http("PUT", NODE "/receivers/0badc0de-0000-4000-8000-000000000000-and-more/target",
                "{}") == 404,
           "PUT target with an over-long receiver id → 404");
+    CHECK(http("PUT", NODE "/receivers/not-a-uuid/target", "not json") == 404,
+          "PUT target of a non-UUID id → 404 before the body is read");
+}
+
+/*
+ * Every 405 carries the nmos-cpp Allow header: the methods of the routes that
+ * match the path, in registration order, then OPTIONS, then HEAD when GET is
+ * among them (api_router.cpp handle_method_not_allowed, api_utils.cpp
+ * make_api_finally_handler). IS-04 resources are GET only (node_api.cpp);
+ * IS-05 /bulk/{type} is POST only, /single/.../staged registers PATCH before
+ * the GET of {staged,active} (connection_api.cpp).
+ */
+static void test_allow_header(void)
+{
+    static const char *k_405 = "{\"code\":405,\"error\":\"Method Not Allowed\",\"debug\":null}";
+    static const struct {
+        const char *method, *fmt, *allow;
+    } cases[] = {
+        {"DELETE", NODE "/self", "GET, OPTIONS, HEAD"},
+        {"POST", NODE "/receivers/%s", "GET, OPTIONS, HEAD"},
+        {"PUT", NODE "/devices", "GET, OPTIONS, HEAD"},
+        {"DELETE", "/x-nmos", "GET, OPTIONS, HEAD"},
+        {"GET", CONN "/bulk/senders", "POST, OPTIONS"},
+        {"HEAD", CONN "/bulk/receivers", "POST, OPTIONS"},
+        {"PUT", CONN "/single/receivers/%s/staged", "PATCH, GET, OPTIONS, HEAD"},
+        {"PATCH", CONN "/single/receivers/%s/active", "GET, OPTIONS, HEAD"},
+        {"POST", CONN "/single/receivers/%s/constraints", "GET, OPTIONS, HEAD"},
+    };
+    char path[256], msg[320];
+    size_t i;
+
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        int head = strcmp(cases[i].method, "HEAD") == 0;
+        int bodyless =
+            head || strcmp(cases[i].method, "GET") == 0 || strcmp(cases[i].method, "DELETE") == 0;
+        snprintf(path, sizeof path, cases[i].fmt, g_rx_a);
+        snprintf(msg, sizeof msg, "%s %s → 405", cases[i].method, cases[i].fmt);
+        CHECK(http(cases[i].method, path, bodyless ? NULL : "{}") == 405, msg);
+        snprintf(msg, sizeof msg, "%s %s: Allow: %s", cases[i].method, cases[i].fmt,
+                 cases[i].allow);
+        CHECK(strcmp(header_value("Allow"), cases[i].allow) == 0, msg);
+        if (!head) {
+            snprintf(msg, sizeof msg, "%s %s: NMOS error body", cases[i].method, cases[i].fmt);
+            CHECK(strcmp(compact(body_of()), k_405) == 0, msg);
+        }
+    }
+    CHECK(http("GET", NODE "/self", NULL) == 200 && header_value("Allow")[0] == 0,
+          "a 200 has no Allow header");
 }
 
 /* A response that does not fit is a 5xx error, never a truncated 200. */
@@ -1649,6 +1748,7 @@ int main(void)
     test_readd_updates();
     test_callback_removes_resource();
     test_target_methods();
+    test_allow_header();
 
     CHECK(destroy_nmos_node_server(&g_server), "destroy");
     if (g_fail) {

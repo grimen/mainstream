@@ -55,6 +55,9 @@ struct TritonFns {
     TRITONSERVER_Error *(*instance_initialize)(TRITONBACKEND_ModelInstance *) = nullptr;
     TRITONSERVER_Error *(*execute)(TRITONBACKEND_ModelInstance *, TRITONBACKEND_Request **,
                                    uint32_t) = nullptr;
+    /* The caller owns a returned error and must delete it (tritonserver.h).
+     * The shim runtime linked into the backend library provides it. */
+    void (*error_delete)(TRITONSERVER_Error *) = nullptr;
     TRITONBACKEND_Backend backend{};
     TRITONBACKEND_Model model{};
     TRITONBACKEND_ModelInstance instance{};
@@ -124,16 +127,22 @@ bool open_session(Session *session, const char *path, int height, int width)
     config.batch_mode = 0;
     config.gpu_id = 0;
     config.cache_dir = getenv("MAINSTREAM_MXR_CACHE");
-    if (provider_create(&config, NV_PROV_MIGRAPHX, &session->ctx) != NV_PROV_OK || !session->ctx) {
+    /* A model that fails to load frees what it created, so a later batch
+     * starts clean (gst-nvinfer DsNvInferImpl::loadModel). */
+    ProviderCtx *ctx = nullptr;
+    ProviderProgram *prog = nullptr;
+    if (provider_create(&config, NV_PROV_MIGRAPHX, &ctx) != NV_PROV_OK || !ctx) {
         g_printerr("TRITON_ENSEMBLE_COMPILE fail open %s\n", path ? path : "?");
         return false;
     }
     int64_t shape[4] = {1, 3, height, width};
-    if (provider_program_get(session->ctx, shape, 4, 1, &session->prog) != NV_PROV_OK) {
-        g_printerr("TRITON_ENSEMBLE_COMPILE fail %s (%s)\n", path,
-                   provider_error_string(session->ctx));
+    if (provider_program_get(ctx, shape, 4, 1, &prog) != NV_PROV_OK || !prog) {
+        g_printerr("TRITON_ENSEMBLE_COMPILE fail %s (%s)\n", path, provider_error_string(ctx));
+        provider_destroy(ctx);
         return false;
     }
+    session->ctx = ctx;
+    session->prog = prog;
     session->channels = 3;
     session->height = height;
     session->width = width;
@@ -606,9 +615,14 @@ bool ensure_triton(const char *config_path)
         reinterpret_cast<TRITONSERVER_Error *(*)(TRITONBACKEND_ModelInstance *,
                                                  TRITONBACKEND_Request **, uint32_t)>(
             dlsym(g_triton.so, "TRITONBACKEND_ModelInstanceExecute"));
+    g_triton.error_delete = reinterpret_cast<void (*)(TRITONSERVER_Error *)>(
+        dlsym(g_triton.so, "TRITONSERVER_ErrorDelete"));
     if (!g_triton.initialize || !g_triton.model_initialize || !g_triton.instance_initialize ||
-        !g_triton.execute) {
-        g_printerr("TRITON_ENSEMBLE backend is missing TRITONBACKEND entry points\n");
+        !g_triton.execute || !g_triton.error_delete) {
+        g_printerr("TRITON_ENSEMBLE backend is missing TRITONBACKEND entry points or "
+                   "TRITONSERVER_ErrorDelete\n");
+        dlclose(g_triton.so);
+        g_triton.so = nullptr;
         return false;
     }
     g_triton.backend.name = "recommended";
@@ -628,6 +642,9 @@ bool ensure_triton(const char *config_path)
         error = g_triton.instance_initialize(&g_triton.instance);
     if (error) {
         g_printerr("TRITON_ENSEMBLE backend init failed\n");
+        g_triton.error_delete(error);
+        dlclose(g_triton.so);
+        g_triton.so = nullptr;
         return false;
     }
     g_triton.ready = true;
@@ -643,20 +660,26 @@ bool ensure_processor()
         g_printerr("TRITON_ENSEMBLE_PROCESSOR_SO is required\n");
         return false;
     }
-    g_processor.so = dlopen(so, RTLD_NOW | RTLD_LOCAL);
-    if (!g_processor.so) {
+    /* nvdsinferserver initCustomProcessor: a library that does not yield a
+     * processor is closed again (DlLibHandle). */
+    void *lib = dlopen(so, RTLD_NOW | RTLD_LOCAL);
+    if (!lib) {
         g_printerr("TRITON_ENSEMBLE processor dlopen %s (%s)\n", so, dlerror());
         return false;
     }
     auto *create =
         reinterpret_cast<nvdsinferserver::IInferCustomProcessor *(*)(const char *, uint32_t)>(
-            dlsym(g_processor.so, "CreateInferServerCustomProcess"));
-    if (!create) {
-        g_printerr("TRITON_ENSEMBLE processor is missing CreateInferServerCustomProcess\n");
+            dlsym(lib, "CreateInferServerCustomProcess"));
+    nvdsinferserver::IInferCustomProcessor *proc = create ? create("", 0) : nullptr;
+    if (!proc) {
+        g_printerr("TRITON_ENSEMBLE processor %s\n",
+                   create ? "create failed" : "is missing CreateInferServerCustomProcess");
+        dlclose(lib);
         return false;
     }
-    g_processor.proc = create("", 0);
-    return g_processor.proc != nullptr;
+    g_processor.so = lib;
+    g_processor.proc = proc;
+    return true;
 }
 
 bool class_selected(const NvInferServerCfg *cfg, int class_id)
@@ -722,7 +745,8 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
     options.surface.numFilled = static_cast<uint32_t>(items.size());
     options.surface.memType = NVBUF_MEM_SYSTEM;
     for (size_t i = 0; i < items.size(); i++) {
-        options.stream_ids.push_back(items[i].frame->source_id);
+        /* gst-nvinferserver addBatchOptions: the frame's pad_index. */
+        options.stream_ids.push_back(items[i].frame->pad_index);
         options.frames.push_back(items[i].frame);
         options.objects.push_back(items[i].obj);
         options.params[i].width =
@@ -772,6 +796,7 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
         g_triton.execute(&g_triton.instance, requests.data(), static_cast<uint32_t>(n));
     if (error) {
         g_printerr("TRITON_ENSEMBLE ModelInstanceExecute failed\n");
+        g_triton.error_delete(error);
         return false;
     }
     std::vector<int32_t> counts(static_cast<size_t>(n), 0);
@@ -813,9 +838,11 @@ bool classify_batch(const NvInferServerCfg *cfg, const gchar *config_path, GstBu
         return false;
     }
     /* Join the stream-id array already copied from OPTION_NVDS_SREAM_IDS
-     * with the backend INFERENCE_COUNT tensor. A length mismatch or a repeated
-     * stream id in this batch is a hard error. The print below uses the joined
-     * records, not the optional ENABLE_DEBUG line and not the backend log. */
+     * with the backend INFERENCE_COUNT tensor, by batch index. A length
+     * mismatch is a hard error; a stream id repeats when one frame has several
+     * objects, and each object keeps its own entry. The print below uses the
+     * joined records, not the optional ENABLE_DEBUG line and not the backend
+     * log. */
     std::vector<uint64_t> join_ids(static_cast<size_t>(n));
     std::vector<EnsembleJoinRecord> joined(static_cast<size_t>(n));
     size_t n_joined = 0;

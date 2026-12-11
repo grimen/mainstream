@@ -59,14 +59,12 @@ int ensemble_join(uint64_t run_id, uint64_t batch_id, const uint64_t *stream_ids
     *n_out = 0;
     if (!stream_ids || !counts || n_streams == 0 || n_counts == 0)
         return ENSEMBLE_JOIN_ABSENT;
+    /* As the DeepStream sample processor's inferenceDone: the count tensor has
+     * one entry per batch entry. The join is positional; in object mode
+     * entries of one frame repeat its stream id, and each keeps its own
+     * result. */
     if (n_streams != n_counts)
         return ENSEMBLE_JOIN_LENGTH;
-    for (size_t i = 0; i < n_streams; ++i) {
-        for (size_t j = i + 1; j < n_streams; ++j) {
-            if (stream_ids[i] == stream_ids[j])
-                return ENSEMBLE_JOIN_NOT_UNIQUE;
-        }
-    }
     if (!out || cap < n_streams)
         return ENSEMBLE_JOIN_NOSPACE;
     for (size_t i = 0; i < n_streams; ++i) {

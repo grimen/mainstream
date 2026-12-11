@@ -2268,22 +2268,30 @@ static void send_all(int fd, const char *p, size_t n)
     }
 }
 
-static void http_reply(int fd, int code, const char *ctype, const char *body, int head_only)
+/* allow, if set, is sent as the Allow header of a 405 (RFC 9110 15.5.6). */
+static void http_reply_allow(int fd, int code, const char *ctype, const char *body, int head_only,
+                             const char *allow)
 {
-    char hdr[512];
+    char hdr[600];
     size_t blen = body ? strlen(body) : 0;
     int n =
         snprintf(hdr, sizeof hdr,
-                 "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
+                 "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n%s%s%s"
                  "Access-Control-Allow-Origin: *\r\n"
                  "Access-Control-Allow-Methods: GET, PUT, POST, PATCH, HEAD, OPTIONS, DELETE\r\n"
                  "Access-Control-Allow-Headers: Content-Type, Accept\r\n"
                  "Access-Control-Max-Age: 3600\r\nConnection: close\r\n\r\n",
-                 code, http_phrase(code), ctype ? ctype : "application/json", blen);
+                 code, http_phrase(code), ctype ? ctype : "application/json", blen,
+                 allow ? "Allow: " : "", allow ? allow : "", allow ? "\r\n" : "");
     if (n > 0 && (size_t)n < sizeof hdr)
         send_all(fd, hdr, (size_t)n);
     if (body && blen && !head_only)
         send_all(fd, body, blen);
+}
+
+static void http_reply(int fd, int code, const char *ctype, const char *body, int head_only)
+{
+    http_reply_allow(fd, code, ctype, body, head_only, NULL);
 }
 
 /*
@@ -2291,7 +2299,7 @@ static void http_reply(int fd, int code, const char *ctype, const char *body, in
  * writes a control byte as six characters, so the body is at most
  * 20 + 2 + 191 * 6 + 14 = 1182 bytes: an error is never sent as truncated JSON.
  */
-static void http_error(int fd, int code, const char *msg, int head_only)
+static void http_error_allow(int fd, int code, const char *msg, int head_only, const char *allow)
 {
     char body[1280];
     struct Buf b = {body, sizeof body, 0, 0};
@@ -2299,7 +2307,12 @@ static void http_error(int fd, int code, const char *msg, int head_only)
     bprintf(&b, "{\"code\":%d,\"error\":", code);
     bjson_str(&b, msg && msg[0] ? msg : http_phrase(code));
     bputs(&b, ",\"debug\":null}");
-    http_reply(fd, code, "application/json", body, head_only);
+    http_reply_allow(fd, code, "application/json", body, head_only, allow);
+}
+
+static void http_error(int fd, int code, const char *msg, int head_only)
+{
+    http_error_allow(fd, code, msg, head_only, NULL);
 }
 
 static void normalize_path(char *path)
@@ -2509,8 +2522,12 @@ static int parse_target_path(const char *path, char uuid[40])
     return 1;
 }
 
-/* GET routing (lock held). Returns the status; *ctype may be set to non-JSON. */
-static int route_get(struct NmosImpl *im, const char *path, struct Buf *b, const char **ctype)
+/*
+ * GET routing (lock held). Returns the status; *ctype may be set to non-JSON.
+ * *allow is set when the path exists only for other methods.
+ */
+static int route_get(struct NmosImpl *im, const char *path, struct Buf *b, const char **ctype,
+                     const char **allow)
 {
     static const struct {
         const char *prefix;
@@ -2525,11 +2542,21 @@ static int route_get(struct NmosImpl *im, const char *path, struct Buf *b, const
     size_t i;
 
     *ctype = "application/json";
+    *allow = NULL;
     {
         char target_id[40];
-        /* Node API RAML: /receivers/{receiverId}/target only has PUT. */
-        if (parse_target_path(path, target_id))
-            return find_uuid(im, RES_RECEIVER, target_id) ? 405 : 404;
+        /*
+         * Node API RAML: /receivers/{receiverId}/target only has PUT. As in
+         * nmos-cpp, whose router registers PUT on a UUID-pattern id, any other
+         * method on a UUID-shaped id is 405 with Allow, whether or not the
+         * receiver exists; any other id matches no route.
+         */
+        if (parse_target_path(path, target_id)) {
+            if (!is_uuid(target_id))
+                return 404;
+            *allow = "PUT, OPTIONS";
+            return 405;
+        }
     }
     for (i = 0; i < sizeof ones / sizeof ones[0]; i++)
         if ((rest = after_prefix(path, ones[i].prefix)))
@@ -2567,8 +2594,10 @@ static int route_get(struct NmosImpl *im, const char *path, struct Buf *b, const
              strcmp(path, "/x-nmos/connection/v1.1/bulk") == 0)
         bputs(b, "[\"senders/\",\"receivers/\"]");
     else if (strcmp(path, "/x-nmos/connection/v1.1/bulk/senders") == 0 ||
-             strcmp(path, "/x-nmos/connection/v1.1/bulk/receivers") == 0)
-        return 405; /* POST only */
+             strcmp(path, "/x-nmos/connection/v1.1/bulk/receivers") == 0) {
+        *allow = "POST, OPTIONS"; /* POST only */
+        return 405;
+    }
     else
         return 404;
     return 200;
@@ -2988,6 +3017,7 @@ static void handle_conn(struct NmosImpl *im, int fd)
     size_t body_len = 0;
     struct Buf b = {json, NMOS_JSON_BUFSZ, 0, 0};
     const char *ctype = "application/json";
+    const char *allow = NULL;
     struct timeval tv;
     struct ConnPath cp;
     int code, head;
@@ -3013,7 +3043,8 @@ static void handle_conn(struct NmosImpl *im, int fd)
     }
     {
         char target_id[40];
-        if (strcmp(method, "PUT") == 0 && parse_target_path(path, target_id)) {
+        if (strcmp(method, "PUT") == 0 && parse_target_path(path, target_id) &&
+            is_uuid(target_id)) {
             handle_put_target(im, fd, target_id, body ? body : "", body_len);
             goto done;
         }
@@ -3028,10 +3059,23 @@ static void handle_conn(struct NmosImpl *im, int fd)
         goto done;
     }
     pthread_mutex_lock(&im->mu);
-    code = route_get(im, path, &b, &ctype);
+    code = route_get(im, path, &b, &ctype, &allow);
     pthread_mutex_unlock(&im->mu);
-    if (strcmp(method, "GET") != 0 && !head)
-        http_error(fd, code == 404 ? 404 : 405, NULL, 0); /* known resource, wrong method */
+    if (allow)
+        http_error_allow(fd, code, NULL, head, allow);
+    else if (strcmp(method, "GET") != 0 && !head) {
+        /*
+         * Known resource, wrong method. Allow lists the methods nmos-cpp
+         * registers for the path, then OPTIONS, then HEAD when GET is one of
+         * them: IS-05 staged has PATCH then GET, every other resource is GET.
+         */
+        int staged = parse_conn_path(path, &cp) && cp.has_id && strcmp(cp.sub, "staged") == 0;
+        if (code == 404)
+            http_error(fd, 404, NULL, 0);
+        else
+            http_error_allow(fd, 405, NULL, 0,
+                             staged ? "PATCH, GET, OPTIONS, HEAD" : "GET, OPTIONS, HEAD");
+    }
     else if (code != 200)
         http_error(fd, code, NULL, head);
     else if (b.overflow || !json[0])

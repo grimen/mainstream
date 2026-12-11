@@ -557,6 +557,27 @@ static void test_ensemble_secondary(void)
     CHECK(other_gie->classifier_meta_list == NULL, "operate_on_gie_id filter");
     CHECK(other_class->classifier_meta_list == NULL, "operate_on_class_ids filter");
     nvds_destroy_batch_meta(batch);
+
+    /* Secondary mode batches every object: two objects of one frame share a
+     * stream id (gstnvinferserver_impl.cpp processObjects/addBatchOptions) and
+     * the sample processor attaches each result by batch index. Both get it. */
+    batch = batch_with_frames(1, 1920, 1080);
+    big = add_obj(batch, frame_at(batch, 0), 1, 0, 100.f, 100.f, 400.f, 300.f);
+    second = add_obj(batch, frame_at(batch, 0), 1, 0, 600.f, 100.f, 300.f, 300.f);
+    CHECK(nvinferserver_ensemble_transform(&cfg, cfg_path, buf, batch, 1920, 1080),
+          "two objects of one frame are classified in one batch");
+    {
+        NvDsObjectMeta *hits[] = {big, second};
+        for (size_t i = 0; i < G_N_ELEMENTS(hits); i++) {
+            NvDsLabelInfo *make = label_with_id(hits[i], 0);
+            NvDsLabelInfo *type = label_with_id(hits[i], 1);
+            CHECK(make && strcmp(make->result_label, "ford") == 0,
+                  "same-frame object: VEHICLE_MAKE ford");
+            CHECK(type && strcmp(type->result_label, "coupe") == 0,
+                  "same-frame object: VEHICLE_TYPE coupe");
+        }
+    }
+    nvds_destroy_batch_meta(batch);
     CHECK(!run_secondary(&cfg, cfg_path, G_NO_OUTPUT), "classifier without 20/6 scores fails");
     CHECK(!run_secondary(&cfg, cfg_path, G_DEVICE_OUTPUT) || access("/dev/kfd", F_OK) == 0,
           "classifier device output without a HIP device fails");
