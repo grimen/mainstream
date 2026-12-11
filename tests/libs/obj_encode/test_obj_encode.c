@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <glob.h>
+#include <math.h>
 #include <jpeglib.h>
 #include "nvbufsurface.h"
 #include "nvdsmeta.h"
@@ -87,8 +89,213 @@ static NvDsUserMeta *single_meta(GList *list)
     return m;
 }
 
+static NvBufSurface *rgb_surface(unsigned width, unsigned height, NvBufSurfaceColorFormat format)
+{
+    NvBufSurface *s = NULL;
+    NvBufSurfaceCreateParams cp = {0};
+    cp.width = width;
+    cp.height = height;
+    cp.memType = NVBUF_MEM_SYSTEM;
+    cp.layout = NVBUF_LAYOUT_PITCH;
+    cp.colorFormat = format;
+    CHECK(NvBufSurfaceCreate(&s, 1, &cp) == 0);
+    s->numFilled = 1;
+    return s;
+}
+
+static long file_size(const char *name)
+{
+    FILE *file = fopen(name, "rb");
+    if (!file)
+        return -1;
+    CHECK(fseek(file, 0, SEEK_END) == 0);
+    long size = ftell(file);
+    fclose(file);
+    return size;
+}
+
+/* Arguments outside the header's contract, and surfaces the encoder cannot
+ * read, are refused by process with false and nothing attached or written. */
+static void rejected_inputs(NvDsObjEncCtxHandle ctx)
+{
+    NvBufSurface *s = rgb_surface(32, 24, NVBUF_COLOR_FORMAT_RGB);
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    nvds_add_frame_meta_to_batch(batch, frame);
+    NvDsObjectMeta *obj = nvds_acquire_obj_meta_from_pool(batch);
+    nvds_add_obj_meta_to_frame(frame, obj, NULL);
+    obj->rect_params = (NvOSD_RectParams){.left = 4, .top = 2, .width = 12, .height = 10};
+
+    NvDsObjEncUsrArgs args = {0};
+    args.attachUsrMeta = true;
+    args.quality = 80;
+    /* Sanity: the base object request is accepted. */
+    CHECK(nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    nvds_obj_enc_finish(ctx);
+    single_meta(obj->obj_user_meta_list);
+    nvds_remove_user_meta_from_object(obj, obj->obj_user_meta_list->data);
+
+    /* Object mode needs an object; frame metadata is always required. */
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, NULL, frame));
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, NULL));
+    /* Neither saveImg nor attachUsrMeta asks for any output. */
+    args.attachUsrMeta = false;
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    args.attachUsrMeta = true;
+    /* JPEG quality is a 0..100 scale. */
+    args.quality = -1;
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    args.quality = 101;
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    args.quality = 80;
+    /* batch_id must name a filled surface of the batch. */
+    frame->batch_id = 1;
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    frame->batch_id = 0;
+    /* NVDS_CROP_IMAGE_META needs a batch to draw user metadata from. */
+    NvDsFrameMeta orphan = *frame;
+    orphan.base_meta.batch_meta = NULL;
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, &orphan));
+    /* fileNameImg is a C string of at most FILE_NAME_SIZE bytes. */
+    args.saveImg = true;
+    memset(args.fileNameImg, 'x', FILE_NAME_SIZE);
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    args.fileNameImg[0] = 0;
+    args.saveImg = false;
+    /* The object rectangle must be a real area inside the frame. */
+    NvOSD_RectParams good = obj->rect_params;
+    NvOSD_RectParams bad[] = {
+        {.left = NAN, .top = 2, .width = 12, .height = 10},
+        {.left = 4, .top = 2, .width = INFINITY, .height = 10},
+        {.left = -1, .top = 2, .width = 12, .height = 10},
+        {.left = 4, .top = -1, .width = 12, .height = 10},
+        {.left = 4, .top = 2, .width = 0.5f, .height = 10},
+        {.left = 4, .top = 2, .width = 12, .height = 0},
+        {.left = 32, .top = 2, .width = 1, .height = 1},
+        {.left = 4, .top = 24, .width = 1, .height = 1},
+        {.left = 4, .top = 2, .width = 29, .height = 10},
+        {.left = 4, .top = 2, .width = 12, .height = 23},
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        obj->rect_params = bad[i];
+        CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    }
+    obj->rect_params = good;
+    /* Scaled dimensions are positive and do not exceed the frame. */
+    args.scaleImg = true;
+    args.scaledWidth = 0;
+    args.scaledHeight = 5;
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    args.scaledWidth = 5;
+    args.scaledHeight = 0;
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    args.scaledHeight = 25;
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    args.scaleImg = false;
+    args.scaledHeight = 0;
+    args.scaledWidth = 0;
+    /* A surface entry without dimensions has nothing to encode. */
+    s->surfaceList[0].width = 0;
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    s->surfaceList[0].width = 32;
+    /* A surface whose plane description disagrees with its format cannot be
+     * read: an extra plane, or a row wider than its pitch. */
+    s->surfaceList[0].planeParams.num_planes = 2;
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    s->surfaceList[0].planeParams.num_planes = 1;
+    uint32_t pitch = s->surfaceList[0].planeParams.pitch[0];
+    s->surfaceList[0].planeParams.pitch[0] = 8;
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    s->surfaceList[0].planeParams.pitch[0] = pitch;
+    /* A colour format outside NvBufSurfaceColorFormat cannot be staged. */
+    NvBufSurfaceColorFormat format = s->surfaceList[0].colorFormat;
+    s->surfaceList[0].colorFormat = NVBUF_COLOR_FORMAT_LAST;
+    CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    s->surfaceList[0].colorFormat = format;
+    nvds_obj_enc_finish(ctx);
+    CHECK(obj->obj_user_meta_list == NULL && frame->frame_user_meta_list == NULL);
+
+    /* UYVY is not among the documented input formats. */
+    NvBufSurface *uyvy = rgb_surface(16, 8, NVBUF_COLOR_FORMAT_UYVY);
+    args.isFrame = true;
+    CHECK(!nvds_obj_enc_process(ctx, &args, uyvy, NULL, frame));
+    CHECK(frame->frame_user_meta_list == NULL);
+    CHECK(NvBufSurfaceDestroy(uyvy) == 0);
+
+    /* Generated names: the object type is a file-name-safe token and an
+     * object without a label still gets a name. */
+    args.isFrame = false;
+    args.attachUsrMeta = false;
+    args.saveImg = true;
+    args.objNum = 4;
+    frame->frame_num = 7;
+    frame->source_id = 1;
+    strcpy(obj->obj_label, "car/1 x");
+    CHECK(nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    obj->obj_label[0] = 0;
+    CHECK(nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    nvds_obj_enc_finish(ctx);
+    /* Both files land in the working directory under the generated
+     * convention; a label never redirects the output path. */
+    glob_t found;
+    CHECK(glob("7_1_4_*_12x10.jpg", 0, NULL, &found) == 0);
+    CHECK(found.gl_pathc == 2);
+    for (size_t i = 0; i < found.gl_pathc; i++) {
+        CHECK(strchr(found.gl_pathv[i], '/') == NULL);
+        CHECK(file_size(found.gl_pathv[i]) > 4);
+        remove(found.gl_pathv[i]);
+    }
+    globfree(&found);
+
+    /* Unwritable outputs fail the save but not the attached metadata. */
+    args.attachUsrMeta = true;
+    strcpy(args.fileNameImg, "obj_encode_missing_dir/x.jpg");
+    CHECK(nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    strcpy(args.fileNameImg, "/dev/full");
+    CHECK(nvds_obj_enc_process(ctx, &args, s, obj, frame));
+    nvds_obj_enc_finish(ctx);
+    CHECK(g_list_length(obj->obj_user_meta_list) == 2);
+    for (GList *l = obj->obj_user_meta_list; l; l = l->next) {
+        NvDsObjEncOutParams *out = ((NvDsUserMeta *)l->data)->user_meta_data;
+        CHECK(out && out->outLen > 4 && out->outBuffer[0] == 0xff && out->outBuffer[1] == 0xd8);
+    }
+    while (obj->obj_user_meta_list)
+        nvds_remove_user_meta_from_object(obj, obj->obj_user_meta_list->data);
+
+    nvds_destroy_batch_meta(batch);
+    CHECK(NvBufSurfaceDestroy(s) == 0);
+}
+
+/* JPEG cannot represent an image taller than 65500 rows: the queued encode
+ * fails, finish still returns, and the metadata carries no bytes. */
+static void unencodable_frame(NvDsObjEncCtxHandle ctx)
+{
+    NvBufSurface *tall = rgb_surface(1, 65501, NVBUF_COLOR_FORMAT_GRAY8);
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    nvds_add_frame_meta_to_batch(batch, frame);
+    NvDsObjEncUsrArgs args = {0};
+    args.attachUsrMeta = true;
+    args.isFrame = true;
+    CHECK(nvds_obj_enc_process(ctx, &args, tall, NULL, frame));
+    nvds_obj_enc_finish(ctx);
+    CHECK(frame->frame_user_meta_list && !frame->frame_user_meta_list->next);
+    NvDsUserMeta *m = frame->frame_user_meta_list->data;
+    CHECK(m->base_meta.meta_type == NVDS_CROP_IMAGE_META);
+    NvDsObjEncOutParams *out = m->user_meta_data;
+    CHECK(out && !out->outBuffer && !out->outLen);
+    nvds_destroy_batch_meta(batch);
+    CHECK(NvBufSurfaceDestroy(tall) == 0);
+}
+
 int main(void)
 {
+    NvDsObjEncCtxHandle checks = nvds_obj_enc_create_context(0);
+    CHECK(checks);
+    rejected_inputs(checks);
+    unencodable_frame(checks);
+    nvds_obj_enc_destroy_context(checks);
+
     NvBufSurface *surface = NULL;
     NvBufSurfaceCreateParams cp = {0};
     cp.width = 32;

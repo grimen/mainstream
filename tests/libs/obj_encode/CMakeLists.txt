@@ -5,6 +5,21 @@ target_link_libraries(test_obj_encode PRIVATE nvds_batch_jpegenc nvbufsurface nv
 target_compile_options(test_obj_encode PRIVATE -Wall -Wextra -Werror)
 add_test(NAME obj_encode COMMAND test_obj_encode)
 
+# Failure contract: a private build of the encoder whose libc, thread, surface,
+# metadata-pool and GStreamer calls go through the test's fail-on-demand stand-ins.
+find_package(Threads REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GSTFAULT REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0)
+set(OBJ_ENCODE_SOURCE ${CMAKE_SOURCE_DIR}/libs/obj_encode/nvds_obj_encode.c)
+add_executable(test_obj_encode_faults test_obj_encode_faults.c ${OBJ_ENCODE_SOURCE})
+set_source_files_properties(
+    ${OBJ_ENCODE_SOURCE} PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/obj_encode_fault_hooks.h")
+target_include_directories(test_obj_encode_faults PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
+target_link_libraries(test_obj_encode_faults PRIVATE nvbufsurface nvbufsurftransform nvds_meta
+                                                     JPEG::JPEG Threads::Threads PkgConfig::GSTFAULT)
+target_compile_options(test_obj_encode_faults PRIVATE -Wall -Wextra -Werror)
+add_test(NAME obj_encode_faults COMMAND test_obj_encode_faults)
+
 if(HIP_INCLUDE_DIR AND HIP_LIBRARY)
     add_executable(test_obj_encode_gpu test_obj_encode_gpu.c)
     target_include_directories(test_obj_encode_gpu PRIVATE ${CMAKE_SOURCE_DIR}/../includes

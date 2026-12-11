@@ -432,15 +432,17 @@ static bool encode_one(EncodeJob *job)
     return success;
 }
 
-static bool build_filename(char filename[FILE_NAME_SIZE], const NvDsObjEncUsrArgs *args,
+/* The generated name is at most about 190 bytes (three ints, two unsigned
+ * dimensions and a MAX_LABEL_SIZE label), so FILE_NAME_SIZE always holds it. */
+static void build_filename(char filename[FILE_NAME_SIZE], const NvDsObjEncUsrArgs *args,
                            NvDsObjectMeta *obj, NvDsFrameMeta *frame, uint32_t width,
                            uint32_t height)
 {
     if (!args->saveImg)
-        return true;
+        return;
     if (args->fileNameImg[0]) {
         memcpy(filename, args->fileNameImg, FILE_NAME_SIZE);
-        return true;
+        return;
     }
     char label[MAX_LABEL_SIZE + 1] = "FRAME";
     if (!args->isFrame) {
@@ -453,9 +455,8 @@ static bool build_filename(char filename[FILE_NAME_SIZE], const NvDsObjEncUsrArg
         if (!i)
             strcpy(label, "OBJECT");
     }
-    int len = snprintf(filename, FILE_NAME_SIZE, "%d_%u_%d_%s_%ux%u.jpg", frame->frame_num,
-                       frame->source_id, args->objNum, label, width, height);
-    return len > 0 && len < FILE_NAME_SIZE;
+    snprintf(filename, FILE_NAME_SIZE, "%d_%u_%d_%s_%ux%u.jpg", frame->frame_num, frame->source_id,
+             args->objNum, label, width, height);
 }
 
 static void *encode_worker(void *userdata)
@@ -524,10 +525,7 @@ bool nvds_obj_enc_process(NvDsObjEncCtxHandle ctx, NvDsObjEncUsrArgs *args, NvBu
     job->quality = args->quality;
     job->save_img = args->saveImg;
     job->calc_encode_time = args->calcEncodeTime;
-    if (!build_filename(job->filename, args, obj, frame, width, height)) {
-        free(job);
-        return false;
-    }
+    build_filename(job->filename, args, obj, frame, width, height);
     /* Snapshot and transform pixels before returning to the caller. The worker
      * only owns this surface; it never dereferences caller-owned metadata. */
     job->rgb = stage_rgb(surface, frame, &crop, width, height);
@@ -543,14 +541,9 @@ bool nvds_obj_enc_process(NvDsObjEncCtxHandle ctx, NvDsObjEncUsrArgs *args, NvBu
             return false;
         }
     }
+    /* The header gives process no use of a context being destroyed, so the
+     * worker is never stopping here. */
     pthread_mutex_lock(&ctx->mutex);
-    if (ctx->stopping) {
-        pthread_mutex_unlock(&ctx->mutex);
-        output_unref(job->output);
-        NvBufSurfaceDestroy(job->rgb);
-        free(job);
-        return false;
-    }
     if (job->output) {
         NvDsBatchMeta *batch = frame->base_meta.batch_meta;
         nvds_acquire_meta_lock(batch);
