@@ -36,7 +36,7 @@ static int g_fail;
 
 #define W 16
 #define H 16
-#define MAX_IN 8
+#define MAX_IN 16
 
 /* Downstream sink that can hold the mux streaming thread inside
  * gst_pad_push() so the test can queue input deterministically. */
@@ -427,6 +427,53 @@ static void test_no_config_file_keeps_fifo(void)
     harness_stop(&h);
 }
 
+/* DS nvstreammux: batch-size is the number of frames per batch, normally
+ * the number of sources (DS_plugin_gst-nvstreammux "batch-size"). The
+ * element never lowers it: once all 16 sources are producing, batch-size 16
+ * emits one 16-frame batch with max_frames_in_batch 16
+ * (DECISION-N16-B16-ACTIVE-SET.md). Startup batches before every source has
+ * delivered a buffer follow the documented no-config balancing and are only
+ * drained here. */
+static void test_sixteen_sources_fill_one_batch_of_sixteen(void)
+{
+    Harness h;
+    guint c[MAX_IN];
+    guint drained = 0;
+    memset(&h, 0, sizeof(h));
+    h.mux = gst_element_factory_make("nvstreammux", NULL);
+    g_object_set(h.mux, "batch-size", 16, "width", W, "height", H, "batched-push-timeout", 100000,
+                 NULL);
+    CHECK(harness_start(&h, 16), "start 16 sources");
+    for (guint s = 0; s < 16; s++)
+        CHECK(push_frame(&h, s), "prime: one frame per source");
+    while (drained < 16) {
+        GstBuffer *b = g_async_queue_timeout_pop(h.ctx.q, 2000 * 1000);
+        gint got = batch_counts(b, c, NULL);
+        if (b)
+            gst_buffer_unref(b);
+        if (got <= 0)
+            break;
+        drained += (guint)got;
+    }
+    CHECK(drained == 16, "prime batches carry the 16 startup frames");
+    g_object_set(h.mux, "batched-push-timeout", 3000000, NULL);
+    for (guint s = 0; s < 16; s++)
+        CHECK(push_frame(&h, s), "push one frame per source");
+    GstBuffer *out = g_async_queue_timeout_pop(h.ctx.q, 2000 * 1000);
+    gint n = batch_counts(out, c, NULL);
+    CHECK(n == 16, "one batch carries all 16 frames");
+    for (guint s = 0; s < 16; s++)
+        CHECK(c[s] == 1, "each source once in the batch");
+    NvDsBatchMeta *bm = out ? gst_buffer_get_nvds_batch_meta(out) : NULL;
+    CHECK(bm && bm->max_frames_in_batch == 16, "max_frames_in_batch is the batch-size");
+    guint bs = 0;
+    g_object_get(h.mux, "batch-size", &bs, NULL);
+    CHECK(bs == 16, "batch-size property stays 16");
+    if (out)
+        gst_buffer_unref(out);
+    harness_stop(&h);
+}
+
 /* Park one FIFO batch, then queue `n` frames of each pad as a clump.
  * `push_idx` indexes the harness pads; `source_ids` are the mux source ids
  * those pads must contribute, one frame each, to every following batch. */
@@ -544,6 +591,7 @@ int main(int argc, char **argv)
     test_no_config_file_balances_queued_sources();
     test_no_config_file_balances_gap_pads();
     test_no_config_rotates_when_sources_exceed_batch();
+    test_sixteen_sources_fill_one_batch_of_sixteen();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
