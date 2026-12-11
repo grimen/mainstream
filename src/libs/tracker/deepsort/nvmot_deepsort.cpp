@@ -391,9 +391,10 @@ float gallery_sim(const Track &t, const float *feat, int dim)
     if (!feat || t.gallery.empty() || dim < 1)
         return 0.f;
     float best = -1.f;
+    /* Every gallery entry is a featDim vector: extract_feat sizes each feature
+     * to featDim, and parseBlob/reopen_mgx clear the galleries whenever
+     * featDim changes. */
     for (const auto &g : t.gallery) {
-        if ((int)g.size() != dim)
-            continue;
         float s = reid_dot(g.data(), feat, dim);
         if (s > best)
             best = s;
@@ -401,10 +402,8 @@ float gallery_sim(const Track &t, const float *feat, int dim)
     return best < 0.f ? 0.f : best;
 }
 
-void push_feat(Ctx *c, Track *t, const std::vector<float> &feat, bool ok)
+void push_feat(Ctx *c, Track *t, const std::vector<float> &feat)
 {
-    if (!ok || feat.empty())
-        return;
     if (c->reidHistorySize == 0)
         return;
     if (t->gallery.size() >= c->reidHistorySize)
@@ -607,7 +606,7 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
                     t.state = St::Confirmed;
                 detUsed[a] = 1;
                 if (dvalid[a])
-                    push_feat(c, &t, dfeat[a], true);
+                    push_feat(c, &t, dfeat[a]);
             }
             else {
                 t.lostAge++;
@@ -639,7 +638,7 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
             t.lastDet = didx[j];
             t.state = (c->probationAge <= 1) ? St::Confirmed : St::Tentative;
             if (dvalid[j])
-                push_feat(c, &t, dfeat[j], true);
+                push_feat(c, &t, dfeat[j]);
             s.tracks[t.id] = t;
         }
         emit(&out, frame, &s, c->maxShadowTrackingAge);

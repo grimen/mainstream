@@ -45,3 +45,14 @@ pull request.
 The baseline file maps each area to its percentage, rounded down to two
 decimals, with keys sorted. It records the environment it was measured in
 (`environment`), because GPU paths are only covered where a GPU is present.
+
+## Pinned binaries in a coverage build
+
+`--coverage` changes every binary it builds, so a test that pins the SHA-256
+of a built binary cannot match it. Such a test gets a coverage-build switch
+from CMake (set only when `CMAKE_CXX_FLAGS` has `--coverage`) and honours it
+only for a binary that carries gcov instrumentation. The switch waives that
+binary's pin alone; its provenance is then the pinned source, and pins on
+committed inputs (models, labels, fixtures) are still compared. A run under
+the switch is not acceptance evidence. Example:
+`SERVICEMAKER_ACTION_3D_INSTRUMENTED_APP` in `tests/apps/servicemaker_action_3d`.

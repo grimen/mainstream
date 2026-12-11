@@ -32,7 +32,7 @@ foreach(VARIANT cpp flow pipeline agreement)
                 "${SERVICEMAKER_ACTION_3D_REPO}" --probe "$<TARGET_FILE:servicemaker_action_3d_probe>" --results "${RESULTS}")
     set_tests_properties(
         servicemaker_action_3d_${VARIANT} PROPERTIES SKIP_REGULAR_EXPRESSION
-                                        "^SKIP: set SERVICEMAKER_ACTION_3D_AMD_ACCEPTANCE=1" RUN_SERIAL TRUE)
+                                        "^SKIP: set SERVICEMAKER_ACTION_3D_AMD_ACCEPTANCE=1" SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endforeach()
 set_tests_properties(servicemaker_action_3d_flow PROPERTIES DEPENDS servicemaker_action_3d_cpp)
 set_tests_properties(servicemaker_action_3d_pipeline PROPERTIES DEPENDS servicemaker_action_3d_flow)
@@ -102,6 +102,13 @@ if(TARGET nvds_service_maker
     # The counted pin is this committed copy. Rebuilding the hipcc output must not move it.
     set(SERVICEMAKER_ACTION_3D_PINNED_SEQUENCE_LIB
         "${SERVICEMAKER_ACTION_3D_FIXTURE_DIR}/libnvds_custom_sequence_preprocess.so")
+    # A --coverage build cannot reproduce the pinned app binary. This switch
+    # waives that one pin, and run_acceptance.py honours it only for an app
+    # that carries gcov instrumentation; every other pin is still compared.
+    set(SERVICEMAKER_ACTION_3D_INSTRUMENTED "")
+    if(CMAKE_CXX_FLAGS MATCHES "--coverage")
+        set(SERVICEMAKER_ACTION_3D_INSTRUMENTED ";SERVICEMAKER_ACTION_3D_INSTRUMENTED_APP=1")
+    endif()
     foreach(VARIANT cpp flow pipeline agreement)
         set_tests_properties(
             servicemaker_action_3d_${VARIANT}
@@ -111,7 +118,7 @@ if(TARGET nvds_service_maker
                 LABELS
                 hardware
                 ENVIRONMENT
-                "SERVICEMAKER_ACTION_3D_AMD_ACCEPTANCE=1;SERVICEMAKER_ACTION_3D_CPP_APP=$<TARGET_FILE:servicemaker_action_3d_cpp_app>;SERVICEMAKER_ACTION_3D_MODEL_DIR=${SERVICEMAKER_ACTION_3D_FIXTURE_DIR};SERVICEMAKER_ACTION_3D_PLUGIN_DIR=${CMAKE_BINARY_DIR}/gst-plugins;SERVICEMAKER_ACTION_3D_PYTHONPATH=${SERVICEMAKER_ACTION_3D_REPO}/src/bindings;SERVICEMAKER_ACTION_3D_OPEN_SEQUENCE_LIB=${SERVICEMAKER_ACTION_3D_PINNED_SEQUENCE_LIB}"
+                "SERVICEMAKER_ACTION_3D_AMD_ACCEPTANCE=1;SERVICEMAKER_ACTION_3D_CPP_APP=$<TARGET_FILE:servicemaker_action_3d_cpp_app>;SERVICEMAKER_ACTION_3D_MODEL_DIR=${SERVICEMAKER_ACTION_3D_FIXTURE_DIR};SERVICEMAKER_ACTION_3D_PLUGIN_DIR=${CMAKE_BINARY_DIR}/gst-plugins;SERVICEMAKER_ACTION_3D_PYTHONPATH=${SERVICEMAKER_ACTION_3D_REPO}/src/bindings;SERVICEMAKER_ACTION_3D_OPEN_SEQUENCE_LIB=${SERVICEMAKER_ACTION_3D_PINNED_SEQUENCE_LIB}${SERVICEMAKER_ACTION_3D_INSTRUMENTED}"
         )
     endforeach()
 endif()

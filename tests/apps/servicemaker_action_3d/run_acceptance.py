@@ -37,7 +37,21 @@ def digest(path: Path) -> str:
     return value.hexdigest()
 
 
-def verify_pins(manifest: dict, files: dict[str, Path]) -> None:
+def gcov_instrumented(path: Path) -> bool:
+    """True for a binary built with --coverage: gcov runtime and a .gcda name."""
+    data = path.read_bytes()
+    return b"__gcov_" in data and b".gcda" in data
+
+
+def verify_pins(manifest: dict, files: dict[str, Path], instrumented_app: bool = False) -> None:
+    """Compare every real input with its approved SHA-256.
+
+    instrumented_app is the coverage-build switch (CMake sets it only when the
+    build uses --coverage). Instrumentation changes the app binary, so its pin
+    cannot match; the switch waives that one comparison, and only for an app
+    that really is instrumented. Its provenance is then the pinned app source,
+    which main() still compares. Model, labels and sequence library pins hold.
+    """
     pins = manifest["acceptance_sha256"]
     if set(pins) != set(files):
         raise RuntimeError("acceptance pin keys do not match all real inputs")
@@ -47,6 +61,15 @@ def verify_pins(manifest: dict, files: dict[str, Path]) -> None:
     for name, path in files.items():
         if not path.is_file():
             raise RuntimeError(f"missing real acceptance input {name}: {path}")
+        if name == "real_cpp_app" and instrumented_app:
+            if not gcov_instrumented(path):
+                raise RuntimeError(
+                    "coverage-build switch set, but real_cpp_app is not instrumented"
+                )
+            print(
+                "NOTE: coverage build: real_cpp_app pin waived; not acceptance evidence", flush=True
+            )
+            continue
         observed = digest(path)
         if observed != pins[name]:
             raise RuntimeError(f"SHA-256 mismatch for {name}: {observed}")
@@ -72,6 +95,15 @@ def verify_open_sequence_provenance(manifest: dict, repo: Path, library: Path) -
     source = (repo / relative).resolve()
     if not source.is_relative_to(repo) or not source.is_file() or digest(source) != expected:
         raise RuntimeError("reviewed open sequence-preprocess source does not match pin")
+
+
+def amd_gpu_present(kfd: Path, env: dict) -> bool:
+    """The runs need HIP. Without /dev/kfd they skip, unless MAINSTREAM_REQUIRE_AMD=1."""
+    if kfd.exists():
+        return True
+    if env.get("MAINSTREAM_REQUIRE_AMD"):
+        raise RuntimeError(f"MAINSTREAM_REQUIRE_AMD=1 but {kfd} is missing")
+    return False
 
 
 def kfd_idle() -> bool:
@@ -181,7 +213,8 @@ def main() -> int:
         "open_sequence_preprocess_lib": open_sequence_lib,
         "model_labels": model_dir / "labels.txt",
     }
-    verify_pins(manifest, files)
+    instrumented_app = os.environ.get("SERVICEMAKER_ACTION_3D_INSTRUMENTED_APP") == "1"
+    verify_pins(manifest, files, instrumented_app=instrumented_app)
     if digest(fixture) != manifest["fixture"]["sha256"]:
         raise RuntimeError("fixture SHA-256 mismatch")
     if (model_dir / ENGINE).exists():
@@ -198,6 +231,11 @@ def main() -> int:
         raise RuntimeError("source preprocess config has wrong temporal shape")
     if "input-tensor-from-meta=1" not in infer_text or MODEL not in infer_text:
         raise RuntimeError("source infer config does not consume pinned ONNX tensor")
+    # Every CPU-side pin above is checked first; the runs themselves need HIP.
+    # agreement compares the logs those runs write, so it skips with them.
+    if not amd_gpu_present(Path("/dev/kfd"), os.environ):
+        print("SKIP: temporal-action acceptance needs HIP (/dev/kfd missing)")
+        return 77
     results.mkdir(parents=True, exist_ok=True)
     if args.variant == "agreement":
         logs = {name: (results / f"{name}.log").read_text() for name in VARIANTS}

@@ -21,6 +21,11 @@ def main() -> None:
     manifest = json.loads((root / "tests/fixtures/servicemaker_action_3d/manifest.json").read_text())
     for item in manifest["source"].values():
         assert digest(root / item["path"]) == item["sha256"], item["path"]
+    # The acceptance runs refuse a sequence-preprocess source that drifted
+    # from its reviewed pin; catch that drift here, on any host.
+    provenance = manifest["open_sequence_provenance"]
+    sequence_source = root / provenance["source_path"]
+    assert digest(sequence_source) == provenance["source_sha256"], provenance["source_path"]
     fixture = manifest["fixture"]
     media = root / "tests/fixtures/servicemaker_action_3d" / fixture["path"]
     assert digest(media) == fixture["sha256"]
