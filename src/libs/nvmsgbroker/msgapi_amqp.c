@@ -287,6 +287,7 @@ NvDsMsgApiErrorType msgapi_amqp_connection_signature(char *broker_str, char *cfg
 #include <amqp_tcp_socket.h>
 #endif
 #include <poll.h>
+#include <sys/socket.h>
 #include <sys/time.h>
 
 typedef struct AmqpConn {
@@ -297,7 +298,80 @@ typedef struct AmqpConn {
     nvds_msgapi_subscribe_request_cb_t sub_cb;
     void *sub_user;
     int subscribed;
+    int down; /* do_work has reported SERVICE_DOWN */
+    /* A librabbitmq connection is not thread-safe; send (streaming thread) and do_work
+     * (broker thread) share this one. */
+    GMutex io;
+    /* amqp-heartbeat > 0: librabbitmq writes with no deadline, so a broker that stops
+     * reading blocks a publish for ever. The watchdog shuts the socket down once a call
+     * has been blocked for two heartbeat intervals; the call then fails. */
+    GThread *wd;
+    GMutex wd_mu;
+    GCond wd_cv;
+    gint64 wd_deadline; /* 0: no call in progress */
+    int wd_fd;
+    int wd_quit;
 } AmqpConn;
+
+static gpointer watchdog_main(gpointer data)
+{
+    AmqpConn *a = data;
+    g_mutex_lock(&a->wd_mu);
+    while (!a->wd_quit) {
+        if (!a->wd_deadline) {
+            g_cond_wait(&a->wd_cv, &a->wd_mu);
+            continue;
+        }
+        if (g_get_monotonic_time() < a->wd_deadline) {
+            g_cond_wait_until(&a->wd_cv, &a->wd_mu, a->wd_deadline);
+            continue;
+        }
+        /* AMQP 0-9-1 4.2.7: no traffic for two heartbeat intervals means the peer is
+         * gone. The blocked poll()/send() inside librabbitmq now returns an error. */
+        shutdown(a->wd_fd, SHUT_RDWR);
+        a->wd_deadline = 0;
+    }
+    g_mutex_unlock(&a->wd_mu);
+    return NULL;
+}
+
+/* Serialize a librabbitmq call and, with heartbeats, bound how long it may block. */
+static void io_begin(AmqpConn *a)
+{
+    g_mutex_lock(&a->io);
+    if (!a->wd)
+        return;
+    g_mutex_lock(&a->wd_mu);
+    a->wd_fd = amqp_get_sockfd(a->conn);
+    a->wd_deadline = g_get_monotonic_time() + (gint64)a->cfg.heartbeat * 2 * G_USEC_PER_SEC;
+    g_cond_signal(&a->wd_cv);
+    g_mutex_unlock(&a->wd_mu);
+}
+
+static void io_end(AmqpConn *a)
+{
+    if (a->wd) {
+        g_mutex_lock(&a->wd_mu);
+        a->wd_deadline = 0;
+        g_mutex_unlock(&a->wd_mu);
+    }
+    g_mutex_unlock(&a->io);
+}
+
+/* librabbitmq statuses that mean the broker connection is gone. */
+static int status_lost(int st)
+{
+    return st == AMQP_STATUS_CONNECTION_CLOSED || st == AMQP_STATUS_SOCKET_ERROR ||
+           st == AMQP_STATUS_SOCKET_CLOSED || st == AMQP_STATUS_HEARTBEAT_TIMEOUT;
+}
+
+/* do_work found the connection gone: report it; do_work does nothing after this. */
+static void report_down(AmqpConn *a)
+{
+    a->down = 1;
+    if (a->connect_cb)
+        a->connect_cb((NvDsMsgApiHandle)a, NVDS_MSGAPI_EVT_SERVICE_DOWN);
+}
 
 static int rpc_ok(amqp_connection_state_t conn)
 {
@@ -350,6 +424,12 @@ NvDsMsgApiHandle msgapi_amqp_connect_config(char *connection_str,
     a->kind = MSGAPI_KIND_AMQP;
     a->conn = conn;
     a->connect_cb = connect_cb;
+    g_mutex_init(&a->io);
+    if (a->cfg.heartbeat > 0) {
+        g_mutex_init(&a->wd_mu);
+        g_cond_init(&a->wd_cv);
+        a->wd = g_thread_new("amqp-watchdog", watchdog_main, a);
+    }
     if (connect_cb)
         connect_cb((NvDsMsgApiHandle)a, NVDS_MSGAPI_EVT_SUCCESS);
     return (NvDsMsgApiHandle)a;
@@ -373,15 +453,18 @@ NvDsMsgApiErrorType msgapi_amqp_send(NvDsMsgApiHandle h, char *topic, const uint
     props.content_type = amqp_cstring_bytes("text/plain");
     props.delivery_mode = 2; /* persistent */
     amqp_bytes_t body = {.len = nbuf, .bytes = (void *)payload};
+    io_begin(a);
     int st = amqp_basic_publish(a->conn, 1, amqp_cstring_bytes(a->cfg.exchange),
                                 amqp_cstring_bytes(rk), 0, 0, &props, body);
+    io_end(a);
     if (st == AMQP_STATUS_OK)
         return NVDS_MSGAPI_OK;
-    if (a->connect_cb && (st == AMQP_STATUS_CONNECTION_CLOSED || st == AMQP_STATUS_SOCKET_ERROR ||
-                          st == AMQP_STATUS_SOCKET_CLOSED || st == AMQP_STATUS_HEARTBEAT_TIMEOUT))
+    if (a->connect_cb && status_lost(st))
         a->connect_cb(h, NVDS_MSGAPI_EVT_SERVICE_DOWN);
     return NVDS_MSGAPI_ERR;
 }
+
+static NvDsMsgApiErrorType subscribe_locked(AmqpConn *a, char **topics, int num_topics);
 
 NvDsMsgApiErrorType msgapi_amqp_subscribe(NvDsMsgApiHandle h, char **topics, int num_topics,
                                           nvds_msgapi_subscribe_request_cb_t cb, void *user)
@@ -394,6 +477,19 @@ NvDsMsgApiErrorType msgapi_amqp_subscribe(NvDsMsgApiHandle h, char **topics, int
     for (int i = 0; i < num_topics; i++)
         if (!topics[i])
             return NVDS_MSGAPI_ERR;
+    io_begin(a);
+    NvDsMsgApiErrorType rc = subscribe_locked(a, topics, num_topics);
+    io_end(a);
+    if (rc != NVDS_MSGAPI_OK)
+        return rc;
+    a->sub_cb = cb;
+    a->sub_user = user;
+    a->subscribed = 1;
+    return NVDS_MSGAPI_OK;
+}
+
+static NvDsMsgApiErrorType subscribe_locked(AmqpConn *a, char **topics, int num_topics)
+{
     amqp_queue_declare_ok_t *q =
         amqp_queue_declare(a->conn, 1, amqp_empty_bytes, 0, 0, 1, 1, amqp_empty_table);
     if (!q || !rpc_ok(a->conn))
@@ -411,47 +507,82 @@ NvDsMsgApiErrorType msgapi_amqp_subscribe(NvDsMsgApiHandle h, char **topics, int
     }
     amqp_basic_consume(a->conn, 1, qname, amqp_empty_bytes, 0, 1, 0, amqp_empty_table);
     amqp_bytes_free(qname);
-    if (!rpc_ok(a->conn))
-        return NVDS_MSGAPI_ERR;
-    a->sub_cb = cb;
-    a->sub_user = user;
-    a->subscribed = 1;
-    return NVDS_MSGAPI_OK;
+    return rpc_ok(a->conn) ? NVDS_MSGAPI_OK : NVDS_MSGAPI_ERR;
+}
+
+static void deliver_envelope(AmqpConn *a, amqp_envelope_t *env)
+{
+    if (a->sub_cb) {
+        char topic[MSGAPI_AMQP_MAX_LEN];
+        size_t n =
+            env->routing_key.len < sizeof topic - 1 ? env->routing_key.len : sizeof topic - 1;
+        if (env->routing_key.bytes && n)
+            memcpy(topic, env->routing_key.bytes, n);
+        topic[n] = '\0';
+        a->sub_cb(NVDS_MSGAPI_OK, env->message.body.bytes, (int)env->message.body.len, topic,
+                  a->sub_user);
+    }
+    amqp_destroy_envelope(env);
+}
+
+/* One step of reading; 0 when there is nothing more to do now. */
+static int work_step(AmqpConn *a)
+{
+    struct timeval tv = {.tv_sec = 0, .tv_usec = 0};
+    amqp_maybe_release_buffers(a->conn);
+    if (a->subscribed) {
+        amqp_envelope_t env;
+        amqp_rpc_reply_t r = amqp_consume_message(a->conn, &env, &tv, 0);
+        if (r.reply_type == AMQP_RESPONSE_NORMAL) {
+            deliver_envelope(a, &env);
+            return 1;
+        }
+        if (r.reply_type != AMQP_RESPONSE_LIBRARY_EXCEPTION ||
+            r.library_error != AMQP_STATUS_UNEXPECTED_STATE) {
+            if (r.reply_type == AMQP_RESPONSE_LIBRARY_EXCEPTION && status_lost(r.library_error))
+                report_down(a);
+            return 0;
+        }
+        /* Not a delivery: librabbitmq put the frame back; take it below. */
+    }
+    /* Also services heartbeats: sends ours when due, fails once the broker's are missed. */
+    amqp_frame_t f;
+    int st = amqp_simple_wait_frame_noblock(a->conn, &f, &tv);
+    if (st != AMQP_STATUS_OK) {
+        if (status_lost(st))
+            report_down(a);
+        return 0;
+    }
+    if (f.frame_type == AMQP_FRAME_METHOD && (f.payload.method.id == AMQP_CONNECTION_CLOSE_METHOD ||
+                                              f.payload.method.id == AMQP_CHANNEL_CLOSE_METHOD)) {
+        report_down(a);
+        return 0;
+    }
+    return 1; /* any other frame has no meaning for this client: dropped */
 }
 
 void msgapi_amqp_do_work(NvDsMsgApiHandle h)
 {
     AmqpConn *a = (AmqpConn *)h;
-    if (!a || !a->conn || !a->subscribed)
+    /* Without heartbeats an unsubscribed connection has nothing to read. */
+    if (!a || !a->conn || a->down || (!a->subscribed && !a->wd))
         return;
     int fd = amqp_get_sockfd(a->conn);
     if (fd < 0)
         return;
+    io_begin(a);
     for (int i = 0; i < 8; i++) {
-        /* frames librabbitmq has already buffered are invisible to poll() */
-        if (!amqp_frames_enqueued(a->conn) && !amqp_data_in_buffer(a->conn)) {
+        /* Without heartbeats, skip the library when nothing is readable. Frames
+         * librabbitmq has already buffered are invisible to poll(). */
+        if (!a->wd && !amqp_frames_enqueued(a->conn) && !amqp_data_in_buffer(a->conn)) {
             struct pollfd pfd = {.fd = fd, .events = POLLIN};
             if (poll(&pfd, 1, 0) <= 0)
                 break;
         }
-        amqp_envelope_t env;
-        struct timeval tv = {.tv_sec = 0, .tv_usec = 0};
-        amqp_maybe_release_buffers(a->conn);
-        amqp_rpc_reply_t r = amqp_consume_message(a->conn, &env, &tv, 0);
-        if (r.reply_type != AMQP_RESPONSE_NORMAL)
+        if (!work_step(a))
             break;
-        if (a->sub_cb) {
-            char topic[MSGAPI_AMQP_MAX_LEN];
-            size_t n =
-                env.routing_key.len < sizeof topic - 1 ? env.routing_key.len : sizeof topic - 1;
-            if (env.routing_key.bytes && n)
-                memcpy(topic, env.routing_key.bytes, n);
-            topic[n] = '\0';
-            a->sub_cb(NVDS_MSGAPI_OK, env.message.body.bytes, (int)env.message.body.len, topic,
-                      a->sub_user);
-        }
-        amqp_destroy_envelope(&env);
     }
+    io_end(a);
 }
 
 NvDsMsgApiErrorType msgapi_amqp_disconnect(NvDsMsgApiHandle h)
@@ -459,7 +590,19 @@ NvDsMsgApiErrorType msgapi_amqp_disconnect(NvDsMsgApiHandle h)
     AmqpConn *a = (AmqpConn *)h;
     if (!a)
         return NVDS_MSGAPI_ERR;
+    io_begin(a); /* the close handshake is bounded too */
     amqp_drop(a->conn);
+    io_end(a);
+    if (a->wd) {
+        g_mutex_lock(&a->wd_mu);
+        a->wd_quit = 1;
+        g_cond_signal(&a->wd_cv);
+        g_mutex_unlock(&a->wd_mu);
+        g_thread_join(a->wd);
+        g_cond_clear(&a->wd_cv);
+        g_mutex_clear(&a->wd_mu);
+    }
+    g_mutex_clear(&a->io);
     g_free(a);
     return NVDS_MSGAPI_OK;
 }

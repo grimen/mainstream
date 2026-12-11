@@ -222,6 +222,10 @@ typedef struct Peer {
     int refuse_bind;
     int refuse_consume;
     int preload; /* deliveries pushed right after Consume-Ok */
+    int stall;   /* after Channel.Open-Ok: neither read nor write (a hung broker) */
+    int beat;    /* send a heartbeat frame every 300 ms */
+    volatile int close_now; /* send Connection.Close once */
+    volatile int stray;     /* send one Basic.Deliver nobody asked for */
     volatile int kick;
     /* observed */
     int handshakes;
@@ -237,6 +241,7 @@ typedef struct Peer {
     int consumes;
     int conn_closes;
     int closed;
+    int hb_seen; /* heartbeat frames received from the client */
 } Peer;
 
 static int read_full(int fd, uint8_t *b, size_t n, int timeout_ms)
@@ -525,14 +530,37 @@ static void peer_serve(Peer *p, int fd)
         send_method(fd, 1, 20, 11, a);
     }
 
+    if (p->stall) {
+        while (!p->stop && !p->kick)
+            g_usleep(5000);
+        return;
+    }
     uint64_t tag = 1;
+    gint64 last_beat = g_get_monotonic_time();
     while (!p->stop && !p->kick) {
+        if (p->beat && g_get_monotonic_time() - last_beat >= 300 * 1000) {
+            send_frame(fd, 8, 0, (const uint8_t *)"", 0);
+            last_beat = g_get_monotonic_time();
+        }
+        if (p->stray) {
+            p->stray = 0;
+            deliver(fd, "amq.topic", "peer.stray", "s", 1, tag++);
+        }
+        if (p->close_now) {
+            p->close_now = 0;
+            send_close(fd, 0, 10, 320, "CONNECTION_FORCED");
+        }
         int rc = read_frame(fd, &f, 20);
         if (rc == -1)
             continue;
         if (rc == -2)
             return;
         if (f.type != 1) { /* heartbeat or stray content */
+            if (f.type == 8) {
+                g_mutex_lock(&p->mu);
+                p->hb_seen++;
+                g_mutex_unlock(&p->mu);
+            }
             g_free(f.p);
             continue;
         }
@@ -1141,6 +1169,189 @@ static void test_library_faults(void)
     g_free(conn);
     peer_stop(p);
 }
+
+/* ------------------------------------------------------------- amqp-heartbeat contract */
+/* DS 9.1 AMQP README: amqp-heartbeat > 0 is the number of seconds between heartbeat
+ * frames; after 2 missed frames the peer is considered unreachable. AMQP 0-9-1 section
+ * 4.2.7: either peer that sees no traffic for two heartbeat intervals closes the
+ * connection without a handshake. nvds_msgapi.h: a lost connection is reported through
+ * connect_cb as NVDS_MSGAPI_EVT_SERVICE_DOWN and failed calls return NVDS_MSGAPI_ERR. */
+
+typedef struct Flood {
+    NvDsMsgApiHandle h;
+    volatile int done;
+    NvDsMsgApiErrorType last;
+    int sent;
+} Flood;
+
+static gpointer flood_main(gpointer data)
+{
+    Flood *fl = data;
+    size_t n = 256 * 1024;
+    uint8_t *big = g_malloc0(n);
+    fl->last = NVDS_MSGAPI_OK;
+    for (int i = 0; i < 400 && fl->last == NVDS_MSGAPI_OK; i++) {
+        fl->last = nvds_msgapi_send(fl->h, (char *)"peer.hb", big, n);
+        fl->sent++;
+    }
+    g_free(big);
+    fl->done = 1;
+    return NULL;
+}
+
+/* The broker stays connected but neither reads nor sends: a send must fail within about
+ * two heartbeat intervals instead of blocking for ever, and the connection is reported down. */
+static void test_heartbeat_stalled_broker(void)
+{
+    Peer *p = peer_start();
+    p->stall = 1;
+    clear_env();
+    gchar *cfg = write_cfg("hb-stall.txt", "[message-broker]\namqp-heartbeat = 1\n");
+    gchar *conn = g_strdup_printf("amqp:127.0.0.1;%d;u;p", p->port);
+    g_nev = 0;
+    NvDsMsgApiHandle h = nvds_msgapi_connect(conn, on_connect, cfg);
+    CHECK(h != NULL, "hb stall: connect");
+    if (h) {
+        Flood fl = {.h = h};
+        gint64 t0 = g_get_monotonic_time();
+        GThread *t = g_thread_new("flood", flood_main, &fl);
+        while (!fl.done && g_get_monotonic_time() - t0 < 10 * G_USEC_PER_SEC)
+            g_usleep(10000);
+        int bounded = fl.done;
+        CHECK(bounded, "hb stall: send to a hung broker returns within the heartbeat timeout");
+        if (!bounded)
+            p->kick = 1; /* unblock the sender so the test can finish */
+        g_thread_join(t);
+        CHECK(fl.last == NVDS_MSGAPI_ERR, "hb stall: the blocked send fails");
+        CHECK(count_ev(h, NVDS_MSGAPI_EVT_SERVICE_DOWN) >= 1, "hb stall: SERVICE_DOWN reported");
+        CHECK(nvds_msgapi_send(h, (char *)"peer.hb", k_body, sizeof k_body) == NVDS_MSGAPI_ERR,
+              "hb stall: later sends fail fast");
+        CHECK(nvds_msgapi_disconnect(h) == NVDS_MSGAPI_OK, "hb stall: disconnect");
+    }
+    g_free(conn);
+    g_free(cfg);
+    peer_stop(p);
+}
+
+/* An idle connection driven only by do_work keeps sending heartbeats, so a live broker
+ * does not drop it; the broker's own heartbeats keep it up on our side. */
+static void test_heartbeat_idle_keepalive(void)
+{
+    Peer *p = peer_start();
+    p->beat = 1;
+    clear_env();
+    gchar *cfg = write_cfg("hb-idle.txt", "[message-broker]\namqp-heartbeat = 1\n");
+    gchar *conn = g_strdup_printf("amqp:127.0.0.1;%d;u;p", p->port);
+    g_nev = 0;
+    NvDsMsgApiHandle h = nvds_msgapi_connect(conn, on_connect, cfg);
+    CHECK(h != NULL, "hb idle: connect");
+    if (h) {
+        pump_until(h, NULL, 0, 2600);
+        CHECK(get_int(p, &p->hb_seen) >= 1, "hb idle: do_work sends heartbeats while idle");
+        CHECK(count_ev(h, NVDS_MSGAPI_EVT_SERVICE_DOWN) == 0,
+              "hb idle: a broker that sends heartbeats is not reported down");
+        CHECK(nvds_msgapi_send(h, (char *)"peer.idle", k_body, sizeof k_body) == NVDS_MSGAPI_OK,
+              "hb idle: send still works");
+        CHECK(peer_nmsgs(p, 1, 2000) == 1, "hb idle: publish received");
+        nvds_msgapi_disconnect(h);
+    }
+
+    /* Subscribed: deliveries still arrive while heartbeats are serviced. */
+    h = nvds_msgapi_connect(conn, NULL, cfg);
+    CHECK(h != NULL, "hb idle sub: connect");
+    if (h) {
+        Got g;
+        memset(&g, 0, sizeof g);
+        char *topics[] = {(char *)"peer.hbsub"};
+        CHECK(nvds_msgapi_subscribe(h, topics, 1, on_msg, &g) == NVDS_MSGAPI_OK,
+              "hb idle sub: subscribe");
+        CHECK(nvds_msgapi_send(h, (char *)"peer.hbsub", k_body, sizeof k_body) == NVDS_MSGAPI_OK,
+              "hb idle sub: send");
+        pump_until(h, &g.n, 1, 2000);
+        CHECK(g.n == 1 && strcmp(g.topic, "peer.hbsub") == 0, "hb idle sub: delivery arrives");
+        nvds_msgapi_disconnect(h);
+    }
+    g_free(conn);
+    g_free(cfg);
+    peer_stop(p);
+}
+
+/* The broker reads but stops sending heartbeats: do_work reports the connection down
+ * after two missed intervals, without waiting for the application to send. */
+static void test_heartbeat_silent_broker(void)
+{
+    Peer *p = peer_start();
+    clear_env();
+    gchar *cfg = write_cfg("hb-silent.txt", "[message-broker]\namqp-heartbeat = 1\n");
+    gchar *conn = g_strdup_printf("amqp:127.0.0.1;%d;u;p", p->port);
+    g_nev = 0;
+    NvDsMsgApiHandle h = nvds_msgapi_connect(conn, on_connect, cfg);
+    CHECK(h != NULL, "hb silent: connect");
+    if (h) {
+        int down = 0;
+        gint64 end = g_get_monotonic_time() + 4 * G_USEC_PER_SEC;
+        while (g_get_monotonic_time() < end && !down) {
+            nvds_msgapi_do_work(h);
+            down = count_ev(h, NVDS_MSGAPI_EVT_SERVICE_DOWN);
+            g_usleep(5000);
+        }
+        CHECK(down == 1, "hb silent: do_work reports SERVICE_DOWN once");
+        pump_until(h, NULL, 0, 50);
+        CHECK(count_ev(h, NVDS_MSGAPI_EVT_SERVICE_DOWN) == 1,
+              "hb silent: ... and not again on later do_work calls");
+        CHECK(nvds_msgapi_send(h, (char *)"peer.silent", k_body, sizeof k_body) == NVDS_MSGAPI_ERR,
+              "hb silent: send fails after the heartbeat timeout");
+        nvds_msgapi_disconnect(h);
+    }
+    g_free(conn);
+    g_free(cfg);
+    peer_stop(p);
+}
+
+/* The broker closes the connection (Connection.Close) while the client is idle or
+ * consuming: do_work reports SERVICE_DOWN instead of stalling on the unexpected frame. */
+static void test_broker_close_frame(void)
+{
+    Peer *p = peer_start();
+    p->beat = 1;
+    clear_env();
+    gchar *cfg = write_cfg("hb-close.txt", "[message-broker]\namqp-heartbeat = 1\n");
+    gchar *conn = g_strdup_printf("amqp:127.0.0.1;%d;u;p", p->port);
+    for (int sub = 0; sub < 2; sub++) {
+        g_nev = 0;
+        NvDsMsgApiHandle h = nvds_msgapi_connect(conn, on_connect, cfg);
+        CHECK(h != NULL, "close frame: connect");
+        if (!h)
+            continue;
+        Got g;
+        memset(&g, 0, sizeof g);
+        char *topics[] = {(char *)"peer.close"};
+        if (sub)
+            CHECK(nvds_msgapi_subscribe(h, topics, 1, on_msg, &g) == NVDS_MSGAPI_OK,
+                  "close frame: subscribe");
+        if (!sub) {
+            /* A frame an unsubscribed client has no use for is dropped. */
+            p->stray = 1;
+            pump_until(h, NULL, 0, 300);
+            CHECK(p->stray == 0 && count_ev(h, NVDS_MSGAPI_EVT_SERVICE_DOWN) == 0,
+                  "stray frame: dropped without reporting the connection down");
+        }
+        p->close_now = 1;
+        int down = 0;
+        gint64 end = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+        while (g_get_monotonic_time() < end && !down) {
+            nvds_msgapi_do_work(h);
+            down = count_ev(h, NVDS_MSGAPI_EVT_SERVICE_DOWN);
+            g_usleep(5000);
+        }
+        CHECK(down == 1, sub ? "close frame: SERVICE_DOWN while consuming"
+                             : "close frame: SERVICE_DOWN while idle");
+        nvds_msgapi_disconnect(h);
+    }
+    g_free(conn);
+    g_free(cfg);
+    peer_stop(p);
+}
 #endif /* MAINSTREAM_HAVE_RABBITMQ */
 
 int main(void)
@@ -1161,6 +1372,10 @@ int main(void)
     test_burst();
     test_args();
     test_library_faults();
+    test_heartbeat_stalled_broker();
+    test_heartbeat_idle_keepalive();
+    test_heartbeat_silent_broker();
+    test_broker_close_frame();
 #else
     printf("SKIP amqp peer transport (librabbitmq not in this build)\n");
 #endif
