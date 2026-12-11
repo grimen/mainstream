@@ -1,16 +1,33 @@
 # Portable native Service Maker library for the upstream C++ samples.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SM_GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0)
+# Pipeline::startRTSP serves the stream like deepstream-app's RTSP sink, and
+# the tiler handler hands its window to a GstVideoOverlay renderer.
+pkg_check_modules(SM_GST_RUNTIME REQUIRED IMPORTED_TARGET gstreamer-rtsp-server-1.0
+                  gstreamer-video-1.0)
+# The tiler X window is optional: without libX11 the handler logs and runs
+# keyboard-only, as on a host with no X display.
+pkg_check_modules(SM_X11 IMPORTED_TARGET x11)
 find_package(yaml-cpp REQUIRED)
 
 add_library(nvds_service_maker SHARED
-            object.cpp element.cpp pipeline.cpp metadata.cpp source_config.cpp)
+            object.cpp element.cpp pipeline.cpp metadata.cpp source_config.cpp
+            runtime.cpp)
 target_compile_features(nvds_service_maker PUBLIC cxx_std_17)
 target_include_directories(nvds_service_maker PUBLIC
                            ${CMAKE_CURRENT_SOURCE_DIR}/../includes
                            ${CMAKE_SOURCE_DIR}/../includes)
+# PerfMonitor::print takes the reference app's NvDsAppPerfStruct.
+target_include_directories(nvds_service_maker PRIVATE ${CMAKE_SOURCE_DIR}/apps/common/includes)
 target_link_libraries(nvds_service_maker PUBLIC PkgConfig::SM_GST yaml-cpp::yaml-cpp
                       nvdsgst_meta nvds_meta nvbufsurface)
+target_link_libraries(nvds_service_maker PRIVATE PkgConfig::SM_GST_RUNTIME)
+if(SM_X11_FOUND)
+    target_link_libraries(nvds_service_maker PRIVATE PkgConfig::SM_X11)
+    target_compile_definitions(nvds_service_maker PRIVATE NVDS_SERVICE_MAKER_X11)
+endif()
+set(NVDS_SERVICE_MAKER_X11 ${SM_X11_FOUND} CACHE INTERNAL "service maker built with X11")
+set(NVDS_SERVICE_MAKER_X11_INCLUDE_DIRS "${SM_X11_INCLUDE_DIRS}" CACHE INTERNAL "")
 set_target_properties(nvds_service_maker PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 

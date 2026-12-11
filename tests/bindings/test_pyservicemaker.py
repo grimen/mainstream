@@ -75,6 +75,11 @@ def _prepend_plugin_path():
 def main():
     Gst = _import_gi()
     _prepend_plugin_path()
+    # Without an AMD render device, nvvideoconvert's device output needs the
+    # opt-in host-backed NVMM alias that every CPU-CI sample run sets. With a
+    # device the alias is unused: device allocation stays the first choice.
+    if not Path("/dev/dri/renderD128").exists():
+        os.environ.setdefault("MAINSTREAM_CPU_NVMM_ALIAS", "1")
 
     import pyservicemaker as psm
 

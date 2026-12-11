@@ -2,8 +2,13 @@
 // SPDX-FileCopyrightText: 2026 mainstream contributors
 #include <vector>
 #include <stdexcept>
+#include <mutex>
 #include <gst/gst.h>
+#include <gst/rtsp-server/rtsp-server.h>
 #include "pipeline.hpp"
+#include "common_factory.hpp"
+#include "custom_factory.hpp"
+#include "runtime_internal.hpp"
 #include "source_config.hpp"
 #include "lib/perf_monitor.hpp"
 #include "lib/model_engine_watch_otf_trigger.hpp"
@@ -35,7 +40,37 @@ void free_record_callback(gpointer raw, GClosure *)
 {
     delete static_cast<RecordingCallback *>(raw);
 }
+
+const char kRtspServers[] = "mainstream-sm-rtsp-servers";
+
+// GstPipeline -> Pipeline, for the runtime helpers that are handed elements.
+std::mutex registry_lock;
+std::map<GstObject *, Pipeline *> registry;
+
+// The udpsink codec decides the RTP encoding the RTSP server announces.
+const char *rtp_encoding(const std::map<std::string, Element> &elements)
+{
+    for (const auto &entry : elements) {
+        GstElementFactory *factory =
+            gst_element_get_factory(GST_ELEMENT(const_cast<Element &>(entry.second).getGObject()));
+        const gchar *name = factory ? gst_plugin_feature_get_name(factory) : "";
+        if (g_strrstr(name, "h265") || g_strrstr(name, "265enc"))
+            return "H265";
+    }
+    return "H264";
+}
 }  // namespace
+
+Pipeline *pipeline_of(GstElement *element)
+{
+    std::lock_guard<std::mutex> guard(registry_lock);
+    for (GstObject *object = GST_OBJECT(element); object; object = GST_OBJECT_PARENT(object)) {
+        const auto it = registry.find(object);
+        if (it != registry.end())
+            return it->second;
+    }
+    return nullptr;
+}
 
 RecordingInfo::RecordingInfo(void *data) : data_(data)
 {
@@ -134,6 +169,8 @@ Pipeline::Pipeline(const char *name)
 {
     gst_init(nullptr, nullptr);
     take(GST_OBJECT(gst_pipeline_new(name)));
+    std::lock_guard<std::mutex> guard(registry_lock);
+    registry[object_] = this;
 }
 Pipeline::Pipeline(const char *name, const std::string &config_file) : Pipeline(name)
 {
@@ -172,9 +209,29 @@ Pipeline::Pipeline(const char *name, const std::string &config_file) : Pipeline(
 }
 Pipeline::~Pipeline()
 {
+    {
+        std::lock_guard<std::mutex> guard(registry_lock);
+        for (auto it = registry.begin(); it != registry.end();)
+            it = it->second == this ? registry.erase(it) : std::next(it);
+    }
     stop();
+    // The RTSP servers run on the pipeline's own main loop.
+    if (loop_)
+        g_main_loop_quit(static_cast<GMainLoop *>(loop_));
     if (thread_.joinable())
         thread_.join();
+    // Close the RTSP clients; the last context reference then destroys the
+    // server and client sources.
+    if (loop_) {
+        auto *servers =
+            static_cast<GPtrArray *>(g_object_get_data(G_OBJECT(object_), kRtspServers));
+        for (guint i = 0; i < servers->len; i++)
+            gst_rtsp_server_client_filter(
+                GST_RTSP_SERVER(g_ptr_array_index(servers, i)),
+                [](GstRTSPServer *, GstRTSPClient *, gpointer) { return GST_RTSP_FILTER_REMOVE; },
+                nullptr);
+        g_main_loop_unref(static_cast<GMainLoop *>(loop_));
+    }
     delete static_cast<std::function<void(Pipeline &, const Message &)> *>(bus_data_);
 }
 Pipeline &Pipeline::add(Element element)
@@ -207,15 +264,26 @@ Pipeline &Pipeline::link(std::pair<std::string, std::string> route,
 Pipeline &Pipeline::attach(const std::string &element_name, CustomObject *object,
                            const std::string tip)
 {
+    // pipeline.hpp: "Supported custom objects can be buffer probes, signal
+    // handlers". The pipeline was handed the object, so a refused one is
+    // released before the refusal is reported.
     auto *element = find(element_name);
-    if (!element)
+    if (!element) {
+        delete object;
         throw std::runtime_error("unknown attach target " + element_name);
+    }
+    if (!object)
+        throw std::invalid_argument("nothing to attach to " + element_name);
     if (auto *probe = dynamic_cast<BufferProbe *>(object))
         element->addProbe(probe, tip);
     else if (auto *handler = dynamic_cast<SignalHandler *>(object))
         element->connectSignal(tip, handler);
-    else
+    else {
+        const auto name = object->getName();
         delete object;
+        throw std::invalid_argument("cannot attach " + name + " to " + element_name +
+                                    ": only buffer probes and signal handlers attach");
+    }
     return *this;
 }
 Pipeline &Pipeline::attach(const std::string &element_name, const std::string &plugin,
@@ -224,6 +292,10 @@ Pipeline &Pipeline::attach(const std::string &element_name, const std::string &p
     auto *element = find(element_name);
     if (!element)
         throw std::runtime_error("unknown attach target " + element_name);
+    // A registered factory decides by what it makes; the built-in sample
+    // modules are signal handlers or probes by name.
+    if (auto *factory = CommonFactory::getInstance().getCustomFactory(plugin.c_str()))
+        return attach(element_name, factory->createObject(name), tip);
     if (plugin == "sample_video_feeder" || plugin == "sample_video_receiver" ||
         plugin == "smart_recording_signal")
         element->connectSignal(plugin, name, tip);
@@ -231,15 +303,21 @@ Pipeline &Pipeline::attach(const std::string &element_name, const std::string &p
         element->addProbe(plugin, name, tip);
     return *this;
 }
+// pipeline.hpp: "Intialize the pipeline". The open reference apps initialise
+// a pipeline by setting it to PAUSED and report a refused change as -1
+// before going to PLAYING (main() of src/apps/sample_apps/deepstream-app/
+// deepstream_app_main.c and deepstream-test5/deepstream_test5_app_main.c).
 int Pipeline::prepare()
 {
-    return 0;
+    return gst_element_set_state(GST_ELEMENT(object_), GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE
+               ? -1
+               : 0;
 }
 int Pipeline::prepare(std::function<void(Pipeline &, const Message &)> listener)
 {
     delete static_cast<std::function<void(Pipeline &, const Message &)> *>(bus_data_);
     bus_data_ = new std::function<void(Pipeline &, const Message &)>(std::move(listener));
-    return 0;
+    return prepare();
 }
 Pipeline &Pipeline::start()
 {
@@ -338,9 +416,52 @@ Pipeline &Pipeline::seek(uint64_t timestamp)
     gst_element_seek_simple(GST_ELEMENT(object_), GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH, timestamp);
     return *this;
 }
-uint32_t Pipeline::startRTSP(uint16_t, uint16_t, uint32_t)
+// start_rtsp_streaming() of deepstream-app (src/apps/common/src/
+// deepstream_sink_bin.c): an RTSP server on rtsp_port whose shared
+// "/ds-test" media re-serves the RTP stream sent to udp_port.
+uint32_t Pipeline::startRTSP(uint16_t rtsp_port, uint16_t udp_port, uint32_t buffer_size)
 {
-    return 0;
+    if (buffer_size == 0)
+        buffer_size = 512 * 1024;
+    gchar *launch = g_strdup_printf(
+        "( udpsrc name=pay0 port=%u buffer-size=%u caps=\"application/x-rtp, media=video, "
+        "clock-rate=90000, encoding-name=%s, payload=96 \" )",
+        unsigned(udp_port), buffer_size, rtp_encoding(elements_));
+    const std::string service = std::to_string(rtsp_port);
+
+    GstRTSPServer *server = gst_rtsp_server_new();
+    g_object_set(server, "service", service.c_str(), nullptr);
+    GstRTSPMountPoints *mounts = gst_rtsp_server_get_mount_points(server);
+    GstRTSPMediaFactory *factory = gst_rtsp_media_factory_new();
+    gst_rtsp_media_factory_set_shared(factory, TRUE);
+    gst_rtsp_media_factory_set_launch(factory, launch);
+    g_free(launch);
+    gst_rtsp_mount_points_add_factory(mounts, "/ds-test", factory);
+    g_object_unref(mounts);
+
+    // Pipeline::wait() drains the bus without a GLib main loop, so the
+    // servers get a loop of their own.
+    if (!loop_) {
+        GMainContext *context = g_main_context_new();
+        loop_ = g_main_loop_new(context, FALSE);
+        g_main_context_unref(context);
+        thread_ = std::thread([loop = static_cast<GMainLoop *>(loop_)] { g_main_loop_run(loop); });
+        g_object_set_data_full(G_OBJECT(object_), kRtspServers,
+                               g_ptr_array_new_with_free_func(g_object_unref),
+                               GDestroyNotify(g_ptr_array_unref));
+    }
+    const guint id =
+        gst_rtsp_server_attach(server, g_main_loop_get_context(static_cast<GMainLoop *>(loop_)));
+    if (id == 0) {
+        g_object_unref(server);
+        g_printerr("startRTSP: cannot serve RTSP on port %u\n", unsigned(rtsp_port));
+        return 0;
+    }
+    g_ptr_array_add(static_cast<GPtrArray *>(g_object_get_data(G_OBJECT(object_), kRtspServers)),
+                    server);
+    g_print("\n *** DeepStream: Launched RTSP Streaming at rtsp://localhost:%d/ds-test ***\n\n",
+            int(rtsp_port));
+    return id;
 }
 uint32_t Pipeline::startRecording(const std::string &element_name, uint32_t start_time,
                                   uint32_t duration,
@@ -383,76 +504,24 @@ void Pipeline::handleKey(int key)
     if (keyboard_listener_)
         keyboard_listener_(*this, key);
 }
+// The reference apps' main(): initialise, play until the end, and return 0,
+// or -1 when a step fails.
 int Pipeline::run()
 {
-    return 0;
+    const int status = prepare();
+    return status ? status : run_after_prepare();
 }
 int Pipeline::run_after_prepare()
 {
+    try {
+        activate().wait();
+    }
+    catch (const std::exception &error) {
+        g_printerr("%s\n", error.what());
+        stop();
+        return -1;
+    }
     return 0;
 }
 
-PerfMonitor::PerfMonitor(unsigned int batch, uint64_t seconds, const std::string, bool)
-    : batch_size_(batch), interval_sec_(seconds), priv_(nullptr), fps_data_(nullptr)
-{
-}
-PerfMonitor::~PerfMonitor() = default;
-void PerfMonitor::apply(Element &, const std::string &)
-{
-}
-void PerfMonitor::pause()
-{
-}
-void PerfMonitor::resume()
-{
-}
-void PerfMonitor::addStream(uint32_t, const char *, const char *, const char *)
-{
-}
-void PerfMonitor::removeStream(uint32_t)
-{
-}
-void PerfMonitor::print(void *)
-{
-}
-bool NvDsModelEngineWatchOTFTrigger::start()
-{
-    started = true;
-    return true;
-}
-bool NvDsModelEngineWatchOTFTrigger::stop()
-{
-    started = false;
-    return true;
-}
-void NvDsModelEngineWatchOTFTrigger::file_watch_thread_func()
-{
-}
-bool NvDsTilerEventHandler::start()
-{
-    started = true;
-    return true;
-}
-bool NvDsTilerEventHandler::stop()
-{
-    started = false;
-    return true;
-}
-bool NvDsTilerEventHandler::create_x_window()
-{
-    return false;
-}
-void NvDsTilerEventHandler::destroy_x_window()
-{
-}
-void NvDsTilerEventHandler::x_event_handler_thread_func()
-{
-}
-void NvDsTilerEventHandler::kb_event_handler_thread_func()
-{
-}
-void NvDsTilerEventHandler::set_active_source(int source)
-{
-    active_source_index = source;
-}
 }  // namespace deepstream

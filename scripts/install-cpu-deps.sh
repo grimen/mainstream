@@ -30,6 +30,8 @@
 #       gst-launch-1.0
 #   gst-libav / gstreamer1.0-libav
 #       avdec_h264 software decode and avenc_mpeg4 for app MP4 sink tests
+#   ffmpeg
+#       ffprobe, which several app and binding tests run on their media
 #   yaml-cpp
 #       NvDsYamlParser (yml-parser packet)
 #   python3-setuptools / python-setuptools
@@ -89,6 +91,7 @@ gstreamer1.0-plugins-good
 gstreamer1.0-plugins-bad
 gstreamer1.0-plugins-ugly
 gstreamer1.0-libav
+ffmpeg
 gstreamer1.0-tools
 gir1.2-gst-rtsp-server-1.0
 libyaml-cpp-dev
@@ -129,6 +132,7 @@ gst-plugins-bad
 gst-plugins-ugly
 gst-libav
 gst-rtsp-server
+ffmpeg
 yaml-cpp
 libjpeg-turbo
 libtiff
@@ -240,6 +244,7 @@ do_check() {
     need_cmd python3 || fail=1
     need_cmd ruff || fail=1
     need_cmd nm || fail=1
+    need_cmd ffprobe || fail=1
     if ! pkg-config --exists gstreamer-1.0; then
         echo "missing pkg-config: gstreamer-1.0" >&2
         fail=1

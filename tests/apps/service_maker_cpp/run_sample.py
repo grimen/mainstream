@@ -308,7 +308,9 @@ def main() -> None:
             env["MAINSTREAM_VA_RENDER_DEVICE"] = "128"
             env["GST_DEBUG"] = "nvv4l2decoder:4,nvinfer:2"
             env["GST_DEBUG_NO_COLOR"] = "1"
-        elif args.app == "appsrc":
+        else:
+            # No AMD device: nvvideoconvert's device output needs the opt-in
+            # host-backed NVMM alias, as every CPU-CI sample run sets it.
             env["MAINSTREAM_CPU_NVMM_ALIAS"] = "1"
         if args.app.startswith("test"):
             fixture = app_yaml(sample_dir, args.app, tmp, h264, mp4, config, broker)

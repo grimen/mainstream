@@ -55,6 +55,7 @@
           pkgs.python3Packages.pyyaml
           pkgs.python3Packages.setuptools
           pkgs.binutils
+          pkgs.ffmpeg
           pkgs.just
           pkgs.git
           pkgs.clang-tools

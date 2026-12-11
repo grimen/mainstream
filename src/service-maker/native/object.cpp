@@ -1,14 +1,56 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
+#include <mutex>
+#include <string>
 #include <vector>
 #include <stdexcept>
 #include <gst/gst.h>
 #include "object.hpp"
 #include "custom_object.hpp"
+#include "factory_metadata.h"
 #include "signal_handler.hpp"
+#include "runtime_internal.hpp"
+
+// Instances of custom objects (probes, handlers, emitters, factories): a
+// named GstObject with no behaviour of its own.
+typedef struct {
+    GstObject parent;
+} GstDsCustomObject;
+typedef struct {
+    GstObjectClass parent_class;
+} GstDsCustomObjectClass;
+G_DEFINE_TYPE(GstDsCustomObject, gst_ds_custom_object, GST_TYPE_OBJECT)
+static void gst_ds_custom_object_init(GstDsCustomObject *)
+{
+}
+static void gst_ds_custom_object_class_init(GstDsCustomObjectClass *)
+{
+}
 
 namespace deepstream {
 namespace {
+// Whether wanted is root or one of its subclasses. Only registered types are
+// visited, so a number that is not a type is never dereferenced as one.
+bool descends_from(GType wanted, GType root)
+{
+    if (wanted == root)
+        return true;
+    guint count = 0;
+    GType *children = g_type_children(root, &count);
+    bool found = false;
+    for (guint i = 0; i < count && !found; ++i)
+        found = descends_from(wanted, children[i]);
+    g_free(children);
+    return found;
+}
+bool concrete_gst_object_type(unsigned long type_id)
+{
+    // GstObject types are never fundamental, and fundamental numbers are the
+    // only ones GLib looks up without dereferencing them.
+    return type_id > G_TYPE_FUNDAMENTAL_MAX && descends_from(type_id, GST_TYPE_OBJECT) &&
+           !G_TYPE_IS_ABSTRACT(type_id);
+}
+std::mutex subtype_lock;
 template <typename F> GValue *make_value(GType type, F setter)
 {
     auto *value = new GValue{};
@@ -179,8 +221,16 @@ bool Object::Value::isBoolean() const
 Object::Object() : object_(nullptr)
 {
 }
-Object::Object(unsigned long, const std::string &) : object_(nullptr)
+// object.hpp: "Create an object from a type id", named by the given name.
+// The id must be a concrete GstObject type, as every Object wraps one; an
+// empty name lets GStreamer pick a unique default.
+Object::Object(unsigned long type_id, const std::string &name) : object_(nullptr)
 {
+    if (!concrete_gst_object_type(type_id))
+        throw std::invalid_argument("type id " + std::to_string(type_id) +
+                                    " is not a concrete GstObject type");
+    take(GST_OBJECT(
+        g_object_new(GType(type_id), "name", name.empty() ? nullptr : name.c_str(), nullptr)));
 }
 Object::Object(const Object &other)
     : object_(other.object_ ? GST_OBJECT(gst_object_ref(other.object_)) : nullptr)
@@ -361,15 +411,34 @@ void Object::emitSignal(const std::string &signal_name, va_list args)
         return;
     g_signal_emit_valist(object_, id, detail, args);
 }
+// object.hpp: "Return the object's type id". Every Object wraps a
+// GstObject, so its type id is the GType of GstObject.
 unsigned long Object::type()
 {
-    return 0;
+    return GST_TYPE_OBJECT;
 }
 
-CustomObject::CustomObject(unsigned long type_id, const char *, const std::string &name)
-    : Object(type_id, name)
+GType custom_object_subtype(const char *type_name)
 {
-    take(GST_OBJECT(gst_pipeline_new(name.c_str())));
+    std::lock_guard<std::mutex> guard(subtype_lock);
+    GType type = g_type_from_name(type_name);
+    if (type)
+        return type;
+    GTypeQuery base;
+    g_type_query(gst_ds_custom_object_get_type(), &base);
+    return g_type_register_static_simple(gst_ds_custom_object_get_type(), type_name,
+                                         base.class_size, nullptr, base.instance_size, nullptr,
+                                         GTypeFlags(0));
+}
+GType custom_object_type(unsigned long type_id)
+{
+    return concrete_gst_object_type(type_id) ? GType(type_id) : gst_ds_custom_object_get_type();
+}
+// custom_object.hpp: type_id is "a unique 64-bit number to represent the
+// type", so a number that is not a GstObject type still makes a named object.
+CustomObject::CustomObject(unsigned long type_id, const char *, const std::string &name)
+    : Object(custom_object_type(type_id), name)
+{
 }
 void CustomObject::set_(const std::string &name, const Value &value)
 {
@@ -385,3 +454,24 @@ Object::Value CustomObject::get_(const std::string &name)
     return it == properties_.end() ? Value() : it->second;
 }
 }  // namespace deepstream
+
+// factory_metadata.h: the type id plugin.h gives each custom factory, one
+// GstObject type per factory name. GType names allow letters, digits, '-',
+// '_' and '+', so other bytes (and '_') are spelled as _xx to keep names apart.
+extern "C" unsigned long gst_custom_factory_get_type(const char *name)
+{
+    if (!name)
+        return 0;
+    std::string type_name = "GstDsCustomFactory-";
+    for (const char *c = name; *c; ++c) {
+        if (g_ascii_isalnum(*c) || *c == '-') {
+            type_name += *c;
+        }
+        else {
+            char escaped[4];
+            g_snprintf(escaped, sizeof escaped, "_%02x", static_cast<unsigned char>(*c));
+            type_name += escaped;
+        }
+    }
+    return deepstream::custom_object_subtype(type_name.c_str());
+}

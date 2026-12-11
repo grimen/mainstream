@@ -57,3 +57,28 @@ target_link_libraries(service_maker_api_edges_contract PRIVATE nvds_service_make
 set_target_properties(service_maker_api_edges_contract PROPERTIES ENABLE_EXPORTS ON)
 add_test(NAME service_maker_api_edges_contract COMMAND service_maker_api_edges_contract)
 set_tests_properties(service_maker_api_edges_contract PROPERTIES TIMEOUT 150)
+
+# prepare/activate/run, signal handler wiring, attach refusals and objects
+# made from type ids, checked against the header docs and reference apps.
+add_executable(service_maker_lifecycle_contract lifecycle_contract.cpp)
+target_link_libraries(service_maker_lifecycle_contract PRIVATE nvds_service_maker)
+add_test(NAME service_maker_lifecycle_contract COMMAND service_maker_lifecycle_contract)
+set_tests_properties(service_maker_lifecycle_contract PROPERTIES TIMEOUT 120)
+
+# PerfMonitor, startRTSP, the model-engine watch, the tiler key/window handler
+# and Object::type, checked against the Apache reference-app behaviour.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SM_RUNTIME_TEST_GST REQUIRED IMPORTED_TARGET gstreamer-video-1.0)
+add_executable(service_maker_runtime_contract runtime_contract.cpp)
+target_include_directories(service_maker_runtime_contract PRIVATE
+                           ${_sm_repo}/src/apps/common/includes)
+target_link_libraries(service_maker_runtime_contract PRIVATE nvds_service_maker
+                      PkgConfig::SM_RUNTIME_TEST_GST ${CMAKE_DL_LIBS})
+if(NVDS_SERVICE_MAKER_X11)
+    target_compile_definitions(service_maker_runtime_contract PRIVATE SM_TEST_HAVE_X11)
+    target_include_directories(service_maker_runtime_contract PRIVATE ${NVDS_SERVICE_MAKER_X11_INCLUDE_DIRS})
+endif()
+# The test interposes Xlib, so its definitions must be exported.
+set_target_properties(service_maker_runtime_contract PROPERTIES ENABLE_EXPORTS ON)
+add_test(NAME service_maker_runtime_contract COMMAND service_maker_runtime_contract)
+set_tests_properties(service_maker_runtime_contract PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)

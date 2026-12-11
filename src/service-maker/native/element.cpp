@@ -9,16 +9,19 @@
 #include <fstream>
 #include <iostream>
 #include <cstring>
+#include <cstdio>
 #include <gst/gst.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/app/gstappsink.h>
 #include "gstnvdsmeta.h"
+#include "gst-nvdssr.h"
 #include "nvbufsurface.h"
 #include "element.hpp"
 #include "pipeline.hpp"
 #include "common_factory.hpp"
 #include "signal_emitter.hpp"
 #include "custom_factory.hpp"
+#include "runtime_internal.hpp"
 
 namespace deepstream {
 namespace {
@@ -91,13 +94,6 @@ class NoopOwner final : public SignalEmitter::IActionOwner {
     {
     }
 };
-class NoopProvider final : public SignalHandler::IActionProvider {
-  public:
-    const SignalHandler::Callback *getCallbacks() override
-    {
-        return nullptr;
-    }
-};
 struct FeedState {
     SignalHandler *handler;
     std::ifstream file;
@@ -154,9 +150,18 @@ GstBuffer *device_frame(const std::vector<uint8_t> &frame, int width, int height
         GST_MEMORY_FLAG_READONLY, device, sizeof(*device), 0, sizeof(*device), device,
         [](gpointer raw) { NvBufSurfaceDestroy(static_cast<NvBufSurface *>(raw)); });
 }
+// sample_video_feeder "need-data": one frame of the file per request. The
+// handler keeps the open file and frame count with its object.
 void on_need_data(GstElement *appsrc, guint, gpointer raw)
 {
-    auto *state = static_cast<FeedState *>(raw);
+    auto *handler = static_cast<SignalHandler *>(raw);
+    auto *holder = G_OBJECT(handler->getGObject());
+    auto *state = static_cast<FeedState *>(g_object_get_data(holder, "mainstream-sm-feed"));
+    if (!state) {
+        state = new FeedState{handler};
+        g_object_set_data_full(holder, "mainstream-sm-feed", state,
+                               [](gpointer p) { delete static_cast<FeedState *>(p); });
+    }
     if (state->ended)
         return;
     std::string location;
@@ -233,6 +238,61 @@ GstFlowReturn on_new_sample(GstElement *appsink, gpointer)
     }
     gst_sample_unref(sample);
     return GST_FLOW_OK;
+}
+// sample_video_feeder "enough-data": frames are pushed only on need-data,
+// one per request, so there is no feeding to hold back.
+void on_enough_data(GstElement *, gpointer)
+{
+}
+// smart_recording_signal "sr-done", as its open module reports it
+// (src/service-maker/sources/modules/smart_recording_signal/
+// smart_recording_signal.cpp).
+void on_sr_done(GstElement *, NvDsSRRecordingInfo *info, gpointer, gpointer)
+{
+    printf("Source recorded at %s/%s. Duration %.2f sec", info->dirpath, info->filename,
+           info->duration / 1000.0);
+}
+const SignalHandler::Callback kFeederCallbacks[] = {
+    {"need-data", (void *)on_need_data}, {"enough-data", (void *)on_enough_data}, {"", nullptr}};
+const SignalHandler::Callback kReceiverCallbacks[] = {{"new-sample", (void *)on_new_sample},
+                                                      {"", nullptr}};
+const SignalHandler::Callback kSmartRecordingCallbacks[] = {{"sr-done", (void *)on_sr_done},
+                                                            {"", nullptr}};
+class BuiltinProvider final : public SignalHandler::IActionProvider {
+  public:
+    explicit BuiltinProvider(const SignalHandler::Callback *callbacks) : callbacks_(callbacks)
+    {
+    }
+    const SignalHandler::Callback *getCallbacks() override
+    {
+        return callbacks_;
+    }
+
+  private:
+    const SignalHandler::Callback *callbacks_;
+};
+// The signal handler modules the samples name. Native Service Maker loads no
+// module files, so their open callbacks are built in here.
+const SignalHandler::Callback *builtin_callbacks(const std::string &factory)
+{
+    if (factory == "sample_video_feeder")
+        return kFeederCallbacks;
+    if (factory == "sample_video_receiver")
+        return kReceiverCallbacks;
+    if (factory == "smart_recording_signal")
+        return kSmartRecordingCallbacks;
+    return nullptr;
+}
+// Calls fn with each of the '/'-separated signal names.
+template <typename F> void for_each_signal(const std::string &names, F &&fn)
+{
+    size_t begin = 0;
+    size_t end = 0;
+    while ((end = names.find('/', begin)) != std::string::npos) {
+        fn(names.substr(begin, end - begin));
+        begin = end + 1;
+    }
+    fn(names.substr(begin));
 }
 class Factory final : public CommonFactory {
   public:
@@ -356,25 +416,50 @@ Element &Element::addProbe(BufferProbe *probe, const std::string tip)
     probe->attach(this, Pad(false, tip));
     return add_(probe);
 }
-Element &Element::connectSignal(const std::string &, SignalHandler *handler)
+// element.hpp: the element takes ownership of the handler and connects it to
+// each signal named, "separated by '/'". Every name must be a signal of the
+// element that the handler has a callback for; nothing is connected unless
+// all of them are.
+Element &Element::connectSignal(const std::string &signal_names, SignalHandler *handler)
 {
-    return add_(handler);
-}
-Element &Element::connectSignal(const std::string &factory, const std::string &name,
-                                const std::string &)
-{
-    auto *handler = new SignalHandler(name, new NoopProvider);
+    if (!handler)
+        throw std::invalid_argument("no signal handler to connect to " + getName());
     add_(handler);
-    if (factory == "sample_video_feeder") {
-        auto *state = new FeedState{handler};
-        g_object_set_data_full(G_OBJECT(object_), "mainstream-sm-feed", state,
-                               [](gpointer p) { delete static_cast<FeedState *>(p); });
-        g_signal_connect(object_, "need-data", G_CALLBACK(on_need_data), state);
-    }
-    else if (factory == "sample_video_receiver") {
-        g_signal_connect(object_, "new-sample", G_CALLBACK(on_new_sample), nullptr);
-    }
+    for_each_signal(signal_names, [&](const std::string &name) {
+        guint id = 0;
+        GQuark detail = 0;
+        if (!g_signal_parse_name(name.c_str(), G_OBJECT_TYPE(object_), &id, &detail, TRUE))
+            throw std::runtime_error(getName() + " has no signal '" + name + "' for handler " +
+                                     handler->getName());
+        if (!handler->getCallbackFn(name))
+            throw std::runtime_error("signal handler " + handler->getName() +
+                                     " has no callback for '" + name + "'");
+    });
+    for_each_signal(signal_names,
+                    [&](const std::string &name) { Object::connectSignal(name, *handler); });
     return *this;
+}
+// The handler comes from the factory registered under the plugin name, or
+// from the built-in sample modules.
+Element &Element::connectSignal(const std::string &factory, const std::string &name,
+                                const std::string &signal_names)
+{
+    SignalHandler *handler = nullptr;
+    if (auto *custom = CommonFactory::getInstance().getCustomFactory(factory.c_str())) {
+        CustomObject *made = custom->createObject(name);
+        handler = dynamic_cast<SignalHandler *>(made);
+        if (!handler) {
+            delete made;
+            throw std::runtime_error("factory did not create a signal handler: " + factory);
+        }
+    }
+    else if (const auto *callbacks = builtin_callbacks(factory)) {
+        handler = new SignalHandler(name, factory.c_str(), new BuiltinProvider(callbacks));
+    }
+    else {
+        throw std::runtime_error("unknown signal handler factory: " + factory);
+    }
+    return connectSignal(signal_names, handler);
 }
 bool Element::setState(Element::State state)
 {
@@ -399,7 +484,7 @@ BufferProbe::BufferProbe(const std::string &name, const char *factory, IHandler 
 BufferProbe::~BufferProbe() = default;
 unsigned long BufferProbe::type()
 {
-    return 1;
+    return custom_object_subtype("GstDsBufferProbe");
 }
 BufferProbe &BufferProbe::attach(Element *target, Pad pad)
 {
@@ -426,7 +511,7 @@ SignalHandler::SignalHandler(const std::string &name, const char *factory,
 SignalHandler::~SignalHandler() = default;
 unsigned long SignalHandler::type()
 {
-    return 2;
+    return custom_object_subtype("GstDsSignalHandler");
 }
 void *SignalHandler::getCallbackFn(const std::string &name) const
 {
@@ -449,7 +534,7 @@ SignalEmitter::SignalEmitter(const std::string &name, const char *factory, IActi
 SignalEmitter::~SignalEmitter() = default;
 unsigned long SignalEmitter::type()
 {
-    return 3;
+    return custom_object_subtype("GstDsSignalEmitter");
 }
 SignalEmitter &SignalEmitter::attach(const std::string &action_name, Object &object)
 {
@@ -476,8 +561,10 @@ SignalEmitter &SignalEmitter::emit(const std::string &action_name, const std::st
     }
     return *this;
 }
+// plugin.h passes gst_custom_factory_get_type(name); other numbers name the
+// factory's object type only, so they make a plain custom object.
 CustomFactory::CustomFactory(const std::string &name, unsigned long factory_type)
-    : Object(factory_type, name)
+    : Object(custom_object_type(factory_type), name)
 {
     std::lock_guard<std::mutex> lock(factory_types_mutex);
     factory_types[this] = factory_type;

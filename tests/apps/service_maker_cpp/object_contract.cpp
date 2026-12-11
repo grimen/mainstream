@@ -126,8 +126,17 @@ void objects_are_reference_based()
 {
     Object empty;
     CHECK(!empty && empty.getName().empty());
-    Object named(0, "name");
-    CHECK(!named);
+    // A type id makes an object of that GstObject type; 0 is not one.
+    Object named(GST_TYPE_BIN, "name");
+    CHECK(named && named.getName() == "name");
+    bool refused = false;
+    try {
+        Object none(0, "none");
+    }
+    catch (const std::invalid_argument &) {
+        refused = true;
+    }
+    CHECK(refused);
 
     Element identity("identity", "id0");
     CHECK(static_cast<bool>(identity) && identity.getName() == "id0");

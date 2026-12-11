@@ -159,11 +159,16 @@ class Dropper final : public BufferProbe::IBatchMetadataOperator {
     }
 };
 
+void ignore_handoff(GstElement *, GstBuffer *, gpointer)
+{
+}
+const SignalHandler::Callback kHandoffCallbacks[] = {{"handoff", (void *)ignore_handoff},
+                                                     {"", nullptr}};
 class Provider final : public SignalHandler::IActionProvider {
   public:
     const SignalHandler::Callback *getCallbacks() override
     {
-        return nullptr;
+        return kHandoffCallbacks;
     }
 };
 
@@ -469,8 +474,9 @@ void element_management()
     CHECK(pipeline["id"].getSignalHandler("handler") != nullptr);
     CHECK(pipeline["id"].getProbe("handler") == nullptr);
     bool destroyed = false;
-    pipeline.attach("id", new SignalEmitter("emitter", new Owner(&destroyed)));
-    CHECK(destroyed);  // not attachable to an element: released, not leaked
+    CHECK(throws(
+        [&] { pipeline.attach("id", new SignalEmitter("emitter", new Owner(&destroyed))); }));
+    CHECK(destroyed);  // not attachable to an element: refused and released, not leaked
 
     // Plugin-created probes and handlers are found by name and take properties.
     pipeline.attach("id", "measure_fps_probe", "fps", "src", "interval", 2);
@@ -483,17 +489,24 @@ void element_management()
     }
     pipeline["id"].addProbe("kitti_dump_probe", "kitti", "src", "kitti-dir", "/tmp");
     CHECK(pipeline["id"].getProbe("kitti") != nullptr);
-    pipeline["sink"].connectSignal("smart_recording_signal", "sr", "start-sr/stop-sr", "proto-lib",
-                                   "libnvds_kafka_proto.so");
-    SignalHandler *sr = pipeline["sink"].getSignalHandler("sr");
-    CHECK(sr != nullptr);
-    if (sr) {
+    pipeline.add("appsink", "appsink");
+    pipeline["appsink"].connectSignal("sample_video_receiver", "receiver", "new-sample",
+                                      "proto-lib", "libnvds_kafka_proto.so");
+    SignalHandler *receiver = pipeline["appsink"].getSignalHandler("receiver");
+    CHECK(receiver != nullptr);
+    if (receiver) {
         std::string proto;
-        sr->getProperty("proto-lib", proto);
+        receiver->getProperty("proto-lib", proto);
         CHECK(proto == "libnvds_kafka_proto.so");
     }
-    pipeline.attach("sink", "smart_recording_signal", "sr2", "", "proto-lib", "x");
-    CHECK(pipeline["sink"].getSignalHandler("sr2") != nullptr);
+    pipeline.attach("appsink", "sample_video_receiver", "receiver2", "new-sample", "proto-lib",
+                    "x");
+    CHECK(pipeline["appsink"].getSignalHandler("receiver2") != nullptr);
+    // smart_recording_signal answers sr-done, which a fakesink does not have.
+    CHECK(throws([&] {
+        pipeline["sink"].connectSignal("smart_recording_signal", "sr", "start-sr/stop-sr");
+    }));
+    CHECK(throws([&] { pipeline.attach("sink", "smart_recording_signal", "sr2", ""); }));
 }
 
 void pads_links_and_factory()

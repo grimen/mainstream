@@ -5,8 +5,7 @@
 // signals (object.hpp), signal handlers and emitters (signal_handler.hpp,
 // signal_emitter.hpp), the common and custom factories (common_factory.hpp,
 // custom_factory.hpp, plugin.h), Pipeline::wait/stop and smart record
-// (pipeline.hpp), the runtime helpers in lib/ and tiler_event_handler.hpp,
-// the sample_video_feeder / sample_video_receiver handlers, and the metadata
+// (pipeline.hpp), the sample_video_feeder / sample_video_receiver handlers, and the metadata
 // wrappers fed with incomplete NvDs structures (metadata.hpp).
 //
 // The only stand-ins are at library and GStreamer boundaries: a recorder
@@ -34,8 +33,6 @@
 #include "custom_factory.hpp"
 #include "gst-nvdssr.h"
 #include "gstnvdsmeta.h"
-#include "lib/model_engine_watch_otf_trigger.hpp"
-#include "lib/perf_monitor.hpp"
 #include "metadata.hpp"
 #include "nvbufsurface.h"
 #include "nvdspreprocess_meta.h"
@@ -43,7 +40,6 @@
 #include "nvdsmeta_schema.h"
 #include "pipeline.hpp"
 #include "source_config.hpp"
-#include "tiler_event_handler.hpp"
 
 // --- failure injection at library boundaries --------------------------------
 // Each counter fails the Nth following call (1 = the next one); 0 disarms.
@@ -182,7 +178,10 @@ class WorkerPipeline : public Pipeline {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             *done = true;
         });
+        add("videotestsrc", "src", "num-buffers", 2).add("fakesink", "sink", "sync", false);
+        link("src", "sink");
     }
+    // Both run helpers play a short stream to its end.
     int runHooks()
     {
         return run() + run_after_prepare();
@@ -264,11 +263,16 @@ void object_signals()
     CHECK(g_handoffs == 3);
     g_handoff_handler = nullptr;
 
-    // A handler created for a plugin key without callbacks connects nothing.
+    // No handler can be made for a plugin key that names no factory.
     Element feed("appsrc", "feed2");
-    feed.connectSignal("sample_video_receiver_typo", "noop", "");
-    SignalHandler *noop = feed.getSignalHandler("noop");
-    CHECK(noop && noop->getCallbackFn("need-data") == nullptr);
+    bool refused = false;
+    try {
+        feed.connectSignal("sample_video_receiver_typo", "noop", "need-data");
+    }
+    catch (const std::exception &) {
+        refused = true;
+    }
+    CHECK(refused && feed.getSignalHandler("noop") == nullptr);
 
     CHECK(Object::type() != BufferProbe::type());
     CHECK(BufferProbe::type() != SignalHandler::type());
@@ -636,42 +640,6 @@ void smart_record_signals()
     CHECK(token.use_count() == 1);  // the pipeline releases the recording callback
 }
 
-// --- runtime helpers --------------------------------------------------------
-void runtime_helpers()
-{
-    Pipeline pipeline("helpers");
-    pipeline.add("identity", "tiler").add("identity", "osd").add("fakesink", "sink");
-    CHECK(pipeline.startRTSP(8554, 5400) == 0);  // no RTSP server: no session
-
-    PerfMonitor perf(1, 1, "file");
-    perf.apply(pipeline["tiler"], "sink");
-    perf.addStream(0, "file:///a.mp4", "cam-0", "Camera 0");
-    perf.pause();
-    perf.resume();
-    perf.print(nullptr);
-    perf.removeStream(0);
-
-    NvDsTilerEventHandler tiler(&pipeline["tiler"], &pipeline["osd"], &pipeline["sink"]);
-    CHECK(tiler.start() && tiler.started);
-    tiler.set_active_source(2);
-    CHECK(tiler.active_source_index == 2);
-    const char *display = g_getenv("DISPLAY");
-    if (!display || !display[0])
-        CHECK(!tiler.create_x_window());  // no X display to open
-    tiler.destroy_x_window();
-    tiler.x_event_thread_stop = true;
-    tiler.x_event_handler_thread_func();
-    tiler.kb_event_thread_stop = true;
-    tiler.kb_event_handler_thread_func();
-    CHECK(tiler.stop() && !tiler.started);
-
-    NvDsModelEngineWatchOTFTrigger otf(&pipeline["tiler"], "/tmp/model.engine");
-    CHECK(otf.start() && otf.started);
-    otf.stop_watch = true;
-    otf.file_watch_thread_func();
-    CHECK(otf.stop() && !otf.started);
-}
-
 // --- object values, YAML and properties -------------------------------------
 void values_and_properties()
 {
@@ -834,7 +802,6 @@ int main()
     section("handlers_outside_a_running_pipeline",
             [&] { handlers_outside_a_running_pipeline(directory); });
     section("smart_record_signals", [] { smart_record_signals(); });
-    section("runtime_helpers", [] { runtime_helpers(); });
     section("values_and_properties", [] { values_and_properties(); });
     section("metadata_edges", [] { metadata_edges(); });
     section("allocation_failures", [&] { allocation_failures(directory); });
