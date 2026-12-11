@@ -1,4 +1,6 @@
 # Run the unmodified Flow and Pipeline analytics samples on generated clips.
+# Flow runs on CPU. Pipeline sets nvstreammux compute-hw=1, so it needs HIP:
+# it skips (77) without /dev/kfd, and fails then under MAINSTREAM_REQUIRE_AMD=1.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 get_filename_component(_analytics_repo "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
 set(_analytics_app ${_analytics_repo}/examples/nvidia/deepstream_reference_apps/pyservicemaker_sample_apps)
@@ -13,5 +15,5 @@ foreach(_api flow pipeline)
             --plugin-dir $<TARGET_FILE_DIR:gstnvvideoconvert>
             --bindings ${_analytics_repo}/src/bindings)
     set_tests_properties(pyservicemaker_analytics_${_api} PROPERTIES
-        TIMEOUT 240 SKIP_REGULAR_EXPRESSION "(^|\\n)SKIP: ")
+        TIMEOUT 240 SKIP_REGULAR_EXPRESSION "(^|\\n)SKIP: " SKIP_RETURN_CODE 77)
 endforeach()

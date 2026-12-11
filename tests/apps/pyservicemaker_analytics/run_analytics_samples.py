@@ -4,8 +4,12 @@
 """Run NVIDIA's unmodified Python analytics samples against generated inputs.
 
 The shipped analytics geometry defines the oracle: stream 0 has a vehicle
-crossing Exit and objects in ROI RF. Both APIs must report those fields and
-must agree on their observed maxima.
+crossing Exit and objects in ROI RF. Each API must report those fields.
+
+--api flow runs on CPU (host NVMM alias without a render node). --api pipeline
+needs HIP: the unmodified sample sets nvstreammux compute-hw=1 (GPU). Without
+/dev/kfd it skips (exit 77), or fails under MAINSTREAM_REQUIRE_AMD=1. With a
+GPU it also runs the Flow sample and both APIs must agree on their maxima.
 """
 
 import argparse
@@ -13,6 +17,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -56,6 +61,12 @@ def main():
     for name in ("api", "app_root", "config_dir", "parser", "plugin_dir", "bindings"):
         p.add_argument("--" + name.replace("_", "-"), required=True)
     args = p.parse_args()
+    if args.api == "pipeline" and not Path("/dev/kfd").exists():
+        # The Pipeline sample sets nvstreammux compute-hw=1 (GPU).
+        if os.environ.get("MAINSTREAM_REQUIRE_AMD"):
+            raise AssertionError("MAINSTREAM_REQUIRE_AMD=1 but /dev/kfd is missing")
+        print("SKIP: pipeline sample sets nvstreammux compute-hw=1 and needs HIP (/dev/kfd)")
+        sys.exit(77)
     for exe in ("gst-launch-1.0", "gst-inspect-1.0"):
         if not shutil.which(exe):
             print(f"SKIP: {exe} unavailable")
@@ -66,6 +77,10 @@ def main():
             print(f"SKIP: optional {factory} unavailable")
             return
     env = dict(os.environ, GST_PLUGIN_PATH=args.plugin_dir)
+    if not Path("/dev/dri/renderD128").exists():
+        # No AMD device: nvvideoconvert's NVMM output needs the opt-in
+        # host-backed alias, as the service-maker sample runner sets it.
+        env.setdefault("MAINSTREAM_CPU_NVMM_ALIAS", "1")
     for factory in (
         "nvstreammux",
         "nvinfer",
@@ -145,7 +160,8 @@ nms-iou-threshold=0.5
         env.pop("WAYLAND_DISPLAY", None)
         uris = [(work / f"stream{i}.mp4").as_uri() for i in range(2)]
         results = {}
-        for api in (args.api, "pipeline" if args.api == "flow" else "flow"):
+        apis = ("pipeline", "flow") if args.api == "pipeline" else ("flow",)
+        for api in apis:
             script = (
                 Path(args.app_root)
                 / f"{api}_api/deepstream_nvdsanalytics_test_app/deepstream_nvdsanalytics.py"
@@ -169,9 +185,9 @@ nms-iou-threshold=0.5
             except AssertionError:
                 print(proc.stdout[-8000:] + proc.stderr[-2000:], flush=True)
                 raise
-        if results["flow"] != results["pipeline"]:
+        if len(results) == 2 and results["flow"] != results["pipeline"]:
             raise AssertionError(f"API analytics counts disagree: {results}")
-        print(f"analytics sample parity: {results}")
+        print(f"analytics sample results: {results}")
 
 
 if __name__ == "__main__":

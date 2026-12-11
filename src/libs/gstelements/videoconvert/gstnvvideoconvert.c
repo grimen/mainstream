@@ -54,6 +54,9 @@ struct _GstNvVideoConvert {
     gboolean va_ready_enabled;
     NvBufSurface *output_surfaces[8];
     guint output_surface_count;
+    /* Set by a failed device allocation so the transform reports a resource
+     * error rather than a stream error. Streaming thread only. */
+    gboolean alloc_failed;
 };
 
 static guint64 g_va_direct_imports;
@@ -673,11 +676,13 @@ static GstFlowReturn gst_nvvideoconvert_upload_device_output(GstNvVideoConvert *
     if (!out_s && NvBufSurfaceCreate(&out_s, 1, &p) != 0) {
         /* CPU CI can explicitly opt into a host-backed NVMM alias. Keep the
          * device allocation as the first choice when AMD hardware exists. */
+        self->alloc_failed = TRUE;
         if (self->out_dmabuf_caps || g_strcmp0(g_getenv("MAINSTREAM_CPU_NVMM_ALIAS"), "1") != 0)
             return GST_FLOW_ERROR;
         p.memType = NVBUF_MEM_SYSTEM;
         if (NvBufSurfaceCreate(&out_s, 1, &p) != 0)
             return GST_FLOW_ERROR;
+        self->alloc_failed = FALSE;
     }
     if (!gst_nvvideoconvert_copy_raw_to_surface(outbuf, &self->out_info, out_s)) {
         NvBufSurfaceDestroy(out_s);
@@ -712,8 +717,10 @@ static GstFlowReturn gst_nvvideoconvert_transform_device(GstNvVideoConvert *self
     out_s = gst_nvvideoconvert_reuse_device_output(self, outbuf, in_s->batchSize, in_s);
     gboolean reused = out_s != NULL;
     gboolean attached = reused && gst_nv_convert_peek_surface(outbuf) == out_s;
-    if (!out_s && NvBufSurfaceCreate(&out_s, in_s->batchSize, &p) != 0)
+    if (!out_s && NvBufSurfaceCreate(&out_s, in_s->batchSize, &p) != 0) {
+        self->alloc_failed = TRUE;
         return GST_FLOW_ERROR;
+    }
     /* A distinct destination also makes flips safe when BaseTransform
      * supplies the same GstBuffer for input and output. Attach only after
      * the final read: replacing qdata releases the input surface. */
@@ -806,10 +813,9 @@ static NvBufSurface *gst_nvvideoconvert_import_dmabuf(GstNvVideoConvert *self, G
     return NvBufSurfaceImport(&surface, &params) == 0 ? surface : NULL;
 }
 
-static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuffer *inbuf,
-                                                  GstBuffer *outbuf)
+static GstFlowReturn gst_nvvideoconvert_convert(GstNvVideoConvert *self, GstBuffer *inbuf,
+                                                GstBuffer *outbuf)
 {
-    GstNvVideoConvert *self = GST_NVVIDEOCONVERT(base);
     GstVideoFrame in_f, out_f;
     NvBufSurface *in_s = gst_nv_convert_peek_surface(inbuf);
     /* Only NVMM caps make the buffer memory an NvBufSurface descriptor. Under
@@ -906,6 +912,27 @@ static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuf
         return GST_FLOW_ERROR;
     return self->out_device_caps ? gst_nvvideoconvert_upload_device_output(self, outbuf)
                                  : GST_FLOW_OK;
+}
+
+/* GstFlowReturn: an element returning GST_FLOW_ERROR posts the error with
+ * GST_ELEMENT_ERROR. Without it a mux or source upstream may stop without a
+ * bus message and the application waits for EOS forever. */
+static GstFlowReturn gst_nvvideoconvert_transform(GstBaseTransform *base, GstBuffer *inbuf,
+                                                  GstBuffer *outbuf)
+{
+    GstNvVideoConvert *self = GST_NVVIDEOCONVERT(base);
+    GstFlowReturn flow = gst_nvvideoconvert_convert(self, inbuf, outbuf);
+    if (G_UNLIKELY(flow == GST_FLOW_ERROR)) {
+        if (self->alloc_failed)
+            GST_ELEMENT_ERROR(self, RESOURCE, FAILED,
+                              ("Failed to allocate the device output surface"),
+                              ("NvBufSurfaceCreate failed for NVBUF_MEM_CUDA_DEVICE"));
+        else
+            GST_ELEMENT_ERROR(self, STREAM, FAILED, ("Failed to convert the video frame"),
+                              ("transform returned GST_FLOW_ERROR"));
+        self->alloc_failed = FALSE;
+    }
+    return flow;
 }
 
 static GType nvbuf_memory_type_get_type(void)

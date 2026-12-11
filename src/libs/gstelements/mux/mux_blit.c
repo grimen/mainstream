@@ -155,6 +155,107 @@ static void sample_rgba_method(const GstVideoFrame *f, float fx, float fy, float
     }
 }
 
+static void write_dst_pixel(NvBufSurfaceParams *sp, guint x, guint y, const guint8 rgba[4],
+                            const guint8 yuv[3])
+{
+    if (sp->colorFormat == NVBUF_COLOR_FORMAT_RGBA) {
+        guint8 *px = (guint8 *)sp->mappedAddr.addr[0] + y * sp->planeParams.pitch[0] + x * 4;
+        memcpy(px, rgba, 4);
+        return;
+    }
+    guint8 *yp = (guint8 *)sp->mappedAddr.addr[0];
+    yp[y * sp->planeParams.pitch[0] + x] = yuv[0];
+    if (sp->colorFormat == NVBUF_COLOR_FORMAT_NV12) {
+        guint8 *uv = (guint8 *)sp->mappedAddr.addr[1];
+        guint uvx = (x & ~1u);
+        uv[(y / 2) * sp->planeParams.pitch[1] + uvx] = yuv[1];
+        uv[(y / 2) * sp->planeParams.pitch[1] + uvx + 1] = yuv[2];
+    }
+    else {
+        guint8 *up = (guint8 *)sp->mappedAddr.addr[1];
+        guint8 *vp = (guint8 *)sp->mappedAddr.addr[2];
+        up[(y / 2) * sp->planeParams.pitch[1] + x / 2] = yuv[1];
+        vp[(y / 2) * sp->planeParams.pitch[2] + x / 2] = yuv[2];
+    }
+}
+
+/* One converted source pixel: the RGBA sample and its BT.601 YUV. */
+typedef struct {
+    guint8 rgba[4];
+    guint8 yuv[3];
+} BlitPixel;
+
+static void blit_pixel_from(BlitPixel *px, guint8 r, guint8 g, guint8 b, guint8 a, gboolean yuv)
+{
+    px->rgba[0] = r;
+    px->rgba[1] = g;
+    px->rgba[2] = b;
+    px->rgba[3] = a;
+    if (yuv)
+        rgb_to_yuv(r, g, b, &px->yuv[0], &px->yuv[1], &px->yuv[2]);
+}
+
+/* Nearest-type scale. The per-pixel loop below sampled and converted every
+ * destination pixel, so a 160x120 decode scaled into a 1080p batch paid two
+ * colour conversions per output pixel. The nearest source column and row are
+ * fixed per destination column and row, so each distinct source pixel is
+ * converted once into a table and the output is written from it. Output bytes
+ * are unchanged: same coordinate arithmetic, same conversion, same write order. */
+static gboolean blit_nearest(const GstVideoFrame *src, NvBufSurfaceParams *sp, guint left,
+                             guint top, guint fit_w, guint fit_h)
+{
+    guint dw = sp->width, dh = sp->height;
+    guint sw = GST_VIDEO_FRAME_WIDTH(src), sh = GST_VIDEO_FRAME_HEIGHT(src);
+    gint *xcol = g_new(gint, dw); /* compact source column, -1 = padding */
+    gint *yrow = g_new(gint, dh);
+    gint *ux = g_new(gint, MIN(dw, sw) + 1);
+    gint *uy = g_new(gint, MIN(dh, sh) + 1);
+    guint nx = 0, ny = 0;
+    gboolean yuv = sp->colorFormat != NVBUF_COLOR_FORMAT_RGBA;
+    for (guint x = 0; x < dw; x++) {
+        xcol[x] = -1;
+        if (x < left || x >= left + fit_w)
+            continue;
+        float sx = ((float)(x - left) + 0.5f) * sw / fit_w - 0.5f;
+        gint ix = clampi((gint)floorf(sx + 0.5f), 0, (gint)sw - 1);
+        if (nx == 0 || ux[nx - 1] != ix)
+            ux[nx++] = ix;
+        xcol[x] = (gint)nx - 1;
+    }
+    for (guint y = 0; y < dh; y++) {
+        yrow[y] = -1;
+        if (y < top || y >= top + fit_h)
+            continue;
+        float sy = ((float)(y - top) + 0.5f) * sh / fit_h - 0.5f;
+        gint iy = clampi((gint)floorf(sy + 0.5f), 0, (gint)sh - 1);
+        if (ny == 0 || uy[ny - 1] != iy)
+            uy[ny++] = iy;
+        yrow[y] = (gint)ny - 1;
+    }
+    BlitPixel *table = g_new(BlitPixel, (gsize)nx * ny + 1);
+    for (guint j = 0; j < ny; j++)
+        for (guint i = 0; i < nx; i++) {
+            guint8 r, g, b, a;
+            sample_rgba(src, ux[i], uy[j], &r, &g, &b, &a);
+            blit_pixel_from(&table[(gsize)j * nx + i], r, g, b, a, yuv);
+        }
+    BlitPixel pad = {{0}, {0}};
+    blit_pixel_from(&pad, 0, 0, 0, 255, yuv);
+    for (guint y = 0; y < dh; y++) {
+        const BlitPixel *row = yrow[y] < 0 ? NULL : &table[(gsize)yrow[y] * nx];
+        for (guint x = 0; x < dw; x++) {
+            const BlitPixel *px = row && xcol[x] >= 0 ? &row[xcol[x]] : &pad;
+            write_dst_pixel(sp, x, y, px->rgba, px->yuv);
+        }
+    }
+    g_free(table);
+    g_free(uy);
+    g_free(ux);
+    g_free(yrow);
+    g_free(xcol);
+    return TRUE;
+}
+
 static gboolean copy_planes_same_size(const GstVideoFrame *src, NvBufSurfaceParams *sp)
 {
     guint n = GST_VIDEO_FRAME_N_PLANES(src);
@@ -213,6 +314,13 @@ gboolean gst_nv_mux_blit_frame(const GstVideoFrame *src, NvBufSurface *dst, guin
             left = (dw - fit_w) / 2;
             top = (dh - fit_h) / 2;
         }
+        if (interpolation_method == NvBufSurfTransformInter_Nearest ||
+            interpolation_method == NvBufSurfTransformInter_Algo4 ||
+            interpolation_method == NvBufSurfTransformInter_Default) {
+            ok = blit_nearest(src, sp, left, top, fit_w, fit_h);
+            NvBufSurfaceUnMap(dst, (int)index, -1);
+            return ok;
+        }
         for (guint y = 0; y < dh; y++) {
             for (guint x = 0; x < dw; x++) {
                 guint8 r = 0, g = 0, b = 0, a = 255;
@@ -222,32 +330,9 @@ gboolean gst_nv_mux_blit_frame(const GstVideoFrame *src, NvBufSurface *dst, guin
                     sample_rgba_method(src, sx, sy, (float)sw / fit_w, (float)sh / fit_h,
                                        interpolation_method, &r, &g, &b, &a);
                 }
-                if (sp->colorFormat == NVBUF_COLOR_FORMAT_RGBA) {
-                    guint8 *px =
-                        (guint8 *)sp->mappedAddr.addr[0] + y * sp->planeParams.pitch[0] + x * 4;
-                    px[0] = r;
-                    px[1] = g;
-                    px[2] = b;
-                    px[3] = a;
-                }
-                else {
-                    guint8 Y, U, V;
-                    rgb_to_yuv(r, g, b, &Y, &U, &V);
-                    guint8 *yp = (guint8 *)sp->mappedAddr.addr[0];
-                    yp[y * sp->planeParams.pitch[0] + x] = Y;
-                    if (sp->colorFormat == NVBUF_COLOR_FORMAT_NV12) {
-                        guint8 *uv = (guint8 *)sp->mappedAddr.addr[1];
-                        guint uvx = (x & ~1u);
-                        uv[(y / 2) * sp->planeParams.pitch[1] + uvx] = U;
-                        uv[(y / 2) * sp->planeParams.pitch[1] + uvx + 1] = V;
-                    }
-                    else {
-                        guint8 *up = (guint8 *)sp->mappedAddr.addr[1];
-                        guint8 *vp = (guint8 *)sp->mappedAddr.addr[2];
-                        up[(y / 2) * sp->planeParams.pitch[1] + x / 2] = U;
-                        vp[(y / 2) * sp->planeParams.pitch[2] + x / 2] = V;
-                    }
-                }
+                BlitPixel px = {{0}, {0}};
+                blit_pixel_from(&px, r, g, b, a, sp->colorFormat != NVBUF_COLOR_FORMAT_RGBA);
+                write_dst_pixel(sp, x, y, px.rgba, px.yuv);
             }
         }
         ok = TRUE;

@@ -67,3 +67,19 @@ target_compile_definitions(test_nvvideoconvert_plugin
                            PRIVATE NVVIDEOCONVERT_PLUGIN="$<TARGET_FILE:gstnvvideoconvert>")
 add_dependencies(test_nvvideoconvert_plugin gstnvvideoconvert)
 add_test(NAME nvvideoconvert_plugin COMMAND test_nvvideoconvert_plugin)
+
+# Failure reporting: injected conversion and device-allocation failures post a
+# bus error and return GST_FLOW_ERROR.
+add_executable(test_nvvideoconvert_errors test_nvvideoconvert_errors.c)
+target_link_libraries(test_nvvideoconvert_errors PRIVATE gstelements_videoconvert nvbufsurface
+                                                         PkgConfig::VCONV_GSTCHECK)
+target_compile_options(test_nvvideoconvert_errors PRIVATE -Wall -Wextra -Werror)
+target_link_options(test_nvvideoconvert_errors PRIVATE
+    -Wl,--wrap=gst_nv_convert_frame -Wl,--wrap=gst_nv_convert_frame_vpp
+    -Wl,--wrap=gst_nv_convert_frame_hip -Wl,--wrap=gst_nv_convert_frame_hip_scratch
+    -Wl,--wrap=gst_nv_convert_va_buffer_vpp -Wl,--wrap=NvBufSurfaceCreate)
+if(TARGET gstelements_videoconvert_hip)
+    set_target_properties(test_nvvideoconvert_errors PROPERTIES LINKER_LANGUAGE CXX)
+endif()
+add_test(NAME nvvideoconvert_errors COMMAND test_nvvideoconvert_errors)
+set_tests_properties(nvvideoconvert_errors PROPERTIES TIMEOUT 60)

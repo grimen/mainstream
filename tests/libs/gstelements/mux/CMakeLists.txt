@@ -136,3 +136,30 @@ if(TARGET gstelements_mux_hip AND TARGET gstelements_nvinfer_hip)
     set_tests_properties(stream_waits PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP"
         SKIP_RETURN_CODE 77)
 endif()
+
+# Failure reporting: injected HIP absence, composition and downstream flow
+# failures end in a bus error and a returned flow, never a stalled chain.
+add_executable(test_nvstreammux_errors test_nvstreammux_errors.c)
+target_link_libraries(test_nvstreammux_errors PRIVATE gstelements_mux)
+target_compile_options(test_nvstreammux_errors PRIVATE -Wall -Wextra -Werror)
+target_link_options(test_nvstreammux_errors PRIVATE -Wl,--wrap=gst_nv_mux_hip_available
+                    -Wl,--wrap=gst_nv_mux_blit_frame)
+set_target_properties(test_nvstreammux_errors PROPERTIES LINKER_LANGUAGE CXX)
+if(TARGET gstelements_mux_hip)
+    set_target_properties(test_nvstreammux_errors PROPERTIES
+                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_test(NAME nvstreammux_errors COMMAND test_nvstreammux_errors)
+set_tests_properties(nvstreammux_errors PROPERTIES TIMEOUT 60)
+
+# Host batch blit output lock: digests across scale, padding, formats, methods.
+add_executable(test_mux_blit_golden test_mux_blit_golden.c)
+target_link_libraries(test_mux_blit_golden PRIVATE gstelements_mux)
+target_compile_options(test_mux_blit_golden PRIVATE -Wall -Wextra -Werror)
+target_include_directories(test_mux_blit_golden PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+set_target_properties(test_mux_blit_golden PROPERTIES LINKER_LANGUAGE CXX)
+if(TARGET gstelements_mux_hip)
+    set_target_properties(test_mux_blit_golden PROPERTIES
+                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_test(NAME mux_blit_golden COMMAND test_mux_blit_golden)

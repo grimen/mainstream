@@ -161,6 +161,10 @@ struct _GstNvStreamMux {
     gboolean all_eos_sent;
     gboolean eos_requested; /* every sink pad is at EOS: flush, then EOS from mux_loop */
     gboolean loop_alive;
+    /* Fatal flow that stopped mux_loop; chains return it instead of queuing
+     * frames nobody will drain. Guarded by lock. */
+    GstFlowReturn flow;
+    gboolean error_posted; /* mux_loop only: this failure is already on the bus */
     gboolean main_audio; /* sink_%u carry audio: src emits NvBufAudio */
     guint batch_size;
     gint timeout_usec;
@@ -953,7 +957,10 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
                 batch_hip_pending = FALSE;
         }
         if (mux->compute_hw == 1 && !hip) {
-            GST_ERROR_OBJECT(mux, "compute-hw=GPU requested but HIP is unavailable");
+            GST_ELEMENT_ERROR(mux, RESOURCE, NOT_FOUND,
+                              ("compute-hw=GPU requested but HIP is unavailable"),
+                              ("no HIP device, or the batch surface is not device memory"));
+            mux->error_posted = TRUE;
             if (batch_hip_pending)
                 (void)gst_nv_mux_hip_synchronize(NULL);
             gst_buffer_unref(out);
@@ -1204,8 +1211,13 @@ static GstFlowReturn push_batch_list(GstNvStreamMux *mux, GList *items, GstClock
     for (GList *l = items; l; l = l->next)
         item_free(l->data);
     g_list_free(items);
-    if (!out)
+    if (G_UNLIKELY(!out)) {
+        if (!mux->error_posted)
+            GST_ELEMENT_ERROR(mux, STREAM, FAILED, ("Failed to form the output batch"),
+                              ("frame composition or batch surface setup failed"));
+        mux->error_posted = TRUE;
         return GST_FLOW_ERROR;
+    }
     return gst_pad_push(mux->srcpad, out);
 }
 
@@ -1614,10 +1626,20 @@ static gpointer mux_loop(gpointer data)
             inflight_done(inflight);
             g_cond_broadcast(&mux->cond);
             push_deferred_events(mux);
-            if (vflow != GST_FLOW_OK && vflow != GST_FLOW_FLUSHING && vflow != GST_FLOW_NOT_LINKED)
+            if (vflow == GST_FLOW_OK || vflow == GST_FLOW_FLUSHING || vflow == GST_FLOW_NOT_LINKED)
+                vflow = aflow;
+            if (G_UNLIKELY(vflow != GST_FLOW_OK && vflow != GST_FLOW_FLUSHING &&
+                           vflow != GST_FLOW_NOT_LINKED)) {
+                /* A task-driven element owns its fatal flows: post them and
+                 * hand them back to the chains, or the pipeline waits on
+                 * frames this stopped loop will never drain. */
+                mux->flow = vflow;
+                g_mutex_unlock(&mux->lock);
+                if (vflow < GST_FLOW_EOS && !mux->error_posted)
+                    GST_ELEMENT_FLOW_ERROR(mux, vflow);
+                g_mutex_lock(&mux->lock);
                 break;
-            if (aflow != GST_FLOW_OK && aflow != GST_FLOW_FLUSHING && aflow != GST_FLOW_NOT_LINKED)
-                break;
+            }
         }
     }
     mux->loop_alive = FALSE;
@@ -1682,8 +1704,8 @@ static gboolean wait_pad_room(GstNvStreamMux *mux, GstNvMuxPad *mpad)
     guint bs = mpad->aux ? mux->batch_size : video_batch_size(mux);
     if (bs > mpad->max_queued)
         mpad->max_queued = bs;
-    while (!mux->flushing && !mux->stop && !mpad->released && mpad->max_queued &&
-           pad_queued(mux, mpad) > mpad->max_queued)
+    while (!mux->flushing && !mux->stop && !mpad->released && mux->flow == GST_FLOW_OK &&
+           mpad->max_queued && pad_queued(mux, mpad) > mpad->max_queued)
         g_cond_wait(&mux->cond, &mux->lock);
     return !mux->flushing && !mux->stop && !mpad->released;
 }
@@ -1701,6 +1723,12 @@ static GstFlowReturn gst_nvstreammux_chain(GstPad *pad, GstObject *parent, GstBu
         g_mutex_unlock(&mux->lock);
         gst_buffer_unref(buf);
         return GST_FLOW_FLUSHING;
+    }
+    if (G_UNLIKELY(mux->flow != GST_FLOW_OK)) {
+        GstFlowReturn flow = mux->flow;
+        g_mutex_unlock(&mux->lock);
+        gst_buffer_unref(buf);
+        return flow;
     }
     GstNvMuxItem *it = g_new0(GstNvMuxItem, 1);
     GQueue *q = mpad->aux ? mux->pending_audio : mux->pending;
@@ -2084,8 +2112,11 @@ static GstStateChangeReturn gst_nvstreammux_change_state(GstElement *element, Gs
             p->had_buffer = FALSE;
             p->max_queued = 0;
         }
-        if (!mux->loop_thread)
+        if (!mux->loop_thread) {
             mux->loop_alive = TRUE;
+            mux->flow = GST_FLOW_OK;
+            mux->error_posted = FALSE;
+        }
         g_mutex_unlock(&mux->lock);
         if (!mux->loop_thread)
             mux->loop_thread = g_thread_new("nvstreammux", mux_loop, mux);
