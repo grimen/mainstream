@@ -50,6 +50,13 @@ add_executable(test_nvdsucx_io test_nvdsucx_io.c)
 target_link_libraries(test_nvdsucx_io PRIVATE gstelements_nvdsucx)
 target_compile_options(test_nvdsucx_io PRIVATE -Wall -Wextra -Werror)
 target_link_options(test_nvdsucx_io PRIVATE -Wl,--wrap=g_socket_new,--wrap=g_socket_listen)
+pkg_check_modules(UCX QUIET ucx)
+if(UCX_FOUND)
+    # The UCX accept failure is injected at the library boundary.
+    target_compile_definitions(test_nvdsucx_io PRIVATE TEST_HAVE_UCX=1)
+    target_include_directories(test_nvdsucx_io PRIVATE ${UCX_INCLUDE_DIRS})
+    target_link_options(test_nvdsucx_io PRIVATE -Wl,--wrap=ucp_ep_create)
+endif()
 add_test(NAME nvdsucx_io COMMAND test_nvdsucx_io)
 set_tests_properties(nvdsucx_io PROPERTIES TIMEOUT 60)
 
@@ -67,7 +74,7 @@ add_executable(test_nvdsucx_wire test_nvdsucx_wire.c)
 target_link_libraries(test_nvdsucx_wire PRIVATE gstelements_nvdsucx nvbufsurface PkgConfig::GST_APP)
 target_compile_options(test_nvdsucx_wire PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvdsucx_wire COMMAND test_nvdsucx_wire)
-set_tests_properties(nvdsucx_wire PROPERTIES TIMEOUT 300)
+set_tests_properties(nvdsucx_wire PROPERTIES TIMEOUT 300 SKIP_REGULAR_EXPRESSION "^SKIP")
 
 # Registration, property and sender failures; gst_element_register is wrapped.
 add_executable(test_nvdsucx_faults test_nvdsucx_faults.c)

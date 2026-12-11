@@ -21,6 +21,13 @@ struct NvDsUcxIO {
     gboolean use_ucx;
     gboolean connected;
     gboolean stop;
+    /* A UCX endpoint failed (peer closed or unreachable); sticky. */
+    gboolean failed;
+    /* An interrupt ended a transfer inside a message; sticky. */
+    gboolean cut;
+    /* Bytes of the current message moved so far (streaming thread only). */
+    gsize msg_bytes;
+    gint64 interrupt_at;
     guint num_conns;
     guint n_connected;
     gchar *addr;
@@ -37,7 +44,11 @@ struct NvDsUcxIO {
     ucp_listener_h listener;
     ucp_ep_h ep;
     ucp_ep_h extra_ep[3];
-    GQueue requests;
+    /* Received data UCX still holds per endpoint (ucp_stream_recv_data_nb). */
+    struct {
+        guint8 *data;
+        size_t len, off;
+    } rx[4];
 #endif
     GSocket *listen_sock;
     GSocket *sock;
@@ -68,15 +79,15 @@ static NvDsUcxIO *io_new(gboolean server, const char *addr, guint port)
     io->cancel = g_cancellable_new();
     io->is_server = server;
     io->num_conns = 1;
-#ifdef MAINSTREAM_HAVE_UCX
-    g_queue_init(&io->requests);
-#endif
     io->addr = g_strdup(addr ? addr : "127.0.0.1");
     io->port = port;
     return io;
 }
 
-G_GNUC_UNUSED static void io_fail(NvDsUcxIO *io, GError **err, const char *msg)
+/* How long an interrupted transfer may take to finish its message. */
+#define MESSAGE_GRACE (2 * G_TIME_SPAN_SECOND)
+
+static void io_fail(NvDsUcxIO *io, GError **err, const char *msg)
 {
     if (err && !*err)
         g_set_error(err, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", msg);
@@ -87,6 +98,38 @@ G_GNUC_UNUSED static void io_fail(NvDsUcxIO *io, GError **err, const char *msg)
         g_cond_broadcast(&io->cv);
         g_mutex_unlock(&io->mu);
     }
+}
+
+/* TRUE when a blocked transfer must give up now. Closing and a failed peer
+ * end it at once. An interrupt ends it at once only at a message boundary;
+ * inside a message it may finish within MESSAGE_GRACE, after which the stream
+ * is marked cut (the peer and this end are no longer in step). */
+static gboolean must_abort(NvDsUcxIO *io)
+{
+    gint64 since;
+    if (g_atomic_int_get(&io->stop) || g_atomic_int_get(&io->failed))
+        return TRUE;
+    if (!g_cancellable_is_cancelled(io->cancel))
+        return FALSE;
+    if (io->msg_bytes == 0)
+        return TRUE;
+    g_mutex_lock(&io->mu);
+    since = g_get_monotonic_time() - io->interrupt_at;
+    g_mutex_unlock(&io->mu);
+    if (since < MESSAGE_GRACE)
+        return FALSE;
+    io->cut = TRUE;
+    return TRUE;
+}
+
+static void abort_error(NvDsUcxIO *io, GError **err)
+{
+    if (io->cut)
+        io_fail(io, err, "stream out of step: an interrupt cut a message");
+    else if (g_atomic_int_get(&io->failed))
+        io_fail(io, err, "UCX peer closed or unreachable");
+    else if (err && !*err)
+        g_set_error_literal(err, G_IO_ERROR, G_IO_ERROR_CANCELLED, "interrupted");
 }
 
 #ifdef MAINSTREAM_HAVE_UCX
@@ -110,33 +153,56 @@ static ucs_status_t wait_req(NvDsUcxIO *io, ucs_status_ptr_t req)
     do {
         ucp_worker_progress(io->worker);
         s = ucp_request_check_status(req);
-    } while (s == UCS_INPROGRESS && !g_atomic_int_get(&io->stop) &&
-             !g_cancellable_is_cancelled(io->cancel));
-    if (s == UCS_INPROGRESS)
-        ucp_request_cancel(io->worker, req);
+    } while (s == UCS_INPROGRESS && !must_abort(io));
+    /* Only sends wait here; UCX cannot cancel one, it releases it when done. */
     ucp_request_free(req);
     return s;
 }
 
+static void on_ep_err(void *arg, ucp_ep_h ep, ucs_status_t status);
+
+/* Accept in the connection handler, so a client's connect completes (DS:
+ * connections are established synchronously) whether or not the server is
+ * already blocked in nvds_ucx_io_wait_connected. Clients beyond num-conns are
+ * rejected. */
 static void on_conn(ucp_conn_request_h req, void *arg)
 {
     NvDsUcxIO *io = arg;
     g_mutex_lock(&io->mu);
-    if (io->n_connected + g_queue_get_length(&io->requests) < io->num_conns)
-        g_queue_push_tail(&io->requests, req);
+    if (io->n_connected < io->num_conns) {
+        ucp_ep_h *slot = io->n_connected == 0 ? &io->ep : &io->extra_ep[io->n_connected - 1];
+        ucp_ep_params_t ep;
+        memset(&ep, 0, sizeof(ep));
+        ep.field_mask = UCP_EP_PARAM_FIELD_CONN_REQUEST | UCP_EP_PARAM_FIELD_ERR_HANDLER |
+                        UCP_EP_PARAM_FIELD_ERR_HANDLING_MODE;
+        ep.conn_request = req;
+        ep.err_mode = UCP_ERR_HANDLING_MODE_PEER;
+        ep.err_handler.cb = on_ep_err;
+        ep.err_handler.arg = io;
+        if (ucp_ep_create(io->worker, &ep, slot) == UCS_OK)
+            io->n_connected++;
+        else {
+            ucp_listener_reject(io->listener, req);
+            if (!io->err)
+                io->err = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+                                              "ucp_ep_create (accept) failed");
+        }
+    }
     else
         ucp_listener_reject(io->listener, req);
     g_cond_broadcast(&io->cv);
     g_mutex_unlock(&io->mu);
 }
 
+/* With UCP_ERR_HANDLING_MODE_PEER, UCX reports a peer that closed or could
+ * not be reached here; blocked transfers see io->failed and end. */
 static void on_ep_err(void *arg, ucp_ep_h ep, ucs_status_t status)
 {
     NvDsUcxIO *io = arg;
     (void)ep;
     (void)status;
     g_mutex_lock(&io->mu);
-    g_atomic_int_set(&io->connected, FALSE);
+    g_atomic_int_set(&io->failed, TRUE);
     g_cond_broadcast(&io->cv);
     g_mutex_unlock(&io->mu);
 }
@@ -222,43 +288,80 @@ static gboolean ucx_listen(NvDsUcxIO *io, GError **err)
 
 static gboolean ucx_accept(NvDsUcxIO *io, GError **err)
 {
-    ucp_ep_params_t ep;
-    ucs_status_t st;
     gint64 end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
-    while (io->n_connected < io->num_conns) {
-        ucp_conn_request_h request;
-        ucp_ep_h *slot = io->n_connected == 0 ? &io->ep : &io->extra_ep[io->n_connected - 1];
-        g_mutex_lock(&io->mu);
-        while (g_queue_is_empty(&io->requests) && !g_atomic_int_get(&io->stop) &&
-               !g_cancellable_is_cancelled(io->cancel)) {
-            if (!g_cond_wait_until(&io->cv, &io->mu, end)) {
-                g_mutex_unlock(&io->mu);
-                io_fail(io, err, "UCX accept timeout");
-                return FALSE;
-            }
+    gboolean ok;
+    const char *why = "UCX accept cancelled";
+    g_mutex_lock(&io->mu);
+    while (io->n_connected < io->num_conns && !io->err && !g_atomic_int_get(&io->stop) &&
+           !g_cancellable_is_cancelled(io->cancel)) {
+        if (!g_cond_wait_until(&io->cv, &io->mu, end)) {
+            why = "UCX accept timeout";
+            break;
         }
-        request = g_queue_pop_head(&io->requests);
-        g_mutex_unlock(&io->mu);
-        if (!request) {
-            io_fail(io, err, "UCX accept cancelled");
-            return FALSE;
-        }
-        memset(&ep, 0, sizeof(ep));
-        ep.field_mask = UCP_EP_PARAM_FIELD_CONN_REQUEST | UCP_EP_PARAM_FIELD_ERR_HANDLER;
-        ep.conn_request = request;
-        ep.err_handler.cb = on_ep_err;
-        ep.err_handler.arg = io;
-        st = ucp_ep_create(io->worker, &ep, slot);
-        if (st != UCS_OK) {
-            io_fail(io, err, "ucp_ep_create (accept) failed");
-            return FALSE;
-        }
-        g_mutex_lock(&io->mu);
-        io->n_connected++;
-        g_mutex_unlock(&io->mu);
     }
-    g_atomic_int_set(&io->connected, TRUE);
-    return TRUE;
+    ok = io->n_connected >= io->num_conns && !io->err;
+    if (io->err)
+        why = io->err->message;
+    if (!ok && err && !*err)
+        g_set_error(err, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", why);
+    g_mutex_unlock(&io->mu);
+    if (ok)
+        g_atomic_int_set(&io->connected, TRUE);
+    return ok;
+}
+
+/* Close one endpoint, waiting at most 30 s for its outstanding sends. A force
+ * close (a failed or never-answered endpoint) drops them instead. */
+static void ucx_ep_close(NvDsUcxIO *io, ucp_ep_h ep, gboolean force)
+{
+    ucp_request_param_t p;
+    ucs_status_ptr_t req;
+    memset(&p, 0, sizeof(p));
+    if (force) {
+        p.op_attr_mask = UCP_OP_ATTR_FIELD_FLAGS;
+        p.flags = UCP_EP_CLOSE_FLAG_FORCE;
+    }
+    req = ucp_ep_close_nbx(ep, &p);
+    if (req && !UCS_PTR_IS_ERR(req)) {
+        gint64 deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
+        ucs_status_t status;
+        do {
+            ucp_worker_progress(io->worker);
+            status = ucp_request_check_status(req);
+        } while (status == UCS_INPROGRESS && g_get_monotonic_time() < deadline);
+        if (status == UCS_INPROGRESS)
+            ucp_request_cancel(io->worker, req);
+        ucp_request_free(req);
+    }
+}
+
+/* Client-server endpoint creation returns before the server answers. A flush
+ * completes once the connection is up; a refused or unreachable server fails
+ * the endpoint instead (DS: these connections are established synchronously).
+ * On failure the endpoint is closed before the flush request is released:
+ * UCX must not find a released request pending when the endpoint goes. */
+static gboolean ucx_established(NvDsUcxIO *io, gint64 deadline)
+{
+    ucp_request_param_t p;
+    ucs_status_ptr_t req;
+    ucs_status_t s = UCS_OK;
+    gboolean ok;
+    memset(&p, 0, sizeof(p));
+    req = ucp_ep_flush_nbx(io->ep, &p);
+    s = UCS_PTR_IS_ERR(req) ? UCS_PTR_STATUS(req) : UCS_OK;
+    req = UCS_PTR_IS_ERR(req) ? NULL : req;
+    while (req && (s = ucp_request_check_status(req)) == UCS_INPROGRESS &&
+           g_get_monotonic_time() < deadline)
+        ucp_worker_progress(io->worker);
+    ok = s == UCS_OK && !g_atomic_int_get(&io->failed);
+    /* A force close completes a flush still pending on the endpoint. */
+    if (!ok) {
+        ucx_ep_close(io, io->ep, TRUE);
+        io->ep = NULL;
+    }
+    if (req)
+        ucp_request_free(req);
+    return ok;
 }
 
 static gboolean ucx_connect(NvDsUcxIO *io, GError **err)
@@ -266,28 +369,31 @@ static gboolean ucx_connect(NvDsUcxIO *io, GError **err)
     struct sockaddr_in sa;
     ucp_ep_params_t ep;
     ucs_status_t st;
-    int tries;
+    /* Retry for about as long as the TCP fallback does (80 x 50 ms). */
+    gint64 deadline = g_get_monotonic_time() + 4 * G_TIME_SPAN_SECOND;
     if (!ucx_ctx_worker(io, err))
         return FALSE;
     if (!fill_sa(&sa, io->addr, io->port)) {
         io_fail(io, err, "bad connect addr");
         return FALSE;
     }
-    for (tries = 0; tries < 80; tries++) {
+    while (g_get_monotonic_time() < deadline) {
         memset(&ep, 0, sizeof(ep));
         ep.field_mask = UCP_EP_PARAM_FIELD_FLAGS | UCP_EP_PARAM_FIELD_SOCK_ADDR |
-                        UCP_EP_PARAM_FIELD_ERR_HANDLER;
+                        UCP_EP_PARAM_FIELD_ERR_HANDLER | UCP_EP_PARAM_FIELD_ERR_HANDLING_MODE;
         ep.flags = UCP_EP_PARAMS_FLAGS_CLIENT_SERVER;
+        ep.err_mode = UCP_ERR_HANDLING_MODE_PEER;
         ep.sockaddr.addr = (struct sockaddr *)&sa;
         ep.sockaddr.addrlen = sizeof(sa);
         ep.err_handler.cb = on_ep_err;
         ep.err_handler.arg = io;
         st = ucp_ep_create(io->worker, &ep, &io->ep);
-        if (st == UCS_OK) {
+        if (st == UCS_OK && ucx_established(io, deadline)) {
             io->n_connected = 1;
             g_atomic_int_set(&io->connected, TRUE);
             return TRUE;
         }
+        g_atomic_int_set(&io->failed, FALSE);
         g_usleep(50000);
     }
     io_fail(io, err, "ucp_ep_create (client) failed");
@@ -301,33 +407,65 @@ static gboolean ucx_send_one(NvDsUcxIO *io, ucp_ep_h endpoint, const void *buf, 
     ucs_status_ptr_t req;
     memset(&p, 0, sizeof(p));
     req = ucp_stream_send_nbx(endpoint, buf, n, &p);
+    /* A posted send cannot be taken back: its bytes count as moved. */
+    io->msg_bytes += n;
     if (wait_req(io, req) != UCS_OK) {
+        abort_error(io, err);
         io_fail(io, err, "ucp_stream_send failed");
         return FALSE;
     }
     return TRUE;
 }
 
-static gboolean ucx_recv_one(NvDsUcxIO *io, ucp_ep_h endpoint, void *buf, gsize n, GError **err)
+/* Takes data UCX has already received instead of posting a receive request:
+ * a posted stream receive cannot be cancelled, and one left behind by an
+ * interrupt would swallow the next message. Every byte taken counts toward
+ * the current message. */
+static gboolean ucx_recv_one(NvDsUcxIO *io, guint idx, void *buf, gsize n, GError **err)
 {
-    ucp_request_param_t p;
-    ucs_status_ptr_t req;
-    size_t recvd = 0;
-    memset(&p, 0, sizeof(p));
-    p.op_attr_mask = UCP_OP_ATTR_FIELD_FLAGS;
-    p.flags = UCP_STREAM_RECV_FLAG_WAITALL;
-    req = ucp_stream_recv_nbx(endpoint, buf, n, &recvd, &p);
-    if (wait_req(io, req) != UCS_OK) {
-        io_fail(io, err, "ucp_stream_recv failed");
-        return FALSE;
+    ucp_ep_h ep = idx == 0 ? io->ep : io->extra_ep[idx - 1];
+    guint8 *out = buf;
+    gsize got = 0;
+    while (got < n) {
+        gsize take;
+        if (!io->rx[idx].data) {
+            size_t len = 0;
+            /* NULL: nothing received yet. It fails only without UCP_FEATURE_STREAM,
+             * which ucx_ctx_worker always requests. */
+            void *d = ucp_stream_recv_data_nb(ep, &len);
+            if (!d) {
+                if (must_abort(io)) {
+                    abort_error(io, err);
+                    io_fail(io, err, "ucp_stream_recv failed");
+                    return FALSE;
+                }
+                ucp_worker_progress(io->worker);
+                continue;
+            }
+            io->rx[idx].data = d;
+            io->rx[idx].len = len;
+            io->rx[idx].off = 0;
+        }
+        take = MIN(n - got, io->rx[idx].len - io->rx[idx].off);
+        memcpy(out + got, io->rx[idx].data + io->rx[idx].off, take);
+        io->rx[idx].off += take;
+        got += take;
+        io->msg_bytes += take;
+        if (io->rx[idx].off == io->rx[idx].len) {
+            ucp_stream_data_release(ep, io->rx[idx].data);
+            io->rx[idx].data = NULL;
+        }
     }
     return TRUE;
 }
 
 static void ucx_close(NvDsUcxIO *io)
 {
-    ucp_request_param_t p;
-    ucs_status_ptr_t req;
+    /* No connection may be accepted while the endpoints are closed. */
+    if (io->listener) {
+        ucp_listener_destroy(io->listener);
+        io->listener = NULL;
+    }
     /* A force-close can discard the EOS marker after the local send
      * completes, leaving the peer's GstPushSrc blocked forever. Drain the
      * stream before stopping the progress thread. */
@@ -335,30 +473,12 @@ static void ucx_close(NvDsUcxIO *io)
         ucp_ep_h *slot = i == 0 ? &io->ep : &io->extra_ep[i - 1];
         if (!*slot)
             continue;
-        memset(&p, 0, sizeof(p));
-        req = ucp_ep_close_nbx(*slot, &p);
-        if (req && !UCS_PTR_IS_ERR(req)) {
-            gint64 deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
-            ucs_status_t status;
-            do {
-                ucp_worker_progress(io->worker);
-                status = ucp_request_check_status(req);
-            } while (status == UCS_INPROGRESS && g_get_monotonic_time() < deadline);
-            if (status == UCS_INPROGRESS)
-                ucp_request_cancel(io->worker, req);
-            ucp_request_free(req);
-        }
+        if (io->rx[i].data)
+            ucp_stream_data_release(*slot, io->rx[i].data);
+        ucx_ep_close(io, *slot, g_atomic_int_get(&io->failed));
         *slot = NULL;
     }
     g_atomic_int_set(&io->stop, TRUE);
-    if (io->listener) {
-        g_mutex_lock(&io->mu);
-        while (!g_queue_is_empty(&io->requests))
-            ucp_listener_reject(io->listener, g_queue_pop_head(&io->requests));
-        g_mutex_unlock(&io->mu);
-        ucp_listener_destroy(io->listener);
-        io->listener = NULL;
-    }
     if (io->progress) {
         g_thread_join(io->progress);
         io->progress = NULL;
@@ -392,15 +512,38 @@ static GSocketAddress *make_addr(const char *addr, guint port, GError **err)
     return sa;
 }
 
+/* Waits for cond in short slices so an interrupt is honoured only at a message
+ * boundary (see must_abort). Once a TCP socket polls readable (writable), a
+ * non-blocking receive (send) returns data or EOF (moves bytes) or fails. */
+static gboolean tcp_wait(NvDsUcxIO *io, GSocket *s, GIOCondition cond, GError **err)
+{
+    for (;;) {
+        if (must_abort(io)) {
+            abort_error(io, err);
+            return FALSE;
+        }
+        if (g_socket_condition_timed_wait(s, cond, 50 * 1000, io->msg_bytes ? NULL : io->cancel,
+                                          NULL))
+            return TRUE;
+    }
+}
+
 static gboolean tcp_send_all(NvDsUcxIO *io, GSocket *s, const void *buf, gsize n, GError **err)
 {
     const guint8 *p = buf;
     while (n) {
-        gssize w = g_socket_send(s, (const gchar *)p, n, io->cancel, err);
-        if (w <= 0)
+        GError *e = NULL;
+        gssize w;
+        if (!tcp_wait(io, s, G_IO_OUT, err))
             return FALSE;
+        w = g_socket_send_with_blocking(s, (const gchar *)p, n, FALSE, NULL, &e);
+        if (w <= 0) {
+            g_propagate_error(err, e);
+            return FALSE;
+        }
         p += w;
         n -= (gsize)w;
+        io->msg_bytes += (gsize)w;
     }
     return TRUE;
 }
@@ -409,11 +552,20 @@ static gboolean tcp_recv_all(NvDsUcxIO *io, GSocket *s, void *buf, gsize n, GErr
 {
     guint8 *p = buf;
     while (n) {
-        gssize r = g_socket_receive(s, (gchar *)p, n, io->cancel, err);
-        if (r <= 0)
+        GError *e = NULL;
+        gssize r;
+        if (!tcp_wait(io, s, G_IO_IN, err))
             return FALSE;
+        r = g_socket_receive_with_blocking(s, (gchar *)p, n, FALSE, NULL, &e);
+        if (r == 0)
+            g_set_error_literal(&e, G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED, "peer closed");
+        if (r <= 0) {
+            g_propagate_error(err, e);
+            return FALSE;
+        }
         p += r;
         n -= (gsize)r;
+        io->msg_bytes += (gsize)r;
     }
     return TRUE;
 }
@@ -571,6 +723,10 @@ gboolean nvds_ucx_io_send(NvDsUcxIO *io, const void *buf, gsize n, GError **err)
 {
     if (!io || !buf)
         return FALSE;
+    if (io->cut) {
+        abort_error(io, err);
+        return FALSE;
+    }
     if (!g_atomic_int_get(&io->connected) && !nvds_ucx_io_wait_connected(io, 10000, err))
         return FALSE;
 #ifdef MAINSTREAM_HAVE_UCX
@@ -595,15 +751,18 @@ gboolean nvds_ucx_io_recv(NvDsUcxIO *io, void *buf, gsize n, GError **err)
 {
     if (!io || !buf)
         return FALSE;
+    if (io->cut) {
+        abort_error(io, err);
+        return FALSE;
+    }
     if (!g_atomic_int_get(&io->connected) && !nvds_ucx_io_wait_connected(io, 10000, err))
         return FALSE;
 #ifdef MAINSTREAM_HAVE_UCX
     if (io->use_ucx) {
         for (guint i = 0; i < io->n_connected; i++) {
-            ucp_ep_h ep = i == 0 ? io->ep : io->extra_ep[i - 1];
             void *target = i == 0 ? buf : g_malloc(n);
             gboolean ok =
-                ucx_recv_one(io, ep, target, n, err) && (i == 0 || memcmp(target, buf, n) == 0);
+                ucx_recv_one(io, i, target, n, err) && (i == 0 || memcmp(target, buf, n) == 0);
             if (i != 0)
                 g_free(target);
             if (!ok) {
@@ -633,6 +792,9 @@ void nvds_ucx_io_interrupt(NvDsUcxIO *io)
 {
     if (!io)
         return;
+    g_mutex_lock(&io->mu);
+    io->interrupt_at = g_get_monotonic_time();
+    g_mutex_unlock(&io->mu);
     g_cancellable_cancel(io->cancel);
     g_mutex_lock(&io->mu);
     g_cond_broadcast(&io->cv);
@@ -648,6 +810,12 @@ void nvds_ucx_io_resume(NvDsUcxIO *io)
 gboolean nvds_ucx_io_interrupted(NvDsUcxIO *io)
 {
     return io && g_cancellable_is_cancelled(io->cancel);
+}
+
+void nvds_ucx_io_message_begin(NvDsUcxIO *io)
+{
+    if (io)
+        io->msg_bytes = 0;
 }
 
 void nvds_ucx_io_close(NvDsUcxIO *io)

@@ -25,6 +25,12 @@ const char *nvds_ucx_io_backend(NvDsUcxIO *io);
 void nvds_ucx_io_interrupt(NvDsUcxIO *io);
 void nvds_ucx_io_resume(NvDsUcxIO *io);
 gboolean nvds_ucx_io_interrupted(NvDsUcxIO *io);
+/* Mark the start of the next message (a frame, caps or an EOS exchange). An
+ * interrupt ends a transfer at once only while no byte of the current message
+ * has moved; inside a message the transfer finishes first, so a flush never
+ * leaves the stream out of step. A message that does not finish within a
+ * short grace period fails, and so does every later transfer on the handle. */
+void nvds_ucx_io_message_begin(NvDsUcxIO *io);
 void nvds_ucx_io_close(NvDsUcxIO *io);
 
 G_END_DECLS

@@ -141,12 +141,6 @@ static void test_client_without_server(void)
     guint16 port = free_port();
     Side tx;
     Side rx;
-    if (gst_nvdsucx_have_ucx()) {
-        /* Known gap: UCX endpoint creation is asynchronous and a refused
-         * connection is not reported to the element. */
-        puts("nvdsucx_errors: client without server not asserted on the UCX backend");
-        return;
-    }
     tx = launch("appsrc name=up caps=video/x-raw ! nvdsucxclientsink addr=127.0.0.1 port=%u", port);
     rx = launch("nvdsucxclientsrc addr=127.0.0.1 port=%u ! fakesink", port);
     CHECK(!play(&tx), "client sink with no server fails to start");

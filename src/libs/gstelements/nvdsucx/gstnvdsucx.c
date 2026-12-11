@@ -670,6 +670,7 @@ static gboolean sink_send_caps(GstNvDsUcxSink *self)
     s = gst_caps_to_string(caps);
     gst_caps_unref(caps);
     len = (guint32)strlen(s);
+    nvds_ucx_io_message_begin(self->p.io);
     ok = send_u32(self->p.io, len) && nvds_ucx_io_send(self->p.io, s, len, NULL);
     g_free(s);
     return ok;
@@ -734,6 +735,8 @@ static GstFlowReturn sink_send(GstBaseSink *sink, GstBuffer *buf)
         meta_len = sei->sei_metadata_size;
     size = packed ? packed->len : map.size;
     data = packed ? packed->data : map.data;
+    /* An unlock (flush) lets a frame that has started finish (ucx_io.h). */
+    nvds_ucx_io_message_begin(self->p.io);
     ok = size <= 64u * 1024u * 1024u &&
          send_u64(self->p.io, GST_BUFFER_PTS_IS_VALID(buf) ? GST_BUFFER_PTS(buf) : 0) &&
          send_u64(self->p.io, GST_BUFFER_DURATION_IS_VALID(buf) ? GST_BUFFER_DURATION(buf) : 0) &&
@@ -765,6 +768,7 @@ static gboolean sink_event(GstBaseSink *sink, GstEvent *event)
         self->p.eos_sent = TRUE;
         if (!self->p.hdr)
             (void)sink_send_caps(self);
+        nvds_ucx_io_message_begin(self->p.io);
         (void)send_u64(self->p.io, 0);
         (void)send_u64(self->p.io, 0);
         (void)send_u32(self->p.io, WIRE_HOST);
@@ -773,6 +777,7 @@ static gboolean sink_event(GstBaseSink *sink, GstEvent *event)
         /* UCX stream-send completion only means the local bytes were queued.
          * The peer acknowledges EOS after consuming every preceding frame. */
         guint32 ack = 0;
+        nvds_ucx_io_message_begin(self->p.io);
         if (!recv_u32(self->p.io, &ack) || ack != EOS_ACK || !send_u32(self->p.io, EOS_DONE))
             return FALSE;
     }
@@ -944,6 +949,7 @@ static GstFlowReturn src_receive(GstPushSrc *src, GstBuffer **buf)
         guint32 clen = 0;
         gchar *cs;
         GstCaps *caps;
+        nvds_ucx_io_message_begin(self->p.io);
         if (!recv_u32(self->p.io, &clen) || clen > 1u << 20)
             return GST_FLOW_ERROR;
         cs = g_malloc(clen + 1);
@@ -972,6 +978,8 @@ static GstFlowReturn src_receive(GstPushSrc *src, GstBuffer **buf)
         gst_caps_unref(caps);
         self->p.hdr = TRUE;
     }
+    /* An unlock (flush) lets a frame that has started arrive in full (ucx_io.h). */
+    nvds_ucx_io_message_begin(self->p.io);
     if (!recv_u64(self->p.io, &pts) || !recv_u64(self->p.io, &dur) ||
         !recv_u32(self->p.io, &wire_kind) || !recv_u32(self->p.io, &len))
         return GST_FLOW_ERROR;

@@ -273,6 +273,12 @@ int main(int argc, char **argv)
     gst_init(&argc, &argv);
     if (!gst_nvdsucx_register(NULL))
         return 1;
+    if (gst_nvdsucx_have_ucx()) {
+        /* The recording and the replaying peer speak plain TCP: the host TCP
+         * backend's wire. A UCX build talks UCX to them. */
+        puts("SKIP nvdsucx_wire: needs the host TCP backend (this build has UCX)");
+        return 0;
+    }
     test_video_with_sei();
     test_audio_batch();
     test_host_surface();
