@@ -105,7 +105,9 @@ int nvimgcodec_jpeg_info(const void *bytes, size_t len, uint32_t *width, uint32_
         seglen = ((unsigned)p[i] << 8) | p[i + 1];
         if (seglen < 2 || i + seglen > len)
             return NVIMGCODEC_STATUS_BAD_CODESTREAM;
-        if (m == 0xc0 || m == 0xc1 || m == 0xc2 || m == 0xc3) {
+        /* T.81 table B.1: SOF0-3, 5-7, 9-11 and 13-15. C4 (DHT), C8 (JPG)
+         * and CC (DAC) share the range but are not frame headers. */
+        if (m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc) {
             if (seglen < 7)
                 return NVIMGCODEC_STATUS_BAD_CODESTREAM;
             *height = ((uint32_t)p[i + 3] << 8) | p[i + 4];
@@ -242,25 +244,11 @@ static toff_t tiff_size(thandle_t handle)
     return ((TiffMemory *)handle)->size;
 }
 
-static int tiff_map(thandle_t handle, void **base, toff_t *size)
-{
-    (void)handle;
-    (void)base;
-    (void)size;
-    return 0;
-}
-
-static void tiff_unmap(thandle_t handle, void *base, toff_t size)
-{
-    (void)handle;
-    (void)base;
-    (void)size;
-}
-
 static TIFF *tiff_open_memory(TiffMemory *mem, const char *mode)
 {
+    /* NULL map/unmap procs make libtiff use its own no-mapping stubs. */
     return TIFFClientOpen("nvimgcodec-memory", mode, (thandle_t)mem, tiff_read, tiff_write,
-                          tiff_seek, tiff_close, tiff_size, tiff_map, tiff_unmap);
+                          tiff_seek, tiff_close, tiff_size, NULL, NULL);
 }
 
 static int tiff_decode(const unsigned char *bytes, size_t len, uint32_t image_idx,
@@ -483,10 +471,9 @@ static const char *gst_pick_decoder(void)
     static const char *names[] = {"vajpegdec", "jpegdec", "avdec_mjpeg", NULL};
     int i;
 
+    /* Callers return before asking when turbojpeg is forced. */
     if (decoder_is_va())
         return gst_have_factory("vajpegdec") ? "vajpegdec" : NULL;
-    if (decoder_is_turbojpeg())
-        return NULL;
     for (i = 0; names[i]; i++) {
         if (gst_have_factory(names[i]))
             return names[i];
@@ -499,10 +486,9 @@ static const char *gst_pick_encoder(void)
     static const char *names[] = {"vajpegenc", "jpegenc", "avenc_mjpeg", NULL};
     int i;
 
+    /* Callers return before asking when turbojpeg is forced. */
     if (encoder_is_va())
         return gst_have_factory("vajpegenc") ? "vajpegenc" : NULL;
-    if (encoder_is_turbojpeg())
-        return NULL;
     for (i = 0; names[i]; i++) {
         if (gst_have_factory(names[i]))
             return names[i];
@@ -542,9 +528,8 @@ static int gst_image_decode(const unsigned char *bytes, size_t len, const char *
         return NVIMGCODEC_STATUS_MISSED_DEPENDENCIES;
 
     if (strcmp(codec, "png") == 0) {
+        /* The caller checked the signature and that IHDR (24 bytes) is present. */
         uint32_t w, h;
-        if (len < 24)
-            return NVIMGCODEC_STATUS_BAD_CODESTREAM;
         w = ((uint32_t)bytes[16] << 24) | ((uint32_t)bytes[17] << 16) | ((uint32_t)bytes[18] << 8) |
             bytes[19];
         h = ((uint32_t)bytes[20] << 24) | ((uint32_t)bytes[21] << 16) | ((uint32_t)bytes[22] << 8) |
@@ -682,6 +667,7 @@ static int gst_image_encode(const unsigned char *rgb, uint32_t width, uint32_t h
     GstMapInfo map, wmap;
     GstCaps *caps;
     GstStateChangeReturn sr;
+    GstVideoInfo info;
     const char *enc_name;
     char launch[768];
     uint32_t y;
@@ -740,15 +726,21 @@ static int gst_image_encode(const unsigned char *rgb, uint32_t width, uint32_t h
     if (sr == GST_STATE_CHANGE_FAILURE)
         goto out;
 
-    inbuf = gst_buffer_new_allocate(NULL, (gsize)height * packed, NULL);
+    /* Raw video/x-raw RGB rows are 4-byte aligned in GStreamer's default
+     * layout; the buffer must use that stride, not the packed row size. */
+    if (!gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGB, width, height))
+        goto out;
+    inbuf = gst_buffer_new_allocate(NULL, GST_VIDEO_INFO_SIZE(&info), NULL);
     if (!inbuf)
         goto out;
     if (!gst_buffer_map(inbuf, &wmap, GST_MAP_WRITE)) {
         gst_buffer_unref(inbuf);
         goto out;
     }
+    memset(wmap.data, 0, wmap.size);
     for (y = 0; y < height; y++)
-        memcpy(wmap.data + (size_t)y * packed, rgb + (size_t)y * stride, packed);
+        memcpy(wmap.data + (size_t)y * (size_t)GST_VIDEO_INFO_PLANE_STRIDE(&info, 0),
+               rgb + (size_t)y * stride, packed);
     gst_buffer_unmap(inbuf, &wmap);
     GST_BUFFER_PTS(inbuf) = 0;
     GST_BUFFER_DURATION(inbuf) = GST_SECOND;
@@ -790,12 +782,7 @@ out:
         gst_object_unref(sink);
     if (enc)
         gst_object_unref(enc);
-    if (rc != NVIMGCODEC_STATUS_SUCCESS && out_bytes && *out_bytes) {
-        free(*out_bytes);
-        *out_bytes = NULL;
-        if (out_len)
-            *out_len = 0;
-    }
+    /* *out_bytes is set only on success, so a failure leaves nothing to free. */
     return rc;
 }
 #endif
@@ -891,9 +878,9 @@ int nvimgcodec_available(void)
     }
     if (decoder_is_turbojpeg())
         return nvimgcodec_has_turbojpeg();
-    if (nvimgcodec_has_turbojpeg())
-        return 1;
-#ifdef MAINSTREAM_HAVE_GST_JPEG
+#if defined(MAINSTREAM_HAVE_TURBOJPEG)
+    return 1;
+#elif defined(MAINSTREAM_HAVE_GST_JPEG)
     return gst_pick_decoder() != NULL;
 #else
     return 0;
@@ -928,14 +915,17 @@ int nvimgcodec_decode_mem_ex(const void *bytes, size_t len, int flags, NvImgCode
     st = gst_image_decode(p, len, "jpeg", out);
     if (st == NVIMGCODEC_STATUS_SUCCESS)
         return st;
+#endif
     if (decoder_is_va())
         return st;
-    if (st == NVIMGCODEC_STATUS_MISSED_DEPENDENCIES && !nvimgcodec_has_turbojpeg())
-        return st;
-#endif
-    if (!nvimgcodec_available())
-        return NVIMGCODEC_STATUS_MISSED_DEPENDENCIES;
+#ifdef MAINSTREAM_HAVE_TURBOJPEG
+    /* turbojpeg was tried (and GStreamer, when built) and failed. */
     return NVIMGCODEC_STATUS_EXECUTION_FAILED;
+#else
+    /* Only GStreamer was tried: its status already tells a missing
+     * decoder (MISSED_DEPENDENCIES) from a failed decode. */
+    return st;
+#endif
 }
 
 int nvimgcodec_decode_mem(const void *bytes, size_t len, NvImgCodecImage *out)
@@ -994,11 +984,17 @@ int nvimgcodec_encode_rgb_ex(const unsigned char *rgb, uint32_t width, uint32_t 
 #endif
     if (encoder_is_va())
         return st;
+#ifdef MAINSTREAM_HAVE_TURBOJPEG
+#ifndef MAINSTREAM_HAVE_GST_JPEG
+    /* Without a GStreamer fallback, turbojpeg's unsupported-option status
+     * stands. With one, unsupported options returned above. */
     if (st == NVIMGCODEC_STATUS_CODESTREAM_UNSUPPORTED)
         return st;
-    if (nvimgcodec_has_turbojpeg())
-        return NVIMGCODEC_STATUS_EXECUTION_FAILED;
+#endif
+    return NVIMGCODEC_STATUS_EXECUTION_FAILED;
+#else
     return st;
+#endif
 }
 
 int nvimgcodec_encode_rgb(const unsigned char *rgb, uint32_t width, uint32_t height,
