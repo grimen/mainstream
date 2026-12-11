@@ -29,13 +29,24 @@ static unsigned pci_config_device(const hipDeviceProp_t *hip_prop)
     return id;
 }
 
+/* CUDA Runtime API: cudaGetLastError returns the last error a runtime call
+ * produced in the calling host thread and resets it to cudaSuccess. */
+static _Thread_local cudaError_t last_error = cudaSuccess;
+
+static cudaError_t record(cudaError_t error)
+{
+    if (error != cudaSuccess)
+        last_error = error;
+    return error;
+}
+
 static cudaError_t failed(hipError_t error)
 {
     if (error == hipSuccess)
         return cudaSuccess;
     fprintf(stderr, "STOCK_APP_LINK_HIP_FAIL: %s\n", hipGetErrorString(error));
     fprintf(stderr, "MAINSTREAM_HIP_FAIL: %s\n", hipGetErrorString(error));
-    return cudaErrorUnknown;
+    return record(cudaErrorUnknown);
 }
 
 int cudaGetDeviceCount(int *count)
@@ -44,7 +55,7 @@ int cudaGetDeviceCount(int *count)
     hipError_t error;
 
     if (!count)
-        return cudaErrorInvalidValue;
+        return record(cudaErrorInvalidValue);
     error = hipGetDeviceCount(&hip_count);
     if (error != hipSuccess)
         return failed(error);
@@ -68,13 +79,15 @@ const char *cudaGetErrorString(cudaError_t error)
 
 cudaError_t cudaGetLastError(void)
 {
-    return cudaSuccess;
+    cudaError_t error = last_error;
+    last_error = cudaSuccess;
+    return error;
 }
 
 cudaError_t cudaGetDevice(int *device)
 {
     if (!device)
-        return cudaErrorInvalidValue;
+        return record(cudaErrorInvalidValue);
     (void)hipInit(0);
     return failed(hipGetDevice(device));
 }
@@ -85,7 +98,7 @@ cudaError_t cudaGetDeviceProperties(struct cudaDeviceProp *prop, int device)
     hipError_t error;
 
     if (!prop)
-        return cudaErrorInvalidValue;
+        return record(cudaErrorInvalidValue);
     (void)hipInit(0);
     error = hipGetDeviceProperties(&hip_prop, device);
     if (error != hipSuccess)
@@ -109,6 +122,8 @@ cudaError_t cudaMemcpy(void *dst, const void *src, size_t count, cudaMemcpyKind 
 
     if (!count)
         return cudaSuccess;
+    if (!dst || !src)
+        return record(cudaErrorInvalidValue);
     if (kind == cudaMemcpyHostToDevice)
         hip_kind = hipMemcpyHostToDevice;
     else if (kind == cudaMemcpyDeviceToHost)
@@ -119,7 +134,6 @@ cudaError_t cudaMemcpy(void *dst, const void *src, size_t count, cudaMemcpyKind 
     if (hipMemcpy(dst, src, count, hip_kind) == hipSuccess)
         return cudaSuccess;
     /* Open infer tensors are host buffers named as device pointers. */
-    if (dst && src)
-        memcpy(dst, src, count);
+    memcpy(dst, src, count);
     return cudaSuccess;
 }

@@ -4,11 +4,16 @@
  * Contract tests for NvDsMemoryAllocator (frozen includes/NvDsMemoryAllocator.h
  * + INvDsAllocator.h) — written BEFORE implementation.
  */
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 
 #include "NvDsMemoryAllocator.h"
+
+#ifdef MAINSTREAM_HAVE_HIP
+#include <hip/hip_runtime_api.h>
+#endif
 
 static int g_fail;
 
@@ -65,12 +70,69 @@ static void test_device_without_runtime_returns_null_or_ptr(void)
 #endif
 }
 
+/* NVDS_MEM_SYSTEM is "memory allocated by malloc()": suitably aligned for
+ * any object type, every requested byte usable, distinct live blocks. */
+static void test_system_is_malloc_memory(void)
+{
+    NvDsMemoryAllocator a(0, NVDS_MEM_SYSTEM);
+    const uint32_t sizes[] = {1, 3, 64, 4096, 1u << 20};
+    void *blocks[sizeof sizes / sizeof sizes[0]];
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        blocks[i] = a.Allocate(sizes[i]);
+        CHECK(blocks[i] != nullptr, "system alloc");
+        if (!blocks[i])
+            continue;
+        CHECK(reinterpret_cast<uintptr_t>(blocks[i]) % alignof(std::max_align_t) == 0,
+              "malloc alignment");
+        memset(blocks[i], static_cast<int>(i + 1), sizes[i]);
+    }
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        unsigned char *p = static_cast<unsigned char *>(blocks[i]);
+        if (!p)
+            continue;
+        CHECK(p[0] == i + 1 && p[sizes[i] - 1] == i + 1, "blocks do not overlap");
+        a.Deallocate(p);
+    }
+}
+
+/* Without a GPU the CUDA memory types cannot be satisfied: Allocate reports
+ * failure with NULL instead of handing out memory of another kind. */
+static void test_cuda_types_without_device(void)
+{
+    int devices = 0;
+#ifdef MAINSTREAM_HAVE_HIP
+    if (hipGetDeviceCount(&devices) != hipSuccess)
+        devices = 0;
+#endif
+    if (devices > 0) {
+        printf("GPU present: CUDA types are covered by nvds_mem_allocator_gpu\n");
+        return;
+    }
+    const NvDsMemType types[] = {NVDS_MEM_CUDA_PINNED, NVDS_MEM_CUDA_DEVICE, NVDS_MEM_CUDA_UNIFIED};
+    for (NvDsMemType t : types) {
+        NvDsMemoryAllocator a(0, t);
+        CHECK(a.Allocate(256) == nullptr, "no device -> NULL");
+        a.Deallocate(nullptr);
+    }
+    /* With no device, DEFAULT must still give usable host memory. */
+    NvDsMemoryAllocator def(0, NVDS_MEM_DEFAULT);
+    unsigned char *p = static_cast<unsigned char *>(def.Allocate(128));
+    CHECK(p != nullptr, "default alloc");
+    if (p) {
+        memset(p, 0x5A, 128);
+        CHECK(p[127] == 0x5A, "default is host memory without a GPU");
+        def.Deallocate(p);
+    }
+}
+
 int main(void)
 {
     test_enum_values();
     test_system_alloc_write_free();
     test_default_is_usable();
     test_device_without_runtime_returns_null_or_ptr();
+    test_system_is_malloc_memory();
+    test_cuda_types_without_device();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;
