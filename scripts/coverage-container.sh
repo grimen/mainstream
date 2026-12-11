@@ -30,6 +30,6 @@ exec "$cli" run --rm -v "$ROOT:/src" -w /src \
     set -e
     sh scripts/install-cpu-deps.sh
     sh scripts/install-amd-build-deps.sh
-    python3 -m pip install --break-system-packages gcovr==8.8 onnx==1.23.0 "numpy<2"
-    sh scripts/coverage.sh
+    sh tools/coverage/install-coverage-deps.sh
+    sh tools/coverage/coverage-entrypoint.sh sh scripts/coverage.sh
 '

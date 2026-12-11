@@ -11,6 +11,8 @@
  * replays damaged copies to a fresh nvdsucxserversrc: every strict prefix (the
  * peer left mid-stream) and every single-byte change to 0x00, 0xff, +1 and -1.
  * The replaying peer never confirms EOS, so every replay must end in ERROR.
+ * Recorder and replaying peer speak plain TCP, the host TCP backend's wire; a
+ * UCX build is held on that fallback by failing ucp_init (ucx_fault.c).
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -29,6 +31,9 @@
 #include "gstnvdsucx.h"
 #include "nvbufaudio.h"
 #include "nvbufsurface.h"
+#ifdef TEST_HAVE_UCX
+#include "ucx_fault.h"
+#endif
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -273,12 +278,14 @@ int main(int argc, char **argv)
     gst_init(&argc, &argv);
     if (!gst_nvdsucx_register(NULL))
         return 1;
+#ifdef TEST_HAVE_UCX
+    ucx_fault.init = 1;
+#else
     if (gst_nvdsucx_have_ucx()) {
-        /* The recording and the replaying peer speak plain TCP: the host TCP
-         * backend's wire. A UCX build talks UCX to them. */
-        puts("SKIP nvdsucx_wire: needs the host TCP backend (this build has UCX)");
+        puts("SKIP nvdsucx_wire: a UCX build needs the UCX fault boundary for host TCP");
         return 0;
     }
+#endif
     test_video_with_sei();
     test_audio_batch();
     test_host_surface();

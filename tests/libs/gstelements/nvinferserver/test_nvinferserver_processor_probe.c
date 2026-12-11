@@ -36,6 +36,14 @@
  *     entries; a NULL entry is skipped, the rest of the batch still runs.
  *   - provider.h: provider_create rejects a model path or cache dir of 512
  *     bytes or more; outputs come back as the MIGraphX graph produced them.
+ *   - A backend whose initialization fails part way is unloaded the way
+ *     Triton core unloads it: every object whose initialize was called gets
+ *     its finalize, the one whose initialize failed included, instances
+ *     before the model and the model before the backend (triton core
+ *     backend_model_instance.cc ~TritonModelInstance, backend_model.cc
+ *     ~TritonModel, backend_manager.cc ~TritonBackend call the fini entry
+ *     point whenever the backend has one). The finalize entry points are
+ *     optional (tritonbackend.h); dlsym is wrapped to hide them.
  *   - Output tensors left in device memory need HIP. Without the HIP runtime
  *     library the copy fails and so does the batch.
  *   - nvinferserver_{yolo,ensemble}_transform return gboolean to C callers: an
@@ -123,6 +131,47 @@ static int standin_live_errors(void)
 }
 
 int __wrap_dlclose(void *handle);
+
+/* dlsym: hide the optional TRITONBACKEND_*Finalize entry points on request. */
+void *__real_dlsym(void *handle, const char *name);
+void *__wrap_dlsym(void *handle, const char *name);
+static int g_hide_finalize;
+
+void *__wrap_dlsym(void *handle, const char *name)
+{
+    if (g_hide_finalize && name && strncmp(name, "TRITONBACKEND_", 14) == 0 &&
+        strstr(name, "Finalize"))
+        return NULL;
+    return __real_dlsym(handle, name);
+}
+
+static void *standin_sym(const char *name)
+{
+    void *so = __real_dlopen(NVINFERSERVER_STANDIN_BACKEND, RTLD_NOW | RTLD_NOLOAD);
+    void *sym = so ? __real_dlsym(so, name) : NULL;
+    if (so)
+        __real_dlclose(so);
+    return sym;
+}
+
+static int standin_live_states(void)
+{
+    int (*live)(void) = (int (*)(void))standin_sym("standin_live_states");
+    return live ? live() : -1;
+}
+
+static const char *standin_fini_log(void)
+{
+    const char *(*log)(void) = (const char *(*)(void))standin_sym("standin_fini_log");
+    return log ? log() : "?";
+}
+
+static void standin_reset(void)
+{
+    void (*reset)(void) = (void (*)(void))standin_sym("standin_reset");
+    if (reset)
+        reset();
+}
 
 /* References opened through the wrapped dlopen and not closed yet. */
 static struct {
@@ -734,6 +783,52 @@ static void test_secondary(void)
         CHECK(standin_live_errors() == 0, "the initialize error is deleted");
         CHECK(dl_refs(NVINFERSERVER_STANDIN_BACKEND) == refs,
               "a backend that fails to initialize is closed again");
+
+        /* Partial initialization: what was initialized is finalized. */
+        static const struct {
+            const char *mode, *fini;
+        } partial[] = {
+            {"backend_init_fail", "B"},
+            {"model_init_fail", "MB"},
+            {"init_fail", "IMB"},
+        };
+        for (size_t i = 0; i < G_N_ELEMENTS(partial); i++) {
+            char msg[160];
+            standin_reset();
+            setenv("STANDIN_BACKEND", partial[i].mode, 1);
+            CHECK(!secondary_run(&cfg, 1, 1), "a partial backend initialization fails");
+            snprintf(msg, sizeof msg, "%s: finalize calls '%s', want '%s'", partial[i].mode,
+                     standin_fini_log(), partial[i].fini);
+            CHECK(strcmp(standin_fini_log(), partial[i].fini) == 0, msg);
+            snprintf(msg, sizeof msg, "%s: %d backend states left after the failure",
+                     partial[i].mode, standin_live_states());
+            CHECK(standin_live_states() == 0, msg);
+            CHECK(standin_live_errors() == 0, "the initialize error is deleted");
+            CHECK(dl_refs(NVINFERSERVER_STANDIN_BACKEND) == refs,
+                  "a partly initialized backend is closed again");
+        }
+
+        /* A finalize that returns an error: the error is deleted and the
+         * rest of the unload still runs. */
+        standin_reset();
+        setenv("STANDIN_BACKEND", "init_fail", 1);
+        setenv("STANDIN_FINI_FAIL", "1", 1);
+        CHECK(!secondary_run(&cfg, 1, 1), "failing finalize: initialize error fails");
+        CHECK(strcmp(standin_fini_log(), "IMB") == 0, "failing finalize: every finalize runs");
+        CHECK(standin_live_errors() == 0, "failing finalize: the finalize errors are deleted");
+        unsetenv("STANDIN_FINI_FAIL");
+
+        /* A backend without the optional finalize entry points still fails
+         * cleanly; there is nothing to call. */
+        g_hide_finalize = 1;
+        standin_reset();
+        setenv("STANDIN_BACKEND", "init_fail", 1);
+        CHECK(!secondary_run(&cfg, 1, 1), "no finalize entry points: initialize error fails");
+        CHECK(standin_fini_log()[0] == '\0', "no finalize entry point is called");
+        CHECK(dl_refs(NVINFERSERVER_STANDIN_BACKEND) == refs,
+              "no finalize entry points: the backend is closed again");
+        g_hide_finalize = 0;
+        standin_reset();
         unsetenv("STANDIN_BACKEND");
         if (keep)
             __real_dlclose(keep);

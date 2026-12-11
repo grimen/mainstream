@@ -55,6 +55,10 @@ struct TritonFns {
     TRITONSERVER_Error *(*instance_initialize)(TRITONBACKEND_ModelInstance *) = nullptr;
     TRITONSERVER_Error *(*execute)(TRITONBACKEND_ModelInstance *, TRITONBACKEND_Request **,
                                    uint32_t) = nullptr;
+    /* Optional (tritonbackend.h): a backend need not implement them. */
+    TRITONSERVER_Error *(*finalize)(TRITONBACKEND_Backend *) = nullptr;
+    TRITONSERVER_Error *(*model_finalize)(TRITONBACKEND_Model *) = nullptr;
+    TRITONSERVER_Error *(*instance_finalize)(TRITONBACKEND_ModelInstance *) = nullptr;
     /* The caller owns a returned error and must delete it (tritonserver.h).
      * The shim runtime linked into the backend library provides it. */
     void (*error_delete)(TRITONSERVER_Error *) = nullptr;
@@ -580,6 +584,33 @@ bool pbtxt_matches(const char *path)
     return ok;
 }
 
+template <typename Obj> void finalize_one(TRITONSERVER_Error *(*fini)(Obj *), Obj *obj)
+{
+    if (!fini)
+        return;
+    TRITONSERVER_Error *error = fini(obj);
+    if (error)
+        g_triton.error_delete(error);
+}
+
+/* Unload a backend whose initialization stopped part way. Triton core calls
+ * each fini entry point from the destructor of every object it created,
+ * the one whose init failed included (backend_model_instance.cc
+ * ~TritonModelInstance, backend_model.cc ~TritonModel, backend_manager.cc
+ * ~TritonBackend): instance, then model, then backend. The library is closed
+ * here, so the backend is unloaded too. stage counts the init calls made. */
+void unload_triton(int stage)
+{
+    if (stage >= 3)
+        finalize_one(g_triton.instance_finalize, &g_triton.instance);
+    if (stage >= 2)
+        finalize_one(g_triton.model_finalize, &g_triton.model);
+    if (stage >= 1)
+        finalize_one(g_triton.finalize, &g_triton.backend);
+    dlclose(g_triton.so);
+    g_triton = TritonFns{};
+}
+
 bool ensure_triton(const char *config_path)
 {
     if (g_triton.ready)
@@ -617,12 +648,18 @@ bool ensure_triton(const char *config_path)
             dlsym(g_triton.so, "TRITONBACKEND_ModelInstanceExecute"));
     g_triton.error_delete = reinterpret_cast<void (*)(TRITONSERVER_Error *)>(
         dlsym(g_triton.so, "TRITONSERVER_ErrorDelete"));
+    g_triton.finalize = reinterpret_cast<TRITONSERVER_Error *(*)(TRITONBACKEND_Backend *)>(
+        dlsym(g_triton.so, "TRITONBACKEND_Finalize"));
+    g_triton.model_finalize = reinterpret_cast<TRITONSERVER_Error *(*)(TRITONBACKEND_Model *)>(
+        dlsym(g_triton.so, "TRITONBACKEND_ModelFinalize"));
+    g_triton.instance_finalize =
+        reinterpret_cast<TRITONSERVER_Error *(*)(TRITONBACKEND_ModelInstance *)>(
+            dlsym(g_triton.so, "TRITONBACKEND_ModelInstanceFinalize"));
     if (!g_triton.initialize || !g_triton.model_initialize || !g_triton.instance_initialize ||
         !g_triton.execute || !g_triton.error_delete) {
         g_printerr("TRITON_ENSEMBLE backend is missing TRITONBACKEND entry points or "
                    "TRITONSERVER_ErrorDelete\n");
-        dlclose(g_triton.so);
-        g_triton.so = nullptr;
+        unload_triton(0);
         return false;
     }
     g_triton.backend.name = "recommended";
@@ -635,16 +672,20 @@ bool ensure_triton(const char *config_path)
         "\"output\":[{\"name\":\"OUTPUT\",\"data_type\":\"TYPE_INT32\",\"dims\":[1]}]}";
     g_triton.instance.model = &g_triton.model;
     g_triton.instance.name = "recommended0";
+    int stage = 1;
     TRITONSERVER_Error *error = g_triton.initialize(&g_triton.backend);
-    if (!error)
+    if (!error) {
+        stage = 2;
         error = g_triton.model_initialize(&g_triton.model);
-    if (!error)
+    }
+    if (!error) {
+        stage = 3;
         error = g_triton.instance_initialize(&g_triton.instance);
+    }
     if (error) {
         g_printerr("TRITON_ENSEMBLE backend init failed\n");
         g_triton.error_delete(error);
-        dlclose(g_triton.so);
-        g_triton.so = nullptr;
+        unload_triton(stage);
         return false;
     }
     g_triton.ready = true;

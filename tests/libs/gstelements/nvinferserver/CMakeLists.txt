@@ -201,7 +201,7 @@ add_executable(test_nvinferserver_processor_probe test_nvinferserver_processor_p
                                                   alloc_fault.cpp join_fault.cpp)
 target_link_libraries(test_nvinferserver_processor_probe PRIVATE gstelements_nvinferserver m ${CMAKE_DL_LIBS})
 target_link_options(test_nvinferserver_processor_probe PRIVATE "-Wl,--wrap=dlopen"
-                    "-Wl,--wrap=dlclose"
+                    "-Wl,--wrap=dlclose" "-Wl,--wrap=dlsym"
                     "-Wl,--wrap=provider_create" "-Wl,--wrap=provider_destroy"
                     "-Wl,--wrap=_Z13ensemble_joinmmPKmmPKimP18EnsembleJoinRecordmPm")
 target_compile_options(test_nvinferserver_processor_probe PRIVATE -Wall -Wextra -Werror)

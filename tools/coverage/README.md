@@ -56,3 +56,19 @@ binary's pin alone; its provenance is then the pinned source, and pins on
 committed inputs (models, labels, fixtures) are still compared. A run under
 the switch is not acceptance evidence. Example:
 `SERVICEMAKER_ACTION_3D_INSTRUMENTED_APP` in `tests/apps/servicemaker_action_3d`.
+
+## Container
+
+`scripts/coverage-container.sh` runs the report in `rocm/dev-ubuntu-24.04:7.2`
+with the packages of `scripts/install-cpu-deps.sh`,
+`scripts/install-amd-build-deps.sh` and `install-coverage-deps.sh`. The last
+adds UCX (`pkg-config ucx`, so nvdsucx builds its UCX transport) and an Avahi
+daemon (`nvdsnmos_discovery` publishes and browses through it).
+`coverage-entrypoint.sh` starts the system bus and Avahi before the run.
+
+`Dockerfile` prebuilds the same container:
+
+```sh
+tar -c scripts/install-cpu-deps.sh scripts/install-amd-build-deps.sh tools/coverage |
+    docker build -f tools/coverage/Dockerfile -t mainstream-cov:local -
+```

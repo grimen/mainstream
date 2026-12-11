@@ -8,6 +8,11 @@
  * same acknowledgement, an interrupt makes a blocked wait return but never
  * cuts a message in half, a closed peer or a missing server is an error, and
  * NULL handles are rejected.
+ *
+ * A UCX build runs the contract twice: on UCX, then on the host TCP fallback
+ * it takes when UCX cannot start (ucp_init fails at the library boundary,
+ * ucx_fault.c). UCX that cannot start (config, context or worker) falls back
+ * to host TCP, or is an error with MAINSTREAM_UCX_REQUIRE_UCX=1 (ucx_io.c).
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -58,6 +63,8 @@ gboolean __wrap_g_socket_listen(GSocket *socket, GError **error)
 #ifdef TEST_HAVE_UCX
 /* ---- UCX boundary (linked with --wrap): fail the server's accept. ---- */
 #include <ucp/api/ucp.h>
+
+#include "ucx_fault.h"
 static int g_fake_accept_fails;
 ucs_status_t __real_ucp_ep_create(ucp_worker_h worker, const ucp_ep_params_t *params,
                                   ucp_ep_h *ep_p);
@@ -70,7 +77,37 @@ ucs_status_t __wrap_ucp_ep_create(ucp_worker_h worker, const ucp_ep_params_t *pa
         return UCS_ERR_NO_MEMORY;
     return __real_ucp_ep_create(worker, params, ep_p);
 }
+
+/* GLib boundary of the UCX waits: a timed wait that ends at once, and a clock
+ * that jumps g_clock_step forward on every reading. */
+static int g_fake_wait_times_out;
+static gint64 g_clock_step, g_clock_offset;
+gboolean __real_g_cond_wait_until(GCond *cond, GMutex *mutex, gint64 end_time);
+gboolean __wrap_g_cond_wait_until(GCond *cond, GMutex *mutex, gint64 end_time);
+gboolean __wrap_g_cond_wait_until(GCond *cond, GMutex *mutex, gint64 end_time)
+{
+    if (g_fake_wait_times_out)
+        return FALSE;
+    return __real_g_cond_wait_until(cond, mutex, end_time);
+}
+gint64 __real_g_get_monotonic_time(void);
+gint64 __wrap_g_get_monotonic_time(void);
+gint64 __wrap_g_get_monotonic_time(void)
+{
+    g_clock_offset += g_clock_step;
+    return __real_g_get_monotonic_time() + g_clock_offset;
+}
 #endif
+
+/* The backend this pass runs on. */
+static gboolean ucx_on(void)
+{
+#ifdef TEST_HAVE_UCX
+    return nvds_ucx_have_ucx() && !ucx_fault.init;
+#else
+    return nvds_ucx_have_ucx();
+#endif
+}
 
 static guint16 free_port(void)
 {
@@ -118,8 +155,8 @@ static void test_socket_failures(void)
 {
     GError *err = NULL;
     NvDsUcxIO *io;
-    if (nvds_ucx_have_ucx())
-        return; /* these are host-TCP failures; UCX builds take another path */
+    if (ucx_on())
+        return; /* these are host-TCP failures; UCX takes another path */
     g_fake_socket_new_fails = 1;
     io = nvds_ucx_io_listen("127.0.0.1", free_port(), 1, &err);
     CHECK(io == NULL && err != NULL, "listen without a socket fails with an error");
@@ -170,7 +207,7 @@ static void test_default_addresses(void)
         CHECK(server != NULL, "server listens");
         if (!server)
             continue;
-        CHECK(strcmp(nvds_ucx_io_backend(server), nvds_ucx_have_ucx() ? "ucx" : "tcp") == 0,
+        CHECK(strcmp(nvds_ucx_io_backend(server), ucx_on() ? "ucx" : "tcp") == 0,
               "server backend matches the build");
         t = g_thread_new("client", client_main, &c);
         CHECK(nvds_ucx_io_wait_connected(server, 10000, NULL), "server accepts its client");
@@ -288,7 +325,7 @@ static void test_server_never_answers(void)
     GError *err = NULL;
     NvDsUcxIO *io;
     gint64 start;
-    if (!nvds_ucx_have_ucx() || fd < 0) {
+    if (!ucx_on() || fd < 0) {
         if (fd >= 0)
             close(fd);
         return; /* the host TCP backend would simply connect to it */
@@ -375,6 +412,79 @@ static void test_ucx_rejections(void)
     nvds_ucx_io_close(extra);
     nvds_ucx_io_close(server);
     g_unsetenv("MAINSTREAM_UCX_REQUIRE_UCX");
+}
+
+/* UCX that cannot start (config, context or worker) is an error when UCX is
+ * required, and otherwise falls back to the host TCP backend. */
+static void test_ucx_cannot_start(void)
+{
+    static const char *what[] = {"ucp_config_read", "ucp_init", "ucp_worker_create"};
+    for (guint i = 0; i < G_N_ELEMENTS(what); i++) {
+        int *flag = i == 0 ? &ucx_fault.config_read : i == 1 ? &ucx_fault.init : &ucx_fault.worker;
+        guint16 port = free_port();
+        GError *err = NULL;
+        NvDsUcxIO *server, *client;
+        char msg[96];
+        *flag = 1;
+        g_setenv("MAINSTREAM_UCX_REQUIRE_UCX", "1", TRUE);
+        server = nvds_ucx_io_listen("127.0.0.1", port, 1, &err);
+        snprintf(msg, sizeof msg, "%s fails: a required-UCX server fails with an error", what[i]);
+        CHECK(server == NULL && err != NULL, msg);
+        g_clear_error(&err);
+        client = nvds_ucx_io_connect("127.0.0.1", port, &err);
+        snprintf(msg, sizeof msg, "%s fails: a required-UCX client fails with an error", what[i]);
+        CHECK(client == NULL && err != NULL, msg);
+        g_clear_error(&err);
+        g_unsetenv("MAINSTREAM_UCX_REQUIRE_UCX");
+        server = nvds_ucx_io_listen("127.0.0.1", port, 1, NULL);
+        client = nvds_ucx_io_connect("127.0.0.1", port, NULL);
+        snprintf(msg, sizeof msg, "%s fails: both ends fall back to host TCP", what[i]);
+        CHECK(server && client && strcmp(nvds_ucx_io_backend(server), "tcp") == 0 &&
+                  strcmp(nvds_ucx_io_backend(client), "tcp") == 0 &&
+                  nvds_ucx_io_wait_connected(server, 10000, NULL),
+              msg);
+        nvds_ucx_io_close(client);
+        nvds_ucx_io_close(server);
+        *flag = 0;
+    }
+}
+
+/* A server whose clients do not arrive in time fails its wait with an error. */
+static void test_ucx_accept_timeout(void)
+{
+    NvDsUcxIO *server = nvds_ucx_io_listen("127.0.0.1", free_port(), 1, NULL);
+    GError *err = NULL;
+    CHECK(server != NULL, "server listens");
+    if (!server)
+        return;
+    g_fake_wait_times_out = 1;
+    CHECK(!nvds_ucx_io_wait_connected(server, 10000, &err) && err != NULL &&
+              strstr(err->message, "timeout") != NULL,
+          "no client in time: the wait fails with a timeout error");
+    g_fake_wait_times_out = 0;
+    g_clear_error(&err);
+    nvds_ucx_io_close(server);
+}
+
+/* Closing an endpoint waits a bounded time for its outstanding sends: one
+ * that never completes is cancelled and the close returns. */
+static void test_ucx_close_gives_up(void)
+{
+    guint16 port = free_port();
+    NvDsUcxIO *server = nvds_ucx_io_listen("127.0.0.1", port, 1, NULL);
+    NvDsUcxIO *client = nvds_ucx_io_connect("127.0.0.1", port, NULL);
+    gint64 start;
+    CHECK(server && client && nvds_ucx_io_wait_connected(server, 10000, NULL), "connected");
+    CHECK(nvds_ucx_io_send(client, "data", 4, NULL), "client sends");
+    ucx_fault.stuck = 1;
+    g_clock_step = 31 * G_TIME_SPAN_SECOND;
+    start = __real_g_get_monotonic_time();
+    nvds_ucx_io_close(client);
+    ucx_fault.stuck = 0;
+    g_clock_step = 0;
+    CHECK(__real_g_get_monotonic_time() - start < 5 * G_TIME_SPAN_SECOND,
+          "a close that never completes returns once its time is up");
+    nvds_ucx_io_close(server);
 }
 #endif
 
@@ -468,10 +578,8 @@ static void test_unfinished_message_fails(void)
     g_thread_join(t);
 }
 
-int main(void)
+static void run_contract(void)
 {
-    g_setenv("UCX_TLS", "tcp,sm,self", FALSE);
-    test_null_handles();
     test_num_conns_range();
     test_socket_failures();
     test_default_addresses();
@@ -482,10 +590,24 @@ int main(void)
     test_server_never_answers();
     test_interrupt_at_boundary();
     test_interrupt_waits_for_message_boundary();
+    test_unfinished_message_fails();
+}
+
+int main(void)
+{
+    g_setenv("UCX_TLS", "tcp,sm,self", FALSE);
+    test_null_handles();
+    run_contract();
 #ifdef TEST_HAVE_UCX
     test_ucx_rejections();
+    test_ucx_cannot_start();
+    test_ucx_accept_timeout();
+    test_ucx_close_gives_up();
+    /* The same contract on the host TCP fallback of this UCX build. */
+    ucx_fault.init = 1;
+    run_contract();
+    ucx_fault.init = 0;
 #endif
-    test_unfinished_message_fails();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

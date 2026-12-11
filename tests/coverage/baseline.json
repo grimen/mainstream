@@ -1,5 +1,5 @@
 {
- "environment": "rocm/dev-ubuntu-24.04:7.2 container, CPU only (no /dev/kfd or VA device), every CTest test run serially by scripts/coverage.sh",
+ "environment": "rocm/dev-ubuntu-24.04:7.2 container with UCX and an Avahi daemon (tools/coverage), CPU only (no /dev/kfd or VA device), every CTest test run serially by scripts/coverage.sh",
  "areas": {
   "src/bindings": 82.65,
   "src/libs/analytics": 94.08,
@@ -27,13 +27,13 @@
   "src/libs/gstelements/nvdspostprocess": 80.61,
   "src/libs/gstelements/nvdspreprocess": 66.8,
   "src/libs/gstelements/nvdssr": 97.4,
-  "src/libs/gstelements/nvdsucx": 94.7,
+  "src/libs/gstelements/nvdsucx": 95.97,
   "src/libs/gstelements/nvdsudp": 94.34,
   "src/libs/gstelements/nvdsxfer": 60.4,
   "src/libs/gstelements/nvimage": 81.45,
   "src/libs/gstelements/nvinfer": 74.8,
   "src/libs/gstelements/nvinferaudio": 96.15,
-  "src/libs/gstelements/nvinferserver": 99.91,
+  "src/libs/gstelements/nvinferserver": 99.92,
   "src/libs/gstelements/nvof": 62.5,
   "src/libs/gstelements/nvreplay": 80.84,
   "src/libs/gstelements/nvtracker": 100.0,

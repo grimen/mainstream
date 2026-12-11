@@ -1,6 +1,20 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 
+# A UCX build: UCX failures are injected at the library boundary (ucx_fault.c);
+# a failing ucp_init holds the element on its host TCP fallback.
+pkg_check_modules(UCX QUIET ucx)
+function(nvdsucx_test_ucx_faults target)
+    if(UCX_FOUND)
+        target_sources(${target} PRIVATE ucx_fault.c)
+        target_compile_definitions(${target} PRIVATE TEST_HAVE_UCX=1)
+        target_include_directories(${target} PRIVATE ${UCX_INCLUDE_DIRS})
+        target_link_options(${target} PRIVATE
+            -Wl,--wrap=ucp_config_read,--wrap=ucp_init_version,--wrap=ucp_worker_create
+            -Wl,--wrap=ucp_request_check_status)
+    endif()
+endfunction()
+
 add_executable(test_nvdsucx test_nvdsucx.c)
 target_link_libraries(test_nvdsucx PRIVATE gstelements_nvdsucx)
 target_compile_options(test_nvdsucx PRIVATE -Wall -Wextra -Werror)
@@ -36,6 +50,7 @@ set_tests_properties(nvdsucx_transport PROPERTIES TIMEOUT 120)
 add_executable(test_nvdsucx_stop test_nvdsucx_stop.c)
 target_link_libraries(test_nvdsucx_stop PRIVATE gstelements_nvdsucx PkgConfig::GST_APP)
 target_compile_options(test_nvdsucx_stop PRIVATE -Wall -Wextra -Werror)
+nvdsucx_test_ucx_faults(test_nvdsucx_stop)
 add_test(NAME nvdsucx_stop COMMAND test_nvdsucx_stop)
 set_tests_properties(nvdsucx_stop PROPERTIES TIMEOUT 60)
 
@@ -50,15 +65,13 @@ add_executable(test_nvdsucx_io test_nvdsucx_io.c)
 target_link_libraries(test_nvdsucx_io PRIVATE gstelements_nvdsucx)
 target_compile_options(test_nvdsucx_io PRIVATE -Wall -Wextra -Werror)
 target_link_options(test_nvdsucx_io PRIVATE -Wl,--wrap=g_socket_new,--wrap=g_socket_listen)
-pkg_check_modules(UCX QUIET ucx)
+nvdsucx_test_ucx_faults(test_nvdsucx_io)
 if(UCX_FOUND)
-    # The UCX accept failure is injected at the library boundary.
-    target_compile_definitions(test_nvdsucx_io PRIVATE TEST_HAVE_UCX=1)
-    target_include_directories(test_nvdsucx_io PRIVATE ${UCX_INCLUDE_DIRS})
-    target_link_options(test_nvdsucx_io PRIVATE -Wl,--wrap=ucp_ep_create)
+    target_link_options(test_nvdsucx_io PRIVATE -Wl,--wrap=ucp_ep_create
+                        -Wl,--wrap=g_cond_wait_until,--wrap=g_get_monotonic_time)
 endif()
 add_test(NAME nvdsucx_io COMMAND test_nvdsucx_io)
-set_tests_properties(nvdsucx_io PROPERTIES TIMEOUT 60)
+set_tests_properties(nvdsucx_io PROPERTIES TIMEOUT 120)
 
 # Loads the module itself, so it must not link the static element library.
 add_executable(test_nvdsucx_plugin test_nvdsucx_plugin.c)
@@ -73,6 +86,7 @@ set_tests_properties(nvdsucx_plugin_static PROPERTIES ENVIRONMENT "GST_PLUGIN_PA
 add_executable(test_nvdsucx_wire test_nvdsucx_wire.c)
 target_link_libraries(test_nvdsucx_wire PRIVATE gstelements_nvdsucx nvbufsurface PkgConfig::GST_APP)
 target_compile_options(test_nvdsucx_wire PRIVATE -Wall -Wextra -Werror)
+nvdsucx_test_ucx_faults(test_nvdsucx_wire)
 add_test(NAME nvdsucx_wire COMMAND test_nvdsucx_wire)
 set_tests_properties(nvdsucx_wire PROPERTIES TIMEOUT 300 SKIP_REGULAR_EXPRESSION "^SKIP")
 

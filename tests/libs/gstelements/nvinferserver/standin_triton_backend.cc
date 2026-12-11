@@ -4,6 +4,8 @@
  * Test-only Triton backend at the TRITONBACKEND boundary (the entry points
  * nvinferserver dlopens from TRITON_ENSEMBLE_BACKEND_SO). It answers every
  * request with one INT32 count, unless STANDIN_BACKEND says otherwise:
+ *   backend_init_fail  TRITONBACKEND_Initialize returns an error
+ *   model_init_fail    TRITONBACKEND_ModelInitialize returns an error
  *   init_fail   TRITONBACKEND_ModelInstanceInitialize returns an error
  *   exec_fail   TRITONBACKEND_ModelInstanceExecute returns an error
  *   no_output   execute succeeds but leaves the requests without an output
@@ -13,11 +15,20 @@
  * TRITONSERVER_ErrorDelete (tritonserver.h). This library is also the
  * server side here, so it provides ErrorNew/ErrorDelete and counts the errors
  * not yet deleted (standin_live_errors).
+ *
+ * Each initialize that succeeds stores a state on its object, as backends do
+ * (TRITONBACKEND_BackendSetState, ModelSetState, ModelInstanceSetState); the
+ * matching finalize frees it. standin_live_states counts the states not freed
+ * yet; standin_fini_log lists the finalize calls in order (B backend, M model,
+ * I instance) since standin_reset. With STANDIN_FINI_FAIL=1 each finalize
+ * also returns an error.
  */
 #include "triton/core/tritonbackend.h"
 
 #include <stdlib.h>
 #include <string.h>
+
+#include <string>
 
 struct TRITONSERVER_Error {
     TRITONSERVER_Error_Code code;
@@ -26,6 +37,8 @@ struct TRITONSERVER_Error {
 namespace {
 
 int g_live_errors;
+int g_live_states;
+std::string g_fini_log;
 
 TRITONSERVER_Error *standin_error()
 {
@@ -36,6 +49,27 @@ bool mode_is(const char *mode)
 {
     const char *v = getenv("STANDIN_BACKEND");
     return v && strcmp(v, mode) == 0;
+}
+
+TRITONSERVER_Error *init_state(void **state, const char *fail_mode)
+{
+    if (mode_is(fail_mode))
+        return standin_error();
+    *state = malloc(1);
+    g_live_states++;
+    return nullptr;
+}
+
+TRITONSERVER_Error *fini_state(void **state, char tag)
+{
+    g_fini_log += tag;
+    if (*state) {
+        free(*state);
+        *state = nullptr;
+        g_live_states--;
+    }
+    const char *fail = getenv("STANDIN_FINI_FAIL");
+    return fail && fail[0] == '1' ? standin_error() : nullptr;
 }
 
 }  // namespace
@@ -65,19 +99,50 @@ int standin_live_errors(void)
     return g_live_errors;
 }
 
-TRITONSERVER_Error *TRITONBACKEND_Initialize(TRITONBACKEND_Backend *)
+int standin_live_states(void)
 {
-    return nullptr;
+    return g_live_states;
 }
 
-TRITONSERVER_Error *TRITONBACKEND_ModelInitialize(TRITONBACKEND_Model *)
+const char *standin_fini_log(void)
 {
-    return nullptr;
+    return g_fini_log.c_str();
 }
 
-TRITONSERVER_Error *TRITONBACKEND_ModelInstanceInitialize(TRITONBACKEND_ModelInstance *)
+void standin_reset(void)
 {
-    return mode_is("init_fail") ? standin_error() : nullptr;
+    g_live_states = 0;
+    g_fini_log.clear();
+}
+
+TRITONSERVER_Error *TRITONBACKEND_Initialize(TRITONBACKEND_Backend *backend)
+{
+    return init_state(&backend->state, "backend_init_fail");
+}
+
+TRITONSERVER_Error *TRITONBACKEND_Finalize(TRITONBACKEND_Backend *backend)
+{
+    return fini_state(&backend->state, 'B');
+}
+
+TRITONSERVER_Error *TRITONBACKEND_ModelInitialize(TRITONBACKEND_Model *model)
+{
+    return init_state(&model->state, "model_init_fail");
+}
+
+TRITONSERVER_Error *TRITONBACKEND_ModelFinalize(TRITONBACKEND_Model *model)
+{
+    return fini_state(&model->state, 'M');
+}
+
+TRITONSERVER_Error *TRITONBACKEND_ModelInstanceInitialize(TRITONBACKEND_ModelInstance *instance)
+{
+    return init_state(&instance->state, "init_fail");
+}
+
+TRITONSERVER_Error *TRITONBACKEND_ModelInstanceFinalize(TRITONBACKEND_ModelInstance *instance)
+{
+    return fini_state(&instance->state, 'I');
 }
 
 TRITONSERVER_Error *TRITONBACKEND_ModelInstanceExecute(TRITONBACKEND_ModelInstance *,

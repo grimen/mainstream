@@ -19,6 +19,9 @@
 #include <gst/gst.h>
 
 #include "gstnvdsucx.h"
+#ifdef TEST_HAVE_UCX
+#include "ucx_fault.h"
+#endif
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -174,14 +177,19 @@ static void test_sink_waiting_for_eos_ack(void)
     peer = g_socket_new(G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_TCP, NULL);
     CHECK(peer && g_socket_bind(peer, sa, TRUE, NULL) && g_socket_listen(peer, NULL),
           "silent peer listens");
+#ifdef TEST_HAVE_UCX
+    /* A raw TCP listener is not a UCX peer: hold this UCX build on its host
+     * TCP fallback (ucp_init fails at the library boundary). */
+    ucx_fault.init = 1;
+#else
     if (gst_nvdsucx_have_ucx()) {
-        /* A raw TCP listener is not a UCX peer; this case is TCP-backend only. */
         g_object_unref(peer);
         g_object_unref(sa);
         g_object_unref(lo);
         g_free(d);
         return;
     }
+#endif
     tx = launch(d);
     g_free(d);
     CHECK(gst_element_set_state(tx, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
@@ -191,6 +199,9 @@ static void test_sink_waiting_for_eos_ack(void)
     gst_app_src_end_of_stream(GST_APP_SRC(up));
     settle();
     stop_within(tx, "sink waiting for the EOS acknowledgement");
+#ifdef TEST_HAVE_UCX
+    ucx_fault.init = 0;
+#endif
     if (conn)
         g_object_unref(conn);
     g_object_unref(peer);
