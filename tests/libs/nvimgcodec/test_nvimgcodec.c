@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "nvimgcodec.h"
@@ -422,20 +423,21 @@ static void test_jpeg_decode_options(const unsigned char *jpeg, size_t len)
         return;
     memcpy(corrupt, jpeg, len);
     memset(corrupt + 2, 0x5a, len - 2);
-    CHECK(nvimgcodec_decode_mem(corrupt, len, &img) != NVIMGCODEC_STATUS_SUCCESS,
-          "corrupt JPEG fails");
+    CHECK(nvimgcodec_decode_mem(corrupt, len, &img) == NVIMGCODEC_STATUS_BAD_CODESTREAM,
+          "corrupt JPEG is BAD_CODESTREAM");
     CHECK(image_is_empty(&img), "failed decode leaves an empty image");
-    CHECK(nvimgcodec_decode_mem_ex(corrupt, len, NVIMGCODEC_DECODE_FAST_DCT, &img) !=
-              NVIMGCODEC_STATUS_SUCCESS,
-          "corrupt JPEG with flags fails");
+    CHECK(nvimgcodec_decode_mem_ex(corrupt, len, NVIMGCODEC_DECODE_FAST_DCT, &img) ==
+              NVIMGCODEC_STATUS_BAD_CODESTREAM,
+          "corrupt JPEG with flags is BAD_CODESTREAM");
     CHECK(image_is_empty(&img), "failed flagged decode leaves an empty image");
 
     /* SOF0 whose length field is shorter than the frame header. */
     {
         static const unsigned char bad_sof[] = {0xff, 0xd8, 0xff, 0xc0, 0x00, 0x04, 0x08,
                                                 0x00, 0xff, 0xd9, 0x00, 0x00, 0x00, 0x00};
-        CHECK(nvimgcodec_decode_mem(bad_sof, sizeof bad_sof, &img) != NVIMGCODEC_STATUS_SUCCESS,
-              "JPEG with a malformed frame header fails");
+        CHECK(nvimgcodec_decode_mem(bad_sof, sizeof bad_sof, &img) ==
+                  NVIMGCODEC_STATUS_BAD_CODESTREAM,
+              "JPEG with a malformed frame header is BAD_CODESTREAM");
         CHECK(image_is_empty(&img), "malformed frame header leaves an empty image");
     }
 
@@ -446,7 +448,8 @@ static void test_jpeg_decode_options(const unsigned char *jpeg, size_t len)
         if (st == NVIMGCODEC_STATUS_SUCCESS)
             CHECK(image_is_packed_rgb(&img, 32, 24), "concealed truncated JPEG is 32x24");
         else
-            CHECK(image_is_empty(&img), "truncated JPEG leaves an empty image");
+            CHECK(st == NVIMGCODEC_STATUS_BAD_CODESTREAM && image_is_empty(&img),
+                  "truncated JPEG is BAD_CODESTREAM and leaves an empty image");
         nvimgcodec_image_reset(&img);
     }
 
@@ -469,19 +472,39 @@ static void test_decode_file_errors(void)
     CHECK(nvimgcodec_decode_file(NVIMGCODEC_FIXTURE_JPEG, NULL) ==
               NVIMGCODEC_STATUS_INVALID_PARAMETER,
           "file NULL out");
-    CHECK(nvimgcodec_decode_file(NVIMGCODEC_FIXTURE_DIR "/does-not-exist.jpg", &img) !=
-              NVIMGCODEC_STATUS_SUCCESS,
-          "missing file fails");
-    CHECK(nvimgcodec_decode_file(NVIMGCODEC_FIXTURE_DIR, &img) != NVIMGCODEC_STATUS_SUCCESS,
-          "directory is not an image file");
+    /* nvImageCodec has no file status: a file it cannot open or read comes
+     * back from the C API as INTERNAL_ERROR. */
+    CHECK(nvimgcodec_decode_file(NVIMGCODEC_FIXTURE_DIR "/does-not-exist.jpg", &img) ==
+              NVIMGCODEC_STATUS_INTERNAL_ERROR,
+          "missing file is INTERNAL_ERROR");
+    CHECK(image_is_empty(&img), "missing file leaves an empty image");
+    CHECK(nvimgcodec_decode_file(NVIMGCODEC_FIXTURE_DIR, &img) == NVIMGCODEC_STATUS_INTERNAL_ERROR,
+          "a directory cannot be read as a file");
     snprintf(path, sizeof path, "%s/nvimgcodec-empty-%ld.jpg",
              getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (long)getpid());
     fp = fopen(path, "wb");
     if (fp) {
         fclose(fp);
-        CHECK(nvimgcodec_decode_file(path, &img) != NVIMGCODEC_STATUS_SUCCESS, "empty file fails");
+        /* A readable empty file holds no code stream. */
+        CHECK(nvimgcodec_decode_file(path, &img) == NVIMGCODEC_STATUS_BAD_CODESTREAM,
+              "empty file is BAD_CODESTREAM");
         remove(path);
     }
+    /* Permission bits do not stop root, so only check them as another user. */
+    snprintf(path, sizeof path, "%s/nvimgcodec-noread-%ld.jpg",
+             getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (long)getpid());
+    fp = fopen(path, "wb");
+    if (fp && geteuid() != 0) {
+        fputs("\xff\xd8", fp);
+        fclose(fp);
+        fp = NULL;
+        if (chmod(path, 0) == 0)
+            CHECK(nvimgcodec_decode_file(path, &img) == NVIMGCODEC_STATUS_INTERNAL_ERROR,
+                  "unreadable file is INTERNAL_ERROR");
+    }
+    if (fp)
+        fclose(fp);
+    remove(path);
     CHECK(nvimgcodec_decode_file(NVIMGCODEC_FIXTURE_DIR "/rgb_32x24.png", &img) ==
               NVIMGCODEC_STATUS_BAD_CODESTREAM,
           "decode_file reads JPEG code streams only");
@@ -572,8 +595,9 @@ static void test_backend_selection(const unsigned char *jpeg, size_t len)
         memset(bad, 0x5a, sizeof bad);
         bad[0] = 0xff;
         bad[1] = 0xd8;
-        CHECK(nvimgcodec_decode_mem(bad, sizeof bad, &img) != NVIMGCODEC_STATUS_SUCCESS,
-              "forced turbojpeg corrupt stream fails");
+        CHECK(nvimgcodec_decode_mem(bad, sizeof bad, &img) ==
+                  (tj ? NVIMGCODEC_STATUS_BAD_CODESTREAM : NVIMGCODEC_STATUS_MISSED_DEPENDENCIES),
+              "forced turbojpeg corrupt stream is BAD_CODESTREAM");
     }
 
     /* Forced VA, through the legacy variable for both directions. */
@@ -589,6 +613,17 @@ static void test_backend_selection(const unsigned char *jpeg, size_t len)
     else
         CHECK(st == NVIMGCODEC_STATUS_MISSED_DEPENDENCIES, "VA decode without vajpegdec");
     nvimgcodec_image_reset(&img);
+    /* The code stream is parsed before any decoder runs, so a corrupt
+     * stream is BAD_CODESTREAM whether or not vajpegdec exists. */
+    {
+        unsigned char bad[64];
+        memset(bad, 0x5a, sizeof bad);
+        bad[0] = 0xff;
+        bad[1] = 0xd8;
+        CHECK(nvimgcodec_decode_mem(bad, sizeof bad, &img) == NVIMGCODEC_STATUS_BAD_CODESTREAM &&
+                  image_is_empty(&img),
+              "forced VA corrupt stream is BAD_CODESTREAM");
+    }
     st = nvimgcodec_encode_rgb(rgb, 8, 8, 0, 90, &out, &out_len);
     if (vaenc)
         CHECK(st == NVIMGCODEC_STATUS_SUCCESS && out && out[0] == 0xff && out[1] == 0xd8,

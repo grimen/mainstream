@@ -25,6 +25,7 @@ extern "C" {
 #define NVIMGCODEC_STATUS_BAD_CODESTREAM 3
 #define NVIMGCODEC_STATUS_CODESTREAM_UNSUPPORTED 4
 #define NVIMGCODEC_STATUS_EXECUTION_FAILED 6
+#define NVIMGCODEC_STATUS_INTERNAL_ERROR 8
 #define NVIMGCODEC_STATUS_MISSED_DEPENDENCIES 10
 
 typedef struct NvImgCodecImage {
@@ -55,6 +56,10 @@ int nvimgcodec_decode_mem(const void *bytes, size_t len, NvImgCodecImage *out);
 #define NVIMGCODEC_DECODE_FAST_DCT 1
 #define NVIMGCODEC_DECODE_FAST_UPSAMPLE 2
 int nvimgcodec_decode_mem_ex(const void *bytes, size_t len, int flags, NvImgCodecImage *out);
+/* A file that cannot be opened or read is INTERNAL_ERROR, as in
+ * nvImageCodec, whose status list has no file status. A readable file is
+ * decoded as nvimgcodec_decode_mem decodes its bytes. A JPEG that a decoder
+ * rejects as corrupt is BAD_CODESTREAM, even after a fallback also fails. */
 int nvimgcodec_decode_file(const char *path, NvImgCodecImage *out);
 
 #define NVIMGCODEC_FORMAT_JPEG 1

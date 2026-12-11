@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <sys/stat.h>
 
 #ifdef MAINSTREAM_HAVE_TURBOJPEG
 #include <turbojpeg.h>
@@ -132,38 +133,42 @@ static int clamp_quality(int quality)
     return quality;
 }
 
-static unsigned char *slurp_file(const char *path, size_t *len)
+/* nvImageCodec's status list has no file status. Its file stream throws a
+ * std::runtime_error when the file cannot be opened, and the C API reports
+ * any std::exception as INTERNAL_ERROR, so every read failure here is
+ * INTERNAL_ERROR. An empty file is read successfully: *buf stays NULL. */
+static int slurp_file(const char *path, unsigned char **buf, size_t *len)
 {
+    struct stat sb;
     FILE *fp;
-    unsigned char *buf;
     long sz;
 
+    *buf = NULL;
+    *len = 0;
     fp = fopen(path, "rb");
     if (!fp)
-        return NULL;
-    if (fseek(fp, 0, SEEK_END) != 0) {
+        return NVIMGCODEC_STATUS_INTERNAL_ERROR;
+    /* fopen accepts a directory on Linux; only a regular file holds bytes. */
+    if (fstat(fileno(fp), &sb) != 0 || !S_ISREG(sb.st_mode) || fseek(fp, 0, SEEK_END) != 0 ||
+        (sz = ftell(fp)) < 0) {
         fclose(fp);
-        return NULL;
+        return NVIMGCODEC_STATUS_INTERNAL_ERROR;
     }
-    sz = ftell(fp);
-    if (sz <= 0) {
+    if (sz == 0) {
         fclose(fp);
-        return NULL;
+        return NVIMGCODEC_STATUS_SUCCESS;
     }
     rewind(fp);
-    buf = malloc((size_t)sz);
-    if (!buf) {
+    *buf = malloc((size_t)sz);
+    if (!*buf || fread(*buf, 1, (size_t)sz, fp) != (size_t)sz) {
+        free(*buf);
+        *buf = NULL;
         fclose(fp);
-        return NULL;
-    }
-    if (fread(buf, 1, (size_t)sz, fp) != (size_t)sz) {
-        free(buf);
-        fclose(fp);
-        return NULL;
+        return NVIMGCODEC_STATUS_INTERNAL_ERROR;
     }
     fclose(fp);
     *len = (size_t)sz;
-    return buf;
+    return NVIMGCODEC_STATUS_SUCCESS;
 }
 
 #ifdef MAINSTREAM_HAVE_TIFF
@@ -346,10 +351,7 @@ static int tj_decode(const unsigned char *jpeg, size_t len, int flags, NvImgCode
         tjDestroy(h);
         return NVIMGCODEC_STATUS_BAD_CODESTREAM;
     }
-    if (w <= 0 || ht <= 0) {
-        tjDestroy(h);
-        return NVIMGCODEC_STATUS_BAD_CODESTREAM;
-    }
+    /* nvimgcodec_jpeg_info already refused a zero-sized frame. */
     nbytes = (size_t)w * (size_t)ht * 3u;
     rgb = malloc(nbytes);
     if (!rgb) {
@@ -361,10 +363,13 @@ static int tj_decode(const unsigned char *jpeg, size_t len, int flags, NvImgCode
         tj_flags |= TJFLAG_FASTDCT;
     if (flags & NVIMGCODEC_DECODE_FAST_UPSAMPLE)
         tj_flags |= TJFLAG_FASTUPSAMPLE;
+    /* The header parsed and the output is sized from it, so a failure here
+     * is libjpeg-turbo rejecting the entropy-coded data ("Corrupt JPEG
+     * data", "Premature end of JPEG file"): the code stream is bad. */
     if (tjDecompress2(h, jpeg, (unsigned long)len, rgb, w, 0, ht, TJPF_RGB, tj_flags) != 0) {
         free(rgb);
         tjDestroy(h);
-        return NVIMGCODEC_STATUS_EXECUTION_FAILED;
+        return NVIMGCODEC_STATUS_BAD_CODESTREAM;
     }
     tjDestroy(h);
     out->width = (uint32_t)w;
@@ -494,6 +499,20 @@ static const char *gst_pick_encoder(void)
             return names[i];
     }
     return NULL;
+}
+
+/* Caps to put in front of the encoder. vajpegenc's sink pad takes NV12 only
+ * (system or VA memory), so videoconvert must produce NV12 for it; the
+ * other encoders negotiate from RGB themselves. */
+static const char *gst_encoder_input_caps(const char *enc_name)
+{
+    return strcmp(enc_name, "vajpegenc") == 0 ? "video/x-raw,format=NV12 ! " : "";
+}
+
+/* jpegenc and vajpegenc have a "quality" property; avenc_mjpeg has none. */
+static int gst_encoder_has_quality(const char *enc_name)
+{
+    return strcmp(enc_name, "jpegenc") == 0 || strcmp(enc_name, "vajpegenc") == 0;
 }
 
 static int gst_image_decode(const unsigned char *bytes, size_t len, const char *codec,
@@ -691,8 +710,8 @@ static int gst_image_encode(const unsigned char *rgb, uint32_t width, uint32_t h
         "appsrc name=src format=time is-live=false block=true ! "
         "video/x-raw,format=RGB,width=%u,height=%u,framerate=1/1 ! "
         "videoconvert ! %s%s name=enc ! %s appsink name=sink sync=false max-buffers=1 drop=false",
-        width, height, strcmp(enc_name, "vajpegenc") == 0 ? "video/x-raw,format=NV12 ! " : "",
-        enc_name, strcmp(codec, "jpeg2k") == 0 ? "image/jp2 !" : "");
+        width, height, gst_encoder_input_caps(enc_name), enc_name,
+        strcmp(codec, "jpeg2k") == 0 ? "image/jp2 !" : "");
 
     pipe = gst_parse_launch(launch, &err);
     if (!pipe) {
@@ -713,7 +732,7 @@ static int gst_image_encode(const unsigned char *rgb, uint32_t width, uint32_t h
         }
         g_object_set(enc, "num-resolutions", resolutions, NULL);
     }
-    if (enc && (strcmp(enc_name, "jpegenc") == 0 || strcmp(enc_name, "vajpegenc") == 0))
+    if (enc && gst_encoder_has_quality(enc_name))
         g_object_set(enc, "quality", quality, NULL);
 
     caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGB", "width", G_TYPE_INT,
@@ -891,18 +910,23 @@ int nvimgcodec_decode_mem_ex(const void *bytes, size_t len, int flags, NvImgCode
 {
     const unsigned char *p = bytes;
     int st = NVIMGCODEC_STATUS_MISSED_DEPENDENCIES;
+    uint32_t w, h;
 
     if (!bytes || !out || (flags & ~3))
         return NVIMGCODEC_STATUS_INVALID_PARAMETER;
     memset(out, 0, sizeof *out);
-    if (len < 4)
-        return NVIMGCODEC_STATUS_BAD_CODESTREAM;
-    if (p[0] != 0xff || p[1] != 0xd8)
-        return NVIMGCODEC_STATUS_BAD_CODESTREAM;
+    /* nvImageCodec parses the code stream before any decoder runs, and its
+     * JPEG parser reports a corrupt header as BAD_CODESTREAM. Do the same,
+     * so the status does not depend on which backend is selected. */
+    st = nvimgcodec_jpeg_info(p, len, &w, &h);
+    if (st != NVIMGCODEC_STATUS_SUCCESS)
+        return st;
+    st = NVIMGCODEC_STATUS_MISSED_DEPENDENCIES;
 
 #ifdef MAINSTREAM_HAVE_TURBOJPEG
+    int tj_st = NVIMGCODEC_STATUS_MISSED_DEPENDENCIES;
     if (!decoder_is_va()) {
-        st = tj_decode(p, len, flags, out);
+        st = tj_st = tj_decode(p, len, flags, out);
         if (st == NVIMGCODEC_STATUS_SUCCESS)
             return st;
     }
@@ -910,8 +934,13 @@ int nvimgcodec_decode_mem_ex(const void *bytes, size_t len, int flags, NvImgCode
     if (decoder_is_turbojpeg())
         return st;
 #ifdef MAINSTREAM_HAVE_GST_JPEG
-    if (flags)
+    if (flags) {
+#ifdef MAINSTREAM_HAVE_TURBOJPEG
+        if (tj_st == NVIMGCODEC_STATUS_BAD_CODESTREAM)
+            return tj_st;
+#endif
         return NVIMGCODEC_STATUS_CODESTREAM_UNSUPPORTED;
+    }
     st = gst_image_decode(p, len, "jpeg", out);
     if (st == NVIMGCODEC_STATUS_SUCCESS)
         return st;
@@ -919,7 +948,11 @@ int nvimgcodec_decode_mem_ex(const void *bytes, size_t len, int flags, NvImgCode
     if (decoder_is_va())
         return st;
 #ifdef MAINSTREAM_HAVE_TURBOJPEG
-    /* turbojpeg was tried (and GStreamer, when built) and failed. */
+    /* turbojpeg was tried (and GStreamer, when built) and failed. When
+     * libjpeg-turbo rejected the stream, a failed fallback does not make it
+     * an execution failure: the stream is still the cause. */
+    if (tj_st == NVIMGCODEC_STATUS_BAD_CODESTREAM)
+        return tj_st;
     return NVIMGCODEC_STATUS_EXECUTION_FAILED;
 #else
     /* Only GStreamer was tried: its status already tells a missing
@@ -941,9 +974,13 @@ int nvimgcodec_decode_file(const char *path, NvImgCodecImage *out)
 
     if (!path || !out)
         return NVIMGCODEC_STATUS_INVALID_PARAMETER;
-    buf = slurp_file(path, &len);
-    if (!buf)
-        return NVIMGCODEC_STATUS_INVALID_PARAMETER;
+    memset(out, 0, sizeof *out);
+    st = slurp_file(path, &buf, &len);
+    if (st != NVIMGCODEC_STATUS_SUCCESS)
+        return st;
+    /* An empty file holds no code stream. */
+    if (!len)
+        return NVIMGCODEC_STATUS_BAD_CODESTREAM;
     st = nvimgcodec_decode_mem(buf, len, out);
     free(buf);
     return st;

@@ -59,8 +59,13 @@ static int disarm(void)
     return hits;
 }
 
+/* A second function that fails on every call while it is set. */
+static const char *volatile g_fault_fn2;
+
 static int fault(const char *fn)
 {
+    if (g_fault_fn2 && strcmp(g_fault_fn2, fn) == 0)
+        return 1;
     if (!g_fault_fn || strcmp(g_fault_fn, fn) != 0)
         return 0;
     if (++g_fault_calls != g_fault_nth)
@@ -354,6 +359,30 @@ static unsigned char *load(const char *name, size_t *len)
     return buf;
 }
 
+#ifdef MAINSTREAM_HAVE_TURBOJPEG
+/* A copy whose headers are intact and whose entropy-coded data after SOS is
+ * all 0xFF, which libjpeg-turbo rejects ("premature end of data segment"). */
+static unsigned char *scan_corrupted(const unsigned char *jpeg, size_t len)
+{
+    unsigned char *c;
+    size_t i, data = 0;
+    for (i = 2; i + 3 < len; i++) {
+        if (jpeg[i] == 0xff && jpeg[i + 1] == 0xda) {
+            data = i + 2 + (((size_t)jpeg[i + 2] << 8) | jpeg[i + 3]);
+            break;
+        }
+    }
+    if (!data || data + 2 >= len)
+        return NULL;
+    c = malloc(len);
+    if (!c)
+        return NULL;
+    memcpy(c, jpeg, len);
+    memset(c + data, 0xff, len - 2 - data);
+    return c;
+}
+#endif
+
 static int empty(const NvImgCodecImage *img)
 {
     return img->data == NULL && img->width == 0 && img->height == 0 && img->nbytes == 0;
@@ -436,7 +465,8 @@ static void test_file_faults(void)
         arm(fns[i], 1);
         st = nvimgcodec_decode_file(NVIMGCODEC_FIXTURE_DIR "/rgb_32x24.jpg", &img);
         CHECK(disarm() == 1, "file fault fired");
-        CHECK(st != NVIMGCODEC_STATUS_SUCCESS && empty(&img), "unreadable file fails");
+        CHECK(st == NVIMGCODEC_STATUS_INTERNAL_ERROR && empty(&img),
+              "unreadable file is INTERNAL_ERROR");
         CHECK(g_live == live, "unreadable file frees its buffer");
     }
 }
@@ -517,9 +547,16 @@ static void test_jpeg_faults(void)
 #ifdef MAINSTREAM_HAVE_TURBOJPEG
     size_t len = 0;
     unsigned char *jpeg = load("rgb_32x24.jpg", &len);
+    unsigned char *corrupt;
     CHECK(jpeg != NULL, "JPEG fixture");
     if (!jpeg)
         return;
+    corrupt = scan_corrupted(jpeg, len);
+    CHECK(corrupt != NULL, "JPEG with corrupt scan data");
+    if (!corrupt) {
+        free(jpeg);
+        return;
+    }
 
     /* Forced turbojpeg: its failure is final. */
     setenv("NVIMGCODEC_DECODER_BACKEND", "turbojpeg", 1);
@@ -528,14 +565,16 @@ static void test_jpeg_faults(void)
                  NVIMGCODEC_STATUS_EXECUTION_FAILED);
     decode_fault("forced turbojpeg, output allocation fails", jpeg, len, 0, "malloc", 1,
                  NVIMGCODEC_STATUS_EXECUTION_FAILED);
-    decode_fault("forced turbojpeg, decompress fails", jpeg, len, 0, "tjDecompress2", 1,
-                 NVIMGCODEC_STATUS_EXECUTION_FAILED);
+    decode_fault("forced turbojpeg, decompress rejects the stream", jpeg, len, 0, "tjDecompress2",
+                 1, NVIMGCODEC_STATUS_BAD_CODESTREAM);
     encode_fault("forced turbojpeg, init fails", 0, "tjInitCompress", 1,
                  NVIMGCODEC_STATUS_EXECUTION_FAILED);
     encode_fault("forced turbojpeg, compress fails", 0, "tjCompress", 1,
                  NVIMGCODEC_STATUS_EXECUTION_FAILED);
     encode_fault("forced turbojpeg, output copy fails", 0, "malloc", 1,
                  NVIMGCODEC_STATUS_EXECUTION_FAILED);
+    decode_fault("forced turbojpeg, corrupt scan data", corrupt, len, 0, "none", 0,
+                 NVIMGCODEC_STATUS_BAD_CODESTREAM);
     unsetenv("NVIMGCODEC_DECODER_BACKEND");
     unsetenv("NVIMGCODEC_ENCODER_BACKEND");
 
@@ -571,8 +610,38 @@ static void test_jpeg_faults(void)
         nvimgcodec_free(hi);
     }
 
+    /* libjpeg-turbo rejects the stream and the GStreamer fallback fails too:
+     * the stream is still the cause, so the status is BAD_CODESTREAM. */
+    decode_fault("auto, turbojpeg rejects, GStreamer fallback fails", corrupt, len, 0,
+                 "gst_app_sink_try_pull_sample", 1, NVIMGCODEC_STATUS_BAD_CODESTREAM);
+    {
+        NvImgCodecImage img;
+        long live = g_live;
+        memset(&img, 0xa5, sizeof img);
+        arm("tjDecompress2", 1);
+        g_fault_fn2 = "gst_app_sink_try_pull_sample";
+        CHECK(nvimgcodec_decode_mem(jpeg, len, &img) == NVIMGCODEC_STATUS_BAD_CODESTREAM,
+              "auto, turbojpeg decompress rejects, GStreamer fallback fails");
+        g_fault_fn2 = NULL;
+        CHECK(disarm() == 1 && empty(&img) && g_live == live, "both rejections leave nothing");
+    }
+    CHECK(nvimgcodec_decode_mem_ex(corrupt, len, NVIMGCODEC_DECODE_FAST_DCT,
+                                   &(NvImgCodecImage){0}) == NVIMGCODEC_STATUS_BAD_CODESTREAM,
+          "auto, flagged decode of a stream turbojpeg rejects");
+    /* Header: nondefault decode flags require libjpeg-turbo. */
+    {
+        NvImgCodecImage img = {0};
+        arm("tjInitDecompress", 1);
+        CHECK(nvimgcodec_decode_mem_ex(jpeg, len, NVIMGCODEC_DECODE_FAST_DCT, &img) ==
+                  NVIMGCODEC_STATUS_CODESTREAM_UNSUPPORTED,
+              "auto, flagged decode without libjpeg-turbo");
+        CHECK(disarm() == 1 && empty(&img), "flagged decode leaves nothing");
+    }
+
     /* No turbojpeg result and no GStreamer JPEG element either. */
     deny("vajpegdec", "jpegdec", "avdec_mjpeg");
+    decode_fault("auto, turbojpeg rejects, no GStreamer decoder", corrupt, len, 0, "none", 0,
+                 NVIMGCODEC_STATUS_BAD_CODESTREAM);
     decode_fault("auto, no decoder left", jpeg, len, 0, "tjInitDecompress", 1,
                  NVIMGCODEC_STATUS_EXECUTION_FAILED);
     deny("vajpegenc", "jpegenc", "avenc_mjpeg");
@@ -580,7 +649,28 @@ static void test_jpeg_faults(void)
                  NVIMGCODEC_STATUS_EXECUTION_FAILED);
     deny(NULL, NULL, NULL);
 #endif
+    free(corrupt);
     free(jpeg);
+#endif
+}
+
+/* ---- VA JPEG encoder pipeline choices (no VA device needed) ------------- */
+
+/* GStreamer docs: vajpegenc's sink pad takes NV12 only, in system or VA
+ * memory, while jpegenc takes RGB. jpegenc and vajpegenc both have a
+ * "quality" property; avenc_mjpeg has none. */
+static void test_va_encoder_choices(void)
+{
+#ifdef MAINSTREAM_HAVE_GST_JPEG
+    CHECK(strcmp(gst_encoder_input_caps("vajpegenc"), "video/x-raw,format=NV12 ! ") == 0,
+          "vajpegenc gets NV12 input caps");
+    CHECK(strcmp(gst_encoder_input_caps("jpegenc"), "") == 0, "jpegenc takes RGB as is");
+    CHECK(strcmp(gst_encoder_input_caps("avenc_mjpeg"), "") == 0, "avenc_mjpeg needs no caps");
+    CHECK(strcmp(gst_encoder_input_caps("pngenc"), "") == 0, "pngenc needs no caps");
+    CHECK(gst_encoder_has_quality("vajpegenc"), "vajpegenc takes quality");
+    CHECK(gst_encoder_has_quality("jpegenc"), "jpegenc takes quality");
+    CHECK(!gst_encoder_has_quality("avenc_mjpeg"), "avenc_mjpeg has no quality property");
+    CHECK(!gst_encoder_has_quality("openjpegenc"), "openjpegenc gets no JPEG quality");
 #endif
 }
 
@@ -678,6 +768,7 @@ int main(void)
     test_tiff_faults();
     test_jpeg_faults();
     test_gst_faults();
+    test_va_encoder_choices();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
