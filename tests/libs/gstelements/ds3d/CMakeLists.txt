@@ -26,6 +26,17 @@ set_target_properties(test_ds3d_datamap PROPERTIES CXX_STANDARD 17)
 add_test(NAME nvds3d_datamap COMMAND test_ds3d_datamap)
 set_tests_properties(nvds3d_datamap PROPERTIES TIMEOUT 120)
 
+add_executable(test_ds3d_scale test_ds3d_scale.cpp)
+target_link_libraries(test_ds3d_scale PRIVATE gstelements_ds3d)
+target_include_directories(test_ds3d_scale SYSTEM BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
+target_compile_options(test_ds3d_scale PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_ds3d_scale PRIVATE NDEBUG)
+target_link_options(test_ds3d_scale PRIVATE -Wl,--wrap=gst_buffer_map
+                    -Wl,--wrap=gst_buffer_new_allocate)
+set_target_properties(test_ds3d_scale PROPERTIES CXX_STANDARD 17)
+add_test(NAME nvds3d_scale COMMAND test_ds3d_scale)
+set_tests_properties(nvds3d_scale PROPERTIES TIMEOUT 60)
+
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(DS3D_TEST_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 add_executable(test_nvds3d_plugin test_nvds3d_plugin.c)

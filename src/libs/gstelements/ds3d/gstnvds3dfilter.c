@@ -4,7 +4,8 @@
  * nvds3dfilter / nvds3dbridge — YAML-configured XYZ point-cloud
  * transform. Frozen includes/ds3d is read-only; this does not compile
  * NVIDIA CUDA lidar fusion or cuda_utils.h. v1 is identity/passthrough
- * plus scale. Bridge is a thin alias. The mixer is a separate element.
+ * plus scale; a DS3D buffer's datamap point frames are scaled, not its
+ * NvDs3DBuffer body. Bridge is a thin alias. The mixer is a separate element.
  * mainstream change: an onnx_file runs PointPillars on a DS3D datamap
  * instead of treating the buffer as raw XYZ.
  */
@@ -13,7 +14,6 @@
 #endif
 
 #include "ds3d_cfg.h"
-#include "ds3d_hip.h"
 #include "ds3d_pc.h"
 #include "gstnvds3dfilter.h"
 #include "gstnvds3dmixer.h"
@@ -127,10 +127,6 @@ static gboolean gst_nvds3dfilter_get_unit_size(GstBaseTransform *base, GstCaps *
 static GstFlowReturn gst_nvds3dfilter_transform_ip(GstBaseTransform *base, GstBuffer *buf)
 {
     GstNvDs3dFilter *self = GST_NVDS3DFILTER(base);
-    GstMapInfo map;
-    size_t n;
-    float *xyz;
-    gboolean hip_ok = FALSE;
 
     /* mainstream change */
     if (self->cfg.onnx_file[0]) {
@@ -138,17 +134,8 @@ static GstFlowReturn gst_nvds3dfilter_transform_ip(GstBaseTransform *base, GstBu
             return GST_FLOW_ERROR;
         return GST_FLOW_OK;
     }
-    if (!gst_buffer_map(buf, &map, GST_MAP_READWRITE))
+    if (!gst_nvds3d_scale_buffer(&self->cfg, buf))
         return GST_FLOW_ERROR;
-    n = gst_nvds3d_pc_npoints(map.size);
-    xyz = (float *)map.data;
-    if (n && self->cfg.xform == GST_NVDS3D_XFORM_SCALE) {
-        if (self->cfg.mem == GST_NVDS3D_MEM_HIP && gst_nvds3d_hip_available())
-            hip_ok = gst_nvds3d_hip_scale(xyz, n, self->cfg.scale, self->cfg.gpu_id);
-        if (!hip_ok)
-            gst_nvds3d_pc_scale(xyz, n, self->cfg.scale);
-    }
-    gst_buffer_unmap(buf, &map);
     return GST_FLOW_OK;
 }
 

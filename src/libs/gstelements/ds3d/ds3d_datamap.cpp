@@ -8,7 +8,10 @@
 
 #include <ds3d/common/hpp/dataloader.hpp>
 #include <ds3d/common/hpp/datamap.hpp>
+#include <ds3d/common/common.h>
 #include <ds3d/gst/nvds3d_meta.h>
+
+#include "ds3d_buf.h"
 
 #include <mutex>
 #include <string>
@@ -99,6 +102,14 @@ public:
     {
         std::lock_guard<std::mutex> lock(mu_);
         return static_cast<int32_t>(entries_.size());
+    }
+
+    // Calls fn(key, type, ref) for every entry, under the map lock.
+    template <typename Fn> void forEach(Fn fn) const
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (const auto &item : entries_)
+            fn(item.first.c_str(), item.second.type, item.second.ref);
     }
 
     void printDebug_i() const override
@@ -256,9 +267,78 @@ void on_need_data(GstAppSrc *src, guint, gpointer user)
     }
 }
 
+// Hands a CPU fp32 PointXYZ / LidarXYZI frame to fn. Frames in device
+// memory or of another type are left alone. ref is a stored abiFrame entry.
+void visit_points(const ds3d::abiRefAny *ref, GstNvDs3dPointsFn fn, gpointer user)
+{
+    const auto *frame = static_cast<const ds3d::abiFrame *>(ref->data());
+    guint stride = 0;
+    if (frame->frameType() == ds3d::FrameType::kPointXYZ)
+        stride = 3;
+    else if (frame->frameType() == ds3d::FrameType::kLidarXYZI)
+        stride = 4;
+    if (!stride || frame->dataType() != ds3d::DataType::kFp32 || !frame->base())
+        return;
+    if (frame->memType() != ds3d::MemType::kCpu && frame->memType() != ds3d::MemType::kCpuPinned)
+        return;
+    size_t npoints = frame->bytes() / (stride * sizeof(float));
+    if (npoints)
+        fn(static_cast<float *>(frame->base()), npoints, stride, user);
+}
+
 }  // namespace
 
 extern "C" {
+
+gboolean gst_nvds3d_buf_is_ds3d(GstBuffer *buf)
+{
+    return NvDs3D_IsDs3DBuf(buf) ? TRUE : FALSE;
+}
+
+gboolean gst_nvds3d_buf_foreach_points(GstBuffer *buf, GstNvDs3dPointsFn fn, gpointer user)
+{
+    const ds3d::abiRefDataMap *ref = nullptr;
+    if (!fn || !ds3d::isGood(NvDs3D_Find1stDataMap(buf, ref)) || !ref || !ref->data())
+        return FALSE;
+    const ds3d::TIdType frame_id = ds3d::abiFrame::__typeid();
+    if (const auto *hash = dynamic_cast<const DataHashMap *>(ref->data())) {
+        hash->forEach([&](const char *, ds3d::TIdType tid, const ds3d::abiRefAny *data) {
+            if (tid == frame_id)
+                visit_points(data, fn, user);
+        });
+        return TRUE;
+    }
+    // A datamap of another implementation cannot be listed: use the DS3D
+    // point-cloud keys from ds3d/common/common.h.
+    for (const char *key : {ds3d::kPointXYZ, ds3d::kLidarXYZI}) {
+        const ds3d::abiRefAny *data = nullptr;
+        if (ds3d::isGood(ref->data()->getBuf_i(key, frame_id, data)))
+            visit_points(data, fn, user);
+    }
+    return TRUE;
+}
+
+GstBuffer *gst_nvds3d_buf_merge(GstBuffer *const *bufs, guint n)
+{
+    if (!bufs || n == 0)
+        return nullptr;
+    ds3d::abiRefDataMap *merged = NvDs3d_CreateDataHashMap();
+    for (guint i = 0; i < n; ++i) {
+        const ds3d::abiRefDataMap *ref = nullptr;
+        if (!ds3d::isGood(NvDs3D_Find1stDataMap(bufs[i], ref)) || !ref || !ref->data() ||
+            !ds3d::isGood(merged->data()->copy_i(const_cast<ds3d::abiDataMap *>(ref->data()),
+                                                 ds3d::DataMapPolicy{}, nullptr))) {
+            merged->destroy();
+            return nullptr;
+        }
+    }
+    GstBuffer *out = nullptr;
+    if (!ds3d::isGood(NvDs3D_CreateGstBuf(out, merged, true))) {
+        merged->destroy();
+        return nullptr;
+    }
+    return out;
+}
 
 ds3d::abiRefDataMap *NvDs3d_CreateDataHashMap()
 {

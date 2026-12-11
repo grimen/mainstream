@@ -6,12 +6,20 @@
 #include <gst/gst.h>
 #include <stddef.h>
 
+#include "ds3d_cfg.h"
+
 G_BEGIN_DECLS
 
 #define GST_NVDS3D_XYZ_STRIDE ((gsize)(3u * sizeof(float)))
 
 size_t gst_nvds3d_pc_npoints(gsize bytes);
-void gst_nvds3d_pc_scale(float *xyz, size_t npoints, float scale);
+/* Scales x, y, z of points laid out stride floats apart (stride >= 3). */
+void gst_nvds3d_pc_scale_strided(float *points, size_t npoints, guint stride, float scale);
+
+/* Applies cfg's scale transform to buf: the point frames of its datamap
+ * for a DS3D buffer, else the packed XYZ floats of its body. FALSE when the
+ * buffer cannot be mapped or its DS3D datamap cannot be found. */
+gboolean gst_nvds3d_scale_buffer(const GstNvDs3dCfg *cfg, GstBuffer *buf);
 
 G_END_DECLS
 

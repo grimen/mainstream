@@ -3,7 +3,8 @@
 /*
  * nvds3dmixer — N request sinks (sink_%u) into one src, caps ds3d/datamap.
  * force_sync waits for one buffer on every requested sink, then concatenates
- * XYZ floats in sink-index order. Otherwise each sink pushes on arrival.
+ * XYZ floats in sink-index order; DS3D buffers are mixed into one datamap
+ * holding every input's keys instead. Otherwise each sink pushes on arrival.
  * timeout_ms is stored with the YAML config and does not start a clock.
  * custom_lib_path is not loaded.
  */
@@ -12,7 +13,7 @@
 #endif
 
 #include "ds3d_cfg.h"
-#include "ds3d_hip.h"
+#include "ds3d_buf.h"
 #include "ds3d_pc.h"
 #include "gstnvds3dmixer.h"
 
@@ -99,28 +100,6 @@ static void apply_yaml(GstNvDs3dMixer *self)
     g_mutex_unlock(&self->lock);
 }
 
-static void scale_xyz(const GstNvDs3dCfg *cfg, float *xyz, size_t npoints)
-{
-    gboolean hip_ok = FALSE;
-    if (!cfg || !xyz || npoints == 0 || cfg->xform != GST_NVDS3D_XFORM_SCALE)
-        return;
-    if (cfg->mem == GST_NVDS3D_MEM_HIP && gst_nvds3d_hip_available())
-        hip_ok = gst_nvds3d_hip_scale(xyz, npoints, cfg->scale, cfg->gpu_id);
-    if (!hip_ok)
-        gst_nvds3d_pc_scale(xyz, npoints, cfg->scale);
-}
-
-static void scale_buffer(const GstNvDs3dCfg *cfg, GstBuffer *buf)
-{
-    GstMapInfo map;
-    if (!cfg || !buf || cfg->xform != GST_NVDS3D_XFORM_SCALE)
-        return;
-    if (!gst_buffer_map(buf, &map, GST_MAP_READWRITE))
-        return;
-    scale_xyz(cfg, (float *)map.data, gst_nvds3d_pc_npoints(map.size));
-    gst_buffer_unmap(buf, &map);
-}
-
 static gint sink_cmp(gconstpointer a, gconstpointer b)
 {
     const MixerSink *sa = a;
@@ -148,7 +127,7 @@ static gboolean all_ready(GstNvDs3dMixer *self)
 /* Pops one buffer from each sink. Caller holds self->lock. */
 static GstBuffer *mix_locked(GstNvDs3dMixer *self)
 {
-    guint n, i;
+    guint n, i, n_ds3d = 0;
     GList *ordered, *l;
     MixerSink **sinks;
     GstBuffer **bufs;
@@ -176,6 +155,24 @@ static GstBuffer *mix_locked(GstNvDs3dMixer *self)
         if (!bufs[i])
             goto fail;
         total += gst_buffer_get_size(bufs[i]);
+        if (gst_nvds3d_buf_is_ds3d(bufs[i]))
+            n_ds3d++;
+    }
+
+    /* NvDs3DBuffer bodies are headers: concatenating them would copy datamap
+     * pointers whose references go away with the inputs. */
+    if (n_ds3d == n) {
+        out = gst_nvds3d_buf_merge(bufs, n);
+        if (!out)
+            goto fail;
+        pts = GST_BUFFER_PTS(bufs[0]);
+        dur = GST_BUFFER_DURATION(bufs[0]);
+        goto done;
+    }
+    if (n_ds3d) {
+        GST_ELEMENT_ERROR(self, STREAM, FORMAT, ("cannot mix DS3D datamap and XYZ buffers"),
+                          ("%u of %u inputs are DS3D buffers", n_ds3d, n));
+        goto fail;
     }
 
     out = gst_buffer_new_allocate(NULL, total, NULL);
@@ -204,6 +201,7 @@ static GstBuffer *mix_locked(GstNvDs3dMixer *self)
         gst_buffer_unmap(out, &wmap);
         mapped = FALSE;
     }
+done:
     GST_BUFFER_PTS(out) = pts;
     GST_BUFFER_DURATION(out) = dur;
     for (i = 0; i < n; i++)
@@ -244,7 +242,7 @@ static GstFlowReturn gst_nvds3dmixer_chain(GstPad *pad, GstObject *parent, GstBu
     if (!cfg.force_sync) {
         g_mutex_unlock(&self->lock);
         buf = gst_buffer_make_writable(buf);
-        scale_buffer(&cfg, buf);
+        gst_nvds3d_scale_buffer(&cfg, buf);
         return gst_pad_push(self->srcpad, buf);
     }
     g_queue_push_tail(sink->queued, buf);
@@ -256,7 +254,7 @@ static GstFlowReturn gst_nvds3dmixer_chain(GstPad *pad, GstObject *parent, GstBu
         return GST_FLOW_OK;
     if (!out)
         return GST_FLOW_ERROR;
-    scale_buffer(&cfg, out);
+    gst_nvds3d_scale_buffer(&cfg, out);
     return gst_pad_push(self->srcpad, out);
 }
 
