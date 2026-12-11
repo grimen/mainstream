@@ -22,9 +22,23 @@
  * (G9). Peer-to-peer ver_* TXT records are not added.
  * IS-09: GET /x-nmos/system/v1.0/global supplies ptp.domain_number and
  * is04.heartbeat_interval (default heartbeat 5s, clamped to 1..60).
+ * Every usable Registration API advertisement is kept (up to 8) as a failover
+ * candidate ordered by priority (IS-04 "Behaviour: Registration"): a 5xx, timeout
+ * or refused connection moves to the next one (heartbeat first); when all have
+ * failed, retries back off exponentially with jitter. A 409 unregisters at the
+ * version named by its Location, then registers again. Removed resources are
+ * DELETEd, and on destroy_nmos_node_server everything registered is DELETEd,
+ * children first, the Node last.
  * Deprecated IS-04 PUT /receivers/{id}/target fetches manifest_href over HTTP
  * and activates that SDP. Receiver caps include one BCP-004-01 constraint set
  * taken from the SDP.
+ *
+ * Capacity (includes/nvdsnmos.h is frozen and does not state it): at most 8
+ * host_addresses, 8 log_categories and 8 asset_tags functions, and 32 senders
+ * and 32 receivers. create_nmos_node_server returns false for a configuration
+ * over a limit; add_nmos_{sender,receiver}_to_node_server return false once 32
+ * are present. An SDP must be shorter than 4096 bytes and its x-nvds-id shorter
+ * than 80.
  *
  * Callbacks run without the internal lock held (they may call back into this
  * library) and, for Connection API requests, on the server thread; a callback
@@ -81,8 +95,31 @@
 #define NMOS_DEFAULT_PORT 3212
 #define NMOS_DEFAULT_RTP_PORT 5004
 #define NMOS_POLL_MS 200
+#define NMOS_MAX_REGS 8 /* discovered Registration APIs kept as failover candidates */
+/* What one registry can hold for this node: node, device, 3 per sender, 1 per receiver. */
+#define NMOS_MAX_REG_ITEMS (2 + 3 * NMOS_MAX_SENDERS + NMOS_MAX_RECEIVERS)
+#define NMOS_REG_BASE "/x-nmos/registration/v1.3"
 
 enum { RES_SENDER = 1, RES_RECEIVER = 2 };
+/* Registration API resource types, parents first (Registration API RAML resourceType). */
+enum { RT_NODE, RT_DEVICE, RT_SOURCE, RT_FLOW, RT_SENDER, RT_RECEIVER };
+static const char *const k_reg_types[] = {"nodes", "devices", "sources",
+                                          "flows", "senders", "receivers"};
+
+/* A discovered Registration API. */
+struct RegPeer {
+    char host[64];
+    unsigned port;
+    int pri;
+    unsigned rnd; /* orders equal priorities randomly (IS-04 Discovery: Registered Operation) */
+    int bad;      /* failed since the last full round of candidates */
+};
+
+/* A resource the current registry accepted. */
+struct RegItem {
+    int rt;
+    char id[40];
+};
 enum { ACT_NONE = 0, ACT_IMMEDIATE, ACT_ABSOLUTE, ACT_RELATIVE };
 
 struct Buf {
@@ -173,6 +210,18 @@ struct NmosImpl {
     int reg_pri;
     char reg_host[64];
     unsigned reg_port;
+    struct RegPeer regs[NMOS_MAX_REGS];
+    int nregs;
+    int reg_cur;
+    int probe;     /* first contact after a failover is a heartbeat */
+    int backoff_n; /* consecutive rounds in which every registry failed */
+    long backoff_ms;
+    struct timespec backoff_at;
+    unsigned rnd;
+    /* What the registry accepted. Before a round every entry is still on the node (the
+     * removed ones were DELETEd), and a round adds at most what the node holds. */
+    struct RegItem done[2 * NMOS_MAX_REG_ITEMS];
+    int ndone;
     int have_sys;
     int sys_pri;
     char sys_host[64];
@@ -1447,6 +1496,12 @@ static int sdp_rewrite(const struct NmosResource *r, const struct NmosConn *c, c
             const char *slash = memchr(p, '/', len);
             addr = leg_conn_addr(r, L);
             if (usable_addr(addr)) {
+                /* RFC 4566 5.7: IP4 multicast is <addr>/<ttl>[/<n>], IP6 multicast
+                 * <addr>[/<n>] (no TTL), so the suffix only carries over within one
+                 * address type. */
+                token(p + 2, len - 2, 1, tok, sizeof tok);
+                if (strcmp(tok, ip_type(addr)) != 0)
+                    slash = NULL;
                 copy_n(suffix, sizeof suffix, slash ? slash : "",
                        slash ? len - (size_t)(slash - p) : 0);
                 bprintf(&b, "c=IN %s %s%s%s", ip_type(addr), addr, is_multicast(addr) ? suffix : "",
@@ -2836,7 +2891,8 @@ static int parse_http_url(const char *url, char *host, size_t host_n, unsigned *
     return 1;
 }
 
-/* Full raw response in resp. Returns the HTTP status, or -1. */
+/* Full raw response in resp. Returns the HTTP status, -2 when this host cannot make a
+ * socket, or -1 for any other failure (name, connection, answer). */
 static int http_call(const char *host, unsigned port, const char *method, const char *path,
                      const char *req_body, char *resp, size_t resp_cap)
 {
@@ -2855,7 +2911,7 @@ static int http_call(const char *host, unsigned port, const char *method, const 
     fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
     if (fd < 0) {
         freeaddrinfo(res);
-        return -1;
+        return -2;
     }
     tv.tv_sec = 2;
     tv.tv_usec = 0;
@@ -2891,6 +2947,7 @@ static int http_call(const char *host, unsigned port, const char *method, const 
     return st;
 }
 
+/* 0, -2 when this host could not make the request (http_call), else -1. */
 static int http_get_url(const char *url, char *body, size_t cap)
 {
     char host[128], path[512], raw[8192];
@@ -2901,6 +2958,8 @@ static int http_get_url(const char *url, char *body, size_t cap)
     if (!parse_http_url(url, host, sizeof host, &port, path))
         return -1;
     st = http_call(host, port, "GET", path, NULL, raw, sizeof raw);
+    if (st == -2)
+        return -2;
     if (st < 200 || st >= 300)
         return -1;
     b = strstr(raw, "\r\n\r\n");
@@ -2918,13 +2977,16 @@ static int http_get_url(const char *url, char *body, size_t cap)
  * nodeapi-receiver-target.json): the body is a sender (subscribe: fetch its
  * manifest_href, then the same activation path as nmos_connection_rtp_activate)
  * or {} (unsubscribe). 202 echoes the body; 400 malformed; 404 unknown receiver.
+ * The RAML lists 202, 400, 404, 409 and 501 only, so a manifest_href that cannot
+ * be fetched or does not return SDP is a 400 (the request cannot be acted on); a
+ * failure of this host (no socket) is a 500 (APIs: generic 5xx handling).
  */
 static void handle_put_target(struct NmosImpl *im, int fd, const char *uuid, const char *body,
                               size_t body_len)
 {
     char sender[40], href[512], sdp[NMOS_SDP_SZ], nvds_id[80];
     struct JDoc *doc = malloc(sizeof *doc);
-    int root, subscribe, idn, hrefn, ok = 1;
+    int root, subscribe, idn, hrefn, ok = 1, fetched;
     struct NmosResource *r;
     nmos_connection_rtp_activation_callback cb;
 
@@ -2953,7 +3015,7 @@ static void handle_put_target(struct NmosImpl *im, int fd, const char *uuid, con
         }
         /* A shortened manifest_href would name another resource. */
         if (strlen(doc->n[hrefn].s) >= sizeof href) {
-            http_error(fd, 502, "manifest_href too long to fetch", 0);
+            http_error(fd, 400, "manifest_href too long to fetch", 0);
             goto done;
         }
         copy_str(sender, sizeof sender, doc->n[idn].s);
@@ -2969,8 +3031,13 @@ static void handle_put_target(struct NmosImpl *im, int fd, const char *uuid, con
         http_error(fd, 404, "receiver not found", 0);
         goto done;
     }
-    if (subscribe && (http_get_url(href, sdp, sizeof sdp) != 0 || !strstr(sdp, "v=0"))) {
-        http_error(fd, 502, "manifest_href fetch failed", 0);
+    fetched = subscribe ? http_get_url(href, sdp, sizeof sdp) : 0;
+    if (fetched == -2) {
+        http_error(fd, 500, "no socket to fetch manifest_href", 0);
+        goto done;
+    }
+    if (subscribe && (fetched != 0 || !strstr(sdp, "v=0"))) {
+        http_error(fd, 400, "manifest_href cannot be fetched or is not SDP", 0);
         goto done;
     }
 
@@ -3210,8 +3277,41 @@ static int csv_has(const char *list, const char *tok)
     return 0;
 }
 
+static void reg_use(struct NmosImpl *im, int i)
+{
+    im->reg_cur = i;
+    copy_str(im->reg_host, sizeof im->reg_host, im->regs[i].host);
+    im->reg_port = im->regs[i].port;
+    im->reg_pri = im->regs[i].pri;
+    im->have_reg = 1;
+}
+
+/* Lower pri first; equal priorities in the random order drawn at discovery. */
+static int reg_before(const struct RegPeer *a, const struct RegPeer *b)
+{
+    return a->pri != b->pri ? a->pri < b->pri : a->rnd < b->rnd;
+}
+
+/* The best candidate that has not failed; 0 if every one has. */
+static int reg_select(struct NmosImpl *im)
+{
+    int i, best = -1;
+
+    for (i = 0; i < im->nregs; i++)
+        if (!im->regs[i].bad && (best < 0 || reg_before(&im->regs[i], &im->regs[best])))
+            best = i;
+    if (best < 0)
+        return 0;
+    reg_use(im, best);
+    return 1;
+}
+
+/* Registration API candidates (IS-04 "Discovery: Registered Operation"): every usable
+ * advertisement is kept for failover; a higher-priority one is used at once. */
 static void consider_peer(struct NmosImpl *im, int system, int pri, const char *host, unsigned port)
 {
+    int i;
+
     if (!host || !host[0] || port == 0 || port > 65535)
         return;
     if (system) {
@@ -3224,14 +3324,28 @@ static void consider_peer(struct NmosImpl *im, int system, int pri, const char *
         im->sys_done = 0;
         return;
     }
+    for (i = 0; i < im->nregs; i++) {
+        if (im->regs[i].port == port && strcmp(im->regs[i].host, host) == 0) {
+            im->regs[i].pri = pri < im->regs[i].pri ? pri : im->regs[i].pri;
+            return;
+        }
+    }
+    if (i == NMOS_MAX_REGS)
+        return;
+    copy_str(im->regs[i].host, sizeof im->regs[i].host, host);
+    im->regs[i].port = port;
+    im->regs[i].pri = pri;
+    im->regs[i].rnd = (unsigned)rand_r(&im->rnd);
+    im->regs[i].bad = 0;
+    im->nregs++;
     if (im->have_reg && pri >= im->reg_pri)
         return;
-    copy_str(im->reg_host, sizeof im->reg_host, host);
-    im->reg_port = port;
-    im->reg_pri = pri;
-    im->have_reg = 1;
+    reg_use(im, i);
     im->posted_gen = -1;
     im->have_hb = 0;
+    im->ndone = 0;
+    im->probe = 0;
+    im->backoff_ms = 0;
 }
 
 #ifdef NVDSNMOS_HAVE_AVAHI
@@ -3447,6 +3561,8 @@ static int dns_find(const char *svc, char *host, size_t host_n, unsigned *port)
 
 struct RegPost {
     const char *type;
+    int rt;
+    char id[40];
     char *json;
 };
 
@@ -3468,7 +3584,8 @@ static char *dup_buf(struct Buf *b)
     return s;
 }
 
-static int reg_push(struct RegPost **arr, int *n, int *cap, const char *type, char *json)
+static int reg_push(struct RegPost **arr, int *n, int *cap, const char *type, int rt,
+                    const char *id, char *json)
 {
     if (!json)
         return 0;
@@ -3483,6 +3600,8 @@ static int reg_push(struct RegPost **arr, int *n, int *cap, const char *type, ch
         *cap = nc;
     }
     (*arr)[*n].type = type;
+    (*arr)[*n].rt = rt;
+    copy_str((*arr)[*n].id, sizeof(*arr)[*n].id, id);
     (*arr)[*n].json = json;
     (*n)++;
     return 1;
@@ -3512,12 +3631,12 @@ static int build_posts(struct NmosImpl *im, struct RegPost **out, int *out_n, in
     *gen_out = im->gen;
     b = (struct Buf){scratch, NMOS_JSON_BUFSZ, 0, 0};
     json_self(&b, im);
-    if (!reg_push(&arr, &n, &cap, "node", dup_buf(&b)))
+    if (!reg_push(&arr, &n, &cap, "node", RT_NODE, im->node_id, dup_buf(&b)))
         goto fail;
     b.i = 0;
     b.overflow = 0;
     json_device(&b, im);
-    if (!reg_push(&arr, &n, &cap, "device", dup_buf(&b)))
+    if (!reg_push(&arr, &n, &cap, "device", RT_DEVICE, im->device_id, dup_buf(&b)))
         goto fail;
     for (i = 0; i < NMOS_MAX_SENDERS; i++) {
         if (!im->senders[i].used)
@@ -3525,17 +3644,17 @@ static int build_posts(struct NmosImpl *im, struct RegPost **out, int *out_n, in
         b.i = 0;
         b.overflow = 0;
         json_source(&b, im, &im->senders[i]);
-        if (!reg_push(&arr, &n, &cap, "source", dup_buf(&b)))
+        if (!reg_push(&arr, &n, &cap, "source", RT_SOURCE, im->senders[i].source_uuid, dup_buf(&b)))
             goto fail;
         b.i = 0;
         b.overflow = 0;
         json_flow(&b, im, &im->senders[i]);
-        if (!reg_push(&arr, &n, &cap, "flow", dup_buf(&b)))
+        if (!reg_push(&arr, &n, &cap, "flow", RT_FLOW, im->senders[i].flow_uuid, dup_buf(&b)))
             goto fail;
         b.i = 0;
         b.overflow = 0;
         json_sender(&b, im, &im->senders[i]);
-        if (!reg_push(&arr, &n, &cap, "sender", dup_buf(&b)))
+        if (!reg_push(&arr, &n, &cap, "sender", RT_SENDER, im->senders[i].uuid, dup_buf(&b)))
             goto fail;
     }
     for (i = 0; i < NMOS_MAX_RECEIVERS; i++) {
@@ -3544,7 +3663,7 @@ static int build_posts(struct NmosImpl *im, struct RegPost **out, int *out_n, in
         b.i = 0;
         b.overflow = 0;
         json_receiver(&b, im, &im->receivers[i]);
-        if (!reg_push(&arr, &n, &cap, "receiver", dup_buf(&b)))
+        if (!reg_push(&arr, &n, &cap, "receiver", RT_RECEIVER, im->receivers[i].uuid, dup_buf(&b)))
             goto fail;
     }
     pthread_mutex_unlock(&im->mu);
@@ -3560,20 +3679,20 @@ fail:
     return 0;
 }
 
-static int post_one(const char *host, unsigned port, const char *type, const char *json)
+static int post_one(const char *host, unsigned port, const char *type, const char *json, char *raw,
+                    size_t raw_n)
 {
     char *body;
-    char raw[512];
     int st;
     size_t n = strlen(json) + strlen(type) + 24;
 
     body = malloc(n);
     if (!body)
-        return 0;
+        return -1;
     snprintf(body, n, "{\"type\":\"%s\",\"data\":%s}", type, json);
-    st = http_call(host, port, "POST", "/x-nmos/registration/v1.3/resource", body, raw, sizeof raw);
+    st = http_call(host, port, "POST", NMOS_REG_BASE "/resource", body, raw, raw_n);
     free(body);
-    return (st >= 200 && st < 300) || st == 409;
+    return st;
 }
 
 static void fetch_system(struct NmosImpl *im)
@@ -3599,63 +3718,255 @@ static void fetch_system(struct NmosImpl *im)
              im->heartbeat_sec);
 }
 
-static int send_heartbeat(struct NmosImpl *im)
+/* IS-04 "Behaviour: Registration", 5xx: no answer, a timeout or a 5xx means the
+ * Registration API is unavailable. */
+static int reg_down(int st)
 {
-    char path[128], id[40], raw[256];
-
-    pthread_mutex_lock(&im->mu);
-    copy_str(id, sizeof id, im->node_id);
-    pthread_mutex_unlock(&im->mu);
-    snprintf(path, sizeof path, "/x-nmos/registration/v1.3/health/nodes/%s", id);
-    return http_call(im->reg_host, im->reg_port, "POST", path, "{}", raw, sizeof raw);
+    return st < 0 || st >= 500;
 }
 
+/*
+ * The current registry failed: use the next by priority, heartbeating first if the node
+ * was registered (the registry may be one of a cluster). When every discovered registry
+ * has failed, start over after an exponential back-off (1, 2, 4 ... 32 s) with jitter
+ * (half to all of it), so that nodes do not retry in step.
+ */
+static void reg_fail(struct NmosImpl *im)
+{
+    long base;
+    int i;
+
+    im->regs[im->reg_cur].bad = 1;
+    nmos_log(im, NVDSNMOS_LOG_WARNING, "NMOS registry %s:%u unavailable", im->reg_host,
+             im->reg_port);
+    if (!reg_select(im)) {
+        base = 1000L << (im->backoff_n < 5 ? im->backoff_n : 5);
+        im->backoff_n++;
+        im->backoff_ms = base / 2 + (long)(rand_r(&im->rnd) % (unsigned)(base / 2 + 1));
+        clock_gettime(CLOCK_MONOTONIC, &im->backoff_at);
+        for (i = 0; i < im->nregs; i++)
+            im->regs[i].bad = 0;
+        reg_select(im);
+    }
+    im->probe = im->posted_gen != -1;
+    im->have_hb = 0;
+}
+
+/* The version in a 409's Location (Registration API RAML): the one the node is
+ * registered at, e.g. "v1.2" in /x-nmos/registration/v1.2/health/nodes/{id}. */
+static int conflict_version(const char *raw, char ver[16])
+{
+    const char *end = strstr(raw, "\r\n\r\n"), *p, *v, *e;
+
+    for (p = raw; (p = strstr(p, "\r\n")) != NULL && p != end; p += 2)
+        if (strncasecmp(p + 2, "Location:", 9) == 0)
+            break;
+    v = p && p != end ? strstr(p, "/x-nmos/registration/") : NULL;
+    e = v ? strchr(v + 21, '/') : NULL;
+    if (!e || e - v < 22 || e - v > 36 || memchr(v, '\r', (size_t)(e - v)))
+        return 0;
+    copy_n(ver, 16, v + 21, (size_t)(e - v - 21));
+    return 1;
+}
+
+/*
+ * IS-04 "Node Encounters HTTP 409 On Registration Or Heartbeat": the node is registered
+ * here at another API version and MUST fully unregister at that version before it
+ * registers again. Deleting the Node removes its children (Referential Integrity). With
+ * no usable Location the version is unknown: treat the registry as unusable.
+ */
+static void reg_conflict(struct NmosImpl *im, const char *raw)
+{
+    char ver[16], path[160], resp[1024];
+
+    if (!conflict_version(raw, ver)) {
+        reg_fail(im);
+        return;
+    }
+    snprintf(path, sizeof path, "/x-nmos/registration/%s/resource/nodes/%s", ver, im->node_id);
+    if (reg_down(http_call(im->reg_host, im->reg_port, "DELETE", path, NULL, resp, sizeof resp))) {
+        reg_fail(im);
+        return;
+    }
+    im->posted_gen = -1;
+    im->have_hb = 0;
+    im->ndone = 0;
+}
+
+static int send_heartbeat(struct NmosImpl *im, char *raw, size_t raw_n)
+{
+    char path[128];
+
+    snprintf(path, sizeof path, NMOS_REG_BASE "/health/nodes/%s", im->node_id);
+    return http_call(im->reg_host, im->reg_port, "POST", path, "{}", raw, raw_n);
+}
+
+static void reg_heartbeat(struct NmosImpl *im)
+{
+    char raw[1024];
+    int st = send_heartbeat(im, raw, sizeof raw);
+
+    if (reg_down(st))
+        reg_fail(im);
+    else if (st == 409)
+        reg_conflict(im, raw);
+    else if (st == 404) {
+        /* Not known to the registry: register each resource again, in order. */
+        im->posted_gen = -1;
+        im->have_hb = 0;
+        im->ndone = 0;
+    }
+    else if (st >= 200 && st < 300) {
+        clock_gettime(CLOCK_MONOTONIC, &im->last_hb);
+        im->have_hb = 1;
+        im->backoff_n = 0;
+    }
+}
+
+static void reg_mark(struct NmosImpl *im, int rt, const char *id)
+{
+    int i;
+
+    for (i = 0; i < im->ndone; i++)
+        if (im->done[i].rt == rt && strcmp(im->done[i].id, id) == 0)
+            return;
+    im->done[im->ndone].rt = rt;
+    copy_str(im->done[im->ndone].id, sizeof im->done[0].id, id);
+    im->ndone++;
+}
+
+/* Caller holds im->mu. rt is a source, flow, sender or receiver (the node and its device
+ * are never removed). */
+static int reg_present(struct NmosImpl *im, int rt, const char *id)
+{
+    int i, maxn;
+    struct NmosResource *arr = res_array(im, rt == RT_RECEIVER ? RES_RECEIVER : RES_SENDER, &maxn);
+
+    for (i = 0; i < maxn; i++)
+        if (arr[i].used && (strcmp(arr[i].uuid, id) == 0 || strcmp(arr[i].source_uuid, id) == 0 ||
+                            strcmp(arr[i].flow_uuid, id) == 0))
+            return 1;
+    return 0;
+}
+
+/* IS-04 "Registration Updates": resources removed from the node are DELETEd, children
+ * first. 0 when the registry failed or conflicted (already handled). */
+static int reg_delete_removed(struct NmosImpl *im)
+{
+    static const int order[] = {RT_RECEIVER, RT_SENDER, RT_FLOW, RT_SOURCE};
+    char path[160], raw[1024];
+    int k, i, st, gone;
+
+    for (k = 0; k < 4; k++) {
+        for (i = 0; i < im->ndone; i++) {
+            if (im->done[i].rt != order[k])
+                continue;
+            pthread_mutex_lock(&im->mu);
+            gone = !reg_present(im, order[k], im->done[i].id);
+            pthread_mutex_unlock(&im->mu);
+            if (!gone)
+                continue;
+            snprintf(path, sizeof path, NMOS_REG_BASE "/resource/%s/%s", k_reg_types[order[k]],
+                     im->done[i].id);
+            st = http_call(im->reg_host, im->reg_port, "DELETE", path, NULL, raw, sizeof raw);
+            if (reg_down(st)) {
+                reg_fail(im);
+                return 0;
+            }
+            if (st == 409) {
+                reg_conflict(im, raw);
+                return 0;
+            }
+            /* 204, or 404: it is not registered any more. */
+            im->done[i--] = im->done[--im->ndone];
+        }
+    }
+    return 1;
+}
+
+/*
+ * One registration round, parents first. A 5xx or no answer fails the registry, a 409
+ * unregisters at the registered version; both end the round. Any other refusal (400 ...)
+ * MUST NOT be repeated unchanged (IS-04 "Node Encounters HTTP 400"): it is logged and the
+ * round completes, so the resource is sent again only once something changes.
+ */
 static void register_all(struct NmosImpl *im)
 {
     struct RegPost *posts = NULL;
-    int n = 0, gen = 0, i, ok = 1;
-    char host[64];
-    unsigned port;
+    int n = 0, gen = 0, i, st;
+    char raw[1024];
 
-    copy_str(host, sizeof host, im->reg_host);
-    port = im->reg_port;
     if (!build_posts(im, &posts, &n, &gen))
         return;
     for (i = 0; i < n; i++) {
-        if (!post_one(host, port, posts[i].type, posts[i].json))
-            ok = 0;
+        st = post_one(im->reg_host, im->reg_port, posts[i].type, posts[i].json, raw, sizeof raw);
+        if (reg_down(st)) {
+            reg_fail(im);
+            break;
+        }
+        if (st == 409) {
+            reg_conflict(im, raw);
+            break;
+        }
+        if (st >= 300) {
+            nmos_log(im, NVDSNMOS_LOG_ERROR, "NMOS registry refused %s %s (HTTP %d)", posts[i].type,
+                     posts[i].id, st);
+            continue;
+        }
+        reg_mark(im, posts[i].rt, posts[i].id);
+    }
+    if (i == n) {
+        im->posted_gen = gen;
+        im->have_hb = 0;
+        im->backoff_n = 0;
     }
     reg_free(posts, n);
-    if (!ok)
-        return;
-    im->posted_gen = gen;
-    im->have_hb = 0;
 }
 
 static void reg_maintain(struct NmosImpl *im)
 {
-    int gen, posted, hb_sec;
+    int gen, hb_sec;
 
     if (im->have_sys && !im->sys_done)
         fetch_system(im);
+    if (!im->have_reg || since_ms(&im->backoff_at) < im->backoff_ms)
+        return;
+    if (im->probe) {
+        im->probe = 0;
+        reg_heartbeat(im);
+        return;
+    }
     pthread_mutex_lock(&im->mu);
     gen = im->gen;
     pthread_mutex_unlock(&im->mu);
-    posted = im->posted_gen;
-    if (im->have_reg && (im->sys_done || since_ms(&im->started_mono) >= 1500) && posted != gen)
+    if (im->posted_gen != gen && !reg_delete_removed(im))
+        return;
+    if ((im->sys_done || since_ms(&im->started_mono) >= 1500) && im->posted_gen != gen)
         register_all(im);
-    if (!im->have_reg || im->posted_gen != gen)
+    if (im->posted_gen != gen)
         return;
     hb_sec = im->heartbeat_sec > 0 ? im->heartbeat_sec : 5;
-    if (!im->have_hb || since_ms(&im->last_hb) >= hb_sec * 1000L) {
-        int st = send_heartbeat(im);
-        if (st == 404 || st == 409) {
-            im->posted_gen = -1;
-            im->have_hb = 0;
-        }
-        else if (st >= 200 && st < 300) {
-            clock_gettime(CLOCK_MONOTONIC, &im->last_hb);
-            im->have_hb = 1;
+    if (!im->have_hb || since_ms(&im->last_hb) >= hb_sec * 1000L)
+        reg_heartbeat(im);
+}
+
+/* IS-04 "Controlled Unregistration": DELETE what the registry holds, children before
+ * parents, the Node last. A registry that does not answer ends it (garbage collection
+ * removes the rest), so shutdown is never held up for long. */
+static void reg_unregister(struct NmosImpl *im)
+{
+    char path[160], raw[1024];
+    int t, i;
+
+    for (t = RT_RECEIVER; t >= RT_NODE; t--) {
+        for (i = 0; i < im->ndone; i++) {
+            if (im->done[i].rt != t)
+                continue;
+            snprintf(path, sizeof path, NMOS_REG_BASE "/resource/%s/%s", k_reg_types[t],
+                     im->done[i].id);
+            if (reg_down(
+                    http_call(im->reg_host, im->reg_port, "DELETE", path, NULL, raw, sizeof raw)))
+                return;
         }
     }
 }
@@ -3685,6 +3996,7 @@ static void *reg_thread(void *arg)
 
     clock_gettime(CLOCK_MONOTONIC, &im->started_mono);
     last_dns = im->started_mono;
+    im->rnd = (unsigned)im->started_mono.tv_nsec ^ (unsigned)getpid();
     copy_str(im->adv_name, sizeof im->adv_name, im->host_name[0] ? im->host_name : "nmos-node");
     for (i = 0; im->adv_name[i]; i++)
         if (im->adv_name[i] == '.')
@@ -3730,6 +4042,7 @@ static void *reg_thread(void *arg)
         reg_maintain(im);
     }
 #endif
+    reg_unregister(im);
     return NULL;
 }
 

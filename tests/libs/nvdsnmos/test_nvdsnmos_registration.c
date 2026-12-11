@@ -17,9 +17,20 @@
  *     is04.heartbeat_interval.
  *   AMWA IS-05 v1.1 "Interoperability - IS-04": activations update the IS-04
  *     receiver subscription (so the registered resource changes).
+ *   AMWA IS-04 v1.3 "Behaviour: Registration", "Registration Updates": a
+ *     removed resource is DELETEd from /resource/{type}/{id};
+ *     "Controlled Unregistration": on shutdown every registered resource is
+ *     DELETEd, children before their parents, the Node last;
+ *     "Node Encounters HTTP 409 On Registration Or Heartbeat": the Node MUST
+ *     fully unregister using its registered API version (the 409 Location
+ *     header, Registration API RAML) before it re-registers;
+ *     "Node Encounters HTTP 500 (or other 5xx) ...": when every discoverable
+ *     Registration API answers 5xx, retries follow an exponential backoff.
  *   AMWA IS-04 v1.3 Node API RAML + nodeapi-receiver-target.json: PUT
  *     /receivers/{id}/target takes a sender (subscribe) or {} (unsubscribe),
  *     202 on success, 400 for a malformed body, 404 for an unknown receiver.
+ *     The RAML lists 202, 400, 404, 409 and 501 only: a manifest_href that
+ *     cannot be fetched, or is not SDP, makes the request unusable (400).
  *   includes/nvdsnmos.h: nmos_connection_rtp_activation_callback.
  *
  * The unicast DNS server is in-process: this executable provides res_search
@@ -477,19 +488,32 @@ static int g_log_n;
 static int g_fail_device_posts; /* answer this many device POSTs with 500 */
 static int g_hb_404;            /* answer this many heartbeats with 404 */
 static int g_sys_down;          /* System API answers 503 */
+static int g_all_5xx;           /* every Registration API request answers 503 */
+static int g_hb_409;            /* answer this many heartbeats with 409 (registered at v1.2) */
+static int g_hb_409_noloc;      /* ... with 409 and no Location header */
+static int g_node_post_409;     /* answer this many node POSTs with 409 (registered at v1.2) */
+static int g_rx_post_400;       /* answer this many receiver POSTs with 400 */
+static int g_del_503;           /* answer this many DELETEs with 503 */
+static int g_del_409;           /* answer this many DELETEs with 409 (registered at v1.2) */
 static const char *g_sys_body;  /* System API /global body, NULL: the default */
 static int g_listen = -1;
 static pthread_t g_srv_th;
 
-static void reply(int fd, int code, const char *ctype, const char *body)
+static void reply_loc(int fd, int code, const char *ctype, const char *body, const char *loc)
 {
-    char hdr[256];
+    char hdr[512];
     int n = snprintf(hdr, sizeof hdr,
-                     "HTTP/1.1 %d X\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
+                     "HTTP/1.1 %d X\r\nContent-Type: %s\r\nContent-Length: %zu\r\n%s%s%s"
                      "Connection: close\r\n\r\n",
-                     code, ctype, strlen(body));
+                     code, ctype, strlen(body), loc ? "Location: " : "", loc ? loc : "",
+                     loc ? "\r\n" : "");
     send(fd, hdr, (size_t)n, MSG_NOSIGNAL);
     send(fd, body, strlen(body), MSG_NOSIGNAL);
+}
+
+static void reply(int fd, int code, const char *ctype, const char *body)
+{
+    reply_loc(fd, code, ctype, body, NULL);
 }
 
 static struct Entry *log_add(const char *kind)
@@ -507,7 +531,7 @@ static struct Entry *log_add(const char *kind)
 static void handle(int fd)
 {
     static char req[262144], c[131072];
-    char method[16] = "", path[512] = "";
+    char method[16] = "", path[512] = "", loc[256] = "";
     size_t have = 0;
     long clen = 0;
     char *hdr_end = NULL, *cl;
@@ -546,23 +570,79 @@ static void handle(int fd)
             }
             if (!json_valid(hdr_end + 4) || !data)
                 code = 400;
+            else if (g_all_5xx)
+                code = 503;
             else if (!strcmp(e->type, "device") && g_fail_device_posts > 0) {
                 g_fail_device_posts--;
                 code = 500;
+            }
+            else if (!strcmp(e->type, "receiver") && g_rx_post_400 > 0) {
+                g_rx_post_400--;
+                code = 400;
+            }
+            else if (!strcmp(e->type, "node") && g_node_post_409 > 0) {
+                g_node_post_409--;
+                code = 409;
+                snprintf(loc, sizeof loc, "/x-nmos/registration/v1.2/resource/nodes/%s", e->id);
             }
             e->code = code;
             g_log_n++;
         }
         pthread_mutex_unlock(&g_mu);
-        reply(fd, code, "application/json", code < 300 ? "{}" : "{\"code\":500}");
+        reply_loc(fd, code, "application/json", code < 300 ? "{}" : "{\"code\":500}",
+                  loc[0] ? loc : NULL);
+        return;
+    }
+    if (!strcmp(method, "DELETE") && !strncmp(path, "/x-nmos/registration/", 21)) {
+        /* /x-nmos/registration/{version}/resource/{type}/{id} */
+        int code = 204;
+        const char *res = strstr(path, "/resource/");
+        if (g_all_5xx)
+            code = 503;
+        else if (g_del_503 > 0) {
+            g_del_503--;
+            code = 503;
+        }
+        else if (g_del_409 > 0) {
+            g_del_409--;
+            code = 409;
+            snprintf(loc, sizeof loc, "/x-nmos/registration/v1.2%s", res ? res : "");
+        }
+        e = log_add("del");
+        if (e) {
+            snprintf(e->body, sizeof e->body, "%s", path);
+            if (res) {
+                const char *slash = strchr(res + 10, '/');
+                snprintf(e->type, sizeof e->type, "%.*s", slash ? (int)(slash - res - 10) : 0,
+                         res + 10);
+                snprintf(e->id, sizeof e->id, "%s", slash ? slash + 1 : "");
+            }
+            e->code = code;
+            g_log_n++;
+        }
+        pthread_mutex_unlock(&g_mu);
+        reply_loc(fd, code, "application/json", code == 204 ? "" : "{\"code\":503}",
+                  loc[0] ? loc : NULL);
         return;
     }
     if (!strcmp(method, "POST") && !strncmp(path, REG "/health/nodes/", strlen(REG) + 14)) {
         int code = 200;
         e = log_add("hb");
-        if (g_hb_404 > 0) {
+        if (g_all_5xx)
+            code = 503;
+        else if (g_hb_404 > 0) {
             g_hb_404--;
             code = 404;
+        }
+        else if (g_hb_409 > 0) {
+            g_hb_409--;
+            code = 409;
+            snprintf(loc, sizeof loc, "/x-nmos/registration/v1.2/health/nodes/%s",
+                     path + strlen(REG) + 14);
+        }
+        else if (g_hb_409_noloc > 0) {
+            g_hb_409_noloc--;
+            code = 409;
         }
         if (e) {
             snprintf(e->id, sizeof e->id, "%.39s", path + strlen(REG) + 14);
@@ -570,8 +650,9 @@ static void handle(int fd)
             g_log_n++;
         }
         pthread_mutex_unlock(&g_mu);
-        reply(fd, code, "application/json",
-              code == 200 ? "{\"health\":\"1\"}" : "{\"code\":404,\"error\":\"x\"}");
+        reply_loc(fd, code, "application/json",
+                  code == 200 ? "{\"health\":\"1\"}" : "{\"code\":404,\"error\":\"x\"}",
+                  loc[0] ? loc : NULL);
         return;
     }
     if (!strcmp(method, "GET") && !strcmp(path, "/x-nmos/system/v1.0/global")) {
@@ -994,6 +1075,230 @@ static void test_heartbeat_404_reregisters(void)
     CHECK(wait_entry(4000, rx, "hb", NULL, g_node_id, NULL) > rx, "heartbeats resume");
 }
 
+/* Index of the last accepted POST of `type` whose body has `needle`. */
+static int last_post(const char *type, const char *needle)
+{
+    int i, n = log_count(), hit = -1;
+
+    for (i = 0; i < n; i++)
+        if (!strcmp(g_log[i].kind, "post") && !strcmp(g_log[i].type, type) && g_log[i].code < 300 &&
+            (!needle || strstr(g_log[i].body, needle)))
+            hit = i;
+    return hit;
+}
+
+/* "Registration Updates": removed resources are DELETEd from the registry. */
+static void test_remove_deletes(void)
+{
+    char rx7[40] = "", sid[40] = "", fid[40] = "", srcid[40] = "";
+    int i, from, ds, df, dsrc;
+
+    i = last_post("receiver", "\"label\":\"source-7\"");
+    if (i >= 0)
+        snprintf(rx7, sizeof rx7, "%s", g_log[i].id);
+    i = last_post("sender", "\"label\":\"sink-1\"");
+    if (i >= 0) {
+        snprintf(sid, sizeof sid, "%s", g_log[i].id);
+        json_str(g_log[i].body, "flow_id", fid, sizeof fid);
+    }
+    i = fid[0] ? last_post("flow", fid) : -1;
+    if (i >= 0)
+        json_str(g_log[i].body, "source_id", srcid, sizeof srcid);
+    CHECK(rx7[0] && sid[0] && fid[0] && srcid[0], "ids of the receiver and sender to remove");
+
+    /* The registry holds the node at another version: 409 to the DELETE. */
+    pthread_mutex_lock(&g_mu);
+    g_del_409 = 1;
+    pthread_mutex_unlock(&g_mu);
+    from = log_count();
+    CHECK(remove_nmos_receiver_from_node_server(&g_server, "source-7"), "remove receiver");
+    i = wait_entry(4000, from, "del", "receivers", rx7, "/x-nmos/registration/v1.3/");
+    CHECK(i >= 0, "removed receiver → DELETE /resource/receivers/{id}");
+    CHECK(i >= 0 && g_log[i].code == 409, "registry answers that DELETE with 409");
+    ds = i >= 0 ? wait_entry(4000, i, "del", "nodes", g_node_id, "/registration/v1.2/") : -1;
+    CHECK(ds > i, "409 DELETE → the node is unregistered at the registered version");
+    df = ds >= 0 ? wait_entry(4000, ds, "post", "node", g_node_id, NULL) : -1;
+    CHECK(df > ds, "... and registered again");
+    CHECK(df >= 0 && wait_entry(4000, df, "hb", NULL, g_node_id, NULL) > df &&
+              find_entry(df, "post", "receiver", rx7, NULL) < 0,
+          "the removed receiver is not registered again");
+
+    from = log_count();
+    CHECK(remove_nmos_sender_from_node_server(&g_server, "sink-1"), "remove sender");
+    ds = wait_entry(4000, from, "del", "senders", sid, NULL);
+    df = wait_entry(4000, from, "del", "flows", fid, NULL);
+    dsrc = wait_entry(4000, from, "del", "sources", srcid, NULL);
+    CHECK(ds >= 0 && df >= 0 && dsrc >= 0, "removed sender → its sender, flow and source DELETEd");
+    CHECK(ds < df && df < dsrc, "children are DELETEd before their parents");
+    CHECK(find_entry(from, "del", "devices", NULL, NULL) < 0 &&
+              find_entry(from, "del", "nodes", NULL, NULL) < 0 &&
+              find_entry(from, "del", "receivers", NULL, NULL) < 0,
+          "resources still on the node are not DELETEd");
+}
+
+/* "Node Encounters HTTP 409 On Registration Or Heartbeat": unregister at the registered
+ * version (Location), then register again at v1.3, parents first. */
+static void test_conflict_409(void)
+{
+    char want[160];
+    int from, hb, del, node, dev, rx;
+
+    snprintf(want, sizeof want, "/x-nmos/registration/v1.2/resource/nodes/%s", g_node_id);
+    pthread_mutex_lock(&g_mu);
+    g_hb_409 = 1;
+    pthread_mutex_unlock(&g_mu);
+    from = log_count();
+    hb = wait_entry(4000, from, "hb", NULL, NULL, NULL);
+    CHECK(hb >= 0 && g_log[hb].code == 409, "registry answers a heartbeat with 409");
+    if (hb < 0)
+        return;
+    del = wait_entry(4000, hb, "del", "nodes", g_node_id, NULL);
+    CHECK(del > hb && !strcmp(g_log[del].body, want),
+          "409 heartbeat → DELETE of the node at the registered version (v1.2)");
+    node = wait_entry(4000, hb, "post", "node", g_node_id, NULL);
+    dev = wait_entry(4000, hb, "post", "device", NULL, NULL);
+    rx = wait_entry(4000, hb, "post", "receiver", g_rx_uuid, NULL);
+    CHECK(del >= 0 && node > del && dev > node && rx > dev,
+          "... then the node re-registers each resource in order");
+    CHECK(wait_entry(4000, rx, "hb", NULL, g_node_id, NULL) > rx, "heartbeats resume after 409");
+
+    /* A 409 to a registration POST is handled the same way. */
+    pthread_mutex_lock(&g_mu);
+    g_node_post_409 = 1;
+    pthread_mutex_unlock(&g_mu);
+    from = log_count();
+    nmos_connection_rtp_activate(&g_server, "source-0", NULL); /* a change: register again */
+    node = wait_entry(4000, from, "post", "node", NULL, NULL);
+    CHECK(node >= 0 && g_log[node].code == 409, "registry answers a node POST with 409");
+    del = node >= 0 ? wait_entry(4000, node, "del", "nodes", g_node_id, NULL) : -1;
+    CHECK(del > node && !strcmp(g_log[del].body, want),
+          "409 POST → DELETE of the node at the registered version");
+    CHECK(del >= 0 && wait_entry(4000, del, "post", "node", g_node_id, NULL) > del &&
+              wait_entry(4000, del, "hb", NULL, g_node_id, NULL) > del,
+          "... then it registers again and heartbeats");
+
+    /* Without a Location the registered version is unknown: no DELETE at a guessed
+     * version, and the node keeps going (here the only registry, after a back-off). */
+    pthread_mutex_lock(&g_mu);
+    g_hb_409_noloc = 1;
+    pthread_mutex_unlock(&g_mu);
+    from = log_count();
+    hb = wait_entry(4000, from, "hb", NULL, NULL, NULL);
+    CHECK(hb >= 0 && g_log[hb].code == 409, "409 without Location");
+    CHECK(hb >= 0 && wait_entry(6000, hb + 1, "hb", NULL, g_node_id, NULL) > hb,
+          "heartbeats resume after a 409 without Location");
+    CHECK(find_entry(from, "del", NULL, NULL, NULL) < 0, "no DELETE at a guessed version");
+
+    /* The unregistration itself fails (503): the registry is unavailable, so the node
+     * backs off before it contacts it again. */
+    pthread_mutex_lock(&g_mu);
+    g_hb_409 = 1;
+    g_del_503 = 1;
+    pthread_mutex_unlock(&g_mu);
+    from = log_count();
+    del = wait_entry(4000, from, "del", "nodes", g_node_id, NULL);
+    CHECK(del >= 0 && g_log[del].code == 503, "DELETE at the registered version answered 503");
+    {
+        long t = now_ms();
+        hb = del >= 0 ? wait_entry(6000, del + 1, "hb", NULL, g_node_id, NULL) : -1;
+        CHECK(hb > del && now_ms() - t >= 300, "unavailable registry → contacted again later");
+    }
+}
+
+/* IS-04 "Node Encounters HTTP 400": the refused request is not repeated unchanged. */
+static void test_refused_400(void)
+{
+    int from, rx, hb;
+
+    pthread_mutex_lock(&g_mu);
+    g_rx_post_400 = 1;
+    pthread_mutex_unlock(&g_mu);
+    from = log_count();
+    nmos_connection_rtp_activate(&g_server, "source-0", NULL); /* a change: register again */
+    rx = wait_entry(4000, from, "post", "receiver", g_rx_uuid, NULL);
+    CHECK(rx >= 0 && g_log[rx].code == 400, "registry refuses the receiver with 400");
+    hb = rx >= 0 ? wait_entry(4000, rx, "hb", NULL, g_node_id, NULL) : -1;
+    CHECK(hb > rx, "heartbeats go on");
+    usleep(1500 * 1000);
+    CHECK(rx >= 0 && find_entry(rx + 1, "post", "receiver", g_rx_uuid, NULL) < 0,
+          "the refused receiver is not sent again until it changes");
+}
+
+/* "Node Encounters HTTP 500 (or other 5xx)": with every registry answering 5xx the
+ * retries back off exponentially instead of repeating every poll. */
+static void test_5xx_backoff(void)
+{
+    NvDsNmosReceiverConfig extra = {0};
+    char rx7[40] = "";
+    long t0, at[8];
+    int from, i, n = 0;
+
+    /* A receiver removed while the registry is down is DELETEd once it is back. */
+    from = log_count();
+    extra.sdp = k_rx_extra;
+    CHECK(add_nmos_receiver_to_node_server(&g_server, &extra), "add receiver again");
+    i = wait_entry(4000, from, "post", "receiver", NULL, "\"label\":\"source-7\"");
+    if (i >= 0)
+        snprintf(rx7, sizeof rx7, "%s", g_log[i].id);
+    CHECK(i >= 0 && wait_entry(4000, i, "hb", NULL, g_node_id, NULL) > i, "registered");
+
+    pthread_mutex_lock(&g_mu);
+    g_all_5xx = 1;
+    pthread_mutex_unlock(&g_mu);
+    CHECK(remove_nmos_receiver_from_node_server(&g_server, "source-7"), "remove while down");
+    from = log_count();
+    t0 = now_ms();
+    while (now_ms() - t0 < 5000) {
+        int c = log_count();
+        for (i = from; i < c && n < 8; i++)
+            if (strcmp(g_log[i].kind, "sys") != 0 && strcmp(g_log[i].kind, "manifest") != 0)
+                at[n++] = now_ms() - t0;
+        from = c;
+        usleep(10 * 1000);
+    }
+    pthread_mutex_lock(&g_mu);
+    g_all_5xx = 0;
+    pthread_mutex_unlock(&g_mu);
+    CHECK(n >= 2 && n <= 5, "5xx from every registry → a handful of attempts in 5 s, not 25");
+    if (n >= 3)
+        CHECK(at[2] - at[1] >= at[1] - at[0] - 100, "the wait between attempts grows");
+    CHECK(wait_entry(12000, log_count(), "hb", NULL, g_node_id, NULL) >= 0,
+          "heartbeats resume once the registry recovers");
+    for (t0 = now_ms(), i = -1; i < 0 && now_ms() - t0 < 4000; usleep(20 * 1000)) {
+        i = find_entry(0, "del", "receivers", rx7, NULL);
+        while (i >= 0 && g_log[i].code != 204)
+            i = find_entry(i + 1, "del", "receivers", rx7, NULL);
+    }
+    CHECK(rx7[0] && i >= 0, "the receiver removed during the outage is DELETEd afterwards");
+}
+
+/* "Controlled Unregistration": on shutdown every resource is DELETEd, children first,
+ * the Node last. */
+static void check_unregistered(int from)
+{
+    int i, n = log_count(), node = -1, dev = -1, last_child = -1, ndel = 0;
+
+    for (i = from; i < n; i++) {
+        if (strcmp(g_log[i].kind, "del") != 0)
+            continue;
+        ndel++;
+        if (!strcmp(g_log[i].type, "nodes"))
+            node = i;
+        else if (!strcmp(g_log[i].type, "devices"))
+            dev = i;
+        else
+            last_child = i;
+    }
+    CHECK(node >= 0 && dev >= 0 && last_child >= 0, "shutdown DELETEs node, device and children");
+    CHECK(last_child < dev && dev < node, "children before the device, the node last");
+    CHECK(find_entry(from, "del", "receivers", g_rx_uuid, NULL) >= 0 &&
+              find_entry(from, "del", "senders", NULL, NULL) >= 0 &&
+              find_entry(from, "del", "flows", NULL, NULL) >= 0 &&
+              find_entry(from, "del", "sources", NULL, NULL) >= 0,
+          "every resource type is DELETEd");
+    CHECK(node < 0 || !strcmp(g_log[node].id, g_node_id), "the node DELETE names the node");
+}
+
 static void put_target(const char *body)
 {
     char path[256];
@@ -1089,8 +1394,8 @@ static void test_put_target(void)
             snprintf(body, sizeof body, "{\"id\":\"%s\",\"manifest_href\":\"%s\"}", k_sender_uuid,
                      href);
             put_target(body);
-            snprintf(msg, sizeof msg, "unusable manifest_href %s → error", href);
-            CHECK(status_of() >= 400, msg);
+            snprintf(msg, sizeof msg, "unusable manifest_href %s → 400", href);
+            CHECK(status_of() == 400, msg);
         }
         /* A port nothing listens on. */
         {
@@ -1100,7 +1405,7 @@ static void test_put_target(void)
             snprintf(body, sizeof body, "{\"id\":\"%s\",\"manifest_href\":\"%s\"}", k_sender_uuid,
                      href);
             put_target(body);
-            CHECK(status_of() >= 400, "manifest_href that refuses the connection → error");
+            CHECK(status_of() == 400, "manifest_href that refuses the connection → 400");
         }
         /* A 1 KiB manifest_href: the node fetches exactly that URL or reports an
          * error; it never fetches a shortened URL (here one that also serves SDP). */
@@ -1123,13 +1428,13 @@ static void test_put_target(void)
                 CHECK(m >= 0 && (size_t)g_log[m].code == path_len,
                       "1 KiB manifest_href accepted → that exact URL was fetched");
             else
-                CHECK(got >= 400 && (m < 0 || (size_t)g_log[m].code == path_len),
+                CHECK(got == 400 && (m < 0 || (size_t)g_log[m].code == path_len),
                       "1 KiB manifest_href refused → no other URL fetched");
             reset_act();
         }
         snprintf(body, sizeof body, "{\"id\":\"%s\"}", k_sender_uuid);
         put_target(body);
-        CHECK(status_of() >= 400, "subscribe without manifest_href → error");
+        CHECK(status_of() == 400, "subscribe without manifest_href → 400");
         CHECK(g_act_n == 0, "no activation without a usable manifest");
     }
 
@@ -1228,8 +1533,15 @@ int main(void)
         test_update_on_change();
         test_heartbeat_404_reregisters();
         test_put_target();
+        test_remove_deletes();
+        test_conflict_409();
+        test_refused_400();
+        test_5xx_backoff();
     }
+    from = log_count();
     CHECK(destroy_nmos_node_server(&g_server), "destroy");
+    if (g_node_id[0] && g_rx_uuid[0])
+        check_unregistered(from);
 
     /* Pre-v1.3 registries advertise _nmos-registration._tcp; the v1.3 name only
      * has an instance that does not resolve. The System API is down (IS-09 is
@@ -1242,7 +1554,21 @@ int main(void)
     hb = wait_entry(12000, from, "hb", NULL, NULL, NULL);
     CHECK(hb >= 0, "registry advertised as _nmos-registration._tcp is used");
     CHECK(g_q_registration > 0, "legacy service name browsed");
+    /* A registry that is down at shutdown gets one attempt, not one per resource. */
+    pthread_mutex_lock(&g_mu);
+    g_all_5xx = 1;
+    pthread_mutex_unlock(&g_mu);
+    from = log_count();
     CHECK(destroy_nmos_node_server(&legacy), "destroy second node");
+    pthread_mutex_lock(&g_mu);
+    g_all_5xx = 0;
+    pthread_mutex_unlock(&g_mu);
+    {
+        int i, dels = 0, n = log_count();
+        for (i = from; i < n; i++)
+            dels += !strcmp(g_log[i].kind, "del");
+        CHECK(dels == 1, "registry down at shutdown → unregistration stops after one DELETE");
+    }
     g_sys_down = 0;
     test_system_heartbeat_floor_and_dns_skips();
     test_system_heartbeat_ceiling_and_missing_fields();

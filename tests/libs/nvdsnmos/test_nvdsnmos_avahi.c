@@ -15,6 +15,11 @@
  *     speaks ("v1.3"), and that does not require authorization (api_auth);
  *     among usable registries it prefers the highest priority, i.e. the
  *     lowest "pri" value.
+ *   AMWA IS-04 v1.3 "Discovery: Registered Operation": if the chosen
+ *     Registration API does not respond correctly, another one SHOULD be
+ *     selected from the discovered list (by priority); "Behaviour:
+ *     Registration", 5xx: the first interaction with the new Registration
+ *     API SHOULD be a heartbeat, and a 200 means no re-registration.
  *   AMWA IS-05 v1.1: the Connection API is advertised as _nmos-connection._tcp
  *     with api_ver v1.1.
  *   AMWA IS-09 v1.0: the System API is _nmos-system._tcp, api_ver v1.0.
@@ -76,7 +81,18 @@ struct Registry {
     unsigned port;
     pthread_t th;
     int posts, node_posts, hbs, sys_gets;
+    int fail;      /* answer Registration API requests with 500 */
+    char seq[256]; /* 'P' resource POST, 'H' heartbeat, 'D' DELETE, in arrival order */
 };
+
+static void seq_add(struct Registry *r, char c)
+{
+    size_t n = strlen(r->seq);
+    if (n + 1 < sizeof r->seq) {
+        r->seq[n] = c;
+        r->seq[n + 1] = 0;
+    }
+}
 
 static struct Registry g_a, g_b, g_trap;
 
@@ -117,7 +133,20 @@ static void serve_one(struct Registry *r, int fd)
         return;
     }
     pthread_mutex_lock(&g_mu);
+    if (r->fail && !strncmp(path, REG, strlen(REG))) {
+        seq_add(r, method[0] == 'D' ? 'D' : strstr(path, "/health/") ? 'H' : 'P');
+        pthread_mutex_unlock(&g_mu);
+        reply(fd, 500, "{\"code\":500}");
+        return;
+    }
+    if (!strcmp(method, "DELETE") && !strncmp(path, REG "/resource/", strlen(REG) + 10)) {
+        seq_add(r, 'D');
+        pthread_mutex_unlock(&g_mu);
+        reply(fd, 204, "");
+        return;
+    }
     if (!strcmp(method, "POST") && !strcmp(path, REG "/resource")) {
+        seq_add(r, 'P');
         r->posts++;
         if (strstr(hdr_end + 4, "\"type\":\"node\""))
             r->node_posts++;
@@ -126,6 +155,7 @@ static void serve_one(struct Registry *r, int fd)
         return;
     }
     if (!strcmp(method, "POST") && !strncmp(path, REG "/health/nodes/", strlen(REG) + 14)) {
+        seq_add(r, 'H');
         r->hbs++;
         pthread_mutex_unlock(&g_mu);
         reply(fd, 200, "{\"health\":\"1\"}");
@@ -719,8 +749,10 @@ static void test_publish(void)
 
 static void test_registry_selection(void)
 {
-    static struct Answer answers[16];
-    int warnings, n = 0;
+    static struct Answer answers[32];
+    static struct Registry spare[9]; /* never listening: only their ports are advertised */
+    static char spare_names[9][16];
+    int warnings, n = 0, i;
 
     /* Unusable advertisements point at the trap registry. */
     answers[n++] = (struct Answer){"reg-https",
@@ -773,6 +805,16 @@ static void test_registry_selection(void)
                                    {"api_ver=v1.3", "pri=30", NULL, NULL}};
     answers[n++] = (struct Answer){
         "reg-bare", AVAHI_RESOLVER_FOUND, AVAHI_PROTO_INET, &g_trap, {"pri", NULL, NULL, NULL}};
+    /* More usable registries than a node keeps as candidates, all of low priority. */
+    for (i = 0; i < 9; i++) {
+        spare[i].port = (unsigned)(9 + i);
+        snprintf(spare_names[i], sizeof spare_names[i], "reg-spare%d", i);
+        answers[n++] = (struct Answer){spare_names[i],
+                                       AVAHI_RESOLVER_FOUND,
+                                       AVAHI_PROTO_INET,
+                                       &spare[i],
+                                       {"api_ver=v1.3", "pri=90", NULL, NULL}};
+    }
     /* System APIs: v2.0 only is unusable; pri 5 beats pri 50. */
     answers[n++] = (struct Answer){"sys-v2",
                                    AVAHI_RESOLVER_FOUND,
@@ -817,6 +859,8 @@ static void test_registry_selection(void)
     push(A_BROWSE, AVAHI_BROWSER_NEW, "_nmos-register._tcp", "reg-a");
     push(A_BROWSE, AVAHI_BROWSER_NEW, "_nmos-register._tcp", "reg-c");
     push(A_BROWSE, AVAHI_BROWSER_NEW, "_nmos-registration._tcp", "reg-bare");
+    for (i = 0; i < 9; i++)
+        push(A_BROWSE, AVAHI_BROWSER_NEW, "_nmos-register._tcp", spare_names[i]);
     CHECK(wait_actions_done(5000), "more advertisements delivered");
     CHECK(wait_count(&g_a.node_posts, 1, 8000), "a higher-priority registry (pri 10) → node moves");
     CHECK(wait_count(&g_a.hbs, 2, 8000), "heartbeats go to the pri 10 registry");
@@ -824,6 +868,49 @@ static void test_registry_selection(void)
               count_of(&g_trap.sys_gets) == 0,
           "unusable, lower-priority and failed advertisements are never contacted");
     CHECK(count_of(&g_resolver_frees) == count_of(&g_resolver_news), "every resolver is freed");
+}
+
+static int seq_len(struct Registry *r)
+{
+    int n;
+    pthread_mutex_lock(&g_mu);
+    n = (int)strlen(r->seq);
+    pthread_mutex_unlock(&g_mu);
+    return n;
+}
+
+static char seq_at(struct Registry *r, int i)
+{
+    char c;
+    pthread_mutex_lock(&g_mu);
+    c = i < (int)strlen(r->seq) ? r->seq[i] : 0;
+    pthread_mutex_unlock(&g_mu);
+    return c;
+}
+
+/* The registry in use (A, pri 10) fails: the node moves to the next by priority (B, pri
+ * 20), heartbeating first; B answers 200, so nothing is registered again there. */
+static void test_failover(void)
+{
+    int b_from = seq_len(&g_b), b_posts = count_of(&g_b.posts), trap_before;
+    long end;
+
+    pthread_mutex_lock(&g_mu);
+    g_a.fail = 1;
+    trap_before = g_trap.hbs + g_trap.posts;
+    pthread_mutex_unlock(&g_mu);
+    end = now_ms() + 8000;
+    while (seq_len(&g_b) == b_from && now_ms() < end)
+        usleep(20 * 1000);
+    CHECK(seq_at(&g_b, b_from) == 'H',
+          "after a 5xx the next registry by priority (pri 20) is contacted, heartbeat first");
+    CHECK(wait_count(&g_b.hbs, count_of(&g_b.hbs) + 2, 6000), "heartbeats continue on it");
+    CHECK(count_of(&g_b.posts) == b_posts, "heartbeat 200 → no re-registration");
+    CHECK(count_of(&g_trap.hbs) + count_of(&g_trap.posts) == trap_before,
+          "the lower-priority registries are not contacted");
+    pthread_mutex_lock(&g_mu);
+    g_a.fail = 0;
+    pthread_mutex_unlock(&g_mu);
 }
 
 static void test_destroy_releases_client(void)
@@ -869,6 +956,7 @@ int main(void)
     }
     test_publish();
     test_registry_selection();
+    test_failover();
     test_destroy_releases_client();
     test_without_mdns();
     registry_stop(&g_a);

@@ -849,6 +849,11 @@ static void test_is05_sdp_inheritance(void)
               200,
           "IPv6 multicast_ip accepted");
     CHECK(strstr(g_act_sdp, "c=IN IP6 ff3e::1234") != NULL, "IPv6 group → c=IN IP6");
+    /* RFC 4566 5.7: an IP4 multicast c= carries /<ttl>, an IP6 one has no TTL (its only
+     * suffix is a number of addresses), so the IPv4 line's /64 must not follow the group. */
+    CHECK(strstr(g_act_sdp, "c=IN IP6 ff3e::1234\r\n") != NULL ||
+              strstr(g_act_sdp, "c=IN IP6 ff3e::1234\n") != NULL,
+          "IPv6 group c= line has no IPv4 TTL suffix");
     CHECK(!strstr(g_act_sdp, "source-filter"), "source_ip null → no source-filter");
 
     /* Unicast transport file: interface_ip from c=, multicast_ip null. */

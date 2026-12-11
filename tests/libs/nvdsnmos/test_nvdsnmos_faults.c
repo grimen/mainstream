@@ -864,7 +864,9 @@ static void test_server_transient_errors(void)
     CHECK(fired(F_SEND) == 1, "send interrupted");
 }
 
-/* PUT target whose manifest_href cannot be fetched: error, nothing activates. */
+/* PUT target whose manifest_href cannot be fetched: error, nothing activates. Node API
+ * RAML: a name that does not resolve makes the request unusable (400); a node that
+ * cannot open a socket has failed itself (500, APIs "Error Codes": generic 5xx). */
 static void test_manifest_fetch_failures(void)
 {
     char path[256], body[512];
@@ -882,7 +884,8 @@ static void test_manifest_fetch_failures(void)
         arm(faults[i], TH_SRV, 0, 1, EMFILE);
         st = http("PUT", path, body);
         CHECK(fired(faults[i]) == 1, "fault delivered to the fetch");
-        CHECK(st >= 500 && error_json(st), "manifest_href that cannot be fetched → 5xx error");
+        CHECK(st == (faults[i] == F_GETADDRINFO ? 400 : 500) && error_json(st),
+              "unresolvable manifest_href host → 400, no socket → 500");
         CHECK(g_act_n == before, "no activation without the manifest");
         disarm(faults[i]);
     }
