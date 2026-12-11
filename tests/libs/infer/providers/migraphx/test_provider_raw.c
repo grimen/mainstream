@@ -481,7 +481,7 @@ static void test_calibration(void)
           "samples bound to the corpus input name");
     CHECK(C->calib_first[0] == 0.25f && C->calib_first[1] == 1.25f && C->calib_first[2] == 2.25f,
           "samples passed in corpus order with their values");
-    CHECK(provider_int8_calibration_samples_used() == 3, "samples_used reports the corpus");
+    CHECK(mainstream_test_int8_calibration_samples_used() == 3, "samples_used reports the corpus");
     CHECK(C->live_shapes == 0 && C->live_arguments == 0 && C->live_parameters == 0 &&
               C->live_int8_options == 0,
           "calibration handles released after the compile");

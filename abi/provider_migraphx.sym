@@ -7,4 +7,5 @@ provider_outputs_release
 provider_probe
 provider_program_get
 provider_run
+provider_set_int8_calibration
 provider_status_string

@@ -517,7 +517,7 @@ static int provider_data_type(int mgx_type)
 
 static int g_int8_calib_samples_used;
 
-int provider_int8_calibration_samples_used(void)
+int mainstream_test_int8_calibration_samples_used(void)
 {
     return g_int8_calib_samples_used;
 }

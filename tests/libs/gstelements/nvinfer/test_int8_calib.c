@@ -345,7 +345,8 @@ static int test_amd(void)
         if (d > max_diff)
             max_diff = d;
     }
-    CHECK(provider_int8_calibration_samples_used() == 2, "both calibration samples were applied");
+    CHECK(mainstream_test_int8_calibration_samples_used() == 2,
+          "both calibration samples were applied");
     CHECK(strcmp(provider_compile_target(), "gpu") == 0, "INT8 compiled for the GPU target");
     CHECK(max_diff < 0.5f, "calibrated INT8 stays near FP32");
 
@@ -396,7 +397,8 @@ static int test_amd(void)
     }
     printf("INT8_CALIB_RAN samples=%d target=%s max_abs_diff=%.6f out_floats=%zu "
            "nvinfer=migraphx\n",
-           provider_int8_calibration_samples_used(), provider_compile_target(), max_diff, got);
+           mainstream_test_int8_calibration_samples_used(), provider_compile_target(), max_diff,
+           got);
     (void)lock_fd;
     return 0;
 }

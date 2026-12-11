@@ -75,8 +75,8 @@ oracle: build
     sh tools/linker-oracle.sh build
 
 # boundary guard (no closed-set link edges)
-boundary:
-    python3 tools/check-link-edges.py src/ docs/audit/CLOSED-SET.md
+boundary: build
+    python3 tools/check-link-edges.py src/ docs/audit/CLOSED-SET.md --build-dir build
 
 # format additive C/Python in place (never NVIDIA trees)
 fmt:

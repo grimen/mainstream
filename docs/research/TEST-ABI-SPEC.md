@@ -19,7 +19,7 @@ Per clean-room lib, three machine-checked invariants:
 1. **Symbol surface**: exported-symbol list frozen as golden file (`abi/<lib>.sym`); CI `nm -D` diff — additions allowed in minor, removals never (until 2.0).
 2. **Struct layout**: `offsetof`/`sizeof` static asserts for every public struct field (compiled against NVIDIA's headers — layout truth is theirs).
 3. **Enum values**: value-equality asserts (renumbering = ABI break even if names same).
-Golden files change only via A8-approved `abi-bump` PRs with migration notes. The typo-alias rule (PORTING-MATRIX) applies: callers' linked symbols are the ABI, typos included.
+Golden files change only via A8-approved `abi-bump` PRs with migration notes. Which exports are ABI (namespaces `nvds_`, `Nv[A-Z]`, `gst_nv`, `provider_`; test counters use `mainstream_test_` and are not ABI) and how the T4 guard covers the CMake tree: [contracts/DECISION-ABI-ORACLE-BOUNDARY.md](contracts/DECISION-ABI-ORACLE-BOUNDARY.md). The typo-alias rule (PORTING-MATRIX) applies: callers' linked symbols are the ABI, typos included.
 
 ## 3. Memory & thread hygiene
 

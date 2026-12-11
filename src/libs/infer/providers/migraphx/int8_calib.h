@@ -38,8 +38,9 @@ void nv_int8_calib_free(NvInt8Calib *c);
  * and changes the engine cache key. */
 ProviderStatus provider_set_int8_calibration(ProviderCtx *ctx, const char *path);
 
-/* Samples passed to add_calibration_data on the last real INT8 compile. */
-int provider_int8_calibration_samples_used(void);
+/* Test-only counter (mainstream_test_ namespace, not ABI): samples passed
+ * to add_calibration_data on the last real INT8 compile. */
+int mainstream_test_int8_calibration_samples_used(void);
 
 #ifdef __cplusplus
 }
