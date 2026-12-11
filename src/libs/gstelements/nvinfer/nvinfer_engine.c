@@ -2882,19 +2882,20 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
         GST_INFO("nvinfer: ONNX sequence input rank 5 shape 1x%dx%dx%dx%d", C, (int)onnx_dims[2], H,
                  W);
     }
-    /* mainstream change: run_preprocessed binds batch 1. Unset infer
-     * dims must compile the ONNX static NCHW, including that batch, instead
-     * of 640 and the app batch property. Rank-5 sequence inputs stay above.
-     * batch_size is set to that static batch so tensor meta drops it and the
-     * pose probe sees channels, height, width. */
+    /* mainstream change: unset infer dims compile the ONNX static C, H and W
+     * instead of 640. Rank-5 sequence inputs stay above. The batch stays
+     * batch-size, as in DS: with no infer-dims, DS builds every input with
+     * an optimization profile of batch 1..batch-size and marks the model's
+     * batch dimension dynamic (nvdsinfer_model_builder.cpp:793-810 and
+     * 1247-1273), so a static ONNX batch
+     * does not limit the engine. The provider sets that batch on every model
+     * input; outputs then lead with batch-size, which tensor meta drops. */
     else if (model && infer_hw_unset && !e->cfg.input_tensor_meta &&
              onnx_first_input_dims(model, onnx_dims, &onnx_rank) && onnx_rank == 4 &&
              onnx_dims[0] > 0 && onnx_dims[1] > 0 && onnx_dims[2] > 0 && onnx_dims[3] > 0) {
-        B = (int)onnx_dims[0] > 8 ? 4 : (int)onnx_dims[0];
         C = (int)onnx_dims[1];
         H = (int)onnx_dims[2];
         W = (int)onnx_dims[3];
-        e->cfg.batch_size = (guint)B;
         if (e->cfg.network_input_order == 1) {
             e->shape[0] = B;
             e->shape[1] = H;

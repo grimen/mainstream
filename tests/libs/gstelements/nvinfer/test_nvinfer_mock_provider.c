@@ -846,6 +846,58 @@ static void test_onnx_static_input(void)
     g_free(model);
 }
 
+/* Without infer-dims, DS builds a static ONNX with a batch profile of
+ * 1..batch-size and a dynamic batch dimension, so batch-size=4 on
+ * tiny_conv.onnx (images[1,3,8,8]) compiles at batch 4. Tensor meta reports
+ * the per-sample dims, without the batch. */
+static void test_onnx_static_input_batch_size(void)
+{
+    gchar *model = g_build_filename(NVINFER_REPO_ROOT, "tests/models/tiny_conv.onnx", NULL);
+    gchar *body = g_strdup_printf("[property]\nonnx-file=%s\nnetwork-type=100\nbatch-size=4\n"
+                                  "output-tensor-meta=1\n",
+                                  model);
+    gchar *path = write_file("onnx-b4.txt", body);
+    NvInferCfg cfg;
+    GError *err = NULL;
+    static const float data[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    int64_t sh[2] = {4, 2};
+    mock_reset();
+    mock_output("output", sh, 2, data, sizeof data, NV_PROV_FLOAT);
+    nvinfer_cfg_init(&cfg);
+    CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err), "batch-size 4 config");
+    g_clear_error(&err);
+    NvInferEngine *e = nvinfer_engine_open(&cfg);
+    CHECK(e && strcmp(nvinfer_engine_backend(e), "migraphx") == 0, "static ONNX on MIGraphX");
+    CHECK(g_mock.parse_batch == 4, "static batch-1 ONNX compiled at batch-size 4");
+    CHECK(e && nvinfer_engine_primary_capacity(e) == 4, "four frames per provider call");
+    if (e) {
+        Frame fr;
+        NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+        NvDsFrameMeta *fm = new_frame_meta(batch, 32, 32);
+        CHECK(frame_make(&fr, GST_VIDEO_FORMAT_NV12, 32, 32, 128, 128, 128), "frame");
+        CHECK(nvinfer_engine_infer_frame(e, &fr.vf, fm, batch), "infer");
+        CHECK(g_mock.in_rank == 4 && g_mock.in_shape[1] == 3 && g_mock.in_shape[2] == 8 &&
+                  g_mock.in_shape[3] == 8,
+              "input is the ONNX C, H and W");
+        NvDsInferTensorMeta *t = tensor_meta(fm->frame_user_meta_list);
+        CHECK(t && t->num_output_layers == 1, "tensor meta on the frame");
+        if (t)
+            CHECK(t->output_layers_info[0].inferDims.numDims == 1 &&
+                      t->output_layers_info[0].inferDims.d[0] == 2,
+                  "output dims without the batch");
+        CHECK(t && t->network_info.channels == 3 && t->network_info.height == 8 &&
+                  t->network_info.width == 8,
+              "network info is the ONNX C, H and W");
+        frame_free(&fr);
+        nvds_destroy_batch_meta(batch);
+        nvinfer_engine_close(e);
+    }
+    nvinfer_cfg_clear(&cfg);
+    g_free(path);
+    g_free(body);
+    g_free(model);
+}
+
 /* Opens tiny_conv.onnx (static images[1,3,8,8]; the input name is not in the
  * provider's fixed list) with batch-size=8. */
 static NvInferEngine *open_tiny_conv_batch8(NvInferCfg *cfg)
@@ -1630,6 +1682,7 @@ int main(int argc, char **argv)
     test_input_binding();
     test_tensor_files();
     test_onnx_static_input();
+    test_onnx_static_input_batch_size();
     test_static_batch_compiled_at_batch_size();
     test_static_batch_fallback_chunks();
     test_input_tensor_files();
