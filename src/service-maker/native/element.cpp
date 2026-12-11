@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 mainstream contributors
+#include <algorithm>
+#include <cstdarg>
+#include <map>
+#include <mutex>
 #include <vector>
 #include <stdexcept>
 #include <fstream>
@@ -14,6 +18,7 @@
 #include "pipeline.hpp"
 #include "common_factory.hpp"
 #include "signal_emitter.hpp"
+#include "custom_factory.hpp"
 
 namespace deepstream {
 namespace {
@@ -145,12 +150,9 @@ GstBuffer *device_frame(const std::vector<uint8_t> &frame, int width, int height
         return nullptr;
     }
     NvBufSurfaceDestroy(host);
-    auto *buffer = gst_buffer_new_wrapped_full(
+    return gst_buffer_new_wrapped_full(
         GST_MEMORY_FLAG_READONLY, device, sizeof(*device), 0, sizeof(*device), device,
         [](gpointer raw) { NvBufSurfaceDestroy(static_cast<NvBufSurface *>(raw)); });
-    if (!buffer)
-        NvBufSurfaceDestroy(device);
-    return buffer;
 }
 void on_need_data(GstElement *appsrc, guint, gpointer raw)
 {
@@ -237,19 +239,37 @@ class Factory final : public CommonFactory {
     std::unique_ptr<CustomObject> createObject(const std::string &key,
                                                const std::string &name) override
     {
+        if (auto *factory = getCustomFactory(key.c_str()))
+            return std::unique_ptr<CustomObject>(factory->createObject(name));
         if (key == "smart_recording_action")
             return std::make_unique<SignalEmitter>(name, new NoopOwner);
         return std::make_unique<BufferProbe>(name, new NoopProbe);
     }
-    bool addCustomFactory(CustomFactory *, const char *) override
+    /* The registry owns every factory it is given; a key keeps its first
+     * factory, as a later registration under the same key is refused. */
+    bool addCustomFactory(CustomFactory *factory, const char *key) override
     {
-        return true;
+        std::unique_ptr<CustomFactory> owned(factory);
+        if (!factory || !key || !key[0])
+            return false;
+        std::lock_guard<std::mutex> lock(mutex_);
+        return factories_.emplace(key, std::move(owned)).second;
     }
-    CustomFactory *getCustomFactory(const char *) override
+    CustomFactory *getCustomFactory(const char *key) override
     {
-        return nullptr;
+        if (!key)
+            return nullptr;
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = factories_.find(key);
+        return it == factories_.end() ? nullptr : it->second.get();
     }
+
+  private:
+    std::mutex mutex_;
+    std::map<std::string, std::unique_ptr<CustomFactory>> factories_;
 };
+std::mutex factory_types_mutex;
+std::map<const CustomFactory *, unsigned long> factory_types;
 }  // namespace
 
 Pad::Pad() : Object()
@@ -408,8 +428,14 @@ unsigned long SignalHandler::type()
 {
     return 2;
 }
-void *SignalHandler::getCallbackFn(const std::string &) const
+void *SignalHandler::getCallbackFn(const std::string &name) const
 {
+    /* IActionProvider lists callbacks up to an entry with an empty name. */
+    const Callback *callback = provider_ ? provider_->getCallbacks() : nullptr;
+    for (; callback && !callback->name.empty(); ++callback) {
+        if (callback->name == name)
+            return callback->fn;
+    }
     return nullptr;
 }
 SignalEmitter::SignalEmitter(const std::string &name, IActionOwner *owner)
@@ -425,21 +451,56 @@ unsigned long SignalEmitter::type()
 {
     return 3;
 }
-SignalEmitter &SignalEmitter::attach(const std::string &, Object &)
+SignalEmitter &SignalEmitter::attach(const std::string &action_name, Object &object)
 {
+    if (!owner_ || !object)
+        return *this;
+    const auto actions = owner_->list();
+    if (std::find(actions.begin(), actions.end(), action_name) == actions.end())
+        return *this;
+    object_map_.emplace(action_name, object);
+    owner_->onAttached(this, action_name, object.getName());
     return *this;
 }
-SignalEmitter &SignalEmitter::emit(const std::string &, const std::string &, ...)
+SignalEmitter &SignalEmitter::emit(const std::string &action_name, const std::string &object_name,
+                                   ...)
 {
+    const auto range = object_map_.equal_range(action_name);
+    for (auto it = range.first; it != range.second; ++it) {
+        if (it->second.getName() != object_name)
+            continue;
+        va_list args;
+        va_start(args, object_name);
+        it->second.emitSignal(action_name, args);
+        va_end(args);
+    }
     return *this;
+}
+CustomFactory::CustomFactory(const std::string &name, unsigned long factory_type)
+    : Object(factory_type, name)
+{
+    std::lock_guard<std::mutex> lock(factory_types_mutex);
+    factory_types[this] = factory_type;
+}
+CustomFactory::~CustomFactory()
+{
+    std::lock_guard<std::mutex> lock(factory_types_mutex);
+    factory_types.erase(this);
+}
+unsigned long CustomFactory::getObjectType()
+{
+    std::lock_guard<std::mutex> lock(factory_types_mutex);
+    return factory_types[this];
 }
 CommonFactory &CommonFactory::getInstance()
 {
     static Factory instance;
     return instance;
 }
-bool CommonFactory::_load(const std::string &)
+bool CommonFactory::_load(const std::string &plugin_name)
 {
-    return true;
+    /* Native Service Maker has no plugin modules to open: a name loads when
+     * a factory is registered under it. */
+    return getInstance().getCustomFactory(plugin_name.c_str()) != nullptr;
 }
 }  // namespace deepstream

@@ -31,7 +31,13 @@ target_include_directories(test_deepsort PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../
 target_link_libraries(test_deepsort PRIVATE nvmot_deepsort ${CMAKE_DL_LIBS})
 set_target_properties(test_deepsort PROPERTIES CXX_STANDARD 17)
 target_compile_options(test_deepsort PRIVATE -Wall -Wextra -Werror)
+target_link_options(test_deepsort PRIVATE -Wl,--wrap=provider_create)
 target_compile_definitions(test_deepsort PRIVATE NVMOT_DEEPSORT_SO="$<TARGET_FILE:nvds_nvmot_deepsort>"
                            TINY_REID_ONNX="${CMAKE_CURRENT_SOURCE_DIR}/tiny_reid.onnx")
 add_dependencies(test_deepsort nvds_nvmot_deepsort)
 add_test(NAME nvmot_deepsort COMMAND test_deepsort)
+
+# The same contract run with the MIGraphX ReID model. Without an AMD GPU the
+# provider compiles the model for the MIGraphX reference (CPU) target.
+add_test(NAME nvmot_deepsort_migraphx COMMAND test_deepsort)
+set_tests_properties(nvmot_deepsort_migraphx PROPERTIES ENVIRONMENT MAINSTREAM_TEST_REID_MIGRAPHX=1)

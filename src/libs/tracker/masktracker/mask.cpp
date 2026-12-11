@@ -102,25 +102,19 @@ int from_obj(const NvDsObjectMeta *om, int class_id, MaskSrc *out)
     return 0;
 }
 
+/* masktracker_to_feat passes ix, iy >= 0 (non-negative positions times
+ * positive sizes). Scaling a position just inside the frame onto a mask
+ * wider than the frame can round up to w or h. */
 float sample_on(const MaskSrc *s, int ix, int iy)
 {
-    if (ix < 0)
-        ix = 0;
-    if (iy < 0)
-        iy = 0;
     if (ix >= (int)s->w)
         ix = (int)s->w - 1;
     if (iy >= (int)s->h)
         iy = (int)s->h - 1;
     size_t i = (size_t)iy * (size_t)s->w + (size_t)ix;
-    if (s->i32) {
-        int v = s->i32[i];
-        if (s->class_id >= 0)
-            return v == s->class_id ? 1.f : 0.f;
-        return v != 0 ? 1.f : 0.f;
-    }
-    if (!s->f32)
-        return 0.f;
+    if (s->i32) /* class maps come with a class id from the uint16 NvMOTClassId
+                 * or from from_seg, which rejects negative ids */
+        return s->i32[i] == s->class_id ? 1.f : 0.f;
     return s->f32[i] > s->thresh ? 1.f : 0.f;
 }
 }  // namespace

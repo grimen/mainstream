@@ -4,7 +4,7 @@
     "src/apps/reference_apps/deepstream-masktracker/configs/deepstream_app_source1.txt": "d879669c7ec87b70dfbcc412fcbad65af78204dba6a2a9122f5623cea508b781",
     "src/apps/reference_apps/deepstream-masktracker/configs/config_infer_primary.txt": "62f45067ccfab76c58fd65cee842a021c927e0b1913bc13bfa6bbacbc966ef59",
     "src/apps/reference_apps/deepstream-masktracker/README.md": "57b855bc79368155849d285f070121e0a15917e9179b22bf6ca65289e4f34a6e",
-    "src/libs/tracker/masktracker/nvmot_masktracker.cpp": "dd55786c306925066b4dee325bb7c6c292a50895f75816adb214dda015b30b09",
+    "src/libs/tracker/masktracker/nvmot_masktracker.cpp": "43e45cd6c5b50d306bec411077f134ad3be320bb0b4898648a75b106259ea157",
     "src/libs/tracker/masktracker/config_tracker_MaskTracker.yml": "12fac021fab2441a6cbfef69e4fc88fd84872352c4524878daa8e0a383c164b5"
   },
   "required_clip_sha256": "648aa5a93cd34f48703ba54c2cdc37ce3ca909696c7809966af12129c86d4c7e",

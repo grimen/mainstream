@@ -32,3 +32,19 @@ set_target_properties(test_nvtracker_mux PROPERTIES LINKER_LANGUAGE CXX)
 add_dependencies(test_nvtracker_mux nvmot_subbatch_mock)
 add_test(NAME nvtracker_mux COMMAND test_nvtracker_mux)
 set_tests_properties(nvtracker_mux PROPERTIES TIMEOUT 30)
+
+# Edge contracts: class-id lists, invalid sub-batches, NvMOT failures, world
+# meta, frame-size precedence and the plugin entry points.
+add_executable(test_nvtracker_edges test_nvtracker_edges.c)
+target_link_libraries(test_nvtracker_edges PRIVATE gstelements_nvtracker gst_helper PkgConfig::GSTCHECK)
+target_link_options(test_nvtracker_edges PRIVATE -Wl,--wrap=nvds_acquire_user_meta_from_pool)
+target_compile_options(test_nvtracker_edges PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvtracker_edges PRIVATE
+                           NVMOT_MOCK_SO="$<TARGET_FILE:nvmot_subbatch_mock>"
+                           NVMOT_MASK_CONSUMER_SO="$<TARGET_FILE:nvmot_mask_consumer_mock>"
+                           NVTRACKER_PLUGIN_SO="$<TARGET_FILE:gstnvtracker>")
+set_target_properties(test_nvtracker_edges PROPERTIES LINKER_LANGUAGE CXX)
+add_dependencies(test_nvtracker_edges nvmot_subbatch_mock nvmot_mask_consumer_mock gstnvtracker)
+add_test(NAME nvtracker_edges COMMAND test_nvtracker_edges)
+add_test(NAME nvtracker_plugin COMMAND test_nvtracker_edges plugin)
+add_test(NAME nvtracker_plugin_register COMMAND test_nvtracker_edges plugin-register)

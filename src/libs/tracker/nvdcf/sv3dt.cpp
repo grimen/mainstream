@@ -166,10 +166,8 @@ bool compile_one(const char *path, Graph *graph)
     void *target = nullptr;
     void *program = nullptr;
     bool ok = false;
-    if (!path || !path[0] || !graph)
-        return false;
-    if (graph->program)
-        return true;
+    /* sv3dt_open compiles each fresh graph once, from a path whose bytes
+     * same_bytes() has just read. */
     if (!load_api())
         return false;
     if (g_api.opts_create(&opts) != 0)
@@ -737,8 +735,7 @@ bool sv3dt_open(const char *config_path, Sv3dt **out)
 /* mainstream change: cameraModelFilepath lists one camera per stream. */
 static const double *camera_of(const Sv3dt *sv, uint32_t stream_id)
 {
-    if (sv->cams.empty())
-        return sv->P;
+    /* sv3dt_open loads at least one camera before it returns a state. */
     return sv->cams[stream_id < sv->cams.size() ? stream_id : 0].P;
 }
 

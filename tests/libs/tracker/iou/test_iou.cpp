@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 #ifdef NVMOT_IOU_SO
 #include <dlfcn.h>
@@ -177,6 +178,45 @@ static void duplicates_and_skipped_detections()
     CHECK(NvMOT_RemoveStreams(nullptr, 1) == NvMOTStatus_Error, "remove null ctx");
     CHECK(NvMOT_UpdateParams(nullptr, "") == NvMOTStatus_Error, "update null ctx");
     CHECK(NvMOT_Query(0, nullptr, nullptr) == NvMOTStatus_Error, "query null");
+    NvMOT_DeInit(ctx);
+}
+
+/* An unreadable ll-config-file keeps the defaults. Each target keeps the
+ * detection it overlaps most, whether the two overlaps are equal or not. */
+static void missing_config_and_overlap_order()
+{
+    NvMOTConfig cfg{};
+    cfg.computeConfig = NVMOTCOMP_CPU;
+    char missing[] = "/nonexistent/nvmot_iou.yml";
+    cfg.customConfigFilePath = missing;
+    cfg.customConfigFilePathSize = (uint16_t)sizeof missing;
+    NvMOTContextHandle ctx = nullptr;
+    NvMOTConfigResponse resp{};
+    CHECK(NvMOT_Init(&cfg, &ctx, &resp) == NvMOTStatus_OK && ctx, "missing config keeps defaults");
+    Batch b;
+    b.alloc(1);
+    DetFrame g;
+    g.set(1, 1, {{0, {0, 0, 100, 100}, 0.9f}, {0, {300, 0, 100, 100}, 0.9f}});
+    CHECK(run1(ctx, &b, &g) == 2, "two targets");
+    uint64_t left = b.lists[0].list[0].trackingId, right = b.lists[0].list[1].trackingId;
+    if (b.lists[0].list[0].associatedObjectIn != &g.dets[0])
+        std::swap(left, right);
+    struct Step {
+        float lx, rx;
+    } steps[] = {{5, 295}, {10, 285}};
+    NvMOTFrameNum fn = 2;
+    for (const Step &st : steps) {
+        g.set(1, fn++, {{0, {st.lx, 0, 100, 100}, 0.9f}, {0, {st.rx, 0, 100, 100}, 0.9f}});
+        CHECK(run1(ctx, &b, &g) == 2, "no new target");
+        uint64_t l = 0, r = 0;
+        for (uint32_t i = 0; i < b.lists[0].numFilled; i++) {
+            if (b.lists[0].list[i].associatedObjectIn == &g.dets[0])
+                l = b.lists[0].list[i].trackingId;
+            if (b.lists[0].list[i].associatedObjectIn == &g.dets[1])
+                r = b.lists[0].list[i].trackingId;
+        }
+        CHECK(l == left && r == right, "each target keeps its overlapping detection");
+    }
     NvMOT_DeInit(ctx);
 }
 
@@ -394,6 +434,7 @@ int main()
 
     yaml_config_probation_and_shadow();
     duplicates_and_skipped_detections();
+    missing_config_and_overlap_order();
     if (g_fail) {
         fprintf(stderr, "\n%d FAILURES\n", g_fail);
         return 1;

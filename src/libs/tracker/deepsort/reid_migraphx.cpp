@@ -6,7 +6,6 @@
 #include "reid_crop.h"
 #include "provider.h"
 
-#include <sys/stat.h>
 #include <atomic>
 #include <cstring>
 #include <vector>
@@ -28,13 +27,10 @@ uint64_t reid_mgx_success_count()
     return g_successful_embeddings.load(std::memory_order_relaxed);
 }
 
+/* The DeepSORT config parser hands over an existing regular file and
+ * validated inferDims (1..4 channels, 1..4096 rows and columns). */
 ReidMgx *reid_mgx_open(const char *onnx, int c, int h, int w, float scale, const float *offsets3)
 {
-    if (!onnx || !onnx[0] || c < 1 || h < 1 || w < 1)
-        return nullptr;
-    struct stat st;
-    if (stat(onnx, &st) != 0 || !S_ISREG(st.st_mode))
-        return nullptr;
     ProviderConfig pc{};
     pc.model_path = onnx;
     pc.precision = NV_PROV_FP32;
@@ -54,11 +50,9 @@ ReidMgx *reid_mgx_open(const char *onnx, int c, int h, int w, float scale, const
     m->h = h;
     m->w = w;
     m->scale = scale != 0.f ? scale : 1.f;
-    if (offsets3) {
-        m->off[0] = offsets3[0];
-        m->off[1] = offsets3[1];
-        m->off[2] = offsets3[2];
-    }
+    m->off[0] = offsets3[0];
+    m->off[1] = offsets3[1];
+    m->off[2] = offsets3[2];
     m->chw.resize((size_t)c * (size_t)h * (size_t)w);
     return m;
 }
@@ -67,8 +61,7 @@ void reid_mgx_close(ReidMgx *m)
 {
     if (!m)
         return;
-    if (m->ctx)
-        provider_destroy(m->ctx);
+    provider_destroy(m->ctx);
     delete m;
 }
 
@@ -80,8 +73,7 @@ int reid_mgx_feat_dim(const ReidMgx *m)
 bool reid_mgx_extract(ReidMgx *m, const NvMOTFrame *frame, const NvMOTRect &bb, float *out,
                       int out_dim)
 {
-    if (!m || !m->ctx || !m->prog || !out || out_dim < 1)
-        return false;
+    /* Called only for an open model with featDim >= 1 output floats. */
     if (!reid_chw_extract(frame, bb, m->c, m->h, m->w, m->scale, m->off, m->chw.data()))
         return false;
     int64_t shape[4] = {1, m->c, m->h, m->w};

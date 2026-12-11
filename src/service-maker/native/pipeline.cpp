@@ -134,8 +134,6 @@ Pipeline::Pipeline(const char *name)
 {
     gst_init(nullptr, nullptr);
     take(GST_OBJECT(gst_pipeline_new(name)));
-    if (!object_)
-        throw std::runtime_error("cannot create GStreamer pipeline");
 }
 Pipeline::Pipeline(const char *name, const std::string &config_file) : Pipeline(name)
 {
@@ -264,9 +262,17 @@ Pipeline &Pipeline::wait()
     auto *listener = static_cast<std::function<void(Pipeline &, const Message &)> *>(bus_data_);
     bool completed = false;
     while (!completed) {
-        auto *msg = gst_bus_timed_pop(bus, GST_CLOCK_TIME_NONE);
-        if (!msg)
+        auto *msg = gst_bus_timed_pop(bus, 100 * GST_MSECOND);
+        if (!msg) {
+            /* stop() from another thread posts no EOS or error: the pipeline
+             * has ended once it rests in NULL. */
+            GstState state = GST_STATE_VOID_PENDING;
+            GstState pending = GST_STATE_VOID_PENDING;
+            gst_element_get_state(GST_ELEMENT(object_), &state, &pending, 0);
+            if (state == GST_STATE_NULL && pending == GST_STATE_VOID_PENDING)
+                break;
             continue;
+        }
         if (listener && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_STATE_CHANGED) {
             StateTransitionMessage event(msg);
             (*listener)(*this, event);

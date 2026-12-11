@@ -49,3 +49,11 @@ target_link_libraries(service_maker_pipeline_contract PRIVATE nvds_service_maker
                       nvdsgst_customhelper)
 add_test(NAME service_maker_pipeline_contract COMMAND service_maker_pipeline_contract)
 set_tests_properties(service_maker_pipeline_contract PROPERTIES TIMEOUT 120)
+
+# Signals, factories, wait/stop, smart record, runtime helpers, feeder/receiver
+# handlers and metadata edges. Exports its NvBufSurface failure injection.
+add_executable(service_maker_api_edges_contract api_edges_contract.cpp)
+target_link_libraries(service_maker_api_edges_contract PRIVATE nvds_service_maker ${CMAKE_DL_LIBS})
+set_target_properties(service_maker_api_edges_contract PROPERTIES ENABLE_EXPORTS ON)
+add_test(NAME service_maker_api_edges_contract COMMAND service_maker_api_edges_contract)
+set_tests_properties(service_maker_api_edges_contract PROPERTIES TIMEOUT 150)

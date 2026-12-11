@@ -19,15 +19,6 @@ inline const NvBufSurfaceParams *reid_first_buf(const NvMOTFrame *frame)
     return frame->bufferList[0];
 }
 
-inline const uint8_t *reid_base(const NvBufSurfaceParams *p)
-{
-    if (!p)
-        return nullptr;
-    if (p->mappedAddr.addr[0])
-        return static_cast<const uint8_t *>(p->mappedAddr.addr[0]);
-    return static_cast<const uint8_t *>(p->dataPtr);
-}
-
 inline bool reid_clip(const NvBufSurfaceParams *p, const NvMOTRect &bb, int *x0, int *y0, int *x1,
                       int *y1)
 {
@@ -166,9 +157,8 @@ inline int reid_hue_bin(float r, float g, float b)
         h = 60.f * (r - g) / c + 240.f;
     if (h < 0.f)
         h += 360.f;
+    /* h is in [0, 360] after the wrap; float rounding can reach 360. */
     int k = (int)(h * (float)REID_HIST_BINS / 360.f);
-    if (k < 0)
-        k = 0;
     if (k >= REID_HIST_BINS)
         k = REID_HIST_BINS - 1;
     return k;

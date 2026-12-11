@@ -60,10 +60,8 @@ void parseLine(Ctx *c, const char *line)
     if (sscanf(line, " %127[^=: \t]%*[ \t:=]%f", key, &v) == 2)
         parseKV(c, key, v);
 }
-void parseConfig(Ctx *c, const char *path)
+void parseConfig(Ctx *c, const char *path) /* NvMOT_Init passes a set path */
 {
-    if (!path)
-        return;
     FILE *f = fopen(path, "r");
     if (!f)
         return;

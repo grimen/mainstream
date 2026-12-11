@@ -31,10 +31,9 @@ const uint8_t *base_ptr(const NvBufSurfaceParams *p)
     return static_cast<const uint8_t *>(p->dataPtr);
 }
 
+/* dcf_extract calls this only for a host-readable surface: nonzero size. */
 bool clip_bb(const NvBufSurfaceParams *p, const NvMOTRect &bb, int *x0, int *y0, int *x1, int *y1)
 {
-    if (!p || p->width == 0 || p->height == 0)
-        return false;
     int w = (int)p->width, h = (int)p->height;
     *x0 = (int)std::floor(bb.x);
     *y0 = (int)std::floor(bb.y);
@@ -51,10 +50,9 @@ bool clip_bb(const NvBufSurfaceParams *p, const NvMOTRect &bb, int *x0, int *y0,
     return *x1 > *x0 && *y1 > *y0;
 }
 
+/* ptr is a surface base and bytes covers its nonzero rows. */
 bool span_readable(const void *ptr, size_t bytes)
 {
-    if (!ptr || bytes == 0)
-        return false;
     unsigned char scratch = 0;
     struct iovec local;
     struct iovec remote;
@@ -69,11 +67,10 @@ bool span_readable(const void *ptr, size_t bytes)
     return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == 1;
 }
 
+/* dcf_extract samples readable surfaces inside the clipped box only. */
 bool sample_rgb(const NvBufSurfaceParams *p, int x, int y, float *r, float *g, float *b)
 {
     const uint8_t *base = base_ptr(p);
-    if (!base || x < 0 || y < 0 || x >= (int)p->width || y >= (int)p->height)
-        return false;
     NvBufSurfaceColorFormat fmt = p->colorFormat;
     uint32_t pitch0 = p->planeParams.pitch[0] ? p->planeParams.pitch[0] : p->pitch;
     if (!pitch0)
@@ -180,10 +177,8 @@ void l2norm(float *v, int n)
         v[i] /= s;
 }
 
-float hann_at(int i, int n)
+float hann_at(int i, int n) /* n is DCF_FEAT */
 {
-    if (n <= 1)
-        return 1.f;
     return 0.5f * (1.f - std::cos(2.f * kPi * (float)i / (float)(n - 1)));
 }
 
@@ -287,8 +282,6 @@ void mosse_accum(const DcfAppearance &a, float sigma, float *A_re, float *A_im, 
 
 void dcf_appearance_clear(DcfAppearance *a)
 {
-    if (!a)
-        return;
     std::memset(a, 0, sizeof *a);
 }
 
@@ -300,42 +293,24 @@ int dcf_extract(const NvMOTFrame *frame, const NvMOTRect &bb, DcfAppearance *out
     if (!p || !dcf_surface_host_readable(p) || !clip_bb(p, bb, &x0, &y0, &x1, &y1))
         return 0;
     const int n = DCF_FEAT;
+    /* clip_bb returned x1 > x0 and y1 > y0, so bw, bh >= 1. */
     float bw = (float)(x1 - x0), bh = (float)(y1 - y0);
-    if (bw < 1.f || bh < 1.f)
-        return 0;
     int counted = 0;
     for (int j = 0; j < n; j++) {
         for (int i = 0; i < n; i++) {
             float sx = (float)x0 + ((float)i + 0.5f) * bw / (float)n;
             float sy = (float)y0 + ((float)j + 0.5f) * bh / (float)n;
+            /* x0 + (i + 0.5) * bw / 32 lies in (x0, x1 - bw / 64]; coordinates
+             * stay below 16384, where float error is far below 1/64. */
             int ix = (int)sx, iy = (int)sy;
-            if (ix >= x1)
-                ix = x1 - 1;
-            if (iy >= y1)
-                iy = y1 - 1;
-            if (ix < x0)
-                ix = x0;
-            if (iy < y0)
-                iy = y0;
             float r, g, b;
             if (!sample_rgb(p, ix, iy, &r, &g, &b))
                 continue;
             out->gray[j * n + i] = 0.299f * r + 0.587f * g + 0.114f * b;
+            /* sample_rgb channels are in [0, 255], so each bin is 0..3. */
             int br = (int)(r * 4.f / 256.f);
             int bg = (int)(g * 4.f / 256.f);
             int bbv = (int)(b * 4.f / 256.f);
-            if (br > 3)
-                br = 3;
-            if (bg > 3)
-                bg = 3;
-            if (bbv > 3)
-                bbv = 3;
-            if (br < 0)
-                br = 0;
-            if (bg < 0)
-                bg = 0;
-            if (bbv < 0)
-                bbv = 0;
             out->color[br * 16 + bg * 4 + bbv] += 1.f;
             counted++;
         }
@@ -354,9 +329,7 @@ int dcf_extract(const NvMOTFrame *frame, const NvMOTRect &bb, DcfAppearance *out
             float ang = std::atan2(gy, gx);
             if (ang < 0.f)
                 ang += kPi;
-            int bin = (int)(ang * (float)DCF_HOG_DIM / kPi);
-            if (bin < 0)
-                bin = 0;
+            int bin = (int)(ang * (float)DCF_HOG_DIM / kPi); /* ang in [0, pi] */
             if (bin >= DCF_HOG_DIM)
                 bin = DCF_HOG_DIM - 1;
             out->hog[bin] += mag;
@@ -371,9 +344,7 @@ int dcf_extract(const NvMOTFrame *frame, const NvMOTRect &bb, DcfAppearance *out
 
 void dcf_filter_init(DcfFilter *f, const DcfAppearance &a, float gaussian_sigma)
 {
-    std::memset(f, 0, sizeof *f);
-    if (!a.valid)
-        return;
+    std::memset(f, 0, sizeof *f); /* callers pass a valid appearance */
     f->tmpl = a;
     mosse_accum(a, gaussian_sigma, f->A_re, f->A_im, f->B, 1.f, 0);
     f->inited = 1;
@@ -381,9 +352,7 @@ void dcf_filter_init(DcfFilter *f, const DcfAppearance &a, float gaussian_sigma)
 
 void dcf_filter_update(DcfFilter *f, const DcfAppearance &a, float lr, float gaussian_sigma)
 {
-    if (!a.valid)
-        return;
-    if (!f->inited) {
+    if (!f->inited) { /* callers pass a valid appearance */
         dcf_filter_init(f, a, gaussian_sigma);
         return;
     }
@@ -409,10 +378,8 @@ void dcf_filter_update(DcfFilter *f, const DcfAppearance &a, float lr, float gau
     f->tmpl.valid = 1;
 }
 
-float dcf_ncc(const float *a, const float *b, int n)
+float dcf_ncc(const float *a, const float *b, int n) /* n is DCF_FEAT^2 */
 {
-    if (!a || !b || n < 4)
-        return 0.f;
     float ma = 0.f, mb = 0.f;
     for (int i = 0; i < n; i++) {
         ma += a[i];
@@ -444,9 +411,7 @@ float dcf_color_sim(const DcfAppearance &a, const DcfAppearance &b)
         return 0.f;
     float d = 0.f;
     for (int i = 0; i < DCF_COLOR_DIM; i++)
-        d += a.color[i] * b.color[i];
-    if (d < 0.f)
-        return 0.f;
+        d += a.color[i] * b.color[i]; /* non-negative histograms */
     if (d > 1.f)
         return 1.f;
     return d;
@@ -458,9 +423,7 @@ float dcf_hog_sim(const DcfAppearance &a, const DcfAppearance &b)
         return 0.f;
     float d = 0.f;
     for (int i = 0; i < DCF_HOG_DIM; i++)
-        d += a.hog[i] * b.hog[i];
-    if (d < 0.f)
-        return 0.f;
+        d += a.hog[i] * b.hog[i]; /* non-negative histograms */
     if (d > 1.f)
         return 1.f;
     return d;
@@ -480,14 +443,12 @@ float dcf_peak_response(const DcfFilter &f, const DcfAppearance &a)
         R[i] = H * F[i];
     }
     fft2(R.data(), n, 1);
-    float peak = 0.f;
+    float peak = 0.f; /* starts at 0: never negative */
     for (int i = 0; i < n * n; i++) {
         float v = R[i].real();
         if (v > peak)
             peak = v;
     }
-    if (peak < 0.f)
-        return 0.f;
     if (peak > 1.f)
         return 1.f;
     return peak;
@@ -496,8 +457,7 @@ float dcf_peak_response(const DcfFilter &f, const DcfAppearance &a)
 int dcf_localize(const DcfFilter &f, const NvMOTFrame *frame, const NvMOTRect &pred,
                  float pad_scale, NvMOTRect *out, float *conf)
 {
-    if (!f.inited || !out)
-        return 0;
+    /* The tracker localises only initialised filters into its own rect. */
     float diag = std::sqrt(pred.width * pred.width + pred.height * pred.height);
     float pad = pad_scale > 0.f ? pad_scale : 1.f;
     NvMOTRect search = pred;

@@ -160,8 +160,6 @@ static GType gst_nv_tracker_compute_hw_get_type(void)
 
 static void parse_class_ids(GstNvTracker *self, const char *s)
 {
-    if (!self->class_filter)
-        self->class_filter = g_array_new(FALSE, TRUE, sizeof(gboolean));
     g_array_set_size(self->class_filter, 0);
     if (!s || !s[0])
         return;
@@ -193,7 +191,7 @@ static void parse_class_ids(GstNvTracker *self, const char *s)
 
 static gboolean class_is_tracked(const GstNvTracker *self, gint class_id)
 {
-    if (!self->class_filter || self->class_filter->len == 0)
+    if (self->class_filter->len == 0)
         return TRUE;
     if (class_id < 0 || (guint)class_id >= self->class_filter->len)
         return FALSE;
@@ -450,16 +448,15 @@ static gboolean locate_source(GstNvTracker *self, guint id, guint *batch_index, 
     }
     if (best == G_MAXUINT)
         return FALSE;
+    /* best has fewer used slots than its size, so a free slot exists. */
     SubBatch &group = (*self->batches)[best];
-    for (guint seq = 0; seq < group.sources.size(); ++seq) {
-        if (group.sources[seq] == G_MAXUINT) {
-            group.sources[seq] = id;
-            *batch_index = best;
-            *seq_index = seq;
-            return TRUE;
-        }
-    }
-    return FALSE;
+    guint seq = 0;
+    while (group.sources[seq] != G_MAXUINT)
+        ++seq;
+    group.sources[seq] = id;
+    *batch_index = best;
+    *seq_index = seq;
+    return TRUE;
 }
 
 static gboolean locate_default_source(GstNvTracker *self, guint id, guint *seq_index,
@@ -679,10 +676,10 @@ static gboolean update_dynamic_config(GstNvTracker *self, const gchar *stream_id
     return TRUE;
 }
 
+/* Stream ids are only remembered for frames a live context processed, and
+ * mot_close() forgets them with the context, so ctx and Process are set. */
 static void reset_source_context(GstNvTracker *self, NvMOTContextHandle ctx, guint id, guint seq)
 {
-    if (!ctx || !self->api.Process)
-        return;
     /* NvMOT_RemoveStreams takes a bit mask. Raw pad indices are not safe
      * masks (zero matches every stream), so reset this exact stream instead. */
     NvMOTFrame frame{};
@@ -824,12 +821,6 @@ static void attach_mask(NvDsObjectMeta *om, const NvMOTTrackedObj &to)
     const size_t bytes = (size_t)width * height * sizeof(float);
     g_free(om->mask_params.data);
     om->mask_params.data = (float *)g_malloc(bytes);
-    if (!om->mask_params.data) {
-        om->mask_params.size = 0;
-        om->mask_params.width = 0;
-        om->mask_params.height = 0;
-        return;
-    }
     memcpy(om->mask_params.data, to.mask.data, bytes);
     om->mask_params.width = width;
     om->mask_params.height = height;
@@ -875,8 +866,6 @@ static void attach_world_meta(NvDsObjectMeta *om, NvDsBatchMeta *batch, const Nv
     if (!om || !batch || !to || !(to->bbox3DWorld.xLen > 0.f))
         return;
     feet = (float *)g_malloc(sizeof(float) * 2);
-    if (!feet)
-        return;
     feet[0] = to->ptWorldFeet[0];
     feet[1] = to->ptWorldFeet[1];
     um = nvds_acquire_user_meta_from_pool(batch);
@@ -891,8 +880,6 @@ static void attach_world_meta(NvDsObjectMeta *om, NvDsBatchMeta *batch, const Nv
     nvds_add_user_meta_to_obj(om, um);
 
     box = (NvDsObj3DBbox *)g_malloc0(sizeof *box);
-    if (!box)
-        return;
     *box = to->bbox3DWorld;
     um = nvds_acquire_user_meta_from_pool(batch);
     if (!um) {
@@ -920,8 +907,6 @@ static void apply_display_id(NvDsObjectMeta *om)
  * and ReID. batch_id is the surfaceList slot the mux already documents. */
 static NvBufSurface *peek_nvbuf(GstBuffer *buf)
 {
-    if (!buf)
-        return NULL;
     return (NvBufSurface *)gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
                                                      g_quark_from_static_string("nvbufsurface"));
 }
@@ -930,7 +915,7 @@ static void process_group(GstNvTracker *self, const std::vector<NvDsFrameMeta *>
                           const std::vector<guint> &seq_indices, NvMOTContextHandle ctx,
                           uint32_t max_targets, NvBufSurface *surface)
 {
-    if (!ctx || !self->api.Process || frames.empty())
+    if (frames.empty())
         return;
 
     const uint32_t nframes = (uint32_t)frames.size();

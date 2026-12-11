@@ -5,6 +5,7 @@
 #include <gst/gst.h>
 #include "object.hpp"
 #include "custom_object.hpp"
+#include "signal_handler.hpp"
 
 namespace deepstream {
 namespace {
@@ -321,16 +322,44 @@ Object::Value Object::get_(const std::string &name)
     g_value_unset(&value);
     return result;
 }
-std::vector<std::string> Object::listSignals(bool)
+std::vector<std::string> Object::listSignals(bool is_action)
 {
-    return {};
+    std::vector<std::string> names;
+    if (!object_)
+        return names;
+    for (GType type = G_OBJECT_TYPE(object_); type; type = g_type_parent(type)) {
+        guint count = 0;
+        guint *ids = g_signal_list_ids(type, &count);
+        for (guint i = 0; i < count; ++i) {
+            GSignalQuery query;
+            g_signal_query(ids[i], &query);
+            if (((query.signal_flags & G_SIGNAL_ACTION) != 0) == is_action)
+                names.emplace_back(query.signal_name);
+        }
+        g_free(ids);
+    }
+    return names;
 }
-bool Object::connectSignal(const std::string &, SignalHandler &)
+bool Object::connectSignal(const std::string &signal_name, SignalHandler &handler)
 {
-    return false;
+    guint id = 0;
+    GQuark detail = 0;
+    if (!object_ ||
+        !g_signal_parse_name(signal_name.c_str(), G_OBJECT_TYPE(object_), &id, &detail, TRUE))
+        return false;
+    void *fn = handler.getCallbackFn(signal_name);
+    if (!fn)
+        return false;
+    return g_signal_connect(object_, signal_name.c_str(), G_CALLBACK(fn), &handler) != 0;
 }
-void Object::emitSignal(const std::string &, va_list)
+void Object::emitSignal(const std::string &signal_name, va_list args)
 {
+    guint id = 0;
+    GQuark detail = 0;
+    if (!object_ ||
+        !g_signal_parse_name(signal_name.c_str(), G_OBJECT_TYPE(object_), &id, &detail, FALSE))
+        return;
+    g_signal_emit_valist(object_, id, detail, args);
 }
 unsigned long Object::type()
 {

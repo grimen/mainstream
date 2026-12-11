@@ -78,9 +78,9 @@ void associate_once(Ctx *c, StreamState &s, const NvMOTFrame *frame,
         trects.push_back(s.tracks[id].kf.rect());
     std::vector<NvMOTRect> drects;
     std::vector<int> didx;
+    /* High and low candidate lists are disjoint, and each pass marks only
+     * its own candidates, so no candidate arrives already used. */
     for (int di : cand) {
-        if ((*used)[di])
-            continue;
         drects.push_back(frame->objectsIn.list[di].bbox);
         didx.push_back(di);
     }

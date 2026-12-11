@@ -414,11 +414,9 @@ PreprocessBatchUserMetadata::PreprocessBatchUserMetadata(void *data) : UserMetad
 {
 }
 PreprocessBatchUserMetadata::PreprocessBatchUserMetadata(const UserMetadata &user)
-    : UserMetadata(nullptr)
+    : UserMetadata(user.metaType() == static_cast<int>(NVDS_PREPROCESS_BATCH_META) ? user.userData()
+                                                                                   : nullptr)
 {
-    if (user.metaType() != static_cast<int>(NVDS_PREPROCESS_BATCH_META))
-        return;
-    data_ = user.userData();
 }
 PreprocessBatchUserMetadata::~PreprocessBatchUserMetadata() = default;
 std::vector<RoiMetadata> PreprocessBatchUserMetadata::getRois() const

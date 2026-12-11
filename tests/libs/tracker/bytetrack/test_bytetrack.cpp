@@ -196,6 +196,26 @@ static void lifecycle()
     CHECK(NvMOT_Init(nullptr, &ctx, nullptr) != NvMOTStatus_OK, "null config fails");
 }
 
+/* matchingThreshold (the gst-nvtracker name for match_thresh) is the least
+ * IoU a target accepts: a box moved to IoU 0.9 keeps its id at the default
+ * and starts a new target at 0.95. */
+static void matching_threshold_alias()
+{
+    for (const char *cfg : {"", "matchingThreshold: 0.95\n"}) {
+        NvMOTContextHandle ctx = init_with("");
+        if (cfg[0])
+            CHECK(NvMOT_UpdateParams(ctx, cfg) == NvMOTStatus_OK, "update matchingThreshold");
+        Batch b;
+        b.alloc(1);
+        run1(ctx, &b, mkFrame(1, 1, {{0, {50, 50, 40, 40}, 0.9f}}));
+        CHECK(b.lists[0].numFilled == 1, "one target");
+        /* Without association the moved box starts a second target. */
+        CHECK(run1(ctx, &b, mkFrame(1, 2, {{0, {52, 50, 40, 40}, 0.9f}})) == (cfg[0] ? 2u : 1u),
+              "matchingThreshold decides whether IoU 0.9 associates");
+        NvMOT_DeInit(ctx);
+    }
+}
+
 int main()
 {
     NvMOTConfig cfg{};
@@ -263,6 +283,7 @@ int main()
     NvMOT_DeInit(ctx);
     config_file_forms();
     lifecycle();
+    matching_threshold_alias();
     if (g_fail) {
         fprintf(stderr, "%d failed\n", g_fail);
         return 1;

@@ -21,6 +21,11 @@ target_include_directories(test_masktracker_sam2
 target_link_libraries(test_masktracker_sam2 PRIVATE nvmot_masktracker)
 set_target_properties(test_masktracker_sam2 PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
 target_compile_options(test_masktracker_sam2 PRIVATE -Wall -Wextra -Werror)
+target_link_options(test_masktracker_sam2 PRIVATE -Wl,--wrap=dlopen -Wl,--wrap=dlsym)
+target_link_libraries(test_masktracker_sam2 PRIVATE ${CMAKE_DL_LIBS})
+target_compile_definitions(
+    test_masktracker_sam2
+    PRIVATE VALID_ONNX="${CMAKE_CURRENT_SOURCE_DIR}/../deepsort/tiny_reid.onnx")
 add_test(NAME nvmot_masktracker_sam2 COMMAND test_masktracker_sam2)
 
 add_executable(test_masktracker_gpu test_masktracker_gpu.cpp)

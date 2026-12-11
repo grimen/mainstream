@@ -21,8 +21,24 @@
 #include <cstring>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <string>
 #include <tuple>
 #include <vector>
+
+/* The MIGraphX provider is the model boundary: provider_create is wrapped
+ * (linker --wrap) so the test can make it refuse once. */
+static bool g_refuse_provider = false;
+extern "C" ProviderStatus __real_provider_create(const ProviderConfig *cfg, ProviderKind kind,
+                                                 ProviderCtx **out);
+extern "C" ProviderStatus __wrap_provider_create(const ProviderConfig *cfg, ProviderKind kind,
+                                                 ProviderCtx **out)
+{
+    if (g_refuse_provider) {
+        g_refuse_provider = false;
+        return NV_PROV_ERR_DEVICE;
+    }
+    return __real_provider_create(cfg, kind, out);
+}
 
 #ifndef NVMOT_DEEPSORT_SO
 #define NVMOT_DEEPSORT_SO ""
@@ -802,7 +818,7 @@ static void crop_layouts_case()
     CHECK(!reid_clip(&p, {1.f, 1.f, 0.f, 2.f}, &x0, &y0, &x1, &y1), "empty box");
     CHECK(!reid_clip(&p, {NAN, 1.f, 2.f, 2.f}, &x0, &y0, &x1, &y1), "non-finite box");
     CHECK(!reid_clip(&p, {20.f, 1.f, 2.f, 2.f}, &x0, &y0, &x1, &y1), "box outside the frame");
-    CHECK(reid_first_buf(nullptr) == nullptr && reid_base(nullptr) == nullptr, "null frame");
+    CHECK(reid_first_buf(nullptr) == nullptr, "null frame");
     float out[4];
     CHECK(!reid_chw_extract(&f, {0.f, 0.f, 8.f, 4.f}, 0, 2, 2, 1.f, nullptr, out), "zero channels");
     p.colorFormat = NVBUF_COLOR_FORMAT_YUV420;
@@ -815,6 +831,143 @@ static void crop_layouts_case()
     float zero[2] = {0.f, 0.f};
     reid_l2norm(zero, 2);
     CHECK(zero[0] == 0.f, "zero vector stays zero");
+}
+
+/* Config text: trailing blanks and inline comments end a value, an empty
+ * quoted value is no setting, and a new target is not started beyond
+ * maxTargetsPerStream. A readable file that is not a ReID model is refused
+ * and the running context is kept. */
+/* Galleries across a feature-size reload and across failed extractions:
+ * a reidFeatureSize change while tracks hold galleries keeps tracking, and
+ * a detection whose crop lies outside a narrower image is matched by box
+ * only and adds nothing to its track's gallery. Appearance matching works
+ * afterwards. */
+static void gallery_reload_and_failed_crop_case()
+{
+    const NvMOTRect red0{10.f, 10.f, 50.f, 50.f};
+    const NvMOTRect blue0{70.f, 10.f, 50.f, 50.f};
+    NvMOTContextHandle ctx = cpu_init();
+    CHECK(NvMOT_UpdateParams(ctx, "minMatchingScore4Iou=0.3\n"
+                                  "matchingScoreWeight4Iou=0.45\n"
+                                  "matchingScoreWeight4ReidSimilarity=0.32\n"
+                                  "minMatchingScore4ReidSimilarity=0.5\n") == NvMOTStatus_OK,
+          "appearance config");
+    Batch b;
+    b.alloc(1);
+    uint64_t red_id = 0, blue_id = 0;
+    NvMOTFrameNum fn = 1;
+    auto frame = [&](uint32_t width, uint64_t *r, uint64_t *bl) {
+        RgbaBuf img;
+        img.alloc(width, 80);
+        img.fill(red0, 220, 20, 20);
+        img.fill(blue0, 20, 20, 220);
+        DetFrame g;
+        g.set(1, fn++, {{0, red0, 0.9f}, {0, blue0, 0.9f}});
+        g.attach(&img);
+        NvMOTProcessParams pp{1, &g.f};
+        CHECK(NvMOT_Process(ctx, &pp, &b.b) == NvMOTStatus_OK, "gallery frame");
+        *r = id_of(b.lists[0], &g.dets[0]);
+        *bl = id_of(b.lists[0], &g.dets[1]);
+    };
+    for (int i = 0; i < 3; i++)
+        frame(320, &red_id, &blue_id);
+    CHECK(red_id && blue_id && red_id != blue_id, "two identities with galleries");
+
+    CHECK(NvMOT_UpdateParams(ctx, "reidFeatureSize=5\n") == NvMOTStatus_OK,
+          "feature size change accepted");
+    uint64_t r = 0, bl = 0;
+    for (int i = 0; i < 2; i++) {
+        frame(320, &r, &bl);
+        CHECK(r == red_id && bl == blue_id, "identities survive a feature size change");
+    }
+
+    /* Blue's crop lies outside a 65-pixel-wide image. */
+    for (int i = 0; i < 2; i++) {
+        frame(65, &r, &bl);
+        CHECK(r == red_id && bl == blue_id, "failed crop is matched by box");
+    }
+    frame(320, &r, &bl);
+    CHECK(r == red_id && bl == blue_id, "appearance matching continues after a failed crop");
+    NvMOT_DeInit(ctx);
+}
+
+static void config_text_case()
+{
+    NvMOTContextHandle ctx = cpu_init();
+    CHECK(NvMOT_UpdateParams(ctx,
+                             "probationAge=1\nmaxTargetsPerStream: 1   # one\nonnxFile: \"\"\n") ==
+              NvMOTStatus_OK,
+          "trailing blanks and empty quoted value accepted");
+    Batch b;
+    b.alloc(1);
+    DetFrame g;
+    g.set(1, 1, {{0, {10.f, 10.f, 40.f, 40.f}, 0.9f}, {0, {200.f, 10.f, 40.f, 40.f}, 0.9f}});
+    NvMOTProcessParams p{1, &g.f};
+    CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK && b.lists[0].numFilled == 1,
+          "second detection does not exceed maxTargetsPerStream");
+    char path[] = "/tmp/deepsort_notmodel_XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0, "mkstemp");
+    if (fd >= 0) {
+        CHECK(write(fd, "not an onnx graph", 17) == 17, "write junk model");
+        close(fd);
+        std::string cfg = std::string("onnxFile=") + path + "\n";
+        CHECK(NvMOT_UpdateParams(ctx, cfg.c_str()) == NvMOTStatus_Error,
+              "file that is not a ReID model is refused");
+        CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK && b.lists[0].numFilled == 1,
+              "context keeps tracking after a refused model");
+        unlink(path);
+    }
+    NvMOT_DeInit(ctx);
+}
+
+/* reid_crop.h edges: hue that rounds up to 360 degrees stays in the last
+ * bin, red-over-blue hue wraps below zero, large crops still histogram, a
+ * mapped plane offset past dataSize has no pixels, extra CHW channels are
+ * zero, and a sample position that float rounding puts on the far edge is
+ * the last crop row/column. */
+static void crop_edges_case()
+{
+    CHECK(reid_hue_bin(255.f, 0.f, 1e-5f) == REID_HIST_BINS - 1, "hue just below 360");
+    CHECK(reid_hue_bin(220.f, 20.f, 100.f) == REID_HIST_BINS - 1, "magenta wraps to last bin");
+
+    RgbaBuf img;
+    img.alloc(200, 100);
+    img.fill({0.f, 0.f, 200.f, 100.f}, 220, 20, 20);
+    NvMOTFrame f{};
+    f.numBuffers = 1;
+    f.bufferList = &img.slot;
+    float hist[REID_HIST_DIM];
+    CHECK(reid_hist_extract(&f, {0.f, 0.f, 200.f, 100.f}, hist) && hist[0] > 0.99f,
+          "large crop histogram");
+
+    float out[4 * 2 * 2];
+    CHECK(reid_chw_extract(&f, {0.f, 0.f, 8.f, 8.f}, 4, 2, 2, 1.f, nullptr, out) &&
+              out[0] == 220.f && out[12] == 0.f && out[15] == 0.f,
+          "fourth CHW channel is zero");
+
+    NvBufSurfaceParams m = *img.slot;
+    m.dataPtr = nullptr;
+    m.mappedAddr.addr[0] = img.px.data();
+    m.planeParams.offset[0] = m.dataSize + 1;
+    float r, g, bl;
+    CHECK(!reid_sample_rgb(&m, 0, 0, &r, &g, &bl), "mapped offset beyond dataSize");
+
+    /* (H - 1) + 0.5 rounds to H in float above 2^24 rows. */
+    RgbaBuf one;
+    one.alloc(1, 1);
+    one.fill({0.f, 0.f, 1.f, 1.f}, 7, 8, 9);
+    NvMOTFrame f1{};
+    f1.numBuffers = 1;
+    f1.bufferList = &one.slot;
+    const int big = (1 << 25) + 1;
+    std::vector<float> tall((size_t)big);
+    CHECK(reid_chw_extract(&f1, {0.f, 0.f, 1.f, 1.f}, 1, big, 1, 1.f, nullptr, tall.data()) &&
+              tall[(size_t)big - 1] == 7.f,
+          "last of 2^25+1 rows samples the crop");
+    CHECK(reid_chw_extract(&f1, {0.f, 0.f, 1.f, 1.f}, 1, 1, big, 1.f, nullptr, tall.data()) &&
+              tall[(size_t)big - 1] == 7.f,
+          "last of 2^25+1 columns samples the crop");
 }
 
 int main()
@@ -901,6 +1054,9 @@ int main()
     gating_case();
     api_edges_case();
     crop_layouts_case();
+    config_text_case();
+    gallery_reload_and_failed_crop_case();
+    crop_edges_case();
 
     CHECK(NvMOT_RetrieveMiscData(ctx, &p, nullptr) == NvMOTStatus_Error, "misc null -> Error");
     NvMOT_DeInit(ctx);
@@ -947,10 +1103,41 @@ int main()
             NvMOTContextHandle mx = cpu_init();
             uint64_t before = reid_mgx_success_count();
             if (NvMOT_UpdateParams(mx, cfg) == NvMOTStatus_OK) {
-                CHECK(!strcmp(provider_compile_target(), "gpu"),
-                      "requested AMD ReID must compile for gpu, not reference fallback");
-                appearance_case(mx);
-                CHECK(reid_mgx_success_count() > before, "MIGraphX produced a model embedding");
+                if (access("/dev/kfd", F_OK) == 0) {
+                    CHECK(!strcmp(provider_compile_target(), "gpu"),
+                          "requested AMD ReID must compile for gpu, not reference fallback");
+                    appearance_case(mx);
+                    CHECK(reid_mgx_success_count() > before, "MIGraphX produced a model embedding");
+                }
+                else {
+                    /* Without an AMD GPU the provider compiles for the
+                     * reference target, but inference stages host tensors
+                     * through HIP: no embedding, association by geometry. */
+                    CHECK(!strcmp(provider_compile_target(), "ref"),
+                          "no GPU device: reference compile target");
+                    Batch b;
+                    b.alloc(1);
+                    for (NvMOTFrameNum fn = 1; fn <= 2; fn++)
+                        CHECK(observe_one(mx, b, 1, fn, {10.f, 10.f, 50.f, 50.f}, 220, 20) != 0,
+                              "geometry tracking without an embedding");
+                    CHECK(reid_mgx_success_count() == before, "no embedding without a device");
+                }
+                /* A changed model shape reloads the model; tracks remain. */
+                CHECK(NvMOT_UpdateParams(mx, "inferDims=3,16,8\nreidFeatureSize=0\n") ==
+                          NvMOTStatus_OK,
+                      "model shape change reloads the ReID model");
+                Batch b;
+                b.alloc(1);
+                CHECK(observe_one(mx, b, 1, 9, {10.f, 10.f, 50.f, 50.f}, 220, 20) != 0,
+                      "tracking continues after a model reload");
+                /* A box off the image has no model input; it is still tracked. */
+                CHECK(observe_one(mx, b, 2, 10, {400.f, 10.f, 50.f, 50.f}, 220, 20) != 0,
+                      "box off the image tracks without an embedding");
+                /* A model the provider refuses is refused by the config. */
+                g_refuse_provider = true;
+                CHECK(NvMOT_UpdateParams(mx, "inferDims=3,32,16\n") != NvMOTStatus_OK,
+                      "provider refusal fails the model reload");
+                CHECK(!g_refuse_provider, "provider was asked for the model");
             }
             else
                 CHECK(false, "requested MIGraphX model did not initialize");

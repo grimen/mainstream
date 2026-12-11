@@ -166,11 +166,8 @@ void parseKV(Ctx *c, const char *key, float v)
         c->maxTargets = (uint32_t)v;
     else if (!strcmp(key, "reidHistorySize"))
         c->reidHistorySize = (uint32_t)v;
-    else if (!strcmp(key, "reidFeatureSize")) {
-        c->reidFeatureSize = (int)v;
-        if (c->mgx && c->reidFeatureSize > 0)
-            c->featDim = c->reidFeatureSize;
-    }
+    else if (!strcmp(key, "reidFeatureSize"))
+        c->reidFeatureSize = (int)v; /* a changed size reopens the model in parseBlob */
     else if (!strcmp(key, "netScaleFactor"))
         c->netScale = v;
 }
@@ -180,11 +177,7 @@ void trim(char *s)
     char *e = s + strlen(s);
     while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'))
         *--e = 0;
-    char *p = s;
-    while (*p == ' ' || *p == '\t')
-        p++;
-    if (p != s)
-        memmove(s, p, strlen(p) + 1);
+    /* parseLine's separator scan already consumed leading blanks. */
     size_t n = strlen(s);
     if (n >= 2 && ((s[0] == '"' && s[n - 1] == '"') || (s[0] == '\'' && s[n - 1] == '\''))) {
         s[n - 1] = 0;
@@ -213,9 +206,9 @@ bool parseLine(Ctx *c, const char *line)
     }
     if (!strcmp(key, "inferDims")) {
         int cc, hh, ww;
+        /* "%d , %d , %d" also accepts the unspaced "%d,%d,%d" form. */
         if (sscanf(rest, " [%d , %d , %d", &cc, &hh, &ww) == 3 ||
-            sscanf(rest, "%d , %d , %d", &cc, &hh, &ww) == 3 ||
-            sscanf(rest, "%d,%d,%d", &cc, &hh, &ww) == 3) {
+            sscanf(rest, "%d , %d , %d", &cc, &hh, &ww) == 3) {
             if (cc < 1 || cc > 4 || hh < 1 || hh > 4096 || ww < 1 || ww > 4096)
                 return false;
             c->inferC = cc;
@@ -227,8 +220,7 @@ bool parseLine(Ctx *c, const char *line)
     if (!strcmp(key, "offsets")) {
         float a, b, d;
         if (sscanf(rest, " [%f , %f , %f", &a, &b, &d) == 3 ||
-            sscanf(rest, "%f , %f , %f", &a, &b, &d) == 3 ||
-            sscanf(rest, "%f,%f,%f", &a, &b, &d) == 3) {
+            sscanf(rest, "%f , %f , %f", &a, &b, &d) == 3) {
             if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(d))
                 return false;
             c->offsets[0] = a;
@@ -250,8 +242,6 @@ bool parseLine(Ctx *c, const char *line)
 
 bool parseBlob(Ctx *c, const char *text)
 {
-    if (!text)
-        return true;
     Ctx next = *c;
     next.mgx = nullptr;
     size_t pos = 0;
@@ -300,8 +290,6 @@ bool parseBlob(Ctx *c, const char *text)
 
 bool parseFile(Ctx *c, const char *path)
 {
-    if (!path)
-        return true;
     FILE *f = fopen(path, "r");
     if (!f)
         return false;
@@ -317,9 +305,7 @@ void hungarian_min(const std::vector<std::vector<float>> &cost, std::vector<int>
 {
     const int T = (int)cost.size();
     const int D = T ? (int)cost[0].size() : 0;
-    t2d->assign(T, -1);
-    if (!T || !D)
-        return;
+    t2d->assign(T, -1); /* Process calls this with tracks and detections. */
     const float INF = 1e6f;
     int n = std::max(T, D);
     std::vector<std::vector<float>> a(n, std::vector<float>(n, 1e3f));

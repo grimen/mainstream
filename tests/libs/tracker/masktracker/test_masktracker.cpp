@@ -397,6 +397,28 @@ static void malformed_masks_and_clipping()
         sum += v;
     CHECK(sum == MASKTRACKER_FEAT * MASKTRACKER_FEAT / 2,
           "partly clipped mask has exactly half its pixels in frame");
+    {
+        /* A mask finer than the frame: the last in-frame position maps to
+         * the mask's last column, also where float scaling rounds up. The
+         * element after the mask is a zero sentinel. */
+        std::vector<float> wide(8200, 0.f);
+        wide[8198] = 1.f;
+        MaskSrc fine{};
+        fine.f32 = wide.data();
+        fine.w = 8199;
+        fine.h = 1;
+        fine.thresh = 0.5f;
+        fine.valid = 1;
+        NvMOTRect edge{4093.03101f, 0.f, 2.f, 1.5f};
+        masktracker_to_feat(&fine, &edge, 4095, 1, feat);
+        CHECK(feat[MASKTRACKER_FEAT - 1] == 1.f, "right frame edge samples the last mask column");
+        fine.w = 1;
+        fine.h = 8199;
+        NvMOTRect bottom{0.f, 4093.03101f, 1.5f, 2.f};
+        masktracker_to_feat(&fine, &bottom, 1, 4095, feat);
+        CHECK(feat[(MASKTRACKER_FEAT - 1) * MASKTRACKER_FEAT] == 1.f,
+              "bottom frame edge samples the last mask row");
+    }
     for (float bad : {NAN, INFINITY, -INFINITY}) {
         for (int field = 0; field < 4; ++field) {
             NvMOTRect malformed{0.f, 0.f, 8.f, 8.f};

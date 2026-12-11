@@ -12,6 +12,15 @@ target_compile_definitions(
 add_dependencies(test_nvdcf nvds_nvdcf)
 add_test(NAME nvmot_nvdcf COMMAND test_nvdcf)
 
+add_executable(test_dcf test_dcf.cpp)
+target_include_directories(
+    test_dcf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes
+                     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../src/libs/tracker/nvdcf)
+target_link_libraries(test_dcf PRIVATE nvmot_nvdcf)
+set_target_properties(test_dcf PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
+target_compile_options(test_dcf PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvmot_dcf COMMAND test_dcf)
+
 if(TARGET nvmot_nvdcf_hip)
     add_executable(test_nvdcf_gpu test_nvdcf_gpu.cpp)
     target_include_directories(
@@ -25,7 +34,7 @@ if(TARGET nvmot_nvdcf_hip)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
     set_target_properties(
-        test_nvdcf test_nvdcf_gpu PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES
+        test_nvdcf test_dcf test_nvdcf_gpu PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES
                                                                  "${CMAKE_HIP_ARCHITECTURES}")
     add_test(NAME nvmot_nvdcf_gpu COMMAND test_nvdcf_gpu)
     set_tests_properties(nvmot_nvdcf_gpu PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP")
@@ -38,3 +47,14 @@ target_link_libraries(test_nvdcf_sv3dt PRIVATE nvmot_nvdcf ${CMAKE_DL_LIBS})
 set_target_properties(test_nvdcf_sv3dt PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
 target_compile_options(test_nvdcf_sv3dt PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvmot_nvdcf_sv3dt COMMAND test_nvdcf_sv3dt)
+
+add_executable(test_sv3dt test_sv3dt.cpp)
+target_include_directories(test_sv3dt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes
+                                              ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../src/libs/tracker/nvdcf)
+target_link_libraries(test_sv3dt PRIVATE nvmot_nvdcf ${CMAKE_DL_LIBS})
+target_link_options(test_sv3dt PRIVATE -Wl,--wrap=dlopen -Wl,--wrap=dlsym)
+target_compile_definitions(
+    test_sv3dt PRIVATE VALID_ONNX="${CMAKE_CURRENT_SOURCE_DIR}/../deepsort/tiny_reid.onnx")
+set_target_properties(test_sv3dt PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
+target_compile_options(test_sv3dt PRIVATE -Wall -Wextra -Werror)
+add_test(NAME nvmot_sv3dt COMMAND test_sv3dt)

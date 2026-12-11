@@ -36,7 +36,7 @@
   "src/libs/gstelements/nvinferserver": 99.91,
   "src/libs/gstelements/nvof": 62.5,
   "src/libs/gstelements/nvreplay": 80.84,
-  "src/libs/gstelements/nvtracker": 84.78,
+  "src/libs/gstelements/nvtracker": 100.0,
   "src/libs/gstelements/nvvideoencfilesinkbin": 100.0,
   "src/libs/gstelements/nvvideotestsrc": 82.14,
   "src/libs/gstelements/osd": 70.88,
@@ -66,8 +66,8 @@
   "src/libs/roi_gather": 82.9,
   "src/libs/surface": 59.91,
   "src/libs/surftransform": 73.96,
-  "src/libs/tracker": 84.28,
+  "src/libs/tracker": 89.31,
   "src/libs/yml_parser": 100.0,
-  "src/service-maker": 84.66
+  "src/service-maker": 99.73
  }
 }

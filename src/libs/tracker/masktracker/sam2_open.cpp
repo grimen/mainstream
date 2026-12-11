@@ -94,10 +94,9 @@ int g_state = 0; /* 0 unknown, 1 inactive, 2 ready, -1 failed */
 std::string g_path;
 std::string g_sha;
 
+/* sam2_open_prepare calls this once: it leaves g_state at -1 or 2. */
 bool load_api(void)
 {
-    if (g_api.lib)
-        return g_api.parse != nullptr;
     const char *cands[] = {"libmigraphx_c.so", "/opt/rocm/lib/libmigraphx_c.so",
                            "/opt/rocm/lib/libmigraphx_c.so.3", nullptr};
     for (int i = 0; cands[i] && !g_api.lib; ++i)
@@ -142,8 +141,7 @@ bool compile_one(const char *path, Graph *graph)
     void *target = nullptr;
     void *program = nullptr;
     bool ok = false;
-    if (!path || !path[0] || !graph || graph->program)
-        return graph && graph->program;
+    /* sam2_open_prepare compiles each fresh graph once, from a set path. */
     if (g_api.opts_create(&opts) != 0)
         goto done;
     if (g_api.parse(&program, path, opts) != 0)

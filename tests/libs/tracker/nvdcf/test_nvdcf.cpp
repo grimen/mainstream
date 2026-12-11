@@ -753,6 +753,40 @@ static void api_edges()
     NvMOT_DeInit(nullptr);
 }
 
+/* Levels 2 and 4 select 0.75x and 1.5x windows: the 0.75x window of the
+ * blue box with a red centre matches neither pure red nor green, and the
+ * 1.5x window is mostly the green background. A window past the frame edge
+ * is clipped, an empty detector box has no window, and an unreadable
+ * ll-config-file keeps the defaults. */
+static void feature_windows_and_edges()
+{
+    ColorKeep l2 = color_keep("featureImgSizeLevel=2\n");
+    ColorKeep l4 = color_keep("featureImgSizeLevel=4\n");
+    CHECK(!l2.red && !l2.green, "level 2 window mixes centre and box");
+    CHECK(l4.green && !l4.red && !l4.blue, "level 4 window follows the background");
+
+    NvMOTContextHandle ctx = cpu_init("/nonexistent/nvdcf_config.yml");
+    CHECK(NvMOT_UpdateParams(ctx, "probationAge=1\nfeatureImgSizeLevel=4\n") == NvMOTStatus_OK,
+          "level 4 config");
+    Batch b;
+    b.alloc(1);
+    RgbaBuf img;
+    img.alloc(64, 64);
+    img.fill({40.f, 40.f, 24.f, 24.f}, 200, 30, 30);
+    uint64_t ids[2] = {0, 0};
+    for (int fn = 1; fn <= 2; fn++) {
+        DetFrame g;
+        g.set(3, (NvMOTFrameNum)fn,
+              {{0, {40.f, 40.f, 24.f, 24.f}, 0.9f}, {0, {5.f, 5.f, 0.f, 8.f}, 0.9f}});
+        g.attach(&img);
+        NvMOTProcessParams p{1, &g.f};
+        CHECK(NvMOT_Process(ctx, &p, &b.b) == NvMOTStatus_OK, "corner and empty boxes processed");
+        ids[fn - 1] = id_of(b.lists[0], &g.dets[0]);
+    }
+    CHECK(ids[0] != 0 && ids[1] == ids[0], "corner box keeps its id with a clipped window");
+    NvMOT_DeInit(ctx);
+}
+
 int main()
 {
     NvMOTQuery q;
@@ -815,6 +849,7 @@ int main()
     NvMOT_DeInit(ctx);
 
     feature_img_size_level();
+    feature_windows_and_edges();
     visual_input_layouts();
     sample_config_keeps_id();
     visual_tracker_bridges_missed_detections();

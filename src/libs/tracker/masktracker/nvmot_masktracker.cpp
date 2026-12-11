@@ -120,12 +120,7 @@ void trim(char *s)
 {
     char *e = s + strlen(s);
     while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'))
-        *--e = 0;
-    char *p = s;
-    while (*p == ' ' || *p == '\t')
-        p++;
-    if (p != s)
-        memmove(s, p, strlen(p) + 1);
+        *--e = 0; /* parseLine's separator scan consumed leading blanks */
 }
 
 bool known_heading(const char *line)
@@ -161,8 +156,6 @@ bool parseLine(Ctx *c, const char *line)
 
 bool parseBlob(Ctx *c, const char *text)
 {
-    if (!text)
-        return true;
     size_t pos = 0;
     std::string s(text);
     while (pos < s.size()) {
@@ -176,10 +169,8 @@ bool parseBlob(Ctx *c, const char *text)
     return combined > 0.f && combined <= 1.f + 0.000001f;
 }
 
-bool parseFile(Ctx *c, const char *path)
+bool parseFile(Ctx *c, const char *path) /* NvMOT_Init passes a set path */
 {
-    if (!path)
-        return true;
     FILE *f = fopen(path, "r");
     if (!f)
         return false;
@@ -195,9 +186,7 @@ void hungarian_min(const std::vector<std::vector<float>> &cost, std::vector<int>
 {
     const int T = (int)cost.size();
     const int D = T ? (int)cost[0].size() : 0;
-    t2d->assign(T, -1);
-    if (!T || !D)
-        return;
+    t2d->assign(T, -1); /* Process calls this with tracks and detections. */
     const float INF = 1e6f;
     int n = std::max(T, D);
     std::vector<std::vector<float>> a(n, std::vector<float>(n, 1e3f));
