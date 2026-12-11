@@ -112,6 +112,38 @@ need() {
 }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# Find a clang-format that runs from this POSIX shell. The Nix shell's
+# clang-format is a #!/bin/sh wrapper written in bash syntax: under dash it
+# prints "[[: not found" and may stop before formatting. It only adds include
+# paths, which clang-format does not use, so run the clang-format-unwrapped
+# binary beside it; failing that, run a #!/bin/sh script with bash.
+clang_format() {
+    "$CLANG_FORMAT_SHELL" "$CLANG_FORMAT_BIN" "$@"
+}
+resolve_clang_format() {
+    need clang-format
+    CLANG_FORMAT_BIN=$(command -v clang-format)
+    CLANG_FORMAT_SHELL='command'
+    dir=$(dirname -- "$CLANG_FORMAT_BIN")
+    if [ -x "$dir/clang-format-unwrapped" ]; then
+        CLANG_FORMAT_BIN=$dir/clang-format-unwrapped
+    elif head -c 2 "$CLANG_FORMAT_BIN" | grep -q '^#!' && have bash; then
+        CLANG_FORMAT_SHELL=bash
+    fi
+    # Prove it checks formatting before trusting its verdict on the packet: it
+    # must reject an unformatted file and accept a formatted one.
+    probe=$(mktemp -d)
+    printf 'int  probe( void ){return 0;}\n' > "$probe/unformatted.c"
+    printf 'int probe(void) { return 0; }\n' > "$probe/formatted.c"
+    if clang_format --style=LLVM --dry-run -Werror "$probe/unformatted.c" >/dev/null 2>&1 ||
+        ! clang_format --style=LLVM --dry-run -Werror "$probe/formatted.c" >/dev/null 2>&1; then
+        rm -rf "$probe"
+        echo "clang-format self-test failed: $CLANG_FORMAT_BIN does not check formatting" >&2
+        exit 2
+    fi
+    rm -rf "$probe"
+}
+
 C_FILES=$(list_c)
 PY_FILES=$(list_py)
 SH_FILES=$(list_sh)
@@ -119,10 +151,10 @@ CMAKE_FILES=$(list_cmake)
 
 case "$mode" in
 fmt)
-    need clang-format
+    resolve_clang_format
     need ruff
     if [ -n "$C_FILES" ]; then
-        printf '%s\n' "$C_FILES" | while IFS= read -r f; do clang-format -i "$f"; done
+        printf '%s\n' "$C_FILES" | while IFS= read -r f; do clang_format -i "$f"; done
     fi
     if [ -n "$PY_FILES" ]; then
         printf '%s\n' "$PY_FILES" | while IFS= read -r f; do ruff format "$f"; done
@@ -134,11 +166,11 @@ fmt)
     echo 'formatted changed additive files'
     ;;
 lint)
-    need clang-format
+    resolve_clang_format
     need ruff
     need shellcheck
     if [ -n "$C_FILES" ]; then
-        printf '%s\n' "$C_FILES" | while IFS= read -r f; do clang-format --dry-run -Werror "$f"; done
+        printf '%s\n' "$C_FILES" | while IFS= read -r f; do clang_format --dry-run -Werror "$f"; done
     fi
     if [ -n "$PY_FILES" ]; then
         printf '%s\n' "$PY_FILES" | while IFS= read -r f; do

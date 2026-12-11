@@ -4,6 +4,10 @@
 # Contract test: lint selects changed additive files, never vendor baseline.
 set -eu
 
+command -v git >/dev/null 2>&1 || {
+    echo 'SKIP: git not installed'
+    exit 0
+}
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT HUP INT TERM
