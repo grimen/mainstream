@@ -922,6 +922,14 @@ int main(void)
         puts("SKIP native HIP/MIGraphX required for provider allocation contract");
         return 0;
     }
+    /* The HIP runtime also loads where no GPU is visible (a ROCm container
+     * without /dev/kfd); device allocations cannot be measured there. */
+    int (*device_count)(int *) = __real_dlsym(hip, "hipGetDeviceCount");
+    int devices = 0;
+    if (!device_count || device_count(&devices) != 0 || devices < 1) {
+        puts("SKIP a HIP device is required for provider allocation contract");
+        return 0;
+    }
     char directory[] = "/tmp/mainstream-provider-buffers-XXXXXX";
     CHECK(mkdtemp(directory), "create isolated cache fixture");
     char model[256];

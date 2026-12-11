@@ -576,6 +576,16 @@ static gboolean run_migraphx(NvInferServerEngine *e, float *inbuf, int C, int H,
     return FALSE;
 }
 
+const char *nvinferserver_engine_error(const NvInferServerEngine *e)
+{
+    const char *msg = NULL;
+    if (e && e->ort)
+        msg = nvinferserver_ort_last_error();
+    else if (e && e->ctx)
+        msg = provider_error_string(e->ctx);
+    return msg && msg[0] ? msg : "inference run failed";
+}
+
 gboolean nvinferserver_engine_infer_frame(NvInferServerEngine *e, GstVideoFrame *vf,
                                           NvDsFrameMeta *frame, NvDsBatchMeta *batch)
 {
@@ -591,14 +601,17 @@ gboolean nvinferserver_engine_infer_frame(NvInferServerEngine *e, GstVideoFrame 
         int32_t ond = 0;
         size_t nelem = 0;
         int64_t sh[4] = {1, C, H, W};
-        if (nvinferserver_ort_run(e->ort, inbuf, sh, 4, e->in_name, &out, osh, &ond, &nelem) &&
-            out) {
+        gboolean ok =
+            nvinferserver_ort_run(e->ort, inbuf, sh, 4, e->in_name, &out, osh, &ond, &nelem) && out;
+        if (ok)
             publish_output(e, frame, batch, out, nelem, osh, ond, "output");
-            g_free(out);
-        }
+        g_free(out);
         g_free(inbuf);
-        return TRUE;
+        return ok;
     }
+    /* A run that fails returns FALSE: the element reports it as DeepStream's
+     * "inference failed" instead of passing the frame on without metadata. */
+    gboolean ok = FALSE;
     {
         ProviderTensor *outs = NULL;
         int32_t n_out = 0;
@@ -618,9 +631,14 @@ gboolean nvinferserver_engine_infer_frame(NvInferServerEngine *e, GstVideoFrame 
                 else
                     hp = hold;
             }
-            if (hp)
+            if (hp) {
                 publish_output(e, frame, batch, hp, n, outs[0].shape, outs[0].shape_len,
                                outs[0].name);
+                ok = TRUE;
+            }
+            else {
+                GST_WARNING("nvinferserver: device output copy failed");
+            }
             g_free(hold);
         }
         else {
@@ -631,5 +649,5 @@ gboolean nvinferserver_engine_infer_frame(NvInferServerEngine *e, GstVideoFrame 
             provider_outputs_release(e->ctx, outs);
     }
     g_free(inbuf);
-    return TRUE;
+    return ok;
 }

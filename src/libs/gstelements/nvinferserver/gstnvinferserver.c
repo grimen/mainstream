@@ -348,18 +348,28 @@ static GstFlowReturn gst_nvinferserver_transform_ip(GstBaseTransform *trans, Gst
     if (self->have_vinfo && gst_video_frame_map(&vf, &self->vinfo, buf, GST_MAP_READ))
         mapped = TRUE;
 
+    GstFlowReturn ret = GST_FLOW_OK;
     for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
         NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
         if (!fm)
             continue;
-        if (nvinferserver_engine_ready(self->engine) && mapped)
-            nvinferserver_engine_infer_frame(self->engine, &vf, fm, batch);
+        if (nvinferserver_engine_ready(self->engine) && mapped) {
+            if (!nvinferserver_engine_infer_frame(self->engine, &vf, fm, batch)) {
+                /* DeepStream: LIBRARY FAILED, "inference failed with
+                 * unique-id:%d", and the stream stops. */
+                GST_ELEMENT_ERROR(trans, LIBRARY, FAILED,
+                                  ("inference failed with unique-id:%u", self->cfg.unique_id),
+                                  ("%s", nvinferserver_engine_error(self->engine)));
+                ret = GST_FLOW_ERROR;
+                break;
+            }
+        }
         else
             attach_dummy_object(self, fm, batch, w, h);
     }
     if (mapped)
         gst_video_frame_unmap(&vf);
-    return GST_FLOW_OK;
+    return ret;
 }
 
 static void gst_nvinferserver_finalize(GObject *obj)

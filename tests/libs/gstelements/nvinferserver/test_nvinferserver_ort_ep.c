@@ -670,7 +670,10 @@ static void test_engine_ort_infer(void)
         batch = nvds_create_batch_meta(1);
         fm = nvds_acquire_frame_meta_from_pool(batch);
         nvds_add_frame_meta_to_batch(batch, fm);
-        CHECK(nvinferserver_engine_infer_frame(eng, &vf, fm, batch), "ORT infer_frame");
+        /* A failed run fails the frame (DeepStream: "inference failed"). */
+        CHECK(nvinferserver_engine_infer_frame(eng, &vf, fm, batch) == !pass, "ORT infer_frame");
+        if (pass)
+            CHECK(nvinferserver_engine_error(eng)[0], "failed ORT run has an error");
         for (GList *u = fm->frame_user_meta_list; u; u = u->next) {
             NvDsUserMeta *um = u->data;
             if (um->base_meta.meta_type == NVDSINFER_TENSOR_OUTPUT_META) {

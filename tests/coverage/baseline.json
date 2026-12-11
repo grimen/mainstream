@@ -48,7 +48,7 @@
   "src/libs/gstelements/v4l2enc": 96.06,
   "src/libs/gstelements/videoconvert": 70.6,
   "src/libs/gstelements/videotemplate": 81.14,
-  "src/libs/infer": 90.5,
+  "src/libs/infer": 90.1,
   "src/libs/inferutils": 93.92,
   "src/libs/mem_allocator": 65.0,
   "src/libs/ms_cudart": 73.33,

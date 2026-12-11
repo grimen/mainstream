@@ -26,7 +26,7 @@
  * mode instead lets ROCm's own HIP runtime load on a host where it reports no GPU
  * device (it skips when a device is present or the runtime is not installed): every
  * HIP allocation, stream and synchronization then fails, and the provider must
- * report that as an error.
+ * report that as an error for device tensors, while host tensors run on the host.
  *
  * Modes (argv[1]), each a separate process because the binding is process-wide:
  *   full     stand-in exporting the full API
@@ -1317,10 +1317,14 @@ static void test_hip_without_device(int has_async)
     CHECK(contains_ci(provider_error_string(ctx), "pad"), "device pad failure explained");
     provider_destroy(ctx);
 
-    /* Host tensors are staged to the device for the HIP runtime's offload_copy=0 program. */
+    /* Host tensors stay on the host: with no device MIGraphX compiles for its
+     * host "ref" target, and HIP staging would fail. The run uses the
+     * offload_copy=1 program and succeeds. */
     model1("A", 1, 3, 2, 2);
     ProviderTensor host = host_tensor("A", a, k_shape);
-    CHECK(run_once(&cfg, &host, 1, &ctx) == NV_PROV_ERR_DEVICE, "host staging without a device");
+    CHECK(run_once(&cfg, &host, 1, &ctx) == NV_PROV_OK, "host tensors run without a device");
+    CHECK(C->offload_copy == 1, "host run compiled with offload_copy");
+    CHECK(C->run_calls == 1, "host run reaches the program");
     provider_destroy(ctx);
 
     /* Resource failures on the device path leak nothing. */

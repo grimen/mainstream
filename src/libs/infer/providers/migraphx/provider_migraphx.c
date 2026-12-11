@@ -130,6 +130,7 @@ static int (*g_hipFree)(void *);
 static int (*g_hipDeviceSynchronize)(void);
 static int (*g_hipMemcpy)(void *, const void *, size_t, int);
 static int (*g_hipMemset)(void *, int, size_t);
+static int (*g_hipGetDeviceCount)(int *);
 static int (*g_hipStreamCreate)(void **);
 static int (*g_hipStreamCreateWithFlags)(void **, unsigned);
 static int (*g_hipStreamSynchronize)(void *);
@@ -185,6 +186,7 @@ static int bind_hip_unlocked(void)
     g_hipDeviceSynchronize = (int (*)(void))dlsym(g_hip_h, "hipDeviceSynchronize");
     g_hipMemcpy = (int (*)(void *, const void *, size_t, int))dlsym(g_hip_h, "hipMemcpy");
     g_hipMemset = (int (*)(void *, int, size_t))dlsym(g_hip_h, "hipMemset");
+    g_hipGetDeviceCount = (int (*)(int *))dlsym(g_hip_h, "hipGetDeviceCount");
     g_hipStreamCreate = (int (*)(void **))dlsym(g_hip_h, "hipStreamCreate");
     g_hipStreamCreateWithFlags =
         (int (*)(void **, unsigned))dlsym(g_hip_h, "hipStreamCreateWithFlags");
@@ -212,6 +214,23 @@ static int bind_hip(void)
 {
     pthread_mutex_lock(&g_hip_bind_lock);
     int rc = bind_hip_unlocked();
+    pthread_mutex_unlock(&g_hip_bind_lock);
+    return rc;
+}
+
+/* libamdhip64 can load where no device is visible (a ROCm container without
+ * /dev/kfd). Then MIGraphX compiles for the "ref" target, which runs on host
+ * memory, and HIP device staging cannot work: keep host tensors on the host. */
+static int hip_device_present(void)
+{
+    static int present = -1;
+    pthread_mutex_lock(&g_hip_bind_lock);
+    if (present < 0) {
+        int n = 0;
+        present = bind_hip_unlocked() == 0 && g_hipGetDeviceCount && g_hipGetDeviceCount(&n) == 0 &&
+                  n > 0;
+    }
+    int rc = present;
     pthread_mutex_unlock(&g_hip_bind_lock);
     return rc;
 }
@@ -2114,10 +2133,10 @@ static ProviderStatus provider_run_locked(ProviderCtx *c, ProviderProgram *prog,
     int32_t clen = p->shape_len > 0 ? p->shape_len : local[0].shape_len;
     int cbatch = p->batch > 0 ? p->batch : 1;
     int use_oc0 = saw_dev;
-    /* Real MIGraphX + HIP: always offload_copy=0. Mixing oc=1 program_run
+    /* Real MIGraphX + a HIP device: always offload_copy=0. Mixing oc=1 program_run
      * after an oc=0 compile hits hipHostRegister(invalid argument). Host
      * tensors are H2D-staged below. Mock APIs keep the oc=1 host path. */
-    if (!use_oc0 && g_api == &g_real_api && bind_hip() == 0)
+    if (!use_oc0 && g_api == &g_real_api && hip_device_present())
         use_oc0 = 1;
     if (use_oc0) {
         pthread_mutex_lock(&c->lock);

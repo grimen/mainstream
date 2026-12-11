@@ -432,10 +432,12 @@ static void test_tensor_meta_and_preprocess(void)
     CHECK(g_last_in[0] > 125.f && g_last_in[64] < 3.f && g_last_in[128] < 3.f, "NV12 red");
     frame_clear(&f);
 
-    /* A failed run attaches nothing and does not fail the buffer. */
+    /* A failed run attaches nothing and fails the frame: DeepStream's
+     * gst-nvinferserver posts "inference failed" and stops the stream
+     * (src/gst-plugins/gst-nvinferserver/gstnvinferserver.cpp:581-585). */
     g_run_fails = 1;
     frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 1, 1, 1);
-    CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "failed run is not fatal");
+    CHECK(!nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "failed run fails");
     tensor_meta(f.fm, &n);
     CHECK(n == 0, "failed run attaches no tensor meta");
     frame_clear(&f);
@@ -445,7 +447,7 @@ static void test_tensor_meta_and_preprocess(void)
     if (access("/dev/kfd", F_OK) != 0) {
         g_device_out = 1;
         frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 1, 1, 1);
-        CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "device output");
+        CHECK(!nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "device output");
         tensor_meta(f.fm, &n);
         CHECK(n == 0, "uncopyable device output attaches nothing");
         frame_clear(&f);
@@ -548,7 +550,7 @@ static void test_classifier(void)
     /* A single-input graph is re-bound by its name after the first run. */
     g_run_fails = 1;
     frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 0, 0, 0);
-    CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "classifier run fails");
+    CHECK(!nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "classifier run fails");
     CHECK(f.fm->obj_meta_list == NULL, "failed classifier run attaches nothing");
     frame_clear(&f);
     g_run_fails = 0;
@@ -698,7 +700,7 @@ static void test_no_hip_runtime(void)
         return;
     g_device_out = 1;
     frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 1, 1, 1);
-    CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "device output, no HIP");
+    CHECK(!nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "device output, no HIP");
     tensor_meta(f.fm, &n);
     CHECK(n == 0, "a device output without hipMemcpy attaches nothing");
     frame_clear(&f);
@@ -847,6 +849,46 @@ static void test_element(void)
         play_to_eos(pipe, "missing model EOS");
     }
     CHECK(acc.objs == 2 && acc.tensors == 0, "unopenable model falls back to the dummy box");
+    g_free(cfg);
+
+    /* A model run that fails is an element error, as in DeepStream
+     * (gstnvinferserver.cpp:581-585: LIBRARY FAILED, "inference failed with
+     * unique-id:%d"): the pipeline stops with that error instead of running
+     * on without metadata, and it does not hang. */
+    snprintf(yaml, sizeof yaml,
+             "infer_config:\n  unique_id: 8\n  onnx: %s\noutput_control:\n"
+             "  output_tensor_meta: true\n",
+             TINY_ADD);
+    cfg = write_file("runfail.yaml", yaml);
+    snprintf(desc, sizeof desc,
+             "videotestsrc num-buffers=3 ! video/x-raw,format=RGBA,width=8,height=8 ! "
+             "nvinferserver config-file-path=%s ! fakesink name=sink sync=false",
+             cfg);
+    pipe = pipeline(desc, &acc);
+    if (pipe) {
+        GstBus *bus = gst_element_get_bus(pipe);
+        GstMessage *msg;
+        g_run_fails = 1;
+        gst_element_set_state(pipe, GST_STATE_PLAYING);
+        msg = gst_bus_timed_pop_filtered(bus, 30 * GST_SECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+        CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR, "failed run posts an error");
+        if (msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+            GError *err = NULL;
+            gst_message_parse_error(msg, &err, NULL);
+            CHECK(err && g_error_matches(err, GST_LIBRARY_ERROR, GST_LIBRARY_ERROR_FAILED),
+                  "LIBRARY FAILED");
+            CHECK(err && strstr(err->message, "inference failed with unique-id:8"),
+                  "error names the failed inference");
+            g_clear_error(&err);
+        }
+        if (msg)
+            gst_message_unref(msg);
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        g_run_fails = 0;
+        gst_object_unref(bus);
+        gst_object_unref(pipe);
+    }
+    CHECK(acc.tensors == 0, "failed run attaches no tensor meta");
     g_free(cfg);
 }
 

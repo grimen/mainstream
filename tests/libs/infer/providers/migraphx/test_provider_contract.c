@@ -862,6 +862,15 @@ static void test_fixed_batch_padding(void)
     CHECK(out && out[0].ptr == g_run_seen_ptr, "output view of the padded input still valid");
     CHECK(in.shape[0] == 2, "caller tensor shape untouched by padding");
 
+    /* A smaller sample after a larger one: no stale values from the larger
+     * input survive in the padded view. */
+    in.ptr = a;
+    in.shape = small;
+    CHECK(provider_run(ctx, prog, &in, 1, &out, &n_out) == NV_PROV_OK, "pad 1->4 after larger");
+    seen = g_run_seen_ptr;
+    CHECK(seen && seen[0] == 1.0f && seen[11] == 12.0f && seen[12] == 0.0f && seen[47] == 0.0f,
+          "smaller padded input copied and zero-filled again");
+
     /* Full batch passes through unpadded. */
     float full[4 * 12] = {0};
     int64_t four[4] = {4, 3, 2, 2};

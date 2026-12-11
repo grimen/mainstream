@@ -24,8 +24,11 @@ guint64 nvinferserver_engine_native_attempts(void);
 /* 1 when the open engine holds an ORT session whose MIGraphX EP was appended. */
 int nvinferserver_engine_ort_ep_selected(const NvInferServerEngine *e);
 
+/* FALSE when the run fails; nvinferserver_engine_error then says why. */
 gboolean nvinferserver_engine_infer_frame(NvInferServerEngine *e, GstVideoFrame *vf,
                                           NvDsFrameMeta *frame, NvDsBatchMeta *batch);
+/* The backend's last error, never NULL. */
+const char *nvinferserver_engine_error(const NvInferServerEngine *e);
 
 G_END_DECLS
 #endif
