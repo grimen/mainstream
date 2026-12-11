@@ -270,6 +270,20 @@ done:
     memcpy(word, best, (size_t)best_n + 1);
 }
 
+/* Plane 0 as nvbufsurface.h defines it, for host and device frames alike: no
+ * pitch means rows of width pixels, an RGBA/BGRA plane holds four bytes per
+ * pixel, and a bytesPerPix that is not a pixel size (above 4) is not used. */
+static void plane_layout(const NvBufSurfaceParams *sp, int rgba, int *pitch, int *bpp)
+{
+    uint32_t b = sp->planeParams.bytesPerPix[0];
+    *pitch = sp->planeParams.pitch[0] ? (int)sp->planeParams.pitch[0] : (int)sp->pitch;
+    if (*pitch <= 0)
+        *pitch = (int)sp->width;
+    *bpp = (b >= 1 && b <= 4) ? (int)b : 1;
+    if (rgba && *bpp < 4)
+        *bpp = 4;
+}
+
 static int copy_plane(NvBufSurfaceParams *sp, int rgba, uint8_t **out, int *pitch, int *bpp)
 {
     int plane_h;
@@ -278,23 +292,12 @@ static int copy_plane(NvBufSurfaceParams *sp, int rgba, uint8_t **out, int *pitc
     const uint8_t *src;
     hipError_t error;
 
-    *pitch = sp->planeParams.pitch[0] ? (int)sp->planeParams.pitch[0] : (int)sp->pitch;
-    if (*pitch <= 0)
-        *pitch = (int)sp->width;
-    *bpp = sp->planeParams.bytesPerPix[0] ? (int)sp->planeParams.bytesPerPix[0] : 1;
-    if (*bpp < 1)
-        *bpp = 1;
+    plane_layout(sp, rgba, pitch, bpp);
     plane_h = sp->planeParams.height[0] ? (int)sp->planeParams.height[0] : (int)sp->height;
     bytes = (size_t)(*pitch) * (size_t)plane_h;
     if (!sp->dataPtr || bytes == 0)
         return 0;
     src = (const uint8_t *)sp->dataPtr + sp->planeParams.offset[0];
-    if (sp->colorFormat == NVBUF_COLOR_FORMAT_RGBA || sp->colorFormat == NVBUF_COLOR_FORMAT_BGRA) {
-        rgba = 1;
-        if (*bpp < 4)
-            *bpp = 4;
-    }
-    (void)rgba;
     host = g_malloc(bytes);
     error = hipMemcpy(host, src, bytes, hipMemcpyDeviceToHost);
     if (error != hipSuccess && sp->planeParams.offset[0] != 0) {
@@ -334,8 +337,7 @@ static int map_surface(GstBuffer *buf, uint8_t **plane, int *w, int *h, int *pit
         *rgba = sp->colorFormat == NVBUF_COLOR_FORMAT_RGBA ||
                 sp->colorFormat == NVBUF_COLOR_FORMAT_BGRA;
         if (surf->memType == NVBUF_MEM_SYSTEM || surf->memType == NVBUF_MEM_CUDA_UNIFIED) {
-            *pitch = sp->planeParams.pitch[0] ? (int)sp->planeParams.pitch[0] : (int)sp->pitch;
-            *bpp = sp->planeParams.bytesPerPix[0] ? (int)sp->planeParams.bytesPerPix[0] : 1;
+            plane_layout(sp, *rgba, pitch, bpp);
             if (sp->dataPtr) {
                 *plane = (uint8_t *)sp->dataPtr + sp->planeParams.offset[0];
                 return 1;

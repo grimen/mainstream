@@ -422,6 +422,51 @@ static void test_device_layout(const char *path)
     nvds_customlib_close(&lib);
 }
 
+/* Host-readable frames (system and unified memory) with the same unset or
+ * out-of-range plane fields read the way nvbufsurface.h defines them, as the
+ * device path does: no pitch means rows of width pixels, an RGBA plane holds
+ * four bytes per pixel, and a bytesPerPix that is not a pixel size is not
+ * used. These run on any host. */
+static void test_host_layout(const char *path)
+{
+    NvDsCustomLib lib;
+    open_lib(&lib, path);
+    if (!lib.ctx)
+        return;
+    enum { NO_PITCH, BPP_OUT_OF_RANGE, RGBA_NO_BPP };
+    const NvBufSurfaceMemType mems[] = {NVBUF_MEM_SYSTEM, NVBUF_MEM_CUDA_UNIFIED};
+    const struct {
+        int kind;
+        NvBufSurfaceColorFormat fmt;
+        const char *what;
+    } cases[] = {
+        {NO_PITCH, NVBUF_COLOR_FORMAT_NV12, "host frame without pitch"},
+        {BPP_OUT_OF_RANGE, NVBUF_COLOR_FORMAT_NV12, "host frame, bytesPerPix out of range"},
+        {RGBA_NO_BPP, NVBUF_COLOR_FORMAT_RGBA, "RGBA host frame without bytesPerPix"},
+    };
+    for (size_t m = 0; m < sizeof mems / sizeof mems[0]; m++)
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            GstBuffer *buf = make_buffer(mems[m], cases[i].fmt, "MA1N", 0, FULL);
+            Frame *f = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                                 g_quark_from_static_string("nvbufsurface"));
+            if (cases[i].kind == NO_PITCH) {
+                f->params.pitch = 0;
+                f->params.planeParams.pitch[0] = 0;
+                paint(f->pixels, W, 1, "MA1N");
+            }
+            else if (cases[i].kind == BPP_OUT_OF_RANGE) {
+                f->params.planeParams.bytesPerPix[0] = 0x80000000u;
+            }
+            else {
+                f->params.planeParams.bytesPerPix[0] = 0;
+            }
+            CHECK(process(&lib, buf) == NVDS_CUSTOM_BUFFER_OK, cases[i].what);
+            check_word(buf, "MA1N", cases[i].what);
+            gst_buffer_unref(buf);
+        }
+    nvds_customlib_close(&lib);
+}
+
 /* NvDsBatchMeta.frame_meta_list is a public GList. When its first entry is
  * not an NvDsFrameMeta (NULL, or an application's own meta) there is no
  * frame to attach the text to: Buffer_Ok, and the entry is not written. */
@@ -468,6 +513,7 @@ int main(int argc, char **argv)
     test_dictionary(argv[1]);
     test_device_memory(argv[1]);
     test_device_layout(argv[1]);
+    test_host_layout(argv[1]);
     test_first_entry_not_a_frame(argv[1]);
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
