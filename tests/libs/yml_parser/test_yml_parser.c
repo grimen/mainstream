@@ -405,17 +405,16 @@ static void test_source_list(const char *dir)
     l = (GList *)1;
     CHECK(nvds_parse_source_list(&l, path, "null-list") == NVDS_YAML_PARSER_SUCCESS && !l,
           "empty list key: empty");
-    /* The uris may also be written as a YAML sequence, one uri per item. */
-    CHECK(nvds_parse_source_list(&l, path, "seq-list") == NVDS_YAML_PARSER_SUCCESS, "sequence");
-    CHECK(g_list_length(l) == 2, "sequence: blank item dropped");
-    if (g_list_length(l) == 2) {
-        CHECK(!strcmp(g_list_nth_data(l, 0), "file:///a.mp4"), "sequence uri 0");
-        CHECK(!strcmp(g_list_nth_data(l, 1), "rtsp://cam/1"), "sequence uri 1");
-    }
-    g_list_free_full(l, g_free);
+    /* "list" is one semicolon separated string (header). DeepStream reads
+     * string keys with as<std::string>(), which throws on a YAML sequence,
+     * and pysm-apps/common/utils.py splits ["list"] on ';': a sequence is
+     * not a uri list. */
+    l = (GList *)1;
+    CHECK(nvds_parse_source_list(&l, path, "seq-list") == NVDS_YAML_PARSER_ERROR && !l,
+          "a sequence is not a uri list");
     l = (GList *)1;
     CHECK(nvds_parse_source_list(&l, path, "nested-list") == NVDS_YAML_PARSER_ERROR && !l,
-          "a sequence item that is not a uri");
+          "a nested sequence is not a uri list");
     CHECK(nvds_parse_source_list(&l, path, "map-list") == NVDS_YAML_PARSER_ERROR && !l,
           "a mapping is not a uri list");
     CHECK(nvds_parse_source_list(&l, path, "off") == NVDS_YAML_PARSER_DISABLED && !l,
@@ -508,14 +507,69 @@ static void test_enable_status(const char *dir)
     write_file(path, "words-off:\n  enable: false\n"
                      "words-on:\n  enable: yes\n"
                      "odd:\n  enable: maybe\n"
-                     "list:\n  enable: [0]\n");
+                     "list:\n  enable: [0]\n"
+                     "map:\n  enable:\n    a: 1\n"
+                     "blank:\n  enable:\n");
     CHECK(check_enable_status(path, "words-off") == FALSE, "enable: false");
     CHECK(check_enable_status(path, "words-on") == TRUE, "enable: yes");
     CHECK(check_enable_status(path, "absent") == FALSE, "missing group");
-    /* Current behaviour, not a documented rule: an enable value that is not
-     * a boolean does not disable the group. */
-    CHECK(check_enable_status(path, "odd") == TRUE, "enable: maybe");
-    CHECK(check_enable_status(path, "list") == TRUE, "enable: [0]");
+    /* DeepStream reads enable with as<gboolean>() (apps/common/src/deepstream-yaml,
+     * deepstream_gie_yaml.cpp:37), which throws on a value that is not a
+     * number: the group is not usable, so it is not enabled and every
+     * parse entry returns NVDS_YAML_PARSER_ERROR. */
+    const char *bad[] = {"odd", "list", "map", "blank"};
+    for (guint i = 0; i < G_N_ELEMENTS(bad); i++) {
+        CHECK(check_enable_status(path, bad[i]) == FALSE, bad[i]);
+        GstElement *s = gst_element_factory_make("fakesink", NULL);
+        CHECK(nvds_parse_fake_sink(s, path, bad[i]) == NVDS_YAML_PARSER_ERROR, bad[i]);
+        gst_object_unref(s);
+        GList *l = (GList *)1;
+        CHECK(nvds_parse_source_list(&l, path, bad[i]) == NVDS_YAML_PARSER_ERROR && !l, bad[i]);
+        NvDsGieType t;
+        CHECK(nvds_parse_gie_type(&t, path, bad[i]) == NVDS_YAML_PARSER_ERROR, bad[i]);
+        NvDsYamlCodecStatus cs;
+        CHECK(nvds_parse_codec_status(path, bad[i], &cs) == NVDS_YAML_PARSER_ERROR && !cs.enable,
+              bad[i]);
+        guint pos;
+        CHECK(nvds_parse_nvxfer_position(path, bad[i], &pos) == NVDS_YAML_PARSER_ERROR, bad[i]);
+    }
+}
+
+/* A group that is present but empty (every key commented out) is a YAML
+ * null. DeepStream iterates configyml[group] and finds no keys, so the
+ * group keeps its defaults and parses: SUCCESS, enabled. */
+static void test_empty_group(const char *dir)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/empty.yml", dir);
+    write_file(path, "sink:\n  #sync: 1\n  #qos: 0\n"
+                     "source-list:\n"
+                     "primary-gie:\n"
+                     "encoder:\n"
+                     "nvxfer:\n");
+    GstElement *s = gst_element_factory_make("fakesink", NULL);
+    g_object_set(s, "sync", TRUE, NULL);
+    CHECK(nvds_parse_fake_sink(s, path, "sink") == NVDS_YAML_PARSER_SUCCESS, "empty sink");
+    gboolean sync = FALSE;
+    g_object_get(s, "sync", &sync, NULL);
+    CHECK(sync, "empty sink: properties untouched");
+    gst_object_unref(s);
+    GList *l = (GList *)1;
+    CHECK(nvds_parse_source_list(&l, path, "source-list") == NVDS_YAML_PARSER_SUCCESS && !l,
+          "empty source-list: no uris");
+    NvDsGieType t = NVDS_GIE_PLUGIN_INFER_SERVER;
+    CHECK(nvds_parse_gie_type(&t, path, "primary-gie") == NVDS_YAML_PARSER_SUCCESS &&
+              t == NVDS_GIE_PLUGIN_INFER,
+          "empty gie: nvinfer");
+    NvDsYamlCodecStatus cs;
+    memset(&cs, 0, sizeof cs);
+    CHECK(nvds_parse_codec_status(path, "encoder", &cs) == NVDS_YAML_PARSER_SUCCESS && cs.enable &&
+              cs.codec_type == 1,
+          "empty encoder: enabled h264");
+    guint pos = 99;
+    CHECK(nvds_parse_nvxfer_position(path, "nvxfer", &pos) == NVDS_YAML_PARSER_SUCCESS && pos == 0,
+          "empty nvxfer: position 0");
+    CHECK(check_enable_status(path, "sink") == TRUE, "empty group is enabled");
 }
 
 int main(int argc, char **argv)
@@ -604,6 +658,7 @@ int main(int argc, char **argv)
     test_codec_values(dir);
     test_nvxfer_position(dir);
     test_enable_status(dir);
+    test_empty_group(dir);
 
     if (g_fail) {
         fprintf(stderr, "%d failed\n", g_fail);

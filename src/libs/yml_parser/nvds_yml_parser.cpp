@@ -14,7 +14,6 @@
 
 #include <cstring>
 #include <string>
-#include <vector>
 
 /* path is the config file find_group() just loaded: never NULL or empty. */
 static std::string dirname_of(const char *path)
@@ -65,7 +64,9 @@ static bool parse_bool(const std::string &in, gboolean *out)
     return true;
 }
 
-/* Group lookup without the enable check; not a map when absent. */
+/* Group lookup without the enable check; not a map when absent. A group that
+ * is present but empty (every key commented out) is a YAML null: DeepStream
+ * iterates it, finds no keys and keeps its defaults, so it is an empty map. */
 static YAML::Node find_group(gchar *cfg, const char *group)
 {
     if (!cfg || !group)
@@ -77,20 +78,26 @@ static YAML::Node find_group(gchar *cfg, const char *group)
     catch (...) {
         return YAML::Node();
     }
-    if (!doc || !doc.IsMap() || !doc[group] || !doc[group].IsMap())
+    if (!doc || !doc.IsMap() || !doc[group])
+        return YAML::Node();
+    if (doc[group].IsNull())
+        return YAML::Node(YAML::NodeType::Map);
+    if (!doc[group].IsMap())
         return YAML::Node();
     return doc[group];
 }
 
-/* `enable` key of a group; absent means enabled. */
-static gboolean group_enabled(const YAML::Node &g)
+/* `enable` key of a group; absent means enabled. DeepStream reads it with
+ * as<gboolean>() (deepstream_gie_yaml.cpp), which throws on a value that is
+ * not a boolean: that is ERROR here, not a silently enabled group. */
+static NvDsYamlParserStatus group_enabled(const YAML::Node &g)
 {
-    if (!g["enable"] || !g["enable"].IsScalar())
-        return TRUE;
+    if (!g["enable"])
+        return NVDS_YAML_PARSER_SUCCESS;
     gboolean on = TRUE;
-    if (!parse_bool(g["enable"].Scalar(), &on))
-        return TRUE;
-    return on;
+    if (!g["enable"].IsScalar() || !parse_bool(g["enable"].Scalar(), &on))
+        return NVDS_YAML_PARSER_ERROR;
+    return on ? NVDS_YAML_PARSER_SUCCESS : NVDS_YAML_PARSER_DISABLED;
 }
 
 static YAML::Node load_group(gchar *cfg, const char *group, NvDsYamlParserStatus *st)
@@ -99,11 +106,9 @@ static YAML::Node load_group(gchar *cfg, const char *group, NvDsYamlParserStatus
     YAML::Node g = find_group(cfg, group);
     if (!g.IsMap())
         return YAML::Node();
-    if (!group_enabled(g)) {
-        *st = NVDS_YAML_PARSER_DISABLED;
+    *st = group_enabled(g);
+    if (*st != NVDS_YAML_PARSER_SUCCESS)
         return YAML::Node();
-    }
-    *st = NVDS_YAML_PARSER_SUCCESS;
     return g;
 }
 
@@ -251,32 +256,20 @@ NvDsYamlParserStatus nvds_parse_source_list(GList **src_list, gchar *cfg_file_pa
     if (!list || list.IsNull())
         return NVDS_YAML_PARSER_SUCCESS;
     /* Header: "list" holds semicolon separated uri(s); a trailing ';'
-     * (dstest3_config.yml) adds no entry. A YAML sequence is accepted too. */
-    std::vector<std::string> items;
-    if (list.IsScalar()) {
-        gchar **parts = g_strsplit(list.Scalar().c_str(), ";", -1);
-        for (gchar **p = parts; *p; ++p)
-            items.push_back(*p);
-        g_strfreev(parts);
-    }
-    else if (list.IsSequence()) {
-        for (const auto &it : list) {
-            if (!it.IsScalar())
-                return NVDS_YAML_PARSER_ERROR;
-            items.push_back(it.Scalar());
-        }
-    }
-    else {
+     * (dstest3_config.yml) adds no entry. DeepStream reads string keys with
+     * as<std::string>(), which throws on a sequence or a mapping: ERROR. */
+    if (!list.IsScalar())
         return NVDS_YAML_PARSER_ERROR;
-    }
-    for (auto &uri : items) {
-        gchar *u = g_strstrip(g_strdup(uri.c_str()));
+    gchar **parts = g_strsplit(list.Scalar().c_str(), ";", -1);
+    for (gchar **p = parts; *p; ++p) {
+        gchar *u = g_strstrip(g_strdup(*p));
         if (!u[0]) {
             g_free(u);
             continue;
         }
         *src_list = g_list_append(*src_list, u);
     }
+    g_strfreev(parts);
     return NVDS_YAML_PARSER_SUCCESS;
 }
 
@@ -377,8 +370,9 @@ NvDsYamlParserStatus nvds_parse_codec_status(gchar *cfg_file_path, const char *g
             return NVDS_YAML_PARSER_ERROR;
         codec_status->codec_type = (guint)c;
     }
-    codec_status->enable = group_enabled(g);
-    return codec_status->enable ? NVDS_YAML_PARSER_SUCCESS : NVDS_YAML_PARSER_DISABLED;
+    NvDsYamlParserStatus st = group_enabled(g);
+    codec_status->enable = st == NVDS_YAML_PARSER_SUCCESS;
+    return st;
 }
 
 NvDsYamlParserStatus nvds_parse_nvv4l2h264enc(GstElement *element, gchar *cfg_file_path,
@@ -431,12 +425,8 @@ NvDsYamlParserStatus nvds_parse_nvdsanalytics(GstElement *element, gchar *cfg_fi
 gboolean check_enable_status(gchar *cfg_file_path, const char *group)
 {
     NvDsYamlParserStatus st;
-    YAML::Node g = load_group(cfg_file_path, group, &st);
-    if (st == NVDS_YAML_PARSER_DISABLED)
-        return FALSE;
-    if (st != NVDS_YAML_PARSER_SUCCESS)
-        return FALSE;
-    return TRUE;
+    load_group(cfg_file_path, group, &st);
+    return st == NVDS_YAML_PARSER_SUCCESS;
 }
 
 } /* extern C */
