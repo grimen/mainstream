@@ -434,6 +434,9 @@ static GstBuffer *make_pattern(GstClockTime pts)
 /* Pushes bufs (ownership taken) through appsrc caps=<caps> ! dsexample <extra>
  * ! appsink. Output buffers are kept in *out (if given). With eos FALSE the
  * pipeline is torn down after the frames arrive, without an EOS. */
+/* When set, run_frames turns blur-objects on after the element started. */
+static gboolean g_blur_after_start;
+
 static void run_frames(const char *caps, const char *extra, GstBuffer **bufs, int n, gboolean eos,
                        RunResult *r, GPtrArray *out)
 {
@@ -473,6 +476,11 @@ static void run_frames(const char *caps, const char *extra, GstBuffer **bufs, in
             gst_buffer_unref(bufs[i]);
     }
     else {
+        if (g_blur_after_start) {
+            GstElement *ex = gst_bin_get_by_name(GST_BIN(pipe), "ex");
+            g_object_set(ex, "blur-objects", TRUE, NULL);
+            gst_object_unref(ex);
+        }
         for (i = 0; i < n; i++)
             gst_app_src_push_buffer(GST_APP_SRC(src), bufs[i]);
         if (eos)
@@ -722,6 +730,74 @@ static void test_customlib_context_lifetime(void)
 }
 
 /* ---- blur-objects (DS 9.1 gst-dsexample: object mode, RGBA, OpenCV) ---- */
+
+/* Takes a lone dsexample to PAUSED (GstBaseTransform runs start() on the way).
+ * Returns TRUE when the state change succeeded. *stream_failed is set when the
+ * element posted a GST_STREAM_ERROR_FAILED error on its bus. */
+static gboolean start_alone(gboolean full_frame, gboolean blur, gboolean *stream_failed)
+{
+    GstElement *ex = gst_element_factory_make("dsexample", NULL);
+    GstBus *bus = gst_bus_new();
+    GstStateChangeReturn ret;
+    GstMessage *msg;
+
+    *stream_failed = FALSE;
+    CHECK(ex != NULL, "make dsexample");
+    if (!ex) {
+        gst_object_unref(bus);
+        return FALSE;
+    }
+    gst_element_set_bus(ex, bus);
+    g_object_set(ex, "full-frame", full_frame, "blur-objects", blur, NULL);
+    ret = gst_element_set_state(ex, GST_STATE_PAUSED);
+    while ((msg = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR))) {
+        GError *err = NULL;
+        gst_message_parse_error(msg, &err, NULL);
+        if (err && err->domain == GST_STREAM_ERROR && err->code == GST_STREAM_ERROR_FAILED)
+            *stream_failed = TRUE;
+        g_clear_error(&err);
+        gst_message_unref(msg);
+    }
+    gst_element_set_state(ex, GST_STATE_NULL);
+    gst_element_set_bus(ex, NULL);
+    gst_object_unref(bus);
+    gst_object_unref(ex);
+    return ret != GST_STATE_CHANGE_FAILURE;
+}
+
+/* gst-dsexample start(): "does not support blurring while processing full frame",
+ * and without OpenCV a STREAM/FAILED element error. Both refuse to start. */
+static void test_blur_objects_start_checks(void)
+{
+    gboolean failed = FALSE;
+
+    CHECK(!start_alone(TRUE, TRUE, &failed), "full-frame=1 with blur-objects=1 fails at start");
+    CHECK(start_alone(TRUE, FALSE, &failed), "full-frame=1 alone starts");
+    CHECK(start_alone(FALSE, FALSE, &failed), "full-frame=0 alone starts");
+    if (!dsexample_opencv_enabled()) {
+        GstBuffer *b[1];
+        RunResult r;
+        CHECK(!start_alone(FALSE, TRUE, &failed), "blur-objects without OpenCV fails at start");
+        CHECK(failed, "blur-objects without OpenCV posts a STREAM/FAILED error");
+        /* Turned on after start, it fails the first frame instead. */
+        b[0] = make_rgba(0, 0);
+        g_blur_after_start = TRUE;
+        run_frames(RGBA_CAPS, "full-frame=false", b, 1, TRUE, &r, NULL);
+        g_blur_after_start = FALSE;
+        CHECK(r.error && r.n_out == 0, "blur-objects enabled while running fails the frame");
+    }
+    else {
+        /* gst-dsexample set_caps(): "input format should be RGBA when using
+         * blur-objects property". */
+        GstBuffer *b[1];
+        RunResult r;
+        CHECK(start_alone(FALSE, TRUE, &failed), "blur-objects with OpenCV starts");
+        b[0] = make_rgba(0, 0);
+        run_frames("video/x-raw,format=NV12,width=32,height=24,framerate=30/1",
+                   "full-frame=false blur-objects=true", b, 1, TRUE, &r, NULL);
+        CHECK(r.error && r.n_out == 0, "blur-objects refuses non-RGBA caps");
+    }
+}
 
 static void test_blur_objects(void)
 {
@@ -1159,6 +1235,7 @@ int main(int argc, char **argv)
     test_customlib_rejects_event();
     test_customlib_drop_and_error();
     test_customlib_context_lifetime();
+    test_blur_objects_start_checks();
     test_blur_objects();
     test_nvmm_batches_pass();
     test_evidence_same_frame();

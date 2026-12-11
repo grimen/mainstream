@@ -39,6 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /* ---- real C API (dlsym) ------------------------------------------------ */
@@ -351,11 +352,100 @@ static int bind_raw(void)
     return status;
 }
 
+/* Input names of a model, read once from a default parse and cached per file
+ * (device, inode, size and modification time), so only the first compile of
+ * a model pays for the extra parse. Fixed storage: no allocation. */
+#define INPUT_NAMES_MAX 16
+#define INPUT_NAME_CACHE 8
+typedef struct InputNames {
+    dev_t dev;
+    ino_t ino;
+    off_t size;
+    struct timespec mtime;
+    int valid;
+    int n;
+    char names[INPUT_NAMES_MAX][64];
+    size_t rank[INPUT_NAMES_MAX];
+} InputNames;
+
+static InputNames g_input_names[INPUT_NAME_CACHE];
+static unsigned g_input_names_next;
+static pthread_mutex_t g_input_names_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int input_names_same(const InputNames *e, const struct stat *st)
+{
+    return e->valid && e->dev == st->st_dev && e->ino == st->st_ino && e->size == st->st_size &&
+           e->mtime.tv_sec == st->st_mtim.tv_sec && e->mtime.tv_nsec == st->st_mtim.tv_nsec;
+}
+
+/* 0 and *out filled when the model's parameter names are known. */
+static int discover_input_names(const char *path, int batch, InputNames *out)
+{
+    struct stat st;
+    int have_stat = stat(path, &st) == 0;
+    pthread_mutex_lock(&g_input_names_lock);
+    for (int i = 0; have_stat && i < INPUT_NAME_CACHE; i++) {
+        if (input_names_same(&g_input_names[i], &st)) {
+            *out = g_input_names[i];
+            pthread_mutex_unlock(&g_input_names_lock);
+            return 0;
+        }
+    }
+    pthread_mutex_unlock(&g_input_names_lock);
+
+    void *opts = NULL, *prog = NULL, *ps = NULL;
+    const char *names[INPUT_NAMES_MAX];
+    size_t count = 0;
+    int ok = g_raw.onnx_options_create(&opts) == 0 && opts;
+    if (ok) {
+        g_raw.onnx_options_set_default_dim_value(opts, (size_t)(batch > 0 ? batch : 1));
+        ok = g_raw.parse_onnx(&prog, path, opts) == 0 && prog;
+        g_raw.onnx_options_destroy(opts);
+    }
+    ok = ok && g_raw.program_get_parameter_shapes(&ps, prog) == 0 && ps &&
+         g_raw.program_parameter_shapes_size(&count, ps) == 0 && count <= INPUT_NAMES_MAX &&
+         g_raw.program_parameter_shapes_names(names, ps) == 0;
+    memset(out, 0, sizeof *out);
+    for (size_t i = 0; ok && i < count; i++) {
+        const void *sh = NULL;
+        const size_t *lens = NULL;
+        ok = names[i] && strlen(names[i]) < sizeof out->names[0] &&
+             g_raw.program_parameter_shapes_get(&sh, ps, names[i]) == 0 &&
+             g_raw.shape_lengths(&lens, &out->rank[i], sh) == 0;
+        if (ok)
+            snprintf(out->names[i], sizeof out->names[i], "%s", names[i]);
+    }
+    out->n = (int)count;
+    if (ps)
+        g_raw.program_parameter_shapes_destroy(ps);
+    if (prog)
+        g_raw.program_destroy(prog);
+    if (!ok)
+        return -1;
+    out->valid = have_stat;
+    if (have_stat) {
+        out->dev = st.st_dev;
+        out->ino = st.st_ino;
+        out->size = st.st_size;
+        out->mtime = st.st_mtim;
+        pthread_mutex_lock(&g_input_names_lock);
+        g_input_names[g_input_names_next++ % INPUT_NAME_CACHE] = *out;
+        pthread_mutex_unlock(&g_input_names_lock);
+    }
+    return 0;
+}
+
 static int real_parse_onnx(const char *path, int batch, const int64_t *shape, int32_t n_dim,
                            void **out_prog)
 {
     if (!g_raw.parse_onnx || !path || !out_prog)
         return -1;
+    /* Every model input of the requested rank gets the requested shape, so
+     * a static ONNX batch is recompiled at the requested batch whatever the
+     * input is called. The fixed list is used only if discovery fails. */
+    InputNames found;
+    int have_names = shape && n_dim > 0 && g_raw.onnx_options_set_input_parameter_shape &&
+                     discover_input_names(path, batch, &found) == 0;
     void *opts = NULL;
     if (g_raw.onnx_options_create(&opts) != 0 || !opts) {
         set_raw_err("onnx_options_create failed");
@@ -377,7 +467,11 @@ static int real_parse_onnx(const char *path, int batch, const int64_t *shape, in
         /* mainstream change: open parallel-infer graphs use these names. */
         static const char *names[] = {"images",    "input",       "input_rgb", "data", "input_1",
                                       "input_1:0", "image_input", "A",         "B",    NULL};
-        for (int i = 0; names[i]; i++)
+        for (int i = 0; have_names && i < found.n; i++)
+            if (found.rank[i] == (size_t)nd)
+                (void)g_raw.onnx_options_set_input_parameter_shape(opts, found.names[i], dims,
+                                                                   (size_t)nd);
+        for (int i = 0; !have_names && names[i]; i++)
             (void)g_raw.onnx_options_set_input_parameter_shape(opts, names[i], dims, (size_t)nd);
     }
     void *prog = NULL;
@@ -883,11 +977,20 @@ static void real_bindings_release(void *prog)
     real_bindings_free(b);
 }
 
+/* views, shapes and names hold one entry per program output: provider.h sizes
+ * the outputs array by the model, so no output is dropped. Up to eight outputs
+ * use the inline arrays, so the common run path allocates nothing extra. */
+#define REAL_KEEP_INLINE 8
 typedef struct RealKeep {
     void *args;
     int borrowed_args;
-    int64_t shapes[8][8];
-    char names[8][64];
+    ProviderTensor views_inline[REAL_KEEP_INLINE];
+    int64_t shapes_inline[REAL_KEEP_INLINE][8];
+    char names_inline[REAL_KEEP_INLINE][64];
+    size_t n;
+    ProviderTensor *views;
+    int64_t (*shapes)[8];
+    char (*names)[64];
 } RealKeep;
 
 static void real_run_release(void *keep)
@@ -895,6 +998,8 @@ static void real_run_release(void *keep)
     RealKeep *k = keep;
     if (k->args && !k->borrowed_args && g_raw.arguments_destroy)
         g_raw.arguments_destroy(k->args);
+    if (k->views != k->views_inline)
+        free(k->views);
     free(k);
 }
 
@@ -1164,8 +1269,24 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
         if (in[j].device)
             out_dev = 1;
     g_raw.arguments_size(&nout, outs);
-    if (nout > (size_t)out_cap)
-        nout = (size_t)out_cap;
+    k->views = k->views_inline;
+    k->shapes = k->shapes_inline;
+    k->names = k->names_inline;
+    if (nout > REAL_KEEP_INLINE) {
+        /* One block: views, then shapes, then names (each size keeps the next
+         * member aligned). */
+        char *block = calloc(nout, sizeof *k->views + sizeof *k->shapes + sizeof *k->names);
+        if (!block) {
+            set_raw_err("output view allocation failed");
+            real_run_release(k);
+            return -1;
+        }
+        k->views = (ProviderTensor *)block;
+        k->shapes = (int64_t (*)[8])(block + nout * sizeof *k->views);
+        k->names = (char (*)[64])(block + nout * (sizeof *k->views + sizeof *k->shapes));
+    }
+    k->n = nout;
+    ProviderTensor *views = k->views;
     int type_fail = 0;
     for (size_t i = 0; i < nout; i++) {
         const void *oarg = NULL;
@@ -1199,20 +1320,24 @@ static int real_run(void *prog, const ProviderTensor *in, int32_t n_in, Provider
             (data_type = provider_data_type(mgx_type)) < 0)
             type_fail = 1;
         else
-            out[i].data_type = (ProviderDataType)data_type;
-        out[i].name = k->names[i];
-        out[i].ptr = buf;
-        out[i].shape = k->shapes[i];
-        out[i].shape_len = (int32_t)nd;
-        out[i].strides = NULL;
+            views[i].data_type = (ProviderDataType)data_type;
+        views[i].name = k->names[i];
+        views[i].ptr = buf;
+        views[i].shape = k->shapes[i];
+        views[i].shape_len = (int32_t)nd;
+        views[i].strides = NULL;
         /* offload_copy=0 leaves outputs in device memory (same as inputs). */
-        out[i].device = out_dev;
+        views[i].device = out_dev;
     }
     if (type_fail) {
         set_raw_err("unsupported output tensor data type");
         real_run_release(k);
         return -1;
     }
+    /* out holds out_cap views. *n_out reports every output; the provider
+     * reads the views past out_cap from the keep (provider_run_locked). */
+    for (size_t i = 0; i < nout && i < (size_t)out_cap; i++)
+        out[i] = views[i];
     *n_out = (int32_t)nout;
     *keep = k;
     return 0;
@@ -1255,16 +1380,21 @@ typedef struct Prog {
     struct Prog *device_variant;
     void *host_pad[8], *stage[8];
     size_t host_pad_capacity[8], stage_capacity[8];
-    char output_names[8][64];
-    uint32_t output_names_valid;
+    /* Resolved graph output names, one per output, grown with the outputs. */
+    char (*output_names)[64];
+    unsigned char *output_name_valid;
+    int output_names_cap;
     struct Prog *next;
 } Prog;
 
+/* Output views for the last run. The arrays grow to the model's output count
+ * and are kept across runs, so steady-state runs do not allocate. */
 typedef struct OutHold {
-    ProviderTensor views[8];
-    int64_t shapes[8][8];
-    int64_t strides[8][8];
-    char names[8][64];
+    ProviderTensor *views;
+    int64_t (*shapes)[8];
+    int64_t (*strides)[8];
+    char (*names)[64];
+    int cap;
     void *keep;
     int n;
 } OutHold;
@@ -1371,7 +1501,65 @@ static void release_out_locked(ProviderCtx *c)
 {
     if (c->out.keep && g_api->run_release)
         g_api->run_release(c->out.keep);
-    memset(&c->out, 0, sizeof c->out);
+    c->out.keep = NULL;
+    c->out.n = 0;
+}
+
+/* Called under c->lock with no live output views. Grows the output arrays to
+ * n entries (at least eight); the program's resolved names are kept. */
+static int out_reserve_locked(ProviderCtx *c, Prog *p, int n)
+{
+    if (n < 8)
+        n = 8;
+    if (n <= c->out.cap && n <= p->output_names_cap)
+        return 0;
+    int out_n = n > c->out.cap ? n : 0, names_n = n > p->output_names_cap ? n : 0;
+    void *views = NULL, *shapes = NULL, *strides = NULL, *names = NULL;
+    void *prog_names = NULL, *valid = NULL;
+    if (out_n) {
+        views = calloc((size_t)out_n, sizeof *c->out.views);
+        shapes = calloc((size_t)out_n, sizeof *c->out.shapes);
+        strides = calloc((size_t)out_n, sizeof *c->out.strides);
+        names = calloc((size_t)out_n, sizeof *c->out.names);
+    }
+    if (names_n) {
+        prog_names = calloc((size_t)names_n, sizeof *p->output_names);
+        valid = calloc((size_t)names_n, 1);
+    }
+    if ((out_n && (!views || !shapes || !strides || !names)) ||
+        (names_n && (!prog_names || !valid))) {
+        free(views);
+        free(shapes);
+        free(strides);
+        free(names);
+        free(prog_names);
+        free(valid);
+        return -1;
+    }
+    if (out_n) {
+        free(c->out.views);
+        free(c->out.shapes);
+        free(c->out.strides);
+        free(c->out.names);
+        c->out.views = views;
+        c->out.shapes = shapes;
+        c->out.strides = strides;
+        c->out.names = names;
+        c->out.cap = n;
+    }
+    if (names_n) {
+        if (p->output_names_cap) {
+            memcpy(prog_names, p->output_names,
+                   (size_t)p->output_names_cap * sizeof *p->output_names);
+            memcpy(valid, p->output_name_valid, (size_t)p->output_names_cap);
+        }
+        free(p->output_names);
+        free(p->output_name_valid);
+        p->output_names = prog_names;
+        p->output_name_valid = valid;
+        p->output_names_cap = n;
+    }
+    return 0;
 }
 
 /* ProviderTensor has no dtype tag: the host ABI supplies float32 tensors.
@@ -1458,6 +1646,39 @@ ProviderStatus provider_create(const ProviderConfig *cfg, ProviderKind kind, Pro
     return NV_PROV_OK;
 }
 
+/* provider.h: shape/batch values must match the model's declared inputs. As
+ * nvinfer refuses to build a TensorRT engine whose static batch is below the
+ * configured batch-size, a compiled input that matches the requested view but
+ * declares a smaller batch than the program must run is refused here, before
+ * any run, instead of failing every run. Only the real backend exposes the
+ * compiled parameter shapes. */
+static ProviderStatus check_declared_batch(ProviderCtx *c, void *prog, const int64_t *shape,
+                                           int32_t shape_len, int batch)
+{
+    /* prog is new here, so these bindings are released again below: the
+     * first run registers them as before. */
+    RealBindings *b = g_api == &g_real_api ? real_bindings_acquire(prog) : NULL;
+    ProviderStatus status = NV_PROV_OK;
+    for (size_t i = 0; b && shape_len >= 2 && i < b->count && status == NV_PROV_OK; i++) {
+        if (b->ranks[i] != (size_t)shape_len || b->dims[i][0] >= (size_t)batch)
+            continue;
+        int same = 1;
+        for (int32_t d = 1; d < shape_len; d++)
+            same &= shape[d] <= 0 || b->dims[i][d] == (size_t)shape[d];
+        if (same) {
+            char msg[160];
+            snprintf(msg, sizeof msg,
+                     "model input '%s' declares batch %zu, smaller than the requested batch %d",
+                     b->names[i], b->dims[i][0], batch);
+            set_err(c, msg);
+            status = NV_PROV_ERR_BAD_ARG;
+        }
+    }
+    if (b)
+        real_bindings_release(prog);
+    return status;
+}
+
 static ProviderStatus program_get_oc(ProviderCtx *c, const int64_t *shape, int32_t shape_len,
                                      int batch, int offload_copy, ProviderProgram **out)
 {
@@ -1510,6 +1731,8 @@ static ProviderStatus program_get_oc(ProviderCtx *c, const int64_t *shape, int32
         char path[512];
         cache_path(path, sizeof path, c->cfg.cache_dir, key);
         /* migraphx_load logs a hard error when the cache file is absent. */
+        /* A cache file is written only after check_declared_batch passed for
+         * this key (model digest, shape, batch). */
         if (access(path, R_OK) == 0 && g_api->load(path, &prog) == 0 && prog) {
             pthread_mutex_lock(&c->lock);
             hit = find_prog(c, key);
@@ -1576,6 +1799,11 @@ static ProviderStatus program_get_oc(ProviderCtx *c, const int64_t *shape, int32
         }
         want = NV_PROV_FP16;
         mk_key(key, sizeof key, digest, shape, shape_len, eff_batch, want, oc, 0);
+    }
+    ProviderStatus declared = check_declared_batch(c, prog, shape, shape_len, eff_batch);
+    if (declared != NV_PROV_OK) {
+        g_api->destroy(prog);
+        return declared;
     }
     if (c->cfg.cache_dir) {
         char path[512];
@@ -1975,7 +2203,15 @@ static ProviderStatus provider_run_locked(ProviderCtx *c, ProviderProgram *prog,
     if (g_api == &g_real_api)
         real_bindings_acquire(p->prog)->graph_capture_allowed = c->graph_capture_state == 1;
     int st = g_api->run(p->prog, local, n_in, tmp, &ntmp, 8, &keep);
-    if (st != 0 || ntmp < 0 || ntmp > 8) {
+    /* provider.h: the outputs array is sized by the model. The real backend
+     * keeps every view in its keep; a backend that reports more outputs than
+     * it could fill has dropped some, which is a run error. */
+    const ProviderTensor *views = tmp;
+    if (st == 0 && ntmp > 8 && g_api == &g_real_api && keep)
+        views = ((RealKeep *)keep)->views;
+    else if (st == 0 && ntmp > 8)
+        st = -1;
+    if (st != 0 || ntmp < 0) {
         set_err_api(c, "run failed");
         if (keep && g_api->run_release)
             g_api->run_release(keep);
@@ -1984,24 +2220,31 @@ static ProviderStatus provider_run_locked(ProviderCtx *c, ProviderProgram *prog,
 
     pthread_mutex_lock(&c->lock);
     release_out_locked(c);
+    if (out_reserve_locked(c, p, ntmp) != 0) {
+        pthread_mutex_unlock(&c->lock);
+        set_err(c, "output view allocation failed");
+        if (keep && g_api->run_release)
+            g_api->run_release(keep);
+        return NV_PROV_ERR_RUN;
+    }
     c->out.keep = keep;
     c->out.n = ntmp;
     for (int i = 0; i < ntmp; i++) {
-        int nd = tmp[i].shape_len;
+        int nd = views[i].shape_len;
         if (nd > 8)
             nd = 8;
         if (nd < 0)
             nd = 0;
-        if (tmp[i].shape) {
+        if (views[i].shape) {
             for (int d = 0; d < nd; d++)
-                c->out.shapes[i][d] = tmp[i].shape[d];
+                c->out.shapes[i][d] = views[i].shape[d];
         }
-        if (tmp[i].strides) {
+        if (views[i].strides) {
             for (int d = 0; d < nd; d++)
-                c->out.strides[i][d] = tmp[i].strides[d];
+                c->out.strides[i][d] = views[i].strides[d];
         }
-        const char *chosen = tmp[i].name ? tmp[i].name : "output";
-        if (p->output_names_valid & (1u << i)) {
+        const char *chosen = views[i].name ? views[i].name : "output";
+        if (p->output_name_valid[i]) {
             chosen = p->output_names[i];
         }
         else {
@@ -2019,14 +2262,14 @@ static ProviderStatus provider_run_locked(ProviderCtx *c, ProviderProgram *prog,
                     chosen = recovered;
             }
             snprintf(p->output_names[i], sizeof p->output_names[i], "%s", chosen);
-            p->output_names_valid |= 1u << i;
+            p->output_name_valid[i] = 1;
         }
         snprintf(c->out.names[i], sizeof c->out.names[i], "%s", p->output_names[i]);
-        c->out.views[i] = tmp[i];
+        c->out.views[i] = views[i];
         c->out.views[i].name = c->out.names[i];
         c->out.views[i].shape = c->out.shapes[i];
         c->out.views[i].shape_len = nd;
-        c->out.views[i].strides = tmp[i].strides ? c->out.strides[i] : NULL;
+        c->out.views[i].strides = views[i].strides ? c->out.strides[i] : NULL;
     }
     *out = c->out.views;
     *n_out = c->out.n;
@@ -2077,6 +2320,10 @@ ProviderStatus provider_destroy(ProviderCtx *c)
     if (!c)
         return NV_PROV_ERR_BAD_ARG;
     release_out_locked(c);
+    free(c->out.views);
+    free(c->out.shapes);
+    free(c->out.strides);
+    free(c->out.names);
     for (Prog *p = c->programs; p;) {
         Prog *n = p->next;
         if (g_api->destroy && p->prog)
@@ -2086,6 +2333,8 @@ ProviderStatus provider_destroy(ProviderCtx *c)
             if (p->stage[i] && g_hipFree)
                 (void)g_hipFree(p->stage[i]);
         }
+        free(p->output_names);
+        free(p->output_name_valid);
         free(p);
         p = n;
     }

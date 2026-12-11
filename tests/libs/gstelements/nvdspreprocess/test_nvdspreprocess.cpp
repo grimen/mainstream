@@ -2143,23 +2143,21 @@ static void test_roi_clipped_to_frame(void)
     cfg.network_input_shape = {3, 3, 1, 1};
     NvDsPreprocessGroup group;
     group.process_on_roi = TRUE;
-    group.rois.push_back(
-        {0, {{-2.f, -2.f, 10.f, 10.f}, {6.f, 5.f, 3.f, 3.f}, {1.f, 1.f, 0.5f, 0.5f}}});
+    group.rois.push_back({0, {{-2.f, -2.f, 10.f, 10.f}, {1.f, 1.f, 0.5f, 0.5f}}});
     cfg.groups.push_back(group);
     RgbaFrame f(4, 4, 50, 50, 50);
     guint meta_id = 0;
     CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
           "out-of-frame ROI tensor prepared");
     GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
-    CHECK(pm && pm->roi_vector.size() == 3, "every ROI kept");
-    if (pm && pm->roi_vector.size() == 3) {
+    CHECK(pm && pm->roi_vector.size() == 2, "every ROI kept");
+    /* A ROI starting past the frame fails the buffer:
+     * test_degenerate_config_roi_fails_the_frame. */
+    if (pm && pm->roi_vector.size() == 2) {
         const NvDsRoiMeta &a = pm->roi_vector[0];
-        const NvDsRoiMeta &b = pm->roi_vector[1];
-        const NvDsRoiMeta &c = pm->roi_vector[2];
+        const NvDsRoiMeta &c = pm->roi_vector[1];
         CHECK(a.roi.left == 0 && a.roi.top == 0 && a.roi.width == 4 && a.roi.height == 4,
               "ROI larger than the frame is clipped to the frame");
-        CHECK(b.roi.left == 3 && b.roi.top == 3 && b.roi.width == 1 && b.roi.height == 1,
-              "ROI starting past the frame keeps one edge pixel");
         CHECK(c.roi.left == 1 && c.roi.top == 1 && c.roi.width == 1 && c.roi.height == 1,
               "sub-pixel ROI samples one whole pixel");
         CHECK(tensor_float_at(pm->tensor_meta, 3) == 50.f, "clipped ROI samples frame pixels");
@@ -2363,56 +2361,126 @@ static void test_custom_prepare_rejects_invalid_arguments(void)
 
 /* ---- ROI and conversion edge cases from the config contract. ---- */
 
-/* roi-params-src-N gives left;top;width;height. A box with no area names no
- * pixels to crop, so the group falls back to the whole frame, as a group
- * without process-on-roi does. */
-static void test_zero_area_config_roi_uses_whole_frame(void)
+/* gstnvdspreprocess.cpp process-on-roi frame path: a configured ROI is clipped
+ * to the frame (width = frame width - left when it runs past the edge), then
+ * scale_and_fill_data() raises STREAM/FAILED "crop_rect_params dimensions are
+ * zero" for a zero width or height and "out of boundary" for left/top past the
+ * frame. The buffer fails; there is no whole-frame fallback. */
+static bool frame_roi_prepares(const char *roi, int w, int h)
+{
+    std::string text = std::string("[property]\n"
+                                   "network-input-shape=1;3;1;1\n"
+                                   "[group-0]\n"
+                                   "src-ids=0\n"
+                                   "process-on-roi=1\n"
+                                   "roi-params-src-0=") +
+                       roi + "\n";
+    std::string path = write_temp_config(".txt", text.c_str());
+    NvDsPreprocessCfg cfg;
+    CHECK(nvdspreprocess_cfg_parse(&cfg, path.c_str()), "ROI config parses");
+    RgbaFrame f(w, h, 30, 30, 30);
+    guint meta_id = 0;
+    bool ok = nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id);
+    unlink(path.c_str());
+    return ok;
+}
+
+static void test_degenerate_config_roi_fails_the_frame(void)
+{
+    CHECK(!frame_roi_prepares("1;1;0;0", 4, 2), "zero-area ROI fails the frame");
+    CHECK(!frame_roi_prepares("1;1;0;1", 4, 2), "zero-width ROI fails the frame");
+    CHECK(!frame_roi_prepares("1;1;1;0", 4, 2), "zero-height ROI fails the frame");
+    CHECK(!frame_roi_prepares("4;0;2;2", 4, 2), "ROI starting at the right edge fails");
+    CHECK(!frame_roi_prepares("0;5;2;2", 4, 2), "ROI starting below the frame fails");
+    CHECK(frame_roi_prepares("2;0;9;9", 4, 2), "ROI past the edge is clipped, not refused");
+}
+
+/* Object mode with process-on-all-objects=0: should_process_object() skips an
+ * object only when roi.left + roi.width <= rect.left, roi.top + roi.height <=
+ * rect.top, rect.left + rect.width <= roi.left or rect.top + rect.height <=
+ * roi.top. A zero-width ROI is a line: objects straddling it are kept. */
+static void test_zero_width_object_roi_is_a_line(void)
 {
     std::string path = write_temp_config(".txt", "[property]\n"
-                                                 "network-input-shape=1;3;1;1\n"
+                                                 "process-on-frame=0\n"
+                                                 "network-input-shape=4;3;1;1\n"
                                                  "[group-0]\n"
                                                  "src-ids=0\n"
-                                                 "process-on-roi=1\n"
-                                                 "roi-params-src-0=1;1;0;0\n");
+                                                 "process-on-all-objects=0\n"
+                                                 "roi-params-src-0=4;0;0;8\n");
     NvDsPreprocessCfg cfg;
-    CHECK(nvdspreprocess_cfg_parse(&cfg, path.c_str()), "zero-area ROI config parses");
-    RgbaFrame f(4, 2, 30, 30, 30);
+    CHECK(nvdspreprocess_cfg_parse(&cfg, path.c_str()), "object ROI config parses");
+    RgbaFrame f(8, 8, 30, 30, 30);
+    NvDsObjectMeta *across = add_object(f.batch, f.frame, 1, 0, 2, 2, 4, 4);
+    add_object(f.batch, f.frame, 1, 0, 5, 2, 2, 2); /* right of the line */
+    add_object(f.batch, f.frame, 1, 0, 0, 2, 4, 2); /* ends on the line */
     guint meta_id = 0;
     CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
-          "zero-area ROI tensor prepared");
+          "object tensor prepared");
     GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
-    CHECK(pm && pm->roi_vector.size() == 1 && pm->roi_vector[0].roi.left == 0 &&
-              pm->roi_vector[0].roi.top == 0 && pm->roi_vector[0].roi.width == 4 &&
-              pm->roi_vector[0].roi.height == 2,
-          "zero-area ROI is the whole frame");
+    CHECK(pm && pm->roi_vector.size() == 1 && pm->roi_vector[0].object_meta == across,
+          "only the object straddling the zero-width ROI is kept");
     unlink(path.c_str());
 }
 
-/* pixel-normalization-factor is a float; "nan" parses. A NaN normalized value
- * has no integer representation, so every integer tensor-data-type stores 0
- * for it instead of an undefined conversion result. */
-static void test_nan_normalization_stores_zero_in_integer_tensors(void)
+/* nvdspreprocess_lib initLib / normalization_mean_subtraction_impl_initialize:
+ * setScaleOffsets(factor, offsets) runs only when pixel-normalization-factor
+ * > 0. Otherwise the tensor keeps m_Scale = 1.0 and no channel offsets. "nan"
+ * parses as a float and is not > 0, so pixels pass through unscaled. */
+static void test_non_positive_normalization_keeps_unit_scale(void)
 {
-    for (int dtype : {1, 2, 3, 4, 5, 6}) {
-        std::string text = "[property]\nnetwork-input-shape=1;3;1;1\n"
-                           "pixel-normalization-factor=nan\ntensor-data-type=" +
-                           std::to_string(dtype) + "\n";
-        std::string path = write_temp_config(".txt", text.c_str());
-        NvDsPreprocessCfg cfg;
-        CHECK(nvdspreprocess_cfg_parse(&cfg, path.c_str()), "NaN factor config parses");
-        RgbaFrame f(1, 1, 10, 20, 30);
-        guint meta_id = 0;
-        CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
-              "NaN-normalized integer tensor prepared");
-        GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
-        bool zero = pm != NULL;
-        if (pm) {
-            const unsigned char *bytes = (const unsigned char *)pm->tensor_meta->raw_tensor_buffer;
-            for (size_t i = 0; i < pm->tensor_meta->buffer_size; i++)
-                zero &= bytes[i] == 0;
+    for (const char *factor : {"nan", "0", "-2"}) {
+        for (int dtype : {0, 1, 2, 3, 4, 5, 6, 7}) {
+            std::string text = std::string("[property]\nnetwork-input-shape=1;3;1;1\n"
+                                           "offsets=1;2;3\npixel-normalization-factor=") +
+                               factor + "\ntensor-data-type=" + std::to_string(dtype) + "\n";
+            std::string path = write_temp_config(".txt", text.c_str());
+            NvDsPreprocessCfg cfg;
+            CHECK(nvdspreprocess_cfg_parse(&cfg, path.c_str()), "factor config parses");
+            RgbaFrame f(1, 1, 10, 20, 30);
+            guint meta_id = 0;
+            CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+                  "tensor prepared");
+            GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
+            double v[3] = {-1, -1, -1};
+            if (pm) {
+                const void *raw = pm->tensor_meta->raw_tensor_buffer;
+                for (int c = 0; c < 3; c++) {
+                    switch (dtype) {
+                        case 0:
+                            v[c] = ((const float *)raw)[c];
+                            break;
+                        case 1:
+                            v[c] = ((const uint8_t *)raw)[c];
+                            break;
+                        case 2:
+                            v[c] = ((const int8_t *)raw)[c];
+                            break;
+                        case 3:
+                            v[c] = ((const uint32_t *)raw)[c];
+                            break;
+                        case 4:
+                            v[c] = ((const int32_t *)raw)[c];
+                            break;
+                        case 5:
+                            v[c] = (double)((const int64_t *)raw)[c];
+                            break;
+                        case 6:
+                            v[c] = (double)((const uint64_t *)raw)[c];
+                            break;
+                        default:
+                            v[c] = (double)((const _Float16 *)raw)[c];
+                            break;
+                    }
+                }
+            }
+            if (!(v[0] == 10 && v[1] == 20 && v[2] == 30))
+                fprintf(stderr, "  factor %s dtype %d: %g %g %g\n", factor, dtype, v[0], v[1],
+                        v[2]);
+            CHECK(v[0] == 10 && v[1] == 20 && v[2] == 30,
+                  "non-positive factor: scale 1, offsets unused");
+            unlink(path.c_str());
         }
-        CHECK(zero, "NaN converts to integer zero");
-        unlink(path.c_str());
     }
 }
 
@@ -2996,8 +3064,9 @@ int main(int argc, char **argv)
     test_unmappable_buffer_fails_stream();
     test_buffer_before_caps_gets_batch_meta_only();
     test_custom_prepare_rejects_invalid_arguments();
-    test_zero_area_config_roi_uses_whole_frame();
-    test_nan_normalization_stores_zero_in_integer_tensors();
+    test_degenerate_config_roi_fails_the_frame();
+    test_zero_width_object_roi_is_a_line();
+    test_non_positive_normalization_keeps_unit_scale();
     test_surfaces_the_host_cannot_read_are_rejected();
     test_roi_gather_failure_falls_back_to_host_sampler();
     test_extents_past_fast_path_range_sample_correctly();

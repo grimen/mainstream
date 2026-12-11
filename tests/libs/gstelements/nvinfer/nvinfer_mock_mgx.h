@@ -38,6 +38,8 @@ typedef struct NvInferMock {
     int runs2;
     const char *accept_input; /* NULL: any input name binds */
     int fail_precision;       /* compile fails for this precision; -1 never */
+    int fail_parse_above;     /* parse fails for a larger batch; 0 never */
+    int parse_batch;          /* batch of the last successful parse */
     int compiles;
     int runs;
     int64_t in_shape[8];

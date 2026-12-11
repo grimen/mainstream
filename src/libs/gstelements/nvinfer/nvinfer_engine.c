@@ -2741,6 +2741,32 @@ static int onnx_first_input_dims(const char *path, int64_t *dims, int *rank)
     return nd > 0;
 }
 
+/* The model's static batch for a rank-4 first input, or 0. */
+static int onnx_static_batch(const char *path, int input_tensor_meta)
+{
+    int64_t dims[8] = {0};
+    int rank = 0;
+    return !input_tensor_meta && onnx_first_input_dims(path, dims, &rank) && rank == 4 &&
+                   dims[0] > 0 && dims[0] <= G_MAXINT
+               ? (int)dims[0]
+               : 0;
+}
+
+/* A MIGraphX program is compiled: write model-engine-file and finish. */
+static NvInferEngine *migraphx_opened(NvInferEngine *e, int C, int H, int W)
+{
+    if (!nvinfer_write_engine_file(e)) {
+        GST_ERROR("nvinfer: could not write model-engine-file %s", e->cfg.engine_file);
+        provider_destroy(e->ctx);
+        e->ctx = NULL;
+        nvinfer_engine_close(e);
+        return NULL;
+    }
+    g_strlcpy(e->backend, "migraphx", sizeof e->backend);
+    e->npar = 1;
+    return engine_finish_open(e, C, H, W);
+}
+
 NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
 {
     NvInferEngine *e;
@@ -2950,16 +2976,7 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
                 return engine_finish_open(e, C, H, W);
             }
             if (provider_program_get(e->ctx, e->shape, e->shape_len, B, &e->prog) == NV_PROV_OK) {
-                if (!nvinfer_write_engine_file(e)) {
-                    GST_ERROR("nvinfer: could not write model-engine-file %s", e->cfg.engine_file);
-                    provider_destroy(e->ctx);
-                    e->ctx = NULL;
-                    nvinfer_engine_close(e);
-                    return NULL;
-                }
-                g_strlcpy(e->backend, "migraphx", sizeof e->backend);
-                e->npar = 1;
-                return engine_finish_open(e, C, H, W);
+                return migraphx_opened(e, C, H, W);
             }
             /* mainstream change: network-mode=2 asks for FP16. A failed
              * FP16 compile is retried in FP32 on a fresh program. The provider
@@ -2974,17 +2991,34 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
                 if (provider_create(&pc, NV_PROV_MIGRAPHX, &e->ctx) == NV_PROV_OK && e->ctx &&
                     provider_program_get(e->ctx, e->shape, e->shape_len, B, &e->prog) ==
                         NV_PROV_OK) {
-                    if (!nvinfer_write_engine_file(e)) {
-                        GST_ERROR("nvinfer: could not write model-engine-file %s",
-                                  e->cfg.engine_file);
-                        provider_destroy(e->ctx);
-                        e->ctx = NULL;
-                        nvinfer_engine_close(e);
-                        return NULL;
-                    }
-                    g_strlcpy(e->backend, "migraphx", sizeof e->backend);
-                    e->npar = 1;
-                    return engine_finish_open(e, C, H, W);
+                    return migraphx_opened(e, C, H, W);
+                }
+            }
+            /* mainstream change: DS refuses at engine build when batch-size
+             * exceeds the engine's max batch (nvdsinfer_context_impl.cpp:2120-2124,
+             * checkBackendParams). The provider recompiles a static ONNX at
+             * batch-size, because one batched MIGraphX run is faster. Only
+             * when that compile fails (a batch baked into the graph) does
+             * the engine take the model's static batch as its capacity and
+             * run capacity-sized chunks on MIGraphX; ORT is the last resort. */
+            int static_batch = onnx_static_batch(model, e->cfg.input_tensor_meta);
+            if (static_batch > 0 && static_batch < B) {
+                GST_WARNING("nvinfer: batch %d compile failed (%s); running chunks of the "
+                            "model's batch %d",
+                            B, e->ctx ? provider_error_string(e->ctx) : "no context", static_batch);
+                provider_destroy(e->ctx);
+                e->ctx = NULL;
+                e->prog = NULL;
+                B = static_batch;
+                e->shape[0] = B;
+                e->cfg.batch_size = (guint)B;
+                pc.batch_fixed = B;
+                if (provider_create(&pc, NV_PROV_MIGRAPHX, &e->ctx) == NV_PROV_OK && e->ctx &&
+                    (!e->cfg.int8_calib_file[0] || e->cfg.network_mode != 1 ||
+                     provider_set_int8_calibration(e->ctx, e->cfg.int8_calib_file) == NV_PROV_OK) &&
+                    provider_program_get(e->ctx, e->shape, e->shape_len, B, &e->prog) ==
+                        NV_PROV_OK) {
+                    return migraphx_opened(e, C, H, W);
                 }
             }
             GST_WARNING("nvinfer: MIGraphX compile failed (%s); trying ORT-MIGraphX EP",

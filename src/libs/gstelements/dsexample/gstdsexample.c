@@ -151,6 +151,18 @@ static gboolean gst_dsexample_start(GstBaseTransform *trans)
     NvDsCustomLibCreateParams params;
     GError *err = NULL;
 
+    /* gst-dsexample start(): object blurring is refused with full-frame
+     * processing, and without OpenCV, before anything is set up. */
+    if (self->process_full_frame && self->blur_objects) {
+        GST_ERROR_OBJECT(self, "Error: does not support blurring while processing full frame");
+        return FALSE;
+    }
+    if (self->blur_objects && !dsexample_opencv_enabled()) {
+        GST_ELEMENT_ERROR(self, STREAM, FAILED,
+                          ("OpenCV has been deprecated, hence object blurring will not work."),
+                          ("blur-objects needs a build with OpenCV"));
+        return FALSE;
+    }
     memset(&params, 0, sizeof(params));
     params.element = trans;
     params.gpu_id = self->gpu_id;
@@ -185,6 +197,21 @@ static gboolean gst_dsexample_set_caps(GstBaseTransform *trans, GstCaps *in_caps
     GstDsExample *self = GST_DSEXAMPLE(trans);
     NvDsCustomLibCreateParams params = {0};
 
+#if defined(DSEXAMPLE_HAVE_OPENCV)
+    /* gst-dsexample set_caps(): object blurring works on RGBA only. start()
+     * refuses blur-objects in a build without OpenCV, so this check is
+     * compiled only where it can run. */
+    if (self->blur_objects && !self->process_full_frame) {
+        GstVideoInfo info;
+        if (!gst_video_info_from_caps(&info, in_caps) ||
+            GST_VIDEO_INFO_FORMAT(&info) != GST_VIDEO_FORMAT_RGBA) {
+            GST_ELEMENT_ERROR(self, STREAM, FAILED,
+                              ("input format should be RGBA when using blur-objects property"),
+                              (NULL));
+            return FALSE;
+        }
+    }
+#endif
     params.element = trans;
     params.in_caps = in_caps;
     params.out_caps = out_caps;
@@ -240,10 +267,10 @@ static GstFlowReturn gst_dsexample_transform_ip(GstBaseTransform *trans, GstBuff
     if (rc != NVDS_CUSTOM_BUFFER_OK)
         return GST_FLOW_ERROR;
     /* blur-objects applies only in object mode (full-frame=0), which is what
-     * deepstream-opencv-test sets. The property used to be stored and ignored. */
+     * deepstream-opencv-test sets. start() refuses the other combinations;
+     * the properties can still change while running. */
     if (!self->blur_objects || self->process_full_frame)
         return GST_FLOW_OK;
-    /* Without OpenCV dsexample_blur_buffer always fails. */
     caps = gst_pad_get_current_caps(GST_BASE_TRANSFORM_SINK_PAD(trans));
     ok = dsexample_blur_buffer(buf, caps);
     if (caps)

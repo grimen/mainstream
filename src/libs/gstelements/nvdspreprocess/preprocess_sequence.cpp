@@ -9,6 +9,7 @@
  * __noinline__, which breaks glib's __has_attribute, and hip's iosfwd
  * forward-declares std::string before its std::hash specialization. */
 #include "preprocess_sequence.h"
+#include "preprocess_roi.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -98,42 +99,6 @@ struct SrcPlane {
     std::vector<uint8_t> own0;
     std::vector<uint8_t> own1;
 };
-
-static void clamp_roi(NvDsPreprocessRoi *r, int fw, int fh)
-{
-    if (fw < 1)
-        fw = 1;
-    if (fh < 1)
-        fh = 1;
-    if (!r || r->width <= 0.f || r->height <= 0.f) {
-        if (!r)
-            return;
-        r->left = 0;
-        r->top = 0;
-        r->width = (float)fw;
-        r->height = (float)fh;
-    }
-    if (r->left < 0)
-        r->left = 0;
-    if (r->top < 0)
-        r->top = 0;
-    if (r->left >= (float)fw)
-        r->left = (float)(fw - 1);
-    if (r->top >= (float)fh)
-        r->top = (float)(fh - 1);
-    if (r->left + r->width > (float)fw)
-        r->width = (float)fw - r->left;
-    if (r->top + r->height > (float)fh)
-        r->height = (float)fh - r->top;
-    if (r->width < 1.f)
-        r->width = 1.f;
-    if (r->height < 1.f)
-        r->height = 1.f;
-    r->left = (float)(int)r->left;
-    r->top = (float)(int)r->top;
-    r->width = (float)(int)r->width;
-    r->height = (float)(int)r->height;
-}
 
 static uint8_t sat8(int v)
 {
@@ -324,14 +289,17 @@ struct Picked {
     guint batch_id = 0;
 };
 
+/* As in the tensor path: a configured ROI is clipped like gstnvdspreprocess.cpp,
+ * one that names no pixels fails the buffer (*ok = false), and the sampled
+ * rectangle is clamped in double so its published metadata stays in the frame. */
 static std::vector<Picked> pick_rois(const NvDsPreprocessCfg *cfg, NvDsFrameMeta *frame, int fw,
-                                     int fh, guint batch_id)
+                                     int fh, guint batch_id, bool *ok)
 {
     std::vector<Picked> out;
     const int src_id = frame ? (int)frame->source_id : 0;
     const auto &groups = cfg->groups;
     if (groups.empty()) {
-        NvDsPreprocessRoi full{};
+        NvDsPreprocessRoi full{0.f, 0.f, (float)fw, (float)fh};
         clamp_roi(&full, fw, fh);
         out.push_back({full, frame, batch_id});
         return out;
@@ -343,14 +311,17 @@ static std::vector<Picked> pick_rois(const NvDsPreprocessCfg *cfg, NvDsFrameMeta
             for (const auto &pair : g.rois) {
                 if (pair.first != src_id && pair.first != -1)
                     continue;
-                for (auto r : pair.second) {
+                for (const auto &roi : pair.second) {
+                    NvDsPreprocessRoi r = clip_config_roi(roi, fw, fh);
+                    if (!(r.width > 0.f) || !(r.height > 0.f))
+                        *ok = false;
                     clamp_roi(&r, fw, fh);
                     out.push_back({r, frame, batch_id});
                 }
             }
         }
         else {
-            NvDsPreprocessRoi full{};
+            NvDsPreprocessRoi full{0.f, 0.f, (float)fw, (float)fh};
             clamp_roi(&full, fw, fh);
             out.push_back({full, frame, batch_id});
         }
@@ -652,6 +623,7 @@ gboolean nvdspreprocess_sequence_push(void *handle, GstBuffer *buf, NvDsBatchMet
         surface = gst_nv_mux_surface_meta_peek(buf);
 
     std::vector<Picked> picked;
+    bool rois_ok = true;
     if (batch->frame_meta_list) {
         for (GList *l = batch->frame_meta_list; l; l = l->next) {
             auto *frame = (NvDsFrameMeta *)l->data;
@@ -665,15 +637,18 @@ gboolean nvdspreprocess_sequence_push(void *handle, GstBuffer *buf, NvDsBatchMet
                 fw = (int)GST_VIDEO_FRAME_WIDTH(vf);
             if (fh <= 0 && vf)
                 fh = (int)GST_VIDEO_FRAME_HEIGHT(vf);
-            auto part = pick_rois(cfg, frame, fw > 0 ? fw : 1, fh > 0 ? fh : 1, frame->batch_id);
+            auto part =
+                pick_rois(cfg, frame, fw > 0 ? fw : 1, fh > 0 ? fh : 1, frame->batch_id, &rois_ok);
             picked.insert(picked.end(), part.begin(), part.end());
         }
     }
     else if (vf) {
         auto part = pick_rois(cfg, nullptr, (int)GST_VIDEO_FRAME_WIDTH(vf),
-                              (int)GST_VIDEO_FRAME_HEIGHT(vf), 0);
+                              (int)GST_VIDEO_FRAME_HEIGHT(vf), 0, &rois_ok);
         picked.insert(picked.end(), part.begin(), part.end());
     }
+    if (!rois_ok)
+        return FALSE;
     if (picked.empty())
         return TRUE;
 

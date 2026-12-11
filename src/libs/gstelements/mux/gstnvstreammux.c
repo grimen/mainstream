@@ -1448,12 +1448,6 @@ static GList *video_take(GstNvStreamMux *mux)
 
 /* The open event header fixes both the type and source-id field. Create the
  * small event locally; the closed gst_helper event constructors are not used. */
-static GstEvent *new_source_event(GstEventType type, guint id)
-{
-    return gst_event_new_custom(
-        type, gst_structure_new("nv-source-event", "source-id", G_TYPE_UINT, id, NULL));
-}
-
 /* Called under mux->lock. Emit only after this source's queued and in-flight
  * buffers have left the mux, even if other sources are still producing. */
 static gboolean next_stream_eos(GstNvStreamMux *mux, guint *id, gboolean *aux)
@@ -1505,7 +1499,7 @@ static void push_deferred_events(GstNvStreamMux *mux)
         g_mutex_unlock(&mux->lock);
         GstEvent *event = type == (GstEventType)GST_NVEVENT_PAD_DELETED
                               ? gst_nvevent_new_pad_deleted(id)
-                              : new_source_event(type, id);
+                              : gst_nvevent_new_stream_eos(id);
         if (aux)
             (void)push_src_audio_event(mux, event);
         else
@@ -1543,8 +1537,7 @@ static gpointer mux_loop(gpointer data)
         gboolean source_aux = FALSE;
         if (next_stream_eos(mux, &source_id, &source_aux)) {
             g_mutex_unlock(&mux->lock);
-            GstEvent *source_eos =
-                new_source_event((GstEventType)GST_NVEVENT_STREAM_EOS, source_id);
+            GstEvent *source_eos = gst_nvevent_new_stream_eos(source_id);
             if (source_aux)
                 (void)push_src_audio_event(mux, source_eos);
             else
@@ -2050,7 +2043,7 @@ static void gst_nvstreammux_release_pad(GstElement *element, GstPad *pad)
     if (source_event == (GstEventType)GST_NVEVENT_PAD_DELETED)
         (void)gst_pad_push_event(mux->srcpad, gst_nvevent_new_pad_deleted(source_id));
     else if (source_event == (GstEventType)GST_NVEVENT_STREAM_EOS) {
-        GstEvent *eos = new_source_event(source_event, source_id);
+        GstEvent *eos = gst_nvevent_new_stream_eos(source_id);
         if (source_aux)
             (void)push_src_audio_event(mux, eos);
         else

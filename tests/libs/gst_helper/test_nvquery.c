@@ -348,6 +348,18 @@ static int check_text_embedding(void)
     CHECK(!gst_nvquery_text_embedding_parse(other, &id, &created, &model, &data));
     CHECK(!gst_nvquery_text_embedding_parse_request(other, &input, &model));
     gst_query_unref(other);
+
+    /* The nvmultiurisrcbin call site stores `id ? id : ""` after a successful
+     * parse: a responder that leaves the id unset still answered. */
+    GstQuery *no_id = gst_nvquery_text_embedding_new("t", "m");
+    gst_nvquery_text_embedding_set(no_id, NULL, 5ULL, "m2", &json);
+    id = "stale";
+    CHECK(gst_nvquery_text_embedding_parse(no_id, &id, &created, &model, &data));
+    CHECK(id == NULL && created == 5ULL && data != NULL);
+    gst_nvquery_text_embedding_set(no_id, NULL, 6ULL, NULL, &json);
+    CHECK(gst_nvquery_text_embedding_parse(no_id, &id, &created, &model, &data));
+    CHECK(id == NULL && model == NULL && created == 6ULL);
+    gst_query_unref(no_id);
     g_value_unset(&json);
     gst_query_unref(q);
     return 0;
@@ -398,6 +410,13 @@ static int check_image_embedding(void)
     CHECK(!gst_nvquery_image_embedding_parse(other, &id, &created, &model, &data));
     CHECK(!gst_nvquery_image_embedding_parse_request(other, &path, &model, &bbox, &l, &t, &w, &h));
     gst_query_unref(other);
+
+    GstQuery *no_id = gst_nvquery_image_embedding_new("/p", "m", FALSE, 0, 0, 0, 0);
+    gst_nvquery_image_embedding_set(no_id, NULL, 7ULL, "m2", &json);
+    id = "stale";
+    CHECK(gst_nvquery_image_embedding_parse(no_id, &id, &created, &model, &data));
+    CHECK(id == NULL && created == 7ULL && data != NULL);
+    gst_query_unref(no_id);
     g_value_unset(&json);
     return 0;
 }

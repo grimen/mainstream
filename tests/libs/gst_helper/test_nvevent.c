@@ -56,6 +56,80 @@ static void check_source_events(void)
                        GST_NVEVENT_STREAM_RESET);
 }
 
+static guint sticky_count(GstPad *pad, GstNvEventType type)
+{
+    guint kept = 0;
+    for (guint i = 0; i < 8; i++) {
+        GstEvent *e = gst_pad_get_sticky_event(pad, (GstEventType)type, i);
+        if (e) {
+            kept++;
+            gst_event_unref(e);
+        }
+    }
+    return kept;
+}
+
+static GstEvent *segment_for(guint source_id)
+{
+    GstSegment seg;
+    gst_segment_init(&seg, GST_FORMAT_TIME);
+    return gst_nvevent_new_stream_segment(source_id, &seg);
+}
+
+static GstEvent *start_for(guint source_id)
+{
+    gchar id[] = "s";
+    return gst_nvevent_new_stream_start(source_id, id);
+}
+
+/* gst-nvevent.h: every per-source event is STICKY | STICKY_MULTI "to ensure that
+ * events are not dropped in case of leaky queue". A pad's sticky store keeps one
+ * STICKY_MULTI event per structure name, so a second source's event must not
+ * replace the first source's event; a repeat for the same source replaces it. */
+static void check_sticky_per_source(const char *what, NewSourceEvent make, GstNvEventType type)
+{
+    GstPad *pad = gst_pad_new("sink", GST_PAD_SINK);
+    gst_pad_set_active(pad, TRUE);
+    GstEvent *a = make(0), *b = make(1), *a2 = make(0);
+    CHECK(GST_EVENT_IS_STICKY(a), what);
+    gst_pad_store_sticky_event(pad, a);
+    gst_pad_store_sticky_event(pad, b);
+    CHECK(sticky_count(pad, type) == 2, what);
+    gst_pad_store_sticky_event(pad, a2);
+    CHECK(sticky_count(pad, type) == 2, what);
+    guint ids = 0;
+    for (guint i = 0; i < 2; i++) {
+        GstEvent *e = gst_pad_get_sticky_event(pad, (GstEventType)type, i);
+        guint id = 99;
+        if (e) {
+            const GstStructure *s = gst_event_get_structure(e);
+            gst_structure_get_uint(s, "source-id", &id);
+            gst_event_unref(e);
+        }
+        ids |= 1u << (id < 31 ? id : 31);
+    }
+    CHECK(ids == 3u, what);
+    gst_event_unref(a);
+    gst_event_unref(b);
+    gst_event_unref(a2);
+    gst_object_unref(pad);
+}
+
+static void check_sticky_events(void)
+{
+    check_sticky_per_source("sticky pad-added per source", gst_nvevent_new_pad_added,
+                            GST_NVEVENT_PAD_ADDED);
+    check_sticky_per_source("sticky pad-deleted per source", gst_nvevent_new_pad_deleted,
+                            GST_NVEVENT_PAD_DELETED);
+    check_sticky_per_source("sticky stream-eos per source", gst_nvevent_new_stream_eos,
+                            GST_NVEVENT_STREAM_EOS);
+    check_sticky_per_source("sticky stream-reset per source", gst_nvevent_new_stream_reset,
+                            GST_NVEVENT_STREAM_RESET);
+    check_sticky_per_source("sticky stream-segment per source", segment_for,
+                            GST_NVEVENT_STREAM_SEGMENT);
+    check_sticky_per_source("sticky stream-start per source", start_for, GST_NVEVENT_STREAM_START);
+}
+
 static void check_stream_start(void)
 {
     gchar name[] = "stream-7";
@@ -162,6 +236,7 @@ int main(void)
 {
     gst_init(NULL, NULL);
     check_source_events();
+    check_sticky_events();
     check_stream_start();
     check_update_caps();
 

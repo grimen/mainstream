@@ -14,11 +14,15 @@ static char g_err[64];
 
 static int m_parse(const char *path, int batch, const int64_t *shape, int32_t n_dim, void **out)
 {
-    (void)batch;
     (void)shape;
     (void)n_dim;
     if (!path || access(path, R_OK) != 0)
         return -1;
+    if (g_mock.fail_parse_above && batch > g_mock.fail_parse_above) {
+        g_strlcpy(g_err, "parse: batch baked into the graph", sizeof g_err);
+        return -1;
+    }
+    g_mock.parse_batch = batch;
     *out = g_strdup(path);
     return 0;
 }

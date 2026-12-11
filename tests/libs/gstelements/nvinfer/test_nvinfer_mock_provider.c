@@ -709,6 +709,16 @@ static void test_fp16_fallback_and_engine_file(void)
     CHECK(load_cfg(&cfg, "network-type=100\ninfer-dims=3;8;8\n"), "config");
     CHECK(nvinfer_engine_open(&cfg) == NULL, "uncompilable model does not open");
     nvinfer_cfg_clear(&cfg);
+
+    /* model-engine-file cannot be written: the engine does not open. */
+    mock_reset();
+    gchar *bad = g_strdup_printf("network-type=100\ninfer-dims=3;8;8\n"
+                                 "model-engine-file=%s/missing-dir/model.engine\n",
+                                 g_dir);
+    CHECK(load_cfg(&cfg, bad), "config");
+    CHECK(nvinfer_engine_open(&cfg) == NULL, "unwritable model-engine-file fails the open");
+    nvinfer_cfg_clear(&cfg);
+    g_free(bad);
     g_free(props);
     g_free(engine);
 }
@@ -834,6 +844,68 @@ static void test_onnx_static_input(void)
     g_free(path);
     g_free(body);
     g_free(model);
+}
+
+/* Opens tiny_conv.onnx (static images[1,3,8,8]; the input name is not in the
+ * provider's fixed list) with batch-size=8. */
+static NvInferEngine *open_tiny_conv_batch8(NvInferCfg *cfg)
+{
+    gchar *model = g_build_filename(NVINFER_REPO_ROOT, "tests/models/tiny_conv.onnx", NULL);
+    gchar *body = g_strdup_printf(
+        "[property]\nonnx-file=%s\nnetwork-type=100\ninfer-dims=3;8;8\nbatch-size=8\n", model);
+    gchar *path = write_file("onnx-b8.txt", body);
+    GError *err = NULL;
+    float zero = 0.f;
+    int64_t sh[2] = {1, 1};
+    mock_output("output", sh, 2, &zero, sizeof zero, NV_PROV_FLOAT);
+    nvinfer_cfg_init(cfg);
+    CHECK(nvinfer_cfg_parse_ini(cfg, path, &err), "batch-size 8 config");
+    g_clear_error(&err);
+    g_free(path);
+    g_free(body);
+    g_free(model);
+    return nvinfer_engine_open(cfg);
+}
+
+/* A static ONNX batch below batch-size is recompiled at batch-size: one
+ * MIGraphX program of batch 8, so the primary chunk loop runs up to eight
+ * frames per provider call. */
+static void test_static_batch_compiled_at_batch_size(void)
+{
+    NvInferCfg cfg;
+    mock_reset();
+    NvInferEngine *e = open_tiny_conv_batch8(&cfg);
+    CHECK(e && strcmp(nvinfer_engine_backend(e), "migraphx") == 0, "batch-size 8 on MIGraphX");
+    CHECK(g_mock.parse_batch == 8, "static batch-1 model parsed at batch 8");
+    CHECK(e && nvinfer_engine_primary_capacity(e) == 8, "eight frames per provider call");
+    if (e)
+        nvinfer_engine_close(e);
+    nvinfer_cfg_clear(&cfg);
+}
+
+/* When the batch-size parse fails (a batch baked into the graph), the engine
+ * stays on MIGraphX and runs chunks of the model's static batch. */
+static void test_static_batch_fallback_chunks(void)
+{
+    NvInferCfg cfg;
+    mock_reset();
+    g_mock.fail_parse_above = 1;
+    NvInferEngine *e = open_tiny_conv_batch8(&cfg);
+    CHECK(e && strcmp(nvinfer_engine_backend(e), "migraphx") == 0, "fallback stays on MIGraphX");
+    CHECK(g_mock.parse_batch == 1, "fallback compiled at the static batch");
+    CHECK(e && nvinfer_engine_primary_capacity(e) == 1, "fallback chunks of one frame");
+    if (e) {
+        Frame fr;
+        NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+        NvDsFrameMeta *fm = new_frame_meta(batch, 32, 32);
+        CHECK(frame_make(&fr, GST_VIDEO_FORMAT_NV12, 32, 32, 128, 128, 128), "frame");
+        CHECK(nvinfer_engine_infer_frame(e, &fr.vf, fm, batch), "infer");
+        CHECK(g_mock.in_rank == 4 && g_mock.in_shape[0] == 1, "one-sample runs");
+        frame_free(&fr);
+        nvds_destroy_batch_meta(batch);
+        nvinfer_engine_close(e);
+    }
+    nvinfer_cfg_clear(&cfg);
 }
 
 /* dump-input-tensor appends the network input to ip_tensor_dump.bin;
@@ -1558,6 +1630,8 @@ int main(int argc, char **argv)
     test_input_binding();
     test_tensor_files();
     test_onnx_static_input();
+    test_static_batch_compiled_at_batch_size();
+    test_static_batch_fallback_chunks();
     test_input_tensor_files();
     test_output_data_types();
     test_detector_layouts();

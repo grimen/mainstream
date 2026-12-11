@@ -456,7 +456,10 @@ gboolean gst_nvquery_text_embedding_parse(GstQuery *q, const gchar **id, guint64
     *id = query_string(s, query_key(KEY_ID));
     *model = query_string(s, query_key(KEY_MODEL));
     *data = NVQ_GET_VALUE(s, query_key(KEY_DATA));
-    return *id && *model && *data && query_uint64(s, query_key(KEY_CREATED), created);
+    /* Answered once a responder stored the response (created is always set).
+     * id, model and data may be NULL: the nvmultiurisrcbin call site stores
+     * `id ? id : ""` and checks `data != NULL` after a successful parse. */
+    return query_uint64(s, query_key(KEY_CREATED), created);
 }
 gboolean gst_nvquery_text_embedding_parse_request(GstQuery *q, const gchar **input,
                                                   const gchar **model)
@@ -502,7 +505,10 @@ gboolean gst_nvquery_image_embedding_parse(GstQuery *q, const gchar **id, guint6
     *id = query_string(s, query_key(KEY_ID));
     *model = query_string(s, query_key(KEY_MODEL));
     *data = NVQ_GET_VALUE(s, query_key(KEY_DATA));
-    return *id && *model && *data && query_uint64(s, query_key(KEY_CREATED), created);
+    /* Answered once a responder stored the response (created is always set).
+     * id, model and data may be NULL: the nvmultiurisrcbin call site stores
+     * `id ? id : ""` and checks `data != NULL` after a successful parse. */
+    return query_uint64(s, query_key(KEY_CREATED), created);
 }
 gboolean gst_nvquery_image_embedding_parse_request(GstQuery *q, const gchar **path,
                                                    const gchar **model, gboolean *bbox,

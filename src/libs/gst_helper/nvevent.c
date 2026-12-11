@@ -43,10 +43,21 @@ static inline void parse_source_id(GstEvent *event, guint *source_id)
         *source_id = g_value_get_uint(value);
 }
 
+/* gst-nvevent.h makes every per-source event STICKY | STICKY_MULTI "to ensure that
+ * events are not dropped in case of leaky queue". A pad keeps one STICKY_MULTI event
+ * per structure name, so the name carries the source id: one source's event never
+ * replaces another's, and a repeat for the same source replaces its own (as
+ * update-caps already does per stream). */
+static GstStructure *source_structure(const char *name, guint source_id)
+{
+    gchar full[48];
+    g_snprintf(full, sizeof full, "%s-%u", name, source_id);
+    return gst_structure_new(full, "source-id", G_TYPE_UINT, source_id, NULL);
+}
+
 static GstEvent *source_event(GstEventType type, const char *name, guint source_id)
 {
-    return gst_event_new_custom(type,
-                                gst_structure_new(name, "source-id", G_TYPE_UINT, source_id, NULL));
+    return gst_event_new_custom(type, source_structure(name, source_id));
 }
 
 GstEvent *gst_nvevent_new_pad_added(guint source_id)
@@ -96,10 +107,9 @@ void gst_nvevent_parse_stream_eos(GstEvent *event, guint *source_id)
 
 GstEvent *gst_nvevent_new_stream_start(guint source_id, gchar *stream_id)
 {
-    return gst_event_new_custom((GstEventType)GST_NVEVENT_STREAM_START,
-                                gst_structure_new("nv-stream-start", "source-id", G_TYPE_UINT,
-                                                  source_id, "stream-id", G_TYPE_STRING, stream_id,
-                                                  NULL));
+    GstStructure *s = source_structure("nv-stream-start", source_id);
+    gst_structure_set(s, "stream-id", G_TYPE_STRING, stream_id, NULL);
+    return gst_event_new_custom((GstEventType)GST_NVEVENT_STREAM_START, s);
 }
 
 void gst_nvevent_parse_stream_start(GstEvent *event, guint *source_id, gchar **stream_id)
@@ -117,10 +127,9 @@ GstEvent *gst_nvevent_new_stream_segment(guint source_id, GstSegment *segment)
 {
     if (!segment)
         return NULL;
-    return gst_event_new_custom((GstEventType)GST_NVEVENT_STREAM_SEGMENT,
-                                gst_structure_new("nv-stream-segment", "source-id", G_TYPE_UINT,
-                                                  source_id, "segment", GST_TYPE_SEGMENT, segment,
-                                                  NULL));
+    GstStructure *s = source_structure("nv-stream-segment", source_id);
+    gst_structure_set(s, "segment", GST_TYPE_SEGMENT, segment, NULL);
+    return gst_event_new_custom((GstEventType)GST_NVEVENT_STREAM_SEGMENT, s);
 }
 void gst_nvevent_parse_stream_segment(GstEvent *event, guint *source_id, GstSegment **segment)
 {

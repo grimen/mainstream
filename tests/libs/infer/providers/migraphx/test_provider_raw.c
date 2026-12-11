@@ -46,12 +46,14 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef A4_REPO_ROOT
@@ -175,9 +177,20 @@ static void no_live_handles(const char *where)
 }
 
 /* Fresh stand-in state with one float32 input "name" of the given dims. */
+/* The fake's parameters live in C, not in the model file. The provider caches
+ * a model's input names per file version, so a new fake model is a new file
+ * version. */
+static void model_changed(void)
+{
+    static long tick;
+    struct timespec ts[2] = {{0, UTIME_OMIT}, {1000000 + tick++, 0}};
+    (void)utimensat(AT_FDCWD, g_model, ts, 0);
+}
+
 static void model1(const char *name, size_t d0, size_t d1, size_t d2, size_t d3)
 {
     no_live_handles("previous case released every MIGraphX handle");
+    model_changed();
     memset(C, 0, sizeof *C);
     C->n_params = 1;
     snprintf(C->param_names[0], sizeof C->param_names[0], "%s", name);
@@ -191,6 +204,7 @@ static void model1(const char *name, size_t d0, size_t d1, size_t d2, size_t d3)
 static void add_param(const char *name, int type)
 {
     int i = C->n_params++;
+    model_changed();
     snprintf(C->param_names[i], sizeof C->param_names[i], "%s", name);
     C->param_rank[i] = C->param_rank[0];
     memcpy(C->param_dims[i], C->param_dims[0], sizeof C->param_dims[i]);
@@ -1003,6 +1017,27 @@ static void sweep(int which, Scenario fn, ProviderStatus clean, const char *what
     CHECK(injected_any, "the scenario allocates");
 }
 
+/* Ten outputs: the provider grows its views past eight. */
+static ProviderStatus scn_many_outputs_run(void)
+{
+    ProviderConfig cfg = cfg_for(NV_PROV_FP32, NULL);
+    ProviderTensor in = host_tensor("A", g_scn_data, k_shape);
+    ProviderCtx *ctx = NULL;
+    ProviderStatus st = provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx);
+    if (st != NV_PROV_OK)
+        return st;
+    ProviderProgram *prog = NULL;
+    st = provider_program_get(ctx, k_shape, 4, 1, &prog);
+    ProviderTensor *out = NULL;
+    int32_t n_out = 0;
+    if (st == NV_PROV_OK)
+        st = provider_run(ctx, prog, &in, 1, &out, &n_out);
+    if (st == NV_PROV_OK && (n_out != 10 || !out[9].ptr))
+        st = NV_PROV_ERR_RUN;
+    provider_destroy(ctx);
+    return st;
+}
+
 static void test_allocation_failures(void)
 {
     model1("A", 0, 3, 2, 2);
@@ -1012,6 +1047,9 @@ static void test_allocation_failures(void)
         sweep(which, scn_host_run, NV_PROV_OK, "host run");
         sweep(which, scn_cached_run, NV_PROV_OK, "cache-hit run");
         sweep(which, scn_padded_run, NV_PROV_OK, "padded run");
+        C->n_outputs = 10;
+        sweep(which, scn_many_outputs_run, NV_PROV_OK, "ten-output run");
+        C->n_outputs = 0;
     }
     /* The failure statuses the sweeps reach are the documented ones. */
     arm(W_CALLOC, 1);
@@ -1084,19 +1122,59 @@ static void test_calibration_shape_mismatch(void)
 
 /* Pad-to-fixed cannot run a model whose declared batch is smaller than batch_fixed
  * (provider.h: shape/batch values must match the model's declared inputs). */
-static void test_fixed_batch_above_declared_batch(void)
+/* A static-batch model whose input name is in no fixed list is parsed at
+ * the requested batch: the provider reads the model's input names first. */
+static void test_fixed_batch_any_input_name(void)
 {
-    model1("x", 1, 3, 2, 2); /* static batch 1; the provider names no "x" input shape */
+    model1("x", 1, 3, 2, 2);
     ProviderConfig fixed = cfg_for(NV_PROV_FP32, NULL);
     fixed.batch_mode = 1;
     fixed.batch_fixed = 4;
-    float a[12] = {1};
-    ProviderTensor in = host_tensor("x", a, k_shape);
-    ProviderCtx *ctx = NULL;
-    ProviderStatus st = run_once(&fixed, &in, 1, &ctx);
+    ProviderCtx *ctx = make_ctx(&fixed);
+    ProviderProgram *prog = NULL;
+    CHECK(provider_program_get(ctx, k_shape, 4, 1, &prog) == NV_PROV_OK,
+          "static batch-1 model compiles at batch 4");
+    CHECK(C->compiled_dims[0] == 4, "compiled at the requested batch");
+    CHECK(C->n_input_shapes == 1 && strcmp(C->input_shape_names[0], "x") == 0 &&
+              C->input_shape_dims[0][0] == 4,
+          "shape set for the model's own input name only");
+    provider_destroy(ctx);
+
+    /* A second context on the same model file reuses the names: one parse. */
+    int parses = C->parse_calls;
+    ctx = make_ctx(&fixed);
+    prog = NULL;
+    CHECK(provider_program_get(ctx, k_shape, 4, 1, &prog) == NV_PROV_OK, "second context");
+    CHECK(C->parse_calls == parses + 1, "input names cached per model file");
+    provider_destroy(ctx);
+    no_live_handles("fixed batch released every handle");
+
+    /* If the names cannot be read, the fixed list still applies. */
+    model1("images", 1, 3, 2, 2);
+    C->fail_parse_at = 1;
+    ctx = make_ctx(&fixed);
+    prog = NULL;
+    CHECK(provider_program_get(ctx, k_shape, 4, 1, &prog) == NV_PROV_OK, "list fallback");
+    CHECK(C->n_input_shapes > 1 && C->compiled_dims[0] == 4, "listed input parsed at batch 4");
+    provider_destroy(ctx);
+    no_live_handles("list fallback released every handle");
+}
+
+/* A graph that keeps its declared batch (the batch is baked into it) is never
+ * fed more samples than that batch: program_get refuses it. */
+static void test_fixed_batch_above_declared_batch(void)
+{
+    model1("x", 1, 3, 2, 2);
+    C->ignore_input_shapes = 1;
+    ProviderConfig fixed = cfg_for(NV_PROV_FP32, NULL);
+    fixed.batch_mode = 1;
+    fixed.batch_fixed = 4;
+    ProviderCtx *ctx = make_ctx(&fixed);
+    ProviderProgram *prog = NULL;
+    CHECK(provider_program_get(ctx, k_shape, 4, 1, &prog) == NV_PROV_ERR_BAD_ARG,
+          "a batch above the compiled batch is refused at program_get");
     CHECK(C->compiled_dims[0] == 1, "model keeps its declared batch");
-    CHECK(st != NV_PROV_OK, "padding beyond the declared batch is an error");
-    CHECK(provider_error_string(ctx)[0] != 0, "padding failure explained");
+    CHECK(contains_ci(provider_error_string(ctx), "batch"), "refusal explained");
     CHECK(C->run_calls == 0, "the padded tensor never reaches MIGraphX");
     provider_destroy(ctx);
     no_live_handles("fixed batch released every handle");
@@ -1114,13 +1192,21 @@ static void test_output_limits(void)
     ProviderTensor *out = NULL;
     int32_t n_out = 0;
 
-    /* The provider returns at most eight output views. */
-    C->n_outputs = 10;
-    CHECK(provider_run(ctx, prog, &in, 1, &out, &n_out) == NV_PROV_OK, "ten outputs");
-    CHECK(n_out == 8, "eight output views");
-    for (int i = 0; i < n_out; i++)
-        CHECK(out[i].ptr && out[i].shape_len == 4 && out[i].data_type == NV_PROV_FLOAT,
-              "each returned view is complete");
+    /* provider.h: the outputs array is sized by the model, so a program with
+     * more than eight outputs returns all of them (nvinfer delivers every
+     * output layer of a TensorRT engine). */
+    CHECK(provider_run(ctx, prog, &in, 1, &out, &n_out) == NV_PROV_OK && n_out == 1, "one output");
+    for (int round = 0; round < 2; round++) {
+        C->n_outputs = round ? 9 : 10;
+        CHECK(provider_run(ctx, prog, &in, 1, &out, &n_out) == NV_PROV_OK, "many outputs");
+        CHECK(n_out == C->n_outputs, "one view per model output");
+        for (int i = 0; i < n_out; i++) {
+            CHECK(out[i].ptr && out[i].shape_len == 4 && out[i].data_type == NV_PROV_FLOAT,
+                  "each returned view is complete");
+            for (int j = 0; j < i; j++)
+                CHECK(strcmp(out[i].name, out[j].name) != 0, "output names are distinct");
+        }
+    }
     C->n_outputs = 0;
 
     /* An output view describes the whole tensor or the run fails: a ninth
@@ -1282,6 +1368,7 @@ int main(int argc, char **argv)
             test_allocation_failures();
             test_error_text_without_thread_storage();
             test_calibration_shape_mismatch();
+            test_fixed_batch_any_input_name();
             test_fixed_batch_above_declared_batch();
             test_output_limits();
             test_hip_lib_switch(lib);

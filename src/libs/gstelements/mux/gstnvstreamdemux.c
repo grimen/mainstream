@@ -542,6 +542,27 @@ static gboolean handle_caps(GstNvStreamDemux *demux, GstEvent *event)
     return TRUE;
 }
 
+/* Fork: GST_NVEVENT_STREAM_EOS marks that source ended and pushes a plain EOS on its
+ * src pad only; the event itself is consumed. */
+static gboolean handle_stream_eos(GstNvStreamDemux *demux, GstEvent *event)
+{
+    guint index = 0;
+    gst_nvevent_parse_stream_eos(event, &index);
+    gst_event_unref(event);
+    g_mutex_lock(&demux->lock);
+    g_hash_table_insert(demux->eos_flag, GUINT_TO_POINTER(index), GINT_TO_POINTER(1));
+    GstPad *src = g_hash_table_lookup(demux->srcpads, GUINT_TO_POINTER(index));
+    if (src)
+        gst_object_ref(src);
+    g_mutex_unlock(&demux->lock);
+    if (!src)
+        return TRUE;
+    pad_setup(demux, src, index, TRUE);
+    gboolean ret = gst_pad_push_event(src, gst_event_new_eos());
+    gst_object_unref(src);
+    return ret;
+}
+
 static gboolean gst_nvstreamdemux_sink_event(GstPad *pad, GstObject *parent, GstEvent *event)
 {
     GstNvStreamDemux *demux = GST_NVSTREAMDEMUX(parent);
@@ -553,6 +574,8 @@ static gboolean gst_nvstreamdemux_sink_event(GstPad *pad, GstObject *parent, Gst
         gst_event_unref(event);
         return TRUE;
     }
+    if (type == (guint)GST_NVEVENT_STREAM_EOS)
+        return handle_stream_eos(demux, event);
 
     switch (GST_EVENT_TYPE(event)) {
         case GST_EVENT_CAPS:
@@ -587,19 +610,27 @@ static gboolean gst_nvstreamdemux_sink_event(GstPad *pad, GstObject *parent, Gst
             GArray *pads = snapshot_srcpads(demux);
             for (guint i = 0; i < pads->len; i++) {
                 SrcRef *r = &g_array_index(pads, SrcRef, i);
-                pad_setup(demux, r->pad, r->index, TRUE);
+                /* A stream that already ended keeps its single EOS. */
                 g_mutex_lock(&demux->lock);
+                gboolean ended = g_hash_table_contains(demux->eos_flag, GUINT_TO_POINTER(r->index));
                 g_hash_table_insert(demux->eos_flag, GUINT_TO_POINTER(r->index),
                                     GINT_TO_POINTER(1));
                 g_mutex_unlock(&demux->lock);
+                if (ended)
+                    continue;
+                pad_setup(demux, r->pad, r->index, TRUE);
                 gst_pad_push_event(r->pad, gst_event_new_eos());
             }
             snapshot_free(pads);
             return TRUE;
         }
         case GST_EVENT_FLUSH_STOP:
-            /* upstream sends a fresh segment after the flush */
+            /* upstream sends a fresh segment after the flush, and the flush
+             * clears every src pad's EOS */
             demux->have_segment = FALSE;
+            g_mutex_lock(&demux->lock);
+            g_hash_table_remove_all(demux->eos_flag);
+            g_mutex_unlock(&demux->lock);
             return gst_pad_event_default(pad, parent, event);
         default:
             return gst_pad_event_default(pad, parent, event);

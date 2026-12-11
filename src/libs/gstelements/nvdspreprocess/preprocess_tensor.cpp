@@ -8,6 +8,7 @@
 #include "nvdspreprocess_meta.h"
 #include "custom_preprocess.h"
 #include "preprocess_hip.h"
+#include "preprocess_roi.h"
 #include "../mux/mux_surface_meta.h"
 
 #include <stdio.h>
@@ -156,61 +157,6 @@ static void convert_tensor(const float *src, void *dst, size_t count, int dtype)
     }
 }
 
-/* The largest float not above v (0 <= v <= INT_MAX). Float holds every
- * integer only up to 2^24; rounding a clamped bound up could move it past
- * the frame edge. */
-static float float_at_most(int64_t v)
-{
-    float f = (float)v;
-    if ((int64_t)f > v)
-        f = std::nextafter(f, 0.f);
-    return f;
-}
-
-/* Clamp one axis of a ROI to [0, extent) in double, which holds every float
- * input and every int extent exactly (float arithmetic does not above 2^24).
- * Returns integer pos and len with 0 <= pos, len >= 1 and
- * pos + len <= extent. A NaN pos reads as 0. */
-static void clamp_span(double pos, double len, int extent, float *out_pos, float *out_len)
-{
-    const double e = (double)extent;
-    if (!(pos >= 0.0))
-        pos = 0.0;
-    if (pos >= e)
-        pos = e - 1.0;
-    if (pos + len > e)
-        len = e - pos;
-    if (!(len >= 1.0))
-        len = 1.0;
-    /* Either pos + len <= e (up to a double rounding far below 1, which the
-     * integer floor absorbs), or len was set to e - pos, or len was raised
-     * to 1 with pos < e: in each case trunc(pos) + trunc(len) <= e. */
-    const int64_t ipos = (int64_t)pos;
-    const int64_t ilen = (int64_t)len;
-    /* Rounding both down keeps the sum <= e; len stays >= 1. */
-    *out_pos = float_at_most(ipos);
-    *out_len = float_at_most(ilen);
-}
-
-/* fw and fh are input frame extents, already checked to be at least 1. On
- * return left, top, width and height are integers with left + width <= fw and
- * top + height <= fh exactly, so the sampler reads only frame pixels. A
- * zero-area (or NaN) box is the whole frame. */
-static void clamp_roi(NvDsPreprocessRoi *r, int fw, int fh)
-{
-    double left = r->left, top = r->top, width = r->width, height = r->height;
-    if (!(width > 0.0) || !(height > 0.0)) {
-        left = 0.0;
-        top = 0.0;
-        width = (double)fw;
-        height = (double)fh;
-    }
-    /* The sampler uses integer pixels. Publish that same rectangle so tensor
-     * scale/pad metadata describes the pixels actually read. */
-    clamp_span(left, width, fw, &r->left, &r->width);
-    clamp_span(top, height, fh, &r->top, &r->height);
-}
-
 struct SelectedRoi {
     NvDsPreprocessRoi bounds;
     NvDsFrameMeta *frame = nullptr;
@@ -285,6 +231,8 @@ static bool group_matches(const NvDsPreprocessGroup &g, int src_id)
     return false;
 }
 
+/* Configured ROIs of the group for this source (roi_mode), else the whole
+ * frame. ROIs are clipped as gstnvdspreprocess.cpp clips them, not clamped. */
 static void group_rois(const NvDsPreprocessGroup &g, int src_id, int fw, int fh, bool roi_mode,
                        std::vector<NvDsPreprocessRoi> &rois)
 {
@@ -293,10 +241,8 @@ static void group_rois(const NvDsPreprocessGroup &g, int src_id, int fw, int fh,
         for (const auto &pair : g.rois) {
             if (pair.first == src_id || pair.first == -1) {
                 exact = true;
-                for (auto r : pair.second) {
-                    clamp_roi(&r, fw, fh);
-                    rois.push_back(r);
-                }
+                for (const auto &r : pair.second)
+                    rois.push_back(clip_config_roi(r, fw, fh));
             }
         }
         if (!exact) {
@@ -306,10 +252,8 @@ static void group_rois(const NvDsPreprocessGroup &g, int src_id, int fw, int fh,
             if (wildcard) {
                 for (const auto &pair : g.rois) {
                     if (pair.first == 0) {
-                        for (auto r : pair.second) {
-                            clamp_roi(&r, fw, fh);
-                            rois.push_back(r);
-                        }
+                        for (const auto &r : pair.second)
+                            rois.push_back(clip_config_roi(r, fw, fh));
                     }
                 }
             }
@@ -321,13 +265,16 @@ static void group_rois(const NvDsPreprocessGroup &g, int src_id, int fw, int fh,
         full.top = 0.f;
         full.width = (float)fw;
         full.height = (float)fh;
-        clamp_roi(&full, fw, fh);
         rois.push_back(full);
     }
 }
 
+/* *ok turns false when a frame-mode ROI names no pixels: gstnvdspreprocess.cpp
+ * scale_and_fill_data() fails the buffer with STREAM/FAILED for a zero width or
+ * height ("crop_rect_params dimensions are zero") and for left/top past the
+ * frame ("out of boundary"), which clipping turns into a width or height <= 0. */
 static std::vector<SelectedRoi> collect_rois(const NvDsPreprocessCfg *cfg, NvDsFrameMeta *frame,
-                                             int fw, int fh, guint batch_id)
+                                             int fw, int fh, guint batch_id, bool *ok)
 {
     std::vector<SelectedRoi> out;
     const int src_id = frame ? (int)frame->source_id : 0;
@@ -342,8 +289,12 @@ static std::vector<SelectedRoi> collect_rois(const NvDsPreprocessCfg *cfg, NvDsF
         group_rois(g, src_id, fw, fh,
                    cfg->process_on_frame ? g.process_on_roi : !g.process_on_all_objects, rois);
         if (cfg->process_on_frame) {
-            for (const auto &r : rois)
+            for (auto r : rois) {
+                if (!(r.width > 0.f) || !(r.height > 0.f))
+                    *ok = false;
+                clamp_roi(&r, fw, fh);
                 out.push_back({r, frame, nullptr, batch_id});
+            }
             continue;
         }
         if (!frame)
@@ -367,12 +318,14 @@ static std::vector<SelectedRoi> collect_rois(const NvDsPreprocessCfg *cfg, NvDsF
                 (g.input_object_max_height > 0 && rect.height > g.input_object_max_height))
                 continue;
             if (!g.process_on_all_objects) {
+                /* should_process_object(): skipped only when the object lies
+                 * wholly on one side of the (clipped) ROI. A zero-width ROI
+                 * is a line that keeps the objects straddling it. */
                 bool within = false;
                 for (const auto &r : rois)
-                    within |= std::max(rect.left, r.left) <
-                                  std::min(rect.left + rect.width, r.left + r.width) &&
-                              std::max(rect.top, r.top) <
-                                  std::min(rect.top + rect.height, r.top + r.height);
+                    within |=
+                        !(r.left + r.width <= rect.left || r.top + r.height <= rect.top ||
+                          rect.left + rect.width <= r.left || rect.top + rect.height <= r.top);
                 if (!within)
                     continue;
             }
@@ -835,9 +788,10 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
             return FALSE;
     }
     std::vector<SelectedRoi> all_rois;
+    bool rois_ok = true;
     if (!batch->frame_meta_list) {
         all_rois = collect_rois(cfg, nullptr, GST_VIDEO_FRAME_WIDTH(&views.frames[0]),
-                                GST_VIDEO_FRAME_HEIGHT(&views.frames[0]), 0);
+                                GST_VIDEO_FRAME_HEIGHT(&views.frames[0]), 0, &rois_ok);
     }
     else {
         for (GList *l = batch->frame_meta_list; l; l = l->next) {
@@ -846,10 +800,12 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
                 return FALSE;
             GstVideoFrame *input = &views.frames[frame->batch_id];
             auto selected = collect_rois(cfg, frame, GST_VIDEO_FRAME_WIDTH(input),
-                                         GST_VIDEO_FRAME_HEIGHT(input), frame->batch_id);
+                                         GST_VIDEO_FRAME_HEIGHT(input), frame->batch_id, &rois_ok);
             all_rois.insert(all_rois.end(), selected.begin(), selected.end());
         }
     }
+    if (!rois_ok)
+        return FALSE;
     if (all_rois.empty())
         return TRUE;
     size_t capacity = all_rois.size();
@@ -878,7 +834,13 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
         int nchw = cfg->network_input_order != 1;
         int bgr = cfg->network_color_format == 1;
         int gray = cfg->network_color_format == 2;
-        float scale = cfg->custom_lib_path.empty() ? cfg->pixel_norm : 1.f;
+        /* nvdspreprocess_lib applies pixel-normalization-factor and offsets
+         * only when the factor is > 0; otherwise (0, negative or NaN) the
+         * tensor keeps scale 1 and no channel offsets. */
+        static const float no_offsets[3] = {0.f, 0.f, 0.f};
+        const bool normalize = cfg->pixel_norm > 0.f;
+        const float *offsets = normalize ? cfg->offsets : no_offsets;
+        float scale = cfg->custom_lib_path.empty() && normalize ? cfg->pixel_norm : 1.f;
         size_t element_size = data_type_size(cfg->tensor_data_type);
         if (N <= 0 || C <= 0 || H <= 0 || W <= 0 || !element_size || C != (gray ? 1 : 3))
             return FALSE;
@@ -928,9 +890,9 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
                     job.maintain_aspect = cfg->maintain_aspect_ratio ? 1 : 0;
                     job.symmetric_padding = cfg->symmetric_padding ? 1 : 0;
                     job.scale = scale;
-                    job.off[0] = cfg->offsets[0];
-                    job.off[1] = cfg->offsets[1];
-                    job.off[2] = cfg->offsets[2];
+                    job.off[0] = offsets[0];
+                    job.off[1] = offsets[1];
+                    job.off[2] = offsets[2];
                     job.src_device = views.on_device[rois[i].batch_id] ? 1 : 0;
                     job.dst_device = 1;
                     job.fmt = hip_fmt;
@@ -967,14 +929,13 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
                 same_frame &= r.batch_id == rois[0].batch_id;
             if (cfg->maintain_aspect_ratio || !same_frame ||
                 try_roi_gather_rgba(&views.frames[rois[0].batch_id], boxes, H, W,
-                                    (float *)priv->ptr, C, nchw, bgr, gray, scale,
-                                    cfg->offsets) != 0) {
+                                    (float *)priv->ptr, C, nchw, bgr, gray, scale, offsets) != 0) {
                 for (int i = 0; i < live; i++) {
                     host_fill_roi(&views.frames[rois[i].batch_id], &rois[i].bounds,
                                   (float *)priv->ptr +
                                       (size_t)i * (size_t)C * (size_t)H * (size_t)W,
                                   C, H, W, nchw, bgr, gray, cfg->maintain_aspect_ratio ? 1 : 0,
-                                  cfg->symmetric_padding ? 1 : 0, scale, cfg->offsets);
+                                  cfg->symmetric_padding ? 1 : 0, scale, offsets);
                 }
             }
         }

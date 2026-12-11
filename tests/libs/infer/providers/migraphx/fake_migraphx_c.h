@@ -49,6 +49,8 @@ typedef struct FakeMgxCtl {
         fail_run, fail_shape_type, fail_shape_lengths;
     /* Fail the Nth successful-so-far shape_create / argument_create (1-based); 0 = never. */
     int fail_shape_create_at, fail_argument_create_at;
+    int fail_parse_at;       /* fail only this parse call (1-based) */
+    int ignore_input_shapes; /* parse keeps the declared shapes (a baked-in batch) */
 
     /* Observations. */
     int parse_calls, compile_calls, save_calls, load_calls, run_calls, fp16_calls, int8_calls,

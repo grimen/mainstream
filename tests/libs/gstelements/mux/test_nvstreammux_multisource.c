@@ -736,6 +736,37 @@ static void test_release_timeout_orders_pad_deleted_after_inflight(void)
     fixture_stop(&f);
 }
 
+/* gst-nvevent.h makes stream-EOS STICKY | STICKY_MULTI so it survives a leaky queue.
+ * Once both sources end, the mux src pad's sticky store keeps one stream-EOS per
+ * source rather than the last one only. */
+static void test_stream_eos_sticky_per_source(void)
+{
+    Fixture f;
+    GstPad *msrc;
+    guint seen = 0, mask = 0;
+    if (!fixture_start(&f, FALSE, 33000)) {
+        CHECK(0, "fixture start");
+        fixture_stop(&f);
+        return;
+    }
+    run_sources_threaded(&f);
+    CHECK(recv_wait_eos(&f.recv[0], 5000), "pipeline EOS");
+    msrc = gst_element_get_static_pad(f.mux, "src");
+    for (guint i = 0; i < 4; i++) {
+        GstEvent *e = gst_pad_get_sticky_event(msrc, (GstEventType)GST_NVEVENT_STREAM_EOS, i);
+        guint id = 0;
+        if (!e)
+            continue;
+        seen++;
+        gst_nvevent_parse_stream_eos(e, &id);
+        mask |= 1u << (id & 31u);
+        gst_event_unref(e);
+    }
+    gst_object_unref(msrc);
+    CHECK(seen == N_SRC && mask == 3u, "mux src pad keeps one sticky stream-EOS per source");
+    fixture_stop(&f);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -748,6 +779,7 @@ int main(int argc, char **argv)
     test_release_after_eos_keeps_queued_frames();
     test_release_timeout_orders_pad_deleted_after_inflight();
     test_removing_last_live_source_completes_pipeline_eos();
+    test_stream_eos_sticky_per_source();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

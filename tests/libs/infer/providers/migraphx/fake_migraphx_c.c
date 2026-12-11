@@ -162,7 +162,7 @@ int migraphx_parse_onnx(void **out, const char *path, void *o)
     OnnxOptions *opts = o;
     C.parse_calls++;
     FILE *f = path ? fopen(path, "rb") : NULL;
-    if (!f || C.fail_parse) {
+    if (!f || C.fail_parse || (C.fail_parse_at && C.parse_calls == C.fail_parse_at)) {
         if (f)
             fclose(f);
         return BAD_PARAM;
@@ -178,7 +178,7 @@ int migraphx_parse_onnx(void **out, const char *path, void *o)
         s->rank = C.param_rank[i];
         for (size_t d = 0; d < s->rank; d++)
             s->lens[d] = C.param_dims[i][d] ? C.param_dims[i][d] : opts->default_dim;
-        for (int k = 0; k < opts->n; k++) {
+        for (int k = 0; !C.ignore_input_shapes && k < opts->n; k++) {
             if (strcmp(opts->names[k], p->names[i]) == 0) {
                 s->rank = opts->shapes[k].rank;
                 memcpy(s->lens, opts->shapes[k].lens, sizeof s->lens);

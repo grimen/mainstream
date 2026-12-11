@@ -942,6 +942,48 @@ static void test_eos_reaches_every_pad(void)
     ctx_clear(&c1);
 }
 
+/* gstnvstreamdemux.cpp: GST_NVEVENT_STREAM_EOS for source N pushes a plain EOS on
+ * src_N only and is consumed; the other sources keep streaming. A later plain EOS
+ * does not repeat EOS on the pad that already ended. */
+static void test_stream_eos_ends_one_pad(void)
+{
+    Rig r;
+    if (!rig_init(&r))
+        return;
+    RecvCtx c0, c1;
+    ctx_init(&c0);
+    ctx_init(&c1);
+    GstPad *recv0 = NULL, *recv1 = NULL;
+    GstPad *s0 = rig_output(&r, 0, &c0, &recv0);
+    GstPad *s1 = rig_output(&r, 1, &c1, &recv1);
+    CHECK(push_preamble(r.push, nv12_caps(16, 16)), "preamble");
+    CHECK(gst_pad_push_event(r.push, gst_nvevent_new_stream_eos(1)), "stream-eos accepted");
+    CHECK(ctx_count(&c1, GST_EVENT_EOS) == 1, "stream-eos(1) ends src_1");
+    CHECK(ctx_count(&c0, GST_EVENT_EOS) == 0, "stream-eos(1) leaves src_0 running");
+    CHECK(ctx_count(&c0, (GstEventType)GST_NVEVENT_STREAM_EOS) == 0 &&
+              ctx_count(&c1, (GstEventType)GST_NVEVENT_STREAM_EOS) == 0,
+          "stream-eos is consumed");
+    gint ss = ctx_first(&c1, GST_EVENT_STREAM_START), eos = ctx_first(&c1, GST_EVENT_EOS);
+    CHECK(ss >= 0 && ss < eos, "src_1 stream-start before EOS");
+    CHECK(gst_pad_push_event(r.push, gst_nvevent_new_stream_eos(7)), "stream-eos for no pad");
+    gst_pad_push_event(r.push, gst_event_new_eos());
+    CHECK(ctx_count(&c0, GST_EVENT_EOS) == 1, "plain EOS ends src_0");
+    CHECK(ctx_count(&c1, GST_EVENT_EOS) == 1, "plain EOS not repeated on src_1");
+    /* A flush clears the ended state: the next plain EOS reaches src_1 again. */
+    gst_pad_push_event(r.push, gst_event_new_flush_start());
+    gst_pad_push_event(r.push, gst_event_new_flush_stop(TRUE));
+    CHECK(push_preamble(r.push, nv12_caps(16, 16)), "preamble after flush");
+    gst_pad_push_event(r.push, gst_event_new_eos());
+    CHECK(ctx_count(&c1, GST_EVENT_EOS) == 2, "plain EOS after a flush reaches src_1");
+    gst_object_unref(s0);
+    gst_object_unref(s1);
+    rig_clear(&r);
+    drop_pad(recv0);
+    drop_pad(recv1);
+    ctx_clear(&c0);
+    ctx_clear(&c1);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -958,6 +1000,7 @@ int main(int argc, char **argv)
     test_latency_meta_per_stream();
     test_audio_split();
     test_eos_reaches_every_pad();
+    test_stream_eos_ends_one_pad();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
