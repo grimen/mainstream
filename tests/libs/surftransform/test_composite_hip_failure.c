@@ -69,6 +69,8 @@ int main(void)
         NvBufSurface *s = NULL, *d = NULL, *multi_src = NULL;
         CHECK(NvBufSurfaceCreate(&s, 2, &p) == 0 && NvBufSurfaceCreate(&d, 1, &p) == 0 &&
               NvBufSurfaceCreate(&multi_src, 1, &p) == 0);
+        s->numFilled = 2; /* created surfaces start empty (nvbufsurface.h) */
+        d->numFilled = multi_src->numFilled = 1;
         NvBufSurfTransformRect r[2] = {{.width = 16, .height = 16}, {.width = 16, .height = 16}};
         NvBufSurfTransformCompositeParams c = {.composite_flag = NVBUFSURF_TRANSFORM_COMPOSITE,
                                                .input_buf_count = 2,

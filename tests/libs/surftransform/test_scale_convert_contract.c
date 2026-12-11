@@ -41,6 +41,7 @@ static NvBufSurface *make_sys(uint32_t w, uint32_t h, NvBufSurfaceColorFormat fm
     p.memType = NVBUF_MEM_SYSTEM;
     if (NvBufSurfaceCreate(&s, batch, &p) != 0)
         return NULL;
+    s->numFilled = batch; /* created surfaces start empty (nvbufsurface.h) */
     return s;
 }
 

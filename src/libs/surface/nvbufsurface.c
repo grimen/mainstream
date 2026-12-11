@@ -449,7 +449,9 @@ static int create_batch(NvBufSurface **out, uint32_t batchSize,
     }
     b->pub.gpuId = params->gpuId;
     b->pub.batchSize = batchSize;
-    b->pub.numFilled = batchSize;
+    /* nvbufsurface.h: numFilled is "Initialized to zero when an instance of
+     * the structure is created"; producers set it as they fill slots. */
+    b->pub.numFilled = 0;
     b->pub.isContiguous = params->isContiguous;
     b->pub.memType = mt;
     b->pub.isImportedBuf = false;

@@ -1126,6 +1126,7 @@ static NvBufSurface *make_dev_surf(NvBufSurfaceColorFormat fmt, int w, int h)
     NvBufSurface *s = NULL;
     if (NvBufSurfaceCreate(&s, 1, &p) != 0)
         return NULL;
+    s->numFilled = 1; /* created surfaces start empty (nvbufsurface.h) */
     return s;
 }
 

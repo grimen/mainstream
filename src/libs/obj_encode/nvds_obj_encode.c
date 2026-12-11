@@ -279,12 +279,15 @@ static void free_output(NvDsObjEncOutParams *out)
     free(out);
 }
 
+/* batch_id is checked against the batch's slots, not numFilled: the Apache
+ * DS caller src/utils/nvll_osd/nvll_obb.cpp encodes a freshly created
+ * one-frame surface, whose numFilled is still 0 (nvbufsurface.h). */
 static bool geometry(NvDsObjEncUsrArgs *args, NvBufSurface *surface, NvDsObjectMeta *obj,
                      NvDsFrameMeta *frame, NvBufSurfTransformRect *crop, uint32_t *width,
                      uint32_t *height)
 {
     if (!args || !surface || !surface->surfaceList || !frame || (!args->isFrame && !obj) ||
-        (!args->saveImg && !args->attachUsrMeta) || frame->batch_id >= surface->numFilled ||
+        (!args->saveImg && !args->attachUsrMeta) || frame->batch_id >= surface->batchSize ||
         args->quality < 0 || args->quality > 100 ||
         (args->attachUsrMeta && !frame->base_meta.batch_meta))
         return false;
@@ -345,6 +348,7 @@ static NvBufSurface *stage_rgb(NvBufSurface *surface, NvDsFrameMeta *frame,
         NvBufSurfaceDestroy(rgb);
         return NULL;
     }
+    one->numFilled = 1; /* the staged frame; created surfaces start empty */
     bool mapped_src = NvBufSurfaceMap(surface, (int)frame->batch_id, -1, NVBUF_MAP_READ) == 0;
     bool mapped_one = mapped_src && NvBufSurfaceMap(one, 0, -1, NVBUF_MAP_WRITE) == 0;
     bool copied = mapped_one && NvBufSurfaceSyncForCpu(surface, (int)frame->batch_id, -1) == 0;

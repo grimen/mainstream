@@ -52,6 +52,7 @@ static NvBufSurface *make(uint32_t w, uint32_t h, NvBufSurfaceColorFormat fmt,
     p.memType = mt;
     if (NvBufSurfaceCreate(&s, 1, &p) != 0)
         return NULL;
+    s->numFilled = 1; /* created surfaces start empty (nvbufsurface.h) */
     return s;
 }
 
@@ -272,6 +273,7 @@ static NvBufSurface *make_gpu(uint32_t w, uint32_t h, NvBufSurfaceColorFormat fm
     p.isContiguous = contig ? true : false;
     if (NvBufSurfaceCreate(&s, batch, &p) != 0)
         return NULL;
+    s->numFilled = batch; /* created surfaces start empty (nvbufsurface.h) */
     return s;
 }
 

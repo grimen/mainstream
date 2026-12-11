@@ -116,7 +116,7 @@ static NvBufSurface *create_dest(GstNvDsXfer *self, NvBufSurface *src, GstVideoF
         p.width = src->surfaceList[0].width;
         p.height = src->surfaceList[0].height;
         p.colorFormat = src->surfaceList[0].colorFormat;
-        batch = src->numFilled ? src->numFilled : src->batchSize;
+        batch = src->numFilled;
         if (batch > src->batchSize)
             batch = src->batchSize;
     }
@@ -128,8 +128,6 @@ static NvBufSurface *create_dest(GstNvDsXfer *self, NvBufSurface *src, GstVideoF
     }
     if (batch < 1)
         batch = 1;
-    if (self->batch_size && batch > self->batch_size)
-        batch = self->batch_size;
     if (p.colorFormat == NVBUF_COLOR_FORMAT_INVALID)
         return NULL;
     if (NvBufSurfaceCreate(&s, batch, &p) == 0 && s)
@@ -252,6 +250,17 @@ static GstFlowReturn gst_nvdsxfer_transform(GstBaseTransform *base, GstBuffer *i
     NvBufSurface *out_s;
     GstVideoFormat fmt = GST_VIDEO_INFO_FORMAT(&self->out_info);
 
+    if (in_s) {
+        /* batch-size is the "Maximum number of buffers in a batch" (Gst-nvdsxfer
+         * property table): a larger batch is an error, not cut to fit. */
+        guint filled = in_s->numFilled < in_s->batchSize ? in_s->numFilled : in_s->batchSize;
+        if (filled > self->batch_size) {
+            GST_ELEMENT_ERROR(
+                self, STREAM, FAILED,
+                ("batch of %u buffers exceeds batch-size %u", filled, self->batch_size), (NULL));
+            return GST_FLOW_ERROR;
+        }
+    }
     out_s = create_dest(self, in_s, fmt);
     if (!out_s)
         return GST_FLOW_ERROR;
@@ -291,7 +300,10 @@ static GstFlowReturn gst_nvdsxfer_transform(GstBaseTransform *base, GstBuffer *i
         }
         gst_video_frame_unmap(&in_f);
         gst_video_frame_unmap(&out_f);
-        if (out_s->memType == NVBUF_MEM_CUDA_DEVICE || out_s->memType == NVBUF_MEM_SYSTEM) {
+        /* One filled frame. Every memory type is filled: system, pinned and
+         * unified map to host memory, device memory is copied by the map. */
+        out_s->numFilled = 1;
+        {
             GstVideoFrame tmp;
             if (gst_video_frame_map(&tmp, &self->out_info, outbuf, GST_MAP_READ)) {
                 if (NvBufSurfaceMap(out_s, 0, -1, NVBUF_MAP_WRITE) == 0) {

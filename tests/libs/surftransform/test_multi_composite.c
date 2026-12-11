@@ -28,6 +28,8 @@ static NvBufSurface *make_fmt(unsigned w, unsigned h, NvBufSurfaceColorFormat fm
                                   .memType = NVBUF_MEM_SYSTEM};
     NvBufSurface *s = NULL;
     CHECK(NvBufSurfaceCreate(&s, 1, &p) == 0);
+    if (s)
+        s->numFilled = 1; /* created surfaces start empty (nvbufsurface.h) */
     return s;
 }
 static NvBufSurface *make(unsigned w, unsigned h)

@@ -69,7 +69,9 @@ static void test_create_destroy_system(void)
     CHECK(NvBufSurfaceCreate(&s, 2, &p) == 0, "create SYSTEM NV12 batch=2");
     CHECK(s != NULL, "surf non-NULL");
     CHECK(s->batchSize == 2, "batchSize");
-    CHECK(s->numFilled == 2, "numFilled initialized to batch");
+    /* nvbufsurface.h: numFilled is "Initialized to zero when an instance of
+     * the structure is created"; the producer sets it once it fills slots. */
+    CHECK(s->numFilled == 0, "numFilled initialized to zero");
     CHECK(s->memType == NVBUF_MEM_SYSTEM, "memType SYSTEM");
     CHECK(s->gpuId == 0, "gpuId");
     CHECK(s->isImportedBuf == false, "not imported");

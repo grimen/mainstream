@@ -50,6 +50,9 @@ static NvBufSurface *make_surface(NvBufSurfaceColorFormat fmt, guint w, guint h,
     p.memType = NVBUF_MEM_SYSTEM;
     if (NvBufSurfaceCreate(&s, slots, &p) != 0)
         return NULL;
+    /* Created surfaces start with numFilled 0 (nvbufsurface.h); these
+     * fixtures are full batches, as a producer would mark them. */
+    s->numFilled = slots;
     return s;
 }
 
@@ -365,58 +368,62 @@ static void test_raw_video_input(void)
     static const char *fmts[] = {"NV12", "I420", "RGBA"};
     static const NvBufSurfaceColorFormat nv[] = {NVBUF_COLOR_FORMAT_NV12, NVBUF_COLOR_FORMAT_YUV420,
                                                  NVBUF_COLOR_FORMAT_RGBA};
-    guint f;
+    guint f, mem;
     printf("test raw video/x-raw input\n");
-    for (f = 0; f < G_N_ELEMENTS(fmts); f++) {
-        Harness h;
-        GstVideoInfo info;
-        GstVideoFrame in_f, out_f;
-        GstCaps *caps = raw_caps(fmts[f], 30, 18);
-        GstBuffer *in, *out;
-        NvBufSurface *ds;
-        guint p, r, c;
-        gst_video_info_from_caps(&info, caps);
-        in = gst_buffer_new_allocate(NULL, GST_VIDEO_INFO_SIZE(&info), NULL);
-        gst_video_frame_map(&in_f, &info, in, GST_MAP_WRITE);
-        for (p = 0; p < GST_VIDEO_FRAME_N_PLANES(&in_f); p++) {
-            guint8 *d = GST_VIDEO_FRAME_PLANE_DATA(&in_f, p);
-            guint bytes =
-                GST_VIDEO_FRAME_COMP_WIDTH(&in_f, p) * GST_VIDEO_FRAME_COMP_PSTRIDE(&in_f, p);
-            for (r = 0; r < (guint)GST_VIDEO_FRAME_COMP_HEIGHT(&in_f, p); r++)
-                for (c = 0; c < bytes; c++)
-                    d[r * GST_VIDEO_FRAME_PLANE_STRIDE(&in_f, p) + c] = pattern(0, p, r, c);
-        }
-        gst_video_frame_unmap(&in_f);
-        CHECK(harness_start(&h, caps, NULL), fmts[f]);
-        CHECK(gst_pad_push(h.push, in) == GST_FLOW_OK, fmts[f]);
-        out = harness_pop(&h);
-        CHECK(out != NULL, fmts[f]);
-        if (out) {
-            int ok = gst_video_frame_map(&out_f, &info, out, GST_MAP_READ);
-            CHECK(ok, fmts[f]);
-            for (p = 0; ok && p < GST_VIDEO_FRAME_N_PLANES(&out_f); p++) {
-                const guint8 *d = GST_VIDEO_FRAME_PLANE_DATA(&out_f, p);
+    /* Every nvbuf-memory-type: default, cuda-pinned, cuda-device, cuda-unified.
+     * The attached surface holds the frame whatever memory it was allocated
+     * in (pinned and unified are host-visible; device is copied to). */
+    for (mem = 0; mem < 4; mem++)
+        for (f = 0; f < G_N_ELEMENTS(fmts); f++) {
+            Harness h;
+            GstVideoInfo info;
+            GstVideoFrame in_f, out_f;
+            GstCaps *caps = raw_caps(fmts[f], 30, 18);
+            GstBuffer *in, *out;
+            NvBufSurface *ds;
+            guint p, r, c;
+            gst_video_info_from_caps(&info, caps);
+            in = gst_buffer_new_allocate(NULL, GST_VIDEO_INFO_SIZE(&info), NULL);
+            gst_video_frame_map(&in_f, &info, in, GST_MAP_WRITE);
+            for (p = 0; p < GST_VIDEO_FRAME_N_PLANES(&in_f); p++) {
+                guint8 *d = GST_VIDEO_FRAME_PLANE_DATA(&in_f, p);
                 guint bytes =
-                    GST_VIDEO_FRAME_COMP_WIDTH(&out_f, p) * GST_VIDEO_FRAME_COMP_PSTRIDE(&out_f, p);
-                for (r = 0; r < (guint)GST_VIDEO_FRAME_COMP_HEIGHT(&out_f, p); r++)
+                    GST_VIDEO_FRAME_COMP_WIDTH(&in_f, p) * GST_VIDEO_FRAME_COMP_PSTRIDE(&in_f, p);
+                for (r = 0; r < (guint)GST_VIDEO_FRAME_COMP_HEIGHT(&in_f, p); r++)
                     for (c = 0; c < bytes; c++)
-                        if (d[r * GST_VIDEO_FRAME_PLANE_STRIDE(&out_f, p) + c] !=
-                            pattern(0, p, r, c))
-                            ok = 0;
+                        d[r * GST_VIDEO_FRAME_PLANE_STRIDE(&in_f, p) + c] = pattern(0, p, r, c);
             }
-            if (ok)
-                gst_video_frame_unmap(&out_f);
-            CHECK(ok, "raw output frame equals input frame");
-            ds = gst_nv_xfer_peek_surface(out);
-            CHECK(ds && ds->numFilled >= 1 && ds->surfaceList[0].colorFormat == nv[f] &&
-                      ds->surfaceList[0].width == 30 && ds->surfaceList[0].height == 18,
-                  "raw output carries an NvBufSurface of the caps format");
-            CHECK(ds && surface_matches(ds, 1), "raw output NvBufSurface holds the frame");
-            gst_buffer_unref(out);
+            gst_video_frame_unmap(&in_f);
+            CHECK(harness_start(&h, caps, "nvbuf-memory-type", mem, NULL), fmts[f]);
+            CHECK(gst_pad_push(h.push, in) == GST_FLOW_OK, fmts[f]);
+            out = harness_pop(&h);
+            CHECK(out != NULL, fmts[f]);
+            if (out) {
+                int ok = gst_video_frame_map(&out_f, &info, out, GST_MAP_READ);
+                CHECK(ok, fmts[f]);
+                for (p = 0; ok && p < GST_VIDEO_FRAME_N_PLANES(&out_f); p++) {
+                    const guint8 *d = GST_VIDEO_FRAME_PLANE_DATA(&out_f, p);
+                    guint bytes = GST_VIDEO_FRAME_COMP_WIDTH(&out_f, p) *
+                                  GST_VIDEO_FRAME_COMP_PSTRIDE(&out_f, p);
+                    for (r = 0; r < (guint)GST_VIDEO_FRAME_COMP_HEIGHT(&out_f, p); r++)
+                        for (c = 0; c < bytes; c++)
+                            if (d[r * GST_VIDEO_FRAME_PLANE_STRIDE(&out_f, p) + c] !=
+                                pattern(0, p, r, c))
+                                ok = 0;
+                }
+                if (ok)
+                    gst_video_frame_unmap(&out_f);
+                CHECK(ok, "raw output frame equals input frame");
+                ds = gst_nv_xfer_peek_surface(out);
+                CHECK(ds && ds->numFilled >= 1 && ds->surfaceList[0].colorFormat == nv[f] &&
+                          ds->surfaceList[0].width == 30 && ds->surfaceList[0].height == 18,
+                      "raw output carries an NvBufSurface of the caps format");
+                CHECK(ds && surface_matches(ds, 1), "raw output NvBufSurface holds the frame");
+                gst_buffer_unref(out);
+            }
+            harness_stop(&h);
+            gst_caps_unref(caps);
         }
-        harness_stop(&h);
-        gst_caps_unref(caps);
-    }
 }
 
 /* A raw buffer shorter than its caps describe cannot be transferred. */
@@ -479,11 +486,27 @@ static void test_batch_limits(void)
         GstCaps *caps = raw_caps("NV12", 32, 32);
         NvBufSurface *src = make_surface(NVBUF_COLOR_FORMAT_NV12, 32, 32, 2);
         CHECK(src && fill_surface(src), "over: source");
+        GstBus *bus = gst_bus_new();
+        GstMessage *msg;
         CHECK(harness_start(&h, caps, "batch-size", 1u, NULL), "over: start");
+        gst_element_set_bus(h.xfer, bus);
         if (src)
             CHECK(gst_pad_push(h.push, wrap_surface(src, &info)) == GST_FLOW_ERROR,
                   "two-frame batch through batch-size=1 is a flow error");
         CHECK(g_async_queue_try_pop(h.q) == NULL, "over: no output");
+        /* batch-size is the "Maximum number of buffers in a batch" (Gst-nvdsxfer
+         * property table): a larger batch is reported, not silently cut. */
+        msg = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR);
+        CHECK(msg != NULL, "over: an error message is posted");
+        if (msg) {
+            GError *err = NULL;
+            gst_message_parse_error(msg, &err, NULL);
+            CHECK(err && strstr(err->message, "batch-size"), "over: the error names batch-size");
+            g_clear_error(&err);
+            gst_message_unref(msg);
+        }
+        gst_element_set_bus(h.xfer, NULL);
+        gst_object_unref(bus);
         harness_stop(&h);
         gst_caps_unref(caps);
     }
@@ -527,6 +550,45 @@ static void test_batch_limits(void)
         harness_stop(&h);
         gst_caps_unref(caps);
     }
+}
+
+/* numFilled is the number of valid buffers (nvbufsurface.h). A batch with
+ * nothing filled transfers nothing: the output batch is empty too. */
+static void test_empty_batch(void)
+{
+    GstVideoInfo info;
+    Harness h;
+    GstCaps *caps = raw_caps("NV12", 32, 32);
+    NvBufSurface *src = make_surface(NVBUF_COLOR_FORMAT_NV12, 32, 32, 2);
+    NvBufSurface *a = make_surface(NVBUF_COLOR_FORMAT_NV12, 32, 32, 2);
+    NvBufSurface *b = make_surface(NVBUF_COLOR_FORMAT_NV12, 32, 32, 2);
+    GstBuffer *out;
+    NvBufSurface *ds;
+    printf("test empty batch\n");
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, 32, 32);
+    CHECK(src && a && b, "empty: surfaces");
+    if (a && b) {
+        a->numFilled = 0;
+        b->numFilled = 2;
+        CHECK(gst_nv_xfer_copy_surface(a, b, -1), "empty: copy succeeds");
+        CHECK(b->numFilled == 0, "empty: destination has nothing filled");
+    }
+    CHECK(harness_start(&h, caps, "batch-size", 2u, NULL), "empty: start");
+    if (src) {
+        src->numFilled = 0;
+        CHECK(gst_pad_push(h.push, wrap_surface(src, &info)) == GST_FLOW_OK, "empty: push");
+    }
+    out = g_async_queue_try_pop(h.q);
+    ds = out ? gst_nv_xfer_peek_surface(out) : NULL;
+    CHECK(ds && ds->numFilled == 0, "empty: output batch is empty");
+    if (out)
+        gst_buffer_unref(out);
+    harness_stop(&h);
+    gst_caps_unref(caps);
+    if (a)
+        NvBufSurfaceDestroy(a);
+    if (b)
+        NvBufSurfaceDestroy(b);
 }
 
 /* A batch that cannot be transferred is refused: a colour format the output
@@ -720,6 +782,7 @@ int main(int argc, char **argv)
     test_short_raw_buffer_errors();
     test_surface_in_buffer_memory();
     test_batch_limits();
+    test_empty_batch();
     test_untransferable_batch_errors();
     test_caps_passthrough();
     test_copy_surface_contract();

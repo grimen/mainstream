@@ -29,6 +29,8 @@ static NvBufSurface *make(unsigned w, unsigned h, NvBufSurfaceColorFormat f, uns
                                   .memType = NVBUF_MEM_SYSTEM};
     NvBufSurface *s = NULL;
     CHECK(NvBufSurfaceCreate(&s, n, &p) == 0);
+    if (s)
+        s->numFilled = n; /* created surfaces start empty (nvbufsurface.h) */
     return s;
 }
 static unsigned char *pixel(NvBufSurface *s, unsigned i, unsigned x, unsigned y)
@@ -349,6 +351,8 @@ static void allocated_surfaces(void)
                 p.width = 64;
                 p.memType = types[b];
                 CHECK(NvBufSurfaceCreate(&d, 1, &p) == 0);
+                s->numFilled = 2;
+                d->numFilled = 1;
                 CHECK(NvBufSurfaceMap(s, -1, -1, NVBUF_MAP_WRITE) == 0);
                 for (unsigned i = 0; i < 2; ++i)
                     for (unsigned k = 0; k < s->surfaceList[i].planeParams.num_planes; ++k)

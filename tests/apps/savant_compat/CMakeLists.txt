@@ -8,6 +8,25 @@ add_test(NAME savant_compat_oracle COMMAND "${Python3_EXECUTABLE}" -m unittest d
                                        "${CMAKE_CURRENT_LIST_DIR}" -p test_oracle.py)
 set_tests_properties(savant_compat_source savant_compat_oracle PROPERTIES TIMEOUT 30)
 
+if(TARGET gst_helper AND TARGET nvbufsurface)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SAVANT_GENERATOR_GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
+    set(SAVANT_GENERATOR_SOURCE
+        "${SAVANT_COMPAT_REPO}/examples/savant/libs/nvbufsurfacegenerator/nvbufsurfacegenerator")
+    add_executable(test_savant_nvbufsurface_generator
+                   test_nvbufsurface_generator.cpp
+                   "${SAVANT_GENERATOR_SOURCE}/src/nvbufsurface_generator.cpp")
+    target_include_directories(test_savant_nvbufsurface_generator
+                               PRIVATE "${SAVANT_COMPAT_REPO}/includes"
+                                       "${SAVANT_GENERATOR_SOURCE}/include")
+    target_link_libraries(test_savant_nvbufsurface_generator
+                          PRIVATE PkgConfig::SAVANT_GENERATOR_GST gst_helper bufferpool nvbufsurface
+                                  nvdsgst_meta nvds_meta)
+    target_compile_features(test_savant_nvbufsurface_generator PRIVATE cxx_std_17)
+    add_test(NAME savant_nvbufsurface_generator COMMAND test_savant_nvbufsurface_generator)
+    set_tests_properties(savant_nvbufsurface_generator PROPERTIES TIMEOUT 30)
+endif()
+
 option(SAVANT_COMPAT_ENABLE_AMD "Register Savant AMD acceptance" OFF)
 if(SAVANT_COMPAT_ENABLE_AMD)
     if(NOT TARGET nvdsgst_meta OR NOT TARGET ms_cudart)

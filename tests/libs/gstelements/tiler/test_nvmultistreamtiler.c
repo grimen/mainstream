@@ -1280,6 +1280,31 @@ static void test_num_filled_past_batch(void)
     harness_stop(&h);
 }
 
+/* nvbufsurface.h: numFilled is the number of valid buffers. A batch with
+ * nothing filled tiles nothing: the output is the cleared frame. */
+static void test_num_filled_zero(void)
+{
+    Harness h;
+    GstElement *t = tiler_with(1, 2, 64, 32);
+    if (!t)
+        return;
+    CHECK(harness_start(&h, t, raw_caps("NV12", 32, 32, FALSE)), "numFilled 0 start");
+    guint8 v[2] = {25, 125};
+    guint ids[2] = {0, 1};
+    GstBuffer *in = make_batch(NVBUF_COLOR_FORMAT_NV12, 32, 32, 2, v, ids);
+    NvBufSurface *surf = in ? gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(in), nvq()) : NULL;
+    if (surf)
+        surf->numFilled = 0;
+    GstBuffer *out = harness_push(&h, in, NULL);
+    CHECK(out != NULL, "numFilled 0 output");
+    if (out) {
+        CHECK(y_at(out, 64, 32, 4, 4) != 25 && y_at(out, 64, 32, 40, 4) != 125,
+              "no slot of an empty batch is tiled");
+        gst_buffer_unref(out);
+    }
+    harness_stop(&h);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -1313,6 +1338,7 @@ int main(int argc, char **argv)
     test_plain_frame_two_memories();
     test_short_input_rejected();
     test_num_filled_past_batch();
+    test_num_filled_zero();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

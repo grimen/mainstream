@@ -316,7 +316,8 @@ static gboolean hip_compose(GstNvMultiStreamTiler *self, NvBufSurface *in_s, NvD
         NvBufSurfaceDestroy(dst);
         return FALSE;
     }
-    n = in_s->numFilled ? in_s->numFilled : in_s->batchSize;
+    /* numFilled counts the valid buffers (nvbufsurface.h): 0 tiles none. */
+    n = in_s->numFilled;
     if (n > in_s->batchSize)
         n = in_s->batchSize;
     for (guint i = 0; i < n; i++) {
@@ -349,7 +350,7 @@ static gboolean host_compose(GstNvMultiStreamTiler *self, GstBuffer *inbuf, NvBu
 {
     gst_nv_tiler_clear_frame(out_f);
     if (in_s) {
-        guint n = in_s->numFilled ? in_s->numFilled : in_s->batchSize;
+        guint n = in_s->numFilled;
         if (n > in_s->batchSize)
             n = in_s->batchSize;
         for (guint i = 0; i < n; i++) {

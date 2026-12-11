@@ -23,6 +23,8 @@ int main(void)
     NvBufSurface *s = NULL, *d = NULL;
     if (NvBufSurfaceCreate(&s, 2, &p) || NvBufSurfaceCreate(&d, 1, &p))
         return 1;
+    s->numFilled = 2; /* created surfaces start empty (nvbufsurface.h) */
+    d->numFilled = 1;
     memset(d->surfaceList[0].dataPtr, 0xA5, d->surfaceList[0].dataSize);
     NvBufSurfTransformRect r[2] = {{.width = 8, .height = 8}, {.width = 8, .height = 8}};
     NvBufSurfTransformCompositeParams c = {.composite_flag = NVBUFSURF_TRANSFORM_COMPOSITE,

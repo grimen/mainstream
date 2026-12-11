@@ -396,15 +396,19 @@ gboolean gst_nv_xfer_copy_surface(NvBufSurface *src, NvBufSurface *dst, gint p2p
 {
     uint32_t n, i;
     (void)i;
-    if (!src || !dst)
+    if (!src || !dst || src->batchSize == 0 || !src->surfaceList || !dst->surfaceList)
         return FALSE;
-    n = src->numFilled ? src->numFilled : src->batchSize;
+    /* numFilled is the number of valid buffers (nvbufsurface.h): an empty
+     * batch copies nothing and leaves the destination empty. */
+    n = src->numFilled;
     if (n > src->batchSize)
         n = src->batchSize;
     if (n > dst->batchSize)
         return FALSE;
-    if (n == 0 || !src->surfaceList || !dst->surfaceList)
-        return FALSE;
+    if (n == 0) {
+        dst->numFilled = 0;
+        return TRUE;
+    }
     for (i = 0; i < n; i++)
         if (!same_surface_shape(&src->surfaceList[i], &dst->surfaceList[i]))
             return FALSE;
