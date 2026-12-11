@@ -23,6 +23,7 @@
  * so "off" checks only the getters, timestamps and the copy/release pair.
  */
 #include "gstnvdsmeta.h"
+#include "nvds_audio_meta.h"
 #include "nvds_latency_meta.h"
 #include "nvds_latency_meta_internal.h"
 #include "nvdsmeta.h"
@@ -366,6 +367,193 @@ static void test_reference_timestamp_meta(void)
     gst_buffer_unref(buf);
 }
 
+/* Invalid arguments are refused the way the header return values allow:
+ * no meta, FALSE, zero entries. */
+static void test_invalid_arguments(void)
+{
+    gchar name[] = "dsexample0";
+    NvDsFrameLatencyInfo li[1];
+    CHECK(nvds_set_input_system_timestamp(NULL, name) == NULL, "set_input NULL buffer");
+    CHECK(!nvds_set_output_system_timestamp(NULL, name), "set_output NULL buffer");
+    CHECK(nvds_measure_buffer_latency(NULL, li) == 0, "measure NULL buffer");
+    nvds_add_reference_timestamp_meta(NULL, name, 1); /* tolerated */
+
+    NvDsBatchMeta *b = NULL;
+    GstBuffer *buf = new_batch_buffer(1, &b);
+    add_frame(b, 0, 1, 0);
+    NvDsMetaCompLatency *l = NULL;
+    NvDsUserMeta *um = nvds_set_input_system_timestamp(buf, name);
+    if (um) {
+        l = (NvDsMetaCompLatency *)um->user_meta_data;
+        l->source_id = 0;
+        l->frame_num = 1;
+    }
+    CHECK(!nvds_set_output_system_timestamp(buf, NULL), "set_output NULL component name");
+    CHECK(l && l->out_system_timestamp == 0.0, "NULL component name stamps nothing");
+    CHECK(nvds_measure_buffer_latency(buf, NULL) == 0, "measure without an output array");
+    gst_buffer_unref(buf);
+
+    /* The copy/release pair on a user meta without a payload. */
+    NvDsUserMeta empty;
+    memset(&empty, 0, sizeof empty);
+    empty.base_meta.meta_type = NVDS_LATENCY_MEASUREMENT_META;
+    CHECK(nvds_copy_latency_meta(&empty, NULL) == NULL, "copy of an empty user meta");
+    CHECK(nvds_copy_latency_meta(NULL, NULL) == NULL, "copy of NULL");
+    nvds_release_latency_meta(&empty, NULL);
+    nvds_release_latency_meta(NULL, NULL);
+}
+
+/* Other user metadata on the same batch is not latency metadata: it is never
+ * stamped, never measured and never printed. */
+static void test_foreign_user_meta(void)
+{
+    NvDsBatchMeta *b = NULL;
+    GstBuffer *buf = new_batch_buffer(2, &b);
+    add_frame(b, 4, 2, 0);
+    NvDsUserMeta *foreign = nvds_acquire_user_meta_from_pool(b);
+    foreign->base_meta.meta_type = NVDS_USER_META;
+    foreign->user_meta_data = NULL;
+    nvds_add_user_meta_to_batch(b, foreign);
+
+    gchar name[] = "dsexample0";
+    CHECK(!nvds_set_output_system_timestamp(buf, name),
+          "set_output FALSE when only foreign user meta exists");
+    NvDsFrameLatencyInfo li[2];
+    CHECK(nvds_measure_buffer_latency(buf, li) == 0, "foreign user meta is not measured");
+
+    gdouble t0 = nvds_get_current_system_timestamp();
+    NvDsMetaCompLatency *l = add_frame_latency(buf, name, 4, 2, 0, t0 - 10.0, 0.0);
+    CHECK(l != NULL, "latency meta beside foreign meta");
+    CHECK(nvds_set_output_system_timestamp(buf, name), "set_output finds latency beside foreign");
+    CHECK(l && l->out_system_timestamp >= t0, "latency entry stamped, not the foreign one");
+    CHECK(foreign->user_meta_data == NULL, "foreign user meta untouched");
+    CHECK(nvds_measure_buffer_latency(buf, li) == 1, "one frame measured beside foreign meta");
+    CHECK(li[0].source_id == 4 && li[0].frame_num == 2, "measured frame identity");
+    gst_buffer_unref(buf);
+}
+
+/* nvstreammux_audio batches carry NvDsAudioFrameMeta; their frames are
+ * measured like video frames. */
+static void test_audio_batch_latency(void)
+{
+    GstBuffer *buf = gst_buffer_new();
+    NvDsBatchMeta *b = nvds_create_audio_batch_meta(2);
+    NvDsMeta *m = gst_buffer_add_nvds_meta(buf, b, NULL, nvds_batch_meta_copy_func,
+                                           nvds_batch_meta_release_func);
+    m->meta_type = NVDS_BATCH_GST_META;
+    b->base_meta.batch_meta = b;
+    NvDsAudioFrameMeta *f = nvds_acquire_audio_frame_meta_from_pool(b);
+    f->source_id = 6;
+    f->frame_num = 11;
+    f->batch_id = 0;
+    nvds_add_audio_frame_meta_to_audio_batch(b, f);
+
+    gdouble t0 = nvds_get_current_system_timestamp();
+    CHECK(add_frame_latency(buf, "audiodecoder", 6, 11, 0, t0 - 40.0, t0 - 35.0) != NULL,
+          "audio decoder latency meta");
+    CHECK(add_frame_latency(buf, "nvstreammux-mux", 6, 11, 0, t0 - 30.0, t0 - 20.0) != NULL,
+          "audio mux latency meta");
+    NvDsFrameLatencyInfo li[2];
+    gdouble before = nvds_get_current_system_timestamp();
+    guint n = nvds_measure_buffer_latency(buf, li);
+    gdouble after = nvds_get_current_system_timestamp();
+    CHECK(n == 1, "one entry for the audio frame");
+    if (n == 1) {
+        CHECK(li[0].source_id == 6 && li[0].frame_num == 11, "audio frame identity");
+        CHECK(fabs(li[0].comp_in_timestamp - (t0 - 40.0)) < 1e-6,
+              "audio comp_in_timestamp = decoder input");
+        CHECK(li[0].latency >= before - (t0 - 40.0) && li[0].latency <= after - (t0 - 40.0),
+              "audio latency = now - decoder input (ms)");
+    }
+    gst_buffer_unref(buf);
+}
+
+/* The latest decoder reference stamp on a buffer, as nvstreammux reads it
+ * (last GstReferenceTimestampMeta wins). */
+static gboolean last_reference(GstBuffer *buf, const gchar **name, gint *frame, gdouble *in,
+                               gdouble *out)
+{
+    gpointer state = NULL;
+    GstMeta *gm;
+    gboolean found = FALSE;
+    while ((gm = gst_buffer_iterate_meta(buf, &state))) {
+        if (gm->info->api != GST_REFERENCE_TIMESTAMP_META_API_TYPE)
+            continue;
+        GstCaps *ref = ((GstReferenceTimestampMeta *)gm)->reference;
+        if (gst_caps_is_empty(ref))
+            continue;
+        const GstStructure *s = gst_caps_get_structure(ref, 0);
+        *name = gst_structure_get_string(s, "component_name");
+        gst_structure_get_int(s, "frame_num", frame);
+        gst_structure_get_double(s, "in_timestamp", in);
+        gst_structure_get_double(s, "out_timestamp", out);
+        found = TRUE;
+    }
+    return found;
+}
+
+/* A decoder stamps its input buffer, and GstVideoDecoder carries that meta to
+ * the output buffer, which the decoder stamps again. The stamp nvstreammux
+ * reads must then span decoder input to decoder output. */
+static void test_reference_timestamp_restamp(void)
+{
+    GstBuffer *buf = gst_buffer_new();
+    gchar dec[] = "nvv4l2decoder";
+
+    /* an unrelated reference timestamp already on the buffer stays as it is */
+    GstCaps *ntp = gst_caps_new_empty_simple("timestamp/x-ntp");
+    gst_buffer_add_reference_timestamp_meta(buf, ntp, 5 * GST_SECOND, GST_CLOCK_TIME_NONE);
+    gst_caps_unref(ntp);
+    GstCaps *none = gst_caps_new_empty();
+    gst_buffer_add_reference_timestamp_meta(buf, none, 6 * GST_SECOND, GST_CLOCK_TIME_NONE);
+    gst_caps_unref(none);
+
+    nvds_add_reference_timestamp_meta(buf, dec, 7);
+    const gchar *name = NULL;
+    gint frame = -1;
+    gdouble in1 = -1, out1 = -1;
+    CHECK(last_reference(buf, &name, &frame, &in1, &out1), "decoder input stamp attached");
+    g_usleep(5 * 1000);
+    nvds_add_reference_timestamp_meta(buf, dec, 8);
+    gdouble in2 = -1, out2 = -1;
+    CHECK(last_reference(buf, &name, &frame, &in2, &out2), "decoder output stamp present");
+    CHECK(name && !strcmp(name, dec), "stamp read by the muxer is the decoder's");
+    CHECK(frame == 8, "frame_num is the output frame id");
+    CHECK(in2 == in1, "in_timestamp kept from the decoder input");
+    CHECK(out2 >= in2 + 4.0, "out_timestamp taken at the decoder output");
+
+    guint unrelated = 0;
+    GstCaps *ntp_again = gst_caps_new_empty_simple("timestamp/x-ntp");
+    gpointer state = NULL;
+    GstMeta *gm;
+    while ((gm = gst_buffer_iterate_meta_filtered(buf, &state,
+                                                  GST_REFERENCE_TIMESTAMP_META_API_TYPE))) {
+        GstReferenceTimestampMeta *rm = (GstReferenceTimestampMeta *)gm;
+        if (rm->timestamp == 5 * GST_SECOND)
+            unrelated += gst_caps_is_equal(rm->reference, ntp_again);
+        if (rm->timestamp == 6 * GST_SECOND)
+            unrelated += gst_caps_is_empty(rm->reference);
+    }
+    gst_caps_unref(ntp_again);
+    CHECK(unrelated == 2, "unrelated reference timestamps untouched");
+
+    /* another component's stamp is separate */
+    gchar other[] = "audiodecoder";
+    nvds_add_reference_timestamp_meta(buf, other, 1);
+    CHECK(last_reference(buf, &name, &frame, &in2, &out2), "second component stamp");
+    CHECK(name && !strcmp(name, other) && frame == 1, "second component reads back");
+
+    /* GStreamer metas go only on writable buffers. */
+    GstBuffer *shared = gst_buffer_new();
+    gst_buffer_ref(shared);
+    nvds_add_reference_timestamp_meta(shared, dec, 1);
+    CHECK(gst_buffer_get_reference_timestamp_meta(shared, NULL) == NULL,
+          "no stamp on a non-writable buffer");
+    gst_buffer_unref(shared);
+    gst_buffer_unref(shared);
+    gst_buffer_unref(buf);
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "on";
@@ -391,6 +579,10 @@ int main(int argc, char **argv)
         test_reference_timestamp_meta();
         test_input_output_timestamp();
         test_measure_buffer_latency();
+        test_invalid_arguments();
+        test_foreign_user_meta();
+        test_audio_batch_latency();
+        test_reference_timestamp_restamp();
     }
 
     if (fails) {

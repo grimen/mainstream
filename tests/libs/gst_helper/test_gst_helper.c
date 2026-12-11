@@ -259,11 +259,105 @@ static void check_stream_eos(void)
     gst_event_unref(ev);
 }
 
+/* Acquire one buffer from a configured pool and return its surface
+ * descriptor (surfaceList cleared: it dies with the pool) and the first
+ * surface's size; FALSE if the pool would not configure or allocate. */
+typedef struct {
+    NvBufSurface desc;
+    guint width, height;
+} PoolSurface;
+static gboolean pool_surface(GstCaps *caps, guint size, guint batch, PoolSurface *out)
+{
+    GstBufferPool *pool = gst_nvds_buffer_pool_new();
+    GstStructure *config = gst_buffer_pool_get_config(pool);
+    gst_buffer_pool_config_set_params(config, caps, size, 1, 1);
+    gst_structure_set(config, "memtype", G_TYPE_UINT, (guint)NVBUF_MEM_SYSTEM, "batch-size",
+                      G_TYPE_UINT, batch, NULL);
+    gboolean ok =
+        gst_buffer_pool_set_config(pool, config) && gst_buffer_pool_set_active(pool, TRUE);
+    if (ok) {
+        GstBuffer *buf = NULL;
+        ok = gst_buffer_pool_acquire_buffer(pool, &buf, NULL) == GST_FLOW_OK && buf;
+        if (ok) {
+            GstMapInfo map;
+            ok = gst_buffer_map(buf, &map, GST_MAP_READ) && map.size >= sizeof(NvBufSurface);
+            if (ok) {
+                const NvBufSurface *surf = (const NvBufSurface *)map.data;
+                out->desc = *surf;
+                out->desc.surfaceList = NULL;
+                out->width = surf->surfaceList ? surf->surfaceList[0].width : 0;
+                out->height = surf->surfaceList ? surf->surfaceList[0].height : 0;
+                gst_buffer_unmap(buf, &map);
+            }
+            gst_buffer_unref(buf);
+        }
+        gst_buffer_pool_set_active(pool, FALSE);
+    }
+    gst_object_unref(pool);
+    return ok;
+}
+
+/* Configurations the DeepStream call sites hand the pool: every buffer holds
+ * a whole NvBufSurface descriptor, sized by caps when caps give a size, and
+ * configurations that cannot describe a surface are refused. */
+static void check_pool_configs(void)
+{
+    PoolSurface s;
+    GstCaps *caps = gst_caps_from_string("video/x-raw,width=8,height=4,format=RGBA");
+    CHECK(pool_surface(caps, 0, 1, &s), "configured size below the descriptor still allocates");
+    CHECK(s.desc.batchSize == 1 && s.width == 8 && s.height == 4,
+          "small configured size keeps the caps surface");
+    gst_caps_unref(caps);
+
+    caps = gst_caps_from_string("video/x-raw,width=10,height=6");
+    CHECK(pool_surface(caps, sizeof(NvBufSurface), 2, &s), "caps without a format allocate");
+    CHECK(s.desc.batchSize == 2 && s.width == 10 && s.height == 6,
+          "batch size and caps size kept without a caps format");
+    gst_caps_unref(caps);
+
+    CHECK(pool_surface(NULL, sizeof(NvBufSurface), 1, &s), "config without caps allocates");
+    CHECK(s.desc.batchSize == 1 && s.desc.memType == NVBUF_MEM_SYSTEM,
+          "caps-less surface descriptor");
+
+    caps = gst_caps_from_string("video/x-raw,width=8,height=4,format=RGBA");
+    CHECK(!pool_surface(caps, sizeof(NvBufSurface), 0, &s), "zero batch size refused");
+    gst_caps_unref(caps);
+}
+
+/* nvds_bin_bus_handler: a watch only where there is a bus and a loop; an
+ * ERROR message ends the loop like EOS does. */
+static void check_bus_handler(void)
+{
+    GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+    GstElement *bare = gst_element_factory_make("fakesrc", NULL);
+    CHECK(nvds_bin_bus_handler(bare, loop) == 0, "no watch on an element without a bus");
+    gst_object_unref(bare);
+
+    GstElement *bin = gst_pipeline_new("e");
+    CHECK(nvds_bin_bus_handler(bin, NULL) == 0, "no watch without a loop");
+    guint id = nvds_bin_bus_handler(bin, loop);
+    CHECK(id > 0, "watch installed for error test");
+    g_timed_out = FALSE;
+    guint to = g_timeout_add(2000, timeout_fail, loop);
+    GError *err = g_error_new_literal(GST_CORE_ERROR, GST_CORE_ERROR_FAILED, "test");
+    gst_element_post_message(bin, gst_message_new_error(GST_OBJECT(bin), err, "debug"));
+    g_error_free(err);
+    g_main_loop_run(loop);
+    g_source_remove(to);
+    CHECK(!g_timed_out, "ERROR quit the loop");
+    g_source_remove(id);
+    g_main_loop_unref(loop);
+    gst_object_unref(bin);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
     check_stream_eos();
     check_pool_contract();
+    check_pool_configs();
+    check_bus_handler();
+    configure_source_for_ntp_sync(NULL); /* tolerated */
 
     GstBufferPool *pool = gst_nvds_buffer_pool_new();
     CHECK(pool != NULL, "pool created");

@@ -5,7 +5,7 @@
   "src/libs/analytics": 94.08,
   "src/libs/cvcuda": 66.12,
   "src/libs/fdmap": 82.25,
-  "src/libs/gst_helper": 62.57,
+  "src/libs/gst_helper": 98.66,
   "src/libs/gstelements/analytics": 91.25,
   "src/libs/gstelements/appsink": 95.74,
   "src/libs/gstelements/blender": 85.08,
