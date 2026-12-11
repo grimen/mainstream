@@ -533,15 +533,15 @@ static void test_callback_info(NvDsSRContainerType container, const char *dir)
     rig_close(&r);
 }
 
-static void test_audio_video_history(const char *dir)
+static void test_audio_video_history(NvDsSRContainerType container, const char *dir)
 {
-    const char *what = "av/mkv";
+    const char *what = container == NVDSSR_CONTAINER_MKV ? "av/mkv" : "av/mp4";
     Rig r;
     NvDsSRSessionId sid = 0;
     Clip c;
     const guint pre = 97, post = 53, start_s = 2;
 
-    if (!rig_open(&r, NVDSSR_CONTAINER_MKV, 5, 30, dir, TRUE))
+    if (!rig_open(&r, container, 5, 30, dir, TRUE))
         return;
     feed(&r, pre);
     CHECK(NvDsSRStart(r.ctx, &sid, start_s, 30, &r.cb) == NVDSSR_STATUS_OK, "%s: Start", what);
@@ -690,10 +690,10 @@ int main(int argc, char **argv)
     test_history_bounded_by_cache(dir);
     test_callback_info(NVDSSR_CONTAINER_MKV, dir);
     test_callback_info(NVDSSR_CONTAINER_MP4, dir);
-    if (audio && no_plugin_muxers)
-        printf("note: the H.264-only fallback writer has no audio track, A/V not checked\n");
-    else if (audio)
-        test_audio_video_history(dir);
+    if (audio) {
+        test_audio_video_history(NVDSSR_CONTAINER_MKV, dir);
+        test_audio_video_history(NVDSSR_CONTAINER_MP4, dir);
+    }
     else
         printf("note: opusenc/opusparse missing, audio+video history not checked\n");
     test_rearm_and_default_duration(dir);

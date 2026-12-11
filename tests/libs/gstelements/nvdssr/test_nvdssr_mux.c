@@ -18,6 +18,12 @@
  *    N / framerate (ISO/IEC 14496-12 mvhd/mdhd, Matroska Info/Duration);
  *  - key frames stay key frames, delta units stay delta units;
  *  - payloads come back byte-exact, also for samples larger than 2 MiB.
+ *  - audio fed to the audio pad is a second track (or the only one), stored
+ *    as qtmux / matroskamux store it: MP4 'mp4a'+'esds' (ISO/IEC 14496-14),
+ *    'Opus'+'dOps' (Opus in ISOBMFF), 'sowt' PCM; Matroska A_AAC, A_OPUS,
+ *    A_PCM/INT/LIT. Packets come back byte-exact at their times, an audio
+ *    start after the first video frame is kept, and the header duration is
+ *    the longest track's. The file is written once every track has ended.
  * GStreamer pad semantics: a flush discards what was queued but not the
  * negotiated caps; a sink pad accepts only caps its template allows.
  */
@@ -43,6 +49,20 @@ static int g_fail;
     } while (0)
 
 static gchar *g_dir;
+
+/* Fault injection (-Wl,--wrap): once g_map_budget successful maps are used
+ * up, buffers cannot be mapped. Negative: off. */
+static gint g_map_budget = -1;
+gboolean __real_gst_buffer_map(GstBuffer *buffer, GstMapInfo *info, GstMapFlags flags);
+gboolean __wrap_gst_buffer_map(GstBuffer *buffer, GstMapInfo *info, GstMapFlags flags);
+gboolean __wrap_gst_buffer_map(GstBuffer *buffer, GstMapInfo *info, GstMapFlags flags)
+{
+    if (g_map_budget == 0)
+        return FALSE;
+    if (g_map_budget > 0)
+        g_map_budget--;
+    return __real_gst_buffer_map(buffer, info, flags);
+}
 
 static gboolean have_factory(const char *name)
 {
@@ -268,17 +288,39 @@ static gchar *write_file(Rig *r, const char *ext)
 
 typedef struct {
     GstElement *pipe;
-    GstCaps *caps;
+    GstCaps *caps; /* video track */
     GPtrArray *bufs;
+    GstCaps *acaps; /* audio track */
+    GPtrArray *abufs;
     guint tracks;
     gint64 duration;
 } Clip;
 
 static GstPadProbeReturn clip_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
-    Clip *c = user;
+    GPtrArray *bufs = user;
     (void)pad;
-    g_ptr_array_add(c->bufs, gst_buffer_ref(GST_PAD_PROBE_INFO_BUFFER(info)));
+    g_ptr_array_add(bufs, gst_buffer_ref(GST_PAD_PROBE_INFO_BUFFER(info)));
+    return GST_PAD_PROBE_OK;
+}
+
+/* Audio buffers are kept with their running time as PTS: that is where a
+ * player puts them against the video (an MP4 edit list moves the segment,
+ * not the media timestamps). */
+static GstPadProbeReturn clip_audio_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GPtrArray *bufs = user;
+    GstSegment *seg = g_object_get_data(G_OBJECT(pad), "segment");
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+        GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
+        if (GST_EVENT_TYPE(ev) == GST_EVENT_SEGMENT)
+            gst_event_copy_segment(ev, seg);
+    }
+    else {
+        GstBuffer *b = gst_buffer_copy(GST_PAD_PROBE_INFO_BUFFER(info));
+        GST_BUFFER_PTS(b) = gst_segment_to_running_time(seg, GST_FORMAT_TIME, GST_BUFFER_PTS(b));
+        g_ptr_array_add(bufs, b);
+    }
     return GST_PAD_PROBE_OK;
 }
 
@@ -287,15 +329,30 @@ static void clip_pad_added(GstElement *demux, GstPad *pad, gpointer user)
     Clip *c = user;
     GstElement *sink = gst_element_factory_make("fakesink", NULL);
     GstPad *spad;
+    GstCaps *caps = gst_pad_get_current_caps(pad);
+    gboolean audio =
+        caps && g_str_has_prefix(gst_structure_get_name(gst_caps_get_structure(caps, 0)), "audio/");
     (void)demux;
     c->tracks++;
-    if (!c->caps)
-        c->caps = gst_pad_get_current_caps(pad);
+    if (audio && !c->acaps)
+        c->acaps = gst_caps_ref(caps);
+    else if (!audio && !c->caps && caps)
+        c->caps = gst_caps_ref(caps);
+    if (caps)
+        gst_caps_unref(caps);
     g_object_set(sink, "sync", FALSE, NULL);
     gst_bin_add(GST_BIN(c->pipe), sink);
     gst_element_sync_state_with_parent(sink);
     spad = gst_element_get_static_pad(sink, "sink");
-    gst_pad_add_probe(spad, GST_PAD_PROBE_TYPE_BUFFER, clip_probe, c, NULL);
+    if (audio) {
+        GstSegment *seg = gst_segment_new();
+        gst_segment_init(seg, GST_FORMAT_TIME);
+        g_object_set_data_full(G_OBJECT(spad), "segment", seg, (GDestroyNotify)gst_segment_free);
+        gst_pad_add_probe(spad, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                          clip_audio_probe, c->abufs, NULL);
+    }
+    else
+        gst_pad_add_probe(spad, GST_PAD_PROBE_TYPE_BUFFER, clip_probe, c->bufs, NULL);
     gst_pad_link(pad, spad);
     gst_object_unref(spad);
 }
@@ -311,6 +368,7 @@ static gboolean clip_read(const char *path, Clip *c)
     memset(c, 0, sizeof(*c));
     c->duration = -1;
     c->bufs = g_ptr_array_new_with_free_func((GDestroyNotify)gst_buffer_unref);
+    c->abufs = g_ptr_array_new_with_free_func((GDestroyNotify)gst_buffer_unref);
     if (!path)
         return FALSE;
     c->pipe = gst_pipeline_new(NULL);
@@ -347,6 +405,10 @@ static void clip_clear(Clip *c)
         gst_caps_unref(c->caps);
     if (c->bufs)
         g_ptr_array_unref(c->bufs);
+    if (c->acaps)
+        gst_caps_unref(c->acaps);
+    if (c->abufs)
+        g_ptr_array_unref(c->abufs);
     memset(c, 0, sizeof(*c));
 }
 
@@ -973,8 +1035,9 @@ out:
 
 /*
  * Pads: one H.264 video track per clip; audio request pads exist (the
- * recordbin always links one) and audio fed to them does not disturb the
- * video track. Releasing the video pad lets a new one be requested.
+ * recordbin always links one), audio fed to them becomes the audio track
+ * and does not disturb the video track. Releasing the video pad lets a new
+ * one be requested.
  */
 static void test_pads(NvDsSRContainerType type)
 {
@@ -1036,6 +1099,14 @@ static void test_pads(NvDsSRContainerType type)
     path = write_file(&r, mkv ? "mkv" : "mp4");
     CHECK(clip_read(path, &c), "%s: demuxes", what);
     CHECK(c.bufs->len == 2 * GOP, "%s: video intact with audio fed (%u frames)", what, c.bufs->len);
+    if (apad) {
+        gsize abytes = 0;
+        for (guint i = 0; i < c.abufs->len; i++)
+            abytes += gst_buffer_get_size(g_ptr_array_index(c.abufs, i));
+        CHECK(c.tracks == 2 && abytes == 2 * GOP * 640,
+              "%s: the PCM fed to the audio pad is the clip's audio track (%u tracks, %zu bytes)",
+              what, c.tracks, (size_t)abytes);
+    }
     if (path)
         unlink(path);
     g_free(path);
@@ -1048,6 +1119,465 @@ out:
     gst_object_unref(asrc);
     gst_caps_unref(acaps);
     rig_close(&r);
+}
+
+/* ---------- audio track ---------- */
+
+static Stream g_opus;  /* audio/x-opus 48000/2, 20 ms packets (opusparse) */
+static Stream g_aac;   /* audio/mpeg mpegversion=4 stream-format=raw + codec_data */
+static Stream g_pcm;   /* audio/x-raw S16LE 22050/2, 20 ms buffers */
+static Stream g_opus6; /* audio/x-opus 48000/6, channel mapping family 1 */
+
+static gboolean caps_int(GstCaps *caps, const char *field, gint want)
+{
+    gint v = -1;
+    return caps && gst_structure_get_int(gst_caps_get_structure(caps, 0), field, &v) && v == want;
+}
+
+static gint caps_get_int(GstCaps *caps, const char *field)
+{
+    gint v = -1;
+    if (caps)
+        gst_structure_get_int(gst_caps_get_structure(caps, 0), field, &v);
+    return v;
+}
+
+static gboolean is_pcm(const Stream *a)
+{
+    return gst_structure_has_name(gst_caps_get_structure(a->caps, 0), "audio/x-raw");
+}
+
+/* Audio buffers of a whose PTS (from the stream start) is before limit. */
+static guint audio_count(const Stream *a, GstClockTime limit)
+{
+    GstClockTime t0 = GST_BUFFER_PTS(g_ptr_array_index(a->bufs, 0));
+    guint n = 0;
+    while (n < a->bufs->len && GST_BUFFER_PTS(g_ptr_array_index(a->bufs, n)) - t0 < limit)
+        n++;
+    return n;
+}
+
+static GstClockTime audio_end(const Stream *a, guint n)
+{
+    GstBuffer *first = g_ptr_array_index(a->bufs, 0);
+    GstBuffer *last = g_ptr_array_index(a->bufs, n - 1);
+    return GST_BUFFER_PTS(last) + GST_BUFFER_DURATION(last) - GST_BUFFER_PTS(first);
+}
+
+/*
+ * The audio fed to the writer's audio pad is a track of the clip, as qtmux /
+ * matroskamux write it: same codec, rate and channels (AAC: the same
+ * AudioSpecificConfig), every packet byte-exact at its time (PCM: the same
+ * samples), audio offset_ms after the first video frame staying there, and
+ * the clip lasting as long as its longest track. The file is written once
+ * every track has ended.
+ */
+static void test_audio_track(NvDsSRContainerType type, const Stream *a, const char *codec,
+                             gboolean with_video, guint offset_ms)
+{
+    const gboolean mkv = type == NVDSSR_CONTAINER_MKV;
+    gchar *what = g_strdup_printf("audio/%s/%s%s%s", mkv ? "mkv" : "mp4", codec,
+                                  with_video ? "+video" : "-only", offset_ms ? "+offset" : "");
+    const GstClockTime span = 2 * GOP * GST_SECOND / 25; /* g_avc: 25 fps */
+    const GstClockTime base = 1000 * 3600 * GST_SECOND;  /* live-style PTS */
+    const GstClockTime off = offset_ms * GST_MSECOND;
+    const guint na = audio_count(a, span - off);
+    GstClockTime a0 = GST_BUFFER_PTS(g_ptr_array_index(a->bufs, 0));
+    GstClockTime v0 = GST_BUFFER_PTS(g_ptr_array_index(g_avc.bufs, 0));
+    Rig r;
+    Clip c;
+    GstPad *apad = NULL, *asrc;
+    GstSegment seg;
+    gchar *path;
+    guint vi = 0, ai = 0;
+
+    if (!rig_open(&r, type, TRUE)) {
+        g_free(what);
+        return;
+    }
+    if (!with_video) {
+        gst_pad_unlink(r.in, r.vpad);
+        gst_element_release_request_pad(r.mux, r.vpad);
+        gst_object_unref(r.vpad);
+        r.vpad = NULL;
+    }
+    apad = gst_element_request_pad_simple(r.mux, "audio_%u");
+    asrc = gst_pad_new("asrc", GST_PAD_SRC);
+    gst_pad_set_active(asrc, TRUE);
+    CHECK(apad && gst_pad_link(asrc, apad) == GST_PAD_LINK_OK, "%s: link audio", what);
+    gst_pad_push_event(asrc, gst_event_new_stream_start("audio"));
+    CHECK(gst_pad_push_event(asrc, gst_event_new_caps(a->caps)), "%s: audio caps accepted", what);
+    gst_segment_init(&seg, GST_FORMAT_TIME);
+    gst_pad_push_event(asrc, gst_event_new_segment(&seg));
+    if (with_video)
+        rig_start(&r, g_avc.caps);
+
+    /* Interleave by time, as a muxer's inputs arrive. */
+    while ((with_video && vi < 2 * GOP) || ai < na) {
+        GstClockTime vt = with_video && vi < 2 * GOP
+                              ? GST_BUFFER_PTS(g_ptr_array_index(g_avc.bufs, vi)) - v0
+                              : GST_CLOCK_TIME_NONE;
+        GstClockTime at = ai < na ? off + GST_BUFFER_PTS(g_ptr_array_index(a->bufs, ai)) - a0
+                                  : GST_CLOCK_TIME_NONE;
+        if (vt != GST_CLOCK_TIME_NONE && (at == GST_CLOCK_TIME_NONE || vt <= at)) {
+            GstBuffer *b = gst_buffer_copy(g_ptr_array_index(g_avc.bufs, vi++));
+            GST_BUFFER_PTS(b) = base + vt;
+            GST_BUFFER_DTS(b) = GST_CLOCK_TIME_NONE;
+            CHECK(gst_pad_push(r.in, b) == GST_FLOW_OK, "%s: push video", what);
+        }
+        else {
+            GstBuffer *b = gst_buffer_copy(g_ptr_array_index(a->bufs, ai++));
+            GST_BUFFER_PTS(b) = base + at;
+            GST_BUFFER_DTS(b) = GST_CLOCK_TIME_NONE;
+            CHECK(gst_pad_push(asrc, b) == GST_FLOW_OK, "%s: push audio", what);
+        }
+    }
+    if (with_video) {
+        gst_pad_push_event(r.in, gst_event_new_eos());
+        CHECK(r.bytes->len == 0 && !r.eos, "%s: no file before the audio track ends", what);
+    }
+    gst_pad_push_event(asrc, gst_event_new_eos());
+    CHECK(r.eos && r.bytes->len > 0, "%s: file written once every track ended", what);
+
+    path = write_file(&r, mkv ? "mkv" : "mp4");
+    CHECK(clip_read(path, &c), "%s: demuxes", what);
+    CHECK(c.tracks == (with_video ? 2u : 1u), "%s: %u tracks", what, c.tracks);
+    if (with_video)
+        CHECK(c.bufs->len == 2 * GOP, "%s: video frames %u", what, c.bufs->len);
+    CHECK(c.acaps &&
+              gst_structure_has_name(gst_caps_get_structure(c.acaps, 0),
+                                     gst_structure_get_name(gst_caps_get_structure(a->caps, 0))),
+          "%s: audio codec kept", what);
+    {
+        /* matroskademux reports twice the rate for an AudioSpecificConfig
+         * with an SBR sync extension, as it does for matroskamux files. */
+        /* Bare Opus caps: 48 kHz (RFC 7845 5.1 decode rate), stereo. */
+        gint rate = caps_get_int(a->caps, "rate") > 0 ? caps_get_int(a->caps, "rate") : 48000;
+        gint channels =
+            caps_get_int(a->caps, "channels") > 0 ? caps_get_int(a->caps, "channels") : 2;
+        gboolean rate_ok = caps_int(c.acaps, "rate", rate) ||
+                           (mkv && !strcmp(codec, "aac") && caps_int(c.acaps, "rate", 2 * rate));
+        CHECK(rate_ok && caps_int(c.acaps, "channels", channels), "%s: rate/channels kept", what);
+    }
+    if (!strcmp(codec, "aac")) {
+        const GValue *in =
+            gst_structure_get_value(gst_caps_get_structure(a->caps, 0), "codec_data");
+        const GValue *got =
+            c.acaps ? gst_structure_get_value(gst_caps_get_structure(c.acaps, 0), "codec_data")
+                    : NULL;
+        CHECK(in && got && buffers_equal(gst_value_get_buffer(in), gst_value_get_buffer(got)),
+              "%s: AudioSpecificConfig kept", what);
+    }
+    if (is_pcm(a)) {
+        GByteArray *want = g_byte_array_new(), *have = g_byte_array_new();
+        GstMapInfo m;
+        for (guint i = 0; i < na; i++) {
+            gst_buffer_map(g_ptr_array_index(a->bufs, i), &m, GST_MAP_READ);
+            g_byte_array_append(want, m.data, (guint)m.size);
+            gst_buffer_unmap(g_ptr_array_index(a->bufs, i), &m);
+        }
+        for (guint i = 0; i < c.abufs->len; i++) {
+            gst_buffer_map(g_ptr_array_index(c.abufs, i), &m, GST_MAP_READ);
+            g_byte_array_append(have, m.data, (guint)m.size);
+            gst_buffer_unmap(g_ptr_array_index(c.abufs, i), &m);
+        }
+        CHECK(want->len == have->len && !memcmp(want->data, have->data, want->len),
+              "%s: PCM samples byte-exact (%u of %u bytes)", what, have->len, want->len);
+        g_byte_array_unref(want);
+        g_byte_array_unref(have);
+    }
+    else {
+        CHECK(c.abufs->len == na, "%s: audio packets %u (want %u)", what, c.abufs->len, na);
+        for (guint i = 0; i < na && i < c.abufs->len; i++) {
+            GstBuffer *in = g_ptr_array_index(a->bufs, i);
+            GstBuffer *got = g_ptr_array_index(c.abufs, i);
+            GstClockTime want = off + GST_BUFFER_PTS(in) - a0;
+            if (!buffers_equal(in, got)) {
+                CHECK(0, "%s: packet %u byte-exact", what, i);
+                break;
+            }
+            if (!GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(got)) ||
+                llabs((gint64)GST_BUFFER_PTS(got) - (gint64)want) > 2 * (gint64)GST_MSECOND) {
+                CHECK(0, "%s: packet %u at %" GST_TIME_FORMAT " (want %" GST_TIME_FORMAT ")", what,
+                      i, GST_TIME_ARGS(GST_BUFFER_PTS(got)), GST_TIME_ARGS(want));
+                break;
+            }
+        }
+    }
+    if (c.abufs->len && GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(g_ptr_array_index(c.abufs, 0)))) {
+        gint64 first = (gint64)GST_BUFFER_PTS(g_ptr_array_index(c.abufs, 0));
+        CHECK(llabs(first - (gint64)off) <= 2 * (gint64)GST_MSECOND,
+              "%s: audio starts %" G_GINT64_FORMAT " ns after video (want %u ms)", what, first,
+              offset_ms);
+    }
+    {
+        GstClockTime aend = off + audio_end(a, na);
+        gint64 want = (gint64)MAX(with_video ? span : 0, aend);
+        CHECK(c.duration > 0 && llabs(c.duration - want) <= 2 * (gint64)GST_MSECOND,
+              "%s: duration %" G_GINT64_FORMAT " (want %" G_GINT64_FORMAT ")", what, c.duration,
+              want);
+    }
+    if (path)
+        unlink(path);
+    g_free(path);
+    clip_clear(&c);
+    if (apad) {
+        gst_element_release_request_pad(r.mux, apad);
+        gst_object_unref(apad);
+    }
+    gst_object_unref(asrc);
+    rig_close(&r);
+    g_free(what);
+}
+
+/*
+ * Audio caps the writer cannot store are refused, and so is audio without
+ * accepted caps: outside the template (Vorbis, ADTS AAC, float PCM), AAC
+ * without its AudioSpecificConfig, PCM without a rate, and more than two
+ * Opus channels without the OpusHead that carries their mapping.
+ */
+static void test_audio_caps_refused(void)
+{
+    static const char *const outside[] = {
+        "audio/x-vorbis,rate=44100,channels=2",
+        "audio/mpeg,mpegversion=(int)4,stream-format=(string)adts,rate=44100,channels=2",
+        "audio/x-raw,format=F32LE,rate=44100,channels=2,layout=interleaved",
+    };
+    static const char *const incomplete[] = {
+        "audio/mpeg,mpegversion=(int)4,stream-format=(string)raw,rate=44100,channels=2",
+        "audio/x-raw,format=S16LE,channels=2,layout=interleaved",
+        "audio/x-opus,rate=48000,channels=6",
+        "audio/"
+        "mpeg,mpegversion=(int)4,stream-format=(string)raw,channels=1,codec_data=(buffer)1208",
+    };
+    Rig r;
+    GstPad *apad;
+    GstBuffer *b;
+    if (!rig_open(&r, NVDSSR_CONTAINER_MP4, TRUE))
+        return;
+    apad = gst_element_request_pad_simple(r.mux, "audio_%u");
+    CHECK(gst_element_request_pad_simple(r.mux, "audio_%u") == NULL,
+          "a second audio track is refused");
+    gst_pad_send_event(apad, gst_event_new_stream_start("audio"));
+    for (guint i = 0; i < G_N_ELEMENTS(outside); i++) {
+        GstCaps *caps = gst_caps_from_string(outside[i]);
+        CHECK(!gst_pad_query_accept_caps(apad, caps), "accept-caps refuses %s", outside[i]);
+        CHECK(!gst_pad_send_event(apad, gst_event_new_caps(caps)), "caps refused: %s", outside[i]);
+        gst_caps_unref(caps);
+    }
+    for (guint i = 0; i < G_N_ELEMENTS(incomplete); i++) {
+        GstCaps *caps = gst_caps_from_string(incomplete[i]);
+        CHECK(!gst_pad_send_event(apad, gst_event_new_caps(caps)), "caps refused: %s",
+              incomplete[i]);
+        gst_caps_unref(caps);
+    }
+    b = gst_buffer_new_allocate(NULL, 64, NULL);
+    gst_buffer_memset(b, 0, 0, 64);
+    CHECK(gst_pad_chain(apad, b) == GST_FLOW_NOT_NEGOTIATED, "audio without caps not negotiated");
+    {
+        /* New caps replace the stored format. */
+        GstCaps *aac =
+            gst_caps_from_string("audio/mpeg,mpegversion=(int)4,stream-format=(string)raw,"
+                                 "rate=44100,channels=1,codec_data=(buffer)1208");
+        CHECK(gst_pad_send_event(apad, gst_event_new_caps(aac)), "AAC caps accepted");
+        CHECK(gst_pad_send_event(apad, gst_event_new_caps(g_pcm.caps)), "PCM caps replace them");
+        gst_caps_unref(aac);
+    }
+    gst_element_release_request_pad(r.mux, apad);
+    gst_object_unref(apad);
+    rig_close(&r);
+}
+
+/* The same packets under other caps (buffers shared, caps owned). */
+static Stream restamp(const Stream *a, const char *caps)
+{
+    Stream s;
+    s.caps = gst_caps_from_string(caps);
+    s.bufs = g_ptr_array_ref(a->bufs);
+    return s;
+}
+
+/*
+ * Packets without PTS or duration follow each other: AAC 1024 samples,
+ * Opus 20 ms (RFC 6716 frame size used here), PCM its own byte size.
+ */
+static void test_audio_untimed(NvDsSRContainerType type, const Stream *a, const char *codec,
+                               GstClockTime packet)
+{
+    const gboolean mkv = type == NVDSSR_CONTAINER_MKV;
+    gchar *what = g_strdup_printf("untimed/%s/%s", mkv ? "mkv" : "mp4", codec);
+    const guint n = 20;
+    Rig r;
+    Clip c;
+    GstPad *apad, *asrc;
+    GstSegment seg;
+    gchar *path;
+
+    if (!rig_open(&r, type, TRUE)) {
+        g_free(what);
+        return;
+    }
+    gst_pad_unlink(r.in, r.vpad);
+    gst_element_release_request_pad(r.mux, r.vpad);
+    gst_object_unref(r.vpad);
+    r.vpad = NULL;
+    apad = gst_element_request_pad_simple(r.mux, "audio_%u");
+    asrc = gst_pad_new("asrc", GST_PAD_SRC);
+    gst_pad_set_active(asrc, TRUE);
+    gst_pad_link(asrc, apad);
+    gst_pad_push_event(asrc, gst_event_new_stream_start("audio"));
+    gst_pad_push_event(asrc, gst_event_new_caps(a->caps));
+    gst_segment_init(&seg, GST_FORMAT_TIME);
+    gst_pad_push_event(asrc, gst_event_new_segment(&seg));
+    for (guint i = 0; i < n; i++) {
+        GstBuffer *b = gst_buffer_copy(g_ptr_array_index(a->bufs, i));
+        GST_BUFFER_PTS(b) = GST_BUFFER_DTS(b) = GST_BUFFER_DURATION(b) = GST_CLOCK_TIME_NONE;
+        CHECK(gst_pad_push(asrc, b) == GST_FLOW_OK, "%s: push", what);
+    }
+    gst_pad_push_event(asrc, gst_event_new_eos());
+    path = write_file(&r, mkv ? "mkv" : "mp4");
+    CHECK(clip_read(path, &c), "%s: demuxes", what);
+    if (!is_pcm(a)) {
+        CHECK(c.abufs->len == n, "%s: %u packets", what, c.abufs->len);
+        for (guint i = 0; i < c.abufs->len; i++) {
+            gint64 got = (gint64)GST_BUFFER_PTS(g_ptr_array_index(c.abufs, i));
+            if (llabs(got - (gint64)(i * packet)) > 2 * (gint64)GST_MSECOND) {
+                CHECK(0, "%s: packet %u at %" G_GINT64_FORMAT " (want %" G_GUINT64_FORMAT ")", what,
+                      i, got, (guint64)(i * packet));
+                break;
+            }
+        }
+    }
+    CHECK(llabs(c.duration - (gint64)(n * packet)) <= 2 * (gint64)GST_MSECOND,
+          "%s: duration %" G_GINT64_FORMAT " (want %" G_GUINT64_FORMAT ")", what, c.duration,
+          (guint64)(n * packet));
+    if (path)
+        unlink(path);
+    g_free(path);
+    clip_clear(&c);
+    gst_element_release_request_pad(r.mux, apad);
+    gst_object_unref(apad);
+    gst_object_unref(asrc);
+    rig_close(&r);
+    g_free(what);
+}
+
+/* A flush on the audio pad discards the audio queued before it, only. */
+static void test_audio_flush(void)
+{
+    const char *what = "audio-flush";
+    Rig r;
+    Clip c;
+    GstPad *apad, *asrc;
+    GstSegment seg;
+    gchar *path;
+
+    if (!rig_open(&r, NVDSSR_CONTAINER_MKV, TRUE))
+        return;
+    apad = gst_element_request_pad_simple(r.mux, "audio_%u");
+    asrc = gst_pad_new("asrc", GST_PAD_SRC);
+    gst_pad_set_active(asrc, TRUE);
+    gst_pad_link(asrc, apad);
+    gst_pad_push_event(asrc, gst_event_new_stream_start("audio"));
+    gst_pad_push_event(asrc, gst_event_new_caps(g_pcm.caps));
+    gst_segment_init(&seg, GST_FORMAT_TIME);
+    gst_pad_push_event(asrc, gst_event_new_segment(&seg));
+    rig_start(&r, g_avc.caps);
+    feed_stream(&r, &g_avc, 0, GOP, 0);
+    for (guint i = 0; i < 10; i++)
+        gst_pad_push(asrc, gst_buffer_ref(g_ptr_array_index(g_pcm.bufs, i)));
+    gst_pad_push_event(asrc, gst_event_new_flush_start());
+    gst_pad_push_event(asrc, gst_event_new_flush_stop(TRUE));
+    gst_pad_push_event(asrc, gst_event_new_segment(&seg));
+    for (guint i = 10; i < 15; i++)
+        gst_pad_push(asrc, gst_buffer_ref(g_ptr_array_index(g_pcm.bufs, i)));
+    gst_pad_push_event(asrc, gst_event_new_eos());
+    gst_pad_push_event(r.in, gst_event_new_eos());
+    path = write_file(&r, "mkv");
+    CHECK(clip_read(path, &c), "%s: demuxes", what);
+    {
+        gsize bytes = 0, want = 0;
+        for (guint i = 0; i < c.abufs->len; i++)
+            bytes += gst_buffer_get_size(g_ptr_array_index(c.abufs, i));
+        for (guint i = 10; i < 15; i++)
+            want += gst_buffer_get_size(g_ptr_array_index(g_pcm.bufs, i));
+        CHECK(bytes == want, "%s: audio after the flush only (%zu of %zu bytes)", what,
+              (size_t)bytes, (size_t)want);
+    }
+    CHECK(c.bufs->len == GOP, "%s: video untouched (%u)", what, c.bufs->len);
+    if (path)
+        unlink(path);
+    g_free(path);
+    clip_clear(&c);
+    gst_element_release_request_pad(r.mux, apad);
+    gst_object_unref(apad);
+    gst_object_unref(asrc);
+    rig_close(&r);
+}
+
+/* A buffer the writer cannot read is a flow error (fault injected). */
+static void test_unreadable_buffers(void)
+{
+    Rig r;
+    GstPad *apad, *asrc;
+    GstSegment seg;
+    if (!rig_open(&r, NVDSSR_CONTAINER_MP4, TRUE))
+        return;
+    apad = gst_element_request_pad_simple(r.mux, "audio_%u");
+    asrc = gst_pad_new("asrc", GST_PAD_SRC);
+    gst_pad_set_active(asrc, TRUE);
+    gst_pad_link(asrc, apad);
+    gst_pad_push_event(asrc, gst_event_new_stream_start("audio"));
+    gst_pad_push_event(asrc, gst_event_new_caps(g_pcm.caps));
+    gst_segment_init(&seg, GST_FORMAT_TIME);
+    gst_pad_push_event(asrc, gst_event_new_segment(&seg));
+    rig_start(&r, g_avc.caps);
+    g_map_budget = 0;
+    CHECK(gst_pad_push(asrc, gst_buffer_ref(g_ptr_array_index(g_pcm.bufs, 0))) == GST_FLOW_ERROR,
+          "unreadable audio is a flow error");
+    /* The H.264 access unit is read once to find its NAL units, then fails. */
+    g_map_budget = 1;
+    CHECK(gst_pad_push(r.in, gst_buffer_ref(g_ptr_array_index(g_avc.bufs, 0))) == GST_FLOW_ERROR,
+          "unreadable video is a flow error");
+    g_map_budget = -1;
+    gst_element_release_request_pad(r.mux, apad);
+    gst_object_unref(apad);
+    gst_object_unref(asrc);
+    rig_close(&r);
+}
+
+static void test_audio(void)
+{
+    static const NvDsSRContainerType types[] = {NVDSSR_CONTAINER_MP4, NVDSSR_CONTAINER_MKV};
+    for (guint t = 0; t < G_N_ELEMENTS(types); t++) {
+        if (g_opus.bufs) {
+            test_audio_track(types[t], &g_opus, "opus", TRUE, 0);
+            test_audio_track(types[t], &g_opus, "opus", FALSE, 0);
+            test_audio_track(types[t], &g_opus, "opus", TRUE, 200);
+        }
+        if (g_aac.bufs) {
+            test_audio_track(types[t], &g_aac, "aac", TRUE, 0);
+            test_audio_track(types[t], &g_aac, "aac", FALSE, 0);
+        }
+        test_audio_track(types[t], &g_pcm, "pcm", TRUE, 0);
+        test_audio_track(types[t], &g_pcm, "pcm", FALSE, 0);
+        test_audio_untimed(types[t], &g_pcm, "pcm", 20 * GST_MSECOND);
+        if (g_opus.bufs) {
+            /* Bare Opus caps: 48 kHz stereo, OpusHead made from them. */
+            Stream bare = restamp(&g_opus, "audio/x-opus");
+            test_audio_track(types[t], &bare, "opus-bare", FALSE, 0);
+            test_audio_untimed(types[t], &bare, "opus", 20 * GST_MSECOND);
+            stream_clear(&bare);
+        }
+        if (g_opus6.bufs)
+            test_audio_track(types[t], &g_opus6, "opus-5.1", FALSE, 0);
+        if (g_aac.bufs)
+            test_audio_untimed(types[t], &g_aac, "aac",
+                               gst_util_uint64_scale_round(1024, GST_SECOND, 44100));
+    }
+    test_audio_caps_refused();
+    test_audio_flush();
+    test_unreadable_buffers();
 }
 
 /*
@@ -1127,6 +1657,44 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (!encode("audiotestsrc num-buffers=60 samplesperbuffer=441 ! "
+                "audio/x-raw,format=S16LE,rate=22050,channels=2,layout=interleaved ! "
+                "fakesink name=out",
+                &g_pcm)) {
+        fprintf(stderr, "FAIL could not make PCM source\n");
+        return 1;
+    }
+    if (have_factory("opusenc") && have_factory("opusparse") &&
+        !encode("audiotestsrc num-buffers=60 samplesperbuffer=960 ! "
+                "audio/x-raw,rate=48000,channels=2 ! opusenc frame-size=20 ! opusparse ! "
+                "fakesink name=out",
+                &g_opus))
+        stream_clear(&g_opus);
+    if (g_opus.bufs && !encode("audiotestsrc num-buffers=60 samplesperbuffer=960 ! "
+                               "audio/x-raw,rate=48000,channels=6,channel-mask=(bitmask)0x3f ! "
+                               "opusenc frame-size=20 ! opusparse ! fakesink name=out",
+                               &g_opus6))
+        stream_clear(&g_opus6);
+    {
+        static const char *const aac_enc[] = {"avenc_aac", "voaacenc", "fdkaacenc"};
+        for (guint i = 0; i < G_N_ELEMENTS(aac_enc) && !g_aac.bufs; i++) {
+            gchar *desc;
+            if (!have_factory(aac_enc[i]) || !have_factory("aacparse"))
+                continue;
+            desc = g_strdup_printf("audiotestsrc num-buffers=60 samplesperbuffer=1024 ! "
+                                   "audio/x-raw,rate=44100,channels=1 ! audioconvert ! %s ! "
+                                   "aacparse ! audio/mpeg,stream-format=raw ! fakesink name=out",
+                                   aac_enc[i]);
+            if (!encode(desc, &g_aac))
+                stream_clear(&g_aac);
+            g_free(desc);
+        }
+    }
+    if (!g_opus.bufs)
+        printf("note: opusenc/opusparse missing, Opus track not checked\n");
+    if (!g_aac.bufs)
+        printf("note: no AAC encoder, AAC track not checked\n");
+
     /* With the plugin muxers present, those are what the recorder uses. */
     {
         GstElement *m = gst_nvdssr_make_muxer(NVDSSR_CONTAINER_MP4, "plugin");
@@ -1166,10 +1734,15 @@ int main(int argc, char **argv)
     test_pads(NVDSSR_CONTAINER_MP4);
     test_pads(NVDSSR_CONTAINER_MKV);
     test_reuse_and_unlinked();
+    test_audio();
     rmdir(g_dir);
     g_free(g_dir);
     stream_clear(&g_annexb);
     stream_clear(&g_avc);
+    stream_clear(&g_opus);
+    stream_clear(&g_aac);
+    stream_clear(&g_pcm);
+    stream_clear(&g_opus6);
 
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

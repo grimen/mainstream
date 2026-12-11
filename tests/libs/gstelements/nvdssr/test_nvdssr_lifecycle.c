@@ -23,8 +23,8 @@
  *    record bin records audio history (containsAudio, !containsVideo).
  *  - NVDSSR_STATUS_ERROR when the record bin can't be built.
  *
- * Run with --no-plugin-muxers to repeat the video cases with the in-tree
- * MP4/MKV writer instead of qtmux / matroskamux.
+ * Run with --no-plugin-muxers to repeat the cases with the in-tree MP4/MKV
+ * writer instead of qtmux / matroskamux.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -613,14 +613,14 @@ static void test_destroy_while_recording(NvDsSRContainerType container)
 }
 
 /* Audio-only record bin: cacheSize applies to audio too. */
-static void test_audio_only(void)
+static void test_audio_only(NvDsSRContainerType container)
 {
-    const char *what = "audio-only/mkv";
+    const char *what = container == NVDSSR_CONTAINER_MKV ? "audio-only/mkv" : "audio-only/mp4";
     Rig r;
     NvDsSRSessionId sid = 0;
     Clip c;
 
-    if (!rig_open(&r, NVDSSR_CONTAINER_MKV, g_dir, FALSE, TRUE, TRUE))
+    if (!rig_open(&r, container, g_dir, FALSE, TRUE, TRUE))
         return;
     feed_audio(&r, 100, FALSE); /* 2 s of 20 ms packets */
     CHECK(NvDsSRStart(r.ctx, &sid, 1, 30, &r.cb) == NVDSSR_STATUS_OK, "%s: Start", what);
@@ -633,6 +633,40 @@ static void test_audio_only(void)
     CHECK(clip_read(r.cb.path, &c) && c.video == 0 && c.audio >= 90 && c.audio <= 102,
           "%s: clip holds startTime of audio history plus the live part (%u packets)", what,
           c.audio);
+    if (r.cb.path)
+        unlink(r.cb.path);
+    rig_close(&r);
+}
+
+/*
+ * GStreamer pads may be unlinked and linked again: the record bin's video
+ * sink pad accepts a new link to the same or another upstream pad, and the
+ * next clip records through it.
+ */
+static void test_relink_video_pad(NvDsSRContainerType container)
+{
+    const char *what = container == NVDSSR_CONTAINER_MKV ? "relink/mkv" : "relink/mp4";
+    Rig r;
+    NvDsSRSessionId sid = 0;
+    Clip c;
+    GstPad *src, *sink;
+
+    if (!rig_open(&r, container, g_dir, TRUE, FALSE, FALSE))
+        return;
+    src = gst_element_get_static_pad(r.vsrc, "src");
+    sink = gst_element_get_static_pad(r.ctx->recordbin, "sink");
+    CHECK(gst_pad_unlink(src, sink), "%s: unlink video", what);
+    CHECK(gst_pad_link(src, sink) == GST_PAD_LINK_OK, "%s: link video again", what);
+    gst_object_unref(src);
+    gst_object_unref(sink);
+    CHECK(gst_element_set_state(r.pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "%s: PLAYING", what);
+    CHECK(NvDsSRStart(r.ctx, &sid, 0, 30, &r.cb) == NVDSSR_STATUS_OK, "%s: Start", what);
+    feed_video(&r, 2 * GOP, FALSE);
+    CHECK(NvDsSRStop(r.ctx, sid) == NVDSSR_STATUS_OK, "%s: Stop", what);
+    CHECK(wait_callback(&r, 1, 5000) == 1, "%s: callback", what);
+    CHECK(clip_read(r.cb.path, &c) && c.video == 2 * GOP,
+          "%s: clip recorded through the relinked pad (%u frames)", what, c.video);
     if (r.cb.path)
         unlink(r.cb.path);
     rig_close(&r);
@@ -677,7 +711,7 @@ int main(int argc, char **argv)
         return 1;
     }
     g_free(vdesc);
-    audio = !no_plugin_muxers && have_factory("opusenc") && have_factory("opusparse") &&
+    audio = have_factory("opusenc") && have_factory("opusparse") &&
             encode("audiotestsrc num-buffers=200 samplesperbuffer=960 ! "
                    "audio/x-raw,rate=48000,channels=2 ! opusenc frame-size=20 ! opusparse ! "
                    "fakesink name=out",
@@ -705,11 +739,14 @@ int main(int argc, char **argv)
     test_destroy_pending();
     test_destroy_while_recording(NVDSSR_CONTAINER_MP4);
     test_destroy_while_recording(NVDSSR_CONTAINER_MKV);
-    if (audio)
-        test_audio_only();
+    if (audio) {
+        test_audio_only(NVDSSR_CONTAINER_MKV);
+        test_audio_only(NVDSSR_CONTAINER_MP4);
+    }
     else
-        printf("note: audio-only recording not checked (%s)\n",
-               no_plugin_muxers ? "H.264-only fallback writer" : "opusenc/opusparse missing");
+        printf("note: audio-only recording not checked (opusenc/opusparse missing)\n");
+    test_relink_video_pad(NVDSSR_CONTAINER_MP4);
+    test_relink_video_pad(NVDSSR_CONTAINER_MKV);
     test_missing_elements();
     rmdir(g_dir);
     g_free(g_dir);

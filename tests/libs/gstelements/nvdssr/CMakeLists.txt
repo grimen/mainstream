@@ -24,6 +24,7 @@ set_tests_properties(nvdssr_history_fallback_mux PROPERTIES TIMEOUT 90 SKIP_REGU
 add_executable(test_nvdssr_mux test_nvdssr_mux.c)
 target_link_libraries(test_nvdssr_mux PRIVATE gstelements_nvdssr)
 target_compile_options(test_nvdssr_mux PRIVATE -Wall -Wextra -Werror)
+target_link_options(test_nvdssr_mux PRIVATE -Wl,--wrap=gst_buffer_map)
 add_test(NAME nvdssr_mux COMMAND test_nvdssr_mux)
 set_tests_properties(nvdssr_mux PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP")
 

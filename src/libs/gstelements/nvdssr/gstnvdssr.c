@@ -600,15 +600,19 @@ static GstPadLinkReturn ghost_pad_linked(GstPad *pad, GstObject *parent, GstPad 
         return GST_PAD_LINK_REFUSED;
     priv = ctx->privData;
     is_audio = !g_strcmp0(GST_PAD_NAME(pad), "asink");
+    src_pad = gst_element_get_static_pad(is_audio ? priv->enc_audio_que : priv->enc_que, "src");
+    /* Linked again after an unlink: the queue still feeds its muxer pad. */
+    if (src_pad && gst_pad_is_linked(src_pad)) {
+        gst_object_unref(src_pad);
+        return GST_PAD_LINK_OK;
+    }
     if (is_audio) {
         priv->have_audio = TRUE;
         sink_pad = gst_element_request_pad_simple(priv->muxer, "audio_%u");
-        src_pad = gst_element_get_static_pad(priv->enc_audio_que, "src");
     }
     else {
         priv->have_video = TRUE;
         sink_pad = gst_element_request_pad_simple(priv->muxer, "video_%u");
-        src_pad = gst_element_get_static_pad(priv->enc_que, "src");
     }
     GST_INFO_OBJECT(ctx->recordbin, "ghost %s linked audio=%d muxer=%s", GST_PAD_NAME(pad),
                     is_audio, GST_ELEMENT_NAME(priv->muxer));
