@@ -9,10 +9,12 @@
 #include <ds3d/common/hpp/dataloader.hpp>
 #include <ds3d/common/hpp/datamap.hpp>
 #include <ds3d/common/common.h>
+#include <ds3d/common/hpp/obj.hpp>
 #include <ds3d/gst/nvds3d_meta.h>
 
 #include "ds3d_buf.h"
 
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -286,6 +288,65 @@ void visit_points(const ds3d::abiRefAny *ref, GstNvDs3dPointsFn fn, gpointer use
         fn(static_cast<float *>(frame->base()), npoints, stride, user);
 }
 
+// appsink side of NvDs3D_CreateDataRenderSink: every ds3d/datamap sample
+// reaching the sink goes to the datarender (abi_dataprocess.h: preroll_i on
+// the first buffer, render_i for each).
+struct RenderBridge {
+    ds3d::abiRefDataRender *ref = nullptr;
+};
+
+void render_bridge_destroy(gpointer data)
+{
+    auto *bridge = static_cast<RenderBridge *>(data);
+    bridge->ref->destroy();
+    delete bridge;
+}
+
+GstFlowReturn render_sample(GstAppSink *sink, RenderBridge *bridge, bool preroll)
+{
+    GstSample *sample = preroll ? gst_app_sink_pull_preroll(sink) : gst_app_sink_pull_sample(sink);
+    if (!sample)
+        return GST_FLOW_FLUSHING;
+    // The sample, and with it the buffer's datamap, lives until the render
+    // reports the data done (its callback reference is dropped).
+    std::shared_ptr<GstSample> hold(sample, gst_sample_unref);
+    const ds3d::abiRefDataMap *map = nullptr;
+    GstBuffer *buf = gst_sample_get_buffer(sample);
+    if (!buf || !ds3d::isGood(NvDs3D_Find1stDataMap(buf, map)) || !map) {
+        GST_ELEMENT_ERROR(sink, STREAM, FORMAT, ("datarender input is not a DS3D datamap buffer"),
+                          (nullptr));
+        return GST_FLOW_ERROR;
+    }
+    ds3d::abiDataRender *render = bridge->ref->data();
+    ds3d::ErrCode code;
+    if (preroll) {
+        code = render->preroll_i(map);
+    }
+    else {
+        ds3d::GuardCB<ds3d::abiOnDataCB> done;
+        done.setFn<ds3d::ErrCode, const ds3d::abiRefDataMap *>(
+            [hold](ds3d::ErrCode, const ds3d::abiRefDataMap *) {});
+        code = render->render_i(map, done.abiRef());
+    }
+    if (!ds3d::isGood(code)) {
+        GST_ELEMENT_ERROR(sink, STREAM, FAILED,
+                          ("datarender %s failed", preroll ? "preroll" : "render"),
+                          ("code %d", static_cast<int>(code)));
+        return GST_FLOW_ERROR;
+    }
+    return GST_FLOW_OK;
+}
+
+GstFlowReturn on_new_preroll(GstAppSink *sink, gpointer user)
+{
+    return render_sample(sink, static_cast<RenderBridge *>(user), true);
+}
+
+GstFlowReturn on_new_sample(GstAppSink *sink, gpointer user)
+{
+    return render_sample(sink, static_cast<RenderBridge *>(user), false);
+}
+
 }  // namespace
 
 extern "C" {
@@ -454,10 +515,21 @@ ds3d::ErrCode NvDs3D_GstAppSrcSetDataloader(GstAppSrc *src, ds3d::abiRefDataLoad
     return ds3d::ErrCode::kGood;
 }
 
-ds3d::ErrCode NvDs3D_GstAppSinkSetDataRender(GstAppSink *, ds3d::abiRefDataRender *refRender)
+// Takes the caller's render reference (nvds3d_gst_plugin.h passes
+// render.release()); the appsink drops it when it is destroyed.
+ds3d::ErrCode NvDs3D_GstAppSinkSetDataRender(GstAppSink *sink, ds3d::abiRefDataRender *refRender)
 {
-    if (refRender)
-        refRender->destroy();
+    if (!sink || !refRender || !refRender->data()) {
+        if (refRender)
+            refRender->destroy();
+        return ds3d::ErrCode::kNullPtr;
+    }
+    auto *bridge = new RenderBridge();
+    bridge->ref = refRender;
+    GstAppSinkCallbacks callbacks = {};
+    callbacks.new_preroll = on_new_preroll;
+    callbacks.new_sample = on_new_sample;
+    gst_app_sink_set_callbacks(sink, &callbacks, bridge, render_bridge_destroy);
     return ds3d::ErrCode::kGood;
 }
 
