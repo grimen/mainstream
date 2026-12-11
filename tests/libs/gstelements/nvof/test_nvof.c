@@ -26,6 +26,7 @@
 #include "nvds_opticalflow_meta.h"
 #include "nvdsmeta.h"
 #include "of_meta.h"
+#include "../../../../src/libs/surface/nvbufsurface_priv.h"
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -35,6 +36,45 @@ static int g_fail;
             g_fail++;                                                                              \
         }                                                                                          \
     } while (0)
+
+/* Linked with -Wl,--wrap: an armed call fails once, every other call is real. */
+static int g_fail_create;
+static int g_fail_map;
+static int g_rgba_created;   /* RGBA surfaces created */
+static int g_rgba_destroyed; /* NvBufSurfaceDestroy calls on RGBA surfaces */
+int __real_NvBufSurfaceCreate(NvBufSurface **surf, uint32_t batch, NvBufSurfaceCreateParams *p);
+int __wrap_NvBufSurfaceCreate(NvBufSurface **surf, uint32_t batch, NvBufSurfaceCreateParams *p);
+int __wrap_NvBufSurfaceCreate(NvBufSurface **surf, uint32_t batch, NvBufSurfaceCreateParams *p)
+{
+    if (g_fail_create) {
+        g_fail_create = 0;
+        return -1;
+    }
+    if (__real_NvBufSurfaceCreate(surf, batch, p) != 0)
+        return -1;
+    if (p->colorFormat == NVBUF_COLOR_FORMAT_RGBA)
+        g_rgba_created++;
+    return 0;
+}
+int __real_NvBufSurfaceDestroy(NvBufSurface *surf);
+int __wrap_NvBufSurfaceDestroy(NvBufSurface *surf);
+int __wrap_NvBufSurfaceDestroy(NvBufSurface *surf)
+{
+    if (surf && surf->surfaceList && surf->batchSize > 0 &&
+        surf->surfaceList[0].colorFormat == NVBUF_COLOR_FORMAT_RGBA)
+        g_rgba_destroyed++;
+    return __real_NvBufSurfaceDestroy(surf);
+}
+int __real_NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type);
+int __wrap_NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type);
+int __wrap_NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type)
+{
+    if (g_fail_map) {
+        g_fail_map = 0;
+        return -1;
+    }
+    return __real_NvBufSurfaceMap(surf, index, plane, type);
+}
 
 #define FRAME_W 64
 #define FRAME_H 48
@@ -65,12 +105,25 @@ static gboolean recv_event(GstPad *pad, GstObject *parent, GstEvent *event)
     return TRUE;
 }
 
+/* The receiver takes any caps, so upstream can renegotiate mid-stream. */
+static gboolean recv_query(GstPad *pad, GstObject *parent, GstQuery *query)
+{
+    if (GST_QUERY_TYPE(query) == GST_QUERY_CAPS) {
+        GstCaps *any = gst_caps_new_any();
+        gst_query_set_caps_result(query, any);
+        gst_caps_unref(any);
+        return TRUE;
+    }
+    return gst_pad_query_default(pad, parent, query);
+}
+
 static GstPad *make_recv_pad(RecvCtx *ctx)
 {
     GstPad *pad = gst_pad_new("sink", GST_PAD_SINK);
     gst_pad_set_element_private(pad, ctx);
     gst_pad_set_chain_function(pad, recv_chain);
     gst_pad_set_event_function(pad, recv_event);
+    gst_pad_set_query_function(pad, recv_query);
     gst_pad_set_active(pad, TRUE);
     return pad;
 }
@@ -1046,6 +1099,563 @@ static void test_visual_grid_column(void)
     gst_object_unref(e);
 }
 
+/* NVMM buffers carry the NvBufSurface as their memory (gst-nvimage
+ * gstnvimagedec.cpp sets the output size to sizeof(NvBufSurface)). The DS
+ * anomaly and nvof samples link nvstreammux ! nvof ! nvofvisual !
+ * nvmultistreamtiler without a converter, so nvofvisual takes that buffer and
+ * hands the tiler an RGBA frame per batch slot. */
+static GstCaps *nvmm_caps(const char *format, gint w, gint h)
+{
+    GstCaps *caps =
+        gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, format, "width", G_TYPE_INT, w,
+                            "height", G_TYPE_INT, h, "framerate", GST_TYPE_FRACTION, 30, 1, NULL);
+    gst_caps_set_features(caps, 0, gst_caps_features_new("memory:NVMM", NULL));
+    return caps;
+}
+
+static void fill_surface(NvBufSurface *surf, guint slot, guint8 v)
+{
+    NvBufSurfaceParams *sp = &surf->surfaceList[slot];
+    guint p;
+    if (NvBufSurfaceMap(surf, (int)slot, -1, NVBUF_MAP_WRITE) != 0)
+        return;
+    for (p = 0; p < sp->planeParams.num_planes; p++)
+        memset(sp->mappedAddr.addr[p], v, sp->planeParams.psize[p]);
+    NvBufSurfaceSyncForDevice(surf, (int)slot, -1);
+    NvBufSurfaceUnMap(surf, (int)slot, -1);
+}
+
+static guint8 surface_byte(NvBufSurface *surf, guint slot, gint x, gint y, guint c)
+{
+    NvBufSurfaceParams *sp = &surf->surfaceList[slot];
+    guint8 v = 0;
+    if (NvBufSurfaceMap(surf, (int)slot, 0, NVBUF_MAP_READ) != 0)
+        return 0;
+    NvBufSurfaceSyncForCpu(surf, (int)slot, 0);
+    v = ((const guint8 *)sp->mappedAddr.addr[0])[y * (gint)sp->planeParams.pitch[0] + x * 4 + c];
+    NvBufSurfaceUnMap(surf, (int)slot, 0);
+    return v;
+}
+
+static NvDsOpticalFlowMeta *uniform_flow(gint w, gint h, short fx, short fy)
+{
+    NvDsOpticalFlowMeta *of = of_meta_new((unsigned)(h / 4), (unsigned)(w / 4), 1);
+    unsigned i;
+    if (!of || !of->data)
+        return of;
+    for (i = 0; i < of->rows * of->cols; i++) {
+        ((NvOFFlowVector *)of->data)[i].flowx = fx;
+        ((NvOFFlowVector *)of->data)[i].flowy = fy;
+    }
+    return of;
+}
+
+/* A descriptor buffer as nvstreammux hands it out: the memory is the
+ * NvBufSurface, two filled slots, flow attached the way nvof attaches it. */
+static GstBuffer *make_descriptor_batch(NvBufSurfaceColorFormat fmt, gint w, gint h,
+                                        NvBufSurface **out_surf)
+{
+    NvBufSurfaceCreateParams p = {0};
+    NvBufSurface *surf = NULL;
+    NvDsBatchMeta *batch;
+    NvDsFrameMeta *frames[2];
+    GstBuffer *buf;
+    NvDsMeta *meta;
+    guint slot;
+    p.width = (guint)w;
+    p.height = (guint)h;
+    p.colorFormat = fmt;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_SYSTEM;
+    if (NvBufSurfaceCreate(&surf, 2, &p) != 0)
+        return NULL;
+    surf->numFilled = 2;
+    for (slot = 0; slot < 2; slot++)
+        fill_surface(surf, slot, 40);
+    buf = gst_buffer_new_wrapped_full(0, surf, sizeof(NvBufSurface), 0, sizeof(NvBufSurface), surf,
+                                      free_test_surface);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), g_quark_from_static_string("nvbufsurface"),
+                              surf, NULL);
+    batch = nvds_create_batch_meta(2);
+    for (slot = 0; slot < 2; slot++) {
+        frames[slot] = nvds_acquire_frame_meta_from_pool(batch);
+        frames[slot]->batch_id = slot;
+        frames[slot]->source_id = slot;
+        nvds_add_frame_meta_to_batch(batch, frames[slot]);
+    }
+    meta = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                    nvds_batch_meta_release_func);
+    meta->meta_type = NVDS_BATCH_GST_META;
+    /* nvof: the first frame's flow also rides on the buffer; later frames
+     * carry it as frame user meta only. Slot 0 moves right, slot 1 down. */
+    of_meta_attach(buf, uniform_flow(w, h, 8 * 32, 0));
+    of_meta_attach_frame(batch, frames[1], uniform_flow(w, h, 0, 8 * 32));
+    GST_BUFFER_PTS(buf) = 0;
+    *out_surf = surf;
+    return buf;
+}
+
+static void check_descriptor_visual(const char *in_format, NvBufSurfaceColorFormat in_fmt)
+{
+    GstElement *e = make_vis();
+    GstPad *sink, *src, *push, *recv;
+    RecvCtx ctx;
+    GstCaps *caps;
+    GstBuffer *in, *out;
+    NvBufSurface *in_surf = NULL;
+    const gint w = 32, h = 16;
+    char msg[160];
+    if (!e)
+        return;
+    sink = gst_element_get_static_pad(e, "sink");
+    src = gst_element_get_static_pad(e, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link nvmm visual sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link nvmm visual src");
+    CHECK(gst_element_set_state(e, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "nvmm visual playing");
+    caps = nvmm_caps(in_format, w, h);
+    CHECK(push_preamble(push, caps, "nvofvisual-nvmm"), "nvmm visual preamble");
+    in = make_descriptor_batch(in_fmt, w, h, &in_surf);
+    CHECK(in != NULL, "nvmm descriptor input");
+    if (in) {
+        /* The tee in the anomaly app shares this surface with dsdirection. */
+        gst_buffer_ref(in);
+        snprintf(msg, sizeof msg, "%s NVMM descriptor accepted", in_format);
+        CHECK(gst_pad_push(push, in) == GST_FLOW_OK, msg);
+    }
+    out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    snprintf(msg, sizeof msg, "%s NVMM visual emitted", in_format);
+    CHECK(out != NULL, msg);
+    if (out) {
+        GstMapInfo map;
+        NvBufSurface *os = NULL;
+        CHECK(gst_buffer_get_size(out) == sizeof(NvBufSurface), "NVMM output is a descriptor");
+        if (gst_buffer_get_size(out) == sizeof(NvBufSurface) &&
+            gst_buffer_map(out, &map, GST_MAP_READ)) {
+            os = (NvBufSurface *)map.data;
+            gst_buffer_unmap(out, &map);
+        }
+        CHECK(os != NULL && os != in_surf, "NVMM output has its own surface");
+        if (os && os != in_surf) {
+            guint8 r0, g0, b0, r1, g1, b1;
+            CHECK(os->numFilled == 2 && os->batchSize >= 2, "one RGBA frame per batch slot");
+            CHECK(os->surfaceList && os->surfaceList[0].colorFormat == NVBUF_COLOR_FORMAT_RGBA,
+                  "output surface is RGBA");
+            CHECK(os->surfaceList && os->surfaceList[0].width == (guint)w &&
+                      os->surfaceList[0].height == (guint)h,
+                  "output surface keeps the frame size");
+            CHECK(gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(out),
+                                            g_quark_from_static_string("nvbufsurface")) == os,
+                  "qdata names the RGBA surface");
+            if (os->numFilled == 2 && os->surfaceList &&
+                os->surfaceList[0].colorFormat == NVBUF_COLOR_FORMAT_RGBA) {
+                r0 = surface_byte(os, 0, 8, 4, 0);
+                g0 = surface_byte(os, 0, 8, 4, 1);
+                b0 = surface_byte(os, 0, 8, 4, 2);
+                r1 = surface_byte(os, 1, 8, 4, 0);
+                g1 = surface_byte(os, 1, 8, 4, 1);
+                b1 = surface_byte(os, 1, 8, 4, 2);
+                snprintf(msg, sizeof msg, "slot 0 moves right: red (rgb %u,%u,%u)", r0, g0, b0);
+                CHECK(r0 > 80 && r0 > g0 && r0 > b0, msg);
+                snprintf(msg, sizeof msg, "slot 1 moves down: blue (rgb %u,%u,%u)", r1, g1, b1);
+                CHECK(b1 > 80 && b1 > g1 && b1 > r1, msg);
+            }
+        }
+        gst_buffer_unref(out);
+    }
+    if (in) {
+        CHECK(surface_byte(in_surf, 0, 0, 0, 0) == 40 && surface_byte(in_surf, 1, 0, 0, 0) == 40,
+              "input surface is not painted");
+        gst_buffer_unref(in);
+    }
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(e);
+}
+
+static void test_visual_nvmm_descriptor(void)
+{
+    check_descriptor_visual("NV12", NVBUF_COLOR_FORMAT_NV12);
+    check_descriptor_visual("RGBA", NVBUF_COLOR_FORMAT_RGBA);
+}
+
+/* nvstreammux tags its batches with GstNvMuxSurfaceMeta, which a copy carries
+ * to the destination and which names the input NV12 surface. The test needs
+ * only the registered API name and a copying transform. */
+static gboolean mux_meta_init(GstMeta *meta, gpointer params, GstBuffer *buffer)
+{
+    (void)meta;
+    (void)params;
+    (void)buffer;
+    return TRUE;
+}
+
+static gboolean mux_meta_transform(GstBuffer *dest, GstMeta *meta, GstBuffer *src, GQuark type,
+                                   gpointer data)
+{
+    (void)src;
+    (void)type;
+    (void)data;
+    return gst_buffer_add_meta(dest, meta->info, NULL) != NULL;
+}
+
+static const GstMetaInfo *mux_meta_info(void)
+{
+    static const GstMetaInfo *info;
+    static const gchar *tags[] = {NULL};
+    if (!info) {
+        GType api = gst_meta_api_type_register("GstNvMuxSurfaceMetaAPI", tags);
+        info = gst_meta_register(api, "TestNvMuxSurfaceMeta", sizeof(GstMeta), mux_meta_init, NULL,
+                                 mux_meta_transform);
+    }
+    return info;
+}
+
+/* An output surface that cannot be allocated or mapped is a flow error. An
+ * NVMM buffer without filled slots, or with no surface at all, still yields
+ * one wheel frame. */
+static void test_visual_nvmm_edges(void)
+{
+    GstElement *e = make_vis();
+    GstPad *sink, *src, *push, *recv;
+    RecvCtx ctx;
+    GstCaps *caps;
+    GstBuffer *in, *out;
+    NvBufSurface *in_surf = NULL, *os;
+    GstMapInfo map;
+    const gint w = 32, h = 16;
+    if (!e)
+        return;
+    sink = gst_element_get_static_pad(e, "sink");
+    src = gst_element_get_static_pad(e, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link nvmm edge sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link nvmm edge src");
+    CHECK(gst_element_set_state(e, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "nvmm edge playing");
+    caps = nvmm_caps("NV12", w, h);
+    CHECK(push_preamble(push, caps, "nvofvisual-nvmm-edges"), "nvmm edge preamble");
+
+    in = make_descriptor_batch(NVBUF_COLOR_FORMAT_NV12, w, h, &in_surf);
+    g_fail_create = 1;
+    CHECK(in && gst_pad_push(push, in) == GST_FLOW_ERROR, "surface allocation failure is an error");
+    CHECK(g_fail_create == 0, "nvofvisual allocated the output surface");
+    g_fail_create = 0;
+
+    in = make_descriptor_batch(NVBUF_COLOR_FORMAT_NV12, w, h, &in_surf);
+    g_fail_map = 1;
+    CHECK(in && gst_pad_push(push, in) == GST_FLOW_ERROR, "surface map failure is an error");
+    CHECK(g_fail_map == 0, "nvofvisual mapped the output surface");
+    g_fail_map = 0;
+    CHECK(g_async_queue_length(ctx.q) == 0, "failed buffers are not pushed");
+
+    /* A buffer copy drops qdata; the descriptor memory still names the surface. */
+    in = make_descriptor_batch(NVBUF_COLOR_FORMAT_NV12, w, h, &in_surf);
+    if (in) {
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(in),
+                                  g_quark_from_static_string("nvbufsurface"), NULL, NULL);
+        gst_buffer_add_meta(in, mux_meta_info(), NULL);
+        CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "descriptor without qdata accepted");
+    }
+    out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(out != NULL, "descriptor without qdata emitted");
+    if (out) {
+        os = NULL;
+        if (gst_buffer_map(out, &map, GST_MAP_READ)) {
+            if (map.size == sizeof(NvBufSurface))
+                os = (NvBufSurface *)map.data;
+            gst_buffer_unmap(out, &map);
+        }
+        CHECK(os && os->numFilled == 2, "descriptor memory gives the batch size");
+        CHECK(gst_buffer_get_meta(out, mux_meta_info()->api) == NULL,
+              "the input's mux surface meta does not follow the RGBA output");
+        gst_buffer_unref(out);
+    }
+
+    in = make_descriptor_batch(NVBUF_COLOR_FORMAT_NV12, w, h, &in_surf);
+    if (in) {
+        in_surf->numFilled = 0;
+        CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "empty batch accepted");
+    }
+    out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(out != NULL, "empty batch emitted");
+    if (out) {
+        os = NULL;
+        if (gst_buffer_map(out, &map, GST_MAP_READ)) {
+            if (map.size == sizeof(NvBufSurface))
+                os = (NvBufSurface *)map.data;
+            gst_buffer_unmap(out, &map);
+        }
+        CHECK(os && os->numFilled == 1, "empty batch yields one frame");
+        gst_buffer_unref(out);
+    }
+
+    /* No surface and no flow: a plain buffer under NVMM caps gets one black
+     * system-memory frame. */
+    in = gst_buffer_new_allocate(NULL, (gsize)w * h * 3 / 2, NULL);
+    CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "surface-less NVMM buffer accepted");
+    out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(out != NULL, "surface-less NVMM buffer emitted");
+    if (out) {
+        os = NULL;
+        if (gst_buffer_map(out, &map, GST_MAP_READ)) {
+            if (map.size == sizeof(NvBufSurface))
+                os = (NvBufSurface *)map.data;
+            gst_buffer_unmap(out, &map);
+        }
+        CHECK(os && os->numFilled == 1 && os->memType == NVBUF_MEM_SYSTEM,
+              "surface-less input yields one system frame");
+        if (os && os->numFilled == 1)
+            CHECK(surface_byte(os, 0, 4, 4, 0) == 0 && surface_byte(os, 0, 4, 4, 3) == 0,
+                  "no flow paints black");
+        gst_buffer_unref(out);
+    }
+
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(e);
+}
+
+static NvBufSurface *out_surface(GstBuffer *out)
+{
+    GstMapInfo map;
+    NvBufSurface *os = NULL;
+    if (out && gst_buffer_map(out, &map, GST_MAP_READ)) {
+        if (map.size == sizeof(NvBufSurface))
+            os = (NvBufSurface *)map.data;
+        gst_buffer_unmap(out, &map);
+    }
+    return os;
+}
+
+/* Pushes one 2-slot descriptor batch (numFilled slots filled) and returns the
+ * output buffer. */
+static GstBuffer *push_batch(GstPad *push, RecvCtx *ctx, gint w, gint h, guint filled)
+{
+    NvBufSurface *in_surf = NULL;
+    GstBuffer *in = make_descriptor_batch(NVBUF_COLOR_FORMAT_NV12, w, h, &in_surf);
+    if (!in)
+        return NULL;
+    in_surf->numFilled = filled;
+    if (gst_pad_push(push, in) != GST_FLOW_OK)
+        return NULL;
+    return g_async_queue_timeout_pop(ctx->q, (guint64)2000 * 1000);
+}
+
+/* A device allocation per frame is too slow on AMD, so NVMM output surfaces
+ * are reused. A steady stream allocates once; a surface downstream still
+ * holds is never handed out again; new caps or a new batch size allocate a
+ * matching surface; stopping releases every cached surface, and a buffer
+ * still held at stop releases its surface when it is freed. */
+static void test_visual_nvmm_reuse(void)
+{
+    GstElement *e = make_vis();
+    GstPad *sink, *src, *push, *recv;
+    RecvCtx ctx;
+    GstCaps *caps;
+    GstBuffer *out, *held, *held2;
+    NvBufSurface *first = NULL, *os;
+    int i, same = 0;
+    char msg[128];
+    if (!e)
+        return;
+    sink = gst_element_get_static_pad(e, "sink");
+    src = gst_element_get_static_pad(e, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link reuse sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link reuse src");
+    CHECK(gst_element_set_state(e, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "reuse playing");
+    caps = nvmm_caps("NV12", 32, 16);
+    CHECK(push_preamble(push, caps, "nvofvisual-reuse"), "reuse preamble");
+    g_rgba_created = 0;
+    g_rgba_destroyed = 0;
+
+    for (i = 0; i < 5; i++) {
+        out = push_batch(push, &ctx, 32, 16, 2);
+        os = out_surface(out);
+        CHECK(os != NULL, "steady output");
+        if (i == 0)
+            first = os;
+        same += os == first;
+        if (out)
+            gst_buffer_unref(out);
+    }
+    snprintf(msg, sizeof msg, "steady stream allocates once (%d allocations)", g_rgba_created);
+    CHECK(g_rgba_created == 1, msg);
+    CHECK(same == 5, "steady stream reuses the surface");
+
+    held = push_batch(push, &ctx, 32, 16, 2);
+    out = push_batch(push, &ctx, 32, 16, 2);
+    CHECK(held && out && out_surface(held) != out_surface(out),
+          "a held surface is not handed out again");
+    CHECK(g_rgba_created == 2, "a held surface costs one more allocation");
+    if (out)
+        gst_buffer_unref(out);
+    if (held)
+        gst_buffer_unref(held);
+    out = push_batch(push, &ctx, 32, 16, 2);
+    CHECK(g_rgba_created == 2, "both returned surfaces are reused");
+    if (out)
+        gst_buffer_unref(out);
+
+    out = push_batch(push, &ctx, 32, 16, 1);
+    os = out_surface(out);
+    CHECK(os && os->numFilled == 1 && os->batchSize == 1,
+          "a one-slot batch gets a one-slot surface");
+    CHECK(g_rgba_created == 3, "a new batch size allocates");
+    if (out)
+        gst_buffer_unref(out);
+
+    gst_caps_unref(caps);
+    caps = nvmm_caps("NV12", 64, 32);
+    CHECK(push_preamble(push, caps, "nvofvisual-reuse-2"), "resize preamble");
+    out = push_batch(push, &ctx, 64, 32, 2);
+    os = out_surface(out);
+    CHECK(os && os->surfaceList && os->surfaceList[0].width == 64 &&
+              os->surfaceList[0].height == 32,
+          "new caps give a surface of the new size");
+    CHECK(g_rgba_created == 4, "a size change allocates");
+    if (out)
+        gst_buffer_unref(out);
+
+    /* Another holder of the surface itself (a meta copy takes an internal
+     * reference) keeps it out of the cache. */
+    out = push_batch(push, &ctx, 64, 32, 2);
+    os = out_surface(out);
+    CHECK(os && nvbuf_surface_ref_internal(os) == 0, "extra surface reference");
+    if (out)
+        gst_buffer_unref(out);
+    out = push_batch(push, &ctx, 64, 32, 2);
+    CHECK(out && out_surface(out) != os, "a surface referenced elsewhere is not reused");
+    if (os)
+        NvBufSurfaceDestroy(os);
+    if (out)
+        gst_buffer_unref(out);
+
+    held2 = push_batch(push, &ctx, 64, 32, 2);
+    CHECK(held2 != NULL, "buffer held across stop");
+    gst_element_set_state(e, GST_STATE_NULL);
+    snprintf(msg, sizeof msg, "stop releases the cache (%d of %d destroyed)", g_rgba_destroyed,
+             g_rgba_created);
+    /* The extra reference above adds one Destroy call of its own. */
+    CHECK(g_rgba_destroyed == g_rgba_created - 1 + 1, msg);
+    if (held2)
+        gst_buffer_unref(held2);
+    CHECK(g_rgba_destroyed == g_rgba_created + 1, "a buffer held at stop releases its surface");
+
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(e);
+}
+
+/* Raw caps keep pixels in the buffer: NV12 in, a new RGBA frame out. A raw
+ * RGBA buffer smaller than its caps cannot be painted. An RGBA surface the
+ * buffer already names stays attached. */
+static void test_visual_raw_paths(void)
+{
+    GstElement *e = make_vis();
+    GstPad *sink, *src, *push, *recv;
+    RecvCtx ctx;
+    GstCaps *caps;
+    GstBuffer *in, *out;
+    GstVideoInfo info;
+    guint8 px[4];
+    const gint w = 32, h = 16;
+    NvBufSurfaceCreateParams p = {0};
+    NvBufSurface *rgba = NULL;
+    if (!e)
+        return;
+    sink = gst_element_get_static_pad(e, "sink");
+    src = gst_element_get_static_pad(e, "src");
+    ctx.q = g_async_queue_new();
+    push = make_push_pad();
+    recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link raw sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link raw src");
+    CHECK(gst_element_set_state(e, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "raw playing");
+
+    caps =
+        gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12", "width", G_TYPE_INT, w,
+                            "height", G_TYPE_INT, h, "framerate", GST_TYPE_FRACTION, 30, 1, NULL);
+    CHECK(push_preamble(push, caps, "nvofvisual-raw-nv12"), "raw nv12 preamble");
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, w, h);
+    in = gst_buffer_new_allocate(NULL, info.size, NULL);
+    gst_buffer_memset(in, 0, 40, info.size);
+    of_meta_attach(in, uniform_flow(w, h, 8 * 32, 0));
+    CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "raw nv12 accepted");
+    out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(out != NULL, "raw nv12 emitted");
+    if (out) {
+        CHECK(gst_buffer_get_size(out) == (gsize)w * h * 4, "raw output is one RGBA frame");
+        CHECK(rgba_at(out, w, h, 8, 4, px) && px[0] > 80 && px[0] > px[1] && px[0] > px[2],
+              "raw nv12 wheel is red for rightward flow");
+        gst_buffer_unref(out);
+    }
+    gst_caps_unref(caps);
+
+    caps = rgba_caps(w, h);
+    CHECK(push_preamble(push, caps, "nvofvisual-raw-rgba"), "raw rgba preamble");
+    in = gst_buffer_new_allocate(NULL, 16, NULL);
+    CHECK(gst_pad_push(push, in) == GST_FLOW_ERROR, "short raw rgba buffer is an error");
+
+    p.width = (guint)w;
+    p.height = (guint)h;
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_SYSTEM;
+    CHECK(NvBufSurfaceCreate(&rgba, 1, &p) == 0, "rgba surface");
+    in = make_rgba_gray(w, h, 40);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(in), g_quark_from_static_string("nvbufsurface"),
+                              rgba, free_test_surface);
+    CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "raw rgba with surface accepted");
+    out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+    CHECK(out != NULL, "raw rgba with surface emitted");
+    if (out) {
+        CHECK(gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(out),
+                                        g_quark_from_static_string("nvbufsurface")) == rgba,
+              "an RGBA surface stays attached");
+        gst_buffer_unref(out);
+    }
+
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_pad_set_active(push, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push);
+    gst_object_unref(recv);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(e);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -1065,6 +1675,10 @@ int main(int argc, char **argv)
     test_visual_colorwheel();
     test_grid_sizes();
     test_visual_grid_column();
+    test_visual_nvmm_descriptor();
+    test_visual_nvmm_edges();
+    test_visual_raw_paths();
+    test_visual_nvmm_reuse();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

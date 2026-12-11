@@ -191,62 +191,43 @@ static void band_rect(const char *motion, int ox, int oy, int box, int w, int h,
         *y1 = h;
 }
 
-static GstPadProbeReturn on_visual(GstPad *pad, GstPadProbeInfo *info, gpointer unused)
+/* nvofvisual under memory:NVMM hands out NvBufSurface descriptor buffers
+ * (one RGBA slot per batch frame); under raw caps the buffer holds pixels. */
+static NvBufSurface *descriptor_surface(GstBuffer *buf)
 {
-    GstBuffer *buf;
-    GstCaps *caps;
-    GstVideoInfo vinfo;
-    GstVideoFrame frame;
+    NvBufSurface *surface = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                                      g_quark_from_static_string("nvbufsurface"));
+    GstMapInfo map = GST_MAP_INFO_INIT;
+    if (surface || gst_buffer_get_size(buf) != sizeof(NvBufSurface) ||
+        !gst_buffer_map(buf, &map, GST_MAP_READ))
+        return surface;
+    surface = (NvBufSurface *)map.data;
+    gst_buffer_unmap(buf, &map);
+    return surface;
+}
+
+static void report_visual(GstBuffer *buf, const guint8 *pixels, int w, int h, int stride)
+{
     NvDsBatchMeta *batch;
-    NvDsFrameMeta *meta = NULL;
     const char *motion;
-    int ox, oy, box, w, h, stride, x0, y0, x1, y1, x, y;
+    int ox, oy, box, x0, y0, x1, y1, x, y;
     int hit = 0, band_n = 0, max_r = 0, max_g = 0, max_b = 0;
     int bg_r = 0, bg_g = 0, bg_b = 0, bg_n = 0;
     int frame_num = -1;
-    GstBuffer *copy = NULL;
 
-    (void)unused;
-    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
-        return GST_PAD_PROBE_OK;
-    buf = GST_PAD_PROBE_INFO_BUFFER(info);
-    caps = gst_pad_get_current_caps(pad);
-    if (!caps || !gst_video_info_from_caps(&vinfo, caps)) {
-        if (caps)
-            gst_caps_unref(caps);
-        fprintf(stderr, "VISUAL_MAP_FAIL frame=-1 reason=caps\n");
-        return GST_PAD_PROBE_OK;
-    }
-    gst_caps_unref(caps);
-    copy = gst_buffer_copy_deep(buf);
-    if (!copy)
-        copy = gst_buffer_ref(buf);
-    if (!gst_video_frame_map(&frame, &vinfo, copy, GST_MAP_READ)) {
-        fprintf(stderr, "VISUAL_MAP_FAIL frame=-1 reason=map\n");
-        fflush(stderr);
-        gst_buffer_unref(copy);
-        return GST_PAD_PROBE_OK;
-    }
     batch = gst_buffer_get_nvds_batch_meta(buf);
-    if (batch && batch->frame_meta_list && batch->frame_meta_list->data) {
-        meta = (NvDsFrameMeta *)batch->frame_meta_list->data;
-        frame_num = meta->frame_num;
-    }
+    if (batch && batch->frame_meta_list && batch->frame_meta_list->data)
+        frame_num = ((NvDsFrameMeta *)batch->frame_meta_list->data)->frame_num;
     motion = g_getenv("FLOW_ANOMALY_MOTION");
     box = env_int("FLOW_ANOMALY_BOX");
     object_at(frame_num < 0 ? 0 : frame_num, &ox, &oy);
-    w = GST_VIDEO_FRAME_WIDTH(&frame);
-    h = GST_VIDEO_FRAME_HEIGHT(&frame);
-    stride = GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
     if (!motion || box <= 0) {
-        gst_video_frame_unmap(&frame);
-        gst_buffer_unref(copy);
         fprintf(stderr, "VISUAL_MAP_FAIL frame=%d reason=env\n", frame_num);
-        return GST_PAD_PROBE_OK;
+        return;
     }
     band_rect(motion, ox, oy, box, w, h, &x0, &y0, &x1, &y1);
     for (y = y0; y < y1; y++) {
-        const guint8 *row = (const guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&frame, 0) + y * stride;
+        const guint8 *row = pixels + y * stride;
         for (x = x0; x < x1; x++) {
             int r = row[x * 4 + 0];
             int g = row[x * 4 + 1];
@@ -263,7 +244,7 @@ static GstPadProbeReturn on_visual(GstPad *pad, GstPadProbeInfo *info, gpointer 
         }
     }
     for (y = 8; y < 24 && y < h; y++) {
-        const guint8 *row = (const guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&frame, 0) + y * stride;
+        const guint8 *row = pixels + y * stride;
         for (x = 8; x < 24 && x < w; x++) {
             bg_r += row[x * 4 + 0];
             bg_g += row[x * 4 + 1];
@@ -271,8 +252,6 @@ static GstPadProbeReturn on_visual(GstPad *pad, GstPadProbeInfo *info, gpointer 
             bg_n++;
         }
     }
-    gst_video_frame_unmap(&frame);
-    gst_buffer_unref(copy);
     g_mutex_lock(&trace_mu);
     fprintf(stderr,
             "VISUAL frame=%d w=%d h=%d hit=%d band_n=%d max_r=%d max_g=%d max_b=%d "
@@ -281,6 +260,60 @@ static GstPadProbeReturn on_visual(GstPad *pad, GstPadProbeInfo *info, gpointer 
             bg_n ? bg_r / bg_n : 999, bg_n ? bg_g / bg_n : 999, bg_n ? bg_b / bg_n : 999, bg_n);
     fflush(stderr);
     g_mutex_unlock(&trace_mu);
+}
+
+static GstPadProbeReturn on_visual(GstPad *pad, GstPadProbeInfo *info, gpointer unused)
+{
+    GstBuffer *buf;
+    GstCaps *caps;
+    GstVideoInfo vinfo;
+    GstVideoFrame frame;
+    NvBufSurface *surface;
+    GstBuffer *copy = NULL;
+
+    (void)unused;
+    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
+        return GST_PAD_PROBE_OK;
+    buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    caps = gst_pad_get_current_caps(pad);
+    if (!caps || !gst_video_info_from_caps(&vinfo, caps)) {
+        if (caps)
+            gst_caps_unref(caps);
+        fprintf(stderr, "VISUAL_MAP_FAIL frame=-1 reason=caps\n");
+        return GST_PAD_PROBE_OK;
+    }
+    gst_caps_unref(caps);
+    surface = descriptor_surface(buf);
+    if (surface) {
+        NvBufSurfaceParams *sp;
+        if (!surface->surfaceList || surface->numFilled < 1 ||
+            surface->surfaceList[0].colorFormat != NVBUF_COLOR_FORMAT_RGBA ||
+            NvBufSurfaceMap(surface, 0, 0, NVBUF_MAP_READ) != 0) {
+            fprintf(stderr, "VISUAL_MAP_FAIL frame=-1 reason=surface\n");
+            fflush(stderr);
+            return GST_PAD_PROBE_OK;
+        }
+        NvBufSurfaceSyncForCpu(surface, 0, 0);
+        sp = &surface->surfaceList[0];
+        report_visual(buf, (const guint8 *)sp->mappedAddr.addr[0], (int)sp->width, (int)sp->height,
+                      (int)sp->planeParams.pitch[0]);
+        NvBufSurfaceUnMap(surface, 0, 0);
+        return GST_PAD_PROBE_OK;
+    }
+    copy = gst_buffer_copy_deep(buf);
+    if (!copy)
+        copy = gst_buffer_ref(buf);
+    if (!gst_video_frame_map(&frame, &vinfo, copy, GST_MAP_READ)) {
+        fprintf(stderr, "VISUAL_MAP_FAIL frame=-1 reason=map\n");
+        fflush(stderr);
+        gst_buffer_unref(copy);
+        return GST_PAD_PROBE_OK;
+    }
+    report_visual(buf, (const guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&frame, 0),
+                  GST_VIDEO_FRAME_WIDTH(&frame), GST_VIDEO_FRAME_HEIGHT(&frame),
+                  GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0));
+    gst_video_frame_unmap(&frame);
+    gst_buffer_unref(copy);
     return GST_PAD_PROBE_OK;
 }
 

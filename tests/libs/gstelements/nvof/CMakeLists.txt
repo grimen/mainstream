@@ -1,6 +1,9 @@
 add_executable(test_nvof test_nvof.c)
 target_link_libraries(test_nvof PRIVATE gstelements_nvof)
 target_compile_options(test_nvof PRIVATE -Wall -Wextra -Werror)
+# Fault injection for nvofvisual's NVMM output surface.
+target_link_options(test_nvof PRIVATE -Wl,--wrap=NvBufSurfaceCreate -Wl,--wrap=NvBufSurfaceMap
+                    -Wl,--wrap=NvBufSurfaceDestroy)
 set_target_properties(test_nvof PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME nvof COMMAND test_nvof)
 set_tests_properties(nvof PROPERTIES TIMEOUT 60)

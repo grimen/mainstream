@@ -2,16 +2,26 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * nvofvisual — HSV color-wheel from NvDsOpticalFlowMeta (DS 9.1 names).
+ *
+ * Under memory:NVMM caps the output buffer's memory is an NvBufSurface
+ * descriptor, as DeepStream NVMM buffers are (gst-nvimage gstnvimagedec.cpp
+ * sizes its output buffer to sizeof(NvBufSurface)). The DS anomaly and nvof
+ * samples link nvstreammux ! nvof ! nvofvisual ! nvmultistreamtiler with no
+ * converter, so the input is the mux's descriptor and the output is one RGBA
+ * frame per batch slot (Gst-nvofvisual docs: "GStreamer buffer containing
+ * RGBA frame(s)").
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
 #include "gstnvofvisual.h"
+#include "gstnvdsmeta.h"
 #include "of_meta.h"
 #include "of_visual.h"
 
 #include "nvbufsurface.h"
+#include "../../surface/nvbufsurface_priv.h"
 
 #include <gst/video/video.h>
 #include <string.h>
@@ -19,11 +29,36 @@
 #define DEFAULT_GPU_ID 0
 #define FORMATS "NV12, RGBA"
 
+/* NVMM output surfaces are reused: NvBufSurfaceCreate is a device allocation
+ * on AMD, too slow per frame. An output buffer's surface goes back to the
+ * cache when the buffer is freed; a surface that is still referenced
+ * elsewhere, or that no longer matches the cache's key, is destroyed instead.
+ * The cache is shared with the buffers, so it outlives the element. */
+#define SURFACE_CACHE_MAX 8
+
+typedef struct {
+    gint refs;
+    GMutex lock;
+    guint generation; /* bumped whenever the free list is flushed */
+    NvBufSurfaceMemType mem;
+    guint width, height, batch, gpu;
+    NvBufSurface *free_list[SURFACE_CACHE_MAX];
+    guint n_free;
+} SurfaceCache;
+
+typedef struct {
+    SurfaceCache *cache;
+    NvBufSurface *surf;
+    guint generation;
+} CachedSurface;
+
 struct _GstNvOfVisual {
     GstBaseTransform parent;
     guint gpu_id;
     GstVideoInfo in_info;
     GstVideoInfo out_info;
+    gboolean nvmm;
+    SurfaceCache *cache;
 };
 
 enum { PROP_0, PROP_GPU_DEVICE_ID };
@@ -80,12 +115,18 @@ static void gst_nvofvisual_get_property(GObject *obj, guint prop_id, GValue *val
 static gboolean gst_nvofvisual_set_caps(GstBaseTransform *base, GstCaps *incaps, GstCaps *outcaps)
 {
     GstNvOfVisual *self = GST_NVOFVISUAL(base);
+    GstCapsFeatures *features;
     if (!gst_video_info_from_caps(&self->in_info, incaps))
         return FALSE;
     if (!gst_video_info_from_caps(&self->out_info, outcaps))
         return FALSE;
+    /* transform_caps keeps the features, so both sides agree. */
+    features = gst_caps_get_features(outcaps, 0);
+    self->nvmm = features && gst_caps_features_contains(features, "memory:NVMM");
+    /* An NVMM input surface is shared with the other tee branch (dsdirection,
+     * nvdsosd in the anomaly app), so the wheel never paints it in place. */
     gst_base_transform_set_in_place(
-        base, GST_VIDEO_INFO_FORMAT(&self->in_info) == GST_VIDEO_FORMAT_RGBA &&
+        base, !self->nvmm && GST_VIDEO_INFO_FORMAT(&self->in_info) == GST_VIDEO_FORMAT_RGBA &&
                   GST_VIDEO_INFO_FORMAT(&self->out_info) == GST_VIDEO_FORMAT_RGBA);
     gst_base_transform_set_passthrough(base, FALSE);
     return TRUE;
@@ -127,30 +168,206 @@ static GstCaps *gst_nvofvisual_transform_caps(GstBaseTransform *base, GstPadDire
     return ret;
 }
 
+static GQuark nvbuf_quark(void)
+{
+    return g_quark_from_static_string("nvbufsurface");
+}
+
+static void remove_mux_surface_meta(GstBuffer *buf)
+{
+    GType api = g_type_from_name("GstNvMuxSurfaceMetaAPI");
+    GstMeta *meta = api ? gst_buffer_get_meta(buf, api) : NULL;
+    if (meta)
+        gst_buffer_remove_meta(buf, meta);
+}
+
 /* Basetransform copies GstNvMuxSurfaceMeta onto the RGBA output, and that meta
  * puts the upstream NV12 CUDA surface back on qdata "nvbufsurface". The color
  * wheel is the mapped video frame. nvmultistreamtiler trusts the surface and
  * returns GST_FLOW_ERROR when its format is not the negotiated RGBA. */
 static void drop_non_rgba_surface(GstBuffer *buf)
 {
-    GQuark quark = g_quark_from_static_string("nvbufsurface");
-    NvBufSurface *surf;
-    GType api;
-    GstMeta *meta;
-
-    if (!buf)
-        return;
-    surf = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), quark);
+    NvBufSurface *surf = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark());
     if (surf && surf->batchSize > 0 && surf->surfaceList &&
         surf->surfaceList[0].colorFormat == NVBUF_COLOR_FORMAT_RGBA)
         return;
-    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), quark, NULL, NULL);
-    api = g_type_from_name("GstNvMuxSurfaceMetaAPI");
-    if (!api)
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark(), NULL, NULL);
+    remove_mux_surface_meta(buf);
+}
+
+/* The surface an NVMM buffer carries: qdata, else the descriptor memory. */
+static NvBufSurface *peek_surface(GstBuffer *buf)
+{
+    NvBufSurface *s = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark());
+    GstMapInfo map = GST_MAP_INFO_INIT;
+    if (s || gst_buffer_get_size(buf) != sizeof(NvBufSurface) ||
+        !gst_buffer_map(buf, &map, GST_MAP_READ))
+        return s;
+    s = (NvBufSurface *)map.data;
+    gst_buffer_unmap(buf, &map);
+    return s;
+}
+
+static SurfaceCache *cache_new(void)
+{
+    SurfaceCache *c = g_new0(SurfaceCache, 1);
+    c->refs = 1;
+    g_mutex_init(&c->lock);
+    return c;
+}
+
+static void cache_unref(SurfaceCache *c)
+{
+    if (!g_atomic_int_dec_and_test(&c->refs))
         return;
-    meta = gst_buffer_get_meta(buf, api);
-    if (meta)
-        gst_buffer_remove_meta(buf, meta);
+    g_mutex_clear(&c->lock);
+    g_free(c);
+}
+
+/* Destroys the free list and retires every surface handed out before now. */
+static void cache_flush(SurfaceCache *c)
+{
+    NvBufSurface *drop[SURFACE_CACHE_MAX];
+    guint i, n;
+    g_mutex_lock(&c->lock);
+    n = c->n_free;
+    memcpy(drop, c->free_list, n * sizeof(drop[0]));
+    c->n_free = 0;
+    c->generation++;
+    g_mutex_unlock(&c->lock);
+    for (i = 0; i < n; i++)
+        NvBufSurfaceDestroy(drop[i]);
+}
+
+/* GstMemory release: keep the surface only when this buffer held its last
+ * reference and the cache has not been flushed since it was handed out. */
+static void cached_surface_release(gpointer data)
+{
+    CachedSurface *cs = data;
+    SurfaceCache *c = cs->cache;
+    NvBufBatch *b = nvbuf_batch_from_pub(cs->surf);
+    gboolean kept = FALSE;
+    g_mutex_lock(&c->lock);
+    if (cs->generation == c->generation && c->n_free < SURFACE_CACHE_MAX && b &&
+        g_atomic_int_get((gint *)&b->refs) == 1) {
+        c->free_list[c->n_free++] = cs->surf;
+        kept = TRUE;
+    }
+    g_mutex_unlock(&c->lock);
+    if (!kept)
+        NvBufSurfaceDestroy(cs->surf);
+    cache_unref(c);
+    g_free(cs);
+}
+
+/* A surface for this key: a cached one, else a new allocation. A new key
+ * flushes the surfaces of the old one. */
+static NvBufSurface *cache_acquire(SurfaceCache *c, const NvBufSurfaceCreateParams *p, guint batch,
+                                   guint *generation)
+{
+    NvBufSurface *surf = NULL;
+    gboolean same;
+    g_mutex_lock(&c->lock);
+    same = c->mem == p->memType && c->width == p->width && c->height == p->height &&
+           c->batch == batch && c->gpu == p->gpuId;
+    g_mutex_unlock(&c->lock);
+    if (!same) {
+        cache_flush(c);
+        g_mutex_lock(&c->lock);
+        c->mem = p->memType;
+        c->width = p->width;
+        c->height = p->height;
+        c->batch = batch;
+        c->gpu = p->gpuId;
+        g_mutex_unlock(&c->lock);
+    }
+    g_mutex_lock(&c->lock);
+    if (c->n_free > 0)
+        surf = c->free_list[--c->n_free];
+    *generation = c->generation;
+    g_mutex_unlock(&c->lock);
+    if (!surf && NvBufSurfaceCreate(&surf, batch, (NvBufSurfaceCreateParams *)p) != 0)
+        return NULL;
+    return surf;
+}
+
+/* NVMM output: a new RGBA surface with one slot per filled input slot, in the
+ * input's memory type, wrapped as the buffer's descriptor memory. A device
+ * input keeps a device output, so nvmultistreamtiler composes it with HIP. */
+static GstFlowReturn gst_nvofvisual_prepare_output_buffer(GstBaseTransform *base, GstBuffer *inbuf,
+                                                          GstBuffer **outbuf)
+{
+    GstNvOfVisual *self = GST_NVOFVISUAL(base);
+    NvBufSurface *in_s, *surf = NULL;
+    NvBufSurfaceCreateParams p = {0};
+    guint n = 1, generation;
+    CachedSurface *cs;
+    GstBuffer *out;
+
+    if (!self->nvmm)
+        return GST_BASE_TRANSFORM_CLASS(gst_nvofvisual_parent_class)
+            ->prepare_output_buffer(base, inbuf, outbuf);
+    in_s = peek_surface(inbuf);
+    if (in_s && in_s->numFilled > 0)
+        n = MIN(in_s->numFilled, in_s->batchSize);
+    p.gpuId = self->gpu_id;
+    p.width = (guint)GST_VIDEO_INFO_WIDTH(&self->out_info);
+    p.height = (guint)GST_VIDEO_INFO_HEIGHT(&self->out_info);
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = in_s ? in_s->memType : NVBUF_MEM_SYSTEM;
+    surf = cache_acquire(self->cache, &p, n, &generation);
+    if (!surf)
+        return GST_FLOW_ERROR;
+    surf->numFilled = n;
+    cs = g_new(CachedSurface, 1);
+    cs->cache = self->cache;
+    cs->surf = surf;
+    cs->generation = generation;
+    g_atomic_int_inc(&self->cache->refs);
+    out = gst_buffer_new_wrapped_full(0, surf, sizeof(NvBufSurface), 0, sizeof(NvBufSurface), cs,
+                                      cached_surface_release);
+    /* The default copy_metadata only fails for a buffer that is not writable. */
+    (void)GST_BASE_TRANSFORM_GET_CLASS(base)->copy_metadata(base, inbuf, out);
+    remove_mux_surface_meta(out);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(out), nvbuf_quark(), surf, NULL);
+    *outbuf = out;
+    return GST_FLOW_OK;
+}
+
+/* The flow for a batch slot: its frame's user meta. The first frame's flow
+ * may also ride on the buffer alone (of_meta_attach without batch meta). */
+static NvDsOpticalFlowMeta *slot_flow(GstBuffer *buf, guint slot)
+{
+    NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(buf);
+    GList *fl, *ul;
+    for (fl = batch ? batch->frame_meta_list : NULL; fl; fl = fl->next) {
+        NvDsFrameMeta *f = (NvDsFrameMeta *)fl->data;
+        if (!f || f->batch_id != slot)
+            continue;
+        for (ul = f->frame_user_meta_list; ul; ul = ul->next) {
+            NvDsUserMeta *um = (NvDsUserMeta *)ul->data;
+            if (um && um->base_meta.meta_type == NVDS_OPTICAL_FLOW_META)
+                return (NvDsOpticalFlowMeta *)um->user_meta_data;
+        }
+    }
+    return slot == 0 ? of_meta_from_buffer(buf) : NULL;
+}
+
+/* The wheel is drawn on the host and written back through the surface map. */
+static GstFlowReturn render_surface(GstBuffer *inbuf, NvBufSurface *surf)
+{
+    guint i;
+    for (i = 0; i < surf->numFilled; i++) {
+        NvBufSurfaceParams *sp = &surf->surfaceList[i];
+        if (NvBufSurfaceMap(surf, (int)i, 0, NVBUF_MAP_WRITE) != 0)
+            return GST_FLOW_ERROR;
+        of_visual_rgba(slot_flow(inbuf, i), sp->mappedAddr.addr[0], (int)sp->width, (int)sp->height,
+                       (int)sp->planeParams.pitch[0]);
+        NvBufSurfaceSyncForDevice(surf, (int)i, 0);
+        NvBufSurfaceUnMap(surf, (int)i, 0);
+    }
+    return GST_FLOW_OK;
 }
 
 static GstFlowReturn gst_nvofvisual_transform_ip(GstBaseTransform *base, GstBuffer *buf)
@@ -174,6 +391,8 @@ static GstFlowReturn gst_nvofvisual_transform(GstBaseTransform *base, GstBuffer 
     GstNvOfVisual *self = GST_NVOFVISUAL(base);
     GstVideoFrame f;
     NvDsOpticalFlowMeta *of;
+    if (self->nvmm)
+        return render_surface(inbuf, peek_surface(outbuf));
     if (!gst_video_frame_map(&f, &self->out_info, outbuf, GST_MAP_WRITE))
         return GST_FLOW_ERROR;
     of = of_meta_from_buffer(inbuf);
@@ -182,6 +401,20 @@ static GstFlowReturn gst_nvofvisual_transform(GstBaseTransform *base, GstBuffer 
     gst_video_frame_unmap(&f);
     drop_non_rgba_surface(outbuf);
     return GST_FLOW_OK;
+}
+
+static gboolean gst_nvofvisual_stop(GstBaseTransform *base)
+{
+    cache_flush(GST_NVOFVISUAL(base)->cache);
+    return TRUE;
+}
+
+static void gst_nvofvisual_finalize(GObject *obj)
+{
+    GstNvOfVisual *self = GST_NVOFVISUAL(obj);
+    cache_flush(self->cache);
+    cache_unref(self->cache);
+    G_OBJECT_CLASS(gst_nvofvisual_parent_class)->finalize(obj);
 }
 
 static void gst_nvofvisual_class_init(GstNvOfVisualClass *klass)
@@ -194,6 +427,7 @@ static void gst_nvofvisual_class_init(GstNvOfVisualClass *klass)
 
     gobject_class->set_property = gst_nvofvisual_set_property;
     gobject_class->get_property = gst_nvofvisual_get_property;
+    gobject_class->finalize = gst_nvofvisual_finalize;
 
     g_object_class_install_property(
         gobject_class, PROP_GPU_DEVICE_ID,
@@ -211,12 +445,15 @@ static void gst_nvofvisual_class_init(GstNvOfVisualClass *klass)
     trans->transform_ip = GST_DEBUG_FUNCPTR(gst_nvofvisual_transform_ip);
     trans->transform = GST_DEBUG_FUNCPTR(gst_nvofvisual_transform);
     trans->get_unit_size = GST_DEBUG_FUNCPTR(gst_nvofvisual_get_unit_size);
+    trans->prepare_output_buffer = GST_DEBUG_FUNCPTR(gst_nvofvisual_prepare_output_buffer);
+    trans->stop = GST_DEBUG_FUNCPTR(gst_nvofvisual_stop);
     trans->passthrough_on_same_caps = FALSE;
 }
 
 static void gst_nvofvisual_init(GstNvOfVisual *self)
 {
     self->gpu_id = DEFAULT_GPU_ID;
+    self->cache = cache_new();
     gst_video_info_init(&self->in_info);
     gst_video_info_init(&self->out_info);
     gst_base_transform_set_in_place(GST_BASE_TRANSFORM(self), TRUE);

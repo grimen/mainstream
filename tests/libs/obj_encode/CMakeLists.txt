@@ -20,6 +20,22 @@ target_link_libraries(test_obj_encode_faults PRIVATE nvbufsurface nvbufsurftrans
 target_compile_options(test_obj_encode_faults PRIVATE -Wall -Wextra -Werror)
 add_test(NAME obj_encode_faults COMMAND test_obj_encode_faults)
 
+# VA JPEG selection: a stand-in element registered as "vajpegenc" in the test
+# process, so the path runs on hosts whose VA driver has no JPEG encode. A
+# private build of the encoder lets -Wl,--wrap fail its GStreamer and surface
+# calls one at a time.
+add_executable(test_obj_encode_va test_obj_encode_va.c obj_encode_va_build.c)
+target_include_directories(test_obj_encode_va PRIVATE ${CMAKE_SOURCE_DIR}/../includes
+                                                      ${CMAKE_SOURCE_DIR}/libs/obj_encode)
+target_link_libraries(test_obj_encode_va PRIVATE nvbufsurface nvbufsurftransform nvds_meta JPEG::JPEG
+                                                 Threads::Threads PkgConfig::GSTFAULT)
+target_link_options(
+    test_obj_encode_va PRIVATE -Wl,--wrap=gst_parse_launch -Wl,--wrap=gst_buffer_new_allocate
+    -Wl,--wrap=gst_buffer_map -Wl,--wrap=gst_app_src_push_buffer -Wl,--wrap=NvBufSurfaceMap
+    -Wl,--wrap=gst_element_set_state)
+target_compile_options(test_obj_encode_va PRIVATE -Wall -Wextra -Werror)
+add_test(NAME obj_encode_va COMMAND test_obj_encode_va)
+
 if(HIP_INCLUDE_DIR AND HIP_LIBRARY)
     add_executable(test_obj_encode_gpu test_obj_encode_gpu.c)
     target_include_directories(test_obj_encode_gpu PRIVATE ${CMAKE_SOURCE_DIR}/../includes
