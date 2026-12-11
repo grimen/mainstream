@@ -4,7 +4,8 @@
  * Host wrapper around A3 HIP drawBoundingBox kernels plus a HIP glyph
  * atlas blit. Does not edit src/utils/nvll_osd_hip/.
  * Device-resident draws do not copy the frame. The atlas is uploaded once
- * per (device, font, size).
+ * per (device, font, size). Pairs beyond the fixed slots go to heap entries,
+ * as in the host cache (osd_text.c), so text never falls back to the CPU.
  */
 #include "osd_gpu.h"
 #include "osd_gpu_bbox.h"
@@ -29,9 +30,11 @@ struct DevAtlas {
     char key[160];
     uint8_t *dev;
     int w, h;
+    struct DevAtlas *next; /* overflow list only */
 };
 
 static struct DevAtlas g_dev_atlas[OSD_DEV_ATLAS_SLOTS];
+static struct DevAtlas *g_dev_overflow;
 
 int osd_gpu_available(void)
 {
@@ -55,6 +58,13 @@ void osd_gpu_xfer_reset(void)
             (void)hipFree(g_dev_atlas[i].dev);
         }
         memset(&g_dev_atlas[i], 0, sizeof(g_dev_atlas[i]));
+    }
+    while (g_dev_overflow) {
+        struct DevAtlas *next = g_dev_overflow->next;
+        (void)hipSetDevice(g_dev_overflow->gpu_id);
+        (void)hipFree(g_dev_overflow->dev);
+        free(g_dev_overflow);
+        g_dev_overflow = next;
     }
     memset(&g_xfer, 0, sizeof(g_xfer));
 }
@@ -85,7 +95,7 @@ static int ensure_dev_atlas(int gpu_id, unsigned font_size, const char *font_nam
                             const uint8_t **dev, int *aw, int *ah)
 {
     char key[160];
-    int slot = -1;
+    struct DevAtlas *slot = NULL;
     const OsdTextAtlas *host;
     uint8_t *fresh = NULL;
     size_t bytes;
@@ -99,11 +109,17 @@ static int ensure_dev_atlas(int gpu_id, unsigned font_size, const char *font_nam
             *ah = s->h;
             return 0;
         }
-        if (!s->live && slot < 0)
-            slot = i;
+        if (!s->live && !slot)
+            slot = s;
     }
-    if (slot < 0)
-        return -1;
+    for (struct DevAtlas *s = g_dev_overflow; s; s = s->next) {
+        if (s->gpu_id == gpu_id && s->font_size == font_size && strcmp(s->key, key) == 0) {
+            *dev = s->dev;
+            *aw = s->w;
+            *ah = s->h;
+            return 0;
+        }
+    }
     host = osd_text_atlas_acquire(font_size, font_name);
     if (!host || !host->a8 || host->width <= 0 || host->height <= 0)
         return -1;
@@ -114,13 +130,22 @@ static int ensure_dev_atlas(int gpu_id, unsigned font_size, const char *font_nam
         (void)hipFree(fresh);
         return -1;
     }
-    g_dev_atlas[slot].live = 1;
-    g_dev_atlas[slot].gpu_id = gpu_id;
-    g_dev_atlas[slot].font_size = font_size;
-    g_dev_atlas[slot].dev = fresh;
-    g_dev_atlas[slot].w = host->width;
-    g_dev_atlas[slot].h = host->height;
-    snprintf(g_dev_atlas[slot].key, sizeof(g_dev_atlas[slot].key), "%s", key);
+    if (!slot) {
+        slot = (struct DevAtlas *)calloc(1, sizeof(*slot));
+        if (!slot) {
+            (void)hipFree(fresh);
+            return -1;
+        }
+        slot->next = g_dev_overflow;
+        g_dev_overflow = slot;
+    }
+    slot->live = 1;
+    slot->gpu_id = gpu_id;
+    slot->font_size = font_size;
+    slot->dev = fresh;
+    slot->w = host->width;
+    slot->h = host->height;
+    snprintf(slot->key, sizeof(slot->key), "%s", key);
     g_xfer.atlas_h2d_bytes += (uint64_t)bytes;
     g_xfer.atlas_uploads += 1;
     *dev = fresh;

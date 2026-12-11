@@ -69,3 +69,12 @@ if(TARGET nvll_osd_hip_kernels)
     endif()
     add_test(NAME osd_gpu_host COMMAND test_osd_gpu_host)
 endif()
+
+add_executable(test_nvdsosd_shapes test_nvdsosd_shapes.c)
+target_link_libraries(test_nvdsosd_shapes PRIVATE gstelements_osd PkgConfig::GSTCHECK)
+target_compile_options(test_nvdsosd_shapes PRIVATE -Wall -Wextra -Werror)
+if(TARGET nvll_osd_hip_kernels AND CMAKE_HIP_ARCHITECTURES)
+    set_target_properties(test_nvdsosd_shapes PROPERTIES LINKER_LANGUAGE CXX
+                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_test(NAME nvdsosd_shapes COMMAND test_nvdsosd_shapes)

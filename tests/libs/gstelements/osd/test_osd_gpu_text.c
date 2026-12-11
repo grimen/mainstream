@@ -217,6 +217,46 @@ static void test_device_text(void)
     (void)hipFree(dev);
 }
 
+/* More (font, size) pairs than the first device atlas slots still draw, and a
+ * pair drawn earlier draws again; each matches the CPU reference. */
+static void test_many_atlases(void)
+{
+    enum { W = 48, H = 48, STRIDE = W * 4, PAIRS = 48 };
+    unsigned char *dev = NULL;
+    unsigned char host[H * STRIDE];
+    unsigned char cpu[H * STRIDE];
+    OsdGpuXferStats st;
+    int painted = 0;
+    CHECK(hipMalloc((void **)&dev, sizeof(host)) == hipSuccess, "device rgba");
+    osd_gpu_xfer_reset();
+    for (int round = 0; round < 2; round++) {
+        for (int i = 0; i < PAIRS; i++) {
+            OsdGpuText text;
+            OsdTextSpec spec;
+            memset(&text, 0, sizeof(text));
+            text.x = 1;
+            text.y = 1;
+            text.text = "#";
+            text.font_size = (unsigned)(i % 40) + 1;
+            text.font_name = i < 40 ? "builtin" : "builtin-alt";
+            text.g = 255;
+            text.a = 1.f;
+            CHECK(hipMemset(dev, 0, sizeof(host)) == hipSuccess, "clear");
+            CHECK(draw_device(dev, W, H, STRIDE, &text, 1) == 0, "draw past the slot count");
+            CHECK(hipMemcpy(host, dev, sizeof(host), hipMemcpyDeviceToHost) == hipSuccess,
+                  "readback");
+            memset(cpu, 0, sizeof(cpu));
+            spec_from_gpu(&spec, &text);
+            CHECK(osd_text_draw_rgba(cpu, W, H, STRIDE, &spec, 1) == 0, "cpu reference");
+            CHECK(max_rgb_diff(host, cpu, W, H, STRIDE, &painted) <= 2, "gpu matches cpu");
+        }
+    }
+    osd_gpu_xfer_stats(&st);
+    CHECK(st.atlas_uploads == PAIRS, "each pair uploaded once while cached");
+    osd_gpu_xfer_reset();
+    (void)hipFree(dev);
+}
+
 int main(void)
 {
     int ndev = 0;
@@ -232,6 +272,7 @@ int main(void)
     if (hipGetDeviceProperties(&prop, 0) == hipSuccess)
         printf("HIP device 0: %s\n", prop.name);
     test_device_text();
+    test_many_atlases();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

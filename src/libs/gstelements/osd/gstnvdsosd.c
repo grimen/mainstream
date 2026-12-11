@@ -2,15 +2,18 @@
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
  * nvdsosd — clean-room GstVideoFilter matching the DS 9.1 gst-nvdsosd
- * property names. v1 draws CPU rectangles on video/x-raw RGBA/NV12/BGRx
- * from NvDsBatchMeta object/display meta.
+ * property names. It draws rectangles (rotated by rotation_angle), lines,
+ * arrows, circles, labels, instance masks and the display clock on
+ * video/x-raw RGBA/NV12/BGRx from NvDsBatchMeta object/display meta, and
+ * blurs objects in GPU process mode (blur-bbox, blur-on-gie-class-ids).
  * The filter is not in-place. A system-memory display peer must not force
  * a tee'd infer branch off memory:NVMM: the sink can stay NVMM while the
  * src is system memory. The frame is copied, then drawn on the output.
  * process-mode default is CPU (0); GPU (1) uses A3 HIP bbox kernels when
  * nvll_osd_hip_kernels is linked, else CPU fallback. Batch meta is not mutated.
- * mainstream patch (patches/native-osd-trace.patch): optional native metadata trace for upstream apps.
- * mainstream patch (patches/osd-instance-mask.patch): render instance masks from object metadata.
+ * mainstream patch (patches/native-osd-trace.patch): optional native metadata trace for upstream
+ * apps. mainstream patch (patches/osd-instance-mask.patch): render instance masks from object
+ * metadata.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -28,8 +31,10 @@
 #include <hip/hip_runtime_api.h>
 #endif
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 struct _GstNvDsOsd {
     GstVideoFilter parent;
@@ -45,6 +50,7 @@ struct _GstNvDsOsd {
     NvOSD_Mode process_mode;
     guint gpu_id;
     gchar *blur_gie_class_ids;
+    GArray *blur_pairs; /* gint pairs: unique_component_id, class_id */
     guint blur_bbox;
     gboolean gpu_fallback_warned;
     gboolean trace_runtime_recorded;
@@ -73,6 +79,8 @@ enum {
 #define MAX_FONT_SIZE 60
 #define DEFAULT_GPU_ID 0
 #define DEFAULT_CLOCK_COLOR ((guint)G_MAXUINT)
+/* MAX_BORDER_WIDTH in includes/nvll_osd_api.h. */
+#define OSD_MAX_BORDER_WIDTH 32
 
 #define FORMATS "RGBA, NV12, BGRx"
 /* memory:NVMM is listed first so a peer that accepts both fixates NVMM.
@@ -242,6 +250,327 @@ static void draw_rect(GstVideoFrame *f, const NvOSD_RectParams *rect)
     }
 }
 
+static void get_rgb(GstVideoFrame *f, gint x, gint y, guint8 *r, guint8 *g, guint8 *b)
+{
+    GstVideoFormat fmt = GST_VIDEO_FRAME_FORMAT(f);
+    guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    if (fmt == GST_VIDEO_FORMAT_NV12) {
+        guint8 *uv = GST_VIDEO_FRAME_PLANE_DATA(f, 1);
+        gint us = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 1);
+        gint C = (gint)p[y * stride + x] - 16;
+        gint U = (gint)uv[(y / 2) * us + (x & ~1)] - 128;
+        gint V = (gint)uv[(y / 2) * us + (x & ~1) + 1] - 128;
+        *r = clampu8((298 * C + 409 * V + 128) >> 8);
+        *g = clampu8((298 * C - 100 * U - 208 * V + 128) >> 8);
+        *b = clampu8((298 * C + 516 * U + 128) >> 8);
+        return;
+    }
+    const guint8 *px = p + y * stride + x * 4;
+    if (fmt == GST_VIDEO_FORMAT_BGRx) {
+        *r = px[2];
+        *g = px[1];
+        *b = px[0];
+        return;
+    }
+    *r = px[0];
+    *g = px[1];
+    *b = px[2];
+}
+
+/* An oriented box (NvOSD_RectParams.rotation_angle, degrees, turned about
+ * the box centre as cairo_rotate does in the Apache nvll_osd reference).
+ * The border lies inside the box like the axis-aligned path. */
+static void draw_rotated_rect(GstVideoFrame *f, const NvOSD_RectParams *rect)
+{
+    gint W = (gint)GST_VIDEO_FRAME_WIDTH(f);
+    gint H = (gint)GST_VIDEO_FRAME_HEIGHT(f);
+    double w = rect->width, h = rect->height, bw = rect->border_width;
+    if (w <= 0 || h <= 0)
+        return;
+    double a = rect->rotation_angle * G_PI / 180.0;
+    double ca = cos(a), sa = sin(a);
+    double cx = rect->left + w / 2.0, cy = rect->top + h / 2.0;
+    double reach = sqrt(w * w + h * h) / 2.0 + 1.0;
+    gint x0 = MAX(0, (gint)floor(cx - reach)), x1 = MIN(W - 1, (gint)ceil(cx + reach));
+    gint y0 = MAX(0, (gint)floor(cy - reach)), y1 = MIN(H - 1, (gint)ceil(cy + reach));
+    for (gint y = y0; y <= y1; y++) {
+        for (gint x = x0; x <= x1; x++) {
+            double dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+            double u = dx * ca + dy * sa + w / 2.0;
+            double v = -dx * sa + dy * ca + h / 2.0;
+            if (u < 0 || v < 0 || u >= w || v >= h)
+                continue;
+            if (rect->has_bg_color)
+                put_pixel(f, x, y, &rect->bg_color);
+            if (bw > 0 && (u < bw || v < bw || u >= w - bw || v >= h - bw))
+                put_pixel(f, x, y, &rect->border_color);
+        }
+    }
+}
+
+static void draw_any_rect(GstVideoFrame *f, const NvOSD_RectParams *rect)
+{
+    if (fabsf(rect->rotation_angle) > 0.001f)
+        draw_rotated_rect(f, rect);
+    else
+        draw_rect(f, rect);
+}
+
+/* A stroked segment with butt ends: the pixels whose centre lies within
+ * width/2 of the segment and between its end points (cairo's default
+ * stroke in the Apache nvll_osd reference). Width 0 draws nothing. */
+static void stroke_segment(GstVideoFrame *f, double xa, double ya, double xb, double yb,
+                           double width, const NvOSD_ColorParams *c)
+{
+    gint W = (gint)GST_VIDEO_FRAME_WIDTH(f);
+    gint H = (gint)GST_VIDEO_FRAME_HEIGHT(f);
+    double half = width / 2.0;
+    double vx = xb - xa, vy = yb - ya;
+    double len2 = vx * vx + vy * vy;
+    if (width <= 0 || len2 <= 0)
+        return;
+    gint x0 = MAX(0, (gint)floor(MIN(xa, xb) - half));
+    gint x1 = MIN(W - 1, (gint)ceil(MAX(xa, xb) + half));
+    gint y0 = MAX(0, (gint)floor(MIN(ya, yb) - half));
+    gint y1 = MIN(H - 1, (gint)ceil(MAX(ya, yb) + half));
+    double lim = half * half * len2;
+    for (gint y = y0; y <= y1; y++) {
+        for (gint x = x0; x <= x1; x++) {
+            double px = x - xa, py = y - ya;
+            double t = px * vx + py * vy;
+            double cross = px * vy - py * vx;
+            if (t < 0 || t > len2 || cross * cross > lim)
+                continue;
+            put_pixel(f, x, y, c);
+        }
+    }
+}
+
+static void draw_line(GstVideoFrame *f, const NvOSD_LineParams *l)
+{
+    stroke_segment(f, l->x1, l->y1, l->x2, l->y2, l->line_width, &l->line_color);
+}
+
+/* Two barbs at (tx,ty) pointing back to (fx,fy): 10% of the integer
+ * length at +/-15 degrees, coordinates truncated (nvll_osd reference). */
+static void arrow_head(GstVideoFrame *f, gint fx, gint fy, gint tx, gint ty, double width,
+                       const NvOSD_ColorParams *c)
+{
+    gint h = tx - fx, v = ty - fy;
+    double theta = atan2(v, h);
+    gint len = (gint)sqrt((double)(h * h + v * v));
+    gint sel = (len * 10) / 100;
+    double rad = 15.0 * G_PI / 180.0;
+    gint lx = (gint)(tx + sel * cos(theta - rad + G_PI));
+    gint ly = (gint)(ty + sel * sin(theta - rad + G_PI));
+    gint rx = (gint)(tx + sel * cos(theta + rad + G_PI));
+    gint ry = (gint)(ty + sel * sin(theta + rad + G_PI));
+    stroke_segment(f, tx, ty, lx, ly, width, c);
+    stroke_segment(f, tx, ty, rx, ry, width, c);
+}
+
+/* START_HEAD swaps the end points as the reference does. BOTH_HEAD puts a
+ * head at each end as the header documents (the Apache CPU reference leaves
+ * the points at zero for it and draws nothing visible). The CPU reference
+ * draws arrows opaque; the GPU one honours alpha. */
+static void draw_arrow(GstVideoFrame *f, const NvOSD_ArrowParams *ap, gboolean opaque)
+{
+    NvOSD_ColorParams c = ap->arrow_color;
+    gint x1 = (gint)ap->x1, y1 = (gint)ap->y1, x2 = (gint)ap->x2, y2 = (gint)ap->y2;
+    if (ap->arrow_width > OSD_MAX_BORDER_WIDTH)
+        return;
+    if (opaque)
+        c.alpha = 1.0;
+    if (ap->arrow_head == START_HEAD) {
+        x1 = (gint)ap->x2;
+        y1 = (gint)ap->y2;
+        x2 = (gint)ap->x1;
+        y2 = (gint)ap->y1;
+    }
+    stroke_segment(f, x1, y1, x2, y2, ap->arrow_width, &c);
+    arrow_head(f, x1, y1, x2, y2, ap->arrow_width, &c);
+    if (ap->arrow_head == BOTH_HEAD)
+        arrow_head(f, x2, y2, x1, y1, ap->arrow_width, &c);
+}
+
+/* Ring of circle_width (0 means 2) centred on the radius, then the
+ * background over radius-1 (nvll_osd reference order). */
+static void draw_circle(GstVideoFrame *f, const NvOSD_CircleParams *cp)
+{
+    gint W = (gint)GST_VIDEO_FRAME_WIDTH(f);
+    gint H = (gint)GST_VIDEO_FRAME_HEIGHT(f);
+    double r = cp->radius;
+    double half = (cp->circle_width ? cp->circle_width : 2) / 2.0;
+    double xc = cp->xc, yc = cp->yc;
+    double reach = r + half + 1.0;
+    gint x0 = MAX(0, (gint)floor(xc - reach)), x1 = MIN(W - 1, (gint)ceil(xc + reach));
+    gint y0 = MAX(0, (gint)floor(yc - reach)), y1 = MIN(H - 1, (gint)ceil(yc + reach));
+    double fill = r - 1.0;
+    for (gint y = y0; y <= y1; y++) {
+        for (gint x = x0; x <= x1; x++) {
+            double d = sqrt((x - xc) * (x - xc) + (y - yc) * (y - yc));
+            if (fabs(d - r) <= half)
+                put_pixel(f, x, y, &cp->circle_color);
+            if (cp->has_bg_color && fill >= 0 && d <= fill)
+                put_pixel(f, x, y, &cp->bg_color);
+        }
+    }
+}
+
+static void draw_shapes_from_batch(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *batch)
+{
+    gboolean opaque_arrows = self->process_mode == MODE_CPU;
+    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
+        NvDsFrameMeta *frame = (NvDsFrameMeta *)fl->data;
+        if (!frame)
+            continue;
+        for (NvDisplayMetaList *dl = frame->display_meta_list; dl; dl = dl->next) {
+            NvDsDisplayMeta *dm = (NvDsDisplayMeta *)dl->data;
+            if (!dm)
+                continue;
+            guint n = MIN(dm->num_lines, MAX_ELEMENTS_IN_DISPLAY_META);
+            for (guint i = 0; i < n; i++)
+                draw_line(f, &dm->line_params[i]);
+            n = MIN(dm->num_arrows, MAX_ELEMENTS_IN_DISPLAY_META);
+            for (guint i = 0; i < n; i++)
+                draw_arrow(f, &dm->arrow_params[i], opaque_arrows);
+            n = MIN(dm->num_circles, MAX_ELEMENTS_IN_DISPLAY_META);
+            for (guint i = 0; i < n; i++)
+                draw_circle(f, &dm->circle_params[i]);
+        }
+    }
+}
+
+static gboolean blur_wanted(GstNvDsOsd *self, const NvDsObjectMeta *obj)
+{
+    if (!self->blur_pairs || self->blur_pairs->len == 0)
+        return TRUE;
+    for (guint i = 0; i + 1 < self->blur_pairs->len; i += 2) {
+        if (g_array_index(self->blur_pairs, gint, i) == obj->unique_component_id &&
+            g_array_index(self->blur_pairs, gint, i + 1) == obj->class_id)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+#define BLUR_GRID 32
+#define BLUR_KERNEL 7
+
+/* The cuOSD box blur (cuosd_draw_boxblur in src/utils/nvll_osd_hip): the box
+ * is sampled onto a 32x32 grid, each cell averaged over a 7x7 window, and
+ * written back by nearest neighbour. Mask cells equal to 0 are kept. */
+static void blur_box(GstVideoFrame *f, gint left, gint top, gint right, gint bottom,
+                     const NvOSD_MaskParams *mask)
+{
+    gint W = (gint)GST_VIDEO_FRAME_WIDTH(f);
+    gint H = (gint)GST_VIDEO_FRAME_HEIGHT(f);
+    gint bw = right - left, bh = bottom - top;
+    guint8 grid[BLUR_GRID][BLUR_GRID][3];
+    guint8 out[BLUR_GRID][BLUR_GRID][3];
+    if (bw < 3 || bh < 3)
+        return;
+    for (gint iy = 0; iy < BLUR_GRID; iy++) {
+        gint sy = CLAMP((gint)(iy / (float)BLUR_GRID * (float)bh + 0.5f + top), 0, H - 1);
+        for (gint ix = 0; ix < BLUR_GRID; ix++) {
+            gint sx = CLAMP((gint)(ix / (float)BLUR_GRID * (float)bw + 0.5f + left), 0, W - 1);
+            get_rgb(f, sx, sy, &grid[iy][ix][0], &grid[iy][ix][1], &grid[iy][ix][2]);
+        }
+    }
+    for (gint iy = 0; iy < BLUR_GRID; iy++) {
+        for (gint ix = 0; ix < BLUR_GRID; ix++) {
+            guint sum[3] = {0, 0, 0}, n = 0;
+            for (gint i = -BLUR_KERNEL / 2; i <= BLUR_KERNEL / 2; i++) {
+                for (gint j = -BLUR_KERNEL / 2; j <= BLUR_KERNEL / 2; j++) {
+                    gint u = iy + i, v = ix + j;
+                    if (u < 0 || u >= BLUR_GRID || v < 0 || v >= BLUR_GRID)
+                        continue;
+                    for (gint c = 0; c < 3; c++)
+                        sum[c] += grid[u][v][c];
+                    n++;
+                }
+            }
+            for (gint c = 0; c < 3; c++)
+                out[iy][ix][c] = (guint8)(sum[c] / n);
+        }
+    }
+    for (gint y = MAX(top, 0); y < MIN(bottom, H); y++) {
+        gint gy = (gint)((y - top) / (float)bh * BLUR_GRID);
+        for (gint x = MAX(left, 0); x < MIN(right, W); x++) {
+            gint gx = (gint)((x - left) / (float)bw * BLUR_GRID);
+            NvOSD_ColorParams c;
+            if (gx >= BLUR_GRID || gy >= BLUR_GRID)
+                continue;
+            if (mask) {
+                guint mx = (guint)(gx / (float)BLUR_GRID * mask->width);
+                guint my = (guint)(gy / (float)BLUR_GRID * mask->height);
+                if (mask->data[my * mask->width + mx] == 0.f)
+                    continue;
+            }
+            c.red = out[gy][gx][0] / 255.0;
+            c.green = out[gy][gx][1] / 255.0;
+            c.blue = out[gy][gx][2] / 255.0;
+            c.alpha = 1.0;
+            put_pixel(f, x, y, &c);
+        }
+    }
+}
+
+/* Gst-nvdsosd docs: blurring is GPU process mode only. blur-bbox 1 blurs the
+ * box, 2 the mask when the object has one. An empty blur-on-gie-class-ids
+ * blurs every object. The blur runs on the host frame before the boxes are
+ * drawn; it costs nothing while blur-bbox is 0. */
+static void blur_objects(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *batch)
+{
+    if (!self->blur_bbox || self->process_mode != MODE_GPU)
+        return;
+    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
+        NvDsFrameMeta *frame = (NvDsFrameMeta *)fl->data;
+        if (!frame)
+            continue;
+        for (NvDsObjectMetaList *ol = frame->obj_meta_list; ol; ol = ol->next) {
+            NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
+            const NvOSD_MaskParams *m;
+            if (!obj || !blur_wanted(self, obj))
+                continue;
+            m = &obj->mask_params;
+            if (self->blur_bbox != 2 || !m->data || !m->width || !m->height ||
+                m->size / sizeof(float) < (size_t)m->width * m->height)
+                m = NULL;
+            const NvOSD_RectParams *r = &obj->rect_params;
+            blur_box(f, (gint)r->left, (gint)r->top, (gint)(r->left + r->width),
+                     (gint)(r->top + r->height), m);
+        }
+    }
+}
+
+static void parse_blur_pairs(GstNvDsOsd *self)
+{
+    gchar **pairs;
+    g_array_set_size(self->blur_pairs, 0);
+    if (!self->blur_gie_class_ids)
+        return;
+    pairs = g_strsplit(self->blur_gie_class_ids, ";", -1);
+    for (gchar **p = pairs; *p; p++) {
+        gchar **ids = g_strsplit(g_strstrip(*p), ",", -1);
+        gchar *end_gie = NULL, *end_cls = NULL;
+        if (g_strv_length(ids) == 2) {
+            gint gie = (gint)g_ascii_strtoll(ids[0], &end_gie, 10);
+            gint cls = (gint)g_ascii_strtoll(ids[1], &end_cls, 10);
+            if (end_gie != ids[0] && *end_gie == '\0' && end_cls != ids[1] && *end_cls == '\0') {
+                g_array_append_val(self->blur_pairs, gie);
+                g_array_append_val(self->blur_pairs, cls);
+            }
+            else
+                GST_WARNING_OBJECT(self, "blur-on-gie-class-ids: ignoring '%s'", *p);
+        }
+        else if ((*p)[0])
+            GST_WARNING_OBJECT(self, "blur-on-gie-class-ids: ignoring '%s'", *p);
+        g_strfreev(ids);
+    }
+    g_strfreev(pairs);
+}
+
 static void spec_from_text_params(OsdTextSpec *s, const NvOSD_TextParams *tp)
 {
     guint8 r, g, b, a;
@@ -320,6 +649,38 @@ static void draw_text_spec(GstVideoFrame *f, const OsdTextSpec *spec)
             }
         }
     }
+}
+
+/* display-clock: the local time at x/y-clock-offset in clock-font,
+ * clock-font-size and clock-color (0xRRGGBBAA, Gst-nvdsosd docs). The
+ * string follows the Apache nvll_osd reference: CPU mode prints
+ * "Y-M-D  HH:MM:SS" (put_text_cpu), GPU mode "YYYY-MM-DD HH:MM:SS"
+ * (cuosd_draw_clock). */
+static void draw_clock(GstNvDsOsd *self, GstVideoFrame *f)
+{
+    char text[64];
+    struct tm tm;
+    time_t now = time(NULL);
+    OsdTextSpec spec;
+    guint c = self->clock_color;
+    if (!self->display_clock || !localtime_r(&now, &tm))
+        return;
+    if (self->process_mode == MODE_CPU)
+        g_snprintf(text, sizeof(text), "%d-%d-%d  %02d:%02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1,
+                   tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    else
+        strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", &tm);
+    memset(&spec, 0, sizeof(spec));
+    spec.x = (int)MIN(self->x_clock_offset, (guint)G_MAXINT);
+    spec.y = (int)MIN(self->y_clock_offset, (guint)G_MAXINT);
+    spec.text = text;
+    spec.font_size = self->clock_font_size;
+    spec.font_name = self->font;
+    spec.r = (c >> 24) & 0xff;
+    spec.g = (c >> 16) & 0xff;
+    spec.b = (c >> 8) & 0xff;
+    spec.a = (float)(c & 0xff) / 255.f;
+    draw_text_spec(f, &spec);
 }
 
 static void draw_texts_from_batch(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *batch)
@@ -654,7 +1015,7 @@ static void draw_from_batch(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *b
         for (NvDsObjectMetaList *ol = frame->obj_meta_list; ol != NULL; ol = ol->next) {
             NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
             if (obj)
-                draw_rect(f, &obj->rect_params);
+                draw_any_rect(f, &obj->rect_params);
         }
         for (NvDisplayMetaList *dl = frame->display_meta_list; dl != NULL; dl = dl->next) {
             NvDsDisplayMeta *dm = (NvDsDisplayMeta *)dl->data;
@@ -664,7 +1025,7 @@ static void draw_from_batch(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *b
             if (n > MAX_ELEMENTS_IN_DISPLAY_META)
                 n = MAX_ELEMENTS_IN_DISPLAY_META;
             for (guint i = 0; i < n; i++)
-                draw_rect(f, &dm->rect_params[i]);
+                draw_any_rect(f, &dm->rect_params[i]);
         }
     }
 }
@@ -815,6 +1176,7 @@ static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, Gst
         return GST_FLOW_OK;
     trace_batch(self, buf, batch);
     trace_pose_batch(batch);
+    blur_objects(self, frame, batch);
     draw_masks_from_batch(self, frame, batch);
     if (self->display_mask && self->process_mode == MODE_CPU)
         gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf),
@@ -824,8 +1186,18 @@ static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, Gst
 
 #ifdef HAVE_NVLL_OSD_HIP
     if (self->process_mode == MODE_GPU && osd_gpu_available()) {
-        if (draw_from_batch_gpu(self, frame, batch) == 0)
+        if (draw_from_batch_gpu(self, frame, batch) == 0) {
+            /* HIP cost: lines, arrows, circles and the clock have no HIP
+             * kernel here. They draw on the host frame after the HIP draw,
+             * so on NVMM/device frames a frame that uses them pays a host
+             * map/copy; DS draws them on the GPU with cuOSD
+             * (cuosd_draw_line/arrow/circle/clock). Nothing is paid when
+             * they are absent. The host blur in blur_objects has the same
+             * cost against cuosd_draw_boxblur. */
+            draw_shapes_from_batch(self, frame, batch);
+            draw_clock(self, frame);
             return GST_FLOW_OK;
+        }
         if (!self->gpu_fallback_warned) {
             GST_WARNING_OBJECT(self, "HIP OSD draw failed; falling back to CPU");
             self->gpu_fallback_warned = TRUE;
@@ -847,7 +1219,9 @@ static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, Gst
 #endif
 
     draw_from_batch(self, frame, batch);
+    draw_shapes_from_batch(self, frame, batch);
     draw_texts_from_batch(self, frame, batch);
+    draw_clock(self, frame);
     sync_overlay_for_device(self, buf);
     return GST_FLOW_OK;
 }
@@ -1029,6 +1403,7 @@ static void gst_nvds_osd_set_property(GObject *obj, guint prop_id, const GValue 
         case PROP_BLUR_GIE_CLASS_IDS:
             g_free(self->blur_gie_class_ids);
             self->blur_gie_class_ids = g_value_dup_string(value);
+            parse_blur_pairs(self);
             break;
         case PROP_BLUR_BBOX:
             self->blur_bbox = g_value_get_uint(value);
@@ -1091,6 +1466,7 @@ static void gst_nvds_osd_finalize(GObject *obj)
     GstNvDsOsd *self = GST_NVDSOSD(obj);
     g_free(self->font);
     g_free(self->blur_gie_class_ids);
+    g_array_free(self->blur_pairs, TRUE);
     G_OBJECT_CLASS(gst_nvds_osd_parent_class)->finalize(obj);
 }
 
@@ -1200,6 +1576,7 @@ static void gst_nvds_osd_init(GstNvDsOsd *self)
     self->process_mode = DEFAULT_PROCESS_MODE;
     self->gpu_id = DEFAULT_GPU_ID;
     self->blur_gie_class_ids = NULL;
+    self->blur_pairs = g_array_new(FALSE, FALSE, sizeof(gint));
     self->blur_bbox = 0;
     self->gpu_fallback_warned = FALSE;
     gst_base_transform_set_in_place(GST_BASE_TRANSFORM(self), FALSE);
