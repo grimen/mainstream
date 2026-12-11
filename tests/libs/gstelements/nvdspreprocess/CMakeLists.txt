@@ -11,7 +11,13 @@ foreach(mode 1 2 3 4)
     set_target_properties(preprocess_fail_custom_${mode} PROPERTIES PREFIX "")
     add_dependencies(test_nvdspreprocess preprocess_fail_custom_${mode})
 endforeach()
-target_link_libraries(test_nvdspreprocess PRIVATE gstelements_nvdspreprocess)
+target_link_libraries(test_nvdspreprocess PRIVATE gstelements_nvdspreprocess ${CMAKE_DL_LIBS})
+# Failure injection at the library boundary: the test defines __wrap_* that
+# pass through unless a test arms them.
+target_link_options(test_nvdspreprocess PRIVATE
+                    "LINKER:--wrap=NvBufSurfaceCreate" "LINKER:--wrap=NvBufSurfaceMap"
+                    "LINKER:--wrap=nvds_roi_gather" "LINKER:--wrap=malloc"
+                    "LINKER:--wrap=calloc")
 target_compile_options(test_nvdspreprocess PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(test_nvdspreprocess PRIVATE
                            "PREPROCESS_FIXTURE_DIR=\"${PREPROCESS_FIXTURE_DIR}\""
@@ -30,6 +36,9 @@ set_tests_properties(nvdspreprocess PROPERTIES TIMEOUT 60)
 
 add_test(NAME nvdspreprocess_plugin COMMAND test_nvdspreprocess plugin)
 set_tests_properties(nvdspreprocess_plugin PROPERTIES TIMEOUT 60)
+
+add_test(NAME nvdspreprocess_plugin_register COMMAND test_nvdspreprocess plugin-register)
+set_tests_properties(nvdspreprocess_plugin_register PROPERTIES TIMEOUT 60)
 
 add_test(NAME nvdspreprocess_gpu COMMAND test_nvdspreprocess gpu)
 set_tests_properties(nvdspreprocess_gpu PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP")

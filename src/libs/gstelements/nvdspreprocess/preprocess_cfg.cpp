@@ -55,8 +55,6 @@ static const char *k_keys[] = {
 
 static int key_known(const char *k)
 {
-    if (!k)
-        return 0;
     for (size_t i = 0; i < G_N_ELEMENTS(k_keys); i++) {
         const char *pat = k_keys[i];
         size_t n = strlen(pat);
@@ -81,33 +79,25 @@ static std::string trim(const std::string &s)
     return s.substr(a, b - a);
 }
 
+/* The working copy is a std::string so it is released even when push_back
+ * throws. */
 static std::vector<int> split_ints(const char *val)
 {
     std::vector<int> out;
-    if (!val)
-        return out;
-    char *dup = g_strdup(val);
+    std::string dup(val);
     char *save = NULL;
-    for (char *tok = strtok_r(dup, ";, \t", &save); tok; tok = strtok_r(NULL, ";, \t", &save)) {
-        if (tok[0])
-            out.push_back(atoi(tok));
-    }
-    g_free(dup);
+    for (char *tok = strtok_r(&dup[0], ";, \t", &save); tok; tok = strtok_r(NULL, ";, \t", &save))
+        out.push_back(atoi(tok));
     return out;
 }
 
 static std::vector<float> split_floats(const char *val)
 {
     std::vector<float> out;
-    if (!val)
-        return out;
-    char *dup = g_strdup(val);
+    std::string dup(val);
     char *save = NULL;
-    for (char *tok = strtok_r(dup, ";, \t", &save); tok; tok = strtok_r(NULL, ";, \t", &save)) {
-        if (tok[0])
-            out.push_back((float)g_ascii_strtod(tok, NULL));
-    }
-    g_free(dup);
+    for (char *tok = strtok_r(&dup[0], ";, \t", &save); tok; tok = strtok_r(NULL, ";, \t", &save))
+        out.push_back((float)g_ascii_strtod(tok, NULL));
     return out;
 }
 
@@ -116,10 +106,9 @@ void nvdspreprocess_cfg_init(NvDsPreprocessCfg *cfg)
     *cfg = NvDsPreprocessCfg();
 }
 
+/* Only called for a [group-N] section. */
 static NvDsPreprocessGroup *ensure_group(NvDsPreprocessCfg *cfg, const char *section)
 {
-    if (!section || !g_str_has_prefix(section, "group-"))
-        return NULL;
     for (auto &g : cfg->groups) {
         if (g.name == section)
             return &g;
@@ -131,8 +120,8 @@ static NvDsPreprocessGroup *ensure_group(NvDsPreprocessCfg *cfg, const char *sec
 
 static void apply_key(NvDsPreprocessCfg *cfg, const char *section, const char *key, const char *val)
 {
-    if (section && (strcmp(section, "user-configs") == 0 || strcmp(section, "user-config") == 0)) {
-        if (key && key[0] && val)
+    if (strcmp(section, "user-configs") == 0 || strcmp(section, "user-config") == 0) {
+        if (key[0])
             cfg->user_configs.emplace_back(key, val);
         /* Custom-lib keys stay in user_configs. Known plugin keys in this
          * section, such as pixel-normalization-factor, still apply. */
@@ -143,12 +132,8 @@ static void apply_key(NvDsPreprocessCfg *cfg, const char *section, const char *k
         g_warning("nvdspreprocess: unknown config key '%s' (warn+continue)", key);
         return;
     }
-    if (!val)
-        return;
-    int in_group = section && g_str_has_prefix(section, "group-");
-    NvDsPreprocessGroup *grp = in_group ? ensure_group(cfg, section) : NULL;
-
-    if (!in_group) {
+    /* Both loaders pass a non-NULL key and value ("" when empty). */
+    if (!g_str_has_prefix(section, "group-")) {
         if (strcmp(key, "enable") == 0)
             cfg->enable = atoi(val) != 0;
         else if (strcmp(key, "unique-id") == 0)
@@ -196,8 +181,7 @@ static void apply_key(NvDsPreprocessCfg *cfg, const char *section, const char *k
         }
         return;
     }
-    if (!grp)
-        return;
+    NvDsPreprocessGroup *grp = ensure_group(cfg, section);
     if (strcmp(key, "custom-input-transformation-function") == 0)
         cfg->custom_transform_function = val;
     else if (strcmp(key, "src-ids") == 0)

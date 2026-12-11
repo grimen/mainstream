@@ -236,9 +236,8 @@ static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h, guint frame_n
     NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(buf);
     if (batch)
         return batch;
+    /* nvds_create_batch_meta allocates with g_new0 and cannot return NULL. */
     batch = nvds_create_batch_meta(1);
-    if (!batch)
-        return NULL;
     NvDsFrameMeta *fm = nvds_acquire_frame_meta_from_pool(batch);
     fm->source_frame_width = w;
     fm->source_frame_height = h;
@@ -272,8 +271,6 @@ static GstFlowReturn gst_nvdspreprocess_transform_ip(GstBaseTransform *trans, Gs
     }
     NvDsBatchMeta *batch = ensure_batch(buf, w, h, self->frame_num);
     self->frame_num++;
-    if (!batch)
-        return GST_FLOW_OK;
     GstVideoFrame vf;
     if (!self->have_vinfo)
         return GST_FLOW_OK;

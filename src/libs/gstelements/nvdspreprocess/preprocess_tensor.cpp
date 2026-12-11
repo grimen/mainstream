@@ -125,6 +125,7 @@ template <typename T> static void convert_ints(const float *src, T *dst, size_t 
         dst[i] = to_integer<T>(src[i]);
 }
 
+/* dtype is one of the non-FP32 types data_type_size() accepts. */
 static void convert_tensor(const float *src, void *dst, size_t count, int dtype)
 {
     switch (dtype) {
@@ -152,45 +153,62 @@ static void convert_tensor(const float *src, void *dst, size_t count, int dtype)
                 half[i] = (_Float16)src[i];
             break;
         }
-        default:
-            break;
     }
 }
 
+/* The largest float not above v (0 <= v <= INT_MAX). Float holds every
+ * integer only up to 2^24; rounding a clamped bound up could move it past
+ * the frame edge. */
+static float float_at_most(int64_t v)
+{
+    float f = (float)v;
+    if ((int64_t)f > v)
+        f = std::nextafter(f, 0.f);
+    return f;
+}
+
+/* Clamp one axis of a ROI to [0, extent) in double, which holds every float
+ * input and every int extent exactly (float arithmetic does not above 2^24).
+ * Returns integer pos and len with 0 <= pos, len >= 1 and
+ * pos + len <= extent. A NaN pos reads as 0. */
+static void clamp_span(double pos, double len, int extent, float *out_pos, float *out_len)
+{
+    const double e = (double)extent;
+    if (!(pos >= 0.0))
+        pos = 0.0;
+    if (pos >= e)
+        pos = e - 1.0;
+    if (pos + len > e)
+        len = e - pos;
+    if (!(len >= 1.0))
+        len = 1.0;
+    /* Either pos + len <= e (up to a double rounding far below 1, which the
+     * integer floor absorbs), or len was set to e - pos, or len was raised
+     * to 1 with pos < e: in each case trunc(pos) + trunc(len) <= e. */
+    const int64_t ipos = (int64_t)pos;
+    const int64_t ilen = (int64_t)len;
+    /* Rounding both down keeps the sum <= e; len stays >= 1. */
+    *out_pos = float_at_most(ipos);
+    *out_len = float_at_most(ilen);
+}
+
+/* fw and fh are input frame extents, already checked to be at least 1. On
+ * return left, top, width and height are integers with left + width <= fw and
+ * top + height <= fh exactly, so the sampler reads only frame pixels. A
+ * zero-area (or NaN) box is the whole frame. */
 static void clamp_roi(NvDsPreprocessRoi *r, int fw, int fh)
 {
-    if (fw < 1)
-        fw = 1;
-    if (fh < 1)
-        fh = 1;
-    if (r->width <= 0.f || r->height <= 0.f) {
-        r->left = 0;
-        r->top = 0;
-        r->width = (float)fw;
-        r->height = (float)fh;
+    double left = r->left, top = r->top, width = r->width, height = r->height;
+    if (!(width > 0.0) || !(height > 0.0)) {
+        left = 0.0;
+        top = 0.0;
+        width = (double)fw;
+        height = (double)fh;
     }
-    if (r->left < 0)
-        r->left = 0;
-    if (r->top < 0)
-        r->top = 0;
-    if (r->left >= (float)fw)
-        r->left = (float)(fw - 1);
-    if (r->top >= (float)fh)
-        r->top = (float)(fh - 1);
-    if (r->left + r->width > (float)fw)
-        r->width = (float)fw - r->left;
-    if (r->top + r->height > (float)fh)
-        r->height = (float)fh - r->top;
-    if (r->width < 1.f)
-        r->width = 1.f;
-    if (r->height < 1.f)
-        r->height = 1.f;
     /* The sampler uses integer pixels. Publish that same rectangle so tensor
      * scale/pad metadata describes the pixels actually read. */
-    r->left = (float)(int)r->left;
-    r->top = (float)(int)r->top;
-    r->width = (float)(int)r->width;
-    r->height = (float)(int)r->height;
+    clamp_span(left, width, fw, &r->left, &r->width);
+    clamp_span(top, height, fh, &r->top, &r->height);
 }
 
 struct SelectedRoi {
@@ -267,10 +285,9 @@ static bool group_matches(const NvDsPreprocessGroup &g, int src_id)
     return false;
 }
 
-static std::vector<NvDsPreprocessRoi> group_rois(const NvDsPreprocessGroup &g, int src_id, int fw,
-                                                 int fh, bool roi_mode)
+static void group_rois(const NvDsPreprocessGroup &g, int src_id, int fw, int fh, bool roi_mode,
+                       std::vector<NvDsPreprocessRoi> &rois)
 {
-    std::vector<NvDsPreprocessRoi> rois;
     if (roi_mode) {
         bool exact = false;
         for (const auto &pair : g.rois) {
@@ -307,7 +324,6 @@ static std::vector<NvDsPreprocessRoi> group_rois(const NvDsPreprocessGroup &g, i
         clamp_roi(&full, fw, fh);
         rois.push_back(full);
     }
-    return rois;
 }
 
 static std::vector<SelectedRoi> collect_rois(const NvDsPreprocessCfg *cfg, NvDsFrameMeta *frame,
@@ -322,9 +338,9 @@ static std::vector<SelectedRoi> collect_rois(const NvDsPreprocessCfg *cfg, NvDsF
     for (const auto &g : groups) {
         if (!group_matches(g, src_id))
             continue;
-        auto rois =
-            group_rois(g, src_id, fw, fh,
-                       cfg->process_on_frame ? g.process_on_roi : !g.process_on_all_objects);
+        std::vector<NvDsPreprocessRoi> rois;
+        group_rois(g, src_id, fw, fh,
+                   cfg->process_on_frame ? g.process_on_roi : !g.process_on_all_objects, rois);
         if (cfg->process_on_frame) {
             for (const auto &r : rois)
                 out.push_back({r, frame, nullptr, batch_id});
@@ -368,6 +384,8 @@ static std::vector<SelectedRoi> collect_rois(const NvDsPreprocessCfg *cfg, NvDsF
     return out;
 }
 
+/* n_units is at least 1 and every configured dimension is positive
+ * (nvdspreprocess_attach_tensor checks both), so each result is positive. */
 static void shape_from_cfg(const NvDsPreprocessCfg *cfg, int n_units, int *N, int *C, int *H,
                            int *W)
 {
@@ -402,25 +420,8 @@ static void shape_from_cfg(const NvDsPreprocessCfg *cfg, int n_units, int *N, in
             *C = cfg->network_input_shape[2];
         }
     }
-    if (*N < 1)
-        *N = 1;
-    if (*C < 1)
-        *C = 3;
-    if (*H < 1)
-        *H = 1;
-    if (*W < 1)
-        *W = 1;
     if (n_units > 0 && n_units < *N)
         *N = n_units;
-}
-
-static int clampi(int v, int lo, int hi)
-{
-    if (v < lo)
-        return lo;
-    if (v > hi)
-        return hi;
-    return v;
 }
 
 static uint8_t clampu8(int v)
@@ -433,11 +434,8 @@ static uint8_t clampu8(int v)
 }
 
 static void host_sample_nv12(const uint8_t *ypl, const uint8_t *uvpl, int ypitch, int uvpitch,
-                             int src_w, int src_h, int sx, int sy, uint8_t *r, uint8_t *g,
-                             uint8_t *b)
+                             int sx, int sy, uint8_t *r, uint8_t *g, uint8_t *b)
 {
-    sx = clampi(sx, 0, src_w > 0 ? src_w - 1 : 0);
-    sy = clampi(sy, 0, src_h > 0 ? src_h - 1 : 0);
     int Y = ypl[(size_t)sy * (size_t)ypitch + (size_t)sx];
     int uvx = sx & ~1;
     int U = uvpl[(size_t)(sy / 2) * (size_t)uvpitch + (size_t)uvx];
@@ -450,12 +448,17 @@ static void host_sample_nv12(const uint8_t *ypl, const uint8_t *uvpl, int ypitch
     *b = clampu8((298 * c + 516 * d + 128) >> 8);
 }
 
+/* roi is clamp_roi()'d to vf: integer bounds with roi_x + roi_w <= width and
+ * roi_y + roi_h <= height, each exact as a float. Every sample lies inside
+ * roi, so no per-pixel clamp is needed:
+ * - stretch: sx = roi_x + x * roi_w / W with 0 <= x < W, integer division,
+ *   so sx <= roi_x + roi_w - 1.
+ * - letterbox: a sample is taken only for 0 <= fx < (float)roi_w, and
+ *   (float)roi_w == roi_w, so (int)fx <= roi_w - 1. Same for y. */
 static void host_fill_roi(const GstVideoFrame *vf, const NvDsPreprocessRoi *roi, float *dst, int C,
                           int H, int W, int nchw, int bgr, int gray, int maintain, int symmetric,
                           float scale, const float *off)
 {
-    int src_w = (int)GST_VIDEO_FRAME_WIDTH(vf);
-    int src_h = (int)GST_VIDEO_FRAME_HEIGHT(vf);
     GstVideoFormat fmt = GST_VIDEO_FRAME_FORMAT(vf);
     const uint8_t *p0 = (const uint8_t *)GST_VIDEO_FRAME_PLANE_DATA(vf, 0);
     int pitch0 = (int)GST_VIDEO_FRAME_PLANE_STRIDE(vf, 0);
@@ -505,10 +508,8 @@ static void host_fill_roi(const GstVideoFrame *vf, const NvDsPreprocessRoi *roi,
             uint8_t r = 0, g = 0, b = 0;
             if (!pad) {
                 if (is_nv12 && p0 && p1)
-                    host_sample_nv12(p0, p1, pitch0, pitch1, src_w, src_h, sx, sy, &r, &g, &b);
+                    host_sample_nv12(p0, p1, pitch0, pitch1, sx, sy, &r, &g, &b);
                 else if (p0) {
-                    sx = clampi(sx, 0, src_w > 0 ? src_w - 1 : 0);
-                    sy = clampi(sy, 0, src_h > 0 ? src_h - 1 : 0);
                     const uint8_t *px = p0 + (size_t)sy * pitch0 + (size_t)sx * 4;
                     r = px[0];
                     g = px[1];
@@ -582,9 +583,8 @@ static int try_roi_gather_rgba(const GstVideoFrame *vf, const std::vector<NvDsPr
                                                 (guint)H))
         return -1;
     /* roi_gather uses signed-int products for its grid and pitch indices.
-     * Keep that optional fast path within its indexing range. */
-    if ((uint64_t)W * (uint64_t)H * 4 > INT_MAX)
-        return -1;
+     * Keep that optional fast path within its indexing range. The destination
+     * extent check above already bounds W * H * 4. */
     for (const auto &roi : rois) {
         if ((uint64_t)W * (uint64_t)roi.width > INT_MAX ||
             (uint64_t)H * (uint64_t)roi.height > INT_MAX)

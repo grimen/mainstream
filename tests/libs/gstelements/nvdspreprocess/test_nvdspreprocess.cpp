@@ -15,6 +15,8 @@
  * GPU path: SKIP without HIP. Else PLAYING→EOS and the probe buffer carries
  * a prepared CxHxW float tensor in NvDsPreProcessTensorMeta.
  */
+#include <gst/base/gstbasetransform.h>
+#include <dlfcn.h>
 #include <gst/gst.h>
 #include <limits.h>
 #include <stdio.h>
@@ -28,6 +30,9 @@
 #include "gstnvdspreprocess.h"
 #include "nvdsmeta.h"
 #include "nvdspreprocess_meta.h"
+#include "custom_preprocess.h"
+#include "nvbufsurface.h"
+#include "nvds_roi_gather.h"
 #include "preprocess_cfg.h"
 #include "preprocess_tensor.h"
 #include "preprocess_hip.h"
@@ -2231,6 +2236,615 @@ static void test_tensor_failure_fails_stream(void)
     unlink(path.c_str());
 }
 
+static int g_invalid_property_warnings;
+
+static void count_invalid_property(const gchar *domain, GLogLevelFlags level, const gchar *message,
+                                   gpointer user)
+{
+    (void)domain;
+    (void)level;
+    (void)user;
+    if (message && strstr(message, "invalid property id"))
+        g_invalid_property_warnings++;
+}
+
+/* GObject contract: an id the class never installed is reported through
+ * G_OBJECT_WARN_INVALID_PROPERTY_ID and changes no installed property. */
+static void test_invalid_property_id_warns(void)
+{
+    GstElement *e = make_pre();
+    if (!e)
+        return;
+    GObjectClass *klass = G_OBJECT_GET_CLASS(e);
+    GParamSpec *bogus =
+        g_param_spec_int("not-a-preprocess-property", NULL, NULL, 0, 10, 0, G_PARAM_READWRITE);
+    g_param_spec_ref_sink(bogus);
+    GValue value = G_VALUE_INIT;
+    g_value_init(&value, G_TYPE_INT);
+    g_value_set_int(&value, 3);
+    g_invalid_property_warnings = 0;
+    GLogFunc previous = g_log_set_default_handler(count_invalid_property, NULL);
+    klass->set_property(G_OBJECT(e), 4242, &value, bogus);
+    klass->get_property(G_OBJECT(e), 4242, &value, bogus);
+    g_log_set_default_handler(previous, NULL);
+    CHECK(g_invalid_property_warnings == 2, "unknown property id warns on set and get");
+    guint uid = 0;
+    g_object_get(e, "unique-id", &uid, NULL);
+    CHECK(uid == 15, "unknown property id leaves unique-id at its default");
+    g_value_unset(&value);
+    g_param_spec_unref(bogus);
+    gst_object_unref(e);
+}
+
+/* A buffer smaller than its negotiated caps cannot be mapped as a video frame.
+ * Without an NvBufSurface there is nothing to read, so the element fails the
+ * stream rather than publishing a tensor from out-of-bounds memory. */
+static void test_unmappable_buffer_fails_stream(void)
+{
+    GstElement *pipe =
+        gst_parse_launch("appsrc name=src format=time "
+                         "caps=video/x-raw,format=RGBA,width=4,height=4,framerate=1/1 ! "
+                         "nvdspreprocess ! fakesink sync=false",
+                         NULL);
+    CHECK(pipe != NULL, "parse short-buffer pipeline");
+    if (!pipe)
+        return;
+    GstElement *src = gst_bin_get_by_name(GST_BIN(pipe), "src");
+    GstBus *bus = gst_element_get_bus(pipe);
+    gst_element_set_state(pipe, GST_STATE_PLAYING);
+    GstBuffer *tiny = gst_buffer_new_allocate(NULL, 1, NULL);
+    GST_BUFFER_PTS(tiny) = 0;
+    GstFlowReturn pushed = GST_FLOW_OK;
+    g_signal_emit_by_name(src, "push-buffer", tiny, &pushed);
+    gst_buffer_unref(tiny);
+    g_signal_emit_by_name(src, "end-of-stream", &pushed);
+    GstMessage *msg = gst_bus_timed_pop_filtered(
+        bus, 10 * GST_SECOND, (GstMessageType)(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
+    CHECK(error_text(msg) == "nvdspreprocess tensor preparation failed",
+          "a buffer that cannot be mapped stops the stream");
+    if (msg)
+        gst_message_unref(msg);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    gst_object_unref(src);
+    gst_object_unref(pipe);
+}
+
+/* Before caps are negotiated the element has no frame geometry. A buffer that
+ * reaches transform_ip then still carries batch metadata (one frame) but no
+ * tensor, and the buffer is not an error. */
+static void test_buffer_before_caps_gets_batch_meta_only(void)
+{
+    GstElement *e = make_pre();
+    if (!e)
+        return;
+    GstBaseTransformClass *bt = GST_BASE_TRANSFORM_GET_CLASS(e);
+    GstBuffer *buf = gst_buffer_new_allocate(NULL, 64, NULL);
+    CHECK(bt->transform_ip(GST_BASE_TRANSFORM(e), buf) == GST_FLOW_OK,
+          "buffer without caps is passed on");
+    NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(buf);
+    CHECK(batch && g_list_length(batch->frame_meta_list) == 1,
+          "a buffer without batch metadata gains a one-frame batch");
+    CHECK(batch && batch->batch_user_meta_list == NULL, "no tensor without frame geometry");
+    gst_buffer_unref(buf);
+    gst_object_unref(e);
+}
+
+/* ---- Open custom-lib helper ABI (custom_preprocess.h). ---- */
+
+static void test_custom_prepare_rejects_invalid_arguments(void)
+{
+    float host[12] = {};
+    CustomPrepRoi roi = {};
+    roi.width = roi.height = 2.f;
+    CHECK(nvdspreprocess_custom_prepare(NULL, "", host, 1, 3, 2, 2, &roi, 1) != 0,
+          "no library path rejected");
+    CHECK(nvdspreprocess_custom_prepare("", "", host, 1, 3, 2, 2, &roi, 1) != 0,
+          "empty library path rejected");
+    CHECK(nvdspreprocess_custom_prepare(CUSTOM2D_LIB, "", NULL, 1, 3, 2, 2, &roi, 1) != 0,
+          "no tensor rejected");
+    CHECK(nvdspreprocess_custom_prepare(CUSTOM2D_LIB, "", host, 0, 3, 2, 2, &roi, 1) != 0,
+          "empty batch rejected");
+    CHECK(nvdspreprocess_custom_prepare(CUSTOM2D_LIB, "", host, 1, 3, 2, 2, &roi, 0) != 0,
+          "no ROI rejected");
+
+    /* Evidence needs a ROI to describe; without one nothing is written. */
+    std::string evidence = write_temp_config(".jsonl", "");
+    g_setenv("MAINSTREAM_643_EVIDENCE", evidence.c_str(), TRUE);
+    nvdspreprocess_evidence_prepared(1, "1", "input", "1;3;2;2", NULL, 0, 0);
+    g_unsetenv("MAINSTREAM_643_EVIDENCE");
+    gchar *contents = NULL;
+    gsize length = 1;
+    CHECK(g_file_get_contents(evidence.c_str(), &contents, &length, NULL) && length == 0,
+          "evidence without a ROI writes nothing");
+    g_free(contents);
+    unlink(evidence.c_str());
+}
+
+/* ---- ROI and conversion edge cases from the config contract. ---- */
+
+/* roi-params-src-N gives left;top;width;height. A box with no area names no
+ * pixels to crop, so the group falls back to the whole frame, as a group
+ * without process-on-roi does. */
+static void test_zero_area_config_roi_uses_whole_frame(void)
+{
+    std::string path = write_temp_config(".txt", "[property]\n"
+                                                 "network-input-shape=1;3;1;1\n"
+                                                 "[group-0]\n"
+                                                 "src-ids=0\n"
+                                                 "process-on-roi=1\n"
+                                                 "roi-params-src-0=1;1;0;0\n");
+    NvDsPreprocessCfg cfg;
+    CHECK(nvdspreprocess_cfg_parse(&cfg, path.c_str()), "zero-area ROI config parses");
+    RgbaFrame f(4, 2, 30, 30, 30);
+    guint meta_id = 0;
+    CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+          "zero-area ROI tensor prepared");
+    GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
+    CHECK(pm && pm->roi_vector.size() == 1 && pm->roi_vector[0].roi.left == 0 &&
+              pm->roi_vector[0].roi.top == 0 && pm->roi_vector[0].roi.width == 4 &&
+              pm->roi_vector[0].roi.height == 2,
+          "zero-area ROI is the whole frame");
+    unlink(path.c_str());
+}
+
+/* pixel-normalization-factor is a float; "nan" parses. A NaN normalized value
+ * has no integer representation, so every integer tensor-data-type stores 0
+ * for it instead of an undefined conversion result. */
+static void test_nan_normalization_stores_zero_in_integer_tensors(void)
+{
+    for (int dtype : {1, 2, 3, 4, 5, 6}) {
+        std::string text = "[property]\nnetwork-input-shape=1;3;1;1\n"
+                           "pixel-normalization-factor=nan\ntensor-data-type=" +
+                           std::to_string(dtype) + "\n";
+        std::string path = write_temp_config(".txt", text.c_str());
+        NvDsPreprocessCfg cfg;
+        CHECK(nvdspreprocess_cfg_parse(&cfg, path.c_str()), "NaN factor config parses");
+        RgbaFrame f(1, 1, 10, 20, 30);
+        guint meta_id = 0;
+        CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+              "NaN-normalized integer tensor prepared");
+        GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
+        bool zero = pm != NULL;
+        if (pm) {
+            const unsigned char *bytes = (const unsigned char *)pm->tensor_meta->raw_tensor_buffer;
+            for (size_t i = 0; i < pm->tensor_meta->buffer_size; i++)
+                zero &= bytes[i] == 0;
+        }
+        CHECK(zero, "NaN converts to integer zero");
+        unlink(path.c_str());
+    }
+}
+
+/* A frame described only by an NvBufSurface (no mapped GstVideoFrame). */
+struct SurfaceBuffer {
+    NvBufSurfaceParams params = {};
+    NvBufSurface surface = {};
+    GstBuffer *buf = nullptr;
+    NvDsBatchMeta *batch = nullptr;
+
+    SurfaceBuffer(NvBufSurfaceMemType mem, void *data, uint32_t pitch)
+    {
+        params.width = 2;
+        params.height = 2;
+        params.pitch = pitch;
+        params.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+        params.layout = NVBUF_LAYOUT_PITCH;
+        params.dataPtr = data;
+        params.dataSize = 64;
+        params.planeParams.num_planes = 1;
+        params.planeParams.width[0] = 2;
+        params.planeParams.height[0] = 2;
+        params.planeParams.pitch[0] = pitch;
+        params.planeParams.bytesPerPix[0] = 4;
+        surface.batchSize = 1;
+        surface.numFilled = 1;
+        surface.memType = mem;
+        surface.surfaceList = &params;
+        buf = gst_buffer_new();
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf),
+                                  g_quark_from_static_string("nvbufsurface"), &surface, NULL);
+        batch = nvds_create_batch_meta(1);
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+        nvds_add_frame_meta_to_batch(batch, frame);
+    }
+    ~SurfaceBuffer()
+    {
+        nvds_destroy_batch_meta(batch);
+        gst_buffer_unref(buf);
+    }
+};
+
+/* NvBufSurface memType says where dataPtr lives (nvbufsurface.h). A surface
+ * the CPU cannot map, a device pitch that does not fit a GstVideoFrame
+ * stride, and device memory without a HIP device are all rejected: the host
+ * sampler never reads dataPtr as host memory. */
+static void test_surfaces_the_host_cannot_read_are_rejected(void)
+{
+    guint8 pixels[64];
+    memset(pixels, 0x5a, sizeof pixels);
+    NvDsPreprocessCfg cfg;
+    cfg.network_input_shape = {1, 3, 2, 2};
+    guint meta_id = 0;
+    {
+        SurfaceBuffer s(NVBUF_MEM_SYSTEM, pixels, 8);
+        CHECK(!nvdspreprocess_attach_tensor(s.buf, s.batch, NULL, &cfg, 0, &meta_id) &&
+                  s.batch->batch_user_meta_list == NULL,
+              "system surface the allocator cannot map is rejected");
+    }
+    {
+        SurfaceBuffer s(NVBUF_MEM_CUDA_DEVICE, pixels, 0x80000000u);
+        CHECK(!nvdspreprocess_attach_tensor(s.buf, s.batch, NULL, &cfg, 0, &meta_id) &&
+                  s.batch->batch_user_meta_list == NULL,
+              "device pitch past INT_MAX is rejected");
+    }
+    {
+        SurfaceBuffer s(NVBUF_MEM_CUDA_DEVICE, NULL, 8);
+        CHECK(!nvdspreprocess_attach_tensor(s.buf, s.batch, NULL, &cfg, 0, &meta_id) &&
+                  s.batch->batch_user_meta_list == NULL,
+              "device surface without a data pointer is rejected");
+    }
+    if (!nvdspreprocess_hip_available()) {
+        SurfaceBuffer s(NVBUF_MEM_CUDA_DEVICE, pixels, 8);
+        CHECK(!nvdspreprocess_attach_tensor(s.buf, s.batch, NULL, &cfg, 0, &meta_id) &&
+                  s.batch->batch_user_meta_list == NULL,
+              "device memory without a HIP device is rejected");
+    }
+    CHECK(meta_id == 0, "rejected surfaces consume no tensor meta ID");
+}
+
+/* Every RGBA pixel distinct, so a 1:1 tensor shows any misplaced sample. */
+static void fill_distinct_rgba(GstVideoFrame *vf)
+{
+    for (int y = 0; y < GST_VIDEO_FRAME_HEIGHT(vf); y++) {
+        guint8 *row = (guint8 *)GST_VIDEO_FRAME_PLANE_DATA(vf, 0) +
+                      (size_t)y * GST_VIDEO_FRAME_PLANE_STRIDE(vf, 0);
+        for (int x = 0; x < GST_VIDEO_FRAME_WIDTH(vf); x++) {
+            row[x * 4 + 0] = (guint8)(10 + 40 * y + 10 * x);
+            row[x * 4 + 1] = (guint8)(100 + 40 * y + 10 * x);
+            row[x * 4 + 2] = (guint8)(200 + 20 * y + 5 * x);
+            row[x * 4 + 3] = 255;
+        }
+    }
+}
+
+/* NCHW tensor of a 2x2 frame at 2x2 equals the frame, channel by channel. */
+static bool tensor_matches_frame_2x2(NvDsBatchMeta *batch)
+{
+    GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(batch);
+    if (!pm || pm->tensor_meta->tensor_shape != std::vector<int>({1, 3, 2, 2}))
+        return false;
+    bool ok = true;
+    for (int y = 0; y < 2; y++) {
+        for (int x = 0; x < 2; x++) {
+            ok &= tensor_float_at(pm->tensor_meta, (size_t)(0 * 4 + y * 2 + x)) ==
+                  (float)(10 + 40 * y + 10 * x);
+            ok &= tensor_float_at(pm->tensor_meta, (size_t)(1 * 4 + y * 2 + x)) ==
+                  (float)(100 + 40 * y + 10 * x);
+            ok &= tensor_float_at(pm->tensor_meta, (size_t)(2 * 4 + y * 2 + x)) ==
+                  (float)(200 + 20 * y + 5 * x);
+        }
+    }
+    return ok;
+}
+
+/* Link-boundary failure injection (-Wl,--wrap in CMakeLists.txt). Each
+ * countdown fails the Nth call after it is set; 0 disarms. */
+static int g_fail_surface_create_at;
+static int g_fail_roi_gather_at;
+/* Map failure is selected by its flags and index: the element maps its
+ * source copy write-only at index 0 and the gathered batch read-only at
+ * index -1; nvds_roi_gather's own maps use other flags. */
+static int g_fail_map_armed;
+static NvBufSurfaceMemMapFlags g_fail_map_type;
+static int g_fail_map_index;
+static size_t g_fail_alloc_size;
+
+static bool fail_now(int *countdown)
+{
+    if (*countdown <= 0)
+        return false;
+    return --*countdown == 0;
+}
+
+extern "C" {
+int __real_NvBufSurfaceCreate(NvBufSurface **surf, uint32_t batch, NvBufSurfaceCreateParams *p);
+int __real_NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type);
+int __real_nvds_roi_gather(NvBufSurface *src, uint32_t src_index, const NvDsRoiBox *rois,
+                           uint32_t num_rois, NvBufSurface *dst, int bilinear);
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+
+int __wrap_NvBufSurfaceCreate(NvBufSurface **surf, uint32_t batch, NvBufSurfaceCreateParams *p)
+{
+    if (fail_now(&g_fail_surface_create_at))
+        return -1;
+    return __real_NvBufSurfaceCreate(surf, batch, p);
+}
+
+int __wrap_NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type)
+{
+    if (g_fail_map_armed && type == g_fail_map_type && index == g_fail_map_index) {
+        g_fail_map_armed = 0;
+        return -1;
+    }
+    return __real_NvBufSurfaceMap(surf, index, plane, type);
+}
+
+int __wrap_nvds_roi_gather(NvBufSurface *src, uint32_t src_index, const NvDsRoiBox *rois,
+                           uint32_t num_rois, NvBufSurface *dst, int bilinear)
+{
+    if (fail_now(&g_fail_roi_gather_at))
+        return -1;
+    return __real_nvds_roi_gather(src, src_index, rois, num_rois, dst, bilinear);
+}
+
+/* Fails the first allocation of exactly g_fail_alloc_size bytes. calloc is
+ * covered too because the compiler may fold malloc+memset into calloc. */
+void *__wrap_malloc(size_t size)
+{
+    if (g_fail_alloc_size && size == g_fail_alloc_size) {
+        g_fail_alloc_size = 0;
+        return NULL;
+    }
+    return __real_malloc(size);
+}
+
+void *__wrap_calloc(size_t count, size_t size)
+{
+    if (g_fail_alloc_size && count && size && count * size == g_fail_alloc_size) {
+        g_fail_alloc_size = 0;
+        return NULL;
+    }
+    return __real_calloc(count, size);
+}
+}
+
+/* The RGBA crop/scale fast path (nvds_roi_gather on system surfaces) is an
+ * optimization: when any of its steps fails, the host sampler produces the
+ * same tensor. */
+static void test_roi_gather_failure_falls_back_to_host_sampler(void)
+{
+    if (nvdspreprocess_hip_available())
+        return; /* the HIP path does not use the host fast path */
+    struct Step {
+        int create_at;
+        int gather_at;
+        int map_armed;
+        NvBufSurfaceMemMapFlags map_type;
+        int map_index;
+        const char *tag;
+    } steps[] = {
+        {1, 0, 0, NVBUF_MAP_READ, 0, "source surface allocation fails"},
+        {2, 0, 0, NVBUF_MAP_READ, 0, "destination surface allocation fails"},
+        {0, 0, 1, NVBUF_MAP_WRITE, 0, "source surface map fails"},
+        {0, 1, 0, NVBUF_MAP_READ, 0, "ROI gather fails"},
+        {0, 0, 1, NVBUF_MAP_READ, -1, "destination surface map fails"},
+    };
+    for (const Step &step : steps) {
+        NvDsPreprocessCfg cfg;
+        cfg.network_input_shape = {1, 3, 2, 2};
+        RgbaFrame f(2, 2, 0, 0, 0);
+        fill_distinct_rgba(&f.vf);
+        guint meta_id = 0;
+        g_fail_surface_create_at = step.create_at;
+        g_fail_roi_gather_at = step.gather_at;
+        g_fail_map_armed = step.map_armed;
+        g_fail_map_type = step.map_type;
+        g_fail_map_index = step.map_index;
+        gboolean ok = nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id);
+        CHECK(g_fail_surface_create_at == 0 && g_fail_roi_gather_at == 0 && g_fail_map_armed == 0,
+              step.tag);
+        g_fail_surface_create_at = g_fail_roi_gather_at = g_fail_map_armed = 0;
+        CHECK(ok && tensor_matches_frame_2x2(f.batch), step.tag);
+    }
+    /* Reference: the fast path itself gives the same values. */
+    NvDsPreprocessCfg cfg;
+    cfg.network_input_shape = {1, 3, 2, 2};
+    RgbaFrame f(2, 2, 0, 0, 0);
+    fill_distinct_rgba(&f.vf);
+    guint meta_id = 0;
+    CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id) &&
+              tensor_matches_frame_2x2(f.batch),
+          "RGBA fast path matches the frame");
+}
+
+/* Frames and ROIs too large for the fast path's int indexing are still
+ * sampled correctly, by the host sampler. */
+static void test_extents_past_fast_path_range_sample_correctly(void)
+{
+    if (nvdspreprocess_hip_available())
+        return; /* host sampler only */
+    /* A 1-pixel-wide frame whose 64-byte-aligned copy would pass INT_MAX
+     * bytes; only its first row is ever read for a 1x1 tensor. */
+    {
+        NvDsPreprocessCfg cfg;
+        cfg.network_input_shape = {1, 3, 1, 1};
+        guint8 pixel[4] = {11, 22, 33, 255};
+        GstVideoFrame tall = {};
+        /* GstVideoInfo refuses a size this large; describe the frame directly. */
+        gst_video_info_set_format(&tall.info, GST_VIDEO_FORMAT_RGBA, 1, 1);
+        tall.info.height = INT_MAX / 4;
+        tall.info.stride[0] = 4;
+        tall.data[0] = pixel;
+        GstBuffer *buf = gst_buffer_new();
+        NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+        nvds_add_frame_meta_to_batch(batch, nvds_acquire_frame_meta_from_pool(batch));
+        NvDsPreprocessGroup group;
+        group.process_on_roi = TRUE;
+        group.rois.push_back({0, {{0.f, 0.f, 1.f, 1.f}}});
+        cfg.groups.push_back(group);
+        guint meta_id = 0;
+        CHECK(nvdspreprocess_attach_tensor(buf, batch, &tall, &cfg, 0, &meta_id),
+              "very tall frame tensor prepared");
+        GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(batch);
+        CHECK(pm && tensor_float_at(pm->tensor_meta, 0) == 11.f &&
+                  tensor_float_at(pm->tensor_meta, 1) == 22.f &&
+                  tensor_float_at(pm->tensor_meta, 2) == 33.f,
+              "very tall frame samples its first pixel");
+        nvds_destroy_batch_meta(batch);
+        gst_buffer_unref(buf);
+    }
+    /* A 65536-wide tensor of a 32769-wide ROI: W * roi width passes INT_MAX. */
+    {
+        NvDsPreprocessCfg cfg;
+        cfg.network_input_shape = {1, 3, 1, 65536};
+        RgbaFrame f(32769, 1, 0, 0, 0);
+        guint8 *row = (guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&f.vf, 0);
+        row[0] = 7;
+        row[32768 * 4] = 9;
+        guint meta_id = 0;
+        CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+              "wide ROI tensor prepared");
+        GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(f.batch);
+        /* Nearest sampling: tensor x maps to frame x * 32769 / 65536. */
+        CHECK(pm && tensor_float_at(pm->tensor_meta, 0) == 7.f &&
+                  tensor_float_at(pm->tensor_meta, 65535) == 9.f,
+              "wide ROI keeps its first and last columns");
+    }
+}
+
+/* Frame rows past 2^24 are not all representable as float, the type of the
+ * ROI rectangle (NvOSD_RectParams). The published ROI must still lie inside
+ * the frame, and every sample must come from inside the frame.
+ * 16777219 rounds up to 16777220 as a float. The buffer holds one extra row
+ * with a sentinel colour after the frame's last row, so a read past the frame
+ * shows up as a wrong pixel without a sanitizer. */
+static void test_rows_past_float_precision_stay_in_frame(void)
+{
+    if (nvdspreprocess_hip_available())
+        return; /* host sampler only */
+    const int fh = 16777219;
+    const size_t stride = 4;
+    std::vector<guint8> pixels((size_t)(fh + 1) * stride, 10);
+    guint8 *last = &pixels[(size_t)(fh - 1) * stride];
+    last[0] = last[1] = last[2] = 200;
+    guint8 *beyond = &pixels[(size_t)fh * stride];
+    beyond[0] = beyond[1] = beyond[2] = 99;
+    GstVideoFrame frame = {};
+    /* GstVideoInfo refuses a size this large; describe the frame directly. */
+    gst_video_info_set_format(&frame.info, GST_VIDEO_FORMAT_RGBA, 1, 1);
+    frame.info.height = fh;
+    frame.info.stride[0] = (gint)stride;
+    frame.data[0] = pixels.data();
+
+    struct Case {
+        bool full_frame;
+        const char *tag;
+    } cases[] = {
+        {false, "ROI reaching past the last row"},
+        {true, "whole-frame ROI"},
+    };
+    for (const Case &c : cases) {
+        NvDsPreprocessCfg cfg;
+        /* Two tensor rows. Letterboxing keeps the full-frame RGBA copy of the
+         * nvds_roi_gather fast path (about 1 GiB here) out of the test. */
+        cfg.network_input_shape = {1, 3, 2, 1};
+        cfg.maintain_aspect_ratio = TRUE;
+        if (!c.full_frame) {
+            NvDsPreprocessGroup group;
+            group.process_on_roi = TRUE;
+            /* Starts on the last row (16777218, exact) and asks for 5 rows. */
+            group.rois.push_back({0, {{0.f, 16777218.f, 1.f, 5.f}}});
+            cfg.groups.push_back(group);
+        }
+        GstBuffer *buf = gst_buffer_new();
+        NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+        nvds_add_frame_meta_to_batch(batch, nvds_acquire_frame_meta_from_pool(batch));
+        guint meta_id = 0;
+        CHECK(nvdspreprocess_attach_tensor(buf, batch, &frame, &cfg, 0, &meta_id), c.tag);
+        GstNvDsPreProcessBatchMeta *pm = first_preprocess_meta(batch);
+        CHECK(pm && pm->roi_vector.size() == 1, c.tag);
+        if (pm && pm->roi_vector.size() == 1) {
+            const NvDsRoiMeta &roi = pm->roi_vector[0];
+            CHECK((double)roi.roi.top + (double)roi.roi.height <= (double)fh &&
+                      roi.roi.height >= 1.f,
+                  "published ROI lies inside the frame");
+            bool no_sentinel = true;
+            for (size_t i = 0; i < 6; i++)
+                no_sentinel &= tensor_float_at(pm->tensor_meta, i) != 99.f;
+            CHECK(no_sentinel, "no sample is read past the last row");
+            if (!c.full_frame) {
+                CHECK(roi.roi.top == 16777218.f && roi.roi.height == 1.f,
+                      "ROI is clipped to the last row");
+                /* A 1x1 ROI letterboxed into a 1x2 tensor: row 0 is the last
+                 * frame row, row 1 is padding. NCHW index = c * 2 + y. */
+                bool last_row = true;
+                for (size_t c = 0; c < 3; c++) {
+                    last_row &= tensor_float_at(pm->tensor_meta, c * 2) == 200.f;
+                    last_row &= tensor_float_at(pm->tensor_meta, c * 2 + 1) == 0.f;
+                }
+                CHECK(last_row, "tensor samples the last frame row, then pads");
+            }
+        }
+        nvds_destroy_batch_meta(batch);
+        gst_buffer_unref(buf);
+    }
+}
+
+/* A host allocation failure while preparing or converting the tensor fails
+ * the request and publishes nothing. */
+static void test_tensor_allocation_failure_publishes_nothing(void)
+{
+    if (nvdspreprocess_hip_available())
+        return; /* HIP tensors are not host allocations */
+    /* maintain-aspect-ratio keeps the RGBA fast path (and its surface
+     * allocations) out of the way. 3x5 pixels, three channels. */
+    const size_t floats = 3 * 3 * 5;
+    struct Case {
+        int dtype;
+        size_t bytes;
+        const char *tag;
+    } cases[] = {
+        {0, floats * sizeof(float), "float staging allocation fails"},
+        {2, floats * sizeof(int8_t), "INT8 conversion allocation fails"},
+    };
+    for (const Case &c : cases) {
+        NvDsPreprocessCfg cfg;
+        cfg.network_input_shape = {1, 3, 3, 5};
+        cfg.maintain_aspect_ratio = TRUE;
+        cfg.tensor_data_type = c.dtype;
+        RgbaFrame f(5, 3, 1, 2, 3);
+        guint meta_id = 6;
+        g_fail_alloc_size = c.bytes;
+        CHECK(!nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id), c.tag);
+        CHECK(g_fail_alloc_size == 0, "the injected allocation was reached");
+        g_fail_alloc_size = 0;
+        CHECK(f.batch->batch_user_meta_list == NULL && meta_id == 6,
+              "allocation failure publishes no tensor and no meta ID");
+    }
+}
+
+/* nvds_batch_meta_copy_func copies user meta through copy_func; a NULL result
+ * means the copy carries no payload. Releasing such a meta is a no-op. */
+static void test_preprocess_meta_copy_without_payload(void)
+{
+    if (nvdspreprocess_hip_available())
+        return; /* a HIP tensor copy is a device allocation */
+    NvDsPreprocessCfg cfg;
+    cfg.network_input_shape = {1, 3, 3, 5};
+    RgbaFrame f(5, 3, 4, 5, 6);
+    guint meta_id = 0;
+    CHECK(nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
+          "tensor for copy prepared");
+    /* The tensor copy cannot allocate: the copied meta has no payload. */
+    g_fail_alloc_size = 3 * 3 * 5 * sizeof(float);
+    NvDsBatchMeta *copy = (NvDsBatchMeta *)nvds_batch_meta_copy_func(f.batch, NULL);
+    CHECK(g_fail_alloc_size == 0, "the tensor copy allocation was reached");
+    g_fail_alloc_size = 0;
+    CHECK(copy && copy->batch_user_meta_list && first_preprocess_meta(copy) == NULL,
+          "failed tensor copy yields a meta without payload");
+    CHECK(first_preprocess_meta(f.batch) != NULL, "source meta is untouched");
+    /* Copying a meta without payload again yields no payload. */
+    NvDsBatchMeta *again = copy ? (NvDsBatchMeta *)nvds_batch_meta_copy_func(copy, NULL) : NULL;
+    CHECK(again && again->batch_user_meta_list && first_preprocess_meta(again) == NULL,
+          "a payload-less meta copies as payload-less");
+    if (again)
+        nvds_destroy_batch_meta(again);
+    if (copy)
+        nvds_destroy_batch_meta(copy);
+}
+
 /* The plugin file registers the DeepStream element name. Runs in its own
  * process so the static registration in main() does not clash. */
 static int run_plugin_mode(void)
@@ -2243,6 +2857,22 @@ static int run_plugin_mode(void)
         CHECK(strcmp(gst_plugin_get_name(plugin), "nvdspreprocess") == 0, "plugin name");
         gst_object_unref(plugin);
     }
+    /* GST_PLUGIN_DEFINE exports gst_plugin_<name>_get_desc (GStreamer >= 1.14). */
+    void *module = dlopen(PREPROCESS_PLUGIN_PATH, RTLD_NOW | RTLD_LOCAL);
+    CHECK(module != NULL, "open nvdspreprocess plugin module");
+    void *symbol = module ? dlsym(module, "gst_plugin_nvdspreprocess_get_desc") : NULL;
+    if (symbol) {
+        auto get_desc = (const GstPluginDesc *(*)(void))symbol;
+        const GstPluginDesc *desc = get_desc();
+        CHECK(desc && strcmp(desc->name, "nvdspreprocess") == 0 &&
+                  desc->major_version == GST_VERSION_MAJOR && desc->plugin_init != NULL,
+              "plugin descriptor names nvdspreprocess");
+    }
+    else {
+        CHECK(0, "plugin exports its descriptor getter");
+    }
+    if (module)
+        dlclose(module);
     GstElementFactory *factory = gst_element_factory_find("nvdspreprocess");
     CHECK(factory != NULL, "plugin provides the nvdspreprocess element");
     if (factory) {
@@ -2260,11 +2890,42 @@ static int run_plugin_mode(void)
     return 0;
 }
 
+/* GST_PLUGIN_DEFINE also exports gst_plugin_<name>_register(), which
+ * registers the same plugin statically. Its own process, for the same reason
+ * as run_plugin_mode(). */
+static int run_plugin_register_mode(void)
+{
+    void *module = dlopen(PREPROCESS_PLUGIN_PATH, RTLD_NOW | RTLD_LOCAL);
+    CHECK(module != NULL, "open nvdspreprocess plugin module");
+    void *symbol = module ? dlsym(module, "gst_plugin_nvdspreprocess_register") : NULL;
+    CHECK(symbol != NULL, "plugin exports its static register function");
+    if (symbol) {
+        ((void (*)(void))symbol)();
+        GstPlugin *plugin = gst_registry_find_plugin(gst_registry_get(), "nvdspreprocess");
+        CHECK(plugin != NULL, "registered plugin is in the registry");
+        if (plugin)
+            gst_object_unref(plugin);
+        GstElement *e = gst_element_factory_make("nvdspreprocess", NULL);
+        CHECK(e != NULL, "statically registered plugin provides nvdspreprocess");
+        if (e)
+            gst_object_unref(e);
+    }
+    /* The plugin stays loaded: its element type is registered in GLib. */
+    if (g_fail) {
+        fprintf(stderr, "%d checks failed\n", g_fail);
+        return 1;
+    }
+    printf("nvdspreprocess plugin register: all checks passed\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
     if (argc > 1 && strcmp(argv[1], "plugin") == 0)
         return run_plugin_mode();
+    if (argc > 1 && strcmp(argv[1], "plugin-register") == 0)
+        return run_plugin_register_mode();
     CHECK(gst_nvdspreprocess_register(NULL), "register");
     int gpu_only = argc > 1 && strcmp(argv[1], "gpu") == 0;
     if (gpu_only) {
@@ -2331,6 +2992,18 @@ int main(int argc, char **argv)
     test_disabled_element_passes_through();
     test_invalid_config_set_while_streaming_fails();
     test_tensor_failure_fails_stream();
+    test_invalid_property_id_warns();
+    test_unmappable_buffer_fails_stream();
+    test_buffer_before_caps_gets_batch_meta_only();
+    test_custom_prepare_rejects_invalid_arguments();
+    test_zero_area_config_roi_uses_whole_frame();
+    test_nan_normalization_stores_zero_in_integer_tensors();
+    test_surfaces_the_host_cannot_read_are_rejected();
+    test_roi_gather_failure_falls_back_to_host_sampler();
+    test_extents_past_fast_path_range_sample_correctly();
+    test_tensor_allocation_failure_publishes_nothing();
+    test_preprocess_meta_copy_without_payload();
+    test_rows_past_float_precision_stay_in_frame();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
