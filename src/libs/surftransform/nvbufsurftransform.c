@@ -161,42 +161,12 @@ static int fmt_code(NvBufSurfaceColorFormat f)
     }
 }
 
-static void map_flip(int ox, int oy, int dw, int dh, int flip, int *mx, int *my)
+/* GRAY8 is luma: full-range BT.601, Y = 0.299 R + 0.587 G + 0.114 B, the
+ * colorimetry GStreamer negotiates for GRAY8 (1:4:0:0). 16-bit fixed point; the
+ * weights sum to 65536, so white stays 255. */
+static uint8_t gray8_luma(uint8_t r, uint8_t g, uint8_t b)
 {
-    switch (flip) {
-        case NvBufSurfTransform_Rotate90:
-            *mx = oy;
-            *my = dw - 1 - ox;
-            return;
-        case NvBufSurfTransform_Rotate180:
-            *mx = dw - 1 - ox;
-            *my = dh - 1 - oy;
-            return;
-        case NvBufSurfTransform_Rotate270:
-            *mx = dh - 1 - oy;
-            *my = ox;
-            return;
-        case NvBufSurfTransform_FlipX:
-            *mx = ox;
-            *my = dh - 1 - oy;
-            return;
-        case NvBufSurfTransform_FlipY:
-            *mx = dw - 1 - ox;
-            *my = oy;
-            return;
-        case NvBufSurfTransform_Transpose:
-            *mx = oy;
-            *my = ox;
-            return;
-        case NvBufSurfTransform_InvTranspose:
-            *mx = dh - 1 - oy;
-            *my = dw - 1 - ox;
-            return;
-        default:
-            *mx = ox;
-            *my = oy;
-            return;
-    }
+    return (uint8_t)((19595u * r + 38470u * g + 7471u * b + 32768u) >> 16);
 }
 
 static void sample_rgba(const NvBufSurfaceParams *sp, int x, int y, uint8_t *r, uint8_t *g,
@@ -286,7 +256,7 @@ static void store_rgba(NvBufSurfaceParams *sp, int x, int y, uint8_t r, uint8_t 
         return;
     }
     if (fmt == NVBST_FMT_GRAY8) {
-        d0[y * pitch0 + x] = r;
+        d0[y * pitch0 + x] = gray8_luma(r, g, b);
         return;
     }
     int bpp = (fmt == NVBST_FMT_RGB || fmt == NVBST_FMT_BGR) ? 3 : 4;
@@ -331,15 +301,16 @@ static int is_nearest(NvBufSurfTransform_Inter f)
     return f == NvBufSurfTransformInter_Nearest || f == NvBufSurfTransformInter_Default;
 }
 
+/* Unflipped scale/convert for the CompositeBlend copy (perform_blending = 0).
+ * NvBufSurfTransform, flips included, runs through the contract path. */
 static void transform_one_host(const NvBufSurfaceParams *src, NvBufSurfaceParams *dst,
-                               NvBufSurfTransformRect sr, NvBufSurfTransformRect dr, int filter,
-                               int flip)
+                               NvBufSurfTransformRect sr, NvBufSurfTransformRect dr, int filter)
 {
     int nearest = is_nearest((NvBufSurfTransform_Inter)filter);
     int same = src->colorFormat == dst->colorFormat && sr.left == 0 && sr.top == 0 &&
                dr.left == 0 && dr.top == 0 && sr.width == src->width && sr.height == src->height &&
                dr.width == dst->width && dr.height == dst->height && sr.width == dr.width &&
-               sr.height == dr.height && flip == NvBufSurfTransform_None;
+               sr.height == dr.height;
     if (same) {
         uint32_t n = src->planeParams.num_planes;
         for (uint32_t p = 0; p < n; p++) {
@@ -361,21 +332,19 @@ static void transform_one_host(const NvBufSurfaceParams *src, NvBufSurfaceParams
     }
     for (int oy = 0; oy < (int)dr.height; oy++) {
         for (int ox = 0; ox < (int)dr.width; ox++) {
-            int mx, my;
-            map_flip(ox, oy, (int)dr.width, (int)dr.height, flip, &mx, &my);
             uint8_t r, g, b, a;
             if (nearest) {
-                int sx = (int)sr.left + (mx * (int)sr.width) / (dr.width ? (int)dr.width : 1);
-                int sy = (int)sr.top + (my * (int)sr.height) / (dr.height ? (int)dr.height : 1);
+                int sx = (int)sr.left + (ox * (int)sr.width) / (dr.width ? (int)dr.width : 1);
+                int sy = (int)sr.top + (oy * (int)sr.height) / (dr.height ? (int)dr.height : 1);
                 sample_rgba(src, sx, sy, &r, &g, &b, &a);
             }
             else {
                 float fx = (float)sr.left +
-                           ((float)mx + 0.5f) * (float)sr.width / (float)(dr.width ? dr.width : 1) -
+                           ((float)ox + 0.5f) * (float)sr.width / (float)(dr.width ? dr.width : 1) -
                            0.5f;
                 float fy =
                     (float)sr.top +
-                    ((float)my + 0.5f) * (float)sr.height / (float)(dr.height ? dr.height : 1) -
+                    ((float)oy + 0.5f) * (float)sr.height / (float)(dr.height ? dr.height : 1) -
                     0.5f;
                 int x0 = (int)fx;
                 int y0 = (int)fy;
@@ -418,7 +387,7 @@ static int hip_ptrs_from_va(NvBufSurface *surf, uint32_t idx, void **p0, void **
 
 static int transform_one_hip(NvBufSurface *srcs, NvBufSurface *dsts, uint32_t idx,
                              NvBufSurfTransformRect sr, NvBufSurfTransformRect dr, int filter,
-                             int flip, const NvBufSurfTransformConfigParams *ses)
+                             const NvBufSurfTransformConfigParams *ses)
 {
     NvBufSurfaceParams *src = &srcs->surfaceList[idx];
     NvBufSurfaceParams *dst = &dsts->surfaceList[idx];
@@ -443,7 +412,6 @@ static int transform_one_hip(NvBufSurface *srcs, NvBufSurface *dsts, uint32_t id
     job.dst_crop_w = (int)dr.width;
     job.dst_crop_h = (int)dr.height;
     job.nearest = is_nearest((NvBufSurfTransform_Inter)filter);
-    job.flip = flip;
     job.gpu_id = ses->gpu_id;
     job.stream = ses->cuda_stream;
 
@@ -1238,15 +1206,14 @@ NvBufSurfTransformCompositeBlend(NvBufSurface *src0, NvBufSurface *src1, NvBufSu
             NvBufSurfTransformRect sr = full_rect(s0->width, s0->height);
             NvBufSurfTransformRect dr = full_rect(d->width, d->height);
 #ifdef MAINSTREAM_HAVE_HIP
-            if (want_hip &&
-                transform_one_hip(src0, dst, i, sr, dr, filter, NvBufSurfTransform_None, &ses) == 0)
+            if (want_hip && transform_one_hip(src0, dst, i, sr, dr, filter, &ses) == 0)
                 continue;
 #endif
             if (device || ses.compute_mode == NvBufSurfTransformCompute_GPU) {
                 unmap_blend(src0, src1, alpha, dst);
                 return NvBufSurfTransformError_Execution_Error;
             }
-            transform_one_host(s0, d, sr, dr, filter, NvBufSurfTransform_None);
+            transform_one_host(s0, d, sr, dr, filter);
             continue;
         }
         if (has_bg) {

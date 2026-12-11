@@ -893,7 +893,8 @@ __global__ void conv_nv12_to_uyvy_kernel(const uint8_t *ypl, const uint8_t *uvpl
     store_uyvy(dst, dst_pitch, dx, dy, Y, U, V);
 }
 
-/* Host convert.c packed layouts: RGBA, BGRx (B,G,R,x=255), RGB, BGR, GRAY8 (Y replicated). */
+/* Host convert.c packed layouts: RGBA, BGRx (B,G,R,x=255), RGB, BGR, GRAY8 (Y replicated in,
+ * BT.601 luma out). */
 #define HIP_PK_RGBA 0
 #define HIP_PK_BGRX 1
 #define HIP_PK_RGB 2
@@ -966,7 +967,8 @@ static __device__ void store_packed(uint8_t *dst, int dst_pitch, int dst_bpp, in
 {
     uint8_t *px = dst + y * dst_pitch + x * dst_bpp;
     if (kind == HIP_PK_GRAY) {
-        px[0] = r;
+        /* Full-range BT.601 luma, the same fixed point as convert.c gray8_luma. */
+        px[0] = (uint8_t)((19595u * r + 38470u * g + 7471u * b + 32768u) >> 16);
         return;
     }
     if (kind == HIP_PK_RGBA) {

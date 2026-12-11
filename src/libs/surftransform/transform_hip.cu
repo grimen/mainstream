@@ -26,42 +26,12 @@ static __device__ inline uint8_t clampu8(int v)
     return (uint8_t)v;
 }
 
-static __device__ void map_flip(int ox, int oy, int dw, int dh, int flip, int *mx, int *my)
+/* GRAY8 is luma: full-range BT.601, Y = 0.299 R + 0.587 G + 0.114 B, the
+ * colorimetry GStreamer negotiates for GRAY8 (1:4:0:0). 16-bit fixed point; the
+ * weights sum to 65536, so white stays 255. */
+static __device__ inline uint8_t gray8_luma(uint8_t r, uint8_t g, uint8_t b)
 {
-    switch (flip) {
-        case 1: /* Rotate90 CW */
-            *mx = oy;
-            *my = dw - 1 - ox;
-            return;
-        case 2: /* 180 */
-            *mx = dw - 1 - ox;
-            *my = dh - 1 - oy;
-            return;
-        case 3: /* 270 CW */
-            *mx = dh - 1 - oy;
-            *my = ox;
-            return;
-        case 4: /* FlipX = vertical */
-            *mx = ox;
-            *my = dh - 1 - oy;
-            return;
-        case 5: /* FlipY = horizontal */
-            *mx = dw - 1 - ox;
-            *my = oy;
-            return;
-        case 6: /* Transpose */
-            *mx = oy;
-            *my = ox;
-            return;
-        case 7: /* InvTranspose */
-            *mx = dh - 1 - oy;
-            *my = dw - 1 - ox;
-            return;
-        default:
-            *mx = ox;
-            *my = oy;
-            return;
-    }
+    return (uint8_t)((19595u * r + 38470u * g + 7471u * b + 32768u) >> 16);
 }
 
 static __device__ void sample_rgba(const uint8_t *s0, const uint8_t *s1, int pitch0, int pitch1,
@@ -138,7 +108,7 @@ static __device__ void store_rgba(uint8_t *d0, uint8_t *d1, int pitch0, int pitc
         return;
     }
     if (fmt == NVBST_FMT_GRAY8) {
-        d0[y * pitch0 + x] = r;
+        d0[y * pitch0 + x] = gray8_luma(r, g, b);
         return;
     }
     int bpp = (fmt == NVBST_FMT_RGB || fmt == NVBST_FMT_BGR) ? 3 : 4;
@@ -169,14 +139,14 @@ static __device__ void store_rgba(uint8_t *d0, uint8_t *d1, int pitch0, int pitc
     }
 }
 
+/* Unflipped scale/convert for the CompositeBlend copy (perform_blending = 0).
+ * NvBufSurfTransform, flips included, runs nvbst_contract_kernel. */
 __global__ void nvbst_kernel(NvbstHipJob j)
 {
-    int ox = (int)(blockIdx.x * blockDim.x + threadIdx.x);
-    int oy = (int)(blockIdx.y * blockDim.y + threadIdx.y);
-    if (ox >= j.dst_crop_w || oy >= j.dst_crop_h)
+    int mx = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    int my = (int)(blockIdx.y * blockDim.y + threadIdx.y);
+    if (mx >= j.dst_crop_w || my >= j.dst_crop_h)
         return;
-    int mx, my;
-    map_flip(ox, oy, j.dst_crop_w, j.dst_crop_h, j.flip, &mx, &my);
     uint8_t r, g, b, a;
     if (j.nearest) {
         int sx = j.src_left + (mx * j.src_crop_w) / (j.dst_crop_w > 0 ? j.dst_crop_w : 1);
@@ -215,7 +185,7 @@ __global__ void nvbst_kernel(NvbstHipJob j)
         a = 255;
     }
     store_rgba(j.dst0, j.dst1, j.dst_pitch0, j.dst_pitch1, j.dst_w, j.dst_h, j.dst_fmt,
-               j.dst_left + ox, j.dst_top + oy, r, g, b, a);
+               j.dst_left + mx, j.dst_top + my, r, g, b, a);
 }
 
 int nvbst_hip_available(void)

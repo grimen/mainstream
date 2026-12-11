@@ -246,6 +246,49 @@ static void test_composite_blend_scaled_device(void)
     destroy4(src0, src1, alpha, dst);
 }
 
+/* GRAY8 is luma: GStreamer negotiates GRAY8 as full range with the BT.601 matrix
+ * (colorimetry 1:4:0:0), Y = 0.299 R + 0.587 G + 0.114 B. The HIP blend kernel
+ * and the HIP perform_blending = 0 copy both store it. */
+static void test_composite_blend_gray8_luma_device(void)
+{
+    static const uint8_t colours[][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {40, 200, 90}};
+    NvBufSurface *src0 = make(4, 2, NVBUF_COLOR_FORMAT_RGBA, NVBUF_MEM_CUDA_DEVICE);
+    NvBufSurface *alpha = make(4, 2, NVBUF_COLOR_FORMAT_GRAY8, NVBUF_MEM_CUDA_DEVICE);
+    NvBufSurface *dst = make(4, 2, NVBUF_COLOR_FORMAT_GRAY8, NVBUF_MEM_CUDA_DEVICE);
+    NvBufSurfTransform_ColorParams bg;
+    CHECK(src0 && alpha && dst, "gray8 device allocation");
+    if (!src0 || !alpha || !dst) {
+        destroy4(src0, alpha, dst, NULL);
+        return;
+    }
+    memset(&bg, 0, sizeof(bg));
+    CHECK(fill_gray8_mapped(alpha, 255) == 0, "gray8 device alpha");
+    for (size_t c = 0; c < sizeof(colours) / sizeof(colours[0]); c++) {
+        uint8_t r = colours[c][0], g = colours[c][1], b = colours[c][2];
+        double luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        for (uint32_t perform = 0; perform < 2; perform++) {
+            NvBufSurfTransformCompositeBlendParams bp = {0};
+            char msg[80];
+            CHECK(fill_rgba_mapped(src0, r, g, b, 255) == 0, "gray8 device src0");
+            CHECK(fill_gray8_mapped(dst, 7) == 0, "gray8 device dst");
+            bp.composite_blend_flag = NVBUFSURF_TRANSFORM_BLEND;
+            bp.color_bg = &bg;
+            bp.perform_blending = &perform;
+            CHECK(NvBufSurfTransformCompositeBlend(src0, NULL, alpha, dst, &bp) ==
+                      NvBufSurfTransformError_Success,
+                  "gray8 device blend");
+            CHECK(NvBufSurfaceSyncForCpu(dst, 0, -1) == 0, "sync gray8 device");
+            CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map gray8 device");
+            uint8_t got = ((uint8_t *)dst->surfaceList[0].mappedAddr.addr[0])[1];
+            snprintf(msg, sizeof msg, "device RGB %u,%u,%u -> GRAY8 luma (%s, got %u)", r, g, b,
+                     perform ? "blend" : "copy", got);
+            CHECK(got >= luma - 1.0 && got <= luma + 1.0, msg);
+            NvBufSurfaceUnMap(dst, 0, 0);
+        }
+    }
+    destroy4(src0, alpha, dst, NULL);
+}
+
 #ifdef __HIP_PLATFORM_AMD__
 static int arch_matches(const char *got, const char *want)
 {
@@ -731,6 +774,7 @@ int main(int argc, char **argv)
 
     test_composite_blend_cuda_device();
     test_composite_blend_scaled_device();
+    test_composite_blend_gray8_luma_device();
 
     NvBufSurfTransformSetDefaultSession();
     if (g_fail) {

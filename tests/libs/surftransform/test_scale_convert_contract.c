@@ -556,6 +556,112 @@ static void test_odd_crop_and_flips(void)
     NvBufSurfaceDestroy(dst);
 }
 
+/* Pre-flip pixel shown at output (x,y), from the NvBufSurfTransform_Flip names in
+ * nvbufsurftransform.h. The pre-flip image is pw x ph; the quarter turns and the
+ * two transposes produce a ph x pw output. Rotations are clockwise. */
+static void named_flip_source(NvBufSurfTransform_Flip f, int pw, int ph, int x, int y, int *sx,
+                              int *sy)
+{
+    switch (f) {
+        case NvBufSurfTransform_Rotate90: /* the bottom-left corner moves to the top-left */
+            *sx = y, *sy = ph - 1 - x;
+            break;
+        case NvBufSurfTransform_Rotate180:
+            *sx = pw - 1 - x, *sy = ph - 1 - y;
+            break;
+        case NvBufSurfTransform_Rotate270: /* the top-right corner moves to the top-left */
+            *sx = pw - 1 - y, *sy = x;
+            break;
+        case NvBufSurfTransform_FlipX: /* mirror across the X axis: top and bottom swap */
+            *sx = x, *sy = ph - 1 - y;
+            break;
+        case NvBufSurfTransform_FlipY: /* mirror across the Y axis: left and right swap */
+            *sx = pw - 1 - x, *sy = y;
+            break;
+        case NvBufSurfTransform_Transpose: /* main diagonal */
+            *sx = y, *sy = x;
+            break;
+        case NvBufSurfTransform_InvTranspose: /* anti-diagonal */
+            *sx = pw - 1 - y, *sy = ph - 1 - x;
+            break;
+        default:
+            *sx = x, *sy = y;
+    }
+}
+
+/* A flip moves pixels; it must not change the scale. So, for every filter, the
+ * flipped transform equals the unflipped transform into pw x ph, then flipped by
+ * name. A quarter turn of a non-square region samples the source along the
+ * swapped destination axes; dividing by the unswapped size stretches it. */
+static void test_nonsquare_flip_scale(void)
+{
+    static const NvBufSurfTransform_Inter filters[] = {
+        NvBufSurfTransformInter_Nearest, NvBufSurfTransformInter_Bilinear,
+        NvBufSurfTransformInter_Algo1,   NvBufSurfTransformInter_Algo2,
+        NvBufSurfTransformInter_Algo3,   NvBufSurfTransformInter_Algo4,
+        NvBufSurfTransformInter_Default,
+    };
+    /* {src w, src h, pre-flip w, pre-flip h}: upscale and downscale, both non-square */
+    static const int sizes[][4] = {{6, 3, 10, 4}, {9, 6, 4, 2}};
+    for (size_t sz = 0; sz < sizeof(sizes) / sizeof(sizes[0]); sz++) {
+        int sw = sizes[sz][0], sh = sizes[sz][1], pw = sizes[sz][2], ph = sizes[sz][3];
+        NvBufSurface *src = make_sys((uint32_t)sw, (uint32_t)sh, NVBUF_COLOR_FORMAT_RGBA, 1);
+        NvBufSurface *ref = make_sys((uint32_t)pw, (uint32_t)ph, NVBUF_COLOR_FORMAT_RGBA, 1);
+        NvBufSurface *rot = make_sys((uint32_t)ph, (uint32_t)pw, NVBUF_COLOR_FORMAT_RGBA, 1);
+        NvBufSurface *same = make_sys((uint32_t)pw, (uint32_t)ph, NVBUF_COLOR_FORMAT_RGBA, 1);
+        CHECK(src && ref && rot && same, "non-square flip alloc");
+        if (!src || !ref || !rot || !same)
+            return;
+        uint32_t sp = src->surfaceList[0].planeParams.pitch[0];
+        for (int y = 0; y < sh; y++)
+            for (int x = 0; x < sw; x++) {
+                uint8_t *px = plane(src, 0, 0) + y * sp + x * 4;
+                px[0] = (uint8_t)(10 + 25 * x);
+                px[1] = (uint8_t)(10 + 40 * y);
+                px[2] = (uint8_t)(7 * x + 11 * y);
+                px[3] = 255;
+            }
+        for (size_t fi = 0; fi < sizeof(filters) / sizeof(filters[0]); fi++) {
+            NvBufSurfTransform_Error e0 = run(src, ref, NVBUFSURF_TRANSFORM_FILTER, filters[fi],
+                                              NvBufSurfTransform_None, NULL, NULL);
+            CHECK(e0 == NvBufSurfTransformError_Success, "unflipped reference transform");
+            if (e0 != NvBufSurfTransformError_Success)
+                continue;
+            uint32_t rp = ref->surfaceList[0].planeParams.pitch[0];
+            for (int f = NvBufSurfTransform_Rotate90; f <= NvBufSurfTransform_InvTranspose; f++) {
+                int swap = f == NvBufSurfTransform_Rotate90 || f == NvBufSurfTransform_Rotate270 ||
+                           f == NvBufSurfTransform_Transpose ||
+                           f == NvBufSurfTransform_InvTranspose;
+                NvBufSurface *out = swap ? rot : same;
+                int ow = swap ? ph : pw, oh = swap ? pw : ph;
+                uint32_t op = out->surfaceList[0].planeParams.pitch[0];
+                int bad = 0;
+                fill_u8(out, 0, 0);
+                CHECK(run(src, out, NVBUFSURF_TRANSFORM_FILTER | NVBUFSURF_TRANSFORM_FLIP,
+                          filters[fi], (NvBufSurfTransform_Flip)f, NULL, NULL) == 0,
+                      "flipped transform");
+                for (int y = 0; y < oh; y++)
+                    for (int x = 0; x < ow; x++) {
+                        int rx, ry;
+                        named_flip_source((NvBufSurfTransform_Flip)f, pw, ph, x, y, &rx, &ry);
+                        if (memcmp(plane(out, 0, 0) + y * op + x * 4,
+                                   plane(ref, 0, 0) + ry * rp + rx * 4, 4) != 0)
+                            bad++;
+                    }
+                char msg[112];
+                snprintf(msg, sizeof msg,
+                         "flip %d filter %d: %dx%d -> %dx%d matches the flipped unflipped result",
+                         f, (int)filters[fi], sw, sh, ow, oh);
+                CHECK(bad == 0, msg);
+            }
+        }
+        NvBufSurfaceDestroy(src);
+        NvBufSurfaceDestroy(ref);
+        NvBufSurfaceDestroy(rot);
+        NvBufSurfaceDestroy(same);
+    }
+}
+
 static void test_errors(void)
 {
     NvBufSurface *src = make_sys(4, 4, NVBUF_COLOR_FORMAT_RGBA, 2);
@@ -672,6 +778,7 @@ int main(void)
     test_yuv_ranges();
     test_filters();
     test_odd_crop_and_flips();
+    test_nonsquare_flip_scale();
     test_errors();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);

@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <gst/gst.h>
 #include <gst/check/gstharness.h>
@@ -378,6 +379,59 @@ static void test_gray8(void)
         frame_free(&rgba);
         frame_free(&nv12);
         frame_free(&back);
+    }
+}
+
+/* GRAY8 is luma. GStreamer negotiates GRAY8 as full range with the BT.601
+ * matrix (videoconvert caps colorimetry=1:4:0:0: GST_VIDEO_COLOR_RANGE_0_255,
+ * GST_VIDEO_COLOR_MATRIX_BT601), so Y = 0.299 R + 0.587 G + 0.114 B. */
+static int ref_gray(int r, int g, int b)
+{
+    return clamp255(0.299 * r + 0.587 * g + 0.114 * b);
+}
+
+/* Colour into GRAY8 stores luma, from packed RGB and from YUV input alike:
+ * pure red is dark grey, not white, and pure blue is not black. */
+static void test_gray8_luma_from_colour(void)
+{
+    static const guint8 colours[][3] = {
+        {255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {40, 200, 90}, {255, 255, 255}};
+    static const GstVideoFormat ins[] = {GST_VIDEO_FORMAT_RGBA, GST_VIDEO_FORMAT_BGRx,
+                                         GST_VIDEO_FORMAT_RGB, GST_VIDEO_FORMAT_BGR};
+    for (guint i = 0; i < G_N_ELEMENTS(ins); i++)
+        for (guint c = 0; c < G_N_ELEMENTS(colours); c++) {
+            Frame in, out;
+            int r = colours[c][0], g = colours[c][1], b = colours[c][2];
+            frame_new(&in, ins[i], 4, 2);
+            frame_new(&out, GST_VIDEO_FORMAT_GRAY8, 4, 2);
+            fill_rgb(&in, (guint8)r, (guint8)g, (guint8)b, 255);
+            CHECK(gst_nv_convert_frame(&in.f, &out.f, &NOCROP, &NOCROP, 0, 0, TRUE),
+                  "colour -> GRAY8");
+            char msg[96];
+            snprintf(msg, sizeof msg, "%s %d,%d,%d -> GRAY8 luma",
+                     gst_video_format_to_string(ins[i]), r, g, b);
+            CHECK(near(pl(&out, 0)[0], ref_gray(r, g, b), 1) &&
+                      near(pl(&out, 0)[st(&out, 0) + 3], ref_gray(r, g, b), 1),
+                  msg);
+            frame_free(&in);
+            frame_free(&out);
+        }
+    /* Limited-range BT.601 red (Y 81, U 90, V 240) decodes to RGB, then to luma. */
+    static const GstVideoFormat yuvs[] = {GST_VIDEO_FORMAT_NV12, GST_VIDEO_FORMAT_I420,
+                                          GST_VIDEO_FORMAT_UYVY};
+    for (guint i = 0; i < G_N_ELEMENTS(yuvs); i++) {
+        Frame in, out;
+        int r, g, b;
+        frame_new(&in, yuvs[i], 4, 2);
+        frame_new(&out, GST_VIDEO_FORMAT_GRAY8, 4, 2);
+        fill_yuv(&in, 81, 90, 240);
+        ref_yuv_to_rgb(81, 90, 240, &r, &g, &b);
+        CHECK(gst_nv_convert_frame(&in.f, &out.f, &NOCROP, &NOCROP, 0, 0, TRUE), "YUV -> GRAY8");
+        char msg[96];
+        snprintf(msg, sizeof msg, "%s red -> GRAY8 luma", gst_video_format_to_string(yuvs[i]));
+        CHECK(near(pl(&out, 0)[1], ref_gray(r, g, b), 2), msg);
+        frame_free(&in);
+        frame_free(&out);
     }
 }
 
@@ -995,6 +1049,61 @@ static void test_element_raw_frame_sized_like_descriptor(void)
     gst_harness_teardown(h);
 }
 
+/* Push one frame in a child process; TRUE when the child exits normally and
+ * the push returned want. A crash in the element is a FALSE, not a test abort. */
+static gboolean push_in_child(const char *in_caps, const char *out_caps, const guint8 *pix, gsize n,
+                              GstFlowReturn want)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        GstHarness *h = gst_harness_new("nvvideoconvert");
+        gst_harness_set_caps_str(h, in_caps, out_caps);
+        GstFlowReturn fr = gst_harness_push(h, gst_buffer_new_memdup(pix, n));
+        gst_harness_teardown(h);
+        _exit(fr == want ? 0 : 1);
+    }
+    int status = 0;
+    if (pid < 0 || waitpid(pid, &status, 0) != pid)
+        return FALSE;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/* Only memory:NVMM caps make a buffer's memory an NvBufSurface descriptor
+ * (Gst-nvvideoconvert: "provides NVMM or RAW memory at the output"). Under
+ * memory:DMABuf output caps the output buffer holds pixels, even when it has
+ * the descriptor's size, so the converter must not read them as a surface to
+ * reuse. The pixels here would read as a one-frame CUDA-device surface whose
+ * surfaceList points at an unmapped address. Without device memory the
+ * DMABuf output is then a flow error (the CPU alias does not apply). */
+static void test_element_dmabuf_output_pixels_not_descriptor(void)
+{
+    NvBufSurfaceCreateParams p = {0};
+    p.width = 4;
+    p.height = 6;
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGB;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *probe = NULL;
+    GstFlowReturn want = GST_FLOW_ERROR;
+    if (NvBufSurfaceCreate(&probe, 1, &p) == 0) {
+        NvBufSurfaceDestroy(probe);
+        want = GST_FLOW_OK;
+    }
+    guint8 pix[4 * 6 * 3] = {0};
+    CHECK(sizeof pix == sizeof(NvBufSurface), "RGB 4x6 frame has the descriptor's size");
+    NvBufSurface overlay = {0};
+    overlay.gpuId = 0;
+    overlay.batchSize = 1;
+    overlay.numFilled = 1;
+    overlay.memType = NVBUF_MEM_CUDA_DEVICE;
+    overlay.surfaceList = (NvBufSurfaceParams *)(guintptr)0x10;
+    memcpy(pix, &overlay, sizeof overlay);
+    CHECK(push_in_child("video/x-raw,format=RGB,width=4,height=6,framerate=30/1",
+                        "video/x-raw(memory:DMABuf),format=RGB,width=4,height=6,framerate=30/1",
+                        pix, sizeof pix, want),
+          "DMABuf output pixels shaped like a descriptor are not read as a surface");
+}
+
 static void test_element_format_conversion(void)
 {
     GstHarness *h = gst_harness_new("nvvideoconvert");
@@ -1325,6 +1434,7 @@ int main(int argc, char **argv)
     test_rgb_inputs_to_yuv_outputs();
     test_packed_rgb_byte_orders();
     test_gray8();
+    test_gray8_luma_from_colour();
     test_flip_methods();
     test_flip_with_yuv_output();
     test_nearest_upscale_replicates();
@@ -1342,6 +1452,7 @@ int main(int argc, char **argv)
     test_element_rejects_short_input();
     test_element_format_conversion();
     test_element_raw_frame_sized_like_descriptor();
+    test_element_dmabuf_output_pixels_not_descriptor();
     test_element_nvmm_output_alias();
     test_element_nvmm_output_formats();
     test_element_device_output_needs_device();

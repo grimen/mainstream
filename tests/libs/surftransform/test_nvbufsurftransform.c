@@ -105,6 +105,65 @@ static uint8_t blend_u8(uint8_t src0, uint8_t src1, uint8_t alpha)
     return (uint8_t)(((unsigned)src0 * alpha + (unsigned)src1 * (255u - alpha)) / 255u);
 }
 
+/* GRAY8 is luma. GStreamer negotiates GRAY8 as full range with the BT.601 matrix
+ * (videoconvert caps colorimetry=1:4:0:0), so Y = 0.299 R + 0.587 G + 0.114 B. */
+static int near_luma(uint8_t got, uint8_t r, uint8_t g, uint8_t b)
+{
+    double y = 0.299 * r + 0.587 * g + 0.114 * b;
+    return got >= y - 1.0 && got <= y + 1.0;
+}
+
+/* A colour source composited into a GRAY8 destination stores luma, not red, on
+ * both the blend path and the perform_blending = 0 copy path. */
+static void test_composite_blend_gray8_luma(void)
+{
+    static const uint8_t colours[][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {40, 200, 90}};
+    NvBufSurface *src0 = make_sys(4, 2, NVBUF_COLOR_FORMAT_RGBA, 1);
+    NvBufSurface *alpha = make_sys(4, 2, NVBUF_COLOR_FORMAT_GRAY8, 1);
+    NvBufSurface *dst = make_sys(4, 2, NVBUF_COLOR_FORMAT_GRAY8, 1);
+    NvBufSurfTransform_ColorParams bg;
+    NvBufSurfTransformCompositeBlendParams bp;
+    CHECK(src0 && alpha && dst, "gray8 blend alloc");
+    if (!src0 || !alpha || !dst)
+        return;
+    memset(&bg, 0, sizeof(bg));
+    CHECK(NvBufSurfaceMap(alpha, -1, -1, NVBUF_MAP_READ_WRITE) == 0, "map gray8 alpha");
+    fill_gray8(alpha, 0, 255);
+    NvBufSurfaceUnMap(alpha, -1, -1);
+    for (size_t c = 0; c < sizeof(colours) / sizeof(colours[0]); c++) {
+        uint8_t r = colours[c][0], g = colours[c][1], b = colours[c][2];
+        for (uint32_t skip = 0; skip < 2; skip++) {
+            uint32_t perform = skip ? 0 : 1;
+            char msg[80];
+            CHECK(NvBufSurfaceMap(src0, -1, -1, NVBUF_MAP_READ_WRITE) == 0 &&
+                      NvBufSurfaceMap(dst, -1, -1, NVBUF_MAP_READ_WRITE) == 0,
+                  "map gray8 inputs");
+            fill_rgba(src0, 0, r, g, b, 255);
+            fill_gray8(dst, 0, 7);
+            NvBufSurfaceUnMap(src0, -1, -1);
+            NvBufSurfaceUnMap(dst, -1, -1);
+            memset(&bp, 0, sizeof(bp));
+            bp.composite_blend_flag = NVBUFSURF_TRANSFORM_BLEND;
+            bp.color_bg = &bg;
+            bp.perform_blending = &perform;
+            CHECK(NvBufSurfTransformCompositeBlend(src0, NULL, alpha, dst, &bp) ==
+                      NvBufSurfTransformError_Success,
+                  "gray8 blend");
+            snprintf(msg, sizeof msg, "RGB %u,%u,%u -> GRAY8 luma (%s path)", r, g, b,
+                     skip ? "copy" : "blend");
+            CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map gray8 dst");
+            CHECK(near_luma(plane0(dst, 0)[0], r, g, b) &&
+                      near_luma(plane0(dst, 0)[dst->surfaceList[0].planeParams.pitch[0] + 3], r, g,
+                                b),
+                  msg);
+            NvBufSurfaceUnMap(dst, -1, -1);
+        }
+    }
+    NvBufSurfaceDestroy(src0);
+    NvBufSurfaceDestroy(alpha);
+    NvBufSurfaceDestroy(dst);
+}
+
 static void test_null_and_session(void)
 {
     CHECK(NvBufSurfTransformSetSessionParams(NULL) == NvBufSurfTransformError_Invalid_Params,
@@ -933,6 +992,7 @@ int main(void)
     test_nv12_to_rgba();
     test_rgba_to_rgb_and_batch();
     test_composite_blend_host();
+    test_composite_blend_gray8_luma();
     test_composite_blend_scale_and_validation();
     test_composite_blend_batch_selection();
     test_unsupported_and_async();

@@ -97,6 +97,14 @@ static void rgb_to_yuv(guint8 r, guint8 g, guint8 b, guint8 *y, guint8 *u, guint
     *v = clampu8(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
 }
 
+/* GRAY8 is luma: full-range BT.601, Y = 0.299 R + 0.587 G + 0.114 B, the
+ * colorimetry GStreamer negotiates for GRAY8 (1:4:0:0). 16-bit fixed point; the
+ * weights sum to 65536, so white stays 255. convert_hip.cu stores the same. */
+static guint8 gray8_luma(guint8 r, guint8 g, guint8 b)
+{
+    return (guint8)((19595u * r + 38470u * g + 7471u * b + 32768u) >> 16);
+}
+
 static void sample_rgb(const GstVideoFrame *f, gint x, gint y, guint8 *r, guint8 *g, guint8 *b,
                        guint8 *a)
 {
@@ -232,7 +240,7 @@ static void store_rgb(GstVideoFrame *f, gint x, gint y, guint8 r, guint8 g, guin
     }
     if (fmt == GST_VIDEO_FORMAT_GRAY8) {
         ((guint8 *)GST_VIDEO_FRAME_PLANE_DATA(
-            f, 0))[y * (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0) + x] = r;
+            f, 0))[y * (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0) + x] = gray8_luma(r, g, b);
         return;
     }
     guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);

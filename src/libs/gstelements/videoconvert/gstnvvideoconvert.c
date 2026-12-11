@@ -43,6 +43,7 @@ struct _GstNvVideoConvert {
     gboolean caps_match;
     gboolean out_device_caps;
     gboolean out_dmabuf_caps;
+    gboolean out_nvmm_caps;
     gboolean in_nvmm_caps;
     gboolean in_va_caps;
     gboolean in_dmabuf_caps;
@@ -345,6 +346,7 @@ static gboolean gst_nvvideoconvert_set_caps(GstBaseTransform *base, GstCaps *inc
     self->out_device_caps = features && (gst_caps_features_contains(features, "memory:NVMM") ||
                                          gst_caps_features_contains(features, "memory:DMABuf"));
     self->out_dmabuf_caps = features && gst_caps_features_contains(features, "memory:DMABuf");
+    self->out_nvmm_caps = features && gst_caps_features_contains(features, "memory:NVMM");
     /* Default in-place is TRUE; differing caps or active operations need a
      * distinct output buffer with the negotiated size. */
     gst_nvvideoconvert_update_passthrough(self);
@@ -618,11 +620,30 @@ static gboolean gst_nvvideoconvert_output_is_pooled(GstNvVideoConvert *self,
     return FALSE;
 }
 
+/* The surface attached to a buffer as qdata, which holds its own reference. */
+static NvBufSurface *gst_nvvideoconvert_attached_surface(GstBuffer *buf)
+{
+    return gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                     g_quark_from_static_string("nvbufsurface"));
+}
+
+/* The surface an output buffer already describes. A downstream pool may hand
+ * out buffers whose memory is the NvBufSurface descriptor, as DeepStream NVMM
+ * buffers are (gst-nvimage/gstnvimagedec.cpp maps its NVMM output buffer as an
+ * NvBufSurface). Only memory:NVMM caps make the memory a descriptor: under raw
+ * or memory:DMABuf caps a buffer of the same byte size holds pixels, so only an
+ * attached surface counts there. The input side applies the same rule. */
+static NvBufSurface *gst_nvvideoconvert_output_surface(GstNvVideoConvert *self, GstBuffer *outbuf)
+{
+    return self->out_nvmm_caps ? gst_nv_convert_peek_surface(outbuf)
+                               : gst_nvvideoconvert_attached_surface(outbuf);
+}
+
 static NvBufSurface *gst_nvvideoconvert_reuse_device_output(GstNvVideoConvert *self,
                                                             GstBuffer *outbuf, guint batch,
                                                             const NvBufSurface *input)
 {
-    NvBufSurface *surface = gst_nv_convert_peek_surface(outbuf);
+    NvBufSurface *surface = gst_nvvideoconvert_output_surface(self, outbuf);
     if (gst_nvvideoconvert_output_matches(self, surface, batch, input)) {
         NvBufBatch *b = nvbuf_batch_from_pub(surface);
         if (b && (b->refs == 1 ||
@@ -672,7 +693,10 @@ static GstFlowReturn gst_nvvideoconvert_upload_device_output(GstNvVideoConvert *
         return GST_FLOW_ERROR;
     out_s = gst_nvvideoconvert_reuse_device_output(self, outbuf, 1, NULL);
     gboolean reused = out_s != NULL;
-    gboolean attached = reused && gst_nv_convert_peek_surface(outbuf) == out_s;
+    /* Attaching an already attached surface is a no-op, so the reuse reference
+     * is dropped below. A surface found in descriptor memory is attached by
+     * finish_device_output, and that attachment keeps the reuse reference. */
+    gboolean attached = reused && gst_nvvideoconvert_attached_surface(outbuf) == out_s;
     if (!out_s && NvBufSurfaceCreate(&out_s, 1, &p) != 0) {
         /* CPU CI can explicitly opt into a host-backed NVMM alias. Keep the
          * device allocation as the first choice when AMD hardware exists. */
@@ -716,7 +740,10 @@ static GstFlowReturn gst_nvvideoconvert_transform_device(GstNvVideoConvert *self
         return GST_FLOW_ERROR;
     out_s = gst_nvvideoconvert_reuse_device_output(self, outbuf, in_s->batchSize, in_s);
     gboolean reused = out_s != NULL;
-    gboolean attached = reused && gst_nv_convert_peek_surface(outbuf) == out_s;
+    /* Attaching an already attached surface is a no-op, so the reuse reference
+     * is dropped below. A surface found in descriptor memory is attached by
+     * finish_device_output, and that attachment keeps the reuse reference. */
+    gboolean attached = reused && gst_nvvideoconvert_attached_surface(outbuf) == out_s;
     if (!out_s && NvBufSurfaceCreate(&out_s, in_s->batchSize, &p) != 0) {
         self->alloc_failed = TRUE;
         return GST_FLOW_ERROR;

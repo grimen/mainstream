@@ -2769,6 +2769,105 @@ static void test_hip_uyvy(void)
     }
 }
 
+/* GRAY8 output is luma: GStreamer negotiates GRAY8 as full range with the BT.601
+ * matrix (colorimetry 1:4:0:0), Y = 0.299 R + 0.587 G + 0.114 B. The HIP packed
+ * kernel and the host converter both store it. */
+static void test_hip_colour_to_gray8_luma(void)
+{
+    static const guint8 colours[][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {40, 200, 90}};
+    static const GstVideoFormat ins[] = {GST_VIDEO_FORMAT_RGBA, GST_VIDEO_FORMAT_BGRx,
+                                         GST_VIDEO_FORMAT_RGB, GST_VIDEO_FORMAT_BGR};
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+    printf("test HIP colour -> GRAY8 luma\n");
+    for (guint i = 0; i < G_N_ELEMENTS(ins); i++)
+        for (guint c = 0; c < G_N_ELEMENTS(colours); c++) {
+            int r = colours[c][0], g = colours[c][1], b = colours[c][2];
+            double luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            GstVideoInfo in_i, out_i;
+            gst_video_info_set_format(&in_i, ins[i], 8, 8);
+            gst_video_info_set_format(&out_i, GST_VIDEO_FORMAT_GRAY8, 8, 8);
+            GstBuffer *inb = make_packed_solid(ins[i], 8, 8, (guint8)r, (guint8)g, (guint8)b);
+            GstBuffer *outb = gst_buffer_new_allocate(NULL, out_i.size, NULL);
+            GstBuffer *hostb = gst_buffer_new_allocate(NULL, out_i.size, NULL);
+            GstVideoFrame inf, outf, hostf;
+            CHECK(gst_video_frame_map(&inf, &in_i, inb, GST_MAP_READ), "map colour in");
+            CHECK(gst_video_frame_map(&outf, &out_i, outb, GST_MAP_WRITE), "map gray hip");
+            CHECK(gst_video_frame_map(&hostf, &out_i, hostb, GST_MAP_WRITE), "map gray host");
+            CHECK(gst_nv_convert_frame_hip(&inf, &outf, &unset, &unset, 0, 0, TRUE) == TRUE,
+                  "colour -> GRAY8 hip");
+            CHECK(gst_nv_convert_frame(&inf, &hostf, &unset, &unset, 0, 0, TRUE) == TRUE,
+                  "colour -> GRAY8 host");
+            guint8 got = ((guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&outf, 0))[9];
+            char msg[96];
+            snprintf(msg, sizeof msg, "HIP %s %d,%d,%d -> GRAY8 luma (got %u)",
+                     gst_video_format_to_string(ins[i]), r, g, b, got);
+            CHECK(got >= luma - 1.0 && got <= luma + 1.0, msg);
+            CHECK(packed_planes_eq(&outf, &hostf, "GRAY8 luma host match"),
+                  "HIP GRAY8 luma matches host");
+            gst_video_frame_unmap(&inf);
+            gst_video_frame_unmap(&outf);
+            gst_video_frame_unmap(&hostf);
+            gst_buffer_unref(inb);
+            gst_buffer_unref(outb);
+            gst_buffer_unref(hostb);
+        }
+}
+
+/* Under memory:NVMM output caps a downstream pool may hand out buffers whose
+ * memory is the NvBufSurface descriptor, as DeepStream NVMM buffers are
+ * (gst-nvimage/gstnvimagedec.cpp maps the output buffer as an NvBufSurface).
+ * The converter writes into that device surface instead of allocating one. */
+static void test_element_nvmm_descriptor_output_reused(void)
+{
+    printf("test element NVMM descriptor output memory\n");
+    GstElementFactory *factory = gst_element_factory_find("nvvideoconvert");
+    if (factory)
+        gst_object_unref(factory);
+    else
+        CHECK(gst_nvvideoconvert_register(NULL) == TRUE, "register nvvideoconvert");
+    GstElement *conv = gst_element_factory_make("nvvideoconvert", NULL);
+    CHECK(conv != NULL, "factory nvvideoconvert for descriptor output");
+    if (!conv)
+        return;
+    g_object_set(conv, "disable-passthrough", TRUE, "gpu-id", 0, NULL);
+    GstCaps *incaps = gst_caps_from_string(
+        "video/x-raw(memory:NVMM),format=RGBA,width=64,height=64,framerate=30/1");
+    GstCaps *outcaps = gst_caps_from_string(
+        "video/x-raw(memory:NVMM),format=RGBA,width=32,height=32,framerate=30/1");
+    GstBaseTransformClass *klass = GST_BASE_TRANSFORM_GET_CLASS(conv);
+    CHECK(klass->set_caps(GST_BASE_TRANSFORM(conv), incaps, outcaps) == TRUE,
+          "set NVMM in/out caps");
+    NvBufSurface *src = make_dev_surf(NVBUF_COLOR_FORMAT_RGBA, 64, 64);
+    NvBufSurface *dst = make_dev_surf(NVBUF_COLOR_FORMAT_RGBA, 32, 32);
+    CHECK(src && dst, "descriptor test surfaces");
+    if (src && dst) {
+        CHECK(fill_dev_rgba(src, 10, 200, 30), "fill descriptor input");
+        CHECK(fill_dev_rgba(dst, 0, 0, 0), "clear descriptor output");
+        GstVideoInfo in_info;
+        gst_video_info_set_format(&in_info, GST_VIDEO_FORMAT_RGBA, 64, 64);
+        GstBuffer *inb = gst_buffer_new_allocate(NULL, in_info.size, NULL);
+        gst_nv_convert_attach_surface(inb, src);
+        src = NULL; /* owned by inb */
+        GstBuffer *outb =
+            gst_buffer_new_wrapped_full(0, dst, sizeof(*dst), 0, sizeof(*dst), NULL, NULL);
+        CHECK(klass->transform(GST_BASE_TRANSFORM(conv), inb, outb) == GST_FLOW_OK,
+              "convert into descriptor output");
+        CHECK(gst_nv_convert_peek_surface(outb) == dst, "output still describes the pool surface");
+        guint8 r = 0, g = 0, b = 0, a = 0;
+        CHECK(read_dev_rgba_px(dst, 5, 5, &r, &g, &b, &a), "read descriptor output");
+        CHECK(g > 150 && r < 50 && a == 255, "converted pixels land in the descriptor surface");
+        gst_buffer_unref(outb);
+        gst_buffer_unref(inb);
+    }
+    if (src)
+        NvBufSurfaceDestroy(src);
+    if (dst)
+        NvBufSurfaceDestroy(dst);
+    gst_caps_unref(incaps);
+    gst_caps_unref(outcaps);
+    gst_object_unref(conv);
+}
+
 int main(int argc, char **argv)
 {
     /* Device 0 on this box is the RX 7900 XT. Hide the 780M (device 1). */
@@ -2818,6 +2917,8 @@ int main(int argc, char **argv)
     test_hip_frame_device_qdata_no_host_map();
     test_element_device_no_host_upload();
     test_element_device_resident_three_frames();
+    test_element_nvmm_descriptor_output_reused();
+    test_hip_colour_to_gray8_luma();
 
     GstVideoInfo in_info, out_info;
     gst_video_info_set_format(&in_info, GST_VIDEO_FORMAT_RGBA, 1920, 1080);
