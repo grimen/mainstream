@@ -5,8 +5,14 @@
  * result to a file" (DeepStream Gst-nvdsbins). The stock apps
  * (deepstream-pose-classification, deepstream-bodypose-3d,
  * runtime_source_add_delete, custom-tile-config) create it by factory name,
- * link raw video into its sink pad and set output-file, bitrate, codec
- * (pose-classification: codec=1 is HEVC) and enc-type (1: software encoder).
+ * link raw video into its sink pad and set output-file, bitrate, codec and
+ * enc-type (1: software encoder). Codec and container follow what each call
+ * site asks for:
+ *   deepstream-pose-classification  codec=1 //hevc
+ *   deepstream-bodypose-3d          codec=2 //hevc
+ *   runtime_source_add_delete       container=2, output-file test.mkv
+ * so codec 0 is H.264 and 1 or 2 is H.265; container 0 or 1 is MP4 and 2 is
+ * Matroska.
  *
  * The produced file is checked from the outside: qtdemux must parse it, the
  * video track must carry the expected codec, hold one sample per input frame
@@ -141,12 +147,12 @@ static gboolean count_frames(const char *desc, Count *c)
     return ok;
 }
 
-/* The file is a playable MP4: qtdemux parses it, and its video track decodes. */
-static Probe probe_file(const char *path)
+/* The file is playable: the demuxer parses it, and its video track decodes. */
+static Probe probe_file_with(const char *path, const char *demux)
 {
     Probe p = {FALSE, NULL, 0, -1};
     Count demuxed = {0, NULL};
-    gchar *desc = g_strdup_printf("filesrc location=%s ! qtdemux", path);
+    gchar *desc = g_strdup_printf("filesrc location=%s ! %s", path, demux);
     p.parsed = count_frames(desc, &demuxed);
     g_free(desc);
     p.codec = demuxed.caps_name;
@@ -158,13 +164,44 @@ static Probe probe_file(const char *path)
     if (!have(dec))
         return p;
     Count decoded = {0, NULL};
-    desc = g_strdup_printf("filesrc location=%s ! qtdemux ! %s ! %s", path,
+    desc = g_strdup_printf("filesrc location=%s ! %s ! %s ! %s", path, demux,
                            h265 ? "h265parse" : "h264parse", dec);
     if (count_frames(desc, &decoded))
         p.decoded = decoded.buffers;
     g_free(desc);
     g_free(decoded.caps_name);
     return p;
+}
+
+static Probe probe_file(const char *path)
+{
+    return probe_file_with(path, "qtdemux");
+}
+
+/* Reads the first n bytes of a file; FALSE when it is shorter. */
+static gboolean file_head(const char *path, unsigned char *buf, size_t n)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return FALSE;
+    size_t got = fread(buf, 1, n, f);
+    fclose(f);
+    return got == n;
+}
+
+/* ISO BMFF (MP4): the first box is "ftyp". */
+static gboolean is_mp4(const char *path)
+{
+    unsigned char h[8];
+    return file_head(path, h, sizeof h) && memcmp(h + 4, "ftyp", 4) == 0;
+}
+
+/* Matroska: the file starts with the EBML header ID 0x1A45DFA3. */
+static gboolean is_matroska(const char *path)
+{
+    static const unsigned char ebml[4] = {0x1A, 0x45, 0xDF, 0xA3};
+    unsigned char h[4];
+    return file_head(path, h, sizeof h) && memcmp(h, ebml, 4) == 0;
 }
 
 static off_t file_size(const char *path)
@@ -295,6 +332,82 @@ static void test_bitrate(void)
     CHECK(sizes[0] > 0 && sizes[1] > 2 * sizes[0], "higher bitrate, larger file");
 }
 
+/* deepstream-bodypose-3d: codec=2 //hevc. The value is accepted, reads back,
+ * and the file carries H.265. */
+static void test_bodypose_codec(void)
+{
+    GstElement *bin = make_bin();
+    if (!bin)
+        return;
+    guint codec = 9;
+    g_object_set(bin, "codec", 2, NULL);
+    g_object_get(bin, "codec", &codec, NULL);
+    CHECK(codec == 2, "codec=2 is accepted and reads back");
+    gst_object_unref(bin);
+    check_encode("H.265 software (codec=2)", "h265-codec2.mp4", 2, 1, "I420", "video/x-h265");
+}
+
+/* runtime_source_add_delete: container=2 with test.mkv writes Matroska;
+ * container 0 and 1 write MP4. */
+static void test_containers(void)
+{
+    if (!have("x264enc")) {
+        printf("skipped containers: x264enc not installed\n");
+        g_skip++;
+        return;
+    }
+    const struct {
+        guint container;
+        const char *file;
+        gboolean mkv;
+    } cases[] = {{0, "c0.mp4", FALSE},
+                 {1, "c1.mp4", FALSE},
+                 {2, "test.mkv", TRUE},
+                 /* An unknown container number falls back to MP4. */
+                 {7, "c7.mp4", FALSE}};
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        gchar *path = out_path(cases[i].file);
+        GstElement *bin = make_bin();
+        if (!bin) {
+            g_free(path);
+            continue;
+        }
+        g_object_set(bin, "container", cases[i].container, "output-file", path, "enc-type", 1,
+                     NULL);
+        guint got = 9;
+        g_object_get(bin, "container", &got, NULL);
+        CHECK(got == cases[i].container, "container reads back");
+        CHECK(encode(bin, "NV12", "smpte"), cases[i].file);
+        if (cases[i].mkv) {
+            CHECK(is_matroska(path), "container=2 writes a Matroska file");
+            CHECK(!is_mp4(path), "container=2 does not write MP4");
+        }
+        else {
+            CHECK(is_mp4(path), "container 0/1 writes an MP4 file");
+        }
+        Probe p = probe_file_with(path, cases[i].mkv ? "matroskademux" : "qtdemux");
+        CHECK(p.parsed, "the demuxer parses the file");
+        CHECK(p.codec && strcmp(p.codec, "video/x-h264") == 0, "container: H.264 track");
+        CHECK(p.samples == FRAMES, "container: one sample per input frame");
+        if (p.decoded >= 0)
+            CHECK(p.decoded == FRAMES, "container: decodes back to every frame");
+        g_free(p.codec);
+        g_free(path);
+    }
+}
+
+static int g_gobject_criticals;
+
+static void count_critical(const gchar *domain, GLogLevelFlags level, const gchar *message,
+                           gpointer data)
+{
+    (void)domain;
+    (void)level;
+    (void)data;
+    fprintf(stderr, "critical: %s\n", message);
+    g_gobject_criticals++;
+}
+
 /* A GStreamer installation without the parser or muxer the bin needs (for
  * example no h265parse) cannot produce the file. The bin must fail visibly:
  * an error on the bus, or no sink pad to link, never a crash or a silent
@@ -320,6 +433,43 @@ static void test_missing_plugins(void)
     }
     g_free(path);
 
+    /* After a codec switch that cannot be built, setting the encoder
+     * properties is still a plain property set: no GObject criticals. */
+    bin = make_bin();
+    if (bin) {
+        guint handler =
+            g_log_set_handler("GLib-GObject", G_LOG_LEVEL_CRITICAL, count_critical, NULL);
+        g_gobject_criticals = 0;
+        g_object_set(bin, "codec", 1, NULL);
+        g_object_set(bin, "bitrate", 2000000, "enc-type", 0, NULL);
+        guint bitrate = 0;
+        g_object_get(bin, "bitrate", &bitrate, NULL);
+        g_log_remove_handler("GLib-GObject", handler);
+        CHECK(g_gobject_criticals == 0, "no criticals after a failed codec switch");
+        CHECK(bitrate == 2000000, "bitrate still reads back after a failed codec switch");
+        gst_object_unref(bin);
+    }
+
+    /* Without a Matroska muxer, container=2 keeps writing a playable MP4. */
+    GstPluginFeature *mkvmux = gst_registry_lookup_feature(registry, "matroskamux");
+    if (mkvmux) {
+        gst_registry_remove_feature(registry, mkvmux);
+        gst_object_unref(mkvmux);
+    }
+    if (have("x264enc")) {
+        path = out_path("no-matroskamux.mkv");
+        bin = make_bin();
+        if (bin) {
+            g_object_set(bin, "container", 2, "output-file", path, "enc-type", 1, NULL);
+            CHECK(encode(bin, "NV12", "smpte"), "no matroskamux: still encodes");
+            CHECK(is_mp4(path), "no matroskamux: the file is MP4");
+            Probe p = probe_file(path);
+            CHECK(p.samples == FRAMES, "no matroskamux: one sample per input frame");
+            g_free(p.codec);
+        }
+        g_free(path);
+    }
+
     /* Without the H.264 encoder (the default codec) or the MP4 muxer there is
      * nothing to link raw video into. */
     const char *needed[] = {"nvv4l2h264enc", "qtmux"};
@@ -331,6 +481,8 @@ static void test_missing_plugins(void)
         }
         bin = make_bin();
         if (bin) {
+            /* Choosing a container on such a bin is harmless. */
+            g_object_set(bin, "container", 2, NULL);
             GstPad *sink = gst_element_get_static_pad(bin, "sink");
             CHECK(sink == NULL, needed[i]);
             if (sink)
@@ -360,6 +512,8 @@ int main(int argc, char **argv)
      * only a software one exists. */
     check_encode("H.264 hardware preferred", "hw.mp4", 0, 0, "NV12", "video/x-h264");
     test_bitrate();
+    test_bodypose_codec();
+    test_containers();
 
     /* codec switched back and forth before linking: the last value wins. */
     if (have("x264enc")) {

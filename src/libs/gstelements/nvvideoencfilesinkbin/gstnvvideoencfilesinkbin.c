@@ -7,6 +7,16 @@
 
 #include <gst/gst.h>
 
+/*
+ * Property numbering follows the stock apps that create this bin:
+ *   codec      0: H.264; 1 or 2: H.265 (pose-classification sets 1 and
+ *              bodypose-3d sets 2, both for HEVC)
+ *   container  0 or 1: MP4; 2: Matroska (runtime_source_add_delete sets 2
+ *              with a .mkv output file)
+ */
+#define CODEC_MAX 2
+#define CONTAINER_MKV 2
+
 typedef struct _GstNvVideoEncFileSinkBin {
     GstBin parent;
     GstElement *encoder;
@@ -41,10 +51,21 @@ enum {
 static GstStaticPadTemplate sink_template =
     GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS_ANY);
 
+static gboolean codec_is_h265(guint codec)
+{
+    return codec != 0;
+}
+
+static const gchar *mux_factory(guint container)
+{
+    return container == CONTAINER_MKV ? "matroskamux" : "qtmux";
+}
+
 static gboolean create_encoder(GstNvVideoEncFileSinkBin *self)
 {
-    const gchar *encoder_name = self->codec == 1 ? "nvv4l2h265enc" : "nvv4l2h264enc";
-    const gchar *parser_name = self->codec == 1 ? "h265parse" : "h264parse";
+    gboolean h265 = codec_is_h265(self->codec);
+    const gchar *encoder_name = h265 ? "nvv4l2h265enc" : "nvv4l2h264enc";
+    const gchar *parser_name = h265 ? "h265parse" : "h264parse";
     GstElement *encoder = gst_element_factory_make(encoder_name, NULL);
     GstElement *parser = gst_element_factory_make(parser_name, NULL);
     if (!encoder || !parser) {
@@ -88,6 +109,33 @@ static gboolean replace_encoder(GstNvVideoEncFileSinkBin *self)
     return TRUE;
 }
 
+/* Swaps the muxer for the container's; the bin keeps its current muxer when
+ * the new one cannot be created or linked. */
+static void replace_mux(GstNvVideoEncFileSinkBin *self)
+{
+    const gchar *name = mux_factory(self->container);
+    if (!self->mux || !self->filesink)
+        return;
+    GstElementFactory *current = gst_element_get_factory(self->mux);
+    if (current && g_strcmp0(GST_OBJECT_NAME(current), name) == 0)
+        return;
+    GstElement *mux = gst_element_factory_make(name, NULL);
+    if (!mux) {
+        GST_ERROR_OBJECT(self, "could not create %s; keeping the current container", name);
+        return;
+    }
+    gst_element_set_state(self->mux, GST_STATE_NULL);
+    if (self->parser)
+        gst_element_unlink(self->parser, self->mux);
+    gst_element_unlink(self->mux, self->filesink);
+    gst_bin_remove(GST_BIN(self), self->mux);
+    gst_bin_add(GST_BIN(self), mux);
+    self->mux = mux;
+    if (!gst_element_link(mux, self->filesink) ||
+        (self->parser && !gst_element_link(self->parser, mux)))
+        GST_ERROR_OBJECT(self, "could not link %s", name);
+}
+
 static void gst_nv_video_enc_file_sink_bin_set_property(GObject *object, guint property_id,
                                                         const GValue *value, GParamSpec *pspec)
 {
@@ -100,31 +148,30 @@ static void gst_nv_video_enc_file_sink_bin_set_property(GObject *object, guint p
             break;
         case PROP_BITRATE:
             self->bitrate = g_value_get_uint(value);
-            g_object_set(self->encoder, "bitrate", self->bitrate, NULL);
+            if (self->encoder)
+                g_object_set(self->encoder, "bitrate", self->bitrate, NULL);
             break;
         case PROP_CODEC: {
             guint codec = g_value_get_uint(value);
-            if (codec > 1) {
-                GST_WARNING_OBJECT(self, "unsupported codec %u; using H.264", codec);
-                codec = 0;
-            }
-            if (codec != self->codec) {
-                self->codec = codec;
+            gboolean rebuild = codec_is_h265(codec) != codec_is_h265(self->codec);
+            self->codec = codec;
+            if (rebuild || !self->encoder)
                 replace_encoder(self);
-            }
             break;
         }
         case PROP_ENC_TYPE:
             self->enc_type = g_value_get_uint(value);
-            g_object_set(self->encoder, "hw-encode", self->enc_type == 0, NULL);
+            if (self->encoder)
+                g_object_set(self->encoder, "hw-encode", self->enc_type == 0, NULL);
             break;
         case PROP_GPU_ID:
             self->gpu_id = g_value_get_uint(value);
             break;
         case PROP_CONTAINER:
             self->container = g_value_get_uint(value);
-            if (self->container != 0)
-                GST_WARNING_OBJECT(self, "only the MP4 container is supported");
+            if (self->container > CONTAINER_MKV)
+                GST_WARNING_OBJECT(self, "unknown container %u; writing MP4", self->container);
+            replace_mux(self);
             break;
         default:
             G_OBJECT_WARN_INVALID_PROPERTY_ID(object, property_id, pspec);
@@ -175,15 +222,15 @@ static void gst_nv_video_enc_file_sink_bin_class_init(GstNvVideoEncFileSinkBinCl
     object->finalize = gst_nv_video_enc_file_sink_bin_finalize;
     g_object_class_install_property(
         object, PROP_OUTPUT_FILE,
-        g_param_spec_string("output-file", "Output file", "MP4 output path", NULL,
+        g_param_spec_string("output-file", "Output file", "Output file path", NULL,
                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     g_object_class_install_property(
         object, PROP_BITRATE,
         g_param_spec_uint("bitrate", "Bitrate", "Encoded bitrate in bits per second", 0, G_MAXUINT,
                           4000000, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     g_object_class_install_property(object, PROP_CODEC,
-                                    g_param_spec_uint("codec", "Codec", "0: H.264, 1: H.265", 0, 1,
-                                                      0,
+                                    g_param_spec_uint("codec", "Codec", "0: H.264, 1 or 2: H.265",
+                                                      0, CODEC_MAX, 0,
                                                       G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     g_object_class_install_property(object, PROP_ENC_TYPE,
                                     g_param_spec_uint("enc-type", "Encoder type",
@@ -193,13 +240,13 @@ static void gst_nv_video_enc_file_sink_bin_class_init(GstNvVideoEncFileSinkBinCl
                                     g_param_spec_uint("gpu-id", "GPU ID", "GPU device index", 0,
                                                       G_MAXUINT, 0,
                                                       G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
-    g_object_class_install_property(object, PROP_CONTAINER,
-                                    g_param_spec_uint("container", "Container",
-                                                      "Output container (0: MP4)", 0, G_MAXUINT, 0,
-                                                      G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+    g_object_class_install_property(
+        object, PROP_CONTAINER,
+        g_param_spec_uint("container", "Container", "Output container (0 or 1: MP4, 2: Matroska)",
+                          0, G_MAXUINT, 0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
     gst_element_class_add_static_pad_template(element, &sink_template);
     gst_element_class_set_static_metadata(element, "DeepStream encoder file sink bin", "Sink/Bin",
-                                          "Encodes raw video and writes an MP4 file",
+                                          "Encodes raw video and writes an MP4 or Matroska file",
                                           "mainstream contributors");
 }
 
@@ -207,7 +254,7 @@ static void gst_nv_video_enc_file_sink_bin_init(GstNvVideoEncFileSinkBin *self)
 {
     self->bitrate = 4000000;
     self->output_file = g_strdup("out.mp4");
-    self->mux = gst_element_factory_make("qtmux", NULL);
+    self->mux = gst_element_factory_make(mux_factory(0), NULL);
     self->filesink = gst_element_factory_make("filesink", NULL);
     if (!self->mux || !self->filesink)
         return;
