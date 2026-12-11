@@ -295,7 +295,12 @@ def main() -> None:
         )
         checked(["cmake", "--build", str(app_build)])
         executable = app_build / executable_name
-        raw, h264, mp4 = media(tmp)
+        # test3 decodes the clip on four sources into a 1920x1080 batch of
+        # four, so it uses a quarter of the frames: the same 120 frames per
+        # run as the single-source samples. With 120 per source the CPU-only
+        # scaling path (no AMD device, Debug coverage build) needs about 140 s
+        # and passes only beyond the 120 s budget below.
+        raw, h264, mp4 = media(tmp, 30 if args.app == "test3" else 120)
         config = infer_config(tmp, parser)
         broker = tmp / "broker"
         broker.mkdir()
