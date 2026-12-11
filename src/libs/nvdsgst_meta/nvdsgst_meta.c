@@ -123,9 +123,17 @@ NvDsMeta *gst_buffer_add_nvds_meta(GstBuffer *buffer, gpointer meta_data, gpoint
     return m;
 }
 
+/* gstnvdsmeta.h: "gst_buffer_get_nvds_meta() gets the last added NvDsMeta".
+ * GStreamer iterates metas in attach order, so the last match is the last
+ * added. */
 NvDsMeta *gst_buffer_get_nvds_meta(GstBuffer *buffer)
 {
-    return (NvDsMeta *)gst_buffer_get_meta(buffer, nvds_meta_api_get_type());
+    gpointer state = NULL;
+    GstMeta *gm;
+    NvDsMeta *last = NULL;
+    while ((gm = gst_buffer_iterate_meta_filtered(buffer, &state, nvds_meta_api_get_type())))
+        last = (NvDsMeta *)gm;
+    return last;
 }
 
 NvDsBatchMeta *gst_buffer_get_nvds_batch_meta(GstBuffer *buffer)

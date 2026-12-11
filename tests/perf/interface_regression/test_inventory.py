@@ -18,7 +18,6 @@ class InventoryTests(unittest.TestCase):
             "gst_helper::gst_nvevent_new_pad_added",
             "gst_helper::gst_nvquery_batch_size_new",
             "nvdsgst_meta::gst_buffer_add_nvds_meta",
-            "nvbufsurface::Raw2NvBufSurface",
             "gstnvdsseimeta::gst_video_sei_meta_api_get_type",
             "gstnvdsseimeta::gst_buffer_add_video_sei_meta",
         ):
@@ -80,6 +79,47 @@ class InventoryTests(unittest.TestCase):
             "NvBufSurfaceSyncGpuL2CacheForDevice",
         ):
             self.assertEqual(rows["nvbufsurface::" + name]["scope"], "gpu")
+
+    def test_device_bound_interfaces_are_not_cpu_workloads(self):
+        # DECISION-CPU-REFERENCE-PRECONDITIONS.md section 3: the object
+        # encoder takes a GPU id (Apache deepstream_test4_app.c:985-988) and
+        # NvDCF context/work methods run on the compute target that
+        # NvMOT_Query reports (nvdstracker.h computeConfig).
+        rows = {r["id"]: r for r in generate()["interfaces"]}
+        for name in (
+            "nvds_obj_enc_create_context",
+            "nvds_obj_enc_destroy_context",
+            "nvds_obj_enc_process",
+            "nvds_obj_enc_finish",
+        ):
+            self.assertEqual(rows["nvds_batch_jpegenc::" + name]["scope"], "gpu")
+        for name in (
+            "NvMOT_Init",
+            "NvMOT_DeInit",
+            "NvMOT_Process",
+            "NvMOT_RemoveStreams",
+            "NvMOT_RetrieveMiscData",
+            "NvMOT_UpdateParams",
+        ):
+            self.assertEqual(rows["nvmot_nvdcf::" + name]["scope"], "gpu")
+        self.assertEqual(rows["nvmot_nvdcf::NvMOT_Query"]["scope"], "cpu")
+        self.assertEqual(rows["nvmot_iou::NvMOT_Process"]["scope"], "cpu")
+
+    def test_interfaces_without_a_valid_reference_are_listed_with_a_reason(self):
+        # DECISION-CPU-REFERENCE-PRECONDITIONS.md section 4.
+        rows = {r["id"]: r for r in generate()["interfaces"]}
+        expected = {
+            "nvds_meta::nvds_remove_user_meta_from_roi",
+            "nvbufsurface::NvBufSurface2Raw",
+            "nvbufsurface::Raw2NvBufSurface",
+            "gst_helper::gst_nvquery_text_embedding_parse",
+            "gst_helper::gst_nvquery_text_embedding_parse_request",
+            "nvds_yml_parser::nvds_parse_alsasrc",
+        }
+        listed = {i for i, r in rows.items() if r["scope"] == "no_reference"}
+        self.assertEqual(listed, expected)
+        for name in expected:
+            self.assertTrue(rows[name].get("reason"), name)
 
     def test_ids_are_unique_and_checked_in_inventory_matches_sources(self):
         generated = generate()

@@ -67,6 +67,15 @@ def required_interfaces(inventory, only):
     return set(only) or cpu
 
 
+def no_reference_interfaces(inventory):
+    """CPU interfaces without a valid NVIDIA reference, kept visible with why."""
+    return [
+        dict(interface=r["id"], reason=r["reason"])
+        for r in inventory["interfaces"]
+        if r["scope"] == "no_reference"
+    ]
+
+
 def compare(baseline, candidate, required):
     for key in ("schema", "host", "controls", "workloads"):
         if baseline.get(key) != candidate.get(key) or not baseline.get(key):
@@ -208,6 +217,7 @@ def main():
         p.error("collection inventory differs from the requested inventory")
     result = compare(baseline, candidate, required)
     result["source_verified"] = True
+    result["no_reference"] = no_reference_interfaces(inventory)
     if args.only:
         # A focused decision is never full-inventory acceptance.
         result["selection"] = sorted(required)
@@ -230,6 +240,8 @@ def main():
         f"{len(result['noisy_decisions'])} decisions noisy (CV > 5%, thresholds unchanged); "
         f"{len(result['output_differences'])} output differences reported, not gated"
     )
+    for row in result["no_reference"]:
+        print("NO-REFERENCE", row["interface"], "-", row["reason"])
     raise SystemExit(
         2 if result["status"] == "incomplete" else 1 if result["status"] == "fail" else 0
     )

@@ -1,17 +1,17 @@
 {
   "schema": 1,
   "sources": {
-    "abi/gst_helper.sym": "f424eee75717659fd39f0b231621b182ba4748150e2805d24e98f2f199aae1f4",
+    "abi/gst_helper.sym": "8b449bd571eab98bff86864a30a785419f5308cefcd85417ec6bc0ffe3877f88",
     "abi/nvbufsurftransform.sym": "ebd883ec0e870764adcdc042b9d5b769fd8b6203b6184a4a4a19c7964068739b",
     "abi/nvds_batch_jpegenc.sym": "f241d8effabfc4fc40cda8288268d81506010edcad89e219ddd236ac7c97e6e6",
     "abi/nvds_inferutils.sym": "b4527bbb0ae17afcb3d8fa1b4371fefce3811445d7069dc3fd79757def542ff6",
     "abi/nvds_logger.sym": "79f5579bcc630290810f5294e7e31760eecac1ed145345c95918f5c0a85025ec",
-    "abi/nvds_meta.sym": "a8fe39be9697703f0068fc4d4232d2dd4208b22261a23cd4bf049a7a56dbc495",
+    "abi/nvds_meta.sym": "45961139049b3e02f0b6779d8453f367b1aa5c8d9ad0e1b81f4cc1efc95efd8f",
     "abi/nvds_yml_parser.sym": "0f44dadafb0605fe03c4fc39fce5f35bf19026dbc7e0b538b60e0eb0916c7ebb",
     "abi/nvdsgst_meta.sym": "71760cdf93b46385ec11165c849842e517f4439767384a51e748a6dd2cc3c5e9",
     "abi/nvmot_iou.sym": "9c90d78fedcaebf8d548e140f6c1677ac8feecc6c5d96f0c951e333581c70aa2",
     "abi/nvmot_nvdcf.sym": "9c90d78fedcaebf8d548e140f6c1677ac8feecc6c5d96f0c951e333581c70aa2",
-    "abi/provider_migraphx.sym": "a11f243a56422c308489fab8fee89372129c0b56cb81a88d611a0d76bc7789d0",
+    "abi/provider_migraphx.sym": "b5bb60d84eede644b9aa8fd01f49a8d3232174df261427d1e04c55af804db8a2",
     "includes/nvbufsurface.h": "6e9b1fc099f4f17de91f492356d8e376d849d2740af662005ee10e465e6fef9d",
     "includes/nvds_version.h": "70baea831f6c8036b003fd31ef51743d30f15691b98f2b058a0a60f3e4c15ca9",
     "includes/gstnvdsseimeta.h": "ca3c89401a67d42d2f64acbc91a204e0d1e4b37cf33915448daea4127696d55b",
@@ -658,13 +658,15 @@
       "id": "gst_helper::gst_nvquery_text_embedding_parse",
       "library": "gst_helper",
       "symbol": "gst_nvquery_text_embedding_parse",
-      "scope": "cpu"
+      "scope": "no_reference",
+      "reason": "reference parse does not return the data the header documents"
     },
     {
       "id": "gst_helper::gst_nvquery_text_embedding_parse_request",
       "library": "gst_helper",
       "symbol": "gst_nvquery_text_embedding_parse_request",
-      "scope": "cpu"
+      "scope": "no_reference",
+      "reason": "reference parse does not return the input the header documents"
     },
     {
       "id": "gst_helper::gst_nvquery_text_embedding_set",
@@ -810,7 +812,8 @@
       "id": "nvbufsurface::NvBufSurface2Raw",
       "library": "nvbufsurface",
       "symbol": "NvBufSurface2Raw",
-      "scope": "cpu"
+      "scope": "no_reference",
+      "reason": "header leaves the supported memory types open; reference copies no SYSTEM bytes"
     },
     {
       "id": "nvbufsurface::NvBufSurfaceAllocate",
@@ -936,7 +939,8 @@
       "id": "nvbufsurface::Raw2NvBufSurface",
       "library": "nvbufsurface",
       "symbol": "Raw2NvBufSurface",
-      "scope": "cpu"
+      "scope": "no_reference",
+      "reason": "header leaves the supported memory types open; reference copies no SYSTEM bytes"
     },
     {
       "id": "nvbufsurftransform::NvBufSurfTransform",
@@ -1020,25 +1024,25 @@
       "id": "nvds_batch_jpegenc::nvds_obj_enc_create_context",
       "library": "nvds_batch_jpegenc",
       "symbol": "nvds_obj_enc_create_context",
-      "scope": "cpu"
+      "scope": "gpu"
     },
     {
       "id": "nvds_batch_jpegenc::nvds_obj_enc_destroy_context",
       "library": "nvds_batch_jpegenc",
       "symbol": "nvds_obj_enc_destroy_context",
-      "scope": "cpu"
+      "scope": "gpu"
     },
     {
       "id": "nvds_batch_jpegenc::nvds_obj_enc_finish",
       "library": "nvds_batch_jpegenc",
       "symbol": "nvds_obj_enc_finish",
-      "scope": "cpu"
+      "scope": "gpu"
     },
     {
       "id": "nvds_batch_jpegenc::nvds_obj_enc_process",
       "library": "nvds_batch_jpegenc",
       "symbol": "nvds_obj_enc_process",
-      "scope": "cpu"
+      "scope": "gpu"
     },
     {
       "id": "nvds_inferutils::NvDsInferDBScanCluster",
@@ -1566,7 +1570,8 @@
       "id": "nvds_meta::nvds_remove_user_meta_from_roi",
       "library": "nvds_meta",
       "symbol": "nvds_remove_user_meta_from_roi",
-      "scope": "cpu"
+      "scope": "no_reference",
+      "reason": "no Apache call site; reference exits on a complete ROI fixture"
     },
     {
       "id": "nvds_meta::nvds_version",
@@ -1590,7 +1595,8 @@
       "id": "nvds_yml_parser::nvds_parse_alsasrc",
       "library": "nvds_yml_parser",
       "symbol": "nvds_parse_alsasrc",
-      "scope": "cpu"
+      "scope": "no_reference",
+      "reason": "reference does not set the configured ALSA device"
     },
     {
       "id": "nvds_yml_parser::nvds_parse_codec_status",
@@ -1830,19 +1836,19 @@
       "id": "nvmot_nvdcf::NvMOT_DeInit",
       "library": "nvmot_nvdcf",
       "symbol": "NvMOT_DeInit",
-      "scope": "cpu"
+      "scope": "gpu"
     },
     {
       "id": "nvmot_nvdcf::NvMOT_Init",
       "library": "nvmot_nvdcf",
       "symbol": "NvMOT_Init",
-      "scope": "cpu"
+      "scope": "gpu"
     },
     {
       "id": "nvmot_nvdcf::NvMOT_Process",
       "library": "nvmot_nvdcf",
       "symbol": "NvMOT_Process",
-      "scope": "cpu"
+      "scope": "gpu"
     },
     {
       "id": "nvmot_nvdcf::NvMOT_Query",
@@ -1854,19 +1860,19 @@
       "id": "nvmot_nvdcf::NvMOT_RemoveStreams",
       "library": "nvmot_nvdcf",
       "symbol": "NvMOT_RemoveStreams",
-      "scope": "cpu"
+      "scope": "gpu"
     },
     {
       "id": "nvmot_nvdcf::NvMOT_RetrieveMiscData",
       "library": "nvmot_nvdcf",
       "symbol": "NvMOT_RetrieveMiscData",
-      "scope": "cpu"
+      "scope": "gpu"
     },
     {
       "id": "nvmot_nvdcf::NvMOT_UpdateParams",
       "library": "nvmot_nvdcf",
       "symbol": "NvMOT_UpdateParams",
-      "scope": "cpu"
+      "scope": "gpu"
     },
     {
       "id": "provider_migraphx::provider_api_version",
@@ -1920,6 +1926,12 @@
       "id": "provider_migraphx::provider_run",
       "library": "provider_migraphx",
       "symbol": "provider_run",
+      "scope": "internal"
+    },
+    {
+      "id": "provider_migraphx::provider_set_int8_calibration",
+      "library": "provider_migraphx",
+      "symbol": "provider_set_int8_calibration",
       "scope": "internal"
     },
     {

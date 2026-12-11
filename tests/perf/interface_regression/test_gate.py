@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import unittest
 
-from gate import classify, compare, describe, required_interfaces
+from gate import classify, compare, describe, no_reference_interfaces, required_interfaces
 
 
 class GateTests(unittest.TestCase):
@@ -213,8 +213,18 @@ class SelectionTests(unittest.TestCase):
             dict(id="meta::copy", scope="cpu"),
             dict(id="meta::acquire", scope="cpu"),
             dict(id="surface::map", scope="gpu"),
+            dict(id="meta::roi", scope="no_reference", reason="reference crashes"),
         ]
     )
+
+    def test_no_reference_interfaces_are_not_required_and_stay_listed(self):
+        self.assertNotIn("meta::roi", required_interfaces(self.inventory, []))
+        self.assertEqual(
+            no_reference_interfaces(self.inventory),
+            [dict(interface="meta::roi", reason="reference crashes")],
+        )
+        with self.assertRaisesRegex(ValueError, "not a CPU"):
+            required_interfaces(self.inventory, ["meta::roi"])
 
     def test_default_requires_every_cpu_interface(self):
         self.assertEqual(required_interfaces(self.inventory, []), {"meta::copy", "meta::acquire"})

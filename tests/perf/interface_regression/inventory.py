@@ -10,6 +10,53 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 
+# docs/research/contracts/DECISION-CPU-REFERENCE-PRECONDITIONS.md section 3:
+# device-bound public interfaces (measured with the GPU cohort, not on CPU).
+DEVICE_BOUND = {
+    "nvds_batch_jpegenc": None,  # every method: the context takes a GPU id
+    "nvmot_nvdcf": {
+        "NvMOT_Init",
+        "NvMOT_DeInit",
+        "NvMOT_Process",
+        "NvMOT_RemoveStreams",
+        "NvMOT_RetrieveMiscData",
+        "NvMOT_UpdateParams",
+    },
+}
+
+# Section 4: CPU interfaces for which no documented recipe gives a valid
+# NVIDIA reference workload. MainStream keeps its contract tests; the gate
+# lists these instead of deciding them, and never turns them into passes.
+NO_REFERENCE = {
+    "nvds_meta::nvds_remove_user_meta_from_roi": (
+        "no Apache call site; reference exits on a complete ROI fixture"
+    ),
+    "nvbufsurface::NvBufSurface2Raw": (
+        "header leaves the supported memory types open; reference copies no SYSTEM bytes"
+    ),
+    "nvbufsurface::Raw2NvBufSurface": (
+        "header leaves the supported memory types open; reference copies no SYSTEM bytes"
+    ),
+    "gst_helper::gst_nvquery_text_embedding_parse": (
+        "reference parse does not return the data the header documents"
+    ),
+    "gst_helper::gst_nvquery_text_embedding_parse_request": (
+        "reference parse does not return the input the header documents"
+    ),
+    "nvds_yml_parser::nvds_parse_alsasrc": ("reference does not set the configured ALSA device"),
+}
+
+
+def classify_scope(row):
+    """Apply the device-bound and no-reference decisions to one row."""
+    symbols = DEVICE_BOUND.get(row["library"], ())
+    if row["library"] in DEVICE_BOUND and (symbols is None or row["symbol"] in symbols):
+        row["scope"] = "gpu"
+    if row["id"] in NO_REFERENCE:
+        row["scope"] = "no_reference"
+        row["reason"] = NO_REFERENCE[row["id"]]
+    return row
+
 
 def generate():
     rows = {}
@@ -85,7 +132,7 @@ def generate():
     return dict(
         schema=1,
         sources=sources,
-        interfaces=sorted(rows.values(), key=lambda row: row["id"]),
+        interfaces=sorted((classify_scope(r) for r in rows.values()), key=lambda row: row["id"]),
         limitations=[
             "Public metadata, surface and GStreamer helper C declarations plus frozen ABI; C++ methods, plugin properties, network services and bindings still require inventory expansion. Missing CPU measurements block coverage completion."
         ],

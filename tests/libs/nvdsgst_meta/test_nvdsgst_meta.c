@@ -72,6 +72,23 @@ int main(int argc, char **argv)
     CHECK(gst_buffer_get_nvds_meta(buf) == m, "get_nvds_meta roundtrip");
     CHECK(gst_buffer_get_nvds_batch_meta(buf) == b, "batch extract roundtrip");
 
+    /* T2b gstnvdsmeta.h: "Multiple groups of metadata may be attached by
+     * different elements. gst_buffer_get_nvds_meta() gets the last added
+     * NvDsMeta." */
+    {
+        GstBuffer *two = gst_buffer_new();
+        NvDsMeta *first =
+            gst_buffer_add_nvds_meta(two, (gpointer)g_strdup("first"), NULL, c_copy, c_free);
+        NvDsMeta *last =
+            gst_buffer_add_nvds_meta(two, (gpointer)g_strdup("last"), NULL, c_copy, c_free);
+        CHECK(first && last && first != last, "attach two NvDsMeta groups");
+        CHECK(gst_buffer_get_nvds_meta(two) == last, "get_nvds_meta returns the last added");
+        NvDsMeta *third =
+            gst_buffer_add_nvds_meta(two, (gpointer)g_strdup("third"), NULL, c_copy, c_free);
+        CHECK(gst_buffer_get_nvds_meta(two) == third, "a later attach becomes the last added");
+        gst_buffer_unref(two);
+    }
+
     /* T3 buffer copy invokes transform -> copied batch via copy_func chain */
     GstBuffer *buf2 = gst_buffer_copy_region(buf, GST_BUFFER_COPY_ALL, 0, 16);
     NvDsBatchMeta *b2 = gst_buffer_get_nvds_batch_meta(buf2);
