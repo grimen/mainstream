@@ -23,6 +23,10 @@
 
 #include "gstnvunixfd.h"
 
+/* Zero-copy probe counters exported for the IPC sample probe. */
+guint64 gst_nv_unixfd_import_hits(void);
+guint64 gst_nv_unixfd_host_copy_hits(void);
+
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
     do {                                                                                           \
@@ -250,6 +254,8 @@ static void test_unixfd_roundtrip(void)
     RoundtripCtx received = {0, FALSE, GST_CLOCK_TIME_NONE};
     GstMessage *msg;
     gboolean got = FALSE;
+    guint64 host_copies = gst_nv_unixfd_host_copy_hits();
+    guint64 imports = gst_nv_unixfd_import_hits();
 
     snprintf(path, sizeof(path), "/tmp/nvunixfd-test-%d", (int)getpid());
     unlink(path);
@@ -350,6 +356,11 @@ static void test_unixfd_roundtrip(void)
     if (have_factory("unixfdsrc") && have_factory("unixfdsink")) {
         CHECK(received.fd_backed, "native unixfd roundtrip retains FD-backed memory");
         CHECK(GST_CLOCK_TIME_IS_VALID(received.first_pts), "native unixfd preserves timestamps");
+        /* videotestsrc frames are host memory: each one sent is a host copy,
+         * and the receiver never counts host memory as a device import. */
+        CHECK(gst_nv_unixfd_host_copy_hits() - host_copies >= received.count,
+              "host frames count as host copies");
+        CHECK(gst_nv_unixfd_import_hits() == imports, "host frames are not device imports");
     }
 
     gst_element_set_state(src_pipe, GST_STATE_NULL);
@@ -543,10 +554,9 @@ static void test_raw_producer_negotiates_nvmm_consumer(void)
         printf("SKIP nvmm producer cannot bind\n");
         return;
     }
-    src_pipe = gst_parse_launch(
-        "nvunixfdsrc name=usrc ! video/x-raw(memory:NVMM),format=NV12 ! "
-        "fakesink name=fs sync=false",
-        &err);
+    src_pipe = gst_parse_launch("nvunixfdsrc name=usrc ! video/x-raw(memory:NVMM),format=NV12 ! "
+                                "fakesink name=fs sync=false",
+                                &err);
     CHECK(src_pipe != NULL, "NVMM consumer parses");
     if (!src_pipe) {
         g_clear_error(&err);
@@ -557,8 +567,8 @@ static void test_raw_producer_negotiates_nvmm_consumer(void)
     }
     {
         GstElement *usrc = gst_bin_get_by_name(GST_BIN(src_pipe), "usrc");
-        g_object_set(usrc, "socket-path", path, "connection-attempts", 20,
-                     "connection-interval", G_GUINT64_CONSTANT(100000), NULL);
+        g_object_set(usrc, "socket-path", path, "connection-attempts", 20, "connection-interval",
+                     G_GUINT64_CONSTANT(100000), NULL);
         gst_object_unref(usrc);
     }
     fakesink = gst_bin_get_by_name(GST_BIN(src_pipe), "fs");

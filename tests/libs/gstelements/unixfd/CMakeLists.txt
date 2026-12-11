@@ -19,3 +19,13 @@ set_tests_properties(nvunixfd_surface PROPERTIES TIMEOUT 40
     SKIP_REGULAR_EXPRESSION "^SKIP:"
     ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 set_tests_properties(nvunixfd PROPERTIES TIMEOUT 30 SKIP_REGULAR_EXPRESSION "^SKIP")
+pkg_check_modules(GST_IPC REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0
+                  gstreamer-video-1.0 gstreamer-allocators-1.0)
+add_executable(test_nvunixfd_ipc test_nvunixfd_ipc.c)
+target_include_directories(test_nvunixfd_ipc PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
+target_link_libraries(test_nvunixfd_ipc PRIVATE PkgConfig::GST_IPC)
+target_compile_options(test_nvunixfd_ipc PRIVATE -Wall -Wextra -Werror)
+add_dependencies(test_nvunixfd_ipc gstnvunixfd)
+add_test(NAME nvunixfd_ipc COMMAND test_nvunixfd_ipc)
+set_tests_properties(nvunixfd_ipc PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP:"
+    ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")

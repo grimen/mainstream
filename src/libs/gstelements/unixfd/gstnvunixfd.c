@@ -6,8 +6,8 @@
  * libgstnvunixfd.so is CLOSED-SET; this does not read that binary.
  * gpu-id / buffer-copy / compute-hw / meta-(de)serialization-lib are
  * accepted no-ops. connection-* wait for the control socket path.
- * mainstream patch (patches/unixfd-video-layout.patch): derive imported video layout from pad caps when
- * GstVideoMeta is absent, matching upstream IPC buffers.
+ * mainstream patch (patches/unixfd-video-layout.patch): derive imported video layout from pad caps
+ * when GstVideoMeta is absent, matching upstream IPC buffers.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -213,8 +213,13 @@ static GstPadProbeReturn export_device_surface(GstPad *pad, GstPadProbeInfo *inf
         GST_ELEMENT_ERROR(user, RESOURCE, FAILED, ("Cannot describe DMA-BUF planes"), (NULL));
         return GST_PAD_PROBE_DROP;
     }
+    /* unixfdsink keeps `out` until every client releases it. The producer
+     * buffer owns the surface (often a pool slot); keep it alive as long, so
+     * the frame is not recycled while a receiver still reads the DMA-BUF. */
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(out),
+                              g_quark_from_static_string("nvunixfd-producer-buffer"), in,
+                              (GDestroyNotify)gst_buffer_unref);
     GST_PAD_PROBE_INFO_DATA(info) = out;
-    gst_buffer_unref(in);
     return GST_PAD_PROBE_OK;
 }
 
