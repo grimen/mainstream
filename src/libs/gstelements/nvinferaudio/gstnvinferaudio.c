@@ -219,53 +219,50 @@ static gboolean run_model(GstNvInferAudio *s, const gfloat *mel, guint frames, g
         }
         return FALSE;
     }
-    if (s->provider) {
-        ProviderTensor in = {
-            .name = "input", .ptr = mel, .shape = shape, .shape_len = 4, .device = 0};
-        ProviderTensor *outs = NULL;
-        int32_t nout = 0;
-        ProviderStatus status = provider_program_get(s->provider, shape, 4, 1, &s->program);
-        if (status != NV_PROV_OK) {
-            GST_WARNING_OBJECT(s, "audio model compile: %s (%s)", provider_status_string(status),
-                               provider_error_string(s->provider));
-            return FALSE;
-        }
-        if (!s->logged_compile) {
-            const char *target = provider_compile_target();
-            GST_INFO_OBJECT(s, "audio onnx compiled backend=libmigraphx_c target=%s",
-                            (target && target[0]) ? target : "unrecorded");
-            s->logged_compile = TRUE;
-        }
-        static const char *names[] = {"input", "input.1", "input1", "data", "A", NULL};
-        gboolean ok = FALSE;
-        for (guint i = 0; names[i]; ++i) {
-            in.name = names[i];
-            status = provider_run(s->provider, s->program, &in, 1, &outs, &nout);
-            if (status == NV_PROV_OK && nout > 0) {
-                gsize n = 1;
-                for (int32_t d = 0; d < outs[0].shape_len; ++d) {
-                    if (outs[0].shape[d] <= 0 || n > G_MAXSIZE / (gsize)outs[0].shape[d]) {
-                        n = 0;
-                        break;
-                    }
-                    n *= (gsize)outs[0].shape[d];
-                }
-                if (n && copy_scores(&outs[0], n, out)) {
-                    *count = n;
-                    ok = TRUE;
-                }
-                provider_outputs_release(s->provider, outs);
-                break;
-            }
-            GST_DEBUG_OBJECT(s, "audio model input %s: %s (%s)", in.name,
-                             provider_status_string(status), provider_error_string(s->provider));
-        }
-        if (!ok)
-            GST_WARNING_OBJECT(s, "audio model run: %s (%s)", provider_status_string(status),
-                               provider_error_string(s->provider));
-        return ok;
+    /* start() leaves either an ORT session or a MIGraphX provider. */
+    ProviderTensor in = {.name = "input", .ptr = mel, .shape = shape, .shape_len = 4, .device = 0};
+    ProviderTensor *outs = NULL;
+    int32_t nout = 0;
+    ProviderStatus status = provider_program_get(s->provider, shape, 4, 1, &s->program);
+    if (status != NV_PROV_OK) {
+        GST_WARNING_OBJECT(s, "audio model compile: %s (%s)", provider_status_string(status),
+                           provider_error_string(s->provider));
+        return FALSE;
     }
-    return FALSE;
+    if (!s->logged_compile) {
+        const char *target = provider_compile_target();
+        GST_INFO_OBJECT(s, "audio onnx compiled backend=libmigraphx_c target=%s",
+                        (target && target[0]) ? target : "unrecorded");
+        s->logged_compile = TRUE;
+    }
+    static const char *names[] = {"input", "input.1", "input1", "data", "A", NULL};
+    gboolean ok = FALSE;
+    for (guint i = 0; names[i]; ++i) {
+        in.name = names[i];
+        status = provider_run(s->provider, s->program, &in, 1, &outs, &nout);
+        if (status == NV_PROV_OK && nout > 0) {
+            gsize n = 1;
+            for (int32_t d = 0; d < outs[0].shape_len; ++d) {
+                if (outs[0].shape[d] <= 0 || n > G_MAXSIZE / (gsize)outs[0].shape[d]) {
+                    n = 0;
+                    break;
+                }
+                n *= (gsize)outs[0].shape[d];
+            }
+            if (n && copy_scores(&outs[0], n, out)) {
+                *count = n;
+                ok = TRUE;
+            }
+            provider_outputs_release(s->provider, outs);
+            break;
+        }
+        GST_DEBUG_OBJECT(s, "audio model input %s: %s (%s)", in.name,
+                         provider_status_string(status), provider_error_string(s->provider));
+    }
+    if (!ok)
+        GST_WARNING_OBJECT(s, "audio model run: %s (%s)", provider_status_string(status),
+                           provider_error_string(s->provider));
+    return ok;
 }
 static GstFlowReturn transform_ip(GstBaseTransform *t, GstBuffer *buf)
 {
@@ -332,8 +329,6 @@ static void finalize(GObject *o)
 {
     GstNvInferAudio *s = GST_NVINFERAUDIO(o);
     g_free(s->config_path);
-    if (s->windows)
-        g_hash_table_unref(s->windows);
     if (s->audio_transform)
         gst_structure_free(s->audio_transform);
     nvinfer_cfg_clear(&s->cfg);

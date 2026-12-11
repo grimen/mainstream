@@ -6,6 +6,9 @@ add_test(NAME nvinferaudio_contract COMMAND test_nvinferaudio)
 add_executable(test_nvinferaudio_features test_audio_features.c)
 target_link_libraries(test_nvinferaudio_features PRIVATE gstelements_nvinferaudio)
 target_compile_options(test_nvinferaudio_features PRIVATE -Wall -Wextra -Werror)
+target_link_options(test_nvinferaudio_features PRIVATE
+                    -Wl,--wrap=nvds_acquire_classifier_meta_from_pool
+                    -Wl,--wrap=nvds_acquire_label_info_meta_from_pool)
 add_test(NAME nvinferaudio_features COMMAND test_nvinferaudio_features)
 set_tests_properties(nvinferaudio_features PROPERTIES TIMEOUT 120)
 

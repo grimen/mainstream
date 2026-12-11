@@ -6,4 +6,6 @@ target_link_libraries(test_nvdslogger PRIVATE PkgConfig::GST)
 target_compile_options(test_nvdslogger PRIVATE -Wall -Wextra -Werror)
 add_dependencies(test_nvdslogger gstnvdslogger)
 add_test(NAME nvdslogger COMMAND test_nvdslogger $<TARGET_FILE:gstnvdslogger>)
+add_test(NAME nvdslogger_plugin_static
+         COMMAND test_nvdslogger --static $<TARGET_FILE:gstnvdslogger>)
 set_tests_properties(nvdslogger PROPERTIES TIMEOUT 60)

@@ -17,8 +17,16 @@ void audio_classifier_attach(NvDsBatchMeta *batch, NvDsAudioFrameMeta *frame, gu
         return;
     NvDsClassifierMeta *c = nvds_acquire_classifier_meta_from_pool(batch);
     NvDsLabelInfo *l = nvds_acquire_label_info_meta_from_pool(batch);
-    if (!c || !l)
+    if (!c || !l) {
+        /* Give back whichever one the pool did hand out. */
+        if (c)
+            g_list_free(
+                nvds_clear_meta_list(batch, g_list_prepend(NULL, c), batch->classifier_meta_pool));
+        if (l)
+            g_list_free(
+                nvds_clear_meta_list(batch, g_list_prepend(NULL, l), batch->label_info_meta_pool));
         return;
+    }
     c->unique_component_id = unique_id;
     l->result_class_id = (guint)best;
     l->num_classes = (guint)MIN(n, G_MAXUINT);

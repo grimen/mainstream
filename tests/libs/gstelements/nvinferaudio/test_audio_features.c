@@ -25,6 +25,7 @@
 #include "audio_classifier_meta.h"
 #include <math.h>
 #include <string.h>
+#include <sys/mman.h>
 
 static double htk_mel(double hz)
 {
@@ -531,6 +532,56 @@ static void test_threshold_is_strict(void)
 
 /* The best finite score wins; NaN scores never do; an index past the label
  * file is reported as "unknown" with its class id and probability. */
+/* includes/nvdsmeta.h does not promise the acquire calls never return NULL.
+ * -Wl,--wrap lets a test make either one come back empty. */
+static gboolean g_no_classifier_meta, g_no_label_meta;
+NvDsClassifierMeta *__real_nvds_acquire_classifier_meta_from_pool(NvDsBatchMeta *b);
+NvDsClassifierMeta *__wrap_nvds_acquire_classifier_meta_from_pool(NvDsBatchMeta *b);
+NvDsClassifierMeta *__wrap_nvds_acquire_classifier_meta_from_pool(NvDsBatchMeta *b)
+{
+    return g_no_classifier_meta ? NULL : __real_nvds_acquire_classifier_meta_from_pool(b);
+}
+NvDsLabelInfo *__real_nvds_acquire_label_info_meta_from_pool(NvDsBatchMeta *b);
+NvDsLabelInfo *__wrap_nvds_acquire_label_info_meta_from_pool(NvDsBatchMeta *b);
+NvDsLabelInfo *__wrap_nvds_acquire_label_info_meta_from_pool(NvDsBatchMeta *b)
+{
+    return g_no_label_meta ? NULL : __real_nvds_acquire_label_info_meta_from_pool(b);
+}
+
+/* The pool has no meta to give: nothing is attached and the one meta that
+ * was acquired goes back to its pool. */
+static void test_classifier_meta_unavailable(void)
+{
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    gchar *labels[] = {"a", "b"};
+    gfloat scores[] = {0.2f, 0.9f};
+    gboolean *which[] = {&g_no_classifier_meta, &g_no_label_meta};
+    for (guint i = 0; i < G_N_ELEMENTS(which); i++) {
+        guint cls_full = batch->classifier_meta_pool->num_full_elements;
+        guint lbl_full = batch->label_info_meta_pool->num_full_elements;
+        NvDsAudioFrameMeta frame = {0};
+        frame.base_meta.batch_meta = batch;
+        frame.class_id = -1;
+        *which[i] = TRUE;
+        audio_classifier_attach(batch, &frame, 4, 0.5f, labels, 2, scores, 2);
+        *which[i] = FALSE;
+        g_assert_true(frame.bInferDone);
+        g_assert_null(frame.classifier_meta_list);
+        g_assert_cmpint(frame.class_id, ==, -1);
+        g_assert_cmpstr(frame.class_label, ==, "");
+        g_assert_cmpuint(batch->classifier_meta_pool->num_full_elements, ==, cls_full);
+        g_assert_cmpuint(batch->label_info_meta_pool->num_full_elements, ==, lbl_full);
+    }
+    /* The pools still serve the next attach. */
+    NvDsAudioFrameMeta frame = {0};
+    frame.base_meta.batch_meta = batch;
+    audio_classifier_attach(batch, &frame, 4, 0.5f, labels, 2, scores, 2);
+    g_assert_cmpuint(g_list_length(frame.classifier_meta_list), ==, 1);
+    g_assert_cmpstr(frame.class_label, ==, "b");
+    clear_frame(batch, &frame);
+    nvds_destroy_batch_meta(batch);
+}
+
 static void test_classifier_best_score(void)
 {
     NvDsBatchMeta *batch = nvds_create_batch_meta(1);
@@ -576,6 +627,35 @@ static void test_classifier_best_score(void)
     nvds_destroy_batch_meta(batch);
 }
 
+/* The [frames, num_mels] float tensor of a 2 GiB S16 input with hop 1 and
+ * G_MAXUINT mels has more elements than a gsize byte count can hold: no
+ * tensor, instead of a wrapped allocation size. */
+static void test_unrepresentable_tensor(void)
+{
+    const gsize bytes = (gsize)1 << 31;
+    void *pcm = mmap(NULL, bytes, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    g_assert_true(pcm != MAP_FAILED);
+    AudioMelConfig c;
+    audio_mel_config_init(&c);
+    c.sample_rate = 8000;
+    c.fft_length = 2;
+    c.hop_size = 1;
+    c.librosa = TRUE;
+    c.frames_limit = 0;
+    c.num_mels = G_MAXUINT;
+    NvBufAudioParams a = {.layout = NVBUF_AUDIO_INTERLEAVED,
+                          .format = NVBUF_AUDIO_S16LE,
+                          .channels = 1,
+                          .rate = 8000,
+                          .bpf = 2,
+                          .dataSize = (guint32)bytes,
+                          .dataPtr = pcm};
+    guint frames = 7;
+    g_assert_null(audio_mel_transform(&a, &c, &frames));
+    g_assert_cmpuint(frames, ==, 0);
+    munmap(pcm, bytes);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -585,10 +665,12 @@ int main(int argc, char **argv)
     g_test_add_func("/nvinferaudio/features/power_to_db", test_power_to_db_ref_and_top_db);
     g_test_add_func("/nvinferaudio/features/formats_channels", test_formats_and_channels);
     g_test_add_func("/nvinferaudio/features/rejects", test_transform_rejects);
+    g_test_add_func("/nvinferaudio/features/unrepresentable", test_unrepresentable_tensor);
     g_test_add_func("/nvinferaudio/features/config_parse", test_config_parse);
     g_test_add_func("/nvinferaudio/window/count_position", test_window_count_and_position);
     g_test_add_func("/nvinferaudio/window/defaults_resets", test_window_defaults_and_resets);
     g_test_add_func("/nvinferaudio/meta/threshold_strict", test_threshold_is_strict);
     g_test_add_func("/nvinferaudio/meta/best_score", test_classifier_best_score);
+    g_test_add_func("/nvinferaudio/meta/pool_empty", test_classifier_meta_unavailable);
     return g_test_run();
 }

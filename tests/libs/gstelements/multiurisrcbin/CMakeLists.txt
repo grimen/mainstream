@@ -44,3 +44,32 @@ add_dependencies(test_nvmultiurisrcbin_props gstnvmultiurisrcbin gstnvurisrcbin 
 add_test(NAME nvmultiurisrcbin_props COMMAND test_nvmultiurisrcbin_props)
 set_tests_properties(nvmultiurisrcbin_props PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP"
                      ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+
+# Stand-in nvstreammux / nvurisrcbin factories: source-id allocation, link and
+# request failures, retry after a failed NULL->READY, removal races.
+add_executable(test_nvmultiurisrcbin_standin test_nvmultiurisrcbin_standin.c)
+target_link_libraries(test_nvmultiurisrcbin_standin PRIVATE gstelements_multiurisrcbin)
+target_compile_options(test_nvmultiurisrcbin_standin PRIVATE -Wall -Wextra -Werror)
+# One GST_ITERATOR_RESYNC on request, as a concurrent child change produces.
+target_link_options(test_nvmultiurisrcbin_standin PRIVATE -Wl,--wrap=gst_iterator_next)
+add_dependencies(test_nvmultiurisrcbin_standin gstnvmultiurisrcbin)
+add_test(NAME nvmultiurisrcbin_standin COMMAND test_nvmultiurisrcbin_standin)
+set_tests_properties(nvmultiurisrcbin_standin PROPERTIES TIMEOUT 60)
+add_test(NAME nvmultiurisrcbin_plugin_static
+         COMMAND test_nvmultiurisrcbin_standin --static $<TARGET_FILE:gstnvmultiurisrcbin>)
+
+# nvds_rest_server callbacks fed request structs directly (start/stop wrapped).
+if(TARGET nvds_rest_server)
+    add_executable(test_nvmultiurisrcbin_rest_cb test_nvmultiurisrcbin_rest_cb.cpp)
+    target_link_libraries(test_nvmultiurisrcbin_rest_cb PRIVATE gstelements_multiurisrcbin
+                                                                nvds_rest_server nvdsgst_customevent)
+    set_target_properties(test_nvmultiurisrcbin_rest_cb PROPERTIES CXX_STANDARD 17
+                          CXX_STANDARD_REQUIRED ON)
+    target_compile_options(test_nvmultiurisrcbin_rest_cb PRIVATE -Wall -Wextra -Werror)
+    target_link_options(
+        test_nvmultiurisrcbin_rest_cb PRIVATE
+        -Wl,--wrap=_Z22nvds_rest_server_startP16NvDsServerConfigP19NvDsServerCallbacksPv
+        -Wl,--wrap=_Z21nvds_rest_server_stopP14NvDsRestServer
+        -Wl,--wrap=gst_nvevent_analytics_reload_config_update)
+    add_test(NAME nvmultiurisrcbin_rest_cb COMMAND test_nvmultiurisrcbin_rest_cb)
+endif()

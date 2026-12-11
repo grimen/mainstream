@@ -166,25 +166,22 @@ static double mel_hz_slaney(double mel)
         return (200.0 / 3.0) * mel;
     return 1000.0 * exp((log(6.4) / 27.0) * (mel - 15.0));
 }
+/* audio_mel_transform() has validated the format (S16LE or F32LE), channels
+ * <= bpf / sample size and dataSize % bpf == 0, and passes pos < samples *
+ * channels, so the sample lies inside dataSize. */
 static gboolean read_sample(const NvBufAudioParams *a, gsize pos, double *v)
 {
-    gsize bytes = a->format == NVBUF_AUDIO_S16LE ? 2u : 4u;
-    if (a->dataSize < bytes || pos > ((gsize)a->dataSize - bytes) / bytes)
-        return FALSE;
     if (a->format == NVBUF_AUDIO_S16LE) {
-        const guint8 *p = (const guint8 *)a->dataPtr + pos * bytes;
+        const guint8 *p = (const guint8 *)a->dataPtr + pos * 2u;
         *v = (gint16)((guint16)p[0] | ((guint16)p[1] << 8)) / 32768.0;
         return TRUE;
     }
-    if (a->format == NVBUF_AUDIO_F32LE) {
-        guint32 bits;
-        memcpy(&bits, (const guint8 *)a->dataPtr + pos * bytes, 4);
-        gfloat f;
-        memcpy(&f, &bits, 4);
-        *v = f;
-        return isfinite(f);
-    }
-    return FALSE;
+    guint32 bits;
+    memcpy(&bits, (const guint8 *)a->dataPtr + pos * 4u, 4);
+    gfloat f;
+    memcpy(&f, &bits, 4);
+    *v = f;
+    return isfinite(f);
 }
 gfloat *audio_mel_transform(const NvBufAudioParams *a, const AudioMelConfig *c, guint *frames_out)
 {

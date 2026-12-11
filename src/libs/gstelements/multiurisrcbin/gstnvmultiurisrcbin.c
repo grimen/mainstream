@@ -377,8 +377,6 @@ static gchar **split_csv(const gchar *s)
     if (!s || !s[0])
         return NULL;
     v = g_strsplit(s, ",", -1);
-    if (!v)
-        return NULL;
     for (i = 0; v[i]; i++)
         g_strstrip(v[i]);
     return v;
@@ -444,8 +442,6 @@ static GstNvMultiUriSource *find_source_by_id(GstNvMultiUriSrcBin *self, guint s
 
 static void source_free(GstNvMultiUriSource *src)
 {
-    if (!src)
-        return;
     if (src->vsrc)
         gst_object_unref(src->vsrc);
     if (src->mux_sink)
@@ -461,11 +457,8 @@ static void source_free(GstNvMultiUriSource *src)
 static void apply_mux_props(GstNvMultiUriSrcBin *self)
 {
     gint timeout;
-    GObject *mux;
+    GObject *mux = G_OBJECT(self->mux);
 
-    if (!self->mux)
-        return;
-    mux = G_OBJECT(self->mux);
     timeout =
         self->batched_push_timeout > 0 ? self->batched_push_timeout : DEFAULT_MUX_TIMEOUT_FALLBACK;
     set_if(mux, "batch-size", self->max_batch_size ? self->max_batch_size : 1, NULL);
@@ -1237,6 +1230,9 @@ static gboolean setup_bin(GstNvMultiUriSrcBin *self)
         GST_ERROR_OBJECT(self, "failed to ghost nvstreammux src");
         if (muxsrc)
             gst_object_unref(muxsrc);
+        /* Leave no half-built bin behind: a retried NULL->READY starts over. */
+        gst_bin_remove(GST_BIN(self), self->mux);
+        self->mux = NULL;
         return FALSE;
     }
     self->meta_probe_id =

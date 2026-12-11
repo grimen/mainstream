@@ -26,6 +26,7 @@
 #include "gstnvinferaudio.h"
 #include "nvds_audio_meta.h"
 #include "nvinfer_mock_mgx.h"
+#include <dlfcn.h>
 #include <glib/gstdio.h>
 #include <gst/check/gstharness.h>
 #include <math.h>
@@ -506,6 +507,54 @@ static void test_property_round_trip(void)
     gst_object_unref(e);
 }
 
+/* GObject rule: an unknown property id is reported with a warning and
+ * changes nothing. */
+static void test_invalid_property_id(void)
+{
+    GstElement *e = g_object_new(GST_TYPE_NVINFERAUDIO, NULL);
+    GParamSpec *ps = g_object_class_find_property(G_OBJECT_GET_CLASS(e), "unique-id");
+    GObjectClass *owner = g_type_class_peek(ps->owner_type);
+    GValue v = G_VALUE_INIT;
+    g_value_init(&v, G_TYPE_UINT);
+    g_value_set_uint(&v, 42);
+    g_test_expect_message(NULL, G_LOG_LEVEL_WARNING, "*invalid property id*");
+    owner->set_property(G_OBJECT(e), 99, &v, ps);
+    g_test_assert_expected_messages();
+    guint uid = 0;
+    g_object_get(e, "unique-id", &uid, NULL);
+    g_assert_cmpuint(uid, ==, 1);
+    g_test_expect_message(NULL, G_LOG_LEVEL_WARNING, "*invalid property id*");
+    owner->get_property(G_OBJECT(e), 99, &v, ps);
+    g_test_assert_expected_messages();
+    g_assert_cmpuint(g_value_get_uint(&v), ==, 42);
+    g_value_unset(&v);
+    gst_object_unref(e);
+}
+
+/* GST_PLUGIN_DEFINE also exports gst_plugin_nvinferaudio_register() for
+ * applications that link the plugin and register it statically. Run in a
+ * child process for the same reason as the module test. */
+static void test_plugin_static(void)
+{
+    if (g_test_subprocess()) {
+        void *dl = dlopen(NVINFERAUDIO_PLUGIN, RTLD_NOW | RTLD_LOCAL);
+        g_assert_nonnull(dl);
+        void (*reg)(void) = (void (*)(void))dlsym(dl, "gst_plugin_nvinferaudio_register");
+        g_assert_nonnull(reg);
+        reg();
+        GstPlugin *plugin = gst_registry_find_plugin(gst_registry_get(), "nvinferaudio");
+        g_assert_nonnull(plugin);
+        g_assert_null(gst_plugin_get_filename(plugin));
+        gst_object_unref(plugin);
+        GstElement *e = gst_element_factory_make("nvinferaudio", NULL);
+        g_assert_nonnull(e);
+        gst_object_unref(e);
+        return;
+    }
+    g_test_trap_subprocess(NULL, 0, G_TEST_SUBPROCESS_DEFAULT);
+    g_test_trap_assert_passed();
+}
+
 /* The plugin module registers the element under the factory name the
  * samples use. Loaded in a child process: the module carries its own copy
  * of the element type. */
@@ -548,6 +597,8 @@ int main(int argc, char **argv)
     g_test_add_func("/nvinferaudio/element/threshold_restart", test_threshold_fallback_and_restart);
     g_test_add_func("/nvinferaudio/element/properties", test_property_round_trip);
     g_test_add_func("/nvinferaudio/element/plugin_module", test_plugin_module);
+    g_test_add_func("/nvinferaudio/element/invalid_property_id", test_invalid_property_id);
+    g_test_add_func("/nvinferaudio/element/plugin_static", test_plugin_static);
     int rc = g_test_run();
     const char *names[] = {"audio.onnx", "labels.txt", "config.txt", "nomodel.txt", NULL};
     for (guint i = 0; names[i]; ++i) {

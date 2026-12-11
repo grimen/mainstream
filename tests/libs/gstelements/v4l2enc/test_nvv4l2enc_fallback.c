@@ -8,6 +8,7 @@
  * with the input timestamps (gstnvv4l2enc.c module contract: "dummy Annex-B
  * bytestream that still negotiates coded caps").
  */
+#include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -154,11 +155,44 @@ static void test_without_any_encoder_backend(void)
     }
 }
 
+/* GST_PLUGIN_DEFINE also exports gst_plugin_nvv4l2enc_register() for applications
+ * that link the plugin and register it statically. */
+static void test_static_registration(const char *path)
+{
+    void *dl = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    void (*reg)(void) = dl ? (void (*)(void))dlsym(dl, "gst_plugin_nvv4l2enc_register") : NULL;
+    CHECK(reg != NULL, "gst_plugin_nvv4l2enc_register exported");
+    if (!reg)
+        return;
+    reg();
+    GstPlugin *plugin = gst_registry_find_plugin(gst_registry_get(), "nvv4l2enc");
+    CHECK(plugin != NULL && gst_plugin_get_filename(plugin) == NULL,
+          "static registration: plugin without a file");
+    if (plugin)
+        gst_object_unref(plugin);
+    static const char *names[] = {"nvv4l2h264enc", "nvv4l2h265enc", "nvv4l2h26xenc"};
+    for (guint i = 0; i < G_N_ELEMENTS(names); i++) {
+        GstElement *e = gst_element_factory_make(names[i], NULL);
+        CHECK(e != NULL, names[i]);
+        if (e)
+            gst_object_unref(e);
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
+    if (argc == 3 && strcmp(argv[1], "--static") == 0) {
+        test_static_registration(argv[2]);
+        if (g_fail) {
+            fprintf(stderr, "%d checks failed\n", g_fail);
+            return 1;
+        }
+        printf("nvv4l2enc_fallback --static: all checks passed\n");
+        return 0;
+    }
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <path to gstnvv4l2enc plugin>\n", argv[0]);
+        fprintf(stderr, "usage: %s [--static] <path to gstnvv4l2enc plugin>\n", argv[0]);
         return 2;
     }
     /* No VA encoders on the test host, and no software encoders either. */

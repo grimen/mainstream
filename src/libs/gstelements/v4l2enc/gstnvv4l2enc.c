@@ -449,10 +449,9 @@ static const char *factory_name(GstElement *e)
 
 static GstCaps *coded_caps(GstNvV4l2EncCodec codec)
 {
+    /* Only resolved codecs reach here: effective is never H26X. */
     if (codec == GST_NV_V4L2_ENC_CODEC_H265)
         return gst_caps_from_string(H265_CAPS);
-    if (codec == GST_NV_V4L2_ENC_CODEC_H26X)
-        return gst_caps_from_string(H264_CAPS "; " H265_CAPS);
     return gst_caps_from_string(H264_CAPS);
 }
 
@@ -482,8 +481,6 @@ static GstNvV4l2EncCodec effective_codec(GstNvV4l2Enc *self)
     GstNvV4l2EncCodec c = klass->codec;
     if (c != GST_NV_V4L2_ENC_CODEC_H26X)
         return c;
-    if (!self->ghost_src)
-        return GST_NV_V4L2_ENC_CODEC_H264;
     GstPad *peer = gst_pad_get_peer(self->ghost_src);
     if (!peer)
         return GST_NV_V4L2_ENC_CODEC_H264;
@@ -726,7 +723,9 @@ static void drop_child(GstNvV4l2Enc *self, GstElement **slot)
         gst_bin_remove(GST_BIN(self), e);
     }
     else {
-        gst_object_ref_sink(e);
+        /* Floating if never offered to the bin; a sunk reference after a refused add. */
+        if (g_object_is_floating(e))
+            gst_object_ref_sink(e);
         gst_object_unref(e);
     }
     *slot = NULL;
@@ -763,8 +762,12 @@ static gboolean ghost_to(GstNvV4l2Enc *self, GstElement *first, GstElement *last
 static gboolean add_and_link(GstNvV4l2Enc *self, GstElement **elems, guint n)
 {
     for (guint i = 0; i < n; i++) {
+        /* gst_bin_add() drops a floating element it refuses (e.g. a name already in
+         * the bin); the caller's slot keeps this reference so teardown can free it. */
+        gst_object_ref_sink(elems[i]);
         if (!gst_bin_add(GST_BIN(self), elems[i]))
             return FALSE;
+        gst_object_unref(elems[i]);
     }
     for (guint i = 0; i + 1 < n; i++) {
         if (!gst_element_link(elems[i], elems[i + 1]))
@@ -867,8 +870,6 @@ static gboolean gst_nv_v4l2_enc_build_inner(GstNvV4l2Enc *self)
 {
     const char *factory;
 
-    if (self->built)
-        return TRUE;
     self->effective = effective_codec(self);
     if (self->hw_encode) {
         gchar *va_factory = pick_va_encoder_factory(self->effective);

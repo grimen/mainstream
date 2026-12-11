@@ -16,6 +16,7 @@
  * The element is loaded from its plugin module (argv[1]) so that the factory
  * name and plugin registration are part of what is checked.
  */
+#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -218,6 +219,51 @@ static void test_properties(void)
     g_object_set(e, "fps-measurement-interval-sec", G_MAXUINT, "show-fps", FALSE, NULL);
     g_object_get(e, "fps-measurement-interval-sec", &interval, "show-fps", &show, NULL);
     CHECK(interval == G_MAXUINT && !show, "interval=max show-fps=0 read back");
+    gst_object_unref(e);
+}
+
+static guint g_warnings;
+static GString *g_warning_text;
+
+static void count_warning(const gchar *domain, GLogLevelFlags level, const gchar *msg,
+                          gpointer data)
+{
+    (void)domain;
+    (void)level;
+    (void)data;
+    g_warnings++;
+    g_string_assign(g_warning_text, msg);
+}
+
+/* GObject rule: an unknown property id is reported with a warning and changes nothing. */
+static void test_invalid_property_id(void)
+{
+    GstElement *e = gst_element_factory_make("nvdslogger", NULL);
+    if (!e)
+        return;
+    GParamSpec *ps = g_object_class_find_property(G_OBJECT_GET_CLASS(e), "show-fps");
+    GObjectClass *owner = g_type_class_peek(ps->owner_type);
+    GValue v = G_VALUE_INIT;
+    /* G_OBJECT_WARN_INVALID_PROPERTY_ID logs in the element's (default) domain. */
+    guint handler = g_log_set_handler(NULL, G_LOG_LEVEL_WARNING, count_warning, NULL);
+    g_warning_text = g_string_new(NULL);
+    g_value_init(&v, G_TYPE_BOOLEAN);
+    g_value_set_boolean(&v, TRUE);
+    g_warnings = 0;
+    owner->set_property(G_OBJECT(e), 77, &v, ps);
+    CHECK(g_warnings == 1 && strstr(g_warning_text->str, "invalid"),
+          "set_property with an unknown id warns");
+    gboolean show = TRUE;
+    g_object_get(e, "show-fps", &show, NULL);
+    CHECK(!show, "unknown id leaves show-fps unchanged");
+    g_warnings = 0;
+    owner->get_property(G_OBJECT(e), 77, &v, ps);
+    CHECK(g_warnings == 1 && strstr(g_warning_text->str, "invalid"),
+          "get_property with an unknown id warns");
+    CHECK(g_value_get_boolean(&v), "unknown id leaves the value untouched");
+    g_value_unset(&v);
+    g_log_remove_handler(NULL, handler);
+    g_string_free(g_warning_text, TRUE);
     gst_object_unref(e);
 }
 
@@ -477,14 +523,43 @@ static void test_interval_zero_passes_buffers(void)
     CHECK(r.pushed > 0, "interval=0 pipeline runs");
 }
 
+/* GST_PLUGIN_DEFINE also exports gst_plugin_nvdslogger_register() for applications
+ * that link the plugin and register it statically. */
+static int run_static(const char *path)
+{
+    void *dl = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    void (*reg)(void) = dl ? (void (*)(void))dlsym(dl, "gst_plugin_nvdslogger_register") : NULL;
+    CHECK(reg != NULL, "gst_plugin_nvdslogger_register exported");
+    if (reg) {
+        reg();
+        GstPlugin *plugin = gst_registry_find_plugin(gst_registry_get(), "nvdslogger");
+        CHECK(plugin != NULL && gst_plugin_get_filename(plugin) == NULL,
+              "static registration: plugin without a file");
+        if (plugin)
+            gst_object_unref(plugin);
+        GstElement *e = gst_element_factory_make("nvdslogger", NULL);
+        CHECK(e != NULL, "static registration provides nvdslogger");
+        if (e)
+            gst_object_unref(e);
+    }
+    if (g_fail) {
+        fprintf(stderr, "%d checks failed\n", g_fail);
+        return 1;
+    }
+    printf("nvdslogger --static: all checks passed\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     GstPlugin *plugin;
     GError *err = NULL;
 
     gst_init(&argc, &argv);
+    if (argc == 3 && strcmp(argv[1], "--static") == 0)
+        return run_static(argv[2]);
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <gstnvdslogger.so>\n", argv[0]);
+        fprintf(stderr, "usage: %s [--static] <gstnvdslogger.so>\n", argv[0]);
         return 2;
     }
     plugin = gst_plugin_load_file(argv[1], &err);
@@ -500,6 +575,7 @@ int main(int argc, char **argv)
 
     test_factory_and_pads();
     test_properties();
+    test_invalid_property_id();
     test_buffers_pass_unchanged();
     test_any_caps();
     test_caps_query();
