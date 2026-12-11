@@ -85,7 +85,7 @@ static void expect_reference(NvDsInferParseCustomFunc parse, const std::vector<f
         NvDsInferNetworkInfo network{640, 480, 3};
         NvDsInferParseDetectionParams params;
         params.numClassesConfigured = classes;
-        params.perClassPreclusterThreshold.assign(thresholds, thresholds + classes);
+        params.perClassPreclusterThreshold = std::vector<float>(thresholds, thresholds + classes);
         std::vector<NvDsInferObjectDetectionInfo> expected;
         assert(parse({layer}, network, params, expected));
         assert(counts[b] == expected.size());

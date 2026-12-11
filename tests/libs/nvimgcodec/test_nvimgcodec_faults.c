@@ -511,10 +511,13 @@ static void test_tiff_callbacks(void)
     wr.pos = wr.capacity;
     CHECK(tiff_write(&wr, src, 1) == 0, "write fails when growth fails");
     CHECK(disarm() == 1, "realloc fault fired");
+    /* Called through a volatile pointer: inlined with these constant positions,
+     * GCC 16 -O3 reports the memcpy it cannot see is unreachable (-Warray-bounds). */
+    tmsize_t (*volatile write_far)(thandle_t, void *, tmsize_t) = tiff_write;
     wr.pos = SIZE_MAX - 1;
-    CHECK(tiff_write(&wr, src, 4) == 0, "write past SIZE_MAX");
+    CHECK(write_far(&wr, src, 4) == 0, "write past SIZE_MAX");
     wr.pos = SIZE_MAX / 2 + 2;
-    CHECK(tiff_write(&wr, src, 1) == 0, "capacity doubling overflow");
+    CHECK(write_far(&wr, src, 1) == 0, "capacity doubling overflow");
     free(wr.data);
     CHECK(g_live == live, "tiff callbacks balance");
 #endif

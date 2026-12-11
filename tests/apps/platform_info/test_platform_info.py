@@ -70,6 +70,9 @@ def ask(repo: Path, apps: Path, visible: str) -> str:
     env = os.environ.copy()
     env["HIP_VISIBLE_DEVICES"] = visible
     env["PYTHONPATH"] = str(repo / "src/bindings")
+    # Importing apps/common/platform_info.py must not leave __pycache__ in the
+    # pinned checkout; python_app_launchers_python_apps_source requires it clean.
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     env.pop("MAINSTREAM_PYDS_BOOTSTRAP_HOOK", None)
     result = subprocess.run(
         [sys.executable, "-c", child],

@@ -4,6 +4,7 @@ add_executable(test_nvinfer_preprocess_meta test_nvinfer_preprocess_meta.cpp)
 target_link_libraries(test_nvinfer_preprocess_meta PRIVATE gstelements_nvinfer
                                                            gstelements_nvdspreprocess)
 target_compile_options(test_nvinfer_preprocess_meta PRIVATE -Wall -Wextra -Werror)
+mainstream_frozen_header_warnings(test_nvinfer_preprocess_meta)
 target_compile_definitions(
     test_nvinfer_preprocess_meta
     PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""

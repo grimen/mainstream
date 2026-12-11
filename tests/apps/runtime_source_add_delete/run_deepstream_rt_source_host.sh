@@ -48,7 +48,7 @@ fi
 # shellcheck disable=SC2086
 make -C "$work" CUDA_VER=stub \
     CFLAGS="-I$includes_dir -I$cudart_inc $(pkg-config --cflags $gst_modules)" \
-    LIBS="$nvdsgst_meta_lib $nvds_meta_lib $cudart_lib $hip_lib $(pkg-config --libs $gst_modules) -lm" >"$work/build.log" 2>&1 || {
+    LIBS="$nvdsgst_meta_lib $nvds_meta_lib $cudart_lib $hip_lib $(pkg-config --libs $gst_modules) -lm ${MAINSTREAM_ARCHIVE_LDFLAGS:-}" >"$work/build.log" 2>&1 || {
         cat "$work/build.log"
         fail "unmodified upstream Makefile build failed"
     }
@@ -72,6 +72,9 @@ enable-batch-process=1
 EOF
 export GST_PLUGIN_PATH=$plugin_dir:$standin_dir
 export GST_DEBUG_NO_COLOR=1
+# No AMD device: nvvideoconvert's device output needs the opt-in host-backed
+# NVMM alias, as the other CPU sample runs set it.
+[ -e /dev/dri/renderD128 ] || export MAINSTREAM_CPU_NVMM_ALIAS=1
 set +e
 (cd "$work" && timeout -k 5 130 "$app_bin" "file://$work/source.mp4" 0 filesink 1) >"$work/run.log" 2>&1
 rc=$?

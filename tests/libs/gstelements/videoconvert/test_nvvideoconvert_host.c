@@ -106,6 +106,7 @@ static void put_yuv(Frame *fr, int x, int y, guint8 Y, guint8 U, guint8 V)
 
 static void get_yuv(Frame *fr, int x, int y, guint8 *Y, guint8 *U, guint8 *V)
 {
+    *Y = *U = *V = 0; /* defined even when an unknown format fails the CHECK */
     switch (GST_VIDEO_INFO_FORMAT(&fr->info)) {
         case GST_VIDEO_FORMAT_NV12:
             *Y = pl(fr, 0)[y * st(fr, 0) + x];
@@ -162,6 +163,7 @@ static void get_rgb(Frame *fr, int x, int y, guint8 *r, guint8 *g, guint8 *b, gu
     GstVideoFormat fmt = GST_VIDEO_INFO_FORMAT(&fr->info);
     int bpp = GST_VIDEO_INFO_COMP_PSTRIDE(&fr->info, 0);
     const guint8 *px = pl(fr, 0) + y * st(fr, 0) + x * bpp;
+    *r = *g = *b = 0; /* defined even when an unknown format fails the CHECK */
     *a = 255;
     switch (fmt) {
         case GST_VIDEO_FORMAT_RGBA:

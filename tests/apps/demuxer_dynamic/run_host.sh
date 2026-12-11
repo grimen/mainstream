@@ -41,7 +41,7 @@ MAKE_LIBS="$BUILD_DIR/libs/ms_cudart/libms_cudart.a /opt/rocm/lib/libamdhip64.so
 $BUILD_DIR/libs/nvdsgst_meta/libnvdsgst_meta.a $BUILD_DIR/libs/nvds_meta/libnvds_meta.a \
 $BUILD_DIR/libs/gst_helper/libgst_helper.a -lyaml-cpp \
 $BUILD_DIR/libs/nvdsgst_meta/libnvdsgst_meta.a $BUILD_DIR/libs/nvds_meta/libnvds_meta.a \
--lgmodule-2.0 $GST_LIBS $BUILD_DIR/libs/surface/libnvbufsurface.a -lstdc++"
+-lgmodule-2.0 $GST_LIBS $BUILD_DIR/libs/surface/libnvbufsurface.a -lstdc++ ${MAINSTREAM_ARCHIVE_LDFLAGS:-}"
 if ! make -s -C "$work/app" CUDA_VER=stub CC=cc \
     CFLAGS="-I$REPO_ROOT/includes -I$REPO_ROOT/src/libs/ms_cudart/include $GST_CFLAGS -w" \
     LIBS="$MAKE_LIBS" >"$work/make.log" 2>&1; then

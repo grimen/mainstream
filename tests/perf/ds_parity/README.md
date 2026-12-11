@@ -193,6 +193,10 @@ host-registration calls, plus NvBufSurface and VA surface/config/context/buffer
 lifetimes. It intercepts direct bindings and explicit `dlsym` lookups. Same-kind
 API aliases count once; VA IDs are scoped by display. A fixed 65,536-slot registry
 and one-second sampler bound the observer's own storage and output.
+`NvBufSurfaceDestroy` releases through the surface's own owner callback, so a
+destroy the observer cannot place (an imported surface, or the last of several
+references, released by a GLib free callback) is forwarded to any loaded
+definition instead of stopping the diagnostic.
 
 ```sh
 cc -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC resource_observer.c \

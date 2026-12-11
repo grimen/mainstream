@@ -58,6 +58,7 @@ if(INFER_TENSOR_META_ENABLE_AMD)
                    ENVIRONMENT
                    "HIP_VISIBLE_DEVICES=0;GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 else()
+    mainstream_opt_in_tests(INFER_TENSOR_META_ENABLE_AMD infer_tensor_meta_acceptance)
     add_executable(
         infer_tensor_meta_sample "${INFER_TENSOR_META_APP}/deepstream_infer_tensor_meta_test.cpp"
                          "${INFER_TENSOR_META_PARSER}" observe.cpp version.cpp cuda_compile_stub.cpp)

@@ -14,3 +14,4 @@ add_test(NAME deepstream_appsrc_test_host_eos
                  $<TARGET_FILE:ms_cudart>)
 set_tests_properties(deepstream_appsrc_test_host_eos PROPERTIES
                      TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP")
+mainstream_archive_link_env(deepstream_appsrc_test_host_eos)

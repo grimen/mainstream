@@ -124,8 +124,14 @@ class utils:  # noqa: N801 — NVIDIA import is `from pyservicemaker import util
             return True
 
         def apply(self, pipeline, element_name=None):
+            from .pipeline import Element
             from .probe import Probe
 
+            if isinstance(pipeline, Element):
+                # DS form, as deepstream_test5 calls it: apply(element, pad name).
+                self._probe = Probe("perf", self)
+                self._probe.attach(pipeline, element_name or "sink")
+                return self
             if element_name is None:
                 if not pipeline._elements:
                     raise RuntimeError("PerfMonitor.apply: pipeline has no elements")

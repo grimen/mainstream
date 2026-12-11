@@ -6,7 +6,7 @@ index ff92263f..ac9854ef 100644
   * limitations under the License.
   */
  
-+// mainstream change (#659): private pose structs no longer use NvDsJoint or
++// mainstream change: private pose structs no longer use NvDsJoint or
 +// NvDsJoints, so this file can include the open schema header. Public
 +// NvDsEventMsgMeta::pose is serialized with the sample pose_type
 +// (0 pose2D, 1 pose25D, 2 pose3D). The private extMsg path keeps its key map

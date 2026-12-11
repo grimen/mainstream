@@ -26,8 +26,9 @@ set_source_files_properties(
     nvinferserver_ensemble.cpp nvinferserver_yolo.cpp
     PROPERTIES
         COMPILE_OPTIONS
-        "-Wno-error=missing-field-initializers;$<$<CXX_COMPILER_ID:Clang>:-Wno-error=non-c-typedef-for-linkage>"
+        "-Wno-error=missing-field-initializers"
 )
+mainstream_frozen_header_warnings(gstelements_nvinferserver)
 set_target_properties(gstelements_nvinferserver PROPERTIES POSITION_INDEPENDENT_CODE ON
                                                            LINKER_LANGUAGE CXX)
 

@@ -46,7 +46,7 @@ cc -c "$repo/tests/apps/test3_multiuri/gst_nvmessage_standin.c" \
 make -s -C "$work" CUDA_VER=stub \
     CFLAGS="$includes -std=c++17 -w" \
     OBJS='deepstream_server_app.o host_unused_rest_stubs.o gst-nvdscustommessage.o gst_nvmessage_standin.o' \
-    LIBS="$yaml_lib $rest_lib $otel_lib $gst_meta_lib $meta_lib $cudart_lib /opt/rocm/lib/libamdhip64.so $gst_libs $ssl_libs -lm -pthread -Wl,--export-dynamic" \
+    LIBS="$yaml_lib $rest_lib $otel_lib $gst_meta_lib $meta_lib $cudart_lib /opt/rocm/lib/libamdhip64.so $gst_libs $ssl_libs -lm -pthread -Wl,--export-dynamic ${MAINSTREAM_ARCHIVE_LDFLAGS:-}" \
     >"$work/build.log" 2>&1 || {
         cat "$work/build.log" >&2
         echo "FAIL: upstream Makefile build failed" >&2
@@ -54,5 +54,8 @@ make -s -C "$work" CUDA_VER=stub \
     }
 [ -x "$work/deepstream-server-app" ] || { echo "FAIL: upstream Makefile produced no app" >&2; exit 1; }
 echo "UPSTREAM_MAKEFILE: built unchanged deepstream-server source"
+# No AMD device: nvvideoconvert's device output needs the opt-in host-backed
+# NVMM alias, as the other CPU sample runs set it.
+[ -e /dev/dri/renderD128 ] || export MAINSTREAM_CPU_NVMM_ALIAS=1
 python3 "$test_dir/test_server_rest.py" "$work/deepstream-server-app" "$plugins" \
         "$logger" "$sample/dsserver_config.yml"

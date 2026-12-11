@@ -4,6 +4,7 @@
  * Both ELF bindings and explicit dlsym(handle, name) calls are observed. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <link.h>
 #include <malloc.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -534,6 +535,59 @@ static void *resolve_owned_release(struct Hook *hook, unsigned group, const void
         dlclose(module);
     return address && !ours(hook, address) ? address : NULL;
 }
+#if !defined(MAINSTREAM_PERF_NO_SURFACE) && !defined(MAINSTREAM_PERF_SURFACE_CREATE)
+/* NvBufSurfaceDestroy releases through the surface's own owner callback
+ * (src/libs/surface/nvbufsurface.c: owner_destroy), so every loaded definition
+ * forwards to the right one. That covers a destroy with no allocation record
+ * (NvBufSurfaceImport, or the last of several references after the first
+ * release) called from outside the owner's scope, e.g. a GStreamer qdata free
+ * callback that tail-calls it from GLib. */
+struct LoadedNames {
+    char *names[512];
+    unsigned count;
+};
+static int collect_loaded(struct dl_phdr_info *info, size_t size, void *data)
+{
+    struct LoadedNames *loaded = data;
+    (void)size;
+    if (!info->dlpi_name || !info->dlpi_name[0] || loaded->count == 512)
+        return 0;
+    char *name = strdup(info->dlpi_name);
+    if (name)
+        loaded->names[loaded->count++] = name;
+    return 0;
+}
+static _Atomic(void *) owner_dispatch_pointer;
+static void *resolve_owner_dispatch(struct Hook *hook, unsigned index)
+{
+    if (index != IDX_NvBufSurfaceDestroy)
+        return NULL;
+    void *address = atomic_load(&owner_dispatch_pointer);
+    if (address)
+        return address;
+    /* dlopen is not called under dl_iterate_phdr's loader lock. */
+    struct LoadedNames loaded = {{NULL}, 0};
+    dl_iterate_phdr(collect_loaded, &loaded);
+    for (unsigned i = 0; i < loaded.count; i++) {
+        void *module = address ? NULL : dlopen(loaded.names[i], RTLD_NOW | RTLD_NOLOAD);
+        void *candidate = module ? lookup(module, hook->name) : NULL;
+        if (module)
+            dlclose(module);
+        if (candidate && !ours(hook, candidate))
+            address = candidate;
+        free(loaded.names[i]);
+    }
+    if (address)
+        atomic_store(&owner_dispatch_pointer, address);
+    return address;
+}
+#else
+static void *resolve_owner_dispatch(struct Hook *hook, unsigned index)
+{
+    (void)hook, (void)index;
+    return NULL;
+}
+#endif
 static int pointer_release(unsigned hook)
 {
     switch (hook) {
@@ -644,6 +698,8 @@ void *dlsym(void *handle, const char *name)
             address = resolve_nested_alias(&hooks[IDX_##name], group);                             \
         if (!address && slot == 0 && pointer_release(IDX_##name))                                  \
             address = resolve_owned_release(&hooks[IDX_##name], group, FIRST_ARGUMENT args);       \
+        if (!address && slot == 0)                                                                 \
+            address = resolve_owner_dispatch(&hooks[IDX_##name], IDX_##name);                      \
         int(*function) params = address;                                                           \
         if (!function) {                                                                           \
             atomic_fetch_add(&resolution_failures, 1);                                             \

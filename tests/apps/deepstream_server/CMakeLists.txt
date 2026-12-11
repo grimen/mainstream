@@ -45,3 +45,4 @@ add_test(NAME deepstream_server_host_rest
                  $<TARGET_FILE:ms_cudart>)
 set_tests_properties(deepstream_server_host_rest PROPERTIES TIMEOUT 180
                      SKIP_REGULAR_EXPRESSION "^SKIP: ")
+mainstream_archive_link_env(deepstream_server_host_rest)

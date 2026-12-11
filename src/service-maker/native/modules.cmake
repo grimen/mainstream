@@ -34,6 +34,7 @@ sm_module(sample_video_receiver)
 # custom parser and inference utilities.
 sm_module(resnet_tensor_parser
           SOURCES ${CMAKE_SOURCE_DIR}/utils/nvdsinfer_customparser/nvdsinfer_custombboxparser.cpp
+          INCLUDES ${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer
           LIBS nvds_inferutils)
 # The feeder's cudaMalloc/cudaMemcpy run on HIP through ms_cudart.
 sm_module(sample_video_feeder

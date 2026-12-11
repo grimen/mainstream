@@ -325,8 +325,7 @@ def run_cloud_signal(clip: Path, config: Path, tmp: Path):
     assert files, "cloud-mode start-sr did not create a recording"
     discoverer = GstPbutils.Discoverer.new(5 * Gst.SECOND)
     assert any(
-        file.stat().st_size > 1024
-        and discoverer.discover_uri(file.as_uri()).get_duration() > 0
+        file.stat().st_size > 1024 and discoverer.discover_uri(file.as_uri()).get_duration() > 0
         for file in files
     ), "cloud-mode recording has no positive duration"
     print(f"pipeline cloud SR signal: {len(files)} playable MP4 file(s)")
@@ -360,8 +359,10 @@ def run_live_kafka_sr(api: str, clip: Path, config: Path, tmp: Path):
         thread.start()
         # Give the consumer its subscription before publishing a command.
         time.sleep(2)
-        producer = KafkaProducer(bootstrap_servers=["localhost:9092"],
-                                 value_serializer=lambda value: json.dumps(value).encode())
+        producer = KafkaProducer(
+            bootstrap_servers=["localhost:9092"],
+            value_serializer=lambda value: json.dumps(value).encode(),
+        )
         try:
             now = datetime.now(UTC)
             command = {
@@ -380,9 +381,10 @@ def run_live_kafka_sr(api: str, clip: Path, config: Path, tmp: Path):
         files = list(tmp.glob("Smart_Record*.mp4"))
         assert files, "Kafka start-recording command produced no MP4"
         discoverer = GstPbutils.Discoverer.new(5 * Gst.SECOND)
-        assert any(file.stat().st_size > 1024 and
-                   discoverer.discover_uri(file.as_uri()).get_duration() > 0
-                   for file in files), "Kafka recording has no positive duration"
+        assert any(
+            file.stat().st_size > 1024 and discoverer.discover_uri(file.as_uri()).get_duration() > 0
+            for file in files
+        ), "Kafka recording has no positive duration"
         print(f"{api} Kafka smart record: {len(files)} playable MP4 file(s)")
     finally:
         os.chdir(previous_dir)
@@ -442,6 +444,10 @@ def main() -> int:
     }
     if len(sys.argv) != 2 or sys.argv[1] not in variants:
         raise SystemExit("usage: run_sample.py " + "|".join(sorted(variants)))
+    if not Path("/dev/dri/renderD128").exists():
+        # No AMD device: nvvideoconvert's NVMM output needs the opt-in
+        # host-backed alias, as the other CPU sample runs set it.
+        os.environ.setdefault("MAINSTREAM_CPU_NVMM_ALIAS", "1")
     try:
         import gi
 
@@ -468,16 +474,25 @@ def main() -> int:
     if missing:
         print("SKIP missing GStreamer factories: " + ", ".join(missing))
         return 0
-    if sys.argv[1] in {"pipeline1", "flow_appsrc", "pipeline_appsrc"} and \
-            importlib_util.find_spec("torch") is None:
+    if (
+        sys.argv[1] in {"pipeline1", "flow_appsrc", "pipeline_appsrc"}
+        and importlib_util.find_spec("torch") is None
+    ):
         print("SKIP torch unavailable for this upstream sample")
         return 0
 
     with tempfile.TemporaryDirectory(prefix="psm-samples-") as directory:
         tmp = Path(directory)
-        clip = make_clip(tmp, frames=240 if sys.argv[1] in {"flow_sr_kafka", "pipeline_sr_kafka"} else
-                         150 if sys.argv[1] == "pipeline_sr_cloud_signal" else
-                         120 if sys.argv[1] in {"flow_sr", "pipeline_sr"} else 8)
+        clip = make_clip(
+            tmp,
+            frames=240
+            if sys.argv[1] in {"flow_sr_kafka", "pipeline_sr_kafka"}
+            else 150
+            if sys.argv[1] == "pipeline_sr_cloud_signal"
+            else 120
+            if sys.argv[1] in {"flow_sr", "pipeline_sr"}
+            else 8,
+        )
         h264 = (
             make_h264(tmp)
             if sys.argv[1].startswith("pipeline")
@@ -500,8 +515,12 @@ def main() -> int:
             elif sys.argv[1] == "pipeline_sr_cloud_signal":
                 run_cloud_signal(clip, config, tmp)
             elif sys.argv[1] in {"flow_sr_kafka", "pipeline_sr_kafka"}:
-                run_live_kafka_sr("flow_api" if sys.argv[1] == "flow_sr_kafka" else
-                                  "pipeline_api", clip, config, tmp)
+                run_live_kafka_sr(
+                    "flow_api" if sys.argv[1] == "flow_sr_kafka" else "pipeline_api",
+                    clip,
+                    config,
+                    tmp,
+                )
             elif sys.argv[1] in {"flow_sr", "pipeline_sr"}:
                 run_smart_record(
                     "flow_api" if sys.argv[1] == "flow_sr" else "pipeline_api", clip, config, tmp

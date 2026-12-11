@@ -253,6 +253,60 @@ class ResourceObserverTests(unittest.TestCase):
                 self.assertEqual(last["overflows"], 0 if mode == "unknown" else 4464)
                 self.assertTrue(all(c["live"] == 0 for c in last["counts"].values()))
 
+    def test_surface_destroy_from_a_foreign_callback_is_forwarded(self):
+        # NvBufSurfaceDestroy releases through the surface's own owner, so any
+        # loaded definition forwards it. A GStreamer free callback tail-calls it
+        # from GLib for imported surfaces and for the last of several references.
+        if not shutil.which("cc"):
+            self.skipTest("native C compiler required")
+        harness = Path(__file__).parent
+        fixtures = harness / "fixtures"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            observer, owner, glue, binary = (
+                root / "observer.so",
+                root / "libowner.so",
+                root / "libglue.so",
+                root / "process",
+            )
+            compile_flags = ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"]
+            for command in (
+                compile_flags
+                + ["-shared", "-fPIC", str(harness / "resource_observer.c"), "-ldl", "-pthread"]
+                + ["-o", str(observer)],
+                compile_flags
+                + ["-shared", "-fPIC", str(fixtures / "resource_observer_owner_stub.c")]
+                + ["-o", str(owner)],
+                compile_flags
+                + ["-shared", "-fPIC", str(fixtures / "resource_observer_glue.c")]
+                + ["-o", str(glue)],
+                compile_flags
+                + [str(fixtures / "resource_observer_owner.c"), "-L" + str(root), "-lglue"]
+                + ["-Wl,-rpath," + str(root), "-ldl", "-o", str(binary)],
+            ):
+                built = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(built.returncode, 0, built.stderr)
+            # Without the observer the fixture itself behaves.
+            plain = subprocess.run(
+                [str(binary), str(owner)], capture_output=True, text=True, timeout=10
+            )
+            self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
+            output = root / "resources.jsonl"
+            observed = subprocess.run(
+                [str(binary), str(owner)],
+                env=os.environ
+                | {"LD_PRELOAD": str(observer), "MAINSTREAM_PERF_RESOURCES": str(output)},
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(observed.returncode, 0, observed.stderr)
+            self.assertIn("destroy_calls=3 frees=2", observed.stdout)
+            final = json.loads(output.read_text().splitlines()[-1])
+            self.assertEqual(final["resolution_failures"], 0)
+            self.assertEqual(final["counts"]["surfaces"]["created"], 1)
+            self.assertEqual(final["counts"]["surfaces"]["released"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

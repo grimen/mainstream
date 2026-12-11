@@ -26,3 +26,4 @@ add_test(NAME deepstream_demuxer_dynamic_host
                  ${CMAKE_BINARY_DIR})
 set_tests_properties(deepstream_demuxer_dynamic_host PROPERTIES
                      TIMEOUT 120 SKIP_REGULAR_EXPRESSION "(^|\\n)SKIP: ")
+mainstream_archive_link_env(deepstream_demuxer_dynamic_host)

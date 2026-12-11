@@ -192,6 +192,7 @@ target_compile_features(nvinferserver_test_probe_processor PRIVATE cxx_std_17)
 target_include_directories(nvinferserver_test_probe_processor PRIVATE "${NVINFERSERVER_REPO_ROOT}/includes"
                                                                       "${NVINFERSERVER_REPO_ROOT}/includes/nvdsinferserver")
 target_compile_options(nvinferserver_test_probe_processor PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers)
+mainstream_frozen_header_warnings(nvinferserver_test_probe_processor)
 add_library(nvinferserver_test_standin_backend SHARED standin_triton_backend.cc)
 target_compile_features(nvinferserver_test_standin_backend PRIVATE cxx_std_17)
 target_include_directories(nvinferserver_test_standin_backend BEFORE PRIVATE "${NVINFERSERVER_TRITON_SHIM}")

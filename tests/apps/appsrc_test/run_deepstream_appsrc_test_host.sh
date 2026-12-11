@@ -46,7 +46,7 @@ gst_cflags=$(pkg-config --cflags gstreamer-1.0 gstreamer-app-1.0)
 gst_libs=$(pkg-config --libs gstreamer-1.0 gstreamer-app-1.0)
 make -s -C "$work" CUDA_VER=stub CC=cc \
     CFLAGS="-I$repo_root/includes -I$cudart_inc $gst_cflags -w" \
-    LIBS="$nvdsgst_meta_lib $nvds_meta_lib $cudart_lib /opt/rocm/lib/libamdhip64.so $gst_libs" >"$work/build.log" 2>&1 || {
+    LIBS="$nvdsgst_meta_lib $nvds_meta_lib $cudart_lib /opt/rocm/lib/libamdhip64.so $gst_libs ${MAINSTREAM_ARCHIVE_LDFLAGS:-}" >"$work/build.log" 2>&1 || {
         cat "$work/build.log" >&2
         fail "upstream Makefile build failed"
     }

@@ -7,7 +7,8 @@ add_library(bodypose_3d_pose_input_compile OBJECT
     "${BODYPOSE_3D_APP_DIR}/sources/nvdsinfer_custom_impl_BodyPose3DNet/nvdsinitinputlayers_BodyPose3DNet.cpp")
 target_compile_features(bodypose_3d_pose_input_compile PRIVATE cxx_std_14)
 target_include_directories(bodypose_3d_pose_input_compile PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}" "${BODYPOSE_3D_REPO_ROOT}/includes")
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${BODYPOSE_3D_REPO_ROOT}/includes"
+    "${BODYPOSE_3D_REPO_ROOT}/src/libs/gstelements/nvinfer")
 target_link_libraries(bodypose_3d_pose_input_compile PRIVATE PkgConfig::BODYPOSE_3D_GLIB)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME bodypose_3d_contract

@@ -96,4 +96,6 @@ if(TRANSFER_LEARNING_ENABLE_AMD
                    hardware
                    WORKING_DIRECTORY
                    "${CMAKE_CURRENT_SOURCE_DIR}")
+else()
+    mainstream_opt_in_tests(TRANSFER_LEARNING_ENABLE_AMD transfer_learning_amd)
 endif()

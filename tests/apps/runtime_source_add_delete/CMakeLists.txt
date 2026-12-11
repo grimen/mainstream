@@ -41,3 +41,4 @@ add_test(
         $<TARGET_FILE:nvds_meta>)
 set_tests_properties(deepstream_rt_source_host PROPERTIES TIMEOUT 145 SKIP_REGULAR_EXPRESSION
                                                           "(^|\n)SKIP: ")
+mainstream_archive_link_env(deepstream_rt_source_host)

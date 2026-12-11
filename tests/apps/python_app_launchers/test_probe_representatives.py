@@ -53,7 +53,7 @@ def main() -> None:
     args = parser.parse_args()
     repo = args.repo.resolve()
 
-    samples = load(repo, 764, "test_python_samples.py")
+    samples = load(repo, "python_samples", "test_python_samples.py")
     base = (
         "PYTHON_SAMPLES_HIP name=AMD Radeon RX 7900 XT arch=gfx1100 "
         "pciDeviceID=0x744c integrated=0\n"
@@ -66,7 +66,7 @@ def main() -> None:
         for app, probe in SAMPLE_PROBES.items():
             samples.check_output(app, f"{base}{probe}\n")
 
-        remainder = load(repo, 766, "test_python_remainder.py")
+        remainder = load(repo, "python_remainder", "test_python_remainder.py")
         base = f'{remainder.HIP_LINE}\ncreating element "vah264dec"\nEnd-of-stream\n'
         probes = {
             "redaction": ("Frame Number= 7 Number of Objects= 3 Face_count= 1 Person_count= 2"),
@@ -76,7 +76,7 @@ def main() -> None:
         for app, probe in probes.items():
             remainder.check(app, f"{base}{probe}\n")
 
-        cupy = load(repo, 767, "test_cupy_multistream.py")
+        cupy = load(repo, "cupy_multistream", "test_cupy_multistream.py")
         output = (
             f"{cupy.HIP_LINE}\n"
             'creating element "vah264dec"\n'

@@ -35,6 +35,9 @@ SHIPPED_CFG = ROOT / (
     "dsanomaly_pgie_config.txt"
 )
 PLUGIN_DIR = ROOT / "src/apps/reference_apps/anomaly/plugins/gst-dsdirection"
+# Link flags the build's static archives need outside CMake (--coverage in a
+# coverage build, so __gcov_init resolves). Set by CTest.
+ARCHIVE_LDFLAGS = os.environ.get("MAINSTREAM_ARCHIVE_LDFLAGS", "").split()
 DIRECTION_ORDER = ("right", "left", "down", "up")
 GLYPH = {"right": "⇒", "left": "⇐", "down": "⇓", "up": "⇑"}
 
@@ -528,6 +531,7 @@ def compile_direction(build: Path, work: Path) -> Path:
             str(library(build, "nvds_meta")),
             "-Wl,--end-group",
             *libs,
+            *ARCHIVE_LDFLAGS,
             "-o",
             str(plugin),
         ]
@@ -568,6 +572,7 @@ def compile_app(build: Path, work: Path) -> Path:
             "-lamdhip64",
             "-ldl",
             "-lpthread",
+            *ARCHIVE_LDFLAGS,
             "-lm",
             "-o",
             str(app),

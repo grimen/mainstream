@@ -35,6 +35,9 @@ SOURCES = (
     "deepstream_3d_sensor_fusion.cpp",
 )
 STOCK = SOURCES + ("deepstream_3d_sensor_fusion.hpp", CONFIG)
+# Link flags the build's static archives need outside CMake (--coverage in a
+# coverage build, so __gcov_init resolves). Set by CTest.
+ARCHIVE_LDFLAGS = os.environ.get("MAINSTREAM_ARCHIVE_LDFLAGS", "").split()
 
 
 def fail(message: str) -> None:
@@ -49,7 +52,7 @@ def assert_render_node() -> None:
         pci = int((device / "device").read_text().strip(), 16)
     except OSError as exc:
         fail(f"renderD128 is not the RX 7900 XT: {exc}")
-    if vendor != 0x1002 or pci != 0x744c:
+    if vendor != 0x1002 or pci != 0x744C:
         fail(f"renderD128 is {vendor:#x}:{pci:#x}, want 1002:744c")
 
 
@@ -70,9 +73,7 @@ def assert_stock(repo: Path) -> None:
 
 
 def pkg(args: list[str]) -> list[str]:
-    out = subprocess.run(
-        ["pkg-config", *args], text=True, capture_output=True, check=False
-    )
+    out = subprocess.run(["pkg-config", *args], text=True, capture_output=True, check=False)
     if out.returncode != 0:
         fail(f"pkg-config {' '.join(args)} failed:\n{out.stderr[-1500:]}")
     return shlex.split(out.stdout)
@@ -83,9 +84,7 @@ def compile_app(repo: Path, build: Path, dest: Path) -> Path:
     cflags = pkg(
         ["--cflags", "gstreamer-1.0", "gstreamer-app-1.0", "gstreamer-video-1.0", "yaml-cpp"]
     )
-    libs = pkg(
-        ["--libs", "gstreamer-1.0", "gstreamer-app-1.0", "gstreamer-video-1.0", "yaml-cpp"]
-    )
+    libs = pkg(["--libs", "gstreamer-1.0", "gstreamer-app-1.0", "gstreamer-video-1.0", "yaml-cpp"])
     includes = [
         f"-I{repo / 'includes'}",
         f"-I{repo / 'src' / 'libs'}",
@@ -133,6 +132,7 @@ def compile_app(repo: Path, build: Path, dest: Path) -> Path:
         "-pthread",
         "-L/opt/rocm/lib",
         "-lamdhip64",
+        *ARCHIVE_LDFLAGS,
     ]
     linked = subprocess.run(cmd, text=True, capture_output=True, check=False)
     if linked.returncode != 0:
@@ -183,6 +183,7 @@ def run_app(binary: Path, repo: Path, build: Path) -> tuple[int, str]:
         return played
 
     chunks: list[str] = []
+
     def reap_output() -> None:
         rest = proc.stdout.read()
         if rest:
@@ -229,8 +230,10 @@ def missing_custom_libs(repo: Path, build: Path) -> list[str]:
             continue
         seen.add(name)
         path = Path(name)
-        found = path.is_file() if path.is_absolute() else any(
-            (directory / name).is_file() for directory in search
+        found = (
+            path.is_file()
+            if path.is_absolute()
+            else any((directory / name).is_file() for directory in search)
         )
         if not found:
             missing.append(name)

@@ -17,6 +17,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <openssl/err.h>
+#include <openssl/opensslv.h>
 #include <openssl/ssl.h>
 #include <openssl/x509_vfy.h>
 #include <poll.h>
@@ -1177,7 +1178,12 @@ static SSL *tls_handshake(int fd, const NvDsOtel *ctx)
             return NULL;
         }
     }
+#if OPENSSL_VERSION_MAJOR >= 4
+    /* OpenSSL 4.0 deprecates SSL_set1_host; SSL_set1_dnsname is its replacement. */
+    else if (SSL_set1_dnsname(ssl, ctx->otlp_host) != 1) {
+#else
     else if (SSL_set1_host(ssl, ctx->otlp_host) != 1) {
+#endif
         SSL_free(ssl);
         return NULL;
     }

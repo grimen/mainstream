@@ -16,4 +16,6 @@ if(IMAGE_META_ENABLE_AMD)
         image_meta_amd
         PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE LABELS hardware
                    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+else()
+    mainstream_opt_in_tests(IMAGE_META_ENABLE_AMD image_meta_amd)
 endif()

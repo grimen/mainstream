@@ -7,3 +7,4 @@ add_test(NAME lidar_fusion_lidar_fusion
 set_tests_properties(lidar_fusion_lidar_fusion PROPERTIES
     TIMEOUT 300
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..)
+mainstream_archive_link_env(lidar_fusion_lidar_fusion)

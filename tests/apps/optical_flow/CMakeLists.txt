@@ -28,4 +28,6 @@ if(OPTICAL_FLOW_ENABLE_AMD)
                          ENVIRONMENT "OPTICAL_FLOW_ALLOW_GPU=1"
                          WORKING_DIRECTORY ${OPTICAL_FLOW_REPO}
                          RUN_SERIAL TRUE)
+else()
+    mainstream_opt_in_tests(OPTICAL_FLOW_ENABLE_AMD optical_flow_amd_accept)
 endif()

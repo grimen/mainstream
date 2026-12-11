@@ -6,6 +6,21 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # GCC < 15 defaults to C17: frozen includes/nvdsmeta_schema.h uses bool without <stdbool.h>.
 add_compile_options($<$<COMPILE_LANGUAGE:C>:-include$<SEMICOLON>stdbool.h>)
 enable_testing()
+# Frozen includes/nvdsinfer.h names an anonymous struct with default member
+# initializers through a typedef. GCC 16 (and Clang) warn about that with
+# -Wnon-c-typedef-for-linkage; the header may not change, so C++ targets that
+# include it under -Werror keep the warning but not the error. GCC 15 and
+# older do not know the flag, so it is added only where the compiler does.
+include(CheckCXXCompilerFlag)
+check_cxx_compiler_flag(-Wnon-c-typedef-for-linkage MAINSTREAM_CXX_WARNS_NON_C_TYPEDEF)
+function(mainstream_frozen_header_warnings)
+    if(MAINSTREAM_CXX_WARNS_NON_C_TYPEDEF)
+        foreach(_target IN LISTS ARGN)
+            target_compile_options(${_target} PRIVATE
+                $<$<COMPILE_LANGUAGE:CXX>:-Wno-error=non-c-typedef-for-linkage>)
+        endforeach()
+    endif()
+endfunction()
 option(MAINSTREAM_TRACE_FUNCTIONS "Instrument portable C/C++ function spans" OFF)
 if(MAINSTREAM_TRACE_FUNCTIONS)
     if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -27,7 +42,17 @@ add_subdirectory(bindings/nvimgcodec)
 add_subdirectory(bindings/pyservicemaker)
 add_subdirectory(bindings/cvcuda)
 add_subdirectory(apps/mainstream-app)
+# Opt-in suites (*_ENABLE_AMD OFF) name the tests they would register, so the
+# parity map (tools/parity/report.py --check) can tell them from typos.
+function(mainstream_opt_in_tests option)
+    foreach(_name IN LISTS ARGN)
+        set_property(GLOBAL APPEND PROPERTY MAINSTREAM_OPT_IN_TESTS "${option}\t${_name}")
+    endforeach()
+endfunction()
 add_subdirectory(../tests tests)  # tests/ at repo root
+get_property(_opt_in GLOBAL PROPERTY MAINSTREAM_OPT_IN_TESTS)
+list(JOIN _opt_in "\n" _opt_in)
+file(WRITE "${CMAKE_BINARY_DIR}/opt_in_tests.txt" "${_opt_in}\n")
 
 # Partition every configured test into one CI check. CMake 3.28 adds
 # cross-directory TEST property access; older local CMake keeps plain ctest.

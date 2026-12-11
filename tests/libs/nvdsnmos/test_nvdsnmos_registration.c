@@ -531,7 +531,7 @@ static struct Entry *log_add(const char *kind)
 static void handle(int fd)
 {
     static char req[262144], c[131072];
-    char method[16] = "", path[512] = "", loc[256] = "";
+    char method[16] = "", path[512] = "", loc[512 + 64] = ""; /* a Location: prefix plus any path */
     size_t have = 0;
     long clen = 0;
     char *hdr_end = NULL, *cl;
@@ -1276,12 +1276,11 @@ static void test_5xx_backoff(void)
  * the Node last. */
 static void check_unregistered(int from)
 {
-    int i, n = log_count(), node = -1, dev = -1, last_child = -1, ndel = 0;
+    int i, n = log_count(), node = -1, dev = -1, last_child = -1;
 
     for (i = from; i < n; i++) {
         if (strcmp(g_log[i].kind, "del") != 0)
             continue;
-        ndel++;
         if (!strcmp(g_log[i].type, "nodes"))
             node = i;
         else if (!strcmp(g_log[i].type, "devices"))

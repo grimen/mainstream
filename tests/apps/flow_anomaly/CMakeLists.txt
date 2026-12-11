@@ -44,3 +44,4 @@ set_tests_properties(
                ${CMAKE_SOURCE_DIR}/..
                LABELS
                "hardware")
+mainstream_archive_link_env(flow_anomaly_amd_accept anomaly_reference_anomaly_accept)

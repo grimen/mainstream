@@ -67,4 +67,6 @@ if(CAN_ORIENTATION_ENABLE_AMD)
     set_tests_properties(can_orientation_acceptance PROPERTIES TIMEOUT 600 LABELS hardware
                          RUN_SERIAL TRUE
                          ENVIRONMENT "HIP_VISIBLE_DEVICES=0;GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+else()
+    mainstream_opt_in_tests(CAN_ORIENTATION_ENABLE_AMD can_orientation_acceptance)
 endif()

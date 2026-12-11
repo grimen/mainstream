@@ -2758,11 +2758,15 @@ static int handle_bulk(struct NmosImpl *im, int kind, const struct JDoc *d, int 
         return fail(e, 500, "out of memory");
     bputc(b, '[');
     for (c = d->n[root].child; c >= 0; c = d->n[c].next) {
-        const char *id = d->n[j_get(d, c, "id")].s;
+        int idn = j_get(d, c, "id");
+        const char *id;
         struct Buf sb = {scratch, NMOS_JSON_BUFSZ, 0, 0};
         struct Err ie;
         int code;
 
+        /* The pass above accepted every item's id; the clamp only keeps
+         * -Warray-bounds from assuming j_get's -1 here. */
+        id = d->n[idn < 0 ? 0 : idn].s;
         ie.msg[0] = 0;
         code = patch_staged(im, kind, id, d, j_get(d, c, "params"), &sb, &ie);
         if (!first)

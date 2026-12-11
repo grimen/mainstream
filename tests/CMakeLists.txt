@@ -1,4 +1,16 @@
 # mainstream test tree (A0 scaffold + packet suites)
+# Upstream Makefiles and test harnesses link the build's static archives
+# outside CMake. In a coverage build those archives need libgcov at link time.
+set(MAINSTREAM_ARCHIVE_LDFLAGS "")
+if(" ${CMAKE_C_FLAGS} ${CMAKE_CXX_FLAGS} " MATCHES " (--coverage|-fprofile-arcs) ")
+    set(MAINSTREAM_ARCHIVE_LDFLAGS "--coverage")
+endif()
+function(mainstream_archive_link_env)
+    foreach(_test IN LISTS ARGN)
+        set_property(TEST ${_test} APPEND PROPERTY ENVIRONMENT
+                                                "MAINSTREAM_ARCHIVE_LDFLAGS=${MAINSTREAM_ARCHIVE_LDFLAGS}")
+    endforeach()
+endfunction()
 add_subdirectory(${CMAKE_SOURCE_DIR}/service-maker/native
                  ${CMAKE_BINARY_DIR}/service-maker-native)
 add_test(NAME scaffold_smoke COMMAND ${CMAKE_COMMAND} -E echo "scaffold ok")
@@ -174,6 +186,7 @@ add_subdirectory(apps/back_to_back_detectors)
 add_subdirectory(apps/occupancy_analytics)
 add_subdirectory(apps/retail_basket)
 add_subdirectory(apps/pyservicemaker_analytics)
+add_subdirectory(apps/pyservicemaker_samples)
 add_subdirectory(apps/masktracker)
 add_subdirectory(apps/tracker_3d)
 add_subdirectory(apps/tracker_3d_multi_view)
@@ -213,3 +226,6 @@ add_subdirectory(perf/provider_pipeline_parity)
 add_subdirectory(libs/trace)
 # CPU interface gate contract tests (no docker, NVIDIA image or GPU needed)
 add_subdirectory(perf/interface_regression)
+# tests/lib/kfd.sh: the AMD gates find KFD users through sysfs, not rocm-smi.
+add_test(NAME amd_gate_kfd_helper COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/lib/test_kfd.sh)
+set_tests_properties(amd_gate_kfd_helper PROPERTIES TIMEOUT 60)

@@ -31,6 +31,7 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -165,8 +166,28 @@ def registered_tests(build: Path, ctest: str = "ctest") -> list[str]:
     return [t["name"] for t in json.loads(out).get("tests", [])]
 
 
-def check(features: list[Feature], tests: list[str]) -> list[str]:
+OPT_IN_LIST = "opt_in_tests.txt"
+
+
+def opt_in_tests(build: Path) -> list[str]:
+    """Tests the build leaves unregistered because their opt-in option is OFF.
+
+    CMake's mainstream_opt_in_tests() writes "<option>\t<test>" lines; the
+    names are real tests, registered when the option is ON (AMD acceptance).
+    """
+    path = build / OPT_IN_LIST
+    if not path.is_file():
+        return []
+    names = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if "\t" in line:
+            names.append(line.split("\t", 1)[1].strip())
+    return names
+
+
+def check(features: list[Feature], tests: list[str], opt_in: Iterable[str] = ()) -> list[str]:
     errors = []
+    known = list(tests) + list(opt_in)
     seen = set()
     for f in features:
         key = (f.source, f.name)
@@ -180,7 +201,7 @@ def check(features: list[Feature], tests: list[str]) -> list[str]:
         except re.error as exc:
             errors.append(f"line {f.line}: {f.name}: bad pattern {f.pattern!r}: {exc}")
             continue
-        if not any(rx.fullmatch(t) for t in tests):
+        if not any(rx.fullmatch(t) for t in known):
             errors.append(
                 f"line {f.line}: {f.name}: pattern {f.pattern!r} matches no registered test"
             )
@@ -414,14 +435,15 @@ def main() -> int:
     apps, tree_errors = upstream_apps()
     tests = registered_tests(args.build, args.ctest)
     if args.check:
-        errors = tree_errors + coverage(features, docs, apps) + check(features, tests)
+        opt_in = opt_in_tests(args.build)
+        errors = tree_errors + coverage(features, docs, apps) + check(features, tests, opt_in)
         for e in errors:
             print(f"parity map: {e}", file=sys.stderr)
         if errors:
             return 1
         print(
             f"parity map: {len(docs)} doc pages, {len(apps)} upstream apps, {len(features)} rows, "
-            f"{len(tests)} registered tests, all covered"
+            f"{len(tests)} registered tests, {len(opt_in)} opt-in tests, all covered"
         )
         return 0
     if not args.junit:

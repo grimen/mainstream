@@ -685,7 +685,7 @@ static NvDsNmosNodeServer g_node;
 
 static void test_publish(void)
 {
-    char name1[96], name2[96], name3[96], txt[160];
+    char name1[160], name2[160], name3[160], txt[160]; /* as large as a published entry */
     int from, warnings;
 
     CHECK(start_node(&g_node, "avahi-main"), "create node");

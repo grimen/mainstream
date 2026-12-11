@@ -10,6 +10,7 @@ The rules come from the report's contract, not its code:
   a skip or missing run is "not proven"; an empty pattern is "no test".
 """
 
+import os
 import sys
 import tempfile
 import textwrap
@@ -149,6 +150,52 @@ class Check(unittest.TestCase):
 
     def test_duplicate_feature_is_an_error(self):
         self.assertTrue(report.check([feature("a"), feature("a")], ["a"]))
+
+    def test_opt_in_test_satisfies_its_pattern(self):
+        # Registered only when its *_ENABLE_AMD option is ON; the name is known.
+        self.assertEqual(report.check([feature("x_amd")], ["copy_a"], opt_in=["x_amd"]), [])
+
+    def test_opt_in_list_does_not_hide_a_wrong_pattern(self):
+        self.assertTrue(report.check([feature("y_amd")], ["copy_a"], opt_in=["x_amd"]))
+
+
+class OptIn(unittest.TestCase):
+    def test_reads_the_build_list(self):
+        with tempfile.TemporaryDirectory() as build:
+            (Path(build) / "opt_in_tests.txt").write_text(
+                "SAVANT_COMPAT_ENABLE_AMD\tsavant_compat_template\n"
+                "DEWARPER_ENABLE_AMD\tdewarper_amd_accept\n"
+            )
+            self.assertEqual(
+                report.opt_in_tests(Path(build)), ["savant_compat_template", "dewarper_amd_accept"]
+            )
+
+    def test_missing_list_is_empty(self):
+        with tempfile.TemporaryDirectory() as build:
+            self.assertEqual(report.opt_in_tests(Path(build)), [])
+
+    def test_configured_build_lists_every_gated_test(self):
+        # A default configure registers none of these; each one is recorded instead.
+        build = os.environ.get("PARITY_BUILD")
+        if not build:
+            self.skipTest("PARITY_BUILD not set")
+        names = set(report.opt_in_tests(Path(build)))
+        registered = set(
+            report.registered_tests(Path(build), os.environ.get("PARITY_CTEST", "ctest"))
+        )
+        for name in (
+            "savant_compat_template",
+            "savant_compat_yolov11_seg",
+            "sdk_apps_deepstream_test5",
+            "can_orientation_acceptance",
+            "dewarper_amd_accept",
+            "image_meta_amd",
+            "infer_tensor_meta_acceptance",
+            "ipc_dmabuf_amd_accept",
+            "optical_flow_amd_accept",
+            "transfer_learning_amd",
+        ):
+            self.assertTrue(name in names or name in registered, name)
 
 
 class Judge(unittest.TestCase):

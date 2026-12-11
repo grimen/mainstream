@@ -15,4 +15,6 @@ if(DEWARPER_ENABLE_AMD)
     set_tests_properties(dewarper_amd_accept PROPERTIES TIMEOUT 1800
                          ENVIRONMENT "DEWARPER_ALLOW_GPU=1"
                          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..)
+else()
+    mainstream_opt_in_tests(DEWARPER_ENABLE_AMD dewarper_amd_accept)
 endif()

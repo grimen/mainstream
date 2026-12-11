@@ -20,7 +20,10 @@ if [[ ! -e /dev/dri/renderD128 ]]; then
     echo "SKIP: /dev/dri/renderD128 is absent"
     exit 0
 fi
-for bin in unshare rocm-smi timeout; do
+# shellcheck source=../../../lib/kfd.sh
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/../../../lib/kfd.sh"
+kfd_require
+for bin in unshare timeout; do
     if ! command -v "$bin" >/dev/null 2>&1; then
         echo "FAIL: $bin is required for the AMD can-orientation gate" >&2
         exit 1
@@ -46,20 +49,7 @@ if [[ -n "${MAINSTREAM_GPU_LOCK:-}" ]]; then
     flock 9
 fi
 
-gpu_busy() {
-    rocm-smi --showpids 2>/dev/null | grep -E '^[[:space:]]*[0-9]+[[:space:]]' >/dev/null
-}
-for _ in $(seq 1 120); do
-    if ! gpu_busy; then
-        break
-    fi
-    sleep 1
-done
-if gpu_busy; then
-    echo "FAIL: a KFD process is still using the GPU" >&2
-    rocm-smi --showpids >&2 || true
-    exit 1
-fi
+kfd_wait_idle 120
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
