@@ -47,6 +47,9 @@ add_test(NAME service_maker_object_contract COMMAND service_maker_object_contrac
 add_executable(service_maker_pipeline_contract pipeline_contract.cpp)
 target_link_libraries(service_maker_pipeline_contract PRIVATE nvds_service_maker
                       nvdsgst_customhelper)
+target_compile_definitions(service_maker_pipeline_contract PRIVATE
+                           "NVDSLOGGER_PLUGIN=\"$<TARGET_FILE:gstnvdslogger>\"")
+add_dependencies(service_maker_pipeline_contract gstnvdslogger)
 add_test(NAME service_maker_pipeline_contract COMMAND service_maker_pipeline_contract)
 set_tests_properties(service_maker_pipeline_contract PROPERTIES TIMEOUT 120)
 

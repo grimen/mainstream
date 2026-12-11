@@ -679,6 +679,54 @@ void yaml_pipeline(const std::string &directory)
     CHECK(a.buffers == 4 && b.buffers == 4);
     std::remove(path.c_str());
 }
+
+// A YAML nvdslogger node is the nvdslogger element (Gst-nvdslogger guide), with
+// its documented properties, not a stand-in that cannot take them.
+void yaml_nvdslogger(const std::string &directory)
+{
+    GError *error = nullptr;
+    GstPlugin *plugin = gst_plugin_load_file(NVDSLOGGER_PLUGIN, &error);
+    CHECK(plugin != nullptr);
+    g_clear_error(&error);
+    if (plugin)
+        gst_object_unref(plugin);
+    const std::string path = directory + "/logger.yaml";
+    std::ofstream(path) << R"(deepstream:
+  nodes:
+  - type: videotestsrc
+    name: src
+    properties:
+      num-buffers: 3
+  - type: nvdslogger
+    name: logger
+    properties:
+      show-fps: true
+      fps-measurement-interval-sec: 2
+      silent: true
+      show-latency: false
+      latency: 0
+  - type: fakesink
+    name: sink
+  edges:
+    src: logger
+    logger: sink
+)";
+    try {
+        Pipeline pipeline("yaml-logger", path);
+        auto *logger = GST_ELEMENT(pipeline["logger"].getGObject());
+        GstElementFactory *factory = gst_element_get_factory(logger);
+        CHECK(factory && std::string(GST_OBJECT_NAME(factory)) == "nvdslogger");
+        Counter seen;
+        count_on(pipeline["sink"], "sink", seen);
+        pipeline.start().wait();
+        CHECK(seen.buffers == 3);
+    }
+    catch (const std::exception &error) {
+        std::fprintf(stderr, "yaml_nvdslogger: %s\n", error.what());
+        CHECK(!"nvdslogger node with documented properties builds");
+    }
+    std::remove(path.c_str());
+}
 }  // namespace
 
 int main()
@@ -701,6 +749,7 @@ int main()
     section("pads_links_and_factory", [&] { pads_links_and_factory(); });
     section("smart_record_bookkeeping", [&] { smart_record_bookkeeping(); });
     section("yaml_pipeline", [&] { yaml_pipeline(directory); });
+    section("yaml_nvdslogger", [&] { yaml_nvdslogger(directory); });
     section("feeder_streams_a_raw_file", [&] { feeder_streams_a_raw_file(directory); });
     rmdir(directory);
     if (failures)

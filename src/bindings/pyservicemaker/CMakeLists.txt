@@ -12,7 +12,7 @@ set_tests_properties(
     "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;PYTHONPATH=${_psm_repo}/src/bindings")
 set(_psm_deps)
 foreach(_t gstnvmultistream gstnvvideoconvert gstnvdsosd gstnvinfer gstnvv4l2dec
-        gstnvurisrcbin)
+        gstnvurisrcbin gstnvdslogger)
     if(TARGET ${_t})
         list(APPEND _psm_deps ${_t})
     endif()

@@ -182,7 +182,7 @@ Pipeline::Pipeline(const char *name, const std::string &config_file) : Pipeline(
         if (custom_node(type))
             continue;
         const auto node_name = node["name"].as<std::string>();
-        add(type == "nvdslogger" ? "identity" : type, node_name);
+        add(type, node_name);
         if (node["properties"])
             elements_.at(node_name).set(node["properties"]);
     }

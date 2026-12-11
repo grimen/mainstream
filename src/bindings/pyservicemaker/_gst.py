@@ -23,6 +23,7 @@ PLUGIN_SO = (
     "gstnvmsgconv.so",
     "gstnvmsgbroker.so",
     "gstnvmultistreamtiler.so",
+    "gstnvdslogger.so",
 )
 
 # NVIDIA sample bins → factories we actually ship.
@@ -30,8 +31,6 @@ FACTORY_ALIASES = {
     "nvosdbin": "nvdsosd",
     "nvdsosdbin": "nvdsosd",
     "nvinferbin": "nvinfer",
-    # Logging has no effect on the frame path when the optional DS logger is absent.
-    "nvdslogger": "identity",
 }
 
 

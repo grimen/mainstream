@@ -255,6 +255,56 @@ def test_yaml_edges(Gst, psm):
     print(f"yaml edges: sinks={counts}")
 
 
+NVDSLOGGER_YAML = """deepstream:
+  nodes:
+  - type: videotestsrc
+    name: src
+    properties:
+      num-buffers: 3
+  - type: nvdslogger
+    name: logger
+    properties:
+      show-fps: true
+      fps-measurement-interval-sec: 2
+      silent: true
+      show-latency: false
+      latency: 0
+  - type: fakesink
+    name: sink
+  edges:
+    src: logger
+    logger: sink
+"""
+
+
+def test_yaml_nvdslogger(Gst, psm):
+    """A YAML nvdslogger node is the nvdslogger element (Gst-nvdslogger guide)
+    with its documented properties, never an identity stand-in."""
+    from pyservicemaker import _gst
+
+    check("nvdslogger" not in _gst.FACTORY_ALIASES, "no factory alias for nvdslogger")
+    check("gstnvdslogger.so" in _gst.PLUGIN_SO, "pyservicemaker loads the nvdslogger plugin module")
+    try:
+        import yaml  # noqa: F401 — Pipeline(name, yaml) needs pyyaml
+    except ImportError:
+        print("yaml nvdslogger: SKIP (no pyyaml)")
+        return
+    with tempfile.TemporaryDirectory(prefix="psm-logger-") as td:
+        cfg = Path(td) / "pipeline.yaml"
+        cfg.write_text(NVDSLOGGER_YAML)
+        try:
+            pipeline = psm.Pipeline("yaml-logger", str(cfg))
+        except Exception as exc:  # noqa: BLE001
+            check(False, f"Pipeline with an nvdslogger node and its properties: {exc}")
+            return
+    el = pipeline.find("logger")
+    check(el is not None, "nvdslogger node exists")
+    if el is not None:
+        name = el.gst.get_factory().get_name()
+        check(name == "nvdslogger", f"nvdslogger node factory is {name}")
+    pipeline.start().wait(timeout_s=20)
+
+
 # -------------------------------------------------------------- M1–M4 metadata
 def test_metadata(Gst, psm):
     try:
@@ -467,6 +517,7 @@ def main():
 
     test_flow_fork(Gst, psm)
     test_yaml_edges(Gst, psm)
+    test_yaml_nvdslogger(Gst, psm)
     test_metadata(Gst, psm)
 
     if fails:

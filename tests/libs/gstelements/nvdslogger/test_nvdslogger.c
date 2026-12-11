@@ -13,6 +13,14 @@
  * upstream events pass through, and a caps query result is a subset of the
  * query filter.
  *
+ * The same guide documents the properties silent (suppress console output),
+ * show-latency (frame-level latency prints when latency tracking is enabled
+ * on the pipeline) and latency (microseconds to delay the initial packet),
+ * each 0..4294967295 or boolean, and per-stream FPS measured from the
+ * NvDsBatchMeta the buffers carry. Latency tracking is the
+ * NVDS_ENABLE_LATENCY_MEASUREMENT switch of includes/nvds_latency_meta.h,
+ * whose nvds_measure_buffer_latency reports one latency per frame of a batch.
+ *
  * The element is loaded from its plugin module (argv[1]) so that the factory
  * name and plugin registration are part of what is checked.
  */
@@ -24,6 +32,12 @@
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
+
+#include "gstnvdsmeta.h"
+#include "nvds_audio_meta.h"
+#include "nvds_latency_meta.h"
+#include "nvds_latency_meta_internal.h"
+#include "nvdsmeta.h"
 
 static int g_fail;
 #define CHECK(cond, msg)                                                                           \
@@ -523,6 +537,330 @@ static void test_interval_zero_passes_buffers(void)
     CHECK(r.pushed > 0, "interval=0 pipeline runs");
 }
 
+/* silent, show-latency and latency are documented properties. The guide also
+ * spells the interval fps_measurement_interval_sec; GObject treats '_' and '-'
+ * alike in property names, so that spelling must work in a launch line. */
+static void test_documented_properties(void)
+{
+    GstElement *e = gst_element_factory_make("nvdslogger", NULL);
+    GParamSpec *ps;
+    gboolean b = TRUE;
+    guint u = 1;
+    GError *err = NULL;
+    GstElement *pipe;
+    if (!e)
+        return;
+    ps = g_object_class_find_property(G_OBJECT_GET_CLASS(e), "silent");
+    CHECK(ps && G_PARAM_SPEC_VALUE_TYPE(ps) == G_TYPE_BOOLEAN &&
+              (ps->flags & G_PARAM_READWRITE) == G_PARAM_READWRITE,
+          "silent is a read/write boolean");
+    ps = g_object_class_find_property(G_OBJECT_GET_CLASS(e), "show-latency");
+    CHECK(ps && G_PARAM_SPEC_VALUE_TYPE(ps) == G_TYPE_BOOLEAN &&
+              (ps->flags & G_PARAM_READWRITE) == G_PARAM_READWRITE,
+          "show-latency is a read/write boolean");
+    ps = g_object_class_find_property(G_OBJECT_GET_CLASS(e), "latency");
+    CHECK(ps && G_PARAM_SPEC_VALUE_TYPE(ps) == G_TYPE_UINT &&
+              (ps->flags & G_PARAM_READWRITE) == G_PARAM_READWRITE,
+          "latency is a read/write unsigned integer");
+    if (ps && G_PARAM_SPEC_VALUE_TYPE(ps) == G_TYPE_UINT)
+        CHECK(G_PARAM_SPEC_UINT(ps)->minimum == 0 && G_PARAM_SPEC_UINT(ps)->maximum == G_MAXUINT,
+              "latency range is 0..4294967295");
+    if (!ps) {
+        gst_object_unref(e);
+        return;
+    }
+    /* The guide's examples: silent=0, latency=0. */
+    g_object_get(e, "silent", &b, "latency", &u, NULL);
+    CHECK(!b && u == 0, "silent and latency start at 0");
+    g_object_set(e, "silent", TRUE, "show-latency", TRUE, "latency", G_MAXUINT, NULL);
+    g_object_get(e, "silent", &b, NULL);
+    CHECK(b, "silent=1 read back");
+    b = FALSE;
+    g_object_get(e, "show-latency", &b, "latency", &u, NULL);
+    CHECK(b && u == G_MAXUINT, "show-latency=1 latency=max read back");
+    gst_object_unref(e);
+
+    pipe = gst_parse_launch("nvdslogger name=l fps_measurement_interval_sec=5 ! fakesink", &err);
+    CHECK(pipe && !err, "fps_measurement_interval_sec=5 in a launch line");
+    g_clear_error(&err);
+    if (pipe) {
+        GstElement *l = gst_bin_get_by_name(GST_BIN(pipe), "l");
+        g_object_get(l, "fps-measurement-interval-sec", &u, NULL);
+        CHECK(u == 5, "underscore spelling sets the interval");
+        gst_object_unref(l);
+        gst_object_unref(pipe);
+    }
+}
+
+/* silent suppresses the console output, FPS reports included. */
+static void test_silent_prints_nothing(void)
+{
+    guint printed;
+    Run r = run_for("silent=true show-fps=true fps-measurement-interval-sec=1", 1300);
+    if (!r.pushed)
+        return;
+    g_mutex_lock(&g_prints.lock);
+    printed = g_prints.lines->len;
+    g_mutex_unlock(&g_prints.lock);
+    CHECK(printed == 0, "silent=1: nothing printed");
+}
+
+/* A batch as nvstreammux leaves it: one frame meta per source in the batch. */
+static GstBuffer *make_batch(guint index, const guint *sources, guint n)
+{
+    GstBuffer *buf = make_buf(index);
+    NvDsBatchMeta *batch = nvds_create_batch_meta(n);
+    NvDsMeta *meta;
+    guint i;
+    for (i = 0; i < n; i++) {
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+        frame->batch_id = i;
+        frame->source_id = sources[i];
+        frame->pad_index = sources[i];
+        frame->frame_num = (gint)index;
+        nvds_add_frame_meta_to_batch(batch, frame);
+    }
+    meta = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                    nvds_batch_meta_release_func);
+    meta->meta_type = NVDS_BATCH_GST_META;
+    return buf;
+}
+
+/* Per-stream FPS: each interval reports every stream of the batches, with the
+ * rate of that stream's frames. Stream 0 is in every batch, stream 3 in every
+ * second one. */
+static void test_per_stream_fps(void)
+{
+    Pipe p;
+    gint64 t0, t1;
+    guint pushed = 0, i, reports[2] = {0, 0};
+    gdouble sum[2] = {0, 0}, rate;
+    if (!pipe_open(&p, "show-fps=true fps-measurement-interval-sec=1", CAPS_RGBA))
+        return;
+    log_reset();
+    t0 = g_get_monotonic_time();
+    while (g_get_monotonic_time() - t0 < 2500 * 1000) {
+        static const guint both[2] = {0, 3};
+        CHECK(gst_app_src_push_buffer(GST_APP_SRC(p.src),
+                                      make_batch(pushed, both, pushed % 2 ? 1 : 2)) == GST_FLOW_OK,
+              "push batch");
+        pushed++;
+        g_usleep(10000);
+    }
+    t1 = g_get_monotonic_time();
+    gst_app_src_end_of_stream(GST_APP_SRC(p.src));
+    CHECK(drain(p.sink) == pushed, "batches pass");
+    pipe_close(&p);
+    rate = (gdouble)pushed * G_USEC_PER_SEC / (gdouble)(t1 - t0);
+
+    g_mutex_lock(&g_prints.lock);
+    for (i = 0; i < g_prints.lines->len; i++) {
+        const gchar *line = g_ptr_array_index(g_prints.lines, i);
+        const gchar *st = strstr(line, "stream");
+        gdouble fps;
+        guint id;
+        if (!st || !parse_fps_line(line, &fps))
+            continue;
+        while (*st && !g_ascii_isdigit(*st))
+            st++;
+        id = (guint)g_ascii_strtoull(st, NULL, 10);
+        CHECK(id == 0 || id == 3, "only streams present in the batches are reported");
+        if (id == 0 || id == 3) {
+            reports[id ? 1 : 0]++;
+            sum[id ? 1 : 0] += fps;
+        }
+    }
+    g_mutex_unlock(&g_prints.lock);
+    CHECK(reports[0] == 2 && reports[1] == 2, "one report per stream per elapsed interval");
+    if (reports[0] && reports[1]) {
+        gdouble f0 = sum[0] / reports[0], f3 = sum[1] / reports[1];
+        CHECK(f0 > 0.6 * rate && f0 < 1.4 * rate, "stream 0 reports the batch rate");
+        CHECK(f3 > 0.3 * rate && f3 < 0.7 * rate, "stream 3 reports half the batch rate");
+        if (!(f3 > 0.3 * rate && f3 < 0.7 * rate) || !(f0 > 0.6 * rate && f0 < 1.4 * rate))
+            fprintf(stderr, "  stream0 %.2f stream3 %.2f batch rate %.2f\n", f0, f3, rate);
+    }
+    else {
+        fprintf(stderr, "  reports: stream0 %u stream3 %u\n", reports[0], reports[1]);
+    }
+}
+
+/* An audio batch keeps its frames in the same list: they are counted per
+ * stream too. A list entry that is not a frame meta is not a stream. */
+static void test_audio_and_foreign_entries(void)
+{
+    Pipe p;
+    guint i, pushed = 0, audio = 0, foreign = 0;
+    gint64 t0;
+    if (!pipe_open(&p, "show-fps=true fps-measurement-interval-sec=1", CAPS_RGBA))
+        return;
+    log_reset();
+    t0 = g_get_monotonic_time();
+    while (g_get_monotonic_time() - t0 < 1300 * 1000) {
+        GstBuffer *buf = make_buf(pushed);
+        NvDsBatchMeta *batch = nvds_create_audio_batch_meta(2);
+        NvDsAudioFrameMeta *a = nvds_acquire_audio_frame_meta_from_pool(batch);
+        NvDsFrameMeta *f = nvds_acquire_frame_meta_from_pool(batch);
+        NvDsMeta *meta;
+        a->source_id = 5;
+        nvds_add_audio_frame_meta_to_audio_batch(batch, a);
+        f->source_id = 6;
+        nvds_add_frame_meta_to_batch(batch, f);
+        f->base_meta.meta_type = NVDS_INVALID_META;
+        meta = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                        nvds_batch_meta_release_func);
+        meta->meta_type = NVDS_BATCH_GST_META;
+        CHECK(gst_app_src_push_buffer(GST_APP_SRC(p.src), buf) == GST_FLOW_OK, "push audio batch");
+        pushed++;
+        g_usleep(10000);
+    }
+    gst_app_src_end_of_stream(GST_APP_SRC(p.src));
+    CHECK(drain(p.sink) == pushed, "audio batches pass");
+    pipe_close(&p);
+    g_mutex_lock(&g_prints.lock);
+    for (i = 0; i < g_prints.lines->len; i++) {
+        const gchar *line = g_ptr_array_index(g_prints.lines, i);
+        audio += strstr(line, "stream=5 ") != NULL;
+        foreign += strstr(line, "stream=6 ") != NULL;
+    }
+    g_mutex_unlock(&g_prints.lock);
+    CHECK(audio == 1, "audio frames are reported for their stream");
+    CHECK(foreign == 0, "an entry that is not a frame meta is not reported");
+}
+
+/* A batch whose frame (source 1, frame 7) entered the pipeline 50 ms ago, as
+ * the latency meta of the first component records it. */
+static GstBuffer *make_latency_batch(void)
+{
+    static const guint src[1] = {1};
+    GstBuffer *buf = make_batch(7, src, 1);
+    NvDsUserMeta *um = nvds_set_input_system_timestamp(buf, (gchar *)"decoder");
+    if (um) {
+        NvDsMetaCompLatency *l = (NvDsMetaCompLatency *)um->user_meta_data;
+        l->source_id = 1;
+        l->frame_num = 7;
+        l->in_system_timestamp = nvds_get_current_system_timestamp() - 50.0;
+    }
+    CHECK(um != NULL, "latency meta attached (NVDS_ENABLE_LATENCY_MEASUREMENT set)");
+    return buf;
+}
+
+/* Count latency prints for (source 1, frame 7) and the smallest value seen. */
+static guint latency_reports(gdouble *min_ms)
+{
+    guint i, n = 0;
+    *min_ms = G_MAXDOUBLE;
+    g_mutex_lock(&g_prints.lock);
+    for (i = 0; i < g_prints.lines->len; i++) {
+        const gchar *line = g_ptr_array_index(g_prints.lines, i);
+        const gchar *src = strstr(line, "source=");
+        const gchar *frm = strstr(line, "frame=");
+        const gchar *lat = strstr(line, "latency=");
+        if (!strstr(line, "latency") || !src || !frm || !lat)
+            continue;
+        if (g_ascii_strtoull(src + 7, NULL, 10) != 1 || g_ascii_strtoull(frm + 6, NULL, 10) != 7)
+            continue;
+        n++;
+        *min_ms = MIN(*min_ms, g_ascii_strtod(lat + 8, NULL));
+    }
+    g_mutex_unlock(&g_prints.lock);
+    return n;
+}
+
+static guint run_latency(const gchar *props, gdouble *min_ms)
+{
+    Pipe p;
+    if (!pipe_open(&p, props, CAPS_RGBA))
+        return 0;
+    log_reset();
+    CHECK(gst_app_src_push_buffer(GST_APP_SRC(p.src), make_latency_batch()) == GST_FLOW_OK,
+          "push latency batch");
+    gst_app_src_end_of_stream(GST_APP_SRC(p.src));
+    CHECK(drain(p.sink) == 1, "latency batch passes");
+    pipe_close(&p);
+    return latency_reports(min_ms);
+}
+
+/* show-latency=1 prints each frame's latency since it entered the pipeline;
+ * show-latency=0 and silent=1 print none. */
+static void test_show_latency(void)
+{
+    gdouble ms;
+    CHECK(run_latency("show-latency=true", &ms) == 1, "show-latency=1: one print per frame");
+    CHECK(ms >= 50.0 && ms < 5000.0, "printed latency covers the time since input");
+    CHECK(run_latency("show-latency=false", &ms) == 0, "show-latency=0: no latency print");
+    CHECK(run_latency("show-latency=true silent=true", &ms) == 0, "silent=1: no latency print");
+}
+
+/* A batch with no frames has no frame latency to print. */
+static void test_show_latency_empty_batch(void)
+{
+    Pipe p;
+    guint printed;
+    if (!pipe_open(&p, "show-latency=true", CAPS_RGBA))
+        return;
+    log_reset();
+    CHECK(gst_app_src_push_buffer(GST_APP_SRC(p.src), make_batch(0, NULL, 0)) == GST_FLOW_OK,
+          "push empty batch");
+    gst_app_src_end_of_stream(GST_APP_SRC(p.src));
+    CHECK(drain(p.sink) == 1, "empty batch passes");
+    pipe_close(&p);
+    g_mutex_lock(&g_prints.lock);
+    printed = g_prints.lines->len;
+    g_mutex_unlock(&g_prints.lock);
+    CHECK(printed == 0, "empty batch: no latency print");
+}
+
+/* latency=N holds the initial packet N microseconds; later packets are not held. */
+static void test_latency_delays_initial_packet(void)
+{
+    Pipe p;
+    GstSample *s;
+    gint64 t0, first_us, second_us;
+    if (!pipe_open(&p, "latency=400000", CAPS_RGBA))
+        return;
+    t0 = g_get_monotonic_time();
+    CHECK(gst_app_src_push_buffer(GST_APP_SRC(p.src), make_buf(0)) == GST_FLOW_OK, "push first");
+    s = gst_app_sink_try_pull_sample(GST_APP_SINK(p.sink), 5 * GST_SECOND);
+    first_us = g_get_monotonic_time() - t0;
+    CHECK(s != NULL, "initial packet arrives");
+    if (s)
+        gst_sample_unref(s);
+    CHECK(first_us >= 400000, "initial packet held for latency microseconds");
+    t0 = g_get_monotonic_time();
+    CHECK(gst_app_src_push_buffer(GST_APP_SRC(p.src), make_buf(1)) == GST_FLOW_OK, "push second");
+    s = gst_app_sink_try_pull_sample(GST_APP_SINK(p.sink), 5 * GST_SECOND);
+    second_us = g_get_monotonic_time() - t0;
+    CHECK(s != NULL, "second packet arrives");
+    if (s)
+        gst_sample_unref(s);
+    CHECK(second_us < 200000, "later packets are not held");
+    pipe_close(&p);
+
+    /* Shutting down while the initial packet is held does not wait it out. */
+    if (!pipe_open(&p, "latency=4294967295", CAPS_RGBA))
+        return;
+    CHECK(gst_app_src_push_buffer(GST_APP_SRC(p.src), make_buf(0)) == GST_FLOW_OK, "push held");
+    g_usleep(100000);
+    t0 = g_get_monotonic_time();
+    pipe_close(&p);
+    CHECK(g_get_monotonic_time() - t0 < 2 * G_USEC_PER_SEC, "NULL state interrupts the hold");
+
+    /* A flush (as a flushing seek sends) also ends the hold. */
+    if (!pipe_open(&p, "latency=4294967295", CAPS_RGBA))
+        return;
+    {
+        GstPad *pad = gst_element_get_static_pad(p.logger, "sink");
+        CHECK(gst_app_src_push_buffer(GST_APP_SRC(p.src), make_buf(0)) == GST_FLOW_OK, "push held");
+        g_usleep(100000);
+        t0 = g_get_monotonic_time();
+        CHECK(gst_pad_send_event(pad, gst_event_new_flush_start()), "flush-start");
+        CHECK(gst_pad_send_event(pad, gst_event_new_flush_stop(TRUE)), "flush-stop");
+        CHECK(g_get_monotonic_time() - t0 < 2 * G_USEC_PER_SEC, "flush interrupts the hold");
+        gst_object_unref(pad);
+    }
+    pipe_close(&p);
+}
+
 /* GST_PLUGIN_DEFINE also exports gst_plugin_nvdslogger_register() for applications
  * that link the plugin and register it statically. */
 static int run_static(const char *path)
@@ -555,6 +893,8 @@ int main(int argc, char **argv)
     GstPlugin *plugin;
     GError *err = NULL;
 
+    /* Latency tracking is process configuration (nvds_latency_meta.h). */
+    g_setenv("NVDS_ENABLE_LATENCY_MEASUREMENT", "1", TRUE);
     gst_init(&argc, &argv);
     if (argc == 3 && strcmp(argv[1], "--static") == 0)
         return run_static(argv[2]);
@@ -584,6 +924,13 @@ int main(int argc, char **argv)
     test_fps_off_prints_nothing();
     test_fps_waits_for_interval();
     test_interval_zero_passes_buffers();
+    test_documented_properties();
+    test_silent_prints_nothing();
+    test_per_stream_fps();
+    test_audio_and_foreign_entries();
+    test_show_latency();
+    test_show_latency_empty_batch();
+    test_latency_delays_initial_packet();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
