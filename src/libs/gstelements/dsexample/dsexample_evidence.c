@@ -85,6 +85,7 @@ static const char *env_hex(const char *name)
     return v ? v : "";
 }
 
+/* dsexample's pad templates accept system memory and memory:NVMM only. */
 static gchar *memory_type_from_caps(const GstCaps *caps)
 {
     GstCapsFeatures *f;
@@ -93,10 +94,6 @@ static gchar *memory_type_from_caps(const GstCaps *caps)
     f = gst_caps_get_features(caps, 0);
     if (f && gst_caps_features_contains(f, "memory:NVMM"))
         return g_strdup("NVMM");
-    if (f && gst_caps_features_contains(f, "memory:VAMemory"))
-        return g_strdup("VAMemory");
-    if (f && gst_caps_features_contains(f, "memory:DMABuf"))
-        return g_strdup("DMABuf");
     return g_strdup("system");
 }
 
@@ -106,9 +103,7 @@ static gchar *plugin_path(GstElement *element)
     GstPlugin *plugin;
     const gchar *path;
     factory = gst_element_get_factory(element);
-    if (!factory)
-        return g_strdup("");
-    plugin = gst_plugin_feature_get_plugin(GST_PLUGIN_FEATURE(factory));
+    plugin = factory ? gst_plugin_feature_get_plugin(GST_PLUGIN_FEATURE(factory)) : NULL;
     if (!plugin)
         return g_strdup("");
     path = gst_plugin_get_filename(plugin);
@@ -126,20 +121,13 @@ static void collect_boxes(Ev *ev, GstBuffer *buf)
     guint64 frame_num = 0;
     guint source_id = 0;
     gboolean have = FALSE;
-    if (!batch) {
-        g_string_append_c(js, ']');
-        ev->boxes_json = g_string_free(js, FALSE);
-        return;
-    }
-    for (fl = batch->frame_meta_list; fl; fl = fl->next) {
+    /* A buffer without batch meta has no boxes: fall through so frame_boxes
+     * and boxes_json describe this buffer, not an earlier one. */
+    for (fl = batch ? batch->frame_meta_list : NULL; fl; fl = fl->next) {
         NvDsFrameMeta *frame = (NvDsFrameMeta *)fl->data;
         NvDsMetaList *ol;
-        if (!frame)
-            continue;
         for (ol = frame->obj_meta_list; ol; ol = ol->next) {
             NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
-            if (!obj)
-                continue;
             if (!have) {
                 have = TRUE;
                 batch_index = frame->batch_id > 0 ? (int)frame->batch_id : 0;
@@ -173,16 +161,8 @@ static int count_boxes(GstBuffer *buf)
     int n = 0;
     if (!batch)
         return 0;
-    for (fl = batch->frame_meta_list; fl; fl = fl->next) {
-        NvDsFrameMeta *frame = (NvDsFrameMeta *)fl->data;
-        NvDsMetaList *ol;
-        if (!frame)
-            continue;
-        for (ol = frame->obj_meta_list; ol; ol = ol->next) {
-            if (ol->data)
-                n++;
-        }
-    }
+    for (fl = batch->frame_meta_list; fl; fl = fl->next)
+        n += (int)g_list_length(((NvDsFrameMeta *)fl->data)->obj_meta_list);
     return n;
 }
 
@@ -193,7 +173,7 @@ static void write_evidence(Ev *ev)
     gboolean blur = FALSE, full = TRUE;
     gchar *pre_path, *post_path;
     gsize nbytes;
-    if (!ev || ev->wrote || !ev->path)
+    if (ev->wrote)
         return;
     g_object_get(ev->element, "blur-objects", &blur, "full-frame", &full, NULL);
     plugin = plugin_path(ev->element);
@@ -235,7 +215,8 @@ static void write_evidence(Ev *ev)
     append_json_str(js, plugin);
     g_string_append(js, ",\"plugin_sha256\":");
     append_json_str(js, plugin_sha);
-    g_string_append_printf(js, ",\"frames\":%d,\"detected_boxes\":%d", ev->frames, ev->detected_boxes);
+    g_string_append_printf(js, ",\"frames\":%d,\"detected_boxes\":%d", ev->frames,
+                           ev->detected_boxes);
     g_string_append_printf(js, ",\"eos\":%s", ev->eos ? "true" : "false");
     g_string_append(js, ",\"boxes\":");
     g_string_append(js, ev->boxes_json ? ev->boxes_json : "[]");
@@ -276,11 +257,9 @@ static GstPadProbeReturn sink_probe(GstPad *pad, GstPadProbeInfo *info, gpointer
             ev->eos = TRUE;
         return GST_PAD_PROBE_OK;
     }
-    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) || ev->have_pre)
+    if (ev->have_pre)
         return GST_PAD_PROBE_OK;
     buf = GST_PAD_PROBE_INFO_BUFFER(info);
-    if (!buf)
-        return GST_PAD_PROBE_OK;
     collect_boxes(ev, buf);
     if (ev->frame_boxes <= 0) {
         g_free(ev->boxes_json);
@@ -321,12 +300,9 @@ static GstPadProbeReturn src_probe(GstPad *pad, GstPadProbeInfo *info, gpointer 
         }
         return GST_PAD_PROBE_OK;
     }
-    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
-        return GST_PAD_PROBE_OK;
+    /* The probe mask is BUFFER | EVENT_DOWNSTREAM: this is a buffer. */
     {
         GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
-        if (!buf)
-            return GST_PAD_PROBE_OK;
         ev->frames++;
         ev->detected_boxes += count_boxes(buf);
         if (!ev->have_pre || ev->have_post)
@@ -357,8 +333,6 @@ static GstPadProbeReturn src_probe(GstPad *pad, GstPadProbeInfo *info, gpointer 
 static void ev_free(gpointer p)
 {
     Ev *ev = p;
-    if (!ev)
-        return;
     if (!ev->wrote && ev->have_post)
         write_evidence(ev);
     if (ev->sink && ev->sink_id)
@@ -378,31 +352,26 @@ void dsexample_evidence_attach(GstElement *element)
 {
     const char *path = g_getenv("MAINSTREAM_644_EVIDENCE");
     Ev *ev;
-    if (!element || !path || !path[0])
+    if (!path || !path[0])
         return;
     dsexample_evidence_detach(element);
     ev = g_new0(Ev, 1);
     ev->element = element;
     ev->path = g_strdup(path);
     ev->pts = GST_CLOCK_TIME_NONE;
+    /* Always-present pads of the dsexample element. */
     ev->sink = gst_element_get_static_pad(element, "sink");
     ev->src = gst_element_get_static_pad(element, "src");
-    if (!ev->sink || !ev->src) {
-        ev_free(ev);
-        return;
-    }
-    ev->sink_id = gst_pad_add_probe(ev->sink,
-                                    GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
-                                    sink_probe, ev, NULL);
-    ev->src_id = gst_pad_add_probe(ev->src,
-                                   GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
-                                   src_probe, ev, NULL);
+    ev->sink_id =
+        gst_pad_add_probe(ev->sink, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                          sink_probe, ev, NULL);
+    ev->src_id =
+        gst_pad_add_probe(ev->src, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                          src_probe, ev, NULL);
     g_object_set_data_full(G_OBJECT(element), "dsexample-644", ev, ev_free);
 }
 
 void dsexample_evidence_detach(GstElement *element)
 {
-    if (!element)
-        return;
     g_object_set_data(G_OBJECT(element), "dsexample-644", NULL);
 }

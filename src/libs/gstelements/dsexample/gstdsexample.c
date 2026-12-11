@@ -233,7 +233,6 @@ static GstFlowReturn gst_dsexample_transform_ip(GstBaseTransform *trans, GstBuff
 {
     GstDsExample *self = GST_DSEXAMPLE(trans);
     int rc = nvds_customlib_process(&self->algo, buf);
-    GstPad *sink;
     GstCaps *caps;
     gboolean ok;
     if (rc == NVDS_CUSTOM_BUFFER_DROP || rc == NVDS_CUSTOM_BUFFER_ASYNC)
@@ -244,19 +243,16 @@ static GstFlowReturn gst_dsexample_transform_ip(GstBaseTransform *trans, GstBuff
      * deepstream-opencv-test sets. The property used to be stored and ignored. */
     if (!self->blur_objects || self->process_full_frame)
         return GST_FLOW_OK;
-    if (!dsexample_opencv_enabled()) {
-        GST_ERROR_OBJECT(self, "blur-objects requires OpenCV");
-        return GST_FLOW_ERROR;
-    }
-    sink = gst_element_get_static_pad(GST_ELEMENT(self), "sink");
-    caps = sink ? gst_pad_get_current_caps(sink) : NULL;
+    /* Without OpenCV dsexample_blur_buffer always fails. */
+    caps = gst_pad_get_current_caps(GST_BASE_TRANSFORM_SINK_PAD(trans));
     ok = dsexample_blur_buffer(buf, caps);
     if (caps)
         gst_caps_unref(caps);
-    if (sink)
-        gst_object_unref(sink);
     if (!ok) {
-        GST_ERROR_OBJECT(self, "blur-objects could not update RGBA object pixels");
+        GST_ERROR_OBJECT(self, "%s",
+                         dsexample_opencv_enabled()
+                             ? "blur-objects could not update RGBA object pixels"
+                             : "blur-objects requires OpenCV");
         return GST_FLOW_ERROR;
     }
     return GST_FLOW_OK;

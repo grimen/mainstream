@@ -103,8 +103,6 @@ static gboolean view_open_device(NvBufSurface *s, int index, RgbaView *v)
     if (hip_set_device && hip_set_device((int)s->gpuId) != 0)
         return FALSE;
     guint8 *host = (guint8 *)g_malloc(bytes);
-    if (!host)
-        return FALSE;
     if (hip_memcpy(host, sp->dataPtr, bytes, HIP_D2H) != 0) {
         g_free(host);
         return FALSE;
@@ -190,24 +188,17 @@ static gboolean view_open(GstBuffer *buf, GstCaps *caps, int index, gboolean wri
     return view_open_raw(buf, caps, writable, v);
 }
 
-static gboolean copy_packed(const RgbaView *v, guint8 **data, int *width, int *height)
+/* Every opened view has width > 0 and height > 0. */
+static void copy_packed(const RgbaView *v, guint8 **data, int *width, int *height)
 {
     int y;
-    guint8 *dst;
-    gsize n;
-    if (v->width <= 0 || v->height <= 0)
-        return FALSE;
-    n = (gsize)v->width * (gsize)v->height * 4;
-    dst = (guint8 *)g_malloc(n);
-    if (!dst)
-        return FALSE;
+    guint8 *dst = (guint8 *)g_malloc((gsize)v->width * (gsize)v->height * 4);
     for (y = 0; y < v->height; y++)
         memcpy(dst + (gsize)y * (gsize)v->width * 4, v->base + (gsize)y * (gsize)v->stride,
                (size_t)v->width * 4);
     *data = dst;
     *width = v->width;
     *height = v->height;
-    return TRUE;
 }
 
 #if defined(DSEXAMPLE_HAVE_OPENCV)
@@ -275,19 +266,18 @@ extern "C" gboolean dsexample_copy_rgba(GstBuffer *buf, GstCaps *caps, int batch
                                         guint8 **data, int *width, int *height)
 {
     RgbaView v;
-    gboolean ok;
     if (!buf || !data || !width || !height)
         return FALSE;
     *data = NULL;
     if (!view_open(buf, caps, batch_index, FALSE, &v))
         return FALSE;
-    ok = copy_packed(&v, data, width, height);
+    copy_packed(&v, data, width, height);
     if (!view_close(&v, FALSE)) {
         g_free(*data);
         *data = NULL;
         return FALSE;
     }
-    return ok;
+    return TRUE;
 }
 
 extern "C" gboolean dsexample_blur_buffer(GstBuffer *buf, GstCaps *caps)
