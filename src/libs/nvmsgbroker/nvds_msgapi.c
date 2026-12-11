@@ -78,7 +78,7 @@ NvDsMsgApiHandle nvds_msgapi_connect(char *connection_str, nvds_msgapi_connect_c
     }
     if (has_scheme(connection_str, "redis")) {
 #ifdef MAINSTREAM_HAVE_HIREDIS
-        return msgapi_redis_connect(connection_str, connect_cb);
+        return msgapi_redis_connect(connection_str, connect_cb, config_path);
 #else
         return down(connect_cb);
 #endif
@@ -186,6 +186,11 @@ NvDsMsgApiErrorType nvds_msgapi_send_async(NvDsMsgApiHandle h_ptr, char *topic,
     /* Kafka completes from the delivery report in do_work, not inside this call. */
     if (handle_kind(h_ptr) == MSGAPI_KIND_KAFKA)
         return msgapi_kafka_send_async(h_ptr, topic, payload, nbuf, send_callback, user_ptr);
+#endif
+#ifdef MAINSTREAM_HAVE_HIREDIS
+    /* Redis queues; do_work sends and completes (DS). */
+    if (handle_kind(h_ptr) == MSGAPI_KIND_REDIS)
+        return msgapi_redis_send_async(h_ptr, topic, payload, nbuf, send_callback, user_ptr);
 #endif
 #ifdef MAINSTREAM_HAVE_MOSQUITTO
     if (handle_kind(h_ptr) == MSGAPI_KIND_MQTT)
@@ -337,6 +342,8 @@ NvDsMsgApiErrorType nvds_msgapi_connection_signature(char *broker_str, char *cfg
         return msgapi_kafka_connection_signature(broker_str, cfg, output_str, max_len);
     if (has_scheme(broker_str, "mqtt"))
         return msgapi_mqtt_connection_signature(broker_str, cfg, output_str, max_len);
+    if (has_scheme(broker_str, "redis"))
+        return msgapi_redis_connection_signature(broker_str, cfg, output_str, max_len);
     if (has_scheme(broker_str, "amqp"))
         return msgapi_amqp_connection_signature(broker_str, cfg, output_str, max_len);
     if (msgapi_azure_claims(broker_str, cfg))

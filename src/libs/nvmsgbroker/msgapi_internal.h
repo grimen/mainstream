@@ -22,10 +22,16 @@ NvDsMsgApiErrorType msgapi_kafka_subscribe(NvDsMsgApiHandle h, char **topics, in
 void msgapi_kafka_do_work(NvDsMsgApiHandle h);
 NvDsMsgApiErrorType msgapi_kafka_disconnect(NvDsMsgApiHandle h);
 #endif
+/* Redis: DS share-connection signature; GLib only, always built. */
+NvDsMsgApiErrorType msgapi_redis_connection_signature(char *broker_str, char *cfg, char *output_str,
+                                                      int max_len);
 #ifdef MAINSTREAM_HAVE_HIREDIS
-NvDsMsgApiHandle msgapi_redis_connect(char *connection_str, nvds_msgapi_connect_cb_t connect_cb);
+NvDsMsgApiHandle msgapi_redis_connect(char *connection_str, nvds_msgapi_connect_cb_t connect_cb,
+                                      char *config_path);
 NvDsMsgApiErrorType msgapi_redis_send(NvDsMsgApiHandle h, char *topic, const uint8_t *payload,
                                       size_t nbuf);
+NvDsMsgApiErrorType msgapi_redis_send_async(NvDsMsgApiHandle h, char *topic, const uint8_t *payload,
+                                            size_t nbuf, nvds_msgapi_send_cb_t cb, void *user);
 NvDsMsgApiErrorType msgapi_redis_subscribe(NvDsMsgApiHandle h, char **topics, int num_topics,
                                            nvds_msgapi_subscribe_request_cb_t cb, void *user);
 void msgapi_redis_do_work(NvDsMsgApiHandle h);
