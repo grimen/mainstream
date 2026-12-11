@@ -17,6 +17,7 @@
 
 #include <gst/video/video.h>
 #include <gst/video/video-event.h>
+#include <math.h>
 #include <string.h>
 
 #define RAW_CAPS                                                                                   \
@@ -563,6 +564,57 @@ static const char *pick_sw_encoder_factory(GstNvV4l2EncCodec codec)
     return NULL;
 }
 
+/* constqp "I:P:B": constant QP values for I, P and B frames (DeepStream
+ * Gst-nvvideo4linux2 encoder properties). A missing field repeats the one before it.
+ * Returns FALSE unless every field is a valid QP (1..51). */
+static gboolean parse_constqp(const gchar *str, gint qp[3])
+{
+    const gchar *p = str ? str : "";
+    for (guint i = 0; i < 3; i++) {
+        gchar *end = NULL;
+        gint64 v = g_ascii_strtoll(p, &end, 10);
+        qp[i] = (end == p && i) ? qp[i - 1] : (gint)CLAMP(v, 0, 51);
+        p = (*end == ':') ? end + 1 : end;
+    }
+    return qp[0] > 0 && qp[1] > 0 && qp[2] > 0;
+}
+
+/* x264 / x265 derive the I and B quantizers from the P one in constant-QP mode:
+ * QP_I = QP_P - 6 log2(ipratio), QP_B = QP_P + 6 log2(pbratio). */
+static void append_qp_ratio(GString *opts, const char *key, gint delta)
+{
+    gchar num[G_ASCII_DTOSTR_BUF_SIZE];
+    g_ascii_formatd(num, sizeof(num), "%.6f", exp2(delta / 6.0));
+    g_string_append_printf(opts, "%s=%s:", key, num);
+}
+
+/* H.265 access unit delimiter (H.265 7.3.2.5): NAL type 35, pic_type 2 (I, P, B). */
+static const guint8 k_h265_aud[] = {0x00, 0x00, 0x00, 0x01, 0x46, 0x01, 0x50};
+
+/* gst x265enc emits the first AU (VPS/SPS/PPS/SEI/IDR) without the AUD that x265's
+ * aud=1 puts on every later AU. insert-aud asks for an AUD at the start of every AU
+ * (H.265 7.4.2.4.4), so an AU that does not begin with one gets it prepended: a
+ * read of the first bytes per AU and a shared read-only memory, no copy. */
+static GstPadProbeReturn h265_aud_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GstNvV4l2Enc *self = user;
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    guint8 head[6] = {0};
+    (void)pad;
+    if (!self->insert_aud)
+        return GST_PAD_PROBE_OK;
+    gsize n = gst_buffer_extract(buf, 0, head, sizeof(head));
+    guint start = head[2] == 1 ? 3 : 4;
+    if (n < sizeof(head) || ((head[start] >> 1) & 0x3f) == 35)
+        return GST_PAD_PROBE_OK;
+    buf = gst_buffer_make_writable(buf);
+    gst_buffer_prepend_memory(buf, gst_memory_new_wrapped(GST_MEMORY_FLAG_READONLY,
+                                                          (gpointer)k_h265_aud, sizeof(k_h265_aud),
+                                                          0, sizeof(k_h265_aud), NULL, NULL));
+    GST_PAD_PROBE_INFO_DATA(info) = buf;
+    return GST_PAD_PROBE_OK;
+}
+
 static void log_noop_once(GstNvV4l2Enc *self, guint bit, const char *name)
 {
     if (self->noop_logged & (1u << bit))
@@ -664,10 +716,9 @@ static void apply_encoder_props(GstNvV4l2Enc *self)
     if (x264 && have_prop(enc, "dct8x8"))
         g_object_set(enc, "dct8x8", self->profile == 4, NULL);
 
-    gint q = 0;
-    if (self->control_rate == 2 && self->constqp && self->constqp[0])
-        q = g_ascii_strtoll(self->constqp, NULL, 10);
-    gboolean cqp = q > 0;
+    gint qp[3] = {0, 0, 0};
+    gboolean cqp = self->control_rate == 2 && parse_constqp(self->constqp, qp);
+    gint q = qp[1];
 
     if (kbps && have_prop(enc, "option-string")) {
         GString *opts = g_string_new(NULL);
@@ -684,19 +735,27 @@ static void apply_encoder_props(GstNvV4l2Enc *self)
             if (!cqp && self->control_rate == 1)
                 g_string_append_printf(opts, "vbv-maxrate=%u:vbv-bufsize=%u:", kbit, kbit);
         }
+        if (cqp && (x264 || x265)) {
+            append_qp_ratio(opts, "ipratio", qp[1] - qp[0]);
+            append_qp_ratio(opts, "pbratio", qp[2] - qp[1]);
+        }
         if (opts->len)
             g_string_truncate(opts, opts->len - 1);
         g_object_set(enc, "option-string", opts->str, NULL);
         g_string_free(opts, TRUE);
     }
 
-    /* control-rate=constantQP: x264 needs pass=quant for quantizer to apply; x265 takes qp. */
+    /* control-rate=constantQP: x264 needs pass=quant for quantizer to apply; x265 takes qp.
+     * Both take the P quantizer; ipratio / pbratio above place I and B. */
     if (cqp && have_prop(enc, "quantizer"))
-        g_object_set(enc, "quantizer", q, NULL);
+        g_object_set(enc, "quantizer", MIN(q, 50), NULL);
     if (x264 && have_prop(enc, "pass"))
         g_object_set(enc, "pass", cqp ? 4 /* quant */ : 0 /* cbr */, NULL);
     if (x265 && have_prop(enc, "qp"))
         g_object_set(enc, "qp", cqp ? q : -1, NULL);
+    /* gst-plugin-va encoders take one QP per frame type in constant-QP mode. */
+    if (cqp && have_prop(enc, "qpi") && have_prop(enc, "qpp") && have_prop(enc, "qpb"))
+        g_object_set(enc, "qpi", (guint)qp[0], "qpp", (guint)qp[1], "qpb", (guint)qp[2], NULL);
 
     log_noop_once(self, 0, "unmapped-nvidia-props");
 }
@@ -863,6 +922,11 @@ static gboolean gst_nv_v4l2_enc_build_sw(GstNvV4l2Enc *self, const char *factory
     if (!self->encoder)
         return FALSE;
     chain[n++] = self->encoder;
+    if (g_strcmp0(factory, "x265enc") == 0) {
+        GstPad *src = gst_element_get_static_pad(self->encoder, "src");
+        gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER, h265_aud_probe, self, NULL);
+        gst_object_unref(src);
+    }
     return gst_nv_v4l2_enc_finish_chain(self, chain, n);
 }
 
@@ -891,12 +955,35 @@ static gboolean gst_nv_v4l2_enc_build_inner(GstNvV4l2Enc *self)
     return gst_nv_v4l2_enc_build_dummy(self);
 }
 
+/* nvv4l2h26xenc: the coded format downstream accepts. NULL->READY builds for the
+ * peer seen then; a peer linked later (READY) can ask for the other codec, so
+ * READY->PAUSED rebuilds the chain when the answer changed. Children are idle in
+ * READY: they go to NULL before removal and follow the bin to PAUSED. */
+static gboolean gst_nv_v4l2_enc_follow_peer(GstNvV4l2Enc *self)
+{
+    if (GST_NV_V4L2_ENC_GET_CLASS(self)->codec != GST_NV_V4L2_ENC_CODEC_H26X ||
+        effective_codec(self) == self->effective)
+        return TRUE;
+    GST_INFO_OBJECT(self, "downstream codec changed after READY: rebuilding");
+    GstElement *kids[] = {self->nvc, self->vc, self->vapost, self->encoder, self->outcaps};
+    for (guint i = 0; i < G_N_ELEMENTS(kids); i++) {
+        if (kids[i])
+            gst_element_set_state(kids[i], GST_STATE_NULL);
+    }
+    gst_nv_v4l2_enc_teardown_inner(self);
+    return gst_nv_v4l2_enc_build_inner(self);
+}
+
 static GstStateChangeReturn gst_nv_v4l2_enc_change_state(GstElement *element,
                                                          GstStateChange transition)
 {
     GstNvV4l2Enc *self = GST_NV_V4L2_ENC(element);
-    if (transition == GST_STATE_CHANGE_NULL_TO_READY) {
-        if (!gst_nv_v4l2_enc_build_inner(self)) {
+    if (transition == GST_STATE_CHANGE_NULL_TO_READY ||
+        transition == GST_STATE_CHANGE_READY_TO_PAUSED) {
+        gboolean ok = transition == GST_STATE_CHANGE_NULL_TO_READY
+                          ? gst_nv_v4l2_enc_build_inner(self)
+                          : gst_nv_v4l2_enc_follow_peer(self);
+        if (!ok) {
             gst_nv_v4l2_enc_teardown_inner(self);
             return GST_STATE_CHANGE_FAILURE;
         }
@@ -1411,6 +1498,26 @@ static void gst_nv_v4l2_enc_class_init(GstNvV4l2EncClass *klass)
                  TRUE);
 }
 
+/* nvv4l2h26xenc offers both coded formats until it streams: a peer linked in READY
+ * may ask for either, and READY->PAUSED builds for the one it asked for. */
+static gboolean h26x_src_query(GstPad *pad, GstObject *parent, GstQuery *query)
+{
+    GstElement *e = GST_ELEMENT(parent);
+    if (GST_QUERY_TYPE(query) == GST_QUERY_CAPS && GST_STATE(e) <= GST_STATE_READY &&
+        GST_STATE_TARGET(e) <= GST_STATE_READY) {
+        GstCaps *filter = NULL;
+        gst_query_parse_caps(query, &filter);
+        GstCaps *tmpl = gst_pad_get_pad_template_caps(pad);
+        GstCaps *res = filter ? gst_caps_intersect_full(filter, tmpl, GST_CAPS_INTERSECT_FIRST)
+                              : gst_caps_ref(tmpl);
+        gst_caps_unref(tmpl);
+        gst_query_set_caps_result(query, res);
+        gst_caps_unref(res);
+        return TRUE;
+    }
+    return gst_pad_query_default(pad, parent, query);
+}
+
 static void gst_nv_v4l2_enc_add_ghosts(GstNvV4l2Enc *self, GstNvV4l2EncCodec codec,
                                        GstStaticPadTemplate *src_st)
 {
@@ -1423,6 +1530,8 @@ static void gst_nv_v4l2_enc_add_ghosts(GstNvV4l2Enc *self, GstNvV4l2EncCodec cod
     self->ghost_src = gst_ghost_pad_new_no_target_from_template("src", src_tmpl);
     gst_object_unref(sink_tmpl);
     gst_object_unref(src_tmpl);
+    if (codec == GST_NV_V4L2_ENC_CODEC_H26X)
+        gst_pad_set_query_function(self->ghost_src, h26x_src_query);
     gst_element_add_pad(GST_ELEMENT(self), self->ghost_sink);
     gst_element_add_pad(GST_ELEMENT(self), self->ghost_src);
 }

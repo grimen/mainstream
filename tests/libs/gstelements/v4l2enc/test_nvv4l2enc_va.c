@@ -6,7 +6,8 @@
  *   Default: SKIP without VA encode support, for CPU-only CTest hosts.
  *   MAINSTREAM_REQUIRE_AMD=1: require H.264/H.265 EncSlice, coded output from
  *   all three wrappers, a VA inner encoder on MAINSTREAM_DRM_DEVICE (default
- *   /dev/dri/renderD128), and no host videoconvert in the VA path.
+ *   /dev/dri/renderD128), and no host videoconvert in the VA path; memory:NVMM
+ *   input from nvvideoconvert (argv[1]: its plugin) encodes on the VA path.
  *
  * x264enc Profile=7 fallback stays in test_nvv4l2enc / nvinfer_e2e
  * (hw-encode=false). This binary must SKIP on CPU CI (CTest ^SKIP).
@@ -234,6 +235,52 @@ static void test_va_encode_coded(const char *factory, const char *caps, const ch
     gst_object_unref(pipe);
 }
 
+/* Stock DeepStream pipelines feed the encoder video/x-raw(memory:NVMM) from nvvideoconvert
+ * (Gst-nvvideo4linux2 encoder input). That input encodes on the VA path, one AU per frame. */
+static void test_va_encode_nvmm_input(const char *convert_plugin, const char *factory,
+                                      const char *codec)
+{
+    GError *err = NULL;
+    GstPlugin *plugin = convert_plugin ? gst_plugin_load_file(convert_plugin, &err) : NULL;
+    CHECK(plugin != NULL, "load the nvvideoconvert plugin");
+    g_clear_error(&err);
+    if (!plugin)
+        return;
+    gst_object_unref(plugin);
+    gchar *desc = g_strdup_printf("videotestsrc num-buffers=12 ! "
+                                  "video/x-raw,format=NV12,width=256,height=256,framerate=30/1 ! "
+                                  "nvvideoconvert ! video/x-raw(memory:NVMM),format=NV12 ! "
+                                  "%s name=nvenc hw-encode=true ! fakesink sync=false",
+                                  factory);
+    GstElement *pipe = gst_parse_launch(desc, &err);
+    g_free(desc);
+    CHECK(pipe != NULL && err == NULL, "parse NVMM-input VA encode pipeline");
+    g_clear_error(&err);
+    if (!pipe)
+        return;
+    ProbeCtx ctx = {0};
+    GstElement *nvenc = gst_bin_get_by_name(GST_BIN(pipe), "nvenc");
+    GstPad *src = gst_element_get_static_pad(nvenc, "src");
+    gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER, coded_probe, &ctx, NULL);
+    GstBus *bus = gst_element_get_bus(pipe);
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "NVMM-input VA encode PLAYING");
+    GstMessage *msg =
+        gst_bus_timed_pop_filtered(bus, 20 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "NVMM-input VA encode reaches EOS");
+    if (msg)
+        gst_message_unref(msg);
+    const char *fname = inner_factory_name(nvenc, "enc");
+    printf("%s NVMM input: inner factory %s coded=%u\n", factory, fname, ctx.coded);
+    CHECK(g_str_has_prefix(fname, "va") && strstr(fname, codec), "NVMM input: VA encoder");
+    CHECK(ctx.coded == 12, "NVMM input: one coded AU per frame");
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    gst_object_unref(src);
+    gst_object_unref(nvenc);
+    gst_object_unref(pipe);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -249,6 +296,8 @@ int main(int argc, char **argv)
     test_va_encode_coded("nvv4l2h264enc", "", "h264");
     test_va_encode_coded("nvv4l2h265enc", "", "h265");
     test_va_encode_coded("nvv4l2h26xenc", "video/x-h265 !", "h265");
+    test_va_encode_nvmm_input(argc > 1 ? argv[1] : NULL, "nvv4l2h264enc", "h264");
+    test_va_encode_nvmm_input(argc > 1 ? argv[1] : NULL, "nvv4l2h265enc", "h265");
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

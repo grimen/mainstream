@@ -68,6 +68,7 @@ typedef struct {
     GstPad *srcpad;
     gint rate_control;
     gchar *profile;
+    guint qp[3]; /* qpi, qpp, qpb */
 } Standin;
 
 typedef struct {
@@ -77,7 +78,7 @@ typedef struct {
 GType standin_get_type(void);
 G_DEFINE_TYPE(Standin, standin, GST_TYPE_ELEMENT)
 
-enum { SP_0, SP_RATE_CONTROL, SP_PROFILE };
+enum { SP_0, SP_RATE_CONTROL, SP_PROFILE, SP_QPI, SP_QPP, SP_QPB };
 
 static void standin_set_property(GObject *o, guint id, const GValue *v, GParamSpec *p)
 {
@@ -88,6 +89,8 @@ static void standin_set_property(GObject *o, guint id, const GValue *v, GParamSp
         g_free(s->profile);
         s->profile = g_value_dup_string(v);
     }
+    else if (id >= SP_QPI && id <= SP_QPB)
+        s->qp[id - SP_QPI] = g_value_get_uint(v);
     else
         G_OBJECT_WARN_INVALID_PROPERTY_ID(o, id, p);
 }
@@ -99,6 +102,8 @@ static void standin_get_property(GObject *o, guint id, GValue *v, GParamSpec *p)
         g_value_set_int(v, s->rate_control);
     else if (id == SP_PROFILE)
         g_value_set_string(v, s->profile);
+    else if (id >= SP_QPI && id <= SP_QPB)
+        g_value_set_uint(v, s->qp[id - SP_QPI]);
     else
         G_OBJECT_WARN_INVALID_PROPERTY_ID(o, id, p);
 }
@@ -136,6 +141,12 @@ static void standin_class_init(StandinClass *k)
     g_object_class_install_property(
         g, SP_PROFILE,
         g_param_spec_string("profile", "profile", "profile", NULL, G_PARAM_READWRITE));
+    /* gst-plugin-va encoders: one constant QP per frame type. */
+    static const char *qp_names[] = {"qpi", "qpp", "qpb"};
+    for (guint i = 0; i < 3; i++)
+        g_object_class_install_property(
+            g, SP_QPI + i,
+            g_param_spec_uint(qp_names[i], qp_names[i], "qp", 0, 51, 26, G_PARAM_READWRITE));
     gst_element_class_set_static_metadata(e, "stand-in", "Codec/Encoder/Video", "stand-in",
                                           "mainstream contributors");
 }
@@ -147,6 +158,7 @@ static void standin_init(Standin *s)
     GstCaps *any = gst_caps_new_any();
     GstPadTemplate *rt = gst_pad_template_new("src", GST_PAD_SRC, GST_PAD_ALWAYS, any);
     s->rate_control = -1;
+    s->qp[0] = s->qp[1] = s->qp[2] = 26;
     s->sinkpad = gst_pad_new_from_template(st, "sink");
     s->srcpad = gst_pad_new_from_template(rt, g_mode == STANDIN_SRC_RENAMED ? "out" : "src");
     gst_pad_set_chain_function(s->sinkpad, standin_chain);
@@ -310,6 +322,14 @@ static void test_h26x_unlinked_defaults_to_h264(void)
     gst_bin_add_many(GST_BIN(p), src, enc, NULL);
     CHECK(gst_element_link(src, enc), "link source");
     CHECK(gst_element_set_state(p, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE, "READY unlinked");
+    /* Before streaming, the src pad still offers either coded format to a new peer. */
+    GstPad *esrc = gst_element_get_static_pad(enc, "src");
+    GstCaps *h265 = gst_caps_from_string("video/x-h265");
+    GstCaps *offered = gst_pad_query_caps(esrc, h265);
+    CHECK(gst_caps_can_intersect(offered, h265), "h26x in READY offers H.265 to a new peer");
+    gst_caps_unref(offered);
+    gst_caps_unref(h265);
+    gst_object_unref(esrc);
     GstElement *sink = gst_element_factory_make("appsink", "out");
     g_object_set(sink, "sync", FALSE, NULL);
     gst_bin_add(GST_BIN(p), sink);
@@ -489,6 +509,47 @@ static void test_backend_props_mapping(void)
     gst_object_unref(e);
 }
 
+/* constqp "I:P:B" (DeepStream: constant QP values for I, P and B frames) reaches a backend
+ * that takes one QP per frame type; outside constantQP mode, or with an invalid string, the
+ * backend QPs are left alone. */
+static void test_backend_constqp_per_frame_type(void)
+{
+    g_mode = STANDIN_PROPS;
+    use_standin();
+    static const struct {
+        gint control_rate;
+        const char *constqp;
+        guint i, p, b;
+    } cases[] = {
+        {2, "20:25:30", 20, 25, 30}, {2, "33", 33, 33, 33}, /* missing fields repeat the previous
+                                                               one */
+        {2, "18:22", 18, 22, 22},    {2, "0:25:30", 26, 26, 26}, /* QP 0 is outside 1..51: not
+                                                                    constant QP */
+        {2, "x", 26, 26, 26},        {2, NULL, 26, 26, 26},      {1, "20:25:30", 26, 26, 26},
+    };
+    for (guint c = 0; c < G_N_ELEMENTS(cases); c++) {
+        GstElement *e = gst_element_factory_make("nvv4l2h264enc", NULL);
+        g_object_set(e, "control-rate", cases[c].control_rate, "constqp", cases[c].constqp, NULL);
+        CHECK(gst_element_set_state(e, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE, "READY");
+        GstElement *inner = gst_bin_get_by_name(GST_BIN(e), "enc");
+        guint qi = 0, qp = 0, qb = 0;
+        if (inner) {
+            g_object_get(inner, "qpi", &qi, "qpp", &qp, "qpb", &qb, NULL);
+            gst_object_unref(inner);
+        }
+        if (qi != cases[c].i || qp != cases[c].p || qb != cases[c].b) {
+            fprintf(stderr,
+                    "FAIL constqp '%s' control-rate %d: qpi/qpp/qpb %u/%u/%u, want "
+                    "%u/%u/%u\n",
+                    cases[c].constqp ? cases[c].constqp : "(null)", cases[c].control_rate, qi, qp,
+                    qb, cases[c].i, cases[c].p, cases[c].b);
+            g_fail++;
+        }
+        gst_element_set_state(e, GST_STATE_NULL);
+        gst_object_unref(e);
+    }
+}
+
 static void test_child_name_clash(void)
 {
     g_mode = STANDIN_PROPS;
@@ -660,6 +721,7 @@ int main(int argc, char **argv)
     RUN(test_backend_failing_ready_fails_bin);
     RUN(test_backend_uninstantiable_falls_back);
     RUN(test_backend_props_mapping);
+    RUN(test_backend_constqp_per_frame_type);
     RUN(test_child_name_clash);
     RUN(test_no_capsfilter_fails_ready);
     /* Dummy path: no x264enc / x265enc at all. */

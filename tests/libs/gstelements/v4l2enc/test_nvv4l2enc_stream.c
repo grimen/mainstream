@@ -640,6 +640,40 @@ static void test_h26x_follows_downstream_caps(void)
     }
 }
 
+/* nvv4l2h26xenc linked to its H.265 consumer only after it reached READY still emits the
+ * coded format downstream asks for. */
+static void test_h26x_follows_caps_linked_after_ready(void)
+{
+    gchar *src = src_desc(4, "smpte", 160, 128);
+    gchar *desc = g_strdup_printf("%s ! nvv4l2h26xenc name=enc hw-encode=false "
+                                  "capsfilter name=cf caps=video/x-h265 ! appsink name=out "
+                                  "sync=false",
+                                  src);
+    GstElement *pipe = build(desc);
+    g_free(desc);
+    g_free(src);
+    if (!pipe)
+        return;
+    GstElement *enc = gst_bin_get_by_name(GST_BIN(pipe), "enc");
+    GstElement *cf = gst_bin_get_by_name(GST_BIN(pipe), "cf");
+    CHECK(gst_element_set_state(enc, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
+          "h26x READY before link");
+    CHECK(gst_element_link(enc, cf), "link h26x to the H.265 consumer in READY");
+    Stream s;
+    stream_init(&s);
+    CHECK(run_collect(pipe, &s), "h26x linked-after-READY encode");
+    const GstStructure *st = s.caps ? gst_caps_get_structure(s.caps, 0) : NULL;
+    CHECK(st && gst_structure_has_name(st, "video/x-h265"), "h26x linked after READY: H.265 caps");
+    CHECK(s.aus->len == 4 && au_is_idr(g_ptr_array_index(s.aus, 0), TRUE),
+          "h26x linked after READY: first AU is an H.265 IDR");
+    if (s.aus->len)
+        check_decodes(&s, TRUE, 4, 160, 128, "h26x linked after READY decode");
+    stream_clear(&s);
+    gst_object_unref(cf);
+    gst_object_unref(enc);
+    gst_object_unref(pipe);
+}
+
 static void check_gaps(const Stream *s, gboolean hevc, AuPred pred, guint interval,
                        const char *label)
 {
@@ -769,10 +803,8 @@ static void test_insert_aud_starts_each_au(void)
         CHECK(s.aus->len == 6, "insert-aud AU count");
         for (guint i = 0; i < s.aus->len; i++) {
             gint aud = find_nal(g_ptr_array_index(s.aus, i), hevc, hevc ? 35 : 9);
-            /* Known gap (reported, not asserted): gst x265enc emits the first H.265 AU as
-             * its VPS/SPS/PPS header buffer plus the first frame, without x265's AUD. */
-            if (hevc && i == 0)
-                continue;
+            /* The first AU too: it carries the parameter sets, which follow the AUD
+             * (H.264 7.4.1.2.3, H.265 7.4.2.4.4). */
             CHECK(aud == 0, hevc ? "H.265 AU begins with AUD" : "H.264 AU begins with AUD");
         }
         check_decodes(&s, hevc, 6, 160, 128, "insert-aud decode");
@@ -1083,6 +1115,83 @@ static void test_constant_qp_mode(void)
     }
 }
 
+/* constqp "I:P:B": constant QP values for I, P and B frames, in that order (DeepStream
+ * Gst-nvvideo4linux2 encoder properties). H.264: every slice is coded at the QP of its type. */
+static void test_constqp_sets_each_frame_type(void)
+{
+    gchar *src = src_desc(20, "ball", 160, 128);
+    gchar *desc = g_strdup_printf("%s ! nvv4l2h264enc hw-encode=false Profile=2 num-B-Frames=1 "
+                                  "control-rate=2 constqp=24:28:32 ! appsink name=out sync=false",
+                                  src);
+    Stream s;
+    stream_init(&s);
+    CHECK(encode(desc, &s), "constqp I:P:B encode");
+    Nal nal;
+    H264Sps sps = {0};
+    H264Pps pps = {0};
+    if (first_nal_of(&s, FALSE, 7, &nal))
+        parse_sps(&nal, &sps);
+    if (first_nal_of(&s, FALSE, 8, &nal))
+        parse_pps(&nal, &pps);
+    CHECK(sps.ok && pps.ok, "constqp I:P:B SPS/PPS parse");
+    static const gint want[3] = {28 /* P */, 32 /* B */, 24 /* I */};
+    guint count[3] = {0}, off[3] = {0};
+    for (guint i = 0; i < s.aus->len && sps.ok && pps.ok; i++) {
+        Nal nals[64];
+        guint n = split_nals(g_ptr_array_index(s.aus, i), nals, G_N_ELEMENTS(nals));
+        for (guint k = 0; k < n; k++) {
+            guint t = h264_type(&nals[k]);
+            gint st = (t == 1 || t == 5) ? slice_type(&nals[k]) : -1;
+            if (st < 0 || st > 2)
+                continue;
+            count[st]++;
+            gint qp = slice_qp(&nals[k], &sps, &pps);
+            if (qp != want[st]) {
+                fprintf(stderr, "AU %u: slice type %d QP %d, want %d\n", i, st, qp, want[st]);
+                off[st]++;
+            }
+        }
+    }
+    CHECK(count[2] > 0 && count[0] > 0 && count[1] > 0, "constqp stream has I, P and B slices");
+    CHECK(off[2] == 0, "I slices are coded at the first constqp field");
+    CHECK(off[0] == 0, "P slices are coded at the second constqp field");
+    CHECK(off[1] == 0, "B slices are coded at the third constqp field");
+    check_decodes(&s, FALSE, 20, 160, 128, "constqp I:P:B decode");
+    stream_clear(&s);
+    g_free(desc);
+    g_free(src);
+
+    /* H.265: the I field alone moves the IDR size; the P field alone moves the rest. */
+    static const char *qps[4] = {"22:30:30", "40:30:30", "30:22:22", "30:40:40"};
+    gsize first[4] = {0}, rest[4] = {0};
+    for (guint q = 0; q < 4; q++) {
+        src = src_desc(10, "snow", 320, 240);
+        desc = g_strdup_printf("%s ! nvv4l2h265enc hw-encode=false control-rate=2 constqp=%s ! "
+                               "appsink name=out sync=false",
+                               src, qps[q]);
+        stream_init(&s);
+        CHECK(encode(desc, &s), "h265 constqp encode");
+        for (guint i = 0; i < s.aus->len; i++) {
+            gsize n = g_bytes_get_size(g_ptr_array_index(s.aus, i));
+            if (i == 0)
+                first[q] = n;
+            else
+                rest[q] += n;
+        }
+        fprintf(stderr, "h265 constqp=%s: first AU %zu bytes, rest %zu bytes\n", qps[q], first[q],
+                rest[q]);
+        stream_clear(&s);
+        g_free(desc);
+        g_free(src);
+    }
+    CHECK(first[0] > first[1] * 2, "h265 constqp I field sets the IDR QP");
+    CHECK(rest[0] < rest[1] + rest[1] / 10 && rest[1] < rest[0] + rest[0] / 10,
+          "h265 constqp I field leaves P/B frames alone");
+    CHECK(rest[2] > rest[3] * 2, "h265 constqp P field sets the P/B QP");
+    CHECK(first[2] < first[3] + first[3] / 10 && first[3] < first[2] + first[2] / 10,
+          "h265 constqp P field leaves the IDR alone");
+}
+
 /* preset-level: every documented value encodes a valid stream. */
 static void test_preset_levels_encode(void)
 {
@@ -1283,6 +1392,7 @@ int main(int argc, char **argv)
     test_h264_encodes_decodable_stream();
     test_h265_encodes_decodable_stream();
     test_h26x_follows_downstream_caps();
+    test_h26x_follows_caps_linked_after_ready();
     test_iframeinterval_places_keyframes();
     test_idrinterval_places_idrs();
     test_insert_sps_pps_before_each_idr();
@@ -1293,6 +1403,7 @@ int main(int argc, char **argv)
     test_force_key_unit_mid_stream();
     test_bitrate_is_bits_per_second();
     test_constant_qp_mode();
+    test_constqp_sets_each_frame_type();
     test_preset_levels_encode();
     test_props_changed_in_ready();
     test_restart_after_null();
