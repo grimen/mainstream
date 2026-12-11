@@ -133,10 +133,6 @@ static GstFlowReturn gst_nvds_buffer_pool_alloc(GstBufferPool *pool, GstBuffer *
         return GST_FLOW_ERROR;
     GstBuffer *buf = gst_buffer_new_wrapped_full(0, surf, sizeof(NvBufSurface), 0,
                                                  sizeof(NvBufSurface), surf, free_surf);
-    if (!buf) {
-        NvBufSurfaceDestroy(surf);
-        return GST_FLOW_ERROR;
-    }
     if (nvpool->priv->attach_meta) {
         NvDsBatchMeta *b = nvds_create_batch_meta(batch);
         if (b)

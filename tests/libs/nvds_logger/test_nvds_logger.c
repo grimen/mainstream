@@ -28,7 +28,7 @@ typedef void (*log_fn)(const void *arg);
 
 /* Runs fn in a child with NVDS_LOG_PERROR=1 and captures the stderr copy of
  * what it logs. Returns the child's exit status. */
-static int capture(log_fn fn, const void *arg, char *out, size_t n)
+static int capture_opt(log_fn fn, const void *arg, char *out, size_t n, int open_first)
 {
     int fds[2];
     if (pipe(fds) != 0)
@@ -42,7 +42,8 @@ static int capture(log_fn fn, const void *arg, char *out, size_t n)
         close(fds[0]);
         close(fds[1]);
         setenv("NVDS_LOG_PERROR", "1", 1);
-        nvds_log_open();
+        if (open_first)
+            nvds_log_open();
         fn(arg);
         nvds_log_close();
         exit(0); /* not _exit: run atexit handlers such as coverage dumps */
@@ -60,6 +61,11 @@ static int capture(log_fn fn, const void *arg, char *out, size_t n)
     int st = 0;
     waitpid(pid, &st, 0);
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static int capture(log_fn fn, const void *arg, char *out, size_t n)
+{
+    return capture_opt(fn, arg, out, n, 1);
 }
 
 struct tok_log {
@@ -173,6 +179,34 @@ static void test_letter_n_is_not_count(void)
     CHECK(strstr(buf, "DSLOG:CR name=nn len= 1.50 n") != NULL, "plain conversions");
 }
 
+/* nvds_log_open is documented as opening the logging connection; like
+ * syslog(3) the first nvds_log in a process that never called it still logs. */
+static void test_log_without_open(void)
+{
+    char buf[1024];
+    struct tok_log t = {DSLOG_CAT_CR, LOG_INFO, "noopen"};
+    CHECK(capture_opt(log_tok, &t, buf, sizeof buf, 0) == 0, "child");
+    CHECK(strstr(buf, "DSLOG:CR tok=noopen n=7") != NULL, "logged without nvds_log_open");
+}
+
+/* A format whose last conversion is cut off by the end of the string
+ * (the letter n, then a lone trailing '%'). What printf prints for it is
+ * undefined, but nvds_log must stop at the terminator and return: the
+ * process goes on and its next message is logged. */
+static void log_trailing_percent(const void *arg)
+{
+    (void)arg;
+    nvds_log(DSLOG_CAT_SG, LOG_INFO, "done %%n %");
+    nvds_log(DSLOG_CAT_CR, LOG_INFO, "next=%d", 1);
+}
+
+static void test_trailing_percent(void)
+{
+    char buf[1024];
+    CHECK(capture(log_trailing_percent, NULL, buf, sizeof buf) == 0, "child returns");
+    CHECK(strstr(buf, "DSLOG:CR next=1") != NULL, "the next message is logged");
+}
+
 int main(void)
 {
     test_macros();
@@ -182,6 +216,8 @@ int main(void)
     test_null_category();
     test_printf_conversions();
     test_letter_n_is_not_count();
+    test_log_without_open();
+    test_trailing_percent();
     /* Last: it connects this process to syslog without NVDS_LOG_PERROR, and
      * the forked captures above must start unconnected. */
     test_null_and_double_open();

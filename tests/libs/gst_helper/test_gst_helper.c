@@ -235,6 +235,40 @@ static void check_pool_contract(void)
           "unsupported negotiated format is rejected at configuration");
     gst_caps_unref(caps);
     gst_object_unref(pool);
+
+    /* A pool allocates one layout: caps that do not name a single fixed
+     * format (a format list, or two structures) are rejected. The config is
+     * a GstStructure; these caps are written into it directly because
+     * gst_buffer_pool_config_set_params only takes fixed caps. */
+    const char *unfixed[] = {
+        "video/x-raw,width=16,height=8,format={NV12,RGBA}",
+        "video/x-raw,width=16,height=8,format=NV12;video/x-raw,width=16,height=8,format=RGBA",
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(unfixed); i++) {
+        pool = gst_nvds_buffer_pool_new();
+        config = gst_buffer_pool_get_config(pool);
+        caps = gst_caps_from_string(unfixed[i]);
+        gst_buffer_pool_config_set_params(config, NULL, sizeof(NvBufSurface), 1, 1);
+        gst_structure_set(config, "caps", GST_TYPE_CAPS, caps, NULL);
+        CHECK(!gst_buffer_pool_set_config(pool, config), "caps without one fixed layout rejected");
+        gst_caps_unref(caps);
+        gst_object_unref(pool);
+    }
+
+    /* GstBufferPool: a configuration the base pool cannot parse (here a
+     * max-buffers that is not a number) makes set_config fail; the pool
+     * still accepts a valid configuration afterwards. */
+    pool = gst_nvds_buffer_pool_new();
+    config = gst_buffer_pool_get_config(pool);
+    caps = gst_caps_from_string("video/x-raw,width=16,height=8,format=RGBA");
+    gst_buffer_pool_config_set_params(config, caps, sizeof(NvBufSurface), 1, 1);
+    gst_structure_set(config, "max-buffers", G_TYPE_STRING, "one", NULL);
+    CHECK(!gst_buffer_pool_set_config(pool, config), "config the base pool rejects fails");
+    config = gst_buffer_pool_get_config(pool);
+    gst_buffer_pool_config_set_params(config, caps, sizeof(NvBufSurface), 1, 1);
+    CHECK(gst_buffer_pool_set_config(pool, config), "valid config accepted after a rejected one");
+    gst_caps_unref(caps);
+    gst_object_unref(pool);
 }
 
 /* gst-nvevent.h: stream-eos round trip. Savant reads source-id back. */

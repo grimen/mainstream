@@ -21,6 +21,7 @@
  * The encode cases need a software encoder (x264enc for H.264, x265enc for
  * H.265); a missing one skips its cases, and with neither the test is skipped.
  */
+#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -492,6 +493,181 @@ static void test_missing_plugins(void)
     }
 }
 
+/* GObject: an unknown property id is reported with a warning and changes
+ * nothing. */
+static int g_invalid_warnings;
+
+static void count_invalid(const gchar *domain, GLogLevelFlags level, const gchar *message,
+                          gpointer data)
+{
+    (void)domain;
+    (void)level;
+    (void)data;
+    if (strstr(message, "invalid") && strstr(message, "property"))
+        g_invalid_warnings++;
+}
+
+static void test_invalid_property_id(void)
+{
+    GstElement *bin = make_bin();
+    if (!bin)
+        return;
+    GObjectClass *k = G_OBJECT_GET_CLASS(bin);
+    GParamSpec *pspec = g_object_class_find_property(k, "bitrate");
+    GValue v = G_VALUE_INIT;
+    g_value_init(&v, G_TYPE_UINT);
+    g_value_set_uint(&v, 123);
+    /* The warning is logged in the element's own (default) log domain. */
+    guint handler = g_log_set_handler(NULL, G_LOG_LEVEL_WARNING, count_invalid, NULL);
+    g_invalid_warnings = 0;
+    k->set_property(G_OBJECT(bin), 999, &v, pspec);
+    k->get_property(G_OBJECT(bin), 999, &v, pspec);
+    g_log_remove_handler(NULL, handler);
+    CHECK(g_invalid_warnings == 2, "unknown property ids are reported for set and get");
+    CHECK(g_value_get_uint(&v) == 123, "get with an unknown id leaves the value alone");
+    guint bitrate = 0;
+    g_object_get(bin, "bitrate", &bitrate, NULL);
+    CHECK(bitrate == 4000000, "set with an unknown id changes no property");
+    g_value_unset(&v);
+    gst_object_unref(bin);
+}
+
+/* GST_PLUGIN_DEFINE exports gst_plugin_<name>_get_desc (GStreamer >= 1.14):
+ * the descriptor names the plugin, and its init registers the element. */
+static void test_plugin_descriptor(void)
+{
+    void *module = dlopen(ENCFILESINKBIN_PLUGIN, RTLD_NOW | RTLD_LOCAL);
+    CHECK(module != NULL, "open the plugin module");
+    if (!module)
+        return;
+    const GstPluginDesc *(*get_desc)(void) =
+        (const GstPluginDesc *(*)(void))dlsym(module, "gst_plugin_nvvideoencfilesinkbin_get_desc");
+    CHECK(get_desc != NULL, "plugin exports its descriptor getter");
+    const GstPluginDesc *desc = get_desc ? get_desc() : NULL;
+    CHECK(desc && strcmp(desc->name, "nvvideoencfilesinkbin") == 0 &&
+              desc->major_version == GST_VERSION_MAJOR &&
+              desc->minor_version == GST_VERSION_MINOR && desc->plugin_init != NULL,
+          "descriptor names nvvideoencfilesinkbin for this GStreamer");
+    /* ..._register() registers the same plugin statically (GStreamer >= 1.14). */
+    void (*register_plugin)(void) =
+        (void (*)(void))dlsym(module, "gst_plugin_nvvideoencfilesinkbin_register");
+    CHECK(register_plugin != NULL, "plugin exports its static register function");
+    if (register_plugin)
+        register_plugin();
+    GstElementFactory *factory = gst_element_factory_find("nvvideoencfilesinkbin");
+    CHECK(factory != NULL, "the element is registered after register()");
+    if (factory)
+        gst_object_unref(factory);
+    /* Not closed: the element type lives in this module. */
+}
+
+/* Stand-in elements for the parser and muxer the bin links. */
+static GstStaticPadTemplate g_any_sink =
+    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS_ANY);
+static GstStaticPadTemplate g_odd_src = GST_STATIC_PAD_TEMPLATE(
+    "src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS("application/x-not-video"));
+
+/* A "parser" whose output no muxer accepts. */
+typedef GstElement OddParser;
+typedef GstElementClass OddParserClass;
+G_DEFINE_TYPE(OddParser, odd_parser, GST_TYPE_ELEMENT)
+static void odd_parser_class_init(OddParserClass *k)
+{
+    gst_element_class_add_static_pad_template(k, &g_any_sink);
+    gst_element_class_add_static_pad_template(k, &g_odd_src);
+    gst_element_class_set_static_metadata(k, "odd parser", "Codec/Parser", "stand-in", "tests");
+}
+static void odd_parser_init(OddParser *e)
+{
+    gst_element_add_pad(e, gst_pad_new_from_static_template(&g_any_sink, "sink"));
+    gst_element_add_pad(e, gst_pad_new_from_static_template(&g_odd_src, "src"));
+}
+
+/* A "muxer" with no pads: nothing links to it. */
+typedef GstElement PadlessMux;
+typedef GstElementClass PadlessMuxClass;
+G_DEFINE_TYPE(PadlessMux, padless_mux, GST_TYPE_ELEMENT)
+static void padless_mux_class_init(PadlessMuxClass *k)
+{
+    gst_element_class_set_static_metadata(k, "padless mux", "Codec/Muxer", "stand-in", "tests");
+}
+static void padless_mux_init(PadlessMux *e)
+{
+    (void)e;
+}
+
+static GstPluginFeature *replace_factory(const char *name, GType standin)
+{
+    GstRegistry *r = gst_registry_get();
+    GstPluginFeature *real = gst_registry_lookup_feature(r, name);
+    if (real)
+        gst_registry_remove_feature(r, real);
+    CHECK(gst_element_register(NULL, name, GST_RANK_PRIMARY, standin), name);
+    return real;
+}
+
+static void restore_factory(const char *name, GstPluginFeature *real)
+{
+    GstRegistry *r = gst_registry_get();
+    GstPluginFeature *standin = gst_registry_lookup_feature(r, name);
+    if (standin) {
+        gst_registry_remove_feature(r, standin);
+        gst_object_unref(standin);
+    }
+    if (real)
+        gst_registry_add_feature(r, real);
+}
+
+/* A parser whose output the muxer refuses leaves nothing to link raw video
+ * into, at creation and after a codec switch; the bin stays usable once a
+ * working parser is back. */
+static void test_parser_that_does_not_link(void)
+{
+    GstPluginFeature *real = replace_factory("h264parse", odd_parser_get_type());
+    GstElement *bin = make_bin();
+    if (bin) {
+        GstPad *sink = gst_element_get_static_pad(bin, "sink");
+        CHECK(sink == NULL, "no sink pad when the parser does not link to the muxer");
+        if (sink)
+            gst_object_unref(sink);
+        gst_object_unref(bin);
+    }
+    restore_factory("h264parse", real);
+    bin = make_bin();
+    if (bin) {
+        real = replace_factory("h264parse", odd_parser_get_type());
+        g_object_set(bin, "codec", 1, NULL);
+        g_object_set(bin, "codec", 0, NULL);
+        guint codec = 9;
+        g_object_get(bin, "codec", &codec, NULL);
+        CHECK(codec == 0, "codec reads back after a switch that could not link");
+        restore_factory("h264parse", real);
+        gst_object_unref(bin);
+    }
+}
+
+/* container=2 with a Matroska muxer that cannot link: the bin does not write
+ * a file it cannot finish; the pipeline does not reach EOS. */
+static void test_muxer_that_does_not_link(void)
+{
+    GstPluginFeature *real = replace_factory("matroskamux", padless_mux_get_type());
+    gchar *path = out_path("unlinked-mux.mkv");
+    GstElement *bin = make_bin();
+    if (bin) {
+        g_object_set(bin, "output-file", path, "enc-type", 1, "container", 2, NULL);
+        if (have("x264enc")) {
+            gboolean ran = TRUE;
+            try_encode(bin, "NV12", "smpte", &ran);
+            CHECK(!ran, "an unlinked muxer does not reach EOS");
+        }
+        else {
+            gst_object_unref(bin);
+        }
+    }
+    restore_factory("matroskamux", real);
+    g_free(path);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -531,6 +707,10 @@ int main(int argc, char **argv)
         g_free(path);
     }
 
+    test_invalid_property_id();
+    test_parser_that_does_not_link();
+    test_muxer_that_does_not_link();
+    test_plugin_descriptor();
     test_missing_plugins();
 
     gchar *cmd = g_strdup_printf("rm -rf '%s'", g_dir);

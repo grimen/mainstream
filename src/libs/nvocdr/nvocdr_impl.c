@@ -72,8 +72,6 @@ typedef struct {
 void *CreateCustomAlgoCtx(NvDsCustomLibCreateParams *params)
 {
     NvocdrCtx *ctx = g_malloc0(sizeof(*ctx));
-    if (!ctx)
-        return NULL;
     (void)params;
     ctx->allow_all = 1;
     g_print("NVOCDR open-backend\n");
@@ -149,11 +147,10 @@ char *QueryProperties(void *ctx)
     return g_strdup("ocdnet-engine-path;ocrnet-engine-path;ocrnet-dict-path;ocrnet-decode");
 }
 
-static int dark_at(const uint8_t *base, int pitch, int bpp, int rgba, int x, int y, int w, int h)
+/* read_bits only samples inside the frame, so x and y are in range. */
+static int dark_at(const uint8_t *base, int pitch, int bpp, int rgba, int x, int y)
 {
     const uint8_t *p;
-    if (x < 0 || y < 0 || x >= w || y >= h)
-        return 0;
     p = base + (size_t)y * (size_t)pitch + (size_t)x * (size_t)bpp;
     if (rgba)
         return (p[0] + p[1] + p[2]) < 384;
@@ -171,7 +168,7 @@ static int read_bits(const uint8_t *base, int pitch, int bpp, int rgba, int w, i
         uint8_t bits = 0;
         for (col = 0; col < 5; col++) {
             int ink = dark_at(base, pitch, bpp, rgba, ox + col * cell + cell / 2,
-                              oy + row * cell + cell / 2, w, h);
+                              oy + row * cell + cell / 2);
             if (ink)
                 bits |= (uint8_t)(1u << (4 - col));
         }
@@ -299,8 +296,6 @@ static int copy_plane(NvBufSurfaceParams *sp, int rgba, uint8_t **out, int *pitc
     }
     (void)rgba;
     host = g_malloc(bytes);
-    if (!host)
-        return 0;
     error = hipMemcpy(host, src, bytes, hipMemcpyDeviceToHost);
     if (error != hipSuccess && sp->planeParams.offset[0] != 0) {
         (void)hipGetLastError();
@@ -365,7 +360,8 @@ static void attach_meta(GstBuffer *buf, const char *word, int x, int y, int widt
         return;
     item = batch->frame_meta_list;
     frame = item->data;
-    if (!frame)
+    /* frame_meta_list is a public field: attach only to a frame meta. */
+    if (!frame || frame->base_meta.meta_type != NVDS_FRAME_META)
         return;
     nvds_acquire_meta_lock(batch);
     obj = nvds_acquire_obj_meta_from_pool(batch);

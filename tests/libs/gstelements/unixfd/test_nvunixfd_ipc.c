@@ -24,6 +24,7 @@
  * Upstream unixfdsrc / unixfdsink are the reference peers.
  */
 #define _GNU_SOURCE
+#include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -911,6 +912,112 @@ static void test_src_properties_and_caps(void)
         }                                                                                          \
     } while (0)
 
+/* ---- 10. the plugin file ---- */
+
+/* GST_PLUGIN_DEFINE exports gst_plugin_<name>_get_desc (GStreamer >= 1.14):
+ * the descriptor names the plugin nvunixfd, and its init registers both
+ * elements. */
+static void test_plugin_descriptor(void)
+{
+    void *module = dlopen(NVUNIXFD_PLUGIN, RTLD_NOW | RTLD_LOCAL);
+    CHECK(module != NULL, "open the nvunixfd plugin module");
+    if (!module)
+        return;
+    const GstPluginDesc *(*get_desc)(void) =
+        (const GstPluginDesc *(*)(void))dlsym(module, "gst_plugin_nvunixfd_get_desc");
+    CHECK(get_desc != NULL, "plugin exports its descriptor getter");
+    const GstPluginDesc *desc = get_desc ? get_desc() : NULL;
+    CHECK(desc && strcmp(desc->name, "nvunixfd") == 0 && desc->major_version == GST_VERSION_MAJOR &&
+              desc->minor_version == GST_VERSION_MINOR && desc->plugin_init != NULL,
+          "descriptor names nvunixfd for this GStreamer");
+    /* ..._register() registers the same plugin statically (GStreamer >= 1.14). */
+    void (*register_plugin)(void) = (void (*)(void))dlsym(module, "gst_plugin_nvunixfd_register");
+    CHECK(register_plugin != NULL, "plugin exports its static register function");
+    if (register_plugin)
+        register_plugin();
+    GstElementFactory *factory = gst_element_factory_find("nvunixfdsink");
+    CHECK(factory != NULL, "the element is registered after register()");
+    if (factory)
+        gst_object_unref(factory);
+    /* Not closed: the registered element types live in this module. */
+}
+
+/* ---- 9. the sent frame describes the surface planes ---- */
+
+typedef struct {
+    gboolean seen;
+    guint n_video_meta;
+    GstVideoMeta copy;
+    gboolean dmabuf;
+} Sent;
+
+static GstPadProbeReturn capture_sent(GstPad *pad, GstPadProbeInfo *info, gpointer data)
+{
+    Sent *sent = data;
+    GstBuffer *b = GST_PAD_PROBE_INFO_BUFFER(info);
+    gpointer state = NULL;
+    GstMeta *meta;
+    (void)pad;
+    sent->seen = TRUE;
+    while ((meta = gst_buffer_iterate_meta_filtered(b, &state, GST_VIDEO_META_API_TYPE))) {
+        sent->n_video_meta++;
+        sent->copy = *(GstVideoMeta *)meta;
+    }
+    sent->dmabuf =
+        gst_buffer_n_memory(b) == 1 && gst_is_dmabuf_memory(gst_buffer_peek_memory(b, 0));
+    return GST_PAD_PROBE_OK;
+}
+
+/* nvbufsurface.h planeParams are the frame's layout. A GstVideoMeta the
+ * producer left on its host placeholder describes that placeholder, not the
+ * surface: the DMA-BUF that is sent carries exactly one GstVideoMeta, with
+ * the surface's pitches and offsets. Observed at nvunixfdsink's sink pad,
+ * after the element has replaced the buffer. */
+static void test_sent_frame_layout_is_the_surface(void)
+{
+    char path[128], *desc;
+    Sent sent = {0};
+    GstElement *tx;
+    GstPad *pad;
+    GstBuffer *b;
+    DeviceFrame *f;
+    gsize stale_offset[GST_VIDEO_MAX_PLANES] = {0, 3};
+    gint stale_stride[GST_VIDEO_MAX_PLANES] = {7, 7};
+
+    socket_path(path, sizeof(path), "layout");
+    desc = g_strdup_printf("appsrc name=a format=time caps=\"video/x-raw(memory:NVMM)," NV12_CAPS
+                           "\" ! nvunixfdsink name=u socket-path=%s sync=false",
+                           path);
+    tx = launch(desc);
+    g_free(desc);
+    if (!tx || !play(tx)) {
+        CHECK(FALSE, "layout sender plays");
+        stop(tx);
+        return;
+    }
+    pad = gst_element_get_static_pad(child(tx, "u"), "sink");
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, capture_sent, &sent, NULL);
+    gst_object_unref(pad);
+    f = device_frame_new(6, NULL);
+    b = nvmm_buffer(f, 0);
+    gst_buffer_add_video_meta_full(b, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_NV12, W, H, 2,
+                                   stale_offset, stale_stride);
+    gst_app_src_push_buffer(GST_APP_SRC(child(tx, "a")), b);
+    for (int i = 0; i < 100 && !sent.seen; i++)
+        g_usleep(10000);
+    CHECK(sent.seen, "device frame reaches the sink");
+    CHECK(sent.dmabuf, "device frame is sent as its DMA-BUF");
+    CHECK(sent.n_video_meta == 1, "exactly one GstVideoMeta on the sent frame");
+    CHECK(sent.copy.format == GST_VIDEO_FORMAT_NV12 && sent.copy.width == W &&
+              sent.copy.height == H && sent.copy.n_planes == 2,
+          "sent GstVideoMeta has the surface format and size");
+    CHECK(sent.copy.stride[0] == W && sent.copy.stride[1] == W && sent.copy.offset[0] == 0 &&
+              sent.copy.offset[1] == Y_SIZE,
+          "sent GstVideoMeta has the surface pitches and offsets");
+    stop(tx);
+    unlink(path);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -936,6 +1043,8 @@ int main(int argc, char **argv)
     RUN(test_sender_restart_on_new_path);
     RUN(test_sink_basesink_properties);
     RUN(test_src_properties_and_caps);
+    RUN(test_sent_frame_layout_is_the_surface);
+    RUN(test_plugin_descriptor);
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

@@ -52,15 +52,6 @@ __attribute__((visibility("default"), used)) guint64 gst_nv_unixfd_host_copy_hit
     return __atomic_load_n(&gst_nv_unixfd_host_copy_hit_count, __ATOMIC_RELAXED);
 }
 
-static gboolean have_factory(const char *name)
-{
-    GstElementFactory *f = gst_element_factory_find(name);
-    if (!f)
-        return FALSE;
-    gst_object_unref(f);
-    return TRUE;
-}
-
 static gboolean have_prop(GstElement *e, const char *name)
 {
     return e && g_object_class_find_property(G_OBJECT_GET_CLASS(e), name) != NULL;
@@ -74,17 +65,11 @@ static void log_noop_once(guint *mask, guint bit, GObject *obj, const char *name
     GST_INFO_OBJECT(GST_OBJECT(obj), "%s accepted (no-op on this unixfd wrap)", name);
 }
 
+/* *slot is always a child of bin: it is set only after gst_bin_add succeeds,
+ * and teardown runs only while the element is built. */
 static void drop_child(GstBin *bin, GstElement **slot)
 {
-    GstElement *e = *slot;
-    if (!e)
-        return;
-    if (GST_OBJECT_PARENT(e) == GST_OBJECT(bin))
-        gst_bin_remove(bin, e);
-    else {
-        gst_object_ref_sink(e);
-        gst_object_unref(e);
-    }
+    gst_bin_remove(bin, *slot);
     *slot = NULL;
 }
 
@@ -159,8 +144,6 @@ static GstPadProbeReturn export_device_surface(GstPad *pad, GstPadProbeInfo *inf
     int fd;
 
     (void)pad;
-    if (!in)
-        return GST_PAD_PROBE_OK;
     surf = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(in),
                                      g_quark_from_static_string("nvbufsurface"));
     if (!surf || surf->memType != NVBUF_MEM_CUDA_DEVICE) {
@@ -192,6 +175,9 @@ static GstPadProbeReturn export_device_surface(GstPad *pad, GstPadProbeInfo *inf
     out = gst_buffer_new();
     gst_buffer_append_memory(out, memory);
     gst_buffer_copy_into(out, in, GST_BUFFER_COPY_METADATA, 0, -1);
+    /* A GstVideoMeta the producer left describes its host placeholder, not
+     * the surface. GStreamer 1.24 does not copy it here (memory-tagged metas
+     * need GST_BUFFER_COPY_MEMORY), but that is not documented. */
     old_meta = gst_buffer_get_video_meta(out);
     if (old_meta)
         gst_buffer_remove_meta(out, (GstMeta *)old_meta);
@@ -206,13 +192,9 @@ static GstPadProbeReturn export_device_surface(GstPad *pad, GstPadProbeInfo *inf
         offsets[i] = params.planes[i].offset;
         strides[i] = (gint)params.planes[i].pitch;
     }
-    if (!gst_buffer_add_video_meta_full(out, GST_VIDEO_FRAME_FLAG_NONE, format,
-                                        surf->surfaceList[0].width, surf->surfaceList[0].height,
-                                        params.num_planes, offsets, strides)) {
-        gst_buffer_unref(out);
-        GST_ELEMENT_ERROR(user, RESOURCE, FAILED, ("Cannot describe DMA-BUF planes"), (NULL));
-        return GST_PAD_PROBE_DROP;
-    }
+    gst_buffer_add_video_meta_full(out, GST_VIDEO_FRAME_FLAG_NONE, format,
+                                   surf->surfaceList[0].width, surf->surfaceList[0].height,
+                                   params.num_planes, offsets, strides);
     /* unixfdsink keeps `out` until every client releases it. The producer
      * buffer owns the surface (often a pool slot); keep it alive as long, so
      * the frame is not recycled while a receiver still reads the DMA-BUF. */
@@ -249,8 +231,6 @@ static GstStaticPadTemplate sink_template =
 static void gst_nv_unixfdsink_apply(GstNvUnixFdSink *self)
 {
     GstElement *in = self->inner;
-    if (!in)
-        return;
     if (have_prop(in, "socket-path"))
         g_object_set(in, "socket-path", self->socket_path, NULL);
     if (have_prop(in, "socket-type"))
@@ -284,16 +264,14 @@ static gboolean gst_nv_unixfdsink_build(GstNvUnixFdSink *self)
     if (self->built)
         return TRUE;
     for (i = 0; i < G_N_ELEMENTS(k_factories); i++) {
-        if (!have_factory(k_factories[i]))
-            continue;
         self->inner = gst_element_factory_make(k_factories[i], "unixfd");
         if (!self->inner)
             continue;
         if (g_strcmp0(k_factories[i], "shmsink") == 0 && have_prop(self->inner, "shm-size"))
             g_object_set(self->inner, "shm-size", 2 * 1024 * 1024, NULL);
         gst_nv_unixfdsink_apply(self);
+        /* A failed gst_bin_add already dropped the floating child. */
         if (!gst_bin_add(GST_BIN(self), self->inner)) {
-            gst_object_unref(self->inner);
             self->inner = NULL;
             continue;
         }
@@ -677,8 +655,6 @@ static GstStaticPadTemplate src_template =
 static void gst_nv_unixfdsrc_apply(GstNvUnixFdSrc *self)
 {
     GstElement *in = self->inner;
-    if (!in)
-        return;
     if (have_prop(in, "socket-path"))
         g_object_set(in, "socket-path", self->socket_path, NULL);
     if (have_prop(in, "socket-type"))
@@ -696,6 +672,14 @@ static void gst_nv_unixfdsrc_teardown(GstNvUnixFdSrc *self)
 /* Downstream links only when src caps carry memory:NVMM. Defined below. */
 static GstCaps *nvmm_caps_from(const GstCaps *in);
 
+/* gst_event_new_caps takes only fixed caps, but a CAPS event built with
+ * gst_event_new_custom can carry NULL or unfixed caps. Those cannot become
+ * a new CAPS event; they pass on unchanged. */
+static gboolean caps_relabelable(const GstCaps *caps)
+{
+    return caps && gst_caps_is_fixed(caps);
+}
+
 /* Rewrite CAPS on the inner src before the event reaches the ghost pad.
  * Ghost accept-caps proxies the original caps to the peer and rejects plain
  * video/x-raw against a memory:NVMM capsfilter. The ghost-src advertise_nvmm
@@ -708,12 +692,12 @@ static GstPadProbeReturn relabel_inner_nvmm(GstPad *pad, GstPadProbeInfo *info, 
 
     (void)pad;
     (void)user;
-    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM))
-        return GST_PAD_PROBE_OK;
     event = GST_PAD_PROBE_INFO_EVENT(info);
-    if (!event || GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
+    if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
         return GST_PAD_PROBE_OK;
     gst_event_parse_caps(event, &caps);
+    if (!caps_relabelable(caps))
+        return GST_PAD_PROBE_OK;
     nvmm = nvmm_caps_from(caps);
     gst_event_unref(event);
     GST_PAD_PROBE_INFO_DATA(info) = gst_event_new_caps(nvmm);
@@ -729,8 +713,6 @@ static gboolean gst_nv_unixfdsrc_build(GstNvUnixFdSrc *self)
     if (self->built)
         return TRUE;
     for (i = 0; i < G_N_ELEMENTS(k_factories); i++) {
-        if (!have_factory(k_factories[i]))
-            continue;
         self->inner = gst_element_factory_make(k_factories[i], "unixfd");
         if (!self->inner)
             continue;
@@ -743,8 +725,8 @@ static gboolean gst_nv_unixfdsrc_build(GstNvUnixFdSrc *self)
                 gst_object_unref(inner_src);
             }
         }
+        /* A failed gst_bin_add already dropped the floating child. */
         if (!gst_bin_add(GST_BIN(self), self->inner)) {
-            gst_object_unref(self->inner);
             self->inner = NULL;
             continue;
         }
@@ -1037,15 +1019,12 @@ static void gst_nv_unixfdsrc_class_init(GstNvUnixFdSrcClass *klass)
 /* Downstream (nvurisrcbin, the ipc sample, nvstreammux) links only when the
  * src caps carry memory:NVMM. OSS unixfdsrc reports DMA-BUF or raw memory.
  * Relabel those caps. The GstMemory stays the received DMA-BUF, so this is
- * not a pixel copy. */
+ * not a pixel copy. in is fixed (caps_relabelable). */
 static GstCaps *nvmm_caps_from(const GstCaps *in)
 {
     GstCaps *out;
     guint i;
 
-    if (!in || gst_caps_is_any(in))
-        return gst_caps_from_string(
-            "video/x-raw(memory:NVMM), format=(string){ NV12, I420, RGBA, BGRx }");
     out = gst_caps_new_empty();
     for (i = 0; i < gst_caps_get_size(in); i++) {
         gst_caps_append_structure_full(out, gst_structure_copy(gst_caps_get_structure(in, i)),
@@ -1065,6 +1044,8 @@ static GstPadProbeReturn advertise_nvmm(GstPad *pad, GstPadProbeInfo *info, gpoi
         if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
             return GST_PAD_PROBE_OK;
         gst_event_parse_caps(event, &caps);
+        if (!caps_relabelable(caps))
+            return GST_PAD_PROBE_OK;
         nvmm = nvmm_caps_from(caps);
         gst_event_unref(event);
         GST_PAD_PROBE_INFO_DATA(info) = gst_event_new_caps(nvmm);
@@ -1120,7 +1101,6 @@ static void gst_nv_unixfdsrc_init(GstNvUnixFdSrc *self)
 gboolean gst_nv_unixfd_register(GstPlugin *plugin)
 {
     GST_DEBUG_CATEGORY_INIT(gst_nv_unixfd_debug, "nvunixfd", 0, "nvunixfdsrc/nvunixfdsink");
-    if (!gst_element_register(plugin, "nvunixfdsink", GST_RANK_PRIMARY, GST_TYPE_NV_UNIXFDSINK))
-        return FALSE;
-    return gst_element_register(plugin, "nvunixfdsrc", GST_RANK_PRIMARY, GST_TYPE_NV_UNIXFDSRC);
+    return gst_element_register(plugin, "nvunixfdsink", GST_RANK_PRIMARY, GST_TYPE_NV_UNIXFDSINK) &&
+           gst_element_register(plugin, "nvunixfdsrc", GST_RANK_PRIMARY, GST_TYPE_NV_UNIXFDSRC);
 }

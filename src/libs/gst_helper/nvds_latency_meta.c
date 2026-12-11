@@ -217,6 +217,9 @@ gboolean nvds_set_output_system_timestamp(GstBuffer *buffer, gchar *element_name
     return hit != NULL;
 }
 
+/* frame_meta_list is a public field: an application may put anything in it.
+ * Only video and audio frame metas identify a frame; anything else is
+ * skipped. */
 static gboolean frame_identity(gpointer frame, guint *source_id, guint *frame_num)
 {
     NvDsBaseMeta *base = (NvDsBaseMeta *)frame;

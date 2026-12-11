@@ -33,6 +33,18 @@
 #include <stdio.h>
 #include <string.h>
 
+/* nvds_acquire_user_meta_from_pool (includes/nvdsmeta.h) does not promise a
+ * non-NULL result. The test links with --wrap of it so a pool that cannot
+ * give one can be stood in. */
+NvDsUserMeta *__real_nvds_acquire_user_meta_from_pool(NvDsBatchMeta *batch_meta);
+static gboolean g_no_user_meta;
+NvDsUserMeta *__wrap_nvds_acquire_user_meta_from_pool(NvDsBatchMeta *batch_meta)
+{
+    if (g_no_user_meta)
+        return NULL;
+    return __real_nvds_acquire_user_meta_from_pool(batch_meta);
+}
+
 static int fails = 0;
 #define CHECK(c, m)                                                                                \
     do {                                                                                           \
@@ -554,6 +566,72 @@ static void test_reference_timestamp_restamp(void)
     gst_buffer_unref(buf);
 }
 
+/* NvDsBatchMeta.frame_meta_list is a public GList: an application may hold
+ * a NULL entry or a meta of its own type there. Only video and audio frame
+ * metas are frames; the others are skipped, the frames around them are
+ * still measured. The foreign meta is allocated at exactly
+ * sizeof(NvDsBaseMeta) so reading it as an NvDsFrameMeta is out of bounds
+ * (an ASan build reports it). */
+static void test_foreign_frame_list_entries(void)
+{
+    NvDsBatchMeta *b = NULL;
+    GstBuffer *buf = new_batch_buffer(4, &b);
+    add_frame(b, 3, 21, 0);
+    NvDsBaseMeta *foreign = g_malloc0(sizeof(NvDsBaseMeta));
+    foreign->meta_type = (NvDsMetaType)(NVDS_START_USER_META + 1);
+    foreign->batch_meta = b;
+    b->frame_meta_list = g_list_append(b->frame_meta_list, NULL);
+    b->frame_meta_list = g_list_append(b->frame_meta_list, foreign);
+    add_frame(b, 4, 22, 1);
+
+    gdouble t0 = nvds_get_current_system_timestamp();
+    CHECK(add_frame_latency(buf, "nvv4l2decoder0", 3, 21, 0, t0 - 30.0, t0 - 25.0) != NULL,
+          "latency meta for frame before the foreign entries");
+    CHECK(add_frame_latency(buf, "nvv4l2decoder1", 4, 22, 1, t0 - 60.0, t0 - 55.0) != NULL,
+          "latency meta for frame after the foreign entries");
+    /* A latency stamp that would match whatever the foreign meta reads as
+     * source 0, frame 0. */
+    CHECK(add_frame_latency(buf, "nvv4l2decoder2", 0, 0, 2, t0 - 90.0, t0 - 85.0) != NULL,
+          "latency meta for source 0 frame 0");
+
+    NvDsFrameLatencyInfo li[4];
+    memset(li, 0, sizeof li);
+    guint n = nvds_measure_buffer_latency(buf, li);
+    CHECK(n == 2, "only the two frame metas are measured");
+    const NvDsFrameLatencyInfo *s3 = find_src(li, n, 3);
+    const NvDsFrameLatencyInfo *s4 = find_src(li, n, 4);
+    CHECK(s3 && s3->frame_num == 21 && fabs(s3->comp_in_timestamp - (t0 - 30.0)) < 1e-6,
+          "frame before the foreign entries");
+    CHECK(s4 && s4->frame_num == 22 && fabs(s4->comp_in_timestamp - (t0 - 60.0)) < 1e-6,
+          "frame after the foreign entries");
+    CHECK(find_src(li, n, 0) == NULL, "no entry for the foreign meta");
+
+    /* The batch release returns frame metas to their pool: take the
+     * application's entries back out first. */
+    b->frame_meta_list = g_list_remove(b->frame_meta_list, NULL);
+    b->frame_meta_list = g_list_remove(b->frame_meta_list, foreign);
+    g_free(foreign);
+    gst_buffer_unref(buf);
+}
+
+/* When no user meta can be acquired there is nothing to stamp:
+ * nvds_set_input_system_timestamp returns NULL and leaves the batch as it
+ * was. */
+static void test_no_user_meta(void)
+{
+    NvDsBatchMeta *b = NULL;
+    GstBuffer *buf = new_batch_buffer(1, &b);
+    add_frame(b, 0, 1, 0);
+    gchar name[] = "primary_gie";
+    g_no_user_meta = TRUE;
+    NvDsUserMeta *um = nvds_set_input_system_timestamp(buf, name);
+    g_no_user_meta = FALSE;
+    CHECK(um == NULL, "no user meta: no stamp");
+    CHECK(b->batch_user_meta_list == NULL, "no user meta: batch unchanged");
+    CHECK(!nvds_set_output_system_timestamp(buf, name), "no input stamp to close");
+    gst_buffer_unref(buf);
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "on";
@@ -583,6 +661,8 @@ int main(int argc, char **argv)
         test_foreign_user_meta();
         test_audio_batch_latency();
         test_reference_timestamp_restamp();
+        test_foreign_frame_list_entries();
+        test_no_user_meta();
     }
 
     if (fails) {

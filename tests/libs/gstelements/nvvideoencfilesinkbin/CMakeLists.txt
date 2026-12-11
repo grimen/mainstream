@@ -10,3 +10,5 @@ add_test(NAME nvvideoencfilesinkbin COMMAND test_nvvideoencfilesinkbin)
 set_tests_properties(nvvideoencfilesinkbin PROPERTIES
     TIMEOUT 180 SKIP_REGULAR_EXPRESSION "^SKIP"
     ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+target_compile_definitions(test_nvvideoencfilesinkbin PRIVATE
+                           ENCFILESINKBIN_PLUGIN="$<TARGET_FILE:gstnvvideoencfilesinkbin>")

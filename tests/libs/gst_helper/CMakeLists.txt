@@ -12,6 +12,7 @@ target_include_directories(test_latency_meta
                            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../includes)
 target_link_libraries(test_latency_meta PRIVATE gst_helper PkgConfig::DEPS m)
 target_compile_options(test_latency_meta PRIVATE -Wall -Wextra -Werror)
+target_link_options(test_latency_meta PRIVATE -Wl,--wrap=nvds_acquire_user_meta_from_pool)
 foreach(mode off on silent component)
     add_test(NAME gst_helper_latency_${mode} COMMAND test_latency_meta ${mode})
 endforeach()
