@@ -11,10 +11,12 @@
  * max-num-frames-per-batch cap frames per source, algorithm-type + priority
  * order the sources (BatchPolicy::form_batch), and adaptive-batching sizes the
  * batch to the sources still producing. No file and one producer: v1 FIFO.
- * No file and two or more pads that have already delivered a buffer: one
- * frame from each, in sink-index order, so a branch mux does not emit a
- * single-source clump while another source is already queued. A pad that
- * has never delivered a buffer is not waited on.
+ * No file and two or more pads that have delivered a buffer: the batch is
+ * collected round-robin over those pads in sink-index order (DS: "The muxer
+ * uses a round-robin algorithm to collect frames from the sources"), at
+ * most ceil(batch-size / video sink pads not at EOS) frames from each. It
+ * leaves when that collects batch-size frames or batched-push-timeout
+ * expires, as in DS.
  * sync-inputs holds early and drops late frames by running time vs the clock
  * (NvTimeSync); EOS leaves from the batching thread after a final flush, and
  * batch PTS follows the mux timeline (see PORTING-NOTES).
@@ -1267,18 +1269,37 @@ static guint video_seen_pads(GstNvStreamMux *mux)
     return n;
 }
 
-/* TRUE when a pad that has already produced is not at EOS and has nothing
- * ready. The batch waits for it until batched-push-timeout. */
-static gboolean video_live_waiting(GstNvStreamMux *mux)
+/* Frames one source may put in a balanced batch: batch-size over the
+ * producing sources, rounded up. DS_plugin_gst-nvstreammux: "It tries to
+ * collect an average of (batch-size/num-source) frames per batch from each
+ * source". num-source is the linked video sink pads, so a source that has
+ * not produced yet still holds its share; a source at EOS no longer counts.
+ * Called with mux->lock held. */
+static guint video_source_cap(GstNvStreamMux *mux, guint batch_size)
 {
+    guint n = 0;
     for (GList *l = mux->sinks; l; l = l->next) {
         GstNvMuxPad *p = l->data;
-        if (p->aux || p->eos || !p->had_buffer)
-            continue;
-        if (pad_ready_frames(mux, p) == 0)
-            return TRUE;
+        if (!p->aux && !p->eos)
+            n++;
     }
-    return FALSE;
+    if (n == 0 || batch_size == 0)
+        return batch_size ? batch_size : G_MAXUINT;
+    return (batch_size + n - 1) / n;
+}
+
+/* Frames a balanced take would collect now: each source's ready frames up to
+ * its cap. Called with mux->lock held. */
+static guint video_balanced_avail(GstNvStreamMux *mux, guint batch_size)
+{
+    guint cap = video_source_cap(mux, batch_size);
+    guint n = 0;
+    for (GList *l = mux->sinks; l; l = l->next) {
+        GstNvMuxPad *p = l->data;
+        if (!p->aux)
+            n += MIN(pad_ready_frames(mux, p), cap);
+    }
+    return n;
 }
 
 static gint cmp_mux_pad_index(gconstpointer a, gconstpointer b)
@@ -1292,8 +1313,10 @@ static gint cmp_mux_pad_index(gconstpointer a, gconstpointer b)
     return 0;
 }
 
-/* mainstream change: one non-held frame from each pad that has one,
- * sink-index order, up to batch_size. Called with mux->lock held. */
+/* mainstream change: round-robin over the pads that have a non-held frame,
+ * sink-index order, one frame per pad per pass, until batch_size and at most
+ * video_source_cap passes. DS: "The muxer uses a round-robin algorithm to
+ * collect frames from the sources." Called with mux->lock held. */
 static GList *queue_take_balanced(GstNvStreamMux *mux, guint batch_size)
 {
     GPtrArray *pads = g_ptr_array_new();
@@ -1319,26 +1342,32 @@ static GList *queue_take_balanced(GstNvStreamMux *mux, guint batch_size)
         if (start == pads->len)
             start = 0;
     }
-    for (guint count = 0; count < pads->len; count++) {
-        GstNvMuxPad *p = g_ptr_array_index(pads, (start + count) % pads->len);
-        GList *l = mux->pending->head;
-        while (l) {
-            GList *next = l->next;
-            GstNvMuxItem *it = l->data;
-            if (it->mpad == p && !it->held) {
-                if (batch && batch_size && used + it->slots > batch_size)
-                    goto done;
-                used += it->slots;
-                batch = g_list_append(batch, it);
-                mux->balanced_last_source = p->index;
-                mux->balanced_have_last = TRUE;
-                g_queue_delete_link(mux->pending, l);
-                break;
+    guint cap = video_source_cap(mux, batch_size);
+    gboolean took = TRUE;
+    for (guint pass = 0; took && pass < cap && !(batch_size && used >= batch_size); pass++) {
+        took = FALSE;
+        for (guint count = 0; count < pads->len; count++) {
+            GstNvMuxPad *p = g_ptr_array_index(pads, (start + count) % pads->len);
+            GList *l = mux->pending->head;
+            while (l) {
+                GList *next = l->next;
+                GstNvMuxItem *it = l->data;
+                if (it->mpad == p && !it->held) {
+                    if (batch && batch_size && used + it->slots > batch_size)
+                        goto done;
+                    used += it->slots;
+                    batch = g_list_append(batch, it);
+                    mux->balanced_last_source = p->index;
+                    mux->balanced_have_last = TRUE;
+                    g_queue_delete_link(mux->pending, l);
+                    took = TRUE;
+                    break;
+                }
+                l = next;
             }
-            l = next;
+            if (batch_size && used >= batch_size)
+                break;
         }
-        if (batch_size && used >= batch_size)
-            break;
     }
 done:
     g_ptr_array_free(pads, TRUE);
@@ -1429,19 +1458,19 @@ static gboolean video_ready(GstNvStreamMux *mux, gint64 now)
         return FALSE;
     if (mux->policy_active)
         avail = policy_select(mux, FALSE, NULL);
-    else
+    else if (video_seen_pads(mux) <= 1)
         avail = queue_slots(mux->pending);
+    else
+        avail = video_balanced_avail(mux, bs);
     if (avail == 0)
         return FALSE;
     if (eos_due(mux))
         return TRUE;
+    /* DS_plugin_gst-nvstreammux: "The muxer pushes the batch downstream when
+     * the batch is filled or the batch formation timeout batched-push-timeout
+     * is reached." */
     timed_out = mux->timeout_usec >= 0 && now >= mux->first_us + (gint64)mux->timeout_usec;
-    if (mux->policy_active || video_seen_pads(mux) <= 1)
-        return avail >= bs || timed_out;
-    /* Several producers: emit once each of them has a frame, even below
-     * batch-size. A producer with an empty queue holds the batch until the
-     * timeout, and the timeout still takes only one frame from each pad. */
-    return !video_live_waiting(mux) || timed_out;
+    return avail >= bs || timed_out;
 }
 
 static GList *video_take(GstNvStreamMux *mux)

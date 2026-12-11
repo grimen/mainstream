@@ -427,48 +427,103 @@ static void test_no_config_file_keeps_fifo(void)
     harness_stop(&h);
 }
 
-/* DS nvstreammux: batch-size is the number of frames per batch, normally
- * the number of sources (DS_plugin_gst-nvstreammux "batch-size"). The
- * element never lowers it: once all 16 sources are producing, batch-size 16
- * emits one 16-frame batch with max_frames_in_batch 16
- * (DECISION-N16-B16-ACTIVE-SET.md). Startup batches before every source has
- * delivered a buffer follow the documented no-config balancing and are only
- * drained here. */
+/* DS nvstreammux: "The muxer pushes the batch downstream when the batch is
+ * filled or the batch formation timeout batched-push-timeout is reached",
+ * and "The timeout starts running when the first buffer for a new batch is
+ * collected" (DS_plugin_gst-nvstreammux). batch-size is the number of frames
+ * per batch and the element never lowers it (DECISION-N16-B16-ACTIVE-SET.md).
+ * So the first 16 frames of 16 sources, inside the timeout, leave as one
+ * 16-frame batch with max_frames_in_batch 16; no startup batch goes early. */
 static void test_sixteen_sources_fill_one_batch_of_sixteen(void)
 {
     Harness h;
     guint c[MAX_IN];
-    guint drained = 0;
     memset(&h, 0, sizeof(h));
     h.mux = gst_element_factory_make("nvstreammux", NULL);
-    g_object_set(h.mux, "batch-size", 16, "width", W, "height", H, "batched-push-timeout", 100000,
+    g_object_set(h.mux, "batch-size", 16, "width", W, "height", H, "batched-push-timeout", 3000000,
                  NULL);
     CHECK(harness_start(&h, 16), "start 16 sources");
-    for (guint s = 0; s < 16; s++)
-        CHECK(push_frame(&h, s), "prime: one frame per source");
-    while (drained < 16) {
-        GstBuffer *b = g_async_queue_timeout_pop(h.ctx.q, 2000 * 1000);
-        gint got = batch_counts(b, c, NULL);
-        if (b)
-            gst_buffer_unref(b);
-        if (got <= 0)
-            break;
-        drained += (guint)got;
+    for (guint round = 0; round < 2; round++) {
+        for (guint s = 0; s < 16; s++) {
+            CHECK(push_frame(&h, s), "push one frame per source");
+            if (s < 15) {
+                GstBuffer *early = g_async_queue_timeout_pop(h.ctx.q, 20 * 1000);
+                CHECK(early == NULL, "no batch before batch-size frames or the timeout");
+                if (early)
+                    gst_buffer_unref(early);
+            }
+        }
+        GstBuffer *out = g_async_queue_timeout_pop(h.ctx.q, 2000 * 1000);
+        gint n = batch_counts(out, c, NULL);
+        CHECK(n == 16, "one batch carries all 16 frames");
+        for (guint s = 0; s < 16; s++)
+            CHECK(c[s] == 1, "each source once in the batch");
+        NvDsBatchMeta *bm = out ? gst_buffer_get_nvds_batch_meta(out) : NULL;
+        CHECK(bm && bm->max_frames_in_batch == 16, "max_frames_in_batch is the batch-size");
+        if (out)
+            gst_buffer_unref(out);
     }
-    CHECK(drained == 16, "prime batches carry the 16 startup frames");
-    g_object_set(h.mux, "batched-push-timeout", 3000000, NULL);
-    for (guint s = 0; s < 16; s++)
-        CHECK(push_frame(&h, s), "push one frame per source");
-    GstBuffer *out = g_async_queue_timeout_pop(h.ctx.q, 2000 * 1000);
-    gint n = batch_counts(out, c, NULL);
-    CHECK(n == 16, "one batch carries all 16 frames");
-    for (guint s = 0; s < 16; s++)
-        CHECK(c[s] == 1, "each source once in the batch");
-    NvDsBatchMeta *bm = out ? gst_buffer_get_nvds_batch_meta(out) : NULL;
-    CHECK(bm && bm->max_frames_in_batch == 16, "max_frames_in_batch is the batch-size");
     guint bs = 0;
     g_object_get(h.mux, "batch-size", &bs, NULL);
     CHECK(bs == 16, "batch-size property stays 16");
+    harness_stop(&h);
+}
+
+/* DS round-robin: "It tries to collect an average of (batch-size/num-source)
+ * frames per batch from each source". Two producers and batch-size 4: the
+ * batch waits for four frames, then holds two of each source. One frame
+ * each stays queued until batched-push-timeout. */
+static void test_round_robin_fills_batch_from_fewer_sources(void)
+{
+    Harness h;
+    guint c[MAX_IN];
+    memset(&h, 0, sizeof(h));
+    h.mux = gst_element_factory_make("nvstreammux", NULL);
+    g_object_set(h.mux, "batch-size", 4, "width", W, "height", H, "batched-push-timeout", 300000,
+                 NULL);
+    CHECK(harness_start(&h, 2), "start 2 sources");
+    gint64 t0 = g_get_monotonic_time();
+    CHECK(push_frame(&h, 0) && push_frame(&h, 1), "one frame per source");
+    GstBuffer *out = g_async_queue_timeout_pop(h.ctx.q, 2000 * 1000);
+    gint64 waited = g_get_monotonic_time() - t0;
+    gint n = batch_counts(out, c, NULL);
+    CHECK(n == 2 && c[0] == 1 && c[1] == 1, "timeout releases the partial batch");
+    CHECK(waited >= 250000, "partial batch waits for batched-push-timeout");
+    if (out)
+        gst_buffer_unref(out);
+    for (guint f = 0; f < 2; f++)
+        CHECK(push_frame(&h, 0) && push_frame(&h, 1), "two frames per source");
+    out = g_async_queue_timeout_pop(h.ctx.q, 200 * 1000);
+    n = batch_counts(out, c, NULL);
+    CHECK(n == 4 && c[0] == 2 && c[1] == 2, "full batch takes two frames of each source");
+    if (out)
+        gst_buffer_unref(out);
+    harness_stop(&h);
+}
+
+/* Batch-size 4 over four sources caps each source at one frame: three frames
+ * queued from source 0 do not fill the batch, and it leaves once every
+ * source has one, without waiting for batched-push-timeout. */
+static void test_source_ahead_does_not_fill_the_batch(void)
+{
+    Harness h;
+    guint c[MAX_IN];
+    memset(&h, 0, sizeof(h));
+    h.mux = gst_element_factory_make("nvstreammux", NULL);
+    g_object_set(h.mux, "batch-size", 4, "width", W, "height", H, "batched-push-timeout", 3000000,
+                 NULL);
+    CHECK(harness_start(&h, 4), "start 4 sources");
+    for (guint f = 0; f < 3; f++)
+        CHECK(push_frame(&h, 0), "source 0 runs ahead");
+    CHECK(push_frame(&h, 1) && push_frame(&h, 2), "sources 1 and 2 deliver");
+    GstBuffer *early = g_async_queue_timeout_pop(h.ctx.q, 50 * 1000);
+    CHECK(early == NULL, "no batch while source 3 has nothing queued");
+    if (early)
+        gst_buffer_unref(early);
+    CHECK(push_frame(&h, 3), "source 3 delivers");
+    GstBuffer *out = g_async_queue_timeout_pop(h.ctx.q, 1000 * 1000);
+    gint n = batch_counts(out, c, NULL);
+    CHECK(n == 4 && c[0] == 1 && c[1] == 1 && c[2] == 1 && c[3] == 1, "one frame from each source");
     if (out)
         gst_buffer_unref(out);
     harness_stop(&h);
@@ -592,6 +647,8 @@ int main(int argc, char **argv)
     test_no_config_file_balances_gap_pads();
     test_no_config_rotates_when_sources_exceed_batch();
     test_sixteen_sources_fill_one_batch_of_sixteen();
+    test_round_robin_fills_batch_from_fewer_sources();
+    test_source_ahead_does_not_fill_the_batch();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

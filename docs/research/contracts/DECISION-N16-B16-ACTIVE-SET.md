@@ -78,17 +78,35 @@ Pass when all three runs reach 300 PERF rows with 16 progressing sources and
 zero Mesa allocation errors, and when `SURFACE_LIVE count` stays flat after
 warm-up.
 
-## Not changed: startup batches before every source has produced
+## Decided: startup batches wait for batch-size or the timeout
 
-With no mux config file, mainstream starts emitting batches before every
-pad has delivered its first buffer. It emits once each pad that has
-delivered a buffer has a frame queued (`video_ready`, introduced for the
-parallel-inference app, `ded1ac16`, `patches/issue-462-parallel-infer.patch`).
-DS waits for `batch-size` frames or `batched-push-timeout`. Once all 16
-sources are producing, the batches are full 16-frame batches, as the guard
-test shows. Only startup batches differ. This is an app-compatibility
-divergence, not an AMD performance path, so the decision rules do not settle
-it. The maintainer must decide whether to keep it (documented divergence) or
-restore DS waiting behind the existing balancing logic.
+With no mux config file, mainstream used to emit a batch once each pad that
+had delivered a buffer had a frame queued, even below `batch-size`
+(`video_ready`, `ded1ac16`, `patches/parallel-infer.patch`). That was added
+for the parallel-inference app. DS waits: "The muxer pushes the batch
+downstream when the batch is filled or the batch formation timeout
+batched-push-timeout is reached" ([DS_plugin_gst-nvstreammux]). The
+maintainer chose DS behaviour, and the mux now waits the same way.
+
+The parallel app needed the early emit because the batch was formed
+first-in, first-out. A source that ran ahead could fill a batch on its own,
+and the branch muxes behind `nvstreamdemux` then waited a full
+`batched-push-timeout` for the sources missing from it. The mux now
+collects the batch round-robin, at most ceil(`batch-size` / video sink pads
+not at EOS) frames from each source. DS: "It tries to collect an average of
+(batch-size/num-source) frames per batch from each source". With the
+parallel app's batch-size equal to its source count, that is one frame per
+source, so no source fills a batch alone.
+
+On a CPU copy of the parallel app's mux topology, without inference, both
+versions reach EOS (four sources, three branch muxes, `nvdsmetamux`, 1200
+frames). Waiting for `batch-size` without the per-source cap took 1.5 to 6.8
+s against 0.5 s before. With the cap it takes 0.36 to 0.58 s. The app itself
+runs only on the GPU host (`parallel_inference_amd_acceptance`).
+
+Guards in `tests/libs/gstelements/mux/test_nvstreammux_batching.c`:
+`test_sixteen_sources_fill_one_batch_of_sixteen` (no batch before the
+sixteenth frame), `test_round_robin_fills_batch_from_fewer_sources` and
+`test_source_ahead_does_not_fill_the_batch`.
 
 [DS_plugin_gst-nvstreammux]: https://docs.nvidia.com/metropolis/deepstream/dev-guide/text/DS_plugin_gst-nvstreammux.html
