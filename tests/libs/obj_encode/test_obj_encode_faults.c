@@ -6,7 +6,9 @@
  * bytes) and releases what it took. The test links a private build of the
  * encoder whose libc, thread, surface, metadata-pool and GStreamer calls go
  * through the stand-ins below (obj_encode_fault_hooks.h); each stand-in
- * forwards to the real function unless its call is armed to fail. */
+ * forwards to the real function unless its call is armed to fail. A failure
+ * is armed by kind of call and by the encoder function that makes it, so the
+ * test does not depend on how the encoder orders calls across functions. */
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -32,23 +34,45 @@
 enum { F_ALLOC, F_MUTEX, F_COND, F_THREAD, F_CREATE, F_MAP, F_USER_META, F_GST_INIT, F_COUNT };
 
 static atomic_int calls[F_COUNT];
-static atomic_int fail_at[F_COUNT];
+static pthread_mutex_t arm_lock = PTHREAD_MUTEX_INITIALIZER;
+static int armed_fn = -1;
+static const char *armed_site;
+static int armed_nth;
+static int armed_seen;
 
-/* Counts the encoder's calls and reports whether this one is armed to fail. */
-static bool inject(int fn)
+/* Counts the encoder's calls and reports whether this one is armed to fail:
+ * the nth call of kind fn made from inside the encoder function site. */
+static bool inject(int fn, const char *site)
 {
-    int n = atomic_fetch_add(&calls[fn], 1) + 1;
-    return atomic_load(&fail_at[fn]) == n;
+    atomic_fetch_add(&calls[fn], 1);
+    pthread_mutex_lock(&arm_lock);
+    bool fail = fn == armed_fn && strcmp(site, armed_site) == 0 && ++armed_seen == armed_nth;
+    pthread_mutex_unlock(&arm_lock);
+    return fail;
 }
 
-static void arm(int fn, int nth)
+/* Fails the nth call of kind fn made by the encoder function site; fn < 0
+ * disarms. nth only counts calls within that one function. */
+static void arm_at(int fn, const char *site, int nth)
 {
-    for (int i = 0; i < F_COUNT; i++) {
+    for (int i = 0; i < F_COUNT; i++)
         atomic_store(&calls[i], 0);
-        atomic_store(&fail_at[i], 0);
-    }
-    if (fn >= 0)
-        atomic_store(&fail_at[fn], nth);
+    pthread_mutex_lock(&arm_lock);
+    armed_fn = fn;
+    armed_site = site;
+    armed_nth = nth;
+    armed_seen = 0;
+    pthread_mutex_unlock(&arm_lock);
+}
+
+static void arm(int fn, const char *site)
+{
+    arm_at(fn, site, 1);
+}
+
+static void disarm(void)
+{
+    arm_at(-1, NULL, 0);
 }
 
 /* Live heap blocks and surfaces the encoder allocated and has not released. */
@@ -77,14 +101,14 @@ static int live_block_count(void)
     return n;
 }
 
-void *fault_malloc(size_t size)
+void *fault_malloc(size_t size, const char *site)
 {
-    return inject(F_ALLOC) ? NULL : track(malloc(size));
+    return inject(F_ALLOC, site) ? NULL : track(malloc(size));
 }
 
-void *fault_calloc(size_t n, size_t size)
+void *fault_calloc(size_t n, size_t size, const char *site)
 {
-    return inject(F_ALLOC) ? NULL : track(calloc(n, size));
+    return inject(F_ALLOC, site) ? NULL : track(calloc(n, size));
 }
 
 void fault_free(void *p)
@@ -99,24 +123,26 @@ void fault_free(void *p)
     free(p);
 }
 
-int fault_pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a)
+int fault_pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a, const char *site)
 {
-    return inject(F_MUTEX) ? ENOMEM : pthread_mutex_init(m, a);
+    return inject(F_MUTEX, site) ? ENOMEM : pthread_mutex_init(m, a);
 }
 
-int fault_pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a)
+int fault_pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a, const char *site)
 {
-    return inject(F_COND) ? ENOMEM : pthread_cond_init(c, a);
+    return inject(F_COND, site) ? ENOMEM : pthread_cond_init(c, a);
 }
 
-int fault_pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*fn)(void *), void *arg)
+int fault_pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*fn)(void *), void *arg,
+                         const char *site)
 {
-    return inject(F_THREAD) ? EAGAIN : pthread_create(t, a, fn, arg);
+    return inject(F_THREAD, site) ? EAGAIN : pthread_create(t, a, fn, arg);
 }
 
-int fault_NvBufSurfaceCreate(NvBufSurface **surf, uint32_t batch, NvBufSurfaceCreateParams *params)
+int fault_NvBufSurfaceCreate(NvBufSurface **surf, uint32_t batch, NvBufSurfaceCreateParams *params,
+                             const char *site)
 {
-    if (inject(F_CREATE))
+    if (inject(F_CREATE, site))
         return -1;
     int rc = NvBufSurfaceCreate(surf, batch, params);
     if (rc == 0)
@@ -130,19 +156,20 @@ int fault_NvBufSurfaceDestroy(NvBufSurface *surf)
     return NvBufSurfaceDestroy(surf);
 }
 
-int fault_NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type)
+int fault_NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type,
+                          const char *site)
 {
-    return inject(F_MAP) ? -1 : NvBufSurfaceMap(surf, index, plane, type);
+    return inject(F_MAP, site) ? -1 : NvBufSurfaceMap(surf, index, plane, type);
 }
 
-NvDsUserMeta *fault_nvds_acquire_user_meta_from_pool(NvDsBatchMeta *batch)
+NvDsUserMeta *fault_nvds_acquire_user_meta_from_pool(NvDsBatchMeta *batch, const char *site)
 {
-    return inject(F_USER_META) ? NULL : nvds_acquire_user_meta_from_pool(batch);
+    return inject(F_USER_META, site) ? NULL : nvds_acquire_user_meta_from_pool(batch);
 }
 
-gboolean fault_gst_init_check(int *argc, char ***argv, GError **error)
+gboolean fault_gst_init_check(int *argc, char ***argv, GError **error, const char *site)
 {
-    if (inject(F_GST_INIT)) {
+    if (inject(F_GST_INIT, site)) {
         g_set_error_literal(error, GST_CORE_ERROR, GST_CORE_ERROR_FAILED, "injected");
         return FALSE;
     }
@@ -177,13 +204,13 @@ static bool has_jpeg(const NvDsObjEncOutParams *out)
 }
 
 /* A failed process call returns false, attaches nothing and keeps nothing. */
-static void expect_process_failure(NvDsObjEncCtxHandle ctx, int fn, int nth)
+static void expect_process_failure(NvDsObjEncCtxHandle ctx, int fn, const char *site, int nth)
 {
     int blocks = live_block_count();
     NvDsObjEncUsrArgs args = frame_args();
-    arm(fn, nth);
+    arm_at(fn, site, nth);
     CHECK(!nvds_obj_enc_process(ctx, &args, surface, NULL, frame));
-    arm(-1, 0);
+    disarm();
     nvds_obj_enc_finish(ctx);
     CHECK(frame->frame_user_meta_list == NULL);
     CHECK(live_block_count() == blocks);
@@ -192,14 +219,14 @@ static void expect_process_failure(NvDsObjEncCtxHandle ctx, int fn, int nth)
 
 /* A queued encode that fails still completes: finish returns, the attached
  * metadata carries no JPEG bytes, and the context keeps working. */
-static NvDsUserMeta *expect_worker_failure(NvDsObjEncCtxHandle ctx, int fn, int nth)
+static NvDsUserMeta *expect_worker_failure(NvDsObjEncCtxHandle ctx, int fn, const char *site)
 {
     NvDsObjEncUsrArgs args = frame_args();
     clear_frame_meta();
-    arm(fn, nth);
+    arm(fn, site);
     CHECK(nvds_obj_enc_process(ctx, &args, surface, NULL, frame));
     nvds_obj_enc_finish(ctx);
-    arm(-1, 0);
+    disarm();
     CHECK(frame->frame_user_meta_list && !frame->frame_user_meta_list->next);
     NvDsUserMeta *m = frame->frame_user_meta_list->data;
     CHECK(m->base_meta.meta_type == NVDS_CROP_IMAGE_META);
@@ -247,9 +274,9 @@ int main(void)
     /* Context creation: any failed resource yields NULL and frees the rest. */
     int fns[] = {F_ALLOC, F_MUTEX, F_COND, F_THREAD};
     for (unsigned i = 0; i < sizeof(fns) / sizeof(fns[0]); i++) {
-        arm(fns[i], 1);
+        arm(fns[i], "nvds_obj_enc_create_context");
         CHECK(nvds_obj_enc_create_context(0) == NULL);
-        arm(-1, 0);
+        disarm();
         CHECK(live_block_count() == 0);
     }
     /* NULL handles are accepted by finish and destroy. */
@@ -263,15 +290,15 @@ int main(void)
      * This must be the process's first encode, before GStreamer is up. */
     CHECK(!gst_is_initialized());
     NvDsObjEncUsrArgs args = frame_args();
-    arm(F_GST_INIT, 1);
+    arm(F_GST_INIT, "encode_va_jpeg");
     CHECK(nvds_obj_enc_process(ctx, &args, surface, NULL, frame));
     nvds_obj_enc_finish(ctx);
     CHECK(atomic_load(&calls[F_GST_INIT]) == 1);
-    arm(-1, 0);
+    disarm();
     CHECK(has_jpeg(((NvDsUserMeta *)frame->frame_user_meta_list->data)->user_meta_data));
     clear_frame_meta();
 
-    /* Pin the CPU JPEG path so the worker's allocation order is fixed on hosts
+    /* Pin the CPU JPEG path so the worker reaches the CPU encoder on hosts
      * whose VA driver also exposes JPEG encode. */
     gst_init(NULL, NULL);
     GstPluginFeature *va = gst_registry_lookup_feature(gst_registry_get(), "vajpegenc");
@@ -280,24 +307,23 @@ int main(void)
         gst_object_unref(va);
     }
 
-    /* process: job, staging surfaces, source/staging maps, output state and
-     * its lock, and the metadata pool. Allocation order inside process is the
-     * job, then the output state. */
-    expect_process_failure(ctx, F_ALLOC, 1);
-    expect_process_failure(ctx, F_ALLOC, 2);
-    expect_process_failure(ctx, F_MUTEX, 1);
-    expect_process_failure(ctx, F_CREATE, 1);
-    expect_process_failure(ctx, F_CREATE, 2);
-    expect_process_failure(ctx, F_MAP, 1);
-    expect_process_failure(ctx, F_MAP, 2);
-    expect_process_failure(ctx, F_USER_META, 1);
+    /* process: the job, the output state and its lock, the metadata pool, and
+     * in stage_rgb both staging surfaces and both maps (the caller's frame and
+     * the staging copy; stage_rgb makes two calls of each kind). */
+    expect_process_failure(ctx, F_ALLOC, "nvds_obj_enc_process", 1);
+    expect_process_failure(ctx, F_ALLOC, "output_new", 1);
+    expect_process_failure(ctx, F_MUTEX, "output_new", 1);
+    expect_process_failure(ctx, F_USER_META, "nvds_obj_enc_process", 1);
+    for (int nth = 1; nth <= 2; nth++) {
+        expect_process_failure(ctx, F_CREATE, "stage_rgb", nth);
+        expect_process_failure(ctx, F_MAP, "stage_rgb", nth);
+    }
     expect_working(ctx);
 
-    /* Worker: mapping the staged RGB crop (third map) and the output record
-     * of the CPU encoder (third allocation, after job and output state). */
-    expect_worker_failure(ctx, F_MAP, 3);
+    /* Worker: mapping the staged RGB crop and the CPU encoder's output record. */
+    expect_worker_failure(ctx, F_MAP, "encode_one");
     expect_working(ctx);
-    expect_worker_failure(ctx, F_ALLOC, 3);
+    expect_worker_failure(ctx, F_ALLOC, "encode_rgb");
     expect_working(ctx);
 
     /* Deep copy of finished metadata: failing either the copy's state or its
@@ -308,11 +334,11 @@ int main(void)
     NvDsUserMeta *m = frame->frame_user_meta_list->data;
     CHECK(has_jpeg(m->user_meta_data));
     int blocks = live_block_count();
-    arm(F_ALLOC, 1);
+    arm(F_ALLOC, "output_new");
     CHECK(m->base_meta.copy_func(m, NULL) == NULL);
-    arm(F_ALLOC, 2);
+    arm(F_ALLOC, "copy_output");
     CHECK(m->base_meta.copy_func(m, NULL) == NULL);
-    arm(-1, 0);
+    disarm();
     CHECK(live_block_count() == blocks);
     /* copy and release tolerate absent metadata. */
     CHECK(m->base_meta.copy_func(NULL, NULL) == NULL);

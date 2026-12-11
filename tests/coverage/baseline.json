@@ -62,7 +62,7 @@
   "src/libs/nvmsgbroker": 100.0,
   "src/libs/nvmsgconv": 86.45,
   "src/libs/nvocdr": 97.7,
-  "src/libs/obj_encode": 82.5,
+  "src/libs/obj_encode": 82.7,
   "src/libs/roi_gather": 82.9,
   "src/libs/surface": 59.91,
   "src/libs/surftransform": 73.96,

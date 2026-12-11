@@ -275,8 +275,6 @@ done:
 
 static void free_output(NvDsObjEncOutParams *out)
 {
-    if (!out)
-        return;
     free(out->outBuffer);
     free(out);
 }

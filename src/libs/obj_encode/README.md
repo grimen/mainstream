@@ -21,7 +21,12 @@ public header's generated naming convention.
 `obj_encode_gpu` verifies a HIP write through a VA-backed DMABUF, its export
 and import, frame/object JPEG decode, and attached metadata on the RX 7900 XT.
 That GPU exposes VA JPEG decode but not encode, so JPEG compression there uses
-libjpeg-turbo. `obj_encode_sample` runs the unchanged sample source on a
+libjpeg-turbo. Without a visible HIP device the test skips (exit 77) unless
+`MAINSTREAM_REQUIRE_AMD` is set. `obj_encode_faults` fails one call at a time
+in a private build of the encoder, chosen by kind and by the encoder function
+that makes it, and checks the documented result and cleanup. The VA JPEG path
+runs only where GStreamer exposes `vajpegenc`, so CPU and coverage hosts
+without it leave `encode_va_jpeg` unmeasured. `obj_encode_sample` runs the unchanged sample source on a
 generated clip and checks the metadata JPEGs read by its OSD probe. Its test
 build adapter maps the portable mux's attached `NvBufSurface` metadata into
 the upstream probe's `gst_buffer_map` convention; the sample's source is not

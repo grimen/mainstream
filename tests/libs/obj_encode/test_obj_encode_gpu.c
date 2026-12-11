@@ -52,7 +52,15 @@ int main(void)
     const char *id_text = getenv("MAINSTREAM_GPU_ID");
     int gpu_id = id_text ? atoi(id_text) : 0;
     CHECK(gpu_id >= 0);
-    CHECK(hipSetDevice(gpu_id) == hipSuccess);
+    /* A host without a usable HIP device skips (77) unless AMD is required. */
+    int devices = 0;
+    if (hipGetDeviceCount(&devices) != hipSuccess || gpu_id >= devices ||
+        hipSetDevice(gpu_id) != hipSuccess) {
+        if (getenv("MAINSTREAM_REQUIRE_AMD"))
+            CHECK(false);
+        printf("SKIP object JPEG HIP device %d unavailable (%d visible)\n", gpu_id, devices);
+        return 77;
+    }
     NvBufSurfaceCreateParams cp = {0};
     cp.width = 32;
     cp.height = 24;
