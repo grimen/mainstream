@@ -24,8 +24,7 @@ set_target_properties(deepstream_server_host PROPERTIES CXX_STANDARD 17 CXX_STAN
 add_library(gstserverloggerstandin MODULE logger_standin.c)
 target_link_libraries(gstserverloggerstandin PRIVATE PkgConfig::SERVER_GST nvdsgst_meta)
 target_include_directories(gstserverloggerstandin PRIVATE ${SERVER_REPO_ROOT}/includes)
-set_target_properties(gstserverloggerstandin PROPERTIES PREFIX ""
-                      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins-server-standin)
+mainstream_gst_test_stub(gstserverloggerstandin server-logger)
 
 add_dependencies(deepstream_server_host gstnvmultiurisrcbin gstnvmultistream gstnvdspreprocess gstnvinfer
                  gstnvdsanalytics gstnvdsosd gstnvmultistreamtiler gstnvvideoconvert

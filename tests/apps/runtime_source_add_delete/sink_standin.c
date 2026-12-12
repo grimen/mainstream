@@ -3,6 +3,7 @@
 /* Test-only nvvideoencfilesinkbin surface. The app's filesink branch needs
  * this factory; GstBaseSink supplies real sync/qos and consumes buffers. */
 #include <gst/base/gstbasesink.h>
+#include "gst_test_stub.h"
 
 #ifndef PACKAGE
 #define PACKAGE "mainstream-rt-source-test"
@@ -110,6 +111,8 @@ static void rt_sink_init(RtSink *self)
 
 static gboolean plugin_init(GstPlugin *plugin)
 {
+    if (!mainstream_gst_test_stub_enabled())
+        return TRUE;
     return gst_element_register(plugin, "nvvideoencfilesinkbin", GST_RANK_NONE, rt_sink_get_type());
 }
 

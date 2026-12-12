@@ -18,6 +18,7 @@
 #include "gstnvdsmeta.h"
 #include "nvdsmeta.h"
 #include "nvdspreprocess_meta.h"
+#include "gst_test_stub.h"
 
 namespace {
 
@@ -146,6 +147,8 @@ static void sm_action_check_class_init(SmActionCheckClass *klass)
 
 static gboolean plugin_init(GstPlugin *plugin)
 {
+    if (!mainstream_gst_test_stub_enabled())
+        return TRUE;
     return gst_element_register(plugin, "smactionmeta", GST_RANK_NONE, sm_action_meta_get_type()) &&
            gst_element_register(plugin, "smactioncheck", GST_RANK_NONE, sm_action_check_get_type());
 }

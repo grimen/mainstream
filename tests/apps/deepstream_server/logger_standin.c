@@ -10,6 +10,7 @@
 #include <gst/gst.h>
 #include "gstnvdsmeta.h"
 #include "nvdsmeta.h"
+#include "gst_test_stub.h"
 
 #ifndef PACKAGE
 #define PACKAGE "mainstream-server-standin"
@@ -110,6 +111,8 @@ static void gst_nvdslogger_standin_init(GstNvDsLoggerStandin *self)
 
 static gboolean plugin_init(GstPlugin *plugin)
 {
+    if (!mainstream_gst_test_stub_enabled())
+        return TRUE;
     return gst_element_register(plugin, "nvdslogger", GST_RANK_NONE,
                                 gst_nvdslogger_standin_get_type());
 }

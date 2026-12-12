@@ -55,6 +55,11 @@ def main() -> int:
 
     env = dict(os.environ)
     env["GST_PLUGIN_PATH"] = options.plugin_dir
+    # The stand-ins register only on request and into a private registry,
+    # never into the user's default one.
+    registry_dir = tempfile.TemporaryDirectory()
+    env["GST_REGISTRY"] = str(Path(registry_dir.name) / "registry.bin")
+    env["MAINSTREAM_GST_TEST_STUBS"] = "1"
     failures: list[str] = []
 
     def expect(condition: bool, message: str, result: subprocess.CompletedProcess[str]) -> None:

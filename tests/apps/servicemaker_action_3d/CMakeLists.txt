@@ -139,8 +139,8 @@ if(TARGET nvds_service_maker AND TARGET nvds_meta AND TARGET nvdsgst_meta)
     target_include_directories(servicemaker_action_3d_standin PRIVATE "${SERVICEMAKER_ACTION_3D_REPO}/includes")
     target_link_libraries(servicemaker_action_3d_standin PRIVATE PkgConfig::SERVICEMAKER_ACTION_3D_GST_BASE
                                                                  nvdsgst_meta nvds_meta)
-    set_target_properties(servicemaker_action_3d_standin PROPERTIES OUTPUT_NAME smactionstandin LIBRARY_OUTPUT_DIRECTORY
-                                                                    "${CMAKE_CURRENT_BINARY_DIR}/standin-plugins")
+    set_target_properties(servicemaker_action_3d_standin PROPERTIES OUTPUT_NAME smactionstandin)
+    mainstream_gst_test_stub(servicemaker_action_3d_standin servicemaker-action-3d)
 
     add_library(servicemaker_action_3d_display_fail SHARED action_display_fail_shim.cpp)
     target_include_directories(servicemaker_action_3d_display_fail PRIVATE "${SERVICEMAKER_ACTION_3D_REPO}/includes")
@@ -150,7 +150,7 @@ if(TARGET nvds_service_maker AND TARGET nvds_meta AND TARGET nvdsgst_meta)
     add_test(NAME servicemaker_action_3d_cpu_app
              COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/run_cpu_app.py" --app
                      "$<TARGET_FILE:servicemaker_action_3d_cpu_app>" --plugin-dir
-                     "${CMAKE_CURRENT_BINARY_DIR}/standin-plugins" --shim
+                     "$<TARGET_FILE_DIR:servicemaker_action_3d_standin>" --shim
                      "$<TARGET_FILE:servicemaker_action_3d_display_fail>")
     set_tests_properties(servicemaker_action_3d_cpu_app PROPERTIES TIMEOUT 300)
 endif()

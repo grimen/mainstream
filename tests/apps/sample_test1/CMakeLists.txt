@@ -17,8 +17,7 @@ get_filename_component(TEST1_RUN_REPO_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
 add_library(gsth264parse_stub MODULE gsth264parse_stub.c)
 target_link_libraries(gsth264parse_stub PRIVATE PkgConfig::GSTAPP)
 target_compile_options(gsth264parse_stub PRIVATE -Wall -Wextra -Werror)
-set_target_properties(gsth264parse_stub PROPERTIES PREFIX ""
-                      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins-stub)
+mainstream_gst_test_stub(gsth264parse_stub h264parse)
 
 set(_test1_host_wrapper ${CMAKE_CURRENT_SOURCE_DIR}/run_deepstream_test1_host.sh)
 set(_test1_host_args

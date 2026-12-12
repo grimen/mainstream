@@ -71,6 +71,8 @@ gpu-id=0
 enable-batch-process=1
 EOF
 export GST_PLUGIN_PATH=$plugin_dir:$standin_dir
+# The stand-in registers only on request, with the private GST_REGISTRY above.
+export MAINSTREAM_GST_TEST_STUBS=1
 export GST_DEBUG_NO_COLOR=1
 # No AMD device: nvvideoconvert's device output needs the opt-in host-backed
 # NVMM alias, as the other CPU sample runs set it.

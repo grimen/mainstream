@@ -13,6 +13,7 @@
 
 #include <gst/base/gstbasetransform.h>
 #include <gst/gst.h>
+#include "gst_test_stub.h"
 
 #define H264_CAPS                                                                                  \
     "video/x-h264, stream-format=(string){ byte-stream, avc, avc3 }, "                             \
@@ -82,6 +83,8 @@ static void gst_h264parse_stub_init(GstH264ParseStub *self)
 
 static gboolean plugin_init(GstPlugin *plugin)
 {
+    if (!mainstream_gst_test_stub_enabled())
+        return TRUE;
     GstElementFactory *f = gst_element_factory_find("h264parse");
     if (f) {
         gst_object_unref(f);

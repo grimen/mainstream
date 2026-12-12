@@ -105,6 +105,8 @@ def main():
         env = os.environ.copy()
         env["GST_PLUGIN_PATH"] = os.pathsep.join((plugins, logger))
         env["GST_REGISTRY"] = str(work / "registry.bin")
+        # The logger stand-in registers only on request, with this private registry.
+        env["MAINSTREAM_GST_TEST_STUBS"] = "1"
         env["NVDS_SERVER_APP_PERF_MODE"] = "0"
         env.pop("DISPLAY", None)
         env.pop("WAYLAND_DISPLAY", None)

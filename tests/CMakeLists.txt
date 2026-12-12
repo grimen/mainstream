@@ -11,6 +11,22 @@ function(mainstream_archive_link_env)
                                                 "MAINSTREAM_ARCHIVE_LDFLAGS=${MAINSTREAM_ARCHIVE_LDFLAGS}")
     endforeach()
 endfunction()
+# Test-only GStreamer stub plugins register real element names. Each lands in
+# its own directory under test-stub-plugins/, never in gst-plugins/, and its
+# plugin_init (tests/lib/gst_test_stub.h) registers nothing unless the test
+# sets MAINSTREAM_GST_TEST_STUBS=1 and a private GST_REGISTRY.
+# tests/tools/gst_test_stubs checks every stub registered here.
+function(mainstream_gst_test_stub target directory)
+    set_target_properties(${target} PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY
+                                                      "${CMAKE_BINARY_DIR}/test-stub-plugins/${directory}")
+    target_include_directories(${target} PRIVATE "${CMAKE_SOURCE_DIR}/../tests/lib")
+    set_property(GLOBAL APPEND PROPERTY MAINSTREAM_GST_TEST_STUBS ${target})
+endfunction()
+# Stub directories of older trees held ungated stubs inside the build tree.
+foreach(_old_stub_dir gst-plugins-stub gst-plugins-server-standin gst-plugins-rt-source-standin
+                      tests/apps/servicemaker_action_3d/standin-plugins)
+    file(REMOVE_RECURSE "${CMAKE_BINARY_DIR}/${_old_stub_dir}")
+endforeach()
 add_subdirectory(${CMAKE_SOURCE_DIR}/service-maker/native
                  ${CMAKE_BINARY_DIR}/service-maker-native)
 add_test(NAME scaffold_smoke COMMAND ${CMAKE_COMMAND} -E echo "scaffold ok")
@@ -218,6 +234,8 @@ add_subdirectory(apps/savant_compat)
 add_subdirectory(apps/sdk_apps)
 add_subdirectory(tools/mainstream_cli)
 add_subdirectory(tools/boundary)
+# After every suite that registers a test-only GStreamer stub plugin.
+add_subdirectory(tools/gst_test_stubs)
 # tools/lint.sh: file scope, and that clang-format really runs (Nix wrapper and host).
 foreach(_lint IN ITEMS lint_scope lint_clang_format)
     add_test(NAME tools_${_lint} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_${_lint}.sh)

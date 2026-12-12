@@ -16,9 +16,7 @@ target_link_libraries(deepstream_rt_source_host PRIVATE ms_cudart nvdsgst_meta n
 add_library(gstrtsourcesinkstandin MODULE sink_standin.c)
 target_link_libraries(gstrtsourcesinkstandin PRIVATE PkgConfig::RT_SOURCE_GST)
 target_compile_options(gstrtsourcesinkstandin PRIVATE -Wall -Wextra -Werror)
-set_target_properties(
-    gstrtsourcesinkstandin PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY
-                                                ${CMAKE_BINARY_DIR}/gst-plugins-rt-source-standin)
+mainstream_gst_test_stub(gstrtsourcesinkstandin rt-source-sink)
 add_dependencies(
     deepstream_rt_source_host
     gstrtsourcesinkstandin
