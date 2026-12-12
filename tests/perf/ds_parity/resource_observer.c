@@ -14,6 +14,10 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+#include <execinfo.h>
+#define ALLOCATION_STACK_DEPTH 12
+#endif
 #if defined(MAINSTREAM_PERF_GST_POOL) || defined(MAINSTREAM_PERF_SURFACE_CREATE)
 enum CallerKind { CALLER_MUX, CALLER_OTHER, CALLER_UNKNOWN, CALLER_COUNT };
 static enum CallerKind caller_kind(void *caller)
@@ -67,11 +71,19 @@ struct Slot {
     uint64_t units;
     unsigned kind, next;
     void *origin;
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+    uint64_t allocation_id;
+    unsigned stack_depth;
+    void *stack[ALLOCATION_STACK_DEPTH];
+#endif
 };
 struct Count {
     uint64_t created, released, live, units;
 };
 static struct Slot slots[SLOT_COUNT];
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+static uint64_t allocation_sequence;
+#endif
 static struct Count counts[KIND_COUNT];
 static unsigned buckets[BUCKET_COUNT], free_head;
 static uint64_t overflows, untracked_releases;
@@ -122,6 +134,12 @@ static void created_owner(unsigned kind, uintptr_t owner, void *pointer, uint64_
 {
     if (!pointer)
         return;
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+    /* Unwind outside the registry lock. This is diagnostic work only; keep it
+     * out of the default observer and all throughput observations. */
+    void *stack[ALLOCATION_STACK_DEPTH];
+    unsigned stack_depth = kind == DEVICE ? backtrace(stack, ALLOCATION_STACK_DEPTH) : 0;
+#endif
     uintptr_t key = (uintptr_t)pointer;
     unsigned bucket = hash_key(group_of(kind), owner, key);
     pthread_mutex_lock(&registry_lock);
@@ -139,7 +157,18 @@ static void created_owner(unsigned kind, uintptr_t owner, void *pointer, uint64_
     unsigned index = free_head;
     struct Slot *slot = &slots[index - 1];
     free_head = slot->next;
-    *slot = (struct Slot){key, owner, units, kind, buckets[bucket], call_origin[group_of(kind)]};
+    *slot = (struct Slot){.key = key,
+                          .owner = owner,
+                          .units = units,
+                          .kind = kind,
+                          .next = buckets[bucket],
+                          .origin = call_origin[group_of(kind)]};
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+    if (kind == DEVICE)
+        slot->allocation_id = ++allocation_sequence;
+    slot->stack_depth = stack_depth;
+    memcpy(slot->stack, stack, stack_depth * sizeof(stack[0]));
+#endif
     buckets[bucket] = index;
     counts[kind].created++;
     counts[kind].live++;
@@ -180,7 +209,15 @@ struct ReleaseToken {
     struct Slot slot;
     unsigned group;
     int found;
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+    struct ReleaseToken *pending_next;
+#endif
 };
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+/* Detached generations remain live until the real release returns. Keep them
+ * visible to the sampler without changing the existing counter semantics. */
+static struct ReleaseToken *pending_device_releases;
+#endif
 struct PendingRelease {
     struct ReleaseToken single, *tokens;
     unsigned count;
@@ -198,6 +235,12 @@ static void detach_owner(unsigned group, uintptr_t owner, uintptr_t key, struct 
         if (slot->key == key && slot->owner == owner && group_of(slot->kind) == group) {
             token->slot = *slot;
             token->found = 1;
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+            if (slot->kind == DEVICE) {
+                token->pending_next = pending_device_releases;
+                pending_device_releases = token;
+            }
+#endif
             *link = slot->next;
             slot->next = free_head;
             free_head = index;
@@ -213,7 +256,7 @@ static void finish_release(struct PendingRelease *pending, int success)
     if (pending->failed && success)
         overflows++;
     for (unsigned i = 0; i < pending->count; ++i) {
-        const struct ReleaseToken *token = &pending->tokens[i];
+        struct ReleaseToken *token = &pending->tokens[i];
         if (!token->found) {
             if (success) {
                 untracked_releases++;
@@ -222,6 +265,17 @@ static void finish_release(struct PendingRelease *pending, int success)
             continue;
         }
         const struct Slot *saved = &token->slot;
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+        if (saved->kind == DEVICE) {
+            struct ReleaseToken **link = &pending_device_releases;
+            while (*link && *link != token)
+                link = &(*link)->pending_next;
+            if (*link)
+                *link = token->pending_next;
+            else
+                overflows++;
+        }
+#endif
         if (success) {
             counts[saved->kind].released++;
             counts[saved->kind].live--;
@@ -755,17 +809,61 @@ static void emit_pool(const char *name, const struct PoolCount *count)
             (unsigned long long)count->elapsed_ns, (unsigned long long)count->max_elapsed_ns);
 }
 #endif
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+static void emit_process_maps(FILE *stream)
+{
+    /* Resolve only mappings here, never inspect mapped library contents. Do
+     * this outside registry_lock to avoid lock inversion with the loader. */
+    FILE *maps = fopen("/proc/self/maps", "re");
+    fputs("\"process_maps\":[", stream);
+    char line[8192];
+    unsigned emitted = 0;
+    while (maps && fgets(line, sizeof(line), maps)) {
+        fprintf(stream, "%s\"", emitted++ ? "," : "");
+        for (const unsigned char *p = (const unsigned char *)line; *p; p++) {
+            if (*p == '"' || *p == '\\')
+                fprintf(stream, "\\%c", *p);
+            else if (*p < 32)
+                fprintf(stream, "\\u%04x", *p);
+            else
+                fputc(*p, stream);
+        }
+        fputc('"', stream);
+    }
+    int complete = maps && !ferror(maps);
+    if (maps)
+        fclose(maps);
+    fprintf(stream, "],\"process_maps_complete\":%s,", complete ? "true" : "false");
+}
+
+static void emit_device_allocation(const struct Slot *slot, const char *state, unsigned *emitted)
+{
+    fprintf(output,
+            "%s{\"address\":\"0x%llx\",\"allocation_id\":%llu,\"state\":\"%s\","
+            "\"bytes\":%llu,\"stack\":[",
+            (*emitted)++ ? "," : "", (unsigned long long)slot->key,
+            (unsigned long long)slot->allocation_id, state, (unsigned long long)slot->units);
+    for (unsigned frame = 0; frame < slot->stack_depth; frame++)
+        fprintf(output, "%s\"0x%llx\"", frame ? "," : "",
+                (unsigned long long)(uintptr_t)slot->stack[frame]);
+    fputs("]}", output);
+}
+#endif
 static void emit(int final)
 {
     struct mallinfo2 heap = mallinfo2();
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
+    fprintf(output, "{\"pid\":%ld,\"monotonic_us\":%llu,", (long)getpid(),
+            (unsigned long long)now.tv_sec * 1000000 + now.tv_nsec / 1000);
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+    emit_process_maps(output);
+#endif
     pthread_mutex_lock(&registry_lock);
     fprintf(output,
-            "{\"pid\":%ld,\"monotonic_us\":%llu,\"final\":%s,\"overflows\":%llu,\"untracked_"
+            "\"final\":%s,\"overflows\":%llu,\"untracked_"
             "releases\":%llu,"
             "\"surface_observation\":%s,\"counts\":{",
-            (long)getpid(), (unsigned long long)now.tv_sec * 1000000 + now.tv_nsec / 1000,
             final ? "true" : "false", (unsigned long long)overflows,
             (unsigned long long)untracked_releases, SURFACE_OBSERVATION);
     for (unsigned i = 0; i < KIND_COUNT; i++) {
@@ -787,6 +885,25 @@ static void emit(int final)
             (unsigned long long)copy_bytes[0], (unsigned long long)copy_bytes[1],
             (unsigned long long)copy_bytes[2], (unsigned long long)copy_bytes[3],
             (unsigned long long)copy_bytes[4], (unsigned long long)copy_bytes[5]);
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+    fputs(",\"device_allocations\":[", output);
+    unsigned emitted = 0;
+    /* Walk active and pending-release generations, never the free list. A
+     * backend can reuse an address before a release wrapper returns; IDs keep
+     * those generations distinct until the original counters retire them. */
+    for (unsigned bucket = 0; bucket < BUCKET_COUNT; bucket++) {
+        for (unsigned index = buckets[bucket]; index; index = slots[index - 1].next) {
+            const struct Slot *slot = &slots[index - 1];
+            if (slot->kind != DEVICE)
+                continue;
+            emit_device_allocation(slot, "active", &emitted);
+        }
+    }
+    for (const struct ReleaseToken *token = pending_device_releases; token;
+         token = token->pending_next)
+        emit_device_allocation(&token->slot, "releasing", &emitted);
+    fputs("]", output);
+#endif
 #ifdef MAINSTREAM_PERF_SURFACE_CREATE
     uint64_t successes = 0, batches = 0;
     for (unsigned i = 0; i < CALLER_COUNT; i++) {
@@ -834,16 +951,36 @@ static void emit(int final)
 static void *sample(void *unused)
 {
     (void)unused;
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+    struct timespec next;
+    clock_gettime(CLOCK_MONOTONIC, &next);
+#endif
     pthread_mutex_lock(&wake_lock);
     while (!stopped) {
         pthread_mutex_unlock(&wake_lock);
         emit(0);
         pthread_mutex_lock(&wake_lock);
+#ifndef MAINSTREAM_PERF_ALLOCATION_STACKS
         struct timespec next;
         clock_gettime(CLOCK_MONOTONIC, &next);
+#endif
         next.tv_sec++;
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+        /* Large snapshots must not add their write cost to every period.
+         * Keep absolute deadlines; skip missed ticks rather than inventing
+         * catch-up samples when an emission itself takes over a second. */
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        while (next.tv_sec < now.tv_sec ||
+               (next.tv_sec == now.tv_sec && next.tv_nsec <= now.tv_nsec))
+            next.tv_sec++;
+        int status = 0;
+        while (!stopped && status == 0)
+            status = pthread_cond_timedwait(&wake, &wake_lock, &next);
+#else
         if (!stopped)
             pthread_cond_timedwait(&wake, &wake_lock, &next);
+#endif
     }
     pthread_mutex_unlock(&wake_lock);
     return NULL;
@@ -853,6 +990,11 @@ __attribute__((constructor)) static void start(void)
     const char *path = getenv("MAINSTREAM_PERF_RESOURCES");
     if (!path || !*path)
         return;
+#ifdef MAINSTREAM_PERF_ALLOCATION_STACKS
+    /* Force libgcc's lazy unwinder initialization before measurement begins. */
+    void *warm_stack[ALLOCATION_STACK_DEPTH];
+    (void)backtrace(warm_stack, ALLOCATION_STACK_DEPTH);
+#endif
     char *expanded = NULL;
     const char *marker = strstr(path, "%p");
     if (marker) {

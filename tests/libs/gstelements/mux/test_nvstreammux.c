@@ -537,9 +537,19 @@ static void test_mux_output_maps_as_video(void)
         }
         CHECK(gst_buffer_get_video_meta(out) != NULL, "GstVideoMeta on mux output");
         CHECK(s != NULL, "mux output carries NvBufSurface (qdata/meta)");
-        if (s && access("/dev/dri/renderD128", F_OK) == 0) {
-            CHECK(s->memType == NVBUF_MEM_CUDA_DEVICE,
-                  "mux allocates CUDA_DEVICE/VA when DRM is present");
+        /* A render node can belong to another GPU vendor, and a CPU build
+         * has no device allocator. Require device output only when the
+         * public allocator can actually create a device surface here. */
+        NvBufSurfaceCreateParams probe_params = {0};
+        probe_params.width = probe_params.height = 16;
+        probe_params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+        probe_params.layout = NVBUF_LAYOUT_PITCH;
+        probe_params.memType = NVBUF_MEM_CUDA_DEVICE;
+        NvBufSurface *probe = NULL;
+        if (NvBufSurfaceCreate(&probe, 1, &probe_params) == 0) {
+            CHECK(s && s->memType == NVBUF_MEM_CUDA_DEVICE,
+                  "mux uses device memory when the device allocator is available");
+            NvBufSurfaceDestroy(probe);
         }
         gst_buffer_unref(out);
     }

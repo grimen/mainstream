@@ -555,6 +555,15 @@ GstBuffer *gst_nv_buffer_surface_view(GstBuffer *buf)
         gst_buffer_add_video_meta_full(view, video->flags, video->format, video->width,
                                        video->height, video->n_planes, video->offset,
                                        video->stride);
+    /* A surface reference alone lets the pool hand this parent out again while
+     * the view still uses its storage; the next batch then finds the surface
+     * shared and allocates another. GstParentBufferMeta keeps the parent leased
+     * until the view (or a shallow copy of it) is released. Added last, so the
+     * lease ends after the copied surface metadata has dropped its references. */
+    if (!gst_buffer_add_parent_buffer_meta(view, buf)) {
+        gst_buffer_unref(view);
+        return NULL;
+    }
     return view;
 }
 

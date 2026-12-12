@@ -175,6 +175,12 @@ def direct_series_errors(manifest, series):
         errors.append("direct_graph_control_mismatch")
     if any(pipeline_controls.get(name) != direct_controls.get(name) for name in COPY_CONTROLS):
         errors.append("direct_copy_control_mismatch")
+    # A recorded unset limit differs from evidence that never recorded it.
+    queue_control = "GPU_MAX_HW_QUEUES"
+    if (queue_control in pipeline_controls) != (queue_control in direct_controls) or (
+        pipeline_controls.get(queue_control) != direct_controls.get(queue_control)
+    ):
+        errors.append("direct_queue_control_mismatch")
     return errors
 
 

@@ -15,7 +15,10 @@ from environment import collect_environment, compiled_cache
 CELLS = ("n1_b1_tracker0", "n4_b4_tracker0", "n8_b8_tracker0", "n4_b4_tracker1", "n16_b16_tracker0")
 HARNESS = Path(__file__).resolve().parent
 COPY_CONTROLS = ("HSA_ENABLE_SDMA", "HSA_ENABLE_PEER_SDMA", "HIP_HOST_COHERENT")
+# GPU_MAX_HW_QUEUES is recorded, never set: with HIP's default of four
+# hardware queues per process, extra streams share queues and lose overlap.
 PERFORMANCE_CONTROLS = (
+    "GPU_MAX_HW_QUEUES",
     "MAINSTREAM_MIGRAPHX_GRAPH",
     "MAINSTREAM_NVINFER_OVERLAP",
     "MAINSTREAM_NVINFER_TIMING",

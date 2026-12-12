@@ -6,6 +6,15 @@ target_compile_definitions(test_nvstreammux PRIVATE
 set_target_properties(test_nvstreammux PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME nvstreammux COMMAND test_nvstreammux)
 
+# A surface view handed downstream keeps its parent's pool lease until the view
+# retires, so the pool cannot hand the parent out while its surface is in use.
+add_executable(test_mux_surface_pool test_mux_surface_pool.c)
+target_link_libraries(test_mux_surface_pool PRIVATE gstelements_mux nvbufsurface)
+target_compile_options(test_mux_surface_pool PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+set_target_properties(test_mux_surface_pool PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME mux_surface_pool COMMAND test_mux_surface_pool)
+set_tests_properties(mux_surface_pool PROPERTIES TIMEOUT 20)
+
 add_executable(test_nvstreammux_audio test_nvstreammux_audio.c)
 target_link_libraries(test_nvstreammux_audio PRIVATE gstelements_mux)
 target_compile_options(test_nvstreammux_audio PRIVATE -Wall -Wextra -Werror)
@@ -88,6 +97,15 @@ if(TARGET gstelements_mux_hip)
 endif()
 add_test(NAME nvstreammux_multisource COMMAND test_nvstreammux_multisource)
 set_tests_properties(nvstreammux_multisource PROPERTIES TIMEOUT 120)
+
+# Sixteen producers against a blocked consumer: the mux may apply backpressure,
+# but every input buffer retires, in order, before teardown.
+add_executable(test_nvstreammux_retention test_nvstreammux_retention.c)
+target_link_libraries(test_nvstreammux_retention PRIVATE gstelements_mux)
+target_compile_options(test_nvstreammux_retention PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+set_target_properties(test_nvstreammux_retention PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME nvstreammux_retention COMMAND test_nvstreammux_retention)
+set_tests_properties(nvstreammux_retention PROPERTIES TIMEOUT 30)
 
 # Adaptive-batching + sync-inputs pacing (early/late, upstream latency, batch PTS)
 # + NTP stamped on arrival.

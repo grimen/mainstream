@@ -68,6 +68,8 @@
   "src/libs/surftransform": 76.4,
   "src/libs/tracker": 89.92,
   "src/libs/yml_parser": 100.0,
-  "src/service-maker": 98.9
+  "src/service-maker": 98.9,
+  "mux": 88.8,
+  "videoconvert": 77.1
  }
 }

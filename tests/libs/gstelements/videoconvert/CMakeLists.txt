@@ -3,6 +3,43 @@ target_link_libraries(test_nvvideoconvert PRIVATE gstelements_videoconvert)
 target_compile_options(test_nvvideoconvert PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvvideoconvert COMMAND test_nvvideoconvert)
 
+# A shallow copy of a pooled output buffer still resolves its device surface.
+add_executable(test_converter_parent_surface test_converter_parent_surface.c)
+target_link_libraries(test_converter_parent_surface PRIVATE gstelements_videoconvert nvbufsurface)
+target_include_directories(test_converter_parent_surface PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/libs/surface")
+target_compile_options(test_converter_parent_surface PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+add_test(NAME converter_parent_surface COMMAND test_converter_parent_surface)
+set_tests_properties(converter_parent_surface PROPERTIES TIMEOUT 30)
+
+# Converter instances own their VA cache and HIP scratch: independent progress,
+# serialized use of one instance, scratch retry, concurrent downstream release,
+# and output recycling. Only the hardware stages are wrapped.
+add_executable(test_converter_isolation test_converter_isolation.c)
+target_link_libraries(test_converter_isolation PRIVATE gstelements_videoconvert nvbufsurface)
+target_compile_options(test_converter_isolation PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+target_link_options(test_converter_isolation PRIVATE
+    -Wl,--wrap=NvBufSurfaceCreate
+    -Wl,--wrap=gst_nv_hip_scratch_new
+    -Wl,--wrap=gst_nv_hip_scratch_free
+    -Wl,--wrap=gst_nv_convert_va_cache_new
+    -Wl,--wrap=gst_nv_convert_va_cache_free
+    -Wl,--wrap=gst_nv_convert_import_va_buffer_ready
+    -Wl,--wrap=gst_nv_convert_va_ready_hip_scratch
+    -Wl,--wrap=gst_nv_convert_frame_hip
+    -Wl,--wrap=gst_nv_convert_frame_hip_scratch
+    -Wl,--wrap=gst_nv_convert_frame_vpp
+    -Wl,--wrap=gst_buffer_pool_set_config)
+if(TARGET gstelements_videoconvert_hip)
+    set_target_properties(test_converter_isolation PROPERTIES LINKER_LANGUAGE CXX)
+endif()
+add_test(NAME converter_isolation COMMAND test_converter_isolation)
+add_test(NAME converter_scratch_retry COMMAND test_converter_isolation --scratch)
+add_test(NAME converter_concurrent_release COMMAND test_converter_isolation --concurrent-release)
+add_test(NAME converter_output_pool COMMAND test_converter_isolation --output-pool)
+set_tests_properties(converter_isolation converter_scratch_retry converter_concurrent_release converter_output_pool
+                     PROPERTIES TIMEOUT 30)
+
 if(TARGET gstelements_videoconvert_hip)
     add_executable(test_converter_stream test_converter_stream.c)
     target_link_libraries(test_converter_stream PRIVATE gstelements_videoconvert nvbufsurface)

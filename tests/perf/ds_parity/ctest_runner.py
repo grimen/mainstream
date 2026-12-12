@@ -5,6 +5,7 @@
 `--list` prints every test id; with an id it runs that test and exits 0 on
 success, 1 on failure and 77 when the test was skipped, so a missing compiler
 or development header shows up in CTest as skipped instead of passed.
+A leading `--dir PATH` runs another harness directory's suite the same way.
 """
 
 import sys
@@ -24,6 +25,10 @@ def test_ids(suite):
 
 
 def main():
+    global HARNESS
+    if len(sys.argv) > 2 and sys.argv[1] == "--dir":
+        HARNESS = Path(sys.argv[2]).resolve()
+        del sys.argv[1:3]
     sys.path.insert(0, str(HARNESS))
     if len(sys.argv) != 2:
         raise SystemExit(f"usage: {sys.argv[0]} --list | TEST_ID")

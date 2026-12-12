@@ -186,6 +186,7 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_performance_controls_bind_experimental_configuration(self):
         controls = {
+            "GPU_MAX_HW_QUEUES": "8",
             "MAINSTREAM_MIGRAPHX_GRAPH": "1",
             "MAINSTREAM_NVINFER_OVERLAP": "0",
             "MAINSTREAM_NVINFER_TIMING": "1",

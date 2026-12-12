@@ -50,6 +50,12 @@ struct _GstNvVideoConvert {
     gboolean in_dmabuf_linear;
     GstNvHipScratch *hip_scratch;
     GstNvConvertVaCache *va_cache;
+    /* Serializes this instance's VA import, HIP conversion and import release.
+     * Everything it guards (va_cache, hip_scratch) belongs to this instance.
+     * The decoder already issues VA calls on the same display from its own
+     * thread outside any lock of ours, so a process-wide lock never serialized
+     * the display; it only made independent converters wait on each other. */
+    GMutex va_hip_lock;
     /* Diagnostic: MAINSTREAM_CONVERT_VA_READY=0, read once when the element is
      * created, keeps generic input synchronization for private VA imports. */
     gboolean va_ready_enabled;
@@ -62,7 +68,6 @@ struct _GstNvVideoConvert {
 
 static guint64 g_va_direct_imports;
 static guint64 g_va_host_bridges;
-static GMutex g_va_hip_lock;
 
 guint64 gst_nv_convert_va_direct_import_count(void)
 {
@@ -274,15 +279,14 @@ static void gst_nvvideoconvert_finalize(GObject *obj)
     g_free(self->dest_crop);
     gst_nv_hip_scratch_free(self->hip_scratch);
     self->hip_scratch = NULL;
-    /* Releasing the cache destroys VA processing state and surfaces on a
-     * display another converter may be using inside its locked transform. */
-    g_mutex_lock(&g_va_hip_lock);
+    /* The cache holds only this instance's VA objects; no transform of this
+     * instance can run during finalize. */
     gst_nv_convert_va_cache_free(self->va_cache);
-    g_mutex_unlock(&g_va_hip_lock);
     self->va_cache = NULL;
     for (guint i = 0; i < self->output_surface_count; i++)
         NvBufSurfaceDestroy(self->output_surfaces[i]);
     self->output_surface_count = 0;
+    g_mutex_clear(&self->va_hip_lock);
     G_OBJECT_CLASS(gst_nvvideoconvert_parent_class)->finalize(obj);
 }
 
@@ -447,6 +451,45 @@ static GstCaps *gst_nvvideoconvert_transform_caps(GstBaseTransform *base, GstPad
         ret = f;
     }
     return ret;
+}
+
+/* Device outputs carry their NvBufSurface as buffer qdata, so a recycled output
+ * buffer brings its surface back and the transform reuses it instead of
+ * allocating a new one per frame. When downstream offers no pool, offer ours.
+ * DeepStream's nvvideoconvert allocates a fixed pool of output-buffers
+ * (default 4). This pool grows with demand instead: a mux holds up to
+ * batch-size + 1 frames per source, and a fixed four-buffer pool would block a
+ * same-source batch until the push timeout. A downstream pool is kept. */
+static gboolean gst_nvvideoconvert_decide_allocation(GstBaseTransform *base, GstQuery *query)
+{
+    GstNvVideoConvert *self = GST_NVVIDEOCONVERT(base);
+    GstBaseTransformClass *parent = GST_BASE_TRANSFORM_CLASS(gst_nvvideoconvert_parent_class);
+    if (self->out_device_caps && !self->out_dmabuf_caps) {
+        guint count = gst_query_get_n_allocation_pools(query);
+        GstBufferPool *pool = NULL;
+        if (count)
+            gst_query_parse_nth_allocation_pool(query, 0, &pool, NULL, NULL, NULL);
+        if (!pool) {
+            GstCaps *caps = NULL;
+            gst_query_parse_allocation(query, &caps, NULL);
+            if (!caps)
+                return FALSE;
+            guint size = (guint)self->out_info.size;
+            pool = gst_buffer_pool_new();
+            GstStructure *config = gst_buffer_pool_get_config(pool);
+            gst_buffer_pool_config_set_params(config, caps, size, 0, 0);
+            if (!gst_buffer_pool_set_config(pool, config)) {
+                gst_object_unref(pool);
+                return FALSE;
+            }
+            if (count)
+                gst_query_set_nth_allocation_pool(query, 0, pool, size, 0, 0);
+            else
+                gst_query_add_allocation_pool(query, pool, size, 0, 0);
+        }
+        gst_object_unref(pool);
+    }
+    return parent->decide_allocation(base, query);
 }
 
 static NvBufSurfaceColorFormat nv_fmt_from_gst(GstVideoFormat f)
@@ -645,9 +688,11 @@ static NvBufSurface *gst_nvvideoconvert_reuse_device_output(GstNvVideoConvert *s
 {
     NvBufSurface *surface = gst_nvvideoconvert_output_surface(self, outbuf);
     if (gst_nvvideoconvert_output_matches(self, surface, batch, input)) {
+        /* Downstream threads release their references concurrently; the count
+         * is only ever accessed atomically (nvbufsurface_priv.h). */
         NvBufBatch *b = nvbuf_batch_from_pub(surface);
-        if (b && (b->refs == 1 ||
-                  (b->refs == 2 && gst_nvvideoconvert_output_is_pooled(self, surface)))) {
+        unsigned int refs = b ? __atomic_load_n(&b->refs, __ATOMIC_ACQUIRE) : 0;
+        if (refs == 1 || (refs == 2 && gst_nvvideoconvert_output_is_pooled(self, surface))) {
             if (nvbuf_surface_ref_internal(surface) != 0)
                 return NULL;
             surface->numFilled = batch;
@@ -656,8 +701,8 @@ static NvBufSurface *gst_nvvideoconvert_reuse_device_output(GstNvVideoConvert *s
     }
     for (guint i = 0; i < self->output_surface_count; i++) {
         surface = self->output_surfaces[i];
-        NvBufBatch *b = nvbuf_batch_from_pub(surface);
-        if (b && b->refs == 1 && gst_nvvideoconvert_output_matches(self, surface, batch, input)) {
+        if (nvbuf_surface_unique_internal(surface) &&
+            gst_nvvideoconvert_output_matches(self, surface, batch, input)) {
             if (nvbuf_surface_ref_internal(surface) != 0)
                 return NULL;
             surface->numFilled = batch;
@@ -721,10 +766,21 @@ static GstFlowReturn gst_nvvideoconvert_upload_device_output(GstNvVideoConvert *
     return flow;
 }
 
+/* This instance's HIP scratch, allocating it again if creation failed. NULL
+ * means none is available yet: the surface helpers then use their shared
+ * scratch under its own lock, which is safe but serializes with other users. */
+static GstNvHipScratch *gst_nvvideoconvert_private_scratch(GstNvVideoConvert *self)
+{
+    if (!self->hip_scratch)
+        self->hip_scratch = gst_nv_hip_scratch_new();
+    return self->hip_scratch;
+}
+
 static GstFlowReturn gst_nvvideoconvert_transform_device(GstNvVideoConvert *self,
                                                          NvBufSurface *in_s, GstBuffer *outbuf,
                                                          gboolean va_ready)
 {
+    GstNvHipScratch *scratch = gst_nvvideoconvert_private_scratch(self);
     NvBufSurface *out_s = NULL;
     NvBufSurfaceCreateParams p = {0};
     if (!in_s->surfaceList || !in_s->numFilled || in_s->numFilled > in_s->batchSize)
@@ -756,14 +812,14 @@ static GstFlowReturn gst_nvvideoconvert_transform_device(GstNvVideoConvert *self
          * VA copy. The input buffer, import borrow and cache lock remain held
          * until the HIP reader has completed. Generic inputs keep input sync. */
         gboolean use_ready = va_ready && self->va_ready_enabled;
-        gboolean ok = use_ready ? gst_nv_convert_va_ready_hip_scratch(
-                                      self->hip_scratch, in_s, i, out_s, i, &self->src_crop_parsed,
-                                      &self->dest_crop_parsed, self->interpolation_method,
-                                      self->flip_method, self->allow_odd_crop)
-                                : gst_nv_convert_surface_hip_scratch(
-                                      self->hip_scratch, in_s, i, out_s, i, &self->src_crop_parsed,
-                                      &self->dest_crop_parsed, self->interpolation_method,
-                                      self->flip_method, self->allow_odd_crop);
+        gboolean ok =
+            use_ready
+                ? gst_nv_convert_va_ready_hip_scratch(
+                      scratch, in_s, i, out_s, i, &self->src_crop_parsed, &self->dest_crop_parsed,
+                      self->interpolation_method, self->flip_method, self->allow_odd_crop)
+                : gst_nv_convert_surface_hip_scratch(
+                      scratch, in_s, i, out_s, i, &self->src_crop_parsed, &self->dest_crop_parsed,
+                      self->interpolation_method, self->flip_method, self->allow_odd_crop);
         if (!ok) {
             NvBufSurfaceDestroy(out_s);
             return GST_FLOW_ERROR;
@@ -857,12 +913,12 @@ static GstFlowReturn gst_nvvideoconvert_convert(GstNvVideoConvert *self, GstBuff
     NvBufSurface *dmabuf_imported = NULL;
     gboolean va_locked = self->in_va_caps && self->out_device_caps;
     if (va_locked)
-        g_mutex_lock(&g_va_hip_lock);
+        g_mutex_lock(&self->va_hip_lock);
     if (!in_s && self->in_va_caps && self->out_device_caps) {
         va_imported = gst_nv_convert_import_va_buffer_ready(self->va_cache, inbuf, &self->in_info,
                                                             self->gpu_id, &va_ready);
         if (!va_imported && g_strcmp0(g_getenv("MAINSTREAM_545_HARDWARE"), "1") == 0) {
-            g_mutex_unlock(&g_va_hip_lock);
+            g_mutex_unlock(&self->va_hip_lock);
             return GST_FLOW_ERROR;
         }
         if (va_imported)
@@ -889,18 +945,18 @@ static GstFlowReturn gst_nvvideoconvert_convert(GstNvVideoConvert *self, GstBuff
         if (dmabuf_imported)
             NvBufSurfaceDestroy(dmabuf_imported);
         if (va_locked)
-            g_mutex_unlock(&g_va_hip_lock);
+            g_mutex_unlock(&self->va_hip_lock);
         return flow;
     }
     if (va_locked) {
         __atomic_fetch_add(&g_va_host_bridges, 1, __ATOMIC_RELAXED);
         if (g_strcmp0(g_getenv("MAINSTREAM_545_HARDWARE"), "1") == 0) {
-            g_mutex_unlock(&g_va_hip_lock);
+            g_mutex_unlock(&self->va_hip_lock);
             return GST_FLOW_ERROR;
         }
     }
     if (va_locked)
-        g_mutex_unlock(&g_va_hip_lock);
+        g_mutex_unlock(&self->va_hip_lock);
 
     if (gst_nv_convert_va_buffer_vpp(inbuf, &self->in_info, outbuf, &self->out_info,
                                      &self->src_crop_parsed, &self->dest_crop_parsed,
@@ -917,15 +973,15 @@ static GstFlowReturn gst_nvvideoconvert_convert(GstNvVideoConvert *self, GstBuff
         return GST_FLOW_ERROR;
     }
     gboolean ok = FALSE;
-    if (self->hip_scratch)
-        ok = gst_nv_convert_frame_hip_scratch(
-            self->hip_scratch, &in_f, &out_f, &self->src_crop_parsed, &self->dest_crop_parsed,
-            self->interpolation_method, self->flip_method, self->allow_odd_crop,
-            self->in_nvmm_caps, self->out_nvmm_caps);
-    else
-        ok = gst_nv_convert_frame_hip(&in_f, &out_f, &self->src_crop_parsed,
-                                      &self->dest_crop_parsed, self->interpolation_method,
-                                      self->flip_method, self->allow_odd_crop);
+    /* The host frame path stages through scratch buffers without the shared
+     * scratch's lock, so it runs on HIP only with a scratch of our own; until
+     * one can be allocated the VPP and CPU fallbacks below convert the frame. */
+    GstNvHipScratch *scratch = gst_nvvideoconvert_private_scratch(self);
+    if (scratch)
+        ok = gst_nv_convert_frame_hip_scratch(scratch, &in_f, &out_f, &self->src_crop_parsed,
+                                              &self->dest_crop_parsed, self->interpolation_method,
+                                              self->flip_method, self->allow_odd_crop,
+                                              self->in_nvmm_caps, self->out_nvmm_caps);
     if (!ok)
         ok = gst_nv_convert_frame_vpp(&in_f, &out_f, &self->src_crop_parsed,
                                       &self->dest_crop_parsed, self->interpolation_method,
@@ -1126,6 +1182,7 @@ static void gst_nvvideoconvert_class_init(GstNvVideoConvertClass *klass)
     gst_element_class_add_static_pad_template(element_class, &src_tmpl);
 
     trans->set_caps = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_set_caps);
+    trans->decide_allocation = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_decide_allocation);
     trans->transform_caps = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_transform_caps);
     trans->transform = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_transform);
     trans->get_unit_size = GST_DEBUG_FUNCPTR(gst_nvvideoconvert_get_unit_size);
@@ -1152,6 +1209,7 @@ static void gst_nvvideoconvert_init(GstNvVideoConvert *self)
     gst_video_info_init(&self->out_info);
     self->hip_scratch = gst_nv_hip_scratch_new();
     self->va_cache = gst_nv_convert_va_cache_new();
+    g_mutex_init(&self->va_hip_lock);
     self->va_ready_enabled = g_strcmp0(g_getenv("MAINSTREAM_CONVERT_VA_READY"), "0") != 0;
 }
 

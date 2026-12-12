@@ -23,7 +23,7 @@ static void nvbuf_qdata_free(gpointer p)
         NvBufSurfaceDestroy((NvBufSurface *)p);
 }
 
-NvBufSurface *gst_nv_convert_peek_surface(GstBuffer *buf)
+static NvBufSurface *peek_direct_surface(GstBuffer *buf)
 {
     NvBufSurface *s;
     if (!buf)
@@ -45,6 +45,37 @@ NvBufSurface *gst_nv_convert_peek_surface(GstBuffer *buf)
         gst_buffer_unmap(buf, &map);
     }
     return s;
+}
+
+/* A shallow copy of a pooled buffer shares its memory and keeps the original
+ * alive through GstParentBufferMeta, but qdata is not copied. In DeepStream the
+ * NVMM memory is the NvBufSurface, so a copy still maps to the same surface;
+ * the stock apps read it through gst_buffer_map (for example
+ * src/apps/sample_apps/deepstream-test4/deepstream_test4_app.c:631). Follow
+ * the parent only while the child holds exactly the parent's memories, so a
+ * lifetime-only parent cannot label unrelated pixels. The parent meta owns the
+ * reference that keeps this borrowed lookup valid. The depth bound stops a
+ * cyclic or pathological parent chain. */
+#define PARENT_SURFACE_DEPTH 64
+
+NvBufSurface *gst_nv_convert_peek_surface(GstBuffer *buf)
+{
+    for (guint depth = 0; buf && depth < PARENT_SURFACE_DEPTH; ++depth) {
+        NvBufSurface *surface = peek_direct_surface(buf);
+        if (surface)
+            return surface;
+        GstParentBufferMeta *parent = gst_buffer_get_parent_buffer_meta(buf);
+        if (!parent)
+            return NULL;
+        guint count = gst_buffer_n_memory(buf);
+        if (!count || gst_buffer_n_memory(parent->buffer) != count)
+            return NULL;
+        for (guint i = 0; i < count; ++i)
+            if (gst_buffer_peek_memory(buf, i) != gst_buffer_peek_memory(parent->buffer, i))
+                return NULL;
+        buf = parent->buffer;
+    }
+    return NULL;
 }
 
 void gst_nv_convert_attach_surface(GstBuffer *buf, NvBufSurface *surf)
