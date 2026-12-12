@@ -185,6 +185,7 @@ typedef struct _GstNvDsUdpSrcWrap {
     gchar *st2022_7_streams;
     guint64 latency_offset;
     guint noop_logged;
+    gboolean inner_stale; /* endpoint props stored while running; object lock */
 } GstNvDsUdpSrcWrap;
 
 typedef struct _GstNvDsUdpSrcWrapClass {
@@ -251,6 +252,42 @@ static void gst_nv_dsudpsrc_apply(GstNvDsUdpSrcWrap *self)
         apply_if(in, "uri", self->uri, NULL);
 }
 
+/* DS (gst-nvdsudp/gstnvdsudpsrc.c set_property) only stores the endpoint and
+ * socket properties; gst_nvdsudpsrc_start() binds them on the next start.
+ * udpsrc frees its uri string on a port/address/uri write while its streaming
+ * thread may read it, so a running inner is never handed these writes: they
+ * are stored and applied before the next READY->PAUSED. Returns TRUE when the
+ * write was deferred. */
+static gboolean gst_nv_dsudpsrc_defer(GstNvDsUdpSrcWrap *self, const char *name)
+{
+    gboolean running;
+    GST_OBJECT_LOCK(self);
+    running = GST_STATE(self) >= GST_STATE_PAUSED || GST_STATE_PENDING(self) >= GST_STATE_PAUSED;
+    if (running)
+        self->inner_stale = TRUE;
+    GST_OBJECT_UNLOCK(self);
+    if (running)
+        GST_INFO_OBJECT(self, "%s stored while running; it takes effect on the next start", name);
+    return running;
+}
+
+/* READY->PAUSED with stored writes: the inner has no streaming thread yet.
+ * udpsrc binds at NULL->READY, so it is cycled through NULL to bind the stored
+ * endpoint now, as DS does at start. */
+static gboolean gst_nv_dsudpsrc_apply_stale(GstNvDsUdpSrcWrap *self)
+{
+    gboolean stale;
+    GST_OBJECT_LOCK(self);
+    stale = self->inner_stale;
+    self->inner_stale = FALSE;
+    GST_OBJECT_UNLOCK(self);
+    if (!stale)
+        return TRUE;
+    gst_element_set_state(self->inner, GST_STATE_NULL);
+    gst_nv_dsudpsrc_apply(self);
+    return gst_element_set_state(self->inner, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE;
+}
+
 static void gst_nv_dsudpsrc_teardown(GstNvDsUdpSrcWrap *self)
 {
     if (self->ghost_src && GST_IS_GHOST_PAD(self->ghost_src))
@@ -269,6 +306,9 @@ static gboolean gst_nv_dsudpsrc_build(GstNvDsUdpSrcWrap *self)
         self->inner = gst_nv_dsudp_gio_src_new();
     if (!self->inner)
         return FALSE;
+    GST_OBJECT_LOCK(self);
+    self->inner_stale = FALSE;
+    GST_OBJECT_UNLOCK(self);
     gst_nv_dsudpsrc_apply(self);
     if (!gst_bin_add(GST_BIN(self), self->inner)) {
         gst_object_unref(self->inner);
@@ -292,6 +332,8 @@ static GstStateChangeReturn gst_nv_dsudpsrc_change_state(GstElement *element,
         if (!gst_nv_dsudpsrc_build(self))
             return GST_STATE_CHANGE_FAILURE;
     }
+    if (transition == GST_STATE_CHANGE_READY_TO_PAUSED && !gst_nv_dsudpsrc_apply_stale(self))
+        return GST_STATE_CHANGE_FAILURE;
     ret = GST_ELEMENT_CLASS(gst_nv_dsudpsrc_parent_class)->change_state(element, transition);
     if (ret != GST_STATE_CHANGE_FAILURE && transition == GST_STATE_CHANGE_READY_TO_PAUSED &&
         self->port == 0) {
@@ -314,13 +356,15 @@ static void gst_nv_dsudpsrc_set_property(GObject *obj, guint id, const GValue *v
         case SRC_PROP_PORT:
             self->port = g_value_get_int(value);
             gst_nv_dsudpsrc_sync_uri(self);
-            apply_if(self->inner, "port", self->port, NULL);
+            if (!gst_nv_dsudpsrc_defer(self, "port"))
+                apply_if(self->inner, "port", self->port, NULL);
             break;
         case SRC_PROP_ADDRESS:
             g_free(self->address);
             self->address = g_value_dup_string(value);
             gst_nv_dsudpsrc_sync_uri(self);
-            apply_if(self->inner, "address", self->address, NULL);
+            if (!gst_nv_dsudpsrc_defer(self, "address"))
+                apply_if(self->inner, "address", self->address, NULL);
             break;
         case SRC_PROP_URI: {
             gchar *host = NULL;
@@ -337,6 +381,8 @@ static void gst_nv_dsudpsrc_set_property(GObject *obj, guint id, const GValue *v
             g_free(self->address);
             self->address = host;
             self->port = port;
+            if (gst_nv_dsudpsrc_defer(self, "uri"))
+                break;
             apply_if(self->inner, "address", self->address, NULL);
             apply_if(self->inner, "port", self->port, NULL);
             apply_if(self->inner, "uri", self->uri, NULL);
@@ -367,11 +413,13 @@ static void gst_nv_dsudpsrc_set_property(GObject *obj, guint id, const GValue *v
             break;
         case SRC_PROP_BUFFER_SIZE:
             self->buffer_size = g_value_get_int(value);
-            apply_if(self->inner, "buffer-size", self->buffer_size, NULL);
+            if (!gst_nv_dsudpsrc_defer(self, "buffer-size"))
+                apply_if(self->inner, "buffer-size", self->buffer_size, NULL);
             break;
         case SRC_PROP_REUSE:
             self->reuse = g_value_get_boolean(value);
-            apply_if(self->inner, "reuse", self->reuse, NULL);
+            if (!gst_nv_dsudpsrc_defer(self, "reuse"))
+                apply_if(self->inner, "reuse", self->reuse, NULL);
             break;
         case SRC_PROP_TIMEOUT:
             self->timeout = g_value_get_uint64(value);
@@ -380,15 +428,18 @@ static void gst_nv_dsudpsrc_set_property(GObject *obj, guint id, const GValue *v
         case SRC_PROP_MULTICAST_IFACE:
             g_free(self->multicast_iface);
             self->multicast_iface = g_value_dup_string(value);
-            apply_if(self->inner, "multicast-iface", self->multicast_iface, NULL);
+            if (!gst_nv_dsudpsrc_defer(self, "multicast-iface"))
+                apply_if(self->inner, "multicast-iface", self->multicast_iface, NULL);
             break;
         case SRC_PROP_AUTO_MULTICAST:
             self->auto_multicast = g_value_get_boolean(value);
-            apply_if(self->inner, "auto-multicast", self->auto_multicast, NULL);
+            if (!gst_nv_dsudpsrc_defer(self, "auto-multicast"))
+                apply_if(self->inner, "auto-multicast", self->auto_multicast, NULL);
             break;
         case SRC_PROP_LOOP:
             self->loop = g_value_get_boolean(value);
-            apply_if(self->inner, "loop", self->loop, NULL);
+            if (!gst_nv_dsudpsrc_defer(self, "loop"))
+                apply_if(self->inner, "loop", self->loop, NULL);
             break;
         case SRC_PROP_SOURCE_ADDRESS:
             g_free(self->source_address);

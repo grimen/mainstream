@@ -608,15 +608,21 @@ static void test_src_reconfigure_in_null(void)
     pipe_free(&rx);
 }
 
-/* GObject property contract: writable properties accept writes in any state
- * and read back what was written. */
+/* DS 9.1 Apache gst_nvdsudpsrc_set_property (src/gst-plugins/gst-nvdsudp/
+ * gstnvdsudpsrc.c): every property can be written in any state and reads back
+ * the written value at once. The endpoint and socket properties (port,
+ * address, uri, reuse, buffer-size, multicast-iface, auto-multicast, loop)
+ * are only stored; gst_nvdsudpsrc_start() binds them on the next start, so the
+ * running receiver keeps its endpoint. Caps are applied live. */
 static void test_src_props_while_running(void)
 {
+    static const guint8 pkt[] = {0x5a, 0xa5, 0x01};
     GstCaps *caps = gst_caps_from_string("application/x-rtp");
     GstCaps *c = NULL;
+    GSocket *used = NULL;
     gchar *addr = NULL, *iface = NULL, *uri = NULL;
     gboolean reuse = TRUE, amc = TRUE, loop = TRUE;
-    gint bufsz = 0, port = 0;
+    gint bufsz = 0, port = 0, bound, next_port;
     guint64 to = 0;
     Pipe rx;
 
@@ -627,6 +633,8 @@ static void test_src_props_while_running(void)
         return;
     }
     CHECK(play(&rx) != GST_STATE_CHANGE_FAILURE, "rx PLAYING");
+    bound = rx_port(&rx);
+    CHECK(bound > 0, "rx bound a port");
     g_object_set(rx.el, "reuse", FALSE, "auto-multicast", FALSE, "loop", FALSE, "buffer-size",
                  32768, "timeout", (guint64)GST_SECOND, "multicast-iface", "lo", "caps", caps,
                  NULL);
@@ -645,12 +653,135 @@ static void test_src_props_while_running(void)
     CHECK(uri && strcmp(uri, "udp://127.0.0.2:7000") == 0, "uri follows address/port");
     g_free(addr);
     g_free(uri);
-    g_object_set(rx.el, "uri", "udp://127.0.0.3:7001", NULL);
+
+    next_port = free_udp_port();
+    uri = g_strdup_printf("udp://127.0.0.1:%d", next_port);
+    g_object_set(rx.el, "uri", uri, NULL);
     g_object_get(rx.el, "address", &addr, "port", &port, NULL);
-    CHECK(addr && strcmp(addr, "127.0.0.3") == 0 && port == 7001, "uri applies while running");
+    CHECK(addr && strcmp(addr, "127.0.0.1") == 0 && port == next_port,
+          "uri reads back while running");
     g_free(addr);
+
+    /* The running receiver keeps the endpoint it was started with. */
+    g_object_get(rx.el, "used-socket", &used, NULL);
+    CHECK(used && socket_port(used) == bound, "running socket keeps its bound port");
+    if (used)
+        g_object_unref(used);
+    CHECK(sock_send("127.0.0.1", bound, pkt, sizeof(pkt)), "send to the running endpoint");
+    {
+        GstSample *s = rx_pull(&rx, 3 * GST_SECOND);
+        CHECK(sample_equals(s, pkt, sizeof(pkt)), "running endpoint still receives");
+        if (s)
+            gst_sample_unref(s);
+    }
+
+    /* The stored endpoint is bound on the next start (READY -> PAUSED). */
+    CHECK(gst_element_set_state(rx.pipe, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE, "to READY");
+    CHECK(play(&rx) != GST_STATE_CHANGE_FAILURE, "restart PLAYING from READY");
+    g_object_get(rx.el, "used-socket", &used, NULL);
+    CHECK(used && socket_port(used) == next_port, "restart binds the stored uri endpoint");
+    if (used)
+        g_object_unref(used);
+    CHECK(sock_send("127.0.0.1", next_port, pkt, sizeof(pkt)), "send to the stored endpoint");
+    {
+        GstSample *s = rx_pull(&rx, 3 * GST_SECOND);
+        CHECK(sample_equals(s, pkt, sizeof(pkt)), "stored endpoint receives after restart");
+        if (s)
+            gst_sample_unref(s);
+    }
+
+    /* And on a restart from NULL. */
+    g_free(uri);
+    next_port = free_udp_port();
+    uri = g_strdup_printf("udp://127.0.0.1:%d", next_port);
+    g_object_set(rx.el, "uri", uri, NULL);
+    CHECK(gst_element_set_state(rx.pipe, GST_STATE_NULL) != GST_STATE_CHANGE_FAILURE, "to NULL");
+    CHECK(play(&rx) != GST_STATE_CHANGE_FAILURE, "restart PLAYING from NULL");
+    g_object_get(rx.el, "used-socket", &used, NULL);
+    CHECK(used && socket_port(used) == next_port, "restart from NULL binds the stored endpoint");
+    if (used)
+        g_object_unref(used);
+
+    /* A stored endpoint that cannot be bound fails the next start. */
+    {
+        guint16 busy_port = 0;
+        GSocket *busy = bound_socket("127.0.0.1", &busy_port);
+        GstStateChangeReturn r;
+        GstMessage *m;
+        CHECK(busy != NULL, "busy socket");
+        g_object_set(rx.el, "port", (gint)busy_port, NULL);
+        CHECK(gst_element_set_state(rx.pipe, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
+              "to READY before the busy restart");
+        r = play(&rx);
+        m = bus_wait(&rx, GST_MESSAGE_ERROR, GST_SECOND / 2);
+        CHECK(r == GST_STATE_CHANGE_FAILURE || m != NULL, "busy stored endpoint fails the start");
+        if (m)
+            gst_message_unref(m);
+        if (busy)
+            g_object_unref(busy);
+    }
+    g_free(uri);
     pipe_free(&rx);
     gst_caps_unref(caps);
+}
+
+/* Same contract under contention: endpoint writes from the application
+ * thread while the source pad answers URI queries (as upstream elements do
+ * from the streaming thread) must not corrupt the running receiver. */
+typedef struct {
+    GstPad *pad;
+    gint stop;
+    guint queries;
+} UriQuerier;
+
+static gpointer uri_query_loop(gpointer data)
+{
+    UriQuerier *q = data;
+    while (!g_atomic_int_get(&q->stop)) {
+        GstQuery *query = gst_query_new_uri();
+        gst_pad_query(q->pad, query);
+        gst_query_unref(query);
+        q->queries++;
+    }
+    return NULL;
+}
+
+static void test_src_uri_writes_race_queries(void)
+{
+    static const guint8 pkt[] = {0x77, 0x66};
+    UriQuerier q = {0};
+    GThread *t;
+    gint bound, i;
+    Pipe rx;
+
+    if (!rx_open(&rx, "address=127.0.0.1 port=0")) {
+        CHECK(0, "rx parse");
+        pipe_free(&rx);
+        return;
+    }
+    CHECK(play(&rx) != GST_STATE_CHANGE_FAILURE, "rx PLAYING");
+    bound = rx_port(&rx);
+    q.pad = gst_element_get_static_pad(rx.el, "src");
+    t = g_thread_new("uri-query", uri_query_loop, &q);
+    for (i = 0; i < 20000; i++) {
+        gchar *uri = g_strdup_printf("udp://127.0.0.%d:%d", 1 + (i % 200), 20000 + (i % 1000));
+        g_object_set(rx.el, "uri", uri, NULL);
+        g_object_set(rx.el, "port", 21000 + (i % 1000), NULL);
+        g_object_set(rx.el, "address", (i & 1) ? "127.0.0.1" : "127.0.0.9", NULL);
+        g_free(uri);
+    }
+    g_atomic_int_set(&q.stop, 1);
+    g_thread_join(t);
+    gst_object_unref(q.pad);
+    CHECK(q.queries > 0, "uri queries ran during the writes");
+    CHECK(sock_send("127.0.0.1", bound, pkt, sizeof(pkt)), "send after the writes");
+    {
+        GstSample *s = rx_pull(&rx, 3 * GST_SECOND);
+        CHECK(sample_equals(s, pkt, sizeof(pkt)), "receiver survives concurrent uri writes");
+        if (s)
+            gst_sample_unref(s);
+    }
+    pipe_free(&rx);
 }
 
 /* DS docs list the Rivermax-only receive properties; on this wrap they are
@@ -1073,6 +1204,7 @@ int main(int argc, char **argv)
     test_src_flush_resumes();
     test_src_reconfigure_in_null();
     test_src_props_while_running();
+    test_src_uri_writes_race_queries();
     test_src_rivermax_props_store();
     test_multicast_loop();
     test_sink_sends_datagrams();
