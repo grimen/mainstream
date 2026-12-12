@@ -251,6 +251,10 @@ struct _GstNvV4l2Enc {
     guint vbv_size;
     gboolean hw_encode;
     guint noop_logged;
+    /* VA encoder timeline: the input segment and the offset the encoder adds. */
+    GstSegment va_in_segment;
+    gboolean va_have_in_segment;
+    GstClockTime va_shift;
 };
 
 #define GST_TYPE_NV_V4L2_ENC (gst_nv_v4l2_enc_get_type())
@@ -655,6 +659,9 @@ static void apply_encoder_props(GstNvV4l2Enc *self)
         g_object_set(enc, "aud", self->insert_aud, NULL);
     if (have_prop(enc, "bframes"))
         g_object_set(enc, "bframes", self->num_b_frames, NULL);
+    /* gst-plugin-va names it b-frames. */
+    if (have_prop(enc, "b-frames"))
+        g_object_set(enc, "b-frames", self->num_b_frames, NULL);
     if (have_prop(enc, "cabac"))
         g_object_set(enc, "cabac", !self->disable_cabac, NULL);
 
@@ -876,6 +883,63 @@ static gboolean gst_nv_v4l2_enc_finish_chain(GstNvV4l2Enc *self, GstElement **ch
     return TRUE;
 }
 
+/* DS nvv4l2h264enc/h265enc output buffers keep their input PTS. gst-plugin-va
+ * encoders (GstVideoEncoder min-pts) move the stream 1000 hours later, buffers
+ * and segment alike, so that a reordered first DTS stays positive. Without B
+ * frames DTS equals PTS, so the input timeline is restored: the input segment
+ * goes downstream and the offset comes off every timestamp. With B frames the
+ * encoder's timeline stays, as no negative DTS can be expressed. */
+static GstPadProbeReturn va_sink_segment_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GstNvV4l2Enc *self = user;
+    GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
+    (void)pad;
+    if (GST_EVENT_TYPE(ev) == GST_EVENT_SEGMENT) {
+        gst_event_copy_segment(ev, &self->va_in_segment);
+        self->va_have_in_segment = self->va_in_segment.format == GST_FORMAT_TIME;
+    }
+    else if (GST_EVENT_TYPE(ev) == GST_EVENT_FLUSH_STOP) {
+        self->va_have_in_segment = FALSE;
+        self->va_shift = 0;
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+static GstPadProbeReturn va_src_timeline_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    GstNvV4l2Enc *self = user;
+    (void)pad;
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+        GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
+        if (GST_EVENT_TYPE(ev) != GST_EVENT_SEGMENT)
+            return GST_PAD_PROBE_OK;
+        const GstSegment *out = NULL;
+        gst_event_parse_segment(ev, &out);
+        self->va_shift = 0;
+        if (self->num_b_frames || !self->va_have_in_segment || out->format != GST_FORMAT_TIME ||
+            out->start <= self->va_in_segment.start)
+            return GST_PAD_PROBE_OK;
+        self->va_shift = out->start - self->va_in_segment.start;
+        GstEvent *restored = gst_event_new_segment(&self->va_in_segment);
+        gst_event_set_seqnum(restored, gst_event_get_seqnum(ev));
+        gst_event_unref(ev);
+        GST_PAD_PROBE_INFO_DATA(info) = restored;
+        return GST_PAD_PROBE_OK;
+    }
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    GstClockTime shift = self->va_shift;
+    if (!shift)
+        return GST_PAD_PROBE_OK;
+    buf = gst_buffer_make_writable(buf);
+    /* Every timestamp is at or after the shifted segment start (no reordering). */
+    if (GST_BUFFER_PTS_IS_VALID(buf))
+        GST_BUFFER_PTS(buf) -= shift;
+    if (GST_BUFFER_DTS_IS_VALID(buf))
+        GST_BUFFER_DTS(buf) -= shift;
+    GST_PAD_PROBE_INFO_DATA(info) = buf;
+    return GST_PAD_PROBE_OK;
+}
+
 static gboolean gst_nv_v4l2_enc_build_va(GstNvV4l2Enc *self, const char *factory)
 {
     guint n = 0;
@@ -900,6 +964,21 @@ static gboolean gst_nv_v4l2_enc_build_va(GstNvV4l2Enc *self, const char *factory
     if (!self->encoder)
         return FALSE;
     chain[n++] = self->encoder;
+    self->va_have_in_segment = FALSE;
+    self->va_shift = 0;
+    GstPad *sink = gst_element_get_static_pad(self->encoder, "sink");
+    GstPad *src = gst_element_get_static_pad(self->encoder, "src");
+    if (sink)
+        gst_pad_add_probe(sink,
+                          GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_EVENT_FLUSH,
+                          va_sink_segment_probe, self, NULL);
+    if (src)
+        gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                          va_src_timeline_probe, self, NULL);
+    if (sink)
+        gst_object_unref(sink);
+    if (src)
+        gst_object_unref(src);
     return gst_nv_v4l2_enc_finish_chain(self, chain, n);
 }
 

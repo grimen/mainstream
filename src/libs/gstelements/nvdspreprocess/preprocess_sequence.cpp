@@ -541,8 +541,10 @@ void *nvdspreprocess_sequence_open(NvDsPreprocessCfg *cfg, const char *config_pa
     }
     void *lib = dlopen(cfg->custom_lib_path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!lib) {
+        /* dlerror() clears the error it returns: read it once. */
+        const char *why = dlerror();
         cfg->error_reason = std::string("sequence custom library failed to load: ") +
-                            (dlerror() ? dlerror() : cfg->custom_lib_path);
+                            (why ? why : cfg->custom_lib_path);
         g_warning("nvdspreprocess: %s", cfg->error_reason.c_str());
         return nullptr;
     }

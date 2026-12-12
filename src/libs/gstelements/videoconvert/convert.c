@@ -397,7 +397,8 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
 gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVideoFrame *in,
                                           GstVideoFrame *out, const GstNvCrop *src_crop,
                                           const GstNvCrop *dst_crop, gint interpolation, gint flip,
-                                          gboolean allow_odd)
+                                          gboolean allow_odd, gboolean in_nvmm,
+                                          gboolean out_nvmm)
 {
     (void)scratch;
     (void)in;
@@ -407,6 +408,8 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
     (void)interpolation;
     (void)flip;
     (void)allow_odd;
+    (void)in_nvmm;
+    (void)out_nvmm;
     return FALSE;
 }
 gboolean gst_nv_convert_surface_hip(NvBufSurface *in, guint in_idx, NvBufSurface *out,

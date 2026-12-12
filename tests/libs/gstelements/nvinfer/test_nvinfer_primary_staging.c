@@ -24,6 +24,7 @@ static int failures;
 
 #include <dlfcn.h>
 static void *pins[32], *streams[32];
+static size_t pin_bytes[32];
 static unsigned pin_live, pin_allocs, pin_frees, stream_live, stream_allocs, stream_frees;
 static unsigned copies, waits, direct_downloads;
 static size_t completed_bytes, pending_bytes[32];
@@ -54,14 +55,26 @@ static gboolean contains(void *const *items, void *value)
             return TRUE;
     return FALSE;
 }
-static void remember(void **items, void *value)
+/* One retained allocation holds every staged output at its own aligned
+ * offset, so a destination counts when it lies inside a live pinned region. */
+static gboolean inside_pin(const void *ptr, size_t bytes)
+{
+    for (unsigned i = 0; i < 32; i++)
+        if (ptr && pins[i] && (const uint8_t *)ptr >= (const uint8_t *)pins[i] &&
+            bytes <= pin_bytes[i] &&
+            (size_t)((const uint8_t *)ptr - (const uint8_t *)pins[i]) <= pin_bytes[i] - bytes)
+            return TRUE;
+    return FALSE;
+}
+static unsigned remember(void **items, void *value)
 {
     for (unsigned i = 0; i < 32; i++)
         if (!items[i]) {
             items[i] = value;
-            return;
+            return i;
         }
     CHECK(FALSE, "observer capacity exceeded");
+    return 32;
 }
 static void forget(void **items, void *value)
 {
@@ -81,7 +94,9 @@ int __wrap_hipHostMalloc(void **ptr, size_t bytes, unsigned flags)
     }
     int rc = __real_hipHostMalloc(ptr, bytes, flags);
     if (!rc) {
-        remember(pins, *ptr);
+        unsigned slot = remember(pins, *ptr);
+        if (slot < 32)
+            pin_bytes[slot] = bytes;
         pin_allocs++;
         pin_live++;
     }
@@ -122,7 +137,7 @@ int __wrap_hipMemcpyAsync(void *dst, const void *src, size_t bytes, int kind, vo
 {
     if (watching && kind == 2) {
         copies++;
-        CHECK(contains(pins, dst), "D2H destination is retained pinned storage");
+        CHECK(inside_pin(dst, bytes), "D2H destination is retained pinned storage");
         CHECK(contains(streams, stream), "D2H uses an owned private copy stream");
         if (fail_copy) {
             fail_copy = 0;
@@ -232,6 +247,7 @@ static NvInferEngine *engine_new(unsigned capacity, gboolean prepare)
 }
 
 static float *expected[4];
+static NvDsInferDims expected_dims;
 static unsigned expected_elements, expected_order[4], hook_calls;
 static const void *hook_first;
 static void output_hook(const void *data, int dtype, size_t elements)
@@ -267,6 +283,7 @@ static void references(NvInferEngine *engine, NvBufSurface *surface)
               "reference owns one host output");
         if (tensor && tensor->num_output_layers == 1 && tensor->out_buf_ptrs_host[0]) {
             expected_elements = tensor->output_layers_info[0].inferDims.numElements;
+            expected_dims = tensor->output_layers_info[0].inferDims;
             if (!output_name)
                 output_name = g_strdup(tensor->output_layers_info[0].layerName);
             g_free(expected[i]);
@@ -290,6 +307,16 @@ static void check_batch(NvDsBatchMeta *batch)
         NvDsInferTensorMeta *tensor = tensor_meta(frame);
         CHECK(tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0],
               "tensor metadata owns its output");
+        /* NvDsInferLayerInfo.inferDims excludes the batch axis (nvdsinfer.h);
+         * a batched run reports the same per-frame dimensions as one frame. */
+        if (tensor && tensor->output_layers_info) {
+            const NvDsInferDims *dims = &tensor->output_layers_info[0].inferDims;
+            gboolean same = dims->numDims == expected_dims.numDims &&
+                            dims->numElements == expected_dims.numElements;
+            for (unsigned d = 0; same && d < dims->numDims; d++)
+                same = dims->d[d] == expected_dims.d[d];
+            CHECK(same, "tensor metadata dimensions exclude the batch axis");
+        }
         if (tensor && tensor->out_buf_ptrs_host && tensor->out_buf_ptrs_host[0]) {
             float *data = tensor->out_buf_ptrs_host[0];
             for (unsigned i = 0; i < expected_elements; i++)
@@ -300,29 +327,51 @@ static void check_batch(NvDsBatchMeta *batch)
         }
     }
 }
-/* The built-in classifier reports the highest score of the first selected
- * output as one frame-sized detection. Ties make the index ambiguous, so the
- * reported class is checked through the reference score it points at. */
-static void check_classified(NvDsBatchMeta *batch)
+/* DS attach_metadata_classifier on a full frame: one object covering the
+ * frame, class_id -1, carrying one classifier meta. parseAttributesFromSoftmaxLayers
+ * makes every output layer one attribute whose value is its best class above
+ * classifier-threshold (default 0) and above 0. Both selected outputs here are
+ * the same tensor, so both attributes report the frame's own top score. Ties
+ * make the index ambiguous, so the class is checked through the score it
+ * points at. */
+static void check_classified(NvDsBatchMeta *batch, unsigned layers)
 {
     for (NvDsFrameMetaList *l = batch->frame_meta_list; l; l = l->next) {
         NvDsFrameMeta *frame = l->data;
         const float *reference = expected[frame->batch_id];
-        CHECK(g_list_length(frame->obj_meta_list) == 1, "one classification per actual frame");
-        if (!frame->obj_meta_list || !reference || !expected_elements)
+        if (!reference || !expected_elements)
             continue;
-        float top = reference[0];
-        for (unsigned i = 1; i < expected_elements; i++)
+        float top = 0.f;
+        for (unsigned i = 0; i < expected_elements; i++)
             top = fmaxf(top, reference[i]);
+        if (top <= 0.f) {
+            CHECK(!frame->obj_meta_list, "no class above the threshold attaches nothing");
+            continue;
+        }
+        CHECK(g_list_length(frame->obj_meta_list) == 1, "one classification per actual frame");
+        if (!frame->obj_meta_list)
+            continue;
         float tolerance = 1e-4f * fmaxf(1.f, fabsf(top));
         NvDsObjectMeta *object = frame->obj_meta_list->data;
-        CHECK(isfinite(object->confidence) && fabsf(object->confidence - top) <= tolerance,
-              "built-in parsing reports the top score of the frame's own reference output");
-        CHECK(object->class_id >= 0 && (unsigned)object->class_id < expected_elements &&
-                  fabsf(reference[object->class_id] - top) <= tolerance,
-              "built-in parsing reports a class holding that top score");
+        CHECK(object->class_id == -1, "a full-frame classification is not a detection");
         CHECK(object->rect_params.width == 32.f && object->rect_params.height == 32.f,
               "built-in classification covers the frame");
+        CHECK(g_list_length(object->classifier_meta_list) == 1, "one classifier meta per frame");
+        if (!object->classifier_meta_list)
+            continue;
+        NvDsClassifierMeta *cm = object->classifier_meta_list->data;
+        CHECK(g_list_length(cm->label_info_list) == layers, "one attribute per output layer");
+        unsigned layer = 0;
+        for (GList *li = cm->label_info_list; li; li = li->next, layer++) {
+            NvDsLabelInfo *info = li->data;
+            CHECK(info->label_id == layer, "the attribute names its output layer");
+            CHECK(info->num_classes == expected_elements, "the attribute counts the layer classes");
+            CHECK(isfinite(info->result_prob) && fabsf(info->result_prob - top) <= tolerance,
+                  "built-in parsing reports the top score of the frame's own reference output");
+            CHECK(info->result_class_id < expected_elements &&
+                      fabsf(reference[info->result_class_id] - top) <= tolerance,
+                  "built-in parsing reports a class holding that top score");
+        }
     }
 }
 static void no_metadata(NvDsBatchMeta *batch)
@@ -375,6 +424,32 @@ int main(int argc, char **argv)
     if (!reference || !engines[0] || !engines[1])
         return 1;
     references(reference, surface);
+    /* Per-frame inference on a batch-size-4 context (not prepared for the
+     * batched path) reports the same per-frame dimensions: inferDims never
+     * carries the batch axis. */
+    NvInferEngine *per_frame = engine_open_with(4, FALSE, TRUE, TRUE, 0);
+    if (per_frame) {
+        NvDsBatchMeta *one = nvds_create_batch_meta(1);
+        NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(one);
+        frame->batch_id = 0;
+        frame->source_frame_width = frame->source_frame_height = 32;
+        nvds_add_frame_meta_to_batch(one, frame);
+        nvinfer_engine_bind_surface(per_frame, surface, 0);
+        CHECK(nvinfer_engine_infer_frame(per_frame, NULL, frame, one),
+              "per-frame inference on a batch-size-4 context");
+        nvinfer_engine_bind_surface(per_frame, NULL, 0);
+        NvDsInferTensorMeta *tensor = tensor_meta(frame);
+        CHECK(tensor && tensor->num_output_layers >= 1, "per-frame tensor metadata");
+        if (tensor && tensor->num_output_layers >= 1) {
+            const NvDsInferDims *dims = &tensor->output_layers_info[0].inferDims;
+            gboolean same = dims->numDims == expected_dims.numDims;
+            for (unsigned d = 0; same && d < dims->numDims; d++)
+                same = dims->d[d] == expected_dims.d[d];
+            CHECK(same, "per-frame tensor metadata dimensions exclude the batch axis");
+        }
+        nvds_destroy_batch_meta(one);
+        nvinfer_engine_close(per_frame);
+    }
     const void *addresses[2] = {0};
     unsigned initial_allocs = pin_allocs;
     NvDsBatchMeta *retained = NULL;
@@ -430,15 +505,16 @@ int main(int argc, char **argv)
           "independent contexts never alias host staging");
     CHECK(pin_allocs <= initial_allocs + 2 && pin_live <= 3,
           "steady state retains bounded capacity for the three independent engines");
-    /* Only outputs the active path reads on the host are read back: the
-     * built-in parser reads the first selected output, while a custom parser
-     * and tensor metadata host copies read every selected output. */
+    /* Only outputs the active path reads on the host are read back. The
+     * built-in classifier makes one attribute of every output layer, and a
+     * custom parser and tensor metadata host copies read every selected
+     * output, so each path here stages both. */
     static const struct {
         gboolean custom_parser, tensor_meta;
         unsigned staged_outputs;
         const char *message;
     } paths[] = {
-        {FALSE, FALSE, 1, "built-in parsing reads back only the first selected output"},
+        {FALSE, FALSE, 2, "the built-in classifier reads back every output layer once"},
         {FALSE, TRUE, 2, "tensor metadata reads back every selected output once"},
         {TRUE, FALSE, 2, "a custom parser reads back every selected output once"},
     };
@@ -466,7 +542,7 @@ int main(int argc, char **argv)
                   "tensor metadata carries every selected output only when enabled");
         }
         if (!paths[path].custom_parser)
-            check_classified(batch);
+            check_classified(batch, 2);
         nvds_destroy_batch_meta(batch);
         nvinfer_engine_close(engine);
     }

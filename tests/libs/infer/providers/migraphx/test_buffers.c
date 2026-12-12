@@ -62,6 +62,8 @@ static int (*real_event_destroy)(void *);
 static int (*real_stream_create)(void **);
 static int (*real_stream_flags)(void **, unsigned);
 static int (*real_stream_destroy)(void *);
+static int (*real_is_capturing)(void *, int *);
+static int force_capturing;
 
 #define CHECK(c, msg)                                                                              \
     do {                                                                                           \
@@ -106,6 +108,11 @@ static int observed_begin(void *stream, int mode)
     if (status == 0 && fail_invalid_capture) {
         fail_invalid_capture = 0;
         CHECK(real_sync(stream) != 0, "real forbidden synchronization invalidates capture");
+        /* Older ROCm leaves an invalidated stream marked as capturing after
+         * EndCapture (ROCm 7.2 / MIGraphX 10.2 report it ended). Modes 9 and
+         * 10 reproduce that state so the provider retires the stream. */
+        if (capture_failure == 9 || capture_failure == 10)
+            force_capturing = 1;
         if (capture_failure == 9)
             fail_fallback_stream = 1;
         if (fail_retire_capture) {
@@ -212,15 +219,26 @@ static int observed_stream_create(void **stream)
 
 static int observed_stream_flags(void **stream, unsigned flags)
 {
-    int status = real_stream_flags(stream, flags);
-    if (*stream)
-        remember(live_streams, *stream);
-    /* Exercise cleanup of a successfully created partial setup, then fall back. */
+    /* HIP stores a stream handle only when it creates one: a failed create
+     * leaves *stream alone, and the provider falls back to hipStreamCreate. */
     if (fail_stream_setup) {
         fail_stream_setup = 0;
         return 2;
     }
+    int status = real_stream_flags(stream, flags);
+    if (*stream)
+        remember(live_streams, *stream);
     return status;
+}
+
+static int observed_is_capturing(void *stream, int *status)
+{
+    int rc = real_is_capturing(stream, status);
+    if (force_capturing && rc == 0) {
+        force_capturing = 0;
+        *status = 1; /* hipStreamCaptureStatusActive */
+    }
+    return rc;
 }
 
 static int observed_stream_destroy(void *stream)
@@ -330,6 +348,10 @@ void *__wrap_dlsym(void *handle, const char *name)
     if (symbol && !strcmp(name, "hipStreamCreateWithFlags")) {
         real_stream_flags = (int (*)(void **, unsigned))symbol;
         return (void *)observed_stream_flags;
+    }
+    if (symbol && !strcmp(name, "hipStreamIsCapturing")) {
+        real_is_capturing = (int (*)(void *, int *))symbol;
+        return (void *)observed_is_capturing;
     }
     if (symbol && !strcmp(name, "hipStreamDestroy")) {
         real_stream_destroy = (int (*)(void *))symbol;
@@ -541,7 +563,7 @@ static void run_cycles(const char *model, const char *cache, void *hip, int devi
               "sealed startup admission cannot reopen during streaming");
         CHECK(!fail_begin && !fail_end && !fail_instantiate && !fail_event_setup &&
                   !fail_stream_setup && !fail_invalid_capture && !fail_fallback_stream &&
-                  !fail_retire_capture && !fail_stream_destroy,
+                  !fail_retire_capture && !fail_stream_destroy && !force_capturing,
               "requested capture failure hooks were exercised");
         if (capture_failure == 10)
             CHECK(abandoned_stream, "invalidated capture stream destruction failure was injected");

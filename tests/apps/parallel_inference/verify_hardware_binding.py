@@ -13,7 +13,9 @@ import re
 import subprocess
 import sys
 
-EXPECTED_BASE = "e20c5fd95881920b7ac7a897404b450a952041b0"
+# First mainline commit carrying the protected trees below. The earlier base
+# (e20c5fd9) only exists on side branches, so no main checkout descended from it.
+EXPECTED_BASE = "0b636fc276d1f9aaf13fe7cecb6fecc7221013c7"
 SAMPLE = pathlib.Path("src/apps/reference_apps/deepstream_parallel_inference_app")
 PROTECTED_TREES = {
     SAMPLE / "tritonclient/sample/apps": (

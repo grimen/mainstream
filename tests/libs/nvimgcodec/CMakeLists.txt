@@ -18,7 +18,7 @@ target_compile_definitions(test_nvimgcodec_faults PRIVATE
                            NVIMGCODEC_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(test_nvimgcodec_faults PRIVATE -Wall -Wextra -Werror)
 set(_nvc_wraps malloc realloc free fseek fread tjInitDecompress tjDecompress2 tjInitCompress
-    tjCompress2 tj3Init tj3Compress8 TIFFClientOpen TIFFWriteScanline gst_element_factory_find
+    tjCompress2 tj3Init tj3InitVersion tj3Compress8 TIFFClientOpen TIFFWriteScanline gst_element_factory_find
     gst_parse_launch gst_bin_get_by_name gst_element_set_state gst_buffer_new_allocate
     gst_buffer_map gst_app_src_push_buffer gst_app_src_end_of_stream gst_app_sink_try_pull_sample
     gst_sample_get_caps gst_buffer_get_video_meta gst_video_info_set_format)

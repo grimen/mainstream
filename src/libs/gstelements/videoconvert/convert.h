@@ -64,10 +64,14 @@ gboolean gst_nv_hip_available(void);
 gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
                                   const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
                                   gint interpolation, gint flip, gboolean allow_odd);
+/* in_nvmm / out_nvmm: the frame's caps carry memory:NVMM, so its buffer memory
+ * may be an NvBufSurface descriptor. Otherwise only a surface attached to the
+ * buffer counts and the mapped memory is pixels. gst_nv_convert_frame_hip
+ * treats both frames as raw. */
 gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVideoFrame *in,
                                           GstVideoFrame *out, const GstNvCrop *src_crop,
                                           const GstNvCrop *dst_crop, gint interpolation, gint flip,
-                                          gboolean allow_odd);
+                                          gboolean allow_odd, gboolean in_nvmm, gboolean out_nvmm);
 
 /* Device-backed NvBufSurface convert (index into batch). FALSE if no HIP
  * device pointer on the surface. */

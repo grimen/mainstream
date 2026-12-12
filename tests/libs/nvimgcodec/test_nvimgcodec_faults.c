@@ -157,6 +157,18 @@ tjhandle __wrap_tj3Init(int init_type)
     return __real_tj3Init(init_type);
 }
 
+/* libjpeg-turbo 3.2 turns tj3Init() into a macro over tj3InitVersion(). */
+#ifdef tj3Init
+tjhandle __real_tj3InitVersion(int init_type, int api_version);
+tjhandle __wrap_tj3InitVersion(int init_type, int api_version);
+tjhandle __wrap_tj3InitVersion(int init_type, int api_version)
+{
+    if (fault("tjInitCompress"))
+        return NULL;
+    return __real_tj3InitVersion(init_type, api_version);
+}
+#endif
+
 /* Fails after libjpeg-turbo allocated the output, as a late error would. */
 int __wrap_tj3Compress8(tjhandle h, const unsigned char *src, int w, int pitch, int ht, int pf,
                         unsigned char **jpeg, size_t *len)
@@ -613,10 +625,37 @@ static void test_jpeg_faults(void)
         nvimgcodec_free(hi);
     }
 
-    /* libjpeg-turbo rejects the stream and the GStreamer fallback fails too:
+    /* libjpeg-turbo rejects the stream and every GStreamer decoder fails too:
      * the stream is still the cause, so the status is BAD_CODESTREAM. */
-    decode_fault("auto, turbojpeg rejects, GStreamer fallback fails", corrupt, len, 0,
-                 "gst_app_sink_try_pull_sample", 1, NVIMGCODEC_STATUS_BAD_CODESTREAM);
+    {
+        NvImgCodecImage img;
+        long live = g_live;
+        memset(&img, 0xa5, sizeof img);
+        g_fault_fn2 = "gst_app_sink_try_pull_sample";
+        CHECK(nvimgcodec_decode_mem(corrupt, len, &img) == NVIMGCODEC_STATUS_BAD_CODESTREAM,
+              "auto, turbojpeg rejects, GStreamer fallback fails");
+        g_fault_fn2 = NULL;
+        CHECK(empty(&img) && g_live == live, "rejected everywhere leaves nothing");
+    }
+    /* nvImageCodec moves to its next decoder when one fails: in auto mode a
+     * GStreamer JPEG decoder that fails hands the image to the next one. */
+    {
+        static const char *decoders[] = {"vajpegdec", "jpegdec", "avdec_mjpeg"};
+        int available = 0;
+        for (size_t i = 0; i < sizeof decoders / sizeof decoders[0]; i++) {
+            GstElementFactory *f = gst_element_factory_find(decoders[i]);
+            if (f) {
+                available++;
+                gst_object_unref(f);
+            }
+        }
+        g_fault_fn2 = "tjInitDecompress";
+        decode_fault("auto, first GStreamer decoder fails, the next decodes", jpeg, len, 0,
+                     "gst_app_sink_try_pull_sample", 1,
+                     available > 1 ? NVIMGCODEC_STATUS_SUCCESS
+                                   : NVIMGCODEC_STATUS_EXECUTION_FAILED);
+        g_fault_fn2 = NULL;
+    }
     {
         NvImgCodecImage img;
         long live = g_live;

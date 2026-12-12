@@ -125,6 +125,10 @@ struct NvInferEngine {
     FILE *overwrite_output_files[NVINFER_CFG_MAX_OUTPUT_NAMES];
     guint64 file_write_batch_num;
     GstBuffer *cur_inbuf; /* input buffer of the inference in progress */
+    /* batch-size as configured. cfg.batch_size becomes the compiled program
+     * capacity, which can be smaller (four above eight, or a static model's
+     * batch); frames up to this count run as capacity-sized chunks. */
+    guint configured_batch;
 };
 
 gboolean nvinfer_engine_tensor_file_io(const void *tensor, size_t bytes, gboolean device,
@@ -471,7 +475,11 @@ static gboolean tensor_dims_from_shape(const NvInferCfg *cfg, const ProviderTens
     guint num_dims;
     if (!out->shape || out->shape_len < 1 || out->shape_len > NVDSINFER_MAX_DIMS + 1)
         return FALSE;
-    leading_batch = out->shape[0] == (int64_t)batch;
+    /* NvDsInferLayerInfo.inferDims excludes the batch axis. A one-frame
+     * output (the overlap slot's per-frame fallback at batch-size 4) leads
+     * with a batch axis of 1, not the configured batch-size. A squeezed B1
+     * output has no batch axis and keeps its first dimension. */
+    leading_batch = out->shape[0] == (int64_t)batch || (out->shape_len > 1 && out->shape[0] == 1);
     num_dims = leading_batch ? (out->shape_len > 1 ? (guint)out->shape_len - 1 : 1)
                              : (guint)out->shape_len;
     if (num_dims == 0 || num_dims > NVDSINFER_MAX_DIMS)
@@ -2947,6 +2955,7 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
     e = g_new0(NvInferEngine, 1);
     e->primary_timing = g_strcmp0(g_getenv("MAINSTREAM_NVINFER_TIMING"), "1") == 0;
     e->cfg = *cfg;
+    e->configured_batch = cfg->batch_size ? cfg->batch_size : 1;
     e->cfg.labels = NULL;
     e->cfg.n_labels = 0;
     e->cfg.label_rows =
@@ -3991,7 +4000,10 @@ gboolean nvinfer_engine_primary_batch_eligible(NvInferEngine *e, NvDsBatchMeta *
         return FALSE;
     if (e->cfg.infer_c <= 0 || e->cfg.infer_h <= 0 || e->cfg.infer_w <= 0)
         return FALSE;
-    guint configured = e->cfg.batch_size ? e->cfg.batch_size : 1;
+    /* Compared with the configured batch-size, not the program capacity: the
+     * overlap slots chunk a larger batch exactly as the synchronous path does,
+     * so N16 at capacity four keeps both contexts busy. */
+    guint configured = e->configured_batch;
     guint n = 0;
     for (NvDsFrameMetaList *l = batch->frame_meta_list; l; l = l->next, n++) {
         NvDsFrameMeta *fm = l->data;

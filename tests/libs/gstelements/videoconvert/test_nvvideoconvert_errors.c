@@ -57,11 +57,16 @@ gboolean __wrap_gst_nv_convert_frame_hip(FRAME_ARGS)
     return g_fail_convert ? FALSE : __real_gst_nv_convert_frame_hip(FRAME_PASS);
 }
 
-gboolean __real_gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, FRAME_ARGS);
-gboolean __wrap_gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, FRAME_ARGS);
-gboolean __wrap_gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, FRAME_ARGS)
+gboolean __real_gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, FRAME_ARGS,
+                                                 gboolean in_nvmm, gboolean out_nvmm);
+gboolean __wrap_gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, FRAME_ARGS,
+                                                 gboolean in_nvmm, gboolean out_nvmm);
+gboolean __wrap_gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, FRAME_ARGS,
+                                                 gboolean in_nvmm, gboolean out_nvmm)
 {
-    return g_fail_convert ? FALSE : __real_gst_nv_convert_frame_hip_scratch(scratch, FRAME_PASS);
+    return g_fail_convert ? FALSE
+                          : __real_gst_nv_convert_frame_hip_scratch(scratch, FRAME_PASS, in_nvmm,
+                                                                    out_nvmm);
 }
 
 gboolean __real_gst_nv_convert_va_buffer_vpp(GstBuffer *inbuf, const GstVideoInfo *in_info,

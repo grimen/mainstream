@@ -16,6 +16,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <gst/app/gstappsink.h>
 #include <gst/gst.h>
 
 #include "gstnvv4l2enc.h"
@@ -281,6 +282,74 @@ static void test_va_encode_nvmm_input(const char *convert_plugin, const char *fa
     gst_object_unref(pipe);
 }
 
+/* DS nvv4l2h26*enc output keeps the input timestamps (Gst-nvvideo4linux2
+ * encoder: no reordering at the default num-B-Frames=0). With B frames the
+ * coded order differs, but every frame keeps its input running time. A
+ * flushing seek before PLAYING restarts the stream on the same timeline. */
+static void test_va_timeline(const char *factory, guint bframes, gboolean seek)
+{
+    gchar *desc = g_strdup_printf("videotestsrc num-buffers=8 ! "
+                                  "video/x-raw,format=NV12,width=176,height=144,framerate=25/1 ! "
+                                  "%s name=nvenc hw-encode=true num-B-Frames=%u iframeinterval=8 ! "
+                                  "appsink name=out sync=false",
+                                  factory, bframes);
+    GError *err = NULL;
+    GstElement *pipe = gst_parse_launch(desc, &err);
+    g_free(desc);
+    CHECK(pipe != NULL && err == NULL, "parse VA timeline pipeline");
+    g_clear_error(&err);
+    if (!pipe)
+        return;
+    GstElement *nvenc = gst_bin_get_by_name(GST_BIN(pipe), "nvenc");
+    GstElement *sink = gst_bin_get_by_name(GST_BIN(pipe), "out");
+    if (seek) {
+        CHECK(gst_element_set_state(pipe, GST_STATE_PAUSED) != GST_STATE_CHANGE_FAILURE,
+              "timeline PAUSED");
+        CHECK(gst_element_get_state(pipe, NULL, NULL, 10 * GST_SECOND) == GST_STATE_CHANGE_SUCCESS,
+              "timeline prerolls");
+        CHECK(gst_element_seek_simple(pipe, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH, 0),
+              "flushing seek to the start");
+    }
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "timeline PLAYING");
+    guint count = 0, in_order = 0, seen = 0;
+    GstSample *sample;
+    while ((sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 10 * GST_SECOND))) {
+        GstBuffer *b = gst_sample_get_buffer(sample);
+        const GstSegment *seg = gst_sample_get_segment(sample);
+        GstClockTime want = gst_util_uint64_scale(count, GST_SECOND, 25);
+        GstClockTime rt = gst_segment_to_running_time(seg, GST_FORMAT_TIME, GST_BUFFER_PTS(b));
+        guint frame = (guint)gst_util_uint64_scale_round(rt, 25, GST_SECOND);
+        CHECK(GST_CLOCK_TIME_IS_VALID(rt) && frame < 8 &&
+                  rt == gst_util_uint64_scale(frame, GST_SECOND, 25),
+              "every coded frame keeps an input running time");
+        if (frame < 8)
+            seen |= 1u << frame;
+        in_order += GST_BUFFER_PTS(b) == want;
+        count++;
+        gst_sample_unref(sample);
+    }
+    /* num-buffers counts the frame flushed by the seek, so a seeking run codes
+     * one frame fewer; either way frames 0.. are each coded once. */
+    CHECK(count == (seek ? 7u : 8u) && seen == (1u << count) - 1, "each input frame is coded once");
+    if (!bframes)
+        CHECK(in_order == count, "without B frames the output PTS equals the input PTS");
+    GstElement *inner = nvenc ? gst_bin_get_by_name(GST_BIN(nvenc), "enc") : NULL;
+    if (inner) {
+        guint b = G_MAXUINT;
+        g_object_get(inner, "b-frames", &b, NULL);
+        CHECK(b == bframes, "num-B-Frames reaches the VA encoder");
+        gst_object_unref(inner);
+    }
+    printf("%s timeline: b=%u seek=%d coded=%u in_order=%u\n", factory, bframes, seek, count,
+           in_order);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    if (nvenc)
+        gst_object_unref(nvenc);
+    gst_object_unref(sink);
+    gst_object_unref(pipe);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -298,6 +367,10 @@ int main(int argc, char **argv)
     test_va_encode_coded("nvv4l2h26xenc", "video/x-h265 !", "h265");
     test_va_encode_nvmm_input(argc > 1 ? argv[1] : NULL, "nvv4l2h264enc", "h264");
     test_va_encode_nvmm_input(argc > 1 ? argv[1] : NULL, "nvv4l2h265enc", "h265");
+    test_va_timeline("nvv4l2h264enc", 0, FALSE);
+    test_va_timeline("nvv4l2h265enc", 0, FALSE);
+    test_va_timeline("nvv4l2h264enc", 0, TRUE);
+    test_va_timeline("nvv4l2h264enc", 2, FALSE);
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

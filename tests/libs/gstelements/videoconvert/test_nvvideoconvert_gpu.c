@@ -1058,6 +1058,102 @@ static void test_hip_yuv_inverses(void)
     }
 }
 
+/* A device surface of w x h RGBA with every byte set to `value`. */
+static NvBufSurface *device_rgba(int w, int h, guint8 value)
+{
+    NvBufSurfaceCreateParams p;
+    memset(&p, 0, sizeof p);
+    p.width = (uint32_t)w;
+    p.height = (uint32_t)h;
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *s = NULL;
+    CHECK(NvBufSurfaceCreate(&s, 1, &p) == 0 && s, "device RGBA surface");
+    if (!s)
+        return NULL;
+    s->numFilled = 1;
+    CHECK(NvBufSurfaceMemSet(s, 0, 0, value) == 0, "fill device RGBA surface");
+    return s;
+}
+
+static guint8 device_first_byte(NvBufSurface *s)
+{
+    guint8 v = 0;
+#ifdef __HIP_PLATFORM_AMD__
+    CHECK(hipMemcpy(&v, s->surfaceList[0].dataPtr, 1, hipMemcpyDeviceToHost) == hipSuccess,
+          "read device surface");
+#endif
+    return v;
+}
+
+/* Only memory:NVMM caps make a buffer's memory an NvBufSurface descriptor
+ * (gstnvvideoconvert.c output_surface). Under raw caps a frame whose single
+ * memory happens to be descriptor-sized holds pixels, and the HIP frame path
+ * converts those pixels; under NVMM caps the descriptor's device surfaces are
+ * converted. A surface attached as qdata counts under any caps. */
+static void test_hip_frame_descriptor_only_under_nvmm(void)
+{
+    const int w = (int)(sizeof(NvBufSurface) / 12), h = 3;
+    CHECK(sizeof(NvBufSurface) % 12 == 0, "descriptor size is a 3-row RGBA frame");
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+    NvBufSurface *src = device_rgba(w, h, 0x40), *dst = device_rgba(w, h, 0x11);
+    if (!src || !dst)
+        goto out;
+    for (int nvmm = 0; nvmm < 2; nvmm++) {
+        CHECK(NvBufSurfaceMemSet(dst, 0, 0, 0x11) == 0, "reset device destination");
+        GstVideoInfo info;
+        gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, w, h);
+        CHECK(info.size == sizeof(NvBufSurface), "frame size equals the descriptor size");
+        /* NVMM: the memory is the descriptor itself, as NVMM pools hand it out.
+         * Raw: the same bytes copied into an ordinary pixel buffer. */
+        GstBuffer *inb, *outb;
+        if (nvmm) {
+            inb = gst_buffer_new_wrapped_full(0, src, sizeof(NvBufSurface), 0, sizeof(NvBufSurface),
+                                              NULL, NULL);
+            outb = gst_buffer_new_wrapped_full(0, dst, sizeof(NvBufSurface), 0,
+                                               sizeof(NvBufSurface), NULL, NULL);
+        }
+        else {
+            inb = gst_buffer_new_allocate(NULL, sizeof(NvBufSurface), NULL);
+            outb = gst_buffer_new_allocate(NULL, sizeof(NvBufSurface), NULL);
+            gst_buffer_fill(inb, 0, src, sizeof(NvBufSurface));
+            gst_buffer_fill(outb, 0, dst, sizeof(NvBufSurface));
+        }
+        NvBufSurface dst_before = *dst;
+        GstVideoFrame in_f, out_f;
+        CHECK(gst_video_frame_map(&in_f, &info, inb, GST_MAP_READ), "map descriptor-sized in");
+        CHECK(gst_video_frame_map(&out_f, &info, outb, GST_MAP_READWRITE),
+              "map descriptor-sized out");
+        GstNvHipScratch *scratch = gst_nv_hip_scratch_new();
+        CHECK(gst_nv_convert_frame_hip_scratch(scratch, &in_f, &out_f, &unset, &unset, 0, 0, TRUE,
+                                               nvmm, nvmm) == TRUE,
+              "descriptor-sized frame converts");
+        if (nvmm) {
+            CHECK(device_first_byte(dst) == 0x40, "NVMM: the descriptor's device surface is written");
+            CHECK(memcmp(&dst_before, dst, sizeof(NvBufSurface)) == 0,
+                  "NVMM: the output descriptor is left as it is");
+        }
+        else {
+            CHECK(memcmp(GST_VIDEO_FRAME_PLANE_DATA(&out_f, 0),
+                         GST_VIDEO_FRAME_PLANE_DATA(&in_f, 0), sizeof(NvBufSurface)) == 0,
+                  "raw caps: output pixels are the converted input pixels");
+            CHECK(device_first_byte(dst) == 0x11,
+                  "raw caps: bytes that look like a descriptor are not followed");
+        }
+        gst_nv_hip_scratch_free(scratch);
+        gst_video_frame_unmap(&in_f);
+        gst_video_frame_unmap(&out_f);
+        gst_buffer_unref(inb);
+        gst_buffer_unref(outb);
+    }
+out:
+    if (src)
+        NvBufSurfaceDestroy(src);
+    if (dst)
+        NvBufSurfaceDestroy(dst);
+}
+
 /* Consecutive same-size frames must not hipMalloc every call (packet contract).
  * Counter is actual hipMalloc, not a scratch-slot layout mirror. */
 static void test_hip_scratch_reuse(void)
@@ -1076,7 +1172,8 @@ static void test_hip_scratch_reuse(void)
     CHECK(scratch != NULL, "hip scratch new");
 
     guint64 c0 = gst_nv_hip_malloc_count();
-    CHECK(gst_nv_convert_frame_hip_scratch(scratch, &in_f, &out_f, &unset, &unset, 1, 0, TRUE) ==
+    CHECK(gst_nv_convert_frame_hip_scratch(scratch, &in_f, &out_f, &unset, &unset, 1, 0, TRUE, FALSE,
+                                           FALSE) ==
               TRUE,
           "first 1080p scratch convert");
     guint64 c1 = gst_nv_hip_malloc_count();
@@ -1084,7 +1181,8 @@ static void test_hip_scratch_reuse(void)
     guint8 *d = GST_VIDEO_FRAME_PLANE_DATA(&out_f, 0);
     CHECK(d[0] > 150 && d[1] < 50, "scratch convert red-ish");
 
-    CHECK(gst_nv_convert_frame_hip_scratch(scratch, &in_f, &out_f, &unset, &unset, 1, 0, TRUE) ==
+    CHECK(gst_nv_convert_frame_hip_scratch(scratch, &in_f, &out_f, &unset, &unset, 1, 0, TRUE, FALSE,
+                                           FALSE) ==
               TRUE,
           "second 1080p scratch convert");
     guint64 c2 = gst_nv_hip_malloc_count();
@@ -2905,6 +3003,7 @@ int main(int argc, char **argv)
 #endif
     CHECK(gst_nv_hip_available() == TRUE, "hip available");
     test_hip_scratch_reuse();
+    test_hip_frame_descriptor_only_under_nvmm();
     test_hip_host_fallback_memcpy_and_match();
     test_hip_device_resident_1080p();
     test_hip_device_nv12_to_rgba_throughput();

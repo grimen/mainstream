@@ -4,7 +4,7 @@
 
 - Repository: https://github.com/grimen/Savant
 - Branch: `mainstream/amd`
-- Revision: `e8baaeb358996420f830eacb72ad66ab9f344719`
+- Revision: `bfc946e07fce053882528c641863a8614c0e6087`
 - Submodule: `examples/savant`
 
 ```sh

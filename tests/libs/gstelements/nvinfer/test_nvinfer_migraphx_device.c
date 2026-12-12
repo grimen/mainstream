@@ -1324,6 +1324,12 @@ static void test_large_config_chunks_at_safe_capacity(void)
                 frame->source_frame_width = frame->source_frame_height = 32;
                 nvds_add_frame_meta_to_batch(batch, frame);
             }
+            /* batch-size=16 asks for sixteen frames per batch; capacity four is
+             * how they run. Up to the configured batch-size a buffer is a
+             * candidate for the overlap slots, which chunk it the same way. */
+            if (n)
+                CHECK(nvinfer_engine_primary_batch_eligible(eng, batch, surf),
+                      "a batch within the configured batch-size is eligible above capacity");
             uint64_t before = nvinfer_engine_provider_call_count();
             gboolean ok = check_primary_batch(eng, batch, surf);
             CHECK(ok, "full, partial, reordered, and empty batches accept chunking");
@@ -1600,7 +1606,7 @@ done:
  * all others on the pushing thread, which is how the tests tell the paths apart.
  */
 #define RIG_MAX_BUFFERS 16
-#define RIG_MAX_FRAMES 4
+#define RIG_MAX_FRAMES 8
 
 typedef struct {
     GMutex lock;
@@ -1939,6 +1945,48 @@ static void test_element_batch_that_does_not_fit_uses_per_frame_fallback(void)
     rig_stop(&rig);
 }
 
+/* batch-size above the safe capacity (16 runs as chunks of four): buffers up
+ * to the configured batch-size still alternate over both overlap contexts
+ * when overlap is enabled for that batch-size.
+ * Before, a buffer larger than the capacity stayed on the synchronous path and
+ * the second context got no work (N16 lost about 30%). */
+static void test_element_large_batch_uses_both_contexts(void)
+{
+    NvInferEngine *reference = open_tiny_batch(TRUE, 1);
+    float expected[6];
+    for (guint i = 0; i < 6; i++)
+        expected[i] = rig_reference(reference, (guint8)(40 + 10 * i));
+    nvinfer_engine_close(reference);
+    /* Overlap at batch-size 8 and above is opt-in (the frozen perf protocol
+     * sets it); without it these buffers stay on the synchronous path. */
+    gchar *saved = g_strdup(g_getenv("MAINSTREAM_NVINFER_OVERLAP"));
+    g_setenv("MAINSTREAM_NVINFER_OVERLAP", "1", TRUE);
+    ElementRig rig;
+    if (!rig_start(&rig, 16, 0))
+        goto out;
+    for (guint i = 0; i < 4; i++)
+        CHECK(rig_push(&rig, 6, 40, i) == GST_FLOW_OK, "six-frame buffer accepted");
+    CHECK(rig_wait_buffers(&rig, 4), "every buffer reaches downstream");
+    for (guint i = 0; i < 4 && i < rig.n_buffers; i++) {
+        CHECK(rig.pts[i] == i, "buffers leave in input order");
+        CHECK(rig.off_thread[i], "a buffer within batch-size takes an overlap slot");
+        CHECK(rig.frames[i] == 6, "every frame stays in its buffer");
+        for (guint f = 0; f < 6; f++)
+            CHECK(rig_value_is(&rig, i, f, expected[f]),
+                  "every chunked frame carries its own output");
+    }
+    CHECK(gst_pad_push_event(rig.src, gst_event_new_eos()), "EOS accepted");
+    CHECK(rig.eos && rig.buffers_at_eos == 4, "EOS follows every buffer downstream");
+    CHECK(!rig_posted_error(&rig), "no element error");
+out:
+    rig_stop(&rig);
+    if (saved)
+        g_setenv("MAINSTREAM_NVINFER_OVERLAP", saved, TRUE);
+    else
+        g_unsetenv("MAINSTREAM_NVINFER_OVERLAP");
+    g_free(saved);
+}
+
 /* interval=1 infers every other batch. A skipped buffer is pushed by the base
  * class right behind a buffer that an overlap slot still owns. */
 static void test_element_interval_skip_keeps_order(void)
@@ -2047,6 +2095,7 @@ int main(int argc, char **argv)
     test_element_batch_that_does_not_fit_uses_per_frame_fallback();
     test_element_interval_skip_keeps_order();
     test_element_flush_restarts_overlap();
+    test_element_large_batch_uses_both_contexts();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

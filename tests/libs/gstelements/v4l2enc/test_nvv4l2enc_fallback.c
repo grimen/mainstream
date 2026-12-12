@@ -195,7 +195,15 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: %s [--static] <path to gstnvv4l2enc plugin>\n", argv[0]);
         return 2;
     }
-    /* No VA encoders on the test host, and no software encoders either. */
+    /* No VA encoders on the test host, and no software encoders either. The
+     * VA encode path has its own test (nvv4l2enc_va). */
+    GList *features = gst_registry_get_feature_list(gst_registry_get(), GST_TYPE_ELEMENT_FACTORY);
+    for (GList *l = features; l; l = l->next) {
+        const gchar *name = gst_plugin_feature_get_name(l->data);
+        if (g_str_has_prefix(name, "va") && g_str_has_suffix(name, "enc"))
+            gst_registry_remove_feature(gst_registry_get(), l->data);
+    }
+    gst_plugin_feature_list_free(features);
     remove_feature("x264enc");
     remove_feature("x265enc");
     CHECK(gst_element_factory_find("x264enc") == NULL, "x264enc hidden");

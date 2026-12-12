@@ -86,7 +86,7 @@
   },
   "open_sequence_provenance": {
     "source_path": "src/libs/gstelements/nvdspreprocess/preprocess_sequence.cpp",
-    "source_sha256": "b4130813bda1d672d2e0d0899c09b20b70ce6dc689f031be464ad62337433dba",
-    "review_url": "https://github.com/grimen/mainstream/pull/1146"
+    "source_sha256": "f530ecad92c8e2800b0aca43f46836c809daf7fabf70bba520798e6e177e54df",
+    "review_url": "https://github.com/grimen/mainstream/pull/1178"
   }
 }

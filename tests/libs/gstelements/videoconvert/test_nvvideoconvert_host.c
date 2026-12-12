@@ -21,7 +21,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #include <gst/gst.h>
 #include <gst/check/gstharness.h>
@@ -1051,24 +1050,12 @@ static void test_element_raw_frame_sized_like_descriptor(void)
     gst_harness_teardown(h);
 }
 
-/* Push one frame in a child process; TRUE when the child exits normally and
- * the push returned want. A crash in the element is a FALSE, not a test abort. */
-static gboolean push_in_child(const char *in_caps, const char *out_caps, const guint8 *pix, gsize n,
-                              GstFlowReturn want)
-{
-    pid_t pid = fork();
-    if (pid == 0) {
-        GstHarness *h = gst_harness_new("nvvideoconvert");
-        gst_harness_set_caps_str(h, in_caps, out_caps);
-        GstFlowReturn fr = gst_harness_push(h, gst_buffer_new_memdup(pix, n));
-        gst_harness_teardown(h);
-        _exit(fr == want ? 0 : 1);
-    }
-    int status = 0;
-    if (pid < 0 || waitpid(pid, &status, 0) != pid)
-        return FALSE;
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
-}
+/* The descriptor-shaped DMABuf push runs in a fresh process (this binary
+ * re-executed): the HIP runtime is not fork-safe, and earlier cases in this
+ * process may already have initialised it. A crash in the element is a
+ * failed check, not a test abort. */
+static const char *g_self;
+#define DESCRIPTOR_CHILD_ARG "--dmabuf-descriptor-push"
 
 /* Only memory:NVMM caps make a buffer's memory an NvBufSurface descriptor
  * (Gst-nvvideoconvert: "provides NVMM or RAW memory at the output"). Under
@@ -1076,8 +1063,9 @@ static gboolean push_in_child(const char *in_caps, const char *out_caps, const g
  * the descriptor's size, so the converter must not read them as a surface to
  * reuse. The pixels here would read as a one-frame CUDA-device surface whose
  * surfaceList points at an unmapped address. Without device memory the
- * DMABuf output is then a flow error (the CPU alias does not apply). */
-static void test_element_dmabuf_output_pixels_not_descriptor(void)
+ * DMABuf output is then a flow error (the CPU alias does not apply).
+ * Returns the child's exit status: 0 when the push returned what it should. */
+static int dmabuf_descriptor_push(void)
 {
     NvBufSurfaceCreateParams p = {0};
     p.width = 4;
@@ -1092,7 +1080,8 @@ static void test_element_dmabuf_output_pixels_not_descriptor(void)
         want = GST_FLOW_OK;
     }
     guint8 pix[4 * 6 * 3] = {0};
-    CHECK(sizeof pix == sizeof(NvBufSurface), "RGB 4x6 frame has the descriptor's size");
+    if (sizeof pix != sizeof(NvBufSurface))
+        return 2;
     NvBufSurface overlay = {0};
     overlay.gpuId = 0;
     overlay.batchSize = 1;
@@ -1100,9 +1089,25 @@ static void test_element_dmabuf_output_pixels_not_descriptor(void)
     overlay.memType = NVBUF_MEM_CUDA_DEVICE;
     overlay.surfaceList = (NvBufSurfaceParams *)(guintptr)0x10;
     memcpy(pix, &overlay, sizeof overlay);
-    CHECK(push_in_child("video/x-raw,format=RGB,width=4,height=6,framerate=30/1",
-                        "video/x-raw(memory:DMABuf),format=RGB,width=4,height=6,framerate=30/1",
-                        pix, sizeof pix, want),
+    GstHarness *h = gst_harness_new("nvvideoconvert");
+    gst_harness_set_caps_str(h, "video/x-raw,format=RGB,width=4,height=6,framerate=30/1",
+                             "video/x-raw(memory:DMABuf),format=RGB,width=4,height=6,framerate=30/1");
+    GstFlowReturn fr = gst_harness_push(h, gst_buffer_new_memdup(pix, sizeof pix));
+    gst_harness_teardown(h);
+    return fr == want ? 0 : 1;
+}
+
+static void test_element_dmabuf_output_pixels_not_descriptor(void)
+{
+    CHECK(sizeof(guint8[4 * 6 * 3]) == sizeof(NvBufSurface), "RGB 4x6 frame has the descriptor's size");
+    gchar *argv[] = {(gchar *)g_self, (gchar *)DESCRIPTOR_CHILD_ARG, NULL};
+    gint status = -1;
+    GError *err = NULL;
+    gboolean spawned = g_spawn_sync(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL,
+                                    &status, &err);
+    CHECK(spawned, "re-execute the test for the DMABuf push");
+    g_clear_error(&err);
+    CHECK(spawned && g_spawn_check_wait_status(status, NULL),
           "DMABuf output pixels shaped like a descriptor are not read as a surface");
 }
 
@@ -1432,6 +1437,9 @@ int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
     CHECK(gst_nvvideoconvert_register(NULL), "register");
+    g_self = argv[0];
+    if (argc == 2 && strcmp(argv[1], DESCRIPTOR_CHILD_ARG) == 0)
+        return dmabuf_descriptor_push();
     test_yuv_inputs_to_rgb_outputs();
     test_rgb_inputs_to_yuv_outputs();
     test_packed_rgb_byte_orders();

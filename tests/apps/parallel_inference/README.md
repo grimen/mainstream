@@ -61,7 +61,7 @@ input<TAB>name<TAB>path<TAB>sha256<TAB>minimum-sources<TAB>seed
 Relative paths resolve below `ASSET_ROOT`; absolute input paths are accepted and
 hashed directly. `verify_hardware_binding.py` also checks the input path against
 the enabled source CSV, requires the exact integration base
-`e20c5fd95881920b7ac7a897404b450a952041b0`, and verifies immutable Git tree IDs
+`0b636fc276d1f9aaf13fe7cecb6fecc7221013c7`, and verifies immutable Git tree IDs
 plus a clean tracked/untracked state for the shipped apps and configs. Validate
 the completed contract before any device run:
 

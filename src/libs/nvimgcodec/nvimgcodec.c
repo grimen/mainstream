@@ -471,20 +471,9 @@ static int gst_have_factory(const char *name)
     return 1;
 }
 
-static const char *gst_pick_decoder(void)
-{
-    static const char *names[] = {"vajpegdec", "jpegdec", "avdec_mjpeg", NULL};
-    int i;
-
-    /* Callers return before asking when turbojpeg is forced. */
-    if (decoder_is_va())
-        return gst_have_factory("vajpegdec") ? "vajpegdec" : NULL;
-    for (i = 0; names[i]; i++) {
-        if (gst_have_factory(names[i]))
-            return names[i];
-    }
-    return NULL;
-}
+/* GStreamer JPEG decoders in nvImageCodec-style priority order: hardware
+ * first, then the CPU decoders. */
+static const char *const k_gst_jpeg_decoders[] = {"vajpegdec", "jpegdec", "avdec_mjpeg", NULL};
 
 static const char *gst_pick_encoder(void)
 {
@@ -515,8 +504,34 @@ static int gst_encoder_has_quality(const char *enc_name)
     return strcmp(enc_name, "jpegenc") == 0 || strcmp(enc_name, "vajpegenc") == 0;
 }
 
+static int gst_image_decode_with(const unsigned char *bytes, size_t len, const char *codec,
+                                 const char *dec, NvImgCodecImage *out);
+
+/* nvImageCodec tries its decoders in priority order and moves on when one
+ * cannot take the image. A VA JPEG decoder has a minimum picture size (VCN
+ * JPEG: 64x64) and refuses smaller streams, so in auto mode a JPEG the VA
+ * decoder fails on goes to the next GStreamer decoder. Forced VA stays VA. */
 static int gst_image_decode(const unsigned char *bytes, size_t len, const char *codec,
                             NvImgCodecImage *out)
+{
+    if (strcmp(codec, "jpeg") != 0)
+        return gst_image_decode_with(bytes, len, codec,
+                                     strcmp(codec, "jpeg2k") == 0 ? "openjpegdec" : "pngdec", out);
+    if (decoder_is_va())
+        return gst_image_decode_with(bytes, len, codec, "vajpegdec", out);
+    int st = NVIMGCODEC_STATUS_MISSED_DEPENDENCIES;
+    for (int i = 0; k_gst_jpeg_decoders[i]; i++) {
+        if (!gst_have_factory(k_gst_jpeg_decoders[i]))
+            continue;
+        st = gst_image_decode_with(bytes, len, codec, k_gst_jpeg_decoders[i], out);
+        if (st == NVIMGCODEC_STATUS_SUCCESS || st == NVIMGCODEC_STATUS_MISSED_DEPENDENCIES)
+            return st;
+    }
+    return st;
+}
+
+static int gst_image_decode_with(const unsigned char *bytes, size_t len, const char *codec,
+                                 const char *dec_name, NvImgCodecImage *out)
 {
     GError *err = NULL;
     GstElement *pipe = NULL, *src = NULL, *sink = NULL;
@@ -536,10 +551,7 @@ static int gst_image_decode(const unsigned char *bytes, size_t len, const char *
     int rc = NVIMGCODEC_STATUS_EXECUTION_FAILED;
 
     gst_ensure();
-    dec = strcmp(codec, "jpeg") == 0 ? gst_pick_decoder()
-                                     : (strcmp(codec, "jpeg2k") == 0 ? "openjpegdec" : "pngdec");
-    if (!dec)
-        return NVIMGCODEC_STATUS_MISSED_DEPENDENCIES;
+    dec = dec_name;
     if (!gst_have_factory(dec))
         return NVIMGCODEC_STATUS_MISSED_DEPENDENCIES;
     if (!gst_have_factory("videoconvert") || !gst_have_factory("appsrc") ||
@@ -848,13 +860,9 @@ const char *nvimgcodec_backend(void)
     return "turbojpeg";
 #else
 #ifdef MAINSTREAM_HAVE_GST_JPEG
-    gst_ensure();
-    if (gst_have_factory("vajpegdec"))
-        return "vajpegdec";
-    if (gst_have_factory("jpegdec"))
-        return "jpegdec";
-    if (gst_have_factory("avdec_mjpeg"))
-        return "avdec_mjpeg";
+    for (int i = 0; k_gst_jpeg_decoders[i]; i++)
+        if (gst_have_factory(k_gst_jpeg_decoders[i]))
+            return k_gst_jpeg_decoders[i];
 #endif
     return "none";
 #endif
@@ -900,7 +908,10 @@ int nvimgcodec_available(void)
 #if defined(MAINSTREAM_HAVE_TURBOJPEG)
     return 1;
 #elif defined(MAINSTREAM_HAVE_GST_JPEG)
-    return gst_pick_decoder() != NULL;
+    for (int i = 0; k_gst_jpeg_decoders[i]; i++)
+        if (gst_have_factory(k_gst_jpeg_decoders[i]))
+            return 1;
+    return 0;
 #else
     return 0;
 #endif

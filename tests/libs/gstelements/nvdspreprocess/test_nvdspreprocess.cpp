@@ -2001,6 +2001,9 @@ static void test_sequence_api_without_device(void)
     void *session = nvdspreprocess_sequence_open(&five, NULL, 0);
     CHECK(session == NULL && !five.error_reason.empty(),
           "sequence session without a device or library reports why");
+    CHECK(five.error_reason.find("failed to load") == std::string::npos ||
+              five.error_reason.find("/nonexistent-dir/libseq.so") != std::string::npos,
+          "a library that fails to load is named in the reason");
     nvdspreprocess_sequence_close(session);
     nvdspreprocess_sequence_close(NULL);
     RgbaFrame f(1, 1, 1, 1, 1);

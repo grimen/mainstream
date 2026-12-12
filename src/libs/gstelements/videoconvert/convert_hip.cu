@@ -1396,13 +1396,26 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
                                   gint interpolation, gint flip, gboolean allow_odd)
 {
     return gst_nv_convert_frame_hip_scratch(default_hip_scratch(), in, out, src_crop, dst_crop,
-                                            interpolation, flip, allow_odd);
+                                            interpolation, flip, allow_odd, FALSE, FALSE);
+}
+
+/* Only memory:NVMM caps make a buffer's memory an NvBufSurface descriptor;
+ * under other caps a descriptor-sized memory holds pixels and only a surface
+ * attached as qdata counts (the element's output_surface rule). */
+static NvBufSurface *frame_surface(GstBuffer *buf, gboolean nvmm)
+{
+    if (!buf)
+        return NULL;
+    if (nvmm)
+        return gst_nv_convert_peek_surface(buf);
+    return (NvBufSurface *)gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                                     g_quark_from_static_string("nvbufsurface"));
 }
 
 gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVideoFrame *in,
                                           GstVideoFrame *out, const GstNvCrop *src_crop,
                                           const GstNvCrop *dst_crop, gint interpolation, gint flip,
-                                          gboolean allow_odd)
+                                          gboolean allow_odd, gboolean in_nvmm, gboolean out_nvmm)
 {
     (void)allow_odd;
     if (!scratch || !in || !out)
@@ -1449,8 +1462,8 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
     if (crop_w <= 0 || crop_h <= 0 || dst_cw <= 0 || dst_ch <= 0)
         return FALSE;
     {
-        NvBufSurface *is = in->buffer ? gst_nv_convert_peek_surface(in->buffer) : NULL;
-        NvBufSurface *os = out->buffer ? gst_nv_convert_peek_surface(out->buffer) : NULL;
+        NvBufSurface *is = frame_surface(in->buffer, in_nvmm);
+        NvBufSurface *os = frame_surface(out->buffer, out_nvmm);
         if (is && os && is->memType == NVBUF_MEM_CUDA_DEVICE &&
             os->memType == NVBUF_MEM_CUDA_DEVICE)
             return hip_convert_surfaces(scratch, is, 0, os, 0, &sc, &dc, interpolation, flip,

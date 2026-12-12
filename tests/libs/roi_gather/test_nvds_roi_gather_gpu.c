@@ -20,6 +20,31 @@ static int g_fail;
         }                                                                                          \
     } while (0)
 
+/* CPU maps per surface while a gather runs. NvBufSurfaceMap may shadow a
+ * device-only surface on the host, so "no host fallback" is observed as the
+ * gather itself never mapping a device surface. */
+static const NvBufSurface *g_watch[2];
+static int g_watch_maps[2], g_watching;
+int __real_NvBufSurfaceMap(NvBufSurface *, int, int, NvBufSurfaceMemMapFlags);
+int __wrap_NvBufSurfaceMap(NvBufSurface *s, int index, int plane, NvBufSurfaceMemMapFlags type)
+{
+    for (int i = 0; g_watching && i < 2; i++)
+        if (s == g_watch[i])
+            g_watch_maps[i]++;
+    return __real_NvBufSurfaceMap(s, index, plane, type);
+}
+static int gather_watched(NvBufSurface *src, uint32_t index, const NvDsRoiBox *rois, uint32_t n,
+                          NvBufSurface *dst, int bilinear)
+{
+    g_watch[0] = src;
+    g_watch[1] = dst;
+    g_watch_maps[0] = g_watch_maps[1] = 0;
+    g_watching = 1;
+    int rc = nvds_roi_gather(src, index, rois, n, dst, bilinear);
+    g_watching = 0;
+    return rc;
+}
+
 static int hip_n(void)
 {
 #ifdef __HIP_PLATFORM_AMD__
@@ -50,10 +75,6 @@ static void test_device_batch(int bilinear)
     CHECK(NvBufSurfaceCreate(&dst, 3, &p) == 0, "device destination batch");
     if (!src || !dst)
         goto cleanup;
-    CHECK(NvBufSurfaceMap(src, 1, 0, NVBUF_MAP_READ) == -1,
-          "source is device-only, with no host fallback");
-    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_WRITE) == -1,
-          "destination is device-only, with no host fallback");
 
     uint8_t host[4 * 4 * 4];
     memset(host, 0, sizeof(host));
@@ -72,8 +93,10 @@ static void test_device_batch(int bilinear)
                       hipMemcpyHostToDevice) == hipSuccess,
           "upload selected source batch item");
     NvDsRoiBox rois[3] = {{1, 1, 1, 1}, {2, 2, 1, 1}, {0, 2, 2, 2}};
-    CHECK(nvds_roi_gather(src, 1, rois, 3, dst, bilinear) == 0,
+    CHECK(gather_watched(src, 1, rois, 3, dst, bilinear) == 0,
           "device-to-device packed ROI gather");
+    CHECK(g_watch_maps[0] == 0, "source is read on the device, with no host fallback");
+    CHECK(g_watch_maps[1] == 0, "destination is written on the device, with no host fallback");
     for (int i = 0; i < 3; i++) {
         uint8_t result[5 * 3 * 4];
         NvBufSurfaceParams *dp = &dst->surfaceList[i];
@@ -125,8 +148,6 @@ static void test_mixed_memory(int source_device)
     memcpy(host + (1 * 4 + 1) * 4, color, 4);
     NvBufSurfaceParams *sp = &src->surfaceList[0];
     if (source_device) {
-        CHECK(NvBufSurfaceMap(src, 0, 0, NVBUF_MAP_READ) == -1,
-              "mixed source device cannot use CPU fallback");
         CHECK(hipMemcpy2D(sp->dataPtr, sp->planeParams.pitch[0], host, 16, 16, 4,
                           hipMemcpyHostToDevice) == hipSuccess,
               "mixed device source upload");
@@ -137,12 +158,13 @@ static void test_mixed_memory(int source_device)
         for (int y = 0; y < 4; y++)
             memcpy(mapped + (size_t)y * sp->planeParams.pitch[0], host + y * 16, 16);
         CHECK(NvBufSurfaceUnMap(src, 0, 0) == 0, "mixed host source unmap");
-        CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_WRITE) == -1,
-              "mixed destination device cannot use CPU fallback");
     }
 
     NvDsRoiBox roi = {1, 1, 1, 1};
-    CHECK(nvds_roi_gather(src, 0, &roi, 1, dst, 1) == 0, "mixed host/device bilinear gather");
+    CHECK(gather_watched(src, 0, &roi, 1, dst, 1) == 0, "mixed host/device bilinear gather");
+    CHECK(g_watch_maps[source_device ? 0 : 1] == 0,
+          "the mixed device side is used on the device, with no CPU fallback");
+    CHECK(g_watch_maps[source_device ? 1 : 0] > 0, "the mixed host side is mapped on the CPU");
     uint8_t result[5 * 3 * 4];
     NvBufSurfaceParams *dp = &dst->surfaceList[0];
     if (source_device) {

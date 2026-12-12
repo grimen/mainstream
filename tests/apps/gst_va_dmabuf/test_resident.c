@@ -52,15 +52,26 @@ gboolean __wrap_gst_video_frame_map(GstVideoFrame *v, const GstVideoInfo *i, Gst
         video_maps++;
     return __real_gst_video_frame_map(v, i, b, f);
 }
-int __real_nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *);
-int __wrap_nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *j)
+static void count_preproc(const NvInferPreprocHipJob *j)
 {
     if (monitoring) {
         inferences++;
         if (!j->src_device || !j->dst_device)
             host_preproc++;
     }
+}
+int __real_nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *);
+int __wrap_nvinfer_preproc_nv12_hip(const NvInferPreprocHipJob *j)
+{
+    count_preproc(j);
     return __real_nvinfer_preproc_nv12_hip(j);
+}
+/* Batched primary preprocessing queues each slot on the stream. */
+int __real_nvinfer_preproc_nv12_hip_async(const NvInferPreprocHipJob *);
+int __wrap_nvinfer_preproc_nv12_hip_async(const NvInferPreprocHipJob *j)
+{
+    count_preproc(j);
+    return __real_nvinfer_preproc_nv12_hip_async(j);
 }
 
 static GstBuffer *input(unsigned source, unsigned round)
@@ -142,11 +153,18 @@ static GstPadProbeReturn inspect(GstPad *pad, GstPadProbeInfo *info, gpointer da
         NvBufSurfaceUnMapCudaBuffer(s, (int)f->batch_id);
         if (data) {
             CHECK(f->num_obj_meta == 1 && f->obj_meta_list, "real model produced metadata");
+            /* DS full-frame classification: the result is the classifier
+             * meta's label probability, on a class_id -1 object. */
             if (f->obj_meta_list) {
                 NvDsObjectMeta *o = f->obj_meta_list->data;
+                NvDsClassifierMeta *cm =
+                    o->classifier_meta_list ? o->classifier_meta_list->data : NULL;
+                NvDsLabelInfo *li = cm && cm->label_info_list ? cm->label_info_list->data : NULL;
                 /* Neutral chroma: documented BT.601 limited-range levels. */
                 float expected = (f->source_id ? 150.f : 76.f) / 255.f;
-                CHECK(fabsf(o->confidence - expected) < .002f, "model consumed correct batch slot");
+                CHECK(o->class_id == -1 && li != NULL, "classifier meta on the frame object");
+                CHECK(li && fabsf(li->result_prob - expected) < .002f,
+                      "model consumed correct batch slot");
             }
             frames++;
         }

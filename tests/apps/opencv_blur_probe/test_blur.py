@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verify_evidence import evaluate, sha256
+from verify_evidence import evaluate
 
 
 def file_sha(path: Path) -> str:
@@ -76,14 +76,21 @@ def main():
             raise SystemExit("blur probe rejected: " + "; ".join(errors))
         if payload["source_id"] != 3 or payload["frame_num"] != 4:
             raise SystemExit("frame metadata was not taken from the buffer")
-        held = run(exe, plugin_dir, Path(tmp) / "full.json", "full", env)
-        if held is None:
-            return
-        _payload, pre_f, post_f = held
-        if pre_f != post_f:
-            raise SystemExit("full-frame=1 blurred pixels; blur-objects is object mode only")
-        if sha256(pre_f) != sha256(post_f):
-            raise SystemExit("full-frame capture hashes diverged")
+        # DS gstdsexample.cpp start(): "does not support blurring while
+        # processing full frame" -- full-frame=1 with blur-objects=1 does not start.
+        refused = subprocess.run(
+            [exe, plugin_dir, str(Path(tmp) / "full.json"), "full"],
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        sys.stdout.write(refused.stdout)
+        if refused.returncode != 3 or "start_refused full" not in refused.stdout:
+            raise SystemExit("full-frame=1 with blur-objects=1 must refuse to start, as DS does")
+        if Path(str(Path(tmp) / "full.json") + ".post").exists():
+            raise SystemExit("a refused full-frame start still processed a frame")
     print("opencv_blur_probe_blur: ok")
 
 

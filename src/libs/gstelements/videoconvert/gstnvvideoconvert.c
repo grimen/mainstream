@@ -920,7 +920,8 @@ static GstFlowReturn gst_nvvideoconvert_convert(GstNvVideoConvert *self, GstBuff
     if (self->hip_scratch)
         ok = gst_nv_convert_frame_hip_scratch(
             self->hip_scratch, &in_f, &out_f, &self->src_crop_parsed, &self->dest_crop_parsed,
-            self->interpolation_method, self->flip_method, self->allow_odd_crop);
+            self->interpolation_method, self->flip_method, self->allow_odd_crop,
+            self->in_nvmm_caps, self->out_nvmm_caps);
     else
         ok = gst_nv_convert_frame_hip(&in_f, &out_f, &self->src_crop_parsed,
                                       &self->dest_crop_parsed, self->interpolation_method,

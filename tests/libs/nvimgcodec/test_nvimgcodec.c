@@ -607,9 +607,17 @@ static void test_backend_selection(const unsigned char *jpeg, size_t len)
     CHECK(strcmp(nvimgcodec_encoder_backend(), vaenc ? "vajpegenc" : "none") == 0,
           "forced VA encoder");
     CHECK(nvimgcodec_available() == vadec, "forced VA availability");
-    st = nvimgcodec_decode_mem(jpeg, len, &img);
+    /* VA JPEG decoders have a minimum picture size (VCN: 64x64), above the
+     * 32x24 fixture, so forced VA decodes its own 64x64 red fixture. */
+    size_t va_len = 0;
+    unsigned char *va_jpeg = fixture("va_red_64x64.jpg", &va_len);
+    CHECK(va_jpeg != NULL, "VA fixture");
+    st = va_jpeg ? nvimgcodec_decode_mem(va_jpeg, va_len, &img) : NVIMGCODEC_STATUS_INTERNAL_ERROR;
+    free(va_jpeg);
     if (vadec)
-        CHECK(st == NVIMGCODEC_STATUS_SUCCESS && image_is_packed_rgb(&img, 32, 24), "VA decode");
+        CHECK(st == NVIMGCODEC_STATUS_SUCCESS && image_is_packed_rgb(&img, 64, 64) &&
+                  px(&img, 32, 32)[0] > 200 && px(&img, 32, 32)[1] < 60 && px(&img, 32, 32)[2] < 60,
+              "VA decode");
     else
         CHECK(st == NVIMGCODEC_STATUS_MISSED_DEPENDENCIES, "VA decode without vajpegdec");
     nvimgcodec_image_reset(&img);

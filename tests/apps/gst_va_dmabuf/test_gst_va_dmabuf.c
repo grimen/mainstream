@@ -52,6 +52,7 @@ static int g_fail;
     } while (0)
 
 typedef struct {
+    gboolean require_dmabuf;
     guint buffers;
     guint device_surfaces;
     guint hip_imported;
@@ -105,7 +106,12 @@ static NvBufSurface *peek_nvbufsurface(GstBuffer *buf)
 /* Real VA/HIP surface, not NVBUF_MEM_SYSTEM malloc with a fake memType.
  * Do not require nvbuf_fdmap_from_fd pointer identity: that registry lives in
  * the gst plugin's copy of libnvbufsurface, not this test binary. */
-static int surface_is_real_dmabuf_hip(NvBufSurface *s, const char *where)
+/* NVBUF_MEM_CUDA_DEVICE carries no dma-buf in its contract (nvbufsurface.h:
+ * bufferDesc is valid for SURFACE_ARRAY and HANDLE memory). The mux output is
+ * VA-backed and exported; nvvideoconvert gives non-DMABuf caps a contiguous
+ * HIP surface (no VA mapping churn at N16), so later stages need the device
+ * pointer and its HIP import, not a dma-buf. */
+static int surface_is_real_dmabuf_hip(NvBufSurface *s, const char *where, gboolean require_dmabuf)
 {
     NvBufSurfaceParams *sp;
     int fd;
@@ -124,7 +130,7 @@ static int surface_is_real_dmabuf_hip(NvBufSurface *s, const char *where)
     }
     sp = &s->surfaceList[0];
     fd = (int)sp->bufferDesc;
-    if (fd < 0 || !fd_is_dmabuf(fd)) {
+    if (require_dmabuf && (fd < 0 || !fd_is_dmabuf(fd))) {
         fprintf(stderr, "%s: bufferDesc=%d is not a dma-buf (malloc/memfd fake?)\n", where, fd);
         return 0;
     }
@@ -142,7 +148,7 @@ static int surface_is_real_dmabuf_hip(NvBufSurface *s, const char *where)
         (void)NvBufSurfaceUnMapCudaBuffer(s, 0);
         return 0;
     }
-    printf("%s: CUDA_DEVICE dmabuf fd=%d %ux%u hip=%p\n", where, fd, sp->width, sp->height,
+    printf("%s: CUDA_DEVICE fd=%d %ux%u hip=%p\n", where, fd, sp->width, sp->height,
            sp->mappedAddr.cudaPtr);
     return NvBufSurfaceUnMapCudaBuffer(s, 0) == 0;
 }
@@ -159,7 +165,7 @@ static GstPadProbeReturn probe_surface(GstPad *pad, GstPadProbeInfo *info, gpoin
         return GST_PAD_PROBE_OK;
     ctx->buffers++;
     s = peek_nvbufsurface(buf);
-    if (surface_is_real_dmabuf_hip(s, name ? name : "probe")) {
+    if (surface_is_real_dmabuf_hip(s, name ? name : "probe", ctx->require_dmabuf)) {
         ctx->device_surfaces++;
         ctx->hip_imported++;
     }
@@ -267,6 +273,7 @@ int main(int argc, char **argv)
     memset(&mux_ctx, 0, sizeof mux_ctx);
     memset(&conv_ctx, 0, sizeof conv_ctx);
     memset(&inf_ctx, 0, sizeof inf_ctx);
+    mux_ctx.require_dmabuf = TRUE;
 
     gst_debug_set_active(TRUE);
     gst_debug_add_log_function(nvinfer_log, NULL, NULL);
@@ -324,7 +331,7 @@ int main(int argc, char **argv)
     CHECK(mux_ctx.device_surfaces >= 1, "mux output is real DMABUF/HIP NvBufSurface");
     CHECK(mux_ctx.hip_imported >= 1, "mux HIP import");
     CHECK(conv_ctx.device_surfaces >= 1 || inf_ctx.device_surfaces >= 1,
-          "convert/nvinfer saw DMABUF/HIP NvBufSurface");
+          "convert/nvinfer saw a HIP device NvBufSurface");
     CHECK(g_nvinfer_device_log >= 1, "dummy nvinfer read CUDA_DEVICE surface");
 
     if (g_fail) {

@@ -97,8 +97,13 @@ static int run(const char *plugin_dir, const char *evidence, const char *mode)
         fprintf(stderr, "FAIL: dsexample did not link RGBA\n");
         return 1;
     }
-    if (gst_element_set_state(pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
-        return 1;
+    if (gst_element_set_state(pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
+        /* Reported apart from a failed run: DS refuses some property
+         * combinations at start (gstdsexample.cpp start()). */
+        printf("start_refused %s\n", mode);
+        rc = 3;
+        goto done;
+    }
     buf = make_buffer();
     if (!buf || gst_app_src_push_buffer(GST_APP_SRC(src), buf) != GST_FLOW_OK) {
         fprintf(stderr, "FAIL: push\n");

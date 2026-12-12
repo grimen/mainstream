@@ -30,6 +30,9 @@ def assert_run(server_log: str, client_log: str) -> None:
     assert all(row[1:] == INPUT for row in servers), servers
     assert all(row[1] == 1 and row[2] > 0 and row[3] == 0 for row in clients), clients
     assert all(clients[i][2] > clients[i - 1][2] for i in range(1, FRAMES)), clients
+    srs = [tuple(map(int, row)) for row in SR.findall(client_log)][:FRAMES]
+    assert [row[0] for row in srs] == list(range(FRAMES)), srs
+    assert all(row[1:] == OUTPUT for row in srs), srs
     assert "m_tensor_width:672, m_tensor_height:672" in client_log
     assert "End of stream" in client_log or "destroy_pipeline end" in client_log
     assert "ERROR from element" not in server_log + client_log
@@ -44,6 +47,8 @@ def test_contract_mutations() -> None:
         )
         + "\n"
         + "\n".join(f"IPC_SUPER_RESOLUTION_SR frame={i} width=672 height=672" for i in range(FRAMES))
+        # the unchanged video template library prints its configured tensor size
+        + "\nm_tensor_width:672, m_tensor_height:672"
     )
     server += "\nEnd of stream\n"
     client += "\nEnd of stream\n"
@@ -53,6 +58,8 @@ def test_contract_mutations() -> None:
         client.replace("import_hits=1", "import_hits=-1", 1),
         client.replace("width=672", "width=671", 1),
         client.replace("End of stream", "", 1),
+        client.replace("m_tensor_width:672", "m_tensor_width:640", 1),
+        client.replace("IPC_SUPER_RESOLUTION_SR frame=3", "IPC_SUPER_RESOLUTION_SR frame=9", 1),
     )
     for mutant in mutations:
         try:

@@ -220,8 +220,20 @@ static void test_nvtracker_config_update(void)
           "builtin tracker handles tracker-config-update");
     gst_harness_teardown(h);
 
-    /* No usable low-level library (dummy passthrough): nothing to update. */
+    /* A missing ll-lib-file falls back to the built-in NvMOT, which still
+     * updates its parameters. */
     h = gst_harness_new_parse("nvtracker ll-lib-file=/nonexistent/ms381/libnvmot.so");
+    gst_harness_set_src_caps_str(h, "video/x-raw,format=NV12,width=64,height=64,framerate=30/1");
+    gst_harness_play(h);
+    CHECK(gst_harness_push_event(h, ev_tracker("0", cfg)),
+          "missing ll-lib-file -> built-in tracker handles tracker-config-update");
+    gst_harness_teardown(h);
+
+    /* No NvMOT context (dummy passthrough: three configs for two sub-batches):
+     * nothing to update. */
+    h = gst_harness_new_parse("nvtracker sub-batches=\"0;1\" "
+                              "ll-config-file=\"/nonexistent/a.yml;/nonexistent/b.yml;"
+                              "/nonexistent/c.yml\"");
     gst_harness_set_src_caps_str(h, "video/x-raw,format=NV12,width=64,height=64,framerate=30/1");
     gst_harness_play(h);
     CHECK(!gst_harness_push_event(h, ev_tracker("0", cfg)),

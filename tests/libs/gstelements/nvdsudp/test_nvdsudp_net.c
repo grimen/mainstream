@@ -406,6 +406,27 @@ static void test_src_uri_property(void)
     }
 }
 
+static gint free_udp_port(void)
+{
+    GSocket *s = g_socket_new(G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_DATAGRAM, 0, NULL);
+    GInetAddress *lo = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+    GSocketAddress *any = g_inet_socket_address_new(lo, 0);
+    gint port = 0;
+    if (s && g_socket_bind(s, any, FALSE, NULL)) {
+        GSocketAddress *local = g_socket_get_local_address(s, NULL);
+        if (local) {
+            port = g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(local));
+            g_object_unref(local);
+        }
+    }
+    g_object_unref(any);
+    g_object_unref(lo);
+    if (s)
+        g_object_unref(s);
+    CHECK(port > 0, "a free UDP port");
+    return port;
+}
+
 /* udpsrc contract "reuse: Enable reuse of the port": without reuse a second
  * receiver cannot take a port that is in use; with reuse on both it can. */
 static void test_src_reuse(void)
@@ -434,14 +455,18 @@ static void test_src_reuse(void)
     pipe_free(&a);
     g_free(props);
 
-    if (!rx_open(&a, "address=127.0.0.1 port=0 reuse=true")) {
+    /* udpsrc 1.28 turns reuse off for a dynamically allocated port (port=0),
+     * so both reuse receivers name a port that was free a moment ago. */
+    port = free_udp_port();
+    props = g_strdup_printf("address=127.0.0.1 port=%d reuse=true", port);
+    if (!rx_open(&a, props)) {
         CHECK(0, "rx a parse");
         pipe_free(&a);
+        g_free(props);
         return;
     }
     CHECK(play(&a) != GST_STATE_CHANGE_FAILURE, "first reuse receiver PLAYING");
-    port = rx_port(&a);
-    props = g_strdup_printf("address=127.0.0.1 port=%d reuse=true", port);
+    CHECK(rx_port(&a) == port, "first reuse receiver takes the named port");
     if (rx_open(&b, props)) {
         CHECK(play(&b) != GST_STATE_CHANGE_FAILURE, "second receiver with reuse starts");
         CHECK(rx_port(&b) == port, "second receiver shares the port");
@@ -659,11 +684,49 @@ static void test_src_rivermax_props_store(void)
 /* DS docs: "address/host: ... multicast group", "auto-multicast: join/leave
  * multicast groups", "loop: Multicast loopback". A local sender with loop=true
  * reaches a local receiver joined to the group; with loop=false it does not. */
+/* Whether this host delivers a looped-back multicast datagram at all, checked
+ * with plain sockets (a firewall or the default route's interface can drop
+ * it). Without that the element's loop property cannot be observed. */
+static gboolean host_multicast_loops(const char *group)
+{
+    gboolean ok = FALSE;
+    GInetAddress *g = g_inet_address_new_from_string(group);
+    GSocket *r = g_socket_new(G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_DATAGRAM, 0, NULL);
+    GSocket *t = g_socket_new(G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_DATAGRAM, 0, NULL);
+    GSocketAddress *bind_addr = g_inet_socket_address_new(g, 0);
+    if (r && t && g_socket_bind(r, bind_addr, TRUE, NULL) &&
+        g_socket_join_multicast_group(r, g, FALSE, NULL, NULL)) {
+        GSocketAddress *local = g_socket_get_local_address(r, NULL);
+        guint16 port = local ? g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(local)) : 0;
+        GSocketAddress *to = g_inet_socket_address_new(g, port);
+        g_socket_set_multicast_loopback(t, TRUE);
+        g_socket_set_timeout(r, 1);
+        char buf[8];
+        ok = port && g_socket_send_to(t, to, "probe", 5, NULL, NULL) == 5 &&
+             g_socket_receive(r, buf, sizeof buf, NULL, NULL) == 5;
+        g_object_unref(to);
+        if (local)
+            g_object_unref(local);
+    }
+    g_object_unref(bind_addr);
+    if (r)
+        g_object_unref(r);
+    if (t)
+        g_object_unref(t);
+    g_object_unref(g);
+    return ok;
+}
+
 static void test_multicast_loop(void)
 {
     static const guint8 pkt[] = {'m', 'c', 'a', 's', 't'};
     const char *group = "239.255.77.77";
     gint pass;
+
+    if (!host_multicast_loops(group)) {
+        printf("note: this host does not loop multicast back; multicast loop not checked\n");
+        return;
+    }
 
     for (pass = 0; pass < 2; pass++) {
         gboolean loop = pass == 0;

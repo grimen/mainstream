@@ -21,7 +21,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET gstelements_nvinfer_hip)
     target_compile_options(test_gst_va_dmabuf_resident PRIVATE -Wall -Wextra -Werror)
     target_link_options(test_gst_va_dmabuf_resident PRIVATE
         -Wl,--wrap=NvBufSurfaceMap -Wl,--wrap=gst_video_frame_map
-        -Wl,--wrap=nvinfer_preproc_nv12_hip)
+        -Wl,--wrap=nvinfer_preproc_nv12_hip -Wl,--wrap=nvinfer_preproc_nv12_hip_async)
     set_target_properties(test_gst_va_dmabuf_resident PROPERTIES LINKER_LANGUAGE CXX)
     add_test(NAME gst_va_dmabuf_resident COMMAND test_gst_va_dmabuf_resident NV12 2)
     add_test(NAME gst_va_dmabuf_resident_rgba COMMAND test_gst_va_dmabuf_resident RGBA 2)

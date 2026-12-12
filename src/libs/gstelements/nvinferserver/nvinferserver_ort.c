@@ -229,7 +229,8 @@ static int ensure_ort(const char *lib_path)
             }
         }
         if (!g_lib) {
-            set_err("dlopen libonnxruntime failed: %s", dlerror() ? dlerror() : "not found");
+            const char *why = dlerror(); /* dlerror() clears what it returns */
+            set_err("dlopen libonnxruntime failed: %s", why ? why : "not found");
             return -1;
         }
     }

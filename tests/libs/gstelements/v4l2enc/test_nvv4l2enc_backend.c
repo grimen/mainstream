@@ -193,6 +193,19 @@ static void remove_feature(const char *name)
     gst_object_unref(f);
 }
 
+/* This test covers the software and dummy backends. A VA device on the host
+ * would win the backend choice, so its encoders leave the registry. */
+static void remove_va_encoders(void)
+{
+    GList *features = gst_registry_get_feature_list(gst_registry_get(), GST_TYPE_ELEMENT_FACTORY);
+    for (GList *l = features; l; l = l->next) {
+        const gchar *name = gst_plugin_feature_get_name(l->data);
+        if (g_str_has_prefix(name, "va") && g_str_has_suffix(name, "enc"))
+            gst_registry_remove_feature(gst_registry_get(), l->data);
+    }
+    gst_plugin_feature_list_free(features);
+}
+
 /* x264enc is replaced once by the stand-in; g_mode picks its behaviour per test.
  * (The element class keeps a pointer to its factory, so the factory must stay.) */
 static void use_standin(void)
@@ -712,6 +725,7 @@ int main(int argc, char **argv)
     CHECK(gst_nv_v4l2_enc_register(NULL), "register");
     /* nvvideoconvert is not part of this host chain. */
     remove_feature("nvvideoconvert");
+    remove_va_encoders();
     RUN(test_invalid_property_id_warns);
     RUN(test_h26x_unlinked_defaults_to_h264);
     RUN(test_out_of_range_preset_level);
