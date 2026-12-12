@@ -13,6 +13,9 @@ from pathlib import Path
 from test_contract import assert_run
 
 HERE = Path(__file__).resolve().parent
+# Link flags the build's static archives need outside CMake (--coverage in a
+# coverage build, so __gcov_init resolves). Set by CTest.
+ARCHIVE_LDFLAGS = os.environ.get("MAINSTREAM_ARCHIVE_LDFLAGS", "").split()
 ROOT = HERE.parents[2]
 APP_C = ROOT / "src/apps/sample_apps/deepstream-nvof-test/deepstream_nvof_test.c"
 FIXTURE = ROOT / "tests/fixtures/optical_flow"
@@ -68,6 +71,7 @@ def compile_app(build: Path, work: Path) -> tuple[Path, Path]:
             *gst_libs,
             "-ldl",
             "-lm",
+            *ARCHIVE_LDFLAGS,
             "-o",
             str(probe),
         ]

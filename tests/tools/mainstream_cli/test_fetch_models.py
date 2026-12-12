@@ -62,9 +62,16 @@ class FocusedFetchContractTest(unittest.TestCase):
             self.assertNotIn("openvino", calls.lower())
 
     def test_dest_only_requires_destination_and_rejects_unknown_model(self) -> None:
+        # $MAINSTREAM_MODELS_DIR stands in for --dest, so it must not leak in.
+        env = {k: v for k, v in os.environ.items() if k != "MAINSTREAM_MODELS_DIR"}
         for args in (("--dest-only",), ("--only", "unknown")):
             result = subprocess.run(
-                [str(SCRIPT), *args], capture_output=True, text=True, timeout=10, check=False
+                [str(SCRIPT), *args],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+                env=env,
             )
             self.assertEqual(result.returncode, 2)
 

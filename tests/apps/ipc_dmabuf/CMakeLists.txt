@@ -15,6 +15,7 @@ if(IPC_DMABUF_ENABLE_AMD)
     set_tests_properties(ipc_dmabuf_amd_accept PROPERTIES TIMEOUT 1800
                          ENVIRONMENT "IPC_DMABUF_ALLOW_GPU=1"
                          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..)
+    mainstream_archive_link_env(ipc_dmabuf_amd_accept)
 else()
     mainstream_opt_in_tests(IPC_DMABUF_ENABLE_AMD ipc_dmabuf_amd_accept)
 endif()

@@ -1983,6 +1983,22 @@ static gboolean gst_nvstreammux_sink_event(GstPad *pad, GstObject *parent, GstEv
             return gst_pad_push_event(mux->srcpad, event);
         case GST_EVENT_FLUSH_STOP:
             g_mutex_lock(&mux->lock);
+            if (mpad && !mux->flushing) {
+                /* A FLUSH_STOP without our FLUSH_START flushes one stream:
+                 * deepstream_rt_src_add_del sends it into the sink pad of a
+                 * source it stops. DS keeps it on that stream
+                 * (gst-nvmultistream2/gstnvstreammux.cpp sink_event ->
+                 * NvStreamMux::handle_flush_stop, event unreffed). Forwarding
+                 * it would drop downstream's segment while the other streams
+                 * keep batching. */
+                drain_pad_queue(mux->pending, mpad);
+                drain_pad_queue(mux->pending_audio, mpad);
+                mpad->eos = FALSE;
+                g_cond_broadcast(&mux->cond);
+                g_mutex_unlock(&mux->lock);
+                gst_event_unref(event);
+                return TRUE;
+            }
             pending_clear(mux);
             mux->flushing = FALSE;
             mux->eos_requested = FALSE;

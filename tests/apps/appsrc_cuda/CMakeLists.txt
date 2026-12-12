@@ -15,4 +15,5 @@ if(APPSRC_CUDA_ENABLE_AMD)
     set_tests_properties(appsrc_cuda_amd_accept PROPERTIES TIMEOUT 1200
                          ENVIRONMENT "APPSRC_CUDA_ALLOW_GPU=1"
                          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..)
+    mainstream_archive_link_env(appsrc_cuda_amd_accept)
 endif()

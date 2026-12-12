@@ -22,6 +22,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# Link flags the build's static archives need outside CMake (--coverage in a
+# coverage build, so __gcov_init resolves). Set by CTest.
+ARCHIVE_LDFLAGS = os.environ.get("MAINSTREAM_ARCHIVE_LDFLAGS", "").split()
 ROOT = HERE.parents[2]
 APP_C = ROOT / "src/apps/sample_apps/deepstream-appsrc-cuda-test/deepstream_appsrc_cuda_test_app.c"
 SHIPPED_CFG = ROOT / "src/apps/sample_apps/deepstream-appsrc-cuda-test/dstest_appsrc_config.txt"
@@ -155,6 +158,7 @@ def compile_app(build: Path, work: Path) -> Path:
         "-ldl",
         "-lpthread",
         "-lm",
+        *ARCHIVE_LDFLAGS,
         "-o",
         str(app),
     ]

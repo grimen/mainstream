@@ -161,6 +161,11 @@ def run_until(
             proc.kill()
             proc.wait(timeout=5)
     output = "".join(chunks)
+    # A script may print its last probe lines and exit on its own before the
+    # loop above reads them (runtime_source_add_delete quits once every source
+    # stopped); the tail read after it exited counts too.
+    if not matched and pattern.search(output):
+        matched = True
     if not matched:
         fail(f"{Path(argv[1]).name} produced no required functional output:\n{output[-2500:]}")
     return output

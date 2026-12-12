@@ -547,6 +547,11 @@ def compile_app(build: Path, work: Path) -> Path:
     libs = subprocess.check_output(
         ["pkg-config", "--libs", "gstreamer-1.0", "gstreamer-video-1.0"], text=True
     ).split()
+    # libnvbufsurface.a carries the VA/DRM/EGL backends; a static archive
+    # brings no link dependencies of its own.
+    surface_libs = subprocess.check_output(
+        ["pkg-config", "--libs", "libdrm", "libva", "libva-drm", "gbm", "egl"], text=True
+    ).split()
     shutil.copy2(APP_C, work / "deepstream_anomaly_detection_test.c")
     run(
         [
@@ -568,6 +573,7 @@ def compile_app(build: Path, work: Path) -> Path:
             str(library(build, "nvbufsurface")),
             "-Wl,--end-group",
             *libs,
+            *surface_libs,
             "-L/opt/rocm/lib",
             "-lamdhip64",
             "-ldl",

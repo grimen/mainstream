@@ -430,6 +430,104 @@ static void test_batch_size_one_push_pull(void)
     teardown_pads(push, recv, mux);
 }
 
+typedef struct {
+    GAsyncQueue *q;
+    gint flush_stops;
+    gint buffers_without_segment;
+} FlushRecvCtx;
+
+static GstFlowReturn flush_recv_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
+{
+    FlushRecvCtx *ctx = gst_pad_get_element_private(pad);
+    GstEvent *seg = gst_pad_get_sticky_event(pad, GST_EVENT_SEGMENT, 0);
+    (void)parent;
+    if (seg)
+        gst_event_unref(seg);
+    else
+        g_atomic_int_inc(&ctx->buffers_without_segment);
+    g_async_queue_push(ctx->q, buf);
+    return GST_FLOW_OK;
+}
+
+static gboolean flush_recv_event(GstPad *pad, GstObject *parent, GstEvent *event)
+{
+    FlushRecvCtx *ctx = gst_pad_get_element_private(pad);
+    (void)parent;
+    if (GST_EVENT_TYPE(event) == GST_EVENT_FLUSH_STOP)
+        g_atomic_int_inc(&ctx->flush_stops);
+    gst_event_unref(event);
+    return TRUE;
+}
+
+/* deepstream_rt_src_add_del (C and Python) stops one source by setting its bin
+ * to NULL, sending FLUSH_STOP into that source's mux sink pad and releasing
+ * the pad. DS's mux handles that flush for the one stream only
+ * (gst-nvmultistream2/gstnvstreammux.cpp sink_event: FLUSH_STOP goes to
+ * NvStreamMux::handle_flush_stop for its stream_index and is unreffed). The
+ * other streams keep batching, and downstream keeps its segment. */
+static void test_pad_flush_stop_stays_on_its_pad(void)
+{
+    GstElement *mux = make_mux();
+    if (!mux)
+        return;
+    g_object_set(mux, "batch-size", 1, "width", 16, "height", 16, "batched-push-timeout", 33000,
+                 NULL);
+    GstPad *sink0 = gst_element_request_pad_simple(mux, "sink_0");
+    GstPad *sink1 = gst_element_request_pad_simple(mux, "sink_1");
+    GstPad *msrc = gst_element_get_static_pad(mux, "src");
+    FlushRecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *push0 = make_push_pad();
+    GstPad *push1 = make_push_pad();
+    GstPad *recv = gst_pad_new("sink", GST_PAD_SINK);
+    gst_pad_set_element_private(recv, &ctx);
+    gst_pad_set_chain_function(recv, flush_recv_chain);
+    gst_pad_set_event_function(recv, flush_recv_event);
+    gst_pad_set_active(recv, TRUE);
+    CHECK(gst_pad_link(push0, sink0) == GST_PAD_LINK_OK, "link into mux sink_0");
+    CHECK(gst_pad_link(push1, sink1) == GST_PAD_LINK_OK, "link into mux sink_1");
+    CHECK(gst_pad_link(msrc, recv) == GST_PAD_LINK_OK, "link mux src");
+    CHECK(gst_element_set_state(mux, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    GstCaps *caps = nv12_caps(16, 16);
+    CHECK(push_preamble(push0, caps), "preamble sink_0");
+    CHECK(push_preamble(push1, caps), "preamble sink_1");
+    CHECK(gst_pad_push(push0, make_nv12_buffer(16, 16, 16)) == GST_FLOW_OK, "push sink_0");
+    CHECK(gst_pad_push(push1, make_nv12_buffer(16, 16, 32)) == GST_FLOW_OK, "push sink_1");
+    for (int i = 0; i < 2; i++) {
+        GstBuffer *out = wait_buf(ctx.q, 2000);
+        CHECK(out != NULL, "batch before the flush");
+        if (out)
+            gst_buffer_unref(out);
+    }
+
+    CHECK(gst_pad_send_event(sink1, gst_event_new_flush_stop(FALSE)), "FLUSH_STOP into sink_1");
+    gst_pad_unlink(push1, sink1);
+    gst_element_release_request_pad(mux, sink1);
+
+    GstBuffer *in = make_nv12_buffer(16, 16, 48);
+    GST_BUFFER_PTS(in) = GST_SECOND / 30;
+    CHECK(gst_pad_push(push0, in) == GST_FLOW_OK, "push sink_0 after the flush");
+    GstBuffer *out = wait_buf(ctx.q, 2000);
+    CHECK(out != NULL, "sink_0 still batches after sink_1 flushed");
+    if (out) {
+        NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(out);
+        NvDsFrameMeta *fm = bm ? nvds_get_nth_frame_meta(bm->frame_meta_list, 0) : NULL;
+        CHECK(fm && fm->source_id == 0, "batch after the flush is sink_0's frame");
+        gst_buffer_unref(out);
+    }
+    CHECK(g_atomic_int_get(&ctx.flush_stops) == 0, "one pad's FLUSH_STOP stays in the mux");
+    CHECK(g_atomic_int_get(&ctx.buffers_without_segment) == 0,
+          "every batch reaches downstream after a segment");
+
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(sink0);
+    gst_object_unref(sink1);
+    gst_object_unref(msrc);
+    gst_pad_set_active(push1, FALSE);
+    gst_object_unref(push1);
+    teardown_pads(push0, recv, mux);
+}
+
 /* NVMM on the sink caps event stays on the video src. Plain sinks stay plain. */
 static void test_nvmm_sink_caps_reach_src(void)
 {
@@ -869,6 +967,7 @@ int main(int argc, char **argv)
     test_classic_property_defaults();
     test_request_pads();
     test_batch_size_one_push_pull();
+    test_pad_flush_stop_stays_on_its_pad();
     test_nvmm_sink_caps_reach_src();
     test_classic_live_source_pts();
     test_classic_padding_and_memory();

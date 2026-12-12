@@ -15,4 +15,5 @@ if(IMAGE_DECODE_ENABLE_AMD)
     set_tests_properties(image_decode_amd_accept PROPERTIES TIMEOUT 1800
                          ENVIRONMENT "IMAGE_DECODE_ALLOW_GPU=1"
                          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..)
+    mainstream_archive_link_env(image_decode_amd_accept)
 endif()

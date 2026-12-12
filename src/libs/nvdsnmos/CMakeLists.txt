@@ -6,7 +6,10 @@ add_library(nvdsnmos STATIC nvdsnmos.c)
 target_include_directories(nvdsnmos PUBLIC ${CMAKE_SOURCE_DIR}/../includes)
 target_compile_definitions(nvdsnmos PUBLIC NVDSNMOS_STATIC)
 target_link_libraries(nvdsnmos PUBLIC Threads::Threads)
-target_compile_options(nvdsnmos PRIVATE -Wall -Wextra -Werror)
+# test_nvdsnmos_faults fails realloc through -Wl,--wrap. At -O2/-O3 GCC 16
+# folds the first post-list realloc(NULL, n) into malloc(n), which the
+# realloc stand-in never sees.
+target_compile_options(nvdsnmos PRIVATE -Wall -Wextra -Werror -fno-builtin-realloc)
 set_target_properties(nvdsnmos PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(nvdsnmos_shared SHARED nvdsnmos.c)

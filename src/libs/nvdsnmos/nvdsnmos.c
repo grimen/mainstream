@@ -3079,6 +3079,23 @@ done:
     free(doc);
 }
 
+/* A reply sent before the request was read: closing a socket with unread
+ * request bytes resets the connection, and the client can lose the reply
+ * still in flight. Send FIN, then take what the client sends until it closes. */
+static void drain_unread_request(int fd)
+{
+    char sink[4096];
+    size_t total = 0;
+
+    shutdown(fd, SHUT_WR);
+    while (total < NMOS_REQ_HDR_MAX + NMOS_REQ_BODY_MAX) {
+        ssize_t n = recv(fd, sink, sizeof sink, 0);
+        if (n <= 0)
+            break;
+        total += (size_t)n;
+    }
+}
+
 static void handle_conn(struct NmosImpl *im, int fd)
 {
     size_t cap = NMOS_REQ_HDR_MAX + NMOS_REQ_BODY_MAX + 1;
@@ -3099,6 +3116,7 @@ static void handle_conn(struct NmosImpl *im, int fd)
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     if (!req || !json) {
         http_error(fd, 500, "out of memory", 0);
+        drain_unread_request(fd);
         goto done;
     }
     json[0] = 0;

@@ -11,6 +11,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# Link flags the build's static archives need outside CMake (--coverage in a
+# coverage build, so __gcov_init resolves). Set by CTest.
+ARCHIVE_LDFLAGS = os.environ.get("MAINSTREAM_ARCHIVE_LDFLAGS", "").split()
 ROOT = HERE.parents[2]
 APP_C = ROOT / "src/apps/sample_apps/deepstream-dewarper-test/deepstream_dewarper_test.c"
 SHIPPED_CONFIG = ROOT / "src/apps/sample_apps/deepstream-dewarper-test/config_dewarper.txt"
@@ -69,6 +72,7 @@ def compile_app(build: Path, work: Path) -> Path:
         "-ldl",
         "-lpthread",
         "-lm",
+        *ARCHIVE_LDFLAGS,
         "-o",
         str(app),
     ]

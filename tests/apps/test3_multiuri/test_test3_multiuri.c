@@ -108,6 +108,9 @@ typedef struct {
     gboolean error;
     gboolean timed_out;
     gboolean stopped_after_loop;
+    /* file loop: the muxer stops batching so nvinfer can drain what it
+     * already received before the pipeline is torn down */
+    gboolean draining;
 
     GMutex lock;
     /* muxer src: where each frame first enters a batch */
@@ -252,6 +255,15 @@ static gboolean all_sources_looped(Ctx *c)
     return TRUE;
 }
 
+/* Frames the muxer batched that have not yet left nvinfer. */
+static guint frames_in_flight(Ctx *c)
+{
+    guint in_flight = 0;
+    for (guint i = 0; i < c->n; i++)
+        in_flight += c->mux_frames[i] - c->frames[i];
+    return in_flight;
+}
+
 static gboolean quit_idle(gpointer data)
 {
     Ctx *c = data;
@@ -325,7 +337,13 @@ static GstPadProbeReturn pgie_src_probe(GstPad *pad, GstPadProbeInfo *info, gpoi
     }
     if (dup)
         c->dup_source_batches++;
-    if (c->file_loop && !c->stopped_after_loop && all_sources_looped(c)) {
+    /* A file loop never EOSes, so the run stops once every source looped.
+     * Batches still inside nvinfer at teardown would be counted by the
+     * muxer but never by this probe: stop batching first, and quit only
+     * when nvinfer has passed on every frame the muxer handed it. */
+    if (c->file_loop && !c->draining && all_sources_looped(c))
+        c->draining = TRUE;
+    if (c->draining && !c->stopped_after_loop && frames_in_flight(c) == 0) {
         c->stopped_after_loop = TRUE;
         g_idle_add(quit_idle, c);
     }
@@ -358,6 +376,10 @@ static GstPadProbeReturn mux_src_probe(GstPad *pad, GstPadProbeInfo *info, gpoin
     if (!bm)
         return GST_PAD_PROBE_OK;
     g_mutex_lock(&c->lock);
+    if (c->draining) {
+        g_mutex_unlock(&c->lock);
+        return GST_PAD_PROBE_DROP;
+    }
     if (c->file_loop && g_strcmp0(g_getenv("MAINSTREAM_545_HARDWARE"), "1") == 0) {
         NvBufSurface *s = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
                                                     g_quark_from_static_string("nvbufsurface"));
