@@ -14,6 +14,11 @@
  *  - an "attempt-exceeded" source is removed once, with one "stream-remove";
  *  - a source ERROR without a GError is not a source-open failure;
  *  - the bin's always "src" pad is the nvstreammux src ghost;
+ *  - REST stream remove flushes the source's nvstreammux sink pad before it
+ *    waits for that pad's streaming thread (gst-nvmultiurisrcbincreator.cpp
+ *    s_nvmultiurisrcbincreator_remove_source_impl: flush-start on muxSinkPad
+ *    and the uribin, then the NULL state change), so a source parked inside
+ *    nvstreammux on backpressure cannot stall the REST answer;
  * plus the GStreamer rules that a failed NULL->READY can be retried and that
  * unknown GObject property ids warn.
  *
@@ -59,6 +64,8 @@ static gboolean g_mux_no_src;         /* no "src" pad */
 static gboolean g_mux_src_linked;     /* "src" linked elsewhere once in the bin */
 static gboolean g_mux_fail_ready;     /* NULL->READY fails */
 static gboolean g_mux_refuse_request; /* sink_%u requests fail */
+static gboolean g_mux_hold_chain;     /* chain parks until its pad is flushing */
+static gint g_mux_in_chain;           /* atomic: a chain is parked */
 
 typedef struct {
     GstElement parent;
@@ -84,12 +91,21 @@ static gboolean mux_sink_event(GstPad *pad, GstObject *parent, GstEvent *ev)
     return TRUE;
 }
 
+/* With g_mux_hold_chain the chain behaves like nvstreammux on a full pad
+ * queue: it keeps the sink STREAM_LOCK until the pad is flushed (bounded so a
+ * missing flush fails the test instead of hanging it). */
 static GstFlowReturn mux_sink_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
 {
-    (void)pad;
     (void)parent;
     gst_buffer_unref(buf);
-    return GST_FLOW_OK;
+    if (!g_mux_hold_chain)
+        return GST_FLOW_OK;
+    gint64 end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    g_atomic_int_set(&g_mux_in_chain, TRUE);
+    while (!GST_PAD_IS_FLUSHING(pad) && g_get_monotonic_time() < end)
+        g_usleep(1000);
+    g_atomic_int_set(&g_mux_in_chain, FALSE);
+    return GST_PAD_IS_FLUSHING(pad) ? GST_FLOW_FLUSHING : GST_FLOW_OK;
 }
 
 static GstPad *mux_request(GstElement *e, GstPadTemplate *t, const gchar *name, const GstCaps *c)
@@ -707,6 +723,76 @@ static void test_attempt_exceeded_during_shutdown(void)
     finish(e, bus);
 }
 
+/* REST stream remove while the source's streaming thread is parked inside
+ * nvstreammux (full pad queue, slow downstream): DS flushes the mux sink pad
+ * first, so the answer comes at once. Without the flush the removal waits on
+ * the sink STREAM_LOCK the parked chain holds. */
+static gpointer push_one(gpointer data)
+{
+    GstPad *vsrc = data;
+    return GINT_TO_POINTER(gst_pad_push(vsrc, gst_buffer_new_allocate(NULL, 16, NULL)));
+}
+
+typedef struct {
+    GstElement *bin;
+    guint http;
+    gint done; /* atomic */
+} RemoveJob;
+
+static gpointer remove_thread(gpointer data)
+{
+    RemoveJob *job = data;
+    const gchar *log = NULL;
+    job->http = gst_nv_multi_uri_src_bin_rest_stream(job->bin, "camera_remove", "file:///a.mp4",
+                                                     "cam0", "cam", &log);
+    g_atomic_int_set(&job->done, TRUE);
+    return NULL;
+}
+
+static void test_remove_flushes_parked_mux_chain(void)
+{
+    uri_reset();
+    GstBus *bus = NULL;
+    GstElement *e = make_bin(&bus);
+    gst_element_set_state(e, GST_STATE_PAUSED);
+    CHECK(rest_add(e, "file:///a.mp4", "cam0") == 200, "stream add");
+    GstElement *u = uribin_of(e, 0);
+    GstPad *vsrc = u ? gst_element_get_static_pad(u, "vsrc_0") : NULL;
+    CHECK(vsrc && gst_pad_is_linked(vsrc), "source linked to nvstreammux");
+    if (!vsrc) {
+        if (u)
+            gst_object_unref(u);
+        finish(e, bus);
+        return;
+    }
+    GstSegment seg;
+    gst_segment_init(&seg, GST_FORMAT_TIME);
+    gst_pad_push_event(vsrc, gst_event_new_stream_start("s0"));
+    gst_pad_push_event(vsrc, gst_event_new_segment(&seg));
+    g_mux_hold_chain = TRUE;
+    GThread *pusher = g_thread_new("standin-push", push_one, vsrc);
+    gint64 end = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (!g_atomic_int_get(&g_mux_in_chain) && g_get_monotonic_time() < end)
+        g_usleep(1000);
+    CHECK(g_atomic_int_get(&g_mux_in_chain), "source thread parked in nvstreammux chain");
+    RemoveJob job = {e, 0, 0};
+    GThread *remover = g_thread_new("standin-remove", remove_thread, &job);
+    end = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
+    while (!g_atomic_int_get(&job.done) && g_get_monotonic_time() < end)
+        g_usleep(1000);
+    CHECK(g_atomic_int_get(&job.done), "REST stream remove answers within 3 s");
+    g_thread_join(remover);
+    CHECK(job.http == 200, "REST stream remove succeeds");
+    CHECK(GPOINTER_TO_INT(g_thread_join(pusher)) == GST_FLOW_FLUSHING,
+          "the parked chain leaves with FLUSHING");
+    g_mux_hold_chain = FALSE;
+    CHECK(count_messages(bus, "stream-remove", 0, 200) == 1, "one stream-remove");
+    CHECK(n_sources(e, NULL) == 0, "no source left");
+    gst_object_unref(vsrc);
+    gst_object_unref(u);
+    finish(e, bus);
+}
+
 /* GST_PLUGIN_DEFINE also exports gst_plugin_nvmultiurisrcbin_register() for
  * applications that link the plugin and register it statically. */
 static int run_static(const char *path)
@@ -770,6 +856,7 @@ int main(int argc, char **argv)
     RUN(test_buffer_without_batch_meta);
     RUN(test_attempt_exceeded_and_eos_remove_once);
     RUN(test_attempt_exceeded_during_shutdown);
+    RUN(test_remove_flushes_parked_mux_chain);
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

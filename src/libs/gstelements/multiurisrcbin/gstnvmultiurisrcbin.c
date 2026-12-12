@@ -637,8 +637,10 @@ static gboolean detach_source(GstNvMultiUriSrcBin *self, GstNvMultiUriSource *sr
     return ok;
 }
 
-/* Tear a detached source down; never from one of its streaming threads. */
-static void finish_removal(GstNvMultiUriSrcBin *self, GstNvMultiUriSource *src)
+/* Tear a detached source down; never from one of its streaming threads.
+ * `flush`: removal on request (REST), which flushes the source's mux sink pad
+ * first; EOS / error removals let its queued frames be batched. */
+static void finish_removal(GstNvMultiUriSrcBin *self, GstNvMultiUriSource *src, gboolean flush)
 {
     GstElement *uribin = src->uribin;
     gulong eos_probe;
@@ -652,7 +654,18 @@ static void finish_removal(GstNvMultiUriSrcBin *self, GstNvMultiUriSource *src)
     g_rec_mutex_unlock(&self->lock);
     if (src->vsrc && eos_probe)
         gst_pad_remove_probe(src->vsrc, eos_probe);
-    if (src->mux_sink) {
+    if (src->mux_sink && flush) {
+        /* DS flushes the mux sink pad before the source's state change
+         * (gst-nvmultiurisrcbincreator.cpp
+         * s_nvmultiurisrcbincreator_remove_source_impl, forceSourceStateChange):
+         * the source thread may be parked in nvstreammux on a full pad queue,
+         * holding the sink STREAM_LOCK, while downstream is slow. A FLUSH_START
+         * event would flush every stream in nvstreammux, so the pad is
+         * deactivated: that marks it FLUSHING, makes nvstreammux let the parked
+         * chain go, and then waits for the STREAM_LOCK. */
+        gst_pad_set_active(src->mux_sink, FALSE);
+    }
+    else if (src->mux_sink) {
         /* Serialized events (EOS) hold the sink STREAM_LOCK while nvstreammux
          * handles them; let an in-flight EOS finish before the pad goes. */
         GST_PAD_STREAM_LOCK(src->mux_sink);
@@ -689,7 +702,7 @@ static gpointer removal_worker(gpointer data)
         if (!src)
             break; /* stop requested and the queue is drained */
         g_mutex_unlock(&self->wq_lock);
-        finish_removal(self, src);
+        finish_removal(self, src, FALSE);
         g_mutex_lock(&self->wq_lock);
     }
     g_mutex_unlock(&self->wq_lock);
@@ -734,7 +747,7 @@ static void worker_stop(GstNvMultiUriSrcBin *self)
         self->worker = NULL;
     }
     while ((src = g_queue_pop_head(&self->wq)))
-        finish_removal(self, src);
+        finish_removal(self, src, FALSE);
 }
 
 /* ---- source add ---- */
@@ -1066,7 +1079,7 @@ guint gst_nv_multi_uri_src_bin_rest_stream(GstElement *bin, const gchar *change,
             *log = "STREAM_REMOVE_FAIL, No record found. Failed to remove source stream";
             return 500;
         }
-        finish_removal(self, src);
+        finish_removal(self, src, TRUE);
         gst_element_call_async(bin, sync_children_async, NULL, NULL);
         *log = "STREAM_REMOVE_SUCCESS";
         return 200;
@@ -1280,7 +1293,7 @@ static void teardown_bin(GstNvMultiUriSrcBin *self)
     for (l = all; l; l = l->next) {
         GstNvMultiUriSource *src = l->data;
         if (detach_source(self, src))
-            finish_removal(self, src);
+            finish_removal(self, src, FALSE);
     }
     g_list_free(all);
     if (self->bin_src_pad)

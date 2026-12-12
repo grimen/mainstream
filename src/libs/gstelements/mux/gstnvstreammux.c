@@ -1726,17 +1726,40 @@ static guint pad_queued(GstNvStreamMux *mux, GstNvMuxPad *mpad)
 /* NvStreamMux::add_buffer + SinkPad::wait_if_queue_full: the pad's limit
  * grows to the current batch size, and the chain blocks while the pad holds
  * more than that, so a fast source cannot queue without bound. Returns FALSE
- * when the wait was cut short (flushing, stopping, pad released). Called with
+ * when the wait was cut short (flushing, stopping, pad released, or this pad
+ * flushed / deactivated on its own - see sink_activate_mode). Called with
  * mux->lock held. */
 static gboolean wait_pad_room(GstNvStreamMux *mux, GstNvMuxPad *mpad)
 {
     guint bs = mpad->aux ? mux->batch_size : video_batch_size(mux);
     if (bs > mpad->max_queued)
         mpad->max_queued = bs;
-    while (!mux->flushing && !mux->stop && !mpad->released && mux->flow == GST_FLOW_OK &&
-           mpad->max_queued && pad_queued(mux, mpad) > mpad->max_queued)
+    while (!mux->flushing && !mux->stop && !mpad->released && !GST_PAD_IS_FLUSHING(mpad->pad) &&
+           mux->flow == GST_FLOW_OK && mpad->max_queued && pad_queued(mux, mpad) > mpad->max_queued)
         g_cond_wait(&mux->cond, &mux->lock);
-    return !mux->flushing && !mux->stop && !mpad->released;
+    return !mux->flushing && !mux->stop && !mpad->released && !GST_PAD_IS_FLUSHING(mpad->pad);
+}
+
+/* A source bin removing one source on request flushes that sink pad first
+ * (gst-nvmultiurisrcbincreator.cpp s_nvmultiurisrcbincreator_remove_source_impl:
+ * flush-start on muxSinkPad before the state change). DS's mux takes that
+ * flush per pad (gst-nvmultistream2/gstnvstreammux.cpp sink_event swallows
+ * FLUSH_START), where a FLUSH_START here would flush every stream, so
+ * nvmultiurisrcbin deactivates the pad instead. Core marks the pad FLUSHING
+ * before this runs and takes its STREAM_LOCK after it, so wake a chain parked
+ * in wait_pad_room: it holds that lock. */
+static gboolean sink_activate_mode(GstPad *pad, GstObject *parent, GstPadMode mode,
+                                   gboolean active)
+{
+    (void)pad;
+    (void)mode;
+    if (!active && parent) {
+        GstNvStreamMux *mux = GST_NVSTREAMMUX(parent);
+        g_mutex_lock(&mux->lock);
+        g_cond_broadcast(&mux->cond);
+        g_mutex_unlock(&mux->lock);
+    }
+    return TRUE;
 }
 
 static GstFlowReturn gst_nvstreammux_chain(GstPad *pad, GstObject *parent, GstBuffer *buf)
@@ -2026,6 +2049,7 @@ static GstPad *gst_nvstreammux_request_new_pad(GstElement *element, GstPadTempla
     gst_pad_set_element_private(pad, mpad);
     gst_pad_set_chain_function(pad, GST_DEBUG_FUNCPTR(gst_nvstreammux_chain));
     gst_pad_set_event_function(pad, GST_DEBUG_FUNCPTR(gst_nvstreammux_sink_event));
+    gst_pad_set_activatemode_function(pad, GST_DEBUG_FUNCPTR(sink_activate_mode));
     gst_pad_set_active(pad, TRUE);
     mux->sinks = g_list_append(mux->sinks, mpad);
     gst_element_add_pad(element, pad);
@@ -2062,8 +2086,10 @@ static void gst_nvstreammux_release_pad(GstElement *element, GstPad *pad)
          * first (at most 5 s, as the fork), and let a batch that holds them
          * finish its push, so a source released on its EOS (nvmultiurisrcbin)
          * loses nothing and its frames leave before the app drops per-source
-         * state. Not from the batching thread itself. */
-        if (g_thread_self() != mux->loop_thread)
+         * state. Not from the batching thread itself. A pad its owner
+         * flushed first (removal on request, see sink_activate_mode) drops
+         * them, as a flush does. */
+        if (g_thread_self() != mux->loop_thread && !GST_PAD_IS_FLUSHING(pad))
             while (!mux->stop && !mux->flushing && mux->loop_alive && mux->batch_size &&
                    (pad_queued(mux, mpad) > 0 || mpad->inflight > 0))
                 if (!g_cond_wait_until(&mux->cond, &mux->lock, end))

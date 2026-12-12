@@ -28,6 +28,12 @@
  *  - releasing the sink pad of a source that reached EOS first lets its queued frames
  *    be batched (fork NvStreamMux::remove_pad waits, bounded, for the pad queue to
  *    drain) instead of dropping them - nvmultiurisrcbin removes a source on EOS.
+ *  - a source removed on request is flushed first (gst-nvmultiurisrcbincreator.cpp
+ *    s_nvmultiurisrcbincreator_remove_source_impl sends flush-start to its muxSinkPad
+ *    before the state change; gst-nvmultistream2/gstnvstreammux.cpp sink_event takes
+ *    FLUSH_START on one sink pad without flushing the other streams). A chain parked
+ *    on backpressure for that pad must leave once the pad is flushing, and the pad's
+ *    release does not wait for frames the flush discards, while downstream is held.
  */
 #include <stdio.h>
 #include <string.h>
@@ -736,6 +742,70 @@ static void test_release_timeout_orders_pad_deleted_after_inflight(void)
     fixture_stop(&f);
 }
 
+typedef struct {
+    GstElement *mux;
+    GstPad *sink;
+    gint done; /* atomic */
+} FlushReleaseJob;
+
+/* What nvmultiurisrcbin does for an API removal: deactivate (flush) the sink
+ * pad, which waits for its streaming thread, then release it. */
+static gpointer flush_release_thread(gpointer data)
+{
+    FlushReleaseJob *job = data;
+    gst_pad_set_active(job->sink, FALSE);
+    gst_element_release_request_pad(job->mux, job->sink);
+    g_atomic_int_set(&job->done, TRUE);
+    return NULL;
+}
+
+/* batch-size 2, downstream parked on the first batch, sink_1 flooded so its
+ * chain blocks on the full pad queue holding the sink STREAM_LOCK. Flushing and
+ * releasing sink_1 must finish while downstream is still held (well under the
+ * five-second drain bound), the flood ends with FLUSHING, and sink_0 still
+ * carries frames to EOS afterwards. */
+static void test_flushed_pad_releases_parked_chain(void)
+{
+    Fixture f;
+    Flood fl;
+    FlushReleaseJob job = {0};
+    GThread *flood, *rel;
+    if (!fixture_start(&f, FALSE, 4000000)) {
+        CHECK(0, "fixture start");
+        fixture_stop(&f);
+        return;
+    }
+    CHECK(source_preamble(&f.src[0]), "preamble sink_0");
+    CHECK(source_preamble(&f.src[1]), "preamble sink_1");
+    gate_set(&f.recv[0], TRUE);
+    fl.src = &f.src[1];
+    fl.n = 40;
+    fl.returned = 0;
+    flood = g_thread_new("mux-flood-1", flood_thread, &fl);
+    CHECK(gate_wait_blocked(&f.recv[0], 5000), "first batch parked downstream");
+    g_usleep(300 * 1000); /* let sink_1 fill its queue and block */
+    CHECK(g_atomic_int_get(&fl.returned) < (gint)fl.n, "sink_1 chain is blocked");
+    job.mux = f.mux;
+    job.sink = f.mux_sinks[1];
+    rel = g_thread_new("mux-flush-release", flush_release_thread, &job);
+    gint64 end = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
+    while (!g_atomic_int_get(&job.done) && g_get_monotonic_time() < end)
+        g_usleep(1000);
+    CHECK(g_atomic_int_get(&job.done), "flush + release return while downstream is held");
+    gate_set(&f.recv[0], FALSE);
+    g_thread_join(rel);
+    g_thread_join(flood);
+    CHECK(!fl.ok, "the flooding source sees FLUSHING once its pad is flushed");
+    gst_pad_unlink(f.src[1].pad, f.mux_sinks[1]);
+    gst_object_unref(f.mux_sinks[1]);
+    f.mux_sinks[1] = NULL;
+    f.src[0].n_frames = 4;
+    CHECK(source_frames(&f.src[0]), "sink_0 frames after the removal");
+    CHECK(gst_pad_push_event(f.src[0].pad, gst_event_new_eos()), "EOS sink_0");
+    CHECK(recv_wait_eos(&f.recv[0], 20000), "EOS reaches downstream");
+    fixture_stop(&f);
+}
+
 /* gst-nvevent.h makes stream-EOS STICKY | STICKY_MULTI so it survives a leaky queue.
  * Once both sources end, the mux src pad's sticky store keeps one stream-EOS per
  * source rather than the last one only. */
@@ -778,6 +848,7 @@ int main(int argc, char **argv)
     test_backpressure_bounds_pad_queue();
     test_release_after_eos_keeps_queued_frames();
     test_release_timeout_orders_pad_deleted_after_inflight();
+    test_flushed_pad_releases_parked_chain();
     test_removing_last_live_source_completes_pipeline_eos();
     test_stream_eos_sticky_per_source();
     if (g_fail) {
