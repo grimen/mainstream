@@ -24,6 +24,50 @@ add_test(NAME nvdsosd_tee_nvmm COMMAND test_nvdsosd_tee_nvmm)
 set_tests_properties(nvdsosd_tee_nvmm PROPERTIES TIMEOUT 60
     ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;HIP_VISIBLE_DEVICES=0")
 
+# Boxes drawn on HIP NVMM frames reach device and host consumers downstream.
+add_executable(test_nvdsosd_nvmm_draw test_nvdsosd_nvmm_draw.c)
+target_link_libraries(test_nvdsosd_nvmm_draw PRIVATE PkgConfig::GSTCHECK nvdsgst_meta nvds_meta)
+target_include_directories(test_nvdsosd_nvmm_draw PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
+target_compile_options(test_nvdsosd_nvmm_draw PRIVATE -Wall -Wextra -Werror)
+add_dependencies(test_nvdsosd_nvmm_draw gstnvvideoconvert gstnvdsosd gstnvmultistream
+                 gstnvmultistreamtiler)
+add_test(NAME nvdsosd_nvmm_draw COMMAND test_nvdsosd_nvmm_draw)
+set_tests_properties(nvdsosd_nvmm_draw PROPERTIES TIMEOUT 120 LABELS hardware
+    ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;HIP_VISIBLE_DEVICES=0")
+
+# NVMM surface draw: injected map, unmap and HIP draw failures.
+add_executable(test_nvdsosd_nvmm_faults test_nvdsosd_nvmm_faults.c)
+target_link_libraries(test_nvdsosd_nvmm_faults PRIVATE gstelements_osd gstelements_mux
+                      PkgConfig::GSTCHECK)
+target_compile_options(test_nvdsosd_nvmm_faults PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_nvdsosd_nvmm_faults PROPERTIES LINKER_LANGUAGE CXX)
+target_link_options(test_nvdsosd_nvmm_faults PRIVATE "-Wl,--wrap=NvBufSurfaceMap"
+                    "-Wl,--wrap=NvBufSurfaceUnMap" "-Wl,--wrap=gst_video_frame_copy"
+                    "-Wl,--wrap=gst_video_frame_map")
+get_target_property(OSD_NVMM_FAULTS_DEFS gstelements_osd INTERFACE_COMPILE_DEFINITIONS)
+if(OSD_NVMM_FAULTS_DEFS MATCHES "HAVE_NVLL_OSD_HIP")
+    target_link_options(test_nvdsosd_nvmm_faults PRIVATE "-Wl,--wrap=osd_gpu_draw_rgba_device")
+    set_target_properties(test_nvdsosd_nvmm_faults PROPERTIES
+                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_test(NAME nvdsosd_nvmm_faults COMMAND test_nvdsosd_nvmm_faults)
+set_tests_properties(nvdsosd_nvmm_faults PROPERTIES ENVIRONMENT "HIP_VISIBLE_DEVICES=0")
+
+# Batched NVMM input: each frame meta draws on surfaceList[batch_id].
+add_executable(test_nvdsosd_nvmm_batch test_nvdsosd_nvmm_batch.c)
+target_link_libraries(test_nvdsosd_nvmm_batch PRIVATE gstelements_osd gstelements_mux
+                      PkgConfig::GSTCHECK)
+target_compile_options(test_nvdsosd_nvmm_batch PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_nvdsosd_nvmm_batch PROPERTIES LINKER_LANGUAGE CXX)
+if(OSD_NVMM_FAULTS_DEFS MATCHES "HAVE_NVLL_OSD_HIP")
+    target_link_options(test_nvdsosd_nvmm_batch PRIVATE "-Wl,--wrap=osd_gpu_draw_rgba_device"
+                        "-Wl,--wrap=osd_gpu_draw_rgba")
+    set_target_properties(test_nvdsosd_nvmm_batch PROPERTIES
+                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_test(NAME nvdsosd_nvmm_batch COMMAND test_nvdsosd_nvmm_batch)
+set_tests_properties(nvdsosd_nvmm_batch PROPERTIES ENVIRONMENT "HIP_VISIBLE_DEVICES=0")
+
 add_executable(test_osd_text test_osd_text.c)
 target_link_libraries(test_osd_text PRIVATE gstelements_osd)
 target_compile_options(test_osd_text PRIVATE -Wall -Wextra -Werror)

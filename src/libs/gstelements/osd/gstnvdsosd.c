@@ -54,6 +54,9 @@ struct _GstNvDsOsd {
     guint blur_bbox;
     gboolean gpu_fallback_warned;
     gboolean trace_runtime_recorded;
+    gboolean nvmm_in;
+    gboolean nvmm_out;
+    GArray *device_rects; /* OsdGpuRect, reused by every device-surface draw */
 };
 
 enum {
@@ -892,13 +895,20 @@ static int collect_texts(GstNvDsOsd *self, NvDsBatchMeta *batch, OsdGpuText *out
     return n;
 }
 
+/* Labels one HIP draw takes. A frame with more draws on the host instead of
+ * losing the rest. */
+#define OSD_GPU_MAX_TEXTS 256
+
+/* 0 drawn, 1 too many labels for one HIP draw, -1 HIP failure. */
 static int draw_from_batch_gpu(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *batch)
 {
+    OsdGpuText texts[OSD_GPU_MAX_TEXTS + 1];
+    int nt = collect_texts(self, batch, texts, OSD_GPU_MAX_TEXTS + 1);
+    if (nt > OSD_GPU_MAX_TEXTS)
+        return 1;
     GArray *rects = g_array_new(FALSE, FALSE, sizeof(OsdGpuRect));
-    OsdGpuText texts[256];
     collect_rects(self, batch, rects);
     int n = (int)rects->len;
-    int nt = collect_texts(self, batch, texts, 256);
     int w = (int)GST_VIDEO_FRAME_WIDTH(f);
     int h = (int)GST_VIDEO_FRAME_HEIGHT(f);
     GstVideoFormat fmt = GST_VIDEO_FRAME_FORMAT(f);
@@ -1133,72 +1143,71 @@ static void trace_pose_batch(NvDsBatchMeta *batch)
     fclose(out);
 }
 
-static void sync_overlay_for_device(GstNvDsOsd *self, GstBuffer *buf)
+static GQuark host_copy_quark(void)
 {
-    if (!self->display_mask || self->process_mode == MODE_CPU)
-        return;
-    NvBufSurface *surface = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
-                                                      g_quark_from_static_string("nvbufsurface"));
-    if (!surface)
-        surface = gst_nv_mux_surface_meta_peek(buf);
-    if (surface && surface->memType != NVBUF_MEM_SYSTEM) {
-#ifdef HAVE_NVLL_OSD_HIP
-        if (NvBufSurfaceMapCudaBuffer(surface, 0) == 0) {
-            for (guint i = 0; i < surface->numFilled; i++) {
-                NvBufSurfaceParams *params = &surface->surfaceList[i];
-                for (guint p = 0; p < params->planeParams.num_planes; p++) {
-                    const guint8 *src = params->mappedAddr.addr[p];
-                    guint8 *dst =
-                        (guint8 *)params->mappedAddr.cudaPtr + params->planeParams.offset[p];
-                    guint bytes = params->planeParams.width[p] * params->planeParams.bytesPerPix[p];
-                    if (!src || !params->mappedAddr.cudaPtr)
-                        continue;
-                    for (guint y = 0; y < params->planeParams.height[p]; y++) {
-                        (void)hipMemcpy(dst + (size_t)y * params->planeParams.pitch[p],
-                                        src + (size_t)y * params->planeParams.pitch[p], bytes,
-                                        hipMemcpyHostToDevice);
-                    }
-                }
-            }
-            (void)NvBufSurfaceUnMapCudaBuffer(surface, 0);
-        }
-#endif
-        (void)NvBufSurfaceSyncForDevice(surface, 0, -1);
-    }
+    return g_quark_from_static_string("nvbufsurface-host-copy");
 }
 
-static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, GstVideoFrame *frame)
+/* The NvBufSurface of an NVMM buffer whose pixels live in device memory. Such
+ * a surface is the frame: the buffer's GstMemory is either the surface struct
+ * (nvstreammux device output) or a host copy that device consumers ignore. */
+static NvBufSurface *buffer_surface(GstBuffer *buf)
 {
-    GstNvDsOsd *self = GST_NVDSOSD(filter);
-    GstBuffer *buf = frame->buffer;
-    NvDsBatchMeta *batch = buf ? gst_buffer_get_nvds_batch_meta(buf) : NULL;
-    if (!batch)
-        return GST_FLOW_OK;
-    trace_batch(self, buf, batch);
-    trace_pose_batch(batch);
+    NvBufSurface *s = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
+                                                g_quark_from_static_string("nvbufsurface"));
+    if (!s)
+        s = gst_nv_mux_surface_meta_peek(buf);
+    if (!s || s->memType == NVBUF_MEM_SYSTEM || !s->surfaceList || s->numFilled < 1 ||
+        !s->surfaceList[0].dataPtr)
+        return NULL;
+    return s;
+}
+
+static NvBufSurface *device_surface(GstNvDsOsd *self, GstBuffer *buf)
+{
+    /* System-memory caps carry the pixels in the GstMemory. */
+    return self->nvmm_in ? buffer_surface(buf) : NULL;
+}
+
+static gboolean map_surface_frame(GstNvDsOsd *self, NvBufSurfaceParams *sp, GstVideoFrame *frame,
+                                  GstMapFlags flags);
+
+/* System-memory caps with a device surface of the same frame beside the
+ * host pixels (nvmultistreamtiler output): an NVMM consumer further down
+ * reads the surface, so it gets the drawn host frame too. A surface of
+ * another layout (metadata copied from an earlier NVMM buffer) is left. */
+static void write_back_to_surface(GstNvDsOsd *self, GstVideoFrame *frame)
+{
+    NvBufSurface *s = buffer_surface(frame->buffer);
+    if (!s || NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_WRITE) != 0)
+        return;
+    GstVideoFrame dst;
+    gboolean ok = map_surface_frame(self, &s->surfaceList[0], &dst, GST_MAP_WRITE);
+    if (ok) {
+        ok = gst_video_frame_copy(&dst, frame);
+        gst_video_frame_unmap(&dst);
+    }
+    if (NvBufSurfaceUnMap(s, 0, -1) != 0 || !ok)
+        GST_DEBUG_OBJECT(self, "device surface beside the host frame not updated");
+}
+
+static void draw_frame(GstNvDsOsd *self, GstVideoFrame *frame, NvDsBatchMeta *batch)
+{
     blur_objects(self, frame, batch);
     draw_masks_from_batch(self, frame, batch);
-    if (self->display_mask && self->process_mode == MODE_CPU)
-        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf),
-                                  g_quark_from_static_string("nvbufsurface-host-copy"),
-                                  GINT_TO_POINTER(1), NULL);
-    sync_overlay_for_device(self, buf);
 
 #ifdef HAVE_NVLL_OSD_HIP
     if (self->process_mode == MODE_GPU && osd_gpu_available()) {
-        if (draw_from_batch_gpu(self, frame, batch) == 0) {
-            /* HIP cost: lines, arrows, circles and the clock have no HIP
-             * kernel here. They draw on the host frame after the HIP draw,
-             * so on NVMM/device frames a frame that uses them pays a host
-             * map/copy; DS draws them on the GPU with cuOSD
-             * (cuosd_draw_line/arrow/circle/clock). Nothing is paid when
-             * they are absent. The host blur in blur_objects has the same
-             * cost against cuosd_draw_boxblur. */
+        int rc = draw_from_batch_gpu(self, frame, batch);
+        if (rc == 0) {
+            /* Lines, arrows, circles and the clock have no HIP kernel here
+             * (DS: cuosd_draw_line/arrow/circle/clock); they draw on this
+             * host frame after the HIP draw. */
             draw_shapes_from_batch(self, frame, batch);
             draw_clock(self, frame);
-            return GST_FLOW_OK;
+            return;
         }
-        if (!self->gpu_fallback_warned) {
+        if (rc < 0 && !self->gpu_fallback_warned) {
             GST_WARNING_OBJECT(self, "HIP OSD draw failed; falling back to CPU");
             self->gpu_fallback_warned = TRUE;
         }
@@ -1222,8 +1231,273 @@ static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, Gst
     draw_shapes_from_batch(self, frame, batch);
     draw_texts_from_batch(self, frame, batch);
     draw_clock(self, frame);
-    sync_overlay_for_device(self, buf);
+}
+
+/* Draws the frame metas whose batch_id is slot onto frame, each with the
+ * batch's frame list cut to that frame meta for the draw. */
+static void draw_slot(GstNvDsOsd *self, GstVideoFrame *frame, NvDsBatchMeta *batch, guint slot)
+{
+    NvDsFrameMetaList *all = batch->frame_meta_list;
+    for (NvDsFrameMetaList *l = all; l; l = l->next) {
+        NvDsFrameMeta *fm = l->data;
+        if (!fm || fm->batch_id != slot)
+            continue;
+        GList one = {fm, NULL, NULL};
+        batch->frame_meta_list = &one;
+        draw_frame(self, frame, batch);
+    }
+    batch->frame_meta_list = all;
+}
+
+/* A host frame: the whole batch (slot < 0), or only the frame metas of one
+ * surface of a batch. */
+static GstFlowReturn draw_host(GstNvDsOsd *self, GstVideoFrame *frame, gint slot)
+{
+    GstBuffer *buf = frame->buffer;
+    NvDsBatchMeta *batch = buf ? gst_buffer_get_nvds_batch_meta(buf) : NULL;
+    if (!batch)
+        return GST_FLOW_OK;
+    trace_batch(self, buf, batch);
+    trace_pose_batch(batch);
+    if (self->display_mask && self->process_mode == MODE_CPU)
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), host_copy_quark(), GINT_TO_POINTER(1),
+                                  NULL);
+    if (slot < 0)
+        draw_frame(self, frame, batch);
+    else
+        draw_slot(self, frame, batch, (guint)slot);
+    if (!self->nvmm_in)
+        write_back_to_surface(self, frame);
     return GST_FLOW_OK;
+}
+
+static GstFlowReturn gst_nvds_osd_transform_frame_ip(GstVideoFilter *filter, GstVideoFrame *frame)
+{
+    return draw_host(GST_NVDSOSD(filter), frame, -1);
+}
+
+/* A host view of one mapped frame of a surface (one GstMemory per plane). */
+static gboolean map_surface_frame(GstNvDsOsd *self, NvBufSurfaceParams *sp, GstVideoFrame *frame,
+                                  GstMapFlags flags)
+{
+    const GstVideoInfo *info = &GST_VIDEO_FILTER(self)->in_info;
+    guint planes = sp->planeParams.num_planes;
+    gsize offset[GST_VIDEO_MAX_PLANES] = {0};
+    gint stride[GST_VIDEO_MAX_PLANES] = {0};
+    gsize total = 0;
+    if (planes != GST_VIDEO_INFO_N_PLANES(info) || sp->width != (guint)GST_VIDEO_INFO_WIDTH(info) ||
+        sp->height != (guint)GST_VIDEO_INFO_HEIGHT(info) ||
+        sp->planeParams.bytesPerPix[0] != (guint)GST_VIDEO_INFO_COMP_PSTRIDE(info, 0))
+        return FALSE;
+    GstBuffer *view = gst_buffer_new();
+    for (guint p = 0; p < planes; p++) {
+        gsize size = (gsize)sp->planeParams.pitch[p] * sp->planeParams.height[p];
+        if (!sp->mappedAddr.addr[p] || size == 0) {
+            gst_buffer_unref(view);
+            return FALSE;
+        }
+        gst_buffer_append_memory(
+            view, gst_memory_new_wrapped(0, sp->mappedAddr.addr[p], size, 0, size, NULL, NULL));
+        offset[p] = total;
+        stride[p] = (gint)sp->planeParams.pitch[p];
+        total += size;
+    }
+    gst_buffer_add_video_meta_full(view, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_INFO_FORMAT(info),
+                                   GST_VIDEO_INFO_WIDTH(info), GST_VIDEO_INFO_HEIGHT(info), planes,
+                                   offset, stride);
+    gboolean ok = gst_video_frame_map(frame, info, view, flags);
+    gst_buffer_unref(view); /* the mapped frame holds its own reference */
+    return ok;
+}
+
+#ifdef HAVE_NVLL_OSD_HIP
+/* Boxes and text only: the HIP kernels draw them straight into the surface. */
+static gboolean device_draw_only(GstNvDsOsd *self, NvDsBatchMeta *batch)
+{
+    if (self->display_clock || self->blur_bbox)
+        return FALSE;
+    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
+        NvDsFrameMeta *frame = fl->data;
+        if (!frame)
+            continue;
+        if (self->display_mask)
+            for (NvDsObjectMetaList *ol = frame->obj_meta_list; ol; ol = ol->next) {
+                NvDsObjectMeta *obj = ol->data;
+                if (obj && obj->mask_params.data)
+                    return FALSE;
+            }
+        for (NvDisplayMetaList *dl = frame->display_meta_list; dl; dl = dl->next) {
+            NvDsDisplayMeta *dm = dl->data;
+            if (dm && (dm->num_lines || dm->num_arrows || dm->num_circles))
+                return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static gboolean draw_on_device(GstNvDsOsd *self, NvBufSurface *s, guint index, NvDsBatchMeta *batch)
+{
+    const GstVideoInfo *info = &GST_VIDEO_FILTER(self)->in_info;
+    NvBufSurfaceParams *sp = &s->surfaceList[index];
+    if (self->process_mode != MODE_GPU || GST_VIDEO_INFO_FORMAT(info) != GST_VIDEO_FORMAT_RGBA ||
+        (s->memType != NVBUF_MEM_CUDA_DEVICE && s->memType != NVBUF_MEM_CUDA_UNIFIED) ||
+        sp->width != (guint)GST_VIDEO_INFO_WIDTH(info) ||
+        sp->height != (guint)GST_VIDEO_INFO_HEIGHT(info) || !osd_gpu_available() ||
+        !device_draw_only(self, batch))
+        return FALSE;
+    OsdGpuText texts[OSD_GPU_MAX_TEXTS + 1];
+    int nt = collect_texts(self, batch, texts, OSD_GPU_MAX_TEXTS + 1);
+    if (nt > OSD_GPU_MAX_TEXTS)
+        return FALSE;
+    GArray *rects = self->device_rects;
+    g_array_set_size(rects, 0);
+    collect_rects(self, batch, rects);
+    int rc = osd_gpu_draw_rgba_device((unsigned char *)sp->dataPtr, (int)sp->width, (int)sp->height,
+                                      (int)sp->pitch, (int)self->gpu_id,
+                                      (const OsdGpuRect *)rects->data, (int)rects->len, texts, nt);
+    /* DS posts an element error when its GPU draw fails. Here a failed HIP
+     * draw falls back to a host map of the same surface, as the element's
+     * GPU-to-CPU fallback already does, so the output is identical and an
+     * AMD pipeline keeps running. */
+    if (rc != 0 && !self->gpu_fallback_warned) {
+        GST_WARNING_OBJECT(self,
+                           "HIP OSD draw on the device surface failed; drawing on a host map");
+        self->gpu_fallback_warned = TRUE;
+    }
+    return rc == 0;
+}
+#endif
+
+/* Boxes and text go straight to device memory with process-mode=GPU;
+ * anything else draws on a host map of surface index, written back on
+ * unmap. */
+static GstFlowReturn draw_surface_frame(GstNvDsOsd *self, NvBufSurface *s, guint index,
+                                        NvDsBatchMeta *batch)
+{
+#ifdef HAVE_NVLL_OSD_HIP
+    if (draw_on_device(self, s, index, batch))
+        return GST_FLOW_OK;
+#endif
+    if (NvBufSurfaceMap(s, (int)index, -1, NVBUF_MAP_READ_WRITE) != 0) {
+        GST_ELEMENT_ERROR(self, RESOURCE, FAILED, ("Unable to map info from buffer"),
+                          ("cannot map the NVMM surface"));
+        return GST_FLOW_ERROR;
+    }
+    GstVideoFrame frame;
+    gboolean mapped = map_surface_frame(self, &s->surfaceList[index], &frame, GST_MAP_READWRITE);
+    if (mapped) {
+        draw_frame(self, &frame, batch);
+        gst_video_frame_unmap(&frame);
+    }
+    if (NvBufSurfaceUnMap(s, (int)index, -1) != 0 || !mapped) {
+        GST_ELEMENT_ERROR(self, RESOURCE, FAILED, ("Unable to draw on the NVMM surface"),
+                          ("surface layout differs from the caps or write-back failed"));
+        return GST_FLOW_ERROR;
+    }
+    return GST_FLOW_OK;
+}
+
+/* DS draws on the NVMM surface itself, each frame meta on
+ * surfaceList[batch_id] (nvdsmeta.h). A single-surface buffer
+ * (nvmultistreamtiler output) takes the whole batch. The surface then holds
+ * the overlay, so a host copy the buffer carried is stale. */
+static GstFlowReturn draw_surface(GstNvDsOsd *self, GstBuffer *buf, NvBufSurface *s)
+{
+    NvDsBatchMeta *batch = gst_buffer_get_nvds_batch_meta(buf);
+    if (!batch)
+        return GST_FLOW_OK;
+    trace_batch(self, buf, batch);
+    trace_pose_batch(batch);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), host_copy_quark(), NULL, NULL);
+    if (s->numFilled == 1)
+        return draw_surface_frame(self, s, 0, batch);
+    /* One draw per frame meta with the frame list cut to it. */
+    NvDsFrameMetaList *all = batch->frame_meta_list;
+    GstFlowReturn ret = GST_FLOW_OK;
+    for (NvDsFrameMetaList *l = all; l && ret == GST_FLOW_OK; l = l->next) {
+        NvDsFrameMeta *fm = l->data;
+        if (!fm)
+            continue;
+        if (fm->batch_id >= s->numFilled) {
+            GST_WARNING_OBJECT(self, "frame batch_id %u has no surface (numFilled %u); skipped",
+                               fm->batch_id, s->numFilled);
+            continue;
+        }
+        GList one = {fm, NULL, NULL};
+        batch->frame_meta_list = &one;
+        ret = draw_surface_frame(self, s, fm->batch_id, batch);
+    }
+    batch->frame_meta_list = all;
+    return ret;
+}
+
+/* NVMM in, system memory out: the device surface is the frame to copy. */
+static gboolean copy_from_surface(GstNvDsOsd *self, NvBufSurface *s, GstVideoFrame *out)
+{
+    if (NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_READ) != 0)
+        return FALSE;
+    GstVideoFrame in;
+    gboolean ok = map_surface_frame(self, &s->surfaceList[0], &in, GST_MAP_READ);
+    if (ok) {
+        ok = gst_video_frame_copy(out, &in);
+        gst_video_frame_unmap(&in);
+    }
+    return NvBufSurfaceUnMap(s, 0, -1) == 0 && ok;
+}
+
+/* NVMM in, system memory out: the device surface is the frame. The input is
+ * not mapped as a video frame, since its only memory can be the
+ * NvBufSurface descriptor (nvmultistreamtiler output). */
+static GstFlowReturn transform_from_surface(GstNvDsOsd *self, NvBufSurface *s, GstBuffer *out)
+{
+    GstVideoFrame out_frame;
+    GstFlowReturn ret;
+    if (!gst_video_frame_map(&out_frame, &GST_VIDEO_FILTER(self)->out_info, out,
+                             GST_MAP_READWRITE)) {
+        GST_ELEMENT_ERROR(self, RESOURCE, FAILED, ("Unable to map info from buffer"),
+                          ("cannot map the system-memory output frame"));
+        return GST_FLOW_ERROR;
+    }
+    if (!copy_from_surface(self, s, &out_frame)) {
+        GST_ELEMENT_ERROR(self, RESOURCE, FAILED, ("Unable to map info from buffer"),
+                          ("cannot copy the frame from the NVMM surface"));
+        ret = GST_FLOW_ERROR;
+    }
+    /* A system-memory frame out of a batch is its first surface. */
+    else if (s->numFilled > 1)
+        ret = draw_host(self, &out_frame, 0);
+    else
+        ret = gst_nvds_osd_transform_frame_ip(GST_VIDEO_FILTER(self), &out_frame);
+    gst_video_frame_unmap(&out_frame);
+    return ret;
+}
+
+/* The element is never in place (instance_init), so NVMM to NVMM reaches
+ * transform with the input as output (prepare_output_buffer below). */
+static GstFlowReturn gst_nvds_osd_transform(GstBaseTransform *base, GstBuffer *in, GstBuffer *out)
+{
+    GstNvDsOsd *self = GST_NVDSOSD(base);
+    NvBufSurface *s = device_surface(self, in);
+    if (s && in == out)
+        return draw_surface(self, in, s);
+    if (s)
+        return transform_from_surface(self, s, out);
+    return GST_BASE_TRANSFORM_CLASS(gst_nvds_osd_parent_class)->transform(base, in, out);
+}
+
+/* NVMM on both sides (set_info keeps format and size equal): draw in place on
+ * the shared surface, as DS does, instead of letting GstBaseTransform copy a
+ * buffer it cannot make writable into a downstream buffer. */
+static GstFlowReturn gst_nvds_osd_prepare_output_buffer(GstBaseTransform *base, GstBuffer *in,
+                                                        GstBuffer **out)
+{
+    GstNvDsOsd *self = GST_NVDSOSD(base);
+    if (self->nvmm_out && device_surface(self, in)) {
+        *out = in;
+        return GST_FLOW_OK;
+    }
+    return GST_BASE_TRANSFORM_CLASS(gst_nvds_osd_parent_class)
+        ->prepare_output_buffer(base, in, out);
 }
 
 static void osd_append_memory(GstCaps *dest, GstStructure *fields, gboolean nvmm)
@@ -1315,6 +1589,7 @@ static GstCaps *gst_nvds_osd_transform_caps(GstBaseTransform *base, GstPadDirect
     return allowed;
 }
 
+/* System memory in (a NVMM input never reaches here: see transform). */
 static GstFlowReturn gst_nvds_osd_transform_frame(GstVideoFilter *filter, GstVideoFrame *in_frame,
                                                   GstVideoFrame *out_frame)
 {
@@ -1330,6 +1605,12 @@ static gboolean gst_nvds_osd_set_info(GstVideoFilter *filter, GstCaps *incaps,
     (void)filter;
     (void)incaps;
     (void)outcaps;
+    GstCapsFeatures *in_features = gst_caps_get_features(incaps, 0);
+    GST_NVDSOSD(filter)->nvmm_in =
+        in_features && gst_caps_features_contains(in_features, "memory:NVMM");
+    GstCapsFeatures *out_features = gst_caps_get_features(outcaps, 0);
+    GST_NVDSOSD(filter)->nvmm_out =
+        out_features && gst_caps_features_contains(out_features, "memory:NVMM");
     GstVideoFormat fmt = GST_VIDEO_INFO_FORMAT(in_info);
     if (fmt != GST_VIDEO_INFO_FORMAT(out_info))
         return FALSE;
@@ -1467,6 +1748,7 @@ static void gst_nvds_osd_finalize(GObject *obj)
     g_free(self->font);
     g_free(self->blur_gie_class_ids);
     g_array_free(self->blur_pairs, TRUE);
+    g_clear_pointer(&self->device_rects, g_array_unref);
     G_OBJECT_CLASS(gst_nvds_osd_parent_class)->finalize(obj);
 }
 
@@ -1557,6 +1839,8 @@ static void gst_nvds_osd_class_init(GstNvDsOsdClass *klass)
     trans->passthrough_on_same_caps = FALSE;
     trans->transform_ip_on_passthrough = FALSE;
     trans->transform_caps = GST_DEBUG_FUNCPTR(gst_nvds_osd_transform_caps);
+    trans->transform = GST_DEBUG_FUNCPTR(gst_nvds_osd_transform);
+    trans->prepare_output_buffer = GST_DEBUG_FUNCPTR(gst_nvds_osd_prepare_output_buffer);
     vfilter->set_info = GST_DEBUG_FUNCPTR(gst_nvds_osd_set_info);
     vfilter->transform_frame = GST_DEBUG_FUNCPTR(gst_nvds_osd_transform_frame);
     vfilter->transform_frame_ip = GST_DEBUG_FUNCPTR(gst_nvds_osd_transform_frame_ip);
@@ -1577,6 +1861,9 @@ static void gst_nvds_osd_init(GstNvDsOsd *self)
     self->gpu_id = DEFAULT_GPU_ID;
     self->blur_gie_class_ids = NULL;
     self->blur_pairs = g_array_new(FALSE, FALSE, sizeof(gint));
+#ifdef HAVE_NVLL_OSD_HIP
+    self->device_rects = g_array_new(FALSE, FALSE, sizeof(OsdGpuRect));
+#endif
     self->blur_bbox = 0;
     self->gpu_fallback_warned = FALSE;
     gst_base_transform_set_in_place(GST_BASE_TRANSFORM(self), FALSE);
