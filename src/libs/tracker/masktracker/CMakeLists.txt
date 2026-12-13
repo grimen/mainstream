@@ -58,3 +58,8 @@ if(MAINSTREAM_MASKTRACKER_BUILD_HIP AND CMAKE_HIP_COMPILER)
     set_target_properties(nvmot_masktracker nvds_masktracker PROPERTIES LINKER_LANGUAGE CXX
                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()
+# The acceptance manifest pins this library's SHA-256.
+mainstream_reproducible_artifact(nvds_masktracker)
+if(TARGET nvmot_masktracker_hip)
+    mainstream_reproducible_artifact(nvmot_masktracker_hip)
+endif()

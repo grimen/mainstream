@@ -51,3 +51,8 @@ if(CMAKE_HIP_COMPILER)
     set_target_properties(nvmot_nvdcf nvds_nvdcf PROPERTIES LINKER_LANGUAGE CXX
                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()
+# The acceptance manifest pins this library's SHA-256.
+mainstream_reproducible_artifact(nvds_nvdcf)
+if(TARGET nvmot_nvdcf_hip)
+    mainstream_reproducible_artifact(nvmot_nvdcf_hip)
+endif()

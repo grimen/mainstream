@@ -57,9 +57,12 @@ if(TARGET nvds_service_maker
                                   "${SERVICEMAKER_ACTION_3D_REPO}/includes")
     target_compile_features(servicemaker_action_3d_cpp_app PRIVATE cxx_std_17)
     target_link_libraries(servicemaker_action_3d_cpp_app PRIVATE nvds_service_maker)
+    # The manifest pins this binary's SHA-256: keep build paths out of it.
+    file(RELATIVE_PATH SERVICEMAKER_ACTION_3D_TO_BUILD_ROOT "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_BINARY_DIR}")
     set_target_properties(
         servicemaker_action_3d_cpp_app PROPERTIES OUTPUT_NAME deepstream-3d-action-recognition-app
-                                     BUILD_RPATH "${CMAKE_BINARY_DIR}")
+                                     BUILD_RPATH "$ORIGIN/${SERVICEMAKER_ACTION_3D_TO_BUILD_ROOT}")
+    mainstream_reproducible_artifact(servicemaker_action_3d_cpp_app)
 
     set(SERVICEMAKER_ACTION_3D_SEQ_DIR
         "${SERVICEMAKER_ACTION_3D_REPO}/src/apps/sample_apps/deepstream-3d-action-recognition/custom_sequence_preprocess"

@@ -56,6 +56,6 @@
   "required_pose_engine_sha256": "addf44175032b42f92c697a7d56009c22ec41ae31d115d705c4d13226b2cc1f4",
   "required_reid_sha256": "984352dd739a29752d647f395cbf4a11087675c7ff4e92072019a56f159dc6f6",
   "required_reid_engine_sha256": "984352dd739a29752d647f395cbf4a11087675c7ff4e92072019a56f159dc6f6",
-  "required_tracker_so_sha256": "87d833e39404127cccabaff73a9ddcf89774fed2680db308d8a19ae1db6bd805",
+  "required_tracker_so_sha256": "aa6bdd36ecf0f999b413a423f424cba8b92ef521762124080bec5dbfaf759d28",
   "required_observer_sha256": "1f53eedf39f3e5a2b387b3cef127def1a9d393eaf1ead1dd5b51217e3f94f904"
 }

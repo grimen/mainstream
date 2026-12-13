@@ -79,7 +79,7 @@
     }
   },
   "acceptance_sha256": {
-    "real_cpp_app": "7cd9762a27e640ea984e9538046c6c6031f6ee8bd552f7916329d9fd98501171",
+    "real_cpp_app": "b7028f370815a47accfb1e37d073dbb92670c1bad5bf89426013dd1e38bfa76b",
     "model_onnx": "cd6e002f9f47831646e835724f64e38a06eb3c6f24f39f66c71d6ee6500be709",
     "open_sequence_preprocess_lib": "3600d6eaf36b950111716d6ea56e7131e9ef35af5bcfc0d7c01968a53a1f434c",
     "model_labels": "1a95bd6e270123386d6b28edbe002bd0d1bdb788195b1dc4e641e565652c6e8f"

@@ -236,6 +236,8 @@ add_subdirectory(tools/mainstream_cli)
 add_subdirectory(tools/boundary)
 # After every suite that registers a test-only GStreamer stub plugin.
 add_subdirectory(tools/gst_test_stubs)
+# Pinned acceptance artifacts must not depend on the checkout or build path.
+add_subdirectory(tools/reproducible_pins)
 # tools/lint.sh: file scope, and that clang-format really runs (Nix wrapper and host).
 foreach(_lint IN ITEMS lint_scope lint_clang_format)
     add_test(NAME tools_${_lint} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_${_lint}.sh)
