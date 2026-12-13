@@ -58,6 +58,14 @@ They are diagnostic controls for matched comparisons in one build. Set them
 before the process starts; a change afterwards does not affect existing
 elements.
 
+`MAINSTREAM_CONVERT_VA_TARGET` (read once, when the element is created) is a
+separate control for same-size NV12 VA input to an NV12 device output with no
+crop or flip. By default the VA video processor writes a VA-allocated,
+DMABUF-backed device output directly, so the private linear copy and the HIP
+copy from it are not needed. The output bytes are the same as on the copy path,
+which `0` keeps. Readiness and stream modes above then apply only to inputs
+that take the copy path.
+
 One ten-second B8 observation after five discarded seconds measures 977.6 FPS
 for device mode, 980.8 for stream, 1160.8 for ready, and 1166.4 for private.
 Every full-graph validator passes. This shows why narrowing only the final wait

@@ -46,7 +46,7 @@
   "src/libs/gstelements/urisrcbin": 81.95,
   "src/libs/gstelements/v4l2dec": 73.79,
   "src/libs/gstelements/v4l2enc": 100.0,
-  "src/libs/gstelements/videoconvert": 77.1,
+  "src/libs/gstelements/videoconvert": 77.8,
   "src/libs/gstelements/videotemplate": 81.14,
   "src/libs/infer": 90.1,
   "src/libs/inferutils": 93.92,

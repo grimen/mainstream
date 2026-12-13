@@ -1280,6 +1280,28 @@ static gboolean hip_launch_convert(GstVideoFormat inf, GstVideoFormat outf, int 
     if (nv12_nv12) {
         if (!s1 || !d1)
             return FALSE;
+        /* Same geometry with no crop, placement or flip maps every pixel to
+         * itself under both nearest and bilinear sampling: copy the planes
+         * with the runtime's wide 2D copy instead of one byte per thread. */
+        if (src_w == dst_w && src_h == dst_h && flip == 0 && crop_l == 0 && crop_t == 0 &&
+            crop_w == src_w && crop_h == src_h && dst_l == 0 && dst_t == 0 && dst_cw == dst_w &&
+            dst_ch == dst_h && sp0 > 0 && dp0 > 0 && sp1 > 0 && dp1 > 0) {
+            size_t y_row = (size_t)src_w;
+            size_t uv_row = (size_t)((src_w + 1) / 2) * 2;
+            size_t uv_rows = (size_t)((src_h + 1) / 2);
+            if ((size_t)sp0 >= y_row && (size_t)dp0 >= y_row && (size_t)sp1 >= uv_row &&
+                (size_t)dp1 >= uv_row &&
+                hipMemcpy2DAsync(d0, (size_t)dp0, s0, (size_t)sp0, y_row, (size_t)src_h,
+                                 hipMemcpyDeviceToDevice, stream) == hipSuccess &&
+                hipMemcpy2DAsync(d1, (size_t)dp1, s1, (size_t)sp1, uv_row, uv_rows,
+                                 hipMemcpyDeviceToDevice, stream) == hipSuccess)
+                return complete_owned_conversion(stream, device_wide_wait);
+            /* The runtime refuses some ranges, for example a last padded row
+             * that ends past an imported allocation. The kernel below writes
+             * every pixel again, after anything already queued, on the same
+             * stream. */
+            (void)hipGetLastError();
+        }
         hipLaunchKernelGGL(conv_nv12_scale_kernel, grid, block, 0, stream, s0, s1, sp0, sp1, src_w,
                            src_h, crop_l, crop_t, crop_w, crop_h, d0, d1, dp0, dp1, dst_cw, dst_ch,
                            nearest, flip);

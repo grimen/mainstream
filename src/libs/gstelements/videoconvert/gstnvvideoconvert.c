@@ -59,6 +59,9 @@ struct _GstNvVideoConvert {
     /* Diagnostic: MAINSTREAM_CONVERT_VA_READY=0, read once when the element is
      * created, keeps generic input synchronization for private VA imports. */
     gboolean va_ready_enabled;
+    /* Diagnostic: MAINSTREAM_CONVERT_VA_TARGET=0, read once when the element
+     * is created, keeps the private linear copy plus HIP copy for VA input. */
+    gboolean va_target_enabled;
     NvBufSurface *output_surfaces[8];
     guint output_surface_count;
     /* Set by a failed device allocation so the transform reports a resource
@@ -841,6 +844,61 @@ static GstFlowReturn gst_nvvideoconvert_transform_device(GstNvVideoConvert *self
     return flow;
 }
 
+/* Same-size NV12 VA input to an NV12 device output without crop or flip:
+ * the VA video processor can write the device output directly. */
+static gboolean gst_nvvideoconvert_va_target_eligible(GstNvVideoConvert *self)
+{
+    return self->va_target_enabled && self->in_va_caps && self->out_device_caps &&
+           GST_VIDEO_INFO_FORMAT(&self->in_info) == GST_VIDEO_FORMAT_NV12 &&
+           GST_VIDEO_INFO_FORMAT(&self->out_info) == GST_VIDEO_FORMAT_NV12 &&
+           GST_VIDEO_INFO_WIDTH(&self->in_info) == GST_VIDEO_INFO_WIDTH(&self->out_info) &&
+           GST_VIDEO_INFO_HEIGHT(&self->in_info) == GST_VIDEO_INFO_HEIGHT(&self->out_info) &&
+           !self->src_crop_parsed.set && !self->dest_crop_parsed.set && self->flip_method == 0;
+}
+
+/* Converts one VA frame by letting VPP write a VA-allocated device output,
+ * which replaces the private linear copy and the HIP copy from it. Returns
+ * FALSE, with outbuf untouched, when this output cannot take that path; the
+ * caller then converts through the import path. *flow is set otherwise. */
+static gboolean gst_nvvideoconvert_transform_va_target(GstNvVideoConvert *self, GstBuffer *inbuf,
+                                                       GstBuffer *outbuf, GstFlowReturn *flow)
+{
+    NvBufSurface *out_s = gst_nvvideoconvert_reuse_device_output(self, outbuf, 1, NULL);
+    gboolean reused = out_s != NULL;
+    gboolean attached = reused && gst_nvvideoconvert_attached_surface(outbuf) == out_s;
+    if (!out_s) {
+        NvBufSurfaceCreateParams p = {0};
+        p.gpuId = self->gpu_id;
+        p.width = (uint32_t)GST_VIDEO_INFO_WIDTH(&self->out_info);
+        p.height = (uint32_t)GST_VIDEO_INFO_HEIGHT(&self->out_info);
+        p.layout = NVBUF_LAYOUT_PITCH;
+        p.memType = NVBUF_MEM_CUDA_DEVICE;
+        /* A single non-contiguous device surface is VA-allocated and
+         * exportable; it is still ordinary NVMM device memory downstream. */
+        p.isContiguous = FALSE;
+        p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+        if (NvBufSurfaceCreate(&out_s, 1, &p) != 0)
+            return FALSE;
+    }
+    if (!gst_nv_convert_va_buffer_to_surface(self->va_cache, inbuf, &self->in_info, out_s, 0)) {
+        /* Drop only the reference taken here; an attached or pooled output
+         * keeps its own. The VA stage refusing a VA input and a VA-allocated
+         * output will refuse the next frame too: stop allocating outputs for
+         * it and convert through the import path from now on. */
+        NvBufSurfaceDestroy(out_s);
+        GST_INFO_OBJECT(self, "VA target conversion unavailable; using the import path");
+        self->va_target_enabled = FALSE;
+        return FALSE;
+    }
+    out_s->numFilled = 1;
+    *flow = gst_nvvideoconvert_finish_device_output(self, outbuf, out_s);
+    if (!reused && *flow == GST_FLOW_OK)
+        gst_nvvideoconvert_register_device_output(self, out_s);
+    if (attached && *flow == GST_FLOW_OK)
+        NvBufSurfaceDestroy(out_s);
+    return TRUE;
+}
+
 /* Import a linear, single-fd DMABuf when the producer did not attach our
  * NvBufSurface qdata. Plane offsets and pitches come from GstVideoMeta (or
  * negotiated linear GstVideoInfo), never from a mapped host pixel buffer. */
@@ -914,6 +972,17 @@ static GstFlowReturn gst_nvvideoconvert_convert(GstNvVideoConvert *self, GstBuff
     gboolean va_locked = self->in_va_caps && self->out_device_caps;
     if (va_locked)
         g_mutex_lock(&self->va_hip_lock);
+    if (!in_s && gst_nvvideoconvert_va_target_eligible(self)) {
+        GstFlowReturn flow = GST_FLOW_ERROR;
+        if (gst_nvvideoconvert_transform_va_target(self, inbuf, outbuf, &flow)) {
+            /* A VA frame delivered to device memory without a host bridge,
+             * as the import path below counts it. */
+            if (flow == GST_FLOW_OK)
+                __atomic_fetch_add(&g_va_direct_imports, 1, __ATOMIC_RELAXED);
+            g_mutex_unlock(&self->va_hip_lock);
+            return flow;
+        }
+    }
     if (!in_s && self->in_va_caps && self->out_device_caps) {
         va_imported = gst_nv_convert_import_va_buffer_ready(self->va_cache, inbuf, &self->in_info,
                                                             self->gpu_id, &va_ready);
@@ -1211,6 +1280,7 @@ static void gst_nvvideoconvert_init(GstNvVideoConvert *self)
     self->va_cache = gst_nv_convert_va_cache_new();
     g_mutex_init(&self->va_hip_lock);
     self->va_ready_enabled = g_strcmp0(g_getenv("MAINSTREAM_CONVERT_VA_READY"), "0") != 0;
+    self->va_target_enabled = g_strcmp0(g_getenv("MAINSTREAM_CONVERT_VA_TARGET"), "0") != 0;
 }
 
 gboolean gst_nvvideoconvert_register(GstPlugin *plugin)

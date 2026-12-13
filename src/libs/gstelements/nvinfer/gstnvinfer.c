@@ -97,9 +97,10 @@ struct _GstNvInfer {
     GstBaseTransform parent;
     NvInferCfg cfg;
     NvInferEngine *engine;
-    NvInferEngine *overlap_engine;
+    /* Engines of overlap slots 1.., slot 0 uses engine. */
+    NvInferEngine *overlap_engines[NVINFER_OVERLAP_SLOTS - 1];
     NvInferOverlap *primary_overlap;
-    gboolean overlap_tried;    /* second engine attempted for the current engine */
+    gboolean overlap_tried;    /* overlap engines attempted for the current engine */
     gpointer overlap_pending;  /* PrimaryJob prepared by transform_ip for this buffer */
     gint overlap_error_posted; /* atomic: one element error per overlap run */
     GstVideoInfo vinfo;
@@ -174,7 +175,7 @@ static gboolean process_primary_job(gpointer data, guint slot, gpointer user_dat
 {
     PrimaryJob *job = data;
     GstNvInfer *self = user_data;
-    NvInferEngine *engine = slot == 0 ? self->engine : self->overlap_engine;
+    NvInferEngine *engine = slot == 0 ? self->engine : self->overlap_engines[slot - 1];
     NvInferPrimaryResult result =
         nvinfer_engine_process_primary_batch(engine, job->batch, job->surface);
     if (result == NVINFER_PRIMARY_SUCCEEDED)
@@ -234,21 +235,28 @@ static void free_primary_job(gpointer data, gpointer user_data)
     g_free(job);
 }
 
+static void close_overlap_engines(GstNvInfer *self)
+{
+    for (guint i = 0; i < G_N_ELEMENTS(self->overlap_engines); i++) {
+        nvinfer_engine_close(self->overlap_engines[i]);
+        self->overlap_engines[i] = NULL;
+    }
+}
+
 static void stop_primary_overlap(GstNvInfer *self)
 {
     if (self->primary_overlap) {
         nvinfer_overlap_free(self->primary_overlap);
         self->primary_overlap = NULL;
     }
-    nvinfer_engine_close(self->overlap_engine);
-    self->overlap_engine = NULL;
+    close_overlap_engines(self);
     self->overlap_tried = FALSE;
     g_clear_pointer(&self->overlap_pending, g_free);
 }
 
 /* Without graph capture this runs for the first device-resident buffer, not at
  * start(): a pipeline that only ever delivers host memory never opens or warms
- * the second engine. Graph capture needs quiescent startup, so with
+ * the overlap engines. Graph capture needs quiescent startup, so with
  * MAINSTREAM_MIGRAPHX_GRAPH=1 start() calls it with capture_startup TRUE. */
 static void start_primary_overlap(GstNvInfer *self, gboolean capture_startup)
 {
@@ -266,12 +274,13 @@ static void start_primary_overlap(GstNvInfer *self, gboolean capture_startup)
     g_atomic_int_set(&self->overlap_error_posted, 0);
     if (!nvinfer_engine_prepare_primary(self->engine, capture_startup))
         return;
-    self->overlap_engine = nvinfer_engine_open(&self->cfg);
-    if (!nvinfer_engine_ready(self->overlap_engine) ||
-        !nvinfer_engine_prepare_primary(self->overlap_engine, capture_startup)) {
-        nvinfer_engine_close(self->overlap_engine);
-        self->overlap_engine = NULL;
-        return;
+    for (guint i = 0; i < G_N_ELEMENTS(self->overlap_engines); i++) {
+        self->overlap_engines[i] = nvinfer_engine_open(&self->cfg);
+        if (!nvinfer_engine_ready(self->overlap_engines[i]) ||
+            !nvinfer_engine_prepare_primary(self->overlap_engines[i], capture_startup)) {
+            close_overlap_engines(self);
+            return;
+        }
     }
     self->primary_overlap =
         nvinfer_overlap_new(process_primary_job, publish_primary_job, free_primary_job, self);

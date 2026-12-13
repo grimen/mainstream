@@ -546,6 +546,17 @@ NvBufSurface *gst_nv_convert_import_va_buffer_ready(GstNvConvertVaCache *cache, 
         *ready = FALSE;
     return gst_nv_convert_import_va_buffer(cache, inbuf, info, gpu_id);
 }
+gboolean gst_nv_convert_va_buffer_to_surface(GstNvConvertVaCache *cache, GstBuffer *inbuf,
+                                             const GstVideoInfo *in_info, NvBufSurface *out,
+                                             guint out_idx)
+{
+    (void)cache;
+    (void)inbuf;
+    (void)in_info;
+    (void)out;
+    (void)out_idx;
+    return FALSE;
+}
 #endif
 
 gboolean gst_nv_convert_frame(const GstVideoFrame *in, GstVideoFrame *out,

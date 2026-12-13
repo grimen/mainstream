@@ -31,6 +31,13 @@ GstNvConvertVaCache *gst_nv_convert_va_cache_new(void);
 void gst_nv_convert_va_cache_free(GstNvConvertVaCache *cache);
 NvBufSurface *gst_nv_convert_import_va_buffer(GstNvConvertVaCache *cache, GstBuffer *inbuf,
                                               const GstVideoInfo *in_info, guint gpu_id);
+/* Private: VPP the decoder's NV12 VA surface straight into slot out_idx of a
+ * DMABUF-backed NV12 device surface of the same size (no scaling, crop or
+ * flip). Returns TRUE only when the output pixels are complete. FALSE leaves
+ * the output unspecified and the caller converts through another path. */
+__attribute__((visibility("hidden"))) gboolean
+gst_nv_convert_va_buffer_to_surface(GstNvConvertVaCache *cache, GstBuffer *inbuf,
+                                    const GstVideoInfo *in_info, NvBufSurface *out, guint out_idx);
 /* Private handoff: *ready is reset on every call and is true only after the
  * current VA producer and an internally owned linear copy have completed.
  * It is valid solely for the caller's current read-only borrow, while the

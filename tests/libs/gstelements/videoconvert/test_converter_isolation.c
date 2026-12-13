@@ -9,6 +9,10 @@
  *   path never touches the unlocked shared one.
  * - Output surfaces released by downstream threads are reused safely.
  * - Without a downstream pool, outputs are recycled through a pool of ours.
+ * - Same-size VA NV12 input is written into a device output by the VA stage
+ *   itself, with recycled outputs; when that output cannot be allocated, the
+ *   VA stage refuses (from then on), or MAINSTREAM_CONVERT_VA_TARGET=0, the
+ *   import path converts instead.
  *
  * Public allocation and pixel storage are real; only the hardware stages are
  * replaced with -Wl,--wrap so the contract runs without a GPU. */
@@ -35,6 +39,8 @@ static _Thread_local guint current_cache;
 static _Thread_local gboolean importing;
 
 static gboolean fail_pool_config;
+static gboolean target_ok, fail_target_alloc;
+static guint target_calls, import_calls;
 
 int __real_NvBufSurfaceCreate(NvBufSurface **, uint32_t, NvBufSurfaceCreateParams *);
 gboolean __real_gst_buffer_pool_set_config(GstBufferPool *, GstStructure *);
@@ -61,6 +67,10 @@ void __wrap_gst_nv_hip_scratch_free(GstNvHipScratch *scratch)
 /* Device surfaces are host storage labelled as device memory. */
 int __wrap_NvBufSurfaceCreate(NvBufSurface **out, uint32_t n, NvBufSurfaceCreateParams *params)
 {
+    /* The VA target output is the only non-contiguous device request. */
+    if (fail_target_alloc && !importing && params->memType == NVBUF_MEM_CUDA_DEVICE &&
+        !params->isContiguous)
+        return -1;
     NvBufSurfaceCreateParams cpu = *params;
     cpu.memType = NVBUF_MEM_SYSTEM;
     int rc = __real_NvBufSurfaceCreate(out, n, &cpu);
@@ -90,6 +100,7 @@ NvBufSurface *__wrap_gst_nv_convert_import_va_buffer_ready(GstNvConvertVaCache *
                                                            gboolean *ready)
 {
     *ready = FALSE;
+    import_calls++;
     if (fail_import)
         return NULL;
     current_cache = ((Cache *)cache)->index;
@@ -148,6 +159,24 @@ gboolean __wrap_gst_nv_convert_va_ready_hip_scratch(GstNvHipScratch *scratch, Nv
     total--;
     g_mutex_unlock(&lock);
     return !fail_convert;
+}
+
+/* The VA stage writing a device output: the input's marker fills it. Off by
+ * default, so the cases above keep converting through the import path. */
+gboolean __wrap_gst_nv_convert_va_buffer_to_surface(GstNvConvertVaCache *cache, GstBuffer *input,
+                                                    const GstVideoInfo *info, NvBufSurface *output,
+                                                    guint output_index)
+{
+    (void)cache;
+    (void)info;
+    if (!target_ok)
+        return FALSE;
+    target_calls++;
+    guint8 marker = 0;
+    g_assert_cmpuint(gst_buffer_extract(input, 0, &marker, 1), ==, 1);
+    memset(output->surfaceList[output_index].dataPtr, marker,
+           output->surfaceList[output_index].dataSize);
+    return TRUE;
 }
 
 /* Host frame path: the HIP stages report "not handled", so the element falls
@@ -484,6 +513,55 @@ static int output_pool_case(void)
     return 0;
 }
 
+static void va_target_case(void)
+{
+    target_ok = TRUE;
+    Job a = {converter(), 23, GST_FLOW_ERROR};
+    convert(&a);
+    g_assert_cmpint(a.flow, ==, GST_FLOW_OK);
+    g_assert_cmpuint(target_calls, ==, 1);
+    g_assert_cmpuint(import_calls, ==, 0);
+    guint allocated = output_allocations;
+    a.marker = 41;
+    convert(&a);
+    g_assert_cmpint(a.flow, ==, GST_FLOW_OK);
+    g_assert_cmpuint(target_calls, ==, 2);
+    g_assert_cmpuint(output_allocations, ==, allocated);
+    gst_object_unref(a.element);
+
+    /* No VA target output: the frame still converts, through the import. */
+    fail_target_alloc = TRUE;
+    Job b = {converter(), 31, GST_FLOW_ERROR};
+    convert(&b);
+    fail_target_alloc = FALSE;
+    g_assert_cmpint(b.flow, ==, GST_FLOW_OK);
+    g_assert_cmpuint(target_calls, ==, 2);
+    g_assert_cmpuint(import_calls, ==, 1);
+    gst_object_unref(b.element);
+
+    g_setenv("MAINSTREAM_CONVERT_VA_TARGET", "0", TRUE);
+    Job c = {converter(), 47, GST_FLOW_ERROR};
+    g_unsetenv("MAINSTREAM_CONVERT_VA_TARGET");
+    convert(&c);
+    g_assert_cmpint(c.flow, ==, GST_FLOW_OK);
+    g_assert_cmpuint(target_calls, ==, 2);
+    g_assert_cmpuint(import_calls, ==, 2);
+    gst_object_unref(c.element);
+
+    /* A VA stage that refuses the first frame is not asked again: later
+     * frames neither allocate a target output nor retry it. */
+    target_ok = FALSE;
+    Job d = {converter(), 53, GST_FLOW_ERROR};
+    convert(&d);
+    g_assert_cmpint(d.flow, ==, GST_FLOW_OK);
+    guint before = output_allocations;
+    convert(&d);
+    g_assert_cmpint(d.flow, ==, GST_FLOW_OK);
+    g_assert_cmpuint(import_calls, ==, 4);
+    g_assert_cmpuint(output_allocations, ==, before);
+    gst_object_unref(d.element);
+}
+
 static void scratch_retry_case(void)
 {
     Job a = {NULL, 17, GST_FLOW_ERROR};
@@ -515,6 +593,10 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--scratch")) {
         host_frame_case();
         scratch_retry_case();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--va-target")) {
+        va_target_case();
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--concurrent-release")) {

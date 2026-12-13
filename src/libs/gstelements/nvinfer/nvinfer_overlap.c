@@ -21,7 +21,7 @@ struct NvInferOverlap {
     NvInferOverlapPublish publish;
     NvInferOverlapFree free_job;
     gpointer user_data;
-    OverlapSlot slots[2];
+    OverlapSlot slots[NVINFER_OVERLAP_SLOTS];
     guint next_submit;
     guint next_publish;
     guint inflight;
@@ -65,7 +65,7 @@ static gpointer overlap_slot_worker(gpointer data)
 /* The only publisher. It takes results oldest first as they complete, so a
  * finished job never waits for further input and the slot workers are never
  * held by a blocked downstream. A job stays admitted until its push returns:
- * that keeps the two-job bound as backpressure and lets drain mean "pushed". */
+ * that keeps the admission bound as backpressure and lets drain mean "pushed". */
 static gpointer overlap_publisher(gpointer data)
 {
     NvInferOverlap *overlap = data;
@@ -79,7 +79,7 @@ static gpointer overlap_publisher(gpointer data)
         OverlapSlot *slot = &overlap->slots[overlap->next_publish];
         OverlapJob *job = slot->result;
         slot->result = NULL;
-        overlap->next_publish = (overlap->next_publish + 1) % 2;
+        overlap->next_publish = (overlap->next_publish + 1) % NVINFER_OVERLAP_SLOTS;
         gboolean deliver = job->success && overlap->flow == GST_FLOW_OK;
         if (!job->success && overlap->flow == GST_FLOW_OK)
             overlap->flow = GST_FLOW_ERROR;
@@ -114,7 +114,7 @@ NvInferOverlap *nvinfer_overlap_new(NvInferOverlapProcess process, NvInferOverla
     overlap->flushing = TRUE;
     g_mutex_init(&overlap->lock);
     g_cond_init(&overlap->cond);
-    for (guint i = 0; i < 2; i++) {
+    for (guint i = 0; i < NVINFER_OVERLAP_SLOTS; i++) {
         overlap->slots[i].overlap = overlap;
         overlap->slots[i].index = i;
         overlap->slots[i].jobs = g_async_queue_new_full(NULL);
@@ -138,7 +138,7 @@ gboolean nvinfer_overlap_start(NvInferOverlap *overlap)
     overlap->next_publish = 0;
     overlap->inflight = 0;
     overlap->running = TRUE;
-    for (guint i = 0; i < 2; i++) {
+    for (guint i = 0; i < NVINFER_OVERLAP_SLOTS; i++) {
         gchar *name = g_strdup_printf("nvinfer-overlap-%u", i);
         overlap->slots[i].worker = g_thread_new(name, overlap_slot_worker, &overlap->slots[i]);
         g_free(name);
@@ -179,12 +179,12 @@ GstFlowReturn nvinfer_overlap_submit(NvInferOverlap *overlap, gpointer data)
     OverlapJob *job = g_new0(OverlapJob, 1);
     job->data = data;
     guint slot = overlap->next_submit;
-    overlap->next_submit = (overlap->next_submit + 1) % 2;
+    overlap->next_submit = (overlap->next_submit + 1) % NVINFER_OVERLAP_SLOTS;
     overlap->inflight++;
-    gboolean full = overlap->inflight == 2;
+    gboolean full = overlap->inflight == NVINFER_OVERLAP_SLOTS;
     g_async_queue_push(overlap->slots[slot].jobs, job);
     g_mutex_unlock(&overlap->lock);
-    return full ? wait_admitted(overlap, 1) : GST_FLOW_OK;
+    return full ? wait_admitted(overlap, NVINFER_OVERLAP_SLOTS - 1) : GST_FLOW_OK;
 }
 
 GstFlowReturn nvinfer_overlap_drain(NvInferOverlap *overlap)
@@ -222,7 +222,7 @@ void nvinfer_overlap_stop(NvInferOverlap *overlap)
         g_thread_join(overlap->publisher);
     overlap->publisher = NULL;
 
-    for (guint i = 0; i < 2; i++) {
+    for (guint i = 0; i < NVINFER_OVERLAP_SLOTS; i++) {
         OverlapJob *job;
         while ((job = g_async_queue_try_pop(overlap->slots[i].jobs)))
             free_job(overlap, job);
@@ -230,7 +230,7 @@ void nvinfer_overlap_stop(NvInferOverlap *overlap)
         stop->stop = TRUE;
         g_async_queue_push(overlap->slots[i].jobs, stop);
     }
-    for (guint i = 0; i < 2; i++) {
+    for (guint i = 0; i < NVINFER_OVERLAP_SLOTS; i++) {
         if (overlap->slots[i].worker)
             g_thread_join(overlap->slots[i].worker);
         overlap->slots[i].worker = NULL;
@@ -252,7 +252,7 @@ void nvinfer_overlap_free(NvInferOverlap *overlap)
     if (!overlap)
         return;
     nvinfer_overlap_stop(overlap);
-    for (guint i = 0; i < 2; i++)
+    for (guint i = 0; i < NVINFER_OVERLAP_SLOTS; i++)
         g_async_queue_unref(overlap->slots[i].jobs);
     g_cond_clear(&overlap->cond);
     g_mutex_clear(&overlap->lock);

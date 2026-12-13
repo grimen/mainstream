@@ -534,6 +534,57 @@ static void check_hip_matches_host_yuv(const GstVideoFrame *in, GstVideoFormat o
     gst_buffer_unref(hb);
 }
 
+/* Same-size NV12 with no crop or flip maps every pixel to itself under both
+ * nearest and bilinear sampling (nvvideoconvert copies the frame), including
+ * an odd width whose last chroma pair covers a single luma column. The host
+ * reference converts through RGB, so compare with the input. */
+static void test_hip_nv12_identity(void)
+{
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+    static const int sizes[][2] = {{8, 16}, {33, 18}, {1920, 1080}};
+    for (guint i = 0; i < G_N_ELEMENTS(sizes); i++) {
+        int w = sizes[i][0], h = sizes[i][1];
+        GstVideoInfo info;
+        gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, w, h);
+        GstBuffer *b = gst_buffer_new_allocate(NULL, info.size, NULL);
+        GstVideoFrame f;
+        CHECK(gst_video_frame_map(&f, &info, b, GST_MAP_READWRITE), "map nv12 identity input");
+        for (int plane = 0; plane < 2; plane++) {
+            int rows = plane ? (h + 1) / 2 : h, bytes = plane ? (w + 1) / 2 * 2 : w;
+            guint8 *row = GST_VIDEO_FRAME_PLANE_DATA(&f, plane);
+            for (int y = 0; y < rows; y++, row += GST_VIDEO_FRAME_PLANE_STRIDE(&f, plane))
+                for (int x = 0; x < bytes; x++)
+                    row[x] = (guint8)(plane * 101 + x * 7 + y * 13);
+        }
+        for (int interp = 0; interp <= 1; interp++) {
+            GstVideoInfo oinfo;
+            GstBuffer *ob = alloc_fmt(GST_VIDEO_FORMAT_NV12, w, h, &oinfo);
+            GstVideoFrame of;
+            CHECK(gst_video_frame_map(&of, &oinfo, ob, GST_MAP_WRITE), "map nv12 identity output");
+            CHECK(gst_nv_convert_frame_hip(&f, &of, &unset, &unset, interp, 0, TRUE),
+                  "nv12 identity conversion");
+            gboolean same = TRUE;
+            for (int plane = 0; plane < 2; plane++) {
+                int rows = plane ? (h + 1) / 2 : h, bytes = plane ? (w + 1) / 2 * 2 : w;
+                const guint8 *src = GST_VIDEO_FRAME_PLANE_DATA(&f, plane);
+                const guint8 *dst = GST_VIDEO_FRAME_PLANE_DATA(&of, plane);
+                int sp = GST_VIDEO_FRAME_PLANE_STRIDE(&f, plane);
+                int dp = GST_VIDEO_FRAME_PLANE_STRIDE(&of, plane);
+                for (int y = 0; y < rows; y++)
+                    same &= memcmp(src + (size_t)y * sp, dst + (size_t)y * dp, bytes) == 0;
+            }
+            char tag[64];
+            snprintf(tag, sizeof tag, "nv12 identity %dx%d interp=%d copies every byte", w, h,
+                     interp);
+            CHECK(same, tag);
+            gst_video_frame_unmap(&of);
+            gst_buffer_unref(ob);
+        }
+        gst_video_frame_unmap(&f);
+        gst_buffer_unref(b);
+    }
+}
+
 /* Flip 1–7 vs host map_flip. 90°/diagonal dest size swaps. Nearest (interp 0). */
 static void test_hip_flip_pairs(void)
 {
@@ -2141,6 +2192,131 @@ static void test_va_decoder_to_converter(void)
 
 /* A B1 surface exported as DMABuf retains its device backing through the
  * converter's NVMM/DMABuf interop wrapper. */
+#ifdef MAINSTREAM_TEST_VA_LIFECYCLE
+enum { VA_TARGET_FRAMES = 24 };
+
+typedef struct {
+    guint seen;
+    guint64 checksums[VA_TARGET_FRAMES];
+} FullChecksums;
+
+/* Every byte of each NV12 frame, so any pixel difference shows. */
+static void full_checksum_handoff(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                                  gpointer user_data)
+{
+    (void)sink;
+    (void)pad;
+    FullChecksums *sums = user_data;
+    GstMapInfo map = GST_MAP_INFO_INIT;
+    if (sums->seen >= VA_TARGET_FRAMES || !gst_buffer_map(buffer, &map, GST_MAP_READ))
+        return;
+    guint64 checksum = 1469598103934665603ull;
+    for (gsize i = 0; i < map.size; i++)
+        checksum = (checksum ^ map.data[i]) * 1099511628211ull;
+    gst_buffer_unmap(buffer, &map);
+    sums->checksums[sums->seen++] = checksum;
+}
+
+typedef struct {
+    guint seen;
+    guint fd_backed;
+} NvmmOutputCheck;
+
+static GstPadProbeReturn nvmm_output_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user_data)
+{
+    (void)pad;
+    NvmmOutputCheck *check = user_data;
+    NvBufSurface *surface = gst_nv_convert_peek_surface(GST_PAD_PROBE_INFO_BUFFER(info));
+    check->seen++;
+    if (surface && surface->memType == NVBUF_MEM_CUDA_DEVICE && surface->numFilled == 1 &&
+        surface->surfaceList[0].bufferDesc != 0 && surface->surfaceList[0].dataPtr)
+        check->fd_backed++;
+    return GST_PAD_PROBE_OK;
+}
+
+/* Decodes a moving pattern, converts VA NV12 to same-size NVMM NV12 and
+ * downloads every frame. Returns FALSE when the pipeline did not complete. */
+static gboolean va_target_run(const char *target, FullChecksums *sums, NvmmOutputCheck *nvmm)
+{
+    g_setenv("MAINSTREAM_CONVERT_VA_TARGET", target, TRUE);
+    GError *error = NULL;
+    gchar *graph = g_strdup_printf(
+        "videotestsrc num-buffers=%d pattern=ball ! "
+        "video/x-raw,format=NV12,width=320,height=240,framerate=30/1 ! "
+        "vah264enc ! h264parse ! vah264dec ! video/x-raw(memory:VAMemory),format=NV12 ! "
+        "nvvideoconvert name=va_conv ! video/x-raw(memory:NVMM),format=NV12,width=320,height=240 ! "
+        "nvvideoconvert ! video/x-raw,format=NV12,width=320,height=240 ! "
+        "fakesink name=sum_sink signal-handoffs=true sync=false",
+        VA_TARGET_FRAMES);
+    GstElement *pipe = gst_parse_launch(graph, &error);
+    g_free(graph);
+    g_unsetenv("MAINSTREAM_CONVERT_VA_TARGET");
+    CHECK(pipe && !error, "parse VA to same-size NVMM pipeline");
+    g_clear_error(&error);
+    if (!pipe)
+        return FALSE;
+    GstElement *sink = gst_bin_get_by_name(GST_BIN(pipe), "sum_sink");
+    GstElement *conv = gst_bin_get_by_name(GST_BIN(pipe), "va_conv");
+    GstPad *src = conv ? gst_element_get_static_pad(conv, "src") : NULL;
+    CHECK(sink && src, "find VA target sink and converter");
+    if (sink)
+        g_signal_connect(sink, "handoff", G_CALLBACK(full_checksum_handoff), sums);
+    if (src)
+        gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER, nvmm_output_probe, nvmm, NULL);
+    GstBus *bus = gst_element_get_bus(pipe);
+    gst_element_set_state(pipe, GST_STATE_PLAYING);
+    GstMessage *msg =
+        gst_bus_timed_pop_filtered(bus, 20 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    gboolean eos = msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS;
+    CHECK(eos, "VA to same-size NVMM pipeline reaches EOS");
+    if (msg)
+        gst_message_unref(msg);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    if (src)
+        gst_object_unref(src);
+    gst_clear_object(&conv);
+    gst_clear_object(&sink);
+    gst_object_unref(pipe);
+    return eos;
+}
+#endif
+
+/* Same-size VA NV12 to NVMM NV12: the converter's NVMM output carries the VA
+ * video processor's result directly (a VA-allocated, fd-backed device
+ * surface), and every downloaded frame is byte-identical to the private
+ * linear copy plus HIP copy path that MAINSTREAM_CONVERT_VA_TARGET=0 keeps. */
+static void test_va_target_same_size_output(void)
+{
+#ifdef MAINSTREAM_TEST_VA_LIFECYCLE
+    const char *names[] = {"vah264enc", "h264parse", "vah264dec", NULL};
+    for (unsigned i = 0; names[i]; ++i) {
+        GstElementFactory *factory = gst_element_factory_find(names[i]);
+        if (!factory) {
+            printf("VA target conversion unavailable: %s\n", names[i]);
+            return;
+        }
+        gst_object_unref(factory);
+    }
+    CHECK(gst_nvvideoconvert_register(NULL), "register converter for VA target test");
+    FullChecksums reference = {0}, direct = {0};
+    NvmmOutputCheck reference_out = {0}, direct_out = {0};
+    gboolean ran =
+        va_target_run("0", &reference, &reference_out) && va_target_run("1", &direct, &direct_out);
+    CHECK(ran && reference.seen == VA_TARGET_FRAMES && direct.seen == VA_TARGET_FRAMES,
+          "both conversion paths deliver every frame");
+    CHECK(direct_out.seen == VA_TARGET_FRAMES && direct_out.fd_backed == VA_TARGET_FRAMES,
+          "VA input writes fd-backed NVMM device outputs directly");
+    CHECK(reference_out.fd_backed == 0, "the diagnostic control keeps HIP-allocated outputs");
+    gboolean same = ran, varies = FALSE;
+    for (guint i = 0; i < MIN(reference.seen, direct.seen); i++) {
+        same &= reference.checksums[i] == direct.checksums[i];
+        varies |= i > 0 && direct.checksums[i] != direct.checksums[i - 1];
+    }
+    CHECK(same && varies, "direct VA target pixels match the copy path on changing frames");
+#endif
+}
+
 static void test_va_dmabuf_converter(void)
 {
     NvBufSurface *src = make_dev_surf(NVBUF_COLOR_FORMAT_NV12, 64, 64);
@@ -3003,6 +3179,7 @@ int main(int argc, char **argv)
 #endif
     CHECK(gst_nv_hip_available() == TRUE, "hip available");
     test_hip_scratch_reuse();
+    test_hip_nv12_identity();
     test_hip_frame_descriptor_only_under_nvmm();
     test_hip_host_fallback_memcpy_and_match();
     test_hip_device_resident_1080p();
@@ -3011,6 +3188,7 @@ int main(int argc, char **argv)
     (void)test_va_import_completion_handoff();
     test_va_ready_recycled_pixels();
     test_va_dmabuf_converter();
+    test_va_target_same_size_output();
     test_hip_device_nv12_to_rgb();
     test_hip_device_matches_host();
     test_hip_frame_device_qdata_no_host_map();

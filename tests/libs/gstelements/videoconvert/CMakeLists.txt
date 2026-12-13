@@ -25,6 +25,7 @@ target_link_options(test_converter_isolation PRIVATE
     -Wl,--wrap=gst_nv_convert_va_cache_new
     -Wl,--wrap=gst_nv_convert_va_cache_free
     -Wl,--wrap=gst_nv_convert_import_va_buffer_ready
+    -Wl,--wrap=gst_nv_convert_va_buffer_to_surface
     -Wl,--wrap=gst_nv_convert_va_ready_hip_scratch
     -Wl,--wrap=gst_nv_convert_frame_hip
     -Wl,--wrap=gst_nv_convert_frame_hip_scratch
@@ -37,8 +38,9 @@ add_test(NAME converter_isolation COMMAND test_converter_isolation)
 add_test(NAME converter_scratch_retry COMMAND test_converter_isolation --scratch)
 add_test(NAME converter_concurrent_release COMMAND test_converter_isolation --concurrent-release)
 add_test(NAME converter_output_pool COMMAND test_converter_isolation --output-pool)
+add_test(NAME converter_va_target COMMAND test_converter_isolation --va-target)
 set_tests_properties(converter_isolation converter_scratch_retry converter_concurrent_release converter_output_pool
-                     PROPERTIES TIMEOUT 30)
+                     converter_va_target PROPERTIES TIMEOUT 30)
 
 if(TARGET gstelements_videoconvert_hip)
     add_executable(test_converter_stream test_converter_stream.c)

@@ -9,6 +9,7 @@
 
 #include <fcntl.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -184,9 +185,32 @@ typedef struct {
 #endif
 } VaCacheEntry;
 
+/* A device output surface wrapped as a VA render target on the producer's
+ * display. The key is the DMABUF identity: the dup'd descriptor keeps the
+ * object, and with it the inode, alive for as long as the entry exists. */
+#define VA_TARGET_CAPACITY 16
+
+typedef struct {
+    VADisplay dpy;
+    dev_t dev;
+    ino_t ino;
+    int fd;
+    guint width;
+    guint height;
+    guint offset[2];
+    guint pitch[2];
+    VASurfaceID id;
+#ifdef MAINSTREAM_HAVE_GSTVA
+    GstVaDisplay *display;
+#endif
+} VaTargetEntry;
+
 struct GstNvConvertVaCache {
     VaCacheEntry entries[VA_CACHE_CAPACITY];
     guint count;
+    VaTargetEntry targets[VA_TARGET_CAPACITY];
+    guint target_count;
+    guint target_next;
 #ifdef MAINSTREAM_HAVE_GSTVA
     CopyVppState copy;
 #endif
@@ -211,6 +235,22 @@ static void va_cache_entry_clear(VaCacheEntry *entry)
 #endif
 }
 
+#ifdef MAINSTREAM_HAVE_GSTVA
+/* Targets exist only where a VA producer can hand over its display. */
+static void va_target_entry_clear(VaTargetEntry *entry)
+{
+    if (entry->id != VA_INVALID_ID && entry->dpy)
+        vaDestroySurfaces(entry->dpy, &entry->id, 1);
+    if (entry->display)
+        gst_object_unref(entry->display);
+    if (entry->fd >= 0)
+        close(entry->fd);
+    memset(entry, 0, sizeof *entry);
+    entry->fd = -1;
+    entry->id = VA_INVALID_ID;
+}
+#endif
+
 /* Issues VA destroy calls; the element serializes this with its VA/HIP
  * transform section. */
 void gst_nv_convert_va_cache_free(GstNvConvertVaCache *cache)
@@ -222,7 +262,170 @@ void gst_nv_convert_va_cache_free(GstNvConvertVaCache *cache)
 #endif
     for (guint i = 0; i < cache->count; i++)
         va_cache_entry_clear(&cache->entries[i]);
+#ifdef MAINSTREAM_HAVE_GSTVA
+    for (guint i = 0; i < cache->target_count; i++)
+        va_target_entry_clear(&cache->targets[i]);
+#endif
     free(cache);
+}
+
+#ifdef MAINSTREAM_HAVE_GSTVA
+/* Wrap one NV12 plane pair of a DMABUF-backed device surface as a VA surface
+ * on dpy. Plane offsets are relative to the DMABUF object. */
+static VASurfaceID va_target_import(VADisplay dpy, int fd, guint width, guint height,
+                                    const guint offset[2], const guint pitch[2])
+{
+    off_t size = lseek(fd, 0, SEEK_END);
+    if (size <= 0 || (uint64_t)size > UINT32_MAX)
+        return VA_INVALID_ID;
+    VADRMPRIMESurfaceDescriptor desc;
+    memset(&desc, 0, sizeof desc);
+    desc.fourcc = VA_FOURCC_NV12;
+    desc.width = width;
+    desc.height = height;
+    desc.num_objects = 1;
+    desc.objects[0].fd = fd;
+    desc.objects[0].size = (uint32_t)size;
+    desc.objects[0].drm_format_modifier = DRM_FORMAT_MOD_LINEAR;
+    desc.num_layers = 1;
+    desc.layers[0].drm_format = DRM_FORMAT_NV12;
+    desc.layers[0].num_planes = 2;
+    for (guint p = 0; p < 2; p++) {
+        desc.layers[0].object_index[p] = 0;
+        desc.layers[0].offset[p] = offset[p];
+        desc.layers[0].pitch[p] = pitch[p];
+    }
+    VASurfaceAttrib attrs[2];
+    memset(attrs, 0, sizeof attrs);
+    attrs[0].type = VASurfaceAttribMemoryType;
+    attrs[0].flags = VA_SURFACE_ATTRIB_SETTABLE;
+    attrs[0].value.type = VAGenericValueTypeInteger;
+    attrs[0].value.value.i = VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
+    attrs[1].type = VASurfaceAttribExternalBufferDescriptor;
+    attrs[1].flags = VA_SURFACE_ATTRIB_SETTABLE;
+    attrs[1].value.type = VAGenericValueTypePointer;
+    attrs[1].value.value.p = &desc;
+    VASurfaceID id = VA_INVALID_ID;
+    if (vaCreateSurfaces(dpy, VA_RT_FORMAT_YUV420, width, height, &id, 1, attrs, 2) !=
+        VA_STATUS_SUCCESS)
+        return VA_INVALID_ID;
+    return id;
+}
+
+static VaTargetEntry *va_target_lookup(GstNvConvertVaCache *cache, GstVaDisplay *display,
+                                       VADisplay dpy, int fd, guint width, guint height,
+                                       const guint offset[2], const guint pitch[2])
+{
+    struct stat st;
+    if (fstat(fd, &st) != 0)
+        return NULL;
+    for (guint i = 0; i < cache->target_count; i++) {
+        VaTargetEntry *e = &cache->targets[i];
+        if (e->dpy == dpy && e->dev == st.st_dev && e->ino == st.st_ino && e->width == width &&
+            e->height == height && e->offset[0] == offset[0] && e->offset[1] == offset[1] &&
+            e->pitch[0] == pitch[0] && e->pitch[1] == pitch[1])
+            return e;
+    }
+    VaTargetEntry *slot;
+    if (cache->target_count < VA_TARGET_CAPACITY)
+        slot = &cache->targets[cache->target_count++];
+    else {
+        /* Round-robin eviction; an evicted surface is only a wrapper, the
+         * device output it describes stays owned by its NvBufSurface. */
+        slot = &cache->targets[cache->target_next];
+        cache->target_next = (cache->target_next + 1) % VA_TARGET_CAPACITY;
+        va_target_entry_clear(slot);
+    }
+    memset(slot, 0, sizeof *slot);
+    slot->fd = -1;
+    slot->id = VA_INVALID_ID;
+    int owned = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    VASurfaceID id =
+        owned >= 0 ? va_target_import(dpy, owned, width, height, offset, pitch) : VA_INVALID_ID;
+    if (id == VA_INVALID_ID) {
+        if (owned >= 0)
+            close(owned);
+        /* Keep the table dense: drop the slot just claimed. */
+        guint index = (guint)(slot - cache->targets);
+        if (index + 1 == cache->target_count)
+            cache->target_count--;
+        else {
+            *slot = cache->targets[cache->target_count - 1];
+            memset(&cache->targets[cache->target_count - 1], 0, sizeof *slot);
+            cache->targets[cache->target_count - 1].fd = -1;
+            cache->targets[cache->target_count - 1].id = VA_INVALID_ID;
+            cache->target_count--;
+        }
+        if (cache->target_next >= MAX(cache->target_count, 1u))
+            cache->target_next = 0;
+        return NULL;
+    }
+    slot->dpy = dpy;
+    slot->dev = st.st_dev;
+    slot->ino = st.st_ino;
+    slot->fd = owned;
+    slot->width = width;
+    slot->height = height;
+    slot->offset[0] = offset[0];
+    slot->offset[1] = offset[1];
+    slot->pitch[0] = pitch[0];
+    slot->pitch[1] = pitch[1];
+    slot->id = id;
+    slot->display = gst_object_ref(display);
+    return slot;
+}
+#endif
+
+gboolean gst_nv_convert_va_buffer_to_surface(GstNvConvertVaCache *cache, GstBuffer *inbuf,
+                                             const GstVideoInfo *in_info, NvBufSurface *out,
+                                             guint out_idx)
+{
+#ifndef MAINSTREAM_HAVE_GSTVA
+    (void)cache;
+    (void)inbuf;
+    (void)in_info;
+    (void)out;
+    (void)out_idx;
+    return FALSE;
+#else
+    if (!cache || !inbuf || !in_info || !out || out_idx >= out->batchSize ||
+        GST_VIDEO_INFO_FORMAT(in_info) != GST_VIDEO_FORMAT_NV12)
+        return FALSE;
+    const NvBufSurfaceParams *sp = &out->surfaceList[out_idx];
+    guint width = GST_VIDEO_INFO_WIDTH(in_info), height = GST_VIDEO_INFO_HEIGHT(in_info);
+    if (sp->colorFormat != NVBUF_COLOR_FORMAT_NV12 || sp->layout != NVBUF_LAYOUT_PITCH ||
+        sp->width != width || sp->height != height || (width & 1) || (height & 1))
+        return FALSE;
+    /* Only a VA-allocated device surface whose two planes share one linear
+     * DMABUF object qualifies; plain HIP allocations have no VA surface. */
+    NvBufBatch *batch = nvbuf_batch_from_pub(out);
+    NvVaSurfaceDesc vd;
+    if (!batch || out_idx >= batch->nitem || !batch->items[out_idx].va ||
+        nv_va_surface_desc(batch->items[out_idx].va, &vd) != NV_VA_OK ||
+        vd.format != NV_VA_FORMAT_NV12 || vd.plane_count != 2 || vd.width != width ||
+        vd.height != height || vd.planes[0].dmabuf_fd < 0 ||
+        vd.planes[1].dmabuf_fd != vd.planes[0].dmabuf_fd ||
+        vd.planes[0].modifier != DRM_FORMAT_MOD_LINEAR ||
+        vd.planes[1].modifier != DRM_FORMAT_MOD_LINEAR)
+        return FALSE;
+    int fd = vd.planes[0].dmabuf_fd;
+    guint offset[2] = {vd.planes[0].offset, vd.planes[1].offset};
+    guint pitch[2] = {vd.planes[0].pitch, vd.planes[1].pitch};
+    if (pitch[0] < width || pitch[1] < width)
+        return FALSE;
+    VASurfaceID id = gst_va_buffer_get_surface(inbuf);
+    GstVaDisplay *display = gst_va_buffer_peek_display(inbuf);
+    if (id == VA_INVALID_ID || !display)
+        return FALSE;
+    VADisplay dpy = (VADisplay)gst_va_display_get_va_dpy(display);
+    if (!dpy || vaSyncSurface(dpy, id) != VA_STATUS_SUCCESS)
+        return FALSE;
+    VaTargetEntry *target = va_target_lookup(cache, display, dpy, fd, width, height, offset, pitch);
+    /* The VPP writes the device output itself and completes before this
+     * returns, so no HIP copy or private linear staging is needed. */
+    return target &&
+           copy_va_to_linear_dst(&cache->copy, display, dpy, id, target->id, width, height);
+#endif
 }
 
 /* Export the decoder's NV12 VA surface as a single DRM PRIME object and
