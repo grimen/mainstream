@@ -350,6 +350,38 @@ static gboolean flip_swaps_axes(gint flip)
     return flip == 1 || flip == 3 || flip == 5 || flip == 7;
 }
 
+/* The first component a plane holds carries that plane's subsampled size and
+ * pixel stride (NV12 plane 1 starts with U, I420 plane 2 is V). -1 when the
+ * format has no such plane. */
+static gint plane_component(const GstVideoFrame *frame, guint plane)
+{
+    if (plane >= GST_VIDEO_FRAME_N_PLANES(frame))
+        return -1;
+    gint comp[GST_VIDEO_MAX_COMPONENTS];
+    gst_video_format_info_component(frame->info.finfo, plane, comp);
+    return comp[0];
+}
+
+gint gst_nv_frame_plane_rows(const GstVideoFrame *frame, guint plane)
+{
+    gint c = plane_component(frame, plane);
+    return c < 0 ? 0 : (gint)GST_VIDEO_FRAME_COMP_HEIGHT(frame, c);
+}
+
+gint gst_nv_frame_plane_row_bytes(const GstVideoFrame *frame, guint plane)
+{
+    gint c = plane_component(frame, plane);
+    return c < 0 ? 0
+                 : (gint)GST_VIDEO_FRAME_COMP_WIDTH(frame, c) *
+                       (gint)GST_VIDEO_FRAME_COMP_PSTRIDE(frame, c);
+}
+
+gsize gst_nv_frame_plane_bytes(const GstVideoFrame *frame, guint plane)
+{
+    gint rows = gst_nv_frame_plane_rows(frame, plane);
+    return rows ? (gsize)GST_VIDEO_FRAME_PLANE_STRIDE(frame, plane) * (gsize)rows : 0;
+}
+
 void gst_nv_clamp_crop(GstNvCrop *c, gint img_w, gint img_h, gboolean allow_odd)
 {
     if (!c->set) {

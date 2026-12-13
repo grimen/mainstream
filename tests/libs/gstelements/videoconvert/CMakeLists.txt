@@ -76,6 +76,10 @@ if(TARGET gstelements_videoconvert_hip)
     endif()
     add_test(NAME nvvideoconvert_gpu COMMAND test_nvvideoconvert_gpu)
     set_tests_properties(nvvideoconvert_gpu PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP")
+    # Odd-sized NV12/I420 host frames make the host -> device -> host trip whole.
+    add_test(NAME nvvideoconvert_gpu_odd_chroma COMMAND test_nvvideoconvert_gpu --odd-chroma)
+    set_tests_properties(nvvideoconvert_gpu_odd_chroma PROPERTIES TIMEOUT 60
+                         SKIP_REGULAR_EXPRESSION "^SKIP")
     # Separate case: a host without the VA fixture reports a skip instead of a pass.
     add_test(NAME nvvideoconvert_gpu_va_state_lifetime
              COMMAND test_nvvideoconvert_gpu va-state-lifetime)

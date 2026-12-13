@@ -585,6 +585,72 @@ static void test_hip_nv12_identity(void)
     }
 }
 
+/* A host-memory NV12 or I420 frame with an odd width or height goes to the
+ * device and back whole: its chroma planes hold ceil(w/2) x ceil(h/2) samples
+ * (GStreamer's 4:2:0 layout), and a same-size conversion with no crop or flip
+ * maps every sample to itself. The output starts as a sentinel that no input
+ * byte takes, so a chroma row or column that never makes the trip shows. */
+static void test_hip_odd_chroma_roundtrip(void)
+{
+    GstNvCrop unset = {0, 0, 0, 0, FALSE};
+    static const int sizes[][2] = {{33, 17}, {17, 33}, {33, 33}};
+    static const GstVideoFormat fmts[] = {GST_VIDEO_FORMAT_NV12, GST_VIDEO_FORMAT_I420};
+    for (guint fi = 0; fi < G_N_ELEMENTS(fmts); fi++) {
+        for (guint i = 0; i < G_N_ELEMENTS(sizes); i++) {
+            int w = sizes[i][0], h = sizes[i][1];
+            int cw = (w + 1) / 2, ch = (h + 1) / 2;
+            int nplanes = fmts[fi] == GST_VIDEO_FORMAT_NV12 ? 2 : 3;
+            GstVideoInfo info, oinfo;
+            gst_video_info_set_format(&info, fmts[fi], w, h);
+            GstBuffer *b = gst_buffer_new_allocate(NULL, info.size, NULL);
+            GstBuffer *ob = alloc_fmt(fmts[fi], w, h, &oinfo);
+            gst_buffer_memset(ob, 0, 0xA5, oinfo.size);
+            GstVideoFrame f, of;
+            CHECK(gst_video_frame_map(&f, &info, b, GST_MAP_READWRITE), "map odd chroma input");
+            for (int plane = 0; plane < nplanes; plane++) {
+                int rows = plane ? ch : h;
+                int bytes = plane ? (nplanes == 2 ? cw * 2 : cw) : w;
+                guint8 *row = GST_VIDEO_FRAME_PLANE_DATA(&f, plane);
+                for (int y = 0; y < rows; y++, row += GST_VIDEO_FRAME_PLANE_STRIDE(&f, plane))
+                    for (int x = 0; x < bytes; x++)
+                        row[x] = (guint8)(16 + (plane * 61 + x * 5 + y * 3) % 200);
+            }
+            CHECK(gst_video_frame_map(&of, &oinfo, ob, GST_MAP_READWRITE), "map odd chroma output");
+            char tag[96];
+            snprintf(tag, sizeof tag, "%s %dx%d odd chroma conversion",
+                     gst_video_format_to_string(fmts[fi]), w, h);
+            CHECK(gst_nv_convert_frame_hip(&f, &of, &unset, &unset, 0, 0, TRUE), tag);
+            for (int plane = 0; plane < nplanes; plane++) {
+                int rows = plane ? ch : h;
+                int bytes = plane ? (nplanes == 2 ? cw * 2 : cw) : w;
+                const guint8 *src = GST_VIDEO_FRAME_PLANE_DATA(&f, plane);
+                const guint8 *dst = GST_VIDEO_FRAME_PLANE_DATA(&of, plane);
+                int sp = GST_VIDEO_FRAME_PLANE_STRIDE(&f, plane);
+                int dp = GST_VIDEO_FRAME_PLANE_STRIDE(&of, plane);
+                int bad_y = -1, bad_x = -1;
+                for (int y = 0; y < rows && bad_y < 0; y++)
+                    for (int x = 0; x < bytes; x++)
+                        if (src[(size_t)y * sp + x] != dst[(size_t)y * dp + x]) {
+                            bad_y = y;
+                            bad_x = x;
+                            break;
+                        }
+                if (bad_y >= 0)
+                    fprintf(stderr, "  %s %dx%d plane %d (%d,%d): in %u out %u\n",
+                            gst_video_format_to_string(fmts[fi]), w, h, plane, bad_x, bad_y,
+                            src[(size_t)bad_y * sp + bad_x], dst[(size_t)bad_y * dp + bad_x]);
+                snprintf(tag, sizeof tag, "%s %dx%d plane %d (%d rows x %d bytes) byte-exact",
+                         gst_video_format_to_string(fmts[fi]), w, h, plane, rows, bytes);
+                CHECK(bad_y < 0, tag);
+            }
+            gst_video_frame_unmap(&of);
+            gst_video_frame_unmap(&f);
+            gst_buffer_unref(ob);
+            gst_buffer_unref(b);
+        }
+    }
+}
+
 /* Flip 1–7 vs host map_flip. 90°/diagonal dest size swaps. Nearest (interp 0). */
 static void test_hip_flip_pairs(void)
 {
@@ -3153,9 +3219,19 @@ int main(int argc, char **argv)
     /* Run alone, the VA handoff reports through the exit status whether it was
      * exercised: 77 is registered with CTest as this test's skip code. */
     gboolean handoff_only = argc == 2 && strcmp(argv[1], "--va-handoff") == 0;
+    gboolean odd_chroma_only = argc == 2 && strcmp(argv[1], "--odd-chroma") == 0;
     if (hip_n() <= 0) {
         printf("SKIP no HIP device\n");
         return va_state_lifetime_only || handoff_only ? 77 : 0;
+    }
+    if (odd_chroma_only) {
+        test_hip_odd_chroma_roundtrip();
+        if (g_fail) {
+            fprintf(stderr, "%d FAIL\n", g_fail);
+            return 1;
+        }
+        printf("nvvideoconvert gpu odd chroma round trip: ok\n");
+        return 0;
     }
     if (va_state_lifetime_only || handoff_only) {
         gboolean ran = va_state_lifetime_only ? test_va_import_state_lifetime()
@@ -3180,6 +3256,7 @@ int main(int argc, char **argv)
     CHECK(gst_nv_hip_available() == TRUE, "hip available");
     test_hip_scratch_reuse();
     test_hip_nv12_identity();
+    test_hip_odd_chroma_roundtrip();
     test_hip_frame_descriptor_only_under_nvmm();
     test_hip_host_fallback_memcpy_and_match();
     test_hip_device_resident_1080p();

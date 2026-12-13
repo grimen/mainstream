@@ -13,6 +13,14 @@ extern "C" {
 
 /* Software convert/scale/crop/flip for the v1 format set (CPU CI + host fallback). */
 void gst_nv_clamp_crop(GstNvCrop *crop, gint width, gint height, gboolean allow_odd);
+
+/* Extent of one plane of a mapped frame, as GStreamer lays it out: the rows
+ * it holds, the bytes of pixel data in one row, and the bytes a copy of the
+ * whole plane spans (stride times rows). A 4:2:0 chroma plane of an odd-sized
+ * frame keeps the last half-covered row and column. */
+gint gst_nv_frame_plane_rows(const GstVideoFrame *frame, guint plane);
+gint gst_nv_frame_plane_row_bytes(const GstVideoFrame *frame, guint plane);
+gsize gst_nv_frame_plane_bytes(const GstVideoFrame *frame, guint plane);
 gboolean gst_nv_convert_frame(const GstVideoFrame *in, GstVideoFrame *out,
                               const GstNvCrop *src_crop, const GstNvCrop *dst_crop,
                               gint interpolation, gint flip, gboolean allow_odd);

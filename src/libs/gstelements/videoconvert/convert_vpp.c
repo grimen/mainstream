@@ -529,8 +529,8 @@ NvBufSurface *gst_nv_convert_import_va_buffer_ready(GstNvConvertVaCache *cache, 
                 if (desc.layers[layer].object_index[plane] != 0)
                     break;
                 NvBufSurfaceMapPlaneParams *p = &mp.planes[mp.num_planes];
-                p->width = mp.num_planes ? width / 2 : width;
-                p->height = mp.num_planes ? height / 2 : height;
+                p->width = mp.num_planes ? (width + 1) / 2 : width;
+                p->height = mp.num_planes ? (height + 1) / 2 : height;
                 p->pitch = desc.layers[layer].pitch[plane];
                 p->offset = desc.layers[layer].offset[plane];
                 p->psize = p->pitch * p->height;
@@ -665,6 +665,27 @@ static int copy_plane(guint8 *dst, gint dpitch, const guint8 *src, gint spitch, 
     return 0;
 }
 
+/* Copies one plane of a 4:2:0 frame between the mapped VA image and the
+ * GStreamer frame: every row of it, including the last chroma row and column
+ * of an odd size. Refuses a plane the image does not hold whole. */
+static int copy_frame_plane(const VAImage *img, guint8 *va, GstVideoFrame *f, guint plane,
+                            gboolean to_va)
+{
+    gint rows = gst_nv_frame_plane_rows(f, plane);
+    gint bytes = gst_nv_frame_plane_row_bytes(f, plane);
+    if (rows <= 0 || bytes <= 0 || img->pitches[plane] < (uint32_t)bytes ||
+        (uint64_t)img->offsets[plane] + (uint64_t)img->pitches[plane] * (uint64_t)(rows - 1) +
+                (uint64_t)bytes >
+            img->data_size)
+        return -1;
+    guint8 *fp = GST_VIDEO_FRAME_PLANE_DATA(f, plane);
+    gint fs = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, plane);
+    guint8 *vp = va + img->offsets[plane];
+    gint vs = (gint)img->pitches[plane];
+    return to_va ? copy_plane(vp, vs, fp, fs, bytes, rows)
+                 : copy_plane(fp, fs, vp, vs, bytes, rows);
+}
+
 static int upload_frame(VADisplay dpy, VASurfaceID id, const GstVideoFrame *f)
 {
     VAImage img;
@@ -679,24 +700,10 @@ static int upload_frame(VADisplay dpy, VASurfaceID id, const GstVideoFrame *f)
     gint w = (gint)GST_VIDEO_FRAME_WIDTH(f);
     gint h = (gint)GST_VIDEO_FRAME_HEIGHT(f);
     int rc = 0;
-    if (fmt == GST_VIDEO_FORMAT_NV12 && img.num_planes >= 2) {
-        rc |= copy_plane((guint8 *)p + img.offsets[0], (gint)img.pitches[0],
-                         GST_VIDEO_FRAME_PLANE_DATA(f, 0), (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0),
-                         w, h);
-        rc |= copy_plane((guint8 *)p + img.offsets[1], (gint)img.pitches[1],
-                         GST_VIDEO_FRAME_PLANE_DATA(f, 1), (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 1),
-                         w, h / 2);
-    }
-    else if (fmt == GST_VIDEO_FORMAT_I420 && img.num_planes >= 3) {
-        rc |= copy_plane((guint8 *)p + img.offsets[0], (gint)img.pitches[0],
-                         GST_VIDEO_FRAME_PLANE_DATA(f, 0), (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0),
-                         w, h);
-        rc |= copy_plane((guint8 *)p + img.offsets[1], (gint)img.pitches[1],
-                         GST_VIDEO_FRAME_PLANE_DATA(f, 1), (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 1),
-                         w / 2, h / 2);
-        rc |= copy_plane((guint8 *)p + img.offsets[2], (gint)img.pitches[2],
-                         GST_VIDEO_FRAME_PLANE_DATA(f, 2), (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 2),
-                         w / 2, h / 2);
+    if ((fmt == GST_VIDEO_FORMAT_NV12 && img.num_planes >= 2) ||
+        (fmt == GST_VIDEO_FORMAT_I420 && img.num_planes >= 3)) {
+        for (guint plane = 0; plane < GST_VIDEO_FRAME_N_PLANES(f); plane++)
+            rc |= copy_frame_plane(&img, p, (GstVideoFrame *)f, plane, TRUE);
     }
     else if ((fmt == GST_VIDEO_FORMAT_RGBA || fmt == GST_VIDEO_FORMAT_BGRx ||
               fmt == GST_VIDEO_FORMAT_BGRA || fmt == GST_VIDEO_FORMAT_RGBx) &&
@@ -730,10 +737,8 @@ static int download_frame(VADisplay dpy, VASurfaceID id, GstVideoFrame *f)
     gint h = (gint)GST_VIDEO_FRAME_HEIGHT(f);
     int rc = 0;
     if (fmt == GST_VIDEO_FORMAT_NV12 && img.num_planes >= 2) {
-        rc |= copy_plane(GST_VIDEO_FRAME_PLANE_DATA(f, 0), (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0),
-                         (guint8 *)p + img.offsets[0], (gint)img.pitches[0], w, h);
-        rc |= copy_plane(GST_VIDEO_FRAME_PLANE_DATA(f, 1), (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 1),
-                         (guint8 *)p + img.offsets[1], (gint)img.pitches[1], w, h / 2);
+        for (guint plane = 0; plane < 2; plane++)
+            rc |= copy_frame_plane(&img, p, f, plane, FALSE);
     }
     else if ((fmt == GST_VIDEO_FORMAT_RGBA || fmt == GST_VIDEO_FORMAT_BGRx ||
               fmt == GST_VIDEO_FORMAT_BGRA || fmt == GST_VIDEO_FORMAT_RGBx) &&

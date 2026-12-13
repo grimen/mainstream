@@ -1556,7 +1556,7 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
         int duvp = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 1);
         size_t src_bytes = (size_t)src_pitch * (size_t)src_h;
         size_t dyb = (size_t)dyp * (size_t)dst_h;
-        size_t duvb = (size_t)duvp * (size_t)(dst_h / 2);
+        size_t duvb = gst_nv_frame_plane_bytes(out, 1);
         void *ds = NULL, *dy = NULL, *duv = NULL;
         if (!scratch_buf(scratch, src_bytes, &ds) || !scratch_buf(scratch, dyb, &dy) ||
             !scratch_buf(scratch, duvb, &duv))
@@ -1584,8 +1584,8 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
         int dvpitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 2);
         size_t src_bytes = (size_t)src_pitch * (size_t)src_h;
         size_t dyb = (size_t)dyp * (size_t)dst_h;
-        size_t dub = (size_t)dupitch * (size_t)(dst_h / 2);
-        size_t dvb = (size_t)dvpitch * (size_t)(dst_h / 2);
+        size_t dub = gst_nv_frame_plane_bytes(out, 1);
+        size_t dvb = gst_nv_frame_plane_bytes(out, 2);
         void *ds = NULL, *dy = NULL, *du = NULL, *dv = NULL;
         if (!scratch_buf(scratch, src_bytes, &ds) || !scratch_buf(scratch, dyb, &dy) ||
             !scratch_buf(scratch, dub, &du) || !scratch_buf(scratch, dvb, &dv))
@@ -1615,8 +1615,8 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
         int svp = (int)GST_VIDEO_FRAME_PLANE_STRIDE(in, 2);
         int dst_pitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 0);
         size_t syb = (size_t)syp * (size_t)src_h;
-        size_t sub = (size_t)sup * (size_t)(src_h / 2);
-        size_t svb = (size_t)svp * (size_t)(src_h / 2);
+        size_t sub = gst_nv_frame_plane_bytes(in, 1);
+        size_t svb = gst_nv_frame_plane_bytes(in, 2);
         size_t dst_bytes = (size_t)dst_pitch * (size_t)dst_h;
         void *sy = NULL, *su = NULL, *sv = NULL, *dd = NULL;
         if (!scratch_buf(scratch, syb, &sy) || !scratch_buf(scratch, sub, &su) ||
@@ -1648,10 +1648,10 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
         int dyp = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 0);
         int duvp = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 1);
         size_t syb = (size_t)syp * (size_t)src_h;
-        size_t sub = (size_t)supitch * (size_t)(src_h / 2);
-        size_t svb = (size_t)svpitch * (size_t)(src_h / 2);
+        size_t sub = gst_nv_frame_plane_bytes(in, 1);
+        size_t svb = gst_nv_frame_plane_bytes(in, 2);
         size_t dyb = (size_t)dyp * (size_t)dst_h;
-        size_t duvb = (size_t)duvp * (size_t)(dst_h / 2);
+        size_t duvb = gst_nv_frame_plane_bytes(out, 1);
         void *sy = NULL, *su = NULL, *sv = NULL, *dy = NULL, *duv = NULL;
         if (!scratch_buf(scratch, syb, &sy) || !scratch_buf(scratch, sub, &su) ||
             !scratch_buf(scratch, svb, &sv) || !scratch_buf(scratch, dyb, &dy) ||
@@ -1686,11 +1686,11 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
         int dupitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 1);
         int dvpitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 2);
         size_t syb = (size_t)syp * (size_t)src_h;
-        size_t sub = (size_t)supitch * (size_t)(src_h / 2);
-        size_t svb = (size_t)svpitch * (size_t)(src_h / 2);
+        size_t sub = gst_nv_frame_plane_bytes(in, 1);
+        size_t svb = gst_nv_frame_plane_bytes(in, 2);
         size_t dyb = (size_t)dyp * (size_t)dst_h;
-        size_t dub = (size_t)dupitch * (size_t)(dst_h / 2);
-        size_t dvb = (size_t)dvpitch * (size_t)(dst_h / 2);
+        size_t dub = gst_nv_frame_plane_bytes(out, 1);
+        size_t dvb = gst_nv_frame_plane_bytes(out, 2);
         void *sy = NULL, *su = NULL, *sv = NULL, *dy = NULL, *du = NULL, *dv = NULL;
         if (!scratch_buf(scratch, syb, &sy) || !scratch_buf(scratch, sub, &su) ||
             !scratch_buf(scratch, svb, &sv) || !scratch_buf(scratch, dyb, &dy) ||
@@ -1727,10 +1727,10 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
         int dupitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 1);
         int dvpitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 2);
         size_t syb = (size_t)syp * (size_t)src_h;
-        size_t suvb = (size_t)suvp * (size_t)(src_h / 2);
+        size_t suvb = gst_nv_frame_plane_bytes(in, 1);
         size_t dyb = (size_t)dyp * (size_t)dst_h;
-        size_t dub = (size_t)dupitch * (size_t)(dst_h / 2);
-        size_t dvb = (size_t)dvpitch * (size_t)(dst_h / 2);
+        size_t dub = gst_nv_frame_plane_bytes(out, 1);
+        size_t dvb = gst_nv_frame_plane_bytes(out, 2);
         void *sy = NULL, *suv = NULL, *dy = NULL, *du = NULL, *dv = NULL;
         if (!scratch_buf(scratch, syb, &sy) || !scratch_buf(scratch, suvb, &suv) ||
             !scratch_buf(scratch, dyb, &dy) || !scratch_buf(scratch, dub, &du) ||
@@ -1785,7 +1785,7 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
         int duvp = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 1);
         size_t src_bytes = (size_t)src_pitch * (size_t)src_h;
         size_t dyb = (size_t)dyp * (size_t)dst_h;
-        size_t duvb = (size_t)duvp * (size_t)(dst_h / 2);
+        size_t duvb = gst_nv_frame_plane_bytes(out, 1);
         void *ds = NULL, *dypl = NULL, *duv = NULL;
         if (!scratch_buf(scratch, src_bytes, &ds) || !scratch_buf(scratch, dyb, &dypl) ||
             !scratch_buf(scratch, duvb, &duv))
@@ -1833,7 +1833,7 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
         int suvp = (int)GST_VIDEO_FRAME_PLANE_STRIDE(in, 1);
         int dst_pitch = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 0);
         size_t syb = (size_t)sypitch * (size_t)src_h;
-        size_t suvb = (size_t)suvp * (size_t)(src_h / 2);
+        size_t suvb = gst_nv_frame_plane_bytes(in, 1);
         size_t dst_bytes = (size_t)dst_pitch * (size_t)dst_h;
         void *sypl = NULL, *suv = NULL, *dd = NULL;
         if (!scratch_buf(scratch, syb, &sypl) || !scratch_buf(scratch, suvb, &suv) ||
@@ -1859,7 +1859,7 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
     int syp = (int)GST_VIDEO_FRAME_PLANE_STRIDE(in, 0);
     int suvp = (int)GST_VIDEO_FRAME_PLANE_STRIDE(in, 1);
     size_t syb = (size_t)syp * (size_t)src_h;
-    size_t suvb = (size_t)suvp * (size_t)(src_h / 2);
+    size_t suvb = gst_nv_frame_plane_bytes(in, 1);
     void *dy = NULL, *duv = NULL, *sy = NULL, *suv = NULL;
     if (!scratch_buf(scratch, syb, &sy) || !scratch_buf(scratch, suvb, &suv))
         return FALSE;
@@ -1892,7 +1892,7 @@ gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVid
         int dyp = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 0);
         int duvp = (int)GST_VIDEO_FRAME_PLANE_STRIDE(out, 1);
         size_t dyb = (size_t)dyp * (size_t)dst_h;
-        size_t duvb = (size_t)duvp * (size_t)(dst_h / 2);
+        size_t duvb = gst_nv_frame_plane_bytes(out, 1);
         if (!scratch_buf(scratch, dyb, &dy) || !scratch_buf(scratch, duvb, &duv))
             return FALSE;
         hipLaunchKernelGGL(conv_nv12_scale_kernel, grid, block, 0, 0, (const uint8_t *)sy,

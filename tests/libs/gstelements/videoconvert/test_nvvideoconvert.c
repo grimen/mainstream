@@ -657,6 +657,66 @@ static void test_pipeline_unconstrained_size(void)
     g_clear_error(&err);
 }
 
+/* A 4:2:0 chroma plane of an odd-sized frame holds ceil(n/2) samples per
+ * axis (GStreamer's NV12/I420 layout: the last chroma row and column cover a
+ * single luma row and column). The helpers that size every host<->device and
+ * host<->VA plane copy must report the whole plane. */
+static void check_plane(GstVideoFormat fmt, gint w, gint h, guint plane, gint rows, gint row_bytes)
+{
+    GstVideoInfo info;
+    char tag[96];
+    gst_video_info_set_format(&info, fmt, w, h);
+    GstBuffer *b = gst_buffer_new_allocate(NULL, info.size, NULL);
+    GstVideoFrame f;
+    CHECK(gst_video_frame_map(&f, &info, b, GST_MAP_READ), "map plane extent frame");
+    snprintf(tag, sizeof tag, "%s %dx%d plane %u rows", gst_video_format_to_string(fmt), w, h,
+             plane);
+    CHECK(gst_nv_frame_plane_rows(&f, plane) == rows, tag);
+    snprintf(tag, sizeof tag, "%s %dx%d plane %u row bytes", gst_video_format_to_string(fmt), w, h,
+             plane);
+    CHECK(gst_nv_frame_plane_row_bytes(&f, plane) == row_bytes, tag);
+    snprintf(tag, sizeof tag, "%s %dx%d plane %u bytes", gst_video_format_to_string(fmt), w, h,
+             plane);
+    gsize bytes = (gsize)GST_VIDEO_FRAME_PLANE_STRIDE(&f, plane) * (gsize)rows;
+    CHECK(gst_nv_frame_plane_bytes(&f, plane) == bytes, tag);
+    snprintf(tag, sizeof tag, "%s %dx%d plane %u lies inside the buffer",
+             gst_video_format_to_string(fmt), w, h, plane);
+    CHECK(GST_VIDEO_INFO_PLANE_OFFSET(&info, plane) + bytes <= info.size, tag);
+    gst_video_frame_unmap(&f);
+    gst_buffer_unref(b);
+}
+
+static void test_odd_chroma_plane_extent(void)
+{
+    /* NV12: interleaved UV, two bytes per chroma sample. */
+    check_plane(GST_VIDEO_FORMAT_NV12, 33, 17, 0, 17, 33);
+    check_plane(GST_VIDEO_FORMAT_NV12, 33, 17, 1, 9, 34);
+    check_plane(GST_VIDEO_FORMAT_NV12, 17, 33, 1, 17, 18);
+    check_plane(GST_VIDEO_FORMAT_NV12, 1, 1, 1, 1, 2);
+    check_plane(GST_VIDEO_FORMAT_NV12, 32, 16, 1, 8, 32);
+    /* I420: separate U and V planes, one byte per chroma sample. */
+    check_plane(GST_VIDEO_FORMAT_I420, 33, 17, 0, 17, 33);
+    check_plane(GST_VIDEO_FORMAT_I420, 33, 17, 1, 9, 17);
+    check_plane(GST_VIDEO_FORMAT_I420, 33, 17, 2, 9, 17);
+    check_plane(GST_VIDEO_FORMAT_I420, 17, 33, 1, 17, 9);
+    check_plane(GST_VIDEO_FORMAT_I420, 17, 33, 2, 17, 9);
+    check_plane(GST_VIDEO_FORMAT_I420, 32, 16, 2, 8, 16);
+    /* Packed RGBA: one plane, four bytes per pixel. */
+    check_plane(GST_VIDEO_FORMAT_RGBA, 17, 33, 0, 33, 68);
+
+    /* A plane the format does not have spans nothing. */
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, 33, 17);
+    GstBuffer *b = gst_buffer_new_allocate(NULL, info.size, NULL);
+    GstVideoFrame f;
+    CHECK(gst_video_frame_map(&f, &info, b, GST_MAP_READ), "map NV12 for a missing plane");
+    CHECK(gst_nv_frame_plane_rows(&f, 2) == 0, "NV12 has no plane 2 rows");
+    CHECK(gst_nv_frame_plane_row_bytes(&f, 2) == 0, "NV12 has no plane 2 row bytes");
+    CHECK(gst_nv_frame_plane_bytes(&f, 2) == 0, "NV12 has no plane 2 bytes");
+    gst_video_frame_unmap(&f);
+    gst_buffer_unref(b);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -671,6 +731,7 @@ int main(int argc, char **argv)
     test_dma_drm_frame_size();
     test_runtime_passthrough_properties();
     test_nv12_to_rgba_black();
+    test_odd_chroma_plane_extent();
     test_uyvy_host();
     test_identity_rgba();
     test_vpp_nv12_to_rgba();
