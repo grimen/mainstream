@@ -46,6 +46,29 @@ The baseline file maps each area to its percentage, rounded down to two
 decimals, with keys sorted. It records the environment it was measured in
 (`environment`), because GPU paths are only covered where a GPU is present.
 
+## Branches chosen by the GStreamer release
+
+Some sources pick code at compile time with `GST_CHECK_VERSION`. The
+`src/libs/gst_helper` query, event and message helpers use the name-based
+structure calls from GStreamer 1.26 on and the quark calls before it
+(`nvquery.c`, `nvevent.c`, `nvmessage.c`). The coverage container has
+GStreamer 1.24, so its report and the baseline measure only the older branch.
+The same tests cover the 1.26 branch; measure it on a host with GStreamer
+1.26 or later:
+
+```sh
+COVERAGE_BUILD_DIR=build/coverage-gst126 COVERAGE_REPORT_DIR=build/coverage-gst126-report \
+COVERAGE_TARGETS="test_gst_helper test_latency_meta test_nvmessage test_nvquery test_nvevent" \
+COVERAGE_TESTS='^gst_helper' COVERAGE_AREA=src/libs/gst_helper COVERAGE_RATCHET=off \
+    scripts/coverage.sh
+```
+
+`COVERAGE_TARGETS` builds only the listed targets, `COVERAGE_TESTS` selects
+the tests, `COVERAGE_AREA` limits the report to one area, and the ratchet is
+off because the baseline is the container's. On GStreamer 1.28.9 (RX 7900 XT
+host, 2026-12-13) the report is 100.0% of 661 lines; the container's 1.24
+report counts 680 lines for the same area.
+
 ## Pinned binaries in a coverage build
 
 `--coverage` changes every binary it builds, so a test that pins the SHA-256

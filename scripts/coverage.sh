@@ -25,7 +25,10 @@ if [ -x /opt/rocm/lib/llvm/bin/clang++ ]; then
         -DCMAKE_HIP_ARCHITECTURES="gfx1100;gfx1103"
 fi
 cmake -G Ninja -B "$BUILD_DIR" -S "$ROOT/src" "$@"
-cmake --build "$BUILD_DIR" --parallel "$JOBS"
+# COVERAGE_TARGETS (space-separated) builds only those targets, for a run
+# limited to some tests with COVERAGE_TESTS.
+# shellcheck disable=SC2086
+cmake --build "$BUILD_DIR" --parallel "$JOBS" ${COVERAGE_TARGETS:+--target $COVERAGE_TARGETS}
 # Every test counts toward coverage. A failing test lowers coverage, which the
 # ratchet below reports; the unit jobs are where test failures fail the build.
 if ! ctest --test-dir "$BUILD_DIR" --output-on-failure --timeout 300 -j"${COVERAGE_TEST_JOBS:-1}" \
@@ -34,10 +37,15 @@ if ! ctest --test-dir "$BUILD_DIR" --output-on-failure --timeout 300 -j"${COVERA
 fi
 
 mkdir -p "$REPORT_DIR"
+# COVERAGE_AREA (one area, e.g. src/libs/gst_helper) limits the report to it.
+if [ -n "${COVERAGE_AREA:-}" ]; then
+    set -- --filter "$ROOT/${COVERAGE_AREA%/}/"
+else
+    set -- --filter "$ROOT/src/libs/" --filter "$ROOT/src/bindings/" \
+        --filter "$ROOT/src/service-maker/"
+fi
 gcovr --root "$ROOT" --object-dir "$BUILD_DIR" \
-    --filter "$ROOT/src/libs/" \
-    --filter "$ROOT/src/bindings/" \
-    --filter "$ROOT/src/service-maker/" \
+    "$@" \
     --exclude '.*CompilerId.*' \
     --gcov-ignore-errors=source_not_found \
     --gcov-ignore-errors=no_working_dir_found \
