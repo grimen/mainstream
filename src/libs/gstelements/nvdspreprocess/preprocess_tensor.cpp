@@ -1114,27 +1114,12 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
     return TRUE;
 }
 
-gboolean nvdspreprocess_publish_device_tensor(NvDsBatchMeta *batch, void *device_ptr,
-                                              uint64_t bytes, const int *shape, int rank,
-                                              const NvDsPreprocessCfg *cfg, guint gpu_id,
-                                              const NvDsRoiMeta *rois, int n_rois, guint *meta_id)
+/* Attaches a preprocess batch meta holding tmeta (may be NULL) and copies
+ * of rois to batch. Takes tmeta. */
+static gboolean attach_sequence_meta(NvDsBatchMeta *batch, const NvDsPreprocessCfg *cfg,
+                                     NvDsPreProcessTensorMeta *tmeta, const NvDsRoiMeta *rois,
+                                     int n_rois)
 {
-    if (!batch || !device_ptr || !shape || !cfg || rank <= 0 || bytes == 0 || n_rois <= 0)
-        return FALSE;
-    auto *priv = new TensorPriv();
-    priv->ptr = device_ptr;
-    priv->on_device = 1;
-    auto *tmeta = new NvDsPreProcessTensorMeta();
-    tmeta->raw_tensor_buffer = device_ptr;
-    tmeta->buffer_size = bytes;
-    tmeta->tensor_shape.assign(shape, shape + rank);
-    tmeta->data_type = NvDsDataType_FP32;
-    tmeta->tensor_name = cfg->tensor_name.empty() ? std::string("input_rgb") : cfg->tensor_name;
-    tmeta->gpu_id = gpu_id;
-    tmeta->private_data = priv;
-    tmeta->meta_id = meta_id ? *meta_id : 0;
-    if (meta_id)
-        *meta_id = tmeta->meta_id + 1;
     auto *bmeta = new GstNvDsPreProcessBatchMeta();
     bmeta->target_unique_ids = cfg->target_unique_ids;
     bmeta->tensor_meta = tmeta;
@@ -1157,4 +1142,40 @@ gboolean nvdspreprocess_publish_device_tensor(NvDsBatchMeta *batch, void *device
     um->base_meta.batch_meta = batch;
     nvds_add_user_meta_to_batch(batch, um);
     return TRUE;
+}
+
+gboolean nvdspreprocess_publish_device_tensor(NvDsBatchMeta *batch, void *device_ptr,
+                                              uint64_t bytes, const int *shape, int rank,
+                                              const NvDsPreprocessCfg *cfg, const char *tensor_name,
+                                              guint gpu_id, const NvDsRoiMeta *rois, int n_rois,
+                                              guint *meta_id)
+{
+    if (!batch || !device_ptr || !shape || !cfg || rank <= 0 || bytes == 0 || n_rois <= 0) {
+        nvdspreprocess_hip_free(device_ptr);
+        return FALSE;
+    }
+    auto *priv = new TensorPriv();
+    priv->ptr = device_ptr;
+    priv->on_device = 1;
+    auto *tmeta = new NvDsPreProcessTensorMeta();
+    tmeta->raw_tensor_buffer = device_ptr;
+    tmeta->buffer_size = bytes;
+    tmeta->tensor_shape.assign(shape, shape + rank);
+    tmeta->data_type = NvDsDataType_FP32;
+    if (tensor_name)
+        tmeta->tensor_name = tensor_name;
+    else
+        tmeta->tensor_name = cfg->tensor_name.empty() ? std::string("input_rgb") : cfg->tensor_name;
+    tmeta->gpu_id = gpu_id;
+    tmeta->private_data = priv;
+    tmeta->meta_id = meta_id ? *meta_id : 0;
+    if (meta_id)
+        *meta_id = tmeta->meta_id + 1;
+    return attach_sequence_meta(batch, cfg, tmeta, rois, n_rois);
+}
+
+gboolean nvdspreprocess_publish_rois(NvDsBatchMeta *batch, const NvDsPreprocessCfg *cfg,
+                                     const NvDsRoiMeta *rois, int n_rois)
+{
+    return attach_sequence_meta(batch, cfg, nullptr, rois, n_rois);
 }

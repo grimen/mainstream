@@ -269,12 +269,63 @@ static void test_copied_untracked_object_rebinding(void)
     nvds_destroy_batch_meta(copy);
 }
 
+/* DS gstnvinfer.cpp skips a targeted preprocess batch meta whose
+ * tensor_meta is NULL (nvdspreprocess attaches one for a batch the custom
+ * library did not turn into a tensor) and goes on to the next one. */
+static gboolean count_unit(const NvInferPreprocessUnit *unit, gpointer data)
+{
+    (void)unit;
+    (*(int *)data)++;
+    return TRUE;
+}
+
+static void test_roi_only_meta_is_skipped(void)
+{
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, 4, 4);
+    GstBuffer *buf = gst_buffer_new_allocate(NULL, info.size, NULL);
+    gst_buffer_memset(buf, 0, 64, info.size);
+    GstVideoFrame vf;
+    CHECK(gst_video_frame_map(&vf, &info, buf, GST_MAP_READ), "map ROI-only frame");
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    frame->source_frame_width = 4;
+    frame->source_frame_height = 4;
+    nvds_add_frame_meta_to_batch(batch, frame);
+    NvDsPreprocessCfg cfg;
+    cfg.network_input_shape = {1, 3, 2, 2};
+    cfg.target_unique_ids.push_back(1);
+    NvDsRoiMeta roi = {};
+    roi.roi.width = 4.f;
+    roi.roi.height = 4.f;
+    roi.frame_meta = frame;
+    CHECK(nvdspreprocess_publish_rois(batch, &cfg, &roi, 1), "attach ROI-only meta");
+    int units = 0;
+    gchar *error = NULL;
+    CHECK(nvinfer_preprocess_meta_foreach(batch, 1, 0, count_unit, &units, &error) == 0 && !error &&
+              units == 0,
+          "ROI-only meta is skipped without an error");
+    g_free(error);
+    error = NULL;
+    guint meta_id = 0;
+    CHECK(nvdspreprocess_attach_tensor(buf, batch, &vf, &cfg, 0, &meta_id),
+          "attach a tensor after the ROI-only meta");
+    CHECK(nvinfer_preprocess_meta_foreach(batch, 1, 0, count_unit, &units, &error) == 1 &&
+              units == 1,
+          "the tensor after a ROI-only meta is consumed");
+    g_free(error);
+    gst_video_frame_unmap(&vf);
+    nvds_destroy_batch_meta(batch);
+    gst_buffer_unref(buf);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
     CHECK(gst_nvdspreprocess_register(NULL), "register preprocess");
     CHECK(gst_nvinfer_register(NULL), "register nvinfer");
     test_copied_untracked_object_rebinding();
+    test_roi_only_meta_is_skipped();
     NvInferCfg parsed;
     nvinfer_cfg_init(&parsed);
     char directory[] = "/tmp/nvinfer-preprocess-meta-XXXXXX";

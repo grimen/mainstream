@@ -1,5 +1,8 @@
 get_filename_component(PREPROCESS_FIXTURE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/fixtures" ABSOLUTE)
 
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(PREPROCESS_TEST_GSTAPP REQUIRED IMPORTED_TARGET gstreamer-app-1.0)
+
 add_executable(test_nvdspreprocess test_nvdspreprocess.cpp)
 # Open custom-lib ABI variants that each fail one documented entry point.
 foreach(mode 1 2 3 4)
@@ -49,4 +52,33 @@ endif()
 if(TARGET gstelements_nvdspreprocess_hip)
     set_target_properties(test_nvdspreprocess PROPERTIES LINKER_LANGUAGE CXX
                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+
+    # Sequence path on a real device, through a stand-in
+    # CustomSequenceTensorPreparation library at the library boundary.
+    add_library(preprocess_sequence_standin MODULE sequence_standin_lib.cpp)
+    target_include_directories(preprocess_sequence_standin BEFORE PRIVATE
+        "${CMAKE_SOURCE_DIR}/libs/gstelements/nvdspreprocess/cuda_shim"
+        "${CMAKE_SOURCE_DIR}/gst-plugins/gst-nvdspreprocess/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}" /opt/rocm/include)
+    target_compile_definitions(preprocess_sequence_standin PRIVATE __HIP_PLATFORM_AMD__)
+    target_compile_options(preprocess_sequence_standin PRIVATE -Wall -Wextra -Werror
+                           -Wno-non-c-typedef-for-linkage)
+    target_link_libraries(preprocess_sequence_standin PRIVATE nvds_meta PkgConfig::PREPROCESS_TEST_GSTAPP
+                          /opt/rocm/lib/libamdhip64.so)
+    set_target_properties(preprocess_sequence_standin PROPERTIES PREFIX "" CXX_STANDARD 17)
+
+    add_executable(test_nvdspreprocess_sequence_gpu test_nvdspreprocess_sequence_gpu.cpp)
+    target_link_libraries(test_nvdspreprocess_sequence_gpu PRIVATE gstelements_nvdspreprocess
+                          PkgConfig::PREPROCESS_TEST_GSTAPP ${CMAKE_DL_LIBS})
+    target_compile_options(test_nvdspreprocess_sequence_gpu PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(test_nvdspreprocess_sequence_gpu PRIVATE
+        "STANDIN_LIB=\"$<TARGET_FILE:preprocess_sequence_standin>\""
+        "MUX_PLUGIN_PATH=\"$<TARGET_FILE:gstnvmultistream>\"")
+    add_dependencies(test_nvdspreprocess_sequence_gpu preprocess_sequence_standin
+                     gstnvmultistream)
+    set_target_properties(test_nvdspreprocess_sequence_gpu PROPERTIES LINKER_LANGUAGE CXX
+                          CXX_STANDARD 17 HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    add_test(NAME nvdspreprocess_sequence_gpu COMMAND test_nvdspreprocess_sequence_gpu)
+    set_tests_properties(nvdspreprocess_sequence_gpu PROPERTIES TIMEOUT 120
+                         SKIP_REGULAR_EXPRESSION "^SKIP")
 endif()

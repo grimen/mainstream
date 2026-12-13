@@ -1919,8 +1919,60 @@ static void test_attach_tensor_rejects_invalid_requests(void)
     CHECK(!nvdspreprocess_attach_tensor(f.buf, f.batch, &f.vf, &cfg, 0, &meta_id),
           "frame batch_id beyond the input batch rejected");
     CHECK(f.batch->batch_user_meta_list == NULL, "rejected requests attach nothing");
-    CHECK(!nvdspreprocess_publish_device_tensor(NULL, NULL, 0, NULL, 0, &cfg, 0, NULL, 0, NULL),
-          "publish without a batch or tensor rejected");
+    CHECK(
+        !nvdspreprocess_publish_device_tensor(NULL, NULL, 0, NULL, 0, &cfg, NULL, 0, NULL, 0, NULL),
+        "publish without a batch or tensor rejected");
+}
+
+/* DS gstnvdspreprocess.cpp attach_user_meta_at_batch_level: a batch the
+ * custom library did not turn into a tensor still carries a preprocess
+ * batch meta, with tensor_meta NULL, the units' ROI metas and the
+ * target-unique-ids. The meta copies like any other. */
+static void test_publish_rois_without_tensor(void)
+{
+    NvDsPreprocessCfg cfg;
+    cfg.target_unique_ids = {3, 4};
+    RgbaFrame f(4, 4, 1, 1, 1);
+    NvBufSurfaceParams converted = {};
+    NvDsRoiMeta rois[2] = {};
+    for (int i = 0; i < 2; i++) {
+        rois[i].roi.left = (float)i;
+        rois[i].roi.top = 1.f;
+        rois[i].roi.width = 2.f;
+        rois[i].roi.height = 3.f;
+        rois[i].frame_meta = f.frame;
+        rois[i].converted_buffer = &converted;
+    }
+    CHECK(nvdspreprocess_publish_rois(f.batch, &cfg, rois, 2), "ROI-only meta attached");
+    GstNvDsPreProcessBatchMeta *pm = NULL;
+    int metas = 0;
+    for (GList *l = f.batch->batch_user_meta_list; l; l = l->next) {
+        auto *um = (NvDsUserMeta *)l->data;
+        if (um->base_meta.meta_type != NVDS_PREPROCESS_BATCH_META)
+            continue;
+        metas++;
+        pm = (GstNvDsPreProcessBatchMeta *)um->user_meta_data;
+        if (pm) {
+            auto *copy = (GstNvDsPreProcessBatchMeta *)um->base_meta.copy_func(um, NULL);
+            CHECK(copy && !copy->tensor_meta && copy->roi_vector.size() == 2,
+                  "ROI-only meta copies without a tensor");
+            if (copy) {
+                NvDsUserMeta tmp = {};
+                tmp.user_meta_data = copy;
+                um->base_meta.release_func(&tmp, NULL);
+            }
+        }
+    }
+    CHECK(metas == 1 && pm, "one preprocess batch meta");
+    if (!pm)
+        return;
+    CHECK(pm->tensor_meta == NULL, "no tensor");
+    CHECK((pm->target_unique_ids == std::vector<guint64>{3, 4}), "target-unique-ids kept");
+    CHECK(pm->roi_vector.size() == 2 && pm->roi_vector[1].roi.left == 1.f &&
+              pm->roi_vector[1].roi.height == 3.f && pm->roi_vector[0].frame_meta == f.frame,
+          "ROI metas copied");
+    CHECK(pm->roi_vector.size() == 2 && pm->roi_vector[0].converted_buffer == NULL,
+          "converted buffers are not published");
 }
 
 static void test_unsupported_surface_format_rejected(void)
@@ -3053,6 +3105,7 @@ int main(int argc, char **argv)
     test_nv12_system_surface_input();
     test_batch_without_frame_meta_uses_whole_frame();
     test_attach_tensor_rejects_invalid_requests();
+    test_publish_rois_without_tensor();
     test_unsupported_surface_format_rejected();
     test_copy_shares_frame_and_object_snapshots();
     test_roi_clipped_to_frame();

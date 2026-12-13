@@ -146,16 +146,8 @@ static void gst_nvdspreprocess_set_property(GObject *obj, guint prop_id, const G
             g_free(self->config_error);
             self->config_error = NULL;
             self->invalid_config = FALSE;
-            nvdspreprocess_sequence_close(self->sequence);
-            self->sequence = NULL;
             if (self->config_file && self->config_file[0]) {
                 self->invalid_config = !nvdspreprocess_cfg_parse(&self->cfg, self->config_file);
-                if (!self->invalid_config && self->cfg.sequence_custom) {
-                    self->sequence =
-                        nvdspreprocess_sequence_open(&self->cfg, self->config_file, self->gpu_id);
-                    if (!self->sequence)
-                        self->invalid_config = TRUE;
-                }
                 if (self->invalid_config)
                     self->config_error = g_strdup(self->cfg.error_reason.empty()
                                                       ? "configuration file could not be parsed"
@@ -213,6 +205,31 @@ static void gst_nvdspreprocess_finalize(GObject *obj)
     g_free(self->config_error);
     self->cfg.~NvDsPreprocessCfg();
     G_OBJECT_CLASS(gst_nvdspreprocess_parent_class)->finalize(obj);
+}
+
+/* DS gstnvdspreprocess.cpp loads the custom library and calls initLib in
+ * start() and deInitLib in stop(), so each start gets a fresh library
+ * context and frames held for a sequence do not outlive a stop. */
+static gboolean gst_nvdspreprocess_start(GstBaseTransform *trans)
+{
+    GstNvDsPreProcess *self = GST_NVDSPREPROCESS(trans);
+    if (self->invalid_config || !self->cfg.sequence_custom)
+        return TRUE;
+    self->sequence = nvdspreprocess_sequence_open(&self->cfg, self->config_file, self->gpu_id);
+    if (self->sequence)
+        return TRUE;
+    GST_ELEMENT_ERROR(self, RESOURCE, SETTINGS,
+                      ("nvdspreprocess config invalid: %s", self->cfg.error_reason.c_str()),
+                      ("config-file=%s", self->config_file));
+    return FALSE;
+}
+
+static gboolean gst_nvdspreprocess_stop(GstBaseTransform *trans)
+{
+    GstNvDsPreProcess *self = GST_NVDSPREPROCESS(trans);
+    nvdspreprocess_sequence_close(self->sequence);
+    self->sequence = NULL;
+    return TRUE;
 }
 
 static gboolean gst_nvdspreprocess_set_caps(GstBaseTransform *trans, GstCaps *incaps,
@@ -346,6 +363,8 @@ static void gst_nvdspreprocess_class_init(GstNvDsPreProcessClass *klass)
     gst_element_class_set_static_metadata(gstelement_class, "NvDsPreProcess plugin", "Filter/Video",
                                           "DeepStream-compatible nvdspreprocess (HIP ROI tensor)",
                                           "mainstream contributors");
+    bt->start = gst_nvdspreprocess_start;
+    bt->stop = gst_nvdspreprocess_stop;
     bt->set_caps = gst_nvdspreprocess_set_caps;
     bt->transform_ip = gst_nvdspreprocess_transform_ip;
 }

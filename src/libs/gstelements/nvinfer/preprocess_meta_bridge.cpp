@@ -76,8 +76,12 @@ int nvinfer_preprocess_meta_foreach(NvDsBatchMeta *batch, guint unique_id, guint
                 continue;
         }
         auto *tm = pm->tensor_meta;
-        const int rank = tm ? (int)tm->tensor_shape.size() : 0;
-        if (!tm || !tm->raw_tensor_buffer || tm->data_type != NvDsDataType_FP32 ||
+        /* DS gstnvinfer.cpp: a batch meta without a tensor (the custom
+         * library did not prepare one for this batch) is skipped. */
+        if (!tm)
+            continue;
+        const int rank = (int)tm->tensor_shape.size();
+        if (!tm->raw_tensor_buffer || tm->data_type != NvDsDataType_FP32 ||
             (rank != 4 && !(rank == 5 && order == 0))) {
             if (error)
                 *error = g_strdup("preprocess tensor must be contiguous FP32 with four dimensions");

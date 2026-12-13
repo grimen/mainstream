@@ -29,6 +29,9 @@
 #include "preprocess_tensor.h"
 #include "../mux/mux_surface_meta.h"
 
+GST_DEBUG_CATEGORY_STATIC(nvdspreprocess_sequence_debug);
+#define GST_CAT_DEFAULT nvdspreprocess_sequence_debug
+
 typedef CustomCtx *(*SeqInitFn)(CustomInitParams);
 typedef void (*SeqDeinitFn)(CustomCtx *);
 typedef NvDsPreProcessStatus (*SeqPrepFn)(CustomCtx *, NvDsPreProcessBatch *,
@@ -81,6 +84,8 @@ struct SequenceSession {
     CustomCtx *ctx = nullptr;
     std::optional<HipTensorAcquirer> acquirer;
     gchar *config_path = nullptr;
+    /* The tensor params initLib received, handed back with every batch. */
+    NvDsPreProcessTensorParams tensor_params;
     int N = 0, C = 0, S = 0, H = 0, W = 0;
     uint64_t bytes = 0;
     /* Explicit multi-source groups. Empty means submit each mux batch as it arrives. */
@@ -371,9 +376,10 @@ static void held_clear(SequenceSession *session)
     session->held.clear();
 }
 
+/* FP32 bytes of shape, 0 when it is empty, has a dimension <= 0 or overflows. */
 static uint64_t tensor_bytes(const std::vector<int> &shape)
 {
-    if (shape.size() != 5)
+    if (shape.empty())
         return 0;
     uint64_t n = 1;
     for (int d : shape) {
@@ -384,6 +390,62 @@ static uint64_t tensor_bytes(const std::vector<int> &shape)
     if (n > UINT64_MAX / sizeof(float))
         return 0;
     return n * sizeof(float);
+}
+
+/* Runs the library on one batch and publishes what it returns. As in the DS
+ * output loop (src/gst-plugins/gst-nvdspreprocess/gstnvdspreprocess.cpp),
+ * the library is handed the configured tensor params, with buffer_size
+ * scaled to the unit count, and the units' ROI metas; a batch whose
+ * sequence is not ready still carries its ROI metas without a tensor
+ * (attach_user_meta_at_batch_level), and so does a batch the library failed
+ * on: DS attaches the ROI metas without a tensor and goes on. FALSE only
+ * when the metadata cannot be attached. */
+static gboolean prepare_and_publish(SequenceSession *session, NvDsPreProcessBatch *custom,
+                                    NvDsBatchMeta *batch, const NvDsPreprocessCfg *cfg,
+                                    guint gpu_id, guint *meta_id)
+{
+    NvDsPreProcessCustomBuf *prepared = nullptr;
+    CustomTensorParams tensor{};
+    tensor.params = session->tensor_params;
+    tensor.params.buffer_size = session->bytes * custom->units.size() / (uint64_t)session->N;
+    for (const auto &unit : custom->units)
+        tensor.seq_params.roi_vector.push_back(unit.roi_meta);
+    NvDsPreProcessStatus status =
+        session->prepare(session->ctx, custom, prepared, tensor, &*session->acquirer);
+    const auto &shape = tensor.params.network_input_shape;
+    uint64_t bytes = 0;
+    const char *why = nullptr;
+    if (status == NVDSPREPROCESS_TENSOR_NOT_READY)
+        why = "";
+    else if (status != NVDSPREPROCESS_SUCCESS)
+        why = "failed";
+    else if (!prepared || !prepared->memory_ptr)
+        why = "returned no tensor buffer";
+    /* A guard DS lacks: DS publishes the returned shape as is, and a shape
+     * larger than the buffer the library acquired sends every reader past
+     * the allocation. */
+    else if (!(bytes = tensor_bytes(shape)) || bytes > session->bytes)
+        why = "returned a tensor shape larger than its buffer";
+    if (why) {
+        if (why[0])
+            GST_WARNING("CustomSequenceTensorPreparation %s (status %d); the batch carries its "
+                        "ROIs without a tensor",
+                        why, (int)status);
+        if (prepared)
+            session->acquirer->release(prepared);
+        std::vector<NvDsRoiMeta> rois;
+        for (const auto &unit : custom->units)
+            rois.push_back(unit.roi_meta);
+        return nvdspreprocess_publish_rois(batch, cfg, rois.data(), (int)rois.size());
+    }
+    void *stolen = prepared->memory_ptr;
+    prepared->memory_ptr = nullptr;
+    delete prepared;
+    std::vector<int> dims(shape.begin(), shape.end());
+    return nvdspreprocess_publish_device_tensor(
+        batch, stolen, bytes, dims.data(), (int)dims.size(), cfg,
+        tensor.params.tensor_name.empty() ? nullptr : tensor.params.tensor_name.c_str(), gpu_id,
+        tensor.seq_params.roi_vector.data(), (int)tensor.seq_params.roi_vector.size(), meta_id);
 }
 
 /* One frame from every configured source, at the same mux frame_num.
@@ -441,40 +503,7 @@ static gboolean submit_held(SequenceSession *session, GstBuffer *buf, NvDsBatchM
         unit.roi_meta.offset_top = 0;
         custom.units.push_back(unit);
     }
-    NvDsPreProcessCustomBuf *prepared = nullptr;
-    CustomTensorParams tensor{};
-    NvDsPreProcessStatus status =
-        session->prepare(session->ctx, &custom, prepared, tensor, &*session->acquirer);
-    if (status == NVDSPREPROCESS_TENSOR_NOT_READY)
-        return TRUE;
-    if (status != NVDSPREPROCESS_SUCCESS || !prepared || !prepared->memory_ptr) {
-        g_warning("nvdspreprocess: CustomSequenceTensorPreparation returned %d", (int)status);
-        if (prepared)
-            session->acquirer->release(prepared);
-        return FALSE;
-    }
-    const auto &shape = tensor.params.network_input_shape;
-    if (shape.size() != 5) {
-        session->acquirer->release(prepared);
-        return FALSE;
-    }
-    uint64_t bytes = tensor_bytes(shape);
-    if (!bytes) {
-        session->acquirer->release(prepared);
-        return FALSE;
-    }
-    void *stolen = prepared->memory_ptr;
-    prepared->memory_ptr = nullptr;
-    delete prepared;
-    std::vector<int> dims(shape.begin(), shape.end());
-    for (auto &roi : tensor.seq_params.roi_vector)
-        roi.converted_buffer = nullptr;
-    gboolean published = nvdspreprocess_publish_device_tensor(
-        batch, stolen, bytes, dims.data(), (int)dims.size(), cfg, gpu_id,
-        tensor.seq_params.roi_vector.data(), (int)tensor.seq_params.roi_vector.size(), meta_id);
-    if (!published)
-        nvdspreprocess_hip_free(stolen);
-    return published;
+    return prepare_and_publish(session, &custom, batch, cfg, gpu_id, meta_id);
 }
 
 /* Submit the longest prefix where every configured source has the same frame_num. */
@@ -523,6 +552,8 @@ static gboolean drain_lockstep(SequenceSession *session, GstBuffer *buf, NvDsBat
 
 void *nvdspreprocess_sequence_open(NvDsPreprocessCfg *cfg, const char *config_path, guint gpu_id)
 {
+    GST_DEBUG_CATEGORY_INIT(nvdspreprocess_sequence_debug, "nvdspreprocess", 0,
+                            "nvdspreprocess sequence path");
     if (!cfg || !cfg->sequence_custom || cfg->custom_lib_path.empty())
         return nullptr;
     if (cfg->network_input_shape.size() != 5) {
@@ -580,6 +611,7 @@ void *nvdspreprocess_sequence_open(NvDsPreprocessCfg *cfg, const char *config_pa
         cfg->tensor_name.empty() ? std::string("input_rgb") : cfg->tensor_name;
     init.tensor_params.buffer_size = bytes;
     init.config_file_path = session->config_path;
+    session->tensor_params = init.tensor_params;
     for (const auto &kv : cfg->user_configs)
         init.user_configs.emplace(kv.first, kv.second);
     session->acquirer.emplace(bytes);
@@ -745,40 +777,8 @@ gboolean nvdspreprocess_sequence_push(void *handle, GstBuffer *buf, NvDsBatchMet
         return drain_lockstep(session, buf, batch, cfg, gpu_id, meta_id);
     }
 
-    NvDsPreProcessCustomBuf *prepared = nullptr;
-    CustomTensorParams tensor{};
-    NvDsPreProcessStatus status =
-        session->prepare(session->ctx, &custom, prepared, tensor, &*session->acquirer);
+    gboolean done = prepare_and_publish(session, &custom, batch, cfg, gpu_id, meta_id);
     for (uint8_t *p : device_rgb)
         nvdspreprocess_hip_free(p);
-    if (status == NVDSPREPROCESS_TENSOR_NOT_READY)
-        return TRUE;
-    if (status != NVDSPREPROCESS_SUCCESS || !prepared || !prepared->memory_ptr) {
-        g_warning("nvdspreprocess: CustomSequenceTensorPreparation returned %d", (int)status);
-        if (prepared)
-            session->acquirer->release(prepared);
-        return FALSE;
-    }
-    const auto &shape = tensor.params.network_input_shape;
-    if (shape.size() != 5) {
-        session->acquirer->release(prepared);
-        return FALSE;
-    }
-    uint64_t bytes = tensor_bytes(shape);
-    if (!bytes) {
-        session->acquirer->release(prepared);
-        return FALSE;
-    }
-    void *stolen = prepared->memory_ptr;
-    prepared->memory_ptr = nullptr;
-    delete prepared;
-    std::vector<int> dims(shape.begin(), shape.end());
-    for (auto &roi : tensor.seq_params.roi_vector)
-        roi.converted_buffer = nullptr;
-    gboolean published = nvdspreprocess_publish_device_tensor(
-        batch, stolen, bytes, dims.data(), (int)dims.size(), cfg, gpu_id,
-        tensor.seq_params.roi_vector.data(), (int)tensor.seq_params.roi_vector.size(), meta_id);
-    if (!published)
-        nvdspreprocess_hip_free(stolen);
-    return published;
+    return done;
 }
