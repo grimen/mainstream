@@ -32,7 +32,7 @@ target_include_directories(test_ds3d_scale SYSTEM BEFORE PRIVATE ${CMAKE_SOURCE_
 target_compile_options(test_ds3d_scale PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(test_ds3d_scale PRIVATE NDEBUG)
 target_link_options(test_ds3d_scale PRIVATE -Wl,--wrap=gst_buffer_map
-                    -Wl,--wrap=gst_buffer_new_allocate)
+                    -Wl,--wrap=gst_buffer_new_allocate -Wl,--wrap=gst_nvds3d_hip_scale_device)
 set_target_properties(test_ds3d_scale PROPERTIES CXX_STANDARD 17)
 add_test(NAME nvds3d_scale COMMAND test_ds3d_scale)
 set_tests_properties(nvds3d_scale PROPERTIES TIMEOUT 60)
@@ -63,6 +63,15 @@ if(TARGET gstelements_ds3d_hip)
                                "DS3D_FIXTURE_DIR=\"${DS3D_FIXTURE_DIR}\"")
     add_test(NAME nvds3d_gpu COMMAND test_nvds3d_gpu)
     set_tests_properties(nvds3d_gpu PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP")
+    add_executable(test_ds3d_scale_gpu test_ds3d_scale_gpu.cpp)
+    target_link_libraries(test_ds3d_scale_gpu PRIVATE gstelements_ds3d)
+    target_include_directories(test_ds3d_scale_gpu SYSTEM BEFORE PRIVATE
+                               ${CMAKE_SOURCE_DIR}/../includes /opt/rocm/include)
+    target_compile_options(test_ds3d_scale_gpu PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(test_ds3d_scale_gpu PRIVATE NDEBUG __HIP_PLATFORM_AMD__)
+    set_target_properties(test_ds3d_scale_gpu PROPERTIES CXX_STANDARD 17)
+    add_test(NAME nvds3d_scale_gpu COMMAND test_ds3d_scale_gpu)
+    set_tests_properties(nvds3d_scale_gpu PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP")
     if(TARGET nvds_lidarfileread)
         add_executable(test_ds3d_lidar_cuda_shim test_ds3d_lidar_cuda_shim.cpp)
         target_include_directories(test_ds3d_lidar_cuda_shim PRIVATE
@@ -75,6 +84,6 @@ if(TARGET gstelements_ds3d_hip)
     if(NOT CMAKE_HIP_ARCHITECTURES)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
-    set_target_properties(test_nvds3d test_nvds3d_gpu PROPERTIES LINKER_LANGUAGE CXX
+    set_target_properties(test_nvds3d test_nvds3d_gpu test_ds3d_scale_gpu PROPERTIES LINKER_LANGUAGE CXX
                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()

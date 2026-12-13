@@ -9,6 +9,9 @@
 // DS3D::LidarXYZI keys) and the deepstream-3d-lidar-sensor-fusion configs,
 // which feed nvds3dmixer per-source keys (DS3D::LidarXYZI_0, _1, ...).
 // The scale transform must change the point values, never the buffer body.
+// A frame keeps the memory it declares (abi_frame.h memType()/devId(),
+// idatatype.h MemType): host and pinned frames are scaled on the host, a
+// kGpuCuda frame is scaled in place on its own device.
 #include <gst/gst.h>
 
 #include <cmath>
@@ -40,7 +43,25 @@ int g_fail;
 bool g_fail_map;
 bool g_fail_alloc;  // allocations of NvDs3DBuffer size fail while set
 
+// Requests for an in-place device scale. The wrapper records them and fails:
+// the pointers in this test are host memory and must not reach HIP.
+struct DeviceScale {
+    const float *points;
+    size_t npoints;
+    guint stride;
+    float scale;
+    gint dev_id;
+};
+std::vector<DeviceScale> g_device_scales;
+
 }  // namespace
+
+extern "C" gboolean __wrap_gst_nvds3d_hip_scale_device(float *points, size_t npoints, guint stride,
+                                                       float scale, gint dev_id)
+{
+    g_device_scales.push_back({points, npoints, stride, scale, dev_id});
+    return FALSE;
+}
 
 // Fault injection (-Wl,--wrap): no GPU or HIP is faked.
 extern "C" gboolean __real_gst_buffer_map(GstBuffer *, GstMapInfo *, GstMapFlags);
@@ -73,10 +94,10 @@ const char *k_sync_scale2 = "name: m\n"
                             "  transform: scale\n"
                             "  scale: 2.0\n";
 
-// Adds a CPU fp32 point frame under key. channels is 3 (kPointXYZ) or 4
-// (kLidarXYZI); value i is base + i.
-void add_points(ds3d::GuardDataMap &map, const char *key, int points, int channels, float base,
-                ds3d::MemType mem = ds3d::MemType::kCpu)
+// Adds an fp32 point frame under key. channels is 3 (kPointXYZ) or 4
+// (kLidarXYZI); value i is base + i. Returns the frame's base pointer.
+float *add_points(ds3d::GuardDataMap &map, const char *key, int points, int channels, float base,
+                  ds3d::MemType mem = ds3d::MemType::kCpu, int64_t dev_id = 0)
 {
     size_t n = static_cast<size_t>(points) * static_cast<size_t>(channels);
     auto *data = new float[n];
@@ -86,10 +107,11 @@ void add_points(ds3d::GuardDataMap &map, const char *key, int points, int channe
     ds3d::FrameGuard frame =
         channels == 4
             ? ds3d::impl::WrapFrame<float, ds3d::FrameType::kLidarXYZI>(
-                  data, n * sizeof(float), shape, mem, 0, [data](void *) { delete[] data; })
+                  data, n * sizeof(float), shape, mem, dev_id, [data](void *) { delete[] data; })
             : ds3d::impl::WrapFrame<float, ds3d::FrameType::kPointXYZ>(
-                  data, n * sizeof(float), shape, mem, 0, [data](void *) { delete[] data; });
+                  data, n * sizeof(float), shape, mem, dev_id, [data](void *) { delete[] data; });
     CHECK(ds3d::isGood(map.setGuardData(key, frame)), "set point frame");
+    return data;
 }
 
 const float *points_of(const ds3d::abiRefDataMap *ref, const char *key, size_t *count)
@@ -294,20 +316,24 @@ void test_filter_scales_raw_body()
         gst_buffer_unref(r.out);
 }
 
-// Point frames under any key are scaled; frames not in CPU memory are not
-// touched on the host, and a datamap without points passes unchanged.
+// Point frames under any key are scaled; pinned host frames on the host,
+// and a datamap without points passes unchanged.
 void test_filter_scale_keys_and_memory()
 {
     ds3d::GuardDataMap map(NvDs3d_CreateDataHashMap(), true);
     add_points(map, "DS3D::LidarXYZI_1", 3, 4, 10.f);
-    add_points(map, "DS3D::Gpu", 2, 3, 7.f, ds3d::MemType::kGpuCuda);
+    add_points(map, "DS3D::Pinned", 2, 3, 7.f, ds3d::MemType::kCpuPinned);
+    add_points(map, "DS3D::NoMem", 2, 3, 3.f, ds3d::MemType::kNone);
     CHECK(ds3d::isGood(map.setData("frame", uint32_t(9))), "set u32");
     GstBuffer *in = nullptr;
     NvDs3D_CreateGstBuf(in, map.abiRef(), false);
+    g_device_scales.clear();
     Run r = run("nvds3dfilter", k_scale2, {in});
     CHECK(all_ok(r) && r.out, "filter scale");
     CHECK(scaled(map.abiRef(), "DS3D::LidarXYZI_1", 4, 10.f, 2.f), "suffixed lidar key scaled");
-    CHECK(scaled(map.abiRef(), "DS3D::Gpu", 3, 7.f, 1.f), "non-CPU frame left alone");
+    CHECK(scaled(map.abiRef(), "DS3D::Pinned", 3, 7.f, 2.f), "pinned host frame scaled on host");
+    CHECK(scaled(map.abiRef(), "DS3D::NoMem", 3, 3.f, 1.f), "frame without memory left alone");
+    CHECK(g_device_scales.empty(), "host frames never go to the device scale");
     uint32_t v = 0;
     CHECK(ds3d::isGood(map.getData("frame", v)) && v == 9, "non-frame value unchanged");
     if (r.out)
@@ -322,6 +348,96 @@ void test_filter_scale_keys_and_memory()
           "datamap without points: body intact");
     if (r.out)
         gst_buffer_unref(r.out);
+}
+
+// A kGpuCuda frame is scaled in place on the device it names, whatever the
+// filter's mem_type, with its own stride. The host never writes through the
+// device pointer, and a device scale that fails is a flow error.
+void test_device_frames_scale_on_their_device()
+{
+    static const char *cpu_cfg = k_scale2;
+    static const char *gpu_cfg = "name: f\n"
+                                 "type: ds3d::datafilter\n"
+                                 "config_body:\n"
+                                 "  transform: scale\n"
+                                 "  scale: 0.5\n"
+                                 "  mem_type: gpu\n"
+                                 "  gpu_id: 0\n";
+    struct Case {
+        const char *cfg;
+        float scale;
+    } cases[] = {{cpu_cfg, 2.f}, {gpu_cfg, 0.5f}};
+    for (const Case &c : cases) {
+        ds3d::GuardDataMap map(NvDs3d_CreateDataHashMap(), true);
+        float *lidar = add_points(map, ds3d::kLidarXYZI, 3, 4, 1.f, ds3d::MemType::kGpuCuda, 1);
+        g_device_scales.clear();
+        Run r = run("nvds3dfilter", c.cfg, {raw_body_buffer(map.abiRef())});
+        CHECK(g_device_scales.size() == 1, "one device scale per device frame");
+        if (g_device_scales.size() == 1) {
+            const DeviceScale &d = g_device_scales[0];
+            CHECK(d.points == lidar, "device scale gets the frame's own pointer");
+            CHECK(d.npoints == 3 && d.stride == 4, "device scale gets points and stride");
+            CHECK(d.scale == c.scale, "device scale gets the configured factor");
+            CHECK(d.dev_id == 1, "device scale runs on the frame's device");
+        }
+        CHECK(scaled(map.abiRef(), ds3d::kLidarXYZI, 4, 1.f, 1.f),
+              "host never writes a device frame");
+        CHECK(r.rets.size() == 1 && r.rets[0] == GST_FLOW_ERROR && !r.out,
+              "failed device scale is a flow error");
+        if (r.out)
+            gst_buffer_unref(r.out);
+    }
+
+    // Host frames next to the device frame are still scaled on the host.
+    ds3d::GuardDataMap mixed(NvDs3d_CreateDataHashMap(), true);
+    add_points(mixed, ds3d::kPointXYZ, 2, 3, 5.f, ds3d::MemType::kGpuCuda, 0);
+    add_points(mixed, "DS3D::Host", 2, 3, 5.f);
+    g_device_scales.clear();
+    Run r = run("nvds3dfilter", k_scale2, {raw_body_buffer(mixed.abiRef())});
+    CHECK(g_device_scales.size() == 1 && g_device_scales[0].stride == 3,
+          "PointXYZ device frame scaled with stride 3");
+    CHECK(scaled(mixed.abiRef(), "DS3D::Host", 3, 5.f, 2.f), "host frame beside it scaled");
+    CHECK(r.rets.size() == 1 && r.rets[0] == GST_FLOW_ERROR, "device failure still fails");
+    if (r.out)
+        gst_buffer_unref(r.out);
+
+    // A device frame too small to hold one point is not sent to the device.
+    ds3d::GuardDataMap tiny(NvDs3d_CreateDataHashMap(), true);
+    auto *two = new float[2]{1.f, 2.f};
+    ds3d::FrameGuard f2 = ds3d::impl::WrapFrame<float, ds3d::FrameType::kLidarXYZI>(
+        two, 2 * sizeof(float), ds3d::Shape{2, {0, 4}}, ds3d::MemType::kGpuCuda, 0,
+        [two](void *) { delete[] two; });
+    CHECK(ds3d::isGood(tiny.setGuardData(ds3d::kLidarXYZI, f2)), "set empty device frame");
+    g_device_scales.clear();
+    r = run("nvds3dfilter", k_scale2, {raw_body_buffer(tiny.abiRef())});
+    CHECK(all_ok(r) && g_device_scales.empty(), "device frame without points passes untouched");
+    if (r.out)
+        gst_buffer_unref(r.out);
+
+    // nvds3dmixer: a failed device scale fails the push, with and without
+    // force_sync.
+    static const char *async_mix = "name: m\n"
+                                   "type: ds3d::datamixer\n"
+                                   "config_body:\n"
+                                   "  transform: scale\n"
+                                   "  scale: 2.0\n";
+    ds3d::GuardDataMap dev(NvDs3d_CreateDataHashMap(), true);
+    add_points(dev, ds3d::kPointXYZ, 2, 3, 1.f, ds3d::MemType::kGpuCuda, 0);
+    g_device_scales.clear();
+    Run m = run("nvds3dmixer", async_mix, {raw_body_buffer(dev.abiRef())});
+    CHECK(g_device_scales.size() == 1, "async mixer asks the device to scale");
+    CHECK(m.rets.size() == 1 && m.rets[0] == GST_FLOW_ERROR && !m.out,
+          "async mixer: failed device scale is a flow error");
+    if (m.out)
+        gst_buffer_unref(m.out);
+    g_device_scales.clear();
+    m = run("nvds3dmixer", k_sync_scale2,
+            {raw_body_buffer(dev.abiRef()), raw_body_buffer(dev.abiRef())});
+    CHECK(g_device_scales.size() == 1, "force_sync mixer scales the merged frame once");
+    CHECK(m.rets.size() == 2 && m.rets[1] == GST_FLOW_ERROR && !m.out,
+          "force_sync mixer: failed device scale is a flow error");
+    if (m.out)
+        gst_buffer_unref(m.out);
 }
 
 // nvds3dmixer without force_sync: each DS3D buffer is scaled in its datamap.
@@ -457,6 +573,18 @@ void test_foreign_datamap()
     if (r.out)
         gst_buffer_unref(r.out);
 
+    // A device frame in a foreign datamap goes to its device as well; the
+    // failed device scale fails the buffer.
+    ds3d::GuardDataMap dev(ds3d::NewAbiRef<ds3d::abiDataMap>(new ForeignMap()), true);
+    add_points(dev, ds3d::kPointXYZ, 2, 3, 1.f, ds3d::MemType::kGpuCuda, 0);
+    g_device_scales.clear();
+    r = run("nvds3dfilter", k_scale2, {raw_body_buffer(dev.abiRef())});
+    CHECK(g_device_scales.size() == 1, "foreign device frame sent to the device");
+    CHECK(r.rets.size() == 1 && r.rets[0] == GST_FLOW_ERROR && !r.out,
+          "foreign map: failed device scale is a flow error");
+    if (r.out)
+        gst_buffer_unref(r.out);
+
     ds3d::GuardDataMap other(NvDs3d_CreateDataHashMap(), true);
     Run m = run("nvds3dmixer", k_sync_scale2,
                 {raw_body_buffer(other.abiRef()), raw_body_buffer(map.abiRef())});
@@ -537,6 +665,7 @@ int main(int argc, char **argv)
     test_filter_scales_meta_buffer();
     test_filter_scales_raw_body();
     test_filter_scale_keys_and_memory();
+    test_device_frames_scale_on_their_device();
     test_mixer_async_scale_ds3d();
     test_mixer_force_sync_merges_datamaps();
     test_mixer_force_sync_rejects_mixed_inputs();

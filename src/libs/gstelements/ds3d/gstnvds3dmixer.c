@@ -242,7 +242,10 @@ static GstFlowReturn gst_nvds3dmixer_chain(GstPad *pad, GstObject *parent, GstBu
     if (!cfg.force_sync) {
         g_mutex_unlock(&self->lock);
         buf = gst_buffer_make_writable(buf);
-        gst_nvds3d_scale_buffer(&cfg, buf);
+        if (!gst_nvds3d_scale_buffer(&cfg, buf)) {
+            gst_buffer_unref(buf);
+            return GST_FLOW_ERROR;
+        }
         return gst_pad_push(self->srcpad, buf);
     }
     g_queue_push_tail(sink->queued, buf);
@@ -254,7 +257,10 @@ static GstFlowReturn gst_nvds3dmixer_chain(GstPad *pad, GstObject *parent, GstBu
         return GST_FLOW_OK;
     if (!out)
         return GST_FLOW_ERROR;
-    gst_nvds3d_scale_buffer(&cfg, out);
+    if (!gst_nvds3d_scale_buffer(&cfg, out)) {
+        gst_buffer_unref(out);
+        return GST_FLOW_ERROR;
+    }
     return gst_pad_push(self->srcpad, out);
 }
 

@@ -17,8 +17,9 @@ size_t gst_nvds3d_pc_npoints(gsize bytes);
 void gst_nvds3d_pc_scale_strided(float *points, size_t npoints, guint stride, float scale);
 
 /* Applies cfg's scale transform to buf: the point frames of its datamap
- * for a DS3D buffer, else the packed XYZ floats of its body. FALSE when the
- * buffer cannot be mapped or its DS3D datamap cannot be found. */
+ * for a DS3D buffer, else the packed XYZ floats of its body. Device frames
+ * are scaled in place on their own device. FALSE when the buffer cannot be
+ * mapped, its DS3D datamap cannot be found, or a device scale failed. */
 gboolean gst_nvds3d_scale_buffer(const GstNvDs3dCfg *cfg, GstBuffer *buf);
 
 G_END_DECLS

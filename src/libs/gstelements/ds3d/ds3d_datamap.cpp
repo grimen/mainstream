@@ -269,9 +269,10 @@ void on_need_data(GstAppSrc *src, guint, gpointer user)
     }
 }
 
-// Hands a CPU fp32 PointXYZ / LidarXYZI frame to fn. Frames in device
-// memory or of another type are left alone. ref is a stored abiFrame entry.
-void visit_points(const ds3d::abiRefAny *ref, GstNvDs3dPointsFn fn, gpointer user)
+// Hands an fp32 PointXYZ / LidarXYZI frame to fn with the memory it lives in.
+// Frames of another type, or with no memory type, are left alone. ref is a
+// stored abiFrame entry. FALSE when fn failed.
+bool visit_points(const ds3d::abiRefAny *ref, GstNvDs3dPointsFn fn, gpointer user)
 {
     const auto *frame = static_cast<const ds3d::abiFrame *>(ref->data());
     guint stride = 0;
@@ -280,12 +281,18 @@ void visit_points(const ds3d::abiRefAny *ref, GstNvDs3dPointsFn fn, gpointer use
     else if (frame->frameType() == ds3d::FrameType::kLidarXYZI)
         stride = 4;
     if (!stride || frame->dataType() != ds3d::DataType::kFp32 || !frame->base())
-        return;
-    if (frame->memType() != ds3d::MemType::kCpu && frame->memType() != ds3d::MemType::kCpuPinned)
-        return;
+        return true;
+    GstNvDs3dPointsMem mem = GST_NVDS3D_POINTS_HOST;
+    if (frame->memType() == ds3d::MemType::kGpuCuda)
+        mem = GST_NVDS3D_POINTS_DEVICE;
+    else if (frame->memType() != ds3d::MemType::kCpu &&
+             frame->memType() != ds3d::MemType::kCpuPinned)
+        return true;
     size_t npoints = frame->bytes() / (stride * sizeof(float));
-    if (npoints)
-        fn(static_cast<float *>(frame->base()), npoints, stride, user);
+    if (!npoints)
+        return true;
+    return fn(static_cast<float *>(frame->base()), npoints, stride, mem,
+              static_cast<gint>(frame->devId()), user) != FALSE;
 }
 
 // appsink side of NvDs3D_CreateDataRenderSink: every ds3d/datamap sample
@@ -362,21 +369,23 @@ gboolean gst_nvds3d_buf_foreach_points(GstBuffer *buf, GstNvDs3dPointsFn fn, gpo
     if (!fn || !ds3d::isGood(NvDs3D_Find1stDataMap(buf, ref)) || !ref || !ref->data())
         return FALSE;
     const ds3d::TIdType frame_id = ds3d::abiFrame::__typeid();
+    bool ok = true;
     if (const auto *hash = dynamic_cast<const DataHashMap *>(ref->data())) {
         hash->forEach([&](const char *, ds3d::TIdType tid, const ds3d::abiRefAny *data) {
-            if (tid == frame_id)
-                visit_points(data, fn, user);
+            if (tid == frame_id && !visit_points(data, fn, user))
+                ok = false;
         });
-        return TRUE;
+        return ok ? TRUE : FALSE;
     }
     // A datamap of another implementation cannot be listed: use the DS3D
     // point-cloud keys from ds3d/common/common.h.
     for (const char *key : {ds3d::kPointXYZ, ds3d::kLidarXYZI}) {
         const ds3d::abiRefAny *data = nullptr;
-        if (ds3d::isGood(ref->data()->getBuf_i(key, frame_id, data)))
-            visit_points(data, fn, user);
+        if (ds3d::isGood(ref->data()->getBuf_i(key, frame_id, data)) &&
+            !visit_points(data, fn, user))
+            ok = false;
     }
-    return TRUE;
+    return ok ? TRUE : FALSE;
 }
 
 GstBuffer *gst_nvds3d_buf_merge(GstBuffer *const *bufs, guint n)

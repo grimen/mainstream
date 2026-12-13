@@ -12,12 +12,19 @@
 
 G_BEGIN_DECLS
 
-/* stride is 3 for PointXYZ, 4 for LidarXYZI; x, y, z are the first three. */
-typedef void (*GstNvDs3dPointsFn)(float *points, size_t npoints, guint stride, gpointer user);
+/* Where a frame's points live (abi_frame.h memType()): host covers kCpu and
+ * kCpuPinned, device is kGpuCuda on device dev_id (abi_frame.h devId()). */
+typedef enum { GST_NVDS3D_POINTS_HOST = 0, GST_NVDS3D_POINTS_DEVICE = 1 } GstNvDs3dPointsMem;
+
+/* stride is 3 for PointXYZ, 4 for LidarXYZI; x, y, z are the first three.
+ * Returns FALSE when the points could not be processed. */
+typedef gboolean (*GstNvDs3dPointsFn)(float *points, size_t npoints, guint stride,
+                                      GstNvDs3dPointsMem mem, gint dev_id, gpointer user);
 
 gboolean gst_nvds3d_buf_is_ds3d(GstBuffer *buf);
-/* Calls fn for every CPU fp32 PointXYZ / LidarXYZI frame in the buffer's
- * datamap. FALSE when the buffer carries no datamap. */
+/* Calls fn for every host or device fp32 PointXYZ / LidarXYZI frame in the
+ * buffer's datamap. FALSE when the buffer carries no datamap or fn failed
+ * for a frame; every frame is still visited. */
 gboolean gst_nvds3d_buf_foreach_points(GstBuffer *buf, GstNvDs3dPointsFn fn, gpointer user);
 /* New DS3D buffer whose datamap holds every key of bufs[0..n) in order; a
  * later buffer's key replaces an earlier one. NULL on failure. */

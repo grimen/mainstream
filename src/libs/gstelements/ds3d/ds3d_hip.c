@@ -21,4 +21,15 @@ gboolean gst_nvds3d_hip_scale(float *xyz, size_t npoints, float scale, guint gpu
     (void)gpu_id;
     return FALSE;
 }
+
+gboolean gst_nvds3d_hip_scale_device(float *points, size_t npoints, guint stride, float scale,
+                                     gint dev_id)
+{
+    (void)points;
+    (void)npoints;
+    (void)stride;
+    (void)scale;
+    (void)dev_id;
+    return FALSE;
+}
 #endif

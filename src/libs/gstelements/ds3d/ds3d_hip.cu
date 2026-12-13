@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * HIP scale of packed XYZ float point clouds (optional GPU path).
+ * HIP scale of float point clouds (optional GPU path): packed XYZ host
+ * buffers, and device-resident DS3D frames in place.
  */
 #include "ds3d_hip.h"
 
@@ -28,6 +29,33 @@ __global__ void ds3d_scale_kernel(float *xyz, unsigned n, float scale)
     unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n)
         xyz[i] *= scale;
+}
+
+__global__ void ds3d_scale_strided_kernel(float *points, unsigned long long n, unsigned stride,
+                                          float scale)
+{
+    unsigned long long i = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) {
+        float *p = points + i * stride;
+        p[0] *= scale;
+        p[1] *= scale;
+        p[2] *= scale;
+    }
+}
+
+extern "C" gboolean gst_nvds3d_hip_scale_device(float *points, size_t npoints, guint stride,
+                                                float scale, gint dev_id)
+{
+    const unsigned long long n = npoints;
+    dim3 block(256);
+    dim3 grid((unsigned)((n + 255u) / 256u));
+    if (hipSetDevice(dev_id) != hipSuccess)
+        return FALSE;
+    ds3d_scale_strided_kernel<<<grid, block>>>(points, n, stride, scale);
+    if (hipGetLastError() != hipSuccess || hipStreamSynchronize(nullptr) != hipSuccess)
+        return FALSE;
+    g_hits++;
+    return TRUE;
 }
 
 extern "C" gboolean gst_nvds3d_hip_scale(float *xyz, size_t npoints, float scale, guint gpu_id)
