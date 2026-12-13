@@ -29,7 +29,11 @@ set_tests_properties(nvds3d_datamap PROPERTIES TIMEOUT 120)
 add_executable(test_ds3d_scale test_ds3d_scale.cpp)
 target_link_libraries(test_ds3d_scale PRIVATE gstelements_ds3d)
 target_include_directories(test_ds3d_scale SYSTEM BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
-target_compile_options(test_ds3d_scale PRIVATE -Wall -Wextra -Werror)
+# GCC 16 reports -Warray-bounds inside the frozen ds3d headers once
+# GuardDataMap::getGuardData and ~GuardDataT are inlined into this test (a
+# 16-byte abiRefCast read through SharedRefObj). The headers cannot change,
+# so only this target keeps that warning from failing the build.
+target_compile_options(test_ds3d_scale PRIVATE -Wall -Wextra -Werror -Wno-array-bounds)
 target_compile_definitions(test_ds3d_scale PRIVATE NDEBUG)
 target_link_options(test_ds3d_scale PRIVATE -Wl,--wrap=gst_buffer_map
                     -Wl,--wrap=gst_buffer_new_allocate -Wl,--wrap=gst_nvds3d_hip_scale_device)
