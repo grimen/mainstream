@@ -279,7 +279,7 @@ static guint8 px_at(GstBuffer *buf, gint x, gint y, gint c)
     return v;
 }
 
-static void run_identity_pipeline(const char *lib, int expect_n)
+static void run_identity_pipeline(const char *lib, const char *props, int expect_n)
 {
     GError *err = NULL;
     GstElement *pipe, *src, *sink;
@@ -291,9 +291,9 @@ static void run_identity_pipeline(const char *lib, int expect_n)
     if (lib && lib[0])
         desc = g_strdup_printf("appsrc name=s format=time is-live=false block=true "
                                "caps=video/x-raw,format=RGBA,width=%d,height=%d,framerate=30/1 ! "
-                               "nvdsvideotemplate customlib-name=\"%s\" ! "
+                               "nvdsvideotemplate customlib-name=\"%s\" %s ! "
                                "appsink name=out sync=false drop=false",
-                               FRAME_W, FRAME_H, lib);
+                               FRAME_W, FRAME_H, lib, props);
     else
         desc = g_strdup_printf("appsrc name=s format=time is-live=false block=true "
                                "caps=video/x-raw,format=RGBA,width=%d,height=%d,framerate=30/1 ! "
@@ -350,19 +350,24 @@ static void run_identity_pipeline(const char *lib, int expect_n)
 static void test_identity_customlib_passes_frames(void)
 {
     CHECK(IDENTITY_LIB[0] != '\0', "IDENTITY_LIB path compiled in");
-    run_identity_pipeline(IDENTITY_LIB, 4);
+    run_identity_pipeline(IDENTITY_LIB, "", 4);
 }
 
 static void test_identity_without_customlib(void)
 {
-    run_identity_pipeline(NULL, 3);
+    run_identity_pipeline(NULL, "", 3);
 }
 
 static void test_async_library_owns_output(void)
 {
     g_setenv("CONTRACT_ASYNC", "1", TRUE);
-    run_identity_pipeline(CONTRACT_LIB, 1);
+    run_identity_pipeline(CONTRACT_LIB, "", 1);
     g_unsetenv("CONTRACT_ASYNC");
+}
+
+static void test_async_cxx_library_owns_input_until_eos(void)
+{
+    run_identity_pipeline(CXX_LIB, "customlib-props=mode:async-eos", 1);
 }
 
 static void test_missing_customlib_fails_ready(void)
@@ -586,6 +591,7 @@ int main(int argc, char **argv)
     test_identity_customlib_passes_frames();
     test_identity_without_customlib();
     test_async_library_owns_output();
+    test_async_cxx_library_owns_input_until_eos();
     test_missing_customlib_fails_ready();
     test_props_values_query();
     test_customlib_restricts_caps_query();

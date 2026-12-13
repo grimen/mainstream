@@ -42,7 +42,27 @@ static gboolean fail_pool_config;
 static gboolean target_ok, fail_target_alloc;
 static guint target_calls, import_calls;
 
+static gboolean fail_descriptor_ref, fail_descriptor_wrap;
+
 int __real_NvBufSurfaceCreate(NvBufSurface **, uint32_t, NvBufSurfaceCreateParams *);
+int __real_nvbuf_surface_ref_internal(NvBufSurface *);
+GstMemory *__real_gst_memory_new_wrapped(GstMemoryFlags, gpointer, gsize, gsize, gsize, gpointer,
+                                         GDestroyNotify);
+
+/* The converter's own surface references and wrapped memories can be refused. */
+int __wrap_nvbuf_surface_ref_internal(NvBufSurface *surface)
+{
+    return fail_descriptor_ref ? -1 : __real_nvbuf_surface_ref_internal(surface);
+}
+
+GstMemory *__wrap_gst_memory_new_wrapped(GstMemoryFlags flags, gpointer data, gsize maxsize,
+                                         gsize offset, gsize size, gpointer user_data,
+                                         GDestroyNotify notify)
+{
+    if (fail_descriptor_wrap)
+        return NULL;
+    return __real_gst_memory_new_wrapped(flags, data, maxsize, offset, size, user_data, notify);
+}
 gboolean __real_gst_buffer_pool_set_config(GstBufferPool *, GstStructure *);
 
 gboolean __wrap_gst_buffer_pool_set_config(GstBufferPool *pool, GstStructure *config)
@@ -80,6 +100,14 @@ int __wrap_NvBufSurfaceCreate(NvBufSurface **out, uint32_t n, NvBufSurfaceCreate
             __atomic_fetch_add(&output_allocations, 1, __ATOMIC_RELAXED);
     }
     return rc;
+}
+
+/* The stand-in's device storage is the host storage: nothing to flush. */
+int __wrap_NvBufSurfaceSyncForDevice(NvBufSurface *surface, int index, int plane)
+{
+    (void)index;
+    (void)plane;
+    return surface ? 0 : -1;
 }
 
 GstNvConvertVaCache *__wrap_gst_nv_convert_va_cache_new(void)
@@ -214,6 +242,26 @@ gboolean __wrap_gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const
     frame_hip_scratch_calls++;
     last_frame_scratch = scratch;
     return FALSE;
+}
+
+/* Device-to-device conversion: same-size copy of the input surface's bytes. */
+gboolean __wrap_gst_nv_convert_surface_hip_scratch(GstNvHipScratch *scratch, NvBufSurface *in,
+                                                   guint in_idx, NvBufSurface *out, guint out_idx,
+                                                   const GstNvCrop *src, const GstNvCrop *dst,
+                                                   gint interpolation, gint flip,
+                                                   gboolean allow_odd)
+{
+    (void)scratch;
+    (void)src;
+    (void)dst;
+    (void)interpolation;
+    (void)flip;
+    (void)allow_odd;
+    if (in->surfaceList[in_idx].dataSize != out->surfaceList[out_idx].dataSize)
+        return FALSE;
+    memcpy(out->surfaceList[out_idx].dataPtr, in->surfaceList[in_idx].dataPtr,
+           in->surfaceList[in_idx].dataSize);
+    return TRUE;
 }
 
 gboolean __wrap_gst_nv_convert_frame_vpp(const GstVideoFrame *in, GstVideoFrame *out,
@@ -367,6 +415,55 @@ static void host_frame_case(void)
     gst_object_unref(job.element);
 }
 
+/* DeepStream contract for memory:NVMM buffers: the buffer's one GstMemory maps
+ * as the NvBufSurface describing the frame (the stock sample apps read it with
+ * gst_buffer_map, src/apps/sample_apps/deepstream-test4/deepstream_test4_app.c,
+ * and gst-nvimage/gstnvimagedec.cpp sizes its NVMM output to
+ * sizeof(NvBufSurface)). Returns that surface, or NULL. */
+static NvBufSurface *mapped_descriptor(GstBuffer *buffer)
+{
+    GstMapInfo map;
+    NvBufSurface *surface = NULL;
+    if (gst_buffer_n_memory(buffer) != 1 || !gst_buffer_map(buffer, &map, GST_MAP_READ))
+        return NULL;
+    if (map.size == sizeof(NvBufSurface))
+        surface = (NvBufSurface *)map.data;
+    gst_buffer_unmap(buffer, &map);
+    return surface;
+}
+
+static NvBufSurface *memory_descriptor(GstMemory *memory)
+{
+    GstMapInfo map;
+    NvBufSurface *surface = NULL;
+    if (!gst_memory_map(memory, &map, GST_MAP_READ))
+        return NULL;
+    if (map.size == sizeof(NvBufSurface))
+        surface = (NvBufSurface *)map.data;
+    gst_memory_unmap(memory, &map);
+    return surface;
+}
+
+/* The mapped descriptor describes the negotiated output frame and holds the
+ * converted pixels; in-tree consumers that read qdata see the same surface. */
+static NvBufSurface *assert_descriptor(GstBuffer *buffer, guint8 marker)
+{
+    NvBufSurface *surface = mapped_descriptor(buffer);
+    g_assert_nonnull(surface);
+    g_assert_true(surface == gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buffer),
+                                                       g_quark_from_static_string("nvbufsurface")));
+    g_assert_true(surface == gst_nv_convert_peek_surface(buffer));
+    g_assert_cmpuint(surface->batchSize, >=, 1);
+    g_assert_cmpuint(surface->numFilled, ==, 1);
+    g_assert_cmpint(surface->memType, ==, NVBUF_MEM_CUDA_DEVICE);
+    g_assert_nonnull(surface->surfaceList);
+    g_assert_cmpuint(surface->surfaceList[0].width, ==, 16);
+    g_assert_cmpuint(surface->surfaceList[0].height, ==, 16);
+    g_assert_cmpint(surface->surfaceList[0].colorFormat, ==, NVBUF_COLOR_FORMAT_NV12);
+    g_assert_cmpuint(*(guint8 *)surface->surfaceList[0].dataPtr, ==, marker);
+    return surface;
+}
+
 typedef struct {
     GMutex mutex;
     GCond cond;
@@ -442,6 +539,7 @@ static int output_pool_case(void)
         for (guint i = 0; i < state.count; i++) {
             NvBufSurface *surface = gst_nv_convert_peek_surface(state.held[i]);
             g_assert_nonnull(surface);
+            g_assert_true(mapped_descriptor(state.held[i]) == surface);
             g_assert_cmpuint(*(guint8 *)surface->surfaceList[0].dataPtr, ==, wave * 16 + i);
             gst_buffer_unref(state.held[i]);
         }
@@ -513,6 +611,100 @@ static int output_pool_case(void)
     return 0;
 }
 
+/* Pushes one frame and returns the output buffer once only the probe holds it. */
+static GstBuffer *push_and_take(GstElement *source, OutputPoolState *state, guint8 marker)
+{
+    GstBuffer *input = gst_buffer_new_allocate(NULL, 384, NULL);
+    gst_buffer_memset(input, 0, marker, 384);
+    GstFlowReturn flow;
+    g_signal_emit_by_name(source, "push-buffer", input, &flow);
+    gst_buffer_unref(input);
+    g_assert_cmpint(flow, ==, GST_FLOW_OK);
+    g_mutex_lock(&state->mutex);
+    gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+    while (!(state->count == 1 && GST_MINI_OBJECT_REFCOUNT_VALUE(state->held[0]) == 1) &&
+           g_get_monotonic_time() < deadline)
+        g_cond_wait_until(&state->cond, &state->mutex,
+                          MIN(deadline, g_get_monotonic_time() + 1000));
+    g_assert_cmpuint(state->count, ==, 1);
+    g_assert_cmpint(GST_MINI_OBJECT_REFCOUNT_VALUE(state->held[0]), ==, 1);
+    GstBuffer *buffer = state->held[0];
+    state->count = 0;
+    g_mutex_unlock(&state->mutex);
+    return buffer;
+}
+
+/* Pooled outputs: a shallow copy keeps the pooled buffer leased and its
+ * surface untouched; once the last reference drops, both are recycled. */
+static int descriptor_lease_case(void)
+{
+    guint initial = nvbuf_surface_live_count();
+    g_assert_true(
+        gst_element_register(NULL, "nvvideoconvert", GST_RANK_NONE, GST_TYPE_NVVIDEOCONVERT));
+    GError *error = NULL;
+    GstElement *pipeline = gst_parse_launch(
+        "appsrc name=src format=time caps=\"video/x-raw(memory:VAMemory),format=NV12,"
+        "width=16,height=16,framerate=30/1\" ! nvvideoconvert nvbuf-memory-type=2 ! "
+        "video/x-raw(memory:NVMM),format=NV12 ! fakesink name=sink sync=false async=false "
+        "enable-last-sample=false",
+        &error);
+    g_assert_no_error(error);
+    GstElement *source = gst_bin_get_by_name(GST_BIN(pipeline), "src");
+    GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "sink");
+    GstPad *pad = gst_element_get_static_pad(sink, "sink");
+    OutputPoolState state = {0};
+    g_mutex_init(&state.mutex);
+    g_cond_init(&state.cond);
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, hold_output, &state, NULL);
+    g_assert_cmpint(gst_element_set_state(pipeline, GST_STATE_PLAYING), !=,
+                    GST_STATE_CHANGE_FAILURE);
+
+    GstBuffer *first = push_and_take(source, &state, 5);
+    NvBufSurface *surface = assert_descriptor(first, 5);
+    GstBuffer *copy = gst_buffer_copy(first);
+    gst_buffer_unref(first);
+    g_assert_true(mapped_descriptor(copy) == surface);
+    for (guint i = 0; i < 8; i++) {
+        GstBuffer *next = push_and_take(source, &state, (guint8)(20 + i));
+        g_assert_true(next != first);
+        g_assert_true(assert_descriptor(next, (guint8)(20 + i)) != surface);
+        gst_buffer_unref(next);
+    }
+    g_assert_true(mapped_descriptor(copy) == surface);
+    g_assert_cmpuint(*(guint8 *)surface->surfaceList[0].dataPtr, ==, 5);
+    gst_buffer_unref(copy);
+
+    /* Every lease is back: further frames reuse buffers and surfaces. */
+    gst_buffer_unref(push_and_take(source, &state, 40));
+    guint allocations = __atomic_load_n(&output_allocations, __ATOMIC_RELAXED);
+    for (guint i = 0; i < 8; i++) {
+        GstBuffer *next = push_and_take(source, &state, (guint8)(41 + i));
+        assert_descriptor(next, (guint8)(41 + i));
+        gst_buffer_unref(next);
+    }
+    g_assert_cmpuint(__atomic_load_n(&output_allocations, __ATOMIC_RELAXED), ==, allocations);
+
+    GstFlowReturn flow;
+    g_signal_emit_by_name(source, "end-of-stream", &flow);
+    GstBus *bus = gst_element_get_bus(pipeline);
+    GstMessage *message =
+        gst_bus_timed_pop_filtered(bus, 5 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    g_assert_nonnull(message);
+    g_assert_cmpint(GST_MESSAGE_TYPE(message), ==, GST_MESSAGE_EOS);
+    gst_message_unref(message);
+    gst_object_unref(bus);
+    gst_element_set_state(pipeline, GST_STATE_NULL);
+    gst_object_unref(pad);
+    gst_object_unref(sink);
+    gst_object_unref(source);
+    gst_object_unref(pipeline);
+    g_cond_clear(&state.cond);
+    g_mutex_clear(&state.mutex);
+    g_assert_cmpuint(nvbuf_surface_live_count(), ==, initial);
+    g_print("a shallow copy keeps the pooled output leased; released outputs are recycled\n");
+    return 0;
+}
+
 static void va_target_case(void)
 {
     target_ok = TRUE;
@@ -562,6 +754,181 @@ static void va_target_case(void)
     gst_object_unref(d.element);
 }
 
+static GstFlowReturn transform(GstElement *element, GstBuffer *input, GstBuffer *output)
+{
+    return GST_BASE_TRANSFORM_GET_CLASS(element)->transform(GST_BASE_TRANSFORM(element), input,
+                                                            output);
+}
+
+static void destroy_surface(gpointer surface)
+{
+    NvBufSurfaceDestroy(surface);
+}
+
+/* A memory:NVMM input whose memory is the descriptor of a device surface. */
+static GstBuffer *nvmm_input(guint8 marker)
+{
+    NvBufSurfaceCreateParams params = {0};
+    params.width = params.height = 16;
+    params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    params.layout = NVBUF_LAYOUT_PITCH;
+    params.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *surface = NULL;
+    importing = TRUE;
+    g_assert_cmpint(__wrap_NvBufSurfaceCreate(&surface, 1, &params), ==, 0);
+    importing = FALSE;
+    surface->numFilled = 1;
+    memset(surface->surfaceList[0].dataPtr, marker, surface->surfaceList[0].dataSize);
+    return gst_buffer_new_wrapped_full(0, surface, sizeof(*surface), 0, sizeof(*surface), surface,
+                                       destroy_surface);
+}
+
+/* An NV12 frame: luma marker over neutral chroma, which the host colour
+ * conversion carries through unchanged. */
+static GstBuffer *raw_input(guint8 marker)
+{
+    GstBuffer *input = gst_buffer_new_allocate(NULL, 384, NULL);
+    gst_buffer_memset(input, 0, marker, 256);
+    gst_buffer_memset(input, 256, 128, 128);
+    return input;
+}
+
+static void descriptor_case(void)
+{
+    guint initial = nvbuf_surface_live_count();
+    const char *nvmm = "video/x-raw(memory:NVMM),format=NV12,width=16,height=16,framerate=30/1";
+    const char *raw = "video/x-raw,format=NV12,width=16,height=16,framerate=30/1";
+
+    /* VA input written into the device output by the VA stage. */
+    target_ok = TRUE;
+    GstElement *element = converter();
+    for (guint i = 0; i < 2; i++) {
+        GstBuffer *input = gst_buffer_new_allocate(NULL, 384, NULL);
+        GstBuffer *output = gst_buffer_new_allocate(NULL, 384, NULL);
+        gst_buffer_memset(input, 0, (guint8)(60 + i), 384);
+        g_assert_cmpint(transform(element, input, output), ==, GST_FLOW_OK);
+        assert_descriptor(output, (guint8)(60 + i));
+        gst_buffer_unref(input);
+        gst_buffer_unref(output);
+    }
+    gst_object_unref(element);
+
+    /* VA input through the import path. */
+    target_ok = FALSE;
+    element = converter();
+    for (guint i = 0; i < 2; i++) {
+        GstBuffer *input = gst_buffer_new_allocate(NULL, 384, NULL);
+        GstBuffer *output = gst_buffer_new_allocate(NULL, 384, NULL);
+        gst_buffer_memset(input, 0, (guint8)(70 + i), 384);
+        g_assert_cmpint(transform(element, input, output), ==, GST_FLOW_OK);
+        assert_descriptor(output, (guint8)(70 + i));
+        gst_buffer_unref(input);
+        gst_buffer_unref(output);
+    }
+    gst_object_unref(element);
+
+    /* NVMM input to NVMM output. */
+    element = make_converter(nvmm, nvmm);
+    for (guint i = 0; i < 2; i++) {
+        GstBuffer *input = nvmm_input((guint8)(80 + i));
+        GstBuffer *output = gst_buffer_new_allocate(NULL, 384, NULL);
+        g_assert_cmpint(transform(element, input, output), ==, GST_FLOW_OK);
+        NvBufSurface *surface = assert_descriptor(output, (guint8)(80 + i));
+        g_assert_cmpint(transform(element, input, output), ==, GST_FLOW_OK);
+        g_assert_true(assert_descriptor(output, (guint8)(80 + i)) == surface);
+
+        GstMemory *memory = gst_buffer_get_memory(output, 0);
+        g_assert_cmpint(transform(element, input, output), ==, GST_FLOW_OK);
+        g_assert_true(assert_descriptor(output, (guint8)(80 + i)) != surface);
+        g_assert_true(memory_descriptor(memory) == surface);
+        gst_memory_unref(memory);
+        gst_buffer_unref(input);
+        gst_buffer_unref(output);
+    }
+    gst_object_unref(element);
+
+    /* System memory to NVMM: the host conversion is uploaded into the device
+     * output (device memory here is the host stand-in). */
+    element = make_converter(raw, nvmm);
+    for (guint i = 0; i < 2; i++) {
+        GstBuffer *input = raw_input((guint8)(90 + i));
+        GstBuffer *output = gst_buffer_new_allocate(NULL, 384, NULL);
+        g_assert_cmpint(transform(element, input, output), ==, GST_FLOW_OK);
+        assert_descriptor(output, (guint8)(90 + i));
+        gst_buffer_unref(input);
+        gst_buffer_unref(output);
+    }
+
+    /* A shallow copy shares the descriptor memory, which keeps the surface
+     * alive and unchanged after the original buffer is gone. */
+    GstBuffer *input = raw_input(99);
+    GstBuffer *output = gst_buffer_new_allocate(NULL, 384, NULL);
+    g_assert_cmpint(transform(element, input, output), ==, GST_FLOW_OK);
+    NvBufSurface *surface = assert_descriptor(output, 99);
+    GstBuffer *copy = gst_buffer_copy(output);
+    gst_buffer_unref(output);
+    g_assert_true(mapped_descriptor(copy) == surface);
+    g_assert_true(gst_nv_convert_peek_surface(copy) == surface);
+    /* The converter must not hand that surface out again while the copy
+     * still refers to it. */
+    for (guint i = 0; i < 4; i++) {
+        GstBuffer *next = gst_buffer_new_allocate(NULL, 384, NULL);
+        gst_buffer_memset(input, 0, (guint8)(110 + i), 256);
+        g_assert_cmpint(transform(element, input, next), ==, GST_FLOW_OK);
+        g_assert_true(assert_descriptor(next, (guint8)(110 + i)) != surface);
+        gst_buffer_unref(next);
+    }
+    g_assert_cmpuint(*(guint8 *)surface->surfaceList[0].dataPtr, ==, 99);
+    /* The memory alone keeps it too. */
+    GstMemory *memory = gst_buffer_get_memory(copy, 0);
+    gst_buffer_unref(copy);
+    g_assert_true(memory_descriptor(memory) == surface);
+    for (guint i = 0; i < 4; i++) {
+        GstBuffer *next = gst_buffer_new_allocate(NULL, 384, NULL);
+        gst_buffer_memset(input, 0, (guint8)(120 + i), 256);
+        g_assert_cmpint(transform(element, input, next), ==, GST_FLOW_OK);
+        g_assert_true(assert_descriptor(next, (guint8)(120 + i)) != surface);
+        gst_buffer_unref(next);
+    }
+    g_assert_cmpuint(*(guint8 *)surface->surfaceList[0].dataPtr, ==, 99);
+    gst_memory_unref(memory);
+    gst_buffer_unref(input);
+    gst_object_unref(element);
+
+    /* An output buffer whose memory already is the descriptor of the surface
+     * it is converted into (a DeepStream-style downstream pool) keeps it. */
+    element = make_converter(nvmm, nvmm);
+    input = nvmm_input(33);
+    output = nvmm_input(0);
+    GstMemory *own = gst_buffer_peek_memory(output, 0);
+    NvBufSurface *own_surface = mapped_descriptor(output);
+    g_assert_cmpint(transform(element, input, output), ==, GST_FLOW_OK);
+    g_assert_true(gst_buffer_peek_memory(output, 0) == own);
+    g_assert_true(assert_descriptor(output, 33) == own_surface);
+    gst_buffer_unref(input);
+    gst_buffer_unref(output);
+    gst_object_unref(element);
+
+    /* A descriptor that cannot be made fails the frame and leaks nothing. */
+    for (guint i = 0; i < 2; i++) {
+        target_ok = TRUE;
+        element = converter();
+        input = gst_buffer_new_allocate(NULL, 384, NULL);
+        output = gst_buffer_new_allocate(NULL, 384, NULL);
+        gst_buffer_memset(input, 0, 7, 384);
+        fail_descriptor_ref = i == 0;
+        fail_descriptor_wrap = i == 1;
+        g_assert_cmpint(transform(element, input, output), ==, GST_FLOW_ERROR);
+        fail_descriptor_ref = fail_descriptor_wrap = FALSE;
+        gst_buffer_unref(input);
+        gst_buffer_unref(output);
+        gst_object_unref(element);
+    }
+    target_ok = FALSE;
+    g_assert_cmpuint(nvbuf_surface_live_count(), ==, initial);
+    g_print("NVMM output memory maps as the NvBufSurface for VA, NVMM and system input\n");
+}
+
 static void scratch_retry_case(void)
 {
     Job a = {NULL, 17, GST_FLOW_ERROR};
@@ -595,6 +962,12 @@ int main(int argc, char **argv)
         scratch_retry_case();
         return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "--descriptor")) {
+        descriptor_case();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--descriptor-lease"))
+        return descriptor_lease_case();
     if (argc == 2 && !strcmp(argv[1], "--va-target")) {
         va_target_case();
         return 0;

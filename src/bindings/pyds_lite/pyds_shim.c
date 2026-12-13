@@ -565,8 +565,9 @@ NvBufSurface *shim_gst_buffer_to_nvbuf(void *p)
 {
     if (!p || !GST_IS_BUFFER(p))
         return NULL;
-    /* nvvideoconvert stores the surface as buffer qdata. Mapped bytes are the
-     * pixels, not the NvBufSurface, unless a test wrapped the struct itself. */
+    /* The surface attached as buffer qdata comes first. Otherwise a
+     * descriptor-sized memory is the NvBufSurface itself, as memory:NVMM
+     * buffers carry it (a shallow copy keeps the memory but not the qdata). */
     NvBufSurface *s = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(p),
                                                 g_quark_from_static_string("nvbufsurface"));
     if (s)

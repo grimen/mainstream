@@ -16,6 +16,7 @@ target_compile_options(test_nvdsvideotemplate PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(test_nvdsvideotemplate PRIVATE
                            IDENTITY_LIB="$<TARGET_FILE:nvdscustom_identity>"
                            CONTRACT_LIB="$<TARGET_FILE:nvdscustom_contract>"
+                           CXX_LIB="$<TARGET_FILE:nvdscustom_cxx_ids>"
                            FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 set_target_properties(test_nvdsvideotemplate PROPERTIES LINKER_LANGUAGE CXX)
 add_dependencies(test_nvdsvideotemplate nvdscustom_identity nvdscustom_contract)
@@ -30,6 +31,7 @@ target_link_libraries(nvdscustom_cxx_ids PRIVATE PkgConfig::GST nvdsgst_meta)
 target_compile_options(nvdscustom_cxx_ids PRIVATE -Wall -Wextra -Werror -fvisibility=hidden)
 set_target_properties(nvdscustom_cxx_ids PROPERTIES LINKER_LANGUAGE CXX
                       LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins)
+add_dependencies(test_nvdsvideotemplate nvdscustom_cxx_ids)
 
 add_library(nvdscustom_null_factory MODULE customlib_null_factory.cpp)
 target_compile_options(nvdscustom_null_factory PRIVATE -Wall -Wextra -Werror -fvisibility=hidden)

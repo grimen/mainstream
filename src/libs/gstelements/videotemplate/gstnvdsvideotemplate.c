@@ -410,10 +410,9 @@ static gboolean gst_nvdsvideotemplate_sink_event(GstBaseTransform *trans, GstEve
     return GST_BASE_TRANSFORM_CLASS(gst_nvdsvideotemplate_parent_class)->sink_event(trans, event);
 }
 
-static GstFlowReturn gst_nvdsvideotemplate_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
+static GstFlowReturn gst_nvdsvideotemplate_finish_buffer(GstNvDsVideoTemplate *self,
+                                                        GstBuffer *buf, int rc)
 {
-    GstNvDsVideoTemplate *self = GST_NVDSVIDEOTEMPLATE(trans);
-    int rc = nvds_customlib_process(&self->algo, buf);
     NvBufSurface *surf;
 
     if (rc == NVDS_CUSTOM_BUFFER_DROP || rc == NVDS_CUSTOM_BUFFER_ASYNC)
@@ -428,6 +427,34 @@ static GstFlowReturn gst_nvdsvideotemplate_transform_ip(GstBaseTransform *trans,
             return GST_FLOW_ERROR;
     }
     return GST_FLOW_OK;
+}
+
+static GstFlowReturn gst_nvdsvideotemplate_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
+{
+    GstNvDsVideoTemplate *self = GST_NVDSVIDEOTEMPLATE(trans);
+    if (self->algo.cxx_abi)
+        return GST_FLOW_OK;
+    return gst_nvdsvideotemplate_finish_buffer(self, buf,
+                                              nvds_customlib_process(&self->algo, buf));
+}
+
+static GstFlowReturn gst_nvdsvideotemplate_generate_output(GstBaseTransform *trans,
+                                                          GstBuffer **outbuf)
+{
+    GstNvDsVideoTemplate *self = GST_NVDSVIDEOTEMPLATE(trans);
+    GstFlowReturn flow =
+        GST_BASE_TRANSFORM_CLASS(gst_nvdsvideotemplate_parent_class)->generate_output(trans, outbuf);
+    if (flow != GST_FLOW_OK || !*outbuf || !self->algo.cxx_abi)
+        return flow;
+
+    /* A DeepStream C++ library returning Buffer_Async owns the reference
+     * passed to ProcessBuffer and may push it before the callback returns. */
+    int rc = nvds_customlib_process(&self->algo, *outbuf);
+    if (rc == NVDS_CUSTOM_BUFFER_ASYNC) {
+        *outbuf = NULL;
+        return GST_FLOW_OK;
+    }
+    return gst_nvdsvideotemplate_finish_buffer(self, *outbuf, rc);
 }
 
 static void gst_nvdsvideotemplate_finalize(GObject *object)
@@ -512,6 +539,7 @@ static void gst_nvdsvideotemplate_class_init(GstNvDsVideoTemplateClass *klass)
     trans_class->transform_caps = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_transform_caps);
     trans_class->sink_event = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_sink_event);
     trans_class->transform_ip = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_transform_ip);
+    trans_class->generate_output = GST_DEBUG_FUNCPTR(gst_nvdsvideotemplate_generate_output);
     trans_class->passthrough_on_same_caps = FALSE;
 }
 

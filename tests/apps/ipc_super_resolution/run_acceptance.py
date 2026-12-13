@@ -303,8 +303,8 @@ def main() -> int:
                 )
                 try:
                     # The oracle needs FRAMES super-resolved frames out of the
-                    # client's nvdsosd, not just FRAMES received ones; the
-                    # first frame waits for the inference engines to build.
+                    # client's video template. The first processed frame
+                    # waits for the inference engines to build.
                     last = f"IPC_SUPER_RESOLUTION_SR frame={FRAMES - 1} "
                     for _ in range(1800):
                         if client.poll() is not None:

@@ -218,6 +218,7 @@ gboolean nvds_customlib_bind_cxx(NvDsCustomLib *lib, NvDsCustomLibCreateParams *
     lib->handle_event = cxx_handle_event;
     lib->get_compatible_caps = cxx_get_caps;
     lib->process = cxx_process;
+    lib->cxx_abi = TRUE;
     lib->query = cxx_query;
     return TRUE;
 }

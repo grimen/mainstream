@@ -83,7 +83,8 @@ GstElement *gst_element_factory_make(const gchar *factory, const gchar *name)
     else if (strcmp(factory, "nvunixfdsrc") == 0) {
         stage = "client";
     }
-    else if (strcmp(factory, "nvdsosd") == 0) {
+    /* Observe the custom library's output before the tiler resizes it. */
+    else if (strcmp(factory, "nvdsvideotemplate") == 0) {
         stage = "sr";
     }
     if (!stage)

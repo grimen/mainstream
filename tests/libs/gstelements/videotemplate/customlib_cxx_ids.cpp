@@ -173,6 +173,10 @@ class IdsLibrary : public IDSCustomLibrary {
 
     ~IdsLibrary() override
     {
+        if (async_buffer_) {
+            gst_mini_object_weak_unref(GST_MINI_OBJECT_CAST(async_buffer_), async_released, this);
+            gst_buffer_unref(async_buffer_);
+        }
         if (held_) {
             gst_buffer_unref(held_);
             held_ = NULL;
@@ -198,6 +202,7 @@ class IdsLibrary : public IDSCustomLibrary {
         if (!params)
             return true;
         gpu_id_ = params->m_gpuId;
+        element_ = params->m_element;
         if (params->m_inCaps)
             in_caps_ = gst_caps_ref(params->m_inCaps);
         if (params->m_outCaps)
@@ -223,7 +228,8 @@ class IdsLibrary : public IDSCustomLibrary {
             return true;
         }
         if (prop.key == "mode") {
-            if (prop.value != "contract" && prop.value != "orient" && prop.value != "hold")
+            if (prop.value != "contract" && prop.value != "orient" && prop.value != "hold" &&
+                prop.value != "async-eos")
                 return false;
             mode_ = prop.value;
             mode_explicit_ = true;
@@ -242,6 +248,12 @@ class IdsLibrary : public IDSCustomLibrary {
     bool HandleEvent(GstEvent *event) override
     {
         g_last_event = event ? (int)GST_EVENT_TYPE(event) : 0;
+        if (event && GST_EVENT_TYPE(event) == GST_EVENT_EOS && async_buffer_) {
+            GstBuffer *buffer = async_buffer_;
+            async_buffer_ = nullptr;
+            gst_mini_object_weak_unref(GST_MINI_OBJECT_CAST(buffer), async_released, this);
+            return gst_pad_push(GST_BASE_TRANSFORM_SRC_PAD(element_), buffer) == GST_FLOW_OK;
+        }
         return true;
     }
 
@@ -262,6 +274,15 @@ class IdsLibrary : public IDSCustomLibrary {
 
     BufferResult ProcessBuffer(GstBuffer *inbuf) override
     {
+        if (mode_ == "async-eos") {
+            if (async_buffer_)
+                return BufferResult::Buffer_Error;
+            async_buffer_ = inbuf;
+            /* The callback takes ownership on Buffer_Async. Observe early
+             * release so the regression fails without dereferencing a freed buffer. */
+            gst_mini_object_weak_ref(GST_MINI_OBJECT_CAST(inbuf), async_released, this);
+            return BufferResult::Buffer_Async;
+        }
         if (mode_ == "hold") {
             if (held_) {
                 gst_buffer_unref(held_);
@@ -281,6 +302,11 @@ class IdsLibrary : public IDSCustomLibrary {
     }
 
   private:
+    static void async_released(gpointer data, GstMiniObject *)
+    {
+        static_cast<IdsLibrary *>(data)->async_buffer_ = nullptr;
+    }
+
     bool load_config(const std::string &path)
     {
         FILE *f;
@@ -435,6 +461,8 @@ class IdsLibrary : public IDSCustomLibrary {
     GstCaps *in_caps_;
     GstCaps *out_caps_;
     GstBuffer *held_;
+    GstBaseTransform *element_ = nullptr;
+    GstBuffer *async_buffer_ = nullptr;
 };
 
 extern "C" EXPORT IDSCustomLibrary *CreateCustomAlgoCtx(GObject *object)

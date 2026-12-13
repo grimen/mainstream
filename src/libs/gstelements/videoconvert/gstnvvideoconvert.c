@@ -456,6 +456,108 @@ static GstCaps *gst_nvvideoconvert_transform_caps(GstBaseTransform *base, GstPad
     return ret;
 }
 
+/* Output pool for memory:NVMM. DeepStream's contract for an NVMM buffer is
+ * that its memory maps as the NvBufSurface, so a finished output buffer's
+ * memory is replaced by that descriptor. The pool's own frame-sized memory,
+ * which the host conversion paths stage pixels in, waits on the buffer and is
+ * put back when the buffer returns. The buffer is then recycled, not
+ * discarded as a buffer with changed memory would be, and it keeps its
+ * surface (qdata) for the next frame. */
+typedef struct {
+    GstBufferPool parent;
+} GstNvConvertOutputPool;
+
+typedef struct {
+    GstBufferPoolClass parent_class;
+} GstNvConvertOutputPoolClass;
+
+G_DEFINE_TYPE(GstNvConvertOutputPool, gst_nv_convert_output_pool, GST_TYPE_BUFFER_POOL);
+
+static GQuark gst_nv_convert_pool_memory_quark(void)
+{
+    return g_quark_from_static_string("nvvideoconvert-pool-memory");
+}
+
+static void gst_nv_convert_output_pool_reset_buffer(GstBufferPool *pool, GstBuffer *buffer)
+{
+    GstMemory *memory = gst_mini_object_steal_qdata(GST_MINI_OBJECT_CAST(buffer),
+                                                    gst_nv_convert_pool_memory_quark());
+    if (memory) {
+        /* Drops the descriptor memory and, with it, that memory's surface
+         * reference; the surface itself stays with the buffer's qdata. */
+        gst_buffer_remove_all_memory(buffer);
+        gst_buffer_append_memory(buffer, memory);
+        GST_BUFFER_FLAG_UNSET(buffer, GST_BUFFER_FLAG_TAG_MEMORY);
+    }
+    GST_BUFFER_POOL_CLASS(gst_nv_convert_output_pool_parent_class)->reset_buffer(pool, buffer);
+}
+
+static void gst_nv_convert_output_pool_class_init(GstNvConvertOutputPoolClass *klass)
+{
+    GST_BUFFER_POOL_CLASS(klass)->reset_buffer = gst_nv_convert_output_pool_reset_buffer;
+}
+
+static void gst_nv_convert_output_pool_init(GstNvConvertOutputPool *pool)
+{
+    (void)pool;
+}
+
+static void gst_nv_convert_surface_unref(gpointer surface)
+{
+    NvBufSurfaceDestroy((NvBufSurface *)surface);
+}
+
+static GQuark gst_nv_convert_descriptor_quark(void)
+{
+    return g_quark_from_static_string("nvvideoconvert-descriptor");
+}
+
+/* The surface a memory describes when it is an NvBufSurface descriptor. */
+static NvBufSurface *gst_nv_convert_memory_surface(GstMemory *memory)
+{
+    GstMapInfo map;
+    NvBufSurface *surface = NULL;
+    if (gst_memory_get_sizes(memory, NULL, NULL) != sizeof(NvBufSurface) ||
+        !gst_memory_map(memory, &map, GST_MAP_READ))
+        return NULL;
+    surface = (NvBufSurface *)map.data;
+    gst_memory_unmap(memory, &map);
+    return surface;
+}
+
+/* Makes the buffer's memory the descriptor of surface, as DeepStream NVMM
+ * buffers are: gst_buffer_map yields the NvBufSurface. The memory holds its
+ * own surface reference, so a shallow copy or a borrowed memory keeps the
+ * surface alive, and its reference count keeps the surface from being reused
+ * while anyone still holds it. */
+static gboolean gst_nvvideoconvert_set_descriptor(GstBuffer *outbuf, NvBufSurface *surface)
+{
+    if (gst_buffer_n_memory(outbuf) == 1 &&
+        gst_nv_convert_memory_surface(gst_buffer_peek_memory(outbuf, 0)) == surface)
+        return TRUE;
+    if (nvbuf_surface_ref_internal(surface) != 0)
+        return FALSE;
+    GstMemory *descriptor = gst_memory_new_wrapped(
+        0, surface, sizeof(*surface), 0, sizeof(*surface), surface, gst_nv_convert_surface_unref);
+    if (!descriptor) {
+        NvBufSurfaceDestroy(surface);
+        return FALSE;
+    }
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(descriptor),
+                              gst_nv_convert_descriptor_quark(), surface, NULL);
+    GQuark quark = gst_nv_convert_pool_memory_quark();
+    if (outbuf->pool &&
+        G_TYPE_CHECK_INSTANCE_TYPE(outbuf->pool, gst_nv_convert_output_pool_get_type()) &&
+        gst_buffer_n_memory(outbuf) == 1 &&
+        !gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(outbuf), quark))
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(outbuf), quark,
+                                  gst_buffer_get_memory(outbuf, 0),
+                                  (GDestroyNotify)gst_memory_unref);
+    gst_buffer_remove_all_memory(outbuf);
+    gst_buffer_append_memory(outbuf, descriptor);
+    return TRUE;
+}
+
 /* Device outputs carry their NvBufSurface as buffer qdata, so a recycled output
  * buffer brings its surface back and the transform reuses it instead of
  * allocating a new one per frame. When downstream offers no pool, offer ours.
@@ -478,7 +580,7 @@ static gboolean gst_nvvideoconvert_decide_allocation(GstBaseTransform *base, Gst
             if (!caps)
                 return FALSE;
             guint size = (guint)self->out_info.size;
-            pool = gst_buffer_pool_new();
+            pool = gst_object_ref_sink(g_object_new(gst_nv_convert_output_pool_get_type(), NULL));
             GstStructure *config = gst_buffer_pool_get_config(pool);
             gst_buffer_pool_config_set_params(config, caps, size, 0, 0);
             if (!gst_buffer_pool_set_config(pool, config)) {
@@ -638,6 +740,13 @@ static GstFlowReturn gst_nvvideoconvert_finish_device_output(GstNvVideoConvert *
         }
         gst_nv_convert_attach_surface_memory(memory, out_s);
     }
+    /* A device surface becomes the buffer's memory. The host-backed CPU alias
+     * (MAINSTREAM_CPU_NVMM_ALIAS) keeps its pixels in the buffer memory. */
+    else if (self->out_nvmm_caps && out_s->memType == NVBUF_MEM_CUDA_DEVICE &&
+             !gst_nvvideoconvert_set_descriptor(outbuf, out_s)) {
+        NvBufSurfaceDestroy(out_s);
+        return GST_FLOW_ERROR;
+    }
     gst_nv_convert_attach_surface(outbuf, out_s);
     gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(outbuf),
                               g_quark_from_static_string("nvbufsurface-host-copy"), NULL, NULL);
@@ -695,7 +804,18 @@ static NvBufSurface *gst_nvvideoconvert_reuse_device_output(GstNvVideoConvert *s
          * is only ever accessed atomically (nvbufsurface_priv.h). */
         NvBufBatch *b = nvbuf_batch_from_pub(surface);
         unsigned int refs = b ? __atomic_load_n(&b->refs, __ATOMIC_ACQUIRE) : 0;
-        if (refs == 1 || (refs == 2 && gst_nvvideoconvert_output_is_pooled(self, surface))) {
+        unsigned int owned_refs = 1 + gst_nvvideoconvert_output_is_pooled(self, surface);
+        if (self->out_nvmm_caps && gst_buffer_n_memory(outbuf) == 1) {
+            GstMemory *memory = gst_buffer_peek_memory(outbuf, 0);
+            /* GstMemory is lockable, so its writability alone does not
+             * exclude another holder of the descriptor. */
+            if (GST_MINI_OBJECT_REFCOUNT_VALUE(memory) == 1 &&
+                gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(memory),
+                                          gst_nv_convert_descriptor_quark()) == surface &&
+                gst_memory_is_writable(memory))
+                owned_refs++;
+        }
+        if (refs == owned_refs) {
             if (nvbuf_surface_ref_internal(surface) != 0)
                 return NULL;
             surface->numFilled = batch;

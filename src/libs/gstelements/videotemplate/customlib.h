@@ -85,6 +85,7 @@ typedef struct NvDsCustomLib {
     NvDsCustomLibGetCompatibleCapsFn get_compatible_caps;
     NvDsCustomLibProcessFn process;
     NvDsCustomLibQueryFn query;
+    gboolean cxx_abi;
 } NvDsCustomLib;
 
 /* path NULL/empty: builtin identity (no dlopen). Otherwise require CreateCustomAlgoCtx. */

@@ -20,6 +20,9 @@ target_link_libraries(test_converter_isolation PRIVATE gstelements_videoconvert 
 target_compile_options(test_converter_isolation PRIVATE -Wall -Wextra -Werror -UNDEBUG)
 target_link_options(test_converter_isolation PRIVATE
     -Wl,--wrap=NvBufSurfaceCreate
+    -Wl,--wrap=NvBufSurfaceSyncForDevice
+    -Wl,--wrap=nvbuf_surface_ref_internal
+    -Wl,--wrap=gst_memory_new_wrapped
     -Wl,--wrap=gst_nv_hip_scratch_new
     -Wl,--wrap=gst_nv_hip_scratch_free
     -Wl,--wrap=gst_nv_convert_va_cache_new
@@ -27,6 +30,7 @@ target_link_options(test_converter_isolation PRIVATE
     -Wl,--wrap=gst_nv_convert_import_va_buffer_ready
     -Wl,--wrap=gst_nv_convert_va_buffer_to_surface
     -Wl,--wrap=gst_nv_convert_va_ready_hip_scratch
+    -Wl,--wrap=gst_nv_convert_surface_hip_scratch
     -Wl,--wrap=gst_nv_convert_frame_hip
     -Wl,--wrap=gst_nv_convert_frame_hip_scratch
     -Wl,--wrap=gst_nv_convert_frame_vpp
@@ -39,8 +43,13 @@ add_test(NAME converter_scratch_retry COMMAND test_converter_isolation --scratch
 add_test(NAME converter_concurrent_release COMMAND test_converter_isolation --concurrent-release)
 add_test(NAME converter_output_pool COMMAND test_converter_isolation --output-pool)
 add_test(NAME converter_va_target COMMAND test_converter_isolation --va-target)
+# memory:NVMM output memory maps as the NvBufSurface (VA, NVMM and system input),
+# and shallow copies keep it and the pooled buffer leased.
+add_test(NAME converter_nvmm_descriptor COMMAND test_converter_isolation --descriptor)
+add_test(NAME converter_nvmm_descriptor_lease COMMAND test_converter_isolation --descriptor-lease)
 set_tests_properties(converter_isolation converter_scratch_retry converter_concurrent_release converter_output_pool
-                     converter_va_target PROPERTIES TIMEOUT 30)
+                     converter_va_target converter_nvmm_descriptor converter_nvmm_descriptor_lease
+                     PROPERTIES TIMEOUT 30)
 
 if(TARGET gstelements_videoconvert_hip)
     add_executable(test_converter_stream test_converter_stream.c)
