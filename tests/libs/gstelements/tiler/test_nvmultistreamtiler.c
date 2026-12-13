@@ -213,9 +213,14 @@ static gboolean recv_event(GstPad *pad, GstObject *parent, GstEvent *event)
     return TRUE;
 }
 
+/* A system-memory consumer: the tiler offers memory:NVMM first, so a pad
+ * without a template would receive memory:NVMM. */
+static GstStaticPadTemplate sys_only_sink_tmpl =
+    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS("video/x-raw"));
+
 static GstPad *make_recv_pad(RecvCtx *ctx)
 {
-    GstPad *pad = gst_pad_new("sink", GST_PAD_SINK);
+    GstPad *pad = gst_pad_new_from_static_template(&sys_only_sink_tmpl, "sink");
     gst_pad_set_element_private(pad, ctx);
     gst_pad_set_chain_function(pad, recv_chain);
     gst_pad_set_event_function(pad, recv_event);
@@ -409,7 +414,8 @@ static void test_fixed_nvmm_peer_links(void)
     gst_object_unref(tiler);
 }
 
-/* memory:NVMM is accepted from the mux and dropped on src so plain nvdsosd still links. */
+/* memory:NVMM is accepted from the mux, and a system-memory peer still links
+ * and gets system memory. */
 static void test_nvmm_sink_src_is_system_memory(void)
 {
     GstElement *tiler = make_tiler();
@@ -460,6 +466,121 @@ static void test_nvmm_sink_src_is_system_memory(void)
             gst_buffer_unref(out);
     }
     teardown(push, recv, tiler, sink, src, caps, ctx.q);
+}
+
+static GstStaticPadTemplate nvmm_only_sink_tmpl = GST_STATIC_PAD_TEMPLATE(
+    "sink", GST_PAD_SINK, GST_PAD_ALWAYS,
+    GST_STATIC_CAPS("video/x-raw(memory:NVMM), format=(string){ NV12, RGBA }"));
+
+/* Same order as nvdsosd's sink template: memory:NVMM first, then system memory. */
+static GstStaticPadTemplate nvmm_first_sink_tmpl = GST_STATIC_PAD_TEMPLATE(
+    "sink", GST_PAD_SINK, GST_PAD_ALWAYS,
+    GST_STATIC_CAPS("video/x-raw(memory:NVMM), format=(string){ NV12, RGBA }; "
+                    "video/x-raw, format=(string){ NV12, RGBA }"));
+
+static GstPad *make_recv_pad_tmpl(RecvCtx *ctx, GstStaticPadTemplate *tmpl)
+{
+    GstPad *pad = gst_pad_new_from_static_template(tmpl, "sink");
+    gst_pad_set_element_private(pad, ctx);
+    gst_pad_set_chain_function(pad, recv_chain);
+    gst_pad_set_event_function(pad, recv_event);
+    gst_pad_set_active(pad, TRUE);
+    return pad;
+}
+
+static gboolean src_caps_nvmm(GstPad *src)
+{
+    GstCaps *cur = gst_pad_get_current_caps(src);
+    gboolean nvmm = FALSE;
+    if (cur) {
+        GstCapsFeatures *f = gst_caps_get_features(cur, 0);
+        nvmm = f && gst_caps_features_contains(f, "memory:NVMM");
+        gst_caps_unref(cur);
+    }
+    return nvmm;
+}
+
+/* The DeepStream tiler's output is an NVMM surface. A peer that accepts only
+ * memory:NVMM links and receives the composited frame, whatever memory the
+ * input uses. Without a device the frame is host-blitted into the buffer, as
+ * the CPU streammux sends NVMM. */
+static void test_nvmm_only_peer_gets_nvmm(void)
+{
+    for (int nvmm_in = 1; nvmm_in >= 0; nvmm_in--) {
+        GstElement *tiler = make_tiler();
+        if (!tiler)
+            return;
+        g_object_set(tiler, "rows", 1, "columns", 2, "width", 64, "height", 32, NULL);
+        GstPad *sink = gst_element_get_static_pad(tiler, "sink");
+        GstPad *src = gst_element_get_static_pad(tiler, "src");
+        RecvCtx ctx = {.q = g_async_queue_new()};
+        GstPad *push = make_push_pad();
+        GstPad *recv = make_recv_pad_tmpl(&ctx, &nvmm_only_sink_tmpl);
+        CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link tiler sink");
+        CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "NVMM-only peer links to the tiler src");
+        CHECK(gst_element_set_state(tiler, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+              "playing");
+        GstCaps *caps = nv12_caps(32, 32);
+        if (nvmm_in)
+            gst_caps_set_features(caps, 0, gst_caps_features_from_string("memory:NVMM"));
+        CHECK(push_preamble(push, caps),
+              nvmm_in ? "NVMM input caps accepted" : "system-memory input caps accepted");
+        guint8 yvals[2] = {70, 140};
+        GstBuffer *in = make_batch_nv12(32, 32, 2, yvals, NVBUF_MEM_SYSTEM);
+        CHECK(in && gst_pad_push(push, in) == GST_FLOW_OK, "push batch to an NVMM-only peer");
+        CHECK(src_caps_nvmm(src), "tiler src negotiated memory:NVMM");
+        GstBuffer *out = wait_buf(ctx.q, 2000);
+        CHECK(out != NULL, "NVMM-only peer receives the frame");
+        if (out) {
+            CHECK(y_at(out, 64, 32, 1, 1) == 70 && y_at(out, 64, 32, 33, 1) == 140,
+                  "host-composited tiles under memory:NVMM caps");
+            gst_buffer_unref(out);
+        }
+        teardown(push, recv, tiler, sink, src, caps, ctx.q);
+    }
+}
+
+/* DeepStream's tiler emits memory:NVMM, and nvdsosd draws on NVMM surfaces,
+ * so a peer that takes both memories gets memory:NVMM. */
+static void check_peer_taking_both_gets_nvmm(GstStaticPadTemplate *tmpl, const char *what)
+{
+    char msg[160];
+    GstElement *tiler = make_tiler();
+    if (!tiler)
+        return;
+    g_object_set(tiler, "rows", 1, "columns", 1, "width", 32, "height", 32, NULL);
+    GstPad *sink = gst_element_get_static_pad(tiler, "sink");
+    GstPad *src = gst_element_get_static_pad(tiler, "src");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *push = make_push_pad();
+    GstPad *recv = make_recv_pad_tmpl(&ctx, tmpl);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link tiler sink");
+    snprintf(msg, sizeof msg, "link %s", what);
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, msg);
+    CHECK(gst_element_set_state(tiler, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    GstCaps *caps = nv12_caps(32, 32);
+    gst_caps_set_features(caps, 0, gst_caps_features_from_string("memory:NVMM"));
+    CHECK(push_preamble(push, caps), "preamble");
+    guint8 y = 90;
+    GstBuffer *in = make_batch_nv12(32, 32, 1, &y, NVBUF_MEM_SYSTEM);
+    CHECK(in && gst_pad_push(push, in) == GST_FLOW_OK, "push batch");
+    snprintf(msg, sizeof msg, "%s gets memory:NVMM", what);
+    CHECK(src_caps_nvmm(src), msg);
+    GstBuffer *out = wait_buf(ctx.q, 2000);
+    snprintf(msg, sizeof msg, "%s: the composed frame reaches the peer", what);
+    CHECK(out && y_at(out, 32, 32, 5, 5) == 90, msg);
+    if (out)
+        gst_buffer_unref(out);
+    teardown(push, recv, tiler, sink, src, caps, ctx.q);
+}
+
+static GstStaticPadTemplate any_sink_tmpl =
+    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS_ANY);
+
+static void test_peer_taking_both_gets_nvmm(void)
+{
+    check_peer_taking_both_gets_nvmm(&nvmm_first_sink_tmpl, "NVMM-first peer (nvdsosd)");
+    check_peer_taking_both_gets_nvmm(&any_sink_tmpl, "ANY peer (fakesink)");
 }
 
 /* ---- Layout, metadata and buffer-size contracts ------------------------------------------- */
@@ -1070,7 +1191,7 @@ static void test_resize_while_playing(void)
     harness_stop(&h);
 }
 
-/* The src pad answers system-memory video/x-raw at width x height; the sink
+/* The src pad answers video/x-raw at width x height, memory:NVMM first; the sink
  * pad accepts any size, in system memory or memory:NVMM. A filter narrows both. */
 static void test_caps_queries(void)
 {
@@ -1086,9 +1207,19 @@ static void test_caps_queries(void)
     CHECK(s && gst_structure_get_int(s, "width", &w) && gst_structure_get_int(s, "height", &hh) &&
               w == 320 && hh == 240,
           "src caps fixed to width x height");
-    gchar *text = srccaps ? gst_caps_to_string(srccaps) : NULL;
-    CHECK(text && strstr(text, "memory:NVMM") == NULL, "src caps are system memory");
-    g_free(text);
+    /* memory:NVMM comes first, as the DeepStream tiler emits it, so a peer
+     * that takes both gets the device surface. System memory follows for
+     * peers that take only host frames. */
+    GstCapsFeatures *first = s ? gst_caps_get_features(srccaps, 0) : NULL;
+    CHECK(first && gst_caps_features_contains(first, "memory:NVMM"),
+          "first src caps structure is memory:NVMM");
+    gboolean sys_offered = FALSE;
+    for (guint i = 1; srccaps && i < gst_caps_get_size(srccaps); i++) {
+        GstCapsFeatures *f = gst_caps_get_features(srccaps, i);
+        if (f && !gst_caps_features_contains(f, "memory:NVMM"))
+            sys_offered = TRUE;
+    }
+    CHECK(sys_offered, "src caps offer system memory after memory:NVMM");
     if (srccaps)
         gst_caps_unref(srccaps);
     GstCaps *filter = raw_caps("RGBA", 640, 480, FALSE);
@@ -1315,6 +1446,8 @@ int main(int argc, char **argv)
     test_two_slot_tiles_host();
     test_fixed_nvmm_peer_links();
     test_nvmm_sink_src_is_system_memory();
+    test_nvmm_only_peer_gets_nvmm();
+    test_peer_taking_both_gets_nvmm();
     test_show_source_zooms();
     test_yaml_parse_tiler();
     test_output_buffer_is_one_frame();

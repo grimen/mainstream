@@ -140,6 +140,9 @@ static gboolean recv_event(GstPad *pad, GstObject *parent, GstEvent *event)
     return TRUE;
 }
 
+static GstStaticPadTemplate sys_sink_tmpl =
+    GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS("video/x-raw"));
+
 static guint8 y_at(GstBuffer *buf, gint w, gint h, gint x, gint y)
 {
     GstVideoInfo info;
@@ -182,7 +185,10 @@ int main(int argc, char **argv)
                  &cfg, NULL);
     q = g_async_queue_new();
     push = gst_pad_new("src", GST_PAD_SRC);
-    recv = gst_pad_new("sink", GST_PAD_SINK);
+    /* A system-memory consumer: it reads the composed pixels from the buffer.
+     * Without a template it would take the memory:NVMM descriptor the tiler
+     * offers first. */
+    recv = gst_pad_new_from_static_template(&sys_sink_tmpl, "sink");
     gst_pad_set_element_private(recv, q);
     gst_pad_set_chain_function(recv, recv_chain);
     gst_pad_set_event_function(recv, recv_event);

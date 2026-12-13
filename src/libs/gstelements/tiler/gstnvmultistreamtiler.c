@@ -7,6 +7,12 @@
  * compute-hw 0 defers to nvbuf-memory-type (0/2 HIP when the input is
  * CUDA_DEVICE, else host). compute-hw 1 is HIP for a CUDA_DEVICE input and
  * does not fall back. compute-hw 2 (VIC) is the host blit: no VIC here.
+ * The HIP path composes the whole batch into a reused device output surface
+ * in one launch, as DeepStream composites into an NVMM output surface. A
+ * memory:NVMM peer receives that surface as the buffer, with no host copy.
+ * memory:NVMM is the preferred src caps, as DeepStream's tiler emits it, so a
+ * peer that takes both (nvdsosd draws on NVMM surfaces) gets the surface; a
+ * system-memory peer gets the frame downloaded once.
  * mainstream patch (patches/tiler-square-seq-grid.patch): expose and honor square-seq-grid for
  * upstream apps.
  */
@@ -17,6 +23,7 @@
 #include "gstnvmultistreamtiler.h"
 #include "tiler_blit.h"
 #include "tiler_hip.h"
+#include "tiler_output.h"
 
 #include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
@@ -64,6 +71,10 @@ struct _GstNvMultiStreamTiler {
     const NvDsTilerCustomTileConfig *custom;
     GstVideoInfo in_info;
     GstVideoInfo out_info;
+    gboolean out_nvmm;
+    GstNvTilerSurfacePool out_pool;
+    GstNvTilerPlacement *plan;
+    guint plan_cap;
 };
 
 enum {
@@ -89,11 +100,15 @@ static GstStaticPadTemplate sink_tmpl = GST_STATIC_PAD_TEMPLATE(
                     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
                     "framerate=(fraction)[ 0/1, MAX ]"));
 
-static GstStaticPadTemplate src_tmpl =
-    GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS,
-                            GST_STATIC_CAPS("video/x-raw, format=(string){ " FORMATS " }, "
-                                            "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
-                                            "framerate=(fraction)[ 0/1, MAX ]"));
+/* memory:NVMM first: see transform_caps. */
+static GstStaticPadTemplate src_tmpl = GST_STATIC_PAD_TEMPLATE(
+    "src", GST_PAD_SRC, GST_PAD_ALWAYS,
+    GST_STATIC_CAPS("video/x-raw(memory:NVMM), format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]; "
+                    "video/x-raw, format=(string){ " FORMATS " }, "
+                    "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "
+                    "framerate=(fraction)[ 0/1, MAX ]"));
 
 G_DEFINE_TYPE(GstNvMultiStreamTiler, gst_nvmultistreamtiler, GST_TYPE_BASE_TRANSFORM);
 
@@ -277,70 +292,70 @@ static void transform_batch_meta(GstNvMultiStreamTiler *self, NvDsBatchMeta *bat
     nvds_release_meta_lock(batch);
 }
 
-static NvBufSurface *create_dest_surface(GstNvMultiStreamTiler *self, GstVideoFormat fmt,
-                                         NvBufSurfaceMemType mem)
+/* Placements of the filled slots in slot order; numFilled counts the valid
+ * buffers (nvbufsurface.h), so 0 tiles none. -1: a custom tile is invalid. */
+static gint build_plan(GstNvMultiStreamTiler *self, NvBufSurface *in_s, NvDsBatchMeta *bm)
 {
-    NvBufSurfaceCreateParams p;
-    NvBufSurfaceColorFormat cfmt;
-    NvBufSurface *s = NULL;
-    if (!gst_nv_tiler_format_to_nvbuf(fmt, &cfmt))
-        return NULL;
-    memset(&p, 0, sizeof(p));
-    p.gpuId = self->gpu_id;
-    p.width = self->width;
-    p.height = self->height;
-    p.colorFormat = cfmt;
-    p.layout = NVBUF_LAYOUT_PITCH;
-    p.memType = mem;
-    if (NvBufSurfaceCreate(&s, 1, &p) != 0)
-        return NULL;
-    s->numFilled = 1;
-    return s;
-}
-
-static gboolean hip_compose(GstNvMultiStreamTiler *self, NvBufSurface *in_s, NvDsBatchMeta *bm,
-                            GstVideoFrame *out_f, GstBuffer *outbuf)
-{
-    NvBufSurface *dst;
-    guint n;
-    GstVideoFormat fmt = GST_VIDEO_INFO_FORMAT(&self->out_info);
-    if (!in_s || in_s->memType != NVBUF_MEM_CUDA_DEVICE || !gst_nv_tiler_hip_available())
-        return FALSE;
-    dst = create_dest_surface(self, fmt, NVBUF_MEM_CUDA_DEVICE);
-    if (!dst || dst->memType != NVBUF_MEM_CUDA_DEVICE) {
-        if (dst)
-            NvBufSurfaceDestroy(dst);
-        return FALSE;
-    }
-    if (!gst_nv_tiler_hip_clear(dst, 0)) {
-        NvBufSurfaceDestroy(dst);
-        return FALSE;
-    }
-    /* numFilled counts the valid buffers (nvbufsurface.h): 0 tiles none. */
-    n = in_s->numFilled;
+    guint n = in_s->numFilled;
+    gint k = 0;
     if (n > in_s->batchSize)
         n = in_s->batchSize;
+    if (n > self->plan_cap) {
+        self->plan = g_renew(GstNvTilerPlacement, self->plan, n);
+        self->plan_cap = n;
+    }
     for (guint i = 0; i < n; i++) {
-        guint tid = tile_id_for_slot(bm, i);
-        gint ox, oy, tw, th;
-        {
-            int placed = resolve_tile(self, tid, &ox, &oy, &tw, &th);
-            if (placed < 0) {
-                NvBufSurfaceDestroy(dst);
-                return FALSE;
-            }
-            if (placed == 0)
-                continue;
-        }
-        if (!gst_nv_tiler_hip_tile(in_s, i, dst, 0, ox, oy, tw, th)) {
-            NvBufSurfaceDestroy(dst);
-            return FALSE;
+        GstNvTilerPlacement *pl = &self->plan[k];
+        int placed =
+            resolve_tile(self, tile_id_for_slot(bm, i), &pl->ox, &pl->oy, &pl->tw, &pl->th);
+        if (placed < 0)
+            return -1;
+        if (placed == 0)
+            continue;
+        pl->slot = i;
+        k++;
+    }
+    return k;
+}
+
+/* Composes the batch into a pooled device surface. A system-memory output
+ * frame receives one download of it; a memory:NVMM output buffer becomes
+ * the surface descriptor. On FALSE outbuf keeps its own memory, so the host
+ * blit can still compose into it. */
+static gboolean device_compose(GstNvMultiStreamTiler *self, NvBufSurface *in_s, NvDsBatchMeta *bm,
+                               GstBuffer *outbuf)
+{
+    NvBufSurfaceColorFormat cfmt;
+    NvBufSurfaceCreateParams p;
+    NvBufSurface *dst;
+    GstVideoFrame out_f;
+    gboolean ok;
+    gint n = build_plan(self, in_s, bm);
+    if (n < 0)
+        return FALSE;
+    if (!gst_nv_tiler_format_to_nvbuf(GST_VIDEO_INFO_FORMAT(&self->out_info), &cfmt) ||
+        !gst_nv_tiler_output_params(cfmt, self->width, self->height, self->gpu_id, &p))
+        return FALSE;
+    dst = gst_nv_tiler_pool_acquire(&self->out_pool, &p);
+    if (!dst)
+        return FALSE;
+    if (self->out_nvmm) {
+        ok = gst_nv_tiler_hip_compose(in_s, self->plan, (guint)n, dst, NULL);
+    }
+    else {
+        ok = gst_video_frame_map(&out_f, &self->out_info, outbuf, GST_MAP_WRITE);
+        if (ok) {
+            ok = gst_nv_tiler_hip_compose(in_s, self->plan, (guint)n, dst, &out_f);
+            gst_video_frame_unmap(&out_f);
         }
     }
-    if (!gst_nv_tiler_copy_surface_to_frame(dst, 0, out_f)) {
+    if (!ok) {
         NvBufSurfaceDestroy(dst);
         return FALSE;
     }
+    dst->numFilled = 1;
+    if (self->out_nvmm)
+        return gst_nv_tiler_attach_descriptor(outbuf, dst);
     gst_nv_tiler_attach_surface(outbuf, dst);
     return TRUE;
 }
@@ -350,20 +365,13 @@ static gboolean host_compose(GstNvMultiStreamTiler *self, GstBuffer *inbuf, NvBu
 {
     gst_nv_tiler_clear_frame(out_f);
     if (in_s) {
-        guint n = in_s->numFilled;
-        if (n > in_s->batchSize)
-            n = in_s->batchSize;
-        for (guint i = 0; i < n; i++) {
-            guint tid = tile_id_for_slot(bm, i);
-            gint ox, oy, tw, th;
-            {
-                int placed = resolve_tile(self, tid, &ox, &oy, &tw, &th);
-                if (placed < 0)
-                    return FALSE;
-                if (placed == 0)
-                    continue;
-            }
-            if (!gst_nv_tiler_blit_surface_tile(in_s, i, out_f, ox, oy, tw, th))
+        gint n = build_plan(self, in_s, bm);
+        if (n < 0)
+            return FALSE;
+        for (gint k = 0; k < n; k++) {
+            const GstNvTilerPlacement *pl = &self->plan[k];
+            if (!gst_nv_tiler_blit_surface_tile(in_s, pl->slot, out_f, pl->ox, pl->oy, pl->tw,
+                                                pl->th))
                 return FALSE;
         }
         return TRUE;
@@ -484,6 +492,10 @@ static gboolean gst_nvmultistreamtiler_set_caps(GstBaseTransform *base, GstCaps 
         return FALSE;
     if (!gst_video_info_from_caps(&self->out_info, outcaps))
         return FALSE;
+    {
+        GstCapsFeatures *feat = gst_caps_get_features(outcaps, 0);
+        self->out_nvmm = feat && gst_caps_features_contains(feat, "memory:NVMM");
+    }
     gst_base_transform_set_in_place(base, FALSE);
     gst_base_transform_set_passthrough(base, FALSE);
     return TRUE;
@@ -522,15 +534,15 @@ static GstCaps *gst_nvmultistreamtiler_transform_caps(GstBaseTransform *base,
     n = gst_caps_get_size(ret);
     for (i = 0; i < n; i++) {
         GstStructure *s = gst_caps_get_structure(ret, i);
+        GstCapsFeatures *feat = gst_caps_get_features(ret, i);
         gst_structure_set_name(s, "video/x-raw");
+        /* Every structure becomes system memory here, whatever the other pad
+         * uses; the memory:NVMM alternatives are added below. */
+        if (feat && !gst_caps_features_is_any(feat) &&
+            gst_caps_features_contains(feat, "memory:NVMM"))
+            gst_caps_set_features(
+                ret, i, gst_caps_features_new(GST_CAPS_FEATURE_MEMORY_SYSTEM_MEMORY, NULL));
         if (direction == GST_PAD_SINK) {
-            GstCapsFeatures *feat = gst_caps_get_features(ret, i);
-            /* Src stays system memory so nvdsosd (plain video/x-raw) still links.
-             * The sink template accepts memory:NVMM from the mux. */
-            if (feat && !gst_caps_features_is_any(feat) &&
-                gst_caps_features_contains(feat, "memory:NVMM"))
-                gst_caps_set_features(
-                    ret, i, gst_caps_features_new(GST_CAPS_FEATURE_MEMORY_SYSTEM_MEMORY, NULL));
             gst_structure_set(s, "width", G_TYPE_INT, (gint)self->width, "height", G_TYPE_INT,
                               (gint)self->height, NULL);
         }
@@ -539,16 +551,23 @@ static GstCaps *gst_nvmultistreamtiler_transform_caps(GstBaseTransform *base,
                               GST_TYPE_INT_RANGE, 1, G_MAXINT, NULL);
         }
     }
-    /* Sink answers are derived from the system-memory src template. The sink
-     * template also accepts memory:NVMM, and a peer that has already fixed
-     * that feature (the IPC super-resolution capsfilter) must still link.
-     * Src answers stay system memory so plain nvdsosd keeps linking. */
-    if (direction != GST_PAD_SINK && !gst_caps_is_any(ret) && !gst_caps_is_empty(ret)) {
+    /* Both directions also offer memory:NVMM. Src answers put it first:
+     * DeepStream's tiler emits an NVMM surface, so a peer that takes both
+     * (nvdsosd, fakesink) receives the device surface without a host copy,
+     * and system memory stays for peers that take only host frames. Sink
+     * answers put it after system memory: a peer that has already fixed that
+     * feature (the IPC super-resolution capsfilter) must still link. */
+    if (!gst_caps_is_any(ret) && !gst_caps_is_empty(ret)) {
         GstCaps *nvmm = gst_caps_copy(ret);
         guint m = gst_caps_get_size(nvmm);
         for (guint j = 0; j < m; j++)
             gst_caps_set_features(nvmm, j, gst_caps_features_new("memory:NVMM", NULL));
-        gst_caps_append(ret, nvmm);
+        if (direction == GST_PAD_SINK) {
+            gst_caps_append(nvmm, ret);
+            ret = nvmm;
+        }
+        else
+            gst_caps_append(ret, nvmm);
     }
     if (filter) {
         GstCaps *f = gst_caps_intersect(ret, filter);
@@ -558,18 +577,6 @@ static GstCaps *gst_nvmultistreamtiler_transform_caps(GstBaseTransform *base,
     return ret;
 }
 
-/* HIP only for a CUDA_DEVICE input. VIC (2) is always host. GPU (1) ignores
- * nvbuf-memory-type. Auto (0): default and cuda-device stay on HIP; pinned,
- * unified, and surface-array use the host blit (no Jetson allocator). */
-static gboolean tiler_wants_hip(const GstNvMultiStreamTiler *self, const NvBufSurface *in_s)
-{
-    if (!in_s || in_s->memType != NVBUF_MEM_CUDA_DEVICE || self->compute_hw == 2)
-        return FALSE;
-    if (self->compute_hw == 1)
-        return TRUE;
-    return self->nvbuf_memory_type == 0 || self->nvbuf_memory_type == 2;
-}
-
 static GstFlowReturn gst_nvmultistreamtiler_transform(GstBaseTransform *base, GstBuffer *inbuf,
                                                       GstBuffer *outbuf)
 {
@@ -577,25 +584,22 @@ static GstFlowReturn gst_nvmultistreamtiler_transform(GstBaseTransform *base, Gs
     GstVideoFrame out_f;
     NvBufSurface *in_s;
     NvDsBatchMeta *bm;
-    gboolean want_hip, ok;
-    if (!gst_video_frame_map(&out_f, &self->out_info, outbuf, GST_MAP_WRITE))
-        return GST_FLOW_ERROR;
+    GstNvTilerPath path;
+    gboolean ok;
     in_s = gst_nv_tiler_peek_surface(inbuf);
     bm = gst_buffer_get_nvds_batch_meta(inbuf);
     self->source_count = bm ? g_list_length(bm->frame_meta_list) : 0;
-    want_hip = tiler_wants_hip(self, in_s);
-    ok = FALSE;
-    if (want_hip)
-        ok = hip_compose(self, in_s, bm, &out_f, outbuf);
+    path = gst_nv_tiler_select_path(self->compute_hw, self->nvbuf_memory_type, in_s);
+    ok = path != GST_NV_TILER_PATH_HOST && device_compose(self, in_s, bm, outbuf);
     if (!ok) {
         /* GPU preference must not silently host-blit a failed HIP compose. */
-        if (want_hip && self->compute_hw == 1) {
-            gst_video_frame_unmap(&out_f);
+        if (path == GST_NV_TILER_PATH_DEVICE_ONLY)
             return GST_FLOW_ERROR;
-        }
+        if (!gst_video_frame_map(&out_f, &self->out_info, outbuf, GST_MAP_WRITE))
+            return GST_FLOW_ERROR;
         ok = host_compose(self, inbuf, in_s, bm, &out_f);
+        gst_video_frame_unmap(&out_f);
     }
-    gst_video_frame_unmap(&out_f);
     if (!ok)
         return GST_FLOW_ERROR;
     {
@@ -604,6 +608,24 @@ static GstFlowReturn gst_nvmultistreamtiler_transform(GstBaseTransform *base, Gs
             transform_batch_meta(self, out_bm);
     }
     return GST_FLOW_OK;
+}
+
+/* Pooled output surfaces still held downstream stay alive until released. */
+static gboolean gst_nvmultistreamtiler_stop(GstBaseTransform *base)
+{
+    GstNvMultiStreamTiler *self = GST_NVMULTISTREAMTILER(base);
+    gst_nv_tiler_pool_clear(&self->out_pool);
+    return TRUE;
+}
+
+static void gst_nvmultistreamtiler_finalize(GObject *obj)
+{
+    GstNvMultiStreamTiler *self = GST_NVMULTISTREAMTILER(obj);
+    gst_nv_tiler_pool_clear(&self->out_pool);
+    g_free(self->plan);
+    self->plan = NULL;
+    self->plan_cap = 0;
+    G_OBJECT_CLASS(gst_nvmultistreamtiler_parent_class)->finalize(obj);
 }
 
 static void gst_nvmultistreamtiler_class_init(GstNvMultiStreamTilerClass *klass)
@@ -617,6 +639,7 @@ static void gst_nvmultistreamtiler_class_init(GstNvMultiStreamTilerClass *klass)
 
     gobject_class->set_property = gst_nvmultistreamtiler_set_property;
     gobject_class->get_property = gst_nvmultistreamtiler_get_property;
+    gobject_class->finalize = gst_nvmultistreamtiler_finalize;
 
     g_object_class_install_property(
         gobject_class, PROP_ROWS,
@@ -679,6 +702,7 @@ static void gst_nvmultistreamtiler_class_init(GstNvMultiStreamTilerClass *klass)
     trans->transform_caps = GST_DEBUG_FUNCPTR(gst_nvmultistreamtiler_transform_caps);
     trans->transform = GST_DEBUG_FUNCPTR(gst_nvmultistreamtiler_transform);
     trans->transform_size = GST_DEBUG_FUNCPTR(gst_nvmultistreamtiler_transform_size);
+    trans->stop = GST_DEBUG_FUNCPTR(gst_nvmultistreamtiler_stop);
     trans->passthrough_on_same_caps = FALSE;
 }
 

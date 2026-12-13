@@ -1,8 +1,10 @@
-# packet nvmultistreamtiler — HIP compositor + host blit fallback
+# packet nvmultistreamtiler — batched HIP compositor + host blit fallback
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
-add_library(gstelements_tiler STATIC gstnvmultistreamtiler.c tiler_blit.c tiler_hip.c)
-target_include_directories(gstelements_tiler PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+add_library(gstelements_tiler STATIC gstnvmultistreamtiler.c tiler_blit.c tiler_hip.c
+                                     tiler_output.c)
+target_include_directories(gstelements_tiler PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+                           PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../surface)
 target_link_libraries(gstelements_tiler PUBLIC PkgConfig::GST nvds_meta nvdsgst_meta nvbufsurface)
 target_compile_options(gstelements_tiler PRIVATE -Wall -Wextra -Werror)
 set_target_properties(gstelements_tiler PROPERTIES POSITION_INDEPENDENT_CODE ON)

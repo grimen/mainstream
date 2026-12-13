@@ -18,24 +18,24 @@ guint64 gst_nv_tiler_hip_d2d_count(void)
     return 0;
 }
 
-gboolean gst_nv_tiler_hip_clear(NvBufSurface *dst, guint dst_idx)
+guint64 gst_nv_tiler_hip_launch_count(void)
 {
-    (void)dst;
-    (void)dst_idx;
-    return FALSE;
+    return 0;
 }
 
-gboolean gst_nv_tiler_hip_tile(NvBufSurface *src, guint src_idx, NvBufSurface *dst, guint dst_idx,
-                               gint ox, gint oy, gint tw, gint th)
+guint64 gst_nv_tiler_hip_d2h_count(void)
+{
+    return 0;
+}
+
+gboolean gst_nv_tiler_hip_compose(NvBufSurface *src, const GstNvTilerPlacement *tiles, guint n,
+                                  NvBufSurface *dst, GstVideoFrame *download)
 {
     (void)src;
-    (void)src_idx;
+    (void)tiles;
+    (void)n;
     (void)dst;
-    (void)dst_idx;
-    (void)ox;
-    (void)oy;
-    (void)tw;
-    (void)th;
+    (void)download;
     return FALSE;
 }
 #endif

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
 /*
- * Host blit of a source frame/surface into a destination tile rectangle.
- * NvBufSurfTransformComposite stays Unsupported — tiling is local.
+ * Host blit of a source frame/surface into a destination tile rectangle,
+ * and the buffer/surface attachment helpers.
  */
 #include "tiler_blit.h"
 
@@ -80,6 +80,26 @@ void gst_nv_tiler_attach_surface(GstBuffer *buf, NvBufSurface *surf)
         return;
     gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark(), surf,
                               surf ? nvbuf_qdata_free : NULL);
+}
+
+gboolean gst_nv_tiler_attach_descriptor(GstBuffer *buf, NvBufSurface *surf)
+{
+    GstMemory *memory;
+    if (!buf || !surf) {
+        if (surf)
+            NvBufSurfaceDestroy(surf);
+        return FALSE;
+    }
+    memory =
+        gst_memory_new_wrapped(0, surf, sizeof(*surf), 0, sizeof(*surf), surf, nvbuf_qdata_free);
+    if (!memory) {
+        NvBufSurfaceDestroy(surf);
+        return FALSE;
+    }
+    gst_buffer_remove_all_memory(buf);
+    gst_buffer_append_memory(buf, memory);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark(), surf, NULL);
+    return TRUE;
 }
 
 gboolean gst_nv_tiler_clear_frame(GstVideoFrame *dst)
@@ -289,40 +309,4 @@ gboolean gst_nv_tiler_blit_surface_tile(NvBufSurface *src, guint src_idx, GstVid
         ok = FALSE;
     NvBufSurfaceUnMap(src, (int)src_idx, -1);
     return ok;
-}
-
-gboolean gst_nv_tiler_copy_surface_to_frame(NvBufSurface *src, guint src_idx, GstVideoFrame *dst)
-{
-    NvBufSurfaceParams *sp;
-    guint n;
-    if (!src || !dst || src_idx >= src->batchSize)
-        return FALSE;
-    if (src->memType == NVBUF_MEM_CUDA_DEVICE)
-        (void)NvBufSurfaceSyncForCpu(src, (int)src_idx, -1);
-    if (NvBufSurfaceMap(src, (int)src_idx, -1, NVBUF_MAP_READ) != 0)
-        return FALSE;
-    sp = &src->surfaceList[src_idx];
-    n = sp->planeParams.num_planes;
-    if (n > GST_VIDEO_FRAME_N_PLANES(dst))
-        n = GST_VIDEO_FRAME_N_PLANES(dst);
-    for (guint i = 0; i < n; i++) {
-        guint8 *s = (guint8 *)sp->mappedAddr.addr[i];
-        guint8 *d = GST_VIDEO_FRAME_PLANE_DATA(dst, i);
-        gint ss = (gint)sp->planeParams.pitch[i];
-        gint ds = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(dst, i);
-        guint rows = sp->planeParams.height[i];
-        guint bytes = sp->planeParams.width[i] * sp->planeParams.bytesPerPix[i];
-        if (!s || !d) {
-            NvBufSurfaceUnMap(src, (int)src_idx, -1);
-            return FALSE;
-        }
-        if (bytes > (guint)ss)
-            bytes = (guint)ss;
-        if (bytes > (guint)ds)
-            bytes = (guint)ds;
-        for (guint y = 0; y < rows; y++)
-            memcpy(d + y * (guint)ds, s + y * (guint)ss, bytes);
-    }
-    NvBufSurfaceUnMap(src, (int)src_idx, -1);
-    return TRUE;
 }
