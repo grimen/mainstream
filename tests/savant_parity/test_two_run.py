@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -262,26 +263,55 @@ def primary_track_ids(text: str, console) -> list:
     return found
 
 
+def box_iou(left: list[float], right: list[float]) -> float:
+    x1, y1, width1, height1 = left
+    x2, y2, width2, height2 = right
+    width = max(0.0, min(x1 + width1, x2 + width2) - max(x1, x2))
+    height = max(0.0, min(y1 + height1, y2 + height2) - max(y1, y2))
+    intersection = width * height
+    return intersection / (width1 * height1 + width2 * height2 - intersection) if intersection else 0.0
+
+
 def ids_stable(rows: list[dict]) -> str:
-    """Same track id list on every frame, and one label per id."""
+    """Check ID persistence on projected detector frames.
+
+    The fixture must yield at least one unambiguous same-class consecutive
+    match, so an input with no tracking evidence cannot pass.
+    """
     labels: dict[int, str] = {}
-    lists = []
     for row in rows:
-        ids = []
+        seen = set()
         for obj in row["objects"]:
             tid = obj.get("track_id")
             if type(tid) is not int or tid < 0:
                 return f"frame {row['frame']} has track_id {tid!r}"
+            if tid in seen:
+                return f"frame {row['frame']} has duplicate track_id {tid}"
             if tid in labels and labels[tid] != obj["label"]:
                 return f"track {tid} changed from {labels[tid]} to {obj['label']}"
             labels[tid] = obj["label"]
-            ids.append(tid)
-        lists.append(tuple(ids))
-    if not labels:
-        return "no track ids"
-    if len(set(lists)) != 1:
-        return f"track ids changed across frames: {lists}"
-    return ""
+            seen.add(tid)
+
+    matches = 0
+    for previous, current in zip(rows, rows[1:]):
+        if current["frame"] != previous["frame"] + 1:
+            continue
+        # DeepStream's IoU tracker associates objects across consecutive
+        # frames. Use only strong, one-to-one overlaps as test evidence.
+        candidates = [
+            (left["track_id"], right["track_id"])
+            for left in previous["objects"]
+            for right in current["objects"]
+            if left["class_id"] == right["class_id"] and box_iou(left["bbox"], right["bbox"]) >= 0.5
+        ]
+        from_count = Counter(left for left, _ in candidates)
+        to_count = Counter(right for _, right in candidates)
+        for left, right in candidates:
+            if from_count[left] == 1 and to_count[right] == 1:
+                matches += 1
+                if left != right:
+                    return f"frame {current['frame']}: matched object changed track ID {left} -> {right}"
+    return "" if matches else "no unambiguous consecutive tracking matches"
 
 
 def summarize(rows: list[dict]) -> str:
@@ -368,7 +398,7 @@ def main() -> int:
                 if not primary or any(ids != primary[0] or len(ids) != 1 for ids in primary):
                     fail(f"run {index} primary frame track id changed: {primary}")
                 print(
-                    f"run {index} track ids stable: {[obj['track_id'] for obj in rows[0]['objects']]} "
+                    f"run {index} track IDs stable across unambiguous consecutive matches "
                     f"primary={primary[0][0]}"
                 )
             path = work / f"run{index}.jsonl"

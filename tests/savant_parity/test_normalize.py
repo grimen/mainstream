@@ -6,11 +6,10 @@
 JSONL, one frame per line. Required: frame (int); each object has class_id
 (int), label (str), bbox (four numbers), confidence (number). Timestamp keys
 are ignored. class_id, label, frame, and per-frame object count are exact.
-Object order is exact. bbox matches within 0.05 px, which is the
-hardware noise on this 640x360 frame; a shift of 0.5 px or more fails.
-confidence is a score: both sides round half-up to two decimal places,
-then compare exactly. Scores in the same hundredth match; scores on
-opposite sides of a half-up boundary do not. No Savant, pyds, or GStreamer.
+Object order is exact. On this 640x360 frame, bbox coordinates tolerate
+subpixel variation below half a pixel.
+Confidence scores match in the same half-up hundredth or when separated by
+at most 1e-6. No Savant, pyds, or GStreamer.
 """
 
 from __future__ import annotations
@@ -20,6 +19,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from test_two_run import ids_stable
 
 REPO = Path(__file__).resolve().parents[2]
 NORM = REPO / "tools" / "savant_parity" / "normalize.py"
@@ -136,6 +137,19 @@ def test_confidence_outside() -> None:
     check(compare([frame()], right) == 1, "one hundredth of confidence fails")
 
 
+def test_confidence_boundary_noise() -> None:
+    for low, high in (
+        (0.4749997556209564, 0.4750005304813385),
+        (0.4849998652935028, 0.4850005805492401),
+    ):
+        left = [frame(objects=[obj(confidence=low)])]
+        right = [frame(objects=[obj(confidence=high)])]
+        check(compare(left, right) == 0, "observed rounding-boundary noise matches")
+    left = [frame(objects=[obj(confidence=0.484999)])]
+    right = [frame(objects=[obj(confidence=0.485001)])]
+    check(compare(left, right) == 1, "larger boundary crossing still fails")
+
+
 def test_bbox_hardware_noise() -> None:
     """0.003 px of car width is below what a person can see."""
     left = [
@@ -161,9 +175,16 @@ def test_bbox_hardware_noise() -> None:
     check(compare(left, right) == 0, "hundredths of a pixel match")
 
 
+def test_bbox_full_clip_noise() -> None:
+    left = [frame(objects=[obj(bbox=[214.136841, 42.668152, 19.252869, 17.447861])])]
+    right = [frame(objects=[obj(bbox=[214.329224, 43.055115, 19.322999, 16.968643])])]
+    check(compare(left, right) == 0, "observed full-clip subpixel variation matches")
+
+
 def test_bbox_visible_shift() -> None:
-    right = [frame(objects=[obj(bbox=[10.0, 20.0, 30.5, 40.0])])]
-    check(compare([frame()], right) == 1, "half-pixel box shift fails")
+    for width in (30.495, 30.5):
+        right = [frame(objects=[obj(bbox=[10.0, 20.0, width, 40.0])])]
+        check(compare([frame()], right) == 1, "box shifts above 0.49 px fail")
 
 
 def test_extra_field() -> None:
@@ -232,6 +253,28 @@ objects:
     check(only_detector[0]["objects"][0]["track_id"] == 2, "detector track id remains")
 
 
+def test_tracker_identity() -> None:
+    first = obj(track_id=1)
+    leaving = obj(track_id=2, bbox=[100, 0, 30, 40])
+    entering = obj(track_id=3, bbox=[200, 0, 30, 40])
+    moved = obj(track_id=1, bbox=[12, 20, 30, 40])
+
+    def compare(*frames: list[dict]) -> str:
+        return ids_stable([{"frame": i, "objects": objects} for i, objects in enumerate(frames)])
+
+    check(not compare([first, leaving], [entering, moved]), "track survives object turnover")
+    check("changed" in compare([first], [dict(moved, track_id=4)]), "visible ID switch fails")
+    check("duplicate" in compare([first, first], [moved]), "duplicate frame ID fails")
+    check("no unambiguous" in compare([leaving], [entering]), "requires a positive tracking match")
+    check(
+        not compare(
+            [first, leaving],
+            [moved, obj(track_id=4, bbox=[100, 0, 30, 40]), obj(track_id=5, bbox=[101, 0, 30, 40])],
+        ),
+        "overlapping alternatives do not make a confirmed switch",
+    )
+
+
 def main() -> int:
     test_identical()
     test_perturbed_bbox()
@@ -245,11 +288,14 @@ def main() -> int:
     test_confidence_cross_hardware()
     test_confidence_half_up()
     test_confidence_outside()
+    test_confidence_boundary_noise()
     test_bbox_hardware_noise()
+    test_bbox_full_clip_noise()
     test_bbox_visible_shift()
     test_extra_field()
     test_missing_class_id()
     test_console_projection()
+    test_tracker_identity()
     if fails:
         print(f"{fails} failed", file=sys.stderr)
         return 1

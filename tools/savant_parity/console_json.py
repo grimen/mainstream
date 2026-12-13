@@ -47,9 +47,8 @@ def extract_metas(text: str) -> list:
         start = text.find("{", found + len(marker))
         if start < 0:
             break
-        meta, consumed = decoder.raw_decode(text[start:])
+        meta, pos = decoder.raw_decode(text, idx=start)
         metas.append(meta)
-        pos = start + consumed
     return metas
 
 
