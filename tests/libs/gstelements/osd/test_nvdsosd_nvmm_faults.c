@@ -59,6 +59,10 @@ static struct {
     int unmaps;
     int fail_device_draw;
     int device_draws;
+    int layer_shapes;
+    int layer_blurs;
+    gboolean layer_clock;
+    guint32 first_blur_row;
     int fail_frame_copy; /* fail the nth gst_video_frame_copy, counting from 1 */
     int frame_copies;
     int fail_frame_map; /* fail the nth gst_video_frame_map, counting from 1 */
@@ -104,6 +108,14 @@ gboolean __wrap_gst_video_frame_map(GstVideoFrame *frame, const GstVideoInfo *in
 }
 
 #ifdef HAVE_NVLL_OSD_HIP
+static gboolean stub_device;
+
+int __real_osd_gpu_available(void);
+int __wrap_osd_gpu_available(void)
+{
+    return stub_device || __real_osd_gpu_available();
+}
+
 int __real_osd_gpu_draw_rgba_device(unsigned char *dev_rgba, int w, int h, int pitch, int gpu_id,
                                     const OsdGpuRect *rects, int n, const OsdGpuText *texts,
                                     int nt);
@@ -113,7 +125,28 @@ int __wrap_osd_gpu_draw_rgba_device(unsigned char *dev_rgba, int w, int h, int p
     g_inj.device_draws++;
     if (g_inj.fail_device_draw)
         return -1;
+    if (stub_device)
+        return 0;
     return __real_osd_gpu_draw_rgba_device(dev_rgba, w, h, pitch, gpu_id, rects, n, texts, nt);
+}
+
+int __real_osd_gpu_draw_rgba_device_overlays(unsigned char *dev, int w, int h, int pitch,
+                                             int gpu_id, const OsdGpuOverlays *overlays);
+int __wrap_osd_gpu_draw_rgba_device_overlays(unsigned char *dev, int w, int h, int pitch,
+                                             int gpu_id, const OsdGpuOverlays *overlays)
+{
+    g_inj.device_draws++;
+    if (g_inj.fail_device_draw)
+        return g_inj.fail_device_draw;
+    if (stub_device) {
+        g_inj.layer_shapes = overlays->nshapes;
+        g_inj.layer_blurs = overlays->nblurs;
+        g_inj.layer_clock = overlays->clock != NULL;
+        if (overlays->nblurs)
+            g_inj.first_blur_row = overlays->blurs[0].mask_rows[0];
+        return 0;
+    }
+    return __real_osd_gpu_draw_rgba_device_overlays(dev, w, h, pitch, gpu_id, overlays);
 }
 #endif
 
@@ -131,7 +164,7 @@ typedef struct {
 static const Rgb GREEN = {0, 200, 0};
 static const Rgb BLUE = {0, 0, 200};
 
-static void fill_surface(NvBufSurface *s, Rgb c)
+static void fill_surface(NvBufSurface *s, gboolean patterned)
 {
     reset_injection();
     if (NvBufSurfaceMap(s, 0, -1, NVBUF_MAP_WRITE) != 0) {
@@ -142,6 +175,7 @@ static void fill_surface(NvBufSurface *s, Rgb c)
     for (guint y = 0; y < sp->height; y++) {
         guint8 *row = (guint8 *)sp->mappedAddr.addr[0] + (gsize)y * sp->pitch;
         for (guint x = 0; x < sp->width; x++) {
+            Rgb c = patterned && x >= BOX + BOX_SIZE / 2 ? BLUE : GREEN;
             row[x * 4] = c.r;
             row[x * 4 + 1] = c.g;
             row[x * 4 + 2] = c.b;
@@ -153,7 +187,7 @@ static void fill_surface(NvBufSurface *s, Rgb c)
 
 /* A one-frame RGBA surface filled with GREEN. NVBUF_MEM_CUDA_UNIFIED is a
  * host allocation labelled unified; anything else is allocated as asked. */
-static NvBufSurface *make_surface(NvBufSurfaceMemType mem, guint w, guint h)
+static NvBufSurface *make_surface(NvBufSurfaceMemType mem, guint w, guint h, gboolean patterned)
 {
     NvBufSurfaceCreateParams p = {0};
     p.gpuId = 0;
@@ -166,7 +200,7 @@ static NvBufSurface *make_surface(NvBufSurfaceMemType mem, guint w, guint h)
     if (NvBufSurfaceCreate(&s, 1, &p) != 0)
         return NULL;
     s->numFilled = 1;
-    fill_surface(s, GREEN);
+    fill_surface(s, patterned);
     s->memType = mem;
     return s;
 }
@@ -207,7 +241,18 @@ static gboolean is_color(const guint8 px[4], Rgb c)
 }
 
 /* What a frame draws besides the box. */
-enum { OVERLAY_NONE, OVERLAY_CLOCK, OVERLAY_LINE, OVERLAY_MASK, OVERLAY_NULL_FRAME };
+enum {
+    OVERLAY_NONE,
+    OVERLAY_CLOCK,
+    OVERLAY_LINE,
+    OVERLAY_ARROW,
+    OVERLAY_WIDE_ARROW,
+    OVERLAY_CIRCLE,
+    OVERLAY_BLUR,
+    OVERLAY_MASK_BLUR,
+    OVERLAY_MASK,
+    OVERLAY_NULL_FRAME
+};
 
 /* Host memory of a full BLUE RGBA frame (the host copy an NVMM buffer can
  * carry) with the surface attached, and one red box in the batch meta
@@ -244,19 +289,41 @@ static GstBuffer *make_buffer(NvBufSurface *s, gboolean no_meta, int overlay)
     obj->rect_params.border_width = 2;
     obj->rect_params.border_color = (NvOSD_ColorParams){1.0, 0.0, 0.0, 1.0};
     obj->unique_component_id = 1;
-    if (overlay == OVERLAY_MASK) {
-        static const float ones[4] = {1, 1, 1, 1};
-        obj->mask_params.data = g_memdup2(ones, sizeof(ones));
-        obj->mask_params.size = sizeof(ones);
+    if (overlay == OVERLAY_MASK || overlay == OVERLAY_MASK_BLUR) {
+        const float mask[4] = {1, overlay == OVERLAY_MASK, 1, overlay == OVERLAY_MASK};
+        obj->mask_params.data = g_memdup2(mask, sizeof(mask));
+        obj->mask_params.size = sizeof(mask);
         obj->mask_params.width = 2;
         obj->mask_params.height = 2;
         obj->mask_params.threshold = 0.5f;
     }
     nvds_add_obj_meta_to_frame(frame, obj, NULL);
-    if (overlay == OVERLAY_LINE) {
+    if (overlay == OVERLAY_LINE || overlay == OVERLAY_ARROW || overlay == OVERLAY_WIDE_ARROW ||
+        overlay == OVERLAY_CIRCLE) {
+        const NvOSD_ColorParams red = {1.0, 0.0, 0.0, 1.0};
         NvDsDisplayMeta *d = nvds_acquire_display_meta_from_pool(batch);
-        d->num_lines = 1;
-        d->line_params[0] = (NvOSD_LineParams){0, H - 4, W - 1, H - 4, 2, {1.0, 1.0, 1.0, 1.0}};
+        if (overlay == OVERLAY_LINE) {
+            d->num_lines = 1;
+            d->line_params[0] = (NvOSD_LineParams){0, H - 4, W - 1, H - 4, 2, red};
+        }
+        else if (overlay == OVERLAY_ARROW || overlay == OVERLAY_WIDE_ARROW) {
+            d->num_arrows = 1;
+            guint width = overlay == OVERLAY_WIDE_ARROW ? 33 : 2;
+            d->arrow_params[0] =
+                (NvOSD_ArrowParams){0, H - 4, W - 1, H - 4, width, BOTH_HEAD, red, 0};
+        }
+        else {
+            d->num_circles = 1;
+            d->circle_params[0] = (NvOSD_CircleParams){
+                .xc = W / 2,
+                .yc = H - 10,
+                .radius = 6,
+                .circle_color = red,
+                .circle_width = 2,
+                .has_bg_color = TRUE,
+                .bg_color = {0.0, 0.0, 200.0 / 255.0, 1.0},
+            };
+        }
         nvds_add_display_meta_to_frame(frame, d);
     }
     if (overlay == OVERLAY_NULL_FRAME) /* the element skips empty list entries */
@@ -292,16 +359,19 @@ static Run run(const Case *c)
 {
     Run r = {0};
     r.flow = GST_FLOW_OK;
-    r.surf = make_surface(c->mem, c->w, c->h);
+    r.surf = make_surface(c->mem, c->w, c->h,
+                          c->overlay == OVERLAY_BLUR || c->overlay == OVERLAY_MASK_BLUR);
     if (!r.surf) {
         CHECK(0, "create surface");
         return r;
     }
     r.in = make_buffer(r.surf, c->no_meta, c->overlay);
     GstHarness *h = gst_harness_new("nvdsosd");
+    guint blur_mode = c->overlay == OVERLAY_MASK_BLUR ? 2 : c->overlay == OVERLAY_BLUR;
     g_object_set(h->element, "process-mode", c->process_mode, "display-text", FALSE,
                  "display-clock", c->overlay == OVERLAY_CLOCK, "display-mask",
-                 c->overlay == OVERLAY_MASK, NULL);
+                 c->overlay == OVERLAY_MASK, "blur-bbox", blur_mode, "clock-font", "builtin",
+                 "clock-font-size", 12u, "clock-color", 0xff0000ffu, NULL);
     GstBus *bus = gst_bus_new();
     gst_element_set_bus(h->element, bus);
     gst_harness_set_caps_str(h, c->incaps, c->outcaps);
@@ -384,6 +454,27 @@ static void expect_output(Run *r, int x, int y, gboolean red, Rgb otherwise, con
     snprintf(msg, sizeof msg, "%s: output pixel (%d,%d)", what, x, y);
     CHECK(red ? is_red(px) : is_color(px, otherwise), msg);
 }
+
+#ifdef HAVE_NVLL_OSD_HIP
+static void expect_clock(Run *r)
+{
+    if (!r->surf)
+        return;
+    int rc = NvBufSurfaceMap(r->surf, 0, -1, NVBUF_MAP_READ);
+    CHECK(rc == 0, "map device surface to read clock");
+    if (rc != 0)
+        return;
+    NvBufSurfaceParams *sp = &r->surf->surfaceList[0];
+    int red_pixels = 0;
+    for (guint y = 0; y < BOX; y++) {
+        const guint8 *row = (const guint8 *)sp->mappedAddr.addr[0] + (gsize)y * sp->pitch;
+        for (guint x = 0; x < sp->width; x++)
+            red_pixels += is_red(row + x * 4);
+    }
+    CHECK(NvBufSurfaceUnMap(r->surf, 0, -1) == 0, "unmap clock surface");
+    CHECK(red_pixels > 0, "clock has red glyph pixels above the box");
+}
+#endif
 
 #define EDGE_X BOX
 #define EDGE_Y (BOX + BOX_SIZE / 2)
@@ -546,6 +637,51 @@ static void test_system_copy_failure(void)
 
 /* ---- device surface, process-mode=GPU ------------------------------------ */
 
+static void test_prepare_device_overlays(void)
+{
+#ifdef HAVE_NVLL_OSD_HIP
+    /* Host-accessible surfaces let this test exercise metadata preparation
+     * with HIP compiled in, even on a machine without a GPU. */
+    const struct {
+        int overlay;
+        int shapes, blurs;
+        gboolean clock;
+        guint32 first_blur_row;
+    } cases[] = {
+        {OVERLAY_LINE, 1, 0, FALSE, 0},
+        {OVERLAY_ARROW, 5, 0, FALSE, 0},
+        {OVERLAY_WIDE_ARROW, 0, 0, FALSE, 0},
+        {OVERLAY_CIRCLE, 1, 0, FALSE, 0},
+        {OVERLAY_CLOCK, 0, 0, TRUE, 0},
+        {OVERLAY_BLUR, 0, 1, FALSE, G_MAXUINT32},
+        {OVERLAY_MASK_BLUR, 0, 1, FALSE, 0xffffu},
+    };
+    stub_device = TRUE;
+    for (gsize i = 0; i < G_N_ELEMENTS(cases); i++) {
+        Case c = {
+            .mem = HOST,
+            .w = W,
+            .h = H,
+            .incaps = NVMM_CAPS,
+            .outcaps = NVMM_CAPS,
+            .process_mode = MODE_GPU,
+            .fail_map = 1,
+            .overlay = cases[i].overlay,
+        };
+        Run r = run(&c);
+        expect_ok(&r, "prepare device overlays");
+        CHECK(g_inj.maps == 0, "preparing device overlays requires no host map");
+        CHECK(g_inj.device_draws == 1, "one device draw submitted");
+        CHECK(g_inj.layer_shapes == cases[i].shapes, "expected shape commands submitted");
+        CHECK(g_inj.layer_blurs == cases[i].blurs, "expected blur commands submitted");
+        CHECK(g_inj.layer_clock == cases[i].clock, "clock command submitted when enabled");
+        CHECK(g_inj.first_blur_row == cases[i].first_blur_row, "blur selection respected");
+        done(&r);
+    }
+    stub_device = FALSE;
+#endif
+}
+
 static void test_device_draw(void)
 {
 #ifdef HAVE_NVLL_OSD_HIP
@@ -553,7 +689,7 @@ static void test_device_draw(void)
         printf("SKIP device draw: no HIP device\n");
         return;
     }
-    NvBufSurface *probe = make_surface(NVBUF_MEM_CUDA_DEVICE, W, H);
+    NvBufSurface *probe = make_surface(NVBUF_MEM_CUDA_DEVICE, W, H, FALSE);
     if (!probe) {
         printf("SKIP device draw: no device surface\n");
         return;
@@ -580,25 +716,79 @@ static void test_device_draw(void)
     expect_surface(&r, EDGE_X, EDGE_Y, TRUE, "device draw failure");
     done(&r);
 
-    /* Lines, masks and the clock have no HIP kernel: the frame is drawn on a
-     * host map of the surface without trying the device draw. */
+    /* A device consumer must see these overlays even when the surface cannot
+     * be mapped to the CPU. */
     const struct {
         int overlay;
         const char *what;
-    } host_only[] = {{OVERLAY_CLOCK, "device surface with clock"},
-                     {OVERLAY_LINE, "device surface with a line"},
-                     {OVERLAY_MASK, "device surface with a mask"}};
-    for (gsize i = 0; i < G_N_ELEMENTS(host_only); i++) {
+        int x, y;
+    } device_overlays[] = {{OVERLAY_CLOCK, "device surface with clock", -1, -1},
+                           {OVERLAY_LINE, "device surface with a line", W / 2, H - 4},
+                           {OVERLAY_ARROW, "device surface with an arrow", W / 2, H - 4},
+                           {OVERLAY_WIDE_ARROW, "device surface with a wide arrow", -1, -1},
+                           {OVERLAY_CIRCLE, "device surface with a circle", W / 2, H - 4},
+                           {OVERLAY_BLUR, "device surface with blur", -1, -1},
+                           {OVERLAY_MASK_BLUR, "device surface with masked blur", -1, -1}};
+    for (gsize i = 0; i < G_N_ELEMENTS(device_overlays); i++) {
         Case o = c;
-        o.overlay = host_only[i].overlay;
+        o.overlay = device_overlays[i].overlay;
+        o.fail_map = 1;
         r = run(&o);
         char msg[160];
-        expect_ok(&r, host_only[i].what);
-        snprintf(msg, sizeof msg, "%s: host map, no device draw", host_only[i].what);
-        CHECK(g_inj.device_draws == 0 && g_inj.maps == 1, msg);
-        expect_surface(&r, EDGE_X, EDGE_Y, TRUE, host_only[i].what);
+        const char *what = device_overlays[i].what;
+        expect_ok(&r, what);
+        snprintf(msg, sizeof msg, "%s: no host map", what);
+        CHECK(g_inj.maps == 0, msg);
+        expect_surface(&r, EDGE_X, EDGE_Y, TRUE, what);
+        if (device_overlays[i].x >= 0)
+            expect_surface(&r, device_overlays[i].x, device_overlays[i].y, TRUE, what);
+        if (o.overlay == OVERLAY_WIDE_ARROW)
+            expect_surface(&r, W / 2, H - 4, FALSE, what);
+        if (o.overlay == OVERLAY_CIRCLE && r.surf) {
+            guint8 fill[4];
+            surface_pixel(r.surf, W / 2, H - 10, fill);
+            CHECK(is_color(fill, BLUE), "device circle fill");
+        }
+        if (o.overlay == OVERLAY_CLOCK)
+            expect_clock(&r);
+        if (r.surf && (o.overlay == OVERLAY_BLUR || o.overlay == OVERLAY_MASK_BLUR)) {
+            guint8 mixed[4], right[4], outside[4];
+            surface_pixel(r.surf, MID - 1, MID, mixed);
+            surface_pixel(r.surf, MID, MID, right);
+            surface_pixel(r.surf, W - 1, MID, outside);
+            CHECK(mixed[1] > 0 && mixed[2] > 0, "blur averages colors at the edge");
+            if (o.overlay == OVERLAY_MASK_BLUR)
+                CHECK(is_color(right, BLUE), "masked blur leaves the excluded side intact");
+            else
+                CHECK(right[1] > 0 && right[2] > 0, "box blur applies on both sides");
+            CHECK(is_color(outside, BLUE), "blur leaves pixels outside the rectangle intact");
+        }
         done(&r);
     }
+
+    Case incomplete = c;
+    incomplete.overlay = OVERLAY_LINE;
+    incomplete.fail_device_draw = OSD_GPU_DRAW_INCOMPLETE;
+    r = run(&incomplete);
+    expect_error(&r, "incomplete device overlay");
+    CHECK(g_inj.maps == 0, "avoid compositing over an incomplete device overlay");
+    done(&r);
+
+    Case unavailable = incomplete;
+    unavailable.fail_device_draw = OSD_GPU_DRAW_UNAVAILABLE;
+    r = run(&unavailable);
+    expect_ok(&r, "unavailable device overlay");
+    CHECK(g_inj.maps == 1, "an overlay that did not start can draw on the host");
+    expect_surface(&r, W / 2, H - 4, TRUE, "unavailable device overlay");
+    done(&r);
+
+    Case mask = c;
+    mask.overlay = OVERLAY_MASK;
+    r = run(&mask);
+    expect_ok(&r, "device surface with a mask");
+    CHECK(g_inj.device_draws == 0 && g_inj.maps == 1, "mask uses a host map");
+    expect_surface(&r, EDGE_X, EDGE_Y, TRUE, "device surface with a mask");
+    done(&r);
 
     Case gap = c;
     gap.overlay = OVERLAY_NULL_FRAME;
@@ -621,6 +811,7 @@ int main(int argc, char **argv)
     test_nvmm_to_system();
     test_system_write_back();
     test_system_copy_failure();
+    test_prepare_device_overlays();
     test_device_draw();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);

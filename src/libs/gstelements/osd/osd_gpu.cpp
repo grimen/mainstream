@@ -9,6 +9,7 @@
  */
 #include "osd_gpu.h"
 #include "osd_gpu_bbox.h"
+#include "osd_gpu_shapes.h"
 #include "osd_gpu_text.h"
 #include "osd_text.h"
 
@@ -228,33 +229,96 @@ static int draw_texts_device(unsigned char *dev, int w, int h, int pitch, int gp
     return 0;
 }
 
+int osd_gpu_blur_scratch_clear(OsdGpuBlurScratch *scratch)
+{
+    if (!scratch->device)
+        return 0;
+    int current;
+    if (hipGetDevice(&current) != hipSuccess || hipSetDevice(scratch->gpu_id) != hipSuccess)
+        return -1;
+    hipError_t released = hipFree(scratch->device);
+    if (released == hipSuccess)
+        scratch->device = nullptr;
+    hipError_t restored = hipSetDevice(current);
+    return released == hipSuccess && restored == hipSuccess ? 0 : -1;
+}
+
+static uint32_t *prepare_blur_scratch(OsdGpuBlurScratch *scratch, int gpu_id)
+{
+    if (!scratch)
+        return nullptr;
+    if (scratch->device && scratch->gpu_id != gpu_id && osd_gpu_blur_scratch_clear(scratch) != 0)
+        return nullptr;
+    if (!scratch->device) {
+        uint32_t *dev = nullptr;
+        if (hipMalloc((void **)&dev, OSD_BLUR_GRID * OSD_BLUR_GRID * sizeof(*dev)) != hipSuccess)
+            return nullptr;
+        scratch->device = dev;
+        scratch->gpu_id = gpu_id;
+    }
+    return scratch->device;
+}
+
+static int finish_device_draw(int rc)
+{
+    hipError_t sync = hipDeviceSynchronize();
+    return rc == 0 && sync == hipSuccess ? 0 : OSD_GPU_DRAW_INCOMPLETE;
+}
+
+int osd_gpu_draw_rgba_device_overlays(unsigned char *dev_rgba, int w, int h, int pitch, int gpu_id,
+                                      const OsdGpuOverlays *overlays)
+{
+    hipStream_t stream = 0;
+    if (!dev_rgba || w <= 0 || h <= 0 || w > pitch / 4 || (pitch % 4) != 0)
+        return OSD_GPU_DRAW_UNAVAILABLE;
+    int n = overlays->rects && overlays->nrects > 0 ? overlays->nrects : 0;
+    int nt = overlays->texts && overlays->ntexts > 0 ? overlays->ntexts : 0;
+    int ns = overlays->shapes && overlays->nshapes > 0 ? overlays->nshapes : 0;
+    int nb = overlays->blurs && overlays->nblurs > 0 ? overlays->nblurs : 0;
+    if (n == 0 && nt == 0 && ns == 0 && nb == 0 && !overlays->clock)
+        return 0;
+    if (texts_ok(overlays->texts, nt) != 0 ||
+        (overlays->clock && texts_ok(overlays->clock, 1) != 0))
+        return OSD_GPU_DRAW_UNAVAILABLE;
+    if (hipSetDevice(gpu_id) != hipSuccess)
+        return OSD_GPU_DRAW_UNAVAILABLE;
+    if (nb > 0) {
+        uint32_t *scratch = prepare_blur_scratch(overlays->blur_scratch, gpu_id);
+        if (!scratch)
+            return OSD_GPU_DRAW_UNAVAILABLE;
+        for (int i = 0; i < nb; i++)
+            if (osd_gpu_draw_blur(dev_rgba, w, h, pitch, &overlays->blurs[i], scratch, stream) !=
+                hipSuccess)
+                return finish_device_draw(OSD_GPU_DRAW_INCOMPLETE);
+    }
+    for (int i = 0; i < n; i++) {
+        if (osd_gpu_draw_bbox(dev_rgba, w, h, pitch, &overlays->rects[i], stream) != hipSuccess)
+            return finish_device_draw(OSD_GPU_DRAW_INCOMPLETE);
+    }
+    if (nt > 0) {
+        if (draw_texts_device(dev_rgba, w, h, pitch, gpu_id, overlays->texts, nt, stream) != 0)
+            return finish_device_draw(OSD_GPU_DRAW_INCOMPLETE);
+    }
+    for (int i = 0; i < ns; i++) {
+        if (osd_gpu_draw_shape(dev_rgba, w, h, pitch, &overlays->shapes[i], stream) != hipSuccess)
+            return finish_device_draw(OSD_GPU_DRAW_INCOMPLETE);
+    }
+    if (overlays->clock &&
+        draw_texts_device(dev_rgba, w, h, pitch, gpu_id, overlays->clock, 1, stream) != 0)
+        return finish_device_draw(OSD_GPU_DRAW_INCOMPLETE);
+    return finish_device_draw(0);
+}
+
 int osd_gpu_draw_rgba_device(unsigned char *dev_rgba, int w, int h, int pitch, int gpu_id,
                              const OsdGpuRect *rects, int n, const OsdGpuText *texts, int nt)
 {
-    hipStream_t stream = 0;
-    if (!dev_rgba || w <= 0 || h <= 0 || pitch < w * 4 || (pitch % 4) != 0)
-        return -1;
-    if (n < 0)
-        n = 0;
-    if (nt < 0)
-        nt = 0;
-    if ((n == 0 || !rects) && (nt == 0 || !texts))
-        return 0;
-    if (texts_ok(texts, nt) != 0)
-        return -1;
-    if (hipSetDevice(gpu_id) != hipSuccess)
-        return -1;
-    for (int i = 0; i < n && rects; i++) {
-        if (osd_gpu_draw_bbox(dev_rgba, w, h, pitch, &rects[i], stream) != hipSuccess)
-            return -1;
-    }
-    if (nt > 0 && texts) {
-        if (draw_texts_device(dev_rgba, w, h, pitch, gpu_id, texts, nt, stream) != 0)
-            return -1;
-    }
-    if (hipDeviceSynchronize() != hipSuccess)
-        return -1;
-    return 0;
+    OsdGpuOverlays overlays{};
+    overlays.rects = rects;
+    overlays.nrects = n;
+    overlays.texts = texts;
+    overlays.ntexts = nt;
+    return osd_gpu_draw_rgba_device_overlays(dev_rgba, w, h, pitch, gpu_id, &overlays) == 0 ? 0
+                                                                                            : -1;
 }
 
 int osd_gpu_draw_rgba(unsigned char *rgba, int w, int h, int stride, int gpu_id,

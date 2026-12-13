@@ -3,6 +3,7 @@
 #ifndef OSD_GPU_H
 #define OSD_GPU_H
 
+#include "osd_shape_geometry.h"
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -33,6 +34,47 @@ typedef struct OsdGpuText {
     const char *font_name;
 } OsdGpuText;
 
+typedef struct OsdGpuColor {
+    uint8_t r, g, b, a;
+} OsdGpuColor;
+
+typedef struct OsdGpuShape {
+    union {
+        struct {
+            double x0, y0, x1, y1;
+            double width;
+        } segment;
+        struct {
+            double x, y, radius, width;
+        } circle;
+    } geometry;
+    OsdGpuColor color, fill;
+    int is_circle;
+} OsdGpuShape;
+
+typedef struct OsdGpuBlur {
+    int left, top, right, bottom;
+    uint32_t mask_rows[OSD_BLUR_GRID];
+} OsdGpuBlur;
+
+typedef struct OsdGpuBlurScratch {
+    uint32_t *device;
+    int gpu_id;
+} OsdGpuBlurScratch;
+
+typedef struct OsdGpuOverlays {
+    const OsdGpuRect *rects;
+    int nrects;
+    const OsdGpuText *texts;
+    int ntexts;
+    const OsdGpuShape *shapes;
+    int nshapes;
+    const OsdGpuBlur *blurs;
+    int nblurs;
+    const OsdGpuText *clock;
+    OsdGpuBlurScratch *blur_scratch;
+} OsdGpuOverlays;
+
 typedef struct OsdGpuXferStats {
     uint64_t atlas_h2d_bytes;
     uint64_t frame_h2d_bytes;
@@ -51,6 +93,13 @@ int osd_gpu_draw_rgba(unsigned char *rgba, int w, int h, int stride, int gpu_id,
  * Does not H2D or D2H the frame. Uploads a glyph atlas once per font/size/device. */
 int osd_gpu_draw_rgba_device(unsigned char *dev_rgba, int w, int h, int pitch, int gpu_id,
                              const OsdGpuRect *rects, int n, const OsdGpuText *texts, int nt);
+enum { OSD_GPU_DRAW_UNAVAILABLE = -1, OSD_GPU_DRAW_INCOMPLETE = -2 };
+
+/* Blur precedes the boxes and labels. Shapes follow labels, then the clock.
+ * INCOMPLETE means the surface may already contain some of the overlays. */
+int osd_gpu_draw_rgba_device_overlays(unsigned char *dev_rgba, int w, int h, int pitch, int gpu_id,
+                                      const OsdGpuOverlays *overlays);
+int osd_gpu_blur_scratch_clear(OsdGpuBlurScratch *scratch);
 void osd_gpu_xfer_stats(OsdGpuXferStats *out);
 /* Zeros transfer counters and drops device-resident atlases. */
 void osd_gpu_xfer_reset(void);

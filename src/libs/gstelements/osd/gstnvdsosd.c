@@ -25,6 +25,7 @@
 #include "nvdsmeta_schema.h"
 #include "../mux/mux_surface_meta.h"
 #include "nvbufsurface.h"
+#include "osd_shape_geometry.h"
 #include "osd_text.h"
 #ifdef HAVE_NVLL_OSD_HIP
 #include "osd_gpu.h"
@@ -57,6 +58,11 @@ struct _GstNvDsOsd {
     gboolean nvmm_in;
     gboolean nvmm_out;
     GArray *device_rects; /* OsdGpuRect, reused by every device-surface draw */
+#ifdef HAVE_NVLL_OSD_HIP
+    GArray *device_shapes;
+    GArray *device_blurs;
+    OsdGpuBlurScratch blur_scratch;
+#endif
 };
 
 enum {
@@ -329,23 +335,17 @@ static void stroke_segment(GstVideoFrame *f, double xa, double ya, double xb, do
     gint W = (gint)GST_VIDEO_FRAME_WIDTH(f);
     gint H = (gint)GST_VIDEO_FRAME_HEIGHT(f);
     double half = width / 2.0;
-    double vx = xb - xa, vy = yb - ya;
-    double len2 = vx * vx + vy * vy;
-    if (width <= 0 || len2 <= 0)
+    OsdStroke stroke = osd_stroke(xa, ya, xb, yb, width);
+    if (width <= 0 || stroke.length_squared <= 0)
         return;
     gint x0 = MAX(0, (gint)floor(MIN(xa, xb) - half));
     gint x1 = MIN(W - 1, (gint)ceil(MAX(xa, xb) + half));
     gint y0 = MAX(0, (gint)floor(MIN(ya, yb) - half));
     gint y1 = MIN(H - 1, (gint)ceil(MAX(ya, yb) + half));
-    double lim = half * half * len2;
     for (gint y = y0; y <= y1; y++) {
         for (gint x = x0; x <= x1; x++) {
-            double px = x - xa, py = y - ya;
-            double t = px * vx + py * vy;
-            double cross = px * vy - py * vx;
-            if (t < 0 || t > len2 || cross * cross > lim)
-                continue;
-            put_pixel(f, x, y, c);
+            if (osd_stroke_covers(stroke, x, y))
+                put_pixel(f, x, y, c);
         }
     }
 }
@@ -357,20 +357,30 @@ static void draw_line(GstVideoFrame *f, const NvOSD_LineParams *l)
 
 /* Two barbs at (tx,ty) pointing back to (fx,fy): 10% of the integer
  * length at +/-15 degrees, coordinates truncated (nvll_osd reference). */
+typedef struct {
+    double lx, ly, rx, ry;
+} ArrowHead;
+
+static ArrowHead arrow_head_points(double fx, double fy, double tx, double ty)
+{
+    double h = tx - fx, v = ty - fy;
+    double theta = atan2(v, h);
+    double sel = trunc(trunc(sqrt(h * h + v * v)) / 10.0);
+    double rad = 15.0 * G_PI / 180.0;
+    return (ArrowHead){
+        trunc(tx + sel * cos(theta - rad + G_PI)),
+        trunc(ty + sel * sin(theta - rad + G_PI)),
+        trunc(tx + sel * cos(theta + rad + G_PI)),
+        trunc(ty + sel * sin(theta + rad + G_PI)),
+    };
+}
+
 static void arrow_head(GstVideoFrame *f, gint fx, gint fy, gint tx, gint ty, double width,
                        const NvOSD_ColorParams *c)
 {
-    gint h = tx - fx, v = ty - fy;
-    double theta = atan2(v, h);
-    gint len = (gint)sqrt((double)(h * h + v * v));
-    gint sel = (len * 10) / 100;
-    double rad = 15.0 * G_PI / 180.0;
-    gint lx = (gint)(tx + sel * cos(theta - rad + G_PI));
-    gint ly = (gint)(ty + sel * sin(theta - rad + G_PI));
-    gint rx = (gint)(tx + sel * cos(theta + rad + G_PI));
-    gint ry = (gint)(ty + sel * sin(theta + rad + G_PI));
-    stroke_segment(f, tx, ty, lx, ly, width, c);
-    stroke_segment(f, tx, ty, rx, ry, width, c);
+    ArrowHead head = arrow_head_points(fx, fy, tx, ty);
+    stroke_segment(f, tx, ty, head.lx, head.ly, width, c);
+    stroke_segment(f, tx, ty, head.rx, head.ry, width, c);
 }
 
 /* START_HEAD swaps the end points as the reference does. BOTH_HEAD puts a
@@ -457,8 +467,21 @@ static gboolean blur_wanted(GstNvDsOsd *self, const NvDsObjectMeta *obj)
     return FALSE;
 }
 
-#define BLUR_GRID 32
-#define BLUR_KERNEL 7
+static const NvOSD_MaskParams *blur_mask(GstNvDsOsd *self, const NvDsObjectMeta *obj)
+{
+    const NvOSD_MaskParams *mask = &obj->mask_params;
+    if (self->blur_bbox != 2 || !mask->data || !mask->width || !mask->height ||
+        mask->size / sizeof(float) / mask->width < mask->height)
+        return NULL;
+    return mask;
+}
+
+static gboolean blur_mask_covers(const NvOSD_MaskParams *mask, gint gx, gint gy)
+{
+    guint mx = (guint)(gx / (float)OSD_BLUR_GRID * mask->width);
+    guint my = (guint)(gy / (float)OSD_BLUR_GRID * mask->height);
+    return mask->data[(gsize)my * mask->width + mx] != 0.f;
+}
 
 /* The cuOSD box blur (cuosd_draw_boxblur in src/utils/nvll_osd_hip): the box
  * is sampled onto a 32x32 grid, each cell averaged over a 7x7 window, and
@@ -469,24 +492,24 @@ static void blur_box(GstVideoFrame *f, gint left, gint top, gint right, gint bot
     gint W = (gint)GST_VIDEO_FRAME_WIDTH(f);
     gint H = (gint)GST_VIDEO_FRAME_HEIGHT(f);
     gint bw = right - left, bh = bottom - top;
-    guint8 grid[BLUR_GRID][BLUR_GRID][3];
-    guint8 out[BLUR_GRID][BLUR_GRID][3];
+    guint8 grid[OSD_BLUR_GRID][OSD_BLUR_GRID][3];
+    guint8 out[OSD_BLUR_GRID][OSD_BLUR_GRID][3];
     if (bw < 3 || bh < 3)
         return;
-    for (gint iy = 0; iy < BLUR_GRID; iy++) {
-        gint sy = CLAMP((gint)(iy / (float)BLUR_GRID * (float)bh + 0.5f + top), 0, H - 1);
-        for (gint ix = 0; ix < BLUR_GRID; ix++) {
-            gint sx = CLAMP((gint)(ix / (float)BLUR_GRID * (float)bw + 0.5f + left), 0, W - 1);
+    for (gint iy = 0; iy < OSD_BLUR_GRID; iy++) {
+        gint sy = CLAMP((gint)(iy / (float)OSD_BLUR_GRID * (float)bh + 0.5f + top), 0, H - 1);
+        for (gint ix = 0; ix < OSD_BLUR_GRID; ix++) {
+            gint sx = CLAMP((gint)(ix / (float)OSD_BLUR_GRID * (float)bw + 0.5f + left), 0, W - 1);
             get_rgb(f, sx, sy, &grid[iy][ix][0], &grid[iy][ix][1], &grid[iy][ix][2]);
         }
     }
-    for (gint iy = 0; iy < BLUR_GRID; iy++) {
-        for (gint ix = 0; ix < BLUR_GRID; ix++) {
+    for (gint iy = 0; iy < OSD_BLUR_GRID; iy++) {
+        for (gint ix = 0; ix < OSD_BLUR_GRID; ix++) {
             guint sum[3] = {0, 0, 0}, n = 0;
-            for (gint i = -BLUR_KERNEL / 2; i <= BLUR_KERNEL / 2; i++) {
-                for (gint j = -BLUR_KERNEL / 2; j <= BLUR_KERNEL / 2; j++) {
+            for (gint i = -OSD_BLUR_KERNEL / 2; i <= OSD_BLUR_KERNEL / 2; i++) {
+                for (gint j = -OSD_BLUR_KERNEL / 2; j <= OSD_BLUR_KERNEL / 2; j++) {
                     gint u = iy + i, v = ix + j;
-                    if (u < 0 || u >= BLUR_GRID || v < 0 || v >= BLUR_GRID)
+                    if (u < 0 || u >= OSD_BLUR_GRID || v < 0 || v >= OSD_BLUR_GRID)
                         continue;
                     for (gint c = 0; c < 3; c++)
                         sum[c] += grid[u][v][c];
@@ -498,18 +521,14 @@ static void blur_box(GstVideoFrame *f, gint left, gint top, gint right, gint bot
         }
     }
     for (gint y = MAX(top, 0); y < MIN(bottom, H); y++) {
-        gint gy = (gint)((y - top) / (float)bh * BLUR_GRID);
+        gint gy = (gint)((y - top) / (float)bh * OSD_BLUR_GRID);
         for (gint x = MAX(left, 0); x < MIN(right, W); x++) {
-            gint gx = (gint)((x - left) / (float)bw * BLUR_GRID);
+            gint gx = (gint)((x - left) / (float)bw * OSD_BLUR_GRID);
             NvOSD_ColorParams c;
-            if (gx >= BLUR_GRID || gy >= BLUR_GRID)
+            if (gx >= OSD_BLUR_GRID || gy >= OSD_BLUR_GRID)
                 continue;
-            if (mask) {
-                guint mx = (guint)(gx / (float)BLUR_GRID * mask->width);
-                guint my = (guint)(gy / (float)BLUR_GRID * mask->height);
-                if (mask->data[my * mask->width + mx] == 0.f)
-                    continue;
-            }
+            if (mask && !blur_mask_covers(mask, gx, gy))
+                continue;
             c.red = out[gy][gx][0] / 255.0;
             c.green = out[gy][gx][1] / 255.0;
             c.blue = out[gy][gx][2] / 255.0;
@@ -533,16 +552,11 @@ static void blur_objects(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *batc
             continue;
         for (NvDsObjectMetaList *ol = frame->obj_meta_list; ol; ol = ol->next) {
             NvDsObjectMeta *obj = (NvDsObjectMeta *)ol->data;
-            const NvOSD_MaskParams *m;
             if (!obj || !blur_wanted(self, obj))
                 continue;
-            m = &obj->mask_params;
-            if (self->blur_bbox != 2 || !m->data || !m->width || !m->height ||
-                m->size / sizeof(float) < (size_t)m->width * m->height)
-                m = NULL;
             const NvOSD_RectParams *r = &obj->rect_params;
             blur_box(f, (gint)r->left, (gint)r->top, (gint)(r->left + r->width),
-                     (gint)(r->top + r->height), m);
+                     (gint)(r->top + r->height), blur_mask(self, obj));
         }
     }
 }
@@ -659,31 +673,38 @@ static void draw_text_spec(GstVideoFrame *f, const OsdTextSpec *spec)
  * string follows the Apache nvll_osd reference: CPU mode prints
  * "Y-M-D  HH:MM:SS" (put_text_cpu), GPU mode "YYYY-MM-DD HH:MM:SS"
  * (cuosd_draw_clock). */
+static gboolean clock_text(GstNvDsOsd *self, char *text, gsize size, OsdTextSpec *spec)
+{
+    struct tm tm;
+    time_t now = time(NULL);
+    guint c = self->clock_color;
+    if (!self->display_clock || !localtime_r(&now, &tm))
+        return FALSE;
+    if (self->process_mode == MODE_CPU)
+        g_snprintf(text, size, "%d-%d-%d  %02d:%02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1,
+                   tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    else if (!strftime(text, size, "%Y-%m-%d %H:%M:%S", &tm))
+        return FALSE;
+    *spec = (OsdTextSpec){
+        .x = (int)MIN(self->x_clock_offset, (guint)G_MAXINT),
+        .y = (int)MIN(self->y_clock_offset, (guint)G_MAXINT),
+        .text = text,
+        .font_size = self->clock_font_size,
+        .font_name = self->font,
+        .r = (c >> 24) & 0xff,
+        .g = (c >> 16) & 0xff,
+        .b = (c >> 8) & 0xff,
+        .a = (float)(c & 0xff) / 255.f,
+    };
+    return TRUE;
+}
+
 static void draw_clock(GstNvDsOsd *self, GstVideoFrame *f)
 {
     char text[64];
-    struct tm tm;
-    time_t now = time(NULL);
     OsdTextSpec spec;
-    guint c = self->clock_color;
-    if (!self->display_clock || !localtime_r(&now, &tm))
-        return;
-    if (self->process_mode == MODE_CPU)
-        g_snprintf(text, sizeof(text), "%d-%d-%d  %02d:%02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1,
-                   tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
-    else
-        strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", &tm);
-    memset(&spec, 0, sizeof(spec));
-    spec.x = (int)MIN(self->x_clock_offset, (guint)G_MAXINT);
-    spec.y = (int)MIN(self->y_clock_offset, (guint)G_MAXINT);
-    spec.text = text;
-    spec.font_size = self->clock_font_size;
-    spec.font_name = self->font;
-    spec.r = (c >> 24) & 0xff;
-    spec.g = (c >> 16) & 0xff;
-    spec.b = (c >> 8) & 0xff;
-    spec.a = (float)(c & 0xff) / 255.f;
-    draw_text_spec(f, &spec);
+    if (clock_text(self, text, sizeof(text), &spec))
+        draw_text_spec(f, &spec);
 }
 
 static void draw_texts_from_batch(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta *batch)
@@ -1311,31 +1332,129 @@ static gboolean map_surface_frame(GstNvDsOsd *self, NvBufSurfaceParams *sp, GstV
 }
 
 #ifdef HAVE_NVLL_OSD_HIP
-/* Boxes and text only: the HIP kernels draw them straight into the surface. */
-static gboolean device_draw_only(GstNvDsOsd *self, NvDsBatchMeta *batch)
+static OsdGpuColor device_color(const NvOSD_ColorParams *color)
 {
-    if (self->display_clock || self->blur_bbox)
-        return FALSE;
+    OsdGpuColor result;
+    color_u8(color, &result.r, &result.g, &result.b, &result.a);
+    return result;
+}
+
+static void append_segment(GArray *shapes, double x0, double y0, double x1, double y1, double width,
+                           OsdGpuColor color)
+{
+    OsdGpuShape shape = {.geometry.segment = {x0, y0, x1, y1, width}, .color = color};
+    g_array_append_val(shapes, shape);
+}
+
+static void append_arrow_head(GArray *shapes, double x0, double y0, double x1, double y1,
+                              double width, OsdGpuColor color)
+{
+    ArrowHead head = arrow_head_points(x0, y0, x1, y1);
+    append_segment(shapes, x1, y1, head.lx, head.ly, width, color);
+    append_segment(shapes, x1, y1, head.rx, head.ry, width, color);
+}
+
+static void collect_shapes(NvDsBatchMeta *batch, GArray *shapes)
+{
     for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
         NvDsFrameMeta *frame = fl->data;
         if (!frame)
             continue;
-        if (self->display_mask)
-            for (NvDsObjectMetaList *ol = frame->obj_meta_list; ol; ol = ol->next) {
-                NvDsObjectMeta *obj = ol->data;
-                if (obj && obj->mask_params.data)
-                    return FALSE;
-            }
         for (NvDisplayMetaList *dl = frame->display_meta_list; dl; dl = dl->next) {
             NvDsDisplayMeta *dm = dl->data;
-            if (dm && (dm->num_lines || dm->num_arrows || dm->num_circles))
+            if (!dm)
+                continue;
+            for (guint i = 0; i < MIN(dm->num_lines, MAX_ELEMENTS_IN_DISPLAY_META); i++) {
+                const NvOSD_LineParams *line = &dm->line_params[i];
+                append_segment(shapes, line->x1, line->y1, line->x2, line->y2, line->line_width,
+                               device_color(&line->line_color));
+            }
+            for (guint i = 0; i < MIN(dm->num_arrows, MAX_ELEMENTS_IN_DISPLAY_META); i++) {
+                const NvOSD_ArrowParams *arrow = &dm->arrow_params[i];
+                if (arrow->arrow_width > OSD_MAX_BORDER_WIDTH)
+                    continue;
+                gboolean reverse = arrow->arrow_head == START_HEAD;
+                double x0 = (gint)(reverse ? arrow->x2 : arrow->x1);
+                double y0 = (gint)(reverse ? arrow->y2 : arrow->y1);
+                double x1 = (gint)(reverse ? arrow->x1 : arrow->x2);
+                double y1 = (gint)(reverse ? arrow->y1 : arrow->y2);
+                OsdGpuColor color = device_color(&arrow->arrow_color);
+                append_segment(shapes, x0, y0, x1, y1, arrow->arrow_width, color);
+                append_arrow_head(shapes, x0, y0, x1, y1, arrow->arrow_width, color);
+                if (arrow->arrow_head == BOTH_HEAD)
+                    append_arrow_head(shapes, x1, y1, x0, y0, arrow->arrow_width, color);
+            }
+            for (guint i = 0; i < MIN(dm->num_circles, MAX_ELEMENTS_IN_DISPLAY_META); i++) {
+                const NvOSD_CircleParams *circle = &dm->circle_params[i];
+                OsdGpuShape shape = {
+                    .geometry.circle = {circle->xc, circle->yc, circle->radius,
+                                        circle->circle_width ? circle->circle_width : 2},
+                    .color = device_color(&circle->circle_color),
+                    .is_circle = TRUE,
+                };
+                if (circle->has_bg_color)
+                    shape.fill = device_color(&circle->bg_color);
+                g_array_append_val(shapes, shape);
+            }
+        }
+    }
+}
+
+static void collect_blurs(GstNvDsOsd *self, NvDsBatchMeta *batch, GArray *blurs)
+{
+    if (!self->blur_bbox)
+        return;
+    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
+        NvDsFrameMeta *frame = fl->data;
+        if (!frame)
+            continue;
+        for (NvDsObjectMetaList *ol = frame->obj_meta_list; ol; ol = ol->next) {
+            NvDsObjectMeta *obj = ol->data;
+            if (!obj || !blur_wanted(self, obj))
+                continue;
+            const NvOSD_RectParams *r = &obj->rect_params;
+            OsdGpuBlur blur = {
+                .left = (gint)r->left,
+                .top = (gint)r->top,
+                .right = (gint)(r->left + r->width),
+                .bottom = (gint)(r->top + r->height),
+            };
+            if ((int64_t)blur.right - blur.left < 3 || (int64_t)blur.bottom - blur.top < 3)
+                continue;
+            const NvOSD_MaskParams *mask = blur_mask(self, obj);
+            if (!mask) {
+                memset(blur.mask_rows, 0xff, sizeof(blur.mask_rows));
+            }
+            else {
+                for (gint y = 0; y < OSD_BLUR_GRID; y++)
+                    for (gint x = 0; x < OSD_BLUR_GRID; x++)
+                        if (blur_mask_covers(mask, x, y))
+                            blur.mask_rows[y] |= UINT32_C(1) << x;
+            }
+            g_array_append_val(blurs, blur);
+        }
+    }
+}
+
+static gboolean device_draw_only(GstNvDsOsd *self, NvDsBatchMeta *batch)
+{
+    if (!self->display_mask)
+        return TRUE;
+    for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
+        NvDsFrameMeta *frame = fl->data;
+        if (!frame)
+            continue;
+        for (NvDsObjectMetaList *ol = frame->obj_meta_list; ol; ol = ol->next) {
+            NvDsObjectMeta *obj = ol->data;
+            if (obj && obj->mask_params.data)
                 return FALSE;
         }
     }
     return TRUE;
 }
 
-static gboolean draw_on_device(GstNvDsOsd *self, NvBufSurface *s, guint index, NvDsBatchMeta *batch)
+static GstFlowReturn draw_on_device(GstNvDsOsd *self, NvBufSurface *s, guint index,
+                                    NvDsBatchMeta *batch)
 {
     const GstVideoInfo *info = &GST_VIDEO_FILTER(self)->in_info;
     NvBufSurfaceParams *sp = &s->surfaceList[index];
@@ -1344,39 +1463,81 @@ static gboolean draw_on_device(GstNvDsOsd *self, NvBufSurface *s, guint index, N
         sp->width != (guint)GST_VIDEO_INFO_WIDTH(info) ||
         sp->height != (guint)GST_VIDEO_INFO_HEIGHT(info) || !osd_gpu_available() ||
         !device_draw_only(self, batch))
-        return FALSE;
+        return GST_FLOW_NOT_SUPPORTED;
     OsdGpuText texts[OSD_GPU_MAX_TEXTS + 1];
     int nt = collect_texts(self, batch, texts, OSD_GPU_MAX_TEXTS + 1);
     if (nt > OSD_GPU_MAX_TEXTS)
-        return FALSE;
+        return GST_FLOW_NOT_SUPPORTED;
+    char clock[64];
+    OsdTextSpec spec;
+    OsdGpuText clock_label;
+    gboolean show_clock = clock_text(self, clock, sizeof(clock), &spec);
+    if (show_clock)
+        clock_label = (OsdGpuText){
+            .x = spec.x,
+            .y = spec.y,
+            .text = spec.text,
+            .font_size = spec.font_size,
+            .font_name = spec.font_name,
+            .r = spec.r,
+            .g = spec.g,
+            .b = spec.b,
+            .a = spec.a,
+        };
     GArray *rects = self->device_rects;
+    GArray *shapes = self->device_shapes;
+    GArray *blurs = self->device_blurs;
     g_array_set_size(rects, 0);
+    g_array_set_size(shapes, 0);
+    g_array_set_size(blurs, 0);
     collect_rects(self, batch, rects);
-    int rc = osd_gpu_draw_rgba_device((unsigned char *)sp->dataPtr, (int)sp->width, (int)sp->height,
-                                      (int)sp->pitch, (int)self->gpu_id,
-                                      (const OsdGpuRect *)rects->data, (int)rects->len, texts, nt);
-    /* DS posts an element error when its GPU draw fails. Here a failed HIP
-     * draw falls back to a host map of the same surface, as the element's
-     * GPU-to-CPU fallback already does, so the output is identical and an
-     * AMD pipeline keeps running. */
+    collect_shapes(batch, shapes);
+    collect_blurs(self, batch, blurs);
+    int rc;
+    if (shapes->len || blurs->len || show_clock) {
+        const OsdGpuOverlays overlays = {
+            .rects = (const OsdGpuRect *)rects->data,
+            .nrects = (int)rects->len,
+            .texts = texts,
+            .ntexts = nt,
+            .shapes = (const OsdGpuShape *)shapes->data,
+            .nshapes = (int)shapes->len,
+            .blurs = (const OsdGpuBlur *)blurs->data,
+            .nblurs = (int)blurs->len,
+            .clock = show_clock ? &clock_label : NULL,
+            .blur_scratch = &self->blur_scratch,
+        };
+        rc = osd_gpu_draw_rgba_device_overlays(sp->dataPtr, (int)sp->width, (int)sp->height,
+                                               (int)sp->pitch, (int)self->gpu_id, &overlays);
+    }
+    else {
+        rc = osd_gpu_draw_rgba_device(sp->dataPtr, (int)sp->width, (int)sp->height, (int)sp->pitch,
+                                      (int)self->gpu_id, (const OsdGpuRect *)rects->data,
+                                      (int)rects->len, texts, nt);
+    }
+    if (rc == OSD_GPU_DRAW_INCOMPLETE) {
+        GST_ELEMENT_ERROR(self, RESOURCE, FAILED, ("Unable to draw on the NVMM surface"),
+                          ("HIP left an incomplete overlay on the device surface"));
+        return GST_FLOW_ERROR;
+    }
     if (rc != 0 && !self->gpu_fallback_warned) {
         GST_WARNING_OBJECT(self,
                            "HIP OSD draw on the device surface failed; drawing on a host map");
         self->gpu_fallback_warned = TRUE;
     }
-    return rc == 0;
+    return rc == 0 ? GST_FLOW_OK : GST_FLOW_NOT_SUPPORTED;
 }
 #endif
 
-/* Boxes and text go straight to device memory with process-mode=GPU;
- * anything else draws on a host map of surface index, written back on
- * unmap. */
+/* Supported GPU overlays draw in device memory. The host fallback writes
+ * changes to the surface on unmap. */
 static GstFlowReturn draw_surface_frame(GstNvDsOsd *self, NvBufSurface *s, guint index,
                                         NvDsBatchMeta *batch)
 {
 #ifdef HAVE_NVLL_OSD_HIP
-    if (draw_on_device(self, s, index, batch))
-        return GST_FLOW_OK;
+    GstFlowReturn flow = draw_on_device(self, s, index, batch);
+    if (flow != GST_FLOW_NOT_SUPPORTED)
+        return flow;
 #endif
     if (NvBufSurfaceMap(s, (int)index, -1, NVBUF_MAP_READ_WRITE) != 0) {
         GST_ELEMENT_ERROR(self, RESOURCE, FAILED, ("Unable to map info from buffer"),
@@ -1749,6 +1910,12 @@ static void gst_nvds_osd_finalize(GObject *obj)
     g_free(self->blur_gie_class_ids);
     g_array_free(self->blur_pairs, TRUE);
     g_clear_pointer(&self->device_rects, g_array_unref);
+#ifdef HAVE_NVLL_OSD_HIP
+    g_clear_pointer(&self->device_shapes, g_array_unref);
+    g_clear_pointer(&self->device_blurs, g_array_unref);
+    if (osd_gpu_blur_scratch_clear(&self->blur_scratch) != 0)
+        GST_WARNING_OBJECT(self, "could not release HIP blur scratch memory");
+#endif
     G_OBJECT_CLASS(gst_nvds_osd_parent_class)->finalize(obj);
 }
 
@@ -1863,6 +2030,8 @@ static void gst_nvds_osd_init(GstNvDsOsd *self)
     self->blur_pairs = g_array_new(FALSE, FALSE, sizeof(gint));
 #ifdef HAVE_NVLL_OSD_HIP
     self->device_rects = g_array_new(FALSE, FALSE, sizeof(OsdGpuRect));
+    self->device_shapes = g_array_new(FALSE, FALSE, sizeof(OsdGpuShape));
+    self->device_blurs = g_array_new(FALSE, FALSE, sizeof(OsdGpuBlur));
 #endif
     self->blur_bbox = 0;
     self->gpu_fallback_warned = FALSE;

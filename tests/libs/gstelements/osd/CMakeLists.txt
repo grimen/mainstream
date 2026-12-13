@@ -46,7 +46,9 @@ target_link_options(test_nvdsosd_nvmm_faults PRIVATE "-Wl,--wrap=NvBufSurfaceMap
                     "-Wl,--wrap=gst_video_frame_map")
 get_target_property(OSD_NVMM_FAULTS_DEFS gstelements_osd INTERFACE_COMPILE_DEFINITIONS)
 if(OSD_NVMM_FAULTS_DEFS MATCHES "HAVE_NVLL_OSD_HIP")
-    target_link_options(test_nvdsosd_nvmm_faults PRIVATE "-Wl,--wrap=osd_gpu_draw_rgba_device")
+    target_link_options(test_nvdsosd_nvmm_faults PRIVATE "-Wl,--wrap=osd_gpu_draw_rgba_device"
+                        "-Wl,--wrap=osd_gpu_draw_rgba_device_overlays"
+                        "-Wl,--wrap=osd_gpu_available")
     set_target_properties(test_nvdsosd_nvmm_faults PROPERTIES
                           HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()
