@@ -26,6 +26,8 @@ import time
 from run_pyds_upstream_samples import (
     BOOTSTRAP,
     ROOT,
+    SUBMODULE,
+    amd_run,
     assert_va_decode_output,
     configure_decoder_env,
     generate_clip,
@@ -329,15 +331,27 @@ def extract_pinned_ssd(base, work):
                 target.write_bytes(source.read())
 
 
+def rtsp_output_hooks(*, standin):
+    """Hooks for the samples that publish RTP for an RTSP server.
+
+    The stand-in replaces a missing GstRtspServer and also redirects the RTP
+    to loopback; with the real server only the loopback redirect applies.
+    """
+    name = "pyds_rtsp_standin.py" if standin else "pyds_rtsp_loopback.py"
+    return [ROOT / "tests/bindings" / name]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", required=True, choices=sorted(APP_SCRIPTS))
     parser.add_argument("--build", type=pathlib.Path, default=ROOT / "build")
     args = parser.parse_args()
     app = args.app
-    amd = os.environ.get("MAINSTREAM_RUN_AMD_PYTHON_APPS") == "1"
+    amd = amd_run()
     ssd_upstream = os.environ.get("DEEPSTREAM_PYTHON_APPS_SSD")
     base_upstream = os.environ.get("DEEPSTREAM_PYTHON_APPS")
+    if not base_upstream and amd and SUBMODULE.is_dir():
+        base_upstream = str(SUBMODULE)
     legacy_ssd = app == "deepstream-ssd-parser" and not ssd_upstream
     upstream = (ssd_upstream or base_upstream) if app == "deepstream-ssd-parser" else base_upstream
     if not upstream:
@@ -434,12 +448,13 @@ def main():
                 check=False,
             )
             rtsp_standin = rtsp_probe.returncode != 0
-            if rtsp_standin:
-                hooks.append(ROOT / "tests/bindings/pyds_rtsp_standin.py")
+            hooks.extend(rtsp_output_hooks(standin=rtsp_standin))
         if app in ("deepstream-ssd-parser", "deepstream-opticalflow") and not require_factory(
             "avenc_mpeg4", env
         ):
             hooks.append(ROOT / "tests/bindings/pyds_mpeg4_compat.py")
+        # The sample encodes MPEG-4 (avenc_mpeg4); the compat hook swaps in H.264.
+        flow_codec = "h264" if ROOT / "tests/bindings/pyds_mpeg4_compat.py" in hooks else "mpeg4"
         if hooks:
             env["MAINSTREAM_PYDS_BOOTSTRAP_HOOK"] = os.pathsep.join(map(str, hooks))
         prepare_configs(work, apps, app, parser_lib)
@@ -561,7 +576,9 @@ def main():
                 text=True,
                 timeout=15,
             )
-            assert video.stdout.strip() == "h264", "optical-flow MP4 has no H.264 stream"
+            assert video.stdout.strip() == flow_codec, (
+                f"optical-flow MP4 stream is {video.stdout.strip()!r}, expected {flow_codec}"
+            )
         if app == "deepstream-ssd-parser":
             assert (work / "out.mp4").stat().st_size > 0, "no encoded SSD output video"
         print(f"{app}: completion and key probe output asserted")

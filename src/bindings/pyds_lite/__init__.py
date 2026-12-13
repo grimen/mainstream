@@ -4,6 +4,7 @@ Porting rule: `import pyds` → `import pyds_lite as pyds` for the census surfac
 
 import ctypes
 import enum
+import functools
 import pathlib
 import traceback
 import types
@@ -1322,9 +1323,33 @@ alloc_nvds_buf_surface = _alloc_nvds_buf_surface
 free_nvds_buf_surface = _free_nvds_buf_surface
 
 
+@functools.cache
+def _nvds_buf_array_type():
+    import numpy as np
+
+    class NvDsBufArray(np.ndarray):
+        """NumPy view of a mapped NvBufSurface plane; unmap() releases the map."""
+
+        def unmap(self):
+            view = self
+            while isinstance(view, np.ndarray):
+                view = view.base
+            if isinstance(view, NvDsBufSurface):
+                view.unmap()
+
+    return np, NvDsBufArray
+
+
 def get_nvds_buf_surface(gst_buffer_or_surf, batch_id=0):
-    """Map plane 0 for CPU. Accepts GstBuffer hash or NvBufSurface pointer."""
-    return NvDsBufSurface(gst_buffer_or_surf, batch_id, 0, gpu=False)
+    """Map plane 0 for CPU and return it as a NumPy array, as DS pyds does.
+
+    Accepts a GstBuffer hash or an NvBufSurface pointer. The array is a view of
+    the mapped plane (no copy), shaped (height, width, channels) for packed
+    formats such as RGBA.
+    """
+    view = NvDsBufSurface(gst_buffer_or_surf, batch_id, 0, gpu=False)
+    np, array_type = _nvds_buf_array_type()
+    return np.asarray(view).view(array_type)
 
 
 class _NvDsGpuSurfaceInfo(tuple):

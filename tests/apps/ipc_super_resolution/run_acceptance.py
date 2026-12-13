@@ -17,7 +17,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from test_contract import assert_run
+from test_contract import FRAMES, assert_run
 
 
 def digest(path: Path) -> str:
@@ -302,11 +302,15 @@ def main() -> int:
                     stderr=subprocess.STDOUT,
                 )
                 try:
-                    for _ in range(300):
+                    # The oracle needs FRAMES super-resolved frames out of the
+                    # client's nvdsosd, not just FRAMES received ones; the
+                    # first frame waits for the inference engines to build.
+                    last = f"IPC_SUPER_RESOLUTION_SR frame={FRAMES - 1} "
+                    for _ in range(1800):
                         if client.poll() is not None:
                             break
                         time.sleep(0.1)
-                        if "IPC_SUPER_RESOLUTION_CLIENT frame=7 " in client_log_path.read_text():
+                        if last in client_log_path.read_text():
                             client.send_signal(signal.SIGINT)
                             break
                     client.wait(timeout=30)

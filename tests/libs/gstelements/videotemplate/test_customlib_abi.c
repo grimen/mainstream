@@ -182,13 +182,14 @@ static void test_caps_events_query(void)
     CHECK(query && strcmp(query, "cxx-ids") == 0, "QueryProperties");
     g_free(query);
 
-    got = nvds_customlib_get_compatible_caps(&lib, GST_PAD_SINK, in_caps, out_caps);
-    CHECK(got && gst_caps_is_equal(got, out_caps), "compatible caps refs othercaps");
+    /* The library owns the othercaps reference it is given. */
+    got = nvds_customlib_get_compatible_caps(&lib, GST_PAD_SINK, in_caps, gst_caps_ref(out_caps));
+    CHECK(got && gst_caps_is_equal(got, out_caps), "compatible caps returns othercaps");
     if (got)
         gst_caps_unref(got);
-    CHECK(refcount(out_caps) == out0 + 1, "compatible caps ref returned to caller");
+    CHECK(refcount(out_caps) == out0 + 1, "othercaps reference consumed by the library");
 
-    got = nvds_customlib_get_compatible_caps(&lib, GST_PAD_SINK, rgb, rgb);
+    got = nvds_customlib_get_compatible_caps(&lib, GST_PAD_SINK, rgb, gst_caps_ref(rgb));
     CHECK(got && gst_caps_is_empty(got), "RGB is an empty caps intersection");
     if (got)
         gst_caps_unref(got);

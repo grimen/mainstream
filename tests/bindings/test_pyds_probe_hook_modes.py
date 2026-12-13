@@ -46,10 +46,8 @@ def check_loaded_mode(mode, Gst):
         "preprocess": ("nvinfer", "primary-inference"),
         "imagedata": ("nvinfer", "primary-inference"),
     }[mode]
-    target_element = Gst.ElementFactory.make(*target)
+    Gst.ElementFactory.make(*target)
     expected = [(target[1], Gst.PadProbeType.BUFFER, "adapt")]
-    if mode == "imagedata":
-        expected.insert(0, (target[1], Gst.PadProbeType.BUFFER, "capture_image"))
     assert probes == expected
     if mode == "preprocess":
         encoder = Gst.ElementFactory.make("nvv4l2h264enc", "encoder")
@@ -63,40 +61,19 @@ def check_loaded_mode(mode, Gst):
             Gst.Caps.from_string("video/x-raw,format=I420")
         )
     elif mode == "imagedata":
-        import ctypes
-        import gc
-
-        import numpy as np
         import pyds
 
+        # Headless: only the EGL renderer becomes a fakesink.
         renderer = Gst.ElementFactory.make("nveglglessink", "nvvideo-renderer")
         assert renderer.get_factory().get_name() == "fakesink"
+        # The sample's NVMM RGBA capsfilter and pyds.get_nvds_buf_surface are
+        # what DS runs: the hook leaves both alone, so the probe reads the
+        # converter's batch surface itself.
         filter_ = Gst.ElementFactory.make("capsfilter", "filter1")
-        filter_.set_property("caps", Gst.Caps.from_string("video/x-raw(memory:NVMM),format=RGBA"))
-        assert filter_.get_property("caps").is_equal(
-            Gst.Caps.from_string("video/x-raw,format=RGBA")
-        )
-        caps = Gst.Caps.from_string("video/x-raw,format=RGBA,width=2,height=1,framerate=15/1")
-        buffer = Gst.Buffer.new_wrapped(bytes(range(16)))
-        first = hook["rgba_from_buffer"](buffer, caps, 0)
-        second = hook["rgba_from_buffer"](buffer, caps, 1)
-        assert first.shape == (1, 2, 4) and second.shape == (1, 2, 4)
-        assert np.array_equal(first.reshape(-1), np.arange(8, dtype=np.uint8))
-        assert np.array_equal(second.reshape(-1), np.arange(8, 16, dtype=np.uint8))
-        state = hook["get_image_surface"].__globals__
-        state["image_buffers"][hash(buffer)] = (buffer, caps)
-        copied = pyds.get_nvds_buf_surface(hash(buffer), 1)
-        state["image_buffers"].clear()
-        del buffer
-        gc.collect()
-        assert np.array_equal(copied.reshape(-1), np.arange(8, 16, dtype=np.uint8))
-        buffer = Gst.Buffer.new_wrapped(bytes(range(16)))
-        try:
-            hook["rgba_from_buffer"](buffer, caps, 2)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("accepted an out-of-range RGBA batch_id")
+        nvmm_rgba = Gst.Caps.from_string("video/x-raw(memory:NVMM),format=RGBA")
+        filter_.set_property("caps", nvmm_rgba)
+        assert filter_.get_property("caps").is_equal(nvmm_rgba)
+        assert pyds.get_nvds_buf_surface.__module__ == "pyds_lite"
         tiler = Gst.ElementFactory.make("identity", "nvtiler")
 
         def tiler_sink_pad_buffer_probe(_pad, _info, _data):
@@ -105,49 +82,7 @@ def check_loaded_mode(mode, Gst):
         tiler.get_static_pad("sink").add_probe(
             Gst.PadProbeType.BUFFER, tiler_sink_pad_buffer_probe, None
         )
-        assert probes[-1] == ("nvtiler", Gst.PadProbeType.BUFFER, "safe_image_probe")
-
-        class EmptyInfo:
-            def get_buffer(self):
-                return None
-
-        assert (
-            callbacks[-1](tiler.get_static_pad("sink"), EmptyInfo(), None) == Gst.PadProbeReturn.OK
-        )
-        fixture = ctypes.CDLL(os.environ["PYDS_SUITE_FIXTURE"])
-        fixture.pyds_suite_test_attach_nv12_batch.argtypes = [ctypes.c_void_p]
-        fixture.pyds_suite_test_attach_nv12_batch.restype = ctypes.c_uint
-        batch_buffer = Gst.Buffer.new()
-        assert fixture.pyds_suite_test_attach_nv12_batch(hash(batch_buffer)) == 2
-        tiler_buffer = batch_buffer.copy_deep()
-        assert hash(tiler_buffer) != hash(batch_buffer)
-
-        def tiler_sink_pad_buffer_probe(_pad, info, _data):
-            first_frame = pyds.get_nvds_buf_surface(hash(info.get_buffer()), 0)
-            second_frame = pyds.get_nvds_buf_surface(hash(info.get_buffer()), 1)
-            assert first_frame.shape == second_frame.shape == (2, 4, 4)
-            assert int(second_frame[0, 0, 0]) - int(first_frame[0, 0, 0]) > 100
-            return Gst.PadProbeReturn.OK
-
-        tiler.get_static_pad("sink").add_probe(
-            Gst.PadProbeType.BUFFER, tiler_sink_pad_buffer_probe, None
-        )
-
-        class BatchInfo:
-            def get_buffer(self):
-                return tiler_buffer
-
-        class SourceInfo:
-            def get_buffer(self):
-                return batch_buffer
-
-        assert (
-            callbacks[0](target_element.get_static_pad("sink"), SourceInfo(), None)
-            == Gst.PadProbeReturn.OK
-        )
-        assert (
-            callbacks[-1](tiler.get_static_pad("sink"), BatchInfo(), None) == Gst.PadProbeReturn.OK
-        )
+        assert probes[-1] == ("nvtiler", Gst.PadProbeType.BUFFER, "tiler_sink_pad_buffer_probe")
     elif mode == "opticalflow":
         Gst.ElementFactory.make("nvof", "nvopticalflow")
         assert probes[-1] == ("nvopticalflow", Gst.PadProbeType.BUFFER, "capture")

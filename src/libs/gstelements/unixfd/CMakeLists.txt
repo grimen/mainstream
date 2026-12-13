@@ -12,3 +12,5 @@ add_library(gstnvunixfd MODULE plugin.c)
 target_link_libraries(gstnvunixfd PRIVATE gstelements_unixfd)
 set_target_properties(gstnvunixfd PROPERTIES PREFIX ""
                       LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gst-plugins)
+# tests/fixtures/ipc_super_resolution/manifest.json pins gstnvunixfd.so.
+mainstream_reproducible_artifact(gstelements_unixfd gstnvunixfd)

@@ -36,11 +36,18 @@ class FocusedFetchContractTest(unittest.TestCase):
             for executable in (curl, sha):
                 executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
             dest = root / "project models"
+            # Run a copy in an empty checkout: a real checkout may already hold
+            # tests/models/yolo11n.onnx (GPU host), which the script reuses.
+            checkout_scripts = root / "checkout" / "scripts"
+            checkout_scripts.mkdir(parents=True)
+            script = checkout_scripts / SCRIPT.name
+            script.write_bytes(SCRIPT.read_bytes())
+            script.chmod(script.stat().st_mode | stat.S_IXUSR)
             env = os.environ.copy()
             env["PATH"] = f"{bin_dir}:{env['PATH']}"
             result = subprocess.run(
                 [
-                    str(SCRIPT),
+                    str(script),
                     "--only",
                     "yolo11n",
                     "--dest",

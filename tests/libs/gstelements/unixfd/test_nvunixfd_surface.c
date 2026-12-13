@@ -85,7 +85,8 @@ int main(int argc, char **argv)
     gboolean producer_eos, consumer_eos, lifetime_ok;
     int temp_fd, rc = 1;
 
-    if (g_strcmp0(g_getenv("UNIXFD_DMABUF_ENABLE_HARDWARE"), "1") != 0) {
+    if (g_strcmp0(g_getenv("UNIXFD_DMABUF_ENABLE_HARDWARE"), "1") != 0 &&
+        g_strcmp0(g_getenv("MAINSTREAM_REQUIRE_AMD"), "1") != 0) {
         puts("SKIP: surface import test requires explicit hardware opt-in");
         return 0;
     }

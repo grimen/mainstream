@@ -73,6 +73,15 @@ add_test(NAME pyds_harness_modes COMMAND ${Python3_EXECUTABLE}
                                          ${_dsl_repo}/tests/bindings/test_pyds_harness_modes.py)
 add_test(NAME pyds_probe_meta COMMAND ${Python3_EXECUTABLE}
                                       ${_dsl_repo}/tests/bindings/test_pyds_probe_meta.py)
+# Sample hooks keep working when gst-python's Gst overrides reset Gst methods.
+add_test(NAME pyds_gst_init_order
+         COMMAND ${Python3_EXECUTABLE} ${_dsl_repo}/tests/bindings/test_pyds_gst_init_order.py)
+set_tests_properties(
+    pyds_gst_init_order
+    PROPERTIES
+        ENVIRONMENT
+        "PYTHONPATH=${_dsl_repo}/src/bindings;PYDS_SUITE_FIXTURE=$<TARGET_FILE:pyds_suite_fixture>;GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins"
+        TIMEOUT 60)
 add_test(NAME pyds_probe_hook_modes
          COMMAND ${Python3_EXECUTABLE} ${_dsl_repo}/tests/bindings/test_pyds_probe_hook_modes.py)
 set_tests_properties(

@@ -5,10 +5,13 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 get_filename_component(TAO_APP_SUITE_REPO "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+# c_nvocdr and py_nvocdr stay in the manifest as open_backend_absent and are not
+# registered: nvocdr_apps_nvocdr runs both unmodified nvOCDR apps on the open
+# libnvocdr_impl.so.
 foreach(variant IN ITEMS
-  c_detection c_classifier c_segmentation c_mdx c_nvocdr c_pose
+  c_detection c_classifier c_segmentation c_mdx c_pose
   c_preprocessing c_lpr py_detection py_instance_segmentation
-  py_segmentation py_mdx py_nvocdr py_pose py_lpr)
+  py_segmentation py_mdx py_pose py_lpr)
   add_test(NAME tao_app_suite_${variant}
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_variant.py --variant ${variant})
   set_tests_properties(tao_app_suite_${variant} PROPERTIES

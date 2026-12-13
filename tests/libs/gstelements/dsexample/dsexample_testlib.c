@@ -51,9 +51,11 @@ GstCaps *GetCompatibleCaps(void *ctx, GstPadDirection direction, GstCaps *in_cap
     (void)ctx;
     (void)direction;
     (void)in_caps;
-    if (g_getenv("DSX_COMPAT_NULL"))
+    if (g_getenv("DSX_COMPAT_NULL")) {
+        gst_caps_unref(other_caps);
         return NULL;
-    return gst_caps_ref(other_caps);
+    }
+    return other_caps;
 }
 
 int ProcessBuffer(void *ctx, GstBuffer *buf)

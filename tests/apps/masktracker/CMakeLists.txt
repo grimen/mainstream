@@ -6,11 +6,14 @@ endif()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME masktracker_capture_contract COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s
                                                 "${CMAKE_CURRENT_LIST_DIR}" -p test_*.py)
-add_test(NAME masktracker_acceptance COMMAND "${Python3_EXECUTABLE}"
-                                          "${CMAKE_CURRENT_LIST_DIR}/run_acceptance.py")
-set_tests_properties(masktracker_acceptance PROPERTIES SKIP_RETURN_CODE 77)
-
 option(MASKTRACKER_ENABLE_AMD "Register AMD MaskTracker acceptance" OFF)
+# run_acceptance.py alone always skips: only run_amd_acceptance.sh supplies its
+# inputs. With the option ON, masktracker_amd_acceptance runs it instead.
+if(NOT MASKTRACKER_ENABLE_AMD)
+    add_test(NAME masktracker_acceptance COMMAND "${Python3_EXECUTABLE}"
+                                              "${CMAKE_CURRENT_LIST_DIR}/run_acceptance.py")
+    set_tests_properties(masktracker_acceptance PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 if(MASKTRACKER_ENABLE_AMD)
     if(NOT TARGET deepstream-app OR NOT TARGET nvds_masktracker)
         message(FATAL_ERROR "MASKTRACKER_ENABLE_AMD requires the mainstream src build")

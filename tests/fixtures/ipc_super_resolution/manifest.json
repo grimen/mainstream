@@ -31,10 +31,10 @@
     "client_eos_count": 1
   },
   "acceptance_sha256": {
-    "real_app": "ba2c6cfa4f2b552350eb2acd70d3045261e9d5cdd4116219a2323b672e990f50",
-    "sr_custom_lib": "af202d1a4461e302e283e902f8619be0a5e13ac91de4da7fe9ae1e99f0bd481b",
+    "real_app": "3574a8844226318b375d7c11fe5dab9fa38a1cafdba5ce9bc92fd7102b205c63",
+    "sr_custom_lib": "3f26c2027817fd0bb64b71df052b11725830cb908f98f17c237ca06a80602aba",
     "super_resolution.onnx": "28b15f5b64507dcdfae92e1d6dab113367517f0bee4baf1515f0dd8b9f3bef24",
-    "unixfd_plugin": "dc31e3f154bef243d0978917ad1a3fe3ecea7f10fe535616a501078e1f590e2d",
+    "unixfd_plugin": "bd439bed0ff896f8a12bbb466c0045a89f445e764dc4a762f5f4ae5f17f678e7",
     "super_resolution.onnx.data": "61efa59761dcc1f542cb123a499e8c4a9036102074f3b376873cd74526378a97",
     "pgie_config": "da1483bf6e666b520e976b7124a5094db086e7dce44701b7e65623efe48d2993",
     "sgie_config": "9c90c2b77a46c00954f9e24f4972a771c02feca4dca04b362d14d910283a8814",

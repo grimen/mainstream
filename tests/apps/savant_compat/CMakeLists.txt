@@ -137,13 +137,16 @@ if(SAVANT_COMPAT_ENABLE_AMD)
                    "PYTHONPATH=${SAVANT_COMPAT_PURELIB}:${SAVANT_COMPAT_REPO}/examples/savant")
     add_test(NAME savant_compat_opencv COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s
                                            "${CMAKE_CURRENT_LIST_DIR}" -p test_opencv.py)
+    # CuPy and torch must share torch's bundled HIP: setup_savant.sh aliases it
+    # in <checkout>/build/rocm-runtime. The host ROCm in front of it makes torch
+    # report no HIP GPU.
     set_tests_properties(
         savant_compat_opencv
         PROPERTIES
             TIMEOUT
             60
             ENVIRONMENT
-            "PYTHONPATH=${SAVANT_COMPAT_PURELIB}:${SAVANT_COMPAT_REPO}/src/bindings:${CMAKE_BINARY_DIR}/savant"
+            "PYTHONPATH=${SAVANT_COMPAT_PURELIB}:${SAVANT_COMPAT_REPO}/src/bindings:${CMAKE_BINARY_DIR}/savant;LD_LIBRARY_PATH=${SAVANT_COMPAT_REPO}/build/rocm-runtime:/opt/rocm/lib"
     )
     add_custom_target(
         savant_compat_apps

@@ -11,7 +11,7 @@ from unittest import mock
 
 import numpy as np
 import pyds_cv2_compat as cv2
-from run_pyds_extended_samples import FIXTURES, prepare_configs, run_app
+from run_pyds_extended_samples import FIXTURES, prepare_configs, rtsp_output_hooks, run_app
 from run_pyds_upstream_samples import BOOTSTRAP, assert_va_decode_output, configure_decoder_env
 
 
@@ -19,8 +19,12 @@ def main():
     env = {"MAINSTREAM_CPU_NVMM_ALIAS": "1"}
     configure_decoder_env(env, amd=True)
     assert "MAINSTREAM_CPU_NVMM_ALIAS" not in env
-    assert env["GST_PLUGIN_FEATURE_RANK"] == "vah264dec:512"
-    assert env["MAINSTREAM_PYDS_ACCEPT_VA_CAPS"] == "1"
+    # On AMD decodebin picks nvv4l2decoder by rank, as on DeepStream; its VA
+    # backend is what assert_va_decode_output looks for. No caps-feature shim:
+    # the samples' memory:NVMM check sees the decoder's real caps.
+    assert "GST_PLUGIN_FEATURE_RANK" not in env
+    assert "MAINSTREAM_PYDS_ACCEPT_VA_CAPS" not in env
+    assert "MAINSTREAM_PYDS_VA_HOOK" not in env
     assert "GST_ELEMENT_FACTORY:4" in env["GST_DEBUG"]
     assert_va_decode_output('creating element "vah264dec"')
     for output in (
@@ -36,39 +40,30 @@ def main():
             raise AssertionError(f"accepted non-VA decoding: {output}")
     configure_decoder_env(env, amd=False)
     assert env["MAINSTREAM_CPU_NVMM_ALIAS"] == "1"
-    assert "MAINSTREAM_PYDS_ACCEPT_VA_CAPS" not in env
     assert "vah264dec:0" in env["GST_PLUGIN_FEATURE_RANK"]
+    configure_decoder_env(env, amd=True)
+    assert "GST_PLUGIN_FEATURE_RANK" not in env
 
-    os.environ["MAINSTREAM_PYDS_ACCEPT_VA_CAPS"] = "1"
-    os.environ["MAINSTREAM_PYDS_VA_HOOK"] = str(
-        pathlib.Path(__file__).parent / "pyds_va_caps_hook.py"
-    )
     exec(BOOTSTRAP.split("script = sys.argv[1]")[0], {})
     from gi.repository import Gst
 
     Gst.init(None)
-    assert Gst.CapsFeatures.new_single("memory:VAMemory").contains("memory:NVMM")
-    assert Gst.CapsFeatures.new_single("memory:DMABuf").contains("memory:NVMM")
-    assert not Gst.CapsFeatures.new_single("memory:SystemMemory").contains("memory:NVMM")
-    va_hook = Gst.Element.connect.__globals__
-    selected = va_hook["va_decoder_selected"]
-    seen = []
-    decoder = Gst.ElementFactory.make("uridecodebin", "va-selection-test")
+    assert not Gst.CapsFeatures.new_single("memory:VAMemory").contains("memory:NVMM")
 
-    def pad_added(_element, _pad):
-        seen.append(Gst.CapsFeatures.new_single("memory:SystemMemory").contains("memory:NVMM"))
-
-    decoder.connect("pad-added", pad_added)
-    pad = Gst.Pad.new("src", Gst.PadDirection.SRC)
-    try:
-        va_hook["va_decoder_selected"] = lambda _element: False
-        decoder.emit("pad-added", pad)
-        va_hook["va_decoder_selected"] = lambda _element: True
-        decoder.emit("pad-added", pad)
-    finally:
-        va_hook["va_decoder_selected"] = selected
-    assert seen == [False, True]
-    assert not Gst.CapsFeatures.new_single("memory:SystemMemory").contains("memory:NVMM")
+    # The RTSP samples send RTP to 224.224.255.255:5400 and serve it with a
+    # udpsrc on port 5400 that joins no group, so on a host whose multicast
+    # route leaves through a NIC the server never receives a packet. Both the
+    # real RTSP server and the stand-in get the same loopback destination.
+    here = pathlib.Path(__file__).parent
+    assert rtsp_output_hooks(standin=False) == [here / "pyds_rtsp_loopback.py"]
+    assert rtsp_output_hooks(standin=True) == [here / "pyds_rtsp_standin.py"]
+    runpy.run_path(str(here / "pyds_rtsp_loopback.py"))
+    sink = Gst.ElementFactory.make("udpsink", "udpsink")
+    sink.set_property("host", "224.224.255.255")
+    assert sink.get_property("host") == "127.0.0.1"
+    other = Gst.ElementFactory.make("udpsink", "other")
+    other.set_property("host", "10.1.2.3")
+    assert other.get_property("host") == "10.1.2.3"
 
     runpy.run_path(str(pathlib.Path(__file__).parent / "pyds_rtsp_standin.py"))
     from gi.repository import GstRtspServer

@@ -327,6 +327,30 @@ def test_surface_from_gst_buffer():
     pyds._test_gst_buffer_unref(hbuf)
 
 
+def test_surface_is_numpy_rgba():
+    """get_nvds_buf_surface returns the frame as a NumPy array (RGBA), as the
+    DS pyds docstring states (deepstream_python_apps bindings/docstrings/
+    functionsdoc.h, get_nvds_buf_surface). The imagedata sample hands it to
+    cv2.line and np.array(n_frame, copy=True) directly."""
+    import numpy as np
+
+    hbuf = pyds._test_gst_buffer_with_surface(8, 4)
+    frame = pyds.get_nvds_buf_surface(hbuf, 0)
+    check(isinstance(frame, np.ndarray), "get_nvds_buf_surface returns numpy.ndarray")
+    check(frame.dtype == np.uint8, "RGBA frame dtype uint8")
+    check(frame.shape == (4, 8, 4), "RGBA frame shape (height, width, 4)")
+    # A view of the mapped plane, not a copy: a write is seen by a second map.
+    frame[1, 2] = (9, 8, 7, 6)
+    again = pyds.get_nvds_buf_surface(hbuf, 0)
+    check(list(again[1, 2]) == [9, 8, 7, 6], "array is a view of the mapped surface")
+    copy = np.array(frame, copy=True, order="C")
+    check(copy.flags["C_CONTIGUOUS"] and copy.shape == (4, 8, 4), "np.array copy of the frame")
+    pyds.unmap_nvds_buf_surface(again)
+    pyds.unmap_nvds_buf_surface(frame)
+    pyds.unmap_nvds_buf_surface(hbuf, 0)
+    pyds._test_gst_buffer_unref(hbuf)
+
+
 def test_surface_gpu_device_if_available():
     """__cuda_array_interface__ only when memType is not SYSTEM and a device ptr exists."""
     create = getattr(pyds, "_alloc_nvds_buf_surface_mem", None)
@@ -367,6 +391,7 @@ def main():
     test_segmentation_masks()
     test_surface_map_unmap_roundtrip()
     test_surface_from_gst_buffer()
+    test_surface_is_numpy_rgba()
     test_surface_gpu_device_if_available()
     test_header_constants()
     if fails:

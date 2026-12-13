@@ -185,7 +185,13 @@ class Pipeline:
         wrapped = Element(el, name, factory)
         if props:
             wrapped.set(props)
-        if not self._bin.add(el):
+        # gst-python's override of Gst.Bin.add returns None and raises
+        # Gst.AddError; the plain introspected call returns a bool.
+        try:
+            added = self._bin.add(el)
+        except Exception as error:  # noqa: BLE001 - Gst.AddError exists only with gst-python
+            raise RuntimeError(f"failed to add {name!r} to pipeline") from error
+        if added is False:
             raise RuntimeError(f"failed to add {name!r} to pipeline")
         self._elements[name] = wrapped
         return self

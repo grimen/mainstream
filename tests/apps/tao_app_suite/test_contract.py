@@ -158,6 +158,17 @@ class ContractTest(unittest.TestCase):
         self.assertNotIn("c_nvocdr", {item["id"] for item in MANIFEST["models"]})
         self.assertNotIn("py_nvocdr", {item["id"] for item in MANIFEST["models"]})
 
+    def test_preloaded_probe_carries_no_toolchain_runpath(self):
+        # The observer LD_PRELOADs the probe into the host-built app, so the
+        # probe must resolve GStreamer and libc from that process. A RUNPATH
+        # into a Nix store or a build tree loads a second libc next to the
+        # host one, and the app's plugin scan fails.
+        probe = (HERE / "../../.." / MANIFEST["probe"]["path"]).resolve()
+        data = probe.read_bytes()
+        for prefix in (b"/nix/store/", b"/mnt/", b"/home/", b"/tmp/"):
+            with self.subTest(prefix=prefix):
+                self.assertFalse(prefix in data, f"{probe.name} embeds {prefix.decode()}")
+
 
 if __name__ == "__main__":
     unittest.main()

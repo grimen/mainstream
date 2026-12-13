@@ -8,6 +8,8 @@
  * accepted no-ops. connection-* wait for the control socket path.
  * mainstream patch (patches/unixfd-video-layout.patch): derive imported video layout from pad caps
  * when GstVideoMeta is absent, matching upstream IPC buffers.
+ * mainstream patch (patches/unixfd-plane-layout-meta.patch): carry the exported plane layout in a
+ * custom meta that survives unixfdsrc, and restore it as GstVideoMeta on import.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -50,6 +52,76 @@ __attribute__((visibility("default"), used)) guint64 gst_nv_unixfd_import_hits(v
 __attribute__((visibility("default"), used)) guint64 gst_nv_unixfd_host_copy_hits(void)
 {
     return __atomic_load_n(&gst_nv_unixfd_host_copy_hit_count, __ATOMIC_RELAXED);
+}
+
+/* unixfdsrc (GStreamer 1.28 and main) deserializes metas into the buffer
+ * before it appends the received memories, and GstVideoMeta's deserializer
+ * refuses a buffer without memory, so the exported plane layout never
+ * arrives. The sink also sends the layout as this custom meta, whose
+ * GstStructure needs no memory; nvunixfdsrc turns it back into a
+ * GstVideoMeta. A receiver that has not registered the name skips it. */
+#define NV_UNIXFD_LAYOUT_META "GstNvUnixFdPlaneLayout"
+
+static void nv_unixfd_register_layout_meta(void)
+{
+    static gsize once = 0;
+    if (g_once_init_enter(&once)) {
+        if (!gst_meta_get_info(NV_UNIXFD_LAYOUT_META))
+            gst_meta_register_custom_simple(NV_UNIXFD_LAYOUT_META);
+        g_once_init_leave(&once, 1);
+    }
+}
+
+static void nv_unixfd_add_layout_meta(GstBuffer *buf, GstVideoFormat format, guint width,
+                                      guint height, guint n_planes, const gsize *offsets,
+                                      const gint *strides)
+{
+    GstCustomMeta *meta = gst_buffer_add_custom_meta(buf, NV_UNIXFD_LAYOUT_META);
+    GstStructure *s;
+    if (!meta)
+        return;
+    s = gst_custom_meta_get_structure(meta);
+    gst_structure_set(s, "format", G_TYPE_STRING, gst_video_format_to_string(format), "width",
+                      G_TYPE_UINT, width, "height", G_TYPE_UINT, height, "n-planes", G_TYPE_UINT,
+                      n_planes, NULL);
+    for (guint i = 0; i < n_planes; i++) {
+        gchar key[16];
+        g_snprintf(key, sizeof(key), "offset-%u", i);
+        gst_structure_set(s, key, G_TYPE_UINT64, (guint64)offsets[i], NULL);
+        g_snprintf(key, sizeof(key), "stride-%u", i);
+        gst_structure_set(s, key, G_TYPE_INT, strides[i], NULL);
+    }
+}
+
+/* The layout the sink sent, as a GstVideoMeta on buf, which carries the
+ * layout meta. NULL when it is malformed; the caller then falls back to the
+ * caps. */
+static GstVideoMeta *nv_unixfd_video_meta_from_layout(GstBuffer *buf, GstCustomMeta *meta)
+{
+    const GstStructure *s = gst_custom_meta_get_structure(meta);
+    gsize offsets[GST_VIDEO_MAX_PLANES] = {0};
+    gint strides[GST_VIDEO_MAX_PLANES] = {0};
+    guint width = 0, height = 0, n_planes = 0;
+    GstVideoFormat format;
+    format = gst_video_format_from_string(gst_structure_get_string(s, "format"));
+    if (format == GST_VIDEO_FORMAT_UNKNOWN || !gst_structure_get_uint(s, "width", &width) ||
+        !gst_structure_get_uint(s, "height", &height) ||
+        !gst_structure_get_uint(s, "n-planes", &n_planes) || n_planes == 0 ||
+        n_planes > GST_VIDEO_MAX_PLANES)
+        return NULL;
+    for (guint i = 0; i < n_planes; i++) {
+        gchar key[16];
+        guint64 offset = 0;
+        g_snprintf(key, sizeof(key), "offset-%u", i);
+        if (!gst_structure_get_uint64(s, key, &offset) || offset > G_MAXSIZE)
+            return NULL;
+        offsets[i] = (gsize)offset;
+        g_snprintf(key, sizeof(key), "stride-%u", i);
+        if (!gst_structure_get_int(s, key, &strides[i]))
+            return NULL;
+    }
+    return gst_buffer_add_video_meta_full(buf, GST_VIDEO_FRAME_FLAG_NONE, format, width, height,
+                                          n_planes, offsets, strides);
 }
 
 static gboolean have_prop(GstElement *e, const char *name)
@@ -195,6 +267,8 @@ static GstPadProbeReturn export_device_surface(GstPad *pad, GstPadProbeInfo *inf
     gst_buffer_add_video_meta_full(out, GST_VIDEO_FRAME_FLAG_NONE, format,
                                    surf->surfaceList[0].width, surf->surfaceList[0].height,
                                    params.num_planes, offsets, strides);
+    nv_unixfd_add_layout_meta(out, format, surf->surfaceList[0].width, surf->surfaceList[0].height,
+                              params.num_planes, offsets, strides);
     /* unixfdsink keeps `out` until every client releases it. The producer
      * buffer owns the surface (often a pool slot); keep it alive as long, so
      * the frame is not recycled while a receiver still reads the DMA-BUF. */
@@ -411,6 +485,8 @@ static void gst_nv_unixfdsink_class_init(GstNvUnixFdSinkClass *klass)
     GObjectClass *gobject_class = G_OBJECT_CLASS(klass);
     GstElementClass *element_class = GST_ELEMENT_CLASS(klass);
 
+    nv_unixfd_register_layout_meta();
+
     gobject_class->set_property = gst_nv_unixfdsink_set_property;
     gobject_class->get_property = gst_nv_unixfdsink_get_property;
     gobject_class->finalize = gst_nv_unixfdsink_finalize;
@@ -556,6 +632,12 @@ static GstPadProbeReturn import_device_surface(GstPad *pad, GstPadProbeInfo *inf
     if (!memory || !gst_is_dmabuf_memory(memory))
         return GST_PAD_PROBE_OK;
     video = gst_buffer_get_video_meta(buf);
+    if (!video && gst_buffer_get_custom_meta(buf, NV_UNIXFD_LAYOUT_META)) {
+        buf = gst_buffer_make_writable(buf);
+        GST_PAD_PROBE_INFO_DATA(info) = buf;
+        video = nv_unixfd_video_meta_from_layout(
+            buf, gst_buffer_get_custom_meta(buf, NV_UNIXFD_LAYOUT_META));
+    }
     if (video) {
         format = video->format;
         n_planes = video->n_planes;
@@ -959,6 +1041,8 @@ static void gst_nv_unixfdsrc_class_init(GstNvUnixFdSrcClass *klass)
 {
     GObjectClass *gobject_class = G_OBJECT_CLASS(klass);
     GstElementClass *element_class = GST_ELEMENT_CLASS(klass);
+
+    nv_unixfd_register_layout_meta();
 
     gobject_class->set_property = gst_nv_unixfdsrc_set_property;
     gobject_class->get_property = gst_nv_unixfdsrc_get_property;

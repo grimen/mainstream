@@ -136,9 +136,7 @@ GstCaps *GetCompatibleCaps(void *ctx, GstPadDirection direction, GstCaps *in_cap
     (void)ctx;
     (void)direction;
     (void)in_caps;
-    if (!other_caps)
-        return NULL;
-    return gst_caps_ref(other_caps);
+    return other_caps;
 }
 
 char *QueryProperties(void *ctx)

@@ -11,7 +11,10 @@ from validate_trace import validate_capture
 
 
 def main():
-    if os.environ.get("TRITON_ENSEMBLE_ENABLE_GPU") != "1":
+    if "1" not in (
+        os.environ.get("TRITON_ENSEMBLE_ENABLE_GPU"),
+        os.environ.get("MAINSTREAM_REQUIRE_AMD"),
+    ):
         print("SKIP: AMD/Triton/model acceptance not enabled on CPU")
         return 77
 

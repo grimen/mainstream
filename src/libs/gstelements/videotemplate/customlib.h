@@ -50,7 +50,9 @@ enum {
  *
  * A C++ QueryProperties() return is g_free'd by the existing query path.
  * Implementations must return g_malloc/g_strdup memory, not new[].
- * GetCompatibleCaps returns a caller-owned caps reference.
+ * GetCompatibleCaps owns the other_caps it is given, as in DeepStream, which
+ * calls it from fixate_caps (sources/gst-plugins/gst-nvdsvideotemplate), and
+ * returns a caller-owned caps reference.
  */
 typedef struct NvDsCustomLibCreateParams {
     GstBaseTransform *element;

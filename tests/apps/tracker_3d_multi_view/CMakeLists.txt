@@ -4,12 +4,15 @@ add_test(NAME tracker_3d_multi_view_contract
     COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}" -p test_contract.py)
 add_test(NAME tracker_3d_multi_view_open_sample
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_source.py")
-add_test(NAME tracker_3d_multi_view_amd_acceptance
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/run_acceptance.py")
-set_tests_properties(tracker_3d_multi_view_amd_acceptance PROPERTIES
-    SKIP_REGULAR_EXPRESSION "^SKIP: AMD four-camera MV3DT acceptance" TIMEOUT 120)
-
 option(TRACKER_3D_MULTI_VIEW_ENABLE_AMD "Register AMD four-camera MV3DT acceptance" OFF)
+# The CPU placeholder skips, and fails closed when opted in. With the option ON,
+# tracker_3d_multi_view_hardware_acceptance runs the app, so it is not registered.
+if(NOT TRACKER_3D_MULTI_VIEW_ENABLE_AMD)
+  add_test(NAME tracker_3d_multi_view_amd_acceptance
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/run_acceptance.py")
+  set_tests_properties(tracker_3d_multi_view_amd_acceptance PROPERTIES
+      SKIP_REGULAR_EXPRESSION "^SKIP: AMD four-camera MV3DT acceptance" TIMEOUT 120)
+endif()
 if(TRACKER_3D_MULTI_VIEW_ENABLE_AMD)
   if(NOT TARGET deepstream-test5-app OR NOT TARGET nvds_nvdcf)
     message(FATAL_ERROR "TRACKER_3D_MULTI_VIEW_ENABLE_AMD requires the mainstream src build")

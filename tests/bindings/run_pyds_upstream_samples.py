@@ -21,6 +21,8 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).parents[2]
+# The pinned checkout the AMD run uses when DEEPSTREAM_PYTHON_APPS is unset.
+SUBMODULE = ROOT / "examples/nvidia/deepstream_python_apps"
 BOOTSTRAP = """
 import os
 import runpy
@@ -37,11 +39,12 @@ bindings.runtime = runtime
 cuda.bindings = bindings
 sys.modules.update({"cuda": cuda, "cuda.bindings": bindings,
                     "cuda.bindings.driver": driver, "cuda.bindings.runtime": runtime})
-if os.environ.get("MAINSTREAM_PYDS_ACCEPT_VA_CAPS") == "1":
-    runpy.run_path(os.environ["MAINSTREAM_PYDS_VA_HOOK"])
 _hook = os.environ.get("MAINSTREAM_PYDS_BOOTSTRAP_HOOK")
 if _hook:
     for _path in _hook.split(os.pathsep):
+        # The hooks import pyds_gst_patch from their own directory.
+        if os.path.dirname(_path) not in sys.path:
+            sys.path.append(os.path.dirname(_path))
         runpy.run_path(_path)
 script = sys.argv[1]
 sys.argv = sys.argv[1:]
@@ -56,18 +59,26 @@ def execute(argv, *, cwd, env):
     return result.returncode, result.stdout + result.stderr
 
 
+def amd_run():
+    """Main's serial AMD run, or the AMD gate: missing inputs fail there."""
+    return (
+        os.environ.get("MAINSTREAM_RUN_AMD_PYTHON_APPS") == "1"
+        or os.environ.get("MAINSTREAM_REQUIRE_AMD") == "1"
+    )
+
+
 def configure_decoder_env(env, *, amd):
-    """Use VA on Main's explicit run; keep software-only caps on CPU CI."""
+    """Decode on VA on Main's explicit run; keep software-only caps on CPU CI.
+
+    On AMD decodebin picks nvv4l2decoder by rank, as on DeepStream, and its VA
+    backend decodes into memory:NVMM, so the samples' NVMM check sees real caps.
+    """
     if amd:
         env.pop("MAINSTREAM_CPU_NVMM_ALIAS", None)
-        env["MAINSTREAM_PYDS_ACCEPT_VA_CAPS"] = "1"
-        env["MAINSTREAM_PYDS_VA_HOOK"] = str(ROOT / "tests/bindings/pyds_va_caps_hook.py")
-        env["GST_PLUGIN_FEATURE_RANK"] = "vah264dec:512"
+        env.pop("GST_PLUGIN_FEATURE_RANK", None)
         env["GST_DEBUG_NO_COLOR"] = "1"
         env["GST_DEBUG"] = ",".join(filter(None, (env.get("GST_DEBUG"), "GST_ELEMENT_FACTORY:4")))
     else:
-        env.pop("MAINSTREAM_PYDS_ACCEPT_VA_CAPS", None)
-        env.pop("MAINSTREAM_PYDS_VA_HOOK", None)
         env["MAINSTREAM_CPU_NVMM_ALIAS"] = "1"
         env["GST_PLUGIN_FEATURE_RANK"] = ",".join(
             ("vah264dec:0", "vah265dec:0", "vaav1dec:0", "vajpegdec:0")
@@ -189,7 +200,9 @@ def main():
     parser.add_argument("--build", type=pathlib.Path, default=ROOT / "build")
     parser.add_argument("--all", action="store_true", help="also require test3/4 EOS")
     args = parser.parse_args()
-    amd = os.environ.get("MAINSTREAM_RUN_AMD_PYTHON_APPS") == "1"
+    amd = amd_run()
+    if args.upstream is None and amd and SUBMODULE.is_dir():
+        args.upstream = SUBMODULE
     if args.upstream is None:
         if amd:
             raise RuntimeError("DEEPSTREAM_PYTHON_APPS pinned checkout unavailable")

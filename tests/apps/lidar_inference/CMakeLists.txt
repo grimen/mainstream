@@ -69,7 +69,7 @@ if(TARGET gstelements_ds3d)
             lidar_inference_amd_acceptance
             PROPERTIES
                 ENVIRONMENT
-                "LIDAR_INFERENCE_REAL_APP=$<TARGET_FILE:lidar_inference_lidar_app>;LIDAR_INFERENCE_ACCEPTANCE_CONFIG=${LIDAR_INFERENCE_REPO}/tests/fixtures/lidar_inference/acceptance_config.yaml;LIDAR_INFERENCE_DATA_LIST=${LIDAR_INFERENCE_REPO}/tests/fixtures/lidar_inference/lidar_data_list.yaml;LIDAR_INFERENCE_POINTPILLARS_ONNX=${LIDAR_INFERENCE_REPO}/tests/fixtures/lidar_inference/pointpillars.onnx;LIDAR_INFERENCE_PLUGIN_DIR=${CMAKE_BINARY_DIR}/gst-plugins;LIDAR_INFERENCE_LOADER_DIR=$<TARGET_FILE_DIR:nvds_lidarfileread>"
+                "LIDAR_INFERENCE_AMD_ACCEPTANCE=1;LIDAR_INFERENCE_REAL_APP=$<TARGET_FILE:lidar_inference_lidar_app>;LIDAR_INFERENCE_ACCEPTANCE_CONFIG=${LIDAR_INFERENCE_REPO}/tests/fixtures/lidar_inference/acceptance_config.yaml;LIDAR_INFERENCE_DATA_LIST=${LIDAR_INFERENCE_REPO}/tests/fixtures/lidar_inference/lidar_data_list.yaml;LIDAR_INFERENCE_POINTPILLARS_ONNX=${LIDAR_INFERENCE_REPO}/tests/fixtures/lidar_inference/pointpillars.onnx;LIDAR_INFERENCE_PLUGIN_DIR=${CMAKE_BINARY_DIR}/gst-plugins;LIDAR_INFERENCE_LOADER_DIR=$<TARGET_FILE_DIR:nvds_lidarfileread>"
         )
     endif()
 endif()

@@ -2802,6 +2802,89 @@ static void test_element_device_no_host_upload(void)
     gst_caps_unref(caps);
 }
 
+/* Fill (write == TRUE) or read pixel (0,0) of one RGBA batch slot through the
+ * CPU mapping, which every memory type in nvbufsurface.h provides. */
+static int slot_rgba_px(NvBufSurface *s, guint slot, gboolean write, guint8 px[4])
+{
+    if (!s || NvBufSurfaceMap(s, (int)slot, 0, write ? NVBUF_MAP_WRITE : NVBUF_MAP_READ) != 0)
+        return 0;
+    if (!write)
+        NvBufSurfaceSyncForCpu(s, (int)slot, 0);
+    NvBufSurfaceParams *sp = &s->surfaceList[slot];
+    guint8 *base = sp->mappedAddr.addr[0];
+    for (guint y = 0; write && y < sp->height; y++)
+        for (guint x = 0; x < sp->width; x++)
+            memcpy(base + (gsize)y * sp->planeParams.pitch[0] + x * 4, px, 4);
+    if (!write)
+        memcpy(px, base, 4);
+    if (write)
+        NvBufSurfaceSyncForDevice(s, (int)slot, 0);
+    NvBufSurfaceUnMap(s, (int)slot, 0);
+    return 1;
+}
+
+/* DeepStream's nvvideoconvert converts every frame of a batched NVMM buffer
+ * (nvstreammux output) whatever nvbuf-memory-type the batch was allocated
+ * with; the imagedata sample runs the mux with NVBUF_MEM_CUDA_UNIFIED and
+ * reads each batch_id from the converter's output. */
+static void test_element_unified_batch_converts_every_frame(void)
+{
+    printf("test element unified-memory batch\n");
+    CHECK(gst_nvvideoconvert_register(NULL) == TRUE, "register nvvideoconvert");
+    GstElement *conv = gst_element_factory_make("nvvideoconvert", NULL);
+    CHECK(conv != NULL, "factory nvvideoconvert");
+    if (!conv)
+        return;
+    g_object_set(conv, "disable-passthrough", TRUE, "interpolation-method", 0, NULL);
+    GstCaps *caps = gst_caps_from_string(
+        "video/x-raw(memory:NVMM),format=RGBA,width=32,height=16,framerate=30/1");
+    GstBaseTransformClass *klass = GST_BASE_TRANSFORM_GET_CLASS(conv);
+    CHECK(klass->set_caps(GST_BASE_TRANSFORM(conv), caps, caps) == TRUE, "set_caps");
+
+    NvBufSurfaceCreateParams p;
+    memset(&p, 0, sizeof(p));
+    p.width = 32;
+    p.height = 16;
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_UNIFIED;
+    NvBufSurface *in = NULL;
+    CHECK(NvBufSurfaceCreate(&in, 2, &p) == 0 && in, "unified batch of two");
+    if (!in) {
+        gst_caps_unref(caps);
+        gst_object_unref(conv);
+        return;
+    }
+    in->numFilled = 2;
+    guint8 red[4] = {220, 10, 10, 255}, green[4] = {10, 220, 10, 255};
+    CHECK(slot_rgba_px(in, 0, TRUE, red), "fill slot 0");
+    CHECK(slot_rgba_px(in, 1, TRUE, green), "fill slot 1");
+
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, 32, 16);
+    GstBuffer *inb = gst_buffer_new_allocate(NULL, info.size, NULL);
+    GstBuffer *outb = gst_buffer_new_allocate(NULL, info.size, NULL);
+    gst_nv_convert_attach_surface(inb, in);
+    CHECK(klass->transform(GST_BASE_TRANSFORM(conv), inb, outb) == GST_FLOW_OK,
+          "transform unified batch");
+    NvBufSurface *out = gst_nv_convert_peek_surface(outb);
+    CHECK(out != NULL && out != in, "output carries its own NvBufSurface");
+    if (out) {
+        CHECK(out->numFilled == 2, "output holds both batch frames");
+        guint8 px0[4] = {0}, px1[4] = {0};
+        CHECK(out->numFilled < 1 || slot_rgba_px(out, 0, FALSE, px0), "read slot 0");
+        CHECK(out->numFilled < 2 || slot_rgba_px(out, 1, FALSE, px1), "read slot 1");
+        printf("unified batch out slot0 %u,%u,%u slot1 %u,%u,%u\n", px0[0], px0[1], px0[2], px1[0],
+               px1[1], px1[2]);
+        CHECK(px0[0] > 150 && px0[1] < 60, "slot 0 keeps frame 0");
+        CHECK(px1[1] > 150 && px1[0] < 60, "slot 1 keeps frame 1");
+    }
+    gst_buffer_unref(inb);
+    gst_buffer_unref(outb);
+    gst_caps_unref(caps);
+    gst_object_unref(conv);
+}
+
 /* Shipped nvvideoconvert: three frames, CUDA device memory in and out, after setup. */
 static void test_element_device_resident_three_frames(void)
 {
@@ -3271,6 +3354,7 @@ int main(int argc, char **argv)
     test_hip_frame_device_qdata_no_host_map();
     test_element_device_no_host_upload();
     test_element_device_resident_three_frames();
+    test_element_unified_batch_converts_every_frame();
     test_element_nvmm_descriptor_output_reused();
     test_hip_colour_to_gray8_luma();
 

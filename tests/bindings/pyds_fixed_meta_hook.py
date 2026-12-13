@@ -9,6 +9,7 @@ import gi
 
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst  # noqa: E402
+from pyds_gst_patch import original, replace  # noqa: E402
 
 kind = os.environ["MAINSTREAM_PYDS_FIXED_META"]
 factory_name, element_name, fixture_kind = {
@@ -19,7 +20,7 @@ fixture = ctypes.CDLL(os.environ["PYDS_SUITE_FIXTURE"])
 attach = fixture.pyds_suite_attach_fixed_meta
 attach.argtypes = [ctypes.c_void_p, ctypes.c_int]
 attach.restype = ctypes.c_uint
-original_make = Gst.ElementFactory.make
+original_make = original(Gst.ElementFactory, "make")
 
 
 def make(factory, name=None):
@@ -37,4 +38,4 @@ def make(factory, name=None):
     return element
 
 
-Gst.ElementFactory.make = staticmethod(make)
+replace(Gst.ElementFactory, "make", make, static=True)

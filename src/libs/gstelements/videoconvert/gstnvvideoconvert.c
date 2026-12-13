@@ -954,6 +954,33 @@ static NvBufSurface *gst_nvvideoconvert_import_dmabuf(GstNvVideoConvert *self, G
     return NvBufSurfaceImport(&surface, &params) == 0 ? surface : NULL;
 }
 
+/* A device copy of a batch held in another memory type, numFilled kept. */
+static NvBufSurface *gst_nvvideoconvert_stage_device_batch(GstNvVideoConvert *self,
+                                                           NvBufSurface *in_s)
+{
+    NvBufSurfaceCreateParams p = {0};
+    NvBufSurface *staged = NULL;
+    if (!in_s->surfaceList || in_s->numFilled > in_s->batchSize)
+        return NULL;
+    p.gpuId = self->gpu_id;
+    p.width = in_s->surfaceList[0].width;
+    p.height = in_s->surfaceList[0].height;
+    p.colorFormat = in_s->surfaceList[0].colorFormat;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    p.isContiguous = TRUE;
+    if (NvBufSurfaceCreate(&staged, in_s->batchSize, &p) != 0) {
+        self->alloc_failed = TRUE;
+        return NULL;
+    }
+    if (NvBufSurfaceCopy(in_s, staged) != 0) {
+        NvBufSurfaceDestroy(staged);
+        return NULL;
+    }
+    staged->numFilled = in_s->numFilled;
+    return staged;
+}
+
 static GstFlowReturn gst_nvvideoconvert_convert(GstNvVideoConvert *self, GstBuffer *inbuf,
                                                 GstBuffer *outbuf)
 {
@@ -1004,8 +1031,24 @@ static GstFlowReturn gst_nvvideoconvert_convert(GstNvVideoConvert *self, GstBuff
     gboolean host_copy =
         gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(inbuf),
                                   g_quark_from_static_string("nvbufsurface-host-copy")) != NULL;
+    /* A batch in another memory type (nvstreammux with nvbuf-memory-type
+     * unified or pinned) has no single-frame raw form either. DeepStream
+     * converts every frame of it, so it is staged into one device batch. */
+    NvBufSurface *staged = NULL;
+    if (in_s && in_s->memType != NVBUF_MEM_CUDA_DEVICE && in_s->numFilled > 1 &&
+        self->out_device_caps) {
+        staged = gst_nvvideoconvert_stage_device_batch(self, in_s);
+        if (!staged) {
+            if (va_locked)
+                g_mutex_unlock(&self->va_hip_lock);
+            return GST_FLOW_ERROR;
+        }
+        in_s = staged;
+    }
     if (in_s && in_s->memType == NVBUF_MEM_CUDA_DEVICE && !(host_copy && !self->out_device_caps)) {
         GstFlowReturn flow = gst_nvvideoconvert_transform_device(self, in_s, outbuf, va_ready);
+        if (staged)
+            NvBufSurfaceDestroy(staged);
         if (va_imported) {
             NvBufSurfaceDestroy(va_imported);
             if (flow == GST_FLOW_OK)

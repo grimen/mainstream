@@ -76,6 +76,8 @@ if(IPC_SUPER_RESOLUTION_ENABLE_AMD)
     target_compile_features(ipc_super_resolution_sr_custom PRIVATE cxx_std_17)
     target_compile_options(ipc_super_resolution_sr_custom PRIVATE -include cuda_runtime_api.h)
     set_target_properties(ipc_super_resolution_sr_custom PROPERTIES PREFIX "" OUTPUT_NAME "libnvds_vt_impl")
+    # The acceptance manifest pins the app, this library and gstnvunixfd.
+    mainstream_reproducible_artifact(ipc_super_resolution_ipc_app ipc_super_resolution_sr_custom)
 
     add_library(ipc_super_resolution_latency MODULE
                 "${IPC_SUPER_RESOLUTION_APP}/latency_serialization/latency_serialization.c")

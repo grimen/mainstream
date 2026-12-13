@@ -256,14 +256,14 @@ app:src/apps/tao_apps/apps/tao_classifier	C tao_classifier	tao_app_suite_c_class
 app:src/apps/tao_apps/apps/tao_detection	C tao_detection	tao_app_suite_c_detection|tao_apps_catalog_c_detection	in
 app:src/apps/tao_apps/apps/tao_segmentation	C tao_segmentation	tao_app_suite_c_segmentation|tao_apps_catalog_c_segmentation	in
 app:src/apps/tao_apps/apps/tao_others/deepstream-mdx-perception-app	C deepstream-mdx-perception-app	tao_app_suite_c_mdx|tao_apps_catalog_c_mdx	in
-app:src/apps/tao_apps/apps/tao_others/deepstream-nvocdr-app	C deepstream-nvocdr-app	tao_app_suite_c_nvocdr|nvocdr_apps_nvocdr	in
+app:src/apps/tao_apps/apps/tao_others/deepstream-nvocdr-app	C deepstream-nvocdr-app	nvocdr_apps_nvocdr	in
 app:src/apps/tao_apps/apps/tao_others/deepstream-pose-classification	C deepstream-pose-classification	tao_app_suite_c_pose|tao_apps_catalog_c_pose	in
 app:src/apps/tao_apps/apps/tao_others/deepstream_custom_preprocessing_app	C deepstream_custom_preprocessing_app	tao_app_suite_c_preprocessing	in
 app:src/apps/tao_apps/apps/tao_others/deepstream_lpr_app	C deepstream_lpr_app	tao_app_suite_c_lpr|tao_apps_catalog_c_lpr	in
 app:src/apps/tao_apps/pysm-apps/tao_detection	Python tao_detection	tao_app_suite_py_(detection|instance_segmentation)|tao_apps_catalog_py_(detection|instance)	in
 app:src/apps/tao_apps/pysm-apps/tao_segmentation	Python tao_segmentation	tao_app_suite_py_segmentation|tao_apps_catalog_py_segmentation	in
 app:src/apps/tao_apps/pysm-apps/tao_others/deepstream-mdx-perception-app	Python deepstream-mdx-perception-app	tao_app_suite_py_mdx|tao_apps_catalog_py_mdx	in
-app:src/apps/tao_apps/pysm-apps/tao_others/deepstream-nvocdr-app	Python deepstream-nvocdr-app	tao_app_suite_py_nvocdr|nvocdr_apps_nvocdr	in
+app:src/apps/tao_apps/pysm-apps/tao_others/deepstream-nvocdr-app	Python deepstream-nvocdr-app	nvocdr_apps_nvocdr	in
 app:src/apps/tao_apps/pysm-apps/tao_others/deepstream-pose-classification	Python deepstream-pose-classification	tao_app_suite_py_pose|tao_apps_catalog_py_pose	in
 app:src/apps/tao_apps/pysm-apps/tao_others/deepstream_lpr_app	Python deepstream_lpr_app	tao_app_suite_py_lpr|tao_apps_catalog_py_lpr	in
 app:examples/nvidia/yolo_deepstream/deepstream_yolo	deepstream_yolo	yolo_deepstream_.*	in

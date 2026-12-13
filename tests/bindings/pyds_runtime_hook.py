@@ -8,9 +8,10 @@ import gi
 
 gi.require_version("Gst", "1.0")
 from gi.repository import GLib, Gst  # noqa: E402
+from pyds_gst_patch import original, replace  # noqa: E402
 
-original_make = Gst.ElementFactory.make
-original_set_property = Gst.Element.set_property
+original_make = original(Gst.ElementFactory, "make")
+original_set_property = original(Gst.Element, "set_property")
 
 
 def make(factory, name=None):
@@ -46,6 +47,6 @@ def set_property(element, name, value):
     return original_set_property(element, name, value)
 
 
-Gst.ElementFactory.make = staticmethod(make)
-Gst.Element.set_property = set_property
+replace(Gst.ElementFactory, "make", make, static=True)
+replace(Gst.Element, "set_property", set_property)
 GLib.timeout_add_seconds = timeout_add_seconds

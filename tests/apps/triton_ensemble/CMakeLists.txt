@@ -45,6 +45,8 @@ if(TARGET deepstream-app
     target_compile_options(triton_ensemble_processor PRIVATE -w)
     set_target_properties(triton_ensemble_processor PROPERTIES LIBRARY_OUTPUT_DIRECTORY
                                                         "${CMAKE_BINARY_DIR}/lib")
+    # The acceptance manifest pins both libraries' SHA-256.
+    mainstream_reproducible_artifact(triton_ensemble_triton_backend triton_ensemble_processor)
 
     add_executable(triton_ensemble_backend_counts backend_counts.cc)
     target_compile_features(triton_ensemble_backend_counts PRIVATE cxx_std_17)
@@ -72,4 +74,10 @@ if(TARGET deepstream-app
             ENVIRONMENT
             "TRITON_ENSEMBLE_DEEPSTREAM_APP=$<TARGET_FILE:deepstream-app>;TRITON_ENSEMBLE_TRACE_OBSERVER=${CMAKE_CURRENT_SOURCE_DIR}/observe_ensemble.py;TRITON_ENSEMBLE_TRACE_JSON=${CMAKE_BINARY_DIR}/triton_ensemble-trace.json;TRITON_ENSEMBLE_PRIMARY_MODEL=${TRITON_ENSEMBLE_REPO}/tests/fixtures/triton_ensemble/primary.onnx;TRITON_ENSEMBLE_VEHICLE_MAKE_MODEL=${TRITON_ENSEMBLE_REPO}/tests/fixtures/triton_ensemble/vehicle_make.onnx;TRITON_ENSEMBLE_VEHICLE_TYPE_MODEL=${TRITON_ENSEMBLE_REPO}/tests/fixtures/triton_ensemble/vehicle_type.onnx;TRITON_ENSEMBLE_MEDIA=${TRITON_ENSEMBLE_REPO}/tests/fixtures/triton_ensemble/sample_1080p_h264.mp4;TRITON_ENSEMBLE_BACKEND_SO=$<TARGET_FILE:triton_ensemble_triton_backend>;TRITON_ENSEMBLE_PROCESSOR_SO=$<TARGET_FILE:triton_ensemble_processor>;TRITON_ENSEMBLE_PLUGIN_DIR=${CMAKE_BINARY_DIR}/gst-plugins;MAINSTREAM_MXR_CACHE=${CMAKE_BINARY_DIR}/triton_ensemble-mgx-cache"
     )
+    # run_acceptance.py refuses an existing trace (stale capture); the previous
+    # run's trace is removed first so the test can run again in this build.
+    add_test(NAME triton_ensemble_trace_reset
+             COMMAND ${CMAKE_COMMAND} -E rm -f "${CMAKE_BINARY_DIR}/triton_ensemble-trace.json")
+    set_tests_properties(triton_ensemble_trace_reset PROPERTIES FIXTURES_SETUP triton_ensemble_trace)
+    set_tests_properties(triton_ensemble_acceptance PROPERTIES FIXTURES_REQUIRED triton_ensemble_trace)
 endif()

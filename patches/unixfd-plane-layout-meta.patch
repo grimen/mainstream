@@ -1,0 +1,74 @@
+src/libs/gstelements/unixfd/gstnvunixfd.c | 84 +++++++++++++++++++++++++++++++
+ 1 file changed, 84 insertions(+)
+
+--- Changes ---
+
+src/libs/gstelements/unixfd/gstnvunixfd.c
+  @@ -8,6 +8,8 @@
+  + * mainstream patch (patches/unixfd-plane-layout-meta.patch): carry the exported plane layout in a
+  + * custom meta that survives unixfdsrc, and restore it as GstVideoMeta on import.
+    */
+   #ifdef HAVE_CONFIG_H
+   #include "config.h"
+  @@ -52,6 +54,79 @@
+  +/* unixfdsrc (GStreamer 1.28 and main) deserializes metas into the buffer
+  + * before it appends the received memories, and GstVideoMeta's deserializer
+  + * refuses a buffer without memory, so the exported plane layout never
+  + * arrives. The sink also sends the layout as this custom meta, whose
+  + * GstStructure needs no memory; nvunixfdsrc turns it back into a
+  + * GstVideoMeta. A receiver that has not registered the name skips it. */
+  +#define NV_UNIXFD_LAYOUT_META "GstNvUnixFdPlaneLayout"
+  +
+  +static void nv_unixfd_register_layout_meta(void)
+  +{
+  +    static gsize once = 0;
+  +    if (g_once_init_enter(&once)) {
+  +        if (!gst_meta_get_info(NV_UNIXFD_LAYOUT_META))
+  +            gst_meta_register_custom_simple(NV_UNIXFD_LAYOUT_META);
+  +        g_once_init_leave(&once, 1);
+  +    }
+  +}
+  +
+  +static void nv_unixfd_add_layout_meta(GstBuffer *buf, GstVideoFormat format, guint width,
+  +                                      guint height, guint n_planes, const gsize *offsets,
+  +                                      const gint *strides)
+  +{
+  +    GstCustomMeta *meta = gst_buffer_add_custom_meta(buf, NV_UNIXFD_LAYOUT_META);
+  +    GstStructure *s;
+  +    if (!meta)
+  +        return;
+  +    s = gst_custom_meta_get_structure(meta);
+  +    gst_structure_set(s, "format", G_TYPE_STRING, gst_video_format_to_string(format), "width",
+  +                      G_TYPE_UINT, width, "height", G_TYPE_UINT, height, "n-planes", G_TYPE_UINT,
+  +                      n_planes, NULL);
+  ... (truncated)
+  @@ -195,6 +270,8 @@
+  +    nv_unixfd_add_layout_meta(out, format, surf->surfaceList[0].width, surf->surfaceList[0].height,
+  +                              params.num_planes, offsets, strides);
+       /* unixfdsink keeps `out` until every client releases it. The producer
+        * buffer owns the surface (often a pool slot); keep it alive as long, so
+        * the frame is not recycled while a receiver still reads the DMA-BUF. */
+  @@ -411,6 +488,8 @@
+  +    nv_unixfd_register_layout_meta();
+  +
+       gobject_class->set_property = gst_nv_unixfdsink_set_property;
+       gobject_class->get_property = gst_nv_unixfdsink_get_property;
+       gobject_class->finalize = gst_nv_unixfdsink_finalize;
+  @@ -556,6 +633,12 @@
+  +    if (!video && gst_buffer_get_custom_meta(buf, NV_UNIXFD_LAYOUT_META)) {
+  +        buf = gst_buffer_make_writable(buf);
+  +        GST_PAD_PROBE_INFO_DATA(info) = buf;
+  +        video = nv_unixfd_video_meta_from_layout(
+  +            buf, gst_buffer_get_custom_meta(buf, NV_UNIXFD_LAYOUT_META));
+  +    }
+       if (video) {
+           format = video->format;
+           n_planes = video->n_planes;
+  @@ -960,6 +1044,8 @@
+  +    nv_unixfd_register_layout_meta();
+  +
+       gobject_class->set_property = gst_nv_unixfdsrc_set_property;
+       gobject_class->get_property = gst_nv_unixfdsrc_get_property;
+       gobject_class->finalize = gst_nv_unixfdsrc_finalize;
+  +84 -0
+[full diff: rtk git diff --no-compact]

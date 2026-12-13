@@ -14,9 +14,10 @@ import gi.repository as repository
 original_require_version = gi.require_version
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst  # noqa: E402
+from pyds_gst_patch import original, replace  # noqa: E402
 
-original_set_property = Gst.Element.set_property
-original_make = Gst.ElementFactory.make
+original_set_property = original(Gst.Element, "set_property")
+original_make = original(Gst.ElementFactory, "make")
 
 
 def require_version(namespace, version):
@@ -76,6 +77,6 @@ class RTSPMediaFactory:
 
 
 gi.require_version = require_version
-Gst.Element.set_property = set_property
-Gst.ElementFactory.make = staticmethod(make)
+replace(Gst.Element, "set_property", set_property)
+replace(Gst.ElementFactory, "make", make, static=True)
 repository.GstRtspServer = SimpleNamespace(RTSPServer=RTSPServer, RTSPMediaFactory=RTSPMediaFactory)

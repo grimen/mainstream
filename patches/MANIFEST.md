@@ -31,6 +31,7 @@
 | `sam2-diagnostics.patch` | #940 | Report SAM2 model setup failures in MaskTracker. Replay with `git apply patches/sam2-diagnostics.patch`. |
 | `tiler-square-seq-grid.patch` | #940 | Expose and honor `square-seq-grid` in the tiler for upstream apps. Replay with `git apply patches/tiler-square-seq-grid.patch`. |
 | `unixfd-video-layout.patch` | #940 | Derive the imported video layout from pad caps when `GstVideoMeta` is absent, matching upstream IPC buffers. Replay with `git apply patches/unixfd-video-layout.patch`. |
+| `unixfd-plane-layout-meta.patch` | #1189 | Send the exported plane layout as a custom meta as well, because GStreamer's `unixfdsrc` deserializes metas before it attaches memory and so drops `GstVideoMeta`; `nvunixfdsrc` restores it as `GstVideoMeta`. Replay with `git apply patches/unixfd-plane-layout-meta.patch`. |
 | `kvs-local-endpoint.md` | #894 | Notes for the KVS adapter: pass the producer SDK's `CONTROL_PLANE_URI` through, and fix a double free in `FrameBuffer::clear()`. |
 | `tracker-builtin-fallback.md` | #905 | Notes for nvtracker selecting the built-in NvMOT tracker when a hardcoded external tracker library cannot be loaded. |
 | `ucx-nvmm-caps.md` | #905 | Notes for the UCX server advertising `memory:NVMM` only when downstream rejects the original caps. |

@@ -73,9 +73,22 @@ GstCaps *GetCompatibleCaps(void *ctx, GstPadDirection direction, GstCaps *in_cap
     (void)ctx;
     if ((direction == GST_PAD_SINK || direction == GST_PAD_SRC) && in_caps && other_caps)
         stats.compatible_caps++;
-    if (g_getenv("CONTRACT_RESTRICT_RGBA"))
+    if (g_getenv("CONTRACT_DS_TRUNCATE")) {
+        /* What DeepStream's sample libraries do (deepstream-ipc-test-sr
+         * vt_impl.cpp, gst-nvdsvideotemplate customlib_impl.cpp): othercaps is
+         * theirs, truncated and made writable, and returned. */
+        GstCaps *result;
+        other_caps = gst_caps_truncate(other_caps);
+        other_caps = gst_caps_make_writable(other_caps);
+        result = gst_caps_ref(other_caps);
+        gst_caps_unref(other_caps);
+        return result;
+    }
+    if (g_getenv("CONTRACT_RESTRICT_RGBA")) {
+        gst_caps_unref(other_caps);
         return gst_caps_from_string("video/x-raw,format=RGBA");
-    return gst_caps_ref(other_caps);
+    }
+    return other_caps;
 }
 
 int SetProperty(void *ctx, const char *key, const char *value)

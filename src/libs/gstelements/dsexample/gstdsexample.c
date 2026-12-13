@@ -230,7 +230,8 @@ static GstCaps *gst_dsexample_transform_caps(GstBaseTransform *trans, GstPadDire
 
     if (self->algo.get_compatible_caps) {
         GstCaps *compatible =
-            nvds_customlib_get_compatible_caps(&self->algo, direction, in_caps, base);
+            nvds_customlib_get_compatible_caps(&self->algo, direction, in_caps,
+                                               gst_caps_ref(base));
         result = compatible ? gst_caps_intersect_full(base, compatible, GST_CAPS_INTERSECT_FIRST)
                             : gst_caps_new_empty();
         if (compatible)

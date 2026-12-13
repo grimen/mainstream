@@ -196,8 +196,11 @@ def child_env(python: str, build: Path, helper: Path, model_path: Path, work: Pa
     env = os.environ.copy()
     env.pop("GST_PLUGIN_SYSTEM_PATH", None)
     env.pop("MAINSTREAM_NVINFER_TRACE", None)
+    # Same order as tests/apps/savant_compat/run_acceptance.py: the installed
+    # packages first, so the real CuPy wins over the src/bindings/cupy shim,
+    # and the build's savant/ directory for the pygstsavantframemeta package.
     env["PYTHONPATH"] = os.pathsep.join(
-        [str(REPO / "src" / "bindings"), site_packages, checkout]
+        [site_packages, str(REPO / "src" / "bindings"), meta_lib, checkout]
     )
     env["LD_LIBRARY_PATH"] = os.pathsep.join(
         [
@@ -300,7 +303,10 @@ def main() -> int:
     parser.add_argument("--build", type=Path, required=False)
     args = parser.parse_args()
     if os.environ.get("SAVANT_PARITY") != "1":
-        skip("SAVANT_PARITY is not 1")
+        skip(
+            "SAVANT_PARITY is not 1: the --with-savant profile "
+            "(sh scripts/gpu-host-test-env.sh --with-savant) is not installed"
+        )
     if args.build is None:
         fail("--build is required when SAVANT_PARITY=1")
     build = args.build.resolve()

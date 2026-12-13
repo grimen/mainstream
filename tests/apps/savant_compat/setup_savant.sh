@@ -61,8 +61,18 @@ cp -a "$gst_temporary/usr/lib/gstreamer-1.0/." "$HOME/.local/gst-python/"
 
 python3 -m venv --system-site-packages .venv
 cp -a "$gst_temporary/usr/lib/python3.14/site-packages/gi" .venv/lib/python3.14/site-packages/
-.venv/bin/python -m pip install --ignore-installed opencv-python-headless cupy-rocm-7-0
-.venv/bin/python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm7.0
+# A uv-created .venv has no pip.
+.venv/bin/python -m pip --version >/dev/null 2>&1 || .venv/bin/python -m ensurepip
+# No pip cache: the GPU host has one root volume, and torch alone is ~15 GB.
+export PIP_NO_CACHE_DIR=1
+if ! .venv/bin/python -c 'import cv2, cupy' >/dev/null 2>&1; then
+    .venv/bin/python -m pip install --ignore-installed opencv-python-headless cupy-rocm-7-0
+fi
+# Reuse a torch already in .venv (scripts/gpu-host-test-env.sh --with-torch)
+# instead of downloading a second ROCm torch.
+if ! .venv/bin/python -c 'import torch, torchvision' >/dev/null 2>&1; then
+    .venv/bin/python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm7.0
+fi
 mkdir -p build/rocm-runtime
 .venv/bin/python - <<'PY'
 from pathlib import Path
@@ -112,5 +122,11 @@ if [ ! -f tests/fixtures/savant_compat/media/ny_city_center_60.mp4 ]; then
     ffmpeg -i data/ny_city_center.mov -frames:v 60 -c:v libx264 -preset medium \
         -crf 18 -pix_fmt yuv420p -an tests/fixtures/savant_compat/media/ny_city_center_60.mp4
 fi
-echo '7df8c4327dfd345a5e06db507a2f926dce09c3a0ced027a74ec72202379b33a6  tests/fixtures/savant_compat/media/ny_city_center_60.mp4' | sha256sum -c -
+# x264 output differs between ffmpeg builds, and no registered test reads this
+# clip (run_acceptance.py media keys). A clip that does not match the pin is
+# removed, not used.
+if ! echo '7df8c4327dfd345a5e06db507a2f926dce09c3a0ced027a74ec72202379b33a6  tests/fixtures/savant_compat/media/ny_city_center_60.mp4' | sha256sum -c -; then
+    echo 'WARNING: this ffmpeg encodes ny_city_center_60.mp4 differently from the pin; removed' >&2
+    rm -f tests/fixtures/savant_compat/media/ny_city_center_60.mp4
+fi
 .venv/bin/python -c 'import cv2, cupy, savant, savant_rs; print("Savant native AMD environment ready")'

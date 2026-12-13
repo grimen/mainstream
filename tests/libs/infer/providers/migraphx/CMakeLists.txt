@@ -61,11 +61,12 @@ foreach(variant full minimal noint8 nosave)
         ENVIRONMENT "MIGRAPHX_LIB=$<TARGET_FILE:fake_mgx_${variant}>")
 endforeach()
 add_test(NAME provider_migraphx_raw_absent COMMAND test_provider_raw absent)
-# ROCm's HIP runtime on a host where it reports no GPU device; skips otherwise.
+# ROCm's HIP runtime reporting no GPU device. HIP_VISIBLE_DEVICES=-1 hides every
+# device, so a GPU host runs it too; it skips only without the HIP runtime.
 foreach(variant full minimal)
     add_test(NAME provider_migraphx_raw_hip_nodevice_${variant}
              COMMAND test_provider_raw hip_nodevice)
     set_tests_properties(provider_migraphx_raw_hip_nodevice_${variant} PROPERTIES
-        ENVIRONMENT "MIGRAPHX_LIB=$<TARGET_FILE:fake_mgx_${variant}>"
+        ENVIRONMENT "MIGRAPHX_LIB=$<TARGET_FILE:fake_mgx_${variant}>;HIP_VISIBLE_DEVICES=-1"
         SKIP_REGULAR_EXPRESSION "^SKIP")
 endforeach()

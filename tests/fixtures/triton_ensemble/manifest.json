@@ -11,8 +11,8 @@
   "required_primary_model_sha256": "7ad3a4b697c62eefa507460a22df8a192ed69f3c16106d7947e0ca341774f0bd",
   "required_vehicle_make_model_sha256": "536e56134040bbcc8f502be3741a68dc31018a568ff1444cb0e855daa1476b7d",
   "required_vehicle_type_model_sha256": "9b6a4b1ec4acf28043ef1b60e7b54f4197bf49ae70b22dfe3d7d749e2e4cba0c",
-  "required_backend_so_sha256": "c93b4b053cfa438e54ce3964a78a726c706d92e3184d3ead0848c4cdf96a2143",
-  "required_processor_so_sha256": "fea1ffbea6dbc69beb930ac89c2ad617c9dee0cd30212afd4fee5d6313b50c09",
+  "required_backend_so_sha256": "27b8ac165f6ae98b02c74c005854e0feb1283db4f607e32cf2c1f02c55ca69d1",
+  "required_processor_so_sha256": "a7da3e7fddec5e6ea4d2850e87f27c40b6c0eeb8a104daf86c7dcd30cb298311",
   "stream_ids": [
     0,
     1,

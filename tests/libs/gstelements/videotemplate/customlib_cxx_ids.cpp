@@ -253,10 +253,10 @@ class IdsLibrary : public IDSCustomLibrary {
     GstCaps *GetCompatibleCaps(GstPadDirection direction, GstCaps *in_caps, GstCaps *othercaps) override
     {
         (void)direction;
-        if (caps_have_format(in_caps, "RGB") || caps_have_format(othercaps, "RGB"))
-            return gst_caps_new_empty();
+        if (othercaps && !caps_have_format(in_caps, "RGB") && !caps_have_format(othercaps, "RGB"))
+            return othercaps;
         if (othercaps)
-            return gst_caps_ref(othercaps);
+            gst_caps_unref(othercaps);
         return gst_caps_new_empty();
     }
 

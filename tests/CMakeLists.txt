@@ -238,6 +238,10 @@ add_subdirectory(tools/boundary)
 add_subdirectory(tools/gst_test_stubs)
 # Pinned acceptance artifacts must not depend on the checkout or build path.
 add_subdirectory(tools/reproducible_pins)
+# MAINSTREAM_REQUIRE_AMD=1 makes the per-suite AMD opt-ins fail instead of skip.
+add_test(NAME tools_require_amd_gates
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_require_amd_gates.py)
+set_tests_properties(tools_require_amd_gates PROPERTIES TIMEOUT 300)
 # tools/lint.sh: file scope, and that clang-format really runs (Nix wrapper and host).
 foreach(_lint IN ITEMS lint_scope lint_clang_format)
     add_test(NAME tools_${_lint} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_${_lint}.sh)

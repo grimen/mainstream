@@ -35,7 +35,8 @@ add_executable(test_nvunixfd_standin test_nvunixfd_standin.c)
 target_link_libraries(test_nvunixfd_standin PRIVATE gstelements_unixfd PkgConfig::GST_STANDIN)
 target_include_directories(test_nvunixfd_standin PRIVATE ${CMAKE_SOURCE_DIR}/../includes)
 target_link_options(test_nvunixfd_standin PRIVATE -Wl,--wrap=gst_dmabuf_allocator_alloc
-                    -Wl,--wrap=gst_buffer_copy_into)
+                    -Wl,--wrap=gst_buffer_copy_into -Wl,--wrap=gst_buffer_add_custom_meta
+                    -Wl,--wrap=nvbuf_fdmap_import -Wl,--wrap=nvbuf_fdmap_destroy)
 target_compile_options(test_nvunixfd_standin PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvunixfd_standin COMMAND test_nvunixfd_standin)
 set_tests_properties(nvunixfd_standin PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP:")

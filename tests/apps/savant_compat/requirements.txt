@@ -26,4 +26,4 @@ aiodocker==0.26.0
 aiohttp==3.13.3
 prometheus-client==0.24.1
 statsd
-similari @ git+https://github.com/insight-platform/similari.git@b137c1db8f4a1c1c96ef5ad30f06605cd2e3f9ae
+similari-trackers-rs @ git+https://github.com/insight-platform/similari.git@b137c1db8f4a1c1c96ef5ad30f06605cd2e3f9ae

@@ -444,6 +444,17 @@ def main() -> int:
     }
     if len(sys.argv) != 2 or sys.argv[1] not in variants:
         raise SystemExit("usage: run_sample.py " + "|".join(sorted(variants)))
+    if (
+        sys.argv[1] in {"pipeline1", "flow_appsrc", "pipeline_appsrc"}
+        and importlib_util.find_spec("torch") is None
+    ):
+        # The upstream sample imports torch. On the GPU host torch comes from the
+        # optional profile, so the skip names it.
+        print(
+            "SKIP torch unavailable for this upstream sample: the --with-torch profile "
+            "(sh scripts/gpu-host-test-env.sh --with-torch) is not installed"
+        )
+        return 0
     if not Path("/dev/dri/renderD128").exists():
         # No AMD device: nvvideoconvert's NVMM output needs the opt-in
         # host-backed alias, as the other CPU sample runs set it.
@@ -474,13 +485,6 @@ def main() -> int:
     if missing:
         print("SKIP missing GStreamer factories: " + ", ".join(missing))
         return 0
-    if (
-        sys.argv[1] in {"pipeline1", "flow_appsrc", "pipeline_appsrc"}
-        and importlib_util.find_spec("torch") is None
-    ):
-        print("SKIP torch unavailable for this upstream sample")
-        return 0
-
     with tempfile.TemporaryDirectory(prefix="psm-samples-") as directory:
         tmp = Path(directory)
         clip = make_clip(

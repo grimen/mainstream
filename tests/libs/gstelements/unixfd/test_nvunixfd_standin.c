@@ -31,6 +31,7 @@
 #include <gst/video/video.h>
 
 #include "gstnvunixfd.h"
+#include "nvbuf_fdmap.h"
 #include "nvbufsurface.h"
 
 /* Library stand-ins, linked with --wrap:
@@ -60,6 +61,48 @@ gboolean __wrap_gst_buffer_copy_into(GstBuffer *dest, GstBuffer *src, GstBufferC
         gst_buffer_add_video_meta_full(dest, m->flags, m->format, m->width, m->height, m->n_planes,
                                        m->offset, m->stride);
     return ok;
+}
+
+/*  - gst_buffer_add_custom_meta is documented nullable (a name that is not
+ *    a registered custom meta); it can be made to return NULL.
+ *  - nvbuf_fdmap_import / nvbuf_fdmap_destroy (nvbuf_fdmap.h) can be made to
+ *    accept any DMA-BUF and record the layout hint they were given, so the
+ *    layout nvunixfdsrc chose is observable without a device. */
+GstCustomMeta *__real_gst_buffer_add_custom_meta(GstBuffer *buffer, const gchar *name);
+int __real_nvbuf_fdmap_import(int dmabuf_fd, const NvBufSurfaceMapParams *hint, NvBufSurface **out);
+void __real_nvbuf_fdmap_destroy(NvBufSurface *surf);
+static gboolean g_no_custom_meta;
+static gboolean g_accept_import;
+static NvBufSurfaceMapParams g_import_hint;
+static guint g_n_imports;
+static GHashTable *g_accepted_surfaces;
+
+GstCustomMeta *__wrap_gst_buffer_add_custom_meta(GstBuffer *buffer, const gchar *name)
+{
+    if (g_no_custom_meta)
+        return NULL;
+    return __real_gst_buffer_add_custom_meta(buffer, name);
+}
+
+int __wrap_nvbuf_fdmap_import(int dmabuf_fd, const NvBufSurfaceMapParams *hint, NvBufSurface **out)
+{
+    if (!g_accept_import)
+        return __real_nvbuf_fdmap_import(dmabuf_fd, hint, out);
+    g_import_hint = *hint;
+    g_n_imports++;
+    *out = g_new0(NvBufSurface, 1);
+    if (!g_accepted_surfaces)
+        g_accepted_surfaces = g_hash_table_new(NULL, NULL);
+    g_hash_table_add(g_accepted_surfaces, *out);
+    return 0;
+}
+
+void __wrap_nvbuf_fdmap_destroy(NvBufSurface *surf)
+{
+    if (g_accepted_surfaces && g_hash_table_remove(g_accepted_surfaces, surf))
+        g_free(surf);
+    else
+        __real_nvbuf_fdmap_destroy(surf);
 }
 
 static int g_fail;
@@ -702,36 +745,34 @@ static void device_frame_free(gpointer data)
     g_free(f);
 }
 
-/* One NV12 frame in one DMA-BUF, described by nvbufsurface.h planeParams.
+/* One frame in one DMA-BUF, described by nvbufsurface.h planeParams.
  * The fd is a memfd: the element only sees an fd and a layout. */
-static GstBuffer *device_frame_buffer(void)
+static GstBuffer *device_frame_buffer_layout(NvBufSurfaceColorFormat format, guint n_planes,
+                                             const guint *pitches, const guint *offsets, guint size)
 {
     DeviceFrame *f = g_new0(DeviceFrame, 1);
-    f->fd = memfd_of(FRAME_BYTES);
+    f->fd = memfd_of(size);
     f->surf.batchSize = 1;
     f->surf.numFilled = 1;
     f->surf.memType = NVBUF_MEM_CUDA_DEVICE;
     f->surf.surfaceList = &f->params;
     f->params.width = FW;
     f->params.height = FH;
-    f->params.pitch = FW;
-    f->params.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    f->params.pitch = pitches[0];
+    f->params.colorFormat = format;
     f->params.layout = NVBUF_LAYOUT_PITCH;
     f->params.bufferDesc = (guint64)f->fd;
-    f->params.dataSize = FRAME_BYTES;
-    f->params.planeParams.num_planes = 2;
-    f->params.planeParams.width[0] = FW;
-    f->params.planeParams.height[0] = FH;
-    f->params.planeParams.pitch[0] = FW;
-    f->params.planeParams.offset[0] = 0;
-    f->params.planeParams.psize[0] = FW * FH;
-    f->params.planeParams.bytesPerPix[0] = 1;
-    f->params.planeParams.width[1] = FW / 2;
-    f->params.planeParams.height[1] = FH / 2;
-    f->params.planeParams.pitch[1] = FW;
-    f->params.planeParams.offset[1] = FW * FH;
-    f->params.planeParams.psize[1] = FW * FH / 2;
-    f->params.planeParams.bytesPerPix[1] = 2;
+    f->params.dataSize = size;
+    f->params.planeParams.num_planes = n_planes;
+    for (guint i = 0; i < n_planes; i++) {
+        guint end = i + 1 < n_planes ? offsets[i + 1] : size;
+        f->params.planeParams.width[i] = i ? FW / 2 : FW;
+        f->params.planeParams.height[i] = i ? FH / 2 : FH;
+        f->params.planeParams.pitch[i] = pitches[i];
+        f->params.planeParams.offset[i] = offsets[i];
+        f->params.planeParams.psize[i] = end - offsets[i];
+        f->params.planeParams.bytesPerPix[i] = format == NVBUF_COLOR_FORMAT_RGBA ? 4 : i + 1;
+    }
     GstBuffer *b = gst_buffer_new_allocate(NULL, 16, NULL);
     GST_BUFFER_PTS(b) = 0;
     gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(b), g_quark_from_static_string("nvbufsurface"),
@@ -739,10 +780,19 @@ static GstBuffer *device_frame_buffer(void)
     return b;
 }
 
+/* A tightly packed NV12 frame. */
+static GstBuffer *device_frame_buffer(void)
+{
+    static const guint pitches[] = {FW, FW};
+    static const guint offsets[] = {0, FW * FH};
+    return device_frame_buffer_layout(NVBUF_COLOR_FORMAT_NV12, 2, pitches, offsets, FRAME_BYTES);
+}
+
 typedef struct {
     gboolean seen;
     guint n_video_meta;
     GstVideoMeta meta;
+    GstBuffer *buffer;
 } Sent;
 
 static GstPadProbeReturn capture_sent(GstPad *pad, GstPadProbeInfo *info, gpointer data)
@@ -751,12 +801,14 @@ static GstPadProbeReturn capture_sent(GstPad *pad, GstPadProbeInfo *info, gpoint
     gpointer state = NULL;
     GstMeta *m;
     (void)pad;
-    sent->seen = TRUE;
     while ((m = gst_buffer_iterate_meta_filtered(GST_PAD_PROBE_INFO_BUFFER(info), &state,
                                                  GST_VIDEO_META_API_TYPE))) {
         sent->n_video_meta++;
         sent->meta = *(GstVideoMeta *)m;
     }
+    if (!sent->buffer)
+        sent->buffer = gst_buffer_ref(GST_PAD_PROBE_INFO_BUFFER(info));
+    __atomic_store_n(&sent->seen, TRUE, __ATOMIC_RELEASE);
     return GST_PAD_PROBE_OK;
 }
 
@@ -766,18 +818,23 @@ typedef struct {
     gchar *path;
 } TxPipe;
 
-static void tx_start(TxPipe *t)
+static void tx_start_format(TxPipe *t, const char *format)
 {
     t->path = socket_path("tx");
     gchar *desc = g_strdup_printf("appsrc name=a format=time caps=\"video/x-raw(memory:NVMM),"
-                                  "format=NV12,width=64,height=48,framerate=10/1\" ! "
+                                  "format=%s,width=64,height=48,framerate=10/1\" ! "
                                   "nvunixfdsink name=u sync=false socket-path=%s",
-                                  t->path);
+                                  format, t->path);
     t->pipe = gst_parse_launch(desc, NULL);
     g_free(desc);
     t->sink = gst_bin_get_by_name(GST_BIN(t->pipe), "u");
     gst_element_set_state(t->pipe, GST_STATE_PLAYING);
     let_listener_start();
+}
+
+static void tx_start(TxPipe *t)
+{
+    tx_start_format(t, "NV12");
 }
 
 static void tx_push(TxPipe *t, GstBuffer *b)
@@ -849,6 +906,289 @@ static void test_tx_producer_video_meta_replaced(void)
               sent.meta.offset[1] == FW * FH,
           "sent GstVideoMeta has the surface pitches and offsets");
     tx_stop(&t);
+    if (sent.buffer)
+        gst_buffer_unref(sent.buffer);
+}
+
+/* ---- 6. the plane layout carried beside GstVideoMeta ---- */
+
+/* GStreamer 1.24-1.28 unixfdsrc drops GstVideoMeta (its deserializer needs
+ * the memory, which arrives after the metas). The element header comment:
+ * nvunixfdsink also sends the layout as this custom meta, and nvunixfdsrc
+ * turns it back into GstVideoMeta; absent or malformed, the caps decide. */
+#define LAYOUT_META "GstNvUnixFdPlaneLayout"
+
+typedef struct {
+    const char *name;
+    const char *caps_format;
+    NvBufSurfaceColorFormat surface_format;
+    GstVideoFormat video_format;
+    guint n_planes;
+    guint pitches[2];
+    guint offsets[2];
+    guint size;
+} Layout;
+
+/* Both are padded, so they differ from the tightly packed layout of the
+ * caps: a frame imported with the caps layout is told apart. */
+static const Layout k_nv12_padded = {
+    "NV12", "NV12",     NVBUF_COLOR_FORMAT_NV12, GST_VIDEO_FORMAT_NV12,
+    2,      {128, 128}, {0, 128 * FH + 256},     128 * FH + 256 + 128 * FH / 2};
+static const Layout k_rgba_padded = {
+    "RGBA",           "RGBA", NVBUF_COLOR_FORMAT_RGBA, GST_VIDEO_FORMAT_RGBA, 1,
+    {FW * 4 + 64, 0}, {0, 0}, (FW * 4 + 64) * FH};
+
+/* The buffer nvunixfdsink hands to unixfdsink for one device frame. */
+static GstBuffer *sent_frame(const Layout *l)
+{
+    TxPipe t;
+    Sent sent = {0};
+    tx_start_format(&t, l->caps_format);
+    GstPad *pad = gst_element_get_static_pad(t.sink, "sink");
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, capture_sent, &sent, NULL);
+    gst_object_unref(pad);
+    tx_push(&t, device_frame_buffer_layout(l->surface_format, l->n_planes, l->pitches, l->offsets,
+                                           l->size));
+    for (int i = 0; i < 200 && !__atomic_load_n(&sent.seen, __ATOMIC_ACQUIRE); i++)
+        g_usleep(10000);
+    tx_stop(&t);
+    return sent.buffer;
+}
+
+/* What unixfdsrc delivers: one DMA-BUF, and no GstVideoMeta. */
+static GstBuffer *received_frame(gsize size)
+{
+    GstAllocator *alloc = gst_dmabuf_allocator_new();
+    GstBuffer *b = gst_buffer_new();
+    gst_buffer_append_memory(b, gst_dmabuf_allocator_alloc(alloc, memfd_of(size), size));
+    gst_object_unref(alloc);
+    GST_BUFFER_PTS(b) = 0;
+    return b;
+}
+
+static gboolean copy_field(GQuark id, const GValue *value, gpointer s)
+{
+    gst_structure_id_set_value(s, id, value);
+    return TRUE;
+}
+
+/* The custom meta as unixfdsrc deserializes it: its structure, field by
+ * field, on the received buffer. */
+static void copy_layout_meta(GstBuffer *to, GstBuffer *from)
+{
+    GstCustomMeta *src = gst_buffer_get_custom_meta(from, LAYOUT_META);
+    GstCustomMeta *dst = gst_buffer_add_custom_meta(to, LAYOUT_META);
+    gst_structure_foreach(gst_custom_meta_get_structure(src), copy_field,
+                          gst_custom_meta_get_structure(dst));
+}
+
+/* Push one received buffer through nvunixfdsrc with the device import
+ * stood in; the frame that comes out, or NULL. */
+static GstSample *receive(const char *caps, GstBuffer *b)
+{
+    RxPipe p;
+    GstSample *s;
+    if (!rx_start(&p, caps)) {
+        gst_buffer_unref(b);
+        return NULL;
+    }
+    g_accept_import = TRUE;
+    g_n_imports = 0;
+    memset(&g_import_hint, 0, sizeof(g_import_hint));
+    gst_app_src_push_buffer(p.in, b);
+    s = gst_app_sink_try_pull_sample(p.out, 2 * GST_SECOND);
+    g_accept_import = FALSE;
+    rx_stop(&p);
+    return s;
+}
+
+static void check_layout_round_trip(const Layout *l)
+{
+    printf("layout round trip: %s\n", l->name);
+    GstBuffer *sent = sent_frame(l);
+    CHECK(sent != NULL, "device frame reaches the sink");
+    if (!sent)
+        return;
+    GstVideoMeta *exported = gst_buffer_get_video_meta(sent);
+    CHECK(exported != NULL, "sent frame has GstVideoMeta");
+    CHECK(gst_buffer_get_custom_meta(sent, LAYOUT_META) != NULL, "sent frame has the layout meta");
+    if (!exported || !gst_buffer_get_custom_meta(sent, LAYOUT_META)) {
+        gst_buffer_unref(sent);
+        return;
+    }
+    GstBuffer *rx = received_frame(l->size);
+    copy_layout_meta(rx, sent);
+    gchar *caps = g_strdup_printf("video/x-raw,format=%s,width=%d,height=%d,framerate=10/1",
+                                  l->caps_format, FW, FH);
+    GstSample *s = receive(caps, rx);
+    g_free(caps);
+    CHECK(s != NULL, "received frame crosses nvunixfdsrc");
+    CHECK(g_n_imports == 1, "received frame is imported once");
+    if (s) {
+        GstBuffer *out = gst_sample_get_buffer(s);
+        GstVideoMeta *m = gst_buffer_get_video_meta(out);
+        CHECK(m != NULL, "received frame carries GstVideoMeta again");
+        if (m) {
+            gboolean same = m->format == exported->format && m->width == exported->width &&
+                            m->height == exported->height && m->n_planes == exported->n_planes;
+            for (guint i = 0; same && i < m->n_planes; i++)
+                same = m->offset[i] == exported->offset[i] && m->stride[i] == exported->stride[i];
+            CHECK(same, "restored GstVideoMeta equals the sent one");
+            CHECK(m->format == l->video_format && m->width == FW && m->height == FH &&
+                      m->n_planes == l->n_planes,
+                  "restored format, size and plane count are the surface's");
+        }
+        CHECK(gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(out),
+                                        g_quark_from_static_string("nvbufsurface")) != NULL,
+              "imported surface rides on the frame");
+        gst_sample_unref(s);
+    }
+    gboolean hint_ok = g_import_hint.num_planes == l->n_planes &&
+                       g_import_hint.totalSize == l->size &&
+                       g_import_hint.colorFormat == l->surface_format;
+    for (guint i = 0; hint_ok && i < l->n_planes; i++)
+        hint_ok = g_import_hint.planes[i].pitch == l->pitches[i] &&
+                  g_import_hint.planes[i].offset == l->offsets[i];
+    CHECK(hint_ok, "the device import is given the sent layout, not the caps layout");
+    gst_buffer_unref(sent);
+}
+
+static void test_layout_round_trip(void)
+{
+    check_layout_round_trip(&k_nv12_padded);
+    check_layout_round_trip(&k_rgba_padded);
+}
+
+/* gst_buffer_add_custom_meta returns NULL: the frame is still sent, with its
+ * GstVideoMeta and without the layout meta. */
+static void test_tx_layout_meta_unavailable(void)
+{
+    puts("tx layout meta unavailable");
+    g_no_custom_meta = TRUE;
+    GstBuffer *sent = sent_frame(&k_nv12_padded);
+    g_no_custom_meta = FALSE;
+    CHECK(sent != NULL, "device frame is still sent");
+    if (!sent)
+        return;
+    GstVideoMeta *m = gst_buffer_get_video_meta(sent);
+    CHECK(m && m->stride[0] == 128 && m->offset[1] == k_nv12_padded.offsets[1],
+          "sent frame keeps its GstVideoMeta");
+    CHECK(gst_buffer_get_custom_meta(sent, LAYOUT_META) == NULL, "no layout meta is sent");
+    gst_buffer_unref(sent);
+}
+
+/* The padded NV12 layout written field by field, as nvunixfdsink sends it. */
+static void set_padded_nv12(GstStructure *s)
+{
+    gst_structure_set(s, "format", G_TYPE_STRING, "NV12", "width", G_TYPE_UINT, FW, "height",
+                      G_TYPE_UINT, FH, "n-planes", G_TYPE_UINT, 2, "offset-0", G_TYPE_UINT64,
+                      (guint64)0, "stride-0", G_TYPE_INT, 128, "offset-1", G_TYPE_UINT64,
+                      (guint64)k_nv12_padded.offsets[1], "stride-1", G_TYPE_INT, 128, NULL);
+}
+
+static void spoil_none(GstStructure *s)
+{
+    (void)s;
+}
+static void spoil_format(GstStructure *s)
+{
+    gst_structure_set(s, "format", G_TYPE_STRING, "not-a-format", NULL);
+}
+static void spoil_width(GstStructure *s)
+{
+    gst_structure_remove_field(s, "width");
+}
+static void spoil_height(GstStructure *s)
+{
+    gst_structure_remove_field(s, "height");
+}
+static void spoil_n_planes(GstStructure *s)
+{
+    gst_structure_remove_field(s, "n-planes");
+}
+static void spoil_no_planes(GstStructure *s)
+{
+    gst_structure_set(s, "n-planes", G_TYPE_UINT, 0, NULL);
+}
+/* One plane too many; every plane up to it has its offset and stride, so
+ * only the count is wrong. */
+static void spoil_too_many_planes(GstStructure *s)
+{
+    for (guint i = 2; i <= GST_VIDEO_MAX_PLANES; i++) {
+        gchar *key = g_strdup_printf("offset-%u", i);
+        gst_structure_set(s, key, G_TYPE_UINT64, (guint64)(k_nv12_padded.offsets[1] + i), NULL);
+        g_free(key);
+        key = g_strdup_printf("stride-%u", i);
+        gst_structure_set(s, key, G_TYPE_INT, 128, NULL);
+        g_free(key);
+    }
+    gst_structure_set(s, "n-planes", G_TYPE_UINT, GST_VIDEO_MAX_PLANES + 1, NULL);
+}
+static void spoil_offset(GstStructure *s)
+{
+    gst_structure_remove_field(s, "offset-1");
+}
+static void spoil_stride(GstStructure *s)
+{
+    gst_structure_remove_field(s, "stride-1");
+}
+#if GLIB_SIZEOF_SIZE_T < 8
+static void spoil_offset_beyond_gsize(GstStructure *s)
+{
+    gst_structure_set(s, "offset-1", G_TYPE_UINT64, (guint64)G_MAXSIZE + 1, NULL);
+}
+#endif
+
+/* NULL: no layout meta at all. */
+static void check_layout(const char *what, void (*spoil)(GstStructure *), gboolean kept)
+{
+    printf("layout meta: %s\n", what);
+    GstBuffer *rx = received_frame(k_nv12_padded.size);
+    if (spoil) {
+        GstStructure *s =
+            gst_custom_meta_get_structure(gst_buffer_add_custom_meta(rx, LAYOUT_META));
+        set_padded_nv12(s);
+        spoil(s);
+    }
+    GstSample *sample = receive(NV12_64x48, rx);
+    CHECK(sample != NULL, what);
+    CHECK(g_n_imports == 1, "frame is imported once");
+    if (kept) {
+        CHECK(g_import_hint.planes[0].pitch == 128 &&
+                  g_import_hint.planes[1].offset == k_nv12_padded.offsets[1],
+              "a well-formed layout meta decides the import layout");
+    }
+    else {
+        CHECK(g_import_hint.planes[0].pitch == FW && g_import_hint.planes[1].pitch == FW &&
+                  g_import_hint.planes[1].offset == FW * FH,
+              "without a usable layout meta the caps decide the import layout");
+    }
+    if (sample) {
+        GstVideoMeta *m = gst_buffer_get_video_meta(gst_sample_get_buffer(sample));
+        CHECK(kept ? m != NULL : m == NULL,
+              kept ? "GstVideoMeta restored" : "no GstVideoMeta is invented");
+        gst_sample_unref(sample);
+    }
+}
+
+static void test_layout_meta_malformed(void)
+{
+    check_layout("well formed", spoil_none, TRUE);
+    check_layout("absent", NULL, FALSE);
+    check_layout("unknown format", spoil_format, FALSE);
+    check_layout("no width", spoil_width, FALSE);
+    check_layout("no height", spoil_height, FALSE);
+    check_layout("no n-planes", spoil_n_planes, FALSE);
+    check_layout("n-planes 0", spoil_no_planes, FALSE);
+    check_layout("n-planes above GST_VIDEO_MAX_PLANES", spoil_too_many_planes, FALSE);
+    check_layout("no offset of plane 1", spoil_offset, FALSE);
+    check_layout("no stride of plane 1", spoil_stride, FALSE);
+#if GLIB_SIZEOF_SIZE_T < 8
+    check_layout("offset beyond gsize", spoil_offset_beyond_gsize, FALSE);
+#else
+    /* A guint64 offset cannot exceed a 64-bit gsize. */
+    puts("SKIP-CASE offset beyond gsize: not representable with a 64-bit gsize");
+#endif
 }
 
 /* A CAPS event built with gst_event_new_custom may carry caps that are not
@@ -937,6 +1277,9 @@ int main(int argc, char **argv)
     test_rx_unfixed_caps_event();
     test_tx_dmabuf_memory_unavailable();
     test_tx_producer_video_meta_replaced();
+    test_layout_round_trip();
+    test_tx_layout_meta_unavailable();
+    test_layout_meta_malformed();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

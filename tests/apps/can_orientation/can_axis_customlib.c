@@ -62,7 +62,11 @@ GstCaps *GetCompatibleCaps(void *ctx, GstPadDirection direction, GstCaps *in_cap
 {
     (void)direction;
     (void)in_caps;
-    return ctx && other_caps ? gst_caps_ref(other_caps) : NULL;
+    if (!ctx && other_caps) {
+        gst_caps_unref(other_caps);
+        return NULL;
+    }
+    return other_caps;
 }
 
 /* Device surfaces reject NvBufSurfaceMap. Copy luma with HIP instead of

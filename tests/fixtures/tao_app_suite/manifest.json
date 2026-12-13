@@ -692,6 +692,6 @@
   },
   "probe": {
     "path": "tests/fixtures/tao_app_suite/libtao_app_suite_probe.so",
-    "sha256": "202b4a4ef09f002ee8eeeeea36ebcb0522ed36a5a9e6f13e486140d3177e70fb"
+    "sha256": "51d29100151645f1338ada48db828722b4ae121fcea2f52cc11004c4b252bea1"
   }
 }

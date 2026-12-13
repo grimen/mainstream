@@ -38,12 +38,17 @@ add_test(NAME tracker_3d_cmake_subdirectory_contract
           -B "${CMAKE_CURRENT_BINARY_DIR}/integration-parent-build"
           -G Ninja)
 
-add_test(NAME tracker_3d_hardware_acceptance
-  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/acceptance.py"
-          --repository "${REPOSITORY_ROOT}")
-set_tests_properties(tracker_3d_hardware_acceptance PROPERTIES
-  SKIP_RETURN_CODE 77
-  TIMEOUT 15)
+option(TRACKER_3D_ENABLE_AMD "Register AMD tracker-3d acceptance" OFF)
+# Without captured evidence this verifier always skips. With the option ON,
+# tracker_3d_amd_acceptance runs the app, so the placeholder is not registered.
+if(NOT TRACKER_3D_ENABLE_AMD)
+  add_test(NAME tracker_3d_hardware_acceptance
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/acceptance.py"
+            --repository "${REPOSITORY_ROOT}")
+  set_tests_properties(tracker_3d_hardware_acceptance PROPERTIES
+    SKIP_RETURN_CODE 77
+    TIMEOUT 15)
+endif()
 
 add_test(NAME tracker_3d_hardware_opt_in_fails_closed
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/acceptance.py"
@@ -58,7 +63,6 @@ add_test(NAME tracker_3d_hand_authored_evidence_rejected
           --repository "${REPOSITORY_ROOT}"
           --output-dir "${CMAKE_CURRENT_BINARY_DIR}/hand-authored")
 
-option(TRACKER_3D_ENABLE_AMD "Register AMD tracker-3d acceptance" OFF)
 if(TRACKER_3D_ENABLE_AMD)
   if(NOT TARGET deepstream-app OR NOT TARGET nvds_nvdcf)
     message(FATAL_ERROR "TRACKER_3D_ENABLE_AMD requires the mainstream src build")

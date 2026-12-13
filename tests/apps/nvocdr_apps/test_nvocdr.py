@@ -136,7 +136,7 @@ def stage_yaml(stock: Path, dest: Path, clip: Path, lib: Path, dictionary: Path,
     dest.write_text(text)
 
 
-def child_env(build: Path) -> dict[str, str]:
+def child_env(repo: Path, build: Path) -> dict[str, str]:
     env = os.environ.copy()
     env["HIP_VISIBLE_DEVICES"] = "0"
     env["MAINSTREAM_VA_RENDER_DEVICE"] = "128"
@@ -154,7 +154,9 @@ def child_env(build: Path) -> dict[str, str]:
     ):
         env.pop(key, None)
     prior = env.get("PYTHONPATH", "")
-    repo_bindings = build.parent / "src/bindings"
+    # The build directory may sit anywhere (build/host), so take the
+    # bindings from the checkout, not from the build's parent.
+    repo_bindings = repo / "src/bindings"
     env["PYTHONPATH"] = str(repo_bindings) + (os.pathsep + prior if prior else "")
     return env
 
@@ -222,7 +224,7 @@ def main() -> int:
     if not stock.is_file() or not py_app.is_file() or not launcher.is_file():
         fail("nvOCDR sources or launcher missing")
 
-    env = child_env(build)
+    env = child_env(repo, build)
     with tempfile.TemporaryDirectory(prefix="nvocdr-apps-") as raw_dir:
         work = Path(raw_dir)
         raw = work / "clip.nv12"

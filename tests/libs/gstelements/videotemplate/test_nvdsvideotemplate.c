@@ -426,6 +426,52 @@ static void test_customlib_restricts_caps_query(void)
     gst_object_unref(e);
 }
 
+static guint caps_criticals;
+
+static void count_criticals(const gchar *domain, GLogLevelFlags level, const gchar *message,
+                            gpointer data)
+{
+    (void)domain;
+    (void)level;
+    (void)data;
+    caps_criticals++;
+    g_printerr("CRITICAL during caps query: %s\n", message);
+}
+
+/* DeepStream calls GetCompatibleCaps from fixate_caps, which owns othercaps,
+ * so the library owns the othercaps it is given (its sample libraries
+ * truncate and return it). The element must hand over a reference of its
+ * own: repeated caps queries stay valid and raise no GStreamer criticals. */
+static void test_ds_library_owns_othercaps(void)
+{
+    GstElement *e = make_vt();
+    GstPad *src;
+    guint handler;
+
+    if (!e)
+        return;
+    g_setenv("CONTRACT_DS_TRUNCATE", "1", TRUE);
+    g_object_set(e, "customlib-name", CONTRACT_LIB, NULL);
+    CHECK(gst_element_set_state(e, GST_STATE_PAUSED) != GST_STATE_CHANGE_FAILURE,
+          "DS-style customlib starts");
+    caps_criticals = 0;
+    handler = g_log_set_handler("GStreamer", G_LOG_LEVEL_CRITICAL, count_criticals, NULL);
+    src = gst_element_get_static_pad(e, "src");
+    for (int i = 0; i < 3; i++) {
+        GstCaps *caps = gst_pad_query_caps(src, NULL);
+        CHECK(caps && GST_IS_CAPS(caps) && caps_has(caps, "NV12"),
+              "caps query through a DS-style customlib");
+        if (caps)
+            gst_caps_unref(caps);
+    }
+    g_log_remove_handler("GStreamer", handler);
+    CHECK(caps_criticals == 0, "no GStreamer criticals from othercaps ownership");
+    gst_object_unref(src);
+    gst_element_set_state(e, GST_STATE_NULL);
+    g_unsetenv("CONTRACT_DS_TRUNCATE");
+    gst_object_unref(e);
+}
+
 static void test_rejected_customlib_property_fails_start(void)
 {
     GError *err = NULL;
@@ -543,6 +589,7 @@ int main(int argc, char **argv)
     test_missing_customlib_fails_ready();
     test_props_values_query();
     test_customlib_restricts_caps_query();
+    test_ds_library_owns_othercaps();
     test_rejected_customlib_property_fails_start();
     test_customlib_callbacks();
     if (g_fail) {
