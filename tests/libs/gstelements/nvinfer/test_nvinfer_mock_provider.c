@@ -899,12 +899,13 @@ static void test_onnx_static_input_batch_size(void)
 }
 
 /* Opens tiny_conv.onnx (static images[1,3,8,8]; the input name is not in the
- * provider's fixed list) with batch-size=8. */
-static NvInferEngine *open_tiny_conv_batch8(NvInferCfg *cfg)
+ * provider's fixed list) with batch-size=8 and the extra config lines. */
+static NvInferEngine *open_tiny_conv_batch8_with(NvInferCfg *cfg, const char *extra)
 {
     gchar *model = g_build_filename(NVINFER_REPO_ROOT, "tests/models/tiny_conv.onnx", NULL);
     gchar *body = g_strdup_printf(
-        "[property]\nonnx-file=%s\nnetwork-type=100\ninfer-dims=3;8;8\nbatch-size=8\n", model);
+        "[property]\nonnx-file=%s\nnetwork-type=100\ninfer-dims=3;8;8\nbatch-size=8\n%s", model,
+        extra);
     gchar *path = write_file("onnx-b8.txt", body);
     GError *err = NULL;
     float zero = 0.f;
@@ -917,6 +918,11 @@ static NvInferEngine *open_tiny_conv_batch8(NvInferCfg *cfg)
     g_free(body);
     g_free(model);
     return nvinfer_engine_open(cfg);
+}
+
+static NvInferEngine *open_tiny_conv_batch8(NvInferCfg *cfg)
+{
+    return open_tiny_conv_batch8_with(cfg, "");
 }
 
 /* A static ONNX batch below batch-size is recompiled at batch-size: one
@@ -957,6 +963,36 @@ static void test_static_batch_fallback_chunks(void)
         nvds_destroy_batch_meta(batch);
         nvinfer_engine_close(e);
     }
+    nvinfer_cfg_clear(&cfg);
+}
+
+/* network-mode=2 asks for FP16 (nvinfer docs, network-mode). A batch baked
+ * into the graph fails the batch-size parse in every precision; the chunks of
+ * the model's static batch still run in the precision the config asked for. */
+static void test_static_batch_fallback_chunks_keep_fp16(void)
+{
+    NvInferCfg cfg;
+    mock_reset();
+    g_mock.fail_parse_above = 1;
+    NvInferEngine *e = open_tiny_conv_batch8_with(&cfg, "network-mode=2\n");
+    CHECK(e && nvinfer_engine_primary_capacity(e) == 1, "FP16 fallback chunks of one frame");
+    CHECK(g_mock.parse_batch == 1, "FP16 fallback compiled at the static batch");
+    CHECK(g_mock.compiled_precision == NV_PROV_FP16, "FP16 chunks, not FP32");
+    if (e)
+        nvinfer_engine_close(e);
+    nvinfer_cfg_clear(&cfg);
+
+    /* A chunk program that only compiles in FP32 is retried in FP32, as the
+     * batch-size program is. */
+    mock_reset();
+    g_mock.fail_parse_above = 1;
+    g_mock.fail_precision = NV_PROV_FP16;
+    e = open_tiny_conv_batch8_with(&cfg, "network-mode=2\n");
+    CHECK(e && strcmp(nvinfer_engine_backend(e), "migraphx") == 0, "FP32 chunks on MIGraphX");
+    CHECK(e && nvinfer_engine_primary_capacity(e) == 1, "FP32 retry chunks of one frame");
+    CHECK(g_mock.compiled_precision == NV_PROV_FP32, "FP16 chunk failure retried in FP32");
+    if (e)
+        nvinfer_engine_close(e);
     nvinfer_cfg_clear(&cfg);
 }
 
@@ -2219,6 +2255,7 @@ int main(int argc, char **argv)
     test_onnx_static_input_batch_size();
     test_static_batch_compiled_at_batch_size();
     test_static_batch_fallback_chunks();
+    test_static_batch_fallback_chunks_keep_fp16();
     test_input_tensor_files();
     test_output_data_types();
     test_detector_layouts();

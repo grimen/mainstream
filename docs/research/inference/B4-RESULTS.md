@@ -48,9 +48,40 @@ migraphx-driver perf --onnx yolov8s.onnx --fp16
 | Secondary classifier | 1 | fp16 | 70718.060 | 190.822 | 2.527 | 2.069 | 53465430 |
 | Secondary classifier | 8 | fp16 | 100530.125 | 216.096 | 4.783 | 4.047 | 64758257 |
 | Segmentation | 1 | fp16 | 88745.400 | 305.381 | 5.494 | 5.324 | 10511589 |
-| Segmentation | 8 | fp16 | NOT RUN | — | — | — | — | model input has static batch=1; bs=8 unsupported |
+| Segmentation | 8 | fp16 | NOT RUN | — | — | — | — | MIGraphX rejects the batch-8 override at a fixed batch-1 `Reshape` |
 | PeopleNet-like detector | 1 | fp16 | 40594.906 | 386.515 | 5.996 | 5.950 | 6234663 |
-| PeopleNet-like detector | 8 | fp16 | NOT RUN | — | — | — | — | model input has static batch=1; bs=8 unsupported |
+| PeopleNet-like detector | 8 | fp16 | NOT RUN | — | — | — | — | MIGraphX rejects the batch-8 override at a fixed batch-1 `Reshape` |
+
+The December 13 RX 7900 XT run reproduced both parse failures with the pinned
+ONNX files. YOLO11n segmentation fixes an attention reshape to `[1, 2, 128, 400]`.
+The OMZ person detector fixes its box head reshape to `[1, 32640]`. A batch-8
+input override keeps those internal constants. In the pipeline check, each model
+processed 64 samples in 64 FP16 batch-1 calls under the batch-8 request, with zero
+provider failures.
+
+A positive control used the operators and weights from the pinned
+`resnet50-v2-7.onnx` with its symbolic `N` dimensions set to 1 in the tensor
+annotations. With `batch-size=8` and inferred input dimensions, `nvinfer`
+reported eight calls for 64 samples, zero failures, and FP16 program cache
+entries keyed to batch eight.
+
+### nvinfer pipeline throughput
+
+RX 7900 XT, ROCm 10.2.0, and GStreamer 1.28.9 on 2026-12-13. Each run processed
+300 NV12 frames from each of eight synthetic sources. FPS uses pipeline wall
+time with warm FP16 caches. Host monitoring covered all six timed intervals and
+recorded zero active CI workers or containers.
+
+| Model | Requested batch 1 (FPS) | Requested batch 8 (FPS) | Execution at requested batch 8 |
+|---|---:|---:|---|
+| YOLO11n segmentation | 34.9 | 93.5 | Batch-1 chunks, 2,400 calls |
+| OMZ person-detection-retail-0013 | 71.0 | 233.6 | Batch-1 chunks, 2,400 calls |
+| ResNet-50 with static input annotation | 244.7 | 791.8 | Batch-8 program, 300 calls |
+
+Every run completed 2,400 samples with zero provider failures. Use
+`EXPECT_BATCH8=chunks` with `tests/perf/static_batch/measure.sh` to verify the
+original segmentation and OMZ exports. The script's default requires a
+batch-8 FP16 program when the pipeline requests batch eight.
 
 ## Provider API
 

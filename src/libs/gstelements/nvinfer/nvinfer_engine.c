@@ -2944,6 +2944,15 @@ static NvInferEngine *migraphx_opened(NvInferEngine *e, int C, int H, int W)
     return engine_finish_open(e, C, H, W);
 }
 
+/* Compiles the chunk program of batch B on a fresh provider context. */
+static gboolean chunk_program_open(NvInferEngine *e, const ProviderConfig *pc, int B)
+{
+    return provider_create(pc, NV_PROV_MIGRAPHX, &e->ctx) == NV_PROV_OK && e->ctx &&
+           (!e->cfg.int8_calib_file[0] || e->cfg.network_mode != 1 ||
+            provider_set_int8_calibration(e->ctx, e->cfg.int8_calib_file) == NV_PROV_OK) &&
+           provider_program_get(e->ctx, e->shape, e->shape_len, B, &e->prog) == NV_PROV_OK;
+}
+
 NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
 {
     NvInferEngine *e;
@@ -3138,6 +3147,9 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
         if (strcmp(e->cfg.parse_bbox_func_name, "NvDsInferParseCustomYoloOriginal") == 0)
             pc.precision = NV_PROV_FP32;
         pc.cache_dir = getenv("MAINSTREAM_MXR_CACHE");
+        /* The FP32 retry below rewrites pc.precision; chunks start again from
+         * the precision the config asked for. */
+        const ProviderPrecision want_precision = pc.precision;
         if (provider_create(&pc, NV_PROV_MIGRAPHX, &e->ctx) == NV_PROV_OK && e->ctx) {
             if (e->cfg.int8_calib_file[0] && e->cfg.network_mode == 1) {
                 if (provider_set_int8_calibration(e->ctx, e->cfg.int8_calib_file) != NV_PROV_OK) {
@@ -3195,12 +3207,20 @@ NvInferEngine *nvinfer_engine_open(const NvInferCfg *cfg)
                 e->shape[0] = B;
                 e->cfg.batch_size = (guint)B;
                 pc.batch_fixed = B;
-                if (provider_create(&pc, NV_PROV_MIGRAPHX, &e->ctx) == NV_PROV_OK && e->ctx &&
-                    (!e->cfg.int8_calib_file[0] || e->cfg.network_mode != 1 ||
-                     provider_set_int8_calibration(e->ctx, e->cfg.int8_calib_file) == NV_PROV_OK) &&
-                    provider_program_get(e->ctx, e->shape, e->shape_len, B, &e->prog) ==
-                        NV_PROV_OK) {
+                /* The chunk program compiles in the requested precision,
+                 * with the same FP32 retry when FP16 fails. */
+                pc.precision = want_precision;
+                if (chunk_program_open(e, &pc, B))
                     return migraphx_opened(e, C, H, W);
+                if (pc.precision == NV_PROV_FP16) {
+                    GST_WARNING("nvinfer: FP16 chunk compile failed (%s); retrying FP32",
+                                e->ctx ? provider_error_string(e->ctx) : "no context");
+                    provider_destroy(e->ctx);
+                    e->ctx = NULL;
+                    e->prog = NULL;
+                    pc.precision = NV_PROV_FP32;
+                    if (chunk_program_open(e, &pc, B))
+                        return migraphx_opened(e, C, H, W);
                 }
             }
             GST_WARNING("nvinfer: MIGraphX compile failed (%s); trying ORT-MIGraphX EP",

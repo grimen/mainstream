@@ -36,6 +36,7 @@ static int m_compile(void *prog, ProviderPrecision precision, int offload_copy)
         g_strlcpy(g_err, "compile: precision unsupported", sizeof g_err);
         return -1;
     }
+    g_mock.compiled_precision = (int)precision;
     return 0;
 }
 
@@ -120,6 +121,7 @@ void mock_reset(void)
     g_free(g_mock.in_data);
     memset(&g_mock, 0, sizeof g_mock);
     g_mock.fail_precision = -1;
+    g_mock.compiled_precision = -1;
     mgx_set_api(&k_mock);
 }
 

@@ -5,7 +5,10 @@
  *
  * Contract (provider.h + docs/research/inference/NOTES.md), not the A4 mock:
  *   compile ONNX → persist .mxr keyed by (shape, batch, precision) → load → run
- *   at bs=1 and bs=8 where the ONNX input permits it. Tiny Add model is the
+ *   at bs=1 and bs=8. A model that declares a static batch of 1 is compiled
+ *   with its input at batch 8, as nvinfer compiles a static ONNX at
+ *   batch-size (nvinfer_engine.c); a model whose batch is baked into the
+ *   graph fails that compile and its row says so. Tiny Add model is the
  *   always-on smoke; the NOTES.md
  *   4-model matrix is NOT RUN when the ONNX files are absent (do not download).
  *
@@ -412,6 +415,8 @@ typedef struct {
     int numeric_ok;
     int ok;
     long mxr_bytes;
+    size_t in_bytes;  /* bytes of the program's first parameter */
+    int parse_failed; /* MIGraphX could not parse the ONNX at this shape */
     char mxr_path[256];
     char err[128];
 } Bench;
@@ -464,8 +469,10 @@ static int fill_and_run(mgx_t prog, Bench *b, int check_add)
         DIE(G.program_parameter_shapes_get(&shp, pshapes, names[i]), "shape");
         size_t nbytes = 0;
         DIE(G.shape_bytes(&nbytes, shp), "bytes");
-        if (i == 0)
+        if (i == 0) {
             nbytes0 = nbytes;
+            b->in_bytes = nbytes;
+        }
         bufs[i] = calloc(1, nbytes);
         if (!bufs[i])
             return -1;
@@ -617,6 +624,7 @@ static int bench_file(const char *onnx_path, const char *cache_dir, Bench *b,
     b->ok = 0;
     b->stream_ok = 0;
     b->numeric_ok = 0;
+    b->parse_failed = 0;
     snprintf(b->mxr_path, sizeof b->mxr_path, "%s/%s_fp%d_bs%d.mxr", cache_dir, b->label,
              b->fp16 ? 16 : 32, b->batch);
 
@@ -638,6 +646,7 @@ static int bench_file(const char *onnx_path, const char *cache_dir, Bench *b,
     G.onnx_options_destroy(opts);
     if (st != 0) {
         snprintf(b->err, sizeof b->err, "parse status=%d", st);
+        b->parse_failed = 1;
         return -1;
     }
     if (b->fp16) {
@@ -714,7 +723,7 @@ typedef struct {
     const char *names[4];
     const char *input_name;
     size_t input_chw[3];
-    int fixed_batch_one;
+    int static_batch_one; /* the export declares a static batch of 1 */
     char path[512];
     int present;
     Bench b1;
@@ -736,11 +745,17 @@ static void init_matrix(MatrixRow *m, int n)
         {.slot = "Segmentation",
          .why = "yolov8n-seg ONNX (ultralytics)",
          .names = {"yolov8n-seg.onnx", "yolo11n-seg.onnx", NULL, NULL},
-         .fixed_batch_one = 1},
+         /* Static [1,3,640,640]: the input shape sets batch 8. */
+         .input_name = "images",
+         .input_chw = {3, 640, 640},
+         .static_batch_one = 1},
         {.slot = "PeopleNet-like detector",
          .why = "OMZ person-detection (Apache-2.0)",
          .names = {"person-detection-retail-0013.onnx", "person-detection.onnx", NULL, NULL},
-         .fixed_batch_one = 1},
+         /* Static [1,3,320,544] (docs/models-info/README.md). */
+         .input_name = "data",
+         .input_chw = {3, 320, 544},
+         .static_batch_one = 1},
     };
     if (n > 4)
         n = 4;
@@ -1131,13 +1146,28 @@ int main(void)
             printf("  bs=1 failed: %s\n", mx[i].b1.err);
             g_fails++;
         }
-        if (mx[i].fixed_batch_one) {
-            snprintf(mx[i].b8.err, sizeof mx[i].b8.err,
-                     "model input has static batch=1; bs=8 unsupported");
-            printf("  bs=8 NOT RUN: %s\n", mx[i].b8.err);
+        if (bench_file(mx[i].path, cache, &mx[i].b8, mx[i].input_name, mx[i].input_chw) != 0) {
+            if (mx[i].static_batch_one && mx[i].b8.parse_failed && mx[i].b1.ok) {
+                /* A Reshape constant holds batch 1: MIGraphX cannot parse the
+                 * graph at batch 8, and nvinfer runs chunks of batch 1 (DS
+                 * refuses a batch-size above the engine's max batch). The
+                 * row records that; no batch-8 number is reported. */
+                snprintf(mx[i].b8.err, sizeof mx[i].b8.err,
+                         "compile failed: batch 1 is baked into the graph (MIGraphX parse "
+                         "at batch 8 fails); nvinfer runs batch-1 chunks");
+                printf("  bs=8 not batchable: %s\n", mx[i].b8.err);
+            }
+            else {
+                printf("  bs=8 failed: %s\n", mx[i].b8.err);
+                g_fails++;
+            }
         }
-        else if (bench_file(mx[i].path, cache, &mx[i].b8, mx[i].input_name,
-                            mx[i].input_chw) != 0) {
+        else if (mx[i].b1.ok && mx[i].b8.in_bytes != 8u * mx[i].b1.in_bytes) {
+            /* A batch-1 program under a batch-8 label is not a batch-8 row. */
+            mx[i].b8.ok = 0;
+            snprintf(mx[i].b8.err, sizeof mx[i].b8.err,
+                     "program input is %zu bytes, not 8x the batch-1 %zu", mx[i].b8.in_bytes,
+                     mx[i].b1.in_bytes);
             printf("  bs=8 failed: %s\n", mx[i].b8.err);
             g_fails++;
         }

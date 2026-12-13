@@ -41,6 +41,7 @@ typedef struct NvInferMock {
     int fail_parse_above;     /* parse fails for a larger batch; 0 never */
     int parse_batch;          /* batch of the last successful parse */
     int compiles;
+    int compiled_precision; /* precision of the last successful compile; -1 none */
     int runs;
     int64_t in_shape[8];
     int32_t in_rank;
