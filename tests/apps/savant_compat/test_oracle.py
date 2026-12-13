@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import run_acceptance
 from output_oracle import dimensions_available, load_frames, validate_result
 
 
@@ -16,7 +17,44 @@ def frame(source="camera", label="person", attributes=None, width=1280, height=7
     return {"source_id": source, "metadata": {"objects": objects}, "width": width, "height": height}
 
 
+class TrackerSampleRoot(unittest.TestCase):
+    def test_tracker_is_selected_per_sample(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            build = root / "build"
+            libraries = build / "libs"
+            libraries.mkdir(parents=True)
+            for name in ("libnvds_nvdcf.so", "libnvds_nvmot_iou.so"):
+                (libraries / name).touch()
+            for backend, library in (
+                ("nvdcf", "libnvds_nvdcf.so"),
+                ("iou", "libnvds_nvmot_iou.so"),
+            ):
+                work = root / backend
+                work.mkdir()
+                sample_root = run_acceptance.tracker_sample_root(work, build, backend)
+                alias = sample_root / "lib/libnvds_nvmultiobjecttracker.so"
+                self.assertEqual(alias.resolve(strict=True), libraries / library)
+            self.assertFalse((build / "lib").exists())
+
+    def test_missing_open_tracker_fails_before_launch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(RuntimeError, "libnvds_nvdcf.so"):
+                run_acceptance.tracker_sample_root(root, root / "build", "nvdcf")
+
+
 class OutputOracle(unittest.TestCase):
+    def test_live_metadata_counts_complete_lines_before_an_unflushed_record(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "metadata.json"
+            first = frame()
+            next_line = json.dumps(frame(source="second"), ensure_ascii=False).encode()
+            path.write_bytes(json.dumps(first).encode() + b"\n" + next_line[:17])
+            self.assertEqual(load_frames(path, growing=True), [first])
+            with self.assertRaises(json.JSONDecodeError):
+                load_frames(path)
+
     def test_eos_only_is_not_acceptance(self):
         with self.assertRaisesRegex(AssertionError, "at least 1 frames"):
             validate_result({}, True, "End of stream", {})

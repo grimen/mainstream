@@ -14,16 +14,19 @@ def frame_objects(frame):
     return objects
 
 
-def load_frames(location):
+def load_frames(location, *, growing=False):
     path = Path(location)
     if not path.is_file() or path.stat().st_size == 0:
         raise AssertionError("metadata sink produced no output")
     frames = []
-    for line in path.read_text().splitlines():
-        if line.strip():
-            value = json.loads(line)
-            if isinstance(value, dict):
-                frames.append(value)
+    with path.open("rb") as stream:
+        for line in stream:
+            if growing and not line.endswith(b"\n"):
+                break
+            if line.strip():
+                value = json.loads(line)
+                if isinstance(value, dict):
+                    frames.append(value)
     if not frames:
         raise AssertionError("metadata sink produced no frames")
     return frames

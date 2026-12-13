@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -87,7 +88,6 @@ def environment(work, build):
         [
             str(build / "libs"),
             str(build / "savant"),
-            str(build / "rocm-runtime"),
             str(Path(savant_rs).parent / "savant_rs.libs"),
             str(Path.home() / ".local/lib/crun"),
             "/opt/rocm/lib",
@@ -242,6 +242,8 @@ def read_log(path):
 def media_clip(media_key):
     media = json.loads((ROOT / "tests/fixtures/savant_compat/media.json").read_text())[media_key]
     clip = ROOT / media["path"]
+    if not clip.exists():
+        raise FileNotFoundError(f"Savant fixture {clip} is missing; run the Savant profile setup")
     if clip.is_dir():
         expected_files = json.loads((ROOT / media["sha256_manifest"]).read_text())["files"]
         actual_files = {path.name for path in clip.iterdir() if path.is_file()}
@@ -352,7 +354,7 @@ def run_key_value_module(spec, work, build):
             frames = []
             for path in (work / "output").glob("*/*/metadata.json"):
                 try:
-                    frames.extend(load_frames(path))
+                    frames.extend(load_frames(path, growing=True))
                 except (json.JSONDecodeError, AssertionError):
                     pass
             if len(frames) >= 120:
@@ -402,7 +404,19 @@ def proot_command(work, command):
 
 
 def proot_with_hosts(work, command):
-    return ["proot", "-b", f"{work / 'hosts'}:/etc/hosts", *command]
+    hosts = work / "hosts-overlay"
+    hosts.write_text((work / "hosts").read_text() + "\n" + Path("/etc/hosts").read_text())
+    nsswitch = work / "nsswitch.conf"
+    host_rules = Path("/etc/nsswitch.conf").read_text().splitlines()
+    # systemd-resolved runs outside proot and cannot see the bound hosts file.
+    nsswitch.write_text(
+        "hosts: files dns\n"
+        + "\n".join(line for line in host_rules if not line.lstrip().startswith("hosts:"))
+        + "\n"
+    )
+    return [
+        "proot", "-b", f"{hosts}:/etc/hosts", "-b", f"{nsswitch}:/etc/nsswitch.conf", *command
+    ]
 
 
 def prepare_face_index(work, build):
@@ -1262,6 +1276,30 @@ def run_retina(spec, work, build):
         )
 
 
+def tracker_sample_root(work, build, backend):
+    libraries = {"nvdcf": "libnvds_nvdcf.so", "iou": "libnvds_nvmot_iou.so"}
+    library = (build / "libs" / libraries[backend]).resolve()
+    if not library.is_file():
+        raise RuntimeError(f"Savant tracker build is missing {library}")
+    sample_root = work / "sample-root"
+    lib_dir = sample_root / "lib"
+    lib_dir.mkdir(parents=True)
+    (lib_dir / "libnvds_nvmultiobjecttracker.so").symlink_to(library)
+    return sample_root
+
+
+def configure_kvs_paths(env):
+    home = Path.home() / "Dev"
+    sdk = Path(env.get("KVS_SDK_BASE_DIR", home / "mainstream-kvs-sdk"))
+    deps = Path(env.get("KVS_DEPS_DIR", home / "mainstream-kvs-deps"))
+    consumer = Path(env.get("KVS_CONSUMER_DIR", home / "mainstream-kvs-consumer"))
+    wrapper = Path(env.get("SAVANT_KVS_PYTHONPATH", ROOT / "build/savant-kvs"))
+    env["LD_LIBRARY_PATH"] = os.pathsep.join(
+        [str(sdk / "dist/lib"), str(deps / "usr/lib"), env["LD_LIBRARY_PATH"]]
+    )
+    env["PYTHONPATH"] = os.pathsep.join([str(wrapper), str(consumer), env["PYTHONPATH"]])
+
+
 def run_module(spec, work, build):
     if spec["kind"] == "multiple_gige":
         sys.path.insert(0, str(ROOT / "tests/apps/savant_gige"))
@@ -1283,6 +1321,10 @@ def run_module(spec, work, build):
     if spec["kind"] == "face_reid":
         prepare_face_index(work, build)
     env = environment(work, build)
+    if backend := spec.get("tracker"):
+        env["MAINSTREAM_SAMPLE_ROOT"] = str(tracker_sample_root(work, build, backend))
+    if spec["kind"] == "aws_kinesis":
+        configure_kvs_paths(env)
     source_id = spec.get("source_id", "test-source")
     env["SOURCE_ID"] = source_id
     sink_log = work / "sink.log"
@@ -1322,9 +1364,24 @@ def run_module(spec, work, build):
         if spec["kind"] == "face_reid":
             config_name = "module.yml"
         config = SAVANT / "samples" / sample_name / config_name
+        if spec["name"] == "fisheye_line_crossing":
+            from omegaconf import OmegaConf
+
+            overlay = OmegaConf.load(config)
+            overlay.parameters.send_stats = False
+            config = work / "module.yml"
+            OmegaConf.save(overlay, config)
         module_log = work / "module.log"
         module_env = dict(env)
         module_env.update({str(key): str(value) for key, value in (spec.get("env") or {}).items()})
+        if spec["name"] == "panoptic_driving_perception":
+            # This module uses the PyTorch runtime instead of MIGraphX.
+            torch_runtime = build / "rocm-runtime"
+            if not torch_runtime.is_dir():
+                torch_runtime = ROOT / "build/rocm-runtime"
+            module_env["LD_LIBRARY_PATH"] = os.pathsep.join(
+                [str(torch_runtime), module_env["LD_LIBRARY_PATH"]]
+            )
         module_env.setdefault("WEBSERVER_PORT", str(free_port()))
         sample_root = SAVANT / "samples" / sample_name
         if spec["kind"] == "face_reid":
@@ -1441,16 +1498,6 @@ def run_module(spec, work, build):
 
             kvs_server = KvsLocalServer()
             kvs_server.start()
-            env["LD_LIBRARY_PATH"] = os.pathsep.join(
-                [
-                    "/home/jonas/Dev/mainstream-kvs-sdk/dist/lib",
-                    "/home/jonas/Dev/mainstream-kvs-deps/usr/lib",
-                    env["LD_LIBRARY_PATH"],
-                ]
-            )
-            env["PYTHONPATH"] = os.pathsep.join(
-                ["/home/jonas/Dev/mainstream-kvs-consumer", env["PYTHONPATH"]]
-            )
             os.environ["KVS_CAPTURE_PATH"] = str(work / "upload.mkv")
             kvs_api_port = free_port()
             mongo_port = free_port()
@@ -1513,9 +1560,17 @@ def run_module(spec, work, build):
                     work / "service-draw-func.log",
                 )
             )
+            # The stock sink writes its logging configuration beside the script.
+            kvs_sink_dir = SAVANT / "adapters/gst/sinks"
+            kvs_sink = work / "multistream_kvs.py"
+            shutil.copyfile(kvs_sink_dir / kvs_sink.name, kvs_sink)
+            shutil.copyfile(
+                kvs_sink_dir / "kvs_log_configuration.template",
+                work / "kvs_log_configuration.template",
+            )
             services.append(
                 launch(
-                    [sys.executable, str(SAVANT / "adapters/gst/sinks/multistream_kvs.py")],
+                    [sys.executable, str(kvs_sink)],
                     SAVANT,
                     dict(
                         env,
@@ -1807,6 +1862,26 @@ def run_module(spec, work, build):
                 else:
                     command = ["bash", str(SAVANT / "adapters/gst/sources/media_files.sh")]
                     clip = media_clip(input_spec.get("media", media_key))
+                    if "h264_excerpt_frames" in input_spec:
+                        excerpt = work / f"source-{index}-h264.mp4"
+                        subprocess.run(
+                            [
+                                "ffmpeg",
+                                "-nostdin",
+                                "-v", "error",
+                                "-i", str(clip),
+                                "-frames:v", str(input_spec["h264_excerpt_frames"]),
+                                "-c:v", "libx264",
+                                "-preset", "medium",
+                                "-crf", "18",
+                                "-pix_fmt", "yuv420p",
+                                "-an",
+                                str(excerpt),
+                            ],
+                            check=True,
+                            timeout=60,
+                        )
+                        clip = excerpt
                     if input_spec.get("file_type") == "image" and clip.is_file():
                         clip = clip.parent
                     source_env.update(

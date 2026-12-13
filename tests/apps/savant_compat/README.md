@@ -22,6 +22,8 @@ application. The 300-frame `shuffle_dance` fixture preserves the canonical
 media's fade-in and subsequent people; the initial 60-frame excerpt was mostly
 black and could not satisfy person-model oracles. Scene-change acceptance uses
 the canonical camera-rotation clip transcoded to H.264 for Savant ingest.
+License plate recognition verifies the canonical clip's digest and converts its
+first 60 frames from 10-bit HEVC to 8-bit H.264 for the native decoder path.
 Completion waits for the catalog's required objects, attributes, dimensions,
 and controls, not merely a frame count. Configured image dimensions are checked
 by decoding the actual JPEG artifacts. The harness then closes the sink
@@ -47,6 +49,12 @@ NanoSAM is marked unsupported in the catalog: its canonical mask decoder
 requires a TensorRT engine through Torch-TensorRT, and Mainstream has no HIP
 implementation of that decoder.
 
+On the current RX 7900 XT host, the `uridecodebin` sample's default VA HEVC
+path is blocked by a VCN ring reset when the encoder reopens after its
+one-frame probe. The same reset reproduced with stock GStreamer VA elements
+and no Mainstream plugins. A diagnostic using software HEVC produced 61 frames
+and a video artifact. [Hardware failure #1214](https://github.com/grimen/mainstream/issues/1214)
+
 The USB sample uses the host's physical Logitech BRIO MJPEG camera. RTSP samples
 use local MediaMTX instances and Savant's actual RTSP adapters. Etcd, Kafka,
 KeyDB, Telegraf, OpenTelemetry, router, and metadata-merge services run locally.
@@ -71,15 +79,14 @@ ctest --test-dir build --output-on-failure -j1 -R '^savant_compat_'
 ```
 
 The setup pins OpenCV, CuPy, and PyTorch to ROCm 7.0 and creates build-local
-SONAME aliases in `build/rocm-runtime`. Native plugins and Python frameworks
-must share that runtime; loading the host's ROCm 7.2 libraries alongside the
-wheel's ROCm 7.0 libraries breaks HIP initialization. Panoptic inference runs
-on the RX 7900 XT with software video decoding because the wheel's bundled
-`libdrm_amdgpu` does not satisfy the host VA driver's newer symbols. Keep
+SONAME aliases in `build/rocm-runtime`. The panoptic sample loads the bundled
+Torch HIP runtime for its module. MIGraphX samples use the host ROCm runtime.
+Panoptic inference runs on the RX 7900 XT with software video decoding because
+the wheel's bundled `libdrm_amdgpu` lacks symbols required by the host VA driver. Keep
 application runs serial (`ctest -j1`), especially during first-use MIGraphX
 compilation. Do not launch a second compiler against the same model cache.
-Harness children receive `SIGTERM` if the acceptance parent dies, preventing
-orphaned compilers after an outer SSH timeout.
+Harness children receive `SIGTERM` if the acceptance parent dies. A manual
+timeout can use `SIGINT` to let the harness unwind and stop its children.
 
 Run one application with logs and retained evidence:
 
@@ -113,7 +120,7 @@ cmake --build "$KVS_SDK_BASE_DIR/build" -j2
 cmake --install "$KVS_SDK_BASE_DIR/build"
 ```
 
-Copy the SDK's dependent shared libraries from its build tree into `dist/lib`, matching Savant's Dockerfile. Build Savant's real `pykvssdk` wheel with `CPATH="$KVS_DEPS_DIR/usr/include"`, `LIBRARY_PATH="$KVS_SDK_BASE_DIR/dist/lib:$KVS_DEPS_DIR/usr/lib"`, and `-DKVS_SDK_BASE_DIR="$KVS_SDK_BASE_DIR"`. Pin the consumer checkout at `c97c13029163fe83b6904b5a594d6d7f697bdcb8` and add its code directly to `PYTHONPATH`. The Savant venv needs `pymongo~=4.6.3`, current PyAV, imageio, and the wrapper's declared build requirements.
+Copy the SDK's dependent shared libraries from its build tree into `dist/lib`, following Savant's Dockerfile. Set `KVS_CONSUMER_DIR` to the consumer checkout at `c97c13029163fe83b6904b5a594d6d7f697bdcb8`. The Savant requirements include PyAV, imageio, and pymongo. The profile builds the Savant wrapper when it finds the SDK and log4cplus headers. To build it separately, run `sh tests/apps/savant_compat/setup_kvs.sh` with the same SDK and dependency variables.
 
 `SAVANT_VENV` is the Savant virtualenv used for the acceptance runs. Register the focused tests with `PKG_CONFIG_PATH="$KVS_DEPS_DIR/usr/lib/pkgconfig"` and the two variables above, then run:
 

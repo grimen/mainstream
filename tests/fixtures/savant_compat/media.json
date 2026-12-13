@@ -131,10 +131,9 @@
     "sha256": "7df8c4327dfd345a5e06db507a2f926dce09c3a0ced027a74ec72202379b33a6"
   },
   "lpr_test_1080p": {
-    "path": "data/lpr_test_1080p_60.mp4",
-    "derived_from": "lpr_test_1080p",
-    "command": "ffmpeg -i lpr_test_1080p_h264.mp4 -frames:v 60 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -an lpr_test_1080p_60.mp4",
-    "sha256": "7eb3ad38b3e78e26091a362f20666cadd6c11b799dee520f282fa0c0ff4ab518"
+    "path": "data/lpr_test_1080p.mp4",
+    "url": "https://eu-central-1.linodeobjects.com/savant-data/demo/lpr_test_1080p.mp4",
+    "sha256": "d68c1bc64e1b212fb1c67ea3f34bd3dbde026eccc3a9156c55e4e81bde559292"
   },
   "template_image": {
     "path": "examples/savant/samples/template/assets/test_data/test_img.jpeg",

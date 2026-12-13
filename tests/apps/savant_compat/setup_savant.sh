@@ -118,6 +118,29 @@ curl -fL --retry 3 \
     https://eu-central-1.linodeobjects.com/savant-data/demo/ny_city_center.mov \
     -o data/ny_city_center.mov
 echo 'f00dd9f069269e43eeb85c347d7c88cebee6aeb82bbfe6f2cd64cd61179675fa  data/ny_city_center.mov' | sha256sum -c -
+(
+    temporary=$(mktemp -d)
+    trap 'rm -rf "$temporary"' EXIT
+    cd "$temporary"
+    curl -fL --retry 3 https://eu-central-1.linodeobjects.com/savant-data/demo/clouds.mp4 -o clouds.mp4
+    echo '5d3c8e4e683e58cb3c607a009f93f774e156e0208b9179752a634602d8cf7ac4  clouds.mp4' | sha256sum -c -
+    curl -fL --retry 3 https://eu-central-1.linodeobjects.com/savant-data/demo/lpr_test_1080p.mp4 -o lpr_test_1080p.mp4
+    echo 'd68c1bc64e1b212fb1c67ea3f34bd3dbde026eccc3a9156c55e4e81bde559292  lpr_test_1080p.mp4' | sha256sum -c -
+    curl -fL --retry 3 https://eu-central-1.linodeobjects.com/savant-data/demo/source_adapter_with_json_metadata.zip -o json_metadata.zip
+    "$repo/.venv/bin/python" - "$repo/tests/fixtures/savant_compat/json_metadata.json" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+manifest = json.loads(Path(sys.argv[1]).read_text())
+if hashlib.sha256(Path("json_metadata.zip").read_bytes()).hexdigest() != manifest["archive_sha256"]:
+    raise SystemExit("Savant JSON metadata archive hash mismatch")
+PY
+    "$repo/.venv/bin/python" -m zipfile -e json_metadata.zip "$repo/data"
+    mv clouds.mp4 "$repo/data/clouds.mp4"
+    mv lpr_test_1080p.mp4 "$repo/data/lpr_test_1080p.mp4"
+)
 if [ ! -f tests/fixtures/savant_compat/media/ny_city_center_60.mp4 ]; then
     ffmpeg -i data/ny_city_center.mov -frames:v 60 -c:v libx264 -preset medium \
         -crf 18 -pix_fmt yuv420p -an tests/fixtures/savant_compat/media/ny_city_center_60.mp4
@@ -130,3 +153,7 @@ if ! echo '7df8c4327dfd345a5e06db507a2f926dce09c3a0ced027a74ec72202379b33a6  tes
     rm -f tests/fixtures/savant_compat/media/ny_city_center_60.mp4
 fi
 .venv/bin/python -c 'import cv2, cupy, savant, savant_rs; print("Savant native AMD environment ready")'
+if [ -f "${KVS_SDK_BASE_DIR:-"$HOME/Dev/mainstream-kvs-sdk"}/dist/lib/libcproducer.so" ] &&
+    [ -d "${KVS_DEPS_DIR:-"$HOME/Dev/mainstream-kvs-deps"}/usr/include/log4cplus" ]; then
+    sh "$repo/tests/apps/savant_compat/setup_kvs.sh"
+fi
