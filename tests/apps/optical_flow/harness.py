@@ -94,6 +94,7 @@ def compile_app(build: Path, work: Path) -> tuple[Path, Path]:
             "-lamdhip64",
             "-ldl",
             "-lm",
+            *ARCHIVE_LDFLAGS,
             "-o",
             str(app),
         ]
