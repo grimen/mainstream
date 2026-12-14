@@ -714,6 +714,91 @@ static void test_version(void)
     unsigned int major = 0, minor = 0;
     nvds_version(&major, &minor);
     CHECK(major == NVDS_VERSION_MAJOR && minor == NVDS_VERSION_MINOR, "public version API");
+    nvds_version_print();
+    nvds_dependencies_version_print();
+}
+
+static void test_meta_info_and_edge_guards(void)
+{
+    CHECK(!nvds_destroy_batch_meta(NULL), "destroy NULL batch returns FALSE");
+    CHECK(!nvds_get_current_metadata_info(NULL), "metadata_info(NULL) returns FALSE");
+
+    NvDsBatchMeta *b = nvds_create_batch_meta(2);
+    NvDsFrameMeta *f = nvds_acquire_frame_meta_from_pool(b);
+    f->source_id = 0;
+    f->frame_num = 1;
+    nvds_add_frame_meta_to_batch(b, f);
+    CHECK(nvds_get_current_metadata_info(b), "metadata_info(valid batch) returns TRUE");
+
+    /* Foreign/unpooled user meta retired via pool_release -> hits !node branch. */
+    NvDsUserMeta foreign_u;
+    memset(&foreign_u, 0, sizeof foreign_u);
+    nvds_remove_user_meta_from_batch(b, &foreign_u);
+
+    /* Legacy copier copied another display meta's reserved[0] pool-node pointer ->
+     * display_meta_retire detects node->data != d and falls back to pool_full_node. */
+    NvDsDisplayMeta *d1 = nvds_acquire_display_meta_from_pool(b);
+    NvDsDisplayMeta *d2 = nvds_acquire_display_meta_from_pool(b);
+    nvds_add_display_meta_to_frame(f, d1);
+    nvds_add_display_meta_to_frame(f, d2);
+    d2->reserved[0] = d1->reserved[0]; /* point d2's cached node at d1's node */
+    nvds_remove_display_meta_from_frame(f, d2);
+
+    /* Second frame for nvds_get_nth_frame_meta with index > 0 (923-924). */
+    NvDsFrameMeta *f2 = nvds_acquire_frame_meta_from_pool(b);
+    f2->source_id = 1;
+    nvds_add_frame_meta_to_batch(b, f2);
+    CHECK(nvds_get_nth_frame_meta(b->frame_meta_list, 1) == f2, "nth frame meta index 1");
+
+    /* Hold a shared-copied user meta alive (so shared_user_payloads != NULL) while retiring a
+     * non-shared user meta -> hits shared_user_payload_retire !shared return FALSE (189). */
+    NvDsBatchMeta *b2 = nvds_create_batch_meta(2);
+    NvDsFrameMeta *f_dst = nvds_acquire_frame_meta_from_pool(b2);
+    nvds_add_frame_meta_to_batch(b2, f_dst);
+    NvDsUserMeta *u_shared = nvds_acquire_user_meta_from_pool(b);
+    u_shared->user_meta_data = g_strdup("keep-shared");
+    u_shared->base_meta.release_func = track_release;
+    nvds_add_user_meta_to_frame(f, u_shared);
+    nvds_copy_frame_user_meta_list(f->frame_user_meta_list, f_dst); /* 815-821 */
+    CHECK(f_dst->frame_user_meta_list != NULL, "nvds_copy_frame_user_meta_list copied");
+
+    NvDsUserMeta *u_plain = nvds_acquire_user_meta_from_pool(b);
+    u_plain->user_meta_data = g_strdup("plain-frame-user");
+    u_plain->base_meta.release_func = track_release;
+    nvds_add_user_meta_to_frame(f, u_plain);
+    nvds_remove_user_meta_from_frame(f, u_plain); /* 524-528 + 189 */
+
+    /* Object with mask_params, classifier meta, and obj user meta: cover copy_mask_params
+     * (681-682), nvds_remove_classifier_meta_from_obj (438-446), nvds_remove_user_meta_from_object
+     * (534-538), and nvds_copy_display_meta_list (829-837). */
+    NvDsObjectMeta *o = nvds_acquire_obj_meta_from_pool(b);
+    o->mask_params.size = 4;
+    o->mask_params.data = g_malloc0(4);
+    ((unsigned char *)o->mask_params.data)[0] = 0x5a;
+    nvds_add_obj_meta_to_frame(f, o, NULL);
+    NvDsObjectMeta *o_dst = nvds_acquire_obj_meta_from_pool(b2);
+    nvds_copy_obj_meta(o, o_dst);
+    CHECK(o_dst->mask_params.data != NULL && ((unsigned char *)o_dst->mask_params.data)[0] == 0x5a,
+          "copy_mask_params copied mask bytes");
+    nvds_add_obj_meta_to_frame(f_dst, o_dst, NULL);
+
+    NvDsClassifierMeta *cm = nvds_acquire_classifier_meta_from_pool(b);
+    nvds_add_classifier_meta_to_object(o, cm);
+    nvds_remove_classifier_meta_from_obj(o, cm); /* 438-446 */
+    CHECK(o->classifier_meta_list == NULL, "classifier meta removed from obj");
+
+    NvDsUserMeta *ou = nvds_acquire_user_meta_from_pool(b);
+    ou->user_meta_data = g_strdup("obj-user");
+    ou->base_meta.release_func = track_release;
+    nvds_add_user_meta_to_obj(o, ou);
+    nvds_remove_user_meta_from_object(o, ou); /* 534-538 */
+    CHECK(o->obj_user_meta_list == NULL, "user meta removed from obj");
+
+    nvds_copy_display_meta_list(f->display_meta_list, f_dst); /* 829-837 */
+    CHECK(f_dst->display_meta_list != NULL, "nvds_copy_display_meta_list copied");
+
+    nvds_destroy_batch_meta(b2);
+    nvds_destroy_batch_meta(b);
 }
 
 int main(void)
@@ -740,6 +825,7 @@ int main(void)
     test_copy_into_unpooled_destination();
     test_untracked_display_meta_text_released();
     test_roi_remove_uses_pool();
+    test_meta_info_and_edge_guards();
     if (g_fail) {
         fprintf(stderr, "\n%d FAILURES\n", g_fail);
         return 1;

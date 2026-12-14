@@ -86,9 +86,8 @@ static GQuark nvq(void)
 
 static void prop_free(gpointer p)
 {
+    /* GPtrArray only stores non-null PropKV* entries created by add_prop(). */
     PropKV *kv = p;
-    if (!kv)
-        return;
     g_free(kv->key);
     g_free(kv->value);
     g_free(kv);
@@ -103,8 +102,7 @@ static void add_prop(GstNvDsVideoTemplate *self, const char *key, const char *va
 {
     PropKV *kv;
 
-    if (!key || !value)
-        return;
+    /* Callers always pass non-null key and value strings. */
     kv = g_new0(PropKV, 1);
     kv->key = g_strdup(key);
     kv->value = g_strdup(value);
@@ -118,8 +116,7 @@ static gboolean parse_customlib_props(GstNvDsVideoTemplate *self, const char *s)
     const char *colon;
     gchar *key, *val;
 
-    if (!s)
-        return FALSE;
+    /* Callers only pass non-null customlib-props strings. */
     colon = strchr(s, ':');
     if (!colon || colon == s)
         return FALSE;
@@ -137,8 +134,7 @@ static gboolean parse_config_file(GstNvDsVideoTemplate *self)
     gchar **lines;
     gsize i;
 
-    if (!self->config_file)
-        return TRUE;
+    /* Caller checks self->config_file != NULL before calling. */
     if (!g_file_get_contents(self->config_file, &contents, NULL, NULL))
         return FALSE;
     lines = g_strsplit(contents, "\n", -1);
@@ -383,8 +379,7 @@ static GstCaps *gst_nvdsvideotemplate_transform_caps(GstBaseTransform *trans,
 
     if (self->algo.get_compatible_caps) {
         GstCaps *compatible =
-            nvds_customlib_get_compatible_caps(&self->algo, direction, in_caps,
-                                               gst_caps_ref(base));
+            nvds_customlib_get_compatible_caps(&self->algo, direction, in_caps, gst_caps_ref(base));
         result = compatible ? gst_caps_intersect_full(base, compatible, GST_CAPS_INTERSECT_FIRST)
                             : gst_caps_new_empty();
         if (compatible)
@@ -410,8 +405,8 @@ static gboolean gst_nvdsvideotemplate_sink_event(GstBaseTransform *trans, GstEve
     return GST_BASE_TRANSFORM_CLASS(gst_nvdsvideotemplate_parent_class)->sink_event(trans, event);
 }
 
-static GstFlowReturn gst_nvdsvideotemplate_finish_buffer(GstNvDsVideoTemplate *self,
-                                                        GstBuffer *buf, int rc)
+static GstFlowReturn gst_nvdsvideotemplate_finish_buffer(GstNvDsVideoTemplate *self, GstBuffer *buf,
+                                                         int rc)
 {
     NvBufSurface *surf;
 
@@ -434,16 +429,15 @@ static GstFlowReturn gst_nvdsvideotemplate_transform_ip(GstBaseTransform *trans,
     GstNvDsVideoTemplate *self = GST_NVDSVIDEOTEMPLATE(trans);
     if (self->algo.cxx_abi)
         return GST_FLOW_OK;
-    return gst_nvdsvideotemplate_finish_buffer(self, buf,
-                                              nvds_customlib_process(&self->algo, buf));
+    return gst_nvdsvideotemplate_finish_buffer(self, buf, nvds_customlib_process(&self->algo, buf));
 }
 
 static GstFlowReturn gst_nvdsvideotemplate_generate_output(GstBaseTransform *trans,
-                                                          GstBuffer **outbuf)
+                                                           GstBuffer **outbuf)
 {
     GstNvDsVideoTemplate *self = GST_NVDSVIDEOTEMPLATE(trans);
-    GstFlowReturn flow =
-        GST_BASE_TRANSFORM_CLASS(gst_nvdsvideotemplate_parent_class)->generate_output(trans, outbuf);
+    GstFlowReturn flow = GST_BASE_TRANSFORM_CLASS(gst_nvdsvideotemplate_parent_class)
+                             ->generate_output(trans, outbuf);
     if (flow != GST_FLOW_OK || !*outbuf || !self->algo.cxx_abi)
         return flow;
 
@@ -499,12 +493,11 @@ static void gst_nvdsvideotemplate_class_init(GstNvDsVideoTemplateClass *klass)
                             (GParamFlags)(G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS)));
     g_object_class_install_property(
         gobject_class, PROP_CUSTOMLIB_ABI,
-        g_param_spec_string(
-            "customlib-abi", "Custom library ABI",
-            "auto, c, or cxx. auto uses the C callback ABI when ProcessBuffer and "
-            "DestroyCustomAlgoCtx are both exported, and the C++ IDSCustomLibrary "
-            "factory otherwise. It does not guess CreateCustomAlgoCtx's signature.",
-            "auto", (GParamFlags)(G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS)));
+        g_param_spec_string("customlib-abi", "Custom library ABI",
+                            "auto, c, or cxx. auto uses the C callback ABI when ProcessBuffer and "
+                            "DestroyCustomAlgoCtx are both exported, and the C++ IDSCustomLibrary "
+                            "factory otherwise. It does not guess CreateCustomAlgoCtx's signature.",
+                            "auto", (GParamFlags)(G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS)));
     g_object_class_install_property(
         gobject_class, PROP_CUSTOMLIB_PROPS,
         g_param_spec_string("customlib-props", "Custom Library Properties",

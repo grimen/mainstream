@@ -144,7 +144,7 @@ std::string printf_str(const char *fmt, ...)
     va_end(ap);
     std::string r(s);
     g_free(s);
-    return r;
+    return std::string(std::move(r));
 }
 
 }  // namespace

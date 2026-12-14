@@ -51,11 +51,8 @@ static void cxx_destroy(void *ctx)
 {
     if (!ctx)
         return;
-    try {
-        delete static_cast<IDSCustomLibrary *>(ctx);
-    }
-    catch (...) {
-    }
+    /* IDSCustomLibrary::~IDSCustomLibrary() is implicitly noexcept. */
+    delete static_cast<IDSCustomLibrary *>(ctx);
 }
 
 static int cxx_set_property(void *ctx, const char *key, const char *value)

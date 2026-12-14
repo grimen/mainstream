@@ -70,5 +70,37 @@ int main(void)
         nvds_destroy_audio_batch_meta(b);
     }
     assert(copies == 128 && releases == 256);
+
+    /* Audio batch user meta, frame remove helpers, nth lookup, NULL destroy, and release func. */
+    assert(!nvds_destroy_audio_batch_meta(NULL));
+    NvDsBatchMeta *ab = nvds_create_audio_batch_meta(2);
+    NvDsAudioFrameMeta *af = nvds_acquire_audio_frame_meta_from_pool(ab);
+    af->frame_num = 7;
+    nvds_add_audio_frame_meta_to_audio_batch(ab, af);
+    assert(nvds_get_nth_audio_frame_meta(ab->frame_meta_list, 0) == af);
+
+    NvDsUserMeta *bu1 = nvds_acquire_user_meta_from_pool(ab);
+    NvDsUserMeta *bu2 = nvds_acquire_user_meta_from_pool(ab);
+    nvds_add_user_meta_to_audio_batch(ab, bu1);
+    nvds_add_user_meta_to_audio_batch(ab, bu2);
+    nvds_remove_user_meta_from_audio_batch(ab, bu1);
+    nvds_clear_audio_batch_user_meta_list(ab, ab->batch_user_meta_list);
+
+    NvDsUserMeta *fu = nvds_acquire_user_meta_from_pool(ab);
+    nvds_add_user_meta_to_audio_frame(af, fu);
+    nvds_remove_user_meta_from_audio_frame(af, fu);
+
+    NvDsClassifierMeta *ac = nvds_acquire_classifier_meta_from_pool(ab);
+    nvds_add_classifier_meta_to_audio_frame(af, ac);
+    nvds_remove_classifier_meta_from_audio_frame(af, ac);
+
+    /* user_meta_retire with NULL batch_meta via detached audio frame. */
+    NvDsAudioFrameMeta detached;
+    memset(&detached, 0, sizeof detached);
+    NvDsUserMeta detached_u;
+    memset(&detached_u, 0, sizeof detached_u);
+    nvds_remove_user_meta_from_audio_frame(&detached, &detached_u);
+
+    nvds_audio_batch_meta_release_func(ab, NULL);
     return 0;
 }

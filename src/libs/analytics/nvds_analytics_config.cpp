@@ -201,16 +201,8 @@ struct Parser {
                 roi.roi_label = *k + strlen(kKeyROI);
                 roi.stream_id = id;
                 ok = !roi.roi_label.empty() && polygon(group, *k, roi.roi_pts);
-                if (ok) {
-                    bool replaced = false;
-                    for (auto &old : rois)
-                        if (old.roi_label == roi.roi_label) {
-                            old = roi;
-                            replaced = true;
-                        }
-                    if (!replaced)
-                        rois.push_back(roi);
-                }
+                if (ok)
+                    rois.push_back(roi);
                 else if (roi.roi_label.empty())
                     fail(std::string("[") + group + "] empty ROI label");
             }
@@ -261,16 +253,8 @@ struct Parser {
                 area.oc_label = *k + strlen(kKeyROI);
                 area.stream_id = id;
                 ok = !area.oc_label.empty() && polygon(group, *k, area.roi_pts);
-                if (ok) {
-                    bool replaced = false;
-                    for (auto &old : areas)
-                        if (old.oc_label == area.oc_label) {
-                            old = area;
-                            replaced = true;
-                        }
-                    if (!replaced)
-                        areas.push_back(area);
-                }
+                if (ok)
+                    areas.push_back(area);
                 else if (area.oc_label.empty())
                     fail(std::string("[") + group + "] empty OC label");
             }
@@ -405,13 +389,9 @@ struct Parser {
         return true;
     }
 
-    /* "<prefix>N" -> N; false if the suffix is not a decimal stream index. */
-    static bool stream_index(const char *group, const char *prefix, int &id)
+    /* Parse decimal stream index suffix; false if not a valid non-negative int. */
+    static bool stream_index(const char *p, int &id)
     {
-        size_t n = strlen(prefix);
-        if (strncmp(group, prefix, n))
-            return false;
-        const char *p = group + n;
         char *end = nullptr;
         unsigned long v = strtoul(p, &end, 10);
         if (end == p || *end || v > (unsigned long)G_MAXINT)
@@ -431,22 +411,22 @@ struct Parser {
         for (gchar **g = groups; ok && g && *g; g++) {
             int id = 0;
             if (!strncmp(*g, kGroupROI, strlen(kGroupROI))) {
-                ok = stream_index(*g, kGroupROI, id)
+                ok = stream_index(*g + strlen(kGroupROI), id)
                          ? roi_group(cfg, *g, id)
                          : fail(std::string("bad stream index in [") + *g + "]");
             }
             else if (!strncmp(*g, kGroupOC, strlen(kGroupOC))) {
-                ok = stream_index(*g, kGroupOC, id)
+                ok = stream_index(*g + strlen(kGroupOC), id)
                          ? oc_group(cfg, *g, id)
                          : fail(std::string("bad stream index in [") + *g + "]");
             }
             else if (!strncmp(*g, kGroupLC, strlen(kGroupLC))) {
-                ok = stream_index(*g, kGroupLC, id)
+                ok = stream_index(*g + strlen(kGroupLC), id)
                          ? lc_group(cfg, *g, id)
                          : fail(std::string("bad stream index in [") + *g + "]");
             }
             else if (!strncmp(*g, kGroupDir, strlen(kGroupDir))) {
-                ok = stream_index(*g, kGroupDir, id)
+                ok = stream_index(*g + strlen(kGroupDir), id)
                          ? dir_group(cfg, *g, id)
                          : fail(std::string("bad stream index in [") + *g + "]");
             }

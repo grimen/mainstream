@@ -422,6 +422,52 @@ int main(void)
     test_lc_disabled_and_errors();
     test_direction_group();
     test_property_group();
+    /* Additional config parser error edges: missing [property] enable, invalid/zero
+     * obj-cnt-win-in-ms, empty roi-/oc- labels, bad mode string escape, non-numeric stream
+     * index, and unknown group. */
+    {
+        NvDsAnalyticsConfig cfg;
+        std::string err;
+        CHECK(!nvds_analytics_parse_config_data("[property]\nconfig-width=640\nconfig-height=480\n",
+                                                cfg, &err),
+              "missing [property] enable fails");
+        CHECK(
+            !nvds_analytics_parse_config_data(
+                "[property]\nenable=1\nconfig-width=640\nconfig-height=480\nobj-cnt-win-in-ms=x\n",
+                cfg, &err),
+            "non-integer obj-cnt-win-in-ms fails");
+        CHECK(
+            !nvds_analytics_parse_config_data(
+                "[property]\nenable=1\nconfig-width=640\nconfig-height=480\nobj-cnt-win-in-ms=0\n",
+                cfg, &err),
+            "zero obj-cnt-win-in-ms fails");
+        CHECK(!nvds_analytics_parse_config_data(
+                  "[property]\nenable=1\nconfig-width=640\nconfig-height=480\n"
+                  "[roi-filtering-stream-0]\nenable=1\nroi-=0;0;10;0;10;10\n",
+                  cfg, &err),
+              "empty roi label fails");
+        CHECK(!nvds_analytics_parse_config_data(
+                  "[property]\nenable=1\nconfig-width=640\nconfig-height=480\n"
+                  "[overcrowding-stream-0]\nenable=1\nroi-=0;0;10;0;10;10\n",
+                  cfg, &err),
+              "empty oc label fails");
+        CHECK(!nvds_analytics_parse_config_data(
+                  "[property]\nenable=1\nconfig-width=640\nconfig-height=480\n"
+                  "[line-crossing-stream-0]\nenable=1\nmode=\\z\n"
+                  "line-crossing-A=0;0;10;0;0;10;10;10\n",
+                  cfg, &err),
+              "bad escape in mode fails");
+        CHECK(nvds_analytics_parse_config_data(
+                  "[property]\nenable=1\nconfig-width=640\nconfig-height=480\n"
+                  "[unknown-group]\nfoo=1\n",
+                  cfg, &err),
+              "unknown group is skipped");
+        CHECK(!nvds_analytics_parse_config_data(
+                  "[property]\nenable=1\nconfig-width=640\nconfig-height=480\n"
+                  "[roi-filtering-stream-notnum]\nenable=1\nroi-A=0;0;10;0;10;10\n",
+                  cfg, &err),
+              "bad stream suffix fails");
+    }
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

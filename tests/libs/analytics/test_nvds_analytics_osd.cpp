@@ -115,6 +115,10 @@ static StreamInfo make_stream(void)
     oc.oc_label = "OC";
     oc.roi_pts = OC_PTS;
     s.overcrowding_info.push_back(oc);
+    OverCrowdingInfo oc_off = oc;
+    oc_off.enable = false;
+    oc_off.oc_label = "OC_Hidden";
+    s.overcrowding_info.push_back(oc_off);
 
     DirectionInfo dir{};
     dir.enable = true;
