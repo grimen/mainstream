@@ -11,6 +11,13 @@ endif()
 find_path(_FD_HIP hip/hip_runtime_api.h HINTS /opt/rocm/include)
 if(_FD_VA_FOUND AND _FD_HIP)
     target_compile_definitions(test_nvbuf_fdmap PRIVATE MAINSTREAM_HAVE_VA=1)
-    target_include_directories(test_nvbuf_fdmap PRIVATE
-                               ${CMAKE_SOURCE_DIR}/libs/surface)
+    target_include_directories(test_nvbuf_fdmap PRIVATE ${CMAKE_SOURCE_DIR}/libs/surface)
 endif()
+
+add_executable(test_nvbuf_fdmap_faults test_nvbuf_fdmap_faults.c)
+target_link_libraries(test_nvbuf_fdmap_faults PRIVATE nvbuf_fdmap)
+target_compile_options(test_nvbuf_fdmap_faults PRIVATE -Wall -Wextra -Werror)
+target_link_options(test_nvbuf_fdmap_faults PRIVATE -Wl,--wrap=NvBufSurfaceImport
+                    -Wl,--wrap=NvBufSurfaceDestroy -Wl,--wrap=calloc -Wl,--wrap=fstat)
+add_test(NAME nvbuf_fdmap_faults COMMAND test_nvbuf_fdmap_faults)
+set_tests_properties(nvbuf_fdmap_faults PROPERTIES TIMEOUT 30)

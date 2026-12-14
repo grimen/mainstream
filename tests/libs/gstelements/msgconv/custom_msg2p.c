@@ -58,6 +58,12 @@ EXPORT void nvds_msg2p_ctx_destroy(NvDsMsg2pCtx *ctx)
 
 EXPORT NvDsPayload *nvds_msg2p_generate(NvDsMsg2pCtx *ctx, NvDsEvent *events, guint size)
 {
+    if (ctx && ctx->privData) {
+        if (strstr((const char *)ctx->privData, "ret_null"))
+            return NULL;
+        if (strstr((const char *)ctx->privData, "ret_empty"))
+            return g_new0(NvDsPayload, 1);
+    }
     GString *ids = g_string_new(NULL);
     const NvDsEventMsgMeta *first = NULL;
     for (guint i = 0; events && i < size; i++) {

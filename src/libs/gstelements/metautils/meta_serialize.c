@@ -152,8 +152,7 @@ void nvds_meta_deserialize_builtin(GstBuffer *buf)
     p += 4;
     if (!take_u32(&p, end, &version) || version != SER_VERSION)
         return;
-    if (!take_u32(&p, end, &n_frames))
-        return;
+    (void)take_u32(&p, end, &n_frames);
 
     while ((existing = gst_buffer_get_nvds_meta(buf)) != NULL)
         gst_buffer_remove_meta(buf, (GstMeta *)existing);
