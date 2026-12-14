@@ -429,7 +429,8 @@ static void test_nvmm_never_emits_bare_buffer(void)
 
     pipe = gst_parse_launch("nvvideotestsrc num-buffers=2 pattern=black ! "
                             "video/x-raw(memory:NVMM),format=RGBA,width=70,height=40,"
-                            "framerate=30/1 ! fakesink name=sink sync=false", &err);
+                            "framerate=30/1 ! fakesink name=sink sync=false",
+                            &err);
     CHECK(pipe != NULL && err == NULL, "parse NVMM contract pipeline");
     if (!pipe) {
         g_clear_error(&err);
@@ -460,7 +461,6 @@ static void test_nvmm_never_emits_bare_buffer(void)
     g_clear_error(&err);
 }
 
-
 static void test_remaining_host_patterns(void)
 {
     guint n = 0;
@@ -469,8 +469,7 @@ static void test_remaining_host_patterns(void)
 
     CHECK(n >= 1 && buf != NULL, "gradient RGBA emits host buffer");
     if (buf && map_rgba(buf, &f)) {
-        CHECK(px(&f, 2, 8, 0) < px(&f, 65, 8, 0),
-              "gradient red channel rises left to right");
+        CHECK(px(&f, 2, 8, 0) < px(&f, 65, 8, 0), "gradient red channel rises left to right");
         gst_video_frame_unmap(&f);
     }
     else {
@@ -482,8 +481,7 @@ static void test_remaining_host_patterns(void)
     buf = play_one("mandelbrot", "RGBA", &n);
     CHECK(n >= 1 && buf != NULL, "mandelbrot RGBA emits host buffer");
     if (buf && map_rgba(buf, &f)) {
-        CHECK(px(&f, 2, 2, 0) != px(&f, 35, 20, 0) ||
-              px(&f, 2, 2, 1) != px(&f, 35, 20, 1),
+        CHECK(px(&f, 2, 2, 0) != px(&f, 35, 20, 0) || px(&f, 2, 2, 1) != px(&f, 35, 20, 1),
               "mandelbrot image is not flat");
         gst_video_frame_unmap(&f);
     }
@@ -504,9 +502,8 @@ static void test_smpte_speed_wrap(void)
     const gint width = 70;
     const gint shifted = (gint)(((gint64)frame * speed) % width);
     const gint expected_bar = (2 + shifted) * 7 / width;
-    static const guint8 bars[7][3] = {{192, 192, 192}, {192, 192, 0}, {0, 192, 192},
-                                      {0, 192, 0},     {192, 0, 192}, {192, 0, 0},
-                                      {0, 0, 192}};
+    static const guint8 bars[7][3] = {{192, 192, 192}, {192, 192, 0}, {0, 192, 192}, {0, 192, 0},
+                                      {192, 0, 192},   {192, 0, 0},   {0, 0, 192}};
 
     gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, 70, 40);
     buf = gst_buffer_new_allocate(NULL, info.size, NULL);
@@ -516,8 +513,8 @@ static void test_smpte_speed_wrap(void)
     if (gst_video_frame_map(&f, &info, buf, GST_MAP_WRITE)) {
         gst_nv_videotestsrc_host_fill(&f, GST_NV_VIDEO_TEST_SRC_SMPTE, frame, speed);
         CHECK(px(&f, 2, 8, 0) == bars[expected_bar][0] &&
-              px(&f, 2, 8, 1) == bars[expected_bar][1] &&
-              px(&f, 2, 8, 2) == bars[expected_bar][2],
+                  px(&f, 2, 8, 1) == bars[expected_bar][1] &&
+                  px(&f, 2, 8, 2) == bars[expected_bar][2],
               "SMPTE speed wraps using full frame count without integer overflow");
         gst_video_frame_unmap(&f);
     }
@@ -525,6 +522,44 @@ static void test_smpte_speed_wrap(void)
         CHECK(0, "map speed-wrap frame");
     }
     gst_buffer_unref(buf);
+}
+
+static void test_animation_modes_and_memtypes(void)
+{
+    static const char *cases[] = {
+        "nvvideotestsrc num-buffers=2 pattern=smpte animation-mode=1 horizontal-speed=2 ! "
+        "video/x-raw,format=RGBA,width=64,height=32,framerate=30/1 ! fakesink sync=false",
+        "nvvideotestsrc num-buffers=2 pattern=smpte animation-mode=2 horizontal-speed=2 ! "
+        "video/x-raw,format=NV12,width=64,height=32,framerate=30/1 ! fakesink sync=false",
+        "nvvideotestsrc num-buffers=2 pattern=smpte memtype=1 ! "
+        "video/x-raw(memory:NVMM),format=NV12,width=64,height=32,framerate=30/1 ! fakesink "
+        "sync=false",
+        "nvvideotestsrc num-buffers=2 pattern=gradient memtype=2 ! "
+        "video/x-raw(memory:NVMM),format=RGBA,width=64,height=32,framerate=30/1 ! fakesink "
+        "sync=false",
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        GError *err = NULL;
+        GstElement *pipe = gst_parse_launch(cases[i], &err);
+        CHECK(pipe != NULL && err == NULL, "parse animation/memtype pipeline");
+        if (pipe) {
+            GstBus *bus = gst_element_get_bus(pipe);
+            gst_element_set_state(pipe, GST_STATE_PLAYING);
+            GstMessage *msg = gst_bus_timed_pop_filtered(bus, 8 * GST_SECOND,
+                                                         GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+            CHECK(msg != NULL, "animation/memtype pipeline terminates");
+            /* Host-memory pipelines (i < 2) must always reach EOS; NVMM pipelines reach EOS
+             * when VA/HIP/pinned surfaces are available or fail cleanly otherwise. */
+            if (i < 2)
+                CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "animation mode EOS");
+            if (msg)
+                gst_message_unref(msg);
+            gst_element_set_state(pipe, GST_STATE_NULL);
+            gst_object_unref(bus);
+            gst_object_unref(pipe);
+        }
+        g_clear_error(&err);
+    }
 }
 
 int main(int argc, char **argv)
@@ -543,6 +578,7 @@ int main(int argc, char **argv)
     test_nvmm_never_emits_bare_buffer();
     test_remaining_host_patterns();
     test_smpte_speed_wrap();
+    test_animation_modes_and_memtypes();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

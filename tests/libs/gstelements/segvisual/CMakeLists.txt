@@ -6,10 +6,14 @@ target_compile_options(test_nvsegvisual PRIVATE -Wall -Wextra -Werror)
 set_target_properties(test_nvsegvisual PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME nvsegvisual COMMAND test_nvsegvisual)
 
+add_test(NAME nvsegvisual_host COMMAND test_nvsegvisual)
+set_tests_properties(nvsegvisual_host PROPERTIES ENVIRONMENT
+                                                 "HIP_VISIBLE_DEVICES=;ROCR_VISIBLE_DEVICES=")
+
 if(TARGET gstelements_segvisual_hip)
     add_executable(test_nvsegvisual_gpu test_nvsegvisual_gpu.c)
     target_link_libraries(test_nvsegvisual_gpu PRIVATE gstelements_segvisual PkgConfig::GSTCHECK
-                          nvbufsurface)
+                                                       nvbufsurface)
     target_compile_options(test_nvsegvisual_gpu PRIVATE -Wall -Wextra -Werror)
     target_compile_definitions(test_nvsegvisual_gpu PRIVATE __HIP_PLATFORM_AMD__=1)
     find_path(HIP_INCLUDE_DIR hip/hip_runtime_api.h HINTS /opt/rocm/include)
@@ -21,6 +25,7 @@ if(TARGET gstelements_segvisual_hip)
     if(NOT CMAKE_HIP_ARCHITECTURES)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
-    set_target_properties(test_nvsegvisual test_nvsegvisual_gpu PROPERTIES LINKER_LANGUAGE CXX
-                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    set_target_properties(
+        test_nvsegvisual test_nvsegvisual_gpu
+        PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()

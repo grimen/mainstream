@@ -5,6 +5,10 @@ set_target_properties(test_nvvideotestsrc PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME nvvideotestsrc COMMAND test_nvvideotestsrc)
 set_tests_properties(nvvideotestsrc PROPERTIES TIMEOUT 60)
 
+add_test(NAME nvvideotestsrc_host COMMAND test_nvvideotestsrc)
+set_tests_properties(nvvideotestsrc_host PROPERTIES TIMEOUT 60 ENVIRONMENT
+                                                    "HIP_VISIBLE_DEVICES=;ROCR_VISIBLE_DEVICES=")
+
 if(TARGET gstelements_nvvideotestsrc_hip)
     add_executable(test_nvvideotestsrc_gpu test_nvvideotestsrc_gpu.c)
     target_link_libraries(test_nvvideotestsrc_gpu PRIVATE gstelements_nvvideotestsrc nvbufsurface)
@@ -19,6 +23,7 @@ if(TARGET gstelements_nvvideotestsrc_hip)
     if(NOT CMAKE_HIP_ARCHITECTURES)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
-    set_target_properties(test_nvvideotestsrc test_nvvideotestsrc_gpu PROPERTIES LINKER_LANGUAGE CXX
-                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    set_target_properties(
+        test_nvvideotestsrc test_nvvideotestsrc_gpu
+        PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()

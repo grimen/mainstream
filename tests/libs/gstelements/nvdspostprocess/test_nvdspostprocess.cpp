@@ -13,6 +13,7 @@
  * v1 CPU parse: a documented dummy detector tensor of 6 floats
  *   [left, top, width, height, confidence, class_id] yields ≥1 NvDsObjectMeta.
  */
+#include <glib/gstdio.h>
 #include <gst/gst.h>
 #include <stdio.h>
 #include <string.h>
@@ -1210,6 +1211,145 @@ static void test_hip_device_tensor_contract(void)
     dlclose(hip);
 }
 
+static void test_config_and_tensor_type_contracts(void)
+{
+    NvDsPostprocessCfg cfg;
+    CHECK(!nvdspostprocess_cfg_parse(NULL, "x.yml"), "NULL cfg rejected");
+    CHECK(!nvdspostprocess_cfg_parse(&cfg, NULL), "NULL path rejected");
+    CHECK(!nvdspostprocess_cfg_parse(&cfg, ""), "empty path rejected");
+    CHECK(!nvdspostprocess_cfg_parse(&cfg, "/tmp/no-such-nvdspostprocess-cfg.txt"),
+          "missing INI rejected");
+
+    gchar *tmpdir = g_dir_make_tmp("postproc-cfg-XXXXXX", NULL);
+    CHECK(tmpdir != NULL, "tmp dir for cfg tests");
+    if (!tmpdir)
+        return;
+
+    /* INI config with labelfile-path, [class-attrs-all], and per-class [class-attrs-0]. */
+    gchar *lbl = g_build_filename(tmpdir, "labels.txt", NULL);
+    gchar *ini = g_build_filename(tmpdir, "det.txt", NULL);
+    gchar *yml = g_build_filename(tmpdir, "det.yml", NULL);
+    g_file_set_contents(lbl, "car\n\nperson;pedestrian\n", -1, NULL);
+    g_file_set_contents(ini,
+                        "[property]\n"
+                        "network-type=0\n"
+                        "cluster-mode=2\n"
+                        "labelfile-path=labels.txt\n"
+                        "[class-attrs-all]\n"
+                        "pre-cluster-threshold=0.2\n"
+                        "nms-iou-threshold=0.45\n"
+                        "topk=10\n"
+                        "eps=0.3\n"
+                        "minBoxes=1\n"
+                        "dbscan-min-score=0.1\n"
+                        "[class-attrs-0]\n"
+                        "pre-cluster-threshold=0.25\n"
+                        "nms-iou-threshold=0.4\n"
+                        "topk=5\n"
+                        "eps=0.25\n"
+                        "minBoxes=1\n"
+                        "dbscan-min-score=0.15\n"
+                        "num-detected-classes=2\n",
+                        -1, NULL);
+    CHECK(nvdspostprocess_cfg_parse(&cfg, ini), "INI with per-class attrs + labels parses");
+    CHECK(cfg.labels.size() == 2 && cfg.labels[0] == "car" && cfg.class_attrs.count(0) == 1 &&
+              cfg.class_attrs[0].has_nms_iou && cfg.class_attrs[0].has_topk &&
+              cfg.class_attrs[0].has_eps && cfg.class_attrs[0].has_min_boxes &&
+              cfg.class_attrs[0].has_dbscan_score,
+          "INI populated all per-class attributes and labels");
+
+    /* YAML with quoted string values, inline comments, and stray lines without colons. */
+    g_file_set_contents(yml,
+                        "property:\n"
+                        "  network-type: 0 # detector\n"
+                        "  labelfile-path: \"labels.txt\"\n"
+                        "  strayline\n",
+                        -1, NULL);
+    NvDsPostprocessCfg ycfg;
+    CHECK(nvdspostprocess_cfg_parse(&ycfg, yml), "YAML with quotes and inline comments parses");
+    CHECK(ycfg.labels.size() == 2, "YAML quoted labelfile-path loaded");
+
+    /* Detector layouts: 1D [6], 3D [1, 1, 6], and transposed 3D [1, 6, 2] using per-class attrs. */
+    {
+        NvDsFrameMeta *frame = NULL;
+        NvDsBatchMeta *batch = make_batch(&frame);
+        float det1d[6] = {10, 10, 20, 20, 0.9f, 0};
+        NvDsInferTensorMeta t = make_tensor(1, "output", det1d, 6);
+        t.output_layers_info[0].inferDims.numDims = 1;
+        t.output_layers_info[0].inferDims.d[0] = 6;
+        CHECK(nvdspostprocess_parse_tensor(batch, frame, &t, &cfg) == 1, "1D [6] detector parsed");
+        nvds_destroy_batch_meta(batch);
+    }
+    {
+        NvDsFrameMeta *frame = NULL;
+        NvDsBatchMeta *batch = make_batch(&frame);
+        float det3d[6] = {12, 14, 24, 24, 0.85f, 0};
+        NvDsInferTensorMeta t = make_tensor(1, "output", det3d, 6);
+        t.output_layers_info[0].inferDims.numDims = 3;
+        t.output_layers_info[0].inferDims.d[0] = 1;
+        t.output_layers_info[0].inferDims.d[1] = 1;
+        t.output_layers_info[0].inferDims.d[2] = 6;
+        CHECK(nvdspostprocess_parse_tensor(batch, frame, &t, &cfg) == 1,
+              "3D [1,1,6] detector parsed");
+        nvds_destroy_batch_meta(batch);
+    }
+    {
+        NvDsFrameMeta *frame = NULL;
+        NvDsBatchMeta *batch = make_batch(&frame);
+        /* Transposed [1, 6, 2]: row c has values for detections 0 and 1. */
+        float detT[12] = {10, 50, 10, 50, 20, 20, 20, 20, 0.9f, 0.8f, 0, 1};
+        NvDsInferTensorMeta t = make_tensor(1, "output", detT, 12);
+        t.output_layers_info[0].inferDims.numDims = 3;
+        t.output_layers_info[0].inferDims.d[0] = 1;
+        t.output_layers_info[0].inferDims.d[1] = 6;
+        t.output_layers_info[0].inferDims.d[2] = 2;
+        CHECK(nvdspostprocess_parse_tensor(batch, frame, &t, &cfg) == 2,
+              "transposed 3D [1,6,2] detector parsed");
+        nvds_destroy_batch_meta(batch);
+    }
+
+    /* Non-float tensor conversions: INT8, UINT8, INT32, INT64, and HALF subnormal/Inf/NaN. */
+    NvDsPostprocessCfg cls_cfg;
+    cls_cfg.network_type = 1;
+    cls_cfg.classifier_threshold = 0.5f;
+    cls_cfg.labels = {"zero", "one"};
+    {
+        int8_t d8[2] = {0, 1};
+        uint8_t du8[2] = {0, 2};
+        int32_t d32[2] = {0, 3};
+        int64_t d64[2] = {0, 4};
+        uint16_t d16[3] = {0x0001u /* subnormal */, 0x7c00u /* +inf */, 0x7e00u /* NaN */};
+        const struct {
+            NvDsInferDataType dt;
+            void *buf;
+            guint n;
+        } types[] = {
+            {INT8, d8, 2}, {UINT8, du8, 2}, {INT32, d32, 2}, {INT64, d64, 2}, {HALF, d16, 3},
+        };
+        for (size_t i = 0; i < G_N_ELEMENTS(types); i++) {
+            NvDsFrameMeta *frame = NULL;
+            NvDsBatchMeta *batch = make_batch(&frame);
+            NvDsInferTensorMeta t = make_tensor(1, "probs", NULL, types[i].n);
+            t.output_layers_info[0].dataType = types[i].dt;
+            t.output_layers_info[0].buffer = types[i].buf;
+            t.output_layers_info[0].inferDims.numDims = 1;
+            t.output_layers_info[0].inferDims.d[0] = types[i].n;
+            CHECK(nvdspostprocess_parse_tensor(batch, frame, &t, &cls_cfg) >= 0,
+                  "non-float classifier tensor decoded cleanly");
+            nvds_destroy_batch_meta(batch);
+        }
+    }
+
+    g_remove(lbl);
+    g_remove(ini);
+    g_remove(yml);
+    g_rmdir(tmpdir);
+    g_free(lbl);
+    g_free(ini);
+    g_free(yml);
+    g_free(tmpdir);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -1235,6 +1375,7 @@ int main(int argc, char **argv)
     test_preprocessor_roi_pipeline();
     test_copied_preprocessor_roi_pipeline();
     test_hip_device_tensor_contract();
+    test_config_and_tensor_type_contracts();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

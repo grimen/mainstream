@@ -279,6 +279,19 @@ static void test_device_nv12_planes(uint32_t gpu_id)
 int main(void)
 {
     test_external_memfd_import();
+    {
+        NvBufSurfaceMapParams dummy;
+        NvBufSurface *bad = NULL;
+        memset(&dummy, 0, sizeof(dummy));
+        nvbuf_fdmap_destroy(NULL);
+        CHECK(nvbuf_fdmap_import(0, &dummy, NULL) != 0, "import rejects NULL out");
+        CHECK(nvbuf_fdmap_import(-1, &dummy, &bad) != 0 && bad == NULL,
+              "import rejects negative fd");
+        CHECK(nvbuf_fdmap_import(0, NULL, &bad) != 0 && bad == NULL, "import rejects NULL hint");
+        CHECK(nvbuf_fdmap_from_fd(-1, &bad) != 0, "from_fd rejects negative fd");
+        CHECK(nvbuf_fdmap_from_fd(0, NULL) != 0, "from_fd rejects NULL out");
+        CHECK(nvbuf_fdmap_from_fd(999999, &bad) != 0, "from_fd rejects closed/bad fd");
+    }
     NvBufSurface *orig = make_dev(64, 64);
     if (!orig) {
         if (g_fail) {

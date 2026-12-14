@@ -284,6 +284,101 @@ static void test_object_mask_overlay(void)
     gst_object_unref(seg);
 }
 
+static void test_edge_masks_properties_and_nv12(void)
+{
+    GstElement *seg = make_seg();
+    if (!seg)
+        return;
+    /* Property roundtrip including original-background, unique-id, batch-size, gpu-id. */
+    g_object_set(seg, "gpu-id", 1u, "width", 64u, "height", 48u, "batch-size", 4u, "unique-id", 7u,
+                 "alpha", 0.0f, "original-background", TRUE, NULL);
+    guint gpu = 0, w = 0, h = 0, bs = 0, uid = 0;
+    gfloat alpha = 1.0f;
+    gboolean orig_bg = FALSE;
+    g_object_get(seg, "gpu-id", &gpu, "width", &w, "height", &h, "batch-size", &bs, "unique-id",
+                 &uid, "alpha", &alpha, "original-background", &orig_bg, NULL);
+    CHECK(gpu == 1u && w == 64u && h == 48u && bs == 4u && uid == 7u && alpha == 0.0f &&
+              orig_bg == TRUE,
+          "all nvsegvisual properties roundtrip");
+
+    /* alpha=0.0 is a pixel no-op even with segmentation metadata present. */
+    GstBuffer *in = alloc_rgba(32, 32, 50);
+    attach_class_map(in, 8, 8, 0, 0, 8, 8, 1);
+    GstBuffer *out = push_frame(seg, in, 32, 32);
+    if (out) {
+        CHECK(px_at(out, 32, 32, 4, 4, 0) == 50, "alpha=0 leaves pixels untouched");
+        gst_buffer_unref(out);
+    }
+    gst_object_unref(seg);
+
+    /* Clamped/negative rect coordinates + zero rect width/height fallback to mask dims +
+     * object-level segmentation user meta. */
+    seg = make_seg();
+    if (!seg)
+        return;
+    g_object_set(seg, "alpha", 0.75f, "unique-id", 2u, NULL);
+    in = alloc_rgba(32, 32, 20);
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
+    nvds_add_frame_meta_to_batch(batch, frame);
+    NvDsObjectMeta *obj = nvds_acquire_obj_meta_from_pool(batch);
+    obj->class_id = 3;
+    obj->rect_params.left = -2;
+    obj->rect_params.top = -2;
+    obj->rect_params.width = 0;
+    obj->rect_params.height = 0;
+    obj->mask_params.width = 8;
+    obj->mask_params.height = 8;
+    obj->mask_params.threshold = 0.5f;
+    obj->mask_params.size = 8 * 8 * sizeof(float);
+    obj->mask_params.data = g_new0(float, 64);
+    for (int i = 0; i < 64; i++)
+        obj->mask_params.data[i] = 1.0f;
+    /* Also attach an object-level NvDsInferSegmentationMeta matching unique-id=2. */
+    NvDsUserMeta *um = nvds_acquire_user_meta_from_pool(batch);
+    NvDsInferSegmentationMeta *sm = g_new0(NvDsInferSegmentationMeta, 1);
+    sm->classes = 4;
+    sm->width = 4;
+    sm->height = 4;
+    sm->unique_id = 2;
+    sm->class_map = g_new0(gint, 16);
+    sm->class_map[0] = 2;
+    um->user_meta_data = sm;
+    um->base_meta.meta_type = NVDSINFER_SEGMENTATION_META;
+    um->base_meta.release_func = release_seg_meta;
+    nvds_add_user_meta_to_obj(obj, um);
+    nvds_add_obj_meta_to_frame(frame, obj, NULL);
+    NvDsMeta *m = gst_buffer_add_nvds_meta(in, batch, NULL, nvds_batch_meta_copy_func,
+                                           nvds_batch_meta_release_func);
+    if (m)
+        m->meta_type = NVDS_BATCH_GST_META;
+    out = push_frame(seg, in, 32, 32);
+    if (out) {
+        CHECK(px_at(out, 32, 32, 1, 1, 0) != 20 || px_at(out, 32, 32, 1, 1, 1) != 20 ||
+                  px_at(out, 32, 32, 1, 1, 2) != 20,
+              "clamped negative-origin mask and object segmeta blend cleanly");
+        gst_buffer_unref(out);
+    }
+    gst_object_unref(seg);
+
+    /* NV12 negotiates in passthrough mode without error. */
+    seg = make_seg();
+    if (seg) {
+        GstHarness *h = gst_harness_new_with_element(seg, "sink", "src");
+        gst_harness_set_caps_str(h, "video/x-raw,format=NV12,width=32,height=32,framerate=30/1",
+                                 "video/x-raw,format=NV12,width=32,height=32,framerate=30/1");
+        GstBuffer *nv12 = gst_buffer_new_allocate(NULL, 32 * 32 * 3 / 2, NULL);
+        gst_buffer_memset(nv12, 0, 0x20, 32 * 32 * 3 / 2);
+        CHECK(gst_harness_push(h, nv12) == GST_FLOW_OK, "NV12 push passthrough");
+        GstBuffer *nv12_out = gst_harness_try_pull(h);
+        CHECK(nv12_out != NULL, "NV12 pull passthrough");
+        if (nv12_out)
+            gst_buffer_unref(nv12_out);
+        gst_harness_teardown(h);
+        gst_object_unref(seg);
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -294,6 +389,7 @@ int main(int argc, char **argv)
     test_passthrough_no_meta();
     test_class_map_overlay();
     test_object_mask_overlay();
+    test_edge_masks_properties_and_nv12();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
