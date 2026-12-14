@@ -137,12 +137,16 @@ Polygon rectangle(const float *box)
     const float cosine = std::cos(angle);
     const float half_width = box[2] / 2;
     const float half_height = box[3] / 2;
-    Polygon corners;
-    for (const auto &[x, y] : {std::array<float, 2>{-half_width, -half_height},
-                               std::array<float, 2>{half_width, -half_height},
-                               std::array<float, 2>{half_width, half_height},
-                               std::array<float, 2>{-half_width, half_height}}) {
-        corners.push_back({box[0] + x * cosine - y * sine, box[1] + x * sine + y * cosine});
+    const std::array<Point, 4> offsets = {
+        Point{-half_width, -half_height},
+        Point{half_width, -half_height},
+        Point{half_width, half_height},
+        Point{-half_width, half_height},
+    };
+    Polygon corners(4);
+    for (size_t i = 0; i < 4; ++i) {
+        const auto &[x, y] = offsets[i];
+        corners[i] = {box[0] + x * cosine - y * sine, box[1] + x * sine + y * cosine};
     }
     return corners;
 }
@@ -234,25 +238,27 @@ template <typename Meta> Meta *pyds_meta(const py::object &value)
     return reinterpret_cast<Meta *>(pointer);
 }
 
+void add_rbbox_py(const py::object &batch, const py::object &obj, NvRBboxCoords *coords)
+{
+    add_rbbox_to_object_meta(pyds_meta<NvDsBatchMeta>(batch), pyds_meta<NvDsObjectMeta>(obj),
+                             coords);
+}
+
+NvRBboxCoords *get_rbbox_py(const py::object &obj)
+{
+    const auto *coords = get_rbbox(pyds_meta<NvDsObjectMeta>(obj));
+    if (!coords)
+        throw std::runtime_error("object metadata has no rotated bounding box");
+    return new NvRBboxCoords(*coords);
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_pysavantboost, module)
 {
     pysavantboost::bindrbboxsmeta(module);
-    module.def("add_rbbox_to_object_meta",
-               [](const py::object &batch, const py::object &obj, NvRBboxCoords *coords) {
-                   add_rbbox_to_object_meta(pyds_meta<NvDsBatchMeta>(batch),
-                                            pyds_meta<NvDsObjectMeta>(obj), coords);
-               });
-    module.def(
-        "get_rbbox",
-        [](const py::object &obj) {
-            const auto *coords = get_rbbox(pyds_meta<NvDsObjectMeta>(obj));
-            if (!coords)
-                throw std::runtime_error("object metadata has no rotated bounding box");
-            return new NvRBboxCoords(*coords);
-        },
-        py::return_value_policy::take_ownership);
+    module.def("add_rbbox_to_object_meta", &add_rbbox_py);
+    module.def("get_rbbox", &get_rbbox_py, py::return_value_policy::take_ownership);
     module.def("nms", &nms, py::arg("raw_input_bboxes"), py::arg("nms_thresh"),
                py::arg("conf_thresh"), py::arg("topk"));
     py::class_<PyDSCudaMemory>(module, "PyDSCudaMemory")

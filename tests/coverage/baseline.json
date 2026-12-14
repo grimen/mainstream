@@ -1,7 +1,7 @@
 {
   "environment": "rocm/dev-ubuntu-24.04:7.2 container with UCX and an Avahi daemon (tools/coverage), CPU only (no /dev/kfd or VA device), every CTest test run serially by scripts/coverage.sh",
   "areas": {
-    "src/bindings": 82.65,
+    "src/bindings": 100.0,
     "src/libs/analytics": 98.49,
     "src/libs/cvcuda": 94.89,
     "src/libs/fdmap": 100.0,

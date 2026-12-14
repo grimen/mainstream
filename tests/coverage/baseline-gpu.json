@@ -1,7 +1,7 @@
 {
   "environment": "RX 7900 XT (gfx1100), Arch Linux, GStreamer 1.28.9, GCC 16.2.1; mainstream 9399c834976b3a1e5246ba38c7414c3464c85258; host C/C++ line coverage from the serial CTest suite, GPU host profiles, and instrumented reruns of pinned GPU acceptance tests (excluding savant_compat_uridecodebin due to AMD VCN session-reopen driver reset).",
   "areas": {
-    "src/bindings": 85.03,
+    "src/bindings": 100.0,
     "src/libs/analytics": 98.4,
     "src/libs/cvcuda": 100.0,
     "src/libs/fdmap": 100.0,
