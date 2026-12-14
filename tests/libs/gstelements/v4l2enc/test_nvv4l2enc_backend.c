@@ -727,6 +727,20 @@ int main(int argc, char **argv)
     remove_feature("nvvideoconvert");
     remove_va_encoders();
     RUN(test_invalid_property_id_warns);
+    {
+        GstElement *enc = gst_element_factory_make("nvv4l2h264enc", NULL);
+        CHECK(enc != NULL, "make nvv4l2h264enc for gpu-id/qp-range");
+        if (enc) {
+            guint gpu_id = 99;
+            gchar *qp_range = NULL;
+            g_object_set(enc, "gpu-id", 1u, "qp-range", "10,30:10,30:10,30", NULL);
+            g_object_get(enc, "gpu-id", &gpu_id, "qp-range", &qp_range, NULL);
+            CHECK(gpu_id == 1u, "gpu-id roundtrip");
+            CHECK(g_strcmp0(qp_range, "10,30:10,30:10,30") == 0, "qp-range roundtrip");
+            g_free(qp_range);
+            gst_object_unref(enc);
+        }
+    }
     RUN(test_h26x_unlinked_defaults_to_h264);
     RUN(test_out_of_range_preset_level);
     RUN(test_h26x_peer_without_caps_answer);

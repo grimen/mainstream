@@ -148,6 +148,20 @@ int main(int argc, char **argv)
         if (out)
             gst_buffer_unref(out);
 
+        /* 2c: Primary pad queued while secondary pad empty & non-EOS -> settle_other NEED_DATA
+         * (164-165, 202, 262) */
+        CHECK(gst_harness_push(h, make_buf_with_src(0, 300 * GST_MSECOND)) == GST_FLOW_OK,
+              "push primary while secondary empty");
+        GstAggregatorClass *ac = GST_AGGREGATOR_GET_CLASS(h->element);
+        CHECK(ac->aggregate(GST_AGGREGATOR(h->element), FALSE) == GST_AGGREGATOR_FLOW_NEED_DATA,
+              "aggregate returns NEED_DATA while secondary empty (164-165, 202, 262)");
+        CHECK(gst_harness_push(h1, make_buf_with_src(0, 300 * GST_MSECOND)) == GST_FLOW_OK,
+              "push matching secondary");
+        out = gst_harness_pull(h);
+        CHECK(out != NULL, "pull after secondary arrives");
+        if (out)
+            gst_buffer_unref(out);
+
         gst_harness_teardown(h1);
         gst_harness_teardown(h);
     }
