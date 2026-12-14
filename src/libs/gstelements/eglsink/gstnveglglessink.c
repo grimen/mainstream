@@ -84,8 +84,6 @@ static gboolean have_prop(GstElement *e, const char *name)
 
 static gboolean unix_socket_connectable(const gchar *path)
 {
-    if (!path)
-        return FALSE;
     struct sockaddr_un address = {0};
     if (strlen(path) >= sizeof(address.sun_path))
         return FALSE;
@@ -151,8 +149,6 @@ static void log_noop_once(GstNvEglGlesSink *self, guint bit, const char *name)
 static void apply_sink_props(GstNvEglGlesSink *self)
 {
     GstElement *s = self->sink;
-    if (!s)
-        return;
     if (have_prop(s, "sync"))
         g_object_set(s, "sync", self->sync, NULL);
     if (have_prop(s, "qos"))

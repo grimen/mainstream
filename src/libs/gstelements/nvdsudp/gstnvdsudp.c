@@ -61,12 +61,7 @@ static void drop_child(GstBin *bin, GstElement **slot)
     GstElement *e = *slot;
     if (!e)
         return;
-    if (GST_OBJECT_PARENT(e) == GST_OBJECT(bin))
-        gst_bin_remove(bin, e);
-    else {
-        gst_object_ref_sink(e);
-        gst_object_unref(e);
-    }
+    gst_bin_remove(bin, e);
     *slot = NULL;
 }
 
@@ -237,8 +232,6 @@ static void gst_nv_dsudpsrc_sync_uri(GstNvDsUdpSrcWrap *self)
 static void gst_nv_dsudpsrc_apply(GstNvDsUdpSrcWrap *self)
 {
     GstElement *in = self->inner;
-    if (!in)
-        return;
     apply_if(in, "port", self->port, NULL);
     apply_if(in, "address", self->address, NULL);
     apply_if(in, "reuse", self->reuse, NULL);
@@ -801,8 +794,6 @@ static GstStaticPadTemplate sink_pad_template =
 static void gst_nv_dsudpsink_apply(GstNvDsUdpSinkWrap *self)
 {
     GstElement *in = self->inner;
-    if (!in)
-        return;
     apply_if(in, "host", self->host, NULL);
     apply_if(in, "port", self->port, NULL);
     apply_if(in, "auto-multicast", self->auto_multicast, NULL);
