@@ -265,6 +265,89 @@ static void test_file_uri_eos(const char *uri)
     gst_object_unref(pipe);
 }
 
+static void link_audio_pad(GstElement *src, GstPad *pad, gpointer user)
+{
+    GstElement *sink = (GstElement *)user;
+    GstPad *sinkpad = gst_element_get_static_pad(sink, "sink");
+    (void)src;
+    if (sinkpad && !gst_pad_is_linked(sinkpad))
+        (void)gst_pad_link(pad, sinkpad);
+    if (sinkpad)
+        gst_object_unref(sinkpad);
+}
+
+static void test_audio_uri_eos(const gchar *tmpdir)
+{
+    if (!have_factory("audiotestsrc") || !have_factory("wavenc") || !have_factory("audioconvert") ||
+        !have_factory("audioresample"))
+        return;
+    gchar *wav = g_build_filename(tmpdir, "tone.wav", NULL);
+    gchar *gen_desc = g_strdup_printf(
+        "audiotestsrc num-buffers=5 ! audio/x-raw,format=S16LE,rate=16000,channels=1 ! "
+        "wavenc ! filesink location=%s",
+        wav);
+    GError *err = NULL;
+    GstElement *gen = gst_parse_launch(gen_desc, &err);
+    g_free(gen_desc);
+    g_clear_error(&err);
+    if (!gen) {
+        g_free(wav);
+        return;
+    }
+    gst_element_set_state(gen, GST_STATE_PLAYING);
+    GstBus *gbus = gst_element_get_bus(gen);
+    GstMessage *gmsg =
+        gst_bus_timed_pop_filtered(gbus, 10 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    gboolean gen_ok = gmsg && GST_MESSAGE_TYPE(gmsg) == GST_MESSAGE_EOS;
+    if (gmsg)
+        gst_message_unref(gmsg);
+    gst_object_unref(gbus);
+    gst_element_set_state(gen, GST_STATE_NULL);
+    gst_object_unref(gen);
+    if (!gen_ok) {
+        unlink(wav);
+        g_free(wav);
+        return;
+    }
+
+    gchar *uri = gst_filename_to_uri(wav, NULL);
+    GstElement *pipe = gst_pipeline_new("nvurisrcbin-audio-live");
+    GstElement *src = gst_element_factory_make("nvurisrcbin", "src");
+    GstElement *sink = gst_element_factory_make("fakesink", "sink");
+    CHECK(uri && pipe && src && sink, "audio live pipeline elements");
+    if (uri && pipe && src && sink) {
+        g_object_set(src, "uri", uri, "disable-audio", FALSE, NULL);
+        g_object_set(sink, "sync", FALSE, NULL);
+        gst_bin_add_many(GST_BIN(pipe), src, sink, NULL);
+        g_signal_connect(src, "pad-added", G_CALLBACK(link_audio_pad), sink);
+        guint buffers = 0;
+        GstPad *sinkpad = gst_element_get_static_pad(sink, "sink");
+        if (sinkpad) {
+            gst_pad_add_probe(sinkpad, GST_PAD_PROBE_TYPE_BUFFER, count_buffers, &buffers, NULL);
+            gst_object_unref(sinkpad);
+        }
+        gst_element_set_state(pipe, GST_STATE_PLAYING);
+        GstBus *bus = gst_element_get_bus(pipe);
+        GstMessage *msg =
+            gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+        CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "audio file:// EOS");
+        if (msg)
+            gst_message_unref(msg);
+        gst_object_unref(bus);
+        GstPad *asrc = gst_element_get_static_pad(src, "asrc_0");
+        CHECK(asrc != NULL, "sometimes pad asrc_0 populated when disable-audio=false");
+        if (asrc)
+            gst_object_unref(asrc);
+        CHECK(buffers >= 1, "audio stream produced >=1 buffer");
+        gst_element_set_state(pipe, GST_STATE_NULL);
+    }
+    if (pipe)
+        gst_object_unref(pipe);
+    g_free(uri);
+    unlink(wav);
+    g_free(wav);
+}
+
 static void test_rtsp_without_server(void)
 {
     const char *env = g_getenv("NVURISRC_RTSP_URI");
@@ -325,6 +408,7 @@ int main(int argc, char **argv)
     }
     printf("clip uri=%s\n", uri);
     test_file_uri_eos(uri);
+    test_audio_uri_eos(tmpdir);
 
     /* RTSP is a separate skip — printed after file:// so CTest sees live result
      * unless the whole binary starts with SKIP. Do not fail without a server. */

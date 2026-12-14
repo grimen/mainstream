@@ -362,10 +362,9 @@ static void test_ipc_uri_options_and_validation(void)
 
     if (!e)
         return;
-    g_object_set(e, "uri", "IPC:///tmp/uri.sock", "ipc-socket-path",
-                 "/tmp/override.sock", "ipc-buffer-timestamp-copy", TRUE,
-                 "ipc-connection-attempts", 3, "ipc-connection-interval",
-                 (guint64)25000, NULL);
+    g_object_set(e, "uri", "IPC:///tmp/uri.sock", "ipc-socket-path", "/tmp/override.sock",
+                 "ipc-buffer-timestamp-copy", TRUE, "ipc-connection-attempts", 3,
+                 "ipc-connection-interval", (guint64)25000, NULL);
     CHECK(gst_element_set_state(e, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
           "uppercase IPC scheme enters READY");
     child = gst_bin_get_by_name(GST_BIN(e), "nvurisrc_bin_src_elem");
@@ -415,7 +414,8 @@ static void test_uri_scheme_change_in_ready(void)
     g_free(uri);
     child = gst_bin_get_by_name(GST_BIN(e), "nvurisrc_bin_src_elem");
     CHECK(child && g_strcmp0(gst_plugin_feature_get_name(
-                       GST_PLUGIN_FEATURE(gst_element_get_factory(child))), "uridecodebin") == 0,
+                                 GST_PLUGIN_FEATURE(gst_element_get_factory(child))),
+                             "uridecodebin") == 0,
           "file child remains uridecodebin");
     if (child)
         gst_object_unref(child);
@@ -435,10 +435,23 @@ static void test_uri_scheme_change_in_ready(void)
     g_free(uri);
     child = gst_bin_get_by_name(GST_BIN(e), "nvurisrc_bin_src_elem");
     CHECK(child && g_strcmp0(gst_plugin_feature_get_name(
-                       GST_PLUGIN_FEATURE(gst_element_get_factory(child))), "nvunixfdsrc") == 0,
+                                 GST_PLUGIN_FEATURE(gst_element_get_factory(child))),
+                             "nvunixfdsrc") == 0,
           "IPC child remains nvunixfdsrc");
-    if (child)
+    /* Updating IPC properties while src_elem is live propagates to nvunixfdsrc. */
+    g_object_set(e, "uri", "ipc:///tmp/input2.sock", "ipc-buffer-timestamp-copy", TRUE,
+                 "ipc-socket-path", "/tmp/override.sock", "ipc-connection-attempts", 3,
+                 "ipc-connection-interval", (guint64)500000, "rtsp-reconnect-attempts", 0, NULL);
+    gint reconnect = 0;
+    g_object_get(e, "rtsp-reconnect-attempts", &reconnect, NULL);
+    CHECK(reconnect == -1, "rtsp-reconnect-attempts=0 resets to default -1");
+    if (child) {
+        gchar *sock = NULL;
+        g_object_get(child, "socket-path", &sock, NULL);
+        CHECK(g_strcmp0(sock, "/tmp/override.sock") == 0, "ipc-socket-path propagated live");
+        g_free(sock);
         gst_object_unref(child);
+    }
     gst_element_set_state(e, GST_STATE_NULL);
     gst_object_unref(e);
 }

@@ -155,7 +155,38 @@ int main(void)
     o[1] = box(0, 1, 1, 10, 10, 0.8f);
     o[2] = box(1, 0, 0, 10, 10, 0.7f);
     o[3] = box(1, 1, 1, 10, 10, 0.6f);
-    CHECK(nvinfer_cluster_objects(&cfg, o, 4) == 3, "per-class NMS threshold overrides only class 0");
+    CHECK(nvinfer_cluster_objects(&cfg, o, 4) == 3,
+          "per-class NMS threshold overrides only class 0");
+    cfg.class_attrs[0].mask = 0;
+
+    /* group_rect nested-box suppression: a small inner cluster with fewer boxes is eaten by
+     * a larger enclosing cluster of the same class. */
+    NvDsInferObjectDetectionInfo nested[8];
+    for (int i = 0; i < 4; i++)
+        nested[i] = box(0, 10.f + (float)i * 0.5f, 10.f, 100.f, 100.f, 0.9f);
+    for (int i = 0; i < 2; i++)
+        nested[4 + i] = box(0, 30.f + (float)i * 0.2f, 30.f, 20.f, 20.f, 0.8f);
+    cfg.cluster_mode = 0;
+    cfg.group_threshold = 1;
+    cfg.eps = 0.2f;
+    CHECK(nvinfer_cluster_objects(&cfg, nested, 6) == 1,
+          "group_rect eats smaller nested cluster inside larger cluster");
+
+    /* Unknown cluster_mode falls back to NMS. */
+    two_overlap(&o[0], &o[1]);
+    cfg.cluster_mode = 99;
+    CHECK(nvinfer_cluster_objects(&cfg, o, 2) == 1, "unknown cluster_mode falls back to NMS");
+
+    /* Per-class eps, dbscan_min_score, and group_threshold overrides are applied cleanly. */
+    cfg.cluster_mode = 0;
+    cfg.class_attrs[0].mask =
+        NVINFER_CLASS_EPS | NVINFER_CLASS_DBSCAN_SCORE | NVINFER_CLASS_GROUP_THRESHOLD;
+    cfg.class_attrs[0].eps = 0.2f;
+    cfg.class_attrs[0].dbscan_min_score = 0.1f;
+    cfg.class_attrs[0].group_threshold = 1;
+    two_overlap(&o[0], &o[1]);
+    CHECK(nvinfer_cluster_objects(&cfg, o, 2) == 1,
+          "per-class eps/dbscan_min_score/group_threshold overrides apply");
     cfg.class_attrs[0].mask = 0;
 
     nvinfer_cfg_clear(&cfg);

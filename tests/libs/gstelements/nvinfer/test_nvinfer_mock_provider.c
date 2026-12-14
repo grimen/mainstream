@@ -2222,6 +2222,22 @@ static void test_element_properties(void)
     g_free(pgie);
 }
 
+static void test_host_nv12_bilinear_scaling(void)
+{
+    int64_t sh[3] = {1, 1, 6};
+    mock_reset();
+    mock_output("dets", sh, 3, k_one_box, sizeof k_one_box, NV_PROV_FLOAT);
+    gchar *pgie = pgie_config("scaling-filter=1\nscaling-compute-hw=2\n");
+    gchar *chain = g_strdup_printf("nvinfer name=pgie config-file-path=%s", pgie);
+    Pipe p;
+    CHECK(pipe_start(&p, chain), "host NV12 bilinear pipeline plays");
+    pipe_push(&p, 0);
+    CHECK(pipe_finish(&p), "host NV12 bilinear pipeline EOS");
+    CHECK(p.seen.n == 1 && p.seen.primary[0] == 1, "host NV12 bilinear detection attached");
+    g_free(chain);
+    g_free(pgie);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -2229,6 +2245,7 @@ int main(int argc, char **argv)
     g_dir = g_dir_make_tmp("nvinfer-mock-XXXXXX", NULL);
     g_model = write_file("model.onnx", "stand-in model bytes");
     test_normalization();
+    test_host_nv12_bilinear_scaling();
     test_letterbox_padding();
     test_detector_nms_and_scaling();
     test_detector_letterbox_mapping();

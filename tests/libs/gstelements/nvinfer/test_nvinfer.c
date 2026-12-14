@@ -1059,6 +1059,81 @@ static void test_resnet_tensor_channel_offset(void)
           "rank-3 outputs start at the channel dimension");
 }
 
+static void test_extra_properties_and_class_attrs(void)
+{
+    GstElement *e = make_inf();
+    CHECK(e != NULL, "make nvinfer for extra props");
+    if (e) {
+        gboolean out_mask = FALSE, clip_roi = FALSE, crop_roi = FALSE, strong = FALSE;
+        gchar *dyn = NULL;
+        g_object_set(e, "output-instance-mask", TRUE, "clip-object-outside-roi", FALSE,
+                     "crop-objects-to-roi-boundary", TRUE, "strongly-typed", TRUE,
+                     "dynamic-properties", "batch-size=2", NULL);
+        g_object_get(e, "output-instance-mask", &out_mask, "clip-object-outside-roi", &clip_roi,
+                     "crop-objects-to-roi-boundary", &crop_roi, "strongly-typed", &strong,
+                     "dynamic-properties", &dyn, NULL);
+        CHECK(out_mask == TRUE, "output-instance-mask roundtrip");
+        CHECK(clip_roi == FALSE, "clip-object-outside-roi roundtrip");
+        CHECK(crop_roi == TRUE, "crop-objects-to-roi-boundary roundtrip");
+        CHECK(strong == TRUE, "strongly-typed roundtrip");
+        CHECK(g_strcmp0(dyn, "batch-size=2") == 0, "dynamic-properties roundtrip");
+        g_free(dyn);
+        gst_object_unref(e);
+    }
+
+    /* Full class-attrs-N key coverage: post-cluster-threshold, detected-max-w/h, bg-color,
+     * eps, dbscan-min-score, group-threshold, plus rejection of unknown class-attrs keys. */
+    char path[] = "/tmp/nvinfer-class-attrs-XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0, "mkstemp class-attrs");
+    if (fd >= 0) {
+        const char *body = "[property]\n"
+                           "gpu-id=0\n"
+                           "num-detected-classes=4\n"
+                           "[class-attrs-0]\n"
+                           "post-cluster-threshold=0.45\n"
+                           "detected-max-w=320\n"
+                           "detected-max-h=240\n"
+                           "bg-color=0.1;0.2;0.3;0.4\n"
+                           "eps=0.35\n"
+                           "dbscan-min-score=0.25\n"
+                           "group-threshold=2\n";
+        (void)write(fd, body, strlen(body));
+        close(fd);
+        NvInferCfg cfg;
+        GError *err = NULL;
+        nvinfer_cfg_init(&cfg);
+        CHECK(nvinfer_cfg_parse_ini(&cfg, path, &err), "load class-attrs-0 extended keys");
+        g_clear_error(&err);
+        CHECK(cfg.class_attrs[0].mask & NVINFER_CLASS_POSTCLUSTER, "post-cluster-threshold set");
+        CHECK(cfg.class_attrs[0].max_width == 320 && cfg.class_attrs[0].max_height == 240,
+              "detected-max-w/h set");
+        CHECK(cfg.class_attrs[0].mask & NVINFER_CLASS_BG, "bg-color set");
+        CHECK(cfg.class_attrs[0].group_threshold == 2, "group-threshold set");
+        nvinfer_cfg_clear(&cfg);
+        unlink(path);
+    }
+
+    char bad_path[] = "/tmp/nvinfer-class-attrs-bad-XXXXXX";
+    fd = mkstemp(bad_path);
+    if (fd >= 0) {
+        const char *body = "[property]\n"
+                           "gpu-id=0\n"
+                           "[class-attrs-0]\n"
+                           "not-a-real-class-key=1\n";
+        (void)write(fd, body, strlen(body));
+        close(fd);
+        NvInferCfg cfg;
+        GError *err = NULL;
+        nvinfer_cfg_init(&cfg);
+        CHECK(!nvinfer_cfg_parse_ini(&cfg, bad_path, &err),
+              "unknown class-attrs key fails cfg load");
+        g_clear_error(&err);
+        nvinfer_cfg_clear(&cfg);
+        unlink(bad_path);
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -1067,6 +1142,7 @@ int main(int argc, char **argv)
     test_md_property_names_present();
     test_property_defaults();
     test_property_roundtrip();
+    test_extra_properties_and_class_attrs();
     test_caps_templates();
     test_config_known_keys();
     test_input_tensor_meta_survives_omitted_key();

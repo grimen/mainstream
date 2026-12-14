@@ -128,6 +128,68 @@ static Case g_cases[] = {
     {NV12, 160, 120, DNV12, 64, 48, TRUE, 5, 0},
 };
 
+static void test_wrap_surface_as_video_copy(void)
+{
+    if (gst_nv_wrap_surface_as_video_copy(NULL, GST_VIDEO_FORMAT_NV12, TRUE) != NULL) {
+        fprintf(stderr, "FAIL wrap NULL surface\n");
+        g_fail++;
+    }
+    NvBufSurfaceCreateParams cp;
+    memset(&cp, 0, sizeof cp);
+    cp.width = 32;
+    cp.height = 16;
+    cp.layout = NVBUF_LAYOUT_PITCH;
+    cp.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    cp.memType = NVBUF_MEM_SYSTEM;
+
+    /* UNKNOWN format wraps the NvBufSurface struct directly. */
+    NvBufSurface *s_unk = NULL;
+    if (NvBufSurfaceCreate(&s_unk, 1, &cp) == 0 && s_unk) {
+        s_unk->numFilled = 1;
+        GstBuffer *b = gst_nv_wrap_surface_as_video_copy(s_unk, GST_VIDEO_FORMAT_UNKNOWN, FALSE);
+        if (!b || gst_nv_buffer_peek_surface(b) != s_unk) {
+            fprintf(stderr, "FAIL wrap UNKNOWN format\n");
+            g_fail++;
+        }
+        if (b)
+            gst_buffer_unref(b);
+    }
+
+    /* copy_host=TRUE packs aligned NvBufSurface planes into tight GstVideoInfo buffer. */
+    NvBufSurface *s_nv12 = NULL;
+    if (NvBufSurfaceCreate(&s_nv12, 1, &cp) == 0 && s_nv12) {
+        s_nv12->numFilled = 1;
+        if (NvBufSurfaceMap(s_nv12, 0, -1, NVBUF_MAP_WRITE) == 0) {
+            memset(s_nv12->surfaceList[0].mappedAddr.addr[0], 0x55,
+                   (size_t)s_nv12->surfaceList[0].planeParams.pitch[0] * 16);
+            NvBufSurfaceUnMap(s_nv12, 0, -1);
+        }
+        GstBuffer *b = gst_nv_wrap_surface_as_video_copy(s_nv12, GST_VIDEO_FORMAT_NV12, TRUE);
+        if (!b || gst_nv_buffer_peek_surface(b) != s_nv12) {
+            fprintf(stderr, "FAIL wrap copy_host=TRUE NV12\n");
+            g_fail++;
+        }
+        else {
+            GstMapInfo mi;
+            if (gst_buffer_map(b, &mi, GST_MAP_READ)) {
+                if (mi.size < 32 * 16 || mi.data[0] != 0x55) {
+                    fprintf(stderr, "FAIL copy_host=TRUE NV12 pixel mismatch\n");
+                    g_fail++;
+                }
+                gst_buffer_unmap(b, &mi);
+            }
+            gst_buffer_unref(b);
+        }
+    }
+
+    /* Area-filter (Algo2 = 3) RGBA -> RGBA downscale exercises box-filter sampling. */
+    Case algo2 = {RGBA, 32, 32, DRGBA, 16, 16, FALSE, 3, 0};
+    if (run_case(&algo2) == 0) {
+        fprintf(stderr, "FAIL Algo2 RGBA downscale blit\n");
+        g_fail++;
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -148,6 +210,7 @@ int main(int argc, char **argv)
     }
     if (g_print_mode)
         return 0;
+    test_wrap_surface_as_video_copy();
     if (g_fail) {
         fprintf(stderr, "%d cases changed\n", g_fail);
         return 1;

@@ -82,19 +82,19 @@ endif()
 add_executable(test_nvinfer_migraphx_device test_nvinfer_migraphx_device.c)
 if(TARGET gstelements_nvinfer_hip)
     target_link_options(test_nvinfer_migraphx_device PRIVATE -Wl,--wrap=hipMemcpy
-        -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipStreamSynchronize)
+                        -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipStreamSynchronize)
     target_compile_definitions(test_nvinfer_migraphx_device PRIVATE MAINSTREAM_TEST_WRAP_HIP=1)
 endif()
 target_link_options(test_nvinfer_migraphx_device PRIVATE -Wl,--wrap=dlsym
-    -Wl,--wrap=mgx_graph_capture_scope -Wl,--wrap=provider_run)
+                    -Wl,--wrap=mgx_graph_capture_scope -Wl,--wrap=provider_run)
 target_link_libraries(test_nvinfer_migraphx_device PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_nvinfer_migraphx_device PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(test_nvinfer_migraphx_device
                            PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\"")
 add_test(NAME nvinfer_migraphx_device COMMAND test_nvinfer_migraphx_device)
 set_tests_properties(nvinfer_migraphx_device PROPERTIES TIMEOUT 600 SKIP_REGULAR_EXPRESSION "^SKIP")
-# Same binary with graph capture requested: only this registration runs the
-# startup-capture, sealing and replay assertions.
+# Same binary with graph capture requested: only this registration runs the startup-capture, sealing
+# and replay assertions.
 add_test(NAME nvinfer_migraphx_device_graph COMMAND test_nvinfer_migraphx_device)
 set_tests_properties(
     nvinfer_migraphx_device_graph PROPERTIES TIMEOUT 600 ENVIRONMENT "MAINSTREAM_MIGRAPHX_GRAPH=1"
@@ -140,8 +140,9 @@ set_target_properties(
     PROPERTIES CXX_STANDARD 17
                POSITION_INDEPENDENT_CODE ON
                LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
-target_compile_definitions(test_nvinfer_migraphx_device PRIVATE
-    "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\"")
+target_compile_definitions(
+    test_nvinfer_migraphx_device
+    PRIVATE "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\"")
 add_dependencies(test_nvinfer_migraphx_device nvinfer_test_parse_custom)
 
 # Fixture bbox parser that records the output slice each call was given.
@@ -157,8 +158,9 @@ set_target_properties(
     PROPERTIES CXX_STANDARD 17
                POSITION_INDEPENDENT_CODE ON
                LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
-target_compile_definitions(test_nvinfer_migraphx_device PRIVATE
-    "NVINFER_TEST_SLICE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_slice>\"")
+target_compile_definitions(
+    test_nvinfer_migraphx_device
+    PRIVATE "NVINFER_TEST_SLICE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_slice>\"")
 add_dependencies(test_nvinfer_migraphx_device nvinfer_test_parse_slice)
 
 add_executable(test_nvinfer_custom_parser test_nvinfer_custom_parser.c)
@@ -344,27 +346,38 @@ endif()
 add_executable(test_nvinfer_primary_staging test_nvinfer_primary_staging.c)
 target_link_libraries(test_nvinfer_primary_staging PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
 target_compile_options(test_nvinfer_primary_staging PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(test_nvinfer_primary_staging PRIVATE
-    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""
-    "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\"")
+target_compile_definitions(
+    test_nvinfer_primary_staging
+    PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""
+            "NVINFER_TEST_PARSE_LIB=\"$<TARGET_FILE:nvinfer_test_parse_custom>\"")
 add_dependencies(test_nvinfer_primary_staging nvinfer_test_parse_custom)
 set_target_properties(test_nvinfer_primary_staging PROPERTIES LINKER_LANGUAGE CXX)
 if(TARGET gstelements_nvinfer_hip)
     target_compile_definitions(test_nvinfer_primary_staging PRIVATE MAINSTREAM_TEST_WRAP_HIP=1)
-    target_link_options(test_nvinfer_primary_staging PRIVATE
-        -Wl,--wrap=hipHostMalloc -Wl,--wrap=hipHostFree -Wl,--wrap=hipMemcpy -Wl,--wrap=hipMemcpyAsync
-        -Wl,--wrap=hipStreamCreateWithFlags -Wl,--wrap=hipStreamDestroy -Wl,--wrap=hipStreamSynchronize)
+    target_link_options(
+        test_nvinfer_primary_staging
+        PRIVATE
+        -Wl,--wrap=hipHostMalloc
+        -Wl,--wrap=hipHostFree
+        -Wl,--wrap=hipMemcpy
+        -Wl,--wrap=hipMemcpyAsync
+        -Wl,--wrap=hipStreamCreateWithFlags
+        -Wl,--wrap=hipStreamDestroy
+        -Wl,--wrap=hipStreamSynchronize)
 endif()
 add_test(NAME nvinfer_primary_staging COMMAND test_nvinfer_primary_staging)
 set_tests_properties(nvinfer_primary_staging PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP")
 
 # YOLO GPU decode: opt-in capability and equivalence to the open, unchanged CPU decoder.
-set(YOLO_REFERENCE_DIR "${NVINFER_REPO_ROOT}/tools/yolo_deepstream/deepstream_yolo/nvdsinfer_custom_impl_Yolo")
+set(YOLO_REFERENCE_DIR
+    "${NVINFER_REPO_ROOT}/tools/yolo_deepstream/deepstream_yolo/nvdsinfer_custom_impl_Yolo")
 add_library(nvinfer_yolo_reference SHARED "${YOLO_REFERENCE_DIR}/nvdsparsebbox_Yolo.cpp")
-target_include_directories(nvinfer_yolo_reference PRIVATE "${NVINFER_REPO_ROOT}/includes"
-    "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer")
-target_compile_options(nvinfer_yolo_reference PRIVATE -Wno-deprecated-declarations
-    -Wno-non-c-typedef-for-linkage -Wno-missing-field-initializers)
+target_include_directories(
+    nvinfer_yolo_reference PRIVATE "${NVINFER_REPO_ROOT}/includes"
+                                   "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer")
+target_compile_options(
+    nvinfer_yolo_reference PRIVATE -Wno-deprecated-declarations -Wno-non-c-typedef-for-linkage
+                                   -Wno-missing-field-initializers)
 foreach(kind reference layout gpu)
     if(kind STREQUAL "layout")
         add_executable(test_nvinfer_yolo_${kind} test_nvinfer_yolo_${kind}.c)
@@ -374,29 +387,35 @@ foreach(kind reference layout gpu)
     target_include_directories(test_nvinfer_yolo_${kind} PRIVATE "${YOLO_REFERENCE_DIR}")
     target_link_libraries(test_nvinfer_yolo_${kind} PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
     add_dependencies(test_nvinfer_yolo_${kind} nvinfer_yolo_reference)
-    target_compile_options(test_nvinfer_yolo_${kind} PRIVATE -Wall -Wextra -Werror
-        -Wno-missing-field-initializers $<$<COMPILE_LANGUAGE:CXX>:-Wno-non-c-typedef-for-linkage> -UNDEBUG)
+    target_compile_options(
+        test_nvinfer_yolo_${kind}
+        PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers
+                $<$<COMPILE_LANGUAGE:CXX>:-Wno-non-c-typedef-for-linkage> -UNDEBUG)
     set_target_properties(test_nvinfer_yolo_${kind} PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
-    add_test(NAME nvinfer_yolo_${kind} COMMAND test_nvinfer_yolo_${kind} $<TARGET_FILE:nvinfer_yolo_reference>)
-    set_tests_properties(nvinfer_yolo_${kind} PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION "^SKIP")
+    add_test(NAME nvinfer_yolo_${kind} COMMAND test_nvinfer_yolo_${kind}
+                                               $<TARGET_FILE:nvinfer_yolo_reference>)
+    set_tests_properties(nvinfer_yolo_${kind} PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION
+                                                         "^SKIP")
 endforeach()
 if(TARGET gstelements_nvinfer_hip)
     target_compile_definitions(test_nvinfer_yolo_gpu PRIVATE MAINSTREAM_HAVE_HIP=1)
     target_link_options(test_nvinfer_yolo_gpu PRIVATE -Wl,--wrap=hipMalloc -Wl,--wrap=hipHostMalloc
-        -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipStreamSynchronize)
+                        -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipStreamSynchronize)
 endif()
 
 add_executable(test_nvinfer_yolo_metadata test_nvinfer_yolo_metadata.c)
 target_link_libraries(test_nvinfer_yolo_metadata PRIVATE gstelements_nvinfer)
 target_compile_options(test_nvinfer_yolo_metadata PRIVATE -Wall -Wextra -Werror -UNDEBUG)
-target_compile_definitions(test_nvinfer_yolo_metadata PRIVATE
-    "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""
-    "NVINFER_YOLO_REFERENCE_LIB=\"$<TARGET_FILE:nvinfer_yolo_reference>\"")
+target_compile_definitions(
+    test_nvinfer_yolo_metadata
+    PRIVATE "NVINFER_REPO_ROOT=\"${NVINFER_REPO_ROOT}\""
+            "NVINFER_YOLO_REFERENCE_LIB=\"$<TARGET_FILE:nvinfer_yolo_reference>\"")
 add_dependencies(test_nvinfer_yolo_metadata nvinfer_yolo_reference)
 set_target_properties(test_nvinfer_yolo_metadata PROPERTIES LINKER_LANGUAGE CXX)
 if(TARGET gstelements_nvinfer_hip)
     target_compile_definitions(test_nvinfer_yolo_metadata PRIVATE MAINSTREAM_HAVE_HIP=1)
-    target_link_options(test_nvinfer_yolo_metadata PRIVATE -Wl,--wrap=provider_run
+    target_link_options(
+        test_nvinfer_yolo_metadata PRIVATE -Wl,--wrap=provider_run
         -Wl,--wrap=provider_outputs_release -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipMalloc)
 endif()
 add_test(NAME nvinfer_yolo_metadata COMMAND test_nvinfer_yolo_metadata)
@@ -406,8 +425,7 @@ set_tests_properties(nvinfer_yolo_metadata PROPERTIES TIMEOUT 120 SKIP_REGULAR_E
 add_executable(test_nvinfer_mock_provider test_nvinfer_mock_provider.c nvinfer_mock_mgx.c)
 target_link_libraries(test_nvinfer_mock_provider PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS} m)
 target_compile_options(test_nvinfer_mock_provider PRIVATE -Wall -Wextra -Werror)
-# Empty meta pools for the classifier paths (nvdsmeta.h does not promise an
-# acquire succeeds).
+# Empty meta pools for the classifier paths (nvdsmeta.h does not promise an acquire succeeds).
 target_link_options(
     test_nvinfer_mock_provider PRIVATE -Wl,--wrap=nvds_acquire_obj_meta_from_pool
     -Wl,--wrap=nvds_acquire_classifier_meta_from_pool
@@ -426,6 +444,10 @@ if(TARGET gstelements_nvinfer_hip)
 endif()
 add_test(NAME nvinfer_mock_provider COMMAND test_nvinfer_mock_provider)
 set_tests_properties(nvinfer_mock_provider PROPERTIES TIMEOUT 120)
+add_test(NAME nvinfer_mock_provider_host COMMAND test_nvinfer_mock_provider)
+set_tests_properties(
+    nvinfer_mock_provider_host PROPERTIES TIMEOUT 120 ENVIRONMENT
+                                          "HIP_VISIBLE_DEVICES=;ROCR_VISIBLE_DEVICES=")
 
 # input-tensor-from-meta through the element on the stand-in MgxApi.
 add_executable(test_nvinfer_mock_preprocess test_nvinfer_mock_preprocess.cpp nvinfer_mock_mgx.c)
