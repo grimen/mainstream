@@ -45,8 +45,6 @@ static const char *k_keys[] = {
 
 static int key_known(const char *k)
 {
-    if (!k)
-        return 0;
     if (g_str_has_prefix(k, "class-attrs-"))
         return 1;
     for (size_t i = 0; i < G_N_ELEMENTS(k_keys); i++) {
@@ -77,8 +75,6 @@ static void apply_key(NvDsPostprocessCfg *cfg, const char *key, const char *val)
         g_warning("nvdspostprocess: unknown config key '%s' (warn+continue)", key);
         return;
     }
-    if (!val)
-        return;
     if (strcmp(key, "gpu-id") == 0)
         cfg->gpu_id = (guint)atoi(val);
     else if (strcmp(key, "process-mode") == 0)

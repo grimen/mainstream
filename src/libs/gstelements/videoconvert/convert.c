@@ -26,8 +26,6 @@ static void nvbuf_qdata_free(gpointer p)
 static NvBufSurface *peek_direct_surface(GstBuffer *buf)
 {
     NvBufSurface *s;
-    if (!buf)
-        return NULL;
     s = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark());
     if (s)
         return s;
@@ -460,8 +458,7 @@ gboolean gst_nv_convert_frame_hip(const GstVideoFrame *in, GstVideoFrame *out,
 gboolean gst_nv_convert_frame_hip_scratch(GstNvHipScratch *scratch, const GstVideoFrame *in,
                                           GstVideoFrame *out, const GstNvCrop *src_crop,
                                           const GstNvCrop *dst_crop, gint interpolation, gint flip,
-                                          gboolean allow_odd, gboolean in_nvmm,
-                                          gboolean out_nvmm)
+                                          gboolean allow_odd, gboolean in_nvmm, gboolean out_nvmm)
 {
     (void)scratch;
     (void)in;

@@ -103,8 +103,6 @@ static const float *layer_floats(NvDsInferTensorMeta *tensor, guint index,
                                  std::vector<unsigned char> *device_copy,
                                  std::vector<float> *converted, size_t *count)
 {
-    if (!tensor || index >= tensor->num_output_layers || !tensor->output_layers_info)
-        return nullptr;
     NvDsInferLayerInfo *layer = &tensor->output_layers_info[index];
     size_t element_bytes = element_size(layer->dataType);
     if (!element_bytes)
@@ -132,33 +130,24 @@ static const float *layer_floats(NvDsInferTensorMeta *tensor, guint index,
     const unsigned char *bytes = static_cast<const unsigned char *>(source);
     for (size_t i = 0; i < *count; i++) {
         const unsigned char *item = bytes + i * element_bytes;
-        switch (layer->dataType) {
-            case HALF: {
-                uint16_t value;
-                memcpy(&value, item, sizeof value);
-                (*converted)[i] = half_to_float(value);
-                break;
-            }
-            case INT8:
-                (*converted)[i] = (float)*(const int8_t *)item;
-                break;
-            case UINT8:
-                (*converted)[i] = (float)*item;
-                break;
-            case INT32: {
-                int32_t value;
-                memcpy(&value, item, sizeof value);
-                (*converted)[i] = (float)value;
-                break;
-            }
-            case INT64: {
-                int64_t value;
-                memcpy(&value, item, sizeof value);
-                (*converted)[i] = (float)value;
-                break;
-            }
-            default:
-                return nullptr;
+        if (layer->dataType == HALF) {
+            uint16_t value;
+            memcpy(&value, item, sizeof value);
+            (*converted)[i] = half_to_float(value);
+        }
+        else if (layer->dataType == INT8)
+            (*converted)[i] = (float)*(const int8_t *)item;
+        else if (layer->dataType == UINT8)
+            (*converted)[i] = (float)*item;
+        else if (layer->dataType == INT32) {
+            int32_t value;
+            memcpy(&value, item, sizeof value);
+            (*converted)[i] = (float)value;
+        }
+        else {
+            int64_t value;
+            memcpy(&value, item, sizeof value);
+            (*converted)[i] = (float)value;
         }
     }
     return converted->data();
@@ -600,9 +589,6 @@ static int parse_segmentation(NvDsBatchMeta *batch, NvDsFrameMeta *frame, NvDsOb
     if (dims.numDims == 4 && dims.d[0] == 1)
         offset = 1;
     else if (dims.numDims != 3)
-        return 0;
-    if (!dims.d[offset] || !dims.d[offset + 1] || !dims.d[offset + 2] ||
-        count != (size_t)dims.d[offset] * dims.d[offset + 1] * dims.d[offset + 2])
         return 0;
     gboolean nhwc = cfg->segmentation_output_order == 1;
     guint classes = dims.d[offset + (nhwc ? 2 : 0)];
