@@ -26,3 +26,19 @@ if(TARGET gstelements_blender_hip)
         test_nvblender test_nvblender_gpu PROPERTIES LINKER_LANGUAGE CXX
                                                      HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()
+
+add_executable(test_nvblender_faults test_nvblender_faults.c)
+target_link_libraries(test_nvblender_faults PRIVATE gstelements_blender nvbufsurface
+                                                    ${CMAKE_DL_LIBS})
+target_compile_definitions(test_nvblender_faults PRIVATE PLUGIN_SO="$<TARGET_FILE:gstnvblender>")
+target_compile_options(test_nvblender_faults PRIVATE -Wall -Wextra -Werror)
+target_link_options(test_nvblender_faults PRIVATE -Wl,--wrap=gst_buffer_new_allocate
+                    -Wl,--wrap=gst_video_frame_map -Wl,--wrap=gst_pad_push_event)
+set_target_properties(test_nvblender_faults PROPERTIES LINKER_LANGUAGE CXX)
+if(TARGET gstelements_blender_hip)
+    set_target_properties(test_nvblender_faults PROPERTIES HIP_ARCHITECTURES
+                                                           "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_dependencies(test_nvblender_faults gstnvblender)
+add_test(NAME nvblender_faults COMMAND test_nvblender_faults)
+set_tests_properties(nvblender_faults PROPERTIES TIMEOUT 30)

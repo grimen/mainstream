@@ -27,3 +27,26 @@ if(TARGET gstelements_nvvideotestsrc_hip)
         test_nvvideotestsrc test_nvvideotestsrc_gpu
         PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()
+
+add_executable(test_nvvideotestsrc_faults test_nvvideotestsrc_faults.c)
+target_link_libraries(test_nvvideotestsrc_faults PRIVATE gstelements_nvvideotestsrc nvbufsurface
+                                                         ${CMAKE_DL_LIBS})
+target_compile_definitions(test_nvvideotestsrc_faults
+                           PRIVATE PLUGIN_SO="$<TARGET_FILE:gstnvvideotestsrc>")
+target_compile_options(test_nvvideotestsrc_faults PRIVATE -Wall -Wextra -Werror)
+target_link_options(
+    test_nvvideotestsrc_faults
+    PRIVATE
+    -Wl,--wrap=gst_nv_videotestsrc_hip_available
+    -Wl,--wrap=gst_buffer_new_allocate
+    -Wl,--wrap=gst_video_frame_map
+    -Wl,--wrap=NvBufSurfaceCreate
+    -Wl,--wrap=NvBufSurfaceMap)
+set_target_properties(test_nvvideotestsrc_faults PROPERTIES LINKER_LANGUAGE CXX)
+if(TARGET gstelements_nvvideotestsrc_hip)
+    set_target_properties(test_nvvideotestsrc_faults PROPERTIES HIP_ARCHITECTURES
+                                                                "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_dependencies(test_nvvideotestsrc_faults gstnvvideotestsrc)
+add_test(NAME nvvideotestsrc_faults COMMAND test_nvvideotestsrc_faults)
+set_tests_properties(nvvideotestsrc_faults PROPERTIES TIMEOUT 60)

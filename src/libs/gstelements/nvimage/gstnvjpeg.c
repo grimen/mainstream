@@ -127,8 +127,6 @@ static void gst_nv_jpeg_dec_teardown(GstNvJpegDec *self)
 
 static void gst_nv_jpeg_dec_apply(GstNvJpegDec *self)
 {
-    if (!self->codec)
-        return;
     gst_nv_image_apply_int(self->codec, "idct-method", self->idct_method);
     gst_nv_image_apply_uint(self->codec, "gpu-id", self->gpu_id);
 }
@@ -274,8 +272,6 @@ static gboolean gst_nv_jpeg_dec_build(GstNvJpegDec *self)
      * surface-array stay on the plain video/x-raw capsfilter. */
     if (self->out_mem_type == 0 || self->out_mem_type == 2) {
         self->nvmm = g_object_new(gst_nv_jpeg_nvmm_get_type(), NULL);
-        if (!self->nvmm)
-            return FALSE;
         chain[n++] = self->nvmm;
     }
     if (!gst_nv_image_ghost_link(GST_BIN(self), self->ghost_sink, self->ghost_src, chain, n))
@@ -512,8 +508,6 @@ static void gst_nv_jpeg_enc_teardown(GstNvJpegEnc *self)
 
 static void gst_nv_jpeg_enc_apply(GstNvJpegEnc *self)
 {
-    if (!self->codec)
-        return;
     gst_nv_image_apply_uint(self->codec, "quality", self->quality);
     gst_nv_image_apply_int(self->codec, "idct-method", self->idct_method);
     gst_nv_image_apply_int(self->codec, "Idct-method", self->idct_method);

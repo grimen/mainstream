@@ -95,8 +95,6 @@ static GType nvbuf_memory_type_get_type(void)
 
 static NvBufSurface *peek_surf(GstBuffer *buf)
 {
-    if (!buf)
-        return NULL;
     return (NvBufSurface *)gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
                                                      g_quark_from_static_string("nvbufsurface"));
 }
@@ -124,14 +122,6 @@ static void host_blend(GstVideoFrame *fa, GstVideoFrame *fb, GstVideoFrame *fd, 
     gint dp = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(fd, 0);
     if (!pa || !pb || !pd)
         return;
-    if (w > (gint)GST_VIDEO_FRAME_WIDTH(fa))
-        w = (gint)GST_VIDEO_FRAME_WIDTH(fa);
-    if (w > (gint)GST_VIDEO_FRAME_WIDTH(fb))
-        w = (gint)GST_VIDEO_FRAME_WIDTH(fb);
-    if (h > (gint)GST_VIDEO_FRAME_HEIGHT(fa))
-        h = (gint)GST_VIDEO_FRAME_HEIGHT(fa);
-    if (h > (gint)GST_VIDEO_FRAME_HEIGHT(fb))
-        h = (gint)GST_VIDEO_FRAME_HEIGHT(fb);
     for (y = 0; y < h; y++) {
         guint8 *ra = pa + y * ap;
         guint8 *rb = pb + y * bp;

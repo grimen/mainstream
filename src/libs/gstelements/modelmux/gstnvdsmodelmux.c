@@ -69,8 +69,6 @@ static GstAggregatorPad *find_primary_pad(GstNvDsModelMux *mux)
 static NvDsFrameMeta *frame_by_source(NvDsBatchMeta *batch, guint source_id)
 {
     NvDsMetaList *l;
-    if (!batch)
-        return NULL;
     for (l = batch->frame_meta_list; l; l = l->next) {
         NvDsFrameMeta *f = (NvDsFrameMeta *)l->data;
         if (f->source_id == source_id)

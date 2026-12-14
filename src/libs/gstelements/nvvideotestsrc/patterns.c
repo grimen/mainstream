@@ -8,20 +8,12 @@
 
 #include <string.h>
 
-static guint8 clampu8(gint v)
-{
-    if (v < 0)
-        return 0;
-    if (v > 255)
-        return 255;
-    return (guint8)v;
-}
-
 static void rgb_to_yuv(guint8 r, guint8 g, guint8 b, guint8 *y, guint8 *u, guint8 *v)
 {
-    *y = clampu8(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
-    *u = clampu8(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
-    *v = clampu8(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+    /* BT.601 limited-range coefficients keep Y in [16,235] and U,V in [16,240]. */
+    *y = (guint8)(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
+    *u = (guint8)(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
+    *v = (guint8)(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
 }
 
 static guint8 snow_u8(gint x, gint y, guint frame)
@@ -32,24 +24,17 @@ static guint8 snow_u8(gint x, gint y, guint frame)
     return (guint8)(s >> 24);
 }
 
-static void smpte_rgb(gint x, gint w, guint frame, gint speed, guint8 *r, guint8 *g,
-                      guint8 *b)
+static void smpte_rgb(gint x, gint w, guint frame, gint speed, guint8 *r, guint8 *g, guint8 *b)
 {
     static const guint8 bars[7][3] = {{192, 192, 192}, {192, 192, 0}, {0, 192, 192}, {0, 192, 0},
                                       {192, 0, 192},   {192, 0, 0},   {0, 0, 192}};
     gint64 xx;
     gint bar;
 
-    if (w <= 0) {
-        *r = *g = *b = 0;
-        return;
-    }
     xx = ((gint64)x + ((gint64)frame * speed) % w) % w;
     if (xx < 0)
         xx += w;
     bar = (gint)(xx * 7 / w);
-    if (bar > 6)
-        bar = 6;
     *r = bars[bar][0];
     *g = bars[bar][1];
     *b = bars[bar][2];

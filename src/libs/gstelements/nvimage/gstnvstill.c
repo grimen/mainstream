@@ -408,8 +408,6 @@ static GstNvStillCodec enc_kind_from_peer(GstNvImageEnc *self)
 
     if (kind == GST_NV_STILL_PNG)
         return kind;
-    if (!self->ghost_src)
-        return kind;
     peer = gst_pad_peer_query_caps(self->ghost_src, NULL);
     if (peer && !gst_caps_is_any(peer) && gst_caps_get_size(peer) > 0) {
         const char *media = gst_structure_get_name(gst_caps_get_structure(peer, 0));
@@ -434,8 +432,6 @@ static void gst_nv_image_enc_teardown(GstNvImageEnc *self)
 
 static void gst_nv_image_enc_apply(GstNvImageEnc *self)
 {
-    if (!self->codec)
-        return;
     gst_nv_image_apply_uint(self->codec, "quality", self->quality);
     gst_nv_image_apply_uint(self->codec, "gpu-id", self->gpu_id);
     if (self->kind == GST_NV_STILL_PNG) {
@@ -610,8 +606,6 @@ static GstPadProbeReturn gst_nv_image_enc_size_probe(GstPad *pad, GstPadProbeInf
     GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
     gsize size;
     (void)pad;
-    if (!buffer)
-        return GST_PAD_PROBE_OK;
     size = gst_buffer_get_size(buffer);
     if (size <= self->encoded_size)
         return GST_PAD_PROBE_OK;
