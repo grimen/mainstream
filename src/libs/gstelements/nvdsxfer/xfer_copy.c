@@ -130,8 +130,6 @@ G_GNUC_UNUSED static int copy_planes_host(NvBufSurface *src, NvBufSurface *dst, 
         rows = a->planeParams.height[p] < b->planeParams.height[p] ? a->planeParams.height[p]
                                                                    : b->planeParams.height[p];
         bytes = a->planeParams.width[p] * a->planeParams.bytesPerPix[p];
-        if (bytes > b->planeParams.pitch[p])
-            bytes = b->planeParams.pitch[p];
         for (y = 0; y < rows; y++)
             memcpy((uint8_t *)b->mappedAddr.addr[p] + y * b->planeParams.pitch[p],
                    (uint8_t *)a->mappedAddr.addr[p] + y * a->planeParams.pitch[p], bytes);
@@ -165,8 +163,6 @@ static int hip_enable_peer(int dst_dev, int src_dev)
 {
     int can = 0;
     hipError_t e;
-    if (dst_dev == src_dev)
-        return 1;
     if (hipDeviceCanAccessPeer(&can, dst_dev, src_dev) != hipSuccess || !can)
         return 0;
     if (hipSetDevice(dst_dev) != hipSuccess)
@@ -180,8 +176,6 @@ static int hip_copy_bytes(void *dst, int dst_dev, const void *src, int src_dev, 
 {
     void *host = NULL, *sdev = NULL, *ddev = NULL;
     int ok = 0;
-    if (n == 0)
-        return 1;
     if (src_dev == dst_dev) {
         if (hipSetDevice(dst_dev) != hipSuccess)
             return 0;
@@ -240,8 +234,6 @@ static int hip_copy_plane(void *dst, int dst_dev, uint32_t dpitch, const void *s
                           uint32_t spitch, uint32_t width_bytes, uint32_t height, gint p2p_gpu_id)
 {
     uint32_t y;
-    if (!dst || !src || width_bytes == 0 || height == 0)
-        return 0;
     if (spitch == dpitch && spitch >= width_bytes)
         return hip_copy_bytes(dst, dst_dev, src, src_dev, (size_t)dpitch * height, p2p_gpu_id);
     for (y = 0; y < height; y++) {
@@ -336,8 +328,6 @@ static int copy_one_hip(NvBufSurface *src, NvBufSurface *dst, uint32_t idx, gint
     wbytes = a->planeParams.width[0] * a->planeParams.bytesPerPix[0];
     h = a->planeParams.height[0] < b->planeParams.height[0] ? a->planeParams.height[0]
                                                             : b->planeParams.height[0];
-    if (wbytes > b->planeParams.pitch[0])
-        wbytes = b->planeParams.pitch[0];
 
     if (src_devmem && dst_devmem && sp && dp) {
         if (!hip_copy_plane(dp, dst_dev, b->planeParams.pitch[0], sp, src_dev,

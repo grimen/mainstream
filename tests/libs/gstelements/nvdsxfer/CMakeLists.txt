@@ -32,3 +32,42 @@ if(HIP_INCLUDE_DIR AND HIP_LIBRARY)
     set_target_properties(test_nvdsxfer_gpu PROPERTIES HIP_ARCHITECTURES
                                                        "${CMAKE_HIP_ARCHITECTURES}")
 endif()
+
+add_executable(test_nvdsxfer_faults test_nvdsxfer_faults.c)
+target_link_libraries(test_nvdsxfer_faults PRIVATE gstelements_nvdsxfer nvbufsurface dl)
+target_compile_options(test_nvdsxfer_faults PRIVATE -Wall -Wextra -Werror
+                                                    -Wno-missing-field-initializers)
+target_compile_definitions(test_nvdsxfer_faults
+                           PRIVATE "XFER_PLUGIN_SO=\"$<TARGET_FILE:gstnvdsxfer>\"")
+target_link_options(
+    test_nvdsxfer_faults
+    PRIVATE
+    -Wl,--wrap=NvBufSurfaceCreate
+    -Wl,--wrap=gst_video_frame_map
+    -Wl,--wrap=gst_buffer_map
+    -Wl,--wrap=NvBufSurfaceMap
+    -Wl,--wrap=NvBufSurfaceSyncForDevice)
+if(HIP_INCLUDE_DIR AND HIP_LIBRARY)
+    target_compile_definitions(test_nvdsxfer_faults PRIVATE MAINSTREAM_TEST_HAVE_HIP=1
+                                                            __HIP_PLATFORM_AMD__=1)
+    target_include_directories(test_nvdsxfer_faults PRIVATE ${HIP_INCLUDE_DIR})
+    target_link_options(
+        test_nvdsxfer_faults
+        PRIVATE
+        -Wl,--wrap=hipGetDeviceCount
+        -Wl,--wrap=hipSetDevice
+        -Wl,--wrap=hipDeviceCanAccessPeer
+        -Wl,--wrap=hipDeviceEnablePeerAccess
+        -Wl,--wrap=hipMalloc
+        -Wl,--wrap=hipFree
+        -Wl,--wrap=hipHostMalloc
+        -Wl,--wrap=hipHostFree
+        -Wl,--wrap=hipMemcpy
+        -Wl,--wrap=hipMemcpyPeer
+        -Wl,--wrap=hipDeviceSynchronize
+        -Wl,--wrap=NvBufSurfaceMapCudaBuffer
+        -Wl,--wrap=NvBufSurfaceUnMapCudaBuffer)
+endif()
+add_dependencies(test_nvdsxfer_faults gstnvdsxfer)
+add_test(NAME nvdsxfer_faults COMMAND test_nvdsxfer_faults)
+set_tests_properties(nvdsxfer_faults PROPERTIES TIMEOUT 60)

@@ -94,12 +94,7 @@ static void class_rgb(gint cls, guint8 *r, guint8 *g, guint8 *b)
         {0, 0, 0},     {255, 0, 0},   {0, 255, 0},   {0, 0, 255},
         {255, 255, 0}, {255, 0, 255}, {0, 255, 255}, {255, 128, 0},
     };
-    unsigned i;
-    if (cls <= 0) {
-        *r = *g = *b = 0;
-        return;
-    }
-    i = 1u + (unsigned)(cls - 1) % 7u;
+    unsigned i = 1u + (unsigned)(cls - 1) % 7u;
     *r = pal[i][0];
     *g = pal[i][1];
     *b = pal[i][2];
@@ -107,8 +102,6 @@ static void class_rgb(gint cls, guint8 *r, guint8 *g, guint8 *b)
 
 static void blend_chan(guint8 *dst, guint8 src, guint8 a)
 {
-    if (a == 0)
-        return;
     if (a == 255) {
         *dst = src;
         return;
@@ -118,8 +111,6 @@ static void blend_chan(guint8 *dst, guint8 src, guint8 a)
 
 static NvBufSurface *peek_surf(GstBuffer *buf)
 {
-    if (!buf)
-        return NULL;
     return (NvBufSurface *)gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
                                                      g_quark_from_static_string("nvbufsurface"));
 }
@@ -153,8 +144,6 @@ static NvDsInferSegmentationMeta *segmeta_from_list(GstNvSegVisual *self, NvDsUs
 static NvDsInferSegmentationMeta *find_segmeta(GstNvSegVisual *self, NvDsBatchMeta *batch)
 {
     NvDsInferSegmentationMeta *m;
-    if (!batch)
-        return NULL;
     for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
         NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
         if (!fm)
@@ -176,31 +165,17 @@ static NvDsInferSegmentationMeta *find_segmeta(GstNvSegVisual *self, NvDsBatchMe
 
 static void overlay_class_map(GstVideoFrame *f, const gint *map, guint mw, guint mh, guint8 a)
 {
-    gint w, h, x, y;
-    guint8 *p;
-    gint stride;
-    if (!f || !map || mw == 0 || mh == 0 || a == 0)
-        return;
-    if (GST_VIDEO_FRAME_FORMAT(f) != GST_VIDEO_FORMAT_RGBA)
-        return;
-    w = (gint)GST_VIDEO_FRAME_WIDTH(f);
-    h = (gint)GST_VIDEO_FRAME_HEIGHT(f);
-    p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
-    stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
-    if (!p || w <= 0 || h <= 0)
-        return;
-    for (y = 0; y < h; y++) {
+    gint w = (gint)GST_VIDEO_FRAME_WIDTH(f);
+    gint h = (gint)GST_VIDEO_FRAME_HEIGHT(f);
+    guint8 *p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
+    gint stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
+    for (gint y = 0; y < h; y++) {
         guint my = (guint)y * mh / (guint)h;
-        if (my >= mh)
-            my = mh - 1;
-        for (x = 0; x < w; x++) {
+        for (gint x = 0; x < w; x++) {
             guint mx = (guint)x * mw / (guint)w;
-            gint cls;
+            gint cls = map[my * mw + mx];
             guint8 cr, cg, cb;
             guint8 *px;
-            if (mx >= mw)
-                mx = mw - 1;
-            cls = map[my * mw + mx];
             if (cls <= 0)
                 continue;
             class_rgb(cls, &cr, &cg, &cb);
@@ -242,8 +217,6 @@ static void overlay_one_mask(GstVideoFrame *f, const NvDsObjectMeta *obj, guint8
     H = (gint)GST_VIDEO_FRAME_HEIGHT(f);
     p = GST_VIDEO_FRAME_PLANE_DATA(f, 0);
     stride = (gint)GST_VIDEO_FRAME_PLANE_STRIDE(f, 0);
-    if (!p)
-        return;
     x0 = (gint)obj->rect_params.left;
     y0 = (gint)obj->rect_params.top;
     rw = (gint)obj->rect_params.width;
@@ -258,25 +231,16 @@ static void overlay_one_mask(GstVideoFrame *f, const NvDsObjectMeta *obj, guint8
         x0 = 0;
     if (y0 < 0)
         y0 = 0;
-    if (x1 > W)
-        x1 = W;
-    if (y1 > H)
-        y1 = H;
     cls = obj->class_id > 0 ? obj->class_id : 1;
     class_rgb(cls, &cr, &cg, &cb);
     for (y = y0; y < y1; y++) {
-        guint my = (guint)(((guint64)((gint64)y - (gint)obj->rect_params.top) * mp->height) /
-                           (guint)(rh > 0 ? rh : 1));
-        if (my >= mp->height)
-            my = mp->height - 1;
+        guint my =
+            (guint)(((guint64)((gint64)y - (gint)obj->rect_params.top) * mp->height) / (guint)rh);
         for (x = x0; x < x1; x++) {
             guint mx = (guint)(((guint64)((gint64)x - (gint)obj->rect_params.left) * mp->width) /
-                               (guint)(rw > 0 ? rw : 1));
-            float v;
+                               (guint)rw);
+            float v = mp->data[my * mp->width + mx];
             guint8 *px;
-            if (mx >= mp->width)
-                mx = mp->width - 1;
-            v = mp->data[my * mp->width + mx];
             if (v <= mp->threshold)
                 continue;
             px = p + y * stride + x * 4;
@@ -289,8 +253,6 @@ static void overlay_one_mask(GstVideoFrame *f, const NvDsObjectMeta *obj, guint8
 
 static void overlay_obj_masks(GstVideoFrame *f, NvDsBatchMeta *batch, guint8 a)
 {
-    if (!f || !batch || a == 0)
-        return;
     for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
         NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;
         if (!fm)

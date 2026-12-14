@@ -29,3 +29,22 @@ if(TARGET gstelements_segvisual_hip)
         test_nvsegvisual test_nvsegvisual_gpu
         PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()
+
+add_executable(test_nvsegvisual_faults test_nvsegvisual_faults.c)
+target_link_libraries(test_nvsegvisual_faults PRIVATE gstelements_segvisual nvbufsurface dl)
+target_include_directories(test_nvsegvisual_faults
+                           PRIVATE ${CMAKE_SOURCE_DIR}/libs/gstelements/segvisual)
+target_compile_options(test_nvsegvisual_faults PRIVATE -Wall -Wextra -Werror
+                                                       -Wno-missing-field-initializers)
+target_compile_definitions(test_nvsegvisual_faults
+                           PRIVATE "SEGVIS_PLUGIN_SO=\"$<TARGET_FILE:gstnvsegvisual>\"")
+target_link_options(test_nvsegvisual_faults PRIVATE -Wl,--wrap=gst_nv_segvisual_hip_overlay
+                    -Wl,--wrap=gst_nv_segvisual_hip_overlay_mask)
+add_dependencies(test_nvsegvisual_faults gstnvsegvisual)
+set_target_properties(test_nvsegvisual_faults PROPERTIES LINKER_LANGUAGE CXX)
+if(TARGET gstelements_segvisual_hip)
+    set_target_properties(test_nvsegvisual_faults PROPERTIES HIP_ARCHITECTURES
+                                                             "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_test(NAME nvsegvisual_faults COMMAND test_nvsegvisual_faults)
+set_tests_properties(nvsegvisual_faults PROPERTIES TIMEOUT 60)
