@@ -81,3 +81,47 @@ if(MAINSTREAM_REQUIRE_COMPOSITE_GPU_TESTS)
     set_tests_properties(composite_amd composite_amd_failures multi_composite_amd PROPERTIES TIMEOUT
                                                                                              120)
 endif()
+
+add_executable(test_nvbufsurftransform_faults test_nvbufsurftransform_faults.c)
+target_include_directories(
+    test_nvbufsurftransform_faults
+    PRIVATE ${CMAKE_SOURCE_DIR}/../includes ${CMAKE_SOURCE_DIR}/libs/surftransform
+            ${CMAKE_SOURCE_DIR}/libs/surface)
+target_link_libraries(test_nvbufsurftransform_faults PRIVATE nvbufsurftransform nvbufsurface m)
+target_compile_options(test_nvbufsurftransform_faults PRIVATE -Wall -Wextra -Werror
+                                                              -Wno-missing-field-initializers)
+target_link_options(
+    test_nvbufsurftransform_faults
+    PRIVATE
+    -Wl,--wrap=nvbst_hip_available
+    -Wl,--wrap=calloc
+    -Wl,--wrap=malloc
+    -Wl,--wrap=NvBufSurfaceMap
+    -Wl,--wrap=NvBufSurfaceUnMap
+    -Wl,--wrap=NvBufSurfaceSyncForDevice
+    -Wl,--wrap=poll)
+if(TARGET nvbufsurftransform_hip)
+    target_compile_definitions(test_nvbufsurftransform_faults PRIVATE MAINSTREAM_TEST_HAVE_HIP=1)
+    target_link_options(
+        test_nvbufsurftransform_faults PRIVATE -Wl,--wrap=nvbst_hip_device_valid
+        -Wl,--wrap=nvbst_hip_run -Wl,--wrap=nvbst_hip_run_blend -Wl,--wrap=nvbst_hip_run_contract)
+endif()
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(ST_FAULT_VA QUIET libva libva-drm)
+    pkg_check_modules(ST_FAULT_DRM QUIET libdrm)
+endif()
+find_path(ST_FAULT_HIP_INC hip/hip_runtime_api.h HINTS /opt/rocm/include)
+if(MAINSTREAM_SURFACE_ENABLE_VA
+   AND MAINSTREAM_SURFACE_ENABLE_HIP
+   AND ST_FAULT_VA_FOUND
+   AND ST_FAULT_DRM_FOUND
+   AND ST_FAULT_HIP_INC
+   AND HIP_LIBRARY)
+    target_compile_definitions(test_nvbufsurftransform_faults PRIVATE MAINSTREAM_TEST_HAVE_VA=1
+                                                                      MAINSTREAM_HAVE_VA=1)
+    target_link_options(test_nvbufsurftransform_faults PRIVATE -Wl,--wrap=NvBufSurfaceFromFd
+                        -Wl,--wrap=nv_va_surface_hip_acquire)
+endif()
+add_test(NAME nvbufsurftransform_faults COMMAND test_nvbufsurftransform_faults)
+set_tests_properties(nvbufsurftransform_faults PROPERTIES TIMEOUT 60)

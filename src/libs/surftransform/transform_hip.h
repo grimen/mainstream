@@ -463,10 +463,6 @@ NVBST_HD NvbstColor nvbst_filter(const NvbstHipJob *j, int mx, int my)
             float d = (float)(iy - rad + 1) - ty;
             wys += filter == 4 ? nvbst_lanczos(d) : nvbst_cubic(d);
         }
-        if (wxs == 0.f)
-            wxs = 1.f;
-        if (wys == 0.f)
-            wys = 1.f;
         for (iy = 0; iy < taps; iy++) {
             float dy = (float)(iy - rad + 1) - ty;
             float wy = (filter == 4 ? nvbst_lanczos(dy) : nvbst_cubic(dy)) / wys;

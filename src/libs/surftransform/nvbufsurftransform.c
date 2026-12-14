@@ -222,23 +222,16 @@ static void sample_rgba(const NvBufSurfaceParams *sp, int x, int y, uint8_t *r, 
         *g = px[1];
         *b = px[2];
     }
-    else if (fmt == NVBST_FMT_BGR) {
+    else {
         *b = px[0];
         *g = px[1];
         *r = px[2];
-    }
-    else {
-        *r = *g = *b = 0;
     }
 }
 
 static void store_rgba(NvBufSurfaceParams *sp, int x, int y, uint8_t r, uint8_t g, uint8_t b,
                        uint8_t a)
 {
-    int w = (int)sp->width;
-    int h = (int)sp->height;
-    if (x < 0 || y < 0 || x >= w || y >= h)
-        return;
     int fmt = fmt_code(sp->colorFormat);
     uint8_t *d0 = (uint8_t *)sp->mappedAddr.addr[0];
     uint8_t *d1 = (uint8_t *)sp->mappedAddr.addr[1];
@@ -538,8 +531,6 @@ static int planes_ok(const NvBufSurfaceParams *sp, int fmt)
 
 static int mem_class(const NvBufSurface *s)
 {
-    if (!s)
-        return -1;
     if (s->memType == NVBUF_MEM_SYSTEM)
         return 0;
     if (s->memType == NVBUF_MEM_CUDA_DEVICE)
@@ -1149,8 +1140,6 @@ NvBufSurfTransformCompositeBlend(NvBufSurface *src0, NvBufSurface *src1, NvBufSu
         return NvBufSurfTransformError_Invalid_Params;
     if (blend_params->input_buf_count > 0 && blend_params->input_buf_count < n)
         n = blend_params->input_buf_count;
-    if (n == 0)
-        return NvBufSurfTransformError_Invalid_Params;
 
     device = blend_is_device(src0) || blend_is_device(src1) || blend_is_device(alpha) ||
              blend_is_device(dst);

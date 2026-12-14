@@ -65,7 +65,7 @@
     "src/libs/obj_encode": 100.0,
     "src/libs/roi_gather": 96.26,
     "src/libs/surface": 59.91,
-    "src/libs/surftransform": 79.97,
+    "src/libs/surftransform": 88.9,
     "src/libs/tracker": 99.73,
     "src/libs/yml_parser": 100.0,
     "src/service-maker": 98.91
