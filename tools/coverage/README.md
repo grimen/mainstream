@@ -49,9 +49,12 @@ decimals, with keys sorted. It records the environment it was measured in
 ## CPU vs GPU baselines
 
 - `tests/coverage/baseline.json` is the CPU-only container baseline
-  (`scripts/coverage-container.sh`).
+  (`scripts/coverage-container.sh`): 68 areas, 43 at 100.00%, 97.33% overall
+  line coverage.
 - `tests/coverage/baseline-gpu.json` is the RX 7900 XT host baseline, measured
-  with HIP, VA-API, MIGraphX, and the GPU host test profiles enabled.
+  with HIP, VA-API, MIGraphX, and the GPU host test profiles enabled: 68 areas,
+  66 at 100.00%, and the remaining two (`src/libs/analytics` at 98.40% and
+  `src/service-maker` at 99.62%) at 100% of reachable lines (99.95% overall).
 
 The two environments are kept in separate files because GPU builds compile and
 select device paths (HIP, VA, MIGraphX, OpenCV) and run on a newer host stack

@@ -27,7 +27,7 @@ declaring B16 out of scope.
    identified the growing resource. VA-backed external HIP mappings for
    element-owned converter outputs exhausted Mesa's 32-bit address space
    through allocation and mapping churn
-   (`docs/taskpackets/976-n16-resources.md`, Result). The rule is now:
+   (archived packet 976 in git history, #979). The rule is now:
    - An element-owned surface that is not exported as DMABUF is a contiguous
      device-local HIP allocation (`isContiguous`, `NVBUF_MEM_CUDA_DEVICE`).
      CPU mapping goes through bounded per-plane host shadows.

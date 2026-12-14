@@ -13,8 +13,9 @@
 ## What works today
 
 - Parity is measured, not recorded: `just parity` runs the test suite and reports every page of the DeepStream 9.1 documentation and every upstream DeepStream app (SDK, reference, Python, Service Maker, TAO, yolo_deepstream) and every Savant sample as pass, fail, not proven or no test. The map is tests/parity/features.tsv; this file holds no results.
-- Measured: VA→HIP zero-copy import about 1.5 ms per 1080p frame (2026-11-16, AMD Radeon RX 7900 XT, gfx1100, ROCm 7.2)
-- Not yet stress-tested or benchmarked for production
+- Measured on AMD Radeon RX 7900 XT (gfx1100, ROCm 7.2): sustained 300-second YOLOv8s FP16 full-pipeline medians of 686 FPS (N1/B1), 1,011 FPS (N4/B4), 1,036 FPS (N8/B8), and 1,026 FPS (N16/infer4) with 100% decode-to-infer zero-copy; VA→HIP zero-copy import ~1.5 ms per 1080p frame
+- Line coverage ratchets across all 68 areas: 99.95% on RX 7900 XT GPU (66/68 areas at 100.00%, remaining 2 at 100% reachable) and 97.33% in the CPU container (43/68 areas at 100.00%)
+- Not yet stress-tested at 100+ streams or benchmarked on same-class NVIDIA GPU hardware
 
 ## GPU support
 
@@ -55,6 +56,10 @@ export GST_PLUGIN_PATH="$PWD/build/gst-plugins"
 - [README](https://github.com/grimen/mainstream/blob/main/README.md): overview, quickstart, Savant usage, FAQ
 - [Parity map](https://github.com/grimen/mainstream/blob/main/tests/parity/features.tsv): DeepStream 9.1 doc pages and apps mapped to the tests that prove them; `just parity` reports results
 - [Specification](https://github.com/grimen/mainstream/blob/main/docs/SPEC.md): architecture and seams
+- [CLI](https://github.com/grimen/mainstream/blob/main/docs/CLI.md): user CLI, templates, migration, diagnostics, benchmarks
+- [Packaging](https://github.com/grimen/mainstream/blob/main/docs/PACKAGING.md): AMD/ROCm container image, standalone CLI archive, release flow
+- [Performance](https://github.com/grimen/mainstream/blob/main/docs/perf/amd-provider-pipeline-parity.md): sustained RX 7900 XT YOLOv8s throughput/latency measurements
+- [Coverage](https://github.com/grimen/mainstream/blob/main/tools/coverage/README.md): CPU and GPU per-area line coverage ratchets
 - [License](https://github.com/grimen/mainstream/blob/main/LICENSE): Apache-2.0
 
 ## References

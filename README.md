@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/brand/logotype.svg" alt="mainstream: DeepStream-compatible video analytics on AMD GPUs" width="520">
+  <img src="docs/brand/logotype.svg" alt="mainstream: DeepStream-compatible video analytics on AMD GPUs" width="520">
 </p>
 
 <p align="center">
@@ -39,9 +39,12 @@ Your pipeline, your configs and your Python probes stay the same. You change the
 plugin path, not your application.
 
 > [!IMPORTANT]
-> mainstream is **pre-1.0**. Many DeepStream and Savant examples already pass on
-> an AMD Radeon RX 7900 XT. It has not been stress-tested or benchmarked for
-> production yet. See [What works today](#what-works-today).
+> mainstream is **pre-1.0**. DeepStream and Savant examples pass on an AMD
+> Radeon RX 7900 XT, sustained single-host YOLOv8s measurements are recorded in
+> [docs/perf/](docs/perf/amd-provider-pipeline-parity.md), and full-suite line
+> coverage is locked by per-area ratchets. It has not yet been stress-tested at
+> 100+ streams or benchmarked against same-class NVIDIA hardware. See
+> [What works today](#what-works-today).
 
 ## Contents
 
@@ -114,7 +117,9 @@ results come from the test suite, not from this page: see [Parity](#parity).
 | **Savant** | Every sample in the pinned Savant tree is a parity row with its own acceptance test ([how to run](tests/apps/savant_compat/README.md)) |
 | **Core elements** | `nvv4l2decoder`, `nvstreammux`/`nvstreamdemux`, `nvinfer` (primary, secondary, ROI), `nvtracker`, `nvvideoconvert`, `nvdsosd`, `nvmultistreamtiler`, `nvdsanalytics`, `nvdspreprocess`, `nvmsgconv`/`nvmsgbroker`, `nvv4l2h264enc`/`h265enc` |
 | **Python** | `pyds` bindings, Service Maker (C++ and Python), CuPy on HIP |
-| **Packaging** | AMD/ROCm runtime Dockerfile, local `pyds` wheel, container CI, and release-please automation. No release or public image has been published ([packaging](docs/PACKAGING.md)) |
+| **Performance & diagnostics** | Sustained 300-second RX 7900 XT YOLOv8s measurements ([perf report](docs/perf/amd-provider-pipeline-parity.md)), CPU interface regression harness ([interface-regression](docs/perf/interface-regression.md)), opt-in function span tracing ([tracing](docs/dev-function-tracing.md)), and `mainstream benchmark` ([CLI](docs/CLI.md)) |
+| **Test coverage** | Per-area line coverage ratchets across all 68 areas: **99.95%** on RX 7900 XT GPU (66/68 areas at 100.00%, remaining 2 at 100% reachable; [`baseline-gpu.json`](tests/coverage/baseline-gpu.json)) and **97.33%** in the CPU container (43/68 areas at 100.00%; [`baseline.json`](tests/coverage/baseline.json)). See [coverage guide](tools/coverage/README.md) |
+| **Packaging** | AMD/ROCm runtime Dockerfile, standalone Linux CLI archive, local `pyds` wheel, container CI, and release-please automation. No release or public image has been published ([packaging](docs/PACKAGING.md)) |
 
 ## Parity
 
@@ -275,8 +280,9 @@ git clone --recurse-submodules https://github.com/grimen/mainstream.git
 cd mainstream
 ```
 
-The submodules under [`examples/nvidia/`](examples/nvidia) hold NVIDIA's sample
-repositories at pinned revisions. They are only needed to run those examples.
+The submodules under [`examples/`](examples) hold pinned upstream sample
+repositories (`examples/nvidia/` and `examples/savant`). They are only needed to
+run those examples.
 
 ### 2. Install the build dependencies
 
@@ -473,7 +479,7 @@ The full list of nvinfer keys and how each is handled is in
 | **2 — First end-to-end** | ✅ done | Decode → mux → nvinfer → OSD → encode on the RX 7900 XT |
 | **3 — Parity** | 🟢 in progress | Every DeepStream 9.1 doc page and upstream app mapped to tests; `just parity` measures the rest |
 | **4 — I/O and Savant** | ✅ supported inventory done | Encode and message brokers done; Savant samples are parity rows with acceptance tests, with NanoSAM explicitly unsupported |
-| **5 — Hardening and 1.0** | 🟡 started | Container, `pyds` wheel and release automation built. Stress tests, leak hunting, benchmarks and the first release remain |
+| **5 — Hardening and 1.0** | 🟡 in progress | Container, standalone CLI, `pyds` wheel, release automation, sustained RX 7900 XT profiling, and CPU/GPU coverage ratchets built. 100+ stream stress tests, Instinct/RDNA4 validation, same-class NVIDIA benchmarks, and the first public release remain |
 | **6 — Intel** | ⏳ after 1.0 | A second backend: OpenVINO inference, Level Zero/SYCL compute, Intel GPU validation |
 
 ### Done
@@ -488,7 +494,9 @@ The full list of nvinfer keys and how each is handled is in
 - [x] `pyds` bindings, Service Maker, CuPy on HIP, `ms_cudart` CUDA-runtime shim
 - [x] Acceptance tests for every upstream DeepStream app tree (SDK, reference, Python, Service Maker, TAO, yolo_deepstream) and the Savant samples
 - [x] User CLI (`./mainstream`) for quickstart, migration, diagnosis and benchmarks
-- [x] AMD/ROCm container image, local `pyds` wheel and draft-first release automation
+- [x] AMD/ROCm container image, standalone Linux CLI archive, local `pyds` wheel and draft-first release automation
+- [x] Sustained RX 7900 XT YOLOv8s throughput/latency harness ([docs/perf/](docs/perf/amd-provider-pipeline-parity.md)), CPU interface regression gate, and opt-in function span tracing ([docs/dev-function-tracing.md](docs/dev-function-tracing.md))
+- [x] Per-area line coverage ratchets locked across all 68 areas: 99.95% on RX 7900 XT GPU and 97.33% on CPU ([tools/coverage/README.md](tools/coverage/README.md))
 
 ### Now
 
@@ -566,9 +574,16 @@ app runs on both. A TensorRT pass-through backend is a later roadmap item.
 <details>
 <summary><b>How fast is it?</b></summary>
 
-Not benchmarked yet. Benchmarks against DeepStream are a "Next" roadmap item. Measured
-so far on the RX 7900 XT: VA→HIP zero-copy import in about 1.5 ms per 1080p frame,
-and HIP NV12→RGBA conversion with scaling in about 5 ms per 1080p frame.
+Sustained 300-second RX 7900 XT (gfx1100) YOLOv8s FP16 full-pipeline measurements
+(decode → convert → mux → nvinfer → postprocess → msgconv, 100% decode-to-infer
+zero-copy) are recorded in
+[docs/perf/amd-provider-pipeline-parity.md](docs/perf/amd-provider-pipeline-parity.md):
+medians of **686 FPS** (N1/B1), **1,011 FPS** (N4/B4), **1,036 FPS** (N8/B8), and
+**1,026 FPS** (N16/infer4). Earlier micro-benchmarks measured VA→HIP zero-copy
+import at ~1.5 ms per 1080p frame. Formal same-class NVIDIA GPU comparison
+benchmarks and Instinct/RDNA4 numbers remain a "Next" roadmap item; a CPU
+interface latency and memory regression harness against NVIDIA DeepStream 9.1
+also lives in [docs/perf/interface-regression.md](docs/perf/interface-regression.md).
 </details>
 
 <details>
@@ -636,11 +651,11 @@ code. Tests run on real AMD hardware. See [SPEC §15](docs/SPEC.md#15-ai-assiste
 | [`includes/`](includes) | NVIDIA's public DeepStream headers, frozen |
 | [`tests/`](tests) | Unit tests, app acceptance tests, Savant parity, ABI and config fixtures |
 | [`packaging/`](packaging) | AMD container and Python compatibility packages |
-| [`examples/nvidia/`](examples/nvidia) | Pinned NVIDIA sample repositories (submodules) |
+| [`examples/`](examples) | Pinned upstream sample repositories (submodules: `nvidia/` and `savant`) |
 | [`abi/`](abi) | Exported-symbol goldens for the linker oracle |
-| [`docs/`](docs) | [Spec](docs/SPEC.md), [audit](docs/audit), [research](docs/research) |
+| [`docs/`](docs) | [Spec](docs/SPEC.md), [CLI](docs/CLI.md), [packaging](docs/PACKAGING.md), [perf](docs/perf/amd-provider-pipeline-parity.md), [function tracing](docs/dev-function-tracing.md), [ROCm devshell](docs/devshell-rocm.md), [audit](docs/audit), [research](docs/research) |
 | [`patches/`](patches) | Changes made to upstream files, one entry per change |
-| [`tools/`](tools) | Boundary guard, linker oracle, goldens and fleet tooling |
+| [`tools/`](tools) | Boundary guard, linker oracle, parity reporting, [coverage ratchet](tools/coverage/README.md), goldens and fleet tooling |
 | [`skills/`](skills) | Agent skills for DeepStream work |
 
 ## Contributing
@@ -657,12 +672,16 @@ Contributions are welcome. Before you start:
   black-box performance reference on NVIDIA hardware (AGENTS.md, rule 6).
 
 Quality commands are defined in the [Justfile](Justfile): `just fmt`, `just lint`,
-`just test`, `just oracle`, `just boundary`, and `just test-bindings`, or the combined
-`just gates`. [CPU CI](https://github.com/grimen/mainstream/actions/workflows/cpu-ci.yml)
+`just test`, `just parity`, `just oracle`, `just boundary`, `just test-bindings`,
+and `just package-cli`, or the combined `just gates`.
+[CPU CI](https://github.com/grimen/mainstream/actions/workflows/cpu-ci.yml)
 partitions the hardware-independent tests. **GPU tests exist but do not currently run in
-GitHub CI**; AMD hardware acceptance remains local and explicit. Run `just coverage` for core native CPU line coverage and an HTML report
-under `build/coverage-report/`. CI uploads the same report as an artifact and to
-Codecov when `CODECOV_TOKEN` is configured. This does not claim GPU-path coverage.
+GitHub CI**; AMD hardware acceptance remains local and explicit. Run `just coverage` for
+containerized native CPU line coverage against [`tests/coverage/baseline.json`](tests/coverage/baseline.json)
+(HTML, text, and XML reports under `build/coverage-report/`), or run `scripts/coverage.sh`
+against [`tests/coverage/baseline-gpu.json`](tests/coverage/baseline-gpu.json) on an AMD GPU host.
+See [tools/coverage/README.md](tools/coverage/README.md) for ratchet rules and baseline details.
+CI uploads the CPU report as an artifact and to Codecov when `CODECOV_TOKEN` is configured.
 
 Questions about the architecture go in an issue. See also
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and [SECURITY.md](SECURITY.md).
@@ -678,5 +697,5 @@ trademarks of NVIDIA Corporation. AMD, Radeon, Instinct and ROCm are trademarks 
 Advanced Micro Devices, Inc. Intel and Arc are trademarks of Intel Corporation.
 
 <p align="center">
-  <img src="docs/assets/brand/icon.svg" alt="" width="24">
+  <img src="docs/brand/icon.svg" alt="" width="24">
 </p>
