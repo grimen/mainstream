@@ -160,8 +160,6 @@ int nvinfer_preprocess_meta_foreach(NvDsBatchMeta *batch, guint unique_id, guint
             unit.tensor_name = tm->tensor_name.c_str();
             unit.batch_n = n;
             unit.shape_len = (int)tm->tensor_shape.size();
-            if (unit.shape_len > 8)
-                unit.shape_len = 8;
             for (int s = 0; s < unit.shape_len; s++)
                 unit.shape[s] = tm->tensor_shape[(size_t)s];
             if (!consume(&unit, user)) {

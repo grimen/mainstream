@@ -138,8 +138,6 @@ static const char *k_keys[] = {
 
 static int key_known(const char *k)
 {
-    if (!k)
-        return 0;
     for (size_t i = 0; i < G_N_ELEMENTS(k_keys); i++) {
         const char *pat = k_keys[i];
         size_t n = strlen(pat);
@@ -161,8 +159,6 @@ static void rewrite_closed_prefix(char *dst, size_t n)
     static const char *const prefix[] = {"/opt/nvidia/deepstream/deepstream", "/workspace"};
     static const char *const env[] = {"MAINSTREAM_SAMPLE_ROOT", "MAINSTREAM_WORKSPACE"};
     size_t i;
-    if (!dst || !dst[0])
-        return;
     for (i = 0; i < G_N_ELEMENTS(prefix); i++) {
         const char *root = g_getenv(env[i]);
         size_t pn = strlen(prefix[i]);
@@ -239,8 +235,6 @@ static int parse_float(const char *s, gfloat *out)
 
 static int parse_bool(const char *s, gboolean *out)
 {
-    if (!s || !out)
-        return 0;
     if (strcmp(s, "1") == 0 || g_ascii_strcasecmp(s, "true") == 0) {
         *out = TRUE;
         return 1;
@@ -449,14 +443,6 @@ static void load_labels(NvInferCfg *cfg)
 {
     gchar *text = NULL;
     gsize n = 0;
-    for (guint i = 0; i < cfg->n_labels; i++)
-        g_free(cfg->labels[i]);
-    g_free(cfg->labels);
-    cfg->labels = NULL;
-    cfg->n_labels = 0;
-    g_free(cfg->label_rows);
-    cfg->label_rows = NULL;
-    cfg->n_label_rows = 0;
     if (!cfg->label_path[0])
         return;
     if (!g_file_get_contents(cfg->label_path, &text, &n, NULL) || !text)
@@ -798,8 +784,6 @@ static gboolean apply_key_value(NvInferCfg *cfg, const char *dir, const char *ke
         g_warning("nvinfer: unknown config key '%s' (not in nvinfer-config-keys.txt)", key);
         return TRUE;
     }
-    if (!val)
-        return TRUE;
     if (!valid_numeric_value(key, val))
         return FALSE;
     if (strcmp(key, "onnx-file") == 0)
@@ -931,9 +915,8 @@ static gboolean apply_key_value(NvInferCfg *cfg, const char *dir, const char *ke
     else if (strcmp(key, "parse-segmentation-func-name") == 0)
         g_strlcpy(cfg->parse_segmentation_func_name, val, sizeof cfg->parse_segmentation_func_name);
     else if (strcmp(key, "minBoxes") == 0) {
-        gint v;
-        if (!parse_int(val, &v) || v < 0)
-            return FALSE;
+        gint v = 0;
+        parse_int(val, &v);
         cfg->min_boxes = v;
     }
     else if (strcmp(key, "threshold") == 0) {
@@ -1117,8 +1100,6 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
         gchar **keys;
         gsize nk = 0;
         NvInferClassAttrs *class_attrs = NULL;
-        if (!grp)
-            continue;
         if (strcmp(grp, "property") != 0 && !g_str_has_prefix(grp, "class-attrs-"))
             continue;
         if (g_str_has_prefix(grp, "class-attrs-") && strcmp(grp, "class-attrs-all") != 0) {
@@ -1133,8 +1114,6 @@ gboolean nvinfer_cfg_parse_ini(NvInferCfg *cfg, const gchar *path, GError **err)
             class_attrs = &next.class_attrs[class_id];
         }
         keys = g_key_file_get_keys(kf, grp, &nk, NULL);
-        if (!keys)
-            continue;
         for (gsize i = 0; i < nk; i++) {
             gchar *val = g_key_file_get_value(kf, grp, keys[i], NULL);
             if (keys[i] && (strcmp(keys[i], "input-tensor-meta") == 0 ||

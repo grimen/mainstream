@@ -174,8 +174,6 @@ static gboolean classifier_integer_layer_name(const char *name)
 {
     static const char *const names[] = {"idx",   "index",  "indices",   "token",    "tokens",
                                         "label", "labels", "outputstr", "output_id"};
-    if (!name)
-        return FALSE;
     for (const char *candidate : names) {
         if (g_ascii_strcasecmp(name, candidate) == 0)
             return TRUE;

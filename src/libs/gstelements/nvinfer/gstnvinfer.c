@@ -293,8 +293,6 @@ static void start_primary_overlap(GstNvInfer *self, gboolean capture_startup)
 
 static void free_async_task(AsyncTask *task)
 {
-    if (!task)
-        return;
     if (task->buffer)
         gst_buffer_unref(task->buffer);
     g_free(task->key);
@@ -303,8 +301,6 @@ static void free_async_task(AsyncTask *task)
 
 static void free_async_result(AsyncResult *result)
 {
-    if (!result)
-        return;
     if (result->batch)
         nvds_destroy_batch_meta(result->batch);
     g_free(result->key);
@@ -323,8 +319,6 @@ static void free_label_snapshot(gpointer data)
 static void free_object_history(gpointer data)
 {
     ObjectHistory *h = data;
-    if (!h)
-        return;
     g_free(h->classifier_type);
     if (h->labels)
         g_ptr_array_unref(h->labels);
@@ -542,8 +536,6 @@ static void stop_async_worker(GstNvInfer *self)
     g_async_queue_push(self->async_tasks, stop);
     g_thread_join(self->async_worker);
     self->async_worker = NULL;
-    while ((task = g_async_queue_try_pop(self->async_tasks)))
-        free_async_task(task);
     AsyncResult *result;
     while ((result = g_async_queue_try_pop(self->async_results)))
         free_async_result(result);
@@ -922,8 +914,6 @@ static NvDsBatchMeta *ensure_batch(GstBuffer *buf, gint w, gint h, guint frame_n
 static NvBufSurface *gst_nvinfer_peek_surface(GstBuffer *buf)
 {
     NvBufSurface *surface;
-    if (!buf)
-        return NULL;
     surface = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf),
                                         g_quark_from_static_string("nvbufsurface"));
     if (surface)
@@ -1158,8 +1148,6 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
                     g_ptr_array_add(candidates, ol->data);
             for (guint i = 0; i < candidates->len; i++) {
                 NvDsObjectMeta *obj = g_ptr_array_index(candidates, i);
-                if (!obj)
-                    continue;
                 GST_LOG_OBJECT(self, "secondary candidate uid=%d class=%d rect=%.1fx%.1f",
                                obj->unique_component_id, obj->class_id, obj->rect_params.width,
                                obj->rect_params.height);
@@ -1313,10 +1301,6 @@ static GstFlowReturn gst_nvinfer_generate_output(GstBaseTransform *trans, GstBuf
     self->overlap_pending = NULL;
     if (!job)
         return flow;
-    if (flow != GST_BASE_TRANSFORM_FLOW_DROPPED || !*outbuf || !self->primary_overlap) {
-        g_free(job);
-        return flow;
-    }
     job->buffer = *outbuf;
     *outbuf = NULL;
     return nvinfer_overlap_submit(self->primary_overlap, job);

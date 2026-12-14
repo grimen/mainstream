@@ -198,17 +198,9 @@ static int try_compile_mgx(NvInferPlugin *p, const int64_t *dims, int ndim)
     const void *pref[1];
     int st;
 
-    if (!dims || ndim < 1 || ndim > 8)
-        return -1;
-    for (int i = 0; i < ndim; i++) {
-        if (dims[i] <= 0 || (uint64_t)dims[i] > SIZE_MAX)
-            return -1;
+    for (int i = 0; i < ndim; i++)
         lens[i] = (size_t)dims[i];
-    }
-    h = p->mgx_h ? p->mgx_h : load_mgx();
-    if (!h)
-        return -1;
-    p->mgx_h = h;
+    h = p->mgx_h;
     prog_create = (int (*)(void **))dlsym(h, "migraphx_program_create");
     main_mod = (int (*)(void **, void *))dlsym(h, "migraphx_program_get_main_module");
     shape_create = (int (*)(void **, int, size_t *, size_t))dlsym(h, "migraphx_shape_create");
@@ -359,8 +351,6 @@ static int run_mgx(NvInferPlugin *p, void *input, void *output, size_t bytes)
     int result_type = -1;
     int status = -1;
 
-    if (!p->mgx_prog || !input || !output || !bytes)
-        return -1;
     if (p->mgx_pshapes(&pshapes, p->mgx_prog) != 0 || !pshapes)
         return -1;
     if (p->mgx_pshapes_names)

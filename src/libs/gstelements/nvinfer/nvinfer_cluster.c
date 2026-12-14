@@ -240,8 +240,6 @@ static int dbscan_run(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo *objs,
     NvDsInferDBScanHandle h;
     NvDsInferDBScanClusteringParams p;
     size_t num = (size_t)n;
-    if (n <= 0)
-        return 0;
     h = NvDsInferDBScanCreate();
     if (!h)
         return n;
@@ -257,8 +255,6 @@ static int dbscan_run(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo *objs,
 static int cluster_single(const NvInferCfg *cfg, NvDsInferObjectDetectionInfo *objs, int n)
 {
     int out;
-    if (!cfg || !objs || n <= 0)
-        return n < 0 ? 0 : n;
     switch (cfg->cluster_mode) {
         case 0:
             out = group_rect(cfg, objs, n);

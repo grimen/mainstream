@@ -456,3 +456,83 @@ target_compile_options(test_nvinfer_mock_preprocess PRIVATE -Wall -Wextra -Werro
 set_target_properties(test_nvinfer_mock_preprocess PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
 add_test(NAME nvinfer_mock_preprocess COMMAND test_nvinfer_mock_preprocess)
 set_tests_properties(nvinfer_mock_preprocess PROPERTIES TIMEOUT 120)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(NVINFER_FAULT_GLIB REQUIRED IMPORTED_TARGET glib-2.0)
+
+add_library(nvinfer_test_plugin_faults SHARED nvinfer_test_plugin_faults.cpp)
+target_include_directories(
+    nvinfer_test_plugin_faults
+    PRIVATE
+        "${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer"
+        "${CMAKE_SOURCE_DIR}/../tools/yolo_deepstream/deepstream_yolo/nvdsinfer_custom_impl_Yolo")
+target_include_directories(nvinfer_test_plugin_faults SYSTEM BEFORE
+                           PRIVATE "${CMAKE_SOURCE_DIR}/../includes")
+target_link_libraries(nvinfer_test_plugin_faults PRIVATE PkgConfig::NVINFER_FAULT_GLIB)
+target_compile_options(nvinfer_test_plugin_faults PRIVATE -Wall -Wextra -Werror
+                                                          -Wno-missing-field-initializers)
+set_target_properties(
+    nvinfer_test_plugin_faults
+    PROPERTIES CXX_STANDARD 17
+               POSITION_INDEPENDENT_CODE ON
+               LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+add_library(nvinfer_test_plugin_standalone_faults SHARED nvinfer_test_plugin_standalone_faults.cpp)
+target_compile_options(nvinfer_test_plugin_standalone_faults PRIVATE -Wall -Wextra -Werror)
+set_target_properties(
+    nvinfer_test_plugin_standalone_faults
+    PROPERTIES CXX_STANDARD 17
+               POSITION_INDEPENDENT_CODE ON
+               LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+add_executable(test_nvinfer_tier4c1_faults test_nvinfer_tier4c1_faults.cpp nvinfer_mock_mgx.c)
+target_link_libraries(test_nvinfer_tier4c1_faults PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
+target_include_directories(test_nvinfer_tier4c1_faults SYSTEM BEFORE
+                           PRIVATE "${CMAKE_SOURCE_DIR}/../includes")
+target_compile_options(test_nvinfer_tier4c1_faults PRIVATE -Wall -Wextra -Werror
+                                                           -Wno-missing-field-initializers)
+target_compile_definitions(
+    test_nvinfer_tier4c1_faults
+    PRIVATE
+        "NVINFER_PLUGIN_SO=\"$<TARGET_FILE:gstnvinfer>\""
+        "NVINFER_TEST_FAULT_LIB=\"$<TARGET_FILE:nvinfer_test_plugin_faults>\""
+        "NVINFER_TEST_STANDALONE_FAULT_LIB=\"$<TARGET_FILE:nvinfer_test_plugin_standalone_faults>\""
+)
+foreach(
+    sym
+    malloc
+    calloc
+    g_try_malloc
+    NvDsInferDBScanCreate
+    nvinfer_preproc_hip_pointer_device
+    dlopen
+    dlclose
+    dlsym
+    nvinfer_engine_open
+    nvinfer_engine_prepare_primary
+    nvinfer_overlap_start
+    nvinfer_overlap_drain
+    nvinfer_engine_primary_batch_supported
+    nvinfer_engine_primary_batch_eligible
+    nvinfer_engine_process_primary_batch
+    nvinfer_engine_infer_frame
+    nvinfer_engine_infer_object
+    nvinfer_engine_note_device_surface
+    nvds_create_batch_meta
+    nvds_acquire_classifier_meta_from_pool
+    nvds_acquire_label_info_meta_from_pool)
+    target_link_options(test_nvinfer_tier4c1_faults PRIVATE "-Wl,--wrap=${sym}")
+endforeach()
+if(TARGET gstelements_nvinfer_hip)
+    target_compile_definitions(test_nvinfer_tier4c1_faults PRIVATE MAINSTREAM_HAVE_HIP=1)
+    foreach(sym hipGetDeviceCount hipMalloc hipFree hipMemset hipMemcpy hipDeviceSynchronize)
+        target_link_options(test_nvinfer_tier4c1_faults PRIVATE "-Wl,--wrap=${sym}")
+    endforeach()
+    set_target_properties(test_nvinfer_tier4c1_faults PROPERTIES HIP_ARCHITECTURES
+                                                                 "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+set_target_properties(test_nvinfer_tier4c1_faults PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
+add_dependencies(test_nvinfer_tier4c1_faults gstnvinfer nvinfer_test_plugin_faults
+                 nvinfer_test_plugin_standalone_faults)
+add_test(NAME nvinfer_tier4c1_faults COMMAND test_nvinfer_tier4c1_faults)
+set_tests_properties(nvinfer_tier4c1_faults PROPERTIES TIMEOUT 120)
