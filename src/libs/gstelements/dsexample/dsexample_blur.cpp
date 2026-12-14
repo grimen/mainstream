@@ -69,6 +69,7 @@ static void view_clear(RgbaView *v)
 static gboolean view_close(RgbaView *v, gboolean dirty)
 {
     gboolean ok = TRUE;
+#if defined(DSEXAMPLE_HAVE_OPENCV)
     if (v->owned && dirty && v->surf && v->base) {
         NvBufSurfaceParams *sp = &v->surf->surfaceList[v->surf_index];
         size_t bytes = (size_t)v->stride * (size_t)v->height;
@@ -76,6 +77,9 @@ static gboolean view_close(RgbaView *v, gboolean dirty)
         if (!hip_memcpy || !sp->dataPtr || hip_memcpy(sp->dataPtr, v->owned, bytes, HIP_H2D) != 0)
             ok = FALSE;
     }
+#else
+    (void)dirty;
+#endif
     if (v->mapped_surf && NvBufSurfaceUnMap(v->surf, v->surf_index, -1) != 0)
         ok = FALSE;
     if (v->mapped_frame)

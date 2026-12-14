@@ -54,14 +54,45 @@ gboolean __wrap_gst_element_register(GstPlugin *plugin, const gchar *name, guint
  * allocation of FAULT_LEN bytes and its write map, the sender's metadata copy,
  * and the receiver's SEI meta. */
 #define FAULT_LEN 7
-static int g_fail_alloc, g_fail_write_map, g_fail_copy, g_fail_sei;
+#define NVMM_FRAME_SIZE 48
+static int g_fail_alloc, g_fail_nvmm_alloc, g_fail_write_map, g_fail_copy, g_fail_sei;
+static int g_fail_surf_create, g_fail_surf_map_write, g_fail_surf_sync_dev;
 GstBuffer *__real_gst_buffer_new_allocate(GstAllocator *a, gsize size, GstAllocationParams *p);
 GstBuffer *__wrap_gst_buffer_new_allocate(GstAllocator *a, gsize size, GstAllocationParams *p);
 GstBuffer *__wrap_gst_buffer_new_allocate(GstAllocator *a, gsize size, GstAllocationParams *p)
 {
     if (g_fail_alloc && size == FAULT_LEN)
         return NULL;
+    if (g_fail_nvmm_alloc && size == NVMM_FRAME_SIZE)
+        return NULL;
     return __real_gst_buffer_new_allocate(a, size, p);
+}
+int __real_NvBufSurfaceCreate(NvBufSurface **surf, uint32_t batchSize,
+                              NvBufSurfaceCreateParams *createParams);
+int __wrap_NvBufSurfaceCreate(NvBufSurface **surf, uint32_t batchSize,
+                              NvBufSurfaceCreateParams *createParams);
+int __wrap_NvBufSurfaceCreate(NvBufSurface **surf, uint32_t batchSize,
+                              NvBufSurfaceCreateParams *createParams)
+{
+    if (g_fail_surf_create)
+        return -1;
+    return __real_NvBufSurfaceCreate(surf, batchSize, createParams);
+}
+int __real_NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type);
+int __wrap_NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type);
+int __wrap_NvBufSurfaceMap(NvBufSurface *surf, int index, int plane, NvBufSurfaceMemMapFlags type)
+{
+    if (g_fail_surf_map_write && type == NVBUF_MAP_WRITE)
+        return -1;
+    return __real_NvBufSurfaceMap(surf, index, plane, type);
+}
+int __real_NvBufSurfaceSyncForDevice(NvBufSurface *surf, int index, int plane);
+int __wrap_NvBufSurfaceSyncForDevice(NvBufSurface *surf, int index, int plane);
+int __wrap_NvBufSurfaceSyncForDevice(NvBufSurface *surf, int index, int plane)
+{
+    if (g_fail_surf_sync_dev)
+        return -1;
+    return __real_NvBufSurfaceSyncForDevice(surf, index, plane);
 }
 gboolean __real_gst_buffer_map(GstBuffer *b, GstMapInfo *info, GstMapFlags flags);
 gboolean __wrap_gst_buffer_map(GstBuffer *b, GstMapInfo *info, GstMapFlags flags);
@@ -391,6 +422,51 @@ static void expect_receiver_error(GstBuffer *buf, int *fault, const char *what)
     stop(rx);
 }
 
+static void expect_nvmm_receiver_error(int *fault, const char *what)
+{
+    guint16 port = free_port();
+    NvBufSurfaceCreateParams p = {0};
+    NvBufSurface *surf = NULL;
+    GstBuffer *buf;
+    GstElement *rx = launch("nvdsucxserversrc addr=127.0.0.1 port=%u ! fakesink sync=false", port);
+    GstElement *tx = launch("appsrc name=up format=time "
+                            "caps=video/x-raw(memory:NVMM),format=NV12,width=8,height=4 ! "
+                            "nvdsucxclientsink addr=127.0.0.1 port=%u",
+                            port);
+    GstElement *src;
+    p.width = 8;
+    p.height = 4;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    p.memType = NVBUF_MEM_SYSTEM;
+    CHECK(NvBufSurfaceCreate(&surf, 1, &p) == 0 && surf, "sender host NV12 surface");
+    if (!surf) {
+        stop(tx);
+        stop(rx);
+        return;
+    }
+    surf->numFilled = 1;
+    buf = gst_buffer_new_memdup("0123456789abcdef", 16);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), g_quark_from_static_string("nvbufsurface"),
+                              surf, surface_free);
+    CHECK(rx && gst_element_set_state(rx, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "receiver listens");
+    CHECK(tx && gst_element_set_state(tx, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "sender connects");
+    *fault = 1;
+    src = tx ? gst_bin_get_by_name(GST_BIN(tx), "up") : NULL;
+    if (src) {
+        gst_app_src_push_buffer(GST_APP_SRC(src), buf);
+        gst_object_unref(src);
+        CHECK(wait_bus(rx, 5 * GST_SECOND) == GST_MESSAGE_ERROR, what);
+    }
+    else
+        gst_buffer_unref(buf);
+    *fault = 0;
+    stop(tx);
+    stop(rx);
+}
+
 static void test_buffer_call_failures(void)
 {
     GstBuffer *b;
@@ -399,6 +475,14 @@ static void test_buffer_call_failures(void)
                           "a frame buffer that cannot be allocated is an ERROR");
     expect_receiver_error(gst_buffer_new_memdup("1234567", FAULT_LEN), &g_fail_write_map,
                           "a frame buffer that cannot be mapped is an ERROR");
+    expect_nvmm_receiver_error(&g_fail_surf_create,
+                               "an NVMM surface that cannot be created is an ERROR");
+    expect_nvmm_receiver_error(&g_fail_nvmm_alloc,
+                               "an NVMM frame buffer that cannot be allocated is an ERROR");
+    expect_nvmm_receiver_error(&g_fail_surf_map_write,
+                               "an NVMM surface that cannot be mapped is an ERROR");
+    expect_nvmm_receiver_error(&g_fail_surf_sync_dev,
+                               "an NVMM surface that cannot sync to device is an ERROR");
     b = gst_buffer_new_memdup("abc", 3);
     sei = gst_buffer_add_video_sei_meta(b);
     sei->sei_metadata_type = (guint)GST_USER_SEI_META;

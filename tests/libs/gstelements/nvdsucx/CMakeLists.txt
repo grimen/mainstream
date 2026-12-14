@@ -1,15 +1,16 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
 
-# A UCX build: UCX failures are injected at the library boundary (ucx_fault.c);
-# a failing ucp_init holds the element on its host TCP fallback.
+# A UCX build: UCX failures are injected at the library boundary (ucx_fault.c); a failing ucp_init
+# holds the element on its host TCP fallback.
 pkg_check_modules(UCX QUIET ucx)
 function(nvdsucx_test_ucx_faults target)
     if(UCX_FOUND)
         target_sources(${target} PRIVATE ucx_fault.c)
         target_compile_definitions(${target} PRIVATE TEST_HAVE_UCX=1)
         target_include_directories(${target} PRIVATE ${UCX_INCLUDE_DIRS})
-        target_link_options(${target} PRIVATE
+        target_link_options(
+            ${target} PRIVATE
             -Wl,--wrap=ucp_config_read,--wrap=ucp_init_version,--wrap=ucp_worker_create
             -Wl,--wrap=ucp_request_check_status)
     endif()
@@ -80,7 +81,8 @@ target_compile_options(test_nvdsucx_plugin PRIVATE -Wall -Wextra -Werror)
 add_dependencies(test_nvdsucx_plugin gstnvdsucx)
 add_test(NAME nvdsucx_plugin COMMAND test_nvdsucx_plugin $<TARGET_FILE:gstnvdsucx>)
 add_test(NAME nvdsucx_plugin_static COMMAND test_nvdsucx_plugin $<TARGET_FILE:gstnvdsucx> static)
-set_tests_properties(nvdsucx_plugin_static PROPERTIES ENVIRONMENT "GST_PLUGIN_PATH=;GST_PLUGIN_SYSTEM_PATH=")
+set_tests_properties(nvdsucx_plugin_static PROPERTIES ENVIRONMENT
+                                                      "GST_PLUGIN_PATH=;GST_PLUGIN_SYSTEM_PATH=")
 
 # Damaged streams replayed to a server source (record + truncate/change every byte).
 add_executable(test_nvdsucx_wire test_nvdsucx_wire.c)
@@ -92,10 +94,16 @@ set_tests_properties(nvdsucx_wire PROPERTIES TIMEOUT 300 SKIP_REGULAR_EXPRESSION
 
 # Registration, property and sender failures; gst_element_register is wrapped.
 add_executable(test_nvdsucx_faults test_nvdsucx_faults.c)
-target_link_libraries(test_nvdsucx_faults PRIVATE gstelements_nvdsucx nvbufsurface PkgConfig::GST_APP)
+target_link_libraries(test_nvdsucx_faults PRIVATE gstelements_nvdsucx nvbufsurface
+                                                  PkgConfig::GST_APP)
 target_compile_options(test_nvdsucx_faults PRIVATE -Wall -Wextra -Werror)
-target_link_options(test_nvdsucx_faults PRIVATE -Wl,--wrap=gst_element_register
-                    -Wl,--wrap=gst_buffer_new_allocate,--wrap=gst_buffer_map
-                    -Wl,--wrap=gst_mini_object_copy,--wrap=gst_buffer_add_video_sei_meta)
+target_link_options(
+    test_nvdsucx_faults
+    PRIVATE
+    -Wl,--wrap=gst_element_register
+    -Wl,--wrap=gst_buffer_new_allocate,--wrap=gst_buffer_map
+    -Wl,--wrap=gst_mini_object_copy,--wrap=gst_buffer_add_video_sei_meta
+    -Wl,--wrap=NvBufSurfaceCreate,--wrap=NvBufSurfaceMap
+    -Wl,--wrap=NvBufSurfaceSyncForDevice)
 add_test(NAME nvdsucx_faults COMMAND test_nvdsucx_faults)
 set_tests_properties(nvdsucx_faults PROPERTIES TIMEOUT 120)

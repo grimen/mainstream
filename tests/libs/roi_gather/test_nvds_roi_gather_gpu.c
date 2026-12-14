@@ -24,10 +24,12 @@ static int g_fail;
  * device-only surface on the host, so "no host fallback" is observed as the
  * gather itself never mapping a device surface. */
 static const NvBufSurface *g_watch[2];
-static int g_watch_maps[2], g_watching;
+static int g_watch_maps[2], g_watching, g_fail_map;
 int __real_NvBufSurfaceMap(NvBufSurface *, int, int, NvBufSurfaceMemMapFlags);
 int __wrap_NvBufSurfaceMap(NvBufSurface *s, int index, int plane, NvBufSurfaceMemMapFlags type)
 {
+    if (g_fail_map)
+        return -1;
     for (int i = 0; g_watching && i < 2; i++)
         if (s == g_watch[i])
             g_watch_maps[i]++;
@@ -189,6 +191,12 @@ static void test_mixed_memory(int source_device)
         CHECK(nvds_roi_gather(src, 0, &roi, 1, dst, 1) == -1,
               "device gather with invalid gpuId fails without host fallback");
         src->gpuId = saved_gpu;
+
+        /* Destination map failure after device source map unmaps the device source cleanly. */
+        g_fail_map = 1;
+        CHECK(nvds_roi_gather(src, 0, &roi, 1, dst, 1) == -1,
+              "mixed device->host gather fails when host destination cannot map");
+        g_fail_map = 0;
     }
 cleanup:
     if (src)

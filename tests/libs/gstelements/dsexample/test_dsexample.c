@@ -765,6 +765,27 @@ static gboolean start_alone(gboolean full_frame, gboolean blur, gboolean *stream
     return ret != GST_STATE_CHANGE_FAILURE;
 }
 
+static int g_override_opencv = -1;
+static int g_override_blur = -1;
+
+gboolean __real_dsexample_opencv_enabled(void);
+gboolean __wrap_dsexample_opencv_enabled(void);
+gboolean __wrap_dsexample_opencv_enabled(void)
+{
+    if (g_override_opencv >= 0)
+        return g_override_opencv != 0;
+    return __real_dsexample_opencv_enabled();
+}
+
+gboolean __real_dsexample_blur_buffer(GstBuffer *buf, GstCaps *caps);
+gboolean __wrap_dsexample_blur_buffer(GstBuffer *buf, GstCaps *caps);
+gboolean __wrap_dsexample_blur_buffer(GstBuffer *buf, GstCaps *caps)
+{
+    if (g_override_blur >= 0)
+        return g_override_blur != 0;
+    return __real_dsexample_blur_buffer(buf, caps);
+}
+
 /* gst-dsexample start(): "does not support blurring while processing full frame",
  * and without OpenCV a STREAM/FAILED element error. Both refuse to start. */
 static void test_blur_objects_start_checks(void)
@@ -785,6 +806,15 @@ static void test_blur_objects_start_checks(void)
         run_frames(RGBA_CAPS, "full-frame=false", b, 1, TRUE, &r, NULL);
         g_blur_after_start = FALSE;
         CHECK(r.error && r.n_out == 0, "blur-objects enabled while running fails the frame");
+
+        /* When blur succeeds on a frame, transform_ip returns GST_FLOW_OK. */
+        b[0] = make_rgba(0, 0);
+        g_override_blur = 1;
+        g_blur_after_start = TRUE;
+        run_frames(RGBA_CAPS, "full-frame=false", b, 1, TRUE, &r, NULL);
+        g_blur_after_start = FALSE;
+        g_override_blur = -1;
+        CHECK(!r.error && r.n_out == 1, "blur success passes frame through");
     }
     else {
         /* gst-dsexample set_caps(): "input format should be RGBA when using
@@ -796,6 +826,18 @@ static void test_blur_objects_start_checks(void)
         run_frames("video/x-raw,format=NV12,width=32,height=24,framerate=30/1",
                    "full-frame=false blur-objects=true", b, 1, TRUE, &r, NULL);
         CHECK(r.error && r.n_out == 0, "blur-objects refuses non-RGBA caps");
+
+        /* Simulated no-OpenCV start and transform_ip blur failure paths. */
+        g_override_opencv = 0;
+        CHECK(!start_alone(FALSE, TRUE, &failed), "blur-objects without OpenCV fails at start");
+        CHECK(failed, "blur-objects without OpenCV posts a STREAM/FAILED error");
+        g_override_opencv = -1;
+
+        b[0] = make_rgba(0, 0);
+        g_override_blur = 0;
+        run_frames(RGBA_CAPS, "full-frame=false blur-objects=true", b, 1, TRUE, &r, NULL);
+        g_override_blur = -1;
+        CHECK(r.error && r.n_out == 0, "blur failure fails the frame");
     }
 }
 

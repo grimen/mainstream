@@ -680,6 +680,28 @@ static void test_jpeg_faults(void)
         CHECK(disarm() == 1 && empty(&img), "flagged decode leaves nothing");
     }
 
+    /* Forced VA backend: GStreamer decode failure returns its status directly,
+     * and non-default encode flags or chroma are reported unsupported. */
+    {
+        unsigned char rgb[32 * 24 * 3];
+        unsigned char *out = NULL;
+        size_t out_len = 0;
+        NvImgCodecImage img = {0};
+        memset(rgb, 0x40, sizeof rgb);
+        setenv("NVIMGCODEC_DECODER_BACKEND", "va", 1);
+        setenv("NVIMGCODEC_ENCODER_BACKEND", "va", 1);
+        deny("vajpegdec", NULL, NULL);
+        CHECK(nvimgcodec_decode_mem(corrupt, len, &img) == NVIMGCODEC_STATUS_MISSED_DEPENDENCIES,
+              "forced va decode without vajpegdec returns MISSED_DEPENDENCIES");
+        deny(NULL, NULL, NULL);
+        CHECK(nvimgcodec_encode_rgb_ex(rgb, 32, 24, 0, 80, 1, 0, &out, &out_len) ==
+                  NVIMGCODEC_STATUS_CODESTREAM_UNSUPPORTED,
+              "forced va encode rejects non-444 chroma");
+        CHECK(out == NULL && out_len == 0, "rejected va encode leaves no output");
+        unsetenv("NVIMGCODEC_DECODER_BACKEND");
+        unsetenv("NVIMGCODEC_ENCODER_BACKEND");
+    }
+
     /* No turbojpeg result and no GStreamer JPEG element either. */
     deny("vajpegdec", "jpegdec", "avdec_mjpeg");
     decode_fault("auto, turbojpeg rejects, no GStreamer decoder", corrupt, len, 0, "none", 0,

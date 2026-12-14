@@ -12,13 +12,17 @@
  * allows (non-zero return). dlopen is wrapped so the "no-hip-runtime" run
  * sees a host where libamdhip64 cannot be loaded.
  */
+#include <math.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <gst/gst.h>
 #include <gst/video/video.h>
 
 #include "dsexample_blur.h"
+#include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
 
 static int g_fail;
@@ -72,14 +76,51 @@ int __wrap_NvBufSurfaceUnMap(NvBufSurface *surf, int index, int plane)
     return __real_NvBufSurfaceUnMap(surf, index, plane);
 }
 
-/* "no-hip-runtime" mode: the HIP runtime cannot be loaded on this host. */
+/* "no-hip-runtime" / "hip-stub" modes at the dlopen/dlsym boundary. */
 static gboolean g_no_hip;
+static gboolean g_hip_stub;
+static int g_fail_set_device, g_fail_d2h, g_fail_h2d;
+#define FAKE_HIP_HANDLE ((void *)(uintptr_t)0x1)
+extern void dsexample_test_set_cv_alloc_fail(int enable);
+
+static int stub_hip_set_device(int dev)
+{
+    (void)dev;
+    return g_fail_set_device ? -1 : 0;
+}
+
+static int stub_hip_memcpy(void *dst, const void *src, size_t n, int kind)
+{
+    if (kind == 1 && g_fail_h2d)
+        return -1;
+    if (kind == 2 && g_fail_d2h)
+        return -1;
+    memcpy(dst, src, n);
+    return 0;
+}
+
 void *__real_dlopen(const char *file, int mode);
+void *__wrap_dlopen(const char *file, int mode);
 void *__wrap_dlopen(const char *file, int mode)
 {
     if (g_no_hip && file && strstr(file, "amdhip64"))
         return NULL;
+    if (g_hip_stub && file && strstr(file, "amdhip64"))
+        return FAKE_HIP_HANDLE;
     return __real_dlopen(file, mode);
+}
+
+void *__real_dlsym(void *handle, const char *symbol);
+void *__wrap_dlsym(void *handle, const char *symbol);
+void *__wrap_dlsym(void *handle, const char *symbol)
+{
+    if (g_hip_stub && handle == FAKE_HIP_HANDLE && symbol) {
+        if (strcmp(symbol, "hipMemcpy") == 0)
+            return (void *)stub_hip_memcpy;
+        if (strcmp(symbol, "hipSetDevice") == 0)
+            return (void *)stub_hip_set_device;
+    }
+    return __real_dlsym(handle, symbol);
 }
 
 /* ---- inputs ---- */
@@ -449,10 +490,141 @@ static void test_device_slot_copy(void)
     gst_buffer_unref(buf);
 }
 
+static void test_hip_stub_and_blur(void)
+{
+    static guint8 store0[4 * 16 * 4];
+    static guint8 store1[4 * 16 * 4];
+    NvBufSurface s;
+    NvBufSurfaceParams p[2];
+    GstBuffer *buf = raw_frame(0);
+    GstCaps *caps = rgba_caps(W, H);
+    guint8 *d = NULL;
+    int w = 0, h = 0;
+
+    memset(store0, 0x5A, sizeof store0);
+    memset(store1, 0x6B, sizeof store1);
+    memset(&s, 0, sizeof s);
+    memset(p, 0, sizeof p);
+    s.batchSize = 2;
+    s.numFilled = 2;
+    s.memType = NVBUF_MEM_CUDA_DEVICE;
+    s.surfaceList = p;
+    for (int i = 0; i < 2; i++) {
+        p[i].colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+        p[i].width = 4;
+        p[i].height = 4;
+        p[i].planeParams.num_planes = 1;
+        p[i].planeParams.pitch[0] = 16;
+        p[i].dataPtr = i == 0 ? store0 : store1;
+        p[i].dataSize = sizeof store0;
+    }
+    attach_surface(buf, &s);
+
+    g_fail_set_device = 1;
+    CHECK(!dsexample_copy_rgba(buf, caps, 0, &d, &w, &h) && d == NULL,
+          "hipSetDevice failure refuses device copy");
+    g_fail_set_device = 0;
+
+    g_fail_d2h = 1;
+    CHECK(!dsexample_copy_rgba(buf, caps, 0, &d, &w, &h) && d == NULL,
+          "hipMemcpy D2H failure refuses device copy");
+    g_fail_d2h = 0;
+
+    CHECK(dsexample_copy_rgba(buf, caps, 0, &d, &w, &h) && w == 4 && h == 4 && d && d[0] == 0x5A,
+          "stubbed HIP D2H copies device slot");
+    g_free(d);
+
+    if (dsexample_opencv_enabled()) {
+        /* No batch meta: no-op success. */
+        GstBuffer *raw = raw_frame(0);
+        CHECK(dsexample_blur_buffer(raw, caps), "blur without batch meta is a no-op");
+
+        /* Batch with NULL frame entry and a frame with zero objects -> !any && opened. */
+        NvDsBatchMeta *batch = nvds_create_batch_meta(2);
+        NvDsFrameMeta *fm0 = nvds_acquire_frame_meta_from_pool(batch);
+        fm0->batch_id = 0;
+        nvds_add_frame_meta_to_batch(batch, fm0);
+        batch->frame_meta_list = g_list_prepend(batch->frame_meta_list, NULL);
+        gst_buffer_add_nvds_meta(raw, batch, NULL, nvds_batch_meta_copy_func,
+                                 nvds_batch_meta_release_func);
+        CHECK(dsexample_blur_buffer(raw, caps), "frame with no objects closes cleanly");
+        CHECK(!dsexample_blur_buffer(raw, NULL), "blur fails when view cannot open");
+        batch->frame_meta_list = g_list_remove(batch->frame_meta_list, NULL);
+
+        /* Object edge cases: NULL entry, invalid rect, clipped rect, 1x1 tiny ROI. */
+        NvDsObjectMeta *o_bad = nvds_acquire_obj_meta_from_pool(batch);
+        o_bad->rect_params.left = 0.f;
+        o_bad->rect_params.top = 0.f;
+        o_bad->rect_params.width = 0.f;
+        o_bad->rect_params.height = 4.f;
+        nvds_add_obj_meta_to_frame(fm0, o_bad, NULL);
+
+        NvDsObjectMeta *o_tiny = nvds_acquire_obj_meta_from_pool(batch);
+        o_tiny->rect_params.left = 1.f;
+        o_tiny->rect_params.top = 1.f;
+        o_tiny->rect_params.width = 1.f;
+        o_tiny->rect_params.height = 1.f;
+        nvds_add_obj_meta_to_frame(fm0, o_tiny, NULL);
+
+        NvDsObjectMeta *o_clip = nvds_acquire_obj_meta_from_pool(batch);
+        o_clip->rect_params.left = -2.f;
+        o_clip->rect_params.top = -2.f;
+        o_clip->rect_params.width = 20.f;
+        o_clip->rect_params.height = 20.f;
+        nvds_add_obj_meta_to_frame(fm0, o_clip, NULL);
+
+        fm0->obj_meta_list = g_list_prepend(fm0->obj_meta_list, NULL);
+        CHECK(dsexample_blur_buffer(raw, caps), "edge-case objects blur cleanly");
+
+        /* OpenCV allocation failure throws cv::Exception and fails cleanly. */
+        dsexample_test_set_cv_alloc_fail(1);
+        CHECK(!dsexample_blur_buffer(raw, caps), "OpenCV cv::Exception fails blur cleanly");
+        dsexample_test_set_cv_alloc_fail(0);
+
+        fm0->obj_meta_list = g_list_remove(fm0->obj_meta_list, NULL);
+        gst_buffer_unref(raw);
+
+        /* Multi-slot device batch where H2D writeback fails on slot switch. */
+        NvDsBatchMeta *dev_batch = nvds_create_batch_meta(2);
+        NvDsFrameMeta *df0 = nvds_acquire_frame_meta_from_pool(dev_batch);
+        NvDsFrameMeta *df1 = nvds_acquire_frame_meta_from_pool(dev_batch);
+        NvDsObjectMeta *do0 = nvds_acquire_obj_meta_from_pool(dev_batch);
+        df0->batch_id = 0;
+        df1->batch_id = 1;
+        do0->rect_params.left = 0.f;
+        do0->rect_params.top = 0.f;
+        do0->rect_params.width = 4.f;
+        do0->rect_params.height = 4.f;
+        nvds_add_obj_meta_to_frame(df0, do0, NULL);
+        nvds_add_frame_meta_to_batch(dev_batch, df0);
+        nvds_add_frame_meta_to_batch(dev_batch, df1);
+        gst_buffer_add_nvds_meta(buf, dev_batch, NULL, nvds_batch_meta_copy_func,
+                                 nvds_batch_meta_release_func);
+        g_fail_h2d = 1;
+        CHECK(!dsexample_blur_buffer(buf, caps),
+              "device H2D writeback failure fails blur on batch slot switch");
+        g_fail_h2d = 0;
+    }
+
+    gst_caps_unref(caps);
+    gst_buffer_unref(buf);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
     g_no_hip = argc > 1 && strcmp(argv[1], "no-hip-runtime") == 0;
+    g_hip_stub = argc > 1 && strcmp(argv[1], "hip-stub") == 0;
+    if (g_hip_stub) {
+        g_unsetenv("HIP_LIB");
+        test_hip_stub_and_blur();
+        if (g_fail) {
+            fprintf(stderr, "%d checks failed\n", g_fail);
+            return 1;
+        }
+        printf("dsexample_rgba hip-stub: all checks passed\n");
+        return 0;
+    }
     /* HIP_LIB names the runtime to load first; a missing file falls back to
      * the default library names. Set before the first device slot. */
     g_setenv("HIP_LIB", "/nonexistent/libamdhip64.so", TRUE);
