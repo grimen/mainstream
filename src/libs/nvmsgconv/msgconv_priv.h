@@ -101,8 +101,10 @@ static inline void mj_kv_begin_array(MsgconvJson *w, const gchar *k)
     mj_begin_array(w);
 }
 
+#ifndef MAINSTREAM_HAVE_JSON_GLIB
 /* RFC 8259 string body escaping (no surrounding quotes). */
 void msgconv_json_escape(GString *out, const gchar *s);
+#endif
 
 /* ---- DeepStream full schema (NVDS_PAYLOAD_DEEPSTREAM) ---- */
 

@@ -30,6 +30,8 @@ static int g_fail;
     } while (0)
 
 static const char k_json[] = "{\"objectId\":\"from-meta\"}";
+static const char k_batch_json[] = "{\"objectId\":\"from-batch\"}";
+static const char k_frame_json[] = "{\"objectId\":\"from-frame\"}";
 
 static void payload_free(gpointer data, gpointer user)
 {
@@ -39,6 +41,16 @@ static void payload_free(gpointer data, gpointer user)
         return;
     g_free(p->payload);
     g_free(p);
+}
+
+static void user_payload_free(gpointer data, gpointer user)
+{
+    NvDsUserMeta *um = (NvDsUserMeta *)data;
+    (void)user;
+    if (!um)
+        return;
+    payload_free(um->user_meta_data, NULL);
+    um->user_meta_data = NULL;
 }
 
 static GstPadProbeReturn inject_payload(GstPad *pad, GstPadProbeInfo *info, gpointer user)
@@ -52,6 +64,7 @@ static GstPadProbeReturn inject_payload(GstPad *pad, GstPadProbeInfo *info, gpoi
         buf = gst_buffer_make_writable(buf);
         GST_PAD_PROBE_INFO_DATA(info) = buf;
     }
+    /* Buffer-level payload meta (non-empty + empty payload ignored cleanly). */
     NvDsPayload *p = g_new0(NvDsPayload, 1);
     p->payload = g_strdup(k_json);
     p->payloadSize = (guint)strlen(k_json);
@@ -60,6 +73,54 @@ static GstPadProbeReturn inject_payload(GstPad *pad, GstPadProbeInfo *info, gpoi
         m->meta_type = NVDS_PAYLOAD_META;
     else
         payload_free(p, NULL);
+
+    NvDsPayload *empty_p = g_new0(NvDsPayload, 1);
+    NvDsMeta *em = gst_buffer_add_nvds_meta(buf, empty_p, NULL, NULL, payload_free);
+    if (em)
+        em->meta_type = NVDS_PAYLOAD_META;
+    else
+        payload_free(empty_p, NULL);
+
+    /* Batch-level and frame-level NVDS_PAYLOAD_META user metas (+ non-payload ignored). */
+    NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+    if (batch) {
+        NvDsUserMeta *bm_skip = nvds_acquire_user_meta_from_pool(batch);
+        if (bm_skip) {
+            bm_skip->base_meta.meta_type = NVDS_USER_META;
+            nvds_add_user_meta_to_batch(batch, bm_skip);
+        }
+        NvDsUserMeta *bm = nvds_acquire_user_meta_from_pool(batch);
+        if (bm) {
+            NvDsPayload *bp = g_new0(NvDsPayload, 1);
+            bp->payload = g_strdup(k_batch_json);
+            bp->payloadSize = (guint)strlen(k_batch_json);
+            bm->base_meta.meta_type = NVDS_PAYLOAD_META;
+            bm->user_meta_data = bp;
+            bm->base_meta.release_func = user_payload_free;
+            nvds_add_user_meta_to_batch(batch, bm);
+        }
+        NvDsFrameMeta *fm = nvds_acquire_frame_meta_from_pool(batch);
+        if (fm) {
+            fm->frame_num = 1;
+            nvds_add_frame_meta_to_batch(batch, fm);
+            NvDsUserMeta *fum = nvds_acquire_user_meta_from_pool(batch);
+            if (fum) {
+                NvDsPayload *fp = g_new0(NvDsPayload, 1);
+                fp->payload = g_strdup(k_frame_json);
+                fp->payloadSize = (guint)strlen(k_frame_json);
+                fum->base_meta.meta_type = NVDS_PAYLOAD_META;
+                fum->user_meta_data = fp;
+                fum->base_meta.release_func = user_payload_free;
+                nvds_add_user_meta_to_frame(fm, fum);
+            }
+        }
+        NvDsMeta *bmeta = gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                                                   nvds_batch_meta_release_func);
+        if (bmeta)
+            bmeta->meta_type = NVDS_BATCH_GST_META;
+        else
+            nvds_destroy_batch_meta(batch);
+    }
     return GST_PAD_PROBE_OK;
 }
 
@@ -76,7 +137,8 @@ static int file_has_json(const char *dir)
     buf[n] = 0;
     if (n <= 6)
         return 0;
-    return strstr(buf, "objectId") != NULL && strstr(buf, "from-meta") != NULL;
+    return strstr(buf, "from-meta") != NULL && strstr(buf, "from-batch") != NULL &&
+           strstr(buf, "from-frame") != NULL;
 }
 
 int main(int argc, char **argv)

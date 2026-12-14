@@ -20,6 +20,7 @@
  *   - mainstream: file == NULL is accepted for every type (the element creates
  *     its context before any config is known); sensor/place/analytics are null.
  */
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -457,6 +458,187 @@ static void test_custom_payload(void)
     nvds_msg2p_ctx_destroy(ctx);
 }
 
+static void test_edge_contracts_and_yaml_errors(void)
+{
+    /* NULL-safety and unsupported file/type contracts. */
+    nvds_msg2p_ctx_destroy(NULL);
+    nvds_msg2p_release(NULL, NULL);
+    CHECK(nvds_msg2p_ctx_create("/tmp/unsupported.csv", NVDS_PAYLOAD_DEEPSTREAM) == NULL,
+          "CSV config rejected");
+    CHECK(nvds_msg2p_ctx_create("/tmp/no-such-msgconv-config.yml", NVDS_PAYLOAD_DEEPSTREAM) == NULL,
+          "missing YAML config rejected");
+    CHECK(nvds_msg2p_generate(NULL, NULL, 0) == NULL, "generate(NULL) returns NULL");
+    CHECK(nvds_msg2p_generate_multiple(NULL, NULL, 0, NULL) == NULL,
+          "generate_multiple(NULL count) returns NULL");
+    guint cnt = 99;
+    CHECK(nvds_msg2p_generate_multiple(NULL, NULL, 0, &cnt) == NULL && cnt == 0,
+          "generate_multiple(NULL ctx) sets count=0");
+    CHECK(nvds_msg2p_generate_new(NULL, NULL) == NULL, "generate_new(NULL) returns NULL");
+    cnt = 99;
+    CHECK(nvds_msg2p_generate_multiple_new(NULL, NULL, &cnt) == NULL && cnt == 0,
+          "generate_multiple_new(NULL) sets count=0");
+
+    /* Invalid YAML config shapes (top-level list, non-map group, non-scalar value). */
+    gchar *tmpdir = g_dir_make_tmp("msgconv-yaml-XXXXXX", NULL);
+    if (tmpdir) {
+        gchar *f1 = g_build_filename(tmpdir, "list.yml", NULL);
+        gchar *f2 = g_build_filename(tmpdir, "nonmap.yml", NULL);
+        gchar *f3 = g_build_filename(tmpdir, "nonscalar.yml", NULL);
+        g_file_set_contents(f1, "- item1\n- item2\n", -1, NULL);
+        g_file_set_contents(f2, "sensor0: scalar_not_map\n", -1, NULL);
+        g_file_set_contents(f3, "sensor0:\n  enable: [1, 2]\n", -1, NULL);
+        CHECK(nvds_msg2p_ctx_create(f1, NVDS_PAYLOAD_DEEPSTREAM) == NULL,
+              "top-level YAML list rejected");
+        NvDsMsg2pCtx *c2 = nvds_msg2p_ctx_create(f2, NVDS_PAYLOAD_DEEPSTREAM);
+        CHECK(c2 != NULL, "non-map YAML group ignored");
+        if (c2)
+            nvds_msg2p_ctx_destroy(c2);
+        CHECK(nvds_msg2p_ctx_create(f3, NVDS_PAYLOAD_DEEPSTREAM) == NULL,
+              "non-scalar YAML value rejected");
+        g_unlink(f1);
+        g_unlink(f2);
+        g_unlink(f3);
+        g_rmdir(tmpdir);
+        g_free(f1);
+        g_free(f2);
+        g_free(f3);
+        g_free(tmpdir);
+    }
+
+    /* Unknown payload type returns NULL from generate & generate_multiple. */
+    NvDsMsg2pCtx *bad_ctx = nvds_msg2p_ctx_create(NULL, (NvDsPayloadType)99);
+    if (bad_ctx) {
+        NvDsEventMsgMeta m;
+        NvDsEvent ev;
+        fill_event(&m);
+        ev.eventType = m.type;
+        ev.metadata = &m;
+        CHECK(nvds_msg2p_generate(bad_ctx, &ev, 1) == NULL, "unknown payloadType -> NULL");
+        CHECK(nvds_msg2p_generate_multiple(bad_ctx, &ev, 1, &cnt) == NULL && cnt == 0,
+              "unknown payloadType generate_multiple -> NULL");
+        nvds_msg2p_ctx_destroy(bad_ctx);
+    }
+
+    /* nvds_msg2p_generate_multiple_new + NULL metadata + non-finite double + ext object types. */
+    NvDsMsg2pCtx *ctx = nvds_msg2p_ctx_create(NULL, NVDS_PAYLOAD_DEEPSTREAM);
+    if (ctx) {
+        NvDsEvent ev = {NVDS_EVENT_MOVING, NULL};
+        NvDsPayload *p = nvds_msg2p_generate(ctx, &ev, 1);
+        CHECK(p != NULL, "DEEPSTREAM generate with NULL event metadata succeeds");
+        if (p)
+            nvds_msg2p_release(ctx, p);
+
+        NvDsFrameMeta fm;
+        NvDsObjectMeta om;
+        NvDsMsg2pMetaInfo mi;
+        memset(&fm, 0, sizeof fm);
+        memset(&om, 0, sizeof om);
+        memset(&mi, 0, sizeof mi);
+        fm.frame_num = 5;
+        fm.source_id = 1;
+        om.class_id = 2;
+        om.confidence = 0.85f;
+        g_strlcpy(om.obj_label, "person", sizeof om.obj_label);
+        mi.frameMeta = &fm;
+        mi.objMeta = &om;
+        NvDsPayload **arr = nvds_msg2p_generate_multiple_new(ctx, &mi, &cnt);
+        CHECK(arr != NULL && cnt == 1 && arr[0] != NULL, "generate_multiple_new returns 1 payload");
+        if (arr) {
+            nvds_msg2p_release(ctx, arr[0]);
+            g_free(arr);
+        }
+
+        /* Person, Face, VehicleExt, PersonExt, FaceExt + non-finite double -> null. */
+        NvDsEventMsgMeta m;
+        fill_event(&m);
+        m.confidence = NAN;
+        NvDsPersonObject po = {
+            .gender = (gchar *)"female",
+            .hair = (gchar *)"black",
+            .cap = (gchar *)"none",
+            .apparel = (gchar *)"jacket",
+            .age = 30,
+        };
+        m.objType = NVDS_OBJECT_TYPE_PERSON;
+        m.extMsg = &po;
+        m.extMsgSize = sizeof po;
+        ev.metadata = &m;
+        p = nvds_msg2p_generate(ctx, &ev, 1);
+        CHECK(p && json_has((char *)p->payload, "\"person\""), "PERSON ext object serialized");
+        if (p)
+            nvds_msg2p_release(ctx, p);
+
+        NvDsFaceObject fo = {
+            .gender = (gchar *)"male",
+            .hair = (gchar *)"brown",
+            .cap = (gchar *)"none",
+            .glasses = (gchar *)"glasses",
+            .facialhair = (gchar *)"short",
+            .name = (gchar *)"bob",
+            .eyecolor = (gchar *)"brown",
+            .age = 25,
+        };
+        m.objType = NVDS_OBJECT_TYPE_FACE;
+        m.extMsg = &fo;
+        m.extMsgSize = sizeof fo;
+        p = nvds_msg2p_generate(ctx, &ev, 1);
+        CHECK(p && json_has((char *)p->payload, "\"face\""), "FACE ext object serialized");
+        if (p)
+            nvds_msg2p_release(ctx, p);
+
+        NvDsVehicleObjectExt ve;
+        memset(&ve, 0, sizeof ve);
+        ve.type = (gchar *)"suv";
+        ve.make = (gchar *)"acme";
+        ve.model = (gchar *)"x1";
+        ve.color = (gchar *)"blue";
+        ve.license = (gchar *)"ABC123";
+        ve.region = (gchar *)"CA";
+        m.objType = NVDS_OBJECT_TYPE_VEHICLE_EXT;
+        m.extMsg = &ve;
+        m.extMsgSize = sizeof ve;
+        p = nvds_msg2p_generate(ctx, &ev, 1);
+        CHECK(p && json_has((char *)p->payload, "\"vehicle\""), "VEHICLE_EXT serialized");
+        if (p)
+            nvds_msg2p_release(ctx, p);
+
+        NvDsPersonObjectExt pe;
+        memset(&pe, 0, sizeof pe);
+        pe.gender = (gchar *)"male";
+        pe.hair = (gchar *)"brown";
+        pe.cap = (gchar *)"hat";
+        pe.apparel = (gchar *)"coat";
+        pe.age = 40;
+        m.objType = NVDS_OBJECT_TYPE_PERSON_EXT;
+        m.extMsg = &pe;
+        m.extMsgSize = sizeof pe;
+        p = nvds_msg2p_generate(ctx, &ev, 1);
+        CHECK(p && json_has((char *)p->payload, "\"person\""), "PERSON_EXT serialized");
+        if (p)
+            nvds_msg2p_release(ctx, p);
+
+        NvDsFaceObjectExt fe;
+        memset(&fe, 0, sizeof fe);
+        fe.gender = (gchar *)"female";
+        fe.hair = (gchar *)"blonde";
+        fe.cap = (gchar *)"none";
+        fe.glasses = (gchar *)"none";
+        fe.facialhair = (gchar *)"none";
+        fe.name = (gchar *)"alice";
+        fe.eyecolor = (gchar *)"green";
+        fe.age = 28;
+        m.objType = NVDS_OBJECT_TYPE_FACE_EXT;
+        m.extMsg = &fe;
+        m.extMsgSize = sizeof fe;
+        p = nvds_msg2p_generate(ctx, &ev, 1);
+        CHECK(p && json_has((char *)p->payload, "\"face\""), "FACE_EXT serialized");
+        if (p)
+            nvds_msg2p_release(ctx, p);
+
+        nvds_msg2p_ctx_destroy(ctx);
+    }
+}
+
 int main(int argc, char **argv)
 {
     test_minimal_compat();
@@ -464,6 +646,7 @@ int main(int argc, char **argv)
     test_generate_multiple();
     test_generate_new();
     test_custom_payload();
+    test_edge_contracts_and_yaml_errors();
     if (argc > 1)
         test_config_file(argv[1]);
     else

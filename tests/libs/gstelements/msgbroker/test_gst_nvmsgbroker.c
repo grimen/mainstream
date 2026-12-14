@@ -37,11 +37,29 @@ int main(int argc, char **argv)
           "DeepStream proto-lib property");
     if (g_object_class_find_property(G_OBJECT_GET_CLASS(e), "proto-lib")) {
         gchar *proto = NULL;
-        g_object_set(e, "proto-lib", "file-adapter", NULL);
-        g_object_get(e, "proto-lib", &proto, NULL);
+        gchar *cfg = NULL;
+        gchar *topic = NULL;
+        gchar *conn = NULL;
+        g_object_set(e, "conn-str", "mem:", "proto-lib", "file-adapter", "config",
+                     "/tmp/broker.cfg", "topic", "events", NULL);
+        g_object_get(e, "conn-str", &conn, "proto-lib", &proto, "config", &cfg, "topic", &topic,
+                     NULL);
+        CHECK(g_strcmp0(conn, "mem:") == 0, "conn-str roundtrip");
         CHECK(g_strcmp0(proto, "file-adapter") == 0, "proto-lib roundtrip");
+        CHECK(g_strcmp0(cfg, "/tmp/broker.cfg") == 0, "config roundtrip");
+        CHECK(g_strcmp0(topic, "events") == 0, "topic roundtrip");
+        g_free(conn);
         g_free(proto);
+        g_free(cfg);
+        g_free(topic);
     }
+    /* DeepStream Kafka adapter host;port;topic conn-str without URI scheme. */
+    g_object_set(e, "proto-lib", "libnvds_kafka_proto.so", "conn-str", "127.0.0.1;9092;events",
+                 "config", NULL, NULL);
+    GstStateChangeReturn kret = gst_element_set_state(e, GST_STATE_PLAYING);
+    CHECK(kret == GST_STATE_CHANGE_SUCCESS || kret == GST_STATE_CHANGE_FAILURE,
+          "kafka proto-lib scheme-less conn-str handled cleanly");
+    gst_element_set_state(e, GST_STATE_NULL);
     gst_object_unref(e);
 
     err = NULL;

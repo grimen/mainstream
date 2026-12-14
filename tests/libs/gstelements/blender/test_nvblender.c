@@ -599,6 +599,101 @@ static void test_pipeline_mixed(void)
     gst_object_unref(pipe);
 }
 
+static void test_caps_renegotiation_and_edges(void)
+{
+    GstElement *b = make_blender();
+    if (!b)
+        return;
+    GstPad *sink0 = gst_element_get_static_pad(b, "sink_0");
+    GstPad *sink1 = gst_element_get_static_pad(b, "sink_1");
+    GstPad *src = gst_element_get_static_pad(b, "src");
+    RecvCtx ctx = {0};
+    ctx.q = g_async_queue_new();
+    GstPad *push0 = make_push_pad("src0");
+    GstPad *push1 = make_push_pad("src1");
+    GstPad *recv = make_recv_pad(&ctx);
+
+    CHECK(gst_pad_link(push0, sink0) == GST_PAD_LINK_OK, "edge link sink_0");
+    CHECK(gst_pad_link(push1, sink1) == GST_PAD_LINK_OK, "edge link sink_1");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "edge link src");
+    CHECK(gst_element_set_state(b, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "edge PLAYING");
+
+    /* Caps queries on sink and src pads return template caps. */
+    GstQuery *q_sink = gst_query_new_caps(NULL);
+    CHECK(gst_pad_query(sink0, q_sink), "sink_0 caps query succeeds");
+    gst_query_unref(q_sink);
+    GstQuery *q_src = gst_query_new_caps(NULL);
+    CHECK(gst_pad_query(src, q_src), "src caps query succeeds");
+    gst_query_unref(q_src);
+
+    /* Non-RGBA caps event is rejected cleanly. */
+    GstCaps *nv12 =
+        gst_caps_from_string("video/x-raw,format=NV12,width=32,height=32,framerate=30/1");
+    CHECK(!gst_pad_send_event(sink0, gst_event_new_caps(nv12)), "non-RGBA caps rejected");
+    gst_caps_unref(nv12);
+
+    /* Valid RGBA caps + valid PTS with GST_CLOCK_TIME_NONE duration uses framerate tolerance. */
+    GstCaps *c32 = rgba_caps(32, 32);
+    CHECK(push_preamble(push0, c32, "edge-0"), "edge preamble 0");
+    CHECK(push_preamble(push1, c32, "edge-1"), "edge preamble 1");
+    GstBuffer *a = make_rgba(32, 32, 200, 0, 0, 255);
+    GstBuffer *bb = make_rgba(32, 32, 0, 0, 200, 255);
+    GST_BUFFER_PTS(a) = 100 * GST_MSECOND;
+    GST_BUFFER_DURATION(a) = GST_CLOCK_TIME_NONE;
+    GST_BUFFER_PTS(bb) = 100 * GST_MSECOND;
+    GST_BUFFER_DURATION(bb) = GST_CLOCK_TIME_NONE;
+    CHECK(gst_pad_push(push0, a) == GST_FLOW_OK, "push duration-none a");
+    CHECK(gst_pad_push(push1, bb) == GST_FLOW_OK, "push duration-none b");
+    GstBuffer *out = g_async_queue_timeout_pop(ctx.q, 2000 * 1000);
+    CHECK(out != NULL, "duration-none pair blended");
+    if (out)
+        gst_buffer_unref(out);
+
+    /* Renegotiating caps to a new resolution clears pending frames and continues cleanly. */
+    GstCaps *c16 = rgba_caps(16, 16);
+    CHECK(gst_pad_push_event(push0, gst_event_new_caps(c16)), "renegotiate sink_0 to 16x16");
+    CHECK(gst_pad_push_event(push1, gst_event_new_caps(c16)), "renegotiate sink_1 to 16x16");
+    GstBuffer *a2 = make_rgba(16, 16, 100, 100, 100, 255);
+    GstBuffer *b2 = make_rgba(16, 16, 100, 100, 100, 255);
+    CHECK(gst_pad_push(push0, a2) == GST_FLOW_OK, "push 16x16 a");
+    CHECK(gst_pad_push(push1, b2) == GST_FLOW_OK, "push 16x16 b");
+    out = g_async_queue_timeout_pop(ctx.q, 2000 * 1000);
+    CHECK(out != NULL, "renegotiated 16x16 pair blended");
+    if (out)
+        gst_buffer_unref(out);
+
+    /* Exceeding pending queue limit (64) on one stalled branch returns GST_FLOW_ERROR. */
+    GstFlowReturn last = GST_FLOW_OK;
+    for (int i = 0; i < 70; i++) {
+        GstBuffer *stall = make_rgba(16, 16, 10, 20, 30, 255);
+        last = gst_pad_push(push0, stall);
+        if (last != GST_FLOW_OK)
+            break;
+    }
+    CHECK(last == GST_FLOW_ERROR, "stalled peer queue overflow returns GST_FLOW_ERROR");
+
+    /* Flush start + flush stop clears stalled frames cleanly. */
+    CHECK(gst_pad_push_event(push0, gst_event_new_flush_start()), "flush start 0");
+    CHECK(gst_pad_push_event(push1, gst_event_new_flush_start()), "flush start 1");
+    CHECK(gst_pad_push_event(push0, gst_event_new_flush_stop(TRUE)), "flush stop 0");
+    CHECK(gst_pad_push_event(push1, gst_event_new_flush_stop(TRUE)), "flush stop 1");
+
+    gst_element_set_state(b, GST_STATE_NULL);
+    gst_pad_set_active(push0, FALSE);
+    gst_pad_set_active(push1, FALSE);
+    gst_pad_set_active(recv, FALSE);
+    gst_object_unref(push0);
+    gst_object_unref(push1);
+    gst_object_unref(recv);
+    gst_object_unref(sink0);
+    gst_object_unref(sink1);
+    gst_object_unref(src);
+    gst_caps_unref(c32);
+    gst_caps_unref(c16);
+    g_async_queue_unref(ctx.q);
+    gst_object_unref(b);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -610,6 +705,7 @@ int main(int argc, char **argv)
     test_alpha_endpoints();
     test_ordered_pairs();
     test_pipeline_mixed();
+    test_caps_renegotiation_and_edges();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

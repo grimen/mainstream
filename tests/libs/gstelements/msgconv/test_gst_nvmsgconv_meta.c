@@ -615,6 +615,56 @@ static void test_payload_outlives_element(void)
     g_free(log);
 }
 
+static void test_payload_deep_copy_and_bad_dump_dir(void)
+{
+    /* Missing debug-payload-dir fails state change cleanly. */
+    GstElement *bad = make_conv();
+    if (bad) {
+        g_object_set(bad, "msg2p-lib", CUSTOM_MSG2P_LIB, "debug-payload-dir",
+                     "/tmp/no-such-msgconv-dir-mainstream/sub", NULL);
+        CHECK(gst_element_set_state(bad, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE,
+              "missing debug-payload-dir fails PLAYING");
+        gst_element_set_state(bad, GST_STATE_NULL);
+        gst_object_unref(bad);
+    }
+
+    /* Deep copy of payload meta + non-directory debug-payload-dir warning path + dummy without
+     * batch. */
+    GstElement *e = make_conv();
+    if (!e)
+        return;
+    g_object_set(e, "msg2p-lib", CUSTOM_MSG2P_LIB, "payload-type", T_DEEPSTREAM,
+                 "debug-payload-dir", "/dev/null", "dummy-payload", TRUE, NULL);
+    GstHarness *h = start(e);
+    const gint fn[] = {0};
+    gst_harness_push(h, make_buffer(fn, 1, 0, k_events, 1));
+    GstBuffer *orig = gst_harness_try_pull(h);
+    CHECK(orig != NULL, "pull orig for deep copy");
+    if (orig) {
+        GstBuffer *copy = gst_buffer_copy_deep(orig);
+        CHECK(copy != NULL, "deep copy payload buffer");
+        if (copy) {
+            Payloads pc;
+            collect(&pc, copy);
+            CHECK(pc.n == 1 && any_contains(&pc, "ids=car-1"),
+                  "deep copied NVDS_PAYLOAD_META keeps payload");
+            payloads_clear(&pc);
+            gst_buffer_unref(copy);
+        }
+        gst_buffer_unref(orig);
+    }
+
+    /* Buffer without batch meta with dummy-payload=TRUE still flows cleanly. */
+    GstBuffer *raw = gst_buffer_new_allocate(NULL, 16, NULL);
+    CHECK(gst_harness_push(h, raw) == GST_FLOW_OK, "dummy payload without batch flows");
+    GstBuffer *raw_out = gst_harness_try_pull(h);
+    CHECK(raw_out != NULL, "pull dummy without batch");
+    if (raw_out)
+        gst_buffer_unref(raw_out);
+
+    finish(h, e);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -644,6 +694,7 @@ int main(int argc, char **argv)
     test_start_failures();
     test_debug_payload_dir();
     test_payload_outlives_element();
+    test_payload_deep_copy_and_bad_dump_dir();
 
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);

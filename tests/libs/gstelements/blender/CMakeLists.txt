@@ -4,6 +4,10 @@ target_compile_options(test_nvblender PRIVATE -Wall -Wextra -Werror)
 set_target_properties(test_nvblender PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME nvblender COMMAND test_nvblender)
 
+add_test(NAME nvblender_host COMMAND test_nvblender)
+set_tests_properties(nvblender_host PROPERTIES ENVIRONMENT
+                                               "HIP_VISIBLE_DEVICES=;ROCR_VISIBLE_DEVICES=")
+
 if(TARGET gstelements_blender_hip)
     add_executable(test_nvblender_gpu test_nvblender_gpu.c)
     target_link_libraries(test_nvblender_gpu PRIVATE gstelements_blender nvbufsurface)
@@ -18,6 +22,7 @@ if(TARGET gstelements_blender_hip)
     if(NOT CMAKE_HIP_ARCHITECTURES)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
-    set_target_properties(test_nvblender test_nvblender_gpu PROPERTIES LINKER_LANGUAGE CXX
-                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    set_target_properties(
+        test_nvblender test_nvblender_gpu PROPERTIES LINKER_LANGUAGE CXX
+                                                     HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
 endif()

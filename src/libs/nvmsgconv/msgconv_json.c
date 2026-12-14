@@ -13,8 +13,7 @@
 
 #ifdef MAINSTREAM_HAVE_JSON_GLIB
 #include <json-glib/json-glib.h>
-#endif
-
+#else
 void msgconv_json_escape(GString *out, const gchar *s)
 {
     for (; s && *s; s++) {
@@ -49,6 +48,7 @@ void msgconv_json_escape(GString *out, const gchar *s)
         }
     }
 }
+#endif
 
 #ifdef MAINSTREAM_HAVE_JSON_GLIB
 
