@@ -98,10 +98,7 @@ static void nvbuf_qdata_free(gpointer p)
 
 static NvBufSurface *peek_surface(GstBuffer *buf)
 {
-    NvBufSurface *s;
-    if (!buf)
-        return NULL;
-    s = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark());
+    NvBufSurface *s = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark());
     if (s)
         return s;
     if (gst_buffer_n_memory(buf) != 1)
@@ -122,8 +119,6 @@ static NvBufSurface *peek_surface(GstBuffer *buf)
 
 static void attach_surface(GstBuffer *buf, NvBufSurface *surf)
 {
-    if (!buf)
-        return;
     gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark(), surf,
                               surf ? nvbuf_qdata_free : NULL);
 }
@@ -220,8 +215,6 @@ static void attach_dewarp_meta(GstBuffer *buf, GstNvDewarper *self, guint n_fill
     NvDewarperSurfaceMeta *sm;
     NvDsMeta *meta;
     guint i;
-    if (!buf)
-        return;
     remove_inherited_dewarp_meta(buf);
     sm = g_malloc0(sizeof(*sm));
     sm->source_id = self->source_id;
@@ -262,8 +255,6 @@ static gboolean copy_slot_to_frame(NvBufSurface *s, guint idx, GstVideoFrame *f)
     NvBufSurfaceParams *sp;
     guint8 *src, *dst;
     gint y, rows, cols, spitch, dpitch;
-    if (!s || !f || idx >= s->batchSize)
-        return FALSE;
     NvBufSurfaceSyncForCpu(s, (int)idx, -1);
     if (NvBufSurfaceMap(s, (int)idx, -1, NVBUF_MAP_READ) != 0)
         return FALSE;
@@ -293,8 +284,6 @@ static gboolean copy_frame_to_slot(GstVideoFrame *f, NvBufSurface *s, guint idx)
     NvBufSurfaceParams *sp;
     guint8 *src, *dst;
     gint y, rows, cols, spitch, dpitch;
-    if (!s || !f || idx >= s->batchSize)
-        return FALSE;
     if (NvBufSurfaceMap(s, (int)idx, -1, NVBUF_MAP_WRITE) != 0)
         return FALSE;
     sp = &s->surfaceList[idx];
@@ -315,8 +304,6 @@ static gboolean copy_frame_to_slot(GstVideoFrame *f, NvBufSurface *s, guint idx)
     for (y = 0; y < rows; y++)
         memcpy(dst + y * dpitch, src + y * spitch, (size_t)cols);
     NvBufSurfaceUnMap(s, (int)idx, -1);
-    if (s->memType == NVBUF_MEM_CUDA_DEVICE)
-        NvBufSurfaceSyncForDevice(s, (int)idx, -1);
     return TRUE;
 }
 
@@ -337,8 +324,6 @@ static guint collect_surfaces(GstNvDewarper *self, int in_w, int in_h, DewarpSur
     guint n = self->cfg.n_surfaces;
     guint cap = self->num_batch_buffers ? self->num_batch_buffers : 1;
     guint i;
-    if (cap > DEWARP_MAX_SURFACES)
-        cap = DEWARP_MAX_SURFACES;
     if (n == 0) {
         out[0] = default_identity_surface(in_w, in_h);
         return 1;

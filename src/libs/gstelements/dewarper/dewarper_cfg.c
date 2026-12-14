@@ -30,8 +30,6 @@ void gst_nv_dewarper_cfg_init(DewarpConfig *cfg)
 gboolean gst_nv_dewarper_models_from_type(guint t, int *src_m, int *dst_m)
 {
     int s = DEWARP_MODEL_PERSPECTIVE, d = DEWARP_MODEL_PERSPECTIVE;
-    if (t < NVDS_META_SURFACE_FISH_PUSHBROOM || t > NVDS_META_SURFACE_EQUIRECT_VERTCYLINDER)
-        return FALSE;
     switch (t) {
         case NVDS_META_SURFACE_FISH_PUSHBROOM:
             s = DEWARP_MODEL_FISHEYE;
@@ -312,8 +310,8 @@ static gboolean parse_surface(GKeyFile *kf, const gchar *group, const gchar *pat
             gint v = g_key_file_get_integer(kf, group, *k, &perr);
             if (perr || v < (gint)NVDS_META_SURFACE_FISH_PUSHBROOM ||
                 v > (gint)NVDS_META_SURFACE_EQUIRECT_VERTCYLINDER) {
-                g_warning("%s: invalid projection-type for [%s]%s%s", path, group,
-                          perr ? ": " : "", perr ? perr->message : "");
+                g_warning("%s: invalid projection-type for [%s]%s%s", path, group, perr ? ": " : "",
+                          perr ? perr->message : "");
                 g_clear_error(&perr);
                 g_strfreev(keys);
                 return FALSE;

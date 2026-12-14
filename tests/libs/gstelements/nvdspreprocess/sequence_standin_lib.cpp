@@ -146,6 +146,8 @@ extern "C" NvDsPreProcessStatus CustomSequenceTensorPreparation(CustomCtx *cctx,
         return NVDSPREPROCESS_SUCCESS;
     }
 
+    if (user_int(ctx->init, "standin-release-null", 0))
+        acquirer->release(nullptr);
     buf = acquirer->acquire();
     if (!buf)
         return NVDSPREPROCESS_RESOURCE_ERROR;

@@ -947,10 +947,7 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
             if (priv->on_device) {
                 if (nvdspreprocess_hip_copy_to_host(host_tensor.data(), priv->ptr,
                                                     nfloat * sizeof(float)) != 0) {
-                    if (priv->on_device)
-                        nvdspreprocess_hip_free(priv->ptr);
-                    else
-                        free(priv->ptr);
+                    nvdspreprocess_hip_free(priv->ptr);
                     delete priv;
                     return FALSE;
                 }
@@ -972,9 +969,9 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
                 croi[i].width = rois[i].bounds.width;
                 croi[i].height = rois[i].bounds.height;
             }
-            if (nvdspreprocess_custom_prepare(cfg->custom_lib_path.c_str(), cfg->config_path.c_str(),
-                                              host_tensor.data(), N, C, H, W, croi.data(),
-                                              (int)croi.size()) != 0) {
+            if (nvdspreprocess_custom_prepare(cfg->custom_lib_path.c_str(),
+                                              cfg->config_path.c_str(), host_tensor.data(), N, C, H,
+                                              W, croi.data(), (int)croi.size()) != 0) {
                 if (priv->on_device)
                     nvdspreprocess_hip_free(priv->ptr);
                 else
@@ -1003,8 +1000,8 @@ gboolean nvdspreprocess_attach_tensor(GstBuffer *buf, NvDsBatchMeta *batch, GstV
             }
             snprintf(shape, sizeof shape, "%d;%d;%d;%d", N, C, H, W);
             for (size_t i = 0; i < rois.size() && i < croi.size(); i++) {
-                uint64_t slice_hash = nvdspreprocess_fnv64(host_tensor.data() + i * stride,
-                                                           stride * sizeof(float));
+                uint64_t slice_hash =
+                    nvdspreprocess_fnv64(host_tensor.data() + i * stride, stride * sizeof(float));
                 nvdspreprocess_evidence_prepared((int)cfg->unique_id, targets.c_str(),
                                                  cfg->tensor_name.c_str(), shape, &croi[i],
                                                  slice_hash, batch_hash);

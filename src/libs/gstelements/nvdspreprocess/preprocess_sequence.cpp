@@ -41,8 +41,10 @@ typedef NvDsPreProcessStatus (*SeqPrepFn)(CustomCtx *, NvDsPreProcessBatch *,
 namespace {
 
 class HipTensorAcquirer : public NvDsPreProcessAcquirer {
-public:
-    explicit HipTensorAcquirer(uint64_t bytes) : bytes_(bytes) {}
+  public:
+    explicit HipTensorAcquirer(uint64_t bytes) : bytes_(bytes)
+    {
+    }
     NvDsPreProcessCustomBuf *acquire() override
     {
         auto *buf = new NvDsPreProcessCustomBuf();
@@ -63,7 +65,7 @@ public:
         return TRUE;
     }
 
-private:
+  private:
     uint64_t bytes_;
 };
 
@@ -208,7 +210,8 @@ static bool load_host_surface(SrcPlane *out, NvBufSurface *surface, guint index)
         out->width = (int)sp->width;
         out->height = (int)sp->height;
         out->nv12 = nv12;
-        out->stride0 = sp->planeParams.num_planes > 0 ? (int)sp->planeParams.pitch[0] : (int)sp->pitch;
+        out->stride0 =
+            sp->planeParams.num_planes > 0 ? (int)sp->planeParams.pitch[0] : (int)sp->pitch;
         if (out->stride0 <= 0)
             out->stride0 = nv12 ? out->width : out->width * 4;
         const size_t ybytes = (size_t)out->stride0 * (size_t)out->height;
@@ -234,14 +237,8 @@ static bool load_host_surface(SrcPlane *out, NvBufSurface *surface, guint index)
 
 static void sample_rgb(const SrcPlane &src, int x, int y, uint8_t *r, uint8_t *g, uint8_t *b)
 {
-    if (x < 0)
-        x = 0;
-    if (y < 0)
-        y = 0;
-    if (x >= src.width)
-        x = src.width - 1;
-    if (y >= src.height)
-        y = src.height - 1;
+    x = x < 0 ? 0 : (x >= src.width ? src.width - 1 : x);
+    y = y < 0 ? 0 : (y >= src.height ? src.height - 1 : y);
     if (src.nv12) {
         int Y = src.p0[(size_t)y * (size_t)src.stride0 + (size_t)x];
         int uv_y = y / 2;
@@ -256,11 +253,9 @@ static void sample_rgb(const SrcPlane &src, int x, int y, uint8_t *r, uint8_t *g
     *b = p[2];
 }
 
-static bool scale_roi_rgb(const SrcPlane &src, const NvDsPreprocessRoi &roi, int H, int W,
+static void scale_roi_rgb(const SrcPlane &src, const NvDsPreprocessRoi &roi, int H, int W,
                           std::vector<uint8_t> *packed)
 {
-    if (!src.p0 || H <= 0 || W <= 0 || roi.width < 1.f || roi.height < 1.f)
-        return false;
     packed->assign((size_t)H * (size_t)W * 3u, 0);
     const int rx = (int)roi.left;
     const int ry = (int)roi.top;
@@ -274,7 +269,6 @@ static bool scale_roi_rgb(const SrcPlane &src, const NvDsPreprocessRoi &roi, int
             sample_rgb(src, sx, sy, &dst[0], &dst[1], &dst[2]);
         }
     }
-    return true;
 }
 
 static bool group_has_src(const NvDsPreprocessGroup &g, int src_id)
@@ -297,17 +291,16 @@ struct Picked {
 /* As in the tensor path: a configured ROI is clipped like gstnvdspreprocess.cpp,
  * one that names no pixels fails the buffer (*ok = false), and the sampled
  * rectangle is clamped in double so its published metadata stays in the frame. */
-static std::vector<Picked> pick_rois(const NvDsPreprocessCfg *cfg, NvDsFrameMeta *frame, int fw,
-                                     int fh, guint batch_id, bool *ok)
+static void pick_rois(const NvDsPreprocessCfg *cfg, NvDsFrameMeta *frame, int fw, int fh,
+                      guint batch_id, bool *ok, std::vector<Picked> *out)
 {
-    std::vector<Picked> out;
     const int src_id = frame ? (int)frame->source_id : 0;
     const auto &groups = cfg->groups;
     if (groups.empty()) {
         NvDsPreprocessRoi full{0.f, 0.f, (float)fw, (float)fh};
         clamp_roi(&full, fw, fh);
-        out.push_back({full, frame, batch_id});
-        return out;
+        out->push_back({full, frame, batch_id});
+        return;
     }
     for (const auto &g : groups) {
         if (!group_has_src(g, src_id))
@@ -321,17 +314,16 @@ static std::vector<Picked> pick_rois(const NvDsPreprocessCfg *cfg, NvDsFrameMeta
                     if (!(r.width > 0.f) || !(r.height > 0.f))
                         *ok = false;
                     clamp_roi(&r, fw, fh);
-                    out.push_back({r, frame, batch_id});
+                    out->push_back({r, frame, batch_id});
                 }
             }
         }
         else {
             NvDsPreprocessRoi full{0.f, 0.f, (float)fw, (float)fh};
             clamp_roi(&full, fw, fh);
-            out.push_back({full, frame, batch_id});
+            out->push_back({full, frame, batch_id});
         }
     }
-    return out;
 }
 
 /* Two or more explicit src-ids share one sequence index. A wildcard or a
@@ -339,8 +331,6 @@ static std::vector<Picked> pick_rois(const NvDsPreprocessCfg *cfg, NvDsFrameMeta
 static std::vector<int> lockstep_sources(const NvDsPreprocessCfg *cfg)
 {
     std::vector<int> ids;
-    if (!cfg)
-        return ids;
     for (const auto &g : cfg->groups) {
         if (g.src_ids.empty())
             return {};
@@ -359,16 +349,12 @@ static std::vector<int> lockstep_sources(const NvDsPreprocessCfg *cfg)
 
 static void held_release(HeldRoi *held)
 {
-    if (!held || !held->device_rgb)
-        return;
     nvdspreprocess_hip_free(held->device_rgb);
     held->device_rgb = nullptr;
 }
 
 static void held_clear(SequenceSession *session)
 {
-    if (!session)
-        return;
     for (auto &kv : session->held) {
         for (auto &held : kv.second)
             held_release(&held);
@@ -456,8 +442,6 @@ static gboolean submit_held(SequenceSession *session, GstBuffer *buf, NvDsBatchM
                             const NvDsPreprocessCfg *cfg, guint gpu_id, guint *meta_id,
                             const std::vector<HeldRoi> &step)
 {
-    if (step.empty())
-        return TRUE;
     std::vector<NvBufSurfaceParams> converted(step.size());
     NvDsPreProcessBatch custom{};
     custom.inbuf = buf;
@@ -663,23 +647,21 @@ gboolean nvdspreprocess_sequence_push(void *handle, GstBuffer *buf, NvDsBatchMet
             auto *frame = (NvDsFrameMeta *)l->data;
             if (!frame)
                 continue;
-            int fw = frame->pipeline_width ? (int)frame->pipeline_width
-                                           : (int)frame->source_frame_width;
+            int fw =
+                frame->pipeline_width ? (int)frame->pipeline_width : (int)frame->source_frame_width;
             int fh = frame->pipeline_height ? (int)frame->pipeline_height
                                             : (int)frame->source_frame_height;
             if (fw <= 0 && vf)
                 fw = (int)GST_VIDEO_FRAME_WIDTH(vf);
             if (fh <= 0 && vf)
                 fh = (int)GST_VIDEO_FRAME_HEIGHT(vf);
-            auto part =
-                pick_rois(cfg, frame, fw > 0 ? fw : 1, fh > 0 ? fh : 1, frame->batch_id, &rois_ok);
-            picked.insert(picked.end(), part.begin(), part.end());
+            pick_rois(cfg, frame, fw > 0 ? fw : 1, fh > 0 ? fh : 1, frame->batch_id, &rois_ok,
+                      &picked);
         }
     }
     else if (vf) {
-        auto part = pick_rois(cfg, nullptr, (int)GST_VIDEO_FRAME_WIDTH(vf),
-                              (int)GST_VIDEO_FRAME_HEIGHT(vf), 0, &rois_ok);
-        picked.insert(picked.end(), part.begin(), part.end());
+        pick_rois(cfg, nullptr, (int)GST_VIDEO_FRAME_WIDTH(vf), (int)GST_VIDEO_FRAME_HEIGHT(vf), 0,
+                  &rois_ok, &picked);
     }
     if (!rois_ok)
         return FALSE;
@@ -705,10 +687,11 @@ gboolean nvdspreprocess_sequence_push(void *handle, GstBuffer *buf, NvDsBatchMet
         if (!loaded)
             loaded = load_gst_frame(&planes[i], vf);
         std::vector<uint8_t> packed;
-        if (!loaded || !scale_roi_rgb(planes[i], picked[i].roi, session->H, session->W, &packed)) {
+        if (!loaded) {
             ok = false;
             break;
         }
+        scale_roi_rgb(planes[i], picked[i].roi, session->H, session->W, &packed);
         void *dev = nullptr;
         if (nvdspreprocess_hip_alloc(&dev, packed.size()) != 0 ||
             nvdspreprocess_hip_copy_to_device(dev, packed.data(), packed.size()) != 0) {

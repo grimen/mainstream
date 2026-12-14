@@ -98,3 +98,45 @@ if(TARGET gstelements_nvdspreprocess_hip)
     set_tests_properties(nvdspreprocess_sequence_gpu PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION
                                                                 "^SKIP")
 endif()
+
+add_executable(test_nvdspreprocess_faults test_nvdspreprocess_faults.cpp)
+target_link_libraries(
+    test_nvdspreprocess_faults PRIVATE gstelements_nvdspreprocess PkgConfig::PREPROCESS_TEST_GSTAPP
+                                       ${CMAKE_DL_LIBS})
+target_include_directories(
+    test_nvdspreprocess_faults PRIVATE ${CMAKE_SOURCE_DIR}/libs/gstelements/nvdspreprocess
+                                       ${CMAKE_SOURCE_DIR}/../includes)
+target_compile_options(test_nvdspreprocess_faults PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(
+    test_nvdspreprocess_faults PRIVATE "CUSTOM2D_LIB=\"$<TARGET_FILE:custom2d_preprocess>\""
+                                       "FAIL_LIB_1=\"$<TARGET_FILE:preprocess_fail_custom_1>\"")
+if(TARGET preprocess_sequence_standin)
+    target_compile_definitions(test_nvdspreprocess_faults
+                               PRIVATE "STANDIN_LIB=\"$<TARGET_FILE:preprocess_sequence_standin>\"")
+    add_dependencies(test_nvdspreprocess_faults preprocess_sequence_standin)
+endif()
+target_link_options(
+    test_nvdspreprocess_faults
+    PRIVATE
+    -Wl,--wrap=nvdspreprocess_hip_available
+    -Wl,--wrap=nvdspreprocess_hip_select_device
+    -Wl,--wrap=nvdspreprocess_hip_alloc
+    -Wl,--wrap=nvdspreprocess_hip_copy_device
+    -Wl,--wrap=nvdspreprocess_hip_copy_to_host
+    -Wl,--wrap=nvdspreprocess_hip_copy_to_device
+    -Wl,--wrap=nvdspreprocess_hip_roi_to_tensor
+    -Wl,--wrap=NvBufSurfaceCreate
+    -Wl,--wrap=NvBufSurfaceMap
+    -Wl,--wrap=nvds_roi_gather
+    -Wl,--wrap=nvds_acquire_user_meta_from_pool
+    -Wl,--wrap=nvds_acquire_frame_meta_from_pool
+    -Wl,--wrap=malloc)
+set_target_properties(test_nvdspreprocess_faults PROPERTIES LINKER_LANGUAGE CXX CXX_STANDARD 17)
+if(TARGET gstelements_nvdspreprocess_hip)
+    set_target_properties(test_nvdspreprocess_faults PROPERTIES HIP_ARCHITECTURES
+                                                                "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_dependencies(test_nvdspreprocess_faults custom2d_preprocess preprocess_fail_custom_1)
+add_test(NAME nvdspreprocess_faults COMMAND test_nvdspreprocess_faults)
+set_tests_properties(nvdspreprocess_faults PROPERTIES TIMEOUT 60 ENVIRONMENT
+                                                      "HIP_VISIBLE_DEVICES=0")

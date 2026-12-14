@@ -230,8 +230,6 @@ DEWARP_HD static inline void dewarp_distort(int src_model, float *px, float *py,
                                             float cx, float cy, const float *k)
 {
     float x, y, r2;
-    if (!k)
-        return;
     if (k[0] == 0.f && k[1] == 0.f && k[2] == 0.f && k[3] == 0.f && k[4] == 0.f)
         return;
     x = dewarp_fdiv(*px - cx, fx);
@@ -308,12 +306,7 @@ DEWARP_HD static inline void dewarp_bilinear(const uint8_t *src, int pitch, int 
     for (c = 0; c < 4; c++) {
         float v =
             w00 * (float)p00[c] + w10 * (float)p10[c] + w01 * (float)p01[c] + w11 * (float)p11[c];
-        int iv = (int)(v + 0.5f);
-        if (iv < 0)
-            iv = 0;
-        if (iv > 255)
-            iv = 255;
-        out[c] = (uint8_t)iv;
+        out[c] = (uint8_t)(int)(v + 0.5f);
     }
 }
 
