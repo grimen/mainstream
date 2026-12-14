@@ -20,5 +20,29 @@ target_link_libraries(test_nvreplaysrc_live PRIVATE PkgConfig::GST)
 target_compile_options(test_nvreplaysrc_live PRIVATE -Wall -Wextra -Werror)
 add_dependencies(test_nvreplaysrc_live gstnvreplay gstnvurisrcbin gstnvv4l2dec)
 add_test(NAME nvreplaysrc_live COMMAND test_nvreplaysrc_live)
-set_tests_properties(nvreplaysrc_live PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP"
-                     ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+set_tests_properties(
+    nvreplaysrc_live PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "^SKIP" ENVIRONMENT
+                                "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+
+add_executable(test_nvreplay_faults test_nvreplay_faults.c)
+target_link_libraries(test_nvreplay_faults PRIVATE gstelements_nvreplay nvdsgst_meta dl)
+target_compile_options(test_nvreplay_faults PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(test_nvreplay_faults
+                           PRIVATE "NVREPLAY_PLUGIN_SO=\"$<TARGET_FILE:gstnvreplay>\"")
+target_link_options(
+    test_nvreplay_faults
+    PRIVATE
+    -Wl,--wrap=nvds_acquire_obj_meta_from_pool
+    -Wl,--wrap=gst_element_register
+    -Wl,--wrap=gst_element_factory_find
+    -Wl,--wrap=gst_bin_add
+    -Wl,--wrap=gst_element_link
+    -Wl,--wrap=gst_ghost_pad_set_target
+    -Wl,--wrap=gst_iterator_next
+    -Wl,--wrap=gst_element_seek_simple
+    -Wl,--wrap=gst_element_set_state
+    -Wl,--wrap=g_signal_connect_data
+    -Wl,--wrap=gst_pad_add_probe)
+add_dependencies(test_nvreplay_faults gstnvreplay)
+add_test(NAME nvreplay_faults COMMAND test_nvreplay_faults)
+set_tests_properties(nvreplay_faults PROPERTIES TIMEOUT 60)

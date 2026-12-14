@@ -119,8 +119,6 @@ static gboolean uri_is_videotestsrc(const gchar *uri)
 
 static gchar *file_path_from_uri(const gchar *uri)
 {
-    if (!uri)
-        return NULL;
     if (g_str_has_prefix(uri, "file://"))
         return g_filename_from_uri(uri, NULL, NULL);
     return g_strdup(uri);
@@ -128,13 +126,8 @@ static gchar *file_path_from_uri(const gchar *uri)
 
 static gboolean uri_is_existing_file(const gchar *uri)
 {
-    gchar *path;
-    gboolean ok;
-
-    if (!uri || uri_is_videotestsrc(uri))
-        return FALSE;
-    path = file_path_from_uri(uri);
-    ok = path && g_file_test(path, G_FILE_TEST_EXISTS);
+    gchar *path = file_path_from_uri(uri);
+    gboolean ok = path && g_file_test(path, G_FILE_TEST_EXISTS);
     g_free(path);
     return ok;
 }
@@ -160,8 +153,6 @@ static gboolean uri_allowed(const gchar *uri)
 
 static gchar *uri_for_decode(const gchar *uri)
 {
-    if (!uri)
-        return NULL;
     if (gst_uri_is_valid(uri))
         return g_strdup(uri);
     if (g_file_test(uri, G_FILE_TEST_IS_REGULAR) || g_file_test(uri, G_FILE_TEST_EXISTS))
@@ -171,8 +162,6 @@ static gchar *uri_for_decode(const gchar *uri)
 
 static void source_free(GstNvDynSource *src)
 {
-    if (!src)
-        return;
     g_free(src->uri);
     g_free(src);
 }
@@ -468,8 +457,6 @@ static gboolean start_source(GstNvDynamicSrcBin *self, GstNvDynSource *src)
 {
     GstPad *pad;
 
-    if (!self || !src)
-        return FALSE;
     src->parent = self;
     src->elem = make_child(self, src);
     if (!src->elem) {
@@ -498,8 +485,6 @@ static void stop_source(GstNvDynamicSrcBin *self, GstNvDynSource *src)
     GstPad *qsink;
     GstPad *peer;
 
-    if (!self || !src)
-        return;
     src->removing = TRUE;
     if (src->pad_added_id && src->elem) {
         g_signal_handler_disconnect(src->elem, src->pad_added_id);
