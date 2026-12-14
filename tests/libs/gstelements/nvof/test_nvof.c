@@ -1801,6 +1801,11 @@ int main(int argc, char **argv)
     test_visual_raw_paths();
     test_visual_nvmm_reuse();
     test_cpu_presets_nv12_and_dump();
+    of_meta_free(NULL);
+    CHECK(of_meta_dup(NULL) == NULL, "of_meta_dup(NULL) returns NULL");
+    CHECK(of_user_copy(NULL, NULL) == NULL, "of_user_copy(NULL) returns NULL");
+    of_user_release(NULL, NULL);
+    CHECK(of_meta_from_buffer(NULL) == NULL, "of_meta_from_buffer(NULL) returns NULL");
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

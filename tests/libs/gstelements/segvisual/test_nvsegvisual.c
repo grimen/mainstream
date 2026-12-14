@@ -361,6 +361,66 @@ static void test_edge_masks_properties_and_nv12(void)
     }
     gst_object_unref(seg);
 
+    /* alpha=1.0 solid overlay + unique-id mismatch/wildcard + non-seg/empty user metas. */
+    seg = make_seg();
+    if (seg) {
+        g_object_set(seg, "alpha", 1.0f, "unique-id", 5u, NULL);
+        in = alloc_rgba(32, 32, 30);
+        NvDsBatchMeta *b2 = nvds_create_batch_meta(1);
+        NvDsFrameMeta *f2 = nvds_acquire_frame_meta_from_pool(b2);
+        nvds_add_frame_meta_to_batch(b2, f2);
+        /* 1. Non-segmentation user meta ignored. */
+        NvDsUserMeta *u_other = nvds_acquire_user_meta_from_pool(b2);
+        u_other->base_meta.meta_type = NVDS_USER_META;
+        nvds_add_user_meta_to_frame(f2, u_other);
+        /* 2. Zero-dimension segmentation meta ignored. */
+        NvDsUserMeta *u_empty = nvds_acquire_user_meta_from_pool(b2);
+        NvDsInferSegmentationMeta *sm_empty = g_new0(NvDsInferSegmentationMeta, 1);
+        u_empty->user_meta_data = sm_empty;
+        u_empty->base_meta.meta_type = NVDSINFER_SEGMENTATION_META;
+        u_empty->base_meta.release_func = release_seg_meta;
+        nvds_add_user_meta_to_frame(f2, u_empty);
+        /* 3. Mismatched unique_id=9 ignored. */
+        NvDsUserMeta *u_mis = nvds_acquire_user_meta_from_pool(b2);
+        NvDsInferSegmentationMeta *sm_mis = g_new0(NvDsInferSegmentationMeta, 1);
+        sm_mis->classes = 2;
+        sm_mis->width = 2;
+        sm_mis->height = 2;
+        sm_mis->unique_id = 9;
+        sm_mis->class_map = g_new0(gint, 4);
+        sm_mis->class_map[0] = 1;
+        u_mis->user_meta_data = sm_mis;
+        u_mis->base_meta.meta_type = NVDSINFER_SEGMENTATION_META;
+        u_mis->base_meta.release_func = release_seg_meta;
+        nvds_add_user_meta_to_frame(f2, u_mis);
+        /* 4. Wildcard unique_id=0 matches element unique-id=5 and paints solid class 1 at (0,0)
+         * while leaving class 0 background untouched. */
+        NvDsUserMeta *u_ok = nvds_acquire_user_meta_from_pool(b2);
+        NvDsInferSegmentationMeta *sm_ok = g_new0(NvDsInferSegmentationMeta, 1);
+        sm_ok->classes = 2;
+        sm_ok->width = 2;
+        sm_ok->height = 2;
+        sm_ok->unique_id = 0;
+        sm_ok->class_map = g_new0(gint, 4);
+        sm_ok->class_map[0] = 1;
+        sm_ok->class_map[3] = 0;
+        u_ok->user_meta_data = sm_ok;
+        u_ok->base_meta.meta_type = NVDSINFER_SEGMENTATION_META;
+        u_ok->base_meta.release_func = release_seg_meta;
+        nvds_add_user_meta_to_frame(f2, u_ok);
+        NvDsMeta *m2 = gst_buffer_add_nvds_meta(in, b2, NULL, nvds_batch_meta_copy_func,
+                                                nvds_batch_meta_release_func);
+        if (m2)
+            m2->meta_type = NVDS_BATCH_GST_META;
+        out = push_frame(seg, in, 32, 32);
+        if (out) {
+            CHECK(px_at(out, 32, 32, 2, 2, 0) == 255, "alpha=1.0 solid class-1 red overlay");
+            CHECK(px_at(out, 32, 32, 28, 28, 0) == 30, "alpha=1.0 class-0 background unchanged");
+            gst_buffer_unref(out);
+        }
+        gst_object_unref(seg);
+    }
+
     /* NV12 negotiates in passthrough mode without error. */
     seg = make_seg();
     if (seg) {

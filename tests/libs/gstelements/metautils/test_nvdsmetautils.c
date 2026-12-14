@@ -384,6 +384,8 @@ int main(int argc, char **argv)
             }
         }
     }
+    CHECK(gst_buffer_add_video_sei_meta(NULL) == NULL, "add_video_sei_meta(NULL) returns NULL");
+    CHECK(gst_buffer_get_video_sei_meta(NULL) == NULL, "get_video_sei_meta(NULL) returns NULL");
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

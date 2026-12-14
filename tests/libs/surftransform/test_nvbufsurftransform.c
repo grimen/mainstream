@@ -1088,6 +1088,42 @@ static void test_composite_blend_extra_formats_and_edges(void)
                   NvBufSurfTransformError_Success,
               "blend RGBx+RGB -> BGRx");
     }
+    /* Packed 4-channel BGRA, ARGB, and ABGR -> RGBA conversions. */
+    {
+        const NvBufSurfaceColorFormat fmts[3] = {
+            NVBUF_COLOR_FORMAT_BGRA,
+            NVBUF_COLOR_FORMAT_ARGB,
+            NVBUF_COLOR_FORMAT_ABGR,
+        };
+        NvBufSurface *dst = make_sys(8, 8, NVBUF_COLOR_FORMAT_RGBA, 1);
+        for (int i = 0; i < 3; i++) {
+            NvBufSurface *s = make_sys(8, 8, fmts[i], 1);
+            CHECK(s && dst, "alloc packed 4ch format");
+            if (s && dst) {
+                if (NvBufSurfaceMap(s, -1, -1, NVBUF_MAP_READ_WRITE) == 0) {
+                    uint8_t *p = plane0(s, 0);
+                    uint32_t pitch = s->surfaceList[0].planeParams.pitch[0];
+                    for (uint32_t y = 0; y < 8; y++)
+                        for (uint32_t x = 0; x < 8; x++) {
+                            p[y * pitch + x * 4 + 0] = 10;
+                            p[y * pitch + x * 4 + 1] = 20;
+                            p[y * pitch + x * 4 + 2] = 30;
+                            p[y * pitch + x * 4 + 3] = 255;
+                        }
+                    NvBufSurfaceUnMap(s, -1, -1);
+                }
+                NvBufSurfTransformParams tp;
+                memset(&tp, 0, sizeof tp);
+                CHECK(NvBufSurfTransform(s, dst, &tp) == NvBufSurfTransformError_Success,
+                      "packed 4ch -> RGBA transform");
+            }
+            if (s)
+                NvBufSurfaceDestroy(s);
+        }
+        if (dst)
+            NvBufSurfaceDestroy(dst);
+    }
+
     if (nv12)
         NvBufSurfaceDestroy(nv12);
     if (rgb)

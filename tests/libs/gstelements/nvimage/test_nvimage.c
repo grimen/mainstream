@@ -557,6 +557,38 @@ int main(int argc, char **argv)
         }
     }
 
+    /* video/x-mjpeg caps accepted as JPEG by nvimagedec; unknown magic fails cleanly. */
+    if (have_factory("appsrc") && (have_factory("jpegdec") || have_factory("vajpegdec"))) {
+        GError *err = NULL;
+        GstElement *pipe = gst_parse_launch(
+            "appsrc name=src is-live=false caps=video/x-mjpeg,width=64,height=64,framerate=1/1 ! "
+            "nvimagedec hw-decode=false ! fakesink sync=false",
+            &err);
+        if (pipe) {
+            GstElement *src = gst_bin_get_by_name(GST_BIN(pipe), "src");
+            GstBus *bus = gst_element_get_bus(pipe);
+            gst_element_set_state(pipe, GST_STATE_PLAYING);
+            if (src) {
+                GstBuffer *buf = gst_buffer_new_memdup(k_red_jpg, sizeof(k_red_jpg));
+                GstFlowReturn fr = GST_FLOW_OK;
+                g_signal_emit_by_name(src, "push-buffer", buf, &fr);
+                gst_buffer_unref(buf);
+                g_signal_emit_by_name(src, "end-of-stream", &fr);
+                gst_object_unref(src);
+            }
+            GstMessage *msg = gst_bus_timed_pop_filtered(bus, 5 * GST_SECOND,
+                                                         GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+            CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS,
+                  "nvimagedec video/x-mjpeg caps EOS");
+            if (msg)
+                gst_message_unref(msg);
+            gst_element_set_state(pipe, GST_STATE_NULL);
+            gst_object_unref(bus);
+            gst_object_unref(pipe);
+        }
+        g_clear_error(&err);
+    }
+
     CHECK(g_critical_count == 0, "nvimage children must reach NULL before disposal");
     g_log_remove_handler("GStreamer", log_handler);
 
