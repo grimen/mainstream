@@ -32,20 +32,20 @@
     "video/x-av1; image/jpeg; video/x-mjpeg"
 
 #define RAW_CAPS                                                                                   \
-    "video/x-raw(memory:NVMM), format=(string){ NV12, I420, Y444, P010_10LE, P012_LE, "           \
-    "I420_12LE, Y444_10LE, Y444_12LE }, "                                                         \
+    "video/x-raw(memory:NVMM), format=(string){ NV12, I420, Y444, P010_10LE, P012_LE, "            \
+    "I420_12LE, Y444_10LE, Y444_12LE }, "                                                          \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
-    "video/x-raw(memory:VAMemory), format=(string){ NV12, I420, Y444, P010_10LE, P012_LE, "       \
-    "I420_12LE, Y444_10LE, Y444_12LE }, "                                                         \
+    "video/x-raw(memory:VAMemory), format=(string){ NV12, I420, Y444, P010_10LE, P012_LE, "        \
+    "I420_12LE, Y444_10LE, Y444_12LE }, "                                                          \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
-    "video/x-raw(memory:DMABuf), format=(string){ NV12, I420, Y444, P010_10LE, P012_LE, "        \
-    "I420_12LE, Y444_10LE, Y444_12LE, DMA_DRM }, "                                                \
+    "video/x-raw(memory:DMABuf), format=(string){ NV12, I420, Y444, P010_10LE, P012_LE, "          \
+    "I420_12LE, Y444_10LE, Y444_12LE, DMA_DRM }, "                                                 \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]; "                                                           \
-    "video/x-raw, format=(string){ NV12, I420, Y444, P010_10LE, P012_LE, I420_12LE, "           \
-    "Y444_10LE, Y444_12LE }, "                                                                    \
+    "video/x-raw, format=(string){ NV12, I420, Y444, P010_10LE, P012_LE, I420_12LE, "              \
+    "Y444_10LE, Y444_12LE }, "                                                                     \
     "width=(int)[ 1, MAX ], height=(int)[ 1, MAX ], "                                              \
     "framerate=(fraction)[ 0/1, MAX ]"
 
@@ -543,8 +543,8 @@ static gboolean factory_accepts_caps(const char *name, const GstCaps *caps)
     GstElementFactory *factory = gst_element_factory_find(name);
     /* GStreamer gives vajpegdec rank NONE even when the device advertises
      * JPEG VLD. An explicit nvv4l2decoder request may still select it. */
-    gboolean explicit_va_jpeg = name && g_str_has_prefix(name, "va") &&
-                                g_str_has_suffix(name, "jpegdec");
+    gboolean explicit_va_jpeg =
+        name && g_str_has_prefix(name, "va") && g_str_has_suffix(name, "jpegdec");
     gboolean accepts = factory && caps &&
                        (explicit_va_jpeg ||
                         gst_plugin_feature_get_rank(GST_PLUGIN_FEATURE(factory)) > GST_RANK_NONE) &&
@@ -563,8 +563,6 @@ static gboolean va_factory_accepts_parsed_caps(const char *name, const GstCaps *
 
     if (factory_accepts_caps(name, caps))
         return TRUE;
-    if (!caps || !name)
-        return FALSE;
     if (g_str_has_suffix(name, "h264dec")) {
         parser = "h264parse";
         alignment = "au";
@@ -639,7 +637,8 @@ static gchar *pick_va_decoder_factory(const char *media, const GstCaps *caps)
                 return named;
             g_free(named);
             gchar *path = g_strdup_printf("/dev/dri/renderD%" G_GUINT64_FORMAT, node);
-            gboolean fallback_matches = fallback && va_factory_accepts_parsed_caps(fallback, caps) &&
+            gboolean fallback_matches = fallback &&
+                                        va_factory_accepts_parsed_caps(fallback, caps) &&
                                         va_factory_uses_device(fallback, path);
             g_free(path);
             return fallback_matches ? g_strdup(fallback) : NULL;
@@ -668,8 +667,7 @@ static gboolean openh264_accepts_caps(const GstCaps *caps)
     return accepts;
 }
 
-static const char *pick_sw_decoder_factory(const char *media, const GstCaps *caps,
-                                           gint skip_frames)
+static const char *pick_sw_decoder_factory(const char *media, const GstCaps *caps, gint skip_frames)
 {
     if (!media)
         return NULL;
@@ -729,8 +727,7 @@ static void apply_decoder_props(GstNvV4l2Dec *self)
         g_object_set(dec, "output-corrupt", !self->enable_error_check, NULL);
     /* Gst-libav's skip-frame enum uses 8 for non-reference pictures and 32
      * for every picture except keyframes; the DS enum uses 1 and 2. */
-    if (factory_name && g_str_has_prefix(factory_name, "avdec_") &&
-        have_prop(dec, "skip-frame")) {
+    if (factory_name && g_str_has_prefix(factory_name, "avdec_") && have_prop(dec, "skip-frame")) {
         gint skip = self->skip_frames == 1 ? 8 : self->skip_frames == 2 ? 32 : 0;
         g_object_set(dec, "skip-frame", skip, NULL);
     }
@@ -851,12 +848,10 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
     gint width, height;
     /* Depayloaders can provide codec data before dimensions. VA decoders need
      * parsed caps; the matching OSS parser derives dimensions from the stream. */
-    gboolean missing_dimensions = input &&
-                                  (!gst_structure_get_int(input, "width", &width) ||
-                                   !gst_structure_get_int(input, "height", &height));
+    gboolean missing_dimensions = input && (!gst_structure_get_int(input, "width", &width) ||
+                                            !gst_structure_get_int(input, "height", &height));
     const char *input_alignment = input ? gst_structure_get_string(input, "alignment") : NULL;
-    const char *input_stream_format =
-        input ? gst_structure_get_string(input, "stream-format") : NULL;
+    const char *stream_format = input ? gst_structure_get_string(input, "stream-format") : NULL;
     const char *parser_factory = NULL;
     if (va) {
         if (g_str_has_suffix(factory, "h264dec") &&
@@ -867,7 +862,7 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
             parser_factory = "h265parse";
         else if (g_str_has_suffix(factory, "av1dec") &&
                  (missing_dimensions || g_strcmp0(input_alignment, "frame") != 0 ||
-                  g_strcmp0(input_stream_format, "obu-stream") != 0))
+                  g_strcmp0(stream_format, "obu-stream") != 0))
             parser_factory = "av1parse";
         else if (g_str_has_suffix(factory, "jpegdec") && missing_dimensions)
             parser_factory = "jpegparse";
@@ -886,8 +881,8 @@ static gboolean gst_nv_v4l2_dec_try_backend(GstNvV4l2Dec *self, const char *fact
     }
     if (parser_factory ||
         (g_strcmp0(factory, "openh264dec") == 0 && !factory_accepts_caps("openh264dec", incaps))) {
-        self->parser = gst_element_factory_make(parser_factory ? parser_factory : "h264parse",
-                                                "parser");
+        self->parser =
+            gst_element_factory_make(parser_factory ? parser_factory : "h264parse", "parser");
         if (!self->parser)
             return FALSE;
         chain[n++] = self->parser;
@@ -986,8 +981,6 @@ static GstCaps *gst_nv_v4l2_dec_prefer_va_caps(GstCaps *caps)
     GstCaps *out = gst_caps_new_empty();
     guint pass, i, n;
 
-    if (!caps)
-        return out;
     n = gst_caps_get_size(caps);
     for (pass = 0; pass < 3; pass++) {
         for (i = 0; i < n; i++) {
@@ -1056,8 +1049,6 @@ static GstPadProbeReturn sink_event_probe(GstPad *pad, GstPadProbeInfo *info, gp
     if (GST_EVENT_TYPE(event) == GST_EVENT_FLUSH_STOP)
         self->frame_count = 0;
     if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
-        return GST_PAD_PROBE_OK;
-    if (self->built)
         return GST_PAD_PROBE_OK;
     GstCaps *caps = NULL;
     gst_event_parse_caps(event, &caps);
