@@ -14,8 +14,8 @@ target_compile_options(test_nvdssr_history PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvdssr_history COMMAND test_nvdssr_history)
 set_tests_properties(nvdssr_history PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION "^SKIP")
 
-# Same contract with the gst-plugins-good muxers hidden: the in-tree
-# MP4/MKV writer (sr_mux.c) must produce equivalent clips.
+# Same contract with the gst-plugins-good muxers hidden: the in-tree MP4/MKV writer (sr_mux.c) must
+# produce equivalent clips.
 add_test(NAME nvdssr_history_fallback_mux COMMAND test_nvdssr_history --no-plugin-muxers)
 set_tests_properties(nvdssr_history_fallback_mux PROPERTIES TIMEOUT 90 SKIP_REGULAR_EXPRESSION
                                                             "^SKIP")
@@ -37,3 +37,19 @@ set_tests_properties(nvdssr_lifecycle PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRES
 add_test(NAME nvdssr_lifecycle_fallback_mux COMMAND test_nvdssr_lifecycle --no-plugin-muxers)
 set_tests_properties(nvdssr_lifecycle_fallback_mux PROPERTIES TIMEOUT 120 SKIP_REGULAR_EXPRESSION
                                                               "^SKIP")
+
+add_executable(test_nvdssr_faults test_nvdssr_faults.c)
+target_link_libraries(test_nvdssr_faults PRIVATE gstelements_nvdssr)
+target_compile_options(test_nvdssr_faults PRIVATE -Wall -Wextra -Werror)
+target_link_options(
+    test_nvdssr_faults
+    PRIVATE
+    -Wl,--wrap=gst_element_factory_make
+    -Wl,--wrap=gst_element_link
+    -Wl,--wrap=gst_pad_link
+    -Wl,--wrap=gst_nvdssr_make_muxer
+    -Wl,--wrap=gst_element_set_state
+    -Wl,--wrap=gst_element_sync_state_with_parent
+    -Wl,--wrap=gst_pad_chain)
+add_test(NAME nvdssr_faults COMMAND test_nvdssr_faults)
+set_tests_properties(nvdssr_faults PROPERTIES TIMEOUT 60)

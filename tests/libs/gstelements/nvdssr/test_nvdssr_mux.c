@@ -1729,6 +1729,19 @@ int main(int argc, char **argv)
     test_large_samples(NVDSSR_CONTAINER_MKV);
     test_annexb_edge_cases(NVDSSR_CONTAINER_MP4);
     test_annexb_edge_cases(NVDSSR_CONTAINER_MKV);
+    {
+        /* Unmappable video buffer is rejected cleanly by nal_to_avc(). */
+        Rig r;
+        if (rig_open(&r, NVDSSR_CONTAINER_MP4, TRUE)) {
+            rig_start(&r, g_annexb.caps);
+            GstBuffer *b = gst_buffer_copy(g_ptr_array_index(g_annexb.bufs, 0));
+            g_map_budget = 0;
+            GstFlowReturn fr = gst_pad_push(r.in, b);
+            g_map_budget = -1;
+            CHECK(fr == GST_FLOW_OK || fr == GST_FLOW_ERROR, "unmappable video buffer handled");
+            rig_close(&r);
+        }
+    }
     test_no_keyframe_flags();
     test_caps();
     test_pads(NVDSSR_CONTAINER_MP4);

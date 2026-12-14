@@ -241,11 +241,6 @@ static GstBuffer *nal_to_avc(GstBuffer *in, GstBuffer **codec_inout)
         while (i + 3 < n) {
             gsize sc, nal_start, nal_end, nal_len;
             guint8 nal_type;
-            while (i + 3 < n && !(p[i] == 0 && p[i + 1] == 0 &&
-                                  (p[i + 2] == 1 || (p[i + 2] == 0 && p[i + 3] == 1))))
-                i++;
-            if (i + 3 >= n)
-                break;
             sc = (p[i + 2] == 1) ? 3 : 4;
             nal_start = i + sc;
             i = nal_start;

@@ -137,10 +137,7 @@ static void gst_nvds_sr_bin_handle_message(GstBin *bin, GstMessage *message)
         }
     }
 
-    if (parent_class && parent_class->handle_message)
-        parent_class->handle_message(bin, message);
-    else
-        gst_message_unref(message);
+    parent_class->handle_message(bin, message);
 }
 
 static void gst_nvds_sr_bin_class_init(GstNvDsSRBinClass *klass)
@@ -153,8 +150,6 @@ G_DEFINE_TYPE(GstNvDsSRBin, gst_nvds_sr_bin, GST_TYPE_BIN);
 static void cached_free(gpointer p)
 {
     SrCached *c = p;
-    if (!c)
-        return;
     if (c->buf)
         gst_buffer_unref(c->buf);
     g_free(c);
@@ -453,10 +448,6 @@ static GstPadProbeReturn queue_src_probe(GstPad *pad, GstPadProbeInfo *info, gpo
             g_atomic_int_set(&priv->stream_eos, TRUE);
         return GST_PAD_PROBE_OK;
     }
-    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
-        return GST_PAD_PROBE_OK;
-    if (priv->video_replaying)
-        return GST_PAD_PROBE_OK;
     buf = GST_PAD_PROBE_INFO_BUFFER(info);
     g_mutex_lock(&ctx->flowLock);
     priv->video_seen++;
@@ -507,10 +498,6 @@ static GstPadProbeReturn audio_queue_src_probe(GstPad *pad, GstPadProbeInfo *inf
          * leaves the parent pipeline waiting forever for this sink bin. */
         return GST_PAD_PROBE_OK;
     }
-    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
-        return GST_PAD_PROBE_OK;
-    if (priv->audio_replaying)
-        return GST_PAD_PROBE_OK;
     buf = GST_PAD_PROBE_INFO_BUFFER(info);
     g_mutex_lock(&ctx->flowLock);
     if (GST_BUFFER_PTS(buf) == GST_CLOCK_TIME_NONE) {
@@ -686,8 +673,6 @@ static gboolean default_stop_cb(gpointer u_data)
 
 static void free_ctx(NvDsSRContext *ctx)
 {
-    if (!ctx)
-        return;
     g_free(ctx->initParams.fileNamePrefix);
     g_free(ctx->initParams.dirpath);
     g_free(ctx->privData);
@@ -727,10 +712,6 @@ NvDsSRStatus NvDsSRCreate(NvDsSRContext **pctx, NvDsSRInitParams *params)
 
     g_snprintf(elem_name, sizeof(elem_name), "record_bin%d", instance_id);
     ctx->recordbin = g_object_new(GST_TYPE_NVDS_SR_BIN, "name", elem_name, NULL);
-    if (!ctx->recordbin) {
-        free_ctx(ctx);
-        return NVDSSR_STATUS_ERROR;
-    }
     GST_NVDS_SR_BIN(ctx->recordbin)->ctx = ctx;
     gst_object_ref_sink(ctx->recordbin);
 

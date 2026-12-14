@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SPDX-FileCopyrightText: 2026 mainstream contributors */
+#include <dlfcn.h>
 #include <gst/gst.h>
 #include <stdio.h>
+#include <string.h>
 
 #ifndef GST_PLUGIN_DIR
 #define GST_PLUGIN_DIR "."
@@ -21,6 +23,24 @@ int main(int argc, char **argv)
     gst_init(&argc, &argv);
     char path[512];
     snprintf(path, sizeof path, "%s/gstnvdsanalytics.so", GST_PLUGIN_DIR);
+    if (argc > 1 && strcmp(argv[1], "static") == 0) {
+        void *dl = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+        CHECK(dl != NULL, "dlopen gstnvdsanalytics");
+        if (dl) {
+            void (*reg)(void) = (void (*)(void))dlsym(dl, "gst_plugin_nvdsanalytics_register");
+            CHECK(reg != NULL, "gst_plugin_nvdsanalytics_register symbol");
+            if (reg)
+                reg();
+        }
+        GstPlugin *sp = gst_registry_find_plugin(gst_registry_get(), "nvdsanalytics");
+        CHECK(sp != NULL, "static nvdsanalytics plugin registered");
+        if (sp)
+            gst_object_unref(sp);
+        if (g_fail)
+            return 1;
+        printf("gst nvdsanalytics static: ok\n");
+        return 0;
+    }
     GError *err = NULL;
     GstPlugin *p = gst_plugin_load_file(path, &err);
     CHECK(p != NULL, "load plugin");

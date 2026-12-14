@@ -62,14 +62,202 @@
 
 static int g_hide_system_mgx;
 static int g_hide_hip = 1;
+static int g_stub_hip;
+#define FAKE_HIP_DL ((void *)(uintptr_t)0x17)
+
+void *__real_calloc(size_t n, size_t size);
+void __real_free(void *p);
+
+static int g_hip_fail_malloc;
+static int g_hip_fail_stream_create;
+static int g_hip_fail_sync;
+static int g_hip_fail_event_rec_at;
+static int g_hip_event_rec_calls;
+static int g_hip_capturing_after_end;
+static int g_hip_free_calls;
+
+static int stub_hipGetDeviceCount(int *n)
+{
+    if (n)
+        *n = 1;
+    return 0;
+}
+static int stub_hipMalloc(void **p, size_t n)
+{
+    if (g_hip_fail_malloc)
+        return -1;
+    *p = __real_calloc(1, n ? n : 1);
+    return *p ? 0 : -1;
+}
+static int stub_hipFree(void *p)
+{
+    g_hip_free_calls++;
+    __real_free(p);
+    return 0;
+}
+static int stub_hipMemcpy(void *d, const void *s, size_t n, int k)
+{
+    (void)k;
+    memcpy(d, s, n);
+    return 0;
+}
+static int stub_hipMemset(void *d, int v, size_t n)
+{
+    memset(d, v, n);
+    return 0;
+}
+static int stub_hipStreamCreate(void **s)
+{
+    if (g_hip_fail_stream_create)
+        return -1;
+    *s = __real_calloc(1, 8);
+    return *s ? 0 : -1;
+}
+static int stub_hipStreamCreateWithFlags(void **s, unsigned flags)
+{
+    (void)flags;
+    return stub_hipStreamCreate(s);
+}
+static int stub_hipStreamDestroy(void *s)
+{
+    __real_free(s);
+    return 0;
+}
+static int stub_hipStreamSynchronize(void *s)
+{
+    (void)s;
+    return g_hip_fail_sync ? -1 : 0;
+}
+static int stub_hipEventCreateWithFlags(void **e, unsigned flags)
+{
+    (void)flags;
+    *e = __real_calloc(1, 8);
+    return *e ? 0 : -1;
+}
+static int stub_hipEventDestroy(void *e)
+{
+    __real_free(e);
+    return 0;
+}
+static int stub_hipEventRecord(void *e, void *s)
+{
+    (void)e;
+    (void)s;
+    g_hip_event_rec_calls++;
+    if (g_hip_fail_event_rec_at > 0 && g_hip_event_rec_calls == g_hip_fail_event_rec_at)
+        return -1;
+    return 0;
+}
+static int stub_hipStreamWaitEvent(void *s, void *e, unsigned flags)
+{
+    (void)s;
+    (void)e;
+    (void)flags;
+    return 0;
+}
+static int stub_hipStreamBeginCapture(void *s, int mode)
+{
+    (void)s;
+    (void)mode;
+    return 0;
+}
+static int stub_hipStreamEndCapture(void *s, void **g)
+{
+    (void)s;
+    *g = __real_calloc(1, 8);
+    return *g ? 0 : -1;
+}
+static int stub_hipStreamIsCapturing(void *s, int *st)
+{
+    (void)s;
+    *st = g_hip_capturing_after_end ? 1 : 0;
+    return 0;
+}
+static int stub_hipGraphInstantiate(void **exec, void *g, void *err, char *buf, size_t n)
+{
+    (void)g;
+    (void)err;
+    (void)buf;
+    (void)n;
+    *exec = __real_calloc(1, 8);
+    return *exec ? 0 : -1;
+}
+static int stub_hipGraphLaunch(void *exec, void *s)
+{
+    (void)exec;
+    (void)s;
+    return 0;
+}
+static int stub_hipGraphExecDestroy(void *exec)
+{
+    __real_free(exec);
+    return 0;
+}
+static int stub_hipGraphDestroy(void *g)
+{
+    __real_free(g);
+    return 0;
+}
+
 void *__real_dlopen(const char *path, int flags);
 void *__wrap_dlopen(const char *path, int flags)
 {
+    if (path && g_stub_hip && strstr(path, "libamdhip64"))
+        return FAKE_HIP_DL;
     if (path && g_hide_hip && strstr(path, "libamdhip64"))
         return NULL;
     if (path && g_hide_system_mgx && strstr(path, "libmigraphx_c"))
         return NULL;
     return __real_dlopen(path, flags);
+}
+
+void *__real_dlsym(void *handle, const char *symbol);
+void *__wrap_dlsym(void *handle, const char *symbol)
+{
+    if (g_stub_hip && handle == FAKE_HIP_DL && symbol) {
+        if (strcmp(symbol, "hipGetDeviceCount") == 0)
+            return (void *)stub_hipGetDeviceCount;
+        if (strcmp(symbol, "hipMalloc") == 0)
+            return (void *)stub_hipMalloc;
+        if (strcmp(symbol, "hipFree") == 0)
+            return (void *)stub_hipFree;
+        if (strcmp(symbol, "hipMemcpy") == 0)
+            return (void *)stub_hipMemcpy;
+        if (strcmp(symbol, "hipMemset") == 0)
+            return (void *)stub_hipMemset;
+        if (strcmp(symbol, "hipStreamCreate") == 0)
+            return (void *)stub_hipStreamCreate;
+        if (strcmp(symbol, "hipStreamCreateWithFlags") == 0)
+            return (void *)stub_hipStreamCreateWithFlags;
+        if (strcmp(symbol, "hipStreamDestroy") == 0)
+            return (void *)stub_hipStreamDestroy;
+        if (strcmp(symbol, "hipStreamSynchronize") == 0)
+            return (void *)stub_hipStreamSynchronize;
+        if (strcmp(symbol, "hipEventCreateWithFlags") == 0)
+            return (void *)stub_hipEventCreateWithFlags;
+        if (strcmp(symbol, "hipEventDestroy") == 0)
+            return (void *)stub_hipEventDestroy;
+        if (strcmp(symbol, "hipEventRecord") == 0)
+            return (void *)stub_hipEventRecord;
+        if (strcmp(symbol, "hipStreamWaitEvent") == 0)
+            return (void *)stub_hipStreamWaitEvent;
+        if (strcmp(symbol, "hipStreamBeginCapture") == 0)
+            return (void *)stub_hipStreamBeginCapture;
+        if (strcmp(symbol, "hipStreamEndCapture") == 0)
+            return (void *)stub_hipStreamEndCapture;
+        if (strcmp(symbol, "hipStreamIsCapturing") == 0)
+            return (void *)stub_hipStreamIsCapturing;
+        if (strcmp(symbol, "hipGraphInstantiate") == 0)
+            return (void *)stub_hipGraphInstantiate;
+        if (strcmp(symbol, "hipGraphLaunch") == 0)
+            return (void *)stub_hipGraphLaunch;
+        if (strcmp(symbol, "hipGraphExecDestroy") == 0)
+            return (void *)stub_hipGraphExecDestroy;
+        if (strcmp(symbol, "hipGraphDestroy") == 0)
+            return (void *)stub_hipGraphDestroy;
+        return NULL;
+    }
+    return __real_dlsym(handle, symbol);
 }
 
 static int g_fail;
@@ -1334,6 +1522,145 @@ static void test_hip_without_device(int has_async)
     no_live_handles("HIP without a device released every handle");
 }
 
+static void test_hip_stub(void)
+{
+    ProviderConfig cfg = cfg_for(NV_PROV_FP32, NULL);
+    ProviderCtx *ctx1 = NULL, *ctx2 = NULL;
+    ProviderProgram *p1 = NULL, *p2 = NULL;
+    ProviderTensor *out = NULL;
+    int32_t n_out = 0;
+    float a[24] = {1.f};
+    int64_t sh1[4] = {1, 3, 2, 2};
+    ProviderTensor dev = {.name = "A", .ptr = a, .shape = sh1, .shape_len = 4, .device = 1};
+
+    /* 1. Two concurrent device programs -> destroying the older walks g_streams (line 828). */
+    setenv("MAINSTREAM_MIGRAPHX_GRAPH", "1", 1);
+    model1("A", 1, 3, 2, 2);
+    CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx1) == NV_PROV_OK &&
+              provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx2) == NV_PROV_OK,
+          "create two contexts");
+    CHECK(provider_program_get(ctx1, sh1, 4, 1, &p1) == NV_PROV_OK, "compile p1");
+    CHECK(provider_program_get(ctx2, sh1, 4, 1, &p2) == NV_PROV_OK, "compile p2");
+    CHECK(provider_run(ctx1, p1, &dev, 1, &out, &n_out) == NV_PROV_OK, "run p1");
+    CHECK(provider_run(ctx2, p2, &dev, 1, &out, &n_out) == NV_PROV_OK, "run p2");
+    provider_destroy(ctx1); /* walks g_streams past p2 to release p1 */
+
+    /* 2. Input readiness event failure sets graph_needs_drain; next run with sync fail
+     * exercises real_graph_ensure_idle & validate_real_inputs failure (912-913, 1061-1063,
+     * 2051-2052). */
+    g_hip_event_rec_calls = 0;
+    g_hip_fail_event_rec_at = 1;
+    CHECK(provider_run(ctx2, p2, &dev, 1, &out, &n_out) == NV_PROV_ERR_RUN,
+          "ready event failure fails run");
+    g_hip_fail_event_rec_at = 0;
+    g_hip_fail_sync = 1;
+    CHECK(provider_run(ctx2, p2, &dev, 1, &out, &n_out) == NV_PROV_ERR_RUN,
+          "drain sync failure fails validate_real_inputs");
+    g_hip_fail_sync = 0;
+    CHECK(provider_run(ctx2, p2, &dev, 1, &out, &n_out) == NV_PROV_OK,
+          "drain succeeds once sync recovers");
+    provider_destroy(ctx2);
+
+    /* 3. Graph input staging hipMalloc failure (1204-1205). */
+    CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx1) == NV_PROV_OK,
+          "ctx for graph malloc fail");
+    CHECK(mgx_graph_capture_scope(ctx1, 1) == NV_PROV_OK, "enable graph capture 3");
+    CHECK(provider_program_get(ctx1, sh1, 4, 1, &p1) == NV_PROV_OK,
+          "compile for graph malloc fail");
+    g_hip_fail_malloc = 1;
+    CHECK(provider_run(ctx1, p1, &dev, 1, &out, &n_out) == NV_PROV_ERR_RUN,
+          "graph input staging hipMalloc failure");
+    g_hip_fail_malloc = 0;
+    provider_destroy(ctx1);
+
+    /* 4. Capture invalidated -> fallback stream created, fallback ready_event fails (1091-1093). */
+    CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx1) == NV_PROV_OK,
+          "ctx for fallback event fail");
+    CHECK(mgx_graph_capture_scope(ctx1, 1) == NV_PROV_OK, "enable graph capture 4");
+    CHECK(provider_program_get(ctx1, sh1, 4, 1, &p1) == NV_PROV_OK,
+          "compile for fallback event fail");
+    CHECK(provider_run(ctx1, p1, &dev, 1, &out, &n_out) == NV_PROV_OK, "warm 1");
+    CHECK(provider_run(ctx1, p1, &dev, 1, &out, &n_out) == NV_PROV_OK, "warm 2");
+    g_hip_capturing_after_end = 1;
+    g_hip_event_rec_calls = 0;
+    g_hip_fail_event_rec_at = 2; /* 1st succeeds before capture, 2nd fails on fallback stream */
+    CHECK(provider_run(ctx1, p1, &dev, 1, &out, &n_out) == NV_PROV_ERR_RUN,
+          "fallback input readiness event failure");
+    g_hip_fail_event_rec_at = 0;
+    g_hip_capturing_after_end = 0;
+    provider_destroy(ctx1);
+
+    /* 5. Capture invalidated + hipStreamCreate fails leaves owner->stream NULL;
+     * subsequent run with hipStreamCreate failing hits 1051-1052. */
+    CHECK(provider_create(&cfg, NV_PROV_MIGRAPHX, &ctx1) == NV_PROV_OK,
+          "ctx for null fallback stream");
+    CHECK(mgx_graph_capture_scope(ctx1, 1) == NV_PROV_OK, "enable graph capture 5");
+    CHECK(provider_program_get(ctx1, sh1, 4, 1, &p1) == NV_PROV_OK,
+          "compile for null fallback stream");
+    CHECK(provider_run(ctx1, p1, &dev, 1, &out, &n_out) == NV_PROV_OK, "warm 1b");
+    CHECK(provider_run(ctx1, p1, &dev, 1, &out, &n_out) == NV_PROV_OK, "warm 2b");
+    g_hip_capturing_after_end = 1;
+    g_hip_fail_stream_create = 1;
+    CHECK(provider_run(ctx1, p1, &dev, 1, &out, &n_out) == NV_PROV_ERR_RUN,
+          "retire invalidated capture stream fails when stream create fails");
+    g_hip_capturing_after_end = 0;
+    CHECK(provider_run(ctx1, p1, &dev, 1, &out, &n_out) == NV_PROV_ERR_RUN,
+          "fallback stream creation fails on next run");
+    g_hip_fail_stream_create = 0;
+    provider_destroy(ctx1);
+    unsetenv("MAINSTREAM_MIGRAPHX_GRAPH");
+
+    /* 6. batch_mode=1, batch_fixed=2, compiled batch=3, input batch=1 -> pads to 2 != 3
+     * (1193-1194). */
+    model1("A", 3, 3, 2, 2);
+    C->ignore_input_shapes = 1;
+    ProviderConfig pad2 = cfg;
+    pad2.batch_mode = 1;
+    pad2.batch_fixed = 2;
+    CHECK(provider_create(&pad2, NV_PROV_MIGRAPHX, &ctx1) == NV_PROV_OK, "ctx for pad mismatch");
+    CHECK(provider_program_get(ctx1, sh1, 4, 1, &p1) == NV_PROV_OK, "compile batch_fixed=2");
+    CHECK(provider_run(ctx1, p1, &dev, 1, &out, &n_out) == NV_PROV_ERR_RUN,
+          "compiled batch 3 vs padded batch 2 fails in real_run");
+    provider_destroy(ctx1);
+    C->ignore_input_shapes = 0;
+
+    /* 7. Device staging capacity growth frees old device buffer via g_hipFree (2031). */
+    memset(C, 0, sizeof *C);
+    C->n_params = 2;
+    C->ignore_input_shapes = 1;
+    snprintf(C->param_names[0], sizeof C->param_names[0], "A");
+    C->param_rank[0] = 4;
+    C->param_dims[0][0] = 2;
+    C->param_dims[0][1] = 1;
+    C->param_dims[0][2] = 2;
+    C->param_dims[0][3] = 2;
+    snprintf(C->param_names[1], sizeof C->param_names[1], "B");
+    C->param_rank[1] = 4;
+    C->param_dims[1][0] = 2;
+    C->param_dims[1][1] = 3;
+    C->param_dims[1][2] = 2;
+    C->param_dims[1][3] = 2;
+    int64_t sha[4] = {1, 1, 2, 2};
+    int64_t shb[4] = {1, 3, 2, 2};
+    ProviderTensor d_ab[2] = {
+        {.name = "A", .ptr = a, .shape = sha, .shape_len = 4, .device = 1},
+        {.name = "B", .ptr = a, .shape = shb, .shape_len = 4, .device = 1},
+    };
+    ProviderTensor d_ba[2] = {
+        {.name = "B", .ptr = a, .shape = shb, .shape_len = 4, .device = 1},
+        {.name = "A", .ptr = a, .shape = sha, .shape_len = 4, .device = 1},
+    };
+    CHECK(provider_create(&pad2, NV_PROV_MIGRAPHX, &ctx1) == NV_PROV_OK, "ctx for staging growth");
+    CHECK(provider_program_get(ctx1, sha, 4, 1, &p1) == NV_PROV_OK, "compile 2-input pad2");
+    g_hip_free_calls = 0;
+    CHECK(provider_run(ctx1, p1, d_ab, 2, &out, &n_out) == NV_PROV_OK, "device pad [A, B]");
+    CHECK(provider_run(ctx1, p1, d_ba, 2, &out, &n_out) == NV_PROV_OK,
+          "device pad [B, A] grows stage[0]");
+    CHECK(g_hip_free_calls > 0, "growing device staging freed prior buffer");
+    provider_destroy(ctx1);
+    C->ignore_input_shapes = 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "full";
@@ -1388,6 +1715,11 @@ int main(int argc, char **argv)
             if (!hip_reports_no_device())
                 return 0;
             test_hip_without_device(dlsym(h, "migraphx_program_run_async") != NULL);
+        }
+        else if (strcmp(mode, "hip_stub") == 0) {
+            g_hide_hip = 0;
+            g_stub_hip = 1;
+            test_hip_stub();
         }
         else {
             fprintf(stderr, "FAIL: unknown mode %s\n", mode);

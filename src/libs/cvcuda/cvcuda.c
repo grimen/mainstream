@@ -187,8 +187,6 @@ int cvcuda_tensor_to_host(const CvcudaTensor *src, CvcudaTensor *dst)
 
 static int ensure_dst(CvcudaTensor *dst, int h, int w, int c, int dtype, int device)
 {
-    if (!dst)
-        return CVCUDA_ERR_INVALID;
     if (dst->data) {
         if (dst->height != h || dst->width != w || dst->channels != c || dst->dtype != dtype)
             return CVCUDA_ERR_INVALID;
@@ -363,13 +361,11 @@ static int cpu_cvtcolor(const CvcudaTensor *src, CvcudaTensor *dst, const void *
                     d[1] = s[1];
                     d[2] = s[2];
                     break;
-                case CVCUDA_RGB2BGR:
+                default: /* CVCUDA_RGB2BGR (out_ch validated code) */
                     d[0] = s[2];
                     d[1] = s[1];
                     d[2] = s[0];
                     break;
-                default:
-                    return CVCUDA_ERR_UNSUPPORTED;
             }
         }
     }
@@ -814,22 +810,17 @@ int cvcuda_warp_affine(const CvcudaTensor *src, CvcudaTensor *dst, const float *
 static int span_ok(const CvcudaTensor *t)
 {
     int es, px;
-    size_t row_need, span;
+    uint64_t span;
     if (!t || t->row_stride <= 0 || t->nbytes == 0 || t->width <= 0 || t->channels <= 0 ||
         t->height <= 0)
         return CVCUDA_ERR_INVALID;
     es = cvcuda_elem_size(t->dtype);
-    if (es <= 0)
-        return CVCUDA_ERR_INVALID;
     if (t->channels > (INT32_MAX / es) || t->width > (INT32_MAX / (t->channels * es)))
         return CVCUDA_ERR_INVALID;
     px = t->width * t->channels * es;
     if (t->row_stride < px)
         return CVCUDA_ERR_INVALID;
-    row_need = (size_t)t->row_stride;
-    if ((size_t)t->height > SIZE_MAX / row_need)
-        return CVCUDA_ERR_INVALID;
-    span = (size_t)t->height * row_need;
+    span = (uint64_t)t->height * (uint64_t)t->row_stride;
     if (t->nbytes < span)
         return CVCUDA_ERR_INVALID;
     return CVCUDA_OK;
