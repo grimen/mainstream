@@ -1,16 +1,18 @@
 # Mainstream website
 
 The website is a static, dependency-free site in this directory. `.nojekyll`
-disables Jekyll processing. `build_parity.py` regenerates the parity table in
-`index.html` from a parity report (`just parity` writes `build/parity.json`) and
-refreshes tracked reference links. Without a report it writes a placeholder, so the
-committed page never carries a stale result.
+disables Jekyll processing. `build_parity.py` regenerates the feature, module,
+and example/app coverage matrix in `index.html` from `tests/parity/features.tsv`
+and the locked coverage baselines (`tests/coverage/baseline-gpu.json` and
+`tests/coverage/baseline.json`), and refreshes tracked reference links. Passing
+`--report build/parity.json` (produced by `just parity`) overlays live per-test
+pass/fail/not-proven verdicts on top of the matrix.
 
 Run locally from the repository root:
 
 ```sh
-python3 site/build_parity.py                             # placeholder
-python3 site/build_parity.py --report build/parity.json  # from a run
+python3 site/build_parity.py                             # from features.tsv + coverage baselines
+python3 site/build_parity.py --report build/parity.json  # overlay live parity run verdicts
 python3 -m http.server --directory site 8000
 ```
 

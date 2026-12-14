@@ -27,7 +27,25 @@ LLMS = SITE / "llms.txt"
 
 SKIP_TAGS = {"a", "script", "style", "pre", "h1", "h2", "h3", "summary", "button", "title", "kbd",
              "select", "option", "label", "caption", "thead", "time", "footer", "head", "nav"}
-SKIP_CLASSES = {"sr-only", "hiscore", "c", "bar", "stage", "badges", "clone", "tag", "st", "grp", "chips", "pm-tools", "n"}
+SKIP_CLASSES = {
+    "sr-only",
+    "hiscore",
+    "c",
+    "bar",
+    "stage",
+    "badges",
+    "clone",
+    "tag",
+    "st",
+    "grp",
+    "chips",
+    "pm-tools",
+    "n",
+    "mod",
+    "ev",
+    "cov",
+    "egpu-tag",
+}
 SCOPES = {"section", "tbody"}
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 

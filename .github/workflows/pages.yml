@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - tests/parity/**
+      - tests/coverage/**
       - site/**
       - .github/workflows/pages.yml
   workflow_dispatch:
