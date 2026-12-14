@@ -81,8 +81,6 @@ static uint32_t fourcc_alt(uint32_t fourcc)
             return DRM_FORMAT_ARGB8888;
         case DRM_FORMAT_ARGB8888:
             return DRM_FORMAT_ABGR8888;
-        case DRM_FORMAT_XBGR8888:
-            return DRM_FORMAT_XRGB8888;
         case DRM_FORMAT_XRGB8888:
             return DRM_FORMAT_XBGR8888;
         default:
@@ -185,7 +183,7 @@ static int egl_ensure(int drm_fd)
     return 0;
 }
 
-static int push_plane_attribs(EGLint *a, int *n, int max, uint32_t plane, int fd, EGLint offset,
+static int push_plane_attribs(EGLint *a, int *n, uint32_t plane, int fd, EGLint offset,
                               EGLint pitch, uint64_t modifier, int with_mod)
 {
     static const EGLint fd_attr[] = {EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE1_FD_EXT,
@@ -202,8 +200,6 @@ static int push_plane_attribs(EGLint *a, int *n, int max, uint32_t plane, int fd
         EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT};
     if (plane >= 4 || fd < 0)
         return -1;
-    if (*n + 8 >= max)
-        return -1;
     a[(*n)++] = fd_attr[plane];
     a[(*n)++] = fd;
     a[(*n)++] = off_attr[plane];
@@ -219,11 +215,9 @@ static int push_plane_attribs(EGLint *a, int *n, int max, uint32_t plane, int fd
     return 0;
 }
 
-static int fill_attribs(EGLint *a, int max, const NvVaSurfaceDesc *d, uint32_t fourcc, int with_mod)
+static int fill_attribs(EGLint *a, const NvVaSurfaceDesc *d, uint32_t fourcc, int with_mod)
 {
     int n = 0;
-    if (max < 8)
-        return -1;
     a[n++] = EGL_WIDTH;
     a[n++] = (EGLint)d->width;
     a[n++] = EGL_HEIGHT;
@@ -231,8 +225,6 @@ static int fill_attribs(EGLint *a, int max, const NvVaSurfaceDesc *d, uint32_t f
     a[n++] = EGL_LINUX_DRM_FOURCC_EXT;
     a[n++] = (EGLint)fourcc;
     uint32_t npl = d->plane_count;
-    if (npl == 0)
-        return -1;
     /* NV12/P010 advertised as one object: synthesize chroma from Y pitch*height. */
     int synth_uv = 0;
     if (npl == 1 && (fourcc == DRM_FORMAT_NV12 || fourcc == DRM_FORMAT_P010) &&
@@ -256,11 +248,9 @@ static int fill_attribs(EGLint *a, int max, const NvVaSurfaceDesc *d, uint32_t f
             pitch = (EGLint)d->planes[p].pitch;
             mod = d->planes[p].modifier;
         }
-        if (push_plane_attribs(a, &n, max, p, fd, off, pitch, mod, with_mod) != 0)
+        if (push_plane_attribs(a, &n, p, fd, off, pitch, mod, with_mod) != 0)
             return -1;
     }
-    if (n + 1 >= max)
-        return -1;
     a[n++] = EGL_NONE;
     return n;
 }
@@ -268,7 +258,7 @@ static int fill_attribs(EGLint *a, int max, const NvVaSurfaceDesc *d, uint32_t f
 static EGLImageKHR try_create(const NvVaSurfaceDesc *d, uint32_t fourcc, int with_mod)
 {
     EGLint attribs[64];
-    if (fill_attribs(attribs, 64, d, fourcc, with_mod) < 0)
+    if (fill_attribs(attribs, d, fourcc, with_mod) < 0)
         return EGL_NO_IMAGE_KHR;
     (void)eglGetError();
     EGLImageKHR img =

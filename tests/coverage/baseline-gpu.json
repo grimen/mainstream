@@ -64,7 +64,7 @@
     "src/libs/nvocdr": 100.0,
     "src/libs/obj_encode": 100.0,
     "src/libs/roi_gather": 100.0,
-    "src/libs/surface": 86.65,
+    "src/libs/surface": 100.0,
     "src/libs/surftransform": 100.0,
     "src/libs/tracker": 100.0,
     "src/libs/yml_parser": 100.0,

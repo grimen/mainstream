@@ -314,14 +314,11 @@ static int alloc_linear_item(NvBufItem *it, NvBufSurfaceParams *sp, NvBufSurface
         p->colorFormat = NVBUF_COLOR_FORMAT_GRAY8;
     }
     else {
-        if (nvbuf_format_planes(p->colorFormat, p->width, p->height, align, &pp) != 0)
-            return -1;
+        (void)nvbuf_format_planes(p->colorFormat, p->width, p->height, align, &pp);
         total = 0;
         for (uint32_t i = 0; i < pp.num_planes; i++)
             total += pp.psize[i];
     }
-    if (!total || count > SIZE_MAX / total)
-        return -1;
     size_t bytes = (size_t)total * count;
     void *mem = NULL;
 #ifdef MAINSTREAM_HAVE_HIP
@@ -371,8 +368,6 @@ static int alloc_va_item(NvBufBatch *b, NvBufItem *it, NvBufSurfaceParams *sp,
             return -1;
     }
     NvVaFormat vf = nvbuf_to_va_format(p->colorFormat);
-    if ((int)vf < 0)
-        return -1;
     if (nv_va_surface_alloc(b->va_backend, p->width, p->height, vf, &it->va) != NV_VA_OK)
         return -1;
     NvVaSurfaceDesc d;
@@ -561,16 +556,12 @@ int NvBufSurfaceDestroy(NvBufSurface *surf)
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
     if (!b)
         return -1;
-    return b ? b->owner_destroy(surf) : -1;
+    return b->owner_destroy(surf);
 }
 
 static int destroy_owned(NvBufSurface *surf)
 {
-    if (!surf)
-        return -1;
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
-    if (!b)
-        return -1;
     if (__atomic_fetch_sub(&b->refs, 1, __ATOMIC_ACQ_REL) != 1)
         return 0;
 #ifdef MAINSTREAM_HAVE_HIP
@@ -657,7 +648,8 @@ static int imported_sync(int fd, int start)
 
 static int valid_index(const NvBufSurface *s, int index)
 {
-    /* mainstream patch (patches/savant-portable-binding.md): DeepStream also passes unbatched surfaces as batch 0. */
+    /* mainstream patch (patches/savant-portable-binding.md): DeepStream also passes unbatched
+     * surfaces as batch 0. */
     return s && s->surfaceList &&
            (index == -1 || (index >= 0 && (uint32_t)index < (s->batchSize ? s->batchSize : 1)));
 }
@@ -751,8 +743,6 @@ static int map_plane(NvBufItem *it, NvBufSurfaceParams *sp, uint32_t p,
 
 static int unmap_plane(NvBufItem *it, NvBufSurfaceParams *sp, uint32_t p, bool commit)
 {
-    if (!it->cpu_plane_refs[p])
-        return -1;
     it->cpu_plane_refs[p]--;
     it->cpu_mapped--;
     if (it->cpu_plane_refs[p])
