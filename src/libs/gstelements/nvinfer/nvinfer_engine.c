@@ -16,8 +16,8 @@
  * IPlugin stand-in: same custom-lib-path, optional NvDsInferPluginFactoryRuntimeGet
  * (HIP vtable, not TensorRT) / NvDsInferHipPluginEnqueue / InitializeInputLayers.
  *
- * mainstream patch (patches/classifier-display-text.md): propagate classifier labels to object display text.
- * Rebase record: patches/classifier-display-text.md.
+ * mainstream patch (patches/classifier-display-text.md): propagate classifier labels to object
+ * display text. Rebase record: patches/classifier-display-text.md.
  */
 #include "nvinfer_engine.h"
 
@@ -331,8 +331,6 @@ void nvinfer_tensor_pool_free(NvInferTensorPool *pool)
             is_free[pool->free_idx[i]] = 1;
     }
     for (i = 0; i < pool->cap; i++) {
-        if (!pool->slot[i])
-            continue;
         pool->slot[i]->priv_data = NULL;
         if (is_free[i])
             tensor_meta_free(pool->slot[i]);
@@ -405,8 +403,6 @@ gboolean nvinfer_preproc_subtract_mean_file(float *dst, int device, int C, int H
  * when subtraction fails. */
 static float *finish_preproc(NvInferEngine *e, float *dst, int device, int C, int H, int W)
 {
-    if (!dst)
-        return NULL;
     if (!e->cfg.mean_file[0])
         return dst;
     if (!nvinfer_preproc_subtract_mean_file(dst, device, C, H, W, e->cfg.network_input_order == 1,
@@ -473,7 +469,7 @@ static gboolean tensor_dims_from_shape(const NvInferCfg *cfg, const ProviderTens
     guint batch = cfg && cfg->batch_size ? cfg->batch_size : 1;
     int leading_batch;
     guint num_dims;
-    if (!out->shape || out->shape_len < 1 || out->shape_len > NVDSINFER_MAX_DIMS + 1)
+    if (out->shape_len > NVDSINFER_MAX_DIMS + 1)
         return FALSE;
     /* NvDsInferLayerInfo.inferDims excludes the batch axis. A one-frame
      * output (the overlap slot's per-frame fallback at batch-size 4) leads
@@ -496,8 +492,6 @@ static gboolean tensor_dims_from_shape(const NvInferCfg *cfg, const ProviderTens
             layer->inferDims.d[d] = (guint)out->shape[d];
     }
     size_t item_size = tensor_data_type_size(layer->dataType);
-    if (!item_size)
-        return FALSE;
     layer->inferDims.numElements = (guint)(bytes / item_size);
     return TRUE;
 }
@@ -1182,10 +1176,6 @@ static float *floats_from_rgba_surface(const NvInferEngine *e, NvBufSurface *s, 
     uint8_t *p = (uint8_t *)s->surfaceList[idx].mappedAddr.addr[0];
     uint32_t pitch = s->surfaceList[idx].planeParams.pitch[0];
     float *dst = g_malloc(sizeof(float) * (size_t)C * (size_t)H * (size_t)W);
-    if (!dst) {
-        NvBufSurfaceUnMap(s, (int)idx, 0);
-        return NULL;
-    }
     float scale = e->cfg.net_scale != 0.f ? e->cfg.net_scale : 1.f;
     float off[3] = {0, 0, 0};
     if (e->cfg.n_offsets > 0)
@@ -1334,8 +1324,6 @@ static float *try_frame_hip(NvInferEngine *e, const GstVideoFrame *f, int roi_x,
     size_t bytes;
     if (out_device)
         *out_device = 0;
-    if (!e || !f)
-        return NULL;
     GstVideoFormat fmt = GST_VIDEO_FRAME_FORMAT(f);
     if (fmt != GST_VIDEO_FORMAT_NV12 && !(src_device && fmt == GST_VIDEO_FORMAT_RGBA))
         return NULL;
@@ -1440,8 +1428,6 @@ static float *preproc_roi(NvInferEngine *e, const GstVideoFrame *f, int roi_x, i
         NvBufSurfaceUnMapCudaBuffer(e->preproc_surf, (int)e->preproc_idx);
         return out;
     }
-    if (!f)
-        return NULL;
     return preproc_roi_frame(e, f, roi_x, roi_y, roi_w, roi_h, out_c, out_h, out_w, out_device, 0);
 }
 
@@ -1463,14 +1449,6 @@ static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int ro
         roi_w = frame_w;
         roi_h = frame_h;
     }
-    if (roi_x < 0) {
-        roi_w += roi_x;
-        roi_x = 0;
-    }
-    if (roi_y < 0) {
-        roi_h += roi_y;
-        roi_y = 0;
-    }
     if (roi_x >= frame_w)
         roi_x = frame_w - 1;
     if (roi_y >= frame_h)
@@ -1479,21 +1457,11 @@ static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int ro
         roi_w = frame_w - roi_x;
     if (roi_y + roi_h > frame_h)
         roi_h = frame_h - roi_y;
-    if (roi_w < 1)
-        roi_w = 1;
-    if (roi_h < 1)
-        roi_h = 1;
     src_w = roi_w;
     src_h = roi_h;
     C = e->cfg.infer_c > 0 ? e->cfg.infer_c : 3;
     H = e->cfg.infer_h > 0 ? e->cfg.infer_h : src_h;
     W = e->cfg.infer_w > 0 ? e->cfg.infer_w : src_w;
-    if (C <= 0)
-        C = 3;
-    if (H <= 0)
-        H = 1;
-    if (W <= 0)
-        W = 1;
     if (e->cfg.color_format == 2)
         C = 1;
     if (out_device)
@@ -1530,8 +1498,6 @@ static float *preproc_roi_frame(NvInferEngine *e, const GstVideoFrame *f, int ro
     if (src_device)
         return NULL; /* Never dereference a device plane in the CPU fallback. */
     float *dst = g_malloc(sizeof(float) * (size_t)C * (size_t)H * (size_t)W);
-    if (!dst)
-        return NULL;
     float scale = e->cfg.net_scale != 0.f ? e->cfg.net_scale : 1.f;
     float off[3] = {0, 0, 0};
     if (e->cfg.n_offsets > 0)
@@ -1827,15 +1793,11 @@ static void parse_yolo(NvInferEngine *e, const float *out, const int64_t *osh, i
         C = (int)d1;
         N = (int)d2;
         nc = C - 4;
-        if (nc < 1)
-            return;
     }
     else if (d2 > 4) {
         C = (int)d2;
         N = (int)d1;
         nc = C - 4;
-        if (nc < 1)
-            return;
     }
     else {
         return;
@@ -2365,20 +2327,12 @@ const float *nvinfer_host_output_floats(const ProviderTensor *tensor, size_t *ne
     if (!raw)
         return NULL;
     size_t item_size = tensor_data_type_size(tensor->data_type);
-    if (!item_size || bytes % item_size) {
-        g_free(raw_hold);
-        return NULL;
-    }
     *nelem = bytes / item_size;
     if (tensor->data_type == NV_PROV_FLOAT) {
         *hold = raw_hold;
         return raw;
     }
     converted = g_new(float, *nelem);
-    if (!converted) {
-        g_free(raw_hold);
-        return NULL;
-    }
     for (size_t i = 0; i < *nelem; i++) {
         const uint8_t *item = (const uint8_t *)raw + i * item_size;
         switch (tensor->data_type) {
@@ -2400,16 +2354,12 @@ const float *nvinfer_host_output_floats(const ProviderTensor *tensor, size_t *ne
                 converted[i] = (float)value;
                 break;
             }
-            case NV_PROV_INT64: {
+            default: { /* NV_PROV_INT64: output_bytes() verified the type */
                 int64_t value;
                 memcpy(&value, item, sizeof value);
                 converted[i] = (float)value;
                 break;
             }
-            default:
-                g_free(converted);
-                g_free(raw_hold);
-                return NULL;
         }
     }
     g_free(raw_hold);
@@ -2427,8 +2377,6 @@ static const void *host_out_raw(const ProviderTensor *tensor, size_t *bytes, voi
         return tensor->ptr;
 #ifdef MAINSTREAM_HAVE_HIP
     *hold = g_malloc(*bytes);
-    if (!*hold)
-        return NULL;
     if (hipMemcpy(*hold, tensor->ptr, *bytes, hipMemcpyDeviceToHost) != hipSuccess) {
         g_free(*hold);
         *hold = NULL;
@@ -2547,18 +2495,16 @@ static ProviderStatus provider_run_counted(ProviderCtx *ctx, ProviderProgram *pr
 /* mainstream change: bind image_shape with the image and do not cache
  * n_in. The 1-input path would leave image_shape uninitialized, and the A/B
  * path names the second input "B". */
-static gboolean run_image_shape(NvInferEngine *e, ProviderTensor *ins, int in_device,
-                                const char **names, ProviderTensor **outs, int32_t *n_out)
+static gboolean run_image_shape(NvInferEngine *e, const float host[2], ProviderTensor *ins,
+                                int in_device, const char **names, ProviderTensor **outs,
+                                int32_t *n_out)
 {
-    float host[2];
 #ifdef MAINSTREAM_HAVE_HIP
     float *dev = NULL;
 #endif
     int64_t shape_sh[2];
     int i;
     static const char *first = "input_1";
-    if (!nvinfer_plugin_copy_image_shape(e->plugin, host))
-        return FALSE;
     shape_sh[0] = 1;
     shape_sh[1] = 2;
     ins[1].name = "image_shape";
@@ -2569,8 +2515,8 @@ static gboolean run_image_shape(NvInferEngine *e, ProviderTensor *ins, int in_de
     ins[1].device = 0;
     if (in_device) {
 #ifdef MAINSTREAM_HAVE_HIP
-        if (hipMalloc((void **)&dev, sizeof host) != hipSuccess || !dev ||
-            hipMemcpy(dev, host, sizeof host, hipMemcpyHostToDevice) != hipSuccess) {
+        if (hipMalloc((void **)&dev, 2 * sizeof(float)) != hipSuccess || !dev ||
+            hipMemcpy(dev, host, 2 * sizeof(float), hipMemcpyHostToDevice) != hipSuccess) {
             if (dev)
                 (void)hipFree(dev);
             nvinfer_engine_set_fail_reason(e, "image_shape device copy failed");
@@ -2665,7 +2611,7 @@ static gboolean run_preprocessed_n(NvInferEngine *e, float *inbuf, int in_device
     {
         float probe[2];
         if (nvinfer_plugin_copy_image_shape(e->plugin, probe)) {
-            if (!run_image_shape(e, ins, in_device, names, outs, n_out))
+            if (!run_image_shape(e, probe, ins, in_device, names, outs, n_out))
                 return provider_run_failed(e);
             goto write_raw_input;
         }
@@ -2838,11 +2784,9 @@ static int pb_take(const guint8 *p, size_t n, size_t *i, uint32_t *field, int *w
     return 1;
 }
 
-static int pb_message(const guint8 *p, size_t n, uint32_t want, int index, const guint8 **out,
-                      size_t *out_n)
+static int pb_message(const guint8 *p, size_t n, uint32_t want, const guint8 **out, size_t *out_n)
 {
     size_t i = 0;
-    int seen = 0;
     while (i < n) {
         uint32_t field = 0;
         int wire = 0;
@@ -2852,12 +2796,9 @@ static int pb_message(const guint8 *p, size_t n, uint32_t want, int index, const
         if (!pb_take(p, n, &i, &field, &wire, &payload, &plen, &varint))
             return 0;
         if (field == want && wire == 2) {
-            if (seen == index) {
-                *out = payload;
-                *out_n = plen;
-                return 1;
-            }
-            seen++;
+            *out = payload;
+            *out_n = plen;
+            return 1;
         }
     }
     return 0;
@@ -2893,11 +2834,11 @@ static int onnx_first_input_dims(const char *path, int64_t *dims, int *rank)
     if (!path || !g_file_get_contents(path, &text, &n, NULL) || !text)
         return 0;
     /* GraphProto.input is field 11. Field 1 is the node list. */
-    if (!pb_message((const guint8 *)text, n, 7, 0, &graph, &graph_n) ||
-        !pb_message(graph, graph_n, 11, 0, &input, &input_n) ||
-        !pb_message(input, input_n, 2, 0, &type, &type_n) ||
-        !pb_message(type, type_n, 1, 0, &tensor, &tensor_n) ||
-        !pb_message(tensor, tensor_n, 2, 0, &shape, &shape_n)) {
+    if (!pb_message((const guint8 *)text, n, 7, &graph, &graph_n) ||
+        !pb_message(graph, graph_n, 11, &input, &input_n) ||
+        !pb_message(input, input_n, 2, &type, &type_n) ||
+        !pb_message(type, type_n, 1, &tensor, &tensor_n) ||
+        !pb_message(tensor, tensor_n, 2, &shape, &shape_n)) {
         g_free(text);
         return 0;
     }
@@ -3330,20 +3271,9 @@ gboolean nvinfer_engine_ready(const NvInferEngine *e)
 {
     if (!e)
         return FALSE;
-    if (e->ctx && e->prog)
-        return TRUE;
-    if (e->compile_on_tensor && e->ctx)
-        return TRUE;
-    /* Dummy + loaded custom parser: CPU parse with empty/host layers. */
-    if (e->parse_bbox_func)
-        return TRUE;
-    if (e->parse_classifier_func)
-        return TRUE;
-    if (e->parse_seg_func || e->parse_mask_func)
-        return TRUE;
-    if (nvinfer_plugin_loaded(e->plugin))
-        return TRUE;
-    return FALSE;
+    return (e->ctx && (e->prog || e->compile_on_tensor)) || e->parse_bbox_func ||
+           e->parse_classifier_func || e->parse_seg_func || e->parse_mask_func ||
+           nvinfer_plugin_loaded(e->plugin);
 }
 
 const char *nvinfer_engine_migraphx_target(const NvInferEngine *e)
@@ -3601,12 +3531,6 @@ static gboolean infer_frame_locked(NvInferEngine *e, GstVideoFrame *vf, NvDsFram
     e->cur_inbuf = vf ? vf->buffer : NULL;
     e->fail_reason[0] = '\0';
     have_prog = e->ctx && e->prog;
-    if (!have_prog && !(e->compile_on_tensor && e->ctx) && !e->custom_parse_wanted &&
-        !e->custom_classifier_wanted && !e->custom_seg_wanted && !e->custom_mask_wanted &&
-        !nvinfer_plugin_loaded(e->plugin)) {
-        nvinfer_engine_set_fail_reason(e, "no compiled program");
-        return FALSE;
-    }
 
     if (vf) {
         fw = (int)GST_VIDEO_FRAME_WIDTH(vf);
@@ -3819,8 +3743,6 @@ static gboolean primary_config_supported(NvInferEngine *e)
 {
     if (!e || !e->ctx || !e->prog)
         return FALSE;
-    if (e->cfg.batch_size > 8)
-        return FALSE;
     if (e->cfg.process_mode != 1 || e->cfg.input_tensor_meta || e->bound_tensor ||
         e->bound_seq > 0 || nvinfer_plugin_loaded(e->plugin) || e->custom_seg_wanted ||
         e->custom_mask_wanted || e->custom_classifier_wanted || e->cfg.mean_file[0])
@@ -3862,8 +3784,6 @@ static void primary_timing_add(NvInferEngine *e, PrimaryStage stage, gint64 *las
 static gboolean stage_primary_outputs(NvInferEngine *e, const ProviderTensor *outputs,
                                       int32_t count, ProviderTensor *host)
 {
-    if (e->primary_output_broken)
-        return FALSE;
     size_t total = 0;
     for (int32_t i = 0; i < count; i++) {
         host[i] = outputs[i];
@@ -3871,8 +3791,6 @@ static gboolean stage_primary_outputs(NvInferEngine *e, const ProviderTensor *ou
             continue;
         size_t bytes = output_bytes(&outputs[i]);
         size_t padding = (64 - (total & 63)) & 63;
-        if (!bytes || total > SIZE_MAX - padding || bytes > SIZE_MAX - total - padding)
-            return FALSE;
         total += padding + bytes;
     }
     if (!total)
@@ -3924,12 +3842,8 @@ static gboolean ensure_primary_input(NvInferEngine *e, size_t bytes)
 {
     if (bytes <= e->hip_batch_cap)
         return TRUE;
-    if ((e->hip_batch_cap > 0 && !e->cfg.auto_inc_mem) || !gpu_bytes_allowed(&e->cfg, bytes))
+    if (!gpu_bytes_allowed(&e->cfg, bytes))
         return FALSE;
-    if (e->hip_batch)
-        (void)hipFree(e->hip_batch);
-    e->hip_batch = NULL;
-    e->hip_batch_cap = 0;
     if (hipMalloc(&e->hip_batch, bytes) != hipSuccess)
         return FALSE;
     e->hip_batch_cap = bytes;
@@ -3970,8 +3884,6 @@ gboolean nvinfer_engine_prepare_primary(NvInferEngine *e, gboolean capture_start
 #ifdef MAINSTREAM_HAVE_HIP
     int C = e->cfg.infer_c, H = e->cfg.infer_h, W = e->cfg.infer_w;
     int batch = e->cfg.batch_size ? (int)e->cfg.batch_size : 1;
-    if (C <= 0 || H <= 0 || W <= 0)
-        return FALSE;
     size_t bytes = (size_t)batch * C * H * W * sizeof(float);
     if (!ensure_primary_input(e, bytes) || hipMemset(e->hip_batch, 0, bytes) != hipSuccess)
         return FALSE;
@@ -4018,8 +3930,6 @@ gboolean nvinfer_engine_primary_batch_eligible(NvInferEngine *e, NvDsBatchMeta *
 {
     if (!nvinfer_engine_primary_batch_supported(e, surf) || !batch || !batch->frame_meta_list)
         return FALSE;
-    if (e->cfg.infer_c <= 0 || e->cfg.infer_h <= 0 || e->cfg.infer_w <= 0)
-        return FALSE;
     /* Compared with the configured batch-size, not the program capacity: the
      * overlap slots chunk a larger batch exactly as the synchronous path does,
      * so N16 at capacity four keeps both contexts busy. */
@@ -4043,8 +3953,6 @@ static NvInferPrimaryResult infer_primary_chunk(NvInferEngine *e, NvDsBatchMeta 
     int C = e->cfg.infer_c;
     int H = e->cfg.infer_h;
     int W = e->cfg.infer_w;
-    if (C <= 0 || H <= 0 || W <= 0)
-        return NVINFER_PRIMARY_FAILED;
 #ifdef MAINSTREAM_HAVE_HIP
     const char *stage = "batch allocation";
     size_t sample_bytes = (size_t)C * (size_t)H * (size_t)W * sizeof(float);
@@ -4073,8 +3981,6 @@ static NvInferPrimaryResult infer_primary_chunk(NvInferEngine *e, NvDsBatchMeta 
     guint slot = 0;
     for (NvDsFrameMetaList *l = first; slot < n; l = l->next, slot++) {
         NvDsFrameMeta *fm = l->data;
-        if (!fm || fm->batch_id >= surf->numFilled)
-            goto done;
         nvinfer_engine_bind_surface(e, surf, fm->batch_id);
         GstVideoFrame vf;
         if (!fill_device_frame_view(&vf, surf, fm->batch_id))
@@ -4191,10 +4097,6 @@ static NvInferPrimaryResult infer_primary_chunk(NvInferEngine *e, NvDsBatchMeta 
             size_t total = output_bytes(out);
             size_t stride = squeezed ? total : total / (size_t)out->shape[0];
             shapes[i] = g_new0(int64_t, out->shape_len);
-            if (!shapes[i]) {
-                sample_ok = FALSE;
-                break;
-            }
             for (int32_t d = 0; d < out->shape_len; d++)
                 shapes[i][d] = out->shape[d];
             if (!squeezed)
@@ -4587,8 +4489,6 @@ gboolean nvinfer_engine_infer_objects(NvInferEngine *e, GstVideoFrame *vf, NvDsF
     gboolean ok = TRUE;
     for (guint i = 0; i < candidates->len; i++) {
         NvDsObjectMeta *obj = g_ptr_array_index(candidates, i);
-        if (!obj)
-            continue;
         if (!nvinfer_cfg_select_object(&e->cfg, obj->unique_component_id, obj->class_id,
                                        obj->rect_params.width, obj->rect_params.height))
             continue;

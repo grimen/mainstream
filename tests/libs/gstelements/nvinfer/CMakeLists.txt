@@ -536,3 +536,73 @@ add_dependencies(test_nvinfer_tier4c1_faults gstnvinfer nvinfer_test_plugin_faul
                  nvinfer_test_plugin_standalone_faults)
 add_test(NAME nvinfer_tier4c1_faults COMMAND test_nvinfer_tier4c1_faults)
 set_tests_properties(nvinfer_tier4c1_faults PROPERTIES TIMEOUT 120)
+
+add_executable(test_nvinfer_engine_faults test_nvinfer_engine_faults.cpp nvinfer_mock_mgx.c)
+target_link_libraries(test_nvinfer_engine_faults PRIVATE gstelements_nvinfer ${CMAKE_DL_LIBS})
+target_include_directories(test_nvinfer_engine_faults SYSTEM BEFORE
+                           PRIVATE "${CMAKE_SOURCE_DIR}/../includes")
+target_compile_options(test_nvinfer_engine_faults PRIVATE -Wall -Wextra -Werror
+                                                          -Wno-missing-field-initializers)
+target_compile_definitions(
+    test_nvinfer_engine_faults
+    PRIVATE "NVINFER_TEST_FAULT_LIB=\"$<TARGET_FILE:nvinfer_test_plugin_faults>\"")
+foreach(
+    sym
+    g_try_malloc
+    g_try_malloc0
+    g_try_malloc0_n
+    nvds_acquire_user_meta_from_pool
+    nvds_acquire_label_info_meta_from_pool
+    NvBufSurfaceCreate
+    NvBufSurfaceMap
+    NvBufSurfaceMapCudaBuffer
+    NvBufSurfaceUnMapCudaBuffer
+    nvds_roi_gather
+    provider_create
+    provider_run
+    provider_set_int8_calibration
+    provider_compile_target
+    dlopen
+    dlclose
+    dlsym
+    nvinfer_preproc_hip_available
+    nvinfer_preproc_nv12_hip)
+    target_link_options(test_nvinfer_engine_faults PRIVATE "-Wl,--wrap=${sym}")
+endforeach()
+get_target_property(NVINFER_FAULT_SURF_DEFS nvbufsurface COMPILE_DEFINITIONS)
+if("MAINSTREAM_HAVE_VA=1" IN_LIST NVINFER_FAULT_SURF_DEFS)
+    target_compile_definitions(test_nvinfer_engine_faults PRIVATE MAINSTREAM_HAVE_VA=1)
+    target_include_directories(test_nvinfer_engine_faults
+                               PRIVATE "${CMAKE_SOURCE_DIR}/libs/surface")
+    target_link_options(test_nvinfer_engine_faults PRIVATE "-Wl,--wrap=nv_va_surface_hip_acquire")
+endif()
+if(TARGET gstelements_nvinfer_hip)
+    target_compile_definitions(test_nvinfer_engine_faults PRIVATE MAINSTREAM_HAVE_HIP=1)
+    foreach(
+        sym
+        nvinfer_preproc_nv12_hip_async
+        nvinfer_preproc_hip_synchronize
+        nvinfer_preproc_hip_subtract_mean
+        nvinfer_yolo_gpu_prepare
+        nvinfer_yolo_gpu_decode
+        nvinfer_yolo_gpu_destroy
+        hipMemGetInfo
+        hipMalloc
+        hipFree
+        hipMemset
+        hipMemcpy
+        hipMemcpyAsync
+        hipHostMalloc
+        hipHostFree
+        hipStreamCreateWithFlags
+        hipStreamDestroy
+        hipStreamSynchronize)
+        target_link_options(test_nvinfer_engine_faults PRIVATE "-Wl,--wrap=${sym}")
+    endforeach()
+    set_target_properties(test_nvinfer_engine_faults PROPERTIES HIP_ARCHITECTURES
+                                                                "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+set_target_properties(test_nvinfer_engine_faults PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
+add_dependencies(test_nvinfer_engine_faults nvinfer_test_plugin_faults)
+add_test(NAME nvinfer_engine_faults COMMAND test_nvinfer_engine_faults)
+set_tests_properties(nvinfer_engine_faults PROPERTIES TIMEOUT 120)

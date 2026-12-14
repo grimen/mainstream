@@ -16,10 +16,13 @@
 namespace {
 
 int g_plugin_mode = 0; /* 0=valid, 1=get false + throw destroy, 2=bad abi + throw destroy */
+int g_plugin_init_fail = 0;
+int g_plugin_enqueue_fail = 0;
+int g_plugin_yolo_abi_ok = 0;
 
 int ok_enqueue(NvDsInferHipPlugin *, void *, void *const *, int, int, const int64_t *, int)
 {
-    return 0;
+    return g_plugin_enqueue_fail ? -1 : 0;
 }
 
 NvDsInferHipPlugin g_ok_plugin = {NVINFER_HIP_PLUGIN_ABI, ok_enqueue};
@@ -41,9 +44,80 @@ void fault_plugin_set_mode(int mode)
     g_plugin_mode = mode;
 }
 
-int mainstream_yolo_gpu_decode_abi(void *)
+void fault_plugin_set_flags(int init_fail, int enqueue_fail, int yolo_abi_ok)
 {
+    g_plugin_init_fail = init_fail;
+    g_plugin_enqueue_fail = enqueue_fail;
+    g_plugin_yolo_abi_ok = yolo_abi_ok;
+}
+
+uint32_t mainstream_yolo_gpu_decode_abi(void *)
+{
+    if (g_plugin_yolo_abi_ok)
+        return MAINSTREAM_YOLO_GPU_CHANNEL_MAJOR_V1;
     throw std::runtime_error("yolo abi throw");
+}
+
+bool ParseBboxOk(std::vector<NvDsInferLayerInfo> const &, NvDsInferNetworkInfo const &,
+                 NvDsInferParseDetectionParams const &,
+                 std::vector<NvDsInferObjectDetectionInfo> &objs)
+{
+    NvDsInferObjectDetectionInfo o = {};
+    o.classId = 0;
+    o.left = 1.f;
+    o.top = 1.f;
+    o.width = 4.f;
+    o.height = 4.f;
+    o.detectionConfidence = 0.9f;
+    objs.push_back(o);
+    return true;
+}
+
+bool ParseClassifierOk(std::vector<NvDsInferLayerInfo> const &, NvDsInferNetworkInfo const &, float,
+                       std::vector<NvDsInferAttribute> &attrs, std::string &)
+{
+    NvDsInferAttribute a1 = {};
+    a1.attributeIndex = 0;
+    a1.attributeValue = 0;
+    a1.attributeConfidence = 0.9f;
+    a1.attributeLabel = strdup("sedan");
+    attrs.push_back(a1);
+    NvDsInferAttribute a2 = {};
+    a2.attributeIndex = 1;
+    a2.attributeValue = 1;
+    a2.attributeConfidence = 0.8f;
+    a2.attributeLabel = strdup("blue");
+    attrs.push_back(a2);
+    return true;
+}
+
+bool ParseMaskOkFiltered(std::vector<NvDsInferLayerInfo> const &, NvDsInferNetworkInfo const &,
+                         NvDsInferParseDetectionParams const &,
+                         std::vector<NvDsInferInstanceMaskInfo> &objs)
+{
+    NvDsInferInstanceMaskInfo bad_cls = {};
+    bad_cls.classId = 99;
+    bad_cls.detectionConfidence = 0.9f;
+    objs.push_back(bad_cls);
+
+    NvDsInferInstanceMaskInfo low_conf = {};
+    low_conf.classId = 0;
+    low_conf.detectionConfidence = 0.01f;
+    objs.push_back(low_conf);
+
+    NvDsInferInstanceMaskInfo good = {};
+    good.classId = 0;
+    good.left = 1.f;
+    good.top = 1.f;
+    good.width = 4.f;
+    good.height = 4.f;
+    good.detectionConfidence = 0.9f;
+    good.mask = static_cast<float *>(std::malloc(sizeof(float) * 4));
+    good.mask_width = 2;
+    good.mask_height = 2;
+    good.mask_size = sizeof(float) * 4;
+    objs.push_back(good);
+    return true;
 }
 
 bool ParseBboxThrow(std::vector<NvDsInferLayerInfo> const &, NvDsInferNetworkInfo const &,
@@ -140,6 +214,8 @@ void NvDsInferPluginFactoryRuntimeDestroy(NvDsInferHipPluginFactory *)
 bool NvDsInferInitializeInputLayers(std::vector<NvDsInferLayerInfo> const &layers,
                                     NvDsInferNetworkInfo const &, unsigned int)
 {
+    if (g_plugin_init_fail)
+        return false;
     if (!layers.empty() && layers[0].buffer) {
         auto *buf = static_cast<float *>(layers[0].buffer);
         buf[0] = 640.f;
