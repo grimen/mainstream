@@ -46,6 +46,21 @@ The baseline file maps each area to its percentage, rounded down to two
 decimals, with keys sorted. It records the environment it was measured in
 (`environment`), because GPU paths are only covered where a GPU is present.
 
+## CPU vs GPU baselines
+
+- `tests/coverage/baseline.json` is the CPU-only container baseline
+  (`scripts/coverage-container.sh`).
+- `tests/coverage/baseline-gpu.json` is the RX 7900 XT host baseline, measured
+  with HIP, VA-API, MIGraphX, and the GPU host test profiles enabled.
+
+The two environments are kept in separate files because GPU builds compile and
+select device paths (HIP, VA, MIGraphX, OpenCV) and run on a newer host stack
+(GStreamer 1.28 / GCC 16), which shifts both covered and instrumented line
+counts relative to the CPU container. Pass
+`COVERAGE_BASELINE="$ROOT/tests/coverage/baseline-gpu.json"` to
+`scripts/coverage.sh` (or `--baseline tests/coverage/baseline-gpu.json` to
+`ratchet.py`) when checking or updating a GPU-host run.
+
 ## Branches chosen by the GStreamer release
 
 Some sources pick code at compile time with `GST_CHECK_VERSION`. The

@@ -6,6 +6,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 BUILD_DIR=${COVERAGE_BUILD_DIR:-"$ROOT/build/coverage"}
 REPORT_DIR=${COVERAGE_REPORT_DIR:-"$ROOT/build/coverage-report"}
+BASELINE=${COVERAGE_BASELINE:-"$ROOT/tests/coverage/baseline.json"}
 JOBS=${COVERAGE_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 CPATH="$ROOT/src/libs/gstelements/nvinfer${CPATH:+:$CPATH}"
 export CPATH
@@ -50,6 +51,7 @@ gcovr --root "$ROOT" --object-dir "$BUILD_DIR" \
     --gcov-ignore-errors=source_not_found \
     --gcov-ignore-errors=no_working_dir_found \
     --gcov-ignore-parse-errors=suspicious_hits.warn_once_per_file \
+    --gcov-ignore-parse-errors=negative_hits.warn_once_per_file \
     --print-summary \
     --txt "$REPORT_DIR/summary.txt" \
     --html-details "$REPORT_DIR/index.html" \
@@ -60,7 +62,7 @@ gcovr --root "$ROOT" --object-dir "$BUILD_DIR" \
 case "${COVERAGE_RATCHET:-check}" in
     off) ;;
     update) python3 "$ROOT/tools/coverage/ratchet.py" --xml "$REPORT_DIR/coverage.xml" \
-        --baseline "$ROOT/tests/coverage/baseline.json" --update ;;
+        --baseline "$BASELINE" --update ;;
     *) python3 "$ROOT/tools/coverage/ratchet.py" --xml "$REPORT_DIR/coverage.xml" \
-        --baseline "$ROOT/tests/coverage/baseline.json" ;;
+        --baseline "$BASELINE" ;;
 esac

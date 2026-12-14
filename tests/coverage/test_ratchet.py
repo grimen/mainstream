@@ -175,5 +175,36 @@ class Update(unittest.TestCase):
         self.assertEqual(base["environment"], "test")
 
 
+class CommittedBaselines(unittest.TestCase):
+    def _load(self, name: str) -> dict:
+        path = ROOT / "tests/coverage" / name
+        self.assertTrue(path.is_file(), f"missing baseline file {path}")
+        return json.loads(path.read_text())
+
+    def test_cpu_and_gpu_baselines_are_well_formed_and_cover_same_areas(self):
+        cpu = self._load("baseline.json")
+        gpu = self._load("baseline-gpu.json")
+        for label, data in (("baseline.json", cpu), ("baseline-gpu.json", gpu)):
+            with self.subTest(baseline=label):
+                env = data.get("environment")
+                self.assertIsInstance(env, str)
+                self.assertTrue(env.strip())
+                areas = data.get("areas")
+                self.assertIsInstance(areas, dict)
+                self.assertTrue(areas)
+                self.assertEqual(list(areas), sorted(areas))
+                for area, pct in areas.items():
+                    self.assertIsInstance(pct, (int, float), f"{label}:{area}")
+                    self.assertGreaterEqual(pct, 0.0, f"{label}:{area}")
+                    self.assertLessEqual(pct, 100.0, f"{label}:{area}")
+                    self.assertEqual(pct, ratchet.floor2(pct), f"{label}:{area}")
+        self.assertEqual(set(cpu["areas"]), set(gpu["areas"]))
+
+    def test_coverage_script_supports_custom_baseline_and_negative_hits(self):
+        script = (ROOT / "scripts/coverage.sh").read_text()
+        self.assertIn("COVERAGE_BASELINE", script)
+        self.assertIn("negative_hits.warn_once_per_file", script)
+
+
 if __name__ == "__main__":
     unittest.main()
