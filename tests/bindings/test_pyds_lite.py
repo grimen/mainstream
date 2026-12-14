@@ -381,6 +381,45 @@ def test_header_constants():
     )
 
 
+def test_frame_and_object_accessors():
+    """Exercise pyds_lite shim getters/setters across frame and object metadata."""
+    hbuf = pyds._test_gst_buffer_with_batch(1)
+    try:
+        batch = pyds.gst_buffer_get_nvds_batch_meta(hbuf)
+        check(batch is not None, "batch meta for accessor test")
+        frame_in = pyds.nvds_acquire_frame_meta_from_pool(batch)
+        pyds.nvds_add_frame_meta_to_batch(batch, frame_in)
+        frame = pyds.NvDsFrameMeta.cast(batch.frame_meta_list.data)
+        check(frame.batch_id == 0, "frame batch_id getter")
+        check(frame.frame_num >= 0, "frame frame_num getter")
+        check(frame.source_id >= 0, "frame source_id getter")
+        check(frame.pad_index >= 0, "frame pad_index getter")
+        check(frame.buf_pts >= 0, "frame buf_pts getter")
+        obj = pyds.nvds_acquire_obj_meta_from_pool(batch)
+        obj.class_id = 3
+        obj.obj_label = "bike"
+        obj.rect_params.left = 12.0
+        obj.rect_params.top = 14.0
+        obj.rect_params.width = 40.0
+        obj.rect_params.height = 30.0
+        pyds.nvds_add_obj_meta_to_frame(frame, obj, None)
+        check(frame.num_obj_meta == 1, "frame num_obj_meta == 1")
+        obj2 = pyds.NvDsObjectMeta.cast(frame.obj_meta_list.data)
+        check(obj2.class_id == 3, "obj class_id roundtrip")
+        check(obj2.obj_label == "bike", "obj_label roundtrip")
+        check(obj2.object_id >= 0, "obj object_id getter")
+        check(obj2.confidence >= 0.0, "obj confidence getter")
+        check(
+            obj2.rect_params.left == 12.0
+            and obj2.rect_params.top == 14.0
+            and obj2.rect_params.width == 40.0
+            and obj2.rect_params.height == 30.0,
+            "obj rect_params roundtrip",
+        )
+    finally:
+        pyds._test_gst_buffer_unref(hbuf)
+
+
 def main():
     test_meta_census()
     test_gst_buffer_batch()
@@ -394,6 +433,7 @@ def main():
     test_surface_is_numpy_rgba()
     test_surface_gpu_device_if_available()
     test_header_constants()
+    test_frame_and_object_accessors()
     if fails:
         print(f"\n{fails} FAILURES", file=sys.stderr)
         return 1

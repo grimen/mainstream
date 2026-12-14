@@ -59,7 +59,10 @@ static int check_host_fallback(void)
     p.memType = NVBUF_MEM_SYSTEM;
     if (NvBufSurfaceCreate(&s, 1, &p) != 0)
         return 1;
-    int failed = NvBufSurfaceMapEglImage(s, 0) != -1 || NvBufSurfaceUnMapEglImage(s, 0) != -1 ||
+    int failed = NvBufSurfaceMapEglImage(NULL, 0) != -1 ||
+                 NvBufSurfaceUnMapEglImage(NULL, 0) != -1 || NvBufSurfaceMapEglImage(s, 99) != -1 ||
+                 NvBufSurfaceUnMapEglImage(s, 99) != -1 || NvBufSurfaceMapEglImage(s, 0) != -1 ||
+                 NvBufSurfaceUnMapEglImage(s, 0) != -1 ||
                  s->surfaceList[0].mappedAddr.eglImage != NULL;
     failed |= NvBufSurfaceDestroy(s) != 0;
     if (failed)
@@ -89,6 +92,28 @@ int main(int argc, char **argv)
     for (uint32_t gpu = 0; gpu < gpu_count; gpu++) {
         int gpu_failed = check_surface(gpu, NVBUF_COLOR_FORMAT_NV12, 2);
         gpu_failed |= check_surface(gpu, NVBUF_COLOR_FORMAT_RGBA, 1);
+        /* Exercise additional DRM fourcc mappings whenever VA creates those formats. */
+        static const NvBufSurfaceColorFormat extra_formats[] = {
+            NVBUF_COLOR_FORMAT_BGRA,   NVBUF_COLOR_FORMAT_BGRx,      NVBUF_COLOR_FORMAT_GRAY8,
+            NVBUF_COLOR_FORMAT_YUV420, NVBUF_COLOR_FORMAT_NV12_10LE,
+        };
+        for (size_t fi = 0; fi < sizeof(extra_formats) / sizeof(extra_formats[0]); fi++) {
+            NvBufSurfaceCreateParams ep = {0};
+            NvBufSurface *es = NULL;
+            ep.gpuId = gpu;
+            ep.width = 64;
+            ep.height = 64;
+            ep.colorFormat = extra_formats[fi];
+            ep.layout = NVBUF_LAYOUT_PITCH;
+            ep.memType = NVBUF_MEM_CUDA_DEVICE;
+            if (NvBufSurfaceCreate(&es, 1, &ep) == 0) {
+                if (NvBufSurfaceMapEglImage(es, 0) == 0) {
+                    gpu_failed |= es->surfaceList[0].mappedAddr.eglImage == NULL;
+                    gpu_failed |= NvBufSurfaceUnMapEglImage(es, 0) != 0;
+                }
+                gpu_failed |= NvBufSurfaceDestroy(es) != 0;
+            }
+        }
         if (!gpu_failed)
             printf("GPU ID %u: NV12 batch and RGBA EGL imports passed\n", gpu);
         failed |= gpu_failed;

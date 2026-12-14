@@ -58,6 +58,48 @@ class PortableSavantBoost(unittest.TestCase):
         finally:
             pyds._test_gst_buffer_unref(buffer)
 
+    def test_nms_rejects_bad_shape_and_empty_rbbox_raises(self):
+        with self.assertRaises(ValueError):
+            pysavantboost.nms(np.zeros((2, 5), dtype=np.float32), 0.5, 0.4, 10)
+        buffer = pyds._test_gst_buffer_with_batch(1)
+        try:
+            batch = pyds.gst_buffer_get_nvds_batch_meta(buffer)
+            obj = pyds.nvds_acquire_obj_meta_from_pool(batch)
+            with self.assertRaises(RuntimeError):
+                pysavantboost.get_rbbox(obj)
+        finally:
+            pyds._test_gst_buffer_unref(buffer)
+
+    def test_pyds_cuda_memory_validation_and_host_staging(self):
+        bare = pyds._test_gst_buffer_with_batch(1)
+        try:
+            with self.assertRaises(RuntimeError):
+                pysavantboost.PyDSCudaMemory(bare, 0)
+        finally:
+            pyds._test_gst_buffer_unref(bare)
+
+        hbuf = pyds._test_gst_buffer_with_surface(16, 8)
+        try:
+            with self.assertRaises(ValueError):
+                pysavantboost.PyDSCudaMemory(hbuf, 99)
+            mem = pysavantboost.PyDSCudaMemory(hbuf, 0)
+            self.assertEqual(mem.width, 16)
+            self.assertEqual(mem.height, 8)
+            self.assertGreater(mem.size, 0)
+            self.assertGreaterEqual(mem.pitch, 16 * 4)
+            try:
+                import cupy.cuda.runtime  # noqa: F401
+            except ImportError:
+                pass
+            else:
+                ptr1 = mem.GetMapCudaPtr()
+                ptr2 = mem.GetMapCudaPtr()
+                self.assertGreater(ptr1, 0)
+                self.assertEqual(ptr1, ptr2)
+                mem.UnMapCudaPtr()
+        finally:
+            pyds._test_gst_buffer_unref(hbuf)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -361,6 +361,29 @@ int main(int argc, char **argv)
     test_insert_extract_roundtrip();
     test_caps_audio_and_all_video_formats();
     test_custom_serialization_lib();
+    /* Negative library-loading contracts for nvdsmetainsert and nvdsmetaextract. */
+    {
+        const char *bad_libs[] = {"/tmp/no-such-nvds-serlib.so", EMPTY_SERLIB};
+        for (size_t i = 0; i < G_N_ELEMENTS(bad_libs); i++) {
+            GstElement *ins = gst_element_factory_make("nvdsmetainsert", NULL);
+            GstElement *ext = gst_element_factory_make("nvdsmetaextract", NULL);
+            CHECK(ins != NULL && ext != NULL, "make elements for bad lib check");
+            if (ins) {
+                g_object_set(ins, "serialize-lib", bad_libs[i], NULL);
+                CHECK(gst_element_set_state(ins, GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE,
+                      "nvdsmetainsert rejects bad/incomplete serialize-lib");
+                gst_element_set_state(ins, GST_STATE_NULL);
+                gst_object_unref(ins);
+            }
+            if (ext) {
+                g_object_set(ext, "deserialize-lib", bad_libs[i], NULL);
+                CHECK(gst_element_set_state(ext, GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE,
+                      "nvdsmetaextract rejects bad/incomplete deserialize-lib");
+                gst_element_set_state(ext, GST_STATE_NULL);
+                gst_object_unref(ext);
+            }
+        }
+    }
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
