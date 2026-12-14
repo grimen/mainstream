@@ -9,7 +9,7 @@
   "src/libs/gstelements/analytics": 95.1,
   "src/libs/gstelements/appsink": 95.74,
   "src/libs/gstelements/blender": 88.4,
-  "src/libs/gstelements/dewarper": 72.58,
+  "src/libs/gstelements/dewarper": 92.31,
   "src/libs/gstelements/ds3d": 88.82,
   "src/libs/gstelements/dsexample": 96.21,
   "src/libs/gstelements/dynamicsrcbin": 85.83,
@@ -65,7 +65,7 @@
   "src/libs/obj_encode": 100.0,
   "src/libs/roi_gather": 99.06,
   "src/libs/surface": 85.84,
-  "src/libs/surftransform": 66.24,
+  "src/libs/surftransform": 89.52,
   "src/libs/tracker": 97.59,
   "src/libs/yml_parser": 100.0,
   "src/service-maker": 98.67

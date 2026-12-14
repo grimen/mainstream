@@ -59,6 +59,17 @@ if(TARGET nvbufsurftransform_hip
         "-Wl,--wrap=hipMemcpyAsync" "-Wl,--wrap=hipStreamSynchronize")
 endif()
 
+if(TARGET nvbufsurftransform_hip)
+    add_test(NAME nvbufsurftransform_host COMMAND test_nvbufsurftransform)
+    add_test(NAME scale_convert_contract_host COMMAND test_scale_convert_contract)
+    add_test(NAME composite_contract_host COMMAND test_composite)
+    add_test(NAME multi_composite_contract_host COMMAND test_multi_composite)
+    set_tests_properties(
+        nvbufsurftransform_host scale_convert_contract_host composite_contract_host
+        multi_composite_contract_host PROPERTIES ENVIRONMENT
+                                                 "HIP_VISIBLE_DEVICES=;ROCR_VISIBLE_DEVICES=")
+endif()
+
 option(MAINSTREAM_REQUIRE_COMPOSITE_GPU_TESTS "Register mandatory AMD composite gates" OFF)
 if(MAINSTREAM_REQUIRE_COMPOSITE_GPU_TESTS)
     if(NOT TARGET test_composite_hip_failure)

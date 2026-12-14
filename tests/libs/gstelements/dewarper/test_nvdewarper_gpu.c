@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "dewarper_oracle.h"
 
@@ -518,6 +519,36 @@ static void test_projection_geometry(void)
             CHECK(0, err[0] ? err : "CPU oracle");
         gst_buffer_unref(cpu);
         gst_buffer_unref(hip);
+    }
+
+    /* Scaled GPU surface (surface width/height != output width/height) exercises HIP scale path. */
+    {
+        gchar *dir = g_dir_make_tmp("nvdewarper-gpu-scale-XXXXXX", NULL);
+        CHECK(dir != NULL, "gpu scale tmpdir");
+        if (dir) {
+            gchar *path = g_build_filename(dir, "scaled.txt", NULL);
+            const char *body =
+                "[property]\noutput-width=64\noutput-height=48\nnum-batch-buffers=1\n\n"
+                "[surface0]\nprojection-type=3\nwidth=32\nheight=24\n";
+            CHECK(g_file_set_contents(path, body, -1, NULL), "write scaled cfg");
+            GstFlowReturn cpu_flow = GST_FLOW_ERROR, hip_flow = GST_FLOW_ERROR;
+            GstBuffer *cpu = run_geo(path, make_host_coords(), &cpu_flow);
+            guint64 hits0 = gst_nv_dewarper_hip_hits();
+            GstBuffer *hip = run_geo(path, make_device_coords(), &hip_flow);
+            CHECK(cpu_flow == GST_FLOW_OK && cpu != NULL, "cpu scaled surface");
+            CHECK(hip_flow == GST_FLOW_OK && hip != NULL, "hip scaled surface");
+            CHECK(gst_nv_dewarper_hip_hits() > hits0, "hip scaled surface used HIP path");
+            if (cpu && hip)
+                CHECK(channel_span(cpu, hip) <= GEO_CPU_HIP_TOL, "cpu/hip scaled surface agree");
+            if (cpu)
+                gst_buffer_unref(cpu);
+            if (hip)
+                gst_buffer_unref(hip);
+            unlink(path);
+            g_free(path);
+            rmdir(dir);
+            g_free(dir);
+        }
     }
 }
 

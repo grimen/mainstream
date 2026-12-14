@@ -15,7 +15,9 @@
 
 #include "dewarper_cfg.h"
 #include "dewarper_oracle.h"
+#include "dewarper_remap.h"
 #include "gstnvdewarper.h"
+#include "nvbufsurface.h"
 
 #ifndef DEWARPER_FIXTURE_DIR
 #define DEWARPER_FIXTURE_DIR "."
@@ -204,7 +206,8 @@ static void test_reject(const char *body, const char *tag)
     gst_nv_dewarper_cfg_init(&cfg);
     cfg.output_width = 7;
     CHECK(!gst_nv_dewarper_cfg_parse(path, &cfg), tag);
-    CHECK(cfg.output_width == 7 && cfg.n_surfaces == 0, "failed parse does not install perspective");
+    CHECK(cfg.output_width == 7 && cfg.n_surfaces == 0,
+          "failed parse does not install perspective");
     out = run_path(path, make_coords(), &flow);
     CHECK(flow == GST_FLOW_ERROR, tag);
     CHECK(out == NULL, "invalid config must not emit an image");
@@ -216,11 +219,214 @@ static void test_reject(const char *body, const char *tag)
     g_free(dir);
 }
 
+static void test_all_projection_models_and_cfg_keys(void)
+{
+    int sm = -1, dm = -1;
+    CHECK(!gst_nv_dewarper_models_from_type(0, &sm, &dm), "type 0 invalid");
+    CHECK(!gst_nv_dewarper_models_from_type(NVDS_META_SURFACE_EQUIRECT_VERTCYLINDER + 1, &sm, &dm),
+          "type > max invalid");
+    for (guint t = NVDS_META_SURFACE_FISH_PUSHBROOM; t <= NVDS_META_SURFACE_EQUIRECT_VERTCYLINDER;
+         t++) {
+        CHECK(gst_nv_dewarper_models_from_type(t, &sm, &dm), "all 18 projection types map");
+    }
+
+    /* Exercise every model pair in dewarper_proj.h including Panini, Stereographic,
+     * Fisheye unproject/project, Equirect/Cylinder/VertCyl/Pushbroom project,
+     * control=0 perspective fallback, fisheye & Brown distortion, and border address_mode=1. */
+    guint8 src_img[16 * 16 * 4];
+    guint8 dst_img[16 * 16 * 4];
+    paint_coords(src_img, 16 * 4, 16, 16);
+    const guint extra_types[] = {
+        NVDS_META_SURFACE_FISH_FISH,
+        NVDS_META_SURFACE_FISH_EQUIRECT,
+        NVDS_META_SURFACE_FISH_PANINI,
+        NVDS_META_SURFACE_PERSPECTIVE_PANINI,
+        NVDS_META_SURFACE_EQUIRECT_CYLINDER,
+        NVDS_META_SURFACE_EQUIRECT_EQUIRECT,
+        NVDS_META_SURFACE_EQUIRECT_FISHEYE,
+        NVDS_META_SURFACE_EQUIRECT_PANINI,
+        NVDS_META_SURFACE_EQUIRECT_PERSPECTIVE,
+        NVDS_META_SURFACE_EQUIRECT_PUSHBROOM,
+        NVDS_META_SURFACE_EQUIRECT_STEREOGRAPHIC,
+        NVDS_META_SURFACE_EQUIRECT_VERTCYLINDER,
+        NVDS_META_SURFACE_FISH_PUSHBROOM,
+        NVDS_META_SURFACE_FISH_VERTCYL,
+        NVDS_META_SURFACE_FISH_CYL,
+    };
+    for (size_t i = 0; i < sizeof(extra_types) / sizeof(extra_types[0]); i++) {
+        DewarpSurface surf;
+        DewarpJob job;
+        memset(&surf, 0, sizeof surf);
+        surf.projection_type = extra_types[i];
+        surf.control = 0.6f;
+        surf.address_mode = (i & 1) ? 1 : 0;
+        surf.src_fov = 120.f;
+        surf.top_angle = 30.f;
+        surf.bottom_angle = -30.f;
+        surf.dist[0] = 0.05f;
+        surf.dist[1] = -0.01f;
+        surf.dist[2] = 0.002f;
+        surf.dist[3] = 0.001f;
+        surf.dist[4] = -0.001f;
+        g_strlcpy(surf.rot_axes, "xyz", sizeof surf.rot_axes);
+        surf.pitch = 5.f;
+        surf.yaw = -5.f;
+        surf.roll = 2.f;
+        CHECK(gst_nv_dewarper_fill_job(&surf, 16, 16, 16, 16, &job), "fill_job all types");
+        job.src_pitch = 16 * 4;
+        job.dst_pitch = 16 * 4;
+        CHECK(gst_nv_dewarper_remap_plane(src_img, dst_img, &job), "remap_plane all types");
+    }
+
+    /* control=0 fallback on Panini/Stereographic + direct center ray (r<1e-8) + project models. */
+    {
+        DewarpJob j;
+        memset(&j, 0, sizeof j);
+        j.src_w = j.src_h = j.dst_w = j.dst_h = 16;
+        j.src_pitch = j.dst_pitch = 16 * 4;
+        j.src_fx = j.src_fy = j.dst_fx = j.dst_fy = 8.f;
+        j.src_cx = j.src_cy = j.dst_cx = j.dst_cy = 8.f;
+        j.R[0] = j.R[4] = j.R[8] = 1.f;
+        const int models[] = {DEWARP_MODEL_PERSPECTIVE, DEWARP_MODEL_FISHEYE,
+                              DEWARP_MODEL_EQUIRECT,    DEWARP_MODEL_CYLINDER,
+                              DEWARP_MODEL_VERTCYL,     DEWARP_MODEL_PANINI,
+                              DEWARP_MODEL_PUSHBROOM,   DEWARP_MODEL_STEREOGRAPHIC};
+        for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); i++) {
+            j.src_model = models[i];
+            j.dst_model = models[i];
+            j.control = 0.5f;
+            j.address_mode = 1;
+            CHECK(gst_nv_dewarper_remap_plane(src_img, dst_img, &j), "model self-map");
+            j.control = 0.f;
+            CHECK(gst_nv_dewarper_remap_plane(src_img, dst_img, &j), "model control=0 fallback");
+        }
+        /* Null/invalid guards on remap_plane & scale_plane & cfg helpers. */
+        CHECK(!gst_nv_dewarper_remap_plane(NULL, dst_img, &j), "remap null src");
+        CHECK(!gst_nv_dewarper_scale_plane(NULL, 16, 16, 64, dst_img, 8, 8, 32, 0),
+              "scale null src");
+        gst_nv_dewarper_cfg_init(NULL);
+        CHECK(!gst_nv_dewarper_cfg_parse(NULL, NULL), "cfg_parse null");
+        CHECK(!gst_nv_dewarper_fill_job(NULL, 16, 16, 16, 16, &j), "fill_job null");
+    }
+
+    /* Full config file parsing: all optional keys, clamping, extra surfaces, unknown groups. */
+    {
+        gchar *dir = g_dir_make_tmp("nvdewarper-cfg-XXXXXX", NULL);
+        CHECK(dir != NULL, "cfg tmpdir");
+        if (dir) {
+            gchar *path = g_build_filename(dir, "full.txt", NULL);
+            const char *body = "[property]\n"
+                               "output-width=64\n"
+                               "output-height=48\n"
+                               "cuda-memory-type=0\n"
+                               "num-batch-buffers=99\n"
+                               "dewarp-dump-frames=1\n"
+                               "aisle-calibration-file=/tmp/none.csv\n"
+                               "spot-calibration-file=/tmp/none2.csv\n"
+                               "unknown-prop-key=1\n\n"
+                               "[surface0]\n"
+                               "projection-type=8\n"
+                               "surface-index=0\n"
+                               "width=64\n"
+                               "height=48\n"
+                               "top-angle=25.0\n"
+                               "bottom-angle=-25.0\n"
+                               "pitch=1.0\n"
+                               "yaw=2.0\n"
+                               "roll=3.0\n"
+                               "rot-axes=xyz\n"
+                               "control=0.5\n"
+                               "rot-matrix=1;0;0;0;1;0;0;0;1\n"
+                               "src-fov=140.0\n"
+                               "distortion=0.1;0.01;0.001;0.0001;0.00001;0.000001\n"
+                               "cuda-address-mode=1\n"
+                               "unknown-surf-key=7\n\n"
+                               "[surface1]\nprojection-type=3\nwidth=32\nheight=24\n"
+                               "[surface2]\nprojection-type=3\nwidth=32\nheight=24\n"
+                               "[surface3]\nprojection-type=3\nwidth=32\nheight=24\n"
+                               "[surface4]\nprojection-type=3\nwidth=32\nheight=24\n"
+                               "[surfaceBad]\nprojection-type=3\n"
+                               "[otherGroup]\nfoo=bar\n";
+            CHECK(g_file_set_contents(path, body, -1, NULL), "write full cfg");
+            DewarpConfig cfg;
+            CHECK(gst_nv_dewarper_cfg_parse(path, &cfg), "parse full cfg");
+            CHECK(cfg.num_batch_buffers == DEWARP_MAX_SURFACES, "clamped batch buffers");
+            CHECK(cfg.n_surfaces == DEWARP_MAX_SURFACES, "extra surface4 ignored");
+            CHECK(cfg.surfaces[0].rot_matrix_valid, "rot-matrix parsed");
+            CHECK(cfg.dump_frames == 1, "dump-frames parsed");
+
+            /* Also verify negative num-batch-buffers clamps to 0. */
+            g_file_set_contents(path, "[property]\nnum-batch-buffers=-5\n", -1, NULL);
+            CHECK(gst_nv_dewarper_cfg_parse(path, &cfg), "parse negative batch");
+            CHECK(cfg.num_batch_buffers == 0, "negative clamped to 0");
+
+            /* Verify element properties (nvbuf-memory-type, interpolation-method, empty
+             * config-file, num-batch-buffers clamping) and default identity surface transform. */
+            GstElement *e = gst_element_factory_make("nvdewarper", NULL);
+            CHECK(e != NULL, "make nvdewarper for props");
+            if (e) {
+                gint mt = -1, im = -1;
+                guint nb = 0;
+                g_object_set(e, "nvbuf-memory-type", 1, "interpolation-method", 2,
+                             "num-batch-buffers", 3, "config-file", "", NULL);
+                g_object_get(e, "nvbuf-memory-type", &mt, "interpolation-method", &im,
+                             "num-batch-buffers", &nb, NULL);
+                CHECK(mt == 1 && im == 2 && nb == 3, "props round-trip");
+                gst_object_unref(e);
+            }
+
+            /* Run pipeline with empty config (default_identity_surface) and NVBUF_MEM_SYSTEM
+             * surface. */
+            GstFlowReturn flow = GST_FLOW_ERROR;
+            GstBuffer *out = run_path("", make_coords(), &flow);
+            CHECK(flow == GST_FLOW_OK && out != NULL, "empty config identity transform");
+            if (out)
+                gst_buffer_unref(out);
+
+            /* System NvBufSurface-backed input buffer exercises the in_s host mapping path. */
+            {
+                NvBufSurfaceCreateParams sp;
+                NvBufSurface *surf = NULL;
+                memset(&sp, 0, sizeof sp);
+                sp.width = GEO_W;
+                sp.height = GEO_H;
+                sp.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+                sp.layout = NVBUF_LAYOUT_PITCH;
+                sp.memType = NVBUF_MEM_SYSTEM;
+                if (NvBufSurfaceCreate(&surf, 1, &sp) == 0 && surf) {
+                    surf->numFilled = 1;
+                    if (NvBufSurfaceMap(surf, 0, -1, NVBUF_MAP_WRITE) == 0) {
+                        paint_coords((guint8 *)surf->surfaceList[0].mappedAddr.addr[0],
+                                     (gint)surf->surfaceList[0].planeParams.pitch[0], GEO_W, GEO_H);
+                        NvBufSurfaceUnMap(surf, 0, -1);
+                    }
+                    GstBuffer *in = make_coords();
+                    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(in),
+                                              g_quark_from_static_string("nvbufsurface"), surf,
+                                              NULL);
+                    flow = GST_FLOW_ERROR;
+                    out = run_path("", in, &flow);
+                    CHECK(flow == GST_FLOW_OK && out != NULL, "system NvBufSurface input");
+                    if (out)
+                        gst_buffer_unref(out);
+                    NvBufSurfaceDestroy(surf);
+                }
+            }
+
+            unlink(path);
+            g_free(path);
+            rmdir(dir);
+            g_free(dir);
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
     CHECK(gst_nvdewarper_register(NULL), "register");
     test_geometry();
+    test_all_projection_models_and_cfg_keys();
     test_reject("[surface0]\nprojection-type=3\n", "missing [property]");
     test_reject("this is not a key file {{\n", "malformed config");
     test_reject("[property]\noutput-width=64\noutput-height=48\nnum-batch-buffers=1\n\n"

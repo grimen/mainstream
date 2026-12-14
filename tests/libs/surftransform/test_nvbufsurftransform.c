@@ -979,8 +979,125 @@ static void test_syncobj_host_async(void)
           "composite async wait");
     CHECK(NvBufSurfTransformSyncObjDestroy(&so) == NvBufSurfTransformError_Success,
           "composite async destroy");
+    CHECK(NvBufSurfTransformCompositeAsync(src, dst, &cp, NULL) == NvBufSurfTransformError_Success,
+          "composite async null sync obj");
     NvBufSurfaceDestroy(src);
     NvBufSurfaceDestroy(dst);
+}
+
+static void test_composite_blend_extra_formats_and_edges(void)
+{
+    /* Exercise host blend with color_bg clamping (<0, >1), RGBA alpha channel,
+     * bilinear vs nearest scaling, perform_blending=0 skip, and multiple color formats. */
+    NvBufSurface *s0 = make_sys(4, 4, NVBUF_COLOR_FORMAT_BGR, 1);
+    NvBufSurface *al = make_sys(4, 4, NVBUF_COLOR_FORMAT_RGBA, 1);
+    NvBufSurface *dst = make_sys(6, 6, NVBUF_COLOR_FORMAT_BGRA, 1);
+    CHECK(s0 && al && dst, "extra blend surfaces");
+    if (s0 && al && dst) {
+        CHECK(NvBufSurfaceMap(s0, -1, -1, NVBUF_MAP_WRITE) == 0, "map s0");
+        CHECK(NvBufSurfaceMap(al, -1, -1, NVBUF_MAP_WRITE) == 0, "map al");
+        uint8_t *p0 = (uint8_t *)s0->surfaceList[0].mappedAddr.addr[0];
+        uint32_t pitch0 = s0->surfaceList[0].planeParams.pitch[0];
+        for (uint32_t y = 0; y < 4; y++)
+            for (uint32_t x = 0; x < 4; x++) {
+                uint8_t *px = p0 + y * pitch0 + x * 3;
+                px[0] = 20;  /* B */
+                px[1] = 100; /* G */
+                px[2] = 200; /* R */
+            }
+        uint8_t *pa = (uint8_t *)al->surfaceList[0].mappedAddr.addr[0];
+        uint32_t pitcha = al->surfaceList[0].planeParams.pitch[0];
+        for (uint32_t y = 0; y < 4; y++)
+            for (uint32_t x = 0; x < 4; x++) {
+                uint8_t *px = pa + y * pitcha + x * 4;
+                px[0] = 0;
+                px[1] = 0;
+                px[2] = 0;
+                px[3] = 128; /* ~50% alpha from RGBA alpha channel */
+            }
+        NvBufSurfaceUnMap(s0, -1, -1);
+        NvBufSurfaceUnMap(al, -1, -1);
+
+        NvBufSurfTransform_ColorParams bg;
+        memset(&bg, 0, sizeof bg);
+        bg.red = -0.5;
+        bg.green = 0.5;
+        bg.blue = 1.5;
+        bg.alpha = 1.0;
+        NvBufSurfTransformCompositeBlendParams bp;
+        memset(&bp, 0, sizeof bp);
+        bp.composite_blend_flag = NVBUFSURF_TRANSFORM_BLEND | NVBUFSURF_TRANSFORM_COMPOSITE_FILTER;
+        bp.composite_blend_filter = NvBufSurfTransformInter_Bilinear;
+        bp.input_buf_count = 1;
+        bp.color_bg = &bg;
+        CHECK(NvBufSurfTransformCompositeBlend(s0, NULL, al, dst, &bp) ==
+                  NvBufSurfTransformError_Success,
+              "blend BGR+RGBA-alpha+color_bg -> BGRA bilinear");
+        CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map bgra dst");
+        uint8_t *pd = (uint8_t *)dst->surfaceList[0].mappedAddr.addr[0];
+        /* R=(200*128+0*127)/255=100, G=(100*128+128*127)/255=113, B=(20*128+255*127)/255=137 */
+        CHECK(pd[2] >= 98 && pd[2] <= 102, "blended R clamped bg 0");
+        CHECK(pd[1] >= 111 && pd[1] <= 116, "blended G");
+        CHECK(pd[0] >= 135 && pd[0] <= 139, "blended B clamped bg 255");
+        NvBufSurfaceUnMap(dst, 0, 0);
+
+        /* Nearest filter + perform_blending=0 skip path copies s0 -> dst. */
+        uint32_t no_blend[1] = {0};
+        bp.composite_blend_filter = NvBufSurfTransformInter_Nearest;
+        bp.perform_blending = no_blend;
+        CHECK(NvBufSurfTransformCompositeBlend(s0, NULL, al, dst, &bp) ==
+                  NvBufSurfTransformError_Success,
+              "blend perform_blending=0 skip path");
+        CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map skip dst");
+        pd = (uint8_t *)dst->surfaceList[0].mappedAddr.addr[0];
+        CHECK(pd[0] == 20 && pd[1] == 100 && pd[2] == 200, "skip path copied BGR->BGRA");
+        NvBufSurfaceUnMap(dst, 0, 0);
+    }
+    if (s0)
+        NvBufSurfaceDestroy(s0);
+    if (al)
+        NvBufSurfaceDestroy(al);
+    if (dst)
+        NvBufSurfaceDestroy(dst);
+
+    /* NV12 + RGB + RGBx + BGRx host blend round-trip. */
+    NvBufSurface *nv12 = make_sys(4, 4, NVBUF_COLOR_FORMAT_NV12, 1);
+    NvBufSurface *rgb = make_sys(4, 4, NVBUF_COLOR_FORMAT_RGB, 1);
+    NvBufSurface *rgbx = make_sys(4, 4, NVBUF_COLOR_FORMAT_RGBx, 1);
+    NvBufSurface *bgrx = make_sys(4, 4, NVBUF_COLOR_FORMAT_BGRx, 1);
+    NvBufSurface *g8 = make_sys(4, 4, NVBUF_COLOR_FORMAT_GRAY8, 1);
+    CHECK(nv12 && rgb && rgbx && bgrx && g8, "format blend surfaces");
+    if (nv12 && rgb && rgbx && bgrx && g8) {
+        CHECK(NvBufSurfaceMap(g8, 0, 0, NVBUF_MAP_WRITE) == 0, "map g8");
+        memset(g8->surfaceList[0].mappedAddr.addr[0], 128, g8->surfaceList[0].dataSize);
+        NvBufSurfaceUnMap(g8, 0, 0);
+        NvBufSurfTransformCompositeBlendParams bp;
+        memset(&bp, 0, sizeof bp);
+        bp.composite_blend_flag = NVBUFSURF_TRANSFORM_BLEND;
+        bp.input_buf_count = 1;
+        CHECK(NvBufSurfTransformCompositeBlend(rgb, rgbx, g8, nv12, &bp) ==
+                  NvBufSurfTransformError_Success,
+              "blend RGB+RGBx -> NV12");
+        CHECK(NvBufSurfTransformCompositeBlend(nv12, bgrx, g8, rgb, &bp) ==
+                  NvBufSurfTransformError_Success,
+              "blend NV12+BGRx -> RGB");
+        CHECK(NvBufSurfTransformCompositeBlend(rgb, bgrx, g8, rgbx, &bp) ==
+                  NvBufSurfTransformError_Success,
+              "blend RGB+BGRx -> RGBx");
+        CHECK(NvBufSurfTransformCompositeBlend(rgbx, rgb, g8, bgrx, &bp) ==
+                  NvBufSurfTransformError_Success,
+              "blend RGBx+RGB -> BGRx");
+    }
+    if (nv12)
+        NvBufSurfaceDestroy(nv12);
+    if (rgb)
+        NvBufSurfaceDestroy(rgb);
+    if (rgbx)
+        NvBufSurfaceDestroy(rgbx);
+    if (bgrx)
+        NvBufSurfaceDestroy(bgrx);
+    if (g8)
+        NvBufSurfaceDestroy(g8);
 }
 
 int main(void)
@@ -1002,6 +1119,7 @@ int main(void)
     test_syncobj_from_file_blocking_wait();
     test_syncobj_from_file_no_fd_leak();
     test_syncobj_host_async();
+    test_composite_blend_extra_formats_and_edges();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;
