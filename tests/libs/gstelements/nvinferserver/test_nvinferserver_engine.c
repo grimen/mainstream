@@ -708,6 +708,63 @@ static void test_no_hip_runtime(void)
     nvinferserver_engine_close(e);
 }
 
+static int g_stub_hip_d2h;
+
+static int stub_hip_memcpy(void *dst, const void *src, size_t n, int kind)
+{
+    (void)kind;
+    memcpy(dst, src, n);
+    return 0;
+}
+
+extern void *__real_dlopen(const char *file, int mode);
+void *__wrap_dlopen(const char *file, int mode);
+void *__wrap_dlopen(const char *file, int mode)
+{
+    if (g_stub_hip_d2h && file && strstr(file, "libamdhip64") != NULL)
+        return (void *)(uintptr_t)0x1;
+    return __real_dlopen(file, mode);
+}
+
+extern void *__real_dlsym(void *handle, const char *symbol);
+void *__wrap_dlsym(void *handle, const char *symbol);
+void *__wrap_dlsym(void *handle, const char *symbol)
+{
+    if (g_stub_hip_d2h && handle == (void *)(uintptr_t)0x1 && symbol &&
+        strcmp(symbol, "hipMemcpy") == 0)
+        return (void *)stub_hip_memcpy;
+    return __real_dlsym(handle, symbol);
+}
+
+static void test_hip_d2h_ok(void)
+{
+    char yaml[512];
+    NvInferServerEngine *e;
+    Frame f;
+    int n;
+    unsetenv("HIP_LIB");
+    g_stub_hip_d2h = 1;
+    snprintf(yaml, sizeof yaml,
+             "infer_config:\n  unique_id: 3\n  onnx: %s\noutput_control:\n"
+             "  output_tensor_meta: true\n",
+             TINY_ADD);
+    e = open_yaml("d2h.yaml", yaml);
+    CHECK(e != NULL, "d2h: tiny_add opens");
+    if (!e) {
+        g_stub_hip_d2h = 0;
+        return;
+    }
+    g_device_out = 1;
+    frame_init(&f, GST_VIDEO_FORMAT_RGBA, 8, 8, 1, 1, 1);
+    CHECK(nvinferserver_engine_infer_frame(e, &f.vf, f.fm, f.batch), "device output copies d2h");
+    tensor_meta(f.fm, &n);
+    CHECK(n == 1, "device output attaches tensor meta after d2h copy");
+    frame_clear(&f);
+    g_device_out = 0;
+    g_stub_hip_d2h = 0;
+    nvinferserver_engine_close(e);
+}
+
 /* ---- Element ------------------------------------------------------------ */
 
 typedef struct {
@@ -908,6 +965,13 @@ int main(int argc, char **argv)
         if (g_fail)
             return 1;
         printf("nvinferserver_engine nohip: all checks passed\n");
+        return 0;
+    }
+    if (argc > 1 && strcmp(argv[1], "d2h") == 0) {
+        test_hip_d2h_ok();
+        if (g_fail)
+            return 1;
+        printf("nvinferserver_engine d2h: all checks passed\n");
         return 0;
     }
     test_open_close();

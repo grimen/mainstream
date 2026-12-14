@@ -89,6 +89,17 @@ int __real_dlclose(void *handle);
 void *__wrap_dlopen(const char *file, int mode);
 
 static int g_hide_hip;
+static int g_stub_hip_d2h;
+static int g_stub_hip_sentinel;
+
+static int stub_hip_memcpy(void *dst, const void *src, size_t bytes, int kind)
+{
+    (void)kind;
+    if (!dst || !src)
+        return -1;
+    memcpy(dst, src, bytes);
+    return 0;
+}
 
 /* ---- provider contexts: count the live ones ------------------------------ */
 
@@ -139,6 +150,8 @@ static int g_hide_finalize;
 
 void *__wrap_dlsym(void *handle, const char *name)
 {
+    if (g_stub_hip_d2h && handle == &g_stub_hip_sentinel && name && strcmp(name, "hipMemcpy") == 0)
+        return (void *)(uintptr_t)stub_hip_memcpy;
     if (g_hide_finalize && name && strncmp(name, "TRITONBACKEND_", 14) == 0 &&
         strstr(name, "Finalize"))
         return NULL;
@@ -182,6 +195,8 @@ static struct {
 void *__wrap_dlopen(const char *file, int mode)
 {
     void *h;
+    if (g_stub_hip_d2h && file && strstr(file, "libamdhip64"))
+        return &g_stub_hip_sentinel;
     if (g_hide_hip && file && strstr(file, "libamdhip64"))
         return NULL;
     h = __real_dlopen(file, mode);
@@ -926,6 +941,28 @@ int main(int argc, char **argv)
     setenv("PROBE_REPORT", g_report, 1);
     if (argc > 1 && strcmp(argv[1], "renamed") == 0) {
         test_primary_renamed();
+    }
+    else if (argc > 1 && strcmp(argv[1], "d2h") == 0) {
+        char dir[] = "/tmp/nvinferserver-probe-d2h-XXXXXX";
+        char p[512];
+        char cfg_path[512];
+        NvInferServerCfg cfg;
+        CHECK(parse_cfg(&cfg, YOLO_DIR "/config_triton_inferserver_primary_yolov3_onnx_custom.txt"),
+              "d2h: parse upstream yolov3 config");
+        CHECK(mkdtemp(dir) != NULL, "d2h: mkdtemp");
+        snprintf(p, sizeof p, "%s/triton_model_repo/yolov3-10_onnx/1", dir);
+        g_mkdir_with_parents(p, 0755);
+        snprintf(p, sizeof p, "%s/triton_model_repo/yolov3-10_onnx/1/yolov3-10.onnx", dir);
+        CHECK(symlink(FIXTURES "/triton_yolo/yolov3-10.onnx", p) == 0, "d2h: link model");
+        snprintf(p, sizeof p, "%s/nvdsinferserver_custom_impl_yolo", dir);
+        g_mkdir_with_parents(p, 0755);
+        snprintf(p, sizeof p,
+                 "%s/nvdsinferserver_custom_impl_yolo/libnvdstriton_custom_impl_yolo.so", dir);
+        CHECK(symlink(NVINFERSERVER_PROBE_PROCESSOR, p) == 0, "d2h: link probe processor");
+        snprintf(cfg_path, sizeof cfg_path, "%s/config.txt", dir);
+        g_stub_hip_d2h = 1;
+        CHECK(yolo_run(&cfg, cfg_path, M_DEVICE), "yolo: device output copies through HIP d2h");
+        g_stub_hip_d2h = 0;
     }
     else {
         test_yolo();

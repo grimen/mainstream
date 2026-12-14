@@ -211,21 +211,24 @@ static void test_property_defaults_and_roundtrip(void)
         CHECK(attempts == -1, "connection-attempts default -1");
         CHECK(interval == 1000000, "connection-interval default 1000000");
         g_object_set(src, "socket-path", "/tmp/test1", "connection-attempts", 3,
-                     "connection-interval", G_GUINT64_CONSTANT(3000000), "buffer-timestamp-copy",
-                     TRUE, "meta-deserialization-lib", "./lib/deser.so", NULL);
+                     "connection-interval", G_GUINT64_CONSTANT(3000000), "buffer-copy", TRUE,
+                     "buffer-timestamp-copy", TRUE, "meta-deserialization-lib", "./lib/deser.so",
+                     NULL);
         g_free(path);
         g_free(meta);
         path = NULL;
         meta = NULL;
         attempts = 0;
         interval = 0;
+        copy = FALSE;
         ts = FALSE;
         g_object_get(src, "socket-path", &path, "connection-attempts", &attempts,
-                     "connection-interval", &interval, "buffer-timestamp-copy", &ts,
-                     "meta-deserialization-lib", &meta, NULL);
+                     "connection-interval", &interval, "buffer-copy", &copy,
+                     "buffer-timestamp-copy", &ts, "meta-deserialization-lib", &meta, NULL);
         CHECK(path && strcmp(path, "/tmp/test1") == 0, "src socket-path set");
         CHECK(attempts == 3, "connection-attempts set");
         CHECK(interval == 3000000, "connection-interval set");
+        CHECK(copy == TRUE, "buffer-copy set");
         CHECK(ts == TRUE, "buffer-timestamp-copy set");
         CHECK(meta && strstr(meta, "deser"), "meta-deserialization-lib set");
         g_free(path);
@@ -420,6 +423,16 @@ static void test_unlimited_wait_can_be_cancelled(void)
     gst_element_set_state(pipe, GST_STATE_NULL);
     CHECK(g_get_monotonic_time() - started < 500000,
           "NULL cancels a pending unlimited wait promptly");
+
+    /* A saturating connection-interval clamps its wait deadline instead of overflowing. */
+    src = gst_bin_get_by_name(GST_BIN(pipe), "usrc");
+    g_object_set(src, "connection-interval", G_MAXUINT64, NULL);
+    gst_object_unref(src);
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "saturating connection-interval starts without blocking");
+    g_usleep(20000);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+
     gst_object_unref(pipe);
     unlink(path);
     g_clear_error(&err);
