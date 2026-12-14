@@ -10,7 +10,7 @@
     "src/libs/gstelements/appsink": 100.0,
     "src/libs/gstelements/blender": 100.0,
     "src/libs/gstelements/dewarper": 100.0,
-    "src/libs/gstelements/ds3d": 88.82,
+    "src/libs/gstelements/ds3d": 100.0,
     "src/libs/gstelements/dsexample": 100.0,
     "src/libs/gstelements/dynamicsrcbin": 100.0,
     "src/libs/gstelements/eglsink": 100.0,

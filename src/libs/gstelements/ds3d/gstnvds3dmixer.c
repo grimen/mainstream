@@ -104,18 +104,12 @@ static gint sink_cmp(gconstpointer a, gconstpointer b)
 {
     const MixerSink *sa = a;
     const MixerSink *sb = b;
-    if (sa->index < sb->index)
-        return -1;
-    if (sa->index > sb->index)
-        return 1;
-    return 0;
+    return (sa->index > sb->index) - (sa->index < sb->index);
 }
 
 static gboolean all_ready(GstNvDs3dMixer *self)
 {
     GList *l;
-    if (!self->sinks)
-        return FALSE;
     for (l = self->sinks; l; l = l->next) {
         MixerSink *sink = l->data;
         if (g_queue_is_empty(sink->queued))
@@ -140,8 +134,6 @@ static GstBuffer *mix_locked(GstNvDs3dMixer *self)
 
     memset(&wmap, 0, sizeof wmap);
     n = g_list_length(self->sinks);
-    if (n == 0)
-        return NULL;
     ordered = g_list_sort(g_list_copy(self->sinks), sink_cmp);
     sinks = g_new(MixerSink *, n);
     bufs = g_new0(GstBuffer *, n);
@@ -152,8 +144,6 @@ static GstBuffer *mix_locked(GstNvDs3dMixer *self)
 
     for (i = 0; i < n; i++) {
         bufs[i] = g_queue_pop_head(sinks[i]->queued);
-        if (!bufs[i])
-            goto fail;
         total += gst_buffer_get_size(bufs[i]);
         if (gst_nvds3d_buf_is_ds3d(bufs[i]))
             n_ds3d++;
@@ -344,11 +334,8 @@ static gboolean index_used(GstNvDs3dMixer *self, guint index)
 static guint alloc_index(GstNvDs3dMixer *self)
 {
     guint index = 0;
-    while (index_used(self, index)) {
-        if (index == G_MAXUINT)
-            break;
+    while (index_used(self, index))
         index++;
-    }
     return index;
 }
 

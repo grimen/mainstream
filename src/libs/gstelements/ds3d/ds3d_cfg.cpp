@@ -37,8 +37,6 @@ extern "C" void gst_nvds3d_cfg_init(GstNvDs3dCfg *cfg)
 
 static void copy_field(char *dest, size_t dest_n, const std::string &value)
 {
-    if (!dest || dest_n == 0)
-        return;
     std::snprintf(dest, dest_n, "%s", value.c_str());
 }
 
@@ -187,7 +185,7 @@ static gboolean parse_docs(const std::string &yaml, GstNvDs3dCfg *out)
         auto docs = YAML::LoadAll(yaml);
         YAML::Node chosen(YAML::NodeType::Undefined);
         for (const auto &doc : docs) {
-            if (!doc || doc.IsNull())
+            if (!doc || !doc.IsMap())
                 continue;
             std::string type;
             if (node_str(doc, "type", &type)) {
