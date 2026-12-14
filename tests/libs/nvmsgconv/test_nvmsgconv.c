@@ -635,7 +635,129 @@ static void test_edge_contracts_and_yaml_errors(void)
         if (p)
             nvds_msg2p_release(ctx, p);
 
+        /* PRODUCT_EXT with extMsg, empty extMsg (extMsgSize > 0, extMsg == NULL) for all kinds,
+         * unknown objType, NVDS_EVENT_EMPTY, unknown eventType, 3D pose, unknown pose_type. */
+        NvDsProductObjectExt pre;
+        memset(&pre, 0, sizeof pre);
+        pre.brand = (gchar *)"acme";
+        pre.type = (gchar *)"box";
+        pre.shape = (gchar *)"cube";
+        m.objType = NVDS_OBJECT_TYPE_PRODUCT_EXT;
+        m.extMsg = &pre;
+        m.extMsgSize = sizeof pre;
+        m.type = NVDS_EVENT_EMPTY;
+        NvDsJoint j3d = {.confidence = 0.9f, .x = 1.0f, .y = 2.0f, .z = 3.0f};
+        m.pose.pose_type = 1;
+        m.pose.num_joints = 1;
+        m.pose.joints = &j3d;
+        p = nvds_msg2p_generate(ctx, &ev, 1);
+        CHECK(p && json_has((char *)p->payload, "\"product\"") &&
+                  json_has((char *)p->payload, "\"empty\"") &&
+                  json_has((char *)p->payload, "\"z\""),
+              "PRODUCT_EXT, NVDS_EVENT_EMPTY, and 3D pose serialized");
+        if (p)
+            nvds_msg2p_release(ctx, p);
+
+        m.pose.pose_type = 9;
+        m.type = (NvDsEventType)99;
+        m.extMsg = NULL;
+        m.extMsgSize = 1;
+        NvDsObjectType kinds[] = {
+            NVDS_OBJECT_TYPE_VEHICLE, NVDS_OBJECT_TYPE_PERSON, NVDS_OBJECT_TYPE_FACE,
+            NVDS_OBJECT_TYPE_PRODUCT, (NvDsObjectType)99,
+        };
+        for (guint k = 0; k < G_N_ELEMENTS(kinds); k++) {
+            m.objType = kinds[k];
+            p = nvds_msg2p_generate(ctx, &ev, 1);
+            CHECK(p != NULL, "empty extMsg / unknown objType / unknown eventType serialized");
+            if (p)
+                nvds_msg2p_release(ctx, p);
+        }
+        m.pose.joints = NULL;
+        m.pose.num_joints = 0;
+
+        /* generate_new with missing frameMeta returns NULL (hits payload_take_json(NULL) &
+         * msgconv_full_from_dsmeta NULL guard), and filters empty classifier + non-blob user meta.
+         */
+        mi.frameMeta = NULL;
+        mi.objMeta = &om;
+        CHECK(nvds_msg2p_generate_new(ctx, &mi) == NULL, "generate_new without frameMeta -> NULL");
+
+        NvDsClassifierMeta empty_cm;
+        memset(&empty_cm, 0, sizeof empty_cm);
+        empty_cm.classifier_type = (gchar *)"";
+        GList cm_node = {.data = &empty_cm, .next = NULL, .prev = NULL};
+        om.classifier_meta_list = &cm_node;
+        NvDsUserMeta non_blob;
+        memset(&non_blob, 0, sizeof non_blob);
+        non_blob.base_meta.meta_type = NVDS_USER_META;
+        GList um_node = {.data = &non_blob, .next = NULL, .prev = NULL};
+        fm.frame_user_meta_list = &um_node;
+        mi.frameMeta = &fm;
+        mi.objMeta = &om;
+        p = nvds_msg2p_generate_new(ctx, &mi);
+        CHECK(p != NULL, "generate_new skips empty classifier_type and non-blob user meta");
+        if (p)
+            nvds_msg2p_release(ctx, p);
+        om.classifier_meta_list = NULL;
+        fm.frame_user_meta_list = NULL;
+
         nvds_msg2p_ctx_destroy(ctx);
+    }
+
+    /* Key-value config edge cases: unknown group, unknown keys, disabled place/analytics,
+     * group_id overflow, duplicate group id, invalid string escape in analytics. */
+    {
+        gchar *tmpdir = g_dir_make_tmp("nvmsgconv-cfg-edge-XXXXXX", NULL);
+        gchar *f_ok = g_build_filename(tmpdir, "ok.txt", NULL);
+        gchar *f_ovf = g_build_filename(tmpdir, "ovf.txt", NULL);
+        gchar *f_dup = g_build_filename(tmpdir, "dup.txt", NULL);
+        gchar *f_badstr = g_build_filename(tmpdir, "badstr.txt", NULL);
+        g_file_set_contents(f_ok,
+                            "[unknown-group]\nfoo=bar\n"
+                            "[sensor0]\nenable=1\nid=s0\nextra-key=1\n"
+                            "[place0]\nenable=1\nid=p0\nextra-key=1\n"
+                            "[place1]\nenable=0\nid=p1\n"
+                            "[analytics0]\nenable=1\nid=a0\nextra-key=1\n"
+                            "[analytics1]\nenable=0\nid=a1\n",
+                            -1, NULL);
+        g_file_set_contents(f_ovf, "[sensor99999999999999999999]\nenable=1\nid=s\n", -1, NULL);
+        g_file_set_contents(f_dup, "[sensor0]\nenable=1\nid=s0\n[sensor00]\nenable=1\nid=s00\n", -1,
+                            NULL);
+        g_file_set_contents(f_badstr, "[analytics0]\nenable=1\nid=bad\\xescape\n", -1, NULL);
+        NvDsMsg2pCtx *cok = nvds_msg2p_ctx_create(f_ok, NVDS_PAYLOAD_DEEPSTREAM);
+        CHECK(cok != NULL, "unknown group/keys and disabled place/analytics load cleanly");
+        if (cok)
+            nvds_msg2p_ctx_destroy(cok);
+        CHECK(nvds_msg2p_ctx_create(f_ovf, NVDS_PAYLOAD_DEEPSTREAM) == NULL,
+              "overflowing group id rejected");
+        CHECK(nvds_msg2p_ctx_create(f_dup, NVDS_PAYLOAD_DEEPSTREAM) == NULL,
+              "duplicate numeric group id rejected");
+        CHECK(nvds_msg2p_ctx_create(f_badstr, NVDS_PAYLOAD_DEEPSTREAM) == NULL,
+              "invalid string escape in analytics rejected");
+        g_unlink(f_ok);
+        g_unlink(f_ovf);
+        g_unlink(f_dup);
+        g_unlink(f_badstr);
+        g_rmdir(tmpdir);
+        g_free(f_ok);
+        g_free(f_ovf);
+        g_free(f_dup);
+        g_free(f_badstr);
+        g_free(tmpdir);
+    }
+
+    /* Protobuf empty string & NULL meta edges + direct msgconv_full_from_event(NULL, NULL). */
+    {
+        extern gchar *nvds_event_msg_pb_pack(const NvDsEventMsgMeta *meta, guint *payload_size);
+        extern gchar *msgconv_full_from_event(const void *cfg, const NvDsEventMsgMeta *meta);
+        guint pbsz = 0;
+        gchar *pb = nvds_event_msg_pb_pack(NULL, &pbsz);
+        CHECK(pb != NULL && pbsz > 0, "pb_pack(NULL) emits minimal proto3 frame");
+        g_free(pb);
+        NvDsMsg2pCtx *empty_ctx = g_new0(NvDsMsg2pCtx, 1);
+        nvds_msg2p_ctx_destroy(empty_ctx);
+        CHECK(msgconv_full_from_event(NULL, NULL) == NULL, "msgconv_full_from_event(NULL) -> NULL");
     }
 }
 

@@ -28,6 +28,10 @@
 /* The MIGraphX provider is the model boundary: provider_create is wrapped
  * (linker --wrap) so the test can make it refuse once. */
 static bool g_refuse_provider = false;
+static int g_run_fault = 0; /* 1=err, 2=nonpos dim, 3=null ptr, 4=zero vec */
+static int64_t g_fake_shape[2] = {1, 0};
+static float g_fake_zeros[8] = {0.f};
+static ProviderTensor g_fake_out{};
 extern "C" ProviderStatus __real_provider_create(const ProviderConfig *cfg, ProviderKind kind,
                                                  ProviderCtx **out);
 extern "C" ProviderStatus __wrap_provider_create(const ProviderConfig *cfg, ProviderKind kind,
@@ -38,6 +42,53 @@ extern "C" ProviderStatus __wrap_provider_create(const ProviderConfig *cfg, Prov
         return NV_PROV_ERR_DEVICE;
     }
     return __real_provider_create(cfg, kind, out);
+}
+extern "C" ProviderStatus __real_provider_run(ProviderCtx *ctx, ProviderProgram *prog,
+                                              const ProviderTensor *in, int32_t n_in,
+                                              ProviderTensor **outs, int32_t *n_out);
+extern "C" ProviderStatus __wrap_provider_run(ProviderCtx *ctx, ProviderProgram *prog,
+                                              const ProviderTensor *in, int32_t n_in,
+                                              ProviderTensor **outs, int32_t *n_out)
+{
+    int mode = g_run_fault;
+    if (mode != 0) {
+        g_run_fault = 0;
+        if (mode == 1)
+            return NV_PROV_ERR_DEVICE;
+        memset(&g_fake_out, 0, sizeof g_fake_out);
+        if (mode == 2) {
+            g_fake_shape[0] = 1;
+            g_fake_shape[1] = 0;
+            g_fake_out.shape = g_fake_shape;
+            g_fake_out.shape_len = 2;
+            g_fake_out.ptr = g_fake_zeros;
+        }
+        else if (mode == 3) {
+            g_fake_shape[0] = 1;
+            g_fake_shape[1] = 3;
+            g_fake_out.shape = g_fake_shape;
+            g_fake_out.shape_len = 2;
+            g_fake_out.ptr = nullptr;
+        }
+        else if (mode == 4) {
+            g_fake_shape[0] = 1;
+            g_fake_shape[1] = 3;
+            g_fake_out.shape = g_fake_shape;
+            g_fake_out.shape_len = 2;
+            g_fake_out.ptr = g_fake_zeros;
+        }
+        *outs = &g_fake_out;
+        *n_out = 1;
+        return NV_PROV_OK;
+    }
+    return __real_provider_run(ctx, prog, in, n_in, outs, n_out);
+}
+extern "C" void __real_provider_outputs_release(ProviderCtx *ctx, ProviderTensor *outs);
+extern "C" void __wrap_provider_outputs_release(ProviderCtx *ctx, ProviderTensor *outs)
+{
+    if (outs == &g_fake_out)
+        return;
+    __real_provider_outputs_release(ctx, outs);
 }
 
 #ifndef NVMOT_DEEPSORT_SO
@@ -1133,6 +1184,15 @@ int main()
                 /* A box off the image has no model input; it is still tracked. */
                 CHECK(observe_one(mx, b, 2, 10, {400.f, 10.f, 50.f, 50.f}, 220, 20) != 0,
                       "box off the image tracks without an embedding");
+                /* Provider run faults (error, non-positive dim, null ptr, zero norm) degrade
+                 * gracefully without aborting tracking. */
+                for (int mode = 1; mode <= 4; ++mode) {
+                    g_run_fault = mode;
+                    CHECK(observe_one(mx, b, 2, (NvMOTFrameNum)(10 + mode),
+                                      {10.f, 10.f, 50.f, 50.f}, 220, 20) != 0,
+                          "provider_run fault degrades cleanly");
+                    CHECK(g_run_fault == 0, "provider_run fault was observed");
+                }
                 /* A model the provider refuses is refused by the config. */
                 g_refuse_provider = true;
                 CHECK(NvMOT_UpdateParams(mx, "inferDims=3,32,16\n") != NvMOTStatus_OK,

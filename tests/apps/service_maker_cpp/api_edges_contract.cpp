@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 #include <fstream>
 #include <memory>
 #include <new>
@@ -28,10 +29,12 @@
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
+#include "buffer.hpp"
 #include "common_factory.hpp"
 #include "custom_factory.hpp"
 #include "gst-nvdssr.h"
 #include "gstnvdsmeta.h"
+#include "lib/msgbroker_c2d_receiver.hpp"
 #include "metadata.hpp"
 #include "nvbufsurface.h"
 #include "nvdspreprocess_meta.h"
@@ -39,10 +42,14 @@
 #include "nvdsmeta_schema.h"
 #include "pipeline.hpp"
 #include "source_config.hpp"
+#include "tensor.hpp"
 
 // --- failure injection at library boundaries --------------------------------
 // Each counter fails the Nth following call (1 = the next one); 0 disarms.
 static std::atomic<int> g_fail_new{0};
+static std::atomic<int> g_fail_surface_copy{0};
+static std::atomic<int> g_fail_cuda_malloc{0};
+static std::atomic<int> g_fail_cuda_memcpy{0};
 
 static bool fire(std::atomic<int> &counter)
 {
@@ -50,6 +57,37 @@ static bool fire(std::atomic<int> &counter)
     while (n > 0 && !counter.compare_exchange_weak(n, n - 1)) {
     }
     return n == 1;
+}
+
+extern "C" int NvBufSurfaceCopy(NvBufSurface *src, NvBufSurface *dst)
+{
+    if (fire(g_fail_surface_copy))
+        return -1;
+    using Fn = int (*)(NvBufSurface *, NvBufSurface *);
+    static Fn real_fn = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "NvBufSurfaceCopy"));
+    return real_fn ? real_fn(src, dst) : -1;
+}
+
+extern "C" int cudaMalloc(void **devPtr, size_t size)
+{
+    if (fire(g_fail_cuda_malloc))
+        return 2;
+    using Fn = int (*)(void **, size_t);
+    static Fn real_fn = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "cudaMalloc"));
+    if (!real_fn)
+        real_fn = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "hipMalloc"));
+    return real_fn ? real_fn(devPtr, size) : 2;
+}
+
+extern "C" int cudaMemcpy(void *dst, const void *src, size_t count, int kind)
+{
+    if (fire(g_fail_cuda_memcpy))
+        return 2;
+    using Fn = int (*)(void *, const void *, size_t, int);
+    static Fn real_fn = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "cudaMemcpy"));
+    if (!real_fn)
+        real_fn = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "hipMemcpy"));
+    return real_fn ? real_fn(dst, src, count, kind) : 2;
 }
 
 void *operator new(std::size_t size)
@@ -400,10 +438,14 @@ void attach_sets_properties()
     const char *format = "I420";
     pipeline.attach("id", "measure_fps_probe", "p1", "src", "proto-lib", "x");
     pipeline.attach("appsink", "sample_video_receiver", "r1", "new-sample", "interval", 2);
+    pipeline.attach("id", "measure_fps_probe", "p1i", "src", "interval", 2);
     pipeline.attach("id", "measure_fps_probe", "p2", "src", "location", location, "frame-width",
                     width, "frame-height", 16, "format", "I420", "use-gpu-memory", false);
     pipeline.attach("id", "measure_fps_probe", "p3", "src", "location", location, "frame-width",
                     width, "frame-height", 16, "format", format, "use-gpu-memory", false);
+    pipeline.attach("id", "measure_fps_probe", "p4", "src", "location", location, "frame-width", 16,
+                    "frame-height", 16, "format", "RGBA", "use-gpu-memory", true,
+                    "use-external-memory", true);
     std::string text;
     int number = 0;
     pipeline["id"].getProbe("p1")->getProperty("proto-lib", text);
@@ -562,8 +604,22 @@ void stop_sr(GstElement *, guint session)
     if (session == 9)
         ++g_stopped;
 }
+void recorder_set_prop(GObject *, guint, const GValue *, GParamSpec *)
+{
+}
+void recorder_get_prop(GObject *, guint, GValue *v, GParamSpec *)
+{
+    g_value_set_string(v, "");
+}
 void recorder_element_class_init(RecorderElementClass *klass)
 {
+    GObjectClass *oc = G_OBJECT_CLASS(klass);
+    oc->set_property = recorder_set_prop;
+    oc->get_property = recorder_get_prop;
+    g_object_class_install_property(oc, 1,
+                                    g_param_spec_string("config-file-path", "config-file-path",
+                                                        "config path", "",
+                                                        GParamFlags(G_PARAM_READWRITE)));
     gst_element_class_set_static_metadata(GST_ELEMENT_CLASS(klass), "Recorder stand-in", "Source",
                                           "nvurisrcbin smart-record signals", "mainstream");
     g_signal_new("start-sr", G_TYPE_FROM_CLASS(klass),
@@ -738,6 +794,143 @@ void allocation_failures(const std::string &directory)
     CHECK(fails([&] { return rois.getRois(); }));
     std::remove(path.c_str());
 }
+
+// --- heap deletion of polymorphic classes, VideoBuffer/Tensor/feeder faults -
+void polymorphic_destructors_and_faults(const std::string &directory)
+{
+    // Deleting destructors of concrete polymorphic classes across the public API.
+    delete new Metadata(nullptr);
+    delete new ObjectMetadata(nullptr);
+    delete new FrameMetadata(nullptr);
+    delete new BatchMetadata(nullptr);
+    delete new UserMetadata(nullptr);
+    delete new EventMessageUserMetadata(nullptr);
+    delete new ClassifierMetadata(nullptr);
+    delete new RoiMetadata(nullptr);
+    delete new DisplayMetadata(nullptr);
+    delete new PreprocessBatchUserMetadata(nullptr);
+    delete new ObjectVisibilityUserMetadata(nullptr);
+    delete new ObjectImageFootLocationUserMetadata(nullptr);
+    delete new TrackerPastFrameUserMetadata(nullptr);
+    delete new UserMetadataTemplate<int, 1>(nullptr);
+    delete new Object();
+    delete new Object::Value(1);
+    delete new Element("identity", "heap-el");
+    delete new Buffer();
+    delete new RecordingInfo(nullptr);
+    delete new Pipeline("heap-pipe");
+    delete new Cloud2DeviceReceiver();
+    delete new Cloud2DeviceReceiver::IHandler();
+    delete new BufferProbe::IHandler();
+    delete new BufferProbe::IMetadataHandler();
+    delete new BufferProbe::IBufferHandler();
+    delete new Tensor::Context();
+
+    // Object::set config-file-path override via MAINSTREAM_SM_INFER_CONFIG.
+    {
+        Element rec("edgesrecorder", "cfg-override");
+        setenv("MAINSTREAM_SM_INFER_CONFIG", "/tmp/override.txt", 1);
+        rec.set("config-file-path", "/opt/nvidia/deepstream/fake.txt");
+        unsetenv("MAINSTREAM_SM_INFER_CONFIG");
+    }
+
+    // BatchMetadataObserver returning Probe_Drop drops buffers in on_batch<batch_observer>.
+    {
+        class DropObserver final : public BufferProbe::IBatchMetadataObserver {
+          public:
+            probeReturn handleData(BufferProbe &, const BatchMetadata &) override
+            {
+                return probeReturn::Probe_Drop;
+            }
+        };
+        Pipeline p("drop-obs");
+        p.add("videotestsrc", "src", "num-buffers", 2)
+            .add("identity", "mux")
+            .add("fakesink", "sink");
+        p.link("src", "mux", "sink");
+        GstPad *src_pad = gst_element_get_static_pad(GST_ELEMENT(p["mux"].getGObject()), "src");
+        gst_pad_add_probe(
+            src_pad, GST_PAD_PROBE_TYPE_BUFFER,
+            [](GstPad *, GstPadProbeInfo *info, gpointer) {
+                GstBuffer *b = gst_buffer_make_writable(GST_PAD_PROBE_INFO_BUFFER(info));
+                GST_PAD_PROBE_INFO_DATA(info) = b;
+                NvDsBatchMeta *batch = nvds_create_batch_meta(1);
+                gst_buffer_add_nvds_meta(
+                    b, batch, nullptr, [](gpointer d, gpointer) -> gpointer { return d; },
+                    [](gpointer d, gpointer) {
+                        nvds_destroy_batch_meta(static_cast<NvDsBatchMeta *>(d));
+                    })
+                    ->meta_type = NVDS_BATCH_GST_META;
+                return GST_PAD_PROBE_OK;
+            },
+            nullptr, nullptr);
+        gst_object_unref(src_pad);
+        p["mux"].addProbe(new BufferProbe("drop-p", new DropObserver()), "src");
+        Counter delivered;
+        count_on(p["sink"], "sink", delivered);
+        p.start().wait();
+        CHECK(delivered.buffers.load() == 0);
+    }
+
+    // VideoBuffer wrapping a non-NVMM byte buffer: write() and clone() delegate to Buffer.
+    {
+        GstBuffer *raw = gst_buffer_new_allocate(nullptr, 16, nullptr);
+        VideoBuffer vb{Buffer(raw)};
+        gst_buffer_unref(raw);
+        CHECK(vb.write([](void *data, size_t len) {
+            std::memset(data, 0x5A, len);
+            return len;
+        }) == 16);
+        VideoBuffer cloned = vb.clone();
+        CHECK(cloned.size() == 16);
+    }
+
+    // Tensor::to(GPU, invalid_device_id) fails cleanly and returns nullptr.
+    {
+        uint8_t px[12] = {};
+        const int64_t shape[] = {2, 2, 3};
+        Tensor t(3, Tensor::UNSIGNED, 8, shape, nullptr, px, "HWC", 0, Tensor::CPU, nullptr);
+        CHECK(t.toGPU(9999) == nullptr);
+    }
+
+    // VideoBuffer external-memory constructor when NvBufSurfaceCopy fails.
+    if (device_memory_available()) {
+        void *dev = nullptr;
+        if (cudaMalloc(&dev, 16 * 16 * 4) == 0 && dev) {
+            g_fail_surface_copy = 1;
+            VideoBuffer failed(16, 16, NVBUF_COLOR_FORMAT_RGBA, NVBUF_MEM_CUDA_DEVICE, dev, 0);
+            g_fail_surface_copy = 0;
+            CHECK(!failed);
+        }
+    }
+
+    // sample_video_feeder with use-gpu-memory + use-external-memory: cudaMalloc and
+    // cudaMemcpy failures end feeding cleanly without crashing.
+    {
+        const std::string raw_path = directory + "/ext_fault.raw";
+        write_frames(raw_path, 16 * 16 * 4, 2);
+        auto feed_ext = [&](std::atomic<int> &fault) {
+            Pipeline p("feeder-ext");
+            p.add("appsrc", "appsrc", "caps", "video/x-raw,format=RGBA,width=16,height=16",
+                  "format", 3)
+                .add("fakesink", "sink", "sync", false);
+            p.link("appsrc", "sink");
+            p.attach("appsrc", "sample_video_feeder", "feeder", "need-data/enough-data", "location",
+                     raw_path, "frame-width", 16, "frame-height", 16, "format", "RGBA",
+                     "use-gpu-memory", true, "use-external-memory", true);
+            Counter delivered;
+            count_on(p["sink"], "sink", delivered);
+            fault = 1;
+            p.start().wait();
+            fault = 0;
+            return delivered.buffers.load();
+        };
+        CHECK(feed_ext(g_fail_cuda_malloc) == 0);
+        if (device_memory_available())
+            CHECK(feed_ext(g_fail_cuda_memcpy) == 0);
+        std::remove(raw_path.c_str());
+    }
+}
 }  // namespace
 
 int main()
@@ -767,6 +960,8 @@ int main()
     section("values_and_properties", [] { values_and_properties(); });
     section("metadata_edges", [] { metadata_edges(); });
     section("allocation_failures", [&] { allocation_failures(directory); });
+    section("polymorphic_destructors_and_faults",
+            [&] { polymorphic_destructors_and_faults(directory); });
     rmdir(directory);
     if (failures)
         std::fprintf(stderr, "%d check(s) failed\n", failures);

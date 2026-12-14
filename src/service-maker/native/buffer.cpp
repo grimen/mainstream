@@ -328,10 +328,10 @@ VideoBuffer VideoBuffer::clone() const
     NvBufSurface *surface = surface_of(buffer_);
     if (!surface) {
         GstBuffer *bytes = buffer_ ? gst_buffer_copy_deep(buffer_) : nullptr;
-        VideoBuffer copy{Buffer(bytes)};
+        Buffer wrapped(bytes);
         if (bytes)
             gst_buffer_unref(bytes);
-        return copy;
+        return VideoBuffer(wrapped);
     }
     VideoBuffer copy(width_, height_, format_, surface->memType, nullptr,
                      static_cast<int>(surface->gpuId));

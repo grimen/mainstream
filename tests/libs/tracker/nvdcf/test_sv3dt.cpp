@@ -12,9 +12,11 @@
 //    row per person whose foot lies on the ground plane.
 // libmigraphx_c is the model boundary: dlopen / dlsym are wrapped (linker
 // --wrap) so a missing library or a failing entry point can be selected.
+#include "nvdstracker.h"
 #include "sv3dt.h"
 
 #include <dlfcn.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -41,6 +43,191 @@ static bool g_no_library = false;
 /* Name of the MIGraphX entry point that refuses its next call. */
 static const char *g_refuse = nullptr;
 
+static int g_fake_mgx_handle = 1;
+static bool g_fake_mgx = false;
+static int g_fake_step_fail = 0;
+static bool g_fake_short_out = false;
+static float g_fake_out_vals[256] = {0.9f, 1.0f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+
+static int fake_opts_create(void **p)
+{
+    *p = (void *)0x11;
+    return 0;
+}
+static int fake_opts_destroy(void *)
+{
+    return 0;
+}
+static int fake_parse(void **p, const char *, void *)
+{
+    *p = (void *)0x22;
+    return 0;
+}
+static int fake_copts_create(void **p)
+{
+    *p = (void *)0x33;
+    return 0;
+}
+static int fake_copts_destroy(void *)
+{
+    return 0;
+}
+static int fake_copts_offload(void *, bool)
+{
+    return 0;
+}
+static int fake_target_create(void **p, const char *)
+{
+    *p = (void *)0x44;
+    return 0;
+}
+static int fake_target_destroy(void *)
+{
+    return 0;
+}
+static int fake_compile(void *, void *, void *)
+{
+    return g_fake_step_fail == 12 ? 1 : 0;
+}
+static int fake_prog_destroy(void *)
+{
+    return 0;
+}
+static int fake_shape_create(void **p, int, size_t *, size_t)
+{
+    if (g_fake_step_fail == 1)
+        return 1;
+    *p = (void *)0x55;
+    return 0;
+}
+static int fake_shape_destroy(void *)
+{
+    return 0;
+}
+static int fake_arg_create(void **p, const void *, void *)
+{
+    if (g_fake_step_fail == 2)
+        return 1;
+    *p = (void *)0x66;
+    return 0;
+}
+static int fake_arg_destroy(void *)
+{
+    return 0;
+}
+static int fake_params_create(void **p)
+{
+    if (g_fake_step_fail == 3)
+        return 1;
+    *p = (void *)0x77;
+    return 0;
+}
+static int fake_params_destroy(void *)
+{
+    return 0;
+}
+static int fake_params_add(void *, const char *, const void *)
+{
+    return g_fake_step_fail == 4 ? 1 : 0;
+}
+static int fake_run(void **p, void *, void *)
+{
+    if (g_fake_step_fail == 5)
+        return 1;
+    *p = (void *)0x88;
+    return 0;
+}
+static int fake_args_destroy(void *)
+{
+    return 0;
+}
+static int fake_args_size(size_t *n, void *)
+{
+    if (g_fake_step_fail == 6)
+        return 1;
+    *n = 1;
+    return 0;
+}
+static int fake_args_get(const void **o, void *, size_t)
+{
+    if (g_fake_step_fail == 7)
+        return 1;
+    *o = (const void *)0x99;
+    return 0;
+}
+static int fake_arg_shape(const void **s, const void *)
+{
+    if (g_fake_step_fail == 8)
+        return 1;
+    *s = (const void *)0xAA;
+    return 0;
+}
+static int fake_shape_bytes(size_t *b, const void *)
+{
+    if (g_fake_step_fail == 9)
+        return 1;
+    *b = g_fake_short_out ? sizeof(float) : sizeof(g_fake_out_vals);
+    return 0;
+}
+static int fake_arg_buffer(char **b, const void *)
+{
+    if (g_fake_step_fail == 10)
+        return 1;
+    *b = reinterpret_cast<char *>(g_fake_out_vals);
+    return 0;
+}
+
+/* NvDCF HIP wrappers for deterministic CPU+GPU fault coverage in nvmot_nvdcf.cpp. */
+static bool g_nvdcf_fake_hip = false;
+static const void *g_nvdcf_dev_ptr = nullptr;
+static bool g_nvdcf_fail_ncc = false;
+
+extern "C" int __real_nvdcf_hip_available(void);
+extern "C" int __real_nvdcf_hip_ptr_is_device(const void *ptr);
+extern "C" int __real_nvdcf_hip_d2h(const void *dev, void *host, size_t bytes);
+extern "C" int __real_nvdcf_hip_crop_gray(const unsigned char *rgba, int pitch, int fw, int fh,
+                                          int rgba_is_device, const float *boxes, int ndet,
+                                          int feat, float *crops_host);
+extern "C" int __real_nvdcf_hip_ncc(const float *templates, int ntrack, const float *crops,
+                                    int ndet, int feat, float *scores);
+
+extern "C" int __wrap_nvdcf_hip_available(void)
+{
+    return g_nvdcf_fake_hip ? 1 : __real_nvdcf_hip_available();
+}
+extern "C" int __wrap_nvdcf_hip_ptr_is_device(const void *ptr)
+{
+    if (g_nvdcf_fake_hip)
+        return ptr != nullptr && ptr == g_nvdcf_dev_ptr;
+    return __real_nvdcf_hip_ptr_is_device(ptr);
+}
+extern "C" int __wrap_nvdcf_hip_d2h(const void *dev, void *host, size_t bytes)
+{
+    if (g_nvdcf_fake_hip && dev && host) {
+        memcpy(host, dev, bytes);
+        return 1;
+    }
+    return __real_nvdcf_hip_d2h(dev, host, bytes);
+}
+extern "C" int __wrap_nvdcf_hip_crop_gray(const unsigned char *rgba, int pitch, int fw, int fh,
+                                          int rgba_is_device, const float *boxes, int ndet,
+                                          int feat, float *crops_host)
+{
+    if (g_nvdcf_fake_hip) {
+        memset(crops_host, 0, sizeof(float) * (size_t)ndet * (size_t)feat * (size_t)feat);
+        return 1;
+    }
+    return __real_nvdcf_hip_crop_gray(rgba, pitch, fw, fh, rgba_is_device, boxes, ndet, feat,
+                                      crops_host);
+}
+extern "C" int __wrap_nvdcf_hip_ncc(const float *templates, int ntrack, const float *crops,
+                                    int ndet, int feat, float *scores)
+{
+    if (g_nvdcf_fake_hip)
+        return g_nvdcf_fail_ncc ? 0 : 1;
+    return __real_nvdcf_hip_ncc(templates, ntrack, crops, ndet, feat, scores);
+}
+
 extern "C" void *__real_dlopen(const char *name, int flags);
 extern "C" void *__real_dlsym(void *lib, const char *name);
 
@@ -48,6 +235,8 @@ extern "C" void *__wrap_dlopen(const char *name, int flags)
 {
     if (g_no_library)
         return nullptr;
+    if (g_fake_mgx)
+        return &g_fake_mgx_handle;
     return __real_dlopen(name, flags);
 }
 
@@ -86,6 +275,37 @@ static int target(void **out, const char *name)
 
 extern "C" void *__wrap_dlsym(void *lib, const char *name)
 {
+    if (lib == &g_fake_mgx_handle) {
+#define RET(s, fn)                                                                                 \
+    if (!strcmp(name, s))                                                                          \
+    return reinterpret_cast<void *>(&fn)
+        RET("migraphx_parse_onnx", fake_parse);
+        RET("migraphx_onnx_options_create", fake_opts_create);
+        RET("migraphx_onnx_options_destroy", fake_opts_destroy);
+        RET("migraphx_compile_options_create", fake_copts_create);
+        RET("migraphx_compile_options_destroy", fake_copts_destroy);
+        RET("migraphx_compile_options_set_offload_copy", fake_copts_offload);
+        RET("migraphx_target_create", fake_target_create);
+        RET("migraphx_target_destroy", fake_target_destroy);
+        RET("migraphx_program_compile", fake_compile);
+        RET("migraphx_program_destroy", fake_prog_destroy);
+        RET("migraphx_shape_create", fake_shape_create);
+        RET("migraphx_shape_destroy", fake_shape_destroy);
+        RET("migraphx_argument_create", fake_arg_create);
+        RET("migraphx_argument_destroy", fake_arg_destroy);
+        RET("migraphx_argument_buffer", fake_arg_buffer);
+        RET("migraphx_argument_shape", fake_arg_shape);
+        RET("migraphx_program_parameters_create", fake_params_create);
+        RET("migraphx_program_parameters_destroy", fake_params_destroy);
+        RET("migraphx_program_parameters_add", fake_params_add);
+        RET("migraphx_program_run", fake_run);
+        RET("migraphx_arguments_destroy", fake_args_destroy);
+        RET("migraphx_arguments_size", fake_args_size);
+        RET("migraphx_arguments_get", fake_args_get);
+        RET("migraphx_shape_bytes", fake_shape_bytes);
+#undef RET
+        return nullptr;
+    }
     void *sym = __real_dlsym(lib, name);
     if (!sym)
         return sym;
@@ -292,6 +512,180 @@ static void pose_model_build()
     sv3dt_close(sv);
 }
 
+/* Exercise sv3dt MIGraphX pose + ReID run_graph faults, pixel format sampling,
+ * coordinate clamping, and height_scale clamping in a child process (clean g_api). */
+static void pose_reid_and_sampling_faults()
+{
+    write_file(path_of("cam.yml"), camera(kAffine));
+    const std::string extra =
+        std::string(
+            "PoseEstimator:\n  poseEstimatorType: 1\n  minPoseConfidence: 0.5\n  onnxFile: ") +
+        VALID_ONNX + "\n  modelEngineFile: " + VALID_ONNX +
+        "\nReID:\n  reidType: 1\n  reidExtractionInterval: 3\n  tltEncodedModel: " + VALID_ONNX +
+        "\n  modelEngineFile: " + VALID_ONNX + "\n";
+    write_file(path_of("pose_reid.yml"), config(path_of("cam.yml"), extra));
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        g_fake_mgx = true;
+        Sv3dt *sv = nullptr;
+        /* Compile failure (sv3dt.cpp:185). */
+        g_fake_step_fail = 12;
+        if (sv3dt_open(path_of("pose_reid.yml").c_str(), &sv) || sv)
+            exit(1);
+        g_fake_step_fail = 0;
+
+        /* Open with both pose + ReID graphs compiled via stub. */
+        if (!sv3dt_open(path_of("pose_reid.yml").c_str(), &sv) || !sv)
+            exit(2);
+
+        std::vector<uint8_t> img(64 * 64 * 4, 180);
+        /* Test all run_graph step faults 1..10 + short output on both pose & reid. */
+        Sv3dtTarget box = {1, 0, -5.f, -5.f, 40.f, 40.f, 0.9f, 1};
+        for (int step = 1; step <= 10; ++step) {
+            g_fake_step_fail = step;
+            sv3dt_observe(sv, 0, (uint32_t)step, img.data(), 16 * 4, 16, 16,
+                          NVBUF_COLOR_FORMAT_RGBA, &box, 1);
+        }
+        g_fake_step_fail = 0;
+        g_fake_short_out = true;
+        sv3dt_observe(sv, 0, 11, img.data(), 16 * 4, 16, 16, NVBUF_COLOR_FORMAT_RGBA, &box, 1);
+        g_fake_short_out = false;
+
+        /* Pose scale < 0.8 clamp + NV12 normal (with Y=0, U/V=255 for <0 and Y=255 for >255)
+         * / fh=1 / pitch=1 + tiny box (w<=1). */
+        std::vector<uint8_t> nv12_img(16 * 16 + 16 * 8, 255);
+        for (size_t i = 0; i < 16 * 8; ++i)
+            nv12_img[i] = 0; /* top half Y=0 with UV=255 -> negative G clamp (<0) */
+        g_fake_out_vals[0] = 0.9f;
+        g_fake_out_vals[1] = 0.5f;
+        Sv3dtTarget t_low = {2, 0, -2.f, -2.f, 0.5f, 0.5f, 0.9f, 1};
+        sv3dt_observe(sv, 0, 12, nv12_img.data(), 16, 16, 16, NVBUF_COLOR_FORMAT_NV12, &t_low, 1);
+        Sv3dtTarget t_nv12_full = {22, 0, 0.f, 0.f, 16.f, 16.f, 0.9f, 1};
+        sv3dt_observe(sv, 0, 19, nv12_img.data(), 16, 16, 16, NVBUF_COLOR_FORMAT_NV12, &t_nv12_full,
+                      1);
+        Sv3dtTarget t_fh1 = {3, 0, 0.f, 0.f, 10.f, 10.f, 0.9f, 1};
+        sv3dt_observe(sv, 0, 13, img.data(), 16, 16, 1, NVBUF_COLOR_FORMAT_NV12, &t_fh1, 1);
+        Sv3dtTarget t_p1 = {4, 0, 0.f, 0.f, 10.f, 10.f, 0.9f, 1};
+        sv3dt_observe(sv, 0, 14, img.data(), 1, 1, 4, NVBUF_COLOR_FORMAT_NV12, &t_p1, 1);
+
+        /* Pose scale > 1.2 clamp + RGB / BGR / BGRA / RGBA + reid_interval skip. */
+        g_fake_out_vals[1] = 1.5f;
+        Sv3dtTarget t_hi = {5, 0, -4.f, -4.f, 30.f, 30.f, 0.9f, 1};
+        sv3dt_observe(sv, 0, 15, img.data(), 16 * 3, 16, 16, NVBUF_COLOR_FORMAT_RGB, &t_hi, 1);
+        Sv3dtTarget t_bgr = {7, 0, 1.f, 1.f, 10.f, 10.f, 0.9f, 1};
+        sv3dt_observe(sv, 0, 16, img.data(), 16 * 3, 16, 16, NVBUF_COLOR_FORMAT_BGR, &t_bgr, 1);
+        Sv3dtTarget t_bgra = {6, 0, 2.f, 2.f, 8.f, 8.f, 0.9f, 1};
+        sv3dt_observe(sv, 0, 17, img.data(), 16 * 4, 16, 16, NVBUF_COLOR_FORMAT_BGRA, &t_bgra, 1);
+        sv3dt_observe(sv, 0, 18, img.data(), 16 * 4, 16, 16, NVBUF_COLOR_FORMAT_RGBA, &t_bgra, 1);
+        sv3dt_close(sv);
+        exit(0);
+    }
+    int st = 0;
+    CHECK(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0,
+          "sv3dt pose/reid/sampling faults child passed");
+    std::remove(path_of("pose_reid.yml").c_str());
+    dump_rows(0);
+}
+
+/* Exercise NvDCF HIP device-pointer D2H, pitch==0 fallback, mappedAddr.addr[0],
+ * nvdcf_hip_ncc failure fallback, and sv3dt host_copy handoff (nvmot_nvdcf.cpp). */
+static void nvdcf_hip_faults()
+{
+    write_file(path_of("cam.yml"), camera(kAffine));
+    write_file(path_of("nvdcf_3d.yml"), config(path_of("cam.yml")));
+
+    g_nvdcf_fake_hip = true;
+    NvMOTConfig cfg{};
+    cfg.computeConfig = NVMOTCOMP_GPU;
+    std::string cfg_path = path_of("nvdcf_3d.yml");
+    cfg.customConfigFilePath = cfg_path.data();
+    cfg.customConfigFilePathSize = (uint16_t)cfg_path.size();
+    NvMOTContextHandle ctx = nullptr;
+    CHECK(NvMOT_Init(&cfg, &ctx, nullptr) == NvMOTStatus_OK && ctx, "NvDCF 3D GPU init");
+    if (ctx) {
+        std::vector<uint8_t> rgba(32 * 32 * 4, 200);
+        for (size_t i = 0; i < rgba.size(); i += 4)
+            rgba[i] = (uint8_t)(i & 255);
+        NvBufSurfaceParams bp{};
+        bp.width = 32;
+        bp.height = 32;
+        bp.pitch = 0; /* triggers pitch <= 0 fallback in both D2H and rgba_for_hip */
+        bp.planeParams.pitch[0] = 0;
+        bp.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+        bp.dataPtr = rgba.data();
+        bp.dataSize = (uint32_t)rgba.size();
+        NvBufSurfaceParams *slot = &bp;
+
+        NvMOTObjToTrack det{};
+        det.classId = 0;
+        det.bbox = {4.f, 4.f, 16.f, 16.f};
+        det.confidence = 0.95f;
+        det.doTracking = true;
+
+        NvMOTFrame frame{};
+        frame.streamID = 0;
+        frame.doTracking = true;
+        frame.srcFrameWidth = 32;
+        frame.srcFrameHeight = 32;
+        frame.numBuffers = 1;
+        frame.bufferList = &slot;
+        frame.objectsIn.list = &det;
+        frame.objectsIn.numFilled = 1;
+        frame.objectsIn.numAllocated = 1;
+        frame.objectsIn.detectionDone = true;
+
+        NvMOTTrackedObj out_objs[4]{};
+        NvMOTTrackedObjList out_list{};
+        out_list.list = out_objs;
+        out_list.numAllocated = 4;
+        NvMOTTrackedObjBatch out_batch{};
+        out_batch.list = &out_list;
+        out_batch.numAllocated = 1;
+        out_batch.numFilled = 1;
+        NvMOTProcessParams pp{};
+        pp.numFrames = 1;
+        pp.frameList = &frame;
+
+        /* Frames 1-2: dataPtr treated as device ptr, pitch==0, hip_ncc fails -> fallback. */
+        g_nvdcf_dev_ptr = rgba.data();
+        g_nvdcf_fail_ncc = true;
+        frame.frameNum = 1;
+        CHECK(NvMOT_Process(ctx, &pp, &out_batch) == NvMOTStatus_OK, "NvDCF dev frame 1");
+        frame.frameNum = 2;
+        CHECK(NvMOT_Process(ctx, &pp, &out_batch) == NvMOTStatus_OK, "NvDCF dev frame 2");
+
+        /* Frame 3: host pointer in mappedAddr.addr[0], hip_ncc succeeds. */
+        g_nvdcf_dev_ptr = nullptr;
+        g_nvdcf_fail_ncc = false;
+        bp.dataPtr = nullptr;
+        bp.mappedAddr.addr[0] = rgba.data();
+        bp.pitch = 32 * 4;
+        frame.frameNum = 3;
+        CHECK(NvMOT_Process(ctx, &pp, &out_batch) == NvMOTStatus_OK, "NvDCF mappedAddr frame 3");
+
+        /* Frame 4: NV12 host surface -> hits dcf_surface_host_readable NV12 and rgba_for_hip
+         * non-RGBA return. */
+        std::vector<uint8_t> nv12(32 * 32 + 32 * 16, 128);
+        bp.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+        bp.dataPtr = nv12.data();
+        bp.mappedAddr.addr[0] = nullptr;
+        bp.pitch = 32;
+        bp.planeParams.pitch[0] = 32;
+        bp.planeParams.pitch[1] = 32;
+        bp.dataSize = (uint32_t)nv12.size();
+        frame.frameNum = 4;
+        CHECK(NvMOT_Process(ctx, &pp, &out_batch) == NvMOTStatus_OK, "NvDCF NV12 frame 4");
+
+        NvMOT_DeInit(ctx);
+    }
+    g_nvdcf_fake_hip = false;
+    g_nvdcf_dev_ptr = nullptr;
+    g_nvdcf_fail_ncc = false;
+    std::remove(path_of("nvdcf_3d.yml").c_str());
+    dump_rows(0);
+}
+
 int main()
 {
     char tmpl[] = "/tmp/sv3dt_unit_XXXXXX";
@@ -304,6 +698,8 @@ int main()
     null_and_empty_inputs();
     rows_and_cameras();
     degenerate_cameras();
+    pose_reid_and_sampling_faults();
+    nvdcf_hip_faults();
     pose_model_build();
     for (const char *f : {"cfg.yml", "cam.yml", "plane.yml", "thin.yml", "pose.yml"})
         std::remove(path_of(f).c_str());

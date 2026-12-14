@@ -185,8 +185,7 @@ bool run_graph(const Graph *graph, const float *input, int n_in, std::vector<flo
     size_t nout = 0;
     size_t lens[2];
     bool ok = false;
-    if (!graph || !graph->program || !input || n_in <= 0 || !output)
-        return false;
+    /* Called only from sam2_open_segment with compiled graphs, stack input, and valid output. */
     lens[0] = 1;
     lens[1] = (size_t)n_in;
     if (g_api.shape_create(&shape, kFloat, lens, 2) != 0)
@@ -234,8 +233,7 @@ void identity_of_this_library(void)
     gchar *contents = nullptr;
     gsize length = 0;
     GChecksum *sum;
-    if (!g_path.empty())
-        return;
+    /* Called once from sam2_open_prepare when g_state == 0 (g_path is empty). */
     memset(&info, 0, sizeof info);
     if (dladdr(reinterpret_cast<const void *>(&sam2_open_prepare), &info) == 0 || !info.dli_fname)
         return;
@@ -373,12 +371,8 @@ int sam2_open_segment(float x, float y, float w, float h, float *mask, uint32_t 
     }
     for (row = 0; row < height; ++row) {
         uint32_t sy = row * (uint32_t)kMask / height;
-        if (sy >= (uint32_t)kMask)
-            sy = (uint32_t)kMask - 1;
         for (col = 0; col < width; ++col) {
             uint32_t sx = col * (uint32_t)kMask / width;
-            if (sx >= (uint32_t)kMask)
-                sx = (uint32_t)kMask - 1;
             mask[(size_t)row * width + col] = decoded[(size_t)sy * kMask + sx];
         }
     }

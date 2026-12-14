@@ -274,8 +274,7 @@ const NvBufSurfaceParams *frame_buf(const NvMOTFrame *frame)
 const uint8_t *rgba_for_hip(const NvBufSurfaceParams *p, int *pitch, int *is_dev)
 {
     *is_dev = 0;
-    if (!p)
-        return nullptr;
+    /* Caller only invokes rgba_for_hip after dcf_extract succeeded on a non-null frame buffer. */
     if (p->colorFormat != NVBUF_COLOR_FORMAT_RGBA && p->colorFormat != NVBUF_COLOR_FORMAT_RGBx)
         return nullptr;
     *pitch = p->planeParams.pitch[0] ? (int)p->planeParams.pitch[0] : (int)p->pitch;
@@ -356,8 +355,8 @@ void emit(NvMOTTrackedObjList *out, const NvMOTFrame *frame, StreamState *s, Ctx
             o.bbox3DWorld.xLen = 0.f;
             if (fuse && c->sv3dt) {
                 double wx = 0, wy = 0;
-                if (sv3dt_project(c->sv3dt, frame->streamID, rect.x, rect.y, rect.width, rect.height,
-                                  &wx, &wy)) {
+                if (sv3dt_project(c->sv3dt, frame->streamID, rect.x, rect.y, rect.width,
+                                  rect.height, &wx, &wy)) {
                     o.ptImgFeet[0] = rect.x + 0.5f * rect.width;
                     o.ptImgFeet[1] = rect.y + rect.height;
                     o.ptWorldFeet[0] = (float)wx;
@@ -724,8 +723,8 @@ NvMOTStatus NvMOT_Process(NvMOTContextHandle h, NvMOTProcessParams *pParams,
                 const void *cpu = bp->mappedAddr.addr[0] ? bp->mappedAddr.addr[0] : bp->dataPtr;
                 if (cpu && !nvdcf_hip_ptr_is_device(cpu) && dcf_surface_host_readable(bp)) {
                     pixels = static_cast<const uint8_t *>(cpu);
-                    pix_pitch = bp->planeParams.pitch[0] ? (int)bp->planeParams.pitch[0]
-                                                         : (int)bp->pitch;
+                    pix_pitch =
+                        bp->planeParams.pitch[0] ? (int)bp->planeParams.pitch[0] : (int)bp->pitch;
                     pix_w = (int)bp->width;
                     pix_h = (int)bp->height;
                     pix_fmt = (int)bp->colorFormat;

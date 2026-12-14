@@ -16,12 +16,22 @@ add_dependencies(test_masktracker nvds_masktracker)
 add_test(NAME nvmot_masktracker COMMAND test_masktracker)
 
 add_executable(test_masktracker_sam2 test_masktracker_sam2.cpp)
-target_include_directories(test_masktracker_sam2
-                           PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes)
+target_include_directories(
+    test_masktracker_sam2 PRIVATE ${CMAKE_SOURCE_DIR}/../includes
+                                  ${CMAKE_SOURCE_DIR}/libs/tracker/masktracker)
 target_link_libraries(test_masktracker_sam2 PRIVATE nvmot_masktracker)
 set_target_properties(test_masktracker_sam2 PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)
 target_compile_options(test_masktracker_sam2 PRIVATE -Wall -Wextra -Werror)
-target_link_options(test_masktracker_sam2 PRIVATE -Wl,--wrap=dlopen -Wl,--wrap=dlsym)
+target_link_options(
+    test_masktracker_sam2
+    PRIVATE
+    -Wl,--wrap=dlopen
+    -Wl,--wrap=dlsym
+    -Wl,--wrap=dladdr
+    -Wl,--wrap=realpath
+    -Wl,--wrap=g_file_get_contents
+    -Wl,--wrap=masktracker_hip_available
+    -Wl,--wrap=masktracker_hip_iou)
 target_link_libraries(test_masktracker_sam2 PRIVATE ${CMAKE_DL_LIBS})
 target_compile_definitions(
     test_masktracker_sam2

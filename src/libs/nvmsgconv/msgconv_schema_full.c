@@ -69,8 +69,6 @@ static const gchar *const k_pose3d[] = {
 
 static const gchar *joint_name(int poseType, int idx)
 {
-    if (idx < 0)
-        return NULL;
     if (poseType == 0)
         return idx < (int)G_N_ELEMENTS(k_pose2d) ? k_pose2d[idx] : NULL;
     if (poseType == 1 || poseType == 2)

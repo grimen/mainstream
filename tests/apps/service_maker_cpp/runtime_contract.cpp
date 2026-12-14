@@ -660,9 +660,55 @@ void start_rtsp_serves_ds_test()
         Pipeline other("rtsp-busy");
         CHECK(other.startRTSP(port, udp, 1 << 20) == 0);
         CHECK(rtsp_status(port, "OPTIONS", "/ds-test") == "RTSP/1.0 200 OK");
+
+        // Keep one connected RTSP client open across ~Pipeline so the server
+        // disconnects active clients during teardown.
+        int keep_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (keep_fd >= 0) {
+            sockaddr_in addr{};
+            addr.sin_family = AF_INET;
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            addr.sin_port = htons(port);
+            if (::connect(keep_fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0) {
+                const std::string req = "OPTIONS rtsp://127.0.0.1:" + std::to_string(port) +
+                                        "/ds-test RTSP/1.0\r\nCSeq: 1\r\n\r\n";
+                (void)::send(keep_fd, req.data(), req.size(), 0);
+                char buf[256];
+                (void)::recv(keep_fd, buf, sizeof(buf), 0);
+            }
+        }
+        // Destroy pipeline while keep_fd is still connected, then close keep_fd.
+        {
+            Pipeline *p = new Pipeline("rtsp-active-client");
+            const uint16_t p2 = free_port(SOCK_STREAM);
+            const uint16_t u2 = free_port(SOCK_DGRAM);
+            if (p->startRTSP(p2, u2) != 0) {
+                int cfd = ::socket(AF_INET, SOCK_STREAM, 0);
+                if (cfd >= 0) {
+                    sockaddr_in a2{};
+                    a2.sin_family = AF_INET;
+                    a2.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                    a2.sin_port = htons(p2);
+                    if (::connect(cfd, reinterpret_cast<sockaddr *>(&a2), sizeof(a2)) == 0) {
+                        const std::string req = "OPTIONS rtsp://127.0.0.1:" + std::to_string(p2) +
+                                                "/ds-test RTSP/1.0\r\nCSeq: 1\r\n\r\n";
+                        (void)::send(cfd, req.data(), req.size(), 0);
+                        char buf[256];
+                        (void)::recv(cfd, buf, sizeof(buf), 0);
+                    }
+                    delete p;
+                    ::close(cfd);
+                    p = nullptr;
+                }
+            }
+            delete p;
+        }
+        if (keep_fd >= 0)
+            ::close(keep_fd);
     }
     // The server ends with its pipeline.
     CHECK(rtsp_status(port, "OPTIONS", "/ds-test").empty());
+    delete new PerfMonitor(1, 1, "nvurisrcbin", false);
 
     // An H.265 encoder or payloader in the pipeline makes the media H.265.
     const uint16_t port265 = free_port(SOCK_STREAM);

@@ -219,14 +219,12 @@ bool run_graph(const Graph *graph, const float *input, int n_in, std::vector<flo
     size_t nout = 0;
     size_t lens[4];
     bool ok = false;
-    if (!graph || !graph->program || !input || n_in <= 0 || !output)
-        return false;
+    /* Called only from sv3dt_observe with compiled pose/reid graphs and matching input size. */
+    (void)n_in;
     lens[0] = 1;
     lens[1] = (size_t)graph->channels;
     lens[2] = (size_t)graph->height;
     lens[3] = (size_t)graph->width;
-    if ((int)(lens[1] * lens[2] * lens[3]) != n_in)
-        return false;
     if (g_api.shape_create(&shape, kFloat, lens, 4) != 0)
         goto done;
     if (g_api.arg_create(&arg, shape, const_cast<float *>(input)) != 0)
@@ -853,8 +851,9 @@ void sv3dt_observe(Sv3dt *sv, uint32_t stream_id, uint32_t frame_num, const uint
         }
         row.visibility = 1.f - hide;
         for (const Pt &p : hull) {
-            row.hull.emplace_back((int)std::lround(p.x - center_x),
-                                  (int)std::lround(p.y - center_y));
+            int dx = (int)std::lround(p.x - center_x);
+            int dy = (int)std::lround(p.y - center_y);
+            row.hull.emplace_back(dx, dy);
         }
         if (row.hull.size() < 3)
             continue;

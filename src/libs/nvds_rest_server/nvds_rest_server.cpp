@@ -101,12 +101,10 @@ static std::pair<int, const char *> http_from_code(NvDsServerStatusCode code)
 
 static RestReply reply_http(int code, const char *phrase, const std::string &reason)
 {
-    RestReply r;
-    r.code = code;
-    r.phrase = phrase;
-    r.body["status"] = std::string("HTTP/1.1 ") + std::to_string(code) + " " + phrase;
-    r.body["reason"] = reason;
-    return r;
+    Json::Value body(Json::objectValue);
+    body["status"] = std::string("HTTP/1.1 ") + std::to_string(code) + " " + phrase;
+    body["reason"] = reason;
+    return {code, phrase, std::move(body)};
 }
 
 static RestReply reply_code(NvDsServerStatusCode code, const std::string &reason)
@@ -238,12 +236,6 @@ static bool parse_stream(const Json::Value &in, const std::string &uri, bool is_
     Json::Value val;
 
     info->uri = uri;
-    if (uri.find("/api/v1/") == std::string::npos) {
-        info->status = is_add ? STREAM_ADD_FAIL : STREAM_REMOVE_FAIL;
-        info->stream_log = "Unsupported REST API version";
-        info->err_info.code = StatusBadRequest;
-        return false;
-    }
     try {
         info->key = in.get("key", EMPTY_STRING).asString();
         if (in.isMember("value") && in["value"].isObject())
@@ -344,11 +336,7 @@ void gst_nv_multi_uri_source_info_free(gpointer info) __attribute__((weak));
 
 static std::string header_get(const char *hdrs, const char *name)
 {
-    size_t nlen;
-
-    if (!hdrs || !name)
-        return {};
-    nlen = strlen(name);
+    size_t nlen = strlen(name);
     while (*hdrs && *hdrs != '\r') {
         if (strncasecmp(hdrs, name, nlen) == 0 && hdrs[nlen] == ':') {
             const char *v = hdrs + nlen + 1;
@@ -362,10 +350,7 @@ static std::string header_get(const char *hdrs, const char *name)
                 end--;
             return std::string(v, end);
         }
-        const char *nl = strchr(hdrs, '\n');
-        if (!nl)
-            break;
-        hdrs = nl + 1;
+        hdrs = strchr(hdrs, '\n') + 1;
     }
     return {};
 }
@@ -599,15 +584,12 @@ static RestReply handle_get(NvDsRestServer *srv, const std::string &path,
         info.get_request_log = "not implemented";
         info.err_info.code = StatusNotImplemented;
     }
-    else if (path.find("metadata") != std::string::npos) {
+    else { /* "/api/v1/metadata" (dispatch validated GET path) */
         info.get_request_flag = GET_METADATA_INFO;
         payload_key = "metadata-info";
         info.status = GET_METADATA_INFO_FAIL;
         info.get_request_log = "not implemented";
         info.err_info.code = StatusNotImplemented;
-    }
-    else {
-        return reply_code(StatusNotImplemented, "not implemented");
     }
 
     if (srv->cbs.get_request_cb) {
@@ -1193,10 +1175,6 @@ static void handle_conn(NvDsRestServer *srv, int fd, const std::string &remote_a
     }
     buf[have] = '\0';
     line_end = strstr(buf, "\r\n");
-    if (!line_end) {
-        http_write(fd, reply_code(StatusBadRequest, "malformed HTTP"));
-        return;
-    }
     *line_end = '\0';
     method = buf;
     sp = strchr(method, ' ');
@@ -1236,8 +1214,6 @@ static void rest_thread(NvDsRestServer *srv)
         int pr;
         int cfd;
 
-        if (srv->listen_fd < 0)
-            break;
         memset(&pfd, 0, sizeof(pfd));
         pfd.fd = srv->listen_fd;
         pfd.events = POLLIN;

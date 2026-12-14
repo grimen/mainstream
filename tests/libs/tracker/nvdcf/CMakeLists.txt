@@ -34,8 +34,8 @@ if(TARGET nvmot_nvdcf_hip)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
     set_target_properties(
-        test_nvdcf test_dcf test_nvdcf_gpu PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES
-                                                                 "${CMAKE_HIP_ARCHITECTURES}")
+        test_nvdcf test_dcf test_nvdcf_gpu
+        PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
     add_test(NAME nvmot_nvdcf_gpu COMMAND test_nvdcf_gpu)
     set_tests_properties(nvmot_nvdcf_gpu PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP")
 endif()
@@ -49,10 +49,20 @@ target_compile_options(test_nvdcf_sv3dt PRIVATE -Wall -Wextra -Werror)
 add_test(NAME nvmot_nvdcf_sv3dt COMMAND test_nvdcf_sv3dt)
 
 add_executable(test_sv3dt test_sv3dt.cpp)
-target_include_directories(test_sv3dt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes
-                                              ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../src/libs/tracker/nvdcf)
+target_include_directories(
+    test_sv3dt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../includes
+                       ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../src/libs/tracker/nvdcf)
 target_link_libraries(test_sv3dt PRIVATE nvmot_nvdcf ${CMAKE_DL_LIBS})
-target_link_options(test_sv3dt PRIVATE -Wl,--wrap=dlopen -Wl,--wrap=dlsym)
+target_link_options(
+    test_sv3dt
+    PRIVATE
+    -Wl,--wrap=dlopen
+    -Wl,--wrap=dlsym
+    -Wl,--wrap=nvdcf_hip_available
+    -Wl,--wrap=nvdcf_hip_ptr_is_device
+    -Wl,--wrap=nvdcf_hip_d2h
+    -Wl,--wrap=nvdcf_hip_crop_gray
+    -Wl,--wrap=nvdcf_hip_ncc)
 target_compile_definitions(
     test_sv3dt PRIVATE VALID_ONNX="${CMAKE_CURRENT_SOURCE_DIR}/../deepsort/tiny_reid.onnx")
 set_target_properties(test_sv3dt PROPERTIES CXX_STANDARD 17 LINKER_LANGUAGE CXX)

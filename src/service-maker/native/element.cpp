@@ -74,13 +74,13 @@ probeReturn batch_operator(ProbeHook *hook, BatchMetadata &batch)
 template <probeReturn (*Handle)(ProbeHook *, BatchMetadata &)>
 GstPadProbeReturn on_batch(GstPad *, GstPadProbeInfo *info, gpointer raw)
 {
-    auto *batch = gst_buffer_get_nvds_batch_meta(GST_PAD_PROBE_INFO_BUFFER(info));
-    if (!batch)
-        return GST_PAD_PROBE_OK;
-    BatchMetadata metadata(batch);
-    return Handle(static_cast<ProbeHook *>(raw), metadata) == probeReturn::Probe_Drop
-               ? GST_PAD_PROBE_DROP
-               : GST_PAD_PROBE_OK;
+    GstPadProbeReturn ret = GST_PAD_PROBE_OK;
+    if (auto *batch = gst_buffer_get_nvds_batch_meta(GST_PAD_PROBE_INFO_BUFFER(info))) {
+        BatchMetadata metadata(batch);
+        if (Handle(static_cast<ProbeHook *>(raw), metadata) == probeReturn::Probe_Drop)
+            ret = GST_PAD_PROBE_DROP;
+    }
+    return ret;
 }
 // The pad's buffer seen through Buffer without a reference of its own: the
 // probe info keeps holding it, and a buffer an operator writes stays
