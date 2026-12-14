@@ -27,7 +27,8 @@
  * NvDsAudioFrameMeta. NVMM audio input (another mux's batch) is re-batched
  * entry-wise. Extension: sink_audio_%u batches independently onto always-pad
  * src_audio so one element can carry video and audio.
- * mainstream patch (patches/batched-push-timeout.patch): accept -1 as infinite batched push timeout.
+ * mainstream patch (patches/batched-push-timeout.patch): accept -1 as infinite batched push
+ * timeout.
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -167,7 +168,7 @@ struct _GstNvStreamMux {
      * frames nobody will drain. Guarded by lock. */
     GstFlowReturn flow;
     gboolean error_posted; /* mux_loop only: this failure is already on the bus */
-    gboolean main_audio; /* sink_%u carry audio: src emits NvBufAudio */
+    gboolean main_audio;   /* sink_%u carry audio: src emits NvBufAudio */
     guint batch_size;
     gint timeout_usec;
     guint num_surfaces_per_frame;
@@ -496,8 +497,6 @@ static void pad_unref(GstNvMuxPad *mpad)
 
 static void item_free(GstNvMuxItem *it)
 {
-    if (!it)
-        return;
     if (it->buf)
         gst_buffer_unref(it->buf);
     pad_unref(it->mpad);
@@ -537,8 +536,6 @@ static void pending_clear(GstNvStreamMux *mux)
 static void drain_pad_queue(GQueue *q, GstNvMuxPad *mpad)
 {
     GList *keep = NULL;
-    if (!q)
-        return;
     while (!g_queue_is_empty(q)) {
         GstNvMuxItem *it = g_queue_pop_head(q);
         if (it->mpad == mpad)
@@ -825,8 +822,6 @@ static GstCaps *make_audio_src_caps(GstCaps *in)
 static void audio_batch_free(gpointer data)
 {
     NvBufAudio *b = data;
-    if (!b)
-        return;
     if (b->audioBuffers) {
         for (uint32_t i = 0; i < b->numFilled; i++)
             g_free(b->audioBuffers[i].dataPtr);
@@ -838,8 +833,6 @@ static void audio_batch_free(gpointer data)
 static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime batch_pts)
 {
     guint n = g_list_length(items);
-    if (n == 0)
-        return NULL;
     GstNvMuxItem *first = items->data;
     GstVideoFormat fmt = GST_VIDEO_FORMAT_NV12;
     if (first->mpad->have_info && first->mpad->info.finfo)
@@ -948,9 +941,8 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
             all_dev = FALSE;
         if (hip && device_input) {
             batch_hip_pending = TRUE;
-            composed = gst_nv_mux_hip_compose_frame_async(it->buf, vi, surf, bi,
-                                                          mux->enable_padding,
-                                                          mux->interpolation_method);
+            composed = gst_nv_mux_hip_compose_frame_async(
+                it->buf, vi, surf, bi, mux->enable_padding, mux->interpolation_method);
         }
         else if (hip) {
             composed = gst_nv_mux_hip_compose_frame(it->buf, vi, surf, bi, mux->enable_padding,
@@ -963,8 +955,6 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
                               ("compute-hw=GPU requested but HIP is unavailable"),
                               ("no HIP device, or the batch surface is not device memory"));
             mux->error_posted = TRUE;
-            if (batch_hip_pending)
-                (void)gst_nv_mux_hip_synchronize(NULL);
             gst_buffer_unref(out);
             nvds_destroy_batch_meta(batch);
             return NULL;
@@ -997,8 +987,6 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
             if (!composed) {
                 /* A device-only input with padding may need a future HIP
                  * path; never emit an uninitialized batch slot. */
-                if (batch_hip_pending)
-                    (void)gst_nv_mux_hip_synchronize(NULL);
                 gst_buffer_unref(out);
                 nvds_destroy_batch_meta(batch);
                 return NULL;
@@ -1021,7 +1009,6 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
         if (GST_BUFFER_DURATION_IS_VALID(it->buf) && !GST_CLOCK_TIME_IS_VALID(dur))
             dur = GST_BUFFER_DURATION(it->buf);
     }
-    gboolean batch_hip_completed = batch_hip_pending;
     if (batch_hip_pending && !gst_nv_mux_hip_synchronize(surf)) {
         GST_ERROR_OBJECT(mux, "batched HIP composition synchronization failed");
         gst_buffer_unref(out);
@@ -1029,12 +1016,8 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
         return NULL;
     }
     gboolean copy_host = !(hip && all_hip && all_dev);
-    if (surf->memType == NVBUF_MEM_CUDA_DEVICE) {
-        if (copy_host)
-            NvBufSurfaceSyncForCpu(surf, -1, -1);
-        else if (!batch_hip_completed)
-            NvBufSurfaceSyncForDevice(surf, -1, -1);
-    }
+    if (surf->memType == NVBUF_MEM_CUDA_DEVICE && copy_host)
+        NvBufSurfaceSyncForCpu(surf, -1, -1);
 
     if (!gst_nv_buffer_attach_surface(out, surf, fmt, copy_host)) {
         gst_buffer_unref(out);
@@ -1141,8 +1124,6 @@ static GstBuffer *form_audio_batch(GstNvStreamMux *mux, GList *items)
     GstBuffer *out;
     for (GList *l = items; l; l = l->next)
         slots += ((GstNvMuxItem *)l->data)->slots;
-    if (!items)
-        return NULL;
     /* GstAudioBatchBufferWrapper(mux, get_batch_size()): batchSize is the
      * mux batch size, numFilled the entries actually copied. */
     batch = g_new0(NvBufAudio, 1);
@@ -1230,8 +1211,6 @@ static GstFlowReturn push_audio_batch_list(GstNvStreamMux *mux, GList *items, Gs
     for (GList *l = items; l; l = l->next)
         item_free(l->data);
     g_list_free(items);
-    if (!out)
-        return GST_FLOW_ERROR;
     if (!srcpad || !gst_pad_is_linked(srcpad)) {
         gst_buffer_unref(out);
         return GST_FLOW_NOT_LINKED;
@@ -1306,11 +1285,7 @@ static gint cmp_mux_pad_index(gconstpointer a, gconstpointer b)
 {
     const GstNvMuxPad *pa = *(GstNvMuxPad *const *)a;
     const GstNvMuxPad *pb = *(GstNvMuxPad *const *)b;
-    if (pa->index < pb->index)
-        return -1;
-    if (pa->index > pb->index)
-        return 1;
-    return 0;
+    return pa->index < pb->index ? -1 : 1;
 }
 
 /* mainstream change: round-robin over the pads that have a non-held frame,
@@ -1353,8 +1328,6 @@ static GList *queue_take_balanced(GstNvStreamMux *mux, guint batch_size)
                 GList *next = l->next;
                 GstNvMuxItem *it = l->data;
                 if (it->mpad == p && !it->held) {
-                    if (batch && batch_size && used + it->slots > batch_size)
-                        goto done;
                     used += it->slots;
                     batch = g_list_append(batch, it);
                     mux->balanced_last_source = p->index;
@@ -1369,7 +1342,6 @@ static GList *queue_take_balanced(GstNvStreamMux *mux, guint batch_size)
                 break;
         }
     }
-done:
     g_ptr_array_free(pads, TRUE);
     if (!g_queue_is_empty(mux->pending))
         mux->first_us = g_get_monotonic_time();
@@ -1394,8 +1366,6 @@ static gboolean queue_ready(GQueue *q, gint64 first_us, guint batch_size, gint t
     if (!q || g_queue_is_empty(q) || batch_size == 0)
         return FALSE;
     slots = queue_slots(q);
-    if (slots == 0)
-        return FALSE;
     if (slots >= batch_size)
         return TRUE;
     if (timeout_usec < 0)
@@ -1410,10 +1380,7 @@ static GList *queue_take(GQueue *q, guint batch_size, gint64 *first_us)
 {
     guint used = 0;
     GList *batch = NULL;
-    GList *l;
-    if (!q || g_queue_is_empty(q))
-        return NULL;
-    l = q->head;
+    GList *l = q->head;
     while (l) {
         GList *next = l->next;
         GstNvMuxItem *it = l->data;
@@ -1574,6 +1541,8 @@ static gpointer mux_loop(gpointer data)
         if (eos_due(mux) && mux->batch_size == 0)
             pending_clear(mux);
         push_deferred_events(mux);
+        if (mux->stop || mux->flushing)
+            continue;
         guint source_id = 0;
         gboolean source_aux = FALSE;
         if (next_stream_eos(mux, &source_id, &source_aux)) {
@@ -1748,8 +1717,7 @@ static gboolean wait_pad_room(GstNvStreamMux *mux, GstNvMuxPad *mpad)
  * nvmultiurisrcbin deactivates the pad instead. Core marks the pad FLUSHING
  * before this runs and takes its STREAM_LOCK after it, so wake a chain parked
  * in wait_pad_room: it holds that lock. */
-static gboolean sink_activate_mode(GstPad *pad, GstObject *parent, GstPadMode mode,
-                                   gboolean active)
+static gboolean sink_activate_mode(GstPad *pad, GstObject *parent, GstPadMode mode, gboolean active)
 {
     (void)pad;
     (void)mode;

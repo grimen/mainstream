@@ -108,11 +108,6 @@ static void sample_rgba_method(const GstVideoFrame *f, float fx, float fy, float
                                float scale_y, guint method, guint8 *r, guint8 *g, guint8 *b,
                                guint8 *a)
 {
-    if (method == NvBufSurfTransformInter_Nearest || method == NvBufSurfTransformInter_Algo4 ||
-        method == NvBufSurfTransformInter_Default) {
-        sample_rgba(f, (gint)floorf(fx + 0.5f), (gint)floorf(fy + 0.5f), r, g, b, a);
-        return;
-    }
     float accum[4] = {0}, total = 0;
     if (method == NvBufSurfTransformInter_Algo2) {
         float left = fx + 0.5f - scale_x / 2, top = fy + 0.5f - scale_y / 2;
@@ -145,14 +140,10 @@ static void sample_rgba_method(const GstVideoFrame *f, float fx, float fy, float
                 total += weight;
             }
     }
-    if (total == 0)
-        sample_rgba(f, (gint)floorf(fx + 0.5f), (gint)floorf(fy + 0.5f), r, g, b, a);
-    else {
-        *r = clampu8((gint)floorf(accum[0] / total + 0.5f));
-        *g = clampu8((gint)floorf(accum[1] / total + 0.5f));
-        *b = clampu8((gint)floorf(accum[2] / total + 0.5f));
-        *a = clampu8((gint)floorf(accum[3] / total + 0.5f));
-    }
+    *r = clampu8((gint)floorf(accum[0] / total + 0.5f));
+    *g = clampu8((gint)floorf(accum[1] / total + 0.5f));
+    *b = clampu8((gint)floorf(accum[2] / total + 0.5f));
+    *a = clampu8((gint)floorf(accum[3] / total + 0.5f));
 }
 
 static void write_dst_pixel(NvBufSurfaceParams *sp, guint x, guint y, const guint8 rgba[4],

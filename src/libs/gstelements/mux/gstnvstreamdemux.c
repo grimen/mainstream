@@ -273,8 +273,6 @@ static GstBuffer *split_frames(GstNvStreamDemux *demux, NvBufSurface *src_surf,
                                NvDsBatchMeta *src_batch, guint first, guint n)
 {
     NvDsFrameMeta *first_fm = nvds_get_nth_frame_meta(src_batch->frame_meta_list, first);
-    if (!first_fm)
-        return NULL;
     NvBufSurfaceCreateParams p;
     memset(&p, 0, sizeof(p));
     if (src_surf && first < src_surf->batchSize) {
@@ -529,8 +527,6 @@ static gboolean handle_caps(GstNvStreamDemux *demux, GstEvent *event)
     GstCaps *out = derive_src_caps(demux);
     g_mutex_unlock(&demux->lock);
     gst_event_unref(event);
-    if (!out)
-        return TRUE;
     GArray *pads = snapshot_srcpads(demux);
     for (guint i = 0; i < pads->len; i++) {
         SrcRef *r = &g_array_index(pads, SrcRef, i);
