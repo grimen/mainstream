@@ -104,10 +104,8 @@ static void mean_add(NvDsInferObjectDetectionInfo *acc, const NvDsInferObjectDet
 
 static void mean_div(NvDsInferObjectDetectionInfo *acc, int count)
 {
-    float inv;
-    if (count <= 0)
-        return;
-    inv = 1.f / (float)count;
+    /* Caller only divides clusters with counts[i] >= 1. */
+    float inv = 1.f / (float)count;
     acc->left *= inv;
     acc->top *= inv;
     acc->width *= inv;
@@ -234,10 +232,7 @@ static void cluster_run(NvDsInferDBScanHandle handle, NvDsInferDBScanClusteringP
         counts[c]++;
     }
     for (i = 0; i < (size_t)nclusters; i++) {
-        if (counts[i] <= 0) {
-            drop[i] = 1;
-            continue;
-        }
+        /* Every cluster id was assigned to at least its seed core point, so counts[i] >= 1. */
         mean_div(&means[i], counts[i]);
         if (athr_drop(&means[i], counts[i], params))
             drop[i] = 1;

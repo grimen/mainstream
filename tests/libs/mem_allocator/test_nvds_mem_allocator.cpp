@@ -17,6 +17,28 @@
 
 static int g_fail;
 
+#ifdef MAINSTREAM_HAVE_HIP
+static int g_force_no_devices = 0;
+static int g_force_hip_malloc_fail = 0;
+extern "C" hipError_t __real_hipGetDeviceCount(int *count);
+extern "C" hipError_t __wrap_hipGetDeviceCount(int *count)
+{
+    if (g_force_no_devices) {
+        if (count)
+            *count = 0;
+        return hipSuccess;
+    }
+    return __real_hipGetDeviceCount(count);
+}
+extern "C" hipError_t __real_hipMalloc(void **ptr, size_t size);
+extern "C" hipError_t __wrap_hipMalloc(void **ptr, size_t size)
+{
+    if (g_force_hip_malloc_fail)
+        return hipErrorMemoryAllocation;
+    return __real_hipMalloc(ptr, size);
+}
+#endif
+
 #define CHECK(cond, msg)                                                                           \
     do {                                                                                           \
         if (!(cond)) {                                                                             \
@@ -146,6 +168,33 @@ int main(void)
     test_system_is_malloc_memory();
     test_cuda_types_without_device();
     test_unknown_type_allocates_nothing();
+#ifdef MAINSTREAM_HAVE_HIP
+    {
+        /* DEFAULT falls back to host memory when hipGetDeviceCount reports 0 devices. */
+        g_force_no_devices = 1;
+        NvDsMemoryAllocator def(0, NVDS_MEM_DEFAULT);
+        unsigned char *p = static_cast<unsigned char *>(def.Allocate(64));
+        CHECK(p != nullptr, "DEFAULT falls back to host memory when no GPU");
+        if (p) {
+            p[0] = 0x42;
+            def.Deallocate(p);
+        }
+        g_force_no_devices = 0;
+
+        /* Invalid GPU id fails hipSetDevice cleanly. */
+        NvDsMemoryAllocator bad_gpu(9999, NVDS_MEM_CUDA_DEVICE);
+        CHECK(bad_gpu.Allocate(64) == nullptr, "invalid gpuId -> NULL");
+
+        /* hipMalloc failure returns NULL cleanly. */
+        int count = 0;
+        if (hipGetDeviceCount(&count) == hipSuccess && count > 0) {
+            g_force_hip_malloc_fail = 1;
+            NvDsMemoryAllocator dev(0, NVDS_MEM_CUDA_DEVICE);
+            CHECK(dev.Allocate(64) == nullptr, "hipMalloc failure -> NULL");
+            g_force_hip_malloc_fail = 0;
+        }
+    }
+#endif
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

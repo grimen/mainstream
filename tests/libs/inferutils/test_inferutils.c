@@ -20,6 +20,24 @@
 #include "nvdsinfer_dbscan.h"
 
 static int g_fail;
+static int g_fail_malloc_at = 0;
+static int g_fail_calloc_at = 0;
+
+void *__real_malloc(size_t sz);
+void *__wrap_malloc(size_t sz)
+{
+    if (g_fail_malloc_at > 0 && --g_fail_malloc_at == 0)
+        return NULL;
+    return __real_malloc(sz);
+}
+
+void *__real_calloc(size_t nm, size_t sz);
+void *__wrap_calloc(size_t nm, size_t sz)
+{
+    if (g_fail_calloc_at > 0 && --g_fail_calloc_at == 0)
+        return NULL;
+    return __real_calloc(nm, sz);
+}
 #define CHECK(cond, msg)                                                                           \
     do {                                                                                           \
         if (!(cond)) {                                                                             \
@@ -301,6 +319,65 @@ static void test_empty_and_bad_args(void)
     NvDsInferDBScanDestroy(h);
 }
 
+static void test_edges_chain_and_oom(void)
+{
+    NvDsInferDBScanHandle h = NvDsInferDBScanCreate();
+    NvDsInferDBScanClusteringParams p = params_base();
+    size_t n;
+
+    /* minBoxes == 0 is a no-op. */
+    p.minBoxes = 0;
+    NvDsInferObjectDetectionInfo b0 = make_box(0, 0.f, 0.f, 10.f, 10.f, 0.9f);
+    n = 1;
+    NvDsInferDBScanCluster(h, &p, &b0, &n);
+    CHECK(n == 1, "minBoxes==0 leaves array unchanged");
+
+    /* Zero-area boxes -> box_iou union <= 0 returns 0. */
+    p = params_base();
+    p.minBoxes = 1;
+    p.eps = 0.5f;
+    NvDsInferObjectDetectionInfo zeros[2] = {make_box(0, 0.f, 0.f, 0.f, 0.f, 0.9f),
+                                             make_box(0, 0.f, 0.f, 0.f, 0.f, 0.9f)};
+    n = 2;
+    NvDsInferDBScanCluster(h, &p, zeros, &n);
+    CHECK(n == 0, "zero-area boxes never form a self-overlapping cluster");
+
+    /* Transitive DBSCAN chain A--B--C (A overlaps B, B overlaps C, A disjoint C) plus far noise
+     * box D: exercises transitive queue expansion and noise skipping in Cluster & ClusterHybrid. */
+    p = params_base();
+    p.minBoxes = 2;
+    p.eps = 0.75f;
+    p.minScore = 0.1f;
+    NvDsInferObjectDetectionInfo chain[4] = {
+        make_box(0, 0.f, 0.f, 20.f, 20.f, 0.9f), make_box(0, 10.f, 0.f, 20.f, 20.f, 0.9f),
+        make_box(0, 20.f, 0.f, 20.f, 20.f, 0.9f), make_box(0, 500.f, 500.f, 10.f, 10.f, 0.9f)};
+    NvDsInferObjectDetectionInfo chain_copy[4];
+    memcpy(chain_copy, chain, sizeof chain);
+    n = 4;
+    NvDsInferDBScanCluster(h, &p, chain, &n);
+    CHECK(n == 1, "Cluster merges transitive chain A-B-C and drops noise D");
+
+    n = 4;
+    NvDsInferDBScanClusterHybrid(h, &p, chain_copy, &n);
+    CHECK(n == 3, "ClusterHybrid keeps A, B, C and drops noise D");
+
+    /* OOM in stage-1 workspace allocation and stage-2 cluster summary allocation. */
+    memcpy(chain_copy, chain, sizeof chain);
+    n = 4;
+    g_fail_malloc_at = 1;
+    NvDsInferDBScanCluster(h, &p, chain_copy, &n);
+    g_fail_malloc_at = 0;
+    CHECK(n == 4, "stage-1 malloc OOM aborts without mutating count");
+
+    n = 4;
+    g_fail_calloc_at = 2;
+    NvDsInferDBScanCluster(h, &p, chain_copy, &n);
+    g_fail_calloc_at = 0;
+    CHECK(n == 4, "stage-2 calloc OOM aborts without mutating count");
+
+    NvDsInferDBScanDestroy(h);
+}
+
 int main(void)
 {
     test_create_destroy();
@@ -310,6 +387,7 @@ int main(void)
     test_athr_filter();
     test_min_boxes_and_score();
     test_empty_and_bad_args();
+    test_edges_chain_and_oom();
     if (g_fail) {
         fprintf(stderr, "\n%d FAILURES\n", g_fail);
         return 1;

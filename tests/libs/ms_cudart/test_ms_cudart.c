@@ -20,6 +20,30 @@
 #include "cuda_runtime_api.h"
 
 static int g_fail;
+static int g_fail_dev_count = 0;
+static int g_pci_fopen_mode = 0; /* 1=NULL, 2=non-hex content */
+
+int __real_hipGetDeviceCount(int *count);
+int __wrap_hipGetDeviceCount(int *count)
+{
+    if (g_fail_dev_count)
+        return 100; /* hipErrorNoDevice */
+    return __real_hipGetDeviceCount(count);
+}
+
+FILE *__real_fopen(const char *path, const char *mode);
+FILE *__wrap_fopen(const char *path, const char *mode)
+{
+    if (path && strstr(path, "/sys/bus/pci/devices/")) {
+        if (g_pci_fopen_mode == 1)
+            return NULL;
+        if (g_pci_fopen_mode == 2) {
+            static char bad[] = "not-hex\n";
+            return fmemopen(bad, sizeof(bad) - 1, "r");
+        }
+    }
+    return __real_fopen(path, mode);
+}
 #define CHECK(cond, msg)                                                                           \
     do {                                                                                           \
         if (!(cond)) {                                                                             \
@@ -180,6 +204,39 @@ int main(void)
     test_memcpy_host();
     test_memcpy_host_named_as_device();
     test_devices();
+    /* cudaMalloc / cudaFree contracts and HIP/PCI fault paths. */
+    {
+        void *p = NULL;
+        int count = -1;
+        struct cudaDeviceProp prop;
+
+        CHECK(cudaMalloc(NULL, 16) == cudaErrorInvalidValue, "cudaMalloc(NULL) -> InvalidValue");
+        CHECK(cudaGetLastError() == cudaErrorInvalidValue, "cudaMalloc(NULL) sets last error");
+        CHECK(cudaFree(NULL) == cudaSuccess, "cudaFree(NULL) is a no-op");
+
+        if (cudaMalloc(&p, 64) == cudaSuccess && p != NULL) {
+            CHECK(cudaFree(p) == cudaSuccess, "cudaFree releases cudaMalloc block");
+        }
+        else {
+            (void)cudaGetLastError();
+        }
+
+        g_fail_dev_count = 1;
+        CHECK(cudaGetDeviceCount(&count) == cudaErrorUnknown,
+              "hipGetDeviceCount error maps to cudaErrorUnknown");
+        (void)cudaGetLastError();
+        g_fail_dev_count = 0;
+
+        if (cudaGetDeviceCount(&count) == cudaSuccess && count > 0) {
+            g_pci_fopen_mode = 1;
+            CHECK(cudaGetDeviceProperties(&prop, 0) == cudaSuccess,
+                  "missing PCI sysfs device file still succeeds");
+            g_pci_fopen_mode = 2;
+            CHECK(cudaGetDeviceProperties(&prop, 0) == cudaSuccess,
+                  "non-hex PCI sysfs device file still succeeds");
+            g_pci_fopen_mode = 0;
+        }
+    }
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;
