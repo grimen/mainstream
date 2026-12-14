@@ -12,9 +12,11 @@
  *   Packet gate: GstBaseTransform two-frame state; moving block on black
  *     → non-zero flow in that region on CPU; OpenCV not required.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <gst/gst.h>
 #include <gst/video/video.h>
@@ -25,6 +27,7 @@
 #include "nvbufsurface.h"
 #include "nvds_opticalflow_meta.h"
 #include "nvdsmeta.h"
+#include "of_cpu.h"
 #include "of_meta.h"
 #include "../../../../src/libs/surface/nvbufsurface_priv.h"
 
@@ -1656,6 +1659,124 @@ static void test_visual_raw_paths(void)
     gst_object_unref(e);
 }
 
+static void test_cpu_presets_nv12_and_dump(void)
+{
+    /* Direct CPU optical-flow contract tests: SLOW (Farneback polynomial expansion),
+     * MEDIUM (radius 16 block match), NV12 luma extraction, and null/default guards. */
+    const int w = 32, h = 24;
+    uint8_t prev[32 * 24], curr[32 * 24], gray[32 * 24];
+    NvOFFlowVector mv[8 * 6];
+    unsigned int cost[8 * 6];
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            /* Smooth 2D textured gradient shifted +2px in x on curr, plus a flat corner
+             * wider than Farneback's 5x5 expansion + 7x7 aggregation stencil. */
+            if (x < 12 && y < 12) {
+                prev[y * w + x] = 40;
+                curr[y * w + x] = 40;
+            }
+            else {
+                double p = 128.0 + 80.0 * sin(x * 0.45) * cos(y * 0.45);
+                double c = 128.0 + 80.0 * sin((x - 2) * 0.45) * cos(y * 0.45);
+                prev[y * w + x] = (uint8_t)(p < 0 ? 0 : p > 255 ? 255 : p);
+                curr[y * w + x] = (uint8_t)(c < 0 ? 0 : c > 255 ? 255 : c);
+            }
+        }
+    }
+    of_gray_rgba(NULL, w, h, w * 4, gray, w);
+    of_gray_nv12(NULL, w, h, w, gray, w);
+    of_gray_nv12(prev, w, h, w, gray, w);
+    CHECK(memcmp(prev, gray, sizeof prev) == 0, "of_gray_nv12 copies Y plane");
+
+    of_flow_cpu(NULL, curr, w, h, w, 2, mv, cost, 6, 8, 4);
+
+    /* Preset 2 (SLOW / Farneback) with default grid_px=0 -> OF_GRID_PX. */
+    memset(mv, 0, sizeof mv);
+    memset(cost, 0, sizeof cost);
+    of_flow_cpu(prev, curr, w, h, w, 2, mv, cost, 6, 8, 0);
+    int nz = 0;
+    for (int i = 0; i < 48; i++) {
+        if (abs((int)mv[i].flowx) > 8)
+            nz++;
+    }
+    CHECK(nz >= 4, "Farneback SLOW preset detects horizontal motion");
+    CHECK(mv[0].flowx == 0 && mv[0].flowy == 0, "Farneback flat corner produces zero flow");
+
+    /* Preset 1 (MEDIUM) block-match. */
+    memset(mv, 0, sizeof mv);
+    memset(cost, 0, sizeof cost);
+    of_flow_cpu(prev, curr, w, h, w, 1, mv, cost, 6, 8, 4);
+    int nz_med = 0;
+    for (int i = 0; i < 48; i++) {
+        if (abs((int)mv[i].flowx) > 16)
+            nz_med++;
+    }
+    CHECK(nz_med >= 4, "MEDIUM preset detects horizontal motion");
+
+    /* Pipeline test: NV12 caps + dump-of-meta=TRUE + preset-level=2 in a temp dir. */
+    gchar *old_cwd = g_get_current_dir();
+    gchar *dir = g_dir_make_tmp("nvof-dump-XXXXXX", NULL);
+    CHECK(dir != NULL, "nvof dump tmpdir");
+    if (dir && chdir(dir) == 0) {
+        GstElement *e = make_of();
+        CHECK(e != NULL, "make nvof nv12");
+        if (e) {
+            GstPad *sink = gst_element_get_static_pad(e, "sink");
+            GstPad *src = gst_element_get_static_pad(e, "src");
+            RecvCtx ctx;
+            ctx.q = g_async_queue_new();
+            GstPad *push = make_push_pad();
+            GstPad *recv = make_recv_pad(&ctx);
+            g_object_set(e, "dump-of-meta", TRUE, "preset-level", 2u, "pool-size", 4u, NULL);
+            CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link nv12 sink");
+            CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link nv12 src");
+            CHECK(gst_element_set_state(e, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+                  "nv12 playing");
+            GstCaps *caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12",
+                                                "width", G_TYPE_INT, 32, "height", G_TYPE_INT, 24,
+                                                "framerate", GST_TYPE_FRACTION, 30, 1, NULL);
+            CHECK(push_preamble(push, caps, "nvof-nv12"), "nv12 preamble");
+            for (int fi = 0; fi < 2; fi++) {
+                GstVideoInfo vi;
+                gst_video_info_set_format(&vi, GST_VIDEO_FORMAT_NV12, 32, 24);
+                GstBuffer *b = gst_buffer_new_allocate(NULL, vi.size, NULL);
+                GstMapInfo mi;
+                if (gst_buffer_map(b, &mi, GST_MAP_WRITE)) {
+                    memset(mi.data, 128, mi.size);
+                    memcpy(mi.data, fi == 0 ? prev : curr, sizeof prev);
+                    gst_buffer_unmap(b, &mi);
+                }
+                gst_buffer_add_video_meta(b, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_NV12, 32,
+                                          24);
+                CHECK(gst_pad_push(push, b) == GST_FLOW_OK, "push nv12 frame");
+                GstBuffer *out = g_async_queue_timeout_pop(ctx.q, (guint64)2000 * 1000);
+                CHECK(out != NULL, "nv12 frame emitted");
+                if (out)
+                    gst_buffer_unref(out);
+            }
+            CHECK(access("nvof_0.bin", F_OK) == 0 && access("nvof_1.bin", F_OK) == 0,
+                  "dump-of-meta wrote nvof_*.bin");
+            unlink("nvof_0.bin");
+            unlink("nvof_1.bin");
+            gst_element_set_state(e, GST_STATE_NULL);
+            gst_pad_set_active(push, FALSE);
+            gst_pad_set_active(recv, FALSE);
+            gst_object_unref(push);
+            gst_object_unref(recv);
+            gst_object_unref(sink);
+            gst_object_unref(src);
+            gst_caps_unref(caps);
+            g_async_queue_unref(ctx.q);
+            gst_object_unref(e);
+        }
+        if (old_cwd)
+            (void)chdir(old_cwd);
+        rmdir(dir);
+    }
+    g_free(dir);
+    g_free(old_cwd);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -1679,6 +1800,7 @@ int main(int argc, char **argv)
     test_visual_nvmm_edges();
     test_visual_raw_paths();
     test_visual_nvmm_reuse();
+    test_cpu_presets_nv12_and_dump();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

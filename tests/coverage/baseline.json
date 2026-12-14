@@ -34,7 +34,7 @@
   "src/libs/gstelements/nvinfer": 74.8,
   "src/libs/gstelements/nvinferaudio": 96.15,
   "src/libs/gstelements/nvinferserver": 99.92,
-  "src/libs/gstelements/nvof": 70.9,
+  "src/libs/gstelements/nvof": 89.1,
   "src/libs/gstelements/nvreplay": 80.84,
   "src/libs/gstelements/nvtracker": 100.0,
   "src/libs/gstelements/nvvideoencfilesinkbin": 100.0,

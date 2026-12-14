@@ -364,6 +364,94 @@ static void test_no_format_conversion(void)
     gst_buffer_unref(in);
 }
 
+static void test_device_host_and_pitch_paths(void)
+{
+    /* Exercise CUDA_DEVICE -> SYSTEM (hip_copy_to_host), SYSTEM -> CUDA_DEVICE
+     * (hip_copy_from_host), mismatched-pitch row-by-row copy, and error paths. */
+    NvBufSurfaceCreateParams dp = {0}, hp = {0};
+    NvBufSurface *dev = NULL, *sys = NULL, *dev2 = NULL;
+    dp.gpuId = 0;
+    dp.width = 48;
+    dp.height = 32;
+    dp.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    dp.layout = NVBUF_LAYOUT_PITCH;
+    dp.memType = NVBUF_MEM_CUDA_DEVICE;
+    hp = dp;
+    hp.memType = NVBUF_MEM_SYSTEM;
+
+    CHECK(NvBufSurfaceCreate(&dev, 1, &dp) == 0 && dev, "alloc dev NV12");
+    CHECK(NvBufSurfaceCreate(&sys, 1, &hp) == 0 && sys, "alloc sys NV12");
+    CHECK(NvBufSurfaceCreate(&dev2, 1, &dp) == 0 && dev2, "alloc dev2 NV12");
+    if (dev && sys && dev2) {
+        sys->numFilled = 1;
+        dev->numFilled = 1;
+        dev2->numFilled = 1;
+
+        /* Fill SYSTEM surface with Y=123, UV=140. */
+        CHECK(NvBufSurfaceMap(sys, 0, -1, NVBUF_MAP_WRITE) == 0, "map sys write");
+        {
+            NvBufSurfaceParams *sp = &sys->surfaceList[0];
+            uint8_t *y0 = (uint8_t *)sp->mappedAddr.addr[0];
+            uint8_t *uv0 = (uint8_t *)sp->mappedAddr.addr[1];
+            for (uint32_t r = 0; r < sp->planeParams.height[0]; r++)
+                memset(y0 + (size_t)r * sp->planeParams.pitch[0], 123, sp->planeParams.width[0]);
+            for (uint32_t r = 0; r < sp->planeParams.height[1]; r++)
+                memset(uv0 + (size_t)r * sp->planeParams.pitch[1], 140,
+                       sp->planeParams.width[1] * 2);
+        }
+        NvBufSurfaceUnMap(sys, 0, -1);
+
+        /* SYSTEM -> CUDA_DEVICE (hip_copy_from_host). */
+        CHECK(gst_nv_xfer_copy_surface(sys, dev, -1), "SYSTEM -> CUDA_DEVICE copy");
+        CHECK(dest_y_ok(dev, 123), "SYSTEM -> CUDA_DEVICE Y=123");
+        CHECK(dest_uv_ok(dev, 140), "SYSTEM -> CUDA_DEVICE UV=140");
+
+        /* CUDA_DEVICE -> SYSTEM (hip_copy_to_host). */
+        CHECK(NvBufSurfaceMap(sys, 0, -1, NVBUF_MAP_WRITE) == 0, "clear sys");
+        memset(sys->surfaceList[0].mappedAddr.addr[0], 0, sys->surfaceList[0].planeParams.psize[0]);
+        memset(sys->surfaceList[0].mappedAddr.addr[1], 0, sys->surfaceList[0].planeParams.psize[1]);
+        NvBufSurfaceUnMap(sys, 0, -1);
+        CHECK(gst_nv_xfer_copy_surface(dev, sys, -1), "CUDA_DEVICE -> SYSTEM copy");
+        CHECK(NvBufSurfaceMap(sys, 0, -1, NVBUF_MAP_READ) == 0, "map sys verify");
+        CHECK(((uint8_t *)sys->surfaceList[0].mappedAddr.addr[0])[0] == 123,
+              "CUDA_DEVICE -> SYSTEM Y=123");
+        CHECK(((uint8_t *)sys->surfaceList[0].mappedAddr.addr[1])[0] == 140,
+              "CUDA_DEVICE -> SYSTEM UV=140");
+        NvBufSurfaceUnMap(sys, 0, -1);
+
+        /* Row-by-row D2D copy when src and dst pitches differ. */
+        if (dev->surfaceList[0].planeParams.pitch[0] == dev2->surfaceList[0].planeParams.pitch[0]) {
+            /* Create a contiguous linear HIP surface with tighter pitch (48 vs VA 256). */
+            NvBufSurface *lin = NULL;
+            NvBufSurfaceCreateParams lp = dp;
+            lp.isContiguous = 1;
+            if (NvBufSurfaceCreate(&lin, 1, &lp) == 0 && lin) {
+                lin->numFilled = 1;
+                CHECK(gst_nv_xfer_copy_surface(dev, lin, -1), "VA -> contiguous HIP D2D copy");
+                CHECK(gst_nv_xfer_copy_surface(lin, dev2, -1), "contiguous HIP -> VA D2D copy");
+                CHECK(dest_y_ok(dev2, 123), "mismatched-pitch D2D round-trip Y=123");
+                /* Also test mismatched-pitch SYSTEM <-> contiguous HIP. */
+                CHECK(gst_nv_xfer_copy_surface(sys, lin, -1), "SYSTEM -> contiguous HIP");
+                CHECK(gst_nv_xfer_copy_surface(lin, sys, -1), "contiguous HIP -> SYSTEM");
+                NvBufSurfaceDestroy(lin);
+            }
+        }
+
+        /* Explicit P2P with unreachable destination gpuId must fail closed (no host fallback). */
+        uint32_t saved_gpu = dev2->gpuId;
+        dev2->gpuId = 99;
+        CHECK(!gst_nv_xfer_copy_surface(dev, dev2, 0),
+              "explicit p2p with invalid dst gpuId fails closed");
+        dev2->gpuId = saved_gpu;
+    }
+    if (dev)
+        NvBufSurfaceDestroy(dev);
+    if (sys)
+        NvBufSurfaceDestroy(sys);
+    if (dev2)
+        NvBufSurfaceDestroy(dev2);
+}
+
 int main(int argc, char **argv)
 {
     GstBuffer *probe;
@@ -381,6 +469,7 @@ int main(int argc, char **argv)
     gst_buffer_unref(probe);
     test_same_gpu_d2d();
     test_no_format_conversion();
+    test_device_host_and_pitch_paths();
     if (hip_n() < 2)
         printf("peer: only one HIP device (D2D still required)\n");
     else
