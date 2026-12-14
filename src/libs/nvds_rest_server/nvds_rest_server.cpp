@@ -33,6 +33,7 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -216,7 +217,7 @@ static void http_write(int fd, const RestReply &r)
 
 /* Run an application callback on the server thread. A throwing callback
  * (e.g. std::stoi on a non-numeric stream_id) must not terminate the process. */
-template <typename Fn> static bool call_guarded(Fn fn, std::string *what)
+static bool call_guarded(const std::function<void()> &fn, std::string *what)
 {
     try {
         fn();
@@ -549,8 +550,8 @@ static void metrics_apply(NvDsRestServer *srv, NvDsServerGetRequestInfo *info,
     metrics_reconfigure(refresh, otlp, info->stream_info);
 }
 
-static RestReply handle_get(NvDsRestServer *srv, const std::string &path, const std::string &refresh,
-                            const std::string &otlp_url)
+static RestReply handle_get(NvDsRestServer *srv, const std::string &path,
+                            const std::string &refresh, const std::string &otlp_url)
 {
     NvDsServerGetRequestInfo info{};
     const char *payload_key = NULL;
@@ -673,13 +674,14 @@ static std::string need_stream_id(const Json::Value &sub, std::string *stream_id
 /*
  * Shared flow: parse the body with `parse` (returns "" or a reason; jsoncpp
  * type errors throw and are reported), answer 400 on failure without calling
- * back, 501 without a callback, otherwise call `cb` with custom_ctx and answer
- * with its err_info.code and log.
+ * back, 501 without a callback, otherwise call `invoke` and answer with
+ * err_info->code and *log.
  */
-template <typename Info, typename Cb, typename Parse>
-static RestReply run_prop(NvDsRestServer *srv, const Cb &cb, Info *info, std::string *log,
-                          const std::string &body, const std::string &fail,
-                          const std::string &success, Parse parse)
+static RestReply run_prop_impl(bool has_cb, const std::function<void()> &invoke,
+                               std::string *root_key, NvDsServerErrorInfo *err_info,
+                               std::string *log, const std::string &body, const std::string &fail,
+                               const std::string &success,
+                               const std::function<std::string(const Json::Value &)> &parse)
 {
     Json::Value in;
     Json::Value sub;
@@ -688,7 +690,7 @@ static RestReply run_prop(NvDsRestServer *srv, const Cb &cb, Info *info, std::st
 
     if (body.empty() || !json_parse(body, &in, &err))
         why = "invalid JSON";
-    else if (!prop_root(in, &info->root_key, &sub))
+    else if (!prop_root(in, root_key, &sub))
         why = "expected {\"<key>\": {\"stream_id\": ..., <property>}}";
     else {
         try {
@@ -699,18 +701,28 @@ static RestReply run_prop(NvDsRestServer *srv, const Cb &cb, Info *info, std::st
         }
     }
     if (!why.empty()) {
-        info->err_info.code = StatusBadRequest;
+        err_info->code = StatusBadRequest;
         *log = fail + ", " + why;
         return reply_code(StatusBadRequest, *log);
     }
-    if (!cb)
+    if (!has_cb)
         return reply_code(StatusNotImplemented, fail + ", no handler registered");
-    info->err_info.code = StatusOk;
-    if (!call_guarded([&] { cb(info, srv->ctx); }, &err))
+    err_info->code = StatusOk;
+    if (!call_guarded(invoke, &err))
         return reply_code(StatusInternalServerError, fail + ", error: " + err);
     if (log->empty())
-        *log = info->err_info.code == StatusOk ? success : fail;
-    return reply_code(info->err_info.code, *log);
+        *log = err_info->code == StatusOk ? success : fail;
+    return reply_code(err_info->code, *log);
+}
+
+template <typename Info, typename Cb, typename Parse>
+static RestReply run_prop(NvDsRestServer *srv, const Cb &cb, Info *info, std::string *log,
+                          const std::string &body, const std::string &fail,
+                          const std::string &success, Parse parse)
+{
+    return run_prop_impl(
+        static_cast<bool>(cb), [&] { cb(info, srv->ctx); }, &info->root_key, &info->err_info, log,
+        body, fail, success, parse);
 }
 
 static bool ends_with(const std::string &s, const char *suffix)
@@ -1211,7 +1223,8 @@ static void handle_conn(NvDsRestServer *srv, int fd, const std::string &remote_a
             blen = have_body;
         body_str.assign(body, blen);
     }
-    reply = dispatch(srv, method, path, query, remote_addr, body_str, header_get(line_end + 2, "X-Refresh-Period"),
+    reply = dispatch(srv, method, path, query, remote_addr, body_str,
+                     header_get(line_end + 2, "X-Refresh-Period"),
                      header_get(line_end + 2, "X-OTLP-URL"));
     http_write(fd, reply);
 }

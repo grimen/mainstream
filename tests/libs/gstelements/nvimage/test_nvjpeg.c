@@ -117,26 +117,44 @@ static void test_defaults_and_roundtrip_props(void)
         CHECK(nv12 == FALSE && rgba == FALSE && yuy2 == FALSE, "output flags default false");
         CHECK(mem == 0, "out-mem-type default 0");
         CHECK(hw == TRUE, "hw-decode default true");
-        g_object_set(dec, "gpu-id", 2u, "idct-method", 0, "Enableperf", TRUE, NULL);
+        g_object_set(dec, "gpu-id", 2u, "idct-method", 0, "Enableperf", TRUE, "mjpegdecode", FALSE,
+                     "needs-buffer-pool", FALSE, "out-mem-type", 1, "yuy2output", TRUE, NULL);
         gpu = 0;
         idct = 9;
         perf = FALSE;
-        g_object_get(dec, "gpu-id", &gpu, "idct-method", &idct, "Enableperf", &perf, NULL);
-        CHECK(gpu == 2 && idct == 0 && perf == TRUE, "nvjpegdec prop roundtrip");
+        mjpeg = TRUE;
+        pool = TRUE;
+        mem = 0;
+        yuy2 = FALSE;
+        g_object_get(dec, "gpu-id", &gpu, "idct-method", &idct, "Enableperf", &perf, "mjpegdecode",
+                     &mjpeg, "needs-buffer-pool", &pool, "out-mem-type", &mem, "yuy2output", &yuy2,
+                     NULL);
+        CHECK(gpu == 2 && idct == 0 && perf == TRUE && mjpeg == FALSE && pool == FALSE &&
+                  mem == 1 && yuy2 == TRUE,
+              "nvjpegdec prop roundtrip");
         gst_object_unref(dec);
     }
     if (enc) {
         g_object_get(enc, "quality", &quality, "Enableperf", &perf, "Idct-method", &idct,
-                     "OutputGray", &gray, NULL);
+                     "OutputGray", &gray, "gpu-id", &gpu, "hw-encode", &hw, NULL);
         CHECK(quality == 90, "quality default 90");
         CHECK(perf == FALSE, "enc Enableperf default false");
         CHECK(idct == 1, "Idct-method default 1");
         CHECK(gray == FALSE, "OutputGray default false");
-        g_object_set(enc, "quality", 75u, "OutputGray", TRUE, NULL);
+        CHECK(gpu == 0, "enc gpu-id default 0");
+        CHECK(hw == TRUE, "enc hw-encode default true");
+        g_object_set(enc, "quality", 75u, "OutputGray", TRUE, "Enableperf", TRUE, "Idct-method", 2,
+                     "gpu-id", 1u, "hw-encode", FALSE, NULL);
         quality = 0;
         gray = FALSE;
-        g_object_get(enc, "quality", &quality, "OutputGray", &gray, NULL);
-        CHECK(quality == 75 && gray == TRUE, "nvjpegenc prop roundtrip");
+        perf = FALSE;
+        idct = 0;
+        gpu = 0;
+        hw = TRUE;
+        g_object_get(enc, "quality", &quality, "OutputGray", &gray, "Enableperf", &perf,
+                     "Idct-method", &idct, "gpu-id", &gpu, "hw-encode", &hw, NULL);
+        CHECK(quality == 75 && gray == TRUE && perf == TRUE && idct == 2 && gpu == 1 && hw == FALSE,
+              "nvjpegenc prop roundtrip");
         gst_object_unref(enc);
     }
 }
@@ -394,7 +412,32 @@ static void test_host_output_options(void)
     CHECK(gst_element_get_state(pipe, NULL, NULL, 5 * GST_SECOND) != GST_STATE_CHANGE_FAILURE,
           "host options READY reached");
     components = 0;
-    g_object_set(dec, "nv12output", FALSE, "rgbaoutput", TRUE, NULL);
+    g_object_set(dec, "nv12output", FALSE, "rgbaoutput", FALSE, "yuy2output", TRUE, "out-mem-type",
+                 1, NULL);
+    g_object_set(enc, "OutputGray", FALSE, NULL);
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "host options yuy2/pinned PLAYING");
+    /* Live updates while built forward quality and idct-method cleanly. */
+    g_object_set(enc, "quality", 80u, "Idct-method", 0, NULL);
+    g_object_set(dec, "idct-method", 0, NULL);
+    msg = gst_bus_timed_pop_filtered(bus, 15 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "host options yuy2/pinned EOS");
+    if (msg)
+        gst_message_unref(msg);
+    caps = gst_pad_get_current_caps(sinkpad);
+    st = caps ? gst_caps_get_structure(caps, 0) : NULL;
+    format = st ? gst_structure_get_string(st, "format") : NULL;
+    CHECK(g_strcmp0(format, "YUY2") == 0, "yuy2output + pinned negotiates YUY2");
+    if (caps)
+        gst_caps_unref(caps);
+
+    CHECK(gst_element_set_state(pipe, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE,
+          "host options return READY 2");
+    CHECK(gst_element_get_state(pipe, NULL, NULL, 5 * GST_SECOND) != GST_STATE_CHANGE_FAILURE,
+          "host options READY 2 reached");
+    components = 0;
+    g_object_set(dec, "nv12output", FALSE, "yuy2output", FALSE, "rgbaoutput", TRUE, "out-mem-type",
+                 0, NULL);
     g_object_set(enc, "OutputGray", FALSE, NULL);
     CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
           "host options restart PLAYING");
@@ -411,7 +454,7 @@ static void test_host_output_options(void)
     }
     else {
         CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "host options restart EOS");
-        CHECK(nbuf == 4, "host options restart two more frames");
+        CHECK(nbuf == 6, "host options restart two more frames");
         CHECK(components == 3, "READY OutputGray change encodes color JPEG");
     }
     caps = gst_pad_get_current_caps(sinkpad);
@@ -444,8 +487,7 @@ int main(int argc, char **argv)
     test_defaults_and_roundtrip_props();
     test_caps_templates();
     test_system_path_intact();
-    log_handler = g_log_set_handler("GStreamer", G_LOG_LEVEL_CRITICAL,
-                                    count_critical, NULL);
+    log_handler = g_log_set_handler("GStreamer", G_LOG_LEVEL_CRITICAL, count_critical, NULL);
     test_roundtrip_or_skip();
     test_host_output_options();
     CHECK(g_critical_count == 0, "nvjpeg children must reach NULL before disposal");

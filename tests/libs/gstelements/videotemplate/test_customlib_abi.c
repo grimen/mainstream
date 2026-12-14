@@ -82,7 +82,8 @@ static void expect_fail(const char *path, int abi, const char *needle)
     CHECK(element != NULL, "element for negative open");
     ok = open_lib(&lib, path, abi, element, NULL, NULL, &err);
     CHECK(ok == FALSE, "cross-load or negative open must fail");
-    CHECK(err && err->message && strstr(err->message, needle) != NULL, err ? err->message : "no error");
+    CHECK(err && err->message && strstr(err->message, needle) != NULL,
+          err ? err->message : "no error");
     if (ok)
         nvds_customlib_close(&lib);
     g_clear_error(&err);
@@ -244,8 +245,9 @@ static GstBuffer *rgba_column(int col, GstClockTime pts)
 
     gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, 64, 8);
     buf = gst_buffer_new_allocate(NULL, info.size, NULL);
-    meta = gst_buffer_add_video_meta_full(buf, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_RGBA, 64,
-                                          8, GST_VIDEO_INFO_N_PLANES(&info), info.offset, info.stride);
+    meta =
+        gst_buffer_add_video_meta_full(buf, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_RGBA, 64, 8,
+                                       GST_VIDEO_INFO_N_PLANES(&info), info.offset, info.stride);
     CHECK(meta != NULL, "video meta");
     {
         GstMapInfo map;
@@ -277,7 +279,8 @@ static void attach_batch(GstBuffer *buf)
     NvDsFrameMeta *frame = nvds_acquire_frame_meta_from_pool(batch);
 
     nvds_add_frame_meta_to_batch(batch, frame);
-    gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func, nvds_batch_meta_release_func);
+    gst_buffer_add_nvds_meta(buf, batch, NULL, nvds_batch_meta_copy_func,
+                             nvds_batch_meta_release_func);
 }
 
 static int brightest_rgba(GstBuffer *buf)
@@ -330,7 +333,8 @@ static void test_orient_and_results(void)
     NvBufSurfaceParams *sp;
 
     CHECK(g_file_set_contents(cfg, "center: 0.5\ncan_width: 1.0\n", -1, NULL), "write yaml");
-    CHECK(open_lib(&lib, CXX_LIB, NVDS_CUSTOMLIB_ABI_AUTO, element, NULL, NULL, &err), "orient open");
+    CHECK(open_lib(&lib, CXX_LIB, NVDS_CUSTOMLIB_ABI_AUTO, element, NULL, NULL, &err),
+          "orient open");
     g_clear_error(&err);
     CHECK(nvds_customlib_set_property(&lib, "config-file", "/no/such/can.yaml") == 0,
           "missing config-file is rejected");
@@ -390,8 +394,8 @@ static void test_orient_and_results(void)
     sp->planeParams.bytesPerPix[0] = 1;
     buf = gst_buffer_new();
     attach_batch(buf);
-    gst_mini_object_set_qdata(GST_MINI_OBJECT(buf), g_quark_from_static_string("nvbufsurface"), surf,
-                              NULL);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT(buf), g_quark_from_static_string("nvbufsurface"),
+                              surf, NULL);
     CHECK(nvds_customlib_process(&lib, buf) == NVDS_CUSTOM_BUFFER_OK, "system surface orient");
     batch = gst_buffer_get_nvds_batch_meta(buf);
     frame = (NvDsFrameMeta *)batch->frame_meta_list->data;
@@ -419,7 +423,8 @@ static void test_orient_and_results(void)
     gst_buffer_unref(buf);
     buf = gst_buffer_new();
     CHECK(nvds_customlib_set_property(&lib, "mode", "orient") == 1, "orient without meta");
-    CHECK(nvds_customlib_process(&lib, buf) == NVDS_CUSTOM_BUFFER_ERROR, "orient without batch meta");
+    CHECK(nvds_customlib_process(&lib, buf) == NVDS_CUSTOM_BUFFER_ERROR,
+          "orient without batch meta");
     gst_buffer_unref(buf);
 
     nvds_customlib_close(&lib);
@@ -472,8 +477,7 @@ static void push_one(const char *abi, const char *prop, int expect_sample, int e
         g_object_set(vt, "customlib-props", prop, NULL);
     gst_element_set_state(pipe, GST_STATE_PLAYING);
     buf = rgba_column(1, 0);
-    CHECK(gst_app_src_push_buffer(GST_APP_SRC(src), buf) == GST_FLOW_OK || expect_error,
-          "push");
+    CHECK(gst_app_src_push_buffer(GST_APP_SRC(src), buf) == GST_FLOW_OK || expect_error, "push");
     gst_app_src_end_of_stream(GST_APP_SRC(src));
     sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), GST_SECOND);
     if (expect_sample)
@@ -526,6 +530,106 @@ static void test_element_property(void)
     push_one("cxx", "result:error", 0, 1);
 }
 
+static void test_cxx_exceptions_and_null_guards(void)
+{
+    NvDsCustomLib lib;
+    GError *err = NULL;
+    GstElement *element = gst_element_factory_make("nvdsvideotemplate", NULL);
+    GstCaps *caps = gst_caps_from_string("video/x-raw,format=NV12,width=16,height=16");
+    NvDsCustomLibCreateParams params;
+
+    CHECK(element != NULL && caps != NULL, "element and caps for C++ exception tests");
+    if (!element || !caps)
+        goto done;
+
+    /* Missing dl handle or element fails bind cleanly. */
+    memset(&lib, 0, sizeof(lib));
+    memset(&params, 0, sizeof(params));
+    CHECK(!nvds_customlib_bind_cxx(&lib, &params, &err) && err != NULL,
+          "bind_cxx rejects unopened lib");
+    g_clear_error(&err);
+    CHECK(!open_lib(&lib, CXX_LIB, NVDS_CUSTOMLIB_ABI_CXX, NULL, NULL, NULL, &err) && err != NULL,
+          "bind_cxx rejects NULL element");
+    g_clear_error(&err);
+
+    /* CreateCustomAlgoCtx throwing std::exception and non-std exception. */
+    g_setenv("MAINSTREAM_TEST_CXX_FAULT", "create_throw_std", TRUE);
+    CHECK(!open_lib(&lib, CXX_LIB, NVDS_CUSTOMLIB_ABI_CXX, element, NULL, NULL, &err) && err &&
+              strstr(err->message, "create boom") != NULL,
+          "CreateCustomAlgoCtx std::exception caught");
+    g_clear_error(&err);
+
+    g_setenv("MAINSTREAM_TEST_CXX_FAULT", "create_throw_int", TRUE);
+    CHECK(!open_lib(&lib, CXX_LIB, NVDS_CUSTOMLIB_ABI_CXX, element, NULL, NULL, &err) &&
+              err != NULL,
+          "CreateCustomAlgoCtx unknown exception caught");
+    g_clear_error(&err);
+
+    /* SetInitParams during open (when in_caps & out_caps are non-NULL). */
+    g_setenv("MAINSTREAM_TEST_CXX_FAULT", "init_throw_std", TRUE);
+    CHECK(!open_lib(&lib, CXX_LIB, NVDS_CUSTOMLIB_ABI_CXX, element, caps, caps, &err) && err &&
+              strstr(err->message, "init boom") != NULL,
+          "SetInitParams std::exception caught");
+    g_clear_error(&err);
+
+    g_setenv("MAINSTREAM_TEST_CXX_FAULT", "init_throw_int", TRUE);
+    CHECK(!open_lib(&lib, CXX_LIB, NVDS_CUSTOMLIB_ABI_CXX, element, caps, caps, &err) &&
+              err != NULL,
+          "SetInitParams unknown exception caught");
+    g_clear_error(&err);
+
+    g_setenv("MAINSTREAM_TEST_CXX_FAULT", "init_false", TRUE);
+    CHECK(!open_lib(&lib, CXX_LIB, NVDS_CUSTOMLIB_ABI_CXX, element, caps, caps, &err) && err &&
+              strstr(err->message, "returned false") != NULL,
+          "SetInitParams returning false rejected");
+    g_clear_error(&err);
+    g_unsetenv("MAINSTREAM_TEST_CXX_FAULT");
+
+    /* Open cleanly and test NULL-ctx guards + method exception catching + unknown BufferResult. */
+    CHECK(open_lib(&lib, CXX_LIB, NVDS_CUSTOMLIB_ABI_CXX, element, caps, caps, &err),
+          err ? err->message : "open cxx with caps");
+    g_clear_error(&err);
+
+    /* NULL ctx guards on every bound adapter function. */
+    lib.destroy(NULL);
+    CHECK(lib.set_property(NULL, "k", "v") == 0, "set_property NULL ctx");
+    CHECK(lib.set_property(lib.ctx, NULL, "v") == 0, "set_property NULL key");
+    CHECK(lib.set_init_params(NULL, NULL) == 0, "set_init_params NULL ctx");
+    CHECK(lib.handle_event(NULL, NULL) == 0, "handle_event NULL ctx");
+    CHECK(lib.get_compatible_caps(NULL, GST_PAD_SINK, caps, caps) == NULL,
+          "get_compatible_caps NULL ctx");
+    CHECK(lib.process(NULL, NULL) == NVDS_CUSTOM_BUFFER_ERROR, "process NULL ctx");
+    CHECK(lib.query(NULL) == NULL, "query NULL ctx");
+
+    /* Exception-catching across every adapter method. */
+    CHECK(lib.set_property(lib.ctx, "throw", "prop") == 0, "SetProperty exception caught");
+    CHECK(lib.set_property(lib.ctx, "throw", "init") == 1, "arm init throw");
+    CHECK(lib.set_init_params(lib.ctx, NULL) == 0, "SetInitParams exception caught");
+    CHECK(lib.set_property(lib.ctx, "throw", "event") == 1, "arm event throw");
+    CHECK(lib.handle_event(lib.ctx, NULL) == 0, "HandleEvent exception caught");
+    CHECK(lib.set_property(lib.ctx, "throw", "caps") == 1, "arm caps throw");
+    CHECK(lib.get_compatible_caps(lib.ctx, GST_PAD_SINK, caps, caps) == NULL,
+          "GetCompatibleCaps exception caught");
+    CHECK(lib.set_property(lib.ctx, "throw", "process") == 1, "arm process throw");
+    CHECK(lib.process(lib.ctx, NULL) == NVDS_CUSTOM_BUFFER_ERROR, "ProcessBuffer exception caught");
+    CHECK(lib.set_property(lib.ctx, "throw", "query") == 1, "arm query throw");
+    CHECK(lib.query(lib.ctx) == NULL, "QueryProperties exception caught");
+
+    /* Disarm throw and verify unknown BufferResult enum maps to ERROR. */
+    CHECK(lib.set_property(lib.ctx, "throw", "") == 1, "disarm throw");
+    CHECK(lib.set_property(lib.ctx, "result", "unknown") == 1, "set unknown result");
+    CHECK(lib.process(lib.ctx, NULL) == NVDS_CUSTOM_BUFFER_ERROR,
+          "unknown BufferResult maps to ERROR");
+
+    nvds_customlib_close(&lib);
+
+done:
+    if (caps)
+        gst_caps_unref(caps);
+    if (element)
+        gst_object_unref(element);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -535,6 +639,7 @@ int main(int argc, char **argv)
     test_inflight();
     test_orient_and_results();
     test_element_property();
+    test_cxx_exceptions_and_null_guards();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

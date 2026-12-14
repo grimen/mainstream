@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -165,9 +166,10 @@ static int copy_device_plane(void *dst, const void *src, size_t bytes, int gpu)
 
 class IdsLibrary : public IDSCustomLibrary {
   public:
-    IdsLibrary() : result_(BufferResult::Buffer_Ok), mode_("contract"), mode_explicit_(false),
-                   config_ok_(false), center_(0.5f), can_width_(1.f), gpu_id_(0), in_caps_(NULL),
-                   out_caps_(NULL), held_(NULL)
+    IdsLibrary()
+        : result_(BufferResult::Buffer_Ok), mode_("contract"), mode_explicit_(false),
+          config_ok_(false), center_(0.5f), can_width_(1.f), gpu_id_(0), in_caps_(NULL),
+          out_caps_(NULL), held_(NULL)
     {
     }
 
@@ -191,6 +193,15 @@ class IdsLibrary : public IDSCustomLibrary {
 
     bool SetInitParams(DSCustom_CreateParams *params) override
     {
+        const char *fault = getenv("MAINSTREAM_TEST_CXX_FAULT");
+        if (fault && strcmp(fault, "init_throw_std") == 0)
+            throw std::runtime_error("init boom");
+        if (fault && strcmp(fault, "init_throw_int") == 0)
+            throw 7;
+        if (fault && strcmp(fault, "init_false") == 0)
+            return false;
+        if (throw_op_ == "init")
+            throw std::runtime_error("set_init boom");
         if (in_caps_) {
             gst_caps_unref(in_caps_);
             in_caps_ = NULL;
@@ -212,6 +223,12 @@ class IdsLibrary : public IDSCustomLibrary {
 
     bool SetProperty(Property &prop) override
     {
+        if (prop.key == "throw") {
+            if (prop.value == "prop")
+                throw std::runtime_error("prop boom");
+            throw_op_ = prop.value;
+            return true;
+        }
         if (prop.key == "reject")
             return false;
         if (prop.key == "result") {
@@ -223,6 +240,8 @@ class IdsLibrary : public IDSCustomLibrary {
                 result_ = BufferResult::Buffer_Async;
             else if (prop.value == "error")
                 result_ = BufferResult::Buffer_Error;
+            else if (prop.value == "unknown")
+                result_ = static_cast<BufferResult>(99);
             else
                 return false;
             return true;
@@ -247,6 +266,8 @@ class IdsLibrary : public IDSCustomLibrary {
 
     bool HandleEvent(GstEvent *event) override
     {
+        if (throw_op_ == "event")
+            throw std::runtime_error("event boom");
         g_last_event = event ? (int)GST_EVENT_TYPE(event) : 0;
         if (event && GST_EVENT_TYPE(event) == GST_EVENT_EOS && async_buffer_) {
             GstBuffer *buffer = async_buffer_;
@@ -259,12 +280,17 @@ class IdsLibrary : public IDSCustomLibrary {
 
     char *QueryProperties() override
     {
+        if (throw_op_ == "query")
+            throw std::runtime_error("query boom");
         return g_strdup("cxx-ids");
     }
 
-    GstCaps *GetCompatibleCaps(GstPadDirection direction, GstCaps *in_caps, GstCaps *othercaps) override
+    GstCaps *GetCompatibleCaps(GstPadDirection direction, GstCaps *in_caps,
+                               GstCaps *othercaps) override
     {
         (void)direction;
+        if (throw_op_ == "caps")
+            throw std::runtime_error("caps boom");
         if (othercaps && !caps_have_format(in_caps, "RGB") && !caps_have_format(othercaps, "RGB"))
             return othercaps;
         if (othercaps)
@@ -274,6 +300,8 @@ class IdsLibrary : public IDSCustomLibrary {
 
     BufferResult ProcessBuffer(GstBuffer *inbuf) override
     {
+        if (throw_op_ == "process")
+            throw std::runtime_error("process boom");
         if (mode_ == "async-eos") {
             if (async_buffer_)
                 return BufferResult::Buffer_Error;
@@ -343,8 +371,8 @@ class IdsLibrary : public IDSCustomLibrary {
         const uint8_t *base;
         std::vector<uint8_t> staged;
 
-        surf = (NvBufSurface *)gst_mini_object_get_qdata(GST_MINI_OBJECT(inbuf),
-                                                         g_quark_from_static_string("nvbufsurface"));
+        surf = (NvBufSurface *)gst_mini_object_get_qdata(
+            GST_MINI_OBJECT(inbuf), g_quark_from_static_string("nvbufsurface"));
         if (!surf || !surf->surfaceList || surf->numFilled < 1)
             return false;
         sp = &surf->surfaceList[0];
@@ -353,7 +381,8 @@ class IdsLibrary : public IDSCustomLibrary {
         pitch = sp->planeParams.pitch[0] ? (int)sp->planeParams.pitch[0]
                                          : (sp->pitch ? (int)sp->pitch : w);
         off = sp->planeParams.offset[0];
-        if (sp->colorFormat == NVBUF_COLOR_FORMAT_RGBA || sp->colorFormat == NVBUF_COLOR_FORMAT_BGRx)
+        if (sp->colorFormat == NVBUF_COLOR_FORMAT_RGBA ||
+            sp->colorFormat == NVBUF_COLOR_FORMAT_BGRx)
             bpp = 4;
         else if (sp->planeParams.bytesPerPix[0] > 1)
             bpp = (int)sp->planeParams.bytesPerPix[0];
@@ -463,10 +492,16 @@ class IdsLibrary : public IDSCustomLibrary {
     GstBuffer *held_;
     GstBaseTransform *element_ = nullptr;
     GstBuffer *async_buffer_ = nullptr;
+    std::string throw_op_;
 };
 
 extern "C" EXPORT IDSCustomLibrary *CreateCustomAlgoCtx(GObject *object)
 {
+    const char *fault = getenv("MAINSTREAM_TEST_CXX_FAULT");
+    if (fault && strcmp(fault, "create_throw_std") == 0)
+        throw std::runtime_error("create boom");
+    if (fault && strcmp(fault, "create_throw_int") == 0)
+        throw 99;
     g_factory_obj = object;
     g_factory_was_element = (object && GST_IS_ELEMENT(object)) ? 1 : 0;
     return new IdsLibrary();

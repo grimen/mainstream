@@ -88,11 +88,13 @@ static GstPadProbeReturn check_image_buf(GstPad *pad, GstPadProbeInfo *info, gpo
         return GST_PAD_PROBE_OK;
     result->count++;
     caps = gst_pad_get_current_caps(pad);
-    media = caps && gst_caps_get_size(caps) ?
-        gst_structure_get_name(gst_caps_get_structure(caps, 0)) : NULL;
+    media = caps && gst_caps_get_size(caps)
+                ? gst_structure_get_name(gst_caps_get_structure(caps, 0))
+                : NULL;
     if (g_strcmp0(media, result->media) != 0 || !gst_buffer_map(buffer, &map, GST_MAP_READ)) {
         result->valid = FALSE;
-    } else {
+    }
+    else {
         if (g_strcmp0(result->media, "video/x-raw") == 0) {
             const GstStructure *structure = gst_caps_get_structure(caps, 0);
             gint width = 0, height = 0;
@@ -100,10 +102,11 @@ static GstPadProbeReturn check_image_buf(GstPad *pad, GstPadProbeInfo *info, gpo
             result->valid &= gst_structure_get_int(structure, "width", &width) && width == 64 &&
                              gst_structure_get_int(structure, "height", &height) && height == 64 &&
                              g_strcmp0(format, "RGB") == 0 && map.size >= 64u * 64u * 3u;
-        } else if (g_strcmp0(result->media, "image/png") == 0) {
-            result->valid &= map.size >= 8 &&
-                             memcmp(map.data, "\x89PNG\r\n\x1a\n", 8) == 0;
-        } else {
+        }
+        else if (g_strcmp0(result->media, "image/png") == 0) {
+            result->valid &= map.size >= 8 && memcmp(map.data, "\x89PNG\r\n\x1a\n", 8) == 0;
+        }
+        else {
             result->valid &= map.size >= 4 && map.data[0] == 0xff && map.data[1] == 0xd8 &&
                              map.data[map.size - 2] == 0xff && map.data[map.size - 1] == 0xd9;
         }
@@ -142,8 +145,9 @@ static void run_file_decode(const char *elem, const char *path, const char *pars
     GstMessage *msg;
     ImageResult result = {0, TRUE, "video/x-raw"};
 
-    desc = g_strdup_printf("filesrc location=%s ! %s %s hw-decode=false name=dec ! fakesink name=sink sync=false",
-                           path, parse, elem);
+    desc = g_strdup_printf(
+        "filesrc location=%s ! %s %s hw-decode=false name=dec ! fakesink name=sink sync=false",
+        path, parse, elem);
     pipe = gst_parse_launch(desc, &err);
     g_free(desc);
     CHECK(pipe != NULL, tag);
@@ -420,11 +424,27 @@ int main(int argc, char **argv)
     CHECK(esz == 15u * 1024u * 1024u, "encoded-size default");
     CHECK(codec && strcmp(codec, "jpeg") == 0, "codec default jpeg");
     g_free(codec);
+    /* Property roundtrips on nvimagedec and nvimageenc. */
+    {
+        guint dg = 0, eg = 0, eq = 0, ees = 0;
+        gboolean dp = FALSE, dhw = TRUE, ehw = TRUE;
+        gchar *ec = NULL;
+        g_object_set(dec, "gpu-id", 1u, "needs-pool", TRUE, "hw-decode", FALSE, NULL);
+        g_object_get(dec, "gpu-id", &dg, "needs-pool", &dp, "hw-decode", &dhw, NULL);
+        CHECK(dg == 1u && dp == TRUE && dhw == FALSE, "nvimagedec prop roundtrip");
+        g_object_set(enc, "gpu-id", 2u, "quality", 80u, "encoded-size", 4096u, "hw-encode", FALSE,
+                     "codec", "png", NULL);
+        g_object_get(enc, "gpu-id", &eg, "quality", &eq, "encoded-size", &ees, "hw-encode", &ehw,
+                     "codec", &ec, NULL);
+        CHECK(eg == 2u && eq == 80u && ees == 4096u && ehw == FALSE && g_strcmp0(ec, "png") == 0,
+              "nvimageenc prop roundtrip");
+        g_free(ec);
+    }
     gst_object_unref(dec);
     gst_object_unref(enc);
 
-    log_handler = g_log_set_handler("GStreamer", G_LOG_LEVEL_CRITICAL,
-                                    count_critical, &g_critical_count);
+    log_handler =
+        g_log_set_handler("GStreamer", G_LOG_LEVEL_CRITICAL, count_critical, &g_critical_count);
 
     jpg = write_blob(k_red_jpg, sizeof k_red_jpg, "/red.jpg");
     CHECK(jpg != NULL, "write jpeg");
@@ -469,6 +489,73 @@ int main(int argc, char **argv)
     run_encoded_size_limit("jpeg");
     run_encoded_size_limit("png");
     run_unsupported_codec();
+
+    /* Peer caps select PNG automatically when codec is left at default jpeg,
+     * and live quality=100 update applies compression-level=0. */
+    if (have_factory("videotestsrc") && have_factory("pngenc")) {
+        GError *err = NULL;
+        GstElement *pipe = gst_parse_launch(
+            "videotestsrc num-buffers=2 ! video/x-raw,format=RGB,width=32,height=32 ! "
+            "nvimageenc name=enc ! image/png ! fakesink sync=false",
+            &err);
+        CHECK(pipe != NULL && err == NULL, "nvimageenc peer-caps PNG parse");
+        if (pipe) {
+            GstElement *enc_el = gst_bin_get_by_name(GST_BIN(pipe), "enc");
+            GstBus *bus = gst_element_get_bus(pipe);
+            CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+                  "nvimageenc peer-caps PNG PLAYING");
+            if (enc_el) {
+                g_object_set(enc_el, "quality", 100u, NULL);
+                gst_object_unref(enc_el);
+            }
+            GstMessage *msg = gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND,
+                                                         GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+            CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "nvimageenc peer-caps PNG EOS");
+            if (msg)
+                gst_message_unref(msg);
+            gst_element_set_state(pipe, GST_STATE_NULL);
+            gst_object_unref(bus);
+            gst_object_unref(pipe);
+        }
+        g_clear_error(&err);
+    }
+
+    /* Buffer-magic codec sniffing when upstream sends bytes without a prior CAPS event. */
+    if (have_factory("appsrc") && have_factory("pngdec") &&
+        (have_factory("jpegdec") || have_factory("vajpegdec"))) {
+        for (int is_png = 0; is_png < 2; is_png++) {
+            GError *err = NULL;
+            GstElement *pipe = gst_parse_launch(
+                "appsrc name=src is-live=false ! nvimagedec hw-decode=false ! fakesink sync=false",
+                &err);
+            if (pipe) {
+                GstElement *src = gst_bin_get_by_name(GST_BIN(pipe), "src");
+                GstBus *bus = gst_element_get_bus(pipe);
+                gst_element_set_state(pipe, GST_STATE_PLAYING);
+                if (src) {
+                    const guint8 *data = is_png ? k_blue_png : k_red_jpg;
+                    gsize sz = is_png ? sizeof(k_blue_png) : sizeof(k_red_jpg);
+                    GstBuffer *buf = gst_buffer_new_memdup(data, sz);
+                    GstFlowReturn fr = GST_FLOW_OK;
+                    g_signal_emit_by_name(src, "push-buffer", buf, &fr);
+                    gst_buffer_unref(buf);
+                    g_signal_emit_by_name(src, "end-of-stream", &fr);
+                    gst_object_unref(src);
+                }
+                GstMessage *msg = gst_bus_timed_pop_filtered(bus, 5 * GST_SECOND,
+                                                             GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+                CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS,
+                      is_png ? "nvimagedec magic-sniff PNG EOS"
+                             : "nvimagedec magic-sniff JPEG EOS");
+                if (msg)
+                    gst_message_unref(msg);
+                gst_element_set_state(pipe, GST_STATE_NULL);
+                gst_object_unref(bus);
+                gst_object_unref(pipe);
+            }
+            g_clear_error(&err);
+        }
+    }
 
     CHECK(g_critical_count == 0, "nvimage children must reach NULL before disposal");
     g_log_remove_handler("GStreamer", log_handler);

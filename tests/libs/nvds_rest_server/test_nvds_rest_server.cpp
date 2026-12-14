@@ -1180,6 +1180,256 @@ static void test_callback_exception(void)
     nvds_rest_server_stop(srv);
 }
 
+static bool raw_http_exchange(const char *host, unsigned port, const std::string &raw,
+                              std::string *resp)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr;
+    struct timeval tv = {3, 0};
+    char buf[8192];
+    ssize_t n;
+
+    if (fd < 0)
+        return false;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, host, &addr.sin_addr) != 1 ||
+        connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return false;
+    }
+    if (!raw.empty())
+        (void)send(fd, raw.data(), raw.size(), 0);
+    shutdown(fd, SHUT_WR);
+    resp->clear();
+    while ((n = recv(fd, buf, sizeof(buf), 0)) > 0)
+        resp->append(buf, (size_t)n);
+    close(fd);
+    return !resp->empty();
+}
+
+static void test_config_and_http_edge_cases(void)
+{
+    NvDsServerCallbacks cb = {};
+    NvDsServerConfig cfg;
+    NvDsRestServer *srv;
+    unsigned port = 0;
+    std::string resp;
+
+    /* Invalid IP and invalid/out-of-range ports fail start cleanly. */
+    cfg.ip = "not.an.ip.address";
+    cfg.port = "0";
+    CHECK(nvds_rest_server_start(&cfg, &cb, NULL) == NULL, "invalid IP rejected");
+    cfg.ip = "127.0.0.1";
+    cfg.port = "70000";
+    CHECK(nvds_rest_server_start(&cfg, &cb, NULL) == NULL, "port > 65535 rejected");
+    cfg.port = "notaport";
+    CHECK(nvds_rest_server_start(&cfg, &cb, NULL) == NULL, "non-numeric port rejected");
+
+    /* 0.0.0.0 binds cleanly on an ephemeral port. */
+    cfg.ip = "0.0.0.0";
+    cfg.port = "0";
+    srv = nvds_rest_server_start(&cfg, &cb, NULL);
+    CHECK(srv != NULL, "0.0.0.0 ephemeral bind succeeds");
+    if (srv)
+        nvds_rest_server_stop(srv);
+
+    /* Custom endpoint exercises all documented NvDsServerStatusCode mappings + exceptions. */
+    NvDsServerStatusCode wanted_code = StatusAccepted;
+    int throw_mode = 0;
+    cb.custom_cb_endpt["/api/v1/test/status"] = [&](const Json::Value &req, const Json::Value &in,
+                                                    Json::Value &out, void *conn,
+                                                    void *ctx) -> NvDsServerStatusCode {
+        (void)req;
+        (void)in;
+        (void)conn;
+        (void)ctx;
+        if (throw_mode == 1)
+            throw std::runtime_error("custom std boom");
+        if (throw_mode == 2)
+            throw 42;
+        out["reason"] = "status-check";
+        return wanted_code;
+    };
+
+    /* Stream callback leaving stream_log empty tests default success/fail log filling. */
+    int stream_mode = 0;
+    NvDsServerStreamInfo last_stream{};
+    cb.stream_cb = [&](NvDsServerStreamInfo *info, void *ctx) {
+        (void)ctx;
+        last_stream = *info;
+        info->stream_log.clear();
+        if (stream_mode == 1)
+            info->status = STREAM_ADD_FAIL;
+        else if (stream_mode == 2)
+            info->status = STREAM_REMOVE_FAIL;
+    };
+
+    /* GET callback leaving get_request_log empty tests default log filling + throwing. */
+    bool get_throw = false;
+    cb.get_request_cb = [&](NvDsServerGetRequestInfo *info, void *ctx) {
+        (void)ctx;
+        if (get_throw)
+            throw std::runtime_error("get boom");
+        info->get_request_log.clear();
+    };
+
+    cb.roi_cb = [](NvDsServerRoiInfo *info, void *ctx) {
+        (void)info;
+        (void)ctx;
+    };
+    cb.enc_cb = [](NvDsServerEncInfo *info, void *ctx) {
+        (void)info;
+        (void)ctx;
+    };
+    cb.conv_cb = [](NvDsServerConvInfo *info, void *ctx) {
+        (void)info;
+        (void)ctx;
+    };
+    cb.inferserver_cb = [](NvDsServerInferServerInfo *info, void *ctx) {
+        (void)info;
+        (void)ctx;
+    };
+
+    srv = start_loopback(&cb, NULL, &port);
+    CHECK(srv != NULL, "start for edge cases");
+    if (!srv)
+        return;
+
+    /* Status code table coverage via custom endpoint. */
+    static const struct {
+        NvDsServerStatusCode sc;
+        int http;
+    } k_codes[] = {
+        {StatusAccepted, 202},
+        {StatusUnauthorized, 401},
+        {StatusForbidden, 403},
+        {StatusNotAcceptable, 406},
+        {StatusProxyAuthenticationRequired, 407},
+        {StatusRequestTimeout, 408},
+        {StatusPreconditionFailed, 412},
+        {StatusUriTooLong, 414},
+        {StatusUnsupportedMediaType, 415},
+    };
+    for (size_t i = 0; i < sizeof(k_codes) / sizeof(k_codes[0]); i++) {
+        wanted_code = k_codes[i].sc;
+        CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/test/status", "{}", &resp),
+              "custom status exchange");
+        CHECK(http_code(resp) == k_codes[i].http, "custom status HTTP code matches");
+    }
+    /* Custom endpoint invalid JSON and both std::exception + non-std throw. */
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/test/status", "{bad", &resp) &&
+              http_code(resp) == 400,
+          "custom invalid JSON -> 400");
+    throw_mode = 1;
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/test/status", "{}", &resp) &&
+              http_code(resp) == 500,
+          "custom std::exception -> 500");
+    throw_mode = 2;
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/test/status", "{}", &resp) &&
+              http_code(resp) == 500,
+          "custom unknown exception -> 500");
+    throw_mode = 0;
+
+    /* Stream add/remove with event key, metadata, headers, missing change, type error, and logs. */
+    const char *event_json =
+        "{\"key\":\"sensor\",\"event\":{\"camera_id\":\"c1\",\"camera_url\":\"file:///a.mp4\","
+        "\"metadata\":{\"resolution\":\"1920x1080\",\"codec\":\"h264\",\"framerate\":\"30\"}},"
+        "\"headers\":{\"source\":\"test\",\"created_at\":\"now\"}}";
+    stream_mode = 0;
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/stream/add", event_json, &resp) &&
+              http_code(resp) == 200,
+          "stream add via event/metadata/headers");
+    CHECK(last_stream.value_change == "camera_add" && last_stream.metadata_codec == "h264" &&
+              last_stream.headers_source == "test",
+          "event metadata + headers + default change parsed");
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/stream/remove", event_json, &resp) &&
+              http_code(resp) == 200,
+          "stream remove default log");
+    stream_mode = 1;
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/stream/add", event_json, &resp) &&
+              http_code(resp) == 500,
+          "STREAM_ADD_FAIL with StatusOk upgraded to 500");
+    stream_mode = 2;
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/stream/remove", event_json, &resp) &&
+              http_code(resp) == 500,
+          "STREAM_REMOVE_FAIL with StatusOk upgraded to 500");
+    stream_mode = 0;
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/stream/add", "{}", &resp) &&
+              http_code(resp) == 400,
+          "stream add missing value/event -> 400");
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/stream/add", "{\"key\":[\"bad\"]}",
+                        &resp) &&
+              http_code(resp) == 400,
+          "stream add JSON type error -> 400");
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/stream/add", "{bad", &resp) &&
+              http_code(resp) == 400,
+          "stream add invalid JSON -> 400");
+
+    /* Wrong HTTP methods and unimplemented embedding routes. */
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/version", "{}", &resp) &&
+              http_code(resp) == 405,
+          "POST /version -> 405");
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/live", "{}", &resp) && http_code(resp) == 405,
+          "POST /live -> 405");
+    CHECK(
+        http_exchange("POST", "127.0.0.1", port, "/api/v1/generate_text_embeddings", "{}", &resp) &&
+            http_code(resp) == 501,
+        "POST generate_text_embeddings -> 501");
+
+    /* GET callback default log filling for stream-info, live, ready, startup + throw. */
+    CHECK(http_exchange("GET", "127.0.0.1", port, "/api/v1/stream/get-stream-info", NULL, &resp) &&
+              http_code(resp) == 200,
+          "GET stream-info default log");
+    CHECK(http_exchange("GET", "127.0.0.1", port, "/live", NULL, &resp) && http_code(resp) == 200,
+          "GET /live default log");
+    CHECK(http_exchange("GET", "127.0.0.1", port, "/ready", NULL, &resp) && http_code(resp) == 200,
+          "GET /ready default log");
+    CHECK(http_exchange("GET", "127.0.0.1", port, "/startup", NULL, &resp) &&
+              http_code(resp) == 200,
+          "GET /startup default log");
+    get_throw = true;
+    CHECK(http_exchange("GET", "127.0.0.1", port, "/live", NULL, &resp) && http_code(resp) == 500,
+          "throwing get_request_cb -> 500");
+    get_throw = false;
+
+    /* Property validation edge cases: ROI non-object entry, iframeinterval > 256, empty dest_crop,
+     * inferserver interval > INT_MAX. */
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/roi/update",
+                        "{\"stream\":{\"stream_id\":\"0\",\"roi_count\":1,\"roi\":[123]}}",
+                        &resp) &&
+              http_code(resp) == 400,
+          "ROI non-object entry -> 400");
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/enc/iframe-interval",
+                        "{\"stream\":{\"stream_id\":\"0\",\"iframeinterval\":300}}", &resp) &&
+              http_code(resp) == 400,
+          "enc iframeinterval > 256 -> 400");
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/conv/destcrop",
+                        "{\"stream\":{\"stream_id\":\"0\",\"dest_crop\":\"\"}}", &resp) &&
+              http_code(resp) == 400,
+          "conv empty dest_crop -> 400");
+    CHECK(http_exchange("POST", "127.0.0.1", port, "/api/v1/inferserver/set-interval",
+                        "{\"stream\":{\"stream_id\":\"0\",\"interval\":3000000000}}", &resp) &&
+              http_code(resp) == 400,
+          "inferserver interval > INT_MAX -> 400");
+
+    /* Malformed raw HTTP framing -> 400; truncated body clamped safely. */
+    CHECK(raw_http_exchange("127.0.0.1", port, "GARBAGE", &resp) && http_code(resp) == 400,
+          "missing CRLFCRLF -> 400");
+    CHECK(raw_http_exchange("127.0.0.1", port, "NOSPACE\r\n\r\n", &resp) && http_code(resp) == 400,
+          "request line without space -> 400");
+    CHECK(raw_http_exchange("127.0.0.1", port,
+                            "POST /api/v1/stream/add HTTP/1.1\r\nContent-Length: 50\r\n\r\n{",
+                            &resp) &&
+              http_code(resp) == 400,
+          "truncated Content-Length body -> 400");
+
+    nvds_rest_server_stop(srv);
+}
+
 int main(void)
 {
     test_header_enums();
@@ -1196,6 +1446,7 @@ int main(void)
     test_reload_validation();
     test_reload_without_callback();
     test_callback_exception();
+    test_config_and_http_edge_cases();
     if (g_fail) {
         fprintf(stderr, "%d failure(s)\n", g_fail);
         return 1;
