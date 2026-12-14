@@ -22,6 +22,35 @@ if(TARGET gstelements_nvof_hip)
     if(NOT CMAKE_HIP_ARCHITECTURES)
         set(CMAKE_HIP_ARCHITECTURES "gfx1100;gfx1103")
     endif()
-    set_target_properties(test_nvof test_nvof_gpu PROPERTIES LINKER_LANGUAGE CXX
-                          HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    set_target_properties(
+        test_nvof test_nvof_gpu PROPERTIES LINKER_LANGUAGE CXX HIP_ARCHITECTURES
+                                                               "${CMAKE_HIP_ARCHITECTURES}")
 endif()
+
+add_executable(test_nvof_faults test_nvof_faults.c)
+target_link_libraries(test_nvof_faults PRIVATE gstelements_nvof nvbufsurface ${CMAKE_DL_LIBS})
+target_include_directories(test_nvof_faults PRIVATE ${CMAKE_SOURCE_DIR}/libs/gstelements/nvof
+                                                    ${CMAKE_SOURCE_DIR}/../includes)
+target_compile_definitions(test_nvof_faults PRIVATE PLUGIN_SO="$<TARGET_FILE:gstnvof>")
+target_compile_options(test_nvof_faults PRIVATE -Wall -Wextra -Werror)
+target_link_options(
+    test_nvof_faults
+    PRIVATE
+    -Wl,--wrap=gst_nv_of_hip_available
+    -Wl,--wrap=malloc
+    -Wl,--wrap=g_malloc
+    -Wl,--wrap=fopen
+    -Wl,--wrap=gst_buffer_map
+    -Wl,--wrap=gst_video_frame_map
+    -Wl,--wrap=NvBufSurfaceMap
+    -Wl,--wrap=gst_buffer_remove_meta
+    -Wl,--wrap=nvds_acquire_user_meta_from_pool
+    -Wl,--wrap=gst_buffer_add_nvds_meta)
+set_target_properties(test_nvof_faults PROPERTIES LINKER_LANGUAGE CXX)
+if(TARGET gstelements_nvof_hip)
+    set_target_properties(test_nvof_faults PROPERTIES HIP_ARCHITECTURES
+                                                      "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_dependencies(test_nvof_faults gstnvof)
+add_test(NAME nvof_faults COMMAND test_nvof_faults)
+set_tests_properties(nvof_faults PROPERTIES TIMEOUT 60)

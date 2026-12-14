@@ -92,8 +92,6 @@ static GQuark nvbuf_quark(void)
 static NvBufSurface *peek_surface(GstBuffer *buf)
 {
     NvBufSurface *s;
-    if (!buf)
-        return NULL;
     s = gst_mini_object_get_qdata(GST_MINI_OBJECT_CAST(buf), nvbuf_quark());
     if (s)
         return s;

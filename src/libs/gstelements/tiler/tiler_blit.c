@@ -134,11 +134,7 @@ gboolean gst_nv_tiler_clear_frame(GstVideoFrame *dst)
 
 static gint clampi(gint v, gint lo, gint hi)
 {
-    if (v < lo)
-        return lo;
-    if (v > hi)
-        return hi;
-    return v;
+    return v < lo ? lo : (v > hi ? hi : v);
 }
 
 gboolean gst_nv_tiler_blit_frame_tile(const GstVideoFrame *src, GstVideoFrame *dst, gint ox,

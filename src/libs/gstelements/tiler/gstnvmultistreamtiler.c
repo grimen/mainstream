@@ -177,8 +177,6 @@ static int custom_pixels(const GstNvMultiStreamTiler *self, const NvDsTilerCusto
                          gint *ox, gint *oy, gint *tw, gint *th)
 {
     double oxd, oyd, twd, thd;
-    if (!tile || self->width < 1 || self->height < 1)
-        return 0;
     if (!(tile->x == tile->x && tile->y == tile->y && tile->width == tile->width &&
           tile->height == tile->height))
         return 0;
@@ -252,8 +250,6 @@ static guint tile_id_for_slot(NvDsBatchMeta *bm, guint slot)
 
 static void scale_rect(NvOSD_RectParams *r, gfloat sx, gfloat sy, gfloat ox, gfloat oy)
 {
-    if (!r)
-        return;
     r->left = r->left * sx + ox;
     r->top = r->top * sy + oy;
     r->width *= sx;
@@ -262,8 +258,6 @@ static void scale_rect(NvOSD_RectParams *r, gfloat sx, gfloat sy, gfloat ox, gfl
 
 static void transform_batch_meta(GstNvMultiStreamTiler *self, NvDsBatchMeta *batch)
 {
-    if (!batch)
-        return;
     nvds_acquire_meta_lock(batch);
     for (NvDsFrameMetaList *fl = batch->frame_meta_list; fl; fl = fl->next) {
         NvDsFrameMeta *fm = (NvDsFrameMeta *)fl->data;

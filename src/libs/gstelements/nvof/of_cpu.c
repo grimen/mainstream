@@ -28,10 +28,7 @@ static int clampi(int v, int lo, int hi)
 static short pack_s105(float v)
 {
     int s = (int)(v * OF_S105_SCALE + (v >= 0.f ? 0.5f : -0.5f));
-    if (s > 32767)
-        s = 32767;
-    if (s < -32768)
-        s = -32768;
+    s = s > 32767 ? 32767 : (s < -32768 ? -32768 : s);
     return (short)s;
 }
 
@@ -73,8 +70,6 @@ static uint8_t atc(const uint8_t *g, int w, int h, int pitch, int x, int y)
 
 static int bm_radius(int preset)
 {
-    if (preset >= 2)
-        return 24;
     if (preset == 1)
         return 16;
     return 12;
@@ -123,7 +118,7 @@ static void block_match(const uint8_t *prev, const uint8_t *curr, int w, int h, 
     }
 }
 
-static int invert6(double a[6][6], double inv[6][6])
+static void invert6_spd(double a[6][6], double inv[6][6])
 {
     double m[6][12];
     int i, j, k;
@@ -134,25 +129,7 @@ static int invert6(double a[6][6], double inv[6][6])
         }
     }
     for (i = 0; i < 6; i++) {
-        int piv = i;
-        double mag = fabs(m[i][i]);
-        double d;
-        for (k = i + 1; k < 6; k++) {
-            if (fabs(m[k][i]) > mag) {
-                mag = fabs(m[k][i]);
-                piv = k;
-            }
-        }
-        if (mag < 1e-12)
-            return 0;
-        if (piv != i) {
-            for (j = 0; j < 12; j++) {
-                double t = m[i][j];
-                m[i][j] = m[piv][j];
-                m[piv][j] = t;
-            }
-        }
-        d = m[i][i];
+        double d = m[i][i];
         for (j = 0; j < 12; j++)
             m[i][j] /= d;
         for (k = 0; k < 6; k++) {
@@ -167,7 +144,6 @@ static int invert6(double a[6][6], double inv[6][6])
     for (i = 0; i < 6; i++)
         for (j = 0; j < 6; j++)
             inv[i][j] = m[i][j + 6];
-    return 1;
 }
 
 static void farneback_expand(const uint8_t *g, int w, int h, int pitch, float *a)
@@ -202,8 +178,7 @@ static void farneback_expand(const uint8_t *g, int w, int h, int pitch, float *a
         }
         for (i = 0; i < 6; i++)
             G[i][i] += 1e-6;
-        if (!invert6(G, ginv))
-            memset(ginv, 0, sizeof(ginv));
+        invert6_spd(G, ginv);
         ready = 1;
     }
     for (y = 0; y < h; y++) {
@@ -279,8 +254,6 @@ static void farneback_grid(const uint8_t *prev, const uint8_t *curr, int w, int 
                             nn++;
                         }
                     }
-                    if (nn < 1)
-                        continue;
                     A11 /= nn;
                     A12 /= nn;
                     A22 /= nn;
@@ -291,14 +264,8 @@ static void farneback_grid(const uint8_t *prev, const uint8_t *curr, int w, int 
                         continue;
                     dx = (A22 * b1 - A12 * b2) / det;
                     dy = (A11 * b2 - A12 * b1) / det;
-                    if (dx > 64.0)
-                        dx = 64.0;
-                    if (dx < -64.0)
-                        dx = -64.0;
-                    if (dy > 64.0)
-                        dy = 64.0;
-                    if (dy < -64.0)
-                        dy = -64.0;
+                    dx = dx > 64.0 ? 64.0 : (dx < -64.0 ? -64.0 : dx);
+                    dy = dy > 64.0 ? 64.0 : (dy < -64.0 ? -64.0 : dy);
                     sx += dx;
                     sy += dy;
                     cnt++;

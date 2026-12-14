@@ -19,10 +19,9 @@ static void hsv_to_rgb(float h, float s, float v, uint8_t *r, uint8_t *g, uint8_
 {
     float c, x, m, rp, gp, bp;
     int hi;
+    h = fmodf(h, 360.f);
     if (h < 0.f)
         h += 360.f;
-    if (h >= 360.f)
-        h -= 360.f;
     c = v * s;
     hi = (int)(h / 60.f);
     x = c * (1.f - fabsf(fmodf(h / 60.f, 2.f) - 1.f));
@@ -63,10 +62,7 @@ static void hsv_to_rgb(float h, float s, float v, uint8_t *r, uint8_t *g, uint8_
  * A 2px meta therefore paints column 1 at x=2, not x=4. */
 static int of_visual_block(const NvDsOpticalFlowMeta *of, int w)
 {
-    int cols;
-    if (!of || of->cols == 0 || w <= 0)
-        return OF_GRID_PX;
-    cols = (int)of->cols;
+    int cols = (int)of->cols;
     if (cols > 0 && w % cols == 0) {
         int block = w / cols;
         if (block > 0)
