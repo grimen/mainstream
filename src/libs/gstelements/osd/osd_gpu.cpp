@@ -79,8 +79,6 @@ static void font_key(char *dst, size_t n, const char *font_name)
 
 static int texts_ok(const OsdGpuText *texts, int nt)
 {
-    if (nt < 0)
-        return -1;
     if (nt == 0)
         return 0;
     if (!texts)

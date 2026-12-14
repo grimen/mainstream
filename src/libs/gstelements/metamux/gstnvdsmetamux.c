@@ -287,7 +287,7 @@ static GstClockTime frame_target(NvDsFrameMeta *f, GstBuffer *buf)
  * never completes and the active pad stalls in preroll. A batch that is
  * entirely earlier than `target` does not count: a later buffer may still
  * carry the source (a dropped frame realigns that way). */
-static gboolean batch_omits_source_at(NvDsBatchMeta *bm, guint source_id, GstClockTime target)
+static gboolean batch_omits_source_at(NvDsBatchMeta *bm, GstClockTime target)
 {
     NvDsMetaList *l;
     gboolean any = FALSE;
@@ -298,8 +298,6 @@ static gboolean batch_omits_source_at(NvDsBatchMeta *bm, guint source_id, GstClo
     for (l = bm->frame_meta_list; l; l = l->next) {
         NvDsFrameMeta *f = (NvDsFrameMeta *)l->data;
         any = TRUE;
-        if (f->source_id == source_id)
-            return FALSE;
         if (!GST_CLOCK_TIME_IS_VALID(f->buf_pts) || !GST_CLOCK_TIME_IS_VALID(target) ||
             f->buf_pts >= target)
             at_or_after = TRUE;
@@ -376,7 +374,7 @@ static gboolean branch_reached(GstNvDsMetaMuxPad *p, GstBuffer *active_buf)
         if (!source_was_seen(p, af->source_id)) {
             for (hl = p->held.head; hl && !omitted; hl = hl->next) {
                 NvDsBatchMeta *bm = gst_buffer_get_nvds_batch_meta(hl->data);
-                omitted = batch_omits_source_at(bm, af->source_id, target);
+                omitted = batch_omits_source_at(bm, target);
             }
         }
         if (!omitted)

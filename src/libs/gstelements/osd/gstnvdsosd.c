@@ -134,8 +134,6 @@ static void color_u8(const NvOSD_ColorParams *c, guint8 *r, guint8 *g, guint8 *b
 
 static void blend_chan(guint8 *dst, guint8 src, guint8 a)
 {
-    if (a == 0)
-        return;
     if (a == 255) {
         *dst = src;
         return;
@@ -195,22 +193,12 @@ static void put_pixel(GstVideoFrame *f, gint x, gint y, const NvOSD_ColorParams 
 
 static void hline(GstVideoFrame *f, gint x0, gint x1, gint y, const NvOSD_ColorParams *c)
 {
-    if (x1 < x0) {
-        gint t = x0;
-        x0 = x1;
-        x1 = t;
-    }
     for (gint x = x0; x <= x1; x++)
         put_pixel(f, x, y, c);
 }
 
 static void vline(GstVideoFrame *f, gint x, gint y0, gint y1, const NvOSD_ColorParams *c)
 {
-    if (y1 < y0) {
-        gint t = y0;
-        y0 = y1;
-        y1 = t;
-    }
     for (gint y = y0; y <= y1; y++)
         put_pixel(f, x, y, c);
 }
@@ -980,7 +968,7 @@ static int draw_from_batch_gpu(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta
         g_array_free(rects, TRUE);
         return rc;
     }
-    if (fmt == GST_VIDEO_FORMAT_NV12) {
+    else {
         guint8 *tmp = (guint8 *)g_malloc((gsize)w * (gsize)h * 4);
         if (!tmp) {
             g_array_free(rects, TRUE);
@@ -995,8 +983,6 @@ static int draw_from_batch_gpu(GstNvDsOsd *self, GstVideoFrame *f, NvDsBatchMeta
         g_array_free(rects, TRUE);
         return rc;
     }
-    g_array_free(rects, TRUE);
-    return -1;
 }
 #endif
 
@@ -1090,18 +1076,21 @@ static void trace_batch(GstNvDsOsd *self, GstBuffer *buf, NvDsBatchMeta *batch)
         g_string_printf(memory, "blocks=%u", count);
         for (guint i = 0; i < count; i++) {
             GstMemory *block = gst_buffer_peek_memory(buf, i);
-            const char *allocator =
-                block && block->allocator ? GST_OBJECT_NAME(block->allocator) : "none";
+            const char *allocator = "none";
+            if (block && block->allocator)
+                allocator = GST_OBJECT_NAME(block->allocator);
             g_string_append_printf(memory, ";allocator=%s", allocator ? allocator : "unnamed");
         }
         fprintf(out, "RUNTIME\tMEMORY\t%s\n", memory->str);
         g_string_free(memory, TRUE);
 
         GstElementFactory *factory = gst_element_get_factory(GST_ELEMENT(self));
-        const char *factory_name =
-            factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : NULL;
-        const char *plugin_name =
-            factory ? gst_plugin_feature_get_plugin_name(GST_PLUGIN_FEATURE(factory)) : NULL;
+        const char *factory_name = NULL;
+        const char *plugin_name = NULL;
+        if (factory) {
+            factory_name = gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory));
+            plugin_name = gst_plugin_feature_get_plugin_name(GST_PLUGIN_FEATURE(factory));
+        }
         fprintf(out, "RUNTIME\tPLUGIN\t%s;plugin=%s\n", factory_name ? factory_name : "unknown",
                 plugin_name ? plugin_name : "unknown");
         fprintf(out, "RUNTIME\tDEVICE_PROPERTY\t%u\n", self->gpu_id);
@@ -1714,8 +1703,6 @@ static GstCaps *gst_nvds_osd_transform_caps(GstBaseTransform *base, GstPadDirect
             const GstStructure *src = gst_caps_get_structure(caps, i);
             GstStructure *first;
             GstStructure *second;
-            if (!src)
-                continue;
             first = gst_structure_copy(src);
             gst_structure_set_name(first, "video/x-raw");
             second = gst_structure_copy(first);

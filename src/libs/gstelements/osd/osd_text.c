@@ -231,11 +231,8 @@ static void raster_builtin(OsdTextAtlas *atlas)
 #ifdef OSD_HAVE_FREETYPE
 static int cistrstr(const char *hay, const char *needle)
 {
-    size_t n;
+    size_t n = strlen(needle);
     const char *p;
-    if (!hay || !needle || !needle[0])
-        return 0;
-    n = strlen(needle);
     for (p = hay; *p; p++) {
         size_t i = 0;
         while (i < n && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i]))
@@ -285,8 +282,6 @@ static int hardcoded_font(const char *name, char *out, size_t outlen)
 
 static int resolve_font_file(const char *name, char *out, size_t outlen)
 {
-    if (!name || !name[0] || strcmp(name, "builtin") == 0)
-        return -1;
     if (strchr(name, '/') != NULL)
         return copy_path(out, outlen, name);
 #ifdef OSD_HAVE_FONTCONFIG
@@ -562,8 +557,6 @@ int osd_text_glyph_ink(const OsdTextAtlas *atlas, unsigned char ch, int *ink_w, 
             else {
                 if (x < minx)
                     minx = x;
-                if (y < miny)
-                    miny = y;
                 if (x > maxx)
                     maxx = x;
                 if (y > maxy)
@@ -638,8 +631,6 @@ int osd_text_layout(const OsdTextSpec *t, OsdTextBlit *out, int cap)
 static void blend_channel(unsigned char *px, unsigned r, unsigned g, unsigned b, float fa)
 {
     float ia;
-    if (fa <= 0.f)
-        return;
     if (fa > 1.f)
         fa = 1.f;
     ia = 1.f - fa;
@@ -651,8 +642,6 @@ static void blend_channel(unsigned char *px, unsigned r, unsigned g, unsigned b,
 static void blend_rect(unsigned char *rgba, int w, int h, int stride, int x0, int y0, int x1,
                        int y1, unsigned r, unsigned g, unsigned b, float a)
 {
-    if (a <= 0.f)
-        return;
     if (x0 < 0)
         x0 = 0;
     if (y0 < 0)
@@ -710,10 +699,6 @@ int osd_text_draw_rgba(unsigned char *rgba, int w, int h, int stride, const OsdT
         if (t->a <= 0.f)
             continue;
         n = osd_text_layout_atlas(atlases[i], t, blits, OSD_TEXT_MAX_BLITS);
-        if (n < 0) {
-            rc = -1;
-            goto done;
-        }
         for (int bi = 0; bi < n; bi++) {
             const OsdTextBlit *b = &blits[bi];
             for (int y = 0; y < b->dst_h; y++) {
@@ -733,8 +718,6 @@ int osd_text_draw_rgba(unsigned char *rgba, int w, int h, int stride, const OsdT
                     sx = b->src_x;
                     if (b->dst_w > 0)
                         sx += x * b->src_w / b->dst_w;
-                    if (sx < 0 || sy < 0 || sx >= atlases[i]->width || sy >= atlases[i]->height)
-                        continue;
                     cov = atlases[i]->a8[sy * atlases[i]->width + sx];
                     if (!cov)
                         continue;
