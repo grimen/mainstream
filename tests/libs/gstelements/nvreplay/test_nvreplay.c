@@ -575,6 +575,54 @@ static void test_errors(void)
     }
     e = make_replay();
     if (e) {
+        write_file("bad_frame.txt", "notanint,-1,1,2,3,4,0.5\n");
+        g_object_set(e, "label-dir", g_dir, "file-names", "bad_frame.txt", NULL);
+        CHECK(start_posts_stream_error(e), "non-numeric frame number -> stream error");
+        gst_object_unref(e);
+    }
+    e = make_replay();
+    if (e) {
+        write_file("bad_float.txt", "1,-1,xyz,2,3,4,0.5\n");
+        g_object_set(e, "label-dir", g_dir, "file-names", "bad_float.txt", NULL);
+        CHECK(start_posts_stream_error(e), "non-numeric box field -> stream error");
+        gst_object_unref(e);
+    }
+    e = make_replay();
+    if (e) {
+        g_object_set(e, "label-dir", g_dir, "file-names", "sub", NULL);
+        CHECK(start_posts_stream_error(e), "directory path as label file -> stream error");
+        gst_object_unref(e);
+    }
+    e = make_replay();
+    if (e) {
+        g_object_set(e, "label-dir", g_dir, "file-names", "", NULL);
+        CHECK(start_posts_stream_error(e), "empty file-names -> stream error");
+        gst_object_unref(e);
+    }
+    e = make_replay();
+    if (e) {
+        g_object_set(e, "label-dir", g_dir, "file-names", "s0.txt;", "max-frame-nums", "abc", NULL);
+        CHECK(start_posts_stream_error(e), "invalid max-frame-nums -> stream error");
+        gst_object_unref(e);
+    }
+    /* Trailing semicolon in file-names produces no empty trailing stream entry. */
+    e = make_replay();
+    if (e) {
+        g_object_set(e, "label-dir", g_dir, "file-names", "s0.txt;", "interval", 0u, NULL);
+        GstHarness *h = harness_for(e, CAPS_960);
+        if (h) {
+            const FrameSpec a[] = {{0, 0}};
+            GstBuffer *out = push_pull(h, a, 1);
+            NvDsBatchMeta *b = out ? gst_buffer_get_nvds_batch_meta(out) : NULL;
+            CHECK(n_objs(frame_at(b, 0)) == 2, "trailing semicolon loads stream 0");
+            if (out)
+                gst_buffer_unref(out);
+            gst_harness_teardown(h);
+        }
+        gst_object_unref(e);
+    }
+    e = make_replay();
+    if (e) {
         CHECK(start_posts_stream_error(e), "no label-dir / file-names -> stream error, no crash");
         gst_object_unref(e);
     }
@@ -616,7 +664,8 @@ int main(int argc, char **argv)
     test_errors();
 
     {
-        const char *files[] = {"s0.txt", "sub/s1/det.txt", "bad.txt", "sub/s1", "sub"};
+        const char *files[] = {"s0.txt",        "sub/s1/det.txt", "bad.txt", "bad_frame.txt",
+                               "bad_float.txt", "sub/s1",         "sub"};
         for (guint i = 0; i < G_N_ELEMENTS(files); i++) {
             gchar *p = g_build_filename(g_dir_raw, files[i], NULL);
             g_remove(p);

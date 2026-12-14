@@ -18,6 +18,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <gst/base/gstbasetransform.h>
 #include <gst/gst.h>
@@ -266,6 +267,252 @@ static void test_forwards_uri_file_loop(void)
     gst_object_unref(e);
 }
 
+static void test_missing_uri_fails_paused(void)
+{
+    GstElement *e = make_src();
+    GstStateChangeReturn ret;
+
+    if (!e)
+        return;
+    ret = gst_element_set_state(e, GST_STATE_PAUSED);
+    CHECK(ret == GST_STATE_CHANGE_FAILURE, "PAUSED without uri fails");
+    gst_element_set_state(e, GST_STATE_NULL);
+    g_object_set(e, "uri", "", NULL);
+    ret = gst_element_set_state(e, GST_STATE_PAUSED);
+    CHECK(ret == GST_STATE_CHANGE_FAILURE, "PAUSED with empty uri fails");
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_object_unref(e);
+}
+
+static void test_uri_variants(void)
+{
+    GstElement *e = make_src();
+    GstElement *filesrc;
+
+    if (!e)
+        return;
+    filesrc = direct_child_by_factory(e, "filesrc");
+    if (filesrc) {
+        gchar *loc = NULL;
+        g_object_set(e, "uri", "/tmp/plain.mp4", NULL);
+        g_object_get(filesrc, "location", &loc, NULL);
+        CHECK(loc && strcmp(loc, "/tmp/plain.mp4") == 0, "plain path forwarded to filesrc");
+        g_free(loc);
+        loc = NULL;
+
+        g_object_set(e, "uri", "file:not-valid", NULL);
+        g_object_get(filesrc, "location", &loc, NULL);
+        CHECK(loc == NULL, "malformed file: URI yields NULL location");
+        g_free(loc);
+        gst_object_unref(filesrc);
+    }
+    gst_object_unref(e);
+}
+
+typedef struct {
+    GMainLoop *loop;
+    guint buffers;
+    guint want;
+    gboolean looping;
+    gboolean got_eos;
+    gboolean got_error;
+} LoopRun;
+
+static gboolean on_loop_timeout(gpointer user)
+{
+    g_main_loop_quit(user);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean on_loop_bus(GstBus *bus, GstMessage *msg, gpointer user)
+{
+    LoopRun *r = user;
+    (void)bus;
+    if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS) {
+        r->got_eos = TRUE;
+        if (!r->looping)
+            g_main_loop_quit(r->loop);
+    }
+    else if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+        GError *err = NULL;
+        gchar *dbg = NULL;
+        gst_message_parse_error(msg, &err, &dbg);
+        fprintf(stderr, "nvreplaysrc loop error: %s (%s)\n", err ? err->message : "?",
+                dbg ? dbg : "");
+        g_clear_error(&err);
+        g_free(dbg);
+        r->got_error = TRUE;
+        g_main_loop_quit(r->loop);
+    }
+    return TRUE;
+}
+
+static GstPadProbeReturn on_loop_sink_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    LoopRun *r = user;
+    (void)pad;
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+        r->buffers++;
+        if (r->looping && r->want && r->buffers >= r->want)
+            g_main_loop_quit(r->loop);
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+static gboolean run_oneshot_pipeline(const char *desc)
+{
+    GError *err = NULL;
+    GstElement *pipe = gst_parse_launch(desc, &err);
+    GstBus *bus;
+    GstMessage *msg;
+    gboolean ok = FALSE;
+
+    if (!pipe) {
+        g_clear_error(&err);
+        return FALSE;
+    }
+    bus = gst_element_get_bus(pipe);
+    if (gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE) {
+        msg = gst_bus_timed_pop_filtered(bus, 15 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+        ok = msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS;
+        if (msg)
+            gst_message_unref(msg);
+    }
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(bus);
+    gst_object_unref(pipe);
+    return ok;
+}
+
+static gboolean run_loop_playback(const char *uri, gboolean file_loop, guint want, LoopRun *out)
+{
+    GError *err = NULL;
+    gchar *desc = g_strdup_printf("nvreplaysrc name=src uri=%s file-loop=%s ! "
+                                  "fakesink name=sink sync=false",
+                                  uri, file_loop ? "true" : "false");
+    GstElement *pipe = gst_parse_launch(desc, &err);
+    GstElement *sink;
+    GstPad *sinkpad;
+    GstBus *bus;
+    guint tid;
+
+    g_free(desc);
+    memset(out, 0, sizeof(*out));
+    if (!pipe) {
+        g_clear_error(&err);
+        return FALSE;
+    }
+    sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
+    sinkpad = sink ? gst_element_get_static_pad(sink, "sink") : NULL;
+    if (sinkpad)
+        gst_pad_add_probe(sinkpad, GST_PAD_PROBE_TYPE_BUFFER, on_loop_sink_probe, out, NULL);
+
+    out->looping = file_loop;
+    out->want = want;
+    out->loop = g_main_loop_new(NULL, FALSE);
+    bus = gst_element_get_bus(pipe);
+    gst_bus_add_watch(bus, on_loop_bus, out);
+    tid = g_timeout_add(15 * 1000, on_loop_timeout, out->loop);
+
+    if (gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE)
+        g_main_loop_run(out->loop);
+    else
+        out->got_error = TRUE;
+
+    g_source_remove(tid);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_bus_remove_watch(bus);
+    gst_object_unref(bus);
+    if (sinkpad)
+        gst_object_unref(sinkpad);
+    if (sink)
+        gst_object_unref(sink);
+    gst_object_unref(pipe);
+    g_main_loop_unref(out->loop);
+    out->loop = NULL;
+    return !out->got_error;
+}
+
+static void test_filesrc_fallback_loop(void)
+{
+    gchar *tmpdir = NULL;
+    gchar *av_clip = NULL;
+    gchar *av_uri = NULL;
+    gchar *raw_clip = NULL;
+    gchar *raw_uri = NULL;
+    LoopRun r;
+
+    if (have_factory("nvurisrcbin") || !have_factory("filesrc") || !have_factory("decodebin") ||
+        !have_factory("videotestsrc") || !have_factory("jpegenc") || !have_factory("jpegdec") ||
+        !have_factory("matroskamux")) {
+        return;
+    }
+
+    tmpdir = g_dir_make_tmp("nvreplaysrc-unit-XXXXXX", NULL);
+    if (!tmpdir)
+        return;
+    av_clip = g_build_filename(tmpdir, "av.mkv", NULL);
+    if (have_factory("audiotestsrc")) {
+        gchar *gen =
+            g_strdup_printf("matroskamux name=m ! filesink location=%s "
+                            "videotestsrc num-buffers=4 ! "
+                            "video/x-raw,format=I420,width=32,height=32,framerate=30/1 "
+                            "! jpegenc ! m. "
+                            "audiotestsrc num-buffers=4 ! audio/x-raw,rate=8000,channels=1 ! m.",
+                            av_clip);
+        CHECK(run_oneshot_pipeline(gen), "generate audio+video mkv clip");
+        g_free(gen);
+    }
+    else {
+        gchar *gen = g_strdup_printf("videotestsrc num-buffers=4 ! "
+                                     "video/x-raw,format=I420,width=32,height=32,framerate=30/1 "
+                                     "! jpegenc ! matroskamux ! filesink location=%s",
+                                     av_clip);
+        CHECK(run_oneshot_pipeline(gen), "generate video mkv clip");
+        g_free(gen);
+    }
+
+    av_uri = gst_filename_to_uri(av_clip, NULL);
+    if (av_uri) {
+        CHECK(run_loop_playback(av_uri, FALSE, 0, &r), "filesrc oneshot ran");
+        CHECK(r.got_eos && r.buffers == 4, "filesrc oneshot delivers 4 video frames and EOS");
+
+        CHECK(run_loop_playback(av_uri, TRUE, 8, &r), "filesrc seek loop ran");
+        CHECK(r.buffers >= 8, "filesrc seek loop repeats clip (>=8 frames)");
+    }
+
+    /* Raw Annex-B H.264 stream has no container index: TIME seek fails and BYTES seek
+     * or READY-cycle restart_inner loops the stream cleanly. */
+    if (have_factory("x264enc") && have_factory("h264parse") &&
+        (have_factory("avdec_h264") || have_factory("openh264dec"))) {
+        raw_clip = g_build_filename(tmpdir, "raw.h264", NULL);
+        gchar *gen = g_strdup_printf(
+            "videotestsrc num-buffers=4 ! "
+            "video/x-raw,format=I420,width=64,height=64,framerate=30/1 "
+            "! x264enc tune=zerolatency speed-preset=ultrafast byte-stream=true bframes=0 "
+            "key-int-max=4 ! video/x-h264,stream-format=byte-stream,alignment=au "
+            "! filesink location=%s",
+            raw_clip);
+        if (run_oneshot_pipeline(gen)) {
+            raw_uri = gst_filename_to_uri(raw_clip, NULL);
+            if (raw_uri) {
+                CHECK(run_loop_playback(raw_uri, TRUE, 6, &r), "raw h264 filesrc loop ran");
+                CHECK(r.buffers >= 6, "raw h264 filesrc loop repeats (>=6 frames)");
+            }
+        }
+        g_free(gen);
+        unlink(raw_clip);
+    }
+
+    g_free(raw_uri);
+    g_free(raw_clip);
+    g_free(av_uri);
+    unlink(av_clip);
+    rmdir(tmpdir);
+    g_free(av_clip);
+    g_free(tmpdir);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -277,6 +524,9 @@ int main(int argc, char **argv)
     test_pad_template();
     test_inner_factory();
     test_forwards_uri_file_loop();
+    test_missing_uri_fails_paused();
+    test_uri_variants();
+    test_filesrc_fallback_loop();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

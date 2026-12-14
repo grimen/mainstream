@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include <gst/gst.h>
+#include <gst/video/video.h>
 
 #include "gstnvv4l2dec.h"
 
@@ -248,8 +249,8 @@ static void test_va_decode_eos(gboolean rtsp_caps_without_dimensions)
         GstPad *parser_src = parser ? gst_element_get_static_pad(parser, "src") : NULL;
         CHECK(parser_src != NULL, "H.264 parser source pad for RTSP-style caps");
         if (parser_src) {
-            gst_pad_add_probe(parser_src, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
-                              strip_dimensions, NULL, NULL);
+            gst_pad_add_probe(parser_src, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, strip_dimensions,
+                              NULL, NULL);
             gst_object_unref(parser_src);
         }
         if (parser)
@@ -354,8 +355,8 @@ static void test_va_codec_without_input_dimensions(const char *encoder, const ch
     src = wrapper ? gst_element_get_static_pad(wrapper, "src") : NULL;
     CHECK(upstream_src != NULL && src != NULL, "codec probe pads");
     if (upstream_src)
-        gst_pad_add_probe(upstream_src, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
-                          strip_dimensions, NULL, NULL);
+        gst_pad_add_probe(upstream_src, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, strip_dimensions, NULL,
+                          NULL);
     if (src)
         gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
                           src_probe, &ctx, NULL);
@@ -451,6 +452,121 @@ static void test_cpu_nvmm_alias(void)
     g_unsetenv("MAINSTREAM_CPU_NVMM_ALIAS");
 }
 
+static GstPadProbeReturn advert_videometa_alloc(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+{
+    (void)pad;
+    (void)user;
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM) {
+        GstQuery *q = GST_PAD_PROBE_INFO_QUERY(info);
+        if (q && GST_QUERY_TYPE(q) == GST_QUERY_ALLOCATION) {
+            gst_query_add_allocation_meta(q, GST_VIDEO_META_API_TYPE, NULL);
+            return GST_PAD_PROBE_HANDLED;
+        }
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+/* Requesting DMABuf memory attaches NvBufSurface qdata when the decoder exports
+ * DMABuf memory, and va-memory=true forces VAMemory output directly. */
+static void test_va_dmabuf_and_va_memory_prop(void)
+{
+    GError *err = NULL;
+    const char *gen = have_factory("vah264enc") ? "vah264enc"
+                                                : "x264enc tune=zerolatency "
+                                                  "speed-preset=ultrafast "
+                                                  "byte-stream=true bframes=0";
+    if (!have_factory("vah264enc") && !have_factory("x264enc"))
+        return;
+
+    /* 1. va-memory=true with MAINSTREAM_VA_RENDER_DEVICE=128 */
+    g_setenv("MAINSTREAM_VA_RENDER_DEVICE", "128", TRUE);
+    {
+        gchar *desc =
+            g_strdup_printf("videotestsrc num-buffers=4 ! "
+                            "video/x-raw,format=NV12,width=%d,height=%d,framerate=30/1 ! "
+                            "%s ! video/x-h264,stream-format=byte-stream,alignment=au ! "
+                            "nvv4l2decoder name=nvdec va-memory=true ! fakesink sync=false",
+                            FRAME_W, FRAME_H, gen);
+        GstElement *pipe = gst_parse_launch(desc, &err);
+        g_free(desc);
+        CHECK(pipe != NULL && err == NULL, "va-memory=true pipeline parse");
+        if (pipe) {
+            GstElement *nvdec = gst_bin_get_by_name(GST_BIN(pipe), "nvdec");
+            GstBus *bus = gst_element_get_bus(pipe);
+            CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+                  "va-memory=true PLAYING");
+            GstMessage *msg = gst_bus_timed_pop_filtered(bus, 15 * GST_SECOND,
+                                                         GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+            CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "va-memory=true EOS");
+            if (msg)
+                gst_message_unref(msg);
+            if (nvdec) {
+                GstPad *src = gst_element_get_static_pad(nvdec, "src");
+                GstCaps *cur = src ? gst_pad_get_current_caps(src) : NULL;
+                CHECK(caps_is_va_or_dmabuf(cur), "va-memory=true negotiates VAMemory");
+                if (cur)
+                    gst_caps_unref(cur);
+                if (src)
+                    gst_object_unref(src);
+                gst_object_unref(nvdec);
+            }
+            gst_element_set_state(pipe, GST_STATE_NULL);
+            gst_object_unref(bus);
+            gst_object_unref(pipe);
+        }
+        g_clear_error(&err);
+    }
+    g_unsetenv("MAINSTREAM_VA_RENDER_DEVICE");
+
+    /* 2. memory:DMABuf peer caps trigger attach_nvbuf_from_dmabuf on decoded frames. */
+    {
+        ProbeCtx ctx = {0};
+        gchar *desc = g_strdup_printf("videotestsrc num-buffers=4 ! "
+                                      "video/x-raw,format=NV12,width=%d,height=%d,framerate=30/1 ! "
+                                      "%s ! video/x-h264,stream-format=byte-stream,alignment=au ! "
+                                      "nvv4l2decoder name=nvdec ! video/x-raw(memory:DMABuf) ! "
+                                      "fakesink name=dmabuf_sink sync=false",
+                                      FRAME_W, FRAME_H, gen);
+        GstElement *pipe = gst_parse_launch(desc, &err);
+        g_free(desc);
+        CHECK(pipe != NULL && err == NULL, "VA DMABuf pipeline parse");
+        if (pipe) {
+            GstElement *nvdec = gst_bin_get_by_name(GST_BIN(pipe), "nvdec");
+            GstElement *sink = gst_bin_get_by_name(GST_BIN(pipe), "dmabuf_sink");
+            GstPad *sinkpad = sink ? gst_element_get_static_pad(sink, "sink") : NULL;
+            GstPad *src = nvdec ? gst_element_get_static_pad(nvdec, "src") : NULL;
+            if (sinkpad)
+                gst_pad_add_probe(sinkpad, GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM,
+                                  advert_videometa_alloc, NULL, NULL);
+            if (src)
+                gst_pad_add_probe(src,
+                                  GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                                  src_probe, &ctx, NULL);
+            GstBus *bus = gst_element_get_bus(pipe);
+            CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+                  "VA DMABuf PLAYING");
+            GstMessage *msg = gst_bus_timed_pop_filtered(bus, 15 * GST_SECOND,
+                                                         GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+            CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "VA DMABuf EOS");
+            CHECK(ctx.buffers >= 1 && ctx.va_or_dmabuf, "VA DMABuf produced DMABuf frames");
+            if (msg)
+                gst_message_unref(msg);
+            gst_element_set_state(pipe, GST_STATE_NULL);
+            gst_object_unref(bus);
+            if (sinkpad)
+                gst_object_unref(sinkpad);
+            if (sink)
+                gst_object_unref(sink);
+            if (src)
+                gst_object_unref(src);
+            if (nvdec)
+                gst_object_unref(nvdec);
+            gst_object_unref(pipe);
+        }
+        g_clear_error(&err);
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -469,6 +585,7 @@ int main(int argc, char **argv)
                                            "video/x-av1,stream-format=annexb,alignment=tu ! ");
     test_va_codec_without_input_dimensions("jpegenc", "jpegparse", "vajpegdec", "NV12", NULL);
     test_cpu_nvmm_alias();
+    test_va_dmabuf_and_va_memory_prop();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
