@@ -69,6 +69,90 @@ static void fill_rect(NvBufSurface *s, uint32_t idx, uint32_t l, uint32_t t, uin
 static void test_rejects(void)
 {
     CHECK(nvds_roi_gather(NULL, 0, NULL, 0, NULL, 1) == -1, "null");
+
+    NvBufSurface *src = make_rgba(8, 8, 1);
+    NvBufSurface *dst = make_rgba(4, 4, 1);
+    NvBufSurface *nv12 = NULL;
+    NvBufSurfaceCreateParams p;
+    memset(&p, 0, sizeof p);
+    p.width = 8;
+    p.height = 8;
+    p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_SYSTEM;
+    CHECK(NvBufSurfaceCreate(&nv12, 1, &p) == 0, "nv12 alloc");
+    CHECK(src && dst && nv12, "reject surfaces");
+    if (src && dst && nv12) {
+        NvDsRoiBox box = {0, 0, 4, 4};
+        CHECK(nvds_roi_gather(src, 0, &box, 0, dst, 1) == -1, "num_rois 0");
+        CHECK(nvds_roi_gather(src, 0, NULL, 1, dst, 1) == -1, "null rois");
+        CHECK(nvds_roi_gather(src, 1, &box, 1, dst, 1) == -1, "src_index OOB");
+        CHECK(nvds_roi_gather(nv12, 0, &box, 1, dst, 1) == -1, "non-RGBA src rejected");
+        CHECK(nvds_roi_gather(src, 0, &box, 1, nv12, 1) == -1, "non-RGBA dst rejected");
+
+        /* Simulated device surfaces with mismatched or overflowing gpuId. */
+        NvBufSurface dev_src = *src;
+        NvBufSurface dev_dst = *dst;
+        dev_src.memType = NVBUF_MEM_CUDA_DEVICE;
+        dev_dst.memType = NVBUF_MEM_CUDA_DEVICE;
+        dev_src.gpuId = 0;
+        dev_dst.gpuId = 1;
+        CHECK(nvds_roi_gather(&dev_src, 0, &box, 1, &dev_dst, 1) == -1,
+              "mismatched device gpuId rejected");
+        dev_dst.gpuId = 0;
+        dev_src.gpuId = UINT32_MAX;
+        CHECK(nvds_roi_gather(&dev_src, 0, &box, 1, &dev_dst, 1) == -1,
+              "overflowing gpuId rejected");
+    }
+    if (nv12)
+        NvBufSurfaceDestroy(nv12);
+    if (src)
+        NvBufSurfaceDestroy(src);
+    if (dst)
+        NvBufSurfaceDestroy(dst);
+}
+
+static void test_bilinear_and_nearest_multipixel(void)
+{
+    NvBufSurface *src = make_rgba(8, 8, 1);
+    NvBufSurface *dst = make_rgba(5, 3, 1);
+    CHECK(src && dst, "multipixel surfaces");
+    if (!src || !dst)
+        return;
+    CHECK(NvBufSurfaceMap(src, 0, 0, NVBUF_MAP_READ_WRITE) == 0, "map mp src");
+    fill(src, 0, 0, 0, 0);
+    uint8_t *s = (uint8_t *)src->surfaceList[0].mappedAddr.addr[0];
+    uint32_t pitch = src->surfaceList[0].planeParams.pitch[0];
+    /* 2x2 crop at (2, 2): corners (0,40,80,120), (40,80,120,160), (80,120,160,200),
+     * (120,160,200,240). */
+    const uint8_t c[4][4] = {
+        {0, 40, 80, 120}, {40, 80, 120, 160}, {80, 120, 160, 200}, {120, 160, 200, 240}};
+    memcpy(s + 2 * pitch + 2 * 4, c[0], 4);
+    memcpy(s + 2 * pitch + 3 * 4, c[1], 4);
+    memcpy(s + 3 * pitch + 2 * 4, c[2], 4);
+    memcpy(s + 3 * pitch + 3 * 4, c[3], 4);
+    CHECK(NvBufSurfaceUnMap(src, 0, 0) == 0, "unmap mp src");
+
+    NvDsRoiBox box = {2, 2, 2, 2};
+    CHECK(nvds_roi_gather(src, 0, &box, 1, dst, 1) == 0, "bilinear 2x2->5x3");
+    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map mp bilinear dst");
+    const uint8_t *d = (const uint8_t *)dst->surfaceList[0].mappedAddr.addr[0];
+    uint32_t dpitch = dst->surfaceList[0].planeParams.pitch[0];
+    const uint8_t center[4] = {60, 100, 140, 180};
+    CHECK(memcmp(d + 1 * dpitch + 2 * 4, center, 4) == 0, "bilinear center averages 4 corners");
+    CHECK(memcmp(d + 0 * dpitch + 0 * 4, c[0], 4) == 0, "bilinear top-left clamps inside crop");
+    CHECK(memcmp(d + 2 * dpitch + 4 * 4, c[3], 4) == 0, "bilinear bottom-right clamps inside crop");
+    CHECK(NvBufSurfaceUnMap(dst, 0, 0) == 0, "unmap mp bilinear dst");
+
+    CHECK(nvds_roi_gather(src, 0, &box, 1, dst, 0) == 0, "nearest 2x2->5x3");
+    CHECK(NvBufSurfaceMap(dst, 0, 0, NVBUF_MAP_READ) == 0, "map mp nearest dst");
+    d = (const uint8_t *)dst->surfaceList[0].mappedAddr.addr[0];
+    CHECK(memcmp(d + 0 * dpitch + 0 * 4, c[0], 4) == 0, "nearest top-left");
+    CHECK(memcmp(d + 2 * dpitch + 4 * 4, c[3], 4) == 0, "nearest bottom-right");
+    CHECK(NvBufSurfaceUnMap(dst, 0, 0) == 0, "unmap mp nearest dst");
+
+    NvBufSurfaceDestroy(src);
+    NvBufSurfaceDestroy(dst);
 }
 
 static void test_crop_resize_color(void)
@@ -150,6 +234,7 @@ int main(void)
     test_rejects();
     test_crop_resize_color();
     test_single_pixel_roi_and_invalid_boxes();
+    test_bilinear_and_nearest_multipixel();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

@@ -98,6 +98,72 @@ int main(void)
     CHECK(u8ptr(&dst_h, 0, 0)[0] == u8ptr(&src_h, 3, 4)[0], "hip crop pixel");
     cvcuda_tensor_free(&dst_h);
     cvcuda_tensor_free(&dst_d);
+
+    /* D2D copy and to_device on an already-device tensor (alias and distinct). */
+    CHECK(cvcuda_tensor_to_device(&src_d, &src_d) == CVCUDA_OK, "to_device self alias");
+    memset(&dst_d, 0, sizeof dst_d);
+    CHECK(cvcuda_tensor_to_device(&src_d, &dst_d) == CVCUDA_OK, "to_device D2D clone");
+    CHECK(dst_d.device == CVCUDA_DEVICE_HIP, "D2D clone stays device");
+    CHECK(to_host(&dst_d, &dst_h) == CVCUDA_OK, "D2H clone");
+    CHECK(u8ptr(&dst_h, 0, 0)[0] == 255 && u8ptr(&dst_h, 0, 16)[2] == 255, "D2D clone matches");
+    cvcuda_tensor_free(&dst_h);
+    cvcuda_tensor_free(&dst_d);
+
+    /* HIP convertto, gaussian, composite, warp_affine. */
+    memset(&dst_d, 0, sizeof dst_d);
+    CHECK(cvcuda_convertto(&src_d, &dst_d, CVCUDA_DTYPE_F32, 1.f / 255.f, 0.f) == CVCUDA_OK,
+          "hip convertto");
+    CHECK(to_host(&dst_d, &dst_h) == CVCUDA_OK, "D2H convertto");
+    CHECK(fabsf(f32ptr(&dst_h, 0, 0)[0] - 1.f) < 1e-4f, "hip convertto 255 -> 1.0");
+    cvcuda_tensor_free(&dst_h);
+    cvcuda_tensor_free(&dst_d);
+
+    memset(&dst_d, 0, sizeof dst_d);
+    CHECK(cvcuda_gaussian(&src_d, &dst_d, 3, 0.8f) == CVCUDA_OK, "hip gaussian");
+    cvcuda_tensor_free(&dst_d);
+
+    {
+        float ident[6] = {1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+        memset(&dst_d, 0, sizeof dst_d);
+        CHECK(cvcuda_warp_affine(&src_d, &dst_d, ident,
+                                 CVCUDA_INTERP_NEAREST | CVCUDA_WARP_INVERSE_MAP) == CVCUDA_OK,
+              "hip warp");
+        cvcuda_tensor_free(&dst_d);
+    }
+
+    /* CPU backend fallback on HIP device tensors (stages through host_view/run_cpu). */
+    CHECK(cvcuda_set_backend(CVCUDA_BACKEND_CPU) == CVCUDA_OK, "force cpu on device tensors");
+    memset(&dst_d, 0, sizeof dst_d);
+    CHECK(cvcuda_resize(&src_d, &dst_d, 12, 16, CVCUDA_INTERP_NEAREST) == CVCUDA_OK,
+          "cpu-fallback resize on device tensor");
+    CHECK(dst_d.device == CVCUDA_DEVICE_HIP, "cpu-fallback resize keeps device");
+    CHECK(to_host(&dst_d, &dst_h) == CVCUDA_OK, "D2H cpu-fallback resize");
+    CHECK(u8ptr(&dst_h, 0, 0)[0] == 255 && u8ptr(&dst_h, 0, 8)[2] == 255,
+          "cpu-fallback resize pixels");
+    cvcuda_tensor_free(&dst_h);
+    cvcuda_tensor_free(&dst_d);
+
+    {
+        CvcudaTensor mask_h, mask_d;
+        CHECK(cvcuda_tensor_alloc(&mask_h, 24, 32, 1, CVCUDA_DTYPE_U8, CVCUDA_DEVICE_HOST) ==
+                  CVCUDA_OK,
+              "mask host");
+        memset(mask_h.data, 255, mask_h.nbytes);
+        memset(&mask_d, 0, sizeof mask_d);
+        CHECK(cvcuda_tensor_to_device(&mask_h, &mask_d) == CVCUDA_OK, "mask H2D");
+        memset(&dst_d, 0, sizeof dst_d);
+        CHECK(cvcuda_composite(&src_d, &src_d, &mask_d, &dst_d) == CVCUDA_OK,
+              "cpu-fallback composite on device tensors");
+        CHECK(dst_d.device == CVCUDA_DEVICE_HIP, "cpu-fallback composite keeps device");
+        cvcuda_tensor_free(&dst_d);
+        CHECK(cvcuda_set_backend(CVCUDA_BACKEND_HIP) == CVCUDA_OK, "restore hip backend");
+        memset(&dst_d, 0, sizeof dst_d);
+        CHECK(cvcuda_composite(&src_d, &src_d, &mask_d, &dst_d) == CVCUDA_OK, "hip composite");
+        cvcuda_tensor_free(&dst_d);
+        cvcuda_tensor_free(&mask_d);
+        cvcuda_tensor_free(&mask_h);
+    }
+
     cvcuda_tensor_free(&src_d);
     cvcuda_tensor_free(&src_h);
 

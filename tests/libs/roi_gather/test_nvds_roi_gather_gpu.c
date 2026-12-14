@@ -181,6 +181,15 @@ static void test_mixed_memory(int source_device)
     }
     for (int pixel = 0; pixel < 15; pixel++)
         CHECK(memcmp(result + pixel * 4, color, 4) == 0, "mixed memory output matches source crop");
+
+    /* Unreachable GPU id on a device surface must fail instead of falling back to CPU. */
+    if (source_device) {
+        uint32_t saved_gpu = src->gpuId;
+        src->gpuId = 99;
+        CHECK(nvds_roi_gather(src, 0, &roi, 1, dst, 1) == -1,
+              "device gather with invalid gpuId fails without host fallback");
+        src->gpuId = saved_gpu;
+    }
 cleanup:
     if (src)
         NvBufSurfaceDestroy(src);

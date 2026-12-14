@@ -15,15 +15,6 @@ int nvds_roi_gather_hip(const uint8_t *src, int src_pitch, int src_w, int src_h,
                         int bilinear, int src_device, int dst_device, int gpu_id);
 #endif
 
-static uint8_t clampu8(int v)
-{
-    if (v < 0)
-        return 0;
-    if (v > 255)
-        return 255;
-    return (uint8_t)v;
-}
-
 static void gather_host(const uint8_t *src, int src_pitch, NvDsRoiBox box, uint8_t *dst,
                         int dst_pitch, int dst_w, int dst_h, int bilinear)
 {
@@ -33,10 +24,6 @@ static void gather_host(const uint8_t *src, int src_pitch, NvDsRoiBox box, uint8
             if (!bilinear) {
                 int sx = (int)box.left + (int)(((int64_t)x * box.width) / dst_w);
                 int sy = (int)box.top + (int)(((int64_t)y * box.height) / dst_h);
-                if (sx >= (int)(box.left + box.width))
-                    sx = (int)(box.left + box.width - 1);
-                if (sy >= (int)(box.top + box.height))
-                    sy = (int)(box.top + box.height - 1);
                 const uint8_t *s = src + (size_t)sy * src_pitch + sx * 4;
                 memcpy(px, s, 4);
             }
@@ -68,8 +55,8 @@ static void gather_host(const uint8_t *src, int src_pitch, NvDsRoiBox box, uint8
                 const uint8_t *s01 = src + (size_t)y1 * src_pitch + x0 * 4;
                 const uint8_t *s11 = src + (size_t)y1 * src_pitch + x1 * 4;
                 for (int c = 0; c < 4; c++)
-                    px[c] = clampu8((int)((1 - tx) * (1 - ty) * s00[c] + tx * (1 - ty) * s10[c] +
-                                          (1 - tx) * ty * s01[c] + tx * ty * s11[c]));
+                    px[c] = (uint8_t)(int)((1 - tx) * (1 - ty) * s00[c] + tx * (1 - ty) * s10[c] +
+                                           (1 - tx) * ty * s01[c] + tx * ty * s11[c]);
             }
         }
     }

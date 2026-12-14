@@ -281,12 +281,12 @@ static void map_src(int x, int y, int sw, int sh, int dw, int dh, int interp, fl
     *fy = ((float)y + 0.5f) * (float)sh / (float)(dh > 0 ? dh : 1) - 0.5f;
 }
 
-static int cpu_resize(const CvcudaTensor *src, CvcudaTensor *dst, int interp)
+static int cpu_resize(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
 {
+    int interp = *(const int *)arg;
     int x, y;
     uint8_t tmp[8];
-    if (src->dtype != CVCUDA_DTYPE_U8 || src->device != CVCUDA_DEVICE_HOST ||
-        dst->device != CVCUDA_DEVICE_HOST)
+    if (src->dtype != CVCUDA_DTYPE_U8)
         return CVCUDA_ERR_UNSUPPORTED;
     for (y = 0; y < dst->height; y++) {
         for (x = 0; x < dst->width; x++) {
@@ -328,11 +328,11 @@ static int out_ch(int code, int in_c)
     }
 }
 
-static int cpu_cvtcolor(const CvcudaTensor *src, CvcudaTensor *dst, int code)
+static int cpu_cvtcolor(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
 {
+    int code = *(const int *)arg;
     int x, y;
-    if (src->dtype != CVCUDA_DTYPE_U8 || src->device != CVCUDA_DEVICE_HOST ||
-        dst->device != CVCUDA_DEVICE_HOST)
+    if (src->dtype != CVCUDA_DTYPE_U8)
         return CVCUDA_ERR_UNSUPPORTED;
     for (y = 0; y < src->height; y++) {
         for (x = 0; x < src->width; x++) {
@@ -376,16 +376,20 @@ static int cpu_cvtcolor(const CvcudaTensor *src, CvcudaTensor *dst, int code)
     return CVCUDA_OK;
 }
 
-static int cpu_crop(const CvcudaTensor *src, CvcudaTensor *dst, int ox, int oy)
+struct CropArg {
+    int ox;
+    int oy;
+};
+
+static int cpu_crop(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
 {
+    const struct CropArg *ca = (const struct CropArg *)arg;
     int x, y, es, n;
-    if (src->device != CVCUDA_DEVICE_HOST || dst->device != CVCUDA_DEVICE_HOST)
-        return CVCUDA_ERR_UNSUPPORTED;
     es = cvcuda_elem_size(src->dtype);
     n = dst->channels * es;
     for (y = 0; y < dst->height; y++) {
         for (x = 0; x < dst->width; x++) {
-            int sx = ox + x, sy = oy + y;
+            int sx = ca->ox + x, sy = ca->oy + y;
             if (sx < 0 || sy < 0 || sx >= src->width || sy >= src->height)
                 memset(u8at(dst, y, x), 0, (size_t)n);
             else
@@ -398,17 +402,25 @@ static int cpu_crop(const CvcudaTensor *src, CvcudaTensor *dst, int ox, int oy)
 static float chan_param(const float *v, int n, int c)
 {
     if (!v || n <= 0)
-        return c == 0 ? 0.f : chan_param(v, n, 0);
+        return 0.f;
     return v[c % n];
 }
 
-static int cpu_normalize(const CvcudaTensor *src, CvcudaTensor *dst, const float *base, int nbase,
-                         const float *scale, int nscale, int flags, float globalscale,
-                         float globalshift, float epsilon)
+struct NormArg {
+    const float *base;
+    int nbase;
+    const float *scale;
+    int nscale;
+    int flags;
+    float globalscale;
+    float globalshift;
+    float epsilon;
+};
+
+static int cpu_normalize(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
 {
+    const struct NormArg *na = (const struct NormArg *)arg;
     int x, y, c;
-    if (src->device != CVCUDA_DEVICE_HOST || dst->device != CVCUDA_DEVICE_HOST)
-        return CVCUDA_ERR_UNSUPPORTED;
     for (y = 0; y < src->height; y++) {
         for (x = 0; x < src->width; x++) {
             for (c = 0; c < src->channels; c++) {
@@ -417,11 +429,11 @@ static int cpu_normalize(const CvcudaTensor *src, CvcudaTensor *dst, const float
                     v = f32atc(src, y, x)[c];
                 else
                     v = (float)u8atc(src, y, x)[c];
-                b = chan_param(base, nbase, c);
-                s = chan_param(scale, nscale, c);
-                if (flags & CVCUDA_NORMALIZE_SCALE_IS_STDDEV)
-                    s = 1.f / (s + epsilon);
-                o = (v - b) * s * globalscale + globalshift;
+                b = chan_param(na->base, na->nbase, c);
+                s = chan_param(na->scale, na->nscale, c);
+                if (na->flags & CVCUDA_NORMALIZE_SCALE_IS_STDDEV)
+                    s = 1.f / (s + na->epsilon);
+                o = (v - b) * s * na->globalscale + na->globalshift;
                 if (dst->dtype == CVCUDA_DTYPE_F32)
                     f32at(dst, y, x)[c] = o;
                 else
@@ -432,33 +444,45 @@ static int cpu_normalize(const CvcudaTensor *src, CvcudaTensor *dst, const float
     return CVCUDA_OK;
 }
 
-static int cpu_convertto(const CvcudaTensor *src, CvcudaTensor *dst, float scale, float offset)
+struct ConvertArg {
+    float scale;
+    float offset;
+};
+
+static int cpu_convertto(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
 {
+    const struct ConvertArg *ca = (const struct ConvertArg *)arg;
     int x, y, c;
-    if (src->device != CVCUDA_DEVICE_HOST || dst->device != CVCUDA_DEVICE_HOST)
-        return CVCUDA_ERR_UNSUPPORTED;
     for (y = 0; y < src->height; y++) {
         for (x = 0; x < src->width; x++) {
             for (c = 0; c < src->channels; c++) {
                 float v = src->dtype == CVCUDA_DTYPE_F32 ? f32atc(src, y, x)[c]
                                                          : (float)u8atc(src, y, x)[c];
-                v = v * scale + offset;
+                v = v * ca->scale + ca->offset;
                 if (dst->dtype == CVCUDA_DTYPE_F32)
                     f32at(dst, y, x)[c] = v;
                 else
-                    u8at(dst, y, x)[c] = clampu8((int)(v + 0.5f));
+                    u8at(dst, y, x)[c] = clampu8((int)(v + (v >= 0.f ? 0.5f : -0.5f)));
             }
         }
     }
     return CVCUDA_OK;
 }
 
-static int cpu_gaussian(const CvcudaTensor *src, CvcudaTensor *dst, int ksize, float sigma)
+struct GaussArg {
+    int ksize;
+    float sigma;
+};
+
+static int cpu_gaussian(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
 {
+    const struct GaussArg *ga = (const struct GaussArg *)arg;
+    int ksize = ga->ksize;
+    float sigma = ga->sigma;
     int r, i, x, y, c, k;
     float *kern, sum = 0.f;
     CvcudaTensor tmp;
-    if (src->dtype != CVCUDA_DTYPE_U8 || src->device != CVCUDA_DEVICE_HOST)
+    if (src->dtype != CVCUDA_DTYPE_U8)
         return CVCUDA_ERR_UNSUPPORTED;
     if (ksize < 1)
         ksize = 3;
@@ -518,8 +542,6 @@ static int cpu_composite(const CvcudaTensor *fg, const CvcudaTensor *bg, const C
     if (fg->dtype != CVCUDA_DTYPE_U8 || bg->dtype != CVCUDA_DTYPE_U8 ||
         mask->dtype != CVCUDA_DTYPE_U8)
         return CVCUDA_ERR_UNSUPPORTED;
-    if (fg->device != CVCUDA_DEVICE_HOST)
-        return CVCUDA_ERR_UNSUPPORTED;
     for (y = 0; y < fg->height; y++) {
         for (x = 0; x < fg->width; x++) {
             float a = (float)u8atc(mask, y, x)[0] / 255.f;
@@ -548,17 +570,23 @@ static int invert_affine(const float *m, float *inv)
     return CVCUDA_OK;
 }
 
-static int cpu_warp(const CvcudaTensor *src, CvcudaTensor *dst, const float *inv, int interp)
+struct WarpArg {
+    const float *inv;
+    int interp;
+};
+
+static int cpu_warp(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
 {
+    const struct WarpArg *wa = (const struct WarpArg *)arg;
     int x, y;
     uint8_t tmp[8];
-    if (src->dtype != CVCUDA_DTYPE_U8 || src->device != CVCUDA_DEVICE_HOST)
+    if (src->dtype != CVCUDA_DTYPE_U8)
         return CVCUDA_ERR_UNSUPPORTED;
     for (y = 0; y < dst->height; y++) {
         for (x = 0; x < dst->width; x++) {
-            float fx = inv[0] * (float)x + inv[1] * (float)y + inv[2];
-            float fy = inv[3] * (float)x + inv[4] * (float)y + inv[5];
-            sample_u8(src, fx, fy, interp, tmp);
+            float fx = wa->inv[0] * (float)x + wa->inv[1] * (float)y + wa->inv[2];
+            float fy = wa->inv[3] * (float)x + wa->inv[4] * (float)y + wa->inv[5];
+            sample_u8(src, fx, fy, wa->interp, tmp);
             memcpy(u8at(dst, y, x), tmp, (size_t)dst->channels);
         }
     }
@@ -581,6 +609,31 @@ static void drop_view(CvcudaTensor *host, const CvcudaTensor *src)
         cvcuda_tensor_free(host);
 }
 
+static int run_cpu(const CvcudaTensor *src, CvcudaTensor *dst,
+                   int (*fn)(const CvcudaTensor *, CvcudaTensor *, const void *), const void *arg)
+{
+    CvcudaTensor sh, dh;
+    int st;
+    memset(&sh, 0, sizeof sh);
+    memset(&dh, 0, sizeof dh);
+    st = host_view(src, &sh);
+    if (st != CVCUDA_OK)
+        return st;
+    if (dst->device == CVCUDA_DEVICE_HOST)
+        st = fn(&sh, dst, arg);
+    else {
+        st = cvcuda_tensor_alloc(&dh, dst->height, dst->width, dst->channels, dst->dtype,
+                                 CVCUDA_DEVICE_HOST);
+        if (st == CVCUDA_OK)
+            st = fn(&sh, &dh, arg);
+        if (st == CVCUDA_OK)
+            st = cvcuda_tensor_copy(&dh, dst);
+        cvcuda_tensor_free(&dh);
+    }
+    drop_view(&sh, src);
+    return st;
+}
+
 int cvcuda_resize(const CvcudaTensor *src, CvcudaTensor *dst, int dh, int dw, int interp)
 {
     int st, interp_m;
@@ -594,25 +647,7 @@ int cvcuda_resize(const CvcudaTensor *src, CvcudaTensor *dst, int dh, int dw, in
         return st;
     if (use_hip())
         return cvcuda_hip_resize(src, dst, interp_m);
-    {
-        CvcudaTensor sh, dhst;
-        memset(&dhst, 0, sizeof dhst);
-        st = host_view(src, &sh);
-        if (st != CVCUDA_OK)
-            return st;
-        if (dst->device == CVCUDA_DEVICE_HOST)
-            st = cpu_resize(&sh, dst, interp_m);
-        else {
-            st = cvcuda_tensor_alloc(&dhst, dh, dw, src->channels, src->dtype, CVCUDA_DEVICE_HOST);
-            if (st == CVCUDA_OK)
-                st = cpu_resize(&sh, &dhst, interp_m);
-            if (st == CVCUDA_OK)
-                st = cvcuda_tensor_copy(&dhst, dst);
-            cvcuda_tensor_free(&dhst);
-        }
-        drop_view(&sh, src);
-        return st;
-    }
+    return run_cpu(src, dst, cpu_resize, &interp_m);
 }
 
 int cvcuda_cvtcolor(const CvcudaTensor *src, CvcudaTensor *dst, int code)
@@ -628,30 +663,12 @@ int cvcuda_cvtcolor(const CvcudaTensor *src, CvcudaTensor *dst, int code)
         return st;
     if (use_hip())
         return cvcuda_hip_cvtcolor(src, dst, code);
-    {
-        CvcudaTensor sh, dhst;
-        memset(&dhst, 0, sizeof dhst);
-        st = host_view(src, &sh);
-        if (st != CVCUDA_OK)
-            return st;
-        if (dst->device == CVCUDA_DEVICE_HOST)
-            st = cpu_cvtcolor(&sh, dst, code);
-        else {
-            st = cvcuda_tensor_alloc(&dhst, src->height, src->width, oc, src->dtype,
-                                     CVCUDA_DEVICE_HOST);
-            if (st == CVCUDA_OK)
-                st = cpu_cvtcolor(&sh, &dhst, code);
-            if (st == CVCUDA_OK)
-                st = cvcuda_tensor_copy(&dhst, dst);
-            cvcuda_tensor_free(&dhst);
-        }
-        drop_view(&sh, src);
-        return st;
-    }
+    return run_cpu(src, dst, cpu_cvtcolor, &code);
 }
 
 int cvcuda_customcrop(const CvcudaTensor *src, CvcudaTensor *dst, int x, int y, int w, int h)
 {
+    struct CropArg arg;
     int st;
     if (!src || !dst || !src->data || w <= 0 || h <= 0)
         return CVCUDA_ERR_INVALID;
@@ -660,31 +677,16 @@ int cvcuda_customcrop(const CvcudaTensor *src, CvcudaTensor *dst, int x, int y, 
         return st;
     if (use_hip())
         return cvcuda_hip_customcrop(src, dst, x, y, w, h);
-    {
-        CvcudaTensor sh, dhst;
-        memset(&dhst, 0, sizeof dhst);
-        st = host_view(src, &sh);
-        if (st != CVCUDA_OK)
-            return st;
-        if (dst->device == CVCUDA_DEVICE_HOST)
-            st = cpu_crop(&sh, dst, x, y);
-        else {
-            st = cvcuda_tensor_alloc(&dhst, h, w, src->channels, src->dtype, CVCUDA_DEVICE_HOST);
-            if (st == CVCUDA_OK)
-                st = cpu_crop(&sh, &dhst, x, y);
-            if (st == CVCUDA_OK)
-                st = cvcuda_tensor_copy(&dhst, dst);
-            cvcuda_tensor_free(&dhst);
-        }
-        drop_view(&sh, src);
-        return st;
-    }
+    arg.ox = x;
+    arg.oy = y;
+    return run_cpu(src, dst, cpu_crop, &arg);
 }
 
 int cvcuda_normalize(const CvcudaTensor *src, CvcudaTensor *dst, const float *base, int nbase,
                      const float *scale, int nscale, int flags, float globalscale,
                      float globalshift, float epsilon)
 {
+    struct NormArg arg;
     int st;
     if (!src || !dst || !src->data)
         return CVCUDA_ERR_INVALID;
@@ -694,33 +696,21 @@ int cvcuda_normalize(const CvcudaTensor *src, CvcudaTensor *dst, const float *ba
     if (use_hip())
         return cvcuda_hip_normalize(src, dst, base, nbase, scale, nscale, flags, globalscale,
                                     globalshift, epsilon);
-    {
-        CvcudaTensor sh, dhst;
-        memset(&dhst, 0, sizeof dhst);
-        st = host_view(src, &sh);
-        if (st != CVCUDA_OK)
-            return st;
-        if (dst->device == CVCUDA_DEVICE_HOST)
-            st = cpu_normalize(&sh, dst, base, nbase, scale, nscale, flags, globalscale,
-                               globalshift, epsilon);
-        else {
-            st = cvcuda_tensor_alloc(&dhst, src->height, src->width, src->channels, src->dtype,
-                                     CVCUDA_DEVICE_HOST);
-            if (st == CVCUDA_OK)
-                st = cpu_normalize(&sh, &dhst, base, nbase, scale, nscale, flags, globalscale,
-                                   globalshift, epsilon);
-            if (st == CVCUDA_OK)
-                st = cvcuda_tensor_copy(&dhst, dst);
-            cvcuda_tensor_free(&dhst);
-        }
-        drop_view(&sh, src);
-        return st;
-    }
+    arg.base = base;
+    arg.nbase = nbase;
+    arg.scale = scale;
+    arg.nscale = nscale;
+    arg.flags = flags;
+    arg.globalscale = globalscale;
+    arg.globalshift = globalshift;
+    arg.epsilon = epsilon;
+    return run_cpu(src, dst, cpu_normalize, &arg);
 }
 
 int cvcuda_convertto(const CvcudaTensor *src, CvcudaTensor *dst, int dtype, float scale,
                      float offset)
 {
+    struct ConvertArg arg;
     int st;
     if (!src || !dst || !src->data || !cvcuda_elem_size(dtype))
         return CVCUDA_ERR_INVALID;
@@ -729,30 +719,14 @@ int cvcuda_convertto(const CvcudaTensor *src, CvcudaTensor *dst, int dtype, floa
         return st;
     if (use_hip())
         return cvcuda_hip_convertto(src, dst, scale, offset);
-    {
-        CvcudaTensor sh, dhst;
-        memset(&dhst, 0, sizeof dhst);
-        st = host_view(src, &sh);
-        if (st != CVCUDA_OK)
-            return st;
-        if (dst->device == CVCUDA_DEVICE_HOST)
-            st = cpu_convertto(&sh, dst, scale, offset);
-        else {
-            st = cvcuda_tensor_alloc(&dhst, src->height, src->width, src->channels, dtype,
-                                     CVCUDA_DEVICE_HOST);
-            if (st == CVCUDA_OK)
-                st = cpu_convertto(&sh, &dhst, scale, offset);
-            if (st == CVCUDA_OK)
-                st = cvcuda_tensor_copy(&dhst, dst);
-            cvcuda_tensor_free(&dhst);
-        }
-        drop_view(&sh, src);
-        return st;
-    }
+    arg.scale = scale;
+    arg.offset = offset;
+    return run_cpu(src, dst, cpu_convertto, &arg);
 }
 
 int cvcuda_gaussian(const CvcudaTensor *src, CvcudaTensor *dst, int ksize, float sigma)
 {
+    struct GaussArg arg;
     int st;
     if (!src || !dst || !src->data)
         return CVCUDA_ERR_INVALID;
@@ -761,26 +735,9 @@ int cvcuda_gaussian(const CvcudaTensor *src, CvcudaTensor *dst, int ksize, float
         return st;
     if (use_hip())
         return cvcuda_hip_gaussian(src, dst, ksize, sigma);
-    {
-        CvcudaTensor sh, dhst;
-        memset(&dhst, 0, sizeof dhst);
-        st = host_view(src, &sh);
-        if (st != CVCUDA_OK)
-            return st;
-        if (dst->device == CVCUDA_DEVICE_HOST)
-            st = cpu_gaussian(&sh, dst, ksize, sigma);
-        else {
-            st = cvcuda_tensor_alloc(&dhst, src->height, src->width, src->channels, src->dtype,
-                                     CVCUDA_DEVICE_HOST);
-            if (st == CVCUDA_OK)
-                st = cpu_gaussian(&sh, &dhst, ksize, sigma);
-            if (st == CVCUDA_OK)
-                st = cvcuda_tensor_copy(&dhst, dst);
-            cvcuda_tensor_free(&dhst);
-        }
-        drop_view(&sh, src);
-        return st;
-    }
+    arg.ksize = ksize;
+    arg.sigma = sigma;
+    return run_cpu(src, dst, cpu_gaussian, &arg);
 }
 
 int cvcuda_composite(const CvcudaTensor *fg, const CvcudaTensor *bg, const CvcudaTensor *mask,
@@ -834,6 +791,7 @@ int cvcuda_composite(const CvcudaTensor *fg, const CvcudaTensor *bg, const Cvcud
 
 int cvcuda_warp_affine(const CvcudaTensor *src, CvcudaTensor *dst, const float *m23, int flags)
 {
+    struct WarpArg arg;
     float inv[6];
     int st, interp;
     if (!src || !dst || !src->data || !m23)
@@ -848,26 +806,9 @@ int cvcuda_warp_affine(const CvcudaTensor *src, CvcudaTensor *dst, const float *
         return st;
     if (use_hip())
         return cvcuda_hip_warp_affine(src, dst, inv, interp);
-    {
-        CvcudaTensor sh, dhst;
-        memset(&dhst, 0, sizeof dhst);
-        st = host_view(src, &sh);
-        if (st != CVCUDA_OK)
-            return st;
-        if (dst->device == CVCUDA_DEVICE_HOST)
-            st = cpu_warp(&sh, dst, inv, interp);
-        else {
-            st = cvcuda_tensor_alloc(&dhst, src->height, src->width, src->channels, src->dtype,
-                                     CVCUDA_DEVICE_HOST);
-            if (st == CVCUDA_OK)
-                st = cpu_warp(&sh, &dhst, inv, interp);
-            if (st == CVCUDA_OK)
-                st = cvcuda_tensor_copy(&dhst, dst);
-            cvcuda_tensor_free(&dhst);
-        }
-        drop_view(&sh, src);
-        return st;
-    }
+    arg.inv = inv;
+    arg.interp = interp;
+    return run_cpu(src, dst, cpu_warp, &arg);
 }
 
 static int span_ok(const CvcudaTensor *t)
@@ -913,31 +854,6 @@ static int require_u8(const CvcudaTensor *src, const CvcudaTensor *dst, int morp
     return span_ok(src);
 }
 
-static int run_cpu(const CvcudaTensor *src, CvcudaTensor *dst,
-                   int (*fn)(const CvcudaTensor *, CvcudaTensor *, const void *), const void *arg)
-{
-    CvcudaTensor sh, dh;
-    int st;
-    memset(&sh, 0, sizeof sh);
-    memset(&dh, 0, sizeof dh);
-    st = host_view(src, &sh);
-    if (st != CVCUDA_OK)
-        return st;
-    if (dst->device == CVCUDA_DEVICE_HOST)
-        st = fn(&sh, dst, arg);
-    else {
-        st = cvcuda_tensor_alloc(&dh, dst->height, dst->width, dst->channels, dst->dtype,
-                                 CVCUDA_DEVICE_HOST);
-        if (st == CVCUDA_OK)
-            st = fn(&sh, &dh, arg);
-        if (st == CVCUDA_OK)
-            st = cvcuda_tensor_copy(&dh, dst);
-        cvcuda_tensor_free(&dh);
-    }
-    drop_view(&sh, src);
-    return st;
-}
-
 static int prep_out(const CvcudaTensor *src, CvcudaTensor *dst, int h, int w)
 {
     int st;
@@ -962,8 +878,6 @@ static int cpu_flip(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
 {
     int code = *(const int *)arg;
     int x, y, sx, sy;
-    if (src->device != CVCUDA_DEVICE_HOST || dst->device != CVCUDA_DEVICE_HOST)
-        return CVCUDA_ERR_UNSUPPORTED;
     for (y = 0; y < dst->height; y++) {
         for (x = 0; x < dst->width; x++) {
             if (code == 0) {
@@ -988,8 +902,6 @@ static int cpu_rotate90(const CvcudaTensor *src, CvcudaTensor *dst, const void *
 {
     int k = *(const int *)arg;
     int x, y, sx, sy;
-    if (src->device != CVCUDA_DEVICE_HOST || dst->device != CVCUDA_DEVICE_HOST)
-        return CVCUDA_ERR_UNSUPPORTED;
     for (y = 0; y < dst->height; y++) {
         for (x = 0; x < dst->width; x++) {
             if (k == 1) {
@@ -1015,8 +927,6 @@ static int cpu_threshold(const CvcudaTensor *src, CvcudaTensor *dst, const void 
     const int *p = (const int *)arg;
     int thresh = p[0], maxval = p[1];
     int x, y, c;
-    if (src->device != CVCUDA_DEVICE_HOST || dst->device != CVCUDA_DEVICE_HOST)
-        return CVCUDA_ERR_UNSUPPORTED;
     for (y = 0; y < src->height; y++) {
         for (x = 0; x < src->width; x++) {
             const uint8_t *s = u8atc(src, y, x);
@@ -1032,8 +942,6 @@ static int cpu_morph(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg
 {
     int dilate = *(const int *)arg;
     int x, y, c, dx, dy;
-    if (src->device != CVCUDA_DEVICE_HOST || dst->device != CVCUDA_DEVICE_HOST)
-        return CVCUDA_ERR_UNSUPPORTED;
     for (y = 0; y < src->height; y++) {
         for (x = 0; x < src->width; x++) {
             uint8_t *d = u8at(dst, y, x);
@@ -1070,8 +978,6 @@ static int cpu_pad(const CvcudaTensor *src, CvcudaTensor *dst, const void *arg)
 {
     const struct PadArg *p = (const struct PadArg *)arg;
     int x, y, c;
-    if (src->device != CVCUDA_DEVICE_HOST || dst->device != CVCUDA_DEVICE_HOST)
-        return CVCUDA_ERR_UNSUPPORTED;
     for (y = 0; y < dst->height; y++) {
         int sy = y - p->top;
         for (x = 0; x < dst->width; x++) {
