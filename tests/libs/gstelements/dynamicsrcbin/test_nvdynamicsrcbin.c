@@ -238,8 +238,63 @@ static void test_add_remove_queue_no_playing(void)
     g_signal_emit_by_name(e, "terminate");
     g_signal_emit_by_name(e, "remove-source", 3);
 
-    unlink(path);
+    /* Empty URI rejected; non-file URI scheme accepted; unknown remove ignored. */
+    g_signal_emit_by_name(e, "add-source", "", 10);
+    g_object_get(e, "current-id", &id, NULL);
+    CHECK(id == -1, "empty uri rejected");
+
+    g_signal_emit_by_name(e, "add-source", "rtsp://127.0.0.1:8554/stream", 11);
+    g_object_get(e, "current-id", &id, NULL);
+    CHECK(id == 11, "non-file URI scheme accepted");
+    g_signal_emit_by_name(e, "remove-source", 9999);
+
+    /* file:// URI to existing temp file accepted; dispose cleans up remaining sources. */
+    gchar *file_uri = g_filename_to_uri(path, NULL, NULL);
+    if (file_uri) {
+        g_signal_emit_by_name(e, "add-source", file_uri, 12);
+        g_free(file_uri);
+    }
+    /* Leave sources 11 and 12 queued so dispose exercises cleanup loop. */
     gst_object_unref(e);
+    unlink(path);
+}
+
+static void test_buffer_list_tagging(void)
+{
+    GstElement *pipe = gst_pipeline_new("dyn-buflist");
+    GstElement *bin = make_bin();
+    GstElement *sink = gst_element_factory_make("fakesink", "sink");
+    CHECK(pipe && bin && sink, "buflist elements");
+    if (!pipe || !bin || !sink) {
+        if (pipe)
+            gst_object_unref(pipe);
+        if (bin)
+            gst_object_unref(bin);
+        if (sink)
+            gst_object_unref(sink);
+        return;
+    }
+    g_object_set(sink, "sync", FALSE, "async", FALSE, NULL);
+    gst_bin_add_many(GST_BIN(pipe), bin, sink, NULL);
+    CHECK(gst_element_link(bin, sink), "link bin -> fakesink");
+    g_signal_emit_by_name(bin, "add-source", "videotestsrc", 42);
+    CHECK(gst_element_set_state(pipe, GST_STATE_PAUSED) != GST_STATE_CHANGE_FAILURE,
+          "buflist PAUSED");
+    GstElement *child = gst_bin_get_by_name(GST_BIN(bin), "dynsrc_42");
+    if (child) {
+        GstPad *srcpad = gst_element_get_static_pad(child, "src");
+        if (srcpad) {
+            GstBufferList *list = gst_buffer_list_new_sized(2);
+            gst_buffer_list_add(list, gst_buffer_new_allocate(NULL, 64, NULL));
+            gst_buffer_list_add(list, gst_buffer_new_allocate(NULL, 64, NULL));
+            (void)gst_pad_push_list(srcpad, list);
+            gst_object_unref(srcpad);
+        }
+        gst_object_unref(child);
+    }
+    g_signal_emit_by_name(bin, "remove-source", 42);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(pipe);
 }
 
 int main(int argc, char **argv)
@@ -253,6 +308,7 @@ int main(int argc, char **argv)
     test_pad_template();
     test_signals();
     test_add_remove_queue_no_playing();
+    test_buffer_list_tagging();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

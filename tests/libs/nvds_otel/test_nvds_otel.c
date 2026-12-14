@@ -300,12 +300,142 @@ static void test_otlp_no_collector(void)
     nvds_otel_stop(ctx);
 }
 
+static int raw_http(const char *host, int port, const char *raw_req, char *buf, size_t n)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr;
+    size_t off = 0;
+
+    if (fd < 0)
+        return -1;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    inet_pton(AF_INET, host, &addr.sin_addr);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0) {
+        close(fd);
+        return -1;
+    }
+    if (raw_req && raw_req[0])
+        (void)send(fd, raw_req, strlen(raw_req), 0);
+    shutdown(fd, SHUT_WR);
+    while (off + 1 < n) {
+        ssize_t r = recv(fd, buf + off, n - 1 - off, 0);
+        if (r <= 0)
+            break;
+        off += (size_t)r;
+    }
+    buf[off] = 0;
+    close(fd);
+    return 0;
+}
+
+static void test_null_and_edge_contracts(void)
+{
+    /* All public APIs handle NULL context cleanly. */
+    nvds_otel_set_stream_fps(NULL, 0, 1.0);
+    nvds_otel_inc_stream_frames(NULL, 0, 1);
+    nvds_otel_set_stream_frame_number(NULL, 0, 1);
+    nvds_otel_set_stream_count(NULL, 1);
+    nvds_otel_set_stream_latency_ms(NULL, 0, 1.0);
+    nvds_otel_set_stream_sensor(NULL, 0, "cam", "id");
+    nvds_otel_remove_stream(NULL, 0);
+    nvds_otel_set_cpu_utilization(NULL, 10.0);
+    nvds_otel_set_gpu_utilization(NULL, 20.0);
+    nvds_otel_set_ram_memory_gb(NULL, 4.0);
+    nvds_otel_set_gpu_memory_gb(NULL, 2.0);
+    nvds_otel_mark_streams_stale(NULL);
+    CHECK(nvds_otel_export_otlp(NULL) != 0, "export NULL returns error");
+    CHECK(nvds_otel_reconfigure(NULL, 1000, "http://127.0.0.1:4318") != 0,
+          "reconfigure NULL returns error");
+
+    /* localhost and non-IP bind_host both fall back to loopback; duplicate port fails bind. */
+    NvDsOtelConfig cfg = {0};
+    NvDsOtel *ctx = NULL;
+    cfg.bind_host = "localhost";
+    cfg.bind_port = 0;
+    CHECK(nvds_otel_start(&cfg, &ctx) == 0 && ctx != NULL, "start on localhost");
+    int port = nvds_otel_port(ctx);
+    NvDsOtelConfig dup_cfg = {0};
+    NvDsOtel *dup_ctx = NULL;
+    dup_cfg.bind_host = "not-an-ip-host";
+    dup_cfg.bind_port = port;
+    CHECK(nvds_otel_start(&dup_cfg, &dup_ctx) != 0 && dup_ctx == NULL,
+          "duplicate bind fails cleanly");
+
+    /* System metrics + stream lifecycle (negative id, UTF-8 truncation, remove + re-add, stale). */
+    nvds_otel_set_stream_fps(ctx, -1, 10.0);
+    nvds_otel_set_cpu_utilization(ctx, 42.5);
+    nvds_otel_set_gpu_utilization(ctx, 73.25);
+    nvds_otel_set_ram_memory_gb(ctx, 16.5);
+    nvds_otel_set_gpu_memory_gb(ctx, 8.25);
+    /* Multi-byte UTF-8 sensor name longer than 64 bytes exercises copy_utf8 boundary trim. */
+    char long_utf8[160];
+    memset(long_utf8, 'a', 60);
+    for (int i = 0; i < 20; i++)
+        memcpy(long_utf8 + 60 + i * 3, "\xE2\x9C\x93", 3);
+    long_utf8[120] = 0;
+    nvds_otel_set_stream_sensor(ctx, 2, long_utf8, "sensor-2");
+    nvds_otel_set_stream_frame_number(ctx, 2, 10);
+    nvds_otel_remove_stream(ctx, 2);
+    /* Re-adding removed stream starts fresh. */
+    nvds_otel_set_stream_fps(ctx, 2, 24.0);
+
+    char resp[8192];
+    CHECK(http_get("127.0.0.1", port, "/metrics", resp, sizeof resp) == 0, "GET system metrics");
+    const char *body = http_body(resp);
+    CHECK(body && strstr(body, "cpu_utilization 42.5") != NULL, "prom cpu_utilization");
+    CHECK(body && strstr(body, "gpu_utilization 73.25") != NULL, "prom gpu_utilization");
+    CHECK(body && strstr(body, "ram_memory_gb 16.5") != NULL, "prom ram_memory_gb");
+    CHECK(body && strstr(body, "gpu_memory_gb 8.25") != NULL, "prom gpu_memory_gb");
+    CHECK(body && prom_has(body, "stream_fps", 2, 24.0), "re-added stream visible");
+
+    /* Mark stale removes all active streams from scrape. */
+    nvds_otel_mark_streams_stale(ctx);
+    CHECK(http_get("127.0.0.1", port, "/metrics", resp, sizeof resp) == 0, "GET after stale");
+    body = http_body(resp);
+    CHECK(body && !prom_has(body, "stream_fps", 2, 24.0), "stale stream hidden");
+
+    /* HTTP method / malformed request handling. */
+    CHECK(raw_http("127.0.0.1", port, "NO_CRLF", resp, sizeof resp) == 0 &&
+              http_status(resp) == 400,
+          "missing CRLF -> 400");
+    CHECK(raw_http("127.0.0.1", port, "BADLINE\r\n\r\n", resp, sizeof resp) == 0 &&
+              http_status(resp) == 400,
+          "no space in request line -> 400");
+    CHECK(raw_http("127.0.0.1", port, "POST /metrics HTTP/1.1\r\nHost: x\r\n\r\n", resp,
+                   sizeof resp) == 0 &&
+              http_status(resp) == 405,
+          "POST /metrics -> 405");
+    CHECK(raw_http("127.0.0.1", port, "HEAD /metrics HTTP/1.1\r\nHost: x\r\n\r\n", resp,
+                   sizeof resp) == 0 &&
+              http_status(resp) == 200,
+          "HEAD /metrics -> 200");
+
+    /* Endpoint parsing & reconfigure edge cases. */
+    CHECK(nvds_otel_reconfigure(ctx, 0, "http://[::1") != 0, "unclosed IPv6 rejected");
+    CHECK(nvds_otel_reconfigure(ctx, 0, "http://127.0.0.1:99999/v1/metrics") != 0,
+          "out-of-range port rejected");
+    CHECK(nvds_otel_reconfigure(ctx, 0, "http://:4318/v1/metrics") != 0, "empty host rejected");
+    CHECK(nvds_otel_reconfigure(ctx, 0, "http://[::1]:4318/v1/metrics") == 0,
+          "bracketed IPv6 accepted");
+    CHECK(nvds_otel_reconfigure(ctx, -1, NULL) == 0, "negative refresh disables OTLP");
+    CHECK(nvds_otel_export_otlp(ctx) != 0, "disabled OTLP export returns error");
+    CHECK(nvds_otel_reconfigure(ctx, 50, NULL) == 0,
+          "reconfigure NULL url falls back to default and clamps timeout");
+    CHECK(nvds_otel_reconfigure(ctx, 0, "http://127.0.0.1:4318") == 0,
+          "reconfigure refresh=0 stops periodic exporter");
+
+    nvds_otel_stop(ctx);
+}
+
 int main(void)
 {
     test_null_stop();
     test_prometheus_scrape();
     test_otlp_loopback();
     test_otlp_no_collector();
+    test_null_and_edge_contracts();
     if (g_fail) {
         fprintf(stderr, "%d FAIL\n", g_fail);
         return 1;

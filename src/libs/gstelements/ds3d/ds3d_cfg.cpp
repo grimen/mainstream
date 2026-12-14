@@ -53,11 +53,11 @@ static void scan_scalars(const std::string &yaml, GstNvDs3dCfg *out)
             if (pos == std::string::npos)
                 return;
             std::string value = line.substr(pos + prefix.size());
-            while (!value.empty() && (value.front() == ' ' || value.front() == '\t' || value.front() == '"' ||
-                                      value.front() == '\''))
+            while (!value.empty() && (value.front() == ' ' || value.front() == '\t' ||
+                                      value.front() == '"' || value.front() == '\''))
                 value.erase(value.begin());
-            while (!value.empty() && (value.back() == '\r' || value.back() == ' ' || value.back() == '"' ||
-                                      value.back() == '\''))
+            while (!value.empty() && (value.back() == '\r' || value.back() == ' ' ||
+                                      value.back() == '"' || value.back() == '\''))
                 value.pop_back();
             if (!value.empty())
                 copy_field(dest, dest_n, value);
@@ -67,7 +67,8 @@ static void scan_scalars(const std::string &yaml, GstNvDs3dCfg *out)
         auto score = line.find("postprocess_score_thresh:");
         if (score != std::string::npos) {
             try {
-                out->score_thresh = std::stof(line.substr(score + std::strlen("postprocess_score_thresh:")));
+                out->score_thresh =
+                    std::stof(line.substr(score + std::strlen("postprocess_score_thresh:")));
             }
             catch (...) {
             }
@@ -184,7 +185,7 @@ static gboolean parse_docs(const std::string &yaml, GstNvDs3dCfg *out)
 {
     try {
         auto docs = YAML::LoadAll(yaml);
-        YAML::Node chosen;
+        YAML::Node chosen(YAML::NodeType::Undefined);
         for (const auto &doc : docs) {
             if (!doc || doc.IsNull())
                 continue;

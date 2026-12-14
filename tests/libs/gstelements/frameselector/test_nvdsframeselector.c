@@ -181,6 +181,81 @@ static void test_interval_every_3rd(void)
     run_interval(3, 6, 2, expect);
 }
 
+static void test_interval_zero_and_flush_reset(void)
+{
+    /* Contract: interval=0 is treated as 1 (identity). */
+    GstClockTime expect_all[4] = {0, FRAME_DUR, 2 * FRAME_DUR, 3 * FRAME_DUR};
+    run_interval(0, 4, 4, expect_all);
+
+    /* Contract: FLUSH_STOP resets frame counter so next frame is kept (index 0). */
+    GError *err = NULL;
+    GstElement *pipe =
+        gst_parse_launch("appsrc name=s format=time is-live=false block=true "
+                         "caps=video/x-raw,format=RGBA,width=32,height=32,framerate=30/1 ! "
+                         "nvdsframeselector name=fs interval=2 ! "
+                         "appsink name=out sync=false drop=false",
+                         &err);
+    CHECK(pipe != NULL, "parse flush pipeline");
+    if (err)
+        g_clear_error(&err);
+    if (pipe) {
+        GstElement *src = gst_bin_get_by_name(GST_BIN(pipe), "s");
+        GstElement *fs = gst_bin_get_by_name(GST_BIN(pipe), "fs");
+        GstElement *sink_elem = gst_bin_get_by_name(GST_BIN(pipe), "out");
+        GstPad *fs_sink = fs ? gst_element_get_static_pad(fs, "sink") : NULL;
+        CHECK(src && fs && sink_elem && fs_sink, "flush elements");
+        if (src && fs && sink_elem && fs_sink) {
+            CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+                  "flush PLAYING");
+            /* Push frames 0 (kept), 1 (dropped), 2 (kept); pulling both guarantees count == 3
+             * (so the next frame would be dropped under interval=2 without flush reset). */
+            CHECK(gst_app_src_push_buffer(GST_APP_SRC(src), make_rgba_buf(32, 32, 0)) ==
+                      GST_FLOW_OK,
+                  "push frame 0");
+            CHECK(gst_app_src_push_buffer(GST_APP_SRC(src), make_rgba_buf(32, 32, FRAME_DUR)) ==
+                      GST_FLOW_OK,
+                  "push frame 1");
+            CHECK(gst_app_src_push_buffer(GST_APP_SRC(src), make_rgba_buf(32, 32, 2 * FRAME_DUR)) ==
+                      GST_FLOW_OK,
+                  "push frame 2");
+            GstSample *s0 = gst_app_sink_try_pull_sample(GST_APP_SINK(sink_elem), 2 * GST_SECOND);
+            GstSample *s1 = gst_app_sink_try_pull_sample(GST_APP_SINK(sink_elem), 2 * GST_SECOND);
+            CHECK(s0 != NULL && s1 != NULL, "pull pre-flush frames 0 and 2");
+            if (s0)
+                gst_sample_unref(s0);
+            if (s1)
+                gst_sample_unref(s1);
+
+            /* Flush resets count back to 0 so the next frame (PTS = 3*FRAME_DUR) is kept. */
+            gst_pad_send_event(fs_sink, gst_event_new_flush_start());
+            gst_pad_send_event(fs_sink, gst_event_new_flush_stop(TRUE));
+            GstSegment seg;
+            gst_segment_init(&seg, GST_FORMAT_TIME);
+            gst_pad_send_event(fs_sink, gst_event_new_segment(&seg));
+
+            CHECK(gst_app_src_push_buffer(GST_APP_SRC(src), make_rgba_buf(32, 32, 3 * FRAME_DUR)) ==
+                      GST_FLOW_OK,
+                  "push post-flush frame");
+            CHECK(gst_app_src_end_of_stream(GST_APP_SRC(src)) == GST_FLOW_OK, "flush EOS");
+
+            GstClockTime pts[8];
+            int n_out = 0;
+            drain_pts(sink_elem, pts, 8, &n_out);
+            CHECK(n_out == 1 && pts[0] == 3 * FRAME_DUR, "FLUSH_STOP resets frame counter to 0");
+        }
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        if (fs_sink)
+            gst_object_unref(fs_sink);
+        if (src)
+            gst_object_unref(src);
+        if (fs)
+            gst_object_unref(fs);
+        if (sink_elem)
+            gst_object_unref(sink_elem);
+        gst_object_unref(pipe);
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -190,6 +265,7 @@ int main(int argc, char **argv)
     test_interval_identity();
     test_interval_every_2nd();
     test_interval_every_3rd();
+    test_interval_zero_and_flush_reset();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

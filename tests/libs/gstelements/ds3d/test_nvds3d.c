@@ -24,6 +24,7 @@
 
 #include <gst/gst.h>
 
+#include "ds3d_cfg.h"
 #include "gstnvds3dfilter.h"
 
 #ifndef DS3D_FIXTURE_DIR
@@ -530,6 +531,61 @@ static void test_mixer_force_sync_concat(void)
     run_mixer_force_sync(yml_scale, expect_scaled, "ds3d-mix-scale");
 }
 
+static void test_cfg_and_filter_edge_cases(void)
+{
+    GstNvDs3dCfg cfg;
+    gst_nvds3d_cfg_init(NULL);
+    CHECK(!gst_nvds3d_cfg_parse("scale: 2.0\n", NULL), "parse NULL out fails");
+    CHECK(gst_nvds3d_cfg_parse(NULL, &cfg) && cfg.scale == 1.0f, "parse NULL yaml -> defaults");
+    CHECK(gst_nvds3d_cfg_parse("", &cfg) && cfg.scale == 1.0f, "parse empty yaml -> defaults");
+    CHECK(!gst_nvds3d_cfg_parse_file(NULL, &cfg), "parse_file NULL path fails");
+    CHECK(!gst_nvds3d_cfg_parse_file("/no/such/ds3d-cfg.yml", &cfg), "parse_file missing fails");
+
+    /* String booleans, quoted scalars, invalid numeric types, mem_type cpu. */
+    static const char *y_yes = "name: custom\n"
+                               "config_body:\n"
+                               "  transform: [bad]\n"
+                               "  scale: [bad]\n"
+                               "  gpu_id: not-uint\n"
+                               "  mem_type: cpu\n"
+                               "  force_sync: \"yes\"\n"
+                               "  onnx_file: 'model.onnx'  \n"
+                               "  postprocess_score_thresh: bad_float\n";
+    CHECK(gst_nvds3d_cfg_parse(y_yes, &cfg), "parse edge yaml with yes");
+    CHECK(cfg.force_sync == TRUE, "string bool yes -> TRUE");
+    CHECK(cfg.mem == GST_NVDS3D_MEM_CPU, "mem_type cpu -> CPU");
+    CHECK(strcmp(cfg.onnx_file, "model.onnx") == 0, "quoted onnx_file stripped");
+
+    static const char *y_no = "---\n"
+                              "---\n"
+                              "name: doc2\n"
+                              "force_sync: \"no\"\n";
+    CHECK(gst_nvds3d_cfg_parse(y_no, &cfg) && cfg.force_sync == FALSE,
+          "multi-doc null + fallback doc with string bool no");
+
+    static const char *y_maybe = "force_sync: \"maybe\"\n";
+    CHECK(gst_nvds3d_cfg_parse(y_maybe, &cfg) && cfg.force_sync == FALSE,
+          "invalid string bool keeps default");
+
+    /* Malformed YAML: fails without onnx_file, succeeds when onnx_file scalar is present. */
+    CHECK(!gst_nvds3d_cfg_parse("foo: [unclosed\n", &cfg), "malformed yaml without onnx fails");
+    CHECK(gst_nvds3d_cfg_parse("foo: [unclosed\nonnx_file: fallback.onnx\n", &cfg) &&
+              strcmp(cfg.onnx_file, "fallback.onnx") == 0,
+          "malformed yaml with onnx_file recovers scalar");
+
+    /* nvds3dfilter warns cleanly on missing config-file and invalid config-content. */
+    GstElement *f = make_named("nvds3dfilter");
+    CHECK(f != NULL, "make nvds3dfilter for bad cfg");
+    if (f) {
+        g_object_set(f, "config-file", "/no/such/ds3d-cfg.yml", "config-content",
+                     "bad: [unclosed\n", NULL);
+        gst_object_unref(f);
+    }
+
+    /* gst_nvds3d_lidar_infer NULL guard returns FALSE. */
+    CHECK(!gst_nvds3d_lidar_infer(NULL, NULL), "lidar_infer NULL guard");
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -546,6 +602,7 @@ int main(int argc, char **argv)
     test_mixer_passthrough();
     test_filter_bridge_single_sink();
     test_mixer_force_sync_concat();
+    test_cfg_and_filter_edge_cases();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;
