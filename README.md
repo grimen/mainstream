@@ -40,10 +40,13 @@ plugin path, not your application.
 
 > [!IMPORTANT]
 > mainstream is **pre-1.0**. DeepStream and Savant examples pass on an AMD
-> Radeon RX 7900 XT, sustained single-host YOLOv8s measurements are recorded in
-> [docs/perf/](docs/perf/amd-provider-pipeline-parity.md), and full-suite line
-> coverage is locked by per-area ratchets. It has not yet been stress-tested at
-> 100+ streams or benchmarked against same-class NVIDIA hardware. See
+> Radeon RX 7900 XT **eGPU** (OCuLink PCIe 4.0 ×4 on a Minisforum UM890 Pro),
+> sustained 300-second YOLOv8s FP16 medians reach **686–1,036 FPS**
+> ([docs/perf/](docs/perf/amd-provider-pipeline-parity.md)), **120/122 (98.4%)**
+> DeepStream 9.1 features and **149/150 (99.3%)** examples/apps are mapped to
+> tests, and full-suite line coverage is locked at **99.95%** GPU (**100%** of
+> reachable lines across 68 modules). It has not yet been stress-tested at 100+
+> streams or benchmarked against same-class NVIDIA hardware. See
 > [What works today](#what-works-today).
 
 ## Contents
@@ -108,18 +111,19 @@ output is a failure.
 
 ## What works today
 
-Measured on an AMD Radeon RX 7900 XT (gfx1100) with ROCm 7.2. Feature-by-feature
+Measured on an AMD Radeon RX 7900 XT **eGPU** (OCuLink PCIe 4.0 ×4 on a Minisforum UM890 Pro, gfx1100) with ROCm 7.2. Feature-by-feature
 results come from the test suite, not from this page: see [Parity](#parity).
 
 | Area | State |
 |---|---|
-| **DeepStream feature parity** | Every page of the DeepStream 9.1 docs and every upstream DeepStream app (SDK, reference, Python, Service Maker, TAO, yolo_deepstream) and Savant sample is mapped to the tests that prove it. `just parity` reports each as pass, fail, not proven or no test ([Parity](#parity)) |
-| **Savant** | Every sample in the pinned Savant tree is a parity row with its own acceptance test ([how to run](tests/apps/savant_compat/README.md)) |
-| **Core elements** | `nvv4l2decoder`, `nvstreammux`/`nvstreamdemux`, `nvinfer` (primary, secondary, ROI), `nvtracker`, `nvvideoconvert`, `nvdsosd`, `nvmultistreamtiler`, `nvdsanalytics`, `nvdspreprocess`, `nvmsgconv`/`nvmsgbroker`, `nvv4l2h264enc`/`h265enc` |
-| **Python** | `pyds` bindings, Service Maker (C++ and Python), CuPy on HIP |
-| **Performance & diagnostics** | Sustained 300-second RX 7900 XT YOLOv8s measurements ([perf report](docs/perf/amd-provider-pipeline-parity.md)), CPU interface regression harness ([interface-regression](docs/perf/interface-regression.md)), opt-in function span tracing ([tracing](docs/dev-function-tracing.md)), and `mainstream benchmark` ([CLI](docs/CLI.md)) |
-| **Test coverage** | Per-area line coverage ratchets across all 68 areas: **99.95%** on RX 7900 XT GPU (66/68 areas at 100.00%, remaining 2 at 100% reachable; [`baseline-gpu.json`](tests/coverage/baseline-gpu.json)) and **97.33%** in the CPU container (43/68 areas at 100.00%; [`baseline.json`](tests/coverage/baseline.json)). See [coverage guide](tools/coverage/README.md) |
-| **Packaging** | AMD/ROCm runtime Dockerfile, standalone Linux CLI archive, local `pyds` wheel, container CI, and release-please automation. No release or public image has been published ([packaging](docs/PACKAGING.md)) |
+| **DeepStream feature parity** | **120/122 (98.4%)** DeepStream 9.1 documented features and **149/150 (99.3%)** upstream apps (33/33 SDK, Service Maker, reference, Python, TAO, `yolo_deepstream`, 42/43 Savant) mapped to CTests. `just parity` reports live pass/fail/not-proven/no-test verdicts ([Parity](#parity)) |
+| **Savant** | 42/43 in-scope samples mapped to acceptance tests, including local KVS and fake-camera GigE ([how to run](tests/apps/savant_compat/README.md)); `nanosam` remains explicitly unsupported (`torch2trt`) |
+| **Core elements** | `nvv4l2decoder`, `nvstreammux`/`nvstreamdemux`, `nvinfer` (primary, secondary, ROI, live on-the-fly `model-engine-file` reload + `"model-updated"` signal), `nvtracker`, `nvvideoconvert`, `nvdsosd`, `nvmultistreamtiler`, `nvdsanalytics`, `nvdspreprocess`, `nvmsgconv`/`nvmsgbroker`, `nvv4l2h264enc`/`h265enc` |
+| **Python & Service Maker** | `pyds` bindings, Service Maker (C++, Python Flow/Pipeline API, and plugin modules), CuPy on HIP |
+| **AMD companion tooling** | Clean-room portable tools for [AutoMagicCalib](tools/amc_amd/README.md) (`calibration.json` DLT+RQ), [Inference Builder & MCP server](tools/inference_builder_amd/README.md) (JSON-RPC 2.0 stdio), [Accuracy eval](tools/accuracy/README.md) (KITTI mAP & quantization drift), [PipeTuner](tools/pipetuner/README.md) (multi-objective search & Pareto frontier), and bundled coding-agent skills (`skills/`) |
+| **Performance & diagnostics** | Sustained 300-second RX 7900 XT eGPU YOLOv8s FP16 medians: 686 FPS (N1/B1), 1,011 FPS (N4/B4), 1,036 FPS (N8/B8), 1,026 FPS (N16/infer4) ([perf report](docs/perf/amd-provider-pipeline-parity.md)), CPU interface regression harness ([interface-regression](docs/perf/interface-regression.md)), opt-in function span tracing ([tracing](docs/dev-function-tracing.md)), and `mainstream benchmark` ([CLI](docs/CLI.md)) |
+| **Test coverage** | Per-area line coverage ratchets across all 68 areas: **99.95%** on RX 7900 XT eGPU (66/68 areas at 100.00%, remaining 2 at 100% reachable; [`baseline-gpu.json`](tests/coverage/baseline-gpu.json)) and **97.33%** in the CPU container (43/68 areas at 100.00%; [`baseline.json`](tests/coverage/baseline.json)). See [coverage guide](tools/coverage/README.md) |
+| **Packaging** | AMD/ROCm runtime Dockerfile, standalone Linux CLI archive, local `pyds` wheel, container CI, and draft-first release-please automation ([packaging](docs/PACKAGING.md)) |
 
 ## Parity
 
@@ -477,7 +481,7 @@ The full list of nvinfer keys and how each is handled is in
 | **0 — De-risk and audit** | ✅ done | EULA boundary audit, specification, frozen seam headers, CI skeleton |
 | **1 — Portable core** | ✅ done | NvDs metadata, `NvBufSurface` over VA-API, NvMOT trackers, `pyds`, MIGraphX provider, ABI goldens |
 | **2 — First end-to-end** | ✅ done | Decode → mux → nvinfer → OSD → encode on the RX 7900 XT |
-| **3 — Parity** | 🟢 in progress | Every DeepStream 9.1 doc page and upstream app mapped to tests; `just parity` measures the rest |
+| **3 — Parity** | ✅ mapped | 120/122 (98.4%) DeepStream 9.1 features and 149/150 (99.3%) upstream apps mapped to CTests; `just parity` measures live verdicts |
 | **4 — I/O and Savant** | ✅ supported inventory done | Encode and message brokers done; Savant samples are parity rows with acceptance tests, with NanoSAM explicitly unsupported |
 | **5 — Hardening and 1.0** | 🟡 in progress | Container, standalone CLI, `pyds` wheel, release automation, sustained RX 7900 XT profiling, and CPU/GPU coverage ratchets built. 100+ stream stress tests, Instinct/RDNA4 validation, same-class NVIDIA benchmarks, and the first public release remain |
 | **6 — Intel** | ⏳ after 1.0 | A second backend: OpenVINO inference, Level Zero/SYCL compute, Intel GPU validation |
@@ -487,7 +491,8 @@ The full list of nvinfer keys and how each is handled is in
 - [x] Fork of DeepStream 9.1 with upstream history, API unchanged
 - [x] `NvBufSurface` on VA-API/DMABUF with zero-copy HIP import
 - [x] HIP kernels for convert, scale, OSD and ROI crop
-- [x] `nvinfer` on MIGraphX: primary, secondary, ROI, DBScan/NMS clustering, tensor metadata
+- [x] `nvinfer` on MIGraphX: primary, secondary, ROI, DBScan/NMS clustering, tensor metadata, and on-the-fly `model-engine-file` live reload (`"model-updated"` signal)
+- [x] Clean-room AMD companion tooling: [AutoMagicCalib](tools/amc_amd/README.md), [Inference Builder & MCP](tools/inference_builder_amd/README.md), [KITTI accuracy eval](tools/accuracy/README.md), [PipeTuner](tools/pipetuner/README.md), and coding-agent skill tests
 - [x] `nvtracker` with IOU, SORT, ByteTrack, NvDCF and MaskTracker
 - [x] VA-API decode and H.264/H.265 encode
 - [x] `nvmsgconv` / `nvmsgbroker` with JSON payloads, file and memory sinks, and optional Kafka and Redis
@@ -655,7 +660,7 @@ code. Tests run on real AMD hardware. See [SPEC §15](docs/SPEC.md#15-ai-assiste
 | [`abi/`](abi) | Exported-symbol goldens for the linker oracle |
 | [`docs/`](docs) | [Spec](docs/SPEC.md), [CLI](docs/CLI.md), [packaging](docs/PACKAGING.md), [perf](docs/perf/amd-provider-pipeline-parity.md), [function tracing](docs/dev-function-tracing.md), [ROCm devshell](docs/devshell-rocm.md), [audit](docs/audit), [research](docs/research) |
 | [`patches/`](patches) | Changes made to upstream files, one entry per change |
-| [`tools/`](tools) | Boundary guard, linker oracle, parity reporting, [coverage ratchet](tools/coverage/README.md), goldens and fleet tooling |
+| [`tools/`](tools) | Boundary guard, linker oracle, parity reporting, [coverage ratchet](tools/coverage/README.md), AMD companion tools ([`amc_amd`](tools/amc_amd/README.md), [`inference_builder_amd`](tools/inference_builder_amd/README.md), [`accuracy`](tools/accuracy/README.md), [`pipetuner`](tools/pipetuner/README.md)), goldens and fleet tooling |
 | [`skills/`](skills) | Agent skills for DeepStream work |
 
 ## Contributing
