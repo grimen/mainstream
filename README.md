@@ -516,7 +516,7 @@ The full list of nvinfer keys and how each is handled is in
 - [ ] **AMD Instinct validation** on MI210/MI300X: VCN encode matrix, AV1, multi-GPU
 - [ ] RDNA4 (RX 9070/9060) validation
 - [ ] Published benchmarks (streams per GPU, latency) against DeepStream on comparable NVIDIA cards
-- [ ] Publish the first packages and container image (the AMD image, `pyds` wheel and release automation are built but nothing is published)
+- [ ] Publish public packages and container image to GHCR (`v0.1.0-rc1` pre-release is tagged; public image/CLI upload runs once repository visibility is public)
 - [ ] A migration guide from DeepStream on NVIDIA, building on `mainstream migrate`
 - [ ] 1.0 release
 
@@ -627,8 +627,8 @@ training product, is out of scope.
 <details>
 <summary><b>Is it production-ready?</b></summary>
 
-Not yet. It is pre-1.0 with no tagged release. Phase 5 (stress tests, leak hunting,
-benchmarks) comes before 1.0.
+Not yet. It is pre-1.0 (`v0.1.0-rc1` preview tagged). Phase 5 (stress tests, leak hunting,
+same-class NVIDIA benchmarks) comes before 1.0.
 </details>
 
 <details>

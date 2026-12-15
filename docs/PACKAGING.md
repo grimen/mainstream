@@ -2,11 +2,14 @@
 
 ## Current status
 
-Mainstream has an AMD/ROCm runtime container definition and release automation.
-No Mainstream release or public container image has been published yet. The
-`deepstream_dockers/` tree and `scripts/install_artifacts.sh` are NVIDIA's
-upstream packaging paths; the Mainstream container does not use them or install
-proprietary DeepStream artifacts.
+Mainstream has an AMD/ROCm runtime container definition (building cleanly from
+a submodule-free clone via `-DMAINSTREAM_BUILD_TESTS=OFF`), standalone Linux CLI
+packaging, and release automation. The first pre-1.0 preview (`v0.1.0-rc1`) is
+tagged; public `ghcr.io` container and release-asset publication remain gated on
+`!github.event.repository.private`. The `deepstream_dockers/` tree and
+`scripts/install_artifacts.sh` are NVIDIA's upstream packaging paths; the
+Mainstream container does not use them or install proprietary DeepStream
+artifacts.
 
 ## AMD runtime container
 
