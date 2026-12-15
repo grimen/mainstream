@@ -46,7 +46,7 @@ docs:DS_3D_MultiModal_Lidar_Camera_BEVFusion.html	BEVFusion setup		in
 docs:DS_3D_MultiModal_Lidar_Camera_V2XFusion.html	V2XFusion setup		in
 docs:DS_Smart_video.html	Smart video record	nvdssr.*|deepstream_testsr_record	in
 docs:DS_IoT.html	IoT pipeline (msgconv + msgbroker)	pipeline_live_.*|nvmsg_live|nvmsg_payload_live|deepstream_test4_host_file_broker	in
-docs:DS_on_the_fly_model.html	On-the-fly model update		in
+docs:DS_on_the_fly_model.html	On-the-fly model update	nvinfer_model_update	in
 docs:DS_NTP_Timestamp.html	NTP timestamps (attach-sys-ts / sync-inputs)	nvstreammux_adaptive_sync	in
 docs:DS_RestServer.html	REST API server	nvds_rest_server|deepstream_server_host_rest|nvds_reload_events	in
 docs:DS_RestServer.html	REST metrics (Prometheus)	nvds_rest_metrics	in
@@ -147,7 +147,7 @@ docs:DS_service_maker_python_intro_to_flow_api.html	Flow API	pyservicemaker_samp
 docs:DS_service_maker_python_intro_to_pipeline_api.html	Pipeline API	pyservicemaker_sample_pipeline.*	in
 docs:DS_service_maker_python_advanced_features.html	Advanced features	pyservicemaker_analytics_.*|servicemaker_audio_amd	in
 docs:DS_service_maker_traditional_app_migration.html	Migrating apps to Service Maker	servicemaker_action_3d_agreement	in
-docs:DS_service_maker_plugin.html	Service Maker plugins		in
+docs:DS_service_maker_plugin.html	Service Maker plugins	service_maker_modules_contract|service_maker_ds3d_modules_contract|service_maker_module_units_contract	in
 docs:DS_Inference_Builder.html	Inference Builder		in
 docs:DS_AI_Agent.html	DeepStream coding agent		in
 docs:DS_AI_Agent_MCP.html	Inference Builder MCP		in

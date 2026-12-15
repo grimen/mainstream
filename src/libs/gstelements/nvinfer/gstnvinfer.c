@@ -93,6 +93,9 @@ enum {
     PROP_DYNAMIC_PROPERTIES
 };
 
+enum { SIGNAL_MODEL_UPDATED, LAST_SIGNAL };
+static guint gst_nvinfer_signals[LAST_SIGNAL];
+
 struct _GstNvInfer {
     GstBaseTransform parent;
     NvInferCfg cfg;
@@ -127,6 +130,7 @@ struct _GstNvInfer {
     GAsyncQueue *async_results;
     GThread *async_worker;
     guint async_outstanding; /* admitted tasks plus uncollected results */
+    GRecMutex process_lock;  /* serializes streaming inference vs live model swap */
 };
 
 typedef struct {
@@ -611,14 +615,26 @@ static GType gst_nvinfer_process_mode_get_type(void)
     return (GType)t;
 }
 
+static gboolean is_portable_model_path(const gchar *path)
+{
+    if (!path || !path[0])
+        return FALSE;
+    size_t n = strlen(path);
+    return (n > 5 && strcmp(path + n - 5, ".onnx") == 0) ||
+           (n > 4 && strcmp(path + n - 4, ".mxr") == 0);
+}
+
 static void reopen_engine(GstNvInfer *self)
 {
+    g_rec_mutex_lock(&self->process_lock);
     stop_primary_overlap(self);
     stop_async_worker(self);
     nvinfer_engine_close(self->engine);
     self->engine = NULL;
-    if (GST_STATE(GST_ELEMENT(self)) < GST_STATE_READY)
+    if (GST_STATE(GST_ELEMENT(self)) < GST_STATE_READY) {
+        g_rec_mutex_unlock(&self->process_lock);
         return;
+    }
     self->engine = nvinfer_engine_open(&self->cfg);
     if (!self->engine && !self->dummy_warned) {
         GST_WARNING_OBJECT(
@@ -633,6 +649,62 @@ static void reopen_engine(GstNvInfer *self)
                                   "is off for this model until the element restarts");
         start_async_worker(self);
     }
+    g_rec_mutex_unlock(&self->process_lock);
+}
+
+static void update_model_engine_file(GstNvInfer *self, const gchar *path)
+{
+    const gchar *safe_path = path ? path : "";
+    if (GST_STATE(GST_ELEMENT(self)) < GST_STATE_READY) {
+        g_free(self->model_engine);
+        self->model_engine = g_strdup(safe_path);
+        if (is_portable_model_path(self->model_engine) && !self->cfg.onnx_file[0])
+            g_strlcpy(self->cfg.onnx_file, self->model_engine, sizeof self->cfg.onnx_file);
+        return;
+    }
+
+    if (!is_portable_model_path(safe_path)) {
+        GST_WARNING_OBJECT(self, "on-the-fly model update rejected non-portable path: %s",
+                           safe_path);
+        g_signal_emit(self, gst_nvinfer_signals[SIGNAL_MODEL_UPDATED], 0, -1, safe_path);
+        return;
+    }
+
+    NvInferCfg next_cfg;
+    g_rec_mutex_lock(&self->process_lock);
+    next_cfg = self->cfg;
+    g_rec_mutex_unlock(&self->process_lock);
+    g_strlcpy(next_cfg.onnx_file, safe_path, sizeof next_cfg.onnx_file);
+    g_strlcpy(next_cfg.engine_file, safe_path, sizeof next_cfg.engine_file);
+
+    NvInferEngine *next_engine = nvinfer_engine_open(&next_cfg);
+    if (!next_engine) {
+        GST_WARNING_OBJECT(self, "on-the-fly model update failed to open: %s", safe_path);
+        g_signal_emit(self, gst_nvinfer_signals[SIGNAL_MODEL_UPDATED], 0, -1, safe_path);
+        return;
+    }
+
+    g_rec_mutex_lock(&self->process_lock);
+    stop_primary_overlap(self);
+    stop_async_worker(self);
+    nvinfer_engine_close(self->engine);
+    self->engine = next_engine;
+    g_strlcpy(self->cfg.onnx_file, safe_path, sizeof self->cfg.onnx_file);
+    g_strlcpy(self->cfg.engine_file, safe_path, sizeof self->cfg.engine_file);
+    g_free(self->model_engine);
+    self->model_engine = g_strdup(safe_path);
+    clear_object_history(self);
+    log_compile_backend(self);
+    if (GST_STATE(GST_ELEMENT(self)) >= GST_STATE_PAUSED) {
+        if (g_strcmp0(g_getenv("MAINSTREAM_MIGRAPHX_GRAPH"), "1") == 0)
+            GST_INFO_OBJECT(self, "model reloaded while streaming: graph capture is admitted "
+                                  "only at element start, so MAINSTREAM_MIGRAPHX_GRAPH replay "
+                                  "is off for this model until the element restarts");
+        start_async_worker(self);
+    }
+    g_rec_mutex_unlock(&self->process_lock);
+
+    g_signal_emit(self, gst_nvinfer_signals[SIGNAL_MODEL_UPDATED], 0, 0, safe_path);
 }
 
 static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *value,
@@ -705,18 +777,9 @@ static void gst_nvinfer_set_property(GObject *obj, guint prop_id, const GValue *
             nvinfer_cfg_parse_filter_ids(&self->cfg, self->filter_out_class_ids);
             reopen_engine(self);
             break;
-        case PROP_MODEL_ENGINEFILE: {
-            const gchar *p = g_value_get_string(value);
-            g_free(self->model_engine);
-            self->model_engine = g_strdup(p ? p : "");
-            if (self->model_engine && self->model_engine[0] && !self->cfg.onnx_file[0]) {
-                size_t n = strlen(self->model_engine);
-                if ((n > 5 && strcmp(self->model_engine + n - 5, ".onnx") == 0) ||
-                    (n > 4 && strcmp(self->model_engine + n - 4, ".mxr") == 0))
-                    g_strlcpy(self->cfg.onnx_file, self->model_engine, sizeof self->cfg.onnx_file);
-            }
+        case PROP_MODEL_ENGINEFILE:
+            update_model_engine_file(self, g_value_get_string(value));
             break;
-        }
         case PROP_BATCH_SIZE:
             self->cfg.batch_size = g_value_get_uint(value);
             break;
@@ -846,6 +909,7 @@ static void gst_nvinfer_get_property(GObject *obj, guint prop_id, GValue *value,
 static gboolean gst_nvinfer_start(GstBaseTransform *trans)
 {
     GstNvInfer *self = GST_NVINFER(trans);
+    g_rec_mutex_lock(&self->process_lock);
     if (!self->engine)
         self->engine = nvinfer_engine_open(&self->cfg);
     if (!self->engine && !self->dummy_warned) {
@@ -865,17 +929,20 @@ static gboolean gst_nvinfer_start(GstBaseTransform *trans)
      * admits other HIP work, so that mode opens both contexts here. */
     if (g_strcmp0(g_getenv("MAINSTREAM_MIGRAPHX_GRAPH"), "1") == 0)
         start_primary_overlap(self, TRUE);
+    g_rec_mutex_unlock(&self->process_lock);
     return TRUE;
 }
 
 static gboolean gst_nvinfer_stop(GstBaseTransform *trans)
 {
     GstNvInfer *self = GST_NVINFER(trans);
+    g_rec_mutex_lock(&self->process_lock);
     stop_primary_overlap(self);
     stop_async_worker(self);
     nvinfer_engine_close(self->engine);
     self->engine = NULL;
     clear_object_history(self);
+    g_rec_mutex_unlock(&self->process_lock);
     return TRUE;
 }
 
@@ -973,7 +1040,7 @@ static gboolean infer_tensor_unit(const NvInferPreprocessUnit *unit, gpointer da
     return ok;
 }
 
-static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
+static GstFlowReturn gst_nvinfer_transform_ip_locked(GstBaseTransform *trans, GstBuffer *buf)
 {
     GstNvInfer *self = GST_NVINFER(trans);
     GstVideoFrame vf;
@@ -1291,6 +1358,15 @@ static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer
  * the publisher pushes it before this call returns. Reporting "no output now"
  * instead of FLOW_DROPPED also keeps GstBaseTransform from counting a drop and
  * marking the next buffer it pushes itself as DISCONT. */
+static GstFlowReturn gst_nvinfer_transform_ip(GstBaseTransform *trans, GstBuffer *buf)
+{
+    GstNvInfer *self = GST_NVINFER(trans);
+    g_rec_mutex_lock(&self->process_lock);
+    GstFlowReturn ret = gst_nvinfer_transform_ip_locked(trans, buf);
+    g_rec_mutex_unlock(&self->process_lock);
+    return ret;
+}
+
 static GstFlowReturn gst_nvinfer_generate_output(GstBaseTransform *trans, GstBuffer **outbuf)
 {
     GstNvInfer *self = GST_NVINFER(trans);
@@ -1379,6 +1455,7 @@ static void gst_nvinfer_finalize(GObject *obj)
         g_hash_table_destroy(self->object_history);
     if (self->source_epochs)
         g_hash_table_destroy(self->source_epochs);
+    g_rec_mutex_clear(&self->process_lock);
     G_OBJECT_CLASS(gst_nvinfer_parent_class)->finalize(obj);
 }
 
@@ -1437,7 +1514,8 @@ static void gst_nvinfer_class_init(GstNvInferClass *klass)
         gobject_class, PROP_MODEL_ENGINEFILE,
         g_param_spec_string("model-engine-file", "Model Engine File",
                             "Absolute path to the serialized engine / ONNX / .mxr", "",
-                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+                                GST_PARAM_MUTABLE_PLAYING));
     g_object_class_install_property(
         gobject_class, PROP_GPU_DEVICE_ID,
         g_param_spec_uint("gpu-id", "Set GPU Device ID", "Set GPU Device ID", 0, G_MAXUINT,
@@ -1493,6 +1571,10 @@ static void gst_nvinfer_class_init(GstNvInferClass *klass)
                             "Accepted TensorRT/trtexec key=value pairs; no-op on MIGraphX", "",
                             G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 
+    gst_nvinfer_signals[SIGNAL_MODEL_UPDATED] =
+        g_signal_new("model-updated", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
+                     NULL, G_TYPE_NONE, 2, G_TYPE_INT, G_TYPE_STRING);
+
     gst_element_class_add_pad_template(gstelement_class, gst_static_pad_template_get(&sink_tmpl));
     gst_element_class_add_pad_template(gstelement_class, gst_static_pad_template_get(&src_tmpl));
     gst_element_class_set_static_metadata(gstelement_class, "NvInfer plugin", "Filter/Video",
@@ -1522,6 +1604,7 @@ static void gst_nvinfer_init(GstNvInfer *self)
     self->object_history =
         g_hash_table_new_full(g_str_hash, g_str_equal, g_free, free_object_history);
     self->source_epochs = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+    g_rec_mutex_init(&self->process_lock);
 }
 
 gboolean gst_nvinfer_register(GstPlugin *plugin)

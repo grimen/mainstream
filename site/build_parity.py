@@ -300,6 +300,7 @@ DOC_PAGE_AREAS: dict[str, list[str]] = {
     "DS_3D_MultiModal_Lidar_Sensor_Fusion.html": ["src/libs/gstelements/ds3d"],
     "DS_Smart_video.html": ["src/libs/gstelements/nvdssr"],
     "DS_IoT.html": ["src/libs/gstelements/msgconv", "src/libs/gstelements/msgbroker"],
+    "DS_on_the_fly_model.html": ["src/libs/gstelements/nvinfer", "src/libs/infer"],
     "DS_NTP_Timestamp.html": ["src/libs/gstelements/mux"],
     "DS_RestServer.html": ["src/libs/nvds_rest_server"],
     "DS_OpenTelemetry.html": ["src/libs/nvds_otel"],
@@ -358,6 +359,7 @@ DOC_PAGE_AREAS: dict[str, list[str]] = {
     "DS_service_maker_python_intro_to_pipeline_api.html": ["src/service-maker"],
     "DS_service_maker_python_advanced_features.html": ["src/service-maker"],
     "DS_service_maker_traditional_app_migration.html": ["src/service-maker"],
+    "DS_service_maker_plugin.html": ["src/service-maker"],
 }
 
 

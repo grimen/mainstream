@@ -449,6 +449,21 @@ set_tests_properties(
     nvinfer_mock_provider_host PROPERTIES TIMEOUT 120 ENVIRONMENT
                                           "HIP_VISIBLE_DEVICES=;ROCR_VISIBLE_DEVICES=")
 
+# On-the-fly model update contract (model-engine-file live swap + model-updated signal).
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(NVINFER_OTA_APP REQUIRED IMPORTED_TARGET gstreamer-app-1.0)
+add_executable(test_nvinfer_model_update test_nvinfer_model_update.c nvinfer_mock_mgx.c)
+target_link_libraries(test_nvinfer_model_update PRIVATE gstelements_nvinfer
+                                                        PkgConfig::NVINFER_OTA_APP)
+target_compile_options(test_nvinfer_model_update PRIVATE -Wall -Wextra -Werror)
+set_target_properties(test_nvinfer_model_update PROPERTIES LINKER_LANGUAGE CXX)
+if(TARGET gstelements_nvinfer_hip)
+    set_target_properties(test_nvinfer_model_update PROPERTIES HIP_ARCHITECTURES
+                                                               "${CMAKE_HIP_ARCHITECTURES}")
+endif()
+add_test(NAME nvinfer_model_update COMMAND test_nvinfer_model_update)
+set_tests_properties(nvinfer_model_update PROPERTIES TIMEOUT 60)
+
 # input-tensor-from-meta through the element on the stand-in MgxApi.
 add_executable(test_nvinfer_mock_preprocess test_nvinfer_mock_preprocess.cpp nvinfer_mock_mgx.c)
 target_link_libraries(test_nvinfer_mock_preprocess PRIVATE gstelements_nvinfer)
