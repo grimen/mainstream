@@ -25,7 +25,7 @@ SITE = Path(__file__).resolve().parent
 PAGE = SITE / "index.html"
 LLMS = SITE / "llms.txt"
 
-SKIP_TAGS = {"a", "script", "style", "pre", "h1", "h2", "h3", "summary", "button", "title", "kbd",
+SKIP_TAGS = {"svg", "a", "script", "style", "pre", "h1", "h2", "h3", "summary", "button", "title", "kbd",
              "select", "option", "label", "caption", "thead", "time", "footer", "head", "nav"}
 SKIP_CLASSES = {
     "sr-only",

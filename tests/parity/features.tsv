@@ -162,7 +162,7 @@ app:src/apps/sample_apps/TritonBackendEnsemble	TritonBackendEnsemble	sdk_apps_tr
 app:src/apps/sample_apps/TritonOnnxYolo	TritonOnnxYolo	sdk_apps_triton_onnx_yolo|triton_yolo_compare_acceptance|yolo_two_variant_.*	in
 app:src/apps/sample_apps/deepstream-3d-action-recognition	deepstream-3d-action-recognition	sdk_apps_deepstream_3d_action_recognition|action_recognition_3d_amd_acceptance	in
 app:src/apps/sample_apps/deepstream-3d-depth-camera	deepstream-3d-depth-camera (needs a RealSense depth camera)		out
-app:src/apps/sample_apps/deepstream-3d-lidar-sensor-fusion	deepstream-3d-lidar-sensor-fusion		in
+app:src/apps/sample_apps/deepstream-3d-lidar-sensor-fusion	deepstream-3d-lidar-sensor-fusion	lidar_fusion_.*	in
 app:src/apps/sample_apps/deepstream-app	deepstream-app	sdk_apps_deepstream_app	in
 app:src/apps/sample_apps/deepstream-appsrc-cuda-test	deepstream-appsrc-cuda-test	sdk_apps_deepstream_appsrc_cuda_test|appsrc_cuda_amd_accept|appsrc_cuda_.*	in
 app:src/apps/sample_apps/deepstream-appsrc-test	deepstream-appsrc-test	sdk_apps_deepstream_appsrc_test|deepstream_appsrc_test_host_eos|appsink_stock_eos	in
