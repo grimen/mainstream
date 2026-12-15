@@ -37,7 +37,7 @@ docs:DS_sample_custom_gstream.html	Custom GStreamer plugin with OpenCV (dsexampl
 docs:DS_TAO_integration.html	TAO models in DeepStream	tao_app_suite_contract|tao_apps_catalog_(source|oracle)|tao_apps_stock_.*	in
 docs:DS_3D_Custom_Manual.html	DeepStream-3D custom apps and libs	nvds3d.*|ds3d_enum_assert_.*	in
 docs:DS_Performance.html	Performance measurement	deepstream_test3_host_perf	in
-docs:DS_Accuracy.html	Accuracy tuning tools		in
+docs:DS_Accuracy.html	Accuracy tuning tools	accuracy_kitti_unit	in
 docs:Pipetuner-guide.html	PipeTuner		in
 docs:DS_using_custom_model.html	Custom model: bbox parser, IPlugin, custom output	nvinfer_custom_parser.*|nvinfer_plugin.*	in
 docs:DS_MV3DT.html	Multi-view 3D tracking	tracker_3d_multi_view_.*	in
@@ -148,10 +148,10 @@ docs:DS_service_maker_python_intro_to_pipeline_api.html	Pipeline API	pyservicema
 docs:DS_service_maker_python_advanced_features.html	Advanced features	pyservicemaker_analytics_.*|servicemaker_audio_amd	in
 docs:DS_service_maker_traditional_app_migration.html	Migrating apps to Service Maker	servicemaker_action_3d_agreement	in
 docs:DS_service_maker_plugin.html	Service Maker plugins	service_maker_modules_contract|service_maker_ds3d_modules_contract|service_maker_module_units_contract	in
-docs:DS_Inference_Builder.html	Inference Builder		in
-docs:DS_AI_Agent.html	DeepStream coding agent		in
-docs:DS_AI_Agent_MCP.html	Inference Builder MCP		in
-docs:DS_AutoMagicCalib.html	AutoMagicCalib		in
+docs:DS_Inference_Builder.html	Inference Builder	inference_builder_unit	in
+docs:DS_AI_Agent.html	DeepStream coding agent	deepstream_coding_agent	in
+docs:DS_AI_Agent_MCP.html	Inference Builder MCP	inference_builder_mcp_unit	in
+docs:DS_AutoMagicCalib.html	AutoMagicCalib	amc_calib_unit	in
 docs:DS_Libraries.html	CV-CUDA	cvcuda.*	in
 docs:DS_Libraries.html	nvImageCodec	nvimgcodec.*	in
 docs:DS_Libraries.html	PyNvVideoCodec	pynvvideocodec.*	in
