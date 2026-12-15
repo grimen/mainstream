@@ -238,6 +238,7 @@ add_subdirectory(tools/amc_amd)
 add_subdirectory(tools/inference_builder_amd)
 add_subdirectory(tools/accuracy)
 add_subdirectory(tools/coding_agent)
+add_subdirectory(tools/pipetuner)
 add_subdirectory(tools/boundary)
 # After every suite that registers a test-only GStreamer stub plugin.
 add_subdirectory(tools/gst_test_stubs)

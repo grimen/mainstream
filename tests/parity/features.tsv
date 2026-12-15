@@ -38,7 +38,7 @@ docs:DS_TAO_integration.html	TAO models in DeepStream	tao_app_suite_contract|tao
 docs:DS_3D_Custom_Manual.html	DeepStream-3D custom apps and libs	nvds3d.*|ds3d_enum_assert_.*	in
 docs:DS_Performance.html	Performance measurement	deepstream_test3_host_perf	in
 docs:DS_Accuracy.html	Accuracy tuning tools	accuracy_kitti_unit	in
-docs:Pipetuner-guide.html	PipeTuner		in
+docs:Pipetuner-guide.html	PipeTuner	pipetuner_unit	in
 docs:DS_using_custom_model.html	Custom model: bbox parser, IPlugin, custom output	nvinfer_custom_parser.*|nvinfer_plugin.*	in
 docs:DS_MV3DT.html	Multi-view 3D tracking	tracker_3d_multi_view_.*	in
 docs:DS_3D_MultiModal_Lidar_Sensor_Fusion.html	Lidar + camera sensor fusion	lidar_fusion_.*	in
