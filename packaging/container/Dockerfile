@@ -13,6 +13,7 @@ RUN sh scripts/install-amd-build-deps.sh
 COPY . /src
 RUN cmake -B build -S src \
         -DCMAKE_BUILD_TYPE=Release \
+        -DMAINSTREAM_BUILD_TESTS=OFF \
         -DCMAKE_HIP_COMPILER=/opt/rocm/lib/llvm/bin/clang++ \
         -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm \
         -DCMAKE_HIP_ARCHITECTURES="gfx1100;gfx1103" \

@@ -27,8 +27,10 @@ foreach(_old_stub_dir gst-plugins-stub gst-plugins-server-standin gst-plugins-rt
                       tests/apps/servicemaker_action_3d/standin-plugins)
     file(REMOVE_RECURSE "${CMAKE_BINARY_DIR}/${_old_stub_dir}")
 endforeach()
-add_subdirectory(${CMAKE_SOURCE_DIR}/service-maker/native
-                 ${CMAKE_BINARY_DIR}/service-maker-native)
+if(NOT TARGET nvds_service_maker)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/service-maker/native
+                     ${CMAKE_BINARY_DIR}/service-maker-native)
+endif()
 add_test(NAME scaffold_smoke COMMAND ${CMAKE_COMMAND} -E echo "scaffold ok")
 # A0: NVIDIA build guide must stay in-tree
 set(_a0_build "${CMAKE_CURRENT_SOURCE_DIR}/../build")

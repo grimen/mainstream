@@ -17,6 +17,7 @@ def main():
     assert dockerfile.count("FROM ") >= 2, "container must use a build/runtime split"
     assert "cmake --install" in dockerfile
     assert "CMAKE_HIP_ARCHITECTURES" in dockerfile
+    assert "-DMAINSTREAM_BUILD_TESTS=OFF" in dockerfile
     amd_deps = read("scripts/install-amd-build-deps.sh")
     assert "libva-dev" in amd_deps and "libdrm-dev" in amd_deps
     install = read("src/cmake/MainstreamInstall.cmake")
