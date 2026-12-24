@@ -624,6 +624,13 @@
   summary::before { content: "▶"; color: var(--cyan); font-size: 11px; transform: translateY(5px); transition: transform .15s; }
   details[open] summary::before { transform: translateY(5px) rotate(90deg); }
   details p { color: var(--dim); font-size: 14px; margin: 10px 0 0 22px; }
+  /* arcade continue screen: a countdown beside the heading; opening a question puts a coin in and restarts it */
+  #faq-h .cd { display: inline-block; min-width: 1ch; margin-left: .45em; color: var(--yellow); }
+  #faq-h .cd.pop { animation: cd-pop .35s steps(3); }
+  #faq-h .cd.coin { font-size: .42em; letter-spacing: .14em; vertical-align: .45em; color: var(--red); animation: blink 1.1s steps(1) infinite; }
+  @keyframes cd-pop { 0% { transform: scale(1.7); opacity: .3; } 100% { transform: none; opacity: 1; } }
+  summary:hover::before { animation: blink .55s steps(1) infinite; }
+  @media (prefers-reduced-motion: reduce) { summary:hover::before { animation: none; } }
 
   /* ---------- final cta + footer ---------- */
   .final { text-align: center; padding: 110px 0; }
@@ -1759,6 +1766,28 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
     next();
   }, { threshold: 0.5 });
   io.observe(term);
+})();
+
+/* ---------- FAQ: "Continue?" counts down 9 to 0 like an arcade continue screen; opening a question restarts it ---------- */
+(() => {
+  const h = document.getElementById("faq-h");
+  if (!h || !("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const cd = document.createElement("span");
+  cd.className = "cd"; cd.setAttribute("aria-hidden", "true");
+  h.append(cd);
+  let n = 9, timer = 0, seen = false;
+  const show = () => {
+    cd.classList.remove("pop", "coin"); void cd.offsetWidth;
+    if (n > 0) { cd.textContent = n; cd.classList.add("pop"); }
+    else { cd.textContent = "INSERT COIN"; cd.classList.add("coin"); }
+  };
+  const tick = () => {
+    if (!document.documentElement.classList.contains("still") && n > 0) { n--; show(); }
+    timer = n > 0 ? setTimeout(tick, 1000) : 0;
+  };
+  const restart = () => { n = 9; show(); clearTimeout(timer); timer = setTimeout(tick, 1000); };
+  new IntersectionObserver(es => { if (!seen && es.some(e => e.isIntersecting)) { seen = true; restart(); } }, { threshold: 0.6 }).observe(h);
+  document.querySelectorAll("#faq details").forEach(d => d.addEventListener("toggle", () => { if (d.open && seen) restart(); }));
 })();
 
 /* ---------- pause / play animations; the choice is remembered ---------- */
