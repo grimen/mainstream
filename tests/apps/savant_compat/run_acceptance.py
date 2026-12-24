@@ -243,7 +243,7 @@ def media_clip(media_key):
     media = json.loads((ROOT / "tests/fixtures/savant_compat/media.json").read_text())[media_key]
     clip = ROOT / media["path"]
     if not clip.exists():
-        raise FileNotFoundError(f"Savant fixture {clip} is missing; run the Savant profile setup")
+        raise FileNotFoundError(f"Savant fixture {clip} is missing; run the Savant profile setup or tests/apps/savant_compat/fetch_media.py")
     if clip.is_dir():
         expected_files = json.loads((ROOT / media["sha256_manifest"]).read_text())["files"]
         actual_files = {path.name for path in clip.iterdir() if path.is_file()}
