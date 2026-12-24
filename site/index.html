@@ -412,14 +412,13 @@
   .chip.st-progress[aria-pressed="true"] { color: var(--yellow); } .chip.st-fail[aria-pressed="true"] { color: var(--red); } .chip.st-planned[aria-pressed="true"], .chip.st-out[aria-pressed="true"] { color: var(--ink); }
   .pm-count { color: var(--mute); font-size: 12px; margin: 0 0 10px; }
   .pm-scroll { border: 1px solid var(--line); }  /* no inner scroll box: the table flows with the page */
-  /* first view: a rainbow scan line sweeps the visible part of the table and lights each coverage number as it passes */
-  .pm-scroll { position: relative; }
-  .pm-scroll .scan { position: absolute; left: 0; right: 0; top: 0; height: 3px; pointer-events: none; z-index: 2;
-    background: linear-gradient(90deg, #ff2e3a, #e68d2f, #cabd20, #a6e000, #64d9a3, #00d6c4, #23beda, #3f7dff); box-shadow: 0 0 18px 2px rgba(0,214,196,.7), 0 0 40px rgba(255,46,58,.35);
-    animation: scan var(--dur) linear forwards; }
-  @keyframes scan { 0% { transform: translateY(0); opacity: 1; } 92% { opacity: 1; } 100% { transform: translateY(var(--h)); opacity: 0; } }
-  .pm td.cov.lit { animation: lit .5s steps(2); animation-delay: var(--d); }
-  @keyframes lit { 0% { color: #fff; text-shadow: 0 0 10px currentColor; } }
+  /* filter feedback: matching rows blink in, the row count pops to its new numbers */
+  .pm tr.hit > * { animation: hit .45s steps(3) backwards; animation-delay: var(--d, 0ms); }
+  @keyframes hit { 0% { opacity: 0; background: rgba(0,214,196,.22); } 60% { opacity: 1; background: rgba(0,214,196,.12); } }
+  .pm-count.tick { animation: cd-pop .3s steps(3); }
+  @keyframes cd-pop { 0% { transform: scale(1.08); color: var(--ink); } }
+  .pm-count { transform-origin: left center; }
+  @media (prefers-reduced-motion: reduce) { .pm tr.hit > *, .pm-count.tick { animation: none; } }
   .pm { width: 100%; border-collapse: collapse; font-size: 13px; }
   .pm thead th.amd { color: var(--ink); }
   .pm thead th { position: sticky; top: var(--hdr); z-index: 3; white-space: nowrap; background: #000; text-align: left; font-weight: 400; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--mute); padding: 10px 14px; border-bottom: 1px solid var(--line); }
@@ -1590,9 +1589,39 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
     const tally = (kind) => [rows.filter(r => r.b.dataset.kind === kind).length, rows.filter(r => r.b.dataset.kind === kind && !r.tr.hidden).length];
     const [mAll, mShown] = tally("module"), [fAll, fShown] = tally("docs"), [aAll, aShown] = tally("apps");
     const part = (shown, all, label) => (shown === all ? `${all} ${label}` : `${shown} of ${all} ${label}`);
-    count.textContent = `${part(mShown, mAll, "modules")} · ${part(fShown, fAll, "features")} · ${part(aShown, aAll, "examples & apps")}`;
+    const text = (m, f, a) => `${part(m, mAll, "modules")} · ${part(f, fAll, "features")} · ${part(a, aAll, "examples & apps")}`;
     empty.hidden = n > 0;
+    const quiet = matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.classList.contains("still");
+    const to = [mShown, fShown, aShown], from = shown || [mAll, fAll, aAll];
+    shown = to;
+    if (quiet || from.every((v, i) => v === to[i])) { count.textContent = text(...to); return; }
+    /* the count rolls from the old numbers to the new ones; screen readers hear only the final text */
+    count.setAttribute("aria-busy", "true");
+    count.classList.remove("tick"); void count.offsetWidth; count.classList.add("tick");
+    const t0 = performance.now(), my = ++rollId;
+    const roll = (t) => {
+      if (my !== rollId) return;
+      const u = Math.min(1, (t - t0) / 320);
+      count.textContent = text(...to.map((v, i) => Math.round(from[i] + (v - from[i]) * u)));
+      if (u < 1) requestAnimationFrame(roll); else count.removeAttribute("aria-busy");
+    };
+    requestAnimationFrame(roll);
+    /* matching rows on screen blink in, top to bottom */
+    clearTimeout(hitT);
+    hitT = setTimeout(() => {
+      sec.querySelectorAll("tr.hit").forEach(tr => tr.classList.remove("hit"));
+      let k = 0;
+      for (const r of rows) {
+        if (r.tr.hidden) continue;
+        const y = r.tr.getBoundingClientRect().top;
+        if (y > innerHeight) break;
+        if (y < 0) continue;
+        r.tr.style.setProperty("--d", Math.min(k++, 14) * 35 + "ms");
+        void r.tr.offsetWidth; r.tr.classList.add("hit");
+      }
+    }, 120);
   }
+  let shown = null, rollId = 0, hitT = 0;
   q.addEventListener("input", apply); g.addEventListener("change", apply);
   chips.forEach(c => c.addEventListener("click", () => { c.setAttribute("aria-pressed", c.getAttribute("aria-pressed") !== "true"); apply(); }));
   document.addEventListener("keydown", e => {
@@ -1803,12 +1832,11 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
   document.querySelectorAll("#faq details").forEach(d => d.addEventListener("toggle", () => { if (d.open && seen) play(); }));
 })();
 
-/* ---------- parity: the six scoreboard numbers roll up from 0, and a scan line sweeps the visible part of the table.
-   Both replay each time they come back into view; the sweep waits for the count-up when both are on screen. ---------- */
+/* ---------- parity: the six scoreboard numbers roll up from 0 each time they come into view ---------- */
 (() => {
-  const sum = document.querySelector("#parity .pm-sum"), box = document.querySelector("#parity .pm-scroll");
+  const sum = document.querySelector("#parity .pm-sum");
   const root = document.documentElement;
-  if (!sum || !box || !("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (!sum || !("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const still = () => root.classList.contains("still");
   /* each <b> holds e.g. "99.95%", "68/68", "120/122", "1,036": roll the first number, keep the rest */
   const items = [...sum.querySelectorAll("dd b")].map(b => {
@@ -1816,7 +1844,7 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
     return m && { b, end: b.textContent, v: +m[1].replace(/,/g, ""), dp: (m[2] || "").length, comma: m[1].includes(","), rest: m[3] };
   }).filter(Boolean);
   const fmt = (x, it) => it.comma ? Math.round(x).toLocaleString("en-US") : x.toFixed(it.dp);
-  let counting = false, sweeping = false, sweepWanted = false;
+  let counting = false;
   const count = () => {
     if (counting || still()) return;
     counting = true;
@@ -1829,28 +1857,9 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
         it.b.textContent = ui < 1 && !still() ? fmt(it.v * ei, it) + it.rest : it.end;
       });
       if (u < 1 && !still()) requestAnimationFrame(step);
-      else { items.forEach(it => { it.b.textContent = it.end; it.b.removeAttribute("aria-label"); }); counting = false; if (sweepWanted) sweep(); }
+      else { items.forEach(it => { it.b.textContent = it.end; it.b.removeAttribute("aria-label"); }); counting = false; }
     };
     requestAnimationFrame(step);
-  };
-  const sweep = () => {
-    sweepWanted = false;
-    if (sweeping || still()) return;
-    if (counting) { sweepWanted = true; return; }
-    const top = box.getBoundingClientRect().top, y0 = top < 0 ? -top + 70 : 0;
-    const h = Math.max(160, Math.min(box.offsetHeight - y0, innerHeight - Math.max(0, top)));
-    const dur = 1400, line = document.createElement("div");
-    sweeping = true;
-    line.className = "scan"; line.setAttribute("aria-hidden", "true");
-    line.style.top = y0 + "px"; line.style.setProperty("--h", h + "px"); line.style.setProperty("--dur", dur + "ms");
-    box.append(line);
-    box.querySelectorAll("td.cov").forEach(td => {
-      const y = td.getBoundingClientRect().top - top - y0;
-      if (y < 0 || y > h) return;
-      td.style.setProperty("--d", Math.round(y / h * dur) + "ms"); td.classList.add("lit");
-      td.addEventListener("animationend", () => td.classList.remove("lit"), { once: true });
-    });
-    line.addEventListener("animationend", () => { line.remove(); sweeping = false; });
   };
   /* replay on every new entry: an element counts as "in" while it is on screen, and leaving re-arms it */
   const watch = (el, opts, run) => {
@@ -1861,7 +1870,6 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
     }), opts).observe(el);
   };
   watch(sum, { threshold: 0.5 }, count);
-  watch(box, { rootMargin: "0px 0px -140px 0px" }, () => setTimeout(sweep, 150));
 })();
 
 /* ---------- pause / play animations; the choice is remembered ---------- */
