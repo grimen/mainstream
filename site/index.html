@@ -203,8 +203,9 @@
   }
   .site nav { display: flex; align-items: center; gap: 28px; height: 60px; }
   /* level bar: fills as you scroll; each section you finish marks its menu item and flashes STAGE CLEAR */
-  .site .lvl { position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; pointer-events: none; transform-origin: left; transform: scaleX(var(--p, 0));
-    background: linear-gradient(90deg, #ff2e3a, #e68d2f, #cabd20, #a6e000, #8add77, #64d9a3, #00d6c4, #23beda, #33a2ed, #3f7dff); }
+  .site .lvl { position: absolute; left: 0; bottom: -1px; height: 3px; width: 0; pointer-events: none;
+    background: linear-gradient(90deg, #ff2e3a, #e68d2f, #cabd20, #a6e000, #8add77, #64d9a3, #00d6c4, #23beda, #33a2ed, #3f7dff) left / var(--full, 100%) 100% no-repeat; }
+  .site .lvl::after { content: ""; position: absolute; right: -2px; top: -2px; width: 4px; height: 7px; background: #fff; }
   .site ul a { position: relative; }
   .site ul a.here { color: var(--ink); }
   .site ul a.clear::after { content: ""; position: absolute; right: -7px; top: 1px; width: 4px; height: 4px; background: var(--lime); }
@@ -1963,7 +1964,7 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
 /* ---------- level bar: scroll progress under the menu; finished sections get a mark and a STAGE CLEAR flash ---------- */
 (() => {
   const site = document.querySelector(".site");
-  if (!site) return;
+  if (!site || !site.querySelector(".brand")) return;
   const bar = document.createElement("div");
   bar.className = "lvl"; bar.setAttribute("aria-hidden", "true");
   site.append(bar);
@@ -1985,14 +1986,31 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
   let raf = 0;
   const update = () => {
     raf = 0;
-    const max = document.documentElement.scrollHeight - innerHeight;
-    const p = max > 0 ? Math.min(1, scrollY / max) : 0;
-    bar.style.setProperty("--p", (Math.round(p * 48) / 48).toFixed(4));
     const line = site.getBoundingClientRect().bottom + 1;
+    /* the bar starts under the logotype and reaches each menu item while you read its section:
+       stops = logo, item 1, item 2, ... end of the last item; the hero fills logo -> item 1 */
+    const S = site.getBoundingClientRect(), logo = site.querySelector(".brand").getBoundingClientRect();
+    const items = secs.map(sec => links.get(sec.id).getBoundingClientRect());
+    const stops = [logo.left, ...items.map(r => r.left), items[items.length - 1].right].map(x => x - S.left);
+    const parts = [document.getElementById("top"), ...secs];
+    let x = stops[0];
+    for (let k = 0; k < parts.length; k++) {
+      const r = parts[k].getBoundingClientRect();
+      if (r.bottom <= line) { x = stops[k + 1]; continue; }
+      const f = Math.max(0, Math.min(1, (line - r.top) / r.height));
+      x = stops[k] + (stops[k + 1] - stops[k]) * f;
+      break;
+    }
+    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2) x = stops[stops.length - 1];
+    bar.style.left = stops[0] + "px";
+    bar.style.width = Math.max(0, Math.round((x - stops[0]) / 4) * 4) + "px";
+    bar.style.setProperty("--full", (stops[stops.length - 1] - stops[0]) + "px");
     let fresh = null;
     for (const sec of secs) {
       const r = sec.getBoundingClientRect(), a = links.get(sec.id);
-      a.classList.toggle("here", r.top <= line && r.bottom > line);
+      const here = r.top <= line && r.bottom > line;
+      if (here && !a.classList.contains("here")) { const ul = a.closest("ul"); if (ul.scrollWidth > ul.clientWidth) ul.scrollTo({ left: a.offsetLeft - 24, behavior: quiet() ? "auto" : "smooth" }); }
+      a.classList.toggle("here", here);
       if (r.bottom <= line + 40 && !cleared.has(sec.id)) { cleared.add(sec.id); a.classList.add("clear"); if (ready) fresh = sec; }
     }
     if (fresh) flash(fresh);
@@ -2000,6 +2018,7 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
   };
   addEventListener("scroll", () => { if (!raf) raf = requestAnimationFrame(update); }, { passive: true });
   addEventListener("resize", update);
+  site.querySelector("ul").addEventListener("scroll", () => { if (!raf) raf = requestAnimationFrame(update); }, { passive: true });
   update();
 })();
 
