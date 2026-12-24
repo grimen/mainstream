@@ -493,6 +493,9 @@ def cov_cell(areas: list[str], baseline: dict[str, float]) -> str:
     if len(areas) == 1:
         return f'<td class="cov {cls}">{fmt_pct(lo)}</td>'
     detail = ", ".join(f"{a.rsplit('/', 1)[-1]} {fmt_pct(baseline[a])}" for a in areas)
+    if max(vals) == lo:
+        tip = esc(f"All {len(areas)} modules: {detail}")
+        return f'<td class="cov {cls}" title="{tip}">{fmt_pct(lo)}<span class="sr-only"> ({tip})</span></td>'
     tip = esc(f"Lowest of {len(areas)} modules: {detail}")
     return f'<td class="cov {cls}" title="{tip}">{fmt_pct(lo)}<sup aria-hidden="true">min</sup><span class="sr-only"> ({tip})</span></td>'
 
