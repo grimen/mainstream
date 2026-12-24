@@ -588,7 +588,7 @@
   .term li .c::before { content: "$ "; content: "$ " / ""; color: var(--lime); }
   .term li .d { grid-column: 2; color: var(--mute); font-size: 12px; }
   /* the demo terminal types itself out the first time it is seen; the heading carries a blinking cursor */
-  #start-h::after { content: ""; display: inline-block; width: .5em; height: .8em; margin-left: .12em; background: var(--yellow); vertical-align: -.02em; animation: blink 1.1s steps(1) infinite; }
+  #start-h::after { content: "INSERT COIN"; content: "INSERT COIN" / ""; display: inline-block; margin-left: 1.1em; font-size: .42em; letter-spacing: .16em; vertical-align: .45em; color: var(--yellow); animation: blink 1.1s steps(1) infinite; }
   .term.typing li { visibility: hidden; }
   .term.typing li.on { visibility: visible; }
   .term.typing li.on .d, .term.typing li.on .cp { opacity: 0; transition: opacity .3s; }
