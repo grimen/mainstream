@@ -484,7 +484,8 @@ TensorRT/Torch-TensorRT. See the [run commands](tests/apps/savant_compat/README.
 
 ## Porting notes
 
-What changes when you move a DeepStream app from NVIDIA to mainstream:
+The step-by-step version is the [migration guide](docs/MIGRATION.md). In short, what
+changes when you move a DeepStream app from NVIDIA to mainstream:
 
 | Topic | What to do |
 |---|---|
@@ -533,6 +534,7 @@ The full list of nvinfer keys and how each is handled is in
 - [x] Sustained RX 7900 XT YOLOv8s throughput/latency harness ([docs/perf/](docs/perf/amd-provider-pipeline-parity.md)), CPU interface regression gate, and opt-in function span tracing ([docs/dev-function-tracing.md](docs/dev-function-tracing.md))
 - [x] One-command Savant setup and flagship demo (`just savant-setup`, `just savant-demo`; 9,184 frames detected, tracked and drawn on RX 7900 XT, [tools/savant_demo](tools/savant_demo/README.md))
 - [x] Per-area line coverage ratchets locked across all 68 areas: 99.95% on RX 7900 XT GPU and 97.33% on CPU ([tools/coverage/README.md](tools/coverage/README.md))
+- [x] [Migration guide](docs/MIGRATION.md) from DeepStream on NVIDIA, built on `mainstream migrate`
 
 ### Now
 
@@ -547,7 +549,6 @@ Not planned for now: BEVFusion/V2XFusion and other DS3D lidar fusion, NanoSAM, n
 - [ ] RDNA4 (RX 9070/9060) validation
 - [ ] Published benchmarks (streams per GPU, latency) against DeepStream on comparable NVIDIA cards
 - [ ] Publish public packages and container image to GHCR (`v0.1.0-rc1` pre-release is tagged; public image/CLI upload runs once repository visibility is public)
-- [ ] A migration guide from DeepStream on NVIDIA, building on `mainstream migrate`
 - [ ] 1.0 release
 
 ### Later (phase 6 and beyond)

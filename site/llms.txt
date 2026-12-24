@@ -31,7 +31,7 @@
 - Levels 0–2 (audit, portable core, first end-to-end): done
 - Level 3, parity: measured per run by `just parity`
 - Level 4, I/O and Savant: encode and message brokers done; every Savant sample is a parity row; one-command Savant setup and flagship demo done
-- Level 5, hardening and 1.0: stress tests, leak hunting, Instinct and RDNA4 validation, benchmarks, packages, migration guide, first release
+- Level 5, hardening and 1.0: migration guide done (docs/MIGRATION.md); stress tests, leak hunting, Instinct and RDNA4 validation, benchmarks, packages and the first release remain
 - Level 6, Intel: after 1.0
 
 ## Quickstart
@@ -69,6 +69,7 @@ export GST_PLUGIN_PATH="$PWD/build/gst-plugins"
 - [README](https://github.com/grimen/mainstream/blob/main/README.md): overview, quickstart, Savant usage, FAQ
 - [Parity map](https://github.com/grimen/mainstream/blob/main/tests/parity/features.tsv): DeepStream 9.1 doc pages and apps mapped to the tests that prove them; `just parity` reports results
 - [Specification](https://github.com/grimen/mainstream/blob/main/docs/SPEC.md): architecture and seams
+- [Migration guide](https://github.com/grimen/mainstream/blob/main/docs/MIGRATION.md): moving a DeepStream 9.1 app from NVIDIA to mainstream, step by step
 - [CLI](https://github.com/grimen/mainstream/blob/main/docs/CLI.md): user CLI, templates, migration, diagnostics, benchmarks
 - [Packaging](https://github.com/grimen/mainstream/blob/main/docs/PACKAGING.md): AMD/ROCm container image, standalone CLI archive, release flow
 - [Performance](https://github.com/grimen/mainstream/blob/main/docs/perf/amd-provider-pipeline-parity.md): sustained RX 7900 XT YOLOv8s throughput/latency measurements
