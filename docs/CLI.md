@@ -23,6 +23,24 @@ The CLI locates a source runtime with `--runtime /path/to/mainstream` or `MAINST
 
 `quickstart --yes` is the non-interactive form. It builds a missing runtime and prepares documented demo assets, but never authorizes sudo. Setup without `--install-deps` only checks dependencies and builds.
 
+From a checkout with `just`, the same two steps are:
+
+```bash
+just ds-setup   # installs host packages only if the dependency check fails, then builds
+just ds-demo    # ./mainstream quickstart --yes
+```
+
+On the RX 7900 XT a clean `just ds-setup` takes about 2.5 minutes. The first `ds-demo` compiles the detector with MIGraphX (about 70 s); later runs reuse it and finish in about 3 s.
+
+Runtime state stays next to the build:
+
+- The CLI builds a new `build/` tree without the test tree (`-DMAINSTREAM_BUILD_TESTS=OFF`), because the tests need submodules a fresh checkout lacks. An existing tree keeps its setting; `just build` turns the tests back on.
+- `MAINSTREAM_MXR_CACHE` defaults to `build/mxr-cache`, so compiled models are reused across runs.
+- `GST_REGISTRY` defaults to `build/gst-registry.bin`. A stale `~/.cache/gstreamer-1.0` registry can hide installed elements such as `h264parse`. The Justfile exports the same path for every recipe.
+- If the build tree is read-only (an installed runtime), the CLI uses `~/.cache/mainstream`, then a per-user temporary directory.
+
+Set either variable yourself to override it.
+
 Templates:
 
 - `detect`: real YOLO11n ONNX inference on AMD HIP/MIGraphX. The first run downloads only the pinned detector, verifies its SHA256, and creates a person clip. EOS, dummy inference, and zero detections are not accepted as success.
@@ -77,7 +95,7 @@ Automated Savant execution is deliberately blocked for now because environment s
 python -m savant.entrypoint path/to/module.yml
 ```
 
-Use the existing Savant environment described in `README.md#run-savant-pipelines`, with Mainstream first on `GST_PLUGIN_PATH`. A future execution adapter must validate application-specific metadata/output before reporting success.
+Use the existing Savant environment described in `README.md#run-savant-pipelines`, with Mainstream first on `GST_PLUGIN_PATH`. `just savant-setup` prepares that environment in one command, and `just savant-demo` runs a complete unmodified Savant module on it (see `tools/savant_demo/README.md`). A future execution adapter must validate application-specific metadata/output before reporting success.
 
 ## Diagnosis
 

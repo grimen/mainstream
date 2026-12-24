@@ -8,7 +8,7 @@
 - CUDA kernels → HIP kernels (convert, scale, OSD, ROI crop)
 - TensorRT → MIGraphX, loading the ONNX model named in the nvinfer config
 - NVDEC / NVENC → VA-API decode and encode (VCN), with a software fallback
-- Closed tracker libraries → open IOU, SORT, ByteTrack, NvDCF and MaskTracker behind the NvMOT ABI
+- Closed tracker libraries → open IOU, DeepSORT, NvDCF and MaskTracker behind the NvMOT ABI
 
 ## What works today
 
@@ -30,11 +30,23 @@
 
 - Levels 0–2 (audit, portable core, first end-to-end): done
 - Level 3, parity: measured per run by `just parity`
-- Level 4, I/O and Savant: encode and message brokers done; every Savant sample is a parity row
-- Level 5, hardening and 1.0: stress tests, leak hunting, Instinct and RDNA4 validation, benchmarks, packages, migration guide, first release
+- Level 4, I/O and Savant: encode and message brokers done; every Savant sample is a parity row; one-command Savant setup and flagship demo done
+- Level 5, hardening and 1.0: migration guide done (docs/MIGRATION.md); stress tests, leak hunting, Instinct and RDNA4 validation, benchmarks, packages and the first release remain
 - Level 6, Intel: after 1.0
 
 ## Quickstart
+
+One-command demos (AMD GPU):
+
+```bash
+git clone --recurse-submodules https://github.com/grimen/mainstream.git && cd mainstream
+sh scripts/install-just.sh             # only if just is missing; no sudo
+export PATH="$HOME/.local/bin:$PATH"   # if just is still not found
+just ds-setup && just ds-demo          # DeepStream: YOLO11n on MIGraphX
+just savant-setup && just savant-demo  # Savant: detect, track and draw a road-traffic clip
+```
+
+Step by step:
 
 ```bash
 git clone --recurse-submodules https://github.com/grimen/mainstream.git && cd mainstream
@@ -57,75 +69,78 @@ export GST_PLUGIN_PATH="$PWD/build/gst-plugins"
 - [README](https://github.com/grimen/mainstream/blob/main/README.md): overview, quickstart, Savant usage, FAQ
 - [Parity map](https://github.com/grimen/mainstream/blob/main/tests/parity/features.tsv): DeepStream 9.1 doc pages and apps mapped to the tests that prove them; `just parity` reports results
 - [Specification](https://github.com/grimen/mainstream/blob/main/docs/SPEC.md): architecture and seams
+- [Migration guide](https://github.com/grimen/mainstream/blob/main/docs/MIGRATION.md): moving a DeepStream 9.1 app from NVIDIA to mainstream, step by step
 - [CLI](https://github.com/grimen/mainstream/blob/main/docs/CLI.md): user CLI, templates, migration, diagnostics, benchmarks
 - [Packaging](https://github.com/grimen/mainstream/blob/main/docs/PACKAGING.md): AMD/ROCm container image, standalone CLI archive, release flow
 - [Performance](https://github.com/grimen/mainstream/blob/main/docs/perf/amd-provider-pipeline-parity.md): sustained RX 7900 XT YOLOv8s throughput/latency measurements
 - [Coverage](https://github.com/grimen/mainstream/blob/main/tools/coverage/README.md): CPU and GPU per-area line coverage ratchets
 - [License](https://github.com/grimen/mainstream/blob/main/LICENSE): Apache-2.0
 
-## References
+## Optional
 
-- NVIDIA DeepStream: https://github.com/NVIDIA/DeepStream
-- DeepStream: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/index.html
-- deepstream_python_apps: https://github.com/NVIDIA-AI-IOT/deepstream_python_apps
-- yolo_deepstream: https://github.com/NVIDIA-AI-IOT/yolo_deepstream
-- deepstream-app: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_ref_app_deepstream.html
-- pyds: https://github.com/NVIDIA-AI-IOT/deepstream_python_apps/tree/master/bindings
-- Service Maker: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_service_maker_intro.html
-- NvBufSurface: https://github.com/NVIDIA/DeepStream/blob/HEAD/includes/nvbufsurface.h
-- NvDs metadata: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_metadata.html
-- NvMOT: https://github.com/NVIDIA/DeepStream/blob/HEAD/includes/nvdstracker.h
-- NvDCF: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvtracker.html
-- MaskTracker: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvtracker.html
-- nvinfer: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvinfer.html
-- nvstreammux: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvstreammux.html
-- nvtracker: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvtracker.html
-- nvvideoconvert: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvvideoconvert.html
-- nvdsosd: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvdsosd.html
-- nvv4l2decoder: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvvideo4linux2.html
-- nvv4l2h264enc: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvvideo4linux2.html
-- nvmultistreamtiler: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvmultistreamtiler.html
-- nvdsanalytics: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvdsanalytics.html
-- nvmsgbroker: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvmsgbroker.html
-- CUDA: https://developer.nvidia.com/cuda/toolkit
-- RTX 4060 Laptop: https://www.nvidia.com/en-us/geforce/laptops/40-series/
-- TensorRT: https://developer.nvidia.com/tensorrt
-- Triton: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvinferserver.html
-- NVDEC: https://developer.nvidia.com/video-codec-sdk
-- NVENC: https://developer.nvidia.com/video-codec-sdk
-- NVIDIA: https://www.nvidia.com/
-- ROCm: https://rocm.docs.amd.com/
-- HIP: https://rocm.docs.amd.com/projects/HIP/en/latest/
-- MIGraphX: https://rocm.docs.amd.com/projects/AMDMIGraphX/en/latest/
-- hipify: https://github.com/ROCm/HIPIFY
-- VCN: https://en.wikipedia.org/wiki/Video_Core_Next
-- RX 7900 XT: https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7900xt.html
-- Instinct: https://www.amd.com/en/products/accelerators/instinct.html
-- RDNA3: https://en.wikipedia.org/wiki/RDNA_3
-- RDNA4: https://en.wikipedia.org/wiki/RDNA_4
-- gfx1100: https://llvm.org/docs/AMDGPUUsage.html#processors
-- Radeon 780M: https://www.amd.com/en/products/processors/laptop/ryzen/8000-series/amd-ryzen-9-8945hs.html
-- gfx1103: https://llvm.org/docs/AMDGPUUsage.html#processors
-- UM890 Pro: https://www.minisforum.com/products/minisforum-um890-pro
-- AMD: https://www.amd.com/en/products/graphics/desktops/radeon.html
-- OpenVINO: https://docs.openvino.ai/
-- Level Zero: https://oneapi-src.github.io/level-zero-spec/
-- SYCL: https://www.khronos.org/sycl/
-- Arc: https://www.intel.com/content/www/us/en/products/details/discrete-gpus/arc.html
-- Intel: https://www.intel.com/content/www/us/en/products/details/discrete-gpus/arc.html
-- VA-API: https://github.com/intel/libva
-- libva: https://github.com/intel/libva
-- DMABUF: https://docs.kernel.org/driver-api/dma-buf.html
-- Mesa: https://www.mesa3d.org/
-- GStreamer: https://gstreamer.freedesktop.org/
-- gst-libav: https://gstreamer.freedesktop.org/modules/gst-libav.html
-- ONNX: https://onnx.ai/
-- CuPy: https://docs.cupy.dev/en/stable/install.html#using-cupy-on-amd-gpu-experimental
-- ZLUDA: https://github.com/vosen/ZLUDA
-- Savant: https://github.com/insight-platform/Savant
-- CTest: https://cmake.org/cmake/help/latest/manual/ctest.1.html
-- Apache-2.0: https://www.apache.org/licenses/LICENSE-2.0
-- IOU: https://ieeexplore.ieee.org/document/8078516
-- SORT: https://arxiv.org/abs/1602.00763
-- ByteTrack: https://arxiv.org/abs/2110.06864
-- YOLOv4: https://arxiv.org/abs/2004.10934
+Background references for terms used above; skip them when context is short.
+
+- [NVIDIA DeepStream](https://github.com/NVIDIA/DeepStream)
+- [DeepStream](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/index.html)
+- [deepstream_python_apps](https://github.com/NVIDIA-AI-IOT/deepstream_python_apps)
+- [yolo_deepstream](https://github.com/NVIDIA-AI-IOT/yolo_deepstream)
+- [deepstream-app](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_ref_app_deepstream.html)
+- [pyds](https://github.com/NVIDIA-AI-IOT/deepstream_python_apps/tree/master/bindings)
+- [Service Maker](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_service_maker_intro.html)
+- [NvBufSurface](https://github.com/NVIDIA/DeepStream/blob/HEAD/includes/nvbufsurface.h)
+- [NvDs metadata](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_metadata.html)
+- [NvMOT](https://github.com/NVIDIA/DeepStream/blob/HEAD/includes/nvdstracker.h)
+- [NvDCF](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvtracker.html)
+- [MaskTracker](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvtracker.html)
+- [nvinfer](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvinfer.html)
+- [nvstreammux](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvstreammux.html)
+- [nvtracker](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvtracker.html)
+- [nvvideoconvert](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvvideoconvert.html)
+- [nvdsosd](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvdsosd.html)
+- [nvv4l2decoder](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvvideo4linux2.html)
+- [nvv4l2h264enc](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvvideo4linux2.html)
+- [nvmultistreamtiler](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvmultistreamtiler.html)
+- [nvdsanalytics](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvdsanalytics.html)
+- [nvmsgbroker](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvmsgbroker.html)
+- [CUDA](https://developer.nvidia.com/cuda/toolkit)
+- [RTX 4060 Laptop](https://www.nvidia.com/en-us/geforce/laptops/40-series/)
+- [TensorRT](https://developer.nvidia.com/tensorrt)
+- [Triton](https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvinferserver.html)
+- [NVDEC](https://developer.nvidia.com/video-codec-sdk)
+- [NVENC](https://developer.nvidia.com/video-codec-sdk)
+- [NVIDIA](https://www.nvidia.com/)
+- [ROCm](https://rocm.docs.amd.com/)
+- [HIP](https://rocm.docs.amd.com/projects/HIP/en/latest/)
+- [MIGraphX](https://rocm.docs.amd.com/projects/AMDMIGraphX/en/latest/)
+- [hipify](https://github.com/ROCm/HIPIFY)
+- [VCN](https://en.wikipedia.org/wiki/Video_Core_Next)
+- [RX 7900 XT](https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7900xt.html)
+- [Instinct](https://www.amd.com/en/products/accelerators/instinct.html)
+- [RDNA3](https://en.wikipedia.org/wiki/RDNA_3)
+- [RDNA4](https://en.wikipedia.org/wiki/RDNA_4)
+- [gfx1100](https://llvm.org/docs/AMDGPUUsage.html#processors)
+- [Radeon 780M](https://www.amd.com/en/products/processors/laptop/ryzen/8000-series/amd-ryzen-9-8945hs.html)
+- [gfx1103](https://llvm.org/docs/AMDGPUUsage.html#processors)
+- [UM890 Pro](https://www.minisforum.com/products/minisforum-um890-pro)
+- [AMD](https://www.amd.com/en/products/graphics/desktops/radeon.html)
+- [OpenVINO](https://docs.openvino.ai/)
+- [Level Zero](https://oneapi-src.github.io/level-zero-spec/)
+- [SYCL](https://www.khronos.org/sycl/)
+- [Arc](https://www.intel.com/content/www/us/en/products/details/discrete-gpus/arc.html)
+- [Intel](https://www.intel.com/content/www/us/en/products/details/discrete-gpus/arc.html)
+- [VA-API](https://github.com/intel/libva)
+- [libva](https://github.com/intel/libva)
+- [DMABUF](https://docs.kernel.org/driver-api/dma-buf.html)
+- [Mesa](https://www.mesa3d.org/)
+- [GStreamer](https://gstreamer.freedesktop.org/)
+- [gst-libav](https://gstreamer.freedesktop.org/modules/gst-libav.html)
+- [ONNX](https://onnx.ai/)
+- [CuPy](https://docs.cupy.dev/en/stable/install.html#using-cupy-on-amd-gpu-experimental)
+- [ZLUDA](https://github.com/vosen/ZLUDA)
+- [Savant](https://github.com/insight-platform/Savant)
+- [CTest](https://cmake.org/cmake/help/latest/manual/ctest.1.html)
+- [just](https://just.systems/)
+- [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)
+- [IOU](https://ieeexplore.ieee.org/document/8078516)
+- [DeepSORT](https://arxiv.org/abs/1703.07402)
+- [YOLOv4](https://arxiv.org/abs/2004.10934)
