@@ -1657,7 +1657,7 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
     root.style.setProperty("--hdr", site.offsetHeight + "px");
     if (head) root.style.setProperty("--pm-head", head.offsetHeight + "px");
   };
-  sync();
+  requestAnimationFrame(sync);  /* after the first layout, so loading the page forces no extra reflow */
   new ResizeObserver(sync).observe(site);
   if (head) new ResizeObserver(sync).observe(head);
 })();
@@ -1785,9 +1785,20 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
 /* ---------- sections below the first screen rise into place as they scroll into view ---------- */
 (() => {
   if (!("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.classList.contains("still")) return;
-  const els = [...document.querySelectorAll("main section:not(.hero) .wrap > *")].filter(el => el.getBoundingClientRect().top > innerHeight);
-  els.forEach(el => el.classList.add("rv"));
-  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } }), { rootMargin: "0px 0px -8% 0px" });
+  /* the observer's first report says which blocks start below the screen; only those get hidden and revealed,
+     so nothing on the first screen flickers and loading forces no layout */
+  const els = [...document.querySelectorAll("main section:not(.hero) .wrap > *")];
+  const seen = new WeakSet();
+  const io = new IntersectionObserver(es => es.forEach(e => {
+    const el = e.target;
+    if (!seen.has(el)) {
+      seen.add(el);
+      if (e.isIntersecting || e.boundingClientRect.top < (e.rootBounds ? e.rootBounds.bottom : innerHeight)) { io.unobserve(el); return; }
+      el.classList.add("rv");
+      return;
+    }
+    if (e.isIntersecting) { el.classList.add("in"); io.unobserve(el); }
+  }), { rootMargin: "0px 0px -8% 0px" });
   els.forEach(el => io.observe(el));
   /* jumping to an anchor must never land on hidden content */
   addEventListener("hashchange", () => els.forEach(el => el.classList.add("in")));
@@ -2019,7 +2030,7 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
   addEventListener("scroll", () => { if (!raf) raf = requestAnimationFrame(update); }, { passive: true });
   addEventListener("resize", update);
   site.querySelector("ul").addEventListener("scroll", () => { if (!raf) raf = requestAnimationFrame(update); }, { passive: true });
-  update();
+  raf = requestAnimationFrame(update);
 })();
 
 /* ---------- pause / play animations; the choice is remembered ---------- */
