@@ -448,17 +448,24 @@ To run your own module the same way, instead of using Savant's NVIDIA Docker ima
 
 1. Run `just savant-setup`.
 2. In your module YAML, set `model.format: onnx` for each `nvinfer@...` element.
-3. Set the search paths, with mainstream **first**, and run the module with the
-   virtualenv's Python (`.venv`, or `$SAVANT_VENV`). The system Python lacks Savant's
-   packages:
+3. Set the search paths and run the module with the virtualenv's Python (`.venv`, or
+   `$SAVANT_VENV`); the system Python lacks Savant's packages. Mainstream's plugins come
+   first on `GST_PLUGIN_PATH`. On `PYTHONPATH` the virtualenv comes first, then mainstream:
+   otherwise the `src/bindings/cupy` shim replaces the real CuPy wheel.
 
    ```bash
    S=examples/savant
    export GST_PLUGIN_PATH="$PWD/build/gst-plugins:$S/gst_plugins:$S/adapters/gst/gst_plugins:$PWD/.venv/gst-python"
-   export PYTHONPATH="$PWD/src/bindings:$PWD/build/savant:$S:$S/gst_plugins/python:$S/adapters/gst/gst_plugins/python"
+   export PYTHONPATH="$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))'):$PWD/src/bindings:$PWD/build/savant:$S:$S/gst_plugins/python:$S/adapters/gst/gst_plugins/python"
    export LD_LIBRARY_PATH="$PWD/build/libs:$PWD/build/savant:$(.venv/bin/python -c 'import savant_rs, pathlib; print(pathlib.Path(savant_rs.__path__[0]).parent / "savant_rs.libs")'):/opt/rocm/lib"
+   export GST_REGISTRY="$PWD/build/gst-registry-savant.bin"   # see below
+   export MAINSTREAM_MXR_CACHE="$PWD/build/mxr-cache"         # compile each model once
    .venv/bin/python -m savant.entrypoint path/to/module.yml
    ```
+
+   A separate registry file keeps a failed start from affecting the `just` recipes or
+   `~/.cache`. GStreamer remembers plugins that failed to load. If a corrected command then
+   reports `No such element: savant_rs_add_frames`, delete that registry file and run again.
 
    `.venv/gst-python` exists only where `setup.sh` had no root to install `gst-python`
    (Arch). `environment()` in [`tools/savant_demo/demo.py`](tools/savant_demo/demo.py)
