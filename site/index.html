@@ -1882,19 +1882,18 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
   watch(sum, { threshold: 0.5 }, count);
 })();
 
-/* ---------- why: each closed part is struck out and swapped for its open replacement, row by row, once ---------- */
+/* ---------- why: each closed part is struck out and swapped for its open replacement, row by row ---------- */
 (() => {
   const t = document.querySelector("#why .swap");
   if (!t || !("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.classList.contains("still")) return;
   [...t.tBodies[0].rows].forEach((tr, i) => tr.style.setProperty("--i", i));
   t.classList.add("armed");
-  const io = new IntersectionObserver(es => {
-    if (!es.some(e => e.isIntersecting)) return;
-    io.disconnect();
-    if (document.documentElement.classList.contains("still")) { t.classList.remove("armed"); return; }
-    t.classList.add("go");
-  }, { threshold: 0.45 });
-  io.observe(t);
+  /* plays when most of the table is on screen, and again each time it comes back; it resets while out of view */
+  new IntersectionObserver(es => es.forEach(e => {
+    if (document.documentElement.classList.contains("still")) { t.classList.remove("armed", "go"); return; }
+    if (e.intersectionRatio >= 0.6) { t.classList.add("armed"); requestAnimationFrame(() => t.classList.add("go")); }
+    else if (!e.isIntersecting) { t.classList.add("armed"); t.classList.remove("go"); }
+  }), { threshold: [0, 0.6] }).observe(t);
 })();
 
 /* ---------- pause / play animations; the choice is remembered ---------- */
