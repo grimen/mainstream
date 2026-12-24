@@ -325,6 +325,16 @@
   .swap td.from::after { content: "→"; content: "→" / ""; float: right; color: var(--c); }
   .swap .to b { color: var(--c); }
   .swap .to small { display: block; color: var(--dim); font-size: 13px; }
+  /* first view: row by row, the NVIDIA part is struck out, the arrow fires, and the open part slides in */
+  .swap.armed td.from s { text-decoration: none; position: relative; }
+  .swap.armed td.from s::after { content: ""; position: absolute; left: -2px; right: -2px; top: 52%; height: 2px; background: rgba(255,46,58,.75); transform: scaleX(0); transform-origin: left; }
+  .swap.armed td.from::after { opacity: .15; }
+  .swap.armed td.to > * { opacity: 0; transform: translateX(-14px); }
+  .swap.go td.from s::after { transform: none; transition: transform .3s steps(6); transition-delay: calc(var(--i) * 380ms); }
+  .swap.go td.from::after { opacity: 1; transition: opacity .1s; transition-delay: calc(var(--i) * 380ms + 300ms); animation: swap-arrow .4s steps(2) calc(var(--i) * 380ms + 300ms); }
+  .swap.go td.to > * { opacity: 1; transform: none; transition: opacity .25s steps(3), transform .25s steps(3); transition-delay: calc(var(--i) * 380ms + 380ms); }
+  .swap.go td.from { transition: color .3s; transition-delay: calc(var(--i) * 380ms + 300ms); }
+  @keyframes swap-arrow { 50% { transform: translateX(6px); } }
   .after { margin-top: 28px; font-size: 18px; }
   .after b { color: var(--lime); }
   @media (max-width: 640px) { .clone code { max-width: 62vw; } .swap thead { display: none; } .swap tr, .swap td { display: block; } .swap td.from { width: auto; padding-bottom: 0; border-top-width: 2px; } .swap td.to { border-top: 0; padding-top: 6px; } .swap td.from::after { content: none; } }
@@ -1870,6 +1880,21 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
     }), opts).observe(el);
   };
   watch(sum, { threshold: 0.5 }, count);
+})();
+
+/* ---------- why: each closed part is struck out and swapped for its open replacement, row by row, once ---------- */
+(() => {
+  const t = document.querySelector("#why .swap");
+  if (!t || !("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.classList.contains("still")) return;
+  [...t.tBodies[0].rows].forEach((tr, i) => tr.style.setProperty("--i", i));
+  t.classList.add("armed");
+  const io = new IntersectionObserver(es => {
+    if (!es.some(e => e.isIntersecting)) return;
+    io.disconnect();
+    if (document.documentElement.classList.contains("still")) { t.classList.remove("armed"); return; }
+    t.classList.add("go");
+  }, { threshold: 0.45 });
+  io.observe(t);
 })();
 
 /* ---------- pause / play animations; the choice is remembered ---------- */
