@@ -222,6 +222,9 @@ host and a clearly labelled CPU video demo (no inference) elsewhere:
 ./mainstream quickstart            # guided create → build → assets → run
 ```
 
+The same two steps as `just` recipes: `just ds-setup` and `just ds-demo` (non-interactive).
+The Savant equivalents are `just savant-setup` and `just savant-demo`.
+
 For a non-interactive first run, use `./mainstream quickstart --yes`. Or choose a project
 explicitly:
 
@@ -291,16 +294,12 @@ run those examples.
 ### 2. Install the build dependencies
 
 ```bash
-sh scripts/bootstrap-dev.sh
-```
-
-```bash
 sudo sh scripts/install-cpu-deps.sh
 ```
 
-`bootstrap-dev.sh` installs [`just`](https://github.com/casey/just) and an optional Nix
-dev shell. `install-cpu-deps.sh` installs host GStreamer, `gst-libav` and Python
-packages with your distribution's package manager. ROCm itself always comes from the
+`install-cpu-deps.sh` installs [`just`](https://github.com/casey/just), host GStreamer,
+`gst-libav` and Python packages with your distribution's package manager. Prefer Nix?
+`sh scripts/bootstrap-dev.sh` installs `just` and the Nix dev shell instead. ROCm itself always comes from the
 host's `/opt/rocm`.
 
 ### 3. Build and test
@@ -450,7 +449,14 @@ environment variable, runs it twice, and compares the object output. Run it with
 Each cataloged sample has its own acceptance test (`savant_compat_<sample>`).
 NanoSAM is marked unsupported because its canonical mask decoder requires
 TensorRT/Torch-TensorRT. See the [run commands](tests/apps/savant_compat/README.md).
-A one-command Savant setup and a flagship demo remain on the [roadmap](#roadmap).
+The quickest way in is the flagship demo. It detects, tracks and draws people and
+vehicles on a road-traffic clip with an unmodified Savant module
+([`tools/savant_demo`](tools/savant_demo/README.md)):
+
+```bash
+just savant-setup   # once: Savant checkout, venv, model, clip, build
+just savant-demo    # writes build/savant_demo/.../video.mov
+```
 
 ## Porting notes
 
@@ -501,14 +507,14 @@ The full list of nvinfer keys and how each is handled is in
 - [x] User CLI (`./mainstream`) for quickstart, migration, diagnosis and benchmarks
 - [x] AMD/ROCm container image, standalone Linux CLI archive, local `pyds` wheel and draft-first release automation
 - [x] Sustained RX 7900 XT YOLOv8s throughput/latency harness ([docs/perf/](docs/perf/amd-provider-pipeline-parity.md)), CPU interface regression gate, and opt-in function span tracing ([docs/dev-function-tracing.md](docs/dev-function-tracing.md))
+- [x] One-command Savant setup and flagship demo (`just savant-setup`, `just savant-demo`; 9,184 frames detected, tracked and drawn on RX 7900 XT, [tools/savant_demo](tools/savant_demo/README.md))
 - [x] Per-area line coverage ratchets locked across all 68 areas: 99.95% on RX 7900 XT GPU and 97.33% on CPU ([tools/coverage/README.md](tools/coverage/README.md))
 
 ### Now
 
-- [ ] Turn every `fail`, `not proven` and `no test` row of the parity report into a pass ([Parity](#parity))
-- [ ] Keep special-hardware exceptions explicit: multi-GPU NVLink, RealSense depth, and DS3D lidar fusion
-- [ ] Document or implement the remaining special-software paths: NanoSAM, nvOCDR, and TAO's custom CUDA ROI kernel
-- [ ] A one-command Savant setup and a flagship demo before the first release
+- [ ] Savant HEVC encode stability on VCN ([#1214](https://github.com/grimen/mainstream/issues/1214))
+
+Not planned for now: BEVFusion/V2XFusion and other DS3D lidar fusion, NanoSAM, nvOCDR, TAO's custom CUDA ROI kernel, multi-GPU NVLink and RealSense depth. They stay listed as explicit exceptions in the parity report.
 
 ### Next (phase 5, toward 1.0)
 

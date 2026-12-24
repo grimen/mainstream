@@ -48,13 +48,14 @@ def _setup(args: argparse.Namespace) -> int:
     runtime = _runtime(args)
     if args.install_deps:
         script = runtime.root / "scripts" / "install-cpu-deps.sh"
-        result = run_command([script], cwd=runtime.root, timeout=1800)
+        result = run_command([script], cwd=runtime.root, env=runtime.environment(), timeout=1800)
         if result.returncode != 0:
             raise CliError("Dependency installation failed:\n" + result.output[-6000:])
     else:
         result = run_command(
             [runtime.root / "scripts" / "install-cpu-deps.sh", "--check"],
             cwd=runtime.root,
+            env=runtime.environment(),
             timeout=120,
         )
         if result.returncode != 0 and not runtime.built:

@@ -19,6 +19,10 @@
 #       pyds suite, probe hooks, and the SONYC audio frontend
 #   ruff
 #       required Python formatter and linter for tools/lint.sh
+#   just
+#       task runner for `just test` and the other Justfile recipes; from the
+#       distro (Ubuntu 24.04 universe, Arch extra), else the official
+#       just.systems installer into /usr/local/bin
 #   gcc/g++ / build-essential / base-devel
 #       Tier-1 C/C++ libs
 #   glib2 + GStreamer -dev
@@ -150,6 +154,7 @@ python-numpy
 python-yaml
 python-setuptools
 ruff
+just
 binutils
 "
 
@@ -180,6 +185,49 @@ need_cmd() {
 do_print() {
     flatten "$(pkgs_for_distro)"
     echo
+}
+
+# just: Arch gets it from ARCH_PKGS. Debian-family releases without a `just`
+# package (older than Ubuntu 24.04 / Debian 13) use the official installer.
+install_just() {
+    command -v just >/dev/null 2>&1 && return 0
+    case " $id $id_like " in
+        *" ubuntu "* | *" debian "*)
+            apt_cmd="apt-get"
+            [ "$(id -u)" -eq 0 ] || apt_cmd="sudo apt-get"
+            if $apt_cmd install -y -qq just; then
+                return 0
+            fi
+            ;;
+    esac
+    # Other distros: the pinned musl release, checked against its sha256.
+    just_version=1.40.0
+    case "$(uname -m)" in
+        x86_64) just_arch=x86_64 just_sha=181b91d0ceebe8a57723fb648ed2ce1a44d849438ce2e658339df4f8db5f1263 ;;
+        aarch64 | arm64) just_arch=aarch64 just_sha=d065d0df1a1f99529869fba8a5b3e0a25c1795b9007099b00dfabe29c7c1f7b6 ;;
+        *)
+            echo "install just from https://just.systems for $(uname -m)" >&2
+            return 1
+            ;;
+    esac
+    need_cmd curl || {
+        echo "curl is required to install just on this distro" >&2
+        return 1
+    }
+    sudo_cmd=
+    [ "$(id -u)" -eq 0 ] || sudo_cmd=sudo
+    tmp=$(mktemp -d)
+    curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+        -o "$tmp/just.tar.gz" \
+        "https://github.com/casey/just/releases/download/$just_version/just-$just_version-$just_arch-unknown-linux-musl.tar.gz"
+    if ! echo "$just_sha  $tmp/just.tar.gz" | sha256sum -c - >/dev/null; then
+        echo "just $just_version download does not match its pinned sha256" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    tar -xzf "$tmp/just.tar.gz" -C "$tmp" just
+    $sudo_cmd install -m 755 "$tmp/just" /usr/local/bin/just
+    rm -rf "$tmp"
 }
 
 do_install() {
@@ -227,6 +275,7 @@ do_install() {
             esac
             ;;
     esac
+    install_just
     # Pin Ubuntu's Ruff to the CI and developer-shell version. Arch installs
     # its distro package above.
     case " $id $id_like " in
@@ -243,6 +292,7 @@ do_check() {
     need_cmd pkg-config || fail=1
     need_cmd python3 || fail=1
     need_cmd ruff || fail=1
+    command -v just >/dev/null 2>&1 || echo "note: just not found (optional; needed only for the Justfile recipes)" >&2
     need_cmd nm || fail=1
     need_cmd ffprobe || fail=1
     if ! pkg-config --exists gstreamer-1.0; then

@@ -37,6 +37,7 @@ REFS = [
     ("nvmsgbroker", f"{DS}/DS_plugin_gst-nvmsgbroker.html"),
     # --- NVIDIA stack ---
     ("CUDA", "https://developer.nvidia.com/cuda/toolkit"),
+    ("RTX 4060 Laptop", "https://www.nvidia.com/en-us/geforce/laptops/40-series/"),
     ("TensorRT", "https://developer.nvidia.com/tensorrt"),
     ("Triton", f"{DS}/DS_plugin_gst-nvinferserver.html"),
     ("NVDEC", "https://developer.nvidia.com/video-codec-sdk"),

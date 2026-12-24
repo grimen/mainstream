@@ -38,7 +38,7 @@
 
 ```bash
 git clone --recurse-submodules https://github.com/grimen/mainstream.git && cd mainstream
-sh scripts/bootstrap-dev.sh && sudo sh scripts/install-cpu-deps.sh
+sudo sh scripts/install-cpu-deps.sh
 just test
 export GST_PLUGIN_PATH="$PWD/build/gst-plugins"
 ```
@@ -88,6 +88,7 @@ export GST_PLUGIN_PATH="$PWD/build/gst-plugins"
 - nvdsanalytics: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvdsanalytics.html
 - nvmsgbroker: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvmsgbroker.html
 - CUDA: https://developer.nvidia.com/cuda/toolkit
+- RTX 4060 Laptop: https://www.nvidia.com/en-us/geforce/laptops/40-series/
 - TensorRT: https://developer.nvidia.com/tensorrt
 - Triton: https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvinferserver.html
 - NVDEC: https://developer.nvidia.com/video-codec-sdk

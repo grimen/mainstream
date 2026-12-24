@@ -44,3 +44,6 @@ src/bindings/pyds_lite/_shim/
 src/bindings/cuda/_shim/
 src/bindings/nvimgcodec/_shim/
 src/bindings/cvcuda/_shim/
+
+# default ./mainstream quickstart / just ds-demo project
+/mainstream-demo/

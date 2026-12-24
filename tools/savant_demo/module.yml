@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 mainstream contributors
+#
+# mainstream flagship Savant demo: an unmodified Savant module running on the
+# AMD backend. YOLO11n (ONNX, MIGraphX) finds people and vehicles, the open IOU
+# tracker gives them IDs, Savant's own draw function renders boxes and labels,
+# and the frames leave as H.264 through Savant's ZeroMQ sink.
+#
+# tools/savant_demo/demo.py sets every ${oc.env:...} below; see its docstring.
+name: mainstream_savant_demo
+
+parameters:
+  batch_size: 1
+  output_frame:
+    codec: h264
+  # Savant's default NvDsDrawFunc: per-object boxes and "label #track" captions.
+  draw_func:
+    module: savant.deepstream.drawfunc
+    class_name: NvDsDrawFunc
+
+  yolo_converter:
+    module: savant.converter.yolo
+    class_name: TensorToBBoxConverter
+    kwargs:
+      confidence_threshold: 0.3
+      nms_iou_threshold: 0.45
+      top_k: 300
+
+  yolo_selector:
+    module: savant.selector.detector
+    class_name: MinMaxSizeBBoxSelector
+    kwargs:
+      min_width: 16
+      min_height: 16
+
+pipeline:
+  source:
+    element: uridecodebin
+    source_id: ${oc.env:SOURCE_ID}
+    properties:
+      uri: ${oc.env:URI}
+
+  elements:
+    - element: nvinfer@detector
+      name: detector
+      model:
+        format: onnx
+        local_path: ${oc.env:MODEL_DIR}
+        model_file: yolo11n.onnx
+        batch_size: ${parameters.batch_size}
+        input:
+          shape: [3, 640, 640]
+          scale_factor: 0.0039215697906911373
+          maintain_aspect_ratio: true
+          symmetric_padding: true
+        output:
+          layer_names: [output0]
+          num_detected_classes: 80
+          converter: ${parameters.yolo_converter}
+          objects:
+            # COCO class IDs from yolo11n
+            - class_id: 0
+              label: person
+              selector: ${parameters.yolo_selector}
+            - class_id: 1
+              label: bicycle
+              selector: ${parameters.yolo_selector}
+            - class_id: 2
+              label: car
+              selector: ${parameters.yolo_selector}
+            - class_id: 3
+              label: motorcycle
+              selector: ${parameters.yolo_selector}
+            - class_id: 5
+              label: bus
+              selector: ${parameters.yolo_selector}
+            - class_id: 7
+              label: truck
+              selector: ${parameters.yolo_selector}
+
+    - element: nvtracker
+      properties:
+        ll-lib-file: ${oc.env:TRACKER_LIB}
+        ll-config-file: ${oc.env:TRACKER_CONFIG}
+        tracker-width: 640
+        tracker-height: 384
+        display-tracking-id: 1
+
+  sink:
+    - element: zeromq_sink
+      properties:
+        socket: ${oc.env:ZMQ_SINK_ENDPOINT}

@@ -1,0 +1,22 @@
+# Savant runtime dependencies for the flagship demo on mainstream.
+#
+# Savant's own requirements/base.txt pins CUDA wheels (cupy-cuda12x, NVIDIA's
+# pyds, ffmpeg-input). On mainstream those come from elsewhere: pyds is
+# src/bindings/pyds, CuPy is the ROCm wheel below, and the demo uses no
+# FFmpeg source adapter. Everything else matches base.txt.
+msgpack~=1.0
+numba>=0.60
+scipy>=1.10
+omegaconf~=2.3
+simpleeval~=1.0.5
+inotify-simple~=1.3.5
+requests~=2.32
+boto3~=1.23
+google-cloud-storage~=3.1.0
+tqdm~=4.64
+click~=8.3.3
+python-magic~=0.4.27
+splitstream==1.2.6
+pybind11>=3.0
+opencv-python-headless
+cupy-rocm-7-0

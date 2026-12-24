@@ -31,7 +31,7 @@ dev-eval:
 
 # build all Tier-1 libs + tests (native macOS/Linux, no GPU)
 build:
-    cmake -B build -S src -DCMAKE_BUILD_TYPE=Debug
+    cmake -B build -S src -DCMAKE_BUILD_TYPE=Debug -DMAINSTREAM_BUILD_TESTS=ON
     cmake --build build -j$(sysctl -n hw.ncpu 2>/dev/null || nproc)
 
 # run all conformance tests
@@ -89,6 +89,30 @@ lint:
 # all local gates (dependency and lint checks before costly tests).
 gates: deps-check lint test oracle boundary test-bindings
     @echo "=== ALL GATES GREEN ==="
+
+# one-command DeepStream setup: host deps (only when missing) + runtime build (mainstream CLI)
+ds-setup:
+    #!/bin/sh
+    set -e
+    mkdir -p build
+    # same build-local registry the CLI uses; a stale ~/.cache one hides elements
+    if GST_REGISTRY="$PWD/build/gst-registry.bin" sh scripts/install-cpu-deps.sh --check >/dev/null; then
+        ./mainstream setup
+    else
+        ./mainstream setup --install-deps
+    fi
+
+# flagship DeepStream demo: YOLO via MIGraphX on AMD, labelled CPU video demo elsewhere
+ds-demo *args:
+    ./mainstream quickstart --yes {{args}}
+
+# one-command Savant setup: checkout, venv, model, media, build (tools/savant_demo)
+savant-setup:
+    sh tools/savant_demo/setup.sh
+
+# flagship Savant demo: detect + track + draw on the road-traffic clip (AMD GPU)
+savant-demo *args:
+    {{env_var_or_default("SAVANT_VENV", justfile_directory() + "/.venv")}}/bin/python tools/savant_demo/demo.py {{args}}
 
 # GST_PLUGIN_PATH for gst-inspect / gst-launch against the local build
 plugin-path:

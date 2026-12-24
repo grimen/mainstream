@@ -20,8 +20,10 @@ Standard library only.
 from __future__ import annotations
 
 import argparse
+import configparser
 import html
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -490,6 +492,38 @@ def cov_cell(areas: list[str], baseline: dict[str, float]) -> str:
     return f'<td class="cov {cls}">{text}</td>'
 
 
+def _submodules() -> list[tuple[str, str, str]]:
+    """(path, browse URL, pinned commit) for each submodule, longest path first."""
+    cp = configparser.ConfigParser()
+    cp.read(ROOT / ".gitmodules", encoding="utf-8")
+    subs = []
+    for sec in cp.sections():
+        path, url = cp[sec].get("path"), cp[sec].get("url", "")
+        if not path or not url.startswith("https://github.com/"):
+            continue
+        out = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-tree", "HEAD", path],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.split()
+        if len(out) >= 3 and out[1] == "commit":
+            subs.append((path, url.removesuffix(".git"), out[2]))
+    return sorted(subs, key=lambda t: -len(t[0]))
+
+
+SUBMODULES = _submodules()
+
+
+def source_tree_url(path: str) -> str:
+    """GitHub page for a repo path; paths inside a submodule go to its pinned upstream commit."""
+    for sub, url, sha in SUBMODULES:
+        if path == sub or path.startswith(sub + "/"):
+            rest = path[len(sub) :].lstrip("/")
+            return f"{url}/tree/{sha}/{rest}" if rest else f"{url}/tree/{sha}"
+    return f"{REPO}/tree/main/{path}"
+
+
 def short_area(area: str) -> str:
     if area.startswith("src/libs/gstelements/"):
         return area[len("src/libs/gstelements/") :]
@@ -598,7 +632,7 @@ def static_feature_groups(
                 {
                     "name": f.name,
                     "source_label": f.app,
-                    "source_url": "",
+                    "source_url": source_tree_url(f.app),
                     "areas": areas,
                     "state": state,
                     "detail": f.pattern,
@@ -746,8 +780,11 @@ def render_section(report_data: dict | None) -> str:
             if g["kind"] == "module":
                 name_html = f'<a href="{esc(r["source_url"])}"><code>{esc(r["name"])}</code></a>'
             else:
-                mods = ", ".join(short_area(a) for a in r["areas"])
-                mod_tag = f'<span class="mod">{esc(mods)}</span>' if mods else ""
+                mods = ", ".join(
+                    f'<a href="{esc(source_tree_url(a))}">{esc(short_area(a))}</a>'
+                    for a in r["areas"]
+                )
+                mod_tag = f'<span class="mod">{mods}</span>' if mods else ""
                 name_html = f"{esc(r['name'])}{mod_tag}"
             src_html = (
                 f'<a href="{esc(r["source_url"])}">{esc(r["source_label"])}</a>'

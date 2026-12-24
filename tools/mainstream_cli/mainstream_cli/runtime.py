@@ -6,6 +6,7 @@ from __future__ import annotations
 import ctypes.util
 import os
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,7 +32,36 @@ class Runtime:
             paths.append(existing)
         env["GST_PLUGIN_PATH"] = os.pathsep.join(paths)
         env.setdefault("GST_PLUGIN_DIR", str(self.plugins))
+        state = self._state_dir()
+        # Without a cache MIGraphX recompiles the model on every run.
+        if "MAINSTREAM_MXR_CACHE" not in env:
+            cache = state / "mxr-cache"
+            cache.mkdir(parents=True, exist_ok=True)
+            env["MAINSTREAM_MXR_CACHE"] = str(cache)
+        # A stale or partial ~/.cache GStreamer registry can hide installed
+        # elements such as h264parse; keep one next to the runtime instead.
+        env.setdefault("GST_REGISTRY", str(state / "gst-registry.bin"))
         return env
+
+    def _state_dir(self) -> Path:
+        """Writable place for caches: the build tree, else ~/.cache/mainstream."""
+        try:
+            self.build.mkdir(parents=True, exist_ok=True)
+            if os.access(self.build, os.W_OK):
+                return self.build
+        except OSError:
+            pass
+        for fallback in (
+            Path.home() / ".cache" / "mainstream",
+            Path(tempfile.gettempdir()) / f"mainstream-{os.getuid()}",
+        ):
+            try:
+                fallback.mkdir(parents=True, exist_ok=True)
+                if os.access(fallback, os.W_OK):
+                    return fallback
+            except OSError:
+                continue
+        raise CliError("No writable directory for the model cache; set MAINSTREAM_MXR_CACHE.")
 
     def inspect(self, element: str, timeout: int = 20):
         return run_command(["gst-inspect-1.0", element], env=self.environment(), timeout=timeout)
@@ -98,6 +128,11 @@ def build_runtime(runtime: Runtime, jobs: int | None = None) -> None:
         runtime.root / "src",
         "-DCMAKE_BUILD_TYPE=Debug",
     ]
+    # The runtime needs the plugins and deepstream-app only; the test tree
+    # needs submodules a fresh checkout does not have. Only a new build tree
+    # gets this: an existing one keeps its choice (`just build` turns it on).
+    if not (Path(runtime.build) / "CMakeCache.txt").exists():
+        configure_args.append("-DMAINSTREAM_BUILD_TESTS=OFF")
     rocm = rocm_root()
     if rocm:
         for name, value in (
