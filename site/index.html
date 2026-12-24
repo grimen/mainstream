@@ -593,8 +593,8 @@
       <li><a href="#why">Why</a></li>
       <li><a href="#how">How it works</a></li>
       <li><a href="#today">Status</a></li>
-      <li><a href="#parity">Parity</a></li>
       <li><a href="#start">Quickstart</a></li>
+      <li><a href="#parity">Parity</a></li>
       <li><a href="#roadmap">Roadmap</a></li>
       <li><a href="#possible">Legal</a></li>
       <li><a href="#faq">FAQ</a></li>
@@ -848,11 +848,46 @@
   </div>
 </section>
 
+<!-- ======================= QUICKSTART ======================= -->
+<section id="start" aria-labelledby="start-h">
+  <div class="wrap">
+    <p class="stage"><i style="--c:var(--yellow)" aria-hidden="true">■</i> Stage 05 · Quickstart</p>
+    <h2 id="start-h">Run.</h2>
+    <p class="lede">From a fresh clone to a running pipeline. You need x86-64 Linux, an RX 7900-series card, <a class="ref" data-ref="ROCm" href="https://rocm.docs.amd.com/">ROCm</a> 7.2 and <a class="ref" data-ref="Mesa" href="https://www.mesa3d.org/">Mesa</a>'s <a class="ref" data-ref="VA-API" href="https://github.com/intel/libva">VA-API</a> driver. Unit tests run without a GPU.</p>
+
+    <h3 class="qs-h">Two one-command demos</h3>
+    <div class="term">
+      <div class="bar" aria-hidden="true"><i style="--c:var(--red)"></i><i style="--c:var(--lime)"></i><i style="--c:var(--blue)"></i><span>~/mainstream</span></div>
+      <ol>
+        <li><code class="c" id="qsd0">git clone --recurse-submodules https://github.com/grimen/mainstream.git &amp;&amp; cd mainstream</code><button type="button" class="cp" data-copy="qsd0" aria-label="Copy the clone command">copy</button><span class="d">the same clone as the step-by-step path below</span></li>
+        <li><code class="c" id="qsdj">sh scripts/install-just.sh</code><button type="button" class="cp" data-copy="qsdj" aria-label="Copy the just install command">copy</button><span class="d">pinned, checksum-verified <a class="ref" data-ref="just" href="https://just.systems/">just</a> in <code>~/.local/bin</code>, no sudo; skipped if you have it. If <code><a class="ref" data-ref="just" href="https://just.systems/">just</a></code> is then not found: <code>export PATH="$HOME/.local/bin:$PATH"</code></span></li>
+        <li><code class="c" id="qsd1">just ds-setup</code><button type="button" class="cp" data-copy="qsd1" aria-label="Copy the DeepStream setup command">copy</button><span class="d">builds the runtime; installs host packages only if any are missing (about 2.5 min)</span></li>
+        <li><code class="c" id="qsd2">just ds-demo</code><button type="button" class="cp" data-copy="qsd2" aria-label="Copy the DeepStream demo command">copy</button><span class="d"><a class="ref" data-ref="DeepStream" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/index.html">DeepStream</a> detection with YOLO11n on <a class="ref" data-ref="MIGraphX" href="https://rocm.docs.amd.com/projects/AMDMIGraphX/en/latest/">MIGraphX</a> on 12 frames of a street photo; about 3 s once the model is compiled</span></li>
+        <li><code class="c" id="qsd3">just savant-setup</code><button type="button" class="cp" data-copy="qsd3" aria-label="Copy the Savant setup command">copy</button><span class="d"><a class="ref" data-ref="Savant" href="https://github.com/insight-platform/Savant">Savant</a> checkout, virtualenv, pinned model and clip, build</span></li>
+        <li><code class="c" id="qsd4">just savant-demo</code><button type="button" class="cp" data-copy="qsd4" aria-label="Copy the Savant demo command">copy</button><span class="d">an unmodified <a class="ref" data-ref="Savant" href="https://github.com/insight-platform/Savant">Savant</a> module detects, tracks and draws 9,184 road-traffic frames at about 35–43 FPS</span></li>
+      </ol>
+    </div>
+    <h3 class="qs-h">Or step by step</h3>
+    <div class="term">
+      <div class="bar" aria-hidden="true"><i style="--c:var(--red)"></i><i style="--c:var(--lime)"></i><i style="--c:var(--blue)"></i><span>~/mainstream</span></div>
+      <ol>
+        <li><code class="c" id="qs1">rocminfo | grep -m1 gfx</code><button type="button" class="cp" data-copy="qs1" aria-label="Copy command 1">copy</button><span class="d">check the GPU is visible (<a class="ref" data-ref="gfx1100" href="https://llvm.org/docs/AMDGPUUsage.html#processors">gfx1100</a>)</span></li>
+        <li><code class="c" id="qs2">git clone --recurse-submodules https://github.com/grimen/mainstream.git &amp;&amp; cd mainstream</code><button type="button" class="cp" data-copy="qs2" aria-label="Copy command 2">copy</button><span class="d">submodules pin <a class="ref" data-ref="NVIDIA" href="https://www.nvidia.com/">NVIDIA</a>'s sample repos</span></li>
+        <li><code class="c" id="qs3">sudo sh scripts/install-cpu-deps.sh</code><button type="button" class="cp" data-copy="qs3" aria-label="Copy command 3">copy</button><span class="d"><a class="ref" data-ref="just" href="https://just.systems/">just</a>, <a class="ref" data-ref="GStreamer" href="https://gstreamer.freedesktop.org/">GStreamer</a>, <a class="ref" data-ref="gst-libav" href="https://gstreamer.freedesktop.org/modules/gst-libav.html">gst-libav</a>, Python packages</span></li>
+        <li><code class="c" id="qs4">just test</code><button type="button" class="cp" data-copy="qs4" aria-label="Copy command 4">copy</button><span class="d">build every library and plugin, run <a class="ref" data-ref="CTest" href="https://cmake.org/cmake/help/latest/manual/ctest.1.html">CTest</a></span></li>
+        <li><code class="c" id="qs5">export GST_PLUGIN_PATH="$PWD/build/gst-plugins"</code><button type="button" class="cp" data-copy="qs5" aria-label="Copy command 5">copy</button><span class="d">the only switch between <a class="ref" data-ref="DeepStream" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/index.html">DeepStream</a> and mainstream</span></li>
+        <li><code class="c" id="qs6">gst-launch-1.0 filesrc location=clip.mp4 ! qtdemux ! h264parse ! nvv4l2decoder ! m.sink_0 nvstreammux name=m batch-size=1 width=1280 height=720 ! nvvideoconvert ! nvdsosd ! nvvideoconvert ! nvv4l2h264enc ! h264parse ! mp4mux ! filesink location=out.mp4</code><button type="button" class="cp" data-copy="qs6" aria-label="Copy command 6">copy</button><span class="d">GPU decode → batch → OSD → encode. Add <code><a class="ref" data-ref="nvinfer" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvinfer.html">nvinfer</a></code> after the muxer, as on <a class="ref" data-ref="NVIDIA" href="https://www.nvidia.com/">NVIDIA</a></span></li>
+      </ol>
+    </div>
+    <p class="qs-foot">Porting an existing app? Swap <a class="ref" data-ref="TensorRT" href="https://developer.nvidia.com/tensorrt">TensorRT</a> <code>.engine</code> files for <a class="ref" data-ref="ONNX" href="https://onnx.ai/">ONNX</a>, port your own <a class="ref" data-ref="CUDA" href="https://developer.nvidia.com/cuda/toolkit">CUDA</a> kernels with <code><a class="ref" data-ref="hipify" href="https://github.com/ROCm/HIPIFY">hipify</a></code>. That's it. <a href="https://github.com/grimen/mainstream#porting-notes">Porting notes <span aria-hidden="true">→</span></a></p>
+  </div>
+</section>
+
 <!-- ======================= PARITY (generated by site/build_parity.py) ======================= -->
 <!-- parity:start -->
 <section id="parity" aria-labelledby="parity-h">
   <div class="wrap">
-    <p class="stage"><i style="--c:var(--lime)" aria-hidden="true">■</i> Stage 05 · Feature &amp; coverage matrix</p>
+    <p class="stage"><i style="--c:var(--lime)" aria-hidden="true">■</i> Stage 06 · Feature &amp; coverage matrix</p>
     <h2 id="parity-h">Features, modules, and apps — with coverage.</h2>
     <p class="lede">Every runtime module (<a href="https://github.com/grimen/mainstream/blob/main/tests/coverage/baseline-gpu.json">68 locked areas</a>), every page of the <a href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_Overview.html">DeepStream 9.1 documentation</a>, and every upstream example and <a class="ref" data-ref="Savant" href="https://github.com/insight-platform/Savant">Savant</a> sample (<a href="https://github.com/grimen/mainstream/blob/main/tests/parity/features.tsv">tests/parity/features.tsv</a>). GPU % is locked line coverage on an <a class="ref" data-ref="AMD" href="https://www.amd.com/en/products/graphics/desktops/radeon.html">AMD</a> <a class="ref" data-ref="RX 7900 XT" href="https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7900xt.html">RX 7900 XT</a> eGPU (OCuLink PCIe 4.0 ×4); CPU % is locked line coverage in the CPU container. Feature and example rows show coverage of the mainstream runtime module(s) they exercise plus their <a class="ref" data-ref="CTest" href="https://cmake.org/cmake/help/latest/manual/ctest.1.html">CTest</a> mapping. Run <code><a class="ref" data-ref="just" href="https://just.systems/">just</a> parity</code> for live per-test pass/fail verdicts on your hardware.</p>
 
@@ -1278,40 +1313,6 @@
 </section>
 <!-- parity:end -->
 
-<!-- ======================= QUICKSTART ======================= -->
-<section id="start" aria-labelledby="start-h">
-  <div class="wrap">
-    <p class="stage"><i style="--c:var(--yellow)" aria-hidden="true">■</i> Stage 06 · Quickstart</p>
-    <h2 id="start-h">Run.</h2>
-    <p class="lede">From a fresh clone to a running pipeline. You need x86-64 Linux, an RX 7900-series card, <a class="ref" data-ref="ROCm" href="https://rocm.docs.amd.com/">ROCm</a> 7.2 and <a class="ref" data-ref="Mesa" href="https://www.mesa3d.org/">Mesa</a>'s <a class="ref" data-ref="VA-API" href="https://github.com/intel/libva">VA-API</a> driver. Unit tests run without a GPU.</p>
-
-    <h3 class="qs-h">Two one-command demos</h3>
-    <div class="term">
-      <div class="bar" aria-hidden="true"><i style="--c:var(--red)"></i><i style="--c:var(--lime)"></i><i style="--c:var(--blue)"></i><span>~/mainstream</span></div>
-      <ol>
-        <li><code class="c" id="qsd0">git clone --recurse-submodules https://github.com/grimen/mainstream.git &amp;&amp; cd mainstream</code><button type="button" class="cp" data-copy="qsd0" aria-label="Copy the clone command">copy</button><span class="d">the same clone as the step-by-step path below</span></li>
-        <li><code class="c" id="qsdj">sh scripts/install-just.sh</code><button type="button" class="cp" data-copy="qsdj" aria-label="Copy the just install command">copy</button><span class="d">pinned, checksum-verified <a class="ref" data-ref="just" href="https://just.systems/">just</a> in <code>~/.local/bin</code>, no sudo; skipped if you have it. If <code><a class="ref" data-ref="just" href="https://just.systems/">just</a></code> is then not found: <code>export PATH="$HOME/.local/bin:$PATH"</code></span></li>
-        <li><code class="c" id="qsd1">just ds-setup</code><button type="button" class="cp" data-copy="qsd1" aria-label="Copy the DeepStream setup command">copy</button><span class="d">builds the runtime; installs host packages only if any are missing (about 2.5 min)</span></li>
-        <li><code class="c" id="qsd2">just ds-demo</code><button type="button" class="cp" data-copy="qsd2" aria-label="Copy the DeepStream demo command">copy</button><span class="d"><a class="ref" data-ref="DeepStream" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/index.html">DeepStream</a> detection with YOLO11n on <a class="ref" data-ref="MIGraphX" href="https://rocm.docs.amd.com/projects/AMDMIGraphX/en/latest/">MIGraphX</a> on 12 frames of a street photo; about 3 s once the model is compiled</span></li>
-        <li><code class="c" id="qsd3">just savant-setup</code><button type="button" class="cp" data-copy="qsd3" aria-label="Copy the Savant setup command">copy</button><span class="d"><a class="ref" data-ref="Savant" href="https://github.com/insight-platform/Savant">Savant</a> checkout, virtualenv, pinned model and clip, build</span></li>
-        <li><code class="c" id="qsd4">just savant-demo</code><button type="button" class="cp" data-copy="qsd4" aria-label="Copy the Savant demo command">copy</button><span class="d">an unmodified <a class="ref" data-ref="Savant" href="https://github.com/insight-platform/Savant">Savant</a> module detects, tracks and draws 9,184 road-traffic frames at about 35–43 FPS</span></li>
-      </ol>
-    </div>
-    <h3 class="qs-h">Or step by step</h3>
-    <div class="term">
-      <div class="bar" aria-hidden="true"><i style="--c:var(--red)"></i><i style="--c:var(--lime)"></i><i style="--c:var(--blue)"></i><span>~/mainstream</span></div>
-      <ol>
-        <li><code class="c" id="qs1">rocminfo | grep -m1 gfx</code><button type="button" class="cp" data-copy="qs1" aria-label="Copy command 1">copy</button><span class="d">check the GPU is visible (<a class="ref" data-ref="gfx1100" href="https://llvm.org/docs/AMDGPUUsage.html#processors">gfx1100</a>)</span></li>
-        <li><code class="c" id="qs2">git clone --recurse-submodules https://github.com/grimen/mainstream.git &amp;&amp; cd mainstream</code><button type="button" class="cp" data-copy="qs2" aria-label="Copy command 2">copy</button><span class="d">submodules pin <a class="ref" data-ref="NVIDIA" href="https://www.nvidia.com/">NVIDIA</a>'s sample repos</span></li>
-        <li><code class="c" id="qs3">sudo sh scripts/install-cpu-deps.sh</code><button type="button" class="cp" data-copy="qs3" aria-label="Copy command 3">copy</button><span class="d"><a class="ref" data-ref="just" href="https://just.systems/">just</a>, <a class="ref" data-ref="GStreamer" href="https://gstreamer.freedesktop.org/">GStreamer</a>, <a class="ref" data-ref="gst-libav" href="https://gstreamer.freedesktop.org/modules/gst-libav.html">gst-libav</a>, Python packages</span></li>
-        <li><code class="c" id="qs4">just test</code><button type="button" class="cp" data-copy="qs4" aria-label="Copy command 4">copy</button><span class="d">build every library and plugin, run <a class="ref" data-ref="CTest" href="https://cmake.org/cmake/help/latest/manual/ctest.1.html">CTest</a></span></li>
-        <li><code class="c" id="qs5">export GST_PLUGIN_PATH="$PWD/build/gst-plugins"</code><button type="button" class="cp" data-copy="qs5" aria-label="Copy command 5">copy</button><span class="d">the only switch between <a class="ref" data-ref="DeepStream" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/index.html">DeepStream</a> and mainstream</span></li>
-        <li><code class="c" id="qs6">gst-launch-1.0 filesrc location=clip.mp4 ! qtdemux ! h264parse ! nvv4l2decoder ! m.sink_0 nvstreammux name=m batch-size=1 width=1280 height=720 ! nvvideoconvert ! nvdsosd ! nvvideoconvert ! nvv4l2h264enc ! h264parse ! mp4mux ! filesink location=out.mp4</code><button type="button" class="cp" data-copy="qs6" aria-label="Copy command 6">copy</button><span class="d">GPU decode → batch → OSD → encode. Add <code><a class="ref" data-ref="nvinfer" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvinfer.html">nvinfer</a></code> after the muxer, as on <a class="ref" data-ref="NVIDIA" href="https://www.nvidia.com/">NVIDIA</a></span></li>
-      </ol>
-    </div>
-    <p class="qs-foot">Porting an existing app? Swap <a class="ref" data-ref="TensorRT" href="https://developer.nvidia.com/tensorrt">TensorRT</a> <code>.engine</code> files for <a class="ref" data-ref="ONNX" href="https://onnx.ai/">ONNX</a>, port your own <a class="ref" data-ref="CUDA" href="https://developer.nvidia.com/cuda/toolkit">CUDA</a> kernels with <code><a class="ref" data-ref="hipify" href="https://github.com/ROCm/HIPIFY">hipify</a></code>. That's it. <a href="https://github.com/grimen/mainstream#porting-notes">Porting notes <span aria-hidden="true">→</span></a></p>
-  </div>
-</section>
 
 <!-- ======================= ROADMAP ======================= -->
 <section id="roadmap" aria-labelledby="roadmap-h">
