@@ -1803,64 +1803,65 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
   document.querySelectorAll("#faq details").forEach(d => d.addEventListener("toggle", () => { if (d.open && seen) play(); }));
 })();
 
-/* ---------- parity summary: the six scoreboard numbers roll up from 0, once, when first seen ---------- */
+/* ---------- parity: the six scoreboard numbers roll up from 0, and a scan line sweeps the visible part of the table.
+   Both replay each time they come back into view; the sweep waits for the count-up when both are on screen. ---------- */
 (() => {
-  const sum = document.querySelector("#parity .pm-sum");
-  if (!sum || !("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.classList.contains("still")) return;
+  const sum = document.querySelector("#parity .pm-sum"), box = document.querySelector("#parity .pm-scroll");
+  const root = document.documentElement;
+  if (!sum || !box || !("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const still = () => root.classList.contains("still");
   /* each <b> holds e.g. "99.95%", "68/68", "120/122", "1,036": roll the first number, keep the rest */
   const items = [...sum.querySelectorAll("dd b")].map(b => {
     const m = b.textContent.match(/^([\d,]+(?:\.(\d+))?)(.*)$/);
     return m && { b, end: b.textContent, v: +m[1].replace(/,/g, ""), dp: (m[2] || "").length, comma: m[1].includes(","), rest: m[3] };
   }).filter(Boolean);
   const fmt = (x, it) => it.comma ? Math.round(x).toLocaleString("en-US") : x.toFixed(it.dp);
-  items.forEach(it => { it.b.setAttribute("aria-label", it.end); it.b.textContent = fmt(0, it) + it.rest; });
-  const io = new IntersectionObserver(es => {
-    if (!es.some(e => e.isIntersecting)) return;
-    io.disconnect();
+  let counting = false, sweeping = false, sweepWanted = false;
+  const count = () => {
+    if (counting || still()) return;
+    counting = true;
+    items.forEach(it => it.b.setAttribute("aria-label", it.end));
     const t0 = performance.now(), DUR = 1800;
     const step = (t) => {
-      const u = Math.min(1, (t - t0) / DUR), e = 1 - Math.pow(1 - u, 3);
-      if (document.documentElement.classList.contains("still")) { items.forEach(it => it.b.textContent = it.end); return; }
+      const u = Math.min(1, (t - t0) / DUR);
       items.forEach((it, i) => {
         const ui = Math.min(1, Math.max(0, (u * DUR - i * 90) / (DUR - 450))), ei = 1 - Math.pow(1 - ui, 3);
-        it.b.textContent = ui < 1 ? fmt(it.v * ei, it) + it.rest : it.end;
+        it.b.textContent = ui < 1 && !still() ? fmt(it.v * ei, it) + it.rest : it.end;
       });
-      if (u < 1 || items.some(it => it.b.textContent !== it.end)) requestAnimationFrame(step);
-      else { items.forEach(it => it.b.removeAttribute("aria-label")); document.dispatchEvent(new Event("ms:sumdone")); }
+      if (u < 1 && !still()) requestAnimationFrame(step);
+      else { items.forEach(it => { it.b.textContent = it.end; it.b.removeAttribute("aria-label"); }); counting = false; if (sweepWanted) sweep(); }
     };
     requestAnimationFrame(step);
-  }, { threshold: 0.5 });
-  io.observe(sum);
-})();
-
-/* ---------- parity matrix: after the count-up, a scan line sweeps the table's first screen once ---------- */
-(() => {
-  const box = document.querySelector("#parity .pm-scroll");
-  if (!box || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  let done = false;
+  };
   const sweep = () => {
-    if (done || document.documentElement.classList.contains("still")) return;
-    done = true;
-    const top = box.getBoundingClientRect().top, y0 = Math.max(0, -top) + (top < 0 ? 70 : 0), h = Math.max(200, Math.min(box.offsetHeight - y0, innerHeight - Math.max(0, top)));
+    sweepWanted = false;
+    if (sweeping || still()) return;
+    if (counting) { sweepWanted = true; return; }
+    const top = box.getBoundingClientRect().top, y0 = top < 0 ? -top + 70 : 0;
+    const h = Math.max(160, Math.min(box.offsetHeight - y0, innerHeight - Math.max(0, top)));
     const dur = 1400, line = document.createElement("div");
+    sweeping = true;
     line.className = "scan"; line.setAttribute("aria-hidden", "true");
     line.style.top = y0 + "px"; line.style.setProperty("--h", h + "px"); line.style.setProperty("--dur", dur + "ms");
     box.append(line);
-    const btop = box.getBoundingClientRect().top;
     box.querySelectorAll("td.cov").forEach(td => {
-      const y = td.getBoundingClientRect().top - btop - y0;
+      const y = td.getBoundingClientRect().top - top - y0;
       if (y < 0 || y > h) return;
       td.style.setProperty("--d", Math.round(y / h * dur) + "ms"); td.classList.add("lit");
       td.addEventListener("animationend", () => td.classList.remove("lit"), { once: true });
     });
-    line.addEventListener("animationend", () => line.remove());
+    line.addEventListener("animationend", () => { line.remove(); sweeping = false; });
   };
-  document.addEventListener("ms:sumdone", () => {
-    /* start once the table's top is on screen; if it already is, start now */
-    if (box.getBoundingClientRect().top < innerHeight - 120) { sweep(); return; }
-    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); setTimeout(sweep, 200); } }, { rootMargin: "0px 0px -120px 0px" });
-    io.observe(box);
-  });
+  /* replay on every new entry: an element counts as "in" while it is on screen, and leaving re-arms it */
+  const watch = (el, opts, run) => {
+    let inside = false;
+    new IntersectionObserver(es => es.forEach(e => {
+      if (e.isIntersecting && !inside) { inside = true; run(); }
+      else if (!e.isIntersecting) inside = false;
+    }), opts).observe(el);
+  };
+  watch(sum, { threshold: 0.5 }, count);
+  watch(box, { rootMargin: "0px 0px -140px 0px" }, () => setTimeout(sweep, 150));
 })();
 
 /* ---------- pause / play animations; the choice is remembered ---------- */
