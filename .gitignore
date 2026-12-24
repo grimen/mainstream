@@ -47,3 +47,6 @@ src/bindings/cvcuda/_shim/
 
 # default ./mainstream quickstart / just ds-demo project
 /mainstream-demo/
+
+# Savant test clips, built by tests/apps/savant_compat/fetch_media.py
+/tests/fixtures/savant_compat/media/

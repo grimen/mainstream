@@ -243,7 +243,9 @@ def media_clip(media_key):
     media = json.loads((ROOT / "tests/fixtures/savant_compat/media.json").read_text())[media_key]
     clip = ROOT / media["path"]
     if not clip.exists():
-        raise FileNotFoundError(f"Savant fixture {clip} is missing; run the Savant profile setup")
+        raise FileNotFoundError(
+            f"Savant fixture {clip} is missing; run the Savant profile setup or tests/apps/savant_compat/fetch_media.py"
+        )
     if clip.is_dir():
         expected_files = json.loads((ROOT / media["sha256_manifest"]).read_text())["files"]
         actual_files = {path.name for path in clip.iterdir() if path.is_file()}
@@ -414,9 +416,7 @@ def proot_with_hosts(work, command):
         + "\n".join(line for line in host_rules if not line.lstrip().startswith("hosts:"))
         + "\n"
     )
-    return [
-        "proot", "-b", f"{hosts}:/etc/hosts", "-b", f"{nsswitch}:/etc/nsswitch.conf", *command
-    ]
+    return ["proot", "-b", f"{hosts}:/etc/hosts", "-b", f"{nsswitch}:/etc/nsswitch.conf", *command]
 
 
 def prepare_face_index(work, build):
@@ -1708,7 +1708,9 @@ def run_module(spec, work, build):
                 "otelcol",
                 "docker.io/otel/opentelemetry-collector:0.114.0",
                 {},
-                mounts=[(ROOT / "tests/fixtures/savant_compat/otelcol.yml", "/etc/otelcol/config.yml")],
+                mounts=[
+                    (ROOT / "tests/fixtures/savant_compat/otelcol.yml", "/etc/otelcol/config.yml")
+                ],
                 arguments=["--config=/etc/otelcol/config.yml"],
             )
             time.sleep(3)
@@ -1868,13 +1870,20 @@ def run_module(spec, work, build):
                             [
                                 "ffmpeg",
                                 "-nostdin",
-                                "-v", "error",
-                                "-i", str(clip),
-                                "-frames:v", str(input_spec["h264_excerpt_frames"]),
-                                "-c:v", "libx264",
-                                "-preset", "medium",
-                                "-crf", "18",
-                                "-pix_fmt", "yuv420p",
+                                "-v",
+                                "error",
+                                "-i",
+                                str(clip),
+                                "-frames:v",
+                                str(input_spec["h264_excerpt_frames"]),
+                                "-c:v",
+                                "libx264",
+                                "-preset",
+                                "medium",
+                                "-crf",
+                                "18",
+                                "-pix_fmt",
+                                "yuv420p",
                                 "-an",
                                 str(excerpt),
                             ],
