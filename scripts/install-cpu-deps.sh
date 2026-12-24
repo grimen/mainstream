@@ -200,34 +200,10 @@ install_just() {
             fi
             ;;
     esac
-    # Other distros: the pinned musl release, checked against its sha256.
-    just_version=1.40.0
-    case "$(uname -m)" in
-        x86_64) just_arch=x86_64 just_sha=181b91d0ceebe8a57723fb648ed2ce1a44d849438ce2e658339df4f8db5f1263 ;;
-        aarch64 | arm64) just_arch=aarch64 just_sha=d065d0df1a1f99529869fba8a5b3e0a25c1795b9007099b00dfabe29c7c1f7b6 ;;
-        *)
-            echo "install just from https://just.systems for $(uname -m)" >&2
-            return 1
-            ;;
-    esac
-    need_cmd curl || {
-        echo "curl is required to install just on this distro" >&2
-        return 1
-    }
+    # Other distros: the pinned, sha256-checked release.
     sudo_cmd=
     [ "$(id -u)" -eq 0 ] || sudo_cmd=sudo
-    tmp=$(mktemp -d)
-    curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
-        -o "$tmp/just.tar.gz" \
-        "https://github.com/casey/just/releases/download/$just_version/just-$just_version-$just_arch-unknown-linux-musl.tar.gz"
-    if ! echo "$just_sha  $tmp/just.tar.gz" | sha256sum -c - >/dev/null; then
-        echo "just $just_version download does not match its pinned sha256" >&2
-        rm -rf "$tmp"
-        return 1
-    fi
-    tar -xzf "$tmp/just.tar.gz" -C "$tmp" just
-    $sudo_cmd install -m 755 "$tmp/just" /usr/local/bin/just
-    rm -rf "$tmp"
+    $sudo_cmd sh "$(dirname "$0")/install-just.sh" --to /usr/local/bin
 }
 
 do_install() {

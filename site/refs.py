@@ -76,6 +76,7 @@ REFS = [
     ("ZLUDA", "https://github.com/vosen/ZLUDA"),
     ("Savant", "https://github.com/insight-platform/Savant"),
     ("CTest", "https://cmake.org/cmake/help/latest/manual/ctest.1.html"),
+    ("just", "https://just.systems/"),
     ("Apache-2.0", "https://www.apache.org/licenses/LICENSE-2.0"),
     # --- trackers and models ---
     ("IOU", "https://ieeexplore.ieee.org/document/8078516"),

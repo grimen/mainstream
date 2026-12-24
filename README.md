@@ -214,7 +214,10 @@ Three rules keep it honest:
 
 ## Quickstart
 
-Two one-command demos show the whole stack on an AMD GPU. Each has a setup step and a run step:
+Two one-command demos show the whole stack on an AMD GPU. Each has a setup step and a run step.
+They use [`just`](https://just.systems/). If you do not have it, `sh scripts/install-just.sh`
+installs the pinned, checksum-verified release into `~/.local/bin` without sudo.
+
 
 | Demo | Setup (once) | Run | What you get |
 |---|---|---|---|
