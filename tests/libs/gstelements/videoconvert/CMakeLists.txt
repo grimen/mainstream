@@ -118,6 +118,8 @@ if(TARGET gstelements_videoconvert_hip)
 endif()
 
 # Host (CPU) contract tests: colour, geometry, caps, NVMM/DMABuf/VA host paths.
+# PkgConfig is loaded above only on GPU builds; a CPU-only configure needs it here too.
+find_package(PkgConfig REQUIRED)
 pkg_check_modules(VCONV_GSTCHECK REQUIRED IMPORTED_TARGET gstreamer-check-1.0)
 pkg_check_modules(VCONV_GSTALLOC REQUIRED IMPORTED_TARGET gstreamer-allocators-1.0)
 add_executable(test_nvvideoconvert_host test_nvvideoconvert_host.c)
