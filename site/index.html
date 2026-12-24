@@ -412,6 +412,14 @@
   .chip.st-progress[aria-pressed="true"] { color: var(--yellow); } .chip.st-fail[aria-pressed="true"] { color: var(--red); } .chip.st-planned[aria-pressed="true"], .chip.st-out[aria-pressed="true"] { color: var(--ink); }
   .pm-count { color: var(--mute); font-size: 12px; margin: 0 0 10px; }
   .pm-scroll { border: 1px solid var(--line); }  /* no inner scroll box: the table flows with the page */
+  /* first view: a rainbow scan line sweeps the visible part of the table and lights each coverage number as it passes */
+  .pm-scroll { position: relative; }
+  .pm-scroll .scan { position: absolute; left: 0; right: 0; top: 0; height: 2px; pointer-events: none; z-index: 2;
+    background: linear-gradient(90deg, #ff2e3a, #e68d2f, #cabd20, #a6e000, #64d9a3, #00d6c4, #23beda, #3f7dff); box-shadow: 0 0 14px rgba(0,214,196,.6);
+    animation: scan var(--dur) linear forwards; }
+  @keyframes scan { 0% { transform: translateY(0); opacity: 1; } 92% { opacity: 1; } 100% { transform: translateY(var(--h)); opacity: 0; } }
+  .pm td.cov.lit { animation: lit .5s steps(2); animation-delay: var(--d); }
+  @keyframes lit { 0% { color: #fff; text-shadow: 0 0 10px currentColor; } }
   .pm { width: 100%; border-collapse: collapse; font-size: 13px; }
   .pm thead th.amd { color: var(--ink); }
   .pm thead th { position: sticky; top: var(--hdr); z-index: 3; white-space: nowrap; background: #000; text-align: left; font-weight: 400; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--mute); padding: 10px 14px; border-bottom: 1px solid var(--line); }
@@ -1818,11 +1826,41 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
         it.b.textContent = ui < 1 ? fmt(it.v * ei, it) + it.rest : it.end;
       });
       if (u < 1 || items.some(it => it.b.textContent !== it.end)) requestAnimationFrame(step);
-      else items.forEach(it => it.b.removeAttribute("aria-label"));
+      else { items.forEach(it => it.b.removeAttribute("aria-label")); document.dispatchEvent(new Event("ms:sumdone")); }
     };
     requestAnimationFrame(step);
   }, { threshold: 0.5 });
   io.observe(sum);
+})();
+
+/* ---------- parity matrix: after the count-up, a scan line sweeps the table's first screen once ---------- */
+(() => {
+  const box = document.querySelector("#parity .pm-scroll");
+  if (!box || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  let done = false;
+  const sweep = () => {
+    if (done || document.documentElement.classList.contains("still")) return;
+    done = true;
+    const top = box.getBoundingClientRect().top, h = Math.max(200, Math.min(box.offsetHeight, innerHeight - Math.max(0, top)));
+    const dur = 1400, line = document.createElement("div");
+    line.className = "scan"; line.setAttribute("aria-hidden", "true");
+    line.style.setProperty("--h", h + "px"); line.style.setProperty("--dur", dur + "ms");
+    box.append(line);
+    const btop = box.getBoundingClientRect().top;
+    box.querySelectorAll("td.cov").forEach(td => {
+      const y = td.getBoundingClientRect().top - btop;
+      if (y < 0 || y > h) return;
+      td.style.setProperty("--d", Math.round(y / h * dur) + "ms"); td.classList.add("lit");
+      td.addEventListener("animationend", () => td.classList.remove("lit"), { once: true });
+    });
+    line.addEventListener("animationend", () => line.remove());
+  };
+  document.addEventListener("ms:sumdone", () => {
+    /* start once the table's top is on screen; if it already is, start now */
+    if (box.getBoundingClientRect().top < innerHeight * 0.85) { sweep(); return; }
+    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); sweep(); } }, { rootMargin: "0px 0px -15% 0px" });
+    io.observe(box);
+  });
 })();
 
 /* ---------- pause / play animations; the choice is remembered ---------- */
