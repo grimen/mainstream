@@ -39,8 +39,11 @@ nothing else under `--out` is touched.
 
 ## Result on the RX 7900 XT
 
-All 9,184 frames to a clean end of stream, H.264 1280x720: 215 s with the model
-cached (about 43 FPS including startup), 305 s on the first run. Detections:
+All 9,184 frames to a clean end of stream, H.264 1280x720. In a Release tree
+(`build/` first created by `just savant-setup`): 215 s with the model cached
+(about 43 FPS including startup), 305 s on the first run. In a Debug tree
+(`just ds-setup` or `just build` first, the order the Quickstart lists): 261 s
+cached, about 35 FPS. Detections and tracks are the same in both. Detections:
 car 87,478, truck 5,501, bus 2,507, person 788, motorcycle 62, across 1,093 IOU
 track IDs. The IOU tracker starts a new ID when it loses an object, so read the
 track count as IDs, not as vehicles.

@@ -227,7 +227,7 @@ installs the pinned, checksum-verified release into `~/.local/bin` without sudo.
 The two are not the same size. The DeepStream demo is detection only, on 12 frames of one
 still street photo. The Savant demo tracks objects through a 306 s traffic clip. Measured on
 the RX 7900 XT: a clean `ds-setup` takes about 2.5 minutes, and the Savant demo runs all
-9,184 frames at about 43 FPS. `ds-setup` installs host packages only when
+9,184 frames at about 35–43 FPS (Debug or Release build). `ds-setup` installs host packages only when
 the dependency check fails. Without a GPU, the DeepStream demo falls back to a labelled
 CPU video demo with no inference.
 
@@ -445,27 +445,24 @@ just savant-demo
 
 To run your own module the same way, instead of using Savant's NVIDIA Docker images:
 
-1. Run `just savant-setup`, or build mainstream (Quickstart steps 1–3), install Savant's
-   Python package and build its GStreamer pieces (`gst_plugins/`,
-   `libgstsavantframemeta.so`, and the `gst-python` plugin).
-2. Put mainstream **first** on each search path:
+1. Run `just savant-setup`.
+2. In your module YAML, set `model.format: onnx` for each `nvinfer@...` element.
+3. Set the search paths, with mainstream **first**, and run the module with the
+   virtualenv's Python (`.venv`, or `$SAVANT_VENV`). The system Python lacks Savant's
+   packages:
 
    ```bash
-   export GST_PLUGIN_PATH="$PWD/build/gst-plugins:<gst-python plugin dir>:<savant>/gst_plugins"
+   S=examples/savant
+   export GST_PLUGIN_PATH="$PWD/build/gst-plugins:$S/gst_plugins:$S/adapters/gst/gst_plugins:$PWD/.venv/gst-python"
+   export PYTHONPATH="$PWD/src/bindings:$PWD/build/savant:$S:$S/gst_plugins/python:$S/adapters/gst/gst_plugins/python"
+   export LD_LIBRARY_PATH="$PWD/build/libs:$PWD/build/savant:$(.venv/bin/python -c 'import savant_rs, pathlib; print(pathlib.Path(savant_rs.__path__[0]).parent / "savant_rs.libs")'):/opt/rocm/lib"
+   .venv/bin/python -m savant.entrypoint path/to/module.yml
    ```
 
-   ```bash
-   export PYTHONPATH="$PWD/src/bindings:<savant checkout>"
-   ```
-
-3. In your module YAML, set `model.format: onnx` for each `nvinfer@...` element.
-4. Run the module:
-
-   ```bash
-   python -m savant.entrypoint path/to/module.yml
-   ```
-
-`tools/savant_demo/demo.py` sets every variable for this and is the shortest working example.
+   `.venv/gst-python` exists only where `setup.sh` had no root to install `gst-python`
+   (Arch). `environment()` in [`tools/savant_demo/demo.py`](tools/savant_demo/demo.py)
+   is the reference for these variables, plus the model cache and ZeroMQ endpoints; copy
+   it for your own launcher.
 
 [`tests/savant_parity/test_two_run.py`](tests/savant_parity/test_two_run.py) is a
 complete working launcher. It writes a YOLO11n detector module, sets every

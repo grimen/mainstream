@@ -39,6 +39,7 @@
 One-command demos (AMD GPU):
 
 ```bash
+git clone --recurse-submodules https://github.com/grimen/mainstream.git && cd mainstream
 sh scripts/install-just.sh             # only if just is missing; no sudo
 just ds-setup && just ds-demo          # DeepStream: YOLO11n on MIGraphX
 just savant-setup && just savant-demo  # Savant: detect, track and draw a road-traffic clip
