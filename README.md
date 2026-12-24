@@ -218,11 +218,13 @@ Two one-command demos show the whole stack on an AMD GPU. Each has a setup step 
 
 | Demo | Setup (once) | Run | What you get |
 |---|---|---|---|
-| DeepStream | `just ds-setup` | `just ds-demo` | YOLO11n on MIGraphX over a street scene, H.264 output (about 3 s once the model is compiled) |
+| DeepStream | `just ds-setup` | `just ds-demo` | YOLO11n on MIGraphX on 12 frames of one street photo (detection only), H.264 output (about 3 s once the model is compiled) |
 | Savant | `just savant-setup` | `just savant-demo` | An unmodified Savant module on a 5-minute road-traffic clip: YOLO11n detection, IOU tracking, Savant's own drawing, H.264 output ([tools/savant_demo](tools/savant_demo/README.md)) |
 
-Measured on the RX 7900 XT: a clean `ds-setup` takes about 2.5 minutes, and the Savant
-demo runs all 9,184 frames at about 43 FPS. `ds-setup` installs host packages only when
+The two are not the same size. The DeepStream demo is detection only, on 12 frames of one
+still street photo. The Savant demo tracks objects through a 306 s traffic clip. Measured on
+the RX 7900 XT: a clean `ds-setup` takes about 2.5 minutes, and the Savant demo runs all
+9,184 frames at about 43 FPS. `ds-setup` installs host packages only when
 the dependency check fails. Without a GPU, the DeepStream demo falls back to a labelled
 CPU video demo with no inference.
 
@@ -296,8 +298,9 @@ cd mainstream
 ```
 
 The submodules under [`examples/`](examples) hold pinned upstream sample
-repositories (`examples/nvidia/` and `examples/savant`). They are only needed to
-run those examples.
+repositories (`examples/nvidia/` and `examples/savant`). `just build` and `just test`
+need them, because the test tree compiles against them. `just ds-setup` and
+`just ds-demo` do not, and `just savant-setup` fetches the ones it uses.
 
 ### 2. Install the build dependencies
 
