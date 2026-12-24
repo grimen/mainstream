@@ -216,7 +216,8 @@ Three rules keep it honest:
 
 Two one-command demos show the whole stack on an AMD GPU. Each has a setup step and a run step.
 They use [`just`](https://just.systems/). If you do not have it, `sh scripts/install-just.sh`
-installs the pinned, checksum-verified release into `~/.local/bin` without sudo.
+installs the pinned, checksum-verified release into `~/.local/bin` without sudo. If `just`
+is still not found afterwards, run `export PATH="$HOME/.local/bin:$PATH"`.
 
 
 | Demo | Setup (once) | Run | What you get |
