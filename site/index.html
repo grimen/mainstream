@@ -329,8 +329,9 @@
   .swap { position: relative; }
   .swap.armed tr:not(.done) td.from s { text-decoration-color: transparent; }
   .swap.armed tr:not(.done) td.from::after { opacity: .15; }
-  .swap.armed tr:not(.done) td.to > * { opacity: 0; transform: translateY(-16px); }
-  .swap.armed tr.done td.to > * { transition: opacity .2s steps(2), transform .25s steps(3); }
+  .swap.armed tr:not(.done) td.to > * { opacity: .16; filter: grayscale(1); }
+  .swap.armed tr.done td.to > * { animation: lit-up .35s steps(3); }
+  @keyframes lit-up { 0% { opacity: .16; transform: translateY(-6px); filter: grayscale(1) brightness(2); } 50% { filter: brightness(1.8); } }
   .swap.armed tr.done td.from s { transition: text-decoration-color .2s steps(2); }
   .swap .sprite { position: absolute; left: 0; top: 0; width: 13px; height: 22px; pointer-events: none; z-index: 3; filter: drop-shadow(0 0 6px rgba(255,255,255,.35)); }
   .swap .px { position: absolute; width: 6px; height: 6px; pointer-events: none; z-index: 2; }
