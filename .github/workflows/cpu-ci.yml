@@ -1,5 +1,8 @@
 # Independent CPU jobs run concurrently. Keep Required checks stable for
 # branch protection when the test partition changes.
+# GitHub-hosted runners only: pull requests must never reach a self-hosted machine.
+# Test jobs build in the ROCm dev image: the CPU build compiles against the HIP
+# headers and runtime library even where no GPU is present.
 name: CPU CI
 on:
   pull_request:
@@ -15,7 +18,7 @@ jobs:
   lint:
     name: CPU / Lint
     if: vars.MAINSTREAM_CI_ENABLED == 'true'
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     container: ubuntu:24.04
     steps:
       - name: Install Git
@@ -41,7 +44,7 @@ jobs:
   boundary:
     name: CPU / Closed Library Link Check
     if: vars.MAINSTREAM_CI_ENABLED == 'true'
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     steps:
       - name: Check Out Source
         uses: actions/checkout@v5
@@ -51,8 +54,8 @@ jobs:
   unit:
     name: CPU / Unit Tests
     if: vars.MAINSTREAM_CI_ENABLED == 'true'
-    runs-on: [self-hosted, Linux, X64]
-    container: ubuntu:24.04
+    runs-on: ubuntu-24.04
+    container: rocm/dev-ubuntu-24.04:7.2
     steps:
       - name: Install Git
         run: apt-get update -qq && apt-get install -y -qq git
@@ -66,8 +69,8 @@ jobs:
   conformance:
     name: CPU / Conformance Tests
     if: vars.MAINSTREAM_CI_ENABLED == 'true'
-    runs-on: [self-hosted, Linux, X64]
-    container: ubuntu:24.04
+    runs-on: ubuntu-24.04
+    container: rocm/dev-ubuntu-24.04:7.2
     steps:
       - name: Install Git
         run: apt-get update -qq && apt-get install -y -qq git
@@ -81,8 +84,8 @@ jobs:
   native-samples:
     name: CPU / Native Sample Tests
     if: vars.MAINSTREAM_CI_ENABLED == 'true'
-    runs-on: [self-hosted, Linux, X64]
-    container: ubuntu:24.04
+    runs-on: ubuntu-24.04
+    container: rocm/dev-ubuntu-24.04:7.2
     steps:
       - name: Install Git
         run: apt-get update -qq && apt-get install -y -qq git
@@ -96,8 +99,8 @@ jobs:
   python-samples:
     name: CPU / Python Sample Tests
     if: vars.MAINSTREAM_CI_ENABLED == 'true'
-    runs-on: [self-hosted, Linux, X64]
-    container: ubuntu:24.04
+    runs-on: ubuntu-24.04
+    container: rocm/dev-ubuntu-24.04:7.2
     steps:
       - name: Install Git
         run: apt-get update -qq && apt-get install -y -qq git
@@ -113,8 +116,8 @@ jobs:
   service-maker-samples:
     name: CPU / Service Maker Sample Tests
     if: vars.MAINSTREAM_CI_ENABLED == 'true'
-    runs-on: [self-hosted, Linux, X64]
-    container: ubuntu:24.04
+    runs-on: ubuntu-24.04
+    container: rocm/dev-ubuntu-24.04:7.2
     steps:
       - name: Install Git
         run: apt-get update -qq && apt-get install -y -qq git
@@ -128,8 +131,8 @@ jobs:
   bindings:
     name: CPU / Bindings and Symbols
     if: vars.MAINSTREAM_CI_ENABLED == 'true'
-    runs-on: [self-hosted, Linux, X64]
-    container: ubuntu:24.04
+    runs-on: ubuntu-24.04
+    container: rocm/dev-ubuntu-24.04:7.2
     steps:
       - name: Install Git
         run: apt-get update -qq && apt-get install -y -qq git
@@ -146,8 +149,8 @@ jobs:
   parity:
     name: CPU / Contract Tests
     if: vars.MAINSTREAM_CI_ENABLED == 'true'
-    runs-on: [self-hosted, Linux, X64]
-    container: ubuntu:24.04
+    runs-on: ubuntu-24.04
+    container: rocm/dev-ubuntu-24.04:7.2
     steps:
       - name: Install Git
         run: apt-get update -qq && apt-get install -y -qq git
@@ -161,7 +164,7 @@ jobs:
   coverage:
     name: CPU / Native Coverage
     if: vars.MAINSTREAM_CI_ENABLED == 'true'
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     container: rocm/dev-ubuntu-24.04:7.2
     env:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
@@ -202,7 +205,7 @@ jobs:
     name: CPU / Required Checks
     if: always() && vars.MAINSTREAM_CI_ENABLED == 'true'
     needs: [lint, boundary, unit, conformance, native-samples, python-samples, service-maker-samples, bindings, parity, coverage]
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     steps:
       - name: Verify Every CPU Check Passed
         env:
