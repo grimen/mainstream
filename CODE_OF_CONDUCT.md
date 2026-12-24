@@ -1,3 +1,4 @@
+<!-- mainstream change notice: complaints go to GitHub issues instead of NVIDIA's address; see patches/0007-security-policy.md. -->
 # Contributor Covenant Code of Conduct
 
 ## Overview
@@ -63,10 +64,11 @@ further defined and clarified by project maintainers.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported by contacting GitHub_Conduct@nvidia.com. All complaints will be reviewed and
-investigated and will result in a response that is deemed necessary and appropriate
-to the circumstances. The project team is obligated to maintain confidentiality with
-regard to the reporter of an incident. Further details of specific enforcement policies
+reported by opening a GitHub issue in this repository
+(<https://github.com/grimen/mainstream/issues/new>). Issues are public: describe
+what happened, and leave out personal details you do not want published. All
+complaints will be reviewed and investigated and will result in a response that is
+deemed necessary and appropriate to the circumstances. Further details of specific enforcement policies
 may be posted separately. 
 
 Project maintainers who do not follow or enforce the Code of Conduct in good
