@@ -117,7 +117,7 @@ results come from the test suite, not from this page: see [Parity](#parity).
 | Area | State |
 |---|---|
 | **DeepStream feature parity** | **120/122 (98.4%)** DeepStream 9.1 documented features and **149/150 (99.3%)** upstream apps (33/33 SDK, Service Maker, reference, Python, TAO, `yolo_deepstream`, 42/43 Savant) mapped to CTests. `just parity` reports live pass/fail/not-proven/no-test verdicts ([Parity](#parity)) |
-| **Savant** | 42/43 in-scope samples mapped to acceptance tests, including local KVS and fake-camera GigE ([how to run](tests/apps/savant_compat/README.md)); `nanosam` remains explicitly unsupported (`torch2trt`) |
+| **Savant** | 42/43 in-scope samples mapped to acceptance tests, including local KVS and fake-camera GigE ([how to run](tests/apps/savant_compat/README.md)); `nanosam` remains explicitly unsupported (`torch2trt`). One-command flagship demo: `just savant-setup && just savant-demo` ([Savant](#run-savant-pipelines)) |
 | **Core elements** | `nvv4l2decoder`, `nvstreammux`/`nvstreamdemux`, `nvinfer` (primary, secondary, ROI, live on-the-fly `model-engine-file` reload + `"model-updated"` signal), `nvtracker`, `nvvideoconvert`, `nvdsosd`, `nvmultistreamtiler`, `nvdsanalytics`, `nvdspreprocess`, `nvmsgconv`/`nvmsgbroker`, `nvv4l2h264enc`/`h265enc` |
 | **Python & Service Maker** | `pyds` bindings, Service Maker (C++, Python Flow/Pipeline API, and plugin modules), CuPy on HIP |
 | **AMD companion tooling** | Clean-room portable tools for [AutoMagicCalib](tools/amc_amd/README.md) (`calibration.json` DLT+RQ), [Inference Builder & MCP server](tools/inference_builder_amd/README.md) (JSON-RPC 2.0 stdio), [Accuracy eval](tools/accuracy/README.md) (KITTI mAP & quantization drift), [PipeTuner](tools/pipetuner/README.md) (multi-objective search & Pareto frontier), and bundled coding-agent skills (`skills/`) |
@@ -214,16 +214,24 @@ Three rules keep it honest:
 
 ## Quickstart
 
-The easiest path is the user CLI. It selects a real YOLO/MIGraphX demo on a supported AMD
-host and a clearly labelled CPU video demo (no inference) elsewhere:
+Two one-command demos show the whole stack on an AMD GPU. Each has a setup step and a run step:
+
+| Demo | Setup (once) | Run | What you get |
+|---|---|---|---|
+| DeepStream | `just ds-setup` | `just ds-demo` | YOLO11n on MIGraphX over a street scene, H.264 output (about 3 s once the model is compiled) |
+| Savant | `just savant-setup` | `just savant-demo` | An unmodified Savant module on a 5-minute road-traffic clip: YOLO11n detection, IOU tracking, Savant's own drawing, H.264 output ([tools/savant_demo](tools/savant_demo/README.md)) |
+
+Measured on the RX 7900 XT: a clean `ds-setup` takes about 2.5 minutes, and the Savant
+demo runs all 9,184 frames at about 43 FPS. `ds-setup` installs host packages only when
+the dependency check fails. Without a GPU, the DeepStream demo falls back to a labelled
+CPU video demo with no inference.
+
+The `just` recipes wrap the user CLI, which you can also call directly:
 
 ```bash
 ./mainstream setup --install-deps  # explicit host dependency installation
 ./mainstream quickstart            # guided create → build → assets → run
 ```
-
-The same two steps as `just` recipes: `just ds-setup` and `just ds-demo` (non-interactive).
-The Savant equivalents are `just savant-setup` and `just savant-demo`.
 
 For a non-interactive first run, use `./mainstream quickstart --yes`. Or choose a project
 explicitly:
@@ -417,13 +425,24 @@ encoders and `pyds`, which mainstream provides. Acceptance uses the pinned
 fixes are explicit, and the harness uses no per-test CUDA/TensorRT stand-ins or
 process hooks.
 
-Today it runs from that Savant source checkout with Savant's Python package installed,
-instead of Savant's NVIDIA Docker images:
+The quickest way in is the flagship demo. `just savant-setup` prepares everything in one
+command: the Savant checkout, a virtualenv with savant-rs and the ROCm CuPy/OpenCV wheels
+(no PyTorch or CUDA wheels), the hash-pinned model and clip, and the build. `just savant-demo`
+then detects, tracks and draws people and vehicles with an unmodified Savant module and
+writes `build/savant_demo/road-traffic/road_traffic/video.mov`
+([`tools/savant_demo`](tools/savant_demo/README.md)):
 
-1. Build mainstream (Quickstart steps 1–3).
-2. Install Savant's Python package and build its GStreamer pieces (`gst_plugins/`,
+```bash
+just savant-setup   # once
+just savant-demo
+```
+
+To run your own module the same way, instead of using Savant's NVIDIA Docker images:
+
+1. Run `just savant-setup`, or build mainstream (Quickstart steps 1–3), install Savant's
+   Python package and build its GStreamer pieces (`gst_plugins/`,
    `libgstsavantframemeta.so`, and the `gst-python` plugin).
-3. Put mainstream **first** on each search path:
+2. Put mainstream **first** on each search path:
 
    ```bash
    export GST_PLUGIN_PATH="$PWD/build/gst-plugins:<gst-python plugin dir>:<savant>/gst_plugins"
@@ -433,12 +452,14 @@ instead of Savant's NVIDIA Docker images:
    export PYTHONPATH="$PWD/src/bindings:<savant checkout>"
    ```
 
-4. In your module YAML, set `model.format: onnx` for each `nvinfer@...` element.
-5. Run the module:
+3. In your module YAML, set `model.format: onnx` for each `nvinfer@...` element.
+4. Run the module:
 
    ```bash
    python -m savant.entrypoint path/to/module.yml
    ```
+
+`tools/savant_demo/demo.py` sets every variable for this and is the shortest working example.
 
 [`tests/savant_parity/test_two_run.py`](tests/savant_parity/test_two_run.py) is a
 complete working launcher. It writes a YOLO11n detector module, sets every
@@ -449,14 +470,6 @@ environment variable, runs it twice, and compares the object output. Run it with
 Each cataloged sample has its own acceptance test (`savant_compat_<sample>`).
 NanoSAM is marked unsupported because its canonical mask decoder requires
 TensorRT/Torch-TensorRT. See the [run commands](tests/apps/savant_compat/README.md).
-The quickest way in is the flagship demo. It detects, tracks and draws people and
-vehicles on a road-traffic clip with an unmodified Savant module
-([`tools/savant_demo`](tools/savant_demo/README.md)):
-
-```bash
-just savant-setup   # once: Savant checkout, venv, model, clip, build
-just savant-demo    # writes build/savant_demo/.../video.mov
-```
 
 ## Porting notes
 

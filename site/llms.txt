@@ -30,11 +30,20 @@
 
 - Levels 0–2 (audit, portable core, first end-to-end): done
 - Level 3, parity: measured per run by `just parity`
-- Level 4, I/O and Savant: encode and message brokers done; every Savant sample is a parity row
+- Level 4, I/O and Savant: encode and message brokers done; every Savant sample is a parity row; one-command Savant setup and flagship demo done
 - Level 5, hardening and 1.0: stress tests, leak hunting, Instinct and RDNA4 validation, benchmarks, packages, migration guide, first release
 - Level 6, Intel: after 1.0
 
 ## Quickstart
+
+One-command demos (AMD GPU):
+
+```bash
+just ds-setup && just ds-demo          # DeepStream: YOLO11n on MIGraphX
+just savant-setup && just savant-demo  # Savant: detect, track and draw a road-traffic clip
+```
+
+Step by step:
 
 ```bash
 git clone --recurse-submodules https://github.com/grimen/mainstream.git && cd mainstream
