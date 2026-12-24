@@ -350,6 +350,63 @@ static void test_va_timeline(const char *factory, guint bframes, gboolean seek)
     gst_object_unref(pipe);
 }
 
+/* Encode sessions one after another in a process, while another VA display is
+ * open (#1214): a one-frame session as Savant's encoder check makes, then longer
+ * ones. Each reaches EOS with one coded AU per frame, the first one an IRAP
+ * picture that h265parse accepts. */
+static void test_va_sequential_sessions(void)
+{
+    static const struct {
+        guint frames, width, height;
+    } runs[] = {{1, 256, 256}, {30, 1280, 720}, {30, 1280, 720}, {1, 256, 256}, {30, 1280, 720}};
+    GstElement *hold = gst_parse_launch("videotestsrc ! video/x-raw,format=NV12 ! vapostproc ! "
+                                        "video/x-raw(memory:VAMemory) ! fakesink",
+                                        NULL);
+    CHECK(hold && gst_element_set_state(hold, GST_STATE_PAUSED) != GST_STATE_CHANGE_FAILURE &&
+              gst_element_get_state(hold, NULL, NULL, 10 * GST_SECOND) == GST_STATE_CHANGE_SUCCESS,
+          "hold a VA display open");
+    for (guint i = 0; i < G_N_ELEMENTS(runs); i++) {
+        gchar *desc = g_strdup_printf(
+            "videotestsrc num-buffers=%u ! "
+            "video/x-raw,format=NV12,width=%u,height=%u,framerate=30/1 ! "
+            "nvv4l2h265enc name=nvenc hw-encode=true ! h265parse ! "
+            "video/x-h265,stream-format=byte-stream,alignment=au ! appsink name=out sync=false",
+            runs[i].frames, runs[i].width, runs[i].height);
+        GstElement *pipe = gst_parse_launch(desc, NULL);
+        g_free(desc);
+        CHECK(pipe != NULL, "parse sequential session");
+        if (!pipe)
+            break;
+        GstElement *sink = gst_bin_get_by_name(GST_BIN(pipe), "out");
+        GstElement *nvenc = gst_bin_get_by_name(GST_BIN(pipe), "nvenc");
+        gst_element_set_state(pipe, GST_STATE_PLAYING);
+        guint count = 0;
+        GstSample *sample;
+        while ((sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 15 * GST_SECOND))) {
+            GstBuffer *b = gst_sample_get_buffer(sample);
+            if (!count)
+                CHECK(!GST_BUFFER_FLAG_IS_SET(b, GST_BUFFER_FLAG_DELTA_UNIT),
+                      "a session starts with a key frame");
+            CHECK(gst_buffer_get_size(b) > 0, "coded AU has data");
+            count++;
+            gst_sample_unref(sample);
+        }
+        printf("sequential session %u: inner %s coded=%u of %u\n", i,
+               inner_factory_name(nvenc, "enc"), count, runs[i].frames);
+        CHECK(count == runs[i].frames && gst_app_sink_is_eos(GST_APP_SINK(sink)),
+              "sequential session reaches EOS with every frame");
+        CHECK(g_str_has_prefix(inner_factory_name(nvenc, "enc"), "va"), "on the VA encoder");
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        gst_object_unref(nvenc);
+        gst_object_unref(sink);
+        gst_object_unref(pipe);
+    }
+    if (hold) {
+        gst_element_set_state(hold, GST_STATE_NULL);
+        gst_object_unref(hold);
+    }
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -362,6 +419,7 @@ int main(int argc, char **argv)
         return 1;
     }
     CHECK(gst_nv_v4l2_enc_register(NULL), "register nvv4l2h26*enc");
+    test_va_sequential_sessions();
     test_va_encode_coded("nvv4l2h264enc", "", "h264");
     test_va_encode_coded("nvv4l2h265enc", "", "h265");
     test_va_encode_coded("nvv4l2h26xenc", "video/x-h265 !", "h265");

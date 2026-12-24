@@ -255,6 +255,9 @@ struct _GstNvV4l2Enc {
     GstSegment va_in_segment;
     gboolean va_have_in_segment;
     GstClockTime va_shift;
+    gulong va_sink_probe;
+    gulong va_src_probe;
+    gboolean va_coded; /* this session has put out a frame */
 };
 
 #define GST_TYPE_NV_V4L2_ENC (gst_nv_v4l2_enc_get_type())
@@ -810,6 +813,7 @@ static void gst_nv_v4l2_enc_teardown_inner(GstNvV4l2Enc *self)
     drop_child(self, &self->outcaps);
     self->built = FALSE;
     self->dummy = FALSE;
+    self->va_sink_probe = self->va_src_probe = 0;
 }
 
 static gboolean ghost_to(GstNvV4l2Enc *self, GstElement *first, GstElement *last)
@@ -905,6 +909,78 @@ static GstPadProbeReturn va_sink_segment_probe(GstPad *pad, GstPadProbeInfo *inf
     return GST_PAD_PROBE_OK;
 }
 
+/* The VA encode session last stopped on each DRM device, kept open (its element
+ * in PAUSED, outside any bin) until a later one there has coded a frame. Some VCN
+ * firmware/driver stacks hang on the first picture of an encode session begun
+ * after the process's last one was closed; one still open avoids it (#1214).
+ * One session a device stays with the process at most. */
+static GMutex va_parked_lock;
+static GHashTable *va_parked; /* device-path -> GstElement in PAUSED */
+
+/* Closes the parked session of `device`, after `next` (transfer full, may be
+ * NULL) has taken its place. */
+static void va_replace_parked(const gchar *device, GstElement *next)
+{
+    GstElement *old = NULL;
+    gchar *key = NULL;
+    g_mutex_lock(&va_parked_lock);
+    if (!va_parked)
+        va_parked = g_hash_table_new(g_str_hash, g_str_equal);
+    if (g_hash_table_steal_extended(va_parked, device, (gpointer *)&key, (gpointer *)&old))
+        g_free(key);
+    if (next)
+        g_hash_table_insert(va_parked, g_strdup(device), next);
+    g_mutex_unlock(&va_parked_lock);
+    if (old) {
+        gst_element_set_state(old, GST_STATE_NULL);
+        gst_object_unref(old);
+    }
+}
+
+static gchar *va_device_path(GstElement *encoder)
+{
+    gchar *path = NULL;
+    if (have_prop(encoder, "device-path"))
+        g_object_get(encoder, "device-path", &path, NULL);
+    return path ? path : g_strdup("");
+}
+
+/* A VA encoder with caps has opened its session. */
+static gboolean va_session_open(GstNvV4l2Enc *self)
+{
+    if (!self->encoder || !self->va_sink_probe)
+        return FALSE;
+    GstPad *sink = gst_element_get_static_pad(self->encoder, "sink");
+    gboolean open = gst_pad_has_current_caps(sink);
+    gst_object_unref(sink);
+    return open;
+}
+
+/* Moves the encoder, still in PAUSED, from the stopped bin to va_parked. The rest
+ * of the chain is in READY, so no buffer is in the encoder. The chain is rebuilt
+ * by the next READY->PAUSED. */
+static void va_park_session(GstNvV4l2Enc *self)
+{
+    GstElement *encoder = gst_object_ref(self->encoder);
+    GstPad *sink = gst_element_get_static_pad(encoder, "sink");
+    GstPad *src = gst_element_get_static_pad(encoder, "src");
+    gst_pad_remove_probe(sink, self->va_sink_probe);
+    gst_pad_remove_probe(src, self->va_src_probe);
+    gst_object_unref(sink);
+    gst_object_unref(src);
+
+    GstElement *kids[] = {self->nvc, self->vapost, self->outcaps};
+    for (guint i = 0; i < G_N_ELEMENTS(kids); i++) {
+        if (kids[i])
+            gst_element_set_state(kids[i], GST_STATE_NULL);
+    }
+    gst_nv_v4l2_enc_teardown_inner(self);
+    gst_element_set_locked_state(encoder, FALSE);
+    gchar *device = va_device_path(encoder);
+    va_replace_parked(device, encoder);
+    g_free(device);
+}
+
 static GstPadProbeReturn va_src_timeline_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
     GstNvV4l2Enc *self = user;
@@ -925,6 +1001,13 @@ static GstPadProbeReturn va_src_timeline_probe(GstPad *pad, GstPadProbeInfo *inf
         gst_event_unref(ev);
         GST_PAD_PROBE_INFO_DATA(info) = restored;
         return GST_PAD_PROBE_OK;
+    }
+    if (!self->va_coded) {
+        /* This session has coded a frame: the one before it can close. */
+        self->va_coded = TRUE;
+        gchar *device = va_device_path(self->encoder);
+        va_replace_parked(device, NULL);
+        g_free(device);
     }
     GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
     GstClockTime shift = self->va_shift;
@@ -966,15 +1049,17 @@ static gboolean gst_nv_v4l2_enc_build_va(GstNvV4l2Enc *self, const char *factory
     chain[n++] = self->encoder;
     self->va_have_in_segment = FALSE;
     self->va_shift = 0;
+    self->va_coded = FALSE;
     GstPad *sink = gst_element_get_static_pad(self->encoder, "sink");
     GstPad *src = gst_element_get_static_pad(self->encoder, "src");
     if (sink)
-        gst_pad_add_probe(sink,
-                          GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_EVENT_FLUSH,
-                          va_sink_segment_probe, self, NULL);
+        self->va_sink_probe = gst_pad_add_probe(
+            sink, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_EVENT_FLUSH,
+            va_sink_segment_probe, self, NULL);
     if (src)
-        gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
-                          va_src_timeline_probe, self, NULL);
+        self->va_src_probe =
+            gst_pad_add_probe(src, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                              va_src_timeline_probe, self, NULL);
     if (sink)
         gst_object_unref(sink);
     if (src)
@@ -1034,12 +1119,15 @@ static gboolean gst_nv_v4l2_enc_build_inner(GstNvV4l2Enc *self)
     return gst_nv_v4l2_enc_build_dummy(self);
 }
 
-/* nvv4l2h26xenc: the coded format downstream accepts. NULL->READY builds for the
+/* READY->PAUSED. A stop took the chain down with its VA session (va_park_session).
+ * nvv4l2h26xenc: the coded format downstream accepts. NULL->READY builds for the
  * peer seen then; a peer linked later (READY) can ask for the other codec, so
  * READY->PAUSED rebuilds the chain when the answer changed. Children are idle in
  * READY: they go to NULL before removal and follow the bin to PAUSED. */
 static gboolean gst_nv_v4l2_enc_follow_peer(GstNvV4l2Enc *self)
 {
+    if (!self->built)
+        return gst_nv_v4l2_enc_build_inner(self);
     if (GST_NV_V4L2_ENC_GET_CLASS(self)->codec != GST_NV_V4L2_ENC_CODEC_H26X ||
         effective_codec(self) == self->effective)
         return TRUE;
@@ -1067,8 +1155,16 @@ static GstStateChangeReturn gst_nv_v4l2_enc_change_state(GstElement *element,
             return GST_STATE_CHANGE_FAILURE;
         }
     }
+    /* PAUSED->READY closes a VA session: the encoder sits that out. */
+    gboolean park = transition == GST_STATE_CHANGE_PAUSED_TO_READY && va_session_open(self);
+    if (park)
+        gst_element_set_locked_state(self->encoder, TRUE);
     GstStateChangeReturn ret =
         GST_ELEMENT_CLASS(gst_nv_v4l2_enc_parent_class)->change_state(element, transition);
+    if (park && ret != GST_STATE_CHANGE_FAILURE)
+        va_park_session(self);
+    else if (park)
+        gst_element_set_locked_state(self->encoder, FALSE);
     if (ret == GST_STATE_CHANGE_FAILURE && transition == GST_STATE_CHANGE_NULL_TO_READY)
         gst_nv_v4l2_enc_teardown_inner(self);
     if (transition == GST_STATE_CHANGE_READY_TO_NULL)
@@ -1540,7 +1636,8 @@ static void gst_nv_v4l2_enc_class_init(GstNvV4l2EncClass *klass)
         gobject_class, PROP_PROFILE,
         g_param_spec_enum("Profile", "Profile", "H.264/H.265 encoder profile", profile_get_type(),
                           0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
-    /* mainstream patch (patches/savant-portable-binding.md): Savant uses the lowercase DeepStream profile alias. */
+    /* mainstream patch (patches/savant-portable-binding.md): Savant uses the lowercase DeepStream
+     * profile alias. */
     g_object_class_install_property(
         gobject_class, PROP_PROFILE_ALIAS,
         g_param_spec_enum("profile", "profile", "H.264/H.265 encoder profile", profile_get_type(),
