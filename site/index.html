@@ -667,6 +667,7 @@
   .final .icon { width: 40px; height: auto; margin-bottom: 26px; }
   .final h2 { font-size: clamp(28px, 4vw, 44px); }
   .final .coin { color: var(--yellow); letter-spacing: .3em; animation: blink 1.1s steps(1) infinite; margin-bottom: 34px; }
+  @media (prefers-reduced-motion: reduce) { .final .coin { animation: none; } }  /* after the rule above, which otherwise wins by order */
   footer { border-top: 1px solid var(--line); padding: 40px 0 56px; color: var(--mute); font-size: 12px; line-height: 1.7; }
   footer .cols { display: flex; gap: 40px; flex-wrap: wrap; justify-content: space-between; margin-bottom: 26px; }
   footer .cols a { color: var(--dim); margin-right: 18px; display: inline-block; padding-block: 6px; }
