@@ -325,16 +325,16 @@
   .swap td.from::after { content: "→"; content: "→" / ""; float: right; color: var(--c); }
   .swap .to b { color: var(--c); }
   .swap .to small { display: block; color: var(--dim); font-size: 13px; }
-  /* first view: row by row, the NVIDIA part is struck out, the arrow fires, and the open part slides in */
-  .swap.armed td.from s { text-decoration: none; position: relative; }
-  .swap.armed td.from s::after { content: ""; position: absolute; left: -2px; right: -2px; top: 52%; height: 2px; background: rgba(255,46,58,.75); transform: scaleX(0); transform-origin: left; }
-  .swap.armed td.from::after { opacity: .15; }
-  .swap.armed td.to > * { opacity: 0; transform: translateX(-14px); }
-  .swap.go td.from s::after { transform: none; transition: transform .3s steps(6); transition-delay: calc(var(--i) * 380ms); }
-  .swap.go td.from::after { opacity: 1; transition: opacity .1s; transition-delay: calc(var(--i) * 380ms + 300ms); animation: swap-arrow .4s steps(2) calc(var(--i) * 380ms + 300ms); }
-  .swap.go td.to > * { opacity: 1; transform: none; transition: opacity .25s steps(3), transform .25s steps(3); transition-delay: calc(var(--i) * 380ms + 380ms); }
-  .swap.go td.from { transition: color .3s; transition-delay: calc(var(--i) * 380ms + 300ms); }
-  @keyframes swap-arrow { 50% { transform: translateX(6px); } }
+  /* power-up run: the logo's pixel icon dashes along each row, bursts the NVIDIA part into pixels and drops in the open part */
+  .swap { position: relative; }
+  .swap.armed tr:not(.done) td.from s { text-decoration-color: transparent; }
+  .swap.armed tr:not(.done) td.from::after { opacity: .15; }
+  .swap.armed tr:not(.done) td.to > * { opacity: 0; transform: translateY(-16px); }
+  .swap.armed tr.done td.to > * { transition: opacity .2s steps(2), transform .25s steps(3); }
+  .swap.armed tr.done td.from s { transition: text-decoration-color .2s steps(2); }
+  .swap .sprite { position: absolute; left: 0; top: 0; width: 13px; height: 22px; pointer-events: none; z-index: 3; filter: drop-shadow(0 0 6px rgba(255,255,255,.35)); }
+  .swap .px { position: absolute; width: 6px; height: 6px; pointer-events: none; z-index: 2; }
+  .swap .up { position: absolute; pointer-events: none; z-index: 3; font-weight: 700; font-size: 13px; letter-spacing: .08em; }
   .after { margin-top: 28px; font-size: 18px; }
   .after b { color: var(--lime); }
   @media (max-width: 640px) { .clone code { max-width: 62vw; } .swap thead { display: none; } .swap tr, .swap td { display: block; } .swap td.from { width: auto; padding-bottom: 0; border-top-width: 2px; } .swap td.to { border-top: 0; padding-top: 6px; } .swap td.from::after { content: none; } }
@@ -1882,17 +1882,71 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
   watch(sum, { threshold: 0.5 }, count);
 })();
 
-/* ---------- why: each closed part is struck out and swapped for its open replacement, row by row ---------- */
+/* ---------- why: a power-up run. The logo's pixel icon dashes along each row, the NVIDIA part bursts into pixels,
+   and the open part drops in with a +1. Replays each time the table comes back into view. ---------- */
 (() => {
-  const t = document.querySelector("#why .swap");
-  if (!t || !("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.classList.contains("still")) return;
-  [...t.tBodies[0].rows].forEach((tr, i) => tr.style.setProperty("--i", i));
+  const t = document.querySelector("#why .swap"), icon = document.querySelector(".site .brand .ic");
+  const root = document.documentElement;
+  if (!t || !icon || !("IntersectionObserver" in window) || !t.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const rows = [...t.tBodies[0].rows];
+  let run = 0;
+  const still = () => root.classList.contains("still");
+  const reset = () => { run++; t.querySelectorAll(".sprite, .px, .up").forEach(n => n.remove()); rows.forEach(r => r.classList.remove("done")); t.classList.add("armed"); };
+  const finish = () => { run++; t.querySelectorAll(".sprite, .px, .up").forEach(n => n.remove()); rows.forEach(r => r.classList.add("done")); };
+  const wait = (ms) => new Promise(r => setTimeout(r, ms));
+  const burst = (el, colour) => {
+    const tb = t.getBoundingClientRect(), b = el.getBoundingClientRect();
+    for (let k = 0; k < 16; k++) {
+      const px = document.createElement("i");
+      px.className = "px"; px.setAttribute("aria-hidden", "true");
+      px.style.background = k % 3 ? colour : "#777";
+      const x = b.left - tb.left + Math.random() * b.width, y = b.top - tb.top + Math.random() * b.height;
+      px.style.left = x + "px"; px.style.top = y + "px";
+      t.append(px);
+      const dx = (Math.random() - .3) * 70, dy = -20 - Math.random() * 40;
+      px.animate([{ transform: "translate(0,0)", opacity: 1 }, { transform: `translate(${dx}px, ${dy}px)`, opacity: .8, offset: .5 }, { transform: `translate(${dx * 1.3}px, ${dy + 70}px)`, opacity: 0 }],
+        { duration: 650, easing: "steps(8)" }).finished.then(() => px.remove());
+    }
+  };
+  const play = async () => {
+    reset();
+    const my = run, tb = () => t.getBoundingClientRect();
+    const sprite = icon.cloneNode(true);
+    sprite.classList.remove("ic"); sprite.classList.add("sprite");
+    t.append(sprite);
+    for (const tr of rows) {
+      if (my !== run) return;
+      if (still()) { finish(); return; }
+      const from = tr.cells[0], to = tr.cells[1], old = from.querySelector("s") || from, neu = to.firstElementChild;
+      const T = tb(), fb = from.getBoundingClientRect(), ob = old.getBoundingClientRect(), nb = neu.getBoundingClientRect();
+      const y = fb.top - T.top + fb.height / 2 - 11, x0 = fb.left - T.left + 4, x1 = ob.right - T.left + 4, x2 = nb.left - T.left - 22;
+      const colour = getComputedStyle(tr).getPropertyValue("--c").trim() || "#fff";
+      /* dash to the end of the old part, hopping */
+      await sprite.animate([{ transform: `translate(${x0}px, ${y}px)` }, { transform: `translate(${(x0 + x1) / 2}px, ${y - 8}px)` }, { transform: `translate(${x1}px, ${y}px)` }],
+        { duration: 300, easing: "steps(6)", fill: "forwards" }).finished;
+      if (my !== run) return;
+      burst(old, "#ff2e3a");
+      tr.classList.add("done");
+      /* on to the open part, which drops in with a +1 */
+      await sprite.animate([{ transform: `translate(${x1}px, ${y}px)` }, { transform: `translate(${(x1 + x2) / 2}px, ${y - 10}px)` }, { transform: `translate(${x2}px, ${y}px)` }],
+        { duration: 320, easing: "steps(6)", fill: "forwards" }).finished;
+      if (my !== run) return;
+      const up = document.createElement("span");
+      up.className = "up"; up.setAttribute("aria-hidden", "true"); up.textContent = "+1"; up.style.color = colour;
+      up.style.left = (nb.right - T.left + 10) + "px"; up.style.top = (nb.top - T.top) + "px";
+      t.append(up);
+      up.animate([{ transform: "translateY(0)", opacity: 1 }, { transform: "translateY(-22px)", opacity: 0 }], { duration: 700, easing: "steps(5)" }).finished.then(() => up.remove());
+      await wait(120);
+    }
+    if (my !== run) return;
+    await sprite.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 300, easing: "steps(3)", fill: "forwards" }).finished;
+    sprite.remove();
+  };
   t.classList.add("armed");
-  /* plays when most of the table is on screen, and again each time it comes back; it resets while out of view */
   new IntersectionObserver(es => es.forEach(e => {
-    if (document.documentElement.classList.contains("still")) { t.classList.remove("armed", "go"); return; }
-    if (e.intersectionRatio >= 0.6) { t.classList.add("armed"); requestAnimationFrame(() => t.classList.add("go")); }
-    else if (!e.isIntersecting) { t.classList.add("armed"); t.classList.remove("go"); }
+    if (still()) { finish(); return; }
+    if (e.intersectionRatio >= 0.6) play();
+    else if (!e.isIntersecting) reset();
   }), { threshold: [0, 0.6] }).observe(t);
 })();
 
