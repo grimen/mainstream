@@ -97,9 +97,13 @@ Releases use Conventional Commit titles from squash-merged PRs and
    attaches its archive and checksum to the release.
 
 Both artifact workflows have an additional `!github.event.repository.private` guard.
-A private-repository release cannot publish either artifact. Keep releases as drafts
-until artifacts, release notes, and public visibility are intended.
+A private-repository release cannot publish either artifact. Both also skip releases
+whose tag does not start with `v`, so a page that only hosts files builds nothing.
+Keep releases as drafts until artifacts, release notes, and public visibility are
+intended.
 
-The initial manifest version is `0.0.0`, so the first feature release PR proposes
-`0.1.0`. The bootstrap SHA limits the first changelog to changes after the 2026-11-16
-documentation refresh; release-please ignores it after the first release PR.
+The initial manifest version is `0.0.0`, which release-please treats as "never
+released". `initial-version` in `release-please-config.json` makes the first release PR
+propose `0.1.0`; without it the proposal is `1.0.0`. The bootstrap SHA limits the first
+changelog to changes after the 2026-11-16 documentation refresh; release-please ignores
+it after the first release PR.

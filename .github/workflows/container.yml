@@ -32,6 +32,8 @@ concurrency:
 jobs:
   build:
     name: AMD Runtime Image
+    # Only version releases (vX.Y.Z) build artifacts; other release pages do not.
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-24.04
     steps:
       - name: Free Runner Disk
