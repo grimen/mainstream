@@ -531,6 +531,7 @@
   .cp:hover { color: var(--ink); border-color: var(--dim); }
   .rm-np { color: var(--mute); font-size: 13px; margin: 12px 0 0; }
   .qs-h { font: 600 14px var(--mono); color: var(--dim); text-transform: uppercase; letter-spacing: .06em; margin: 26px 0 10px; }
+  .qs-n { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--mute); }
   .qs-foot { margin-top: 22px; color: var(--dim); font-size: 14px; }
 
   /* ---------- roadmap ---------- */
@@ -1284,7 +1285,7 @@
     <h2 id="start-h">Run.</h2>
     <p class="lede">From a fresh clone to a running pipeline. You need x86-64 Linux, an RX 7900-series card, <a class="ref" data-ref="ROCm" href="https://rocm.docs.amd.com/">ROCm</a> 7.2 and <a class="ref" data-ref="Mesa" href="https://www.mesa3d.org/">Mesa</a>'s <a class="ref" data-ref="VA-API" href="https://github.com/intel/libva">VA-API</a> driver. Unit tests run without a GPU.</p>
 
-    <h3 class="qs-h">Two one-command demos</h3>
+    <h3 class="qs-h">Two one-command demos <span class="qs-n">· after the clone in step 02 below</span></h3>
     <div class="term">
       <div class="bar" aria-hidden="true"><i style="--c:var(--red)"></i><i style="--c:var(--lime)"></i><i style="--c:var(--blue)"></i><span>~/mainstream</span></div>
       <ol>
