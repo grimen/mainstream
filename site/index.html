@@ -183,6 +183,8 @@
   }
   a { color: var(--cyan); text-decoration: none; }
   a:hover { text-decoration: underline; }
+  :is(p, li, dd, td) > a:not(.ref, .btn) { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 3px; }
+  :is(p, li, dd, td) > a:not(.ref, .btn):hover { text-decoration-color: currentColor; }
   code { color: var(--lime); }
   a.ref { color: inherit; text-decoration: underline dotted; text-decoration-color: #6a6a6a; text-underline-offset: 3px; }
   a.ref:hover { color: var(--cyan); text-decoration-color: currentColor; }
@@ -288,7 +290,7 @@
   .cab .row:focus-visible { outline: 1px solid #fff; outline-offset: -1px; }
   .cab .row.amd    { color: #ff2828; }
   .cab .row.nvidia { color: #28e646; }
-  .cab .row.intel  { color: #325aff; }
+  .cab .row.intel  { color: #5a7cff; }  /* Intel blue, lightened to 4.5:1 on black */
   .cab .row.on { background: rgba(255,255,255,.07); }
   .cab .coin { color: var(--yellow); animation: blink 1.1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
@@ -300,7 +302,7 @@
 
   .gpu-cards { border: 1px solid var(--line); background: var(--panel); padding: 26px; min-height: 100%; }
   .gpu-card .tag { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; }
-  .gpu-card .tag.amd { color: #ff2828; } .gpu-card .tag.nvidia { color: #28e646; } .gpu-card .tag.intel { color: #325aff; }
+  .gpu-card .tag.amd { color: #ff2828; } .gpu-card .tag.nvidia { color: #28e646; } .gpu-card .tag.intel { color: #5a7cff; }
   .gpu-card h3 { margin: 6px 0 14px; font-size: 22px; }
   .gpu-card p { color: var(--dim); margin: 0 0 16px; }
   .gpu-card table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -378,6 +380,7 @@
   .pm-search input:focus { outline: 2px solid var(--cyan); outline-offset: 0; border-color: transparent; }
   .pm-search kbd { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); border: 1px solid var(--line); color: var(--mute); font: 12px var(--mono); padding: 0 6px; }
   .pm-group { max-width: 100%; }
+  #parity .pm-scroll { content-visibility: auto; contain-intrinsic-size: auto 6000px; }
   /* own chevron, centred vertically and inset like the text, instead of the browser's arrow on the edge */
   .pm-group select { max-width: 100%; appearance: none; -webkit-appearance: none; cursor: pointer;
     background: #000 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23bbb' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 12px center / 10px 6px;
@@ -415,6 +418,7 @@
   .pm code { color: var(--lime); font-size: .95em; }
   .pm th[scope="row"], .pm td:not(.cov) { overflow-wrap: anywhere; }  /* long paths and CTest regexes wrap instead of widening the table */
   .pm a:not(.ref) { color: inherit; text-decoration: underline; text-decoration-color: #3a3a3a; }
+  .pm :is(td, th) a { display: inline-block; padding-block: 4px; }
   .pm-empty { padding: 24px 14px; color: var(--dim); margin: 0; }
   @media (max-width: 760px) {
     .pm thead { display: none; }
@@ -585,7 +589,7 @@
   .final .coin { color: var(--yellow); letter-spacing: .3em; animation: blink 1.1s steps(1) infinite; margin-bottom: 34px; }
   footer { border-top: 1px solid var(--line); padding: 40px 0 56px; color: var(--mute); font-size: 12px; line-height: 1.7; }
   footer .cols { display: flex; gap: 40px; flex-wrap: wrap; justify-content: space-between; margin-bottom: 26px; }
-  footer .cols a { color: var(--dim); margin-right: 18px; }
+  footer .cols a { color: var(--dim); margin-right: 18px; display: inline-block; padding-block: 6px; }
   footer img { height: 18px; width: auto; }
   footer p { max-width: 90ch; margin: 0; }
 </style>
@@ -802,7 +806,7 @@
     <p class="lede">In July 2026 <a class="ref" data-ref="NVIDIA" href="https://www.nvidia.com/">NVIDIA</a> published the <a class="ref" data-ref="DeepStream" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/index.html">DeepStream</a> 9.1 sources under <a class="ref" data-ref="Apache-2.0" href="https://www.apache.org/licenses/LICENSE-2.0">Apache-2.0</a>. That release contains the whole API (every public header) and most of the implementation, but some libraries behind those headers, and the hardware runtime underneath, still ship only as closed binaries. mainstream keeps everything that is open, rewrites the closed libraries from their open headers, and swaps <a class="ref" data-ref="NVIDIA" href="https://www.nvidia.com/">NVIDIA</a>'s hardware runtime for open backends.</p>
 
     <!-- Fig. 2: the split -->
-    <figure class="fig" id="fig-split">
+    <figure class="fig" id="fig-split" tabindex="0">
       <svg class="split" viewBox="0 0 960 420" role="img" aria-labelledby="fig1-t fig1-d">
         <title id="fig1-t">How mainstream is built from NVIDIA DeepStream 9.1</title>
         <desc id="fig1-d">Left: NVIDIA DeepStream 9.1 in four layers. Public headers and plugin source are Apache-2.0. Some libraries behind the headers and the CUDA, TensorRT and NVDEC runtime are closed. Right: mainstream copies the headers unchanged, forks the open source, rewrites the closed libraries from the open headers, and replaces the runtime with HIP, MIGraphX and VA-API. The closed binaries themselves are never used.</desc>
@@ -1590,8 +1594,11 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
     };
     if (still) draw(0);
     else {
-      const loop = (ms) => { draw(ms / 1000); requestAnimationFrame(loop); };
-      requestAnimationFrame(loop);
+      /* animate only while the figure is on screen */
+      let on = false, raf = 0;
+      const loop = (ms) => { draw(ms / 1000); raf = on ? requestAnimationFrame(loop) : 0; };
+      const seen = new IntersectionObserver(es => { on = es.some(e => e.isIntersecting); if (on && !raf) raf = requestAnimationFrame(loop); });
+      seen.observe(pipe);
     }
   }
   const fig = document.getElementById("fig-pipe");
