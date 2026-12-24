@@ -202,6 +202,15 @@
     border-bottom: 1px solid var(--line);
   }
   .site nav { display: flex; align-items: center; gap: 28px; height: 60px; }
+  /* level bar: fills as you scroll; each section you finish marks its menu item and flashes STAGE CLEAR */
+  .site .lvl { position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; pointer-events: none; transform-origin: left; transform: scaleX(var(--p, 0));
+    background: linear-gradient(90deg, #ff2e3a, #e68d2f, #cabd20, #a6e000, #8add77, #64d9a3, #00d6c4, #23beda, #33a2ed, #3f7dff); }
+  .site ul a { position: relative; }
+  .site ul a.here { color: var(--ink); }
+  .site ul a.clear::after { content: ""; position: absolute; right: -7px; top: 1px; width: 4px; height: 4px; background: var(--lime); }
+  .site .sclear { position: absolute; right: max(24px, calc((100% - 1032px) / 2)); top: calc(100% + 10px); padding: 5px 10px; background: #000; border: 1px solid var(--lime);
+    color: var(--lime); font-size: 11px; font-weight: 700; letter-spacing: .16em; pointer-events: none; animation: sclear 1.6s steps(1) forwards; }
+  @keyframes sclear { 0%, 30%, 60% { opacity: 1; } 15%, 45% { opacity: 0; } 85% { opacity: 1; } 100% { opacity: 0; } }
   .site .brand { display: flex; align-items: center; gap: 10px; color: var(--ink); font-weight: 700; letter-spacing: .02em; }
   .site .brand:hover { text-decoration: none; }
   .site .brand .ic { height: 22px; width: auto; display: block; }
@@ -1949,6 +1958,49 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
     if (e.intersectionRatio >= 0.6) play();
     else if (!e.isIntersecting) reset();
   }), { threshold: [0, 0.6] }).observe(t);
+})();
+
+/* ---------- level bar: scroll progress under the menu; finished sections get a mark and a STAGE CLEAR flash ---------- */
+(() => {
+  const site = document.querySelector(".site");
+  if (!site) return;
+  const bar = document.createElement("div");
+  bar.className = "lvl"; bar.setAttribute("aria-hidden", "true");
+  site.append(bar);
+  const links = new Map([...site.querySelectorAll('ul a[href^="#"]')].map(a => [a.getAttribute("href").slice(1), a]));
+  const secs = [...document.querySelectorAll("main section[id]")].filter(sec => links.has(sec.id));
+  const cleared = new Set();
+  const quiet = () => matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.classList.contains("still");
+  let ready = false;  /* sections already passed when the page opens (reload, deep link) are marked without a flash */
+  const flash = (sec) => {
+    if (quiet()) return;
+    site.querySelectorAll(".sclear").forEach(n => n.remove());
+    const n = (sec.querySelector(".stage")?.textContent.match(/Stage\s+(\d+)/i) || [])[1];
+    const t = document.createElement("div");
+    t.className = "sclear"; t.setAttribute("aria-hidden", "true");
+    t.textContent = n ? `STAGE ${n} CLEAR` : "STAGE CLEAR";
+    site.append(t);
+    t.addEventListener("animationend", () => t.remove());
+  };
+  let raf = 0;
+  const update = () => {
+    raf = 0;
+    const max = document.documentElement.scrollHeight - innerHeight;
+    const p = max > 0 ? Math.min(1, scrollY / max) : 0;
+    bar.style.setProperty("--p", (Math.round(p * 48) / 48).toFixed(4));
+    const line = site.getBoundingClientRect().bottom + 1;
+    let fresh = null;
+    for (const sec of secs) {
+      const r = sec.getBoundingClientRect(), a = links.get(sec.id);
+      a.classList.toggle("here", r.top <= line && r.bottom > line);
+      if (r.bottom <= line + 40 && !cleared.has(sec.id)) { cleared.add(sec.id); a.classList.add("clear"); if (ready) fresh = sec; }
+    }
+    if (fresh) flash(fresh);
+    ready = true;
+  };
+  addEventListener("scroll", () => { if (!raf) raf = requestAnimationFrame(update); }, { passive: true });
+  addEventListener("resize", update);
+  update();
 })();
 
 /* ---------- pause / play animations; the choice is remembered ---------- */
