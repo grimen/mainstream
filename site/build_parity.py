@@ -483,13 +483,18 @@ def fmt_pct(value: float) -> str:
 
 
 def cov_cell(areas: list[str], baseline: dict[str, float]) -> str:
+    """One number per row. A row that uses several modules shows its weakest module,
+    and the tooltip lists each module's own coverage."""
     if not areas:
         return '<td class="cov cov-na">—</td>'
     vals = [baseline[a] for a in areas]
-    lo, hi = min(vals), max(vals)
+    lo = min(vals)
     cls = "cov-hi" if lo >= 99.5 else ("cov-mid" if lo >= 90.0 else "cov-low")
-    text = fmt_pct(lo) if lo == hi else f"{lo:.1f}–{hi:.1f}%"
-    return f'<td class="cov {cls}">{text}</td>'
+    if len(areas) == 1:
+        return f'<td class="cov {cls}">{fmt_pct(lo)}</td>'
+    detail = ", ".join(f"{a.rsplit('/', 1)[-1]} {fmt_pct(baseline[a])}" for a in areas)
+    tip = esc(f"Lowest of {len(areas)} modules: {detail}")
+    return f'<td class="cov {cls}" title="{tip}">{fmt_pct(lo)}<sup aria-hidden="true">min</sup><span class="sr-only"> ({tip})</span></td>'
 
 
 def _submodules() -> list[tuple[str, str, str]]:
@@ -729,8 +734,9 @@ def render_section(report_data: dict | None) -> str:
             f"upstream example and Savant sample ("
             f'<a href="{REPO}/blob/main/tests/parity/features.tsv">tests/parity/features.tsv</a>). '
             "GPU % is locked line coverage on an AMD RX 7900 XT eGPU (OCuLink PCIe 4.0 ×4); "
-            "CPU % is locked line coverage in the CPU container. Feature and example rows show "
-            "coverage of the mainstream runtime module(s) they exercise plus their CTest mapping. "
+            "CPU % is locked line coverage in the CPU container, where GPU-only code paths cannot run. "
+            "Feature and example rows show the coverage of the mainstream module they exercise; "
+            "a row marked <sup>min</sup> uses several modules and shows the lowest of them (hover for each). "
             "Run <code>just parity</code> for live per-test pass/fail verdicts on your hardware."
         )
         summary_html = f"""    <dl class="pm-sum">
