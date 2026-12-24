@@ -180,7 +180,19 @@
   body::after {
     content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 100;
     background: repeating-linear-gradient(to bottom, rgba(255,255,255,.018) 0 1px, transparent 1px 3px);
+    animation: crt-flicker 9s steps(1) infinite;
   }
+  /* CRT glass: a faint phosphor glow behind the page and darker screen corners (no moving parts) */
+  body::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 99;
+    background:
+      radial-gradient(120% 90% at 50% 45%, transparent 62%, rgba(0,0,0,.42) 100%),
+      radial-gradient(60% 45% at 50% 0%, rgba(0,214,196,.035), transparent 70%);
+    box-shadow: inset 0 0 90px rgba(0,0,0,.55);
+  }
+  /* a rare, tiny flicker of the scanlines, like an old tube */
+  @keyframes crt-flicker { 0%, 100% { opacity: 1; } 96.4% { opacity: .55; } 96.8% { opacity: 1; } 97.4% { opacity: .7; } 97.8% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { body::after { animation: none; } }
   a { color: var(--cyan); text-decoration: none; }
   a:hover { text-decoration: underline; }
   :is(main, footer) :is(p, li, dd, td) > a:not(.ref, .btn) { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 3px; }
@@ -420,7 +432,6 @@
   .pm-search input:focus { outline: 2px solid var(--cyan); outline-offset: 0; border-color: transparent; }
   .pm-search kbd { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); border: 1px solid var(--line); color: var(--mute); font: 12px var(--mono); padding: 0 6px; }
   .pm-group { max-width: 100%; }
-  #parity .pm-scroll { content-visibility: auto; contain-intrinsic-size: auto 6000px; }
   /* own chevron, centred vertically and inset like the text, instead of the browser's arrow on the edge */
   .pm-group select { max-width: 100%; appearance: none; -webkit-appearance: none; cursor: pointer;
     background: #000 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23bbb' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 12px center / 10px 6px;
@@ -445,6 +456,14 @@
   .pm thead th { position: sticky; top: var(--hdr); z-index: 3; white-space: nowrap; background: #000; text-align: left; font-weight: 400; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--mute); padding: 10px 14px; border-bottom: 1px solid var(--line); }
   .pm tr.grp th { position: sticky; top: calc(var(--hdr) + var(--pm-head, 35px)); z-index: 2; background: #111; text-align: left; font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); padding: 8px 14px; }
   .pm tr.grp .n { color: var(--mute); margin-left: 6px; }
+  /* sections start closed (script adds the buttons, so without script every row shows) */
+  .pm tbody.shut tr:not(.grp) { display: none; }
+  .pm tr.grp .tg { all: inherit; display: flex; align-items: baseline; gap: 10px; width: 100%; cursor: pointer; padding: 0; position: static; }
+  .pm tr.grp .tg::before { content: "+"; display: inline-block; width: 1ch; color: var(--yellow); font-weight: 700; }
+  .pm tr.grp .tg[aria-expanded="true"]::before { content: "\2212"; }
+  .pm tr.grp .tg:hover, .pm tr.grp .tg:focus-visible { color: var(--ink); }
+  .pm tr.grp .tg:focus-visible { outline: 2px solid var(--yellow); outline-offset: 4px; }
+  .pm tr.grp .tg .n { margin-left: 0; }
   .pm th[scope="row"], .pm td { padding: 10px 14px; border-top: 1px solid #1a1a1a; vertical-align: top; text-align: left; }
   .pm th.f { font-weight: 600; width: 28%; }
   .pm td.nv { color: var(--dim); width: 20%; }
@@ -1587,6 +1606,24 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
   const bodies = [...sec.querySelectorAll("tbody")];
   const rows = bodies.flatMap(b => [...b.querySelectorAll("tr:not(.grp)")].map(tr => ({ tr, b, text: tr.textContent.toLowerCase().replace(/\s+/g, " ") })));
   const chips = [...sec.querySelectorAll(".chip")];
+  /* each section starts closed behind a heading button with its totals; a filter opens the sections it matches */
+  const opened = new Set();
+  bodies.forEach(b => {
+    const th = b.querySelector("tr.grp th");
+    const bt = document.createElement("button");
+    bt.type = "button"; bt.className = "tg";
+    if (!b.id) b.id = "pm-" + b.dataset.group;
+    bt.setAttribute("aria-controls", b.id);
+    bt.append(...th.childNodes); th.append(bt);
+    bt.addEventListener("click", () => {
+      if (b.classList.contains("shut")) opened.add(b); else opened.delete(b);
+      setOpen(b, b.classList.contains("shut"));
+    });
+    b.tg = bt;
+  });
+  const setOpen = (b, open) => { b.classList.toggle("shut", !open); b.tg.setAttribute("aria-expanded", open); };
+  bodies.forEach(b => setOpen(b, false));
+  let filtering = false;
   // A query token matches if it is a substring, or a subsequence inside one word with few gaps (typos, abbreviations).
   const words = t => t.split(/[^a-z0-9]+/).filter(Boolean);
   rows.forEach(r => { r.words = words(r.text); r.flat = r.text.replace(/[^a-z0-9]/g, ""); });
@@ -1608,6 +1645,8 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
       r.tr.hidden = !show; if (show) n++;
     }
     bodies.forEach(b => (b.hidden = !b.querySelector("tr:not(.grp):not([hidden])")));
+    filtering = !!(toks.length || on.length || g.value);
+    bodies.forEach(b => setOpen(b, filtering ? !b.hidden : opened.has(b)));
     const tally = (kind) => [rows.filter(r => r.b.dataset.kind === kind).length, rows.filter(r => r.b.dataset.kind === kind && !r.tr.hidden).length];
     const [mAll, mShown] = tally("module"), [fAll, fShown] = tally("docs"), [aAll, aShown] = tally("apps");
     const part = (shown, all, label) => (shown === all ? `${all} ${label}` : `${shown} of ${all} ${label}`);
@@ -1634,7 +1673,7 @@ const lbl = document.createElement("span"); lbl.textContent = "phase 5 of 6"; bb
       sec.querySelectorAll("tr.hit").forEach(tr => tr.classList.remove("hit"));
       let k = 0;
       for (const r of rows) {
-        if (r.tr.hidden) continue;
+        if (r.tr.hidden || r.b.classList.contains("shut")) continue;
         const y = r.tr.getBoundingClientRect().top;
         if (y > innerHeight) break;
         if (y < 0) continue;
