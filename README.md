@@ -33,7 +33,7 @@ open ones:
 | CUDA kernels | **HIP** kernels (convert, scale, OSD, ROI crop) |
 | TensorRT | **MIGraphX**, loading the ONNX model named in your nvinfer config |
 | NVDEC / NVENC | **VA-API** decode and encode (VCN), with a software fallback |
-| closed tracker libraries | open IOU, SORT, ByteTrack, NvDCF and MaskTracker behind the NvMOT ABI |
+| closed tracker libraries | open IOU, DeepSORT, NvDCF and MaskTracker behind the NvMOT ABI |
 
 Your pipeline, your configs and your Python probes stay the same. You change the
 plugin path, not your application.
@@ -524,7 +524,7 @@ The full list of nvinfer keys and how each is handled is in
 - [x] HIP kernels for convert, scale, OSD and ROI crop
 - [x] `nvinfer` on MIGraphX: primary, secondary, ROI, DBScan/NMS clustering, tensor metadata, and on-the-fly `model-engine-file` live reload (`"model-updated"` signal)
 - [x] Clean-room AMD companion tooling: [AutoMagicCalib](tools/amc_amd/README.md), [Inference Builder & MCP](tools/inference_builder_amd/README.md), [KITTI accuracy eval](tools/accuracy/README.md), [PipeTuner](tools/pipetuner/README.md), and coding-agent skill tests
-- [x] `nvtracker` with IOU, SORT, ByteTrack, NvDCF and MaskTracker
+- [x] `nvtracker` with IOU, DeepSORT, NvDCF and MaskTracker
 - [x] VA-API decode and H.264/H.265 encode
 - [x] `nvmsgconv` / `nvmsgbroker` with JSON payloads, file and memory sinks, and optional Kafka and Redis
 - [x] `pyds` bindings, Service Maker, CuPy on HIP, `ms_cudart` CUDA-runtime shim
