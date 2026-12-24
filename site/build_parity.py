@@ -857,7 +857,7 @@ def render_section(report_data: dict | None) -> str:
     return f"""{START}
 <section id="parity" aria-labelledby="parity-h">
   <div class="wrap">
-    <p class="stage"><i style="--c:var(--lime)" aria-hidden="true">■</i> Stage 06 · Feature &amp; coverage matrix</p>
+    <p class="stage"><i style="--c:var(--lime)" aria-hidden="true">■</i> Stage 07 · Feature &amp; coverage matrix</p>
     <h2 id="parity-h">Features, modules, and apps — with coverage.</h2>
     <p class="lede">{intro}</p>
 

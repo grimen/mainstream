@@ -602,8 +602,8 @@
       <li><a href="#how">How it works</a></li>
       <li><a href="#today">Status</a></li>
       <li><a href="#start">Quickstart</a></li>
-      <li><a href="#parity">Parity</a></li>
       <li><a href="#roadmap">Roadmap</a></li>
+      <li><a href="#parity">Parity</a></li>
       <li><a href="#possible">Legal</a></li>
       <li><a href="#faq">FAQ</a></li>
     </ul>
@@ -894,11 +894,35 @@
   </div>
 </section>
 
+<!-- ======================= ROADMAP ======================= -->
+<section id="roadmap" aria-labelledby="roadmap-h">
+  <div class="wrap">
+    <p class="stage"><i style="--c:var(--lime)" aria-hidden="true">■</i> Stage 06 · Roadmap</p>
+    <h2 id="roadmap-h">Level 5 of 6.</h2>
+    <div class="bar-big" id="bigbar" aria-hidden="true"></div>
+    <ol class="levels">
+      <li class="clear"><div class="n">LEVEL 0</div><div class="st"><span aria-hidden="true">✓</span> CLEAR</div><h3>De-risk &amp; audit</h3><p>EULA boundary audit, spec, frozen seam headers.</p></li>
+      <li class="clear"><div class="n">LEVEL 1</div><div class="st"><span aria-hidden="true">✓</span> CLEAR</div><h3>Portable core</h3><p><a class="ref" data-ref="NvDs metadata" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_metadata.html">NvDs metadata</a>, <a class="ref" data-ref="NvBufSurface" href="https://github.com/NVIDIA/DeepStream/blob/HEAD/includes/nvbufsurface.h">NvBufSurface</a> on <a class="ref" data-ref="VA-API" href="https://github.com/intel/libva">VA-API</a>, trackers, <a class="ref" data-ref="pyds" href="https://github.com/NVIDIA-AI-IOT/deepstream_python_apps/tree/master/bindings">pyds</a>, <a class="ref" data-ref="MIGraphX" href="https://rocm.docs.amd.com/projects/AMDMIGraphX/en/latest/">MIGraphX</a>.</p></li>
+      <li class="clear"><div class="n">LEVEL 2</div><div class="st"><span aria-hidden="true">✓</span> CLEAR</div><h3>First end-to-end</h3><p>Decode → mux → <a class="ref" data-ref="nvinfer" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvinfer.html">nvinfer</a> → OSD → encode on the <a class="ref" data-ref="RX 7900 XT" href="https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7900xt.html">RX 7900 XT</a> eGPU.</p></li>
+      <li class="clear"><div class="n">LEVEL 3</div><div class="st"><span aria-hidden="true">✓</span> MAPPED</div><h3>Parity</h3><p>Every page of the <a class="ref" data-ref="DeepStream" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/index.html">DeepStream</a> 9.1 docs and every upstream app mapped to tests (<code><a class="ref" data-ref="just" href="https://just.systems/">just</a> parity</code>) and locked at 99.95% GPU / 97.33% CPU line coverage.</p></li>
+      <li class="clear"><div class="n">LEVEL 4</div><div class="st"><span aria-hidden="true">✓</span> SUPPORTED CLEAR</div><h3>I/O and Savant</h3><p>Encode and message brokers done. <a class="ref" data-ref="Savant" href="https://github.com/insight-platform/Savant">Savant</a> samples run from their catalog tests, and <code><a class="ref" data-ref="just" href="https://just.systems/">just</a> savant-demo</code> runs the flagship demo.</p></li>
+      <li class="play"><div class="n">LEVEL 5</div><div class="st"><span aria-hidden="true">▶</span> IN PROGRESS</div><h3>Hardening and 1.0</h3><p>Container, standalone CLI, coverage ratchets, and sustained eGPU profiling done. Stress tests, <a class="ref" data-ref="Instinct" href="https://www.amd.com/en/products/accelerators/instinct.html">Instinct</a>/RDNA4 validation, same-class <a class="ref" data-ref="NVIDIA" href="https://www.nvidia.com/">NVIDIA</a> benchmarks, and first release remain.</p></li>
+      <li class="lock"><div class="n">LEVEL 6</div><div class="st">AFTER 1.0</div><h3>Intel</h3><p>A full second backend: <a class="ref" data-ref="OpenVINO" href="https://docs.openvino.ai/">OpenVINO</a>, <a class="ref" data-ref="Level Zero" href="https://oneapi-src.github.io/level-zero-spec/">Level Zero</a>/SYCL, <a class="ref" data-ref="Arc" href="https://www.intel.com/content/www/us/en/products/details/discrete-gpus/arc.html">Arc</a> and Data Center.</p></li>
+    </ol>
+    <div class="next">
+      <div style="--c:var(--cyan)"><h3>Now · before 1.0</h3><ul><li><a class="ref" data-ref="Savant" href="https://github.com/insight-platform/Savant">Savant</a> HEVC encode stability on <a class="ref" data-ref="VCN" href="https://en.wikipedia.org/wiki/Video_Core_Next">VCN</a> (<a href="https://github.com/grimen/mainstream/issues/1214">#1214</a>)</li></ul><p class="rm-np">Not planned for now: BEVFusion/V2XFusion, NanoSAM, nvOCDR, multi-GPU NVLink and RealSense depth.</p></div>
+      <div style="--c:var(--yellow)"><h3>Next · level 5</h3><ul><li>100+ stream stress tests, leak hunting</li><li><a class="ref" data-ref="AMD" href="https://www.amd.com/en/products/graphics/desktops/radeon.html">AMD</a> <a class="ref" data-ref="Instinct" href="https://www.amd.com/en/products/accelerators/instinct.html">Instinct</a> and <a class="ref" data-ref="RDNA4" href="https://en.wikipedia.org/wiki/RDNA_4">RDNA4</a> validation</li><li>Published benchmarks, packages, containers</li><li>Migration guide from <a class="ref" data-ref="DeepStream" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/index.html">DeepStream</a> on <a class="ref" data-ref="NVIDIA" href="https://www.nvidia.com/">NVIDIA</a></li><li>First tagged release</li></ul></div>
+      <div style="--c:var(--blue)"><h3>After 1.0 · level 6</h3><ul><li><a class="ref" data-ref="Intel" href="https://www.intel.com/content/www/us/en/products/details/discrete-gpus/arc.html">Intel</a>: <a class="ref" data-ref="OpenVINO" href="https://docs.openvino.ai/">OpenVINO</a> inference</li><li><a class="ref" data-ref="Level Zero" href="https://oneapi-src.github.io/level-zero-spec/">Level Zero</a>/SYCL compute for the <a class="ref" data-ref="HIP" href="https://rocm.docs.amd.com/projects/HIP/en/latest/">HIP</a> kernels</li><li>Validation on <a class="ref" data-ref="Arc" href="https://www.intel.com/content/www/us/en/products/details/discrete-gpus/arc.html">Arc</a> and Data Center GPUs</li></ul></div>
+    </div>
+  </div>
+</section>
+
+
 <!-- ======================= PARITY (generated by site/build_parity.py) ======================= -->
 <!-- parity:start -->
 <section id="parity" aria-labelledby="parity-h">
   <div class="wrap">
-    <p class="stage"><i style="--c:var(--lime)" aria-hidden="true">■</i> Stage 06 · Feature &amp; coverage matrix</p>
+    <p class="stage"><i style="--c:var(--lime)" aria-hidden="true">■</i> Stage 07 · Feature &amp; coverage matrix</p>
     <h2 id="parity-h">Features, modules, and apps — with coverage.</h2>
     <p class="lede">Every runtime module (<a href="https://github.com/grimen/mainstream/blob/main/tests/coverage/baseline-gpu.json">68 locked areas</a>), every page of the <a href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_Overview.html">DeepStream 9.1 documentation</a>, and every upstream example and <a class="ref" data-ref="Savant" href="https://github.com/insight-platform/Savant">Savant</a> sample (<a href="https://github.com/grimen/mainstream/blob/main/tests/parity/features.tsv">tests/parity/features.tsv</a>). GPU % is locked line coverage on an <a class="ref" data-ref="AMD" href="https://www.amd.com/en/products/graphics/desktops/radeon.html">AMD</a> <a class="ref" data-ref="RX 7900 XT" href="https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7900xt.html">RX 7900 XT</a> eGPU (OCuLink PCIe 4.0 ×4); CPU % is locked line coverage in the CPU container. Feature and example rows show coverage of the mainstream runtime module(s) they exercise plus their <a class="ref" data-ref="CTest" href="https://cmake.org/cmake/help/latest/manual/ctest.1.html">CTest</a> mapping. Run <code><a class="ref" data-ref="just" href="https://just.systems/">just</a> parity</code> for live per-test pass/fail verdicts on your hardware.</p>
 
@@ -1325,28 +1349,6 @@
 <!-- parity:end -->
 
 
-<!-- ======================= ROADMAP ======================= -->
-<section id="roadmap" aria-labelledby="roadmap-h">
-  <div class="wrap">
-    <p class="stage"><i style="--c:var(--lime)" aria-hidden="true">■</i> Stage 07 · Roadmap</p>
-    <h2 id="roadmap-h">Level 5 of 6.</h2>
-    <div class="bar-big" id="bigbar" aria-hidden="true"></div>
-    <ol class="levels">
-      <li class="clear"><div class="n">LEVEL 0</div><div class="st"><span aria-hidden="true">✓</span> CLEAR</div><h3>De-risk &amp; audit</h3><p>EULA boundary audit, spec, frozen seam headers.</p></li>
-      <li class="clear"><div class="n">LEVEL 1</div><div class="st"><span aria-hidden="true">✓</span> CLEAR</div><h3>Portable core</h3><p><a class="ref" data-ref="NvDs metadata" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_metadata.html">NvDs metadata</a>, <a class="ref" data-ref="NvBufSurface" href="https://github.com/NVIDIA/DeepStream/blob/HEAD/includes/nvbufsurface.h">NvBufSurface</a> on <a class="ref" data-ref="VA-API" href="https://github.com/intel/libva">VA-API</a>, trackers, <a class="ref" data-ref="pyds" href="https://github.com/NVIDIA-AI-IOT/deepstream_python_apps/tree/master/bindings">pyds</a>, <a class="ref" data-ref="MIGraphX" href="https://rocm.docs.amd.com/projects/AMDMIGraphX/en/latest/">MIGraphX</a>.</p></li>
-      <li class="clear"><div class="n">LEVEL 2</div><div class="st"><span aria-hidden="true">✓</span> CLEAR</div><h3>First end-to-end</h3><p>Decode → mux → <a class="ref" data-ref="nvinfer" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/text/DS_plugin_gst-nvinfer.html">nvinfer</a> → OSD → encode on the <a class="ref" data-ref="RX 7900 XT" href="https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7900xt.html">RX 7900 XT</a> eGPU.</p></li>
-      <li class="clear"><div class="n">LEVEL 3</div><div class="st"><span aria-hidden="true">✓</span> MAPPED</div><h3>Parity</h3><p>Every page of the <a class="ref" data-ref="DeepStream" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/index.html">DeepStream</a> 9.1 docs and every upstream app mapped to tests (<code><a class="ref" data-ref="just" href="https://just.systems/">just</a> parity</code>) and locked at 99.95% GPU / 97.33% CPU line coverage.</p></li>
-      <li class="clear"><div class="n">LEVEL 4</div><div class="st"><span aria-hidden="true">✓</span> SUPPORTED CLEAR</div><h3>I/O and Savant</h3><p>Encode and message brokers done. <a class="ref" data-ref="Savant" href="https://github.com/insight-platform/Savant">Savant</a> samples run from their catalog tests, and <code><a class="ref" data-ref="just" href="https://just.systems/">just</a> savant-demo</code> runs the flagship demo.</p></li>
-      <li class="play"><div class="n">LEVEL 5</div><div class="st"><span aria-hidden="true">▶</span> IN PROGRESS</div><h3>Hardening and 1.0</h3><p>Container, standalone CLI, coverage ratchets, and sustained eGPU profiling done. Stress tests, <a class="ref" data-ref="Instinct" href="https://www.amd.com/en/products/accelerators/instinct.html">Instinct</a>/RDNA4 validation, same-class <a class="ref" data-ref="NVIDIA" href="https://www.nvidia.com/">NVIDIA</a> benchmarks, and first release remain.</p></li>
-      <li class="lock"><div class="n">LEVEL 6</div><div class="st">AFTER 1.0</div><h3>Intel</h3><p>A full second backend: <a class="ref" data-ref="OpenVINO" href="https://docs.openvino.ai/">OpenVINO</a>, <a class="ref" data-ref="Level Zero" href="https://oneapi-src.github.io/level-zero-spec/">Level Zero</a>/SYCL, <a class="ref" data-ref="Arc" href="https://www.intel.com/content/www/us/en/products/details/discrete-gpus/arc.html">Arc</a> and Data Center.</p></li>
-    </ol>
-    <div class="next">
-      <div style="--c:var(--cyan)"><h3>Now · before 1.0</h3><ul><li><a class="ref" data-ref="Savant" href="https://github.com/insight-platform/Savant">Savant</a> HEVC encode stability on <a class="ref" data-ref="VCN" href="https://en.wikipedia.org/wiki/Video_Core_Next">VCN</a> (<a href="https://github.com/grimen/mainstream/issues/1214">#1214</a>)</li></ul><p class="rm-np">Not planned for now: BEVFusion/V2XFusion, NanoSAM, nvOCDR, multi-GPU NVLink and RealSense depth.</p></div>
-      <div style="--c:var(--yellow)"><h3>Next · level 5</h3><ul><li>100+ stream stress tests, leak hunting</li><li><a class="ref" data-ref="AMD" href="https://www.amd.com/en/products/graphics/desktops/radeon.html">AMD</a> <a class="ref" data-ref="Instinct" href="https://www.amd.com/en/products/accelerators/instinct.html">Instinct</a> and <a class="ref" data-ref="RDNA4" href="https://en.wikipedia.org/wiki/RDNA_4">RDNA4</a> validation</li><li>Published benchmarks, packages, containers</li><li>Migration guide from <a class="ref" data-ref="DeepStream" href="https://archive.docs.nvidia.com/metropolis/deepstream/9.1/index.html">DeepStream</a> on <a class="ref" data-ref="NVIDIA" href="https://www.nvidia.com/">NVIDIA</a></li><li>First tagged release</li></ul></div>
-      <div style="--c:var(--blue)"><h3>After 1.0 · level 6</h3><ul><li><a class="ref" data-ref="Intel" href="https://www.intel.com/content/www/us/en/products/details/discrete-gpus/arc.html">Intel</a>: <a class="ref" data-ref="OpenVINO" href="https://docs.openvino.ai/">OpenVINO</a> inference</li><li><a class="ref" data-ref="Level Zero" href="https://oneapi-src.github.io/level-zero-spec/">Level Zero</a>/SYCL compute for the <a class="ref" data-ref="HIP" href="https://rocm.docs.amd.com/projects/HIP/en/latest/">HIP</a> kernels</li><li>Validation on <a class="ref" data-ref="Arc" href="https://www.intel.com/content/www/us/en/products/details/discrete-gpus/arc.html">Arc</a> and Data Center GPUs</li></ul></div>
-    </div>
-  </div>
-</section>
 
 <!-- ======================= HOW IT'S POSSIBLE ======================= -->
 <section id="possible" aria-labelledby="possible-h">
