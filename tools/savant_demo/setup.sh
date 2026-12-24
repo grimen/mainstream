@@ -132,6 +132,14 @@ else
     # keeps its build type so the recipes do not rebuild each other.
     build_type=""
     [ -f "$build/CMakeCache.txt" ] || build_type="-DCMAKE_BUILD_TYPE=Release"
+    # A tree configured for another Python (just ds-setup, just build) keeps
+    # that interpreter's cached Python/pybind11 lookups, which skips the Savant
+    # bindings. Reconfigure it from scratch for the venv (CMake >= 3.24).
+    if [ -f "$build/CMakeCache.txt" ] &&
+        ! grep -q "^Python3_EXECUTABLE:.*=$vpy\$" "$build/CMakeCache.txt"; then
+        old_type=$(sed -n 's/^CMAKE_BUILD_TYPE:[^=]*=//p' "$build/CMakeCache.txt")
+        build_type="--fresh -DCMAKE_BUILD_TYPE=${old_type:-Release}"
+    fi
     # savant_compat_apps lives in the test tree.
     # shellcheck disable=SC2086
     cmake -B "$build" -S src $build_type $rocm -DMAINSTREAM_BUILD_TESTS=ON \

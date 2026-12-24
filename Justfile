@@ -2,6 +2,10 @@
 # First-time setup: sh scripts/bootstrap-dev.sh (installs just and Nix if missing).
 # Optional shortcut after setup: just <target>.
 
+# A stale or partial ~/.cache GStreamer registry can hide installed elements
+# (h264parse) from configure checks; every recipe uses one in build/ instead.
+export GST_REGISTRY := env_var_or_default("GST_REGISTRY", justfile_directory() + "/build/gst-registry.bin")
+
 # default: show available targets
 default:
     @just --list
