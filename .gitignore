@@ -50,3 +50,7 @@ src/bindings/cvcuda/_shim/
 
 # Savant test clips, built by tests/apps/savant_compat/fetch_media.py
 /tests/fixtures/savant_compat/media/
+
+# NVIDIA sample datasets, downloaded by scripts/fetch-datasets.sh
+/src/apps/reference_apps/deepstream-tracker-3d-multi-view/assets/datasets.zip
+/src/apps/sample_apps/deepstream-3d-lidar-sensor-fusion/data/nuscene.tar.gz

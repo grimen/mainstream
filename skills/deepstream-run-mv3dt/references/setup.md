@@ -1,5 +1,8 @@
 # Setup And Readiness
 
+<!-- mainstream change notice: setup downloads assets/datasets.zip instead of reading it
+     from Git LFS. See patches/dataset-fetch.md. -->
+
 Load this reference when the user asks to install, prepare, or validate MV3DT DeepStream prerequisites, or when another workflow fails due missing setup.
 
 ## What Setup Covers
@@ -19,7 +22,7 @@ cd "${REPO_ROOT}"
 DOCKER_CMD="${DOCKER_CMD:-docker}"
 
 if [ -f assets/datasets.zip ] && head -c 200 assets/datasets.zip | grep -q 'git-lfs.github.com/spec'; then
-  echo "ERROR: assets/datasets.zip is a Git LFS pointer. Install git-lfs, run 'git lfs pull', then retry."
+  echo "ERROR: assets/datasets.zip is a Git LFS pointer. Run scripts/fetch-datasets.sh mv3dt from the repository root, then retry."
   exit 1
 fi
 
@@ -182,7 +185,7 @@ If the user asks for a full uninstall, treat it as destructive cleanup. Present 
 | Symptom | First action |
 |---|---|
 | Docker GPU test fails | Fix NVIDIA Container Toolkit or Docker runtime before launching samples |
-| Dataset directories missing | Confirm `assets/datasets.zip` is materialized, not a Git LFS pointer; install `git-lfs` and run `git lfs pull` if needed, then rerun setup |
+| Dataset directories missing | Run `scripts/fetch-datasets.sh mv3dt` from the repository root, then rerun setup |
 | Model download fails | Check network access and retry setup |
 | Parser build fails | Capture the Docker build output and confirm the DeepStream image can run |
 | Kafka topic missing | Restart setup or create `mv3dt` using the Kafka commands in `docs/manual-setup.md` |

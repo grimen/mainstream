@@ -40,6 +40,7 @@
 | `nvvideoencfilesinkbin.md` | #909 | Notes for the production `nvvideoencfilesinkbin` element used by the TAO pose-classification app. |
 | `savant-portable-binding.md` | #911 | Notes for the optional portable Savant binding added to `src/CMakeLists.txt`. |
 | `packaging-mainstream-install.md` | #961 | Notes for the staged runtime install module included from `src/CMakeLists.txt`. |
+| `dataset-fetch.md` | A8 | Download the MV3DT and nuScenes sample datasets from NVIDIA's public repository instead of storing them in Git LFS. |
 
 The appsrc patch is a zero-context diff to keep the patch inventory whitespace-clean. Replay it with `git apply --unidiff-zero patches/0002-appsrc-appsink-eos.patch` after refreshing the upstream source tree.
 

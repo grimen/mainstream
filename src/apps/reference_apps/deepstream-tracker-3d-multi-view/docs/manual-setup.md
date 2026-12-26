@@ -33,8 +33,11 @@ limitations under the License.
     git lfs pull  # In case repo is already cloned before installing git-lfs
     ```
 
-3. Unzip the datasets.zip managed by Git LFS
+<!-- mainstream change notice: step 3 downloads datasets.zip instead of reading it
+     from Git LFS. See patches/dataset-fetch.md. -->
+3. Download datasets.zip from NVIDIA's public repository, then unzip it
     ```bash
+    sh ../../../../scripts/fetch-datasets.sh mv3dt
     unzip assets/datasets.zip
     ```
 
