@@ -229,7 +229,7 @@ def main():
     if changed:
         raise RuntimeError(f"upstream occupancy app changed:\n{changed}")
     java_env = os.environ.copy()
-    java_home = Path(os.environ.get("JAVA_HOME", "/home/jonas/.local/share/jdk-17.0.20.1+1-jre"))
+    java_home = Path(os.environ.get("JAVA_HOME", Path.home() / ".local/share/jdk-17.0.20.1+1-jre"))
     if (java_home / "bin/java").is_file():
         java_env["JAVA_HOME"] = str(java_home)
         java_env["PATH"] = str(java_home / "bin") + os.pathsep + java_env.get("PATH", "")
@@ -328,7 +328,9 @@ def main():
             errors = validate_messages(evidence)
             if app.returncode:
                 errors.insert(0, f"app exited {app.returncode}")
-            print(f"OCCUPANCY_ANALYTICS_OCCUPANCY messages={len(messages)} app_exit={app.returncode}")
+            print(
+                f"OCCUPANCY_ANALYTICS_OCCUPANCY messages={len(messages)} app_exit={app.returncode}"
+            )
             if errors:
                 print(consumer.stdout[-4000:] + consumer.stderr[-2000:])
                 raise AssertionError("; ".join(errors))

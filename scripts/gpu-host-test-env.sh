@@ -57,9 +57,9 @@ OPENCV_SHA=638c1dae7e37e45afea21aa217dc667ad7cf57acc66cdf652c074f1e0e5ad6d2
 KAFKA_TGZ_URL=https://archive.apache.org/dist/kafka/3.9.1/kafka_2.13-3.9.1.tgz
 KAFKA_TGZ_SHA=dd4399816e678946cab76e3bd1686103555e69bc8f2ab8686cda71aa15bc31a3
 JRE_URL=https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.20.1%2B1/OpenJDK17U-jre_x64_linux_hotspot_17.0.20.1_1.tar.gz
-# Paths tests/apps/tracker_3d_multi_view/run_amd_acceptance.sh hard-codes.
+# Paths tests/apps/tracker_3d_multi_view/run_amd_acceptance.sh expects.
 MV3DT_KAFKA_DIR=/tmp/tracker_3d_multi_view-kafka
-MV3DT_JRE_DIR=/home/jonas/.local/share/jdk-17.0.20.1+1-jre
+MV3DT_JRE_DIR=$HOME/.local/share/jdk-17.0.20.1+1-jre
 
 WITH_TORCH=0
 WITH_SAVANT=0

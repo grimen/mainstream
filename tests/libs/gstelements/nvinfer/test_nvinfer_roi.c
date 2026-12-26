@@ -104,8 +104,7 @@ static int find_onnx(char *out, size_t n, const char *const *names)
         NVINFER_REPO_ROOT "/tests/models",
         NVINFER_REPO_ROOT "/docs/research/inference/models",
         NVINFER_REPO_ROOT "/../mainstream-models/docs/research/inference/models",
-        "/home/jonas/Dev/mainstream-models/docs/research/inference/models",
-        "/home/jonas/Dev/mainstream-models/tests/models",
+        NVINFER_REPO_ROOT "/../mainstream-models/tests/models",
     };
     for (size_t r = 0; r < sizeof roots / sizeof roots[0]; r++) {
         if (!roots[r] || !roots[r][0])
