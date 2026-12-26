@@ -26,7 +26,7 @@ prefetch_generator
 yacs
 hnswlib
 aiodocker==0.26.0
-aiohttp==3.13.3
+aiohttp==3.14.4
 prometheus-client==0.24.1
 statsd
 similari-trackers-rs @ git+https://github.com/insight-platform/similari.git@b137c1db8f4a1c1c96ef5ad30f06605cd2e3f9ae
