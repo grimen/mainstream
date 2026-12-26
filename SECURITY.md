@@ -7,8 +7,8 @@ not an NVIDIA product, and NVIDIA's security team does not handle reports about 
 
 ## Reporting a security issue in mainstream
 
-Open a GitHub issue in this repository with the **Security report** template:
-<https://github.com/grimen/mainstream/issues/new?template=security_report.md>
+Report it privately through GitHub. Please do not open a public issue:
+<https://github.com/grimen/mainstream/security/advisories/new>
 
 Please include:
 
@@ -17,8 +17,8 @@ Please include:
 - steps to reproduce it, and a proof of concept if you have one
 - what an attacker could do with it
 
-Issues are public. Leave out exploit code that would put current users at risk;
-say in the issue that you have it, and the maintainer will ask for it privately.
+Only you and the maintainer can see the report until it is published. The
+maintainer replies there, and publishes an advisory once a fix is available.
 
 ## Issues in NVIDIA's own code or products
 

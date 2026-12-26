@@ -7,7 +7,7 @@
 | `0003-dynamicsrcbin-sample.patch` | #435 | Accept generated clip paths and observe bin-managed source switching in the sample app. |
 | `0004-testsr-graceful-eos.patch` | #431 | Let Ctrl-C send EOS down the RTSP source pad after a recording completes, so the sample can drain and exit cleanly. |
 | `0006-custom-tile-gap.patch` | #661 | Opt-in `--tiles` layout that leaves a canvas gap. The no-option rectangles stay the same. |
-| `0007-security-policy.md` | A8 | Send mainstream security reports and conduct complaints to GitHub issues; NVIDIA's policy is preserved as `SECURITY.nvidia.md`. |
+| `0007-security-policy.md` | A8 | Send mainstream security reports to GitHub's private vulnerability reporting and conduct complaints to GitHub issues; NVIDIA's policy is preserved as `SECURITY.nvidia.md`. |
 | `bodypose-payload-schema.patch` | #659 | Private pose structs no longer reuse NvDsJoint. The frozen schema header already typedefs that name. Replay with `git apply patches/bodypose-payload-schema.patch`. |
 | `nvinfer-sequence-compile.patch` | #457 | Compile a rank-5 input-tensor-meta ONNX at engine open instead of deferring into the 4D first-tensor path. Replay with `git apply patches/nvinfer-sequence-compile.patch`. |
 | `ds3d-lidar.patch` | #458 | Build the open DS3D datamap and appsrc bridge, and run a pinned ONNX on `nvds3dfilter` when `onnx_file` is set. The empty-onnx XYZ path stays. Replay with `git apply patches/ds3d-lidar.patch`. |
