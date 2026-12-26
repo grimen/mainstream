@@ -12,7 +12,7 @@ set_source_files_properties("${INFER_TENSOR_META_APP}/deepstream_infer_tensor_me
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME infer_tensor_meta_contract_oracle COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s
                                                 "${CMAKE_CURRENT_SOURCE_DIR}" -p "test_*.py")
-set_tests_properties(infer_tensor_meta_contract_oracle PROPERTIES LABELS "ci-native-samples" TIMEOUT 60)
+set_tests_properties(infer_tensor_meta_contract_oracle PROPERTIES TIMEOUT 60)
 
 option(INFER_TENSOR_META_ENABLE_AMD "Register AMD device acceptance" OFF)
 if(INFER_TENSOR_META_ENABLE_AMD)

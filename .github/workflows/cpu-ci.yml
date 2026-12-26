@@ -178,9 +178,11 @@ jobs:
       - name: Install AMD Build Dependencies
         run: sh scripts/install-amd-build-deps.sh
       - name: Install Coverage Collector
-        run: python3 -m pip install --break-system-packages 'gcovr==8.8' 'onnx==1.23.0' 'numpy<2'
+        run: sh tools/coverage/install-coverage-deps.sh
+      - name: Fetch Pinned Upstream Revision
+        run: sh .github/scripts/fetch_sdk_pin.sh
       - name: Run Native CPU Coverage
-        run: sh scripts/coverage.sh
+        run: sh tools/coverage/coverage-entrypoint.sh sh scripts/coverage.sh
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v6
         with:

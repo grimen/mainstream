@@ -24,7 +24,7 @@ add_dependencies(test_nvdsosd_tee_nvmm gstnvvideoconvert gstnvdsosd)
 add_test(NAME nvdsosd_tee_nvmm COMMAND test_nvdsosd_tee_nvmm)
 set_tests_properties(
     nvdsosd_tee_nvmm
-    PROPERTIES TIMEOUT 60 ENVIRONMENT
+    PROPERTIES TIMEOUT 60 LABELS hardware ENVIRONMENT
                "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;HIP_VISIBLE_DEVICES=0")
 
 # Boxes drawn on HIP NVMM frames reach device and host consumers downstream.
