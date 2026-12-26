@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 mainstream contributors
 source-list:
-  list: "file:///home/jonas/Dev/mainstream-474-amd/tests/fixtures/tao_app_suite/media/tao474.mp4"
+  list: "file:///tmp/mainstream-tao-suite/tests/fixtures/tao_app_suite/media/tao474.mp4"
 streammux:
   width: 1920
   height: 1080

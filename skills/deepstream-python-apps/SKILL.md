@@ -2,7 +2,7 @@
 name: deepstream-python-apps
 description: >
   Set up and run NVIDIA deepstream_python_apps conformance on Mainstream's
-  NVIDIA RTX host or the AMD RX 7900 XT um890pro over Tailscale. Use for #907,
+  NVIDIA RTX host or the AMD RX 7900 XT test host. Use for #907,
   its child issues, Python example dependencies, OpenCV, CuPy, or GPU host access.
 ---
 

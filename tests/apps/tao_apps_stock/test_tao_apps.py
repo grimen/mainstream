@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 
 MARKER = "TAO_APPS_STOCK_TAO_APPS"
-OLD_MEDIA = "/home/jonas/Dev/mainstream-474-amd/tests/fixtures/tao_app_suite/media/tao474.mp4"
+OLD_MEDIA = "/tmp/mainstream-tao-suite/tests/fixtures/tao_app_suite/media/tao474.mp4"
 HIP_LINE = re.compile(
     r"MAINSTREAM_HIP name=AMD Radeon RX 7900 XT arch=gfx1100 "
     r"pciDeviceID=0x744c integrated=0 device=0"
@@ -45,7 +45,9 @@ def stage_fixture(repo: Path, work: Path) -> Path:
             continue
         text = path.read_text(errors="replace")
         if OLD_MEDIA in text:
-            (configs / path.name).write_text(text.replace(OLD_MEDIA, str(real / "media" / "tao474.mp4")))
+            (configs / path.name).write_text(
+                text.replace(OLD_MEDIA, str(real / "media" / "tao474.mp4"))
+            )
         else:
             (configs / path.name).symlink_to(path)
     return staged
@@ -156,21 +158,42 @@ def main() -> int:
         apps: list[tuple[str, list[str], bool, bool, int]] = [
             (
                 "c_detection",
-                [str(bindir / "ds-tao-detection"), "-c", str(configs / "det_pgie.txt"), "-i", uri, "-f"],
+                [
+                    str(bindir / "ds-tao-detection"),
+                    "-c",
+                    str(configs / "det_pgie.txt"),
+                    "-i",
+                    uri,
+                    "-f",
+                ],
                 True,
                 True,
                 180,
             ),
             (
                 "c_classifier",
-                [str(bindir / "ds-tao-classifier"), "-c", str(configs / "cls_pgie.txt"), "-i", uri, "-f"],
+                [
+                    str(bindir / "ds-tao-classifier"),
+                    "-c",
+                    str(configs / "cls_pgie.txt"),
+                    "-i",
+                    uri,
+                    "-f",
+                ],
                 True,
                 True,
                 180,
             ),
             (
                 "c_segmentation",
-                [str(bindir / "ds-tao-segmentation"), "-c", str(configs / "seg_pgie.txt"), "-i", uri, "-f"],
+                [
+                    str(bindir / "ds-tao-segmentation"),
+                    "-c",
+                    str(configs / "seg_pgie.txt"),
+                    "-i",
+                    uri,
+                    "-f",
+                ],
                 True,
                 True,
                 180,
@@ -262,7 +285,9 @@ def main() -> int:
                     "--app-dir",
                     str(repo / "src/apps/tao_apps/pysm-apps/tao_segmentation"),
                     "--",
-                    str(repo / "src/apps/tao_apps/pysm-apps/tao_segmentation/deepstream_seg_app.py"),
+                    str(
+                        repo / "src/apps/tao_apps/pysm-apps/tao_segmentation/deepstream_seg_app.py"
+                    ),
                     str(configs / "py_segmentation.yml"),
                 ],
                 False,
@@ -275,7 +300,10 @@ def main() -> int:
                     sys.executable,
                     str(py),
                     "--app-dir",
-                    str(repo / "src/apps/tao_apps/pysm-apps/tao_others/deepstream-mdx-perception-app"),
+                    str(
+                        repo
+                        / "src/apps/tao_apps/pysm-apps/tao_others/deepstream-mdx-perception-app"
+                    ),
                     "--",
                     str(
                         repo
@@ -294,7 +322,10 @@ def main() -> int:
                     sys.executable,
                     str(py),
                     "--app-dir",
-                    str(repo / "src/apps/tao_apps/pysm-apps/tao_others/deepstream-pose-classification"),
+                    str(
+                        repo
+                        / "src/apps/tao_apps/pysm-apps/tao_others/deepstream-pose-classification"
+                    ),
                     "--",
                     str(
                         repo
@@ -314,7 +345,10 @@ def main() -> int:
                     "--app-dir",
                     str(repo / "src/apps/tao_apps/pysm-apps/tao_others/deepstream_lpr_app"),
                     "--",
-                    str(repo / "src/apps/tao_apps/pysm-apps/tao_others/deepstream_lpr_app/deepstream_lpr_app.py"),
+                    str(
+                        repo
+                        / "src/apps/tao_apps/pysm-apps/tao_others/deepstream_lpr_app/deepstream_lpr_app.py"
+                    ),
                     str(configs / "py_lpr.yml"),
                 ],
                 False,

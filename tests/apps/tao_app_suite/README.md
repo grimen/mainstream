@@ -13,7 +13,7 @@ env -u HIP_VISIBLE_DEVICES TAO474_AMD_ACCEPT=1 \
 
 Without `TAO474_AMD_ACCEPT=1` every app test skips. The observer sets `HIP_VISIBLE_DEVICES=0` on the app child only. Two serial passes on this host's 7900 XT (renderD128, 1002:744c, gfx1100) were 14 passed and 2 skipped, before the two nvOCDR skips were unregistered.
 
-The pinned commands and configs name `build/host` and `/home/jonas/Dev/mainstream-474-amd`. `scripts/gpu-host-test-run.sh` links both to the checkout and build it runs.
+The pinned commands and configs name `build/host` and `/tmp/mainstream-tao-suite`. `scripts/gpu-host-test-run.sh` links both to the checkout and build it runs.
 
 CPU contract, from the repo root:
 

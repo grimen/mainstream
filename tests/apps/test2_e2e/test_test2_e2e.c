@@ -121,7 +121,6 @@ static int find_onnx(char *out, size_t n, const char *const *names)
         TEST2_E2E_REPO_ROOT "/tests/models",
         TEST2_E2E_REPO_ROOT "/docs/research/inference/models",
         TEST2_E2E_REPO_ROOT "/../mainstream-models/docs/research/inference/models",
-        "/home/jonas/Dev/mainstream-models/docs/research/inference/models",
     };
     for (size_t r = 0; r < sizeof roots / sizeof roots[0]; r++) {
         if (!roots[r] || !roots[r][0])
