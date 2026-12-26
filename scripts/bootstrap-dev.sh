@@ -58,7 +58,7 @@ find_nix() {
     return 1
 }
 
-# The official just installer puts the executable in a user-owned directory.
+# scripts/install-just.sh puts the pinned executable in a user-owned directory.
 find_just() {
     command -v just >/dev/null 2>&1 && return 0
     if [ -x "$HOME/.local/bin/just" ]; then
@@ -82,12 +82,7 @@ else
     trap 'rm -rf "$tmp_dir"' EXIT HUP INT TERM
 
     if ! find_just; then
-        command -v bash >/dev/null 2>&1 || { echo "bash is required by the official just installer" >&2; exit 1; }
-        echo "Installing just in $HOME/.local/bin"
-        curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
-            https://just.systems/install.sh -o "$tmp_dir/just-install.sh"
-        mkdir -p "$HOME/.local/bin"
-        bash "$tmp_dir/just-install.sh" --to "$HOME/.local/bin"
+        sh "$(dirname "$0")/install-just.sh" --to "$HOME/.local/bin"
         find_just || { echo "just installer finished but just is not executable" >&2; exit 1; }
     fi
 

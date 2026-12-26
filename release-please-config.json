@@ -1,5 +1,6 @@
 {
-  "bootstrap-sha": "c1927d1ec22abaf62b79908c99ddb06787ceb1f4",
+  "bootstrap-sha": "a739a294437ed565857b90473147e8b816f43aea",
+  "initial-version": "0.1.0",
   "release-type": "simple",
   "package-name": "mainstream",
   "include-v-in-tag": true,

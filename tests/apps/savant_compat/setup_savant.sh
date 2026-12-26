@@ -141,6 +141,8 @@ PY
     mv clouds.mp4 "$repo/data/clouds.mp4"
     mv lpr_test_1080p.mp4 "$repo/data/lpr_test_1080p.mp4"
 )
+# The test clips are not in the repository: cut them from Savant's demo footage.
+.venv/bin/python tests/apps/savant_compat/fetch_media.py
 if [ ! -f tests/fixtures/savant_compat/media/ny_city_center_60.mp4 ]; then
     ffmpeg -i data/ny_city_center.mov -frames:v 60 -c:v libx264 -preset medium \
         -crf 18 -pix_fmt yuv420p -an tests/fixtures/savant_compat/media/ny_city_center_60.mp4

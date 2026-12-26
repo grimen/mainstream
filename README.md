@@ -11,7 +11,6 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-3f7dff"></a>
   <a href="https://github.com/grimen/mainstream/actions/workflows/cpu-ci.yml"><img alt="CPU CI" src="https://github.com/grimen/mainstream/actions/workflows/cpu-ci.yml/badge.svg?branch=main"></a>
-  <a href="https://codecov.io/gh/grimen/mainstream"><img alt="Native CPU coverage" src="https://codecov.io/gh/grimen/mainstream/branch/main/graph/badge.svg?flag=native-cpu"></a>
   <a href="#parity"><img alt="DeepStream API 9.1 parity" src="https://img.shields.io/badge/DeepStream_API-9.1-a6e000"></a>
   <a href="docs/PACKAGING.md"><img alt="ROCm 7.2" src="https://img.shields.io/badge/ROCm-7.2-ff2e3a"></a>
   <img alt="Status: pre-1.0" src="https://img.shields.io/badge/status-pre--1.0-00d6c4">
@@ -33,7 +32,7 @@ open ones:
 | CUDA kernels | **HIP** kernels (convert, scale, OSD, ROI crop) |
 | TensorRT | **MIGraphX**, loading the ONNX model named in your nvinfer config |
 | NVDEC / NVENC | **VA-API** decode and encode (VCN), with a software fallback |
-| closed tracker libraries | open IOU, SORT, ByteTrack, NvDCF and MaskTracker behind the NvMOT ABI |
+| closed tracker libraries | open IOU, DeepSORT, NvDCF and MaskTracker behind the NvMOT ABI |
 
 Your pipeline, your configs and your Python probes stay the same. You change the
 plugin path, not your application.
@@ -117,7 +116,7 @@ results come from the test suite, not from this page: see [Parity](#parity).
 | Area | State |
 |---|---|
 | **DeepStream feature parity** | **120/122 (98.4%)** DeepStream 9.1 documented features and **149/150 (99.3%)** upstream apps (33/33 SDK, Service Maker, reference, Python, TAO, `yolo_deepstream`, 42/43 Savant) mapped to CTests. `just parity` reports live pass/fail/not-proven/no-test verdicts ([Parity](#parity)) |
-| **Savant** | 42/43 in-scope samples mapped to acceptance tests, including local KVS and fake-camera GigE ([how to run](tests/apps/savant_compat/README.md)); `nanosam` remains explicitly unsupported (`torch2trt`) |
+| **Savant** | 42/43 in-scope samples mapped to acceptance tests, including local KVS and fake-camera GigE ([how to run](tests/apps/savant_compat/README.md)); `nanosam` remains explicitly unsupported (`torch2trt`). One-command flagship demo: `just savant-setup && just savant-demo` ([Savant](#run-savant-pipelines)) |
 | **Core elements** | `nvv4l2decoder`, `nvstreammux`/`nvstreamdemux`, `nvinfer` (primary, secondary, ROI, live on-the-fly `model-engine-file` reload + `"model-updated"` signal), `nvtracker`, `nvvideoconvert`, `nvdsosd`, `nvmultistreamtiler`, `nvdsanalytics`, `nvdspreprocess`, `nvmsgconv`/`nvmsgbroker`, `nvv4l2h264enc`/`h265enc` |
 | **Python & Service Maker** | `pyds` bindings, Service Maker (C++, Python Flow/Pipeline API, and plugin modules), CuPy on HIP |
 | **AMD companion tooling** | Clean-room portable tools for [AutoMagicCalib](tools/amc_amd/README.md) (`calibration.json` DLT+RQ), [Inference Builder & MCP server](tools/inference_builder_amd/README.md) (JSON-RPC 2.0 stdio), [Accuracy eval](tools/accuracy/README.md) (KITTI mAP & quantization drift), [PipeTuner](tools/pipetuner/README.md) (multi-objective search & Pareto frontier), and bundled coding-agent skills (`skills/`) |
@@ -214,16 +213,30 @@ Three rules keep it honest:
 
 ## Quickstart
 
-The easiest path is the user CLI. It selects a real YOLO/MIGraphX demo on a supported AMD
-host and a clearly labelled CPU video demo (no inference) elsewhere:
+Two one-command demos show the whole stack on an AMD GPU. Each has a setup step and a run step.
+They use [`just`](https://just.systems/). If you do not have it, `sh scripts/install-just.sh`
+installs the pinned, checksum-verified release into `~/.local/bin` without sudo. If `just`
+is still not found afterwards, run `export PATH="$HOME/.local/bin:$PATH"`.
+
+
+| Demo | Setup (once) | Run | What you get |
+|---|---|---|---|
+| DeepStream | `just ds-setup` | `just ds-demo` | YOLO11n on MIGraphX on 12 frames of one street photo (detection only), H.264 output (about 3 s once the model is compiled) |
+| Savant | `just savant-setup` | `just savant-demo` | An unmodified Savant module on a 5-minute road-traffic clip: YOLO11n detection, IOU tracking, Savant's own drawing, H.264 output ([tools/savant_demo](tools/savant_demo/README.md)) |
+
+The two are not the same size. The DeepStream demo is detection only, on 12 frames of one
+still street photo. The Savant demo tracks objects through a 306 s traffic clip. Measured on
+the RX 7900 XT: a clean `ds-setup` takes about 2.5 minutes, and the Savant demo runs all
+9,184 frames at about 35–43 FPS (Debug or Release build). `ds-setup` installs host packages only when
+the dependency check fails. Without a GPU, the DeepStream demo falls back to a labelled
+CPU video demo with no inference.
+
+The `just` recipes wrap the user CLI, which you can also call directly:
 
 ```bash
 ./mainstream setup --install-deps  # explicit host dependency installation
 ./mainstream quickstart            # guided create → build → assets → run
 ```
-
-The same two steps as `just` recipes: `just ds-setup` and `just ds-demo` (non-interactive).
-The Savant equivalents are `just savant-setup` and `just savant-demo`.
 
 For a non-interactive first run, use `./mainstream quickstart --yes`. Or choose a project
 explicitly:
@@ -288,8 +301,9 @@ cd mainstream
 ```
 
 The submodules under [`examples/`](examples) hold pinned upstream sample
-repositories (`examples/nvidia/` and `examples/savant`). They are only needed to
-run those examples.
+repositories (`examples/nvidia/` and `examples/savant`). `just build` and `just test`
+need them, because the test tree compiles against them. `just ds-setup` and
+`just ds-demo` do not, and `just savant-setup` fetches the ones it uses.
 
 ### 2. Install the build dependencies
 
@@ -417,28 +431,45 @@ encoders and `pyds`, which mainstream provides. Acceptance uses the pinned
 fixes are explicit, and the harness uses no per-test CUDA/TensorRT stand-ins or
 process hooks.
 
-Today it runs from that Savant source checkout with Savant's Python package installed,
-instead of Savant's NVIDIA Docker images:
+The quickest way in is the flagship demo. `just savant-setup` prepares everything in one
+command: the Savant checkout, a virtualenv with savant-rs and the ROCm CuPy/OpenCV wheels
+(no PyTorch or CUDA wheels), the hash-pinned model and clip, and the build. `just savant-demo`
+then detects, tracks and draws people and vehicles with an unmodified Savant module and
+writes `build/savant_demo/road-traffic/road_traffic/video.mov`
+([`tools/savant_demo`](tools/savant_demo/README.md)):
 
-1. Build mainstream (Quickstart steps 1–3).
-2. Install Savant's Python package and build its GStreamer pieces (`gst_plugins/`,
-   `libgstsavantframemeta.so`, and the `gst-python` plugin).
-3. Put mainstream **first** on each search path:
+```bash
+just savant-setup   # once
+just savant-demo
+```
+
+To run your own module the same way, instead of using Savant's NVIDIA Docker images:
+
+1. Run `just savant-setup`.
+2. In your module YAML, set `model.format: onnx` for each `nvinfer@...` element.
+3. Set the search paths and run the module with the virtualenv's Python (`.venv`, or
+   `$SAVANT_VENV`); the system Python lacks Savant's packages. Mainstream's plugins come
+   first on `GST_PLUGIN_PATH`. On `PYTHONPATH` the virtualenv comes first, then mainstream:
+   otherwise the `src/bindings/cupy` shim replaces the real CuPy wheel.
 
    ```bash
-   export GST_PLUGIN_PATH="$PWD/build/gst-plugins:<gst-python plugin dir>:<savant>/gst_plugins"
+   S=examples/savant
+   export GST_PLUGIN_PATH="$PWD/build/gst-plugins:$S/gst_plugins:$S/adapters/gst/gst_plugins:$PWD/.venv/gst-python"
+   export PYTHONPATH="$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))'):$PWD/src/bindings:$PWD/build/savant:$S:$S/gst_plugins/python:$S/adapters/gst/gst_plugins/python"
+   export LD_LIBRARY_PATH="$PWD/build/libs:$PWD/build/savant:$(.venv/bin/python -c 'import savant_rs, pathlib; print(pathlib.Path(savant_rs.__path__[0]).parent / "savant_rs.libs")'):/opt/rocm/lib"
+   export GST_REGISTRY="$PWD/build/gst-registry-savant.bin"   # see below
+   export MAINSTREAM_MXR_CACHE="$PWD/build/mxr-cache"         # compile each model once
+   .venv/bin/python -m savant.entrypoint path/to/module.yml
    ```
 
-   ```bash
-   export PYTHONPATH="$PWD/src/bindings:<savant checkout>"
-   ```
+   A separate registry file keeps a failed start from affecting the `just` recipes or
+   `~/.cache`. GStreamer remembers plugins that failed to load. If a corrected command then
+   reports `No such element: savant_rs_add_frames`, delete that registry file and run again.
 
-4. In your module YAML, set `model.format: onnx` for each `nvinfer@...` element.
-5. Run the module:
-
-   ```bash
-   python -m savant.entrypoint path/to/module.yml
-   ```
+   `.venv/gst-python` exists only where `setup.sh` had no root to install `gst-python`
+   (Arch). `environment()` in [`tools/savant_demo/demo.py`](tools/savant_demo/demo.py)
+   is the reference for these variables, plus the model cache and ZeroMQ endpoints; copy
+   it for your own launcher.
 
 [`tests/savant_parity/test_two_run.py`](tests/savant_parity/test_two_run.py) is a
 complete working launcher. It writes a YOLO11n detector module, sets every
@@ -449,18 +480,11 @@ environment variable, runs it twice, and compares the object output. Run it with
 Each cataloged sample has its own acceptance test (`savant_compat_<sample>`).
 NanoSAM is marked unsupported because its canonical mask decoder requires
 TensorRT/Torch-TensorRT. See the [run commands](tests/apps/savant_compat/README.md).
-The quickest way in is the flagship demo. It detects, tracks and draws people and
-vehicles on a road-traffic clip with an unmodified Savant module
-([`tools/savant_demo`](tools/savant_demo/README.md)):
-
-```bash
-just savant-setup   # once: Savant checkout, venv, model, clip, build
-just savant-demo    # writes build/savant_demo/.../video.mov
-```
 
 ## Porting notes
 
-What changes when you move a DeepStream app from NVIDIA to mainstream:
+The step-by-step version is the [migration guide](docs/MIGRATION.md). In short, what
+changes when you move a DeepStream app from NVIDIA to mainstream:
 
 | Topic | What to do |
 |---|---|
@@ -499,7 +523,7 @@ The full list of nvinfer keys and how each is handled is in
 - [x] HIP kernels for convert, scale, OSD and ROI crop
 - [x] `nvinfer` on MIGraphX: primary, secondary, ROI, DBScan/NMS clustering, tensor metadata, and on-the-fly `model-engine-file` live reload (`"model-updated"` signal)
 - [x] Clean-room AMD companion tooling: [AutoMagicCalib](tools/amc_amd/README.md), [Inference Builder & MCP](tools/inference_builder_amd/README.md), [KITTI accuracy eval](tools/accuracy/README.md), [PipeTuner](tools/pipetuner/README.md), and coding-agent skill tests
-- [x] `nvtracker` with IOU, SORT, ByteTrack, NvDCF and MaskTracker
+- [x] `nvtracker` with IOU, DeepSORT, NvDCF and MaskTracker
 - [x] VA-API decode and H.264/H.265 encode
 - [x] `nvmsgconv` / `nvmsgbroker` with JSON payloads, file and memory sinks, and optional Kafka and Redis
 - [x] `pyds` bindings, Service Maker, CuPy on HIP, `ms_cudart` CUDA-runtime shim
@@ -509,6 +533,7 @@ The full list of nvinfer keys and how each is handled is in
 - [x] Sustained RX 7900 XT YOLOv8s throughput/latency harness ([docs/perf/](docs/perf/amd-provider-pipeline-parity.md)), CPU interface regression gate, and opt-in function span tracing ([docs/dev-function-tracing.md](docs/dev-function-tracing.md))
 - [x] One-command Savant setup and flagship demo (`just savant-setup`, `just savant-demo`; 9,184 frames detected, tracked and drawn on RX 7900 XT, [tools/savant_demo](tools/savant_demo/README.md))
 - [x] Per-area line coverage ratchets locked across all 68 areas: 99.95% on RX 7900 XT GPU and 97.33% on CPU ([tools/coverage/README.md](tools/coverage/README.md))
+- [x] [Migration guide](docs/MIGRATION.md) from DeepStream on NVIDIA, built on `mainstream migrate`
 
 ### Now
 
@@ -523,7 +548,6 @@ Not planned for now: BEVFusion/V2XFusion and other DS3D lidar fusion, NanoSAM, n
 - [ ] RDNA4 (RX 9070/9060) validation
 - [ ] Published benchmarks (streams per GPU, latency) against DeepStream on comparable NVIDIA cards
 - [ ] Publish public packages and container image to GHCR (`v0.1.0-rc1` pre-release is tagged; public image/CLI upload runs once repository visibility is public)
-- [ ] A migration guide from DeepStream on NVIDIA, building on `mainstream migrate`
 - [ ] 1.0 release
 
 ### Later (phase 6 and beyond)

@@ -34,6 +34,26 @@ stays at 0 for a minute or two meanwhile. `metadata.json` next to the video list
 every object, with the track ID in `object_id`.
 
 Options: `just savant-demo --video other.mp4 --out /tmp/demo --timeout 1200`.
+A re-run replaces only its own output (`<out>/road-traffic/` and the two logs);
+nothing else under `--out` is touched.
+
+## Result on the RX 7900 XT
+
+All 9,184 frames to a clean end of stream, H.264 1280x720. In a Release tree
+(`build/` first created by `just savant-setup`): 215 s with the model cached
+(about 43 FPS including startup), 305 s on the first run. In a Debug tree
+(`just ds-setup` or `just build` first, the order the Quickstart lists): 261 s
+cached, about 35 FPS. Detections and tracks are the same in both. Detections:
+car 87,478, truck 5,501, bus 2,507, person 788, motorcycle 62, across 1,093 IOU
+track IDs. The IOU tracker starts a new ID when it loses an object, so read the
+track count as IDs, not as vehicles.
+
+## Sharing `build/` with the other recipes
+
+`savant-setup` uses the same `build/` as `just build` and `just ds-setup`, in any
+order. A tree configured for another Python is reconfigured with `cmake --fresh`
+for the virtualenv (CMake 3.24 or newer), keeping its build type. The test tree
+stays on, and every recipe uses the GStreamer registry `build/gst-registry.bin`.
 
 ## Requirements
 

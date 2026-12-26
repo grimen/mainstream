@@ -24,20 +24,25 @@ runs:
     - uses: actions/cache@v5
       with:
         path: /var/cache/apt/archives
-        key: apt-ubuntu24-cpu-v1-${{ hashFiles('.github/actions/cpu-group/action.yml') }}
-        restore-keys: apt-ubuntu24-cpu-v1-
+        key: apt-rocm72-ubuntu24-cpu-v2-${{ hashFiles('.github/actions/cpu-group/action.yml') }}
+        restore-keys: apt-rocm72-ubuntu24-cpu-v2-
+    - name: Initialize Example Sources
+      # The CPU build compiles upstream sample sources from these submodules.
+      shell: bash
+      run: |
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        git submodule update --init --depth 1 examples/nvidia/deepstream_reference_apps \
+          examples/nvidia/deepstream_python_apps examples/nvidia/yolo_deepstream \
+          examples/nvidia/deepstream_tao_apps examples/savant
     - name: Install Build and Runtime Dependencies
+      # One package list for local hosts and CI (OpenSSL, hiredis, GStreamer parsers, ...).
       shell: bash
       run: |
         apt-get update -qq
-        apt-get install -y -qq build-essential cmake ninja-build ccache pkg-config \
-          libglib2.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-          libyaml-cpp-dev libjpeg-dev libjsoncpp-dev libturbojpeg0-dev \
-          libtiff-dev librdkafka-dev python3 python3-pip python3-yaml \
-          python3-numpy binutils gstreamer1.0-plugins-good \
-          gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
-          gstreamer1.0-libav gstreamer1.0-tools python3-gi \
-          gir1.2-gstreamer-1.0 gir1.2-gst-rtsp-server-1.0
+        # CI extras: compiler cache, jsoncpp for the msgbroker tests, curl for the just installer.
+        apt-get install -y -qq ccache libjsoncpp-dev curl ca-certificates
+        sh scripts/install-cpu-deps.sh
+        sh scripts/install-amd-build-deps.sh
     - uses: actions/cache@v5
       if: inputs.python_samples == 'true'
       with:

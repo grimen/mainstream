@@ -35,9 +35,12 @@ def main():
     assert release["bump-minor-pre-major"] is True
     manifest = json.loads(read(".release-please-manifest.json"))
     assert manifest["."] == "0.0.0"
+    # Without this, release-please proposes 1.0.0 for a 0.0.0 manifest.
+    assert release["initial-version"] == "0.1.0"
 
     workflow = read(".github/workflows/container.yml")
     assert "types: [published]" in workflow
+    assert "startsWith(github.event.release.tag_name, 'v')" in workflow
     assert "ghcr.io" in workflow.lower()
     assert "!github.event.repository.private" in workflow
     assert "packaging/container/smoke.sh" in workflow
@@ -58,6 +61,7 @@ def main():
     cli_release = read(".github/workflows/release-artifacts.yml")
     assert "packaging/cli/build.sh" in cli_release
     assert "gh release upload" in cli_release
+    assert "startsWith(github.event.release.tag_name, 'v')" in cli_release
     assert "!github.event.repository.private" in cli_release
     assert "mainstream-cli-linux-x86_64.tar.gz" in cli_release
     print("PASS: container, release, Pages, and standalone CLI contracts")

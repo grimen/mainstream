@@ -1,5 +1,10 @@
 # Savant sample applications
 
+This is the full acceptance suite. To try Savant on mainstream, start with the
+one-command flagship demo instead: `just savant-setup && just savant-demo`
+([`tools/savant_demo`](../../tools/savant_demo/README.md)). It needs no
+PyTorch, Podman or service containers.
+
 ## Canonical source
 
 - Repository: https://github.com/grimen/Savant

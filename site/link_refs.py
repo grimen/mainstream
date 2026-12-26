@@ -9,7 +9,7 @@ Run from anywhere:  python3 site/link_refs.py
   screen, visually hidden text, the footer and anything already inside a link.
 - Safe to rerun: it removes its own earlier links (class="ref") and relinks
   from the current refs.REFS, so a rerun gives the same page.
-- Also rewrites the "## References" list at the end of site/llms.txt.
+- Also rewrites the "## Optional" reference list at the end of site/llms.txt.
 Standard library only.
 """
 from __future__ import annotations
@@ -110,13 +110,13 @@ def link_html(doc: str) -> str:
 
 def write_llms_refs() -> None:
     text = LLMS.read_text(encoding="utf-8")
-    head = text.split("\n## References\n")[0].rstrip("\n")
+    head = text.split("\n## Optional\n")[0].split("\n## References\n")[0].rstrip("\n")
     seen, lines = set(), []
     for term, url in REFS:
         if term not in seen:
             seen.add(term)
-            lines.append(f"- {term}: {url}")
-    LLMS.write_text(head + "\n\n## References\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+            lines.append(f"- [{term}]({url})")
+    LLMS.write_text(head + "\n\n## Optional\n\nBackground references for terms used above; skip them when context is short.\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> None:
