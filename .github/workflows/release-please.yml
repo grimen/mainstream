@@ -13,9 +13,35 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Maintain Release PR and Draft Release
+        id: release
         uses: googleapis/release-please-action@v5.0.0
         with:
           command: manifest
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           target-branch: main
+      # release-please rebuilds its pull request on every push, so the numbers
+      # from the earlier private repository are fixed after each rebuild.
+      - name: Check Out Release Branch
+        if: steps.release.outputs.prs_created == 'true'
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          fetch-depth: 0
+          filter: blob:none
+      - name: Fix Old Issue Numbers in Release Notes
+        if: steps.release.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ fromJSON(steps.release.outputs.pr).number }}
+        run: |
+          body=$RUNNER_TEMP/release-body.md
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .body > "$body"
+          python3 packaging/release/old_references.py docs/RELEASES.md "$body"
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR" -F body=@"$body" --silent
+          if ! git diff --quiet -- docs/RELEASES.md; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'docs: fix old issue numbers in the release notes' -- docs/RELEASES.md
+            git push
+          fi
