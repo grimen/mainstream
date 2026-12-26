@@ -20,8 +20,8 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           target-branch: main
-      # release-please rebuilds its pull request on every push, so the numbers
-      # from the earlier private repository are fixed after each rebuild.
+      # release-please rebuilds its pull request on every push (always-update), so
+      # numbers from the earlier private repository are fixed after each rebuild.
       - name: Check Out Release Branch
         if: steps.release.outputs.prs_created == 'true'
         uses: actions/checkout@v5
