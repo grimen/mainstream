@@ -53,6 +53,9 @@ add_test(NAME deepstream_test4_host_file_broker
                  $<TARGET_FILE:deepstream_test4_host>
                  $<TARGET_FILE_DIR:gstnvvideoconvert>
                  $<TARGET_FILE:test4_fixed_bbox_parser>)
+# A HIP build cannot allocate device surfaces on a host without an AMD GPU, so
+# the stock app crashes there. Run it with the GPU tests until the runtime handles that host.
 set_tests_properties(deepstream_test4_host_file_broker PROPERTIES
+    LABELS hardware
     TIMEOUT 120
     SKIP_REGULAR_EXPRESSION "^SKIP")
