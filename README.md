@@ -11,7 +11,6 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-3f7dff"></a>
   <a href="https://github.com/grimen/mainstream/actions/workflows/cpu-ci.yml"><img alt="CPU CI" src="https://github.com/grimen/mainstream/actions/workflows/cpu-ci.yml/badge.svg?branch=main"></a>
-  <a href="https://codecov.io/gh/grimen/mainstream"><img alt="Native CPU coverage" src="https://codecov.io/gh/grimen/mainstream/branch/main/graph/badge.svg?flag=native-cpu"></a>
   <a href="#parity"><img alt="DeepStream API 9.1 parity" src="https://img.shields.io/badge/DeepStream_API-9.1-a6e000"></a>
   <a href="docs/PACKAGING.md"><img alt="ROCm 7.2" src="https://img.shields.io/badge/ROCm-7.2-ff2e3a"></a>
   <img alt="Status: pre-1.0" src="https://img.shields.io/badge/status-pre--1.0-00d6c4">
