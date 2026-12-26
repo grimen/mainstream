@@ -88,7 +88,7 @@ list_sh() {
                 dir=$(dirname -- "$f")
                 case "$dir" in tools | tools/fleet | tools/goldens) ;; *) continue ;; esac
                 ;;
-            tests/* | scripts/fetch-models.sh | scripts/install-cpu-deps.sh | scripts/check-devshell.sh | scripts/bootstrap-dev.sh) ;;
+            tests/* | scripts/fetch-models.sh | scripts/fetch-datasets.sh | scripts/install-cpu-deps.sh | scripts/check-devshell.sh | scripts/bootstrap-dev.sh) ;;
             *) continue ;;
         esac
         printf '%s\n' "$f"
