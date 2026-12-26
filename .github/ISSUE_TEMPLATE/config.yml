@@ -1,11 +1,13 @@
-# mainstream change notice: the security contact link points at mainstream's policy; see patches/0007-security-policy.md.
+# mainstream change notice: the security contact links point at mainstream's policy; see patches/0007-security-policy.md.
 # GitHub info on config.yml
 # https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository#configuring-the-template-chooser
 # Set to 'false' if you only want the templates to be used.
 blank_issues_enabled: false
 contact_links:
+  - name: Security issue in mainstream?
+    url: https://github.com/grimen/mainstream/security/advisories/new
+    about: Report it privately. Please do not open a public issue.
   - name: Security issue in NVIDIA's own code or products?
     url: https://github.com/grimen/mainstream/blob/main/SECURITY.nvidia.md
     about: >
-      Issues in mainstream itself go in a Security report issue here. Issues that
-      also exist in NVIDIA's DeepStream release belong to NVIDIA.
+      Issues that also exist in NVIDIA's DeepStream release belong to NVIDIA.
