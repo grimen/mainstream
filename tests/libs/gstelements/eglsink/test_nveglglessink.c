@@ -414,6 +414,75 @@ static void test_graphical_backend_selection(void)
     g_free(tmpdir);
 }
 
+static gpointer push_one_buffer(gpointer pad)
+{
+    GstBuffer *buffer = gst_buffer_new_allocate(NULL, 16 * 16 * 4, NULL);
+    gst_buffer_memset(buffer, 0, 0, 16 * 16 * 4);
+    return GINT_TO_POINTER(gst_pad_chain(pad, buffer));
+}
+
+/* GstBaseSink contract: a sink on its way to PLAYING that waits for a first buffer
+ * goes on to PLAYING when the buffer comes. That holds too when the sink joins a
+ * pipeline that is already PLAYING and is set to PLAYING again, as happens when an
+ * application adds a branch per stream. */
+static void test_sink_added_to_playing_pipeline(void)
+{
+    GstElement *pipe = gst_pipeline_new("late");
+    GstElement *sink = make_sink();
+    GstPad *pad;
+    GThread *push;
+    GstSegment segment;
+    GstCaps *caps;
+    GstState state = GST_STATE_NULL;
+
+    g_object_set(sink, "sync", FALSE, NULL);
+    gst_bin_add(GST_BIN(pipe), gst_element_factory_make("identity", NULL));
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) == GST_STATE_CHANGE_SUCCESS,
+          "pipeline is PLAYING");
+    gst_bin_add(GST_BIN(pipe), sink);
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) == GST_STATE_CHANGE_ASYNC,
+          "new sink waits for a buffer");
+
+    pad = gst_element_get_static_pad(sink, "sink");
+    gst_pad_send_event(pad, gst_event_new_stream_start("late"));
+    caps = gst_caps_from_string("video/x-raw,format=RGBA,width=16,height=16,framerate=30/1");
+    gst_pad_send_event(pad, gst_event_new_caps(caps));
+    gst_caps_unref(caps);
+    gst_segment_init(&segment, GST_FORMAT_TIME);
+    gst_pad_send_event(pad, gst_event_new_segment(&segment));
+    /* The sink blocks this push until it is PLAYING, so push from another thread. */
+    push = g_thread_new("push", push_one_buffer, pad);
+    for (int i = 0; i < 500 && state != GST_STATE_PLAYING; i++) {
+        gst_element_get_state(sink, &state, NULL, 0);
+        g_usleep(10 * 1000);
+    }
+    CHECK(state == GST_STATE_PLAYING, "sink reaches PLAYING after its first buffer");
+
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    CHECK(GPOINTER_TO_INT(g_thread_join(push)) == GST_FLOW_OK, "first buffer is accepted");
+    gst_object_unref(pad);
+    gst_object_unref(pipe);
+}
+
+/* The same sink still stops at PAUSED when that is all the pipeline asks for. */
+static void test_sink_stays_paused(void)
+{
+    GstElement *pipe = gst_parse_launch(
+        "videotestsrc ! video/x-raw,format=RGBA,width=16,height=16 ! nveglglessink name=s", NULL);
+    GstElement *sink = gst_bin_get_by_name(GST_BIN(pipe), "s");
+    GstState state = GST_STATE_NULL;
+    gst_element_set_state(pipe, GST_STATE_PAUSED);
+    CHECK(gst_element_get_state(pipe, &state, NULL, 5 * GST_SECOND) == GST_STATE_CHANGE_SUCCESS,
+          "pipeline prerolls");
+    CHECK(state == GST_STATE_PAUSED, "pipeline is PAUSED");
+    g_usleep(100 * 1000);
+    gst_element_get_state(sink, &state, NULL, 0);
+    CHECK(state == GST_STATE_PAUSED, "sink is PAUSED");
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(sink);
+    gst_object_unref(pipe);
+}
+
 int main(int argc, char **argv)
 {
     gst_init(&argc, &argv);
@@ -426,6 +495,8 @@ int main(int argc, char **argv)
     test_live_property_forwarding();
     test_display_env_probing();
     test_graphical_backend_selection();
+    test_sink_added_to_playing_pipeline();
+    test_sink_stays_paused();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

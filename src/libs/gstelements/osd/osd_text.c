@@ -8,6 +8,7 @@
 #include "osd_text.h"
 
 #include <ctype.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -477,14 +478,22 @@ static struct OsdAtlasCacheEntry g_cache[OSD_ATLAS_CACHE];
 static struct OsdAtlasCacheEntry *g_overflow;
 static uint64_t g_rasters;
 static uint64_t g_cache_stamp;
+/* Every stream's OSD element shares the cache. Held while an atlas is drawn, so no
+ * thread sees an unfinished one. */
+static pthread_mutex_t g_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 
 uint64_t osd_text_atlas_rasters(void)
 {
-    return g_rasters;
+    uint64_t n;
+    pthread_mutex_lock(&g_cache_lock);
+    n = g_rasters;
+    pthread_mutex_unlock(&g_cache_lock);
+    return n;
 }
 
 void osd_text_cache_reset(void)
 {
+    pthread_mutex_lock(&g_cache_lock);
     for (int i = 0; i < OSD_ATLAS_CACHE; i++) {
         if (g_cache[i].live)
             osd_text_atlas_free(&g_cache[i].atlas);
@@ -497,9 +506,10 @@ void osd_text_cache_reset(void)
         g_overflow = next;
     }
     g_rasters = 0;
+    pthread_mutex_unlock(&g_cache_lock);
 }
 
-const OsdTextAtlas *osd_text_atlas_acquire(unsigned font_size, const char *font_name)
+static const OsdTextAtlas *atlas_acquire_locked(unsigned font_size, const char *font_name)
 {
     char key[160];
     struct OsdAtlasCacheEntry *entry = NULL;
@@ -535,6 +545,15 @@ const OsdTextAtlas *osd_text_atlas_acquire(unsigned font_size, const char *font_
     snprintf(entry->key, sizeof(entry->key), "%s", key);
     g_rasters++;
     return &entry->atlas;
+}
+
+const OsdTextAtlas *osd_text_atlas_acquire(unsigned font_size, const char *font_name)
+{
+    const OsdTextAtlas *atlas;
+    pthread_mutex_lock(&g_cache_lock);
+    atlas = atlas_acquire_locked(font_size, font_name);
+    pthread_mutex_unlock(&g_cache_lock);
+    return atlas;
 }
 
 int osd_text_glyph_ink(const OsdTextAtlas *atlas, unsigned char ch, int *ink_w, int *ink_h)

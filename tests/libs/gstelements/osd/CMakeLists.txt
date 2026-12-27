@@ -76,7 +76,8 @@ add_test(NAME nvdsosd_nvmm_batch COMMAND test_nvdsosd_nvmm_batch)
 set_tests_properties(nvdsosd_nvmm_batch PROPERTIES ENVIRONMENT "HIP_VISIBLE_DEVICES=0")
 
 add_executable(test_osd_text test_osd_text.c)
-target_link_libraries(test_osd_text PRIVATE gstelements_osd)
+find_package(Threads REQUIRED)
+target_link_libraries(test_osd_text PRIVATE gstelements_osd Threads::Threads)
 target_compile_options(test_osd_text PRIVATE -Wall -Wextra -Werror)
 add_test(NAME osd_text COMMAND test_osd_text)
 
